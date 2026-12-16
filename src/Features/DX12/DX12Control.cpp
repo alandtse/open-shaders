@@ -11,6 +11,7 @@
 #include "Utils/FileSystem.h"
 #include "Utils/UI.h"
 
+#include <array>
 #include <cassert>
 #include <d3d12.h>
 #include <dxgi1_2.h>
@@ -81,9 +82,17 @@ bool DX12Control::HasAnyPendingRestart() const
 	return globals::state && (!globals::state->IsFeatureDisabled("DX12") != UsesNativeLLF());
 }
 
-const char* DX12Control::GetSettingsLockReason(std::string_view feature) const
+std::span<const Feature::FeatureReplacement> DX12Control::GetFeatureReplacements() const
 {
-	return feature == "LightLimitFix" && UsesNativeLLF() ? T("menu.dx12.master.llf_replaced", "NativeLLF replaces Light Limit Fix for this session.") : nullptr;
+	static const std::array replacements{
+		FeatureReplacement{ "LightLimitFix", []() -> const char* { return T("menu.dx12.master.llf_replaced", "NativeLLF replaces Light Limit Fix for this session."); } }
+	};
+	return replacements;
+}
+
+bool DX12Control::HasRequestedFeatureReplacements() const
+{
+	return !globals::game::isVR && globals::state && !globals::state->IsFeatureDisabled("DX12");
 }
 
 void DX12Control::DrawUnloadedUI()

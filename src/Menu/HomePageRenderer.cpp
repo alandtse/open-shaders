@@ -788,7 +788,9 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 	ImVec2 center = ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f);
 	ImGui::SetNextWindowPos(center, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
 	ImGui::SetNextWindowSizeConstraints(ImVec2(DIALOG_MIN_WIDTH * uiScale, 0), ImVec2(DIALOG_MAX_WIDTH * uiScale, FLT_MAX));
-	ImGui::SetNextWindowFocus();
+	// Keep the dialog on top, but not while a popup (the language combo) is open: focusing the parent closes it
+	if (!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+		ImGui::SetNextWindowFocus();
 
 	ImGuiWindowFlags flags = ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
 	                         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
@@ -843,6 +845,16 @@ void HomePageRenderer::RenderFirstTimeSetupDialog()
 	auto centerWidth = [windowWidth](float width) {
 		ImGui::SetCursorPosX((windowWidth - width) * 0.5f);
 	};
+
+	// Language first, so the rest of the dialog is read in the chosen language
+	ImGui::SetNextItemWidth(LANGUAGE_COMBO_WIDTH * uiScale);
+	centerWidth(LANGUAGE_COMBO_WIDTH * uiScale);
+	SettingsTabRenderer::RenderLanguageCombo("##SetupLanguage");
+	// An open combo owns the arrow keys, so a running hotkey capture would take the next one as the hotkey
+	if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+		menu->settingToggleKey = false;
+
+	ImGui::Spacing();
 
 	// Description - centered
 	{
@@ -983,9 +995,13 @@ void HomePageRenderer::MarkFirstTimeSetupComplete()
 	// Ensure we are not capturing a hotkey when closing the dialog
 	menu->settingToggleKey = false;
 
-	// Saved at once so the welcome screen cannot return, with the hotkeys it sets
-	constexpr std::array<std::string_view, 3> setupSettings{ "/Menu/FirstTimeSetupCompleted", "/Menu/ToggleKey", "/Menu/CSEditorToggleKey" };
-	globals::state->SaveCoreSettings(setupSettings);
+	// Saved at once so the welcome screen cannot return, with the hotkeys and language it sets.
+	// Forced: the user confirmed each value here, even one equal to the loaded (e.g. auto-detected) value
+	constexpr std::array<std::string_view, 4> setupSettings{ "/Menu/FirstTimeSetupCompleted", "/Menu/ToggleKey", "/Menu/CSEditorToggleKey", "/General/Language" };
+	if (!globals::state->SaveCoreSettings(setupSettings, true)) {
+		logger::warn("First-time setup: could not save the setup settings; they stay unsaved until the next settings save");
+		globals::state->CheckCoreSettingsChanged();  // flags them as unsaved so a manual save retries
+	}
 
 	isFirstTimeSetupShown = true;
 }

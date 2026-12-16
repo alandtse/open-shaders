@@ -139,7 +139,8 @@ void WaterReflectionCubemapFix::BSWaterShader_SetupGeometry::thunk(RE::BSShader*
 		return;
 
 	const auto& reflections = renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
-	if (!REX::W32::AsReal(reflections.SRV) || REX::W32::AsReal(shadowState->GetRuntimeData().PSTexture[3]) != REX::W32::AsReal(reflections.SRV))
+	GET_INSTANCE_MEMBER(PSTexture, shadowState);
+	if (!REX::W32::AsReal(reflections.SRV) || REX::W32::AsReal(PSTexture[3]) != REX::W32::AsReal(reflections.SRV))
 		return;
 
 	if (!tes->interiorCell) {

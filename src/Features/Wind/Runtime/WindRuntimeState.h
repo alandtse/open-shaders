@@ -24,6 +24,17 @@ struct RuntimeWindTest
 	float gustAdvectionMultiplier = 1.0f;
 };
 
+/** @brief Offset the snow and rain emitters have been pushed by, per emitter type (0 snow, 1 rain), x and y. */
+struct PrecipitationDriftState
+{
+	uint32_t lastFrame[2]{ UINT32_MAX, UINT32_MAX };
+	double lastTime[2]{ -1.0, -1.0 };
+	double step[2][2]{};
+	double extra[2][2]{};
+	// Once an offset has built up it stays applied when the push turns off, so the snow and rain pattern does not jump.
+	bool hasOffset = false;
+};
+
 struct WindRuntimeState
 {
 	bool visualizeWindField = false;
@@ -34,6 +45,7 @@ struct WindRuntimeState
 	float windFieldAppliedDirectionDegrees = 0.0f;
 	WindFieldDebugView windFieldDebugView = WindFieldDebugView::Blended;
 	RuntimeWindTest treeWindTest;
+	PrecipitationDriftState precipitationDrift;
 };
 
 struct alignas(16) WindPerFrameData

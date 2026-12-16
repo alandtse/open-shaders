@@ -111,6 +111,10 @@ namespace
 	std::optional<ExportRequest> requestedExport;
 	bool initialized = false;
 	Util::ConfirmationPopup exportConfirmation;
+	/// Asks before applying the export would disable the enabled presets it conflicts with.
+	Util::ConfirmationPopup applyConfirmation;
+	std::string pendingApplyName;
+	bool pendingApplyRecords = false;
 
 	ExportSource SelectedBaselineSource()
 	{
@@ -166,6 +170,33 @@ namespace
 							   std::make_format_args(name));
 		EditorWindow::GetSingleton()->ShowNotification(
 			message, exported ? Util::Colors::GetSuccess() : Util::Colors::GetError());
+	}
+
+	void ReportApplyFailure()
+	{
+		EditorWindow::GetSingleton()->ShowNotification(
+			T("menu.presets.export_apply_failed", "Preset saved, but its settings could not be fully applied. Check the log for details."),
+			Util::Colors::GetWarning());
+	}
+
+	/** @brief Asks whether to apply the exported pack, listing the enabled presets that applying it disables. */
+	void RequestApplyExportedPack(const std::string& name, bool recordsChanged, const std::vector<std::string>& conflicts)
+	{
+		const auto& catalog = UnifiedPresetCatalog::GetSingleton();
+		pendingApplyName = name;
+		pendingApplyRecords = recordsChanged;
+		applyConfirmation.title = T(TKEY("scene_export_apply_title"), "Apply exported preset");
+		applyConfirmation.message = T("menu.presets.replace_conflicts", "Applying this preset will disable these conflicting presets:");
+		applyConfirmation.bulletItems.clear();
+		for (const auto& id : conflicts) {
+			const auto* other = catalog.FindPack(id);
+			applyConfirmation.bulletItems.push_back(other ? other->name : id);
+		}
+		applyConfirmation.footer = T(TKEY("scene_export_apply_message"), "Apply it now? Either way the preset stays on disk.");
+		applyConfirmation.confirmLabel = T("menu.presets.apply", "Enable Preset");
+		applyConfirmation.cancelLabel = T(TKEY("scene_export_apply_later"), "Not Now");
+		applyConfirmation.focus = Util::ConfirmationPopup::Focus::Cancel;
+		applyConfirmation.Request();
 	}
 
 	/** @brief Draws one preset type tab. */
@@ -1172,13 +1203,14 @@ void PresetExportPanel::DrawPage()
 
 bool PresetExportPanel::IsOpen()
 {
-	return PresetsPageRenderer::IsPopupOpen() || exportConfirmation.IsOpen() || BaseSettingsEditor::IsOpen() || SceneFilesPanel::IsOpen();
+	return PresetsPageRenderer::IsPopupOpen() || exportConfirmation.IsOpen() || applyConfirmation.IsOpen() || BaseSettingsEditor::IsOpen() || SceneFilesPanel::IsOpen();
 }
 
 void PresetExportPanel::Dismiss()
 {
 	requestedExport.reset();
 	exportConfirmation = {};
+	applyConfirmation = {};
 	BaseSettingsEditor::Dismiss();
 }
 
@@ -1195,18 +1227,24 @@ void PresetExportPanel::Draw()
 		if (exported) {
 			auto& catalog = UnifiedPresetCatalog::GetSingleton();
 			bool applied = catalog.Refresh(info.type == PresetType::Baseline, false);
-			if (applied && info.type != PresetType::Baseline)
-				applied = catalog.ApplyPack(sanitizedName, true, true, info.recordFiles && !info.recordFiles->empty());
+			const bool recordsChanged = info.recordFiles && !info.recordFiles->empty();
+			if (applied && info.type != PresetType::Baseline) {
+				if (const auto conflicts = catalog.GetConflictingPacks(sanitizedName); !conflicts.empty()) {
+					RequestApplyExportedPack(sanitizedName, recordsChanged, conflicts);
+				} else {
+					applied = catalog.ApplyPack(sanitizedName, true, true, recordsChanged);
+				}
+			}
 			if (applied)
 				ReportExportResult(sanitizedName, true);
 			else
-				EditorWindow::GetSingleton()->ShowNotification(
-					T("menu.presets.export_apply_failed", "Preset saved, but its settings could not be fully applied. Check the log for details."),
-					Util::Colors::GetWarning());
+				ReportApplyFailure();
 			PresetsPageRenderer::ShowLibrary();
 		} else
 			ReportExportResult(sanitizedName, false);
 	}
+	if (applyConfirmation.Draw() && !UnifiedPresetCatalog::GetSingleton().ApplyPack(pendingApplyName, true, true, pendingApplyRecords))
+		ReportApplyFailure();
 	BaseSettingsEditor::DrawExport();
 }
 

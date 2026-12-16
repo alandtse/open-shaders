@@ -416,7 +416,12 @@ std::filesystem::path UnifiedPresetCatalog::ResolveActivePackPath(std::string_vi
 	std::error_code ec;
 	if (path.empty() || path.is_absolute() || std::filesystem::exists(path, ec))
 		return path;
-	if (const auto packPath = PresetState::FindFirstExistingPayload(GetActivePackRoots(), path); !packPath.empty())
+	// The active pack wins, so a stacked pack cannot redirect a path the pipeline owner ships.
+	auto packRoots = GetPackRoots(activePackId);
+	for (auto& root : GetActivePackRoots())
+		if (std::ranges::find(packRoots, root) == packRoots.end())
+			packRoots.push_back(std::move(root));
+	if (const auto packPath = PresetState::FindFirstExistingPayload(packRoots, path); !packPath.empty())
 		return packPath;
 	return path;
 }
@@ -748,12 +753,12 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 				else
 					pack.hasScenePipelineSettings = true;
 			}
-			for (const auto& [key, value] : PresetContent::Describe(file.relative, *file.document))
+			for (const auto& [key, value] : PresetContent::Describe(file.relative, *file.document, PresetContent::CanonicalFormKey))
 				footprint.try_emplace(key, value);
 		}
 		if (pack.hasEffects11)
 			footprint["exclusive/payload"] = pack.id;
-		footprint["pipeline"] = pack.IsE11() ? "E11" : "CS";
+		PresetActivation::MarkPipeline(footprint, pack.hasEffects11 && pack.IsE11(), pack.hasScenePipelineSettings || pack.hasBaselinePipelineSettings);
 		if (pack.source == SourceKind::UnifiedPack) {
 			const auto manifest = ReadPackManifest(pack.rootPath);
 			for (const auto& spec : SceneSettingsManager::kTransitionControlSpecs)
@@ -798,6 +803,7 @@ void UnifiedPresetCatalog::UpdatePackPipeline()
 			continue;
 		const bool scene = IsScenePackEnabled(pack.id);
 		if (scene && pack.hasEffects11 && pack.IsE11()) {
+			activePackId = pack.id;
 			mode = Mode::Effects11;
 			break;
 		}
@@ -1313,7 +1319,7 @@ try {
 		if (document->original == document->replacement)
 			continue;
 		const auto& [id, relative] = source;
-		const auto footprint = PresetContent::Describe(relative, document->replacement);
+		const auto footprint = PresetContent::Describe(relative, document->replacement, PresetContent::CanonicalFormKey);
 		for (const auto& other : enabledScenePackIds) {
 			const auto found = sceneFootprints.find(other);
 			if (other == id || found == sceneFootprints.end() || !PresetActivation::Conflicts(footprint, found->second))
@@ -1559,14 +1565,10 @@ void UnifiedPresetCatalog::EnableBaseline(const PackInfo& pack)
 
 void UnifiedPresetCatalog::LoadSceneControl() const
 {
-	const auto packRoot = GetActivePackRoot();
-	const auto manifest = packRoot.empty() ? json::object() : ReadPackManifest(packRoot);
-	auto sceneControl = manifest.value(kSceneControlKey, json::object());
-	if (!sceneControl.is_object())
-		sceneControl = json::object();
-	// The pack's choices are its defaults; the user's own win.
-	if (const auto overrides = sceneControlOverrides.find(activePackId); overrides != sceneControlOverrides.end())
-		sceneControl.update(*overrides);
+	const auto sceneControl = PresetActivation::ResolveSceneControl(enabledScenePackIds, activePackId, sceneControlOverrides, [&](const auto& id) {
+		const auto roots = GetPackRoots(id);
+		return roots.empty() ? json::object() : ReadPackManifest(roots.front()).value(kSceneControlKey, json::object());
+	});
 	for (auto* provider : GetProviders())
 		provider->ApplySceneControl(sceneControl);
 }

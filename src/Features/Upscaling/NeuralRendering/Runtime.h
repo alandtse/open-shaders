@@ -244,11 +244,10 @@ namespace NR
 		uint32_t result = 0;
 	};
 
-	/** @brief Graded protection Feature 18 binds alongside its shipped inputs; a null alpha is the shipped path. */
+	/** @brief Graded control mask Feature 18 binds alongside its shipped inputs; a null mask is the shipped path. */
 	struct ProtectionResources
 	{
-		ID3D12Resource* alpha = nullptr;       ///< DLSSNR.UIAlpha: per-pixel protection, 0 applies NR, 1 bypasses it.
-		ID3D12Resource* backbuffer = nullptr;  ///< DLSSNR.Backbuffer: the pixels a protected region restores.
+		ID3D12Resource* controlMask = nullptr;  ///< DLSSNR.ControlMask: RGBA8 (strength, 1, structure, 1).
 	};
 
 	/** @brief What the NR runtime reports about itself through its NGX parameter block. */
@@ -293,9 +292,9 @@ namespace NR
 		[[nodiscard]] RuntimeCapability Capability() const;
 		/**
 		 * @brief Creates or evaluates a full-resolution display-referred proxy for one OS eye.
-		 * @param protection Optional graded protection resources; a null alpha clears DLSSNR.UIAlpha
-		 *        and DLSSNR.Backbuffer. A bound alpha writes its four UIAlphaSubrect and four
-		 *        BackbufferSubrect keys equal to the output subrect.
+		 * @param protection Optional graded control mask; a null controlMask clears DLSSNR.ControlMask,
+		 *        DLSSNR.UIAlpha and DLSSNR.Backbuffer. A bound mask writes its four ControlMaskSubrect
+		 *        keys equal to the output subrect.
 		 */
 		bool Evaluate(ID3D12GraphicsCommandList* commands, uint32_t eye,
 			ID3D12Resource* color, ID3D12Resource* depth, ID3D12Resource* motion, ID3D12Resource* output,

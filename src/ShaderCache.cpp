@@ -576,7 +576,7 @@ namespace SIE
 				std::string pathStr = openPath;
 				// On Windows, normalize to lowercase for comparison
 #ifdef _WIN32
-				std::transform(pathStr.begin(), pathStr.end(), pathStr.begin(), [](unsigned char c) { return std::tolower(c); });
+				pathStr = Util::ToLowerAscii(pathStr);
 #endif
 				includes.push_back(pathStr);
 
@@ -4751,11 +4751,10 @@ namespace SIE
 		ini.SetUnicode();
 		ini.LoadFile(L"Data\\ShaderCache\\Info.ini");
 		bool changed = false;
-		const bool nativeRequested = !globals::game::isVR && !globals::state->IsFeatureDisabled("DX12");
 		for (auto* feature : Feature::GetFeatureList()) {
 			const auto shortName = feature->GetShortName();
 			const bool cachedEnabled = ini.GetBoolValue(shortName.c_str(), "Enabled", false);
-			const bool nextEnabled = !globals::state->IsFeatureDisabled(shortName) && !(nativeRequested && shortName == "LightLimitFix");
+			const bool nextEnabled = !globals::state->IsFeatureDisabled(shortName) && !Feature::IsFeatureReplaced(shortName, Feature::ReplacementState::Requested);
 			if (nextEnabled != cachedEnabled) {
 				ini.SetBoolValue(shortName.c_str(), "ExpectedEnabled", nextEnabled);
 				changed = true;
@@ -6502,8 +6501,7 @@ namespace SIE
 			std::string pathStr = (ec ? filePath.string() : canonicalPath.string());
 			// On Windows, normalize to lowercase to match TrackingIncludeHandler
 #ifdef _WIN32
-			std::transform(pathStr.begin(), pathStr.end(), pathStr.begin(),
-				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			pathStr = Util::ToLowerAscii(pathStr);
 #endif
 			// Invalidate all .hlsl files that depend on this .hlsli
 			auto dependents = deps->GetDependents(pathStr);

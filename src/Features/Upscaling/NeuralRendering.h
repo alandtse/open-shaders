@@ -66,6 +66,8 @@ struct NeuralRendering
 		bool materialStrengthActive = false;
 		/** @brief Last processed frame's provider or compositor strengths, indexed by NeuralRenderingCategory id: None, Skin, Hair, Eyes, Foliage, Landscape, Cloth, Metal. */
 		std::array<float, NR::MaterialStrength::kCount> materialStrength{};
+		/** @brief Last processed frame's structure strengths, indexed by NeuralRenderingCategory id. */
+		std::array<float, NR::MaterialStrength::kCount> materialStructure{};
 		/** @brief Last processed frame's provider or compositor edge-softness radius, in pixels. */
 		uint32_t materialEdgeSoftness = 0;
 		/** @brief True while the eye-stagger is running: both eyes render and frame generation is idle. */
@@ -223,6 +225,7 @@ private:
 	/** @brief Material-strength mirrors for the status snapshot, written on the render thread. */
 	std::atomic_bool materialStrengthActive = false, materialStrengthAvailable = true;
 	std::array<std::atomic<float>, NR::MaterialStrength::kCount> materialStrengthValues{};
+	std::array<std::atomic<float>, NR::MaterialStrength::kCount> materialStructureValues{};
 	std::atomic<uint32_t> materialEdgeSoftness = 0;
 	/** @brief The tracked actor's crop, written by the main thread and read by the rendering thread. */
 	Util::Region::StereoRegion region;

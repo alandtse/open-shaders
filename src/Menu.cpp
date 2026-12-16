@@ -1513,10 +1513,22 @@ void Menu::ProcessInputEventQueue()
 				return false;
 			};
 
+			// The setup's open language combo owns the toggle key and Escape, so ImGui must see them and their release must not complete setup
+			const bool setupPopupOwnsKey = HomePageRenderer::ShouldShowFirstTimeSetup() && ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+			                               (key == VK_ESCAPE || InputCombo::MatchesKeyboardCombo(settings.ToggleKey, key));
+
 			if (key == VK_ESCAPE && !wasCapturingHotkey && HomePageRenderer::ShouldShowFirstTimeSetup()) {
-				if (!event.IsPressed() && !settings.ToggleKey.empty())
-					HomePageRenderer::MarkFirstTimeSetupComplete();
+				if (!event.IsPressed()) {
+					const bool pressConsumed = _consumedPressKeys.erase(key) > 0;
+					if (!pressConsumed && !settings.ToggleKey.empty())
+						HomePageRenderer::MarkFirstTimeSetupComplete();
+				} else if (event.IsDown() && setupPopupOwnsKey) {
+					_consumedPressKeys.insert(key);
+				}
 			} else if (!event.IsPressed()) {
+				// Single-key hotkeys fire on key-up; skip them if this key's key-down was already consumed,
+				// even if that press closed the popup that owned it. Every release clears the record.
+				const bool pressConsumed = _consumedPressKeys.erase(key) > 0;
 				bool handled = false;
 				for (const auto& binding : HotkeyBindings()) {
 					if (this->*binding.capturing) {
@@ -1563,13 +1575,8 @@ void Menu::ProcessInputEventQueue()
 						break;
 					}
 				}
-				if (!handled) {
-					// Single-key hotkeys fire on key-up; combos already fired on key-down.
-					// If this key's key-down already fired a combo, suppress the single-key
-					// binding so releasing the modifier first doesn't trigger it as well.
-					if (_comboFiredKeys.erase(key) == 0)
-						dispatchHotkeyActions(false);
-				}
+				if (!handled && !pressConsumed)
+					dispatchHotkeyActions(false);
 
 				// Handle ESC key for menu and editor window
 				auto* editorWindow = EditorWindow::GetSingleton();
@@ -1603,8 +1610,10 @@ void Menu::ProcessInputEventQueue()
 				// Fire combo hotkeys on the key-down transition so they respond on
 				// press rather than release. IsDown() (not IsPressed()) ensures we
 				// trigger only once instead of every frame the key is held.
-				if (dispatchHotkeyActions(true))
-					_comboFiredKeys.insert(key);
+				if (dispatchHotkeyActions(true) || setupPopupOwnsKey)
+					_consumedPressKeys.insert(key);
+				else
+					_consumedPressKeys.erase(key);  // a record left by a lost release (e.g. alt-tab) must not swallow this one
 			}
 
 			// Don't forward hotkey events to ImGui when input is captured (prevents e.g. End key scrolling the feature list)
@@ -1614,7 +1623,7 @@ void Menu::ProcessInputEventQueue()
 
 			// Always forward key-up events. Suppress key-down during active hotkeys and hotkey capture.
 			const bool isKeyDown = event.IsPressed();
-			const bool suppressForwarding = isKeyDown && (isHotkey || wasCapturingHotkey);
+			const bool suppressForwarding = isKeyDown && ((isHotkey && !setupPopupOwnsKey) || wasCapturingHotkey);
 			if (!suppressForwarding) {
 				// DirectInput loses key-up events after alt-tab; validate against OS state.
 				bool pressed = isKeyDown && (GetAsyncKeyState(key) & Constants::KEY_PRESSED_MASK);

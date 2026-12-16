@@ -31,7 +31,9 @@ struct DX12Control final : OverlayFeature
 	bool AllowsPresetBootPreference() const override { return false; }
 	bool HasCustomBootUI() const override { return true; }
 	bool HasAnyPendingRestart() const override;
-	const char* GetSettingsLockReason(std::string_view feature) const override;
+	std::span<const FeatureReplacement> GetFeatureReplacements() const override;
+	bool HasActiveFeatureReplacements() const override { return UsesNativeLLF(); }
+	bool HasRequestedFeatureReplacements() const override;
 	bool SupportsVR() override { return false; }
 	std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
 	std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;

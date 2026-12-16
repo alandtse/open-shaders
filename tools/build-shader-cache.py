@@ -92,7 +92,7 @@ SKIPPED_OPTIMIZATION_TAG = "opt=skip;"
 D3D11_MAX_TEXTURE_DIMENSION = 16384
 
 # Features whose required companion DLL is not bundled with the AIO.
-DEFAULT_DISABLED_COMPANION_FEATURES = {"HorizonFix", "LightBleedFix"}
+DEFAULT_DISABLED_COMPANION_FEATURES: set[str] = set()
 
 
 def feature_declarations(source_root: Path):
@@ -918,7 +918,7 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
     if "ViewAtmosphere" in enabled:
         atmosphere = loaded("PhysicalSky", "ExponentialHeightFog")
         add("ViewAtmosphere/Composite.cs.hlsl", "cs_5_0",
-            atmosphere | loaded("ImageBasedLighting", "DynamicCubemaps", "HorizonFix"))
+            atmosphere | loaded("ImageBasedLighting", "DynamicCubemaps", "ExtendedHorizon"))
         if "PhysicalSky" in enabled:
             reflection = atmosphere | shadows
             add("ViewAtmosphere/LightScattering.cs.hlsl", "cs_5_0", reflection | loaded("LightLimitFix"))

@@ -7,6 +7,7 @@
 #include "Features/ExponentialHeightFog.h"
 #include "Features/IBL.h"
 #include "Features/PhysicalSky.h"
+#include "Features/ScreenSpacePhysicalParticles/ParticlePointLights.h"
 #include "Features/ScreenSpacePhysicalParticles/PhysicalSnow/SnowfallRate.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/DevBenchArgs.h"
@@ -39,6 +40,7 @@ namespace
 	constexpr float kMaximumCameraDeltaSeconds = 0.1F;
 	constexpr float kCullRadiusScale = 8.0F;
 	constexpr std::uint32_t kFlakeVerticesPerInstance = 6U;
+	constexpr std::uint32_t kTerminalPoolCount = 2U;
 	constexpr float kCollisionSurfaceOffsetUnits = 0.10F;
 	constexpr float kCollisionSeparationOffsetUnits = 0.05F;
 	constexpr std::uint32_t kEmitterSeed = 0x5A0F411U;
@@ -65,7 +67,10 @@ public:
 		owner.ClearShaderCache();
 	}
 	[[nodiscard]] bool IsReady() const noexcept override { return owner.RendererReady(); }
-	void Prepare(const ScreenSpacePhysicalParticles::Core::ParticleRenderContext&) override {}
+	void Prepare(const ScreenSpacePhysicalParticles::Core::ParticleRenderContext& a_context) override
+	{
+		owner.PreparePointLights(a_context);
+	}
 	void Draw(const ScreenSpacePhysicalParticles::Core::ParticleRenderContext& a_context) override
 	{
 		owner.DrawParticles(a_context);
@@ -146,6 +151,8 @@ void PhysicalSnow::SetupRuntime()
 	renderDesc.flatDraw = true;
 	renderDesc.cullRadiusScale = kCullRadiusScale;
 	renderDesc.cullingFlags = static_cast<std::uint32_t>(RenderCullFlags::kFrustum);
+	renderDesc.preparationThreads = ScreenSpacePhysicalParticles::ParticlePointLights::kThreadGroupSize;
+	renderDesc.preparationProfilerName = "PhysicalSnow::PointLights";
 	renderDesc.drawProfilerName = "PhysicalSnow::ParticleRender";
 	renderClass = runtime.RegisterRenderer("PhysicalSnow.Flake", renderDesc, renderer.get());
 
@@ -441,20 +448,42 @@ void PhysicalSnow::DrawParticles(
 	if (globals::features::skylighting.loaded)
 		globals::features::skylighting.BindProbeResources(context);
 	ScreenSpacePhysicalParticles::BindSceneShadowResources(context);
+	auto& pointLights = ScreenSpacePhysicalParticles::ParticlePointLights::GetSingleton();
+	ID3D11ShaderResourceView* lightView = pointLights.VisibleSRV();
+	context->VSSetShaderResources(8, 1, &lightView);
 	context->VSSetShader(vertexShader.get(), nullptr, 0);
 	context->PSSetShader(pixelShader.get(), nullptr, 0);
 	a_context.DrawInstancedIndirect();
 	if (terminalStorage && terminalStorage->IsReady()) {
 		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 		context->VSSetShader(terminalVertexShader.get(), nullptr, 0);
-		for (std::uint32_t kind = 0; kind < 2; ++kind) {
+		for (std::uint32_t kind = 0; kind < kTerminalPoolCount; ++kind) {
+			lightView = pointLights.SettledSRV(kind);
+			context->VSSetShaderResources(8, 1, &lightView);
 			constants.waterPass = kind;
 			renderCB->Update(constants);
 			terminalStorage->Draw(context, kind);
 		}
 	}
+	lightView = nullptr;
+	context->VSSetShaderResources(8, 1, &lightView);
 	ID3D11ShaderResourceView* nullTexture{};
 	context->PSSetShaderResources(0, 1, &nullTexture);
+}
+
+void PhysicalSnow::PreparePointLights(
+	const ScreenSpacePhysicalParticles::Core::ParticleRenderContext& a_context)
+{
+	if (!RendererReady())
+		return;
+	auto& pointLights = ScreenSpacePhysicalParticles::ParticlePointLights::GetSingleton();
+	pointLights.DispatchVisible(a_context, false);
+	if (!terminalStorage || !terminalStorage->IsReady())
+		return;
+	for (std::uint32_t kind = 0; kind < kTerminalPoolCount; ++kind) {
+		const auto pool = terminalStorage->CurrentPool(kind);
+		pointLights.DispatchSettled(a_context, pool.records, pool.arguments, pool.capacity, kind);
+	}
 }
 
 void PhysicalSnow::ResetClientState() noexcept

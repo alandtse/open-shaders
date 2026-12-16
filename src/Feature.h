@@ -226,8 +226,26 @@ public:
 	virtual bool IsInMenu() const { return true; }
 	/** @brief Returns a localized runtime availability reason, or null when available. */
 	virtual const char* GetUnavailableMessage() const { return nullptr; }
+	struct FeatureReplacement
+	{
+		std::string_view shortName;
+		const char* (*settingsLockReason)();
+	};
+	enum class ReplacementState
+	{
+		Effective,
+		Requested
+	};
+	/** @brief Boot-time ownership declarations. Register providers before their targets in load order. */
+	virtual std::span<const FeatureReplacement> GetFeatureReplacements() const { return {}; }
+	/** @brief Ownership for this session, including a latched runtime failure. */
+	virtual bool HasActiveFeatureReplacements() const { return false; }
+	/** @brief Expected ownership after restart, independent of current initialization. */
+	virtual bool HasRequestedFeatureReplacements() const { return false; }
+	const FeatureReplacement* FindDeclaredReplacement(std::string_view featureShortName) const;
+	static bool IsFeatureReplaced(std::string_view featureShortName, ReplacementState state);
 	/** @brief Returns a localized reason while this feature owns another feature's settings. */
-	virtual const char* GetSettingsLockReason(std::string_view) const { return nullptr; }
+	virtual const char* GetSettingsLockReason(std::string_view featureShortName) const;
 	/** @brief A loaded feature's hold on another feature's settings; empty when nothing owns them. */
 	struct SettingsLock
 	{
@@ -284,7 +302,7 @@ public:
 	/**
 	 * @brief Render-thread scene-transition reset (driven by LoadingMenu open/close).
 	 *
-	 * Dispatched by DrainSceneTransitions() on the render thread, so a feature can clear caches
+	 * Dispatched by State::DispatchSceneTransitions() on the render thread, so a feature can clear caches
 	 * its menu or Prepass iterates without racing the main-thread LoadingMenu event. Prefer this
 	 * over a direct MenuOpenCloseEvent sink whenever the reset touches render-thread-iterated state.
 	 * @param opening true when the LoadingMenu is opening (old cell teardown), false when closing.
@@ -387,7 +405,7 @@ public:
 	/** @brief Per-frame work after every feature's Prepass, so it sees the depth they wrote. */
 	virtual void PostPrepass() {}
 
-	/** @brief Per-frame work executed before Prepass, earliest per-frame hook. */
+	/** @brief Per-frame work after shadow rendering and before Prepass. */
 	virtual void EarlyPrepass() {}
 
 	/** @brief Runs immediately before the engine polls physical input devices. */
@@ -515,7 +533,7 @@ public:
 	 */
 	virtual bool WantsPreShadowMapsHook() const { return false; }
 
-	/** @brief Called on the render thread once per frame before the shadow maps render, for every loaded feature that opted in via WantsPreShadowMapsHook(). */
+	/** @brief Prepare shadow rendering while custom shaders are enabled. */
 	virtual void PreShadowMaps() {}
 
 	/** @brief Boot-time opt-in to OnDepthPrepassReady(); subscriber lists stay fixed for this boot. */
@@ -543,6 +561,8 @@ public:
 
 	/** @brief Opts into finalizing native shadow maps before any lighting pass samples or copies them. */
 	virtual bool WantsPostShadowMapsHook() const { return false; }
+
+	/** @brief Finish shadow rendering while custom shaders are enabled, before lighting samples the maps. */
 	virtual void PostShadowMaps() {}
 
 	/**
@@ -565,8 +585,9 @@ public:
 
 	/**
 	 * @brief Opt-in flag checked once, when the skip hook's feature list is built: return true to
-	 * have ShouldSkipRenderPass() consulted before every render pass draws. Default false keeps the
-	 * per-pass hot path free of the call for features that never drop passes.
+	 * have ShouldSkipRenderPass() consulted before every batched render pass draws. Default false
+	 * keeps the per-pass hot path free of the call for features that never drop passes.
+	 * @note AE alpha groups require the optional persistent pass list hook.
 	 */
 	virtual bool WantsRenderPassSkipHook() const { return false; }
 
@@ -845,15 +866,8 @@ public:
 	 */
 	static const std::vector<Feature*>& GetFrameBufferFixupFeatures();
 
-	/**
-	 * @brief Drains pending LoadingMenu transitions and dispatches OnSceneTransitionReset.
-	 *
-	 * Lazily registers a single LoadingMenu MenuOpenCloseEvent sink. The sink (main thread) only
-	 * latches a flag; this drain runs the resets on the calling thread. Call once per frame from
-	 * the render path so feature resets serialize with render-thread menu/Prepass iteration.
-	 */
-	static void RegisterSceneTransitionEvents();
-	static void DrainSceneTransitions();
+	/** @brief Calls OnLoadingMenuEvent() on every loaded feature that opted in via WantsLoadingMenuEvent(); runs on the thread that raised the event. */
+	static void NotifyLoadingMenuEvent(bool opening);
 
 	/**
 	 * @brief Finds a loaded feature by its short name.

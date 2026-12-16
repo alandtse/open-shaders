@@ -216,9 +216,9 @@ struct NeuralRendering::Impl
 		bool cropMotionActive = false;
 		/** @brief The model's own inputs and output at the reduced model size; created only while the model runs below the eye size. */
 		std::unique_ptr<WrappedResource> lowColor, lowDepth, lowMotion, lowOutput;
-		/** @brief DLSSNR.UIAlpha built from the Masks2 category lane; created only while the material strength is on. */
-		std::unique_ptr<WrappedResource> materialAlpha;
-		bool materialAlphaIdentity = false;
+		/** @brief DLSSNR.ControlMask built from the Masks2 category lane; created only while the material mask is bound. */
+		std::unique_ptr<WrappedResource> materialMask;
+		bool materialMaskIdentity = false;
 		NR::FrameParameters frame;
 		std::unique_ptr<Texture2D> resolved, toneData;
 		/** @brief Eye-stagger history: the model frame's log input luma and tone delta, its depth guide, and the proxy a reuse frame feeds the composite. Allocated only while the stagger can run. */
@@ -304,20 +304,24 @@ struct NeuralRendering::Impl
 			context->ClearState();
 	}
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
-	Util::LazyShader<ID3D11ComputeShader> prepareColor, prepareToneData, compositeColor, materialAlphaShader, storeGain, reuseGain, downsampleLow, expandLow, offsetMotion;
+	Util::LazyShader<ID3D11ComputeShader> prepareColor, prepareToneData, compositeColor, materialMaskShader, storeGain, reuseGain, downsampleLow, expandLow, offsetMotion;
 	std::array<Util::LazyShader<ID3D11ComputeShader>, 2> expandRgb;
 	NR::Reconstruction::Mode reconstructionMode = NR::Reconstruction::Mode::Native;
 	bool reconstructionFallback = false;
-	/** @brief Cbuffer CategoryAlphaCS.hlsl reads: the eye extent, the stereo offset, the softness radius and the eight strengths. */
-	struct alignas(16) CategoryAlphaData
+	/** @brief Cbuffer CategoryMaskCS.hlsl reads: the eye extent, the stereo offset, the softness radius and the eight strengths and structure strengths. */
+	struct alignas(16) CategoryMaskData
 	{
 		uint32_t width, height, eyeOffsetX, edgeSoftness;
 		float4 strengthsA;
 		float4 strengthsB;
+		float4 structureA;
+		float4 structureB;
 	};
-	static_assert(offsetof(CategoryAlphaData, strengthsA) == 16);
-	static_assert(offsetof(CategoryAlphaData, strengthsB) == 32);
-	static_assert(sizeof(CategoryAlphaData) == 48);
+	static_assert(offsetof(CategoryMaskData, strengthsA) == 16);
+	static_assert(offsetof(CategoryMaskData, strengthsB) == 32);
+	static_assert(offsetof(CategoryMaskData, structureA) == 48);
+	static_assert(offsetof(CategoryMaskData, structureB) == 64);
+	static_assert(sizeof(CategoryMaskData) == 80);
 	struct alignas(16) ColorTransferData
 	{
 		uint32_t width, height, eyeOffsetX, hasExposure = 0;
@@ -382,7 +386,7 @@ struct NeuralRendering::Impl
 	static_assert(offsetof(GainReuseData, stereoMap) == 32);
 	static_assert(sizeof(GainReuseData) == 96);
 	std::unique_ptr<ConstantBuffer> colorBuffer;
-	std::unique_ptr<ConstantBuffer> categoryAlphaBuffer;
+	std::unique_ptr<ConstantBuffer> categoryMaskBuffer;
 	std::unique_ptr<ConstantBuffer> gainReuseBuffer;
 	/** @brief Cbuffer LowResCS.hlsl reads alongside the color-transfer block. */
 	struct alignas(16) LowResData
@@ -426,8 +430,8 @@ struct NeuralRendering::Impl
 	bool frameGenerationBlocked = false;
 	/** @brief Material-strength switch the persistent eye features were last created with; drives recreation. */
 	bool materialStrengthOn = false;
-	/** @brief The graded protection is bound for the evaluate now in flight, so a fault belongs to it. */
-	bool materialStrengthInFlight = false;
+	/** @brief The graded control mask is bound for the evaluate now in flight, so a fault belongs to it. */
+	bool materialMaskInFlight = false;
 	/** @brief The frame applies graded protection through the provider or compositor. */
 	bool materialStrengthBound = false;
 	/** @brief Reduced models apply source-aligned material strengths in the existing composite. */
@@ -456,8 +460,8 @@ struct NeuralRendering::Impl
 	{
 		std::unique_ptr<WrappedResource> color, depth, motion, output;
 	} sbsHost;
-	/** @brief Both eyes' material protection side by side, for the single-instance evaluation. */
-	std::unique_ptr<WrappedResource> sbsAlpha;
+	/** @brief Both eyes' material mask side by side, for the single-instance evaluation. */
+	std::unique_ptr<WrappedResource> sbsMask;
 	/** @brief Crop of the last frame NR evaluated; inactive means it covered the whole frame. */
 	Util::Region::StereoRegion lastRegion;
 	/** @brief Crop this frame's evaluation uses, published by the main thread and read by TransferColor. */
@@ -528,7 +532,7 @@ struct NeuralRendering::Impl
 		Util::SetResourceName(linearSampler.get(), "NeuralRendering::LinearClamp Sampler");
 		encodeBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Upscaling::UpscalingDataCB>(), "NeuralRendering::Encode CB");
 		colorBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ColorTransferData>(), "NeuralRendering::ColorTransfer CB");
-		categoryAlphaBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CategoryAlphaData>(), "NeuralRendering::CategoryAlpha CB");
+		categoryMaskBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CategoryMaskData>(), "NeuralRendering::CategoryMask CB");
 		gainReuseBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<GainReuseData>(), "NeuralRendering::GainReuse CB");
 		lowResBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<LowResData>(), "NeuralRendering::LowRes CB");
 		motionOffsetBuffer = std::make_unique<ConstantBuffer>(ConstantBufferDesc<MotionOffsetData>(), "NeuralRendering::MotionOffset CB");
@@ -547,10 +551,10 @@ struct NeuralRendering::Impl
 		eyes = {};
 		original.reset();
 		encodeMasks = {};
-		materialStrengthInFlight = materialStrengthBound = materialStrengthComposite = false;
+		materialMaskInFlight = materialStrengthBound = materialStrengthComposite = false;
 		width = height = guideWidth = guideHeight = eyeCount = lowWidth = lowHeight = 0;
 		sbsWidth = sbsHeight = 0;
-		sbsAlpha.reset();
+		sbsMask.reset();
 		sbsHost = {};
 		format = DXGI_FORMAT_UNKNOWN;
 		lastFrame = UINT32_MAX;
@@ -717,11 +721,11 @@ struct NeuralRendering::Impl
 	void Transition(ID3D12GraphicsCommandList* commands, Eye& eye, bool enter, bool low = false)
 	{
 		const auto& motion = low ? eye.lowMotion : (eye.cropMotionActive ? eye.cropMotion : eye.motion);
-		TransitionResources(commands, { (low ? eye.lowColor : eye.color)->resource.get(), (low ? eye.lowDepth : eye.depth)->resource.get(), motion->resource.get(), (low ? eye.lowOutput : eye.output)->resource.get(), eye.materialAlpha ? eye.materialAlpha->resource.get() : nullptr },
+		TransitionResources(commands, { (low ? eye.lowColor : eye.color)->resource.get(), (low ? eye.lowDepth : eye.depth)->resource.get(), motion->resource.get(), (low ? eye.lowOutput : eye.output)->resource.get(), eye.materialMask ? eye.materialMask->resource.get() : nullptr },
 			enter);
 	}
 
-	/** @brief Moves a model's color, depth, motion, output and optional protection alpha between the D3D11 owner state and what the model reads and writes. */
+	/** @brief Moves a model's color, depth, motion, output and optional control mask between the D3D11 owner state and what the model reads and writes. */
 	void TransitionResources(ID3D12GraphicsCommandList* commands, const std::array<ID3D12Resource*, 5>& resources, bool enter)
 	{
 		const D3D12_RESOURCE_STATES states[5]{
@@ -1052,7 +1056,7 @@ struct NeuralRendering::Impl
 		interop.Drain();
 		runtime.ResetFeature(NR::kSbsSlot);
 		sbsHost = {};
-		sbsAlpha.reset();
+		sbsMask.reset();
 		sbsWidth = sbsHeight = 0;
 	}
 
@@ -1104,9 +1108,9 @@ struct NeuralRendering::Impl
 	bool EvaluateSbs(ID3D12GraphicsCommandList* commands, const NR::Tuning& tuning, NR::Diagnostics::Frame& diagnostic)
 	{
 		auto& host = eyes[0];
-		auto* alpha = materialStrengthInFlight && sbsAlpha ? sbsAlpha->resource.get() : nullptr;
+		auto* mask = materialMaskInFlight && sbsMask ? sbsMask->resource.get() : nullptr;
 		const std::array<ID3D12Resource*, 5> resources{ sbsHost.color->resource.get(), sbsHost.depth->resource.get(),
-			sbsHost.motion->resource.get(), sbsHost.output->resource.get(), alpha };
+			sbsHost.motion->resource.get(), sbsHost.output->resource.get(), mask };
 		TransitionResources(commands, resources, true);
 		const uint32_t modelWidth = lowWidth ? lowWidth : width, modelHeight = lowWidth ? lowHeight : height;
 		const NR::GuideRegion whole{ 0, 0, sbsWidth, sbsHeight };
@@ -1116,7 +1120,7 @@ struct NeuralRendering::Impl
 		guides.motionScaleX = useResolutionMotionScale ? static_cast<float>(modelWidth) : 1.0f;
 		guides.motionScaleY = useResolutionMotionScale ? static_cast<float>(modelHeight) : 1.0f;
 		guides.depthInverted = globals::features::reverseZ.IsActive();
-		const NR::ProtectionResources protection{ alpha, alpha ? sbsHost.color->resource.get() : nullptr };
+		const NR::ProtectionResources protection{ mask };
 		const bool ok = runtime.Evaluate(commands, NR::kSbsSlot, sbsHost.color->resource.get(), sbsHost.depth->resource.get(),
 			sbsHost.motion->resource.get(), sbsHost.output->resource.get(), protection, sbsWidth, sbsHeight, guides, host.frame, tuning);
 		diagnostic.result[0] = host.frame.result;
@@ -1287,60 +1291,64 @@ struct NeuralRendering::Impl
 	}
 
 	/**
-	 * @brief Builds each eye's DLSSNR.UIAlpha from the Masks2 category lane for this frame.
+	 * @brief Builds each eye's DLSSNR.ControlMask from the Masks2 category lane for this frame.
 	 * @param masks2 The deferred Masks2 SRV the categories are decoded from.
-	 * @param strengths The per-category protection and edge softness CategoryAlphaCS.hlsl applies.
-	 * @return False on a shader or texture failure; the caller then binds no protection.
+	 * @param strengths The per-category strengths, structure strengths and edge softness CategoryMaskCS.hlsl applies.
+	 * @return False on a shader or texture failure; the caller then binds no mask.
 	 */
-	bool BuildMaterialAlpha(ID3D11ShaderResourceView* masks2, const NR::MaterialStrength::Values& strengths)
+	bool BuildMaterialMask(ID3D11ShaderResourceView* masks2, const NR::MaterialStrength::Values& strengths)
 	{
-		CS_GPU_PASS("Upscaling::NRMaterialAlpha");
-		const bool edits = NR::MaterialStrength::HasEdits(strengths);
-		auto* shader = edits ? materialAlphaShader.Get(L"Data/Shaders/Upscaling/NeuralRendering/CategoryAlphaCS.hlsl",
-								   {}, "cs_5_0", "main", "NeuralRendering::CategoryAlpha CS") :
+		CS_GPU_PASS("Upscaling::NRMaterialMask");
+		const bool edits = NR::MaterialStrength::HasMaskEdits(strengths);
+		auto* shader = edits ? materialMaskShader.Get(L"Data/Shaders/Upscaling/NeuralRendering/CategoryMaskCS.hlsl",
+								   {}, "cs_5_0", "main", "NeuralRendering::CategoryMask CS") :
 		                       nullptr;
 		if (edits && !shader)
 			return false;
 		try {
 			for (uint32_t i = 0; i < eyeCount; ++i) {
 				auto& eye = eyes[i];
-				if (!eye.materialAlpha) {
-					const auto name = eyeCount > 1 ? std::format("NeuralRendering::MaterialAlpha{}", i) : std::string("NeuralRendering::MaterialAlpha");
-					eye.materialAlpha = interop.CreateTexture(width, height, DXGI_FORMAT_R8_UNORM, name);
-					eye.materialAlphaIdentity = false;
+				if (!eye.materialMask) {
+					const auto name = eyeCount > 1 ? std::format("NeuralRendering::MaterialMask{}", i) : std::string("NeuralRendering::MaterialMask");
+					eye.materialMask = interop.CreateTexture(width, height, DXGI_FORMAT_R8G8B8A8_UNORM, name);
+					eye.materialMaskIdentity = false;
 				}
-				const auto update = NR::MaterialStrength::PlanAlphaUpdate(strengths, eye.materialAlphaIdentity);
-				if (update != NR::MaterialStrength::AlphaUpdate::kDraw) {
-					if (update == NR::MaterialStrength::AlphaUpdate::kClear) {
-						constexpr float zero[4]{};
-						context->ClearUnorderedAccessViewFloat(eye.materialAlpha->uav, zero);
-						eye.materialAlphaIdentity = true;
+				const auto update = NR::MaterialStrength::PlanMaskUpdate(strengths, eye.materialMaskIdentity);
+				if (update != NR::MaterialStrength::MaskUpdate::kDraw) {
+					if (update == NR::MaterialStrength::MaskUpdate::kClear) {
+						constexpr float identity[4]{ 1.0f, 1.0f, 1.0f, 1.0f };
+						context->ClearUnorderedAccessViewFloat(eye.materialMask->uav, identity);
+						eye.materialMaskIdentity = true;
 					}
 					continue;
 				}
-				eye.materialAlphaIdentity = false;
+				eye.materialMaskIdentity = false;
 				ClearPipeline();
-				categoryAlphaBuffer->Update(CategoryAlphaData{ width, height, i * width, strengths.edgeSoftness,
+				categoryMaskBuffer->Update(CategoryMaskData{ width, height, i * width, strengths.edgeSoftness,
 					{ strengths.strength[NR::MaterialStrength::kNone], strengths.strength[NR::MaterialStrength::kSkin],
 						strengths.strength[NR::MaterialStrength::kHair], strengths.strength[NR::MaterialStrength::kEyes] },
 					{ strengths.strength[NR::MaterialStrength::kFoliage], strengths.strength[NR::MaterialStrength::kLandscape],
-						strengths.strength[NR::MaterialStrength::kCloth], strengths.strength[NR::MaterialStrength::kMetal] } });
-				auto buffer = categoryAlphaBuffer->CB();
+						strengths.strength[NR::MaterialStrength::kCloth], strengths.strength[NR::MaterialStrength::kMetal] },
+					{ strengths.structure[NR::MaterialStrength::kNone], strengths.structure[NR::MaterialStrength::kSkin],
+						strengths.structure[NR::MaterialStrength::kHair], strengths.structure[NR::MaterialStrength::kEyes] },
+					{ strengths.structure[NR::MaterialStrength::kFoliage], strengths.structure[NR::MaterialStrength::kLandscape],
+						strengths.structure[NR::MaterialStrength::kCloth], strengths.structure[NR::MaterialStrength::kMetal] } });
+				auto buffer = categoryMaskBuffer->CB();
 				context->CSSetConstantBuffers(0, 1, &buffer);
 				context->CSSetShaderResources(0, 1, &masks2);
-				auto* output = eye.materialAlpha->uav;
+				auto* output = eye.materialMask->uav;
 				context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
 				context->CSSetShader(shader, nullptr, 0);
 				context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 				ClearPipeline();
 			}
 			if (sbsWidth) {
-				if (!sbsAlpha)
-					sbsAlpha = interop.CreateTexture(sbsWidth, sbsHeight, DXGI_FORMAT_R8_UNORM, "NeuralRendering::SBS MaterialAlpha");
+				if (!sbsMask)
+					sbsMask = interop.CreateTexture(sbsWidth, sbsHeight, DXGI_FORMAT_R8G8B8A8_UNORM, "NeuralRendering::SBS MaterialMask");
 				for (uint32_t i = 0; i < eyeCount; ++i) {
 					const auto& crop = sbsCrop[i];
 					const D3D11_BOX box{ crop.x, crop.y, 0, crop.x + crop.w, crop.y + crop.h, 1 };
-					context->CopySubresourceRegion(sbsAlpha->resource11, 0, i ? sbsCrop[0].w + kSbsGutterPixels : 0, 0, 0, eyes[i].materialAlpha->resource11, 0, &box);
+					context->CopySubresourceRegion(sbsMask->resource11, 0, i ? sbsCrop[0].w + kSbsGutterPixels : 0, 0, 0, eyes[i].materialMask->resource11, 0, &box);
 				}
 			}
 		} catch (...) {
@@ -1424,7 +1432,7 @@ struct NeuralRendering::Impl
 			diagnostics.FinishCapture(diagnostic.number);
 			return true;
 		}
-		materialStrengthInFlight = materialStrengthBound = materialStrengthComposite = false;
+		materialMaskInFlight = materialStrengthBound = materialStrengthComposite = false;
 		if (materialStrengthWanted) {
 			auto& degraded = lowRes ? materialCompositeDegraded : materialStrengthDegraded;
 			auto* lane = MaterialLane();
@@ -1434,11 +1442,17 @@ struct NeuralRendering::Impl
 			} else if (lowRes) {
 				materialStrengthBound = true;
 				materialStrengthComposite = NR::MaterialStrength::HasEdits(materialStrengths);
-			} else if (BuildMaterialAlpha(lane, materialStrengths)) {
-				materialStrengthInFlight = materialStrengthBound = true;
 			} else {
-				degraded = true;
-				logger::warn("[NeuralRendering] material strength unavailable: its shader or texture could not be created, so the whole frame is processed");
+				auto maskStrengths = materialStrengths;
+				if (!tuning.materialStrength)
+					maskStrengths.strength = NR::MaterialStrength::kDefaults;
+				if (BuildMaterialMask(lane, maskStrengths)) {
+					materialMaskInFlight = true;
+					materialStrengthBound = tuning.materialStrength;
+				} else {
+					degraded = true;
+					logger::warn("[NeuralRendering] material strength unavailable: its shader or texture could not be created, so the whole frame is processed");
+				}
 			}
 		}
 		context->CSSetShader(shader, nullptr, 0);
@@ -1586,10 +1600,7 @@ struct NeuralRendering::Impl
 						eye.frame.frameTimeMs = NR::SanitizeFrameTimeMs(eye.frame.frameTimeMs * gapScale);
 					}
 					const NR::ProtectionResources protection{
-						materialStrengthInFlight && eye.materialAlpha ? eye.materialAlpha->resource.get() : nullptr,
-						// A protected pixel is restored from the NR input itself, so the alpha and the
-						// backbuffer share the proxy colour domain the model works in.
-						materialStrengthInFlight ? eye.color->resource.get() : nullptr
+						materialMaskInFlight && eye.materialMask ? eye.materialMask->resource.get() : nullptr
 					};
 					const auto& modelColor = lowRes ? eye.lowColor : eye.color;
 					const auto& modelDepth = lowRes ? eye.lowDepth : eye.depth;
@@ -1614,7 +1625,7 @@ struct NeuralRendering::Impl
 			interop.End();
 		}
 		if (success)
-			materialStrengthInFlight = false;
+			materialMaskInFlight = false;
 		if (diagnostic.options & NR::Diagnostics::SerializeGPU)
 			interop.Drain();
 		diagnostic.submittedFence = interop.SubmittedFence();
@@ -1996,8 +2007,10 @@ NeuralRendering::Status NeuralRendering::GetStatus() const
 	snapshot.modelReconstructionFallback = modelReconstructionFallback.load(std::memory_order_relaxed);
 	const auto reuseMask = eyeReuseMask.load(std::memory_order_relaxed);
 	snapshot.eyeReuse = { (reuseMask & 1u) != 0, (reuseMask & 2u) != 0 };
-	for (size_t i = 0; i < snapshot.materialStrength.size(); ++i)
+	for (size_t i = 0; i < snapshot.materialStrength.size(); ++i) {
 		snapshot.materialStrength[i] = materialStrengthValues[i].load(std::memory_order_relaxed);
+		snapshot.materialStructure[i] = materialStructureValues[i].load(std::memory_order_relaxed);
+	}
 	snapshot.materialEdgeSoftness = materialEdgeSoftness.load(std::memory_order_relaxed);
 	snapshot.peripheralCompressionReason = peripheralCompressionReason.load(std::memory_order_relaxed);
 	return snapshot;
@@ -2315,8 +2328,30 @@ namespace
 			ImGui::PopID();
 			ImGui::TreePop();
 		}
-		if (tuning.materialStrength && !materialStrengthAvailable)
-			Util::Text::WrappedWarning("%s", T(TKEY("material_unavailable"), "Neural Rendering by material is unavailable this session, so the whole frame is processed. Check the log; restarting the game retries."));
+		if (ImGui::TreeNodeEx(T(TKEY("structure_by_material"), "Structure by Material"), ImGuiTreeNodeFlags_None)) {
+			ImGui::PushID("materialStructure");
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(T(TKEY("structure_by_material_tooltip"),
+					"Scales Neural Rendering's detail (structure) edit on each material: 0 removes that material's detail edit and 1 is the normal edit. Applies at full model size only and has no effect while the model runs reduced. While any material is reduced, NR's automatic mask is replaced by this material mask."));
+			const std::array<const char*, NR::MaterialStrength::kCount> structureLabels{
+				T(TKEY("material_else"), "Everything Else"), T(TKEY("category_skin"), "Skin"), T(TKEY("category_hair"), "Hair"),
+				T(TKEY("category_eyes"), "Eyes"), T(TKEY("category_foliage"), "Foliage"), T(TKEY("category_landscape"), "Landscape"),
+				T(TKEY("category_cloth"), "Cloth Gear"), T(TKEY("category_metal"), "Metal Gear")
+			};
+			const auto structureMembers = NR::Tuning::StructureMembers();
+			bool structureChanged = false;
+			for (uint32_t row = 1; row <= NR::MaterialStrength::kCount; ++row) {
+				const uint32_t category = row % NR::MaterialStrength::kCount;
+				structureChanged |= ImGui::SliderFloat(structureLabels[category], &(tuning.*structureMembers[category]),
+					NR::MaterialStrength::kMinStrength, NR::MaterialStrength::kMaxStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			}
+			if (structureChanged)
+				changed = true;
+			ImGui::PopID();
+			ImGui::TreePop();
+		}
+		if ((tuning.materialStrength || NR::MaterialStrength::HasStructureEdits(tuning.MaterialStrengths())) && !materialStrengthAvailable)
+			Util::Text::WrappedWarning("%s", T(TKEY("material_unavailable"), "Neural Rendering by material is unavailable this session, so the whole frame is processed. Check the log; Retry NR or restarting the game retries."));
 		if (ImGui::Checkbox(T(TKEY("material_map"), "Show Material Map"), &tuning.showMaterialMap))
 			changed = true;
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -2813,8 +2848,10 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 		materialStrengthAvailable.store(NR::MaterialStrength::IsAvailable(impl->lowWidth != 0,
 											materialStrengthRejected.load(std::memory_order_relaxed), impl->materialStrengthDegraded, impl->materialCompositeDegraded),
 			std::memory_order_relaxed);
-		for (size_t i = 0; i < materialStrengths.strength.size(); ++i)
+		for (size_t i = 0; i < materialStrengths.strength.size(); ++i) {
 			materialStrengthValues[i].store(materialStrengths.strength[i], std::memory_order_relaxed);
+			materialStructureValues[i].store(materialStrengths.structure[i], std::memory_order_relaxed);
+		}
 		materialEdgeSoftness.store(materialStrengths.edgeSoftness, std::memory_order_relaxed);
 	};
 	try {
@@ -2831,8 +2868,12 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 			resetHistory = true;
 		}
 		auto& work = *impl;
-		if (retry)
+		if (retry) {
 			work.peripheralResourcesFailed = false;
+			work.materialStrengthDegraded = work.materialCompositeDegraded = false;
+			work.materialMaskShader.Reset();
+			materialStrengthRejected.store(false, std::memory_order_relaxed);
+		}
 		const auto selected = diagnostics.Selected();
 		diagnostic.options = selected.options;
 		if (diagnostic.options != work.lastDiagnosticOptions) {
@@ -2870,7 +2911,7 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 			work.prepareColor.Reset();
 			work.prepareToneData.Reset();
 			work.compositeColor.Reset();
-			work.materialAlphaShader.Reset();
+			work.materialMaskShader.Reset();
 			work.downsampleLow.Reset();
 			work.expandLow.Reset();
 			for (auto& shader : work.expandRgb)
@@ -2931,9 +2972,10 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 		work.peripheralPlan = compression;
 		peripheralCompressionReason.store(static_cast<uint32_t>(compression.reason), std::memory_order_relaxed);
 		const bool providerRejected = materialStrengthRejected.load(std::memory_order_relaxed);
-		const bool materialStrengthWanted = effective.materialStrength && NR::MaterialStrength::IsAvailable(lowExtent.first != 0,
-																			  providerRejected, work.materialStrengthDegraded, work.materialCompositeDegraded);
-		const bool providerStrengthWanted = effective.materialStrength && !providerRejected && lowExtent.first == 0;
+		const bool maskWanted = effective.materialStrength || NR::MaterialStrength::HasStructureEdits(materialStrengths);
+		const bool materialStrengthWanted = (lowExtent.first != 0 ? effective.materialStrength : maskWanted) &&
+		                                    NR::MaterialStrength::IsAvailable(lowExtent.first != 0, providerRejected, work.materialStrengthDegraded, work.materialCompositeDegraded);
+		const bool providerStrengthWanted = maskWanted && !providerRejected && lowExtent.first == 0;
 		if (providerStrengthWanted != work.materialStrengthOn) {
 			recreate = resetHistory = true;
 			work.materialStrengthOn = providerStrengthWanted;
@@ -3077,9 +3119,9 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 
 bool NeuralRendering::RevertMaterialStrengthOnFailure(const char* detail)
 {
-	if (!impl->materialStrengthInFlight || impl->interop.DeviceRemoved())
+	if (!impl->materialMaskInFlight || impl->interop.DeviceRemoved())
 		return false;
-	impl->materialStrengthInFlight = false;
+	impl->materialMaskInFlight = false;
 	impl->materialStrengthBound = false;
 	materialStrengthRejected.store(true, std::memory_order_relaxed);
 	logger::warn("[NeuralRendering] material strength rejected ({}); Neural Rendering by material is off for this session", detail);

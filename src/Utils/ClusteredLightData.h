@@ -53,8 +53,8 @@ namespace ClusteredLighting
 		uint EnableParticleContactShadows;
 		uint ClusteredLightCount;
 		float SoftShadowScale;
-		float NativeShadowReach;
-		float NativeShadowFade;
+		uint TexelSizedSunShadows;
+		uint SmoothSunShadowEdges;
 		uint pad0;
 	};
 	static_assert(alignof(PerFrame) == 16 && sizeof(PerFrame) % 16 == 0);

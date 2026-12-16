@@ -49,6 +49,7 @@ static const float SnowNormalTilt = 0.6f;
 static const float SnowFadeSharpness = 10.0f;
 static const float SnowStretchReferenceSpeed = 120.0f;
 static const float SnowStretchMaximumScale = 4.0f;
+static const float SnowPointLightMinimumShare = 0.5f;
 static const float SnowAttachedSurfaceOffset = 0.1f;
 static const float SnowAlphaClipThreshold = 1.0f / 255.0f;
 static const uint SnowFlakeVerticesPerInstance = 6u;
@@ -62,6 +63,7 @@ struct VertexOutput
 	nointerpolation float3 Normal: TEXCOORD3;
 	nointerpolation uint AtlasIndex: TEXCOORD4;
 	nointerpolation float SurfacePhase: TEXCOORD5;
+	nointerpolation float3 PointLights: TEXCOORD7;
 #if defined(VR)
 	float ClipDistance: SV_ClipDistance0;
 	float CullDistance: SV_CullDistance0;
@@ -71,7 +73,7 @@ struct VertexOutput
 
 #if defined(VSHADER)
 #	if defined(TERMINAL_SNOW)
-#		include "PhysicalSnow/PhysicalSnowTerminal.hlsli"
+#		include "ScreenSpacePhysicalParticles/SnowTerminal.hlsli"
 StructuredBuffer<SnowTerminal> TerminalSnow : register(t0);
 #	else
 StructuredBuffer<float4> PositionAge : register(t0);
@@ -80,6 +82,7 @@ StructuredBuffer<float4> Appearance : register(t2);
 StructuredBuffer<float4> ContactData : register(t4);
 StructuredBuffer<uint> VisibleParticleIDs : register(t5);
 #	endif
+StructuredBuffer<float4> PointLightBuffer : register(t8);
 
 void BuildSurfaceFrame(float3 normal, out float3 right, out float3 up)
 {
@@ -102,6 +105,7 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 	VertexOutput output = (VertexOutput)0;
 #	if defined(TERMINAL_SNOW)
 	SnowTerminal snow = TerminalSnow[localIndex];
+	output.PointLights = PointLightBuffer[localIndex].xyz;
 	float4 positionAge = float4(snow.PositionBirth.xyz, max(CurrentTime - snow.PositionBirth.w, 0));
 	float4 velocityLifetime = float4(0, 0, 0, snow.NormalLifetime.w);
 	float4 appearance = snow.Appearance;
@@ -116,6 +120,7 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 	uint particleID = VisibleParticleIDs[VisibleSegmentBase + instanceID];
 	if (particleID >= ParticleCapacity)
 		return output;
+	output.PointLights = PointLightBuffer[particleID].xyz;
 
 	float4 positionAge = PositionAge[particleID];
 	float4 velocityLifetime = VelocityLifetime[particleID];
@@ -259,6 +264,7 @@ float4 PSMain(VertexOutput input) :
 		color = skylitColor;
 	}
 #	endif
+	color += albedo * SnowBrightness * input.PointLights * lerp(SnowPointLightMinimumShare, 1.0f, SnowTransmission) * SSPPColor::BRDFScale;
 	color = SSPPColor::ToSceneTarget(color, SceneGammaTarget);
 	return float4(color, alpha);
 }

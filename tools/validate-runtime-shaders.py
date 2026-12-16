@@ -4,6 +4,8 @@
 A runtime compile failure only disables its feature and logs an error, so this runs the same compiles offline:
 each shader flat and VR, with and without REVERSE_Z, the defines Util::CompileShader adds at runtime.
 Variants whose defines C++ builds dynamically come from .github/configs/runtime-shader-variants.json.
+A shader that C++ names but no job compiles (a path built from a constant, a lazy wrapper) is reported
+as UNSWEPT and fails the run until its entries are added there.
 
 Usage:
   python tools/validate-runtime-shaders.py [--shader-dir build/ALL/aio/Shaders | --from-source] [--fxc PATH] [--jobs N]
@@ -167,11 +169,19 @@ def build_jobs(shader_dir, config):
 
 
 def find_unswept(shader_dir, jobs, skip):
-    """Returns shaders that C++ names but no job compiles, such as ones compiled through a path constant."""
-    sources = "".join(source_texts())
+    """Returns shaders that C++ names but no job compiles, such as ones compiled through a path constant.
+
+    A file name only counts as named when no identifier character touches it, so aces.hlsl is not matched
+    inside a mention of ColorSpaces.hlsli.
+    """
+    sources = "\n".join(source_texts())
     swept = {shader.lower() for shader, _, _ in jobs} | {shader.lower() for shader in skip}
     found = (path.relative_to(shader_dir).as_posix() for path in shader_dir.rglob("*.hlsl"))
-    return sorted(r for r in found if "/" in r and r.lower() not in swept and r.rsplit("/", 1)[1] in sources)
+
+    def named(rel):
+        return re.search(rf"(?<!\w){re.escape(rel.rsplit('/', 1)[1])}(?!\w)", sources) is not None
+
+    return sorted(r for r in found if "/" in r and r.lower() not in swept and named(r))
 
 
 def compile_one(fxc, shader_dir, job):

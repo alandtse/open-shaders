@@ -45,9 +45,10 @@ class ShaderCacheManifestTests(unittest.TestCase):
     def test_companion_disable_retains_the_loaded_version(self):
         features = self.shaders / "Features"
         features.mkdir()
-        (features / "HorizonFix.ini").write_text("[Info]\nVersion = 1-0-0\n", encoding="utf-8")
-        builder.write_info_ini(self.cache, self.shaders, "2-19-0-0", "SE", disabled_stems={"HorizonFix"})
-        self.assertIn("[HorizonFix]\r\nEnabled = false\r\nVersion = 1-0-0",
+        (features / "Companion.ini").write_text("[Info]\nVersion = 1-0-0\n", encoding="utf-8")
+        with patch.object(builder, "DEFAULT_DISABLED_COMPANION_FEATURES", {"Companion"}):
+            builder.write_info_ini(self.cache, self.shaders, "2-19-0-0", "SE", disabled_stems={"Companion"})
+        self.assertIn("[Companion]\r\nEnabled = false\r\nVersion = 1-0-0",
                       (self.cache / "Info.ini").read_bytes().decode("utf-8-sig"))
 
     def test_key_matches_runtime_sort_values_and_trailing_space(self):
@@ -287,7 +288,7 @@ class ShaderCacheManifestTests(unittest.TestCase):
                 "LightLimitFix/ShadowDepthWarp.hlsl.main.d8a58076b46c6698ce274e3b8454b966.cso",
                 "LightLimitFix/ShadowDepthWarp.hlsl.main.50cb34692b86f03e13663e579effc60f.pso",
                 "PostProcessing/fullscreen.hlsli.FullscreenTriangleVS.37e145e9968eeaa18b7353f4433df46f.vso",
-                "ViewAtmosphere/Composite.cs.hlsl.main.516bfeae96a9affa7afaf06fc0b51420.cso"):
+                "ViewAtmosphere/Composite.cs.hlsl.main.e03356bc74ca0b3066e79da3ea09d12f.cso"):
             self.assertIn(path, requests.keys())
         self.assertFalse(any(path.startswith("VR/") for path in requests))
 

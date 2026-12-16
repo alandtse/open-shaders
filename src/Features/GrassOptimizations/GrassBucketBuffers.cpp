@@ -1,5 +1,6 @@
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
+#include "Features/Wind/Wind.h"
 #include "Utils/Game.h"
 
 #include <bit>
@@ -139,7 +140,8 @@ bool GrassOptimizations::UploadCullBucketConstants(ID3D11DeviceContext* ctx)
 		};
 
 		data.cull = cull;
-		cullEntries.push_back({ .cull = cull });
+		const float2 stormTimers = globals::features::wind.GetGrassStormTimers(timeBase, prevTimeBase, draw.wavePeriod);
+		cullEntries.push_back({ .cull = cull, .stormTimer = stormTimers.x, .stormPrevTimer = stormTimers.y });
 		++slot;
 	}
 

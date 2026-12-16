@@ -138,6 +138,19 @@ Deliberately not `rerere.autoupdate true`: autoupdate both replays a cached reso
 
 Caches live in `.git/rr-cache/` and aren't pushed, so each maintainer builds their own. CI runners start with empty caches every run and benefit nothing from rerere — only the maintainers doing the merges locally see the time savings.
 
+## VR checks after a sync
+
+Upstream writes new code against the flat game, and a clean merge brings it in unchanged. Before merging the sync PR, search the incoming diff for the four patterns that break the side-by-side VR target:
+
+- `graphicsState->screenWidth` / `screenHeight`: in VR these are the desktop preview window, not the headset target. Size a pass from the dimensions of its own input or output target. `globals::state->screenSize` is the full target in most passes, but under PerfMode it is the render resolution, so upscaler output sizes come from the display size instead. `Util::EyeWidth()` gives one eye of the chosen target.
+- A hand-rolled `isVR ? 2 : 1` or `/ 2` for eye math: use `Util::EyeCount()` and `Util::EyeWidth()`. The lint only matches the ternary forms, so review a manual `/ 2` by hand.
+- `GetRuntimeData()` on `RendererShadowState`, `NiCamera`, `PlayerCamera` or `ImageSpaceManager` with no VR branch: VR lays these out differently (`NiCamera`, `PlayerCamera` and `ImageSpaceManager` put the flat data at offset 0), so the flat read lands on other fields. Use `GET_INSTANCE_MEMBER` or an `isVR ? GetVRRuntimeData() : GetRuntimeData()` branch. Other classes with a `GetVRRuntimeData()` (`BSShadowLight`, `BSShaderAccumulator`) are not linted; check their new reads by hand.
+- A bound against `RE::RENDER_TARGETS::kTOTAL` or `RE::RENDER_TARGETS_DEPTHSTENCIL::kTOTAL`: VR has more targets, and the VR sun shadow passes use depth targets 17 and 18, so the bound rejects them. Use `Util::GetRenderTargetCount()` or `Util::GetDepthStencilCount()`. A comparison for equality is fine.
+
+Also check any new screen-space rect, viewport or dispatch size: a rect projected with one view-projection matrix is only valid for that eye, so it needs one pass per eye with the eye index.
+
+`tests/test_architecture_lints.py` fails the sync PR on the preview-window size reads, the ternary eye-count forms, unbranched flat reads on those four classes and `kTOTAL` render-target bounds. A VR frame with the changed feature on is still the proof for sizing code; see [VR eye handling](vr-eye-handling.md).
+
 ## Inspecting what a sync did
 
 Each sync workflow run leaves a summary on the run page with:

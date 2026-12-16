@@ -94,6 +94,9 @@ public:
 	virtual bool SupportsVR() override { return true; };
 	virtual bool IsCore() const override { return true; };
 
+	/** @brief VR only: renders volumetric lighting once opaque depth is complete, so deferred draws such as particles are lit at their own depth. */
+	void RenderAfterOpaqueVR() const;
+
 	/**
 	 * @brief Creates a BSImagespaceShader wrapping a compute shader for volumetric lighting passes.
 	 * @param name The shader's internal name.
@@ -156,12 +159,6 @@ public:
 	struct CopyResource
 	{
 		static void thunk(ID3D11DeviceContext* a_this, ID3D11Resource* a_renderTarget, ID3D11Resource* a_renderTargetSource);
-		static inline REL::Relocation<decltype(thunk)> func;
-	};
-
-	struct RenderDepth
-	{
-		static void thunk();
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 

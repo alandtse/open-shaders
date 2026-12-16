@@ -54,7 +54,7 @@ namespace SIE
 		// (and can't slip past the per-call cycle guard).
 		std::string key = Util::PathToUtf8(path.lexically_normal());
 #ifdef _WIN32
-		std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		key = Util::ToLowerAscii(key);
 #endif
 		return key;
 	}

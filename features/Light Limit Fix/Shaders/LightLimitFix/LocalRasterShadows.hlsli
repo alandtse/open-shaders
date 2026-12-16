@@ -1,3 +1,20 @@
+// Bilinear-weighted compare (one Gather, fractional-texel lerp) so a lone tap
+// has smooth edges instead of the four-step box of SampleShadowGather.
+float BilinearCompare(float4 samples, float receiverDepth, float2 weight)
+{
+	float4 lit = float4(samples > receiverDepth);
+	return lerp(lerp(lit.w, lit.z, weight.x), lerp(lit.x, lit.y, weight.x), weight.y);
+}
+
+// Gather coordinate of the 2x2 footprint bilinear filtering reads around uv.
+float2 BilinearGatherUV(float2 uv, float2 size, out float2 weight)
+{
+	float2 texelPosition = uv * size - 0.5;
+	weight = frac(texelPosition);
+	return (floor(texelPosition) + 1.0) / size;
+}
+
+#if !defined(NATIVE_LLF)
 float SampleShadowGather(uint shadowIndex, float2 uv, float receiverDepth)
 {
 	float4 samples = ShadowMaps.GatherRed(LinearSampler, float3(uv, shadowIndex));
@@ -100,36 +117,23 @@ float4 GatherShadowDepths(uint shadowIndex, float2 uv, bool useAtlas, float4 atl
 	return depths;
 }
 
-// Bilinear-weighted compare (one Gather, fractional-texel lerp) so a lone tap
-// has smooth edges instead of the four-step box of SampleShadowGather.
-float BilinearCompare(float4 samples, float receiverDepth, float2 weight)
-{
-	float4 lit = float4(samples > receiverDepth);
-	return lerp(lerp(lit.w, lit.z, weight.x), lerp(lit.x, lit.y, weight.x), weight.y);
-}
-
 // Single smooth tap through either storage; uv is full-slice space.
 float SampleShadowTapBilinear(uint shadowIndex, float2 uv, float depth, bool useAtlas, float4 atlasRect, float tileScale, float2 clampLo, float2 clampHi)
 {
 	float width, height, slices;
-	float2 tapUV;
 	float4 samples;
-	float2 texelPosition;
+	float2 weight;
 	[branch] if (useAtlas)
 	{
 		ShadowAtlasTex.GetDimensions(width, height);
-		tapUV = AtlasUV(uv, atlasRect, clampLo, clampHi);
-		texelPosition = tapUV * float2(width, height) - 0.5;
-		samples = ShadowAtlasTex.GatherRed(LinearSampler, (floor(texelPosition) + 1.0) / float2(width, height));
+		samples = ShadowAtlasTex.GatherRed(LinearSampler, BilinearGatherUV(AtlasUV(uv, atlasRect, clampLo, clampHi), float2(width, height), weight));
 	}
 	else
 	{
 		ShadowMaps.GetDimensions(width, height, slices);
-		tapUV = TileUV(uv, tileScale, clampLo.x, clampHi.x);
-		texelPosition = tapUV * float2(width, height) - 0.5;
-		samples = ShadowMaps.GatherRed(LinearSampler, float3((floor(texelPosition) + 1.0) / float2(width, height), shadowIndex));
+		samples = ShadowMaps.GatherRed(LinearSampler, float3(BilinearGatherUV(TileUV(uv, tileScale, clampLo.x, clampHi.x), float2(width, height), weight), shadowIndex));
 	}
-	return BilinearCompare(samples, depth, frac(texelPosition));
+	return BilinearCompare(samples, depth, weight);
 }
 
 // sampleCount: 1 = one bilinear tap at the center, anything else = the 8-tap rotated kernel.
@@ -403,3 +407,4 @@ float GetRasterLightShadow(Light light, float3 worldPositionWS, float2x2 rotatio
 	}
 	return result;
 }
+#endif

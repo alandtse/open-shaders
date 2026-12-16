@@ -3,7 +3,7 @@
 #include "Common/NativeLightShadowSlot.hlsli"
 
 #ifdef NATIVE_LLF
-#	include "Common/NativeShadowVisibilityABI.hlsli"
+#	include "Common/NativeShadowRT.hlsli"
 #	define NATIVE_LIGHT_REGISTER_IMPL(slot) t##slot
 #	define NATIVE_LIGHT_REGISTER(slot) NATIVE_LIGHT_REGISTER_IMPL(slot)
 Texture2DArray<uint> NativeLightShadowWords : register(NATIVE_LIGHT_REGISTER(NATIVE_LIGHT_VISIBILITY_SLOT));
@@ -52,8 +52,8 @@ bool NativeLightVisibility(uint index, NativeVisibilityContext context, out floa
 // The per-light mask stores quantized occlusion; preserve the existing radius fade.
 float NativeSurfaceShadowStrength(float distance, float radius)
 {
-	const float reach = radius * SharedData::lightLimitFixSettings.NativeShadowReach;
-	return saturate((reach - distance) / max(reach * SharedData::lightLimitFixSettings.NativeShadowFade, 1e-4f));
+	const float reach = radius * kNativeSurfaceShadowReach;
+	return saturate((reach - distance) / max(reach * kRayTracedFade, 1e-4f));
 }
 #else
 struct NativeVisibilityContext

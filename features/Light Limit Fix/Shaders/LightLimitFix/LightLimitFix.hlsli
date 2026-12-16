@@ -1,5 +1,9 @@
 
 #include "Common/Game.hlsli"
+#include "Common/Math.hlsli"
+#if defined(PSHADER)
+#	include "Common/PBRMath.hlsli"
+#endif
 #include "Common/ShadowCoverage.hlsli"
 #include "LightLimitFix/Attenuation.hlsli"
 
@@ -180,9 +184,62 @@ namespace LightLimitFix
 	Texture2D<float> ShadowAtlasTex : register(t104);
 	Texture2DArray<float> DirectionalShadowCascades : register(t99);
 
+#include "LightLimitFix/LocalRasterShadows.hlsli"
+
+	static const float TexelPCFRadius = 2.0;
+	static const float TexelNormalOffset = 1.5;
+	static const float TexelDepthBias = 0.25;
+
+	float SampleDirectionalCascade(uint cascade, float3 positionWS, float3 surfaceNormal, float2x2 rotationMatrix)
+	{
+		const float4x4 shadowProj = DirectionalShadowLights[0].ShadowProj[cascade];
+		float radius = PCFRadius2D;
+		float bias = DirectionalBias;
+		float width, height, slices;
+		DirectionalShadowCascades.GetDimensions(width, height, slices);
+		if (SharedData::lightLimitFixSettings.TexelSizedSunShadows) {
+			const float texelWorld = 1.0 / max(length(shadowProj[0].xyz) * width, EPSILON_DIVISION);
+			const float3 towardSun = -normalize(shadowProj[2].xyz);
+			const float facing = dot(surfaceNormal, towardSun);
+			const float sinSun = sqrt(saturate(1.0 - facing * facing));
+			positionWS += (facing < 0.0 ? -surfaceNormal : surfaceNormal) * (texelWorld * TexelNormalOffset * sinSun);
+			radius = TexelPCFRadius / width;
+			bias = texelWorld * TexelDepthBias * length(shadowProj[2].xyz);
+		}
+
+		float3 positionLS = mul(shadowProj, float4(positionWS, 1)).xyz;
+		positionLS.z -= bias;
+
+		float shadow = 0.0;
+		[loop] for (int i = 0; i < 8; i++)
+		{
+			float2 sampleOffset = mul(Random::SpiralSampleOffsets8[i], rotationMatrix);
+			float2 sampleUV = positionLS.xy + sampleOffset * radius;
+			if (SharedData::lightLimitFixSettings.SmoothSunShadowEdges) {
+				float2 weight;
+				float2 gatherUV = BilinearGatherUV(saturate(sampleUV), float2(width, height), weight);
+				shadow += BilinearCompare(DirectionalShadowCascades.GatherRed(LinearSampler, float3(gatherUV, cascade)), positionLS.z, weight);
+			} else {
+				shadow += dot(float4(DirectionalShadowCascades.GatherRed(LinearSampler, float3(saturate(sampleUV), cascade)) > positionLS.z), 0.25);
+			}
+		}
+		return shadow / 8.0;
+	}
+
+	// Geometric normal for the texel-sized normal offset. Uses derivatives, so call it from uniform control flow.
+	float3 GetSunShadowNormal(float3 worldPosition)
+	{
+		float3 normal = 0.0;
+#if defined(PSHADER)
+		if (SharedData::lightLimitFixSettings.TexelSizedSunShadows)
+			normal = PBR::GetThinSurfaceFaceNormal(worldPosition, -worldPosition, 0.0);
+#endif
+		return normal;
+	}
+
 	// LLF has directional data only for cascades 0/1. The engine mask can be
 	// stale or zeroed under LLF, so pixels past cascade 1 must fade to lit.
-	float GetDirectionalShadow(float3 worldPosition, float3 worldPositionWS, float2x2 rotationMatrix, uint eyeIndex, out float llfCoverage, out float nativeContactWeight)
+	float GetDirectionalShadowWithNormal(float3 worldPosition, float3 worldPositionWS, float3 surfaceNormal, float2x2 rotationMatrix, uint eyeIndex, out float llfCoverage, out float nativeContactWeight)
 	{
 		llfCoverage = 0.0;
 		nativeContactWeight = 1.0;
@@ -220,46 +277,22 @@ namespace LightLimitFix
 		uint primaryCascade = cascadeSelect;
 		bool needsBlending = (cascadeSelect > 0.0) && (cascadeSelect < 1.0);
 
-		// Transform ray to light space for primary cascade
-		float3 positionLS = mul(DirectionalShadowLights[0].ShadowProj[primaryCascade], float4(worldPositionWS, 1)).xyz;
-		positionLS.z -= DirectionalBias;
-
-		// Sample primary cascade
-		float shadow = 0.0;
-
-		[loop] for (int i = 0; i < 8; i++)
-		{
-			float2 sampleOffset = mul(Random::SpiralSampleOffsets8[i], rotationMatrix);
-			float2 sampleUV = positionLS.xy + sampleOffset * PCFRadius2D;
-			shadow += dot(float4(DirectionalShadowCascades.GatherRed(LinearSampler, float3(saturate(sampleUV), primaryCascade)) > positionLS.z), 0.25);
-		}
-
-		shadow /= 8.0;
+		float shadow = SampleDirectionalCascade(primaryCascade, worldPositionWS, surfaceNormal, rotationMatrix);
 
 		// Blend with secondary cascade if needed
 		[branch] if (needsBlending)
 		{
-			uint secondaryCascade = 1 - primaryCascade;
-
-			positionLS = mul(DirectionalShadowLights[0].ShadowProj[secondaryCascade], float4(worldPositionWS, 1)).xyz;
-			positionLS.z -= DirectionalBias;
-
-			float shadowBlend = 0.0;
-
-			[loop] for (int i = 0; i < 8; i++)
-			{
-				float2 sampleOffset = mul(Random::SpiralSampleOffsets8[i], rotationMatrix);
-				float2 sampleUV = positionLS.xy + sampleOffset * PCFRadius2D;
-				shadowBlend += dot(float4(DirectionalShadowCascades.GatherRed(LinearSampler, float3(saturate(sampleUV), secondaryCascade)) > positionLS.z), 0.25);
-			}
-
-			shadowBlend /= 8.0;
-
+			float shadowBlend = SampleDirectionalCascade(1 - primaryCascade, worldPositionWS, surfaceNormal, rotationMatrix);
 			shadow = lerp(shadow, shadowBlend, cascadeSelect);
 		}
 
 		// Within cascade 1's far edge, fade LLF's PCF out before data ends.
 		return lerp(shadow, 1.0, fadeFactor);
+	}
+
+	float GetDirectionalShadow(float3 worldPosition, float3 worldPositionWS, float2x2 rotationMatrix, uint eyeIndex, out float llfCoverage, out float nativeContactWeight)
+	{
+		return GetDirectionalShadowWithNormal(worldPosition, worldPositionWS, GetSunShadowNormal(worldPosition), rotationMatrix, eyeIndex, llfCoverage, nativeContactWeight);
 	}
 
 	float GetDirectionalShadow(float3 worldPosition, float3 worldPositionWS, float2x2 rotationMatrix, uint eyeIndex, out float llfCoverage)
@@ -277,8 +310,4 @@ namespace LightLimitFix
 		float nativeContactWeight;
 		return GetDirectionalShadow(worldPosition, worldPositionWS, rotationMatrix, eyeIndex, llfCoverage, nativeContactWeight);
 	}
-
-#if !defined(NATIVE_LLF)
-#	include "LightLimitFix/LocalRasterShadows.hlsli"
-#endif
 }

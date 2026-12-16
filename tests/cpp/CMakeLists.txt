@@ -95,6 +95,7 @@ add_executable(
     test_rain_texture_footprint.cpp
     test_rain_math.cpp
     test_llf_sanitize.cpp
+    test_llf_sun_shadows.cpp
     test_litregion.cpp
     test_interior_sun_intensity.cpp
     test_litcap.cpp
@@ -169,6 +170,8 @@ add_executable(
     test_furinertiaspring.cpp
     test_region.cpp
     test_bound_points.cpp
+    test_interior_sun_depth_extension.cpp
+    test_screen_rect.cpp
     test_region_overlay.cpp
     test_tablabel.cpp
     test_imguilayout.cpp

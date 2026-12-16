@@ -37,7 +37,7 @@ namespace NativeLLF
 		void EndGeometry(RE::BSRenderPass* pass);
 		bool PublishLights(uint32_t frame);
 
-		ClusteredLighting::PerFrame common{ .SunLitHair = 1u, .NativeShadowReach = DX12Native::kNativeSurfaceShadowReach, .NativeShadowFade = DX12Native::kRayTracedFade };
+		ClusteredLighting::PerFrame common{ .SunLitHair = 1u, .TexelSizedSunShadows = 1u, .SmoothSunShadowEdges = 1u };
 		ClusteredLighting::StrictLightDataCB geometry{};
 		Util::LastUpload<ClusteredLighting::StrictLightDataCB> uploadedGeometry;
 		DX12Native::NativeClusters clusters;

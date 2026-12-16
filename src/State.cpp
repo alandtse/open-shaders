@@ -81,6 +81,58 @@ static thread_local std::vector<TracyCZoneCtx> s_tracyPerfZones;
 #endif
 static thread_local std::vector<bool> s_perfEventEmitted;
 
+namespace
+{
+	class LoadingMenuEvents final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
+	{
+	public:
+		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
+		{
+			if (event && event->menuName == RE::LoadingMenu::MENU_NAME) {
+				{
+					std::scoped_lock lock(mutex);
+					pending.push_back(event->opening);
+				}
+				Feature::NotifyLoadingMenuEvent(event->opening);
+			}
+			return RE::BSEventNotifyControl::kContinue;
+		}
+
+		std::vector<bool> TakePending()
+		{
+			std::scoped_lock lock(mutex);
+			return std::exchange(pending, {});
+		}
+
+	private:
+		std::mutex mutex;
+		std::vector<bool> pending;
+	};
+
+	LoadingMenuEvents loadingMenuEvents;
+}
+
+void State::RegisterSceneTransitions()
+{
+	if (auto* ui = globals::game::ui)
+		ui->AddEventSink<RE::MenuOpenCloseEvent>(&loadingMenuEvents);
+	else
+		logger::error("Cannot register scene transitions: UI event source not found");
+}
+
+void State::DispatchSceneTransitions()
+{
+	// Never invalidate caches between shadow and world passes in one frame.
+	if (!sceneTransitionFrame.IsNewFrame(frameCount))
+		return;
+
+	for (bool opening : loadingMenuEvents.TakePending()) {
+		isLoadingMenuOpen = opening;
+		logger::debug("Dispatching loading menu {} on frame {}", opening ? "open" : "close", frameCount);
+		Feature::ForEachLoadedFeature("OnSceneTransitionReset", [opening](Feature* feature) { feature->OnSceneTransitionReset(opening); });
+	}
+}
+
 void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 {
 	constexpr auto additiveLighting = static_cast<uint32_t>(State::ExtraShaderDescriptors::AdditiveLighting);
@@ -256,7 +308,8 @@ void State::Draw(bool a_isCompute)
 			volumetricShadows.SetShaderResources(context);
 		}
 
-		if (globals::features::treeWind.loaded) {
+		// Dispatches keep the last graphics shader in currentShader, and their compute shaders read no wind
+		if (globals::features::treeWind.loaded && !a_isCompute) {
 			CS_DRAW_ZONE("TreeWind::SetShaderResources");
 			globals::features::treeWind.SetShaderResources(context);
 		}
@@ -837,7 +890,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 				if (ec)
 					logger::warn("Could not determine install state for feature '{}': {}", featureName, ec.message());
 				feature->installed = ec || iniExists;
-				if (featureName == "LightLimitFix" && globals::features::dx12Control.UsesNativeLLF()) {
+				if (Feature::IsFeatureReplaced(featureName, Feature::ReplacementState::Effective)) {
 					feature->loaded = false;
 					continue;
 				}
@@ -854,7 +907,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 					logger::info("Feature '{}' is disabled at boot.", featureName);
 				}
 			} catch (const std::exception& e) {
-				if (feature == &globals::features::dx12Control && !globals::features::dx12Control.UsesNativeLLF())
+				if (!feature->GetFeatureReplacements().empty() && !feature->HasActiveFeatureReplacements())
 					feature->loaded = false;
 				feature->failedLoadedMessage = feature->failedLoadedMessage.empty() ?
 				                                   (feature->GetDisplayName() + " failed to load. Check OpenShaders.log") :
@@ -1729,7 +1782,7 @@ void State::SaveToJson(nlohmann::json& settings)
 	// Save feature settings
 	for (auto* feature : Feature::GetFeatureList()) {
 		const std::string featureSettingsName = feature->GetName();
-		if (feature->GetShortName() == "LightLimitFix" && globals::features::dx12Control.UsesNativeLLF()) {
+		if (Feature::IsFeatureReplaced(feature->GetShortName(), Feature::ReplacementState::Effective)) {
 			if (!settings.contains(featureSettingsName) || !settings[featureSettingsName].is_object()) {
 				const auto& base = SettingsOverrideManager::GetSingleton()->GetBaseSettings();
 				settings[featureSettingsName] = base.value(featureSettingsName, json::object());
@@ -1974,7 +2027,7 @@ void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 		MarkSettingsSaved();
 }
 
-bool State::SaveCoreSettings(std::span<const std::string_view> paths)
+bool State::SaveCoreSettings(std::span<const std::string_view> paths, bool force)
 {
 	const auto configPath = GetConfigPath(ConfigMode::USER);
 	std::error_code ec;
@@ -1991,7 +2044,7 @@ bool State::SaveCoreSettings(std::span<const std::string_view> paths)
 		const json::json_pointer pointer{ std::string(path) };
 		if (!current.contains(pointer))
 			continue;
-		if (!saved->contains(pointer) || saved->at(pointer) != current.at(pointer))
+		if (force || !saved->contains(pointer) || saved->at(pointer) != current.at(pointer))
 			patch[pointer] = current.at(pointer);
 		if (!std::ranges::contains(SELF_SAVING_SETTINGS, path))
 			trackedFields[pointer] = true;
