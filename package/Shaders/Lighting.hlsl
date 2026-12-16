@@ -3189,10 +3189,12 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float3 worldPositionWS = input.WorldPosition.xyz + worldPositionOffset;
 
 	float windowVisibility = 1.0;
+	bool hasWindowShadows = false;
 	if (SharedData::InInterior && SharedData::HasDirectionalShadows) {
 		uint width, height;
 		WindowShadow::NearEntry.GetDimensions(width, height);
-		if (width != 0) {
+		hasWindowShadows = width != 0;
+		if (hasWindowShadows) {
 			DirectionalShadowLightData sun = DirectionalShadowLights[0];
 			float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(input.WorldPosition.xyz, eyeIndex));
 			windowVisibility = 0.0;
@@ -3391,7 +3393,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif
 
 	dirDetailedShadow = min(dirDetailedShadow * detailedWindowWeight, windowVisibility);
-	dirSoftShadow = min(dirSoftShadow * softWindowWeight, windowVisibility);
+	// Filtered moments mix window bars with deeper casters and can leak light through both.
+	dirSoftShadow = min(dirSoftShadow * softWindowWeight, hasWindowShadows ? dirDetailedShadow : windowVisibility);
 
 	float3 diffuseColor = 0.0.xxx;
 	float3 specularColor = 0.0.xxx;
