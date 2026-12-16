@@ -703,9 +703,9 @@ namespace ShadowCasterManager
 	/// staged promotion exists, because the sampled tile is then not the one being rendered.
 	void InvalidateSlotTileContent(int32_t poolSlot);
 
-	/// Pairs the sampled tile with the light's matrix and radius of this redraw at the next upload. No-op while a staged
-	/// promotion exists, as above.
-	void RefreshSlotBakeSnapshot(int32_t poolSlot);
+	/// Pairs the sampled tile with the light's matrix and radius of this redraw at the next upload, when a_seedWarped put it
+	/// there. No-op while a staged promotion exists, as above.
+	void RefreshSlotBakeSnapshot(int32_t poolSlot, bool a_seedWarped);
 
 	// --- Static/dynamic split cache (parallel static depth atlas) ------------
 

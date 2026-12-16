@@ -482,6 +482,21 @@ namespace ShadowCasterManager
 		return std::min(a_shadowLightCount, std::max(a_slices - 1, 0));
 	}
 
+	/// World-to-light matrix (row vectors) of a light that has moved by the offset given since a_proj.
+	inline void MoveLightProjection(const float (&a_proj)[16], float a_x, float a_y, float a_z, float (&a_out)[16]) noexcept
+	{
+		std::copy(std::begin(a_proj), std::end(a_proj), std::begin(a_out));
+		for (int i = 0; i < 4; ++i)
+			a_out[12 + i] -= a_x * a_proj[i] + a_y * a_proj[4 + i] + a_z * a_proj[8 + i];
+	}
+
+	/// True when a composite draw that ended early leaves the sampled tile at this redraw's pose: only a reprojected seed has
+	/// it, and a staged promotion is not the sampled tile.
+	inline constexpr bool TrippedDrawMovesSnapshot(bool a_seedWarped, bool a_tileValid, bool a_staged) noexcept
+	{
+		return a_seedWarped && a_tileValid && !a_staged;
+	}
+
 	/// Rotation whose X column, a paraboloid shadow camera's view axis, is the direction given, kept upright; false under one unit.
 	inline bool FacingRotation(float a_x, float a_y, float a_z, float (&a_out)[3][3]) noexcept
 	{

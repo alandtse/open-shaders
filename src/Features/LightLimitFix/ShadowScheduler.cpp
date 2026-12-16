@@ -590,9 +590,9 @@ namespace ShadowCasterManager
 		bool bakePinned = false;  ///< baked from the rest origin of the Pinned flicker mode
 		RE::NiMatrix3 bakeRot{};  ///< light rotation the static tile was baked at
 		float bakeRadius = 0.0f;
-		float bakeInvProj[16]{};         ///< light-to-world matrix the static tile was baked with
-		DirectX::XMFLOAT4X4 bakeProj{};  ///< its inverse, world to light
-		RE::NiPoint3 bakeCameraPos{};    ///< where the shadow camera stood for both
+		float bakeInvProj[16]{};       ///< light-to-world matrix the static tile was baked with
+		float bakeProj[16]{};          ///< its inverse, world to light
+		RE::NiPoint3 bakeCameraPos{};  ///< where the shadow camera stood for both
 		bool bakeInvProjValid = false;
 		bool bakePoseValid = false;
 		uint8_t poseRebakes = 0;       ///< pose-drift rebakes inside the current window
@@ -2228,8 +2228,8 @@ namespace ShadowCasterManager
 	static bool WarpIsVisible(RE::BSShadowLight* light, const SplitState& st, int32_t slot, bool beyondCopy);
 
 	/// Seeds the live tile with the cached static depth: reprojected to the live origin in the
-	/// warped flicker mode, otherwise copied (rescaled for radius drift).
-	static void SeedLiveTileFromStatic(int32_t slot, RE::BSShadowLight* light, const SplitState& st)
+	/// warped flicker mode, otherwise copied (rescaled for radius drift). True when reprojected.
+	static bool SeedLiveTileFromStatic(int32_t slot, RE::BSShadowLight* light, const SplitState& st)
 	{
 		if (TolerantSplit() && GetFlickerMode() == static_cast<int>(FlickerShadowModeEnum::Warped) && st.bakeInvProjValid && light->GetIsParabolicLight() &&
 			WarpIsVisible(light, st, slot, BakeBeyondCopyTolerance(light, st))) {
@@ -2237,14 +2237,15 @@ namespace ShadowCasterManager
 			RE::NiPoint3 livePos;
 			if (ni && GetShadowCameraPos(light, livePos)) {
 				// The engine writes the light's own matrix only as it draws the map: here that one still has the last redraw's pose.
-				const auto back = st.bakeCameraPos - livePos;
-				DirectX::XMFLOAT4X4 liveProj;
-				DirectX::XMStoreFloat4x4(&liveProj, DirectX::XMMatrixTranslation(back.x, back.y, back.z) * DirectX::XMLoadFloat4x4(&st.bakeProj));
-				if (WarpStaticTileToLive(slot, st.bakeInvProj, &liveProj.m[0][0], st.bakeRadius, ni->GetLightRuntimeData().radius.x, light->shadowMapCount == 2 ? 2u : 1u))
-					return;
+				const auto moved = livePos - st.bakeCameraPos;
+				float liveProj[16];
+				MoveLightProjection(st.bakeProj, moved.x, moved.y, moved.z, liveProj);
+				if (WarpStaticTileToLive(slot, st.bakeInvProj, liveProj, st.bakeRadius, ni->GetLightRuntimeData().radius.x, light->shadowMapCount == 2 ? 2u : 1u))
+					return true;
 			}
 		}
 		CopyStaticTileToLive(slot, StaticDepthScale(light, st));
+		return false;
 	}
 
 	// Run UpdateCamera + EnableLight + the validity scan in one SEH region: EnableLight can read a
@@ -4852,7 +4853,7 @@ namespace ShadowCasterManager
 							// A skipped bake leaves the static tile blank: drop the slot's static cache and re-arm.
 							if (rendered) {
 								MarkSlotStaticRendered(i, st.pendingHash, st.bakeSawStatic);  // atlas slot = source of truth
-								st.bakeInvProjValid = GetLightProjection(e.Light, &st.bakeProj.m[0][0], st.bakeInvProj) &&
+								st.bakeInvProjValid = GetLightProjection(e.Light, st.bakeProj, st.bakeInvProj) &&
 								                      GetShadowCameraPos(e.Light, st.bakeCameraPos);
 								st.bakeEpoch = s_casterClassEpoch;
 								st.bakeStale = false;
@@ -4898,9 +4899,10 @@ namespace ShadowCasterManager
 							const bool compositeKeepPrior = !composedContent &&
 							                                GetSlotTileTexels(i, liveTile) && liveTile.contentValid;
 							s_budget.BeginLight(e.Light, 1);
+							bool seedWarped = false;
 							if (compositeValid) {
 								if (!compositeKeepPrior)
-									SeedLiveTileFromStatic(i, e.Light, st);  // seed the tile with cached static depth
+									seedWarped = SeedLiveTileFromStatic(i, e.Light, st);  // seed the tile with cached static depth
 							} else {
 								if (!compositeKeepPrior)
 									ClearSlotTile(i);
@@ -4912,7 +4914,7 @@ namespace ShadowCasterManager
 							s_budget.EndLight(e.Light, 1);
 							if (!rendered && !compositeKeepPrior) {
 								if (compositeValid)
-									RefreshSlotBakeSnapshot(i);  // the seed moved the tile to this redraw's pose
+									RefreshSlotBakeSnapshot(i, seedWarped);
 								else
 									InvalidateSlotTileContent(i);
 							}

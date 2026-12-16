@@ -923,12 +923,12 @@ namespace ShadowCasterManager
 		}
 	}
 
-	void RefreshSlotBakeSnapshot(int32_t poolSlot)
+	void RefreshSlotBakeSnapshot(int32_t poolSlot, bool a_seedWarped)
 	{
 		if (!s_atlas.ready || poolSlot < 0 || static_cast<size_t>(poolSlot) >= s_atlas.slots.size())
 			return;
 		auto& slot = s_atlas.slots[poolSlot];
-		if (slot.tile.valid && !slot.pending.valid)
+		if (TrippedDrawMovesSnapshot(a_seedWarped, slot.tile.valid, slot.pending.valid))
 			slot.bakePending = true;
 	}
 
