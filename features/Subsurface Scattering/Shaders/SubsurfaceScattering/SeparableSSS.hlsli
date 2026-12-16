@@ -92,6 +92,21 @@
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
 
+/**
+ * Keeps a left-eye tap off the seam texel, where point sampling would read the right eye's first column.
+ * @param a_sampleCoord Tap position already clamped to the DR-rendered region.
+ * @param a_texcoordNonDR Pixel's own non-DR position, which selects the eye.
+ * @return The tap position; unchanged when not VR.
+ */
+float2 ClampTapToEye(float2 a_sampleCoord, float2 a_texcoordNonDR)
+{
+#if defined(VR)
+	if (a_texcoordNonDR.x < 0.5)
+		a_sampleCoord.x = min(a_sampleCoord.x, 0.5 * FrameBuffer::DynamicResolutionParams2.z - 0.5 * SharedData::BufferDim.z);
+#endif
+	return a_sampleCoord;
+}
+
 float4 SSSSBlurCS(
 	float2 texcoord,
 	float2 dir,
@@ -146,12 +161,7 @@ float4 SSSSBlurCS(
 		float2 sampleCoord = texcoord + offset;
 
 		// Clamp to the DR-rendered region to avoid sampling outside it.
-		sampleCoord = FrameBuffer::ClampDynamicResolutionAdjustedScreenPosition(sampleCoord, texcoordNonDR);
-#if defined(VR)
-		// The shared clamp ends the left eye on the seam, where point sampling reads the right eye's first texel.
-		if (texcoordNonDR.x < 0.5)
-			sampleCoord.x = min(sampleCoord.x, 0.5 * FrameBuffer::DynamicResolutionParams2.z - 0.5 * SharedData::BufferDim.z);
-#endif
+		sampleCoord = ClampTapToEye(FrameBuffer::ClampDynamicResolutionAdjustedScreenPosition(sampleCoord, texcoordNonDR), texcoordNonDR);
 
 		float3 color = ColorTexture.SampleLevel(PointSampler, sampleCoord, 0).rgb;
 
