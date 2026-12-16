@@ -1,5 +1,5 @@
 # devbench-api — header-only cross-plugin API for SKSE consumers.
-# Installs the MIT API header + its companion .cpp (compiled into the consumer via the
+# Installs the LGPL API header + its companion .cpp (compiled into the consumer via the
 # config's INTERFACE_SOURCES).
 #
 # Pinned to a published commit. devbench-api isn't in the official vcpkg registry, so
@@ -9,12 +9,12 @@
 vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO alandtse/devbench
-    REF 7a9f0c4a16b2fb9202e20de419ff0f0aeee18b10
-    SHA512 95ad248cf45b5e1234844a407033ae12001e481f267efd37a0e3873c8e2710235f0518ececcc0dd3a78cf66c0a38a192b169c67c6e9211030ade3eedc6249b87
+    REF ba00f48c6130f1f38ba94aff965da3cb1ef5cf3c
+    SHA512 6da5f4a7dec3273577db74515ab4a8a302e83672a9d5c5572211e5cc12213c21d0e76d2c044f18a10a2d924b75bf952412afb462523911912b90c4bc6ff5944f
     HEAD_REF main
 )
 
-# MIT API glue → header to include/, source to share/ (referenced by the config target).
+# LGPL API glue → header to include/, source to share/ (referenced by the config target).
 file(
     INSTALL "${SOURCE_PATH}/include/DevBenchAPI.h"
     DESTINATION "${CURRENT_PACKAGES_DIR}/include"
@@ -30,9 +30,9 @@ file(
     DESTINATION "${CURRENT_PACKAGES_DIR}/share/${PORT}"
 )
 
-# The API glue is MIT (not the GPL-3.0 plugin) — ship that as the port copyright.
+# The API glue is LGPL-3.0-or-later (not the GPL-3.0 plugin) — ship that as the port copyright.
 file(
-    INSTALL "${SOURCE_PATH}/include/DevBenchAPI.LICENSE.txt"
+    INSTALL "${SOURCE_PATH}/include/COPYING.LESSER"
     DESTINATION "${CURRENT_PACKAGES_DIR}/share/${PORT}"
     RENAME
     copyright
