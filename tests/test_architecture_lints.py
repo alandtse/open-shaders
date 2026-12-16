@@ -82,6 +82,21 @@ class ArchitectureLintTests(unittest.TestCase):
                     offenders.append(f"{relative}:{index + 1}")
         self.assertEqual(offenders, [])
 
+    def test_render_target_counts_are_not_flat_totals(self):
+        # VR has more render targets and depth stencils than flat (VR sun passes use depth targets 17 and 18), so
+        # a bound against kTOTAL rejects them: use Util::GetRenderTargetCount() / GetDepthStencilCount() (Utils/D3D.h).
+        # Equality against kTOTAL is a "none" marker, and kTOTAL is a real target in VR, so only bounds are flagged.
+        total = r"RE::RENDER_TARGETS(?:_DEPTHSTENCIL)?::kTOTAL"
+        idiom = re.compile(rf"(?:[<>]=?\s*{total}\b)|(?:\b{total}\s*[<>]=?)")
+        offenders = []
+        for path in sorted((ROOT / "src").rglob("*")):
+            if path.suffix not in {".cpp", ".h"}:
+                continue
+            for index, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines()):
+                if not line.lstrip().startswith("//") and idiom.search(line):
+                    offenders.append(f"{path.relative_to(ROOT).as_posix()}:{index + 1}")
+        self.assertEqual(offenders, [])
+
     def test_shaders_use_the_shared_eye_count(self):
         # A per-shader `#ifdef VR eyeCount = 2` duplicates kEyeCount in Common/StereoEye.hlsli.
         idiom = re.compile(r"(?:eyeCount|EyeCount)\s*=\s*[12]\s*;")
