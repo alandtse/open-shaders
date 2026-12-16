@@ -36,6 +36,18 @@ class ArchitectureLintTests(unittest.TestCase):
                 offenders.append(path.relative_to(ROOT).as_posix())
         self.assertEqual(offenders, [])
 
+    def test_screen_size_comes_from_the_render_target_not_graphics_state(self):
+        # In VR graphicsState->screenWidth/Height is the desktop preview window: use globals::state->screenSize.
+        idiom = re.compile(r"graphicsState\s*(?:->|\.)\s*screen(?:Width|Height)")
+        offenders = []
+        for path in sorted((ROOT / "src").rglob("*")):
+            if path.suffix not in {".cpp", ".h"}:
+                continue
+            code = "\n".join(line for line in path.read_text(encoding="utf-8", errors="replace").splitlines() if not line.lstrip().startswith("//"))
+            if idiom.search(code):
+                offenders.append(path.relative_to(ROOT).as_posix())
+        self.assertEqual(offenders, [])
+
     def test_shaders_use_the_shared_eye_count(self):
         # A per-shader `#ifdef VR eyeCount = 2` duplicates kEyeCount in Common/StereoEye.hlsli.
         idiom = re.compile(r"(?:eyeCount|EyeCount)\s*=\s*[12]\s*;")

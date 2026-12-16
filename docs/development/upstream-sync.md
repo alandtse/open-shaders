@@ -138,6 +138,17 @@ Deliberately not `rerere.autoupdate true`: autoupdate both replays a cached reso
 
 Caches live in `.git/rr-cache/` and aren't pushed, so each maintainer builds their own. CI runners start with empty caches every run and benefit nothing from rerere — only the maintainers doing the merges locally see the time savings.
 
+## VR checks after a sync
+
+Upstream writes new code against the flat game, and a clean merge brings it in unchanged. Before merging the sync PR, search the incoming diff for the two patterns that break the side-by-side VR target:
+
+- `graphicsState->screenWidth` / `screenHeight`: in VR these are the desktop preview window, not the headset target. Use `globals::state->screenSize` (full target) and `Util::EyeWidth()` for one eye.
+- A hand-rolled `isVR ? 2 : 1` or `/ 2` for eye math: use `Util::EyeCount()` and `Util::EyeWidth()`. The lint only matches the ternary forms, so review a manual `/ 2` by hand.
+
+Also check any new screen-space rect, viewport or dispatch size: a rect projected with one view-projection matrix is only valid for that eye, so it needs one pass per eye with the eye index.
+
+`tests/test_architecture_lints.py` fails the sync PR on the preview-window size reads and on the ternary eye-count forms. A VR frame with the changed feature on is still the proof for sizing code; see [VR eye handling](vr-eye-handling.md).
+
 ## Inspecting what a sync did
 
 Each sync workflow run leaves a summary on the run page with:
