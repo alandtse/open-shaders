@@ -15,7 +15,7 @@ groupshared uint RelevantSourceIndices[WindField::TransientImpulseCapacity];
 
 static const float TransientFlutterSpeedScale = 0.35f;
 static const float TransientFlutterMaximum = 1.0f;
-static const float StormFlutterSmoothingSeconds = 0.08f;
+static const float StormFlutterSmoothingSeconds = 0.25f;
 
 float3 SampleRelevantTransientVelocity(float3 worldPosition, uint sourceCount)
 {
