@@ -50,7 +50,9 @@ namespace ClusteredLighting
 		uint EnableParticleContactShadows;
 		uint ClusteredLightCount;
 		float SoftShadowScale;
-		uint pad0[3];
+		uint TexelSizedSunShadows;
+		uint SmoothSunShadowEdges;
+		uint pad0;
 	};
 	static_assert(alignof(PerFrame) == 16 && sizeof(PerFrame) % 16 == 0);
 	// Compile-time size lock catches CPU/GPU cbuffer layout drift. STATIC_ASSERT_ALIGNAS_16
