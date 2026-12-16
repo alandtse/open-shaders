@@ -238,7 +238,7 @@ float SubsurfaceScattering::GetDispatchPadding() const
 
 Util::ScreenRect SubsurfaceScattering::GetDispatchRect() const
 {
-	const auto size = Util::ConvertToDynamic({ (float)globals::game::graphicsState->screenWidth, (float)globals::game::graphicsState->screenHeight }, true);
+	const auto size = Util::ConvertToDynamic(globals::state->screenSize, true);
 	if (skinBounds.fullScreen || globals::game::isVR)
 		return { 0, 0, (uint)std::ceil(size.x), (uint)std::ceil(size.y) };
 
