@@ -375,9 +375,7 @@ namespace SIE
 		 *  same priority order and dispatchedTasksInFlight budget as the permutation matrix. Work that
 		 *  returns a priority is queued again at it. Wakes TryTakeNext(). */
 		void EnqueueAux(int priority, AuxWork work);
-		/** @brief Latches the compilation-phase clock at the moment a real (non-disk-hit)
-		 *  compile begins, so ETA and the "started" log reflect the actual first compile
-		 *  rather than when it finishes. Logs once per phase. */
+		/** @brief Logs the first non-disk-hit compile once per phase when it begins. */
 		void MarkPhaseStarted();
 		/** @brief Resets matrix work, optionally invalidating standalone jobs when their owners are also cleared. */
 		void Clear(bool a_includeStandalone = false);
@@ -404,17 +402,14 @@ namespace SIE
 		void Forget(const std::unordered_set<size_t>& a_taskIds);
 		/** @brief Formats a millisecond duration into a human-readable time string. */
 		static std::string GetHumanTime(double a_totalMs);
-		/** @brief Estimates remaining compilation time based on completed task throughput. */
-		double GetEta();
-		/** @brief Returns a formatted summary of compilation progress and timing. */
-		std::string GetStatsString(bool a_timeOnly = false, bool a_elapsedOnly = false);
+		/** @brief Returns elapsed time alone or with the compilation statistics. */
+		std::string GetStatsString(bool a_timeOnly = false);
 		std::atomic<uint64_t> completedTasks = 0;
 		std::atomic<uint64_t> totalTasks = 0;
 		std::atomic<uint64_t> failedTasks = 0;
 		std::atomic<uint32_t> dispatchedTasksInFlight = 0;  // Admission budget enforced by TryTakeNext()
 		std::atomic<uint64_t> cacheHitTasks = 0;            // number of compiles of a previously seen shader combo
 		std::atomic<uint64_t> diskHitTasks = 0;             // tasks resolved from disk cache rather than compiled
-		std::atomic<uint64_t> diskHitPriorityWeight = 0;    // cumulative priority weight of disk-hit tasks
 		std::atomic<uint64_t> digestComputeCount = 0;       // content-digest computations performed (disk-cache checks + post-compile manifest writes)
 		std::atomic<int64_t> digestComputeTimeUs = 0;       // cumulative microseconds spent computing content digests
 		std::atomic<uint64_t> digestHitTasks = 0;           // disk-cache validity checks where the manifest digest confirmed the cached blob is still valid
@@ -424,10 +419,7 @@ namespace SIE
 		std::atomic<uint64_t> previousReuseTasks = 0;       // blobs copied from the previous cache because their recorded content key matches
 		std::atomic<uint64_t> digestMissTasks = 0;          // disk-cache validity checks where the manifest digest marked the cached blob stale (recompile)
 		std::atomic<uint64_t> contentStoreHitTasks = 0;     // compiles skipped because the content store already held an identical blob
-		LARGE_INTEGER compilationPhaseStart{};              // time of first non-disk-hit task dispatch
 		std::atomic<bool> compilationPhaseStarted = false;  // set when first actual compilation begins
-		std::atomic<uint64_t> totalPriorityWeight = 0;      // sum of (GetPriority()+1) for all queued tasks
-		std::atomic<uint64_t> completedPriorityWeight = 0;  // sum of (GetPriority()+1) for completed/failed tasks
 		std::atomic<uint32_t> heavyTasksInFlight = 0;       // number of dispatched heavy (>= kHeavyPriorityThreshold) tasks still running
 		std::atomic<uint64_t> generation = 0;               // bumped by Clear(); tags tasks so a post-Clear() Complete() can detect staleness
 		static constexpr unsigned kTypeEpochBits = 24;
@@ -435,11 +427,10 @@ namespace SIE
 		std::array<std::atomic<uint64_t>, RE::BSShader::Type::Total> typeEpoch{};  // bumped by ShaderCache::Clear(Type)
 		std::atomic<uint64_t> standaloneGeneration = 0;
 		std::atomic<uint64_t> standalonePendingCount = 0;
-		uint64_t standalonePendingWeight = 0;
 		mutable std::mutex compilationMutex;
 
-		/** @brief Records completion of a standalone shader task, updating weights and latching completionTime when all queues drain. */
-		void FinishStandaloneTask(uint64_t a_standaloneGeneration, uint64_t a_weight, bool a_wasDiskHit);
+		/** @brief Records standalone task completion and latches completionTime when all queues drain. */
+		void FinishStandaloneTask(uint64_t a_standaloneGeneration);
 
 		/** Per-task timing record stored for post-mortem analysis and developer UI. */
 		struct SlowTaskRecord
@@ -844,7 +835,7 @@ namespace SIE
 		 *  Completed/Failed. A task whose key vanished between publish and this call was
 		 *  evicted mid-flight (see ApplyDeferredEviction), not merely failed. */
 		bool IsShaderKeyAbsent(const std::string& a_key);
-		std::string GetShaderStatsString(bool a_timeOnly = false, bool a_elapsedOnly = false);
+		std::string GetShaderStatsString(bool a_timeOnly = false);
 
 		/** Requests a vertex shader; optional startup precompiles are skipped in background mode. */
 		RE::BSGraphics::VertexShader* GetVertexShader(const RE::BSShader& shader, uint32_t descriptor, bool a_precompile = false);

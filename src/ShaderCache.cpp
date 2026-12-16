@@ -23,6 +23,7 @@
 #include "Deferred.h"
 #include "Feature.h"
 #include "HiZPyramid.h"
+#include "I18n/I18n.h"
 #include "State.h"
 #include "Utils/CacheInvalidation.h"
 #include "Utils/CompileDedupe.h"
@@ -3462,9 +3463,9 @@ namespace SIE
 		return !shaderMap.contains(a_key);
 	}
 
-	std::string ShaderCache::GetShaderStatsString(bool a_timeOnly, bool a_elapsedOnly)
+	std::string ShaderCache::GetShaderStatsString(bool a_timeOnly)
 	{
-		return compilationSet.GetStatsString(a_timeOnly, a_elapsedOnly);
+		return compilationSet.GetStatsString(a_timeOnly);
 	}
 
 	inline bool ShaderCache::IsShaderSourceAvailable(const RE::BSShader& shader)
@@ -3809,14 +3810,12 @@ namespace SIE
 		QueryPerformanceCounter(&enqueueTime);
 		{
 			std::scoped_lock lock(compilationSet.compilationMutex);
-			compilationSet.totalPriorityWeight.fetch_add(1, std::memory_order_relaxed);
-			compilationSet.standalonePendingWeight += 1;
 			compilationSet.standalonePendingCount.fetch_add(1, std::memory_order_release);
 		}
 		winrt::com_ptr<ID3D11Device> device;
 		device.copy_from(globals::d3d::device);
 		// Ranked ahead of every compile: the first pass only loads a cached blob or estimates the cost.
-		compilationSet.EnqueueAux(INT_MAX, [this, srcPath, srcPathStr, entryPoint = std::move(entryPoint), ownedDefines = std::move(ownedDefines), shaderClass, profile, flags, useDiskCache, taskGeneration, diskGeneration, request, compileDigest, diskPath, manifestKey, enqueueTime, device = std::move(device), onReady = std::move(onReady), ranked = false, taskPriority = 0, wasDiskHit = false]() mutable -> std::optional<int> {
+		compilationSet.EnqueueAux(INT_MAX, [this, srcPath, srcPathStr, entryPoint = std::move(entryPoint), ownedDefines = std::move(ownedDefines), shaderClass, profile, flags, useDiskCache, taskGeneration, diskGeneration, request, compileDigest, diskPath, manifestKey, enqueueTime, device = std::move(device), onReady = std::move(onReady), ranked = false, taskPriority = 0]() mutable -> std::optional<int> {
 			if (taskGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire))
 				return std::nullopt;
 			winrt::com_ptr<ID3D11DeviceChild> shader;
@@ -3852,22 +3851,15 @@ namespace SIE
 						if (digest) {
 							if (const auto cached = ReadCachedStandaloneBlob(diskPath, manifestKey, *digest, *this)) {
 								createShader(cached.get());
-								if (shader) {
+								if (shader)
 									++compilationSet.diskHitTasks;
-									wasDiskHit = true;
-								}
 							}
 						}
 						if (!shader) {
 							ranked = true;
 							taskPriority = Util::ShaderCostEstimate::Priority(PreprocessStandalone(srcPath, ToMacros(ownedDefines).data()), entryPoint);
-							{
-								std::scoped_lock lock(compilationSet.compilationMutex);
-								if (taskGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire))
-									return std::nullopt;
-								compilationSet.totalPriorityWeight.fetch_add(static_cast<uint64_t>(taskPriority), std::memory_order_relaxed);
-								compilationSet.standalonePendingWeight += static_cast<uint64_t>(taskPriority);
-							}
+							if (taskGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire))
+								return std::nullopt;
 							return taskPriority;
 						}
 					}
@@ -3934,7 +3926,7 @@ namespace SIE
 					it->second.status = succeeded ? ShaderCompilationTask::Status::Completed : ShaderCompilationTask::Status::Failed;
 				batchComplete = standaloneCompletedTasks + standaloneFailedTasks == standaloneTotalTasks;
 			}
-			compilationSet.FinishStandaloneTask(taskGeneration, static_cast<uint64_t>(taskPriority) + 1, wasDiskHit);
+			compilationSet.FinishStandaloneTask(taskGeneration);
 			if (batchComplete && useDiskCache && IsDiskCacheActive()) {
 				std::scoped_lock lock(compilationSet.compilationMutex);
 				if (!IsGenerationStale(diskGeneration))
@@ -4077,7 +4069,6 @@ namespace SIE
 						continue;
 					}
 					--compilationSet.totalTasks;
-					compilationSet.totalPriorityWeight -= static_cast<uint64_t>(it->GetPriority()) + 1;
 					it = compilationSet.availableTasks.erase(it);
 				}
 				if (compilationSet.totalTasks != 0 &&
@@ -5330,17 +5321,13 @@ namespace SIE
 #endif
 	}
 
-	void CompilationSet::FinishStandaloneTask(uint64_t a_standaloneGeneration, uint64_t a_weight, bool a_wasDiskHit)
+	void CompilationSet::FinishStandaloneTask(uint64_t a_standaloneGeneration)
 	{
 		CompletionSummary summary;
 		{
 			std::scoped_lock lock(compilationMutex);
 			if (a_standaloneGeneration != standaloneGeneration.load(std::memory_order_acquire))
 				return;
-			completedPriorityWeight += a_weight;
-			if (a_wasDiskHit)
-				diskHitPriorityWeight += a_weight;
-			standalonePendingWeight = standalonePendingWeight > a_weight ? standalonePendingWeight - a_weight : 0;
 			const uint64_t previous = standalonePendingCount.fetch_sub(1, std::memory_order_acq_rel);
 			const uint64_t remaining = previous > 0 ? previous - 1 : 0;
 			const bool matrixDone = totalTasks == 0 || completedTasks + failedTasks >= totalTasks;
@@ -6104,7 +6091,6 @@ namespace SIE
 				}
 
 				totalTasks++;
-				totalPriorityWeight += static_cast<uint64_t>(task.GetPriority()) + 1;
 			}
 			lock.unlock();
 			if (wasAdded) {
@@ -6161,13 +6147,8 @@ namespace SIE
 				logger::debug("Compiling Task failed: {}", key);
 				failedTasks++;
 			}
-			completedPriorityWeight += static_cast<uint64_t>(task.GetPriority()) + 1;
-
-			// Track disk-cache hits separately so ETA can use compilation-only timing.
-			if (wasDiskHit) {
+			if (wasDiskHit)
 				diskHitTasks++;
-				diskHitPriorityWeight += static_cast<uint64_t>(task.GetPriority()) + 1;
-			}
 
 			// Track heavy task completion for P-core concurrency limiting
 			if (task.GetPriority() >= kHeavyPriorityThreshold) {
@@ -6235,8 +6216,6 @@ namespace SIE
 			}
 
 			if (!compilationPhaseStarted.load(std::memory_order_relaxed)) {
-				// Write the start time before the release-store so readers see it.
-				QueryPerformanceCounter(&compilationPhaseStart);
 				compilationPhaseStarted.store(true, std::memory_order_release);
 				shouldLog = true;
 				queuedAtPhaseStart = totalTasks.load(std::memory_order_relaxed);
@@ -6256,7 +6235,6 @@ namespace SIE
 		if (a_includeStandalone) {
 			standaloneGeneration.fetch_add(1, std::memory_order_release);
 			standalonePendingCount.store(0, std::memory_order_release);
-			standalonePendingWeight = 0;
 			pendingAuxTasks.clear();
 		}
 		tasksInProgress.clear();
@@ -6266,7 +6244,6 @@ namespace SIE
 		failedTasks = 0;
 		cacheHitTasks = 0;
 		diskHitTasks = 0;
-		diskHitPriorityWeight = 0;
 		digestComputeCount = 0;
 		digestComputeTimeUs = 0;
 		digestHitTasks = 0;
@@ -6278,10 +6255,7 @@ namespace SIE
 		previousReuseTasks = 0;
 		GetCompileDedupe().Clear();
 		compilationPhaseStarted = false;
-		compilationPhaseStart = {};
 		generation.fetch_add(1, std::memory_order_relaxed);
-		totalPriorityWeight = standalonePendingWeight;
-		completedPriorityWeight = 0;
 		heavyTasksInFlight = 0;
 		QueryPerformanceCounter(&lastReset);
 		lastResetQpc.store(lastReset.QuadPart, std::memory_order_relaxed);
@@ -6312,7 +6286,6 @@ namespace SIE
 				}
 				// Never completes now; left in the totals, IsCompiling() would stay true.
 				totalTasks--;
-				totalPriorityWeight -= static_cast<uint64_t>(it->GetPriority()) + 1;
 				if (tasks == &tasksInProgress && it->GetPriority() >= kHeavyPriorityThreshold) {
 					auto current = heavyTasksInFlight.load(std::memory_order_relaxed);
 					while (current > 0 && !heavyTasksInFlight.compare_exchange_weak(current, current - 1, std::memory_order_relaxed)) {
@@ -6328,53 +6301,7 @@ namespace SIE
 		return Util::FormatDuration(a_totalMs);
 	}
 
-	double CompilationSet::GetEta()
-	{
-		LARGE_INTEGER now;
-		QueryPerformanceCounter(&now);
-		const int64_t endQpc = (completionTime.load(std::memory_order_relaxed) != 0) ? completionTime.load(std::memory_order_relaxed) : now.QuadPart;
-
-		// Helper: given elapsed time and done/total priority weights, return remaining ms (or 0).
-		auto weightedEta = [](double elapsedMs, double doneW, double totalW) -> double {
-			if (elapsedMs <= 0.0 || doneW <= 0.0 || totalW <= 0.0)
-				return 0.0;
-			double fraction = doneW / totalW;
-			return std::max(elapsedMs / fraction - elapsedMs, 0.0);
-		};
-
-		const uint64_t diskWeight = diskHitPriorityWeight.load(std::memory_order_relaxed);
-		const uint64_t totalWeight = totalPriorityWeight.load(std::memory_order_relaxed);
-		const uint64_t doneWeight = completedPriorityWeight.load(std::memory_order_relaxed);
-
-		if (diskWeight > 0) {
-			// There are disk-cache hits in this session.
-			if (!compilationPhaseStarted.load(std::memory_order_acquire)) {
-				// Compilations haven't started yet (still loading from disk cache).
-				// We have no compilation rate to extrapolate from, so return 0 to
-				// avoid a wildly wrong ETA based purely on the fast disk-hit rate.
-				return 0.0;
-			}
-
-			// At least one actual compilation has completed.  Use compilation-phase
-			// timing so that fast disk loads at the start of the session don't inflate
-			// the apparent progress rate and produce an underestimated ETA.
-			const int64_t phaseStart = compilationPhaseStart.QuadPart;  // visible due to acquire above
-			double compilationElapsedMs = static_cast<double>(endQpc - phaseStart) * 1000.0 / frequency.QuadPart;
-
-			// Exclude disk-hit weight from both numerator and denominator so the
-			// rate reflects only the actual compilation speed.
-			double compiledDone = static_cast<double>(doneWeight > diskWeight ? doneWeight - diskWeight : 0);
-			double compiledTotal = static_cast<double>(totalWeight > diskWeight ? totalWeight - diskWeight : 0);
-			return weightedEta(compilationElapsedMs, compiledDone, compiledTotal);
-		}
-
-		// No disk hits: fall back to the original whole-session ETA.
-		// Priority-weighted so heavy tasks completing early don't inflate the estimate.
-		double elapsedMs = static_cast<double>(endQpc - lastReset.QuadPart) * 1000.0 / frequency.QuadPart;
-		return weightedEta(elapsedMs, static_cast<double>(doneWeight), static_cast<double>(totalWeight));
-	}
-
-	std::string CompilationSet::GetStatsString(bool a_timeOnly, bool a_elapsedOnly)
+	std::string CompilationSet::GetStatsString(bool a_timeOnly)
 	{
 		std::scoped_lock lock(compilationMutex);
 		// Calculate elapsed time since compilation started
@@ -6385,19 +6312,10 @@ namespace SIE
 		int64_t endTime = (completionTime.load(std::memory_order_relaxed) != 0) ? completionTime.load(std::memory_order_relaxed) : currentTime.QuadPart;
 		double totalMs = static_cast<double>(endTime - lastReset.QuadPart) * 1000.0 / frequency.QuadPart;
 
-		if (a_timeOnly) {
-			if (a_elapsedOnly) {
-				// Only elapsed
-				return GetHumanTime(totalMs);
-			} else {
-				// Elapsed + estimated
-				return fmt::format("{}/{}",
-					GetHumanTime(totalMs),
-					GetHumanTime(GetEta() + totalMs));
-			}
-		}
+		if (a_timeOnly)
+			return GetHumanTime(totalMs);
 
-		return fmt::format("{}/{} (successful/total)\tfailed: {}\tdeduplicated: {}\tdisk cache: {}\tdigest hits: {}\tdigest misses: {}\tdigest time: {:.1f}ms ({} calls)\nElapsed/Estimated Time: {}/{}",
+		return fmt::format("{}/{} (successful/total)\tfailed: {}\tdeduplicated: {}\tdisk cache: {}\tdigest hits: {}\tdigest misses: {}\tdigest time: {:.1f}ms ({} calls)\n{}: {}",
 			(std::uint64_t)completedTasks,
 			(std::uint64_t)totalTasks,
 			(std::uint64_t)failedTasks,
@@ -6407,8 +6325,8 @@ namespace SIE
 			(std::uint64_t)digestMissTasks,
 			(double)digestComputeTimeUs / 1000.0,
 			(std::uint64_t)digestComputeCount,
-			GetHumanTime(totalMs),
-			GetHumanTime(GetEta() + totalMs));
+			T("menu.advanced.column_elapsed", "Elapsed"),
+			GetHumanTime(totalMs));
 	}
 
 	UpdateListener::UpdateListener(ShaderFileDependencyTracker* deps_) :
