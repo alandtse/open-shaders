@@ -575,7 +575,7 @@ namespace SIE
 				std::string pathStr = openPath;
 				// On Windows, normalize to lowercase for comparison
 #ifdef _WIN32
-				std::transform(pathStr.begin(), pathStr.end(), pathStr.begin(), [](unsigned char c) { return std::tolower(c); });
+				pathStr = Util::ToLowerAscii(pathStr);
 #endif
 				includes.push_back(pathStr);
 
@@ -6468,8 +6468,7 @@ namespace SIE
 			std::string pathStr = (ec ? filePath.string() : canonicalPath.string());
 			// On Windows, normalize to lowercase to match TrackingIncludeHandler
 #ifdef _WIN32
-			std::transform(pathStr.begin(), pathStr.end(), pathStr.begin(),
-				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			pathStr = Util::ToLowerAscii(pathStr);
 #endif
 			// Invalidate all .hlsl files that depend on this .hlsli
 			auto dependents = deps->GetDependents(pathStr);

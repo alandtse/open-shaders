@@ -70,35 +70,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		constexpr std::uint32_t kReorderMinimumActiveParticles = 4096;
 		constexpr float kMaximumFrameDeltaSeconds = 1.0F / 20.0F;
 
-		template <class T>
-		std::unique_ptr<Buffer> CreateStructuredBuffer(
-			std::uint32_t a_count,
-			const char* a_name,
-			bool a_cpuWritable = false)
-		{
-			if (a_count == 0 ||
-				a_count > std::numeric_limits<std::uint32_t>::max() / sizeof(T)) {
-				throw std::invalid_argument("Invalid SSPP structured-buffer dimensions");
-			}
-
-			auto desc = StructuredBufferDesc<T>(
-				static_cast<std::uint64_t>(a_count), !a_cpuWritable, a_cpuWritable);
-			auto buffer = std::make_unique<Buffer>(desc, nullptr, a_name);
-
-			D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
-			srv.Format = DXGI_FORMAT_UNKNOWN;
-			srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-			srv.Buffer.NumElements = a_count;
-			buffer->CreateSRV(srv);
-			if (!a_cpuWritable) {
-				D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
-				uav.Format = DXGI_FORMAT_UNKNOWN;
-				uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-				uav.Buffer.NumElements = a_count;
-				buffer->CreateUAV(uav);
-			}
-			return buffer;
-		}
+		using Util::CreateStructuredBuffer;
 
 		float3 NormalizeAxis(const float3& a_value) noexcept
 		{

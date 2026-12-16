@@ -61,7 +61,7 @@ public:
 		float4 MeanFreePathBase;
 		float4 MeanFreePathHuman;
 		uint DispatchOrigin[2]{};
-		uint padOrigin[2]{};
+		uint DispatchExtent[2]{};
 	};
 	STATIC_ASSERT_ALIGNAS_16(BlurCB);
 
@@ -161,15 +161,16 @@ public:
 
 	/**
 	 * @brief Returns how far the separable blur can read from a skin pixel, as a world-space box padding.
+	 * @param a_eyeSize Render-area size of one eye in pixels.
 	 * @return Zero for Burley, whose reads are gated by the skin mask.
 	 */
-	float GetDispatchPadding() const;
+	float GetDispatchPadding(float2 a_eyeSize) const;
 
 	/**
-	 * @brief Resolves the screen rectangle the compute passes must cover.
-	 * @return The padded union of the faces drawn this frame in render-area pixels, or the whole render area.
+	 * @brief Resolves the screen rectangles the compute passes must cover.
+	 * @return One padded union of the faces drawn this frame in render-area pixels, or one per eye on VR; unused entries are empty. The whole render area when a face bound is unusable.
 	 */
-	Util::ScreenRect GetDispatchRect() const;
+	std::array<Util::ScreenRect, 2> GetDispatchRects() const;
 
 	/** @brief Dispatches the SSS blur compute shaders (prepass, horizontal, vertical or Burley). */
 	void DrawSSS();

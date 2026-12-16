@@ -50,6 +50,7 @@ struct VertexOutput
 	nointerpolation float4 Color: TEXCOORD1;
 	float Falloff: TEXCOORD2;
 	float3 RelativePosition: TEXCOORD3;
+	nointerpolation float3 PointLights: TEXCOORD7;
 #if defined(VR)
 	float ClipDistance: SV_ClipDistance0;
 	float CullDistance: SV_CullDistance0;
@@ -64,6 +65,7 @@ StructuredBuffer<float4> Appearance : register(t2);
 StructuredBuffer<uint> VisibleIDs : register(t5);
 StructuredBuffer<SSPPParticleAuxState> Auxiliary : register(t6);
 StructuredBuffer<uint> MaterialBins : register(t7);
+StructuredBuffer<float4> PointLightBuffer : register(t8);
 
 float4 NativeColor(float t)
 {
@@ -88,6 +90,7 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 	uint id = VisibleIDs[MaterialBins[SSPP_NATIVE_MATERIAL_LIMIT + MaterialIndex] + localIndex];
 	if (id >= ParticleCapacity)
 		return output;
+	output.PointLights = PointLightBuffer[id].xyz;
 	float4 position = PositionAge[id];
 	float4 appearance = Appearance[id];
 	float4 velocity = VelocityLifetime[id];
@@ -175,8 +178,11 @@ float4 PSMain(VertexOutput input) :
 	if (paletteColor)
 		color.rgb = ColorScale * Color::TextureToWorking(PaletteTexture.Sample(PaletteSampler, float2(texel.g, tint.r)).rgb);
 	bool isFire = AlphaBlend == 0 && ((EffectFlags & 4) != 0 ? (EffectFlags & 3) == 3 : (EffectFlags & 32) != 0);
-	if (!isFire)
+	if (!isFire) {
+		const float3 unscaledColor = color.rgb;
 		color.rgb *= lerp(1.0, SSPPColor::ParticleEffectMult(), LightingInfluence);
+		color.rgb += unscaledColor * input.PointLights * LightingInfluence;
+	}
 	if (AlphaBlend != 0)
 		color.rgb = SSPPColor::EffectMult(color.rgb);
 	clip(color.a - AlphaThreshold);

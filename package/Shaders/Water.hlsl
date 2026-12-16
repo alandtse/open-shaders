@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MIT AND (LicenseRef-GPL-3.0-with-Modding-Exception WITH GPL-3.0-linking-source-exception)
 // Original code Copyright (c) 2022 Ilya Perapechka (MIT), modifications GPL-3.0 with Modding Exception (see EXCEPTIONS.md)
 
-#if defined(HORIZON_FIX)
-#	include "Common/HorizonFix.hlsli"
-#endif
-
 #if defined(UNDERWATERMASK)
 
 #	if defined(VSHADER)
@@ -80,6 +76,9 @@ PS_OUTPUT main(PS_INPUT input)
 
 #	include "Common/SharedData.hlsli"
 #	include "Common/WaterRefraction.hlsli"
+#	if defined(EXTENDED_HORIZON)
+#		include "Common/ExtendedHorizon.hlsli"
+#	endif
 
 #	if defined(UNIFIED_WATER)
 static const bool useFlowmapAtlas = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::WaterFlowmapAtlas) != 0;
@@ -227,8 +226,9 @@ VS_OUTPUT main(VS_INPUT input)
 	vsout.HPosition.z = reverseProjection ? worldViewPos.z - heightMult * 0.5 : heightMult * 0.5 + worldViewPos.z;
 	vsout.HPosition.w = worldViewPos.w;
 
-#		if defined(HORIZON_FIX)
-	vsout.HPosition.z = reverseProjection ? max(vsout.HPosition.z, vsout.HPosition.w * HorizonFix::FoldedDepthReversed) : min(vsout.HPosition.z, vsout.HPosition.w * HorizonFix::FoldedDepthStandard);
+#		if defined(EXTENDED_HORIZON)
+	if (ExtendedHorizon::Enabled())
+		vsout.HPosition.z = reverseProjection ? max(vsout.HPosition.z, vsout.HPosition.w * ExtendedHorizon::FoldedDepthReversed) : min(vsout.HPosition.z, vsout.HPosition.w * ExtendedHorizon::FoldedDepthStandard);
 #		endif
 
 #		if defined(STENCIL)
@@ -530,15 +530,15 @@ float GetWaterDeltaLightDistributionFromCos(float3 normal, float3 viewDirection,
 #			include "PhysicalSky/Common.hlsli"
 #		endif
 
-#		if defined(HORIZON_FIX) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
+#		if defined(EXTENDED_HORIZON) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
 #			include "Common/ViewMedium.hlsli"
 
 /**
  * @brief Adds the view medium between where the scene depth puts this water and where it really is.
  *
  * The medium composite after water (ViewAtmosphere/Composite.cs.hlsl) fogs each pixel at the distance its
- * scene depth gives. With HorizonFix that falls short of the water's true distance in two places: water past
- * the far plane is folded onto it (HorizonFix::FoldedDepthStandard/Reversed), and on a triangle that crosses the far plane the
+ * scene depth gives. With Extended Horizon that falls short of the water's true distance in two places: water past
+ * the far plane is folded onto it (ExtendedHorizon::FoldedDepthStandard/Reversed), and on a triangle that crosses the far plane the
  * folded vertices also pull in the interpolated depth of the fragments in front of it. The skirt's tiles are
  * large, so that reaches well inside the far plane. This applies the medium from the stored point out to the
  * water itself; the composite's camera-to-stored part then completes it to the medium at the true distance:
@@ -1159,8 +1159,8 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 		rawDepth >= 0.0 && rawDepth <= 1.0 && sampledDepth > 0.0) {
 		depth = sampledDepth;
 		distanceMul = distances;
-#					if defined(HORIZON_FIX)
-		if (HorizonFix::IsEmptyDepth(rawDepth))
+#					if defined(EXTENDED_HORIZON)
+		if (ExtendedHorizon::Enabled() && ExtendedHorizon::IsEmptyDepth(rawDepth))
 			distanceMul = 1.0.xxxx;
 #					endif
 		float3 delta = position - input.WPosition.xyz;
@@ -1307,8 +1307,8 @@ PS_OUTPUT main(PS_INPUT input)
 		planeMul * float4(length(depthAdjustedViewDirection).xx, abs(viewSurfaceAngle).xx) /
 		FogParam.z);
 
-#					if defined(HORIZON_FIX)
-	if (HorizonFix::IsEmptyDepth(nativeDepth))
+#					if defined(EXTENDED_HORIZON)
+	if (ExtendedHorizon::Enabled() && ExtendedHorizon::IsEmptyDepth(nativeDepth))
 		distanceMul = 1.0.xxxx;
 #					endif
 #				endif
@@ -1726,8 +1726,8 @@ PS_OUTPUT main(PS_INPUT input)
 #						endif
 #					endif
 
-#					if defined(HORIZON_FIX) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
-	if (SharedData::PostWaterComposite && inWorld && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
+#					if defined(EXTENDED_HORIZON) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
+	if (ExtendedHorizon::Enabled() && SharedData::PostWaterComposite && inWorld && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection))
 		finalColor = ApplyFarWaterMedium(finalColor, input.WPosition.xyz, input.HPosition.z, screenUV, eyeIndex);
 #					endif
 

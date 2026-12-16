@@ -1,6 +1,7 @@
 #include "Characters.h"
 
 #include "../Editor/Files.h"
+#include "Utils/StringUtils.h"
 
 #include <cctype>
 #include <fstream>
@@ -23,21 +24,15 @@ namespace SkinCharacters
 			state = std::make_shared<State>(std::move(a_next));
 		}
 
-		std::string Lower(std::string_view a_text)
-		{
-			std::string result(a_text);
-			std::transform(result.begin(), result.end(), result.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			return result;
-		}
 		Target PlayerTarget()
 		{
 			return { "player", "player" };
 		}
 		Target RecordTarget(uint32_t a_localID, std::string_view a_plugin)
 		{
-			if (a_localID == 0x7 && Lower(a_plugin) == "skyrim.esm")
+			if (a_localID == 0x7 && Util::ToLowerAscii(a_plugin) == "skyrim.esm")
 				return PlayerTarget();
-			return { std::format("{:x}~{}", a_localID, Lower(a_plugin)), std::format("0x{:X}~{}", a_localID, a_plugin) };
+			return { std::format("{:x}~{}", a_localID, Util::ToLowerAscii(a_plugin)), std::format("0x{:X}~{}", a_localID, a_plugin) };
 		}
 		// "player", or "<hex form ID>~<plugin>". A leading 0x and a load-order prefix are accepted and ignored.
 		Target ParseTarget(const json& a_value)
@@ -47,7 +42,7 @@ namespace SkinCharacters
 			auto text = a_value.get<std::string>();
 			text.erase(0, text.find_first_not_of(" \t"));
 			text.erase(text.find_last_not_of(" \t") + 1);
-			if (Lower(text) == "player")
+			if (Util::ToLowerAscii(text) == "player")
 				return PlayerTarget();
 			const auto split = text.find('~');
 			auto digits = text.substr(0, split);
@@ -189,14 +184,14 @@ namespace SkinCharacters
 		if (std::filesystem::exists(root, missing)) {
 			try {
 				for (const auto& entry : std::filesystem::directory_iterator(root))
-					if (!entry.is_directory() && Lower(SkinEditor::UTF8(entry.path().extension())) == ".json")
+					if (!entry.is_directory() && Util::ToLowerAscii(SkinEditor::UTF8(entry.path().extension())) == ".json")
 						files.push_back(entry.path());
 			} catch (const std::exception& e) {
 				next.problems.push_back({ root, e.what() });
 			}
 		}
 		// A later file name wins when two files target the same character, like any other loose-file conflict.
-		std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return Lower(SkinEditor::UTF8(a.filename())) < Lower(SkinEditor::UTF8(b.filename())); });
+		std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return Util::ToLowerAscii(SkinEditor::UTF8(a.filename())) < Util::ToLowerAscii(SkinEditor::UTF8(b.filename())); });
 		for (const auto& file : files) {
 			try {
 				const auto value = ReadFile(file);

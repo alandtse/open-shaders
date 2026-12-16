@@ -43,7 +43,9 @@ struct alignas(16) GrassWindSpringData
 	float transientResponseRadians;
 	float transientFlutterHalfLife;
 	float ambientRippleScale;
-	float3 padding;
+	float stormWave;
+	float stormVariation;
+	float stormPhase;
 };
 
 STATIC_ASSERT_ALIGNAS_16(GrassWindSpringData);
@@ -54,6 +56,7 @@ static_assert(offsetof(GrassWindSpringData, flutterGustInfluence) == 224);
 static_assert(offsetof(GrassWindSpringData, transientResponseRadians) == 232);
 static_assert(offsetof(GrassWindSpringData, transientFlutterHalfLife) == 236);
 static_assert(offsetof(GrassWindSpringData, ambientRippleScale) == 240);
+static_assert(offsetof(GrassWindSpringData, stormPhase) == 252);
 
 struct GrassWindState
 {
@@ -71,4 +74,8 @@ struct GrassWindState
 	std::array<bool, WindSettingsLimits::kGrassWindSpringQualityRangeCount> springInitialized{};
 	std::array<bool, WindSettingsLimits::kGrassWindSpringQualityRangeCount> springFieldAvailable{};
 	Util::LazyShader<ID3D11ComputeShader> springComputeShader;
+	// Extra storm wave time: for the ambient wave (stormPhase, wrapped) and for the vanilla wave, now and last frame.
+	double stormPhase = 0.0;
+	double vanillaStormTime = 0.0;
+	double previousVanillaStormTime = 0.0;
 };

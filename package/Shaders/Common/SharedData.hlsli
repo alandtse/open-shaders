@@ -137,7 +137,9 @@ namespace SharedData
 		uint EnableParticleContactShadows;
 		uint ClusteredLightCount;
 		float SoftShadowScale;
-		uint3 pad0;
+		uint TexelSizedSunShadows;
+		uint SmoothSunShadowEdges;
+		uint pad0;
 	};
 
 	struct WetnessEffectsSettings
@@ -739,7 +741,7 @@ namespace SharedData
 		float2 pad0;
 	};
 
-	struct HorizonFixSettings
+	struct ExtendedHorizonSettings
 	{
 		float farWaterDistance;
 		float3 pad;
@@ -953,7 +955,7 @@ namespace SharedData
 		BloomSettings bloomSettings;
 		PostProcessingSettings postProcessingSettings;
 		GrassCollisionData grassCollisionData;
-		HorizonFixSettings horizonFixSettings;
+		ExtendedHorizonSettings extendedHorizonSettings;
 		PhysSkyData physSkyData;
 		RainRefractionSettings rainRefractionSettings;
 		ViewAtmosphereSettings viewAtmosphereSettings;

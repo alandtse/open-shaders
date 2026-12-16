@@ -146,6 +146,8 @@ public:
 
 	/** @brief The applied pack's id, empty when none. */
 	const std::string& GetActivePackId() const { return activePackId; }
+	/** @brief The id of every enabled scene pack, in resolution order. */
+	const std::vector<std::string>& GetEnabledScenePackIds() const { return enabledScenePackIds; }
 	/** @brief Sets and persists the active pack id. */
 	void SetActivePackId(const std::string& id);
 
@@ -175,8 +177,9 @@ public:
 	/** @brief Enabled presets whose settings conflict with the requested pack. */
 	std::vector<std::string> GetConflictingPacks(const std::string& id) const;
 
-	/** @brief Resolves a UTF-8 settings path against the game directory first, then the active pack root.
-	 *  @return The first existing candidate, or the path unchanged when neither exists. */
+	/** @brief Resolves a UTF-8 settings path against the game directory first, then the active pack's roots, then the
+	 *  other enabled scene packs' roots in resolution order.
+	 *  @return The first existing candidate, or the path unchanged when none exists. */
 	std::filesystem::path ResolveActivePackPath(std::string_view utf8Path) const;
 
 	/** @brief The pack with this id, or null. */
@@ -238,8 +241,7 @@ public:
 	 *  @return False when the pack is absent, is already at that end, or the new order could not be saved. */
 	bool MoveBaseline(const std::string& id, bool raise);
 
-	/** @brief Sets provider handoff flags from the active pack's manifest sceneControl, overlaid with the
-	 *  user's choices for that pack; no active pack hands nothing off. */
+	/** @brief Applies enabled packs' handoff defaults with the user's active pack choices on top. */
 	void LoadSceneControl() const;
 	/** @brief Updates a provider handoff choice, restoring it if persistence fails. */
 	bool SetSceneControl(const std::string& featureShortName, bool handedOff);

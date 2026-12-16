@@ -57,6 +57,11 @@ public:
 	 */
 	static void RenderKeybindingsSection(
 		SettingsState& state);
+	/**
+	 * @brief Language dropdown listing every available locale; selecting one switches the interface language.
+	 * @param label ImGui label of the combo; use a ##id to hide it.
+	 */
+	static void RenderLanguageCombo(const char* label);
 	/** @brief Interface language picker. */
 	static void RenderLanguageSection();
 	/** @brief General interface options (animations, window and layout, tooltips); drawn on the Styling page's General tab. */

@@ -5,6 +5,19 @@
 #include "State.h"
 #include "UnifiedPresetCatalog.h"
 #include "Utils/FileSystem.h"
+#include "Utils/Form.h"
+
+std::string PresetContent::CanonicalFormKey(const std::string& formKey)
+{
+	const auto components = Util::ParseSpid(formKey);
+	if (components.localFormId == 0)
+		return formKey;
+	// Resolved without SpidToFormId, which logs every miss, and discovery describes every pack.
+	auto* handler = RE::TESDataHandler::GetSingleton();
+	if (const auto* form = handler && !components.pluginName.empty() ? handler->LookupForm(components.localFormId, components.pluginName) : nullptr)
+		return Util::FormIdToSpid(form->GetFormID());
+	return Util::FormatSpid(components.localFormId, components.pluginName);
+}
 
 nlohmann::json PresetContent::EditableValue(const File& file, const std::string& path)
 {

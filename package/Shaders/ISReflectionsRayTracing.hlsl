@@ -10,8 +10,8 @@
 #include "Common/VRReproject.hlsli"
 #include "Common/VRStereoEffects.hlsli"
 
-#if defined(HORIZON_FIX)
-#	include "Common/HorizonFix.hlsli"
+#if defined(EXTENDED_HORIZON)
+#	include "Common/ExtendedHorizon.hlsli"
 #endif
 
 typedef VS_OUTPUT PS_INPUT;
@@ -99,19 +99,19 @@ float2 ConvertRaySample(float2 raySample, uint eyeIndex, uint2 textureDimensions
 	return screenPosition;
 }
 
-#	if defined(UNIFIED_WATER) && defined(HORIZON_FIX)
-static const float maxOriginDepth = HorizonFix::SkyDepthThreshold;
+#	if defined(UNIFIED_WATER) && defined(EXTENDED_HORIZON)
+static const float maxOriginDepth = ExtendedHorizon::Enabled() ? ExtendedHorizon::SkyDepthThreshold : maxValidDepth;
 #	else
 static const float maxOriginDepth = maxValidDepth;
 #	endif
 
-/** Skip the sky behind HorizonFix water only in the extended reflection range. */
+/** Skip the sky behind Extended Horizon water only in the extended reflection range. */
 bool IsSkippedSample(float depth, float2 sampleUV, uint eyeIndex, uint2 textureDimensions)
 {
 	if (depth > maxValidDepth && depth <= skyDepth)
 		return true;
-#	if defined(UNIFIED_WATER) && defined(HORIZON_FIX)
-	if (depth <= nativeReflectionDepth || depth > HorizonFix::SkyDepthThreshold)
+#	if defined(UNIFIED_WATER) && defined(EXTENDED_HORIZON)
+	if (!ExtendedHorizon::Enabled() || depth <= nativeReflectionDepth || depth > ExtendedHorizon::SkyDepthThreshold)
 		return false;
 	return NormalTex.SampleLevel(NormalSampler, ConvertRaySample(sampleUV, eyeIndex, textureDimensions), 0).z > 0;
 #	else

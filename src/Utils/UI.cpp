@@ -3032,7 +3032,7 @@ namespace Util
 			categoryIcon = icons.grass.texture;
 		} else if (category == "Lighting") {
 			categoryIcon = icons.lighting.texture;
-		} else if (category == "Sky") {
+		} else if (category == "Sky & Atmospherics") {
 			categoryIcon = icons.sky.texture;
 		} else if (category == "Landscape & Textures") {
 			categoryIcon = icons.landscape.texture;

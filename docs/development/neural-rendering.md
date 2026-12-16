@@ -107,11 +107,11 @@ reports whether it suspends the pass and whether history must be reset;
 - **In dialogue, apply Neural Rendering to** (`dialogue.scope`: 0 same as normal, 1
   everything, 2 skin hair and eyes, 3 skin hair eyes and foliage) overrides the material
   scope while dialogue is open. A scope override in any profile binds the by-material lane in
-  every situation, at a cost of about 0.04 ms, because Feature 18 latches the `UIAlpha`
+  every situation, at a cost of about 0.04 ms, because Feature 18 latches the `ControlMask`
   binding at creation: a situation change must never rebuild the eye features. A profile
   with no override keeps the selection the by-material setting gives it; when that setting
-  is off, the lane carries all-ones strengths, which leaves every pixel unprotected, so
-  that frame is unchanged.
+  is off, the lane carries full-strength mask values, which leaves every pixel unchanged
+  where no structure edit is set.
 - **In dialogue, crop** (`dialogue.region`: 0 same as normal, 1 full frame) drops the
   tracked-actor crop while dialogue is open and evaluates the whole view. It needs **Limit to
   Tracked Actor** on. Without an override the crop is untouched: in dialogue the tracked
@@ -442,43 +442,47 @@ the unfiltered frame and leaves the by-material path off. The by-material path i
 `neuralRenderingTuning.materialStrength`, the eight strengths (`strengthSkin`,
 `strengthHair`, `strengthEyes`, `strengthFoliage`, `strengthLandscape`, `strengthCloth`,
 `strengthMetal` and `strengthOther`, each 0 to 1 where 1 applies NR fully and 0 bypasses it) and `strengthEdgeSoftness` (0 to 4 pixels), binds
-Feature 18's `DLSSNR.UIAlpha` lane. That lane is a graded protection value, not a
-binary mask: alpha 0 applies NR fully, alpha 1 restores the pixel from
-`DLSSNR.Backbuffer`, and a value between the two blends. `strengthEdgeSoftness`
-averages the per-pixel value over a `(2r+1)`-square box, clamped at the eye bounds,
-so a material boundary is soft rather than hard. With the setting off, nothing is
-bound and the shipped null-mask path is emitted exactly as before.
+Feature 18's graded `DLSSNR.ControlMask` lane. The mask is `RGBA8_UNORM`:
+`(strength, 1, structure, 1)`. R scales the blend (`out = input + R * (NR - input)`),
+G scales the tone edit and stays 1, B scales the model's structure edit and takes the
+per-material structure strength (`structureSkin`, `structureHair`, `structureEyes`,
+`structureFoliage`, `structureLandscape`, `structureCloth`, `structureMetal` and
+`structureOther`, each 0 to 1, default 1, full model size only), and A is unused and
+stays 1. Binding any control mask replaces NR's automatic mask; a 1.0 mask equals no
+mask. `strengthEdgeSoftness` averages each material's values over a `(2r+1)`-square
+box, clamped at the eye bounds, so a material boundary is soft rather than hard. With
+by-material off and no structure edit set, nothing is bound and the shipped null-mask
+path is emitted exactly as before.
 
-`CategoryAlphaCS.hlsl` rebuilds one `R8_UNORM` alpha per eye every frame, sized to
-the Feature 18 **output** extent, from the `Masks2` SRV at the same per-eye pixel
-offset `ColorTransferCS.hlsl` uses (`id.xy + EyeOffsetX`). `DLSSNR.Backbuffer` is
-the NR input texture itself (`eye.color`, the R16G16B16A16_FLOAT proxy domain the
-model works in, bound as Color too); a raw scene copy is the wrong colour domain and
-darkens the frame. `DLSSNR.ControlMask` stays null and `UseAutoMask` keeps its
-tuning value, because binding a control mask and `UIAlpha` together can collapse the
-network contribution. The eight `DLSSNR.UIAlphaSubrect*` and
-`DLSSNR.BackbufferSubrect*` keys are written equal to the output subrect at both
-creation and evaluation, so an active crop does not move the alpha: the alpha is
-indexed by the same absolute eye pixel as the NR input, and only the subrect the
-runtime reads it through changes.
+`CategoryMaskCS.hlsl` rebuilds one `RGBA8_UNORM` control mask per eye every frame,
+sized to the Feature 18 **output** extent, from the `Masks2` SRV at the same per-eye
+pixel offset `ColorTransferCS.hlsl` uses (`id.xy + EyeOffsetX`), writing
+`(strength, 1, structure, 1)`. `DLSSNR.UIAlpha` and `DLSSNR.Backbuffer` stay on the
+shipped null path because binding a control mask and `UIAlpha` together can collapse
+the network contribution; `UseAutoMask` keeps its tuning value. The four
+`DLSSNR.ControlMaskSubrect*` keys are written equal to the output subrect at both
+creation and evaluation, so an active crop does not move the mask: the mask is indexed
+by the same absolute eye pixel as the NR input, and only the subrect the runtime reads
+it through changes.
 
 This is a quality control, not a performance one: `NREvaluate` still runs over the
 whole frame at a fixed cost, so masking a material does not save GPU time.
 
-Feature 18 latches the `UIAlpha` binding at creation, so switching `materialStrength`
-on or off recreates the persistent eye features at the single per-frame detection
-point in `DrawBeforeUpscaling`, which also covers a devbench change; a strength or
-softness change only rewrites the per-frame alpha, with no rebuild and no history
-reset. If the deferred material lane is absent or the alpha shader or texture cannot
-be created, the pass logs once and falls back to the shipped unprotected path for the
-session; an NGX or SEH fault with the alpha bound turns the setting off for the
-session without changing the saved value. Both are reported by
+Feature 18 latches the `ControlMask` binding at creation, so switching `materialStrength`
+or a structure edit on or off recreates the persistent eye features at the single
+per-frame detection point in `DrawBeforeUpscaling`, which also covers a devbench change;
+a strength, structure or softness change only rewrites the per-frame mask, with no
+rebuild and no history reset. If the deferred material lane is absent or the mask shader
+or texture cannot be created, the pass logs once and falls back to the shipped
+unprotected path for the session; an NGX or SEH fault with the mask bound turns the
+setting off for the session without changing the saved value. Both are reported by
 `materialStrengthAvailable` on the `neuralRenderingStatus` query.
 
 Test it through devbench: `openshaders.feature set shortName=Upscaling
 settings={"neuralRenderingTuning":{"materialStrength":true,"strengthSkin":0,...}}`,
 then read `materialStrengthAvailable`, `materialStrengthActive`,
-`materialStrengthValues` (None, Skin, Hair, Eyes, Foliage, Landscape, Cloth, Metal) and
+`materialStrengthValues` (None, Skin, Hair, Eyes, Foliage, Landscape, Cloth, Metal),
+`materialStructureValues` (the same order) and
 `materialEdgeSoftness` from `neuralRenderingStatus`, and capture a frame with
 `captureNeuralRendering`.
 
@@ -495,7 +499,7 @@ are at full strength by default, and Characters Only leaves them off.
 debug view that draws the deferred material lane instead of the composited image, so the
 pixels each material covers can be checked on a real character. It adds no pass: the
 existing composite kernel of `ColorTransferCS.hlsl` decodes the same `Masks2` SRV
-`CategoryAlphaCS.hlsl` does and reads a few more cbuffer values, so the setting costs no GPU
+`CategoryMaskCS.hlsl` does and reads a few more cbuffer values, so the setting costs no GPU
 time.
 
 Every pixel whose decoded category is enabled in `materialMapFilter` is drawn; a pixel of a
@@ -513,7 +517,7 @@ strength the by-material path gives it (purple at 0, then blue, green and yellow
 at 1, with a legend bar in the panel), so a material the classification mislabels reads as
 the wrong strength and full strength is not mistaken for an absent lane. The strength view samples the
 pixel's own label and skips the `strengthEdgeSoftness` box average, which approximates the
-alpha `CategoryAlphaCS.hlsl` builds; with every material selected nothing is protected,
+mask `CategoryMaskCS.hlsl` builds; with every material selected nothing is protected,
 so it shows full strength (red) everywhere.
 
 DevBench sets the three keys under `settings.neuralRenderingTuning` and reads

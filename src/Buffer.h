@@ -1,6 +1,7 @@
 #pragma once
 
 #include <d3d11.h>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -293,6 +294,30 @@ private:
 
 namespace Util
 {
+	/** @brief Creates a structured buffer with an SRV, plus a UAV unless the CPU writes it. */
+	template <class T>
+	std::unique_ptr<Buffer> CreateStructuredBuffer(uint32_t count, const char* name, bool cpuWritable = false)
+	{
+		if (count == 0 || count > std::numeric_limits<uint32_t>::max() / sizeof(T))
+			throw std::invalid_argument("Invalid structured-buffer dimensions");
+
+		auto buffer = std::make_unique<Buffer>(StructuredBufferDesc<T>(static_cast<uint64_t>(count), !cpuWritable, cpuWritable), nullptr, name);
+
+		D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+		srv.Format = DXGI_FORMAT_UNKNOWN;
+		srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+		srv.Buffer.NumElements = count;
+		buffer->CreateSRV(srv);
+		if (!cpuWritable) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
+			uav.Format = DXGI_FORMAT_UNKNOWN;
+			uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+			uav.Buffer.NumElements = count;
+			buffer->CreateUAV(uav);
+		}
+		return buffer;
+	}
+
 	/** @brief Creates a default-usage raw buffer, with a raw UAV when bindings include unordered access. */
 	inline std::unique_ptr<Buffer> CreateRawBuffer(uint64_t bytes, uint32_t bindings, uint32_t misc, const char* name)
 	{

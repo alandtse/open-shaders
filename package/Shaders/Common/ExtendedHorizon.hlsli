@@ -1,13 +1,16 @@
-#ifndef COMMON_HORIZON_FIX_HLSLI
-#define COMMON_HORIZON_FIX_HLSLI
+#ifndef COMMON_EXTENDED_HORIZON_HLSLI
+#define COMMON_EXTENDED_HORIZON_HLSLI
 
-/**
- * Scene depth values around the far plane while the HorizonFix plugin draws water past it.
- * Water.hlsl folds that water onto a depth just inside the far plane and the plugin clamps
- * its skirt there, so every pass that reads scene depth afterwards has to tell it from sky.
- */
-namespace HorizonFix
+#include "Common/SharedData.hlsli"
+
+namespace ExtendedHorizon
 {
+	// The same shaders serve all worldspaces, including those without a usable LOD water mesh.
+	bool Enabled()
+	{
+		return SharedData::extendedHorizonSettings.farWaterDistance > 0.0;
+	}
+
 	// Depth (z/w) that water folded back from beyond the far clip plane lands at: eight
 	// depth quanta inside the far plane, exactly representable in both D24 and D32F
 	// buffers - behind everything the scene rendered, in front of the depth clear.
@@ -15,9 +18,7 @@ namespace HorizonFix
 	static const float FoldedDepthReversed = 8.0 / 16777216.0;
 
 	// Scene depth at or beyond this counts as "nothing rendered behind the water": the
-	// clear value, folded far water, or an external plugin's depth-clamped far-water
-	// backdrop a few quanta inside that. The margin is a few world units at the far
-	// plane, where no real surface can render.
+	// clear value, folded far water, or a depth-biased skirt tile.
 #ifdef REVERSE_Z
 	static const float EmptyDepthThreshold = 64.0 / 16777216.0;
 #else

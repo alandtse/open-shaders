@@ -38,7 +38,8 @@ std::span<const Menu::HotkeyBinding> Menu::HotkeyBindings()
 					 menu.Open();
 					 ImGui::GetIO().ClearInputKeys();  // Prevent toggle key from remaining "held" in ImGui after open.
 				 }
-			 } else if (HomePageRenderer::ShouldShowFirstTimeSetup()) {
+			 } else if (HomePageRenderer::ShouldShowFirstTimeSetup() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+				 // Not while the setup's language combo is open: the toggle key may be one it navigates with
 				 HomePageRenderer::MarkFirstTimeSetupComplete();
 			 }
 		 },
