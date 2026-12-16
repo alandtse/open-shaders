@@ -5,6 +5,7 @@
 #include "I18n/I18n.h"
 #include "ShadowMeshPaths.h"
 #include "Utils/FileSystem.h"
+#include "Utils/StringUtils.h"
 #include "Utils/UI.h"
 #include <imgui_stdlib.h>
 
@@ -35,8 +36,7 @@ namespace ShadowMeshExclusions
 		void LoadModel(Catalog& next, const std::string& path)
 		{
 			RE::NiPointer<RE::NiNode> root;
-			auto model = "meshes/" + path;
-			std::ranges::replace(model, '/', '\\');
+			const auto model = Util::ToGameAssetPath("meshes/" + path);
 			if (RE::BSModelDB::Demand(model.c_str(), root, {}) != RE::BSResource::ErrorCode::kNone || !root) {
 				next.unresolved.insert(path);
 				return;
