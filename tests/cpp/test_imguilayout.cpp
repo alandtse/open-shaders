@@ -1,9 +1,54 @@
 #include "Utils/ImGuiLayout.h"
+#include "Utils/MenuItem.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <imgui_internal.h>
 #include <memory>
+
+// Use native menu input without linking the plugin's themed drawing code.
+bool Util::RoundedMenuItem(const char* label, const char* shortcut, bool selected, bool enabled)
+{
+	return ImGui::MenuItem(label, shortcut, selected, enabled);
+}
+
+TEST_CASE("Float reset restores the exact default only on an enabled click", "[imguilayout][menu]")
+{
+	const bool enabled = GENERATE(false, true);
+	CAPTURE(enabled);
+	const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), &ImGui::DestroyContext);
+	auto& io = ImGui::GetIO();
+	io.IniFilename = nullptr;
+	io.DisplaySize = ImVec2(1024.0f, 768.0f);
+	io.Fonts->AddFontDefault();
+	REQUIRE(io.Fonts->Build());
+
+	constexpr float edited = 0.028f;
+	constexpr float initial = 0.0278f;
+	float value = edited;
+	ImVec2 center;
+	const auto frame = [&] {
+		ImGui::NewFrame();
+		ImGui::SetNextWindowSize(ImVec2(320.0f, 100.0f));
+		ImGui::Begin("FloatReset");
+		const bool reset = Util::MenuItemResetFloat("Reset to default", value, initial, "0.028", enabled);
+		center = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+		ImGui::End();
+		ImGui::EndFrame();
+		return reset;
+	};
+	REQUIRE_FALSE(frame());
+	io.AddMousePosEvent(center.x, center.y);
+	REQUIRE_FALSE(frame());
+	CHECK(value == edited);
+	io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+	REQUIRE_FALSE(frame());
+	CHECK(value == edited);
+	io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+	CHECK(frame() == enabled);
+	CHECK(value == (enabled ? initial : edited));
+}
 
 TEST_CASE("Short progress fills follow the rounded track corners", "[imguilayout][progress]")
 {
