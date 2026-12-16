@@ -2,6 +2,7 @@
 #include "BuildInfo.h"
 #include "Globals.h"
 #include "MathUtils.h"
+#include "Utils/StringUtils.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -270,8 +271,7 @@ namespace Util
 
 	std::string ToLower(std::string text)
 	{
-		std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		return text;
+		return ToLowerAscii(text);
 	}
 
 	char32_t NextCodepoint(std::string_view text, size_t& pos)
