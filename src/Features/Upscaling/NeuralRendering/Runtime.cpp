@@ -195,12 +195,10 @@ namespace NR
 			writer.SetFloat("DLSSNR.LocalToneStrength", tuning.localToneStrength);
 			writer.SetFloat("DLSSNR.LocalStructureStrength", tuning.localStructureStrength);
 			writer.SetFloat("DLSSNR.SkinStructureStrength", tuning.skinStructureStrength);
-			// UIAlpha is the graded lane; ControlMask stays on the shipped null path so the two are
-			// never bound together, which can collapse the network contribution.
-			writer.SetResource("DLSSNR.ControlMask", nullptr);
-			// The parameter block outlives an evaluate, so a skipped write would leave the last mask bound.
-			writer.SetResource("DLSSNR.UIAlpha", protection.alpha);
-			writer.SetResource("DLSSNR.Backbuffer", protection.alpha ? protection.backbuffer : nullptr);
+			// The block outlives an evaluate, so a skipped write would leave the last mask bound.
+			writer.SetResource("DLSSNR.ControlMask", protection.controlMask);
+			writer.SetResource("DLSSNR.UIAlpha", nullptr);
+			writer.SetResource("DLSSNR.Backbuffer", nullptr);
 			writer.SetUInt("DLSSNR.UseAutoMask", tuning.useAutoMask ? 1u : 0u);
 		}
 
@@ -559,17 +557,11 @@ namespace NR
 			writer.SetUInt(key, outputRegion.width);
 		for (auto key : { "DLSSNR.ColorSubrectHeight", "DLSSNR.OutputSubrectHeight" })
 			writer.SetUInt(key, outputRegion.height);
-		// The runtime restores a protected pixel from DLSSNR.Backbuffer, so the alpha and backbuffer
-		// subrects must both name the output subrect that alpha was built at, crop included.
-		if (protection.alpha) {
-			writer.SetUInt("DLSSNR.UIAlphaSubrectBaseX", outputRegion.baseX);
-			writer.SetUInt("DLSSNR.UIAlphaSubrectBaseY", outputRegion.baseY);
-			writer.SetUInt("DLSSNR.UIAlphaSubrectWidth", outputRegion.width);
-			writer.SetUInt("DLSSNR.UIAlphaSubrectHeight", outputRegion.height);
-			writer.SetUInt("DLSSNR.BackbufferSubrectBaseX", outputRegion.baseX);
-			writer.SetUInt("DLSSNR.BackbufferSubrectBaseY", outputRegion.baseY);
-			writer.SetUInt("DLSSNR.BackbufferSubrectWidth", outputRegion.width);
-			writer.SetUInt("DLSSNR.BackbufferSubrectHeight", outputRegion.height);
+		if (protection.controlMask) {
+			writer.SetUInt("DLSSNR.ControlMaskSubrectBaseX", outputRegion.baseX);
+			writer.SetUInt("DLSSNR.ControlMaskSubrectBaseY", outputRegion.baseY);
+			writer.SetUInt("DLSSNR.ControlMaskSubrectWidth", outputRegion.width);
+			writer.SetUInt("DLSSNR.ControlMaskSubrectHeight", outputRegion.height);
 		}
 		writer.SetUInt("DLSSNR.DepthSubrectBaseX", depthRegion.baseX);
 		writer.SetUInt("DLSSNR.DepthSubrectBaseY", depthRegion.baseY);
