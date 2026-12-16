@@ -1,6 +1,7 @@
 #include "Wind.h"
 
 #include "Features/Wind/TransientWindImpulse.h"
+#include "Features/Wind/TreeGeometryNames.h"
 #include "Features/Wind/WindEffects/DragonWind.h"
 #include "Features/Wind/WindEffects/ExplosionWindRouter.h"
 #include "Features/Wind/WindEffects/FusRoDahWind.h"
@@ -41,12 +42,7 @@ namespace
 			return false;
 
 		const char* geometryName = a_geometry->name.c_str();
-		if (!geometryName)
-			return false;
-
-		constexpr std::string_view kOverlayPrefix = "OS_TRUNK";
-		const std::string_view name(geometryName);
-		return Util::IEquals(name, "trunk") || (name.size() >= kOverlayPrefix.size() && Util::IEquals(name.substr(0, kOverlayPrefix.size()), kOverlayPrefix));
+		return geometryName && TreeGeometryNames::IsTrunk(geometryName);
 	}
 
 	bool IsExplicitTreeLeavesGeometry(const RE::BSGeometry* a_geometry)
@@ -55,7 +51,7 @@ namespace
 			return false;
 
 		const char* geometryName = a_geometry->name.c_str();
-		return geometryName && Util::IEquals(geometryName, "leaves") &&
+		return geometryName && TreeGeometryNames::IsLeaves(geometryName) &&
 		       netimmerse_cast<RE::BSLeafAnimNode*>(a_geometry->parent);
 	}
 
