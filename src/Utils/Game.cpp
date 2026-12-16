@@ -486,25 +486,11 @@ namespace Util
 		return { dispatchX, dispatchY };
 	}
 
-	void ScreenRect::Include(const ScreenRect& a_other)
-	{
-		if (a_other.Empty())
-			return;
-		if (Empty()) {
-			*this = a_other;
-			return;
-		}
-		left = std::min(left, a_other.left);
-		top = std::min(top, a_other.top);
-		right = std::max(right, a_other.right);
-		bottom = std::max(bottom, a_other.bottom);
-	}
-
-	ScreenRect ProjectBoxToScreenRect(const float3& a_center, const float3& a_halfExtent, float2 a_size)
+	ScreenRect ProjectBoxToScreenRect(const float3& a_center, const float3& a_halfExtent, float2 a_size, uint32_t a_eyeIndex)
 	{
 		const auto& frameBuffer = globals::game::frameBufferCached;
-		const auto camera = frameBuffer.GetCameraPosAdjust();
-		const auto matrix = frameBuffer.GetCameraViewProjUnjittered().Transpose();
+		const auto camera = frameBuffer.GetCameraPosAdjust(a_eyeIndex);
+		const auto matrix = frameBuffer.GetCameraViewProjUnjittered(a_eyeIndex).Transpose();
 
 		// Planes sit one pixel outside the view so jitter cannot move a rejected box on screen.
 		const float marginX = 1.f + 2.f / a_size.x, marginY = 1.f + 2.f / a_size.y;
