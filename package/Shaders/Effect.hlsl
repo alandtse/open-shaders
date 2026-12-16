@@ -929,7 +929,7 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 		// Authored colours keep their hue: a per-channel ratio would tint them opposite a coloured light
 		if (isSkyObject) {
 			shadowScale = Color::RGBToLuminance(sceneReference * shadowScale) / max(Color::RGBToLuminance(sceneReference), EPSILON_DIVISION);
-			if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld)
+			if (!SharedData::InInterior && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
 				shadowScale *= GetAuthoredColorScale(sceneReference);
 #		if defined(EFFECTS11)
 			if (SharedData::enbSettings.Enable)
