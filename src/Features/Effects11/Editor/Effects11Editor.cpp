@@ -353,11 +353,7 @@ namespace
 
 	bool MenuItemResetFloat(float& a_value, float a_default, int a_decimals)
 	{
-		const std::string label = std::format("{} ({})", T(TKEY("reset_default"), "Reset to default"), FormatFloat(a_default, a_decimals));
-		if (!Util::RoundedMenuItem(label.c_str()))
-			return false;
-		a_value = a_default;
-		return true;
+		return Util::MenuItemResetFloat(T(TKEY("reset_default"), "Reset to default"), a_value, a_default, FormatFloat(a_default, a_decimals));
 	}
 
 	bool MenuItemsFloatClipboard(float& a_value, float a_min, float a_max, int a_decimals)
