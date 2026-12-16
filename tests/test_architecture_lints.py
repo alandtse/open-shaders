@@ -48,6 +48,40 @@ class ArchitectureLintTests(unittest.TestCase):
                 offenders.append(path.relative_to(ROOT).as_posix())
         self.assertEqual(offenders, [])
 
+    # Classes whose VR layout differs from the flat one (or sits at offset 0): GetRuntimeData() reads the wrong
+    # bytes in VR. Receivers are matched by variable name.
+    VR_LAYOUT_RECEIVERS = re.compile(r"\b(?:\w*[sS]hadowState|\w*[cC]amera|\w*[iI]mageSpaceManager)(?:->|\.)GetRuntimeData\(\)")
+    VR_BRANCH_MARKERS = re.compile(r"isVR|IsVR|GetVRRuntimeData|GET_INSTANCE_MEMBER|GET_CROSSVR_RUNTIME_MEMBER")
+    VR_BRANCH_WINDOW = 6
+    # Members at the same offset in both layouts, so the flat accessor is correct in VR.
+    VR_LAYOUT_SAFE = re.compile(r"GetRuntimeData\(\)\.(?:PSResourceModifiedBits)\b")
+    # Reads reached only on flat (an isVR early return or else branch further than the window above), keyed by file
+    # and exact line so edits elsewhere do not shift them.
+    FLAT_ONLY_READS = {
+        "src/Features/InteriorSunWindows.cpp": {
+            "auto& state = globals::game::shadowState->GetRuntimeData();",
+            "auto& depth = camera.GetRuntimeData().worldToCam[2];",
+        },
+    }
+
+    def test_flat_runtime_data_is_not_read_without_a_vr_branch(self):
+        # NiCamera, PlayerCamera and ImageSpaceManager have VR offset 0; RendererShadowState moves members.
+        offenders = []
+        for path in sorted((ROOT / "src").rglob("*")):
+            if path.suffix not in {".cpp", ".h"}:
+                continue
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            for index, line in enumerate(lines):
+                if line.lstrip().startswith("//") or not self.VR_LAYOUT_RECEIVERS.search(line):
+                    continue
+                relative = path.relative_to(ROOT).as_posix()
+                if self.VR_LAYOUT_SAFE.search(line) or line.strip() in self.FLAT_ONLY_READS.get(relative, ()):
+                    continue
+                window = lines[max(0, index - self.VR_BRANCH_WINDOW) : index + 1]
+                if not any(self.VR_BRANCH_MARKERS.search(text) for text in window):
+                    offenders.append(f"{relative}:{index + 1}")
+        self.assertEqual(offenders, [])
+
     def test_shaders_use_the_shared_eye_count(self):
         # A per-shader `#ifdef VR eyeCount = 2` duplicates kEyeCount in Common/StereoEye.hlsli.
         idiom = re.compile(r"(?:eyeCount|EyeCount)\s*=\s*[12]\s*;")
