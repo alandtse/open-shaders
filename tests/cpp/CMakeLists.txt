@@ -167,6 +167,7 @@ add_executable(
     test_furinertiaspring.cpp
     test_region.cpp
     test_bound_points.cpp
+    test_interior_sun_depth_extension.cpp
     test_region_overlay.cpp
     test_tablabel.cpp
     test_imguilayout.cpp

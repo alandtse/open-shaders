@@ -1,4 +1,5 @@
 #include "InteriorSun.h"
+#include "InteriorSun/DepthExtension.h"
 #include "InteriorSunOpenings.h"
 
 #include "Buffer.h"
@@ -667,17 +668,10 @@ void InteriorSun::ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirect
 				if (!frustum.bOrtho || !(range > 0))
 					continue;
 				// Looking up can push nearby receivers beyond the far plane, invalidating their roof openings.
-				const float3 axis{ depth[0], depth[1], depth[2] };
-				const float receiver = axis.Dot(float3{ player.x, player.y, player.z }) + depth[3] + receiverReach / range;
-				const auto farCorner = float3::Max(axis * windows.shellMin, axis * windows.shellMax);
-				const float shell = farCorner.x + farCorner.y + farCorner.z + depth[3];
-				constexpr float maxRangeScale = 2.0f;  // Limit shadow depth precision loss to one bit.
-				const float extent = std::min({ receiver, shell, maxRangeScale });
-				if (!(extent > 1.0f))
+				const float extent = InteriorSunDepth::Extent(depth, player, windows.shellMin, windows.shellMax, receiverReach / range);
+				if (extent <= 1.0f)
 					continue;
-				frustum.fFar = frustum.fNear + range * extent;
-				for (auto& value : depth)
-					value /= extent;
+				InteriorSunDepth::Extend(frustum, depth, extent);
 			}
 		}
 	};
