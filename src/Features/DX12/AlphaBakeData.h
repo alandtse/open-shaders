@@ -1,4 +1,7 @@
 #pragma once
+
+#include "ReferencePlacement.h"
+
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -31,6 +34,7 @@ namespace DX12
 		std::array<float, 12> transform{};
 		AlphaBakeMaterial material;
 		bool primaryReceiver = true, shadowCaster = true;
+		ReferencePlacement source;
 	};
 
 	struct AlphaBakeStats

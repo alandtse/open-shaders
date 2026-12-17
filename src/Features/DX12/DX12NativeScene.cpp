@@ -17,6 +17,7 @@
 #include "RE/M/MainMenu.h"
 #include "RE/T/TESObjectCELL.h"
 #include "RE/U/UI.h"
+#include "ScenePrepWorker.h"
 #include "State.h"
 #include "Utils/ActiveClusteredLighting.h"
 #include "Utils/D3D.h"
@@ -874,6 +875,8 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	candidate.objectIdentity = reinterpret_cast<std::uintptr_t>(&geometry);
 	candidate.parentIdentity = reinterpret_cast<uintptr_t>(geometry.parent);
 	candidate.propertyIdentity = reinterpret_cast<uintptr_t>(geometryRuntime.shaderProperty.get());
+	if (reference)
+		candidate.source = DX12::ReadPlacement(*reference);
 	candidate.primaryReceiver = participation.receiver;
 	candidate.shadowCaster = participation.caster;
 	candidate.heldKey = heldKey;

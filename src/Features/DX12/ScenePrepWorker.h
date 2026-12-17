@@ -23,6 +23,7 @@ namespace DX12
 		std::array<float, 12> transform{};
 		CasterSource casterSource;
 		bool primaryReceiver = true, shadowCaster = true;
+		ReferencePlacement source;
 	};
 
 	struct UnattachedModelPlacement
@@ -30,6 +31,7 @@ namespace DX12
 		uint32_t refFormID = 0;
 		std::string nifPath;
 		AffineTransform transform{};
+		ReferencePlacement source;
 	};
 
 	struct InteriorPreparationBatch
@@ -49,6 +51,9 @@ namespace DX12
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
 		uint32_t scopeRejections = 0;
 	};
+
+	/** @brief Engine-thread snapshot of a reference's current placement. */
+	[[nodiscard]] ReferencePlacement ReadPlacement(const RE::TESObjectREFR& reference);
 
 	struct ScenePrepRequest
 	{

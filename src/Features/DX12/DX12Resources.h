@@ -8,6 +8,7 @@
 #include "RE/P/PositionPlayerEvent.h"
 #include "RE/T/TESFormDeleteEvent.h"
 #include "RE/T/TESObjectLoadedEvent.h"
+#include "ReferencePlacement.h"
 #include "ScenePrepMath.h"
 #include "SpatialGrid.h"
 
@@ -59,6 +60,7 @@ namespace DX12
 		std::array<float, 12> transform{};
 		bool alphaBaked = false;
 		bool primaryReceiver = true, shadowCaster = true;
+		ReferencePlacement source;
 	};
 
 	struct Tile
@@ -191,6 +193,8 @@ namespace DX12
 		// Retires runtime observations at loading boundaries while retaining prepared geometry.
 		void DiscardRuntimeShapes();
 		bool RemoveRuntimeShape(uintptr_t object, uint32_t scope, uint64_t expectedPreparedRevision = 0);
+		// Drops prepared shapes captured from these placements; draw-time observation recaptures any still visible.
+		void EvictPrepared(std::span<const ReferencePlacement> stale);
 		// Retains an immutable render-consumer snapshot.
 		std::shared_ptr<const Grid> Snapshot() const { return snapshot.load(std::memory_order_acquire); }
 
@@ -327,6 +331,8 @@ private:
 	uint32_t alphaScope = 0;
 	int64_t alphaRetryAfter = 0;
 	void SuspendPreparation();
+	void EvictStalePlacements();
+	size_t placementCursor = 0;
 	uint32_t lastPreparationFrame = UINT32_MAX, lastPreparationCell = 0;
 	bool preparationSuspended = false;
 	bool preparationActive = false;

@@ -1,5 +1,6 @@
 #include "Features/DX12/DX12MeshKey.h"
 #include "Features/DX12/NativeCasterSource.h"
+#include "Features/DX12/ReferencePlacement.h"
 #include "Features/DX12/ScenePrepMath.h"
 
 #include <catch2/catch_approx.hpp>
@@ -242,4 +243,37 @@ TEST_CASE("Meshes share a content key only when vertices and indices match", "[d
 	CHECK(key(positions, indices) == key(copy, indices));
 	CHECK_FALSE(key(positions, indices) == key(positions, flipped));
 	CHECK_FALSE(key(positions, indices) == key(moved, indices));
+}
+
+TEST_CASE("Placement sweep visits every source in bounded slices and wraps", "[dx12][scene-prep]")
+{
+	const DX12::ReferencePlacement a{ 1, { 1.0f } }, b{ 2, { 2.0f } }, c{ 3, { 3.0f } }, none{};
+	const std::array sources{ a, a, none, b, c };
+	std::vector<uint32_t> visited;
+	size_t cursor = 0;
+	const auto sweep = [&](size_t shapes, size_t visits) {
+		visited.clear();
+		DX12::SweepPlacements(cursor, sources.size(), shapes, visits, [&](size_t i) -> const DX12::ReferencePlacement& { return sources[i]; }, [&](const DX12::ReferencePlacement& placement) { visited.push_back(placement.formID); });
+	};
+	sweep(64, 64);
+	CHECK(visited == std::vector<uint32_t>{ 1, 2, 3 });
+	cursor = 0;
+	sweep(64, 2);
+	CHECK(visited == std::vector<uint32_t>{ 1, 2 });
+	sweep(64, 2);
+	CHECK(visited == std::vector<uint32_t>{ 3, 1 });
+	cursor = 99;
+	sweep(2, 64);
+	CHECK(visited == std::vector<uint32_t>{ 1 });
+	DX12::SweepPlacements(cursor, 0, 64, 64, [&](size_t i) -> const DX12::ReferencePlacement& { return sources[i]; }, [](const DX12::ReferencePlacement&) { FAIL("an empty grid has no sources"); });
+}
+
+TEST_CASE("A placement changes with any pose component", "[dx12][scene-prep]")
+{
+	const DX12::ReferencePlacement captured{ 1, { 1, 2, 3, 4, 5, 6, 7 } };
+	for (size_t i = 0; i < captured.pose.size(); ++i) {
+		auto moved = captured;
+		moved.pose[i] += 1.0f;
+		CHECK(moved != captured);
+	}
 }

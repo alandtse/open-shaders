@@ -285,6 +285,7 @@ namespace DX12Native
 			packet.stride = candidate.stride;
 			packet.vertexCount = candidate.vertexCount;
 			packet.recheck = recheck;
+			packet.source = candidate.source;
 			if (recheck) {
 				packet.covering = std::move(covering);
 			} else {
@@ -400,6 +401,7 @@ namespace DX12Native
 		shape->primaryReceiver = packet.primaryReceiver;
 		shape->shadowCaster = packet.shadowCaster;
 		shape->transform = packet.transform;
+		shape->source = packet.source;
 		if (!DX12::IsInvertibleTransform3x4(shape->transform))
 			return {};
 		shape->positions.reserve(packet.vertexCount);

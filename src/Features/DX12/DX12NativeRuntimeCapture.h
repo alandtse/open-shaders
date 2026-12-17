@@ -30,6 +30,7 @@ namespace DX12Native
 		// Key of the drawn shape, unset when not computed.
 		std::optional<HeldGeometryKey> heldKey;
 		uintptr_t parentIdentity = 0, propertyIdentity = 0;
+		DX12::ReferencePlacement source;
 	};
 
 	// Bounded CPU-only SCM capture, with ordered native-pool conversion/publication.
@@ -63,6 +64,7 @@ namespace DX12Native
 			std::vector<uint16_t> indices;
 			std::weak_ptr<const DX12::Shape> covering;  // Set: no points are copied, only asked whether this prepared shape still stands.
 			bool recheck = false;
+			DX12::ReferencePlacement source;
 		};
 		struct CaptureResult
 		{

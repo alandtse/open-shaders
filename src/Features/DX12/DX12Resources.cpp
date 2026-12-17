@@ -41,6 +41,8 @@ namespace DX12
 	constexpr size_t kPreparationFailureMessageLimit = 320;
 	constexpr uint32_t kRetiredCacheFlushTransitions = 2;
 	constexpr double kMinimumMovementSquared = 1.0;
+	constexpr size_t kPlacementShapesPerFrame = 512;
+	constexpr size_t kPlacementLookupsPerFrame = 64;
 	std::atomic<uint64_t> geometrySerial{ 0 };
 
 	uint64_t NextGeometryRevision()
@@ -622,6 +624,46 @@ namespace DX12
 		next->geometryRevision = NextGeometryRevision();
 		PublishSnapshot(std::move(next));
 		return true;
+	}
+
+	void ResourceGrid::EvictPrepared(std::span<const ReferencePlacement> stale)
+	{
+		if (stale.empty())
+			return;
+		std::scoped_lock lock(mutex);
+		auto next = std::make_shared<Grid>(*snapshot.load(std::memory_order_acquire));
+		const auto isStale = [&](const auto& shape) { return shape && shape->source.formID && std::ranges::contains(stale, shape->source); };
+		const auto evict = [&](auto& tiles) {
+			bool changed = false;
+			for (auto& tile : tiles) {
+				if (!tile || std::ranges::none_of(tile->shapes, isStale))
+					continue;
+				auto kept = std::make_shared<Tile>(*tile);
+				std::erase_if(kept->shapes, [&](const auto& shape) {
+					if (!isStale(shape))
+						return false;
+					kept->bytes -= std::min(kept->bytes, uint64_t(shape->positions.size()) * sizeof(float3) +
+															 uint64_t(shape->indices.size()) * sizeof(uint32_t));
+					kept->eligibleShapes -= std::min(kept->eligibleShapes, 1u);
+					return true;
+				});
+				if (kept->shapes.empty() && kept->lights.empty() && !kept->alphaInputs) {
+					if (kept->state == Tile::State::Ready)
+						kept->state = Tile::State::Empty;
+					else if (kept->state == Tile::State::ReadyPartial)
+						kept->state = Tile::State::EmptyPartial;
+				}
+				tile = std::move(kept);
+				changed = true;
+			}
+			return changed;
+		};
+		const bool residentChanged = evict(next->resident);
+		if (!evict(next->predictiveResident) && !residentChanged)
+			return;
+		if (residentChanged)
+			next->geometryRevision = NextGeometryRevision();
+		PublishSnapshot(std::move(next));
 	}
 
 	void ResourceGrid::DiscardRuntimeShapes()
@@ -1871,6 +1913,53 @@ void DX12Resources::Reset()
 		globals::features::dx12NativeScene().PrepareLoadingScene(loadingGrid->Snapshot());
 }
 
+void DX12Resources::EvictStalePlacements()
+{
+	ZoneScopedN("DX12::Preparation::EvictStalePlacements");
+	const auto current = grid->Snapshot();
+	size_t total = current->runtimeShapes.size();
+	const auto count = [&](const auto& tiles) {
+		for (const auto& tile : tiles)
+			total += tile ? tile->shapes.size() : 0;
+	};
+	count(current->resident);
+	count(current->predictiveResident);
+	const auto at = [&](size_t index) -> const DX12::ReferencePlacement& {
+		static constexpr DX12::ReferencePlacement none{};
+		if (index < current->runtimeShapes.size()) {
+			const auto& shape = current->runtimeShapes[index].shape;
+			return shape ? shape->source : none;
+		}
+		index -= current->runtimeShapes.size();
+		const auto find = [&](const auto& tiles) -> const DX12::ReferencePlacement* {
+			for (const auto& tile : tiles) {
+				const size_t size = tile ? tile->shapes.size() : 0;
+				if (index < size)
+					return tile->shapes[index] ? &tile->shapes[index]->source : &none;
+				index -= size;
+			}
+			return nullptr;
+		};
+		if (const auto* resident = find(current->resident))
+			return *resident;
+		const auto* predictive = find(current->predictiveResident);
+		return predictive ? *predictive : none;
+	};
+	std::vector<DX12::ReferencePlacement> stale;
+	DX12::SweepPlacements(placementCursor, total, DX12::kPlacementShapesPerFrame, DX12::kPlacementLookupsPerFrame, at,
+		[&](const DX12::ReferencePlacement& placement) {
+			const auto* reference = RE::TESForm::LookupByID<RE::TESObjectREFR>(placement.formID);
+			if (reference && (reference->IsDisabled() || reference->IsDeleted() || DX12::ReadPlacement(*reference) != placement))
+				stale.push_back(placement);
+		});
+	if (stale.empty())
+		return;
+	for (const auto& observed : current->runtimeShapes)
+		if (observed.shape && std::ranges::contains(stale, observed.shape->source))
+			globals::features::dx12NativeScene().RejectRuntimeGeometry(observed.shape->casterSource.geometry);
+	grid->EvictPrepared(stale);
+}
+
 void DX12Resources::PreShadowMaps()
 {
 	if (!grid)
@@ -1971,6 +2060,7 @@ void DX12Resources::PreShadowMaps()
 		lastExteriorGridX = lastExteriorGridY = std::numeric_limits<int32_t>::min();
 	}
 	runtimePublicationEnabled.store(true, std::memory_order_release);
+	EvictStalePlacements();
 	PumpPreparation(*grid, cell, world, consolidationAttemptScope, false);
 	PumpAlphaBake(*grid);
 }

@@ -65,6 +65,12 @@ struct DX12NativeScene final
 		shadowLightScope.store(0, std::memory_order_release);
 		return true;
 	}
+	// Forgets a drawn shape so its next draw captures it again.
+	void RejectRuntimeGeometry(uintptr_t object)
+	{
+		if (runtime)
+			runtime->geometryCapture.Reject(object);
+	}
 	void LoadSettings(json& a_input);
 	static void SaveSettings(json& output, const DX12NativeScene* instance);
 	void OnOpaqueRasterReady();
