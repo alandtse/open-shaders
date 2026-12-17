@@ -1,3 +1,4 @@
+#include "Features/SnowTransport.h"
 #include "../Utils/ParticleCapacity.h"
 #include "../Utils/SettingsUI.h"
 #include "PhysicalSnow.h"
@@ -16,7 +17,12 @@ void PhysicalSnow::DrawSettings()
 	}
 	Util::AddTooltip(T("feature.physical_snow.enabled_tooltip", "Replaces native snowfall with wind-driven particles for the current weather."));
 	static int page{};
-	const std::array pages{ T("feature.physical_snow.page_snow", "Snow"), T("feature.physical_snow.page_performance", "Performance"), UI::DeveloperPage(T("feature.physical_snow.page_diagnostics", "Diagnostics")) };
+	const std::array pages{
+		T("feature.physical_snow.page_snow", "Snow"),
+		T("feature.physical_snow.page_accumulation", "Snow Accumulation"),
+		T("feature.physical_snow.page_performance", "Performance"),
+		UI::DeveloperPage(T("feature.physical_snow.page_diagnostics", "Diagnostics"))
+	};
 	UI::Pages("##SnowSettings", page, pages);
 	if (page == 0) {
 		static int defaultsPage{};
@@ -31,6 +37,33 @@ void PhysicalSnow::DrawSettings()
 		}
 	}
 	if (page == 1) {
+		auto& snow = settings.accumulation;
+		const auto option = [](const char* label, bool& value, const char* description, const char* tooltip) {
+			UI::Checkbox(label, &value);
+			Util::AddTooltip(tooltip);
+			const float indent = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x;
+			ImGui::Indent(indent);
+			ImGui::TextWrapped("%s", description);
+			ImGui::Unindent(indent);
+			ImGui::Spacing();
+		};
+
+		option(T("feature.physical_snow.snowbanks", "Wind-driven snowbanks"), snow.snowbanks,
+			T("feature.physical_snow.snowbanks_help", "Wind piles snow against obstacles and in sheltered spots, changing the snow depth."),
+			T("feature.physical_snow.snowbanks_tip", "Requires Wind and a raised snow blanket in Snow Deformation. Turning this off clears the wind-built banks."));
+		option(T("feature.physical_snow.ground_drift", "Blowing ground snow"), snow.groundDrift,
+			T("feature.physical_snow.ground_drift_help", "Flakes and wisps skim across snowy ground. Snowbanks can still form with this off."),
+			T("feature.physical_snow.ground_drift_tip", "Controls the snow you see blowing near your feet. It does not change snow depth."));
+		option(T("feature.physical_snow.spindrift", "Roof and rock spindrift"), snow.spindrift,
+			T("feature.physical_snow.spindrift_help", "Gusts lift loose snow from exposed roofs, rocks and ledges."),
+			T("feature.physical_snow.spindrift_tip", "Controls airborne snow from elevated surfaces independently of blowing ground snow."));
+
+		if (ImGui::Button(T("feature.physical_snow.restore_accumulation", "Restore accumulation defaults")))
+			snow = {};
+		Util::AddTooltip(T("feature.physical_snow.restore_accumulation_tip", "Restores the three switches on this tab. Your other Physical Snow settings stay the same."));
+		ImGui::TextWrapped("%s", T("feature.physical_snow.restore_accumulation_help", "Turns all three effects back on."));
+	}
+	if (page == 2) {
 		if (ScreenSpacePhysicalParticles::DrawParticleCapacity(T("feature.physical_snow.maximum_airborne", "Maximum airborne snow (SSPP)"), settings.maximumParticles))
 			configured = false;
 		Util::AddTooltip(T("feature.physical_snow.maximum_airborne_tooltip", "Global airborne snow budget. Fade/melt storage is separate. Capacity applies to all weathers."));
@@ -48,7 +81,11 @@ void PhysicalSnow::DrawSettings()
 		Util::AddTooltip(T("feature.physical_snow.spawn_height_tooltip", "Global spawn height above player position. Doubling it doubles emission at the same density."));
 		ImGui::Text(T("feature.physical_snow.requested_emission", "Requested emission: %.0f flakes/s before budget and roof rejection"), SnowfallRate());
 	}
-	if (page == 2) {
+	if (page == 3) {
+		if (ImGui::TreeNode(T("feature.physical_snow.page_accumulation", "Snow Accumulation"))) {
+			SnowTransport::drawDiagnostics();
+			ImGui::TreePop();
+		}
 		DrawWeatherSettings();
 		const auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 		for (const auto& info : runtime.FeatureInfos())
@@ -68,6 +105,7 @@ void PhysicalSnow::LoadSettings(json& object)
 	Settings next = settings;
 	try {
 		PhysicalSnowWeather::LoadProperties(next, object);
+		next.accumulation = SnowTransport::Options::Load(object.value("SnowAccumulation", json::object()));
 		next.enabled = object.value("Enabled", settings.enabled);
 		next.maximumParticles = std::bit_ceil(std::clamp(object.value("MaximumParticles", settings.maximumParticles),
 			ScreenSpacePhysicalParticles::Core::ParticleRuntime::kMinimumCapacity, ScreenSpacePhysicalParticles::Core::ParticleRuntime::kMaximumCapacity));
@@ -90,7 +128,7 @@ void PhysicalSnow::LoadSettings(json& object)
 
 void PhysicalSnow::SaveSettings(json& object)
 {
-	object = { { "Enabled", settings.enabled }, { "MaximumParticles", settings.maximumParticles },
+	object = { { "Enabled", settings.enabled }, { "SnowAccumulation", settings.accumulation.Save() }, { "MaximumParticles", settings.maximumParticles },
 		{ "MaximumSettledParticles", settings.maximumSettledParticles },
 		{ "SpawnRadiusMeters", settings.spawnRadiusMeters }, { "SpawnHeightMeters", settings.spawnHeightMeters } };
 	for (const auto& f : PhysicalSnowWeather::fields) object[f.key] = settings.*f.member;
