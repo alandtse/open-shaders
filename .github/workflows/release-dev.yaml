@@ -250,23 +250,6 @@ jobs:
                   } > "${FILE}"
                   echo "body-file=${FILE}" >> "$GITHUB_OUTPUT"
 
-            # Force-roll the rolling tag to the built commit BEFORE publishing.
-            # ncipollo honors `commit:` only when it *creates* a tag — on an
-            # update (allowUpdates) it leaves an existing tag pinned to its
-            # original commit. Without this, dev-latest froze at the commit where
-            # this workflow first published (the tag, release "target", and
-            # checkout source all stuck days behind dev while only the body/asset
-            # advanced). Move the ref ourselves so the release tracks dev-HEAD.
-            - name: Roll dev-latest tag to the built commit
-              env:
-                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-              run: |
-                  set -euo pipefail
-                  ref="repos/${{ github.repository }}/git/refs/tags/dev-latest"
-                  gh api -X PATCH "$ref" -f sha="${{ github.sha }}" -F force=true \
-                    || gh api -X POST "repos/${{ github.repository }}/git/refs" \
-                         -f ref="refs/tags/dev-latest" -f sha="${{ github.sha }}"
-
             - name: Download dist artifacts
               uses: actions/download-artifact@v7
               with:
@@ -287,9 +270,28 @@ jobs:
                   shopt -s nullglob
                   for archive in dist/CommunityShaders_AIO-*.7z; do
                     if [ -f "$table" ]; then
-                      7z a "$archive" "$table"
+                      updated="dist/.${archive##*/}"
+                      cp "$archive" "$updated" && 7z a "$updated" "$table" && mv "$updated" "$archive" \
+                        || echo "::warning::Could not refresh compile timings. Keeping the bundled table."
                     fi
                   done
+
+            # Force-roll the rolling tag to the built commit BEFORE publishing.
+            # ncipollo honors `commit:` only when it *creates* a tag — on an
+            # update (allowUpdates) it leaves an existing tag pinned to its
+            # original commit. Without this, dev-latest froze at the commit where
+            # this workflow first published (the tag, release "target", and
+            # checkout source all stuck days behind dev while only the body/asset
+            # advanced). Move the ref ourselves so the release tracks dev-HEAD.
+            - name: Roll dev-latest tag to the built commit
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                  set -euo pipefail
+                  ref="repos/${{ github.repository }}/git/refs/tags/dev-latest"
+                  gh api -X PATCH "$ref" -f sha="${{ github.sha }}" -F force=true \
+                    || gh api -X POST "repos/${{ github.repository }}/git/refs" \
+                         -f ref="refs/tags/dev-latest" -f sha="${{ github.sha }}"
 
             - name: Refresh dev-latest prerelease
               uses: ./.github/actions/publish-release

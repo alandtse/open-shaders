@@ -246,16 +246,18 @@ uses its per-shader worker times to estimate remaining work. Release CI refreshe
 the bundled SE and VR table with `tools/feature-flip-impact.py` using that run's
 timings. Without the file, the menu omits tiers and the overlay shows elapsed time.
 
-For local testing, download the `FeatureFlipImpact` (holds the SE and VR tables)
-artifacts from a release-build run and join them, or generate your own on Windows
-from the validation configs and a `--timing-report` JSON:
+For local testing, copy the merged `FeatureFlipImpact.json` from the
+`FeatureFlipImpact` release artifact into `Data/SKSE/Plugins/CommunityShaders/`.
+To generate the table locally on Windows, use separate SE and VR timing reports
+and merge the two outputs:
 
 ```
-python tools/feature-flip-impact.py --runtime SE --config .github/configs/shader-validation.yaml --timing shader-compile-timing-SE.json --output package/SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json
+python tools/feature-flip-impact.py --runtime SE --config .github/configs/shader-validation.yaml --timing shader-compile-timing-SE.json --extra-timings shader-compile-extra-SE.json --output FeatureFlipImpact-SE.json
+python tools/feature-flip-impact.py --runtime VR --config .github/configs/shader-validation-vr.yaml --timing shader-compile-timing-VR.json --extra-timings shader-compile-extra-VR.json --output FeatureFlipImpact-VR.json
 python tools/feature-flip-impact.py --merge FeatureFlipImpact-SE.json FeatureFlipImpact-VR.json --output package/SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json
 ```
 
-The output path is git-ignored.
+The merged output replaces the tracked fallback table.
 
 ## Manual Shader Validation Commands
 
