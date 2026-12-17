@@ -144,6 +144,9 @@ namespace NativeLLF
 	void LightingRenderer::Prepass()
 	{
 		CS_GPU_PASS("NativeLLF::Prepass");
+		// The first-person pass moves the camera adjustment near the origin, so keep the world one.
+		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+		worldEye = { eye.x, eye.y, eye.z };
 		auto* graphics = globals::game::graphicsState;
 		const auto previous = common;
 		common.ClusteredLightCount = 0;
@@ -179,8 +182,6 @@ namespace NativeLLF
 			geometry.RoomIndex = ClusteredLighting::ResolveRoomIndex(pass->geometry, geometryInventory->roomIndices);
 		const bool worldGeometry = ClusteredLighting::IsWorldGeometry();
 		if (worldGeometry && Util::IsFirstPersonPass()) {
-			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
-			worldEye = { eye.x, eye.y, eye.z };
 			geometry.FirstPerson = 1;
 			geometry.WorldEyePosition = float4{ worldEye.x, worldEye.y, worldEye.z, 0.0f };
 		}
@@ -236,10 +237,7 @@ namespace NativeLLF
 						collected[collectedCount++] = index;
 						auto value = geometryInventory->raster[index];
 						// Strict geometry records keep the baseline camera-relative ABI.
-						for (int eyeIndex = 0; eyeIndex < int(Util::EyeCount()); ++eyeIndex) {
-							const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
-							value.positionWS[eyeIndex].data -= float3{ camera.x, camera.y, camera.z };
-						}
+						value.positionWS[0].data -= float3{ eye.x, eye.y, eye.z };
 						value.nativeShadow = shadowInventoryMatches ?
 						                         globals::features::dx12NativeScene().NativeShadowSlot(frame, index, geometryInventory.get()) :
 						                         DX12Native::kNoLightShadow;
