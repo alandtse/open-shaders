@@ -521,7 +521,7 @@ namespace NativeLLF
 				(referenceEntry != indices.end() && referenceEntry->second == index))
 				continue;
 
-			const float contribution = EvaluateEmitterLuminance(source, data, target, false);
+			const float contribution = EvaluateEmitterLuminance(source, data, target, particle && !source.prepared);
 			if (contribution > 0.0f) {
 				luminance += contribution;
 				++hits;
