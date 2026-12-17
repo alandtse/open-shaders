@@ -8355,6 +8355,7 @@
     "overlay.blocked_key": "Blocked: %s",
     "overlay.blocked_shader_detail": "Type: %s | Class: %s | Descriptor: 0x%X",
     "overlay.cache_held": "Saved shader cache cannot be used.\nA required feature is missing or failed to load.",
+    "overlay.compile_remaining": "{elapsed} (about {remaining} left)",
     "overlay.compiling_feature_shaders": "Compiling Feature Shaders",
     "overlay.compiling_shaders": "{}Compiling Shaders: {}",
     "overlay.effects_failed": "ERROR: {count} effect(s) failed to compile",

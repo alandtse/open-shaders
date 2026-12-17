@@ -267,9 +267,34 @@ jobs:
                     || gh api -X POST "repos/${{ github.repository }}/git/refs" \
                          -f ref="refs/tags/dev-latest" -f sha="${{ github.sha }}"
 
+            - name: Download dist artifacts
+              uses: actions/download-artifact@v7
+              with:
+                  name: dist-artifacts
+                  path: dist/
+
+            - name: Download compile estimates
+              uses: actions/download-artifact@v7
+              continue-on-error: true
+              with:
+                  name: FeatureFlipImpact
+                  path: SKSE/Plugins/CommunityShaders/
+
+            - name: Include compile estimates in the plain AIO
+              shell: bash
+              run: |
+                  table=SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json
+                  shopt -s nullglob
+                  for archive in dist/CommunityShaders_AIO-*.7z; do
+                    if [ -f "$table" ]; then
+                      7z a "$archive" "$table"
+                    fi
+                  done
+
             - name: Refresh dev-latest prerelease
               uses: ./.github/actions/publish-release
               with:
+                  download-artifact: "false"
                   # GITHUB_TOKEN (not a PAT) so this can't trigger release-build.
                   token: ${{ secrets.GITHUB_TOKEN }}
                   # Non-semver tag: dodges maint-cleanup and the dev branch name.

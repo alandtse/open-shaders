@@ -413,6 +413,17 @@ class ShaderCacheManifestTests(unittest.TestCase):
             builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1)
         self.assertIn("/DEMPTY= ", compile_shader.call_args.args[0])
 
+    def test_supplementary_compile_times_use_runtime_identities(self):
+        output = self.root / "timings.json"
+        request = {"source": "Main.hlsl", "entryPoint": "main", "profile": "ps_5_0", "defines": []}
+        requests = {"RunGrass/1A.pso": dict(request, kind="engine", type="Grass", stage="Pixel"),
+                    "Main.hlsl.main.abc.pso": dict(request, kind="standalone")}
+        with patch.object(builder, "extra_shader_requests", return_value=requests), \
+                patch.object(builder.subprocess, "run", return_value=Mock(returncode=0, stdout="", stderr="")), \
+                patch.object(builder.time, "perf_counter", side_effect=[0, 1.25, 2, 2.5]):
+            builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1, extra_timings=output)
+        self.assertEqual(json.loads(output.read_text()), {"Grass:Pixel:1A": 1250, "Main.hlsl.main.abc.pso": 500})
+
     def test_supplementary_compiler_rejects_unsuppressed_warnings(self):
         for source, warning, returncode, accepted in (
                 ("LightLimitFix/ClusterCullingCS.hlsl", "X4714", 0, False),

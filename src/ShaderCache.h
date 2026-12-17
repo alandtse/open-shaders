@@ -15,6 +15,7 @@
 #include <winrt/base.h>
 
 #include "Utils/CacheInvalidation.h"
+#include "Utils/ShaderCompileEstimate.h"
 #include "Utils/WinApi.h"
 
 struct ID3D11ComputeShader;
@@ -256,6 +257,8 @@ namespace SIE
 
 		/** @brief Returns a unique hash identifying this shader class, type, and descriptor combo. */
 		size_t GetId() const;
+		/** @brief CI timing key shared with the shader validation config. */
+		std::string GetTimingKey() const;
 		/** @brief Packs a task identity: descriptor in bits 0-31, shader type in bits 32-59,
 		 *  shader class in bits 60-63. Adding a RE::BSShader::Type value beyond 2^28 or a
 		 *  ShaderClass value beyond 2^4 silently collides task ids. */
@@ -376,7 +379,7 @@ namespace SIE
 		 *  returns a priority is queued again at it. Wakes TryTakeNext(). */
 		void EnqueueAux(int priority, AuxWork work);
 		/** @brief Logs the first non-disk-hit compile once per phase when it begins. */
-		void MarkPhaseStarted();
+		void MarkPhaseStarted(std::optional<uint64_t> a_request = std::nullopt, uint64_t a_generation = 0);
 		/** @brief Resets matrix work, optionally invalidating standalone jobs when their owners are also cleared. */
 		void Clear(bool a_includeStandalone = false);
 		/** @brief Atomically advances the generation counter without touching queues/counters.
@@ -402,8 +405,8 @@ namespace SIE
 		void Forget(const std::unordered_set<size_t>& a_taskIds);
 		/** @brief Formats a millisecond duration into a human-readable time string. */
 		static std::string GetHumanTime(double a_totalMs);
-		/** @brief Returns elapsed time alone or with the compilation statistics. */
-		std::string GetStatsString(bool a_timeOnly = false);
+		/** @brief Returns compile progress with a remaining time when calibrated. */
+		std::string GetStatsString(bool a_timeOnly, size_t a_workers);
 		std::atomic<uint64_t> completedTasks = 0;
 		std::atomic<uint64_t> totalTasks = 0;
 		std::atomic<uint64_t> failedTasks = 0;
@@ -430,7 +433,7 @@ namespace SIE
 		mutable std::mutex compilationMutex;
 
 		/** @brief Records standalone task completion and latches completionTime when all queues drain. */
-		void FinishStandaloneTask(uint64_t a_standaloneGeneration);
+		void FinishStandaloneTask(uint64_t a_standaloneGeneration, uint64_t a_request);
 
 		/** Per-task timing record stored for post-mortem analysis and developer UI. */
 		struct SlowTaskRecord
@@ -528,6 +531,7 @@ namespace SIE
 		void EmitCompletionSummary(const CompletionSummary& a_summary) const;
 		void RecordTaskTimingLocked(SlowTaskRecord a_record);
 		void RecordTaskTiming(const ShaderCompilationTask& a_task, SlowTaskRecord a_record);
+		Util::ShaderCompileEstimate estimate;
 		TaskDurationStats taskDurationStats;
 		uint64_t taskDurationGeneration = 0;
 		/** Tasks awaiting dispatch, ordered by cached priority and task id. */
@@ -967,6 +971,8 @@ namespace SIE
 		void IncCacheHitTasks();
 		/** @brief Forwards to CompilationSet::MarkPhaseStarted(); call right before a real compile begins. */
 		void MarkCompilationPhaseStarted();
+		/** @brief Calibrates the active queue using a successful source compile. */
+		void RecordCompileTime(size_t a_id, RE::BSShader::Type a_type, uint64_t a_generation, double a_ms);
 		void RecordDigestComputeTime(int64_t a_elapsedUs);
 		void IncDigestHitTasks();
 		/// Record a validated read from the installed precompiled cache.
