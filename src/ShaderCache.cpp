@@ -2029,7 +2029,7 @@ namespace SIE
 			});
 		}
 
-		// NativeLLF is a Lighting pixel-shader consumer; vertex bytecode retains baseline identity.
+		// NativeLLF has only pixel-shader consumers; vertex bytecode retains baseline identity.
 		static void RestrictNativeLLFDefine(ShaderClass shaderClass, std::span<D3D_SHADER_MACRO> defines)
 		{
 			if (shaderClass == ShaderClass::Pixel)
@@ -2051,15 +2051,15 @@ namespace SIE
 
 			const auto suffixNarrow = Util::GetShaderDefinesSuffix(globals::state->GetDefinesString());
 			std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
-			// Only native Lighting pixel permutations need a separate /Od cache entry.
-			if (shaderClass == ShaderClass::Pixel && shader.shaderType.get() == RE::BSShader::Type::Lighting) {
+			// Native pixel permutations keep their own entries beside the baseline ones; only Lighting builds at /Od.
+			if (shaderClass == ShaderClass::Pixel) {
 				std::array<D3D_SHADER_MACRO, kMaxShaderDefines> defines{};
 				GetShaderDefines(shader, descriptor, std::span{ defines });
 				const auto stateDefines = globals::state->GetDefines();
 				if (HasNativeLLFDefine(defines) || std::ranges::any_of(*stateDefines, [](const auto& define) {
 						return define.first == "NATIVE_LLF";
 					})) {
-					suffix += L"-NativeLLF-Od";
+					suffix += shader.shaderType.get() == RE::BSShader::Type::Lighting ? L"-NativeLLF-Od" : L"-NativeLLF";
 				}
 			}
 

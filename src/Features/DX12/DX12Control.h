@@ -37,7 +37,11 @@ struct DX12Control final : OverlayFeature
 	bool SupportsVR() override { return false; }
 	std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
 	std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
-	bool HasShaderDefine(RE::BSShader::Type type) override { return type == RE::BSShader::Type::Lighting; }
+	bool HasShaderDefine(RE::BSShader::Type type) override
+	{
+		using enum RE::BSShader::Type;
+		return type == Lighting || type == Grass || type == Particle || type == Effect || type == Water;
+	}
 	// Whether native work may be submitted this frame.
 	bool IsActive() const { return loaded && session.load(std::memory_order_acquire) == SessionState::Active; }
 	// Light producer ownership is latched at boot, including after a DX12 device failure.

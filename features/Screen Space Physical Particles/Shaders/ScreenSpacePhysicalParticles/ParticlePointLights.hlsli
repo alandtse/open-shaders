@@ -24,17 +24,17 @@ namespace ParticlePointLights
 		const float2 uv = clamp(FrameBuffer::ViewToUV(viewPosition, true, 0), 0.0f, kClusterUVMaximum);
 
 		uint clusterIndex = 0;
-		if (!LightLimitFix::GetClusterIndex(uv, viewPosition.z, clusterIndex))
+		if (!LightLimitFix::GetClusterIndex(uv, viewPosition.z, cameraRelativePosition, 0, clusterIndex))
 			return 0.0f.xxx;
 
-		const LightLimitFix::LightGrid grid = LightLimitFix::lightGrid[clusterIndex];
+		const LightLimitFix::LightGrid grid = LightLimitFix::GetLightGrid(clusterIndex);
 		const uint lightCount = min(grid.lightCount, (uint)MAX_CLUSTER_LIGHTS);
 
 		float3 lighting = 0.0f.xxx;
 		[loop] for (uint lightIndex = 0; lightIndex < lightCount; lightIndex++)
 		{
-			const uint clusteredLightIndex = LightLimitFix::lightList[grid.offset + lightIndex];
-			const LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
+			const uint clusteredLightIndex = LightLimitFix::GetLightIndex(grid.offset + lightIndex);
+			const LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, 0);
 
 			if (light.lightFlags & (LightLimitFix::LightFlags::Disabled | LightLimitFix::LightFlags::Lightning))
 				continue;
@@ -44,7 +44,7 @@ namespace ParticlePointLights
 			if (distanceSquared < EPSILON_DIVISION_FINE)
 				continue;
 
-			float attenuation = LightLimitFix::GetAttenuation(sqrt(distanceSquared), light);
+			float attenuation = LightLimitFix::GetAttenuation(sqrt(distanceSquared), light, toLight);
 			[branch] if (applyShadowFootprint && (light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 				attenuation *= LightLimitFix::GetShadowLightFootprint(light.shadowMapIndex, cameraRelativePosition + FrameBuffer::CameraPosAdjust[0].xyz);
 			if (attenuation < EPSILON_DOT_CLAMP)

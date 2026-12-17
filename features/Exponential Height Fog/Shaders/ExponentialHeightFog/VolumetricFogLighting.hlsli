@@ -152,7 +152,7 @@ float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint
 	return shadow;
 }
 
-float ComputeLocalLightAttenuation(float distanceSqr, float cellRadius, LightLimitFix::Light light)
+float ComputeLocalLightAttenuation(float distanceSqr, float3 toLight, float cellRadius, LightLimitFix::Light light)
 {
 	float distance = sqrt(max(distanceSqr, 1e-6f));
 
@@ -161,7 +161,7 @@ float ComputeLocalLightAttenuation(float distanceSqr, float cellRadius, LightLim
 		distance = sqrt(max(distanceSqr, cellRadius * cellRadius));
 	}
 
-	return LightLimitFix::GetAttenuation(distance, light);
+	return LightLimitFix::GetAttenuation(distance, light, toLight);
 }
 
 float3 AccumulateLocalLightScattering(
@@ -207,7 +207,7 @@ float3 AccumulateLocalLightScattering(
 		if (distanceSqr < 1e-6f)
 			continue;
 
-		float attenuation = ComputeLocalLightAttenuation(distanceSqr, cellRadius, light);
+		float attenuation = ComputeLocalLightAttenuation(distanceSqr, toLight, cellRadius, light);
 		if (attenuation < 1e-5f)
 			continue;
 

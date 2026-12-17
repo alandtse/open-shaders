@@ -1,5 +1,4 @@
 #include "ClusteredLightGeometry.h"
-#include "LightingOwnership.h"
 
 #include "Features/LightLimitFix/LightReadSafety.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
@@ -16,17 +15,12 @@ namespace
 	GeometryCallbacks callbacks{};
 	eastl::hash_map<RE::BSLight*, RE::NiLight*> effectLightValidationCache;
 
-	bool OwnsProperty(const RE::BSShaderProperty* property)
-	{
-		return !callbacks.lightingOnly || (property && property->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get());
-	}
-
 	template <int Index>
 	struct ValidLight
 	{
 		static bool thunk(RE::BSShaderProperty* property, RE::BSLight* light)
 		{
-			return func(property, light) && (!callbacks.enabled() || !OwnsProperty(property) || light->portalStrict || !light->portalGraph || light->IsShadowLight());
+			return func(property, light) && (!callbacks.enabled() || light->portalStrict || !light->portalGraph || light->IsShadowLight());
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -199,7 +193,7 @@ void BSEffectShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* P
 	}
 
 	func(This, Pass, RenderFlags);
-	if (!callbacks.lightingOnly && callbacks.enabled()) {
+	if (callbacks.enabled()) {
 		callbacks.before(Pass);
 		callbacks.after(Pass);
 	}
@@ -214,7 +208,7 @@ void BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pa
 		auto* srv = Util::GetCurrentSceneDepthSRV(true);
 		globals::d3d::context->PSSetShaderResources(17, 1, &srv);
 	}
-	if (!callbacks.lightingOnly && callbacks.enabled()) {
+	if (callbacks.enabled()) {
 		callbacks.before(Pass);
 		callbacks.after(Pass);
 	}
@@ -240,7 +234,10 @@ void ClusteredLighting::InstallGeometryHooks(const GeometryCallbacks& owner)
 
 bool ClusteredLighting::PopulateGeometryLights(RE::BSRenderPass* pass)
 {
-	return LightingOwnership::PopulateIfOwned(callbacks.enabled && callbacks.enabled(), callbacks.lightingOnly, [&] { return pass && pass->geometry && OwnsProperty(pass->geometry->GetGeometryRuntimeData().shaderProperty.get()); }, [&] { callbacks.populate(pass); });
+	if (!callbacks.enabled || !callbacks.enabled())
+		return false;
+	callbacks.populate(pass);
+	return true;
 }
 
 void ClusteredLighting::ResetGeometryValidation()

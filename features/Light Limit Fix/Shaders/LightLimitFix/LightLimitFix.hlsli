@@ -140,6 +140,29 @@ namespace LightLimitFix
 
 #if !defined(NATIVE_LLF)
 #	include "LightLimitFix/ContactShadows.hlsli"
+#else
+	// Native sessions publish no raster shadow maps, and the DXR mask covers only Lighting receivers: other surfaces are lit.
+	float GetContactShadowDistanceFade(float viewDepth) { return 0.0; }
+	float GetContactShadowIntensityFade(float lightDistance, float invRadius) { return 0.0; }
+	float ContactShadows(float3 viewPosition, float noise2D, float3 lightDirectionVS, float lightDistance, uint contactShadowSteps, uint eyeIndex = 0) { return 1.0; }
+	float GetShadowLightFootprint(uint shadowIndex, float3 worldPositionWS) { return 1.0; }
+
+	float GetShadowLightShadow(uint shadowIndex, float3 worldPositionWS, float2x2 rotationMatrix, uint sampleCount, float sourceRadius, out bool hasCoverage)
+	{
+		hasCoverage = false;
+		return 1.0;
+	}
+
+	float GetShadowLightShadow(uint shadowIndex, float3 worldPositionWS, float2x2 rotationMatrix, uint sampleCount, out bool hasCoverage)
+	{
+		return GetShadowLightShadow(shadowIndex, worldPositionWS, rotationMatrix, sampleCount, 0.0, hasCoverage);
+	}
+
+	float GetRasterLightShadow(Light light, float3 worldPositionWS, float2x2 rotationMatrix, uint sampleCount, float sourceRadius, out bool hasCoverage)
+	{
+		hasCoverage = false;
+		return 1.0;
+	}
 #endif
 
 	bool IsLightIgnored(Light light)
