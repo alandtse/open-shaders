@@ -1270,24 +1270,16 @@ bool UseSkylightingShadowVisibility()
 #		include "IBL/IBL.hlsli"
 #	endif
 
-#	if defined(EXP_HEIGHT_FOG) && !defined(NATIVE_LLF)
+#	if defined(EXP_HEIGHT_FOG)
 #		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
 #	endif
 
 #	if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
-#		if defined(NATIVE_LLF)
-#			include "Common/ViewAtmosphere.hlsli"
-#		else
-#			include "Common/ViewMedium.hlsli"
-#		endif
+#		include "Common/ViewMedium.hlsli"
 #	endif
 
 #	define SCENE_SUNLIGHT_HEADERS_INCLUDED
-#	if defined(NATIVE_LLF)
-#		define SCENE_SUNLIGHT_SKIP_HEIGHT_FOG
-#	endif
 #	include "Common/SceneSunlight.hlsli"
-#	undef SCENE_SUNLIGHT_SKIP_HEIGHT_FOG
 
 #	include "Common/SceneAmbient.hlsli"
 
@@ -1296,7 +1288,7 @@ bool UseSkylightingShadowVisibility()
 #		include "WetnessEffects/CharacterRainLighting.hlsli"
 #	endif
 
-#	if defined(PHYSICAL_SKY) && !defined(DEFERRED) && !defined(NATIVE_LLF)
+#	if defined(PHYSICAL_SKY) && !defined(DEFERRED)
 float3 CompositeLightingAerialPerspective(float3 color, float3 worldPosition, float2 pixelPosition, float2 screenUV, bool inReflection)
 {
 	const float3 viewDir = normalize(worldPosition);
@@ -4210,59 +4202,36 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	radianceColor = Color::IrradianceToGamma(radianceLinearColor + (color.xyz - directLinearColor));
 #		endif
 	color.xyz = Color::IrradianceToGamma(color.xyz);
-#		if defined(NATIVE_LLF)
-	const bool additive = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting) != 0;
-	const float3 vanillaFog = additive ? 0.0.xxx : Color::Fog(input.FogParam.xyz);
-#			if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
-	if (SharedData::PostWaterComposite && inWorld && !inReflection && ViewAtmosphere::Enabled()) {
-		const float4 clip = mul(FrameBuffer::CameraViewProjUnjittered[eyeIndex], float4(input.WorldPosition.xyz, 1));
-		const float2 volumeUV = clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5;
-		const ViewAtmosphere::Medium medium = ViewAtmosphere::Sample(volumeUV, length(input.WorldPosition.xyz), SampColorSampler, eyeIndex);
-#				if defined(EXP_HEIGHT_FOG)
-		if (SharedData::exponentialHeightFogSettings.enabled && !SharedData::exponentialHeightFogSettings.disableVanillaFog)
-			color.xyz = Color::BlendFog(color.xyz, vanillaFog, input.FogParam.w);
-#				endif
-		color.xyz = ColorManagement::SceneColor::ScaleAndAddLinear(color.xyz, medium.transmittance, additive ? 0.0.xxx : medium.luminance);
-	} else
-#			endif
-		if ((FrameBuffer::FrameParams.y && FrameBuffer::FrameParams.z) || inReflection) {
-		color.xyz = Color::BlendFog(color.xyz, vanillaFog, input.FogParam.w);
-#			if defined(CAPTURE_REFLECTION_RADIANCE)
-		radianceColor = Color::BlendFog(radianceColor, vanillaFog, input.FogParam.w);
-#			endif
-		color.xyz *= inReflection ? 1.0 : FogColor.w;
-	}
-#		else
-#			if defined(PHYSICAL_SKY)
+#		if defined(PHYSICAL_SKY)
 	// CompositeAerialPerspective is a no-op in world while the view atmosphere composites; skip before paying for the shared sky coordinate.
 	if (SharedData::physSkyData.enabled && (inReflection || (inWorld && !ViewAtmosphere::Enabled()))) {
 		color.xyz = CompositeLightingAerialPerspective(color.xyz, input.WorldPosition.xyz, input.Position.xy, Stereo::ConvertToStereoUV(screenUV, eyeIndex), inReflection);
-#				if defined(CAPTURE_REFLECTION_RADIANCE)
+#			if defined(CAPTURE_REFLECTION_RADIANCE)
 		[branch] if (captureRadiance)
 			radianceColor = CompositeLightingAerialPerspective(radianceColor, input.WorldPosition.xyz, input.Position.xy, Stereo::ConvertToStereoUV(screenUV, eyeIndex), inReflection);
-#				endif
-	}
 #			endif
+	}
+#		endif
 
-#			if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
+#		if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
 	if (SharedData::PostWaterComposite && inWorld && !inReflection) {
 		const ViewAtmosphere::Medium medium = ViewMedium::SampleViewMedium(input.WorldPosition.xyz, screenUV, eyeIndex, SampColorSampler);
 		const bool additive = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting) != 0;
-#				if defined(EXP_HEIGHT_FOG)
+#			if defined(EXP_HEIGHT_FOG)
 		color.xyz = ViewMedium::BlendVanillaFog(color.xyz, input.FogParam, input.WorldPosition.xyz, additive);
-#				endif
+#			endif
 		color.xyz = ColorManagement::SceneColor::ScaleAndAddLinear(color.xyz, medium.transmittance, additive ? 0.0.xxx : medium.luminance);
 	} else
-#			endif
+#		endif
 	{
 		float3 fogColor = Color::Fog(input.FogParam.xyz);
 		float fogFactor = input.FogParam.w;
-#			if defined(IBL)
+#		if defined(IBL)
 		if (SharedData::iblSettings.EnableIBL) {
 			fogColor = ImageBasedLighting::GetFogIBLColor(fogColor, input.WorldPosition.xyz);
 		}
-#			endif
-#			if defined(EXP_HEIGHT_FOG)
+#		endif
+#		if defined(EXP_HEIGHT_FOG)
 		float3 vanillaFogColor = fogColor;
 		float vanillaFogFactor = fogFactor;
 		if (SharedData::exponentialHeightFogSettings.enabled) {
@@ -4270,45 +4239,44 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			fogColor = exponentialHeightFog.xyz;
 			fogFactor = exponentialHeightFog.w;
 		}
-#			endif
+#		endif
 		if ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting) != 0) {
-#			if defined(EXP_HEIGHT_FOG)
+#		if defined(EXP_HEIGHT_FOG)
 			vanillaFogColor = 0.0;
-#			endif
+#		endif
 			fogColor = 0.0;
 		}
 		if ((FrameBuffer::FrameParams.y && FrameBuffer::FrameParams.z) || inReflection) {
 			// ISSAOComposite's fade (FogColor.w = 1 / frame buffer range); reflections skip the composite.
 			float fogFade = inReflection ? 1.0 : FogColor.w;
-#			if defined(EXP_HEIGHT_FOG)
+#		if defined(EXP_HEIGHT_FOG)
 			if (SharedData::exponentialHeightFogSettings.enabled) {
 				fogFade = ExponentialHeightFog::GetVanillaFogFade(fogFade);
 				if (!ExponentialHeightFog::ShouldDisableVanillaFog()) {
 					color.xyz = Color::BlendFog(color.xyz, vanillaFogColor, vanillaFogFactor);
-#				if defined(CAPTURE_REFLECTION_RADIANCE)
+#			if defined(CAPTURE_REFLECTION_RADIANCE)
 					radianceColor = Color::BlendFog(radianceColor, vanillaFogColor, vanillaFogFactor);
-#				endif
+#			endif
 				}
 				color.xyz = lerp(color.xyz, fogColor, fogFactor);
-#				if defined(CAPTURE_REFLECTION_RADIANCE)
+#			if defined(CAPTURE_REFLECTION_RADIANCE)
 				radianceColor = lerp(radianceColor, fogColor, fogFactor);
-#				endif
+#			endif
 			} else {
 				color.xyz = Color::BlendFog(color.xyz, fogColor, fogFactor);
-#				if defined(CAPTURE_REFLECTION_RADIANCE)
+#			if defined(CAPTURE_REFLECTION_RADIANCE)
 				radianceColor = Color::BlendFog(radianceColor, fogColor, fogFactor);
-#				endif
-			}
-#			else
-			color.xyz = Color::BlendFog(color.xyz, fogColor, fogFactor);
-#				if defined(CAPTURE_REFLECTION_RADIANCE)
-			radianceColor = Color::BlendFog(radianceColor, fogColor, fogFactor);
-#				endif
 #			endif
+			}
+#		else
+			color.xyz = Color::BlendFog(color.xyz, fogColor, fogFactor);
+#			if defined(CAPTURE_REFLECTION_RADIANCE)
+			radianceColor = Color::BlendFog(radianceColor, fogColor, fogFactor);
+#			endif
+#		endif
 			color.xyz *= fogFade;
 		}
 	}
-#		endif
 #	endif
 
 #	if defined(TESTCUBEMAP) && defined(ENVMAP) && defined(DYNAMIC_CUBEMAPS)
