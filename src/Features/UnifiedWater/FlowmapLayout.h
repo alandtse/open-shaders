@@ -1,5 +1,8 @@
 #pragma once
+#include <charconv>
 #include <cstdint>
+#include <optional>
+#include <string_view>
 
 namespace WaterFlowmapLayout
 {
@@ -21,6 +24,45 @@ namespace WaterFlowmapLayout
 	constexpr bool ValidCells(std::int32_t width, std::int32_t height) noexcept
 	{
 		return width > 0 && height > 0 && width <= MaxCells && height <= MaxCells;
+	}
+
+	struct Layout
+	{
+		std::int32_t width, height, offsetX, offsetY;
+	};
+
+	/** Parses only generated atlas names, including the original unversioned format. */
+	inline std::optional<Layout> ParseFilename(std::string_view name, std::int32_t maxOffset)
+	{
+		constexpr std::string_view prefix = "Tamriel-Flowmap.";
+		constexpr std::string_view suffix = ".dds";
+		if (name.size() <= prefix.size() + suffix.size() || !name.starts_with(prefix) || !name.ends_with(suffix))
+			return std::nullopt;
+
+		const auto* cursor = name.data() + prefix.size();
+		const auto* end = name.data() + name.size() - suffix.size();
+		Layout layout{};
+		for (auto* field : { &layout.width, &layout.height, &layout.offsetX, &layout.offsetY }) {
+			if (field != &layout.width && (cursor == end || *cursor++ != '.'))
+				return std::nullopt;
+			const auto [next, error] = std::from_chars(cursor, end, *field);
+			if (error != std::errc{})
+				return std::nullopt;
+			cursor = next;
+		}
+		if (cursor != end) {
+			if (*cursor++ != '.' || end - cursor != 16)
+				return std::nullopt;
+			std::uint64_t generation{};
+			const auto [next, error] = std::from_chars(cursor, end, generation, 16);
+			if (error != std::errc{} || next != end)
+				return std::nullopt;
+		}
+		if (!ValidCells(layout.width, layout.height) ||
+			layout.offsetX < -maxOffset || layout.offsetX > maxOffset ||
+			layout.offsetY < -maxOffset || layout.offsetY > maxOffset)
+			return std::nullopt;
+		return layout;
 	}
 
 	/** @brief Accepts the full flowmap or one of its supported mip reductions. */

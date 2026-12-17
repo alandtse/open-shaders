@@ -410,7 +410,7 @@ namespace SharedData
 		float2 skyStaticColor;
 		float2 sunGlareColor;
 		float waterSaturation;
-		float padding;
+		float waterShallowStrength;
 		float2 sceneColor;
 	};
 
@@ -960,7 +960,6 @@ namespace SharedData
 		RainRefractionSettings rainRefractionSettings;
 		ViewAtmosphereSettings viewAtmosphereSettings;
 		ProceduralAuroraSettings proceduralAuroraSettings;
-		uint4 unifiedWaterRuntime;
 #if defined(SNOW_COVER) && (defined(PSHADER) || defined(COMPUTESHADER))
 		SnowCoverSettings snowCoverSettings;
 #endif
