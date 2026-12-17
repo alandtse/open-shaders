@@ -171,7 +171,7 @@ jobs:
                   if [ -f flip-impact/FeatureFlipImpact.json ]; then
                     cp flip-impact/FeatureFlipImpact.json fomod-work/core/SKSE/Plugins/CommunityShaders/
                   else
-                    echo "::warning::No feature flip impact table. Release ships without compile estimates."
+                    echo "::warning::No fresh compile timings. Keeping the bundled table."
                   fi
 
                   args=(--core fomod-work/core --version "$RELEASE_TAG" --output fomod-work/staged)

@@ -241,10 +241,10 @@ superset — over-validating costs time, never correctness.
 ## Compile-impact tiers in the Disable at Boot list
 
 The list colors each feature by how much shader compiling a flip causes, from
-`SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json`. Release CI generates that
-file (`tools/feature-flip-impact.py`, weighted by the run's own compile timings)
-and ships it in the package; it is not checked in. A build without the file shows
-no tiers.
+`SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json`. The compile overlay also
+uses its per-shader worker times to estimate remaining work. Release CI refreshes
+the bundled SE and VR table with `tools/feature-flip-impact.py` using that run's
+timings. Without the file, the menu omits tiers and the overlay shows elapsed time.
 
 For local testing, download the `FeatureFlipImpact` (holds the SE and VR tables)
 artifacts from a release-build run and join them, or generate your own on Windows

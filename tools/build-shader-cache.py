@@ -1134,7 +1134,8 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
             command.append("/D" + (name if value is None else f"{name}={value or ' '}"))
         start = time.perf_counter()
         result = subprocess.run(command + [str(shaders / request["source"])], capture_output=True, text=True)
-        if extra_timings:
+        # This pass uses /O3, so its timings cannot calibrate shaders compiled with /Od in game.
+        if extra_timings and not skips_optimization(relative):
             elapsed_ms = round((time.perf_counter() - start) * 1000)
             key = relative if request["kind"] == "standalone" else f"{request['type']}:{request['stage']}:{Path(relative).stem}"
             timings[key] = elapsed_ms
@@ -1429,6 +1430,8 @@ def main() -> int:
     ap.add_argument("--check-is-disabled-by-default-formula", action="store_true",
         help="verify src/Feature.h's IsDisabledByDefault() still has no IsCore() gate and no override elsewhere, then exit")
     args = ap.parse_args()
+    if args.extra_timings and not args.compile_extra:
+        ap.error("--extra-timings requires --compile-extra")
     args.jobs = max(1, args.jobs)
 
     global REPO, CONFIGS

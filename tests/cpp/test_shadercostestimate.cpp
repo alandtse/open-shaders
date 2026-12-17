@@ -71,8 +71,8 @@ TEST_CASE("Reused and failed jobs cannot calibrate the estimate", "[shadercostes
 	for (size_t i = 0; i < 10; ++i)
 		estimate.matrix[i] = { 2000.0 };
 	for (size_t i = 0; i < 3; ++i)
-		estimate.Complete(i, true);
-	estimate.Complete(3, false);
+		estimate.Complete(i, 0, true);
+	estimate.Complete(3, 0, false);
 	estimate.matrix[10] = { 0.0 };
 	estimate.Compiled(10, 2000.0);
 	CHECK(estimate.RemainingMs(1000, 1000, 1) == 0.0);
@@ -83,4 +83,14 @@ TEST_CASE("Reused and failed jobs cannot calibrate the estimate", "[shadercostes
 	CHECK(estimate.RemainingMs(3000, 1000, 8) == 10000.0);
 	estimate.matrix[11] = { std::nullopt };
 	CHECK(estimate.RemainingMs(4000, 1000, 8) == 0.0);
+}
+
+TEST_CASE("A completion after a scoped eviction keeps the replacement estimate", "[shadercostestimate]")
+{
+	Util::ShaderCompileEstimate estimate;
+	estimate.matrix[7] = { 2000.0, 0, 101 };
+	estimate.Complete(7, 100, true);
+	CHECK(estimate.matrix.contains(7));
+	estimate.Complete(7, 101, true);
+	CHECK(estimate.matrix.empty());
 }

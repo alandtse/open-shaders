@@ -6121,7 +6121,7 @@ namespace SIE
 				}
 
 				totalTasks++;
-				estimate.matrix.emplace(task.GetId(), Util::ShaderCompileEstimate::Job{ GetCompileMs(task.GetTimingKey()) });
+				estimate.matrix.emplace(task.GetId(), Util::ShaderCompileEstimate::Job{ GetCompileMs(task.GetTimingKey()), 0, queuedTask.GetEnqueuedQpc() });
 			}
 			lock.unlock();
 			if (wasAdded) {
@@ -6207,7 +6207,7 @@ namespace SIE
 
 			// Update task tracking
 			processedTasks.insert(task);
-			estimate.Complete(task.GetId(), shaderBlob != nullptr);
+			estimate.Complete(task.GetId(), task.GetEnqueuedQpc(), shaderBlob != nullptr);
 			tasksInProgress.erase(task);
 		}
 

@@ -11,15 +11,18 @@ namespace Util
 	class ShaderCompileEstimate
 	{
 	public:
+		/// One pending permutation or standalone request.
 		struct Job
 		{
-			std::optional<double> ciMs;
-			int64_t startQpc = 0;
+			std::optional<double> ciMs;  ///< Missing for unknown jobs, zero for CI duplicates.
+			int64_t startQpc = 0;        ///< Dispatch time, zero while queued.
+			int64_t enqueuedQpc = 0;     ///< Distinguishes replacements after a scoped eviction.
 		};
 
+		/// Pending work protected by the compilation mutex.
 		using Queue = std::unordered_map<size_t, Job>;
-		Queue matrix;
-		Queue standalone;
+		Queue matrix;      ///< Keyed by shader task ID.
+		Queue standalone;  ///< Keyed by standalone request number.
 
 		/// Only successful source compiles provide a machine-speed sample.
 		void Compiled(size_t a_id, double a_localMs)
@@ -34,11 +37,14 @@ namespace Util
 		}
 
 		/// A successful task still pending here reused bytecode instead of invoking the compiler.
-		void Complete(size_t a_id, bool a_success)
+		void Complete(size_t a_id, int64_t a_enqueuedQpc, bool a_success)
 		{
-			auto job = matrix.extract(a_id);
-			if (job && a_success)
-				reusedMs += job.mapped().ciMs.value_or(0.0);
+			const auto job = matrix.find(a_id);
+			if (job == matrix.end() || job->second.enqueuedQpc != a_enqueuedQpc)
+				return;
+			if (a_success)
+				reusedMs += job->second.ciMs.value_or(0.0);
+			matrix.erase(job);
 		}
 
 		/// Keep jobs queued before the new session's first source compile.

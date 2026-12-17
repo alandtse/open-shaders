@@ -1,6 +1,6 @@
 name: "(Shared) Feature Flip Impact"
 
-# Runs repo tooling without a build cache. Releases can ship without compile estimates.
+# Releases keep the bundled table if this refresh fails.
 
 on:
     workflow_call:
