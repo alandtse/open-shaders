@@ -871,8 +871,8 @@ namespace ShadowCasterManager
 	{
 		auto* ssn = reinterpret_cast<RE::ShadowSceneNode*>(REL::Module::IsAE() ? ctx.Rsi : ctx.Rbp);
 		auto* light = reinterpret_cast<RE::BSLight*>(ctx.R14);
-		if (IsShadowLightType(light))
-			ctx.R15 = reinterpret_cast<std::uintptr_t>(&ssn->GetRuntimeData().activeShadowLights);
+		auto* shadowLights = &ssn->GetRuntimeData().activeShadowLights;
+		ctx.R15 = reinterpret_cast<std::uintptr_t>(ReaddedLightList(IsShadowLightType(light), reinterpret_cast<decltype(shadowLights)>(ctx.R15), shadowLights));
 	}
 
 	// Detours ShadowSceneNode::RemoveLight(BSLight) (ID 99698/106332); the NiLight overload calls it.

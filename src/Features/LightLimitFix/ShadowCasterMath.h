@@ -482,6 +482,13 @@ namespace ShadowCasterManager
 		return std::min(a_shadowLightCount, std::max(a_slices - 1, 0));
 	}
 
+	/// List a light added again goes into. The engine's pick follows IsShadowLight, which is false for a converted shadow light.
+	template <class List>
+	[[nodiscard]] constexpr List* ReaddedLightList(bool a_shadowType, List* a_enginePick, List* a_shadowLights) noexcept
+	{
+		return a_shadowType ? a_shadowLights : a_enginePick;
+	}
+
 	/// Rotation whose X column, a paraboloid shadow camera's view axis, is the direction given, kept upright; false under one unit.
 	inline bool FacingRotation(float a_x, float a_y, float a_z, float (&a_out)[3][3]) noexcept
 	{

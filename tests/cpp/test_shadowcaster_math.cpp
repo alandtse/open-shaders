@@ -704,6 +704,17 @@ TEST_CASE("SteadyScoreFade averages a flicker but follows a light going out at o
 	REQUIRE(SteadyScoreFade(0.05f, 0.7f) == 0.7f);
 }
 
+TEST_CASE("A light added again goes into the shadow list by its type, not by the engine's pick", "[llf]")
+{
+	using ShadowCasterManager::ReaddedLightList;
+	int plain = 0, shadow = 0;
+	// A converted shadow light answers IsShadowLight with false, so the engine picks the plain list for it.
+	REQUIRE(ReaddedLightList(true, &plain, &shadow) == &shadow);
+	REQUIRE(ReaddedLightList(true, &shadow, &shadow) == &shadow);
+	// A plain light stays where the engine puts it.
+	REQUIRE(ReaddedLightList(false, &plain, &shadow) == &plain);
+}
+
 TEST_CASE("A caster refresh preserves redraw admission while its shadow content is invalid", "[llf][shadow-refresh]")
 {
 	using namespace ShadowCasterManager;
