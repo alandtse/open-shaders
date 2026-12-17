@@ -1875,12 +1875,12 @@ namespace NativeLLF
 				observed.rest = observed.position;
 				observed.flickers = authored && authored->flickers;
 				if (observed.flickers && ni->parent) {
-					const auto& local = ni->local.translate;
-					if (ShadowCasterManager::WithinFlickerReach(local.x, local.y, local.z, authored->movementAmplitude)) {
-						const auto& rest = ni->parent->world.translate;
-						if (std::isfinite(rest.x) && std::isfinite(rest.y) && std::isfinite(rest.z))
-							observed.rest = float3{ rest.x, rest.y, rest.z };
-					}
+					const auto& parent = ni->parent->world;
+					const auto& rest = parent.translate;
+					// First-person parents sit near the world origin, far from the light they carry.
+					const auto offset = p - rest;
+					if (ShadowCasterManager::WithinFlickerReach(offset.x, offset.y, offset.z, authored->movementAmplitude * parent.scale))
+						observed.rest = float3{ rest.x, rest.y, rest.z };
 				}
 			}
 			append(std::move(observed));
