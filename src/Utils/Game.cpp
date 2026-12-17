@@ -375,6 +375,16 @@ namespace Util
 		return accumulator && accumulator->GetRuntimeData().renderMode == RE::BSShaderAccumulator::RENDER_MODE::kFirstPersonView;
 	}
 
+	bool InGameImage(std::uintptr_t address)
+	{
+		static const auto image = [] {
+			const auto base = REL::Module::get().base();
+			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+			return std::pair{ base, base + nt->OptionalHeader.SizeOfImage };
+		}();
+		return address >= image.first && address < image.second;
+	}
+
 	float GetPassDistance(const RE::BSGeometry& a_geometry)
 	{
 		if (IsFirstPersonPass())

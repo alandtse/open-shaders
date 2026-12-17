@@ -62,6 +62,9 @@ struct DX12Control final : OverlayFeature
 	void PreShadowMaps() override;
 	bool WantsRenderPassHook() const override { return IsActive(); }
 	std::function<void()> OnRenderPassBegin(const RE::BSRenderPass* pass) override;
+	bool WantsRenderPassSkipHook() const override { return UsesNativeLLF(); }
+	/** @brief Skips a shadow-map draw whose geometry or shader property was freed after the pass was queued. */
+	bool ShouldSkipRenderPass(const RE::BSRenderPass* pass) override;
 	bool WantsOpaqueRasterReadyHook() const override { return IsActive(); }
 	void OnOpaqueRasterReady() override;
 	bool WantsPreShadowMapsCompleteHook() const override { return UsesNativeLLF(); }

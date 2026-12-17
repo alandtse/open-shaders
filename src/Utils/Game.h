@@ -269,6 +269,9 @@ namespace Util
 
 	/** @brief Whether the engine is accumulating the first-person view. */
 	bool IsFirstPersonPass();
+
+	/** @brief Whether the address lies in the game executable's image, as the vtable pointer of a live game object does. */
+	bool InGameImage(std::uintptr_t address);
 	/** @brief Distance from the first eye to the near side of the geometry's bound; 0 in the first-person view. */
 	float GetPassDistance(const RE::BSGeometry& a_geometry);
 
