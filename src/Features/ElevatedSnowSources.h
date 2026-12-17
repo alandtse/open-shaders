@@ -1,10 +1,10 @@
 #pragma once
 #include "SnowSurveyLayout.h"
+#include <algorithm>
 #include <cmath>
 #include <numeric>
-#include <algorithm>
-#include <vector>
 #include <unordered_map>
+#include <vector>
 
 namespace ElevatedSnow
 {

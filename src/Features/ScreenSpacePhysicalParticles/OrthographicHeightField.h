@@ -3,8 +3,8 @@
 #include "Buffer.h"
 #include "Feature.h"
 #include "Features/ScreenSpacePhysicalParticles/OrthographicHeightUpdate.h"
-#include "Utils/Game.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/GeometryCapture.h"
+#include "Utils/Game.h"
 
 #include <ankerl/unordered_dense.h>
 #include <array>

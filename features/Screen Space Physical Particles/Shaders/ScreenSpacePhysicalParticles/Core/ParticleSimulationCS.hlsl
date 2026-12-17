@@ -188,9 +188,9 @@ bool SSPPLoadSimulationReference(uint3 dispatchID, out SSPPParticleReference ref
 	return true;
 }
 
-#include "ScreenSpacePhysicalParticles/Core/TransportTrace.hlsli"
-#include "ScreenSpacePhysicalParticles/Core/TransportSkip.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/TransportFlow.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/TransportSkip.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/TransportTrace.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/TransportWind.hlsli"
 cbuffer STSimulationWind : register(b4) { float4 WindSettings : packoffset(c4); };
 void SSPPStoreDynamic(SSPPParticleReference reference, uint4 metadata,
