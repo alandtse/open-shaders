@@ -18,6 +18,7 @@ namespace NativeLLF::Policy
 		bool castsShadow = false;
 		float coneFov = 90.0f;
 		bool flickers = false;
+		bool portalStrict = false;
 		float movementAmplitude = 0.0f;
 	};
 

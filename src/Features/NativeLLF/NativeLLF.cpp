@@ -119,6 +119,7 @@ namespace NativeLLF
 				light.data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(LLFCommon::TES_LIGHT_FLAGS_EXT::kLinear)),
 				light.data.flags.any(RE::TES_LIGHT_FLAGS::kSpotShadow, RE::TES_LIGHT_FLAGS::kHemiShadow, RE::TES_LIGHT_FLAGS::kOmniShadow));
 			result.flickers = !light.GetNoFlicker();
+			result.portalStrict = light.data.flags.any(RE::TES_LIGHT_FLAGS::kPortalStrict);
 			result.movementAmplitude = light.data.flickerMovementAmplitude;
 			return result;
 		}
@@ -812,6 +813,9 @@ namespace NativeLLF
 			for (const auto& observed : input.prepared) {
 				const auto& light = observed.value;
 				if (!light.referenceID || !observed.enabled || observed.authored.spot || livePlaced.contains(light.referenceID))
+					continue;
+				// Room membership exists only on the engine light, so a strict light without one would leak through walls.
+				if (observed.authored.portalStrict)
 					continue;
 				if (!livePlaced.insert(light.referenceID).second)
 					continue;
