@@ -1,4 +1,7 @@
+#include "Features/SnowAccumulation.h"
 #include "Features/SnowDeformationMath.h"
+#include "Features/SnowBankTransition.h"
+#include "Features/SnowMeshClearance.h"
 #include "Utils/LandscapeMaterialWeights.h"
 
 #include <catch2/catch_approx.hpp>
@@ -425,4 +428,122 @@ TEST_CASE("Prints fill to a tenth over their lifetime, faster as snowfall grows"
 	REQUIRE(Math::KeepPerSecond(lifetime, refill, 0.5f) == Approx(calm * 0.975f));
 	REQUIRE(Math::KeepPerSecond(lifetime, refill, 1.0f) == Approx(calm * 0.95f));
 	REQUIRE(Math::KeepPerSecond(lifetime, refill, 4.0f) == Approx(calm * 0.95f));
+}
+
+TEST_CASE("Windward rounding softens steep banks without crossing open paths", "[snow-deformation][snow-transport]")
+{
+	struct Node
+	{
+		int x;
+		unsigned links;
+		float delta;
+		float edge = 0.8f;
+		int y = 0;
+		unsigned reason = 0;
+	};
+	std::array<Node, 3> bank{ Node{ 0, 1, 18 }, Node{ 1, 3, 18 }, Node{ 2, 2, 6 } };
+	auto height = [&](size_t i, float rounding) {
+		return SnowBankTransition::centreDelta(bank.data(), bank[i], 1, 1, 1, rounding);
+	};
+	auto transfer = [&]() { return height(1, 2) - height(1, 3); };
+	const auto strong = transfer();
+	REQUIRE(strong > 0);
+	REQUIRE(strong <= 1);
+	REQUIRE(height(2, 3) > height(2, 2));
+	REQUIRE(height(0, 3) + height(1, 3) + height(2, 3) == Approx(42));
+
+	bank[2].edge = 0.2f;
+	REQUIRE(transfer() > 0);
+	REQUIRE(transfer() < strong);
+	bank[2].edge = 0;
+	REQUIRE(transfer() == 0);
+	bank[2].edge = 0.8f;
+	bank[2].links = 0;
+	REQUIRE(transfer() == 0);
+	bank[2].links = 2;
+	bank[2].delta = 16;
+	REQUIRE(transfer() == 0);
+}
+
+TEST_CASE("Mesh clearance checks the eight neighbours and never releases the centre", "[snow-deformation]")
+{
+	using namespace SnowMeshClearance;
+	int calls = 0;
+	const auto mask = CheckRing([&](int dx, int dy) {
+		++calls;
+		return dx != -1 || dy != 1;
+	});
+	REQUIRE(calls + 1 == kProbeCost);
+	REQUIRE((mask & kChecked) != 0);
+	REQUIRE((mask & Bit(0, 0)) == 0);
+	REQUIRE((mask & Bit(-1, 1)) == 0);
+	REQUIRE((mask & Bit(1, -1)) != 0);
+	REQUIRE(CheckRing([](int, int) { return false; }) == kChecked);
+	REQUIRE(CheckRing([](int, int) { return true; }) == 0x1ef + kChecked);
+}
+
+TEST_CASE("Mesh cap diagnostics respect shared corners, missing data and negative coordinates", "[snow-deformation]")
+{
+	using namespace SnowMeshClearance;
+	using Land = std::array<float, 4>;
+	const auto mask = CheckRing([](int, int) { return true; });
+	Land left{ 100.0f, 0.0f, .25f, float(mask | (7u << kLayerShift)) };
+	Land right{ 100.0f, 0.0f, .75f, 0.0f };
+	const auto lookup = [&](int x, int y) -> const Land* {
+		if (y || x < -1 || x > 0)
+			return nullptr;
+		return x == -1 ? &left : &right;
+	};
+	const auto centre = Inspect(-2, 0, lookup);
+	REQUIRE(centre.known);
+	REQUIRE(centre.cap == .25f);
+	REQUIRE(centre.sources == 1);
+	REQUIRE(centre.clear == 0);
+	REQUIRE(centre.layer == 7);
+	const auto mid = Inspect(-1, 0, lookup);
+	REQUIRE(mid.cap == .5f);
+	REQUIRE(mid.sources == 2);
+	REQUIRE(mid.checked == 1);
+	REQUIRE(mid.clear == 1);
+	right[3] = float(mask);
+	REQUIRE(Inspect(-1, 0, lookup).clear == 2);
+	REQUIRE_FALSE(Inspect(-1, 1, lookup).known);
+	left[1] = -1.0f;
+	REQUIRE_FALSE(Inspect(-1, 0, lookup).known);
+}
+
+TEST_CASE("Mesh cap refresh keeps a confirmed ring until the replacement check is due", "[snow-deformation]")
+{
+	using namespace SnowMeshClearance;
+	REQUIRE(NeedsCheck(2u << kLayerShift, 1, 1024));
+	REQUIRE_FALSE(NeedsCheck(kChecked, 1023, 1024));
+	REQUIRE_FALSE(NeedsCheck(kChecked | Bit(0, -1), 1023, 1024));
+	REQUIRE(NeedsCheck(kChecked | Bit(1, 0), 1024, 1024));
+}
+
+TEST_CASE("Snow accumulation defaults and saved switches are independent", "[snow-deformation]")
+{
+	using Options = SnowTransport::Options;
+	const auto defaults = Options::Load(nlohmann::json::object());
+	REQUIRE(defaults.snowbanks);
+	REQUIRE(defaults.groundDrift);
+	REQUIRE(defaults.spindrift);
+	const auto partial = Options::Load({ { "GroundDrift", false } });
+	REQUIRE(partial.snowbanks);
+	REQUIRE_FALSE(partial.groundDrift);
+	REQUIRE(partial.spindrift);
+	const auto mixed = Options::Load({ { "GroundDrift", "invalid" }, { "Spindrift", false } });
+	REQUIRE(mixed.groundDrift);
+	REQUIRE_FALSE(mixed.spindrift);
+	REQUIRE(Options::Load(nullptr).Save() == defaults.Save());
+	for (unsigned mask = 0; mask < 8; ++mask) {
+		Options choice{ bool(mask & 1), bool(mask & 2), bool(mask & 4) };
+		const auto saved = choice.Save();
+		const auto loaded = Options::Load(saved);
+		REQUIRE(saved.size() == 3);
+		REQUIRE(loaded.snowbanks == choice.snowbanks);
+		REQUIRE(loaded.groundDrift == choice.groundDrift);
+		REQUIRE(loaded.spindrift == choice.spindrift);
+		REQUIRE(loaded.NeedsGround() == bool(mask & 3));
+	}
 }
