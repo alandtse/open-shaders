@@ -30,7 +30,7 @@ float RawRaiseAt(float2 worldPosition, SamplerState raiseSampler, SDMaterial mat
 	{
 		const int2 periodOrigin = worldCell & ~(BLANKET_TEXELS - 1);
 		precise float2 cellPosition = cell - float2(periodOrigin);
-		const float4 data = BlanketRaise.SampleLevel(raiseSampler, SDGridUV(cellPosition, 1.0 / BLANKET_TEXELS), 0);
+		const float4 data = BlanketRaise.SampleLevel(raiseSampler, SDGridUV(4.0 * cellPosition, 0.25 / BLANKET_TEXELS), 0);
 		known = data.w >= 0.999 && material.valid > 0.5;
 		procedural = material.valid * saturate(data.z) * (1.0 - material.first.x);
 		const float potential = SDBlanketHeight(data, material);

@@ -1,3 +1,4 @@
+#include "Features/SnowTransport.h"
 #include "ParticleRuntime.h"
 #include "Utils/ActorUtils.h"
 
@@ -777,7 +778,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		freeIDs = CreateStructuredBuffer<std::uint32_t>(capacity, "SSPP::FreeIDs");
 		// Visibility indices share u7 storage so simulation stays within D3D11's eight UAVs.
 		counters = CreateStructuredBuffer<std::uint32_t>(
-			kCounterCount + capacity * kRenderClassCount + kRibbonWords, "SSPP::CountersAndVisibility");
+			kCounterCount + capacity * kRenderClassCount + kRibbonWords + SnowTransport::kCounterWords, "SSPP::CountersAndVisibility");
 		D3D11_SHADER_RESOURCE_VIEW_DESC view{};
 		view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		view.Buffer.NumElements = kCounterCount;
@@ -790,6 +791,8 @@ namespace ScreenSpacePhysicalParticles::Core
 			counters->resource.get(), &view, renderIndexSRV.put()));
 		Util::SetResourceName(renderIndexSRV.get(), "SSPP::RenderIndices");
 		const auto ribbonBase = kCounterCount + capacity * kRenderClassCount;
+		if (SnowTransport::available())
+			SnowTransport::snowEventView(counters->resource.get(), ribbonBase + kRibbonWords + SnowTransport::kTraceWords);
 		view.Buffer.FirstElement = 0;
 		view.Buffer.NumElements = ribbonBase + kRibbonWords;
 		ribbonDataSRV = nullptr;
@@ -851,7 +854,7 @@ namespace ScreenSpacePhysicalParticles::Core
 	{
 		D3D11_BUFFER_DESC staging{};
 		staging.Usage = D3D11_USAGE_STAGING;
-		staging.ByteWidth = sizeof(std::uint32_t) * (kCounterCount + kRibbonCount * 4);
+		staging.ByteWidth = sizeof(std::uint32_t) * (kCounterCount + kRibbonCount * 4 + SnowTransport::kTraceWords);
 		staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 		diagnosticsReadback.Create(globals::d3d::device, staging, "SSPP::CounterReadback%zu");
 	}
@@ -954,9 +957,13 @@ namespace ScreenSpacePhysicalParticles::Core
 		if (!emissionPlanCS)
 			emissionPlanCS.attach(static_cast<ID3D11ComputeShader*>(
 				compile(L"ParticleEmissionPlanCS.hlsl", {}, "cs_5_0", "PlanMain")));
-		if (!emissionCS)
+		if (!emissionCS) {
+			std::vector<std::pair<const char*, const char*>> defines;
+			if (SnowTransport::available())
+				defines.emplace_back("SSPP_SNOW_TRANSPORT", "1");
 			emissionCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleEmissionCS.hlsl", {}, "cs_5_0", "EmitMain")));
+				compile(L"ParticleEmissionCS.hlsl", defines, "cs_5_0", "EmitMain")));
+		}
 
 		if (!applyEmitterCommandsCS)
 			applyEmitterCommandsCS.attach(static_cast<ID3D11ComputeShader*>(
@@ -1019,9 +1026,9 @@ namespace ScreenSpacePhysicalParticles::Core
 		globals::d3d::context->UpdateSubresource(
 			counters->resource.get(), 0, &counterBytes, initialCounters.data(), 0, 0);
 		const std::uint32_t clear[4]{};
-		std::vector<std::uint32_t> emptyRibbons(kRibbonWords);
+		std::vector<std::uint32_t> emptyRibbons(kRibbonWords + SnowTransport::kCounterWords);
 		const auto ribbonByteBase = (kCounterCount + capacity * kRenderClassCount) * 4u;
-		const D3D11_BOX ribbonBytes{ ribbonByteBase, 0, 0, ribbonByteBase + kRibbonWords * 4u, 1, 1 };
+		const D3D11_BOX ribbonBytes{ ribbonByteBase, 0, 0, ribbonByteBase + (kRibbonWords + SnowTransport::kCounterWords) * 4u, 1, 1 };
 		globals::d3d::context->UpdateSubresource(counters->resource.get(), 0, &ribbonBytes, emptyRibbons.data(), 0, 0);
 		globals::d3d::context->ClearUnorderedAccessViewUint(ribbonDrawArgs->uav.get(), clear);
 		globals::d3d::context->ClearUnorderedAccessViewUint(positionAge->uav.get(), clear);
@@ -2437,6 +2444,8 @@ namespace ScreenSpacePhysicalParticles::Core
 			return;
 		ReorderDynamicParticles(a_constants);
 		BindVisibilityInputs();
+		if (SnowTransport::available())
+			SnowTransport::bindWind(context);
 		ScreenSpacePhysicalParticles::WindField::GetSingleton().BindSimulation(context);
 		auto& radialDepth = RadialDepthCubemap::GetSingleton();
 		auto& heightField = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
@@ -2604,6 +2613,8 @@ namespace ScreenSpacePhysicalParticles::Core
 			counters->uav.get()
 		};
 		context->CSSetUnorderedAccessViews(0, 8, emissionUAVs, nullptr);
+		if (SnowTransport::available())
+			SnowTransport::bind(context, emissionSRVs[4] != nullptr, emissionSRVs[6] != nullptr);
 		context->CSSetShader(emissionCS.get(), nullptr, 0);
 		{
 			CS_GPU_PASS("SSPP::ParticleInitialization");
@@ -2611,8 +2622,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		}
 		ID3D11UnorderedAccessView* nullUAVs[8]{};
 		context->CSSetUnorderedAccessViews(0, 8, nullUAVs, nullptr);
-		ID3D11ShaderResourceView* nullSRVs[8]{};
-		context->CSSetShaderResources(0, 8, nullSRVs);
+		ID3D11ShaderResourceView* nullSRVs[14]{};
+		context->CSSetShaderResources(0, 14, nullSRVs);
 	}
 
 	void ParticleRuntime::InitializeFeatureNewborns(
@@ -3103,6 +3114,7 @@ namespace ScreenSpacePhysicalParticles::Core
 			constants.simulationProfileCount = static_cast<std::uint32_t>(simulationProfiles.size());
 			constants.particleTemplateCount = static_cast<std::uint32_t>(particleTemplates.size());
 			constants.renderClassCount = rendererExecutionCount;
+			constants.pad[1] = SnowTransport::available() ? kCounterCount + capacity * kRenderClassCount + kRibbonWords : 0u;
 			constants.registeredFeatureCount =
 				registeredFeatureCount.load(std::memory_order_acquire);
 			constants.deltaTime = std::clamp(a_deltaTime, 0.0F, kMaximumFrameDeltaSeconds);
@@ -3384,6 +3396,10 @@ namespace ScreenSpacePhysicalParticles::Core
 		const D3D11_BOX ribbonBytes{ ribbonByteBase, 0, 0, ribbonByteBase + kRibbonCount * 16u, 1, 1 };
 		globals::d3d::context->CopySubresourceRegion(slot->resources[0].get(), 0,
 			kCounterCount * 4u, 0, 0, counters->resource.get(), 0, &ribbonBytes);
+		const UINT traceStart = ribbonByteBase + kRibbonWords * 4u;
+		const D3D11_BOX traceBox{ traceStart, 0, 0, traceStart + SnowTransport::kTraceWords * 4u, 1, 1 };
+		globals::d3d::context->CopySubresourceRegion(slot->resources[0].get(), 0,
+			(kCounterCount + kRibbonCount * 4u) * 4u, 0, 0, counters->resource.get(), 0, &traceBox);
 		slot->meta.arena = currentArena;
 		slot->meta.persistentParity = persistentParityMask;
 		slot->meta.renderClassCount = rendererExecutionCount;
@@ -3410,6 +3426,7 @@ namespace ScreenSpacePhysicalParticles::Core
 	{
 		const auto* values = static_cast<const std::uint32_t*>(a_mapped.pData);
 		DiagnosticsSnapshot snapshot{};
+		SnowTransport::receive(values + kCounterCount + kRibbonCount * 4u);
 		snapshot.sampledFrame = a_meta.frame;
 		snapshot.capacity = capacity;
 		snapshot.freeCount = values[kFreeTop];

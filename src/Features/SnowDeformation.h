@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "SnowMeshClearance.h"
 #include "Utils/BodyCapsules.h"
 #include "Utils/StagingReadbackRing.h"
 
@@ -173,6 +174,9 @@ struct SnowDeformation : Feature
 	const std::vector<WadeEmitter>& GetWadeEmitters() const { return wadeEmitters; }
 	uint32_t GetWadeFrame() const { return wadeFrame; }
 	SurfaceView GetSurfaceView() const;
+
+	/** Inspect the live blanket caps for a transport node during render-thread CSV export. */
+	SnowMeshClearance::Sample GetMeshClearance(RE::FormID a_world, int32_t a_x, int32_t a_y) const;
 
 	struct SpellCastSink : RE::BSTEventSink<RE::TESSpellCastEvent>
 	{
@@ -412,6 +416,8 @@ private:
 		float landZ = 0.0f;
 		bool wantLand = false;
 		bool wantCap = false;
+		bool refine = false;
+		RE::FormID world = 0;
 	};
 
 	struct BlanketResult
@@ -423,6 +429,9 @@ private:
 		float cap = 1.0f;
 		bool hasLand = false;
 		bool hasCap = false;
+		uint32_t capInfo = 0;
+		RE::FormID world = 0;
+		float height = 0.0f;
 	};
 
 	static constexpr uint32_t kProbeLatency = 3;
