@@ -781,8 +781,10 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
 		return nullptr;
 	// Auxiliary or replacement shader passes are not evidence of an opaque lighting surface.
+	// Sun shadow passes can outlive their property, so compare its vtable rather than call through it.
+	static const auto lightingVtable = RE::VTABLE_BSLightingShaderProperty[0].address();
 	if (!pass->shaderProperty || pass->shaderProperty != pass->geometry->GetGeometryRuntimeData().shaderProperty.get() ||
-		pass->shaderProperty->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
+		*reinterpret_cast<const std::uintptr_t*>(pass->shaderProperty) != lightingVtable)
 		return nullptr;
 	ObserveRigidCasterReady(*pass->geometry, globals::game::graphicsState->GetFrameCount(), pass->shaderProperty);
 	AuditCasterCoverage(*pass->geometry);
