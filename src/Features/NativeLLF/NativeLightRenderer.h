@@ -47,7 +47,7 @@ namespace NativeLLF
 		uint64_t uploadedRasterRevision = 0;
 		uint64_t publishedInventoryRevision = 0;
 		std::array<uint32_t, 12> uploadedClusterMetadata{};
-		RE::NiPoint3 worldEye{};
+		std::array<RE::NiPoint3, 2> worldEye{};
 		Util::FrameChecker geometryFrame;
 		uint32_t publishedFrame = UINT32_MAX, visibilityAttemptFrame = UINT32_MAX;
 		[[maybe_unused]] uint64_t alignmentPadding = 0;  // Complete the renderer's 16-byte alignment without implicit tail padding.
