@@ -20,6 +20,11 @@ RWStructuredBuffer<SSPPParticleReference> OutputRouteArena : register(u5);
 RWStructuredBuffer<SSPPParticleAuxState> ParticleAuxiliaryState : register(u6);
 RWStructuredBuffer<uint> Counters : register(u7);
 
+#include "ScreenSpacePhysicalParticles/Core/TransportTrace.hlsli"
+#if defined(SSPP_SNOW_TRANSPORT)
+#	include "PhysicalSnow/SnowTransport.hlsli"
+#	include "PhysicalSnow/SnowPowder.hlsli"
+#endif
 static const float SSPP_TRAJECTORY_NORMAL_PERCENTILE = 1.90f;
 static const float SSPP_TRAJECTORY_UNIFORM_PERCENTILE = 2.05f;
 
@@ -254,10 +259,36 @@ bool AppendEmissionRoute(uint routeID, SSPPParticleReference reference)
 		if (finiteParticle && request.SpawnShape == SSPP_EMITTER_SHAPE_VIEW_SECTOR)
 			rejectBirth = !SSPPSpawnIsExposed(spawnPosition, radius);
 
-		PositionAge[particleID] = float4(spawnPosition, 0.0f);
-		VelocityLifetime[particleID] = float4(
-			direction * speed * max(strength, 0.0f),
-			lifetime);
+		float3 transportVelocity = direction * speed * max(strength, 0.0f);
+#if defined(SSPP_SNOW_TRANSPORT)
+		[branch] if (STTagged(request.PayloadID))
+		{
+			STCount(request.PayloadID, 0);
+			uint reason = 14;
+			if (!rejectBirth) {
+				float supplyRoll = SSPPRandom01(request.Seed, ordinal, generation, 51u);
+				[branch] if ((request.PayloadID & 7u) >= 4u)
+				{
+					float3 localFlow = SSPPSampleWindField(request.Origin + float3(0, 0, 36));
+					reason = STElevated(request, spawnPosition, transportVelocity, radius, opacity, generalScalar, variation, supplyRoll, localFlow);
+				}
+				else
+				{
+					reason = STBirth(request, spawnPosition, transportVelocity, radius, opacity, generalScalar, variation, supplyRoll);
+				}
+			}
+			if (reason == 0 && generalScalar >= -2.5f && generalScalar < -.5f) {
+				variation = SSPPRandom01(request.Seed, ordinal, generation, 47u);
+				STGrainBirth(variation, radius, opacity, transportVelocity);
+			}
+			if (reason != 0) {
+				STCount(request.PayloadID, reason);
+				rejectBirth = true;
+			}
+		}
+#endif
+		PositionAge[particleID] = float4(spawnPosition, 0);
+		VelocityLifetime[particleID] = float4(transportVelocity, lifetime);
 		Appearance[particleID] = float4(
 			radius, opacity, variation, generalScalar);
 		Metadata[particleID] = uint4(
@@ -288,7 +319,13 @@ bool AppendEmissionRoute(uint routeID, SSPPParticleReference reference)
 			AppendEmissionRoute(SSPP_FREE_RETURN_ROUTE, reference);
 		} else if (chunk.CustomInitialization == SSPP_INVALID_ID) {
 			// Keep side-effecting appends out of short-circuit expressions for FXC.
-			if (!AppendEmissionRoute(routeID, reference))
+			bool routed = AppendEmissionRoute(routeID, reference);
+#if defined(SSPP_SNOW_TRANSPORT)
+			STCount(request.PayloadID, routed ? 4u : 11u);
+			if (routed && request.PayloadID == 0x53540302u)
+				STActivity(spawnPosition.xy, 0u);
+#endif
+			if (!routed)
 				AppendEmissionRoute(SSPP_FREE_RETURN_ROUTE, reference);
 		}
 	}
