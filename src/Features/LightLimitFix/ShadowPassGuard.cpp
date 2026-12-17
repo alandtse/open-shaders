@@ -310,22 +310,12 @@ namespace ShadowCasterManager
 
 	namespace
 	{
-		bool PassShaderVtableInModule(const RE::BSRenderPass* a_pass)
-		{
-			__try {
-				const auto* shader = *reinterpret_cast<const std::uintptr_t* const*>(a_pass);
-				return Util::InGameImage(shader ? *shader : 0);
-			} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-				return false;
-			}
-		}
-
 		struct Hook_SetupAndDrawPass
 		{
 			// No `this`: the pass is the first argument. CommonLib's member binding of this id passes `this` first.
 			static void thunk(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
 			{
-				if (InShadowRenderWindow() && a_pass && !PassShaderVtableInModule(a_pass)) {
+				if (InShadowRenderWindow() && a_pass && Util::IsRenderPassFreed(a_pass)) {
 					s_passGuardFaultSkipsTotal.fetch_add(1, std::memory_order_relaxed);
 					s_passGuardTripsThisRender.fetch_add(1, std::memory_order_relaxed);
 					return;

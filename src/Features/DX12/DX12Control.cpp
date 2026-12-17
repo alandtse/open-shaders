@@ -336,20 +336,6 @@ void DX12Control::PreShadowMaps()
 	}
 }
 
-namespace
-{
-	bool PassStateFreed(const RE::BSRenderPass* pass) noexcept
-	{
-		__try {
-			const auto inImage = [](const void* object) { return Util::InGameImage(*static_cast<const std::uintptr_t*>(object)); };
-			return !pass->geometry || !pass->shaderProperty || !inImage(pass->geometry) || !inImage(pass->shaderProperty) ||
-			       pass->geometry->GetGeometryRuntimeData().shaderProperty.get() != pass->shaderProperty;
-		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-			return true;
-		}
-	}
-}
-
 bool DX12Control::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 {
 	// Native lighting replaces the Light Limit Fix guards that unlink such passes, so the draw dereferences dead memory.
@@ -360,7 +346,7 @@ bool DX12Control::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 	const auto mode = accumulator->GetRuntimeData().renderMode;
 	if (mode != kShadowMapPlain && mode != kShadowMapClamped && mode != kShadowMapPb && mode != kShadowMapCube)
 		return false;
-	const bool freed = PassStateFreed(pass);
+	const bool freed = Util::IsRenderPassFreed(pass);
 	if (freed) {
 		static std::atomic<uint32_t> skipped{ 0 };
 		if (const auto count = skipped.fetch_add(1, std::memory_order_relaxed) + 1; count <= 3 || count % 1000 == 0)

@@ -385,6 +385,17 @@ namespace Util
 		return address >= image.first && address < image.second;
 	}
 
+	bool IsRenderPassFreed(const RE::BSRenderPass* pass) noexcept
+	{
+		__try {
+			const auto inImage = [](const void* object) { return object && Util::InGameImage(*static_cast<const std::uintptr_t*>(object)); };
+			return !inImage(pass->shader) || !inImage(pass->geometry) || !inImage(pass->shaderProperty) ||
+			       pass->geometry->GetGeometryRuntimeData().shaderProperty.get() != pass->shaderProperty;
+		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+			return true;
+		}
+	}
+
 	float GetPassDistance(const RE::BSGeometry& a_geometry)
 	{
 		if (IsFirstPersonPass())
