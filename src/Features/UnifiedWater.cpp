@@ -3,6 +3,7 @@
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "Menu/ThemeManager.h"
+#include "State.h"
 #include "UnifiedWater/LoadWatchdog.h"
 #include "Util.h"
 #include "Utils/DebugSection.h"
@@ -20,6 +21,7 @@
 
 namespace
 {
+	bool WriteHashFile(const std::filesystem::path& path, uint64_t hash);
 	UnifiedWater::PostSetupGeometryObserver postSetupGeometryObserver{};
 
 	bool IsInteriorCellActive()
@@ -201,57 +203,30 @@ void UnifiedWater::TESWaterSystem_AddWater::thunk(RE::TESWaterSystem* waterSyste
 	func(waterSystem, water, waterType, waterHeight, multiBounds, noDisplacement, isProcedural);
 }
 
-bool UnifiedWater::IsShallowSurfaceReady() const
-{
-	return loaded && shallowSurfaceReady.load(std::memory_order_acquire);
-}
-
-void UnifiedWater::PublishShallowSurfaceReadiness()
-{
-	RE::NiPointer<RE::NiSourceTexture> texture;
-	const bool ready = IsWaterDataReady() && flowmap && gFlowMapSourceTex && gFlowMapSize &&
-	                   flowmap->GetWidth() > 0 && flowmap->GetHeight() > 0 && *gFlowMapSize == flowmap->GetWidth() &&
-	                   std::isfinite(flowmap->GetInverseWidth()) && flowmap->GetInverseWidth() > 0.0f &&
-	                   std::isfinite(flowmap->GetInverseHeight()) && flowmap->GetInverseHeight() > 0.0f &&
-	                   flowmap->TryGetFlowmap(texture) &&
-	                   gFlowMapSourceTex->get() == texture.get();
-	shallowSurfaceReady.store(ready, std::memory_order_release);
-}
-
 json UnifiedWater::GetDiagnostics()
 {
-	return { { "shallowSurfaceReady", IsShallowSurfaceReady() } };
+	return { { "waterDataReady", IsWaterDataReady() } };
 }
 
 void UnifiedWater::DrawDebugSection()
 {
 	Util::DebugSection section;
-	if (!section)
+	if (!section || !IsWaterDataReady())
 		return;
 
-	if (Util::Button(T(TKEY("regenerate_flowmap"), "Regenerate Flowmap")) && IsWaterDataReady()) {
-		shallowSurfaceReady.store(false, std::memory_order_release);
-		if (flowmap->RegenerateAndLoadFlowmap())
-			SetFlowmapTex();
-		PublishShallowSurfaceReadiness();
+	if (Util::Button(T(TKEY("regenerate_flowmap"), "Regenerate Flowmap"))) {
+		RE::NiPointer<RE::NiSourceTexture> texture;
+		if (flowmap.RegenerateAndLoadFlowmap(loadOrderHash) && flowmap.TryGetFlowmap(texture))
+			SetFlowmapTex(texture);
 	}
 
-	if (Util::Button(T(TKEY("regenerate_caches"), "Regenerate Caches")) && IsWaterDataReady())
-		waterCache->RegenerateCaches();
+	if (Util::Button(T(TKEY("regenerate_caches"), "Regenerate Caches")))
+		waterCache.RegenerateCaches();
 }
 
 void UnifiedWater::DrawOverlay()
 {
-	CacheBuildState build;
-	if (IsWaterDataReady()) {
-		build.running = waterCache->IsBuildRunning();
-		build.failed = waterCache->HasBuildFailed();
-		build.progress = waterCache->GetBuildProgressSnapshot();
-	} else {
-		std::scoped_lock lock(stagedCacheBuildMutex);
-		build = stagedCacheBuild;
-	}
-	if (!build.running && !build.failed)
+	if (!waterCache.IsBuildRunning() && !waterCache.HasBuildFailed())
 		return;
 
 	const float scale = Util::GetUIScale();
@@ -274,11 +249,11 @@ void UnifiedWater::DrawOverlay()
 		}
 	}
 
-	const auto& snapshot = build.progress;
+	const auto snapshot = waterCache.GetBuildProgressSnapshot();
 
 	auto& themeSettings = Menu::GetSingleton()->GetTheme();
 
-	if (build.running) {
+	if (waterCache.IsBuildRunning()) {
 		auto progressTitle = T(TKEY("generating_water_cache"), "Generating Water Cache:");
 		auto percent = snapshot.total ? static_cast<float>(snapshot.completed) / static_cast<float>(snapshot.total) : 0.0f;
 		auto progressOverlay = fmt::format("{}/{} ({:2.1f}%)", snapshot.completed, snapshot.total, 100 * percent);
@@ -292,7 +267,7 @@ void UnifiedWater::DrawOverlay()
 		ImGui::ProgressBar(percent, ImVec2(0.0f, 0.0f), progressOverlay.c_str());
 
 		ImGui::End();
-	} else if (build.failed) {
+	} else if (waterCache.HasBuildFailed()) {
 		ImGui::SetNextWindowPos(ImVec2(pos, pos + vOffset));
 		if (!ImGui::Begin("UWCacheCreationInfo", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
 			ImGui::End();
@@ -314,11 +289,7 @@ void UnifiedWater::DataLoaded()
 {
 	if (IsWaterDataReady())
 		return;
-	{
-		std::scoped_lock lock(stagedCacheBuildMutex);
-		stagedCacheBuild = {};
-	}
-	shallowSurfaceReady.store(false, std::memory_order_release);
+
 	auto args = RE::BSModelDB::DBTraits::ArgsType();
 	args.unk8 = false;
 	args.unkA = false;
@@ -335,61 +306,49 @@ void UnifiedWater::DataLoaded()
 		fail("Failed to load water mesh");
 		return;
 	}
-	if (!nif || nif->GetChildren().empty() || !nif->GetChildren().front() || !nif->GetChildren().front()->AsNode() || nif->GetChildren().front()->AsNode()->GetChildren().empty()) {
+	auto* root = nif && !nif->GetChildren().empty() ? nif->GetChildren().front().get() : nullptr;
+	auto* node = root ? root->AsNode() : nullptr;
+	const auto shape = node && !node->GetChildren().empty() ? node->GetChildren().front() : nullptr;
+	if (!shape || !shape->AsTriShape()) {
 		fail("Invalid water mesh hierarchy");
 		return;
 	}
-	const auto waterChild = nif->GetChildren().front()->AsNode()->GetChildren().front();
-	const auto waterShape = waterChild ? waterChild->AsTriShape() : nullptr;
-	if (!waterShape) {
-		fail("Water mesh does not contain valid TriShape");
-		return;
-	}
-	auto loadedWaterMesh = RE::NiPointer(waterShape);
-	logger::debug("[Unified Water] Water mesh loaded");
-	auto loadedWaterCache = std::make_unique<WaterCache>();
+
 	const LoadWatchdog watchdog;
-	uint64_t loadOrderHash = 0;
-	const bool loadOrderChanged = LoadOrderChanged(loadOrderHash);
-	auto loadedFlowmap = std::make_unique<Flowmap>(loadOrderHash);
-	if (loadOrderChanged)
-		logger::info("[Unified Water] Load order or plugin version changed, regenerating flowmap and caches");
-	const bool flowmapLoaded = loadOrderChanged ? loadedFlowmap->RegenerateAndLoadFlowmap() : loadedFlowmap->LoadOrGenerateFlowmap();
-	if (!flowmapLoaded || !loadedFlowmap->IsValid() || !gFlowMapSourceTex || !gFlowMapSize ||
-		!gDisplacementMeshFlowCellOffset || !gDisplacementCellTexCoordOffset || !gDisplacementMeshPos) {
-		fail("Flowmap initialization failed");
+	const bool changed = LoadOrderChanged(loadOrderHash);
+	if (!loadOrderHash || !gFlowMapSourceTex || !gFlowMapSize || !gDisplacementMeshFlowCellOffset || !gDisplacementCellTexCoordOffset || !gDisplacementMeshPos) {
+		fail("Water globals unavailable");
 		return;
 	}
-	const bool cachesStarted = loadOrderChanged ? loadedWaterCache->RegenerateCaches() : loadedWaterCache->LoadOrGenerateCaches();
-	const auto updateBuildProgress = [&] {
-		CacheBuildState build;
-		build.running = loadedWaterCache->IsBuildRunning();
-		build.failed = loadedWaterCache->HasBuildFailed();
-		build.progress = loadedWaterCache->GetBuildProgressSnapshot();
-		std::scoped_lock lock(stagedCacheBuildMutex);
-		stagedCacheBuild = build;
-		return build.running;
-	};
-	while (updateBuildProgress())
-		std::this_thread::sleep_for(100ms);
-	if (!cachesStarted || loadedWaterCache->HasBuildFailed()) {
-		fail("Water cache initialization failed");
+	const bool flowmapLoaded = changed ? flowmap.RegenerateAndLoadFlowmap(loadOrderHash) : flowmap.LoadOrGenerateFlowmap(loadOrderHash);
+	if (!flowmapLoaded) {
+		fail("Water flowmap unavailable");
+		return;
+	}
+
+	const bool started = changed ? waterCache.RegenerateCaches() : waterCache.LoadOrGenerateCaches();
+	waterCache.WaitForBuild();
+	if (!started || waterCache.HasBuildFailed()) {
+		fail("Water cache unavailable");
+		return;
+	}
+
+	RE::NiPointer<RE::NiSourceTexture> texture;
+	if (!flowmap.TryGetFlowmap(texture)) {
+		fail("Flowmap texture unavailable");
 		return;
 	}
 	if (!DisableVanillaWaterLOD()) {
 		fail("Could not disable vanilla water LOD");
 		return;
 	}
-	waterMesh = std::move(loadedWaterMesh);
-	flowmap = loadedFlowmap.release();
-	waterCache = loadedWaterCache.release();
-	SetFlowmapTex();
+
+	waterMesh = RE::NiPointer(shape->AsTriShape());
+	SetFlowmapTex(texture);
 	failedLoadedMessage.clear();
 	waterDataReady.store(true, std::memory_order_release);
-	if (loadOrderChanged)
-		PersistLoadOrderHash(loadOrderHash);
-
-	PublishShallowSurfaceReadiness();
+	if (changed)
+		WriteHashFile(Util::PathHelpers::GetCommunityShaderPath() / "UWLoadOrder.hash", loadOrderHash);
 
 	if (!MenuOpenCloseEventHandler::Register()) {
 		logger::warn("[Unified Water] MenuOpenCloseEventHandler registration failed");
@@ -547,27 +506,10 @@ bool UnifiedWater::LoadOrderChanged(uint64_t& hash)
 	return changed;
 }
 
-void UnifiedWater::PersistLoadOrderHash(uint64_t hash)
+void UnifiedWater::SetFlowmapTex(const RE::NiPointer<RE::NiSourceTexture>& tex) const
 {
-	const auto path = Util::PathHelpers::GetCommunityShaderPath() / "UWLoadOrder.hash";
-	std::error_code ec;
-	std::filesystem::create_directories(path.parent_path(), ec);
-	WriteHashFile(path, hash);
-}
-
-void UnifiedWater::SetFlowmapTex() const
-{
-	RE::NiPointer<RE::NiSourceTexture> tex;
-	if (!flowmap->TryGetFlowmap(tex))
-		return;
-
-	if (!gFlowMapSourceTex || !gFlowMapSize) {
-		logger::error("[Unified Water] Global pointers not initialized");
-		return;
-	}
-
 	*gFlowMapSourceTex = tex;
-	*gFlowMapSize = flowmap->GetWidth();
+	*gFlowMapSize = flowmap.GetWidth();
 
 	logger::debug("[Unified Water] [Flowmap] Texture set");
 }
@@ -657,6 +599,7 @@ void UnifiedWater::UpdateWaterLODCull() const
 {
 	if (!IsWaterDataReady())
 		return;
+
 	// Only hide UW's generated LOD root, preserving child tile cull flags
 	if (gWaterLOD && *gWaterLOD) {
 		const bool cull = !IsExteriorWorldspaceActive() && !mapMenuOpen.load(std::memory_order_acquire);
@@ -673,7 +616,7 @@ void UnifiedWater::TES_SetWorldSpace::thunk(RE::TES* tes, RE::TESWorldSpace* wor
 	auto& singleton = globals::features::unifiedWater;
 	singleton.exteriorWorldspaceActive.store(worldSpace && isExterior, std::memory_order_release);
 	if (singleton.IsWaterDataReady())
-		singleton.waterCache->SetCurrentWorldSpace(worldSpace);
+		singleton.waterCache.SetCurrentWorldSpace(worldSpace);
 	singleton.UpdateWaterLODCull();
 }
 
@@ -684,7 +627,7 @@ void UnifiedWater::TES_DestroySkyCell::thunk(RE::TES* tes)
 	auto& singleton = globals::features::unifiedWater;
 	singleton.exteriorWorldspaceActive.store(false, std::memory_order_release);
 	if (singleton.IsWaterDataReady())
-		singleton.waterCache->SetCurrentWorldSpace(nullptr);
+		singleton.waterCache.SetCurrentWorldSpace(nullptr);
 	singleton.UpdateWaterLODCull();
 }
 
@@ -747,7 +690,7 @@ void UnifiedWater::BGSTerrainNode_UpdateWaterMeshSubVisibility::thunk(const RE::
 void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 {
 	const auto waterSystem = RE::TESWaterSystem::GetSingleton();
-	const auto& singleton = globals::features::unifiedWater;
+	auto& singleton = globals::features::unifiedWater;
 
 	std::vector<std::pair<RE::BSTriShape*, const WaterCache::Instruction*>> built;
 	bool attaching = false;
@@ -768,7 +711,7 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 		const auto lodLevel = node->GetLODLevel();
 		const auto worldSpace = block->terrainNode->manager->worldSpace;
 
-		instructionResult = singleton.waterCache->GetInstructions(worldSpace, lodLevel, node->baseCellX, node->baseCellY);
+		instructionResult = singleton.waterCache.GetInstructions(worldSpace, lodLevel, node->baseCellX, node->baseCellY);
 		const auto instructions = instructionResult.instructions;
 		if (!instructions) {
 			logger::warn("[Unified Water] No instructions found for {} chunk at {}, {}", worldSpace->GetFormEditorID(), node->baseCellX, node->baseCellY);
@@ -939,12 +882,17 @@ void UnifiedWater::BSWaterShader_SetupGeometry::thunk(RE::BSShader* waterShader,
 {
 	auto& singleton = globals::features::unifiedWater;
 
+	constexpr auto atlas = static_cast<uint32_t>(State::ExtraShaderDescriptors::WaterFlowmapAtlas);
+	auto& descriptor = globals::state->permutationData.ExtraShaderDescriptor;
+	descriptor &= ~atlas;
 	if (singleton.IsWaterDataReady() && singleton.IsExteriorWorldspaceActive() && pass && pass->geometry) {
+		descriptor |= atlas;
+
 		// ObjectUV.xyz below, xy contains width and height, z contains mesh scale
 		// Previously flowmap size was in x, yz contained flowmap offset for water displacement mesh
-		*singleton.gFlowMapSize = singleton.flowmap->GetWidth();                                            // ObjectUV.x
-		singleton.gDisplacementMeshFlowCellOffset->x = static_cast<float>(singleton.flowmap->GetHeight());  // ObjectUV.y
-		singleton.gDisplacementMeshFlowCellOffset->y = 1.0f - pass->geometry->local.scale;                  // ObjectUV.z (counters 1 - x in SetupGeometry)
+		*singleton.gFlowMapSize = singleton.flowmap.GetWidth();                                            // ObjectUV.x
+		singleton.gDisplacementMeshFlowCellOffset->x = static_cast<float>(singleton.flowmap.GetHeight());  // ObjectUV.y
+		singleton.gDisplacementMeshFlowCellOffset->y = 1.0f - pass->geometry->local.scale;                 // ObjectUV.z (counters 1 - x in SetupGeometry)
 
 		if (const auto waterShaderProp = GetWaterShaderProperty(pass->geometry)) {
 			int32_t x, y;
@@ -953,10 +901,10 @@ void UnifiedWater::BSWaterShader_SetupGeometry::thunk(RE::BSShader* waterShader,
 			// xy is world cell flowmap based (0,0 is corner of flow map), zw is world cell
 			// Funky maths here to counter what's being done in SetupGeometry
 			// Previously these values were relative to the 5x5 flow grid centered on the player
-			waterShaderProp->flowX = x + singleton.flowmap->GetOffsetX();                                                                   // CellTexCoordOffset.x
-			waterShaderProp->flowY = y + singleton.flowmap->GetOffsetY() + singleton.flowmap->GetWidth() - singleton.flowmap->GetHeight();  // CellTexCoordOffset.y
-			waterShaderProp->cellX = x;                                                                                                     // CellTexCoordOffset.z
-			waterShaderProp->cellY = y;                                                                                                     // CellTexCoordOffset.w
+			waterShaderProp->flowX = x + singleton.flowmap.GetOffsetX();                                                                 // CellTexCoordOffset.x
+			waterShaderProp->flowY = y + singleton.flowmap.GetOffsetY() + singleton.flowmap.GetWidth() - singleton.flowmap.GetHeight();  // CellTexCoordOffset.y
+			waterShaderProp->cellX = x;                                                                                                  // CellTexCoordOffset.z
+			waterShaderProp->cellY = y;                                                                                                  // CellTexCoordOffset.w
 		}
 	}
 
@@ -991,9 +939,9 @@ void UnifiedWater::TESWaterSystem_UpdateDisplacementMeshPosition::thunk(RE::TESW
 
 	const float posX = singleton.gDisplacementMeshPos->x / 4096.0f;
 	const float posY = singleton.gDisplacementMeshPos->y / 4096.0f;
-	const float offsetX = static_cast<float>(singleton.flowmap->GetOffsetX());
-	const float offsetY = static_cast<float>(singleton.flowmap->GetOffsetY());
-	const float height = static_cast<float>(singleton.flowmap->GetHeight());
+	const float offsetX = static_cast<float>(singleton.flowmap.GetOffsetX());
+	const float offsetY = static_cast<float>(singleton.flowmap.GetOffsetY());
+	const float height = static_cast<float>(singleton.flowmap.GetHeight());
 
 	// CellTexCoordOffset.xyzw below - applies to displacement water only
 	// Previously the values were calculated relative to the 5x5 flow grid

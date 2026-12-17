@@ -55,11 +55,9 @@ public:
 
 	/** @brief False only when the installed DLL is known to predate Preset C, so an unreadable DLL never discards a saved preset. */
 	bool PresetCSupported() const { return !dlssgPresetCKnownUnsupported; }
-	// Last slDLSSGGetState results, cached for GetDiagnostics (querying there would
-	// steal the since-last-query frame counter from the present path).
+	// The overlay and diagnostics share the state sampled once after Present.
 	sl::DLSSGStatus lastDLSSGStatus = sl::DLSSGStatus::eOk;
 	uint32_t lastDLSSGFramesPresented = 0;
-	uint32_t dlssgFramesPresentedSinceConfigure = 0;  ///< Frames TrackDLSSGInputFence's query consumed; ConfigureDLSSG adds them back so its count still spans the whole frame.
 	sl::DLSSGMode lastSentDLSSGMode = sl::DLSSGMode::eOff;
 	uint32_t lastSentDLSSGFrames = 0;
 	float lastSentDLSSGTargetFPS = -1.0f;
@@ -215,7 +213,7 @@ public:
 	 * index is how DLSS-G's pacer matches presents to constants -- structural for FG.
 	 */
 	void EmitPCLMarker(sl::PCLMarker a_marker);
-	/** @brief Records the input fence value DLSS-G signals once it has consumed the frame just presented. */
+	/** @brief Records the input completion fence, status and frame count for the last DLSS-G present. */
 	void TrackDLSSGInputFence();
 	/**
 	 * @brief Makes a_queue wait, on the GPU, until DLSS-G has read the inputs of the last present.

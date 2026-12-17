@@ -3,6 +3,27 @@
 #include <catch2/catch_test_macros.hpp>
 #include <limits>
 
+TEST_CASE("Only bounded generated atlas filenames are eligible for loading or cleanup", "[water][flowmap]")
+{
+	using WaterFlowmapLayout::ParseFilename;
+	const auto layout = ParseFilename("Tamriel-Flowmap.64.53.21.-4.0123456789ABCDEF.dds", 256);
+	REQUIRE(layout);
+	CHECK(layout->width == 64);
+	CHECK(layout->height == 53);
+	CHECK(layout->offsetX == 21);
+	CHECK(layout->offsetY == -4);
+	CHECK(ParseFilename("Tamriel-Flowmap.64.53.21.-4.dds", 256));
+	CHECK_FALSE(ParseFilename("Tamriel-Flowmap.dds", 256));
+	CHECK_FALSE(ParseFilename("Tamriel-Flowmap..dds", 256));
+	CHECK_FALSE(ParseFilename("Tamriel-Flowmap.64.53.21.-4.backup.dds", 256));
+	CHECK_FALSE(ParseFilename("Tamriel-Flowmap.64.53.21.-4.0123456789ABCDEG.dds", 256));
+	CHECK_FALSE(ParseFilename("Tamriel-Flowmap.64.53.21.dds", 256));
+	CHECK_FALSE(ParseFilename("Tamriel-Flowmap.64.53.21.-257.dds", 256));
+	CHECK_FALSE(ParseFilename("Tamriel-Flowmap.0.53.21.5.dds", 256));
+	CHECK_FALSE(ParseFilename("Tamriel-Flowmap.64.53.99999999999.5.dds", 256));
+	CHECK_FALSE(ParseFilename("../Tamriel-Flowmap.64.53.21.-4.dds", 256));
+}
+
 TEST_CASE("Water flowmap cell dimensions are bounded", "[water][flowmap]")
 {
 	using namespace WaterFlowmapLayout;
