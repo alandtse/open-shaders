@@ -1310,9 +1310,9 @@ void State::RestoreFeatureLayers(Feature* feature, bool currentPage)
 		feature->LoadSettings(previous);
 		throw;
 	}
-	if (feature->GetShortName() == "DX12" && (!currentPage || !feature->HasScopedDefaultSettings())) {
-		if (!ResetFeatureBootPreference("DX12"))
-			logger::warn("Could not reset the DX12 boot preference; current session ownership remains unchanged.");
+	if (feature->HasCustomBootUI() && (!currentPage || !feature->HasScopedDefaultSettings())) {
+		if (!ResetFeatureBootPreference(feature->GetShortName()))
+			logger::warn("Could not reset the {} boot preference; current session ownership remains unchanged.", feature->GetShortName());
 	}
 	InvalidateEditsUnderBaselines(feature);
 	CheckSettingsChanged();
