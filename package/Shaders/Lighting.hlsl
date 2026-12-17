@@ -3327,7 +3327,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	}
 #	endif
 
-	const float shadowMapDetailedShadow = dirDetailedShadow;
+	float shadowMapDetailedShadow = dirDetailedShadow;
 
 #	if defined(EMAT) && defined(LANDSCAPE)
 	// The terrain parallax shadow base height (sh0) is read only by the directional shadow below and by
@@ -3391,6 +3391,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 		dirDetailedShadow = min(PBR::GetFoliageShadowVisibility(dirDetailedShadow, material.Thickness), max(dirDetailedShadow, foliageLeakCap));
 		dirSoftShadow = min(PBR::GetFoliageShadowVisibility(dirSoftShadow, material.Thickness), max(dirSoftShadow, foliageLeakCap));
+		shadowMapDetailedShadow = min(PBR::GetFoliageShadowVisibility(shadowMapDetailedShadow, material.Thickness), max(shadowMapDetailedShadow, foliageLeakCap));
 	}
 #	endif
 
