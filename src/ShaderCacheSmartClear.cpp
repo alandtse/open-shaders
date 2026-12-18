@@ -297,7 +297,12 @@ namespace SIE
 		// we still want done, and by the time this runs the disk blob has already been deleted
 		// (ShaderCache::ClearActive), so it will compile fresh rather than reload stale data.
 		const size_t erasedProcessed = std::erase_if(processedTasks, pred);
-		std::erase_if(tasksInProgress, pred);
+		std::erase_if(tasksInProgress, [&](const ShaderCompilationTask& task) {
+			if (!pred(task))
+				return false;
+			estimate.matrix.erase(task.GetId());
+			return true;
+		});
 
 		// A scoped clear resurrects tasks without a full Clear(), so totalTasks
 		// never hits 0 for Add()/Complete() to notice a new batch. Re-arm here
@@ -308,6 +313,7 @@ namespace SIE
 			lastCalculation = lastReset;
 			completionTime.store(0, std::memory_order_relaxed);
 			compilationPhaseStarted.store(false, std::memory_order_relaxed);
+			estimate.ResetCalibration();
 		}
 	}
 }

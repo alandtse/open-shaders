@@ -241,17 +241,20 @@ superset — over-validating costs time, never correctness.
 ## Compile-impact tiers in the Disable at Boot list
 
 The list colors each feature by how much shader compiling a flip causes, from
-`SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json`. Release CI generates that
-file (`tools/feature-flip-impact.py`, weighted by the run's own compile timings)
-and ships it in the package; it is not checked in. A build without the file shows
-no tiers.
+`SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json`. The compile overlay also
+uses its per-shader worker times to estimate remaining work. Release CI builds
+the SE and VR table with `tools/feature-flip-impact.py` from that run's timings and
+ships it in the dev-latest and release archives. The table is not tracked in git.
+Without the file, the menu omits tiers and the overlay shows elapsed time.
 
-For local testing, download the `FeatureFlipImpact` (holds the SE and VR tables)
-artifacts from a release-build run and join them, or generate your own on Windows
-from the validation configs and a `--timing-report` JSON:
+For local testing, copy the merged `FeatureFlipImpact.json` from the
+`FeatureFlipImpact` release artifact into `Data/SKSE/Plugins/CommunityShaders/`.
+To generate the table locally on Windows, use separate SE and VR timing reports
+and merge the two outputs:
 
 ```
-python tools/feature-flip-impact.py --runtime SE --config .github/configs/shader-validation.yaml --timing shader-compile-timing-SE.json --output package/SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json
+python tools/feature-flip-impact.py --runtime SE --config .github/configs/shader-validation.yaml --timing shader-compile-timing-SE.json --extra-timings shader-compile-extra-SE.json --output FeatureFlipImpact-SE.json
+python tools/feature-flip-impact.py --runtime VR --config .github/configs/shader-validation-vr.yaml --timing shader-compile-timing-VR.json --extra-timings shader-compile-extra-VR.json --output FeatureFlipImpact-VR.json
 python tools/feature-flip-impact.py --merge FeatureFlipImpact-SE.json FeatureFlipImpact-VR.json --output package/SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json
 ```
 

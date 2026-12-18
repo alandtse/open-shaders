@@ -413,6 +413,18 @@ class ShaderCacheManifestTests(unittest.TestCase):
             builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1)
         self.assertIn("/DEMPTY= ", compile_shader.call_args.args[0])
 
+    def test_supplementary_compile_times_use_runtime_identities(self):
+        output = self.root / "timings.json"
+        request = {"source": "Main.hlsl", "entryPoint": "main", "profile": "ps_5_0", "defines": []}
+        requests = {"RunGrass/1A.pso": dict(request, kind="engine", type="Grass", stage="Pixel"),
+                    "Lighting/1.pso": dict(request, kind="engine", type="Lighting", stage="Pixel"),
+                    "Main.hlsl.main.abc.pso": dict(request, kind="standalone")}
+        with patch.object(builder, "extra_shader_requests", return_value=requests), \
+                patch.object(builder.subprocess, "run", return_value=Mock(returncode=0, stdout="", stderr="")), \
+                patch.object(builder.time, "perf_counter", side_effect=[0, 1.25, 1.5, 2, 2.5]):
+            builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1, extra_timings=output)
+        self.assertEqual(json.loads(output.read_text()), {"Grass:Pixel:1A": 1250, "Main.hlsl.main.abc.pso": 500})
+
     def test_supplementary_compiler_rejects_unsuppressed_warnings(self):
         for source, warning, returncode, accepted in (
                 ("LightLimitFix/ClusterCullingCS.hlsl", "X4714", 0, False),
@@ -472,28 +484,23 @@ class ShaderCacheManifestTests(unittest.TestCase):
 
     def test_digest_strings_match_the_runtime_policy(self):
         """These are the exact strings ShaderCache.cpp's GetGlobalDefinesDigest hashes."""
-        from hlslkit.shader_digest import hash_string, to_hex
+        from hlslkit.shader_digest import to_hex
 
         self.assertEqual(builder.SKIPPED_OPTIMIZATION_TAG, "opt=skip;")
         # Pinned against Util::ShaderCompileFlags::DigestTag and the runtime tag concatenation;
         # a mismatch silently turns every shipped blob into a cache miss.
-        self.assertEqual(to_hex(hash_string("")), "99aa06d3014798d86001c324468d497f")
-        self.assertEqual(to_hex(hash_string("opt=skip;")), "56e1e8e26b0184417e75e2676b5c7d76")
-        self.assertEqual(to_hex(hash_string("VR;opt=skip;")), "1512fbe36be1b3e56a3e4c7afa2c506e")
+        self.assertEqual(to_hex(builder.global_digest_table("SE")[True]), "56e1e8e26b0184417e75e2676b5c7d76")
+        self.assertEqual(to_hex(builder.global_digest_table("VR")[True]), "1512fbe36be1b3e56a3e4c7afa2c506e")
 
     def test_optimized_permutations_keep_the_shipped_digest(self):
-        from hlslkit.shader_digest import hash_string
+        from hlslkit.shader_digest import to_hex
 
         # An empty optimized tag is what keeps the shipped cache reusable: the runtime folds
         # DigestTag(false) into GetGlobalDefinesDigest, so it must reduce to the untagged runtime
         # digest the builder has always shipped. Any non-empty tag would invalidate every
         # unaffected permutation on the next boot.
-        self.assertEqual(builder.SKIPPED_OPTIMIZATION_TAG, "opt=skip;")
-        for runtime_tag in ("", "VR;"):
-            # Mirrors GetGlobalDefinesDigest: concatenate, then hash once.
-            self.assertEqual(hash_string(runtime_tag + ""), hash_string(runtime_tag))
-            self.assertNotEqual(hash_string(runtime_tag + builder.SKIPPED_OPTIMIZATION_TAG),
-                                hash_string(runtime_tag))
+        self.assertEqual(to_hex(builder.global_digest_table("SE")[False]), "99aa06d3014798d86001c324468d497f")
+        self.assertEqual(to_hex(builder.global_digest_table("VR")[False]), "6fb35f1393d16f1d7d6651d60a4129e2")
 
     def seed_skip_set_blobs(self, entries=("Effect:Pixel:0",)):
         """Pre-create the /O3 blobs hlslkit would have produced, so the /Od pass has targets."""

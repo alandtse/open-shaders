@@ -428,6 +428,8 @@ jobs:
                     EXTRA_SCOPE_ARGS=""
                     if [[ "$GITHUB_EVENT_NAME" == pull_request* || "$GITHUB_REF" == refs/heads/ci_test/* ]] && [ "$KEEPS_BINARIES" != "true" ] && [[ "$(python tools/build-shader-cache.py --help)" == *--changed-list-file* ]]; then
                       EXTRA_SCOPE_ARGS="--changed-list-file changed_files.txt"
+                    elif [ "$KEEPS_BINARIES" = "true" ] && [[ "$(python tools/build-shader-cache.py --help)" == *--extra-timings* ]]; then
+                      EXTRA_SCOPE_ARGS="--extra-timings build/shader-compile-extra-${{ matrix.config.runtime }}.json"
                     fi
                     python tools/build-shader-cache.py --compile-extra build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }} --fxc "$FXC" $EXTRA_SCOPE_ARGS
                     # Runtime-compiled shaders (Util::CompileShader) are outside the hlslkit config. Report-only
@@ -510,6 +512,7 @@ jobs:
                   name: shader-compile-timing-${{ matrix.config.runtime }}
                   path: |
                       build/shader-compile-timing-${{ matrix.config.runtime }}.json
+                      build/shader-compile-extra-${{ matrix.config.runtime }}.json
                       build/shader-compile-runner-${{ matrix.config.runtime }}.json
                   retention-days: 30
                   if-no-files-found: ignore

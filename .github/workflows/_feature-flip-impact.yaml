@@ -1,6 +1,6 @@
 name: "(Shared) Feature Flip Impact"
 
-# Runs repo tooling, so it restores no build cache; a failure only costs the release its compile-impact tiers.
+# If this refresh fails, the release ships without compile-impact tiers or estimates.
 
 on:
     workflow_call:
@@ -52,13 +52,14 @@ jobs:
               run: |
                   set -euo pipefail
                   mkdir -p flip-impact
-                  python tools/feature-flip-impact.py --runtime SE --config .github/configs/shader-validation.yaml --timing timing/shader-compile-timing-SE/shader-compile-timing-SE.json --output flip-impact/FeatureFlipImpact-SE.json
-                  python tools/feature-flip-impact.py --runtime VR --config .github/configs/shader-validation-vr.yaml --timing timing/shader-compile-timing-VR/shader-compile-timing-VR.json --output flip-impact/FeatureFlipImpact-VR.json
+                  python tools/feature-flip-impact.py --runtime SE --config .github/configs/shader-validation.yaml --timing timing/shader-compile-timing-SE/shader-compile-timing-SE.json --extra-timings timing/shader-compile-timing-SE/shader-compile-extra-SE.json --output flip-impact/FeatureFlipImpact-SE.json
+                  python tools/feature-flip-impact.py --runtime VR --config .github/configs/shader-validation-vr.yaml --timing timing/shader-compile-timing-VR/shader-compile-timing-VR.json --extra-timings timing/shader-compile-timing-VR/shader-compile-extra-VR.json --output flip-impact/FeatureFlipImpact-VR.json
+                  python tools/feature-flip-impact.py --merge flip-impact/FeatureFlipImpact-*.json --output flip-impact/FeatureFlipImpact.json
 
             - name: Upload feature flip impact tables
               uses: actions/upload-artifact@v7
               with:
                   name: FeatureFlipImpact
-                  path: flip-impact/FeatureFlipImpact-*.json
+                  path: flip-impact/FeatureFlipImpact.json
                   retention-days: 30
                   if-no-files-found: error

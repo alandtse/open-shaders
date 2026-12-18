@@ -29,6 +29,16 @@ class FeatureFlipImpactTests(unittest.TestCase):
         self.assertEqual(sorted(merged["runtimes"]), ["SE", "VR"])
         self.assertEqual(merged["runtimes"]["VR"]["SSS"]["share"], 0.05)
 
+    def test_worker_timings_keep_dedupes_and_supplementary_jobs_per_runtime(self):
+        report = [{"entry": "Lighting:Pixel:1A", "duration_seconds": 62.125},
+                  {"entry": "Effect:Vertex:2", "duration_seconds": 0.0}]
+        costs = tool.compile_ms(report, {"Sky/Main.hlsl.main.abc.cso": 75})
+        se = self.write("se.json", {"schemaVersion": 1, "compileMs": {"SE": costs}})
+        vr = self.write("vr.json", {"schemaVersion": 1, "compileMs": {"VR": {"Lighting:Pixel:1A": 45000}}})
+        merged = tool.merge_tables([se, vr])["compileMs"]
+        self.assertEqual(merged["SE"], {"Lighting:Pixel:1A": 62125, "Effect:Vertex:2": 0, "Sky/Main.hlsl.main.abc.cso": 75})
+        self.assertEqual(merged["VR"], {"Lighting:Pixel:1A": 45000})
+
     def test_merge_skips_unknown_schema(self):
         se = self.write("se.json", {"schemaVersion": 1, "runtimes": {"SE": {}}})
         future = self.write("future.json", {"schemaVersion": 2, "runtimes": {"VR": {}}})
