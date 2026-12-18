@@ -1,5 +1,5 @@
 # Discovers feature folders and the subset staged into the local AIO tree.
-# Sets FEATURE_PATHS and AIO_LOCAL_FEATURE_PATHS; ENABLE_EFFECTS11 must be set first.
+# Sets FEATURE_PATHS and AIO_LOCAL_FEATURE_PATHS.
 
 file(GLOB FEATURE_PATHS LIST_DIRECTORIES true ${CMAKE_SOURCE_DIR}/features/*)
 # Drop empty leftover feature dirs (e.g. after a rename) so they do not create
@@ -20,10 +20,4 @@ set(FEATURE_PATHS ${_valid_feature_paths})
 unset(_valid_feature_paths)
 unset(_feat_files)
 
-# Effects11's sources aren't compiled in when ENABLE_EFFECTS11 is off (see the
-# source filter above), so staging its ini/shaders to a local dev deploy only
-# produces an orphaned-ini warning at runtime, never a working feature.
 set(AIO_LOCAL_FEATURE_PATHS ${FEATURE_PATHS})
-if(NOT ENABLE_EFFECTS11)
-    list(FILTER AIO_LOCAL_FEATURE_PATHS EXCLUDE REGEX "/Effects11$")
-endif()

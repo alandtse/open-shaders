@@ -316,10 +316,8 @@ namespace SkyExtensions
 		{
 			globals::state->UpdateSkyShaderPermutation(pass);
 			VanillaBinding::BindSkyResources(pass);
-#if defined(ENABLE_EFFECTS11)
 			if (globals::features::effects11.loaded)
 				globals::features::effects11.ModifySky(pass);
-#endif
 			func(shader, pass, renderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -467,10 +465,8 @@ namespace WeatherExtensions
 			func(sky);
 			// Sky::Update runs SetSkyColors before GetFog, so the colour stages ride this hook.
 			Feature::ForEachLoadedFeature("OnBeforeWeatherColorGrading", [sky](Feature* feature) { feature->OnBeforeWeatherColorGrading(sky); });
-#if defined(ENABLE_EFFECTS11)
 			if (globals::features::effects11.loaded)
 				globals::features::effects11.OnSkyUpdateColors(sky);
-#endif
 			globals::features::skySync.OnSkyUpdateColors(sky);
 			globals::features::proceduralAurora.OnSkyUpdate(sky);
 			Feature::ForEachLoadedFeature("OnWeatherColorsUpdated", [sky](Feature* feature) { feature->OnWeatherColorsUpdated(sky); });
@@ -482,7 +478,6 @@ namespace WeatherExtensions
 	{
 		static void thunk(Effects11::DirectionalAmbientColors& DirectionalAmbientColors, RE::NiColor* AmbientSpecularTint, float AmbientSpecularFresnel)
 		{
-#if defined(ENABLE_EFFECTS11)
 			auto& effects11 = globals::features::effects11;
 			if (effects11.loaded) {
 				effects11.CheckCommonData();
@@ -505,7 +500,6 @@ namespace WeatherExtensions
 				}
 				effects11.ambientGradeCacheValid = false;
 			}
-#endif
 			func(DirectionalAmbientColors, AmbientSpecularTint, AmbientSpecularFresnel);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
@@ -529,7 +523,6 @@ namespace WeatherExtensions
 					shadow.setRenderTargetMode[0] = RE::BSGraphics::SRTM_NO_CLEAR;
 				}
 			}
-#if defined(ENABLE_EFFECTS11)
 			auto& effects11 = globals::features::effects11;
 			if (effects11.loaded && effects11.enableEffect && effects11.ambientGradeCacheValid) {
 				const bool savedEnableEffect = effects11.enableEffect;
@@ -543,7 +536,6 @@ namespace WeatherExtensions
 				globals::state->UpdateSharedData(false, false);
 				return;
 			}
-#endif
 			func(shaderAccumulator, renderFlags);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;

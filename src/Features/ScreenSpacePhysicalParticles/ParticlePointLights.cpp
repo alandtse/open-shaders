@@ -9,9 +9,7 @@
 #include "Utils/ActiveClusteredLighting.h"
 #include "Utils/D3D.h"
 
-#if defined(ENABLE_EFFECTS11)
-#	include "Features/Effects11.h"
-#endif
+#include "Features/Effects11.h"
 
 #include <vector>
 
@@ -72,10 +70,8 @@ namespace ScreenSpacePhysicalParticles
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (globals::features::lightLimitFix.loaded)
 			defines.emplace_back("LIGHT_LIMIT_FIX", "");
-#if defined(ENABLE_EFFECTS11)
 		if (globals::features::effects11.loaded)
 			defines.emplace_back("EFFECTS11", "");
-#endif
 		const auto compile = [&defines](auto& a_shader, const char* a_entry) {
 			if (!a_shader)
 				a_shader.attach(static_cast<ID3D11ComputeShader*>(

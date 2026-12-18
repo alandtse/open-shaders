@@ -1,10 +1,8 @@
 #include "CloudShadows.h"
 
-#if defined(ENABLE_EFFECTS11)
-#	include "Effects11.h"
-#	include "Effects11/SettingManager.h"
-#endif
 #include "../I18n/I18n.h"
+#include "Effects11.h"
+#include "Effects11/SettingManager.h"
 #include "EngineFixes/WaterReflectionCubemapFix.h"
 #include "Globals.h"
 #include "GpuPass.h"
@@ -54,7 +52,6 @@ CloudShadows::Settings CloudShadows::GetCommonBufferData()
 
 	Settings data = settings;
 
-#if defined(ENABLE_EFFECTS11)
 	if (globals::features::effects11.loaded && globals::features::effects11.OwnsFeature(E11Handoff::Feature::CloudShadows)) {
 		data = Settings{};
 		auto& settingManager = SettingManager::GetSingleton();
@@ -64,7 +61,6 @@ CloudShadows::Settings CloudShadows::GetCommonBufferData()
 			data.Opacity = 0.0f;
 		}
 	}
-#endif
 
 	return data;
 }

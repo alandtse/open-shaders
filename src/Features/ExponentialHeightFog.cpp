@@ -2,6 +2,7 @@
 #include "Utils/ActiveClusteredLighting.h"
 
 #include "Deferred.h"
+#include "Effects11.h"
 #include "Features/CSUtility.h"
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
@@ -23,9 +24,6 @@
 #include "Utils/MathUtils.h"
 #include "Utils/PerfUtils.h"
 #include "Utils/UI.h"
-#if defined(ENABLE_EFFECTS11)
-#	include "Effects11.h"
-#endif
 
 #include <numbers>
 
@@ -277,10 +275,8 @@ ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
 
 bool ExponentialHeightFog::IsSuppressed() const
 {
-#if defined(ENABLE_EFFECTS11)
 	if (globals::features::effects11.OwnsFeature(E11Handoff::Feature::HeightFog))
 		return true;
-#endif
 	return globals::state->IsFlatWorldMapOpen();
 }
 

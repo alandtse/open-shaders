@@ -16,11 +16,8 @@
 #include "CSEditor/EditorWindow.h"
 #include "Feature.h"
 #include "FeatureIssues.h"
-#include "Menu/DesktopMirrorDrawData.h"
-#if defined(ENABLE_EFFECTS11)
-#	include "Features/Effects11/EffectManager.h"
-#	include "Features/Effects11/Editor/Effects11Editor.h"
-#endif
+#include "Features/Effects11/Editor/Effects11Editor.h"
+#include "Features/Effects11/EffectManager.h"
 #include "Features/HDRDisplay.h"
 #include "Features/RenderDoc.h"
 #include "Features/SceneSelector.h"
@@ -31,6 +28,7 @@
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "Menu/CursorLoader.h"
+#include "Menu/DesktopMirrorDrawData.h"
 #include "Menu/FontAtlasState.h"
 #include "Menu/Presets/PresetExportPanel.h"
 #include "Menu/PresetsPageRenderer.h"
@@ -166,7 +164,6 @@ namespace
 		}
 	}
 
-#if defined(ENABLE_EFFECTS11)
 	void DrawEffects11Errors(const Menu::ThemeSettings& themeSettings)
 	{
 		auto& effectManager = EffectManager::GetSingleton();
@@ -183,7 +180,6 @@ namespace
 				ImGui::TextColored(themeSettings.StatusPalette.Error, "  %s", err.c_str());
 		}
 	}
-#endif
 
 }  // namespace
 
@@ -240,11 +236,9 @@ void OverlayRenderer::RenderOverlay(
 	RenderShaderCompilationStatus(keyIdToString);
 	RenderShaderBlockingStatus();
 
-#if defined(ENABLE_EFFECTS11)
 	auto& effects11Editor = Effects11Editor::GetSingleton();
 	if (effects11Editor.IsOpen() && menu.IsOpen())
 		effects11Editor.Close(false);
-#endif
 	if (editorWindow->open) {
 		bool flying = editorWindow->IsPreviewFlying();
 		io.MouseDrawCursor = !flying;
@@ -255,11 +249,9 @@ void OverlayRenderer::RenderOverlay(
 		editorWindow->Draw();
 		SettingsTabRenderer::CheckThemeChanged((!editedBefore && context.ActiveIdHasBeenEditedThisFrame) ||
 											   ImGui::IsMouseReleased(ImGuiMouseButton_Left) || context.NavActivateId != 0);
-#if defined(ENABLE_EFFECTS11)
 	} else if (effects11Editor.IsOpen()) {
 		io.MouseDrawCursor = true;
 		effects11Editor.Draw();
-#endif
 	} else if (menu.IsEnabled || menu.openFade > 0.0f || HomePageRenderer::ShouldShowFirstTimeSetup() ||
 			   globals::features::vr.HelperRequestsRender()) {
 		ImGui::GetIO().MouseDrawCursor = menu.IsEnabled || HomePageRenderer::ShouldShowFirstTimeSetup() || globals::features::vr.HelperRequestsRender();
@@ -301,21 +293,15 @@ void OverlayRenderer::RenderOverlay(
 
 bool OverlayRenderer::ShouldSkipRendering()
 {
-#if defined(ENABLE_EFFECTS11)
 	if (Effects11Editor::GetSingleton().IsOpen())
 		return false;
-#endif
 	auto shaderCache = globals::shaderCache;
 	auto failed = shaderCache->GetCurrentFailedCount();
 	auto hide = shaderCache->IsHideErrors();
 	auto* abTestingManager = ABTestingManager::GetSingleton();
 	auto* renderDoc = RenderDoc::GetSingleton();
 
-#if defined(ENABLE_EFFECTS11)
 	uint32_t effectFailed = EffectManager::GetSingleton().IsInitialized() ? EffectManager::GetSingleton().GetFailedEffectCount() : 0;
-#else
-	uint32_t effectFailed = 0;
-#endif
 
 	return !(shaderCache->IsCompiling() ||
 			 s_featureShadersPending ||
@@ -393,9 +379,7 @@ void OverlayRenderer::InitializeImGuiFrame(Menu& menu)
 			menu.lastDisplaySize.x, menu.lastDisplaySize.y, currentDisplaySize.x, currentDisplaySize.y);
 		menu.resetLayout = true;
 		EditorWindow::GetSingleton()->resetLayout = true;
-#if defined(ENABLE_EFFECTS11)
 		Effects11Editor::GetSingleton().RequestLayoutReset();
-#endif
 		globals::features::performanceOverlay.ResetWindowLayout();
 		globals::features::sceneSelector.ResetWindowLayout();
 	}
@@ -423,11 +407,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 	// Runs every frame, so only build the strings a visible card shows
 	const auto renderDocInformation = renderDocAvailable ? renderDoc->GetOverlayWarningMessage() : std::string();
 
-#if defined(ENABLE_EFFECTS11)
 	uint32_t effectFailed = EffectManager::GetSingleton().IsInitialized() ? EffectManager::GetSingleton().GetFailedEffectCount() : 0;
-#else
-	uint32_t effectFailed = 0;
-#endif
 
 	const ImVec4 accent = (failed && !hide) || effectFailed ? themeSettings.StatusPalette.Error :
 	                      renderDocAvailable                ? themeSettings.StatusPalette.Warning :
@@ -524,9 +504,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 		}
 		if (failed && !hide)
 			DrawShaderCompilationFailures(failed, themeSettings);
-#if defined(ENABLE_EFFECTS11)
 		DrawEffects11Errors(themeSettings);
-#endif
 
 		if (renderDocAvailable)
 			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", renderDocInformation.c_str());
@@ -544,9 +522,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 		if (showFeatureProgress)
 			DrawFeatureShaderProgress();
 		DrawShaderCompilationFailures(failed, themeSettings);
-#if defined(ENABLE_EFFECTS11)
 		DrawEffects11Errors(themeSettings);
-#endif
 
 		if (renderDocAvailable)
 			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", renderDocInformation.c_str());
