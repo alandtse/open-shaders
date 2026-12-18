@@ -20,9 +20,11 @@ namespace SIE
 {
 	template <typename ShaderType, typename MutexType>
 	void ReleaseShader(ShaderType& shaders,
-		MutexType& mutex, RE::BSShader::Type type, uint32_t descriptor)
+		MutexType& mutex, std::atomic<uint64_t>* epoch, RE::BSShader::Type type, uint32_t descriptor)
 	{
 		std::lock_guard<MutexType> lockGuard(mutex);
+		if (epoch)
+			epoch->fetch_add(1, std::memory_order_release);
 
 		if (static_cast<size_t>(type) < shaders.size()) {
 			auto& shaderMap = shaders[static_cast<size_t>(type)];
@@ -43,13 +45,13 @@ namespace SIE
 		// Handle vertex, pixel, and compute shaders (each will lock)
 		switch (a_shaderClass) {
 		case SIE::ShaderClass::Vertex:
-			ReleaseShader(vertexShaders, vertexShadersMutex, a_type, a_descriptor);
+			ReleaseShader(vertexShaders, vertexShadersMutex, &shaderMapEpoch, a_type, a_descriptor);
 			break;
 		case SIE::ShaderClass::Pixel:
-			ReleaseShader(pixelShaders, pixelShadersMutex, a_type, a_descriptor);
+			ReleaseShader(pixelShaders, pixelShadersMutex, &shaderMapEpoch, a_type, a_descriptor);
 			break;
 		case SIE::ShaderClass::Compute:
-			ReleaseShader(computeShaders, computeShadersMutex, a_type, a_descriptor);
+			ReleaseShader(computeShaders, computeShadersMutex, nullptr, a_type, a_descriptor);
 			break;
 		default:
 			logger::warn("Unexpected shader class: {}", static_cast<int>(a_shaderClass));
