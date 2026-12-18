@@ -16,7 +16,6 @@
 #include "Features/CSEditor.h"
 #include "Features/CSUtility.h"
 #include "Features/CloudShadows.h"
-#include "Features/DX12/DX12Control.h"
 #include "Features/DynamicCubemaps.h"
 #if defined(ENABLE_EFFECTS11)
 #	include "Features/Effects11.h"

@@ -174,6 +174,22 @@ std::vector<std::pair<std::string_view, std::string_view>> DX12Control::GetShade
 	return { { "NATIVE_LLF", "1" } };
 }
 
+std::vector<std::string_view> DX12Control::GetPixelOnlyShaderDefines()
+{
+	return { "NATIVE_LLF" };
+}
+
+std::string_view DX12Control::GetPixelShaderCacheSuffix(RE::BSShader::Type a_type)
+{
+	const auto stateDefines = globals::state->GetDefines();
+	bool nativeDefine = false;
+	for (const auto& define : *stateDefines)
+		nativeDefine |= define.first == "NATIVE_LLF";
+	if (!nativeDefine && !(loaded && HasShaderDefine(a_type)))
+		return {};
+	return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-Od" : "-NativeLLF";
+}
+
 void DX12Control::LoadSettings(json& input)
 {
 	const Settings defaults{};
@@ -231,6 +247,11 @@ void DX12Control::OnRuntimeDisabled()
 	NativeLLF::Get().Reset();
 	Scene().OnRuntimeDisabled();
 	Resources().OnRuntimeDisabled();
+	DX12::ShutdownTaskScheduler();
+}
+
+void DX12Control::OnGameWindowClose()
+{
 	DX12::ShutdownTaskScheduler();
 }
 

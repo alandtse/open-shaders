@@ -12,6 +12,13 @@ namespace NativeLLF
 {
 	class LightingFeature;
 }
+namespace globals::features
+{
+	/** @brief Returns the feature's live native resources. */
+	DX12Resources& dx12Resources();
+	/** @brief Returns the feature's live native scene. */
+	DX12NativeScene& dx12NativeScene();
+}
 
 // Session-wide native DX12 opt-in.
 struct DX12Control final : OverlayFeature
@@ -37,6 +44,10 @@ struct DX12Control final : OverlayFeature
 	bool SupportsVR() override { return false; }
 	std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
 	std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
+	/** @brief Restricts the native define to pixel shaders. */
+	std::vector<std::string_view> GetPixelOnlyShaderDefines() override;
+	/** @brief Keeps native pixel permutations in separate cache entries. */
+	std::string_view GetPixelShaderCacheSuffix(RE::BSShader::Type type) override;
 	bool HasShaderDefine(RE::BSShader::Type type) override
 	{
 		using enum RE::BSShader::Type;
@@ -52,6 +63,8 @@ struct DX12Control final : OverlayFeature
 	void SaveSettings(json& output) override;
 	void RestoreDefaultSettings() override;
 	void OnRuntimeDisabled() override;
+	/** @brief Stops the native task scheduler when the game closes. */
+	void OnGameWindowClose() override;
 	void RegisterUxActions() override;
 	void PostPostLoad() override;
 	void DataLoaded() override;

@@ -2022,22 +2022,20 @@ namespace SIE
 			return SUCCEEDED(D3DGetBlobPart(a_blob->GetBufferPointer(), a_blob->GetBufferSize(), D3D_BLOB_PDB, 0, pdb.put()));
 		}
 
-		static bool HasNativeLLFDefine(std::span<const D3D_SHADER_MACRO> defines)
-		{
-			return std::ranges::any_of(defines, [](const D3D_SHADER_MACRO& macro) {
-				return macro.Name && std::string_view(macro.Name) == "NATIVE_LLF";
-			});
-		}
-
-		// NativeLLF has only pixel-shader consumers; vertex bytecode retains baseline identity.
-		static void RestrictNativeLLFDefine(ShaderClass shaderClass, std::span<D3D_SHADER_MACRO> defines)
+		static void RestrictShaderDefines(ShaderClass shaderClass, std::span<D3D_SHADER_MACRO> defines)
 		{
 			if (shaderClass == ShaderClass::Pixel)
 				return;
-			const auto end = std::remove_if(defines.begin(), defines.end(), [](const auto& macro) {
-				return macro.Name && std::string_view(macro.Name) == "NATIVE_LLF";
-			});
-			std::fill(end, defines.end(), D3D_SHADER_MACRO{});
+			for (auto* feature : Feature::GetFeatureList()) {
+				if (!feature->loaded)
+					continue;
+				for (const auto name : feature->GetPixelOnlyShaderDefines()) {
+					const auto end = std::remove_if(defines.begin(), defines.end(), [name](const auto& macro) {
+						return macro.Name && std::string_view(macro.Name) == name;
+					});
+					std::fill(end, defines.end(), D3D_SHADER_MACRO{});
+				}
+			}
 		}
 
 		std::wstring GetDiskPath(const RE::BSShader& shader, uint32_t descriptor, ShaderClass shaderClass)
@@ -2051,15 +2049,11 @@ namespace SIE
 
 			const auto suffixNarrow = Util::GetShaderDefinesSuffix(globals::state->GetDefinesString());
 			std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
-			// Native pixel permutations keep their own entries beside the baseline ones; only Lighting builds at /Od.
 			if (shaderClass == ShaderClass::Pixel) {
-				std::array<D3D_SHADER_MACRO, kMaxShaderDefines> defines{};
-				GetShaderDefines(shader, descriptor, std::span{ defines });
-				const auto stateDefines = globals::state->GetDefines();
-				if (HasNativeLLFDefine(defines) || std::ranges::any_of(*stateDefines, [](const auto& define) {
-						return define.first == "NATIVE_LLF";
-					})) {
-					suffix += shader.shaderType.get() == RE::BSShader::Type::Lighting ? L"-NativeLLF-Od" : L"-NativeLLF";
+				for (auto* feature : Feature::GetFeatureList()) {
+					const auto featureSuffix = feature->GetPixelShaderCacheSuffix(shader.shaderType.get());
+					if (!featureSuffix.empty())
+						suffix += std::wstring(featureSuffix.begin(), featureSuffix.end());
 				}
 			}
 
@@ -2082,7 +2076,7 @@ namespace SIE
 			auto sourceShaderFile = shader.fxpFilename;
 			std::array<D3D_SHADER_MACRO, kMaxShaderDefines> defines{};
 			SIE::SShaderCache::GetShaderDefines(shader, descriptor, std::span{ defines });
-			RestrictNativeLLFDefine(shaderClass, defines);
+			RestrictShaderDefines(shaderClass, defines);
 			if (exclude) {
 				for (auto& define : defines)
 					if (define.Name && exclude->contains(define.Name))
@@ -2385,7 +2379,7 @@ namespace SIE
 			}
 			defines[lastIndex] = { nullptr, nullptr };  // do final entry
 			GetShaderDefines(shader, descriptor, std::span{ defines }.subspan(lastIndex));
-			RestrictNativeLLFDefine(shaderClass, std::span{ defines }.subspan(lastIndex));
+			RestrictShaderDefines(shaderClass, std::span{ defines }.subspan(lastIndex));
 
 			auto pathString = Util::WStringToString(path);
 			if (!std::filesystem::exists(path)) {

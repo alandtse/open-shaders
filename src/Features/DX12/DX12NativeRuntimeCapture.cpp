@@ -1,4 +1,5 @@
 #include "DX12NativeRuntimeCapture.h"
+#include "DX12Control.h"
 #include "DX12ShapeEquivalence.h"
 #include "DX12TaskScheduler.h"
 #include "SystemMemoryBudget.h"
