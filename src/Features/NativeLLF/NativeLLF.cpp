@@ -1699,10 +1699,33 @@ namespace NativeLLF
 		}
 	}
 
-	std::shared_ptr<Producer::Observation> Producer::Observe(RE::ShadowSceneNode& node, uint32_t frame, uint32_t cell,
+	struct Producer::LiveCollection
+	{
+		Observation* input;
+		const Observation* previous;
+		const Frame* visual;
+		uint32_t frame;
+		bool reuseOwner, reuse, compatibleVisual, interior;
+		std::unordered_set<uint64_t>& seen;
+		std::unordered_set<uint32_t>& livePlaced;
+		uint32_t &skippedLights, &ownerReads, &ownerReuses;
+	};
+
+	struct Producer::PreparedCollection
+	{
+		Observation* input;
+		const Observation* previous;
+		const Frame* visual;
+		uint32_t frame;
+		bool reuse, compatibleVisual;
+		const std::unordered_set<uint32_t>& livePlaced;
+		std::unordered_map<uint32_t, AuthoredLight>& observedForms;
+		uint32_t &preparedLookups, &preparedHandleHits;
+	};
+
+	std::shared_ptr<Producer::Observation> Producer::BeginObservation(RE::ShadowSceneNode& node, uint32_t frame, uint32_t cell,
 		uint32_t scope, const std::shared_ptr<const DX12::Grid>& grid)
 	{
-		ZoneScopedN("NativeLLF::EngineObservation");
 		{
 			std::scoped_lock lock(metadataMutex);
 			++metadataFrame;
@@ -1733,6 +1756,11 @@ namespace NativeLLF
 			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(i);
 			input->eyes[i] = { eye.x, eye.y, eye.z };
 		}
+		return input;
+	}
+
+	bool Producer::RefreshPreparedCandidates(const std::shared_ptr<const DX12::Grid>& grid)
+	{
 		// Prepared geometry residency changes independently of per-frame observations. Avoid rescanning immutable tile arrays on unchanged residency.
 		const bool changedTiles = !observedGrid || !grid || observedGrid->resident != grid->resident ||
 		                          observedGrid->predictiveResident != grid->predictiveResident;
@@ -1746,152 +1774,145 @@ namespace NativeLLF
 			std::erase_if(preparedHandles, [&](const auto& entry) { return !resident.contains(entry.first); });
 			observedGrid = grid;
 		}
-		// Group compatibility depends on light topology, not runtime geometry revisions. Tile light values form the signature on the worker.
-		input->preparedRevision = scope;
-		const bool interior = Util::IsInterior();
-		std::unordered_set<uint64_t> seen;
-		std::unordered_set<uint32_t> livePlaced;
-		const auto& runtimeData = node.GetRuntimeData();
-		const size_t liveCapacity = size_t(runtimeData.activeShadowLights.size()) + runtimeData.activeLights.size();
-		input->live.reserve(liveCapacity);
-		const unsigned workloadStage = DX12::WorkloadBudget().Stage();
-		input->workloadStage = workloadStage;
-		input->workloadPressure = DX12::WorkloadBudget().AppliedPressure();
-		input->engineEpoch = DX12::WorkloadBudget().ObservationEpoch();
-		const auto previous = previousObservation;
-		const auto visual = input->workloadPressure > 1.0 ? GetLatest() : nullptr;
-		const bool compatibleVisual = visual && visual->cell == cell && visual->scope == scope &&
-		                              visual->sceneIdentity == input->sceneIdentity && visual->settingsRevision == input->settingsRevision && visual->gameplay;
-		const bool reuseOwner = workloadStage && previous && previous->cell == cell &&
-		                        previous->scope == scope && previous->sceneIdentity == input->sceneIdentity &&
-		                        previous->settingsRevision == input->settingsRevision && previous->settings == input->settings &&
-		                        previous->engineEpoch == input->engineEpoch && previous->frame + 1u == frame && input->playerPosition.has_value();
-		const bool reuse = reuseOwner && !changedTiles;
-		if (workloadStage)
-			input->liveIndices.reserve(liveCapacity);
-		[[maybe_unused]] uint32_t skippedLights = 0, ownerReads = 0, ownerReuses = 0;
-		const auto append = [&](Observation::Live value) {
-			input->live.push_back(std::move(value));
-		};
-		seen.reserve(liveCapacity);
-		if (!preparedCandidates.empty())
-			livePlaced.reserve(liveCapacity);
-		const auto collect = [&](RE::BSLight* source) {
-			if (!source || !source->pointLight || !source->light)
-				return;
-			auto* ni = source->light.get();
-			const auto identity = uint64_t(reinterpret_cast<uintptr_t>(ni));
-			if (!seen.insert(identity).second)
-				return;
-			Observation::Live observed;
-			observed.identity = identity;
-			observed.sourceIdentity = reinterpret_cast<uintptr_t>(source);
-			observed.lastUpdate = observed.lastOwnerUpdate = frame;
-			observed.parentIdentity = reinterpret_cast<uintptr_t>(ni->parent);
-			const auto& p = ni->world.translate;
-			observed.hidden = ni->GetFlags().any(RE::NiAVObject::Flag::kHidden) ||
-			                  !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
-			bool reusedOwner = false;
-			if (!observed.hidden) {
-				const auto& raw = ni->GetLightRuntimeData();
-				observed.rawValues = { raw.radius.x, raw.fade, raw.diffuse.red, raw.diffuse.green, raw.diffuse.blue };
-				if (reuseOwner) {
-					const auto it = previous->liveIndices.find(identity);
-					if (it != previous->liveIndices.end()) {
-						const auto& cached = previous->live[it->second];
-						const auto& player = *input->playerPosition;
-						const bool samePosition = cached.position.x == p.x && cached.position.y == p.y && cached.position.z == p.z;
-						const auto* parent = ni->parent;
-						const bool sameAnchor = cached.flickers && parent && cached.rest.x == parent->world.translate.x &&
-						                        cached.rest.y == parent->world.translate.y && cached.rest.z == parent->world.translate.z;
-						const bool sameOwner = !cached.hidden && !cached.carried && cached.placedID && observed.parentIdentity &&
-						                       cached.parentIdentity == observed.parentIdentity && cached.sourceIdentity == observed.sourceIdentity &&
-						                       (samePosition || sameAnchor) && !cached.input.value.lightFlags.any(F::InverseSquare) &&
-						                       !(PointLightFlags::GetRuntimeLightFlags(ni) & PointLightFlags::ToMask(F::InverseSquare));
-						if (sameOwner && std::isfinite(raw.radius.x) && raw.radius.x >= 0) {
-							bool excluded = false;
-							if (compatibleVisual) {
-								const auto old = visual->gameplay->sourceIndices.find(identity);
-								const auto current = visual->sourceIndices.find(identity);
-								excluded = old != visual->gameplay->sourceIndices.end() && old->second < visual->gameplay->slots.size() &&
-								           current != visual->sourceIndices.end() && current->second == UINT32_MAX;
+		return changedTiles;
+	}
+
+	void Producer::CollectLiveLight(const LiveCollection& context, RE::BSLight* source)
+	{
+		auto* input = context.input;
+		const Observation* previous = context.previous;
+		const Frame* visual = context.visual;
+		const uint32_t frame = context.frame;
+		const bool reuseOwner = context.reuseOwner;
+		const bool reuse = context.reuse;
+		const bool compatibleVisual = context.compatibleVisual;
+		const bool interior = context.interior;
+		auto& seen = *context.seen;
+		auto& livePlaced = *context.livePlaced;
+		auto& skippedLights = *context.skippedLights;
+		auto& ownerReads = *context.ownerReads;
+		auto& ownerReuses = *context.ownerReuses;
+		if (!source || !source->pointLight || !source->light)
+			return;
+		auto* ni = source->light.get();
+		const auto identity = uint64_t(reinterpret_cast<uintptr_t>(ni));
+		if (!seen.insert(identity).second)
+			return;
+		Observation::Live observed;
+		observed.identity = identity;
+		observed.sourceIdentity = reinterpret_cast<uintptr_t>(source);
+		observed.lastUpdate = observed.lastOwnerUpdate = frame;
+		observed.parentIdentity = reinterpret_cast<uintptr_t>(ni->parent);
+		const auto& p = ni->world.translate;
+		observed.hidden = ni->GetFlags().any(RE::NiAVObject::Flag::kHidden) ||
+		                  !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
+		bool reusedOwner = false;
+		if (!observed.hidden) {
+			const auto& raw = ni->GetLightRuntimeData();
+			observed.rawValues = { raw.radius.x, raw.fade, raw.diffuse.red, raw.diffuse.green, raw.diffuse.blue };
+			if (reuseOwner) {
+				const auto it = previous->liveIndices.find(identity);
+				if (it != previous->liveIndices.end()) {
+					const auto& cached = previous->live[it->second];
+					const auto& player = *input->playerPosition;
+					const bool samePosition = cached.position.x == p.x && cached.position.y == p.y && cached.position.z == p.z;
+					const auto* parent = ni->parent;
+					const bool sameAnchor = cached.flickers && parent && cached.rest.x == parent->world.translate.x &&
+					                        cached.rest.y == parent->world.translate.y && cached.rest.z == parent->world.translate.z;
+					const bool sameOwner = !cached.hidden && !cached.carried && cached.placedID && observed.parentIdentity &&
+					                       cached.parentIdentity == observed.parentIdentity && cached.sourceIdentity == observed.sourceIdentity &&
+					                       (samePosition || sameAnchor) && !cached.input.value.lightFlags.any(F::InverseSquare) &&
+					                       !(PointLightFlags::GetRuntimeLightFlags(ni) & PointLightFlags::ToMask(F::InverseSquare));
+					if (sameOwner && std::isfinite(raw.radius.x) && raw.radius.x >= 0) {
+						bool excluded = false;
+						if (compatibleVisual) {
+							const auto old = visual->gameplay->sourceIndices.find(identity);
+							const auto current = visual->sourceIndices.find(identity);
+							excluded = old != visual->gameplay->sourceIndices.end() && old->second < visual->gameplay->slots.size() &&
+							           current != visual->sourceIndices.end() && current->second == UINT32_MAX;
+						}
+						const auto distance = DX12::LightInfluenceDistance(double(p.x) - player.x, double(p.y) - player.y,
+							double(p.z) - player.z, std::max(double(raw.radius.x), double(cached.input.value.radius)));
+						if (!DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::LiveLight, identity, frame,
+								cached.lastOwnerUpdate, distance, excluded)) {
+							++ownerReuses;
+							const bool same = reuse && samePosition && !source->portalStrict && source->portalGraph &&
+							                  !cached.input.value.lightFlags.any(F::Spot, F::PortalStrict) && cached.rawValues == observed.rawValues &&
+							                  cached.input.value.lightFlags.any(F::NoWater) == !source->affectWater;
+							if (same) {
+								if (!preparedCandidates.empty())
+									livePlaced.insert(cached.placedID);
+								input->live.push_back(cached);
+								++skippedLights;
+								return;
 							}
-							const auto distance = DX12::LightInfluenceDistance(double(p.x) - player.x, double(p.y) - player.y,
-								double(p.z) - player.z, std::max(double(raw.radius.x), double(cached.input.value.radius)));
-							if (!DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::LiveLight, identity, frame,
-									cached.lastOwnerUpdate, distance, excluded)) {
-								++ownerReuses;
-								const bool same = reuse && samePosition && !source->portalStrict && source->portalGraph &&
-								                  !cached.input.value.lightFlags.any(F::Spot, F::PortalStrict) && cached.rawValues == observed.rawValues &&
-								                  cached.input.value.lightFlags.any(F::NoWater) == !source->affectWater;
-								if (same) {
-									if (!preparedCandidates.empty())
-										livePlaced.insert(cached.placedID);
-									append(cached);
-									++skippedLights;
-									return;
-								}
-								// Portal membership, flicker, editor overrides and dynamic light values still update.
-								observed.ownerID = cached.ownerID;
-								observed.placedID = cached.placedID;
-								observed.carried = cached.carried;
-								observed.authored = cached.authored;
-								observed.lastOwnerUpdate = cached.lastOwnerUpdate;
-								reusedOwner = true;
-							}
+							// Portal membership, flicker, editor overrides and dynamic light values still update.
+							observed.ownerID = cached.ownerID;
+							observed.placedID = cached.placedID;
+							observed.carried = cached.carried;
+							observed.authored = cached.authored;
+							observed.lastOwnerUpdate = cached.lastOwnerUpdate;
+							reusedOwner = true;
 						}
 					}
 				}
 			}
-			const RE::TESObjectLIGH* authoredBase = nullptr;
-			if (!reusedOwner) {
-				ReadOwner(ni, observed.ownerID, observed.placedID, authoredBase, &observed.carried);
-				++ownerReads;
+		}
+		const RE::TESObjectLIGH* authoredBase = nullptr;
+		if (!reusedOwner) {
+			ReadOwner(ni, observed.ownerID, observed.placedID, authoredBase, &observed.carried);
+			++ownerReads;
+		}
+		if (observed.placedID && !preparedCandidates.empty())
+			livePlaced.insert(observed.placedID);
+		if (!observed.hidden) {
+			if (!reusedOwner)
+				observed.authored = FindMetadata(ni, authoredBase);
+			const auto& authored = observed.authored;
+			observed.input = ObserveLight(source, ni, authored);
+			auto& value = observed.input.value;
+			Feature::ApplyPointLightColorOverrides(value.color);
+			observed.input.lodDimmer = LitLodDimmer(source);
+			const bool strict = source->portalStrict || !source->portalGraph;
+			if (strict) {
+				value.lightFlags.set(F::PortalStrict);
+				for (const auto& room : source->rooms)
+					if (room)
+						observed.rooms.push_back(static_cast<RE::NiNode*>(room));
+				for (const auto& portal : source->portals)
+					if (portal && portal->portalSharedNode)
+						observed.rooms.push_back(static_cast<RE::NiNode*>(portal->portalSharedNode.get()));
 			}
-			if (observed.placedID && !preparedCandidates.empty())
-				livePlaced.insert(observed.placedID);
-			if (!observed.hidden) {
-				if (!reusedOwner)
-					observed.authored = FindMetadata(ni, authoredBase);
-				const auto& authored = observed.authored;
-				observed.input = ObserveLight(source, ni, authored);
-				auto& value = observed.input.value;
-				Feature::ApplyPointLightColorOverrides(value.color);
-				observed.input.lodDimmer = LitLodDimmer(source);
-				const bool strict = source->portalStrict || !source->portalGraph;
-				if (strict) {
-					value.lightFlags.set(F::PortalStrict);
-					for (const auto& room : source->rooms)
-						if (room)
-							observed.rooms.push_back(static_cast<RE::NiNode*>(room));
-					for (const auto& portal : source->portals)
-						if (portal && portal->portalSharedNode)
-							observed.rooms.push_back(static_cast<RE::NiNode*>(portal->portalSharedNode.get()));
-				}
-				ClusteredLighting::LightData scale{};
-				placedIntensity.Apply(scale, placedSettings, source, ni, strict, interior);
-				observed.input.placedScale = scale.fade;
-				observed.position = float3{ p.x, p.y, p.z };
-				observed.rest = observed.position;
-				observed.flickers = authored && authored->flickers;
-				if (observed.flickers && ni->parent) {
-					const auto& parent = ni->parent->world;
-					const auto& rest = parent.translate;
-					// First-person parents sit near the world origin, far from the light they carry.
-					const auto offset = p - rest;
-					if (ShadowCasterManager::WithinFlickerReach(offset.x, offset.y, offset.z, authored->movementAmplitude * parent.scale))
-						observed.rest = float3{ rest.x, rest.y, rest.z };
-				}
+			ClusteredLighting::LightData scale{};
+			placedIntensity.Apply(scale, placedSettings, source, ni, strict, interior);
+			observed.input.placedScale = scale.fade;
+			observed.position = float3{ p.x, p.y, p.z };
+			observed.rest = observed.position;
+			observed.flickers = authored && authored->flickers;
+			if (observed.flickers && ni->parent) {
+				const auto& parent = ni->parent->world;
+				const auto& rest = parent.translate;
+				// First-person parents sit near the world origin, far from the light they carry.
+				const auto offset = p - rest;
+				if (ShadowCasterManager::WithinFlickerReach(offset.x, offset.y, offset.z, authored->movementAmplitude * parent.scale))
+					observed.rest = float3{ rest.x, rest.y, rest.z };
 			}
-			append(std::move(observed));
-		};
-		for (const auto& light : runtimeData.activeShadowLights)
-			collect(light.get());
-		for (const auto& light : runtimeData.activeLights)
-			collect(light.get());
-		input->prepared.reserve(preparedCandidates.size());
-		std::unordered_map<uint32_t, AuthoredLight> observedForms;
-		[[maybe_unused]] uint32_t preparedLookups = 0, preparedHandleHits = 0;
+		}
+		input->live.push_back(std::move(observed));
+	}
+
+	void Producer::CollectPreparedLights(const PreparedCollection& context)
+	{
+		auto* input = context.input;
+		const Observation* previous = context.previous;
+		const Frame* visual = context.visual;
+		const uint32_t frame = context.frame;
+		const bool reuse = context.reuse;
+		const bool compatibleVisual = context.compatibleVisual;
+		const auto& livePlaced = context.livePlaced;
+		auto& observedForms = context.observedForms;
+		auto& preparedLookups = context.preparedLookups;
+		auto& preparedHandleHits = context.preparedHandleHits;
 		for (const auto& value : preparedCandidates) {
 			Observation::Prepared entry;
 			entry.value = value;
@@ -1949,6 +1970,53 @@ namespace NativeLLF
 			}
 			input->prepared.push_back(std::move(entry));
 		}
+	}
+
+	std::shared_ptr<Producer::Observation> Producer::Observe(RE::ShadowSceneNode& node, uint32_t frame, uint32_t cell,
+		uint32_t scope, const std::shared_ptr<const DX12::Grid>& grid)
+	{
+		ZoneScopedN("NativeLLF::EngineObservation");
+		auto input = BeginObservation(node, frame, cell, scope, grid);
+		const bool changedTiles = RefreshPreparedCandidates(grid);
+		// Group compatibility depends on light topology, not runtime geometry revisions. Tile light values form the signature on the worker.
+		input->preparedRevision = scope;
+		const bool interior = Util::IsInterior();
+		std::unordered_set<uint64_t> seen;
+		std::unordered_set<uint32_t> livePlaced;
+		const auto& runtimeData = node.GetRuntimeData();
+		const size_t liveCapacity = size_t(runtimeData.activeShadowLights.size()) + runtimeData.activeLights.size();
+		input->live.reserve(liveCapacity);
+		const unsigned workloadStage = DX12::WorkloadBudget().Stage();
+		input->workloadStage = workloadStage;
+		input->workloadPressure = DX12::WorkloadBudget().AppliedPressure();
+		input->engineEpoch = DX12::WorkloadBudget().ObservationEpoch();
+		const auto previous = previousObservation;
+		const auto visual = input->workloadPressure > 1.0 ? GetLatest() : nullptr;
+		const bool compatibleVisual = visual && visual->cell == cell && visual->scope == scope &&
+		                              visual->sceneIdentity == input->sceneIdentity && visual->settingsRevision == input->settingsRevision && visual->gameplay;
+		const bool reuseOwner = workloadStage && previous && previous->cell == cell &&
+		                        previous->scope == scope && previous->sceneIdentity == input->sceneIdentity &&
+		                        previous->settingsRevision == input->settingsRevision && previous->settings == input->settings &&
+		                        previous->engineEpoch == input->engineEpoch && previous->frame + 1u == frame && input->playerPosition.has_value();
+		const bool reuse = reuseOwner && !changedTiles;
+		if (workloadStage)
+			input->liveIndices.reserve(liveCapacity);
+		[[maybe_unused]] uint32_t skippedLights = 0, ownerReads = 0, ownerReuses = 0;
+		seen.reserve(liveCapacity);
+		if (!preparedCandidates.empty())
+			livePlaced.reserve(liveCapacity);
+		const LiveCollection liveCollection{ input.get(), previous.get(), visual.get(), frame, reuseOwner, reuse, compatibleVisual,
+			interior, seen, livePlaced, skippedLights, ownerReads, ownerReuses };
+		for (const auto& light : runtimeData.activeShadowLights)
+			CollectLiveLight(liveCollection, light.get());
+		for (const auto& light : runtimeData.activeLights)
+			CollectLiveLight(liveCollection, light.get());
+		input->prepared.reserve(preparedCandidates.size());
+		std::unordered_map<uint32_t, AuthoredLight> observedForms;
+		[[maybe_unused]] uint32_t preparedLookups = 0, preparedHandleHits = 0;
+		const PreparedCollection preparedCollection{ input.get(), previous.get(), visual.get(), frame, reuse, compatibleVisual,
+			livePlaced, observedForms, preparedLookups, preparedHandleHits };
+		CollectPreparedLights(preparedCollection);
 		if (skippedLights)
 			DX12::WorkloadBudget().RecordSkippedLights(skippedLights);
 		TracyPlot("DX12.Workload.SkippedLightUpdates", int64_t(skippedLights));

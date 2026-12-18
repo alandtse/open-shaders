@@ -139,6 +139,17 @@ namespace NativeLLF
 		static ClusteredLighting::LightData EvaluateLight(const LightInput& input);
 		std::shared_ptr<Observation> Observe(RE::ShadowSceneNode& node, uint32_t frame, uint32_t cell,
 			uint32_t scope, const std::shared_ptr<const DX12::Grid>& grid);
+		struct LiveCollection;
+		struct PreparedCollection;
+		/** @brief Creates the observation record and prunes retired light metadata. */
+		std::shared_ptr<Observation> BeginObservation(RE::ShadowSceneNode& node, uint32_t frame, uint32_t cell, uint32_t scope,
+			const std::shared_ptr<const DX12::Grid>& grid);
+		/** @brief Refreshes prepared candidate residency and reports whether the resident tile set changed. */
+		bool RefreshPreparedCandidates(const std::shared_ptr<const DX12::Grid>& grid);
+		/** @brief Collects one engine live light into the observation, reusing admitted owner state. */
+		void CollectLiveLight(const LiveCollection& context, RE::BSLight* source);
+		/** @brief Resolves prepared emitter references and authored data into the observation. */
+		void CollectPreparedLights(const PreparedCollection& context);
 		void InvalidateInventory();
 		std::atomic<std::shared_ptr<AsyncState>> async;
 		// Only the render owner touches this selection; gameplay callbacks use the atomic latest completed publication instead.
