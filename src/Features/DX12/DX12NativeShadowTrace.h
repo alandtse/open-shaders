@@ -188,6 +188,16 @@ namespace DX12Native
 		std::function<void()> pendingWork;
 		void AdoptWarmup();
 		void Initialize(const GraphicsBackend& requested);
+		/** @brief State shared by the shadow visibility recording helpers. */
+		struct RecordingParams;
+		/** @brief Records and submits one shadow visibility dispatch. */
+		static void RecordShadowCommands(RecordingParams params);
+		/** @brief Prepares uploaded inputs, guides and camera constants on the slot. */
+		static void PrepareShadowResources(RecordingParams& params);
+		/** @brief Writes shadow descriptor views and records the dispatch command list. */
+		static void RecordShadowCommandList(RecordingParams& params);
+		/** @brief Executes the recorded command list and signals completion fences. */
+		static void SubmitShadowRecording(RecordingParams& params);
 		GraphicsBackend backend;
 		winrt::com_ptr<ID3D12Fence> completion;
 		SharedFence visibilityReady;

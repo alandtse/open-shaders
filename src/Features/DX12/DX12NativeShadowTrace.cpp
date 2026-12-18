@@ -1004,6 +1004,248 @@ namespace DX12Native
 		}
 	}
 
+	struct ShadowMaskTrace::RecordingParams
+	{
+		std::shared_ptr<Pending> job;
+		GraphicsBackend requested;
+		std::shared_ptr<const NativeLLF::Frame> inventoryOwner;
+		std::shared_ptr<InputPreparation> inputs;
+		globals::FrameBuffer worldCamera;
+		ShadowTraceControls controls;
+		std::shared_ptr<StaticGuideCache::Selection> guides;
+		ClusterResource cluster;
+		winrt::com_ptr<ID3D12RootSignature> rootSignature;
+		winrt::com_ptr<ID3D12PipelineState> pipelineState;
+		winrt::com_ptr<ID3D12Fence> completionFence;
+		winrt::com_ptr<ID3D12Fence> visibilityFence;
+		uint64_t visibilityValue = 0, completionValue = 0;
+		UINT width = 0, height = 0;
+		uint32_t lightCount = 0, frame = 0;
+		std::shared_ptr<InputPreparation> prepared;
+		bool useClusters = false, useGuides = false, timed = false;
+	};
+
+	void ShadowMaskTrace::PrepareShadowResources(RecordingParams& params)
+	{
+		const auto& slot = params.job->slot;
+		const auto& requested = params.requested;
+		const auto& inventory = *params.inventoryOwner;
+		const auto& lights = inventory.shadowLights;
+		auto prepared = params.inputs;
+		prepared->Run(requested);
+		if (!prepared->done.load(std::memory_order_acquire))
+			prepared->done.wait(false, std::memory_order_acquire);
+		if (!prepared->lightRecords || !prepared->sourceWords) {
+			// A failed speculative upload must not prevent a current-frame retry.
+			prepared = std::make_shared<InputPreparation>();
+			prepared->inventory = params.inventoryOwner;
+			prepared->Run(requested);
+		}
+		if (!prepared->lightRecords || !prepared->sourceWords)
+			throw std::runtime_error("Native shadow inventory preparation failed");
+		slot->inputOwner = prepared;
+		params.prepared = prepared;
+		const auto& cluster = params.cluster;
+		const bool useClusters = inventory.shadowClusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
+		                         params.lightCount <= kClusterLightLimit && params.controls.reach > 0.0f && params.controls.reach <= kNativeSurfaceShadowReach &&
+		                         (cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
+		slot->clusterOwner = useClusters ? cluster.owner : nullptr;
+		params.useClusters = useClusters;
+		const auto bounds = slot->characters ? slot->characters->bounds.Pack() : CasterBounds::Packed{};
+		bool useGuides = params.guides && std::ranges::any_of(params.guides->entries, [](const auto& entry) { return bool(entry); });
+		if (useGuides) {
+			try {
+				const auto guideBytes = uint64_t(params.guides->mapping.size()) * sizeof(uint32_t);
+				if (!slot->guideMapping || slot->guideMapping->GetDesc().Width < guideBytes) {
+					slot->guideMapping = UploadBuffer(requested.d3d12Device.get(), guideBytes, L"NativeLLF::StaticGuideMapping");
+				}
+				Util::WriteNativeUpload(slot->guideMapping.get(), params.guides->mapping.data(), size_t(guideBytes));
+			} catch (...) {
+				useGuides = false;
+			}
+		}
+		params.useGuides = useGuides;
+		const Constants camera{
+			params.worldCamera.CameraProjInverse,
+			params.worldCamera.CameraViewInverse,
+			params.worldCamera.CameraPosAdjust,
+			params.width, params.height, params.lightCount, ProjectionMode(params.worldCamera.CameraProjInverse),
+			params.controls.reach, params.controls.nearExclusionRadius, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
+			{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
+			{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
+			params.frame & 15u, 1u,
+			slot->diagnosticStride, slot->diagnosticLight, slot->diagnosticGeometryMask, useGuides ? 1u : 0u, params.controls.softness
+		};
+		Util::WriteNativeUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
+
+		slot->debugLights.clear();
+		slot->debugPreparedCount = 0;
+		if (params.controls.captureDebugLights) {
+			slot->debugLights.assign(lights.begin(), lights.begin() + params.lightCount);
+			slot->debugPreparedCount = std::min(params.controls.debugPreparedCount, params.lightCount);
+		}
+	}
+
+	void ShadowMaskTrace::RecordShadowCommandList(RecordingParams& params)
+	{
+		const auto& slot = params.job->slot;
+		const auto& requested = params.requested;
+		const auto& guides = params.guides;
+		const auto& prepared = params.prepared;
+		const bool useClusters = params.useClusters;
+		const bool useGuides = params.useGuides;
+		const UINT step = requested.d3d12Device->GetDescriptorHandleIncrementSize(
+			D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+		auto cpu = slot->descriptors->GetCPUDescriptorHandleForHeapStart();
+
+		ID3D12Resource* lightMask = slot->lightVisibility->resource.get();
+		cpu.ptr += step;
+		D3D12_SHADER_RESOURCE_VIEW_DESC clusterView{};
+		clusterView.Format = DXGI_FORMAT_R32_UINT;
+		clusterView.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		clusterView.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		clusterView.Texture2D.MipLevels = 1;
+		requested.d3d12Device->CreateShaderResourceView(useClusters ? params.cluster.resource : nullptr, &clusterView, cpu);
+		cpu.ptr += step;
+		D3D12_UNORDERED_ACCESS_VIEW_DESC diagnosticView{};
+		diagnosticView.Format = DXGI_FORMAT_R32_TYPELESS;
+		diagnosticView.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+		diagnosticView.Buffer.NumElements = UINT(kShadowDiagnosticBytes / sizeof(uint32_t));
+		diagnosticView.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+		requested.d3d12Device->CreateUnorderedAccessView(slot->diagnosticStride ? slot->diagnosticBuffer.get() : nullptr, nullptr, &diagnosticView, cpu);
+		slot->guideOwner = useGuides ? guides : nullptr;
+		D3D12_SHADER_RESOURCE_VIEW_DESC guideView{};
+		guideView.Format = DXGI_FORMAT_R32_FLOAT;
+		guideView.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		guideView.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+		guideView.Texture2DArray.MipLevels = 1;
+		guideView.Texture2DArray.ArraySize = 1;
+		const uint32_t guideCount = useGuides ? uint32_t(guides->entries.size()) : 0u;
+		const uint32_t rewriteCount = std::max(slot->boundGuideDescriptors, guideCount);
+		for (uint32_t guideIndex = 0; guideIndex < rewriteCount; ++guideIndex) {
+			cpu.ptr += step;
+			const auto* entry = guideIndex < guideCount ? guides->entries[guideIndex].get() : nullptr;
+			requested.d3d12Device->CreateShaderResourceView(entry ? entry->texture.get() : nullptr, &guideView, cpu);
+		}
+		slot->boundGuideDescriptors = guideCount;
+		auto* command = slot->commands.get();
+		ID3D12DescriptorHeap* heaps[]{ slot->descriptors.get() };
+		command->SetDescriptorHeaps(1, heaps);
+		command->SetComputeRootSignature(params.rootSignature.get());
+		command->SetPipelineState(params.pipelineState.get());
+		command->SetComputeRootShaderResourceView(0, slot->scene->acceleration->GetGPUVirtualAddress());
+		auto gpu = slot->descriptors->GetGPUDescriptorHandleForHeapStart();
+		command->SetComputeRootDescriptorTable(1, gpu);
+		gpu.ptr += step;
+		command->SetComputeRootDescriptorTable(5, gpu);
+		gpu.ptr += step;
+		command->SetComputeRootDescriptorTable(7, gpu);
+		gpu.ptr += step;
+		command->SetComputeRootDescriptorTable(9, gpu);
+		command->SetComputeRootShaderResourceView(8, (useGuides ? slot->guideMapping : prepared->lightRecords)->GetGPUVirtualAddress());
+		command->SetComputeRootShaderResourceView(6, prepared->sourceWords->GetGPUVirtualAddress());
+		command->SetComputeRootShaderResourceView(2, prepared->lightRecords->GetGPUVirtualAddress());
+		command->SetComputeRootConstantBufferView(3, slot->cameraUpload->GetGPUVirtualAddress());
+		command->SetComputeRootShaderResourceView(4, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
+
+#ifdef TRACY_ENABLE
+		params.timed = slot->timestamps && slot->timestampReadback && slot->timestampFrequency;
+		if (params.timed)
+			command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+#endif
+		{
+			const auto start = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			command->ResourceBarrier(1, &start);
+		}
+#ifdef TRACY_ENABLE
+		if (params.timed)
+			command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+#endif
+		if (slot->diagnosticStride) {
+			const auto start = CD3DX12_RESOURCE_BARRIER::Transition(slot->diagnosticBuffer.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			command->ResourceBarrier(1, &start);
+		}
+		command->Dispatch((params.width + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
+			(params.height + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);
+#ifdef TRACY_ENABLE
+		if (params.timed) {
+			command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 2);
+			command->ResolveQueryData(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, slot->timestampReadback.get(), 0);
+		}
+#endif
+		{
+			// The UAV-to-COMMON transition orders the completed UAV writes.
+			const auto end = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+			command->ResourceBarrier(1, &end);
+		}
+		if (slot->diagnosticStride) {
+			const auto copy = CD3DX12_RESOURCE_BARRIER::Transition(slot->diagnosticBuffer.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			command->ResourceBarrier(1, &copy);
+			const auto stride = slot->diagnosticStride;
+			const uint64_t bytes = uint64_t((params.width + stride - 1) / stride) * ((params.height + stride - 1) / stride) * sizeof(ShadowDiagnosticPixel);
+			command->CopyBufferRegion(slot->diagnosticReadback.get(), 0, slot->diagnosticBuffer.get(), 0, bytes);
+			const auto end = CD3DX12_RESOURCE_BARRIER::Transition(slot->diagnosticBuffer.get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+			command->ResourceBarrier(1, &end);
+		}
+		DX::ThrowIfFailed(command->Close());
+	}
+
+	void ShadowMaskTrace::SubmitShadowRecording(RecordingParams& params)
+	{
+		const auto& slot = params.job->slot;
+		const auto& requested = params.requested;
+		// These are queue-side dependencies, never CPU waits or render-thread stalls.
+		const auto waitIfPending = [&](ID3D12Fence* fence, uint64_t value) {
+			const auto completed = fence->GetCompletedValue();
+			if (completed == UINT64_MAX)
+				throw std::runtime_error("Native shadow producer device removed");
+			const bool pending = completed < value;
+			if (pending)
+				DX::ThrowIfFailed(requested.commandQueue->Wait(fence, value));
+			return pending;
+		};
+		[[maybe_unused]] const bool sceneWait = waitIfPending(slot->scene->producerFence.get(), slot->scene->producerValue);
+		// Character construction can run on a separate direct queue. Its immutable publication owns the exact producer fence and value.
+		[[maybe_unused]] const bool characterWait = slot->characters && waitIfPending(slot->characters->readyFence.get(), slot->characters->readyValue);
+		TracyPlot("NativeLLF.sceneProducerQueueWait", int64_t(sceneWait));
+		TracyPlot("NativeLLF.characterProducerQueueWait", int64_t(characterWait));
+		ID3D12CommandList* lists[]{ slot->commands.get() };
+		requested.commandQueue->ExecuteCommandLists(1, lists);
+		params.job->submitted = true;
+#ifdef TRACY_ENABLE
+		slot->timingPending = params.timed;
+#endif
+		{
+			DX::ThrowIfFailed(requested.commandQueue->Signal(params.visibilityFence.get(), params.visibilityValue));
+			PublishSurfaceVisibilityDeadline(params.visibilityFence.get(), params.visibilityValue);
+		}
+		DX::ThrowIfFailed(requested.commandQueue->Signal(params.completionFence.get(), params.completionValue));
+		slot->readyValue = params.completionValue;
+		params.job->success = true;
+	}
+
+	void ShadowMaskTrace::RecordShadowCommands(RecordingParams params)
+	{
+		ZoneScopedN("NativeLLF::RecordShadowCommands");
+		const auto& slot = params.job->slot;
+		try {
+			PrepareShadowResources(params);
+			RecordShadowCommandList(params);
+			SubmitShadowRecording(params);
+		} catch (...) {
+			// Even a partially signaled submission must retain its inputs until the queue-tail fence retires. Do not publish it.
+			if (params.job->submitted) {
+				if (SUCCEEDED(params.requested.commandQueue->Signal(params.completionFence.get(), params.completionValue)))
+					slot->readyValue = params.completionValue;
+			} else {
+				slot->readyValue = 0;
+			}
+			try {
+				logger::warn("[DX12NativeScene] Shadow command preparation failed: {}", Util::DescribeCurrentD3DException());
+			} catch (...) {}
+		}
+	}
+
 	void ShadowMaskTrace::Dispatch(const GraphicsBackend& requested,
 		const globals::FrameBuffer& worldCamera, std::shared_ptr<const TopLevel> scene,
 		std::shared_ptr<const NativeLLF::Frame> inventoryOwner, uint32_t frame, const ShadowTraceControls& controls)
@@ -1149,196 +1391,8 @@ namespace DX12Native
 						job.done.notify_all();
 					}
 				} notify{ *job };
-				ZoneScopedN("NativeLLF::RecordShadowCommands");
-				const auto& slot = job->slot;
-				const auto& inventory = *inventoryOwner;
-				const auto& lights = inventory.shadowLights;
-				try {
-					auto prepared = inputs;
-					prepared->Run(requested);
-					if (!prepared->done.load(std::memory_order_acquire))
-						prepared->done.wait(false, std::memory_order_acquire);
-					if (!prepared->lightRecords || !prepared->sourceWords) {
-						// A failed speculative upload must not prevent a current-frame retry.
-						prepared = std::make_shared<InputPreparation>();
-						prepared->inventory = inventoryOwner;
-						prepared->Run(requested);
-					}
-					if (!prepared->lightRecords || !prepared->sourceWords)
-						throw std::runtime_error("Native shadow inventory preparation failed");
-					slot->inputOwner = prepared;
-					const bool useClusters = inventory.shadowClusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
-					                         lightCount <= kClusterLightLimit && controls.reach > 0.0f && controls.reach <= kNativeSurfaceShadowReach &&
-					                         (cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
-					slot->clusterOwner = useClusters ? cluster.owner : nullptr;
-					const auto bounds = slot->characters ? slot->characters->bounds.Pack() : CasterBounds::Packed{};
-					bool useGuides = guides && std::ranges::any_of(guides->entries, [](const auto& entry) { return bool(entry); });
-					if (useGuides) {
-						try {
-							const auto guideBytes = uint64_t(guides->mapping.size()) * sizeof(uint32_t);
-							if (!slot->guideMapping || slot->guideMapping->GetDesc().Width < guideBytes) {
-								slot->guideMapping = UploadBuffer(requested.d3d12Device.get(), guideBytes, L"NativeLLF::StaticGuideMapping");
-							}
-							Util::WriteNativeUpload(slot->guideMapping.get(), guides->mapping.data(), size_t(guideBytes));
-						} catch (...) {
-							useGuides = false;
-						}
-					}
-					const Constants camera{
-						worldCamera.CameraProjInverse,
-						worldCamera.CameraViewInverse,
-						worldCamera.CameraPosAdjust,
-						width, height, lightCount, ProjectionMode(worldCamera.CameraProjInverse),
-						controls.reach, controls.nearExclusionRadius, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
-						{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
-						{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
-						frame & 15u, 1u,
-						slot->diagnosticStride, slot->diagnosticLight, slot->diagnosticGeometryMask, useGuides ? 1u : 0u, controls.softness
-					};
-					Util::WriteNativeUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
-
-					slot->debugLights.clear();
-					slot->debugPreparedCount = 0;
-					if (controls.captureDebugLights) {
-						slot->debugLights.assign(lights.begin(), lights.begin() + lightCount);
-						slot->debugPreparedCount = std::min(controls.debugPreparedCount, lightCount);
-					}
-
-					const UINT step = requested.d3d12Device->GetDescriptorHandleIncrementSize(
-						D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-					auto cpu = slot->descriptors->GetCPUDescriptorHandleForHeapStart();
-
-					ID3D12Resource* lightMask = slot->lightVisibility->resource.get();
-					cpu.ptr += step;
-					D3D12_SHADER_RESOURCE_VIEW_DESC clusterView{};
-					clusterView.Format = DXGI_FORMAT_R32_UINT;
-					clusterView.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-					clusterView.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-					clusterView.Texture2D.MipLevels = 1;
-					requested.d3d12Device->CreateShaderResourceView(useClusters ? cluster.resource : nullptr, &clusterView, cpu);
-					cpu.ptr += step;
-					D3D12_UNORDERED_ACCESS_VIEW_DESC diagnosticView{};
-					diagnosticView.Format = DXGI_FORMAT_R32_TYPELESS;
-					diagnosticView.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-					diagnosticView.Buffer.NumElements = UINT(kShadowDiagnosticBytes / sizeof(uint32_t));
-					diagnosticView.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-					requested.d3d12Device->CreateUnorderedAccessView(slot->diagnosticStride ? slot->diagnosticBuffer.get() : nullptr, nullptr, &diagnosticView, cpu);
-					slot->guideOwner = useGuides ? guides : nullptr;
-					D3D12_SHADER_RESOURCE_VIEW_DESC guideView{};
-					guideView.Format = DXGI_FORMAT_R32_FLOAT;
-					guideView.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-					guideView.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-					guideView.Texture2DArray.MipLevels = 1;
-					guideView.Texture2DArray.ArraySize = 1;
-					const uint32_t guideCount = useGuides ? uint32_t(guides->entries.size()) : 0u;
-					const uint32_t rewriteCount = std::max(slot->boundGuideDescriptors, guideCount);
-					for (uint32_t guideIndex = 0; guideIndex < rewriteCount; ++guideIndex) {
-						cpu.ptr += step;
-						const auto* entry = guideIndex < guideCount ? guides->entries[guideIndex].get() : nullptr;
-						requested.d3d12Device->CreateShaderResourceView(entry ? entry->texture.get() : nullptr, &guideView, cpu);
-					}
-					slot->boundGuideDescriptors = guideCount;
-					auto* command = slot->commands.get();
-					ID3D12DescriptorHeap* heaps[]{ slot->descriptors.get() };
-					command->SetDescriptorHeaps(1, heaps);
-					command->SetComputeRootSignature(rootSignature.get());
-					command->SetPipelineState(pipelineState.get());
-					command->SetComputeRootShaderResourceView(0, slot->scene->acceleration->GetGPUVirtualAddress());
-					auto gpu = slot->descriptors->GetGPUDescriptorHandleForHeapStart();
-					command->SetComputeRootDescriptorTable(1, gpu);
-					gpu.ptr += step;
-					command->SetComputeRootDescriptorTable(5, gpu);
-					gpu.ptr += step;
-					command->SetComputeRootDescriptorTable(7, gpu);
-					gpu.ptr += step;
-					command->SetComputeRootDescriptorTable(9, gpu);
-					command->SetComputeRootShaderResourceView(8, (useGuides ? slot->guideMapping : prepared->lightRecords)->GetGPUVirtualAddress());
-					command->SetComputeRootShaderResourceView(6, prepared->sourceWords->GetGPUVirtualAddress());
-					command->SetComputeRootShaderResourceView(2, prepared->lightRecords->GetGPUVirtualAddress());
-					command->SetComputeRootConstantBufferView(3, slot->cameraUpload->GetGPUVirtualAddress());
-					command->SetComputeRootShaderResourceView(4, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
-
-#ifdef TRACY_ENABLE
-					const bool timed = slot->timestamps && slot->timestampReadback && slot->timestampFrequency;
-					if (timed)
-						command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
-#endif
-					{
-						const auto start = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-						command->ResourceBarrier(1, &start);
-					}
-#ifdef TRACY_ENABLE
-					if (timed)
-						command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
-#endif
-					if (slot->diagnosticStride) {
-						const auto start = CD3DX12_RESOURCE_BARRIER::Transition(slot->diagnosticBuffer.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-						command->ResourceBarrier(1, &start);
-					}
-					command->Dispatch((width + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize,
-						(height + kShadowThreadGroupSize - 1) / kShadowThreadGroupSize, 1);
-#ifdef TRACY_ENABLE
-					if (timed) {
-						command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 2);
-						command->ResolveQueryData(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3, slot->timestampReadback.get(), 0);
-					}
-#endif
-					{
-						// The UAV-to-COMMON transition orders the completed UAV writes.
-						const auto end = CD3DX12_RESOURCE_BARRIER::Transition(lightMask, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-						command->ResourceBarrier(1, &end);
-					}
-					if (slot->diagnosticStride) {
-						const auto copy = CD3DX12_RESOURCE_BARRIER::Transition(slot->diagnosticBuffer.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
-						command->ResourceBarrier(1, &copy);
-						const auto stride = slot->diagnosticStride;
-						const uint64_t bytes = uint64_t((width + stride - 1) / stride) * ((height + stride - 1) / stride) * sizeof(ShadowDiagnosticPixel);
-						command->CopyBufferRegion(slot->diagnosticReadback.get(), 0, slot->diagnosticBuffer.get(), 0, bytes);
-						const auto end = CD3DX12_RESOURCE_BARRIER::Transition(slot->diagnosticBuffer.get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
-						command->ResourceBarrier(1, &end);
-					}
-					DX::ThrowIfFailed(command->Close());
-
-					// These are queue-side dependencies, never CPU waits or render-thread stalls.
-					const auto waitIfPending = [&](ID3D12Fence* fence, uint64_t value) {
-						const auto completed = fence->GetCompletedValue();
-						if (completed == UINT64_MAX)
-							throw std::runtime_error("Native shadow producer device removed");
-						const bool pending = completed < value;
-						if (pending)
-							DX::ThrowIfFailed(requested.commandQueue->Wait(fence, value));
-						return pending;
-					};
-					[[maybe_unused]] const bool sceneWait = waitIfPending(slot->scene->producerFence.get(), slot->scene->producerValue);
-					// Character construction can run on a separate direct queue. Its immutable publication owns the exact producer fence and value.
-					[[maybe_unused]] const bool characterWait = slot->characters && waitIfPending(slot->characters->readyFence.get(), slot->characters->readyValue);
-					TracyPlot("NativeLLF.sceneProducerQueueWait", int64_t(sceneWait));
-					TracyPlot("NativeLLF.characterProducerQueueWait", int64_t(characterWait));
-					ID3D12CommandList* lists[]{ command };
-					requested.commandQueue->ExecuteCommandLists(1, lists);
-					job->submitted = true;
-#ifdef TRACY_ENABLE
-					slot->timingPending = timed;
-#endif
-					{
-						DX::ThrowIfFailed(requested.commandQueue->Signal(visibilityFence.get(), visibilityValue));
-						PublishSurfaceVisibilityDeadline(visibilityFence.get(), visibilityValue);
-					}
-					DX::ThrowIfFailed(requested.commandQueue->Signal(completionFence.get(), completionValue));
-					slot->readyValue = completionValue;
-					job->success = true;
-				} catch (...) {
-					// Even a partially signaled submission must retain its inputs until the queue-tail fence retires. Do not publish it.
-					if (job->submitted) {
-						if (SUCCEEDED(requested.commandQueue->Signal(completionFence.get(), completionValue)))
-							slot->readyValue = completionValue;
-					} else {
-						slot->readyValue = 0;
-					}
-					try {
-						logger::warn("[DX12NativeScene] Shadow command preparation failed: {}", Util::DescribeCurrentD3DException());
-					} catch (...) {}
-				}
+				RecordShadowCommands(RecordingParams{ job, requested, inventoryOwner, inputs, worldCamera, controls, guides, cluster, rootSignature,
+					pipelineState, completionFence, visibilityFence, visibilityValue, completionValue, width, height, lightCount, frame });
 			};
 			pendingWork = work;
 			pending = job;
