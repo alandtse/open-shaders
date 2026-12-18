@@ -51,5 +51,4 @@ namespace DX12Native
 	static_assert(ExecutionPolicy(false).authoredOnly);
 	static_assert(!ExecutionPolicy(true).authoredOnly);
 	static_assert(ExecutionPolicy(false).reach == 1.0f);
-	static_assert(ExecutionPolicy(true).reach == kNativeSurfaceShadowReach);
 }

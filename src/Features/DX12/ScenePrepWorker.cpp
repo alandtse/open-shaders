@@ -25,6 +25,7 @@
 #include "RE/T/TESObjectSTAT.h"
 #include "RE/T/TESWorldSpace.h"
 #include "ScenePrepEngineBridge.h"
+#include "ScenePrepText.h"
 #include "TilePreparationPolicy.h"
 #include "Utils/PerfUtils.h"
 #include "Utils/TracyZones.h"
@@ -73,15 +74,14 @@ namespace DX12
 				a_reasons.emplace_back(key, a_count);
 				return;
 			}
-			const std::string otherKey = T("feature.dx12.prep.reject.other", "other");
 			for (auto& [existing, total] : a_reasons) {
-				if (existing == otherKey) {
+				if (existing == kRejectOther) {
 					total += a_count;
 					return;
 				}
 			}
 			if (a_reasons.size() < kMaxRejectionReasons)
-				a_reasons.emplace_back(otherKey, a_count);
+				a_reasons.emplace_back(kRejectOther, a_count);
 		}
 
 		void AddMissingShape(uint32_t& count, std::string_view nifPath)
@@ -136,16 +136,16 @@ namespace DX12
 		{
 			auto* tri = a_geom.AsTriShape();
 			if (a_geom.AsDynamicTriShape()) {
-				a_outReason = T("feature.dx12.prep.reject.dynamic_tri_shape", "dynamic triangle shape");
+				a_outReason = kRejectDynamicTriShape;
 				return GeometryInspectResult::Rejected;
 			}
 			if (!tri || !IsSupportedRigidGeometryType(a_geom.GetType().get())) {
-				a_outReason = T("feature.dx12.prep.reject.unsupported_geometry_type", "unsupported geometry type");
+				a_outReason = kRejectUnsupportedGeometryType;
 				return GeometryInspectResult::Rejected;
 			}
 			const auto& runtime = a_geom.GetGeometryRuntimeData();
 			if (runtime.skinInstance) {
-				a_outReason = T("feature.dx12.prep.reject.skinned_geometry", "skinned geometry");
+				a_outReason = kRejectSkinnedGeometry;
 				return GeometryInspectResult::Rejected;
 			}
 			const auto participation = DX12Native::ClassifyGeometry(a_geom, true);
@@ -157,22 +157,22 @@ namespace DX12
 			if (runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting()) {
 				if (!property->material ||
 					property->material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
-					a_outReason = T("feature.dx12.prep.reject.unsupported_alpha_material", "unsupported alpha material");
+					a_outReason = kRejectUnsupportedAlphaMaterial;
 					return GeometryInspectResult::Rejected;
 				}
 				a_out.alpha = CaptureAlphaBakeMaterial(*runtime.alphaProperty,
 					*static_cast<const RE::BSLightingShaderMaterialBase*>(property->material), runtime.vertexDesc);
 				if (!a_out.alpha) {
-					a_outReason = T("feature.dx12.prep.reject.unsupported_alpha_material", "unsupported alpha material");
+					a_outReason = kRejectUnsupportedAlphaMaterial;
 					return GeometryInspectResult::Rejected;
 				}
 			} else if (runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending()) {
-				a_outReason = T("feature.dx12.prep.reject.alpha_blended_geometry", "alpha-blended geometry (not binary coverage)");
+				a_outReason = kRejectAlphaBlendedGeometry;
 				return GeometryInspectResult::Rejected;
 			}
 			const auto* rendererData = runtime.rendererData;
 			if (!rendererData || !rendererData->rawVertexData || !rendererData->rawIndexData) {
-				a_outReason = T("feature.dx12.prep.reject.missing_cpu_mesh", "missing CPU mesh buffers");
+				a_outReason = kRejectMissingCpuMesh;
 				return GeometryInspectResult::Rejected;
 			}
 			auto desc = runtime.vertexDesc;
@@ -180,7 +180,7 @@ namespace DX12
 			const auto counts = tri->GetTrishapeRuntimeData();
 			if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX) || stride < 16 || stride > 256 ||
 				!counts.vertexCount || !counts.triangleCount) {
-				a_outReason = T("feature.dx12.prep.reject.invalid_vertex_descriptor", "invalid vertex descriptor or counts");
+				a_outReason = kRejectInvalidVertexDescriptor;
 				return GeometryInspectResult::Rejected;
 			}
 			uint32_t firstIndex = 0;
@@ -191,7 +191,7 @@ namespace DX12
 				                            .lodTriangleCounts;
 				const auto slice = ResolveMeshLODSlice(a_geom.GetLODMode(), lodCounts, counts.triangleCount);
 				if (!slice) {
-					a_outReason = T("feature.dx12.prep.reject.invalid_lod_slice", "invalid LOD index slice");
+					a_outReason = kRejectInvalidLodSlice;
 					return GeometryInspectResult::Rejected;
 				}
 				firstIndex = slice->first;
@@ -229,12 +229,12 @@ namespace DX12
 			if (a_request.captureBudgetExceeded || !a_obj || a_obj->GetAppCulled())
 				return;
 			if (a_depth > kMaxSceneGraphDepth) {
-				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, T("feature.dx12.prep.reject.scene_graph_depth", "scene graph depth limit exceeded"));
+				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, kRejectSceneGraphDepth);
 				AddMissingShape(a_request.missingShapes, a_nifPath);
 				return;
 			}
 			if (a_obj->GetControllers() != nullptr) {
-				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, T("feature.dx12.prep.reject.controlled_subtree", "controlled scene subtree"));
+				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, kRejectControlledSubtree);
 				AddMissingShape(a_request.missingShapes, a_nifPath);
 				return;
 			}
@@ -261,12 +261,12 @@ namespace DX12
 			}
 			const auto rows = TransformToRows3x4(FromNiTransform(geom->world));
 			if (!IsInvertibleTransform3x4(rows)) {
-				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, T("feature.dx12.prep.reject.invalid_nif_transform", "invalid NIF transform"));
+				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, kRejectInvalidNifTransform);
 				AddMissingShape(a_request.missingShapes, a_nifPath);
 				return;
 			}
 			if (extracted.vertexCount > 65535u || extracted.indexCount > 65535u * 3u) {
-				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, T("feature.dx12.prep.reject.unsupported_mesh_counts", "unsupported mesh counts"));
+				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, kRejectUnsupportedMeshCounts);
 				AddMissingShape(a_request.missingShapes, a_nifPath);
 				return;
 			}
@@ -359,13 +359,13 @@ namespace DX12
 				return;
 			if (a_depth > kMaxSceneGraphDepth) {
 				uint32_t ignored = 0;
-				RecordRejection(a_out.rejections, ignored, T("feature.dx12.prep.reject.scene_graph_depth", "scene graph depth limit exceeded"));
+				RecordRejection(a_out.rejections, ignored, kRejectSceneGraphDepth);
 				++a_out.missing;
 				return;
 			}
 			if (a_obj->GetControllers() != nullptr) {
 				uint32_t ignored = 0;
-				RecordRejection(a_out.rejections, ignored, T("feature.dx12.prep.reject.controlled_subtree", "controlled scene subtree"));
+				RecordRejection(a_out.rejections, ignored, kRejectControlledSubtree);
 				++a_out.missing;
 				return;
 			}
@@ -395,7 +395,7 @@ namespace DX12
 			const auto rows = TransformToRows3x4(currentTransform);
 			if (!IsInvertibleTransform3x4(rows)) {
 				uint32_t ignored = 0;
-				RecordRejection(a_out.rejections, ignored, T("feature.dx12.prep.reject.invalid_nif_transform", "invalid NIF transform"));
+				RecordRejection(a_out.rejections, ignored, kRejectInvalidNifTransform);
 				++a_out.missing;
 				return;
 			}
@@ -424,7 +424,7 @@ namespace DX12
 					extracted.rawIndices, extracted.firstIndex, extracted.indexCount,
 					mesh->positions, mesh->indices)) {
 				uint32_t ignored = 0;
-				RecordRejection(a_out.rejections, ignored, T("feature.dx12.prep.reject.invalid_decoded_mesh", "invalid decoded mesh data"));
+				RecordRejection(a_out.rejections, ignored, kRejectInvalidDecodedMesh);
 				++a_out.missing;
 				return;
 			}
@@ -499,14 +499,14 @@ namespace DX12
 
 			const auto* base = a_ref->GetBaseObject();
 			if (!base) {
-				RecordRejection(request.rejectionReasons, request.failedShapes, T("feature.dx12.prep.reject.unresolved_base", "unresolved base record"));
+				RecordRejection(request.rejectionReasons, request.failedShapes, kRejectUnresolvedBase);
 				++request.unlocalizedRejections;
 				request.spatialBoundsKnown = false;
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
 
 			if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) {
-				RecordRejection(request.rejectionReasons, request.failedShapes, T("feature.dx12.prep.reject.invalid_placement", "invalid placement"));
+				RecordRejection(request.rejectionReasons, request.failedShapes, kRejectInvalidPlacement);
 				++request.unlocalizedRejections;
 				request.spatialBoundsKnown = false;
 				return RE::BSContainer::ForEachResult::kContinue;
@@ -576,7 +576,7 @@ namespace DX12
 			if (!supportedStatic) {
 				if (hasModelPath && (request.consolidate || (knownBounds ? bounds.MayOverlap(a_key.x, a_key.y, a_size) :
 																		   !request.worldspace || InsideSubcellXY(pos.x, pos.y, a_key.x, a_key.y, a_size)))) {
-					RecordRejection(request.rejectionReasons, request.failedShapes, T("feature.dx12.prep.reject.unsupported_modeled_record", "unsupported modeled record"));
+					RecordRejection(request.rejectionReasons, request.failedShapes, kRejectUnsupportedModeledRecord);
 					AddNifSource(request, plugin, nifView);
 					AddMissingShape(request.missingShapes, nifView);
 				}
@@ -595,12 +595,12 @@ namespace DX12
 			}
 
 			if (base->Is(RE::FormType::MovableStatic) || a_ref->HasVMAD()) {
-				RecordRejection(request.rejectionReasons, request.failedShapes, T("feature.dx12.prep.reject.runtime_dependent_placement", "runtime-dependent placement"));
+				RecordRejection(request.rejectionReasons, request.failedShapes, kRejectRuntimeDependentPlacement);
 				AddMissingShape(request.missingShapes, nifView);
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
 			if (!nifPath) {
-				RecordRejection(request.rejectionReasons, request.failedShapes, T("feature.dx12.prep.reject.missing_mesh_path", "missing mesh path"));
+				RecordRejection(request.rejectionReasons, request.failedShapes, kRejectMissingMeshPath);
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
 			const auto placement = PlacementFromEulerXYZ(
@@ -608,7 +608,7 @@ namespace DX12
 				float3{ a_ref->GetAngleX(), a_ref->GetAngleY(), a_ref->GetAngleZ() },
 				a_ref->GetScale());
 			if (!placement) {
-				RecordRejection(request.rejectionReasons, request.failedShapes, T("feature.dx12.prep.reject.invalid_placement", "invalid placement"));
+				RecordRejection(request.rejectionReasons, request.failedShapes, kRejectInvalidPlacement);
 				AddMissingShape(request.missingShapes, nifView);
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
@@ -861,7 +861,7 @@ namespace DX12
 		}
 
 		if (request.lightCapacityExceeded && request.rejectionReasons.size() < kMaxRejectionReasons)
-			request.rejectionReasons.emplace_back(T("feature.dx12.prep.reject.tile_light_capacity", "tile light capacity"), 1u);
+			request.rejectionReasons.emplace_back(kRejectTileLightCapacity, 1u);
 
 		request.captureMs += elapsedUs() / 1000.0;
 		return std::move(request);
@@ -1008,13 +1008,13 @@ namespace DX12
 					try {
 						fn(*self);
 					} catch (const PreparationMemoryDeferred&) {
-						self->Fail(T("feature.dx12.prep.failure.system_memory_budget_deferred", "System memory budget deferred"), true);
+						self->Fail(kFailureSystemMemoryBudgetDeferred, true);
 					} catch (const std::bad_alloc&) {
-						self->Fail(T("feature.dx12.prep.failure.system_memory_allocation_deferred", "System memory allocation deferred"), true);
+						self->Fail(kFailureSystemMemoryAllocationDeferred, true);
 					} catch (const std::exception& error) {
 						self->Fail(error.what());
 					} catch (...) {
-						self->Fail(T("feature.dx12.prep.failure.unknown", "Unknown scene preparation failure"));
+						self->Fail(kFailureUnknown);
 					}
 				});
 			} catch (...) {
@@ -1040,7 +1040,7 @@ namespace DX12
 			auto& pub = result.publication;
 			const auto overlaps = OverlapsSubcellXY(a_positions, a_transform, a_request.key.x, a_request.key.y, a_request.size);
 			if (!overlaps) {
-				RecordRejection(pub.rejectionReasons, pub.failedShapes, T("feature.dx12.prep.reject.invalid_placed_bounds", "invalid placed bounds"));
+				RecordRejection(pub.rejectionReasons, pub.failedShapes, kRejectInvalidPlacedBounds);
 				AddMissingShape(pub.missingShapes, a_nifPath);
 				return;
 			}
@@ -1059,12 +1059,12 @@ namespace DX12
 			const uint64_t bytes = uint64_t(a_positions.size()) * sizeof(float3) +
 			                       uint64_t(a_indices.size()) * sizeof(uint32_t);
 			if (!a_identity || !emittedIdentities.insert(a_identity).second) {
-				RecordRejection(pub.rejectionReasons, pub.failedShapes, T("feature.dx12.prep.reject.duplicate_shape_identity", "duplicate shape identity"));
+				RecordRejection(pub.rejectionReasons, pub.failedShapes, kRejectDuplicateShapeIdentity);
 				return;
 			}
 
 			if (bytes > UINT64_MAX - pub.geometryBytes)
-				throw std::overflow_error(T("feature.dx12.prep.failure.geometry_bytes_overflow", "Prepared geometry byte count overflow"));
+				throw std::overflow_error(std::string(kFailureGeometryBytesOverflow));
 			PreparationMemoryReservation reservation(bytes + sizeof(Shape) + sizeof(InteriorPreparationBatch::BoundedShape));
 			if (!reservation)
 				throw PreparationMemoryDeferred{};
@@ -1126,15 +1126,14 @@ namespace DX12
 				pub.rejectionReasons = batch.rejectionReasons;
 				pub.enumerationComplete = true;
 				pub.validated = true;
-				result.failure = I18n::GetSingleton()->Format("feature.dx12.prep.failure.reused_interior",
-					{ { "extracted", std::to_string(pub.shapes.size()) }, { "rejections", std::to_string(pub.unlocalizedRejections) } },
-					"Reused interior: {extracted} extracted; {rejections} scope-level rejection events (not tile-local)");
+				result.failure = std::format(kFailureReusedInteriorFormat,
+					pub.shapes.size(), pub.unlocalizedRejections);
 				Finish();
 				return;
 			}
 
 			if (a_request.captureBudgetExceeded) {
-				Fail(T("feature.dx12.prep.failure.capture_memory_budget_deferred", "System memory budget deferred during capture"), true);
+				Fail(kFailureCaptureMemoryBudgetDeferred, true);
 				return;
 			}
 			cacheAllowance = AvailablePreparationMemory() / std::max<uint64_t>(1u, owner->scheduler->Capacity()) / 2u;
@@ -1216,15 +1215,15 @@ namespace DX12
 				return;
 			}
 			if (decodeMemoryDeferred.load(std::memory_order_relaxed)) {
-				Fail(T("feature.dx12.prep.failure.decode_memory_allocation_deferred", "System memory allocation deferred during decode"), true);
+				Fail(kFailureDecodeMemoryAllocationDeferred, true);
 				return;
 			}
 			if (decodeFailed.load(std::memory_order_relaxed)) {
-				Fail(T("feature.dx12.prep.failure.decode_failed", "Scene mesh decode batch failed"));
+				Fail(kFailureDecodeFailed);
 				return;
 			}
 			if (!Schedule(TaskLane::ScenePrepare, [](Work& work) { work.PrepareAttached(); }))
-				Fail(T("feature.dx12.prep.failure.prepare_continuation_unavailable", "Scene preparation continuation unavailable"));
+				Fail(kFailurePrepareContinuationUnavailable);
 		}
 
 		void PrepareAttached()
@@ -1244,12 +1243,12 @@ namespace DX12
 
 			for (const auto& attached : a_request.attachedShapes) {
 				if (Canceled()) {
-					result.failure = T("feature.dx12.prep.failure.canceled_by_scene", "Preparation canceled by scene change");
+					result.failure.assign(kFailureCanceledByScene);
 					Finish();
 					return;
 				}
 				if (!attached.mesh) {
-					RecordRejection(pub.rejectionReasons, pub.failedShapes, T("feature.dx12.prep.reject.missing_captured_mesh", "missing captured mesh"));
+					RecordRejection(pub.rejectionReasons, pub.failedShapes, kRejectMissingCapturedMesh);
 					continue;
 				}
 				const auto* sliceKey = attached.mesh.get();
@@ -1271,7 +1270,7 @@ namespace DX12
 							attached.mesh->vertices.data(), attached.mesh->vertexCount, attached.mesh->stride,
 							attached.mesh->indices.data(), 0, static_cast<uint32_t>(attached.mesh->indices.size()),
 							fresh->positions, fresh->indices)) {
-						RecordRejection(pub.rejectionReasons, pub.failedShapes, T("feature.dx12.prep.reject.invalid_decoded_mesh", "invalid decoded mesh data"));
+						RecordRejection(pub.rejectionReasons, pub.failedShapes, kRejectInvalidDecodedMesh);
 						continue;
 					}
 					fresh->bytes = uint64_t(fresh->positions.size()) * sizeof(float3) +
@@ -1283,7 +1282,7 @@ namespace DX12
 					}
 				}
 				if (!decoded) {
-					RecordRejection(pub.rejectionReasons, pub.failedShapes, T("feature.dx12.prep.reject.invalid_decoded_mesh", "invalid decoded mesh data"));
+					RecordRejection(pub.rejectionReasons, pub.failedShapes, kRejectInvalidDecodedMesh);
 					continue;
 				}
 				if (!HasAvailableSystemMemory(decoded->bytes + sizeof(Shape) + sizeof(InteriorPreparationBatch::BoundedShape))) {
@@ -1311,7 +1310,7 @@ namespace DX12
 				const auto cached = modelCache.find(placement.nifPath);
 				if (cached == modelCache.end()) {
 					if (!Schedule(TaskLane::SceneModel, [](Work& work) { work.ExtractModel(); }))
-						Fail(T("feature.dx12.prep.failure.model_acquisition_unavailable", "Scene model acquisition continuation unavailable"));
+						Fail(kFailureModelAcquisitionUnavailable);
 					return;
 				}
 				const auto extraction = cached->second;
@@ -1324,7 +1323,7 @@ namespace DX12
 				return;
 			}
 			if (!Schedule(TaskLane::ScenePrepare, [](Work& work) { work.ContinueModels(); }))
-				Fail(T("feature.dx12.prep.failure.model_placement_unavailable", "Scene model placement continuation unavailable"));
+				Fail(kFailureModelPlacementUnavailable);
 		}
 
 		void ExtractModel()
@@ -1351,14 +1350,14 @@ namespace DX12
 					retired.emplace_back(modelRoot.get());
 				if (err != RE::BSResource::ErrorCode::kNone || !modelRoot) {
 					uint32_t ignored = 0;
-					RecordRejection(fresh->rejections, ignored, T("feature.dx12.prep.reject.nif_unavailable", "NIF unavailable or unsupported"));
+					RecordRejection(fresh->rejections, ignored, kRejectNifUnavailable);
 					++fresh->missing;
 				} else {
 					uint32_t ordinal = 0;
 					WalkDemandModelSubtree(modelRoot.get(), AffineTransform{}, ordinal, 0, *fresh);
 					if (fresh->shapes.empty() && fresh->alphaShapes.empty() && !fresh->missing) {
 						uint32_t ignored = 0;
-						RecordRejection(fresh->rejections, ignored, T("feature.dx12.prep.reject.no_opaque_triangles", "no supported opaque rigid triangles"));
+						RecordRejection(fresh->rejections, ignored, kRejectNoOpaqueTriangles);
 						++fresh->missing;
 					}
 				}
@@ -1375,7 +1374,7 @@ namespace DX12
 					++work.nextPlacement;
 					work.ContinueModels();
 				}))
-				Fail(T("feature.dx12.prep.failure.model_integration_unavailable", "Scene model integration continuation unavailable"));
+				Fail(kFailureModelIntegrationUnavailable);
 		}
 
 		void IntegrateModel(const UnattachedModelPlacement& placement, const std::shared_ptr<const CachedModelExtraction>& extraction)
@@ -1390,7 +1389,7 @@ namespace DX12
 			for (const auto& alpha : extraction->alphaShapes) {
 				const auto rows = TransformToRows3x4(ComposeAffine(placement.transform, alpha.toModel));
 				if (!IsInvertibleTransform3x4(rows)) {
-					RecordRejection(pub.rejectionReasons, pub.failedShapes, T("feature.dx12.prep.reject.invalid_alpha_placement", "invalid alpha placement"));
+					RecordRejection(pub.rejectionReasons, pub.failedShapes, kRejectInvalidAlphaPlacement);
 					continue;
 				}
 				PreparationMemoryReservation reservation(sizeof(AlphaBakeInput) * 2u + alpha.material.path.size());
@@ -1402,7 +1401,7 @@ namespace DX12
 				const auto worldAffine = ComposeAffine(placement.transform, modelShape.toModel);
 				const auto rows = TransformToRows3x4(worldAffine);
 				if (!IsInvertibleTransform3x4(rows)) {
-					RecordRejection(pub.rejectionReasons, pub.failedShapes, T("feature.dx12.prep.reject.invalid_placed_bounds", "invalid placed bounds"));
+					RecordRejection(pub.rejectionReasons, pub.failedShapes, kRejectInvalidPlacedBounds);
 					continue;
 				}
 				if (!HasAvailableSystemMemory(modelShape.mesh->bytes + sizeof(Shape) + sizeof(InteriorPreparationBatch::BoundedShape))) {
@@ -1448,15 +1447,13 @@ namespace DX12
 				result.interiorBatch = std::move(batch);
 			}
 			if (!pub.enumerationComplete || pub.failedShapes || pub.unlocalizedRejections || pub.rejectedLights || pub.eligibleShapes != pub.shapes.size()) {
-				result.failure = I18n::GetSingleton()->Format("feature.dx12.prep.failure.request_summary",
-					{ { "eligible", std::to_string(pub.eligibleShapes) }, { "extracted", std::to_string(pub.shapes.size()) },
-						{ "local", std::to_string(pub.failedShapes) }, { "unlocalized", std::to_string(pub.unlocalizedRejections) },
-						{ "lights", std::to_string(pub.rejectedLights) },
-						{ "complete", pub.enumerationComplete ? T("feature.dx12.prep.yes", "yes") : T("feature.dx12.prep.no", "no") } },
-					"Request: {eligible} eligible shapes, {extracted} extracted; {local} tile-local rejection events, {unlocalized} unlocalized, {lights} rejected lights; enumeration complete: {complete}");
+				result.failure = std::format(
+					kFailureRequestSummaryFormat,
+					pub.eligibleShapes, pub.shapes.size(), pub.failedShapes, pub.unlocalizedRejections, pub.rejectedLights,
+					pub.enumerationComplete ? kEnumerationCompleteYes : kEnumerationCompleteNo);
 			}
 			if (a_request.consolidate && !pub.wholeCell)
-				result.failure = T("feature.dx12.prep.failure.interior_incomplete", "Whole-interior enumeration incomplete");
+				result.failure.assign(kFailureInteriorIncomplete);
 			Finish();
 		}
 	};

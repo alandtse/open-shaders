@@ -17,6 +17,7 @@
 #include "RE/T/TESDataHandler.h"
 #include "RE/T/TESWorldSpace.h"
 #include "RE/U/UI.h"
+#include "ScenePrepText.h"
 #include "ScenePrepWorker.h"
 #include "State.h"
 #include "Utils/Game.h"
@@ -45,6 +46,137 @@ namespace DX12
 	constexpr size_t kPlacementShapesPerFrame = 512;
 	constexpr size_t kPlacementLookupsPerFrame = 64;
 	std::atomic<uint64_t> geometrySerial{ 0 };
+
+	namespace
+	{
+		bool ParseUnsignedField(std::string_view& a_text, std::string_view a_suffix, std::string_view& a_field)
+		{
+			const size_t end = a_text.find(a_suffix);
+			if (end == 0 || end == std::string_view::npos)
+				return false;
+			a_field = a_text.substr(0, end);
+			if (!std::ranges::all_of(a_field, [](char c) { return c >= '0' && c <= '9'; }))
+				return false;
+			a_text.remove_prefix(end + a_suffix.size());
+			return true;
+		}
+	}
+
+	const char* LocalizePrepText(std::string_view english)
+	{
+		if (english == kRejectDynamicTriShape)
+			return T("feature.dx12.prep.reject.dynamic_tri_shape", "dynamic triangle shape");
+		if (english == kRejectUnsupportedGeometryType)
+			return T("feature.dx12.prep.reject.unsupported_geometry_type", "unsupported geometry type");
+		if (english == kRejectSkinnedGeometry)
+			return T("feature.dx12.prep.reject.skinned_geometry", "skinned geometry");
+		if (english == kRejectUnsupportedAlphaMaterial)
+			return T("feature.dx12.prep.reject.unsupported_alpha_material", "unsupported alpha material");
+		if (english == kRejectAlphaBlendedGeometry)
+			return T("feature.dx12.prep.reject.alpha_blended_geometry", "alpha-blended geometry (not binary coverage)");
+		if (english == kRejectMissingCpuMesh)
+			return T("feature.dx12.prep.reject.missing_cpu_mesh", "missing CPU mesh buffers");
+		if (english == kRejectInvalidVertexDescriptor)
+			return T("feature.dx12.prep.reject.invalid_vertex_descriptor", "invalid vertex descriptor or counts");
+		if (english == kRejectInvalidLodSlice)
+			return T("feature.dx12.prep.reject.invalid_lod_slice", "invalid LOD index slice");
+		if (english == kRejectSceneGraphDepth)
+			return T("feature.dx12.prep.reject.scene_graph_depth", "scene graph depth limit exceeded");
+		if (english == kRejectControlledSubtree)
+			return T("feature.dx12.prep.reject.controlled_subtree", "controlled scene subtree");
+		if (english == kRejectInvalidNifTransform)
+			return T("feature.dx12.prep.reject.invalid_nif_transform", "invalid NIF transform");
+		if (english == kRejectUnsupportedMeshCounts)
+			return T("feature.dx12.prep.reject.unsupported_mesh_counts", "unsupported mesh counts");
+		if (english == kRejectInvalidDecodedMesh)
+			return T("feature.dx12.prep.reject.invalid_decoded_mesh", "invalid decoded mesh data");
+		if (english == kRejectUnresolvedBase)
+			return T("feature.dx12.prep.reject.unresolved_base", "unresolved base record");
+		if (english == kRejectInvalidPlacement)
+			return T("feature.dx12.prep.reject.invalid_placement", "invalid placement");
+		if (english == kRejectUnsupportedModeledRecord)
+			return T("feature.dx12.prep.reject.unsupported_modeled_record", "unsupported modeled record");
+		if (english == kRejectRuntimeDependentPlacement)
+			return T("feature.dx12.prep.reject.runtime_dependent_placement", "runtime-dependent placement");
+		if (english == kRejectMissingMeshPath)
+			return T("feature.dx12.prep.reject.missing_mesh_path", "missing mesh path");
+		if (english == kRejectTileLightCapacity)
+			return T("feature.dx12.prep.reject.tile_light_capacity", "tile light capacity");
+		if (english == kRejectInvalidPlacedBounds)
+			return T("feature.dx12.prep.reject.invalid_placed_bounds", "invalid placed bounds");
+		if (english == kRejectDuplicateShapeIdentity)
+			return T("feature.dx12.prep.reject.duplicate_shape_identity", "duplicate shape identity");
+		if (english == kRejectMissingCapturedMesh)
+			return T("feature.dx12.prep.reject.missing_captured_mesh", "missing captured mesh");
+		if (english == kRejectNifUnavailable)
+			return T("feature.dx12.prep.reject.nif_unavailable", "NIF unavailable or unsupported");
+		if (english == kRejectNoOpaqueTriangles)
+			return T("feature.dx12.prep.reject.no_opaque_triangles", "no supported opaque rigid triangles");
+		if (english == kRejectInvalidAlphaPlacement)
+			return T("feature.dx12.prep.reject.invalid_alpha_placement", "invalid alpha placement");
+		if (english == kRejectOther)
+			return T("feature.dx12.prep.reject.other", "other");
+		if (english == kFailureSystemMemoryBudgetDeferred)
+			return T("feature.dx12.prep.failure.system_memory_budget_deferred", "System memory budget deferred");
+		if (english == kFailureSystemMemoryAllocationDeferred)
+			return T("feature.dx12.prep.failure.system_memory_allocation_deferred", "System memory allocation deferred");
+		if (english == kFailureUnknown)
+			return T("feature.dx12.prep.failure.unknown", "Unknown scene preparation failure");
+		if (english == kFailureGeometryBytesOverflow)
+			return T("feature.dx12.prep.failure.geometry_bytes_overflow", "Prepared geometry byte count overflow");
+		if (english == kFailureCaptureMemoryBudgetDeferred)
+			return T("feature.dx12.prep.failure.capture_memory_budget_deferred", "System memory budget deferred during capture");
+		if (english == kFailureDecodeMemoryAllocationDeferred)
+			return T("feature.dx12.prep.failure.decode_memory_allocation_deferred", "System memory allocation deferred during decode");
+		if (english == kFailureDecodeFailed)
+			return T("feature.dx12.prep.failure.decode_failed", "Scene mesh decode batch failed");
+		if (english == kFailurePrepareContinuationUnavailable)
+			return T("feature.dx12.prep.failure.prepare_continuation_unavailable", "Scene preparation continuation unavailable");
+		if (english == kFailureCanceledByScene)
+			return T("feature.dx12.prep.failure.canceled_by_scene", "Preparation canceled by scene change");
+		if (english == kFailureModelAcquisitionUnavailable)
+			return T("feature.dx12.prep.failure.model_acquisition_unavailable", "Scene model acquisition continuation unavailable");
+		if (english == kFailureModelPlacementUnavailable)
+			return T("feature.dx12.prep.failure.model_placement_unavailable", "Scene model placement continuation unavailable");
+		if (english == kFailureModelIntegrationUnavailable)
+			return T("feature.dx12.prep.failure.model_integration_unavailable", "Scene model integration continuation unavailable");
+		if (english == kFailureInteriorIncomplete)
+			return T("feature.dx12.prep.failure.interior_incomplete", "Whole-interior enumeration incomplete");
+		constexpr std::string_view reusedPrefix = "Reused interior: ";
+		if (english.starts_with(reusedPrefix)) {
+			auto rest = english.substr(reusedPrefix.size());
+			std::string_view extracted, rejections;
+			if (ParseUnsignedField(rest, " extracted; ", extracted) &&
+				ParseUnsignedField(rest, " scope-level rejection events (not tile-local)", rejections) && rest.empty()) {
+				thread_local std::string localized;
+				localized = I18n::GetSingleton()->Format("feature.dx12.prep.failure.reused_interior",
+					{ { "extracted", std::string(extracted) }, { "rejections", std::string(rejections) } },
+					"Reused interior: {extracted} extracted; {rejections} scope-level rejection events (not tile-local)");
+				return localized.c_str();
+			}
+		}
+		constexpr std::string_view requestPrefix = "Request: ";
+		if (english.starts_with(requestPrefix)) {
+			auto rest = english.substr(requestPrefix.size());
+			std::string_view eligible, extracted, local, unlocalized, lights;
+			if (ParseUnsignedField(rest, " eligible shapes, ", eligible) &&
+				ParseUnsignedField(rest, " extracted; ", extracted) &&
+				ParseUnsignedField(rest, " tile-local rejection events, ", local) &&
+				ParseUnsignedField(rest, " unlocalized, ", unlocalized) &&
+				ParseUnsignedField(rest, " rejected lights; enumeration complete: ", lights) &&
+				(rest == kEnumerationCompleteYes || rest == kEnumerationCompleteNo)) {
+				const char* complete = rest == kEnumerationCompleteYes ? T("feature.dx12.prep.yes", "yes") : T("feature.dx12.prep.no", "no");
+				thread_local std::string localized;
+				localized = I18n::GetSingleton()->Format("feature.dx12.prep.failure.request_summary",
+					{ { "eligible", std::string(eligible) }, { "extracted", std::string(extracted) },
+						{ "local", std::string(local) }, { "unlocalized", std::string(unlocalized) },
+						{ "lights", std::string(lights) }, { "complete", complete } },
+					"Request: {eligible} eligible shapes, {extracted} extracted; {local} tile-local rejection events, {unlocalized} unlocalized, {lights} rejected lights; enumeration complete: {complete}");
+				return localized.c_str();
+			}
+		}
+		return english.data();
+	}
 
 	uint64_t NextGeometryRevision()
 	{
@@ -939,10 +1071,10 @@ namespace
 					ImGui::Text(T("menu.dx12.resources.tooltip.nif_sources", "NIF sources: %zu | Missing shape references: %zu"),
 						size_t(tile->nifSources), size_t(tile->missingShapes));
 				if (tile && !tile->failureReason.empty())
-					ImGui::TextWrapped(T("menu.dx12.resources.tooltip.last_reason", "Last reason: %s"), tile->failureReason.c_str());
+					ImGui::TextWrapped(T("menu.dx12.resources.tooltip.last_reason", "Last reason: %s"), LocalizePrepText(tile->failureReason));
 				if (tile && globals::state && globals::state->IsDeveloperMode())
 					for (const auto& [reason, count] : tile->rejectionReasons)
-						ImGui::Text("%s: %u", reason.c_str(), count);
+						ImGui::Text("%s: %u", LocalizePrepText(reason), count);
 				ImGui::EndTooltip();
 			}
 		}
@@ -1222,7 +1354,7 @@ void DX12Resources::DrawDevResourceStatus()
 								 T("menu.dx12.resources.active", "Active"),
 			status->key.scope, static_cast<long long>(status->key.x), static_cast<long long>(status->key.y));
 		if (!status->detail.empty())
-			ImGui::TextWrapped("%s", status->detail.c_str());
+			ImGui::TextWrapped("%s", LocalizePrepText(status->detail));
 	} else {
 		ImGui::TextDisabled("%s", T("menu.dx12.resources.publication_pending", "Native preparation: not received"));
 	}
@@ -1270,9 +1402,9 @@ void DX12Resources::DrawDevResourceStatus()
 				ImGui::Text(T("menu.dx12.resources.rejection_counts", "Eligible: %u | local rejection events: %u | rejected lights: %u"),
 					tile->eligibleShapes, tile->failedShapes, tile->rejectedLights);
 				for (const auto& [reason, count] : tile->rejectionReasons)
-					ImGui::Text("%s: %u", reason.c_str(), count);
+					ImGui::Text("%s: %u", LocalizePrepText(reason), count);
 				if (!tile->failureReason.empty())
-					ImGui::TextWrapped("%s", tile->failureReason.c_str());
+					ImGui::TextWrapped("%s", LocalizePrepText(tile->failureReason));
 			}
 		}
 		ImGui::SeparatorText(T("menu.dx12.resources.geometry_sources", "Native scene geometry"));
@@ -1311,7 +1443,7 @@ void DX12Resources::DrawResourceStatus()
 	DrawGeometryMemoryBudget();
 	if (const auto status = consolidationStatus.load(std::memory_order_acquire); status && !status->empty() &&
 																				 (!snapshot || !snapshot->wholeCell || globals::features::dx12NativeScene().IsWholeCellBudgetDeferred(snapshot->geometryRevision)))
-		ImGui::TextWrapped("%s", status->c_str());
+		ImGui::TextWrapped("%s", LocalizePrepText(*status));
 	if (snapshot && snapshot->wholeCell) {
 		ImGui::SeparatorText(T("menu.dx12.resources.whole_cell", "Whole-cell residency (subdivisions bypassed)"));
 		ImGui::TextUnformatted(T("menu.dx12.resources.unified_interior", "Unified interior - one active residency region"));
