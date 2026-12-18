@@ -348,8 +348,7 @@ namespace DX12Native
 				lastBudgetFrame = frame;
 				const auto budget = guideBudget.Query(device.get(), 0);
 				if (budget.localBudget) {
-					const auto reserve = (budget.localBudget / 100u) * VideoMemoryBudget::kHeadroomPercent +
-					                     ((budget.localBudget % 100u) * VideoMemoryBudget::kHeadroomPercent) / 100u;
+					const auto reserve = VideoMemoryBudget::Reserve(budget.localBudget);
 					const auto target = budget.localBudget - reserve;
 					excess = budget.localUsage > target ? budget.localUsage - target : 0;
 				}
@@ -1167,7 +1166,7 @@ namespace DX12Native
 						throw std::runtime_error("Native shadow inventory preparation failed");
 					slot->inputOwner = prepared;
 					const bool useClusters = inventory.shadowClusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
-					                         lightCount <= kClusterLightLimit && controls.reach > 0.0f && controls.reach <= kOverdriveStaticShadowReach &&
+					                         lightCount <= kClusterLightLimit && controls.reach > 0.0f && controls.reach <= kNativeSurfaceShadowReach &&
 					                         (cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
 					slot->clusterOwner = useClusters ? cluster.owner : nullptr;
 					const auto bounds = slot->characters ? slot->characters->bounds.Pack() : CasterBounds::Packed{};

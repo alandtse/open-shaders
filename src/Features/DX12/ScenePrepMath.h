@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Utils/GameConstants.h"
 #include "Utils/Hash.h"
 #include "Utils/StringUtils.h"
 
@@ -22,11 +23,10 @@ namespace DX12
 	[[nodiscard]] inline std::optional<std::pair<uint32_t, uint32_t>> ResolveMeshLODSlice(
 		uint8_t a_lodMode, std::span<const uint32_t, 3> a_lodTriangleCounts, uint32_t a_totalTriangles) noexcept
 	{
-		constexpr uint8_t kSingleLevel = 0x80u;
-		if ((a_lodMode & kSingleLevel) != 0) {
+		if ((a_lodMode & Util::kMeshLODSingleLevel) != 0) {
 			if (a_lodTriangleCounts[0] > 0 && a_lodTriangleCounts[0] <= a_totalTriangles)
 				return std::pair{ 0u, a_lodTriangleCounts[0] * 3u };
-			const uint32_t level = static_cast<uint32_t>(a_lodMode & ~kSingleLevel);
+			const uint32_t level = static_cast<uint32_t>(a_lodMode & ~Util::kMeshLODSingleLevel);
 			if (level >= 3u)
 				return std::nullopt;
 			uint64_t prefix = 0;
@@ -249,13 +249,12 @@ namespace DX12
 	[[nodiscard]] inline ExteriorCellWindow SubcellExteriorCellWindow(
 		int64_t a_tileX, int64_t a_tileY, uint32_t a_size, int32_t a_haloCells = 0) noexcept
 	{
-		constexpr double kExteriorCellUnits = 4096.0;
 		const double s = double(a_size);
 		return {
-			int32_t(std::floor((double(a_tileX) * s) / kExteriorCellUnits)) - a_haloCells,
-			int32_t(std::floor((double(a_tileX + 1) * s - 1.0) / kExteriorCellUnits)) + a_haloCells,
-			int32_t(std::floor((double(a_tileY) * s) / kExteriorCellUnits)) - a_haloCells,
-			int32_t(std::floor((double(a_tileY + 1) * s - 1.0) / kExteriorCellUnits)) + a_haloCells
+			int32_t(std::floor((double(a_tileX) * s) / Util::ExteriorCellSize)) - a_haloCells,
+			int32_t(std::floor((double(a_tileX + 1) * s - 1.0) / Util::ExteriorCellSize)) + a_haloCells,
+			int32_t(std::floor((double(a_tileY) * s) / Util::ExteriorCellSize)) - a_haloCells,
+			int32_t(std::floor((double(a_tileY + 1) * s - 1.0) / Util::ExteriorCellSize)) + a_haloCells
 		};
 	}
 

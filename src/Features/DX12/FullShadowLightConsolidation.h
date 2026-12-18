@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Utils/MathUtils.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -53,7 +55,7 @@ namespace DX12Native
 			{
 				const double value = std::max(0.0f, emissionFade);
 				const std::array<double, 3> authored{ std::max(0.0f, color.x), std::max(0.0f, color.y), std::max(0.0f, color.z) };
-				const double weight = (.2126 * authored[0] + .7152 * authored[1] + .0722 * authored[2]) * value;
+				const double weight = (Util::kRec709LuminanceRed * authored[0] + Util::kRec709LuminanceGreen * authored[1] + Util::kRec709LuminanceBlue * authored[2]) * value;
 				if (weight > strength) {
 					strength = weight;
 					rgb = authored;

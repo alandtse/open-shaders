@@ -11,6 +11,10 @@
 
 namespace Util
 {
+	inline constexpr double kRec709LuminanceRed = 0.2126;
+	inline constexpr double kRec709LuminanceGreen = 0.7152;
+	inline constexpr double kRec709LuminanceBlue = 0.0722;
+
 	/** @brief Speed, in units per second, at or below which a velocity reads as not moving. */
 	inline constexpr float kStationarySpeedEpsilon = 1e-4f;
 

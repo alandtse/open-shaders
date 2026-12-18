@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -17,7 +19,6 @@ namespace DX12Native::WorldClusters
 	inline constexpr float kRelativeMotionMargin = 0.0625f;
 	inline constexpr uint32_t kTargetSphereTests = 8u * 1024u * 1024u;
 	inline constexpr uint32_t kMaxClustersPerStep = 16384u;
-	inline constexpr uint32_t kThreadGroupSize = 64u;
 
 	struct Sphere
 	{
@@ -202,7 +203,7 @@ namespace DX12Native::WorldClusters
 
 	inline uint32_t StepSize(uint32_t remaining, uint32_t lights)
 	{
-		const auto target = std::clamp(kTargetSphereTests / std::max(lights, 1u), kThreadGroupSize, kMaxClustersPerStep);
-		return std::min(remaining, target / kThreadGroupSize * kThreadGroupSize);
+		const auto target = std::clamp(kTargetSphereTests / std::max(lights, 1u), kClusterThreads, kMaxClustersPerStep);
+		return std::min(remaining, target / kClusterThreads * kClusterThreads);
 	}
 }

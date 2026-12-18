@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FullShadowLightConsolidation.h"
+#include "Utils/MathUtils.h"
 
 #include <bit>
 
@@ -38,9 +39,9 @@ namespace DX12Native
 	template <class Light>
 	PackedNativeLight PackNativeLight(const Light& light)
 	{
-		float strength = std::max(light.color.x, 0.0f) * 0.2126f +
-		                 std::max(light.color.y, 0.0f) * 0.7152f +
-		                 std::max(light.color.z, 0.0f) * 0.0722f;
+		float strength = std::max(light.color.x, 0.0f) * static_cast<float>(Util::kRec709LuminanceRed) +
+		                 std::max(light.color.y, 0.0f) * static_cast<float>(Util::kRec709LuminanceGreen) +
+		                 std::max(light.color.z, 0.0f) * static_cast<float>(Util::kRec709LuminanceBlue);
 		if constexpr (requires { light.nativeShadowEligible; }) {
 			if (!light.nativeShadowEligible)
 				strength = 0.0f;

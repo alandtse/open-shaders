@@ -44,7 +44,6 @@ namespace DX12Native
 		static_assert(kClusterLightLimit <= 65536u);
 		static_assert(sizeof(Constants) <= kSphereOffset);
 		static_assert(ClusteredLighting::kMaxLights == kClusterLightLimit);
-		static_assert(WorldClusters::kThreadGroupSize == kClusterThreads);
 
 	}
 

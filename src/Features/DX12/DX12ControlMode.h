@@ -1,12 +1,12 @@
 #pragma once
 
+#include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
+
 #include <algorithm>
 #include <cmath>
 
 namespace DX12Native
 {
-	inline constexpr float kOverdriveStaticShadowReach = 1.2f;
-
 	struct ShadowExecutionPolicy
 	{
 		bool authoredOnly;
@@ -22,7 +22,7 @@ namespace DX12Native
 
 	constexpr ShadowExecutionPolicy ExecutionPolicy(bool overdrive)
 	{
-		const float reach = overdrive ? kOverdriveStaticShadowReach : 1.0f;
+		const float reach = overdrive ? kNativeSurfaceShadowReach : 1.0f;
 		return { !overdrive, reach, 1.0f };
 	}
 
@@ -51,5 +51,5 @@ namespace DX12Native
 	static_assert(ExecutionPolicy(false).authoredOnly);
 	static_assert(!ExecutionPolicy(true).authoredOnly);
 	static_assert(ExecutionPolicy(false).reach == 1.0f);
-	static_assert(ExecutionPolicy(true).reach == 1.2f);
+	static_assert(ExecutionPolicy(true).reach == kNativeSurfaceShadowReach);
 }

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "Globals.h"
+#include "Utils/GameConstants.h"
 #include "Utils/ScreenRect.h"
 
 /**
@@ -532,9 +533,6 @@ namespace Util
 	 * @param y Output parameter for the cell Y coordinate.
 	 */
 	void WorldToCell(const RE::NiPoint3& worldPos, int32_t& x, int32_t& y);
-
-	/** @brief Side length of an exterior cell in world units. */
-	inline constexpr float ExteriorCellSize = 4096.0f;
 
 	/** @brief The square block of exterior cells the engine currently keeps loaded around the player. */
 	struct ExteriorGrid

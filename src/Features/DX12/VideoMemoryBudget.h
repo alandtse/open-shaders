@@ -13,6 +13,11 @@ namespace DX12Native
 		// Use shared DXGI CurrentUsage for the adapter reserve; summing local allocations double-counts resources.
 		static constexpr uint32_t kHeadroomPercent = 4;
 
+		static constexpr uint64_t Reserve(uint64_t budget)
+		{
+			return (budget / 100) * kHeadroomPercent + ((budget % 100) * kHeadroomPercent) / 100;
+		}
+
 		struct Snapshot
 		{
 			uint64_t localBudget = 0, localUsage = 0;
@@ -32,8 +37,7 @@ namespace DX12Native
 			result.localUsage = usage;
 			const auto headroom = budget > usage ? budget - usage : 0ull;
 			// Reserve a fixed fraction of the *total* adapter budget, not a per-feature slice. Re-query each time so the existing shader, AS and material budgets adapt at runtime.
-			const uint64_t percent = kHeadroomPercent;
-			const auto reserve = (budget / 100) * percent + ((budget % 100) * percent) / 100;
+			const auto reserve = Reserve(budget);
 			const auto usable = headroom > reserve ? headroom - reserve : 0ull;
 			result.effectiveBytes = trackedBytes > UINT64_MAX - usable ? UINT64_MAX : trackedBytes + usable;
 			return result;
