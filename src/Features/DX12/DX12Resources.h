@@ -30,6 +30,7 @@ namespace DX12
 	inline constexpr uint32_t kMaxPreparedLights = 2048;
 
 	class ScenePrepWorker;
+	class TaskScheduler;
 	class AlphaBakeCache;
 	struct AlphaBakeJob;
 	struct InteriorPreparationBatch;
@@ -345,6 +346,30 @@ private:
 		bool cpuBlocked = false, gpuBlocked = false;
 	};
 	ConsolidationRetry liveConsolidationRetry, loadingConsolidationRetry;
+	/** @brief Publishes a consolidation status message when not loading. */
+	void ReportConsolidation(bool loading, std::string status);
+	/** @brief Records a deferred consolidation retry with current memory headroom. */
+	void DeferConsolidation(ConsolidationRetry& retry, bool loading, bool cpuBlocked, bool gpuBlocked, std::string reason);
+	/** @brief Publishes completed preparation results for the current pump. */
+	void PumpCompletedPreparations(DX12::ResourceGrid& target, const std::shared_ptr<DX12::TaskScheduler>& scheduler,
+		uint32_t scope, bool loading, ConsolidationRetry& retry);
+	struct CaptureSelection
+	{
+		std::optional<DX12::SubcellKey> key;
+		std::shared_ptr<const DX12::Grid> requested;
+		bool predictive = false;
+		bool corner = false;
+		bool consolidate = false;
+		bool stop = true;
+	};
+	/** @brief Selects the next capture request for one scene capture iteration. */
+	CaptureSelection SelectCaptureRequest(DX12::ResourceGrid& target, const RE::TESObjectCELL* cell,
+		const RE::TESWorldSpace* world, uint32_t scope, uint32_t& attemptScope, bool loading, bool needActive,
+		ConsolidationRetry& retry);
+	/** @brief Runs bounded scene capture and enqueues preparation work for the current pump. */
+	void PumpSceneCaptures(DX12::ResourceGrid& target, const std::shared_ptr<const DX12::Grid>& neighborhood,
+		const RE::TESObjectCELL* cell, const RE::TESWorldSpace* world, uint32_t scope, uint32_t& attemptScope,
+		bool loading, bool needActive, ConsolidationRetry& retry, const std::shared_ptr<DX12::TaskScheduler>& scheduler);
 	uint64_t deferredWholeRevision = UINT64_MAX;
 	int64_t deferredWholeDeadline = 0;
 	std::atomic<std::shared_ptr<const std::string>> consolidationStatus;
