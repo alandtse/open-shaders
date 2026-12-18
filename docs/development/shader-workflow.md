@@ -242,9 +242,10 @@ superset — over-validating costs time, never correctness.
 
 The list colors each feature by how much shader compiling a flip causes, from
 `SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json`. The compile overlay also
-uses its per-shader worker times to estimate remaining work. Release CI refreshes
-the bundled SE and VR table with `tools/feature-flip-impact.py` using that run's
-timings. Without the file, the menu omits tiers and the overlay shows elapsed time.
+uses its per-shader worker times to estimate remaining work. Release CI builds
+the SE and VR table with `tools/feature-flip-impact.py` from that run's timings and
+ships it in the dev-latest and release archives. The table is not tracked in git.
+Without the file, the menu omits tiers and the overlay shows elapsed time.
 
 For local testing, copy the merged `FeatureFlipImpact.json` from the
 `FeatureFlipImpact` release artifact into `Data/SKSE/Plugins/CommunityShaders/`.
@@ -257,7 +258,7 @@ python tools/feature-flip-impact.py --runtime VR --config .github/configs/shader
 python tools/feature-flip-impact.py --merge FeatureFlipImpact-SE.json FeatureFlipImpact-VR.json --output package/SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json
 ```
 
-The merged output replaces the tracked fallback table.
+The output path is git-ignored.
 
 ## Manual Shader Validation Commands
 

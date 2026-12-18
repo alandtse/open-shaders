@@ -169,9 +169,11 @@ jobs:
                   7z x -y -ofomod-work/core "$aio_7z" >/dev/null
 
                   if [ -f flip-impact/FeatureFlipImpact.json ]; then
+                    mkdir -p fomod-work/core/SKSE/Plugins/CommunityShaders
                     cp flip-impact/FeatureFlipImpact.json fomod-work/core/SKSE/Plugins/CommunityShaders/
                   else
-                    echo "::warning::No fresh compile timings. Keeping the bundled table."
+                    echo "::warning::No compile timings; release ships without compile-impact tiers or estimates."
+                    echo "No compile timings for ${RELEASE_TAG}: this release has no compile-impact tiers or estimates." >> "$GITHUB_STEP_SUMMARY"
                   fi
 
                   args=(--core fomod-work/core --version "$RELEASE_TAG" --output fomod-work/staged)

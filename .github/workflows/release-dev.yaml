@@ -272,7 +272,10 @@ jobs:
                     if [ -f "$table" ]; then
                       updated="dist/.${archive##*/}"
                       cp "$archive" "$updated" && 7z a "$updated" "$table" && mv "$updated" "$archive" \
-                        || echo "::warning::Could not refresh compile timings. Keeping the bundled table."
+                        || echo "::warning::Could not add compile timings to ${archive##*/}."
+                    else
+                      echo "::warning::No compile timings; dev-latest ships without compile-impact tiers or estimates."
+                      echo "No compile timings: dev-latest has no compile-impact tiers or estimates." >> "$GITHUB_STEP_SUMMARY"
                     fi
                   done
 

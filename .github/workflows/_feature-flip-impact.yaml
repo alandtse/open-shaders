@@ -1,6 +1,6 @@
 name: "(Shared) Feature Flip Impact"
 
-# Releases keep the bundled table if this refresh fails.
+# If this refresh fails, the release ships without compile-impact tiers or estimates.
 
 on:
     workflow_call:
