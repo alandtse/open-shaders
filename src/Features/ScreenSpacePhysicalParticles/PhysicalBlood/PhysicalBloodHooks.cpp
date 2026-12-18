@@ -5,6 +5,7 @@
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Features/UnifiedWater.h"
 #include "Globals.h"
+#include "Utils/VersionedRelocation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -38,8 +39,7 @@ void PhysicalBlood::PostPostLoad()
 	stl::detour_thunk<ParticleEffectSpawnHook>(REL::RelocationID(29219, 30072));
 	REL::Relocation<std::uintptr_t> createBlood{ REL::RelocationID(36682, 37690) };
 	// Precision installs this call hook during plugin load; chain it at PostPostLoad.
-	const std::uintptr_t aeBloodSpawnOffset = REL::Module::IsAtLeast(REL::Version(1, 7, 99, 0)) ? 0xB49 : 0xB39;
-	const auto bloodSpawnCall = createBlood.address() + REL::Relocate<std::uintptr_t>(0xABD, aeBloodSpawnOffset);
+	const auto bloodSpawnCall = createBlood.address() + Util::VersionedRelocation::Select<std::uintptr_t>(0xABD, 0xB39, 0xB49);
 	const auto bloodSpawnOpcode = *reinterpret_cast<const std::uint8_t*>(bloodSpawnCall);
 	if (bloodSpawnOpcode == 0xE8) {
 		stl::write_thunk_call<HitBloodSpawnHook>(bloodSpawnCall);
