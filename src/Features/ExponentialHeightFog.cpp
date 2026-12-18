@@ -1073,7 +1073,7 @@ void ExponentialHeightFog::Prepass()
 	context->CSSetSamplers(0, 2, samplers);
 
 	context->CSSetShaderResources(17, 1, &depthSrv);
-	ID3D11ShaderResourceView* skylightingSrv = hasSkylighting ? skylighting.texProbeArray->srv.get() : nullptr;
+	ID3D11ShaderResourceView* skylightingSrv = skylighting.GetProbeArraySRV();
 	ID3D11ShaderResourceView* iblSrvs[2]{
 		hasIBL ? ibl.envIBLTexture->srv.get() : nullptr,
 		hasIBL ? ibl.skyIBLTexture->srv.get() : nullptr
