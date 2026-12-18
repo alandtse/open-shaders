@@ -367,7 +367,7 @@ private:
 		const RE::TESWorldSpace* world, uint32_t scope, uint32_t& attemptScope, bool loading, bool needActive,
 		ConsolidationRetry& retry);
 	/** @brief Runs bounded scene capture and enqueues preparation work for the current pump. */
-	void PumpSceneCaptures(DX12::ResourceGrid& target, const std::shared_ptr<const DX12::Grid>& neighborhood,
+	void PumpSceneCaptures(DX12::ResourceGrid& target,
 		const RE::TESObjectCELL* cell, const RE::TESWorldSpace* world, uint32_t scope, uint32_t& attemptScope,
 		bool loading, bool needActive, ConsolidationRetry& retry, const std::shared_ptr<DX12::TaskScheduler>& scheduler);
 	uint64_t deferredWholeRevision = UINT64_MAX;

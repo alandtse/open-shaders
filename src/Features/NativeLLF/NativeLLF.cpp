@@ -1787,11 +1787,11 @@ namespace NativeLLF
 		const bool reuse = context.reuse;
 		const bool compatibleVisual = context.compatibleVisual;
 		const bool interior = context.interior;
-		auto& seen = *context.seen;
-		auto& livePlaced = *context.livePlaced;
-		auto& skippedLights = *context.skippedLights;
-		auto& ownerReads = *context.ownerReads;
-		auto& ownerReuses = *context.ownerReuses;
+		auto& seen = context.seen;
+		auto& livePlaced = context.livePlaced;
+		auto& skippedLights = context.skippedLights;
+		auto& ownerReads = context.ownerReads;
+		auto& ownerReuses = context.ownerReuses;
 		if (!source || !source->pointLight || !source->light)
 			return;
 		auto* ni = source->light.get();

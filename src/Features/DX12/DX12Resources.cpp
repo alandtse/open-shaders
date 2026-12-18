@@ -1710,7 +1710,7 @@ DX12Resources::CaptureSelection DX12Resources::SelectCaptureRequest(DX12::Resour
 	return selection;
 }
 
-void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target, const std::shared_ptr<const DX12::Grid>& neighborhood,
+void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target,
 	const RE::TESObjectCELL* cell, const RE::TESWorldSpace* world, uint32_t scope, uint32_t& attemptScope,
 	bool loading, bool needActive, ConsolidationRetry& retry, const std::shared_ptr<DX12::TaskScheduler>& scheduler)
 {
@@ -2031,7 +2031,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 				DeferConsolidation(retry, loading, false, false, T("feature.dx12.prep.status.interior_changed", "Interior reference changed; retrying preparation"));
 		}
 	}
-	PumpSceneCaptures(target, neighborhood, cell, world, scope, attemptScope, loading, needActive, retry, scheduler);
+	PumpSceneCaptures(target, cell, world, scope, attemptScope, loading, needActive, retry, scheduler);
 }
 
 void DX12Resources::Reset()
