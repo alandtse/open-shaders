@@ -19,7 +19,7 @@
 
 namespace DX12
 {
-	// Resolves the index slice {firstIndex, indexCount} for a BSMeshLODTriShape.
+	/** @brief Resolves the index slice for a BSMeshLODTriShape LOD mode. */
 	[[nodiscard]] inline std::optional<std::pair<uint32_t, uint32_t>> ResolveMeshLODSlice(
 		uint8_t a_lodMode, std::span<const uint32_t, 3> a_lodTriangleCounts, uint32_t a_totalTriangles) noexcept
 	{
@@ -44,7 +44,7 @@ namespace DX12
 		return std::pair{ 0u, static_cast<uint32_t>(tris * 3u) };
 	}
 
-	// Decodes interleaved float3 positions and u16 triangle indices with bounds and finiteness checks.
+	/** @brief Decodes interleaved float3 positions and u16 triangle indices with validation. */
 	[[nodiscard]] inline bool DecodeRawMeshBuffers(
 		const uint8_t* a_rawVertices, uint32_t a_vertexCount, uint32_t a_stride,
 		const uint16_t* a_rawIndices, uint32_t a_firstIndex, uint32_t a_indexCount,
@@ -81,6 +81,7 @@ namespace DX12
 		return true;
 	}
 
+	/** @brief Scale, rotation and translation of a prepared shape. */
 	struct AffineTransform
 	{
 		std::array<std::array<float, 3>, 3> rotate{ { { 1.f, 0.f, 0.f }, { 0.f, 1.f, 0.f }, { 0.f, 0.f, 1.f } } };
@@ -88,7 +89,7 @@ namespace DX12
 		float scale = 1.0f;
 	};
 
-	// Builds an affine transform matching RE::NiMatrix3::SetEulerAnglesXYZ placement order.
+	/** @brief Builds an affine transform from Euler angles in placement order. */
 	[[nodiscard]] inline std::optional<AffineTransform> PlacementFromEulerXYZ(
 		const float3& a_position, const float3& a_rotation, float a_scale) noexcept
 	{
@@ -110,6 +111,7 @@ namespace DX12
 		return result;
 	}
 
+	/** @brief Composes a parent and local affine transform. */
 	[[nodiscard]] inline AffineTransform ComposeAffine(
 		const AffineTransform& a_parent, const AffineTransform& a_local) noexcept
 	{
@@ -131,6 +133,7 @@ namespace DX12
 		return result;
 	}
 
+	/** @brief Converts an affine transform to a row-major 3x4 matrix. */
 	[[nodiscard]] inline std::array<float, 12> TransformToRows3x4(const AffineTransform& a_transform) noexcept
 	{
 		std::array<float, 12> out{};
@@ -143,6 +146,7 @@ namespace DX12
 		return out;
 	}
 
+	/** @brief Reports whether a finite 3x4 transform has a nonsingular rotation. */
 	[[nodiscard]] inline bool IsInvertibleTransform3x4(const std::array<float, 12>& a_rows) noexcept
 	{
 		for (float value : a_rows)
@@ -155,6 +159,7 @@ namespace DX12
 		return std::isfinite(det) && std::abs(det) > 1e-8f;
 	}
 
+	/** @brief Reports whether a point lies inside a subcell. */
 	[[nodiscard]] inline bool InsideSubcellXY(
 		double a_x, double a_y, int64_t a_tileX, int64_t a_tileY, uint32_t a_size) noexcept
 	{
@@ -165,6 +170,7 @@ namespace DX12
 		       a_y >= double(a_tileY) * s && a_y < double(a_tileY + 1) * s;
 	}
 
+	/** @brief Reports whether a point lies within the candidate halo of a subcell. */
 	[[nodiscard]] inline bool InCandidateHaloXY(
 		double a_x, double a_y, int64_t a_tileX, int64_t a_tileY, uint32_t a_size, int64_t a_haloTiles = 2) noexcept
 	{
@@ -175,7 +181,7 @@ namespace DX12
 		       a_y >= double(a_tileY - a_haloTiles) * s && a_y < double(a_tileY + a_haloTiles + 1) * s;
 	}
 
-	// Returns nullopt if geometry/transform XY is empty or non-finite; otherwise whether AABB overlaps the subcell.
+	/** @brief Reports whether a transformed mesh AABB overlaps a subcell, or nullopt for invalid input. */
 	[[nodiscard]] inline std::optional<bool> OverlapsSubcellXY(
 		std::span<const float3> a_positions, const std::array<float, 12>& a_rows,
 		int64_t a_tileX, int64_t a_tileY, uint32_t a_size) noexcept
@@ -201,17 +207,20 @@ namespace DX12
 		       lowY < double(a_tileY + 1) * s && highY >= double(a_tileY) * s;
 	}
 
+	/** @brief Two-dimensional bounds used to cull preparation geometry. */
 	struct PreparationBounds
 	{
 		double minX = std::numeric_limits<double>::infinity(), minY = minX;
 		double maxX = -minX, maxY = -minY;
 
+		/** @brief Reports whether the bounds are finite and ordered. */
 		[[nodiscard]] bool Valid() const noexcept
 		{
 			return std::isfinite(minX) && std::isfinite(minY) &&
 			       std::isfinite(maxX) && std::isfinite(maxY) && minX <= maxX && minY <= maxY;
 		}
 
+		/** @brief Grows the bounds to include one point. */
 		void Include(double x, double y) noexcept
 		{
 			minX = std::min(minX, x);
@@ -220,6 +229,7 @@ namespace DX12
 			maxY = std::max(maxY, y);
 		}
 
+		/** @brief Grows the bounds to include a circle, rejecting invalid input. */
 		[[nodiscard]] bool IncludeSphere(double x, double y, double radius) noexcept
 		{
 			if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(radius) || radius <= 0 ||
@@ -231,6 +241,7 @@ namespace DX12
 			return true;
 		}
 
+		/** @brief Reports whether the bounds may overlap a subcell, true when unknown. */
 		[[nodiscard]] bool MayOverlap(int64_t x, int64_t y, uint32_t size) const noexcept
 		{
 			if (!Valid() || !size)
@@ -241,11 +252,13 @@ namespace DX12
 		}
 	};
 
+	/** @brief Exterior cell coordinate range covered by a subcell. */
 	struct ExteriorCellWindow
 	{
 		int32_t minCellX = 0, maxCellX = 0, minCellY = 0, maxCellY = 0;
 	};
 
+	/** @brief Computes the exterior cell window intersecting a subcell. */
 	[[nodiscard]] inline ExteriorCellWindow SubcellExteriorCellWindow(
 		int64_t a_tileX, int64_t a_tileY, uint32_t a_size, int32_t a_haloCells = 0) noexcept
 	{
@@ -258,6 +271,7 @@ namespace DX12
 		};
 	}
 
+	/** @brief Normalizes and validates a NIF path under the meshes folder. */
 	[[nodiscard]] inline std::optional<std::string> NormalizeNifPath(std::string_view a_rawPath)
 	{
 		auto isSpace = [](unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
@@ -306,6 +320,7 @@ namespace DX12
 		return normalized;
 	}
 
+	/** @brief Creates a stable non-zero identity from an owner form and shape ordinal. */
 	[[nodiscard]] constexpr uint64_t MakeShapeIdentity(uint32_t a_ownerFormID, uint32_t a_shapeOrdinal) noexcept
 	{
 		uint64_t hash = Util::kFnv1a64Basis;

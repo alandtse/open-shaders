@@ -3,6 +3,7 @@
 
 namespace DX12
 {
+	/** @brief Evaluates an alpha comparison against the threshold. */
 	inline bool AlphaAccept(float a, float t, uint32_t compare)
 	{
 		switch (compare) {
@@ -24,6 +25,7 @@ namespace DX12
 			return false;
 		}
 	}
+	/** @brief Classifies an alpha range as fully accepted, rejected or mixed. */
 	inline int AlphaRangeClass(float lo, float hi, float threshold, uint32_t compare)
 	{
 		if (compare == 2u || compare == 5u) {

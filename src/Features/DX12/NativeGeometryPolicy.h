@@ -13,6 +13,7 @@
 
 namespace DX12Native
 {
+	/** @brief Reason a geometry is rejected from native scene participation. */
 	enum class GeometryRejection : uint8_t
 	{
 		None,
@@ -25,14 +26,16 @@ namespace DX12Native
 		NonSolid,
 		Count
 	};
+	/** @brief Records whether a geometry participates as a receiver or caster. */
 	struct GeometryParticipation
 	{
 		bool receiver = false, caster = false;
 		GeometryRejection rejection = GeometryRejection::None;
+		/** @brief Reports whether the geometry participates in any role. */
 		explicit operator bool() const { return receiver || caster; }
 	};
 
-	// Mesh names are never admission criteria; camera-facing node types and authored material flags are.
+	/** @brief Reports whether a billboard node is among the ancestors of a node. */
 	inline bool HasBillboardAncestor(const RE::NiAVObject* parent, uint32_t frame)
 	{
 		struct Entry
@@ -60,6 +63,7 @@ namespace DX12Native
 		return result;
 	}
 
+	/** @brief Classifies geometry participation from runtime shader and alpha state. */
 	inline GeometryParticipation ClassifyGeometryWithRuntime(RE::BSGeometry& geometry, const auto& runtime,
 		bool allowAlphaBake, bool actor, uint32_t frame, bool verifiedLightingProperty = false)
 	{
@@ -123,6 +127,7 @@ namespace DX12Native
 		return { depthWriting, caster, GeometryRejection::None };
 	}
 
+	/** @brief Classifies geometry participation from the geometry's own runtime data. */
 	inline GeometryParticipation ClassifyGeometry(RE::BSGeometry& geometry, bool allowAlphaBake, bool actor = false, uint32_t frame = UINT32_MAX)
 	{
 		return ClassifyGeometryWithRuntime(geometry, geometry.GetGeometryRuntimeData(), allowAlphaBake, actor, frame);

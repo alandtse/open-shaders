@@ -14,18 +14,23 @@
 
 namespace DX12Native
 {
+	/** @brief Default radius for unifying runtime emitters into full shadows. */
 	inline constexpr uint32_t kDefaultRuntimeUnificationRadius = 128;
+	/** @brief Default radius for excluding prepared emitters from runtime groups. */
 	inline constexpr uint32_t kDefaultPreparedExclusionRadius = 128;
+	/** @brief Maximum full-shadow spatial control radius. */
 	inline constexpr uint32_t kFullShadowRadiusMax = 512;
+	/** @brief Quantization step for full-shadow spatial controls. */
 	inline constexpr uint32_t kFullShadowRadiusStep = 4;
 
-	// Quantize the full-shadow spatial controls in game units.
+	/** @brief Quantizes a full-shadow radius to the supported step and maximum. */
 	inline uint32_t SanitizeFullShadowRadius(uint32_t radius)
 	{
 		return (std::min(radius, kFullShadowRadiusMax) + kFullShadowRadiusStep / 2) /
 		       kFullShadowRadiusStep * kFullShadowRadiusStep;
 	}
 
+	/** @brief Reports whether two prepared shadow lights have identical authored values. */
 	template <class Light>
 	bool SamePreparedShadowLight(const Light& a, const Light& b)
 	{
@@ -38,9 +43,10 @@ namespace DX12Native
 
 	namespace FullShadowDetail
 	{
+		/** @brief Three-dimensional spatial cell coordinate. */
 		using Cell = std::array<int64_t, 3>;
 
-		// Choose one member's complete authored colour and fade, never sum channels across lights. Luminance uses the same weights as the native packed-emitter ABI.
+		/** @brief Tracks the strongest emitter of a full-shadow group. */
 		struct PeakEmission
 		{
 			double strength = -1.0;
@@ -50,6 +56,7 @@ namespace DX12Native
 			// The index passed with the strongest emission considered so far.
 			size_t source = 0;
 
+			/** @brief Considers one emitter colour and fade and keeps it when strongest. */
 			template <class Color>
 			double Consider(const Color& color, float emissionFade, size_t index = 0)
 			{
@@ -65,12 +72,14 @@ namespace DX12Native
 				return weight;
 			}
 
+			/** @brief Considers one light's colour and fade and keeps it when strongest. */
 			template <class Light>
 			double Consider(const Light& light)
 			{
 				return Consider(light.color, light.fade);
 			}
 
+			/** @brief Writes the peak emitter's colour and fade to a light. */
 			template <class Light>
 			void Apply(Light& light) const
 			{
@@ -82,7 +91,7 @@ namespace DX12Native
 			}
 		};
 
-		// Narrows the peak to the first member whose identity is `held`; false leaves it as it was.
+		/** @brief Narrows the peak emission to the first member with the given identity. */
 		template <class Members, class Read>
 		bool HoldPeak(PeakEmission& peak, uint64_t held, const Members& members, const Read& read)
 		{
@@ -97,7 +106,7 @@ namespace DX12Native
 			return false;
 		}
 
-		// Suppress authored flicker/pulse changes without freezing spatial ownership.
+		/** @brief Reuses the held emitter's colour, fade and radii to suppress flicker. */
 		template <class Light>
 		void HoldFlickerEmission(Light& light, const Light& held)
 		{
@@ -107,11 +116,12 @@ namespace DX12Native
 			light.emitterRadius = held.emitterRadius;
 		}
 
-		// Emission-weighted centre of a light group's members.
+		/** @brief Accumulates the emission-weighted centre of a light group. */
 		struct WeightedCentre
 		{
 			double x = 0, y = 0, z = 0, weight = 0;
 
+			/** @brief Adds one member position at the given weight. */
 			template <class Position>
 			void Add(const Position& position, double memberWeight)
 			{
@@ -121,7 +131,7 @@ namespace DX12Native
 				z += memberWeight * position.z;
 			}
 
-			// Writes the centre; false (position untouched) when no member emits.
+			/** @brief Writes the weighted centre to a position, or leaves it when no member emits. */
 			template <class Position>
 			bool Apply(Position& position) const
 			{
@@ -132,14 +142,14 @@ namespace DX12Native
 			}
 		};
 
-		// A flickering or prepared member counts at its rest position, any other where it is now.
+		/** @brief Returns the emitter position used for grouping. */
 		template <class Member>
 		auto GroupPosition(const Member& member)
 		{
 			return member.flickers || member.prepared ? member.restPosition : member.light.position;
 		}
 
-		// Draws a prepared group where its emitting member is, with that member's reach.
+		/** @brief Positions a grouped light at its winner with the winner's reach. */
 		template <class Member, class Light>
 		void PlaceAtWinner(const Member& winner, Light& light)
 		{
@@ -148,6 +158,7 @@ namespace DX12Native
 			light.emitterRadius = winner.light.emitterRadius;
 		}
 
+		/** @brief Returns the spatial cell containing a position for the given cell size. */
 		template <class Position>
 		Cell CellOf(const Position& p, uint32_t radius)
 		{
@@ -158,6 +169,7 @@ namespace DX12Native
 			return { axis(p.x), axis(p.y), axis(p.z) };
 		}
 
+		/** @brief Returns squared distance between two positions. */
 		template <class Position>
 		double DistanceSquared(const Position& a, const Position& b)
 		{
@@ -165,23 +177,28 @@ namespace DX12Native
 			return x * x + y * y + z * z;
 		}
 
+		/** @brief Reports whether two positions are within the given radius. */
 		template <class Position>
 		bool Within(const Position& a, const Position& b, uint32_t radius)
 		{
 			return DistanceSquared(a, b) <= double(radius) * radius;
 		}
 
+		/** @brief Buckets lights by spatial cell for nearby lookups. */
 		template <class Light>
 		class SpatialIndex
 		{
 		public:
+			/** @brief Creates a spatial index with the given cell size. */
 			explicit SpatialIndex(uint32_t a_radius) : radius(a_radius) {}
 
+			/** @brief Adds a light to its spatial cell. */
 			void Add(const Light& light, size_t index)
 			{
 				buckets[CellOf(light.position, radius)].push_back(index);
 			}
 
+			/** @brief Visits lights in cells surrounding a position. */
 			template <class Visitor>
 			void Visit(const Light& light, Visitor&& visitor) const
 			{
@@ -202,6 +219,7 @@ namespace DX12Native
 			std::map<Cell, std::vector<size_t>> buckets;
 		};
 
+		/** @brief Reports whether a light's position is finite. */
 		template <class Light>
 		bool FinitePosition(const Light& light)
 		{
@@ -209,7 +227,7 @@ namespace DX12Native
 		}
 	}
 
-	// Source ordinals for re-evaluating a spatial grouping with live radiance.
+	/** @brief Grouped prepared-to-runtime and runtime-only light indices. */
 	struct FullShadowGrouping
 	{
 		std::vector<std::vector<size_t>> preparedRuntime;

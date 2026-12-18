@@ -4,6 +4,7 @@
 
 namespace DX12
 {
+	/** @brief Converts an engine NiTransform to the preparation affine representation. */
 	[[nodiscard]] inline AffineTransform FromNiTransform(const RE::NiTransform& a_source) noexcept
 	{
 		AffineTransform result;

@@ -12,14 +12,20 @@
 
 namespace DX12Native::WorldClusters
 {
-	// Power-of-two world cells remain aligned across negative coordinates and are independent of viewport, projection, receiver depth and geometry AS.
+	/** @brief Maximum cell count per grid axis. */
 	inline constexpr uint32_t kMaxAxisCells = 32;
+	/** @brief Smallest world cell extent in game units. */
 	inline constexpr float kMinCellExtent = 256.0f;
+	/** @brief Minimum world-space margin added to emitter envelopes. */
 	inline constexpr float kMinMotionMargin = 64.0f;
+	/** @brief Relative radius margin added to emitter envelopes. */
 	inline constexpr float kRelativeMotionMargin = 0.0625f;
+	/** @brief Target sphere test count per preparation step. */
 	inline constexpr uint32_t kTargetSphereTests = 8u * 1024u * 1024u;
+	/** @brief Maximum clusters prepared in one step. */
 	inline constexpr uint32_t kMaxClustersPerStep = 16384u;
 
+	/** @brief World-space bounding sphere of one emitter's influence. */
 	struct Sphere
 	{
 		std::array<float, 3> center{};
@@ -27,27 +33,31 @@ namespace DX12Native::WorldClusters
 	};
 	static_assert(sizeof(Sphere) == 16);
 
+	/** @brief Power-of-two world cluster grid. */
 	struct Grid
 	{
 		std::array<float, 3> origin{};
 		std::array<float, 3> extent{};
 		std::array<uint32_t, 3> size{};
+		/** @brief Returns the number of cells in the grid. */
 		uint32_t Count() const { return size[0] * size[1] * size[2]; }
 	};
 
+	/** @brief Reports whether a sphere is finite and has positive radius. */
 	inline bool Valid(const Sphere& sphere)
 	{
 		return std::isfinite(sphere.radius) && sphere.radius > 0 &&
 		       std::ranges::all_of(sphere.center, [](float p) { return std::isfinite(p); });
 	}
 
+	/** @brief Expands a sphere by a motion margin. */
 	inline Sphere Envelope(Sphere sphere)
 	{
 		sphere.radius += std::max(kMinMotionMargin, sphere.radius * kRelativeMotionMargin);
 		return sphere;
 	}
 
-	// A slot may be reused with different emitter metadata or camera matrices, but only if its indexed influence remains inside the conservative sphere.
+	/** @brief Reports whether an envelope conservatively contains another sphere. */
 	inline bool Contains(const Sphere& envelope, const Sphere& current)
 	{
 		if (!Valid(envelope) || !Valid(current) || envelope.radius < current.radius)
@@ -61,7 +71,7 @@ namespace DX12Native::WorldClusters
 		return distanceSquared <= margin * margin;
 	}
 
-	// Retain conservative envelopes at unchanged ordered indices. An emitter can move inside its envelope without invalidating the cluster publication.
+	/** @brief Updates conservative envelopes at unchanged indices, rejecting invalid input. */
 	inline bool UpdateEnvelopes(std::span<const Sphere> observed, std::span<const Sphere> previous,
 		std::vector<Sphere>& output)
 	{
@@ -84,6 +94,7 @@ namespace DX12Native::WorldClusters
 		return true;
 	}
 
+	/** @brief Reports whether envelopes cover all observed spheres at the same indices. */
 	inline bool EnvelopesCover(std::span<const Sphere> envelopes, std::span<const Sphere> observed)
 	{
 		if (envelopes.size() != observed.size())
@@ -94,6 +105,7 @@ namespace DX12Native::WorldClusters
 		return true;
 	}
 
+	/** @brief Builds the smallest power-of-two grid that contains all spheres. */
 	inline std::optional<Grid> MakeGrid(std::span<const Sphere> spheres)
 	{
 		if (spheres.empty() || !std::ranges::all_of(spheres, Valid))
@@ -128,11 +140,13 @@ namespace DX12Native::WorldClusters
 		return grid;
 	}
 
+	/** @brief Reports whether two grids have equal origin, extent and size. */
 	inline bool SameGrid(const Grid& a, const Grid& b)
 	{
 		return a.origin == b.origin && a.extent == b.extent && a.size == b.size;
 	}
 
+	/** @brief Reports whether a grid covers every given sphere. */
 	inline bool GridCovers(const Grid& grid, std::span<const Sphere> spheres)
 	{
 		if (spheres.empty())
@@ -152,13 +166,14 @@ namespace DX12Native::WorldClusters
 		return true;
 	}
 
+	/** @brief Cells and flags needing update after a membership change. */
 	struct DirtyMembership
 	{
 		std::vector<uint32_t> cells;
 		bool rebuildStatic = false;
 	};
 
-	// Mark boundary-inclusive old/new sphere unions at changed indices; other cells retain their bits.
+	/** @brief Finds cells whose membership changed between two sphere lists. */
 	inline DirtyMembership FindDirtyMembership(const Grid& grid,
 		std::span<const Sphere> previous, uint32_t previousPrepared,
 		std::span<const Sphere> next, uint32_t nextPrepared)
@@ -201,6 +216,7 @@ namespace DX12Native::WorldClusters
 		return result;
 	}
 
+	/** @brief Returns the number of clusters to process in one step. */
 	inline uint32_t StepSize(uint32_t remaining, uint32_t lights)
 	{
 		const auto target = std::clamp(kTargetSphereTests / std::max(lights, 1u), kClusterThreads, kMaxClustersPerStep);

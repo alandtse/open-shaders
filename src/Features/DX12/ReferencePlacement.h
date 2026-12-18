@@ -13,6 +13,7 @@ namespace DX12
 		uint32_t formID = 0;
 		std::array<float, 7> pose{};  // Position, Euler angles and scale.
 
+		/** @brief Compares two captured placements. */
 		bool operator==(const ReferencePlacement&) const = default;
 	};
 

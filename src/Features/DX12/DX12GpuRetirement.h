@@ -13,23 +13,26 @@
 
 namespace DX12Native
 {
-	// Completion sentinels mean device removal, never successful GPU work.
+	/** @brief Reports whether a fence value completed or device removal retired it. */
 	inline bool GpuFenceRetired(ID3D12Fence* fence, uint64_t value)
 	{
 		return FenceValueRetired(fence != nullptr, value && fence ? fence->GetCompletedValue() : 0, value);
 	}
 
+	/** @brief Reports whether a DX12 device has been removed. */
 	inline bool GpuDeviceRemoved(ID3D12Device* device)
 	{
 		return device && FAILED(device->GetDeviceRemovedReason());
 	}
 
+	/** @brief Fence and value that must retire before owned GPU resources release. */
 	struct FenceDependency
 	{
 		winrt::com_ptr<ID3D12Fence> fence;
 		uint64_t value = 0;
 	};
 
+	/** @brief Creates a fence dependency holding a reference to the fence. */
 	inline FenceDependency FencePoint(ID3D12Fence* fence, uint64_t value)
 	{
 		FenceDependency result;
@@ -63,13 +66,13 @@ namespace DX12Native
 				try {
 					registration->complete();
 				} catch (...) {
-					OutputDebugStringA("DX12 fence completion callback failed\n");
+					logger::error("DX12 fence completion callback failed");
 				}
 			}
 		};
 	}
 
-	// Register a one-shot fence callback; false means no callback was registered.
+	/** @brief Registers a one-shot fence completion callback and returns whether it was armed. */
 	inline bool NotifyOnFence(FenceDependency dependency, std::function<void()> complete)
 	{
 		if (!dependency.fence || !dependency.value || !complete)
@@ -128,7 +131,7 @@ namespace DX12Native
 					}
 
 					// Quarantine untrackable submissions for process lifetime if completion cannot be registered safely.
-					OutputDebugStringA("DX12 GPU retirement registration failed; retaining resources until process exit\n");
+					logger::error("DX12 GPU retirement registration failed; retaining resources until process exit");
 					(void)new std::shared_ptr<Retirement>(std::move(pending));
 					return;
 				}
@@ -136,7 +139,7 @@ namespace DX12Native
 		};
 	}
 
-	// Retain a GPU owner until every producer and consumer fence retires.
+	/** @brief Retains a GPU owner until every dependency fence retires. */
 	template <class Owner>
 	void RetireAfterFences(Owner held, winrt::com_ptr<ID3D12Device> device,
 		std::vector<FenceDependency> dependencies)

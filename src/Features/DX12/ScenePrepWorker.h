@@ -16,6 +16,7 @@
 
 namespace DX12
 {
+	/** @brief Captured placement and mesh of an attached shape. */
 	struct CapturedAttachedShape
 	{
 		uint64_t identity = 0;
@@ -26,6 +27,7 @@ namespace DX12
 		ReferencePlacement source;
 	};
 
+	/** @brief Placement description for an unattached model reference. */
 	struct UnattachedModelPlacement
 	{
 		uint32_t refFormID = 0;
@@ -34,8 +36,10 @@ namespace DX12
 		ReferencePlacement source;
 	};
 
+	/** @brief Whole-interior preparation batch shared with worker requests. */
 	struct InteriorPreparationBatch
 	{
+		/** @brief One bounded shape and its stored byte size. */
 		struct BoundedShape
 		{
 			std::shared_ptr<const Shape> shape;
@@ -55,6 +59,7 @@ namespace DX12
 	/** @brief Engine-thread snapshot of a reference's current placement. */
 	[[nodiscard]] ReferencePlacement ReadPlacement(const RE::TESObjectREFR& reference);
 
+	/** @brief Value snapshot passed to the preparation executor. */
 	struct ScenePrepRequest
 	{
 		SubcellKey key{};
@@ -83,33 +88,40 @@ namespace DX12
 		uint32_t rejectedLights = 0;
 	};
 
+	/** @brief Weak cache of captured meshes keyed by buffer identity. */
 	struct SceneCaptureMeshCache
 	{
+		/** @brief Cache key identifying a mesh buffer configuration. */
 		using Key = std::tuple<uintptr_t, uint32_t, uint32_t, uint32_t, uint32_t>;
 		std::map<Key, std::weak_ptr<const CapturedMeshSlice>> meshes;
 		bool verifyBytes = false;
 
+		/** @brief Removes expired mesh cache entries. */
 		void Prune()
 		{
 			std::erase_if(meshes, [](const auto& entry) { return entry.second.expired(); });
 		}
 	};
 
-	// Game-phase continuation; no retained engine pointers or iterators.
+	/** @brief Resumable game-phase capture state without retained engine pointers. */
 	struct SceneCaptureProgress
 	{
+		/** @brief Observed reference identity and eligibility. */
 		struct Reference
 		{
 			uint32_t formID = 0;
 			uintptr_t identity = 0;
 			bool eligible = false;
+			/** @brief Compares two captured references. */
 			bool operator==(const Reference&) const = default;
 		};
+		/** @brief Observed exterior cell identity and roles. */
 		struct ExteriorCell
 		{
 			uint32_t formID = 0;
 			uintptr_t identity = 0, terrainIdentity = 0;
 			bool core = false, persistent = false;
+			/** @brief Compares two captured exterior cells. */
 			bool operator==(const ExteriorCell&) const = default;
 		};
 		ScenePrepRequest request;
@@ -122,6 +134,7 @@ namespace DX12
 		bool initialized = false, sliced = false, cellEnumerated = false;
 	};
 
+	/** @brief Result of one preparation subcell. */
 	struct ScenePrepResult
 	{
 		TilePublication publication;
@@ -135,30 +148,41 @@ namespace DX12
 		double captureMs = 0.0;
 	};
 
-	// Captures live references, terrain, lights, and unattached model descriptors on the game thread.
+	/** @brief Captures live references, terrain, lights and unattached model descriptors on the game thread. */
 	[[nodiscard]] std::optional<ScenePrepRequest> CaptureScenePrepRequest(
 		SubcellKey a_key, uint32_t a_size, const RE::TESObjectCELL* a_cell,
 		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading,
 		SceneCaptureProgress* a_progress = nullptr, double a_sliceUs = 0.0, SceneCaptureMeshCache* a_sharedCache = nullptr);
 
-	// Bounded, revision-aware subcell preparation on the shared native executor.
+	/** @brief Runs bounded, revision-aware subcell preparation on the shared native executor. */
 	class ScenePrepWorker
 	{
 	public:
+		/** @brief Creates a preparation worker with an idle state. */
 		ScenePrepWorker();
+		/** @brief Stops the worker and releases its state. */
 		~ScenePrepWorker();
 
+		/** @brief Disables copying a preparation worker. */
 		ScenePrepWorker(const ScenePrepWorker&) = delete;
+		/** @brief Disables assigning a preparation worker. */
 		ScenePrepWorker& operator=(const ScenePrepWorker&) = delete;
 
+		/** @brief Reports whether the worker can accept another request. */
 		bool CanAccept() const;
+		/** @brief Reports whether the worker has failed. */
 		bool Failed() const;
+		/** @brief Returns the worker's request capacity. */
 		unsigned Capacity() const;
+		/** @brief Submits one preparation request. */
 		bool Enqueue(ScenePrepRequest a_request);
+		/** @brief Takes one completed result if available. */
 		std::optional<ScenePrepResult> Take();
+		/** @brief Cancels all pending work. */
 		void Cancel();
+		/** @brief Cancels pending work for one subcell. */
 		void Cancel(SubcellKey key);
-		// Releases retained engine NiObjects only on the owning game thread.
+		/** @brief Releases retained engine objects on the owning game thread. */
 		void DrainRetiredObjects();
 
 	private:

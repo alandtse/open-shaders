@@ -14,21 +14,32 @@ namespace NativeLLF
 {
 	struct Frame;
 
-	// Owns native clustered-light delivery and per-geometry scene lighting.
+	/** @brief Owns native clustered-light delivery and per-geometry scene lighting. */
 	class LightingRenderer
 	{
 	public:
+		/** @brief Installs geometry lighting hooks. */
 		void InstallHooks();
+		/** @brief Creates the clustered light buffers and views. */
 		void SetupResources();
+		/** @brief Publishes native light data before the first lighting draw. */
 		void Prepass();
+		/** @brief Requests world-space clusters for the current inventory. */
 		void PrepareClusters();
+		/** @brief Resets renderer publications and uploads. */
 		void Reset();
+		/** @brief Clears the published cluster resource. */
 		void ResetClusterPublication() { clusters.Reset(); }
+		/** @brief Returns the completed cluster resource for an inventory. */
 		DX12Native::ClusterResource GetCompletedClusterResource(const Frame& inventory) const { return clusters.GetCompletedResource(inventory); }
+		/** @brief Returns diagnostic cluster status JSON. */
 		json GetClusterStatus() const { return clusters.GetStatus(); }
+		/** @brief Reports whether sun-lit hair shading is requested. */
 		bool SunLitHairEnabled() const { return common.SunLitHair != 0; }
 
+		/** @brief Returns the common per-frame light buffer data. */
 		ClusteredLighting::PerFrame GetCommonBufferData() const { return common; }
+		/** @brief Returns the clustered light shader resource views for the published frame. */
 		std::array<ID3D11ShaderResourceView*, 3> GetClusterViews() const;
 
 	private:
@@ -53,5 +64,6 @@ namespace NativeLLF
 		[[maybe_unused]] uint64_t alignmentPadding = 0;  // Complete the renderer's 16-byte alignment without implicit tail padding.
 	};
 
+	/** @brief Returns the singleton lighting renderer. */
 	LightingRenderer& GetRenderer();
 }

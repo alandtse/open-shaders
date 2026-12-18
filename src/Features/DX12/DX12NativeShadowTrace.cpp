@@ -7,6 +7,7 @@
 #include "DX12GpuRetirement.h"
 #include "DX12NativeCharacterCasters.h"
 #include "DX12TaskScheduler.h"
+#include "GpuPass.h"
 #include "NativeLightPublication.h"
 #include "NativeResourceUpload.h"
 #include "SurfaceVisibilityDeadline.h"
@@ -1026,6 +1027,7 @@ namespace DX12Native
 		if (lights.empty() || inventory.shadowEmitters.size() != lights.size()) {
 			return ReportSkipped(Outcome::NoLights);
 		}
+		CS_GPU_PASS("NativeLLF::DispatchShadowVisibility");
 		std::shared_ptr<ShadowMaskFrame> attempted;
 		try {
 			AdoptWarmup();

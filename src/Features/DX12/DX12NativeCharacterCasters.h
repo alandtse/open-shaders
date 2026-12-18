@@ -7,6 +7,7 @@
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
+#include "GpuPass.h"
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
 #include "NativeCasterBounds.h"
@@ -42,7 +43,7 @@
 
 namespace DX12Native
 {
-	// A frame-local world-space caster-only scene. No material IDs are shared with the static TLAS, and this scene cannot supply primary receivers.
+	/** @brief Frame-local world-space caster scene with no primary receivers. */
 	struct CharacterCasterFrame
 	{
 		uint32_t frame = UINT32_MAX, scope = 0, parts = 0, vertices = 0, triangles = 0;
@@ -59,6 +60,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 
+		/** @brief Reports whether this frame was submitted for the given frame and scope. */
 		bool Submitted(uint32_t expectedFrame, uint32_t expectedScope) const
 		{
 			return expectedFrame - frame <= allowedAge && scope == expectedScope && acceleration && readyFence &&
@@ -66,6 +68,7 @@ namespace DX12Native
 		}
 	};
 
+	/** @brief Captures rigid movers and skinned actors as native character casters. */
 	class NativeCharacterCasters
 	{
 		static winrt::com_ptr<ID3D12Resource> Buffer(ID3D12Device* device, uint64_t bytes,
@@ -756,6 +759,7 @@ namespace DX12Native
 		}
 
 	public:
+		/** @brief Cancels pending actor work and retires GPU resources. */
 		~NativeCharacterCasters()
 		{
 			CancelActorWork();
@@ -775,7 +779,7 @@ namespace DX12Native
 					}
 		}
 
-		// Capture immutable local-space meshes before submission; update mover transforms per frame.
+		/** @brief Captures or updates one observed rigid mover for the current frame. */
 		void ObserveRigidMover(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope, bool observed = true,
 			const GeometryParticipation* observedParticipation = nullptr)
 		{
@@ -871,7 +875,7 @@ namespace DX12Native
 			++moverRevision;
 		}
 
-		// Only suppress repeated native observations of a mover already validated by an actual draw this frame.
+		/** @brief Reports whether a mover already validated this frame can skip observation. */
 		bool SkipRepeatedMoverObservation(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope,
 			const GeometryParticipation& participation)
 		{
@@ -901,14 +905,18 @@ namespace DX12Native
 			return !DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::RenderObservation, key[0], frame, frame, distance);
 		}
 
+		/** @brief Returns the revision counter for rigid mover changes. */
 		uint64_t MoverRevision() const { return moverRevision; }
+		/** @brief Returns the revision counter for actor frame changes. */
 		uint64_t ActorRevision() const { return actorRevision; }
+		/** @brief Reports whether completed actor work awaits harvesting for a scope. */
 		bool HasCompletedActorWork(uint32_t scope) const
 		{
 			return pendingActors && pendingActors->scope == scope &&
 			       (pendingActors->readyGroups.load(std::memory_order_acquire) & ~pendingActors->harvestedGroups) != 0;
 		}
 
+		/** @brief Resets mover and actor observations. */
 		void Reset()
 		{
 			CancelActorWork();
@@ -927,6 +935,7 @@ namespace DX12Native
 			for (auto& cache : actorInfluences)
 				cache.Trim(0);
 		}
+		/** @brief Returns the published character caster frame for a frame and scope. */
 		std::shared_ptr<const CharacterCasterFrame> Get(uint32_t frame, uint32_t scope) const
 		{
 			if (combined && combined->Submitted(frame, scope))
@@ -936,10 +945,12 @@ namespace DX12Native
 					return actor;
 			return nullptr;
 		}
+		/** @brief Returns the last character preparation failure. */
 		const std::string& Failure() const { return failure; }
+		/** @brief Returns the count of rejected character parts. */
 		uint32_t RejectedParts() const { return rejectedParts; }
 
-		// Actor poses can submit at the early producer hook, independently of render-pass observation of rigid movers later in the same frame.
+		/** @brief Submits actor preparation work for the current frame. */
 		void PrepareActors(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
 		{
 			if (!scope || (attemptedActorFrame == frame && attemptedActorScope == scope))
@@ -1001,6 +1012,7 @@ namespace DX12Native
 			TracyPlot("DX12.Characters.DeferredSubmission", int64_t(1));
 		}
 
+		/** @brief Captures rigid movers and prepares actor casters for a frame. */
 		void Prepare(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
 		{
 			if (!scope)
@@ -1009,6 +1021,7 @@ namespace DX12Native
 			PrepareActors(backend, frame, scope, npcInterval, playerInterval);
 		}
 
+		/** @brief Publishes rigid mover casters for the current frame. */
 		void Publish(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
 		{
 			if (!scope)
@@ -1456,6 +1469,7 @@ namespace DX12Native
 			const auto player = actorFrames[1] && actorFrames[1]->Submitted(frame, scope) ? actorFrames[1] : nullptr;
 			if (!hasMovers && !(npc && player))
 				return;
+			CS_GPU_PASS("DX12::Characters::PublishMovers");
 			std::shared_ptr<CharacterCasterFrame>* attempted = nullptr;
 			try {
 				Initialize(backend);

@@ -8,7 +8,7 @@
 
 namespace DX12Native
 {
-	// Scene inputs retained independently of later BLAS/TLAS GPU lifetimes.
+	/** @brief Scene inputs retained independently of later BLAS and TLAS lifetimes. */
 	struct SceneInputs
 	{
 		std::shared_ptr<const DX12::Grid> residency;
@@ -20,6 +20,6 @@ namespace DX12Native
 		uint64_t triangles = 0;
 	};
 
-	// Collects geometry from the active 3x3 and runtime rigid supplements.
+	/** @brief Collects geometry from the active neighborhood and runtime rigid supplements. */
 	std::shared_ptr<const SceneInputs> CollectSceneInputs(std::shared_ptr<const DX12::Grid> a_grid);
 }

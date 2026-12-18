@@ -7,14 +7,16 @@
 
 namespace DX12Native
 {
-	// Conservative bounds for all triangles represented by a dynamic TLAS. An uncertain envelope disables only the bounds test, never native tracing.
+	/** @brief Conservative bounds for all triangles represented by a dynamic TLAS. */
 	struct CasterBounds
 	{
+		/** @brief Sentinel extent for an empty bounds box. */
 		static constexpr double infinity = std::numeric_limits<double>::infinity();
 		std::array<double, 3> lower{ infinity, infinity, infinity };
 		std::array<double, 3> upper{ -infinity, -infinity, -infinity };
 		bool reliable = true;
 
+		/** @brief Reports whether the bounds are reliable and well-formed. */
 		bool Valid() const
 		{
 			if (!reliable)
@@ -25,6 +27,7 @@ namespace DX12Native
 			return true;
 		}
 
+		/** @brief Grows the bounds to include one point. */
 		void IncludePoint(const std::array<float, 3>& point)
 		{
 			for (size_t axis = 0; axis < 3; ++axis) {
@@ -37,6 +40,7 @@ namespace DX12Native
 			}
 		}
 
+		/** @brief Grows the bounds to include another bounds box. */
 		void Include(const CasterBounds& bounds)
 		{
 			if (!bounds.Valid()) {
@@ -49,6 +53,7 @@ namespace DX12Native
 			}
 		}
 
+		/** @brief Transforms bounds by a row-major affine transform and pads for GPU arithmetic. */
 		static CasterBounds Transform(const CasterBounds& source, const std::array<float, 12>& rows)
 		{
 			CasterBounds result;
@@ -74,11 +79,13 @@ namespace DX12Native
 			return result;
 		}
 
+		/** @brief Float bounds packed for the GPU ABI. */
 		struct Packed
 		{
 			std::array<float, 4> lower{}, upper{};
 		};
 
+		/** @brief Packs the bounds outward to floats, or returns zero when unreliable. */
 		Packed Pack() const
 		{
 			Packed result;

@@ -17,7 +17,7 @@
 
 namespace DX12Native
 {
-	// Borrowed rigid CPU arrays, valid only inside the SCM cull callback.
+	/** @brief Borrowed rigid geometry arrays valid only during a capture callback. */
 	struct RuntimeGeometryCandidate
 	{
 		std::string referenceKey, shapeName;
@@ -33,22 +33,29 @@ namespace DX12Native
 		DX12::ReferencePlacement source;
 	};
 
-	// Bounded CPU-only SCM capture, with ordered native-pool conversion/publication.
+	/** @brief Captures observed rigid geometry on the CPU and publishes it asynchronously. */
 	class RuntimeGeometryCapture
 	{
 	public:
+		/** @brief Creates an idle runtime geometry capture. */
 		RuntimeGeometryCapture();
+		/** @brief Waits for outstanding capture work and releases resources. */
 		~RuntimeGeometryCapture();
+		/** @brief Disables copying a capture. */
 		RuntimeGeometryCapture(const RuntimeGeometryCapture&) = delete;
+		/** @brief Disables assigning a capture. */
 		RuntimeGeometryCapture& operator=(const RuntimeGeometryCapture&) = delete;
 
-		// No D3D calls, GPU readbacks or waits.
+		/** @brief Records one observed candidate for conversion against the active grid. */
 		void Observe(const RuntimeGeometryCandidate& candidate, uint32_t frame,
 			const std::shared_ptr<const DX12::Grid>& grid);
-		// True when the shape with this HeldGeometryKey is already held under this grid, so the caller can skip building its candidate. Takes no lock.
+		/** @brief Reports whether a shape with this key is already held under the grid. */
 		[[nodiscard]] bool Holds(const HeldGeometryKey& heldKey, const DX12::Grid& grid) const;
+		/** @brief Applies completed capture work. */
 		void Flush();
+		/** @brief Forgets a tracked object so a future observation captures it again. */
 		void Reject(uintptr_t object);
+		/** @brief Clears all captured geometry and pending work. */
 		void Reset();
 
 	private:

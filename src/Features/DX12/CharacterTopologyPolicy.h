@@ -7,7 +7,7 @@
 
 namespace DX12Native
 {
-	// Partition indices are local to the shared vertex stream; invalid vertices and degenerate triangles remain excluded.
+	/** @brief Keeps triangles whose vertices are valid and distinct. */
 	inline std::vector<uint16_t> ValidateCharacterTriangles(std::span<const uint16_t> source, const std::vector<bool>& validVertices)
 	{
 		std::vector<uint16_t> result;
@@ -22,9 +22,11 @@ namespace DX12Native
 		return result;
 	}
 
+	/** @brief Caches the source and validated triangle partitions of one character mesh. */
 	struct CharacterPartitionCache
 	{
 		std::vector<uint16_t> source, validated;
+		/** @brief Reports whether the source partition still matches the current index buffer. */
 		bool Matches(std::span<const uint16_t> indices) const
 		{
 			return source.size() == indices.size() && std::equal(source.begin(), source.end(), indices.begin());

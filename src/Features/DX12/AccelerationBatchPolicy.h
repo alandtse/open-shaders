@@ -5,14 +5,14 @@
 
 namespace DX12Native
 {
-	// Where each compacted bottom level goes in the one buffer that replaces a batch's result buffer.
+	/** @brief Describes where each compacted bottom level goes in the batch's shared result buffer. */
 	struct CompactedPlan
 	{
 		std::vector<uint64_t> offsets;
 		uint64_t bytes = 0;
 	};
 
-	// Pack at power-of-two alignments; reject zero sizes or compaction that saves no committed pages.
+	/** @brief Packs compacted bottom levels at power-of-two alignments when they save committed pages. */
 	inline CompactedPlan PlanCompaction(const std::vector<uint64_t>& a_sizes, uint64_t a_alignment, uint64_t a_replacedBytes, uint64_t a_pageBytes)
 	{
 		const auto align = [](uint64_t a_bytes, uint64_t a_to) { return (a_bytes + a_to - 1) & ~(a_to - 1); };
@@ -28,30 +28,31 @@ namespace DX12Native
 		return align(plan.bytes, a_pageBytes) < align(a_replacedBytes, a_pageBytes) ? plan : CompactedPlan{};
 	}
 
-	// Committed upload plus scratch bytes a batch may reach past its first build, so one submission never takes the whole budget.
+	/** @brief Transient upload and scratch bytes one bottom-level batch may use. */
 	inline constexpr uint64_t kBottomBatchTransientBytes = 32ull << 20;
+	/** @brief Transient allowance reserved while surface visibility is active. */
 	inline constexpr uint64_t kBottomBatchDuringSurfaceBytes = kBottomBatchTransientBytes / 4;
 
-	// Bytes one bottom-level build needs: its vertices and indices, its scratch, and its result.
+	/** @brief Sizes the source, scratch and result allocations one bottom-level build needs. */
 	struct BottomRequest
 	{
 		uint64_t sourceBytes = 0, scratchBytes = 0, resultBytes = 0;
 	};
 
-	// Where one planned build reads its geometry, scratches and writes its result inside the shared buffers.
+	/** @brief Offsets of one bottom-level build inside the shared source, scratch and result buffers. */
 	struct BottomSlice
 	{
 		uint64_t source = 0, scratch = 0, result = 0;
 	};
 
-	// The leading requests that fit, with the sizes of the shared upload, scratch and result buffers.
+	/** @brief Holds the leading bottom-level requests that fit the shared buffers. */
 	struct BottomBatch
 	{
 		std::vector<BottomSlice> slices;
 		uint64_t sourceBytes = 0, scratchBytes = 0, resultBytes = 0;
 		bool overBudget = false;
 
-		// Pack aligned shared buffers using committed allocation sizes; reject over-budget or oversized nonempty batches.
+		/** @brief Adds one build to the shared buffers when allowance and transient limits permit. */
 		template <class Allocation>
 		bool Add(const BottomRequest& a_request, uint64_t a_alignment, uint64_t a_allowance, Allocation&& a_allocation, uint64_t a_transientLimit = kBottomBatchTransientBytes)
 		{

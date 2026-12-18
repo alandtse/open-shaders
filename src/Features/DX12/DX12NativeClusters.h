@@ -13,7 +13,7 @@ namespace NativeLLF
 
 namespace DX12Native
 {
-	// Keep a native read alive independently of the DX11 consumer.
+	/** @brief Keeps a native cluster texture alive independently of the DX11 consumer. */
 	struct ClusterResource
 	{
 		ID3D12Resource* resource = nullptr;
@@ -21,20 +21,26 @@ namespace DX12Native
 		std::array<uint32_t, 3> size{};
 	};
 
-	// World-space cluster preparation; only completed compatible grids are exposed.
+	/** @brief Prepares world-space light clusters and exposes only completed compatible grids. */
 	class NativeClusters
 	{
 	public:
+		/** @brief Stops the preparation worker and releases cluster resources. */
 		~NativeClusters();
 
-		// Offer an immutable scene membership; GPU completion schedules further batches.
+		/** @brief Offers an immutable scene membership for cluster preparation. */
 		void Request(std::shared_ptr<const NativeLLF::Frame> inventory);
-		// Nonblocking acquisition for the current ordered inventory.
+		/** @brief Acquires the published cluster resource without blocking. */
 		bool Acquire(uint32_t frame, const NativeLLF::Frame& inventory, uint32_t* size);
+		/** @brief Returns the cluster shader resource view for a frame. */
 		ID3D11ShaderResourceView* Get(uint32_t frame) const;
+		/** @brief Returns the cluster consumer metadata for a frame. */
 		std::array<uint32_t, 12> GetConsumerMetadata(uint32_t frame) const;
+		/** @brief Returns the completed cluster resource for an inventory. */
 		ClusterResource GetCompletedResource(const NativeLLF::Frame& inventory) const;
+		/** @brief Stops preparation and clears published clusters. */
 		void Reset();
+		/** @brief Returns diagnostic cluster status JSON. */
 		json GetStatus() const;
 
 	private:

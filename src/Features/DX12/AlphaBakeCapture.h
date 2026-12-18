@@ -11,6 +11,7 @@
 
 namespace DX12
 {
+	/** @brief Captures alpha-test material parameters for a drawn geometry when baking is possible. */
 	inline std::optional<AlphaBakeMaterial> CaptureAlphaBakeMaterial(const RE::NiAlphaProperty& alpha,
 		const RE::BSLightingShaderMaterialBase& material, RE::BSGraphics::VertexDesc desc)
 	{

@@ -5,30 +5,34 @@
 
 namespace DX12
 {
+	/** @brief Maximum preparation worker restart attempts. */
 	inline constexpr uint32_t kMaxPreparationWorkerRestarts = 3;
 
+	/** @brief Reports whether a worker can accept another outstanding request. */
 	constexpr bool PreparationWorkerAcceptsRequest(unsigned capacity, std::size_t outstanding)
 	{
 		return outstanding < capacity;
 	}
 
+	/** @brief Reports whether another preparation worker restart is allowed. */
 	constexpr bool CanRestartPreparationWorker(uint32_t attempts)
 	{
 		return attempts < kMaxPreparationWorkerRestarts;
 	}
 
-	// Consolidation describes residency, not light inventory, spatial extent or complete material coverage.
+	/** @brief Reports whether a requested, enumerated interior may be consolidated. */
 	constexpr bool CanConsolidateInterior(bool requested, bool enumerated, bool memoryDeferred)
 	{
 		return requested && enumerated && !memoryDeferred;
 	}
 
+	/** @brief Reports whether consolidation headroom improved by at least ten percent. */
 	constexpr bool ConsolidationHeadroomImproved(uint64_t current, uint64_t previous)
 	{
 		return current > previous && current - previous >= (previous / 10u ? previous / 10u : 1u);
 	}
 
-	// Only a non-truncated whole-interior result can seed subdivided requests.
+	/** @brief Reports whether an untruncated whole-interior result can seed subdivided requests. */
 	constexpr bool CanReuseWholeInterior(bool attempted, bool consolidated, bool validated, bool enumerated,
 		bool budgetExceeded, bool captureBudgetExceeded, bool rejectedLights, bool allEligibleExtracted)
 	{
@@ -36,6 +40,7 @@ namespace DX12
 		       !captureBudgetExceeded && !rejectedLights && allEligibleExtracted;
 	}
 
+	/** @brief Classification of one tile preparation result. */
 	enum class TilePreparationOutcome
 	{
 		Retry,
@@ -45,7 +50,7 @@ namespace DX12
 		EmptyPartial
 	};
 
-	// A finished empty enumeration is terminal, but only complete coverage proves emptiness.
+	/** @brief Classifies a tile preparation result from validation, enumeration and content state. */
 	constexpr TilePreparationOutcome ClassifyTilePreparation(bool validated, bool enumerated, bool complete, bool hasContent)
 	{
 		if (!validated)

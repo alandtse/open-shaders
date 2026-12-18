@@ -23,10 +23,10 @@ namespace NativeLLF
 namespace DX12Native
 {
 	struct CharacterCasterFrame;
-	// Shared CPU-side limit for prepared lights submitted to the native shadow RayQuery.
+	/** @brief Shared CPU-side limit for prepared lights submitted to the native shadow RayQuery. */
 	inline constexpr uint32_t kMaxShadowLights = DX12::kMaxPreparedLights;
 
-	// Shadow dispatch controls.
+	/** @brief Controls for one native shadow visibility dispatch. */
 	struct ShadowTraceControls
 	{
 		uint32_t viewportWidth = 0, viewportHeight = 0;
@@ -40,12 +40,17 @@ namespace DX12Native
 		bool diagnosticOverlay = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;
 
+		/** @brief Reports whether static guides participate in this dispatch. */
 		bool UsesStaticGuides() const { return staticLightGuides && diagnosticGeometryMask == 0xffu; }
 	};
 
+	/** @brief Edge length in pixels of the shadow diagnostic capture. */
 	inline constexpr uint32_t kShadowDiagnosticAxis = 128;
+	/** @brief RGBA words of one shadow diagnostic sample. */
 	using ShadowDiagnosticPixel = std::array<uint32_t, 4>;
+	/** @brief Bytes of the shadow diagnostic GPU buffer. */
 	inline constexpr uint64_t kShadowDiagnosticBytes = uint64_t(kShadowDiagnosticAxis) * kShadowDiagnosticAxis * sizeof(ShadowDiagnosticPixel);
+	/** @brief Completed shadow diagnostic capture. */
 	struct ShadowDiagnosticSnapshot
 	{
 		uint32_t frame = 0, scope = 0, width = 0, height = 0, stride = 0;
@@ -55,7 +60,7 @@ namespace DX12Native
 		std::vector<ShadowDiagnosticPixel> samples;
 	};
 
-	// Visibility publication and inputs retained until fence retirement.
+	/** @brief Visibility publication and inputs retained until fence retirement. */
 	struct ShadowMaskFrame
 	{
 		std::shared_ptr<const TopLevel> scene;
@@ -93,10 +98,11 @@ namespace DX12Native
 		uint32_t visibilityLightCount = 0;
 	};
 
-	// Native DXR 1.1 visibility dispatch.
+	/** @brief Dispatches native DXR 1.1 primary shadow visibility queries. */
 	class ShadowMaskTrace
 	{
 	public:
+		/** @brief Result classification of a shadow visibility dispatch. */
 		enum class Outcome : uint8_t
 		{
 			None,
@@ -109,33 +115,45 @@ namespace DX12Native
 			Failed,
 			Dispatched
 		};
+		/** @brief Returns the outcome of the last dispatch. */
 		Outcome LastOutcome() const { return lastOutcome.load(std::memory_order_relaxed); }
+		/** @brief Returns the light count of the last dispatch. */
 		uint32_t LastLightCount() const { return lastLightCount.load(std::memory_order_relaxed); }
+		/** @brief Records a skipped dispatch outcome and clears the light count. */
 		void ReportSkipped(Outcome outcome)
 		{
 			lastLightCount.store(0, std::memory_order_relaxed);
 			lastOutcome.store(outcome, std::memory_order_relaxed);
 		}
+		/** @brief Stops asynchronous work and releases slots. */
 		~ShadowMaskTrace();
-		// Release completed, unborrowed inputs before the next primary trace.
+		/** @brief Releases completed, unborrowed inputs before the next primary trace. */
 		void BeginFrame(uint32_t frame);
-		// Prepare immutable pipeline state on the native CPU executor.
+		/** @brief Prepares immutable pipeline state on the native CPU executor. */
 		void Prepare(const GraphicsBackend& requested, uint32_t width = 0, uint32_t height = 0,
 			std::shared_ptr<const NativeLLF::Frame> inventory = {}, uint32_t frame = 0);
+		/** @brief Prepares static visibility guides for the current scene and inventory. */
 		void PrewarmStaticGuides(const GraphicsBackend&, std::shared_ptr<const TopLevel>, std::shared_ptr<const NativeLLF::Frame>, uint32_t frame, const ShadowTraceControls&);
+		/** @brief Reports whether a visibility offer exists for a frame. */
 		bool HasOffer(uint32_t frame) const;
+		/** @brief Reports whether the given camera and viewport match the prepared offer. */
 		bool Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const;
+		/** @brief Discards the prepared visibility slot for a frame. */
 		void Discard(uint32_t frame);
-		// Poll at producer hooks, join CPU command submission only at consumption or reset.
+		/** @brief Polls or joins pending command submission at consumption or reset. */
 		void FinishPending(bool wait);
+		/** @brief Submits the native shadow visibility dispatch for a frame. */
 		void Dispatch(const GraphicsBackend& backend, const globals::FrameBuffer& camera,
 			std::shared_ptr<const TopLevel> scene, std::shared_ptr<const NativeLLF::Frame> inventory,
 			uint32_t frame, const ShadowTraceControls& controls);
+		/** @brief Returns the published shadow mask frame for a frame. */
 		std::shared_ptr<const ShadowMaskFrame> Get(uint32_t frame) const
 		{
 			return current && current->frame == frame ? current : nullptr;
 		}
+		/** @brief Returns the completed diagnostic capture when available. */
 		const std::optional<ShadowDiagnosticSnapshot>& GetDiagnostic() const { return diagnosticSnapshot; }
+		/** @brief Stops pending work and clears published state. */
 		void Reset()
 		{
 			FinishPending(true);

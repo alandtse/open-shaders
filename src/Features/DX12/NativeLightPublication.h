@@ -7,11 +7,14 @@
 
 namespace DX12Native
 {
+	/** @brief Default observation interval in frames for native lights. */
 	inline constexpr uint32_t kDefaultLightObservationFrames = 30;
+	/** @brief Maximum observation interval in frames for native lights. */
 	inline constexpr uint32_t kMaxLightObservationFrames = 120;
+	/** @brief Packed light records stored per emitter. */
 	inline constexpr uint32_t kLightRecordsPerEmitter = 4;
 
-	// Applied governor pressure gradually extends spatial regrouping cadence without hiding membership changes.
+	/** @brief Extends the light observation interval under applied governor pressure. */
 	inline uint32_t AdaptiveLightObservationInterval(uint32_t base, double pressure)
 	{
 		base = std::clamp(base, 1u, kMaxLightObservationFrames);
@@ -20,22 +23,25 @@ namespace DX12Native
 		const double scale = 1.0 + 3.0 * std::clamp(pressure, 0.0, 8.0) / 8.0;
 		return std::min(kMaxLightObservationFrames, static_cast<uint32_t>(std::lround(double(base) * scale)));
 	}
+	/** @brief Packed per-emitter records for the RayQuery ABI. */
 	using PackedNativeLight = std::array<std::array<float, 4>, kLightRecordsPerEmitter>;
 
+	/** @brief Spatial settings controlling native light consolidation. */
 	struct NativeLightSettings
 	{
 		uint32_t unify = kDefaultRuntimeUnificationRadius;
 		uint32_t exclude = kDefaultPreparedExclusionRadius;
+		/** @brief Compares two native light settings. */
 		bool operator==(const NativeLightSettings&) const = default;
 	};
 
-	// Frame-wrap-safe periodic observation; zero is sanitized to one.
+	/** @brief Reports whether a native light observation is due at the given frame. */
 	constexpr bool NativeLightObservationDue(uint32_t frame, uint32_t previous, uint32_t interval)
 	{
 		return uint32_t(frame - previous) >= std::clamp(interval, 1u, kMaxLightObservationFrames);
 	}
 
-	// RayQuery t2 ABI: position, emission, cone and represented emitter count.
+	/** @brief Packs one emitter into the RayQuery light record layout. */
 	template <class Light>
 	PackedNativeLight PackNativeLight(const Light& light)
 	{

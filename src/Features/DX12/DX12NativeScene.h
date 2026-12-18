@@ -18,7 +18,7 @@
 
 namespace DX12Native
 {
-	// Flat world-camera snapshot copied from CommonLib's typed camera table for native scene publication.
+	/** @brief Flat world-camera snapshot copied from the engine camera table. */
 	struct CameraStateEntry
 	{
 		RE::BSGraphics::ViewData viewData;
@@ -27,35 +27,51 @@ namespace DX12Native
 		bool useJitter;
 	};
 
+	/** @brief Reads an engine camera state entry into a flat snapshot. */
 	[[nodiscard]] std::optional<CameraStateEntry> ReadCameraStateEntry(RE::BSGraphics::CameraStateData& entry, bool jittered);
+	/** @brief Returns the current world camera state entry when available. */
 	[[nodiscard]] std::optional<CameraStateEntry> GetWorldCameraStateEntry();
 
-	// Rebuild the world camera constants independently of the current render view.
+	/** @brief Builds world camera constants from a camera state entry. */
 	[[nodiscard]] globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry& entry);
 }
 
-// Native primary DXR receiver and per-light surface visibility.
+/** @brief Publishes the native scene and dispatches primary DXR visibility. */
 struct DX12NativeScene final
 {
+	/** @brief Draws native scene settings. */
 	void DrawSettings();
+	/** @brief Draws developer-only native scene diagnostics. */
 	void DrawDevSettings();
+	/** @brief Reports whether RT shadow overdrive is enabled. */
 	bool RTShadowsOverdrive() const { return rtShadowsOverdrive.load(std::memory_order_relaxed); }
+	/** @brief Returns the native light spatial settings. */
 	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load() }; }
+	/** @brief Returns the light observation interval in frames. */
 	uint32_t NativeLLFObservationInterval() const;
+	/** @brief Returns diagnostic native scene status JSON. */
 	json GetStatus() const;
+	/** @brief Reports whether a geometry is present in the published TLAS. */
 	bool CasterInTlas(RE::BSGeometry& geometry) const;
+	/** @brief Records caster coverage counts for a geometry. */
 	void AuditCasterCoverage(RE::BSGeometry& geometry) const;
+	/** @brief Returns the current published top-level acceleration structure. */
 	std::shared_ptr<const DX12Native::TopLevel> GetPublishedScene() const { return runtime ? runtime->acceleration.GetScene() : nullptr; }
-	// Native scene work follows boot-latched NativeLLF ownership.
+	/** @brief Reports whether native scene work is enabled. */
 	bool AllowsNativeSceneWork() const;
+	/** @brief Draws the native scene diagnostic overlay. */
 	void DrawOverlay();
+	/** @brief Reports whether the native scene overlay is visible. */
 	bool IsOverlayVisible() const;
+	/** @brief Returns a render-pass observer for rigid caster observation. */
 	std::function<void()> OnRenderPassBegin(const RE::BSRenderPass* pass);
+	/** @brief Prepares native scene work before shadow maps. */
 	void PreShadowMaps();
-	// Prepares a loading destination through the same acceleration worker without scene ownership.
+	/** @brief Prepares a loading destination through the acceleration worker. */
 	void PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid);
-	// Retires a whole-cell build when it cannot fit the current DXGI budget.
+	/** @brief Reports whether a whole-cell build was deferred for budget. */
 	bool IsWholeCellBudgetDeferred(uint64_t revision) const { return runtime && runtime->acceleration.WholeCellBudgetDeferred(revision); }
+	/** @brief Retires a budget-deferred whole-cell build. */
 	bool RetireBudgetDeferredWholeCell(uint64_t revision)
 	{
 		if (!IsWholeCellBudgetDeferred(revision))
@@ -65,27 +81,39 @@ struct DX12NativeScene final
 		shadowLightScope.store(0, std::memory_order_release);
 		return true;
 	}
-	// Forgets a drawn shape so its next draw captures it again.
+	/** @brief Forgets a drawn shape so its next draw captures it again. */
 	void RejectRuntimeGeometry(uintptr_t object)
 	{
 		if (runtime)
 			runtime->geometryCapture.Reject(object);
 	}
+	/** @brief Loads native scene settings. */
 	void LoadSettings(json& a_input);
+	/** @brief Saves native scene settings. */
 	static void SaveSettings(json& output, const DX12NativeScene* instance);
+	/** @brief Dispatches visibility after opaque rendering. */
 	void OnOpaqueRasterReady();
+	/** @brief Installs post-load camera hooks. */
 	void PostPostLoad();
+	/** @brief Prewarms native resources when frame jitter is ready. */
 	void OnFrameJitterReady();
+	/** @brief Records a built world camera entry. */
 	void OnWorldCameraBuilt(const DX12Native::CameraStateEntry& entry, bool jittered);
+	/** @brief Advances native producers once the world camera is published. */
 	void OnWorldCameraPublished();
-	// Frame-wide policy established before SCM scheduling.
+	/** @brief Reports whether the native frame is ready for dispatch. */
 	bool IsNativeFrameReady() const;
+	/** @brief Tracks loading menu transitions. */
 	void OnLoadingMenuEvent(bool opening);
+	/** @brief Applies pending loading resets at scene transitions. */
 	void OnSceneTransitionReset(bool a_opening);
+	/** @brief Releases native scene state when native DX12 stops. */
 	void OnRuntimeDisabled();
-	// Submit once the world camera and ordered light inventory are available.
+	/** @brief Dispatches primary native visibility for the current frame. */
 	void DispatchNativeVisibility(bool finalConsumer = false);
+	/** @brief Binds published native visibility for consumers. */
 	void BindNativeVisibility(uint32_t frame, bool worldConsumer = false);
+	/** @brief Returns the shadow slot index for a light in a frame. */
 	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index, const NativeLLF::Frame* pinned = nullptr) const;
 
 private:
@@ -96,6 +124,7 @@ private:
 	void ApplyPendingLoadingReset();
 	void ResetNativeFrameState();
 	std::optional<GraphicsBackend> backend, shadowBackend;
+	std::string shadowBackendFailure;
 	bool EnsureShadowBackend();
 	bool CanPrepareNativeFrame() const;
 	void PrepareNativeFrame();

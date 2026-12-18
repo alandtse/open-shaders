@@ -13,11 +13,13 @@
 
 namespace DX12
 {
+	/** @brief Reports whether two geometry components are finite and within tolerance. */
 	inline bool EquivalentGeometryComponent(float a, float b)
 	{
 		return std::isfinite(a) && std::isfinite(b) && std::abs(a - b) <= 0.01f;
 	}
 
+	/** @brief Reports whether two tile arrays hold the same prepared shapes. */
 	template <class Tiles>
 	bool SamePreparedShapes(const Tiles& a, const Tiles& b)
 	{
@@ -34,7 +36,7 @@ namespace DX12
 		return true;
 	}
 
-	// Allocation-free fallback preserves the first nonzero identity in residency order.
+	/** @brief Reports whether a shape matches the first canonical prepared shape in residency order. */
 	template <class Tiles, class Shape, class Equivalent>
 	bool CanonicalPreparedMatch(const Tiles& tiles, const Shape& shape, Equivalent equivalent)
 	{
@@ -68,8 +70,7 @@ namespace DX12
 		return false;
 	}
 
-	// Immutable residency lookup; topology is exact, equivalence keeps its tolerance. TopologyKey maps a shape to its key and names
-	// that key's Hash.
+	/** @brief Indexes prepared shapes by topology key for equivalence lookups. */
 	template <class Tiles, class TopologyKey, class Equivalent>
 	class PreparedShapeIndex
 	{
@@ -107,10 +108,10 @@ namespace DX12
 		}
 
 	public:
+		/** @brief Creates an index over the given resident tiles. */
 		explicit PreparedShapeIndex(const Tiles& resident) : tiles(resident) {}
 
-		// The prepared shape that covers this one, null when none does; nullopt permits the original scan on allocation failure,
-		// without changing coverage.
+		/** @brief Returns the prepared shape covering the given shape, or nullopt on allocation failure. */
 		std::optional<Pointer> Find(const Shape& shape) const noexcept
 		{
 			try {
@@ -125,7 +126,7 @@ namespace DX12
 			}
 		}
 
-		// Whether a shape Find returned for an earlier grid still stands in this one.
+		/** @brief Reports whether a prepared shape from an earlier grid still stands in this grid. */
 		bool Holds(const Shape* prepared) const noexcept
 		{
 			try {

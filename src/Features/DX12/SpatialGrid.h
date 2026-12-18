@@ -9,33 +9,46 @@
 
 namespace DX12
 {
+	/** @brief Smallest selectable subcell size in game units. */
 	inline constexpr uint32_t kMinSubcellSize = 4096;
+	/** @brief Largest selectable subcell size in game units. */
 	inline constexpr uint32_t kMaxSubcellSize = 16384;
+	/** @brief Increment between selectable subcell sizes. */
 	inline constexpr uint32_t kSubcellSizeStep = 2048;
+	/** @brief Selectable subcell sizes. */
 	inline constexpr auto kSubcellSizes = [] {
 		std::array<uint32_t, (kMaxSubcellSize - kMinSubcellSize) / kSubcellSizeStep + 1> sizes{};
 		for (size_t i = 0; i < sizes.size(); ++i)
 			sizes[i] = kMinSubcellSize + static_cast<uint32_t>(i) * kSubcellSizeStep;
 		return sizes;
 	}();
+	/** @brief Active grid radius in subcells. */
 	inline constexpr int kGridRadius = 1;
+	/** @brief Active grid width in subcells per axis. */
 	inline constexpr int kGridDiameter = 2 * kGridRadius + 1;
+	/** @brief Number of active subcells. */
 	inline constexpr size_t kGridCapacity = kGridDiameter * kGridDiameter;
+	/** @brief Predictive ring radius in subcells. */
 	inline constexpr int kPredictiveRadius = kGridRadius + 1;
+	/** @brief Predictive grid width in subcells per axis. */
 	inline constexpr int kPredictiveDiameter = 2 * kPredictiveRadius + 1;
+	/** @brief Number of predictive ring subcells. */
 	inline constexpr size_t kPredictiveCapacity = kPredictiveDiameter * kPredictiveDiameter - kGridCapacity;
+	/** @brief Number of corner subcells in the predictive ring. */
 	inline constexpr size_t kPredictiveCornerCount = 4;
+	/** @brief Number of side subcells in the predictive ring. */
 	inline constexpr size_t kPredictiveSideCount = kPredictiveCapacity - kPredictiveCornerCount;
 
-	// Identifies one runtime subcell, independent of any on-disk cache.
+	/** @brief Identifies one runtime subcell, independent of any on-disk cache. */
 	struct SubcellKey
 	{
 		uint32_t scope = 0;
 		int64_t x = 0, y = 0;
+		/** @brief Compares two subcell keys. */
 		bool operator==(const SubcellKey&) const = default;
 	};
 
-	// Returns the containing tile even for negative game coordinates.
+	/** @brief Returns the subcell coordinate containing a position even for negative coordinates. */
 	inline std::optional<int64_t> Coordinate(double position, uint32_t size)
 	{
 		if (!std::isfinite(position) || !std::ranges::contains(kSubcellSizes, size))
@@ -47,7 +60,7 @@ namespace DX12
 		return int64_t(result);
 	}
 
-	// Calculates the nine live tiles around the player, closest first.
+	/** @brief Calculates the nine active subcells around a point, closest first. */
 	inline std::optional<std::array<SubcellKey, kGridCapacity>> Neighborhood(uint32_t scope, uint32_t size, double x, double y)
 	{
 		const auto centerX = Coordinate(x, size), centerY = Coordinate(y, size);
@@ -66,7 +79,7 @@ namespace DX12
 		return tiles;
 	}
 
-	// Preparation-only 5x5 outer ring. First twelve are sides, final four are corners.
+	/** @brief Calculates the outer predictive ring around a point. */
 	inline std::optional<std::array<SubcellKey, kPredictiveCapacity>> PredictiveNeighborhood(
 		uint32_t scope, uint32_t size, double x, double y)
 	{
@@ -86,6 +99,7 @@ namespace DX12
 		return tiles;
 	}
 
+	/** @brief One tile in a loading preparation order. */
 	struct LoadingTileRequest
 	{
 		SubcellKey key;
@@ -93,7 +107,7 @@ namespace DX12
 		bool corner = false;
 	};
 
-	// Uses neutral movement and the existing active/sides/corners hierarchy for a queued destination.
+	/** @brief Orders active and predictive tiles for preparation at a queued destination. */
 	inline std::optional<std::array<LoadingTileRequest, kGridCapacity + kPredictiveCapacity>> LoadingPreparationOrder(
 		uint32_t scope, uint32_t size, double x, double y)
 	{

@@ -9,26 +9,31 @@
 
 namespace DX12
 {
+	/** @brief Execution phase that owns an engine request. */
 	enum class EnginePhase : uint8_t
 	{
 		Game,
 		Render
 	};
+	/** @brief Engine-side operations that cross the request boundary. */
 	enum class EngineOperation : uint8_t
 	{
 		RetireSceneModels,
 		PublishPreparedScene
 	};
 
+	/** @brief Identity and phase key of an engine request. */
 	struct EngineRequestKey
 	{
 		uint64_t owner = 0, revision = 0, identity = 0;
 		uint32_t scope = 0;
 		EnginePhase phase = EnginePhase::Game;
 		EngineOperation operation = EngineOperation::RetireSceneModels;
+		/** @brief Compares two engine request keys. */
 		bool operator==(const EngineRequestKey&) const = default;
 	};
 
+	/** @brief Queued engine request with priority and deadline. */
 	struct EngineRequest
 	{
 		EngineRequestKey key;
@@ -36,17 +41,19 @@ namespace DX12
 		uint64_t deadline = UINT64_MAX;
 	};
 
+	/** @brief Counters describing engine request queue activity. */
 	struct EngineRequestStats
 	{
 		uint64_t submitted = 0, coalesced = 0, rejected = 0, consumed = 0, canceled = 0;
 		size_t pending = 0;
 	};
 
-	// Only value requests cross the boundary; the owning phase resolves identities and validates revisions before touching the engine.
+	/** @brief Bounded thread-safe queue of engine-phase requests. */
 	template <size_t Capacity = 64>
 	class EngineRequestQueue
 	{
 	public:
+		/** @brief Adds or coalesces an engine request and reports whether it was accepted. */
 		bool Request(EngineRequest request)
 		{
 			std::scoped_lock lock(mutex);
@@ -72,6 +79,7 @@ namespace DX12
 			return true;
 		}
 
+		/** @brief Removes the highest-priority matching request for an owner. */
 		std::optional<EngineRequest> Take(uint64_t owner, EnginePhase phase, std::optional<EngineOperation> operation = {})
 		{
 			std::scoped_lock lock(mutex);
@@ -94,6 +102,7 @@ namespace DX12
 			return result;
 		}
 
+		/** @brief Removes all pending requests owned by an owner. */
 		void CancelOwner(uint64_t owner)
 		{
 			std::scoped_lock lock(mutex);
@@ -107,6 +116,7 @@ namespace DX12
 			count = kept;
 		}
 
+		/** @brief Returns a copy of the queue counters and pending count. */
 		EngineRequestStats Snapshot() const
 		{
 			std::scoped_lock lock(mutex);

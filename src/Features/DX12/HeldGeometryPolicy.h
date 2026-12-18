@@ -10,7 +10,7 @@
 
 namespace DX12Native
 {
-	// Exact drawn-shape identity, pose and size.
+	/** @brief Identity, pose and size of one drawn shape held by the capture cache. */
 	struct HeldGeometryKey
 	{
 		uintptr_t object = 0;
@@ -22,10 +22,11 @@ namespace DX12Native
 		std::array<uintptr_t, 4> sourceIdentities{};
 		uint32_t stride = 0;
 
+		/** @brief Compares two held geometry keys. */
 		bool operator==(const HeldGeometryKey&) const noexcept = default;
 	};
 
-	// Builds the key of a drawn shape from values already in hand: no string, lock or lookup.
+	/** @brief Builds a held geometry key from values already available at the call site. */
 	inline HeldGeometryKey MakeHeldGeometryKey(uintptr_t a_object, uintptr_t a_name, const std::array<float, 13>& a_pose, uint32_t a_vertexCount, uint32_t a_triangleCount, uint8_t participation = 3,
 		std::array<uintptr_t, 4> sourceIdentities = {}, uint32_t stride = 0) noexcept
 	{
@@ -35,9 +36,10 @@ namespace DX12Native
 		return key;
 	}
 
-	// Hash only selects a bucket; equality compares the full key.
+	/** @brief Hashes held geometry keys for bucket selection. */
 	struct HeldGeometryKeyHash
 	{
+		/** @brief Hashes all fields of a held geometry key. */
 		size_t operator()(const HeldGeometryKey& a_key) const noexcept
 		{
 			uint64_t hash = Util::kFnv1a64Basis;
@@ -54,7 +56,7 @@ namespace DX12Native
 		}
 	};
 
-	// Hold validity is scoped to the capture epoch and grid.
+	/** @brief Capture epoch and grid scope that qualifies held keys. */
 	struct HeldGeometryScope
 	{
 		uint64_t epoch = 0;
@@ -64,19 +66,23 @@ namespace DX12Native
 		uint32_t size = 0;
 		bool wholeCell = false;
 
+		/** @brief Compares two held geometry scopes. */
 		bool operator==(const HeldGeometryScope&) const noexcept = default;
 	};
 
-	// Thread-local bounded held-key cache.
+	/** @brief Thread-local bounded cache of held geometry keys. */
 	class HeldGeometryCache
 	{
 	public:
+		/** @brief Number of cache sets. */
 		static constexpr size_t kSets = 4096;
+		/** @brief Ways per cache set. */
 		static constexpr size_t kWays = 4;
 
+		/** @brief Returns the cache set for a key. */
 		[[nodiscard]] static size_t SetOf(const HeldGeometryKey& a_key) noexcept { return HeldGeometryKeyHash{}(a_key) & (kSets - 1); }
 
-		// Exact held-key lookup; scope changes invalidate sets lazily.
+		/** @brief Reports whether a key is held under the scope and optional prepared revision. */
 		[[nodiscard]] bool Holds(const HeldGeometryKey& a_key, const HeldGeometryScope& a_scope, uint64_t preparedRevision = 0)
 		{
 			if (sets.empty() || a_scope != scope) {
@@ -92,7 +98,7 @@ namespace DX12Native
 			return false;
 		}
 
-		// Record a held key, replacing a slot when its set is full.
+		/** @brief Records a held key, replacing a slot when its set is full. */
 		void Remember(const HeldGeometryKey& a_key, const HeldGeometryScope& a_scope, uint64_t preparedRevision = 0)
 		{
 			if (!a_key.object)
