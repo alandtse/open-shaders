@@ -112,6 +112,10 @@ namespace Util
 
 		void Restore(ID3D11DeviceContext* ctx)
 		{
+			// D3D11 drops an SRV if the pass still has the same subresource bound for writing.
+			ctx->OMSetRenderTargets(kMaxRTVs, omRTVs, omDSV);
+			ctx->CSSetUnorderedAccessViews(0, csUAVCount, csUAVs, nullptr);
+
 			ctx->IASetInputLayout(iaInputLayout);
 			ctx->IASetPrimitiveTopology(iaTopology);
 			ctx->IASetVertexBuffers(0, kMaxVBs, iaVertexBuffers, iaVBStrides, iaVBOffsets);
@@ -131,7 +135,6 @@ namespace Util
 			ctx->PSSetShaderResources(0, kMaxSRVs, psSRVs);
 			ctx->PSSetSamplers(0, kMaxSamplers, psSamplers);
 
-			ctx->OMSetRenderTargets(kMaxRTVs, omRTVs, omDSV);
 			ctx->OMSetBlendState(omBlendState, omBlendFactor, omSampleMask);
 			ctx->OMSetDepthStencilState(omDepthStencilState, omStencilRef);
 
@@ -139,7 +142,6 @@ namespace Util
 			ctx->CSSetConstantBuffers(0, kMaxCBs, csCBs);
 			ctx->CSSetShaderResources(0, kMaxSRVs, csSRVs);
 			ctx->CSSetSamplers(0, kMaxSamplers, csSamplers);
-			ctx->CSSetUnorderedAccessViews(0, csUAVCount, csUAVs, nullptr);
 		}
 
 		void Release()
@@ -264,6 +266,10 @@ namespace Util
 
 		void Restore(ID3D11DeviceContext* ctx)
 		{
+			// D3D11 drops an SRV if the pass still has the same subresource bound for writing.
+			ctx->OMSetRenderTargets(kMaxRTVs, omRTVs, omDSV);
+			ctx->CSSetUnorderedAccessViews(0, 1, &csUAV0, nullptr);
+
 			ctx->IASetInputLayout(iaInputLayout);
 			ctx->IASetPrimitiveTopology(iaTopology);
 			ctx->IASetVertexBuffers(0, 1, &iaVB0, &iaVB0Stride, &iaVB0Offset);
@@ -278,13 +284,11 @@ namespace Util
 			ctx->PSSetSamplers(0, 1, &psSampler0);
 			ctx->PSSetConstantBuffers(0, kPSCBs, psCBs);
 
-			ctx->OMSetRenderTargets(kMaxRTVs, omRTVs, omDSV);
 			ctx->OMSetBlendState(omBlendState, omBlendFactor, omSampleMask);
 			ctx->OMSetDepthStencilState(omDepthStencilState, omStencilRef);
 
 			ctx->CSSetShader(cs, nullptr, 0);
 			ctx->CSSetShaderResources(0, kCSSRVs, csSRVs);
-			ctx->CSSetUnorderedAccessViews(0, 1, &csUAV0, nullptr);
 			ctx->CSSetConstantBuffers(0, kCSCBs, csCBs);
 		}
 

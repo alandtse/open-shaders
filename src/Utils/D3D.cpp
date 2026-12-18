@@ -196,6 +196,11 @@ namespace Util
 		shaderCompileFailures.Clear();
 	}
 
+	std::uint64_t GetShaderCompileFailureGeneration()
+	{
+		return shaderCompileFailures.Generation();
+	}
+
 	winrt::com_ptr<ID3DBlob> CompileShaderBlob(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program)
 	{
 		std::string failureKey = std::format("{}|{}|{}", Util::WStringToString(FilePath), ProgramType, Program);

@@ -165,8 +165,8 @@ void CalculateGI(
 	}
 #endif
 
-	// flip foliage normal
-	if (dot(viewVec, pixCenterPos) > 0)
+	// Face the receiver towards the camera, as for radiance samples
+	if (dot(viewspaceNormal, pixCenterPos) > 0)
 		viewspaceNormal = -viewspaceNormal;
 
 	float visibility = 0;

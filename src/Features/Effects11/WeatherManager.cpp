@@ -45,6 +45,7 @@ void WeatherManager::LoadWeatherList()
 	}
 
 	// Parse section names (null-separated strings)
+	std::vector<char> weatherIDs(bufferSize);
 	const char* ptr = buffer.data();
 	while (*ptr != '\0') {
 		std::string sectionName = ptr;
@@ -63,15 +64,17 @@ void WeatherManager::LoadWeatherList()
 		}
 
 		// Get weather IDs
-		char weatherIDsStr[1024] = {};
-		GetPrivateProfileStringA(sectionName.c_str(), "WeatherIDs", "", weatherIDsStr, 1024, weatherListPathStr.c_str());
-		if (strlen(weatherIDsStr) == 0) {
-			continue;  // Skip entries without weather IDs
+		const DWORD length = GetPrivateProfileStringA(sectionName.c_str(), "WeatherIDs", "", weatherIDs.data(), bufferSize, weatherListPathStr.c_str());
+		if (length == 0)
+			continue;
+		if (length == bufferSize - 1) {
+			logger::warn("[WeatherManager] WeatherIDs too long in {}", sectionName);
+			continue;
 		}
 
 		WeatherEntry entry;
 		entry.fileName = fileName;
-		auto parsed = WeatherIDParser::Parse(weatherIDsStr);
+		auto parsed = WeatherIDParser::Parse(weatherIDs.data());
 		for (auto weatherID : parsed.weatherIDs) {
 			weatherID &= LocalFormIDMask;
 			if (weatherID != 0)
@@ -81,17 +84,23 @@ void WeatherManager::LoadWeatherList()
 			logger::warn("[WeatherManager] Failed to parse weather ID '{}': {}", token, error);
 		}
 
-		// Load the weather file through SettingManager once for all associated IDs
+		weatherEntries[sectionName] = std::move(entry);
+		for (uint32_t weatherID : weatherEntries[sectionName].weatherIDs) {
+			weatherIDMap[weatherID] = sectionName;
+		}
+	}
+
+	// Keep the last section for each ID in the lists used by settings, effects and saves.
+	for (auto& [sectionName, entry] : weatherEntries) {
+		std::erase_if(entry.weatherIDs, [&](uint32_t id) { return weatherIDMap.at(id) != sectionName; });
+		if (entry.weatherIDs.empty())
+			continue;
+
 		std::filesystem::path weatherFilePath = PresetManager::GetSingleton().GetENBSeriesPath() / entry.fileName;
 		if (std::filesystem::exists(weatherFilePath)) {
 			SettingManager::GetSingleton().LoadWeatherSettings(entry.weatherIDs, weatherFilePath.string());
 		} else {
 			logger::warn("[WeatherManager] Weather file not found: {}", weatherFilePath.string());
-		}
-
-		weatherEntries[sectionName] = std::move(entry);
-		for (uint32_t weatherID : weatherEntries[sectionName].weatherIDs) {
-			weatherIDMap[weatherID] = sectionName;
 		}
 	}
 }

@@ -146,6 +146,11 @@ public:
 
 	// cached variables
 	std::atomic_bool queuedResetSkylighting{ true };
+	uint32_t interiorFrames = 0;
+	static constexpr uint32_t kReleaseInteriorFrames = 60;
+	bool probeVolumesFailed = false;
+	uint probeVolumesFailFrame = 0;
+	static constexpr uint kProbeVolumeRetryFrames = 300;
 	bool inOcclusion = false;
 	// World height of the probe grid's bottom layer, from the snapped grid origin.
 	float probeGridBottomZ = -FLT_MAX;
@@ -162,6 +167,13 @@ public:
 
 	/** @brief Requests a probe rebuild on the render thread. */
 	void ResetSkylighting();
+	/**
+	 * @brief Creates the probe volumes from the active grid quality when missing and queues a rebuild.
+	 * @return True when the volumes exist. A failed allocation is retried after kProbeVolumeRetryFrames.
+	 */
+	bool EnsureProbeVolumes();
+	/// Frees the probe volumes; nothing samples them inside an interior cell.
+	void ReleaseProbeVolumes();
 
 	std::chrono::time_point<std::chrono::system_clock> lastUpdateTimer = std::chrono::system_clock::now();
 
