@@ -51,17 +51,23 @@ void PhysicalSnow::DrawSettings()
 		option(T("feature.physical_snow.snowbanks", "Wind-driven snowbanks"), snow.snowbanks,
 			T("feature.physical_snow.snowbanks_help", "Wind piles snow against obstacles and in sheltered spots, changing the snow depth."),
 			T("feature.physical_snow.snowbanks_tip", "Requires Wind and a raised snow blanket in Snow Deformation. Turning this off clears the wind-built banks."));
+		UI::SliderFloat(T("feature.physical_snow.simulation_speed", "Simulation speed"), &snow.simulationSpeed,
+			SnowTransport::Options::minSpeed, SnowTransport::Options::maxSpeed, "%.1fx", ImGuiSliderFlags_AlwaysClamp);
+		Util::AddTooltip(T("feature.physical_snow.simulation_speed_tip", "1x is normal. Higher speeds move existing snow faster and can increase GPU load. Snowfall and game time stay the same."));
+		ImGui::TextWrapped("%s", T("feature.physical_snow.simulation_speed_help", "Speeds up wind-driven snowbank buildup and erosion wherever there is loose snow."));
+		ImGui::Spacing();
+
 		option(T("feature.physical_snow.ground_drift", "Blowing ground snow"), snow.groundDrift,
 			T("feature.physical_snow.ground_drift_help", "Flakes and wisps skim across snowy ground. Snowbanks can still form with this off."),
-			T("feature.physical_snow.ground_drift_tip", "Controls the snow you see blowing near your feet. It does not change snow depth."));
+			T("feature.physical_snow.ground_drift_tip", "Controls airborne flakes and wisps near your feet independently of the snowbank switch."));
 		option(T("feature.physical_snow.spindrift", "Roof and rock spindrift"), snow.spindrift,
 			T("feature.physical_snow.spindrift_help", "Gusts lift loose snow from exposed roofs, rocks and ledges."),
 			T("feature.physical_snow.spindrift_tip", "Controls airborne snow from elevated surfaces independently of blowing ground snow."));
 
 		if (ImGui::Button(T("feature.physical_snow.restore_accumulation", "Restore accumulation defaults")))
 			snow = {};
-		Util::AddTooltip(T("feature.physical_snow.restore_accumulation_tip", "Restores the three switches on this tab. Your other Physical Snow settings stay the same."));
-		ImGui::TextWrapped("%s", T("feature.physical_snow.restore_accumulation_help", "Turns all three effects back on."));
+		Util::AddTooltip(T("feature.physical_snow.restore_accumulation_tip", "Resets only the options on this tab."));
+		ImGui::TextWrapped("%s", T("feature.physical_snow.restore_accumulation_help", "Turns all three effects back on and restores normal simulation speed."));
 	}
 	if (page == 2) {
 		if (ScreenSpacePhysicalParticles::DrawParticleCapacity(T("feature.physical_snow.maximum_airborne", "Maximum airborne snow (SSPP)"), settings.maximumParticles))
@@ -82,10 +88,6 @@ void PhysicalSnow::DrawSettings()
 		ImGui::Text(T("feature.physical_snow.requested_emission", "Requested emission: %.0f flakes/s before budget and roof rejection"), SnowfallRate());
 	}
 	if (page == 3) {
-		if (ImGui::TreeNode(T("feature.physical_snow.page_accumulation", "Snow Accumulation"))) {
-			SnowTransport::drawDiagnostics();
-			ImGui::TreePop();
-		}
 		DrawWeatherSettings();
 		const auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 		for (const auto& info : runtime.FeatureInfos())

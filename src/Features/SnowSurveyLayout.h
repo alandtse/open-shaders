@@ -11,20 +11,16 @@ namespace ElevatedSnow
 		float scaleX, scaleY, offsetX, offsetY;
 		float range, bias, blend, accumulation;
 		float minAngle, maxAngle, climateReady, depthReady;
-		float albedoGate, snowGate, size, display;
+		float albedoGate, snowGate, padding[2];
 		float stride, albedoReady, fadeStart, fadeEnd;
 		std::uint32_t fires;
 		float strength, fireScale, pad;
 		float spheres[8][4];
-		float wind[4];
 	};
 	struct Sample
 	{
 		float x, y, z;
 		std::uint32_t kind;
-		float rise, nz, cover, lightness, centrePixels;
-		std::uint32_t zone;
-		float windZ, rawSpeed, localSpeed;
 	};
-	static_assert(sizeof(Params) == 288 && sizeof(Sample) == 52);
+	static_assert(sizeof(Params) == 272 && sizeof(Sample) == 16);
 }

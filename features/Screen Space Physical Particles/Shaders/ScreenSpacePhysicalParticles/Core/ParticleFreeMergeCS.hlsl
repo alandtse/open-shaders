@@ -8,7 +8,6 @@ RWStructuredBuffer<uint4> ParticleMetadata : register(u1);
 RWStructuredBuffer<SSPPParticleAuxState> ParticleAuxiliaryState : register(u2);
 RWStructuredBuffer<uint> Counters : register(u7);
 
-#include "ScreenSpacePhysicalParticles/Core/TransportTrace.hlsli"
 groupshared uint GroupReturnCount;
 groupshared uint GroupFreeBase;
 groupshared uint GroupFreeGranted;
@@ -113,7 +112,6 @@ groupshared uint GroupFeatureCounts[SSPP_MAX_FEATURES];
 			SSPP_INVALID_ID,
 			reference.SlotGeneration);
 
-		STCount(auxiliary.FeaturePayloadID, 10);
 		auxiliary.OwnerFeature = 0u;
 		auxiliary.FeaturePayloadID = 0u;
 		auxiliary.LifecyclePhase = SSPP_LIFECYCLE_FREE;

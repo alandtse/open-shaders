@@ -461,7 +461,6 @@ void PhysicalSnow::DrawParticles(
 	context->VSSetShader(vertexShader.get(), nullptr, 0);
 	context->PSSetShader(pixelShader.get(), nullptr, 0);
 	a_context.DrawInstancedIndirect();
-	SnowTransport::drew();
 	if (terminalStorage && terminalStorage->IsReady()) {
 		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 		context->VSSetShader(terminalVertexShader.get(), nullptr, 0);
@@ -748,7 +747,7 @@ void PhysicalSnow::RegisterUxActions()
 			static_cast<PhysicalSnow*>(feature)->RequestDiagnosticBurst(origin);
 		});
 	FEATURE_QUERY("snowAccumulation",
-		"Return the saved snowbank, ground drift and elevated spindrift switches for Physical Snow.",
+		"Return the saved snowbank simulation speed and the three Physical Snow accumulation switches.",
 		[](const Feature* feature, const json&) -> json {
 			return static_cast<const PhysicalSnow*>(feature)->settings.accumulation.Save();
 		});

@@ -14,7 +14,6 @@ RWStructuredBuffer<uint> Counters : register(u7);
 
 #include "ScreenSpacePhysicalParticles/Core/ParticleVisibility.hlsli"
 
-#include "ScreenSpacePhysicalParticles/Core/TransportTrace.hlsli"
 groupshared uint GroupDestinationCount;
 groupshared uint GroupDestinationBase;
 groupshared uint GroupDestinationGranted;
@@ -194,7 +193,6 @@ void QuarantineParticle(uint particleID)
 			uint destinationIndex = GroupDestinationBase + destinationLocalIndex;
 			if (descriptor.DestinationKind == SSPP_ROUTE_DESTINATION_DYNAMIC) {
 				DynamicDestinationArena[SSPPListAddress(descriptor.DestinationIndex, destinationIndex)] = reference;
-				STCount(ParticleAuxiliaryState[particleID].FeaturePayloadID, 5);
 				ParticleAuxiliaryState[particleID].LifecyclePhase = SSPP_LIFECYCLE_DYNAMIC;
 				ParticleAuxiliaryState[particleID].PersistentListID = SSPP_INVALID_ID;
 			} else {
@@ -210,8 +208,6 @@ void QuarantineParticle(uint particleID)
 			}
 			visibleClass = SSPPVisibleRenderClass(ParticleMetadata[particleID].y,
 				TransitionPositionAge[particleID], TransitionAppearance[particleID]);
-			if (visibleClass != SSPP_INVALID_ID)
-				STCount(ParticleAuxiliaryState[particleID].FeaturePayloadID, 12);
 		} else {
 			InterlockedAdd(GroupListOverflows, 1u);
 			recycleCandidate = true;

@@ -1,9 +1,5 @@
 #include "Features/ElevatedSnowSources.h"
-#include <bit>
-#include "Features/ScreenSpacePhysicalParticles/Utils/SettingsUI.h"
-#include "Features/SnowBankTransition.h"
 #include "Features/SnowDeformation.h"
-#include <fstream>
 namespace SnowTransport
 {
 	using namespace ScreenSpacePhysicalParticles::Core;
@@ -30,26 +26,17 @@ namespace SnowTransport
 
 	static Options options;
 	static bool ready = false, groundReady = false;
-	static bool solidBound = false, waterBound = false;
 	static bool snowing = false, driftActive = false;
 	static constexpr float driftDensity = 1, sensitivity = 1;
 	static float credit = 0, windIntensity = 0;
-	static uint32_t driftOwner = kInvalidRoute, driftTemplate = kInvalidRoute, sequence = 0, patches = 0, misses = 0, rejected = 0;
+	static uint32_t driftOwner = kInvalidRoute, driftTemplate = kInvalidRoute, sequence = 0;
 	static constexpr int driftBudget = 4096;
 	void setSnowing(bool value) { snowing = value; }
-	static float clockTime = 0, nextReport = 0;
+	static float clockTime = 0;
 	static uint32_t worldID = 0, stampFrame = ~0u, renderFrame = ~0u, serial = 0;
-	static void report(const std::string& line)
-	{
-		if (auto dir = logger::log_directory()) {
-			std::ofstream out(*dir / "SnowTransport.log", std::ios::app);
-			out << std::time(nullptr) << " " << line << '\n';
-		}
-	}
 	namespace LocalWind
 	{
 		static constexpr float shelter = 1.f, boost = 1.f, wake = 1.f;
-		static int display = 0;
 		static std::array<float, 4> params()
 		{
 			return { shelter, boost, wake, clockTime };
@@ -58,11 +45,10 @@ namespace SnowTransport
 	namespace Loft
 	{
 		static ElevatedSnow::Cache cache;
-		static bool colour = false;
 		static constexpr float gain = 1;
 		static ElevatedSnow::Flow flow;
 		static constexpr int budget = 2048;
-		static uint32_t feature = kInvalidRoute, kind = kInvalidRoute, queued[2]{}, failed = 0;
+		static uint32_t feature = kInvalidRoute, kind = kInvalidRoute;
 		static bool active = false;
 		static void reset()
 		{
@@ -73,7 +59,10 @@ namespace SnowTransport
 
 	inline float severeSnow(float precipitation, float wind)
 	{
-		auto curve = [](float a) {float v=std::clamp(a,0.f,1.f);return v*v*(3.f-2.f*v); };
+		auto curve = [](float a) {
+			const float v = std::clamp(a, 0.f, 1.f);
+			return v * v * (3.f - 2.f * v);
+		};
 		return curve((precipitation - 2.5f) / 3.5f) * curve((wind - .48f) / .4f);
 	}
 	inline float stormEnvelope(float current, float target, float dt)
@@ -96,36 +85,14 @@ namespace SnowTransport
 		float raw = rain->GetSettingValue(Data::DataID::kParticleDensity).f;
 		return std::isfinite(raw) ? std::clamp(raw, 0.f, 12.f) : 0.f;
 	}
-	static uint32_t telemetry[kTraceWords]{}, drawCalls = 0;
 	static constexpr uint32_t tag = 0x53540300u;
-	void receive(const uint32_t* data) { std::copy_n(data, kTraceWords, telemetry); }
-	void drew() { ++drawCalls; }
-	static void logTrace()
-	{
-		for (unsigned i : { 2u, 4u, 5u }) {
-			const auto* v = telemetry + 16 * i;
-			report(std::format("GPU {} total born={} {}={} {}={} windReject={} routed={} dynamic={} simSteps={} visibleSteps={} expired={} hits={} recycled={} routeFail={} visibleBirth={} {}={} invalid={} oldAge={}",
-				i == 2 ? "drift" : i == 4 ? "loft" :
-											"edge",
-				v[0], i >= 4 ? "noDownwindDrop" : "snowReject", v[1], i >= 4 ? "geometryReject" : "groundReject", v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], i == 4 ? "carriedOverDrop" : "inactive", v[13], v[14], v[15]));
-		}
-		report(std::format("wind shelter={:.2f} boost={:.2f} eddies={:.2f} overlay={}",
-			LocalWind::shelter, LocalWind::boost, LocalWind::wake, LocalWind::display));
-		for (unsigned i = 0; i < 2; ++i) {
-			const auto* w = telemetry + 96 + 8 * i;
-			report(std::format("wind {} total shelterReject={} open={} lee={} covered={} ridge={} corner={} wake={} calm={}",
-				i ? "elevated" : "ground", w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]));
-		}
-		report(std::format("snowDrawCalls={}", drawCalls));
-		drawCalls = 0;
-	}
 	struct Surface
 	{
 		struct alignas(16) Params
 		{
 			float x, y;
 			int bx, by;
-			uint32_t flags, blanket, fine, valid;
+			uint32_t storm, blanket, fine, valid;
 			float cx, cy, scale, bias;
 			float lift, flat, originX, originY;
 			std::array<float, 4> wind{};
@@ -142,7 +109,7 @@ namespace SnowTransport
 			desc.ByteWidth = sizeof(Params);
 			desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 			if (FAILED(globals::d3d::device->CreateBuffer(&desc, nullptr, cb.put())))
-				report("ERROR surface buffer");
+				logger::error("[PhysicalSnow] Failed to initialise surface buffer");
 		}
 	};
 	static Surface surface;
@@ -161,10 +128,8 @@ namespace SnowTransport
 		dc->UpdateSubresource(buffer, 0, nullptr, &surface.params, 0, 0);
 		dc->CSSetConstantBuffers(4, 1, &buffer);
 	}
-	void bind(ID3D11DeviceContext* dc, bool solid, bool water)
+	void bind(ID3D11DeviceContext* dc)
 	{
-		solidBound = solid;
-		waterBound = water;
 		bindWind(dc);
 		if (!surface.cb)
 			return;
@@ -181,7 +146,6 @@ namespace SnowTransport
 		Loft::reset();
 		Loft::feature = Loft::kind = kInvalidRoute;
 		Loft::active = false;
-		report("Snow accumulation session");
 		if (renderClass == kInvalidRoute)
 			return;
 		surface.SetupResources();
@@ -216,10 +180,9 @@ namespace SnowTransport
 		rt.SetCollisionRule(driftProfile, CollisionChannel::kWater, rule);
 		pt.simulationProfile = driftProfile;
 		driftTemplate = rt.RegisterParticleTemplate("SnowTransport.Drift", pt);
-		report(std::format("drift owner={} template={} budget={}", driftOwner, driftTemplate, driftBudget));
 		Loft::feature = rt.RegisterFeature("SnowTransport.Elevated");
 		if (Loft::feature == kInvalidRoute || !rt.SetFeatureLiveParticleBudget(Loft::feature, uint32_t(Loft::budget))) {
-			report("ERROR elevated feature registration");
+			logger::error("[PhysicalSnow] Failed to initialise elevated feature registration");
 			return;
 		}
 		// Quadratic aerodynamic drag plus gravity, with the uncapped overhead field as an extra collider.
@@ -232,14 +195,13 @@ namespace SnowTransport
 		sim.queryPolicy |= uint32_t(CollisionQueryPolicy::kOverheadHeightField);
 		auto elevatedProfile = rt.RegisterSimulationProfile("SnowTransport.Elevated", sim);
 		if (elevatedProfile == kInvalidRoute) {
-			report("ERROR elevated profile registration");
+			logger::error("[PhysicalSnow] Failed to initialise elevated profile registration");
 			return;
 		}
 		rt.SetCollisionRule(elevatedProfile, CollisionChannel::kWorldSolid, rule);
 		rt.SetCollisionRule(elevatedProfile, CollisionChannel::kWater, rule);
 		pt.simulationProfile = elevatedProfile;
 		Loft::kind = rt.RegisterParticleTemplate("SnowTransport.Elevated", pt);
-		report(std::format("elevated owner={} profile={} template={} budget={}", Loft::feature, elevatedProfile, Loft::kind, Loft::budget));
 	}
 	void resetElevated() { Loft::reset(); }
 	void renderer(bool value)
@@ -322,7 +284,6 @@ namespace SnowTransport
 			const float x = centre.x + dist * std::cos(theta), y = centre.y + dist * std::sin(theta);
 			float z = 0;
 			if (!tes->GetLandHeight(RE::NiPoint3(x, y, centre.z), z) || !std::isfinite(z) || std::abs(z - centre.z) > 360.f) {
-				++misses;
 				continue;
 			}
 			BurstRequestGPU r{};
@@ -351,10 +312,7 @@ namespace SnowTransport
 			r.lifetime = { { .74f * driftTime, (1.32f - .14f * blizzard) * driftTime }, uniform, 1 };
 			r.radius = { { .68f * driftSize, 1.37f * driftSize }, uniform, 1 };
 			r.opacity = { { .5f * driftOpacity, .86f * driftOpacity }, uniform, 1 };
-			if (rt.QueueBurst(r))
-				++patches;
-			else
-				++rejected;
+			(void)rt.QueueBurst(r);
 		}
 	}
 	static void advanceLoft(float dt, bool exterior)
@@ -407,8 +365,8 @@ namespace SnowTransport
 			const auto& deck = bank.deck[channel];
 			const unsigned n = unsigned(deck.size());
 			auto& stream = flow.stream[channel];
-			flow.rates[channel] = ElevatedSnow::groupsPerSecond(lip, n, bank.stepUnits, intensity);
-			const unsigned groups = stream.advance(dt, flow.rates[channel], n);
+			const float rate = ElevatedSnow::groupsPerSecond(lip, n, bank.stepUnits, intensity);
+			const unsigned groups = stream.advance(dt, rate, n);
 			for (unsigned group = 0; group < groups; ++group) {
 				const auto& src = deck[stream.next()];
 				const auto& q = src.sample;
@@ -437,75 +395,35 @@ namespace SnowTransport
 				r.shapeParameters.x = blizzard;
 				r.shapeParameters.y = sensitivity;
 				r.shapeParameters.z = power;
-				r.shapeParameters.w = Loft::colour ? 1.f : 0.f;
 				constexpr auto uniform = uint32_t(DistributionType::kUniform);
 				r.initialSpeed = { { 1, 1 }, uint32_t(DistributionType::kConstant), 1 };
 				r.lifetime = { { lip ? 1.2f : .86f, lip ? 2.35f : 1.58f }, uniform, 1 };
 				r.radius = { { 1.05f, 1.95f }, uniform, 1 };
 				r.opacity = { { .58f, .96f }, uniform, 1 };
-				if (rt.QueueBurst(r))
-					++Loft::queued[lip];
-				else
-					++Loft::failed;
+				(void)rt.QueueBurst(r);
 			}
 		}
 	}
 	void tick(float dt)
 	{
-		auto& rt = ParticleRuntime::GetSingleton();
 		const auto frame = globals::state->frameCountAtomic.load();
 		const bool valid = (options.NeedsGround() || options.spindrift) && ready && renderFrame == frame && stampFrame == frame && surface.sampler;
 		if (valid)
 			surface.SetupResources();
 		const bool available = valid && surface.IsReady();
 		surface.params.valid = uint32_t(available);
-		surface.params.flags = 16u;  // Depth-dependent loose snow supply.
 		updateStorm(dt);
 		advanceDrift(dt, available);
 		advanceLoft(dt, ready && renderFrame == frame);
-		surface.params.flags |= uint32_t(std::round(std::clamp(blizzard, 0.f, 1.f) * 255.f)) << 8;
+		surface.params.storm = uint32_t(std::round(std::clamp(blizzard, 0.f, 1.f) * 255.f));
 		if (dt > 0)
 			clockTime += dt;
-		if (clockTime >= nextReport && driftOwner != kInvalidRoute && ScreenSpacePhysicalParticles::SettingsUI::DeveloperMode()) {
-			nextReport = clockTime + 2;
-			logTrace();
-			surveyHealth();
-			report(std::format("redistribute enabled={} frozen={} rate={:.2f} bank={:.1f} erosion={:.2f} capture={:.2f} repose={:.2f} display={} status={}",
-				options.snowbanks, DriftField::freeze, DriftField::rate, DriftField::bank, DriftField::erosion, DriftField::capture, DriftField::repose, DriftField::display, DriftField::status));
-			for (auto& f : rt.FeatureInfos())
-				if (f.id == Loft::feature)
-					report(std::format("elevated active={} colour={} surfaces={} edges={} retained={} isolated={} surfaceBursts={} edgeBursts={} queueFailures={} requested={} granted={} live={} dropped={} clamped={} limit={}",
-						Loft::active, Loft::colour, Loft::cache.deck[0].size(), Loft::cache.deck[1].size(), Loft::cache.retained, Loft::cache.isolated,
-						Loft::queued[0], Loft::queued[1], Loft::failed, f.requestedParticles, f.grantedParticles, f.liveParticles, f.droppedParticles, f.budgetClampedParticles, Loft::budget));
-			report(std::format("flow surfaceGroupsPerSec={:.1f} edgeGroupsPerSec={:.1f} grainsPerSurface={} grainsPerEdge={} carriedOverDrop={}",
-				Loft::flow.rates[0], Loft::flow.rates[1], ElevatedSnow::grains(false, blizzard), ElevatedSnow::grains(true, blizzard), telemetry[4 * 16 + 13]));
-			Loft::queued[0] = Loft::queued[1] = Loft::failed = 0;
-			for (auto& f : rt.FeatureInfos())
-				if (f.id == driftOwner)
-					report(std::format("drift={} solidBound={} waterBound={} windReady={} wind={:.3f} snowing={} density={:.2f} sensitivity={:.2f} patches={} terrainMiss={} failures={} requested={} granted={} live={} dropped={} clamped={} limit={}", driftActive, solidBound, waterBound, ScreenSpacePhysicalParticles::WindField::GetSingleton().Ready(), windIntensity, snowing, driftDensity, sensitivity, patches, misses, rejected, f.requestedParticles, f.grantedParticles, f.liveParticles, f.droppedParticles, f.budgetClampedParticles, driftBudget));
-			solidBound = waterBound = false;
-			patches = misses = rejected = 0;
-		}
 	}
+
 	void configure(const Options& settings)
 	{
 		if (options.snowbanks != settings.snowbanks)
 			DriftField::reset = true;
 		options = settings;
-		if (!ScreenSpacePhysicalParticles::SettingsUI::DeveloperMode()) {
-			DriftField::display = LocalWind::display = Survey::display = 0;
-			DriftField::freeze = false;
-			DriftField::rate = 1.f;
-			Survey::recording = Survey::force = Loft::colour = false;
-		}
-	}
-	void drawDiagnostics()
-	{
-		DriftField::menu();
-		ImGui::Combo("Wind markers", &LocalWind::display, "Off\0Exposed surfaces and roofs\0Ground and under cover\0");
-		ImGui::Checkbox("Colour elevated particles by source", &Loft::colour);
-		surveyMenu();
-		if (ImGui::Button("Log next frame"))
-			nextReport = 0;
 	}
 }

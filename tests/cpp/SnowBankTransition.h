@@ -1,7 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
-// CPU mirror of SnowDeformationBlanketCS for CSV captures and the WARP test.
+// Reference for the snowbank smoothing tests against SnowDeformationBlanketCS.
 // Only filter the signed snow offset. Each undirected pair has equal and
 // opposite weights, bounded by .24 per cardinal link.
 namespace SnowBankTransition

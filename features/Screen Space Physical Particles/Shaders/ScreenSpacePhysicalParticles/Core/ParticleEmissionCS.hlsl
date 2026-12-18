@@ -20,7 +20,7 @@ RWStructuredBuffer<SSPPParticleReference> OutputRouteArena : register(u5);
 RWStructuredBuffer<SSPPParticleAuxState> ParticleAuxiliaryState : register(u6);
 RWStructuredBuffer<uint> Counters : register(u7);
 
-#include "ScreenSpacePhysicalParticles/Core/TransportTrace.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/SnowActivity.hlsli"
 #if defined(SSPP_SNOW_TRANSPORT)
 #	include "PhysicalSnow/SnowTransport.hlsli"
 #	include "PhysicalSnow/SnowPowder.hlsli"
@@ -263,7 +263,6 @@ bool AppendEmissionRoute(uint routeID, SSPPParticleReference reference)
 #if defined(SSPP_SNOW_TRANSPORT)
 		[branch] if (STTagged(request.PayloadID))
 		{
-			STCount(request.PayloadID, 0);
 			uint reason = 14;
 			if (!rejectBirth) {
 				float supplyRoll = SSPPRandom01(request.Seed, ordinal, generation, 51u);
@@ -281,10 +280,8 @@ bool AppendEmissionRoute(uint routeID, SSPPParticleReference reference)
 				variation = SSPPRandom01(request.Seed, ordinal, generation, 47u);
 				STGrainBirth(variation, radius, opacity, transportVelocity);
 			}
-			if (reason != 0) {
-				STCount(request.PayloadID, reason);
+			if (reason != 0)
 				rejectBirth = true;
-			}
 		}
 #endif
 		PositionAge[particleID] = float4(spawnPosition, 0);
@@ -321,7 +318,6 @@ bool AppendEmissionRoute(uint routeID, SSPPParticleReference reference)
 			// Keep side-effecting appends out of short-circuit expressions for FXC.
 			bool routed = AppendEmissionRoute(routeID, reference);
 #if defined(SSPP_SNOW_TRANSPORT)
-			STCount(request.PayloadID, routed ? 4u : 11u);
 			if (routed && request.PayloadID == 0x53540302u)
 				STActivity(spawnPosition.xy, 0u);
 #endif

@@ -145,7 +145,7 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 			radius *= .96 + .10 * life;
 		opacity *= STPowderAlpha(positionAge.w, life);
 	}
-	// Leave contacts, colour diagnostics and ordinary snowfall alone.
+	// Leave contacts and ordinary snowfall alone.
 	bool skyDrift = !terminal && !attached && appearance.w < -1.5 && appearance.w > -2.5 && (DriftStyle >> 31) != 0;
 	bool wisp = skyDrift && STWisp(appearance.z, (DriftStyle >> 12) & 255u);
 	float PowderStretch = (DriftStyle & 4095u) * .001;
@@ -246,7 +246,7 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 	output.Opacity = opacity;
 	output.UV = corner * 0.5f + 0.5f;
 	output.WorldPosition = vertexPosition;
-	output.AtlasIndex = powder ? (appearance.w < -2.5f ? 14u + uint(round(-appearance.w)) : 16u) : min((uint)(appearance.z * (float)(SnowAtlasColumns * SnowAtlasColumns)), SnowAtlasColumns * SnowAtlasColumns - 1u);
+	output.AtlasIndex = powder ? 16u : min((uint)(appearance.z * (float)(SnowAtlasColumns * SnowAtlasColumns)), SnowAtlasColumns * SnowAtlasColumns - 1u);
 	if (skyDrift)
 		output.AtlasIndex = wisp ? 32u : STDriftTile(appearance.z);
 	output.DriftLife = life;
@@ -296,17 +296,6 @@ float4 PSMain(VertexOutput input) :
 	{
 		flake = SnowAtlas.SampleGrad(SnowAtlasSampler, (cell + localUV) * cellStride, uvDx * cellStride, uvDy * cellStride);
 		coverage = saturate(saturate(flake.a * SSPP_SNOW_ATLAS_PEAK_ALPHA_INVERSE) * SnowDensity);
-	}
-	if (input.AtlasIndex >= 17u && !wisp) {
-		float2 q = input.UV * 2 - 1;
-		float disk = saturate(1 - dot(q, q));
-		clip(disk - .04);
-		float3 tint = input.AtlasIndex == 19u ? float3(1, .28, .01) :
-		              input.AtlasIndex == 20u ? float3(1, .02, 1) :
-		              input.AtlasIndex == 22u ? float3(.12, .52, 1) :
-		              input.AtlasIndex == 23u ? float3(1, .075, .42) :
-		                                        float3(1, 1, .02);
-		return float4(tint, saturate(disk * 3));
 	}
 	float alpha = coverage * input.Opacity * (naturalPowder ? 1.0 : SnowOpacity);
 	clip(alpha - (1.0f / 255.0f));

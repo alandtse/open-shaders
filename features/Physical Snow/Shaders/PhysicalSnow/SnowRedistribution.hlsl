@@ -171,7 +171,7 @@ void prepare(int2 slot, out Exchange e)
 	// Wind above the surface supplies a consistent direction in a slow recirculating wake.
 	float2 ref = SSPPSampleWindField(p + float3(0, 0, 192)).xy;
 	float speed = length(air.flow.xy);
-	if (!isfinite(speed) || air.zone == 3u) {
+	if (!isfinite(speed) || air.covered) {
 		e.node.reason = 7;
 		e.node.surfaceZ = -100000;
 		return;

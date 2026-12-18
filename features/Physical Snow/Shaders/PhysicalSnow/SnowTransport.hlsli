@@ -10,18 +10,16 @@ cbuffer TransportData : register(b4)
 {
 	float2 STMaterialBase;
 	int2 STMinimumCell;
-	uint STFlags, STHasBlanket, STHasFine, STValid;
+	uint STStorm, STHasBlanket, STHasFine, STValid;
 	float4 STFade;
 	float STLift, STFlat;
 	float2 STOrigin;
 	float4 STWindParams;
 };
 #include "ScreenSpacePhysicalParticles/Core/TransportWind.hlsli"
-STAir STSourceWind(float3 p, float3 wind, bool elevated)
+STAir STSourceWind(float3 p, float3 wind)
 {
 	STAir air = STWind(SpawnOverheadHeight, SolidHeightCenter, SolidHeightAvailable ? SolidHeightHalfExtent : 0, p, wind, STWindParams);
-	if (any(STWindParams.xyz > 0))
-		STWindCount(elevated, air.zone);
 	return air;
 }
 #include "PhysicalSnow/InitialSnowHeight.hlsli"
@@ -45,14 +43,11 @@ uint STElevated(SSPPBurstRequest req, inout float3 pos, inout float3 velocity,
 		return 2;
 	float strength = saturate(req.ShapeParameters.z);
 	float storm = saturate(req.ShapeParameters.x);
-	float rawSpeed = length(wind.xy);
-	STAir air = STSourceWind(req.Origin, wind, true);
+	STAir air = STSourceWind(req.Origin, wind);
 	wind = air.flow;
 	float speed = length(wind.xy);
 	float chance = strength * (1 + .42 * storm) * smoothstep(14, 125, speed * req.ShapeParameters.y);
 	if (speed < 12 || gate >= saturate(chance * max(air.supply, 1.0)) * min(1.0, air.supply)) {
-		if (air.supply < 1 && rawSpeed >= 12 && gate < saturate(strength * (1 + .42 * storm) * smoothstep(14, 125, rawSpeed * req.ShapeParameters.y)))
-			STWindCount(true, 0);
 		return 3;
 	}
 	float2 axis = wind.xy / speed, side = float2(-axis.y, axis.x);
@@ -96,30 +91,16 @@ uint STElevated(SSPPBurstRequest req, inout float3 pos, inout float3 velocity,
 	velocity = float3(axis * along + side * ((frac(variation * 43.7) - .5) * min(30, along * .26)), vz);
 	opacity *= lerp(.82, 1.0, strength);
 	scalar = -2;
-	if (req.ShapeParameters.w > .5) {
-		scalar = lip ? -9 : -8;
-		radius = max(4.0, radius);
-		opacity = 1;
-	}
 	return all(isfinite(pos)) && all(isfinite(velocity)) ? 0u : 14u;
 }
-// Return zero for acceptance or the rejection counter index.
 uint STBirth(SSPPBurstRequest req, inout float3 pos, inout float3 velocity,
 	inout float radius, inout float opacity, inout float scalar, float randomValue, float supplyRoll)
 {
-	uint kind = req.PayloadID & 3u;
-	if (kind < 2u)
-		return 14;
-	bool marker = kind == 3u;
-	if (marker && scalar < -6.5) {
-		velocity = 0;
-		return 0;
-	}
 	if (!STValid)
 		return 13;
 	// Shape the source before sampling terrain, snow depth or water at each new location.
-	if (kind == 2u && (STFlags & 8u) == 0) {
-		float storm = float((STFlags >> 8) & 255u) / 255.0;
+	{
+		float storm = float(STStorm) / 255.0;
 		float2 flow = SSPPSampleWindField(req.Origin + float3(0, 0, 32)).xy;
 		float speed2 = dot(flow, flow);
 		if (isfinite(speed2) && speed2 > 1) {
@@ -153,16 +134,10 @@ uint STBirth(SSPPBurstRequest req, inout float3 pos, inout float3 velocity,
 	float height = SDSurfaceHeight(raise, fine, fade, flatSnow);
 	if (!isfinite(height))
 		return 14;
-	if (marker) {
-		pos.z += height + 7 + STLift;
-		velocity = 0;
-		return 0;
-	}
-	bool skipSnow = (STFlags & 4u) != 0;
-	if (!skipSnow && (mat.valid < .5 || snow < .35))
+	if (mat.valid < .5 || snow < .35)
 		return 1;
 	float loose = 1;
-	if ((STFlags & 16u) != 0 && !skipSnow) {
+	{
 		loose = STLooseSnow(raise, fine, fade);
 		float chance = lerp(.22, 1, loose);
 		if (supplyRoll >= chance)
@@ -170,8 +145,8 @@ uint STBirth(SSPPBurstRequest req, inout float3 pos, inout float3 velocity,
 		opacity *= lerp(.77, 1.0, loose);
 		radius *= lerp(.86, 1.0, loose);
 	}
-	if (kind == 2u) {
-		float severe = float((STFlags >> 8) & 255u) / 255.0;
+	{
+		float severe = float(STStorm) / 255.0;
 		float3 ground, normal;
 		bool supported = SSPP_SampleHeightField(SpawnSolidHeight, SolidHeightAvailable, SolidHeightCenter,
 			SolidHeightHalfExtent, SolidHeightTexelSize, .72, pos.xy, ground, normal);
@@ -186,41 +161,26 @@ uint STBirth(SSPPBurstRequest req, inout float3 pos, inout float3 velocity,
 		float groundZ = abs(ground.z - req.Origin.z - height) < abs(ground.z - req.Origin.z) ? ground.z - height : ground.z;
 		float3 base = float3(pos.xy, groundZ + height);
 		float3 wind = SSPPSampleWindField(base + float3(0, 0, 32));
-		bool forceWind = (STFlags & 8u) != 0;
-		float rawSpeed = length(wind.xy);
-		float supply = 1;
-		if (forceWind)
-			wind = float3(130, 35, 0);
-		else {
-			STAir air = STSourceWind(base, wind, false);
-			wind = air.flow;
-			supply = air.supply;
-		}
+		STAir air = STSourceWind(base, wind);
+		wind = air.flow;
+		float supply = air.supply;
 		float speed = length(wind.xy);
-		float strength = forceWind ? 1 : smoothstep(25, 190, speed * req.ShapeParameters.y);
-		float chance = (skipSnow ? 1 : snow) * strength * (1 + .4 * req.ShapeParameters.z);
+		float strength = smoothstep(25, 190, speed * req.ShapeParameters.y);
+		float chance = snow * strength * (1 + .4 * req.ShapeParameters.z);
 		if (!all(isfinite(wind)) || speed < 1 || randomValue >= saturate(chance * max(1.0, supply)) * min(1.0, supply)) {
-			float original = (skipSnow ? 1 : snow) * smoothstep(25, 190, rawSpeed * req.ShapeParameters.y) * (1 + .4 * req.ShapeParameters.z);
-			if (supply < 1 && rawSpeed >= 1 && randomValue < saturate(original))
-				STWindCount(false, 0);
 			return 3;
 		}
-		float gust = forceWind ? 1.0 : smoothstep(.13, .87, req.ShapeParameters.x);
+		float gust = smoothstep(.13, .87, req.ShapeParameters.x);
 		gust = lerp(gust, .64 + .36 * gust, severe);
 		float2 axis = wind.xy / speed;
 		float3 upstream = SSPPSampleWindField(base + float3(-axis * 56, 44));
-		float shear = (forceWind || !all(isfinite(upstream))) ? 0 : saturate(length(upstream.xy - wind.xy) / max(speed, 50));
+		float shear = (!all(isfinite(upstream))) ? 0 : saturate(length(upstream.xy - wind.xy) / max(speed, 50));
 		float2 lateral = float2(-axis.y, axis.x) * (frac(randomValue * 31.71) * 2 - 1) * (6 + shear * 42);
 		velocity = float3(wind.xy * lerp(.57, .91, gust) * (1 + .18 * severe) + lateral, 7 + strength * (9 + 12 * gust) + shear * 14 + clamp(wind.z * .25, -8, 26));
 		pos.z = base.z + clamp(pos.z - req.Origin.z, 2, 9) + 3 + STLift + req.ShapeParameters.w;
 		velocity.z += severe * (4 + 5 * gust);
 		opacity *= 1 + .24 * severe;
 		opacity *= lerp(.55, 1.0, strength) * lerp(.32, 1.08, gust);
-	}
-	if ((STFlags & 3u) == 1u) {
-		scalar = -3.0 - float(kind);
-		radius = max(radius, 4.0);
-		opacity = 1;
 	}
 	return all(isfinite(pos)) && all(isfinite(velocity)) ? 0u : 14u;
 }

@@ -1,5 +1,6 @@
 #include "SnowDeformation.h"
 #include "EngineFixes/LandscapeSeamsFix.h"
+#include "Features/SnowMeshClearance.h"
 #include "Features/SnowTransport.h"
 #include "Utils/DebugSection.h"
 #include "Utils/LandscapeMaterialWeights.h"
@@ -470,7 +471,7 @@ namespace
 		return a_layer == RE::COL_LAYER::kCharController || a_layer == RE::COL_LAYER::kBiped || a_layer == RE::COL_LAYER::kBipedNoCC || a_layer == RE::COL_LAYER::kDeadBip;
 	}
 
-	float MeshCap(RE::TES* a_tes, float a_x, float a_y, float a_landZ, float a_height, uint32_t& a_layer, bool a_requireClear = false)
+	float MeshCap(RE::TES* a_tes, float a_x, float a_y, float a_landZ, float a_height, bool a_requireClear = false)
 	{
 		const float scale = RE::bhkWorld::GetWorldScale();
 		RE::bhkPickData pick{};
@@ -485,7 +486,6 @@ namespace
 			return a_requireClear ? 0.0f : 1.0f;
 		if (layer == RE::COL_LAYER::kTerrain || layer == RE::COL_LAYER::kGround)
 			return 1.0f;
-		a_layer = static_cast<uint32_t>(layer);
 		const float above = a_height + kCapFloor - a_height * std::clamp(pick.rayOutput.hitFraction, 0.0f, 1.0f);
 		return std::clamp((above - kCapFloor - kCapClearance) / a_height, 0.0f, 1.0f);
 	}
@@ -2110,16 +2110,13 @@ void SnowDeformation::MeasureBlanket()
 		}
 		if (request.wantCap && landValid) {
 			result.hasCap = true;
-			uint32_t layer = 0;
-			result.cap = height > 0.0f ? MeshCap(tes, centre.x, centre.y, landZ, height, layer) : 1.0f;
-			result.capInfo = layer << SnowMeshClearance::kLayerShift;
+			result.cap = height > 0.0f ? MeshCap(tes, centre.x, centre.y, landZ, height) : 1.0f;
 			if (request.refine && result.cap < 1.0f) {
-				result.capInfo |= SnowMeshClearance::CheckRing([&](int dx, int dy) {
+				result.capInfo = SnowMeshClearance::CheckRing([&](int dx, int dy) {
 					const RE::NiPoint3 point(centre.x + dx * (kBlanketCell / 2), centre.y + dy * (kBlanketCell / 2), 0.0f);
 					float z = 0.0f;
-					uint32_t hit = 0;
 					return tes->GetLandHeight(point, z) && std::isfinite(z) &&
-					       MeshCap(tes, point.x, point.y, z, kMaxBlanketHeight, hit, true) == 1.0f;
+					       MeshCap(tes, point.x, point.y, z, kMaxBlanketHeight, true) == 1.0f;
 				});
 			}
 		}
@@ -3749,16 +3746,6 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 		blanketTextureValid = false;
 	if (blanketActive != wasActive || (blanketActive && blanketHeight != lastHeight))
 		++fieldSerial;
-}
-
-SnowMeshClearance::Sample SnowDeformation::GetMeshClearance(RE::FormID a_world, int32_t a_x, int32_t a_y) const
-{
-	return SnowMeshClearance::Inspect(a_x, a_y, [&](int32_t x, int32_t y) -> const std::array<float, 4>* {
-		const size_t i = (y & (kBlanketTexels - 1)) * kBlanketTexels + (x & (kBlanketTexels - 1));
-		if (a_world != blanketWorldspace || i >= blanketOwner.size() || blanketOwner[i][0] != x || blanketOwner[i][1] != y || !blanketCapFrame[i])
-			return nullptr;
-		return &blanketLand[i];
-	});
 }
 
 SnowDeformation::SurfaceView SnowDeformation::GetSurfaceView() const

@@ -190,7 +190,7 @@ bool SSPPLoadSimulationReference(uint3 dispatchID, out SSPPParticleReference ref
 
 #include "ScreenSpacePhysicalParticles/Core/TransportFlow.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/TransportSkip.hlsli"
-#include "ScreenSpacePhysicalParticles/Core/TransportTrace.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/SnowActivity.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/TransportWind.hlsli"
 cbuffer STSimulationWind : register(b4) { float4 WindSettings : packoffset(c4); };
 void SSPPStoreDynamic(SSPPParticleReference reference, uint4 metadata,
@@ -200,7 +200,6 @@ void SSPPStoreDynamic(SSPPParticleReference reference, uint4 metadata,
 	PositionAge[reference.ParticleID] = positionAge;
 	VelocityLifetime[reference.ParticleID] = velocityLifetime;
 	if (positionAge.w >= velocityLifetime.w) {
-		STCount(ParticleAuxiliaryState[reference.ParticleID].FeaturePayloadID, 8);
 		SSPPRouteFree(reference);
 	} else
 		KeepVisibleDynamic(reference, SSPPDispatchClass, metadata, positionAge, appearance, visibleClass);
@@ -414,7 +413,6 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 		return;
 	}
 
-	STCount(auxiliary.FeaturePayloadID, 6);
 	if (SSPPDeltaTime <= 0.0f) {
 		KeepVisibleDynamic(reference, SSPPDispatchClass, metadata,
 			PositionAge[particleID], Appearance[particleID], visibleClass);
@@ -439,7 +437,6 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	if (!all(isfinite(positionAge)) || !all(isfinite(velocityLifetime)) ||
 		!all(isfinite(appearance)) || velocityLifetime.w <= 0.0f ||
 		positionAge.w >= velocityLifetime.w) {
-		STCount(auxiliary.FeaturePayloadID, 15);
 		SSPPRouteFree(reference);
 		return;
 	}
@@ -493,14 +490,12 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	if (hit.Valid == 0u) {
 		if (crossedDrop) {
 			ContactData[particleID] = float4(0, 0, 0, -11);
-			STCount(auxiliary.FeaturePayloadID, 13);
 		}
 		positionAge.xyz = proposedPosition;
 		SSPPStoreDynamic(reference, metadata, positionAge, velocityLifetime, appearance, visibleClass);
 		return;
 	}
 
-	STCount(auxiliary.FeaturePayloadID, 9);
 	SSPPCollisionRule rule;
 	if (!SSPPLoadHitRule(profile, hit, rule)) {
 		SSPPRecordInvalidRule();
@@ -583,7 +578,6 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	VelocityLifetime[particleID] = velocityLifetime;
 	Metadata[particleID] = metadata;
 	if (positionAge.w >= velocityLifetime.w) {
-		STCount(ParticleAuxiliaryState[reference.ParticleID].FeaturePayloadID, 8);
 		SSPPRouteFree(reference);
 	} else if (metadata.x == inputSimulationProfile)
 		KeepVisibleDynamic(reference, SSPPDispatchClass, metadata, positionAge, appearance, visibleClass);
@@ -619,8 +613,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 			visibleClass = SSPP_INVALID_ID;
 		}
 	}
-	if (visibleClass != SSPP_INVALID_ID && visibleID < SSPPCapacity)
-		STCount(ParticleAuxiliaryState[visibleID].FeaturePayloadID, 7);
+
 	SSPPAppendRenderGroup(lane, visibleID, visibleClass);
 	if (lane < SSPPCollisionDiagnosticCount && SSPPCollisionDiagnostics[lane] != 0u)
 		InterlockedAdd(Counters[SSPPDiagnosticsBase + SSPP_DIAGNOSTIC_COLLISION_QUERIES + lane], SSPPCollisionDiagnostics[lane]);

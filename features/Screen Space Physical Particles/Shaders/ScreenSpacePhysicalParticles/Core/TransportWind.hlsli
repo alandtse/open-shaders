@@ -2,13 +2,12 @@
 #define ST_WIND
 #include "ScreenSpacePhysicalParticles/Fields/WindFieldSampling.hlsli"
 
-// Classification is shared by emission, the airborne solver and the marker survey.
-// 0 unknown, 1 open, 2 lee, 3 under cover, 4 ridge, 5 corner, 6 wake, 7 calm.
+// Local wind and shelter shared by particle motion and snow redistribution.
 struct STAir
 {
 	float3 flow;
 	float supply;
-	uint zone;
+	bool covered;
 };
 bool STHeight(Texture2D<float> field, float2 uv, uint2 dims, out float h)
 {
@@ -31,7 +30,7 @@ STAir STWind(Texture2D<float> field, float2 centre, float extent, float3 p, floa
 	r.flow = all(isfinite(air)) ? air : float3(0, 0, 0);
 	float speed = length(r.flow.xy);
 	r.supply = 1;
-	r.zone = speed >= 12 ? 1u : 7u;
+	r.covered = false;
 	uint2 dims;
 	field.GetDimensions(dims.x, dims.y);
 	[branch] if (any(tuning.xyz > 0) && extent > 0 && all(isfinite(p)) && all(dims > 0))
@@ -45,7 +44,7 @@ STAir STWind(Texture2D<float> field, float2 centre, float extent, float3 p, floa
 			float cover = saturate(smoothstep(32, 68, here - p.z) * tuning.x);
 			[branch] if (cover > 0)
 			{
-				r.zone = 3;
+				r.covered = true;
 				r.flow *= 1 - .93 * cover;
 				r.supply = 1 - cover;
 			}
@@ -94,14 +93,6 @@ STAir STWind(Texture2D<float> field, float2 centre, float extent, float3 p, floa
 				r.flow.xy = normalize(bent) * (reduced * (1 + gain));
 				r.flow.z += min(reduced, 360) * (.105 * ridge * tuning.y + .105 * eddy * cos(phase));
 				r.supply += gain;
-				if (shelter > .28)
-					r.zone = 2;
-				if (eddy > .31)
-					r.zone = 6;
-				if (abs(corner) * tuning.y > .32)
-					r.zone = 5;
-				if (ridge * tuning.y > .33)
-					r.zone = 4;
 			}
 		}
 	}

@@ -18,7 +18,7 @@ namespace ElevatedSnow
 		static constexpr float lifetime = 5.f;
 		std::unordered_map<std::uint64_t, Source> locations;
 		std::vector<Source> deck[2];
-		unsigned isolated = 0, retained = 0, revision = 0;
+		unsigned revision = 0;
 		float last = -10, px = 0, py = 0;
 		int spacing = 0;
 		float stepUnits = 20;
@@ -27,7 +27,6 @@ namespace ElevatedSnow
 			locations.clear();
 			deck[0].clear();
 			deck[1].clear();
-			isolated = retained = 0;
 			last = -10;
 			++revision;
 		}
@@ -62,7 +61,6 @@ namespace ElevatedSnow
 			px = x;
 			py = y;
 			last = now;
-			isolated = retained = 0;
 			std::erase_if(locations, [&](const auto& pair) {
 				const auto& s = pair.second;
 				return now - s.seen >= lifetime || std::abs(s.sample.x - x) > 1600 || std::abs(s.sample.y - y) > 1600;
@@ -77,7 +75,6 @@ namespace ElevatedSnow
 					continue;
 				}
 				if (!support(data, i, step)) {
-					++isolated;
 					continue;
 				}
 				auto id = key(r);
@@ -88,8 +85,6 @@ namespace ElevatedSnow
 			deck[1].clear();
 			for (const auto& entry : locations) {
 				const auto& s = entry.second;
-				if (s.seen < now)
-					++retained;
 				deck[s.sample.kind == 11].push_back(s);
 			}
 		}
@@ -132,7 +127,7 @@ namespace ElevatedSnow
 	struct Flow
 	{
 		Stream stream[2];
-		float phase[2]{}, rates[2]{};
+		float phase[2]{};
 		void advect(float dt, float angle, float wind)
 		{
 			float travel = std::clamp(dt, 0.f, .1f) * wind * 245.f;

@@ -792,7 +792,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		Util::SetResourceName(renderIndexSRV.get(), "SSPP::RenderIndices");
 		const auto ribbonBase = kCounterCount + capacity * kRenderClassCount;
 		if (SnowTransport::available())
-			SnowTransport::snowEventView(counters->resource.get(), ribbonBase + kRibbonWords + SnowTransport::kTraceWords);
+			SnowTransport::snowEventView(counters->resource.get(), ribbonBase + kRibbonWords);
 		view.Buffer.FirstElement = 0;
 		view.Buffer.NumElements = ribbonBase + kRibbonWords;
 		ribbonDataSRV = nullptr;
@@ -854,7 +854,7 @@ namespace ScreenSpacePhysicalParticles::Core
 	{
 		D3D11_BUFFER_DESC staging{};
 		staging.Usage = D3D11_USAGE_STAGING;
-		staging.ByteWidth = sizeof(std::uint32_t) * (kCounterCount + kRibbonCount * 4 + SnowTransport::kTraceWords);
+		staging.ByteWidth = sizeof(std::uint32_t) * (kCounterCount + kRibbonCount * 4);
 		staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 		diagnosticsReadback.Create(globals::d3d::device, staging, "SSPP::CounterReadback%zu");
 	}
@@ -2614,7 +2614,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		};
 		context->CSSetUnorderedAccessViews(0, 8, emissionUAVs, nullptr);
 		if (SnowTransport::available())
-			SnowTransport::bind(context, emissionSRVs[4] != nullptr, emissionSRVs[6] != nullptr);
+			SnowTransport::bind(context);
 		context->CSSetShader(emissionCS.get(), nullptr, 0);
 		{
 			CS_GPU_PASS("SSPP::ParticleInitialization");
@@ -3396,10 +3396,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		const D3D11_BOX ribbonBytes{ ribbonByteBase, 0, 0, ribbonByteBase + kRibbonCount * 16u, 1, 1 };
 		globals::d3d::context->CopySubresourceRegion(slot->resources[0].get(), 0,
 			kCounterCount * 4u, 0, 0, counters->resource.get(), 0, &ribbonBytes);
-		const UINT traceStart = ribbonByteBase + kRibbonWords * 4u;
-		const D3D11_BOX traceBox{ traceStart, 0, 0, traceStart + SnowTransport::kTraceWords * 4u, 1, 1 };
-		globals::d3d::context->CopySubresourceRegion(slot->resources[0].get(), 0,
-			(kCounterCount + kRibbonCount * 4u) * 4u, 0, 0, counters->resource.get(), 0, &traceBox);
 		slot->meta.arena = currentArena;
 		slot->meta.persistentParity = persistentParityMask;
 		slot->meta.renderClassCount = rendererExecutionCount;
@@ -3426,7 +3422,6 @@ namespace ScreenSpacePhysicalParticles::Core
 	{
 		const auto* values = static_cast<const std::uint32_t*>(a_mapped.pData);
 		DiagnosticsSnapshot snapshot{};
-		SnowTransport::receive(values + kCounterCount + kRibbonCount * 4u);
 		snapshot.sampledFrame = a_meta.frame;
 		snapshot.capacity = capacity;
 		snapshot.freeCount = values[kFreeTop];
