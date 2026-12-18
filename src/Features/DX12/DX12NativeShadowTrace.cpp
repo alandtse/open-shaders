@@ -68,10 +68,10 @@ namespace DX12Native
 			return Util::CreateNativeResource(device, D3D12_HEAP_TYPE_UPLOAD, CD3DX12_RESOURCE_DESC::Buffer(bytes),
 				D3D12_RESOURCE_STATE_GENERIC_READ, name);
 		}
-		winrt::com_ptr<ID3D12Resource> LocalBuffer(ID3D12Device* device, UINT64 bytes)
+		winrt::com_ptr<ID3D12Resource> LocalBuffer(ID3D12Device* device, UINT64 bytes, const wchar_t* name = nullptr)
 		{
 			return Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, CD3DX12_RESOURCE_DESC::Buffer(bytes),
-				D3D12_RESOURCE_STATE_COMMON);
+				D3D12_RESOURCE_STATE_COMMON, name);
 		}
 	}
 
@@ -467,16 +467,19 @@ namespace DX12Native
 				auto* device = requested.d3d12Device.get();
 				const auto bytes = uint64_t(count) * sizeof(PackedNativeLight);
 				const auto wordBytes = sizeof(inventory->shadowSourceWords);
-				submission->light = UploadBuffer(device, bytes);
-				submission->words = UploadBuffer(device, wordBytes);
-				submission->lightLocal = LocalBuffer(device, bytes);
-				submission->wordsLocal = LocalBuffer(device, wordBytes);
+				submission->light = UploadBuffer(device, bytes, L"NativeLLF::ShadowInputLightUpload");
+				submission->words = UploadBuffer(device, wordBytes, L"NativeLLF::ShadowInputWordsUpload");
+				submission->lightLocal = LocalBuffer(device, bytes, L"NativeLLF::ShadowInputLightLocal");
+				submission->wordsLocal = LocalBuffer(device, wordBytes, L"NativeLLF::ShadowInputWordsLocal");
 				Util::WriteNativeUpload(submission->light.get(), inventory->shadowEmitters.data(), size_t(bytes));
 				Util::WriteNativeUpload(submission->words.get(), inventory->shadowSourceWords.data(), wordBytes);
 				const auto type = requested.commandQueue->GetDesc().Type;
 				DX::ThrowIfFailed(device->CreateCommandAllocator(type, IID_PPV_ARGS(submission->allocator.put())));
+				submission->allocator->SetName(L"NativeLLF::ShadowInputAllocator");
 				DX::ThrowIfFailed(device->CreateCommandList(0, type, submission->allocator.get(), nullptr, IID_PPV_ARGS(submission->commands.put())));
+				submission->commands->SetName(L"NativeLLF::ShadowInputCommands");
 				DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(submission->fence.put())));
+				submission->fence->SetName(L"NativeLLF::ShadowInputFence");
 				auto* command = submission->commands.get();
 				command->CopyBufferRegion(submission->lightLocal.get(), 0, submission->light.get(), 0, bytes);
 				command->CopyBufferRegion(submission->wordsLocal.get(), 0, submission->words.get(), 0, wordBytes);
@@ -593,6 +596,7 @@ namespace DX12Native
 		descriptors.NumDescriptors = 3u + StaticGuideCache::kGuideDescriptors;
 		DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(
 			&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
+		replacement->descriptors->SetName(L"DX12NativeScene::LightVisibilityDescriptors");
 		// Initialize unused table entries once; later recordings update only the used prefix and clear retired entries.
 		D3D12_SHADER_RESOURCE_VIEW_DESC nullGuide{};
 		nullGuide.Format = DXGI_FORMAT_R32_FLOAT;
@@ -607,12 +611,15 @@ namespace DX12Native
 			requested.d3d12Device->CreateShaderResourceView(nullptr, &nullGuide, guideHandle);
 			guideHandle.ptr += descriptorStep;
 		}
-		replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+		replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT,
+			L"DX12NativeScene::LightVisibilityCameraUpload");
 		DX::ThrowIfFailed(requested.d3d12Device->CreateCommandAllocator(
 			requested.commandQueue->GetDesc().Type, IID_PPV_ARGS(replacement->allocator.put())));
+		replacement->allocator->SetName(L"DX12NativeScene::LightVisibilityAllocator");
 		DX::ThrowIfFailed(requested.d3d12Device->CreateCommandList(0,
 			requested.commandQueue->GetDesc().Type, replacement->allocator.get(),
 			pipeline, IID_PPV_ARGS(replacement->commands.put())));
+		replacement->commands->SetName(L"DX12NativeScene::LightVisibilityCommands");
 #ifdef TRACY_ENABLE
 		D3D12_QUERY_HEAP_DESC timing{};
 		timing.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
@@ -621,9 +628,12 @@ namespace DX12Native
 		const auto readBuffer = CD3DX12_RESOURCE_DESC::Buffer(3 * sizeof(uint64_t));
 		if (SUCCEEDED(requested.commandQueue->GetTimestampFrequency(&replacement->timestampFrequency)) &&
 			SUCCEEDED(requested.d3d12Device->CreateQueryHeap(&timing, IID_PPV_ARGS(replacement->timestamps.put())))) {
+			replacement->timestamps->SetName(L"DX12NativeScene::LightVisibilityTimestamps");
 			if (FAILED(requested.d3d12Device->CreateCommittedResource(&readHeap, D3D12_HEAP_FLAG_NONE, &readBuffer,
 					D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(replacement->timestampReadback.put()))))
 				replacement->timestamps = nullptr;
+			else
+				replacement->timestampReadback->SetName(L"DX12NativeScene::LightVisibilityTimestampReadback");
 		}
 #endif
 		replacement->width = width;
@@ -795,9 +805,11 @@ namespace DX12Native
 		DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1,
 			serialized.put(), errors.put()));
 		auto newRoot = root;
-		if (!newRoot)
+		if (!newRoot) {
 			DX::ThrowIfFailed(device->CreateRootSignature(0, serialized->GetBufferPointer(),
 				serialized->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
+			newRoot->SetName(L"NativeLLF::ShadowRoot");
+		}
 		D3D12_COMPUTE_PIPELINE_STATE_DESC pipelineDesc{};
 		pipelineDesc.pRootSignature = newRoot.get();
 		pipelineDesc.CS = { shader.data(), shader.size() };
@@ -814,8 +826,10 @@ namespace DX12Native
 			logger::warn("[DX12NativeScene] Soft shadow pipeline unavailable; retaining hard shadows");
 		}
 		auto newCompletion = completion;
-		if (!newCompletion)
+		if (!newCompletion) {
 			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newCompletion.put())));
+			newCompletion->SetName(L"NativeLLF::ShadowCompletionFence");
+		}
 		if (!visibilityReady.fence12)
 			visibilityReady.Create(device, backend.d3d11Device.get(), "DX12NativeScene::LightVisibilityReady");
 		root = std::move(newRoot);
@@ -1072,8 +1086,10 @@ namespace DX12Native
 						const uint64_t allowance = VideoMemoryBudget{}.Query(device, tracked).effectiveBytes;
 						if (!bytes || bytes == UINT64_MAX || bytes > allowance || tracked > allowance - bytes)
 							throw std::runtime_error("Shadow diagnostic allocation deferred by DXGI budget");
-						auto gpu = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, gpuDesc, D3D12_RESOURCE_STATE_COMMON);
-						auto readback = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_READBACK, cpuDesc, D3D12_RESOURCE_STATE_COPY_DEST);
+						auto gpu = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, gpuDesc, D3D12_RESOURCE_STATE_COMMON,
+							L"DX12NativeScene::ShadowDiagnostic");
+						auto readback = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_READBACK, cpuDesc, D3D12_RESOURCE_STATE_COPY_DEST,
+							L"DX12NativeScene::ShadowDiagnosticReadback");
 						slot->diagnosticBuffer = std::move(gpu);
 						slot->diagnosticReadback = std::move(readback);
 						slot->allocationBytes += bytes;

@@ -184,12 +184,15 @@ namespace DX12Native
 				D3D12_RESOURCE_STATE_GENERIC_READ, L"NativeLLF::WorldClusterUpload");
 			const D3D12_DESCRIPTOR_HEAP_DESC descriptors{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
 			DX::ThrowIfFailed(native->CreateDescriptorHeap(&descriptors, IID_PPV_ARGS(next->descriptors.put())));
+			next->descriptors->SetName(L"NativeLLF::WorldClusterDescriptors");
 			D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
 			view.Format = DXGI_FORMAT_R32_UINT;
 			view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 			native->CreateUnorderedAccessView(next->texture->resource.get(), nullptr, &view, next->descriptors->GetCPUDescriptorHandleForHeapStart());
 			DX::ThrowIfFailed(native->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(next->allocator.put())));
+			next->allocator->SetName(L"NativeLLF::WorldClusterAllocator");
 			DX::ThrowIfFailed(native->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, next->allocator.get(), pipeline.get(), IID_PPV_ARGS(next->commands.put())));
+			next->commands->SetName(L"NativeLLF::WorldClusterCommands");
 			DX::ThrowIfFailed(next->commands->Close());
 			return next;
 		}

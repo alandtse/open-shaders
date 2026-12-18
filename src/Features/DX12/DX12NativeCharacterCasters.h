@@ -69,15 +69,15 @@ namespace DX12Native
 	class NativeCharacterCasters
 	{
 		static winrt::com_ptr<ID3D12Resource> Buffer(ID3D12Device* device, uint64_t bytes,
-			D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags)
+			D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags, const wchar_t* name)
 		{
-			return Util::CreateNativeResource(device, heap, CD3DX12_RESOURCE_DESC::Buffer(bytes, flags), state);
+			return Util::CreateNativeResource(device, heap, CD3DX12_RESOURCE_DESC::Buffer(bytes, flags), state, name);
 		}
 		template <class T>
-		static winrt::com_ptr<ID3D12Resource> Table(ID3D12Device* device, const std::vector<T>& values)
+		static winrt::com_ptr<ID3D12Resource> Table(ID3D12Device* device, const std::vector<T>& values, const wchar_t* name)
 		{
 			auto result = Buffer(device, values.size() * sizeof(T), D3D12_HEAP_TYPE_UPLOAD,
-				D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+				D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, name);
 			UpdateTable(result.get(), values);
 			return result;
 		}
@@ -738,12 +738,16 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12Fence> newFence, newMoverFence;
 			DX::ThrowIfFailed(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, blob.put(), errors.put()));
 			DX::ThrowIfFailed(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
+			newRoot->SetName(L"NativeLLF::CharacterRoot");
 			D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
 			pso.pRootSignature = newRoot.get();
 			pso.CS = { shader.data(), shader.size() };
 			DX::ThrowIfFailed(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(newPipeline.put())));
+			newPipeline->SetName(L"NativeLLF::CharacterPipeline");
 			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newFence.put())));
+			newFence->SetName(L"NativeLLF::CharacterFence");
 			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newMoverFence.put())));
+			newMoverFence->SetName(L"NativeLLF::RigidMoverFence");
 			owner = backend;
 			root = std::move(newRoot);
 			pipeline = std::move(newPipeline);
@@ -1354,16 +1358,16 @@ namespace DX12Native
 				next->pipeline = pipeline;
 				next->readyFence = completion;
 				if (!reuse) {
-					next->bind = Table(device.get(), snapshot.vertices);
-					next->palette = Table(device.get(), snapshot.bones);
-					next->indices = Table(device.get(), snapshot.indices);
-					const auto buffer = [&](uint64_t bytes, D3D12_RESOURCE_STATES state) {
-						return Buffer(device.get(), bytes, D3D12_HEAP_TYPE_DEFAULT, state, uav);
+					next->bind = Table(device.get(), snapshot.vertices, L"NativeLLF::CharacterSkinBind");
+					next->palette = Table(device.get(), snapshot.bones, L"NativeLLF::CharacterSkinPalette");
+					next->indices = Table(device.get(), snapshot.indices, L"NativeLLF::CharacterSkinIndices");
+					const auto buffer = [&](uint64_t bytes, D3D12_RESOURCE_STATES state, const wchar_t* name) {
+						return Buffer(device.get(), bytes, D3D12_HEAP_TYPE_DEFAULT, state, uav, name);
 					};
-					next->positions = buffer(positionBytes, D3D12_RESOURCE_STATE_COMMON);
-					next->scratch = buffer(scratchBytes, D3D12_RESOURCE_STATE_COMMON);
-					next->bottom = buffer(bottomInfo.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-					next->acceleration = buffer(topInfo.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+					next->positions = buffer(positionBytes, D3D12_RESOURCE_STATE_COMMON, L"NativeLLF::CharacterSkinPositions");
+					next->scratch = buffer(scratchBytes, D3D12_RESOURCE_STATE_COMMON, L"NativeLLF::CharacterSkinBLASScratch");
+					next->bottom = buffer(bottomInfo.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"NativeLLF::CharacterSkinBLAS");
+					next->acceleration = buffer(topInfo.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"NativeLLF::CharacterSkinTLAS");
 				} else {
 					UpdateTable(next->bind.get(), snapshot.vertices);
 					UpdateTable(next->palette.get(), snapshot.bones);
@@ -1378,9 +1382,11 @@ namespace DX12Native
 					DX::ThrowIfFailed(next->allocator->Reset());
 					DX::ThrowIfFailed(next->commands->Reset(next->allocator.get(), pipeline.get()));
 				} else {
-					next->instance = Table(device.get(), std::vector{ instance });
+					next->instance = Table(device.get(), std::vector{ instance }, L"NativeLLF::CharacterSkinInstance");
 					DX::ThrowIfFailed(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(next->allocator.put())));
+					next->allocator->SetName(L"NativeLLF::CharacterAllocator");
 					DX::ThrowIfFailed(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, next->allocator.get(), pipeline.get(), IID_PPV_ARGS(next->commands.put())));
+					next->commands->SetName(L"NativeLLF::CharacterCommands");
 				}
 				auto* cmd = next->commands.get();
 				if (reuse) {
@@ -1477,17 +1483,19 @@ namespace DX12Native
 				next->rigidInstances = 0;
 				next->bounds = {};
 				constexpr auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-				const auto makeBuffer = [&](uint64_t bytes, D3D12_RESOURCE_STATES state, D3D12_HEAP_TYPE heap = D3D12_HEAP_TYPE_DEFAULT) {
+				const auto makeBuffer = [&](uint64_t bytes, D3D12_RESOURCE_STATES state, const wchar_t* name, D3D12_HEAP_TYPE heap = D3D12_HEAP_TYPE_DEFAULT) {
 					const auto flags = heap == D3D12_HEAP_TYPE_DEFAULT ? uav : D3D12_RESOURCE_FLAG_NONE;
 					const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes, flags);
 					const auto allocation = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
 					if (!allocation || allocation == UINT64_MAX || allocation > moverBudget.Query(device.get(), 0).effectiveBytes)
 						throw std::runtime_error("Rigid caster allocation exceeds DXGI allowance");
-					return Buffer(device.get(), bytes, heap, state, flags);
+					return Buffer(device.get(), bytes, heap, state, flags, name);
 				};
 				if (!next->allocator) {
 					DX::ThrowIfFailed(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(next->allocator.put())));
+					next->allocator->SetName(L"NativeLLF::RigidMoverAllocator");
 					DX::ThrowIfFailed(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, next->allocator.get(), nullptr, IID_PPV_ARGS(next->commands.put())));
+					next->commands->SetName(L"NativeLLF::RigidMoverCommands");
 				} else {
 					DX::ThrowIfFailed(next->allocator->Reset());
 					DX::ThrowIfFailed(next->commands->Reset(next->allocator.get(), nullptr));
@@ -1519,8 +1527,8 @@ namespace DX12Native
 						else {
 							if (built.size() >= kMaxNewMovers || mesh.positions.empty() || mesh.indices.empty())
 								continue;
-							auto positions = Table(device.get(), mesh.positions);
-							auto indices = Table(device.get(), mesh.indices);
+							auto positions = Table(device.get(), mesh.positions, L"NativeLLF::RigidMoverPositions");
+							auto indices = Table(device.get(), mesh.indices, L"NativeLLF::RigidMoverIndices");
 							D3D12_RAYTRACING_GEOMETRY_DESC geometry{};
 							geometry.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
 							geometry.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
@@ -1540,8 +1548,8 @@ namespace DX12Native
 							device->GetRaytracingAccelerationStructurePrebuildInfo(&input, &info);
 							if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes)
 								continue;
-							blas = makeBuffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-							auto scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON);
+							blas = makeBuffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"NativeLLF::RigidMoverBLAS");
+							auto scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON, L"NativeLLF::RigidMoverBLASScratch");
 							D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 							build.Inputs = input;
 							build.DestAccelerationStructureData = blas->GetGPUVirtualAddress();
@@ -1578,9 +1586,9 @@ namespace DX12Native
 					device->GetRaytracingAccelerationStructurePrebuildInfo(&top, &info);
 					if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes)
 						throw std::runtime_error("Rigid TLAS unsupported");
-					next->acceleration = makeBuffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-					next->scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON);
-					next->instance = makeBuffer(uint64_t(kMaxMovers + 2) * sizeof(instances.front()), D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_HEAP_TYPE_UPLOAD);
+					next->acceleration = makeBuffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"NativeLLF::RigidMoverTLAS");
+					next->scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON, L"NativeLLF::RigidMoverTLASScratch");
+					next->instance = makeBuffer(uint64_t(kMaxMovers + 2) * sizeof(instances.front()), D3D12_RESOURCE_STATE_GENERIC_READ, L"NativeLLF::RigidMoverInstance", D3D12_HEAP_TYPE_UPLOAD);
 				}
 				UpdateTable(next->instance.get(), instances);
 				top.NumDescs = UINT(instances.size());

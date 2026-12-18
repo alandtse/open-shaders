@@ -116,7 +116,9 @@ namespace DX12Native
 	{
 		a_build.generation = generation;
 		DX::ThrowIfFailed(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(a_build.allocator.put())));
+		a_build.allocator->SetName(L"DX12NativeScene::AccelerationAllocator");
 		DX::ThrowIfFailed(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, a_build.allocator.get(), nullptr, IID_PPV_ARGS(a_build.commands.put())));
+		a_build.commands->SetName(L"DX12NativeScene::AccelerationCommands");
 	}
 
 	void AccelerationScene::Submit(Build& a_build)
