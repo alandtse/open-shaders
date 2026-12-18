@@ -63,7 +63,6 @@ namespace DX12
 			if (!a_count)
 				return;
 			const std::string key(a_reason.substr(0, 80));
-			const std::string otherKey = T("feature.dx12.prep.reject.other", "other");
 			for (auto& [existing, total] : a_reasons) {
 				if (existing == key) {
 					total += a_count;
@@ -74,6 +73,7 @@ namespace DX12
 				a_reasons.emplace_back(key, a_count);
 				return;
 			}
+			const std::string otherKey = T("feature.dx12.prep.reject.other", "other");
 			for (auto& [existing, total] : a_reasons) {
 				if (existing == otherKey) {
 					total += a_count;
