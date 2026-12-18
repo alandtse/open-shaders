@@ -1,8 +1,8 @@
 #include "Features/SnowAccumulation.h"
-#include "Features/SnowDriftTiming.h"
-#include "SnowBankTransition.h"
 #include "Features/SnowDeformationMath.h"
+#include "Features/SnowDriftTiming.h"
 #include "Features/SnowMeshClearance.h"
+#include "SnowBankTransition.h"
 #include "Utils/LandscapeMaterialWeights.h"
 
 #include <catch2/catch_approx.hpp>
