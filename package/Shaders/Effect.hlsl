@@ -1384,7 +1384,10 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	} else
 #	endif
 	{
-#	if !defined(MOTIONVECTORS_NORMALS)
+#	if defined(DEFERRED) && defined(MEMBRANE) && !defined(ADDBLEND)
+		// Fogging each overlapping membrane compounds the fog applied by the scene composite.
+		fogMul.xyz = 1.0;
+#	elif !defined(MOTIONVECTORS_NORMALS)
 		float fogFactor = Color::FogAlpha(input.FogParam.w);
 		float3 fogColor = Color::Fog(input.FogParam.xyz);
 #		if defined(IBL)
