@@ -696,6 +696,8 @@ std::string Feature::GetDisplayCategory() const
 		return T("feature.category.characters", "Characters");
 	if (category == FeatureCategories::kDisplay)
 		return T("feature.category.display", "Display");
+	if (category == FeatureCategories::kDX12)
+		return T("feature.category.dx12", "DX12");
 	if (category == FeatureCategories::kFoliage)
 		return T("feature.category.grass", "Foliage");
 	if (category == FeatureCategories::kLandscapeAndTextures)

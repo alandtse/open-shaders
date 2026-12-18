@@ -11,6 +11,7 @@
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
 #include "GpuPass.h"
+#include "Menu/ThemeManager.h"
 #include "RE/M/MainMenu.h"
 #include "RE/P/PlayerCharacter.h"
 #include "RE/T/TESDataHandler.h"
@@ -714,35 +715,35 @@ namespace
 {
 	struct SubcellMapStyle
 	{
-		static constexpr ImU32 waiting = IM_COL32(46, 54, 65, 255);
-		static constexpr ImU32 activeReady = IM_COL32(243, 201, 74, 255);
-		static constexpr ImU32 predictiveReady = IM_COL32(117, 197, 239, 255);
-		static constexpr ImU32 activePartial = IM_COL32(200, 164, 71, 255);
-		static constexpr ImU32 predictivePartial = IM_COL32(91, 156, 194, 255);
-		static constexpr ImU32 preparing = IM_COL32(182, 140, 91, 255);
-		static constexpr ImU32 retryWaiting = IM_COL32(211, 76, 76, 255);
-		static constexpr ImU32 skipped = IM_COL32(123, 129, 139, 255);
-		static constexpr ImU32 activeOutline = IM_COL32(255, 225, 150, 200);
-		static constexpr ImU32 predictiveOutline = IM_COL32(138, 174, 207, 180);
-		static constexpr ImU32 partialStripe = IM_COL32(32, 44, 56, 170);
-		static constexpr ImU32 playerFill = IM_COL32(30, 37, 48, 255);
-		static constexpr ImU32 playerOutline = IM_COL32(255, 255, 255, 240);
-		static constexpr ImVec4 activeLegend{ 0.95f, 0.79f, 0.29f, 1.0f };
-		static constexpr ImVec4 predictiveLegend{ 0.46f, 0.77f, 0.94f, 1.0f };
-		static constexpr ImVec4 retryLegend{ 0.83f, 0.30f, 0.30f, 1.0f };
-		static constexpr ImVec4 statsHeading{ 0.40f, 0.77f, 0.49f, 1.0f };
-		static constexpr float minPitch = 28.0f;
-		static constexpr float maxPitch = 54.0f;
-		static constexpr float gap = 4.0f;
-		static constexpr float rounding = 3.0f;
-		static constexpr float activeOutlineWidth = 1.8f;
-		static constexpr float predictiveOutlineWidth = 1.0f;
-		static constexpr float stripeInset = 4.0f;
-		static constexpr float stripeWidth = 2.0f;
-		static constexpr float playerRadius = 5.0f;
-		static constexpr float playerOutlineWidth = 1.5f;
-		static constexpr float twoColumnMinWidth = 680.0f;
-		static constexpr float mapColumnWidth = 290.0f;
+		static constexpr ImU32 waiting = ThemeManager::Constants::DX12_SUBCELL_WAITING;
+		static constexpr ImU32 activeReady = ThemeManager::Constants::DX12_SUBCELL_ACTIVE_READY;
+		static constexpr ImU32 predictiveReady = ThemeManager::Constants::DX12_SUBCELL_PREDICTIVE_READY;
+		static constexpr ImU32 activePartial = ThemeManager::Constants::DX12_SUBCELL_ACTIVE_PARTIAL;
+		static constexpr ImU32 predictivePartial = ThemeManager::Constants::DX12_SUBCELL_PREDICTIVE_PARTIAL;
+		static constexpr ImU32 preparing = ThemeManager::Constants::DX12_SUBCELL_PREPARING;
+		static constexpr ImU32 retryWaiting = ThemeManager::Constants::DX12_SUBCELL_RETRY_WAITING;
+		static constexpr ImU32 skipped = ThemeManager::Constants::DX12_SUBCELL_SKIPPED;
+		static constexpr ImU32 activeOutline = ThemeManager::Constants::DX12_SUBCELL_ACTIVE_OUTLINE;
+		static constexpr ImU32 predictiveOutline = ThemeManager::Constants::DX12_SUBCELL_PREDICTIVE_OUTLINE;
+		static constexpr ImU32 partialStripe = ThemeManager::Constants::DX12_SUBCELL_PARTIAL_STRIPE;
+		static constexpr ImU32 playerFill = ThemeManager::Constants::DX12_SUBCELL_PLAYER_FILL;
+		static constexpr ImU32 playerOutline = ThemeManager::Constants::DX12_SUBCELL_PLAYER_OUTLINE;
+		static constexpr ImVec4 activeLegend = ThemeManager::Constants::DX12_SUBCELL_ACTIVE_LEGEND;
+		static constexpr ImVec4 predictiveLegend = ThemeManager::Constants::DX12_SUBCELL_PREDICTIVE_LEGEND;
+		static constexpr ImVec4 retryLegend = ThemeManager::Constants::DX12_SUBCELL_RETRY_LEGEND;
+		static constexpr ImVec4 statsHeading = ThemeManager::Constants::DX12_SUBCELL_STATS_HEADING;
+		static constexpr float minPitch = ThemeManager::Constants::DX12_SUBCELL_MIN_PITCH;
+		static constexpr float maxPitch = ThemeManager::Constants::DX12_SUBCELL_MAX_PITCH;
+		static constexpr float gap = ThemeManager::Constants::DX12_SUBCELL_GAP;
+		static constexpr float rounding = ThemeManager::Constants::DX12_SUBCELL_ROUNDING;
+		static constexpr float activeOutlineWidth = ThemeManager::Constants::DX12_SUBCELL_ACTIVE_OUTLINE_WIDTH;
+		static constexpr float predictiveOutlineWidth = ThemeManager::Constants::DX12_SUBCELL_PREDICTIVE_OUTLINE_WIDTH;
+		static constexpr float stripeInset = ThemeManager::Constants::DX12_SUBCELL_STRIPE_INSET;
+		static constexpr float stripeWidth = ThemeManager::Constants::DX12_SUBCELL_STRIPE_WIDTH;
+		static constexpr float playerRadius = ThemeManager::Constants::DX12_SUBCELL_PLAYER_RADIUS;
+		static constexpr float playerOutlineWidth = ThemeManager::Constants::DX12_SUBCELL_PLAYER_OUTLINE_WIDTH;
+		static constexpr float twoColumnMinWidth = ThemeManager::Constants::DX12_SUBCELL_TWO_COLUMN_MIN_WIDTH;
+		static constexpr float mapColumnWidth = ThemeManager::Constants::DX12_SUBCELL_MAP_COLUMN_WIDTH;
 	};
 
 	const char* TileStatus(const std::shared_ptr<const DX12::Tile>& tile)
@@ -926,7 +927,7 @@ namespace
 				if (tile && tile->preparationAttempts)
 					ImGui::Text("%s", tile->preparationValidated ? T("menu.dx12.resources.publication_valid", "Native preparation: valid") : T("menu.dx12.resources.publication_invalid", "Native preparation: invalid"));
 				if (tile && tile->preparationAttempts)
-					ImGui::Text(T("menu.dx12.resources.tooltip.attempts", "Attempts: %u / 3"), unsigned(tile->preparationAttempts));
+					ImGui::Text(T("menu.dx12.resources.tooltip.attempts", "Attempts: %u / %u"), unsigned(tile->preparationAttempts), DX12::kPreparationAttemptLimit);
 				if (tile) {
 					ImGui::Text(T("menu.dx12.resources.whole_cell_counts", "Shapes: %zu | Lights: %zu"), tile->shapes.size(), tile->lights.size());
 					if (globals::state && globals::state->IsDeveloperMode())
@@ -1349,7 +1350,7 @@ void DX12Resources::DrawResourceStatus()
 				classify(tile, true);
 			for (const auto& tile : snapshot->predictiveResident)
 				classify(tile, false);
-			ImGui::Text(T("menu.dx12.resources.loaded_counts", "Content: active %zu / 9, predictive %zu / 16"), activeLoaded, predictiveLoaded);
+			ImGui::Text(T("menu.dx12.resources.loaded_counts", "Content: active %zu / %zu, predictive %zu / %zu"), activeLoaded, DX12::kGridCapacity, predictiveLoaded, DX12::kPredictiveCapacity);
 			ImGui::Text(T("menu.dx12.resources.geometry_tiles", "Geometry tiles: active %zu | predictive %zu"), activeGeometry, predictiveGeometry);
 			ImGui::Text(T("menu.dx12.resources.light_tiles", "Light tiles: active %zu | predictive %zu"), activeLights, predictiveLights);
 			ImGui::Text(T("menu.dx12.resources.empty_counts", "Confirmed empty: %zu | Incomplete empty: %zu"), empty, emptyPartial);
@@ -1461,7 +1462,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 	};
 	const auto reportUnavailable = [&] {
 		workerUnavailable = true;
-		RecordPublication(PublicationState::Invalid, neighborhood->requested.front(), false, false, "Scene preparation worker unavailable; restart limit reached");
+		RecordPublication(PublicationState::Invalid, neighborhood->requested.front(), false, false, T("feature.dx12.prep.failure.worker_unavailable", "Scene preparation worker unavailable; restart limit reached"));
 		logger::error("[DX12Resources] Scene preparation worker unavailable; restart limit reached");
 	};
 	if (!worker) {
@@ -1486,9 +1487,9 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		for (const auto& key : inFlight) {
 			DX12::TilePublication incomplete;
 			incomplete.key = key;
-			incomplete.failureReason = "Scene preparation executor unavailable";
+			incomplete.failureReason = T("feature.dx12.prep.failure.executor_unavailable", "Scene preparation executor unavailable");
 			target.Publish(std::move(incomplete));
-			RecordPublication(PublicationState::Invalid, key, !std::ranges::contains(neighborhood->requested, key), false, "Scene preparation executor unavailable");
+			RecordPublication(PublicationState::Invalid, key, !std::ranges::contains(neighborhood->requested, key), false, T("feature.dx12.prep.failure.executor_unavailable", "Scene preparation executor unavailable"));
 		}
 		inFlight.clear();
 		consolidationInFlight.reset();
@@ -1556,7 +1557,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		consolidationInFlight.reset();
 		captureWatch.store(nullptr, std::memory_order_release);
 		attemptScope = scope;
-		deferConsolidation(false, false, "Interior reference changed; retrying preparation");
+		deferConsolidation(false, false, T("feature.dx12.prep.status.interior_changed", "Interior reference changed; retrying preparation"));
 	}
 	// Completed tiles may arrive in any order. Publication ownership stays on the engine thread and every result is checked against its own key.
 	while (auto result = worker->Take()) {
@@ -1576,7 +1577,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			captureWatch.store(nullptr, std::memory_order_release);
 			if (invalidated) {
 				target.CancelPending(key);
-				deferConsolidation(false, false, "Interior reference changed; retrying preparation");
+				deferConsolidation(false, false, T("feature.dx12.prep.status.interior_changed", "Interior reference changed; retrying preparation"));
 				continue;
 			}
 		}
@@ -1589,7 +1590,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			interiorBatch = std::move(result->interiorBatch);
 		if (result->consolidationAttempt && !result->publication.wholeCell) {
 			deferConsolidation(result->publication.memoryDeferred, false,
-				result->failure.empty() ? "Whole-interior preparation unavailable; subdivided residency" : result->failure);
+				result->failure.empty() ? T("feature.dx12.prep.failure.interior_unavailable", "Whole-interior preparation unavailable; subdivided residency") : result->failure);
 			if (result->publication.memoryDeferred)
 				target.ReleaseSpeculativeGeometry();
 			target.CancelPending(key);
@@ -1607,7 +1608,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			if (wholeCell) {
 				retry = {};
 				retry.scope = scope;
-				reportConsolidation("Consolidated; acceleration publication pending");
+				reportConsolidation(T("feature.dx12.prep.status.consolidated", "Consolidated; acceleration publication pending"));
 			}
 			if (valid && scheduler)
 				scheduler->RecordPublication(DX12::TaskLane::ScenePrepare);
@@ -1650,7 +1651,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			captureWatch.store(nullptr, std::memory_order_release);
 			attemptScope = retrySameScope ? scope : 0;
 			if (retrySameScope)
-				deferConsolidation(false, false, "Interior reference changed; retrying preparation");
+				deferConsolidation(false, false, T("feature.dx12.prep.status.interior_changed", "Interior reference changed; retrying preparation"));
 		}
 	}
 
@@ -1779,7 +1780,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 						}
 					} else {
 						TracyPlot("DX12.SceneCapture.RemainingReferences", int64_t(sceneCapture->references.size() - sceneCapture->next));
-						reportConsolidation("Capturing whole interior");
+						reportConsolidation(T("feature.dx12.prep.status.capturing_interior", "Capturing whole interior"));
 					}
 					break;
 				}
@@ -1811,7 +1812,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 					if (consolidate) {
 						attemptScope = scope;
 						consolidationInFlight = *key;
-						reportConsolidation("Consolidating whole interior");
+						reportConsolidation(T("feature.dx12.prep.status.consolidating_interior", "Consolidating whole interior"));
 						break;
 					}
 					continue;
@@ -1830,7 +1831,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			captureWatch.store(nullptr, std::memory_order_release);
 			if (consolidate) {
 				attemptScope = scope;
-				deferConsolidation(true, false, "Whole-interior system memory deferred; subdivided residency");
+				deferConsolidation(true, false, T("feature.dx12.prep.status.interior_memory_deferred", "Whole-interior system memory deferred; subdivided residency"));
 				target.ReleaseSpeculativeGeometry();
 				target.CancelPending(*key);
 				break;
@@ -1838,7 +1839,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			DX12::TilePublication deferred;
 			deferred.key = *key;
 			deferred.memoryDeferred = true;
-			deferred.failureReason = "System memory allocation deferred during capture";
+			deferred.failureReason = T("feature.dx12.prep.failure.capture_memory_deferred", "System memory allocation deferred during capture");
 			target.Publish(std::move(deferred));
 			break;
 		} catch (const std::exception& error) {
@@ -1855,7 +1856,7 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		if (consolidate) {
 			captureWatch.store(nullptr, std::memory_order_release);
 			attemptScope = scope;
-			deferConsolidation(false, false, "Whole-interior capture unavailable; subdivided residency");
+			deferConsolidation(false, false, T("feature.dx12.prep.status.interior_capture_unavailable", "Whole-interior capture unavailable; subdivided residency"));
 			target.CancelPending(*key);
 			break;
 		}
@@ -2021,14 +2022,14 @@ void DX12Resources::PreShadowMaps()
 		if (deferredWholeRevision != current->geometryRevision) {
 			deferredWholeRevision = current->geometryRevision;
 			deferredWholeDeadline = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
-			consolidationStatus.store(std::make_shared<const std::string>("DXGI budget deferred; waiting for allocations to retire"), std::memory_order_release);
+			consolidationStatus.store(std::make_shared<const std::string>(T("feature.dx12.prep.status.dxgi_deferred_waiting", "DXGI budget deferred; waiting for allocations to retire")), std::memory_order_release);
 		} else if (!Util::QpcDeadlinePending(now, deferredWholeDeadline) &&
 				   globals::features::dx12NativeScene().RetireBudgetDeferredWholeCell(current->geometryRevision)) {
 			grid->Clear();
 			consolidationAttemptScope = scope;
 			liveConsolidationRetry = { scope, Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs),
 				DX12::AvailablePreparationMemory(), QueryGeometryVideoBudget().effectiveBytes, false, true };
-			consolidationStatus.store(std::make_shared<const std::string>("DXGI budget deferred; subdivided residency"), std::memory_order_release);
+			consolidationStatus.store(std::make_shared<const std::string>(T("feature.dx12.prep.status.dxgi_deferred_subdivided", "DXGI budget deferred; subdivided residency")), std::memory_order_release);
 			deferredWholeRevision = UINT64_MAX;
 		}
 	} else {

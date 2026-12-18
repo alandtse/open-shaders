@@ -634,6 +634,45 @@ public:
 		static constexpr float CSE_PINNED_TINT_ALPHA = 0.14f;           // Tint behind a pinned feature row, as a share of the accent's opacity
 		static constexpr float CSE_PINNED_SELECTED_TINT_ALPHA = 0.26f;  // ... while that row is selected
 		static constexpr float CSE_ADD_LIGHT_POPUP_TOP_RATIO = 0.1f;    // Add-light dialog top edge as a share of the display, so combos open below it
+		static constexpr ImU32 DX12_SUBCELL_WAITING = IM_COL32(46, 54, 65, 255);
+		static constexpr ImU32 DX12_SUBCELL_ACTIVE_READY = IM_COL32(243, 201, 74, 255);
+		static constexpr ImU32 DX12_SUBCELL_PREDICTIVE_READY = IM_COL32(117, 197, 239, 255);
+		static constexpr ImU32 DX12_SUBCELL_ACTIVE_PARTIAL = IM_COL32(200, 164, 71, 255);
+		static constexpr ImU32 DX12_SUBCELL_PREDICTIVE_PARTIAL = IM_COL32(91, 156, 194, 255);
+		static constexpr ImU32 DX12_SUBCELL_PREPARING = IM_COL32(182, 140, 91, 255);
+		static constexpr ImU32 DX12_SUBCELL_RETRY_WAITING = IM_COL32(211, 76, 76, 255);
+		static constexpr ImU32 DX12_SUBCELL_SKIPPED = IM_COL32(123, 129, 139, 255);
+		static constexpr ImU32 DX12_SUBCELL_ACTIVE_OUTLINE = IM_COL32(255, 225, 150, 200);
+		static constexpr ImU32 DX12_SUBCELL_PREDICTIVE_OUTLINE = IM_COL32(138, 174, 207, 180);
+		static constexpr ImU32 DX12_SUBCELL_PARTIAL_STRIPE = IM_COL32(32, 44, 56, 170);
+		static constexpr ImU32 DX12_SUBCELL_PLAYER_FILL = IM_COL32(30, 37, 48, 255);
+		static constexpr ImU32 DX12_SUBCELL_PLAYER_OUTLINE = IM_COL32(255, 255, 255, 240);
+		static constexpr ImVec4 DX12_SUBCELL_ACTIVE_LEGEND{ 0.95f, 0.79f, 0.29f, 1.0f };
+		static constexpr ImVec4 DX12_SUBCELL_PREDICTIVE_LEGEND{ 0.46f, 0.77f, 0.94f, 1.0f };
+		static constexpr ImVec4 DX12_SUBCELL_RETRY_LEGEND{ 0.83f, 0.30f, 0.30f, 1.0f };
+		static constexpr ImVec4 DX12_SUBCELL_STATS_HEADING{ 0.40f, 0.77f, 0.49f, 1.0f };
+		static constexpr float DX12_SUBCELL_MIN_PITCH = 28.0f;
+		static constexpr float DX12_SUBCELL_MAX_PITCH = 54.0f;
+		static constexpr float DX12_SUBCELL_GAP = 4.0f;
+		static constexpr float DX12_SUBCELL_ROUNDING = 3.0f;
+		static constexpr float DX12_SUBCELL_ACTIVE_OUTLINE_WIDTH = 1.8f;
+		static constexpr float DX12_SUBCELL_PREDICTIVE_OUTLINE_WIDTH = 1.0f;
+		static constexpr float DX12_SUBCELL_STRIPE_INSET = 4.0f;
+		static constexpr float DX12_SUBCELL_STRIPE_WIDTH = 2.0f;
+		static constexpr float DX12_SUBCELL_PLAYER_RADIUS = 5.0f;
+		static constexpr float DX12_SUBCELL_PLAYER_OUTLINE_WIDTH = 1.5f;
+		static constexpr float DX12_SUBCELL_TWO_COLUMN_MIN_WIDTH = 680.0f;
+		static constexpr float DX12_SUBCELL_MAP_COLUMN_WIDTH = 290.0f;
+		static constexpr ImU32 DX12_OVERLAY_WAITING_COLOR = IM_COL32(255, 220, 100, 255);
+		static constexpr ImU32 DX12_OVERLAY_TEXT_BACKGROUND = IM_COL32(0, 0, 0, 235);
+		static constexpr ImU32 DX12_OVERLAY_TEXT_COLOR = IM_COL32(255, 255, 255, 255);
+		static constexpr float DX12_OVERLAY_MARGIN_X = 12.0f;
+		static constexpr float DX12_OVERLAY_HEADER_Y = 44.0f;
+		static constexpr float DX12_OVERLAY_SAMPLE_Y = 64.0f;
+		static constexpr float DX12_OVERLAY_TEXT_PADDING_X = 4.0f;
+		static constexpr float DX12_OVERLAY_TEXT_PADDING_Y = 2.0f;
+		static constexpr float DX12_OVERLAY_LIGHT_MARKER_RADIUS = 4.0f;
+		static constexpr float DX12_OVERLAY_LIGHT_LABEL_OFFSET = 6.0f;
 	};
 
 	static ThemeManager* GetSingleton()
