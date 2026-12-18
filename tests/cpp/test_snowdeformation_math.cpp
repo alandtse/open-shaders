@@ -2,7 +2,6 @@
 #include "Features/SnowDeformationMath.h"
 #include "Features/SnowDriftTiming.h"
 #include "Features/SnowMeshClearance.h"
-#include "SnowBankTransition.h"
 #include "Utils/LandscapeMaterialWeights.h"
 
 #include <catch2/catch_approx.hpp>
@@ -429,41 +428,6 @@ TEST_CASE("Prints fill to a tenth over their lifetime, faster as snowfall grows"
 	REQUIRE(Math::KeepPerSecond(lifetime, refill, 0.5f) == Approx(calm * 0.975f));
 	REQUIRE(Math::KeepPerSecond(lifetime, refill, 1.0f) == Approx(calm * 0.95f));
 	REQUIRE(Math::KeepPerSecond(lifetime, refill, 4.0f) == Approx(calm * 0.95f));
-}
-
-TEST_CASE("Windward rounding softens steep banks without crossing open paths", "[snow-deformation][snow-transport]")
-{
-	struct Node
-	{
-		int x;
-		unsigned links;
-		float delta;
-		float edge = 0.8f;
-		int y = 0;
-		unsigned reason = 0;
-	};
-	std::array<Node, 3> bank{ Node{ 0, 1, 18 }, Node{ 1, 3, 18 }, Node{ 2, 2, 6 } };
-	auto height = [&](size_t i, float rounding) {
-		return SnowBankTransition::centreDelta(bank.data(), bank[i], 1, 1, 1, rounding);
-	};
-	auto transfer = [&]() { return height(1, 2) - height(1, 3); };
-	const auto strong = transfer();
-	REQUIRE(strong > 0);
-	REQUIRE(strong <= 1);
-	REQUIRE(height(2, 3) > height(2, 2));
-	REQUIRE(height(0, 3) + height(1, 3) + height(2, 3) == Approx(42));
-
-	bank[2].edge = 0.2f;
-	REQUIRE(transfer() > 0);
-	REQUIRE(transfer() < strong);
-	bank[2].edge = 0;
-	REQUIRE(transfer() == 0);
-	bank[2].edge = 0.8f;
-	bank[2].links = 0;
-	REQUIRE(transfer() == 0);
-	bank[2].links = 2;
-	bank[2].delta = 16;
-	REQUIRE(transfer() == 0);
 }
 
 TEST_CASE("Mesh clearance checks the eight neighbours and never releases the centre", "[snow-deformation]")

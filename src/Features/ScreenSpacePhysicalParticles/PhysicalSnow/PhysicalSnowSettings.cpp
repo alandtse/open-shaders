@@ -62,7 +62,7 @@ void PhysicalSnow::DrawSettings()
 			T("feature.physical_snow.ground_drift_tip", "Controls airborne flakes and wisps near your feet independently of the snowbank switch."));
 		option(T("feature.physical_snow.spindrift", "Roof and rock spindrift"), snow.spindrift,
 			T("feature.physical_snow.spindrift_help", "Gusts lift loose snow from exposed roofs, rocks and ledges."),
-			T("feature.physical_snow.spindrift_tip", "Controls airborne snow from elevated surfaces independently of blowing ground snow."));
+			T("feature.physical_snow.spindrift_tip", "Requires Snow Cover. Spindrift resumes when its snow map is available, even if blowing ground snow is off."));
 
 		if (ImGui::Button(T("feature.physical_snow.restore_accumulation", "Restore accumulation defaults")))
 			snow = {};

@@ -519,6 +519,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 		impactVelocity, hit.SurfaceVelocity, normal, restitution, friction);
 	uint resolvedResponse = SSPPResolveCollisionResponse(rule, profile, hit, impactVelocity, bouncedVelocity,
 		normal, contactCenter);
+	bool skipped = false;
 	[branch] if (auxiliary.FeaturePayloadID == 0x53540302u &&
 				 hit.Channel == SSPP_COLLISION_WORLD_SOLID && resolvedResponse == SSPP_RESPONSE_KILL)
 	{
@@ -526,7 +527,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 		if (STSkip(appearance.z, normal.z, -dot(relativeVelocity, normal), ContactData[particleID].w)) {
 			bouncedVelocity = hit.SurfaceVelocity + STRebound(relativeVelocity, normal);
 			resolvedResponse = SSPP_RESPONSE_BOUNCE;
-			ContactData[particleID] = float4(normal, -8);
+			skipped = true;
 			contactCenter += normal * .35;
 			velocityLifetime.w = min(velocityLifetime.w, positionAge.w + .145);
 		}
@@ -550,7 +551,9 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 		}
 		return;
 	}
-	if (profile.PlateResponse <= 0.0f || resolvedResponse == SSPP_RESPONSE_SETTLE || resolvedResponse == SSPP_RESPONSE_STICK)
+	if (skipped)
+		ContactData[particleID] = float4(normal, -8);
+	else if (profile.PlateResponse <= 0.0f || resolvedResponse == SSPP_RESPONSE_SETTLE || resolvedResponse == SSPP_RESPONSE_STICK)
 		ContactData[particleID] = float4(normal, hit.Channel == SSPP_COLLISION_WATER ? 1.0f : 0.0f);
 
 	bool settleFallback = rule.Response == SSPP_RESPONSE_SETTLE &&

@@ -3760,7 +3760,7 @@
     "feature.physical_snow.spawn_radius_tooltip": "Global radius around the camera. Births concentrate in front of the view and thin out behind it. Doubling it about quadruples emission at the same density. Roof captures reject covered births.",
     "feature.physical_snow.spindrift": "Roof and rock spindrift",
     "feature.physical_snow.spindrift_help": "Gusts lift loose snow from exposed roofs, rocks and ledges.",
-    "feature.physical_snow.spindrift_tip": "Controls airborne snow from elevated surfaces independently of blowing ground snow.",
+    "feature.physical_snow.spindrift_tip": "Requires Snow Cover. Spindrift resumes when its snow map is available, even if blowing ground snow is off.",
     "feature.physical_snow.stretch": "Stretch",
     "feature.physical_snow.stretch_tooltip": "Streak length from motion relative to the camera. Zero disables stretching.",
     "feature.physical_snow.terminal_storage": "Fade/melt storage: %.1f MiB",

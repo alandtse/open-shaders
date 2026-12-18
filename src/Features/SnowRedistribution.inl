@@ -44,9 +44,9 @@ namespace DriftField
 			D3D11_UNORDERED_ACCESS_VIEW_DESC u{};
 			u.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
 			u.Buffer.NumElements = nodes;
-			return SUCCEEDED(dev->CreateBuffer(&d, nullptr, buffer.put())) &&
-			       SUCCEEDED(dev->CreateShaderResourceView(buffer.get(), &s, view.put())) &&
-			       SUCCEEDED(dev->CreateUnorderedAccessView(buffer.get(), &u, output.put()));
+			return created(dev->CreateBuffer(&d, nullptr, buffer.put()), "CreateBuffer (bank grid)") &&
+			       created(dev->CreateShaderResourceView(buffer.get(), &s, view.put()), "CreateShaderResourceView (bank grid)") &&
+			       created(dev->CreateUnorderedAccessView(buffer.get(), &u, output.put()), "CreateUnorderedAccessView (bank grid)");
 		}
 	};
 	static winrt::com_ptr<ID3D11ShaderResourceView> events;
@@ -63,7 +63,7 @@ namespace DriftField
 		winrt::com_ptr<ID3D11ComputeShader> prepare, profile, step;
 		winrt::com_ptr<ID3D11Buffer> cb;
 		uint32_t world = 0;
-		bool failed = false, valid = false, reported = false;
+		bool failed = false, valid = false, published = false;
 		float last = -1;
 
 		bool init()
@@ -78,50 +78,54 @@ namespace DriftField
 			prepare.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(path, { { "PREPARE_SNOW", "1" } }, "cs_5_0", "PrepareSnow")));
 			profile.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(path, { { "PROFILE_SNOW", "1" } }, "cs_5_0", "ProfileSnow")));
 			step.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(path, {}, "cs_5_0", "StepSnow")));
-			if (!prepare || !profile || !step || !shaped.create(dev, sizeof(Node) + 24) || !state.create(dev, sizeof(Node)) || !offers.create(dev, sizeof(Node) + 24))
+			if (!prepare || !profile || !step) {
+				logger::error("[PhysicalSnow] Failed to compile snowbank shaders");
+				return false;
+			}
+			if (!shaped.create(dev, sizeof(Node) + 24) || !state.create(dev, sizeof(Node)) || !offers.create(dev, sizeof(Node) + 24))
 				return false;
 			D3D11_BUFFER_DESC d{};
 			d.ByteWidth = sizeof(Params);
 			d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-			if (FAILED(dev->CreateBuffer(&d, nullptr, cb.put())))
+			if (!created(dev->CreateBuffer(&d, nullptr, cb.put()), "CreateBuffer (bank constants)"))
 				return false;
 			failed = false;
 			return true;
 		}
+		void withdraw()
+		{
+			published = false;
+			last = -1;
+		}
 		void invalidate()
 		{
+			withdraw();
 			valid = false;
-			last = -1;
 			world = 0;
 		}
 
 		void run(ID3D11DeviceContext* dc)
 		{
 			if (reset) {
+				if (failed && options.snowbanks)
+					*this = {};
 				invalidate();
 				reset = false;
+			}
+			if (globals::game::ui->GameIsPaused()) {
+				last = -1;
+				return;
 			}
 			const auto frame = globals::state->frameCountAtomic.load();
 			auto& h = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
 			auto& windField = ScreenSpacePhysicalParticles::WindField::GetSingleton();
 			auto* player = globals::game::player;
 			float depth = globals::features::snowDeformation.settings.BlanketHeight;
-			if (!options.snowbanks || !groundReady ||
+			if (!options.snowbanks || !groundReady || !events || !surface.land ||
 				!player || !ready || stampFrame != frame || renderFrame != frame || !surface.params.valid || !surface.views[3] ||
 				!h.Ready() || !h.TransportBaseSRV() || !h.SRV() || !h.TerrainSurveySRV() || !h.OcclusionSRV() || !windField.Ready() ||
-				!std::isfinite(depth) || depth < 1 || depth > 64 || globals::game::isVR || globals::game::ui->GameIsPaused()) {
-				last = -1;
-				return;
-			}
-			if (!events) {
-				last = -1;
-				return;
-			}
-			if (failed || !init()) {
-				if (!reported) {
-					logger::error("[PhysicalSnow] Snowbank shader or resource creation failed");
-					reported = true;
-				}
+				!std::isfinite(depth) || depth < 1 || depth > 64 || globals::game::isVR || !init()) {
+				withdraw();
 				return;
 			}
 			if (valid && world != worldID)
@@ -145,16 +149,16 @@ namespace DriftField
 			dc->CSSetConstantBuffers(0, 1, &constants);
 			dc->CSSetSamplers(0, 1, &surface.sampler);
 			ID3D11ShaderResourceView* inputs[]{ h.OcclusionSRV(), h.TerrainSurveySRV(), h.SRV(), water ? h.WaterSRV() : nullptr,
-				surface.views[3], state.view.get(), events.get(), surface.views[0], surface.views[1], surface.views[2], h.TransportBaseSRV() };
-			ID3D11ShaderResourceView* empty[11]{};
+				surface.views[3], state.view.get(), events.get(), surface.views[0], surface.views[1], surface.views[2], h.TransportBaseSRV(), surface.land };
+			ID3D11ShaderResourceView* empty[std::size(inputs)]{};
 			ID3D11UnorderedAccessView* clear = nullptr;
 			auto* output = offers.output.get();
-			dc->CSSetShaderResources(0, 11, inputs);
+			dc->CSSetShaderResources(0, std::size(inputs), inputs);
 			dc->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
 			dc->CSSetShader(prepare.get(), nullptr, 0);
 			dc->Dispatch(32, 32, 1);
 			dc->CSSetUnorderedAccessViews(0, 1, &clear, nullptr);
-			dc->CSSetShaderResources(0, 11, empty);
+			dc->CSSetShaderResources(0, std::size(inputs), empty);
 			dc->CSSetShaderResources(25, 4, empty);
 			auto* input = offers.view.get();
 			output = shaped.output.get();
@@ -174,6 +178,7 @@ namespace DriftField
 			dc->CSSetShaderResources(0, 1, empty);
 			dc->CSSetShader(nullptr, nullptr, 0);
 			valid = true;
+			published = true;
 			world = worldID;
 		}
 	};
@@ -181,6 +186,7 @@ namespace DriftField
 }
 void snowEventView(ID3D11Buffer* buffer, uint32_t start)
 {
+	DriftField::solver.withdraw();
 	DriftField::events = nullptr;
 	D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
 	desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
@@ -197,5 +203,8 @@ void clearRedistribution() { DriftField::solver.invalidate(); }
 ID3D11ShaderResourceView* redistributionView(uint32_t world)
 {
 	auto& s = DriftField::solver;
-	return options.snowbanks && !DriftField::reset && s.valid && s.world == world ? s.state.view.get() : nullptr;
+	if (!options.snowbanks || DriftField::reset || !s.published || s.world != world || !DriftField::events ||
+		!ready || !available() || !globals::features::screenSpacePhysicalParticles.IsEnabled())
+		return nullptr;
+	return s.state.view.get();
 }

@@ -3580,7 +3580,7 @@ void SnowDeformation::UpdateField()
 		UpdateLevel(i, position, decay, deltaTime, snowfall, sinking, gateSnowCover, skylightingReady);
 	if (SnowTransport::available() && uploadedCoverageWorld == worldspace && coverageTextures[0] && coverageTextures[1] && coverageTextures[2]) {
 		const auto surfaceView = GetSurfaceView();
-		SnowTransport::begin(worldspace, coverageX * 2048.f, coverageY * 2048.f, surfaceView.blanketMinX, surfaceView.blanketMinY, surfaceView.blanket, surfaceView.field, coverageTextures[0]->srv.get(), coverageTextures[1]->srv.get(), coverageTextures[2]->srv.get(), fieldSampler.get());
+		SnowTransport::begin(worldspace, coverageX * 2048.f, coverageY * 2048.f, surfaceView.blanketMinX, surfaceView.blanketMinY, surfaceView.blanket, surfaceView.field, blanketLandTexture ? blanketLandTexture->srv.get() : nullptr, coverageTextures[0]->srv.get(), coverageTextures[1]->srv.get(), coverageTextures[2]->srv.get(), fieldSampler.get());
 	}
 }
 

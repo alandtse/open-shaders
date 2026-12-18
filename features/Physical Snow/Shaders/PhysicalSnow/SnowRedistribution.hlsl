@@ -32,6 +32,7 @@ Texture2D<float> Roof : register(t0);
 Texture2D<float> Terrain : register(t1);
 Texture2D<float> SolidField : register(t2);
 Texture2D<float> Geometry : register(t10);
+Texture2D<float4> LandGrid : register(t11);
 Texture2D<float> Water : register(t3);
 Texture2D<float4> Blanket : register(t4);
 StructuredBuffer<SnowNode> Previous : register(t5);
@@ -73,6 +74,27 @@ bool crossing(float2 xy, uint2 td, uint2 rd, uint2 sd)
 		float h = 0;
 		if (STHeight(Water, .5 + (xy - WaterCenter) * float2(.5, -.5) / WaterExtent, wd, h) && h >= ground - .5)
 			return false;
+	}
+	return true;
+}
+// Erosion can hide a clearance cap in the rendered blanket. Check the
+// original LAND samples and the same 32-unit confirmations as capLift.
+bool hasClearance(int2 slot)
+{
+	int2 halfCell = slot & 1;
+	[unroll] for (int y = 0; y <= 1; y++)
+	{
+		[unroll] for (int x = 0; x <= 1; x++)
+		{
+			int2 corner = int2(x, y);
+			int2 d = halfCell - 2 * corner;
+			if (all(abs(d) < 2)) {
+				float4 grid = LandGrid.Load(int3(((slot >> 1) + corner) & 127, 0));
+				uint bit = 1u << ((d.y + 1) * 3 + d.x + 1);
+				if (grid.y < 0 || (grid.z < 1 && !((uint)grid.w & 0x1efu & bit)))
+					return false;
+			}
+		}
 	}
 	return true;
 }
@@ -119,12 +141,12 @@ void prepare(int2 slot, out Exchange e)
 		e.node.delta = 0;
 		return;
 	}
-	if (coverage < .6 || b.x < 1)
+	if (coverage < .6)
 		return;
 	e.node.reason = 5;
-	if (b.y < .999 * b.x)
+	if (b.y < .999 * b.x || (b.x < Depth && !hasClearance(slot)))
 		return;
-	float snow = STInitialHeight(coverage, SDBlanketHeight(b, mat), float2(slot) * .5);
+	float snow = STInitialHeight(coverage, Depth * coverage, float2(slot) * .5);
 	e.node.reason = 4;
 	if (snow < 1)
 		return;
@@ -161,7 +183,7 @@ void prepare(int2 slot, out Exchange e)
 	if (same && prev.reason == 0 && isfinite(prev.supplyPath))
 		e.node.supplyPath = saturate(prev.supplyPath);
 	e.node.links = (crossing(xy + float2(16, 0), terrainDim, dim, solidDim) ? 1u : 0u) | (crossing(xy + float2(0, 16), terrainDim, dim, solidDim) ? 2u : 0u) | (crossing(xy + float2(16, 16), terrainDim, dim, solidDim) ? 4u : 0u);
-	float z = max(solid, land + snow);
+	float z = max(solid, land + snow * (b.x / Depth));
 	e.node.surfaceZ = z;
 	e.land = land;
 	e.room = max(0, min(BankLimit, 64 - Depth) - e.node.delta);

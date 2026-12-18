@@ -37,24 +37,24 @@ namespace Survey
 			D3D11_BUFFER_DESC b{};
 			b.ByteWidth = sizeof(Params);
 			b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-			if (FAILED(dev->CreateBuffer(&b, nullptr, cb.put())))
+			if (!created(dev->CreateBuffer(&b, nullptr, cb.put()), "CreateBuffer (survey constants)"))
 				return false;
 			b.ByteWidth = sizeof(Sample) * count;
 			b.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
 			b.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 			b.StructureByteStride = sizeof(Sample);
-			if (FAILED(dev->CreateBuffer(&b, nullptr, samples.put())))
+			if (!created(dev->CreateBuffer(&b, nullptr, samples.put()), "CreateBuffer (survey samples)"))
 				return false;
 			D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
 			uv.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
 			uv.Buffer.NumElements = count;
-			if (FAILED(dev->CreateUnorderedAccessView(samples.get(), &uv, uav.put())))
+			if (!created(dev->CreateUnorderedAccessView(samples.get(), &uv, uav.put()), "CreateUnorderedAccessView (survey)"))
 				return false;
 			b = {};
 			b.ByteWidth = sizeof(Sample) * count;
 			b.Usage = D3D11_USAGE_STAGING;
 			b.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-			if (FAILED(dev->CreateBuffer(&b, nullptr, staging.put())))
+			if (!created(dev->CreateBuffer(&b, nullptr, staging.put()), "CreateBuffer (survey readback)"))
 				return false;
 			D3D11_SAMPLER_DESC sd{};
 			sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -62,7 +62,7 @@ namespace Survey
 			sd.MaxLOD = D3D11_FLOAT32_MAX;
 			sd.MaxAnisotropy = 1;
 			sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
-			if (FAILED(dev->CreateSamplerState(&sd, sampler.put())))
+			if (!created(dev->CreateSamplerState(&sd, sampler.put()), "CreateSamplerState (survey)"))
 				return false;
 			failed = false;
 			return true;
@@ -180,6 +180,7 @@ void surveyDraw(ID3D11DeviceContext* dc, ID3D11Buffer* camera, float width, floa
 	try {
 		DriftField::solver.run(dc);
 	} catch (const std::exception& e) {
+		DriftField::solver.withdraw();
 		DriftField::solver.failed = true;
 		logger::error("[PhysicalSnow] Redistribution failed: {}", e.what());
 	}

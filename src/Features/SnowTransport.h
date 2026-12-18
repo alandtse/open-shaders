@@ -34,6 +34,6 @@ namespace SnowTransport
 	void tick(float dt);
 	void renderer(bool ready);
 	void begin(uint32_t world, float x, float y, int bx, int by, ID3D11ShaderResourceView* blanket,
-		ID3D11ShaderResourceView* fine, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b,
+		ID3D11ShaderResourceView* fine, ID3D11ShaderResourceView* land, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b,
 		ID3D11ShaderResourceView* topology, ID3D11SamplerState* sampler);
 }

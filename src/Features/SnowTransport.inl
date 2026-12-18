@@ -86,6 +86,12 @@ namespace SnowTransport
 		return std::isfinite(raw) ? std::clamp(raw, 0.f, 12.f) : 0.f;
 	}
 	static constexpr uint32_t tag = 0x53540300u;
+	static bool created(HRESULT hr, const char* operation)
+	{
+		if (FAILED(hr))
+			logger::error("[PhysicalSnow] {} failed ({:#x})", operation, uint32_t(hr));
+		return SUCCEEDED(hr);
+	}
 	struct Surface
 	{
 		struct alignas(16) Params
@@ -99,6 +105,8 @@ namespace SnowTransport
 		} params{};
 		winrt::com_ptr<ID3D11Buffer> cb;
 		ID3D11ShaderResourceView* views[5]{};
+		ID3D11ShaderResourceView* land{};
+		bool allocationReported = false;
 		ID3D11SamplerState* sampler{};
 		bool IsReady() const { return cb != nullptr; }
 		void SetupResources()
@@ -108,8 +116,12 @@ namespace SnowTransport
 			D3D11_BUFFER_DESC desc{};
 			desc.ByteWidth = sizeof(Params);
 			desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-			if (FAILED(globals::d3d::device->CreateBuffer(&desc, nullptr, cb.put())))
-				logger::error("[PhysicalSnow] Failed to initialise surface buffer");
+			const auto hr = globals::d3d::device->CreateBuffer(&desc, nullptr, cb.put());
+			if (!allocationReported)
+				created(hr, "CreateBuffer (snow surface)");
+			allocationReported = FAILED(hr);
+			if (cb)
+				Util::SetResourceName(cb.get(), "PhysicalSnow::Surface");
 		}
 	};
 	static Surface surface;
@@ -209,7 +221,7 @@ namespace SnowTransport
 		ready = value;
 		renderFrame = globals::state->frameCountAtomic.load();
 	}
-	void begin(uint32_t world, float x, float y, int bx, int by, ID3D11ShaderResourceView* blanket, ID3D11ShaderResourceView* fine, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, ID3D11ShaderResourceView* topology, ID3D11SamplerState* sampler)
+	void begin(uint32_t world, float x, float y, int bx, int by, ID3D11ShaderResourceView* blanket, ID3D11ShaderResourceView* fine, ID3D11ShaderResourceView* land, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, ID3D11ShaderResourceView* topology, ID3D11SamplerState* sampler)
 	{
 		if (worldID != world) {
 			Loft::reset();
@@ -229,6 +241,7 @@ namespace SnowTransport
 		surface.views[0] = a;
 		surface.views[1] = b;
 		surface.views[2] = topology;
+		surface.land = land;
 		surface.views[3] = blanket;
 		surface.views[4] = fine;
 		surface.sampler = sampler;
