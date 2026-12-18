@@ -83,6 +83,13 @@ namespace TreeShapes
 			int card = -1;  // index of the card the tree follows, -1 for none
 		};
 
+		/** @brief A tree of a grouped crown as registered in its block, kept with the cached view to replay the registration. */
+		struct CrownTreeRecord
+		{
+			uint32_t root;
+			CrownTree crown;
+		};
+
 		/** @brief A short, narrow piece of a mixed trunk shape: part of a 3D trunk the merge cut into pieces. */
 		struct Segment
 		{
@@ -94,6 +101,7 @@ namespace TreeShapes
 			std::vector<TrunkCard> cards;
 			Util::ContentHash::Hash128 orderedSignature;
 			Util::ContentHash::Hash128 unorderedSignature;
+			Util::ContentHash::Hash128 segmentSignature;         // order-independent: a tree's ground is the lowest segment under it
 			std::unordered_map<int64_t, std::vector<int>> grid;  // cell -> card indices
 			std::unordered_map<const void*, size_t> firstCardByShape;
 			std::vector<CrownTree> trees;
@@ -111,18 +119,21 @@ namespace TreeShapes
 			Stream
 		};
 
-		/** @brief Identifies the vertex data and block cards a cached crown view was built from. */
+		/** @brief Identifies the vertex data, block cards and, for a grouped crown, block segments a cached crown view was built from. */
 		struct CrownLayout
 		{
 			Util::ContentHash::Hash128 cards;
+			Util::ContentHash::Hash128 segments;
 			const void* vertices;
 			const void* indices;
 			uint32_t vertexCount;
 			uint32_t triangleCount;
 			float scale;
 			bool independent;
+			bool grouped;
 			bool orderSensitive;
 			size_t cardCount;
+			size_t segmentCount;
 
 			bool operator==(const CrownLayout&) const = default;
 		};
@@ -185,10 +196,10 @@ namespace TreeShapes
 		Result Build(const Job& a_job);
 
 		/** @brief The crown layout a job expects. a_block is null for an independent crown. */
-		CrownLayout CrownLayoutFor(const Job& a_job, const Block* a_block, bool a_orderSensitive) const;
+		CrownLayout CrownLayoutFor(const Job& a_job, const Block* a_block, bool a_orderSensitive, bool a_grouped) const;
 
 		/** @brief The crown view already cached on the shape's vertex buffer, when its layout still matches. */
-		winrt::com_ptr<ID3D11ShaderResourceView> CachedCrown(const Job& a_job, const Block* a_block) const;
+		winrt::com_ptr<ID3D11ShaderResourceView> CachedCrown(const Job& a_job, const Block* a_block, bool a_grouped) const;
 
 		std::unordered_map<uint64_t, Block> blocks;  // only the thread that runs Build; key = the block's transform translate
 
