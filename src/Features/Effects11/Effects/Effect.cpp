@@ -507,7 +507,7 @@ Effect::TechniqueSequenceResult Effect::ExecuteTechniqueSequence(const std::stri
 	bool targetInOutput = false;
 	bool targetInTemp = false;
 
-	auto* inputSRV = a_input;
+	TextureManager::Texture* chainInput = nullptr;
 
 	for (size_t i = 0; i < sequence.size(); ++i) {
 		auto& techniqueInfo = sequence[i];
@@ -521,6 +521,8 @@ Effect::TechniqueSequenceResult Effect::ExecuteTechniqueSequence(const std::stri
 		auto* target = targetInOutput ? &a_temp : &a_output;
 		if (!techniqueInfo.renderTargetName.empty())
 			target = GetRenderTarget(techniqueInfo.renderTargetName, target);
+
+		auto* inputSRV = chainInput ? EffectManager::GetSingleton().GetEyeCroppedSRV(*chainInput) : a_input;
 
 		if (sourceTexture && sourceTexture->IsValid()) {
 			// A named target can select the previous pass's output again. D3D11 unbinds overlapping inputs.
@@ -539,7 +541,7 @@ Effect::TechniqueSequenceResult Effect::ExecuteTechniqueSequence(const std::stri
 			wroteChain = true;
 			targetInOutput = (target == &a_output);
 			targetInTemp = !targetInOutput;
-			inputSRV = target->srv.get();
+			chainInput = target;
 		}
 	}
 

@@ -1,6 +1,7 @@
 #include "TreeShapes.h"
 
 #include <DirectXPackedVector.h>
+#include <algorithm>
 #include <cfloat>
 #include <numeric>
 
@@ -436,7 +437,7 @@ namespace TreeShapes
 		job.treeModSupport = a_treeModSupport;
 		job.allQuads = IsAllQuads(a_geometry);
 		job.treeShapeName = IsTreeShapeName(a_geometry);
-		job.independent = a_kind == Kind::Crown && a_treeModSupport && (job.allQuads || job.treeShapeName);
+		job.independent = a_kind == Kind::Crown && a_treeModSupport && (job.allQuads || (job.treeShapeName && transform.scale >= kFarRingScale));
 		job.worldScale = transform.scale;
 		job.triangleCount = a_geometry->AsTriShape()->GetTrishapeRuntimeData().triangleCount;
 		job.cpuVertices = vertices.raw;
@@ -551,13 +552,14 @@ namespace TreeShapes
 		};
 
 		const bool registerOnly = a_job.registerOnly;
-		const bool cacheCrown = result.needsTrunkUpdates && a_job.treeModSupport;
+		const bool blockGroupedCrown = (a_job.treeShapeName || a_job.treeModSupport) && worldScale < kFarRingScale && indices && !allQuads;
+		const bool cacheCrown = a_job.kind == Kind::Crown && a_job.treeModSupport && !blockGroupedCrown;
 		bool orderSensitive = false;
 		if (cacheCrown) {
 			if (auto cached = CachedCrown(a_job, a_job.independent ? nullptr : &block)) {
 				result.srv = std::move(cached);
-				result.needsTrunkUpdates = !a_job.independent;
-				return finish(false);
+				followsBlock = !a_job.independent;
+				return finish();
 			}
 		}
 
@@ -905,7 +907,7 @@ namespace TreeShapes
 					continue;
 				auto& crown = tree.crown;
 				crown = { tree.sumX / tree.count, tree.sumY / tree.count, 0.5f * width, tree.minZ, tree.maxZ };
-				if (const auto* card = NearestCardWithin(block, crown.x, crown.y, std::clamp(crown.radius, 0.3f * crownRadius, 1.2f * crownRadius))) {
+				if (const auto* card = NearestCardWithin(block, crown.x, crown.y, std::clamp(crown.radius, 0.3f * crownRadius, 1.2f * crownRadius), orderSensitive)) {
 					crown.card = static_cast<int>(card - block.cards.data());
 					tree.ground = card->base;
 					tree.random = card->random;
@@ -968,7 +970,7 @@ namespace TreeShapes
 				// A piece of a group that spans several trees follows the nearest card, or bends from its own foot
 				const auto& piece = pieces[a];
 				const float cx = piece.sumX / piece.count, cy = piece.sumY / piece.count;
-				if (const auto* card = NearestCardWithin(block, cx, cy, 1.2f * crownRadius)) {
+				if (const auto* card = NearestCardWithin(block, cx, cy, 1.2f * crownRadius, orderSensitive)) {
 					const float radial = std::sqrt((p.x - card->x) * (p.x - card->x) + (p.y - card->y) * (p.y - card->y)) / crownRadius;
 					put(i, (p.z - card->base) / std::max(card->top - card->base, 1.0f), card->random, card->scale, radial);
 				} else {

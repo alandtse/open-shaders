@@ -887,7 +887,8 @@ void PhysicalBlood::DrawSharedRenderer(
 			context->VSSetShaderResources(76, 2, textures);
 		}
 		if (globals::features::skylighting.loaded) {
-			ID3D11ShaderResourceView* probes = globals::features::skylighting.texProbeArray->srv.get();
+			auto& probeArray = globals::features::skylighting.texProbeArray;
+			ID3D11ShaderResourceView* probes = probeArray ? probeArray->srv.get() : nullptr;
 			context->VSSetShaderResources(50, 1, &probes);
 		}
 		ScreenSpacePhysicalParticles::BindSceneShadowResources(context);

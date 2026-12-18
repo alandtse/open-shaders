@@ -611,15 +611,18 @@ std::optional<SceneSettingsManager::SceneContextId> SceneSettingsUI::ResolveCurr
 			// Outermost first, so the last listed link is the narrowest: the one whose settings win here.
 			const auto& chain = manager->GetCurrentLocationTargets();
 			const auto narrowest = std::ranges::find_if(chain | std::views::reverse, [&](const auto& target) {
-				return manager->IsLocationTargetAuthored(target.type, target.formKey);
+				return manager->IsLocationTargetListed(target.type, target.formKey);
 			});
 			if (narrowest == (chain | std::views::reverse).end())
 				return std::nullopt;
-			return SceneSettingsManager::SceneContextId{
+			SceneSettingsManager::SceneContextId context{
 				.type = Location,
 				.locationType = narrowest->type,
 				.locationFormKey = narrowest->formKey,
 			};
+			if (manager->IsSceneTimeOfDayEnabled(context))
+				context.period = SceneSettingsManager::GetCurrentPeriod();
+			return context;
 		}
 	}
 }
@@ -1083,6 +1086,52 @@ namespace
 		Util::EndSearchableCombo();
 		return changed;
 	}
+
+	std::string presetLocationSearch;
+
+	/// Lists places only installed presets supply settings for; choosing one opens it for editing.
+	void DrawPresetLocations()
+	{
+		auto* manager = SceneSettingsManager::GetSingleton();
+		const size_t count = manager ? manager->GetPresetLocationCount() : 0;
+		if (count == 0)
+			return;
+
+		ImGui::Spacing();
+		const auto label = I18n::GetSingleton()->Format(TKEY("location_preset_list_title"),
+			{ { "count", std::to_string(count) } }, "From presets ({count})###PresetLocations");
+		const bool open = ImGui::TreeNodeEx(label.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth);
+		Util::AddTooltip(T(TKEY("location_preset_list_tooltip"),
+			"Places your installed presets give settings. Editing a setting for one adds it to your locations."));
+		if (!open)
+			return;
+		auto targets = manager->GetPresetLocationTargets();
+		if (targets.size() > 8 || !presetLocationSearch.empty())
+			Util::SearchField("##PresetSearch", presetLocationSearch, T(TKEY("location_filter_presets"), "Filter preset locations..."),
+				std::min(ImGui::GetContentRegionAvail().x, 320.0f * Util::GetUIScale()), false);
+		if (!presetLocationSearch.empty()) {
+			std::erase_if(targets, [&](const auto& target) {
+				return !Util::StringMatchesSearch(target.name, presetLocationSearch) &&
+				       !Util::StringMatchesSearch(target.editorId, presetLocationSearch) &&
+				       !Util::StringMatchesSearch(target.formKey, presetLocationSearch);
+			});
+		}
+		std::vector<std::string> labels;
+		std::unordered_map<std::string, size_t> labelUses;
+		for (const auto& target : targets)
+			++labelUses[labels.emplace_back(GetLocationTargetLabel(target))];
+		for (size_t i = 0; i < targets.size(); ++i) {
+			const auto& target = targets[i];
+			auto text = labels[i];
+			if (labelUses[text] > 1)
+				text += std::format(" [{}]", target.editorId.empty() ? target.formKey : target.editorId);
+			ImGui::PushID(std::format("{}:{}", static_cast<int>(target.type), target.formKey).c_str());
+			if (ImGui::Selectable(text.c_str(), standaloneLocation && IsSameLocationTarget(*standaloneLocation, target)))
+				standaloneLocation = target;
+			ImGui::PopID();
+		}
+		ImGui::TreePop();
+	}
 }
 
 bool SceneSettingsUI::DrawDestinationPeriods(std::span<const SceneSettingsManager::CopySource> sets, std::set<TimeOfDayPeriod>& selected)
@@ -1227,6 +1276,8 @@ void SceneSettingsUI::DrawStandalonePage()
 					DrawLocationPicker(standaloneLocation, popupRight);
 				else
 					DrawWeatherPicker(standaloneWeather, popupRight);
+				if (standalonePage == 2)
+					DrawPresetLocations();
 			}
 			if (auto context = GetStandaloneContext()) {
 				if (manager->IsSceneTimeOfDayEnabled(*context))

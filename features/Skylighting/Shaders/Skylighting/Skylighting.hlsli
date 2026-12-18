@@ -167,7 +167,7 @@ namespace Skylighting
 #if defined(PSHADER)
 	float3 ApplyAmbientOcclusion(float3 ambientColor, float3 albedo, float visibility)
 	{
-		return ColorManagement::SceneColor::ScaleByLinear(ambientColor, MultiBounceAO(albedo, visibility));
+		return Color::IrradianceToGamma(Color::IrradianceToLinear(ambientColor) * MultiBounceAO(albedo, visibility));
 	}
 
 	void ApplySkylighting(inout float3 diffuseColor, inout float3 directionalAmbientColor, float3 albedo, float skylightingDiffuse)

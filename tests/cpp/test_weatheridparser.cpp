@@ -66,3 +66,20 @@ TEST_CASE("ParseHexID parses a bare hex string and treats empty as zero", "[weat
 	REQUIRE(WeatherIDParser::ParseHexID("10a234") == 0x10a234);
 	REQUIRE(WeatherIDParser::ParseHexID("") == 0);
 }
+
+TEST_CASE("ParseHexID accepts a 0x prefix and rejects partial or oversized values", "[weatheridparser]")
+{
+	REQUIRE(WeatherIDParser::ParseHexID("0x10a234") == 0x10a234);
+	REQUIRE(WeatherIDParser::ParseHexID("  ") == 0);
+	REQUIRE_THROWS(WeatherIDParser::ParseHexID("10a234zz"));
+	REQUIRE_THROWS(WeatherIDParser::ParseHexID("0x"));
+	REQUIRE_THROWS(WeatherIDParser::ParseHexID("1ffffffff"));
+}
+
+TEST_CASE("Parse reports a token with trailing garbage as invalid", "[weatheridparser]")
+{
+	auto result = WeatherIDParser::Parse("10a234zz, 10a230");
+
+	REQUIRE(result.weatherIDs == std::vector<uint32_t>{ 0x10a230 });
+	REQUIRE(result.invalidTokens.size() == 1);
+}
