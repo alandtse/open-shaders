@@ -433,57 +433,30 @@ namespace DX12
 			a_out.bytes += 128ull + mesh->bytes;
 			a_out.shapes.push_back({ ordinal, std::move(mesh), currentTransform, extracted.primaryReceiver, extracted.shadowCaster });
 		}
-	}
 
-	std::optional<ScenePrepRequest> CaptureScenePrepRequest(
-		SubcellKey a_key, uint32_t a_size, const RE::TESObjectCELL* a_cell,
-		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading,
-		SceneCaptureProgress* a_progress, double a_sliceUs, SceneCaptureMeshCache* a_sharedCache)
-	{
-		if (!a_key.scope || !std::ranges::contains(kSubcellSizes, a_size) || !a_cell)
-			return std::nullopt;
-		if (!a_world && (!a_cell->IsInteriorCell() || a_cell->GetFormID() != a_key.scope))
-			return std::nullopt;
-		if (a_world && (!globals::game::tes || a_world->GetFormID() != a_key.scope))
-			return std::nullopt;
+		struct CaptureVisitContext
+		{
+			SubcellKey key;
+			uint32_t size = 0;
+			CaptureCache& cache;
+			ankerl::unordered_dense::set<uint32_t>& visitedRefs;
+			ScenePrepRequest& request;
+		};
 
-		ZoneScopedN("DX12::Preparation::Capture");
-		const auto captureStarted = Util::GetQpcTicks();
-		if (a_progress && (!a_cell->IsAttached() || (!a_world && !a_consolidate))) {
-			*a_progress = {};
-			return std::nullopt;
-		}
-		ScenePrepRequest local;
-		auto& request = a_progress ? a_progress->request : local;
-		CaptureCache localCache;
-		auto& captureCache = a_sharedCache ? *a_sharedCache : (a_progress ? a_progress->meshCache : localCache);
-		captureCache.verifyBytes = a_sharedCache || a_progress;
-		if (a_progress && a_progress->initialized) {
-			if (request.key != a_key || request.size != a_size || request.loading != a_loading ||
-				request.worldspace != bool(a_world) || request.consolidate != a_consolidate) {
-				*a_progress = {};
-				return std::nullopt;
-			}
-		} else {
-			request.key = a_key;
-			request.size = a_size;
-			request.worldspace = a_world != nullptr;
-			request.predictive = a_predictive;
-			request.corner = a_corner;
-			request.consolidate = a_consolidate && !a_world;
-			request.loading = a_loading;
-		}
-		const auto elapsedUs = [&] { return Util::QpcElapsedUs(captureStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()); };
-		ankerl::unordered_dense::set<uint32_t> localVisitedRefs;
-		auto& visitedRefs = a_progress ? a_progress->visitedRefs : localVisitedRefs;
-
-		const auto visitRef = [&](RE::TESObjectREFR* a_ref, uint32_t observedID = 0,
-								  const RE::NiPoint3* observedPosition = nullptr) -> RE::BSContainer::ForEachResult {
+		RE::BSContainer::ForEachResult VisitCapturedReference(
+			CaptureVisitContext& a_context, RE::TESObjectREFR* a_ref, uint32_t a_observedID = 0,
+			const RE::NiPoint3* a_observedPosition = nullptr)
+		{
+			auto& request = a_context.request;
+			auto& visitedRefs = a_context.visitedRefs;
+			auto& captureCache = a_context.cache;
+			const auto& a_key = a_context.key;
+			const auto a_size = a_context.size;
 			if (request.captureBudgetExceeded)
 				return RE::BSContainer::ForEachResult::kStop;
-			if (!a_ref || (!observedID && (a_ref->IsDeleted() || a_ref->IsDisabled() || a_ref->IsDynamicForm())))
+			if (!a_ref || (!a_observedID && (a_ref->IsDeleted() || a_ref->IsDisabled() || a_ref->IsDynamicForm())))
 				return RE::BSContainer::ForEachResult::kContinue;
-			const uint32_t refID = observedID ? observedID : a_ref->GetFormID();
+			const uint32_t refID = a_observedID ? a_observedID : a_ref->GetFormID();
 			if (!refID || visitedRefs.contains(refID))
 				return RE::BSContainer::ForEachResult::kContinue;
 			if (visitedRefs.size() % 256u == 0u && !HasAvailableSystemMemory(256u * (sizeof(uint32_t) + sizeof(UnattachedModelPlacement)))) {
@@ -493,7 +466,7 @@ namespace DX12
 			if (!visitedRefs.insert(refID).second)
 				return RE::BSContainer::ForEachResult::kContinue;
 
-			const auto pos = observedPosition ? *observedPosition : a_ref->GetPosition();
+			const auto pos = a_observedPosition ? *a_observedPosition : a_ref->GetPosition();
 			if (request.worldspace && !InCandidateHaloXY(pos.x, pos.y, a_key.x, a_key.y, a_size))
 				return RE::BSContainer::ForEachResult::kContinue;
 
@@ -617,9 +590,14 @@ namespace DX12
 				*placement,
 				ReadPlacement(*a_ref) });
 			return RE::BSContainer::ForEachResult::kContinue;
-		};
+		}
 
-		if (a_progress && !request.worldspace) {
+		template <class Elapsed, class Visit>
+		bool CaptureInteriorSlices(
+			CaptureVisitContext& a_context, SceneCaptureProgress* a_progress, const RE::TESObjectCELL* a_cell,
+			double a_sliceUs, const Elapsed& a_elapsedUs, Visit&& a_visitRef)
+		{
+			auto& request = a_context.request;
 			using Reference = SceneCaptureProgress::Reference;
 			const auto enumerate = [&](std::vector<Reference>& refs, bool capturePrefix) {
 				ankerl::unordered_dense::set<uint32_t> seen;
@@ -638,10 +616,10 @@ namespace DX12
 					const bool eligible = !ref->IsDeleted() && !ref->IsDisabled();
 					refs.push_back({ id, reinterpret_cast<uintptr_t>(ref), eligible });
 					if (capturePrefix && a_progress->next + 1 == refs.size() &&
-						(!a_progress->next || a_sliceUs <= 0.0 || elapsedUs() < a_sliceUs)) {
+						(!a_progress->next || a_sliceUs <= 0.0 || a_elapsedUs() < a_sliceUs)) {
 						++a_progress->next;
 						if (eligible)
-							visitRef(ref, id);
+							a_visitRef(ref, id);
 					}
 					return request.captureBudgetExceeded ? RE::BSContainer::ForEachResult::kStop : RE::BSContainer::ForEachResult::kContinue;
 				});
@@ -651,13 +629,13 @@ namespace DX12
 				enumerate(a_progress->references, true);
 				a_progress->initialized = true;
 				if (!request.captureBudgetExceeded && a_progress->next < a_progress->references.size()) {
-					request.captureMs += elapsedUs() / 1000.0;
-					return std::nullopt;
+					request.captureMs += a_elapsedUs() / 1000.0;
+					return false;
 				}
 			}
 			const auto first = a_progress->next;
 			while (!request.captureBudgetExceeded && a_progress->next < a_progress->references.size()) {
-				if (a_progress->next != first && a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs)
+				if (a_progress->next != first && a_sliceUs > 0.0 && a_elapsedUs() >= a_sliceUs)
 					break;
 				const auto& entry = a_progress->references[a_progress->next++];
 				if (!entry.eligible)
@@ -667,14 +645,14 @@ namespace DX12
 					ref->IsDeleted() || ref->IsDisabled() || ref->IsDynamicForm()) {
 					// An altered inventory cannot certify a whole interior.
 					*a_progress = {};
-					return std::nullopt;
+					return false;
 				}
-				visitRef(ref, entry.formID);
+				a_visitRef(ref, entry.formID);
 			}
 			if (!request.captureBudgetExceeded && (a_progress->next < a_progress->references.size() ||
-													  (!firstSlice && a_progress->next != first && a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs))) {
-				request.captureMs += elapsedUs() / 1000.0;
-				return std::nullopt;
+													  (!firstSlice && a_progress->next != first && a_sliceUs > 0.0 && a_elapsedUs() >= a_sliceUs))) {
+				request.captureMs += a_elapsedUs() / 1000.0;
+				return false;
 			}
 			if (!request.captureBudgetExceeded && !firstSlice) {
 				std::vector<Reference> current;
@@ -683,14 +661,22 @@ namespace DX12
 				std::ranges::sort(a_progress->references, {}, &Reference::formID);
 				if (!request.captureBudgetExceeded && (current != a_progress->references || !a_cell->IsAttached())) {
 					*a_progress = {};
-					return std::nullopt;
+					return false;
 				}
 			}
 			request.enumerationComplete = !request.captureBudgetExceeded && a_cell->IsAttached();
-		} else if (!request.worldspace) {
-			request.enumerationComplete = a_cell->IsAttached();
-			a_cell->ForEachReference(visitRef);
-		} else {
+			return true;
+		}
+
+		template <class Elapsed, class Visit>
+		bool CaptureExteriorCells(
+			CaptureVisitContext& a_context, SceneCaptureProgress* a_progress, const RE::TESWorldSpace* a_world,
+			double a_sliceUs, const Elapsed& a_elapsedUs, Visit&& a_visitRef)
+		{
+			auto& request = a_context.request;
+			auto& captureCache = a_context.cache;
+			const auto& a_key = a_context.key;
+			const auto a_size = a_context.size;
 			request.enumerationComplete = false;
 			const auto coreWindow = SubcellExteriorCellWindow(a_key.x, a_key.y, a_size, 0);
 			const auto haloWindow = SubcellExteriorCellWindow(a_key.x, a_key.y, a_size, 1);
@@ -757,7 +743,7 @@ namespace DX12
 				}
 			};
 			bool advanced = false;
-			const auto sliceExpired = [&] { return advanced && a_sliceUs > 0.0 && elapsedUs() >= a_sliceUs; };
+			const auto sliceExpired = [&] { return advanced && a_sliceUs > 0.0 && a_elapsedUs() >= a_sliceUs; };
 			const auto sortReferences = [](auto& refs) {
 				std::ranges::sort(refs, [](const Reference& left, const Reference& right) {
 					return std::tie(left.formID, left.identity, left.eligible) < std::tie(right.formID, right.identity, right.eligible);
@@ -785,7 +771,7 @@ namespace DX12
 						++a_progress->nextReference;
 						advanced = true;
 						if (eligible)
-							return visitRef(ref, id, &pos);
+							return a_visitRef(ref, id, &pos);
 					}
 					return RE::BSContainer::ForEachResult::kContinue;
 				});
@@ -794,7 +780,7 @@ namespace DX12
 				for (const auto& entry : cells) {
 					if (request.captureBudgetExceeded)
 						break;
-					entry.cell->ForEachReference(visitRef);
+					entry.cell->ForEachReference(a_visitRef);
 					captureTerrain(entry);
 				}
 			} else {
@@ -807,7 +793,7 @@ namespace DX12
 				} else if (cells.size() != a_progress->exteriorCells.size() ||
 						   !std::ranges::equal(cells, a_progress->exteriorCells, {}, &LiveCell::identity)) {
 					*a_progress = {};
-					return std::nullopt;
+					return false;
 				}
 				while (!request.captureBudgetExceeded && a_progress->next < cells.size() && !sliceExpired()) {
 					const auto i = a_progress->next;
@@ -826,9 +812,9 @@ namespace DX12
 						if (!ref || reinterpret_cast<uintptr_t>(ref) != observed.identity ||
 							ref->IsDeleted() || ref->IsDisabled() || ref->IsDynamicForm()) {
 							*a_progress = {};
-							return std::nullopt;
+							return false;
 						}
-						visitRef(ref, observed.formID);
+						a_visitRef(ref, observed.formID);
 					}
 					if (a_progress->nextReference < refs.size() || (cells[i].identity.core && sliceExpired()))
 						break;
@@ -842,8 +828,8 @@ namespace DX12
 				if (!request.captureBudgetExceeded && (a_progress->next < cells.size() ||
 														  (a_progress->sliced && sliceExpired()))) {
 					a_progress->sliced = true;
-					request.captureMs += elapsedUs() / 1000.0;
-					return std::nullopt;
+					request.captureMs += a_elapsedUs() / 1000.0;
+					return false;
 				}
 				// Reconcile all sliced inventories in one owner callback so an earlier validated cell cannot age between slices.
 				if (a_progress->sliced && !request.captureBudgetExceeded) {
@@ -853,11 +839,72 @@ namespace DX12
 						sortReferences(current);
 						if (!request.captureBudgetExceeded && current != a_progress->exteriorReferences[i]) {
 							*a_progress = {};
-							return std::nullopt;
+							return false;
 						}
 					}
 				}
 			}
+			return true;
+		}
+	}
+
+	std::optional<ScenePrepRequest> CaptureScenePrepRequest(
+		SubcellKey a_key, uint32_t a_size, const RE::TESObjectCELL* a_cell,
+		const RE::TESWorldSpace* a_world, bool a_predictive, bool a_corner, bool a_consolidate, bool a_loading,
+		SceneCaptureProgress* a_progress, double a_sliceUs, SceneCaptureMeshCache* a_sharedCache)
+	{
+		if (!a_key.scope || !std::ranges::contains(kSubcellSizes, a_size) || !a_cell)
+			return std::nullopt;
+		if (!a_world && (!a_cell->IsInteriorCell() || a_cell->GetFormID() != a_key.scope))
+			return std::nullopt;
+		if (a_world && (!globals::game::tes || a_world->GetFormID() != a_key.scope))
+			return std::nullopt;
+
+		ZoneScopedN("DX12::Preparation::Capture");
+		const auto captureStarted = Util::GetQpcTicks();
+		if (a_progress && (!a_cell->IsAttached() || (!a_world && !a_consolidate))) {
+			*a_progress = {};
+			return std::nullopt;
+		}
+		ScenePrepRequest local;
+		auto& request = a_progress ? a_progress->request : local;
+		CaptureCache localCache;
+		auto& captureCache = a_sharedCache ? *a_sharedCache : (a_progress ? a_progress->meshCache : localCache);
+		captureCache.verifyBytes = a_sharedCache || a_progress;
+		if (a_progress && a_progress->initialized) {
+			if (request.key != a_key || request.size != a_size || request.loading != a_loading ||
+				request.worldspace != bool(a_world) || request.consolidate != a_consolidate) {
+				*a_progress = {};
+				return std::nullopt;
+			}
+		} else {
+			request.key = a_key;
+			request.size = a_size;
+			request.worldspace = a_world != nullptr;
+			request.predictive = a_predictive;
+			request.corner = a_corner;
+			request.consolidate = a_consolidate && !a_world;
+			request.loading = a_loading;
+		}
+		const auto elapsedUs = [&] { return Util::QpcElapsedUs(captureStarted, Util::GetQpcTicks(), Util::GetQpcFrequency()); };
+		ankerl::unordered_dense::set<uint32_t> localVisitedRefs;
+		auto& visitedRefs = a_progress ? a_progress->visitedRefs : localVisitedRefs;
+
+		CaptureVisitContext visitContext{ a_key, a_size, captureCache, visitedRefs, request };
+		const auto visitRef = [&](RE::TESObjectREFR* a_ref, uint32_t observedID = 0,
+								  const RE::NiPoint3* observedPosition = nullptr) -> RE::BSContainer::ForEachResult {
+			return VisitCapturedReference(visitContext, a_ref, observedID, observedPosition);
+		};
+
+		if (a_progress && !request.worldspace) {
+			if (!CaptureInteriorSlices(visitContext, a_progress, a_cell, a_sliceUs, elapsedUs, visitRef))
+				return std::nullopt;
+		} else if (!request.worldspace) {
+			request.enumerationComplete = a_cell->IsAttached();
+			a_cell->ForEachReference(visitRef);
+		} else {
+			if (!CaptureExteriorCells(visitContext, a_progress, a_world, a_sliceUs, elapsedUs, visitRef))
+				return std::nullopt;
 		}
 
 		if (request.lightCapacityExceeded && request.rejectionReasons.size() < kMaxRejectionReasons)
