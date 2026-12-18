@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Utils/Hash.h"
+
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -38,20 +40,16 @@ namespace DX12Native
 	{
 		size_t operator()(const HeldGeometryKey& a_key) const noexcept
 		{
-			uint64_t hash = 0xCBF29CE484222325ull;
-			const auto add = [&hash](uint64_t a_word) noexcept {
-				hash = (hash ^ a_word) * 0x9E3779B97F4A7C15ull;
-				hash ^= hash >> 32;
-			};
-			add(a_key.object);
-			add(a_key.name);
+			uint64_t hash = Util::kFnv1a64Basis;
+			Util::AppendFnv1a64LittleEndian(hash, static_cast<uint64_t>(a_key.object));
+			Util::AppendFnv1a64LittleEndian(hash, static_cast<uint64_t>(a_key.name));
 			for (const uint32_t word : a_key.pose)
-				add(word);
-			add((uint64_t(a_key.vertexCount) << 32) | a_key.triangleCount);
-			add(a_key.participation);
+				Util::AppendFnv1a64LittleEndian(hash, word);
+			Util::AppendFnv1a64LittleEndian(hash, (uint64_t(a_key.vertexCount) << 32) | a_key.triangleCount);
+			Util::AppendFnv1a64Byte(hash, a_key.participation);
 			for (const auto identity : a_key.sourceIdentities)
-				add(identity);
-			add(a_key.stride);
+				Util::AppendFnv1a64LittleEndian(hash, static_cast<uint64_t>(identity));
+			Util::AppendFnv1a64LittleEndian(hash, a_key.stride);
 			return static_cast<size_t>(hash);
 		}
 	};

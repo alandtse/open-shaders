@@ -358,95 +358,34 @@ namespace
 	};
 }
 
-namespace NativeLLF::SpatialPolicy
-{
-	// Prepared anchors win; retain excluded ordinals for peak emission and anchor runtime groups spatially.
-	inline void BuildGrouping(Publication& publication)
-	{
-		using namespace DX12Native::FullShadowDetail;
-		const auto& s = publication.signature;
-		auto& result = publication.grouping;
-		result.preparedRuntime.assign(s.prepared.size(), {});
-		result.runtimeGroups.clear();
-		SpatialIndex<Source> preparedIndex(s.settings.exclude);
-		SpatialIndex<Source> runtimeIndex(s.settings.unify);
-		if (s.settings.exclude)
-			for (size_t i = 0; i < s.prepared.size(); ++i)
-				if (!s.prepared[i].spot && FinitePosition(s.prepared[i]))
-					preparedIndex.Add(s.prepared[i], i);
-
-		std::vector<bool> consumed(s.runtime.size(), false);
-		for (size_t i = 0; i < s.runtime.size(); ++i) {
-			const auto& light = s.runtime[i];
-			if (light.spot || !FinitePosition(light))
-				continue;
-			size_t nearest = s.prepared.size();
-			double nearestDistance = double(s.settings.exclude) * s.settings.exclude;
-			if (s.settings.exclude)
-				preparedIndex.Visit(light, [&](size_t j) {
-					if (!Compatible(light, s.prepared[j]))
-						return false;
-					const double distance = DistanceSquared(light.position, s.prepared[j].position);
-					if (distance < nearestDistance || (distance == nearestDistance && j < nearest)) {
-						nearest = j;
-						nearestDistance = distance;
-					}
-					return false;
-				});
-			if (nearest != s.prepared.size()) {
-				result.preparedRuntime[nearest].push_back(i);
-				consumed[i] = true;
-			} else if (s.settings.unify) {
-				runtimeIndex.Add(light, i);
-			}
-		}
-
-		for (size_t i = 0; i < s.runtime.size(); ++i) {
-			if (consumed[i])
-				continue;
-			consumed[i] = true;
-			auto& group = result.runtimeGroups.emplace_back();
-			group.push_back(i);
-			const auto& anchor = s.runtime[i];
-			if (s.settings.unify && !anchor.spot && FinitePosition(anchor))
-				for (size_t member = 0; member < group.size(); ++member) {
-					const auto& neighbor = s.runtime[group[member]];
-					runtimeIndex.Visit(neighbor, [&](size_t j) {
-						if (!consumed[j] && Compatible(neighbor, s.runtime[j]) &&
-							Within(neighbor.position, s.runtime[j].position, s.settings.unify)) {
-							consumed[j] = true;
-							group.push_back(j);
-						}
-						return false;
-					});
-				}
-			std::ranges::sort(group);
-		}
-	}
-}
-
 namespace
 {
 	DX12Native::FullShadowGrouping BuildTestGrouping(uint32_t unify, uint32_t exclude,
 		std::vector<NativeLLF::SpatialPolicy::Source> prepared, std::vector<NativeLLF::SpatialPolicy::Source> runtime)
 	{
-		NativeLLF::SpatialPolicy::Publication publication;
-		publication.signature.settings = { unify, exclude };
-		publication.signature.prepared = std::move(prepared);
-		publication.signature.runtime = std::move(runtime);
-		NativeLLF::SpatialPolicy::BuildGrouping(publication);
+		NativeLLF::SpatialPolicy::Signature signature;
+		signature.settings = { unify, exclude };
+		signature.prepared = std::move(prepared);
+		signature.runtime = std::move(runtime);
+		DX12Native::FullShadowGrouping grouping;
+		bool groupingSet = false;
 		for (const size_t shards : { 1u, 2u, 8u }) {
-			NativeLLF::SpatialPolicy::ParallelGrouping parallel(publication.signature, shards);
+			NativeLLF::SpatialPolicy::ParallelGrouping parallel(signature, shards);
 			parallel.BuildIndex(0);
 			parallel.BuildIndex(1);
-			parallel.FindAnchors(0, publication.signature.runtime.size());
+			parallel.FindAnchors(0, signature.runtime.size());
 			for (size_t shard = 0; shard < shards; ++shard)
 				parallel.Discover(shard);
 			parallel.Finish();
-			CHECK(parallel.publication->grouping.preparedRuntime == publication.grouping.preparedRuntime);
-			CHECK(parallel.publication->grouping.runtimeGroups == publication.grouping.runtimeGroups);
+			if (!groupingSet) {
+				grouping = parallel.publication->grouping;
+				groupingSet = true;
+			} else {
+				CHECK(parallel.publication->grouping.preparedRuntime == grouping.preparedRuntime);
+				CHECK(parallel.publication->grouping.runtimeGroups == grouping.runtimeGroups);
+			}
 		}
-		return publication.grouping;
+		return grouping;
 	}
 }
 

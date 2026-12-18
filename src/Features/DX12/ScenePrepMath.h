@@ -295,11 +295,11 @@ namespace DX12
 		if (normalized.size() < 5 || !Util::IEndsWith(normalized, Util::kMeshExtension))
 			return std::nullopt;
 
-		constexpr std::string_view kMeshesPrefix = "meshes\\";
-		if (Util::IStartsWith(normalized, kMeshesPrefix))
-			normalized.replace(0, kMeshesPrefix.size(), kMeshesPrefix);
+		const std::string meshesPrefix = std::string(Util::kMeshFolder) + '\\';
+		if (Util::IStartsWith(normalized, meshesPrefix))
+			normalized.replace(0, meshesPrefix.size(), meshesPrefix);
 		else
-			normalized.insert(0, kMeshesPrefix);
+			normalized.insert(0, meshesPrefix);
 
 		if (normalized.size() > 260)
 			return std::nullopt;

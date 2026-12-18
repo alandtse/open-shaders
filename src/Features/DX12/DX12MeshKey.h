@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Utils/ContentHash.h"
+#include "Utils/Hash.h"
 
 #include <cstddef>
 #include <span>
@@ -16,6 +17,12 @@ namespace DX12
 
 	struct MeshKeyHash
 	{
-		size_t operator()(const Util::ContentHash::Hash128& key) const noexcept { return static_cast<size_t>(key.low); }
+		size_t operator()(const Util::ContentHash::Hash128& key) const noexcept
+		{
+			size_t signature = 0;
+			Util::CombineHash(signature, static_cast<size_t>(key.high));
+			Util::CombineHash(signature, static_cast<size_t>(key.low));
+			return signature;
+		}
 	};
 }
