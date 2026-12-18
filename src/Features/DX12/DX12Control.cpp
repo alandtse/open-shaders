@@ -19,7 +19,6 @@
 
 namespace
 {
-	// Skyrim makes its device on the DXGI factory's adapter 0 (index cleared at start, no INI override), so the probe uses the same.
 	LUID ProbeEngineAdapter()
 	{
 		winrt::com_ptr<IDXGIFactory1> factory;
@@ -306,7 +305,6 @@ void DX12Control::SetupResources()
 
 void DX12Control::OnPreShadowMapsComplete()
 {
-	// Every native producer hook has run; primary DXR no longer needs the depth prepass.
 	if (UsesNativeLLF())
 		Scene().DispatchNativeVisibility();
 }

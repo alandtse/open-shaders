@@ -84,7 +84,6 @@ namespace NativeLLF
 		if (!graphics || !cell || globals::features::dx12Resources().IsLoading() ||
 			!globals::features::dx12Control.UsesNativeLLF() || !globals::state || globals::state->isMapMenuOpen)
 			return;
-		// The producer hook already submitted observations. Acquisition only pins a complete immutable publication for this render frame.
 		const auto frame = graphics->GetFrameCount();
 		clusters.Request(Get().AcquireFrame(frame, false));
 	}
@@ -98,7 +97,6 @@ namespace NativeLLF
 		if (!count)
 			return false;
 
-		// DX11 acquires completed clusters from the producer; unculled cold-start delivery is valid.
 		if (clusters.Acquire(frame, *inventory, common.ClusterSize)) {
 			const auto metadata = clusters.GetConsumerMetadata(frame);
 			if (metadata != uploadedClusterMetadata) {
@@ -107,7 +105,6 @@ namespace NativeLLF
 			}
 		}
 
-		// Incremental uploads require the exact predecessor revision; otherwise replace the live range.
 		if (uploadedRasterRevision != inventory->rasterRevision) {
 			const auto upload = DeliveryPolicy::UploadRange(uploadedRasterRevision, inventory->previousRasterRevision, count,
 				{ inventory->dirtyBegin, inventory->dirtyEnd, false });
@@ -144,7 +141,6 @@ namespace NativeLLF
 	void LightingRenderer::Prepass()
 	{
 		CS_GPU_PASS("NativeLLF::Prepass");
-		// The first-person pass moves the camera adjustment near the origin, so keep the world one.
 		for (uint32_t eyeIndex = 0; eyeIndex < Util::EyeCount(); ++eyeIndex) {
 			const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
 			worldEye[eyeIndex] = { eye.x, eye.y, eye.z };
@@ -165,7 +161,6 @@ namespace NativeLLF
 		if (previous.ShadowMapSlots != common.ShadowMapSlots || previous.ClusteredLightCount != common.ClusteredLightCount || previous.ClusterSize[0] != common.ClusterSize[0] ||
 			previous.ClusterSize[1] != common.ClusterSize[1] || previous.ClusterSize[2] != common.ClusterSize[2])
 			globals::state->UpdateFeatureData(globals::state->inWorld);
-		// The geometry hook queues the visibility dependency immediately before the first eligible world lighting draw, after independent prepasses.
 		auto views = GetClusterViews();
 		globals::d3d::context->PSSetShaderResources(35, uint32_t(views.size()), views.data());
 	}
@@ -238,7 +233,6 @@ namespace NativeLLF
 							continue;
 						collected[collectedCount++] = index;
 						auto value = geometryInventory->raster[index];
-						// Strict geometry records keep the baseline camera-relative ABI.
 						for (uint32_t eyeIndex = 0; eyeIndex < Util::EyeCount(); ++eyeIndex) {
 							const auto eye = eyeFor(eyeIndex);
 							value.positionWS[eyeIndex].data -= float3{ eye.x, eye.y, eye.z };

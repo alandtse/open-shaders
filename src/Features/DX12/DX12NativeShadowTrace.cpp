@@ -51,7 +51,6 @@ namespace DX12Native
 		static_assert(offsetof(Constants, dynamicBoundsMin) == 176 && offsetof(Constants, staticValidationPhase) == 208 &&
 					  offsetof(Constants, reservedShadowPolicy) == 212 && offsetof(Constants, diagnosticStride) == 216 &&
 					  offsetof(Constants, staticGeometryMask) == 224 && offsetof(Constants, softness) == 232);
-		// Modes 1/2 are finite normal/reversed, 3/4 infinite; pixel-dependent projections classify homogeneous endpoints in the kernel.
 		uint32_t ProjectionMode(const Matrix& m)
 		{
 			if (m._31 != 0.0f || m._32 != 0.0f || m._41 != 0.0f || m._42 != 0.0f)
@@ -337,7 +336,6 @@ namespace DX12Native
 				keys[i] = key;
 				wanted.insert(key);
 			}
-			// Admission and mode changes do not invalidate compatible static geometry guides.
 			std::erase_if(entries, [&](const auto& item) {
 				return item.first.scope != scene->scope || item.first.revision != scene->geometryRevision;
 			});
@@ -494,7 +492,6 @@ namespace DX12Native
 				submitted = true;
 				DX::ThrowIfFailed(requested.commandQueue->Signal(submission->fence.get(), 1));
 				fenceValue = 1;
-				// Same queue ordering makes the immutable default-heap records available without another consumer wait.
 				lightRecords = submission->lightLocal;
 				sourceWords = submission->wordsLocal;
 			} catch (...) {}
@@ -597,7 +594,6 @@ namespace DX12Native
 		DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(
 			&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
 		replacement->descriptors->SetName(L"DX12NativeScene::LightVisibilityDescriptors");
-		// Initialize unused table entries once; later recordings update only the used prefix and clear retired entries.
 		D3D12_SHADER_RESOURCE_VIEW_DESC nullGuide{};
 		nullGuide.Format = DXGI_FORMAT_R32_FLOAT;
 		nullGuide.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
@@ -737,7 +733,6 @@ namespace DX12Native
 		auto job = std::move(warmup);
 		if (completion || !job->ready.load(std::memory_order_acquire) || !job->prepared.pipeline)
 			return;
-		// Transfer only initialized, immutable resources. No worker waits or joins.
 		backend = std::move(job->prepared.backend);
 		completion = std::move(job->prepared.completion);
 		visibilityReady = std::move(job->prepared.visibilityReady);
@@ -779,21 +774,21 @@ namespace DX12Native
 		ranges[3] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, StaticGuideCache::kGuideDescriptors, 7, 0, 0 };
 		D3D12_ROOT_PARAMETER params[10]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-		params[0].Descriptor.ShaderRegister = 0;  // t0 TLAS
+		params[0].Descriptor.ShaderRegister = 0;
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[1].DescriptorTable = { 1, &ranges[0] };  // u0 light visibility words
+		params[1].DescriptorTable = { 1, &ranges[0] };
 		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-		params[2].Descriptor.ShaderRegister = 2;  // t2 light records
+		params[2].Descriptor.ShaderRegister = 2;
 		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-		params[3].Descriptor.ShaderRegister = 0;  // b0 camera and sample settings
+		params[3].Descriptor.ShaderRegister = 0;
 		params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-		params[4].Descriptor.ShaderRegister = 3;  // t3 dynamic caster TLAS
+		params[4].Descriptor.ShaderRegister = 3;
 		params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[5].DescriptorTable = { 1, &ranges[1] };  // t4 completed world cluster words
+		params[5].DescriptorTable = { 1, &ranges[1] };
 		params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-		params[6].Descriptor.ShaderRegister = 5;  // t5 shadow source mask and compact prefix
+		params[6].Descriptor.ShaderRegister = 5;
 		params[7].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[7].DescriptorTable = { 1, &ranges[2] };  // u1 optional diagnostic samples
+		params[7].DescriptorTable = { 1, &ranges[2] };
 		params[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[8].Descriptor.ShaderRegister = 6;
 		params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -838,7 +833,6 @@ namespace DX12Native
 		completion = std::move(newCompletion);
 	}
 
-	// One outstanding recording job owns its slot until CPU submission is complete. It never touches the render owner's current pointer or slots.
 	struct ShadowMaskTrace::Pending
 	{
 		std::shared_ptr<ShadowMaskFrame> slot;
@@ -852,7 +846,6 @@ namespace DX12Native
 			return;
 		if (wait && !pending->done.load(std::memory_order_acquire)) {
 			ZoneScopedN("NativeLLF::WaitForShadowCommandSubmission");
-			// Claim queued but unstarted work rather than waiting for a worker.
 			if (pendingWork)
 				pendingWork();
 			pending->done.wait(false, std::memory_order_acquire);
@@ -958,11 +951,9 @@ namespace DX12Native
 							diagnosticSnapshot = std::move(snapshot);
 						}
 					} catch (...) {
-						// A diagnostic allocation failure must not block frame preparation.
 					}
 				}
 			}
-			// A completed visibility texture no longer needs its character TLAS.
 			slot->characters.reset();
 			slot->clusterOwner.reset();
 			slot->inputOwner.reset();
@@ -1000,7 +991,6 @@ namespace DX12Native
 				staticGuides = std::make_shared<StaticGuideCache>();
 			staticGuides->Select(requested, scene, *inventory, frame, controls, InputPreparation::Count(*inventory));
 		} catch (...) {
-			// Optional guide preparation never blocks the surface visibility path.
 		}
 	}
 
@@ -1036,7 +1026,6 @@ namespace DX12Native
 		if (!prepared->done.load(std::memory_order_acquire))
 			prepared->done.wait(false, std::memory_order_acquire);
 		if (!prepared->lightRecords || !prepared->sourceWords) {
-			// A failed speculative upload must not prevent a current-frame retry.
 			prepared = std::make_shared<InputPreparation>();
 			prepared->inventory = params.inventoryOwner;
 			prepared->Run(requested);
@@ -1194,7 +1183,6 @@ namespace DX12Native
 	{
 		const auto& slot = params.job->slot;
 		const auto& requested = params.requested;
-		// These are queue-side dependencies, never CPU waits or render-thread stalls.
 		const auto waitIfPending = [&](ID3D12Fence* fence, uint64_t value) {
 			const auto completed = fence->GetCompletedValue();
 			if (completed == UINT64_MAX)
@@ -1205,7 +1193,6 @@ namespace DX12Native
 			return pending;
 		};
 		[[maybe_unused]] const bool sceneWait = waitIfPending(slot->scene->producerFence.get(), slot->scene->producerValue);
-		// Character construction can run on a separate direct queue. Its immutable publication owns the exact producer fence and value.
 		[[maybe_unused]] const bool characterWait = slot->characters && waitIfPending(slot->characters->readyFence.get(), slot->characters->readyValue);
 		TracyPlot("NativeLLF.sceneProducerQueueWait", int64_t(sceneWait));
 		TracyPlot("NativeLLF.characterProducerQueueWait", int64_t(characterWait));
@@ -1233,7 +1220,7 @@ namespace DX12Native
 			RecordShadowCommandList(params);
 			SubmitShadowRecording(params);
 		} catch (...) {
-			// Even a partially signaled submission must retain its inputs until the queue-tail fence retires. Do not publish it.
+			// Even a partially signaled submission must retain its inputs until the queue-tail fence retires.
 			if (params.job->submitted) {
 				if (SUCCEEDED(params.requested.commandQueue->Signal(params.completionFence.get(), params.completionValue)))
 					slot->readyValue = params.completionValue;
@@ -1340,7 +1327,6 @@ namespace DX12Native
 					}
 					slot->diagnosticStride = (std::max(width, height) + kShadowDiagnosticAxis - 1) / kShadowDiagnosticAxis;
 				} catch (...) {
-					// Optional diagnostics must never prevent normal shadow publication.
 				}
 			} else if (slot->diagnosticBuffer) {
 				slot->allocationBytes -= slot->diagnosticAllocationBytes;
@@ -1353,7 +1339,6 @@ namespace DX12Native
 			slot->readyValue = UINT64_MAX;
 			slot->readyFence = completion;
 			attempted = slot;
-			// Keep the exact world camera associated with the primary visibility publication.
 			slot->camera = worldCamera;
 			slot->scene = scene;
 			const uint32_t source = controls.diagnosticGeometryMask & 0xffu;
@@ -1366,7 +1351,6 @@ namespace DX12Native
 			slot->height = height;
 			slot->lightVisibilityValue = 0;
 			slot->visibilityLightCount = lightCount;
-			// Use the compatible prepared lease, with a nonblocking late acquisition if the cluster finished after preparation.
 			auto cluster = std::exchange(inputs->earlyCluster, ClusterResource{});
 			if (!cluster.resource && inventory.shadowClusterMappingValid)
 				cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(inventory);
@@ -1401,7 +1385,6 @@ namespace DX12Native
 				if (const auto scheduler = DX12::GetTaskScheduler())
 					queued = scheduler->TrySubmit(DX12::TaskLane::SurfaceVisibility, work);
 			} catch (...) {}
-			// Backpressure never makes a valid frame silently lose its shadows. Run exactly the same native command preparation on the owner.
 			if (!queued)
 				work();
 			FinishPending(false);

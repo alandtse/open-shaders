@@ -46,7 +46,6 @@ namespace NativeLLF::SpatialPolicy
 		const auto sameSource = [](const Source& x, const Source& y) {
 			return x.referenceID == y.referenceID && x.runtimeIdentity == y.runtimeIdentity &&
 			       x.spot == y.spot && x.carried == y.carried &&
-			       // Anonymous particle records have no persistent emitter identity.
 			       (x.runtimeIdentity || x.position == y.position);
 		};
 		return a.scope == b.scope && a.revision == b.revision && a.settings == b.settings &&
@@ -195,7 +194,6 @@ namespace NativeLLF::SpatialPolicy
 				for (size_t i = 0; i < forest.size(); ++i)
 					if (forest[i] != i)
 						Join(parent, i, forest[i]);
-			// Lowest original ordinal is the anchor; both group and member ordering match the previous serial breadth-first construction.
 			for (size_t i = 0; i < parent.size(); ++i) {
 				if (nearest[i] != SIZE_MAX) {
 					result.preparedRuntime[nearest[i]].push_back(i);

@@ -214,7 +214,6 @@ namespace DX12
 			try {
 				next->preparedGeometry = std::make_shared<PreparedGeometryIndex>(next->resident);
 			} catch (const std::bad_alloc&) {
-				// Indexing is optional; the consumers retain their original equivalence scans.
 			}
 		}
 		snapshot.store(std::move(next), std::memory_order_release);
@@ -230,7 +229,6 @@ namespace DX12
 		if (previousScope == scope && previousSize == size) {
 			const double vx = x - previousX, vy = y - previousY;
 			const double displacement = vx * vx + vy * vy;
-			// Preserve the last non-jitter direction while stationary; disregard teleports.
 			if (std::isfinite(displacement) && displacement > kMinimumMovementSquared && displacement < double(size) * size) {
 				movementX = vx;
 				movementY = vy;
@@ -252,7 +250,6 @@ namespace DX12
 		next->size = size;
 		next->requested = *desired;
 		next->predictive = *predictive;
-		// Reset the bounded neighbor retry window when the center subcell changes.
 		const bool playerChangedSubcell = current->requested.front() != next->requested.front();
 		if (current->size == size && !current->wholeCell) {
 			const auto lookup = [&](SubcellKey key) -> std::shared_ptr<const Tile> {
@@ -292,7 +289,6 @@ namespace DX12
 				resetFailedAfterMove(tile);
 				next->predictiveResident[i] = std::move(tile);
 			}
-			// Runtime-only geometry follows the active neighborhood. Prune tiles that leave 3x3 without a disk flush or stale GPU ownership.
 			for (const auto& observed : current->runtimeShapes) {
 				if (observed.tile.scope != scope)
 					continue;
@@ -304,7 +300,6 @@ namespace DX12
 				}
 			}
 		}
-		// Keep recently retired immutable cell publications in bounded DRAM. A -> B -> A must not repeat preparation processing.
 		if (current->size == size && !current->wholeCell) {
 			const auto retain = [&](const auto& tile) {
 				if (!tile || (tile->state != Tile::State::Ready && tile->state != Tile::State::ReadyPartial &&
@@ -343,7 +338,6 @@ namespace DX12
 			return center;
 		}
 
-		// Sample QPC at most once, and only if a candidate is waiting for retry.
 		std::optional<int64_t> nowQpc;
 		const auto retryPending = [&](int64_t deadline) {
 			if (!nowQpc)
@@ -423,7 +417,6 @@ namespace DX12
 			return false;
 		auto tile = std::make_shared<Tile>();
 		tile->key = publication.key;
-		// Retain bounded retry state across failed publications of the same tile.
 		const auto existing = active != current->requested.end() ?
 		                          current->resident[std::distance(current->requested.begin(), active)] :
 		                          current->predictiveResident[std::distance(current->predictive.begin(), predictive)];
@@ -439,7 +432,6 @@ namespace DX12
 		tile->rejectionReasons = std::move(publication.rejectionReasons);
 		tile->nifSources = publication.nifSources;
 		tile->missingShapes = publication.missingShapes;
-		// Transfer validated immutable GPU-scene inputs without repeating worker validation.
 		tile->shapes = std::move(publication.shapes);
 		tile->alphaInputs = std::move(publication.alphaInputs);
 		tile->alphaStats.discovered = tile->alphaInputs ? tile->alphaInputs->size() : 0;
@@ -467,7 +459,6 @@ namespace DX12
 		else if (outcome == TilePreparationOutcome::EmptyPartial)
 			tile->state = Tile::State::EmptyPartial;
 		else {
-			// Malformed or empty-incomplete preparation payloads must not claim native scene readiness.
 			tile->shapes.clear();
 			tile->lights.clear();
 			tile->bytes = 0;
@@ -510,7 +501,6 @@ namespace DX12
 				next->geometryRevision = NextGeometryRevision();
 			next->resident[std::distance(current->requested.begin(), active)] = std::move(tile);
 		} else {
-			// A ready predictive emitter can cast toward visible receivers even when the emitter is off-screen. Update lights, never BLAS/TLAS for this tile.
 			next->predictiveResident[std::distance(current->predictive.begin(), predictive)] = std::move(tile);
 		}
 		PublishSnapshot(std::move(next));
@@ -597,7 +587,6 @@ namespace DX12
 			return RuntimeShapePublication::Published;
 		auto next = std::make_shared<Grid>(*current);
 		if (shape->runtimeObjectKey) {
-			// Replace observed transforms without invalidating GPU snapshots still in flight.
 			std::erase_if(next->runtimeShapes, [&](const RuntimeShape& observed) {
 				if (!observed.shape || observed.shape->runtimeObjectKey != shape->runtimeObjectKey)
 					return false;
@@ -971,7 +960,6 @@ namespace
 			double(DX12::AvailablePreparationMemory()) / (1024.0 * 1024.0));
 	}
 
-	// A consolidated interior occupies one active tile, not a predictive grid.
 	void DrawWholeCellMap(const std::shared_ptr<const DX12::Tile>& tile)
 	{
 		const float available = std::max(1.0f, ImGui::GetContentRegionAvail().x);
@@ -1027,7 +1015,6 @@ namespace
 				draw->AddRect(p0, p1, active ? SubcellMapStyle::activeOutline : SubcellMapStyle::predictiveOutline, SubcellMapStyle::rounding, 0,
 					active ? SubcellMapStyle::activeOutlineWidth : SubcellMapStyle::predictiveOutlineWidth);
 				if (tile && (tile->state == DX12::Tile::State::ReadyPartial || tile->state == DX12::Tile::State::EmptyPartial)) {
-					// A diagonal distinguishes partially processed cells without hiding the zone color.
 					draw->AddLine(ImVec2(p0.x + SubcellMapStyle::stripeInset, p1.y - SubcellMapStyle::stripeInset),
 						ImVec2(p1.x - SubcellMapStyle::stripeInset, p0.y + SubcellMapStyle::stripeInset), SubcellMapStyle::partialStripe, SubcellMapStyle::stripeWidth);
 				}
@@ -1043,7 +1030,6 @@ namespace
 			}
 		}
 		ImGui::Dummy(ImVec2(available, total));
-		// Hover uses the immutable grid snapshot, so no worker or scene locks are taken.
 		if (center.scope && ImGui::IsItemHovered()) {
 			const ImVec2 mouse = ImGui::GetIO().MousePos;
 			const int col = int((mouse.x - left) / pitch);
@@ -1585,7 +1571,6 @@ void DX12Resources::DeferConsolidation(ConsolidationRetry& retry, bool loading, 
 void DX12Resources::PumpCompletedPreparations(DX12::ResourceGrid& target, const std::shared_ptr<DX12::TaskScheduler>& scheduler,
 	uint32_t scope, bool loading, ConsolidationRetry& retry)
 {
-	// Completed tiles may arrive in any order. Publication ownership stays on the engine thread and every result is checked against its own key.
 	while (auto result = worker->Take()) {
 		ZoneScopedN("DX12::Preparation::Publish");
 		const auto key = result->publication.key;
@@ -1714,7 +1699,6 @@ void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target,
 	const RE::TESObjectCELL* cell, const RE::TESWorldSpace* world, uint32_t scope, uint32_t& attemptScope,
 	bool loading, bool needActive, ConsolidationRetry& retry, const std::shared_ptr<DX12::TaskScheduler>& scheduler)
 {
-	// Serialize engine observation and bound capture per pump, including loading-time preparation.
 	constexpr double kLoadingCaptureSliceUs = 4000.0;
 	constexpr double kGameplayCaptureSliceUs = 2000.0;
 	const auto captureStarted = Util::GetQpcTicks();
@@ -1848,7 +1832,6 @@ void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target,
 				inFlight.pop_back();
 				SubmittedCaptureInvalidated(*key, true);
 				captureWatch.store(nullptr, std::memory_order_release);
-				// Backpressure is not a failed tile; let the next capture retry when scheduler/memory capacity becomes available.
 				target.CancelPending(*key);
 				break;
 			}
@@ -1962,7 +1945,6 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 							 !Util::QpcDeadlinePending(Util::GetQpcTicks(), interiorBatch->expiresQpc)))
 		interiorBatch.reset();
 
-	// A size change invalidates even requests whose world/cell coordinates happen to compare equal. Ordinary recentering cancels only obsolete work.
 	if (!inFlight.empty() && inFlightSize != neighborhood->size) {
 		worker->Cancel();
 		target.CancelPending();
@@ -2010,7 +1992,6 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 	}
 	PumpCompletedPreparations(target, scheduler, scope, loading, retry);
 
-	// Whole-interior publication is atomic; internal preparation can fan out across the executor.
 	if (consolidationInFlight)
 		return;
 	if (sceneCapture) {
@@ -2055,7 +2036,6 @@ void DX12Resources::Reset()
 		SuspendPreparation();
 		return;
 	}
-	// A queued location alone does not make its engine scene graph safe to read.
 	const auto location = Util::GetPlayerSpatialLocation();
 	if (!location || !location->cell->IsAttached())
 		return;
@@ -2254,7 +2234,6 @@ void DX12Resources::PumpAlphaBake(DX12::ResourceGrid& target)
 			       current->size == retained->size && current->wholeCell == retained->wholeCell;
 		});
 		if (stillResident) {
-			// Accumulate bounded worker slices into one tile publication; do not restart acceleration for every eight placements.
 			if (!retained->stats.memoryDeferred && retained->cursor + retained->processed < retained->inputs->size()) {
 				const auto scheduler = DX12::PeekTaskScheduler();
 				if (!scheduler)
@@ -2304,7 +2283,6 @@ void DX12Resources::PumpAlphaBake(DX12::ResourceGrid& target)
 		} catch (const std::bad_alloc&) {}
 		return;
 	}
-	// No pending work retains decoded textures or duplicate baked mesh storage.
 	alphaCache.reset();
 }
 
@@ -2313,7 +2291,6 @@ void DX12Resources::OnRuntimeDisabled()
 	if (!grid)
 		return;
 	SuspendPreparation();
-	// Keep the executor alive during suspension; terminal disable/exit drains retained engine objects.
 	if (!globals::features::dx12Control.IsActive() || globals::game::quitGame) {
 		CancelPreparationWork();
 		worker.reset();
@@ -2330,7 +2307,6 @@ std::vector<DX12::PreparedLight> DX12Resources::CollectPreparedLights(const DX12
 			if (!tile)
 				continue;
 			for (const auto& light : tile->lights) {
-				// Active tiles come first; never publish more than the shadow consumer can trace.
 				if (lights.size() >= DX12::kMaxPreparedLights)
 					return;
 				if (light.referenceID && !seen.insert(light.referenceID).second)
@@ -2340,7 +2316,6 @@ std::vector<DX12::PreparedLight> DX12Resources::CollectPreparedLights(const DX12
 		}
 	};
 	append(current.resident);
-	// Screen-space receivers can be shadowed by emitters in the predictive ring. Source visibility inside the camera frustum is not a light-admission test.
 	append(current.predictiveResident);
 	return lights;
 }

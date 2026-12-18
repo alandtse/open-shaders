@@ -30,7 +30,6 @@ namespace NativeLLF
 		bool authoredShadowCaster = false;
 		bool proximityShadowCaster = false;
 		bool activeGridShadowCaster = false;
-		// Observation-local emitter ordinals, not individual particle samples.
 		std::vector<uint32_t> particleSources;
 	};
 
@@ -81,7 +80,6 @@ namespace NativeLLF
 		bool particleDetectionEnabled = false;
 		std::vector<ClusteredLighting::LightData> raster;
 		std::vector<Source> sources;
-		// Compact surface indices refer to the full lighting inventory.
 		std::vector<DX12::PreparedLight> shadowLights;
 		std::vector<DX12Native::PackedNativeLight> shadowEmitters;
 		std::array<std::array<uint32_t, 2>, DX12Native::kClusterLightLimit / 32u> shadowSourceWords{};
@@ -90,7 +88,6 @@ namespace NativeLLF
 		uint32_t preparedShadowCount = 0, invalidShadowProjectionCount = 0;
 		std::shared_ptr<const ClusterMembership> clusterMembership;
 		std::unordered_map<const RE::NiNode*, uint8_t> roomIndices;
-		// Original live emitter identities map to the final, paired inventory.
 		std::unordered_map<uint64_t, uint32_t> sourceIndices;
 	};
 

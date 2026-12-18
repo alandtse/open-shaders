@@ -16,7 +16,6 @@ namespace DX12Native
 		const auto& grid = *inputs->residency;
 		inputs->geometryRevision = grid.geometryRevision;
 
-		// Native preparation takes precedence over equivalent observed rigid geometry.
 		std::unordered_set<uint64_t> seenShapes;
 		const auto appendShape = [&](const std::shared_ptr<const DX12::Shape>& shape) {
 			if (!shape)

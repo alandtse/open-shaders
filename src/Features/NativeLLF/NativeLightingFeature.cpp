@@ -86,11 +86,9 @@ namespace NativeLLF
 
 	void LightingFeature::PreShadowMaps()
 	{
-		// The engine-owned observation hook feeds the native executor even before DX11 requests the light buffer or a shadow consumer runs.
 		if (auto* graphics = globals::game::graphicsState)
 			Get().ObserveFrame(graphics->GetFrameCount());
 		GetRenderer().PrepareClusters();
-		// Surface visibility submits first; fog retains its independent consumer offer.
 	}
 
 	void LightingFeature::Prepass()

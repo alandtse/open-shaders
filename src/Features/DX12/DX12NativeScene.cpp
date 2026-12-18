@@ -64,7 +64,6 @@ namespace DX12Native
 
 	globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry& entry)
 	{
-		// The table holds row-vector matrices; the per-frame buffer holds their transposes.
 		const auto& view = entry.viewData;
 		const auto viewInverse = view.viewMat.Invert();
 		const auto projection = viewInverse * view.viewProjMat;
@@ -113,7 +112,6 @@ namespace
 			return true;
 		if (std::memcmp(&cache.viewMat, &published.viewMat, sizeof(cache.viewMat)) != 0)
 			return false;
-		// A published ReverseZ depth-only conversion does not change primary ray directions.
 		for (bool rowAxis : { false, true }) {
 			auto reversed = cache.viewProjMat;
 			for (uint32_t i = 0; i < 4; ++i) {
@@ -496,7 +494,6 @@ void DX12NativeScene::OnFrameJitterReady()
 		return;
 	const auto frame = globals::game::graphicsState->GetFrameCount();
 	TracyPlot("NativeLLF.cameraJitterFrame", int64_t(frame));
-	// Only camera-independent resources are safe before the world pose is published.
 	if (shadowBackend)
 		PrewarmShadowResources(frame, shadowLightScope.load(std::memory_order_acquire));
 }
@@ -534,7 +531,6 @@ void DX12NativeScene::OnWorldCameraPublished()
 		Guard() { cameraPublicationInProgress = true; }
 		~Guard() { cameraPublicationInProgress = false; }
 	} guard;
-	// Advance only native producers; unrelated feature hooks retain their original boundary.
 	if (preparedNativeFrame != frame) {
 		if (globals::features::dx12Resources().IsActive())
 			globals::features::dx12Resources().PreShadowMaps();
@@ -579,7 +575,6 @@ bool DX12NativeScene::EnsureShadowBackend()
 		}
 		shadowBackendFailure.store(nullptr, std::memory_order_release);
 	}
-	// Keep the character builder on its direct queue. Surface visibility has an independent compute queue with an explicit character fence dependency.
 	auto native = *backend;
 	D3D12_COMMAND_QUEUE_DESC desc{};
 	desc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
@@ -597,7 +592,6 @@ bool DX12NativeScene::EnsureShadowBackend()
 		queue->SetName(L"NativeLLF::SurfaceShadowQueue");
 		native.commandQueue = std::move(queue);
 	} else {
-		// Scheduling compatibility only: execute the identical RAW kernel.
 		logger::warn("[DX12NativeScene] Dedicated compute queue unavailable; using direct queue for native visibility");
 	}
 	shadowBackend = std::move(native);
@@ -689,12 +683,10 @@ void DX12NativeScene::PrepareNativeFrame()
 	preparedNativeFrame = frame;
 	preparedNativeScope = scope;
 	runtime->geometryCapture.Flush();
-	// Only a revision-coalesced mailbox handoff on this thread. All BLAS/TLAS allocations and command recording run as bounded native-pool tasks.
 	if (runtime->acceleration.Start(globals::d3d::device, globals::d3d::context))
 		runtime->acceleration.Request(std::move(grid));
 	if (globals::features::dx12Control.UsesNativeLLF() && EnsureShadowBackend()) {
 		PrewarmShadowResources(frame, scope);
-		// Capture current poses and refresh known live rigid movers before surface admission.
 		if (!characterCasters)
 			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
 		characterCasters->Prepare(*backend, frame, scope,
@@ -709,7 +701,6 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	DispatchNativeVisibility();
 	if (IsNativeFrameReady())
 		runtime->geometryCapture.Flush();
-	// Late fallback for consumers after opaque rendering.
 	if (globals::game::graphicsState && globals::features::dx12Control.UsesNativeLLF()) {
 		const auto frame = globals::game::graphicsState->GetFrameCount();
 		BindNativeVisibility(frame);
@@ -737,7 +728,6 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	const bool moversChanged = finalConsumer && characterCasters &&
 	                           (tracedMoverRevision != characterCasters->MoverRevision() || tracedActorRevision != characterCasters->ActorRevision() ||
 								   characterCasters->HasCompletedActorWork(shadowLightScope.load(std::memory_order_acquire)));
-	// Exact camera and viewport matches bypass repeated matrix inversion and retirement polling.
 	if (observation && runtime->shadows.HasOffer(frame) && visibilityOfferWidth == viewportWidth && visibilityOfferHeight == viewportHeight &&
 		SameOfferCamera(*observation, visibilityOfferCamera) && (!moversChanged || (boundCurrent && boundCurrent->frame == frame)))
 		return;
@@ -749,7 +739,6 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	if (camera && runtime->shadows.Matches(frame, *camera, viewportWidth, viewportHeight) && (!moversChanged || boundCurrent)) {
 		return;
 	}
-	// Reject an obsolete camera or changed pre-consumer mover inventory.
 	if (runtime->shadows.Get(frame) && !moversChanged) {
 		TracyPlot("NativeLLF.visibilityCameraMismatch", int64_t(1));
 	}
@@ -812,7 +801,6 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 
 std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass* pass)
 {
-	// Observe visible static geometry already drawn by the existing opaque render path. This does not change render-pass state or DX11 draw behavior.
 	if (!globals::features::dx12Control.IsActive() || globals::game::isVR ||
 		!pass || !pass->geometry ||
 		!IsNativeFrameReady() ||
@@ -820,7 +808,6 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 		(globals::state->permutationData.ExtraShaderDescriptor &
 			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
 		return nullptr;
-	// Auxiliary or replacement shader passes are not evidence of an opaque lighting surface.
 	// Sun shadow passes can outlive their property, so compare its vtable rather than call through it.
 	static const auto lightingVtable = RE::VTABLE_BSLightingShaderProperty[0].address();
 	if (!pass->shaderProperty || pass->shaderProperty != pass->geometry->GetGeometryRuntimeData().shaderProperty.get() ||
@@ -852,7 +839,6 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 		runtime->geometryCapture.Reject(reinterpret_cast<uintptr_t>(&geometry));
 		return;
 	}
-	// A shape already held at this exact pose is drawn in every pass of every frame; its key answers it before the owner walk, the strings and the candidate.
 	const auto counts = tri->GetTrishapeRuntimeData();
 	const auto& world = geometry.world;
 	std::array<float, 13> pose{ world.scale, world.translate.x, world.translate.y, world.translate.z };
@@ -873,7 +859,6 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	if (characterCasters && characterCasters->SkipRepeatedMoverObservation(geometry, frame,
 								shadowLightScope.load(std::memory_order_acquire), participation))
 		return;
-	// A drawn BSTriShape often has no user data of its own; Skyrim keeps the placed reference on an ancestor NiNode. Walk only the existing parent chain.
 	bool ancestryRead = false;
 	const auto* reference = Util::FindSceneOwner(&geometry, false, &ancestryRead);
 	if (!ancestryRead)
@@ -885,7 +870,6 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	}
 	const bool actorOwned = reference && reference->IsActor();
 	if (reference && (actorOwned || reference->IsDynamicForm())) {
-		// Actor-owned rigid attachments are already captured with the skinned pose.
 		if (!actorOwned && globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState) {
 			const uint32_t scope = shadowLightScope.load(std::memory_order_acquire);
 			if (scope) {
@@ -1158,7 +1142,6 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)
 		RetireNativeVisibility();
 	if (!globals::features::dx12Control.UsesNativeLLF())
 		return;
-	// The actual world draw can confirm a cache-hit publication even if no camera build was needed.
 	if (worldConsumer)
 		RecordPublishedWorldCamera();
 	DispatchNativeVisibility(worldConsumer);
@@ -1173,7 +1156,6 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)
 		}
 	}
 #endif
-	// Wait for CPU submission only if the early recording is not ready yet. The existing DX11 queue fence remains the sole GPU synchronization.
 	runtime->shadows.FinishPending(true);
 	if (!backend)
 		return;

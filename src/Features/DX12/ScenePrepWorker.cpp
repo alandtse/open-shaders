@@ -302,7 +302,6 @@ namespace DX12
 				mesh = std::move(owned);
 				a_cache.meshes.insert_or_assign(key, mesh);
 			}
-			// Only owned bytes cross the worker boundary.
 			if (extracted.alpha) {
 				PreparationMemoryReservation reservation(sizeof(AlphaBakeInput) * 2u + extracted.alpha->path.size());
 				if (!reservation) {
@@ -643,7 +642,6 @@ namespace DX12
 				auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(entry.formID);
 				if (reinterpret_cast<uintptr_t>(ref) != entry.identity || !ref ||
 					ref->IsDeleted() || ref->IsDisabled() || ref->IsDynamicForm()) {
-					// An altered inventory cannot certify a whole interior.
 					*a_progress = {};
 					return false;
 				}
@@ -831,7 +829,6 @@ namespace DX12
 					request.captureMs += a_elapsedUs() / 1000.0;
 					return false;
 				}
-				// Reconcile all sliced inventories in one owner callback so an earlier validated cell cannot age between slices.
 				if (a_progress->sliced && !request.captureBudgetExceeded) {
 					for (size_t i = 0; i < cells.size() && !request.captureBudgetExceeded; ++i) {
 						std::vector<Reference> current;
@@ -958,7 +955,6 @@ namespace DX12
 		std::atomic<uint64_t> generation{ 1 };
 	};
 
-	// Frozen input, parallel immutable decoding, single-owner reductions. Engine model acquisition is admitted through the serial SceneModel lane.
 	struct ScenePrepWorker::Work : std::enable_shared_from_this<Work>
 	{
 		struct DecodeInput
@@ -999,7 +995,6 @@ namespace DX12
 			return globals::game::quitGame || canceled.load(std::memory_order_acquire) || epoch != owner->generation.load(std::memory_order_acquire);
 		}
 
-		// Terminal continuation only; no concurrent decode writes remain.
 		void Finish() noexcept
 		{
 			result.consolidationAttempt = request.consolidate;
@@ -1008,7 +1003,6 @@ namespace DX12
 			result.corner = request.corner;
 			result.captureMs = request.captureMs;
 			result.preparationMs = Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency()) / 1000.0;
-			// Free temporary CPU allocations on workers; return only publications and retained engine objects.
 			request.attachedShapes.clear();
 			request.unattachedPlacements.clear();
 			request.interiorBatch.reset();
@@ -1188,7 +1182,6 @@ namespace DX12
 				for (const auto& light : pub.lights)
 					Include(light.position.x, light.position.y);
 
-			// Predecode within a live per-worker cache allowance; uncached geometry is still decoded on demand.
 			std::unordered_set<const CapturedMeshSlice*> seen;
 			uint64_t reserved = 0;
 			for (const auto& attached : request.attachedShapes) {
@@ -1211,7 +1204,6 @@ namespace DX12
 				size_t((reserved + kDecodeBytesPerBatch - 1) / kDecodeBytesPerBatch));
 			const size_t batches = std::min({ size_t(owner->scheduler->Capacity()), decodeInputs.size(), std::max<size_t>(1, suggested) });
 			const auto self = shared_from_this();
-			// Sentinel prevents the last worker publishing before all batches have been submitted. No pool worker waits for its children.
 			decodeRemaining.store(batches + 1, std::memory_order_relaxed);
 			for (size_t batch = 0; batch < batches; ++batch) {
 				const size_t first = decodeInputs.size() * batch / batches;
@@ -1220,7 +1212,6 @@ namespace DX12
 				try {
 					queued = owner->scheduler->TrySubmit(TaskLane::SceneDecode, [self, first, last] { self->DecodeBatch(first, last); });
 				} catch (...) {}
-				// Backpressure never returns decoding to an engine thread.
 				if (!queued)
 					DecodeBatch(first, last);
 			}
@@ -1375,7 +1366,6 @@ namespace DX12
 
 		void ExtractModel()
 		{
-			// Only this lane touches the model database or retained scene graph.
 			const auto& placement = request.unattachedPlacements[nextPlacement];
 			std::shared_ptr<const CachedModelExtraction> extraction;
 			{
@@ -1387,7 +1377,6 @@ namespace DX12
 				args.unk9 = false;
 				args.unkA = false;
 				args.postProcess = false;
-				// Reserve before obtaining the retained engine object.
 				if (retired.size() == retired.capacity())
 					retired.reserve(std::max<size_t>(16, retired.capacity() * 2));
 				RE::NiPointer<RE::NiNode> modelRoot;

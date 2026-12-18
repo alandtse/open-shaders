@@ -92,7 +92,6 @@ namespace DX12Native
 
 		~State()
 		{
-			// A reset invalidates publication immediately. The task retains this state and submitted GPU objects retire without blocking the caller.
 			for (auto& slot : slots) {
 				if (!slot)
 					continue;
@@ -217,7 +216,6 @@ namespace DX12Native
 				invalidInputs.fetch_add(1, std::memory_order_relaxed);
 				return false;
 			}
-			// Two 16-bit indices per word, with capacity rounded in 32-light increments for slot reuse.
 			const uint32_t directStride = ((uint32_t(envelopes.size()) + 31u) / 32u) * 16u;
 			const auto fits = [&](const auto& slot) {
 				return slot && slot->clusterCapacity >= grid->Count() && slot->directStride >= directStride;
@@ -288,7 +286,6 @@ namespace DX12Native
 
 				auto& slot = *building;
 				const auto& grid = slot.grid;
-				// A residency-only change with identical indexed membership may republish the completed, unborrowed texture without GPU work.
 				if (!slot.workCount) {
 					auto submission = std::make_shared<const Submission>(Submission{ building, slot.produced, true });
 					building.reset();
@@ -362,7 +359,6 @@ namespace DX12Native
 					logger::warn("[NativeLLF] World cluster preparation failed");
 				failureLogged = true;
 				dispatchFailures.fetch_add(1, std::memory_order_relaxed);
-				// Retain submitted/untracked resources and discard failed open command lists.
 				if (building) {
 					for (auto& slot : slots) {
 						if (slot != building)
@@ -378,7 +374,6 @@ namespace DX12Native
 			return {};
 		}
 
-		// Only the winner of the submitted-slot CAS may publish completion and release the next batch. A fence notification never occupies a BS worker.
 		void Advance(std::shared_ptr<const Submission> submission = {})
 		{
 			if (!submission)
@@ -398,7 +393,6 @@ namespace DX12Native
 			Kick();
 		}
 
-		// Yield only between bounded submissions. The existing immutable conservative cluster remains usable while maintenance is deferred.
 		bool YieldToSurface()
 		{
 			const auto pending = PendingSurfaceVisibilityDeadline();
@@ -423,7 +417,6 @@ namespace DX12Native
 			const auto published = completed.load(std::memory_order_acquire);
 			if (!wanted || (published && published->membership == wanted && !inProgress.load(std::memory_order_acquire))) {
 				scheduled.store(false, std::memory_order_release);
-				// Close the mailbox race without scheduling redundant work.
 				if (requested.load(std::memory_order_acquire) != wanted)
 					Kick();
 				return;

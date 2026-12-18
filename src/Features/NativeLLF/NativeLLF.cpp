@@ -184,7 +184,6 @@ namespace NativeLLF
 		{
 			if (input.hasProjection) {
 				const auto& projection = input.projection;
-				// Engine matrices multiply a row-vector: the W column gives the forward axis.
 				const float3 axis{ projection[3], projection[7], projection[11] };
 				const float3 x{ projection[0], projection[4], projection[8] };
 				const float3 y{ projection[1], projection[5], projection[9] };
@@ -198,7 +197,6 @@ namespace NativeLLF
 						return cone;
 				}
 			}
-			// Skyrim's local forward is +Y, including frustums without a populated shadow descriptor.
 			const float tangent = std::tan(input.fallbackFov * std::numbers::pi_v<float> / 360.0f);
 			return MakeCone(input.fallbackAxis, 1.0f / (tangent * tangent));
 		}
@@ -399,7 +397,6 @@ namespace NativeLLF
 			if (authored->spot)
 				snapshot.flags.set(F::Spot);
 		}
-		// Shared creation metadata also carries placement-specific overrides for attached lights.
 		if (PointLightFlags::GetRuntimeLightFlags(light) & PointLightFlags::ToMask(F::Initialised)) {
 			const auto* ext = LLFCommon::RuntimeLightDataExt::Get(light);
 			snapshot.flags = ext->flags;
@@ -421,7 +418,6 @@ namespace NativeLLF
 		const bool inverse = result.lightFlags.any(F::InverseSquare);
 		if ((inverse && editor.disableInvSqLights) || (!inverse && editor.disableRegularLights))
 			result.lightFlags.set(F::Disabled);
-		// Engine frustum classification and authored spotlight metadata take precedence over stale extension flags (including OmniDirectional).
 		const bool frustum = shadowLight && shadowLight->GetIsFrustumLight();
 		const bool directional = frustum || (authored && authored->spot) || result.lightFlags.any(F::Spot);
 		if (directional) {
@@ -542,7 +538,6 @@ namespace NativeLLF
 			bool hidden = true, flickers = false, carried = false;
 			float3 position{}, rest{};
 			LightInput input;
-			// Opaque room identities, never dereferenced by the executor.
 			std::vector<const RE::NiNode*> rooms;
 		};
 		struct Prepared
@@ -619,7 +614,6 @@ namespace NativeLLF
 		std::atomic<uint64_t> contextEpoch{ 1 };
 		std::shared_ptr<Observation> pending;
 		std::atomic<std::shared_ptr<const Frame>> ready;
-		// Exclusive owner is the active Work; during fan-out all maps are read-only.
 		std::unordered_map<uint64_t, Cached> live, prepared;
 		std::shared_ptr<const SpatialPolicy::Publication> spatial;
 		std::unordered_map<uint64_t, StationaryGroup> stationary, stationarySingles;
@@ -703,7 +697,6 @@ namespace NativeLLF
 			}
 		}
 
-		// Fan out independent ranges, then enqueue one continuation. No CPU worker waits for another worker. A sentinel covers inline backpressure.
 		template <class Function, class Next>
 		void Parallel(Lane lane, size_t count, size_t grain, Function fn, Next next)
 		{
@@ -748,7 +741,6 @@ namespace NativeLLF
 			ZoneScopedN("NativeLLF::Collection");
 			auto& input = *observation;
 			if (owner->processedEpoch != input.contextEpoch) {
-				// World-space caches survive an exterior subcell transition. Reconciliation removes observations absent in the new cell.
 				owner->stationary.clear();
 				owner->stationarySingles.clear();
 				owner->spatial.reset();
@@ -772,8 +764,6 @@ namespace NativeLLF
 				if (entry.value.referenceID)
 					anchors.try_emplace(entry.value.referenceID, &entry);
 
-			// Stable observation order, independent of engine enumeration and task completion.
-			// Engine observation publishes live records in stable order before handing them to the worker.
 			std::unordered_set<uint32_t> livePlaced;
 			inputs.reserve(input.live.size() + input.prepared.size());
 			for (auto& observed : input.live) {
@@ -814,7 +804,6 @@ namespace NativeLLF
 				const auto& light = observed.value;
 				if (!light.referenceID || !observed.enabled || observed.authored.spot || livePlaced.contains(light.referenceID))
 					continue;
-				// Room membership exists only on the engine light, so a strict light without one would leak through walls.
 				if (observed.authored.portalStrict)
 					continue;
 				if (!livePlaced.insert(light.referenceID).second)
@@ -877,7 +866,6 @@ namespace NativeLLF
 		void CommitCollection()
 		{
 			ZoneScopedN("NativeLLF::InventoryCommit");
-			// Reconcile the persistent world-space inventory. Missing observations retire their entries; unchanged records do not repeat evaluation.
 			owner->live.reserve(inputs.size());
 			owner->prepared.reserve(observation->prepared.size());
 			frame->sources.reserve(inputs.size());
@@ -930,7 +918,6 @@ namespace NativeLLF
 			const auto particles = ParticleLighting::Pipeline::ExpandNative(observation->particles, &provenance);
 			for (size_t particleIndex = 0; particleIndex < particles.size(); ++particleIndex) {
 				auto particle = particles[particleIndex];
-				// NativeLLF publishes particle-derived emitters as ordinary point lights. Provenance remains CPU-side; do not select particle shading in FXC.
 				particle.lightFlags.reset(F::Particle);
 				particle.lightFlags.reset(F::Simple);
 				particle.lightFlags.set(F::OmniDirectional);
@@ -947,9 +934,6 @@ namespace NativeLLF
 				frame->sources.push_back(std::move(record));
 				frame->raster.push_back(particle);
 			}
-			// Drop captured engine values before starting the spatial reduction.
-			// Live records are also retained by the render-owner update cache; never mutate them here.
-			// Prepared records are immutable while the render owner retains the previous observation.
 			observation->particles.emitters.clear();
 			if (!Schedule(Lane::Grouping, [](Work& job) { job.BeginGrouping(); }))
 				Cancel();
@@ -990,7 +974,6 @@ namespace NativeLLF
 				};
 				const auto order = [&](size_t i) {
 					const auto& light = frame->sources[i].light;
-					// A live identifiable emitter is the stable representative of a mixed runtime group, rather than a transient particle sample.
 					return std::tuple{ light.runtimeIdentity == 0, light.referenceID, light.runtimeIdentity };
 				};
 				std::stable_sort(prepared.begin(), prepared.end(), [&](size_t a, size_t b) { return order(a) < order(b); });
@@ -1083,7 +1066,6 @@ namespace NativeLLF
 				stationary |= member.flickers;
 				source.carried |= member.carried;
 				const uint64_t id = identity(index);
-				// Anonymous particle samples can fluctuate in count without a different physical flickering emitter joining the group.
 				if (id)
 					membership ^= id + 0x9e3779b97f4a7c15ull + (membership << 6) + (membership >> 2);
 				if (value.runtimeIdentity && (!runtimeGroupKey || value.runtimeIdentity < runtimeGroupKey))
@@ -1114,7 +1096,6 @@ namespace NativeLLF
 			source.authoredShadowCaster = hasAuthored;
 			source.particleSources.assign(particleMembers.begin(), particleMembers.end());
 			std::ranges::sort(source.particleSources);
-			// A flickering cluster holds position, complete emission and radius for its stable membership. Do not let torch pulse change published radiance.
 			const uint64_t key = source.prepared && light.referenceID ?
 			                         (1ull << 63) | light.referenceID :
 			                         runtimeGroupKey;
@@ -1134,9 +1115,7 @@ namespace NativeLLF
 				if (!HoldPeak(peak, frozen->emitter, std::array{ anchor }, read))
 					HoldPeak(peak, frozen->emitter, members | std::views::transform([&](size_t ordinal) { return runtime[ordinal]; }), read);
 			}
-			// Preserve prepared geometry authority, but inherit only the strongest constituent emission, never the sum of neighboring lights.
 			peak.Apply(light);
-			// Keep the winning emitter's attenuation terms with its emission to preserve brightness.
 			const auto& emitter = frame->raster[peak.source];
 			for (const auto flag : { F::InverseSquare, F::Linear, F::NoWater })
 				raster.lightFlags.set(emitter.lightFlags.any(flag), flag);
@@ -1164,7 +1143,6 @@ namespace NativeLLF
 			raster.invRadius = 1.0f / light.radius;
 			if (raster.lightFlags.any(F::InverseSquare))
 				raster.fadeZone = 1.0f / std::min(light.radius, ISLMath::FadeZoneBase);
-			// Keep prepared spatial/portal authority; merge the authored strict rooms for runtime groups.
 			if (moveOrigin) {
 				if (allStrict) {
 					raster.lightFlags.set(F::PortalStrict);
@@ -1208,7 +1186,6 @@ namespace NativeLLF
 			const auto count = DX12::AppliedLightExclusionCount(observation->workloadPressure, eligible.size());
 			if (!count)
 				return;
-			// Quantized distance reduces cutoff churn; stable identities break ties without random per-frame sampling.
 			if (count < eligible.size())
 				std::ranges::sort(eligible, [](const Candidate& a, const Candidate& b) {
 					return std::tuple{ a.distanceBucket, a.identity, a.index } > std::tuple{ b.distanceBucket, b.identity, b.index };
@@ -1246,7 +1223,6 @@ namespace NativeLLF
 				frame->sources.push_back(std::move(source));
 				frame->raster.push_back(raster[i]);
 			}
-			// Preserve original gameplay aliases and explicitly invalidate excluded visual aliases.
 			for (const auto& [identity, index] : gameplay->sourceIndices)
 				frame->sourceIndices.emplace(identity, index < gameplay->slots.size() && !gameplay->slots[index].excluded ?
 														   gameplay->slots[index].index :
@@ -1264,7 +1240,6 @@ namespace NativeLLF
 			std::erase_if(owner->stationary, [&](const auto& entry) {
 				return entry.second.cell != frame->cell || entry.second.frame != frame->frame;
 			});
-			// Stabilize isolated flickering emitters at their moving rest anchor.
 			for (size_t i = 0; i < frame->sources.size(); ++i) {
 				auto& source = frame->sources[i];
 				auto& light = source.light;
@@ -1301,7 +1276,6 @@ namespace NativeLLF
 			std::erase_if(owner->stationarySingles, [&](const auto& entry) {
 				return entry.second.cell != frame->cell || entry.second.frame != frame->frame;
 			});
-			// Build both outputs from the same representative order, with prepared anchors first. Original live identities survive merging as slot aliases.
 			std::vector<Source> sources;
 			std::vector<ClusteredLighting::LightData> outputRaster;
 			sources.reserve(frame->sources.size());
@@ -1335,7 +1309,6 @@ namespace NativeLLF
 			frame->groupingPublications = owner->groupingPublications;
 			frame->backgroundGroupingPublications = owner->groupingPublications;
 			const auto policy = DX12Native::ExecutionPolicy(frame->rtShadowsOverdrive);
-			// Snapshot actual prepared and runtime geometry coverage once, not once per emitter.
 			const auto& grid = observation->residency;
 			auto tiles = std::make_shared<std::vector<DX12::SubcellKey>>();
 			if (grid) {
@@ -1353,7 +1326,6 @@ namespace NativeLLF
 						auto& source = job.frame->sources[i];
 						auto& light = source.light;
 						auto& raster = job.frame->raster[i];
-						// Fail open when coverage is unknown; dispatch still requires a compatible TLAS.
 						const double reach = double(light.radius) * policy.reach;
 						source.activeGridShadowCaster = !grid || tiles->empty() || grid->wholeCell ||
 							std::ranges::any_of(*tiles, [&](const auto& tile) {
@@ -1418,7 +1390,6 @@ namespace NativeLLF
 					frame->shadowEmitters.push_back(packed);
 				}
 			}
-			// Compact rank follows the exact capped surface inventory, not the full lighting inventory.
 			const uint32_t shadowCount = DX12Native::ShadowVisibilityCount(uint32_t(std::min(frame->shadowEmitters.size(), size_t(DX12::kMaxPreparedLights))));
 			bool validMapping = true;
 			uint32_t previousSource = 0;
@@ -1439,14 +1410,12 @@ namespace NativeLLF
 			frame->shadowClusterMappingValid = validMapping && prefix == shadowCount;
 			TracyPlot("NativeLLF.residentStaticShadowcasters", int64_t(residentStaticCount));
 			frame->revision = publicationSerial.fetch_add(1, std::memory_order_relaxed) + 1;
-			// Compute camera-independent spatial compatibility; do not build unused sampling hierarchies.
 			{
 				using namespace DX12Native::WorldClusters;
 				std::vector<Sphere> observed;
 				observed.reserve(frame->sources.size());
 				for (size_t i = 0; i < frame->sources.size(); ++i) {
 					const auto& p = frame->sources[i].light.position;
-					// Cover both raster influence and the larger deterministic shadow reach.
 					const bool admitted = frame->raster[i].nativeShadow < shadowCount;
 					const float shadowRadius = admitted ? frame->sources[i].light.radius * DX12Native::StaticShadowReach(frame->rtShadowsOverdrive) : 0.0f;
 					const float radius = std::max(frame->raster[i].radius, shadowRadius * 1.00001f);
@@ -1559,7 +1528,6 @@ namespace NativeLLF
 			}
 			scheduled = false;
 		}
-		// The latest observation, not every intermediate frame, owns admission.
 		TrySchedule();
 	}
 
@@ -1761,7 +1729,6 @@ namespace NativeLLF
 
 	bool Producer::RefreshPreparedCandidates(const std::shared_ptr<const DX12::Grid>& grid)
 	{
-		// Prepared geometry residency changes independently of per-frame observations. Avoid rescanning immutable tile arrays on unchanged residency.
 		const bool changedTiles = !observedGrid || !grid || observedGrid->resident != grid->resident ||
 		                          observedGrid->predictiveResident != grid->predictiveResident;
 		if (changedTiles) {
@@ -1846,7 +1813,6 @@ namespace NativeLLF
 								++skippedLights;
 								return;
 							}
-							// Portal membership, flicker, editor overrides and dynamic light values still update.
 							observed.ownerID = cached.ownerID;
 							observed.placedID = cached.placedID;
 							observed.carried = cached.carried;
@@ -1892,7 +1858,6 @@ namespace NativeLLF
 			if (observed.flickers && ni->parent) {
 				const auto& parent = ni->parent->world;
 				const auto& rest = parent.translate;
-				// First-person parents sit near the world origin, far from the light they carry.
 				const auto offset = p - rest;
 				if (ShadowCasterManager::WithinFlickerReach(offset.x, offset.y, offset.z, authored->movementAmplitude * parent.scale))
 					observed.rest = float3{ rest.x, rest.y, rest.z };
@@ -1978,7 +1943,6 @@ namespace NativeLLF
 		ZoneScopedN("NativeLLF::EngineObservation");
 		auto input = BeginObservation(node, frame, cell, scope, grid);
 		const bool changedTiles = RefreshPreparedCandidates(grid);
-		// Group compatibility depends on light topology, not runtime geometry revisions. Tile light values form the signature on the worker.
 		input->preparedRevision = scope;
 		const bool interior = Util::IsInterior();
 		std::unordered_set<uint64_t> seen;

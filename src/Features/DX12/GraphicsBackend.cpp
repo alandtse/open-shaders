@@ -30,8 +30,6 @@ HRESULT GraphicsBackend::GetSharedDevice(IDXGIAdapter* a_adapter, ID3D12Device**
 	if (shared) {
 		const auto removed = shared->GetDeviceRemovedReason();
 		if (FAILED(removed)) {
-			// Drop our process-wide owner so a later Create can retry with a new device.
-			// Other consumers release their own references independently.
 			shared = nullptr;
 			return removed;
 		}
