@@ -14,7 +14,7 @@ The preprocessor is Windows-only (d3dcompiler_47 through ctypes), like the compi
         --output package/SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json
 
 Running it again with another --runtime adds that runtime to an existing output file.
-Release CI builds each runtime on its own job, then joins the results (no Windows needed):
+Release CI joins the runtime tables and their per-shader worker timings for the installer:
 
     python tools/feature-flip-impact.py --merge FeatureFlipImpact-SE.json FeatureFlipImpact-VR.json --output FeatureFlipImpact.json
 """
@@ -156,6 +156,13 @@ def flip_impact(d3d, stage, variants, timings, type_means, defines, workers):
     return impact
 
 
+def compile_ms(report, extra):
+    """CI worker milliseconds by runtime task identity. A deduplicated permutation costs zero."""
+    costs = dict(extra)
+    costs.update({row["entry"]: round(row["duration_seconds"] * 1000) for row in report})
+    return costs
+
+
 def merge_tables(paths):
     """Union of the runtimes in several tables; tables with an unknown schema are skipped."""
     document = {"schemaVersion": SCHEMA_VERSION, "runtimes": {}}
@@ -165,6 +172,7 @@ def merge_tables(paths):
             print(f"skipping {path}: unsupported schema {table.get('schemaVersion')}", file=sys.stderr)
             continue
         document["runtimes"].update(table.get("runtimes", {}))
+        document.setdefault("compileMs", {}).update(table.get("compileMs", {}))
     return document
 
 
@@ -178,6 +186,7 @@ def main():
     parser.add_argument("--runtime", choices=["SE", "VR"])
     parser.add_argument("--config", type=Path, help="validation config for this runtime")
     parser.add_argument("--timing", type=Path, help="hlslkit --timing-report JSON for this runtime")
+    parser.add_argument("--extra-timings", type=Path, help="supplementary cache compile milliseconds")
     parser.add_argument("--merge", nargs="+", type=Path, metavar="TABLE", help="join per-runtime tables instead of generating one")
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--workers", type=int, default=os.cpu_count() or 4)
@@ -194,6 +203,7 @@ def main():
 
     config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
     report = json.loads(args.timing.read_text(encoding="utf-8"))
+    extra = json.loads(args.extra_timings.read_text(encoding="utf-8")) if args.extra_timings and args.extra_timings.exists() else {}
     timings = {(t["file"], t["entry"]): t["duration_seconds"] for t in report}
     type_means = mean_by_file_and_type(report)
     stage = stage_shaders()
@@ -208,6 +218,7 @@ def main():
         if existing.get("schemaVersion") == SCHEMA_VERSION:
             document = existing
     document["runtimes"][args.runtime] = impact
+    document.setdefault("compileMs", {})[args.runtime] = compile_ms(report, extra)
     write_table(document, args.output)
     print(f"{args.runtime}: {len(impact)} defines from {len(variants)} variants -> {args.output}")
     return 0

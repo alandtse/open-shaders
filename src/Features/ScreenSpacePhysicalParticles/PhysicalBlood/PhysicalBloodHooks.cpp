@@ -5,6 +5,7 @@
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Features/UnifiedWater.h"
 #include "Globals.h"
+#include "Utils/VersionedRelocation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -38,9 +39,14 @@ void PhysicalBlood::PostPostLoad()
 	stl::detour_thunk<ParticleEffectSpawnHook>(REL::RelocationID(29219, 30072));
 	REL::Relocation<std::uintptr_t> createBlood{ REL::RelocationID(36682, 37690) };
 	// Precision installs this call hook during plugin load; chain it at PostPostLoad.
-	const auto bloodSpawnCall = createBlood.address() + REL::Relocate(0xABD, 0xB39);
-	if (*reinterpret_cast<const std::uint8_t*>(bloodSpawnCall) == 0xE8)
+	const auto bloodSpawnCall = createBlood.address() + Util::VersionedRelocation::Select<std::uintptr_t>(0xABD, 0xB39, 0xB49);
+	const auto bloodSpawnOpcode = *reinterpret_cast<const std::uint8_t*>(bloodSpawnCall);
+	if (bloodSpawnOpcode == 0xE8) {
 		stl::write_thunk_call<HitBloodSpawnHook>(bloodSpawnCall);
+		logger::info("[Physical Blood] Installed blood spawn hook at 0x{:X}", bloodSpawnCall);
+	} else {
+		logger::warn("[Physical Blood] NIF hijacking unavailable at 0x{:X}: expected CALL, found 0x{:02X}", bloodSpawnCall, bloodSpawnOpcode);
+	}
 	stl::detour_thunk<BloodDecalHook>(REL::RelocationID(15029, 15203));
 	logger::info("[Physical Blood] Installed actor/world blood decal filter");
 

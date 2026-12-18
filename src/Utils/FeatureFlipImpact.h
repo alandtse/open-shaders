@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -18,6 +19,37 @@ namespace Util::FeatureFlipImpact
 	};
 
 	inline constexpr int kSchemaVersion = 1;
+
+	/// Release data shared by the feature menu and the compile progress overlay.
+	inline const nlohmann::json& ReleaseTable()
+	{
+		static const nlohmann::json table = [] {
+			std::ifstream file("Data/SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json");
+			return file ? nlohmann::json::parse(file, nullptr, false) : nlohmann::json();
+		}();
+		return table;
+	}
+
+	/// Measured worker time. Zero denotes a permutation that CI deduplicated.
+	inline std::optional<double> CompileMs(const nlohmann::json& a_table, std::string_view a_runtime, std::string_view a_key)
+	{
+		const auto version = a_table.find("schemaVersion");
+		if (version == a_table.end() || *version != kSchemaVersion)
+			return std::nullopt;
+		const auto timings = a_table.find("compileMs");
+		if (timings == a_table.end())
+			return std::nullopt;
+		const auto runtime = timings->find(a_runtime);
+		if (runtime == timings->end())
+			return std::nullopt;
+		const auto entry = runtime->find(a_key);
+		if (entry == runtime->end() || !entry->is_number_integer())
+			return std::nullopt;
+		constexpr auto kMaxCompileMs = 60 * 60 * 1000;
+		if (*entry < 0 || *entry > kMaxCompileMs)
+			return std::nullopt;
+		return entry->get<double>();
+	}
 
 	/// Share of compile time below which a flip is Low, and from which it is High.
 	inline constexpr double kLowBelow = 0.10;
