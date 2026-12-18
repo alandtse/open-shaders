@@ -65,7 +65,6 @@ namespace DX12Native
 		bool BudgetDeferred() const { return budgetDeferred; }
 
 	private:
-		// Only the serialized acceleration task may allocate or submit native AS work.
 		void Advance(std::shared_ptr<const SceneInputs> a_inputs);
 		struct Build
 		{
@@ -74,13 +73,11 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12Resource> sourceUpload;
 			winrt::com_ptr<ID3D12Resource> scratch;
 			std::vector<std::shared_ptr<BottomLevel>> bottomLevels;
-			// Set on a compaction submission, where bottomLevels[i] replaces compacted[i].
 			std::vector<std::shared_ptr<const BottomLevel>> compacted;
 			winrt::com_ptr<ID3D12Resource> compactedSizes, compactedSizeReadback;
 			std::shared_ptr<TopLevel> top;
 			uint64_t fence = 0, generation = 0;
 		};
-		// One built batch and the sizes its bottom levels compact to.
 		struct Compaction
 		{
 			std::vector<std::shared_ptr<const BottomLevel>> sources;
@@ -91,16 +88,11 @@ namespace DX12Native
 		void Begin(Build& a_build);
 		void Submit(Build& a_build);
 		void Retire();
-		// Batch valid leading meshes within DXGI and transient budgets.
 		bool BuildBottoms(Build& a_build, const std::vector<std::shared_ptr<const DX12::Shape>>& a_shapes);
 		bool BuildTop(Build& a_build);
-		// Compact live BLAS only when allocation pages are saved.
 		bool BuildCompaction(Build& a_build, const Compaction& a_compaction);
-		// Reads a completed batch's compacted sizes and holds it for compaction.
 		void QueueCompaction(const Build& a_build);
-		// Swaps in the compacted copies of bottom levels still in use.
 		void ApplyCompaction(const Build& a_build);
-		// True while this bottom level is still the one its mesh resolves to.
 		bool IsLive(const std::shared_ptr<const BottomLevel>& a_bottom) const;
 
 		GraphicsBackend backend;
@@ -110,7 +102,6 @@ namespace DX12Native
 		std::array<Build, 2> builds;
 		std::unordered_map<Util::ContentHash::Hash128, std::shared_ptr<const BottomLevel>, DX12::MeshKeyHash> bottoms;
 		std::vector<Compaction> compactions;
-		// The published TLAS still points at bottom levels that compacted copies have replaced.
 		bool topStale = false;
 		std::shared_ptr<const SceneInputs> target;
 		std::shared_ptr<const TopLevel> published;

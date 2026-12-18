@@ -256,7 +256,6 @@ namespace DX12
 				++stats.rejected;
 				return false;
 			}
-			// Start at most one runner per submission. An existing runner takes another ready task after completion, including fence continuations.
 			if (runners < capacity && HasRunnableLocked() && !StartRunnerLocked() && !runners) {
 				queue.pop_back();
 				++stats.rejected;
@@ -428,7 +427,6 @@ namespace DX12
 		TaskLane SelectLocked()
 		{
 			using L = TaskLane;
-			// Use relative deadlines and FIFO within urgency classes; aging prevents starvation without preemption.
 			const bool interactive = !loading || engineCpuFraction >= 0.9 || shaderCompiling;
 			if (interactive) {
 				const auto now = tick();
@@ -446,7 +444,6 @@ namespace DX12
 				}
 				return best;
 			}
-			// Weighted round robin during loading; every eligible lane receives service.
 			constexpr std::array order{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
 				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection,
 				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::StaticGuide, L::SurfaceVisibility, L::AlphaBake, L::CharacterPrepare };
@@ -500,7 +497,6 @@ namespace DX12
 					}
 				}
 				const auto ended = tick();
-				// Drop producer captures before exposing the next runnable task.
 				entry.task = {};
 				const double queueUs = Elapsed(entry.queued, started);
 				const double executionUs = Elapsed(started, ended);

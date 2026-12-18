@@ -830,14 +830,10 @@ namespace ParticleLighting
 		result.fadeStart = RE::Sky::GetLightLODStartFadeSquared();
 		result.fadeEnd = RE::Sky::GetLightLODEndFadeSquared();
 		const auto& controls = *result.controls;
-		// The existing output and per-emitter caps define the worst-case
-		// captured sample budget; no unbounded accumulation across frames.
 		const size_t maxSamples = size_t(MAX_LIGHTS) * size_t(std::max(1, controls.MaxParticlesPerEmitter));
 		size_t sampleCount = 0;
 		std::scoped_lock lock(particleLightsQueueMutex);
 		result.emitters.reserve(std::min<size_t>(currentParticleLights.size(), MAX_LIGHTS));
-		// Several render passes can enqueue the same geometry. Preserve baseline
-		// expansion but count its physical emitter only once for shadow promotion.
 		struct GeometrySamples
 		{
 			bool billboard = false, hasColor = false;

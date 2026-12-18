@@ -70,7 +70,6 @@ namespace DX12Native
 					hi += std::max(a, b);
 					magnitude += std::max(std::abs(a), std::abs(b));
 				}
-				// Pad outwards for GPU float arithmetic and normalized skin weights.
 				const double margin = 2.0 + 128.0 * std::numeric_limits<float>::epsilon() * std::max(1.0, magnitude);
 				result.lower[row] = lo - margin;
 				result.upper[row] = hi + margin;

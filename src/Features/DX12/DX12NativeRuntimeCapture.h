@@ -26,8 +26,7 @@ namespace DX12Native
 		const uint16_t* indices = nullptr;
 		uint32_t stride = 0, vertexCount = 0, triangleCount = 0;
 		bool primaryReceiver = true, shadowCaster = true;
-		uint64_t objectIdentity = 0;  // Per-session BSGeometry identity independent of NIF shape names.
-		// Key of the drawn shape, unset when not computed.
+		uint64_t objectIdentity = 0;
 		std::optional<HeldGeometryKey> heldKey;
 		uintptr_t parentIdentity = 0, propertyIdentity = 0;
 		DX12::ReferencePlacement source;
@@ -69,7 +68,7 @@ namespace DX12Native
 			uint32_t stride = 0, vertexCount = 0;
 			std::vector<uint8_t> vertices;
 			std::vector<uint16_t> indices;
-			std::weak_ptr<const DX12::Shape> covering;  // Set: no points are copied, only asked whether this prepared shape still stands.
+			std::weak_ptr<const DX12::Shape> covering;
 			bool recheck = false;
 			DX12::ReferencePlacement source;
 		};
@@ -93,7 +92,7 @@ namespace DX12Native
 		struct CaptureRecord
 		{
 			uint64_t identity = 0, preparedRevision = 0;
-			std::weak_ptr<const DX12::Shape> covering{};  // The prepared shape that covers it.
+			std::weak_ptr<const DX12::Shape> covering{};
 		};
 		std::unordered_map<uint64_t, CaptureRecord> captured;
 		std::unordered_set<uint64_t> pending, canceled;

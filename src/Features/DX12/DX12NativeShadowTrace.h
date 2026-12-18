@@ -32,7 +32,7 @@ namespace DX12Native
 		uint32_t viewportWidth = 0, viewportHeight = 0;
 		bool captureDebugLights = false;
 		uint32_t debugPreparedCount = 0;
-		float reach = 0.0f;  // Zero selects the shader's default native surface reach.
+		float reach = 0.0f;
 		float nearExclusionRadius = kNativeNearExclusionRadius;
 		bool staticLightGuides = true;
 		float softness = 0.0f;

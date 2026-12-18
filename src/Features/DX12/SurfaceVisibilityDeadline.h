@@ -16,7 +16,6 @@ namespace DX12Native
 		try {
 			surfaceVisibilityDeadline.store(std::make_shared<const FenceDependency>(FencePoint(fence, value)), std::memory_order_release);
 		} catch (...) {
-			// Failure to allocate a scheduling hint cannot reject visibility.
 		}
 	}
 

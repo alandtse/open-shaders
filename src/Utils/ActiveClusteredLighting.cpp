@@ -35,7 +35,6 @@ void ClusteredLighting::AppendShaderDefines(std::vector<std::pair<const char*, c
 
 bool ClusteredLighting::BindActiveVolumeShadowResourcesCS()
 {
-	// The surface DXR visibility atlas is not a volumetric receiver publication.
 	return !globals::features::dx12Control.UsesNativeLLF() && globals::features::lightLimitFix.loaded &&
 	       globals::features::lightLimitFix.BindShadowResourcesCS();
 }

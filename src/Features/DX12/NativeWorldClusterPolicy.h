@@ -123,7 +123,6 @@ namespace DX12Native::WorldClusters
 				step *= 2;
 			for (;;) {
 				const double origin = std::floor(lower / step) * step;
-				// Round the upper boundary outwards, including a sphere tangent to it.
 				const double count = std::floor((upper - origin) / step) + 1;
 				if (count <= kMaxAxisCells) {
 					grid.origin[axis] = float(origin);
@@ -197,7 +196,6 @@ namespace DX12Native::WorldClusters
 					std::fill(marked.begin() + offset + lo[0], marked.begin() + offset + hi[0] + 1, uint8_t(1));
 				}
 		};
-		// Incremental grids must match and cover both memberships; prefix changes invalidate static bits even without movement.
 		for (size_t i = 0; i < std::max(previous.size(), next.size()); ++i) {
 			const bool had = i < previous.size(), has = i < next.size();
 			const bool wasStatic = had && i < previousPrepared, isStatic = has && i < nextPrepared;

@@ -66,8 +66,6 @@ namespace ParticleLighting
 		bool CheckPass(RE::BSRenderPass* pass);
 		/** @brief Expand captured emitters relative to the frame's eye positions. */
 		void Collect(eastl::vector<LightData>& lights, const RE::NiPoint3* eyePositions, int eyeCount);
-		// Native observation captures only values while the engine owns its scene.
-		// Expansion, grouping and LOD are pure CPU work on the native executor.
 		struct NativeSample
 		{
 			float3 position{}, emission{};
@@ -143,7 +141,6 @@ namespace ParticleLighting
 
 		eastl::hash_map<RE::BSGeometry*, ParticleLightReference> particleLightsReferences;
 		eastl::vector<ParticleLightInfo> queuedParticleLights;
-		// Baseline batches are promoted and consumed on the render thread; native capture synchronizes access.
 		eastl::vector<ParticleLightInfo> currentParticleLights;
 		std::mutex particleLightsQueueMutex;
 

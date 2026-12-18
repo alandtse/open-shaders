@@ -151,7 +151,6 @@ namespace DX12
 			}
 			const double targetMs = 1000.0 / double(target);
 			const double dt = std::min(ms, 50.0);
-			// Limit isolated spikes in the control signal without changing the engine clock.
 			const double value = std::min(ms, std::max(targetMs * 2.0, fastMs * 1.5));
 			const auto filter = [dt, value](double old, double time) {
 				return old > 0 ? old + (value - old) * -std::expm1(-dt / time) : value;
@@ -173,7 +172,6 @@ namespace DX12
 			} else {
 				belowMs = 0;
 				overloadSamples = 0;
-				// The fast and slow filters must agree before workload can return.
 				if (fastMs <= targetMs * 1.001 && slowMs <= targetMs * 1.001) {
 					aboveMs += dt;
 					recoveryStepMs += dt;
@@ -190,7 +188,6 @@ namespace DX12
 				applied = std::min(desired, applied + dt / (severe ? kSevereMs : kApplyStepMs));
 			else if (applied > desired && !overloaded)
 				applied = std::max(desired, applied - dt / kRecoveryStepMs);
-			// Discrete consumers advance only at completed stage boundaries.
 			while (stage < kMaximumWorkloadStage && applied >= double(stage + 1u) - 1e-9)
 				++stage;
 			while (stage && applied <= double(stage - 1u) + 1e-9)

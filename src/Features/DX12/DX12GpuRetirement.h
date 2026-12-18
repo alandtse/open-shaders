@@ -122,7 +122,6 @@ namespace DX12Native
 						if (NotifyOnFence(dependency, [pending] { Continue(pending); }))
 							return;
 					} catch (...) {
-						// Preserve the owner even if allocating a wait registration fails.
 					}
 					if (GpuDeviceRemoved(pending->device.get()) ||
 						GpuFenceRetired(dependency.fence.get(), dependency.value)) {
@@ -130,7 +129,6 @@ namespace DX12Native
 						continue;
 					}
 
-					// Quarantine untrackable submissions for process lifetime if completion cannot be registered safely.
 					logger::error("DX12 GPU retirement registration failed; retaining resources until process exit");
 					(void)new std::shared_ptr<Retirement>(std::move(pending));
 					return;

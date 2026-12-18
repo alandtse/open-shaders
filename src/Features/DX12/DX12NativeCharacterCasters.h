@@ -439,12 +439,10 @@ namespace DX12Native
 				!skinData->GetBoneDataAddress(0) || !partitions->numPartitions ||
 				partitions->numPartitions > kMaxPartitions || partitions->partitions.size() < partitions->numPartitions)
 				return false;
-			// Use the authored bone table for packed byte indices; numMatrices is runtime allocation, not an admission limit.
 			const uint32_t boneCount = std::min<uint32_t>(uint32_t(authoredBoneCount), 256u);
 			if (out.bones.size() + boneCount > kMaxBones)
 				return false;
 
-			// Partition indices address the shared full vertex stream; partition counts are not buffer lengths.
 			const size_t count = partitions->vertexCount;
 			if (!count || count > 65535 || out.vertices.size() + count > kMaxVertices)
 				return false;
@@ -539,7 +537,6 @@ namespace DX12Native
 						return false;
 				return true;
 			};
-			// Exact captured topology and offsets permit pose-only assembly without trusting borrowed engine buffers.
 			if (cached && !cached->decodedIndices.empty() && cached->decodedVertexBase == vertexBase &&
 				cached->decodedBoneBase == boneBase && cached->decodedIndexBase == indexBase &&
 				cached->decodedPositions == input.positions && cached->decodedInfluences == input.influences && samePartitions()) {
@@ -687,7 +684,6 @@ namespace DX12Native
 					ActorPartInput part;
 					part.valid = CapturePart(geometry, part.rigid, false, &part.skin);
 					const auto bytes = part.Bytes();
-					// Flush only at the existing admitted-size scale; preserve ordered admission rather than dropping excess candidates.
 					if (bytes > kStagingBytes - stagedBytes) {
 						DecodeActorParts(input, cache);
 						stagedBytes = 0;
@@ -839,7 +835,6 @@ namespace DX12Native
 			const auto& position = geometry.world.translate;
 			const float dx = position.x - moverPlayerPosition[0], dy = position.y - moverPlayerPosition[1], dz = position.z - moverPlayerPosition[2];
 			const auto interval = moverPlayerValid ? DX12::MoverUpdateInterval(DX12::WorkloadBudget().Stage(), dx * dx + dy * dy + dz * dz) : 1u;
-			// A changed mask, substantial translation or rotation, or new mesh bypasses adaptive pose reuse.
 			bool significant = !mesh.hasTransform || mesh.lastMask != mask;
 			float displacement = 0.0f;
 			for (size_t i = 0; i < transform.size(); ++i) {
@@ -1007,7 +1002,6 @@ namespace DX12Native
 						return;
 				}
 			} catch (...) {}
-			// Queue pressure never moves character preparation onto the render owner.
 			pendingActors.reset();
 			TracyPlot("DX12.Characters.DeferredSubmission", int64_t(1));
 		}
@@ -1127,7 +1121,6 @@ namespace DX12Native
 				mesh->lastOwnerValidation = frame;
 				mesh->ownerEpoch = DX12::WorkloadBudget().ObservationEpoch();
 				mesh->parentIdentity = reinterpret_cast<uintptr_t>(geometry.parent);
-				// Use the previous observation only for identity; read the live transform now.
 				ObserveRigidMover(geometry, frame, scope, false);
 			}
 			TracyPlot("DX12.Characters.MoverOwnerChecks", int64_t(ownerRoots.size()));
@@ -1176,7 +1169,6 @@ namespace DX12Native
 		{
 			if (work->started.exchange(true, std::memory_order_acq_rel))
 				return;
-			// Publish the player before the larger NPC batch.
 			for (uint32_t group : { 1u, 0u }) {
 				auto& input = work->inputs[group];
 				if (input.admitted) {
@@ -1205,7 +1197,6 @@ namespace DX12Native
 			work->done.notify_all();
 		}
 
-		// Each completed group transfers independently; the worker never touches a published input again.
 		void HarvestActorWork(uint32_t scope)
 		{
 			if (!pendingActors)
@@ -1362,7 +1353,6 @@ namespace DX12Native
 				}
 			}
 
-			// Refits preserve identical triangle connectivity. Periodic full builds bound BVH quality loss from accumulated animated deformation.
 			constexpr uint32_t kMaxActorRefits = 16;
 			refit = reuse && bottomInfo.UpdateScratchDataSizeInBytes && topInfo.UpdateScratchDataSizeInBytes &&
 			        (*selected)->vertices == snapshot.vertices.size() && (*selected)->topologyIndices == snapshot.indices &&
@@ -1371,7 +1361,6 @@ namespace DX12Native
 			next = reuse ? *selected : std::make_shared<CharacterCasterFrame>();
 			next->frame = frame;
 			next->scope = scope;
-			// Never retain a character pose beyond one frame of asynchronous latency.
 			next->allowedAge = DX12::kMaximumCharacterPoseAge;
 			next->parts = snapshot.parts;
 			next->vertices = uint32_t(snapshot.vertices.size());

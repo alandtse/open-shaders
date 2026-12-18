@@ -139,7 +139,6 @@ void SharedFence::Create(ID3D12Device* a_device12, ID3D11Device5* a_device11, co
 		fence12->SetName(winrt::to_hstring(a_name).c_str());
 		Util::SetResourceName(fence11.get(), "%s", a_name);
 	} catch (...) {
-		// A partially created shared fence must not appear initialized to callers.
 		Reset();
 		throw;
 	}

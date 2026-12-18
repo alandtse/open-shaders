@@ -1,5 +1,4 @@
 #pragma once
-// Local-video-memory budget policy adapted from the earlier open-RXRT tracer.
 #include <cstdint>
 #include <d3d12.h>
 #include <dxgi1_4.h>
@@ -34,13 +33,11 @@ namespace DX12Native
 		static Snapshot Evaluate(uint64_t budget, uint64_t usage, uint64_t trackedBytes)
 		{
 			Snapshot result{};
-			// Never guess a 512 MiB fallback without DXGI adapter telemetry. Consumers defer new allocations until the budget can be queried.
 			if (!budget)
 				return result;
 			result.localBudget = budget;
 			result.localUsage = usage;
 			const auto headroom = budget > usage ? budget - usage : 0ull;
-			// Reserve a fixed fraction of the *total* adapter budget, not a per-feature slice. Re-query each time so the existing shader, AS and material budgets adapt at runtime.
 			const auto reserve = Reserve(budget);
 			const auto usable = headroom > reserve ? headroom - reserve : 0ull;
 			result.effectiveBytes = trackedBytes > UINT64_MAX - usable ? UINT64_MAX : trackedBytes + usable;

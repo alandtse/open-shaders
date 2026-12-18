@@ -43,7 +43,7 @@ namespace DX12
 		uint32_t referenceID = 0, flags = 0;
 		float3 position{}, color{};
 		float radius = 0.0f, fade = 1.0f, emitterRadius = 0.0f, falloffExponent = 1.0f;
-		uint64_t runtimeIdentity = 0;  // Supplemental Full RT emitter identity.
+		uint64_t runtimeIdentity = 0;
 		uint32_t unifiedCount = 1;
 		bool nativeShadowEligible = true;
 		float4 nativeSpot{};
@@ -53,11 +53,11 @@ namespace DX12
 	struct Shape
 	{
 		uint64_t identity = 0;
-		uint64_t runtimeObjectKey = 0;  // Stable across transform changes; zero for preparation shapes.
+		uint64_t runtimeObjectKey = 0;
 		CasterSource casterSource;
 		std::vector<float3> positions;
 		std::vector<uint32_t> indices;
-		Util::ContentHash::Hash128 mesh;  // MeshKey of positions and indices.
+		Util::ContentHash::Hash128 mesh;
 		std::array<float, 12> transform{};
 		bool alphaBaked = false;
 		bool primaryReceiver = true, shadowCaster = true;
@@ -72,10 +72,10 @@ namespace DX12
 		{
 			Requested,
 			Preparing,
-			Ready,         // Geometry prepared and authoritative coverage verified.
-			ReadyPartial,  // Valid geometry/lights, but shadow-offload coverage not certified.
+			Ready,
+			ReadyPartial,
 			Empty,
-			EmptyPartial,  // Enumeration finished, but some caster bounds or geometry are unresolved.
+			EmptyPartial,
 			RetryWaiting,
 			Incomplete,
 			Deferred
@@ -92,8 +92,8 @@ namespace DX12
 		uint32_t eligibleShapes = 0, failedShapes = 0, rejectedLights = 0;
 		uint32_t unlocalizedRejections = 0;
 		bool hasUnattachedCells = false;
-		std::string failureReason;                                       // Last bounded preparation failure, retained for Dev and tile hover.
-		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;  // Bounded structured preparation rejection diagnoses.
+		std::string failureReason;
+		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
 		uint32_t nifSources = 0, missingShapes = 0;
 		bool memoryDeferred = false;
 		std::shared_ptr<const std::vector<AlphaBakeInput>> alphaInputs;
@@ -105,14 +105,14 @@ namespace DX12
 	struct TilePublication
 	{
 		SubcellKey key;
-		std::vector<std::shared_ptr<const Shape>> shapes;  // Fully validated and frozen on the preparation worker.
+		std::vector<std::shared_ptr<const Shape>> shapes;
 		std::vector<PreparedLight> lights;
 		uint64_t geometryBytes = 0;
 		bool validated = false;
 		uint32_t eligibleShapes = 0;
 		uint32_t failedShapes = 0;
 		uint32_t unlocalizedRejections = 0;
-		uint32_t rejectedLights = 0;  // Invalid light records are skipped without losing valid geometry.
+		uint32_t rejectedLights = 0;
 		bool enumerationComplete = false;
 		bool wholeCell = false;
 		bool spatialBoundsComplete = false;
@@ -139,11 +139,10 @@ namespace DX12
 		uint64_t geometryRevision = 0, preparedGeometryRevision = 0;
 		uint32_t size = kSubcellSizes.front();
 		bool wholeCell = false;
-		std::array<SubcellKey, kGridCapacity> requested{};  // Active 3x3, available to future native consumers.
+		std::array<SubcellKey, kGridCapacity> requested{};
 		std::array<std::shared_ptr<const Tile>, kGridCapacity> resident{};
-		std::array<SubcellKey, kPredictiveCapacity> predictive{};  // Preparation-only outer 5x5 ring.
+		std::array<SubcellKey, kPredictiveCapacity> predictive{};
 		std::array<std::shared_ptr<const Tile>, kPredictiveCapacity> predictiveResident{};
-		// Bounded, transient observations from existing engine render passes. No persistent cache, materials, or raster-shadow coverage authority.
 		std::vector<RuntimeShape> runtimeShapes;
 		uint64_t runtimeBytes = 0;
 		std::shared_ptr<const PreparedGeometryIndex> preparedGeometry;
@@ -156,14 +155,14 @@ namespace DX12
 	enum class RuntimeShapePublication : uint8_t
 	{
 		Refused,
-		OutsideTiles,  // Valid, but under no requested tile: the same answer until the tiles change.
+		OutsideTiles,
 		Published
 	};
 
 	/** @brief Timing counters for one preparation category. */
 	struct PreparationTiming
 	{
-		uint64_t completed = 0;  // Accepted, completed preparation publications.
+		uint64_t completed = 0;
 		double lastMs = 0.0, totalMs = 0.0, worstMs = 0.0;
 		/** @brief Returns the mean preparation time in milliseconds. */
 		double AverageMs() const { return completed ? totalMs / double(completed) : 0.0; }
@@ -197,7 +196,7 @@ namespace DX12
 		/** @brief Releases every in-memory tile at scene transition. */
 		void Clear();
 		/** @brief Retires cached tiles from DRAM according to the caller's transition policy. */
-		void FlushRetiredCache();  // DRAM only; caller decides transition policy.
+		void FlushRetiredCache();
 		/** @brief Releases speculative geometry retained outside the active grid. */
 		void ReleaseSpeculativeGeometry();
 		/** @brief Cancels a superseded predictive request and lets active work preempt it. */

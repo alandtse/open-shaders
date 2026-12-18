@@ -53,7 +53,6 @@ namespace DX12Native
 			std::array<double, 3> rgb{};
 			// The winner's own fade, kept apart from `rgb`: shaders decode an authored colour before fade scales it.
 			double fade = 1.0;
-			// The index passed with the strongest emission considered so far.
 			size_t source = 0;
 
 			/** @brief Considers one emitter colour and fade and keeps it when strongest. */

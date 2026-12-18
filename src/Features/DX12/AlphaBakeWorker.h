@@ -412,7 +412,6 @@ namespace DX12
 				if (!std::isfinite(v.p.x) || !std::isfinite(v.p.y) || !std::isfinite(v.p.z) || !std::isfinite(v.u) || !std::isfinite(v.v))
 					return {};
 			}
-			// Bound expansion by coarsening contours, not by discarding geometry at the triangle allowance.
 			const size_t limit = std::max<size_t>(1024u, raw.indices.size() / 3u * 32u);
 			for (unsigned depth = 7;; --depth) {
 				AlphaTessellator tess(*imageIt->second, m, limit, depth);
