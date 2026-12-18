@@ -16,8 +16,8 @@ endif()
 include("${CMAKE_CURRENT_LIST_DIR}/PreservedRuntimePaths.cmake")
 read_preserved_runtime_prefixes(_preserve_runtime_prefixes)
 
-# Shader-only deploys copy these DXIL files directly from their build outputs.
-# Exclude AIO copies so they cannot overwrite or remove the deployed bytecode.
+# Shader-only deploys copy these DXIL files directly from their build outputs;
+# exclude AIO copies so they cannot overwrite or remove the deployed bytecode.
 set(_excluded_shader_relpaths)
 if(EXCLUDE_NATIVE_DXIL)
     include("${CMAKE_CURRENT_LIST_DIR}/NativeDXILManifest.cmake")

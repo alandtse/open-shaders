@@ -1,4 +1,3 @@
-# Reject AIO archives missing essential native DX12 binaries or runtime payloads.
 if(NOT DEFINED AIO_STAGE_DIR OR NOT IS_DIRECTORY "${AIO_STAGE_DIR}")
     message(FATAL_ERROR "AIO verification requires an existing AIO_STAGE_DIR")
 endif()

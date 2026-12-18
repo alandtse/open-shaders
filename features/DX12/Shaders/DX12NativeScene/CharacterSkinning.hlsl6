@@ -1,4 +1,3 @@
-// Skinning is performed on the native queue into world-space BLAS positions.
 ByteAddressBuffer BindVertices : register(t0);
 ByteAddressBuffer SkinPalette : register(t1);
 RWByteAddressBuffer Positions : register(u0);

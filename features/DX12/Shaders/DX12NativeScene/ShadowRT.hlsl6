@@ -87,7 +87,6 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	const uint2 p = packed;
 	float2 clip = 2.0f * (float2(p) + 0.5f) / float2(Size) - 1.0f;
 	clip.y = -clip.y;
-	// Classify projections from the inverse matrix; pixel-dependent endpoints remain Reverse-Z independent.
 	float4 nearView, directionView;
 	bool infiniteFar;
 	[branch] if (ProjectionMode != 0u)
@@ -117,7 +116,6 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	if (!all(isfinite(nearWorld)) || abs(nearWorld.w) < 1e-8f)
 		return false;
 	const float3 origin = nearWorld.xyz / nearWorld.w;
-	// For an infinite far plane, derive direction from an interior point and use finite DXR extent.
 	if (!all(isfinite(directionView)) || directionView.w == 0.0f)
 		return false;
 	const float4 directionWorld = mul(InverseView, float4(directionView.xyz / directionView.w, 1.0f));
@@ -150,7 +148,6 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 			}
 		}
 	}
-	// The native ray segment already enforces the camera near/far clip bounds.
 	if (!isfinite(hit) || hit <= 0.0f || hit >= primaryMax)
 		return false;
 	receiverDistance = hit;
@@ -209,7 +206,6 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 	GroupMemoryBarrierWithGroupSync();
 }
 
-// Preserve secondary ray ranges; approximate static visibility only.
 RayDesc StaticReceiverRay(float3 receiver, float3 direction, float distance, float exclusionRadius)
 {
 	RayDesc ray;
@@ -233,7 +229,6 @@ bool StaticOccluded(RayDesc ray)
 
 static const uint kStaticGuideResolution = 128u;
 
-// The depth guide is advisory and never supplies final visibility.
 int GuidePrediction(uint lightIndex, float3 receiver)
 {
 	const uint slot = StaticGuideSlots[lightIndex];
@@ -288,7 +283,6 @@ int GuidePrediction(uint lightIndex, float3 receiver)
 	return -1;
 }
 
-// Probe 4x4 regions with rotating corners and fourth-frame validation; refine uncertain waves without inactive-lane reads or divergent barriers.
 bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 world,
 	uint2 surface, bool dynamicReceiver)
 {
@@ -316,7 +310,6 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	const float3 normal = cross(u, v);
 	const float normal2 = dot(normal, normal);
 	const float span = max(length(u), length(v));
-	// Require continuous planar geometry; discontinuities, grazing and degenerate patches force exact rays.
 	const float tolerance = 1.05f * min(0.5f, max(0.02f, span * 0.02f));
 	const float2 uv = float2(inTile) / 3.0f;
 	const float3 expected = lerp(lerp(a, b, uv.x), lerp(c, d, uv.x), uv.y);
@@ -331,12 +324,10 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	const int prediction = guided ? GuidePrediction(lightIndex, world) : -1;
 	const int tilePrediction = WaveReadLaneAt(prediction, start);
 	const bool guideStable = guided && prediction >= 0 && prediction == tilePrediction;
-	// Uncertain guide footprints force exact tracing; missing guides retain the existing adaptive policy.
 	[branch] if (guided && !WaveActiveAllTrue(guideStable)) return StaticOccluded(ray);
 	const uint phase = StaticValidationPhase & 15u;
 	const bool validate = (phase & 3u) == 0u;
 
-	// Wave64 admits an 8x8 region only when all 4x4 tiles agree on one continuous receiver and prediction.
 	[branch] if (guided && !validate && width == 64u)
 	{
 		const uint2 wholeId = WaveReadLaneAt(surface, 0u);
@@ -398,7 +389,6 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	                                      (bottomLeft == first || (!validate && omitted == 2u)) &&
 	                                      (bottomRight == first || (!validate && omitted == 3u)) &&
 	                                      (!validate || interior == first) && (!guided || first == uint(tilePrediction));
-	// Refine mixed boundaries exactly without retracing completed probes.
 	[branch] if (!WaveActiveAllTrue(consistent)) return probe ? hit : StaticOccluded(ray);
 	return first != 0u;
 }
@@ -410,7 +400,6 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 	if (AdaptiveStaticOccluded(ray, lane, lightIndex, receiver, surface, dynamicReceiver))
 		return true;
 
-	// Trace dynamic casters exactly with conservative bounds.
 	ray.TMax = min(distance - kNativeRayMinDistance, kNativeRayMaxDistance);
 	return dynamicEligible && DynamicCasterEnabled() && ray.TMax > ray.TMin &&
 	       NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax) &&
@@ -495,7 +484,6 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 		BuildTileLightMask(lane, valid, world);
 	if (any(packed >= Size))
 		return;
-	// The texture has at least two words even for a single-light inventory.
 	const uint outputWords = max(2u, (LightCount + kSurfaceLightsPerWord - 1u) / kSurfaceLightsPerWord);
 	if (!valid) {
 		[loop] for (uint word = 0u; word < outputWords; ++word)
@@ -507,11 +495,9 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 	bool clustered = false;
 	[branch] if (UseWorldClusters != 0u)
 		clustered = NativeClusterWorldIndex(WorldClusterWords, world, cluster);
-	// Intersect conservative cluster words with the eligibility bitset and compact rank prefix.
 	uint sourceWord = 0u;
 	uint candidateBits = 0u;
 	uint2 shadowWord = 0u;
-	// Out-of-grid receivers visit all candidates; each pixel owner publishes every word without a separate clear.
 	uint outputWord = 0u;
 	uint occludedBits = 0u;
 	uint diagnosticState = 1u;
@@ -555,12 +541,11 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 			++outputWord;
 			occludedBits = 0u;
 		}
-		float4 light = Lights[lightIndex * LightStride];  // xyz vanilla position + vanilla radius
+		float4 light = Lights[lightIndex * LightStride];
 		float3 delta = light.xyz - world;
 		float d2 = dot(delta, delta);
 		if (d2 <= kNativeRayMinDistance * kNativeRayMinDistance || !isfinite(d2))
 			continue;
-		// Native reach is shadow-only; multiplier 1.0 preserves the light's vanilla radius.
 		const float radius = max(light.w * GetReach(), kNativeRayMinDistance);
 		if (d2 > radius * radius)
 			continue;
@@ -578,7 +563,6 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 			continue;
 
 		const float exclusionRadius = NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x);
-		// Both caster classes use the selected execution profile's reach.
 		const bool dynamicEligible = emission.z > 0.0f;
 		const bool hit = AdaptiveEmitterOccluded(lane, lightIndex, world, surface, dynamicReceiver,
 			delta / d, d, exclusionRadius, dynamicEligible);

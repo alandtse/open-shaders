@@ -13,7 +13,6 @@ bool IntersectsNativeScene(RaytracingAccelerationStructure scene, RayDesc ray)
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
-// An invalid/unavailable envelope always retains the full native query.
 bool NativeRayMayIntersectBounds(RayDesc ray, float4 lower, float4 upper)
 {
 	if (lower.w == 0.0f || !all(isfinite(ray.Origin)) || !all(isfinite(ray.Direction)))

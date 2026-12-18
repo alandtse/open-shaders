@@ -21,7 +21,6 @@ namespace DX12Native
 
 	NATIVE_POLICY_FUNC uint ShadowVisibilityCapacity(uint count)
 	{
-		// Keep a texture array for even a single visibility word.
 		const uint words = (count + kSurfaceLightsPerWord - 1u) / kSurfaceLightsPerWord;
 		return words == 1u ? 2u : words;
 	}

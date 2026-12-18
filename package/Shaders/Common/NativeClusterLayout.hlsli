@@ -36,7 +36,6 @@ uint NativeClusterOffset(uint cluster)
 	return kClusterHeaderWords + cluster * kClusterStorageWords;
 }
 
-// Metadata travels with the immutable cluster texture, not the current camera.
 bool NativeClusterWorldIndex(Texture2D<uint> words, float3 world, out uint cluster)
 {
 	cluster = 0;

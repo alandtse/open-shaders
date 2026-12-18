@@ -1,6 +1,6 @@
 #ifndef NATIVE_LIGHT_CONE_HLSLI
 #define NATIVE_LIGHT_CONE_HLSLI
-// xyz: unit forward axis; w: squared cotangent of half angle. Nonpositive w means point light.
+// xyz is the unit forward axis and w the squared cotangent of half angle; nonpositive w means a point light.
 float NativeConeFalloff(float4 cone, float3 directionToLight)
 {
 	if (cone.w <= 0.0f)

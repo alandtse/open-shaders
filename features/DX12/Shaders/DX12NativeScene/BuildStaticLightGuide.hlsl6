@@ -62,7 +62,6 @@ float StaticBlockerDistance(float3 position, float3 direction, float nearDistanc
 	const uint lightIndex = FirstLight + id.z;
 	const uint mask = StaticCasterMask & kStaticCasters;
 	float result = kGuideInvalid;
-	// Center samples are advisory; a miss is not proof of empty angular coverage.
 	if (Resolution != 0u && width == Resolution && height == Resolution &&
 		lightIndex >= FirstLight && mask != 0u) {
 		const float4 light = Lights[lightIndex * kLightStride];
