@@ -1071,10 +1071,10 @@ namespace
 					ImGui::Text(T("menu.dx12.resources.tooltip.nif_sources", "NIF sources: %zu | Missing shape references: %zu"),
 						size_t(tile->nifSources), size_t(tile->missingShapes));
 				if (tile && !tile->failureReason.empty())
-					ImGui::TextWrapped(T("menu.dx12.resources.tooltip.last_reason", "Last reason: %s"), LocalizePrepText(tile->failureReason));
+					ImGui::TextWrapped(T("menu.dx12.resources.tooltip.last_reason", "Last reason: %s"), DX12::LocalizePrepText(tile->failureReason));
 				if (tile && globals::state && globals::state->IsDeveloperMode())
 					for (const auto& [reason, count] : tile->rejectionReasons)
-						ImGui::Text("%s: %u", LocalizePrepText(reason), count);
+						ImGui::Text("%s: %u", DX12::LocalizePrepText(reason), count);
 				ImGui::EndTooltip();
 			}
 		}
@@ -1354,7 +1354,7 @@ void DX12Resources::DrawDevResourceStatus()
 								 T("menu.dx12.resources.active", "Active"),
 			status->key.scope, static_cast<long long>(status->key.x), static_cast<long long>(status->key.y));
 		if (!status->detail.empty())
-			ImGui::TextWrapped("%s", LocalizePrepText(status->detail));
+			ImGui::TextWrapped("%s", DX12::LocalizePrepText(status->detail));
 	} else {
 		ImGui::TextDisabled("%s", T("menu.dx12.resources.publication_pending", "Native preparation: not received"));
 	}
@@ -1402,9 +1402,9 @@ void DX12Resources::DrawDevResourceStatus()
 				ImGui::Text(T("menu.dx12.resources.rejection_counts", "Eligible: %u | local rejection events: %u | rejected lights: %u"),
 					tile->eligibleShapes, tile->failedShapes, tile->rejectedLights);
 				for (const auto& [reason, count] : tile->rejectionReasons)
-					ImGui::Text("%s: %u", LocalizePrepText(reason), count);
+					ImGui::Text("%s: %u", DX12::LocalizePrepText(reason), count);
 				if (!tile->failureReason.empty())
-					ImGui::TextWrapped("%s", LocalizePrepText(tile->failureReason));
+					ImGui::TextWrapped("%s", DX12::LocalizePrepText(tile->failureReason));
 			}
 		}
 		ImGui::SeparatorText(T("menu.dx12.resources.geometry_sources", "Native scene geometry"));
@@ -1443,7 +1443,7 @@ void DX12Resources::DrawResourceStatus()
 	DrawGeometryMemoryBudget();
 	if (const auto status = consolidationStatus.load(std::memory_order_acquire); status && !status->empty() &&
 																				 (!snapshot || !snapshot->wholeCell || globals::features::dx12NativeScene().IsWholeCellBudgetDeferred(snapshot->geometryRevision)))
-		ImGui::TextWrapped("%s", LocalizePrepText(*status));
+		ImGui::TextWrapped("%s", DX12::LocalizePrepText(*status));
 	if (snapshot && snapshot->wholeCell) {
 		ImGui::SeparatorText(T("menu.dx12.resources.whole_cell", "Whole-cell residency (subdivisions bypassed)"));
 		ImGui::TextUnformatted(T("menu.dx12.resources.unified_interior", "Unified interior - one active residency region"));

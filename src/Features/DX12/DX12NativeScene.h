@@ -124,7 +124,7 @@ private:
 	void ApplyPendingLoadingReset();
 	void ResetNativeFrameState();
 	std::optional<GraphicsBackend> backend, shadowBackend;
-	std::string shadowBackendFailure;
+	std::atomic<std::shared_ptr<const std::string>> shadowBackendFailure;
 	bool EnsureShadowBackend();
 	bool CanPrepareNativeFrame() const;
 	void PrepareNativeFrame();

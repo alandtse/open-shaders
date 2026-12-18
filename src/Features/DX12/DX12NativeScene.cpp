@@ -570,13 +570,14 @@ bool DX12NativeScene::EnsureShadowBackend()
 		std::string reason;
 		backend = GraphicsBackend::Create(globals::d3d::device, globals::d3d::context, reason);
 		if (!backend) {
-			if (shadowBackendFailure != reason) {
-				shadowBackendFailure = reason;
-				logger::error("[DX12NativeScene] Native shadow backend unavailable: {}", shadowBackendFailure);
+			const auto previous = shadowBackendFailure.load(std::memory_order_acquire);
+			if (!previous || *previous != reason) {
+				logger::error("[DX12NativeScene] Native shadow backend unavailable: {}", reason);
+				shadowBackendFailure.store(std::make_shared<const std::string>(std::move(reason)), std::memory_order_release);
 			}
 			return false;
 		}
-		shadowBackendFailure.clear();
+		shadowBackendFailure.store(nullptr, std::memory_order_release);
 	}
 	// Keep the character builder on its direct queue. Surface visibility has an independent compute queue with an explicit character fence dependency.
 	auto native = *backend;
@@ -1041,8 +1042,8 @@ json DX12NativeScene::GetStatus() const
 		{ "clusters", NativeLLF::GetRenderer().GetClusterStatus() },
 		{ "nativeFrameReady", IsNativeFrameReady() },
 		{ "perLightVisibility", globals::features::dx12Control.UsesNativeLLF() } };
-	if (!shadowBackendFailure.empty())
-		status["backendFailure"] = shadowBackendFailure;
+	if (const auto failure = shadowBackendFailure.load(std::memory_order_acquire))
+		status["backendFailure"] = *failure;
 	if (const auto scheduler = DX12::PeekTaskScheduler()) {
 		const auto pool = scheduler->Snapshot();
 		json lanes = json::object();
