@@ -35,6 +35,38 @@ float StaticSurfaceDeltaFraction(const float eyeNdcX, const float yawRadians, co
 	return length(currPos - prevPos) / TestConstants::DEPTH;
 }
 
+/// Largest screen-position error after rebuilding a view-space position and projecting it back with the unit eye projection.
+float MaxProjectionRoundTripError(const bool sideBySideScaled)
+{
+	const float screenXs[5] = { 0.05, 0.25, 0.5, 0.75, 0.95 };
+	const float screenYs[3] = { 0.1, 0.5, 0.9 };
+	float maxError = 0.0;
+	[unroll] for (uint xIndex = 0; xIndex < 5; ++xIndex)
+	{
+		[unroll] for (uint yIndex = 0; yIndex < 3; ++yIndex)
+		{
+			const float2 screenPos = float2(screenXs[xIndex], screenYs[yIndex]);
+			const float3 viewPos = SSGIPosition::ScreenToViewEyeLocal(screenPos, TestConstants::DEPTH, TestConstants::SBS_NDC_TO_VIEW_MUL, TestConstants::NDC_TO_VIEW_ADD, sideBySideScaled);
+			const float2 projected = float2(viewPos.x / viewPos.z * 0.5 + 0.5, 0.5 - viewPos.y / viewPos.z * 0.5);
+			maxError = max(maxError, length(projected - screenPos));
+		}
+	}
+	return maxError;
+}
+
+/// @tags ssgi, vr
+/// A rebuilt position must project back to the eye-local pixel it came from.
+[numthreads(1, 1, 1)] void TestEyeLocalPositionProjectsBackToSamePixel() {
+	ASSERT(IsTrue, MaxProjectionRoundTripError(true) < TestConstants::EXACT_TOLERANCE);
+}
+
+	/// @tags ssgi, vr
+	/// The doubled side-by-side scale puts the eye centre off-axis, so positions no longer project back.
+	[numthreads(1, 1, 1)] void TestDoubledScaleDoesNotProjectBackToSamePixel()
+{
+	ASSERT(IsTrue, MaxProjectionRoundTripError(false) > 0.1);
+}
+
 /// @tags ssgi, vr
 [numthreads(1, 1, 1)] void TestEyeLocalMulHalvesOnlyX() {
 	const float2 mul = SSGIPosition::EyeLocalNDCToViewMul(TestConstants::SBS_NDC_TO_VIEW_MUL, true);
