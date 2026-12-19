@@ -68,7 +68,7 @@ class ShaderStagingConfigure(unittest.TestCase):
         (self.src / "features" / "Empty").mkdir()
         cmake_dir = self.src / "cmake"
         cmake_dir.mkdir()
-        for name in ("CleanupStaleEntries.cmake", "PreservedRuntimePaths.cmake"):
+        for name in ("CleanupStaleEntries.cmake", "PreservedRuntimePaths.cmake", "NativeDXILManifest.cmake"):
             shutil.copy(ROOT / "cmake" / name, cmake_dir / name)
 
     def configure(self, effects11="OFF", skip_downloads="OFF", modules=MODULES):
@@ -114,6 +114,17 @@ class ShaderStagingConfigure(unittest.TestCase):
         self.assertIn("Shaders/Sub/Helper.hlsli", copies)
         self.assertIn("Shaders/Features/Alpha.ini", copies)
         self.assertFalse([c for c in copies if "/Tests/" in c])
+
+    def test_staging_preserves_active_dxil_and_removes_retired_bytecode(self):
+        self.configure()
+        native = self.build / "aio" / "Shaders" / "DX12NativeScene"
+        native.mkdir(parents=True)
+        for name in ("ShadowRTRawSlices.dxil", "TraceNativeShadowMask.dxil", "ShadowMask.dxil"):
+            (native / name).write_bytes(b"dxil")
+        copies = self.copies()
+        self.assertIn("Shaders/DX12NativeScene/ShadowRTRawSlices.dxil", copies)
+        self.assertNotIn("Shaders/DX12NativeScene/TraceNativeShadowMask.dxil", copies)
+        self.assertNotIn("Shaders/DX12NativeScene/ShadowMask.dxil", copies)
 
     def test_non_shader_feature_files_are_left_to_aio_preparation(self):
         self.configure()

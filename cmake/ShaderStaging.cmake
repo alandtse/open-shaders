@@ -125,6 +125,7 @@ add_custom_command(
         ${_all_feature_shader_files}
         ${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake
         ${CMAKE_SOURCE_DIR}/cmake/PreservedRuntimePaths.cmake
+        ${CMAKE_SOURCE_DIR}/cmake/NativeDXILManifest.cmake
     COMMENT "Copying changed shaders into AIO/Shaders"
 )
 

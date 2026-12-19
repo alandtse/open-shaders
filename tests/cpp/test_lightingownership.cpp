@@ -5,32 +5,6 @@
 #include <memory>
 #include <vector>
 
-TEST_CASE("Geometry ownership preserves full LLF and lighting-only fallback", "[lighting]")
-{
-	int populated = 0;
-	int classified = 0;
-	const auto populate = [&] { ++populated; };
-	const auto lighting = [&] {
-		++classified;
-		return true;
-	};
-	const auto effect = [&] {
-		++classified;
-		return false;
-	};
-
-	CHECK_FALSE(LightingOwnership::PopulateIfOwned(false, true, lighting, populate));
-	CHECK(populated == 0);
-	CHECK(classified == 0);
-	CHECK(LightingOwnership::PopulateIfOwned(true, true, lighting, populate));
-	CHECK_FALSE(LightingOwnership::PopulateIfOwned(true, true, effect, populate));
-	CHECK(populated == 1);
-	CHECK(classified == 2);
-	CHECK(LightingOwnership::PopulateIfOwned(true, false, effect, populate));
-	CHECK(populated == 2);
-	CHECK(classified == 2);
-}
-
 TEST_CASE("Particle queue retains the captured payload and skips replaced live data", "[lighting]")
 {
 	using Payload = std::shared_ptr<int>;

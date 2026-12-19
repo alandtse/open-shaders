@@ -1263,6 +1263,7 @@ bool UseSkylightingShadowVisibility()
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
+#		include "Common/NativeLightShadows.hlsli"
 #	endif
 
 #	if defined(IBL)
@@ -3579,19 +3580,19 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	uint lightOffset = 0;
 	// The viewmodel has no meaningful cluster cell, so it takes StrictLights
 	// exclusively -- mixing in the grid would re-add unrelated distant lights.
-	[branch] if (inWorld && !LightLimitFix::FirstPerson && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex))
+	[branch] if (inWorld && !LightLimitFix::FirstPerson && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
 	{
-		LightLimitFix::LightGrid clusterGrid = LightLimitFix::lightGrid[clusterIndex];
+		LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 		numClusteredLights = clusterGrid.lightCount;
 		totalLightCount += numClusteredLights;
 		lightOffset = clusterGrid.offset;
 	}
 
-#			if defined(LLFDEBUG)
+#			if defined(LLFDEBUG) && !defined(NATIVE_LLF)
 	LightLimitFix::LLFDebugInfo llfDebug = LightLimitFix::LLFDebugInfoInit();
 #			endif
 
-#			if defined(DEFERRED)
+#			if defined(DEFERRED) && !defined(NATIVE_LLF)
 	// Contact-shadow setup, gated on the runtime toggle so we don't pay the
 	// noise hash + step-count math for every pixel when the feature is off
 	// (it defaults off). The step count and noise are reused across every
@@ -3611,14 +3612,15 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	}
 #			endif
 
+	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), totalLightCount > 0 && inWorld && !inReflection && !LightLimitFix::FirstPerson);
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
 	{
 		LightLimitFix::Light light;
 		if (lightIndex < LightLimitFix::NumStrictLights) {
 			light = LightLimitFix::StrictLights[lightIndex];
 		} else {
-			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (lightIndex - LightLimitFix::NumStrictLights)];
-			light = LightLimitFix::lights[clusteredLightIndex];
+			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (lightIndex - LightLimitFix::NumStrictLights));
+			light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 
 			if (LightLimitFix::IsLightIgnored(light))
 				continue;
@@ -3627,7 +3629,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 		float lightDist = length(lightDirection);
 
-		float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+		float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 		if (intensityMultiplier < 1e-5)
 			continue;
 
@@ -3644,14 +3646,21 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		float shadowComponent = 1.0;
 		bool shadowCoverage = false;
 		if (inWorld && !inReflection) {
-			[branch] if (light.lightFlags & LightLimitFix::LightFlags::Shadow)
-			{
-				shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS + (localShadowPosition - input.WorldPosition.xyz), rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
-				lightShadow *= shadowComponent;
+#			if defined(NATIVE_LLF)
+			float nativeVisibility;
+			if (NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
+				shadowComponent = lerp(1.0f, nativeVisibility, NativeSurfaceShadowStrength(lightDist, light.radius));
+				shadowCoverage = true;
 			}
+#			else
+			if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
+				shadowComponent = LightLimitFix::GetRasterLightShadow(light, worldPositionWS + (localShadowPosition - input.WorldPosition.xyz), rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
+			}
+#			endif
+			lightShadow *= shadowComponent;
 		}
 
-#			if defined(LLFDEBUG)
+#			if defined(LLFDEBUG) && !defined(NATIVE_LLF)
 		uint llfShadowType = (light.lightFlags & LightLimitFix::LightFlags::Shadow &&
 								 light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots) ?
 		                         (uint)LightLimitFix::Shadows[light.shadowMapIndex].ShadowLightParam.x :
@@ -3663,7 +3672,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 		float contactShadow = 1.0;
 
-#			if defined(DEFERRED)
+#			if defined(DEFERRED) && !defined(NATIVE_LLF)
 		// Outer guard: contactShadowSteps > 0 covers both "feature off" and "pixel past
 		// MaxDistance", so all per-light intensity-gate math is paid only when a raymarch
 		// is actually possible. Without this, the falloff math fires for every clustered
@@ -3712,7 +3721,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 		float parallaxShadow = 1;
 
-#			if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
+#			if !defined(NATIVE_LLF) && defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 		[branch] if (
 			SharedData::extendedMaterialSettings.EnableShadows &&
 			!(light.lightFlags & LightLimitFix::LightFlags::Simple) &&
@@ -4396,7 +4405,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	psout.Diffuse.w = alpha;
 #	endif
 
-#	if defined(LIGHT_LIMIT_FIX) && defined(LLFDEBUG)
+#	if defined(LIGHT_LIMIT_FIX) && defined(LLFDEBUG) && !defined(NATIVE_LLF)
 	if (SharedData::lightLimitFixSettings.EnableLightsVisualisation) {
 		psout.Diffuse.xyz = LightLimitFix::LLFDebugGetVizColor(
 			llfDebug,

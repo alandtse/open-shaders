@@ -3,6 +3,7 @@
 
 #include "Common/Color.hlsli"
 #include "Common/Game.hlsli"
+#include "Common/NativeLightCone.hlsli"
 
 namespace LightLimitFix
 {
@@ -33,6 +34,10 @@ namespace LightLimitFix
 		}
 
 		return (isInvSq ? invSq : Color::LegacyLightFalloff(reg)) * isEnabled;
+	}
+	float GetAttenuation(float distance, Light light, float3 directionToLight)
+	{
+		return GetAttenuation(distance, light) * NativeConeFalloff(light.nativeSpot, directionToLight);
 	}
 }
 

@@ -35,7 +35,7 @@ namespace ScreenSpacePhysicalParticles
 
 	bool ParticlePointLights::Active() const noexcept
 	{
-		if (!globals::features::lightLimitFix.loaded)
+		if (!ClusteredLighting::IsActive())
 			return false;
 		const auto views = ClusteredLighting::GetActiveClusterViews();
 		return views[0] && views[1] && views[2];
@@ -70,8 +70,7 @@ namespace ScreenSpacePhysicalParticles
 				D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "SSPP::SettledPointLightArgs");
 
 		std::vector<std::pair<const char*, const char*>> defines;
-		if (globals::features::lightLimitFix.loaded)
-			defines.emplace_back("LIGHT_LIMIT_FIX", "");
+		ClusteredLighting::AppendShaderDefines(defines);
 #if defined(ENABLE_EFFECTS11)
 		if (globals::features::effects11.loaded)
 			defines.emplace_back("EFFECTS11", "");
@@ -140,7 +139,7 @@ namespace ScreenSpacePhysicalParticles
 			return nullptr;
 
 		auto* context = a_context.context;
-		const bool shadowsBound = globals::features::lightLimitFix.BindShadowResourcesCS();
+		const bool shadowsBound = ClusteredLighting::BindActiveVolumeShadowResourcesCS();
 		parameters->Update(Parameters{ a_context.visibleSegmentBase, a_context.particleCapacity, a_context.renderClass,
 			a_nativeEffect ? 1U : 0U, shadowsBound ? 1U : 0U });
 		BindSharedState(context, a_context.frameConstants, a_context.gamePerFrameConstants);
@@ -173,7 +172,7 @@ namespace ScreenSpacePhysicalParticles
 			return nullptr;
 
 		auto* context = a_context.context;
-		const bool shadowsBound = globals::features::lightLimitFix.BindShadowResourcesCS();
+		const bool shadowsBound = ClusteredLighting::BindActiveVolumeShadowResourcesCS();
 		parameters->Update(Parameters{ 0U, a_capacity, 0U, 0U, shadowsBound ? 1U : 0U });
 		BindSharedState(context, a_context.frameConstants, a_context.gamePerFrameConstants);
 

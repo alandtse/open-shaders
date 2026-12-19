@@ -623,8 +623,18 @@ class ShaderCacheManifestTests(unittest.TestCase):
         destinations = sorted(str(arg) for call in compile_one.call_args_list
                               for arg in call.args[0] if str(arg).endswith((".pso", ".vso")))
         self.assertEqual([Path(path).name for path in destinations],
-                         ["1.pso", "40000001.pso"])
-        self.assertEqual(len(compile_one.call_args_list), 2)
+                         ["1-NativeLLF-Od.pso", "1.pso",
+                          "40000001-NativeLLF-Od.pso", "40000001.pso"])
+        self.assertEqual(len(compile_one.call_args_list), 4)
+        for call in compile_one.call_args_list:
+            command = call.args[0]
+            destination = Path(command[command.index("/Fo") + 1])
+            self.assertIn("/Od", command)
+            if destination.stem.endswith("-NativeLLF-Od"):
+                self.assertIn("/DNATIVE_LLF=1", command)
+                self.assertIn("/DLIGHT_LIMIT_FIX", command)
+            else:
+                self.assertNotIn("/DNATIVE_LLF=1", command)
 
     def test_unoptimized_command_drops_release_stripped_defines(self):
         command = builder._fxc_command("fxc.exe", "PSHADER", {"source": "Effect.hlsl", "defines": [
@@ -690,6 +700,28 @@ class ShaderCacheManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No compile configuration"):
             builder.write_shader_cache_manifest(self.cache, self.shaders, "SE", self.config)
         self.assertEqual(manifest.read_text(), "original")
+
+
+class NativeLLFCachePolicyTests(unittest.TestCase):
+    def test_native_suite_is_default_disabled_without_stripping_baseline_llf(self):
+        for runtime in ("SE", "VR"):
+            with self.subTest(runtime=runtime):
+                strip, included, disabled = builder.profile_strip_defines(ROOT, "aio", runtime)
+                self.assertIn("DX12", included)
+                self.assertIn("DX12", disabled)
+                self.assertNotIn("LIGHT_LIMIT_FIX", strip)
+                self.assertNotIn("NativeLLF", included)
+                self.assertNotIn("DX12Resources", included)
+                self.assertNotIn("DX12NativeScene", included)
+
+    def test_native_cache_identity(self):
+        self.assertEqual(builder.native_llf_cache_path("Lighting/ABC.pso"), "Lighting/ABC-NativeLLF-Od.pso")
+        self.assertEqual(builder.native_llf_key("Lighting:Pixel:DEFERRED TRUE_PBR "),
+                         "Lighting:Pixel:DEFERRED LIGHT_LIMIT_FIX NATIVE_LLF=1 TRUE_PBR ")
+        self.assertTrue(builder.skips_optimization("Lighting/ABC-NativeLLF-Od.pso"))
+        self.assertTrue(builder.native_llf_candidate("Lighting/ABC.pso", "Lighting.hlsl"))
+        self.assertFalse(builder.native_llf_candidate("Lighting/ABC.vso", "Lighting.hlsl"))
+        self.assertFalse(builder.native_llf_available(ROOT, "VR"))
 
 
 class AffectedExtraRequestTests(unittest.TestCase):

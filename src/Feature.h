@@ -104,6 +104,10 @@ struct Feature
 
 	/** @brief Gets additional shader define key-value pairs for this feature. */
 	virtual std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() { return {}; }
+	/** @brief Returns preprocessor define names this feature adds only to pixel-shader compiles. */
+	virtual std::vector<std::string_view> GetPixelOnlyShaderDefines() { return {}; }
+	/** @brief Returns the extra disk-cache path suffix for this feature's pixel-shader variant, or empty. */
+	virtual std::string_view GetPixelShaderCacheSuffix(RE::BSShader::Type) { return {}; }
 
 	/**
 	 * @brief Descriptor bit that selects this feature's compiled Lighting variant, or 0 when it has none.
@@ -209,6 +213,10 @@ public:
 	 */
 	virtual bool IsDisabledByDefault() const { return FeatureVersions::FEATURE_DEFAULT_DISABLED_NAMES.contains(const_cast<Feature*>(this)->GetShortName()); }
 	virtual bool IsAlwaysEnabled() const { return false; }
+	/** @brief Whether preset packs may supply this feature's boot preference. */
+	virtual bool AllowsPresetBootPreference() const { return true; }
+	/** @brief The feature presents its own restart-gated boot control. */
+	virtual bool HasCustomBootUI() const { return false; }
 	virtual bool UsesMainSettings() const { return true; }
 	/** @brief Whether personal settings are persisted independently of portable settings eligibility. */
 	virtual bool HasPersonalSettings() const { return UsesMainSettings(); }
@@ -222,8 +230,26 @@ public:
 	virtual bool IsInMenu() const { return true; }
 	/** @brief Returns a localized runtime availability reason, or null when available. */
 	virtual const char* GetUnavailableMessage() const { return nullptr; }
+	struct FeatureReplacement
+	{
+		std::string_view shortName;
+		const char* (*settingsLockReason)();
+	};
+	enum class ReplacementState
+	{
+		Effective,
+		Requested
+	};
+	/** @brief Boot-time ownership declarations. Register providers before their targets in load order. */
+	virtual std::span<const FeatureReplacement> GetFeatureReplacements() const { return {}; }
+	/** @brief Ownership for this session, including a latched runtime failure. */
+	virtual bool HasActiveFeatureReplacements() const { return false; }
+	/** @brief Expected ownership after restart, independent of current initialization. */
+	virtual bool HasRequestedFeatureReplacements() const { return false; }
+	const FeatureReplacement* FindDeclaredReplacement(std::string_view featureShortName) const;
+	static bool IsFeatureReplaced(std::string_view featureShortName, ReplacementState state);
 	/** @brief Returns a localized reason while this feature owns another feature's settings. */
-	virtual const char* GetSettingsLockReason(std::string_view) const { return nullptr; }
+	virtual const char* GetSettingsLockReason(std::string_view featureShortName) const;
 	/** @brief A loaded feature's hold on another feature's settings; empty when nothing owns them. */
 	struct SettingsLock
 	{
@@ -514,11 +540,28 @@ public:
 	/** @brief Prepare shadow rendering while custom shaders are enabled. */
 	virtual void PreShadowMaps() {}
 
-	// Opt in before hook installation; subscriber lists remain fixed for this boot.
+	/** @brief Boot-time opt-in to OnDepthPrepassReady(); subscriber lists stay fixed for this boot. */
 	virtual bool WantsDepthPrepassReadyHook() const { return false; }
+	/** @brief Called once per frame after the main depth prepass, before forward light evaluation. */
 	virtual void OnDepthPrepassReady() {}
+	/** @brief Boot-time opt-in to OnOpaqueRasterReady(). */
 	virtual bool WantsOpaqueRasterReadyHook() const { return false; }
+	/** @brief Called once opaque raster rendering is complete. */
 	virtual void OnOpaqueRasterReady() {}
+	/** @brief Boot-time opt-in to OnPreShadowMapsComplete(). */
+	virtual bool WantsPreShadowMapsCompleteHook() const { return false; }
+	/** @brief Called once per frame after every PreShadowMaps() hook has run. */
+	virtual void OnPreShadowMapsComplete() {}
+	/** @brief Boot-time opt-in to the world camera build and publication events. */
+	virtual bool WantsWorldCameraHooks() const { return false; }
+	/** @brief Called when the world camera's state entry is built. */
+	virtual void OnWorldCameraBuilt([[maybe_unused]] RE::BSGraphics::CameraStateData& a_entry, [[maybe_unused]] bool a_jitter) {}
+	/** @brief Called when the world camera's projection is published. */
+	virtual void OnWorldCameraPublished() {}
+	/** @brief Boot-time opt-in to OnFrameJitterReady(). */
+	virtual bool WantsFrameJitterReadyHook() const { return false; }
+	/** @brief Called once the frame's upscaler jitter is configured. */
+	virtual void OnFrameJitterReady() {}
 
 	/** @brief Opts into finalizing native shadow maps before any lighting pass samples or copies them. */
 	virtual bool WantsPostShadowMapsHook() const { return false; }
@@ -595,6 +638,8 @@ public:
 
 	/** @brief Called after all SKSE plugins have finished PostLoad. */
 	virtual void PostPostLoad() {}
+	/** @brief Called when the game window is closing so the feature can stop owned workers. */
+	virtual void OnGameWindowClose() {}
 
 	/** @brief Opts into the shared grass lifecycle and geometry setup hooks. */
 	virtual bool WantsGrassMeshHooks() const { return false; }
@@ -783,6 +828,10 @@ public:
 	static const std::vector<Feature*>& GetOpaqueRasterReadyHookFeatures();
 	static void ApplyDepthPrepassReadyHooks();
 	static void ApplyOpaqueRasterReadyHooks();
+	static void ApplyPreShadowMapsCompleteHooks();
+	static void ApplyWorldCameraBuiltHooks(RE::BSGraphics::CameraStateData& a_entry, bool a_jitter);
+	static void ApplyWorldCameraPublishedHooks();
+	static void ApplyFrameJitterReadyHooks();
 	/** @brief Runs registered post-shadow-map work before the early prepasses. */
 	static void ApplyPostShadowMapsHooks();
 

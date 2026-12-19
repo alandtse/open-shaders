@@ -5,15 +5,6 @@
 
 namespace LightingOwnership
 {
-	template <class IsLighting, class Populate>
-	bool PopulateIfOwned(bool enabled, bool lightingOnly, IsLighting&& isLighting, Populate&& populate)
-	{
-		if (!enabled || (lightingOnly && !isLighting()))
-			return false;
-		populate();
-		return true;
-	}
-
 	template <class Pointer>
 	void CapturePayload(Pointer& captured, const Pointer& live)
 	{

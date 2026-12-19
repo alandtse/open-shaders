@@ -185,8 +185,7 @@ namespace
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (a_far)
 			defines.emplace_back("VOLUMETRIC_FOG_FAR_GRID", "");
-		if (ClusteredLighting::IsActive())
-			defines.emplace_back("LIGHT_LIMIT_FIX", "");
+		ClusteredLighting::AppendShaderDefines(defines);
 		if (globals::features::terrainShadows.loaded)
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::lodShadows.loaded)
@@ -926,10 +925,10 @@ void ExponentialHeightFog::Prepass()
 	auto* directionalShadowMap = globals::deferred ? globals::deferred->GetDirectionalShadowMap() : nullptr;
 	auto& lightLimitFix = globals::features::lightLimitFix;
 	auto localLightSrvs = ClusteredLighting::GetActiveClusterViews();
-	const bool hasLocalLightData = localLightSrvs[0] && localLightSrvs[1] && localLightSrvs[2];
+	const bool hasLocalLightData = ClusteredLighting::IsActive() && localLightSrvs[0] && localLightSrvs[1] && localLightSrvs[2];
 	if (!hasLocalLightData)
 		localLightSrvs = {};
-	const bool hasLocalShadowData = hasLocalLightData && lightLimitFix.BindShadowResourcesCS();
+	const bool hasLocalShadowData = hasLocalLightData && ClusteredLighting::BindActiveVolumeShadowResourcesCS();
 	auto* depthSrv = Util::GetCurrentSceneDepthSRV(true);
 	auto& ibl = globals::features::ibl;
 	auto& physicalSky = globals::features::physicalSky;

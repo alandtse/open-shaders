@@ -310,32 +310,12 @@ namespace ShadowCasterManager
 
 	namespace
 	{
-		std::pair<std::uintptr_t, std::uintptr_t> GameImageRange()
-		{
-			const auto base = REL::Module::get().base();
-			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(
-				base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-			return { base, base + nt->OptionalHeader.SizeOfImage };
-		}
-
-		bool PassShaderVtableInModule(const RE::BSRenderPass* a_pass, std::uintptr_t base, std::uintptr_t end)
-		{
-			__try {
-				const auto* shader = *reinterpret_cast<const std::uintptr_t* const*>(a_pass);
-				const auto vtable = shader ? *shader : 0;
-				return vtable >= base && vtable < end;
-			} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-				return false;
-			}
-		}
-
 		struct Hook_SetupAndDrawPass
 		{
 			// No `this`: the pass is the first argument. CommonLib's member binding of this id passes `this` first.
 			static void thunk(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
 			{
-				static const auto [imageBase, imageEnd] = GameImageRange();
-				if (InShadowRenderWindow() && a_pass && !PassShaderVtableInModule(a_pass, imageBase, imageEnd)) {
+				if (InShadowRenderWindow() && a_pass && Util::IsRenderPassFreed(a_pass)) {
 					s_passGuardFaultSkipsTotal.fetch_add(1, std::memory_order_relaxed);
 					s_passGuardTripsThisRender.fetch_add(1, std::memory_order_relaxed);
 					return;

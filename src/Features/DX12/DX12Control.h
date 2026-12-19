@@ -1,0 +1,159 @@
+#pragma once
+
+#include "../OverlayFeature.h"
+#include "AdaptiveWorkloadBudget.h"
+
+#include <atomic>
+#include <memory>
+
+struct DX12Resources;
+struct DX12NativeScene;
+namespace NativeLLF
+{
+	class LightingFeature;
+}
+namespace globals::features
+{
+	/** @brief Returns the feature's live native resources. */
+	DX12Resources& dx12Resources();
+	/** @brief Returns the feature's live native scene. */
+	DX12NativeScene& dx12NativeScene();
+}
+
+/** @brief Controls session-wide native DX12 opt-in and feature replacements. */
+struct DX12Control final : OverlayFeature
+{
+	/** @brief Creates the DX12 controller. */
+	DX12Control();
+	/** @brief Destroys the DX12 controller. */
+	~DX12Control();
+	/** @brief Returns the scene resources interface. */
+	DX12Resources& Resources();
+	/** @brief Returns the native scene interface. */
+	DX12NativeScene& Scene();
+	/** @brief Persisted adaptive workload budget settings. */
+	struct Settings
+	{
+		DX12::AdaptiveBudgetSettings Budget;
+	};
+
+	/** @brief Returns the feature's full display name. */
+	std::string GetName() override { return "DX12"; }
+	/** @brief Returns the feature's short name. */
+	std::string GetShortName() override { return "DX12"; }
+	/** @brief Returns the feature's display category. */
+	std::string_view GetCategory() const override { return FeatureCategories::kDX12; }
+	/** @brief Reports that preset boot preferences are not supported. */
+	bool AllowsPresetBootPreference() const override { return false; }
+	/** @brief Reports that the feature draws a custom boot UI. */
+	bool HasCustomBootUI() const override { return true; }
+	/** @brief Reports whether any setting change needs a restart. */
+	bool HasAnyPendingRestart() const override;
+	/** @brief Returns the features this controller replaces while active. */
+	std::span<const FeatureReplacement> GetFeatureReplacements() const override;
+	/** @brief Reports whether replacement features are active. */
+	bool HasActiveFeatureReplacements() const override { return UsesNativeLLF(); }
+	/** @brief Reports whether replacement features were requested at boot. */
+	bool HasRequestedFeatureReplacements() const override;
+	/** @brief Reports that native DX12 is unsupported in VR. */
+	bool SupportsVR() override { return false; }
+	/** @brief Returns the shader define name for the replaced lighting feature. */
+	std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
+	/** @brief Returns the selectable shader define options. */
+	std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
+	/** @brief Restricts the native define to pixel shaders. */
+	std::vector<std::string_view> GetPixelOnlyShaderDefines() override;
+	/** @brief Keeps native pixel permutations in separate cache entries. */
+	std::string_view GetPixelShaderCacheSuffix(RE::BSShader::Type type) override;
+	/** @brief Reports whether a shader type uses the replaced feature define. */
+	bool HasShaderDefine(RE::BSShader::Type type) override
+	{
+		using enum RE::BSShader::Type;
+		return type == Lighting || type == Grass || type == Particle || type == Effect || type == Water;
+	}
+	/** @brief Reports whether native work may be submitted this frame. */
+	bool IsActive() const { return loaded && session.load(std::memory_order_acquire) == SessionState::Active; }
+	/** @brief Reports whether native LLF owns light production for this session. */
+	bool UsesNativeLLF() const { return session.load(std::memory_order_acquire) != SessionState::Inactive; }
+	/** @brief Draws the feature settings. */
+	void DrawSettings() override;
+	/** @brief Draws the custom boot UI when the feature is unloaded. */
+	void DrawUnloadedUI() override;
+	/** @brief Loads feature settings and initializes services. */
+	void LoadSettings(json& input) override;
+	/** @brief Saves feature settings. */
+	void SaveSettings(json& output) override;
+	/** @brief Restores default settings. */
+	void RestoreDefaultSettings() override;
+	/** @brief Stops native DX12 after a runtime failure. */
+	void OnRuntimeDisabled() override;
+	/** @brief Stops the native task scheduler when the game closes. */
+	void OnGameWindowClose() override;
+	/** @brief Registers developer actions and status queries. */
+	void RegisterUxActions() override;
+	/** @brief Installs engine hooks after loading. */
+	void PostPostLoad() override;
+	/** @brief Initializes data after the game loads. */
+	void DataLoaded() override;
+	/** @brief Sets up shared resources and feature lighting. */
+	void SetupResources() override;
+	/** @brief Runs the native lighting prepass. */
+	void Prepass() override;
+	/** @brief Resets native lighting and scene resources. */
+	void Reset() override;
+	/** @brief Reports whether the pre-shadow-maps hook is needed. */
+	bool WantsPreShadowMapsHook() const override { return UsesNativeLLF(); }
+	/** @brief Runs resources and native scene preparation before shadow maps. */
+	void PreShadowMaps() override;
+	/** @brief Reports whether render-pass observation is needed. */
+	bool WantsRenderPassHook() const override { return IsActive(); }
+	/** @brief Returns the render-pass observer for the current state. */
+	std::function<void()> OnRenderPassBegin(const RE::BSRenderPass* pass) override;
+	/** @brief Reports whether shadow pass skipping is needed. */
+	bool WantsRenderPassSkipHook() const override { return UsesNativeLLF(); }
+	/** @brief Skips a shadow-map draw whose geometry or shader property was freed after the pass was queued. */
+	bool ShouldSkipRenderPass(const RE::BSRenderPass* pass) override;
+	/** @brief Reports whether the opaque raster ready hook is needed. */
+	bool WantsOpaqueRasterReadyHook() const override { return IsActive(); }
+	/** @brief Dispatches native visibility after opaque rendering. */
+	void OnOpaqueRasterReady() override;
+	/** @brief Reports whether the pre-shadow-maps complete hook is needed. */
+	bool WantsPreShadowMapsCompleteHook() const override { return UsesNativeLLF(); }
+	/** @brief Dispatches native visibility after native producers run. */
+	void OnPreShadowMapsComplete() override;
+	/** @brief Reports whether world camera hooks are needed. */
+	bool WantsWorldCameraHooks() const override { return UsesNativeLLF(); }
+	/** @brief Records a built world camera entry. */
+	void OnWorldCameraBuilt(RE::BSGraphics::CameraStateData& a_entry, bool a_jitter) override;
+	/** @brief Publishes the world camera for native scene work. */
+	void OnWorldCameraPublished() override;
+	/** @brief Reports whether the frame jitter ready hook is needed. */
+	bool WantsFrameJitterReadyHook() const override { return UsesNativeLLF(); }
+	/** @brief Prepares native frame resources when jitter is ready. */
+	void OnFrameJitterReady() override;
+	/** @brief Reports whether loading menu events are needed. */
+	bool WantsLoadingMenuEvent() const override { return IsActive(); }
+	/** @brief Forwards loading menu transitions. */
+	void OnLoadingMenuEvent(bool opening) override;
+	/** @brief Forwards scene transition resets. */
+	void OnSceneTransitionReset(bool opening) override;
+	/** @brief Draws the DX12 overlay. */
+	void DrawOverlay() override;
+	/** @brief Reports whether the DX12 overlay is visible. */
+	bool IsOverlayVisible() const override;
+
+private:
+	enum class SessionState : uint8_t
+	{
+		Inactive,
+		Active,
+		Stopped
+	};
+	std::atomic<SessionState> session{ SessionState::Inactive };
+	LUID probedAdapter{};
+	NativeLLF::LightingFeature& Lighting();
+	void DrawSimpleSettings();
+	Settings settings;
+	struct Services;
+	std::unique_ptr<Services> services;
+};

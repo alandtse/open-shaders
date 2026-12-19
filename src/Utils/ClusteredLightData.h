@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../package/Shaders/Common/NativeLightShadowSlot.hlsli"
 #include "PointLightFlags.h"
 
 namespace ClusteredLighting
@@ -26,7 +27,9 @@ namespace ClusteredLighting
 		uint128_t roomFlags = uint32_t(0);
 		stl::enumeration<LightFlags> lightFlags;
 		uint32_t shadowMapIndex = 0;
-		float2 pad0;
+		uint32_t nativeShadow = DX12Native::kNoLightShadow;
+		uint32_t nativeSourceIndex = UINT32_MAX;
+		float4 nativeSpot{};  // Unit emitter direction; w = cone projection scale squared (-1 forced point).
 	};
 	static_assert(alignof(LightData) == 16 && sizeof(LightData) % 16 == 0);
 
@@ -76,6 +79,6 @@ namespace ClusteredLighting
 	};
 	static_assert(alignof(StrictLightDataCB) == 16 && sizeof(StrictLightDataCB) % 16 == 0);
 
-	static_assert(sizeof(LightData) == 96);
+	static_assert(sizeof(LightData) == 112);
 	static_assert(sizeof(StrictLightDataCB) == 32 + kStrictLightCapacity * sizeof(LightData));
 }

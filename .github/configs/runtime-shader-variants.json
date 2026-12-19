@@ -218,6 +218,16 @@
                     "CLOUD_SHADOWS",
                     "VR"
                 ]
+            },
+            {
+                "defines": [
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "LIGHT_LIMIT_FIX",
+                    "NATIVE_LLF=1",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS"
+                ]
             }
         ],
         "ViewAtmosphere/Reflection.cs.hlsl": [
@@ -309,6 +319,16 @@
                 "profile": "cs_5_0",
                 "entry": "SettledMain",
                 "defines": ["LIGHT_LIMIT_FIX", "EFFECTS11"]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "VisibleMain",
+                "defines": ["LIGHT_LIMIT_FIX", "NATIVE_LLF=1"]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "SettledMain",
+                "defines": ["LIGHT_LIMIT_FIX", "NATIVE_LLF=1"]
             }
         ]
     },

@@ -625,6 +625,7 @@ namespace SIE
 
 		/** @brief Returns true if any shader compilation tasks are in progress. */
 		bool IsCompiling();
+		uint32_t GetDispatchedCompilationCount() const { return compilationSet.dispatchedTasksInFlight.load(std::memory_order_relaxed); }
 		/** @brief True if a_taskGeneration is set and predates the live generation -- mirrors
 		 * Util::GenerationClaim::TryPublish's own staleness rule (see AddCompletedShader). */
 		bool IsGenerationStale(std::optional<uint64_t> a_taskGeneration) const;

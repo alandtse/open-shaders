@@ -973,8 +973,10 @@ void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 	globals::state->DispatchSceneTransitions();
 	// Pair setup and cleanup even if the toggle changes during rendering.
 	const bool enabled = globals::shaderCache->IsEnabled();
-	if (enabled)
+	if (enabled) {
 		Feature::ApplyPreShadowMapsHooks();
+		Feature::ApplyPreShadowMapsCompleteHooks();
+	}
 	func();
 	if (enabled)
 		Feature::ApplyPostShadowMapsHooks();

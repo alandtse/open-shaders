@@ -1,3 +1,20 @@
+// Bilinear-weighted compare (one Gather, fractional-texel lerp) so a lone tap
+// has smooth edges instead of the four-step box of SampleShadowGather.
+float BilinearCompare(float4 samples, float receiverDepth, float2 weight)
+{
+	float4 lit = float4(samples > receiverDepth);
+	return lerp(lerp(lit.w, lit.z, weight.x), lerp(lit.x, lit.y, weight.x), weight.y);
+}
+
+// Gather coordinate of the 2x2 footprint bilinear filtering reads around uv.
+float2 BilinearGatherUV(float2 uv, float2 size, out float2 weight)
+{
+	float2 texelPosition = uv * size - 0.5;
+	weight = frac(texelPosition);
+	return (floor(texelPosition) + 1.0) / size;
+}
+
+#if !defined(NATIVE_LLF)
 float SampleShadowGather(uint shadowIndex, float2 uv, float receiverDepth)
 {
 	float4 samples = ShadowMaps.GatherRed(LinearSampler, float3(uv, shadowIndex));
@@ -98,22 +115,6 @@ float4 GatherShadowDepths(uint shadowIndex, float2 uv, bool useAtlas, float4 atl
 		depths = ShadowAtlasTex.GatherRed(LinearSampler, AtlasUV(uv, atlasRect, clampLo, clampHi));
 	else depths = ShadowMaps.GatherRed(LinearSampler, float3(TileUV(uv, tileScale, clampLo.x, clampHi.x), shadowIndex));
 	return depths;
-}
-
-// Bilinear-weighted compare (one Gather, fractional-texel lerp) so a lone tap
-// has smooth edges instead of the four-step box of SampleShadowGather.
-float BilinearCompare(float4 samples, float receiverDepth, float2 weight)
-{
-	float4 lit = float4(samples > receiverDepth);
-	return lerp(lerp(lit.w, lit.z, weight.x), lerp(lit.x, lit.y, weight.x), weight.y);
-}
-
-// Gather coordinate of the 2x2 footprint bilinear filtering reads around uv.
-float2 BilinearGatherUV(float2 uv, float2 size, out float2 weight)
-{
-	float2 texelPosition = uv * size - 0.5;
-	weight = frac(texelPosition);
-	return (floor(texelPosition) + 1.0) / size;
 }
 
 // Single smooth tap through either storage; uv is full-slice space.
@@ -394,3 +395,16 @@ float GetShadowLightFootprint(uint shadowIndex, float3 worldPositionWS)
 	float4 positionLS = mul(shadowLightData.ShadowProj, float4(worldPositionWS, 1));
 	return positionLS.w > 0 ? GetSpotlightFalloff(positionLS) : 0.0;
 }
+float GetRasterLightShadow(Light light, float3 worldPositionWS, float2x2 rotationMatrix, uint samples, float sourceRadius, out bool coverage)
+{
+	coverage = false;
+	if (light.nativeSpot.w < 0.0f)
+		return 1.0f;
+	float result = GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, samples, sourceRadius, coverage);
+	if (light.nativeSpot.w > 0.0f && coverage) {
+		float footprint = GetShadowLightFootprint(light.shadowMapIndex, worldPositionWS);
+		return footprint > 1e-5f ? saturate(result / footprint) : 1.0f;
+	}
+	return result;
+}
+#endif

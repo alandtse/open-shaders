@@ -217,7 +217,7 @@ def main():
 
         jobs, skip = build_jobs(shader_dir, config)
         tasks = [(key, d, v) for key, sets in sorted(jobs.items()) for d in sorted(sets) for v in GLOBAL_VARIANTS
-                 if not ("VR" in d and "VR" in GLOBAL_VARIANTS[v])]
+                 if not ("VR" in GLOBAL_VARIANTS[v] and ("VR" in d or "NATIVE_LLF=1" in d))]
         unswept = find_unswept(shader_dir, jobs, skip)
         with ThreadPoolExecutor(args.jobs) as pool:
             results = list(pool.map(lambda t: compile_one(fxc, shader_dir, t), tasks))

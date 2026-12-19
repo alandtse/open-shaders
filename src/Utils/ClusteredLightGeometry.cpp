@@ -1,5 +1,4 @@
 #include "ClusteredLightGeometry.h"
-#include "LightingOwnership.h"
 
 #include "Features/LightLimitFix/LightReadSafety.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
@@ -16,17 +15,12 @@ namespace
 	GeometryCallbacks callbacks{};
 	eastl::hash_map<RE::BSLight*, RE::NiLight*> effectLightValidationCache;
 
-	bool OwnsProperty(const RE::BSShaderProperty* property)
-	{
-		return !callbacks.lightingOnly || (property && property->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get());
-	}
-
 	template <int Index>
 	struct ValidLight
 	{
 		static bool thunk(RE::BSShaderProperty* property, RE::BSLight* light)
 		{
-			return func(property, light) && (!OwnsProperty(property) || light->portalStrict || !light->portalGraph || light->IsShadowLight());
+			return func(property, light) && (!callbacks.enabled() || light->portalStrict || !light->portalGraph || light->IsShadowLight());
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -130,10 +124,12 @@ void BSLightingShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass*
 	}
 
 	// Run before/after even on skip so the strict-light CB is reset, not stale.
-	callbacks.before(Pass);
+	if (callbacks.enabled())
+		callbacks.before(Pass);
 	if (directionalSlotSafe)
 		func(This, Pass, RenderFlags);
-	callbacks.after(Pass);
+	if (callbacks.enabled())
+		callbacks.after(Pass);
 }
 
 void BSEffectShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pass, uint32_t RenderFlags)
@@ -197,7 +193,7 @@ void BSEffectShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* P
 	}
 
 	func(This, Pass, RenderFlags);
-	if (!callbacks.lightingOnly) {
+	if (callbacks.enabled()) {
 		callbacks.before(Pass);
 		callbacks.after(Pass);
 	}
@@ -212,7 +208,7 @@ void BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pa
 		auto* srv = Util::GetCurrentSceneDepthSRV(true);
 		globals::d3d::context->PSSetShaderResources(17, 1, &srv);
 	}
-	if (!callbacks.lightingOnly) {
+	if (callbacks.enabled()) {
 		callbacks.before(Pass);
 		callbacks.after(Pass);
 	}
@@ -238,7 +234,10 @@ void ClusteredLighting::InstallGeometryHooks(const GeometryCallbacks& owner)
 
 bool ClusteredLighting::PopulateGeometryLights(RE::BSRenderPass* pass)
 {
-	return LightingOwnership::PopulateIfOwned(callbacks.enabled && callbacks.enabled(), callbacks.lightingOnly, [&] { return pass && pass->geometry && OwnsProperty(pass->geometry->GetGeometryRuntimeData().shaderProperty.get()); }, [&] { callbacks.populate(pass); });
+	if (!callbacks.enabled || !callbacks.enabled())
+		return false;
+	callbacks.populate(pass);
+	return true;
 }
 
 void ClusteredLighting::ResetGeometryValidation()
@@ -266,4 +265,11 @@ void ClusteredLighting::UnlockMagicLightLimit()
 	if (auto* collection = globals::game::gameSettingCollection)
 		if (auto* setting = collection->GetSetting("iMagicLightMaxCount"))
 			setting->data.i = MAXINT32;
+}
+
+bool ClusteredLighting::IsWorldGeometry()
+{
+	const auto* smState = globals::game::smState;
+	auto* accumulator = globals::game::currentAccumulator.get() ? *globals::game::currentAccumulator.get() : nullptr;
+	return smState && accumulator && accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
 }

@@ -152,7 +152,7 @@ float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint
 	return shadow;
 }
 
-float ComputeLocalLightAttenuation(float distanceSqr, float cellRadius, LightLimitFix::Light light)
+float ComputeLocalLightAttenuation(float distanceSqr, float3 toLight, float cellRadius, LightLimitFix::Light light)
 {
 	float distance = sqrt(max(distanceSqr, 1e-6f));
 
@@ -161,7 +161,7 @@ float ComputeLocalLightAttenuation(float distanceSqr, float cellRadius, LightLim
 		distance = sqrt(max(distanceSqr, cellRadius * cellRadius));
 	}
 
-	return LightLimitFix::GetAttenuation(distance, light);
+	return LightLimitFix::GetAttenuation(distance, light, toLight);
 }
 
 float3 AccumulateLocalLightScattering(
@@ -179,10 +179,10 @@ float3 AccumulateLocalLightScattering(
 	float2 screenUV = Stereo::ConvertFromStereoUV(volumeUV, eyeIndex);
 
 	uint clusterIndex = 0;
-	if (!LightLimitFix::GetClusterIndex(screenUV, viewDepth, clusterIndex))
+	if (!LightLimitFix::GetClusterIndex(screenUV, viewDepth, positionWS, eyeIndex, clusterIndex))
 		return 0.0f.xxx;
 
-	LightLimitFix::LightGrid grid = LightLimitFix::lightGrid[clusterIndex];
+	LightLimitFix::LightGrid grid = LightLimitFix::GetLightGrid(clusterIndex);
 	uint lightCount = min(grid.lightCount, (uint)MAX_CLUSTER_LIGHTS);
 
 	uint cornerEyeIndex;
@@ -195,8 +195,8 @@ float3 AccumulateLocalLightScattering(
 	float3 localScattering = 0.0f.xxx;
 	[loop] for (uint lightIndex = 0; lightIndex < lightCount; lightIndex++)
 	{
-		uint clusteredLightIndex = LightLimitFix::lightList[grid.offset + lightIndex];
-		LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
+		uint clusteredLightIndex = LightLimitFix::GetLightIndex(grid.offset + lightIndex);
+		LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 
 		// Lightning is integrated after the shared medium's history filter.
 		if (light.lightFlags & (LightLimitFix::LightFlags::Disabled | LightLimitFix::LightFlags::Lightning))
@@ -207,7 +207,7 @@ float3 AccumulateLocalLightScattering(
 		if (distanceSqr < 1e-6f)
 			continue;
 
-		float attenuation = ComputeLocalLightAttenuation(distanceSqr, cellRadius, light);
+		float attenuation = ComputeLocalLightAttenuation(distanceSqr, toLight, cellRadius, light);
 		if (attenuation < 1e-5f)
 			continue;
 

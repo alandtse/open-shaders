@@ -758,6 +758,8 @@ namespace
 			func(a_state, a_entry, a_camera, a_jitter);
 			if (globals::features::reverseZ.IsActive())
 				globals::features::reverseZ.ApplyReverseProjection(a_entry, a_camera);
+			if (a_state == globals::game::graphicsState && a_camera && a_camera == RE::Main::WorldRootCamera() && a_entry)
+				Feature::ApplyWorldCameraBuiltHooks(*static_cast<RE::BSGraphics::CameraStateData*>(a_entry), a_jitter != 0);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -777,6 +779,8 @@ namespace
 				globals::features::reverseZ.TracePublishedCamera(a_camera);
 				SetProjectionReversed(g_reversalActive.load(std::memory_order_relaxed) && PublishedProjectionIsReversed());
 			}
+			if (!renderingCubemap && a_state == globals::game::graphicsState && a_camera && a_camera == RE::Main::WorldRootCamera())
+				Feature::ApplyWorldCameraPublishedHooks();
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
