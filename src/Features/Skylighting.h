@@ -125,6 +125,8 @@ public:
 	Texture2D* texOcclusion = nullptr;
 	Texture2D* texZenithOcclusion = nullptr;
 	eastl::unique_ptr<Texture3D> texProbeArray;
+	/** The probe array SRV, or null while the feature is unloaded or has released its volumes. */
+	ID3D11ShaderResourceView* GetProbeArraySRV() const { return loaded && texProbeArray ? texProbeArray->srv.get() : nullptr; }
 	eastl::unique_ptr<Texture3D> texAccumFramesArray;
 	eastl::unique_ptr<Texture3D> texProbeCoverage;
 	eastl::unique_ptr<Texture3D> texShadowBitmask;
