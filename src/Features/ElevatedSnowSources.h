@@ -2,8 +2,8 @@
 #include "SnowSurveyLayout.h"
 #include <algorithm>
 #include <cmath>
-#include <numeric>
 #include <numbers>
+#include <numeric>
 #include <unordered_map>
 #include <vector>
 

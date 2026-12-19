@@ -1,6 +1,6 @@
+#include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/SnowTransportLayout.hlsli"
-#include "Common/FrameBuffer.hlsli"
 cbuffer Survey : register(b0)
 {
 	float2 Centre;
