@@ -1,8 +1,9 @@
+#include "Common/SnowTransportLayout.hlsli"
 // The overhead texture is uncapped at the player collision band. Use point loads
 // to keep a roof and the ground below its eave from blending into a false ramp.
 bool STReadRoof(Texture2D<float> field, float2 xy, out float z)
 {
-	z = -100000;
+	z = STInvalidHeight;
 	if (SolidHeightAvailable == 0 || SolidHeightHalfExtent <= 0)
 		return false;
 	float2 uv = .5 + (xy - SolidHeightCenter) * float2(.5, -.5) / SolidHeightHalfExtent;
@@ -16,21 +17,23 @@ bool STReadRoof(Texture2D<float> field, float2 xy, out float z)
 	return isfinite(z) && z > SSPP_MISSING_HEIGHT;
 }
 
-// 0 = ordinary SSPP flight, 1 = near-surface transport, 2 = first crossing of a drop.
-// Only adjust vertical velocity over continuous geometry. Never snap a particle to a roof.
-// The regular swept collision query still handles any intervening wall or obstruction.
+// Swept collision owns contact. Steering across a drop would pin grains to the roof.
 uint STGlide(Texture2D<float> field, float3 pos, float dt, float grain, inout float3 velocity)
 {
+	const float minSpeed = 18, maxGap = 26, dropFadeStart = 16;
+	const float minPitchSpan = 12, maxPitch = 1.4;
+	const float clearanceSeed = 31.89, responseRate = 18;
+	const float2 correctionLimit = float2(-1150, 1650);
 	float speed = length(velocity.xy);
-	if (dt <= 0 || speed < 18 || !all(isfinite(velocity)))
+	if (dt <= 0 || speed < minSpeed || !all(isfinite(velocity)))
 		return 0;
 	float z0, z1;
 	if (!STReadRoof(field, pos.xy, z0) || !STReadRoof(field, pos.xy + velocity.xy * dt, z1))
 		return 0;
 	float gap = pos.z - z0;
-	if (gap < 0 || gap > 26)
+	if (gap < 0 || gap > maxGap)
 		return 0;
-	if (z1 < z0 - 32)
+	if (z1 < z0 - STMinDrop)
 		return 2;
 	float distanceXY = speed * dt;
 	if (abs(z1 - z0) > min(24, 6 + 1.3 * distanceXY))
@@ -38,16 +41,16 @@ uint STGlide(Texture2D<float> field, float3 pos, float dt, float grain, inout fl
 
 	// Estimate pitch over several texels to avoid reacting to each step in a sloped capture.
 	float ahead;
-	float span = max(distanceXY, 12.0);
+	float span = max(distanceXY, minPitchSpan);
 	if (!STReadRoof(field, pos.xy + velocity.xy * (span / speed), ahead))
 		return 0;
 	float pitch = (ahead - z0) / span;
 	// Let momentum carry the grain past a lip. Do not steer into the drop.
-	if (abs(pitch) > 1.4)
+	if (abs(pitch) > maxPitch)
 		return 0;
-	float clearance = 6.0 + 6.0 * frac(grain * 31.89);
+	float clearance = 6.0 + 6.0 * frac(grain * clearanceSeed);
 	float target = clamp(speed * pitch, -155.0, 180.0) + clamp((clearance - gap) * 9, -70, 65);
-	float response = (1 - exp(-18 * dt)) * (1 - smoothstep(16, 26, gap));
-	velocity.z += clamp((target - velocity.z) * response, -1150 * dt, 1650 * dt);
+	float response = (1 - exp(-responseRate * dt)) * (1 - smoothstep(dropFadeStart, maxGap, gap));
+	velocity.z += clamp((target - velocity.z) * response, correctionLimit.x * dt, correctionLimit.y * dt);
 	return 1;
 }

@@ -39,9 +39,6 @@ float4 CoarseSample(int2 slot, out uint clearance)
 	return raise;
 }
 
-// Each 8x8 group covers four original land cells per axis. Stage a three-node
-// halo of transported relief only. Material caps, coverage, footprints and
-// underlying slopes never enter the subdivision filter.
 groupshared float4 Base[25];
 groupshared uint capClear[25];
 
@@ -72,16 +69,16 @@ float capLift(int i, int2 d)
 [numthreads(8, 8, 1)] void main(uint3 tid : SV_DispatchThreadID, uint3 local : SV_GroupThreadID, uint lane : SV_GroupIndex) {
 	int2 start = int2(tid.xy) - int2(local.xy);
 	if (lane < 25)
-		Base[lane] = CoarseSample(((start >> 1) + int2(lane % 5, lane / 5)) & 127, capClear[lane]);
+		Base[lane] = CoarseSample(((start >> 1) + int2(lane % 5, lane / 5)) & (BLANKET_TEXELS - 1), capClear[lane]);
 	int2 windowMin = 2 * BlanketCell.xy;
 
 	float amount = saturate(asfloat(BlanketCell.z)) * saturate(BlanketShape.w);
 	bool soften = amount > 0 && BlanketShape.z > 0;
-	uint count = soften ? 196 : 100;
+	uint count = soften ? rawCount : reliefCount;
 	[loop] for (uint k = lane; k < count; k += 64)
 	{
-		int2 offset = soften ? int2(k % 14, k / 14) - 3 : int2(k % 10, k / 10) - 1;
-		int2 cell = windowMin + ((start + offset - windowMin) & 255);
+		int2 offset = soften ? int2(k % rawWidth, k / rawWidth) - 3 : int2(k % reliefWidth, k / reliefWidth) - 1;
+		int2 cell = windowMin + ((start + offset - windowMin) & (STGridWidth - 1));
 		float2 sampleData = 0;
 		uint bits = 0;
 		[branch] if (BlanketShape.z > 0)
@@ -103,24 +100,24 @@ float capLift(int i, int2 d)
 	GroupMemoryBarrierWithGroupSync();
 	[branch] if (soften)
 	{
-		[loop] for (uint t = lane; t < 144; t += 64)
+		[loop] for (uint t = lane; t < shoulderCount; t += 64)
 		{
-			int k = (t / 12 + 1) * 14 + t % 12 + 1;
+			int k = (t / shoulderWidth + 1) * rawWidth + t % shoulderWidth + 1;
 			float shape = saturate(asfloat(BlanketCell.w));
-			float sum = shoulderPair(k, 1, 1, 2, shape) + shoulderPair(k, -1, 2, 1, shape) + shoulderPair(k, 14, 4, 8, shape) + shoulderPair(k, -14, 8, 4, shape);
+			float sum = shoulderPair(k, 1, 1, 2, shape) + shoulderPair(k, -1, 2, 1, shape) + shoulderPair(k, rawWidth, 4, 8, shape) + shoulderPair(k, -rawWidth, 8, 4, shape);
 			shoulders[t] = rawSnow[k].x + amount * sum;
 		}
 		GroupMemoryBarrierWithGroupSync();
 		// BlanketShape.z is zero when inactive and 1 + rounding otherwise.
 		float finish = saturate(BlanketShape.z - 1) * amount * saturate(asfloat(BlanketCell.w));
-		[loop] for (uint i = lane; i < 100; i += 64)
+		[loop] for (uint i = lane; i < reliefCount; i += 64)
 		{
-			int k = (i / 10 + 2) * 14 + i % 10 + 2;
-			int t = (i / 10 + 1) * 12 + i % 10 + 1;
+			int k = (i / reliefWidth + 2) * rawWidth + i % reliefWidth + 2;
+			int t = (i / reliefWidth + 1) * shoulderWidth + i % reliefWidth + 1;
 			float value = shoulders[t];
 			[branch] if (finish > 0 && (rawMask[k] & 15u))
 			{
-				float sum = roundPair(k, t, 1, 1, 1, 2, BlanketShape.z) + roundPair(k, t, -1, -1, 2, 1, BlanketShape.z) + roundPair(k, t, 14, 12, 4, 8, BlanketShape.z) + roundPair(k, t, -14, -12, 8, 4, BlanketShape.z);
+				float sum = roundPair(k, t, 1, 1, 1, 2, BlanketShape.z) + roundPair(k, t, -1, -1, 2, 1, BlanketShape.z) + roundPair(k, t, rawWidth, shoulderWidth, 4, 8, BlanketShape.z) + roundPair(k, t, -rawWidth, -shoulderWidth, 8, 4, BlanketShape.z);
 				value += finish * sum;
 			}
 			relief[i] = value;
@@ -137,17 +134,17 @@ float capLift(int i, int2 d)
 		int2 d = int2(local.xy & 1);
 		lift = float4(capLift(i, d), capLift(i, d + int2(1, 0)), capLift(i, d + int2(0, 1)), capLift(i, d + 1));
 	}
-	float4 offsets = subdivide((local.y + 1) * 10 + local.x + 1, saturate(BlanketShape.w));
+	float4 offsets = subdivide((local.y + 1) * reliefWidth + local.x + 1, saturate(BlanketShape.w));
 	[unroll] for (int y = 0; y < 2; y++)
 	{
 		[unroll] for (int x = 0; x < 2; x++)
 		{
 			float2 t = (2 * (local.xy & 1) + uint2(x, y)) * .25;
 			float4 base = lerp(lerp(Base[i], Base[i + 1], t.x), lerp(Base[i + 5], Base[i + 6], t.x), t.y);
-			if (BlanketShape.z > 0 && base.w >= .999 && base.x > 0) {
+			if (BlanketShape.z > 0 && base.w >= STFullCoverage && base.x > 0) {
 				base.y += lerp(lerp(lift.x, lift.y, x * .5), lerp(lift.z, lift.w, x * .5), y * .5);
-				float depth = clamp(base.x + offsets[2 * y + x], 0, 64);
-				base.y = base.y >= base.x * .999 ? depth : min(base.y, depth);
+				float depth = clamp(base.x + offsets[2 * y + x], 0, STMaxDepth);
+				base.y = base.y >= base.x * STFullCoverage ? depth : min(base.y, depth);
 				base.x = depth;
 			}
 			Blanket[tid.xy * 2 + uint2(x, y)] = base;

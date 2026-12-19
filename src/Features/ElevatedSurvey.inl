@@ -3,6 +3,10 @@ namespace Survey
 {
 	using namespace ElevatedSnow;
 	static constexpr int spacing = 5;
+	static constexpr float maxScanAge = .6f, scanInterval = .25f;
+	static constexpr float minRoofRise = 48.f, minSlopeNormal = .48f;
+	static constexpr float minReflectance = .35f, minSnowCover = .22f;
+	static constexpr float referenceSnowDensity = 500.f;
 	struct Resources
 	{
 		winrt::com_ptr<ID3D11ComputeShader> cs;
@@ -81,7 +85,7 @@ namespace Survey
 				return;
 			}
 			auto data = static_cast<const Sample*>(mapped.pData);
-			feed = feed && Loft::active && capturedRevision == Loft::cache.revision && clockTime - capturedAt < .6f;
+			feed = feed && Loft::active && capturedRevision == Loft::cache.revision && clockTime - capturedAt < maxScanAge;
 			if (feed)
 				std::copy_n(data, count, snapshot.data());
 			dc->Unmap(staging.get(), 0);
@@ -99,6 +103,7 @@ namespace Survey
 		auto& h = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
 		if (!camera || !h.Ready() || !h.OcclusionSRV() || !h.TerrainSurveySRV() || width < 4 || height < 4 || !gpu.init())
 			return;
+		CS_GPU_PASS("PhysicalSnow::ElevatedSurvey");
 		auto& sc = globals::features::snowCover;
 		const auto frame = sc.GetCommonBufferData(true);
 		const auto& world = frame.wsettings;
@@ -113,11 +118,11 @@ namespace Survey
 		p.waterReady = h.WaterReady() && h.WaterSRV() && p.waterHalf > 0 ? 1.f : 0.f;
 		p.width = width;
 		p.height = height;
-		p.minRise = 48.f;
-		p.minNormal = .48f;
+		p.minRise = minRoofRise;
+		p.minNormal = minSlopeNormal;
 		p.stride = float(spacing);
-		p.albedoGate = .35f;
-		p.snowGate = .22f;
+		p.albedoGate = minReflectance;
+		p.snowGate = minSnowCover;
 		ID3D11ShaderResourceView* map = nullptr;
 		if (sc.loaded && world.EnableSnowCover && sc.views[6]) {
 			map = sc.views[6].get();
@@ -129,7 +134,7 @@ namespace Survey
 			p.range = world.mapZscale;
 			p.bias = frame.SeasonalAltitude - frame.settings.SnowHeightOffset;
 			p.blend = world.BlendSmoothness;
-			p.accumulation = frame.TimeSnowing * frame.TimeSnowing * frame.TimeSnowing * std::max(500.f, frame.SnowingDensity) / 500.f;
+			p.accumulation = frame.TimeSnowing * frame.TimeSnowing * frame.TimeSnowing * std::max(referenceSnowDensity, frame.SnowingDensity) / referenceSnowDensity;
 			p.minAngle = world.MinAngle;
 			p.maxAngle = world.MaxAngle;
 			p.fadeStart = world.WeatherFadeStart;
@@ -156,7 +161,9 @@ namespace Survey
 		dc->CSSetShaderResources(0, 6, views);
 		dc->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
 		dc->CSSetShader(gpu.cs.get(), nullptr, 0);
-		dc->Dispatch(16, 16, 1);
+		constexpr unsigned groupWidth = 8;
+		static_assert(widthInSamples % groupWidth == 0);
+		dc->Dispatch(widthInSamples / groupWidth, widthInSamples / groupWidth, 1);
 		output = nullptr;
 		dc->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
 		dc->CSSetShaderResources(0, 6, empty);
@@ -171,7 +178,7 @@ namespace Survey
 		gpu.capturedStride = spacing;
 		gpu.capturedRevision = Loft::cache.revision;
 		dc->CopyResource(gpu.staging.get(), gpu.samples.get());
-		gpu.nextScan = clockTime + .25f;
+		gpu.nextScan = clockTime + scanInterval;
 		gpu.pending = true;
 	}
 }

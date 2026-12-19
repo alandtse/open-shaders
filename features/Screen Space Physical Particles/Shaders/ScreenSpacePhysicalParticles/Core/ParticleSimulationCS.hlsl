@@ -244,7 +244,7 @@ float3 SSPPIntegrateDynamicStep(uint particleID, uint payload, SSPPSimulationPro
 		float forceSeed = profile.TurbulenceAcceleration > 0.0f ? frac(particleID * 0.61803399f) : appearance.z;
 		float4 localAir = 0;
 		[branch] if (any(WindSettings.xyz > 0) && SolidHeightAvailable &&
-					 (payload == 0x53540302u || payload == 0x53540304u || payload == 0x53540305u))
+					 (payload == STGround || payload == STRoof || payload == STLip))
 		{
 			float3 raw = SSPPSampleWindField(previousPosition);
 			STAir field = STWind(OverheadHeightField, SolidHeightCenter, SolidHeightHalfExtent, previousPosition, raw, WindSettings);
@@ -461,7 +461,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	// Only surface-origin Snow Transport grains use the extra height samples.
 	// Direct edge releases and previously detached grains keep their ballistic path.
 	bool crossedDrop = false;
-	[branch] if (auxiliary.FeaturePayloadID == 0x53540304u)
+	[branch] if (auxiliary.FeaturePayloadID == STRoof)
 	{
 		[branch] if (ContactData[particleID].w != -11.0)
 		{
@@ -507,7 +507,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	float collisionRadius = max(appearance.x, 0.0f) * max(rule.CollisionRadiusScale, 0.0f);
 	float separation = max(collisionRadius + profile.SurfaceOffset + rule.SeparationOffset, 0.0f);
 	float3 contactCenter = hit.Position + normal * separation;
-	if (auxiliary.FeaturePayloadID == 0x53540302u && normal.z > .72)
+	if (auxiliary.FeaturePayloadID == STGround && normal.z > STDepositNormal)
 		STActivity(hit.Position.xy, 1u);
 	float restitution = saturate(rule.RestitutionOverride >= 0.0f ?
 									 rule.RestitutionOverride :
@@ -520,7 +520,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	uint resolvedResponse = SSPPResolveCollisionResponse(rule, profile, hit, impactVelocity, bouncedVelocity,
 		normal, contactCenter);
 	bool skipped = false;
-	[branch] if (auxiliary.FeaturePayloadID == 0x53540302u &&
+	[branch] if (auxiliary.FeaturePayloadID == STGround &&
 				 hit.Channel == SSPP_COLLISION_WORLD_SOLID && resolvedResponse == SSPP_RESPONSE_KILL)
 	{
 		float3 relativeVelocity = impactVelocity - hit.SurfaceVelocity;
@@ -529,7 +529,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 			resolvedResponse = SSPP_RESPONSE_BOUNCE;
 			skipped = true;
 			contactCenter += normal * .35;
-			velocityLifetime.w = min(velocityLifetime.w, positionAge.w + .145);
+			velocityLifetime.w = min(velocityLifetime.w, positionAge.w + STSkipLifetime);
 		}
 	}
 	InterlockedAdd(SSPPCollisionDiagnostics[SSPP_DIAGNOSTIC_COLLISION_RESPONSES + resolvedResponse - SSPP_DIAGNOSTIC_COLLISION_QUERIES], 1u);
@@ -552,7 +552,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 		return;
 	}
 	if (skipped)
-		ContactData[particleID] = float4(normal, -8);
+		ContactData[particleID] = float4(normal, STSkipped);
 	else if (profile.PlateResponse <= 0.0f || resolvedResponse == SSPP_RESPONSE_SETTLE || resolvedResponse == SSPP_RESPONSE_STICK)
 		ContactData[particleID] = float4(normal, hit.Channel == SSPP_COLLISION_WATER ? 1.0f : 0.0f);
 

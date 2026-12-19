@@ -1,3 +1,5 @@
+#include "GpuPass.h"
+#include "Utils/MathUtils.h"
 #include "Features/ElevatedSnowSources.h"
 #include "Features/SnowDeformation.h"
 namespace SnowTransport
@@ -9,15 +11,14 @@ namespace SnowTransport
 	static constexpr int wispPercent = 10;
 	void renderParams(uint32_t* out, float a, float b)
 	{
-		// Keep the renderer layout shared with the original particle runtime.
-		// Two 12-bit tuning values, two 10-bit sizes (1/50 unit), an 8-bit
-		// percentage, an 11-bit drift scale and the flake mode flag.
+		constexpr float tuningScale = 1000.f, sizeScale = 50.f;
+		constexpr float tuningMax = 4095.f, sizeMax = 1023.f, driftMax = 2047.f;
 		auto pack = [](float x, float scale, float limit) {
 			return uint32_t(std::clamp(x * scale, 0.f, limit) + .5f);
 		};
-		out[0] = pack(powderLight, 1000, 4095) | (pack(std::min(a, b), 50, 1023) << 12) | (pack(std::max(a, b), 50, 1023) << 22);
-		out[1] = pack(windStretch, 1000, 4095) | (uint32_t(std::clamp(wispPercent, 0, 30)) << 12) |
-		         (pack(driftSize, 1000, 2047) << 20) | (skyFlakes ? 0x80000000u : 0u);
+		out[0] = pack(powderLight, tuningScale, tuningMax) | (pack(std::min(a, b), sizeScale, sizeMax) << 12) | (pack(std::max(a, b), sizeScale, sizeMax) << 22);
+		out[1] = pack(windStretch, tuningScale, tuningMax) | (uint32_t(std::clamp(wispPercent, 0, 30)) << 12) |
+		         (pack(driftSize, tuningScale, driftMax) << 20) | (skyFlakes ? 0x80000000u : 0u);
 	}
 	bool available()
 	{
@@ -59,16 +60,16 @@ namespace SnowTransport
 
 	inline float severeSnow(float precipitation, float wind)
 	{
-		auto curve = [](float a) {
-			const float v = std::clamp(a, 0.f, 1.f);
-			return v * v * (3.f - 2.f * v);
-		};
-		return curve((precipitation - 2.5f) / 3.5f) * curve((wind - .48f) / .4f);
+		constexpr float onsetDensity = 2.5f, densityRange = 3.5f;
+		constexpr float onsetWind = .48f, windRange = .4f;
+		return Util::Smoothstep(0.f, 1.f, (precipitation - onsetDensity) / densityRange) *
+		       Util::Smoothstep(0.f, 1.f, (wind - onsetWind) / windRange);
 	}
 	inline float stormEnvelope(float current, float target, float dt)
 	{
-		const float tau = target > current ? .55f : 4.f;
-		return std::lerp(current, target, 1.f - std::exp(-std::clamp(dt, 0.f, .1f) / tau));
+		constexpr float riseSeconds = .55f, decaySeconds = 4.f;
+		const float tau = target > current ? riseSeconds : decaySeconds;
+		return std::lerp(current, target, 1.f - std::exp(-std::clamp(dt, 0.f, ElevatedSnow::maxStepSeconds) / tau));
 	}
 	static float blizzard = 0, precipitation = 0;
 	static float weatherDensity(RE::TESWeather* weather)
@@ -237,7 +238,7 @@ namespace SnowTransport
 		const auto v = sd.GetSurfaceView();
 		surface.params = { x, y, bx, by, 0, uint32_t(blanket != nullptr), uint32_t(fine != nullptr), 0,
 			v.blanketCentreX, v.blanketCentreY, v.blanketFadeScale, v.blanketFadeBias,
-			0.f, sd.settings.BlanketHeight <= 0.f ? 1.f : 0.f, v.fieldTileX * 48.f, v.fieldTileY * 48.f };
+			0.f, sd.settings.BlanketHeight <= 0.f ? 1.f : 0.f, v.fieldTileX * SnowDeformation::kTileSize, v.fieldTileY * SnowDeformation::kTileSize };
 		surface.views[0] = a;
 		surface.views[1] = b;
 		surface.views[2] = topology;
@@ -262,6 +263,21 @@ namespace SnowTransport
 		const float target = severeSnow(precipitation, windIntensity);
 		blizzard = stormEnvelope(blizzard, target, dt);
 	}
+	static BurstRequestGPU makePowderBurst()
+	{
+		BurstRequestGPU r{};
+		r.forward = float3{ 1, 0, 0 };
+		r.right = float3{ 0, 1, 0 };
+		r.vertical = float3{ 0, 0, 1 };
+		r.spawnPlacement = uint32_t(SpawnPlacement::kDirect);
+		r.spawnShape = uint32_t(EmitterShape::kBox);
+		r.seed = ++serial;
+		r.priority = 1;
+		r.initialSpeed = { { 1, 1 }, uint32_t(DistributionType::kConstant), 1 };
+		r.generalScalar = -2.f;
+		return r;
+	}
+
 	static void advanceDrift(float dt, bool available)
 	{
 		auto& rt = ParticleRuntime::GetSingleton();
@@ -283,45 +299,44 @@ namespace SnowTransport
 		const float storm = snowing ? windIntensity : 0.f;
 		const auto centre = player->GetPosition();
 		// Advect two crossing bands with weather wind. Local particle motion still uses the SSPP field.
+		constexpr float ax = .014f, ay = .009f, bx = -.008f, by = .019f;
+		constexpr float travelSpeed = 260.f, maxCredit = 9.f;
+		constexpr float baseRate = 31.f, windRate = 35.f, stormRate = 48.f;
+		constexpr float minRadius = 65.f, radialSpan = 540.f, maxRise = 360.f;
+		constexpr unsigned radialBins = 43, goldenStep = 2654435769u;
+		constexpr float phaseScale = ElevatedSnow::fullTurn / (1u << 24);
+		constexpr float halfWidth = 54.f, minLift = 2.f, maxLift = 9.f;
+		constexpr float calmGrains = 26.f, stormGrains = 6.f;
 		static float phaseA = 0, phaseB = 0;
 		const float angle = std::isfinite(sky->windAngle) ? sky->windAngle : 0.f;
 		const float dx = std::cos(angle), dy = std::sin(angle);
-		const float step = std::min(dt, .1f) * windIntensity * 260.f;
-		phaseA = std::remainder(phaseA + step * (.014f * dx + .009f * dy), 6.2831853f);
-		phaseB = std::remainder(phaseB + step * (-.008f * dx + .019f * dy), 6.2831853f);
-		credit = std::min(9.f, credit + std::min(dt, .1f) * driftDensity * (31.f + 35.f * windIntensity + 48.f * storm));
+		const float step = std::min(dt, ElevatedSnow::maxStepSeconds) * windIntensity * travelSpeed;
+		phaseA = std::remainder(phaseA + step * (ax * dx + ay * dy), ElevatedSnow::fullTurn);
+		phaseB = std::remainder(phaseB + step * (bx * dx + by * dy), ElevatedSnow::fullTurn);
+		credit = std::min(maxCredit, credit + std::min(dt, ElevatedSnow::maxStepSeconds) * driftDensity * (baseRate + windRate * windIntensity + stormRate * storm));
 		while (credit >= 1.f) {
 			credit -= 1.f;
-			const float theta = float((++sequence * 2654435769u) >> 8) * (6.2831853f / 16777216.f);
-			const float dist = 65.f + 540.f * std::sqrt((float(sequence % 43u) + .5f) / 43.f);
+			const float theta = float((++sequence * goldenStep) >> 8) * phaseScale;
+			const float dist = minRadius + radialSpan * std::sqrt((float(sequence % radialBins) + .5f) / radialBins);
 			const float x = centre.x + dist * std::cos(theta), y = centre.y + dist * std::sin(theta);
 			float z = 0;
-			if (!tes->GetLandHeight(RE::NiPoint3(x, y, centre.z), z) || !std::isfinite(z) || std::abs(z - centre.z) > 360.f) {
+			if (!tes->GetLandHeight(RE::NiPoint3(x, y, centre.z), z) || !std::isfinite(z) || std::abs(z - centre.z) > maxRise) {
 				continue;
 			}
-			BurstRequestGPU r{};
+			auto r = makePowderBurst();
 			r.ownerFeature = driftOwner;
 			r.payloadID = tag + 2;
 			r.particleTemplate = driftTemplate;
-			r.seed = ++serial;
-			r.priority = 1;
-			r.count = uint32_t(std::round(26.f + 6.f * blizzard));
+			r.count = uint32_t(std::round(calmGrains + stormGrains * blizzard));
 			r.origin = float3{ x, y, z };
-			r.forward = float3{ 1, 0, 0 };
-			r.right = float3{ 0, 1, 0 };
-			r.vertical = float3{ 0, 0, 1 };
-			r.spawnPlacement = uint32_t(SpawnPlacement::kDirect);
-			r.spawnShape = uint32_t(EmitterShape::kBox);
-			r.spawnBoundsMin = float3{ x - 54, y - 54, z + 2 };
-			r.spawnBoundsMax = float3{ x + 54, y + 54, z + 9 };
-			const float band = .5f + .27f * std::sin(.014f * x + .009f * y - phaseA) + .23f * std::sin(-.008f * x + .019f * y - phaseB);
+			r.spawnBoundsMin = float3{ x - halfWidth, y - halfWidth, z + minLift };
+			r.spawnBoundsMax = float3{ x + halfWidth, y + halfWidth, z + maxLift };
+			const float band = .5f + .27f * std::sin(ax * x + ay * y - phaseA) + .23f * std::sin(bx * x + by * y - phaseB);
 			r.shapeParameters.x = band;
-			r.generalScalar = -2.f;
 			r.shapeParameters.w = clearanceUnits;
 			r.shapeParameters.y = sensitivity;
 			r.shapeParameters.z = storm;
 			constexpr auto uniform = uint32_t(DistributionType::kUniform);
-			r.initialSpeed = { { 1, 1 }, uint32_t(DistributionType::kConstant), 1 };
 			r.lifetime = { { .74f * driftTime, (1.32f - .14f * blizzard) * driftTime }, uniform, 1 };
 			r.radius = { { .68f * driftSize, 1.37f * driftSize }, uniform, 1 };
 			r.opacity = { { .5f * driftOpacity, .86f * driftOpacity }, uniform, 1 };
@@ -364,7 +379,7 @@ namespace SnowTransport
 			Loft::flow = {};
 			return;
 		}
-		if (clockTime - bank.last >= ElevatedSnow::Cache::lifetime || std::hypot(bank.px - pos.x, bank.py - pos.y) > 900.f) {
+		if (clockTime - bank.last >= ElevatedSnow::Cache::lifetime || std::hypot(bank.px - pos.x, bank.py - pos.y) > ElevatedSnow::Cache::resetDistance) {
 			Loft::reset();
 			return;
 		}
@@ -384,32 +399,24 @@ namespace SnowTransport
 				const auto& src = deck[stream.next()];
 				const auto& q = src.sample;
 				const float fade = ElevatedSnow::persistence(clockTime - src.seen);
-				if (fade <= 0 || std::abs(q.x - pos.x) > 1550 || std::abs(q.y - pos.y) > 1550)
+				constexpr float sourceReach = 1550.f;
+				if (fade <= 0 || std::abs(q.x - pos.x) > sourceReach || std::abs(q.y - pos.y) > sourceReach)
 					continue;
 				const float power = fade * flow.gust(q.x, q.y);
-				BurstRequestGPU r{};
+				auto r = makePowderBurst();
 				r.ownerFeature = Loft::feature;
 				r.particleTemplate = Loft::kind;
 				r.payloadID = tag + (lip ? 5u : 4u);
-				r.seed = ++serial;
-				r.priority = 1;
 				r.count = ElevatedSnow::grains(lip, blizzard);
 				r.origin = float3{ q.x, q.y, q.z };
-				r.forward = float3{ 1, 0, 0 };
-				r.right = float3{ 0, 1, 0 };
-				r.vertical = float3{ 0, 0, 1 };
-				r.spawnPlacement = uint32_t(SpawnPlacement::kDirect);
-				r.spawnShape = uint32_t(EmitterShape::kBox);
 				// Local along-wind and crosswind offsets, rotated into the GPU wind field at birth.
 				const float span = std::clamp(bank.stepUnits * .68f, 5.f, 16.f);
 				r.spawnBoundsMin = float3{ q.x - span, q.y - span * .72f, q.z + 3 };
 				r.spawnBoundsMax = float3{ q.x + span, q.y + span * .72f, q.z + 9 };
-				r.generalScalar = -2.f;
 				r.shapeParameters.x = blizzard;
 				r.shapeParameters.y = sensitivity;
 				r.shapeParameters.z = power;
 				constexpr auto uniform = uint32_t(DistributionType::kUniform);
-				r.initialSpeed = { { 1, 1 }, uint32_t(DistributionType::kConstant), 1 };
 				r.lifetime = { { lip ? 1.2f : .86f, lip ? 2.35f : 1.58f }, uniform, 1 };
 				r.radius = { { 1.05f, 1.95f }, uniform, 1 };
 				r.opacity = { { .58f, .96f }, uniform, 1 };

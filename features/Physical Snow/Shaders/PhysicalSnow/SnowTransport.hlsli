@@ -1,3 +1,4 @@
+#include "Common/SnowTransportLayout.hlsli"
 #include "ScreenSpacePhysicalParticles/Fields/WindFieldSampling.hlsli"
 #define SD_MATERIAL_REGISTER0 t9
 #define SD_MATERIAL_REGISTER1 t10
@@ -22,7 +23,6 @@ STAir STSourceWind(float3 p, float3 wind)
 	STAir air = STWind(SpawnOverheadHeight, SolidHeightCenter, SolidHeightAvailable ? SolidHeightHalfExtent : 0, p, wind, STWindParams);
 	return air;
 }
-#include "PhysicalSnow/InitialSnowHeight.hlsli"
 // Relative loose-snow supply. Keep native snow without a raised blanket responsive.
 // The red channel records snow displacement; green records deformation of the underlying land.
 float STLooseSnow(float raise, float2 field, float fade)
@@ -37,16 +37,19 @@ bool STTop(float2 xy, out float z) { return STReadRoof(SpawnOverheadHeight, xy, 
 uint STElevated(SSPPBurstRequest req, inout float3 pos, inout float3 velocity,
 	inout float radius, inout float opacity, inout float scalar, float variation, float gate, float3 wind)
 {
+	const float sourceTolerance = 5, maxSpeed = 520;
+	const float2 launchWind = float2(14, 125);
+	const float verticalSeed = 27.12, lateralSeed = 43.7;
 	bool lip = (req.PayloadID & 7u) == 5u;
 	float z;
-	if (!STTop(req.Origin.xy, z) || abs(z - req.Origin.z) > 5)
+	if (!STTop(req.Origin.xy, z) || abs(z - req.Origin.z) > sourceTolerance)
 		return 2;
 	float strength = saturate(req.ShapeParameters.z);
 	float storm = saturate(req.ShapeParameters.x);
 	STAir air = STSourceWind(req.Origin, wind);
 	wind = air.flow;
 	float speed = length(wind.xy);
-	float chance = strength * (1 + .42 * storm) * smoothstep(14, 125, speed * req.ShapeParameters.y);
+	float chance = strength * (1 + .42 * storm) * smoothstep(launchWind.x, launchWind.y, speed * req.ShapeParameters.y);
 	if (speed < 12 || gate >= saturate(chance * max(air.supply, 1.0)) * min(1.0, air.supply)) {
 		return 3;
 	}
@@ -61,14 +64,14 @@ uint STElevated(SSPPBurstRequest req, inout float3 pos, inout float3 velocity,
 		return 2;
 	}
 	float lift = clamp(pos.z - req.Origin.z, 3, 9);
-	float along = min(speed, 520) * lerp(.73, .94, variation) * (.82 + .22 * strength + .11 * storm);
-	float vz = clamp(wind.z * .18, -10, 26) + lerp(10, 29, frac(variation * 27.12)) + storm * 10;
+	float along = min(speed, maxSpeed) * lerp(.73, .94, variation) * (.82 + .22 * strength + .11 * storm);
+	float vz = clamp(wind.z * .18, -10, 26) + lerp(10, 29, frac(variation * verticalSeed)) + storm * 10;
 	if (lip) {
 		// Require a real drop in the direction of local flow and a clear path beyond it.
 		float nearZ, farZ;
 		if (!STTop(xy + axis * 16, nearZ) || !STTop(xy + axis * 28, farZ))
 			return 2;
-		if (nearZ > floorZ + 9 || farZ >= floorZ - 32)
+		if (nearZ > floorZ + 9 || farZ >= floorZ - STMinDrop)
 			return 1;
 		// Start on snow, preserve the final few frames of travel before free flight.
 		if (nearZ >= floorZ - 16) {
@@ -88,7 +91,7 @@ uint STElevated(SSPPBurstRequest req, inout float3 pos, inout float3 velocity,
 		vz += clamp((nextZ - floorZ) * along / 12, 0, 110);
 	}
 	pos = float3(xy, floorZ + lift + 3);
-	velocity = float3(axis * along + side * ((frac(variation * 43.7) - .5) * min(30, along * .26)), vz);
+	velocity = float3(axis * along + side * ((frac(variation * lateralSeed) - .5) * min(30, along * .26)), vz);
 	opacity *= lerp(.82, 1.0, strength);
 	scalar = -2;
 	return all(isfinite(pos)) && all(isfinite(velocity)) ? 0u : 14u;
@@ -101,7 +104,7 @@ uint STBirth(SSPPBurstRequest req, inout float3 pos, inout float3 velocity,
 	// Shape the source before sampling terrain, snow depth or water at each new location.
 	{
 		float storm = float(STStorm) / 255.0;
-		float2 flow = SSPPSampleWindField(req.Origin + float3(0, 0, 32)).xy;
+		float2 flow = SSPPSampleWindField(req.Origin + float3(0, 0, STWindSampleHeight)).xy;
 		float speed2 = dot(flow, flow);
 		if (isfinite(speed2) && speed2 > 1) {
 			float2 along = flow * rsqrt(speed2);
@@ -121,7 +124,7 @@ uint STBirth(SSPPBurstRequest req, inout float3 pos, inout float3 velocity,
 		potential = SDBlanketHeight(raw, mat);
 		flatSnow = STFlat * mat.valid * saturate(raw.z) * (1 - mat.first.x);
 	}
-	float raise = STInitialHeight(snow, potential, cell);
+	float raise = SDInitialBlanketHeight(snow, potential, cell);
 	float2 fine = 0;
 	if (STHasFine) {
 		float2 grid = SDWrappedGridCell(pos.xy, float2(0, 0), .75, SD_FIELD_TEXELS);

@@ -1,8 +1,12 @@
-// Each workgroup stages 14x14 raw nodes, 12x12 ST22 shoulders and
-// 10x10 rounded values for subdivision. Halos match across group seams.
-groupshared float2 rawSnow[196];  // delta, signed obstacle exposure
-groupshared uint rawMask[196];
-groupshared float shoulders[144];
+// Each smoothing pass consumes one halo cell on every side of the group.
+static const int reliefWidth = 10, shoulderWidth = reliefWidth + 2, rawWidth = shoulderWidth + 2;
+static const uint rawCount = rawWidth * rawWidth, shoulderCount = shoulderWidth * shoulderWidth;
+static const uint reliefCount = reliefWidth * reliefWidth;
+static const float2 crestRange = float2(6, 10), leeRange = float2(.05, .15);
+groupshared float2 rawSnow[rawCount];
+groupshared uint rawMask[rawCount];
+groupshared float shoulders[shoulderCount];
+
 float shoulderPair(int k, int offset, uint bit, uint reverseBit, float shape)
 {
 	int l = k + offset;
@@ -10,14 +14,10 @@ float shoulderPair(int k, int offset, uint bit, uint reverseBit, float shape)
 		return 0;
 	float2 a = rawSnow[k], b = rawSnow[l];
 	float low = min(a.y, b.y), high = max(a.y, b.y);
-	// The strongest blending occurs where sheltered snow meets open
-	// ground. Fade inside banks and toward the windward face.
-	// Reprofile steep internal drops without shaving supported, gently
-	// sloping crests. Symmetric pair weights keep the sum unchanged.
-	float crest = smoothstep(6, 10, max(a.x, b.x));
+	float crest = smoothstep(crestRange.x, crestRange.y, max(a.x, b.x));
 	float inside = lerp(.13, .11 * smoothstep(7, 10, abs(a.x - b.x)), crest);
-	float lee = smoothstep(.05, .15, -high);
-	float weight = smoothstep(.05, .14, -low) * lerp(.22 - .16 * lee, lerp(.24, inside, lee), shape) * (1 - smoothstep(.05, .15, high));
+	float lee = smoothstep(leeRange.x, leeRange.y, -high);
+	float weight = smoothstep(.05, .14, -low) * lerp(.22 - .16 * lee, lerp(.24, inside, lee), shape) * (1 - smoothstep(leeRange.x, leeRange.y, high));
 	float d = b.x - a.x;
 	return weight * smoothstep(1, 5, abs(d)) * d;
 }
@@ -37,7 +37,7 @@ float roundPair(int k, int t, int rawOffset, int offset, uint bit, uint reverseB
 	              smoothstep(0, 7, max(a, b));
 	float weight = (.21 - .09 * smoothstep(.05, .23, -high)) * (1 - ridge * (.55 + .45 * smoothstep(.05, .20, -high)) * (1 - .76 * smoothstep(8, 13, abs(b - a))));
 	// Transfer only between linked sheltered cells. Single-exit crests keep most of their height.
-	float steep = smoothstep(6, 10, abs(b - a)) * smoothstep(3, 8, max(a, b));
+	float steep = smoothstep(crestRange.x, crestRange.y, abs(b - a)) * smoothstep(3, 8, max(a, b));
 	float mode = smoothstep(2, 3, modeLevel);
 	float bank = smoothstep(-1, 1, min(a, b)) * smoothstep(.10, .50, -high);
 	float extra = mode * steep * bank * (routes == 1 ? .24 : 1);
@@ -50,8 +50,8 @@ float roundPair(int k, int t, int rawOffset, int offset, uint bit, uint reverseB
 	float transfer = clamp(.12 * (b - a), -windwardLimit, windwardLimit);
 	return sheltered + windward * shoulder * (routes == 1 ? .25 : 1) * transfer;
 }
-groupshared float relief[100];
-groupshared uint mask[100];
+groupshared float relief[reliefCount];
+groupshared uint mask[reliefCount];
 
 bool linked(int k, int offset, uint bit, uint reverseBit)
 {

@@ -2,7 +2,9 @@
 #include <cstdint>
 namespace ElevatedSnow
 {
-	constexpr unsigned count = 128 * 128;
+	constexpr int widthInSamples = 128;
+	constexpr unsigned count = widthInSamples * widthInSamples;
+	constexpr std::uint32_t snowPatch = 10, snowLip = 11;
 	struct alignas(16) Params
 	{
 		float cx, cy, halfWidth, texel;
@@ -21,6 +23,7 @@ namespace ElevatedSnow
 	{
 		float x, y, z;
 		std::uint32_t kind;
+		[[nodiscard]] bool isSnow() const { return kind == snowPatch || kind == snowLip; }
 	};
 	static_assert(sizeof(Params) == 272 && sizeof(Sample) == 16);
 }

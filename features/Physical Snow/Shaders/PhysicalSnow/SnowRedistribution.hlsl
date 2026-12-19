@@ -19,6 +19,28 @@ cbuffer RedistributionParams : register(b0)
 	float OpenReserve, ObstacleHold, PocketMode, Tails;
 };
 static const float Persistence = saturate(PocketMode);
+static const uint cardinalMask = 15u;
+static const uint resetEventCount = 65536u;
+static const float minCoverage = .05, transportCoverage = .6;
+static const float rangeMargin = 200, maxRange = 1500, freeAirHeight = 192;
+static const float overheadClearance = 28, groundTolerance = 10;
+static const float2 windRange = float2(35, 225);
+static const float shoulderSpan = 3.6, lipClearance = 22;
+static const uint activeNode = 0, outsideRange = 1, missingHeight = 2, unknownMaterial = 3;
+static const uint thinCover = 4, capped = 5, wet = 6, overhead = 7, uneven = 8;
+static const float diagonalScale = 1.41421356;
+static const float backedLipHeight = 15.12, minRelief = .01;
+static const float minFlow = .001;
+static const float2 shelterRange = float2(.05, .22);
+static const float steepFraction = .80, maxLeeTransfer = .10, leeSettleRate = .36;
+
+float availableRelief() { return min(BankLimit, STMaxDepth - Depth); }
+float openness(SnowNode n) { return 1 - smoothstep(.025, .32, max(abs(n.edge), n.retention)); }
+float pocketSupport(SnowNode n, float strength)
+{
+	return strength * smoothstep(.30, .64, n.retention) * smoothstep(1, 7, n.delta);
+}
+
 struct Exchange
 {
 	SnowNode node;
@@ -27,7 +49,6 @@ struct Exchange
 	float2 downwind;  // Ambient wind above the wake, scaled by gust strength.
 };
 #if defined(PREPARE_SNOW)
-#	include "PhysicalSnow/InitialSnowHeight.hlsli"
 Texture2D<float> Roof : register(t0);
 Texture2D<float> Terrain : register(t1);
 Texture2D<float> SolidField : register(t2);
@@ -66,7 +87,7 @@ bool crossing(float2 xy, uint2 td, uint2 rd, uint2 sd)
 	float ground = 0, top = 0, solid = 0;
 	if (!STHeight(Terrain, uv, td, ground) || !STHeight(Roof, uv, rd, top) || !STHeight(Geometry, uv, sd, solid))
 		return false;
-	if (top > ground + Depth + 28 || abs(solid - ground) > Depth + 10)
+	if (top > ground + Depth + overheadClearance || abs(solid - ground) > Depth + groundTolerance)
 		return false;
 	if (WaterReady > 0) {
 		uint2 wd;
@@ -101,19 +122,19 @@ bool hasClearance(int2 slot)
 void prepare(int2 slot, out Exchange e)
 {
 	e = (Exchange)0;
-	int2 cell = 2 * Minimum + ((slot - 2 * Minimum) & 255);
+	int2 cell = 2 * Minimum + ((slot - 2 * Minimum) & (STGridWidth - 1));
 	uint i = SnowSlot(cell);
 	SnowNode prev = Previous[i];
 	bool same = all(prev.cell == cell) && isfinite(prev.delta);
 	e.node.cell = cell;
 	e.node.delta = same ? prev.delta : 0;
-	e.node.surfaceZ = -100000;
+	e.node.surfaceZ = STInvalidHeight;
 	e.node.activity = uint2(Events[2 * i], Events[2 * i + 1]);
-	float2 xy = float2(cell) * 32;
+	float2 xy = float2(cell) * STCellSize;
 	float2 uv = .5 + (xy - Center) * float2(.5, -.5) / Extent;
-	e.node.ground = -100000;
-	e.node.reason = 1;  // Outside the active radius. Keep existing relief until the window moves.
-	float range = min(Extent - 200, 1500.0);
+	e.node.ground = STInvalidHeight;
+	e.node.reason = outsideRange;
+	float range = min(Extent - rangeMargin, maxRange);
 	float distanceXY = length(xy - PlayerXY);
 	if (distanceXY >= range)
 		return;
@@ -122,35 +143,35 @@ void prepare(int2 slot, out Exchange e)
 	SolidField.GetDimensions(solidDim.x, solidDim.y);
 	Roof.GetDimensions(dim.x, dim.y);
 	float land = 0, solid = 0, roof = 0;
-	e.node.reason = 2;
+	e.node.reason = missingHeight;
 	if (!STHeight(Terrain, uv, terrainDim, land))
 		return;
 	e.node.ground = land;
 	if (!STHeight(SolidField, uv, solidDim, solid) || !STHeight(Roof, uv, dim, roof))
 		return;
-	e.node.reason = 3;
+	e.node.reason = unknownMaterial;
 	float4 b = Blanket.Load(int3(slot * 2, 0));
-	if (b.w < .999 || !all(isfinite(b)))
+	if (b.w < STFullCoverage || !all(isfinite(b)))
 		return;
 	SDMaterial mat = SDMaterialAt(xy - MaterialBase, 1, MaterialSampler);
 	float coverage = saturate(max(b.z, mat.first.x));
 	if (mat.valid < .5)
 		return;
-	e.node.reason = 4;
-	if (coverage < .05) {
+	e.node.reason = thinCover;
+	if (coverage < minCoverage) {
 		e.node.delta = 0;
 		return;
 	}
-	if (coverage < .6)
+	if (coverage < transportCoverage)
 		return;
-	e.node.reason = 5;
-	if (b.y < .999 * b.x || (b.x < Depth && !hasClearance(slot)))
+	e.node.reason = capped;
+	if (b.y < STFullCoverage * b.x || (b.x < Depth && !hasClearance(slot)))
 		return;
-	float snow = STInitialHeight(coverage, Depth * coverage, float2(slot) * .5);
-	e.node.reason = 4;
+	float snow = SDInitialBlanketHeight(coverage, Depth * coverage, float2(slot) * .5);
+	e.node.reason = thinCover;
 	if (snow < 1)
 		return;
-	e.node.reason = 6;
+	e.node.reason = wet;
 	if (WaterReady > 0) {
 		uint2 wd;
 		Water.GetDimensions(wd.x, wd.y);
@@ -162,40 +183,40 @@ void prepare(int2 slot, out Exchange e)
 	// A bank must not make a neighbouring roof eligible as it grows.
 	float geometry = 0;
 	if (!STHeight(Geometry, uv, solidDim, geometry)) {
-		e.node.reason = 2;
+		e.node.reason = missingHeight;
 		return;
 	}
 	// Only the lower, bare collision layer can confirm a wall. A roof overhead
 	// with open space underneath does not support a vertical face of snow.
-	e.node.limit = geometry - land > Depth + 28 ? -1 : 0;
-	e.node.reason = 7;
-	if (roof > land + Depth + 28)
+	e.node.limit = geometry - land > Depth + overheadClearance ? -1 : 0;
+	e.node.reason = overhead;
+	if (roof > land + Depth + overheadClearance)
 		return;
-	e.node.reason = 8;
-	if (abs(geometry - land) > Depth + 10)
+	e.node.reason = uneven;
+	if (abs(geometry - land) > Depth + groundTolerance)
 		return;
-	e.node.reason = 0;
+	e.node.reason = activeNode;
 	// Only the same live cell can inherit temporary shelter.
-	if (ObstacleHold > 0 && same && prev.reason == 0 && isfinite(prev.shelter))
+	if (ObstacleHold > 0 && same && prev.reason == activeNode && isfinite(prev.shelter))
 		e.node.shelter = saturate(prev.shelter);
 	// Propagate demand only from live, same-world ground. No snow or flux
 	// is carried between ticks by this signal. Revalidate each link below.
-	if (same && prev.reason == 0 && isfinite(prev.supplyPath))
+	if (same && prev.reason == activeNode && isfinite(prev.supplyPath))
 		e.node.supplyPath = saturate(prev.supplyPath);
 	e.node.links = (crossing(xy + float2(16, 0), terrainDim, dim, solidDim) ? 1u : 0u) | (crossing(xy + float2(0, 16), terrainDim, dim, solidDim) ? 2u : 0u) | (crossing(xy + float2(16, 16), terrainDim, dim, solidDim) ? 4u : 0u);
 	float z = max(solid, land + snow * (b.x / Depth));
 	e.node.surfaceZ = z;
 	e.land = land;
-	e.room = max(0, min(BankLimit, 64 - Depth) - e.node.delta);
+	e.room = max(0, availableRelief() - e.node.delta);
 	float3 p = float3(xy, z);
-	float3 raw = SSPPSampleWindField(p + float3(0, 0, 32));
+	float3 raw = SSPPSampleWindField(p + float3(0, 0, STWindSampleHeight));
 	STAir air = STWind(Roof, Center, Extent, p, raw, Wind);
 	// Wind above the surface supplies a consistent direction in a slow recirculating wake.
-	float2 ref = SSPPSampleWindField(p + float3(0, 0, 192)).xy;
+	float2 ref = SSPPSampleWindField(p + float3(0, 0, freeAirHeight)).xy;
 	float speed = length(air.flow.xy);
 	if (!isfinite(speed) || air.covered) {
-		e.node.reason = 7;
-		e.node.surfaceZ = -100000;
+		e.node.reason = overhead;
+		e.node.surfaceZ = STInvalidHeight;
 		return;
 	}
 	if (!all(isfinite(ref)) || length(ref) < 35)
@@ -204,7 +225,7 @@ void prepare(int2 slot, out Exchange e)
 	e.node.speed = speed;
 	if (forcing <= 35 && speed <= 35)
 		return;
-	float2 dir = ref / max(forcing, .001);
+	float2 dir = ref / max(forcing, minFlow);
 	float2 windDir = speed > 35 ? air.flow.xy / speed : dir;
 	float2 offset = dir * float2(16, -16) / Extent;
 	float front = proximity(uv, offset, dim, terrainDim, z);
@@ -213,15 +234,15 @@ void prepare(int2 slot, out Exchange e)
 	e.node.retention = saturate(max(front, behind) * CaptureStrength);
 
 	uint2 diff = e.node.activity - prev.activity;
-	float2 activity = same && all(diff < 65536u) ? saturate(float2(diff) * .25) : 0;
+	float2 activity = same && all(diff < resetEventCount) ? saturate(float2(diff) * .25) : 0;
 	float response = (1 + .45 * activity.x) * (1 - .45 * activity.y);
 	float fade = 1 - smoothstep(range * .58, range, distanceXY);
 	float loose = saturate((solid - land + 3) / max(snow, 1));
 	float mobile = Dt * 1.35 * response * fade * lerp(.48, 1, loose) * smoothstep(1, 6, snow);
 	// Feed a bank from adjacent exposed snow. At its crest the flow stalls.
 	// On the downwind side return flow entrains snow from the outer wake.
-	float drive = smoothstep(35, 225, speed) * min(air.supply, 1.25);
-	float gust = smoothstep(35, 225, forcing);
+	float drive = smoothstep(windRange.x, windRange.y, speed) * min(air.supply, 1.25);
+	float gust = smoothstep(windRange.x, windRange.y, forcing);
 	e.downwind = dir * gust;
 	float2 forward = windDir * drive;
 	if (front > behind)
@@ -250,7 +271,7 @@ RWStructuredBuffer<Exchange> Shaped : register(u0);
 Exchange atCell(int2 c) { return Field[SnowSlot(c)]; }
 bool viable(Exchange a, int2 c)
 {
-	return all(a.node.cell == c) && a.node.surfaceZ > -90000;
+	return all(a.node.cell == c) && a.node.surfaceZ > STHeightFloor;
 }
 bool straight(Exchange a, Exchange b, int2 d)
 {
@@ -270,10 +291,7 @@ bool connected(Exchange a, Exchange b, int2 d)
 	return (mid & 4u) != 0 && abs(a.land - b.land) < 22 &&
 	       straight(a, u, x) && straight(a, v, y) && straight(u, b, y) && straight(v, b, x);
 }
-// A smooth shoulder steps inward from unsupported edges. Do not use the
-// moving radius, absent capture, or the far side of a solid wall as a lip.
-// Windward and lee signals come from the measured height above the
-// surrounding terrain. Weak distant taps cannot lift an exposed mesh lip.
+// Only physical edges constrain a bank. Treating the capture boundary as a lip causes a moving seam.
 float shelterStrength(Exchange a)
 {
 	return a.node.edge < -.05 ? smoothstep(.18, .64, a.node.retention) *
@@ -294,33 +312,28 @@ float2 shoulder(Exchange start, int2 d, bool diagonal)
 		if (!connected(prev, b, d)) {
 			uint reason = b.node.reason;
 			bool backed = b.node.limit < 0;
-			if ((reason > 0 && reason < 4) || (backed && reason != 7))
+			if ((reason > activeNode && reason < thinCover) || (backed && reason != overhead))
 				break;
 			// A missing diagonal alone can be a blocked side route into a valid
 			// cell. Both cardinal rays already account for that corner.
-			if (diagonal && reason == 0)
+			if (diagonal && reason == activeNode)
 				break;
-			float distance = i * (diagonal ? 1.41421356 : 1);
-			float base = smoothstep(0, 3.6 * Spread, distance);
+			float distance = i * (diagonal ? diagonalScale : 1);
+			float base = smoothstep(0, shoulderSpan * Spread, distance);
 			float support = 0;
 			// A roof can hide a vertical drop even when collision reports backing.
-			// Leave room at the lip but move the full crest inward. An obstructed
-			// crossing between near-level active points can support a low lee bank
-			// on this side only. The crossing stays closed. Water stays tapered.
-			// Keep small user caps intact. At +36, 15.12 units of supported
-			// depth leave an effective first-cell ceiling of about +19.
 			if (backed)
-				support = saturate(15.12 / max(.01, min(BankLimit, 64 - Depth)));
-			else if (reason == 0 && abs(prev.land - b.land) < 22)
+				support = saturate(backedLipHeight / max(minRelief, availableRelief()));
+			else if (reason == activeNode && abs(prev.land - b.land) < lipClearance)
 				support = .18 * shelterStrength(prev);
-			else if (reason == 4 || reason == 5 || reason == 7 || reason == 8) {
+			else if (reason == thinCover || reason == capped || reason == overhead || reason == uneven) {
 				float obstacle = smoothstep(.19, .64, prev.node.retention);
 				support = .31 * obstacle + .09 * shelterStrength(prev);
 			}
 			return float2(backed ? 1 : base, lerp(base, 1, support));
 		}
 		prev = b;
-		if (i * (diagonal ? 1.41421356 : 1) >= 3.6 * Spread)
+		if (i * (diagonal ? diagonalScale : 1) >= shoulderSpan * Spread)
 			break;
 	}
 	return 1;
@@ -332,7 +345,7 @@ float2 shoulder(Exchange start, int2 d, bool diagonal)
 	float2 shape = 1;
 	float2 leePull = 0;
 	float relay = 0, upstream = 0;
-	[branch] if (a.node.surfaceZ > -90000)
+	[branch] if (a.node.surfaceZ > STHeightFloor)
 	{
 		[loop] for (int j = 0; j < 8; j++)
 		{
@@ -355,18 +368,15 @@ float2 shoulder(Exchange start, int2 d, bool diagonal)
 			if (Taper > 0)
 				shape = min(shape, shoulder(a, d, j >= 4));
 		}
-		float full = min(BankLimit, 64 - Depth);
+		float full = availableRelief();
 		float original = full * lerp(1, shape.x, Taper);
 		a.node.limit = lerp(original, full * lerp(1, shape.y, Taper), Pockets);
 		a.node.limitChange = a.node.limit - original;
-		// Extend memory only on deposited, supported narrow banks. A
-		// single open route receives the strongest protection. Use the
-		// measured links and windward sign every update, even during a gust.
-		uint routes = countbits(mask & 15u);
+		// Isolated shelter readings must decay unless the narrow bank still has support.
+		uint routes = countbits(mask & cardinalMask);
 		float narrow = routes == 1 ? 1 : routes == 2 ? .55 :
 		                                               0;
-		float anchor = Persistence * ObstacleHold * Pockets * narrow *
-		               smoothstep(.30, .64, a.node.retention) * smoothstep(1, 7, a.node.delta);
+		float anchor = pocketSupport(a.node, Persistence * ObstacleHold * Pockets * narrow);
 		// Normal memory lasts eight simulated seconds, up to 24 in recesses.
 		// Forget it on loss of backing, wind reversal or disconnection.
 		float measured = Pockets * shelterStrength(a);
@@ -378,13 +388,13 @@ float2 shoulder(Exchange start, int2 d, bool diagonal)
 		float refuge = anchor * support;
 		a.node.shelter = max(a.node.shelter, .78 * refuge);
 		float pull = length(leePull);
-		if (pull > .001) {
+		if (pull > minFlow) {
 			float share = .24 * Pockets * saturate(pull);
 			a.flux = lerp(a.flux, leePull * (length(a.flux) / pull), share);
 		}
 		a.flux *= 1 - .55 * a.node.shelter;
 		a.flux *= 1 - .45 * Retain * refuge;
-		uint cardinal = mask & 15u;
+		uint cardinal = mask & cardinalMask;
 		uint degree = routes;
 		bool corner = degree == 2 && cardinal != 3u && cardinal != 12u;
 		float exposure = max(a.node.shelter, .36 * Pockets * smoothstep(.25, .85, a.node.retention));
@@ -401,9 +411,7 @@ float2 shoulder(Exchange start, int2 d, bool diagonal)
 		a.flux *= 1 - .76 * Retain * shoulderHold * smoothstep(-4, 5, a.node.delta);
 		capture = max(capture, hold * recess);
 		a.node.drawWeight = Feed * max(capture, approach);
-		// The path falls by 0.20 per cardinal hop and dies out within five
-		// updates if the sheltered source disappears. Capacity stops
-		// deposits into a full pocket. Adjacent ground can still draw snow.
+		// Path demand decays at each hop so a closed pocket cannot keep pulling snow across the map.
 		float need = saturate((a.node.limit - a.node.delta) / 4);
 		float seed = degree > 0 && degree <= 2 ? a.node.shelter * need : 0;
 		// Leave a weaker request on the approach to a full bank.
@@ -443,9 +451,7 @@ float4 transfer(Exchange src, Exchange dst, int2 d, out float fed, out float sup
 	float2 f = src.flux;
 	float corner = min(abs(f.x), abs(f.y)) * Diagonal;
 	float wind = diagonal ? (all(f * float2(d) > 0) ? corner : 0) : max(0, dot(f, float2(d)) - corner);
-	// A narrow recess often lacks the diagonal link that would carry
-	// the crosswind component. Keep that component on the connected
-	// cardinal path into shelter. Never transfer through the blocked corner.
+	// Narrow recesses can lose the diagonal link needed for direct wind transfer.
 	if (!diagonal && dst.node.shelter > 0 && dot(f, float2(d)) > 0) {
 		uint cornerBit = f.x > 0 ? (f.y > 0 ? 16u : 128u) : (f.y > 0 ? 64u : 32u);
 		if (!(src.node.links & cornerBit))
@@ -453,7 +459,7 @@ float4 transfer(Exchange src, Exchange dst, int2 d, out float fed, out float sup
 	}
 	float relief = src.node.delta - dst.node.delta;
 	float slope = relief + clamp(src.land - dst.land, -12, 12);
-	float dist = diagonal ? 45.254834 : 32;
+	float dist = diagonal ? STCellSize * diagonalScale : STCellSize;
 	float angle = dist * Repose;
 	float weight = diagonal ? .36 * Diagonal : 1;
 	float slump = min(max(0, relief), max(0, slope - angle)) * min(.18, Dt * .65) * weight;
@@ -469,30 +475,25 @@ float4 transfer(Exchange src, Exchange dst, int2 d, out float fed, out float sup
 		float bend = max(0, min(relief, prominence) - .6);
 		rounding = min(.09, Dt * .29 * Settling) * weight * max(bend, .32 * Spread * rise);
 	}
-	// Wind settles the high side of very steep sheltered steps onto
-	// their lower neighbour. Only touch established banks with a live
-	// lee on both ends. Keep calm settling and gentle slopes unchanged.
+	// Require shelter on both sides so gusts cannot flatten an exposed crest.
 	if (!diagonal && relief > 0 && ObstacleHold > 0) {
-		float leePair = smoothstep(.05, .22, -max(src.node.edge, dst.node.edge));
-		float steep = max(0, relief - .80 * angle);
-		float gust = saturate((length(f) + length(dst.flux)) / max(.001, Dt * .25));
+		float leePair = smoothstep(shelterRange.x, shelterRange.y, -max(src.node.edge, dst.node.edge));
+		float steep = max(0, relief - steepFraction * angle);
+		float gust = saturate((length(f) + length(dst.flux)) / max(minFlow, Dt * .25));
 		float settle = ObstacleHold * Pockets * Settling * leePair * gust * smoothstep(1, 5, src.node.delta);
-		rounding += min(.10, Dt * .36) * settle * steep;
+		rounding += min(maxLeeTransfer, Dt * leeSettleRate) * settle * steep;
 	}
 	// A supported bank can keep a convex cap. Dampen curvature-driven
 	// settling in the recess, retaining the full gravity and overflow terms.
 	if (Persistence > 0 && src.node.edge < -.05) {
-		uint routes = countbits(src.node.links & 15u);
-		float grip = Persistence * ObstacleHold * Pockets * Retain * smoothstep(.30, .64, src.node.retention) * smoothstep(1, 7, src.node.delta) * (routes == 1 ? .68 : 0);
+		uint routes = countbits(src.node.links & cardinalMask);
+		float grip = pocketSupport(src.node, Persistence * ObstacleHold * Pockets * Retain) * (routes == 1 ? .68 : 0);
 		// Keep the cap mobile at its limit and leave gravity, export and overflow independent.
 		float deep = smoothstep(.72, .96, src.node.retention) * smoothstep(6, 12, src.node.delta);
 		float space = smoothstep(.25, 2.5, src.node.limit - src.node.delta);
 		grip *= 1 + .30 * saturate(PocketMode - 1) * deep * space;
 		rounding *= 1 - grip;
 	}
-	// Use a bounded fraction of moving snow for a local return flow. Wind
-	// can be parallel to the mouth or blowing out of a one-link recess.
-	// No wind means no additional transfer. Preserve the repose constraint.
 	float pull = diagonal ? 0 : max(0, dst.node.drawWeight - src.node.drawWeight);
 	float strength = min(length(f), Dt * 1.35);
 	float spare = saturate((src.node.delta + ErosionFraction * Depth - 1) / 4);
@@ -500,9 +501,6 @@ float4 transfer(Exchange src, Exchange dst, int2 d, out float fed, out float sup
 	float driftFeed = min(strength * .55, Dt * .44) * pull * spare * headroom *
 	                  smoothstep(-angle, -.45 * angle, slope);
 	wind *= 1 - .72 * src.node.drawWeight;
-	// Protect existing lee deposits and their depleted approaches from
-	// further scour. This changes only wind export, never gravity, excess
-	// release, smoothing or the height limit. Prefer flow into shelter.
 	float gradient = dst.node.supplyPath - src.node.supplyPath;
 	float direction = smoothstep(0, .20, gradient);
 	float bank = smoothstep(1, 8, src.node.delta);
@@ -516,9 +514,6 @@ float4 transfer(Exchange src, Exchange dst, int2 d, out float fed, out float sup
 	// it, even where the lee is broad enough to need no narrow path.
 	float intoLee = smoothstep(0, .24, dst.node.retention - src.node.retention) * step(.01, dst.node.shelter);
 	wind *= 1 - (1 - max(direction, intoLee)) * saturate(.65 * hold + .90 * guard + .62 * path);
-	// Allocate actual moving snow towards connected requests. A donor
-	// keeps its last two units of erodible snow. An upgrade in potential
-	// is required so equal neighbours never exchange artificial flow.
 	float route = diagonal ? 0 : Supply * Feed * direction;
 	float reserve = smoothstep(2, 7, src.node.delta + ErosionFraction * Depth);
 	// Divert a little more mobile snow into a supported recess when
@@ -526,9 +521,6 @@ float4 transfer(Exchange src, Exchange dst, int2 d, out float fed, out float sup
 	float focus = ObstacleHold * Pockets * smoothstep(.12, .65, -dst.node.edge) * smoothstep(.10, .60, dst.node.supplyPath);
 	float extra = min((.68 + .62 * focus) * strength, Dt * (.50 + .60 * focus)) * route * reserve * headroom *
 	              smoothstep(-angle, -.45 * angle, slope);
-	// Keep a shallow reserve along obstacle approaches in long storms.
-	// Sustain the approach as well as the crest. Leave a higher share
-	// of wind-blown snow on active supply paths, especially at their mouths.
 	float shelterPath = Persistence * ObstacleHold * Pockets * path;
 	wind *= 1 - .72 * Retain * smoothstep(.10, .60, shelterPath) * (1 - max(direction, intoLee));
 	extra *= 1 + .48 * Persistence * ObstacleHold * Pockets * smoothstep(.05, .45, dst.node.supplyPath);
@@ -553,34 +545,26 @@ float4 transfer(Exchange src, Exchange dst, int2 d, out float fed, out float sup
 	wind *= lerp(release, 1, inward);
 	driftFeed *= lerp(release, 1, inward);
 	extra *= release;
-	// The near-ground wake can run backwards. Use the ambient wind
-	// above it to spread the lower shoulder downwind. Only move existing
-	// deposits on verified routes with downhill relief and receiver room.
-	// The regular outgoing and incoming budgets below cap every transfer.
+	// The near-ground wake can reverse, so follow ambient wind when extending a tail.
 	if (Tails > 0 && src.node.edge < -.05 && relief > 0 && src.node.delta > 0) {
 		float facing = saturate(dot(src.downwind, float2(d)) * (diagonal ? .70710678 : 1));
 		float lower = smoothstep(0, 2, src.node.delta) * (1 - smoothstep(9, 19, src.node.delta));
 		float slopeGate = smoothstep(0, 4, min(relief, slope));
 		float leeSide = smoothstep(.05, .24, -src.node.edge) * (1 - smoothstep(.05, .30, dst.node.edge));
-		float roomForTail = countbits(src.node.links & 15u) <= 2 ? .18 : 1;
+		float roomForTail = countbits(src.node.links & cardinalMask) <= 2 ? .18 : 1;
 		float tail = Tails * Pockets * weight * roomForTail * leeSide * lower * slopeGate * facing * facing;
 		tailShare = min(Dt * .09, .04 * src.node.delta) * tail;
 		wind += tailShare;
 	}
 	float share = diagonal ? .08 * Diagonal : .25 - .08 * Diagonal;
-	// Keep a fraction of the erodible layer under open ground. Taper
-	// towards obstacles and their connected approaches so 19's sheltered
-	// transfer rules continue to operate. No new snow is created.
 	float available = max(0, src.node.delta + floorDepth);
 	float budget = share * min(dst.room, available);
 	if (OpenReserve > 0 && floorDepth > 0) {
-		float open = 1 - smoothstep(.025, .32, max(abs(src.node.edge), src.node.retention));
+		float open = openness(src.node);
 		float fraction = open * (1 - .72 * path);
 		float keep = OpenReserve * floorDepth * fraction;
-		// A lower open neighbour may already be below the reserve. Let
-		// wind redistribute the difference downhill within that hollow.
-		// The source cannot be blown below the neighbour it is filling.
-		float dstOpen = 1 - smoothstep(.025, .32, max(abs(dst.node.edge), dst.node.retention));
+		// A depleted hollow can still receive snow from its higher neighbour.
+		float dstOpen = openness(dst.node);
 		float deficit = max(0, keep - max(0, dst.node.delta + floorDepth)) * dstOpen;
 		float mobile = max(0, available - keep + deficit);
 		// Reduce pickup gradually above the reserve. The per-link shares
@@ -593,9 +577,6 @@ float4 transfer(Exchange src, Exchange dst, int2 d, out float fed, out float sup
 		tailShare *= scale;
 		driftFeed *= scale;
 		extra *= scale;
-		// Incoming wind can spread a little sideways into a shallow patch.
-		// It must come from a thicker open neighbour, on a verified path,
-		// with room above its own reserve. Keep calm settling unchanged.
 		float thin = saturate((-dst.node.delta / floorDepth - .40) * 2.5);
 		float level = smoothstep(.03, 1.6, relief) * smoothstep(-angle, -.45 * angle, slope);
 		float refill = lerp(.12, .44, saturate(deficit));
@@ -603,9 +584,7 @@ float4 transfer(Exchange src, Exchange dst, int2 d, out float fed, out float sup
 		                    dstOpen * saturate(OpenReserve / .30) * weight;
 		wind += min(spreadToLow, max(0, share * mobile - carrying * scale));
 	}
-	// A moving edge or a changed setting can leave a bank over its new
-	// ceiling. Let that excess move through a saturated shoulder towards
-	// lower pressure. Only physical room limits this part of the transfer.
+	// An edge moving inward can leave a bank above its new limit.
 	float excess = max(0, src.node.delta - src.node.limit);
 	float pressure = max(0, excess - max(0, dst.node.delta - dst.node.limit));
 	float returned = min(budget, weight * min(.14, Dt * .5) * pressure);
@@ -625,7 +604,7 @@ float4 transfer(Exchange src, Exchange dst, int2 d, out float fed, out float sup
 	SnowNode node = a.node;
 	node.downwind = a.downwind;
 	node.tailIn = node.tailOut = 0;
-	[branch] if (node.surfaceZ > -90000)
+	[branch] if (node.surfaceZ > STHeightFloor)
 	{
 		[loop] for (uint j = 0; j < 8; j++)
 		{

@@ -1,8 +1,16 @@
 #ifndef ST_WIND
 #define ST_WIND
+#include "Common/SnowTransportLayout.hlsli"
 #include "ScreenSpacePhysicalParticles/Fields/WindFieldSampling.hlsli"
 
 // Local wind and shelter shared by particle motion and snow redistribution.
+static const float STMinWakeSpeed = 12;
+static const float STNearTap = 44, STMiddleTap = 96, STFarTap = 180, STCornerTap = 56;
+static const float2 STNearWall = float2(30, 85), STMiddleWall = float2(58, 146), STFarWall = float2(96, 246);
+static const float2 STSideWall = float2(34, 90), STCornerWall = float2(35, 100);
+static const float STFreeAirOffset = 76, STFreeAirHeight = 168, STMaxLiftSpeed = 360;
+static const float2 STEddyFrequency = float2(.029, .018), STCurlFrequency = float2(-.016, .026);
+
 struct STAir
 {
 	float3 flow;
@@ -15,7 +23,7 @@ bool STHeight(Texture2D<float> field, float2 uv, uint2 dims, out float h)
 	if (any(uv < 0) || any(uv >= 1))
 		return false;
 	h = field.Load(int3(int2(uv * dims), 0));
-	return isfinite(h) && h > -90000;
+	return isfinite(h) && h > STHeightFloor;
 }
 // A missing tap must not resemble a cliff, a wall or a cavity.
 float STDelta(Texture2D<float> field, float2 uv, uint2 dims, float z)
@@ -48,23 +56,23 @@ STAir STWind(Texture2D<float> field, float2 centre, float extent, float3 p, floa
 				r.flow *= 1 - .93 * cover;
 				r.supply = 1 - cover;
 			}
-			else if (speed >= 12)
+			else if (speed >= STMinWakeSpeed)
 			{
 				float2 axis = r.flow.xy / speed, across = float2(-axis.y, axis.x);
 				float2 d = axis * scale, s = across * scale;
-				float up = STDelta(field, uv - d * 44, dims, p.z);
-				float mid = STDelta(field, uv - d * 96, dims, p.z);
-				float farUp = STDelta(field, uv - d * 180, dims, p.z);
-				float left = STDelta(field, uv + s * 44, dims, p.z);
-				float right = STDelta(field, uv - s * 44, dims, p.z);
-				float ahead = STDelta(field, uv + d * 44, dims, p.z);
-				float backLeft = STDelta(field, uv - d * 56 + s * 44, dims, p.z);
-				float backRight = STDelta(field, uv - d * 56 - s * 44, dims, p.z);
+				float up = STDelta(field, uv - d * STNearTap, dims, p.z);
+				float mid = STDelta(field, uv - d * STMiddleTap, dims, p.z);
+				float farUp = STDelta(field, uv - d * STFarTap, dims, p.z);
+				float left = STDelta(field, uv + s * STNearTap, dims, p.z);
+				float right = STDelta(field, uv - s * STNearTap, dims, p.z);
+				float ahead = STDelta(field, uv + d * STNearTap, dims, p.z);
+				float backLeft = STDelta(field, uv - d * STCornerTap + s * STNearTap, dims, p.z);
+				float backRight = STDelta(field, uv - d * STCornerTap - s * STNearTap, dims, p.z);
 				// Taller, nearer silhouettes block more wind. Ignore ordinary inclined slopes.
-				float nearWall = smoothstep(30, 85, up);
-				float lee = max(nearWall, max(.84 * smoothstep(58, 146, mid), .56 * smoothstep(96, 246, farUp)));
-				float l = smoothstep(34, 90, left), rr = smoothstep(34, 90, right);
-				float bl = smoothstep(35, 100, backLeft), br = smoothstep(35, 100, backRight);
+				float nearWall = smoothstep(STNearWall.x, STNearWall.y, up);
+				float lee = max(nearWall, max(.84 * smoothstep(STMiddleWall.x, STMiddleWall.y, mid), .56 * smoothstep(STFarWall.x, STFarWall.y, farUp)));
+				float l = smoothstep(STSideWall.x, STSideWall.y, left), rr = smoothstep(STSideWall.x, STSideWall.y, right);
+				float bl = smoothstep(STCornerWall.x, STCornerWall.y, backLeft), br = smoothstep(STCornerWall.x, STCornerWall.y, backRight);
 				float clearPath = 1 - smoothstep(22, 72, ahead);
 				float corner = (l - rr) * clearPath * (1 - nearWall) * (.42 + .58 * abs(bl - br));
 				float flank = abs(bl - br);
@@ -78,7 +86,7 @@ STAir STWind(Texture2D<float> field, float2 centre, float extent, float3 p, floa
 				{
 					// SSPP already resolves broad wind shadows. Cap against free air instead of
 					// multiplying an already slow sample by a second full attenuation factor.
-					float3 refAir = SSPPSampleWindField(p + float3(-axis * 76, 168));
+					float3 refAir = SSPPSampleWindField(p + float3(-axis * STFreeAirOffset, STFreeAirHeight));
 					float refSpeed = all(isfinite(refAir)) ? length(refAir.xy) : 0;
 					float reference = max(speed, refSpeed);
 					reduced = min(speed, reference * (1 - .81 * shelter));
@@ -86,12 +94,12 @@ STAir STWind(Texture2D<float> field, float2 centre, float extent, float3 p, floa
 				}
 				float gain = clamp((.28 * ridge + .22 * abs(corner)) * tuning.y, 0, .45);
 				float eddy = wake * tuning.z;
-				float phase = dot(p.xy, float2(.029, .018)) + .013 * p.z - tuning.w * 3.7;
-				float curl = sin(phase) * cos(dot(p.xy, float2(-.016, .026)) + tuning.w * 1.9);
+				float phase = dot(p.xy, STEddyFrequency) + .013 * p.z - tuning.w * 3.7;
+				float curl = sin(phase) * cos(dot(p.xy, STCurlFrequency) + tuning.w * 1.9);
 				float lateral = -.22 * corner * tuning.y + .46 * eddy * curl;
 				float2 bent = axis * (1 + .08 * eddy * cos(phase)) + across * lateral;
 				r.flow.xy = normalize(bent) * (reduced * (1 + gain));
-				r.flow.z += min(reduced, 360) * (.105 * ridge * tuning.y + .105 * eddy * cos(phase));
+				r.flow.z += min(reduced, STMaxLiftSpeed) * (.105 * ridge * tuning.y + .105 * eddy * cos(phase));
 				r.supply += gain;
 			}
 		}

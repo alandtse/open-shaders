@@ -318,7 +318,7 @@ bool AppendEmissionRoute(uint routeID, SSPPParticleReference reference)
 			// Keep side-effecting appends out of short-circuit expressions for FXC.
 			bool routed = AppendEmissionRoute(routeID, reference);
 #if defined(SSPP_SNOW_TRANSPORT)
-			if (routed && request.PayloadID == 0x53540302u)
+			if (routed && request.PayloadID == STGround)
 				STActivity(spawnPosition.xy, 0u);
 #endif
 			if (!routed)

@@ -8,7 +8,8 @@ struct ID3D11ShaderResourceView;
 struct ID3D11SamplerState;
 namespace SnowTransport
 {
-	inline constexpr uint32_t kGridCells = 256u * 256u;
+	inline constexpr uint32_t kGridWidth = 256u;
+	inline constexpr uint32_t kGridCells = kGridWidth * kGridWidth;
 	inline constexpr uint32_t kCounterWords = 2u * kGridCells;
 
 	/** Both optional packages provide shader includes for transport. */

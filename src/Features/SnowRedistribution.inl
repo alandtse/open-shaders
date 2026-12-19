@@ -26,6 +26,7 @@ namespace DriftField
 		float openReserve, obstacleHold, persistence, tails;
 	};
 	static_assert(sizeof(Node) == 112 && sizeof(Params) == 144);
+	constexpr UINT offerStride = sizeof(Node) + 6 * sizeof(float);
 	struct Grid
 	{
 		winrt::com_ptr<ID3D11Buffer> buffer;
@@ -82,7 +83,7 @@ namespace DriftField
 				logger::error("[PhysicalSnow] Failed to compile snowbank shaders");
 				return false;
 			}
-			if (!shaped.create(dev, sizeof(Node) + 24) || !state.create(dev, sizeof(Node)) || !offers.create(dev, sizeof(Node) + 24))
+			if (!shaped.create(dev, offerStride) || !state.create(dev, sizeof(Node)) || !offers.create(dev, offerStride))
 				return false;
 			D3D11_BUFFER_DESC d{};
 			d.ByteWidth = sizeof(Params);
@@ -124,7 +125,7 @@ namespace DriftField
 			if (!options.snowbanks || !groundReady || !events || !surface.land ||
 				!player || !ready || stampFrame != frame || renderFrame != frame || !surface.params.valid || !surface.views[3] ||
 				!h.Ready() || !h.TransportBaseSRV() || !h.SRV() || !h.TerrainSurveySRV() || !h.OcclusionSRV() || !windField.Ready() ||
-				!std::isfinite(depth) || depth < 1 || depth > 64 || globals::game::isVR || !init()) {
+				!std::isfinite(depth) || depth < 1 || depth > SnowDeformation::kMaxBlanketHeight || globals::game::isVR || !init()) {
 				withdraw();
 				return;
 			}
@@ -133,6 +134,7 @@ namespace DriftField
 			float dt = advanceBankClock(clockTime, options.simulationSpeed, last);
 			if (dt < 0)
 				return;
+			CS_GPU_PASS("PhysicalSnow::Snowbanks");
 			if (!valid) {
 				const UINT zero[4]{};
 				dc->ClearUnorderedAccessViewUint(state.output.get(), zero);
@@ -152,30 +154,23 @@ namespace DriftField
 				surface.views[3], state.view.get(), events.get(), surface.views[0], surface.views[1], surface.views[2], h.TransportBaseSRV(), surface.land };
 			ID3D11ShaderResourceView* empty[std::size(inputs)]{};
 			ID3D11UnorderedAccessView* clear = nullptr;
-			auto* output = offers.output.get();
-			dc->CSSetShaderResources(0, std::size(inputs), inputs);
-			dc->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-			dc->CSSetShader(prepare.get(), nullptr, 0);
-			dc->Dispatch(32, 32, 1);
-			dc->CSSetUnorderedAccessViews(0, 1, &clear, nullptr);
-			dc->CSSetShaderResources(0, std::size(inputs), empty);
+			auto dispatch = [&](ID3D11ComputeShader* shader, ID3D11UnorderedAccessView* output,
+								ID3D11ShaderResourceView** views, UINT count) {
+				constexpr unsigned groupWidth = 8;
+				static_assert(kGridWidth % groupWidth == 0);
+				dc->CSSetShaderResources(0, count, views);
+				dc->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+				dc->CSSetShader(shader, nullptr, 0);
+				dc->Dispatch(kGridWidth / groupWidth, kGridWidth / groupWidth, 1);
+				dc->CSSetUnorderedAccessViews(0, 1, &clear, nullptr);
+				dc->CSSetShaderResources(0, count, empty);
+			};
+			dispatch(prepare.get(), offers.output.get(), inputs, std::size(inputs));
 			dc->CSSetShaderResources(25, 4, empty);
 			auto* input = offers.view.get();
-			output = shaped.output.get();
-			dc->CSSetShaderResources(0, 1, &input);
-			dc->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-			dc->CSSetShader(profile.get(), nullptr, 0);
-			dc->Dispatch(32, 32, 1);
-			dc->CSSetUnorderedAccessViews(0, 1, &clear, nullptr);
-			dc->CSSetShaderResources(0, 1, empty);
+			dispatch(profile.get(), shaped.output.get(), &input, 1);
 			input = shaped.view.get();
-			output = state.output.get();
-			dc->CSSetShaderResources(0, 1, &input);
-			dc->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-			dc->CSSetShader(step.get(), nullptr, 0);
-			dc->Dispatch(32, 32, 1);
-			dc->CSSetUnorderedAccessViews(0, 1, &clear, nullptr);
-			dc->CSSetShaderResources(0, 1, empty);
+			dispatch(step.get(), state.output.get(), &input, 1);
 			dc->CSSetShader(nullptr, nullptr, 0);
 			valid = true;
 			published = true;

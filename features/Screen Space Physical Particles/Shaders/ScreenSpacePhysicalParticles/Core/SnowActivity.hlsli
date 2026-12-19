@@ -1,14 +1,16 @@
-// Two activity counters per blanket node, following the shared particle ribbons.
-static const uint STCounterWords = 2u * 256u * 256u;
-bool STTagged(uint payload) { return payload == 0x53540302u || (payload - 0x53540304u) < 2u; }
-// Two monotonic activity counters per blanket node. The solver snapshots differences,
-// so resetting a field or reusing a wrapped cell cannot replay old particle events.
+#include "Common/SnowTransportLayout.hlsli"
+
+static const uint STChannels = 2u;
+static const uint STCounterWords = STChannels * STGridWidth * STGridWidth;
+bool STTagged(uint payload) { return payload == STGround || (payload - STRoof) < 2u; }
+
+// Cumulative counts let the solver reject stale events when grid cells wrap.
 void STActivity(float2 xy, uint channel)
 {
 	uint n, stride;
 	Counters.GetDimensions(n, stride);
 	if (SSPPFeatureCounterPad.y && SSPPFeatureCounterPad.y + STCounterWords == n && all(isfinite(xy))) {
-		uint2 slot = uint2(int2(floor(xy / 32 + .5)) & 255);
-		InterlockedAdd(Counters[SSPPFeatureCounterPad.y + 2u * (slot.x + 256u * slot.y) + channel], 1u);
+		uint slot = SnowSlot(int2(floor(xy / STCellSize + .5)));
+		InterlockedAdd(Counters[SSPPFeatureCounterPad.y + STChannels * slot + channel], 1u);
 	}
 }
