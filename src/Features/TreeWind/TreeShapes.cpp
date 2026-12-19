@@ -21,6 +21,7 @@ namespace TreeShapes
 		// Neighbouring trunk-card quads pair up when their centres are closer than this, in model units
 		constexpr float kPairDistance = 8.0f;
 		constexpr GUID kCrownLayout{ 0x2ea78f2c, 0x4745, 0x46e5, { 0x95, 0x35, 0x20, 0x11, 0x31, 0xd0, 0xf8, 0x29 } };
+		constexpr GUID kCrownTrees{ 0x6d0c3f5e, 0x9a1b, 0x4c7e, { 0x8f, 0x23, 0x5b, 0x4a, 0x71, 0xd9, 0x0e, 0x62 } };
 		constexpr GUID kModdedCrownWeights{ 0xb9751a74, 0xcee3, 0x4706, { 0xb8, 0xd5, 0x38, 0xef, 0xea, 0x61, 0x46, 0xe5 } };
 		// Bend data of a shape not drawn for this many game seconds is freed
 		constexpr float kEvictSeconds = 60.0f;
@@ -336,6 +337,89 @@ namespace TreeShapes
 			return best;
 		}
 
+		// Registers a crown's trees for the segments of its block, once per shape. A rebuild that finds a different
+		// card updates them, so the segments follow the same card as their crown. Returns whether anything changed.
+		bool RegisterCrownTrees(BendWeights::Block& a_block, const void* a_shape, std::span<const BendWeights::CrownTreeRecord> a_trees)
+		{
+			const auto [registered, newShape] = a_block.treesOfShape.try_emplace(a_shape);
+			bool changed = false;
+			if (newShape) {
+				for (const auto& record : a_trees) {
+					const int index = static_cast<int>(a_block.trees.size());
+					a_block.treeGrid[CellKey(CellOf(record.crown.x), CellOf(record.crown.y))].push_back(index);
+					a_block.trees.push_back(record.crown);
+					registered->second.emplace_back(record.root, index);
+					changed = true;
+				}
+				return changed;
+			}
+			std::unordered_map<uint32_t, const BendWeights::CrownTree*> byRoot;
+			byRoot.reserve(a_trees.size());
+			for (const auto& record : a_trees)
+				byRoot.emplace(record.root, &record.crown);
+			for (const auto& [root, index] : registered->second) {
+				const auto it = byRoot.find(root);
+				if (it == byRoot.end())
+					continue;
+				auto& stored = a_block.trees[index];
+				// The same shape rebuilds the same trees; another shape that reused a freed vertex buffer
+				// address does not, and must not change the old shape's trees
+				if (stored.x != it->second->x || stored.y != it->second->y)
+					continue;
+				if (stored.card != it->second->card) {
+					stored.card = it->second->card;
+					changed = true;
+				}
+			}
+			return changed;
+		}
+
+		// A cached grouped crown registers its trees as a build would: the cards they follow come from the block
+		bool ReplayCrownTrees(BendWeights::Block& a_block, const void* a_shape, float a_worldScale, std::vector<BendWeights::CrownTreeRecord>& a_trees)
+		{
+			const float crownRadius = kCrownRadius * 4.0f / std::max(a_worldScale, 0.01f);
+			bool orderSensitive = false;
+			for (auto& record : a_trees) {
+				auto& crown = record.crown;
+				crown.card = -1;
+				if (const auto* card = NearestCardWithin(a_block, crown.x, crown.y, std::clamp(crown.radius, 0.3f * crownRadius, 1.2f * crownRadius), orderSensitive))
+					crown.card = static_cast<int>(card - a_block.cards.data());
+			}
+			return RegisterCrownTrees(a_block, a_shape, a_trees);
+		}
+
+		static_assert(std::is_trivially_copyable_v<BendWeights::CrownTreeRecord>);
+
+		// The private data is a count followed by that many records
+		bool WriteCrownTrees(ID3D11ShaderResourceView* a_srv, const std::vector<BendWeights::CrownTreeRecord>& a_trees)
+		{
+			std::vector<uint8_t> bytes(sizeof(uint32_t) + a_trees.size() * sizeof(BendWeights::CrownTreeRecord));
+			const auto count = static_cast<uint32_t>(a_trees.size());
+			std::memcpy(bytes.data(), &count, sizeof(count));
+			if (!a_trees.empty())
+				std::memcpy(bytes.data() + sizeof(count), a_trees.data(), a_trees.size() * sizeof(BendWeights::CrownTreeRecord));
+			return SUCCEEDED(a_srv->SetPrivateData(kCrownTrees, static_cast<UINT>(bytes.size()), bytes.data()));
+		}
+
+		bool ReadCrownTrees(ID3D11ShaderResourceView* a_srv, std::vector<BendWeights::CrownTreeRecord>& a_trees)
+		{
+			UINT size = 0;
+			const HRESULT sized = a_srv->GetPrivateData(kCrownTrees, &size, nullptr);
+			if ((FAILED(sized) && sized != DXGI_ERROR_MORE_DATA) || size < sizeof(uint32_t))
+				return false;
+			std::vector<uint8_t> bytes(size);
+			if (FAILED(a_srv->GetPrivateData(kCrownTrees, &size, bytes.data())) || size != bytes.size())
+				return false;
+			uint32_t count = 0;
+			std::memcpy(&count, bytes.data(), sizeof(count));
+			if (size != sizeof(count) + static_cast<size_t>(count) * sizeof(BendWeights::CrownTreeRecord))
+				return false;
+			a_trees.resize(count);
+			if (count)
+				std::memcpy(a_trees.data(), bytes.data() + sizeof(count), static_cast<size_t>(count) * sizeof(BendWeights::CrownTreeRecord));
+			return true;
+		}
+
 		struct QuadBounds
 		{
 			float base = FLT_MAX, top = -FLT_MAX, cx = 0.0f, cy = 0.0f;
@@ -515,7 +599,7 @@ namespace TreeShapes
 		entry.blockKey = job.blockKey;
 		// An independent crown's layout needs no block cards, so its cached view is bound before any build
 		if (job.independent) {
-			if (auto cached = CachedCrown(job, nullptr)) {
+			if (auto cached = CachedCrown(job, nullptr, false)) {
 				entry.srv = std::move(cached);
 				const auto generation = blockGenerations.find(entry.blockKey);
 				entry.generation = generation == blockGenerations.end() ? 0u : generation->second;
@@ -553,13 +637,18 @@ namespace TreeShapes
 
 		const bool registerOnly = a_job.registerOnly;
 		const bool blockGroupedCrown = (a_job.treeShapeName || a_job.treeModSupport) && worldScale < kFarRingScale && indices && !allQuads;
-		const bool cacheCrown = a_job.kind == Kind::Crown && a_job.treeModSupport && !blockGroupedCrown;
+		const bool cacheCrown = a_job.kind == Kind::Crown && a_job.treeModSupport;
 		bool orderSensitive = false;
+		std::vector<BendWeights::CrownTreeRecord> crownTrees;
 		if (cacheCrown) {
-			if (auto cached = CachedCrown(a_job, a_job.independent ? nullptr : &block)) {
-				result.srv = std::move(cached);
-				followsBlock = !a_job.independent;
-				return finish();
+			if (auto cached = CachedCrown(a_job, a_job.independent ? nullptr : &block, blockGroupedCrown)) {
+				if (!blockGroupedCrown || ReadCrownTrees(cached.get(), crownTrees)) {
+					if (blockGroupedCrown && ReplayCrownTrees(block, vertices.vertexBuffer, worldScale, crownTrees))
+						++block.generation;
+					result.srv = std::move(cached);
+					followsBlock = !a_job.independent;
+					return finish();
+				}
 			}
 		}
 
@@ -681,16 +770,25 @@ namespace TreeShapes
 					const auto q = GetQuadBounds(vertices, c);
 					AddCard(block, { q.cx, q.cy, q.base, q.top }, worldScale);
 				}
+				const auto firstSegment = block.segments.size();
 				for (const auto& segment : segments) {
 					block.segmentGrid[CellKey(CellOf(segment.x), CellOf(segment.y))].push_back(static_cast<int>(block.segments.size()));
 					block.segments.push_back(segment);
 				}
 				if (a_job.treeModSupport) {
 					const auto added = std::span(block.cards).subspan(registration->second);
-					const auto hash = Util::ContentHash::HashBytes(added.data(), added.size_bytes());
-					block.orderedSignature = Util::ContentHash::CombineHashes(block.orderedSignature, hash);
-					block.unorderedSignature.high += hash.high;
-					block.unorderedSignature.low += hash.low;
+					if (!added.empty()) {
+						const auto hash = Util::ContentHash::HashBytes(added.data(), added.size_bytes());
+						block.orderedSignature = Util::ContentHash::CombineHashes(block.orderedSignature, hash);
+						block.unorderedSignature.high += hash.high;
+						block.unorderedSignature.low += hash.low;
+					}
+					const auto addedSegments = std::span(block.segments).subspan(firstSegment);
+					if (!addedSegments.empty()) {
+						const auto segmentHash = Util::ContentHash::HashBytes(addedSegments.data(), addedSegments.size_bytes());
+						block.segmentSignature.high += segmentHash.high;
+						block.segmentSignature.low += segmentHash.low;
+					}
 				}
 			}
 			// Segments wait for the crowns of their block
@@ -918,37 +1016,12 @@ namespace TreeShapes
 					tree.scale = TreeScaleAt(crown.x, crown.y, crown.top - tree.ground, worldScale);
 				}
 			}
-			// Each crown registers its trees for the trunk segments of this block once per shape. A rebuild that
-			// finds a different card updates them, so the segments follow the same card as their crown.
-			const auto [registered, newShape] = block.treesOfShape.try_emplace(vertices.vertexBuffer);
-			bool changed = false;
-			if (newShape) {
-				for (const auto& [root, tree] : trees) {
-					if (tree.tooWide)
-						continue;
-					const int index = static_cast<int>(block.trees.size());
-					block.treeGrid[CellKey(CellOf(tree.crown.x), CellOf(tree.crown.y))].push_back(index);
-					block.trees.push_back(tree.crown);
-					registered->second.emplace_back(root, index);
-					changed = true;
-				}
-			} else {
-				for (const auto& [root, index] : registered->second) {
-					const auto it = trees.find(root);
-					if (it == trees.end() || it->second.tooWide)
-						continue;
-					auto& stored = block.trees[index];
-					// The same shape rebuilds the same trees; another shape that reused a freed vertex buffer
-					// address does not, and must not change the old shape's trees
-					if (stored.x != it->second.crown.x || stored.y != it->second.crown.y)
-						continue;
-					if (stored.card != it->second.crown.card) {
-						stored.card = it->second.crown.card;
-						changed = true;
-					}
-				}
+			crownTrees.reserve(trees.size());
+			for (const auto& [root, tree] : trees) {
+				if (!tree.tooWide)
+					crownTrees.push_back({ root, tree.crown });
 			}
-			if (changed)
+			if (RegisterCrownTrees(block, vertices.vertexBuffer, crownTrees))
 				++block.generation;
 			// Trunk cards and segments drawn later can change the trees' cards and feet. Cards are only ever added,
 			// so the rebuilds settle once the block's trunk shapes are in.
@@ -1122,9 +1195,10 @@ namespace TreeShapes
 			return finish();
 		}
 		Util::SetResourceName(result.srv.get(), "TreeWind::BendWeights SRV");
-		if (cacheCrown) {
-			const auto layout = CrownLayoutFor(a_job, a_job.independent ? nullptr : &block, orderSensitive);
-			if (SUCCEEDED(result.srv->SetPrivateData(kCrownLayout, sizeof(layout), &layout)))
+		// A grouped crown built before any trunk of its block drew has nothing to bend from, so it keeps a streamed view
+		if (cacheCrown && !(blockGroupedCrown && block.cards.empty() && block.segments.empty())) {
+			const auto layout = CrownLayoutFor(a_job, a_job.independent ? nullptr : &block, orderSensitive, blockGroupedCrown);
+			if ((!blockGroupedCrown || WriteCrownTrees(result.srv.get(), crownTrees)) && SUCCEEDED(result.srv->SetPrivateData(kCrownLayout, sizeof(layout), &layout)))
 				a_job.vertexBufferObject->SetPrivateDataInterface(kModdedCrownWeights, result.srv.get());
 		}
 		return finish();
@@ -1202,18 +1276,22 @@ namespace TreeShapes
 		}
 	}
 
-	BendWeights::CrownLayout BendWeights::CrownLayoutFor(const Job& a_job, const Block* a_block, bool a_orderSensitive) const
+	BendWeights::CrownLayout BendWeights::CrownLayoutFor(const Job& a_job, const Block* a_block, bool a_orderSensitive, bool a_grouped) const
 	{
-		Util::ContentHash::Hash128 cards{};
-		size_t cardCount = 0;
+		Util::ContentHash::Hash128 cards{}, segments{};
+		size_t cardCount = 0, segmentCount = 0;
 		if (a_block) {
 			cards = a_orderSensitive ? a_block->orderedSignature : a_block->unorderedSignature;
 			cardCount = a_block->cards.size();
+			if (a_grouped) {
+				segments = a_block->segmentSignature;
+				segmentCount = a_block->segments.size();
+			}
 		}
-		return CrownLayout{ cards, a_job.cpuVertices, a_job.cpuIndices, static_cast<uint32_t>(a_job.positions.size()), a_job.triangleCount, a_job.worldScale, a_job.independent, a_orderSensitive, cardCount };
+		return CrownLayout{ cards, segments, a_job.cpuVertices, a_job.cpuIndices, static_cast<uint32_t>(a_job.positions.size()), a_job.triangleCount, a_job.worldScale, a_job.independent, a_grouped, a_orderSensitive, cardCount, segmentCount };
 	}
 
-	winrt::com_ptr<ID3D11ShaderResourceView> BendWeights::CachedCrown(const Job& a_job, const Block* a_block) const
+	winrt::com_ptr<ID3D11ShaderResourceView> BendWeights::CachedCrown(const Job& a_job, const Block* a_block, bool a_grouped) const
 	{
 		winrt::com_ptr<ID3D11ShaderResourceView> srv;
 		UINT size = sizeof(ID3D11ShaderResourceView*);
@@ -1221,7 +1299,7 @@ namespace TreeShapes
 			return nullptr;
 		CrownLayout layout{};
 		size = sizeof(layout);
-		if (FAILED(srv->GetPrivateData(kCrownLayout, &size, &layout)) || layout != CrownLayoutFor(a_job, a_block, layout.orderSensitive))
+		if (FAILED(srv->GetPrivateData(kCrownLayout, &size, &layout)) || layout != CrownLayoutFor(a_job, a_block, layout.orderSensitive, a_grouped))
 			return nullptr;
 		return srv;
 	}
