@@ -324,6 +324,7 @@ try {
 			std::vector<const SettingEntry*> entries;
 		};
 		std::map<std::pair<std::filesystem::path, std::string>, PresetFile> files;
+		std::deque<SettingEntry> linkedEntries;
 
 		const auto bakeContext = [&](const SceneContextId& context, const std::vector<SettingEntry>& sourceEntries,
 									 const std::filesystem::path& allowedRoot, const std::filesystem::path& baseDir,
@@ -332,11 +333,19 @@ try {
 			for (const auto& [identity, entry] : BuildEffectiveContextEntries(sourceEntries, context, true, info.sceneSource)) {
 				if (info.selectedSceneSettings && !info.selectedSceneSettings->contains(GetSceneExportKey(context, *entry)))
 					continue;
-				auto& file = files[{ directory, identity.featureShortName }];
+				const auto* authored = entry;
+				if (entry->neutralSetting) {
+					auto& source = linkedEntries.emplace_back(*entry);
+					source.featureShortName = entry->neutralSetting->featureShortName;
+					source.settingPath = entry->neutralSetting->settingPath;
+					source.settingKey = entry->neutralSetting->settingKey;
+					authored = &source;
+				}
+				auto& file = files[{ directory, authored->featureShortName }];
 				file.allowedRoot = allowedRoot;
 				file.typeDescription = GetOverwriteTypeDescription(sceneLabel, context.period);
 				file.extraMetadata = extraMetadata;
-				file.entries.push_back(entry);
+				file.entries.push_back(authored);
 			}
 		};
 

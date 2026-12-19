@@ -486,6 +486,23 @@ SceneSettingsManager::SettingAddress SceneSettingsManager::GetEntryAddress(const
 	return { entry.featureShortName, entry.settingPath, entry.settingKey };
 }
 
+/** @brief Implicit factors share the owner's pause, period, deletion and transition. */
+void SceneSettingsManager::VisitEntryValues(const SettingEntry& entry, auto&& visit, std::span<const SettingEntry> layer) const
+{
+	visit(GetEntryAddress(entry), false);
+	const auto* neutral = entry.neutralSetting;
+	if (!neutral && entry.deleted && entry.source == EntrySource::User) {
+		const auto hidden = std::ranges::find_if(layer, [&](const SettingEntry& candidate) {
+			return candidate.neutralSetting && candidate.source == EntrySource::Overwrite && candidate.period == entry.period &&
+			       IsSameSetting(candidate, entry.featureShortName, entry.settingPath, entry.settingKey) && IsEntryActive(candidate);
+		});
+		if (hidden != layer.end())
+			neutral = hidden->neutralSetting;
+	}
+	if (neutral)
+		visit(*neutral, true);
+}
+
 bool SceneSettingsManager::IsResolvableEntry(const SettingEntry& entry, SceneType type) const
 {
 	// A per-period entry blends across periods, so it has to be a transitionable float whatever its layer.
@@ -533,11 +550,12 @@ SceneSettingsManager::ResolvedSettingMap& SceneSettingsManager::BuildResolvedSet
 		value = nullptr;
 
 	std::vector<SettingAddress> requiredBaselines;
-	const auto collectBaselines = [&](const std::vector<SettingEntry>& sourceEntries, SceneType type) {
-		for (const auto& entry : sourceEntries)
-			if (IsResolvableEntry(entry, type))
-				if (auto address = GetEntryAddress(entry); !baselineSettings.contains(address))
-					requiredBaselines.push_back(std::move(address));
+	const auto collectBaseline = [&](const SettingEntry& source, SceneType type) {
+		if (IsResolvableEntry(source, type))
+			VisitEntryValues(source, [&](const SettingAddress& address, bool) {
+				if (!baselineSettings.contains(address))
+					requiredBaselines.push_back(address);
+			});
 	};
 	const auto collectGroupedBaselines = [&](const PeriodSettingMap& values) {
 		for (const auto& [address, _] : values)
@@ -548,7 +566,8 @@ SceneSettingsManager::ResolvedSettingMap& SceneSettingsManager::BuildResolvedSet
 	const PeriodSettingMap* timeOfDayValues = nullptr;
 	const auto& weather = blendSnapshot.weather;
 	if (interior) {
-		collectBaselines(GetEntries(SceneType::InteriorOnly), SceneType::InteriorOnly);
+		for (const auto& entry : GetEntries(SceneType::InteriorOnly))
+			collectBaseline(entry, SceneType::InteriorOnly);
 	} else {
 		timeOfDayValues = &BuildTimeOfDayValueGroups();
 		collectGroupedBaselines(*timeOfDayValues);
@@ -565,10 +584,8 @@ SceneSettingsManager::ResolvedSettingMap& SceneSettingsManager::BuildResolvedSet
 			if (!config)
 				continue;
 			for (const auto& entry : config->entries)
-				if (config->IsPeriodActive(entry.period) &&
-					IsResolvableEntry(entry, SceneType::Location))
-					if (auto address = GetEntryAddress(entry); !baselineSettings.contains(address))
-						requiredBaselines.push_back(std::move(address));
+				if (config->IsPeriodActive(entry.period))
+					collectBaseline(entry, SceneType::Location);
 		}
 	}
 	std::sort(requiredBaselines.begin(), requiredBaselines.end());
@@ -834,24 +851,26 @@ void SceneSettingsManager::CollectPeriodValueGroups(
 		// A flat entry stands for every period at once.
 		const int firstPeriod = flat ? 0 : periodIndex;
 		const int lastPeriod = flat ? kPeriodCount : periodIndex + 1;
-		// A tombstone clears its periods rather than filling them, so the layer beneath shows through.
-		if (entry.deleted) {
-			if (auto valuesIt = values.find(GetEntryAddress(entry)); valuesIt != values.end())
-				for (int slot = firstPeriod; slot < lastPeriod; ++slot)
-					valuesIt->second[slot].reset();
-			return;
-		}
-		if (!IsResolvableEntry(entry, type))
-			return;
-		const auto value = ClampToControlRange(entry);
-		if (!SceneBlend::IsBlendable(value))
-			return;
-		const auto address = GetEntryAddress(entry);
-		if (transitionDurations)
-			RecordLocationTransitionDuration(entry, address, *transitionDurations);
-		auto& periodValues = values[address];
-		for (int slot = firstPeriod; slot < lastPeriod; ++slot)
-			periodValues[slot].emplace(value);
+		VisitEntryValues(entry, [&](const SettingAddress& address, bool neutral) {
+			// A tombstone clears its periods rather than filling them, so the layer beneath shows through.
+			if (entry.deleted) {
+				if (transitionDurations)
+					RecordLocationTransitionDuration(entry, address, *transitionDurations);
+				if (auto valuesIt = values.find(address); valuesIt != values.end())
+					for (int slot = firstPeriod; slot < lastPeriod; ++slot)
+						valuesIt->second[slot].reset();
+				return;
+			}
+			if (!IsResolvableEntry(entry, type))
+				return;
+			const auto value = neutral ? json(1.0) : ClampToControlRange(entry);
+			if (!SceneBlend::IsBlendable(value))
+				return;
+			if (transitionDurations)
+				RecordLocationTransitionDuration(entry, address, *transitionDurations);
+			auto& periodValues = values[address];
+			for (int slot = firstPeriod; slot < lastPeriod; ++slot)
+				periodValues[slot].emplace(value); }, sourceEntries);
 	});
 }
 
@@ -968,10 +987,7 @@ void SceneSettingsManager::ResolveLocationLink(const std::vector<SettingEntry>& 
 		std::erase_if(periodValues, [&](const auto& item) { return resolved.contains(item.first); });
 		return;
 	}
-	for (const auto& entry : linkEntries) {
-		if (entry.period == TimeOfDayPeriod::Count || !IsResolvableEntry(entry, SceneType::Location))
-			continue;
-		auto address = GetEntryAddress(entry);
+	const auto seedPeriods = [&](const SettingAddress& address, bool) {
 		// A broader flat value is what this link's unset periods keep.
 		if (auto flatIt = resolved.find(address); flatIt != resolved.end()) {
 			auto baselineIt = baselineSettings.find(address);
@@ -982,7 +998,10 @@ void SceneSettingsManager::ResolveLocationLink(const std::vector<SettingEntry>& 
 				periodValues[address].fill(std::optional<json>{ std::in_place, *seed });
 			resolved.erase(flatIt);
 		}
-	}
+	};
+	for (const auto& entry : linkEntries)
+		if (entry.period != TimeOfDayPeriod::Count && IsResolvableEntry(entry, SceneType::Location))
+			VisitEntryValues(entry, seedPeriods);
 	CollectPeriodValueGroups(linkEntries, true, SceneType::Location, periodValues, transitionDurations);
 }
 
@@ -1028,16 +1047,16 @@ void SceneSettingsManager::OverlayAllEntries(ResolvedSettingMap& resolved, const
 		if (entry.period != TimeOfDayPeriod::Count || !IsEntryActive(entry) ||
 			!IsSettingAllowedForType(type, entry.featureShortName, entry.settingPath, entry.settingKey))
 			return;
-		auto address = GetEntryAddress(entry);
-		if (!baselineSettings.contains(address))
-			return;
-		if (transitionDurations)
-			RecordLocationTransitionDuration(entry, address, *transitionDurations);
-		// A tombstone empties the address in this layer, so whatever resolved beneath it shows through.
-		if (entry.deleted)
-			resolved.erase(address);
-		else
-			resolved[std::move(address)] = ClampToControlRange(entry);
+		VisitEntryValues(entry, [&](const SettingAddress& address, bool neutral) {
+			if (!baselineSettings.contains(address))
+				return;
+			if (transitionDurations)
+				RecordLocationTransitionDuration(entry, address, *transitionDurations);
+			// A tombstone empties the address in this layer, so whatever resolved beneath it shows through.
+			if (entry.deleted)
+				resolved.erase(address);
+			else
+				resolved[address] = neutral ? json(1.0) : ClampToControlRange(entry); }, sourceEntries);
 	});
 }
 
