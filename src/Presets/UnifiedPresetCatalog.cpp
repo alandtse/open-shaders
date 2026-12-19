@@ -50,9 +50,9 @@ namespace
 
 	using Util::ToLower;
 
-	constexpr const char* kPipelineKey = "pipeline";
 	constexpr const char* kPipelineRevisionKey = "pipelineRevision";
 	using PresetActivation::IsDefaultPackId;
+	using PresetActivation::kPipelineKey;
 
 	/** @brief The Effects 11 preset id a pack switches to, read off the form of its id. */
 
@@ -776,6 +776,12 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 		sceneFootprints[pack.id] = footprint;
 		candidates.push_back({ pack.id, std::move(footprint) });
 	}
+	PresetActivation::PrioritizePipelineBaselines(baselinePackOrder, preservedState, automatic, [&](const auto& id) {
+		if (const auto scene = sceneFootprints.find(id); scene != sceneFootprints.end())
+			return scene->second.contains(kPipelineKey);
+		const auto* pack = FindPack(id);
+		return pack && pack->hasBaselinePipelineSettings;
+	});
 	const auto disabled = PresetState::ReadIds(preservedState, "disabledScenePackIds");
 	const auto preferred = PresetActivation::UpdateScenePackOrder(preservedState, sceneFootprints, enabledScenePackIds);
 	const auto selection = PresetActivation::Select(std::move(candidates), enabledScenePackIds, disabled, automatic, preferred, returning);

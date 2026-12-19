@@ -9,6 +9,7 @@ namespace PresetActivation
 {
 	using Footprint = std::map<std::string, nlohmann::json>;
 	inline constexpr const char* kDefaultAlternative = "exclusive/default-pack";
+	inline constexpr const char* kPipelineKey = "pipeline";
 
 	struct Candidate
 	{
@@ -52,7 +53,14 @@ namespace PresetActivation
 	inline void MarkPipeline(Footprint& footprint, bool usesEffects11, bool hasPostProcessing)
 	{
 		if (usesEffects11 || hasPostProcessing)
-			footprint["pipeline"] = usesEffects11 ? "E11" : "CS";
+			footprint[kPipelineKey] = usesEffects11 ? "E11" : "CS";
+	}
+
+	/** @brief Applies pipeline presets last so their Base Settings win unless the user set the order. */
+	inline void PrioritizePipelineBaselines(std::span<std::string> order, const nlohmann::json& state, bool automatic, auto hasPipeline)
+	{
+		if (automatic && state.value("baseSettingsOrderCustomized", nlohmann::json(false)) != true)
+			std::ranges::stable_partition(order, [&](const auto& id) { return IsDefaultPackId(id) || !hasPipeline(id); });
 	}
 
 	/** @brief Combines enabled pack defaults before applying the active pack's saved handoffs. */
@@ -97,7 +105,7 @@ namespace PresetActivation
 		}
 	}
 
-	/** @brief Places newly installed scenes ahead of prior choices, preserving the current selection on upgrade. */
+	/** @brief Prefer new or enabled pipeline presets without promoting a previously rejected conflict. */
 	inline std::vector<std::string> UpdateScenePackOrder(nlohmann::json& state, const std::map<std::string, Footprint>& installed,
 		std::span<const std::string> enabled)
 	{
@@ -113,6 +121,11 @@ namespace PresetActivation
 			if (!std::ranges::contains(order, id))
 				added.push_back(id);
 		order.insert(migrating ? order.end() : order.begin(), added.begin(), added.end());
+		std::ranges::stable_partition(order, [&](const auto& id) {
+			const auto pack = installed.find(id);
+			return pack != installed.end() && pack->second.contains(kPipelineKey) &&
+			       (std::ranges::contains(added, id) || std::ranges::contains(enabled, id));
+		});
 		state[PresetState::kScenePackOrderKey] = order;
 		state.erase(PresetState::kPreferredScenePacksKey);
 		return order;
