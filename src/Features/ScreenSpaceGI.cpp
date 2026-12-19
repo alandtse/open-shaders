@@ -1227,6 +1227,9 @@ void ScreenSpaceGI::DrawSSGI()
 
 		inputAoTexIdx = !inputAoTexIdx;
 		inputGITexIdx = !inputGITexIdx;
+		// Upsample writes full-res IL into the other buffer, so the next frame's history must stay on this one.
+		if (runILPath)
+			lastFrameGITexIdx = inputGITexIdx;
 	}
 
 	// upsample

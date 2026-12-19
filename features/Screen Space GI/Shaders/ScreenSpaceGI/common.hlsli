@@ -22,6 +22,7 @@
 
 #include "Common/Math.hlsli"
 #include "Common/SharedData.hlsli"
+#include "ScreenSpaceGI/PositionReconstruction.hlsli"
 
 cbuffer SSGICB : register(b1)
 {
@@ -132,6 +133,19 @@ float3 ScreenToViewPosition(const float2 screenPos, const float viewspaceDepth, 
 	ret.xy = (_mul * screenPos.xy + _add) * viewspaceDepth;
 	ret.z = viewspaceDepth;
 	return ret;
+}
+
+// Same as ScreenToViewPosition, but with the true per-eye scale for eye-local screen positions in VR
+float3 ScreenToViewPositionEyeLocal(const float2 screenPos, const float viewspaceDepth, const uint eyeIndex)
+{
+	const float2 _mul = eyeIndex == 0 ? NDCToViewMul.xy : NDCToViewMul.zw;
+	const float2 _add = eyeIndex == 0 ? NDCToViewAdd.xy : NDCToViewAdd.zw;
+#ifdef VR
+	const bool sideBySideScaled = true;
+#else
+	const bool sideBySideScaled = false;
+#endif
+	return SSGIPosition::ScreenToViewEyeLocal(screenPos, viewspaceDepth, _mul, _add, sideBySideScaled);
 }
 
 float ScreenToViewDepth(const float screenDepth)
