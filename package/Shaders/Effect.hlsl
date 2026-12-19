@@ -1533,12 +1533,12 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	psout.Albedo = float4(auxiliaryColor, finalColor.w);
 	psout.Reflectance = float4(auxiliaryColor, finalColor.w);
 	psout.Masks = float4(Color::RGBToLuminance(auxiliaryColor).xxx, finalColor.w);
-	// Masks2.x holds 1 - AO and gets the multiplicative blend too: write the value that leaves it unchanged, as the
-	// color is for an untinted decal (1 under src * dst, alpha under the decal's src * dst + dst * (1 - alpha)).
+	// Masks2.x (1 - AO) and .y (neural category) take the multiplicative blend too: write what leaves each unchanged (1 under
+	// src * dst, alpha under the decal's src * dst + dst * (1 - alpha)); a zero in y would clear the category.
 #			if defined(MULTBLEND_DECAL)
-	psout.Masks2 = float4(finalColor.w, 0, 0, finalColor.w);
+	psout.Masks2 = float4(finalColor.w, finalColor.w, 0, finalColor.w);
 #			else
-	psout.Masks2 = float4(1, 0, 0, finalColor.w);
+	psout.Masks2 = float4(1, 1, 0, finalColor.w);
 #			endif
 #		else
 	psout.Albedo = float4(auxiliaryColor * !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject), finalColor.w);
