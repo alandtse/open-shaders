@@ -1369,8 +1369,9 @@ bool SnowDeformation::IsActiveContext() const
 	if (!loaded || !settings.Enabled || !globals::shaderCache->IsEnabled())
 		return false;
 	auto player = globals::game::player;
-	if (!player || !player->Is3DLoaded() || Util::IsInterior())
+	if (!player || !player->Is3DLoaded())
 		return false;
+	// No-sky worldspaces such as Blackreach still have exterior LAND cells.
 	auto cell = player->GetParentCell();
 	return cell && !cell->IsInteriorCell() && player->GetWorldspace();
 }
@@ -1378,7 +1379,7 @@ bool SnowDeformation::IsActiveContext() const
 bool SnowDeformation::IsSnowCoverActive() const
 {
 	const auto& snowCover = globals::features::snowCover;
-	return settings.UseSnowCover && snowCover.loaded && snowCover.wsettings.EnableSnowCover && snowCover.views[6];
+	return settings.UseSnowCover && snowCover.loaded && snowCover.wsettings.EnableSnowCover && snowCover.views[6] && !Util::IsInterior();
 }
 
 void SnowDeformation::ClearLevel(Level& a_level)
@@ -3476,8 +3477,9 @@ void SnowDeformation::UpdateField()
 
 	const bool paused = globals::game::ui && globals::game::ui->GameIsPaused();
 	const float deltaTime = paused ? 0.0f : std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
+	const bool useWeather = !Util::IsInterior();
 	float snowfall = 0.0f;
-	if (auto sky = globals::game::sky; sky && sky->currentWeather) {
+	if (auto sky = globals::game::sky; useWeather && sky && sky->currentWeather) {
 		const auto snows = [](const RE::TESWeather* a_weather) { return a_weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kSnow); };
 		const bool currentSnows = snows(sky->currentWeather);
 		snowfall = SnowDeformationMath::BlendSnowfall(sky->lastWeather ? snows(sky->lastWeather) : currentSnows, currentSnows, sky->currentWeatherPct);
@@ -3485,7 +3487,7 @@ void SnowDeformation::UpdateField()
 	const float keepPerSecond = SnowDeformationMath::KeepPerSecond(std::clamp(settings.Lifetime, 10.0f, 1800.0f), kSnowfallRefill, snowfall);
 	const float snowDecay = deltaTime > 0.0f ? std::pow(keepPerSecond, deltaTime) : 1.0f;
 	float rainfall = 0.0f;
-	if (auto sky = globals::game::sky; sky && sky->currentWeather) {
+	if (auto sky = globals::game::sky; useWeather && sky && sky->currentWeather) {
 		const auto rains = [](const RE::TESWeather* weather) { return weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kRainy) ? 1.0f : 0.0f; };
 		const float current = rains(sky->currentWeather);
 		rainfall = sky->lastWeather ? std::lerp(rains(sky->lastWeather), current, std::clamp(sky->currentWeatherPct, 0.0f, 1.0f)) : current;
@@ -3558,7 +3560,7 @@ void SnowDeformation::UpdateField()
 
 void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a_worldspace)
 {
-	const float height = std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight);
+	const float height = Util::IsInterior() ? 0.0f : std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight);
 	const bool wasActive = blanketActive;
 	const float lastHeight = blanketHeight;
 	blanketModeChanged = (lastHeight > 0.0f) != (height > 0.0f);
