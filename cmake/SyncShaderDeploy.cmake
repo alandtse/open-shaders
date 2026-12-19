@@ -27,7 +27,6 @@ endif()
 file(MAKE_DIRECTORY "${DST_DIR}")
 
 file(GLOB_RECURSE _src_files LIST_DIRECTORIES FALSE "${SRC_DIR}/*")
-# Publish extracted LLF dependencies before their existing wrapper can trigger hot reload.
 set(_llf_dependencies)
 foreach(_src IN LISTS _src_files)
     file(RELATIVE_PATH _rel "${SRC_DIR}" "${_src}")

@@ -922,7 +922,6 @@ namespace DX12
 
 		void RequestEngine(std::atomic<bool>& pending, EngineOperation operation)
 		{
-			// The latch is lossless even when the shared mailbox is full.
 			if (pending.exchange(true, std::memory_order_acq_rel))
 				return;
 			const EngineRequest request{ { .owner = engineOwner, .phase = EnginePhase::Game, .operation = operation } };

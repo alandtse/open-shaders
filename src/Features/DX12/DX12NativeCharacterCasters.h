@@ -1484,7 +1484,6 @@ namespace DX12Native
 				input.result = std::move(next);
 				input.failure.clear();
 			} catch (const std::exception& e) {
-				// A failed recording may leave the reused command list open. The old GPU work has retired; discard that slot rather than reset it again.
 				if (reusedUnsubmitted && selected)
 					selected->reset();
 				input.failure = e.what();

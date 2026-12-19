@@ -74,7 +74,6 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		std::array<std::shared_ptr<Slot>, 3> slots;
 		std::shared_ptr<Slot> building;
-		// Capture fence and completion flag per submission to prevent late callbacks from affecting reused slots.
 		struct Submission
 		{
 			std::shared_ptr<Slot> slot;
@@ -276,7 +275,6 @@ namespace DX12Native
 					deviceRemovals.fetch_add(1, std::memory_order_relaxed);
 					return {};
 				}
-				// Supersede spatial generations only between completed GPU batches.
 				if (building && building->membership != membership) {
 					building.reset();
 					inProgress.store(false, std::memory_order_release);
