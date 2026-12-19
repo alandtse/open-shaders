@@ -22,6 +22,7 @@
 #include "Features/ExtendedTranslucency.h"
 #include "Features/FoliageLighting.h"
 #include "Features/FurShells.h"
+#include "Features/GPUParticles.h"
 #include "Features/GrassCollision.h"
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
@@ -280,6 +281,7 @@ namespace
 			&globals::features::grassLighting,
 			&globals::features::grassCollision,
 			&globals::features::grassOptimizations,
+			&globals::features::gpuParticles,
 			&globals::features::screenSpaceShadows,
 			&globals::features::extendedMaterials,
 			&globals::features::wetnessEffects,
