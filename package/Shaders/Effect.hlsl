@@ -943,6 +943,10 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 }
 #	endif
 
+#	if defined(NIGHT_EYE)
+#		include "NightEye/NightEye.hlsli"
+#	endif
+
 PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 {
 	PS_OUTPUT psout = (PS_OUTPUT)0;
@@ -1350,6 +1354,9 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	}
 #	endif
 
+#	if defined(NIGHT_EYE)
+#		include "NightEye/EffectActor.hlsli"
+#	endif
 	float3 blendedColor = lightColor;
 	bool composeMedium = false;
 #	if !defined(DEFERRED) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
@@ -1467,6 +1474,9 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	}
 #	endif
 
+#	if defined(NIGHT_EYE)
+#		include "NightEye/EffectEyes.hlsli"
+#	endif
 	float4 finalColor = float4(blendedColor, alpha);
 #	if defined(MULTBLEND_DECAL)
 	finalColor.xyz *= alpha;
@@ -1536,6 +1546,9 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	psout.Masks2 = float4(0, NeuralRenderingCategory::Encode(NeuralRenderingCategory::None), 0, finalColor.w);
 #		else
 	psout.Albedo = float4(auxiliaryColor * !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject), finalColor.w);
+#			if defined(NIGHT_EYE)
+#				include "NightEye/EffectAlbedo.hlsli"
+#			endif
 	psout.Specular = float4(0, 0, 0, finalColor.w);
 	psout.Reflectance = float4(0, 0, 0, finalColor.w);
 	psout.Masks = float4(0, 0, 0, finalColor.w);

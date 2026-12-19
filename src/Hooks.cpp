@@ -28,6 +28,7 @@
 #include "Features/HDRDisplay.h"
 #include "Features/InteriorSun.h"
 #include "Features/LightLimitFix.h"
+#include "Features/NightEye.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/RainRefraction.h"
@@ -288,6 +289,8 @@ namespace LightingExtensions
 			globals::state->UpdateLightingShaderPermutation(pass);
 			func(shader, pass, renderFlags);
 			globals::deferred->BindForwardHairMasks();
+			if (globals::features::nightEye.loaded)
+				globals::features::nightEye.SetupGeometry(pass);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -303,6 +306,8 @@ namespace EffectExtensions
 			ExternalEmittance::UpdatePermutation(pass);
 			globals::state->UpdateEffectShaderPermutation(pass);
 			globals::state->permutationData.EffectRadius = pass->geometry->worldBound.radius;
+			if (globals::features::nightEye.loaded)
+				globals::features::nightEye.SetupGeometry(pass);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -559,6 +564,9 @@ namespace PostProcessingExtensions
 			auto* state = globals::state;
 			const bool previous = std::exchange(state->inScenePostProcessing, true);
 			func(a1, a2, a3, a4, a5);
+			// The finished scene is available only after the entire image-space pass.
+			// Tonemapping alone is too early: later postprocess passes may replace it.
+			globals::features::nightEye.OnWorldPostProcessed(a3);
 			state->inScenePostProcessing = previous;
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
