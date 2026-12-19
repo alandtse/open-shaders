@@ -412,6 +412,8 @@ private:
 		float landZ = 0.0f;
 		bool wantLand = false;
 		bool wantCap = false;
+		bool refine = false;
+		RE::FormID world = 0;
 	};
 
 	struct BlanketResult
@@ -423,6 +425,9 @@ private:
 		float cap = 1.0f;
 		bool hasLand = false;
 		bool hasCap = false;
+		uint32_t capInfo = 0;
+		RE::FormID world = 0;
+		float height = 0.0f;
 	};
 
 	static constexpr uint32_t kProbeLatency = 3;

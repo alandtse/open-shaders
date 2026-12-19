@@ -1,7 +1,10 @@
 #include "SnowDeformation.h"
 #include "EngineFixes/LandscapeSeamsFix.h"
+#include "Features/SnowMeshClearance.h"
+#include "Features/SnowTransport.h"
 #include "Utils/DebugSection.h"
 #include "Utils/LandscapeMaterialWeights.h"
+#include <bit>
 
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
@@ -163,7 +166,7 @@ namespace
 	constexpr float kMaxSink = 64.0f;
 	constexpr float kBlanketFadeStart = 3072.0f;
 	constexpr float kBlanketFadeEnd = 3968.0f;
-	constexpr float kBlanketSpacing = 32.0f;
+	constexpr float kBlanketSpacing = 16.0f;
 	constexpr uint32_t kBlanketLandBudget = 1024;
 	constexpr uint64_t kBlanketRetryFrames = 60;
 	constexpr int32_t kFlagFresh = 1;
@@ -468,7 +471,7 @@ namespace
 		return a_layer == RE::COL_LAYER::kCharController || a_layer == RE::COL_LAYER::kBiped || a_layer == RE::COL_LAYER::kBipedNoCC || a_layer == RE::COL_LAYER::kDeadBip;
 	}
 
-	float MeshCap(RE::TES* a_tes, float a_x, float a_y, float a_landZ, float a_height)
+	float MeshCap(RE::TES* a_tes, float a_x, float a_y, float a_landZ, float a_height, bool a_requireClear = false)
 	{
 		const float scale = RE::bhkWorld::GetWorldScale();
 		RE::bhkPickData pick{};
@@ -479,7 +482,9 @@ namespace
 		if (!pick.rayOutput.HasHit())
 			return 1.0f;
 		const auto layer = pick.rayOutput.rootCollidable->GetCollisionLayer();
-		if (IsActorLayer(layer) || layer == RE::COL_LAYER::kTerrain || layer == RE::COL_LAYER::kGround)
+		if (IsActorLayer(layer))
+			return a_requireClear ? 0.0f : 1.0f;
+		if (layer == RE::COL_LAYER::kTerrain || layer == RE::COL_LAYER::kGround)
 			return 1.0f;
 		const float above = a_height + kCapFloor - a_height * std::clamp(pick.rayOutput.hitFraction, 0.0f, 1.0f);
 		return std::clamp((above - kCapFloor - kCapClearance) / a_height, 0.0f, 1.0f);
@@ -1223,6 +1228,8 @@ void SnowDeformation::SetupResources()
 
 		desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		// The land survey keeps its original footprint. Each source cell supplies sixteen depth samples.
+		desc.Width = desc.Height = 4 * kBlanketTexels;
 		blanketTexture = new Texture2D(desc, "SnowDeformation::Blanket");
 		srvDesc.Format = desc.Format;
 		blanketTexture->CreateSRV(srvDesc);
@@ -1398,6 +1405,7 @@ void SnowDeformation::ClearLevel(Level& a_level)
 
 void SnowDeformation::ClearField()
 {
+	SnowTransport::clearRedistribution();
 	blanketTextureValid = false;
 	coverageDirty.store(true, std::memory_order_release);
 	for (auto& level : levels)
@@ -2085,6 +2093,8 @@ void SnowDeformation::MeasureBlanket()
 	results.reserve(blanketScratch.size());
 	for (const auto& request : blanketScratch) {
 		BlanketResult result{};
+		result.world = request.world;
+		result.height = height;
 		result.x = request.x;
 		result.y = request.y;
 		const RE::NiPoint3 centre(static_cast<float>(request.x) * kBlanketCell, static_cast<float>(request.y) * kBlanketCell, 0.0f);
@@ -2101,6 +2111,14 @@ void SnowDeformation::MeasureBlanket()
 		if (request.wantCap && landValid) {
 			result.hasCap = true;
 			result.cap = height > 0.0f ? MeshCap(tes, centre.x, centre.y, landZ, height) : 1.0f;
+			if (request.refine && result.cap < 1.0f) {
+				result.capInfo = SnowMeshClearance::CheckRing([&](int dx, int dy) {
+					const RE::NiPoint3 point(centre.x + dx * (kBlanketCell / 2), centre.y + dy * (kBlanketCell / 2), 0.0f);
+					float z = 0.0f;
+					return tes->GetLandHeight(point, z) && std::isfinite(z) &&
+					       MeshCap(tes, point.x, point.y, z, kMaxBlanketHeight, true) == 1.0f;
+				});
+			}
 		}
 		results.push_back(result);
 	}
@@ -3287,7 +3305,10 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 		const auto& readCentre = runBlanket ? blanketCentre : blanketTextureCentre;
 		updateParams.BlanketCell[0] = runBlanket ? blanketMinX : blanketTextureMinX;
 		updateParams.BlanketCell[1] = runBlanket ? blanketMinY : blanketTextureMinY;
-		updateParams.BlanketShape = { blanketHeight, blanketModeChanged ? 1.0f : 0.0f, 0.0f, 0.0f };
+		updateParams.BlanketCell[2] = std::bit_cast<int32_t>(SnowTransport::bankTransitionBlend());
+		updateParams.BlanketCell[3] = std::bit_cast<int32_t>(SnowTransport::bankShape());
+		auto* redistribution = runBlanket ? SnowTransport::redistributionView(windowWorldspace) : nullptr;
+		updateParams.BlanketShape = { blanketHeight, blanketModeChanged ? 1.0f : 0.0f, redistribution ? 1.f + SnowTransport::shoulderRounding() : 0.f, SnowTransport::bankRounding() };
 		constexpr float blanketFadeScale = -1.0f / (kBlanketFadeEnd - kBlanketFadeStart);
 		updateParams.BlanketFade = { static_cast<float>(static_cast<double>(readCentre.x) - originX), static_cast<float>(static_cast<double>(readCentre.y) - originY),
 			blanketFadeScale, 1.0f - kBlanketFadeStart * blanketFadeScale };
@@ -3314,18 +3335,20 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 				materialViews[i] = coverageTextures[i]->srv.get();
 		context->CSSetShaderResources(7, 3, materialViews);
 		if (runBlanket) {
-			ID3D11ShaderResourceView* resources[5] = { nullptr, snowMap, probes, nullptr, blanketLandTexture->srv.get() };
+			ID3D11ShaderResourceView* resources[5] = { nullptr, snowMap, probes, redistribution, blanketLandTexture->srv.get() };
 			ID3D11UnorderedAccessView* uav = blanketTexture->uav.get();
 			context->CSSetSamplers(0, 2, samplers);
 			context->CSSetShaderResources(0, 5, resources);
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			context->CSSetShader(blanketCS.get(), nullptr, 0);
-			context->Dispatch(kBlanketTexels / 8, kBlanketTexels / 8, 1);
+			context->Dispatch(kBlanketTexels / 4, kBlanketTexels / 4, 1);
 			blanketTextureCentre = blanketCentre;
 			blanketTextureMinX = blanketMinX;
 			blanketTextureMinY = blanketMinY;
 			blanketTextureValid = true;
 			++blanketTextureGeneration;
+			ID3D11ShaderResourceView* nullState = nullptr;
+			context->CSSetShaderResources(3, 1, &nullState);
 			ID3D11UnorderedAccessView* nullRaiseUAV = nullptr;
 			context->CSSetUnorderedAccessViews(0, 1, &nullRaiseUAV, nullptr);
 		}
@@ -3405,6 +3428,7 @@ void SnowDeformation::UpdateField()
 	const bool coverChanged = active && lastSnowCoverState != 0xFF && lastSnowCoverState != coverState;
 	lastSnowCoverState = active ? coverState : static_cast<uint8_t>(0xFF);
 	if (coverChanged) {
+		SnowTransport::clearRedistribution();
 		blanketTextureValid = false;
 		playerLayerProbe = {};
 		probeReadback.Reset();
@@ -3554,6 +3578,10 @@ void SnowDeformation::UpdateField()
 
 	for (uint32_t i = kLevels; i-- > 0;)
 		UpdateLevel(i, position, decay, deltaTime, snowfall, sinking, gateSnowCover, skylightingReady);
+	if (SnowTransport::available() && uploadedCoverageWorld == worldspace && coverageTextures[0] && coverageTextures[1] && coverageTextures[2]) {
+		const auto surfaceView = GetSurfaceView();
+		SnowTransport::begin(worldspace, coverageX * 2048.f, coverageY * 2048.f, surfaceView.blanketMinX, surfaceView.blanketMinY, surfaceView.blanket, surfaceView.field, blanketLandTexture ? blanketLandTexture->srv.get() : nullptr, coverageTextures[0]->srv.get(), coverageTextures[1]->srv.get(), coverageTextures[2]->srv.get(), fieldSampler.get());
+	}
 }
 
 void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a_worldspace)
@@ -3561,6 +3589,8 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 	const float height = std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight);
 	const bool wasActive = blanketActive;
 	const float lastHeight = blanketHeight;
+	if (lastHeight != height)
+		SnowTransport::clearRedistribution();
 	blanketModeChanged = (lastHeight > 0.0f) != (height > 0.0f);
 	blanketActive = false;
 	blanketHeight = height;
@@ -3584,7 +3614,7 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 			std::scoped_lock lock(stampLock);
 			for (const auto& result : blanketResults) {
 				const size_t index = static_cast<size_t>(result.y & (kBlanketTexels - 1)) * kBlanketTexels + static_cast<size_t>(result.x & (kBlanketTexels - 1));
-				if (blanketOwner[index][0] != result.x || blanketOwner[index][1] != result.y)
+				if (result.world != a_worldspace || blanketOwner[index][0] != result.x || blanketOwner[index][1] != result.y)
 					continue;
 				auto& land = blanketLand[index];
 				if (result.hasLand) {
@@ -3596,14 +3626,26 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 						blanketRetry[index] = frameIndex + kBlanketRetryFrames;
 					}
 				}
-				if (result.hasCap) {
+				if (result.hasCap && result.height == height) {
 					land[2] = result.cap;
+					land[3] = static_cast<float>(result.capInfo);
 					blanketCapFrame[index] = frameIndex;
 				}
 				dirtyRows[index / kBlanketTexels] = true;
 			}
 			blanketResults.clear();
 		}
+		// Prioritize one nearby footprint per update. Use the regular cap budget
+		// and keep all picks on the same thread as the original blanket rays.
+		const bool refine = wasActive && height > 0.0f && SnowTransport::redistributionView(a_worldspace);
+		constexpr int32_t radius = SnowMeshClearance::kRadius;
+		const auto distanceSquared = [&](int32_t x, int32_t y) {
+			const int32_t dx = x - (blanketMinX + kBlanketTexels / 2);
+			const int32_t dy = y - (blanketMinY + kBlanketTexels / 2);
+			return dx * dx + dy * dy;
+		};
+		int32_t nearest = radius * radius + 1;
+		size_t candidate = blanketLand.size();
 		blanketReady = 0;
 		for (int32_t sy = 0; sy < kBlanketTexels; ++sy) {
 			const int32_t wy = blanketMinY + ((sy - blanketMinY) & (kBlanketTexels - 1));
@@ -3612,6 +3654,11 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 				const size_t index = static_cast<size_t>(sy) * kBlanketTexels + sx;
 				auto& owner = blanketOwner[index];
 				auto& land = blanketLand[index];
+				if (lastHeight != height) {
+					land[3] = 0.0f;
+					blanketCapFrame[index] = 0;
+					dirtyRows[sy] = true;
+				}
 				if (owner[0] != wx || owner[1] != wy) {
 					owner = { wx, wy };
 					land = { 0.0f, -1.0f, 1.0f, 0.0f };
@@ -3628,6 +3675,14 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 					continue;
 				}
 				capPending = capPending || blanketCapFrame[index] == 0;
+				if (refine && land[2] < 1.0f && blanketCapFrame[index] &&
+					SnowMeshClearance::NeedsCheck(static_cast<uint32_t>(land[3]), frameIndex - blanketCapFrame[index], kCapRefreshFrames)) {
+					const int32_t distance = distanceSquared(wx, wy);
+					if (distance < nearest) {
+						nearest = distance;
+						candidate = index;
+					}
+				}
 				++blanketReady;
 			}
 		}
@@ -3648,6 +3703,13 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 		if (wasActive && height > 0.0f) {
 			constexpr uint32_t cells = kBlanketTexels * kBlanketTexels;
 			uint32_t rays = 0;
+			static_assert(kCapRaysPerFrame >= SnowMeshClearance::kProbeCost);
+			if (candidate < blanketLand.size()) {
+				const auto& owner = blanketOwner[candidate];
+				requests.push_back({ owner[0], owner[1], blanketLand[candidate][0], false, true, true });
+				blanketCapFrame[candidate] = frameIndex;
+				rays += SnowMeshClearance::kProbeCost;
+			}
 			for (uint32_t index = 0; capPending && index < cells && rays < kCapRaysPerFrame; ++index) {
 				if (blanketLand[index][1] >= 0.0f && blanketCapFrame[index] == 0) {
 					blanketCapFrame[index] = frameIndex;
@@ -3658,6 +3720,10 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 			for (uint32_t step = 0; step < cells && rays < kCapRaysPerFrame; ++step) {
 				const uint32_t index = (blanketCapCursor + step) % cells;
 				if (blanketLand[index][1] >= 0.0f && frameIndex - blanketCapFrame[index] >= kCapRefreshFrames) {
+					// Refresh nearby blockers and their ring together. A centre-only
+					// refresh would briefly erase the previous clearance mask.
+					if (refine && blanketLand[index][2] < 1.0f && distanceSquared(blanketOwner[index][0], blanketOwner[index][1]) <= radius * radius)
+						continue;
 					blanketCapFrame[index] = frameIndex;
 					requests.push_back({ blanketOwner[index][0], blanketOwner[index][1], blanketLand[index][0], false, true });
 					++rays;
@@ -3665,6 +3731,8 @@ void SnowDeformation::UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a
 				}
 			}
 		}
+		for (auto& request : requests)
+			request.world = a_worldspace;
 		{
 			std::scoped_lock lock(stampLock);
 			blanketRequests.swap(requests);
@@ -4050,7 +4118,7 @@ void SnowDeformation::PopulateFieldDrawParams(DrawParams& o_params, float a_spac
 	o_params.DetailParams.x = mainPixelScale;
 	o_params.DetailParams.y = 1.0f / (std::clamp(settings.TrianglePixels, 2.0f, 32.0f) * a_spacingScale);
 	o_params.DetailParams.z = 1.0f / kAmplitudePixels;
-	o_params.RangeParams = { maxBound, maxBound + (blanket ? blanketHeight : 0.0f), a_clamped ? 1.0f : 0.0f, 1.0f / kBoundDepth };
+	o_params.RangeParams = { maxBound, maxBound + (blanket ? kMaxBlanketHeight : 0.0f), a_clamped ? 1.0f : 0.0f, 1.0f / kBoundDepth };
 	o_params.BlanketParams = { static_cast<float>(blanketOffsetX < 0.0 ? blanketOffsetX + blanketPeriod : blanketOffsetX),
 		static_cast<float>(blanketOffsetY < 0.0 ? blanketOffsetY + blanketPeriod : blanketOffsetY), blanket ? 1.0f : 0.0f, 1.0f / kBlanketSpacing };
 	o_params.BlanketWindow = { static_cast<float>(static_cast<double>(blanketTextureMinX) * kBlanketCell - originX), static_cast<float>(static_cast<double>(blanketTextureMinY) * kBlanketCell - originY), blanket && blanketHeight <= 0.0f ? 1.0f : 0.0f, 0.0f };
