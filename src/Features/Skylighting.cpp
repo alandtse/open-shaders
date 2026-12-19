@@ -73,6 +73,44 @@ bool Skylighting::HasProbeResources() const
 	       texShadowVisibility && texShadowVisibility->srv && texShadowVisibility->uav;
 }
 
+bool Skylighting::EnsureProbeVolumes()
+{
+	if (texProbeArray)
+		return true;
+	const uint frame = globals::state->frameCount;
+	if (probeVolumesFailed && frame - probeVolumesFailFrame < kProbeVolumeRetryFrames)
+		return false;
+	try {
+		CreateProbeResources(GetProbeArrayDims(activeProbeGridQuality));
+	} catch (const std::exception& e) {
+		logger::error("[SKYLIGHTING] Failed to create the probe volumes ({}); retrying in {} frames", e.what(), kProbeVolumeRetryFrames);
+		probeVolumesFailed = true;
+		probeVolumesFailFrame = frame;
+		return false;
+	}
+	if (!texProbeArray)
+		return false;
+	probeVolumesFailed = false;
+	ResetSkylighting();
+	return true;
+}
+
+void Skylighting::ReleaseProbeVolumes()
+{
+	if (!texProbeArray)
+		return;
+	ID3D11ShaderResourceView* nullViews[2] = {};
+	auto context = globals::d3d::context;
+	context->PSSetShaderResources(50, 2, nullViews);
+	context->PSSetShaderResources(53, 1, nullViews);
+	texProbeArray.reset();
+	texAccumFramesArray.reset();
+	texProbeCoverage.reset();
+	texShadowBitmask.reset();
+	texShadowVisibility.reset();
+	queuedResetSkylighting.store(true);
+}
+
 void Skylighting::ClearProbes()
 {
 	auto context = globals::d3d::context;
@@ -503,6 +541,15 @@ void Skylighting::Prepass()
 		globals::state->UpdateFeatureData(true);
 		return;
 	}
+
+	// Shaders return unit SH inside interior cells (SharedData::InInterior), so the probe volumes are freed after a
+	// short stay indoors and recreated, cleared and rebuilt on the first exterior frame.
+	const bool interiorCell = Util::IsInterior();
+	interiorFrames = interiorCell ? interiorFrames + 1 : 0;
+	if (interiorFrames > kReleaseInteriorFrames)
+		ReleaseProbeVolumes();
+	else if (!interiorCell)
+		EnsureProbeVolumes();
 
 	if (globals::state->isMapMenuOpen || !HasProbeResources())
 		return;

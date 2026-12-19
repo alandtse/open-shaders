@@ -165,6 +165,11 @@ namespace Skylighting
 	}
 
 #if defined(PSHADER)
+	float3 ApplyAmbientOcclusion(float3 ambientColor, float3 albedo, float visibility)
+	{
+		return Color::IrradianceToGamma(Color::IrradianceToLinear(ambientColor) * MultiBounceAO(albedo, visibility));
+	}
+
 	void ApplySkylighting(inout float3 diffuseColor, inout float3 directionalAmbientColor, float3 albedo, float skylightingDiffuse)
 	{
 		float maxScale = 1.0;
@@ -178,9 +183,7 @@ namespace Skylighting
 
 		diffuseColor = max(0.0, diffuseColor - directionalAmbientColor);
 
-		float3 linAmbient = Color::IrradianceToLinear(directionalAmbientColor);
-		float3 multiBounceSkylighting = MultiBounceAO(albedo, skylightingDiffuse);
-		directionalAmbientColor = Color::IrradianceToGamma(linAmbient * multiBounceSkylighting);
+		directionalAmbientColor = ApplyAmbientOcclusion(directionalAmbientColor, albedo, skylightingDiffuse);
 
 		diffuseColor += directionalAmbientColor;
 	}

@@ -32,19 +32,13 @@ void ENBAdaptation::Execute()
 
 	SetShaderResourceVariable("TextureCurrent", currentSRV);
 
-	if (!textureCurrent.texture)
-		return;
-
-	auto* downsampleTechnique = effect->GetTechniqueByName("Downsample");
-	if (!downsampleTechnique || !downsampleTechnique->IsValid())
-		return;
-	ExecuteTechnique("Downsample", textureCurrent);
-
-	SetShaderResourceVariable("TextureCurrent", textureCurrent.srv.get());
+	// Without Downsample, Draw can still sample the masked scene directly
+	if (textureCurrent.texture && ExecuteTechnique("Downsample", textureCurrent))
+		SetShaderResourceVariable("TextureCurrent", textureCurrent.srv.get());
 
 	auto* texturePrevious = adaptationTextures[historyIndex];
 	auto* textureAdaptation = adaptationTextures[historyIndex ^ 1];
-	if (!texturePrevious || !textureAdaptation)
+	if (!texturePrevious || !texturePrevious->rtv || !textureAdaptation)
 		return;
 	SetShaderResourceVariable("TexturePrevious", texturePrevious->srv.get());
 	auto* drawTechnique = effect->GetTechniqueByName("Draw");
@@ -53,7 +47,6 @@ void ENBAdaptation::Execute()
 	if (!ExecuteTechnique("Draw", *textureAdaptation))
 		return;
 	historyIndex ^= 1;
-	historyValid = true;
 	outputWritten = true;
 }
 
@@ -220,7 +213,7 @@ void ENBAdaptation::UpdateEffectVariables()
 	adaptationParameters.x = !forceMinMaxValues ? 0.0f : settingManager.GetValue<float>(idAdaptMin);
 	adaptationParameters.y = !forceMinMaxValues ? 65535.0f : settingManager.GetValue<float>(idAdaptMax);
 	adaptationParameters.z = settingManager.GetValue<float>(idAdaptSens);
-	adaptationParameters.w = historyValid ? std::clamp((adaptationTime > 0.0f) ? (deltaTime / adaptationTime) : 1.0f, 0.0f, 1.0f) : 1.0f;
+	adaptationParameters.w = outputWritten ? std::clamp((adaptationTime > 0.0f) ? (deltaTime / adaptationTime) : 1.0f, 0.0f, 1.0f) : 1.0f;
 
 	SetVectorVariable("AdaptationParameters", &adaptationParameters, sizeof(adaptationParameters));
 }
@@ -233,7 +226,7 @@ void ENBAdaptation::CreateEffectTextures()
 	for (const auto* texture : adaptationTextures)
 		globals::d3d::context->ClearRenderTargetView(texture->rtv.get(), kNeutralExposure);
 	historyIndex = 0;
-	historyValid = false;
+	outputWritten = false;
 	textureCurrent = CreateTexture(16, 16, DXGI_FORMAT_R32_FLOAT, "ENBAdaptation::TextureCurrent");
 	textureSunMasked = CreateTexture(kSunMaskSize, kSunMaskSize, DXGI_FORMAT_R11G11B10_FLOAT, "ENBAdaptation::TextureSunMasked");
 }

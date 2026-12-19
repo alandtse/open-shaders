@@ -22,7 +22,7 @@ namespace WeatherIDParser
 	Result Parse(const std::string& weatherIDsStr);
 
 	/// @brief Parses a single hex form ID (e.g. a section name or a _locationweather.ini value).
-	/// @return The parsed ID, or 0 for an empty string.
-	/// @throws std::invalid_argument / std::out_of_range on a malformed hex string.
+	/// @return The parsed ID, or 0 for an empty or whitespace-only string.
+	/// @throws std::invalid_argument on a malformed or overflowing hex string.
 	uint32_t ParseHexID(const std::string& hexStr);
 }

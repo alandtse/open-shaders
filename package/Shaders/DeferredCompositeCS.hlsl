@@ -183,11 +183,9 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	}
 #	endif
 
-	directionalAmbientColor *= albedo;
-	directionalAmbientColor = Color::RGBToYCoCg(directionalAmbientColor);
-	directionalAmbientColor.x = MasksTexture[dispatchID.xy].z;
-	directionalAmbientColor = Color::YCoCgToRGB(directionalAmbientColor);
-	directionalAmbientColor = max(0, directionalAmbientColor);
+	float3 ambientYCoCg = Color::RGBToYCoCg(directionalAmbientColor * albedo);
+	ambientYCoCg.x = MasksTexture[dispatchID.xy].z;
+	directionalAmbientColor = max(0, Color::YCoCgToRGB(ambientYCoCg));
 
 	{
 		float maxScale = 1.0;

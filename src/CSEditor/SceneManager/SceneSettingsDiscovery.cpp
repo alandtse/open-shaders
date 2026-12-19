@@ -591,6 +591,7 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 
 	std::optional<LocationTargetType> resolvedType;
 	std::string resolvedName;
+	std::string resolvedEditorId;
 	std::string resolvedCocCode;
 	std::string canonicalFormKey = formKey;
 	if (const auto formId = Util::SpidToFormId(formKey); formId != 0) {
@@ -612,8 +613,9 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 				return;
 			}
 			resolvedName = Util::GetFormDisplayName(formId);
+			resolvedEditorId = Util::GetFormEditorID(form);
 			if (*resolvedType == LocationTargetType::Cell)
-				resolvedCocCode = Util::GetFormEditorID(form);
+				resolvedCocCode = resolvedEditorId;
 		}
 	}
 
@@ -676,6 +678,8 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 				// Created only once a file yields entries, so a rejected file leaves no empty target behind.
 				auto& config = GetLocationConfigMut(*targetType, canonicalFormKey,
 					!metadataName.empty() ? metadataName : resolvedName);
+				if (!resolvedEditorId.empty())
+					config.editorId = resolvedEditorId;
 				if (!metadataCocCode.empty())
 					config.cocCode = metadataCocCode;
 				else if (!resolvedCocCode.empty())

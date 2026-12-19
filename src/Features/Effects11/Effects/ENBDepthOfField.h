@@ -26,7 +26,8 @@ private:
 	uint32_t idFocusingTime = 0xFFFFFFFF;
 	uint32_t idEnableAdaptation = 0xFFFFFFFF;
 	bool idsCached = false;
-	std::array<bool, 2> historyValid{};
+	std::array<bool, 2> apertureValid{};
+	std::array<bool, 2> focusValid{};
 	std::array<uint32_t, 2> historyIndex{};
 	std::string fallbackTechnique;
 

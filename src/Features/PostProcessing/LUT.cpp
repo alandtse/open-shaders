@@ -32,7 +32,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LutPath,
 	InputMin,
 	InputMax,
-	Strength)
+	Strength,
+	Mapping)
 
 namespace
 {
@@ -74,7 +75,8 @@ void LUT::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T("feature.post_processing.lut.relative_path_starts_from_game_executable_directory_supports", "Relative path starts from game executable directory. Supports dds/bmp/png format."));
 
-	if (!SettingsControl::DrawPathControls(kLutPathSetting, tempPath, errMsg, ValidateLutFile))
+	const bool editingScene = SettingsControl::DrawPathControls(kLutPathSetting, tempPath, errMsg, ValidateLutFile);
+	if (!editingScene)
 		DrawBaseLutControls(*this);
 
 	{
@@ -88,14 +90,16 @@ void LUT::DrawSettings()
 	}
 
 	ImGui::SeparatorText(T("feature.post_processing.lut.section_mapping", "Mapping"));
-	if (LutType == 0 || LutType == 1)
-		if (ImGui::BeginTable("##1d", 2)) {
-			ImGui::TableNextColumn();
-			ImGui::RadioButton(T("feature.post_processing.lut.map_luma", "Map Luma"), &LutType, 0);
-			ImGui::TableNextColumn();
-			ImGui::RadioButton(T("feature.post_processing.lut.map_per_channel", "Map Per Channel"), &LutType, 1);
-			ImGui::EndTable();
-		}
+	// An inactive scene can use a 1D LUT even when the live texture is a strip or volume.
+	if (editingScene)
+		ImGui::TextDisabled("%s", T("feature.post_processing.lut.1d_lut_n_x_1_sized_images", "1D LUT: N x 1 sized images."));
+	if ((editingScene || LutType == 0) && ImGui::BeginTable("##1d", 2)) {
+		ImGui::TableNextColumn();
+		ImGui::RadioButton(T("feature.post_processing.lut.map_luma", "Map Luma"), &settings.Mapping, 0);
+		ImGui::TableNextColumn();
+		ImGui::RadioButton(T("feature.post_processing.lut.map_per_channel", "Map Per Channel"), &settings.Mapping, 1);
+		ImGui::EndTable();
+	}
 	PostProcessingUI::RGBFloatDrag3(T("feature.post_processing.lut.input_min", "Input Min"), &settings.InputMin.x, kLUTInputDragSpeed);
 	PostProcessingUI::RGBFloatDrag3(T("feature.post_processing.lut.input_max", "Input Max"), &settings.InputMax.x, kLUTInputDragSpeed);
 	ImGui::SliderFloat(T("feature.post_processing.lut.strength", "Strength"), &settings.Strength, 0.f, 1.f, "%.2f");
@@ -114,6 +118,7 @@ void LUT::LoadSettings(json& o_json)
 {
 	const auto previousPath = settings.LutPath;
 	settings = o_json;
+	settings.Mapping = std::clamp(settings.Mapping, 0, 1);
 	if (settings.LutPath != previousPath)
 		tempPath = settings.LutPath;
 }
@@ -211,6 +216,8 @@ void LUT::ReadTexture(std::string requestedPath)
 			texLUT3D->srv.attach(pSrv);
 			LutType = 3;
 		} else {
+			pSrv->Release();
+			pRsrc->Release();
 			const auto dimension = magic_enum::enum_name(texType);
 			errMsg = std::vformat(T("feature.post_processing.lut.invalid_dimension", "Invalid texture dimension: {}! Only 2D/3D textures are supported."), std::make_format_args(dimension));
 			logger::warn("Invalid texture dimension: {}! Only 2D/3D textures are supported.", magic_enum::enum_name(texType));
@@ -301,7 +308,7 @@ void LUT::Draw(TextureInfo& inout_tex)
 		.InputMin = settings.InputMin,
 		.InputGamut = static_cast<uint>(inout_tex.gamut),
 		.InputMax = settings.InputMax,
-		.LutType = LutType,
+		.LutType = LutType == 0 ? settings.Mapping : LutType,
 		.Strength = settings.Strength
 	};
 	lutCB->Update(data);

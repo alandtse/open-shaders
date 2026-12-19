@@ -38,7 +38,7 @@ float4 main(FullscreenTriangleVSOutput input) : SV_Target
 {
 	uint2 tid = uint2(input.Position.xy);
 
-	uint3 dims = 0;
+	uint3 dims = 1;
 	[branch] if (LutType == 3)
 		TexLut3D.GetDimensions(dims.x, dims.y, dims.z);
 	else TexLut.GetDimensions(dims.x, dims.y);
@@ -50,7 +50,7 @@ float4 main(FullscreenTriangleVSOutput input) : SV_Target
 		float3 luminanceWeights = InputGamut == GamutACEScg ? AP1_RGB2Y : InputGamut == GamutRec2020 ? Rec2020_2_XYZ_MAT[1] :
 		                                                                                               sRGB_2_XYZ_MAT[1];
 		float luma = Color::RGBToLuminance(color, luminanceWeights);
-		float pxCoord = (luma - InputMin.x) / (InputMax.x - InputMin.x) * (dims.x - 1);
+		float pxCoord = saturate((luma - InputMin.x) / (InputMax.x - InputMin.x)) * (dims.x - 1);
 		int px0 = clamp(int(pxCoord), 0, dims.x - 1);
 		int px1 = min(px0 + 1, dims.x - 1);
 		float targetLuma = lerp(TexLut[int2(px0, 0)].x, TexLut[int2(px1, 0)].x, saturate(pxCoord - px0));
@@ -59,7 +59,7 @@ float4 main(FullscreenTriangleVSOutput input) : SV_Target
 	}
 	else if (LutType == 1)
 	{
-		float3 pxCoord = (color - InputMin) / (InputMax - InputMin) * (dims.x - 1);
+		float3 pxCoord = saturate((color - InputMin) / (InputMax - InputMin)) * (dims.x - 1);
 		int3 px0 = clamp(int3(pxCoord), 0, dims.x - 1);
 		int3 px1 = min(px0 + 1, dims.x - 1);
 		float3 lerpFactors = saturate(pxCoord - px0);
@@ -72,7 +72,7 @@ float4 main(FullscreenTriangleVSOutput input) : SV_Target
 	{
 		dims = LutType == 2 ? uint3(dims.y, dims.y, dims.x / dims.y) : dims;
 
-		float3 pxCoord = (color - InputMin) / (InputMax - InputMin) * (dims - 1);
+		float3 pxCoord = saturate((color - InputMin) / (InputMax - InputMin)) * (dims - 1);
 		int3 px0 = clamp(int3(pxCoord), 0, dims - 1);
 		int3 px1 = min(px0 + 1, dims - 1);
 		float3 lerpFactors = saturate(pxCoord - px0);

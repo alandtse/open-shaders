@@ -103,7 +103,7 @@ struct LensFlare : public PostProcessFeature
 		uint ActiveGhostMask;  // bitmask of enabled ghosts for current pass
 		float ApertureSize;    // 1.0 / FStop
 		uint EyeIndex = 0;
-		float pad0 = 0.f;
+		uint DisableThreshold = 0;
 
 		// Ghost colors as float4[8] = 128 bytes, matches HLSL float4 array
 		float GhostColors[NUM_GHOSTS * 4];

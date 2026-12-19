@@ -37,6 +37,13 @@ namespace Util
 			failures.clear();
 		}
 
+		/** @brief Counts Clear() calls; a change means failed compiles may now succeed. */
+		uint64_t Generation()
+		{
+			std::lock_guard lock(mutex);
+			return generation;
+		}
+
 	private:
 		std::mutex mutex;
 		std::unordered_set<std::string> failures;
