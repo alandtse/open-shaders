@@ -50,9 +50,9 @@ namespace
 
 	using Util::ToLower;
 
-	constexpr const char* kPipelineKey = "pipeline";
 	constexpr const char* kPipelineRevisionKey = "pipelineRevision";
 	using PresetActivation::IsDefaultPackId;
+	using PresetActivation::kPipelineKey;
 
 	/** @brief The Effects 11 preset id a pack switches to, read off the form of its id. */
 
@@ -777,7 +777,7 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 		candidates.push_back({ pack.id, std::move(footprint) });
 	}
 	const auto disabled = PresetState::ReadIds(preservedState, "disabledScenePackIds");
-	const auto preferred = PresetActivation::UpdateScenePackOrder(preservedState, sceneFootprints, enabledScenePackIds);
+	const auto preferred = PresetActivation::UpdateScenePackOrder(preservedState, sceneFootprints, enabledScenePackIds, automatic);
 	const auto selection = PresetActivation::Select(std::move(candidates), enabledScenePackIds, disabled, automatic, preferred, returning);
 	for (const auto& id : enabledScenePackIds)
 		if (std::ranges::find(selection.enabled, id) == selection.enabled.end())
@@ -887,10 +887,17 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 	for (const auto& id : discoveredBaselines)
 		if (const auto* pack = FindPack(id); pack && pack->valid && (IsBaselineEnabled(id) || (!IsDefaultPackId(id) && pack->IsBaseline() && !pack->IsCS() && !pack->IsE11())))
 			automaticBaselines.push_back(id);
-	baselinePackOrder = PresetState::RetainBaselineOrder(baselinePackOrder, baselinePackIds, discoveredBaselines);
+	const auto previousOrder = std::move(baselinePackOrder);
+	baselinePackOrder = PresetState::RetainBaselineOrder(previousOrder, baselinePackIds, discoveredBaselines);
 	const auto automaticState = PresetState::DiscoverBaselines(SerializeActiveState(), automaticBaselines, automatic);
 	baselinePackIds = PresetState::ReadIds(automaticState, kBaselinePackIdsKey);
 	DiscoverSceneActivation(automatic, returning);
+	PresetActivation::PrioritizePipelineBaselines(baselinePackOrder, previousOrder, automatic, [&](const auto& id) {
+		if (const auto scene = sceneFootprints.find(id); scene != sceneFootprints.end())
+			return scene->second.contains(kPipelineKey);
+		const auto* pack = FindPack(id);
+		return pack && pack->valid && pack->hasBaselinePipelineSettings;
+	});
 	if (unavailable.contains("activePackId"))
 		unavailable["fallbackActivePackId"] = activePackId;
 	else
