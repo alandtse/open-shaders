@@ -1,9 +1,7 @@
 #include "PostProcessingMode.h"
 
-#if defined(ENABLE_EFFECTS11)
-#	include "Features/Effects11.h"
-#	include "Features/Effects11/EffectManager.h"
-#endif
+#include "Features/Effects11.h"
+#include "Features/Effects11/EffectManager.h"
 #include "Features/PostProcessing.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
@@ -35,22 +33,16 @@ namespace PostProcessingMode
 		/** @brief Startup applied a mode, so the pipeline flags reflect a choice and later loads apply right away. */
 		bool resolved = false;
 
-#if defined(ENABLE_EFFECTS11)
 		/** @brief Effects 11 is initialized, so its UseEffect setting can be written. */
 		bool IsEffects11Ready()
 		{
 			return globals::features::effects11.loaded && EffectManager::GetSingleton().IsInitialized();
 		}
-#endif
 
 		/** @brief Effects 11 has a compiled preset to run, so it can claim the pipeline slot. */
 		bool CanUseEffects11()
 		{
-#if defined(ENABLE_EFFECTS11)
 			return IsEffects11Ready() && EffectManager::GetSingleton().IsPresetLoaded();
-#else
-			return false;
-#endif
 		}
 
 		/** @brief Without a pack choice, only a loaded Effects 11 preset replaces Vanilla. */
@@ -77,31 +69,23 @@ namespace PostProcessingMode
 		/** @brief Switches the pipeline flags without the user-facing side effects of Set(). */
 		void Apply(Mode mode)
 		{
-#if defined(ENABLE_EFFECTS11)
 			if (IsEffects11Ready())
 				globals::features::effects11.SetUseEffect(mode == Mode::Effects11);
-#endif
 			globals::features::postProcessing.bypass = mode != Mode::PostProcessing;
 		}
 	}
 
 	Mode Get()
 	{
-#if defined(ENABLE_EFFECTS11)
 		if (globals::features::effects11.IsPresetEnabled())
 			return Mode::Effects11;
-#endif
 		const auto& postProcessing = globals::features::postProcessing;
 		return postProcessing.loaded && !postProcessing.bypass ? Mode::PostProcessing : Mode::Vanilla;
 	}
 
 	bool IsEffects11Rendering()
 	{
-#if defined(ENABLE_EFFECTS11)
 		return globals::features::effects11.loaded && globals::features::effects11.enableEffect;
-#else
-		return false;
-#endif
 	}
 
 	bool Set(Mode mode)

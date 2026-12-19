@@ -15,8 +15,7 @@ set(_shader_copy_cmds)
 
 # All (locally deployed) features' shaders are copied — cross-feature
 # #includes need the full tree at compile time (e.g. DistantTree.hlsl
-# pulls IBL/IBL.hlsli). Effects11 is excluded via AIO_LOCAL_FEATURE_PATHS
-# when ENABLE_EFFECTS11 is off, since nothing else includes its shaders.
+# pulls IBL/IBL.hlsli).
 # Written to a file rather than passed as a `-D` list, same reason as
 # FEATURE_PATHS_FILE above (Ninja mis-quotes it).
 set(_feature_shader_paths "${FFX_RUNTIME_SHADER_ROOT}")

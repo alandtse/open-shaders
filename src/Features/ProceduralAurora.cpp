@@ -1,8 +1,6 @@
 #include "ProceduralAurora.h"
 
-#if defined(ENABLE_EFFECTS11)
-#	include "Effects11.h"
-#endif
+#include "Effects11.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "State.h"
@@ -173,10 +171,8 @@ void ProceduralAurora::ApplyPreset(int index)
 
 bool ProceduralAurora::IsActive() const
 {
-#if defined(ENABLE_EFFECTS11)
 	if (globals::features::effects11.OwnsFeature(E11Handoff::Feature::ProceduralAurora))
 		return false;
-#endif
 	return loaded && settings.Enabled;
 }
 
