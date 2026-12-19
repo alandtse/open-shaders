@@ -93,8 +93,17 @@ TEST_CASE("Saved scene assignments translate independently for each period", "[p
 	for (const bool utilityFirst : { false, true }) {
 		const auto entries = json::array({ utilityFirst ? explicitEntry : original, utilityFirst ? original : explicitEntry, day });
 		auto preserved = json::array();
-		const auto resolved = PresetContent::ResolveSceneEntries(entries, false, [](const json&) { return true; }, [&](const json& row) { preserved.push_back(row); });
-		CHECK(preserved == json::array({ original }));
+		const auto assignments = PresetContent::ResolveSceneEntries(entries, false, [](const json&) { return true; }, [&](const json& row) { preserved.push_back(row); });
+		auto shadowed = original;
+		shadowed["targetSetting"] = "pointLightMult";
+		CHECK(preserved == json::array({ shadowed }));
+		auto resolved = json::array();
+		auto saved = json::array();
+		for (const auto& [item, source] : assignments) {
+			resolved.push_back(item);
+			if (item.at("setting") != "linearPointLightMult" || item.at("period") != "Night")
+				PresetContent::AppendSceneEntry(saved, item, source);
+		}
 		REQUIRE(resolved.size() == 4);
 		CHECK(resolved[utilityFirst ? 0 : 1] == explicitEntry);
 		auto expected = original;
@@ -104,7 +113,12 @@ TEST_CASE("Saved scene assignments translate independently for each period", "[p
 		CHECK(resolved[2].at("setting") == "pointLightMult");
 		CHECK(resolved[3].at("setting") == "linearPointLightMult");
 		CHECK(resolved[3].at("status") == "deleted");
-		CHECK(PresetContent::ResolveSceneEntries(resolved, false, [](const json&) { return true; }, [](const json&) { FAIL("Unexpected shadow"); }) == resolved);
+		CHECK(saved == json::array({ explicitEntry, day }));
+		saved.push_back(shadowed);
+		const auto reloaded = PresetContent::ResolveSceneEntries(saved, false, [](const json&) { return true; }, [&](const json& row) { CHECK(row == shadowed); });
+		REQUIRE(reloaded.size() == 3);
+		CHECK(reloaded.front().item == explicitEntry);
+		CHECK(reloaded.back().item.at("period") == "Day");
 		CHECK(entries[2] == day);
 	}
 }
@@ -118,7 +132,10 @@ TEST_CASE("Saved flat scene assignments preserve unrelated settings and never pe
 	auto invalid = sun;
 	invalid["value"] = "invalid";
 	const auto resolve = [](const json& rows) {
-		return PresetContent::ResolveSceneEntries(rows, true, [](const json&) { return true; }, [](const json&) { FAIL("Unexpected shadow"); });
+		auto resolved = json::array();
+		for (const auto& entry : PresetContent::ResolveSceneEntries(rows, true, [](const json&) { return true; }, [](const json&) { FAIL("Unexpected shadow"); }))
+			resolved.push_back(entry.item);
+		return resolved;
 	};
 	auto entries = resolve(json::array({ ambient, sun, nested, invalid }));
 	REQUIRE(entries.size() == 4);
@@ -133,13 +150,13 @@ TEST_CASE("Saved flat scene assignments preserve unrelated settings and never pe
 
 TEST_CASE("Preset aliases keep scene transitions and yield to explicit utility settings", "[presets]")
 {
-	PresetActivation::Footprint fallbacks;
+	PresetContent::SceneFallbacks fallbacks;
 	auto entries = PresetContent::Describe("Locations/Example/A_LinearLighting.json",
 		{ { "pointLightMult", 0.67 }, { "_metadata", { { "entryTransitions", { { "pointLightMult", 3 } } } } },
 			{ "nested", { { "pointLightMult", 1.0 } } } },
 		nullptr, &fallbacks);
 	entries.merge(PresetContent::Describe("Locations/Example/B.json", { { "_feature", "CSUtility" }, { "pointLightMult", 0.0 } }));
-	entries.merge(fallbacks);
+	entries.merge(fallbacks.values);
 	REQUIRE(entries.size() == 3);
 	CHECK(entries.at("scene/locations/example/CSUtility/pointLightMult").at("value") == 0.0);
 	CHECK(entries.at("scene/locations/example/CSUtility/linearPointLightMult").at("value") == 0.67);
@@ -166,6 +183,19 @@ TEST_CASE("Editing two destinations of an integer light source is independent", 
 		const auto entries = Describe(first.relative, edited);
 		CHECK(entries.at("scene/interioronly/CSUtility/pointLightMult").at("value") == 0.75);
 		CHECK(entries.at("scene/interioronly/CSUtility/linearPointLightMult").at("value") == 3.25);
+		auto partial = edited;
+		auto remove = first;
+		CHECK(RemoveSceneTarget(partial, remove) == SettingEditResult::Stale);
+		remove.expected = first.value;
+		REQUIRE(RemoveSceneTarget(partial, remove) == SettingEditResult::Changed);
+		const auto remaining = Describe(first.relative, partial);
+		REQUIRE(remaining.size() == 1);
+		CHECK(remaining.at("scene/interioronly/CSUtility/" + second.targetKey).at("value") == second.value);
+		remove = second;
+		remove.expected = second.value;
+		REQUIRE(RemoveSceneTarget(partial, remove) == SettingEditResult::Changed);
+		CHECK_FALSE(partial.contains("pointLightMult"));
+		CHECK_FALSE(partial.at("_metadata").contains(kSceneOverridesKey));
 		CHECK(RemoveSettings(edited, std::span(&path, 1)));
 		CHECK_FALSE(edited.at("_metadata").contains(kSceneOverridesKey));
 	}
@@ -179,12 +209,16 @@ TEST_CASE("Only validated explicit assignments shadow saved scene sources", "[pr
 		auto retained = json::array();
 		const auto rows = PresetContent::ResolveSceneEntries(json::array({ source, target }), true, [&](const json& item) { return item != target || accepted; }, [&](const json& item) { retained.push_back(item); });
 		if (accepted) {
-			CHECK(rows == json::array({ target }));
+			REQUIRE(rows.size() == 1);
+			CHECK(rows.front().item == target);
 			CHECK(retained == json::array({ source }));
 		} else {
 			REQUIRE(rows.size() == 2);
-			CHECK(rows[0].at("value") == 1.25);
-			CHECK(rows[1] == target);
+			CHECK(rows[0].item.at("value") == 1.25);
+			CHECK(rows[1].item == target);
+			auto saved = json::array();
+			PresetContent::AppendSceneEntry(saved, rows[0].item, rows[0].source);
+			CHECK(saved == json::array({ source }));
 			CHECK(retained.empty());
 		}
 	}
@@ -197,14 +231,74 @@ TEST_CASE("Lighting pause migration preserves independent resume and unrelated p
 	const Key ambient{ "A", "CSUtility", {}, "ambientLightMult", "Day" };
 	const Key point{ "A", "CSUtility", {}, "pointLightMult", "Night" };
 	const Key linear{ "A", "CSUtility", {}, "linearPointLightMult", "Night" };
-	auto migrated = PresetContent::ResolvePauses(State{ { "A", "LinearLighting", {}, "ambientMult", "Day" },
-		{ "A", "LinearLighting", {}, "pointLightMult", "Night" }, nested });
+	const State previous{ { "A", "LinearLighting", {}, "ambientMult", "Day" },
+		{ "A", "LinearLighting", {}, "pointLightMult", "Night" }, nested };
+	auto migrated = PresetContent::ResolvePauses(previous);
 	REQUIRE(migrated == State{ nested, ambient, point, linear });
+	json document;
+	Write(document, PresetContent::SerializedPauses(migrated, previous));
+	CHECK(Read(document).contains({ "A", "LinearLighting", {}, "ambientMult", "Day" }));
+	CHECK(PresetContent::ResolvePauses(Read(document)) == migrated);
 	Set(migrated, point, false);
 	Set(migrated, ambient, false);
-	json document;
-	Write(document, migrated);
+	Write(document, PresetContent::SerializedPauses(migrated, Read(document)));
+	CHECK(Read(document) == State{ nested, linear });
 	CHECK(PresetContent::ResolvePauses(Read(document)) == State{ nested, linear });
+}
+
+TEST_CASE("Personal split assignments survive independent edits and removal", "[presets]")
+{
+	using namespace PresetContent;
+	const json source{ { "feature", "LinearLighting" }, { "setting", "pointLightMult" }, { "value", 0.5 }, { "extra", true } };
+	const auto resolve = [](const json& entries) {
+		return ResolveSceneEntries(entries, true, [](const json&) { return true; }, [](const json&) { FAIL("Unexpected shadow"); });
+	};
+	auto entries = resolve(json::array({ source }));
+	REQUIRE(entries.size() == 2);
+	entries.back().item["paused"] = true;
+	auto saved = json::array();
+	for (const auto& [item, original] : entries)
+		AppendSceneEntry(saved, item, original);
+	const auto both = resolve(saved);
+	REQUIRE(both.size() == 2);
+	CHECK(both.front().item == entries.front().item);
+	CHECK(both.back().item == entries.back().item);
+	for (const auto& [item, original] : both) {
+		auto single = json::array();
+		AppendSceneEntry(single, item, original);
+		const auto survivor = resolve(single);
+		REQUIRE(survivor.size() == 1);
+		CHECK(survivor.front().item == item);
+	}
+}
+
+TEST_CASE("Pack conflicts follow validated lighting rows and the winning ambient transition", "[presets]")
+{
+	using namespace PresetContent;
+	const json source{ { "pointLightMult", 0.5 }, { "ambientMult", 0.4 },
+		{ "_metadata", { { "entryTransitions", { { "ambientMult", 1 } } } } } };
+	const json native{ { "pointLightMult", "bad" }, { "ambientLightMult", 0.8 },
+		{ "_metadata", { { "entryTransitions", { { "ambientLightMult", 3 } } } } } };
+	std::vector<File> files{ { "Locations/Example/A_LinearLighting.json", {}, std::optional<json>{ source } },
+		{ "Locations/Example/B_CSUtility.json", {}, std::optional<json>{ native } } };
+	const auto effective = DescribePack(files);
+	CHECK(effective.at("scene/locations/example/CSUtility/pointLightMult").at("value") == 0.5);
+	const auto factor = "scene/locations/example/LinearLighting/ambientMult";
+	CHECK(effective.at(factor) == json{ { "value", 1.0 }, { "transition", 3 }, { "deleted", false } });
+	std::ranges::reverse(files);
+	auto& legacy = *files.back().document;
+	auto& utility = *files.front().document;
+	legacy["_metadata"]["entryTransitions"]["ambientMult"] = 2;
+	legacy["_metadata"]["entryDeletions"]["ambientMult"] = true;
+	utility["pointLightMult"] = 0.5;
+	CHECK(DescribePack(files) == effective);
+	utility["pointLightMult"] = 4;
+	utility["_metadata"]["entryDeletions"]["pointLightMult"] = "bad";
+	CHECK(DescribePack(files) == effective);
+	legacy["_metadata"]["entryDeletions"] = false;
+	CHECK(Describe(files.back().relative, legacy).empty());
+	CHECK_FALSE(DescribePack(files).contains("scene/locations/example/CSUtility/linearPointLightMult"));
+	CHECK_FALSE(DescribePack(files).contains(factor));
 }
 
 TEST_CASE("Pack conflicts use valid effective assignments across edited siblings", "[presets]")

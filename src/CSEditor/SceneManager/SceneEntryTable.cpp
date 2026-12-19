@@ -1599,7 +1599,7 @@ namespace
 				const auto path = pointer.to_string();
 				const auto target = PresetContent::IsSplitAlias(entry.sourceFeature, entry.sourceSettingKey) ? entry.settingKey : std::string{};
 				const auto& expected = PresetContent::SceneValue(*file->document, path, target, file->document->at(pointer));
-				if (!entry.deleted && !Manager::AppliedValuesEqual(target.empty() ? PresetContent::EditableValue(*file, path) : expected, entry.value)) {
+				if ((!target.empty() && expected.is_null()) || (!entry.deleted && !Manager::AppliedValuesEqual(target.empty() ? PresetContent::EditableValue(*file, path) : expected, entry.value))) {
 					logger::warn("[SceneSettings] Preset value changed on disk: {} {}", Util::PathToUtf8(entry.sourcePath), pointer.to_string());
 					return std::nullopt;
 				}
@@ -1629,9 +1629,11 @@ namespace
 					continue;
 				const bool deleted = file->document->contains(deletion) && file->document->at(deletion) == true;
 				const auto& expected = PresetContent::SceneValue(*file->document, original.path, original.targetKey, file->document->at(setting));
+				if (!original.targetKey.empty() && expected.is_null())
+					continue;
 				if (deleted == entry.deleted && (deleted || Manager::AppliedValuesEqual(
 																original.targetKey.empty() ? PresetContent::EditableValue(*file, original.path) : expected, entry.value)))
-					matches.push_back({ pack.id, file->relative, original.path, file->document->at(setting), original.value });
+					matches.push_back({ pack.id, file->relative, original.path, expected, original.value, original.targetKey });
 			}
 			return matches;
 		}
@@ -1750,9 +1752,10 @@ namespace
 	{
 		PresetEntryFiles files;
 		std::map<std::string, std::vector<PresetContent::SettingEdit>> choices;
-		std::set<std::tuple<std::string, std::filesystem::path, std::string>> added;
+		std::set<std::tuple<std::string, std::filesystem::path, std::string, std::string>> added;
 		const auto add = [&](PresetContent::SettingEdit target) {
-			if (added.emplace(target.packId, target.relative, target.path).second)
+			target.remove = true;
+			if (added.emplace(target.packId, target.relative, target.path, target.targetKey).second)
 				choices[target.packId].push_back(std::move(target));
 		};
 		for (const auto* selected : entries) {
@@ -1808,10 +1811,7 @@ namespace
 				apply = Util::Button(T("feature.scene_manager.action.delete", "Delete"));
 			}
 			if (apply && selected) {
-				PresetContent::Selection paths;
-				for (const auto& edit : selected->edits)
-					paths[edit.relative].push_back(edit.path);
-				state.presetEditFailed = !catalog.DeletePackSettings(selected->id, paths);
+				state.presetEditFailed = catalog.EditPackSettings(selected->edits) != PresetContent::SettingEditResult::Changed;
 				if (!state.presetEditFailed)
 					ImGui::CloseCurrentPopup();
 			}

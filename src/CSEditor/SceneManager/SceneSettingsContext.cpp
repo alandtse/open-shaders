@@ -250,6 +250,10 @@ bool SceneSettingsManager::BeginContextEdit(const std::string& featureShortName,
 			if (IsSettingAllowedForType(rules.sceneType, featureShortName, path, key, rules.requireNumeric))
 				contextEdit->previewAddresses.push_back({ featureShortName, std::move(path), key });
 		}
+		for (const auto& entry : *target)
+			if (entry.neutralSetting && entry.featureShortName == featureShortName &&
+				IsResolvableEntry(entry, rules.sceneType) && !std::ranges::contains(contextEdit->previewAddresses, *entry.neutralSetting))
+				contextEdit->previewAddresses.push_back(*entry.neutralSetting);
 		EnsureBaselines(contextEdit->previewAddresses);
 	}
 	if ((context.type == SceneContextType::Weather || context.type == SceneContextType::Location) &&

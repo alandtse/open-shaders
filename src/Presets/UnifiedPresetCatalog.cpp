@@ -1304,11 +1304,17 @@ try {
 			root /= feature->GetName();
 			actualPath = root.to_string() + edit.path;
 		}
-		const auto prototype = PresetContent::EditableValue(*file, edit.path);
-		const auto result = edit.targetKey.empty() ?
-		                        PresetContent::ReplaceSetting(document->second.replacement, actualPath, edit.expected, edit.value,
-									&prototype, PresetContent::IsSceneFile(edit.relative)) :
-		                        PresetContent::ReplaceSceneTarget(document->second.replacement, edit);
+		auto& replacement = document->second.replacement;
+		Result result;
+		if (edit.remove)
+			result = PresetContent::RemoveSceneTarget(replacement, edit);
+		else if (!edit.targetKey.empty())
+			result = PresetContent::ReplaceSceneTarget(replacement, edit);
+		else {
+			const auto prototype = PresetContent::EditableValue(*file, edit.path);
+			result = PresetContent::ReplaceSetting(replacement, actualPath, edit.expected, edit.value,
+				&prototype, PresetContent::IsSceneFile(edit.relative));
+		}
 		if (result != Result::Changed && result != Result::Unchanged)
 			return result;
 		if (result == Result::Changed && IsScenePackEnabled(edit.packId) && !PresetContent::IsBaselineFile(edit.relative)) {

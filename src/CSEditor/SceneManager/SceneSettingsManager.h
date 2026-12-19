@@ -1688,7 +1688,7 @@ private:
 	/// Active, catalog-permitted and, for TimeOfDay or a per-period entry, transitionable float entry.
 	bool IsResolvableEntry(const SettingEntry& entry, SceneType type) const;
 	static SettingAddress GetEntryAddress(const SettingEntry& entry);
-	static void VisitEntryValues(const SettingEntry& entry, auto&& visit);
+	void VisitEntryValues(const SettingEntry& entry, auto&& visit, std::span<const SettingEntry> layer = {}) const;
 	/** @brief Whether a same-source entry exists for this setting; the period only counts for TimeOfDay. */
 	bool HasDuplicateEntry(SceneType type, const std::string& featureShortName,
 		const std::vector<std::string>& settingPath, const std::string& settingKey,

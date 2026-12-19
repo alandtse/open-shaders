@@ -227,6 +227,8 @@ namespace SceneSettingsOverwrites
 		const auto parse = [&](const std::string& featureShortName, const auto& settingPath, const std::string& key,
 							   const auto& sourceKey, const json& value, const SettingsControl::SettingIdentity* neutral) {
 			json parsedValue = sourceFeature == featureShortName ? value : PresetContent::SceneValue(data, SettingPointer(settingPath, sourceKey), key, value);
+			if (sourceFeature != featureShortName && parsedValue.is_null())
+				return;
 			WidenParsedIntegerToFloat(featureShortName, settingPath, key, parsedValue);
 			if (!ValidateSceneSettingEntry("Overwrite", allowedType, featureShortName, settingPath, key, parsedValue,
 					requireNumeric, featureSettingsCache))

@@ -34,7 +34,9 @@ namespace PresetContent
 	/** @brief Visits only authored controls, excluding the implicit neutral factor. */
 	inline void VisitSceneTargets(std::string_view feature, std::string_view key, const json& value, auto visit)
 	{
-		if (BaselineCompatibility::IsAlias(feature, key) && !value.is_number())
+		using namespace BaselineCompatibility;
+		if (!value.is_number() && (IsAlias(feature, key) || (feature == kTargetFeature &&
+																std::ranges::find(kLightingAliases, key, &SettingAlias::targetKey) != std::end(kLightingAliases))))
 			return;
 		VisitTargets(feature, key, [&](auto target, auto targetKey, bool neutral) {
 			if (!neutral)
@@ -59,8 +61,31 @@ namespace PresetContent
 		return result;
 	}
 
+	/** @brief Keep legacy pauses readable on rollback while every destination is still paused. */
+	inline auto SerializedPauses(const auto& pauses, const auto& previous)
+	{
+		auto result = pauses;
+		for (const auto& source : previous) {
+			const auto& [file, feature, path, key, period] = source;
+			if (!path.empty() || !BaselineCompatibility::IsAlias(feature, key))
+				continue;
+			const auto targets = ResolvePauses(std::remove_cvref_t<decltype(pauses)>{ source });
+			if (std::ranges::all_of(targets, [&](const auto& target) { return pauses.contains(target); }))
+				result.insert(source);
+		}
+		return result;
+	}
+
+	struct SceneAssignment
+	{
+		json item;
+		json source;
+	};
+
+	inline constexpr auto kSceneTarget = "targetSetting";
+
 	/** @brief Imports a saved scene's top-level assignments, keeping precedence local to its period. */
-	inline nlohmann::json ResolveSceneEntries(const nlohmann::json& entries, bool ignorePeriod, auto valid, auto preserve)
+	inline std::vector<SceneAssignment> ResolveSceneEntries(const nlohmann::json& entries, bool ignorePeriod, auto valid, auto preserve)
 	{
 		using namespace BaselineCompatibility;
 		const auto topLevel = [](const json& item, std::string_view feature) {
@@ -81,34 +106,69 @@ namespace PresetContent
 			if (topLevel(item, kTargetFeature) && valid(item))
 				supplied.emplace(period(item), item.at("setting").get_ref<const std::string&>());
 
-		auto result = json::array();
+		std::vector<SceneAssignment> result;
 		for (const auto& item : entries) {
 			if (!topLevel(item, kSourceFeature) || !IsAlias(kSourceFeature, item.at("setting").get_ref<const std::string&>())) {
-				result.push_back(item);
+				result.push_back({ item });
 				continue;
 			}
-			bool retained = false;
+			const auto first = result.size();
+			std::string_view retained;
 			VisitSceneTargets(kSourceFeature, item.at("setting").get_ref<const std::string&>(), item.at("value"), [&](auto feature, auto key, auto neutral) {
+				if (item.contains(kSceneTarget) && (!item.at(kSceneTarget).is_string() || item.at(kSceneTarget).get_ref<const std::string&>() != key))
+					return;
 				auto translated = item;
+				translated.erase(kSceneTarget);
 				translated["feature"] = feature;
 				translated["setting"] = key;
 				const bool accepted = valid(translated);
 				if (neutral && accepted)
 					neutralPeriods.insert(period(item));
-				if (!accepted || supplied.contains({ period(item), key })) {
-					if (!retained)
-						preserve(item);
-					retained = true;
-				} else
-					result.push_back(std::move(translated));
+				if (!accepted || supplied.contains({ period(item), key }))
+					retained = key;
+				else
+					result.push_back({ std::move(translated), item });
 			});
+			if (first == result.size())
+				preserve(item);
+			else if (!retained.empty()) {
+				auto shadowed = item;
+				shadowed[kSceneTarget] = retained;
+				preserve(shadowed);
+				result.back().source = nullptr;
+			}
 		}
 		if (!neutralPeriods.empty())
-			for (auto& item : result)
+			for (auto& [item, source] : result)
 				if (topLevel(item, kTargetFeature) && neutralPeriods.contains(period(item)) &&
-					NeutralSetting(kTargetFeature, item.at("setting").get_ref<const std::string&>()))
+					NeutralSetting(kTargetFeature, item.at("setting").get_ref<const std::string&>()) && valid(item))
 					item["neutralizeSource"] = true;
 		return result;
+	}
+
+	/** @brief Round-trip the authored identity and limit split assignments to their surviving destinations. */
+	inline void AppendSceneEntry(json& entries, json item, const json& original)
+	{
+		using namespace BaselineCompatibility;
+		if (original.contains("feature") && original.at("feature").get_ref<const std::string&>() == kSourceFeature &&
+			item.at("feature").get_ref<const std::string&>() == kTargetFeature) {
+			const auto& key = original.at("setting").get_ref<const std::string&>();
+			if (IsSplitAlias(kSourceFeature, key))
+				item[kSceneTarget] = item.at("setting");
+			item["feature"] = kSourceFeature;
+			item["setting"] = key;
+			item.erase("neutralizeSource");
+			if (item.contains(kSceneTarget) && !entries.empty() && entries.back().contains(kSceneTarget) &&
+				entries.back().at(kSceneTarget) != item.at(kSceneTarget)) {
+				auto common = item;
+				common[kSceneTarget] = entries.back().at(kSceneTarget);
+				if (common == entries.back()) {
+					entries.back().erase(kSceneTarget);
+					return;
+				}
+			}
+		}
+		entries.push_back(std::move(item));
 	}
 
 	enum class FileFilter
@@ -146,6 +206,7 @@ namespace PresetContent
 		nlohmann::json expected;
 		nlohmann::json value;
 		std::string targetKey;
+		bool remove = false;
 	};
 
 	/** @brief Lists primary payload files without requiring the preset to be enabled. */
@@ -167,7 +228,7 @@ namespace PresetContent
 				return source;
 			node = &*found;
 		}
-		if (node->is_number())
+		if (node->is_number() || node->is_null())
 			return *node;
 		return source;
 	}
@@ -182,7 +243,7 @@ namespace PresetContent
 		if (!source.is_number() || !edit.value.is_number() || !std::isfinite(edit.value.get<double>()))
 			return SettingEditResult::InvalidValue;
 		const auto& current = SceneValue(document, edit.path, edit.targetKey, source);
-		if (current != edit.expected || current.type() != edit.expected.type())
+		if (current.is_null() || current != edit.expected || current.type() != edit.expected.type())
 			return SettingEditResult::Stale;
 		if (current == edit.value)
 			return SettingEditResult::Unchanged;
@@ -362,6 +423,38 @@ namespace PresetContent
 		return file.document && IsSceneFile(file.relative) ? SceneFeatureName(file.relative, *file.document) : std::string{};
 	}
 
+	/** @brief A null destination excludes just that control until the last sibling is removed. */
+	inline SettingEditResult RemoveSceneTarget(json& document, const SettingEdit& edit)
+	{
+		const json::json_pointer pointer(edit.path);
+		if (!IsSceneFile(edit.relative) || pointer.empty() || !document.contains(pointer))
+			return SettingEditResult::Missing;
+		const auto& source = document.at(pointer);
+		const auto& current = SceneValue(document, edit.path, edit.targetKey, source);
+		if (current != edit.expected || current.type() != edit.expected.type())
+			return SettingEditResult::Stale;
+		if (!edit.targetKey.empty()) {
+			const auto feature = SceneFeatureName(edit.relative, document);
+			if (!pointer.parent_pointer().empty() || !IsSplitAlias(feature, pointer.back()) || !current.is_number())
+				return SettingEditResult::InvalidValue;
+			bool matched = false;
+			bool keep = false;
+			VisitSceneTargets(feature, pointer.back(), source, [&](auto, auto key, auto) {
+				if (key == edit.targetKey)
+					matched = true;
+				else if (!SceneValue(document, edit.path, key, source).is_null())
+					keep = true;
+			});
+			if (!matched)
+				return SettingEditResult::Missing;
+			if (keep) {
+				document["_metadata"][kSceneOverridesKey][edit.path][edit.targetKey] = nullptr;
+				return SettingEditResult::Changed;
+			}
+		}
+		return RemoveSettings(document, std::span(&edit.path, 1)) ? SettingEditResult::Changed : SettingEditResult::Missing;
+	}
+
 	/** @brief Checks for feature settings in a baseline or scene document, ignoring metadata. */
 	inline bool HasFeatureSettings(const File& file, std::string_view feature)
 	{
@@ -413,9 +506,15 @@ namespace PresetContent
 		return Util::ToLowerAscii(key);
 	}
 
+	struct SceneFallbacks
+	{
+		PresetActivation::Footprint values;
+		std::map<std::string, std::string> neutralOwners;
+	};
+
 	/** @brief Returns the exact setting and record addresses a native payload supplies. */
 	inline PresetActivation::Footprint Describe(const std::filesystem::path& relative, const nlohmann::json& document,
-		FormKeyCanonicalizer canonicalize = nullptr, PresetActivation::Footprint* fallbacks = nullptr)
+		FormKeyCanonicalizer canonicalize = nullptr, SceneFallbacks* fallbacks = nullptr)
 	{
 		PresetActivation::Footprint result;
 		if (!document.is_object() || relative.empty() || relative.has_root_path())
@@ -432,6 +531,8 @@ namespace PresetContent
 			const auto folders = relative.parent_path();
 			const auto context = SceneContextKey(folders, std::string::npos, canonicalize);
 			const auto metadata = document.find("_metadata");
+			if (metadata != document.end() && metadata->contains("entryDeletions") && !metadata->at("entryDeletions").is_object())
+				return result;
 			PresetActivation::Footprint values;
 			CollectValues(document, "", values, true, true);
 			for (const auto& [path, value] : values) {
@@ -444,6 +545,8 @@ namespace PresetContent
 								state[field] = entries->at(pointer);
 						}
 				}
+				if (!state["deleted"].is_boolean())
+					continue;
 				const auto prefix = "scene/" + context + "/";
 				if (path.find('/', 1) != std::string::npos) {
 					result[prefix + featureName + path] = std::move(state);
@@ -451,17 +554,22 @@ namespace PresetContent
 				}
 				const auto key = std::string_view(path).substr(1);
 				VisitSceneTargets(featureName, key, value, [&](auto target, auto targetKey, auto neutral) {
-					auto& entries = fallbacks && (featureName != target || key != targetKey) ? *fallbacks : result;
+					auto& entries = fallbacks && (featureName != target || key != targetKey) ? fallbacks->values : result;
 					if (featureName != target) {
-						if (!state["deleted"].is_boolean())
-							return;
 						state["value"] = SceneValue(document, path, targetKey, value);
+						if (state["value"].is_null())
+							return;
 					}
-					entries.try_emplace(prefix + std::string(target) + "/" + std::string(targetKey), state);
+					const auto address = prefix + std::string(target) + "/" + std::string(targetKey);
+					entries.try_emplace(address, state);
 					if (neutral) {
-						auto factor = state;
-						factor["value"] = 1.0;
-						result.try_emplace(prefix + neutral->featureShortName + "/" + neutral->settingKey, std::move(factor));
+						const auto factor = prefix + neutral->featureShortName + "/" + neutral->settingKey;
+						if (fallbacks)
+							fallbacks->neutralOwners.try_emplace(factor, address);
+						else {
+							result[factor] = state;
+							result[factor]["value"] = 1.0;
+						}
 					}
 				});
 			}
@@ -480,11 +588,15 @@ namespace PresetContent
 	inline PresetActivation::Footprint DescribePack(std::span<const File> files, FormKeyCanonicalizer canonicalize = nullptr)
 	{
 		PresetActivation::Footprint result;
-		PresetActivation::Footprint fallbacks;
+		SceneFallbacks fallbacks;
 		for (const auto& file : files)
 			if (file.document)
 				result.merge(Describe(file.relative, *file.document, canonicalize, &fallbacks));
-		result.merge(fallbacks);
+		result.merge(fallbacks.values);
+		for (const auto& [factor, owner] : fallbacks.neutralOwners) {
+			result[factor] = result.at(owner);
+			result[factor]["value"] = 1.0;
+		}
 		return result;
 	}
 }

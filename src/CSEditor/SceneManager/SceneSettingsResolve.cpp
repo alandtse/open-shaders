@@ -487,11 +487,20 @@ SceneSettingsManager::SettingAddress SceneSettingsManager::GetEntryAddress(const
 }
 
 /** @brief Implicit factors share the owner's pause, period, deletion and transition. */
-void SceneSettingsManager::VisitEntryValues(const SettingEntry& entry, auto&& visit)
+void SceneSettingsManager::VisitEntryValues(const SettingEntry& entry, auto&& visit, std::span<const SettingEntry> layer) const
 {
 	visit(GetEntryAddress(entry), false);
-	if (entry.neutralSetting)
-		visit(*entry.neutralSetting, true);
+	const auto* neutral = entry.neutralSetting;
+	if (!neutral && entry.deleted && entry.source == EntrySource::User) {
+		const auto hidden = std::ranges::find_if(layer, [&](const SettingEntry& candidate) {
+			return candidate.neutralSetting && candidate.source == EntrySource::Overwrite && candidate.period == entry.period &&
+			       IsSameSetting(candidate, entry.featureShortName, entry.settingPath, entry.settingKey) && IsEntryActive(candidate);
+		});
+		if (hidden != layer.end())
+			neutral = hidden->neutralSetting;
+	}
+	if (neutral)
+		visit(*neutral, true);
 }
 
 bool SceneSettingsManager::IsResolvableEntry(const SettingEntry& entry, SceneType type) const
@@ -845,6 +854,8 @@ void SceneSettingsManager::CollectPeriodValueGroups(
 		VisitEntryValues(entry, [&](const SettingAddress& address, bool neutral) {
 			// A tombstone clears its periods rather than filling them, so the layer beneath shows through.
 			if (entry.deleted) {
+				if (transitionDurations)
+					RecordLocationTransitionDuration(entry, address, *transitionDurations);
 				if (auto valuesIt = values.find(address); valuesIt != values.end())
 					for (int slot = firstPeriod; slot < lastPeriod; ++slot)
 						valuesIt->second[slot].reset();
@@ -859,8 +870,7 @@ void SceneSettingsManager::CollectPeriodValueGroups(
 				RecordLocationTransitionDuration(entry, address, *transitionDurations);
 			auto& periodValues = values[address];
 			for (int slot = firstPeriod; slot < lastPeriod; ++slot)
-				periodValues[slot].emplace(value);
-		});
+				periodValues[slot].emplace(value); }, sourceEntries);
 	});
 }
 
@@ -1046,8 +1056,7 @@ void SceneSettingsManager::OverlayAllEntries(ResolvedSettingMap& resolved, const
 			if (entry.deleted)
 				resolved.erase(address);
 			else
-				resolved[address] = neutral ? json(1.0) : ClampToControlRange(entry);
-		});
+				resolved[address] = neutral ? json(1.0) : ClampToControlRange(entry); }, sourceEntries);
 	});
 }
 
