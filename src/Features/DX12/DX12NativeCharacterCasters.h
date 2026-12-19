@@ -675,6 +675,10 @@ namespace DX12Native
 					return;
 				++actors;
 				Util::ForEachGeometryWhile(root.get(), [&](RE::BSGeometry* geometry) {
+					for (auto* node = geometry->parent; node; node = node->parent) {
+						if (node->GetAppCulled())
+							return true;
+					}
 					if (input.pendingParts.size() >= kMaxParts) {
 						DecodeActorParts(input, cache);
 						stagedBytes = 0;
