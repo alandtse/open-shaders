@@ -115,7 +115,7 @@ void DX12Control::DrawSimpleSettings()
 	ImGui::SeparatorText(T("menu.dx12.budget.heading", "Dynamic workload budgeting"));
 	bool changed = ImGui::Checkbox(T("menu.dx12.budget.enabled", "Enable dynamic budgeting"), &settings.Budget.enabled);
 	ImGui::BeginDisabled(!settings.Budget.enabled);
-	changed |= ImGui::SliderInt(T("menu.dx12.budget.target_fps", "Target pre-FG FPS"), &settings.Budget.targetFps, 30, 165);
+	changed |= ImGui::SliderInt(T("menu.dx12.budget.target_fps", "Target pre-FG FPS"), &settings.Budget.targetFps, DX12::kMinTargetFps, DX12::kMaxTargetFps);
 	ImGui::EndDisabled();
 	if (changed)
 		DX12::WorkloadBudget().Configure(settings.Budget);
@@ -157,7 +157,7 @@ void DX12Control::DrawSettings()
 			ImGui::Text(T("menu.dx12.budget.engine_work_stats", "%s: %llu admitted / %llu skipped"),
 				DX12::kEngineWorkNames[i], static_cast<unsigned long long>(work.admitted), static_cast<unsigned long long>(work.skipped));
 		}
-		if (budget.settings.enabled && budget.stage == DX12::kMaximumWorkloadStage && budget.fps < budget.settings.targetFps * 0.95)
+		if (budget.settings.enabled && budget.stage == DX12::kMaximumWorkloadStage && budget.fps < budget.settings.targetFps * DX12::kOverloadFpsFraction)
 			ImGui::TextDisabled("%s", T("menu.dx12.budget.minimum_fps", "Maximum workload reduction; target not reached."));
 		ImGui::SeparatorText(T("menu.dx12.tab.resources", "Resources"));
 		Resources().DrawSettings();
@@ -193,7 +193,7 @@ void DX12Control::LoadSettings(json& input)
 {
 	const Settings defaults{};
 	settings.Budget.enabled = input.value("DynamicBudget", defaults.Budget.enabled);
-	settings.Budget.targetFps = std::clamp(input.value("TargetPreFGFPS", defaults.Budget.targetFps), 30, 165);
+	settings.Budget.targetFps = std::clamp(input.value("TargetPreFGFPS", defaults.Budget.targetFps), DX12::kMinTargetFps, DX12::kMaxTargetFps);
 	if (globals::game::isVR) {
 		loaded = false;
 		return;

@@ -10,6 +10,16 @@
 
 namespace DX12
 {
+	/** @brief Lowest and highest selectable target frame rate. */
+	inline constexpr int kMinTargetFps = 30;
+	inline constexpr int kMaxTargetFps = 165;
+
+	/** @brief Fraction of the target frame rate below which the budget counts as overloaded. */
+	inline constexpr double kOverloadFpsFraction = 0.95;
+
+	/** @brief Frame-time multiple of the target that counts as a severe overload. */
+	inline constexpr double kSevereOverloadFrameScale = 1.30;
+
 	/** @brief Toggles and target frame rate for adaptive workload control. */
 	struct AdaptiveBudgetSettings
 	{
@@ -158,8 +168,8 @@ namespace DX12
 			fastMs = filter(fastMs, kFastMs);
 			slowMs = filter(slowMs, kSlowMs);
 			fps = 1000.0 / fastMs;
-			const bool overloaded = fastMs > targetMs / 0.95 && value > targetMs / 0.95;
-			const bool severe = fastMs > targetMs * 1.30 && value > targetMs * 1.30;
+			const bool overloaded = fastMs > targetMs / kOverloadFpsFraction && value > targetMs / kOverloadFpsFraction;
+			const bool severe = fastMs > targetMs * kSevereOverloadFrameScale && value > targetMs * kSevereOverloadFrameScale;
 			if (overloaded) {
 				aboveMs = recoveryStepMs = 0;
 				belowMs += dt;
@@ -223,7 +233,7 @@ namespace DX12
 		/** @brief Applies settings, clamping the target frame rate to the supported range. */
 		void Configure(AdaptiveBudgetSettings value)
 		{
-			value.targetFps = std::clamp(value.targetFps, 30, 165);
+			value.targetFps = std::clamp(value.targetFps, kMinTargetFps, kMaxTargetFps);
 			std::scoped_lock lock(mutex);
 			if (settings.enabled != value.enabled) {
 				settings = value;

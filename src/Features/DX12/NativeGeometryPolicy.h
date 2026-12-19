@@ -13,6 +13,9 @@
 
 namespace DX12Native
 {
+	/** @brief Entries in the per-thread lighting-material participation cache. */
+	inline constexpr size_t kMaterialCacheSize = 2048;
+
 	/** @brief Reason a geometry is rejected from native scene participation. */
 	enum class GeometryRejection : uint8_t
 	{
@@ -81,7 +84,7 @@ namespace DX12Native
 					uint64_t flags = 0;
 					GeometryParticipation participation;
 				};
-				static thread_local std::array<Entry, 2048> materials{};
+				static thread_local std::array<Entry, kMaterialCacheSize> materials{};
 				const auto identity = reinterpret_cast<uintptr_t>(property);
 				const auto flags = static_cast<uint64_t>(property->flags.underlying());
 				auto& cached = materials[(identity >> 4) % materials.size()];
