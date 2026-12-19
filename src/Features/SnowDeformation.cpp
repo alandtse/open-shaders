@@ -2188,7 +2188,7 @@ void SnowDeformation::AppendObjectStamps(std::vector<Stamp>& a_stamps)
 
 	const float depth = std::clamp(settings.Depth, 1.0f, 20.0f);
 	const float rim = depth * kRimHeight;
-	const float carve = std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight);
+	const float carve = Util::IsInterior() ? 0.0f : std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight);
 	for (const auto& handle : objectRefs) {
 		if (a_stamps.size() >= kMaxStamps)
 			break;
@@ -2950,22 +2950,29 @@ void SnowDeformation::ClearMoverSlow()
 {
 	std::scoped_lock lock(slowMutex);
 	actorSlows.clear();
+	playerSlowCut.store(0.0f, std::memory_order_relaxed);
+	playerBuried.store(0.0f, std::memory_order_relaxed);
 	slowedMovers.store(0, std::memory_order_relaxed);
 }
 
 void SnowDeformation::UpdateMoverSlow(const std::vector<RE::ActorPtr>& a_actors)
 {
 	auto tes = globals::game::tes;
-	++slowFrame;
 	const float blanket = std::clamp(settings.BlanketHeight, 0.0f, kMaxBlanketHeight);
 	const bool active = gatherOnUpdate && tes && settings.SnowSlowsMovers && blanket > 0.0f && !Util::IsInterior();
+	if (!active) {
+		ClearMoverSlow();
+		return;
+	}
+
+	++slowFrame;
 	const float deltaTime = std::clamp(RE::GetSecondsSinceLastFrame(), 0.0f, kMaxDeltaTime);
 	const float response = 1.0f - std::exp(-deltaTime / kSlowResponse);
 
 	for (const auto& actor : a_actors) {
 		const RE::FormID id = actor->GetFormID();
 		float cut = 0.0f;
-		auto controller = active ? actor->GetCharController() : nullptr;
+		auto controller = actor->GetCharController();
 		if (controller && !IsColdAdapted(actor.get()) && controller->context.currentState == RE::hkpCharacterStateType::kOnGround && !actor->IsDead() && !actor->IsInRagdollState() && !actor->IsOnMount()) {
 			const RE::NiPoint3 position = actor->GetPosition();
 			BlanketSample sample{};
