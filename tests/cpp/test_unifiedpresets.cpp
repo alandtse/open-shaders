@@ -651,20 +651,21 @@ TEST_CASE("A new Base Settings preset wins on upgrade with independent CS defaul
 	}
 }
 
-TEST_CASE("Pipeline Base Settings apply last only in automatic order", "[presets]")
+TEST_CASE("Auto Apply prioritizes pipeline Base Settings only within a new group", "[presets]")
 {
-	const std::vector<std::string> saved{ "Z Preset", "A Lighting" };
-	const auto hasPipeline = [&](const auto& id) { return id == saved.front(); };
-	auto order = PresetState::RetainBaselineOrder(saved, saved, saved);
-	auto state = nlohmann::json::object();
-	PresetActivation::PrioritizePipelineBaselines(order, state, false, hasPipeline);
-	CHECK(order == saved);
-	state["baseSettingsOrderCustomized"] = true;
-	PresetActivation::PrioritizePipelineBaselines(order, state, true, hasPipeline);
-	CHECK(order == saved);
-	state["baseSettingsOrderCustomized"] = false;
-	PresetActivation::PrioritizePipelineBaselines(order, state, true, hasPipeline);
-	CHECK(PresetState::OrderEnabledBaselines(order, saved) == std::vector<std::string>{ "A Lighting", "Z Preset" });
+	const std::vector<std::string> installed{ "Z Preset", "A Lighting" };
+	const auto discover = [&](const std::vector<std::string>& previous, bool automatic) {
+		auto order = PresetState::RetainBaselineOrder(previous, previous, installed);
+		PresetActivation::PrioritizePipelineBaselines(order, previous, automatic, [](const auto& id) { return id == "Z Preset"; });
+		return PresetState::OrderEnabledBaselines(order, installed);
+	};
+	const std::vector<std::string> together{ "A Lighting", "Z Preset" };
+	CHECK(discover({}, true) == together);
+	CHECK(discover({}, false) == installed);
+	CHECK(discover({ "Z Preset" }, true) == installed);
+	CHECK(discover({ "A Lighting" }, true) == together);
+	CHECK(discover(installed, true) == installed);
+	CHECK(discover(together, true) == together);
 }
 
 TEST_CASE("Automatic scene presets resolve current conflicts in stable order", "[presets]")
@@ -688,7 +689,7 @@ TEST_CASE("Automatic scene presets resolve current conflicts in stable order", "
 	REQUIRE(Conflicts({ { "exclusive/e11", true } }, { { "exclusive/e11", true } }));
 }
 
-TEST_CASE("Automatic scene order gives Post Processing and E11 priority over other presets", "[presets]")
+TEST_CASE("Auto Apply prioritizes Post Processing and E11 only among new scenes", "[presets]")
 {
 	using namespace PresetActivation;
 	const Candidate lighting{ "A Lighting", { { "scene/value", 1 } } };
@@ -697,22 +698,24 @@ TEST_CASE("Automatic scene order gives Post Processing and E11 priority over oth
 		Candidate pipeline{ "Z Preset", { { "scene/value", 2 } } };
 		MarkPipeline(pipeline.settings, effects11, !effects11);
 		const std::map<std::string, Footprint> installed{ { lighting.id, lighting.settings }, { pipeline.id, pipeline.settings } };
-		for (const auto& previous : { std::vector<std::string>{}, std::vector{ lighting.id }, std::vector{ pipeline.id } }) {
-			CAPTURE(previous);
-			auto state = nlohmann::json::object();
-			if (!previous.empty())
-				UpdateScenePackOrder(state, { { previous.front(), installed.at(previous.front()) } }, {});
-			const auto order = UpdateScenePackOrder(state, installed, previous);
-			CHECK(order == std::vector{ pipeline.id, lighting.id });
-			const auto selected = Select({ lighting, pipeline }, previous, {}, true, order);
-			CHECK(selected.enabled == std::vector{ pipeline.id });
-			CHECK(Select({ lighting, pipeline }, previous, std::array{ pipeline.id }, true, order).enabled == std::vector{ lighting.id });
+		auto state = nlohmann::json::object();
+		const auto order = UpdateScenePackOrder(state, installed, {}, true);
+		CHECK(order == std::vector{ pipeline.id, lighting.id });
+		CHECK(Select({ lighting, pipeline }, {}, {}, true, order).enabled == std::vector{ pipeline.id });
+		CHECK(Select({ lighting, pipeline }, {}, std::array{ pipeline.id }, true, order).enabled == std::vector{ lighting.id });
 
-			RecordConflictChoice(state, lighting.id);
-			const std::array manual{ lighting.id };
-			const auto confirmed = UpdateScenePackOrder(state, installed, manual);
-			CHECK(Select({ lighting, pipeline }, manual, {}, true, confirmed).enabled == std::vector{ lighting.id });
-		}
+		const std::vector manual{ lighting.id, pipeline.id };
+		RecordConflictChoice(state, lighting.id);
+		CHECK(UpdateScenePackOrder(state, installed, std::array{ lighting.id }, true) == manual);
+		state = { { PresetState::kPreferredScenePacksKey, { lighting.id } } };
+		CHECK(UpdateScenePackOrder(state, installed, std::array{ lighting.id }, true) == manual);
+		state = { { PresetState::kScenePackOrderKey, { pipeline.id } } };
+		CHECK(UpdateScenePackOrder(state, installed, std::array{ pipeline.id }, true) == manual);
+		state = { { PresetState::kScenePackOrderKey, { lighting.id } } };
+		CHECK(UpdateScenePackOrder(state, installed, std::array{ lighting.id }, true) == order);
+		state = nlohmann::json::object();
+		CHECK(UpdateScenePackOrder(state, installed, {}, false) == manual);
+		CHECK(UpdateScenePackOrder(state, installed, manual, true) == manual);
 	}
 }
 
@@ -731,7 +734,7 @@ TEST_CASE("Scene priority survives competing installs, manual choices and one ab
 		for (const auto& candidate : candidates)
 			installed.emplace(candidate.id, candidate.settings);
 		RetainInstalledChoices(state, [&](const auto& id) { return !installed.contains(id); });
-		const auto order = UpdateScenePackOrder(state, installed, enabled);
+		const auto order = UpdateScenePackOrder(state, installed, enabled, automatic);
 		enabled = Select(std::move(candidates), enabled, PresetState::ReadIds(state, "disabledScenePackIds"), automatic, order).enabled;
 		return enabled;
 	};
@@ -957,9 +960,9 @@ TEST_CASE("Scene packs without post processing can stay enabled alongside Effect
 	const std::vector<std::string> enabled{ scene.id, effects.id };
 	REQUIRE(Select({ scene, effects }, enabled, {}, false).enabled == enabled);
 	REQUIRE(Select({ scene, effects }, {}, {}, true, enabled).enabled == enabled);
-	auto state = nlohmann::json{ { PresetState::kScenePackOrderKey, enabled } };
-	const auto order = UpdateScenePackOrder(state, { { scene.id, scene.settings }, { effects.id, effects.settings } }, enabled);
-	REQUIRE(Select({ scene, effects }, enabled, {}, true, order).enabled == std::vector{ effects.id, scene.id });
+	auto state = nlohmann::json::object();
+	const auto order = UpdateScenePackOrder(state, { { scene.id, scene.settings }, { effects.id, effects.settings } }, {}, true);
+	REQUIRE(Select({ scene, effects }, {}, {}, true, order).enabled == std::vector{ effects.id, scene.id });
 
 	MarkPipeline(scene.settings, false, true);
 	REQUIRE(Conflicts(scene.settings, effects.settings));

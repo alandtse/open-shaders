@@ -56,11 +56,19 @@ namespace PresetActivation
 			footprint[kPipelineKey] = usesEffects11 ? "E11" : "CS";
 	}
 
-	/** @brief Applies pipeline presets last so their Base Settings win unless the user set the order. */
-	inline void PrioritizePipelineBaselines(std::span<std::string> order, const nlohmann::json& state, bool automatic, auto hasPipeline)
+	/** @brief Applies pipeline Base Settings last among presets installed together. */
+	inline void PrioritizePipelineBaselines(std::span<std::string> order, std::span<const std::string> previous, bool automatic, auto hasPipeline)
 	{
-		if (automatic && state.value("baseSettingsOrderCustomized", nlohmann::json(false)) != true)
-			std::ranges::stable_partition(order, [&](const auto& id) { return IsDefaultPackId(id) || !hasPipeline(id); });
+		if (!automatic)
+			return;
+		std::vector<std::string> added;
+		for (const auto& id : order)
+			if (!IsDefaultPackId(id) && !std::ranges::contains(previous, id))
+				added.push_back(id);
+		if (added.size() > 1) {
+			std::ranges::stable_partition(added, [&](const auto& id) { return !hasPipeline(id); });
+			PresetState::ApplyBaselineSubsetOrder(order, added);
+		}
 	}
 
 	/** @brief Combines enabled pack defaults before applying the active pack's saved handoffs. */
@@ -105,9 +113,9 @@ namespace PresetActivation
 		}
 	}
 
-	/** @brief Prefer new or enabled pipeline presets without promoting a previously rejected conflict. */
+	/** @brief Places newly installed scenes ahead of prior choices, preserving the current selection on upgrade. */
 	inline std::vector<std::string> UpdateScenePackOrder(nlohmann::json& state, const std::map<std::string, Footprint>& installed,
-		std::span<const std::string> enabled)
+		std::span<const std::string> enabled, bool automatic)
 	{
 		const auto stored = state.find(PresetState::kScenePackOrderKey);
 		const bool migrating = stored == state.end() || !stored->is_array();
@@ -120,12 +128,9 @@ namespace PresetActivation
 		for (const auto& [id, _] : installed)
 			if (!std::ranges::contains(order, id))
 				added.push_back(id);
+		if (automatic && added.size() > 1)
+			std::ranges::stable_partition(added, [&](const auto& id) { return installed.at(id).contains(kPipelineKey); });
 		order.insert(migrating ? order.end() : order.begin(), added.begin(), added.end());
-		std::ranges::stable_partition(order, [&](const auto& id) {
-			const auto pack = installed.find(id);
-			return pack != installed.end() && pack->second.contains(kPipelineKey) &&
-			       (std::ranges::contains(added, id) || std::ranges::contains(enabled, id));
-		});
 		state[PresetState::kScenePackOrderKey] = order;
 		state.erase(PresetState::kPreferredScenePacksKey);
 		return order;
