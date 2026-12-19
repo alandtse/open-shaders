@@ -120,6 +120,7 @@ namespace SceneSettingsPolicy
 		{ "ExponentialHeightFog" },
 		{ "GrassLighting" },
 		{ "ImageBasedLighting" },
+		{ "LinearLighting", "ambientMult" },
 		{ "PhysicalSky" },
 		{ "PhysicalSnow" },
 		{ "PostProcessing" },

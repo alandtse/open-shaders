@@ -186,6 +186,7 @@ public:
 		EntrySource source = EntrySource::User;
 		std::string sourceFilename;                       // For overwrites: the filename it came from
 		std::filesystem::path sourcePath;                 // For overwrites: exact file path
+		std::string sourceSettingKey;                     // Original key when a preset setting was redirected
 		TimeOfDayPeriod period = TimeOfDayPeriod::Count;  // Which period this entry belongs to; Count for flat entries
 		std::optional<float> transitionSeconds;           // Location float transition override
 		// A transition this build cannot honor is dropped from the entry but kept in the template,

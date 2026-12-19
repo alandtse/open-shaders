@@ -2,6 +2,7 @@
 
 #include "Feature.h"
 #include "I18n/I18n.h"
+#include "Presets/BaselineCompatibility.h"
 #include "Presets/LegacyPreset.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "State.h"
@@ -37,7 +38,10 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 				const auto* defaults = globals::state && feature ? globals::state->GetFeatureDefaults(feature->GetName()) : nullptr;
 				if (!defaults || defaults->empty())
 					continue;
-				const auto schema = Util::Settings::BuildSettingsSchema(*defaults, document, feature->GetSettingMapEntrySchemas());
+				auto schema = Util::Settings::BuildSettingsSchema(*defaults, document, feature->GetSettingMapEntrySchemas());
+				if (name == BaselineCompatibility::kSourceFeature)
+					for (const auto& alias : BaselineCompatibility::kLightingAliases)
+						schema[alias.sourceKey] = 1.0;
 				auto normalized = LegacyPreset::NormalizePayload(document, schema);
 				for (const auto& key : normalized.retiredKeys)
 					logger::warn("[Presets] Legacy file '{}' has retired setting '{}'; importing its recognized settings without changing the source file", info.filePath, key);

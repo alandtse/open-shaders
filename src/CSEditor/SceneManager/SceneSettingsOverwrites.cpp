@@ -1,6 +1,5 @@
 #include "SceneSettingsOverwrites.h"
 
-#include "Feature.h"
 #include "Presets/PresetContent.h"
 #include "Utils/FileSystem.h"
 
@@ -20,21 +19,20 @@ namespace SceneSettingsOverwrites
 		return pointer.to_string();
 	}
 
-	bool HasOverwriteEntryForPeriod(const std::vector<SceneSettingsManager::SettingEntry>& entries,
-		const SceneSettingsManager::SettingEntry& candidate)
-	{
-		return std::any_of(entries.begin(), entries.end(), [&](const auto& entry) {
-			return entry.source == SceneSettingsManager::EntrySource::Overwrite &&
-			       entry.period == candidate.period &&
-			       IsSameSetting(entry, candidate.featureShortName, candidate.settingPath, candidate.settingKey);
-		});
-	}
-
 	bool AddOverwriteEntryIfUnique(std::vector<SceneSettingsManager::SettingEntry>& entries,
 		SceneSettingsManager::SettingEntry&& entry, std::string_view context)
 	{
-		// Files are scanned lexicographically. The first overwrite for an address and period wins.
-		if (HasOverwriteEntryForPeriod(entries, entry)) {
+		const auto existing = std::ranges::find_if(entries, [&](const auto& candidate) {
+			return candidate.source == SceneSettingsManager::EntrySource::Overwrite &&
+			       candidate.period == entry.period &&
+			       IsSameSetting(candidate, entry.featureShortName, entry.settingPath, entry.settingKey);
+		});
+		if (existing != entries.end()) {
+			if (!existing->sourceSettingKey.empty() || !entry.sourceSettingKey.empty()) {
+				if (entry.sourceSettingKey.empty())
+					*existing = std::move(entry);
+				return false;
+			}
 			logger::warn("[SceneSettings] Duplicate {} overwrite for {}.{} ({}) skipped",
 				context, entry.featureShortName, entry.settingKey, entry.sourceFilename);
 			return false;
@@ -216,28 +214,11 @@ namespace SceneSettingsOverwrites
 			}
 		}
 
-		std::string featureShortName = data.value(kFeatureKey, "");
-		if (featureShortName.empty()) {
-			auto stem = Util::PathHelpers::ToUtf8(filePath.stem());
-			auto lastUnderscore = stem.rfind('_');
-			if (lastUnderscore != std::string::npos)
-				featureShortName = stem.substr(lastUnderscore + 1);
-		}
-
-		if (!Feature::FindFeatureByShortName(featureShortName)) {
-			logger::warn("[SceneSettings] Overwrite '{}' targets feature '{}', which is not loaded - skipping",
-				Util::PathHelpers::ToUtf8(filePath), featureShortName);
-			return false;
-		}
-		if (!SSM::IsFeatureAllowedForType(allowedType, featureShortName)) {
-			logger::warn("[SceneSettings] Overwrite '{}' feature '{}' is not allowed for {} - skipping",
-				Util::PathHelpers::ToUtf8(filePath), featureShortName, SSM::GetSceneTypeName(allowedType));
-			return false;
-		}
-
+		const auto sourceFeature = PresetContent::SceneFeatureName(filePath, data);
 		bool foundAny = false;
-		CollectOverwriteEntries(data, {}, [&](const auto& settingPath, const auto& key, const auto& value) {
-			json parsedValue = value;
+		const auto parse = [&](const std::string& featureShortName, const auto& settingPath, const std::string& key,
+							   const auto& sourceKey, const json& value, bool neutral) {
+			json parsedValue = neutral && value.is_number() ? json(1.0) : value;
 			WidenParsedIntegerToFloat(featureShortName, settingPath, key, parsedValue);
 			if (!ValidateSceneSettingEntry("Overwrite", allowedType, featureShortName, settingPath, key, parsedValue,
 					requireNumeric, featureSettingsCache))
@@ -245,13 +226,13 @@ namespace SceneSettingsOverwrites
 
 			SSM::SettingEntry entry;
 			if (const auto* deletionNode = entryDeletions ? GetObjectAtPath(*entryDeletions, settingPath) : nullptr)
-				if (auto deletedIt = deletionNode->find(key); deletedIt != deletionNode->end()) {
+				if (auto deletedIt = deletionNode->find(sourceKey); deletedIt != deletionNode->end()) {
 					if (!deletedIt->is_boolean())
 						return;
 					entry.deleted = deletedIt->template get<bool>();
 				}
 			if (const auto* transitionNode = entryTransitions ? GetObjectAtPath(*entryTransitions, settingPath) : nullptr)
-				if (auto transitionIt = transitionNode->find(key); transitionIt != transitionNode->end()) {
+				if (auto transitionIt = transitionNode->find(sourceKey); transitionIt != transitionNode->end()) {
 					const auto seconds = transitionIt->is_number() ? std::optional{ transitionIt->template get<float>() } : std::nullopt;
 					if (seconds && std::isfinite(*seconds) && *seconds >= 0.0f && *seconds <= SSM::kMaxLocationTransitionSeconds)
 						entry.transitionSeconds = seconds;
@@ -261,6 +242,8 @@ namespace SceneSettingsOverwrites
 							SSM::kMaxLocationTransitionSeconds);
 				}
 			entry.featureShortName = featureShortName;
+			if (sourceFeature != featureShortName || sourceKey != key)
+				entry.sourceSettingKey = sourceKey;
 			if (entry.deleted)
 				entry.transitionSeconds.reset();
 			entry.settingPath = settingPath;
@@ -268,8 +251,8 @@ namespace SceneSettingsOverwrites
 			entry.displayName = GetSceneSettingDisplayName(featureShortName, settingPath, key);
 			entry.value = std::move(parsedValue);
 			entry.originalValue = entry.value;
-			if (entryDefaults)
-				if (const auto found = entryDefaults->find(SettingPointer(settingPath, key)); found != entryDefaults->end()) {
+			if (entryDefaults && !neutral)
+				if (const auto found = entryDefaults->find(SettingPointer(settingPath, sourceKey)); found != entryDefaults->end()) {
 					auto original = *found;
 					WidenParsedIntegerToFloat(featureShortName, settingPath, key, original);
 					if (ValidateSceneSettingEntry("Preset default", allowedType, featureShortName, settingPath, key, original,
@@ -281,6 +264,13 @@ namespace SceneSettingsOverwrites
 			entry.sourcePath = filePath;
 			outEntries.push_back(std::move(entry));
 			foundAny = true;
+		};
+		CollectOverwriteEntries(data, {}, [&](const auto& settingPath, const auto& key, const auto& value) {
+			if (!settingPath.empty())
+				return parse(sourceFeature, settingPath, key, key, value, false);
+			PresetContent::VisitTargets(sourceFeature, key, [&](auto target, auto targetKey, bool neutral) {
+				parse(std::string(target), settingPath, std::string(targetKey), key, value, neutral);
+			});
 		});
 		return foundAny;
 	}

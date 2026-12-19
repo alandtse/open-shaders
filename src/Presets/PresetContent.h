@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BaselineCompatibility.h"
 #include "BaselineManager.h"
 #include "PresetActivation.h"
 #include "Utils/SceneBlend.h"
@@ -7,10 +8,55 @@
 
 #include <cmath>
 #include <map>
+#include <set>
 
 namespace PresetContent
 {
+	using BaselineCompatibility::VisitTargets;
 	using Selection = std::map<std::filesystem::path, std::vector<std::string>>;
+
+	/** @brief Imports a saved scene's top-level assignments, keeping precedence local to its period. */
+	inline nlohmann::json ResolveSceneEntries(const nlohmann::json& entries, bool ignorePeriod = false)
+	{
+		using namespace BaselineCompatibility;
+		const auto topLevel = [](const json& item, std::string_view feature) {
+			const auto name = item.find("feature");
+			return name != item.end() && name->is_string() && name->get_ref<const std::string&>() == feature &&
+			       item.contains("setting") && item.at("setting").is_string() &&
+			       (!item.contains("path") || (item.at("path").is_array() && item.at("path").empty())) &&
+			       item.contains("value") && item.at("value").is_number() &&
+			       (!item.contains("originalValue") || item.at("originalValue").is_number());
+		};
+		const auto period = [ignorePeriod](const json& item) -> std::string_view {
+			const auto found = item.find("period");
+			return !ignorePeriod && found != item.end() && found->is_string() ? found->get_ref<const std::string&>() : std::string_view{};
+		};
+		std::set<std::pair<std::string_view, std::string_view>> supplied;
+		for (const auto& item : entries)
+			if (topLevel(item, kTargetFeature))
+				supplied.emplace(period(item), item.at("setting").get_ref<const std::string&>());
+
+		auto result = json::array();
+		for (const auto& item : entries) {
+			if (!topLevel(item, kSourceFeature)) {
+				result.push_back(item);
+				continue;
+			}
+			VisitTargets(kSourceFeature, item.at("setting").get_ref<const std::string&>(), [&](auto feature, auto key, bool neutral) {
+				if (feature == kTargetFeature && supplied.contains({ period(item), key }))
+					return;
+				auto& translated = result.emplace_back(item);
+				translated["feature"] = feature;
+				translated["setting"] = key;
+				if (neutral) {
+					translated["value"] = 1.0;
+					if (translated.contains("originalValue"))
+						translated["originalValue"] = 1.0;
+				}
+			});
+		}
+		return result;
+	}
 
 	enum class FileFilter
 	{
@@ -271,7 +317,7 @@ namespace PresetContent
 
 	/** @brief Returns the exact setting and record addresses a native payload supplies. */
 	inline PresetActivation::Footprint Describe(const std::filesystem::path& relative, const nlohmann::json& document,
-		FormKeyCanonicalizer canonicalize = nullptr)
+		FormKeyCanonicalizer canonicalize = nullptr, PresetActivation::Footprint* fallbacks = nullptr)
 	{
 		PresetActivation::Footprint result;
 		if (!document.is_object() || relative.empty() || relative.has_root_path())
@@ -300,7 +346,18 @@ namespace PresetContent
 								state[field] = entries->at(pointer);
 						}
 				}
-				result["scene/" + context + "/" + featureName + path] = std::move(state);
+				const auto prefix = "scene/" + context + "/";
+				if (path.find('/', 1) != std::string::npos) {
+					result[prefix + featureName + path] = std::move(state);
+					continue;
+				}
+				const auto key = std::string_view(path).substr(1);
+				VisitTargets(featureName, key, [&](auto target, auto targetKey, bool neutral) {
+					auto& entries = fallbacks && (featureName != target || key != targetKey) ? *fallbacks : result;
+					if (neutral && value.is_number())
+						state["value"] = 1.0;
+					entries.try_emplace(prefix + std::string(target) + "/" + std::string(targetKey), state);
+				});
 			}
 			if (metadata != document.end() && metadata->is_object()) {
 				const auto depth = static_cast<size_t>(std::distance(folders.begin(), folders.end()));

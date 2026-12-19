@@ -1574,7 +1574,7 @@ namespace
 			json::json_pointer pointer;
 			for (const auto& part : entry.settingPath)
 				pointer /= part;
-			pointer /= entry.settingKey;
+			pointer /= entry.sourceSettingKey.empty() ? entry.settingKey : entry.sourceSettingKey;
 			for (const auto& pack : catalog.GetPacks()) {
 				if (!catalog.IsScenePackEnabled(pack.id))
 					continue;

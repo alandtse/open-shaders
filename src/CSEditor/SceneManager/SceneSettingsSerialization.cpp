@@ -1,5 +1,6 @@
 #include "SceneSettingsManager.h"
 
+#include "Presets/PresetContent.h"
 #include "SaveManager.h"
 #include "SceneSettingsInternal.h"
 #include "Utils/FileSystem.h"
@@ -641,7 +642,7 @@ void SceneSettingsManager::LoadAllUserSettings()
 			auto& vec = GetEntriesMut(sceneType);
 			auto& unresolved = unresolvedUserEntries[sceneType];
 			int loaded = 0;
-			for (const auto& item : *sectionIt) {
+			for (const auto& item : PresetContent::ResolveSceneEntries(*sectionIt, periodField == PeriodField::Ignored)) {
 				SettingEntry entry;
 				if (!LoadEntryFromJson(item, entry, periodField, typeName, std::nullopt, false,
 						&featureSettingsCache) ||
@@ -751,7 +752,7 @@ void SceneSettingsManager::LoadLocationUserSettings(const json& data)
 			preservedConfig["entries"] = json::array();
 			bool hasValidEntry = false;
 
-			for (const auto& item : *entriesIt) {
+			for (const auto& item : PresetContent::ResolveSceneEntries(*entriesIt)) {
 				SettingEntry entry;
 				if (!LoadEntryFromJson(item, entry, PeriodField::Optional, "Location", SceneType::Location, false,
 						&featureSettingsCache)) {
@@ -840,7 +841,7 @@ void SceneSettingsManager::LoadWeatherUserSettings()
 			preservedWeather["entries"] = json::array();
 
 			int loaded = 0;
-			for (const auto& item : *entriesIt) {
+			for (const auto& item : PresetContent::ResolveSceneEntries(*entriesIt)) {
 				SettingEntry entry;
 				if (!LoadEntryFromJson(item, entry, PeriodField::Optional, "Weather", std::nullopt, true,
 						&featureSettingsCache)) {

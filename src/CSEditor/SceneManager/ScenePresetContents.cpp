@@ -23,7 +23,7 @@ std::vector<SceneSettingsManager::PresetSceneSetting> SceneSettingsManager::GetP
 {
 	std::vector<PresetSceneSetting> result;
 	FeatureSettingsCache cache;
-	std::set<std::string> seen;
+	std::map<std::string, size_t> seen;
 	for (const auto& file : PresetContent::List(packId)) {
 		try {
 			if (!file.document || !PresetContent::IsSceneFile(file.relative))
@@ -82,8 +82,11 @@ std::vector<SceneSettingsManager::PresetSceneSetting> SceneSettingsManager::GetP
 			for (auto& entry : parsedEntries) {
 				entry.period = context.period;
 				const auto key = GetSceneExportKey(context, entry);
-				if (seen.insert(key).second)
+				const auto [found, inserted] = seen.try_emplace(key, result.size());
+				if (inserted)
 					result.push_back({ key, context, std::move(entry), mode });
+				else if (!result[found->second].entry.sourceSettingKey.empty() && entry.sourceSettingKey.empty())
+					result[found->second] = { key, context, std::move(entry), mode };
 			}
 		} catch (const std::exception& error) {
 			logger::warn("[Presets] Could not read scene file {}: {}", Util::PathHelpers::ToUtf8(file.source), error.what());
@@ -200,6 +203,7 @@ SceneSettingsManager::CopyResult SceneSettingsManager::CopyPresetSceneSettings(c
 			copy.source = EntrySource::User;
 			copy.sourcePath.clear();
 			copy.sourceFilename.clear();
+			copy.sourceSettingKey.clear();
 			copy.paused = false;
 			destination->push_back(std::move(copy));
 			++result.copied;

@@ -22,6 +22,126 @@
 #include "Utils/RenderTaskQueue.h"
 #include "Utils/SettingsPatch.h"
 
+TEST_CASE("Lighting preset aliases fill only missing utility sliders within a pack", "[presets][baseline-compatibility]")
+{
+	using File = BaselineManager::BaselineFile;
+	const File lighting{
+		.packId = "Mixed",
+		.featureName = "LinearLighting",
+		.filePath = "Mixed_LinearLighting.json",
+		.values = {
+			{ "directionalLightMult", 1.5 },
+			{ "pointLightMult", 0.5 },
+			{ "emitColorMult", 0.8 },
+			{ "glowmapMult", 8 },
+			{ "effectLightingMult", 0.75 },
+			{ "ambientMult", 0.25 },
+			{ "fireEffectMult", 2.7 },
+		},
+	};
+	const File utility{
+		.packId = "Mixed",
+		.featureName = "CSUtility",
+		.values = { { "linearPointLightMult", 0.0 }, { "emitColorMult", 1.0 }, { "sceneBrightness", 1.25 } },
+	};
+	for (const bool utilityFirst : { true, false }) {
+		std::vector<File> files{ { .packId = "Earlier", .featureName = "CSUtility", .values = { { "pointLightMult", 2.0 } } },
+			utilityFirst ? utility : lighting, utilityFirst ? lighting : utility };
+		BaselineCompatibility::ResolvePack(files, 1);
+		REQUIRE(files.size() == 4);
+		CHECK(files[utilityFirst ? 1 : 2].values == utility.values);
+		CHECK(files[utilityFirst ? 2 : 1].values == nlohmann::json{ { "ambientMult", 1.0 }, { "fireEffectMult", 2.7 },
+														{ "emitColorMult", 0.8 }, { "glowmapMult", 8 }, { "effectLightingMult", 0.75 } });
+		CHECK(files.back().packId == lighting.packId);
+		CHECK(files.back().filePath == lighting.filePath);
+		CHECK(files.back().featureName == "CSUtility");
+		CHECK(files.back().values == nlohmann::json{ { "directionalLightMult", 1.5 }, { "pointLightMult", 0.5 }, { "ambientLightMult", 0.25 } });
+	}
+}
+
+TEST_CASE("Explicit utility lighting wins without reapplying the original ambient gain", "[presets][baseline-compatibility]")
+{
+	using File = BaselineManager::BaselineFile;
+	const json utilities{ { "ambientLightMult", 0 }, { "directionalLightMult", 2.0 }, { "pointLightMult", 3 }, { "linearPointLightMult", 4.0 } };
+	std::vector<File> files{
+		{ .featureName = "LinearLighting", .values = { { "ambientMult", 0.3 }, { "pointLightMult", 1 }, { "directionalLightMult", 10 }, { "enableACEScg", 1 } } },
+		{ .featureName = "CSUtility", .values = utilities },
+	};
+	BaselineCompatibility::ResolvePack(files);
+	REQUIRE(files.size() == 2);
+	CHECK(files.front().values == json{ { "ambientMult", 1.0 }, { "enableACEScg", 1 } });
+	CHECK(files.back().values == utilities);
+}
+
+TEST_CASE("Saved scene assignments translate independently for each period", "[presets]")
+{
+	const json original{
+		{ "feature", "LinearLighting" },
+		{ "setting", "pointLightMult" },
+		{ "path", json::array() },
+		{ "period", "Night" },
+		{ "value", 0.67 },
+		{ "originalValue", 1 },
+		{ "paused", true },
+		{ "transitionSeconds", 3 },
+		{ "extra", "retained" },
+	};
+	const json explicitEntry{ { "feature", "CSUtility" }, { "setting", "pointLightMult" }, { "value", 0 }, { "period", "Night" } };
+	auto day = original;
+	day["period"] = "Day";
+	day["status"] = "deleted";
+	for (const bool utilityFirst : { false, true }) {
+		const auto entries = json::array({ utilityFirst ? explicitEntry : original, utilityFirst ? original : explicitEntry, day });
+		const auto resolved = PresetContent::ResolveSceneEntries(entries);
+		REQUIRE(resolved.size() == 4);
+		CHECK(resolved[utilityFirst ? 0 : 1] == explicitEntry);
+		auto expected = original;
+		expected["feature"] = "CSUtility";
+		expected["setting"] = "linearPointLightMult";
+		CHECK(resolved[utilityFirst ? 1 : 0] == expected);
+		CHECK(resolved[2].at("setting") == "pointLightMult");
+		CHECK(resolved[3].at("setting") == "linearPointLightMult");
+		CHECK(resolved[3].at("status") == "deleted");
+		CHECK(PresetContent::ResolveSceneEntries(resolved) == resolved);
+		CHECK(entries[2] == day);
+	}
+}
+
+TEST_CASE("Saved flat scene assignments preserve unrelated settings and ambient defaults", "[presets]")
+{
+	const json ambient{ { "feature", "LinearLighting" }, { "setting", "ambientMult" }, { "value", 0.4 }, { "originalValue", 0.25 } };
+	const json sun{ { "feature", "LinearLighting" }, { "setting", "directionalLightMult" }, { "value", 10 } };
+	auto nested = sun;
+	nested["path"] = { "group" };
+	auto invalid = sun;
+	invalid["value"] = "invalid";
+	const auto entries = PresetContent::ResolveSceneEntries(json::array({ ambient, sun, nested, invalid }), true);
+	REQUIRE(entries.size() == 5);
+	CHECK(entries[0] == json{ { "feature", "CSUtility" }, { "setting", "ambientLightMult" }, { "value", 0.4 }, { "originalValue", 0.25 } });
+	CHECK(entries[1].at("value") == 1.0);
+	CHECK(entries[1].at("originalValue") == 1.0);
+	CHECK(entries[2] == json{ { "feature", "CSUtility" }, { "setting", "directionalLightMult" }, { "value", 10 } });
+	CHECK(entries[3] == nested);
+	CHECK(entries[4] == invalid);
+	CHECK(PresetContent::ResolveSceneEntries(entries, true) == entries);
+}
+
+TEST_CASE("Preset aliases keep scene transitions and yield to explicit utility settings", "[presets]")
+{
+	PresetActivation::Footprint fallbacks;
+	auto entries = PresetContent::Describe("Locations/Example/A_LinearLighting.json",
+		{ { "pointLightMult", 0.67 }, { "_metadata", { { "entryTransitions", { { "pointLightMult", 3 } } } } },
+			{ "nested", { { "pointLightMult", 1.0 } } } },
+		nullptr, &fallbacks);
+	entries.merge(PresetContent::Describe("Locations/Example/B.json", { { "_feature", "CSUtility" }, { "pointLightMult", 0.0 } }));
+	entries.merge(fallbacks);
+	REQUIRE(entries.size() == 3);
+	CHECK(entries.at("scene/locations/example/CSUtility/pointLightMult").at("value") == 0.0);
+	CHECK(entries.at("scene/locations/example/CSUtility/linearPointLightMult").at("value") == 0.67);
+	CHECK(entries.at("scene/locations/example/CSUtility/linearPointLightMult").at("transition") == 3);
+	CHECK(entries.contains("scene/locations/example/LinearLighting/nested/pointLightMult"));
+}
+
 TEST_CASE("Light Limit Fix baselines ignore upstream local shadow settings", "[presets][baseline-compatibility]")
 {
 	const nlohmann::json upstream{

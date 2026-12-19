@@ -741,6 +741,7 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 			continue;
 		}
 		PresetActivation::Footprint footprint;
+		PresetActivation::Footprint fallbacks;
 		bool readable = true;
 		for (const auto& file : PresetContent::List(pack.id)) {
 			if (!file.document) {
@@ -753,9 +754,10 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 				else
 					pack.hasScenePipelineSettings = true;
 			}
-			for (const auto& [key, value] : PresetContent::Describe(file.relative, *file.document, PresetContent::CanonicalFormKey))
+			for (const auto& [key, value] : PresetContent::Describe(file.relative, *file.document, PresetContent::CanonicalFormKey, &fallbacks))
 				footprint.try_emplace(key, value);
 		}
+		footprint.merge(fallbacks);
 		if (pack.hasEffects11)
 			footprint["exclusive/payload"] = pack.id;
 		PresetActivation::MarkPipeline(footprint, pack.hasEffects11 && pack.IsE11(), pack.hasScenePipelineSettings || pack.hasBaselinePipelineSettings);

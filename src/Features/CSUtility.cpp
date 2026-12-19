@@ -31,6 +31,7 @@ namespace
 	constexpr float kSkyStaticTransparencyMax = 1.0f;
 	constexpr float kMultiplierMin = 0.0f;
 	constexpr float kMultiplierMax = 5.0f;
+	constexpr float kLightingMultiplierMax = 10.0f;
 	constexpr float kSceneBrightnessMin = 0.25f;
 	constexpr float kSceneBrightnessMax = 2.0f;
 	constexpr float kGammaOffsetMin = -1.0f;
@@ -77,10 +78,10 @@ namespace
 		a_settings.cloudBrightness = Util::ClampFiniteOrDefault(a_settings.cloudBrightness, kSkyBrightnessMin, kSkyBrightnessMax, defaults.cloudBrightness);
 		a_settings.skySaturation = Util::ClampFiniteOrDefault(a_settings.skySaturation, kSaturationMin, kSaturationMax, defaults.skySaturation);
 		a_settings.cloudSaturation = Util::ClampFiniteOrDefault(a_settings.cloudSaturation, kSaturationMin, kSaturationMax, defaults.cloudSaturation);
-		a_settings.ambientLightMult = Util::ClampFiniteOrDefault(a_settings.ambientLightMult, kMultiplierMin, kMultiplierMax, defaults.ambientLightMult);
-		a_settings.directionalLightMult = Util::ClampFiniteOrDefault(a_settings.directionalLightMult, kMultiplierMin, kMultiplierMax, defaults.directionalLightMult);
-		a_settings.pointLightMult = Util::ClampFiniteOrDefault(a_settings.pointLightMult, kMultiplierMin, kMultiplierMax, defaults.pointLightMult);
-		a_settings.linearPointLightMult = Util::ClampFiniteOrDefault(a_settings.linearPointLightMult, kMultiplierMin, kMultiplierMax, defaults.linearPointLightMult);
+		a_settings.ambientLightMult = Util::ClampFiniteOrDefault(a_settings.ambientLightMult, kMultiplierMin, kLightingMultiplierMax, defaults.ambientLightMult);
+		a_settings.directionalLightMult = Util::ClampFiniteOrDefault(a_settings.directionalLightMult, kMultiplierMin, kLightingMultiplierMax, defaults.directionalLightMult);
+		a_settings.pointLightMult = Util::ClampFiniteOrDefault(a_settings.pointLightMult, kMultiplierMin, kLightingMultiplierMax, defaults.pointLightMult);
+		a_settings.linearPointLightMult = Util::ClampFiniteOrDefault(a_settings.linearPointLightMult, kMultiplierMin, kLightingMultiplierMax, defaults.linearPointLightMult);
 		a_settings.spotlightMult = Util::ClampFiniteOrDefault(a_settings.spotlightMult, kMultiplierMin, kMultiplierMax, defaults.spotlightMult);
 		a_settings.linearSpotlightMult = Util::ClampFiniteOrDefault(a_settings.linearSpotlightMult, kMultiplierMin, kMultiplierMax, defaults.linearSpotlightMult);
 		a_settings.omnidirectionalBulbMult = Util::ClampFiniteOrDefault(a_settings.omnidirectionalBulbMult, kMultiplierMin, kMultiplierMax, defaults.omnidirectionalBulbMult);
@@ -375,11 +376,11 @@ void CSUtility::DrawLightSettings()
 	const bool linearLightingEnabled = globals::features::linearLighting.IsSelectedByMode();
 	DrawLightGroup(T(TKEY("scene_brightness"), "Scene Brightness"), settings.sceneBrightness, settings.sceneColor, ImGuiTreeNodeFlags_None, kSceneBrightnessMin, kSceneBrightnessMax, true,
 		T(TKEY("scene_brightness_tooltip"), "Adjusts lighting and atmosphere together. One preserves the individual controls; lower values darken the scene and higher values brighten it."));
-	DrawLightGroup(T(TKEY("ambient_multiplier"), "Ambient Light"), settings.ambientLightMult, settings.ambientLightColor);
+	DrawLightGroup(T(TKEY("ambient_multiplier"), "Ambient Light"), settings.ambientLightMult, settings.ambientLightColor, ImGuiTreeNodeFlags_None, kMultiplierMin, kLightingMultiplierMax);
 	DrawLightGroup(T(TKEY("directional_light_multiplier"), "Directional Light"), settings.directionalLightMult, settings.directionalLightColor,
-		ImGuiTreeNodeFlags_None, kMultiplierMin, kMultiplierMax, true, ExteriorIntensityTooltip());
-	DrawLightGroup(T(TKEY("global_point_lighting"), "Global Point Lighting"), settings.pointLightMult, settings.pointLightColor);
-	DrawLightGroup(T(TKEY("global_point_lighting_linear"), "Global Point Lighting (Linear Flagged)"), settings.linearPointLightMult, settings.linearPointLightColor, ImGuiTreeNodeFlags_None, kMultiplierMin, kMultiplierMax, linearLightingEnabled, nullptr,
+		ImGuiTreeNodeFlags_None, kMultiplierMin, kLightingMultiplierMax, true, ExteriorIntensityTooltip());
+	DrawLightGroup(T(TKEY("global_point_lighting"), "Global Point Lighting"), settings.pointLightMult, settings.pointLightColor, ImGuiTreeNodeFlags_None, kMultiplierMin, kLightingMultiplierMax);
+	DrawLightGroup(T(TKEY("global_point_lighting_linear"), "Global Point Lighting (Linear Flagged)"), settings.linearPointLightMult, settings.linearPointLightColor, ImGuiTreeNodeFlags_None, kMultiplierMin, kLightingMultiplierMax, linearLightingEnabled, nullptr,
 		T(TKEY("global_point_lighting_linear_label"), "Global Point Lighting (Linear)"));
 	DrawLightGroup(T(TKEY("spotlights"), "Spotlights"), settings.spotlightMult, settings.spotlightColor);
 	DrawLightGroup(T(TKEY("spotlights_linear"), "Spotlights (Linear Flagged)"), settings.linearSpotlightMult, settings.linearSpotlightColor, ImGuiTreeNodeFlags_None, kMultiplierMin, kMultiplierMax, linearLightingEnabled, nullptr,
@@ -624,8 +625,8 @@ CSUtility::PerFrameData CSUtility::GetCommonBufferData() const
 
 	const float brightnessDelta = sanitizedSettings.sceneBrightness - 1.0f;
 	const float gammaOffset = -brightnessDelta * kSceneGammaWeight;
-	const auto scaleMultiplier = [&](float a_value, float a_weight) {
-		return std::clamp(a_value * (1.0f + brightnessDelta * a_weight), kMultiplierMin, kMultiplierMax);
+	const auto scaleMultiplier = [&](float a_value, float a_weight, float a_max = kMultiplierMax) {
+		return std::clamp(a_value * (1.0f + brightnessDelta * a_weight), kMultiplierMin, a_max);
 	};
 
 	const auto combineColor = [&](ColorAdjustment a_color) {
@@ -640,12 +641,12 @@ CSUtility::PerFrameData CSUtility::GetCommonBufferData() const
 	data.skyStaticBrightness = sanitizedSettings.skyStaticBrightness;
 	data.skyBrightness = sanitizedSettings.skyBrightness;
 	data.cloudBrightness = sanitizedSettings.cloudBrightness;
-	data.ambientLightMult = scaleMultiplier(sanitizedSettings.ambientLightMult, kSceneAmbientWeight);
+	data.ambientLightMult = scaleMultiplier(sanitizedSettings.ambientLightMult, kSceneAmbientWeight, kLightingMultiplierMax);
 	data.directionalLightMult = exterior ?
-	                                scaleMultiplier(sanitizedSettings.directionalLightMult, kSceneDirectionalWeight) :
+	                                scaleMultiplier(sanitizedSettings.directionalLightMult, kSceneDirectionalWeight, kLightingMultiplierMax) :
 	                                scaleMultiplier(1.0f, kSceneDirectionalWeight) * globals::features::interiorSun.GetDirectionalIntensity();
-	data.pointLightMult = scaleMultiplier(sanitizedSettings.pointLightMult, kScenePointWeight);
-	data.linearPointLightMult = scaleMultiplier(sanitizedSettings.linearPointLightMult, kScenePointWeight);
+	data.pointLightMult = scaleMultiplier(sanitizedSettings.pointLightMult, kScenePointWeight, kLightingMultiplierMax);
+	data.linearPointLightMult = scaleMultiplier(sanitizedSettings.linearPointLightMult, kScenePointWeight, kLightingMultiplierMax);
 	data.spotlightMult = sanitizedSettings.spotlightMult;
 	data.linearSpotlightMult = sanitizedSettings.linearSpotlightMult;
 	data.omnidirectionalBulbMult = sanitizedSettings.omnidirectionalBulbMult;
