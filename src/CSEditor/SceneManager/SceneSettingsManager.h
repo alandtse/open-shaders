@@ -184,9 +184,11 @@ public:
 		/// read `value` unguarded.
 		bool deleted = false;
 		EntrySource source = EntrySource::User;
-		std::string sourceFilename;                       // For overwrites: the filename it came from
-		std::filesystem::path sourcePath;                 // For overwrites: exact file path
-		std::string sourceSettingKey;                     // Original key when a preset setting was redirected
+		std::string sourceFilename;        // For overwrites: the filename it came from
+		std::filesystem::path sourcePath;  // For overwrites: exact file path
+		std::string sourceFeature;
+		std::string sourceSettingKey;  // Original key when a preset setting was redirected
+		const SettingsControl::SettingIdentity* neutralSetting = nullptr;
 		TimeOfDayPeriod period = TimeOfDayPeriod::Count;  // Which period this entry belongs to; Count for flat entries
 		std::optional<float> transitionSeconds;           // Location float transition override
 		// A transition this build cannot honor is dropped from the entry but kept in the template,
@@ -755,6 +757,7 @@ public:
 		bool paused = false;
 		/// The source leaves this destination user entry's address unset, so an overwrite removes it.
 		bool removes = false;
+		const SettingIdentity* neutralSetting = nullptr;
 		std::optional<float> transitionSeconds;
 		SceneContextId source;
 	};
@@ -1685,6 +1688,7 @@ private:
 	/// Active, catalog-permitted and, for TimeOfDay or a per-period entry, transitionable float entry.
 	bool IsResolvableEntry(const SettingEntry& entry, SceneType type) const;
 	static SettingAddress GetEntryAddress(const SettingEntry& entry);
+	static void VisitEntryValues(const SettingEntry& entry, auto&& visit);
 	/** @brief Whether a same-source entry exists for this setting; the period only counts for TimeOfDay. */
 	bool HasDuplicateEntry(SceneType type, const std::string& featureShortName,
 		const std::vector<std::string>& settingPath, const std::string& settingKey,

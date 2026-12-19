@@ -92,7 +92,9 @@ TEST_CASE("Saved scene assignments translate independently for each period", "[p
 	day["status"] = "deleted";
 	for (const bool utilityFirst : { false, true }) {
 		const auto entries = json::array({ utilityFirst ? explicitEntry : original, utilityFirst ? original : explicitEntry, day });
-		const auto resolved = PresetContent::ResolveSceneEntries(entries);
+		auto preserved = json::array();
+		const auto resolved = PresetContent::ResolveSceneEntries(entries, false, [](const json&) { return true; }, [&](const json& row) { preserved.push_back(row); });
+		CHECK(preserved == json::array({ original }));
 		REQUIRE(resolved.size() == 4);
 		CHECK(resolved[utilityFirst ? 0 : 1] == explicitEntry);
 		auto expected = original;
@@ -102,12 +104,12 @@ TEST_CASE("Saved scene assignments translate independently for each period", "[p
 		CHECK(resolved[2].at("setting") == "pointLightMult");
 		CHECK(resolved[3].at("setting") == "linearPointLightMult");
 		CHECK(resolved[3].at("status") == "deleted");
-		CHECK(PresetContent::ResolveSceneEntries(resolved) == resolved);
+		CHECK(PresetContent::ResolveSceneEntries(resolved, false, [](const json&) { return true; }, [](const json&) { FAIL("Unexpected shadow"); }) == resolved);
 		CHECK(entries[2] == day);
 	}
 }
 
-TEST_CASE("Saved flat scene assignments preserve unrelated settings and ambient defaults", "[presets]")
+TEST_CASE("Saved flat scene assignments preserve unrelated settings and never persist a neutral row", "[presets]")
 {
 	const json ambient{ { "feature", "LinearLighting" }, { "setting", "ambientMult" }, { "value", 0.4 }, { "originalValue", 0.25 } };
 	const json sun{ { "feature", "LinearLighting" }, { "setting", "directionalLightMult" }, { "value", 10 } };
@@ -115,15 +117,18 @@ TEST_CASE("Saved flat scene assignments preserve unrelated settings and ambient 
 	nested["path"] = { "group" };
 	auto invalid = sun;
 	invalid["value"] = "invalid";
-	const auto entries = PresetContent::ResolveSceneEntries(json::array({ ambient, sun, nested, invalid }), true);
-	REQUIRE(entries.size() == 5);
-	CHECK(entries[0] == json{ { "feature", "CSUtility" }, { "setting", "ambientLightMult" }, { "value", 0.4 }, { "originalValue", 0.25 } });
-	CHECK(entries[1].at("value") == 1.0);
-	CHECK(entries[1].at("originalValue") == 1.0);
-	CHECK(entries[2] == json{ { "feature", "CSUtility" }, { "setting", "directionalLightMult" }, { "value", 10 } });
-	CHECK(entries[3] == nested);
-	CHECK(entries[4] == invalid);
-	CHECK(PresetContent::ResolveSceneEntries(entries, true) == entries);
+	const auto resolve = [](const json& rows) {
+		return PresetContent::ResolveSceneEntries(rows, true, [](const json&) { return true; }, [](const json&) { FAIL("Unexpected shadow"); });
+	};
+	auto entries = resolve(json::array({ ambient, sun, nested, invalid }));
+	REQUIRE(entries.size() == 4);
+	CHECK(entries[0] == json{ { "feature", "CSUtility" }, { "setting", "ambientLightMult" }, { "value", 0.4 }, { "originalValue", 0.25 }, { "neutralizeSource", true } });
+	CHECK(entries[1] == json{ { "feature", "CSUtility" }, { "setting", "directionalLightMult" }, { "value", 10 } });
+	CHECK(entries[2] == nested);
+	CHECK(entries[3] == invalid);
+	CHECK(resolve(entries) == entries);
+	entries.erase(entries.begin());
+	CHECK(resolve(entries) == json::array({ entries[0], nested, invalid }));
 }
 
 TEST_CASE("Preset aliases keep scene transitions and yield to explicit utility settings", "[presets]")
@@ -140,6 +145,89 @@ TEST_CASE("Preset aliases keep scene transitions and yield to explicit utility s
 	CHECK(entries.at("scene/locations/example/CSUtility/linearPointLightMult").at("value") == 0.67);
 	CHECK(entries.at("scene/locations/example/CSUtility/linearPointLightMult").at("transition") == 3);
 	CHECK(entries.contains("scene/locations/example/LinearLighting/nested/pointLightMult"));
+}
+
+TEST_CASE("Editing two destinations of an integer light source is independent", "[presets]")
+{
+	using namespace PresetContent;
+	json document{ { "_feature", "LinearLighting" }, { "pointLightMult", 2 } };
+	const std::string path = "/pointLightMult";
+	const SettingEdit linear{ "A", "InteriorOnly/A.json", path, 2, 3.25, "linearPointLightMult" };
+	const SettingEdit ordinary{ "A", "InteriorOnly/A.json", path, 2, 0.75, "pointLightMult" };
+	for (const bool linearFirst : { false, true }) {
+		auto edited = document;
+		const auto& first = linearFirst ? linear : ordinary;
+		const auto& second = linearFirst ? ordinary : linear;
+		REQUIRE(ReplaceSceneTarget(edited, first) == SettingEditResult::Changed);
+		CHECK(SceneValue(edited, path, second.targetKey, edited.at("pointLightMult")) == 2);
+		REQUIRE(ReplaceSceneTarget(edited, second) == SettingEditResult::Changed);
+		CHECK(ReplaceSceneTarget(edited, first) == SettingEditResult::Stale);
+		CHECK(edited.at("pointLightMult") == 2);
+		const auto entries = Describe(first.relative, edited);
+		CHECK(entries.at("scene/interioronly/CSUtility/pointLightMult").at("value") == 0.75);
+		CHECK(entries.at("scene/interioronly/CSUtility/linearPointLightMult").at("value") == 3.25);
+		CHECK(RemoveSettings(edited, std::span(&path, 1)));
+		CHECK_FALSE(edited.at("_metadata").contains(kSceneOverridesKey));
+	}
+}
+
+TEST_CASE("Only validated explicit assignments shadow saved scene sources", "[presets]")
+{
+	const json source{ { "feature", "LinearLighting" }, { "setting", "directionalLightMult" }, { "value", 1.25 }, { "future", true } };
+	const json target{ { "feature", "CSUtility" }, { "setting", "directionalLightMult" }, { "value", 0.0 } };
+	for (const bool accepted : { false, true }) {
+		auto retained = json::array();
+		const auto rows = PresetContent::ResolveSceneEntries(json::array({ source, target }), true, [&](const json& item) { return item != target || accepted; }, [&](const json& item) { retained.push_back(item); });
+		if (accepted) {
+			CHECK(rows == json::array({ target }));
+			CHECK(retained == json::array({ source }));
+		} else {
+			REQUIRE(rows.size() == 2);
+			CHECK(rows[0].at("value") == 1.25);
+			CHECK(rows[1] == target);
+			CHECK(retained.empty());
+		}
+	}
+}
+
+TEST_CASE("Lighting pause migration preserves independent resume and unrelated paths", "[presets]")
+{
+	using namespace ScenePresetPauses;
+	const Key nested{ "A", "LinearLighting", { "nested" }, "ambientMult", "Day" };
+	const Key ambient{ "A", "CSUtility", {}, "ambientLightMult", "Day" };
+	const Key point{ "A", "CSUtility", {}, "pointLightMult", "Night" };
+	const Key linear{ "A", "CSUtility", {}, "linearPointLightMult", "Night" };
+	auto migrated = PresetContent::ResolvePauses(State{ { "A", "LinearLighting", {}, "ambientMult", "Day" },
+		{ "A", "LinearLighting", {}, "pointLightMult", "Night" }, nested });
+	REQUIRE(migrated == State{ nested, ambient, point, linear });
+	Set(migrated, point, false);
+	Set(migrated, ambient, false);
+	json document;
+	Write(document, migrated);
+	CHECK(PresetContent::ResolvePauses(Read(document)) == State{ nested, linear });
+}
+
+TEST_CASE("Pack conflicts use valid effective assignments across edited siblings", "[presets]")
+{
+	using namespace PresetContent;
+	const json controls{ { "_feature", "CSUtility" }, { "pointLightMult", 1.0 }, { "linearPointLightMult", 1.0 } };
+	const File explicitFile{ "InteriorOnly/Z.json", {}, std::optional<json>{ controls } };
+	const auto other = Describe(explicitFile.relative, controls);
+	for (const bool first : { true, false }) {
+		std::vector<File> files{ { "InteriorOnly/A_LinearLighting.json", {}, std::optional<json>{ json{ { "pointLightMult", 0.5 } } } }, explicitFile };
+		if (first)
+			std::ranges::reverse(files);
+		auto& source = *files[first ? 1 : 0].document;
+		auto& native = *files[first ? 0 : 1].document;
+		CHECK_FALSE(PresetActivation::Conflicts(DescribePack(files), other));
+		source["pointLightMult"] = 0.6;
+		CHECK_FALSE(PresetActivation::Conflicts(DescribePack(files), other));
+		native.erase("linearPointLightMult");
+		CHECK(PresetActivation::Conflicts(DescribePack(files), other));
+		source["pointLightMult"] = "bad";
+		CHECK_FALSE(PresetActivation::Conflicts(DescribePack(files), other));
+		CHECK_FALSE(DescribePack(files).contains("scene/interioronly/CSUtility/linearPointLightMult"));
+	}
 }
 
 TEST_CASE("Light Limit Fix baselines ignore upstream local shadow settings", "[presets][baseline-compatibility]")

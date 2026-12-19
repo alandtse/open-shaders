@@ -24,6 +24,10 @@ static json EntryToJson(const SceneSettingsManager::SettingEntry& entry)
 	item["value"] = entry.value;
 	item["originalValue"] = entry.originalValue;
 	item["paused"] = entry.paused;
+	if (entry.neutralSetting)
+		item["neutralizeSource"] = true;
+	else
+		item.erase("neutralizeSource");
 	// Only our own status is ours to erase: an unrecognised one belongs to another implementation
 	// round and rides through on the serialized template.
 	if (entry.deleted)
@@ -488,6 +492,8 @@ static bool LoadEntryFromJson(const nlohmann::json& item, SceneSettingsManager::
 		}
 	}
 	entry.settingKey = item["setting"].get<std::string>();
+	if (entry.settingPath.empty() && item.contains("neutralizeSource") && item["neutralizeSource"] == true)
+		entry.neutralSetting = PresetContent::NeutralSetting(entry.featureShortName, entry.settingKey);
 	entry.value = item["value"];
 	entry.originalValue = item.value("originalValue", entry.value);
 	entry.serializedTemplate = item.is_object() ? item : json::object();
@@ -571,6 +577,14 @@ static bool LoadEntryFromJson(const nlohmann::json& item, SceneSettingsManager::
 	return true;
 }
 
+static json ResolveUserEntries(const json& entries, PeriodField period, const char* label,
+	std::optional<SceneSettingsManager::SceneType> type, bool numeric, FeatureSettingsCache& cache, auto& unresolved)
+{
+	return PresetContent::ResolveSceneEntries(entries, period == PeriodField::Ignored, [&](const json& item) {
+		SceneSettingsManager::SettingEntry entry;
+		return LoadEntryFromJson(item, entry, period, label, type, numeric, &cache); }, [&](const json& item) { unresolved.push_back(item); });
+}
+
 void SceneSettingsManager::LoadAllUserSettings()
 {
 	auto path = GetUserSettingsFilePath();
@@ -610,7 +624,7 @@ void SceneSettingsManager::LoadAllUserSettings()
 			return;
 		}
 		const json& data = *document;
-		savedPresetPauses = ScenePresetPauses::Read(data);
+		savedPresetPauses = PresetContent::ResolvePauses(ScenePresetPauses::Read(data));
 		presetPauses = savedPresetPauses;
 		FeatureSettingsCache featureSettingsCache;
 
@@ -642,7 +656,7 @@ void SceneSettingsManager::LoadAllUserSettings()
 			auto& vec = GetEntriesMut(sceneType);
 			auto& unresolved = unresolvedUserEntries[sceneType];
 			int loaded = 0;
-			for (const auto& item : PresetContent::ResolveSceneEntries(*sectionIt, periodField == PeriodField::Ignored)) {
+			for (const auto& item : ResolveUserEntries(*sectionIt, periodField, typeName, std::nullopt, false, featureSettingsCache, unresolved)) {
 				SettingEntry entry;
 				if (!LoadEntryFromJson(item, entry, periodField, typeName, std::nullopt, false,
 						&featureSettingsCache) ||
@@ -752,7 +766,7 @@ void SceneSettingsManager::LoadLocationUserSettings(const json& data)
 			preservedConfig["entries"] = json::array();
 			bool hasValidEntry = false;
 
-			for (const auto& item : PresetContent::ResolveSceneEntries(*entriesIt)) {
+			for (const auto& item : ResolveUserEntries(*entriesIt, PeriodField::Optional, "Location", SceneType::Location, false, featureSettingsCache, preservedConfig["entries"])) {
 				SettingEntry entry;
 				if (!LoadEntryFromJson(item, entry, PeriodField::Optional, "Location", SceneType::Location, false,
 						&featureSettingsCache)) {
@@ -841,7 +855,7 @@ void SceneSettingsManager::LoadWeatherUserSettings()
 			preservedWeather["entries"] = json::array();
 
 			int loaded = 0;
-			for (const auto& item : PresetContent::ResolveSceneEntries(*entriesIt)) {
+			for (const auto& item : ResolveUserEntries(*entriesIt, PeriodField::Optional, "Weather", std::nullopt, true, featureSettingsCache, preservedWeather["entries"])) {
 				SettingEntry entry;
 				if (!LoadEntryFromJson(item, entry, PeriodField::Optional, "Weather", std::nullopt, true,
 						&featureSettingsCache)) {

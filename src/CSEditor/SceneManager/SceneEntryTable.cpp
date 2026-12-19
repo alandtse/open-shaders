@@ -1592,11 +1592,18 @@ namespace
 				});
 				if (file == packFiles.end())
 					continue;
-				if (!file->document || !file->document->contains(pointer) || (!entry.deleted && !Manager::AppliedValuesEqual(PresetContent::EditableValue(*file, pointer.to_string()), entry.value))) {
+				if (!file->document || !file->document->contains(pointer))
+					return std::nullopt;
+				if (!entry.sourceFeature.empty() && PresetContent::FeatureName(*file) != entry.sourceFeature)
+					return std::nullopt;
+				const auto path = pointer.to_string();
+				const auto target = PresetContent::IsSplitAlias(entry.sourceFeature, entry.sourceSettingKey) ? entry.settingKey : std::string{};
+				const auto& expected = PresetContent::SceneValue(*file->document, path, target, file->document->at(pointer));
+				if (!entry.deleted && !Manager::AppliedValuesEqual(target.empty() ? PresetContent::EditableValue(*file, path) : expected, entry.value)) {
 					logger::warn("[SceneSettings] Preset value changed on disk: {} {}", Util::PathToUtf8(entry.sourcePath), pointer.to_string());
 					return std::nullopt;
 				}
-				return PresetContent::SettingEdit{ pack.id, file->relative, pointer.to_string(), file->document->at(pointer), value };
+				return PresetContent::SettingEdit{ pack.id, file->relative, path, expected, value, target };
 			}
 			logger::warn("[SceneSettings] No preset owns {}", Util::PathToUtf8(entry.sourcePath));
 			return std::nullopt;
@@ -1615,14 +1622,15 @@ namespace
 				const auto file = std::ranges::find_if(packFiles, [&](const PresetContent::File& candidate) {
 					return candidate.document && PresetContent::IsSceneFile(candidate.relative) &&
 					       PresetContent::PathKey(candidate.relative.parent_path()) == contextPath &&
-					       PresetContent::SceneFeatureName(candidate.relative, *candidate.document) == entry.featureShortName &&
+					       PresetContent::SceneFeatureName(candidate.relative, *candidate.document) == (entry.sourceFeature.empty() ? entry.featureShortName : entry.sourceFeature) &&
 					       candidate.document->contains(setting);
 				});
 				if (file == packFiles.end())
 					continue;
 				const bool deleted = file->document->contains(deletion) && file->document->at(deletion) == true;
+				const auto& expected = PresetContent::SceneValue(*file->document, original.path, original.targetKey, file->document->at(setting));
 				if (deleted == entry.deleted && (deleted || Manager::AppliedValuesEqual(
-																PresetContent::EditableValue(*file, original.path), entry.value)))
+																original.targetKey.empty() ? PresetContent::EditableValue(*file, original.path) : expected, entry.value)))
 					matches.push_back({ pack.id, file->relative, original.path, file->document->at(setting), original.value });
 			}
 			return matches;

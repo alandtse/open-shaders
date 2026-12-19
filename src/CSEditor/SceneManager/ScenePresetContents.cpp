@@ -24,6 +24,7 @@ std::vector<SceneSettingsManager::PresetSceneSetting> SceneSettingsManager::GetP
 	std::vector<PresetSceneSetting> result;
 	FeatureSettingsCache cache;
 	std::map<std::string, size_t> seen;
+	std::map<SceneContextId, std::pair<TimeOfDayPeriod, bool>> modes;
 	for (const auto& file : PresetContent::List(packId)) {
 		try {
 			if (!file.document || !PresetContent::IsSceneFile(file.relative))
@@ -79,18 +80,31 @@ std::vector<SceneSettingsManager::PresetSceneSetting> SceneSettingsManager::GetP
 			if (!SceneSettingsOverwrites::ParseOverwriteFileEntries(*file.document, file.source, rules.sceneType,
 					rules.requireNumeric, parsedEntries, &cache, &mode))
 				continue;
+			if (mode) {
+				auto owner = context;
+				owner.period = TimeOfDayPeriod::Count;
+				const auto [found, inserted] = modes.try_emplace(owner, context.period, *mode);
+				if (!inserted && context.period < found->second.first)
+					found->second = { context.period, *mode };
+			}
 			for (auto& entry : parsedEntries) {
 				entry.period = context.period;
 				const auto key = GetSceneExportKey(context, entry);
 				const auto [found, inserted] = seen.try_emplace(key, result.size());
 				if (inserted)
-					result.push_back({ key, context, std::move(entry), mode });
-				else if (!result[found->second].entry.sourceSettingKey.empty() && entry.sourceSettingKey.empty())
-					result[found->second] = { key, context, std::move(entry), mode };
+					result.push_back({ key, context, std::move(entry), std::nullopt });
+				else
+					SceneSettingsOverwrites::MergeAlias(result[found->second].entry, std::move(entry));
 			}
 		} catch (const std::exception& error) {
 			logger::warn("[Presets] Could not read scene file {}: {}", Util::PathHelpers::ToUtf8(file.source), error.what());
 		}
+	}
+	for (auto& setting : result) {
+		auto owner = setting.context;
+		owner.period = TimeOfDayPeriod::Count;
+		if (const auto mode = modes.find(owner); mode != modes.end())
+			setting.timeOfDayEnabled = mode->second.second;
 	}
 	return result;
 }
@@ -189,6 +203,7 @@ SceneSettingsManager::CopyResult SceneSettingsManager::CopyPresetSceneSettings(c
 		if (existing) {
 			auto& target = (*destination)[*existing];
 			target.value = entry.value;
+			target.neutralSetting = entry.neutralSetting;
 			target.paused = false;
 			target.deleted = false;
 			++result.overwritten;
@@ -203,6 +218,7 @@ SceneSettingsManager::CopyResult SceneSettingsManager::CopyPresetSceneSettings(c
 			copy.source = EntrySource::User;
 			copy.sourcePath.clear();
 			copy.sourceFilename.clear();
+			copy.sourceFeature.clear();
 			copy.sourceSettingKey.clear();
 			copy.paused = false;
 			destination->push_back(std::move(copy));

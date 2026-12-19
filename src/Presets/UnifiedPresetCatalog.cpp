@@ -740,10 +740,9 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 				});
 			continue;
 		}
-		PresetActivation::Footprint footprint;
-		PresetActivation::Footprint fallbacks;
+		const auto files = PresetContent::List(pack.id);
 		bool readable = true;
-		for (const auto& file : PresetContent::List(pack.id)) {
+		for (const auto& file : files) {
 			if (!file.document) {
 				readable = false;
 				break;
@@ -754,10 +753,8 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 				else
 					pack.hasScenePipelineSettings = true;
 			}
-			for (const auto& [key, value] : PresetContent::Describe(file.relative, *file.document, PresetContent::CanonicalFormKey, &fallbacks))
-				footprint.try_emplace(key, value);
 		}
-		footprint.merge(fallbacks);
+		auto footprint = PresetContent::DescribePack(files, PresetContent::CanonicalFormKey);
 		if (pack.hasEffects11)
 			footprint["exclusive/payload"] = pack.id;
 		PresetActivation::MarkPipeline(footprint, pack.hasEffects11 && pack.IsE11(), pack.hasScenePipelineSettings || pack.hasBaselinePipelineSettings);
@@ -1276,7 +1273,7 @@ try {
 	};
 	std::map<std::filesystem::path, Document> documents;
 	std::map<std::string, std::vector<PresetContent::File>> packFiles;
-	std::map<std::pair<std::string, std::filesystem::path>, const Document*> changedSceneFiles;
+	std::set<std::string> changedPacks;
 	for (const auto& edit : edits) {
 		const auto* pack = FindPack(edit.packId);
 		if (!pack)
@@ -1308,23 +1305,27 @@ try {
 			actualPath = root.to_string() + edit.path;
 		}
 		const auto prototype = PresetContent::EditableValue(*file, edit.path);
-		const auto result = PresetContent::ReplaceSetting(document->second.replacement, actualPath, edit.expected, edit.value,
-			&prototype, PresetContent::IsSceneFile(edit.relative));
+		const auto result = edit.targetKey.empty() ?
+		                        PresetContent::ReplaceSetting(document->second.replacement, actualPath, edit.expected, edit.value,
+									&prototype, PresetContent::IsSceneFile(edit.relative)) :
+		                        PresetContent::ReplaceSceneTarget(document->second.replacement, edit);
 		if (result != Result::Changed && result != Result::Unchanged)
 			return result;
-		if (IsScenePackEnabled(edit.packId))
-			changedSceneFiles.try_emplace({ edit.packId, edit.relative }, &document->second);
+		if (result == Result::Changed && IsScenePackEnabled(edit.packId) && !PresetContent::IsBaselineFile(edit.relative)) {
+			file->document = document->second.replacement;
+			changedPacks.insert(edit.packId);
+		}
 	}
 	std::vector<std::string> conflicts;
 	std::set<std::string> editedWinners;
-	for (const auto& [source, document] : changedSceneFiles) {
-		if (document->original == document->replacement)
-			continue;
-		const auto& [id, relative] = source;
-		const auto footprint = PresetContent::Describe(relative, document->replacement, PresetContent::CanonicalFormKey);
+	std::map<std::string, PresetActivation::Footprint> pending;
+	for (const auto& id : changedPacks)
+		pending.emplace(id, PresetContent::DescribePack(packFiles.at(id), PresetContent::CanonicalFormKey));
+	for (const auto& [id, footprint] : pending) {
 		for (const auto& other : enabledScenePackIds) {
-			const auto found = sceneFootprints.find(other);
-			if (other == id || found == sceneFootprints.end() || !PresetActivation::Conflicts(footprint, found->second))
+			const auto& candidates = pending.contains(other) ? pending : sceneFootprints;
+			const auto found = candidates.find(other);
+			if (other == id || found == candidates.end() || !PresetActivation::Conflicts(footprint, found->second))
 				continue;
 			if (packFiles.contains(other))
 				return Result::Conflict;

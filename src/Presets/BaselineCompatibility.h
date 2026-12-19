@@ -25,6 +25,16 @@ namespace BaselineCompatibility
 		{ kAmbientKey, "ambientLightMult" },
 	};
 
+	inline bool IsAlias(std::string_view feature, std::string_view key)
+	{
+		return feature == kSourceFeature && std::ranges::find(kLightingAliases, key, &SettingAlias::sourceKey) != std::end(kLightingAliases);
+	}
+
+	inline bool IsSplitAlias(std::string_view feature, std::string_view key)
+	{
+		return feature == kSourceFeature && std::ranges::count(kLightingAliases, key, &SettingAlias::sourceKey) > 1;
+	}
+
 	/** @brief Visits the current destinations of a top-level preset setting. */
 	inline void VisitTargets(std::string_view feature, std::string_view key, auto visit)
 	{

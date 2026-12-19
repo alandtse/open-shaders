@@ -19,6 +19,17 @@ namespace SceneSettingsOverwrites
 		return pointer.to_string();
 	}
 
+	bool MergeAlias(SceneSettingsManager::SettingEntry& existing, SceneSettingsManager::SettingEntry&& entry)
+	{
+		if (existing.sourceSettingKey.empty() && entry.sourceSettingKey.empty())
+			return false;
+		const auto* neutral = existing.neutralSetting ? existing.neutralSetting : entry.neutralSetting;
+		if (entry.sourceSettingKey.empty())
+			existing = std::move(entry);
+		existing.neutralSetting = neutral;
+		return true;
+	}
+
 	bool AddOverwriteEntryIfUnique(std::vector<SceneSettingsManager::SettingEntry>& entries,
 		SceneSettingsManager::SettingEntry&& entry, std::string_view context)
 	{
@@ -28,11 +39,8 @@ namespace SceneSettingsOverwrites
 			       IsSameSetting(candidate, entry.featureShortName, entry.settingPath, entry.settingKey);
 		});
 		if (existing != entries.end()) {
-			if (!existing->sourceSettingKey.empty() || !entry.sourceSettingKey.empty()) {
-				if (entry.sourceSettingKey.empty())
-					*existing = std::move(entry);
+			if (MergeAlias(*existing, std::move(entry)))
 				return false;
-			}
 			logger::warn("[SceneSettings] Duplicate {} overwrite for {}.{} ({}) skipped",
 				context, entry.featureShortName, entry.settingKey, entry.sourceFilename);
 			return false;
@@ -217,8 +225,8 @@ namespace SceneSettingsOverwrites
 		const auto sourceFeature = PresetContent::SceneFeatureName(filePath, data);
 		bool foundAny = false;
 		const auto parse = [&](const std::string& featureShortName, const auto& settingPath, const std::string& key,
-							   const auto& sourceKey, const json& value, bool neutral) {
-			json parsedValue = neutral && value.is_number() ? json(1.0) : value;
+							   const auto& sourceKey, const json& value, const SettingsControl::SettingIdentity* neutral) {
+			json parsedValue = sourceFeature == featureShortName ? value : PresetContent::SceneValue(data, SettingPointer(settingPath, sourceKey), key, value);
 			WidenParsedIntegerToFloat(featureShortName, settingPath, key, parsedValue);
 			if (!ValidateSceneSettingEntry("Overwrite", allowedType, featureShortName, settingPath, key, parsedValue,
 					requireNumeric, featureSettingsCache))
@@ -242,16 +250,20 @@ namespace SceneSettingsOverwrites
 							SSM::kMaxLocationTransitionSeconds);
 				}
 			entry.featureShortName = featureShortName;
-			if (sourceFeature != featureShortName || sourceKey != key)
+			if (sourceFeature != featureShortName || sourceKey != key) {
+				entry.sourceFeature = sourceFeature;
 				entry.sourceSettingKey = sourceKey;
+			}
+			entry.neutralSetting = neutral;
 			if (entry.deleted)
 				entry.transitionSeconds.reset();
 			entry.settingPath = settingPath;
 			entry.settingKey = key;
 			entry.displayName = GetSceneSettingDisplayName(featureShortName, settingPath, key);
 			entry.value = std::move(parsedValue);
-			entry.originalValue = entry.value;
-			if (entryDefaults && !neutral)
+			entry.originalValue = entry.sourceSettingKey.empty() ? entry.value : value;
+			WidenParsedIntegerToFloat(featureShortName, settingPath, key, entry.originalValue);
+			if (entryDefaults)
 				if (const auto found = entryDefaults->find(SettingPointer(settingPath, sourceKey)); found != entryDefaults->end()) {
 					auto original = *found;
 					WidenParsedIntegerToFloat(featureShortName, settingPath, key, original);
@@ -267,8 +279,8 @@ namespace SceneSettingsOverwrites
 		};
 		CollectOverwriteEntries(data, {}, [&](const auto& settingPath, const auto& key, const auto& value) {
 			if (!settingPath.empty())
-				return parse(sourceFeature, settingPath, key, key, value, false);
-			PresetContent::VisitTargets(sourceFeature, key, [&](auto target, auto targetKey, bool neutral) {
+				return parse(sourceFeature, settingPath, key, key, value, nullptr);
+			PresetContent::VisitSceneTargets(sourceFeature, key, value, [&](auto target, auto targetKey, auto neutral) {
 				parse(std::string(target), settingPath, std::string(targetKey), key, value, neutral);
 			});
 		});

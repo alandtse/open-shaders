@@ -9,6 +9,9 @@
 /// Layout of the overwrite directory tree and the grouped JSON files inside it.
 namespace SceneSettingsOverwrites
 {
+	/** @brief Keep the first explicit entry and any implicit factor supplied by a fallback. */
+	bool MergeAlias(SceneSettingsManager::SettingEntry& existing, SceneSettingsManager::SettingEntry&& entry);
+
 	/** @brief Keeps the first entry per address and period, preferring explicit settings over aliases. */
 	bool AddOverwriteEntryIfUnique(std::vector<SceneSettingsManager::SettingEntry>& entries,
 		SceneSettingsManager::SettingEntry&& entry, std::string_view context);
