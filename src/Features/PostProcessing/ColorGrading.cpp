@@ -1723,6 +1723,7 @@ void ColorGrading::FinishDraw(const Texture2D* colorOutput)
 
 	const bool curveReadbackActive =
 		curveReadbackRequested &&
+		!settings.skipLUT &&
 		ImGui::GetCurrentContext() &&
 		curveReadbackRequestFrame >= static_cast<int64_t>(globals::state->frameCount) - 1;
 	if (!curveReadbackActive)
