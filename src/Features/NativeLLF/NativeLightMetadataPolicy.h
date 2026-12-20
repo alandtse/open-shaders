@@ -46,12 +46,25 @@ namespace NativeLLF::Policy
 		return !hasRooms && !carried && (authoredStrict || (interior && engineStrict));
 	}
 
-	/// A first-person pass can see the equipped light before either version enters the world's active lists.
-	template <class Identities>
-	bool NeedsFirstPersonLight(const Identities& seen, uint64_t first, uint64_t third)
+	/** @brief The two engine views of the equipped light share one world emitter. */
+	struct EquippedLights
 	{
-		return first && !seen.contains(first) && (!third || !seen.contains(third));
-	}
+		uint64_t first = 0, third = 0;
+		bool supplemental = false;
+
+		[[nodiscard]] constexpr bool Contains(uint64_t id) const noexcept
+		{
+			return id && (id == first || id == third);
+		}
+
+		/** @brief Prefer an active first-person emitter, then the active body, then the attached fallback. */
+		[[nodiscard]] constexpr uint64_t Select(bool firstValid, bool thirdValid) const noexcept
+		{
+			if (third && thirdValid && (!first || !firstValid || supplemental))
+				return third;
+			return firstValid ? first : 0;
+		}
+	};
 
 	/// The lodDimmer a light is lit with: a shadow light's zero marks it outside the engine's shadow maps, not a fade.
 	template <class IsShadowLight>

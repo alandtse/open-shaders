@@ -126,7 +126,16 @@ namespace NativeLLF
 			return result;
 		}
 
-		void ReadOwner(const RE::NiLight* light, uint32_t& owner, uint32_t& placed, const RE::TESObjectLIGH*& authoredBase, bool* carried = nullptr) noexcept
+		std::optional<float3> PlacedPosition(const RE::TESObjectREFR& ref)
+		{
+			const auto p = ref.GetPosition();
+			if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+				return std::nullopt;
+			return float3{ p.x, p.y, p.z };
+		}
+
+		void ReadOwner(const RE::NiLight* light, uint32_t& owner, uint32_t& placed, const RE::TESObjectLIGH*& authoredBase,
+			bool* carried = nullptr, std::optional<float3>* position = nullptr) noexcept
 		{
 			__try {
 				if (auto* ref = Util::FindSceneOwner(light)) {
@@ -137,6 +146,8 @@ namespace NativeLLF
 					if (const auto* form = base ? base->As<RE::TESObjectLIGH>() : nullptr) {
 						placed = owner;
 						authoredBase = form;
+						if (position)
+							*position = PlacedPosition(*ref);
 					}
 				}
 			} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {}
@@ -491,7 +502,7 @@ namespace NativeLLF
 		const auto& source = *record.source;
 		const auto& emitter = source.light;
 		const auto referenceEntry = indices.find(reinterpret_cast<uintptr_t>(reference));
-		if (emitter.runtimeIdentity != identity ||
+		if (emitter.runtimeIdentity != identity || identity == frame->supplementalLight ||
 			(referenceEntry != indices.end() && referenceEntry->second == index))
 			return 0.0f;
 
@@ -515,9 +526,9 @@ namespace NativeLLF
 			const auto& source = *record.source;
 			const auto& data = *record.raster;
 			const bool particle = !source.particleSources.empty();
-			if (source.light.runtimeIdentity ||
-				!(source.prepared || (particle && frame->particleDetectionEnabled)) ||
-				(referenceEntry != indices.end() && referenceEntry->second == index))
+			const bool supplemental = source.light.runtimeIdentity ? source.light.runtimeIdentity == frame->supplementalLight :
+			                                                         source.prepared || (particle && frame->particleDetectionEnabled);
+			if (!supplemental || (referenceEntry != indices.end() && referenceEntry->second == index))
 				continue;
 
 			const float contribution = EvaluateEmitterLuminance(source, data, target, particle && !source.prepared);
@@ -539,6 +550,7 @@ namespace NativeLLF
 			std::array<float, 5> rawValues{};
 			bool hidden = true, flickers = false, carried = false;
 			float3 position{}, rest{};
+			std::optional<float3> placedPosition;
 			LightInput input;
 			std::vector<const RE::NiNode*> rooms;
 		};
@@ -559,6 +571,7 @@ namespace NativeLLF
 		bool particleDetection = false;
 		DX12Native::NativeLightSettings settings;
 		std::array<RE::NiPoint3, 2> eyes{};
+		Policy::EquippedLights equipped;
 		std::vector<Live> live;
 		std::unordered_map<uint64_t, size_t> liveIndices;
 		std::vector<Prepared> prepared;
@@ -602,6 +615,7 @@ namespace NativeLLF
 			uint64_t emitter = 0;
 			float sizeBias = 0.0f;
 			bool inverseSquare = false, linear = false;
+			float3 anchorPosition{};
 		};
 
 		explicit AsyncState(std::shared_ptr<DX12::TaskScheduler> executor, uint32_t scopeID, uintptr_t sceneID) :
@@ -656,6 +670,7 @@ namespace NativeLLF
 		std::vector<Evaluated> evaluated;
 		std::vector<size_t> representative, prepared, runtime;
 		std::vector<uint64_t> originalIdentities;
+		size_t firstPersonIndex = SIZE_MAX, thirdPersonIndex = SIZE_MAX, equippedIndex = SIZE_MAX;
 		std::vector<Group> groups;
 		std::unique_ptr<SpatialPolicy::ParallelGrouping> groupingWork;
 		std::atomic<size_t> remaining{ 0 };
@@ -785,7 +800,7 @@ namespace NativeLLF
 				source.carried = observed.carried;
 				if (const auto found = anchors.find(observed.placedID); found != anchors.end()) {
 					source.prepared = true;
-					source.restPosition = found->second->value.position;
+					source.restPosition = observed.placedPosition.value_or(found->second->value.position);
 				}
 				auto& raster = raw.input.value;
 				bool mappedRoom = false;
@@ -804,6 +819,10 @@ namespace NativeLLF
 				if (!mappedRoom && raster.lightFlags.any(F::PortalStrict))
 					continue;
 				SetWorldPosition(raster, observed.position);
+				if (observed.identity == input.equipped.first)
+					firstPersonIndex = inputs.size();
+				if (observed.identity == input.equipped.third)
+					thirdPersonIndex = inputs.size();
 				inputs.push_back(std::move(raw));
 			}
 			for (const auto& observed : input.prepared) {
@@ -876,6 +895,11 @@ namespace NativeLLF
 			owner->prepared.reserve(observation->prepared.size());
 			frame->sources.reserve(inputs.size());
 			frame->raster.reserve(inputs.size());
+			const auto& equipped = observation->equipped;
+			const auto selectedLight = equipped.Select(firstPersonIndex < evaluated.size() && evaluated[firstPersonIndex].valid,
+				thirdPersonIndex < evaluated.size() && evaluated[thirdPersonIndex].valid);
+			if (equipped.supplemental && selectedLight == equipped.first)
+				frame->supplementalLight = selectedLight;
 			for (size_t i = 0; i < inputs.size(); ++i) {
 				auto& raw = inputs[i];
 				auto& value = evaluated[i];
@@ -890,6 +914,11 @@ namespace NativeLLF
 					cache.insert_or_assign(key, AsyncState::Cached{ std::move(raw), value, observation->frame });
 				}
 				if (value.valid) {
+					if (live && equipped.Contains(key)) {
+						if (key != selectedLight)
+							continue;
+						equippedIndex = frame->sources.size();
+					}
 					frame->sources.push_back(value.source);
 					frame->raster.push_back(value.raster);
 				}
@@ -1104,7 +1133,8 @@ namespace NativeLLF
 			if (stationary && key) {
 				const auto& frozenGroups = std::as_const(owner->stationary);
 				if (const auto found = frozenGroups.find(key); found != frozenGroups.end() && found->second.cell == frame->cell &&
-															   found->second.frame == owner->lastFrame && found->second.members == membership)
+															   found->second.frame == owner->lastFrame && found->second.members == membership &&
+															   (!source.prepared || found->second.anchorPosition == source.restPosition))
 					frozen = &found->second;
 			}
 			if (frozen && frozen->emitter) {
@@ -1136,7 +1166,7 @@ namespace NativeLLF
 			if (stationary && key) {
 				job.stationaryKey = key;
 				job.stationary = { frame->cell, frame->frame, membership, light, frozen ? frozen->emitter : identity(peak.source),
-					raster.sizeBias, raster.lightFlags.any(F::InverseSquare), raster.lightFlags.any(F::Linear) };
+					raster.sizeBias, raster.lightFlags.any(F::InverseSquare), raster.lightFlags.any(F::Linear), source.restPosition };
 			}
 			raster.color = light.color;
 			raster.fade = light.fade;
@@ -1278,7 +1308,8 @@ namespace NativeLLF
 				for (size_t i : indices) {
 					if (representative[i] != i)
 						continue;
-					if (sources.size() >= capacity) {
+					const bool reserveEquipped = equippedIndex != SIZE_MAX && i != equippedIndex && outputIndex[equippedIndex] == UINT32_MAX;
+					if (sources.size() + size_t(reserveEquipped) >= capacity) {
 						++frame->overflowCount;
 						continue;
 					}
@@ -1295,6 +1326,12 @@ namespace NativeLLF
 			for (size_t i = 0; i < representative.size(); ++i)
 				if (originalIdentities[i] && representative[i] != SIZE_MAX)
 					frame->sourceIndices.insert_or_assign(originalIdentities[i], outputIndex[representative[i]]);
+			if (equippedIndex != SIZE_MAX) {
+				const auto& equipped = observation->equipped;
+				for (const auto id : { equipped.first, equipped.third })
+					if (id)
+						frame->sourceIndices.insert_or_assign(id, outputIndex[equippedIndex]);
+			}
 			frame->sources = std::move(sources);
 			frame->raster = std::move(outputRaster);
 			AdmitVisualLights();
@@ -1665,7 +1702,6 @@ namespace NativeLLF
 		std::unordered_set<uint64_t>& seen;
 		std::unordered_set<uint32_t>& livePlaced;
 		uint32_t &skippedLights, &ownerReads, &ownerReuses;
-		const RE::NiLight* firstPersonLight;
 	};
 
 	struct Producer::PreparedCollection
@@ -1766,7 +1802,7 @@ namespace NativeLLF
 		if (!observed.hidden) {
 			const auto& raw = ni->GetLightRuntimeData();
 			observed.rawValues = { raw.radius.x, raw.fade, raw.diffuse.red, raw.diffuse.green, raw.diffuse.blue };
-			if (reuseOwner && ni != context.firstPersonLight) {
+			if (reuseOwner && !input->equipped.Contains(identity)) {
 				const auto it = previous->liveIndices.find(identity);
 				if (it != previous->liveIndices.end()) {
 					const auto& cached = previous->live[it->second];
@@ -1804,6 +1840,7 @@ namespace NativeLLF
 							}
 							observed.ownerID = cached.ownerID;
 							observed.placedID = cached.placedID;
+							observed.placedPosition = cached.placedPosition;
 							observed.carried = cached.carried;
 							observed.authored = cached.authored;
 							observed.lastOwnerUpdate = cached.lastOwnerUpdate;
@@ -1814,11 +1851,11 @@ namespace NativeLLF
 			}
 		}
 		const RE::TESObjectLIGH* authoredBase = nullptr;
-		if (ni == context.firstPersonLight) {
+		if (input->equipped.Contains(identity)) {
 			observed.carried = true;
 			observed.ownerID = globals::game::player->GetFormID();
 		} else if (!reusedOwner) {
-			ReadOwner(ni, observed.ownerID, observed.placedID, authoredBase, &observed.carried);
+			ReadOwner(ni, observed.ownerID, observed.placedID, authoredBase, &observed.carried, &observed.placedPosition);
 			++ownerReads;
 		}
 		if (observed.placedID && !preparedCandidates.empty())
@@ -1884,8 +1921,9 @@ namespace NativeLLF
 				if (reuse && ordinal < previous->prepared.size()) {
 					const auto& cached = previous->prepared[ordinal];
 					const auto& player = *input->playerPosition;
-					const auto distance = DX12::LightInfluenceDistance(double(value.position.x) - player.x,
-						double(value.position.y) - player.y, double(value.position.z) - player.z, value.radius);
+					const auto& position = cached.value.position;
+					const auto distance = DX12::LightInfluenceDistance(double(position.x) - player.x,
+						double(position.y) - player.y, double(position.z) - player.z, value.radius);
 					const bool excluded = compatibleVisual && visual->adaptiveExcludedPrepared.contains(value.referenceID);
 					if (cached.value.referenceID == value.referenceID && cached.resolved && cached.enabled && !cached.authored.inverseSquare &&
 						!DX12::TaskScheduler::AdmitEngineWork(DX12::EngineWork::PreparedLight, value.referenceID, frame,
@@ -1926,7 +1964,10 @@ namespace NativeLLF
 						}
 						entry.color = value.color;
 						Feature::ApplyPointLightColorOverrides(entry.color);
-						entry.enabled = true;
+						if (const auto position = PlacedPosition(*ref)) {
+							entry.value.position = *position;
+							entry.enabled = true;
+						}
 					}
 				}
 			}
@@ -1976,17 +2017,17 @@ namespace NativeLLF
 		}
 #endif
 		const auto* held = firstPerson ? firstPerson->light.get() : nullptr;
+		input->equipped.first = reinterpret_cast<uintptr_t>(held);
+		input->equipped.third = thirdPerson ? reinterpret_cast<uintptr_t>(thirdPerson->light.get()) : 0;
 		const LiveCollection liveCollection{ input.get(), previous.get(), visual.get(), frame, reuseOwner, reuse, compatibleVisual,
-			interior, seen, livePlaced, skippedLights, ownerReads, ownerReuses, held };
+			interior, seen, livePlaced, skippedLights, ownerReads, ownerReuses };
 		for (const auto& light : runtimeData.activeShadowLights)
 			CollectLiveLight(liveCollection, light.get());
 		for (const auto& light : runtimeData.activeLights)
 			CollectLiveLight(liveCollection, light.get());
-		if (held && held->parent) {
-			const auto* body = thirdPerson ? thirdPerson->light.get() : nullptr;
-			const auto bodyID = body && !body->GetFlags().any(RE::NiAVObject::Flag::kHidden) ? reinterpret_cast<uintptr_t>(body) : 0;
-			if (Policy::NeedsFirstPersonLight(seen, reinterpret_cast<uintptr_t>(held), bodyID))
-				CollectLiveLight(liveCollection, firstPerson.get());
+		if (held && held->parent && !seen.contains(input->equipped.first)) {
+			input->equipped.supplemental = true;
+			CollectLiveLight(liveCollection, firstPerson.get());
 		}
 		input->prepared.reserve(preparedCandidates.size());
 		std::unordered_map<uint32_t, AuthoredLight> observedForms;

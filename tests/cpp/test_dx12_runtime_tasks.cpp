@@ -33,7 +33,6 @@
 #include <stdexcept>
 #include <thread>
 #include <tuple>
-#include <unordered_set>
 #include <vector>
 
 namespace
@@ -466,16 +465,22 @@ TEST_CASE("Native room admission is retried when the engine attaches a room", "[
 	CHECK_FALSE(AwaitingRoom(false, false, false, false, false));
 }
 
-TEST_CASE("The equipped torch fills only a missing first-person world light", "[dx12][native-llf]")
+TEST_CASE("The equipped torch selects one valid emitter after a load", "[dx12][native-llf]")
 {
-	using NativeLLF::Policy::NeedsFirstPersonLight;
-	std::unordered_set<uint64_t> seen{ 3 };
-	CHECK(NeedsFirstPersonLight(seen, 1, 2));
-	CHECK_FALSE(NeedsFirstPersonLight(seen, 0, 2));
-	seen.insert(2);
-	CHECK_FALSE(NeedsFirstPersonLight(seen, 1, 2));
-	seen.insert(1);
-	CHECK_FALSE(NeedsFirstPersonLight(seen, 1, 0));
+	using NativeLLF::Policy::EquippedLights;
+	const EquippedLights active{ 1, 2 }, loading{ 1, 2, true }, shared{ 1, 1 };
+	CHECK_FALSE(active.Contains(0));
+	CHECK_FALSE(active.Contains(3));
+	CHECK(active.Contains(1));
+	CHECK(active.Contains(2));
+	CHECK(active.Select(true, true) == 1);
+	CHECK(active.Select(false, true) == 2);
+	CHECK(active.Select(true, false) == 1);
+	CHECK(loading.Select(true, true) == 2);
+	CHECK(loading.Select(true, false) == 1);
+	CHECK(loading.Select(false, false) == 0);
+	CHECK(shared.Select(true, true) == 1);
+	CHECK(EquippedLights{}.Select(false, false) == 0);
 }
 
 TEST_CASE("Parallel grouping preserves transitive membership and prepared anchor boundaries", "[dx12][shadow]")

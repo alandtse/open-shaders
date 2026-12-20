@@ -69,6 +69,7 @@ namespace NativeLLF
 		DX12Native::NativeLightSettings settings;
 		bool rtShadowsOverdrive = false;
 		uintptr_t sceneIdentity = 0;
+		uint64_t supplementalLight = 0;
 		uint32_t inputCount = 0, unifiedCount = 0, excludedCount = 0;
 		uint32_t workloadStage = 0, adaptiveEligible = 0, adaptiveExcluded = 0;
 		std::shared_ptr<const GameplayInventory> gameplay;
