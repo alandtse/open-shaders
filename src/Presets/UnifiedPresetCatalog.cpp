@@ -462,18 +462,11 @@ void UnifiedPresetCatalog::LoadActiveState(const json& settings)
 		if (!activePackId.empty())
 			PresetState::SetDisabled(preservedState, "disabledScenePackIds", activePackId, false);
 	}
-	if (const auto previous = preservedState.find("lastSharedBaselinePackIds"); previous != preservedState.end() && previous->is_array())
-		for (const auto& id : *previous)
-			if (id.is_string() && std::ranges::find(preservedState.at(kBaselinePackIdsKey), id) == preservedState.at(kBaselinePackIdsKey).end())
-				PresetState::SetDisabled(preservedState, "disabledBaselinePackIds", id.get<std::string>(), true);
-	if (const auto previous = preservedState.find("lastSharedBaselinePackIds"); previous != preservedState.end() && previous->is_array())
-		for (const auto& id : preservedState.at(kBaselinePackIdsKey))
-			if (std::ranges::find(*previous, id) == previous->end())
-				PresetState::SetDisabled(preservedState, "disabledBaselinePackIds", id.get<std::string>(), false);
 	const auto previousOrder = PresetState::ReadIds(preservedState, "lastSharedBaselinePackIds");
 	auto sortedPrevious = previousOrder;
 	auto sortedCurrent = PresetState::ReadIds(preservedState, kBaselinePackIdsKey);
 	const auto currentOrder = sortedCurrent;
+	PresetState::ReconcileSharedBaselines(preservedState, previousOrder, currentOrder);
 	std::ranges::sort(sortedPrevious);
 	std::ranges::sort(sortedCurrent);
 	if (previousOrder != currentOrder && sortedPrevious == sortedCurrent)

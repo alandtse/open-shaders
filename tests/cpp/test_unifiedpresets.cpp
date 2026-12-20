@@ -598,6 +598,48 @@ TEST_CASE("Legacy settings saves retain the last shared Base Settings selection"
 	REQUIRE(PresetState::RestorePrivateState(cleared, preferences).at("baselinePackIds").empty());
 }
 
+TEST_CASE("Community Shaders saves distinguish hidden presets from removed Base Settings", "[presets]")
+{
+	const std::vector<std::string> previous{ "Windows", "Lighting" };
+	const std::vector<std::string> current{ "Lighting" };
+	const nlohmann::json preferences{ { "lastSharedBaselinePackIds", previous }, { "disabledBaselinePackIds", { "Off" } } };
+	nlohmann::json shared{ { "baselinePackIds", current }, { "enabledScenePackIds", current }, { "defaultPacksSeen", { "Lighting" } } };
+
+	SECTION("A missing pack can rejoin its scene in the saved priority slot")
+	{
+		auto state = PresetState::RestorePrivateState(shared, preferences);
+		PresetState::ReconcileSharedBaselines(state, previous, current);
+		const auto disabled = PresetState::ReadIds(state, "disabledBaselinePackIds");
+		CHECK(disabled == std::vector<std::string>{ "Off" });
+		auto bases = current;
+		PresetActivation::EnableSceneBaselines(bases, previous, disabled, [](const auto&) { return true; });
+		CHECK(PresetState::OrderEnabledBaselines(previous, bases) == previous);
+		CHECK(PresetState::DiscoverBaselines(state, previous, false).at("baselinePackIds") == current);
+	}
+
+	SECTION("Remove Baseline keeps the scene but disables its Base Settings even on older CS saves")
+	{
+		shared["enabledScenePackIds"] = previous;
+		auto state = PresetState::RestorePrivateState(shared, preferences);
+		PresetState::ReconcileSharedBaselines(state, previous, current);
+		auto bases = current;
+		const auto disabled = PresetState::ReadIds(state, "disabledBaselinePackIds");
+		PresetActivation::EnableSceneBaselines(bases, previous, disabled, [](const auto&) { return true; });
+		CHECK(bases == current);
+	}
+
+	SECTION("A recorded removal survives even without the scene and a later apply clears it")
+	{
+		shared["defaultPacksSeen"].push_back("Windows");
+		auto state = PresetState::RestorePrivateState(shared, preferences);
+		PresetState::ReconcileSharedBaselines(state, previous, current);
+		CHECK(PresetState::ReadIds(state, "disabledBaselinePackIds") == std::vector<std::string>{ "Off", "Windows" });
+		state["lastSharedBaselinePackIds"] = current;
+		PresetState::ReconcileSharedBaselines(state, current, previous);
+		CHECK(PresetState::ReadIds(state, "disabledBaselinePackIds") == std::vector<std::string>{ "Off" });
+	}
+}
+
 TEST_CASE("Disabled Base Settings retain priority across startup and reactivation", "[presets]")
 {
 	const std::vector<std::string> installed{ "Z Pack", "Alpha", "!Priority" };
