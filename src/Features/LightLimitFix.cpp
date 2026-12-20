@@ -820,35 +820,26 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 
 void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(RE::BSRenderPass* a_pass)
 {
-	if (!a_pass || !a_pass->sceneLights) {
-		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
+	ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
+	if (!a_pass || !a_pass->sceneLights || a_pass->numLights <= 1)
 		return;
-	}
 
-	auto smState = globals::game::smState;
-	if (!smState) {
-		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
+	const auto* smState = globals::game::smState;
+	if (!smState)
 		return;
-	}
-
-	auto accumulator = *globals::game::currentAccumulator.get();
-	if (!accumulator) {
-		ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
+	auto* accumulator = *globals::game::currentAccumulator.get();
+	if (!accumulator)
 		return;
-	}
 
-	bool inWorld = accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
+	const bool inWorld = accumulator->GetRuntimeData().activeShadowSceneNode == smState->shadowSceneNode[0];
+	if (inWorld && !strictLightDataTemp.FirstPerson)
+		return;
+
 	const bool isInterior = Util::IsInterior();
-	const bool firstPerson = strictLightDataTemp.FirstPerson != 0;
-
-	constexpr uint32_t kStrictLightCapacity = 15;
-	const uint32_t availableSceneLights = a_pass->numLights > 0 ? (a_pass->numLights - 1) : 0;
-	const uint32_t requestedStrictLights = (inWorld && !firstPerson) ? 0u : availableSceneLights;
-	const uint32_t strictLightCount = std::min(requestedStrictLights, kStrictLightCapacity);
+	const uint32_t availableSceneLights = a_pass->numLights - 1;
+	const uint32_t strictLightCount = std::min(availableSceneLights, ClusteredLighting::kStrictLightCapacity);
 	const uint32_t strictShadowLightCount = std::min(static_cast<uint32_t>(a_pass->numShadowLights), availableSceneLights);
 	placedIntensity.Refresh();
-
-	ClusteredLighting::ClearStrictLightData(strictLightDataTemp, false);
 
 	uint32_t outIndex = 0;
 #if defined(_MSC_VER)
@@ -1012,7 +1003,7 @@ void LightLimitFix::PostPostLoad()
 {
 	particleLighting.Configure(settings);
 	particleLighting.Install(&loaded);
-	ClusteredLighting::InstallGeometryHooks({ [] { return globals::features::lightLimitFix.loaded; },
+	ClusteredLighting::InstallGeometryHooks({ { .loaded = &loaded },
 		[](RE::BSRenderPass* pass) { globals::features::lightLimitFix.BSLightingShader_SetupGeometry_Before(pass); },
 		[](RE::BSRenderPass* pass) { globals::features::lightLimitFix.BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights(pass); },
 		[](RE::BSRenderPass* pass) { globals::features::lightLimitFix.BSLightingShader_SetupGeometry_After(pass); },

@@ -20,7 +20,7 @@ namespace
 	{
 		static bool thunk(RE::BSShaderProperty* property, RE::BSLight* light)
 		{
-			return func(property, light) && (!callbacks.enabled() || light->portalStrict || !light->portalGraph || light->IsShadowLight());
+			return func(property, light) && (!callbacks.activation.IsEnabled() || light->portalStrict || !light->portalGraph || light->IsShadowLight());
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -124,7 +124,7 @@ void BSLightingShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass*
 	}
 
 	// Run before/after even on skip so the strict-light CB is reset, not stale.
-	const bool enabled = callbacks.enabled();
+	const bool enabled = callbacks.activation.IsEnabled();
 	if (enabled)
 		callbacks.before(Pass);
 	if (directionalSlotSafe)
@@ -194,7 +194,7 @@ void BSEffectShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* P
 	}
 
 	func(This, Pass, RenderFlags);
-	if (callbacks.enabled()) {
+	if (callbacks.activation.IsEnabled()) {
 		callbacks.before(Pass);
 		callbacks.after(Pass);
 	}
@@ -209,7 +209,7 @@ void BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pa
 		auto* srv = Util::GetCurrentSceneDepthSRV(true);
 		globals::d3d::context->PSSetShaderResources(17, 1, &srv);
 	}
-	if (callbacks.enabled()) {
+	if (callbacks.activation.IsEnabled()) {
 		callbacks.before(Pass);
 		callbacks.after(Pass);
 	}
@@ -217,7 +217,7 @@ void BSWaterShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass* Pa
 
 void ClusteredLighting::InstallGeometryHooks(const GeometryCallbacks& owner)
 {
-	if (!owner.enabled || !owner.before || !owner.populate || !owner.after) {
+	if ((!owner.activation.loaded && !owner.activation.sessionActive) || !owner.before || !owner.populate || !owner.after) {
 		logger::error("[ClusteredLighting] Incomplete geometry callback registration");
 		return;
 	}
@@ -235,7 +235,7 @@ void ClusteredLighting::InstallGeometryHooks(const GeometryCallbacks& owner)
 
 bool ClusteredLighting::PopulateGeometryLights(RE::BSRenderPass* pass)
 {
-	if (!callbacks.enabled || !callbacks.enabled())
+	if (!callbacks.activation.IsEnabled())
 		return false;
 	callbacks.populate(pass);
 	return true;

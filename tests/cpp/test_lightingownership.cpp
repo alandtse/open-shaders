@@ -47,3 +47,21 @@ TEST_CASE("Rejected particle enqueue does not transfer ownership", "[lighting]")
 	CHECK(queued.size() == 1);
 	CHECK(live.use_count() == 1);
 }
+
+TEST_CASE("Geometry ownership follows runtime unload and session changes", "[lighting]")
+{
+	using LightingOwnership::GeometryActivation;
+	CHECK_FALSE(GeometryActivation{}.IsEnabled());
+	bool loaded = true;
+	const GeometryActivation ordinary{ .loaded = &loaded };
+	CHECK(ordinary.IsEnabled());
+	loaded = false;
+	CHECK_FALSE(ordinary.IsEnabled());
+
+	static bool active;
+	const GeometryActivation session{ .sessionActive = [] { return active; } };
+	active = false;
+	CHECK_FALSE(session.IsEnabled());
+	active = true;
+	CHECK(session.IsEnabled());
+}

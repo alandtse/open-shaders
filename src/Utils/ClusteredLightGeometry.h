@@ -1,13 +1,14 @@
 #pragma once
 
 #include "ClusteredLightData.h"
+#include "LightingOwnership.h"
 
 namespace ClusteredLighting
 {
 	/** @brief Engine geometry callbacks installed by the selected light renderer at boot. */
 	struct GeometryCallbacks
 	{
-		bool (*enabled)() = nullptr;
+		LightingOwnership::GeometryActivation activation;
 		void (*before)(RE::BSRenderPass*) = nullptr;
 		void (*populate)(RE::BSRenderPass*) = nullptr;
 		void (*after)(RE::BSRenderPass*) = nullptr;
