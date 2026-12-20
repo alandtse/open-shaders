@@ -1619,7 +1619,11 @@ void Upscaling::PostPostLoad()
 
 	// Calculates resolution and jitter
 	const std::uintptr_t steamJitterOffset = REL::Module::IsAtLeast(REL::Version(1, 7, 99, 0)) ? 0x133 : 0xE2;
-	stl::write_thunk_call<Main_UpdateJitter>(REL::RelocationID(75460, 77245).address() + REL::Relocate<std::uintptr_t>(0xE5, isGOG ? 0x133 : steamJitterOffset, 0x104));
+	const auto jitterCall = REL::RelocationID(75460, 77245).address() + REL::Relocate<std::uintptr_t>(0xE5, isGOG ? 0x133 : steamJitterOffset, 0x104);
+	if (Feature::FindLoadedFeature([](Feature* f) { return f->WantsFrameJitterReadyHook(); }))
+		stl::write_thunk_call<Main_UpdateJitter<true>>(jitterCall);
+	else
+		stl::write_thunk_call<Main_UpdateJitter<false>>(jitterCall);
 
 	// Disables the original dynamic resolution system
 	REL::safe_write(REL::RelocationID(35556, 36555).address() + REL::Relocate(0x2D, 0x2D, 0x25), REL::NOP5, sizeof(REL::NOP5));
@@ -3610,13 +3614,16 @@ void Upscaling::ApplySharpening()
 	globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
 }
 
-void Upscaling::Main_UpdateJitter::thunk(RE::BSGraphics::State* a_state)
+template <bool Notify>
+void Upscaling::Main_UpdateJitter<Notify>::thunk(RE::BSGraphics::State* a_state)
 {
 	globals::features::upscaling.ConfigureTAA();
 	func(a_state);
 	globals::features::upscaling.ConfigureUpscaling(a_state);
-	if (a_state == globals::game::graphicsState)
-		Feature::ApplyFrameJitterReadyHooks();
+	if constexpr (Notify) {
+		if (a_state == globals::game::graphicsState)
+			Feature::ApplyFrameJitterReadyHooks();
+	}
 }
 
 void Upscaling::MenuManagerDrawInterfaceStartHook::thunk(int64_t a1)

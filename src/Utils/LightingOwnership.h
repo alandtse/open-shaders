@@ -5,6 +5,16 @@
 
 namespace LightingOwnership
 {
+	/** @brief Keep particle observation first unless stale geometry needs validation before any reads. */
+	template <bool ValidateFirst, class Observe, class Filter>
+	bool ShouldSkipRenderPass(Observe&& observeParticles, Filter&& filterFeatures)
+	{
+		if constexpr (ValidateFirst)
+			return filterFeatures() || observeParticles();
+		else
+			return observeParticles() || filterFeatures();
+	}
+
 	/// Ordinary owners expose a live load flag. Session-based owners supply a predicate.
 	struct GeometryActivation
 	{

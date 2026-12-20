@@ -1,8 +1,8 @@
 #ifndef NATIVE_LIGHT_SHADOWS_HLSLI
 #define NATIVE_LIGHT_SHADOWS_HLSLI
-#include "Common/NativeLightShadowSlot.hlsli"
 
 #ifdef NATIVE_LLF
+#	include "Common/NativeLightShadowSlot.hlsli"
 #	include "Common/NativeShadowRT.hlsli"
 #	define NATIVE_LIGHT_REGISTER_IMPL(slot) t##slot
 #	define NATIVE_LIGHT_REGISTER(slot) NATIVE_LIGHT_REGISTER_IMPL(slot)
@@ -52,20 +52,6 @@ float NativeSurfaceShadowStrength(float distance, float radius)
 {
 	const float reach = radius * kNativeSurfaceShadowReach;
 	return saturate((reach - distance) / max(reach * kRayTracedFade, 1e-4f));
-}
-#else
-struct NativeVisibilityContext
-{
-	uint unused;
-};
-NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, bool enabled)
-{
-	return (NativeVisibilityContext)0;
-}
-bool NativeLightVisibility(uint index, NativeVisibilityContext context, out float value)
-{
-	value = 1.0f;
-	return false;
 }
 #endif
 #endif

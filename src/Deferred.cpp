@@ -966,14 +966,24 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 	return mainCompositeInteriorCS.Get(L"Data\\Shaders\\DeferredCompositeCS.hlsl", defines, "cs_5_0");
 }
 
-void Deferred::Hooks::Main_RenderShadowMaps::thunk()
+void Deferred::Hooks::InstallShadowMapsHook(std::uintptr_t address)
+{
+	if (Feature::FindLoadedFeature([](Feature* f) { return f->WantsPreShadowMapsCompleteHook(); }))
+		stl::write_thunk_call<Main_RenderShadowMaps<true>>(address);
+	else
+		stl::write_thunk_call<Main_RenderShadowMaps<false>>(address);
+}
+
+template <bool Notify>
+void Deferred::Hooks::Main_RenderShadowMaps<Notify>::thunk()
 {
 	globals::state->DispatchSceneTransitions();
 	// Pair setup and cleanup even if the toggle changes during rendering.
 	const bool enabled = globals::shaderCache->IsEnabled();
 	if (enabled) {
 		Feature::ApplyPreShadowMapsHooks();
-		Feature::ApplyPreShadowMapsCompleteHooks();
+		if constexpr (Notify)
+			Feature::ApplyPreShadowMapsCompleteHooks();
 	}
 	func();
 	if (enabled)

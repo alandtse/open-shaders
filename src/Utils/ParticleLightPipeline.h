@@ -5,7 +5,6 @@
 #include "RE/N/NiPSysData.h"
 
 #include <atomic>
-#include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <vector>
@@ -87,11 +86,12 @@ namespace ParticleLighting
 		};
 		struct NativeSnapshot
 		{
-			std::shared_ptr<const Settings> controls;
+			Settings controls;
 			RE::NiPoint3 eye{};
 			float fadeStart = 0.0f, fadeEnd = 0.0f;
 			std::vector<NativeEmitter> emitters;
 		};
+		/** @brief Snapshot the current batch while the native owner prevents promotion or reset. */
 		NativeSnapshot CaptureNative(const RE::NiPoint3& eye);
 		static std::vector<LightData> ExpandNative(const NativeSnapshot& input,
 			std::vector<std::vector<uint32_t>>* provenance = nullptr);
@@ -141,17 +141,19 @@ namespace ParticleLighting
 
 		eastl::hash_map<RE::BSGeometry*, ParticleLightReference> particleLightsReferences;
 		eastl::vector<ParticleLightInfo> queuedParticleLights;
+		// Producers touch only the queued batch. The consumer owns the current batch.
 		eastl::vector<ParticleLightInfo> currentParticleLights;
-		eastl::vector<ParticleLightInfo> retiredParticleLights;
 		std::mutex particleLightsQueueMutex;
 
 		std::shared_mutex cachedParticleLightsMutex;
 		eastl::vector<CachedParticleLight> cachedParticleLights;
 
+		// Render-pass checks use one scalar load; full settings are copied only during collection.
 		static constexpr uint32_t kEnabled = 1u, kCull = 2u, kDetect = 4u;
-		std::atomic<uint32_t> passFlags{ 0 };
+		std::atomic<uint32_t> passFlags{ kEnabled | kCull | kDetect };
 		std::mutex settingsMutex;
-		std::atomic<std::shared_ptr<const Settings>> settings;
+		Settings settings{};
+		Settings SnapshotSettings();
 		std::atomic<uint32_t> emitterCount{ 0 };
 		[[msvc::noinline]] bool CheckParticleLightPass(RE::BSRenderPass* pass, bool cull);
 		ParticleLightReference GetParticleLightConfigs(RE::BSRenderPass* pass);

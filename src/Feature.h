@@ -594,6 +594,8 @@ public:
 	 * @note AE alpha groups require the optional persistent pass list hook.
 	 */
 	virtual bool WantsRenderPassSkipHook() const { return false; }
+	/** @brief Run pass filters before particle observation when geometry may be stale. */
+	virtual bool RequiresEarlyRenderPassValidation() const { return false; }
 
 	/**
 	 * @brief Called before the engine draws each BSRenderPass, for every loaded feature that opted

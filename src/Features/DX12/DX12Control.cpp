@@ -8,6 +8,7 @@
 #include "Globals.h"
 #include "GraphicsBackend.h"
 #include "State.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/DevBenchUx.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Game.h"
@@ -211,6 +212,7 @@ void DX12Control::LoadSettings(json& input)
 		candidate->scene.LoadSettings(scene);
 		candidate->lighting.LoadSettings(native);
 		DX12::WorkloadBudget().Configure(settings.Budget);
+		ClusteredLighting::SelectNativeRenderer();
 		services = std::move(candidate);
 		session.store(SessionState::Active, std::memory_order_release);
 	} else {

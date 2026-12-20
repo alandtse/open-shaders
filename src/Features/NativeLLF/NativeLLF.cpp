@@ -327,6 +327,7 @@ namespace NativeLLF
 
 	void Producer::AdvanceParticleInput()
 	{
+		std::scoped_lock lock(particleBatchMutex);
 		particleInput.AdvanceFrame();
 	}
 
@@ -1571,7 +1572,10 @@ namespace NativeLLF
 	void Producer::Reset()
 	{
 		InvalidateInventory();
-		particleInput.ClearEmitters();
+		{
+			std::scoped_lock lock(particleBatchMutex);
+			particleInput.ClearEmitters();
+		}
 		placedIntensity.Clear();
 		std::scoped_lock lock(metadataMutex);
 		metadata.clear();
@@ -2044,7 +2048,10 @@ namespace NativeLLF
 		TracyPlot("NativeLLF.preparedReferenceLookups", int64_t(preparedLookups));
 		TracyPlot("NativeLLF.preparedReferenceHandleHits", int64_t(preparedHandleHits));
 		TracyPlot("NativeLLF.preparedAuthoredForms", int64_t(observedForms.size()));
-		input->particles = particleInput.CaptureNative(input->eyes[0]);
+		{
+			std::scoped_lock lock(particleBatchMutex);
+			input->particles = particleInput.CaptureNative(input->eyes[0]);
+		}
 		std::ranges::sort(input->live, {}, &Observation::Live::identity);
 		if (workloadStage) {
 			input->liveIndices.clear();

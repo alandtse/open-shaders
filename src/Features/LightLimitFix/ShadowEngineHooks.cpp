@@ -889,15 +889,21 @@ namespace ShadowCasterManager
 	// Detours the engine's bulk shadow-light teardown:
 	// flags a session reset, then bounded-waits out any in-flight shadow render
 	// before letting the engine free -- freeing mid-render-walk zeroes nodes.
+	template <bool EngineBatches>
 	struct Hook_ClearLightArrays
 	{
 		static void thunk(RE::ShadowSceneNode* a_ssn, std::uint64_t a_2, std::uint64_t a_3, std::uint64_t a_4)
 		{
 			if (a_ssn == GetShadowSceneNode()) {
-				s_teardownWaiting.store(true, std::memory_order_release);
-				s_pendingSessionReset.store(true, std::memory_order_release);
+				if constexpr (EngineBatches) {
+					s_teardownWaiting.store(true, std::memory_order_release);
+					s_pendingSessionReset.store(true, std::memory_order_release);
+				} else {
+					s_pendingSessionReset.store(true, std::memory_order_release);
+					s_teardownWaiting.store(true, std::memory_order_release);
+				}
 				const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-				while (s_shadowFlushReaders.load(std::memory_order_acquire) > 0 || s_engineShadowScene.Busy()) {
+				while (s_shadowFlushReaders.load(std::memory_order_acquire) > 0 || (EngineBatches && s_engineShadowScene.Busy())) {
 					if (std::chrono::steady_clock::now() > deadline) {
 						logger::warn("[SCM] ClearLightArrays proceeding with a shadow render still in flight (reader wait timed out)");
 						break;
@@ -905,7 +911,8 @@ namespace ShadowCasterManager
 					std::this_thread::yield();
 				}
 				func(a_ssn, a_2, a_3, a_4);
-				s_pendingSessionReset.store(true, std::memory_order_release);
+				if constexpr (EngineBatches)
+					s_pendingSessionReset.store(true, std::memory_order_release);
 				s_teardownWaiting.store(false, std::memory_order_release);
 				return;
 			}
@@ -936,12 +943,21 @@ namespace ShadowCasterManager
 	// Detours ShadowSceneNode::ResetScene (99741/106385) -- the portalGraph setter, called from
 	// ResetCellGrid on cell transitions. This is the coc-time nuller (not ClearSceneAndFog, which
 	// only fires on SSN teardown). Hold the graph lock exclusive so it can't swap mid-read.
+	template <bool EngineBatches>
 	struct Hook_ResetScene
 	{
 		static void thunk(RE::ShadowSceneNode* a_ssn, RE::BSPortalGraph* a_graph)
 		{
 			std::unique_lock lock(s_portalGraphMutex);
-			PassChainGuard::ShadowSceneGate::Reset reset(s_engineShadowScene);
+			if constexpr (EngineBatches) {
+				PassChainGuard::ShadowSceneGate::Reset reset(s_engineShadowScene);
+				ResetScene(a_ssn, a_graph);
+			} else {
+				ResetScene(a_ssn, a_graph);
+			}
+		}
+		static void ResetScene(RE::ShadowSceneNode* a_ssn, RE::BSPortalGraph* a_graph)
+		{
 			func(a_ssn, a_graph);
 			// Cell-grid shift: freed caster geometry can have its address recycled
 			// by the new cell, aliasing s_casterMobility's stale identity onto it.
@@ -1125,12 +1141,18 @@ namespace ShadowCasterManager
 			ctx.Rip += 0x16;
 	}
 
+	template <bool EngineBatches>
 	void InstallShadowSceneHooks()
 	{
-		if (long rc = stl::detour_thunk<Hook_ClearLightArrays>(REL::RelocationID(99704, 106338)))
+		if (long rc = stl::detour_thunk<Hook_ClearLightArrays<EngineBatches>>(REL::RelocationID(99704, 106338)))
 			logger::error("[SCM] Failed to install Hook_ClearLightArrays ({})", rc);
-		if (long rc = stl::detour_thunk<Hook_ResetScene>(REL::RelocationID(99741, 106385)))
+		if (long rc = stl::detour_thunk<Hook_ResetScene<EngineBatches>>(REL::RelocationID(99741, 106385)))
 			logger::error("[SCM] Hook_ResetScene detour FAILED (DetourTransactionCommit={})", rc);
+	}
+
+	void InstallEngineShadowSceneHooks()
+	{
+		InstallShadowSceneHooks<true>();
 	}
 
 	void Install(const Settings& settings)
@@ -1460,7 +1482,7 @@ namespace ShadowCasterManager
 				logger::error("[SCM] Failed to install Hook_QueuedLightList");
 		}
 
-		InstallShadowSceneHooks();
+		InstallShadowSceneHooks<false>();
 
 		{
 			// ShadowSceneNode::AccumulateLight -- hold s_portalGraphMutex shared across

@@ -132,7 +132,7 @@ namespace ScreenSpacePhysicalParticles
 			return nullptr;
 
 		auto* context = a_context.context;
-		const bool shadowsBound = ClusteredLighting::BindActiveVolumeShadowResourcesCS();
+		const bool shadowsBound = globals::features::lightLimitFix.BindShadowResourcesCS();
 		parameters->Update(Parameters{ a_context.visibleSegmentBase, a_context.particleCapacity, a_context.renderClass,
 			a_nativeEffect ? 1U : 0U, shadowsBound ? 1U : 0U });
 		BindSharedState(context, a_context.frameConstants, a_context.gamePerFrameConstants);
@@ -165,7 +165,7 @@ namespace ScreenSpacePhysicalParticles
 			return nullptr;
 
 		auto* context = a_context.context;
-		const bool shadowsBound = ClusteredLighting::BindActiveVolumeShadowResourcesCS();
+		const bool shadowsBound = globals::features::lightLimitFix.BindShadowResourcesCS();
 		parameters->Update(Parameters{ 0U, a_capacity, 0U, 0U, shadowsBound ? 1U : 0U });
 		BindSharedState(context, a_context.frameConstants, a_context.gamePerFrameConstants);
 

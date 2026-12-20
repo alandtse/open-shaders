@@ -1263,7 +1263,9 @@ bool UseSkylightingShadowVisibility()
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
-#		include "Common/NativeLightShadows.hlsli"
+#		if defined(NATIVE_LLF)
+#			include "Common/NativeLightShadows.hlsli"
+#		endif
 #	endif
 
 #	if defined(IBL)

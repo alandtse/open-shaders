@@ -2036,6 +2036,8 @@ namespace SIE
 			static const auto variants = [] {
 				std::vector<PixelVariant> result;
 				for (auto* feature : Feature::GetFeatureList()) {
+					if (!feature->loaded)
+						continue;
 					auto names = feature->GetPixelOnlyShaderDefines();
 					if (!names.empty())
 						result.push_back({ feature, std::move(names) });
@@ -2070,8 +2072,7 @@ namespace SIE
 				descriptor = (descriptor & ~0b1111u) | static_cast<uint32_t>(ShaderCache::GrassShaderTechniques::RenderDepth);
 			}
 
-			const auto userDefines = globals::state->GetDefinesString();
-			const auto suffixNarrow = Util::GetShaderDefinesSuffix(userDefines);
+			const auto suffixNarrow = Util::GetShaderDefinesSuffix(globals::state->GetDefinesString());
 			std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
 			if (shaderClass == ShaderClass::Pixel) {
 				for (const auto& variant : PixelVariants()) {
@@ -2283,9 +2284,8 @@ namespace SIE
 				// existed) would otherwise pay that cost every boot, forever.
 				if (const auto recorded = GetShaderCacheManifest().Get(GetManifestKey(diskPath))) {
 					if (std::filesystem::exists(path)) {
-						decidedByDigest = true;
-						diskCacheOutdated = true;
 						if (computeSourceDigest()) {
+							decidedByDigest = true;
 							const auto combined = Util::ContentHash::CombineHashes(*sourceDigest, GetPerShaderDefinesDigest(key));
 							diskCacheOutdated = *recorded != combined.ToHex();
 							if (diskCacheOutdated) {
@@ -2299,6 +2299,9 @@ namespace SIE
 							} else {
 								cache.IncDigestHitTasks();
 							}
+						} else if (!PixelVariants().empty()) {
+							decidedByDigest = true;
+							diskCacheOutdated = true;
 						}
 					}
 				}

@@ -358,20 +358,23 @@ namespace ParticleLighting
 	void Pipeline::Install(const bool* enabled)
 	{
 		ownerEnabled = enabled;
-		if (!settings.load(std::memory_order_acquire))
-			Configure(Settings{});
 		particleLights.GetConfigs();
 		activePipeline.store(this, std::memory_order_release);
 	}
 
 	void Pipeline::Configure(const Settings& controls)
 	{
-		std::scoped_lock lock(settingsMutex);
-		const auto previous = settings.load(std::memory_order_acquire);
-		if (!previous || *previous != controls) {
-			settings.store(std::make_shared<const Settings>(controls), std::memory_order_release);
-			passFlags.store((controls.EnableParticleLights ? kEnabled : 0u) | (controls.EnableParticleLightsCulling ? kCull : 0u) | (controls.EnableParticleLightsDetection ? kDetect : 0u), std::memory_order_release);
-		}
+		std::lock_guard lock{ settingsMutex };
+		if (settings == controls)
+			return;
+		settings = controls;
+		passFlags.store((controls.EnableParticleLights ? kEnabled : 0u) | (controls.EnableParticleLightsCulling ? kCull : 0u) | (controls.EnableParticleLightsDetection ? kDetect : 0u), std::memory_order_release);
+	}
+
+	Settings Pipeline::SnapshotSettings()
+	{
+		std::lock_guard lock{ settingsMutex };
+		return settings;
 	}
 
 	bool Pipeline::DetectionEnabled() const
@@ -387,24 +390,21 @@ namespace ParticleLighting
 
 	void Pipeline::AdvanceFrame()
 	{
-		{
-			std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
-			retiredParticleLights.swap(currentParticleLights);
-			currentParticleLights.swap(queuedParticleLights);
-			emitterCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
-			particleLightsReferences.clear();
-		}
-		// Release scene references outside the producer lock and reuse the storage on the next promotion.
-		retiredParticleLights.clear();
+		currentParticleLights.clear();
+		std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
+		std::swap(currentParticleLights, queuedParticleLights);
+		emitterCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
+		// References are keyed by transient pass geometry pointers; rebuild every frame to avoid stale entries.
+		particleLightsReferences.clear();
 	}
 
 	void Pipeline::ClearEmitters()
 	{
-		eastl::vector<ParticleLightInfo> retiredCurrent, retiredQueued;
+		currentParticleLights.clear();
+		eastl::vector<ParticleLightInfo> retired;
 		{
 			std::lock_guard lock{ particleLightsQueueMutex };
-			retiredCurrent.swap(currentParticleLights);
-			retiredQueued.swap(queuedParticleLights);
+			retired.swap(queuedParticleLights);
 			particleLightsReferences.clear();
 			emitterCount.store(0, std::memory_order_relaxed);
 		}
@@ -676,11 +676,18 @@ namespace ParticleLighting
 		static float& lightFadeEnd = RE::Sky::GetLightLODEndFadeSquared();
 		const float3 luminanceWeights = float3(ISLMath::kLuminanceRed, ISLMath::kLuminanceGreen, ISLMath::kLuminanceBlue);
 
-		const auto& pos = light.positionWS[0].data;
-		const float distanceSquared = pos.Dot(pos);
-		if (FinalizeParticleFade(distanceSquared, light.radius, controls.MaxParticleDistance, lightFadeStart, lightFadeEnd,
-				light.color.x, light.color.y, light.color.z, light.fade)) {
-			const float luminanceScale = light.fade;
+		if (controls.MaxParticleDistance > 0.0f) {
+			const float maxDistSq = controls.MaxParticleDistance * controls.MaxParticleDistance;
+			const auto& pos = light.positionWS[0].data;  // camera-relative
+			const float distSq = (pos.x * pos.x) + (pos.y * pos.y) + (pos.z * pos.z);
+			if (distSq > maxDistSq)
+				return;
+		}
+
+		const float distance = light.positionWS[0].data.Dot(light.positionWS[0].data) - light.radius * light.radius;
+		light.fade *= ParticleLod(distance, lightFadeStart, lightFadeEnd);
+		const float luminanceScale = light.fade;
+		if ((light.color.x + light.color.y + light.color.z) * luminanceScale > 1e-4 && light.radius > 1e-4) {
 			light.invRadius = 1.f / light.radius;
 			lightsData.push_back(light);
 
@@ -700,10 +707,7 @@ namespace ParticleLighting
 
 	void Pipeline::Collect(eastl::vector<LightData>& lightsData, const RE::NiPoint3* eyePositions, int eyeCount)
 	{
-		const auto currentSettings = settings.load(std::memory_order_acquire);
-		if (!currentSettings)
-			return;
-		const auto& controls = *currentSettings;
+		const auto controls = SnapshotSettings();
 		std::unique_lock lock{ cachedParticleLightsMutex };
 		cachedParticleLights.clear();
 
@@ -824,16 +828,15 @@ namespace ParticleLighting
 	{
 		ZoneScopedN("NativeLLF::ObserveParticles");
 		NativeSnapshot result;
-		result.controls = settings.load(std::memory_order_acquire);
-		if (!result.controls || !result.controls->EnableParticleLights)
+		result.controls = SnapshotSettings();
+		if (!result.controls.EnableParticleLights)
 			return result;
 		result.eye = eye;
 		result.fadeStart = RE::Sky::GetLightLODStartFadeSquared();
 		result.fadeEnd = RE::Sky::GetLightLODEndFadeSquared();
-		const auto& controls = *result.controls;
+		const auto& controls = result.controls;
 		const size_t maxSamples = size_t(MAX_LIGHTS) * size_t(std::max(1, controls.MaxParticlesPerEmitter));
 		size_t sampleCount = 0;
-		std::scoped_lock lock(particleLightsQueueMutex);
 		result.emitters.reserve(std::min<size_t>(currentParticleLights.size(), MAX_LIGHTS));
 		struct GeometrySamples
 		{
@@ -919,9 +922,9 @@ namespace ParticleLighting
 	{
 		ZoneScopedN("NativeLLF::ExpandParticles");
 		std::vector<LightData> result;
-		if (!input.controls || !input.controls->EnableParticleLights)
+		if (!input.controls.EnableParticleLights)
 			return result;
-		const auto& controls = *input.controls;
+		const auto& controls = input.controls;
 		result.reserve(std::min<size_t>(input.emitters.size(), MAX_LIGHTS));
 		const float3 eye{ input.eye.x, input.eye.y, input.eye.z };
 		const auto append = [&](LightData light, float3 world, const std::vector<uint32_t>& members) {

@@ -27,12 +27,21 @@ namespace ClusteredLighting
 		uint128_t roomFlags = uint32_t(0);
 		stl::enumeration<LightFlags> lightFlags;
 		uint32_t shadowMapIndex = 0;
-		uint32_t nativeShadow = DX12Native::kNoLightShadow;
-		uint32_t nativeSourceIndex = UINT32_MAX;
+		uint32_t nativeShadow = 0;
+		uint32_t nativeSourceIndex = 0;
 	};
 
 	struct alignas(16) NativeLightData : LightData
 	{
+		/** @brief Start with no native light or shadow assignment. */
+		NativeLightData() : NativeLightData(LightData{}) {}
+		/** @brief Initialize native indices for particles supplied as raster records. */
+		explicit NativeLightData(const LightData& light) : LightData(light)
+		{
+			nativeShadow = DX12Native::kNoLightShadow;
+			nativeSourceIndex = UINT32_MAX;
+		}
+
 		float4 nativeSpot{};  // Unit emitter direction; w = cone projection scale squared (-1 forced point).
 	};
 	static_assert(alignof(LightData) == 16 && sizeof(LightData) == 96);

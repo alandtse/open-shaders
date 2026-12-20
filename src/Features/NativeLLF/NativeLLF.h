@@ -123,6 +123,7 @@ namespace NativeLLF
 		void Reset();
 
 	private:
+		std::mutex particleBatchMutex;
 		ParticleLighting::Pipeline particleInput;
 		Util::PlacedLightIntensity placedIntensity;
 		Util::PlacedLightSettings placedSettings;

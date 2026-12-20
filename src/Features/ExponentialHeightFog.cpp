@@ -924,7 +924,7 @@ void ExponentialHeightFog::Prepass()
 	const bool hasLocalLightData = ClusteredLighting::HasActiveLightData(localLightSrvs);
 	if (!hasLocalLightData)
 		localLightSrvs = {};
-	const bool hasLocalShadowData = hasLocalLightData && ClusteredLighting::BindActiveVolumeShadowResourcesCS();
+	const bool hasLocalShadowData = hasLocalLightData && lightLimitFix.BindShadowResourcesCS();
 	auto* depthSrv = Util::GetCurrentSceneDepthSRV(true);
 	auto& ibl = globals::features::ibl;
 	auto& physicalSky = globals::features::physicalSky;

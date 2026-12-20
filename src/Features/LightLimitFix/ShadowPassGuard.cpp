@@ -420,7 +420,8 @@ namespace ShadowCasterManager
 		}
 	}
 
-	bool ClearStaleAccumulatedPasses(RE::BSShadowLight* a_light)
+	template <bool IncludeFocus>
+	static bool ClearStaleAccumulatedPassesImpl(RE::BSShadowLight* a_light)
 	{
 		s_stalePassClearsTotal.fetch_add(1, std::memory_order_relaxed);
 		bool cleared = true;
@@ -437,11 +438,18 @@ namespace ShadowCasterManager
 			auto& data = a_light->GetRuntimeData();
 			for (auto& desc : data.shadowmapDescriptors)
 				clearAccumulator(desc.shaderAccumulator.get());
-			if (data.drawFocusShadows)
-				for (auto& desc : data.focusShadowmapDescriptors)
-					clearAccumulator(desc.shaderAccumulator.get());
+			if constexpr (IncludeFocus) {
+				if (data.drawFocusShadows)
+					for (auto& desc : data.focusShadowmapDescriptors)
+						clearAccumulator(desc.shaderAccumulator.get());
+			}
 		}
 		return cleared;
+	}
+
+	bool ClearStaleAccumulatedPasses(RE::BSShadowLight* a_light)
+	{
+		return ClearStaleAccumulatedPassesImpl<false>(a_light);
 	}
 
 	void InvalidateEngineShadowBatches()
@@ -468,7 +476,7 @@ namespace ShadowCasterManager
 			const bool reset = s_pendingSessionReset.exchange(false, std::memory_order_acq_rel);
 			if (s_pendingCellReset.exchange(false, std::memory_order_acq_rel) || reset)
 				s_pendingBatches.Invalidate();
-			return s_pendingBatches.PrepareAccumulation(light, frame, [light] { return ClearStaleAccumulatedPasses(light); });
+			return s_pendingBatches.PrepareAccumulation(light, frame, [light] { return ClearStaleAccumulatedPassesImpl<true>(light); });
 		}
 
 		template <class Light>
@@ -514,7 +522,7 @@ namespace ShadowCasterManager
 
 	void InstallEngineShadowGuards()
 	{
-		InstallShadowSceneHooks();
+		InstallEngineShadowSceneHooks();
 		InstallEngineShadowHooks<RE::BSShadowDirectionalLight>();
 		InstallEngineShadowHooks<RE::BSShadowFrustumLight>();
 		InstallEngineShadowHooks<RE::BSShadowParabolicLight>();

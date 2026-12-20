@@ -3,7 +3,51 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <memory>
+#include <string>
 #include <vector>
+
+TEST_CASE("Render pass filters preserve particle observation and reject stale geometry", "[lighting]")
+{
+	using LightingOwnership::ShouldSkipRenderPass;
+	std::string calls;
+	bool cullParticle = false;
+	bool skipFeature = false;
+	const auto observe = [&] {
+		calls += 'P';
+		return cullParticle;
+	};
+	const auto filter = [&] {
+		calls += 'F';
+		return skipFeature;
+	};
+
+	SECTION("Ordinary draws observe particles before a feature can veto the draw")
+	{
+		skipFeature = true;
+		CHECK(ShouldSkipRenderPass<false>(observe, filter));
+		CHECK(calls == "PF");
+	}
+	SECTION("Culled particles bypass ordinary feature filters")
+	{
+		cullParticle = true;
+		CHECK(ShouldSkipRenderPass<false>(observe, filter));
+		CHECK(calls == "P");
+	}
+	SECTION("Stale shadow passes are rejected before touching particle data")
+	{
+		skipFeature = true;
+		CHECK(ShouldSkipRenderPass<true>(observe, filter));
+		CHECK(calls == "F");
+	}
+	SECTION("Both paths admit a valid draw and visit each filter once")
+	{
+		CHECK_FALSE(ShouldSkipRenderPass<false>(observe, filter));
+		CHECK(calls == "PF");
+		calls.clear();
+		CHECK_FALSE(ShouldSkipRenderPass<true>(observe, filter));
+		CHECK(calls == "FP");
+	}
+}
 
 TEST_CASE("Particle queue retains the captured payload and skips replaced live data", "[lighting]")
 {

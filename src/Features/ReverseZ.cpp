@@ -751,6 +751,7 @@ void ReverseZ::FixupMappedFrameBufferVR(globals::FrameBufferVR& a_frameBuffer)
 
 namespace
 {
+	template <bool Notify>
 	struct BSGraphics_State_BuildCameraStateData
 	{
 		static void thunk(RE::BSGraphics::State* a_state, void* a_entry, RE::NiCamera* a_camera, char a_jitter)
@@ -758,12 +759,15 @@ namespace
 			func(a_state, a_entry, a_camera, a_jitter);
 			if (globals::features::reverseZ.IsActive())
 				globals::features::reverseZ.ApplyReverseProjection(a_entry, a_camera);
-			if (a_state == globals::game::graphicsState && a_camera && a_camera == RE::Main::WorldRootCamera() && a_entry)
-				Feature::ApplyWorldCameraBuiltHooks(*static_cast<RE::BSGraphics::CameraStateData*>(a_entry), a_jitter != 0);
+			if constexpr (Notify) {
+				if (a_state == globals::game::graphicsState && a_entry && a_camera && a_camera == RE::Main::WorldRootCamera())
+					Feature::ApplyWorldCameraBuiltHooks(*static_cast<RE::BSGraphics::CameraStateData*>(a_entry), a_jitter != 0);
+			}
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	template <bool Notify>
 	struct BSGraphics_State_SetCameraData
 	{
 		static void thunk(RE::BSGraphics::State* a_state, const RE::NiCamera* a_camera, std::uint32_t a_flags)
@@ -779,8 +783,10 @@ namespace
 				globals::features::reverseZ.TracePublishedCamera(a_camera);
 				SetProjectionReversed(g_reversalActive.load(std::memory_order_relaxed) && PublishedProjectionIsReversed());
 			}
-			if (!renderingCubemap && a_state == globals::game::graphicsState && a_camera && a_camera == RE::Main::WorldRootCamera())
-				Feature::ApplyWorldCameraPublishedHooks();
+			if constexpr (Notify) {
+				if (!renderingCubemap && a_state == globals::game::graphicsState && a_camera && a_camera == RE::Main::WorldRootCamera())
+					Feature::ApplyWorldCameraPublishedHooks();
+			}
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
@@ -1107,12 +1113,21 @@ void ReverseZ::PostPostLoad()
 		InstallCameraHooks();
 }
 
+template <bool Notify>
+static void InstallCameraDetours()
+{
+	stl::detour_thunk<BSGraphics_State_BuildCameraStateData<Notify>>(REL::RelocationID(75711, 77520));
+	stl::detour_thunk<BSGraphics_State_SetCameraData<Notify>>(REL::RelocationID(75694, 77503));
+}
+
 void ReverseZ::InstallCameraHooks()
 {
 	static std::once_flag installed;
 	std::call_once(installed, [] {
-		stl::detour_thunk<BSGraphics_State_BuildCameraStateData>(REL::RelocationID(75711, 77520));
-		stl::detour_thunk<BSGraphics_State_SetCameraData>(REL::RelocationID(75694, 77503));
+		if (Feature::FindLoadedFeature([](Feature* f) { return f->WantsWorldCameraHooks(); }))
+			InstallCameraDetours<true>();
+		else
+			InstallCameraDetours<false>();
 		logger::info("ReverseZ: installed camera state build and publish hooks");
 	});
 }

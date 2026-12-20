@@ -592,7 +592,8 @@ const Feature::FeatureReplacement* Feature::FindDeclaredReplacement(std::string_
 
 bool Feature::IsFeatureReplaced(std::string_view featureShortName, ReplacementState state)
 {
-	for (auto* provider : GetFeatureList()) {
+	static const auto providers = FilterFeatureList([](Feature* feature) { return !feature->GetFeatureReplacements().empty(); });
+	for (auto* provider : providers) {
 		if (!provider->FindDeclaredReplacement(featureShortName))
 			continue;
 		if (state == ReplacementState::Effective ? provider->HasActiveFeatureReplacements() : provider->HasRequestedFeatureReplacements())

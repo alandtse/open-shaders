@@ -473,8 +473,8 @@ namespace ShadowCasterManager
 	extern std::atomic<uint64_t> s_passRegRingsTotal;
 	/// Hooks BSBatchRenderer::RegisterPass/RegisterPassSorted; inert until the trace is enabled.
 	void InstallPassRegistrationHooks();
-	/// Protects both shadow schedulers from bulk teardown and cell-grid replacement.
-	void InstallShadowSceneHooks();
+	/// Protects the engine's queued shadow batches across teardown and cell-grid replacement.
+	void InstallEngineShadowSceneHooks();
 
 	/// Unlinks the pass groups a light's accumulators kept from an accumulate that was never rendered, so the
 	/// next accumulate does not register recycled passes into them. False if any renderer faulted while clearing.
