@@ -1450,8 +1450,6 @@ PS_OUTPUT main(PS_INPUT input)
 		lightCount = clusterGrid.lightCount;
 		uint lightOffset = clusterGrid.offset;
 #					if !defined(NATIVE_LLF)
-		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
-
 		// Shadow-sampling setup shared by every light this pixel considers below, matching
 		// RunGrass.hlsl's clustered-light shadow pattern.
 		float screenNoise = Random::InterleavedGradientNoise(Stereo::EyeStableNoiseCoord(input.HPosition.xy, SharedData::BufferDim.xy), SharedData::FrameCount);
@@ -1459,6 +1457,7 @@ PS_OUTPUT main(PS_INPUT input)
 		sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 		float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 		float3 worldPositionWS = input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 
 		// Recovers occlusion for lights with no shadow-map slot; reflection passes render
 		// from another camera, so main-view depth can't be raymarched there.

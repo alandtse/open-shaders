@@ -810,6 +810,8 @@ public:
 	virtual void ClearShaderCacheScoped() { ClearShaderCache(); }
 
 	static const std::vector<Feature*>& GetFeatureList();
+	/** @brief Pixel-only feature variants select a matching runtime resource layout. */
+	static bool IsPixelOnlyShaderDefine(std::string_view name);
 
 	/**
 	 * @brief The loaded features that opted into OnRenderPassBegin() via WantsRenderPassHook(),

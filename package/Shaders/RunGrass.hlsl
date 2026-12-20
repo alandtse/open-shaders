@@ -886,10 +886,18 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	uint clusterIndex = 0;
 	uint lightCount = 0;
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex)) {
+#					if defined(NATIVE_LLF)
 		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 		lightCount = clusterGrid.lightCount;
+#					else
+		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+#					endif
 		if (lightCount) {
+#					if defined(NATIVE_LLF)
 			uint lightOffset = clusterGrid.offset;
+#					else
+			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+#					endif
 			[loop] for (uint i = 0; i < lightCount; ++i)
 			{
 				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(LightLimitFix::GetLightIndex(lightOffset + i), eyeIndex);
@@ -1373,10 +1381,18 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	uint lightCount = 0;
 
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex)) {
+#					if defined(NATIVE_LLF)
 		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 		lightCount = clusterGrid.lightCount;
+#					else
+		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+#					endif
 		if (lightCount) {
+#					if defined(NATIVE_LLF)
 			uint lightOffset = clusterGrid.offset;
+#					else
+			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+#					endif
 
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
@@ -1661,10 +1677,18 @@ PS_OUTPUT main(PS_INPUT input)
 	uint lightCount = 0;
 
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex)) {
+#				if defined(NATIVE_LLF)
 		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 		lightCount = clusterGrid.lightCount;
+#				else
+		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+#				endif
 		if (lightCount) {
+#				if defined(NATIVE_LLF)
 			uint lightOffset = clusterGrid.offset;
+#				else
+			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
+#				endif
 
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{

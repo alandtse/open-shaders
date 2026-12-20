@@ -505,6 +505,13 @@ const std::vector<Feature*>& Feature::GetGrassMeshHookFeatures()
 	return hookFeatures;
 }
 
+bool Feature::IsPixelOnlyShaderDefine(std::string_view name)
+{
+	return std::ranges::any_of(GetAllFeatures(), [name](Feature* feature) {
+		return std::ranges::contains(feature->GetPixelOnlyShaderDefines(), name);
+	});
+}
+
 Feature* Feature::FindRegisteredFeatureByShortName(const std::string& shortName)
 {
 	for (auto* feature : GetAllFeatures()) {

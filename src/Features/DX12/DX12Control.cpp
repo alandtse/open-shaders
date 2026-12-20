@@ -182,11 +182,7 @@ std::vector<std::string_view> DX12Control::GetPixelOnlyShaderDefines()
 
 std::string_view DX12Control::GetPixelShaderCacheSuffix(RE::BSShader::Type a_type)
 {
-	const auto stateDefines = globals::state->GetDefines();
-	bool nativeDefine = false;
-	for (const auto& define : *stateDefines)
-		nativeDefine |= define.first == "NATIVE_LLF";
-	if (!nativeDefine && !(loaded && HasShaderDefine(a_type)))
+	if (!loaded || !HasShaderDefine(a_type))
 		return {};
 	return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-Od" : "-NativeLLF";
 }

@@ -2187,6 +2187,10 @@ void State::SetDefines(std::string a_defines)
 			continue;
 		}
 		std::string name = pystring::strip(token[0]);
+		if (Feature::IsPixelOnlyShaderDefine(name)) {
+			logger::warn("Ignoring feature-owned shader define {}", name);
+			continue;
+		}
 		std::string definition = token.size() == 2 ? pystring::strip(token[1]) : std::string{};
 		definesString += pystring::strip(define) + ";";
 		parsedDefines.emplace_back(std::move(name), std::move(definition));

@@ -3590,9 +3590,15 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	uint lightOffset = 0;
 	// The viewmodel has no meaningful cluster cell, so it takes StrictLights
 	// exclusively -- mixing in the grid would re-add unrelated distant lights.
+#			if defined(NATIVE_LLF)
 	[branch] if (inWorld && !LightLimitFix::FirstPerson && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
 	{
 		LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+#			else
+	[branch] if (inWorld && !LightLimitFix::FirstPerson && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex))
+	{
+		LightLimitFix::LightGrid clusterGrid = LightLimitFix::lightGrid[clusterIndex];
+#			endif
 		numClusteredLights = clusterGrid.lightCount;
 		totalLightCount += numClusteredLights;
 		lightOffset = clusterGrid.offset;
@@ -3622,15 +3628,22 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	}
 #			endif
 
+#			if defined(NATIVE_LLF)
 	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), totalLightCount > 0 && inWorld && !inReflection && !LightLimitFix::FirstPerson);
+#			endif
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
 	{
 		LightLimitFix::Light light;
 		if (lightIndex < LightLimitFix::NumStrictLights) {
 			light = LightLimitFix::StrictLights[lightIndex];
 		} else {
+#			if defined(NATIVE_LLF)
 			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (lightIndex - LightLimitFix::NumStrictLights));
 			light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
+#			else
+			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (lightIndex - LightLimitFix::NumStrictLights)];
+			light = LightLimitFix::lights[clusteredLightIndex];
+#			endif
 
 			if (LightLimitFix::IsLightIgnored(light))
 				continue;
@@ -3639,7 +3652,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 		float lightDist = length(lightDirection);
 
+#			if defined(NATIVE_LLF)
 		float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
+#			else
+		float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+#			endif
 		if (intensityMultiplier < 1e-5)
 			continue;
 
@@ -3661,13 +3678,15 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			if (NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
 				shadowComponent = lerp(1.0f, nativeVisibility, NativeSurfaceShadowStrength(lightDist, light.radius));
 				shadowCoverage = true;
+				lightShadow *= shadowComponent;
 			}
 #			else
-			if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
+			[branch] if (light.lightFlags & LightLimitFix::LightFlags::Shadow)
+			{
 				shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS + (localShadowPosition - input.WorldPosition.xyz), rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
+				lightShadow *= shadowComponent;
 			}
 #			endif
-			lightShadow *= shadowComponent;
 		}
 
 #			if defined(LLFDEBUG) && !defined(NATIVE_LLF)

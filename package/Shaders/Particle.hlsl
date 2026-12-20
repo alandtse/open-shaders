@@ -528,7 +528,7 @@ float3 GetDirLightColor(float3 positionWS, float2 screenPosition, uint eyeIndex,
 }
 
 /** @brief Adds the clustered point lights at positionWS, each shaded by ShadeLight, to lighting in light order. */
-void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, ParticleSurface surface, float scale, inout float3 lighting)
+void AddPointLighting(float3 positionWS, uint eyeIndex, ParticleSurface surface, float scale, inout float3 lighting)
 {
 #	if defined(LIGHT_LIMIT_FIX)
 	uint lightOffset, lightCount;
@@ -675,7 +675,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			directLighting += ShadeLight(drop, ColorManagement::LinearToScene(Lightning::IncidentFrom(emitter, lightningPosition)), 1.0, lightningDirection);
 		}
 #		endif
-		AddPointLighting(posWS.xyz, input.Position.xyz, eyeIndex, drop, pointLightingScale, directLighting);
+		AddPointLighting(posWS.xyz, eyeIndex, drop, pointLightingScale, directLighting);
 
 		psout.Color.xyz = Color::IrradianceToGamma(lerp(refractColor, reflectColor, fresnel) + directLighting);
 		psout.Color.w = alpha;
@@ -728,7 +728,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const ParticleSurface unlit = (ParticleSurface)0;
 	propertyColor += dirLightColor;
 	propertyColor += ambientColor;
-	AddPointLighting(positionWS.xyz, input.Position.xyz, eyeIndex, unlit, 1.0, propertyColor);
+	AddPointLighting(positionWS.xyz, eyeIndex, unlit, 1.0, propertyColor);
 #	else
 	float3 propertyColor = ColorScale;
 #	endif

@@ -2075,7 +2075,7 @@ namespace SIE
 			std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
 			if (shaderClass == ShaderClass::Pixel) {
 				for (const auto& variant : PixelVariants()) {
-					if (!variant.feature->loaded && userDefines.empty())
+					if (!variant.feature->loaded)
 						continue;
 					const auto featureSuffix = variant.feature->GetPixelShaderCacheSuffix(shader.shaderType.get());
 					if (!featureSuffix.empty())
