@@ -175,6 +175,23 @@ namespace PresetState
 		state[key] = std::move(ids);
 	}
 
+	/** @brief Imports Base Settings changes saved by Community Shaders. */
+	inline void ReconcileSharedBaselines(nlohmann::json& state, std::span<const std::string> previous, std::span<const std::string> current)
+	{
+		const auto shared = state.find("lastSharedBaselinePackIds");
+		if (shared == state.end() || !shared->is_array())
+			return;
+		// CS drops unavailable packs on discovery but records Remove Baseline in defaultPacksSeen.
+		const auto seen = ReadIds(state, "defaultPacksSeen");
+		const auto scenes = ReadIds(state, "enabledScenePackIds");
+		for (const auto& id : previous)
+			if (!std::ranges::contains(current, id) && (std::ranges::contains(seen, id) || std::ranges::contains(scenes, id)))
+				SetDisabled(state, "disabledBaselinePackIds", id, true);
+		for (const auto& id : current)
+			if (!std::ranges::contains(previous, id))
+				SetDisabled(state, "disabledBaselinePackIds", id, false);
+	}
+
 	/** @brief Enables overlapping Base Settings in application order unless explicitly disabled. */
 	inline nlohmann::json DiscoverBaselines(const nlohmann::json& state, std::span<const std::string> discovered, bool automatic = true)
 	{
