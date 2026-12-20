@@ -65,6 +65,7 @@ add_executable(
     test_bootsnapshot.cpp
     test_dynamicnearclip.cpp
     test_camera_reprojection.cpp
+    test_projection_math.cpp
     test_dlssg_dynamic.cpp
     test_dlssg_preset.cpp
     test_runtimeupscalerpolicy.cpp

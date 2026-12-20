@@ -11,6 +11,7 @@
 #include "Util.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
+#include "Utils/ProjectionMath.h"
 #include "Utils/RenderExtent.h"
 #include "Utils/SettingsControl.h"
 
@@ -864,11 +865,18 @@ void ScreenSpaceGI::UpdateSB()
 				currentInvView = globals::game::frameBufferCached.GetCameraViewInverse(eyeIndex);
 			}
 
+			float projOffsetX = 0.0f;
+			float projOffsetY = 0.0f;
+			if (globals::game::isVR) {
+				const auto& projOffsets = useUnjitteredCamera ? globals::game::frameBufferCached.GetCameraProjUnjittered(eyeIndex) : globals::game::frameBufferCached.GetCameraProj(eyeIndex);
+				projOffsetX = projOffsets._13;
+				projOffsetY = projOffsets._23;
+			}
+			const auto screenToView = Util::ProjectionMath::MakeScreenToView(proj11, proj22, projOffsetX, projOffsetY, globals::game::isVR);
+
 			data.PrevInvViewMat[eyeIndex] = prevInvView[eyeIndex];
-			data.NDCToViewMul[eyeIndex] = float2{ 2.0f / proj11, -2.0f / proj22 };
-			data.NDCToViewAdd[eyeIndex] = float2{ -1.0f / proj11, 1.0f / proj22 };
-			if (globals::game::isVR)
-				data.NDCToViewMul[eyeIndex].x *= 2;
+			data.NDCToViewMul[eyeIndex] = float2{ screenToView.mulX, screenToView.mulY };
+			data.NDCToViewAdd[eyeIndex] = float2{ screenToView.addX, screenToView.addY };
 
 			prevInvView[eyeIndex] = currentInvView;
 		}
