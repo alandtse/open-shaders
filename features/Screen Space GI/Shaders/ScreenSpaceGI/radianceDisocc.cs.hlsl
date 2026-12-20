@@ -59,7 +59,7 @@ void readHistory(
 	if (abs(curr_depth - prev_depth) > curr_depth * DepthDisocclusion * 3)
 		return;
 
-	float3 prev_pos = ScreenToViewPositionEyeLocal(screen_pos, prev_depth, eyeIndex);
+	float3 prev_pos = ScreenToViewPosition(screen_pos, prev_depth, eyeIndex);
 	prev_pos = ViewToWorldPosition(prev_pos, PrevInvViewMat[eyeIndex]) + FrameBuffer::CameraPreviousPosAdjust[eyeIndex].xyz;
 
 	float3 delta_pos = curr_pos - prev_pos;
@@ -159,7 +159,7 @@ half3 LoadSurfaceRadiance(uint2 pixCoord, float2 texCoord)
 	if ((curr_depth <= DepthFadeRange.y) && !(any(prev_screen_pos < 0) || any(prev_screen_pos > 1))) {
 		// float3 curr_normal = GBuffer::DecodeNormal(srcCurrNormal[pixCoord]);
 		// curr_normal = ViewToWorldVector(curr_normal, FrameBuffer::CameraViewInverse[eyeIndex]);
-		float3 curr_pos = ScreenToViewPositionEyeLocal(screen_pos, curr_depth, eyeIndex);
+		float3 curr_pos = ScreenToViewPosition(screen_pos, curr_depth, eyeIndex);
 		curr_pos = ViewToWorldPosition(curr_pos, FrameBuffer::CameraViewInverse[eyeIndex]);
 #	ifdef TEMPORAL_DENOISER
 		// Camera turns move stationary surfaces on screen without invalidating their reprojected lighting.

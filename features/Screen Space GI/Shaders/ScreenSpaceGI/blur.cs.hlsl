@@ -102,7 +102,7 @@ float2x2 getRotationMatrix(float noise)
 	const float2 screenPos = Stereo::ConvertFromStereoUV(uv, eyeIndex);
 
 	float depth = READ_DEPTH(srcDepth, dtid);
-	float3 pos = ScreenToViewPositionEyeLocal(screenPos, depth, eyeIndex);
+	float3 pos = ScreenToViewPosition(screenPos, depth, eyeIndex);
 	float3 normal = GBuffer::DecodeNormal(FULLRES_LOAD(srcNormalRoughness, dtid, uv * frameScale, samplerLinearClamp).xy);
 
 	const float2 pixelDirRBViewspaceSizeAtCenterZ = depth.xx * (eyeIndex == 0 ? NDCToViewMul.xy : NDCToViewMul.zw) * RCP_OUT_FRAME_DIM;
@@ -151,7 +151,7 @@ float2x2 getRotationMatrix(float noise)
 		uvSample = (floor(uvSample * OUT_FRAME_DIM) + 0.5) * RCP_OUT_FRAME_DIM;  // Snap to the pixel centre
 
 		float depthSample = srcDepth.SampleLevel(samplerPointClamp, uvSample * frameScale, RES_MIP);
-		float3 posSample = ScreenToViewPositionEyeLocal(screenPosSample, depthSample, sampleEyeIndex);
+		float3 posSample = ScreenToViewPosition(screenPosSample, depthSample, sampleEyeIndex);
 		if (sampleEyeIndex != eyeIndex)
 			posSample = FrameBuffer::WorldToView(FrameBuffer::ViewToWorld(posSample, true, sampleEyeIndex), true, eyeIndex);
 

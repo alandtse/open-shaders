@@ -129,7 +129,7 @@ void CalculateGI(
 
 	//////////////////////////////////////////////////////////////////
 
-	const float3 pixCenterPos = ScreenToViewPositionEyeLocal(normalizedScreenPos, viewspaceZ, eyeIndex);
+	const float3 pixCenterPos = ScreenToViewPosition(normalizedScreenPos, viewspaceZ, eyeIndex);
 	const float3 viewVec = normalize(-pixCenterPos);
 
 #ifdef ADAPTIVE_SAMPLING
@@ -266,7 +266,7 @@ void CalculateGI(
 				float SZ = srcWorkingDepth.SampleLevel(samplerPointClamp, sampleUV * frameScale, mipLevel);
 
 				// Reconstruct sample in current eye's viewspace for correct horizon angles.
-				float3 samplePos = ScreenToViewPositionEyeLocal(sampleScreenPos, SZ, sampleEyeIndex);
+				float3 samplePos = ScreenToViewPosition(sampleScreenPos, SZ, sampleEyeIndex);
 				// For cross-eye samples, reject if the depth differs too much from the
 				// center pixel -- the other eye may see a different surface due to occlusion.
 #if defined(VR)
