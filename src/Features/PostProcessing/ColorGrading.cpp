@@ -2382,7 +2382,10 @@ void ColorGrading::DrawDisplayTransformLutSection()
 	bool changed = false;
 
 	ImGui::BeginDisabled(!editable);
-	changed |= ImGui::Checkbox(T(TKEY("enable_display_transform_lut"), "Enable Display Transform LUT"), &state.enabled);
+	{
+		const SceneWidgetInterceptor::SuspendScope manualControl;
+		changed |= ImGui::Checkbox(T(TKEY("enable_display_transform_lut"), "Enable Display Transform LUT"), &state.enabled);
+	}
 	if (state.enabled) {
 		ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
 		Util::DrawHdrSdrCapabilityPill(state.supportsHDR);
@@ -2394,24 +2397,27 @@ void ColorGrading::DrawDisplayTransformLutSection()
 		changed |= DrawLutFilePicker("##DisplayLutPicker", state.path, displayLutFilter, displayLutPickerError, editable);
 
 		ImGui::BeginDisabled(!editable);
-		const auto& spaces = getAvailableColorSpaces();
-		changed |= ImGui::Combo(T(TKEY("display_lut_input_space"), "Input Color Space"), &state.inputColorSpace, spaces.data(), static_cast<int>(spaces.size()));
-		Util::HoverTip(T(TKEY("display_lut_input_space_tooltip"), "Linear RGB color space expected by the LUT before any Log encoding."));
+		{
+			const SceneWidgetInterceptor::SuspendScope manualControl;
+			const auto& spaces = getAvailableColorSpaces();
+			changed |= ImGui::Combo(T(TKEY("display_lut_input_space"), "Input Color Space"), &state.inputColorSpace, spaces.data(), static_cast<int>(spaces.size()));
+			Util::HoverTip(T(TKEY("display_lut_input_space_tooltip"), "Linear RGB color space expected by the LUT before any Log encoding."));
 
-		changed |= ImGui::Combo(T(TKEY("display_lut_output_space"), "Output Color Space"), &state.outputColorSpace, spaces.data(), static_cast<int>(spaces.size()));
-		Util::HoverTip(T(TKEY("display_lut_output_space_tooltip"), "RGB color space produced by the LUT. Automatically converted to the display gamut (SDR sRGB / HDR BT2020)."));
+			changed |= ImGui::Combo(T(TKEY("display_lut_output_space"), "Output Color Space"), &state.outputColorSpace, spaces.data(), static_cast<int>(spaces.size()));
+			Util::HoverTip(T(TKEY("display_lut_output_space_tooltip"), "RGB color space produced by the LUT. Automatically converted to the display gamut (SDR sRGB / HDR BT2020)."));
 
-		const char* logModes[] = {
-			T(TKEY("display_lut_log_none"), "None (Linear)"),
-			T(TKEY("log_type_acescct"), "ACEScct"),
-			T(TKEY("log_type_arrilogc4"), "ARRILogC4"),
-			T(TKEY("log_type_sonyslog3"), "SonySLog3"),
-		};
-		changed |= ImGui::Combo(T(TKEY("display_lut_log_mode"), "Log Mode"), &state.logMode, logModes, IM_ARRAYSIZE(logModes));
-		Util::HoverTip(T(TKEY("display_lut_log_mode_tooltip"), "Log encoding applied to scene linear color before sampling the LUT."));
+			const char* logModes[] = {
+				T(TKEY("display_lut_log_none"), "None (Linear)"),
+				T(TKEY("log_type_acescct"), "ACEScct"),
+				T(TKEY("log_type_arrilogc4"), "ARRILogC4"),
+				T(TKEY("log_type_sonyslog3"), "SonySLog3"),
+			};
+			changed |= ImGui::Combo(T(TKEY("display_lut_log_mode"), "Log Mode"), &state.logMode, logModes, IM_ARRAYSIZE(logModes));
+			Util::HoverTip(T(TKEY("display_lut_log_mode_tooltip"), "Log encoding applied to scene linear color before sampling the LUT."));
 
-		changed |= ImGui::Checkbox(T(TKEY("display_lut_supports_hdr"), "Supports HDR Output"), &state.supportsHDR);
-		Util::HoverTip(T(TKEY("display_lut_supports_hdr_tooltip"), "Enable if this LUT natively outputs HDR range. When disabled and HDR Display is active, AutoHDR can expand highlights."));
+			changed |= ImGui::Checkbox(T(TKEY("display_lut_supports_hdr"), "Supports HDR Output"), &state.supportsHDR);
+			Util::HoverTip(T(TKEY("display_lut_supports_hdr_tooltip"), "Enable if this LUT natively outputs HDR range. When disabled and HDR Display is active, AutoHDR can expand highlights."));
+		}
 
 		auto& hdrRef = globals::features::hdrDisplay;
 		const bool hdrActive = hdrRef.loaded && hdrRef.settings.enableHDR;
@@ -2518,7 +2524,10 @@ void ColorGrading::DrawFinishingLutSection()
 	bool changed = false;
 
 	ImGui::BeginDisabled(!editable);
-	changed |= ImGui::Checkbox(T(TKEY("enable_finishing_lut"), "Enable Finishing LUT"), &state.enabled);
+	{
+		const SceneWidgetInterceptor::SuspendScope manualControl;
+		changed |= ImGui::Checkbox(T(TKEY("enable_finishing_lut"), "Enable Finishing LUT"), &state.enabled);
+	}
 	ImGui::EndDisabled();
 
 	if (state.enabled) {
@@ -2526,7 +2535,10 @@ void ColorGrading::DrawFinishingLutSection()
 		changed |= DrawLutFilePicker("##FinishingLutPicker", state.path, finishingLutFilter, finishingLutPickerError, editable);
 
 		ImGui::BeginDisabled(!editable);
-		changed |= ImGui::SliderFloat(T(TKEY("finishing_lut_strength"), "Strength"), &state.strength, 0.0f, 1.0f, "%.2f");
+		{
+			const SceneWidgetInterceptor::SuspendScope manualControl;
+			changed |= ImGui::SliderFloat(T(TKEY("finishing_lut_strength"), "Strength"), &state.strength, 0.0f, 1.0f, "%.2f");
+		}
 		Util::HoverTip(T(TKEY("finishing_lut_strength_tooltip"), "Blend between the post-tonemap image (0) and the full Finishing LUT result (1)."));
 		ImGui::EndDisabled();
 		ImGui::Unindent();

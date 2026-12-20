@@ -49,6 +49,21 @@ namespace SceneWidgetInterceptor
 		bool previousArmed;
 	};
 
+	/// Lets widgets drawn while alive reach ImGui unbound, for controls whose edits the caller routes
+	/// to the scene itself. Restores the previous state on destruction.
+	class SuspendScope
+	{
+	public:
+		SuspendScope();
+		~SuspendScope();
+
+		SuspendScope(const SuspendScope&) = delete;
+		SuspendScope& operator=(const SuspendScope&) = delete;
+
+	private:
+		bool previous;
+	};
+
 	/// A control that binds a stack temporary rather than its settings member, as the Util:: wrappers
 	/// that rescale a value before handing it to ImGui do.
 	using Proxy = SettingsControl::Proxy;
