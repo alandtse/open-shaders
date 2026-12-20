@@ -1,7 +1,7 @@
 #include "Common/SnowTransportLayout.hlsli"
 static const float STSkipped = -8;
 static const float STSkipLifetime = .145;
-static const float STDepositNormal = .72;
+static const float STSkipSeparation = .35;
 static const float STSkipChance = .085;
 static const float STSkipSeed = 83.73;
 static const float STMinBounceSpeed = 12;

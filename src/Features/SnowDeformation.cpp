@@ -1229,7 +1229,7 @@ void SnowDeformation::SetupResources()
 		desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 		// The land survey keeps its original footprint. Each source cell supplies sixteen depth samples.
-		desc.Width = desc.Height = 4 * kBlanketTexels;
+		desc.Width = desc.Height = kBlanketSampleScale * kBlanketTexels;
 		blanketTexture = new Texture2D(desc, "SnowDeformation::Blanket");
 		srvDesc.Format = desc.Format;
 		blanketTexture->CreateSRV(srvDesc);
@@ -3341,7 +3341,7 @@ void SnowDeformation::UpdateLevel(uint32_t a_index, const RE::NiPoint3& a_positi
 			context->CSSetShaderResources(0, 5, resources);
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			context->CSSetShader(blanketCS.get(), nullptr, 0);
-			context->Dispatch(kBlanketTexels / 4, kBlanketTexels / 4, 1);
+			context->Dispatch(kBlanketTexels / kBlanketSampleScale, kBlanketTexels / kBlanketSampleScale, 1);
 			blanketTextureCentre = blanketCentre;
 			blanketTextureMinX = blanketMinX;
 			blanketTextureMinY = blanketMinY;
@@ -3580,7 +3580,7 @@ void SnowDeformation::UpdateField()
 		UpdateLevel(i, position, decay, deltaTime, snowfall, sinking, gateSnowCover, skylightingReady);
 	if (SnowTransport::available() && uploadedCoverageWorld == worldspace && coverageTextures[0] && coverageTextures[1] && coverageTextures[2]) {
 		const auto surfaceView = GetSurfaceView();
-		SnowTransport::begin(worldspace, coverageX * 2048.f, coverageY * 2048.f, surfaceView.blanketMinX, surfaceView.blanketMinY, surfaceView.blanket, surfaceView.field, blanketLandTexture ? blanketLandTexture->srv.get() : nullptr, coverageTextures[0]->srv.get(), coverageTextures[1]->srv.get(), coverageTextures[2]->srv.get(), fieldSampler.get());
+		SnowTransport::begin(worldspace, coverageX * kCoverageQuadSize, coverageY * kCoverageQuadSize, surfaceView.blanketMinX, surfaceView.blanketMinY, surfaceView.blanket, surfaceView.field, blanketLandTexture ? blanketLandTexture->srv.get() : nullptr, coverageTextures[0]->srv.get(), coverageTextures[1]->srv.get(), coverageTextures[2]->srv.get(), fieldSampler.get());
 	}
 }
 

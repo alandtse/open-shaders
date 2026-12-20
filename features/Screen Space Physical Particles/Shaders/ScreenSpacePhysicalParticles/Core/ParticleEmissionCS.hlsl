@@ -27,6 +27,10 @@ RWStructuredBuffer<uint> Counters : register(u7);
 #endif
 static const float SSPP_TRAJECTORY_NORMAL_PERCENTILE = 1.90f;
 static const float SSPP_TRAJECTORY_UNIFORM_PERCENTILE = 2.05f;
+static const float SSPP_TRANSPORT_ELEVATED_WIND_HEIGHT = 36.0f;
+static const uint SSPP_TRANSPORT_INVALID_REASON = 14u;
+static const uint SSPP_TRANSPORT_SUPPLY_STREAM = 51u;
+static const uint SSPP_TRANSPORT_GRAIN_STREAM = 47u;
 
 groupshared float3 GroupForward;
 groupshared float3 GroupRight;
@@ -263,12 +267,12 @@ bool AppendEmissionRoute(uint routeID, SSPPParticleReference reference)
 #if defined(SSPP_SNOW_TRANSPORT)
 		[branch] if (STTagged(request.PayloadID))
 		{
-			uint reason = 14;
+			uint reason = SSPP_TRANSPORT_INVALID_REASON;
 			if (!rejectBirth) {
-				float supplyRoll = SSPPRandom01(request.Seed, ordinal, generation, 51u);
-				[branch] if ((request.PayloadID & 7u) >= 4u)
+				float supplyRoll = SSPPRandom01(request.Seed, ordinal, generation, SSPP_TRANSPORT_SUPPLY_STREAM);
+				[branch] if ((request.PayloadID & STPayloadKindMask) >= STFirstElevatedPayloadKind)
 				{
-					float3 localFlow = SSPPSampleWindField(request.Origin + float3(0, 0, 36));
+					float3 localFlow = SSPPSampleWindField(request.Origin + float3(0, 0, SSPP_TRANSPORT_ELEVATED_WIND_HEIGHT));
 					reason = STElevated(request, spawnPosition, transportVelocity, radius, opacity, generalScalar, variation, supplyRoll, localFlow);
 				}
 				else
@@ -276,8 +280,8 @@ bool AppendEmissionRoute(uint routeID, SSPPParticleReference reference)
 					reason = STBirth(request, spawnPosition, transportVelocity, radius, opacity, generalScalar, variation, supplyRoll);
 				}
 			}
-			if (reason == 0 && generalScalar >= -2.5f && generalScalar < -.5f) {
-				variation = SSPPRandom01(request.Seed, ordinal, generation, 47u);
+			if (reason == 0 && generalScalar >= STOpaquePowderScalarLimit && generalScalar < STPowderScalarLimit) {
+				variation = SSPPRandom01(request.Seed, ordinal, generation, SSPP_TRANSPORT_GRAIN_STREAM);
 				STGrainBirth(variation, radius, opacity, transportVelocity);
 			}
 			if (reason != 0)

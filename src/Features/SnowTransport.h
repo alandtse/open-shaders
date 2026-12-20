@@ -10,7 +10,27 @@ namespace SnowTransport
 {
 	inline constexpr uint32_t kGridWidth = 256u;
 	inline constexpr uint32_t kGridCells = kGridWidth * kGridWidth;
-	inline constexpr uint32_t kCounterWords = 2u * kGridCells;
+	// Mirrors STChannels in SnowActivity.hlsli.
+	inline constexpr uint32_t kChannelCount = 2u;
+	inline constexpr uint32_t kCounterWords = kChannelCount * kGridCells;
+	// Mirror STGround, STRoof and STLip in SnowTransportLayout.hlsli.
+	inline constexpr uint32_t kGroundPayload = 0x53540302u;
+	inline constexpr uint32_t kRoofPayload = 0x53540304u;
+	inline constexpr uint32_t kLipPayload = 0x53540305u;
+	// Mirrors STSkyDriftScalar in SnowTransportLayout.hlsli.
+	inline constexpr float kSkyDriftScalar = -2.0f;
+	// Mirrors STStormByteMax in SnowTransport.hlsli.
+	inline constexpr float kStormByteMax = 255.0f;
+	// Mirror STSourceLiftMin and STSourceLiftMax in SnowTransport.hlsli.
+	inline constexpr float kSourceLiftMin = 3.0f;
+	inline constexpr float kSourceLiftMax = 9.0f;
+	// Mirrors minSnowDepth in SnowRedistribution.hlsl.
+	inline constexpr float kMinSnowDepth = 1.0f;
+	// Mirror the HLSL bindings: TransportData b4, SD_MATERIAL_REGISTER0 t9 through STFine t13, STWrap s2.
+	inline constexpr uint32_t kBufferSlot = 4u;
+	inline constexpr uint32_t kViewSlot = 9u;
+	inline constexpr uint32_t kViewCount = 5u;
+	inline constexpr uint32_t kSamplerSlot = 2u;
 
 	/** Both optional packages provide shader includes for transport. */
 	[[nodiscard]] bool available();

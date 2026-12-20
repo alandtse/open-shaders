@@ -7,18 +7,23 @@ namespace SnowTransport
 	using namespace ScreenSpacePhysicalParticles::Core;
 	static constexpr float powderLight = 1.55f, windStretch = 1.95f, clearanceUnits = 3.f;
 	static constexpr float driftSize = 1, driftOpacity = 1, driftTime = 1;
+	static constexpr float driftLifeMin = .74f, driftLifeMax = 1.32f, driftLifeStormCut = .14f;
+	static constexpr float driftRadiusMin = .68f, driftRadiusMax = 1.37f;
+	static constexpr float driftOpacityMin = .5f, driftOpacityMax = .86f;
 	static constexpr bool skyFlakes = true;
 	static constexpr int wispPercent = 10;
 	void renderParams(uint32_t* out, float a, float b)
 	{
 		constexpr float tuningScale = 1000.f, sizeScale = 50.f;
 		constexpr float tuningMax = 4095.f, sizeMax = 1023.f, driftMax = 2047.f;
+		constexpr unsigned sizeLowShift = 12, sizeHighShift = 22, wispShift = 12, driftScaleShift = 20, skyFlakesShift = 31;
+		constexpr int maxWispPercent = 30;
 		auto pack = [](float x, float scale, float limit) {
 			return uint32_t(std::clamp(x * scale, 0.f, limit) + .5f);
 		};
-		out[0] = pack(powderLight, tuningScale, tuningMax) | (pack(std::min(a, b), sizeScale, sizeMax) << 12) | (pack(std::max(a, b), sizeScale, sizeMax) << 22);
-		out[1] = pack(windStretch, tuningScale, tuningMax) | (uint32_t(std::clamp(wispPercent, 0, 30)) << 12) |
-		         (pack(driftSize, tuningScale, driftMax) << 20) | (skyFlakes ? 0x80000000u : 0u);
+		out[0] = pack(powderLight, tuningScale, tuningMax) | (pack(std::min(a, b), sizeScale, sizeMax) << sizeLowShift) | (pack(std::max(a, b), sizeScale, sizeMax) << sizeHighShift);
+		out[1] = pack(windStretch, tuningScale, tuningMax) | (uint32_t(std::clamp(wispPercent, 0, maxWispPercent)) << wispShift) |
+		         (pack(driftSize, tuningScale, driftMax) << driftScaleShift) | (skyFlakes ? (1u << skyFlakesShift) : 0u);
 	}
 	bool available()
 	{
@@ -32,6 +37,8 @@ namespace SnowTransport
 	static float credit = 0, windIntensity = 0;
 	static uint32_t driftOwner = kInvalidRoute, driftTemplate = kInvalidRoute, sequence = 0;
 	static constexpr int driftBudget = 4096;
+	static constexpr uint32_t burstPriority = 1u;
+	static constexpr float collisionRuleRadiusScale = .05f;
 	void setSnowing(bool value) { snowing = value; }
 	static float clockTime = 0;
 	static uint32_t worldID = 0, stampFrame = ~0u, renderFrame = ~0u, serial = 0;
@@ -43,12 +50,29 @@ namespace SnowTransport
 			return { shelter, boost, wake, clockTime };
 		}
 	}
+	namespace DriftProfile
+	{
+		static constexpr float dragCoefficient = .6f;
+		static constexpr float massPerArea = .28f;
+		static constexpr float materialDensity = 120.f;
+		static constexpr float variation = .35f;
+		static constexpr float surfaceOffset = .1f;
+		static constexpr float fallSpeed = 16.f;
+		static constexpr float windInfluence = .76f;
+		static constexpr float flutterStrength = .13f;
+		static constexpr float flutterFrequency = 1.2f;
+	}
 	namespace Loft
 	{
 		static ElevatedSnow::Cache cache;
 		static constexpr float gain = 1;
 		static ElevatedSnow::Flow flow;
 		static constexpr int budget = 2048;
+		static constexpr float gravityAcceleration = -260.f;
+		static constexpr float dragCoefficient = .92f;
+		static constexpr float massPerArea = .19f;
+		static constexpr float variation = .24f;
+		static constexpr float flutterStrength = .12f;
 		static uint32_t feature = kInvalidRoute, kind = kInvalidRoute;
 		static bool active = false;
 		static void reset()
@@ -83,10 +107,10 @@ namespace SnowTransport
 			return 0;
 		if (rain->GetSettingValue(Data::DataID::kParticleType).i != unsigned(Data::ParticleType::kSnow))
 			return 0;
+		constexpr float maxWeatherDensity = 12.f;
 		float raw = rain->GetSettingValue(Data::DataID::kParticleDensity).f;
-		return std::isfinite(raw) ? std::clamp(raw, 0.f, 12.f) : 0.f;
+		return std::isfinite(raw) ? std::clamp(raw, 0.f, maxWeatherDensity) : 0.f;
 	}
-	static constexpr uint32_t tag = 0x53540300u;
 	static bool created(HRESULT hr, const char* operation)
 	{
 		if (FAILED(hr))
@@ -105,7 +129,7 @@ namespace SnowTransport
 			std::array<float, 4> wind{};
 		} params{};
 		winrt::com_ptr<ID3D11Buffer> cb;
-		ID3D11ShaderResourceView* views[5]{};
+		ID3D11ShaderResourceView* views[kViewCount]{};
 		ID3D11ShaderResourceView* land{};
 		bool allocationReported = false;
 		ID3D11SamplerState* sampler{};
@@ -133,13 +157,13 @@ namespace SnowTransport
 	{
 		if (!surface.cb) {
 			ID3D11Buffer* empty = nullptr;
-			dc->CSSetConstantBuffers(4, 1, &empty);
+			dc->CSSetConstantBuffers(kBufferSlot, 1, &empty);
 			return;
 		}
 		surface.params.wind = LocalWind::params();
 		auto* buffer = surface.cb.get();
 		dc->UpdateSubresource(buffer, 0, nullptr, &surface.params, 0, 0);
-		dc->CSSetConstantBuffers(4, 1, &buffer);
+		dc->CSSetConstantBuffers(kBufferSlot, 1, &buffer);
 	}
 	void bind(ID3D11DeviceContext* dc)
 	{
@@ -147,8 +171,8 @@ namespace SnowTransport
 		if (!surface.cb)
 			return;
 		if (surface.params.valid && stampFrame == globals::state->frameCountAtomic.load()) {
-			dc->CSSetShaderResources(9, 5, surface.views);
-			dc->CSSetSamplers(2, 1, &surface.sampler);
+			dc->CSSetShaderResources(kViewSlot, kViewCount, surface.views);
+			dc->CSSetSamplers(kSamplerSlot, 1, &surface.sampler);
 		}
 		ScreenSpacePhysicalParticles::WindField::GetSingleton().BindSimulation(dc);
 	}
@@ -163,17 +187,17 @@ namespace SnowTransport
 			return;
 		surface.SetupResources();
 		SimulationProfileGPU sim{};
-		sim.aerodynamicDragCoefficient = .6f;
-		sim.massPerArea = .28f;
-		sim.materialDensity = 120.f;
-		sim.aerodynamicVariation = .35f;
-		sim.surfaceOffset = .1f;
+		sim.aerodynamicDragCoefficient = DriftProfile::dragCoefficient;
+		sim.massPerArea = DriftProfile::massPerArea;
+		sim.materialDensity = DriftProfile::materialDensity;
+		sim.aerodynamicVariation = DriftProfile::variation;
+		sim.surfaceOffset = DriftProfile::surfaceOffset;
 		sim.collisionMask = uint32_t(CollisionChannel::kWorldSolid) | uint32_t(CollisionChannel::kWater);
 		sim.queryPolicy = uint32_t(CollisionQueryPolicy::kSolidHeightField) | uint32_t(CollisionQueryPolicy::kWaterHeightField) | uint32_t(CollisionQueryPolicy::kRadialDepth);
 		sim.simulationClass = uint32_t(SimulationClass::kWorldWater);
 		CollisionRuleGPU rule{};
 		rule.response = uint32_t(CollisionResponse::kKill);
-		rule.collisionRadiusScale = .05f;
+		rule.collisionRadiusScale = collisionRuleRadiusScale;
 		ParticleTemplateGPU pt{};
 		pt.renderClass = renderClass;
 		pt.lifecyclePhase = uint32_t(LifecyclePhase::kDynamic);
@@ -182,10 +206,10 @@ namespace SnowTransport
 		if (driftOwner == kInvalidRoute || !rt.SetFeatureLiveParticleBudget(driftOwner, uint32_t(driftBudget)))
 			return;
 		sim.acceleration = float3{ 0, 0, 0 };
-		sim.fallSpeed = 16.f;
-		sim.windInfluence = .76f;
-		sim.flutterStrength = .13f;
-		sim.flutterFrequency = 1.2f;
+		sim.fallSpeed = DriftProfile::fallSpeed;
+		sim.windInfluence = DriftProfile::windInfluence;
+		sim.flutterStrength = DriftProfile::flutterStrength;
+		sim.flutterFrequency = DriftProfile::flutterFrequency;
 		auto driftProfile = rt.RegisterSimulationProfile("SnowTransport.Drift", sim);
 		if (driftProfile == kInvalidRoute)
 			return;
@@ -200,11 +224,11 @@ namespace SnowTransport
 		}
 		// Quadratic aerodynamic drag plus gravity, with the uncapped overhead field as an extra collider.
 		sim.fallSpeed = 0;
-		sim.acceleration = float3{ 0, 0, -260.f };
-		sim.aerodynamicDragCoefficient = .92f;
-		sim.massPerArea = .19f;
-		sim.aerodynamicVariation = .24f;
-		sim.flutterStrength = .12f;
+		sim.acceleration = float3{ 0, 0, Loft::gravityAcceleration };
+		sim.aerodynamicDragCoefficient = Loft::dragCoefficient;
+		sim.massPerArea = Loft::massPerArea;
+		sim.aerodynamicVariation = Loft::variation;
+		sim.flutterStrength = Loft::flutterStrength;
 		sim.queryPolicy |= uint32_t(CollisionQueryPolicy::kOverheadHeightField);
 		auto elevatedProfile = rt.RegisterSimulationProfile("SnowTransport.Elevated", sim);
 		if (elevatedProfile == kInvalidRoute) {
@@ -272,9 +296,9 @@ namespace SnowTransport
 		r.spawnPlacement = uint32_t(SpawnPlacement::kDirect);
 		r.spawnShape = uint32_t(EmitterShape::kBox);
 		r.seed = ++serial;
-		r.priority = 1;
+		r.priority = burstPriority;
 		r.initialSpeed = { { 1, 1 }, uint32_t(DistributionType::kConstant), 1 };
-		r.generalScalar = -2.f;
+		r.generalScalar = kSkyDriftScalar;
 		return r;
 	}
 
@@ -304,9 +328,11 @@ namespace SnowTransport
 		constexpr float baseRate = 31.f, windRate = 35.f, stormRate = 48.f;
 		constexpr float minRadius = 65.f, radialSpan = 540.f, maxRise = 360.f;
 		constexpr unsigned radialBins = 43, goldenStep = 2654435769u;
-		constexpr float phaseScale = ElevatedSnow::fullTurn / (1u << 24);
+		constexpr unsigned phaseBits = 24, phaseShift = std::numeric_limits<uint32_t>::digits - phaseBits;
+		constexpr float phaseScale = ElevatedSnow::fullTurn / float(1u << phaseBits);
 		constexpr float halfWidth = 54.f, minLift = 2.f, maxLift = 9.f;
 		constexpr float calmGrains = 26.f, stormGrains = 6.f;
+		constexpr float bandBase = .5f, bandPhaseAWeight = .27f, bandPhaseBWeight = .23f;
 		static float phaseA = 0, phaseB = 0;
 		const float angle = std::isfinite(sky->windAngle) ? sky->windAngle : 0.f;
 		const float dx = std::cos(angle), dy = std::sin(angle);
@@ -316,7 +342,7 @@ namespace SnowTransport
 		credit = std::min(maxCredit, credit + std::min(dt, ElevatedSnow::maxStepSeconds) * driftDensity * (baseRate + windRate * windIntensity + stormRate * storm));
 		while (credit >= 1.f) {
 			credit -= 1.f;
-			const float theta = float((++sequence * goldenStep) >> 8) * phaseScale;
+			const float theta = float((++sequence * goldenStep) >> phaseShift) * phaseScale;
 			const float dist = minRadius + radialSpan * std::sqrt((float(sequence % radialBins) + .5f) / radialBins);
 			const float x = centre.x + dist * std::cos(theta), y = centre.y + dist * std::sin(theta);
 			float z = 0;
@@ -325,21 +351,21 @@ namespace SnowTransport
 			}
 			auto r = makePowderBurst();
 			r.ownerFeature = driftOwner;
-			r.payloadID = tag + 2;
+			r.payloadID = kGroundPayload;
 			r.particleTemplate = driftTemplate;
 			r.count = uint32_t(std::round(calmGrains + stormGrains * blizzard));
 			r.origin = float3{ x, y, z };
 			r.spawnBoundsMin = float3{ x - halfWidth, y - halfWidth, z + minLift };
 			r.spawnBoundsMax = float3{ x + halfWidth, y + halfWidth, z + maxLift };
-			const float band = .5f + .27f * std::sin(ax * x + ay * y - phaseA) + .23f * std::sin(bx * x + by * y - phaseB);
+			const float band = bandBase + bandPhaseAWeight * std::sin(ax * x + ay * y - phaseA) + bandPhaseBWeight * std::sin(bx * x + by * y - phaseB);
 			r.shapeParameters.x = band;
 			r.shapeParameters.w = clearanceUnits;
 			r.shapeParameters.y = sensitivity;
 			r.shapeParameters.z = storm;
 			constexpr auto uniform = uint32_t(DistributionType::kUniform);
-			r.lifetime = { { .74f * driftTime, (1.32f - .14f * blizzard) * driftTime }, uniform, 1 };
-			r.radius = { { .68f * driftSize, 1.37f * driftSize }, uniform, 1 };
-			r.opacity = { { .5f * driftOpacity, .86f * driftOpacity }, uniform, 1 };
+			r.lifetime = { { driftLifeMin * driftTime, (driftLifeMax - driftLifeStormCut * blizzard) * driftTime }, uniform, 1 };
+			r.radius = { { driftRadiusMin * driftSize, driftRadiusMax * driftSize }, uniform, 1 };
+			r.opacity = { { driftOpacityMin * driftOpacity, driftOpacityMax * driftOpacity }, uniform, 1 };
 			(void)rt.QueueBurst(r);
 		}
 	}
@@ -388,8 +414,13 @@ namespace SnowTransport
 		const float angle = sky && std::isfinite(sky->windAngle) ? sky->windAngle : 0.f;
 		flow.advect(dt, angle, windIntensity);
 		const float intensity = ElevatedSnow::rate(windIntensity, blizzard, Loft::gain);
-		for (unsigned channel = 0; channel < 2; ++channel) {
-			const bool lip = channel == 1;
+		constexpr float sourceReach = 1550.f;
+		constexpr float sourceSpanScale = .68f, sourceSpanMin = 5.f, sourceSpanMax = 16.f, sourceCrosswindScale = .72f;
+		constexpr float lipLifetimeMin = 1.2f, roofLifetimeMin = .86f, lipLifetimeMax = 2.35f, roofLifetimeMax = 1.58f;
+		constexpr float loftRadiusMin = 1.05f, loftRadiusMax = 1.95f;
+		constexpr float loftOpacityMin = .58f, loftOpacityMax = .96f;
+		for (unsigned channel = 0; channel < ElevatedSnow::deckCount; ++channel) {
+			const bool lip = channel == ElevatedSnow::lipDeck;
 			const auto& deck = bank.deck[channel];
 			const unsigned n = unsigned(deck.size());
 			auto& stream = flow.stream[channel];
@@ -399,27 +430,26 @@ namespace SnowTransport
 				const auto& src = deck[stream.next()];
 				const auto& q = src.sample;
 				const float fade = ElevatedSnow::persistence(clockTime - src.seen);
-				constexpr float sourceReach = 1550.f;
 				if (fade <= 0 || std::abs(q.x - pos.x) > sourceReach || std::abs(q.y - pos.y) > sourceReach)
 					continue;
 				const float power = fade * flow.gust(q.x, q.y);
 				auto r = makePowderBurst();
 				r.ownerFeature = Loft::feature;
 				r.particleTemplate = Loft::kind;
-				r.payloadID = tag + (lip ? 5u : 4u);
+				r.payloadID = lip ? kLipPayload : kRoofPayload;
 				r.count = ElevatedSnow::grains(lip, blizzard);
 				r.origin = float3{ q.x, q.y, q.z };
 				// Local along-wind and crosswind offsets, rotated into the GPU wind field at birth.
-				const float span = std::clamp(bank.stepUnits * .68f, 5.f, 16.f);
-				r.spawnBoundsMin = float3{ q.x - span, q.y - span * .72f, q.z + 3 };
-				r.spawnBoundsMax = float3{ q.x + span, q.y + span * .72f, q.z + 9 };
+				const float span = std::clamp(bank.stepUnits * sourceSpanScale, sourceSpanMin, sourceSpanMax);
+				r.spawnBoundsMin = float3{ q.x - span, q.y - span * sourceCrosswindScale, q.z + kSourceLiftMin };
+				r.spawnBoundsMax = float3{ q.x + span, q.y + span * sourceCrosswindScale, q.z + kSourceLiftMax };
 				r.shapeParameters.x = blizzard;
 				r.shapeParameters.y = sensitivity;
 				r.shapeParameters.z = power;
 				constexpr auto uniform = uint32_t(DistributionType::kUniform);
-				r.lifetime = { { lip ? 1.2f : .86f, lip ? 2.35f : 1.58f }, uniform, 1 };
-				r.radius = { { 1.05f, 1.95f }, uniform, 1 };
-				r.opacity = { { .58f, .96f }, uniform, 1 };
+				r.lifetime = { { lip ? lipLifetimeMin : roofLifetimeMin, lip ? lipLifetimeMax : roofLifetimeMax }, uniform, 1 };
+				r.radius = { { loftRadiusMin, loftRadiusMax }, uniform, 1 };
+				r.opacity = { { loftOpacityMin, loftOpacityMax }, uniform, 1 };
 				(void)rt.QueueBurst(r);
 			}
 		}
@@ -435,7 +465,7 @@ namespace SnowTransport
 		updateStorm(dt);
 		advanceDrift(dt, available);
 		advanceLoft(dt, ready && renderFrame == frame);
-		surface.params.storm = uint32_t(std::round(std::clamp(blizzard, 0.f, 1.f) * 255.f));
+		surface.params.storm = uint32_t(std::round(std::clamp(blizzard, 0.f, 1.f) * kStormByteMax));
 		if (dt > 0)
 			clockTime += dt;
 	}

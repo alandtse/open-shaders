@@ -4,7 +4,11 @@ namespace ElevatedSnow
 {
 	constexpr int widthInSamples = 128;
 	constexpr unsigned count = widthInSamples * widthInSamples;
-	constexpr std::uint32_t snowPatch = 10, snowLip = 11;
+	constexpr std::uint32_t maxFires = 8;
+	// Mirror Outside through SnowLip in ElevatedSurvey.hlsl.
+	constexpr std::uint32_t outside = 0, noRoof = 1, noLand = 2, terrainHit = 3, submerged = 4;
+	constexpr std::uint32_t offScreen = 5, depthMismatch = 6, steep = 7, uncertain = 8;
+	constexpr std::uint32_t notSnow = 9, snowPatch = 10, snowLip = 11;
 	struct alignas(16) Params
 	{
 		float cx, cy, halfWidth, texel;
@@ -17,7 +21,7 @@ namespace ElevatedSnow
 		float stride, albedoReady, fadeStart, fadeEnd;
 		std::uint32_t fires;
 		float strength, fireScale, pad;
-		float spheres[8][4];
+		float spheres[maxFires][4];
 	};
 	struct Sample
 	{

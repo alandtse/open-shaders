@@ -65,7 +65,7 @@ namespace DriftField
 		winrt::com_ptr<ID3D11Buffer> cb;
 		uint32_t world = 0;
 		bool failed = false, valid = false, published = false;
-		float last = -1;
+		float last = kNoBankTick;
 
 		bool init()
 		{
@@ -96,7 +96,7 @@ namespace DriftField
 		void withdraw()
 		{
 			published = false;
-			last = -1;
+			last = kNoBankTick;
 		}
 		void invalidate()
 		{
@@ -114,7 +114,7 @@ namespace DriftField
 				reset = false;
 			}
 			if (globals::game::ui->GameIsPaused()) {
-				last = -1;
+				last = kNoBankTick;
 				return;
 			}
 			const auto frame = globals::state->frameCountAtomic.load();
@@ -125,7 +125,7 @@ namespace DriftField
 			if (!options.snowbanks || !groundReady || !events || !surface.land ||
 				!player || !ready || stampFrame != frame || renderFrame != frame || !surface.params.valid || !surface.views[3] ||
 				!h.Ready() || !h.TransportBaseSRV() || !h.SRV() || !h.TerrainSurveySRV() || !h.OcclusionSRV() || !windField.Ready() ||
-				!std::isfinite(depth) || depth < 1 || depth > SnowDeformation::kMaxBlanketHeight || globals::game::isVR || !init()) {
+				!std::isfinite(depth) || depth < kMinSnowDepth || depth > SnowDeformation::kMaxBlanketHeight || globals::game::isVR || !init()) {
 				withdraw();
 				return;
 			}
@@ -166,7 +166,7 @@ namespace DriftField
 				dc->CSSetShaderResources(0, count, empty);
 			};
 			dispatch(prepare.get(), offers.output.get(), inputs, std::size(inputs));
-			dc->CSSetShaderResources(25, 4, empty);
+			dc->CSSetShaderResources(25, ScreenSpacePhysicalParticles::WindField::kCascadeCount, empty);
 			auto* input = offers.view.get();
 			dispatch(profile.get(), shaped.output.get(), &input, 1);
 			input = shaped.view.get();
@@ -186,7 +186,7 @@ void snowEventView(ID3D11Buffer* buffer, uint32_t start)
 	D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
 	desc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 	desc.Buffer.FirstElement = start;
-	desc.Buffer.NumElements = 2 * DriftField::nodes;
+	desc.Buffer.NumElements = kChannelCount * DriftField::nodes;
 	if (FAILED(globals::d3d::device->CreateShaderResourceView(buffer, &desc, DriftField::events.put())))
 		logger::error("[PhysicalSnow] Failed to create snowbank particle event view");
 }

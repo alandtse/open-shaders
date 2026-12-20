@@ -5,6 +5,8 @@
 StructuredBuffer<SnowNode> Redistribution : register(t3);
 Texture2D<float4> LandGrid : register(t4);
 RWTexture2D<float4> Blanket : register(u0);
+static const int coarseWidth = 5;
+static const int coarseNodeCount = coarseWidth * coarseWidth;
 
 float4 LandAt(int2 world)
 {
@@ -21,7 +23,7 @@ float4 CoarseSample(int2 slot, out uint clearance)
 {
 	const int2 world = BlanketCell.xy + ((slot - BlanketCell.xy) & (BLANKET_TEXELS - 1));
 	const float4 land = LandAt(world);
-	clearance = (uint)land.w & 0x1efu;
+	clearance = (uint)land.w & STLandClearanceMask;
 
 	float4 raise = 0.0;
 	[branch] if (land.y >= 0.0)
@@ -39,8 +41,8 @@ float4 CoarseSample(int2 slot, out uint clearance)
 	return raise;
 }
 
-groupshared float4 Base[25];
-groupshared uint capClear[25];
+groupshared float4 Base[coarseNodeCount];
+groupshared uint capClear[coarseNodeCount];
 
 // Ignore zero-weight corners. Every contributing cap must have a direct
 // clearance result at this 32-unit node. Never lift an original cap centre.
@@ -52,24 +54,24 @@ bool clearCorner(int i, int2 d)
 		return false;
 	if (Base[i].y >= Base[i].x)
 		return true;
-	return (capClear[i] & (1u << ((d.y + 1) * 3 + d.x + 1))) != 0;
+	return (capClear[i] & (1u << ((d.y + 1) * STLandClearanceRowStride + d.x + 1))) != 0;
 }
 float capLift(int i, int2 d)
 {
 	if (!clearCorner(i, d) || !clearCorner(i + 1, d - int2(2, 0)) ||
-		!clearCorner(i + 5, d - int2(0, 2)) || !clearCorner(i + 6, d - 2))
+		!clearCorner(i + coarseWidth, d - int2(0, 2)) || !clearCorner(i + coarseWidth + 1, d - 2))
 		return 0;
 	float2 t = float2(d) * .5;
 	float2 base = lerp(lerp(Base[i].xy, Base[i + 1].xy, t.x),
-		lerp(Base[i + 5].xy, Base[i + 6].xy, t.x), t.y);
+		lerp(Base[i + coarseWidth].xy, Base[i + coarseWidth + 1].xy, t.x), t.y);
 	return max(0, base.x - base.y);
 }
 #include "SnowDeformation/BankSmoothing.hlsli"
 
 [numthreads(8, 8, 1)] void main(uint3 tid : SV_DispatchThreadID, uint3 local : SV_GroupThreadID, uint lane : SV_GroupIndex) {
 	int2 start = int2(tid.xy) - int2(local.xy);
-	if (lane < 25)
-		Base[lane] = CoarseSample(((start >> 1) + int2(lane % 5, lane / 5)) & (BLANKET_TEXELS - 1), capClear[lane]);
+	if (lane < coarseNodeCount)
+		Base[lane] = CoarseSample(((start >> 1) + int2(lane % coarseWidth, lane / coarseWidth)) & (BLANKET_TEXELS - 1), capClear[lane]);
 	int2 windowMin = 2 * BlanketCell.xy;
 
 	float amount = saturate(asfloat(BlanketCell.z)) * saturate(BlanketShape.w);
@@ -77,7 +79,7 @@ float capLift(int i, int2 d)
 	uint count = soften ? rawCount : reliefCount;
 	[loop] for (uint k = lane; k < count; k += 64)
 	{
-		int2 offset = soften ? int2(k % rawWidth, k / rawWidth) - 3 : int2(k % reliefWidth, k / reliefWidth) - 1;
+		int2 offset = soften ? int2(k % rawWidth, k / rawWidth) - rawGridOffset : int2(k % reliefWidth, k / reliefWidth) - reliefGridOffset;
 		int2 cell = windowMin + ((start + offset - windowMin) & (STGridWidth - 1));
 		float2 sampleData = 0;
 		uint bits = 0;
@@ -102,9 +104,9 @@ float capLift(int i, int2 d)
 	{
 		[loop] for (uint t = lane; t < shoulderCount; t += 64)
 		{
-			int k = (t / shoulderWidth + 1) * rawWidth + t % shoulderWidth + 1;
+			int k = (t / shoulderWidth + shoulderRawInset) * rawWidth + t % shoulderWidth + shoulderRawInset;
 			float shape = saturate(asfloat(BlanketCell.w));
-			float sum = shoulderPair(k, 1, 1, 2, shape) + shoulderPair(k, -1, 2, 1, shape) + shoulderPair(k, rawWidth, 4, 8, shape) + shoulderPair(k, -rawWidth, 8, 4, shape);
+			float sum = shoulderPair(k, 1, eastLink, westLink, shape) + shoulderPair(k, -1, westLink, eastLink, shape) + shoulderPair(k, rawWidth, northLink, southLink, shape) + shoulderPair(k, -rawWidth, southLink, northLink, shape);
 			shoulders[t] = rawSnow[k].x + amount * sum;
 		}
 		GroupMemoryBarrierWithGroupSync();
@@ -112,12 +114,12 @@ float capLift(int i, int2 d)
 		float finish = saturate(BlanketShape.z - 1) * amount * saturate(asfloat(BlanketCell.w));
 		[loop] for (uint i = lane; i < reliefCount; i += 64)
 		{
-			int k = (i / reliefWidth + 2) * rawWidth + i % reliefWidth + 2;
-			int t = (i / reliefWidth + 1) * shoulderWidth + i % reliefWidth + 1;
+			int k = (i / reliefWidth + reliefRawInset) * rawWidth + i % reliefWidth + reliefRawInset;
+			int t = (i / reliefWidth + shoulderRawInset) * shoulderWidth + i % reliefWidth + shoulderRawInset;
 			float value = shoulders[t];
-			[branch] if (finish > 0 && (rawMask[k] & 15u))
+			[branch] if (finish > 0 && (rawMask[k] & STCardinalLinkMask))
 			{
-				float sum = roundPair(k, t, 1, 1, 1, 2, BlanketShape.z) + roundPair(k, t, -1, -1, 2, 1, BlanketShape.z) + roundPair(k, t, rawWidth, shoulderWidth, 4, 8, BlanketShape.z) + roundPair(k, t, -rawWidth, -shoulderWidth, 8, 4, BlanketShape.z);
+				float sum = roundPair(k, t, 1, 1, eastLink, westLink, BlanketShape.z) + roundPair(k, t, -1, -1, westLink, eastLink, BlanketShape.z) + roundPair(k, t, rawWidth, shoulderWidth, northLink, southLink, BlanketShape.z) + roundPair(k, t, -rawWidth, -shoulderWidth, southLink, northLink, BlanketShape.z);
 				value += finish * sum;
 			}
 			relief[i] = value;
@@ -125,11 +127,11 @@ float capLift(int i, int2 d)
 		}
 		GroupMemoryBarrierWithGroupSync();
 	}
-	int i = (local.y / 2) * 5 + local.x / 2;
+	int i = (local.y / 2) * coarseWidth + local.x / 2;
 	// Interpolate the correction across 16-unit render samples. With no
 	// confirmations (or transport disabled), preserve the original blanket.
 	float4 lift = 0;
-	[branch] if (BlanketShape.z > 0 && (capClear[i] | capClear[i + 1] | capClear[i + 5] | capClear[i + 6]))
+	[branch] if (BlanketShape.z > 0 && (capClear[i] | capClear[i + 1] | capClear[i + coarseWidth] | capClear[i + coarseWidth + 1]))
 	{
 		int2 d = int2(local.xy & 1);
 		lift = float4(capLift(i, d), capLift(i, d + int2(1, 0)), capLift(i, d + int2(0, 1)), capLift(i, d + 1));
@@ -140,7 +142,7 @@ float capLift(int i, int2 d)
 		[unroll] for (int x = 0; x < 2; x++)
 		{
 			float2 t = (2 * (local.xy & 1) + uint2(x, y)) * .25;
-			float4 base = lerp(lerp(Base[i], Base[i + 1], t.x), lerp(Base[i + 5], Base[i + 6], t.x), t.y);
+			float4 base = lerp(lerp(Base[i], Base[i + 1], t.x), lerp(Base[i + coarseWidth], Base[i + coarseWidth + 1], t.x), t.y);
 			if (BlanketShape.z > 0 && base.w >= STFullCoverage && base.x > 0) {
 				base.y += lerp(lerp(lift.x, lift.y, x * .5), lerp(lift.z, lift.w, x * .5), y * .5);
 				float depth = clamp(base.x + offsets[2 * y + x], 0, STMaxDepth);

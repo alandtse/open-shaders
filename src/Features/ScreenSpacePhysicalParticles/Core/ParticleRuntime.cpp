@@ -2622,8 +2622,9 @@ namespace ScreenSpacePhysicalParticles::Core
 		}
 		ID3D11UnorderedAccessView* nullUAVs[8]{};
 		context->CSSetUnorderedAccessViews(0, 8, nullUAVs, nullptr);
-		ID3D11ShaderResourceView* nullSRVs[14]{};
-		context->CSSetShaderResources(0, 14, nullSRVs);
+		constexpr UINT emissionViewSlots = SnowTransport::kViewSlot + SnowTransport::kViewCount;
+		ID3D11ShaderResourceView* nullSRVs[emissionViewSlots]{};
+		context->CSSetShaderResources(0, emissionViewSlots, nullSRVs);
 	}
 
 	void ParticleRuntime::InitializeFeatureNewborns(

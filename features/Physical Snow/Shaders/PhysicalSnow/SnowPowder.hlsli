@@ -11,22 +11,43 @@ static const float STPhaseSeed = 97.13;
 static const float STFadeInSeconds = .065;
 static const float STFadeOutStart = .52;
 static const uint STTileCount = 16;
+static const float2 STOpacityGainRange = float2(.72, 1.04);
+static const float STSoftGrainRadiusScale = 1.28, STSoftGrainRiseScale = .82, STSoftGrainDriftScale = .89;
+static const float STPuffRadiusScale = 2.68, STPuffRiseScale = .78;
+static const float STFragmentRiseBase = .86, STFragmentRiseSpread = .38;
+static const float STEdgeSkew = .31, STEdgeSkewOffset = .15, STEdgeHeightBase = 1.04, STEdgeHeightSpread = .42;
+static const float STEdgeWidthScale = 1.09;
+static const float STBevelASlopeX = .81, STBevelASlopeY = .74, STBevelATiltY = .13;
+static const float STBevelBSlopeX = .72, STBevelBSlopeY = .87, STBevelBTiltX = .14;
+static const float STSilhouetteRadiusScale = .94;
+static const float STFragmentEdgeStart = .34, STSoftGrainEdgeStart = .54, STGrainEdgeEnd = .89;
+static const float STFacetShadeStrength = .29, STFacetShadeSlope = .45;
+static const float STPercentToFraction = .01;
+static const float STWispWaveFrequency = 4.7, STWispWavePhaseRate = 3.8;
+static const float STWispCurlFrequency = 8.3, STWispCurlPhaseRate = 5.2;
+static const float STWispWaveAmplitude = .09, STWispWaveGrowth = .09;
+static const float STWispWidthBase = .38, STWispWidthWave = .10, STWispWidthLife = .10, STWispWidthTaper = .12;
+static const float STWispThreadCentre = .28, STWispThreadCurl = .12, STWispThreadHalfWidth = .19;
+static const float STWispTailCentre = .24, STWispTailWave = .09, STWispTailHalfWidth = .24;
+static const float STWispFadeStartX = .14, STWispFadeStartY = .68;
+static const float STWispCoreWeight = .78, STWispThreadWeight = .32, STWispTailWeight = .23;
+static const float STWispCurlShadeBase = .86, STWispCurlShadeGain = .14;
 
 uint STGrainType(float sampleValue) { return sampleValue < STFragmentStart ? 0u : (sampleValue < STSoftGrainStart ? 1u : 2u); }
 void STGrainBirth(float sampleValue, inout float radius, inout float opacity, inout float3 velocity)
 {
 	uint kind = STGrainType(sampleValue);
-	opacity *= lerp(.72, 1.04, frac(sampleValue * STOpacitySeed));
+	opacity *= lerp(STOpacityGainRange.x, STOpacityGainRange.y, frac(sampleValue * STOpacitySeed));
 	if (kind == 1u) {
-		radius *= 1.28;
-		velocity.z *= .82;
-		velocity.xy *= .89;
+		radius *= STSoftGrainRadiusScale;
+		velocity.z *= STSoftGrainRiseScale;
+		velocity.xy *= STSoftGrainDriftScale;
 	} else if (kind == 2u) {
-		radius *= 2.68;
+		radius *= STPuffRadiusScale;
 		opacity *= STPuffOpacity;
-		velocity.z *= .78;
+		velocity.z *= STPuffRiseScale;
 	} else {
-		velocity.z *= .86 + sampleValue * .38;
+		velocity.z *= STFragmentRiseBase + sampleValue * STFragmentRiseSpread;
 	}
 }
 float STPowderAlpha(float seconds, float life)
@@ -40,13 +61,13 @@ float STPowderMask(float2 q, float sampleValue)
 	float seed = frac(sampleValue * STShapeSeed);
 	// Unequal bevels and a slanted pair of faces break up the silhouette.
 	if (kind < 2u) {
-		float2 p = float2(q.x + (.31 * seed - .15) * q.y, q.y * (1.04 + .42 * seed));
-		float edge = max(abs(p.x) * 1.09, abs(p.y));
-		edge = max(edge, abs(.81 * p.x + .74 * p.y) + .13 * p.y);
-		edge = max(edge, abs(.72 * p.x - .87 * p.y) - .14 * p.x);
-		edge = max(edge, length(q) * .94);
-		float face = 1 - smoothstep(kind == 0u ? .34 : .54, .89, edge);
-		return face * saturate(1 - .29 * abs(p.x + .45 * p.y));
+		float2 p = float2(q.x + (STEdgeSkew * seed - STEdgeSkewOffset) * q.y, q.y * (STEdgeHeightBase + STEdgeHeightSpread * seed));
+		float edge = max(abs(p.x) * STEdgeWidthScale, abs(p.y));
+		edge = max(edge, abs(STBevelASlopeX * p.x + STBevelASlopeY * p.y) + STBevelATiltY * p.y);
+		edge = max(edge, abs(STBevelBSlopeX * p.x - STBevelBSlopeY * p.y) - STBevelBTiltX * p.x);
+		edge = max(edge, length(q) * STSilhouetteRadiusScale);
+		float face = 1 - smoothstep(kind == 0u ? STFragmentEdgeStart : STSoftGrainEdgeStart, STGrainEdgeEnd, edge);
+		return face * saturate(1 - STFacetShadeStrength * abs(p.x + STFacetShadeSlope * p.y));
 	}
 	float rim = saturate(1 - dot(q, q));
 	return rim * rim;
@@ -54,21 +75,21 @@ float STPowderMask(float2 q, float sampleValue)
 // Drift variants use the unchanging birth sample, never frame time or
 // screen position. The snow atlas has sixteen independently padded cells.
 uint STDriftTile(float seed) { return min(STTileCount - 1u, (uint)(frac(seed * STTileSeed) * STTileCount)); }
-bool STWisp(float seed, uint percent) { return frac(seed * STWispSeed) < percent * .01; }
+bool STWisp(float seed, uint percent) { return frac(seed * STWispSeed) < percent * STPercentToFraction; }
 // A long, tapering stream with two offset filaments. Interior eddies
 // advect downwind while the boundary fades to zero on all four sides.
 float STWispMask(float2 q, float seed, float life)
 {
 	float x = q.x;
 	float phase = frac(seed * STPhaseSeed) * Math::TAU;
-	float wave = sin(x * 4.7 + phase - 3.8 * life);
-	float curl = sin(x * 8.3 - phase - 5.2 * life);
-	float y = q.y - wave * (.09 + .09 * life);
-	float width = .38 + .10 * wave + .10 * life - .12 * x;
+	float wave = sin(x * STWispWaveFrequency + phase - STWispWavePhaseRate * life);
+	float curl = sin(x * STWispCurlFrequency - phase - STWispCurlPhaseRate * life);
+	float y = q.y - wave * (STWispWaveAmplitude + STWispWaveGrowth * life);
+	float width = STWispWidthBase + STWispWidthWave * wave + STWispWidthLife * life - STWispWidthTaper * x;
 	float core = saturate(1 - abs(y) / width);
-	float thread = saturate(1 - abs(y - .28 - .12 * curl) / .19);
-	float tail = saturate(1 - abs(y + .24 + .09 * wave) / .24);
-	float fade = (1 - smoothstep(.14, 1, abs(x))) * (1 - smoothstep(.68, 1, abs(q.y)));
-	return fade * (.78 * core * core + .32 * thread * thread + .23 * tail * tail) * (.86 + .14 * curl);
+	float thread = saturate(1 - abs(y - STWispThreadCentre - STWispThreadCurl * curl) / STWispThreadHalfWidth);
+	float tail = saturate(1 - abs(y + STWispTailCentre + STWispTailWave * wave) / STWispTailHalfWidth);
+	float fade = (1 - smoothstep(STWispFadeStartX, 1, abs(x))) * (1 - smoothstep(STWispFadeStartY, 1, abs(q.y)));
+	return fade * (STWispCoreWeight * core * core + STWispThreadWeight * thread * thread + STWispTailWeight * tail * tail) * (STWispCurlShadeBase + STWispCurlShadeGain * curl);
 }
 #endif

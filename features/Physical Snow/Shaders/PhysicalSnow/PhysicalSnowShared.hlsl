@@ -48,6 +48,18 @@ static const float2 StretchSpeed = float2(28, 240);
 // Different seed multipliers keep size, lighting and spin from varying in lockstep.
 static const float PowderAngleSeed = 29.73, PowderSpinSeed = 67.57, PowderSizeSeed = 43.79;
 static const float WispOpacitySeed = 89.1, PowderLightSeed = 43.39;
+static const uint PowderSizeLoShift = 12u, PowderSizeHiShift = 22u;
+static const uint DriftWispShift = 12u, DriftWispMask = 255u, DriftScaleShift = 20u, SkyFlakesShift = 31u;
+static const float PuffRadiusBase = .96, PuffRadiusGrowth = .10;
+static const float OpaquePowderMinRadius = 4.0f;
+static const float2 WispSizeRange = float2(.75, 1.7), WispLengthRange = float2(3.0, 5.1), WispSweepSpeed = float2(12, 180);
+static const float WispOpacityScale = .24, WispOpacityMinVariation = .7;
+static const float PowderSpinRange = 6.0, WispBaseLength = 1.9, WispMaxStretch = 3.0, WispLengthGrowth = .7;
+static const float DriftStretchReference = 1.95, DriftStretchMax = 1.35, WispMinOpacity = .4;
+static const uint PowderAtlasIndex = STTileCount, WispAtlasIndex = 2u * STTileCount;
+static const float4 PowderFallbackColor = float4(.945, .968, 1, 1);
+static const float PowderDiffuseWeight = .88;
+static const float2 PowderLightRange = float2(.76, 1.12);
 static const float BirthGrowSeconds = 0.75f;
 static const float MinimumFlakeRadiusPixels = 1.5f;
 static const uint SnowAtlasColumns = 4u;
@@ -142,37 +154,37 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 	float life = saturate(positionAge.w / max(velocityLifetime.w, EPSILON_LIFETIME));
 	float radius = max(appearance.x, 0.0f);
 	float opacity = saturate(appearance.y);
-	bool powder = appearance.w < -0.5f;
-	if (appearance.w < -2.5f) {
+	bool powder = appearance.w < STPowderScalarLimit;
+	if (appearance.w < STOpaquePowderScalarLimit) {
 		opacity = 1;
-		radius = max(radius, 4.0f);
+		radius = max(radius, OpaquePowderMinRadius);
 	} else if (powder) {
 		if (STGrainType(appearance.z) == 2u)
-			radius *= .96 + .10 * life;
+			radius *= PuffRadiusBase + PuffRadiusGrowth * life;
 		opacity *= STPowderAlpha(positionAge.w, life);
 	}
 	// Leave contacts and ordinary snowfall alone.
-	bool skyDrift = !terminal && !attached && appearance.w < -1.5 && appearance.w > -2.5 && (DriftStyle >> 31) != 0;
-	bool wisp = skyDrift && STWisp(appearance.z, (DriftStyle >> 12) & 255u);
+	bool skyDrift = !terminal && !attached && appearance.w < STSkyDriftScalarLimit && appearance.w > STOpaquePowderScalarLimit && (DriftStyle >> SkyFlakesShift) != 0;
+	bool wisp = skyDrift && STWisp(appearance.z, (DriftStyle >> DriftWispShift) & DriftWispMask);
 	float PowderStretch = (DriftStyle & PowderTuningMask) * PowderTuningUnit;
 	if (skyDrift) {
-		float lo = ((PowderStyle >> 12) & PowderSizeMask) * PowderSizeUnit, hi = (PowderStyle >> 22) * PowderSizeUnit;
+		float lo = ((PowderStyle >> PowderSizeLoShift) & PowderSizeMask) * PowderSizeUnit, hi = (PowderStyle >> PowderSizeHiShift) * PowderSizeUnit;
 		float size = lerp(lo, hi, frac(appearance.z * PowderSizeSeed));
-		float scale = ((DriftStyle >> 20) & DriftScaleMask) * PowderTuningUnit;
+		float scale = ((DriftStyle >> DriftScaleShift) & DriftScaleMask) * PowderTuningUnit;
 		if (STGrainType(appearance.z) == 2u)
 			opacity /= STPuffOpacity;
 		radius = scale * size;
 		opacity = saturate(opacity * PowderOpacityGain);
 		if (wisp) {
-			radius = scale * clamp(size, .75, 1.7) * lerp(3.0, 5.1, life);
-			opacity *= .24 * lerp(.7, 1.0, frac(appearance.z * WispOpacitySeed));
+			radius = scale * clamp(size, WispSizeRange.x, WispSizeRange.y) * lerp(WispLengthRange.x, WispLengthRange.y, life);
+			opacity *= WispOpacityScale * lerp(WispOpacityMinVariation, 1.0, frac(appearance.z * WispOpacitySeed));
 		}
 	}
 	float3 quadRight;
 	float3 quadUp;
 	float angle = (powder ? frac(appearance.z * PowderAngleSeed) : appearance.z) * Math::TAU;
-	if (powder && appearance.w >= -2.5f)
-		angle += positionAge.w * (frac(appearance.z * PowderSpinSeed) - .5) * 6.0;
+	if (powder && appearance.w >= STOpaquePowderScalarLimit)
+		angle += positionAge.w * (frac(appearance.z * PowderSpinSeed) - .5) * PowderSpinRange;
 	float sineValue;
 	float cosineValue;
 	sincos(angle, sineValue, cosineValue);
@@ -215,7 +227,7 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 	float3 rotatedRight = quadRight * cosineValue + quadUp * sineValue;
 	float3 rotatedUp = -quadRight * sineValue + quadUp * cosineValue;
 #	if !defined(TERMINAL_SNOW)
-	bool drifting = powder && appearance.w < -1.5f && appearance.w > -2.5f;
+	bool drifting = powder && appearance.w < STSkyDriftScalarLimit && appearance.w > STOpaquePowderScalarLimit;
 	if (!attached && (drifting || (!powder && SnowStretch > 0))) {
 		float3 velocity = velocityLifetime.xyz;
 		float2 motion = float2(dot(velocity, quadRight), dot(velocity, quadUp));
@@ -225,13 +237,13 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 			float3 axis = (quadRight * motion.x + quadUp * motion.y) / speed;
 			float extension = drifting && !skyDrift ? PowderStretch * smoothstep(StretchSpeed.x, StretchSpeed.y, speed) : min(speed * SnowStretch / SnowStretchReferenceSpeed, radius * SnowStretchMaximumScale) / max(radius, EPSILON_DIVISION);
 			if (wisp) {
-				float sweep = smoothstep(12, 180, speed);
-				rotatedRight = axis * (1.9 + min(3.0, PowderStretch * sweep) + .7 * life);
+				float sweep = smoothstep(WispSweepSpeed.x, WispSweepSpeed.y, speed);
+				rotatedRight = axis * (WispBaseLength + min(WispMaxStretch, PowderStretch * sweep) + WispLengthGrowth * life);
 				rotatedUp = (quadUp * motion.x - quadRight * motion.y) / speed;
-				opacity *= lerp(.4, 1.0, sweep);
+				opacity *= lerp(WispMinOpacity, 1.0, sweep);
 			} else {
 				if (skyDrift)
-					extension *= min(PowderStretch / 1.95, 1.35);
+					extension *= min(PowderStretch / DriftStretchReference, DriftStretchMax);
 				rotatedRight += axis * (dot(rotatedRight, axis) * extension);
 				rotatedUp += axis * (dot(rotatedUp, axis) * extension);
 			}
@@ -250,9 +262,9 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 	output.Opacity = opacity;
 	output.UV = corner * 0.5f + 0.5f;
 	output.WorldPosition = vertexPosition;
-	output.AtlasIndex = powder ? 16u : min((uint)(appearance.z * (float)(SnowAtlasColumns * SnowAtlasColumns)), SnowAtlasColumns * SnowAtlasColumns - 1u);
+	output.AtlasIndex = powder ? PowderAtlasIndex : min((uint)(appearance.z * (float)(SnowAtlasColumns * SnowAtlasColumns)), SnowAtlasColumns * SnowAtlasColumns - 1u);
 	if (skyDrift)
-		output.AtlasIndex = wisp ? 32u : STDriftTile(appearance.z);
+		output.AtlasIndex = wisp ? WispAtlasIndex : STDriftTile(appearance.z);
 	output.DriftLife = life;
 	output.SurfacePhase = powder ? appearance.z : ((terminal || attached) ? 1.0f : 0.0f);
 	Stereo::VR_OUTPUT stereo = SSPPStereoVSOutput(output.Position, eye);
@@ -284,9 +296,9 @@ float4 PSMain(VertexOutput input) :
 	float2 localUV = clamp(input.UV, inset, 1.0f - inset);
 	float2 cellStride = 1.0f / float2(SnowAtlasColumns, SnowAtlasColumns);
 	float PowderLight = (PowderStyle & PowderTuningMask) * PowderTuningUnit;
-	bool wisp = input.AtlasIndex == 32u;
-	bool naturalPowder = input.AtlasIndex == 16u;
-	float4 flake = float4(.945, .968, 1, 1);
+	bool wisp = input.AtlasIndex == WispAtlasIndex;
+	bool naturalPowder = input.AtlasIndex == PowderAtlasIndex;
+	float4 flake = PowderFallbackColor;
 	float coverage = 1;
 	[branch] if (naturalPowder)
 	{
@@ -296,16 +308,16 @@ float4 PSMain(VertexOutput input) :
 	{
 		coverage = STWispMask(input.UV * 2 - 1, input.SurfacePhase, input.DriftLife);
 	}
-	else if (input.AtlasIndex < 16u)
+	else if (input.AtlasIndex < PowderAtlasIndex)
 	{
 		flake = SnowAtlas.SampleGrad(SnowAtlasSampler, (cell + localUV) * cellStride, uvDx * cellStride, uvDy * cellStride);
 		coverage = saturate(saturate(flake.a * SSPP_SNOW_ATLAS_PEAK_ALPHA_INVERSE) * SnowDensity);
 	}
 	float alpha = coverage * input.Opacity * (naturalPowder ? 1.0 : SnowOpacity);
-	clip(alpha - (1.0f / 255.0f));
+	clip(alpha - SnowAlphaClipThreshold);
 	float3 normal = naturalPowder ? float3(0, 0, 1) : input.Normal;
 	float3 lightDirection = SharedData::DirLightDirection.xyz;
-	float diffuseWeight = naturalPowder ? .88 : lerp(abs(dot(normal, lightDirection)), 1.0f, SnowTransmission);
+	float diffuseWeight = naturalPowder ? PowderDiffuseWeight : lerp(abs(dot(normal, lightDirection)), 1.0f, SnowTransmission);
 #	if defined(IBL) || defined(SKYLIGHTING)
 	float skylightVisibility = SSPPParticleLighting::SkylightVisibility(input.WorldPosition, normal);
 #	endif
@@ -319,7 +331,7 @@ float4 PSMain(VertexOutput input) :
 	float shadow = SSPPParticleLighting::DirectionalShadow(input.WorldPosition, eye);
 	float3 directional = SceneSunlight::GetDirectionalLighting(input.WorldPosition, eye) * shadow;
 	float3 albedo = Color::Albedo(Color::DiffuseToWorking(flake.rgb));
-	float lightScale = naturalPowder ? PowderLight * lerp(.76, 1.12, frac(input.SurfacePhase * PowderLightSeed)) : SnowBrightness;
+	float lightScale = naturalPowder ? PowderLight * lerp(PowderLightRange.x, PowderLightRange.y, frac(input.SurfacePhase * PowderLightSeed)) : SnowBrightness;
 	float3 color = albedo * lightScale * (ambient + directional * diffuseWeight * SSPPColor::BRDFScale);
 #	if defined(SKYLIGHTING)
 	if (SceneAmbient::SkylightingAppliesToAmbient()) {

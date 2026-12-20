@@ -12,6 +12,7 @@ namespace ElevatedSnow
 	constexpr float surveyStep = 20.f;
 	constexpr float maxStepSeconds = .1f;
 	constexpr float fullTurn = 2.f * std::numbers::pi_v<float>;
+	constexpr unsigned deckCount = 2, patchDeck = 0, lipDeck = 1;
 	struct Source
 	{
 		Sample sample;
@@ -22,18 +23,19 @@ namespace ElevatedSnow
 		static constexpr float lifetime = 5.f;
 		static constexpr float resetDistance = 900.f, radius = 1600.f;
 		static constexpr unsigned capacity = 8192;
+		static constexpr float unsetTime = -10.f;
 		std::unordered_map<std::uint64_t, Source> locations;
-		std::vector<Source> deck[2];
+		std::vector<Source> deck[deckCount];
 		unsigned revision = 0;
-		float last = -10, px = 0, py = 0;
+		float last = unsetTime, px = 0, py = 0;
 		int spacing = 0;
 		float stepUnits = surveyStep;
 		void clear()
 		{
 			locations.clear();
-			deck[0].clear();
-			deck[1].clear();
-			last = -10;
+			deck[patchDeck].clear();
+			deck[lipDeck].clear();
+			last = unsetTime;
 			++revision;
 		}
 		static std::uint64_t key(const Sample& s)
@@ -44,6 +46,7 @@ namespace ElevatedSnow
 		{
 			int x = int(i % widthInSamples), y = int(i / widthInSamples);
 			constexpr float heightTolerance = 3.f, diagonalSlope = 2.2f, axialSlope = 1.6f;
+			constexpr int minNeighbours = 3;
 			int neighbours = 0;
 			bool hasX = false, hasY = false;
 			for (int dy = -1; dy <= 1; dy++)
@@ -57,7 +60,7 @@ namespace ElevatedSnow
 					hasX |= dy == 0;
 					hasY |= dx == 0;
 				}
-			return neighbours >= 3 && hasX && hasY;
+			return neighbours >= minNeighbours && hasX && hasY;
 		}
 		void refresh(const Sample* data, float now, float step, int stride, float x, float y)
 		{
@@ -74,7 +77,7 @@ namespace ElevatedSnow
 			});
 			for (unsigned i = 0; i < count; i++) {
 				const auto& r = data[i];
-				if (r.kind < 2 || r.kind == 5 || r.kind == 6 || !std::isfinite(r.x + r.y + r.z))
+				if (r.kind < noLand || r.kind == offScreen || r.kind == depthMismatch || !std::isfinite(r.x + r.y + r.z))
 					continue;
 				if (!r.isSnow()) {
 					if (!locations.empty())
@@ -88,17 +91,18 @@ namespace ElevatedSnow
 				if (locations.size() < capacity || locations.contains(id))
 					locations[id] = { r, now };
 			}
-			deck[0].clear();
-			deck[1].clear();
+			deck[patchDeck].clear();
+			deck[lipDeck].clear();
 			for (const auto& entry : locations) {
 				const auto& s = entry.second;
-				deck[s.sample.kind == snowLip].push_back(s);
+				deck[s.sample.kind == snowLip ? lipDeck : patchDeck].push_back(s);
 			}
 		}
 	};
 	inline float persistence(float age)
 	{
-		return std::clamp((Cache::lifetime - age) * .5f, 0.f, 1.f);
+		constexpr float fadePerSecond = .5f;
+		return std::clamp((Cache::lifetime - age) * fadePerSecond, 0.f, 1.f);
 	}
 	// Stable scrambled walk across each deck. Visit every patch before repeating.
 	// Fractional time is retained independently so one stream cannot take the other's share.
@@ -135,8 +139,9 @@ namespace ElevatedSnow
 	};
 	struct Flow
 	{
-		Stream stream[2];
-		float phase[2]{};
+		static constexpr unsigned phaseCount = 2;
+		Stream stream[deckCount];
+		float phase[phaseCount]{};
 		static constexpr float travelSpeed = 245.f;
 		static constexpr float ax = .016f, ay = .009f, bx = .012f, by = .023f;
 		void advect(float dt, float angle, float wind)
@@ -148,14 +153,16 @@ namespace ElevatedSnow
 		}
 		float gust(float x, float y) const
 		{
+			constexpr float base = .68f, primaryWeight = .21f, secondaryWeight = .11f;
 			float a = std::sin(ax * x + ay * y - phase[0]);
 			float b = std::sin(-bx * x + by * y - phase[1]);
-			return std::clamp(.68f + .21f * a + .11f * b, 0.f, 1.f);
+			return std::clamp(base + primaryWeight * a + secondaryWeight * b, 0.f, 1.f);
 		}
 	};
 	inline float rate(float wind, float severity, float gain)
 	{
-		return gain * (.14f + .42f * wind + .44f * severity);
+		constexpr float base = .14f, windWeight = .42f, severityWeight = .44f;
+		return gain * (base + windWeight * wind + severityWeight * severity);
 	}
 	// Area scales with the square of survey spacing, exposed length with its first power.
 	inline float groupsPerSecond(bool lip, unsigned n, float step, float intensity)
@@ -168,6 +175,8 @@ namespace ElevatedSnow
 	}
 	inline unsigned grains(bool lip, float severity)
 	{
-		return (lip ? 4u : 3u) + unsigned(std::lround(2.f * std::clamp(severity, 0.f, 1.f)));
+		constexpr unsigned lipGrains = 4u, patchGrains = 3u;
+		constexpr float severityGrainGain = 2.f;
+		return (lip ? lipGrains : patchGrains) + unsigned(std::lround(severityGrainGain * std::clamp(severity, 0.f, 1.f)));
 	}
 }

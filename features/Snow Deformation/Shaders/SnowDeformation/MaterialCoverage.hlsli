@@ -3,6 +3,8 @@
 
 #include "SnowDeformation/Noise.hlsli"
 #include "SnowDeformation/Surface.hlsli"
+#define SD_BLANKET_SAMPLE_SCALE 4.0
+#define SD_BLANKET_SAMPLE_INVERSE_SCALE 0.25
 
 #ifndef SD_MATERIAL_REGISTER0
 #	define SD_MATERIAL_REGISTER0 t7

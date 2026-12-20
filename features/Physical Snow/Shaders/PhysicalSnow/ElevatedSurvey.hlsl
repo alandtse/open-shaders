@@ -1,6 +1,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/SnowTransportLayout.hlsli"
+static const uint MaxSurveyFires = 8u;
 cbuffer Survey : register(b0)
 {
 	float2 Centre;
@@ -16,7 +17,7 @@ cbuffer Survey : register(b0)
 	float StrideTexels, AlbedoReady, FadeStart, FadeEnd;
 	uint FireCount;
 	float FireStrength, FireScale, Padding;
-	float4 Fires[8];
+	float4 Fires[MaxSurveyFires];
 };
 struct SurveySample
 {
@@ -38,6 +39,12 @@ static const float2 RoofPitch = float2(.48, .78);
 static const float MinRoofCover = .12;
 static const float RoofGateScale = .60;
 static const float3 SurveyLuma = float3(.2126, .7152, .0722);
+static const float ClimateUnavailable = -1.0;
+static const float MinBlendRange = 1.0;
+static const float MinFadeSpan = 1.0;
+static const float MeltCoreFractionSq = .25;
+static const float WaterSubmergeMargin = 1.0;
+static const int ScreenEdgeMargin = 1;
 
 static const uint Outside = 0, NoRoof = 1, NoLand = 2, TerrainHit = 3, Submerged = 4;
 static const uint OffScreen = 5, DepthMismatch = 6, Steep = 7, Uncertain = 8;
@@ -67,17 +74,17 @@ bool dropAt(float z, int2 p)
 float climate(float3 w, float nz, float dist)
 {
 	if (ClimateReady == 0)
-		return -1;
+		return ClimateUnavailable;
 	float mapZ = SnowMap.SampleLevel(SurveySampler, w.xy * MapScale + MapOffset, 0);
-	float regional = (w.z + AltitudeBias + (mapZ - .5) * MapRange) / max(BlendRange, 1);
-	float weather = Accumulation * max(MinAngle, nz) * (1 - smoothstep(FadeStart, max(FadeEnd, FadeStart + 1), dist));
+	float regional = (w.z + AltitudeBias + (mapZ - .5) * MapRange) / max(BlendRange, MinBlendRange);
+	float weather = Accumulation * max(MinAngle, nz) * (1 - smoothstep(FadeStart, max(FadeEnd, FadeStart + MinFadeSpan), dist));
 	float cover = saturate(max(regional, weather)) * smoothstep(MinAngle, max(MinAngle + MinNormalRange, MaxAngle), nz);
 	float melt = 0;
-	[loop] for (uint i = 0; i < min(8u, FireCount); i++)
+	[loop] for (uint i = 0; i < min(MaxSurveyFires, FireCount); i++)
 	{
 		float r = max(MinFireRadius, Fires[i].w * FireScale);
 		float3 delta = w - Fires[i].xyz;
-		melt = max(melt, 1 - smoothstep(.25 * r * r, r * r, dot(delta, delta)));
+		melt = max(melt, 1 - smoothstep(MeltCoreFractionSq * r * r, r * r, dot(delta, delta)));
 	}
 	return saturate(cover * (1 - saturate(melt * FireStrength)));
 }
@@ -107,7 +114,7 @@ uint classifySurface(int2 cell, inout SurveySample s)
 			uint ww, wh;
 			Water.GetDimensions(ww, wh);
 			float waterZ = Water.Load(int3(int2(uv * float2(ww, wh)), 0));
-			if (validZ(waterZ) && z <= waterZ + 1)
+			if (validZ(waterZ) && z <= waterZ + WaterSubmergeMargin)
 				return Submerged;
 		}
 	}
@@ -120,7 +127,7 @@ uint classifySurface(int2 cell, inout SurveySample s)
 		return OffScreen;
 	float2 uv = clip.xy / clip.w * float2(.5, -.5) + .5;
 	int2 pixel = int2(uv * ViewSize);
-	if (any(pixel < 1) || any(pixel >= int2(ViewSize) - 1))
+	if (any(pixel < ScreenEdgeMargin) || any(pixel >= int2(ViewSize) - ScreenEdgeMargin))
 		return OffScreen;
 	if (DepthReady != 0) {
 		float d = SceneZ.Load(int3(pixel, 0));

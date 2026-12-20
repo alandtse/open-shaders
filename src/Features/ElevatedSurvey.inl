@@ -3,6 +3,7 @@ namespace Survey
 {
 	using namespace ElevatedSnow;
 	static constexpr int spacing = 5;
+	static constexpr float minViewExtent = 4.f;
 	static constexpr float maxScanAge = .6f, scanInterval = .25f;
 	static constexpr float minRoofRise = 48.f, minSlopeNormal = .48f;
 	static constexpr float minReflectance = .35f, minSnowCover = .22f;
@@ -101,7 +102,7 @@ namespace Survey
 			renderFrame != globals::state->frameCountAtomic.load() || !globals::game::player)
 			return;
 		auto& h = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
-		if (!camera || !h.Ready() || !h.OcclusionSRV() || !h.TerrainSurveySRV() || width < 4 || height < 4 || !gpu.init())
+		if (!camera || !h.Ready() || !h.OcclusionSRV() || !h.TerrainSurveySRV() || width < minViewExtent || height < minViewExtent || !gpu.init())
 			return;
 		CS_GPU_PASS("PhysicalSnow::ElevatedSurvey");
 		auto& sc = globals::features::snowCover;
@@ -139,7 +140,7 @@ namespace Survey
 			p.maxAngle = world.MaxAngle;
 			p.fadeStart = world.WeatherFadeStart;
 			p.fadeEnd = world.WeatherFadeEnd;
-			p.fires = std::min(8u, frame.fireMelt.Count);
+			p.fires = std::min(maxFires, frame.fireMelt.Count);
 			p.strength = frame.fireMelt.Strength;
 			p.fireScale = frame.fireMelt.RadiusScale;
 			static_assert(sizeof(p.spheres) == sizeof(frame.fireMelt.Spheres));
@@ -154,11 +155,11 @@ namespace Survey
 		auto* sampler = gpu.sampler.get();
 		auto* output = gpu.uav.get();
 		dc->UpdateSubresource(cb, 0, nullptr, &p, 0, 0);
-		ID3D11ShaderResourceView* empty[6]{};
+		ID3D11ShaderResourceView* empty[std::size(views)]{};
 		dc->CSSetConstantBuffers(0, 1, &cb);
 		dc->CSSetConstantBuffers(12, 1, &camera);
 		dc->CSSetSamplers(0, 1, &sampler);
-		dc->CSSetShaderResources(0, 6, views);
+		dc->CSSetShaderResources(0, static_cast<UINT>(std::size(views)), views);
 		dc->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
 		dc->CSSetShader(gpu.cs.get(), nullptr, 0);
 		constexpr unsigned groupWidth = 8;
@@ -166,7 +167,7 @@ namespace Survey
 		dc->Dispatch(widthInSamples / groupWidth, widthInSamples / groupWidth, 1);
 		output = nullptr;
 		dc->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-		dc->CSSetShaderResources(0, 6, empty);
+		dc->CSSetShaderResources(0, static_cast<UINT>(std::size(views)), empty);
 		dc->CSSetShader(nullptr, nullptr, 0);
 		const auto pos = globals::game::player->GetPosition();
 		gpu.snapshot.resize(count);

@@ -463,9 +463,9 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	bool crossedDrop = false;
 	[branch] if (auxiliary.FeaturePayloadID == STRoof)
 	{
-		[branch] if (ContactData[particleID].w != -11.0)
+		[branch] if (ContactData[particleID].w != STCrossedDropContact)
 		{
-			crossedDrop = STGlide(OverheadHeightField, previousPosition, stepTime, appearance.z, impactVelocity) == 2u;
+			crossedDrop = STGlide(OverheadHeightField, previousPosition, stepTime, appearance.z, impactVelocity) == STGlideDrop;
 		}
 	}
 	float3 proposedPosition = previousPosition + impactVelocity * stepTime;
@@ -489,7 +489,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	}
 	if (hit.Valid == 0u) {
 		if (crossedDrop) {
-			ContactData[particleID] = float4(0, 0, 0, -11);
+			ContactData[particleID] = float4(0, 0, 0, STCrossedDropContact);
 		}
 		positionAge.xyz = proposedPosition;
 		SSPPStoreDynamic(reference, metadata, positionAge, velocityLifetime, appearance, visibleClass);
@@ -507,7 +507,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	float collisionRadius = max(appearance.x, 0.0f) * max(rule.CollisionRadiusScale, 0.0f);
 	float separation = max(collisionRadius + profile.SurfaceOffset + rule.SeparationOffset, 0.0f);
 	float3 contactCenter = hit.Position + normal * separation;
-	if (auxiliary.FeaturePayloadID == STGround && normal.z > STDepositNormal)
+	if (auxiliary.FeaturePayloadID == STGround && normal.z > STGroundMinNormalZ)
 		STActivity(hit.Position.xy, 1u);
 	float restitution = saturate(rule.RestitutionOverride >= 0.0f ?
 									 rule.RestitutionOverride :
@@ -528,7 +528,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 			bouncedVelocity = hit.SurfaceVelocity + STRebound(relativeVelocity, normal);
 			resolvedResponse = SSPP_RESPONSE_BOUNCE;
 			skipped = true;
-			contactCenter += normal * .35;
+			contactCenter += normal * STSkipSeparation;
 			velocityLifetime.w = min(velocityLifetime.w, positionAge.w + STSkipLifetime);
 		}
 	}

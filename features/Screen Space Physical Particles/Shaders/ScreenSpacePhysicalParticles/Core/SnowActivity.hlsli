@@ -2,7 +2,8 @@
 
 static const uint STChannels = 2u;
 static const uint STCounterWords = STChannels * STGridWidth * STGridWidth;
-bool STTagged(uint payload) { return payload == STGround || (payload - STRoof) < 2u; }
+static const uint STElevatedPayloadCount = 2u;
+bool STTagged(uint payload) { return payload == STGround || (payload - STRoof) < STElevatedPayloadCount; }
 
 // Cumulative counts let the solver reject stale events when grid cells wrap.
 void STActivity(float2 xy, uint channel)

@@ -8,6 +8,8 @@ namespace SnowMeshClearance
 	// row order. The coarse centre (bit 4) can never be released by a probe.
 	constexpr uint32_t kChecked = 1u << 9;
 	constexpr uint32_t kProbeCost = 9;  // repeat the centre and check eight neighbours
+	// Mirrors STLandClearanceRowStride in SnowTransportLayout.hlsli.
+	constexpr int32_t kRowStride = 3;
 
 	constexpr int32_t kRadius = 16;
 
@@ -18,7 +20,7 @@ namespace SnowMeshClearance
 
 	constexpr uint32_t Bit(int a_dx, int a_dy)
 	{
-		return 1u << ((a_dy + 1) * 3 + a_dx + 1);
+		return 1u << ((a_dy + 1) * kRowStride + a_dx + 1);
 	}
 
 	template <class Probe>
