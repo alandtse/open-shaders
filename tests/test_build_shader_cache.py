@@ -692,6 +692,26 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertEqual(manifest.read_text(), "original")
 
 
+class ComputeStageDefineTests(unittest.TestCase):
+    def stage_define(self, guard):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            if guard is not None:
+                shader = root / "package/Shaders/ISVolumetricLightingGenerateCS.hlsl"
+                shader.parent.mkdir(parents=True)
+                shader.write_text(guard, encoding="utf-8")
+            return builder.compute_stage_define(root)
+
+    def test_sources_guarded_by_cshader_keep_it(self):
+        self.assertEqual(self.stage_define("#if defined(CSHADER)\n#endif\n"), "CSHADER")
+
+    def test_sources_guarded_by_computeshader_use_it(self):
+        self.assertEqual(self.stage_define("#if defined(COMPUTESHADER)\n#endif\n"), "COMPUTESHADER")
+
+    def test_missing_source_uses_computeshader(self):
+        self.assertEqual(self.stage_define(None), "COMPUTESHADER")
+
+
 class AffectedExtraRequestTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

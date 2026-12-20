@@ -654,13 +654,23 @@ def remap_imagespace_dirs(cache_dir: Path, runtime: str) -> dict:
     return renamed
 
 
-_SHADER_STAGES = {"PSHADER": ("Pixel", ".pso"), "VSHADER": ("Vertex", ".vso"), "COMPUTESHADER": ("Compute", ".cso")}
-_PROFILE_BY_STAGE = {"PSHADER": "ps_5_0", "VSHADER": "vs_5_0", "COMPUTESHADER": "cs_5_0"}
+_SHADER_STAGES = {"PSHADER": ("Pixel", ".pso"), "VSHADER": ("Vertex", ".vso"), "CSHADER": ("Compute", ".cso")}
+_PROFILE_BY_STAGE = {"PSHADER": "ps_5_0", "VSHADER": "vs_5_0", "CSHADER": "cs_5_0"}
 _STAGE_BY_CLASS = {shader_class: stage for stage, (shader_class, _) in _SHADER_STAGES.items()}
 _COMPILE_ONLY_DEFINES = {
-    "PSHADER", "VSHADER", "COMPUTESHADER", "VR", "DEBUG", "_DEBUG", "D3D_DEBUG_INFO",
+    "PSHADER", "VSHADER", "CSHADER", "COMPUTESHADER", "VR", "DEBUG", "_DEBUG", "D3D_DEBUG_INFO",
     "D3DCOMPILE_DEBUG", "D3DCOMPILE_SKIP_OPTIMIZATION", "D3DCOMPILE_AVOID_FLOW_CONTROL",
 }
+
+
+_STAGE_MACROS = {"PSHADER", "VSHADER", "CSHADER", "COMPUTESHADER"}
+
+
+def compute_stage_define(source_root: Path) -> str:
+    """Compute stage macro the target sources gate on; releases before the COMPUTESHADER rename use CSHADER."""
+    guard = source_root / "package/Shaders/ISVolumetricLightingGenerateCS.hlsl"
+    legacy = guard.is_file() and re.search(r"\bCSHADER\b", guard.read_text(encoding="utf-8", errors="replace"))
+    return "CSHADER" if legacy else "COMPUTESHADER"
 
 
 def skip_optimization_arguments() -> list:
@@ -884,7 +894,8 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
     add("UnderwaterFogToDepthOfField.hlsl", "ps_5_0")
     for entry in ("UpdateField", "UpdateAmbientField"):
         add("TreeWindSpringCS.hlsl", "cs_5_0", entry=entry)
-    add("LightLimitFix/ShadowDepthWarp.hlsl", "cs_5_0")
+    warp_variants = ({"CSHADER": ""},) if compute_stage_define(source_root) == "CSHADER" else ()
+    add("LightLimitFix/ShadowDepthWarp.hlsl", "cs_5_0", *warp_variants)
     add("LightLimitFix/ShadowDepthWarp.hlsl", "ps_5_0")
 
     feature_defines = feature_define_map(source_root)
@@ -962,6 +973,7 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
     static = static_feature_defines(source_root)
     option_defaults, option_names = default_feature_option_defines(source_root)
     global_defines = default_reverse_z_defines(source_root)
+    compute_define = compute_stage_define(source_root)
     excluded_sources = set()
     unsupported = unsupported_runtime_features(source_root, runtime)
     for directory in (source_root / "features").iterdir():
@@ -981,7 +993,7 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
             if request["flags"] != DEFAULT_STANDALONE_FLAGS:
                 raise ValueError("Captured standalone shaders must use default release disk-cache flags")
             defines = {name: value for name, value in request["defines"]
-                       if name not in {"VR", "REVERSE_Z"} and name not in _COMPILE_ONLY_DEFINES - _SHADER_STAGES.keys()}
+                       if name not in {"VR", "REVERSE_Z"} and name not in _COMPILE_ONLY_DEFINES - _STAGE_MACROS}
             if runtime == "VR":
                 defines["VR"] = ""
             defines.update(dict.fromkeys(global_defines, ""))
@@ -993,7 +1005,7 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
             request["key"] = "standalone:" + digest
         elif request["kind"] == "engine":
             stage = request["stage"]
-            stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": "COMPUTESHADER"}[stage]
+            stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": compute_define}[stage]
             names = engine_macros(request["key"])
             names.pop("REVERSE_Z", None)
             for name in strip | option_names:
@@ -1064,7 +1076,7 @@ def capture_shader_inputs(log: Path, output: Path) -> None:
                 raise ValueError("Capture uses nondefault compiler flags or has disk caching disabled")
             record["flags"] = DEFAULT_STANDALONE_FLAGS
             record["defines"] = [[name, value] for name, value in record["defines"]
-                                 if name not in _COMPILE_ONLY_DEFINES - _SHADER_STAGES.keys()]
+                                 if name not in _COMPILE_ONLY_DEFINES - _STAGE_MACROS]
         if record["kind"] == "engine" and record["path"] in base:
             if base[record["path"]] != (record["source"], record["key"]):
                 raise ValueError(f"Live feature profile differs from the release profile: {record['path']}")
