@@ -285,7 +285,7 @@ class ShaderCacheManifestTests(unittest.TestCase):
                 "Utility.hlsl.main.05194eb1a057e8bf03d59c3b115b4b39.gso",
                 "DeferredCompositeCS.hlsl.main.069c329cba789db21d6ec2286fa0e190.cso",
                 "DeferredCompositeCS.hlsl.main.d099d26d637b0d18870799112ae009b4.cso",
-                "LightLimitFix/ShadowDepthWarp.hlsl.main.d8a58076b46c6698ce274e3b8454b966.cso",
+                "LightLimitFix/ShadowDepthWarp.hlsl.main.bce8f621a0ec739f6f693063c7c38854.cso",
                 "LightLimitFix/ShadowDepthWarp.hlsl.main.50cb34692b86f03e13663e579effc60f.pso",
                 "PostProcessing/fullscreen.hlsli.FullscreenTriangleVS.37e145e9968eeaa18b7353f4433df46f.vso",
                 "ViewAtmosphere/Composite.cs.hlsl.main.e03356bc74ca0b3066e79da3ea09d12f.cso"):

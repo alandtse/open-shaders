@@ -2336,7 +2336,7 @@ namespace SIE
 			} else if (shaderClass == ShaderClass::Pixel) {
 				defines[lastIndex++] = { "PSHADER", nullptr };
 			} else if (shaderClass == ShaderClass::Compute) {
-				defines[lastIndex++] = { "CSHADER", nullptr };
+				defines[lastIndex++] = { "COMPUTESHADER", nullptr };
 			}
 			if (debugCompile) {
 				defines[lastIndex++] = { "D3DCOMPILE_SKIP_OPTIMIZATION", nullptr };

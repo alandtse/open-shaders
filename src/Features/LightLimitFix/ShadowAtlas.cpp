@@ -1205,7 +1205,7 @@ namespace ShadowCasterManager
 		if (!device || !StaticAtlasReady() || !GetSlotTileTexels(poolSlot, t))
 			return false;
 		constexpr auto shaderPath = L"Data\\Shaders\\LightLimitFix\\ShadowDepthWarp.hlsl";
-		if (!s_atlas.warpCS.Get(shaderPath, { { "CSHADER", "" } }, "cs_5_0", "main", "SCM::ShadowDepthWarp CS") ||
+		if (!s_atlas.warpCS.Get(shaderPath, {}, "cs_5_0", "main", "SCM::ShadowDepthWarp CS") ||
 			!s_atlas.warpResolvePS.Get(shaderPath, { { "PSHADER", "" } }, "ps_5_0", "main", "SCM::ShadowDepthWarp Resolve PS"))
 			return false;
 

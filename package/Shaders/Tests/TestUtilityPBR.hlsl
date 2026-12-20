@@ -1,4 +1,4 @@
-#define CSHADER
+#define COMPUTESHADER
 #define TRUE_PBR
 #include "/Shaders/Common/SharedData.hlsli"
 

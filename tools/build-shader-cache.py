@@ -654,11 +654,11 @@ def remap_imagespace_dirs(cache_dir: Path, runtime: str) -> dict:
     return renamed
 
 
-_SHADER_STAGES = {"PSHADER": ("Pixel", ".pso"), "VSHADER": ("Vertex", ".vso"), "CSHADER": ("Compute", ".cso")}
-_PROFILE_BY_STAGE = {"PSHADER": "ps_5_0", "VSHADER": "vs_5_0", "CSHADER": "cs_5_0"}
+_SHADER_STAGES = {"PSHADER": ("Pixel", ".pso"), "VSHADER": ("Vertex", ".vso"), "COMPUTESHADER": ("Compute", ".cso")}
+_PROFILE_BY_STAGE = {"PSHADER": "ps_5_0", "VSHADER": "vs_5_0", "COMPUTESHADER": "cs_5_0"}
 _STAGE_BY_CLASS = {shader_class: stage for stage, (shader_class, _) in _SHADER_STAGES.items()}
 _COMPILE_ONLY_DEFINES = {
-    "PSHADER", "VSHADER", "CSHADER", "VR", "DEBUG", "_DEBUG", "D3D_DEBUG_INFO",
+    "PSHADER", "VSHADER", "COMPUTESHADER", "VR", "DEBUG", "_DEBUG", "D3D_DEBUG_INFO",
     "D3DCOMPILE_DEBUG", "D3DCOMPILE_SKIP_OPTIMIZATION", "D3DCOMPILE_AVOID_FLOW_CONTROL",
 }
 
@@ -884,7 +884,7 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
     add("UnderwaterFogToDepthOfField.hlsl", "ps_5_0")
     for entry in ("UpdateField", "UpdateAmbientField"):
         add("TreeWindSpringCS.hlsl", "cs_5_0", entry=entry)
-    add("LightLimitFix/ShadowDepthWarp.hlsl", "cs_5_0", {"CSHADER": ""})
+    add("LightLimitFix/ShadowDepthWarp.hlsl", "cs_5_0")
     add("LightLimitFix/ShadowDepthWarp.hlsl", "ps_5_0")
 
     feature_defines = feature_define_map(source_root)
@@ -993,7 +993,7 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
             request["key"] = "standalone:" + digest
         elif request["kind"] == "engine":
             stage = request["stage"]
-            stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": "CSHADER"}[stage]
+            stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": "COMPUTESHADER"}[stage]
             names = engine_macros(request["key"])
             names.pop("REVERSE_Z", None)
             for name in strip | option_names:

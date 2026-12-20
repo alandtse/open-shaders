@@ -148,7 +148,7 @@
             { "profile": "ps_5_0", "defines": [] }
         ],
         "LightLimitFix/ShadowDepthWarp.hlsl": [
-            { "profile": "cs_5_0", "defines": ["CSHADER"] },
+            { "profile": "cs_5_0", "defines": [] },
             { "profile": "ps_5_0", "defines": [] }
         ],
         "LODShadows/Caster.hlsl": [

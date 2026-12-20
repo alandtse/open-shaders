@@ -84,7 +84,7 @@ namespace Color
 	static const float3 kRec709LuminanceWeights = float3(0.2125, 0.7154, 0.0721);
 	static const float3 kAP1LuminanceWeights = float3(0.2722287168, 0.6740817658, 0.0536895174);
 
-#if defined(PSHADER) || defined(CSHADER) || defined(COMPUTESHADER) || defined(VERTEX_LIGHTING)
+#if defined(PSHADER) || defined(COMPUTESHADER) || defined(VERTEX_LIGHTING)
 	float RGBToLuminance(float3 color)
 	{
 		// AP1 (ACEScg) luminance coefficients from AP1_2_XYZ_MAT Y row
@@ -280,7 +280,7 @@ namespace Color
 
 	}  // namespace pq
 
-#if defined(PSHADER) || defined(CSHADER) || defined(COMPUTESHADER) || defined(VERTEX_LIGHTING)
+#if defined(PSHADER) || defined(COMPUTESHADER) || defined(VERTEX_LIGHTING)
 	// Attempt to match vanilla materials that are darker than PBR
 	const static float PBRLightingScale = ENABLE_LL ? 1.0 : 0.65;
 
