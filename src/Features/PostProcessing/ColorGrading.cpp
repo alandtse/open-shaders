@@ -8,6 +8,7 @@
 #include "State.h"
 #include "Util.h"
 #include "Utils/FileSystem.h"
+#include "Utils/PathKey.h"
 #include "Utils/SettingsControl.h"
 #include "Utils/StringUtils.h"
 #include "Utils/UI.h"
@@ -357,20 +358,25 @@ namespace
 
 		for (const auto& root : Util::PathHelpers::GetCommunityShaderScanRoots(Util::PathHelpers::kLutsSubdir)) {
 			auto candidate = root / relFs;
-			if (std::filesystem::is_regular_file(candidate, ec))
+			if (Util::IsPathWithinDirectory(root, candidate) && std::filesystem::is_regular_file(candidate, ec))
 				return candidate;
 		}
 
 		const auto& catalog = UnifiedPresetCatalog::GetSingleton();
+		const auto inActivePack = [&](const std::filesystem::path& path) {
+			return std::ranges::any_of(catalog.GetActivePackRoots(), [&](const auto& packRoot) { return Util::IsPathWithinDirectory(packRoot, path); });
+		};
 		auto packLut = catalog.ResolveActivePackPath(std::format("{}/{}", Util::PathHelpers::kLutsSubdir, normalized));
-		if (std::filesystem::is_regular_file(packLut, ec))
+		if (inActivePack(packLut) && std::filesystem::is_regular_file(packLut, ec))
 			return packLut;
 
 		auto packDirect = catalog.ResolveActivePackPath(normalized);
-		if (std::filesystem::is_regular_file(packDirect, ec))
+		if (inActivePack(packDirect) && std::filesystem::is_regular_file(packDirect, ec))
 			return packDirect;
 
-		return Util::PathHelpers::GetLutsPath() / relFs;
+		const auto lutsRoot = Util::PathHelpers::GetLutsPath();
+		auto fallback = lutsRoot / relFs;
+		return Util::IsPathWithinDirectory(lutsRoot, fallback) ? fallback : std::filesystem::path{};
 	}
 
 	std::optional<std::string> TryMakeRelativeToLutRoots(const std::filesystem::path& absolutePath)
@@ -1542,7 +1548,7 @@ void ColorGrading::UpdateConstantsAndLUT(Gamut inputGamut)
 
 	const auto& spaces = getAvailableColorSpaces();
 	const int sceneInputSpace = ColorSpaceIndexForGamut(inputGamut);
-	const int displayOutputSpace = hdrEnabled ? 2 : 0;
+	const int displayOutputSpace = hdrEnabled ? kHDRColorSpace : kSDRColorSpace;
 
 	std::array<uint64_t, kMaxExternalLuts * 2> currentExternalVersions = {};
 	std::array<ID3D11ShaderResourceView*, kMaxExternalLuts * 2> externalLutSRVs = {};
@@ -1853,6 +1859,13 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 	entry.attemptedPackId = activePackId;
 	entry.attemptedScenePackIds = scenePackIds;
 
+	if (resolved.empty()) {
+		logger::warn("LUT path '{}' is outside the LUTs folder and was ignored", normalized);
+		entry.error = T(TKEY("lut_outside_directory_error"),
+			"Selected file must be inside Data/SKSE/Plugins/CommunityShaders/LUTs (or the active preset pack's LUTs folder).");
+		entry.attempted = true;
+		return &entry;
+	}
 	if (!IsSupportedLutExtension(resolved)) {
 		entry.error = I18n::GetSingleton()->Format(
 			TKEY("lut_invalid_extension"),
