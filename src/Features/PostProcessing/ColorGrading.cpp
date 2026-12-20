@@ -30,9 +30,6 @@
 #include <imgui_stdlib.h>
 #include <set>
 
-#include <algorithm>
-#include <cmath>
-
 #include "IconsTabler.h"
 #include "Menu/Icons/helpers/IconFonts.h"
 #include "Menu/MenuIcons.h"
@@ -329,7 +326,7 @@ namespace
 
 	std::string NormalizeRelativeLutPath(std::string path)
 	{
-		std::replace(path.begin(), path.end(), '\\', '/');
+		path = Util::ToForwardSlashes(std::move(path));
 		while (!path.empty() && path.front() == '/')
 			path.erase(path.begin());
 		return path;
@@ -779,15 +776,6 @@ void ColorGrading::DrawSettings()
 
 			if (ImGui::TreeNode(T(TKEY("oklch_color_mixer"), "OKLCH Color Mixer"))) {
 				Util::SettingHint(T(TKEY("oklch_color_mixer_tooltip"), "Adjust brightness, vibrance and hue shift of specific hues in the perceptually uniform OKLCH space."), false);
-				constexpr std::array<ImColor, 7> hues = { {
-					{ 255, 0, 0 },
-					{ 182, 124, 1 },
-					{ 87, 159, 0 },
-					{ 0, 161, 145 },
-					{ 0, 149, 217 },
-					{ 133, 100, 255 },
-					{ 255, 35, 189 },
-				} };
 				static int hueId = 0;
 				hueId = std::clamp(hueId, 0, static_cast<int>(ColorMixerHueCount) - 1);
 				DrawColorMixerSelectors(hueId);

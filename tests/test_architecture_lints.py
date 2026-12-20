@@ -132,7 +132,6 @@ class ArchitectureLintTests(unittest.TestCase):
         "PhysicalLensFlare": "eye-local",
         "PhysicalLensImaging": "eye-local",
         "ColorGrading": "per-pixel",
-        "LUT": "per-pixel",
         "HistogramAutoExposure": "global",
         "CODBloom": "stereo",
         "PhysicalGlare": "eye-local",

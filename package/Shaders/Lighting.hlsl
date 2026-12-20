@@ -4496,6 +4496,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	if (input.FurShell > 0.0)
 		skinSSSAmount = 0.0;
 #			endif
+#			if defined(SSPP_ACTOR_COATINGS)
+	skinSSSAmount *= 1 - actorCoating.x;
+#			endif
 	// Smallest normal R11G11B10_FLOAT value.
 	skinSSSAmount = skinSSSAmount < 6.103515625e-5 ? 0.0 : saturate(skinSSSAmount);
 	if (skinSSSAmount > 0.0) {
@@ -4538,7 +4541,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 
 #		if defined(SSPP_ACTOR_COATINGS) && defined(SSS) && defined(SKIN)
-	psout.Masks.xy *= 1 - actorCoating.x;
+	psout.Masks.y *= 1 - actorCoating.x;
 #		endif
 #		if defined(SCREEN_SPACE_PHYSICAL_PARTICLES) && defined(TREE_ANIM)
 	if (VegetationMotion::InMarkerRange(input.WorldPosition.xyz))
