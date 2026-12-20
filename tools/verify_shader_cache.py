@@ -118,6 +118,8 @@ def verify_artifact(cache, shaders, source_root, runtime, plugin_version=None):
         present_features = {path.stem for path in (shaders / "Features").glob("*.ini")}
         require(not required_features - present_features,
                 f"Missing packaged feature INIs: {sorted(required_features - present_features)}")
+        require(not present_features - include,
+                f"Non-AIO features in packaged shader tree: {sorted(present_features - include)}")
         builder.write_info_ini(temporary, shaders,
                                plugin_version or builder.default_plugin_version(source_root),
                                runtime, include, disabled)

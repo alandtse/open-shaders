@@ -50,7 +50,7 @@ float3 SampleAmbientWind(float3 position)
 	       WindField::UnitsPerSecondPerFieldSpeed;
 }
 #else
-float3 SampleAmbientWind(float3)
+float3 SampleAmbientWind(float3 position)
 {
 	return 0.0f;
 }
