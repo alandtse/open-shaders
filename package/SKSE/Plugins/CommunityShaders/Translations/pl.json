@@ -980,6 +980,8 @@
     "feature.cs_utility.water_reflection_amount_tooltip": "Reguluje intensywność odbić otoczenia, odbić z cubemap i efektu Screen Space Reflections (SSR) na wodzie.",
     "feature.cs_utility.water_refraction_amount": "Intensywność refrakcji",
     "feature.cs_utility.water_refraction_amount_tooltip": "Reguluje zniekształcenie obrazu sceny oglądanej przez wodę.",
+    "feature.cs_utility.water_shallow_strength": "Intensywność na płyciznach",
+    "feature.cs_utility.water_shallow_strength_tooltip": "Zwiększa widoczność powierzchni wody na płyciznach. Efekt zanika przy brzegu i w głębszej wodzie. Wartość zero zachowuje pierwotny wygląd.",
     "feature.cs_utility.water_sun_specular_multiplier": "Mnożnik odbłysków światła słonecznego",
     "feature.cs_utility.water_sun_specular_multiplier_tooltip": "Reguluje intensywność bezpośredniego odbłysku słońca na powierzchni wody.",
     "feature.cs_utility.water_wave_amplitude": "Amplituda fal",

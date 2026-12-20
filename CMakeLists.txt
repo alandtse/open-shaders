@@ -24,13 +24,6 @@ if(DEVBENCH_BRIDGE)
     list(APPEND VCPKG_MANIFEST_FEATURES "devbench-bridge")
 endif()
 
-# Unlike DEVBENCH_BRIDGE above, the vcpkg `effects11` port is unconditional (vcpkg.json), not a manifest feature.
-option(
-    ENABLE_EFFECTS11
-    "Enable the Effects11 feature (ENB-style post-processing framework)."
-    ON
-)
-
 project(
     # gersemi: ignore
     CommunityShaders
@@ -104,7 +97,6 @@ message("\tNsight Perf: ${NVPERF_SUPPORT}")
 message("\tShader tests: ${BUILD_SHADER_TESTS}")
 message("\tAIO include non-autoupload features: ${AIO_INCLUDE_NON_AUTOUPLOAD}")
 message("\tSkip runtime downloads: ${SKIP_RUNTIME_DOWNLOADS}")
-message("\tEffects11: ${ENABLE_EFFECTS11}")
 
 # #######################################################################################################################
 # # Build version info from git
@@ -167,19 +159,6 @@ message("\tBuild branch: ${GIT_BRANCH}")
 # #######################################################################################################################
 include(XSEPlugin)
 
-# add_cxx_files() globs all of src/*.cpp|.h unconditionally; when Effects11 is
-# off, drop its sources here rather than adding per-feature filtering to that
-# shared helper, so it never reaches a shipped binary.
-if(NOT ENABLE_EFFECTS11)
-    get_target_property(_cs_all_sources "${PROJECT_NAME}" SOURCES)
-    list(FILTER _cs_all_sources EXCLUDE REGEX "/src/Features/Effects11")
-    set_target_properties(
-        "${PROJECT_NAME}"
-        PROPERTIES SOURCES "${_cs_all_sources}"
-    )
-    unset(_cs_all_sources)
-endif()
-
 # #######################################################################################################################
 # # Find dependencies
 # #######################################################################################################################
@@ -206,9 +185,7 @@ find_package(directx-headers CONFIG REQUIRED)
 if(DEVBENCH_BRIDGE)
     find_package(devbench-api CONFIG REQUIRED)
 endif()
-if(ENABLE_EFFECTS11)
-    find_package(effects11 CONFIG REQUIRED)
-endif()
+find_package(effects11 CONFIG REQUIRED)
 add_subdirectory(${CMAKE_SOURCE_DIR}/cmake/Streamline)
 
 find_path(DETOURS_INCLUDE_DIRS "detours/detours.h")
@@ -339,13 +316,8 @@ if(DEVBENCH_BRIDGE)
     target_compile_definitions(${PROJECT_NAME} PRIVATE DEVBENCH_BRIDGE_ENABLED)
 endif()
 
-if(ENABLE_EFFECTS11)
-    target_link_libraries(${PROJECT_NAME} PRIVATE Microsoft::Effects11)
-    target_compile_definitions(
-        ${PROJECT_NAME}
-        PRIVATE ENABLE_EFFECTS11 ENABLE_ENB_EXTENDER
-    )
-endif()
+target_link_libraries(${PROJECT_NAME} PRIVATE Microsoft::Effects11)
+target_compile_definitions(${PROJECT_NAME} PRIVATE ENABLE_ENB_EXTENDER)
 
 if(MSVC)
     # Large translation units (e.g. LightLimitFix/ShadowCasterUI.cpp pulling the
@@ -716,20 +688,14 @@ set(AIO_DIR "${CMAKE_CURRENT_BINARY_DIR}/aio")
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AioPartition.cmake)
 
 # Partition features into AIO-included / -excluded sets.
-# AIO_INCLUDE_NON_AUTOUPLOAD=ON includes everything (local dev override) --
-# except a feature whose sources aren't even compiled into this binary (see
-# the ENABLE_EFFECTS11 source filter above): deploying its ini/shaders when
-# the DLL has no matching Feature class just produces an orphaned-ini warning
-# at runtime, not a working feature.
+# AIO_INCLUDE_NON_AUTOUPLOAD=ON includes everything (local dev override).
 set(AIO_INCLUDED_FEATURE_PATHS "")
 set(AIO_EXCLUDED_FEATURE_PATHS "")
 foreach(_fpath IN LISTS FEATURE_PATHS)
     if(NOT IS_DIRECTORY "${_fpath}")
         continue()
     endif()
-    if(NOT ENABLE_EFFECTS11 AND _fpath MATCHES "/Effects11$")
-        list(APPEND AIO_EXCLUDED_FEATURE_PATHS "${_fpath}")
-    elseif(AIO_INCLUDE_NON_AUTOUPLOAD)
+    if(AIO_INCLUDE_NON_AUTOUPLOAD)
         list(APPEND AIO_INCLUDED_FEATURE_PATHS "${_fpath}")
     else()
         feature_in_aio("${_fpath}" _ok)

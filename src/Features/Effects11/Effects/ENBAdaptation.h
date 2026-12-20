@@ -27,7 +27,6 @@ protected:
 private:
 	TextureManager::Texture* adaptationTextures[2] = {};
 	uint32_t historyIndex = 0;
-	bool historyValid = false;
 	bool outputWritten = false;
 	struct alignas(16) SunMaskCB
 	{

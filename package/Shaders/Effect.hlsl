@@ -929,7 +929,7 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 		// Authored colours keep their hue: a per-channel ratio would tint them opposite a coloured light
 		if (isSkyObject) {
 			shadowScale = Color::RGBToLuminance(sceneReference * shadowScale) / max(Color::RGBToLuminance(sceneReference), EPSILON_DIVISION);
-			if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld)
+			if (!SharedData::InInterior && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
 				shadowScale *= GetAuthoredColorScale(sceneReference);
 #		if defined(EFFECTS11)
 			if (SharedData::enbSettings.Enable)
@@ -1384,7 +1384,10 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	} else
 #	endif
 	{
-#	if !defined(MOTIONVECTORS_NORMALS)
+#	if defined(DEFERRED) && defined(MEMBRANE) && !defined(ADDBLEND)
+		// Fogging each overlapping membrane compounds the fog applied by the scene composite.
+		fogMul.xyz = 1.0;
+#	elif !defined(MOTIONVECTORS_NORMALS)
 		float fogFactor = Color::FogAlpha(input.FogParam.w);
 		float3 fogColor = Color::Fog(input.FogParam.xyz);
 #		if defined(IBL)
@@ -1530,7 +1533,13 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	psout.Albedo = float4(auxiliaryColor, finalColor.w);
 	psout.Reflectance = float4(auxiliaryColor, finalColor.w);
 	psout.Masks = float4(Color::RGBToLuminance(auxiliaryColor).xxx, finalColor.w);
-	psout.Masks2 = float4(0, NeuralRenderingCategory::Encode(NeuralRenderingCategory::None), 0, finalColor.w);
+	// Masks2.x (1 - AO) and .y (neural category) take the multiplicative blend too: write what leaves each unchanged (1 under
+	// src * dst, alpha under the decal's src * dst + dst * (1 - alpha)); a zero in y would clear the category.
+#			if defined(MULTBLEND_DECAL)
+	psout.Masks2 = float4(finalColor.w, finalColor.w, 0, finalColor.w);
+#			else
+	psout.Masks2 = float4(1, 1, 0, finalColor.w);
+#			endif
 #		else
 	psout.Albedo = float4(auxiliaryColor * !(Permutation::VertexShaderDescriptor & Permutation::EffectFlags::SkyObject), finalColor.w);
 	psout.Specular = float4(0, 0, 0, finalColor.w);

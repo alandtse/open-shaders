@@ -976,6 +976,8 @@
     "feature.cs_utility.water_reflection_amount_tooltip": "",
     "feature.cs_utility.water_refraction_amount": "",
     "feature.cs_utility.water_refraction_amount_tooltip": "",
+    "feature.cs_utility.water_shallow_strength": "Выраженность мелководья",
+    "feature.cs_utility.water_shallow_strength_tooltip": "Делает поверхность воды на мелководье более заметной. Эффект ослабевает у берега и на глубине. Нулевое значение сохраняет исходный вид.",
     "feature.cs_utility.water_sun_specular_multiplier": "",
     "feature.cs_utility.water_sun_specular_multiplier_tooltip": "",
     "feature.cs_utility.water_wave_amplitude": "",

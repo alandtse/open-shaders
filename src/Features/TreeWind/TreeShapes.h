@@ -14,8 +14,13 @@
  * do not stall the frame.
  *
  * Tree-mod support covers 3D LOD built differently from DynDOLOD's own models (Happy Little Trees,
- * Nature of the Wild Lands, Ulvenwald): trunk cards mixed with 3D trunks and stumps in one shape,
- * and crowns without rim or soft lighting.
+ * Nature of the Wild Lands, Ulvenwald, Enhanced Vanilla Trees): trunk cards mixed with 3D trunks and
+ * stumps in one shape, and crowns without rim or soft lighting.
+ *
+ * In the LOD4 ring a 3D crown is many small leaf pieces, so the pieces whose boxes overlap are grouped
+ * into one tree that bends as a whole: from its trunk card when it has one, otherwise from its ground,
+ * the foot of the 3D trunk below it. The merge cuts such trunks into short pieces (segments); each
+ * segment bends with the tree above it.
  */
 namespace TreeShapes
 {
@@ -71,14 +76,40 @@ namespace TreeShapes
 			float scale = 1.0f;   // sway scale from the tree height
 		};
 
+		/** @brief A 3D crown, grouped from its leaf pieces, that trunk segments of other shapes join. */
+		struct CrownTree
+		{
+			float x, y, radius, crownBase, top;
+			int card = -1;  // index of the card the tree follows, -1 for none
+		};
+
+		/** @brief A tree of a grouped crown as registered in its block, kept with the cached view to replay the registration. */
+		struct CrownTreeRecord
+		{
+			uint32_t root;
+			CrownTree crown;
+		};
+
+		/** @brief A short, narrow piece of a mixed trunk shape: part of a 3D trunk the merge cut into pieces. */
+		struct Segment
+		{
+			float x, y, base, top;
+		};
+
 		struct Block
 		{
 			std::vector<TrunkCard> cards;
 			Util::ContentHash::Hash128 orderedSignature;
 			Util::ContentHash::Hash128 unorderedSignature;
+			Util::ContentHash::Hash128 segmentSignature;         // order-independent: a tree's ground is the lowest segment under it
 			std::unordered_map<int64_t, std::vector<int>> grid;  // cell -> card indices
 			std::unordered_map<const void*, size_t> firstCardByShape;
-			uint32_t generation = 0;  // bumped when cards are added, so tree-mod crowns built before rebuild
+			std::vector<CrownTree> trees;
+			std::unordered_map<int64_t, std::vector<int>> treeGrid;
+			std::unordered_map<const void*, std::vector<std::pair<uint32_t, int>>> treesOfShape;  // crown shape -> (group root, index in trees)
+			std::vector<Segment> segments;
+			std::unordered_map<int64_t, std::vector<int>> segmentGrid;
+			uint32_t generation = 0;  // bumped when cards, trees or segments are added, so shapes that follow them rebuild
 		};
 
 	private:
@@ -88,18 +119,21 @@ namespace TreeShapes
 			Stream
 		};
 
-		/** @brief Identifies the vertex data and block cards a cached crown view was built from. */
+		/** @brief Identifies the vertex data, block cards and, for a grouped crown, block segments a cached crown view was built from. */
 		struct CrownLayout
 		{
 			Util::ContentHash::Hash128 cards;
+			Util::ContentHash::Hash128 segments;
 			const void* vertices;
 			const void* indices;
 			uint32_t vertexCount;
 			uint32_t triangleCount;
 			float scale;
 			bool independent;
+			bool grouped;
 			bool orderSensitive;
 			size_t cardCount;
+			size_t segmentCount;
 
 			bool operator==(const CrownLayout&) const = default;
 		};
@@ -133,10 +167,9 @@ namespace TreeShapes
 			uint32_t epoch = 0;
 			const void* vertexBuffer = nullptr;
 			uint64_t blockKey = 0;
-			uint32_t generation = 0;  // the block's generation after this build
-			bool waitsForCards = false;
-			bool needsTrunkUpdates = false;
-			bool gpuFailed = false;  // the buffer or its view could not be created
+			uint32_t generation = 0;    // the block's generation after this build
+			bool followsBlock = false;  // rebuild when the block gains cards, trees or segments
+			bool gpuFailed = false;     // the buffer or its view could not be created
 			winrt::com_ptr<ID3D11ShaderResourceView> srv;
 		};
 
@@ -150,8 +183,7 @@ namespace TreeShapes
 			uint64_t pendingJob = 0;  // the build in flight, 0 for none
 			float retryAt = 0.0f;     // game seconds; after a failed buffer creation, 0 for none
 			uint32_t generation = 0;
-			bool needsTrunkUpdates = false;
-			bool waitsForCards = false;  // a crown built before its block had trunk cards
+			bool followsBlock = false;  // its bend data depends on other shapes of its block, so it rebuilds when they add to it
 		};
 
 		/** @brief Copies a shape off the calling thread for its build; kind is None when it has no usable vertices. */
@@ -164,10 +196,10 @@ namespace TreeShapes
 		Result Build(const Job& a_job);
 
 		/** @brief The crown layout a job expects. a_block is null for an independent crown. */
-		CrownLayout CrownLayoutFor(const Job& a_job, const Block* a_block, bool a_orderSensitive) const;
+		CrownLayout CrownLayoutFor(const Job& a_job, const Block* a_block, bool a_orderSensitive, bool a_grouped) const;
 
 		/** @brief The crown view already cached on the shape's vertex buffer, when its layout still matches. */
-		winrt::com_ptr<ID3D11ShaderResourceView> CachedCrown(const Job& a_job, const Block* a_block) const;
+		winrt::com_ptr<ID3D11ShaderResourceView> CachedCrown(const Job& a_job, const Block* a_block, bool a_grouped) const;
 
 		std::unordered_map<uint64_t, Block> blocks;  // only the thread that runs Build; key = the block's transform translate
 

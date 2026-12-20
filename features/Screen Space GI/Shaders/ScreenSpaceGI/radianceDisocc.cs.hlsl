@@ -4,6 +4,7 @@
 #include "Common/Math.hlsli"
 #include "Common/PreExposure.hlsli"
 #include "Common/ReverseZ.hlsli"
+#include "Common/TemporalReproject.hlsli"
 #include "Common/VR.hlsli"
 #include "ScreenSpaceGI/common.hlsli"
 
@@ -154,11 +155,20 @@ half3 LoadSurfaceRadiance(uint2 pixCoord, float2 texCoord)
 	}
 
 #ifdef REPROJECTION
+	float2 staticPrevScreenPos = screen_pos;
 	if ((curr_depth <= DepthFadeRange.y) && !(any(prev_screen_pos < 0) || any(prev_screen_pos > 1))) {
 		// float3 curr_normal = GBuffer::DecodeNormal(srcCurrNormal[pixCoord]);
 		// curr_normal = ViewToWorldVector(curr_normal, FrameBuffer::CameraViewInverse[eyeIndex]);
 		float3 curr_pos = ScreenToViewPosition(screen_pos, curr_depth, eyeIndex);
-		curr_pos = ViewToWorldPosition(curr_pos, FrameBuffer::CameraViewInverse[eyeIndex]) + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+		curr_pos = ViewToWorldPosition(curr_pos, FrameBuffer::CameraViewInverse[eyeIndex]);
+#	if defined(GI) && defined(TEMPORAL_DENOISER)
+		// Camera turns move stationary surfaces on screen without invalidating their reprojected lighting.
+		bool valid;
+		float2 cameraPrevUV = Temporal::PreviousFrameUV(curr_pos, eyeIndex, valid);
+		if (valid)
+			staticPrevScreenPos = cameraPrevUV;
+#	endif
+		curr_pos += FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 
 		float2 prev_px_coord = prev_uv * OUT_FRAME_DIM;
 		int2 prev_px_lu = floor(prev_px_coord - 0.5);
@@ -216,7 +226,7 @@ half3 LoadSurfaceRadiance(uint2 pixCoord, float2 texCoord)
 #	else
 	const float eyeAspect = FrameDim.x * RcpFrameDim.y;
 #	endif
-	float2 motionVec = (prev_screen_pos - screen_pos) * float2(eyeAspect, 1);
+	float2 motionVec = (prev_screen_pos - staticPrevScreenPos) * float2(eyeAspect, 1);
 	float motionMaxAccum = min(max((16.0 / 2160.0) / max(length(motionVec), 1e-6), 2.0), MaxAccumFrames);
 
 	accum_frames = max(1, min(prevAccum + 1, motionMaxAccum));

@@ -52,6 +52,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -1151,13 +1152,15 @@ def affected_extra_requests(requests: dict, shaders: Path, changed_list: Path) -
 
 
 def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jobs: int,
-        changed_list: Path = None) -> None:
+        changed_list: Path = None, extra_timings: Path = None) -> None:
     """Compile the missing engine permutations and standalone feature shaders with release flags."""
     requests = extra_shader_requests(REPO, runtime)
     if changed_list:
         total = len(requests)
         requests = affected_extra_requests(requests, shaders, changed_list)
         print(f"{runtime}: {len(requests)}/{total} supplementary shaders selected")
+    timings = {}
+
     def compile_one(item):
         relative, request = item
         destination = cache / relative
@@ -1168,7 +1171,13 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
         for name, value in request["defines"]:
             # FXC consumes the next argument when an empty macro ends immediately after '='.
             command.append("/D" + (name if value is None else f"{name}={value or ' '}"))
+        start = time.perf_counter()
         result = subprocess.run(command + [str(shaders / request["source"])], capture_output=True, text=True)
+        # This pass uses /O3, so its timings cannot calibrate shaders compiled with /Od in game.
+        if extra_timings and not skips_optimization(relative):
+            elapsed_ms = round((time.perf_counter() - start) * 1000)
+            key = relative if request["kind"] == "standalone" else f"{request['type']}:{request['stage']}:{Path(relative).stem}"
+            timings[key] = elapsed_ms
         diagnostics = result.stdout + result.stderr
         warnings = re.findall(r"^.*warning (X\d+):.*$", diagnostics, re.MULTILINE)
         known = STANDALONE_WARNINGS.get((request["source"], request["entryPoint"]))
@@ -1185,6 +1194,8 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
         failures = [failure for failure in pool.map(compile_one, requests.items()) if failure]
     if failures:
         raise ValueError("\n".join(failures))
+    if extra_timings:
+        extra_timings.write_text(json.dumps(timings, sort_keys=True) + "\n", encoding="utf-8")
     print(f"{runtime}: compiled {len(requests)} supplementary cache shaders")
 
 
@@ -1442,6 +1453,7 @@ def main() -> int:
         help="write a compile config with the profile's current feature defines and exit")
     ap.add_argument("--capture-inputs", nargs=2, metavar=("LOG", "OUT"),
         help="capture supplementary engine and standalone cache requests from a live debug log")
+    ap.add_argument("--extra-timings", type=Path, help="write supplementary compile milliseconds by shader key")
     ap.add_argument("--compile-extra", metavar="CACHE",
         help="compile captured supplementary cache requests into an existing release cache")
     ap.add_argument("--changed-list-file",
@@ -1465,6 +1477,8 @@ def main() -> int:
     ap.add_argument("--check-is-disabled-by-default-formula", action="store_true",
         help="verify src/Feature.h's IsDisabledByDefault() still has no IsCore() gate and no override elsewhere, then exit")
     args = ap.parse_args()
+    if args.extra_timings and not args.compile_extra:
+        ap.error("--extra-timings requires --compile-extra")
     args.jobs = max(1, args.jobs)
 
     global REPO, CONFIGS
@@ -1490,7 +1504,7 @@ def main() -> int:
         if not args.shader_dir or not args.fxc or args.runtime == "both":
             raise SystemExit("--compile-extra requires --shader-dir, --fxc and a single --runtime")
         compile_extra_shaders(Path(args.compile_extra), Path(args.shader_dir), args.runtime, args.fxc, args.jobs,
-                              args.changed_list_file and Path(args.changed_list_file))
+                              args.changed_list_file and Path(args.changed_list_file), args.extra_timings)
         return 0
     if args.print_skip_optimization:
         print(" ".join(skip_optimization_arguments()))

@@ -26,6 +26,8 @@ nlohmann::json PresetContent::EditableValue(const File& file, const std::string&
 		return nullptr;
 	const auto& value = file.document->at(pointer);
 	const auto featureName = FeatureName(file);
+	if (value.is_number() && !pointer.empty() && pointer.parent_pointer().empty() && BaselineCompatibility::IsAlias(featureName, pointer.back()))
+		return value.get<double>();
 	auto* feature = Feature::FindRegisteredFeatureByShortName(featureName);
 	const auto* defaults = feature && globals::state ? globals::state->GetFeatureDefaults(feature->GetName()) : nullptr;
 	if (defaults && defaults->contains(pointer)) {

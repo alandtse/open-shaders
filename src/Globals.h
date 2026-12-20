@@ -58,9 +58,7 @@ class Profiler;
 struct CSEditor;
 struct CSUtility;
 struct Wind;
-#if defined(ENABLE_EFFECTS11)
 struct Effects11;
-#endif
 struct ExponentialHeightFog;
 struct HDRDisplay;
 struct PostProcessing;
@@ -174,9 +172,7 @@ namespace globals
 		extern ExtendedTranslucency extendedTranslucency;
 		extern Upscaling upscaling;
 		extern HDRDisplay hdrDisplay;
-#if defined(ENABLE_EFFECTS11)
 		extern Effects11 effects11;
-#endif
 		extern DeveloperTools developerTools;
 		// Developer Tools components, not features: driven by developerTools.
 		extern RenderDoc renderDoc;

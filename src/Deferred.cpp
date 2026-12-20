@@ -487,7 +487,7 @@ void Deferred::DeferredPasses()
 		CS_GPU_PASS("Deferred::DeferredComposite");
 
 		const bool skylightingReady = skylighting.loaded && skylighting.texProbeArray;
-		ID3D11ShaderResourceView* skylightingProbes = skylightingReady ? skylighting.texProbeArray->srv.get() : nullptr;
+		ID3D11ShaderResourceView* skylightingProbes = skylighting.GetProbeArraySRV();
 		ID3D11ShaderResourceView* srvs[]{
 			Util::AsReal(specular.SRV),                                                                      // t0  SpecularTexture
 			Util::AsReal(albedo.SRV),                                                                        // t1  AlbedoTexture
@@ -570,10 +570,8 @@ void Deferred::DeferredPasses()
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.PostDeferred();
 
-#if defined(ENABLE_EFFECTS11)
 	if (globals::features::effects11.loaded)
 		globals::features::effects11.DrawVolumetricRays();
-#endif
 
 	Feature::ForEachLoadedFeature("PostComposite", [](Feature* feature) { feature->PostComposite(); }, true);
 }

@@ -20,7 +20,6 @@ MODULES = ("FeatureDiscovery", "CopyIfDifferent", "ShaderStaging")
 HARNESS = """\
 cmake_minimum_required(VERSION 3.28)
 project(shader_staging_harness NONE)
-set(ENABLE_EFFECTS11 {effects11})
 set(SKIP_RUNTIME_DOWNLOADS {skip_downloads})
 set(AIO_DIR "${{CMAKE_CURRENT_BINARY_DIR}}/aio")
 set(FFX_RUNTIME_SHADER_ROOT "${{CMAKE_CURRENT_BINARY_DIR}}/ffx-runtime/Shaders")
@@ -71,12 +70,12 @@ class ShaderStagingConfigure(unittest.TestCase):
         for name in ("CleanupStaleEntries.cmake", "PreservedRuntimePaths.cmake", "NativeDXILManifest.cmake"):
             shutil.copy(ROOT / "cmake" / name, cmake_dir / name)
 
-    def configure(self, effects11="OFF", skip_downloads="OFF", modules=MODULES):
+    def configure(self, skip_downloads="OFF", modules=MODULES):
         includes = "\n".join(
             f'include("{(ROOT / "cmake" / name).as_posix()}.cmake")' for name in modules
         )
         (self.src / "CMakeLists.txt").write_text(
-            HARNESS.format(effects11=effects11, skip_downloads=skip_downloads, includes=includes),
+            HARNESS.format(skip_downloads=skip_downloads, includes=includes),
             encoding="utf-8",
         )
         result = subprocess.run(
@@ -130,11 +129,8 @@ class ShaderStagingConfigure(unittest.TestCase):
         self.configure()
         self.assertNotIn("readme.txt", self.copies())
 
-    def test_effects11_shaders_follow_the_enable_flag(self):
-        self.configure(effects11="OFF")
-        self.assertNotIn("Shaders/Effects.hlsl", self.copies())
-        shutil.rmtree(self.build)
-        self.configure(effects11="ON")
+    def test_effects11_shaders_are_staged(self):
+        self.configure()
         self.assertIn("Shaders/Effects.hlsl", self.copies())
 
     def test_empty_feature_directories_are_dropped(self):
@@ -146,7 +142,7 @@ class ShaderStagingConfigure(unittest.TestCase):
         listed = (self.build / "feature_shader_paths.txt").read_text(encoding="utf-8").splitlines()
         self.assertEqual(listed[0], (self.build / "ffx-runtime" / "Shaders").as_posix())
         self.assertIn((self.src / "features" / "Alpha" / "Shaders").as_posix(), listed)
-        self.assertNotIn((self.src / "features" / "Effects11" / "Shaders").as_posix(), listed)
+        self.assertIn((self.src / "features" / "Effects11" / "Shaders").as_posix(), listed)
         self.assertNotIn((self.src / "features" / "NoShaders").as_posix(), "".join(listed))
 
     def test_validation_targets_depend_on_staging(self):

@@ -17,12 +17,10 @@
 #include "Features/CSUtility.h"
 #include "Features/CloudShadows.h"
 #include "Features/DynamicCubemaps.h"
-#if defined(ENABLE_EFFECTS11)
-#	include "Features/Effects11.h"
-#	include "Features/Effects11/EffectManager.h"
-#	include "Features/Effects11/Overlays/PresetOverlays.h"
-#	include "Features/Effects11/SettingManager.h"
-#endif
+#include "Features/Effects11.h"
+#include "Features/Effects11/EffectManager.h"
+#include "Features/Effects11/Overlays/PresetOverlays.h"
+#include "Features/Effects11/SettingManager.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/FoveatedCommon.h"
 #include "Features/HDRDisplay.h"
@@ -414,13 +412,10 @@ State::TonemapOwner State::GetTonemapOwner()
 
 	auto& postProcessing = globals::features::postProcessing;
 
-#if defined(ENABLE_EFFECTS11)
 	auto& effects11 = globals::features::effects11;
 	if (effects11.loaded && effects11.WantsTonemapOwnership())
 		cachedOwner = TonemapOwner::kEffects11;
-	else
-#endif
-		if (postProcessing.loaded && postProcessing.WantsTonemapOwnership())
+	else if (postProcessing.loaded && postProcessing.WantsTonemapOwnership())
 		cachedOwner = TonemapOwner::kPostProcessing;
 	else
 		cachedOwner = TonemapOwner::kVanilla;
@@ -431,17 +426,12 @@ State::TonemapOwner State::GetTonemapOwner()
 
 bool State::ReplacesTonemap(RE::RENDER_TARGET a_output)
 {
-#if defined(ENABLE_EFFECTS11)
 	// VR-only: world-space menus need vanilla's kMENUBG compositor handoff, which
 	// Effects11's tonemap doesn't replicate; flatrim's blur should keep grading.
 	if (globals::game::isVR && a_output == RE::RENDER_TARGETS::kMENUBG)
 		return false;
 
 	return GetTonemapOwner() == TonemapOwner::kEffects11;
-#else
-	(void)a_output;
-	return false;
-#endif
 }
 
 State::SharedDataCB State::sharedData{};
@@ -459,18 +449,12 @@ void State::SetPostProcessingFallback(bool fallback)
 
 bool State::HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
 {
-#if defined(ENABLE_EFFECTS11)
 	if (!ReplacesTonemap(a_output) || !globals::features::effects11.RenderTonemap(a_input, a_output))
 		return false;
 
 	SetOutputRenderTarget(a_output);
 
 	return true;
-#else
-	(void)a_input;
-	(void)a_output;
-	return false;
-#endif
 }
 
 void State::SetOutputRenderTarget(RE::RENDER_TARGET a_output)
@@ -949,14 +933,12 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 				payloadsLoaded = false;
 			}
 		}
-#if defined(ENABLE_EFFECTS11)
 		// Effects11's ENB state lives in enbseries.ini, not the Settings JSON -- refresh
 		// it here too so a genuine reload picks up on-disk changes.
 		if (payloadsLoaded && a_configMode == ConfigMode::USER && EffectManager::GetSingleton().IsPresetLoaded()) {
 			SettingManager::GetSingleton().Load();
 			EffectManager::GetSingleton().Load();
 		}
-#endif
 		if (payloadsLoaded)
 			PostProcessingMode::ApplyReloaded();
 
@@ -2014,13 +1996,11 @@ void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 		if (auto* shaderCache = globals::shaderCache)
 			shaderCache->MarkExpectedFeatureFlip();
 
-#if defined(ENABLE_EFFECTS11)
 		// Effects11's ENB state lives in enbseries.ini, not the Settings JSON -- persist
 		// it here too, not just via MenuManager's own "Save"/"Save & Apply" buttons.
 		if (a_isExplicitUserSave && EffectManager::GetSingleton().IsPresetLoaded()) {
 			Overlays::Manager::GetSingleton().SavePreset();
 		}
-#endif
 	}
 	if (a_configMode == ConfigMode::USER)
 		MarkSettingsSaved();

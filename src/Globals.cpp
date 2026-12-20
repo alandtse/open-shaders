@@ -137,9 +137,7 @@ namespace globals
 		ExtendedTranslucency extendedTranslucency{};
 		Upscaling upscaling{};
 		HDRDisplay hdrDisplay{};
-#if defined(ENABLE_EFFECTS11)
 		Effects11 effects11{};
-#endif
 		DeveloperTools developerTools{};
 		RenderDoc renderDoc{};
 		RemoteControl remoteControl{};

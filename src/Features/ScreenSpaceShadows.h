@@ -1,6 +1,10 @@
 #pragma once
 
+#include <atomic>
+#include <map>
+
 #include "Buffer.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/LazyShader.h"
 
 struct ScreenSpaceShadows : Feature
@@ -81,8 +85,13 @@ public:
 	ID3D11SamplerState* pointBorderSampler = nullptr;
 
 	ConstantBuffer* raymarchCB = nullptr;
-	Util::LazyShader<ID3D11ComputeShader> raymarchCS;
-	Util::LazyShader<ID3D11ComputeShader> raymarchRightCS;
+	std::map<uint, winrt::com_ptr<ID3D11ComputeShader>> raymarchShaders;
+	std::map<uint, winrt::com_ptr<ID3D11ComputeShader>> raymarchRightShaders;
+	std::map<uint, std::string> raymarchSampleCountText;  // never cleared: queued compiles hold its pointers
+	Util::AsyncShaderSet pendingRaymarchShaders;
+	std::atomic_bool raymarchInvalidateRequested{ false };    ///< Set by ClearShaderCache, which the file watcher calls off the render thread.
+	std::atomic_bool stereoSyncInvalidateRequested{ false };  ///< Same, for stereoSyncCS.
+	std::uint64_t raymarchFailureGeneration = 0;              ///< Compile failure generation at which failed variants were last retried.
 
 	Texture2D* screenSpaceShadowsTexture = nullptr;
 
@@ -113,20 +122,23 @@ public:
 	/// line. Shared by the SSS panel and the Performance hub. VR-only; caller guards on isVR.
 	void DrawFoveatedToggle();
 
-	/** @brief Releases the compiled raymarch compute shader for recompilation. */
+	/** @brief Requests that every raymarch variant be dropped and recompiled; the render thread acts on it in GetComputeRaymarch. */
 	virtual void ClearShaderCache() override;
-	/** @brief Releases the raymarch compute shader so it is recompiled on next use. */
+	/** @brief Drops every raymarch variant and cancels queued compiles. Render thread only. */
 	void InvalidateRaymarchShaders();
 	/** @brief Calculates the resolution-scaled and quantized sample count for the raymarch shader. */
 	uint GetScaledSampleCount();
-	uint lastCompiledSampleCount = 0;
 	/**
-	 * @brief Returns the compiled raymarch compute shader, recompiling if the sample count changed.
-	 * @return The compiled ID3D11ComputeShader, or nullptr on failure.
+	 * @brief Returns the raymarch variant for the current sample count, queueing it on the shader pool if missing.
+	 * @return The variant, the closest ready one while it compiles, or nullptr before any is ready.
 	 */
 	ID3D11ComputeShader* GetComputeRaymarch();
 	ID3D11ComputeShader* GetComputeRaymarchRight();
 
+private:
+	ID3D11ComputeShader* GetComputeRaymarchVariant(bool a_right);
+
+public:
 	/** @brief Clears the shadow texture and dispatches shadow ray marching if conditions are met. Runs after every feature's Prepass. */
 	virtual void PostPrepass() override;
 

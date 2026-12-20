@@ -7,9 +7,7 @@
 
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
-#if defined(ENABLE_EFFECTS11)
-#	include "Features/Effects11.h"
-#endif
+#include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/IBL.h"
 #include "Features/PhysicalSky.h"
@@ -563,10 +561,8 @@ void PhysicalBlood::InitializeWaterFieldCenter()
 void PhysicalBlood::EnsureSharedShaders()
 {
 	std::vector<std::pair<const char*, const char*>> lightingDefines;
-#if defined(ENABLE_EFFECTS11)
 	if (globals::features::effects11.loaded)
 		lightingDefines.emplace_back("EFFECTS11", "");
-#endif
 	if (globals::features::ibl.loaded)
 		lightingDefines.emplace_back("IBL", "");
 	if (globals::features::skylighting.loaded)
@@ -887,7 +883,7 @@ void PhysicalBlood::DrawSharedRenderer(
 			context->VSSetShaderResources(76, 2, textures);
 		}
 		if (globals::features::skylighting.loaded) {
-			ID3D11ShaderResourceView* probes = globals::features::skylighting.texProbeArray->srv.get();
+			ID3D11ShaderResourceView* probes = globals::features::skylighting.GetProbeArraySRV();
 			context->VSSetShaderResources(50, 1, &probes);
 		}
 		ScreenSpacePhysicalParticles::BindSceneShadowResources(context);

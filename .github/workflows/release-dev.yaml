@@ -250,6 +250,35 @@ jobs:
                   } > "${FILE}"
                   echo "body-file=${FILE}" >> "$GITHUB_OUTPUT"
 
+            - name: Download dist artifacts
+              uses: actions/download-artifact@v7
+              with:
+                  name: dist-artifacts
+                  path: dist/
+
+            - name: Download compile estimates
+              uses: actions/download-artifact@v7
+              continue-on-error: true
+              with:
+                  name: FeatureFlipImpact
+                  path: SKSE/Plugins/CommunityShaders/
+
+            - name: Include compile estimates in the plain AIO
+              shell: bash
+              run: |
+                  table=SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json
+                  shopt -s nullglob
+                  for archive in dist/CommunityShaders_AIO-*.7z; do
+                    if [ -f "$table" ]; then
+                      updated="dist/.${archive##*/}"
+                      cp "$archive" "$updated" && 7z a "$updated" "$table" && mv "$updated" "$archive" \
+                        || echo "::warning::Could not add compile timings to ${archive##*/}."
+                    else
+                      echo "::warning::No compile timings; dev-latest ships without compile-impact tiers or estimates."
+                      echo "No compile timings: dev-latest has no compile-impact tiers or estimates." >> "$GITHUB_STEP_SUMMARY"
+                    fi
+                  done
+
             # Force-roll the rolling tag to the built commit BEFORE publishing.
             # ncipollo honors `commit:` only when it *creates* a tag — on an
             # update (allowUpdates) it leaves an existing tag pinned to its
@@ -270,6 +299,7 @@ jobs:
             - name: Refresh dev-latest prerelease
               uses: ./.github/actions/publish-release
               with:
+                  download-artifact: "false"
                   # GITHUB_TOKEN (not a PAT) so this can't trigger release-build.
                   token: ${{ secrets.GITHUB_TOKEN }}
                   # Non-semver tag: dodges maint-cleanup and the dev branch name.

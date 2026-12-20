@@ -66,15 +66,13 @@
 #include "CSEditor/SceneManager/SceneWidgetInterceptor.h"
 #include "Features/CSEditor.h"
 #include "Features/Effects11.h"
-#include "Menu/Presets/PresetExportPanel.h"
-#if defined(ENABLE_EFFECTS11)
-#	include "Features/Effects11/Editor/Effects11Editor.h"
-#endif
+#include "Features/Effects11/Editor/Effects11Editor.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTestAggregator.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Features/SceneSelector.h"
 #include "Features/ScreenshotFeature.h"
+#include "Menu/Presets/PresetExportPanel.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Menu::ThemeSettings::PaletteColors,
@@ -1588,19 +1586,13 @@ void Menu::ProcessInputEventQueue()
 					} else if (editorWindow && editorWindow->open) {
 						// Both guards consume one-shot flags, so evaluate each unconditionally.
 						const bool editorHandlesEscape = editorWindow->ShouldHandleEscapeKey();
-#if defined(ENABLE_EFFECTS11)
 						auto& hostedEffects11Editor = Effects11Editor::GetSingleton();
 						const bool effects11Allows = !hostedEffects11Editor.IsOpen() || hostedEffects11Editor.ShouldHandleEscapeKey();
-#else
-						constexpr bool effects11Allows = true;
-#endif
 						if (editorHandlesEscape && effects11Allows)
 							editorWindow->RequestClose();
-#if defined(ENABLE_EFFECTS11)
 					} else if (auto& effects11Editor = Effects11Editor::GetSingleton(); effects11Editor.IsOpen()) {
 						if (effects11Editor.ShouldHandleEscapeKey())
 							effects11Editor.Close();
-#endif
 					} else if (IsEnabled && (!editorWindow || !editorWindow->open)) {
 						if (!TakeConsumedEscape())
 							Close();
@@ -1724,10 +1716,8 @@ void Menu::UpdateOpenFade(float deltaTime)
 
 bool Menu::ShouldSwallowInput()
 {
-#if defined(ENABLE_EFFECTS11)
 	if (Effects11Editor::GetSingleton().IsOpen())
 		return true;
-#endif
 	auto editorWindow = EditorWindow::GetSingleton();
 	return IsEnabled || HomePageRenderer::ShouldShowFirstTimeSetup() || (editorWindow && editorWindow->open) || PresetExportPanel::IsOpen();
 }

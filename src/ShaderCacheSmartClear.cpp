@@ -20,9 +20,11 @@ namespace SIE
 {
 	template <typename ShaderType, typename MutexType>
 	void ReleaseShader(ShaderType& shaders,
-		MutexType& mutex, RE::BSShader::Type type, uint32_t descriptor)
+		MutexType& mutex, std::atomic<uint64_t>* epoch, RE::BSShader::Type type, uint32_t descriptor)
 	{
 		std::lock_guard<MutexType> lockGuard(mutex);
+		if (epoch)
+			epoch->fetch_add(1, std::memory_order_release);
 
 		if (static_cast<size_t>(type) < shaders.size()) {
 			auto& shaderMap = shaders[static_cast<size_t>(type)];
@@ -43,13 +45,13 @@ namespace SIE
 		// Handle vertex, pixel, and compute shaders (each will lock)
 		switch (a_shaderClass) {
 		case SIE::ShaderClass::Vertex:
-			ReleaseShader(vertexShaders, vertexShadersMutex, a_type, a_descriptor);
+			ReleaseShader(vertexShaders, vertexShadersMutex, &shaderMapEpoch, a_type, a_descriptor);
 			break;
 		case SIE::ShaderClass::Pixel:
-			ReleaseShader(pixelShaders, pixelShadersMutex, a_type, a_descriptor);
+			ReleaseShader(pixelShaders, pixelShadersMutex, &shaderMapEpoch, a_type, a_descriptor);
 			break;
 		case SIE::ShaderClass::Compute:
-			ReleaseShader(computeShaders, computeShadersMutex, a_type, a_descriptor);
+			ReleaseShader(computeShaders, computeShadersMutex, nullptr, a_type, a_descriptor);
 			break;
 		default:
 			logger::warn("Unexpected shader class: {}", static_cast<int>(a_shaderClass));
@@ -297,7 +299,12 @@ namespace SIE
 		// we still want done, and by the time this runs the disk blob has already been deleted
 		// (ShaderCache::ClearActive), so it will compile fresh rather than reload stale data.
 		const size_t erasedProcessed = std::erase_if(processedTasks, pred);
-		std::erase_if(tasksInProgress, pred);
+		std::erase_if(tasksInProgress, [&](const ShaderCompilationTask& task) {
+			if (!pred(task))
+				return false;
+			estimate.matrix.erase(task.GetId());
+			return true;
+		});
 
 		// A scoped clear resurrects tasks without a full Clear(), so totalTasks
 		// never hits 0 for Add()/Complete() to notice a new batch. Re-arm here
@@ -308,6 +315,7 @@ namespace SIE
 			lastCalculation = lastReset;
 			completionTime.store(0, std::memory_order_relaxed);
 			compilationPhaseStarted.store(false, std::memory_order_relaxed);
+			estimate.ResetCalibration();
 		}
 	}
 }

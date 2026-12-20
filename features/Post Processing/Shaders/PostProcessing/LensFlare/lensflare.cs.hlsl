@@ -47,7 +47,7 @@ cbuffer LensFlareConstants : register(b1)
 	uint ActiveGhostMask;
 	float ApertureSize;
 	uint EyeIndex;
-	float _pad0;
+	uint DisableThreshold;
 
 	// Ghost data
 	float4 GhostColors[NUM_GHOSTS];
@@ -128,10 +128,11 @@ float DiscMask(float2 screenPos)
 	}
 	result += (color / 9.0f) * 0.5f;
 
-	// Smooth threshold (level + range)
-	float luminance = dot(result, float3(0.333f, 0.333f, 0.333f));
-	float thresholdScale = saturate((luminance - PreExposure::Encode(ThresholdLevel)) / PreExposure::Encode(max(ThresholdRange, 0.001f)));
-	result *= thresholdScale;
+	if (!DisableThreshold) {
+		float luminance = dot(result, float3(0.333f, 0.333f, 0.333f));
+		float thresholdScale = saturate((luminance - PreExposure::Encode(ThresholdLevel)) / PreExposure::Encode(max(ThresholdRange, 0.001f)));
+		result *= thresholdScale;
+	}
 
 	OutputTexture[DTid.xy] = float4(result, 1.0f);
 }
@@ -155,6 +156,9 @@ float DiscMask(float2 screenPos)
 	{
 		// Chromatic aberration on input for ghosts
 		for (int i = 0; i < NUM_GHOSTS; i++) {
+			if (!(ActiveGhostMask & (1u << i)))
+				continue;
+
 			float4 ghostColor = GhostColors[i];
 			float ghostScale = GetGhostScale(i);
 

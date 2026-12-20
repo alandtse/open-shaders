@@ -9,6 +9,7 @@ namespace PresetActivation
 {
 	using Footprint = std::map<std::string, nlohmann::json>;
 	inline constexpr const char* kDefaultAlternative = "exclusive/default-pack";
+	inline constexpr const char* kPipelineKey = "pipeline";
 
 	struct Candidate
 	{
@@ -52,7 +53,22 @@ namespace PresetActivation
 	inline void MarkPipeline(Footprint& footprint, bool usesEffects11, bool hasPostProcessing)
 	{
 		if (usesEffects11 || hasPostProcessing)
-			footprint["pipeline"] = usesEffects11 ? "E11" : "CS";
+			footprint[kPipelineKey] = usesEffects11 ? "E11" : "CS";
+	}
+
+	/** @brief Applies pipeline Base Settings last among presets installed together. */
+	inline void PrioritizePipelineBaselines(std::span<std::string> order, std::span<const std::string> previous, bool automatic, auto hasPipeline)
+	{
+		if (!automatic)
+			return;
+		std::vector<std::string> added;
+		for (const auto& id : order)
+			if (!IsDefaultPackId(id) && !std::ranges::contains(previous, id))
+				added.push_back(id);
+		if (added.size() > 1) {
+			std::ranges::stable_partition(added, [&](const auto& id) { return !hasPipeline(id); });
+			PresetState::ApplyBaselineSubsetOrder(order, added);
+		}
 	}
 
 	/** @brief Combines enabled pack defaults before applying the active pack's saved handoffs. */
@@ -99,7 +115,7 @@ namespace PresetActivation
 
 	/** @brief Places newly installed scenes ahead of prior choices, preserving the current selection on upgrade. */
 	inline std::vector<std::string> UpdateScenePackOrder(nlohmann::json& state, const std::map<std::string, Footprint>& installed,
-		std::span<const std::string> enabled)
+		std::span<const std::string> enabled, bool automatic)
 	{
 		const auto stored = state.find(PresetState::kScenePackOrderKey);
 		const bool migrating = stored == state.end() || !stored->is_array();
@@ -112,6 +128,8 @@ namespace PresetActivation
 		for (const auto& [id, _] : installed)
 			if (!std::ranges::contains(order, id))
 				added.push_back(id);
+		if (automatic && added.size() > 1)
+			std::ranges::stable_partition(added, [&](const auto& id) { return installed.at(id).contains(kPipelineKey); });
 		order.insert(migrating ? order.end() : order.begin(), added.begin(), added.end());
 		state[PresetState::kScenePackOrderKey] = order;
 		state.erase(PresetState::kPreferredScenePacksKey);

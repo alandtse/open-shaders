@@ -13,10 +13,7 @@
 #include "Features/DetailMaps.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
-#include "Features/ProceduralSun.h"
-#if defined(ENABLE_EFFECTS11)
-#	include "Features/Effects11.h"
-#endif
+#include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/ExtendedHorizon.h"
 #include "Features/ExtendedMaterials.h"
@@ -38,6 +35,7 @@
 #include "Features/PhysicalSky.h"
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
+#include "Features/ProceduralSun.h"
 #include "Features/RainRefraction.h"
 #include "Features/ReverseZ.h"
 #include "Features/SceneManager.h"
@@ -325,9 +323,7 @@ namespace
 			&globals::features::sceneManager,
 			&globals::features::screenshotFeature,
 			&globals::features::linearLighting,
-#if defined(ENABLE_EFFECTS11)
 			&globals::features::effects11,
-#endif
 			&globals::features::rainRefraction,
 			&globals::features::unifiedWater,
 			&globals::features::extendedHorizon,

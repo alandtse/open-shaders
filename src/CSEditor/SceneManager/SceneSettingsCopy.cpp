@@ -152,6 +152,7 @@ std::vector<SceneSettingsManager::CopyCandidate> SceneSettingsManager::BuildCopy
 			.conflicts = compatible && conflicts,
 			.deleted = entry->deleted,
 			.paused = entry->paused,
+			.neutralSetting = entry->neutralSetting,
 			.transitionSeconds = entry->transitionSeconds,
 			.source = source,
 		});
@@ -454,14 +455,9 @@ SceneSettingsManager::CopyResult SceneSettingsManager::ApplyCopyCandidates(const
 
 	std::optional<LocationTarget> destinationLocationTarget;
 	if (destination.type == SceneContextType::Location) {
-		const auto chain = ResolveLocationTargetChain(destination.locationType, destination.locationFormKey);
-		const auto destinationKey = GetLocationConfigKey(destination.locationType, destination.locationFormKey);
-		auto targetIt = std::find_if(chain.begin(), chain.end(), [&](const auto& target) {
-			return GetLocationConfigKey(target.type, target.formKey) == destinationKey;
-		});
-		if (targetIt == chain.end())
+		destinationLocationTarget = ResolveLocationTarget(destination.locationType, destination.locationFormKey);
+		if (!destinationLocationTarget)
 			return result;
-		destinationLocationTarget = *targetIt;
 	}
 
 	// The destination list is only created once the copy is known to produce entries.
@@ -637,6 +633,7 @@ SceneSettingsManager::CopyResult SceneSettingsManager::ApplyCopyCandidates(const
 			destinationEntry.value = copy.candidate->value;
 			destinationEntry.deleted = copy.candidate->deleted;
 			destinationEntry.paused = copy.candidate->paused;
+			destinationEntry.neutralSetting = copy.candidate->neutralSetting;
 			if (destination.type == SceneContextType::Location) {
 				destinationEntry.transitionSeconds = copy.transitionSeconds;
 				destinationEntry.retainSerializedTransition = false;
@@ -655,6 +652,7 @@ SceneSettingsManager::CopyResult SceneSettingsManager::ApplyCopyCandidates(const
 			.paused = false,
 			.deleted = copy.candidate->deleted,
 			.source = EntrySource::User,
+			.neutralSetting = copy.candidate->neutralSetting,
 			.period = destination.period,
 			.transitionSeconds = copy.transitionSeconds,
 		});

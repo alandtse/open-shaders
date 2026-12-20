@@ -4,9 +4,7 @@
 #include "PCH.h"
 
 #include "Buffer.h"
-#if defined(ENABLE_EFFECTS11)
-#	include "Effects11.h"
-#endif
+#include "Effects11.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "LinearLighting.h"
@@ -580,11 +578,7 @@ void HDRDisplay::DrawSettings()
 			ImGui::TextUnformatted(T(TKEY("paper_white_tooltip_1"), "203 nits is the ITU BT.2408 reference. Increase for a brighter image."));
 		}
 
-#if defined(ENABLE_EFFECTS11)
 		const bool autoHDRActive = globals::features::effects11.ReplacedTonemapperThisFrame();
-#else
-		const bool autoHDRActive = false;
-#endif
 		const uint peakSliderMax = autoHDRActive ? kAutoHDRMaxNits : kHdrPeakNitsMax;
 		int displayedPeakNits = static_cast<int>(std::min(currentPeakNits, peakSliderMax));
 		{
@@ -1771,11 +1765,7 @@ HDRDisplay::HDRDataCB HDRDisplay::BuildHDRData() const
 	// Without it, ISHDR gamma-encodes its output even in HDR mode.
 	bool isSceneLinear = globals::features::linearLighting.IsLinearLightingActive();
 
-#if defined(ENABLE_EFFECTS11)
 	const bool applyAutoHDR = globals::features::effects11.ReplacedTonemapperThisFrame() || globals::features::postProcessing.WantsAutoHDR();
-#else
-	const bool applyAutoHDR = globals::features::postProcessing.WantsAutoHDR();
-#endif
 	float effectivePeakNits = static_cast<float>(applyAutoHDR ? std::min(settings.hdrPeakNits, kAutoHDRMaxNits) : settings.hdrPeakNits);
 
 	HDRDataCB data{};

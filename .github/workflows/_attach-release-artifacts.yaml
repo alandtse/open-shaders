@@ -42,7 +42,6 @@ jobs:
                       .github/scripts
                       .github/configs
                       .github/assets/logo
-                      tools/feature-flip-impact.py
                       tools/verify_shader_cache.py
                       tools/build-shader-cache.py
 
@@ -169,11 +168,12 @@ jobs:
                   mkdir -p fomod-work/core
                   7z x -y -ofomod-work/core "$aio_7z" >/dev/null
 
-                  if compgen -G "flip-impact/FeatureFlipImpact-*.json" >/dev/null; then
-                    pip install --quiet pyyaml
-                    python3 tools/feature-flip-impact.py --merge flip-impact/FeatureFlipImpact-*.json --output fomod-work/core/SKSE/Plugins/CommunityShaders/FeatureFlipImpact.json
+                  if [ -f flip-impact/FeatureFlipImpact.json ]; then
+                    mkdir -p fomod-work/core/SKSE/Plugins/CommunityShaders
+                    cp flip-impact/FeatureFlipImpact.json fomod-work/core/SKSE/Plugins/CommunityShaders/
                   else
-                    echo "::warning::No feature flip impact tables; release ships without compile-impact tiers."
+                    echo "::warning::No compile timings; release ships without compile-impact tiers or estimates."
+                    echo "No compile timings for ${RELEASE_TAG}: this release has no compile-impact tiers or estimates." >> "$GITHUB_STEP_SUMMARY"
                   fi
 
                   args=(--core fomod-work/core --version "$RELEASE_TAG" --output fomod-work/staged)

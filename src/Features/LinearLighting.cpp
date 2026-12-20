@@ -11,10 +11,8 @@
 #include "TruePBR.h"
 #include "Util.h"
 
-#if defined(ENABLE_EFFECTS11)
-#	include "Effects11.h"
-#	include "Effects11/SettingManager.h"
-#endif
+#include "Effects11.h"
+#include "Effects11/SettingManager.h"
 #include "Globals.h"
 #include "Utils/ColorSpace.h"
 #include "Utils/Game.h"
@@ -364,7 +362,6 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 	data.skyStaticsColor = skyStaticsColor;
 
 	// Override multipliers to neutral values when ENB PP is active
-#if defined(ENABLE_EFFECTS11)
 	if (globals::features::effects11.loaded) {
 		auto& enb = globals::features::effects11;
 		if (enb.enableEffect) {
@@ -372,7 +369,6 @@ LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()
 			data.dirLightMult = 1.0f;
 		}
 	}
-#endif
 	return data;
 }
 
@@ -387,10 +383,8 @@ bool LinearLighting::IsLinearLightingActive() const
 		!globals::shaderCache->IsEnabled() || globals::state->IsMainLoadingOrFlatMapOpen())
 		return false;
 
-#if defined(ENABLE_EFFECTS11)
 	if (globals::features::effects11.loaded && globals::features::effects11.enableEffect)
 		return false;
-#endif
 
 	return true;
 }

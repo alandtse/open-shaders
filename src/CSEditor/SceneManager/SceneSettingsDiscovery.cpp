@@ -324,6 +324,7 @@ try {
 			std::vector<const SettingEntry*> entries;
 		};
 		std::map<std::pair<std::filesystem::path, std::string>, PresetFile> files;
+		std::deque<SettingEntry> linkedEntries;
 
 		const auto bakeContext = [&](const SceneContextId& context, const std::vector<SettingEntry>& sourceEntries,
 									 const std::filesystem::path& allowedRoot, const std::filesystem::path& baseDir,
@@ -332,11 +333,19 @@ try {
 			for (const auto& [identity, entry] : BuildEffectiveContextEntries(sourceEntries, context, true, info.sceneSource)) {
 				if (info.selectedSceneSettings && !info.selectedSceneSettings->contains(GetSceneExportKey(context, *entry)))
 					continue;
-				auto& file = files[{ directory, identity.featureShortName }];
+				const auto* authored = entry;
+				if (entry->neutralSetting) {
+					auto& source = linkedEntries.emplace_back(*entry);
+					source.featureShortName = entry->neutralSetting->featureShortName;
+					source.settingPath = entry->neutralSetting->settingPath;
+					source.settingKey = entry->neutralSetting->settingKey;
+					authored = &source;
+				}
+				auto& file = files[{ directory, authored->featureShortName }];
 				file.allowedRoot = allowedRoot;
 				file.typeDescription = GetOverwriteTypeDescription(sceneLabel, context.period);
 				file.extraMetadata = extraMetadata;
-				file.entries.push_back(entry);
+				file.entries.push_back(authored);
 			}
 		};
 
@@ -591,6 +600,7 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 
 	std::optional<LocationTargetType> resolvedType;
 	std::string resolvedName;
+	std::string resolvedEditorId;
 	std::string resolvedCocCode;
 	std::string canonicalFormKey = formKey;
 	if (const auto formId = Util::SpidToFormId(formKey); formId != 0) {
@@ -612,8 +622,9 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 				return;
 			}
 			resolvedName = Util::GetFormDisplayName(formId);
+			resolvedEditorId = Util::GetFormEditorID(form);
 			if (*resolvedType == LocationTargetType::Cell)
-				resolvedCocCode = Util::GetFormEditorID(form);
+				resolvedCocCode = resolvedEditorId;
 		}
 	}
 
@@ -676,6 +687,8 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 				// Created only once a file yields entries, so a rejected file leaves no empty target behind.
 				auto& config = GetLocationConfigMut(*targetType, canonicalFormKey,
 					!metadataName.empty() ? metadataName : resolvedName);
+				if (!resolvedEditorId.empty())
+					config.editorId = resolvedEditorId;
 				if (!metadataCocCode.empty())
 					config.cocCode = metadataCocCode;
 				else if (!resolvedCocCode.empty())

@@ -1,6 +1,7 @@
 #include "Wind.h"
 
 #include "Features/Wind/TransientWindImpulse.h"
+#include "Features/Wind/TreeGeometryNames.h"
 #include "Features/Wind/WindEffects/DragonWind.h"
 #include "Features/Wind/WindEffects/ExplosionWindRouter.h"
 #include "Features/Wind/WindEffects/FusRoDahWind.h"
@@ -23,7 +24,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
 #include <string_view>
 
 using namespace WindSettingsLimits;
@@ -42,7 +42,7 @@ namespace
 			return false;
 
 		const char* geometryName = a_geometry->name.c_str();
-		return geometryName && (std::strcmp(geometryName, "trunk") == 0 || std::strncmp(geometryName, "OS_TRUNK", 8) == 0);
+		return geometryName && TreeGeometryNames::IsTrunk(geometryName);
 	}
 
 	bool IsExplicitTreeLeavesGeometry(const RE::BSGeometry* a_geometry)
@@ -51,7 +51,7 @@ namespace
 			return false;
 
 		const char* geometryName = a_geometry->name.c_str();
-		return geometryName && std::strcmp(geometryName, "leaves") == 0 &&
+		return geometryName && TreeGeometryNames::IsLeaves(geometryName) &&
 		       netimmerse_cast<RE::BSLeafAnimNode*>(a_geometry->parent);
 	}
 

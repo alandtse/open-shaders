@@ -7,10 +7,8 @@
 #include "ShaderCache.h"
 #include "State.h"
 
-#if defined(ENABLE_EFFECTS11)
-#	include "Effects11.h"
-#	include "Effects11/SettingManager.h"
-#endif
+#include "Effects11.h"
+#include "Effects11/SettingManager.h"
 #include "Globals.h"
 
 #include "../I18n/I18n.h"
@@ -231,14 +229,9 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 		.DALCMode = GetEffectiveDALCMode(source),
 		.EnableReflectionFallback = source.EnableReflectionFallback,
 		.ReflectionFallbackDistance = source.ReflectionFallbackDistance,
-#if defined(ENABLE_EFFECTS11)
 		.ENBSkyFalloff = globals::features::effects11.OwnsFeature(E11Handoff::Feature::IBL)
-#else
-		.ENBSkyFalloff = false
-#endif
 	};
 
-#if defined(ENABLE_EFFECTS11)
 	if (!sceneDisabled && managedByENB) {
 		auto& settingManager = SettingManager::GetSingleton();
 		data.EnableIBL = Util::IsInterior() ? 0u : 1u;
@@ -250,7 +243,6 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 		data.DALCMode = kDALCPlusSkyDirectionalMode;
 		data.FogAmount = 0.0f;
 	}
-#endif
 
 	const bool useStatic = settings.UseStaticIBL && !globals::state->inWorld && !globals::state->activeReflections;
 	if (!useStatic && !dynamicIBLValid)
@@ -261,14 +253,10 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 
 bool IBL::IsManagedByENB() const
 {
-#if defined(ENABLE_EFFECTS11)
 	auto& enb = globals::features::effects11;
 	if (!enb.OwnsFeature(E11Handoff::Feature::IBL))
 		return false;
 	return SettingManager::GetSingleton().GetValue<bool>("EnableImageBasedLighting", "EFFECT");
-#else
-	return false;
-#endif
 }
 
 bool IBL::IsDisabledForCurrentScene() const

@@ -4,9 +4,7 @@
 #include "Features/ScreenSpacePhysicalParticles/Utils/SettingsUI.h"
 
 #include "Deferred.h"
-#if defined(ENABLE_EFFECTS11)
-#	include "Features/Effects11.h"
-#endif
+#include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Globals.h"
 #include "State.h"
@@ -139,10 +137,8 @@ namespace ScreenSpacePhysicalParticles
 			std::vector<std::pair<const char*, const char*>> defines{ { "PSHADER", "" } };
 			if (globals::features::exponentialHeightFog.loaded)
 				defines.emplace_back("EXP_HEIGHT_FOG", "");
-#if defined(ENABLE_EFFECTS11)
 			if (globals::features::effects11.loaded)
 				defines.emplace_back("EFFECTS11", "");
-#endif
 			pixelShader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
 				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\NativeParticles\\NativeParticleRender.hlsl",
 				defines, "ps_5_0", "PSMain")));

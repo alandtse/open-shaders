@@ -250,6 +250,10 @@ bool SceneSettingsManager::BeginContextEdit(const std::string& featureShortName,
 			if (IsSettingAllowedForType(rules.sceneType, featureShortName, path, key, rules.requireNumeric))
 				contextEdit->previewAddresses.push_back({ featureShortName, std::move(path), key });
 		}
+		for (const auto& entry : *target)
+			if (entry.neutralSetting && entry.featureShortName == featureShortName &&
+				IsResolvableEntry(entry, rules.sceneType) && !std::ranges::contains(contextEdit->previewAddresses, *entry.neutralSetting))
+				contextEdit->previewAddresses.push_back(*entry.neutralSetting);
 		EnsureBaselines(contextEdit->previewAddresses);
 	}
 	if ((context.type == SceneContextType::Weather || context.type == SceneContextType::Location) &&
@@ -483,12 +487,7 @@ std::vector<SceneSettingsManager::SettingEntry>* SceneSettingsManager::EnsureCon
 			if (!TryEnsureLocationDataLoaded())
 				return nullptr;
 			// Adding the first setting authors the target, so the page survives a reload with no settings.
-			const auto& existing = GetLocationConfig(context.locationType, context.locationFormKey);
-			const auto name = existing.name;
-			const auto cocCode = existing.cocCode;
-			auto& config = EnsureAuthoredLocationConfig(context.locationType, context.locationFormKey,
-				name, cocCode);
-			return &config.entries;
+			return &EnsureAuthoredLocationConfig(context.locationType, context.locationFormKey).entries;
 		}
 	default:
 		return GetContextEntriesMut(context);

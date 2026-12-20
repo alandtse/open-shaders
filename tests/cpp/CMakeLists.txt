@@ -146,9 +146,11 @@ add_executable(
     test_sspp_weapon_trail_curve.cpp
     test_sspp_wind_readback.cpp
     test_windstorm.cpp
+    test_tree_geometry_names.cpp
     test_swingsuppression.cpp
     test_water_flowmap_layout.cpp
     test_sehguard.cpp
+    test_shader_lookup_cache.cpp
     test_nr_decisions.cpp
     test_nr_cadence.cpp
     test_nr_combat_pause.cpp

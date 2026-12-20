@@ -22,6 +22,22 @@ namespace
 	}
 }
 
+TEST_CASE("Compile timings distinguish a skipped permutation from missing data", "[FeatureFlipImpact]")
+{
+	auto table = Table();
+	const auto key = "Lighting:Pixel:8010029";
+	CHECK_FALSE(CompileMs(table, "SE", key));
+	table["compileMs"]["SE"][key] = 62000;
+	table["compileMs"]["VR"][key] = 0;
+	CHECK(CompileMs(table, "SE", key) == 62000);
+	CHECK(CompileMs(table, "VR", key) == 0);
+	CHECK_FALSE(CompileMs(table, "SE", "Lighting:Vertex:8010029"));
+	table["compileMs"]["SE"][key] = -1;
+	CHECK_FALSE(CompileMs(table, "SE", key));
+	table["schemaVersion"] = 2;
+	CHECK_FALSE(CompileMs(table, "VR", key));
+}
+
 TEST_CASE("Tier boundaries sit at the documented shares", "[FeatureFlipImpact]")
 {
 	CHECK(TierFor(0.0) == Tier::Low);

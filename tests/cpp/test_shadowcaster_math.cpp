@@ -704,6 +704,38 @@ TEST_CASE("SteadyScoreFade averages a flicker but follows a light going out at o
 	REQUIRE(SteadyScoreFade(0.05f, 0.7f) == 0.7f);
 }
 
+TEST_CASE("MoveLightProjection sees a point as the light did before both moved together", "[scm][split]")
+{
+	using ShadowCasterManager::MoveLightProjection;
+	const float baked[16]{ 0.0f, 1.0f, 0.0f, 0.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 20.0f, -10.0f, -30.0f, 1.0f };
+	const auto project = [](const float (&a_proj)[16], float a_x, float a_y, float a_z, int a_column) {
+		return a_x * a_proj[a_column] + a_y * a_proj[4 + a_column] + a_z * a_proj[8 + a_column] + a_proj[12 + a_column];
+	};
+	float moved[16];
+
+	MoveLightProjection(baked, 0.0f, 0.0f, 0.0f, moved);
+	for (int i = 0; i < 16; ++i)
+		REQUIRE(moved[i] == baked[i]);
+
+	MoveLightProjection(baked, 3.0f, -4.0f, 5.0f, moved);
+	for (int column = 0; column < 4; ++column) {
+		REQUIRE(project(moved, 13.0f, 16.0f, 35.0f, column) == Approx(project(baked, 10.0f, 20.0f, 30.0f, column)));
+		REQUIRE(project(moved, 103.0f, 46.0f, -15.0f, column) == Approx(project(baked, 100.0f, 50.0f, -20.0f, column)));
+	}
+	REQUIRE(project(moved, 100.0f, 50.0f, -20.0f, 1) == Approx(project(baked, 100.0f, 50.0f, -20.0f, 1) - 3.0f));
+}
+
+TEST_CASE("A light added again goes into the shadow list by its type, not by the engine's pick", "[llf]")
+{
+	using ShadowCasterManager::ReaddedLightList;
+	int plain = 0, shadow = 0;
+	// A converted shadow light answers IsShadowLight with false, so the engine picks the plain list for it.
+	REQUIRE(ReaddedLightList(true, &plain, &shadow) == &shadow);
+	REQUIRE(ReaddedLightList(true, &shadow, &shadow) == &shadow);
+	// A plain light stays where the engine puts it.
+	REQUIRE(ReaddedLightList(false, &plain, &shadow) == &plain);
+}
+
 TEST_CASE("A caster refresh preserves redraw admission while its shadow content is invalid", "[llf][shadow-refresh]")
 {
 	using namespace ShadowCasterManager;

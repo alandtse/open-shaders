@@ -184,8 +184,11 @@ public:
 		/// read `value` unguarded.
 		bool deleted = false;
 		EntrySource source = EntrySource::User;
-		std::string sourceFilename;                       // For overwrites: the filename it came from
-		std::filesystem::path sourcePath;                 // For overwrites: exact file path
+		std::string sourceFilename;        // For overwrites: the filename it came from
+		std::filesystem::path sourcePath;  // For overwrites: exact file path
+		std::string sourceFeature;
+		std::string sourceSettingKey;  // Original key when a preset setting was redirected
+		const SettingsControl::SettingIdentity* neutralSetting = nullptr;
 		TimeOfDayPeriod period = TimeOfDayPeriod::Count;  // Which period this entry belongs to; Count for flat entries
 		std::optional<float> transitionSeconds;           // Location float transition override
 		// A transition this build cannot honor is dropped from the entry but kept in the template,
@@ -571,6 +574,12 @@ public:
 
 	/// Targets the user has taken on, for the editor's location list.
 	std::vector<LocationTarget> GetAuthoredLocationTargets() const;
+	/** @brief Targets only a preset's overwrites give settings, which the user has not taken on. */
+	std::vector<LocationTarget> GetPresetLocationTargets() const;
+	/** @brief How many targets GetPresetLocationTargets would return, without building them. */
+	size_t GetPresetLocationCount() const;
+	/** @brief Whether the target is on the user's list or a preset gives it settings. */
+	bool IsLocationTargetListed(LocationTargetType type, std::string_view formKey) const;
 
 	/** @brief Every target the game defines, for the editor's picker. Built once: forms are fixed after data load. */
 	const std::vector<LocationTarget>& GetLocationCatalog() const;
@@ -754,6 +763,7 @@ public:
 		bool paused = false;
 		/// The source leaves this destination user entry's address unset, so an overwrite removes it.
 		bool removes = false;
+		const SettingIdentity* neutralSetting = nullptr;
 		std::optional<float> transitionSeconds;
 		SceneContextId source;
 	};
@@ -1634,6 +1644,8 @@ private:
 	/** @brief The target's config, or null when it has none. */
 	const LocationSceneConfig* FindLocationConfig(LocationTargetType type, std::string_view formKey) const;
 	LocationSceneConfig* FindLocationConfig(LocationTargetType type, std::string_view formKey);
+	/** @brief The user's targets, or only the preset-supplied ones, sorted by name. */
+	std::vector<LocationTarget> CollectLocationTargets(bool authored) const;
 	/** @brief Removes one user entry. */
 	void RemoveLocationSetting(LocationTargetType type, const std::string& formKey, size_t index);
 	/** @brief Whether the target holds an entry for this setting and period, optionally of one source. */
@@ -1650,6 +1662,8 @@ private:
 	/// Upserts a target's identity and claims it for the user, shared by adding a target and its first setting.
 	LocationSceneConfig& EnsureAuthoredLocationConfig(LocationTargetType type, const std::string& formKey,
 		const std::string& name, const std::string& cocCode, const std::string& editorId = {});
+	/** @brief Claims a target on its first edit, keeping any identity its config holds and filling the rest from the live form. */
+	LocationSceneConfig& EnsureAuthoredLocationConfig(LocationTargetType type, const std::string& formKey);
 	/// Raw user-document keys that resolve to one target: a form can be spelled several ways in the file.
 	static std::vector<std::string> MatchingRawLocationKeys(const json& section, LocationTargetType type,
 		std::string_view formKey);
@@ -1684,6 +1698,7 @@ private:
 	/// Active, catalog-permitted and, for TimeOfDay or a per-period entry, transitionable float entry.
 	bool IsResolvableEntry(const SettingEntry& entry, SceneType type) const;
 	static SettingAddress GetEntryAddress(const SettingEntry& entry);
+	void VisitEntryValues(const SettingEntry& entry, auto&& visit, std::span<const SettingEntry> layer = {}) const;
 	/** @brief Whether a same-source entry exists for this setting; the period only counts for TimeOfDay. */
 	bool HasDuplicateEntry(SceneType type, const std::string& featureShortName,
 		const std::vector<std::string>& settingPath, const std::string& settingKey,

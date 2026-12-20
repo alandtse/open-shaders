@@ -4,9 +4,7 @@
 #include "Browser/BrowserWidgets.h"
 #include "Browser/FormListPage.h"
 #include "Features/CSEditor.h"
-#ifdef ENABLE_EFFECTS11
-#	include "Features/Effects11/Editor/Effects11Editor.h"
-#endif
+#include "Features/Effects11/Editor/Effects11Editor.h"
 #include "Features/HDRDisplay.h"
 #include "Features/PhysicalSky.h"
 #include "Features/SceneSelector.h"
@@ -1106,9 +1104,7 @@ void EditorWindow::RenderUI()
 					settings.browserShowInspector = true;
 					Save();
 					globals::features::sceneSelector.ResetWindowLayout();
-#ifdef ENABLE_EFFECTS11
 					Effects11Editor::GetSingleton().RequestLayoutReset();
-#endif
 				}
 
 				ImGui::Separator();
@@ -1654,9 +1650,7 @@ void EditorWindow::UpdateOpenState()
 		HideGameMenus();
 		BackgroundBlur::SetCSEditorActive(IsViewportActive());
 		overlayWeatherLockPending = true;
-#ifdef ENABLE_EFFECTS11
 		Effects11Editor::GetSingleton().Close();  // Restores the menu first so returnToMenu below records it.
-#endif
 		returnToMenu = globals::menu->IsOpen();
 		globals::menu->Close();
 
@@ -1673,9 +1667,7 @@ void EditorWindow::UpdateOpenState()
 		lightEditor.ResetOverrides();
 		ShowGameMenus();
 		BackgroundBlur::SetCSEditorActive(false);
-#ifdef ENABLE_EFFECTS11
 		Effects11Editor::GetSingleton().Close(false);
-#endif
 		if (std::exchange(returnToMenu, false))
 			globals::menu->Open();
 		overlayWeatherLockPending = false;

@@ -171,7 +171,9 @@ void ProceduralAurora::ApplyPreset(int index)
 
 bool ProceduralAurora::IsActive() const
 {
-	return loaded && settings.Enabled && !globals::features::effects11.OwnsFeature(E11Handoff::Feature::ProceduralAurora);
+	if (globals::features::effects11.OwnsFeature(E11Handoff::Feature::ProceduralAurora))
+		return false;
+	return loaded && settings.Enabled;
 }
 
 void ProceduralAurora::DrawSettings()

@@ -976,6 +976,8 @@
     "feature.cs_utility.water_reflection_amount_tooltip": "",
     "feature.cs_utility.water_refraction_amount": "",
     "feature.cs_utility.water_refraction_amount_tooltip": "",
+    "feature.cs_utility.water_shallow_strength": "Intensidad en aguas poco profundas",
+    "feature.cs_utility.water_shallow_strength_tooltip": "Hace más visible la superficie en aguas poco profundas. El efecto se atenúa en la orilla y en aguas más profundas. El valor cero conserva el aspecto original.",
     "feature.cs_utility.water_sun_specular_multiplier": "",
     "feature.cs_utility.water_sun_specular_multiplier_tooltip": "",
     "feature.cs_utility.water_wave_amplitude": "",

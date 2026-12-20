@@ -699,6 +699,7 @@ FurShells::ShellLookup FurShells::FindShell(RE::BSRenderPass* a_pass)
 				if (inserted)
 					LoadOverride(shellPath, dataIt->second);
 				data = &dataIt->second;
+				data->maskInRed.reset();
 			}
 			if (!exists) {
 				if (missingShells.size() >= MaxMissingShells)
@@ -836,6 +837,15 @@ void FurShells::BeginPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass)
 	const float3 wind = GetWind(geometry->worldBound.center);
 	windSpeed = std::max(windSpeed, wind.Length());
 	PerPass perPass{ values.Length, static_cast<float>(shells), values.Droop, values.RootThreshold, values.TipThreshold, values.RootDarkening, values.ShellColor, 0.0f, density, tipWeight };
+	if (!data->maskInRed.has_value()) {
+		D3D11_SHADER_RESOURCE_VIEW_DESC desc;
+		shellView->GetDesc(&desc);
+		data->maskInRed = desc.Format == DXGI_FORMAT_BC4_UNORM || desc.Format == DXGI_FORMAT_BC4_SNORM;
+	}
+	if (*data->maskInRed) {
+		perPass.MaskInRed = 1.0f;
+		perPass.ShellColor = 0.0f;
+	}
 	perPass.Wind = float4(wind.x, wind.y, wind.z, 0.0f);
 	perPass.WetStrength = settings.WetStrength;
 	const float3 inertia = GetInertia(geometry, values.Length, values.Droop);
