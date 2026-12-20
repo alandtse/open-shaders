@@ -46,6 +46,39 @@ TEST_CASE("User settings updates preserve unrelated data and run once per import
 	CHECK(settings[kRevisionKey] == "invalid");
 }
 
+TEST_CASE("Boot updates preserve manual opt-ins on fresh and imported profiles", "[settingspatch]")
+{
+	using namespace UserSettingsUpdates;
+	constexpr auto boot = "Disable at Boot";
+	const json defaults{ { "DX12", true }, { "Other", true } };
+	const auto empty = json::object();
+	json settings = json::object();
+	SECTION("Fresh installation") {}
+	SECTION("Explicitly disabled") { settings[boot]["DX12"] = true; }
+	SECTION("Explicitly enabled") { settings[boot]["DX12"] = false; }
+	const auto original = settings.value(boot, empty);
+	const Context context{ defaults, empty, empty, empty, { "DX12" } };
+	REQUIRE(Apply(settings, context));
+	CHECK(settings[boot].contains("DX12") == original.contains("DX12"));
+	CHECK(settings[boot].at("Other") == false);
+	const auto saved = json::parse(settings.dump());
+	const auto preferences = PresetState::NormalizeBootPreferences(saved.at(boot), defaults, empty);
+	CHECK(preferences.value("DX12", true) == original.value("DX12", true));
+	CHECK_FALSE(Apply(settings, context));
+	CHECK(settings == saved);
+}
+
+TEST_CASE("Boot updates leave manual preset edits untouched", "[settingspatch]")
+{
+	using namespace UserSettingsUpdates;
+	const json defaults{ { "DX12", true }, { "Other", true } };
+	const json previous{ { "edits", { { "Disable at Boot", defaults } } } };
+	json settings = json::object();
+	REQUIRE(Apply(settings, { defaults, json::object(), json::object(), previous, { "DX12" } }));
+	const auto& edits = settings.at("Presets").at(PresetState::kBaseSettingsCustomizationsKey).at("edits");
+	CHECK(edits.at("Disable at Boot") == json{ { "DX12", true }, { "Other", false } });
+}
+
 TEST_CASE("Boot updates survive preset reconciliation and restored private edits", "[settingspatch]")
 {
 	const json defaults{ { "Skin", false }, { "UnifiedWater", false }, { "HorizonFix", false } };

@@ -671,8 +671,11 @@ static void UpdateUserSettings(const std::filesystem::path& path, json& settings
 		if (!document)
 			return;
 		const auto previous = catalog.SerializeActiveState().value(PresetState::kBaseSettingsCustomizationsKey, json::object());
-		const UserSettingsUpdates::Context context{ defaults, BuildPresetBootSettings(),
+		UserSettingsUpdates::Context context{ defaults, BuildPresetBootSettings(),
 			BaselineManager::GetSingleton()->BuildCustomizationSources(), previous };
+		for (auto* feature : Feature::GetFeatureList())
+			if (feature->HasCustomBootUI() || !feature->AllowsPresetBootPreference())
+				context.manualBootFeatures.push_back(feature->GetShortName());
 		if (UserSettingsUpdates::Apply(*document, context) &&
 			Util::FileHelpers::WriteJsonAtomically(path, *document, 1, "user settings update")) {
 			settings = std::move(*document);
