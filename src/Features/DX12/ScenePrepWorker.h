@@ -57,7 +57,10 @@ namespace DX12
 	};
 
 	/** @brief Engine-thread snapshot of a reference's current placement. */
-	[[nodiscard]] ReferencePlacement ReadPlacement(const RE::TESObjectREFR& reference);
+	[[nodiscard]] ReferencePlacement ReadPlacement(const RE::TESObjectREFR& reference, RE::NiAVObject* geometry = nullptr);
+
+	/** @brief Revalidates a captured source against the current reference and live switch path. */
+	[[nodiscard]] bool PlacementCurrent(const ReferencePlacement& placement);
 
 	/** @brief Value snapshot passed to the preparation executor. */
 	struct ScenePrepRequest

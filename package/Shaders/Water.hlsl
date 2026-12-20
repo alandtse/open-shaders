@@ -1445,10 +1445,11 @@ PS_OUTPUT main(PS_INPUT input)
 	uint lightCount = 0;
 
 	uint clusterIndex = 0;
-	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
+	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WPosition.xyz, eyeIndex, clusterIndex)) {
 		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 		lightCount = clusterGrid.lightCount;
 		uint lightOffset = clusterGrid.offset;
+#					if !defined(NATIVE_LLF)
 		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 
 		// Shadow-sampling setup shared by every light this pixel considers below, matching
@@ -1468,6 +1469,7 @@ PS_OUTPUT main(PS_INPUT input)
 			contactShadowFade = LightLimitFix::GetContactShadowDistanceFade(viewPosition.z);
 			contactShadowSteps = contactShadowFade > 0.0 ? SharedData::lightLimitFixSettings.ContactShadowMaxSteps : 0;
 		}
+#					endif
 
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
@@ -1490,6 +1492,7 @@ PS_OUTPUT main(PS_INPUT input)
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 			float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * (FresnelRI.z > 0.0 ? pow(HdotN, FresnelRI.z) : 1.0) * light.fade * intensityMultiplier;
 
+#					if !defined(NATIVE_LLF)
 			// Water lights only with its narrow specular lobe, which a lamp's reflection fills on a few pixels: shadows
 			// are only read where the lobe adds something.
 			const bool lobeVisible = max(lightColor.x, max(lightColor.y, lightColor.z)) > 1e-4;
@@ -1519,6 +1522,9 @@ PS_OUTPUT main(PS_INPUT input)
 			}
 
 			specularLighting += lightColor * lightShadow;
+#					else
+			specularLighting += lightColor;
+#					endif
 		}
 	}
 	specularColor += specularLighting * 3;

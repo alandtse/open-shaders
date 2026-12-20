@@ -1175,7 +1175,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 		// Clustered lights are already inWorld-gated below; strict needs
 		// the same treatment for symmetry.
 		numStrictLights = LightLimitFix::NumStrictLights;
-		[branch] if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex))
+		[branch] if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
 		{
 			LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 			numClusteredLights = clusterGrid.lightCount;
@@ -1206,8 +1206,10 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 		float lightDist = length(lightDirection);
 
 		float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
+#			if !defined(NATIVE_LLF)
 		[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 			intensityMultiplier *= LightLimitFix::GetShadowLightFootprint(light.shadowMapIndex, input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+#			endif
 		if (intensityMultiplier < 1e-5)
 			continue;
 

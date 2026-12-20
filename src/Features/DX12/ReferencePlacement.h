@@ -1,43 +1,100 @@
 #pragma once
 
+#include "Utils/MathUtils.h"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <optional>
+#include <vector>
 
 namespace DX12
 {
+	/** @brief One child slot on the route from the reference root to a selected switch child. */
+	struct SwitchStep
+	{
+		uint16_t slot;
+		bool selector;
+
+		/** @brief Checks the slot against the current children and, on switches, the active index. */
+		[[nodiscard]] bool Matches(size_t count, std::optional<int32_t> active) const noexcept
+		{
+			return slot < count && selector == active.has_value() && (!active || *active == slot);
+		}
+	};
+
+	using SwitchPath = std::shared_ptr<const std::vector<SwitchStep>>;
+
 	/** @brief Placed reference a captured shape came from, with its pose at capture; formID 0 is never revalidated. */
 	struct ReferencePlacement
 	{
 		uint32_t formID = 0;
 		std::array<float, 7> pose{};  // Position, Euler angles and scale.
+		SwitchPath switchPath{};
 
-		/** @brief Compares two captured placements. */
+		/** @brief Retains the captured pose while descending into a selected branch. */
+		[[nodiscard]] ReferencePlacement WithSwitchPath(const SwitchPath& path) const
+		{
+			return { formID, pose, path };
+		}
+
+		/** @brief Exact snapshot identity for eviction, independent of movement thresholds. */
 		bool operator==(const ReferencePlacement&) const = default;
+
+		/** @brief Ignores pose writeback noise relative to the original capture. */
+		[[nodiscard]] bool MatchesPose(const ReferencePlacement& current) const noexcept
+		{
+			constexpr float kAngleToleranceRadians = 1e-5f;
+			for (size_t axis = 0; axis < 3; ++axis) {
+				if (!Util::ApproxEqual(pose[axis], current.pose[axis], Util::kRangeChangeEpsilon) ||
+					!Util::ApproxEqual(pose[axis + 3], current.pose[axis + 3], kAngleToleranceRadians))
+					return false;
+			}
+			return formID == current.formID && Util::ApproxEqual(pose.back(), current.pose.back(), Util::kUniformScaleEpsilon);
+		}
 	};
 
-	/**
-	 * @brief Visits a bounded slice of shape sources, resuming at the cursor and wrapping at the end.
-	 * Consecutive shapes of one placement are visited once.
-	 */
-	template <class At, class Visit>
-	void SweepPlacements(size_t& cursor, size_t total, size_t maxShapes, size_t maxVisits, At&& at, Visit&& visit)
+	/** @brief Group zero is runtime geometry, followed by resident and predictive tiles. */
+	struct PlacementCursor
 	{
-		ReferencePlacement previous;
-		size_t visits = 0;
-		for (size_t remaining = std::min(total, maxShapes); remaining; --remaining) {
-			if (cursor >= total)
-				cursor = 0;
-			const ReferencePlacement& placement = at(cursor);
-			if (placement.formID && placement != previous) {
-				if (visits == maxVisits)
+		size_t group = 0;
+		size_t shape = 0;
+	};
+
+	/** @brief Visits at most one circuit, resuming at the first unprocessed shape after either budget runs out. */
+	template <class GridView, class Visit>
+	void SweepPlacements(PlacementCursor& cursor, const GridView& grid, size_t maxShapes, size_t maxVisits, Visit&& visit)
+	{
+		const size_t groups = 1 + grid.resident.size() + grid.predictiveResident.size();
+		if (cursor.group >= groups)
+			cursor = {};
+		const auto start = cursor;
+		const ReferencePlacement* previous = nullptr;
+		for (size_t step = 0; step <= groups; ++step) {
+			const auto* tile = cursor.group == 0 ? nullptr :
+			                   cursor.group <= grid.resident.size() ? grid.resident[cursor.group - 1].get() :
+			                                                         grid.predictiveResident[cursor.group - 1 - grid.resident.size()].get();
+			const size_t count = !cursor.group ? grid.runtimeShapes.size() : tile ? tile->shapes.size() : 0;
+			const size_t end = step == groups ? std::min(start.shape, count) : count;
+			while (cursor.shape < end) {
+				if (!maxShapes)
 					return;
-				++visits;
-				previous = placement;
-				visit(placement);
+				const auto& shape = !cursor.group ? grid.runtimeShapes[cursor.shape].shape : tile->shapes[cursor.shape];
+				if (shape && shape->source.formID && (!previous || shape->source != *previous)) {
+					if (!maxVisits)
+						return;
+					--maxVisits;
+					previous = &shape->source;
+					visit(*previous);
+				}
+				--maxShapes;
+				++cursor.shape;
 			}
-			++cursor;
+			if (step == groups)
+				return;
+			cursor = { (cursor.group + 1) % groups, 0 };
 		}
 	}
 }

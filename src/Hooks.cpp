@@ -1434,8 +1434,8 @@ namespace Hooks
 		bool a_alphaTest,
 		uint32_t a_renderFlags)
 	{
-		if (ShouldSkipRenderPassForParticleLights(a_pass) ||
-			ShouldSkipRenderPassForFeatures(a_pass))
+		if (ShouldSkipRenderPassForFeatures(a_pass) ||
+			ShouldSkipRenderPassForParticleLights(a_pass))
 			return;
 
 		// No vector/std::function machinery touched at all until a feature opts in.
@@ -1453,8 +1453,8 @@ namespace Hooks
 		bool a_alphaTest,
 		uint32_t a_renderFlags)
 	{
-		if (ShouldSkipRenderPassForParticleLights(a_pass) ||
-			ShouldSkipRenderPassForFeatures(a_pass))
+		if (ShouldSkipRenderPassForFeatures(a_pass) ||
+			ShouldSkipRenderPassForParticleLights(a_pass))
 			return;
 
 		std::optional<Feature::RenderScope> renderPassHookScope;
@@ -1471,8 +1471,8 @@ namespace Hooks
 		bool a_alphaTest,
 		uint32_t a_renderFlags)
 	{
-		if (ShouldSkipRenderPassForParticleLights(a_pass) ||
-			ShouldSkipRenderPassForFeatures(a_pass))
+		if (ShouldSkipRenderPassForFeatures(a_pass) ||
+			ShouldSkipRenderPassForParticleLights(a_pass))
 			return;
 
 		std::optional<Feature::RenderScope> renderPassHookScope;
@@ -1489,8 +1489,8 @@ namespace Hooks
 		bool a_alphaTest,
 		uint32_t a_renderFlags)
 	{
-		if (ShouldSkipRenderPassForParticleLights(a_pass) ||
-			ShouldSkipRenderPassForFeatures(a_pass))
+		if (ShouldSkipRenderPassForFeatures(a_pass) ||
+			ShouldSkipRenderPassForParticleLights(a_pass))
 			return;
 
 		std::optional<Feature::RenderScope> renderPassHookScope;

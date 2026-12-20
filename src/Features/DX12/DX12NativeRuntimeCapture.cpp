@@ -32,17 +32,8 @@ namespace DX12Native
 			return hash;
 		}
 
-		uint64_t StableObjectKey(const RuntimeGeometryCandidate& source)
+		uint64_t Identity(const RuntimeGeometryCandidate& source, uint64_t hash)
 		{
-			if (!source.objectIdentity)
-				return 0;
-			const auto hash = ObjectHash(source);
-			return hash ? hash : 1;
-		}
-
-		uint64_t Identity(const RuntimeGeometryCandidate& source)
-		{
-			uint64_t hash = ObjectHash(source);
 			for (float value : source.transform)
 				Util::AppendFnv1a64LittleEndian(hash, std::bit_cast<uint32_t>(value));
 			Util::AppendFnv1a64Byte(hash, source.primaryReceiver ? 1 : 0);
@@ -178,8 +169,9 @@ namespace DX12Native
 		if (!bytes || indexCount > UINT32_MAX)
 			return;
 		const auto center = grid->requested.front();
-		const uint64_t id = Identity(candidate);
-		const uint64_t stableKey = StableObjectKey(candidate);
+		const uint64_t seed = ObjectHash(candidate);
+		const uint64_t id = Identity(candidate, seed);
+		const uint64_t stableKey = candidate.objectIdentity ? (seed ? seed : 1) : 0;
 		const uint64_t objectKey = stableKey ? stableKey : id;
 		uint64_t admittedGeneration = 0;
 		std::weak_ptr<const DX12::Shape> covering;
@@ -403,20 +395,20 @@ namespace DX12Native
 		if (!DX12::IsInvertibleTransform3x4(shape->transform))
 			return {};
 		shape->positions.reserve(packet.vertexCount);
-		bool usable = true;
+		DX12::PreparationBounds bounds;
+		const auto& t = shape->transform;
 		for (uint32_t i = 0; i < packet.vertexCount; ++i) {
 			float xyz[3];
 			std::memcpy(xyz, packet.vertices.data() + size_t(i) * packet.stride, sizeof(xyz));
-			if (!std::isfinite(xyz[0]) || !std::isfinite(xyz[1]) || !std::isfinite(xyz[2])) {
-				usable = false;
-				break;
-			}
+			const double x = double(t[0]) * xyz[0] + double(t[1]) * xyz[1] + double(t[2]) * xyz[2] + t[3];
+			const double y = double(t[4]) * xyz[0] + double(t[5]) * xyz[1] + double(t[6]) * xyz[2] + t[7];
+			if (!std::isfinite(xyz[0]) || !std::isfinite(xyz[1]) || !std::isfinite(xyz[2]) || !std::isfinite(x) || !std::isfinite(y))
+				return {};
+			bounds.Include(x, y);
 			shape->positions.push_back({ xyz[0], xyz[1], xyz[2] });
 		}
-		if (!usable || !std::ranges::all_of(packet.indices,
-						   [&](uint16_t index) { return index < packet.vertexCount; })) {
+		if (!std::ranges::all_of(packet.indices, [&](uint16_t index) { return index < packet.vertexCount; }))
 			return {};
-		}
 		shape->indices.assign(packet.indices.begin(), packet.indices.end());
 		shape->mesh = DX12::MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));
 
@@ -434,7 +426,7 @@ namespace DX12Native
 							packet.sourceCenter.scope, grid->preparedGeometryRevision))
 			return { true, grid->preparedGeometryRevision, std::move(covering) };
 		const auto publication = globals::features::dx12Resources().PublishRuntimeShape(
-			std::move(shape), packet.sourceCenter.scope);
+			std::move(shape), bounds, packet.sourceCenter.scope);
 		const bool published = publication == DX12::RuntimeShapePublication::Published;
 		if (published) {
 			if (const auto scheduler = DX12::PeekTaskScheduler())

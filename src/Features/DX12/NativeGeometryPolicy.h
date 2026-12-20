@@ -6,6 +6,7 @@
 #include "RE/N/NiAlphaProperty.h"
 #include "RE/N/NiNode.h"
 #include "RE/N/NiRTTI.h"
+#include "Utils/Game.h"
 
 #include <array>
 #include <cstdint>
@@ -66,6 +67,20 @@ namespace DX12Native
 		return result;
 	}
 
+	/** @brief Accepts lighting subclasses on live geometry, never calling through a queued shadow property. */
+	inline bool IsLightingProperty(const RE::BSShaderProperty* property, bool renderPass = false)
+	{
+		if (!property)
+			return false;
+		static const auto lightingVtable = RE::VTABLE_BSLightingShaderProperty[0].address();
+		if (*reinterpret_cast<const std::uintptr_t*>(property) == lightingVtable)
+			return true;
+		if (renderPass && Util::IsShadowMapPass())
+			return false;
+		const auto* rtti = property->GetRTTI();
+		return rtti && rtti->IsKindOf(globals::rtti::BSLightingShaderPropertyRTTI.get());
+	}
+
 	/** @brief Classifies geometry participation from runtime shader and alpha state. */
 	inline GeometryParticipation ClassifyGeometryWithRuntime(RE::BSGeometry& geometry, const auto& runtime,
 		bool allowAlphaBake, bool actor, uint32_t frame, bool verifiedLightingProperty = false)
@@ -73,7 +88,7 @@ namespace DX12Native
 		if (geometry.GetAppCulled())
 			return { false, false, GeometryRejection::Hidden };
 		const auto* property = runtime.shaderProperty.get();
-		if (!property || (!verifiedLightingProperty && property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get()))
+		if (!property || (!verifiedLightingProperty && !IsLightingProperty(property)))
 			return { false, false, GeometryRejection::NonLighting };
 		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 		if constexpr (requires { static_cast<uint64_t>(property->flags.underlying()); }) {

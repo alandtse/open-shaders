@@ -1,11 +1,66 @@
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 /// Bounded cycle detection over a singly linked chain, so a cyclic BSRenderPass chain can be
 /// refused before the engine's walk of it never returns.
 namespace PassChainGuard
 {
+	/// Tracks unconsumed shadow batches by identity only. A retired light must never be dereferenced.
+	template <std::size_t Capacity>
+	class PendingShadowBatches
+	{
+		struct Entry
+		{
+			const void* light;
+			uint32_t frame;
+			bool stale;
+		};
+		std::array<Entry, Capacity> entries{};
+		std::size_t count = 0;
+
+	public:
+		void Invalidate()
+		{
+			for (std::size_t i = 0; i < count; ++i)
+				entries[i].stale = true;
+		}
+
+		/// Clear through the live light before registering more passes or drawing a stale queue.
+		template <class Clear>
+		bool Prepare(const void* light, uint32_t frame, bool accumulating, Clear&& clear)
+		{
+			for (std::size_t i = 0; i < count; ++i) {
+				auto& entry = entries[i];
+				if (entry.light != light)
+					continue;
+				if ((entry.stale || entry.frame != frame) && !clear())
+					return false;
+				if (accumulating)
+					entry = { light, frame, false };
+				else
+					entry = entries[--count];
+				return true;
+			}
+			if (!accumulating)
+				return true;
+			if (count == Capacity) {
+				// Deleted lights can never drain their queue. Keep current-frame batches in preference to abandoned ones.
+				auto* oldest = &entries.front();
+				for (auto& entry : entries)
+					if (frame - entry.frame > frame - oldest->frame)
+						oldest = &entry;
+				if (oldest->frame == frame)
+					return false;
+				*oldest = { light, frame, false };
+			} else
+				entries[count++] = { light, frame, false };
+			return true;
+		}
+	};
+
 	enum class Verdict : uint8_t
 	{
 		Clean,        ///< chain ends in null

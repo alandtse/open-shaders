@@ -2025,14 +2025,34 @@ namespace SIE
 			return SUCCEEDED(D3DGetBlobPart(a_blob->GetBufferPointer(), a_blob->GetBufferSize(), D3D_BLOB_PDB, 0, pdb.put()));
 		}
 
+		struct PixelVariant
+		{
+			Feature* feature;
+			std::vector<std::string_view> defines;
+		};
+
+		static const auto& PixelVariants()
+		{
+			static const auto variants = [] {
+				std::vector<PixelVariant> result;
+				for (auto* feature : Feature::GetFeatureList()) {
+					auto names = feature->GetPixelOnlyShaderDefines();
+					if (!names.empty())
+						result.push_back({ feature, std::move(names) });
+				}
+				return result;
+			}();
+			return variants;
+		}
+
 		static void RestrictShaderDefines(ShaderClass shaderClass, std::span<D3D_SHADER_MACRO> defines)
 		{
 			if (shaderClass == ShaderClass::Pixel)
 				return;
-			for (auto* feature : Feature::GetFeatureList()) {
-				if (!feature->loaded)
+			for (const auto& variant : PixelVariants()) {
+				if (!variant.feature->loaded)
 					continue;
-				for (const auto name : feature->GetPixelOnlyShaderDefines()) {
+				for (const auto name : variant.defines) {
 					const auto end = std::remove_if(defines.begin(), defines.end(), [name](const auto& macro) {
 						return macro.Name && std::string_view(macro.Name) == name;
 					});
@@ -2050,11 +2070,14 @@ namespace SIE
 				descriptor = (descriptor & ~0b1111u) | static_cast<uint32_t>(ShaderCache::GrassShaderTechniques::RenderDepth);
 			}
 
-			const auto suffixNarrow = Util::GetShaderDefinesSuffix(globals::state->GetDefinesString());
+			const auto userDefines = globals::state->GetDefinesString();
+			const auto suffixNarrow = Util::GetShaderDefinesSuffix(userDefines);
 			std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
 			if (shaderClass == ShaderClass::Pixel) {
-				for (auto* feature : Feature::GetFeatureList()) {
-					const auto featureSuffix = feature->GetPixelShaderCacheSuffix(shader.shaderType.get());
+				for (const auto& variant : PixelVariants()) {
+					if (!variant.feature->loaded && userDefines.empty())
+						continue;
+					const auto featureSuffix = variant.feature->GetPixelShaderCacheSuffix(shader.shaderType.get());
 					if (!featureSuffix.empty())
 						suffix += std::wstring(featureSuffix.begin(), featureSuffix.end());
 				}

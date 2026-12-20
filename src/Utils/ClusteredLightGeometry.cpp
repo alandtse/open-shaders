@@ -124,11 +124,12 @@ void BSLightingShader_SetupGeometry::thunk(RE::BSShader* This, RE::BSRenderPass*
 	}
 
 	// Run before/after even on skip so the strict-light CB is reset, not stale.
-	if (callbacks.enabled())
+	const bool enabled = callbacks.enabled();
+	if (enabled)
 		callbacks.before(Pass);
 	if (directionalSlotSafe)
 		func(This, Pass, RenderFlags);
-	if (callbacks.enabled())
+	if (enabled)
 		callbacks.after(Pass);
 }
 

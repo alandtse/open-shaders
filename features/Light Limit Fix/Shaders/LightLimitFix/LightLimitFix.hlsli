@@ -93,14 +93,6 @@ namespace LightLimitFix
 		clusterIndex = index.x + size.x * (index.y + size.y * index.z);
 		return true;
 	}
-
-	bool GetClusterIndex(in float2 uv, in float z, inout uint clusterIndex)
-	{
-		const float2 clip = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-		const float4 ray = mul(FrameBuffer::CameraProjInverse[0], float4(clip, 0.5, 1.0));
-		const float3 world = FrameBuffer::ViewToWorld(ray.xyz * (z / ray.z), true, 0) + FrameBuffer::CameraPosAdjust[0].xyz;
-		return GetWorldClusterIndex(world, clusterIndex);
-	}
 #else
 	bool GetClusterIndex(in float2 uv, in float z, inout uint clusterIndex)
 	{
@@ -140,33 +132,24 @@ namespace LightLimitFix
 
 #if !defined(NATIVE_LLF)
 #	include "LightLimitFix/ContactShadows.hlsli"
-#else
-	// Native sessions publish no raster shadow maps, and the DXR mask covers only Lighting receivers: other surfaces are lit.
-	float GetContactShadowDistanceFade(float viewDepth) { return 0.0; }
-	float GetContactShadowIntensityFade(float lightDistance, float invRadius) { return 0.0; }
-	float ContactShadows(float3 viewPosition, float noise2D, float3 lightDirectionVS, float lightDistance, uint contactShadowSteps, uint eyeIndex = 0) { return 1.0; }
-	float GetShadowLightFootprint(uint shadowIndex, float3 worldPositionWS) { return 1.0; }
-
-	float GetShadowLightShadow(uint shadowIndex, float3 worldPositionWS, float2x2 rotationMatrix, uint sampleCount, float sourceRadius, out bool hasCoverage)
-	{
-		hasCoverage = false;
-		return 1.0;
-	}
-
-	float GetShadowLightShadow(uint shadowIndex, float3 worldPositionWS, float2x2 rotationMatrix, uint sampleCount, out bool hasCoverage)
-	{
-		return GetShadowLightShadow(shadowIndex, worldPositionWS, rotationMatrix, sampleCount, 0.0, hasCoverage);
-	}
-
-	float GetRasterLightShadow(Light light, float3 worldPositionWS, float2x2 rotationMatrix, uint sampleCount, float sourceRadius, out bool hasCoverage)
-	{
-		hasCoverage = false;
-		return 1.0;
-	}
 #endif
+
+	// Grass, particles and fog have no geometry room binding, so a previous draw's room cannot establish membership.
+	bool IsLightIgnoredWithoutRoom(Light light)
+	{
+#if defined(NATIVE_LLF)
+		return (light.lightFlags & LightFlags::PortalStrict) != 0u;
+#else
+		return false;
+#endif
+	}
 
 	bool IsLightIgnored(Light light)
 	{
+#if defined(NATIVE_LLF)
+		if (RoomIndex < 0)
+			return IsLightIgnoredWithoutRoom(light);
+#endif
 		bool lightIgnored = false;
 		if ((light.lightFlags & LightFlags::PortalStrict) && RoomIndex >= 0) {
 			lightIgnored = true;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Features/DX12/NativeLightPublication.h"
+#include <array>
 #include <memory>
 
 namespace NativeLLF::SpatialPolicy
@@ -20,6 +21,7 @@ namespace NativeLLF::SpatialPolicy
 		uint32_t referenceID = 0;
 		uint64_t runtimeIdentity = 0;
 		bool spot = false, carried = false;
+		std::array<uint32_t, 4> rooms{};
 		/** @brief Compares two spatial sources. */
 		bool operator==(const Source&) const = default;
 	};
@@ -45,7 +47,7 @@ namespace NativeLLF::SpatialPolicy
 	{
 		const auto sameSource = [](const Source& x, const Source& y) {
 			return x.referenceID == y.referenceID && x.runtimeIdentity == y.runtimeIdentity &&
-			       x.spot == y.spot && x.carried == y.carried &&
+			       x.spot == y.spot && x.carried == y.carried && x.rooms == y.rooms &&
 			       (x.runtimeIdentity || x.position == y.position);
 		};
 		return a.scope == b.scope && a.revision == b.revision && a.settings == b.settings &&
@@ -69,7 +71,7 @@ namespace NativeLLF::SpatialPolicy
 	/** @brief Reports whether two point emitters may be grouped together. */
 	inline bool Compatible(const Source& a, const Source& b)
 	{
-		return !a.spot && !b.spot && !a.carried && !b.carried;
+		return !a.spot && !b.spot && !a.carried && !b.carried && a.rooms == b.rooms;
 	}
 
 	/** @brief Builds full-shadow light grouping in parallel shards. */

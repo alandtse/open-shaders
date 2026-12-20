@@ -15,6 +15,8 @@
 #include "NativeLightDeliveryPolicy.h"
 #include "RE/B/BSShadowLight.h"
 #include "RE/N/NiPointLight.h"
+#include "RE/P/PlayerCamera.h"
+#include "RE/P/PlayerCharacter.h"
 #include "RE/T/TESObjectLIGH.h"
 #include "RE/T/TESObjectREFR.h"
 #include "RE/T/TESWorldSpace.h"
@@ -201,7 +203,7 @@ namespace NativeLLF
 			return MakeCone(input.fallbackAxis, 1.0f / (tangent * tangent));
 		}
 
-		void SetWorldPosition(ClusteredLighting::LightData& light, const float3& position)
+		void SetWorldPosition(ClusteredLighting::NativeLightData& light, const float3& position)
 		{
 			light.positionWS[0].data = position;
 			light.positionWS[1].data = position;
@@ -228,7 +230,7 @@ namespace NativeLLF
 				0.0f, 1.0f);
 		}
 
-		float EvaluateEmitterLuminance(const Source& source, const ClusteredLighting::LightData& data,
+		float EvaluateEmitterLuminance(const Source& source, const ClusteredLighting::NativeLightData& data,
 			const RE::NiPoint3& target, bool particle)
 		{
 			const auto& emitter = source.light;
@@ -255,7 +257,7 @@ namespace NativeLLF
 		struct GameplayEmitter
 		{
 			const Source* source = nullptr;
-			const ClusteredLighting::LightData* raster = nullptr;
+			const ClusteredLighting::NativeLightData* raster = nullptr;
 		};
 
 		GameplayEmitter GetGameplayEmitter(const Frame& frame, uint32_t group)
@@ -271,7 +273,7 @@ namespace NativeLLF
 			return group < frame.sources.size() ? GameplayEmitter{ &frame.sources[group], &frame.raster[group] } : GameplayEmitter{};
 		}
 
-		bool Valid(const ClusteredLighting::LightData& value)
+		bool Valid(const ClusteredLighting::NativeLightData& value)
 		{
 			return !value.lightFlags.any(F::Disabled) && std::isfinite(value.radius) && value.radius > 1e-4f &&
 			       std::isfinite(value.fade) && value.fade > 0.0f &&
@@ -363,7 +365,7 @@ namespace NativeLLF
 
 	struct Producer::LightInput
 	{
-		ClusteredLighting::LightData value{};
+		ClusteredLighting::NativeLightData value{};
 		SpotObservation spot;
 		float cutoff = 1.0f, size = 1.0f;
 		float lodDimmer = 1.0f, placedScale = 1.0f;
@@ -434,7 +436,7 @@ namespace NativeLLF
 		return input;
 	}
 
-	ClusteredLighting::LightData Producer::EvaluateLight(const LightInput& input)
+	ClusteredLighting::NativeLightData Producer::EvaluateLight(const LightInput& input)
 	{
 		auto result = input.value;
 		if (result.lightFlags.any(F::Spot))
@@ -451,12 +453,12 @@ namespace NativeLLF
 		return result;
 	}
 
-	ClusteredLighting::LightData Producer::BuildLight(RE::BSLight* source, RE::NiLight* light)
+	ClusteredLighting::NativeLightData Producer::BuildLight(RE::BSLight* source, RE::NiLight* light)
 	{
 		return EvaluateLight(ObserveLight(source, light, FindMetadata(light)));
 	}
 
-	ClusteredLighting::LightData Producer::BuildGeometryLight(RE::BSLight* source, RE::NiLight* light, bool inWorld, bool interior)
+	ClusteredLighting::NativeLightData Producer::BuildGeometryLight(RE::BSLight* source, RE::NiLight* light, bool inWorld, bool interior)
 	{
 		auto value = BuildLight(source, light);
 		value.fade *= LitLodDimmer(source);
@@ -582,7 +584,7 @@ namespace NativeLLF
 		};
 		struct Evaluated
 		{
-			ClusteredLighting::LightData raster{};
+			ClusteredLighting::NativeLightData raster{};
 			Source source;
 			bool valid = false, reused = false;
 		};
@@ -786,6 +788,7 @@ namespace NativeLLF
 					source.restPosition = found->second->value.position;
 				}
 				auto& raster = raw.input.value;
+				bool mappedRoom = false;
 				for (const auto* room : observed.rooms) {
 					if (!room)
 						continue;
@@ -796,7 +799,10 @@ namespace NativeLLF
 						found = frame->roomIndices.emplace(room, uint8_t(frame->roomIndices.size())).first;
 					}
 					raster.roomFlags.SetBit(found->second, 1);
+					mappedRoom = true;
 				}
+				if (!mappedRoom && raster.lightFlags.any(F::PortalStrict))
+					continue;
 				SetWorldPosition(raster, observed.position);
 				inputs.push_back(std::move(raw));
 			}
@@ -917,7 +923,7 @@ namespace NativeLLF
 			std::vector<std::vector<uint32_t>> provenance;
 			const auto particles = ParticleLighting::Pipeline::ExpandNative(observation->particles, &provenance);
 			for (size_t particleIndex = 0; particleIndex < particles.size(); ++particleIndex) {
-				auto particle = particles[particleIndex];
+				ClusteredLighting::NativeLightData particle{ particles[particleIndex] };
 				particle.lightFlags.reset(F::Particle);
 				particle.lightFlags.reset(F::Simple);
 				particle.lightFlags.set(F::OmniDirectional);
@@ -970,6 +976,9 @@ namespace NativeLLF
 						const auto& p = source.flickers || source.prepared ? source.restPosition : light.position;
 						target.push_back({ { p.x, p.y, p.z }, light.referenceID,
 							light.runtimeIdentity, source.spot, source.carried });
+						auto& rooms = target.back().rooms;
+						static_assert(sizeof(rooms) == sizeof(frame->raster[i].roomFlags));
+						std::memcpy(rooms.data(), &frame->raster[i].roomFlags, sizeof(rooms));
 					}
 				};
 				const auto order = [&](size_t i) {
@@ -1047,8 +1056,6 @@ namespace NativeLLF
 			bool stationary = source.flickers;
 			bool hasAuthored = false;
 			std::unordered_set<uint32_t> particleMembers;
-			bool allStrict = raster.lightFlags.any(F::PortalStrict);
-			std::array<uint32_t, 4> rooms{};
 			uint64_t membership = 0;
 			uint64_t runtimeGroupKey = 0;
 			const auto identity = [&](size_t index) {
@@ -1058,7 +1065,6 @@ namespace NativeLLF
 			const auto add = [&](size_t index) {
 				const auto& member = frame->sources[index];
 				const auto& value = member.light;
-				const auto& data = frame->raster[index];
 				hasAuthored |= member.authoredShadowCaster;
 				particleMembers.insert(member.particleSources.begin(), member.particleSources.end());
 				const double weight = peak.Consider(value.color, value.fade, index);
@@ -1071,11 +1077,6 @@ namespace NativeLLF
 				if (value.runtimeIdentity && (!runtimeGroupKey || value.runtimeIdentity < runtimeGroupKey))
 					runtimeGroupKey = value.runtimeIdentity;
 				if (moveOrigin) {
-					allStrict &= data.lightFlags.any(F::PortalStrict);
-					std::array<uint32_t, 4> memberRooms{};
-					static_assert(sizeof(memberRooms) == sizeof(data.roomFlags));
-					std::memcpy(memberRooms.data(), &data.roomFlags, sizeof(data.roomFlags));
-					for (size_t i = 0; i < rooms.size(); ++i) rooms[i] |= memberRooms[i];
 					light.radius = std::max(light.radius, value.radius);
 					light.emitterRadius = std::max(light.emitterRadius, value.emitterRadius);
 				}
@@ -1143,15 +1144,6 @@ namespace NativeLLF
 			raster.invRadius = 1.0f / light.radius;
 			if (raster.lightFlags.any(F::InverseSquare))
 				raster.fadeZone = 1.0f / std::min(light.radius, ISLMath::FadeZoneBase);
-			if (moveOrigin) {
-				if (allStrict) {
-					raster.lightFlags.set(F::PortalStrict);
-					std::memcpy(&raster.roomFlags, rooms.data(), sizeof(raster.roomFlags));
-				} else {
-					raster.lightFlags.reset(F::PortalStrict);
-					raster.roomFlags = uint32_t(0);
-				}
-			}
 			light.flags = raster.lightFlags.underlying();
 			SetWorldPosition(raster, light.position);
 		}
@@ -1277,7 +1269,7 @@ namespace NativeLLF
 				return entry.second.cell != frame->cell || entry.second.frame != frame->frame;
 			});
 			std::vector<Source> sources;
-			std::vector<ClusteredLighting::LightData> outputRaster;
+			std::vector<ClusteredLighting::NativeLightData> outputRaster;
 			sources.reserve(frame->sources.size());
 			outputRaster.reserve(frame->raster.size());
 			std::vector<uint32_t> outputIndex(frame->sources.size(), UINT32_MAX);
@@ -1426,21 +1418,17 @@ namespace NativeLLF
 				const bool sameScene = old && previous->rtShadowsOverdrive == frame->rtShadowsOverdrive &&
 				                       old->scope == frame->scope && old->cell == frame->cell &&
 				                       old->sceneIdentity == frame->sceneIdentity && old->contextEpoch == frame->contextEpoch;
-				const bool sameResidency = sameScene && residency &&
-				                           old->resident == residency->resident && old->predictive == residency->predictiveResident;
-				if (!observed.empty() && sameResidency && old->preparedCount == frame->preparedCount &&
-					EnvelopesCover(old->envelopes, observed)) {
+				const bool samePartition = sameScene && residency && old->preparedCount == frame->preparedCount;
+				if (!observed.empty() && samePartition && EnvelopesCover(old->envelopes, observed)) {
 					frame->clusterMembership = old;
 				} else if (!observed.empty() && residency) {
 					auto membership = std::make_shared<ClusterMembership>();
-					membership->resident = residency->resident;
-					membership->predictive = residency->predictiveResident;
 					membership->preparedCount = frame->preparedCount;
 					membership->scope = frame->scope;
 					membership->cell = frame->cell;
 					membership->sceneIdentity = frame->sceneIdentity;
 					membership->contextEpoch = frame->contextEpoch;
-					const auto retained = sameResidency && old->preparedCount == frame->preparedCount ?
+					const auto retained = samePartition ?
 					                          std::span<const Sphere>(old->envelopes) :
 					                          std::span<const Sphere>{};
 					if (UpdateEnvelopes(observed, retained, membership->envelopes))
@@ -1454,7 +1442,7 @@ namespace NativeLLF
 			frame->dirtyEnd = count;
 			if (previous) {
 				frame->previousRasterRevision = previous->rasterRevision;
-				const auto dirty = DeliveryPolicy::Compare<ClusteredLighting::LightData>(previous->raster, frame->raster,
+				const auto dirty = DeliveryPolicy::Compare<ClusteredLighting::NativeLightData>(previous->raster, frame->raster,
 					[](const auto& left, const auto& right) { return std::memcmp(&left, &right, sizeof(left)) == 0; });
 				frame->dirtyBegin = dirty.first;
 				frame->dirtyEnd = dirty.last;
@@ -1677,6 +1665,7 @@ namespace NativeLLF
 		std::unordered_set<uint64_t>& seen;
 		std::unordered_set<uint32_t>& livePlaced;
 		uint32_t &skippedLights, &ownerReads, &ownerReuses;
+		const RE::NiLight* firstPersonLight;
 	};
 
 	struct Producer::PreparedCollection
@@ -1777,7 +1766,7 @@ namespace NativeLLF
 		if (!observed.hidden) {
 			const auto& raw = ni->GetLightRuntimeData();
 			observed.rawValues = { raw.radius.x, raw.fade, raw.diffuse.red, raw.diffuse.green, raw.diffuse.blue };
-			if (reuseOwner) {
+			if (reuseOwner && ni != context.firstPersonLight) {
 				const auto it = previous->liveIndices.find(identity);
 				if (it != previous->liveIndices.end()) {
 					const auto& cached = previous->live[it->second];
@@ -1825,7 +1814,10 @@ namespace NativeLLF
 			}
 		}
 		const RE::TESObjectLIGH* authoredBase = nullptr;
-		if (!reusedOwner) {
+		if (ni == context.firstPersonLight) {
+			observed.carried = true;
+			observed.ownerID = globals::game::player->GetFormID();
+		} else if (!reusedOwner) {
 			ReadOwner(ni, observed.ownerID, observed.placedID, authoredBase, &observed.carried);
 			++ownerReads;
 		}
@@ -1839,22 +1831,27 @@ namespace NativeLLF
 			auto& value = observed.input.value;
 			Feature::ApplyPointLightColorOverrides(value.color);
 			observed.input.lodDimmer = LitLodDimmer(source);
-			const bool strict = source->portalStrict || !source->portalGraph;
+			const bool authoredStrict = authored && authored->portalStrict;
+			const bool strict = authoredStrict || source->portalStrict || !source->portalGraph;
 			if (strict) {
-				value.lightFlags.set(F::PortalStrict);
 				for (const auto& room : source->rooms)
 					if (room)
 						observed.rooms.push_back(static_cast<RE::NiNode*>(room));
 				for (const auto& portal : source->portals)
 					if (portal && portal->portalSharedNode)
 						observed.rooms.push_back(static_cast<RE::NiNode*>(portal->portalSharedNode.get()));
+				for (const auto& shared : source->portalSharedNodes)
+					if (shared)
+						observed.rooms.push_back(static_cast<RE::NiNode*>(shared));
 			}
-			ClusteredLighting::LightData scale{};
+			value.lightFlags.set(!observed.rooms.empty(), F::PortalStrict);
+			observed.hidden = Policy::AwaitingRoom(interior, observed.carried, authoredStrict, source->portalStrict, !observed.rooms.empty());
+			ClusteredLighting::NativeLightData scale{};
 			placedIntensity.Apply(scale, placedSettings, source, ni, strict, interior);
 			observed.input.placedScale = scale.fade;
 			observed.position = float3{ p.x, p.y, p.z };
 			observed.rest = observed.position;
-			observed.flickers = authored && authored->flickers;
+			observed.flickers = !observed.carried && authored && authored->flickers;
 			if (observed.flickers && ni->parent) {
 				const auto& parent = ni->parent->world;
 				const auto& rest = parent.translate;
@@ -1969,12 +1966,28 @@ namespace NativeLLF
 		seen.reserve(liveCapacity);
 		if (!preparedCandidates.empty())
 			livePlaced.reserve(liveCapacity);
+		RE::NiPointer<RE::BSLight> firstPerson, thirdPerson;
+#ifndef EXCLUSIVE_SKYRIM_VR
+		const auto* camera = globals::game::playerCamera;
+		if (!globals::game::isVR && globals::game::player && camera && camera->IsInFirstPerson()) {
+			const auto& info = globals::game::player->GetInfoRuntimeData();
+			firstPerson = info.firstPersonLight;
+			thirdPerson = info.thirdPersonLight;
+		}
+#endif
+		const auto* held = firstPerson ? firstPerson->light.get() : nullptr;
 		const LiveCollection liveCollection{ input.get(), previous.get(), visual.get(), frame, reuseOwner, reuse, compatibleVisual,
-			interior, seen, livePlaced, skippedLights, ownerReads, ownerReuses };
+			interior, seen, livePlaced, skippedLights, ownerReads, ownerReuses, held };
 		for (const auto& light : runtimeData.activeShadowLights)
 			CollectLiveLight(liveCollection, light.get());
 		for (const auto& light : runtimeData.activeLights)
 			CollectLiveLight(liveCollection, light.get());
+		if (held && held->parent) {
+			const auto* body = thirdPerson ? thirdPerson->light.get() : nullptr;
+			const auto bodyID = body && !body->GetFlags().any(RE::NiAVObject::Flag::kHidden) ? reinterpret_cast<uintptr_t>(body) : 0;
+			if (Policy::NeedsFirstPersonLight(seen, reinterpret_cast<uintptr_t>(held), bodyID))
+				CollectLiveLight(liveCollection, firstPerson.get());
+		}
 		input->prepared.reserve(preparedCandidates.size());
 		std::unordered_map<uint32_t, AuthoredLight> observedForms;
 		[[maybe_unused]] uint32_t preparedLookups = 0, preparedHandleHits = 0;

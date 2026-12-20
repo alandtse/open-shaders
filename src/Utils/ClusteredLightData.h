@@ -29,9 +29,14 @@ namespace ClusteredLighting
 		uint32_t shadowMapIndex = 0;
 		uint32_t nativeShadow = DX12Native::kNoLightShadow;
 		uint32_t nativeSourceIndex = UINT32_MAX;
+	};
+
+	struct alignas(16) NativeLightData : LightData
+	{
 		float4 nativeSpot{};  // Unit emitter direction; w = cone projection scale squared (-1 forced point).
 	};
-	static_assert(alignof(LightData) == 16 && sizeof(LightData) % 16 == 0);
+	static_assert(alignof(LightData) == 16 && sizeof(LightData) == 96);
+	static_assert(alignof(NativeLightData) == 16 && sizeof(NativeLightData) == 112);
 
 	struct alignas(16) PerFrame
 	{
@@ -68,17 +73,18 @@ namespace ClusteredLighting
 	static_assert(sizeof(PerFrame) == 80,
 		"LightLimitFix::PerFrame layout drifted -- update SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli to match, then update this assert.");
 
-	struct alignas(16) StrictLightDataCB
+	template <class Light>
+	struct alignas(16) StrictLightBuffer
 	{
 		uint NumStrictLights;
 		int RoomIndex;
 		uint ShadowBitMask;
 		uint FirstPerson;
 		float4 WorldEyePosition;  ///< True world-camera eye for FP shadow projection (w unused).
-		LightData StrictLights[kStrictLightCapacity];
+		Light StrictLights[kStrictLightCapacity];
 	};
-	static_assert(alignof(StrictLightDataCB) == 16 && sizeof(StrictLightDataCB) % 16 == 0);
-
-	static_assert(sizeof(LightData) == 112);
+	using StrictLightDataCB = StrictLightBuffer<LightData>;
+	using NativeStrictLightDataCB = StrictLightBuffer<NativeLightData>;
+	static_assert(sizeof(NativeStrictLightDataCB) == 32 + kStrictLightCapacity * sizeof(NativeLightData));
 	static_assert(sizeof(StrictLightDataCB) == 32 + kStrictLightCapacity * sizeof(LightData));
 }

@@ -492,16 +492,18 @@ namespace DX12Native
 			captured.geometry = reinterpret_cast<uintptr_t>(geometry);
 			captured.bones = std::move(bones);
 			captured.validBones = std::move(validBones);
-			if (!dynamicPositions.empty())
-				captured.positions = std::move(dynamicPositions);
-			else {
+			const bool interleaved = dynamicPositions.empty();
+			if (interleaved)
 				captured.positions.resize(count);
-				for (size_t i = 0; i < count; ++i)
-					std::memcpy(captured.positions[i].data(), raw + i * stride, sizeof(captured.positions[i]));
-			}
+			else
+				captured.positions = std::move(dynamicPositions);
 			captured.influences.resize(count);
-			for (size_t i = 0; i < count; ++i)
-				std::memcpy(captured.influences[i].data(), raw + i * stride + offset, captured.influences[i].size());
+			for (size_t i = 0; i < count; ++i) {
+				const auto* vertex = raw + i * stride;
+				if (interleaved)
+					std::memcpy(captured.positions[i].data(), vertex, sizeof(captured.positions[i]));
+				std::memcpy(captured.influences[i].data(), vertex + offset, captured.influences[i].size());
+			}
 			captured.partitions.resize(partitions->numPartitions);
 			for (uint32_t i = 0; i < partitions->numPartitions; ++i) {
 				const auto& part = partitions->partitions[i];

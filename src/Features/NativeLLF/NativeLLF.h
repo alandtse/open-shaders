@@ -36,8 +36,6 @@ namespace NativeLLF
 	/** @brief Reusable scene membership with prepared emitters first. */
 	struct ClusterMembership
 	{
-		std::array<std::shared_ptr<const DX12::Tile>, DX12::kGridCapacity> resident{};
-		std::array<std::shared_ptr<const DX12::Tile>, DX12::kPredictiveCapacity> predictive{};
 		std::vector<DX12Native::WorldClusters::Sphere> envelopes;
 		uint32_t preparedCount = 0;
 		uint32_t scope = 0, cell = 0;
@@ -56,7 +54,7 @@ namespace NativeLLF
 		};
 		std::vector<Slot> slots;
 		std::vector<Source> sources;
-		std::vector<ClusteredLighting::LightData> raster;
+		std::vector<ClusteredLighting::NativeLightData> raster;
 		std::unordered_map<uint64_t, uint32_t> sourceIndices;
 	};
 
@@ -78,7 +76,7 @@ namespace NativeLLF
 		uint64_t groupingPublications = 0;
 		uint64_t backgroundGroupingPublications = 0;
 		bool particleDetectionEnabled = false;
-		std::vector<ClusteredLighting::LightData> raster;
+		std::vector<ClusteredLighting::NativeLightData> raster;
 		std::vector<Source> sources;
 		std::vector<DX12::PreparedLight> shadowLights;
 		std::vector<DX12Native::PackedNativeLight> shadowEmitters;
@@ -104,9 +102,9 @@ namespace NativeLLF
 		/** @brief Records newly created placed lights for native publication. */
 		void ObserveLightCreation(RE::NiLight* light, const RE::TESObjectLIGH& authored);
 		/** @brief Builds the native light record for a placed engine light. */
-		ClusteredLighting::LightData BuildLight(RE::BSLight* source, RE::NiLight* light);
+		ClusteredLighting::NativeLightData BuildLight(RE::BSLight* source, RE::NiLight* light);
 		/** @brief Builds the native light record for first-person or menu geometry. */
-		ClusteredLighting::LightData BuildGeometryLight(RE::BSLight* source, RE::NiLight* light, bool inWorld, bool interior);
+		ClusteredLighting::NativeLightData BuildGeometryLight(RE::BSLight* source, RE::NiLight* light, bool inWorld, bool interior);
 		/** @brief Observes engine lights and schedules native inventory publication. */
 		void ObserveFrame(uint32_t frame);
 		/** @brief Acquires the immutable light inventory for a render frame. */
@@ -133,7 +131,7 @@ namespace NativeLLF
 		struct AsyncState;
 		struct Work;
 		LightInput ObserveLight(RE::BSLight* source, RE::NiLight* light, const std::optional<Policy::AuthoredLight>& authored);
-		static ClusteredLighting::LightData EvaluateLight(const LightInput& input);
+		static ClusteredLighting::NativeLightData EvaluateLight(const LightInput& input);
 		std::shared_ptr<Observation> Observe(RE::ShadowSceneNode& node, uint32_t frame, uint32_t cell,
 			uint32_t scope, const std::shared_ptr<const DX12::Grid>& grid);
 		struct LiveCollection;

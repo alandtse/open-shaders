@@ -25,7 +25,8 @@ namespace ClusteredLighting
 	/** @brief Find the closest room or portal node in a renderable's ancestry. */
 	RE::NiNode* GetParentRoomNode(RE::NiAVObject* object);
 	bool IsWorldGeometry();
-	inline void ClearStrictLightData(StrictLightDataCB& data, bool resetGeometry) noexcept
+	template <class Light>
+	inline void ClearStrictLightData(StrictLightBuffer<Light>& data, bool resetGeometry) noexcept
 	{
 		data.NumStrictLights = 0;
 		data.ShadowBitMask = 0;

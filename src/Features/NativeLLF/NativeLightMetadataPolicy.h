@@ -40,6 +40,19 @@ namespace NativeLLF::Policy
 		return current - lastSeen > kMetadataRetentionFrames;
 	}
 
+	/// A missing portal graph alone is common outside. Only a restricted, placed light waits for room assignment.
+	constexpr bool AwaitingRoom(bool interior, bool carried, bool authoredStrict, bool engineStrict, bool hasRooms) noexcept
+	{
+		return !hasRooms && !carried && (authoredStrict || (interior && engineStrict));
+	}
+
+	/// A first-person pass can see the equipped light before either version enters the world's active lists.
+	template <class Identities>
+	bool NeedsFirstPersonLight(const Identities& seen, uint64_t first, uint64_t third)
+	{
+		return first && !seen.contains(first) && (!third || !seen.contains(third));
+	}
+
 	/// The lodDimmer a light is lit with: a shadow light's zero marks it outside the engine's shadow maps, not a fade.
 	template <class IsShadowLight>
 	inline constexpr float LitLodDimmer(float a_lodDimmer, IsShadowLight&& a_isShadowLight)

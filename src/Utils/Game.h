@@ -270,12 +270,20 @@ namespace Util
 
 	/** @brief Whether the engine is accumulating the first-person view. */
 	bool IsFirstPersonPass();
+	/** @brief Whether the active accumulator is drawing a shadow map. */
+	bool IsShadowMapPass();
 
 	/** @brief Whether the address lies in the game executable's image, as the vtable pointer of a live game object does. */
 	bool InGameImage(std::uintptr_t address);
 
-	/** @brief Whether a queued render pass refers to freed objects: its shader, geometry or shader property lost its game vtable, or the geometry no longer owns that property. */
-	bool IsRenderPassFreed(const RE::BSRenderPass* pass) noexcept;
+	enum class PassCheck : uint8_t
+	{
+		Shader,
+		AttachedGeometry
+	};
+
+	/** @brief Last-resort validation of a shader or of a pass requiring the geometry's own property. */
+	bool IsRenderPassFreed(const RE::BSRenderPass* pass, PassCheck check) noexcept;
 	/** @brief Distance from the first eye to the near side of the geometry's bound; 0 in the first-person view. */
 	float GetPassDistance(const RE::BSGeometry& a_geometry);
 

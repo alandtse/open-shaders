@@ -35,6 +35,8 @@ namespace ParticlePointLights
 		{
 			const uint clusteredLightIndex = LightLimitFix::GetLightIndex(grid.offset + lightIndex);
 			const LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, 0);
+			if (LightLimitFix::IsLightIgnoredWithoutRoom(light))
+				continue;
 
 			if (light.lightFlags & (LightLimitFix::LightFlags::Disabled | LightLimitFix::LightFlags::Lightning))
 				continue;
@@ -45,8 +47,10 @@ namespace ParticlePointLights
 				continue;
 
 			float attenuation = LightLimitFix::GetAttenuation(sqrt(distanceSquared), light, toLight);
+#	if !defined(NATIVE_LLF)
 			[branch] if (applyShadowFootprint && (light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 				attenuation *= LightLimitFix::GetShadowLightFootprint(light.shadowMapIndex, cameraRelativePosition + FrameBuffer::CameraPosAdjust[0].xyz);
+#	endif
 			if (attenuation < EPSILON_DOT_CLAMP)
 				continue;
 

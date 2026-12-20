@@ -54,9 +54,13 @@ struct Light
 	uint4 roomFlags;
 	uint lightFlags;
 	uint shadowMapIndex;
+#if defined(NATIVE_LLF)
 	uint nativeShadow;
 	uint nativeSourceIndex;
 	float4 nativeSpot;
+#else
+	float2 pad0;
+#endif
 };
 
 // ---------------------------------------------------------------------------

@@ -439,6 +439,45 @@ TEST_CASE("Native grouping keeps a carried light out of every group", "[dx12][sh
 	CHECK(grouping.runtimeGroups == Groups{ { 0 }, { 1, 3 }, { 2 } });
 }
 
+TEST_CASE("Native lights retain their portal membership across consolidation and room attachment", "[dx12][native-llf]")
+{
+	using Groups = std::vector<std::vector<size_t>>;
+	using namespace NativeLLF::SpatialPolicy;
+	Signature ready;
+	ready.runtime = { { .runtimeIdentity = 1, .rooms = { 1 } }, { .runtimeIdentity = 2, .rooms = { 0, 0, 0, 1 } },
+		{ .runtimeIdentity = 3, .rooms = { 1 } }, { .runtimeIdentity = 4 } };
+	const auto grouped = BuildTestGrouping(64, 128, { { .referenceID = 5 } }, ready.runtime);
+	CHECK(grouped.preparedRuntime == Groups{ { 3 } });
+	CHECK(grouped.runtimeGroups == Groups{ { 0, 2 }, { 1 } });
+
+	auto attached = ready;
+	attached.frame = ready.frame + 1;
+	attached.runtime.back().rooms[0] = 1;
+	CHECK_FALSE(CanReuseGrouping(ready, attached, DX12Native::kDefaultLightObservationFrames));
+}
+
+TEST_CASE("Native room admission is retried when the engine attaches a room", "[dx12][native-llf]")
+{
+	using NativeLLF::Policy::AwaitingRoom;
+	CHECK(AwaitingRoom(true, false, true, false, false));
+	CHECK(AwaitingRoom(true, false, false, true, false));
+	CHECK_FALSE(AwaitingRoom(true, false, true, true, true));
+	CHECK_FALSE(AwaitingRoom(true, true, false, true, false));
+	CHECK_FALSE(AwaitingRoom(false, false, false, false, false));
+}
+
+TEST_CASE("The equipped torch fills only a missing first-person world light", "[dx12][native-llf]")
+{
+	using NativeLLF::Policy::NeedsFirstPersonLight;
+	std::unordered_set<uint64_t> seen{ 3 };
+	CHECK(NeedsFirstPersonLight(seen, 1, 2));
+	CHECK_FALSE(NeedsFirstPersonLight(seen, 0, 2));
+	seen.insert(2);
+	CHECK_FALSE(NeedsFirstPersonLight(seen, 1, 2));
+	seen.insert(1);
+	CHECK_FALSE(NeedsFirstPersonLight(seen, 1, 0));
+}
+
 TEST_CASE("Parallel grouping preserves transitive membership and prepared anchor boundaries", "[dx12][shadow]")
 {
 	using Groups = std::vector<std::vector<size_t>>;

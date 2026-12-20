@@ -808,10 +808,8 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 		(globals::state->permutationData.ExtraShaderDescriptor &
 			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
 		return nullptr;
-	// Sun shadow passes can outlive their property, so compare its vtable rather than call through it.
-	static const auto lightingVtable = RE::VTABLE_BSLightingShaderProperty[0].address();
 	if (!pass->shaderProperty || pass->shaderProperty != pass->geometry->GetGeometryRuntimeData().shaderProperty.get() ||
-		*reinterpret_cast<const std::uintptr_t*>(pass->shaderProperty) != lightingVtable)
+		!DX12Native::IsLightingProperty(pass->shaderProperty, true))
 		return nullptr;
 	ObserveRigidCasterReady(*pass->geometry, globals::game::graphicsState->GetFrameCount(), pass->shaderProperty);
 	AuditCasterCoverage(*pass->geometry);
@@ -902,7 +900,7 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 	candidate.parentIdentity = reinterpret_cast<uintptr_t>(geometry.parent);
 	candidate.propertyIdentity = reinterpret_cast<uintptr_t>(geometryRuntime.shaderProperty.get());
 	if (reference)
-		candidate.source = DX12::ReadPlacement(*reference);
+		candidate.source = DX12::ReadPlacement(*reference, &geometry);
 	candidate.primaryReceiver = participation.receiver;
 	candidate.shadowCaster = participation.caster;
 	candidate.heldKey = heldKey;

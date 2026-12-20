@@ -1,4 +1,5 @@
 #include "DX12Control.h"
+#include "../LightLimitFix/ShadowCasterManager.h"
 #include "../NativeLLF/NativeLLF.h"
 #include "../NativeLLF/NativeLightingFeature.h"
 #include "DX12NativeScene.h"
@@ -9,6 +10,7 @@
 #include "State.h"
 #include "Utils/DevBenchUx.h"
 #include "Utils/FileSystem.h"
+#include "Utils/Game.h"
 #include "Utils/UI.h"
 
 #include <array>
@@ -277,6 +279,7 @@ void DX12Control::PostPostLoad()
 {
 	if (!IsActive())
 		return;
+	ShadowCasterManager::InstallEngineShadowGuards();
 	Lighting().PostPostLoad();
 	Scene().PostPostLoad();
 }
@@ -357,15 +360,11 @@ void DX12Control::PreShadowMaps()
 
 bool DX12Control::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 {
-	// Native lighting replaces the Light Limit Fix guards that unlink such passes, so the draw dereferences dead memory.
-	using enum RE::BSShaderAccumulator::RENDER_MODE;
-	const auto* accumulator = *globals::game::currentAccumulator.get();
-	if (!pass || !accumulator)
+	if (!pass || !Util::IsShadowMapPass())
 		return false;
-	const auto mode = accumulator->GetRuntimeData().renderMode;
-	if (mode != kShadowMapPlain && mode != kShadowMapClamped && mode != kShadowMapPb && mode != kShadowMapCube)
-		return false;
-	const bool freed = Util::IsRenderPassFreed(pass);
+	if (ShadowCasterManager::EngineShadowResetPending())
+		return true;
+	const bool freed = Util::IsRenderPassFreed(pass, Util::PassCheck::AttachedGeometry);
 	if (freed) {
 		static std::atomic<uint32_t> skipped{ 0 };
 		if (const auto count = skipped.fetch_add(1, std::memory_order_relaxed) + 1; count <= 3 || count % 1000 == 0)
@@ -397,6 +396,8 @@ void DX12Control::OnSceneTransitionReset(bool opening)
 {
 	if (!UsesNativeLLF())
 		return;
+	if (opening)
+		ShadowCasterManager::InvalidateEngineShadowBatches();
 	Lighting().OnSceneTransitionReset(opening);
 	if (IsActive()) {
 		Resources().OnSceneTransitionReset(opening);

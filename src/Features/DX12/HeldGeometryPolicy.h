@@ -36,26 +36,6 @@ namespace DX12Native
 		return key;
 	}
 
-	/** @brief Hashes held geometry keys for bucket selection. */
-	struct HeldGeometryKeyHash
-	{
-		/** @brief Hashes all fields of a held geometry key. */
-		size_t operator()(const HeldGeometryKey& a_key) const noexcept
-		{
-			uint64_t hash = Util::kFnv1a64Basis;
-			Util::AppendFnv1a64LittleEndian(hash, static_cast<uint64_t>(a_key.object));
-			Util::AppendFnv1a64LittleEndian(hash, static_cast<uint64_t>(a_key.name));
-			for (const uint32_t word : a_key.pose)
-				Util::AppendFnv1a64LittleEndian(hash, word);
-			Util::AppendFnv1a64LittleEndian(hash, (uint64_t(a_key.vertexCount) << 32) | a_key.triangleCount);
-			Util::AppendFnv1a64Byte(hash, a_key.participation);
-			for (const auto identity : a_key.sourceIdentities)
-				Util::AppendFnv1a64LittleEndian(hash, static_cast<uint64_t>(identity));
-			Util::AppendFnv1a64LittleEndian(hash, a_key.stride);
-			return static_cast<size_t>(hash);
-		}
-	};
-
 	/** @brief Capture epoch and grid scope that qualifies held keys. */
 	struct HeldGeometryScope
 	{
@@ -80,7 +60,12 @@ namespace DX12Native
 		static constexpr size_t kWays = 4;
 
 		/** @brief Returns the cache set for a key. */
-		[[nodiscard]] static size_t SetOf(const HeldGeometryKey& a_key) noexcept { return HeldGeometryKeyHash{}(a_key) & (kSets - 1); }
+		[[nodiscard]] static size_t SetOf(const HeldGeometryKey& a_key) noexcept
+		{
+			uint64_t hash = Util::kFnv1a64Basis;
+			Util::AppendFnv1a64LittleEndian(hash, a_key.object);
+			return static_cast<size_t>(hash) & (kSets - 1);
+		}
 
 		/** @brief Reports whether a key is held under the scope and optional prepared revision. */
 		[[nodiscard]] bool Holds(const HeldGeometryKey& a_key, const HeldGeometryScope& a_scope, uint64_t preparedRevision = 0)

@@ -412,7 +412,7 @@ bool GetLightCluster(float3 positionWS, uint eyeIndex, out uint lightOffset, out
 
 	float3 viewPosition = FrameBuffer::WorldToView(positionWS, true, eyeIndex);
 	uint clusterIndex = 0;
-	if (!LightLimitFix::GetClusterIndex(FrameBuffer::ViewToUV(viewPosition, true, eyeIndex), viewPosition.z, clusterIndex))
+	if (!LightLimitFix::GetClusterIndex(FrameBuffer::ViewToUV(viewPosition, true, eyeIndex), viewPosition.z, positionWS, eyeIndex, clusterIndex))
 		return false;
 
 	const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
@@ -432,12 +432,14 @@ float GetPointLightIntensity(LightLimitFix::Light light, float3 positionWS, uint
 	if (intensity < ParticleLightIntensityCutoff)
 		return 0.0;
 
+#		if !defined(NATIVE_LLF)
 	[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 	{
 		bool shadowCoverage;
 		float3 worldPositionWS = positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
-		intensity *= LightLimitFix::GetRasterLightShadow(light, worldPositionWS, float2x2(1, 0, 0, 1), 8u, sqrt(light.sizeBias), shadowCoverage);
+		intensity *= LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, float2x2(1, 0, 0, 1), 8u, sqrt(light.sizeBias), shadowCoverage);
 	}
+#		endif
 
 	return intensity;
 }
@@ -541,7 +543,11 @@ void AddPointLighting(float3 positionWS, float3 rasterPosition, uint eyeIndex, P
 			if (light.lightFlags & LightLimitFix::LightFlags::Lightning)
 				continue;
 #		endif
+#		if !defined(NATIVE_LLF)
 			if (LightLimitFix::IsLightIgnored(light))
+#		else
+			if (LightLimitFix::IsLightIgnoredWithoutRoom(light))
+#		endif
 				continue;
 
 			float3 lightDirection;

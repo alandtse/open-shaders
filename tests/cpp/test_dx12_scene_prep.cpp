@@ -11,7 +11,9 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <numbers>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -245,35 +247,94 @@ TEST_CASE("Meshes share a content key only when vertices and indices match", "[d
 	CHECK_FALSE(key(positions, indices) == key(moved, indices));
 }
 
-TEST_CASE("Placement sweep visits every source in bounded slices and wraps", "[dx12][scene-prep]")
+TEST_CASE("Placement sweep resumes across runtime, resident and predictive groups", "[dx12][scene-prep]")
 {
-	const DX12::ReferencePlacement a{ 1, { 1.0f } }, b{ 2, { 2.0f } }, c{ 3, { 3.0f } }, none{};
-	const std::array sources{ a, a, none, b, c };
+	struct Shape
+	{
+		DX12::ReferencePlacement source;
+	};
+	struct Observation
+	{
+		const Shape* shape;
+	};
+	struct Tile
+	{
+		std::vector<const Shape*> shapes;
+	};
+	struct Grid
+	{
+		std::vector<Observation> runtimeShapes;
+		std::array<std::shared_ptr<Tile>, 2> resident;
+		std::array<std::shared_ptr<Tile>, 1> predictiveResident;
+	};
+
+	const Shape a{ { 1, { 1.0f } } }, b{ { 2, { 2.0f } } }, c{ { 3, { 3.0f } } }, none{};
+	Grid grid{};
+	grid.runtimeShapes = { { &a }, { &a } };
+	grid.resident[1] = std::make_shared<Tile>(Tile{ { &none, nullptr, &b } });
+	grid.predictiveResident[0] = std::make_shared<Tile>(Tile{ { &c } });
 	std::vector<uint32_t> visited;
-	size_t cursor = 0;
+	DX12::PlacementCursor cursor;
 	const auto sweep = [&](size_t shapes, size_t visits) {
 		visited.clear();
-		DX12::SweepPlacements(cursor, sources.size(), shapes, visits, [&](size_t i) -> const DX12::ReferencePlacement& { return sources[i]; }, [&](const DX12::ReferencePlacement& placement) { visited.push_back(placement.formID); });
+		DX12::SweepPlacements(cursor, grid, shapes, visits, [&](const DX12::ReferencePlacement& placement) {
+			visited.push_back(placement.formID);
+		});
 	};
 	sweep(64, 64);
 	CHECK(visited == std::vector<uint32_t>{ 1, 2, 3 });
-	cursor = 0;
 	sweep(64, 2);
 	CHECK(visited == std::vector<uint32_t>{ 1, 2 });
 	sweep(64, 2);
 	CHECK(visited == std::vector<uint32_t>{ 3, 1 });
-	cursor = 99;
+	sweep(1, 1);
+	CHECK(visited == std::vector<uint32_t>{ 2 });
+	cursor = { 99, 99 };
 	sweep(2, 64);
 	CHECK(visited == std::vector<uint32_t>{ 1 });
-	DX12::SweepPlacements(cursor, 0, 64, 64, [&](size_t i) -> const DX12::ReferencePlacement& { return sources[i]; }, [](const DX12::ReferencePlacement&) { FAIL("an empty grid has no sources"); });
+	sweep(2, 64);
+	CHECK(visited.empty());
+	grid.resident[1].reset();
+	sweep(64, 64);
+	CHECK(visited == std::vector<uint32_t>{ 3, 1 });
+	grid = {};
+	sweep(64, 64);
+	CHECK(visited.empty());
 }
 
-TEST_CASE("A placement changes with any pose component", "[dx12][scene-prep]")
+TEST_CASE("Placement revalidation tolerates drift without weakening eviction identity", "[dx12][scene-prep]")
 {
 	const DX12::ReferencePlacement captured{ 1, { 1, 2, 3, 4, 5, 6, 7 } };
 	for (size_t i = 0; i < captured.pose.size(); ++i) {
 		auto moved = captured;
-		moved.pose[i] += 1.0f;
+		moved.pose[i] = std::nextafter(moved.pose[i], std::numeric_limits<float>::infinity());
 		CHECK(moved != captured);
+		CHECK(captured.MatchesPose(moved));
+		moved.pose[i] += 1.0f;
+		CHECK_FALSE(captured.MatchesPose(moved));
+		moved.pose[i] = std::numeric_limits<float>::quiet_NaN();
+		CHECK_FALSE(captured.MatchesPose(moved));
 	}
+	auto other = captured;
+	++other.formID;
+	CHECK_FALSE(captured.MatchesPose(other));
+}
+
+TEST_CASE("Switch paths reject inactive, missing and replaced branches", "[dx12][scene-prep]")
+{
+	const DX12::SwitchStep node{ 0, false }, selected{ 1, true };
+	CHECK(node.Matches(2, std::nullopt));
+	CHECK_FALSE(node.Matches(2, 0));
+	CHECK(selected.Matches(2, 1));
+	CHECK_FALSE(selected.Matches(2, 0));
+	CHECK_FALSE(selected.Matches(2, -1));
+	CHECK_FALSE(selected.Matches(1, 1));
+	CHECK_FALSE(selected.Matches(2, std::nullopt));
+
+	const DX12::ReferencePlacement base{ 1, {} };
+	const auto branch = base.WithSwitchPath(std::make_shared<const std::vector<DX12::SwitchStep>>(
+		std::vector{ node, selected }));
+	CHECK(base.MatchesPose(branch));
+	CHECK(base != branch);
+	CHECK(branch == base.WithSwitchPath(branch.switchPath));
 }

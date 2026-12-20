@@ -556,7 +556,7 @@ namespace DX12
 		return false;
 	}
 
-	RuntimeShapePublication ResourceGrid::PublishRuntimeShape(std::shared_ptr<const Shape> shape, uint32_t expectedScope)
+	RuntimeShapePublication ResourceGrid::PublishRuntimeShape(std::shared_ptr<const Shape> shape, const PreparationBounds& bounds, uint32_t expectedScope)
 	{
 		if (!shape || !shape->identity || shape->positions.empty() || shape->indices.empty() ||
 			shape->indices.size() % 3)
@@ -565,15 +565,6 @@ namespace DX12
 		                            uint64_t(shape->indices.size()) * sizeof(uint32_t);
 		if (!shapeBytes || !IsInvertibleTransform3x4(shape->transform))
 			return RuntimeShapePublication::Refused;
-		PreparationBounds bounds;
-		const auto& t = shape->transform;
-		for (const auto& p : shape->positions) {
-			const double x = double(t[0]) * p.x + double(t[1]) * p.y + double(t[2]) * p.z + t[3];
-			const double y = double(t[4]) * p.x + double(t[5]) * p.y + double(t[6]) * p.z + t[7];
-			if (!std::isfinite(x) || !std::isfinite(y))
-				return RuntimeShapePublication::Refused;
-			bounds.Include(x, y);
-		}
 		std::scoped_lock lock(mutex);
 		const auto current = snapshot.load(std::memory_order_acquire);
 		if (!current->requested.front().scope || (expectedScope && current->requested.front().scope != expectedScope))
@@ -748,7 +739,7 @@ namespace DX12
 		return true;
 	}
 
-	void ResourceGrid::EvictPrepared(std::span<const ReferencePlacement> stale)
+	void ResourceGrid::EvictPlacements(std::span<const ReferencePlacement> stale)
 	{
 		if (stale.empty())
 			return;
@@ -780,7 +771,13 @@ namespace DX12
 			}
 			return changed;
 		};
-		const bool residentChanged = evict(next->resident);
+		const auto runtimeRemoved = std::erase_if(next->runtimeShapes, [&](const auto& observed) {
+			if (!isStale(observed.shape))
+				return false;
+			next->runtimeBytes -= observed.bytes;
+			return true;
+		});
+		const bool residentChanged = evict(next->resident) || runtimeRemoved != 0;
 		if (!evict(next->predictiveResident) && !residentChanged)
 			return;
 		if (residentChanged)
@@ -2065,39 +2062,10 @@ void DX12Resources::EvictStalePlacements()
 {
 	ZoneScopedN("DX12::Preparation::EvictStalePlacements");
 	const auto current = grid->Snapshot();
-	size_t total = current->runtimeShapes.size();
-	const auto count = [&](const auto& tiles) {
-		for (const auto& tile : tiles)
-			total += tile ? tile->shapes.size() : 0;
-	};
-	count(current->resident);
-	count(current->predictiveResident);
-	const auto at = [&](size_t index) -> const DX12::ReferencePlacement& {
-		static constexpr DX12::ReferencePlacement none{};
-		if (index < current->runtimeShapes.size()) {
-			const auto& shape = current->runtimeShapes[index].shape;
-			return shape ? shape->source : none;
-		}
-		index -= current->runtimeShapes.size();
-		const auto find = [&](const auto& tiles) -> const DX12::ReferencePlacement* {
-			for (const auto& tile : tiles) {
-				const size_t size = tile ? tile->shapes.size() : 0;
-				if (index < size)
-					return tile->shapes[index] ? &tile->shapes[index]->source : &none;
-				index -= size;
-			}
-			return nullptr;
-		};
-		if (const auto* resident = find(current->resident))
-			return *resident;
-		const auto* predictive = find(current->predictiveResident);
-		return predictive ? *predictive : none;
-	};
 	std::vector<DX12::ReferencePlacement> stale;
-	DX12::SweepPlacements(placementCursor, total, DX12::kPlacementShapesPerFrame, DX12::kPlacementLookupsPerFrame, at,
+	DX12::SweepPlacements(placementCursor, *current, DX12::kPlacementShapesPerFrame, DX12::kPlacementLookupsPerFrame,
 		[&](const DX12::ReferencePlacement& placement) {
-			const auto* reference = RE::TESForm::LookupByID<RE::TESObjectREFR>(placement.formID);
-			if (reference && (reference->IsDisabled() || reference->IsDeleted() || DX12::ReadPlacement(*reference) != placement))
+			if (!DX12::PlacementCurrent(placement))
 				stale.push_back(placement);
 		});
 	if (stale.empty())
@@ -2105,7 +2073,7 @@ void DX12Resources::EvictStalePlacements()
 	for (const auto& observed : current->runtimeShapes)
 		if (observed.shape && std::ranges::contains(stale, observed.shape->source))
 			globals::features::dx12NativeScene().RejectRuntimeGeometry(observed.shape->casterSource.geometry);
-	grid->EvictPrepared(stale);
+	grid->EvictPlacements(stale);
 }
 
 void DX12Resources::PreShadowMaps()

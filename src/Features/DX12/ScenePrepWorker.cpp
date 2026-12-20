@@ -209,18 +209,62 @@ namespace DX12
 
 		using CaptureCache = SceneCaptureMeshCache;
 
+		using SwitchRoute = std::array<SwitchStep, kMaxSceneGraphDepth>;
+
+		size_t ReadChildSlots(RE::NiAVObject* object, RE::NiAVObject*& root, uint32_t limit, SwitchRoute& path) noexcept
+		{
+			// A queued draw can lose its ancestors during detach. Only call node methods from the live root.
+			__try {
+				size_t start = path.size();
+				for (uint32_t depth = 0; depth < limit && object != root; ++depth) {
+					if (!object || !object->parent || object->parentIndex > UINT16_MAX || !start)
+						return path.size();
+					path[--start] = { static_cast<uint16_t>(object->parentIndex), false };
+					object = object->parent;
+				}
+				if (root && object != root)
+					return path.size();
+				root = object;
+				return start;
+			} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+				return path.size();
+			}
+		}
+
+		SwitchPath CaptureSwitchPath(RE::NiAVObject* object, RE::NiAVObject* root, uint32_t limit)
+		{
+			SwitchRoute path;
+			const auto start = ReadChildSlots(object, root, limit, path);
+			size_t end = start;
+			for (size_t i = start; i < path.size(); ++i) {
+				auto* node = root ? root->AsNode() : nullptr;
+				if (!node || path[i].slot >= node->GetChildren().free_idx())
+					return {};
+				if (node->AsSwitchNode()) {
+					path[i].selector = true;
+					end = i + 1;
+				}
+				root = node->GetChildren()[path[i].slot].get();
+			}
+			if (start == end || root != object)
+				return {};
+			return std::make_shared<const std::vector<SwitchStep>>(path.begin() + start, path.begin() + end);
+		}
+
 		template <class Visit>
-		void ForEachDrawnChild(RE::NiNode& a_node, Visit&& a_visit)
+		void ForEachDrawnChild(RE::NiNode& a_node, uint32_t depth, const SwitchPath& path, Visit&& a_visit)
 		{
 			const auto& children = a_node.GetChildren();
 			if (auto* switchNode = a_node.AsSwitchNode()) {
 				const auto active = switchNode->GetSwitchRuntimeData().index;
-				if (active >= 0 && static_cast<size_t>(active) < children.free_idx())
-					a_visit(children[static_cast<uint16_t>(active)].get());
+				if (active >= 0 && static_cast<size_t>(active) < children.free_idx()) {
+					auto* child = children[static_cast<uint16_t>(active)].get();
+					a_visit(child, CaptureSwitchPath(child, nullptr, depth + 1));
+				}
 				return;
 			}
 			for (const auto& child : children)
-				a_visit(child.get());
+				a_visit(child.get(), path);
 		}
 
 		void CaptureAttachedSubtree(
@@ -239,8 +283,8 @@ namespace DX12
 				return;
 			}
 			if (auto* node = a_obj->AsNode()) {
-				ForEachDrawnChild(*node, [&](RE::NiAVObject* a_child) {
-					CaptureAttachedSubtree(a_child, a_ownerFormID, a_nifPath, a_shapeOrdinal, a_depth + 1, a_request, a_cache, a_source);
+				ForEachDrawnChild(*node, a_depth, a_source.switchPath, [&](RE::NiAVObject* a_child, const SwitchPath& path) {
+					CaptureAttachedSubtree(a_child, a_ownerFormID, a_nifPath, a_shapeOrdinal, a_depth + 1, a_request, a_cache, a_source.WithSwitchPath(path));
 				});
 				return;
 			}
@@ -331,6 +375,7 @@ namespace DX12
 			std::shared_ptr<const CachedDecodedMesh> mesh;
 			AffineTransform toModel{};
 			bool primaryReceiver = true, shadowCaster = true;
+			SwitchPath switchPath;
 		};
 
 		struct CachedModelExtraction
@@ -343,6 +388,7 @@ namespace DX12
 				AffineTransform toModel;
 				AlphaBakeMaterial material;
 				bool primaryReceiver, shadowCaster;
+				SwitchPath switchPath;
 			};
 			std::vector<AlphaModelShape> alphaShapes;
 			uint32_t missing = 0;
@@ -352,7 +398,7 @@ namespace DX12
 
 		void WalkDemandModelSubtree(
 			RE::NiAVObject* a_obj, const AffineTransform& a_parentTransform, uint32_t& a_shapeOrdinal,
-			uint32_t a_depth, CachedModelExtraction& a_out)
+			uint32_t a_depth, CachedModelExtraction& a_out, const SwitchPath& a_path = {})
 		{
 			if (!a_obj || a_obj->GetAppCulled())
 				return;
@@ -370,8 +416,8 @@ namespace DX12
 			}
 			const auto currentTransform = ComposeAffine(a_parentTransform, FromNiTransform(a_obj->local));
 			if (auto* node = a_obj->AsNode()) {
-				ForEachDrawnChild(*node, [&](RE::NiAVObject* a_child) {
-					WalkDemandModelSubtree(a_child, currentTransform, a_shapeOrdinal, a_depth + 1, a_out);
+				ForEachDrawnChild(*node, a_depth, a_path, [&](RE::NiAVObject* a_child, const SwitchPath& path) {
+					WalkDemandModelSubtree(a_child, currentTransform, a_shapeOrdinal, a_depth + 1, a_out, path);
 				});
 				return;
 			}
@@ -411,7 +457,7 @@ namespace DX12
 				const auto* first = extracted.rawIndices + extracted.firstIndex;
 				owned->indices.assign(first, first + extracted.indexCount);
 				a_out.bytes += bytes;
-				a_out.alphaShapes.push_back({ ordinal, std::move(owned), currentTransform, std::move(*extracted.alpha), extracted.primaryReceiver, extracted.shadowCaster });
+				a_out.alphaShapes.push_back({ ordinal, std::move(owned), currentTransform, std::move(*extracted.alpha), extracted.primaryReceiver, extracted.shadowCaster, a_path });
 				return;
 			}
 			PreparationMemoryReservation reservation(uint64_t(extracted.vertexCount) * sizeof(float3) +
@@ -430,7 +476,7 @@ namespace DX12
 			mesh->bytes = uint64_t(mesh->positions.size()) * sizeof(float3) +
 			              uint64_t(mesh->indices.size()) * sizeof(uint32_t);
 			a_out.bytes += 128ull + mesh->bytes;
-			a_out.shapes.push_back({ ordinal, std::move(mesh), currentTransform, extracted.primaryReceiver, extracted.shadowCaster });
+			a_out.shapes.push_back({ ordinal, std::move(mesh), currentTransform, extracted.primaryReceiver, extracted.shadowCaster, a_path });
 		}
 
 		struct CaptureVisitContext
@@ -1430,7 +1476,7 @@ namespace DX12
 				PreparationMemoryReservation reservation(sizeof(AlphaBakeInput) * 2u + alpha.material.path.size());
 				if (!reservation)
 					throw PreparationMemoryDeferred{};
-				request.alphaShapes.push_back({ MakeShapeIdentity(placement.refFormID, alpha.ordinal), alpha.mesh, rows, alpha.material, alpha.primaryReceiver, alpha.shadowCaster, placement.source });
+				request.alphaShapes.push_back({ MakeShapeIdentity(placement.refFormID, alpha.ordinal), alpha.mesh, rows, alpha.material, alpha.primaryReceiver, alpha.shadowCaster, placement.source.WithSwitchPath(alpha.switchPath) });
 			}
 			for (const auto& modelShape : extraction->shapes) {
 				const auto worldAffine = ComposeAffine(placement.transform, modelShape.toModel);
@@ -1446,7 +1492,7 @@ namespace DX12
 				EmitShape(
 					MakeShapeIdentity(placement.refFormID, modelShape.ordinal),
 					modelShape.mesh->positions, modelShape.mesh->indices, rows,
-					placement.nifPath, {}, modelShape.primaryReceiver, modelShape.shadowCaster, placement.source);
+					placement.nifPath, {}, modelShape.primaryReceiver, modelShape.shadowCaster, placement.source.WithSwitchPath(modelShape.switchPath));
 			}
 		}
 
@@ -1493,11 +1539,42 @@ namespace DX12
 		}
 	};
 
-	ReferencePlacement ReadPlacement(const RE::TESObjectREFR& reference)
+	ReferencePlacement ReadPlacement(const RE::TESObjectREFR& reference, RE::NiAVObject* geometry)
 	{
 		const auto position = reference.GetPosition();
 		const auto angle = reference.GetAngle();
-		return { reference.GetFormID(), { position.x, position.y, position.z, angle.x, angle.y, angle.z, reference.GetScale() } };
+		ReferencePlacement placement{ reference.GetFormID(), { position.x, position.y, position.z, angle.x, angle.y, angle.z, reference.GetScale() } };
+		if (geometry) {
+			if (auto* root = reference.Get3D())
+				placement.switchPath = CaptureSwitchPath(geometry, root, kMaxSceneGraphDepth);
+		}
+		return placement;
+	}
+
+	bool PlacementCurrent(const ReferencePlacement& placement)
+	{
+		const auto* reference = RE::TESForm::LookupByID<RE::TESObjectREFR>(placement.formID);
+		if (!reference || reference->IsDisabled() || reference->IsDeleted() || !placement.MatchesPose(ReadPlacement(*reference)))
+			return false;
+		if (!placement.switchPath)
+			return true;
+		// Demand-loaded models have no live root until attachment, so an absent root cannot disprove a selection.
+		auto* object = reference->Get3D();
+		if (!object)
+			return true;
+		for (const auto& step : *placement.switchPath) {
+			auto* node = object->AsNode();
+			if (!node)
+				return false;
+			const auto& children = node->GetChildren();
+			auto* selector = node->AsSwitchNode();
+			if (!step.Matches(children.free_idx(), selector ? std::optional{ selector->GetSwitchRuntimeData().index } : std::nullopt))
+				return false;
+			object = children[step.slot].get();
+			if (!object)
+				return false;
+		}
+		return true;
 	}
 
 	ScenePrepWorker::ScenePrepWorker()

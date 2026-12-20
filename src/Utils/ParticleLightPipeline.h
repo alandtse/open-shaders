@@ -142,6 +142,7 @@ namespace ParticleLighting
 		eastl::hash_map<RE::BSGeometry*, ParticleLightReference> particleLightsReferences;
 		eastl::vector<ParticleLightInfo> queuedParticleLights;
 		eastl::vector<ParticleLightInfo> currentParticleLights;
+		eastl::vector<ParticleLightInfo> retiredParticleLights;
 		std::mutex particleLightsQueueMutex;
 
 		std::shared_mutex cachedParticleLightsMutex;

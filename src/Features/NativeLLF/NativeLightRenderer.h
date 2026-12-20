@@ -49,8 +49,8 @@ namespace NativeLLF
 		bool PublishLights(uint32_t frame);
 
 		ClusteredLighting::PerFrame common{ .SunLitHair = 1u, .TexelSizedSunShadows = 1u, .SmoothSunShadowEdges = 1u };
-		ClusteredLighting::StrictLightDataCB geometry{};
-		Util::LastUpload<ClusteredLighting::StrictLightDataCB> uploadedGeometry;
+		ClusteredLighting::NativeStrictLightDataCB geometry{};
+		Util::LastUpload<ClusteredLighting::NativeStrictLightDataCB> uploadedGeometry;
 		DX12Native::NativeClusters clusters;
 		std::unique_ptr<Buffer> lightBuffer, clusterMetadataBuffer;
 		std::unique_ptr<ConstantBuffer> geometryBuffer;

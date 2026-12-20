@@ -387,14 +387,15 @@ namespace ParticleLighting
 
 	void Pipeline::AdvanceFrame()
 	{
-		eastl::vector<ParticleLightInfo> retired;
 		{
 			std::lock_guard<std::mutex> queueLock{ particleLightsQueueMutex };
-			retired.swap(currentParticleLights);
+			retiredParticleLights.swap(currentParticleLights);
 			currentParticleLights.swap(queuedParticleLights);
 			emitterCount.store(static_cast<uint32_t>(currentParticleLights.size()), std::memory_order_relaxed);
 			particleLightsReferences.clear();
 		}
+		// Release scene references outside the producer lock and reuse the storage on the next promotion.
+		retiredParticleLights.clear();
 	}
 
 	void Pipeline::ClearEmitters()

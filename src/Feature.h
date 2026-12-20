@@ -104,9 +104,9 @@ struct Feature
 
 	/** @brief Gets additional shader define key-value pairs for this feature. */
 	virtual std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() { return {}; }
-	/** @brief Returns preprocessor define names this feature adds only to pixel-shader compiles. */
+	/** @brief Declares stable pixel-only define names for the session, independent of load state. */
 	virtual std::vector<std::string_view> GetPixelOnlyShaderDefines() { return {}; }
-	/** @brief Returns the extra disk-cache path suffix for this feature's pixel-shader variant, or empty. */
+	/** @brief Returns the cache suffix for a variant declared by GetPixelOnlyShaderDefines, or empty. */
 	virtual std::string_view GetPixelShaderCacheSuffix(RE::BSShader::Type) { return {}; }
 
 	/**

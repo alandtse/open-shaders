@@ -2,6 +2,7 @@
 
 #include "Features/DX12/DX12Control.h"
 #include "Features/DX12/DX12NativeScene.h"
+#include "Features/DX12/NativeGeometryPolicy.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "NativeLLF.h"
@@ -44,9 +45,9 @@ namespace NativeLLF
 	void LightingRenderer::SetupResources()
 	{
 		const auto desc = D3D11_BUFFER_DESC{
-			sizeof(ClusteredLighting::LightData) * ClusteredLighting::kMaxLights, D3D11_USAGE_DEFAULT,
+			sizeof(ClusteredLighting::NativeLightData) * ClusteredLighting::kMaxLights, D3D11_USAGE_DEFAULT,
 			D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
-			sizeof(ClusteredLighting::LightData)
+			sizeof(ClusteredLighting::NativeLightData)
 		};
 		lightBuffer = std::make_unique<Buffer>(desc, nullptr, "NativeLLF::LightRecords");
 		D3D11_SHADER_RESOURCE_VIEW_DESC view{};
@@ -63,7 +64,7 @@ namespace NativeLLF
 		uploadedRasterRevision = publishedInventoryRevision = 0;
 		publishedFrame = UINT32_MAX;
 		geometryBuffer = std::make_unique<ConstantBuffer>(
-			ConstantBufferDesc<ClusteredLighting::StrictLightDataCB>(), "NativeLLF::GeometryLights");
+			ConstantBufferDesc<ClusteredLighting::NativeStrictLightDataCB>(), "NativeLLF::GeometryLights");
 		uploadedGeometry.Reset();
 		geometryFrame = {};
 	}
@@ -112,7 +113,7 @@ namespace NativeLLF
 			if (uploadEnd > count || first > uploadEnd)
 				return false;
 			if (first < uploadEnd) {
-				constexpr UINT stride = sizeof(ClusteredLighting::LightData);
+				constexpr UINT stride = sizeof(ClusteredLighting::NativeLightData);
 				const D3D11_BOX range{ first * stride, 0, 0, uploadEnd * stride, 1, 1 };
 				globals::d3d::context->UpdateSubresource(lightBuffer->resource.get(), 0, &range,
 					inventory->raster.data() + first, 0, 0);
@@ -188,7 +189,7 @@ namespace NativeLLF
 														  static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
 			if (!reflection) {
 				const auto* property = pass->geometry->GetGeometryRuntimeData().shaderProperty.get();
-				if (property && property->GetRTTI() == globals::rtti::BSLightingShaderPropertyRTTI.get()) {
+				if (DX12Native::IsLightingProperty(property, true)) {
 					visibilityAttemptFrame = frame;
 					globals::features::dx12NativeScene().BindNativeVisibility(frame, true);
 				}
@@ -265,8 +266,8 @@ namespace NativeLLF
 		if (!globals::shaderCache->IsEnabled() || !geometryBuffer)
 			return;
 		const bool newFrame = geometryFrame.IsNewFrame();
-		const auto activeBytes = offsetof(ClusteredLighting::StrictLightDataCB, StrictLights) +
-		                         size_t(geometry.NumStrictLights) * sizeof(ClusteredLighting::LightData);
+		const auto activeBytes = sizeof(geometry) - sizeof(geometry.StrictLights) +
+		                         size_t(geometry.NumStrictLights) * sizeof(ClusteredLighting::NativeLightData);
 		if (newFrame || uploadedGeometry.DiffersPrefix(geometry, activeBytes)) {
 			geometryBuffer->Update(geometry);
 			uploadedGeometry.Record(geometry);

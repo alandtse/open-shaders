@@ -171,3 +171,39 @@ TEST_CASE("Walk accepts a chain whose end is read exactly at the cap", "[llf][pa
 	REQUIRE(Walk(&chain[0], kNext, 50) == Verdict::Clean);
 	REQUIRE(Walk(&chain[0], kNext, 49) == Verdict::CapExceeded);
 }
+
+TEST_CASE("Only unconsumed shadow batches are cleared across frames and scene resets", "[llf][passguard]")
+{
+	PassChainGuard::PendingShadowBatches<2> batches;
+	Node sun, local;
+	int clears = 0;
+	auto clear = [&] { ++clears; return true; };
+
+	REQUIRE(batches.Prepare(&sun, 1, true, clear));
+	REQUIRE(batches.Prepare(&local, 1, true, clear));
+	REQUIRE(batches.Prepare(&local, 1, false, clear));
+	REQUIRE(batches.Prepare(&local, 2, true, clear));
+	REQUIRE(clears == 0);
+	REQUIRE(batches.Prepare(&sun, 2, true, clear));
+	REQUIRE(clears == 1);
+
+	batches.Invalidate();
+	REQUIRE_FALSE(batches.Prepare(&local, 2, false, [] { return false; }));
+	REQUIRE(batches.Prepare(&local, 2, false, clear));
+	REQUIRE(batches.Prepare(&sun, 2, true, clear));
+	REQUIRE(clears == 3);
+	REQUIRE(batches.Prepare(&sun, 2, false, clear));
+	REQUIRE(clears == 3);
+}
+
+TEST_CASE("Abandoned lights cannot exhaust the shadow batch history", "[llf][passguard]")
+{
+	PassChainGuard::PendingShadowBatches<1> batches;
+	Node oldLight, newLight;
+	auto clear = [] { return true; };
+	REQUIRE(batches.Prepare(&oldLight, 1, true, clear));
+	REQUIRE_FALSE(batches.Prepare(&newLight, 1, true, clear));
+	REQUIRE(batches.Prepare(&newLight, 2, true, clear));
+	batches.Invalidate();
+	REQUIRE_FALSE(batches.Prepare(&newLight, 2, false, [] { return false; }));
+}

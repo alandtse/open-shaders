@@ -1123,6 +1123,14 @@ namespace ShadowCasterManager
 			ctx.Rip += 0x16;
 	}
 
+	void InstallShadowSceneHooks()
+	{
+		if (long rc = stl::detour_thunk<Hook_ClearLightArrays>(REL::RelocationID(99704, 106338)))
+			logger::error("[SCM] Failed to install Hook_ClearLightArrays ({})", rc);
+		if (long rc = stl::detour_thunk<Hook_ResetScene>(REL::RelocationID(99741, 106385)))
+			logger::error("[SCM] Hook_ResetScene detour FAILED (DetourTransactionCommit={})", rc);
+	}
+
 	void Install(const Settings& settings)
 	{
 		s_settings = settings;
@@ -1450,21 +1458,7 @@ namespace ShadowCasterManager
 				logger::error("[SCM] Failed to install Hook_QueuedLightList");
 		}
 
-		{
-			// ShadowSceneNode::ClearLightArrays -- bulk shadow-light teardown.
-			// Full detour (not a prologue context hook): the thunk must
-			// bracket the engine's frees to wait out in-flight shadow renders.
-			if (long rc = stl::detour_thunk<Hook_ClearLightArrays>(REL::RelocationID(99704, 106338)))
-				logger::error("[SCM] Failed to install Hook_ClearLightArrays ({})", rc);
-		}
-
-		{
-			// ShadowSceneNode::ResetScene -- the portalGraph setter; the coc-time nuller
-			// (via ResetCellGrid). Exclusive lock so it can't swap portalGraph while the
-			// render-thread AccumulateLight holds it shared (crash#1 TOCTOU).
-			if (long rc = stl::detour_thunk<Hook_ResetScene>(REL::RelocationID(99741, 106385)))
-				logger::error("[SCM] Hook_ResetScene detour FAILED (DetourTransactionCommit={})", rc);
-		}
+		InstallShadowSceneHooks();
 
 		{
 			// ShadowSceneNode::AccumulateLight -- hold s_portalGraphMutex shared across

@@ -139,6 +139,7 @@ float3 ComputeDirectionalLightColor(float3 positionWS, uint eyeIndex)
 }
 
 #if defined(LIGHT_LIMIT_FIX)
+#	if !defined(NATIVE_LLF)
 float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint eyeIndex)
 {
 	float shadow = 1.0f;
@@ -151,6 +152,7 @@ float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint
 	}
 	return shadow;
 }
+#	endif
 
 float ComputeLocalLightAttenuation(float distanceSqr, float3 toLight, float cellRadius, LightLimitFix::Light light)
 {
@@ -197,6 +199,8 @@ float3 AccumulateLocalLightScattering(
 	{
 		uint clusteredLightIndex = LightLimitFix::GetLightIndex(grid.offset + lightIndex);
 		LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
+		if (LightLimitFix::IsLightIgnoredWithoutRoom(light))
+			continue;
 
 		// Lightning is integrated after the shared medium's history filter.
 		if (light.lightFlags & (LightLimitFix::LightFlags::Disabled | LightLimitFix::LightFlags::Lightning))
@@ -211,9 +215,11 @@ float3 AccumulateLocalLightScattering(
 		if (attenuation < 1e-5f)
 			continue;
 
+#	if !defined(NATIVE_LLF)
 		attenuation *= SampleLocalLightShadow(light, positionWS, eyeIndex);
 		if (attenuation < 1e-5f)
 			continue;
+#	endif
 
 		float3 L = toLight * rsqrt(distanceSqr);
 		// Both L and viewDirection point toward a light ahead of the camera for forward scattering.

@@ -192,7 +192,7 @@ namespace DX12
 		/** @brief Merges only compatible immutable prepared tiles, never runtime observations. */
 		void MergePrepared(const Grid& source);
 		/** @brief Accepts an observed static shape within the active grid without caching it on disk. */
-		RuntimeShapePublication PublishRuntimeShape(std::shared_ptr<const Shape> shape, uint32_t expectedScope = 0);
+		RuntimeShapePublication PublishRuntimeShape(std::shared_ptr<const Shape> shape, const PreparationBounds& bounds, uint32_t expectedScope);
 		/** @brief Releases every in-memory tile at scene transition. */
 		void Clear();
 		/** @brief Retires cached tiles from DRAM according to the caller's transition policy. */
@@ -204,8 +204,8 @@ namespace DX12
 		/** @brief Retires runtime observations at loading boundaries while retaining prepared geometry. */
 		void DiscardRuntimeShapes();
 		bool RemoveRuntimeShape(uintptr_t object, uint32_t scope, uint64_t expectedPreparedRevision = 0);
-		/** @brief Drops prepared shapes captured from these placements. */
-		void EvictPrepared(std::span<const ReferencePlacement> stale);
+		/** @brief Drops prepared shapes and untracked runtime copies captured from these placements. */
+		void EvictPlacements(std::span<const ReferencePlacement> stale);
 		/** @brief Retains an immutable render-consumer snapshot. */
 		std::shared_ptr<const Grid> Snapshot() const { return snapshot.load(std::memory_order_acquire); }
 
@@ -259,10 +259,10 @@ struct DX12Resources final : private RE::BSTEventSink<RE::PositionPlayerEvent>, 
 	/** @brief Returns current geometry residency without traversing engine objects. */
 	std::shared_ptr<const DX12::Grid> GetGrid() const { return grid ? grid->Snapshot() : nullptr; }
 	/** @brief Accepts a bounded renderer observation for native geometry. */
-	DX12::RuntimeShapePublication PublishRuntimeShape(std::shared_ptr<const DX12::Shape> shape, uint32_t expectedScope = 0)
+	DX12::RuntimeShapePublication PublishRuntimeShape(std::shared_ptr<const DX12::Shape> shape, const DX12::PreparationBounds& bounds, uint32_t expectedScope)
 	{
 		return runtimePublicationEnabled.load(std::memory_order_acquire) && grid ?
-		           grid->PublishRuntimeShape(std::move(shape), expectedScope) :
+		           grid->PublishRuntimeShape(std::move(shape), bounds, expectedScope) :
 		           DX12::RuntimeShapePublication::Refused;
 	}
 	/** @brief Removes an observed runtime shape from the active grid. */
@@ -380,7 +380,7 @@ private:
 	int64_t alphaRetryAfter = 0;
 	void SuspendPreparation();
 	void EvictStalePlacements();
-	size_t placementCursor = 0;
+	DX12::PlacementCursor placementCursor;
 	uint32_t lastPreparationFrame = UINT32_MAX, lastPreparationCell = 0;
 	bool preparationSuspended = false;
 	bool preparationActive = false;
