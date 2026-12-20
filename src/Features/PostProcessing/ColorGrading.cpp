@@ -315,6 +315,21 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 namespace
 {
 	constexpr float kLutWeightEpsilon = 1e-4f;
+	constexpr int kSDRColorSpace = 0;  // sRGB / BT709 gamut
+	constexpr int kHDRColorSpace = 2;  // BT2020
+	constexpr int kACEScgColorSpace = 5;
+
+	int ColorSpaceIndexForGamut(PostProcessFeature::Gamut gamut)
+	{
+		switch (gamut) {
+		case PostProcessFeature::Gamut::ACEScg:
+			return kACEScgColorSpace;
+		case PostProcessFeature::Gamut::Rec2020:
+			return kHDRColorSpace;
+		default:
+			return kSDRColorSpace;
+		}
+	}
 	const SceneSettingsManager::SettingIdentity kDisplayTransformLutSetting{ "PostProcessing", { "Color Grading and Tone Mapping", "settings" }, "displayTransformLut" };
 	const SceneSettingsManager::SettingIdentity kFinishingLutSetting{ "PostProcessing", { "Color Grading and Tone Mapping", "settings" }, "finishingLut" };
 
@@ -1054,8 +1069,6 @@ void ColorGrading::DrawSettings()
 		auto& hdr = globals::features::hdrDisplay;
 		const bool hdrEnabled = hdr.loaded && hdr.settings.enableHDR;
 
-		constexpr int kHDRColorSpace = 2;  // BT2020
-		constexpr int kSDRColorSpace = 0;  // sRGB / BT709 gamut
 		const int outputColorSpace = hdrEnabled ? kHDRColorSpace : kSDRColorSpace;
 
 		auto& linearLighting = globals::features::linearLighting;
@@ -1212,12 +1225,8 @@ void ColorGrading::UpdateColorSpaceTransforms(bool hdrEnabled, Gamut inputGamut)
 
 	auto& tonemappers = TonemapperInfo::GetTonemappers();
 
-	constexpr int kHDRColorSpace = 2;
-	constexpr int kSDRColorSpace = 0;
-	constexpr int kACEScgColorSpace = 5;
 	constexpr int kXYZColorSpace = 4;
-	const int inputColorSpace = inputGamut == Gamut::ACEScg ? kACEScgColorSpace : inputGamut == Gamut::Rec2020 ? kHDRColorSpace :
-	                                                                                                             kSDRColorSpace;
+	const int inputColorSpace = ColorSpaceIndexForGamut(inputGamut);
 	const int outputColorSpace = hdrEnabled ? kHDRColorSpace : kSDRColorSpace;
 	const int tonemapInputSpace =
 		!settings.enableTonemap ? settings.processColorSpace :
@@ -1532,8 +1541,7 @@ void ColorGrading::UpdateConstantsAndLUT(Gamut inputGamut)
 	};
 
 	const auto& spaces = getAvailableColorSpaces();
-	const bool wideGamutActive = globals::features::linearLighting.IsACEScgActive();
-	const int sceneInputSpace = wideGamutActive ? 5 : 0;
+	const int sceneInputSpace = ColorSpaceIndexForGamut(inputGamut);
 	const int displayOutputSpace = hdrEnabled ? 2 : 0;
 
 	std::array<uint64_t, kMaxExternalLuts * 2> currentExternalVersions = {};
