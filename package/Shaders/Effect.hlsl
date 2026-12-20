@@ -1380,7 +1380,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #			elif defined(MULTBLEND) || defined(MULTBLEND_DECAL)
 			lightColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * Color::FogAlpha(input.FogParam.w)));
 #			else
-			lightColor = Color::EffectLightToGamma(ViewMedium::BlendVanillaFog(Color::EffectLight(lightColor), input.FogParam, input.WorldPosition.xyz, false));
+		lightColor = Color::EffectLightToGamma(ViewMedium::BlendVanillaFog(Color::EffectLight(lightColor), input.FogParam, input.WorldPosition.xyz, false));
 #			endif
 		}
 #		endif
