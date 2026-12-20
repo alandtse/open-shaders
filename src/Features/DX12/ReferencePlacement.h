@@ -73,10 +73,11 @@ namespace DX12
 		const auto start = cursor;
 		const ReferencePlacement* previous = nullptr;
 		for (size_t step = 0; step <= groups; ++step) {
-			const auto* tile = cursor.group == 0 ? nullptr :
+			const auto* tile = cursor.group == 0                    ? nullptr :
 			                   cursor.group <= grid.resident.size() ? grid.resident[cursor.group - 1].get() :
-			                                                         grid.predictiveResident[cursor.group - 1 - grid.resident.size()].get();
-			const size_t count = !cursor.group ? grid.runtimeShapes.size() : tile ? tile->shapes.size() : 0;
+			                                                          grid.predictiveResident[cursor.group - 1 - grid.resident.size()].get();
+			const size_t count = !cursor.group ? grid.runtimeShapes.size() : tile ? tile->shapes.size() :
+			                                                                        0;
 			const size_t end = step == groups ? std::min(start.shape, count) : count;
 			while (cursor.shape < end) {
 				if (!maxShapes)
