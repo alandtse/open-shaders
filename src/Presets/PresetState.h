@@ -23,13 +23,15 @@ namespace PresetState
 	inline constexpr const char* kBootPreferencesVersionKey = "bootPreferencesVersion";
 	inline constexpr int kBootPreferencesVersion = 1;
 	inline constexpr const char* kBaseSettingsCustomizationsKey = "baseSettingsCustomizations";
+	inline constexpr const char* kBaselineOrderVersionKey = "baselineOrderVersion";
+	inline constexpr int kBaselineOrderVersion = 1;
 	inline constexpr const char* kPreferredScenePacksKey = "preferredScenePackIds";
 	inline constexpr const char* kScenePackOrderKey = "scenePackOrder";
 	inline constexpr const char* kUnavailableChoicesKey = "unavailablePresetChoices";
 	inline constexpr std::array kPrivateKeys{
 		"featureSettingsVersion", "normalizedFeatureNames", "baseSettingsCustomizations",
 		"removedLegacyPackIds", "disabledBaselinePackIds", "enabledScenePackIds",
-		"disabledScenePackIds", kPreferredScenePacksKey, kScenePackOrderKey, kUnavailableChoicesKey, "automaticPresets", "lastSharedActivePackId", "lastSharedBaselinePackIds", "baseSettingsOrderCustomized", "baselinePackOrder"
+		"disabledScenePackIds", kPreferredScenePacksKey, kScenePackOrderKey, kUnavailableChoicesKey, "automaticPresets", "lastSharedActivePackId", "lastSharedBaselinePackIds", "baseSettingsOrderCustomized", "baselinePackOrder", kBaselineOrderVersionKey
 	};
 
 	/** @brief Reads explicit boot preferences and drops copied defaults from legacy settings. */

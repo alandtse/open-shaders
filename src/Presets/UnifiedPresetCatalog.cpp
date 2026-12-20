@@ -892,7 +892,7 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 	const auto automaticState = PresetState::DiscoverBaselines(SerializeActiveState(), automaticBaselines, automatic);
 	baselinePackIds = PresetState::ReadIds(automaticState, kBaselinePackIdsKey);
 	DiscoverSceneActivation(automatic, returning);
-	PresetActivation::PrioritizePipelineBaselines(baselinePackOrder, previousOrder, automatic, [&](const auto& id) {
+	PresetActivation::PrioritizePipelineBaselines(preservedState, baselinePackOrder, previousOrder, baselinePackIds, automatic, [&](const auto& id) {
 		if (const auto scene = sceneFootprints.find(id); scene != sceneFootprints.end())
 			return scene->second.contains(kPipelineKey);
 		const auto* pack = FindPack(id);

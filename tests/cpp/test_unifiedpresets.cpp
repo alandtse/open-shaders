@@ -655,8 +655,9 @@ TEST_CASE("Auto Apply prioritizes pipeline Base Settings only within a new group
 {
 	const std::vector<std::string> installed{ "Z Preset", "A Lighting" };
 	const auto discover = [&](const std::vector<std::string>& previous, bool automatic) {
+		nlohmann::json state{ { "baselinePackOrder", previous }, { PresetState::kBaselineOrderVersionKey, PresetState::kBaselineOrderVersion } };
 		auto order = PresetState::RetainBaselineOrder(previous, previous, installed);
-		PresetActivation::PrioritizePipelineBaselines(order, previous, automatic, [](const auto& id) { return id == "Z Preset"; });
+		PresetActivation::PrioritizePipelineBaselines(state, order, previous, installed, automatic, [](const auto& id) { return id == "Z Preset"; });
 		return PresetState::OrderEnabledBaselines(order, installed);
 	};
 	const std::vector<std::string> together{ "A Lighting", "Z Preset" };
@@ -666,6 +667,63 @@ TEST_CASE("Auto Apply prioritizes pipeline Base Settings only within a new group
 	CHECK(discover({ "A Lighting" }, true) == together);
 	CHECK(discover(installed, true) == installed);
 	CHECK(discover(together, true) == together);
+}
+
+TEST_CASE("Upgrading repairs a saved automatic Base Settings order once", "[presets]")
+{
+	const std::vector<std::string> previous{ "Z Preset", "Disabled", "Default Post Processing", "A Lighting" };
+	const std::vector<std::string> enabled{ "Z Preset", "A Lighting" };
+	const auto hasPipeline = [](const auto& id) { return id == "Z Preset" || id == "Y E11"; };
+	nlohmann::json state{ { "baselinePackOrder", previous }, { "disabledBaselinePackIds", { "Disabled" } } };
+	auto order = PresetState::RetainBaselineOrder(previous, enabled, previous);
+
+	SECTION("The upgrade keeps disabled slots and a later single install still wins after a shared settings save")
+	{
+		order.push_back("Later");
+		auto active = enabled;
+		active.push_back("Later");
+		PresetActivation::PrioritizePipelineBaselines(state, order, previous, active, true, hasPipeline);
+		CHECK(order == std::vector<std::string>{ "A Lighting", "Disabled", "Default Post Processing", "Z Preset", "Later" });
+		const auto applied = PresetState::OrderEnabledBaselines(order, active);
+		CHECK(applied == std::vector<std::string>{ "A Lighting", "Z Preset", "Later" });
+		state["baselinePackOrder"] = order;
+		auto restored = PresetState::RestorePrivateState({ { "baselinePackIds", applied } }, state);
+		auto next = PresetState::ReadIds(restored, "baselinePackOrder");
+		PresetActivation::PrioritizePipelineBaselines(restored, next, order, applied, true, hasPipeline);
+		CHECK(next == order);
+	}
+
+	SECTION("A manual order survives while new installs are prioritized together")
+	{
+		state["baseSettingsOrderCustomized"] = true;
+		order.insert(order.end(), { "Y E11", "B Lighting" });
+		PresetActivation::PrioritizePipelineBaselines(state, order, previous, enabled, true, hasPipeline);
+		CHECK(order == std::vector<std::string>{ "Z Preset", "Disabled", "Default Post Processing", "A Lighting", "B Lighting", "Y E11" });
+	}
+
+	SECTION("An enabled Effects 11 preset also wins an old automatic order")
+	{
+		const std::vector<std::string> effects{ "Y E11", "A Lighting" };
+		state["baselinePackOrder"] = effects;
+		order = effects;
+		PresetActivation::PrioritizePipelineBaselines(state, order, effects, effects, true, hasPipeline);
+		CHECK(order == std::vector<std::string>{ "A Lighting", "Y E11" });
+	}
+
+	SECTION("Turning Auto Apply back on does not reorder choices made while it was off")
+	{
+		PresetActivation::PrioritizePipelineBaselines(state, order, previous, enabled, false, hasPipeline);
+		CHECK(order == previous);
+		PresetActivation::PrioritizePipelineBaselines(state, order, previous, enabled, true, hasPipeline);
+		CHECK(order == previous);
+	}
+
+	SECTION("A shared selection without an OS priority list keeps its order")
+	{
+		state.erase("baselinePackOrder");
+		PresetActivation::PrioritizePipelineBaselines(state, order, previous, enabled, true, hasPipeline);
+		CHECK(order == previous);
+	}
 }
 
 TEST_CASE("Automatic scene presets resolve current conflicts in stable order", "[presets]")
