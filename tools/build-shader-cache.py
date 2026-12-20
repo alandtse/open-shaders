@@ -795,7 +795,7 @@ def post_processing_requests(add):
 
     add("PostProcessing/fullscreen.hlsli", "vs_5_0", entry="FullscreenTriangleVS")
     for source in ("copy.ps", "Border/border.cs", "Border/border_clear_mv.cs", "Camera/camera.ps",
-                   "Camera/camera_finish.ps", "LUT/lut.ps", "Vignette/vignette.ps"):
+                   "Camera/camera_finish.ps", "Vignette/vignette.ps"):
         program(source + ".hlsl")
     for direction in ("horizontal", "vertical", "neighbor", "blur"):
         program(f"MotionBlur/motionblur_{direction}pass.cs.hlsl")
