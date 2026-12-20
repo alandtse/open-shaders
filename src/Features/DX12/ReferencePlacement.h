@@ -18,6 +18,8 @@ namespace DX12
 		uint16_t slot;
 		bool selector;
 
+		bool operator==(const SwitchStep&) const = default;
+
 		/** @brief Checks the slot against the current children and, on switches, the active index. */
 		[[nodiscard]] bool Matches(size_t count, std::optional<int32_t> active) const noexcept
 		{
@@ -41,7 +43,11 @@ namespace DX12
 		}
 
 		/** @brief Exact snapshot identity for eviction, independent of movement thresholds. */
-		bool operator==(const ReferencePlacement&) const = default;
+		bool operator==(const ReferencePlacement& other) const
+		{
+			return formID == other.formID && pose == other.pose &&
+			       (switchPath == other.switchPath || (switchPath && other.switchPath && *switchPath == *other.switchPath));
+		}
 
 		/** @brief Ignores pose writeback noise relative to the original capture. */
 		[[nodiscard]] bool MatchesPose(const ReferencePlacement& current) const noexcept
@@ -76,19 +82,27 @@ namespace DX12
 			const auto* tile = cursor.group == 0                    ? nullptr :
 			                   cursor.group <= grid.resident.size() ? grid.resident[cursor.group - 1].get() :
 			                                                          grid.predictiveResident[cursor.group - 1 - grid.resident.size()].get();
-			const size_t count = !cursor.group ? grid.runtimeShapes.size() : tile ? tile->shapes.size() :
-			                                                                        0;
+			const size_t shapes = !cursor.group ? grid.runtimeShapes.size() : tile ? tile->shapes.size() :
+			                                                                         0;
+			const size_t count = shapes + (tile && tile->alphaInputs ? tile->alphaInputs->size() - tile->alphaCursor : 0);
 			const size_t end = step == groups ? std::min(start.shape, count) : count;
 			while (cursor.shape < end) {
 				if (!maxShapes)
 					return;
-				const auto& shape = !cursor.group ? grid.runtimeShapes[cursor.shape].shape : tile->shapes[cursor.shape];
-				if (shape && shape->source.formID && (!previous || shape->source != *previous)) {
+				const ReferencePlacement* source = nullptr;
+				if (cursor.shape < shapes) {
+					const auto& shape = !cursor.group ? grid.runtimeShapes[cursor.shape].shape : tile->shapes[cursor.shape];
+					if (shape)
+						source = &shape->source;
+				} else {
+					source = &(*tile->alphaInputs)[tile->alphaCursor + (cursor.shape - shapes)].source;
+				}
+				if (source && source->formID && (!previous || *source != *previous)) {
 					if (!maxVisits)
 						return;
 					--maxVisits;
-					previous = &shape->source;
-					visit(*previous);
+					previous = source;
+					visit(*source);
 				}
 				--maxShapes;
 				++cursor.shape;

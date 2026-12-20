@@ -260,6 +260,8 @@ TEST_CASE("Placement sweep resumes across runtime, resident and predictive group
 	struct Tile
 	{
 		std::vector<const Shape*> shapes;
+		std::shared_ptr<const std::vector<Shape>> alphaInputs{};
+		size_t alphaCursor = 0;
 	};
 	struct Grid
 	{
@@ -297,6 +299,13 @@ TEST_CASE("Placement sweep resumes across runtime, resident and predictive group
 	grid.resident[1].reset();
 	sweep(64, 64);
 	CHECK(visited == std::vector<uint32_t>{ 3, 1 });
+	grid.predictiveResident[0]->alphaInputs = std::make_shared<const std::vector<Shape>>(std::vector{ a, b });
+	grid.predictiveResident[0]->alphaCursor = 1;
+	cursor = { 3, 0 };
+	sweep(1, 1);
+	CHECK(visited == std::vector<uint32_t>{ 3 });
+	sweep(1, 1);
+	CHECK(visited == std::vector<uint32_t>{ 2 });
 	grid = {};
 	sweep(64, 64);
 	CHECK(visited.empty());
@@ -337,4 +346,7 @@ TEST_CASE("Switch paths reject inactive, missing and replaced branches", "[dx12]
 	CHECK(base.MatchesPose(branch));
 	CHECK(base != branch);
 	CHECK(branch == base.WithSwitchPath(branch.switchPath));
+	CHECK(branch == base.WithSwitchPath(std::make_shared<const std::vector<DX12::SwitchStep>>(*branch.switchPath)));
+	CHECK(branch != base.WithSwitchPath(std::make_shared<const std::vector<DX12::SwitchStep>>(
+						std::vector{ node, DX12::SwitchStep{ 0, true } })));
 }

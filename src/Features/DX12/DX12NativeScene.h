@@ -81,11 +81,11 @@ struct DX12NativeScene final
 		shadowLightScope.store(0, std::memory_order_release);
 		return true;
 	}
-	/** @brief Forgets a drawn shape so its next draw captures it again. */
-	void RejectRuntimeGeometry(uintptr_t object)
+	/** @brief Cancels runtime work for obsolete placements before the grid removes them. */
+	void RejectRuntimePlacements(std::span<const DX12::ReferencePlacement> stale)
 	{
 		if (runtime)
-			runtime->geometryCapture.Reject(object);
+			runtime->geometryCapture.RejectPlacements(stale);
 	}
 	/** @brief Loads native scene settings. */
 	void LoadSettings(json& a_input);

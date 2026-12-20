@@ -125,6 +125,23 @@ namespace DX12Native
 		RejectLocked(object);
 	}
 
+	void RuntimeGeometryCapture::RejectPlacements(std::span<const DX12::ReferencePlacement> stale)
+	{
+		std::scoped_lock lock(mutex);
+		const auto removed = std::erase_if(trackedObjects, [&](const auto& entry) {
+			const auto& tracked = entry.second;
+			if (!tracked.source.formID || !std::ranges::contains(stale, tracked.source))
+				return false;
+			if (pending.contains(tracked.key))
+				canceled.insert(tracked.key);
+			captured.erase(tracked.key);
+			stableObservations.erase(tracked.key);
+			return true;
+		});
+		if (removed)
+			Invalidate();
+	}
+
 	bool RuntimeGeometryCapture::RejectLocked(uintptr_t object) noexcept
 	{
 		const auto it = trackedObjects.find(object);
@@ -189,7 +206,7 @@ namespace DX12Native
 						continue;
 					const auto& shape = *item.shape;
 					const auto object = shape.casterSource.geometry;
-					trackedObjects[object] = { shape.runtimeObjectKey, uint8_t(uint8_t(shape.primaryReceiver) | (uint8_t(shape.shadowCaster) << 1)) };
+					trackedObjects[object] = { shape.runtimeObjectKey, uint8_t(uint8_t(shape.primaryReceiver) | (uint8_t(shape.shadowCaster) << 1)), shape.source };
 					MarkTracked(object);
 				}
 			}
@@ -242,7 +259,7 @@ namespace DX12Native
 			try {
 				if (const auto& record = captured.try_emplace(objectKey).first->second; record.identity == id && record.preparedRevision)
 					covering = record.covering;
-				trackedObjects[uintptr_t(candidate.objectIdentity)] = { objectKey, participation };
+				trackedObjects[uintptr_t(candidate.objectIdentity)] = { objectKey, participation, candidate.source };
 				MarkTracked(uintptr_t(candidate.objectIdentity));
 				pending.insert(objectKey);
 			} catch (...) {

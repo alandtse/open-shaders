@@ -231,7 +231,7 @@ namespace DX12Native
 					deferredRevision = a_state->inputs->geometryRevision;
 				completed = acceleration.GetScene();
 				failure = acceleration.Failure();
-				needsAdvance = (a_state->inputs && !completed) || acceleration.HasPendingBuilds();
+				needsAdvance = (a_state->inputs && !a_state->inputs->geometry.empty() && !completed) || acceleration.HasPendingBuilds();
 				for (const auto& build : acceleration.builds) {
 					if (build.fence && build.fence != UINT64_MAX && (!waitValue || build.fence < waitValue))
 						waitValue = build.fence;
@@ -262,6 +262,8 @@ namespace DX12Native
 				a_state->failure = std::move(failure);
 				a_state->published.store(nullptr, std::memory_order_release);
 				logger::error("DX12 acceleration task failed: {}", a_state->failure);
+			} else if (a_state->inputs && a_state->inputs->geometry.empty()) {
+				a_state->published.store(nullptr, std::memory_order_release);
 			} else if (completed && completed != a_state->published.load(std::memory_order_acquire)) {
 				a_state->published.store(std::move(completed), std::memory_order_release);
 				a_state->scheduler->RecordPublication(DX12::TaskLane::Acceleration);

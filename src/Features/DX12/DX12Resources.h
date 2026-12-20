@@ -146,6 +146,12 @@ namespace DX12
 		std::vector<RuntimeShape> runtimeShapes;
 		uint64_t runtimeBytes = 0;
 		std::shared_ptr<const PreparedGeometryIndex> preparedGeometry;
+
+		/** @brief A consolidated cell may only be replaced by another complete capture. */
+		[[nodiscard]] bool NeedsWholeCellRefresh() const noexcept
+		{
+			return wholeCell && resident.front() && resident.front()->state == Tile::State::Requested;
+		}
 	};
 
 	/** @brief Reports whether a drawn shape's world bound can fall in any requested tile. */

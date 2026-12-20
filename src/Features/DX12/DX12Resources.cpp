@@ -328,7 +328,7 @@ namespace DX12
 		std::scoped_lock lock(mutex);
 		const auto current = snapshot.load(std::memory_order_acquire);
 		const auto center = current->requested.front();
-		if (!center.scope || current->wholeCell)
+		if (!center.scope || (current->wholeCell && !(wholeInterior && current->NeedsWholeCellRefresh())))
 			return std::nullopt;
 
 		if (wholeInterior) {
@@ -470,6 +470,8 @@ namespace DX12
 				tile->state = Tile::State::Incomplete;
 			}
 		}
+		if (current->wholeCell && !consolidate)
+			return false;
 		auto next = std::make_shared<Grid>(*current);
 		if (publication.memoryDeferred) {
 			recentTiles.clear();
@@ -746,21 +748,40 @@ namespace DX12
 		std::scoped_lock lock(mutex);
 		auto next = std::make_shared<Grid>(*snapshot.load(std::memory_order_acquire));
 		const auto isStale = [&](const auto& shape) { return shape && shape->source.formID && std::ranges::contains(stale, shape->source); };
+		const auto hasStaleAlpha = [&](const Tile& tile) {
+			return tile.alphaInputs && std::ranges::any_of(std::span{ *tile.alphaInputs }.subspan(tile.alphaCursor),
+										   [&](const auto& input) { return std::ranges::contains(stale, input.source); });
+		};
+		std::erase_if(recentTiles, [&](const auto& tile) {
+			return tile && (std::ranges::any_of(tile->shapes, isStale) || hasStaleAlpha(*tile));
+		});
 		const auto evict = [&](auto& tiles) {
 			bool changed = false;
 			for (auto& tile : tiles) {
-				if (!tile || std::ranges::none_of(tile->shapes, isStale))
+				if (!tile)
+					continue;
+				bool refresh = hasStaleAlpha(*tile);
+				if (!refresh && std::ranges::none_of(tile->shapes, isStale))
 					continue;
 				auto kept = std::make_shared<Tile>(*tile);
 				std::erase_if(kept->shapes, [&](const auto& shape) {
 					if (!isStale(shape))
 						return false;
+					refresh |= shape->alphaBaked || bool(shape->source.switchPath);
 					kept->bytes -= std::min(kept->bytes, uint64_t(shape->positions.size()) * sizeof(float3) +
 															 uint64_t(shape->indices.size()) * sizeof(uint32_t));
 					kept->eligibleShapes -= std::min(kept->eligibleShapes, 1u);
 					return true;
 				});
-				if (kept->shapes.empty() && kept->lights.empty() && !kept->alphaInputs) {
+				if (refresh) {
+					kept->alphaInputs.reset();
+					kept->alphaCursor = 0;
+					kept->alphaStats = {};
+					kept->state = Tile::State::Requested;
+					kept->preparationAttempts = 0;
+					kept->retryAfterQpc = 0;
+					kept->failureReason.clear();
+				} else if (kept->shapes.empty() && kept->lights.empty() && !kept->alphaInputs) {
 					if (kept->state == Tile::State::Ready)
 						kept->state = Tile::State::Empty;
 					else if (kept->state == Tile::State::ReadyPartial)
@@ -1650,7 +1671,8 @@ DX12Resources::CaptureSelection DX12Resources::SelectCaptureRequest(DX12::Resour
 {
 	CaptureSelection selection;
 	const auto before = target.Snapshot();
-	bool requestWhole = settings.ConsolidateInterior && !world && !before->wholeCell && inFlight.empty() && cell && cell->IsAttached();
+	bool requestWhole = settings.ConsolidateInterior && !world && (!before->wholeCell || before->NeedsWholeCellRefresh()) &&
+	                    inFlight.empty() && cell && cell->IsAttached();
 	if (requestWhole && attemptScope == scope) {
 		requestWhole = !retry.deadline || !Util::QpcDeadlinePending(Util::GetQpcTicks(), retry.deadline);
 		if (requestWhole && (retry.cpuBlocked || retry.gpuBlocked)) {
@@ -2070,9 +2092,9 @@ void DX12Resources::EvictStalePlacements()
 		});
 	if (stale.empty())
 		return;
-	for (const auto& observed : current->runtimeShapes)
-		if (observed.shape && std::ranges::contains(stale, observed.shape->source))
-			globals::features::dx12NativeScene().RejectRuntimeGeometry(observed.shape->casterSource.geometry);
+	for (const auto& placement : stale)
+		InvalidateCapturedReference(placement.formID);
+	globals::features::dx12NativeScene().RejectRuntimePlacements(stale);
 	grid->EvictPlacements(stale);
 }
 

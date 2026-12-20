@@ -10,6 +10,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -54,6 +55,8 @@ namespace DX12Native
 		void Flush();
 		/** @brief Forgets a tracked object so a future observation captures it again. */
 		void Reject(uintptr_t object);
+		/** @brief Invalidates captured and pending work for the exact snapshots removed by the grid. */
+		void RejectPlacements(std::span<const DX12::ReferencePlacement> stale);
 		/** @brief Clears all captured geometry and pending work. */
 		void Reset();
 
@@ -100,6 +103,7 @@ namespace DX12Native
 		{
 			uint64_t key;
 			uint8_t participation;
+			DX12::ReferencePlacement source;
 		};
 		std::unordered_map<uintptr_t, TrackedObject> trackedObjects;
 		std::array<std::atomic<uint64_t>, 64> trackedFilter{};
