@@ -33,10 +33,7 @@ namespace ScreenSpacePhysicalParticles
 
 	bool ParticlePointLights::Active() const noexcept
 	{
-		if (!ClusteredLighting::IsActive())
-			return false;
-		const auto views = ClusteredLighting::GetActiveClusterViews();
-		return views[0] && views[1] && views[2];
+		return ClusteredLighting::HasActiveLightData(ClusteredLighting::GetActiveClusterViews());
 	}
 
 	void ParticlePointLights::ClearShaderCache()

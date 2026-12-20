@@ -921,7 +921,7 @@ void ExponentialHeightFog::Prepass()
 	auto* directionalShadowMap = globals::deferred ? globals::deferred->GetDirectionalShadowMap() : nullptr;
 	auto& lightLimitFix = globals::features::lightLimitFix;
 	auto localLightSrvs = ClusteredLighting::GetActiveClusterViews();
-	const bool hasLocalLightData = ClusteredLighting::IsActive() && localLightSrvs[0] && localLightSrvs[1] && localLightSrvs[2];
+	const bool hasLocalLightData = ClusteredLighting::HasActiveLightData(localLightSrvs);
 	if (!hasLocalLightData)
 		localLightSrvs = {};
 	const bool hasLocalShadowData = hasLocalLightData && ClusteredLighting::BindActiveVolumeShadowResourcesCS();

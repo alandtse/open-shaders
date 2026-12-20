@@ -25,6 +25,14 @@ std::array<ID3D11ShaderResourceView*, 3> ClusteredLighting::GetActiveClusterView
 	return globals::features::lightLimitFix.GetClusterViews();
 }
 
+bool ClusteredLighting::HasActiveLightData(const std::array<ID3D11ShaderResourceView*, 3>& views)
+{
+	if (!views[0] || !IsActive())
+		return false;
+	return (views[1] && views[2]) ||
+	       (globals::features::dx12Control.UsesNativeLLF() && !NativeLLF::GetRenderer().GetCommonBufferData().ClusterSize[0]);
+}
+
 void ClusteredLighting::AppendShaderDefines(std::vector<std::pair<const char*, const char*>>& defines)
 {
 	if (IsActive())
