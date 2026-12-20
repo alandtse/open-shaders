@@ -161,7 +161,7 @@ half3 LoadSurfaceRadiance(uint2 pixCoord, float2 texCoord)
 		// curr_normal = ViewToWorldVector(curr_normal, FrameBuffer::CameraViewInverse[eyeIndex]);
 		float3 curr_pos = ScreenToViewPositionEyeLocal(screen_pos, curr_depth, eyeIndex);
 		curr_pos = ViewToWorldPosition(curr_pos, FrameBuffer::CameraViewInverse[eyeIndex]);
-#	if defined(GI) && defined(TEMPORAL_DENOISER)
+#	ifdef TEMPORAL_DENOISER
 		// Camera turns move stationary surfaces on screen without invalidating their reprojected lighting.
 		bool valid;
 		float2 cameraPrevUV = Temporal::PreviousFrameUV(curr_pos, eyeIndex, valid);
