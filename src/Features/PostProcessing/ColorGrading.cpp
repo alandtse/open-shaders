@@ -1906,7 +1906,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 		}
 
 		entry.texture = eastl::make_unique<Texture3D>(reinterpret_cast<ID3D11Texture3D*>(rawResource));
-		Util::SetResourceName(entry.texture->resource.get(), std::format("ColorGrading::LUT3D::{}", normalized).c_str());
+		Util::SetResourceName(entry.texture->resource.get(), "ColorGrading::LUT3D::%s", normalized.c_str());
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		srvDesc.Format = DirectX::MakeLinear(entry.texture->desc.Format);
@@ -1914,7 +1914,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 		srvDesc.Texture3D.MostDetailedMip = 0;
 		srvDesc.Texture3D.MipLevels = 1;
 		entry.texture->CreateSRV(srvDesc);
-		Util::SetResourceName(entry.texture->srv.get(), std::format("ColorGrading::LUT3D::{} SRV", normalized).c_str());
+		Util::SetResourceName(entry.texture->srv.get(), "ColorGrading::LUT3D::%s SRV", normalized.c_str());
 
 		entry.width = static_cast<uint32_t>(srcMeta.width);
 		entry.height = static_cast<uint32_t>(srcMeta.height);
@@ -1998,7 +1998,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 		}
 
 		entry.texture = eastl::make_unique<Texture3D>(rawTex);
-		Util::SetResourceName(entry.texture->resource.get(), std::format("ColorGrading::LUT2DAs3D::{}", normalized).c_str());
+		Util::SetResourceName(entry.texture->resource.get(), "ColorGrading::LUT2DAs3D::%s", normalized.c_str());
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		srvDesc.Format = kVolumeFormat;
@@ -2006,7 +2006,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 		srvDesc.Texture3D.MostDetailedMip = 0;
 		srvDesc.Texture3D.MipLevels = 1;
 		entry.texture->CreateSRV(srvDesc);
-		Util::SetResourceName(entry.texture->srv.get(), std::format("ColorGrading::LUT2DAs3D::{} SRV", normalized).c_str());
+		Util::SetResourceName(entry.texture->srv.get(), "ColorGrading::LUT2DAs3D::%s SRV", normalized.c_str());
 
 		entry.width = dimX;
 		entry.height = dimY;
