@@ -946,16 +946,6 @@ void ScreenSpaceGI::DrawSSGI()
 
 	const bool runILPath = IsGIActive();
 
-	// Full-profile resources stay allocated with GI off, so the composite keeps
-	// sampling these UAVs even though DrawSSGI no longer writes them -- without
-	// this they freeze on the last lit frame instead of reading as AO-only.
-	if (HasGIResources() && !runILPath) {
-		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
-		context->ClearUnorderedAccessViewFloat(texIlY[outputIlIdx]->uav.get(), clr);
-		context->ClearUnorderedAccessViewFloat(texIlCoCg[outputIlIdx]->uav.get(), clr);
-		context->ClearUnorderedAccessViewFloat(texGiSpecular[outputAoIdx]->uav.get(), clr);
-	}
-
 	CS_GPU_PASS("ScreenSpaceGI::SSGI");
 
 	static uint lastFrameAoTexIdx = 0;
@@ -1274,6 +1264,15 @@ void ScreenSpaceGI::DrawSSGI()
 
 	// cleanup
 	resetViews();
+
+	// Full-profile resources stay allocated with GI off, so the composite keeps sampling the published
+	// buffers; clear the ones published this frame or they freeze on the last lit frame.
+	if (HasGIResources() && !runILPath) {
+		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
+		context->ClearUnorderedAccessViewFloat(texIlY[outputIlIdx]->uav.get(), clr);
+		context->ClearUnorderedAccessViewFloat(texIlCoCg[outputIlIdx]->uav.get(), clr);
+		context->ClearUnorderedAccessViewFloat(texGiSpecular[outputAoIdx]->uav.get(), clr);
+	}
 
 	samplers.fill(nullptr);
 	cb = nullptr;
