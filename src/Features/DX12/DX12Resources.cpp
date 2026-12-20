@@ -9,6 +9,7 @@
 #include "DX12Control.h"
 #include "DX12NativeScene.h"
 #include "DX12TaskScheduler.h"
+#include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "Menu/ThemeManager.h"
@@ -1162,6 +1163,8 @@ RE::BSEventNotifyControl DX12Resources::ProcessEvent(const RE::TESObjectLoadedEv
 	RE::BSTEventSource<RE::TESObjectLoadedEvent>*)
 {
 	if (event) {
+		if (!event->loaded)
+			ShadowCasterManager::InvalidateEngineShadowBatches();
 		DX12::WorkloadBudget().InvalidateObservations();
 		InvalidateCapturedReference(event->formID);
 	}
@@ -1172,6 +1175,7 @@ RE::BSEventNotifyControl DX12Resources::ProcessEvent(const RE::TESFormDeleteEven
 	RE::BSTEventSource<RE::TESFormDeleteEvent>*)
 {
 	if (event) {
+		ShadowCasterManager::InvalidateEngineShadowBatches();
 		DX12::WorkloadBudget().InvalidateObservations();
 		InvalidateCapturedReference(event->formID);
 	}
