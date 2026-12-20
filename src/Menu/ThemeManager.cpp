@@ -9,6 +9,7 @@
 #include "IconsFontAwesome5.h"
 #include "IconsGameIcons.h"
 #include "IconsTabler.h"
+#include "Utils/PathKey.h"
 
 #include <algorithm>
 #include <array>
