@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +10,84 @@
 /// refused before the engine's walk of it never returns.
 namespace PassChainGuard
 {
+	/// A scene reset drains existing readers without making the engine wait to enter a draw.
+	class ShadowSceneGate
+	{
+		std::atomic<bool> resetting{ false };
+		std::atomic<uint32_t> readers{ 0 };
+
+	public:
+		/// Counts a live reader until the end of the engine call, including nested calls.
+		class Reader
+		{
+			ShadowSceneGate& gate;
+			bool admitted = false;
+
+		public:
+			explicit Reader(ShadowSceneGate& owner) : gate(owner)
+			{
+				if (gate.resetting.load())
+					return;
+				gate.readers.fetch_add(1);
+				admitted = !gate.resetting.load();
+				if (!admitted)
+					gate.Release();
+			}
+			Reader(const Reader&) = delete;
+			Reader& operator=(const Reader&) = delete;
+			~Reader()
+			{
+				if (admitted)
+					gate.Release();
+			}
+			explicit operator bool() const { return admitted; }
+		};
+
+		/// The caller serializes scene writers with the portal graph mutex.
+		class Reset
+		{
+			ShadowSceneGate& gate;
+
+		public:
+			explicit Reset(ShadowSceneGate& owner) : gate(owner)
+			{
+				gate.resetting.store(true);
+				while (const auto count = gate.readers.load())
+					gate.readers.wait(count);
+			}
+			Reset(const Reset&) = delete;
+			Reset& operator=(const Reset&) = delete;
+			~Reset() { gate.resetting.store(false); }
+		};
+
+		/// Reports in-flight engine calls to the light teardown hook.
+		bool Busy() const { return readers.load() != 0; }
+
+	private:
+		void Release()
+		{
+			if (readers.fetch_sub(1) == 1 && resetting.load())
+				readers.notify_one();
+		}
+	};
+
+	struct ShadowBatch
+	{
+		bool ready = false;
+		uint32_t slots = 1;
+
+		/// The engine loops on the cursor even when a light was skipped.
+		template <class Render>
+		void RenderOrSkip(uint32_t& index, Render&& render) const
+		{
+			const auto before = index;
+			if (ready)
+				render();
+			if (index <= before)
+				index = slots > UINT32_MAX - before ? UINT32_MAX : before + slots;
+		}
+	};
+
 	/// Tracks unconsumed shadow batches by identity only. A retired light must never be dereferenced.
 	template <std::size_t Capacity>
 	class PendingShadowBatches
@@ -18,6 +97,7 @@ namespace PassChainGuard
 			const void* light;
 			uint32_t frame;
 			bool stale;
+			uint32_t slots = 0;  ///< Zero until the engine finishes building the batch.
 		};
 		std::array<Entry, Capacity> entries{};
 		std::size_t count = 0;
@@ -36,35 +116,63 @@ namespace PassChainGuard
 				entries[i].stale = true;
 		}
 
-		/// Only a fresh accumulation supplies a live light through which a stale queue may be cleared.
-		template <class Clear>
-		bool Prepare(const void* light, uint32_t frame, bool accumulating, Clear&& clear)
+		/// Capture the actual engine stride while the accumulation arguments are live.
+		void CompleteAccumulation(const void* light, uint32_t frame, uint32_t start, uint32_t end)
+		{
+			for (std::size_t i = 0; i < count; ++i) {
+				auto& entry = entries[i];
+				if (entry.light == light && entry.frame == frame) {
+					entry.slots = end > start ? end - start : 1;
+					return;
+				}
+			}
+		}
+
+		/// Consume a current batch or retire it without accessing the light.
+		ShadowBatch TakeForRender(const void* light, uint32_t frame, bool sceneReady)
 		{
 			for (std::size_t i = 0; i < count; ++i) {
 				auto& entry = entries[i];
 				if (entry.light != light)
 					continue;
-				if (entry.stale || entry.frame != frame) {
-					if (!accumulating || !clear())
-						return false;
-					entry = { light, frame, false };
-					return true;
+				if (!entry.slots) {
+					entry.stale = true;
+					return {};
 				}
-				if (accumulating)
+				const ShadowBatch batch{ sceneReady && !entry.stale && entry.frame == frame, entry.slots };
+				if (batch.ready)
+					entry = entries[--count];
+				else
+					entry.stale = true;
+				return batch;
+			}
+			return {};
+		}
+
+		/// Only a fresh accumulation supplies a live light through which a stale queue may be cleared.
+		template <class Clear>
+		bool PrepareAccumulation(const void* light, uint32_t frame, Clear&& clear)
+		{
+			for (std::size_t i = 0; i < count; ++i) {
+				auto& entry = entries[i];
+				if (entry.light != light)
+					continue;
+				if (!entry.slots || (!entry.stale && entry.frame == frame) || !clear())
 					return false;
-				entry = entries[--count];
+				entry = { light, frame, false };
 				return true;
 			}
-			if (!accumulating)
-				return false;
 			if (abandoned[Bucket(light)] && !clear())
 				return false;
 			if (count == Capacity) {
-				auto* oldest = &entries.front();
-				for (auto& entry : entries)
-					if (entry.stale || (!oldest->stale && frame - entry.frame > frame - oldest->frame))
+				Entry* oldest = nullptr;
+				for (auto& entry : entries) {
+					if (!entry.slots || (!entry.stale && entry.frame == frame))
+						continue;
+					if (!oldest || entry.stale || (!oldest->stale && frame - entry.frame > frame - oldest->frame))
 						oldest = &entry;
-				if (!oldest->stale && oldest->frame == frame)
+				}
+				if (!oldest)
 					return false;
 				// A collision only forces an extra clear when a live light next accumulates.
 				abandoned.set(Bucket(oldest->light));

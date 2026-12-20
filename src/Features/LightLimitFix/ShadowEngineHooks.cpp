@@ -897,7 +897,7 @@ namespace ShadowCasterManager
 				s_teardownWaiting.store(true, std::memory_order_release);
 				s_pendingSessionReset.store(true, std::memory_order_release);
 				const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-				while (s_shadowFlushReaders.load(std::memory_order_acquire) > 0) {
+				while (s_shadowFlushReaders.load(std::memory_order_acquire) > 0 || s_engineShadowScene.Busy()) {
 					if (std::chrono::steady_clock::now() > deadline) {
 						logger::warn("[SCM] ClearLightArrays proceeding with a shadow render still in flight (reader wait timed out)");
 						break;
@@ -941,6 +941,7 @@ namespace ShadowCasterManager
 		static void thunk(RE::ShadowSceneNode* a_ssn, RE::BSPortalGraph* a_graph)
 		{
 			std::unique_lock lock(s_portalGraphMutex);
+			PassChainGuard::ShadowSceneGate::Reset reset(s_engineShadowScene);
 			func(a_ssn, a_graph);
 			// Cell-grid shift: freed caster geometry can have its address recycled
 			// by the new cell, aliasing s_casterMobility's stale identity onto it.

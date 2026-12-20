@@ -457,40 +457,33 @@ namespace ShadowCasterManager
 
 	namespace
 	{
-		struct EngineShadowScope
+		std::mutex s_batchMutex;
+		PassChainGuard::PendingShadowBatches<kRenderFrameHistoryCap> s_pendingBatches;
+
+		bool PrepareEngineAccumulation(RE::BSShadowLight* light, uint32_t frame)
 		{
-			std::shared_lock<std::shared_mutex> scene{ s_portalGraphMutex, std::try_to_lock };
-
-			EngineShadowScope() { s_shadowFlushReaders.fetch_add(1, std::memory_order_acq_rel); }
-			~EngineShadowScope() { s_shadowFlushReaders.fetch_sub(1, std::memory_order_acq_rel); }
-
-			bool Prepare(RE::BSShadowLight* light, bool accumulating) const
-			{
-				if (!scene.owns_lock())
-					return false;
-				static std::mutex mutex;
-				static PassChainGuard::PendingShadowBatches<kRenderFrameHistoryCap> pending;
-				std::scoped_lock lock(mutex);
-				if (s_teardownWaiting.load(std::memory_order_acquire))
-					return false;
-				if (accumulating) {
-					const bool reset = s_pendingSessionReset.exchange(false, std::memory_order_acq_rel);
-					if (s_pendingCellReset.exchange(false, std::memory_order_acq_rel) || reset)
-						pending.Invalidate();
-				} else if (EngineShadowResetPending())
-					return false;
-				return pending.Prepare(light, CurrentFrame(), accumulating, [light] { return ClearStaleAccumulatedPasses(light); });
-			}
-		};
+			std::scoped_lock lock(s_batchMutex);
+			if (s_teardownWaiting.load(std::memory_order_acquire) || IsPortalGraphTransitioning())
+				return false;
+			const bool reset = s_pendingSessionReset.exchange(false, std::memory_order_acq_rel);
+			if (s_pendingCellReset.exchange(false, std::memory_order_acq_rel) || reset)
+				s_pendingBatches.Invalidate();
+			return s_pendingBatches.PrepareAccumulation(light, frame, [light] { return ClearStaleAccumulatedPasses(light); });
+		}
 
 		template <class Light>
 		struct Hook_EngineShadowAccumulate
 		{
 			static void thunk(Light* light, uint32_t& count, uint32_t channel, RE::NiAVObject* scene, uint8_t vrFlag)
 			{
-				EngineShadowScope scope;
-				if (scope.Prepare(light, true))
-					func(light, count, channel, scene, vrFlag);
+				PassChainGuard::ShadowSceneGate::Reader reader(s_engineShadowScene);
+				const auto frame = CurrentFrame();
+				if (!reader || !PrepareEngineAccumulation(light, frame))
+					return;
+				const auto before = count;
+				func(light, count, channel, scene, vrFlag);
+				std::scoped_lock lock(s_batchMutex);
+				s_pendingBatches.CompleteAccumulation(light, frame, before, count);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -500,9 +493,13 @@ namespace ShadowCasterManager
 		{
 			static void thunk(Light* light, uint32_t& index)
 			{
-				EngineShadowScope scope;
-				if (scope.Prepare(light, false))
-					func(light, index);
+				PassChainGuard::ShadowSceneGate::Reader reader(s_engineShadowScene);
+				PassChainGuard::ShadowBatch batch;
+				{
+					std::scoped_lock lock(s_batchMutex);
+					batch = s_pendingBatches.TakeForRender(light, CurrentFrame(), reader && !EngineShadowResetPending());
+				}
+				batch.RenderOrSkip(index, [&] { func(light, index); });
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};

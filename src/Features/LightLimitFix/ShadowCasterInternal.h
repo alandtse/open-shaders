@@ -14,6 +14,7 @@
 
 #include <imgui.h>
 
+#include "PassChainGuard.h"
 #include "ShadowCasterManager.h"
 #include "Utils/BootSnapshot.h"
 
@@ -233,6 +234,7 @@ namespace ShadowCasterManager
 
 	// Protects portalGraph reads against scene transition resets.
 	extern std::shared_mutex s_portalGraphMutex;
+	inline PassChainGuard::ShadowSceneGate s_engineShadowScene;
 
 	// Protects s_lights.Lights/Size against Update's pool resize (delete[]/new[] on a settings
 	// change) racing a live scheduler or render pass reading s_lights.Lights[slot].
