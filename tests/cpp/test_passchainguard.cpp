@@ -180,16 +180,24 @@ TEST_CASE("Only unconsumed shadow batches are cleared across frames and scene re
 	auto clear = [&] { ++clears; return true; };
 
 	REQUIRE(batches.Prepare(&sun, 1, true, clear));
+	REQUIRE_FALSE(batches.Prepare(&sun, 1, true, clear));
 	REQUIRE(batches.Prepare(&local, 1, true, clear));
 	REQUIRE(batches.Prepare(&local, 1, false, clear));
 	REQUIRE(batches.Prepare(&local, 2, true, clear));
+	REQUIRE(clears == 0);
+	REQUIRE_FALSE(batches.Prepare(&sun, 2, false, clear));
 	REQUIRE(clears == 0);
 	REQUIRE(batches.Prepare(&sun, 2, true, clear));
 	REQUIRE(clears == 1);
 
 	batches.Invalidate();
-	REQUIRE_FALSE(batches.Prepare(&local, 2, false, [] { return false; }));
+	REQUIRE_FALSE(batches.Prepare(&local, 2, false, clear));
+	REQUIRE(clears == 1);
+	REQUIRE_FALSE(batches.Prepare(&local, 2, true, [] { return false; }));
+	REQUIRE_FALSE(batches.Prepare(&local, 2, false, clear));
+	REQUIRE(batches.Prepare(&local, 2, true, clear));
 	REQUIRE(batches.Prepare(&local, 2, false, clear));
+	REQUIRE(batches.Prepare(&local, 2, true, clear));
 	REQUIRE(batches.Prepare(&sun, 2, true, clear));
 	REQUIRE(clears == 3);
 	REQUIRE(batches.Prepare(&sun, 2, false, clear));
@@ -203,7 +211,12 @@ TEST_CASE("Abandoned lights cannot exhaust the shadow batch history", "[llf][pas
 	auto clear = [] { return true; };
 	REQUIRE(batches.Prepare(&oldLight, 1, true, clear));
 	REQUIRE_FALSE(batches.Prepare(&newLight, 1, true, clear));
+	REQUIRE_FALSE(batches.Prepare(&newLight, 1, false, clear));
 	REQUIRE(batches.Prepare(&newLight, 2, true, clear));
+	REQUIRE_FALSE(batches.Prepare(&oldLight, 2, false, clear));
+	REQUIRE(batches.Prepare(&newLight, 2, false, clear));
+	REQUIRE_FALSE(batches.Prepare(&oldLight, 3, true, [] { return false; }));
+	REQUIRE(batches.Prepare(&oldLight, 3, true, clear));
 	batches.Invalidate();
-	REQUIRE_FALSE(batches.Prepare(&newLight, 2, false, [] { return false; }));
+	REQUIRE_FALSE(batches.Prepare(&oldLight, 3, false, clear));
 }

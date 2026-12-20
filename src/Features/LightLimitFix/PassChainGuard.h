@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 
@@ -20,6 +21,13 @@ namespace PassChainGuard
 		};
 		std::array<Entry, Capacity> entries{};
 		std::size_t count = 0;
+		std::bitset<Capacity * 16> abandoned;
+
+		std::size_t Bucket(const void* light) const noexcept
+		{
+			const auto address = reinterpret_cast<uintptr_t>(light);
+			return ((address >> 4) ^ (address >> 16)) % abandoned.size();
+		}
 
 	public:
 		void Invalidate()
@@ -28,7 +36,7 @@ namespace PassChainGuard
 				entries[i].stale = true;
 		}
 
-		/// Clear through the live light before registering more passes or drawing a stale queue.
+		/// Only a fresh accumulation supplies a live light through which a stale queue may be cleared.
 		template <class Clear>
 		bool Prepare(const void* light, uint32_t frame, bool accumulating, Clear&& clear)
 		{
@@ -36,24 +44,30 @@ namespace PassChainGuard
 				auto& entry = entries[i];
 				if (entry.light != light)
 					continue;
-				if ((entry.stale || entry.frame != frame) && !clear())
-					return false;
-				if (accumulating)
+				if (entry.stale || entry.frame != frame) {
+					if (!accumulating || !clear())
+						return false;
 					entry = { light, frame, false };
-				else
-					entry = entries[--count];
+					return true;
+				}
+				if (accumulating)
+					return false;
+				entry = entries[--count];
 				return true;
 			}
 			if (!accumulating)
-				return true;
+				return false;
+			if (abandoned[Bucket(light)] && !clear())
+				return false;
 			if (count == Capacity) {
-				// Deleted lights can never drain their queue. Keep current-frame batches in preference to abandoned ones.
 				auto* oldest = &entries.front();
 				for (auto& entry : entries)
-					if (frame - entry.frame > frame - oldest->frame)
+					if (entry.stale || (!oldest->stale && frame - entry.frame > frame - oldest->frame))
 						oldest = &entry;
-				if (oldest->frame == frame)
+				if (!oldest->stale && oldest->frame == frame)
 					return false;
+				// A collision only forces an extra clear when a live light next accumulates.
+				abandoned.set(Bucket(oldest->light));
 				*oldest = { light, frame, false };
 			} else
 				entries[count++] = { light, frame, false };

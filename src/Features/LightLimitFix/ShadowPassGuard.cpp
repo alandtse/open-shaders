@@ -434,8 +434,12 @@ namespace ShadowCasterManager
 				for (auto& accumulator : desc.shaderAccumulator)
 					clearAccumulator(accumulator.get());
 		} else {
-			for (auto& desc : a_light->GetRuntimeData().shadowmapDescriptors)
+			auto& data = a_light->GetRuntimeData();
+			for (auto& desc : data.shadowmapDescriptors)
 				clearAccumulator(desc.shaderAccumulator.get());
+			if (data.drawFocusShadows)
+				for (auto& desc : data.focusShadowmapDescriptors)
+					clearAccumulator(desc.shaderAccumulator.get());
 		}
 		return cleared;
 	}
@@ -469,9 +473,12 @@ namespace ShadowCasterManager
 				std::scoped_lock lock(mutex);
 				if (s_teardownWaiting.load(std::memory_order_acquire))
 					return false;
-				const bool reset = s_pendingSessionReset.exchange(false, std::memory_order_acq_rel);
-				if (s_pendingCellReset.exchange(false, std::memory_order_acq_rel) || reset)
-					pending.Invalidate();
+				if (accumulating) {
+					const bool reset = s_pendingSessionReset.exchange(false, std::memory_order_acq_rel);
+					if (s_pendingCellReset.exchange(false, std::memory_order_acq_rel) || reset)
+						pending.Invalidate();
+				} else if (EngineShadowResetPending())
+					return false;
 				return pending.Prepare(light, CurrentFrame(), accumulating, [light] { return ClearStaleAccumulatedPasses(light); });
 			}
 		};

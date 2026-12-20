@@ -894,8 +894,8 @@ namespace ShadowCasterManager
 		static void thunk(RE::ShadowSceneNode* a_ssn, std::uint64_t a_2, std::uint64_t a_3, std::uint64_t a_4)
 		{
 			if (a_ssn == GetShadowSceneNode()) {
-				s_pendingSessionReset.store(true, std::memory_order_release);
 				s_teardownWaiting.store(true, std::memory_order_release);
+				s_pendingSessionReset.store(true, std::memory_order_release);
 				const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
 				while (s_shadowFlushReaders.load(std::memory_order_acquire) > 0) {
 					if (std::chrono::steady_clock::now() > deadline) {
@@ -905,6 +905,7 @@ namespace ShadowCasterManager
 					std::this_thread::yield();
 				}
 				func(a_ssn, a_2, a_3, a_4);
+				s_pendingSessionReset.store(true, std::memory_order_release);
 				s_teardownWaiting.store(false, std::memory_order_release);
 				return;
 			}
