@@ -57,6 +57,12 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertEqual(builder.cache_shader_permutations(self.config, "SE"), {
             "Lighting/1.pso": ("Lighting.hlsl", "Lighting:Pixel:ALPHA EMPTY SHADOWSPLITCOUNT=3 ZETA ")})
 
+    def test_hlslkit_compute_stage_key_maps_to_compute_class(self):
+        self.write_config(source="DeferredCompositeCS.hlsl", stage="CSHADER",
+                          entries=[{"entry": "DeferredCompositeCS:Compute:1", "defines": ["COMPUTESHADER", "ALPHA"]}])
+        self.assertEqual(builder.cache_shader_permutations(self.config, "SE"), {
+            "DeferredCompositeCS/1.cso": ("DeferredCompositeCS.hlsl", "DeferredCompositeCS:Compute:ALPHA ")})
+
     def test_imagespace_uses_runtime_technique_and_keeps_source(self):
         for runtime, descriptor in (("SE", "72"), ("VR", "75")):
             with self.subTest(runtime=runtime):
@@ -690,26 +696,6 @@ class ShaderCacheManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No compile configuration"):
             builder.write_shader_cache_manifest(self.cache, self.shaders, "SE", self.config)
         self.assertEqual(manifest.read_text(), "original")
-
-
-class ComputeStageDefineTests(unittest.TestCase):
-    def stage_define(self, guard):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            if guard is not None:
-                shader = root / "package/Shaders/ISVolumetricLightingGenerateCS.hlsl"
-                shader.parent.mkdir(parents=True)
-                shader.write_text(guard, encoding="utf-8")
-            return builder.compute_stage_define(root)
-
-    def test_sources_guarded_by_cshader_keep_it(self):
-        self.assertEqual(self.stage_define("#if defined(CSHADER)\n#endif\n"), "CSHADER")
-
-    def test_sources_guarded_by_computeshader_use_it(self):
-        self.assertEqual(self.stage_define("#if defined(COMPUTESHADER)\n#endif\n"), "COMPUTESHADER")
-
-    def test_missing_source_uses_computeshader(self):
-        self.assertEqual(self.stage_define(None), "COMPUTESHADER")
 
 
 class AffectedExtraRequestTests(unittest.TestCase):
