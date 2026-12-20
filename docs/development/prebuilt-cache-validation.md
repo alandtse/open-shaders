@@ -31,11 +31,14 @@ Run the focused regression tests on Windows with hlslkit installed:
 py -3.10 -m unittest discover -s tests -p 'test_*shader_cache.py' -v
 ```
 
-To check an extracted cache against its matching checkout and packaged shaders:
+To check an extracted cache, point `--shaders` at the matching AIO's
+`Core/Shaders` directory or stage its default feature set from that checkout.
+The full developer tree includes optional files that change dependency hashes.
 
 ```powershell
+py -3.10 tools/build-shader-cache.py --stage-only --out build
 py -3.10 tools/verify_shader_cache.py artifact --runtime SE `
-  --cache build/ShaderCache --shaders build/ALL/aio/Shaders
+  --cache build/ShaderCache --shaders build/staged-shaders
 ```
 
 Use `--source-root` for a different checkout. Do not validate a release cache
