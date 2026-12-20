@@ -755,24 +755,30 @@ float3 SampleExternalLut3D(Texture3D<float4> lutTex, float3 uvw, float3 dims)
 
 float3 SampleDisplayLutSlot(uint index, float3 uvw, float3 dims)
 {
+	float3 sampled;
 	if (index == 0)
-		return SampleExternalLut3D(TexDisplayLut0, uvw, dims);
-	if (index == 1)
-		return SampleExternalLut3D(TexDisplayLut1, uvw, dims);
-	if (index == 2)
-		return SampleExternalLut3D(TexDisplayLut2, uvw, dims);
-	return SampleExternalLut3D(TexDisplayLut3, uvw, dims);
+		sampled = SampleExternalLut3D(TexDisplayLut0, uvw, dims);
+	else if (index == 1)
+		sampled = SampleExternalLut3D(TexDisplayLut1, uvw, dims);
+	else if (index == 2)
+		sampled = SampleExternalLut3D(TexDisplayLut2, uvw, dims);
+	else
+		sampled = SampleExternalLut3D(TexDisplayLut3, uvw, dims);
+	return sampled;
 }
 
 float3 SampleFinishingLutSlot(uint index, float3 uvw, float3 dims)
 {
+	float3 sampled;
 	if (index == 0)
-		return SampleExternalLut3D(TexFinishingLut0, uvw, dims);
-	if (index == 1)
-		return SampleExternalLut3D(TexFinishingLut1, uvw, dims);
-	if (index == 2)
-		return SampleExternalLut3D(TexFinishingLut2, uvw, dims);
-	return SampleExternalLut3D(TexFinishingLut3, uvw, dims);
+		sampled = SampleExternalLut3D(TexFinishingLut0, uvw, dims);
+	else if (index == 1)
+		sampled = SampleExternalLut3D(TexFinishingLut1, uvw, dims);
+	else if (index == 2)
+		sampled = SampleExternalLut3D(TexFinishingLut2, uvw, dims);
+	else
+		sampled = SampleExternalLut3D(TexFinishingLut3, uvw, dims);
+	return sampled;
 }
 
 float3 ApplyDisplayLutLogMode(float3 color, uint logMode)
