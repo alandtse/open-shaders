@@ -45,7 +45,7 @@ void StoreWarpedDepth(float3 direction, bool upper, bool omni, float depth)
 		return;
 
 	const float depth = StaticDepth.Load(int3(SrcOrigin + id.xy, 0));
-	if (depth >= 0.999)
+	if (depth >= 1.0)
 		return;
 
 	const bool omni = IsOmni == 2;
