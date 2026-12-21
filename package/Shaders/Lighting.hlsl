@@ -281,6 +281,9 @@ VS_OUTPUT main(VS_INPUT input)
 		Skinned::GetBoneTransformMatrix(PreviousBones, actualIndices, PreviousBonesPivot[eyeIndex], input.BoneWeights);
 	float3x4 worldMatrix =
 		Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot[eyeIndex], input.BoneWeights);
+#	else
+	float3x4 previousWorldMatrix = PreviousWorld[eyeIndex];
+	float3x4 worldMatrix = World[eyeIndex];
 #	endif
 #	if defined(LODOBJECTS) || defined(LODOBJECTSHD)
 	const bool treeBendEnabled = false;
@@ -295,16 +298,16 @@ VS_OUTPUT main(VS_INPUT input)
 	previousTreeWindSample.leafAnimationStrength = 0.0;
 	if (treeBendEnabled) {
 #	if defined(SKINNED)
-		float3 currentTreeWorldOffset = 0.0.xxx;
-		float3 previousTreeWorldOffset = 0.0.xxx;
+		float3 currentTreeWorldOffset = BonesPivot[eyeIndex].xyz;
+		float3 previousTreeWorldOffset = PreviousBonesPivot[eyeIndex].xyz;
 #	else
 		float3 currentTreeWorldOffset = CameraPosAdjust[eyeIndex].xyz;
 		float3 previousTreeWorldOffset = CameraPreviousPosAdjust[eyeIndex].xyz;
 #	endif
 		TreeWind::SamplePositions currentTreeSamplePositions =
-			TreeWind::BuildSamplePositions(World[eyeIndex], currentTreeWorldOffset);
+			TreeWind::BuildSamplePositions(worldMatrix, currentTreeWorldOffset);
 		TreeWind::SamplePositions previousTreeSamplePositions =
-			TreeWind::BuildSamplePositions(PreviousWorld[eyeIndex], previousTreeWorldOffset);
+			TreeWind::BuildSamplePositions(previousWorldMatrix, previousTreeWorldOffset);
 		float2 treeTransientInfluence = float2(
 			Permutation::TreeTransientWindInfluence, Permutation::TreeLeafTransientWindInfluence);
 #	if defined(TREE_ANIM)
@@ -417,10 +420,10 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif
 		float3x3 previousTreeBendNormalTransform;
 		worldPosition.xyz += TreeWind::GetWorldDisplacement(
-			restWorldPosition, worldPosition.xyz, (float3x4)World[eyeIndex],
+			restWorldPosition, worldPosition.xyz, worldMatrix,
 			treeWindSample.trunkVelocity.xy, treeBendNormalTransform);
 		previousWorldPosition.xyz += TreeWind::GetWorldDisplacement(
-			previousRestWorldPosition, previousWorldPosition.xyz, (float3x4)PreviousWorld[eyeIndex],
+			previousRestWorldPosition, previousWorldPosition.xyz, previousWorldMatrix,
 			previousTreeWindSample.trunkVelocity.xy, previousTreeBendNormalTransform);
 	}
 
