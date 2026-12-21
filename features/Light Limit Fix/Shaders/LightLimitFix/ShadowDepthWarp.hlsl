@@ -1,7 +1,7 @@
 // Reprojects a baked paraboloid shadow tile from its bake origin to the light's current
 // origin, so a cached static shadow follows flame flicker without a rebake.
 //
-// Pass 1 (CSHADER): scatter each baked texel to its new texel, keeping the nearest depth.
+// Pass 1 (COMPUTESHADER): scatter each baked texel to its new texel, keeping the nearest depth.
 // Pass 2 (PSHADER): resolve the scratch texture into the live atlas tile, filling cracks.
 //
 // Tile layout, depth encoding and matrix convention mirror GetOmnidirectionalShadow in
@@ -20,7 +20,7 @@ cbuffer WarpParams : register(b0)
 	float2 _pad;
 };
 
-#ifdef CSHADER
+#ifdef COMPUTESHADER
 
 Texture2D<float> StaticDepth : register(t0);
 RWTexture2D<uint> Scratch : register(u0);

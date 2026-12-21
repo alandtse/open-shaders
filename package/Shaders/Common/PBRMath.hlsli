@@ -287,7 +287,7 @@ namespace PBR
 		return min(lerp(canopyTransmission, 1.0f, saturate(shadow)), max(shadow, leakCap));
 	}
 
-#if defined(PSHADER) || defined(CSHADER) || defined(COMPUTESHADER)
+#if defined(PSHADER) || defined(COMPUTESHADER)
 	/// @brief Returns the additive back-face ambient after combining the two sides in linear space.
 	float3 GetThinSurfaceBackAmbient(float3 frontAmbient, float3 backAmbient)
 	{

@@ -57,6 +57,12 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertEqual(builder.cache_shader_permutations(self.config, "SE"), {
             "Lighting/1.pso": ("Lighting.hlsl", "Lighting:Pixel:ALPHA EMPTY SHADOWSPLITCOUNT=3 ZETA ")})
 
+    def test_hlslkit_compute_stage_key_maps_to_compute_class(self):
+        self.write_config(source="DeferredCompositeCS.hlsl", stage="CSHADER",
+                          entries=[{"entry": "DeferredCompositeCS:Compute:1", "defines": ["COMPUTESHADER", "ALPHA"]}])
+        self.assertEqual(builder.cache_shader_permutations(self.config, "SE"), {
+            "DeferredCompositeCS/1.cso": ("DeferredCompositeCS.hlsl", "DeferredCompositeCS:Compute:ALPHA ")})
+
     def test_imagespace_uses_runtime_technique_and_keeps_source(self):
         for runtime, descriptor in (("SE", "72"), ("VR", "75")):
             with self.subTest(runtime=runtime):
@@ -294,7 +300,7 @@ class ShaderCacheManifestTests(unittest.TestCase):
                 "ScreenSpacePhysicalParticles/Fields/WindFieldUpdateCS.hlsl.Main.31c8ec19204b66df7d64225f04e66ad1.cso",
                 "DeferredCompositeCS.hlsl.main.069c329cba789db21d6ec2286fa0e190.cso",
                 "DeferredCompositeCS.hlsl.main.d099d26d637b0d18870799112ae009b4.cso",
-                "LightLimitFix/ShadowDepthWarp.hlsl.main.d8a58076b46c6698ce274e3b8454b966.cso",
+                "LightLimitFix/ShadowDepthWarp.hlsl.main.bce8f621a0ec739f6f693063c7c38854.cso",
                 "LightLimitFix/ShadowDepthWarp.hlsl.main.50cb34692b86f03e13663e579effc60f.pso",
                 "PostProcessing/fullscreen.hlsli.FullscreenTriangleVS.37e145e9968eeaa18b7353f4433df46f.vso",
                 "ViewAtmosphere/Composite.cs.hlsl.main.e03356bc74ca0b3066e79da3ea09d12f.cso"):
@@ -324,6 +330,15 @@ class ShaderCacheManifestTests(unittest.TestCase):
         blob.write_bytes(b"DXBC")
         builder.prune_non_cache_files(self.cache)
         self.assertTrue(blob.is_file())
+
+    def test_compute_stage_define_follows_the_selected_sources(self):
+        self.assertEqual(builder.compute_stage_define(self.root), "COMPUTESHADER")
+        (self.root / "src").mkdir()
+        cache = self.root / "src/ShaderCache.cpp"
+        cache.write_text('defines[0] = { "CSHADER", nullptr };', encoding="utf-8")
+        self.assertEqual(builder.compute_stage_define(self.root), "CSHADER")
+        cache.write_text('defines[0] = { "COMPUTESHADER", nullptr };', encoding="utf-8")
+        self.assertEqual(builder.compute_stage_define(self.root), "COMPUTESHADER")
 
     def test_captured_standalone_macros_target_each_runtime(self):
         self.write_extra_capture([{"kind": "standalone", "source": "Feature/Main.hlsl", "runtime": "SE",

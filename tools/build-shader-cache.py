@@ -660,13 +660,21 @@ def remap_imagespace_dirs(cache_dir: Path, runtime: str) -> dict:
     return renamed
 
 
-_SHADER_STAGES = {"PSHADER": ("Pixel", ".pso"), "VSHADER": ("Vertex", ".vso"), "CSHADER": ("Compute", ".cso")}
-_PROFILE_BY_STAGE = {"PSHADER": "ps_5_0", "VSHADER": "vs_5_0", "CSHADER": "cs_5_0"}
+_SHADER_STAGES = {"PSHADER": ("Pixel", ".pso"), "VSHADER": ("Vertex", ".vso"), "COMPUTESHADER": ("Compute", ".cso")}
+_PROFILE_BY_STAGE = {"PSHADER": "ps_5_0", "VSHADER": "vs_5_0", "COMPUTESHADER": "cs_5_0"}
 _STAGE_BY_CLASS = {shader_class: stage for stage, (shader_class, _) in _SHADER_STAGES.items()}
+_HLSLKIT_STAGES = {"CSHADER": "COMPUTESHADER"}
 _COMPILE_ONLY_DEFINES = {
-    "PSHADER", "VSHADER", "CSHADER", "VR", "DEBUG", "_DEBUG", "D3D_DEBUG_INFO",
+    "PSHADER", "VSHADER", "COMPUTESHADER", "VR", "DEBUG", "_DEBUG", "D3D_DEBUG_INFO",
     "D3DCOMPILE_DEBUG", "D3DCOMPILE_SKIP_OPTIMIZATION", "D3DCOMPILE_AVOID_FLOW_CONTROL",
 }
+
+
+def compute_stage_define(source_root: Path) -> str:
+    """Compute stage macro the selected sources compile under; releases before the unification use CSHADER."""
+    cache = source_root / "src/ShaderCache.cpp"
+    legacy = cache.is_file() and '"CSHADER"' in cache.read_text(encoding="utf-8", errors="replace")
+    return "CSHADER" if legacy else "COMPUTESHADER"
 
 
 def skip_optimization_arguments() -> list:
@@ -735,6 +743,7 @@ def cache_shader_permutations(config: Path, runtime: str) -> dict:
     imagespace_names = {descriptors[idx]: name for descriptors, name in IMAGESPACE_DIRS.items()}
     permutations = {}
     for source, stage, entry, defines in parse_shader_configs(str(config)):
+        stage = _HLSLKIT_STAGES.get(stage, stage)
         shader_class, suffix = _SHADER_STAGES[stage]
         descriptor = int(entry.rsplit(":", 1)[1], 16)
         shader_name = Path(source).stem
@@ -910,7 +919,7 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
     def add(source, profile, *variants, entry="main"):
         if not any((directory / source).is_file() for directory in directories):
             return
-        stage = {"ps_5_0": "PSHADER", "vs_5_0": "VSHADER", "cs_5_0": "COMPUTESHADER",
+        stage = {"ps_5_0": "PSHADER", "vs_5_0": "VSHADER", "cs_5_0": compute_stage_define(source_root),
                  "gs_5_0": "GEOMETRYSHADER", "hs_5_0": "HULLSHADER", "ds_5_0": "DOMAINSHADER"}[profile]
         for variant in variants or ({},):
             defines = {**variant, stage: "", "WINPC": "", "DX11": ""}
@@ -945,7 +954,7 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
     add("UnderwaterFogToDepthOfField.hlsl", "ps_5_0")
     for entry in ("UpdateField", "UpdateAmbientField"):
         add("TreeWindSpringCS.hlsl", "cs_5_0", entry=entry)
-    add("LightLimitFix/ShadowDepthWarp.hlsl", "cs_5_0", {"CSHADER": ""})
+    add("LightLimitFix/ShadowDepthWarp.hlsl", "cs_5_0")
     add("LightLimitFix/ShadowDepthWarp.hlsl", "ps_5_0")
 
     feature_defines = feature_define_map(source_root)
@@ -1071,7 +1080,7 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
             request["key"] = "standalone:" + digest
         elif request["kind"] == "engine":
             stage = request["stage"]
-            stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": "CSHADER"}[stage]
+            stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": compute_stage_define(source_root)}[stage]
             names = engine_macros(request["key"])
             names.pop("REVERSE_Z", None)
             for name in strip | option_names:
@@ -1284,6 +1293,7 @@ def unoptimized_permutation_requests(cache_dir: Path, config: Path, runtime: str
 
     candidates = {}
     for source, stage, entry, defines in parse_shader_configs(str(config)):
+        stage = _HLSLKIT_STAGES.get(stage, stage)
         shader_class, suffix = _SHADER_STAGES[stage]
         relative = f"{Path(source).stem}/{entry.rsplit(':', 1)[1]}{suffix}"
         candidates[relative] = (stage, permutation_identity(source, sorted(defines)))
