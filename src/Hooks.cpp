@@ -381,6 +381,7 @@ namespace GrassExtensions
 			Feature::ForEachLoadedFeature(Feature::GetGrassMeshHookFeatures(), "OnGrassGeometrySetup", [&](Feature* feature) { feature->OnGrassGeometrySetup(pass ? pass->geometry : nullptr); }, false, false);
 
 			auto state = globals::state;
+
 			const auto* shaderProperty = static_cast<RE::BSShaderProperty*>(pass->geometry->GetGeometryRuntimeData().shaderProperty.get());
 			// TruePBR marks converted grass properties with kMenuScreen.
 			state->SetGrassFlags(shaderProperty && shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kEffectLighting),

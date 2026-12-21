@@ -131,6 +131,11 @@ namespace Util
 			return GetCommunityShaderPath() / "Themes";
 		}
 
+		std::filesystem::path GetLutsPath()
+		{
+			return GetCommunityShaderPath() / kLutsSubdir;
+		}
+
 		std::filesystem::path GetTranslationsPath()
 		{
 			return GetCommunityShaderPath() / "Translations";
@@ -233,6 +238,11 @@ namespace Util
 		std::filesystem::path GetUnifiedPresetsRealPath()
 		{
 			return GetCommunityShaderRealPath(kUnifiedPresetsSubdir);
+		}
+
+		std::filesystem::path GetLutsRealPath()
+		{
+			return GetCommunityShaderRealPath(kLutsSubdir);
 		}
 
 		std::vector<std::filesystem::path> GetCommunityShaderScanRoots(const std::filesystem::path& relativePath)

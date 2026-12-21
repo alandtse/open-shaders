@@ -25,9 +25,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VARIANTS_FILE = ROOT / ".github/configs/runtime-shader-variants.json"
-SPEC = importlib.util.spec_from_file_location("build_shader_cache", ROOT / "tools/build-shader-cache.py")
-builder = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(builder)
 
 STAGE_DEFINES = {"ps": "PSHADER", "vs": "VSHADER", "gs": "GEOMETRYSHADER", "hs": "HULLSHADER", "ds": "DOMAINSHADER", "cs": "COMPUTESHADER"}
 GLOBAL_VARIANTS = {"base": [], "reverse-z": ["REVERSE_Z"], "vr": ["VR"], "vr+reverse-z": ["VR", "REVERSE_Z"]}
@@ -39,7 +36,7 @@ SUFFIX_PROFILES = [
 ]
 
 CALL_RE = re.compile(
-    r'CompileShader\(\s*L"Data\\\\Shaders\\\\([^"]+)"\s*,\s*(\{[^;]*?\}\s*\}|\{\s*\}|[A-Za-z_][\w.()]*)\s*,\s*"(\w+)"(?:\s*,\s*"(\w+)")?'
+    r'CompileShader\(\s*L"Data\\\\Shaders\\\\([^"]+)"\s*,\s*(\{[^;]*?\}\s*\}|\{\s*\}|[A-Za-z_][\w.()]*)\s*,\s*"(\w+)"(?:\s*,\s*"(\w+)"|(?=\s*\)))'
 )
 PAIR_RE = re.compile(r'\{\s*(?:"(\w+)"|[^{},]*\?\s*"(\w+)"\s*:\s*"(\w+)")\s*,\s*(?:nullptr|"([^"]*)")\s*\}')
 # PostProcessFeature::Compile{Compute,Raster}ShadersAsync descriptor lists (std::vector or std::array): each
@@ -106,17 +103,17 @@ def collect_queued(text, calls):
                     calls.setdefault((f"{directory}/{filename}", QUEUE_PROFILES[kind], entry or "main"), set()).add(tuple(d))
 
 
-def source_texts():
+def source_texts(source_root=ROOT):
     """Yields the text of every C++ source and header under src/."""
-    for path in (ROOT / "src").rglob("*"):
+    for path in (source_root / "src").rglob("*"):
         if path.suffix in (".cpp", ".h"):
             yield path.read_text(encoding="utf-8", errors="ignore")
 
 
-def collect_calls():
+def collect_calls(source_root=ROOT):
     """Returns (direct, queued): Util::CompileShader jobs and PostProcessFeature queue jobs."""
     calls, queued = {}, {}
-    for text in source_texts():
+    for text in source_texts(source_root):
         for m in CALL_RE.finditer(text):
             shader, defines, profile, entry = m.group(1).replace("\\\\", "/"), m.group(2), m.group(3), m.group(4) or "main"
             literal = parse_literal_defines(defines) if defines.startswith("{") else [[]]
@@ -136,18 +133,17 @@ def discover_entries(source, profile):
     return ["main"]
 
 
-def build_jobs(shader_dir, config):
+def collect_jobs(shader_files, config, source_root):
     variants, skip = config.get("variants", {}), config.get("skip", {})
     jobs = {}
-    direct, queued = collect_calls()
+    direct, queued = collect_calls(source_root)
     for found in (direct, queued):
         for key, define_sets in found.items():
             jobs.setdefault(key, set()).update(define_sets)
     # A direct call names every entry the file is compiled with. A queued file can also be compiled from
     # runtime-filled lists the parser cannot read, so it is still suffix-scanned for further entries.
     covered = {shader.lower() for shader, _, _ in direct}
-    for path in shader_dir.rglob("*.hlsl"):
-        rel = path.relative_to(shader_dir).as_posix()
+    for rel, path in shader_files:
         if "/" not in rel or rel.lower() in covered:
             continue
         profile = next((p for suffix, p in SUFFIX_PROFILES if rel.endswith(suffix)), None)
@@ -166,6 +162,11 @@ def build_jobs(shader_dir, config):
             jobs[(shader, *key)] = {d for k, d in keyed if k == key}
 
     return {k: v for k, v in jobs.items() if k[0] not in skip}, skip
+
+
+def build_jobs(shader_dir, config):
+    files = ((path.relative_to(shader_dir).as_posix(), path) for path in shader_dir.rglob("*.hlsl"))
+    return collect_jobs(files, config, ROOT)
 
 
 def find_unswept(shader_dir, jobs, skip):
@@ -210,6 +211,9 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         shader_dir = args.shader_dir
         if args.from_source:
+            spec = importlib.util.spec_from_file_location("build_shader_cache", ROOT / "tools/build-shader-cache.py")
+            builder = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(builder)
             shader_dir = Path(temp) / "Shaders"
             builder.stage_merged_shaders(shader_dir)
         elif not shader_dir.is_dir():

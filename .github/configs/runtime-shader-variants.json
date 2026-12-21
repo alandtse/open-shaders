@@ -278,6 +278,16 @@
             { "profile": "gs_5_0", "entry": "CaptureGS", "defines": ["LOOKUPGS=1"] },
             { "profile": "ps_5_0", "entry": "CapturePS", "defines": ["LOOKUPPS=1"] }
         ],
+        "PhysicalBlood/PhysicalBloodShared.hlsl": [
+            {
+                "profile": "vs_5_0",
+                "entry": "RibbonVSMain",
+                "defines": ["AIRBORNE_PASS", "RIBBON_PASS"]
+            }
+        ],
+        "ScreenSpacePhysicalParticles/Core/ParticleSimulationCS.hlsl": [
+            { "entry": "RibbonMain", "defines": ["SSPP_RIBBON_SIMULATION=1"] }
+        ],
         "ScreenSpacePhysicalParticles/Core/ParticleDebug.hlsl": [
             { "profile": "vs_5_0", "entry": "VSMain", "defines": ["VSHADER"] },
             { "profile": "ps_5_0", "entry": "PSMain", "defines": ["PSHADER"] }
