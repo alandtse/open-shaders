@@ -670,6 +670,13 @@ _COMPILE_ONLY_DEFINES = {
 }
 
 
+def compute_stage_define(source_root: Path) -> str:
+    """Compute stage macro the selected sources compile under; releases before the unification use CSHADER."""
+    cache = source_root / "src/ShaderCache.cpp"
+    legacy = cache.is_file() and '"CSHADER"' in cache.read_text(encoding="utf-8", errors="replace")
+    return "CSHADER" if legacy else "COMPUTESHADER"
+
+
 def skip_optimization_arguments() -> list:
     """hlslkit-compile arguments compiling SKIPPED_OPTIMIZATION_STAGES with /Od under the /Od warning policy."""
     stages = ",".join(sorted(f"{shader}.hlsl:{_STAGE_BY_CLASS[shader_class]}" for shader, shader_class in SKIPPED_OPTIMIZATION_STAGES))
@@ -912,7 +919,7 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
     def add(source, profile, *variants, entry="main"):
         if not any((directory / source).is_file() for directory in directories):
             return
-        stage = {"ps_5_0": "PSHADER", "vs_5_0": "VSHADER", "cs_5_0": "COMPUTESHADER",
+        stage = {"ps_5_0": "PSHADER", "vs_5_0": "VSHADER", "cs_5_0": compute_stage_define(source_root),
                  "gs_5_0": "GEOMETRYSHADER", "hs_5_0": "HULLSHADER", "ds_5_0": "DOMAINSHADER"}[profile]
         for variant in variants or ({},):
             defines = {**variant, stage: "", "WINPC": "", "DX11": ""}
@@ -1073,7 +1080,7 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
             request["key"] = "standalone:" + digest
         elif request["kind"] == "engine":
             stage = request["stage"]
-            stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": "COMPUTESHADER"}[stage]
+            stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": compute_stage_define(source_root)}[stage]
             names = engine_macros(request["key"])
             names.pop("REVERSE_Z", None)
             for name in strip | option_names:

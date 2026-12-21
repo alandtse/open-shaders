@@ -331,6 +331,15 @@ class ShaderCacheManifestTests(unittest.TestCase):
         builder.prune_non_cache_files(self.cache)
         self.assertTrue(blob.is_file())
 
+    def test_compute_stage_define_follows_the_selected_sources(self):
+        self.assertEqual(builder.compute_stage_define(self.root), "COMPUTESHADER")
+        (self.root / "src").mkdir()
+        cache = self.root / "src/ShaderCache.cpp"
+        cache.write_text('defines[0] = { "CSHADER", nullptr };', encoding="utf-8")
+        self.assertEqual(builder.compute_stage_define(self.root), "CSHADER")
+        cache.write_text('defines[0] = { "COMPUTESHADER", nullptr };', encoding="utf-8")
+        self.assertEqual(builder.compute_stage_define(self.root), "COMPUTESHADER")
+
     def test_captured_standalone_macros_target_each_runtime(self):
         self.write_extra_capture([{"kind": "standalone", "source": "Feature/Main.hlsl", "runtime": "SE",
                                    "entryPoint": "main", "profile": "cs_5_0", "flags": 34818,
