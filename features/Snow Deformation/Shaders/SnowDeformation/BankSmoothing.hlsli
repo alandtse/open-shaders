@@ -1,3 +1,4 @@
+#include "Common/SnowTransportLayout.hlsli"
 // Each smoothing pass consumes one halo cell on every side of the group.
 static const int reliefWidth = 10, shoulderWidth = reliefWidth + 2, rawWidth = shoulderWidth + 2;
 static const uint rawCount = rawWidth * rawWidth, shoulderCount = shoulderWidth * shoulderWidth;
