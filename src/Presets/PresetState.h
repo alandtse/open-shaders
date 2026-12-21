@@ -23,13 +23,15 @@ namespace PresetState
 	inline constexpr const char* kBootPreferencesVersionKey = "bootPreferencesVersion";
 	inline constexpr int kBootPreferencesVersion = 1;
 	inline constexpr const char* kBaseSettingsCustomizationsKey = "baseSettingsCustomizations";
+	inline constexpr const char* kBaselineOrderVersionKey = "baselineOrderVersion";
+	inline constexpr int kBaselineOrderVersion = 1;
 	inline constexpr const char* kPreferredScenePacksKey = "preferredScenePackIds";
 	inline constexpr const char* kScenePackOrderKey = "scenePackOrder";
 	inline constexpr const char* kUnavailableChoicesKey = "unavailablePresetChoices";
 	inline constexpr std::array kPrivateKeys{
 		"featureSettingsVersion", "normalizedFeatureNames", "baseSettingsCustomizations",
 		"removedLegacyPackIds", "disabledBaselinePackIds", "enabledScenePackIds",
-		"disabledScenePackIds", kPreferredScenePacksKey, kScenePackOrderKey, kUnavailableChoicesKey, "automaticPresets", "lastSharedActivePackId", "lastSharedBaselinePackIds", "baseSettingsOrderCustomized", "baselinePackOrder"
+		"disabledScenePackIds", kPreferredScenePacksKey, kScenePackOrderKey, kUnavailableChoicesKey, "automaticPresets", "lastSharedActivePackId", "lastSharedBaselinePackIds", "baseSettingsOrderCustomized", "baselinePackOrder", kBaselineOrderVersionKey
 	};
 
 	/** @brief Reads explicit boot preferences and drops copied defaults from legacy settings. */
@@ -173,6 +175,23 @@ namespace PresetState
 		if (disabled)
 			ids.push_back(id);
 		state[key] = std::move(ids);
+	}
+
+	/** @brief Imports Base Settings changes saved by Community Shaders. */
+	inline void ReconcileSharedBaselines(nlohmann::json& state, std::span<const std::string> previous, std::span<const std::string> current)
+	{
+		const auto shared = state.find("lastSharedBaselinePackIds");
+		if (shared == state.end() || !shared->is_array())
+			return;
+		// CS drops unavailable packs on discovery but records Remove Baseline in defaultPacksSeen.
+		const auto seen = ReadIds(state, "defaultPacksSeen");
+		const auto scenes = ReadIds(state, "enabledScenePackIds");
+		for (const auto& id : previous)
+			if (!std::ranges::contains(current, id) && (std::ranges::contains(seen, id) || std::ranges::contains(scenes, id)))
+				SetDisabled(state, "disabledBaselinePackIds", id, true);
+		for (const auto& id : current)
+			if (!std::ranges::contains(previous, id))
+				SetDisabled(state, "disabledBaselinePackIds", id, false);
 	}
 
 	/** @brief Enables overlapping Base Settings in application order unless explicitly disabled. */

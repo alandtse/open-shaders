@@ -88,7 +88,6 @@ namespace
 		case Index::MotionBlur:
 		case Index::PhysicalGlare:
 		case Index::PhysicalLens:
-		case Index::LUT:
 		case Index::Camera:
 		case Index::Border:
 		case Index::COUNT:
@@ -1114,8 +1113,6 @@ json PostProcessing::GetDiagnostics()
 
 void PostProcessing::Prepass()
 {
-	if (auto* lut = GetPipelineFeature<::LUT>(FeaturePipelineIndex::LUT))
-		lut->UpdateTexture();
 	if (!pendingSettings.empty()) {
 		ApplyPendingSettings();
 		UpdateVanillaEffects(globals::state->GetTonemapOwner() == State::TonemapOwner::kPostProcessing);
@@ -1168,7 +1165,6 @@ void PostProcessing::BuildPipeline()
 	pipeline[static_cast<size_t>(FeaturePipelineIndex::LocalExposure)] = std::make_shared<LocalExposure>();
 	pipeline[static_cast<size_t>(FeaturePipelineIndex::AutoExposure)] = std::make_shared<HistogramAutoExposure>();
 	pipeline[static_cast<size_t>(FeaturePipelineIndex::ColorGrading)] = std::make_shared<ColorGrading>();
-	pipeline[static_cast<size_t>(FeaturePipelineIndex::LUT)] = std::make_shared<LUT>();
 	pipeline[static_cast<size_t>(FeaturePipelineIndex::MotionBlur)] = std::make_shared<MotionBlur>();
 	pipeline[static_cast<size_t>(FeaturePipelineIndex::DoF)] = std::make_shared<DoF>();
 	pipeline[static_cast<size_t>(FeaturePipelineIndex::PhysicalGlare)] = std::make_shared<PhysicalGlare>();

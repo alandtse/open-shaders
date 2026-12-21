@@ -173,10 +173,6 @@ void CalculateGI(
 	}
 #endif
 
-	// Face the receiver towards the camera, as for radiance samples
-	if (dot(viewspaceNormal, pixCenterPos) > 0)
-		viewspaceNormal = -viewspaceNormal;
-
 	float visibility = 0;
 	float visibilitySpecular = 0;
 	float4 radianceY = 0;
