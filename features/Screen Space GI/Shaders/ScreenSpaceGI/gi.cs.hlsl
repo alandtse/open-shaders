@@ -112,10 +112,18 @@ void CalculateGI(
 
 	//////////////////////////////////////////////////////////////////
 
-	// Use mono screen-space position for noise indexing so both eyes
-	// sample the same noise for corresponding world positions.
-	uint2 noiseCoord = uint2(normalizedScreenPos * OUT_FRAME_DIM);
+	// Index noise by the pixel within its eye; scaling the eye-local position by the side-by-side
+	// width steps two texels per pixel in x and breaks the blue-noise spectrum.
+#ifdef VR
+	const uint2 noiseCoord = uint2(dtid.x - eyeIndex * (uint(OUT_FRAME_DIM.x) / 2u), dtid.y);
+#else
+	const uint2 noiseCoord = uint2(normalizedScreenPos * OUT_FRAME_DIM);
+#endif
+#ifdef TEMPORAL_DENOISER
+	const float2 localNoise = SpatioTemporalNoise(noiseCoord, SharedData::FrameCountAlwaysActive);
+#else
 	const float2 localNoise = SpatioTemporalNoise(noiseCoord, SharedData::FrameCount);
+#endif
 	const float noiseSlice = localNoise.x;
 	const float noiseStep = localNoise.y;
 
