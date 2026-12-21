@@ -1,6 +1,7 @@
 #include "Wind.h"
 #include "WindStorm.h"
 
+#include "Features/Wind/Grass/GrassFlutterProbe.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "State.h"
@@ -262,6 +263,9 @@ void Wind::UpdateGrassWindSpring(bool a_compute)
 			data.fields[qualityIndex].fieldAvailable = grassState.springFieldAvailable[qualityIndex] ? 1u : 0u;
 		}
 		grassState.springConstantBuffer->Update(data);
+		const auto& probeField = data.fields[0];
+		GrassFlutterProbe::Update(context, grassState.springResponseTextures[0][grassState.springTextureIndices[0]]->resource.get(),
+			probeField.fieldMinimum.x, probeField.fieldMinimum.y, probeField.fieldSize, probeField.textureSize, center.x, center.y);
 	}
 
 	ID3D11Buffer* springBuffer = grassState.springConstantBuffer->CB();
