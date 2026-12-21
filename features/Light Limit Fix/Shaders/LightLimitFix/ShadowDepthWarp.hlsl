@@ -135,7 +135,7 @@ float main(float4 position : SV_Position) : SV_Depth
 		if (farther != 0u)
 			return asfloat(farther);
 	}
-	return saturate(depth * BakeRadius / LiveRadius);
+	return 1.0;
 }
 
 #endif
