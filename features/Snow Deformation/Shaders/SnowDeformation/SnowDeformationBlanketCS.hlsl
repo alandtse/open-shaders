@@ -6,7 +6,7 @@ StructuredBuffer<SnowNode> Redistribution : register(t3);
 Texture2D<float4> LandGrid : register(t4);
 RWTexture2D<float4> Blanket : register(u0);
 static const int coarseWidth = 5;
-static const int coarseNodeCount = coarseWidth * coarseWidth;
+static const uint coarseNodeCount = coarseWidth * coarseWidth;
 
 float4 LandAt(int2 world)
 {
