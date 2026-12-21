@@ -37,6 +37,8 @@ struct SnowDeformation : Feature
 	static constexpr uint32_t kMaxStampsPerActor = 12;
 	static constexpr uint32_t kMaxTileEntries = kSlots * kSlots;
 	static constexpr int32_t kBlanketTexels = 128;
+	// Mirrors SD_BLANKET_SAMPLE_SCALE in MaterialCoverage.hlsli.
+	static constexpr int32_t kBlanketSampleScale = 4;
 	static constexpr float kBlanketCell = 64.0f;
 	static constexpr float kMaxBlanketHeight = 64.0f;
 
@@ -412,6 +414,8 @@ private:
 		float landZ = 0.0f;
 		bool wantLand = false;
 		bool wantCap = false;
+		bool refine = false;
+		RE::FormID world = 0;
 	};
 
 	struct BlanketResult
@@ -423,6 +427,9 @@ private:
 		float cap = 1.0f;
 		bool hasLand = false;
 		bool hasCap = false;
+		uint32_t capInfo = 0;
+		RE::FormID world = 0;
+		float height = 0.0f;
 	};
 
 	static constexpr uint32_t kProbeLatency = 3;
@@ -583,6 +590,8 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> heightOverlayCS;
 	static constexpr int32_t kCoverageQuads = 8;
 	static constexpr int32_t kCoverageSize = kCoverageQuads * 17;
+	// Mirrors the 2048-unit coverage quad in MaterialCoverage.hlsli.
+	static constexpr float kCoverageQuadSize = 2048.0f;
 	struct CoverageSnapshot
 	{
 		RE::FormID worldspace = 0;

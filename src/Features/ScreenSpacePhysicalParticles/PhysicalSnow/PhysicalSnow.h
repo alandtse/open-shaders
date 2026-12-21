@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Features/SnowAccumulation.h"
+
 #include "../Actors/CoatingChannel.h"
 #include "Buffer.h"
 #include "Feature.h"
@@ -21,6 +23,7 @@ public:
 	struct Settings : PhysicalSnowWeather::Properties
 	{
 		bool enabled{ true };
+		SnowTransport::Options accumulation{};
 		std::uint32_t maximumParticles{ 65536U };
 		std::uint32_t maximumSettledParticles{ 524288U };
 		float spawnRadiusMeters{ 10.0F };

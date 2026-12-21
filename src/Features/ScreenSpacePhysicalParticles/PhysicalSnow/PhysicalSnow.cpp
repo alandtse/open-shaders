@@ -1,6 +1,10 @@
 #include "PhysicalSnow.h"
 #include "Features/ScreenSpacePhysicalParticles/Actors/ActorCoatings.h"
+#include "Features/ScreenSpacePhysicalParticles/Fields/WindField.h"
+#include "Features/ScreenSpacePhysicalParticles/OrthographicHeightField.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/SceneShadowBindings.h"
+#include "Features/SnowCover.h"
+#include "Features/SnowTransport.h"
 
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
@@ -157,6 +161,8 @@ void PhysicalSnow::SetupRuntime()
 	renderClass = runtime.RegisterRenderer("PhysicalSnow.Flake", renderDesc, renderer.get());
 
 	ConfigureRuntime();
+	if (SnowTransport::available())
+		SnowTransport::setup(renderClass);
 	SetupGraphicsResources();
 	logger::info(
 		"[PhysicalSnow] SSPP adapter registered: owner={:08X}, flight={}, terminalRoute={}, template={}, renderClass={}",
@@ -429,6 +435,7 @@ void PhysicalSnow::DrawParticles(
 	constants.cameraDelta = globals::game::ui->GameIsPaused() ? 0.0F : std::clamp(*globals::game::deltaTime, 0.0F, kMaximumCameraDeltaSeconds);
 	constants.sceneGammaTarget = a_context.sceneGammaTarget;
 	constants.viewportHeight = resolution.y;
+	SnowTransport::renderParams(constants.pad0, activeSettings.minimumSize, activeSettings.maximumSize);
 	renderCB->Update(constants);
 	ID3D11Buffer* constantBuffer = renderCB->CB();
 	context->VSSetConstantBuffers(0, 1, &constantBuffer);
@@ -469,6 +476,9 @@ void PhysicalSnow::DrawParticles(
 	context->VSSetShaderResources(8, 1, &lightView);
 	ID3D11ShaderResourceView* nullTexture{};
 	context->PSSetShaderResources(0, 1, &nullTexture);
+	// Still inside the isolated SSPP post-world pass, with read-only depth and alpha blending.
+	if (SnowTransport::available())
+		SnowTransport::surveyDraw(context, a_context.gamePerFrameConstants, resolution.x, resolution.y);
 }
 
 void PhysicalSnow::PreparePointLights(
@@ -616,6 +626,8 @@ void PhysicalSnow::UpdateEmitter()
 
 void PhysicalSnow::EarlyPrepass()
 {
+	SnowTransport::configure(settings.accumulation);
+	SnowTransport::renderer(false);
 	suppressNativeSnow.store(false, std::memory_order_release);
 	if (setupFailed)
 		return;
@@ -627,6 +639,7 @@ void PhysicalSnow::EarlyPrepass()
 		return;
 	}
 	if (resetPending.exchange(false, std::memory_order_acq_rel)) {
+		SnowTransport::resetElevated();
 		StopSnowfall(true);
 		configured = false;
 	}
@@ -653,6 +666,8 @@ void PhysicalSnow::EarlyPrepass()
 			StopSnowfall(true);
 		return;
 	}
+	SnowTransport::setSnowing(weatherSnowy);
+	SnowTransport::renderer(configured && RendererReady() && !cell->IsInteriorCell());
 	std::optional<RE::NiPoint3> burstOrigin;
 	bool burstRequested = false;
 	{
@@ -703,6 +718,7 @@ void PhysicalSnow::EarlyPrepass()
 
 void PhysicalSnow::ClearShaderCache()
 {
+	SnowTransport::surveyClear();
 	vertexShader = nullptr;
 	terminalVertexShader = nullptr;
 	pixelShader = nullptr;
@@ -730,6 +746,11 @@ void PhysicalSnow::RegisterUxActions()
 			}
 			static_cast<PhysicalSnow*>(feature)->RequestDiagnosticBurst(origin);
 		});
+	FEATURE_QUERY("snowAccumulation",
+		"Return the saved snowbank simulation speed and the three Physical Snow accumulation switches.",
+		[](const Feature* feature, const json&) -> json {
+			return static_cast<const PhysicalSnow*>(feature)->settings.accumulation.Save();
+		});
 	const auto emitterState = [](const Feature* feature, const json&) -> json {
 		const auto& snow = *static_cast<const PhysicalSnow*>(feature);
 		const auto* player = globals::game::player;
@@ -751,3 +772,5 @@ void PhysicalSnow::RegisterUxActions()
 		"Snowfall emitter placement: centre and view sector (yaw, half angle, inner radius fraction, background weight), requested flakes/s, player and world-camera positions.",
 		emitterState);
 }
+
+#include "Features/SnowTransport.inl"
