@@ -1446,7 +1446,7 @@ void SettingsTabRenderer::RenderFontsSection()
 			}
 			ImGui::EndChild();
 			ImGui::PopStyleVar();
-			Util::SettingHint(Util::PathHelpers::ToUtf8(std::filesystem::path(roleSettings.File).filename()).c_str(), false);
+			Util::SettingHint(Util::PathHelpers::ToUtf8(Util::PathHelpers::FromUtf8(roleSettings.File).filename()).c_str(), false);
 
 			// Actions for this role
 			ImGui::Spacing();
