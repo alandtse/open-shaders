@@ -32,8 +32,6 @@ public:
 	struct Settings
 	{
 		bool EnableGrassCollision = 1;
-		bool TrackRagdolls = 1;
-		bool EnableBlur = 1;
 		float CollisionRadiusScale = 1.0f;
 		float GrassInteractionRadius = 25.0f;
 		float CollisionImpactStrength = 3.0f;
