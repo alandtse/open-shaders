@@ -51,7 +51,11 @@ jobs:
                   RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
               run: |
                   set -euo pipefail
-                  message=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .commit.message)
+                  for attempt in 1 2 3; do
+                    message=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .commit.message) && break
+                    [[ "$attempt" == 3 ]] && exit 1
+                    sleep $((attempt * 10))
+                  done
                   if grep -Fxq "Manual-Release: $RELEASE_TAG" <<< "$message"; then
                     # Leave needs-build unset because false permits a Nexus upload.
                     echo "Manual release $RELEASE_TAG -- skipping automatic packaging and Nexus upload."

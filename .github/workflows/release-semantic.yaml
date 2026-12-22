@@ -316,6 +316,16 @@ jobs:
                   #    (release-build.yaml); GITHUB_TOKEN pushes do not.
                   GITHUB_TOKEN: ${{ secrets.RELEASE_PAT }}
 
+            - name: Explain how to retry a failed manual release
+              if: ${{ failure() && inputs.manual_release && steps.semantic.outcome == 'failure' }}
+              run: |
+                  {
+                    echo "## ⚠️ Manual release failed"
+                    echo "Dispatch again on \`${GITHUB_REF_NAME}\` with **Manual Release** checked."
+                    echo "An unchecked retry can tag the manual release commit, which skips the Nexus upload."
+                    echo "If the tag already exists, finish its draft release by hand instead."
+                  } >> "$GITHUB_STEP_SUMMARY"
+
             - name: Reconcile dev with release commit (promotion mode, dev source only)
               if: ${{ inputs.ff_target != '' && steps.semantic.outputs.new_release_published == 'true' && steps.validate.outputs.source == 'dev' }}
               env:

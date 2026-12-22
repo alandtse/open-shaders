@@ -70,6 +70,8 @@ Check **Manual Release** when dispatching **Release: Semantic Version**, or add 
 2. Build and [validate](release-validation.md) the artifacts locally from that tag, including the FOMOD with both shader caches. Attach the files to the draft and publish it.
 3. Upload the same AIO to Nexus manually. Publishing a stable release still triggers the Discord announcement.
 
+If a manual release fails, retry it with **Manual Release** still checked. An unchecked retry can tag the manual release commit, and that tag skips the Nexus upload.
+
 The release commit records `Manual-Release: vX.Y.Z` for that exact tag. If promotion leaves all version files unchanged, semantic-release creates an empty commit to record the choice. **Release: Build Artifacts** checks the tagged commit on push and publication so it skips automatic builds and Nexus uploads even if the draft is edited. Explicit rebuild and Nexus upload dispatches remain available.
 
 ### Two-phase promotion

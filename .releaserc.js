@@ -28,8 +28,15 @@ function ensureManualCommit(_, { cwd, env, nextRelease, options, branch }) {
   if (head.trim() === message) return;
 
   execFileSync('git', ['commit', '--only', '--allow-empty', '-m', message], { cwd, env });
-  const push = spawnSync('git', ['push', '--', options.repositoryUrl, `HEAD:refs/heads/${branch.name}`], { cwd, env });
-  if (push.status !== 0) throw new Error('Failed to push the manual release commit');
+  const push = spawnSync('git', ['push', '--', options.repositoryUrl, `HEAD:refs/heads/${branch.name}`], {
+    cwd,
+    env,
+    encoding: 'utf8',
+  });
+  if (push.status !== 0) {
+    const detail = String(push.stderr || push.error).replace(/\/\/[^/@\s]+@/g, '//');
+    throw new Error(`Failed to push the manual release commit: ${detail}`);
+  }
 }
 
 // A scoped hotfix branch accepts patch/minor/major, so an unclamped `feat:`

@@ -95,6 +95,26 @@ class ManualReleaseTests(unittest.TestCase):
             self.assertEqual(repo.git("log", "-1", "--format=%(trailers:key=Manual-Release,valueonly)"), "v1.0.0")
             self.assertEqual(repo.git("--git-dir", remote, "rev-parse", "refs/heads/main"), repo.git("rev-parse", "HEAD"))
 
+    def test_failed_push_reports_git_output_without_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = TempRepo(directory)
+            repo.git("commit", "-q", "--allow-empty", "-m", "chore: seed")
+            result = subprocess.run(
+                [
+                    "node",
+                    "-e",
+                    PREPARE_MANUAL_RELEASE,
+                    str(ROOT / ".releaserc.js"),
+                    directory,
+                    "https://x-access-token:secret@127.0.0.1:1/repo.git",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Failed to push the manual release commit: fatal:", result.stderr)
+            self.assertNotIn("secret", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
