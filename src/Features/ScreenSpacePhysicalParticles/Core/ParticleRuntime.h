@@ -886,7 +886,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		double simulatedSeconds{};
 		bool postCompositePending{};
 		bool sceneDepthWritten{};
-		winrt::com_ptr<ID3D11ComputeShader> sceneDepthSyncCS;
 		bool postWorldPending{};
 		bool ready{};
 		bool configurationDirty{ true };

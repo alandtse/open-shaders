@@ -1201,7 +1201,6 @@ namespace ScreenSpacePhysicalParticles::Core
 
 	void ParticleRuntime::ClearShaderCache()
 	{
-		sceneDepthSyncCS = nullptr;
 		std::array<IParticleRenderer*, kRenderClassCount> rendererCallbacks{};
 		std::uint32_t rendererCallbackCount{};
 		for (std::uint32_t index = 0; index < registeredRenderClassCount; ++index) {
@@ -3230,30 +3229,12 @@ namespace ScreenSpacePhysicalParticles::Core
 
 	void ParticleRuntime::SyncSceneDepth()
 	{
-		const auto& terrain = globals::features::terrainBlending;
+		auto& terrain = globals::features::terrainBlending;
 		// Without Terrain Blending, Deferred copies the written depth itself.
-		if (!std::exchange(sceneDepthWritten, false) || !terrain.loaded || !terrain.settings.Enabled ||
-			!terrain.blendedDepthTexture || !terrain.blendedDepthTexture16 || !terrain.depthSRVBackup)
+		if (!std::exchange(sceneDepthWritten, false) || !terrain.loaded || !terrain.settings.Enabled)
 			return;
-		if (!sceneDepthSyncCS) {
-			sceneDepthSyncCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\SceneDepthSyncCS.hlsl", {}, "cs_5_0", "Main")));
-			if (!sceneDepthSyncCS)
-				return;
-		}
 		CS_GPU_PASS("SSPP::Rendering::SceneDepthSync");
-		auto* context = globals::d3d::context;
-		context->OMSetRenderTargets(0, nullptr, nullptr);
-		ID3D11ShaderResourceView* source = terrain.depthSRVBackup;
-		ID3D11UnorderedAccessView* destinations[]{
-			terrain.blendedDepthTexture->uav.get(), terrain.blendedDepthTexture16->uav.get()
-		};
-		context->CSSetShaderResources(0, 1, &source);
-		context->CSSetUnorderedAccessViews(0, 2, destinations, nullptr);
-		context->CSSetShader(sceneDepthSyncCS.get(), nullptr, 0);
-		const auto& desc = terrain.blendedDepthTexture->desc;
-		context->Dispatch((desc.Width + 15U) / 16U, (desc.Height + 7U) / 8U, 1);
-		UnbindComputeResources();
+		terrain.MergeSceneDepthIntoBlend();
 	}
 
 	void ParticleRuntime::DrawPostComposite()
@@ -3277,6 +3258,10 @@ namespace ScreenSpacePhysicalParticles::Core
 	void ParticleRuntime::PrepareAndDrawRenderers(ParticleRenderStage a_stage)
 	{
 		if (!ready || !renderDrawArgs || !renderPreparationArgs || !renderIndexSRV)
+			return;
+		const bool writesSceneDepth = a_stage == ParticleRenderStage::kPreDecal || a_stage == ParticleRenderStage::kDeferred;
+		auto& terrain = globals::features::terrainBlending;
+		if (writesSceneDepth && terrain.loaded && terrain.settings.Enabled && !terrain.GetMergeDepthShader())
 			return;
 		auto* context = globals::d3d::context;
 		ID3D11Buffer* perFrame = cameraFrameSnapshot.get();
@@ -3336,7 +3321,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		}
 
 		renderContext.stage = a_stage;
-		const bool writesSceneDepth = a_stage == ParticleRenderStage::kPreDecal || a_stage == ParticleRenderStage::kDeferred;
 		for (std::uint32_t index = 0; index < rendererExecutionCount; ++index) {
 			const auto& invocation = rendererExecutionPlan[index];
 			if (invocation.desc.stage != a_stage && invocation.desc.additionalStage != a_stage)
