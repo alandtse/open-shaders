@@ -1864,13 +1864,16 @@ void EditorWindow::ShowSettingsWindow()
 		ImGui::BeginChild("##SettingsBody", ImVec2(0.0f, 0.0f));
 
 		if (settingsSelectedCategory == "General") {
-			ImGui::Checkbox(T(TKEY("auto_apply_changes"), "Auto-Apply Changes"), &settings.autoApplyChanges);
+			if (ImGui::Checkbox(T(TKEY("auto_apply_changes"), "Auto-Apply Changes"), &settings.autoApplyChanges))
+				Save();
 			Util::AddTooltip(T(TKEY("auto_apply_changes_tooltip"), "Automatically apply weather changes to the game as you edit"));
 
-			ImGui::Checkbox(T(TKEY("use_text_buttons"), "Use text buttons instead of icons"), &settings.useTextButtons);
+			if (ImGui::Checkbox(T(TKEY("use_text_buttons"), "Use text buttons instead of icons"), &settings.useTextButtons))
+				Save();
 			Util::AddTooltip(T(TKEY("text_buttons_tooltip"), "Display action buttons as text labels instead of icons"));
 
-			ImGui::Checkbox(T(TKEY("enable_inherit_feature"), "Enable 'Inherit From Parent' feature"), &settings.enableInheritFromParent);
+			if (ImGui::Checkbox(T(TKEY("enable_inherit_feature"), "Enable 'Inherit From Parent' feature"), &settings.enableInheritFromParent))
+				Save();
 			Util::AddTooltip(T(TKEY("enable_inherit_feature_tooltip"), "Show checkboxes to copy settings from parent weather (editor-only feature)"));
 
 			if (ImGui::Checkbox(T(TKEY("skip_tool_discard_prompt"), "Discard unwritten tool changes without asking"), &settings.skipToolDiscardPrompt))
@@ -1898,6 +1901,8 @@ void EditorWindow::ShowSettingsWindow()
 			ImGui::TextUnformatted(T(TKEY("session_history"), "Session & History"));
 
 			ImGui::SliderInt(T(TKEY("max_recent_widgets"), "Max recent widgets"), &settings.maxRecentWidgets, 5, 20);
+			if (ImGui::IsItemDeactivatedAfterEdit())
+				Save();
 			Util::AddTooltip(T(TKEY("max_recent_widgets_tooltip"), "Maximum number of recent widgets to remember"));
 
 			if (Util::ButtonWithFlash(T(TKEY("clear_recent_history"), "Clear Recent History"))) {
