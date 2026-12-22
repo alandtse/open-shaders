@@ -187,6 +187,7 @@ namespace ENBExtender
 			return false;
 
 		std::string inner = line.substr(openParen + 1, closeParen - openParen - 1);
+		Trim(inner, " \t\r");
 
 		size_t typeEnd = inner.find_first_of(" \t");
 		if (typeEnd == std::string::npos)
