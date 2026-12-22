@@ -206,15 +206,13 @@ namespace DX12Native
 				       slot->membership->scope == membership->scope && slot->membership->sceneIdentity == membership->sceneIdentity;
 			};
 			const auto latest = completed.load(std::memory_order_acquire);
-			std::optional<WorldClusters::Grid> grid;
-			if (sameWorld(latest) && WorldClusters::GridCovers(latest->grid, envelopes))
-				grid = latest->grid;
-			else
-				grid = WorldClusters::MakeGrid(envelopes);
+			auto grid = WorldClusters::MakeGrid(envelopes);
 			if (!grid) {
 				invalidInputs.fetch_add(1, std::memory_order_relaxed);
 				return false;
 			}
+			if (sameWorld(latest) && WorldClusters::KeepsGrid(latest->grid, *grid, envelopes))
+				grid = latest->grid;
 			const uint32_t directStride = ((uint32_t(envelopes.size()) + 31u) / 32u) * 16u;
 			const auto fits = [&](const auto& slot) {
 				return slot && slot->clusterCapacity >= grid->Count() && slot->directStride >= directStride;
