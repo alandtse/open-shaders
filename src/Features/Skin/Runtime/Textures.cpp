@@ -12,21 +12,19 @@ namespace SkinTextures
 	{
 		// Largest mip side that is still cheap to decode when classifying a texture.
 		constexpr size_t ClassifySize = 128;
+		// Bounds the rows decoded per texture, so one without a small mip stays cheap.
+		constexpr size_t ClassifyStrips = 32;
 
-		bool IsGrayscale(const DirectX::ScratchImage& a_image)
+		bool IsGrayscaleStrip(const DirectX::Image& a_strip)
 		{
-			const auto& metadata = a_image.GetMetadata();
-			size_t mip = 0;
-			while (mip + 1 < metadata.mipLevels && std::max(metadata.width >> mip, metadata.height >> mip) > ClassifySize)
-				++mip;
-			const auto* source = a_image.GetImage(mip, 0, 0);
+			const DirectX::Image* source = &a_strip;
 			DirectX::ScratchImage converted;
-			if (DirectX::IsCompressed(metadata.format)) {
-				if (FAILED(DirectX::Decompress(*source, DXGI_FORMAT_R8G8B8A8_UNORM, converted)))
+			if (DirectX::IsCompressed(a_strip.format)) {
+				if (FAILED(DirectX::Decompress(a_strip, DXGI_FORMAT_R8G8B8A8_UNORM, converted)))
 					return false;
 				source = converted.GetImage(0, 0, 0);
-			} else if (metadata.format != DXGI_FORMAT_R8G8B8A8_UNORM) {
-				if (FAILED(DirectX::Convert(*source, DXGI_FORMAT_R8G8B8A8_UNORM, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, converted)))
+			} else if (a_strip.format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+				if (FAILED(DirectX::Convert(a_strip, DXGI_FORMAT_R8G8B8A8_UNORM, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, converted)))
 					return false;
 				source = converted.GetImage(0, 0, 0);
 			}
@@ -39,6 +37,27 @@ namespace SkinTextures
 					if (!redOnly && !gray)
 						return false;
 				}
+			}
+			return true;
+		}
+
+		bool IsGrayscale(const DirectX::ScratchImage& a_image)
+		{
+			const auto& metadata = a_image.GetMetadata();
+			size_t mip = 0;
+			while (mip + 1 < metadata.mipLevels && std::max(metadata.width >> mip, metadata.height >> mip) > ClassifySize)
+				++mip;
+			const auto& source = *a_image.GetImage(mip, 0, 0);
+			const size_t stripHeight = DirectX::IsCompressed(metadata.format) ? 4 : 1;
+			const size_t strips = (source.height + stripHeight - 1) / stripHeight;
+			const size_t step = std::max<size_t>(1, strips / ClassifyStrips);
+			for (size_t i = 0; i < strips; i += step) {
+				auto strip = source;
+				strip.height = std::min(stripHeight, source.height - i * stripHeight);
+				strip.pixels = source.pixels + i * source.rowPitch;
+				strip.slicePitch = source.rowPitch;
+				if (!IsGrayscaleStrip(strip))
+					return false;
 			}
 			return true;
 		}
