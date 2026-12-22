@@ -14,6 +14,30 @@
 // fallback keeps local `semantic-release --dry-run` runs working.
 const refName = process.env.GITHUB_REF_NAME ?? '';
 const hotfixLine = /^hotfix\/(\d+\.(?:\d+|x)\.x)$/.exec(refName)?.[1];
+const manualRelease = process.env.MANUAL_RELEASE === 'true';
+
+function releaseMessage(version, tag) {
+  return `chore(release): ${version} [skip ci]` + (manualRelease ? `\n\nManual-Release: ${tag}` : '');
+}
+
+// Stable promotion can reuse the RC version, so the git plugin may skip the release commit.
+function ensureManualCommit(_, { cwd, env, nextRelease, options, branch }) {
+  const { execFileSync, spawnSync } = require('node:child_process');
+  const message = releaseMessage(nextRelease.version, nextRelease.gitTag);
+  const head = execFileSync('git', ['log', '-1', '--format=%B'], { cwd, env, encoding: 'utf8' });
+  if (head.trim() === message) return;
+
+  execFileSync('git', ['commit', '--only', '--allow-empty', '-m', message], { cwd, env });
+  const push = spawnSync('git', ['push', '--', options.repositoryUrl, `HEAD:refs/heads/${branch.name}`], {
+    cwd,
+    env,
+    encoding: 'utf8',
+  });
+  if (push.status !== 0) {
+    const detail = String(push.stderr || push.error).replace(/\/\/[^/@\s]+@/g, '//');
+    throw new Error(`Failed to push the manual release commit: ${detail}`);
+  }
+}
 
 // A scoped hotfix branch accepts patch/minor/major, so an unclamped `feat:`
 // on hotfix/1.2.x would resolve to 1.3.0 and collide with a version already
@@ -79,9 +103,10 @@ module.exports = {
       '@semantic-release/git',
       {
         assets: ['CMakeLists.txt', 'features/**/Shaders/Features/*.ini'],
-        message: 'chore(release): ${nextRelease.version} [skip ci]',
+        message: releaseMessage('${nextRelease.version}', '${nextRelease.gitTag}'),
       },
     ],
+    ...(manualRelease ? [{ prepare: ensureManualCommit }] : []),
     [
       '@semantic-release/github',
       {

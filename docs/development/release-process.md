@@ -62,6 +62,18 @@ After a hotfix release, open PRs targeting `dev` are auto-rebased by the `Auto-r
 1. Cut RCs from `dev`: dispatch **Release: Semantic Version** on `dev`, `ff_target` empty → `vX.Y.Z-rc.N`.
 2. When ready, dispatch **Release: Semantic Version** on `main` with `ff_target = <dev SHA>` (typically the latest RC's SHA). The workflow FFs `main`, runs semantic-release to cut stable, then FFs `dev` to absorb the `chore(release):` commit.
 
+### Manual packaging and Nexus upload
+
+Check **Manual Release** when dispatching **Release: Semantic Version**, or add `-f manual_release=true` to the usual `gh workflow run release-semantic.yaml` command. The checkbox defaults to off. A two-phase promotion carries the choice into the second run.
+
+1. Follow the usual promotion steps above. Validation, versioning, tagging and branch reconciliation still run. The workflow leaves a GitHub draft with release notes.
+2. Build and [validate](release-validation.md) the artifacts locally from that tag, including the FOMOD with both shader caches. Attach the files to the draft and publish it.
+3. Upload the same AIO to Nexus manually. Publishing a stable release still triggers the Discord announcement.
+
+If a manual release fails, retry it with **Manual Release** still checked. An unchecked retry can tag the manual release commit, and that tag skips the Nexus upload.
+
+The release commit records `Manual-Release: vX.Y.Z` for that exact tag. If promotion leaves all version files unchanged, semantic-release creates an empty commit to record the choice. **Release: Build Artifacts** checks the tagged commit on push and publication so it skips automatic builds and Nexus uploads even if the draft is edited. Explicit rebuild and Nexus upload dispatches remain available.
+
 ### Two-phase promotion
 
 A dispatch loads workflow and composite-action files from the dispatched ref, so a promotion whose `ff_target` changes `.github/workflows/` or `.github/actions/` would otherwise run main's stale copies. In that case the run fast-forwards `main`, then re-dispatches itself (phase 2) with `base_sha` set to main's previous tip, and phase 2 performs the release with the promoted workflow, action and `tools/` files. Phase 1 (`plan` and `promote`) runs `tools/release_plan.py` from the dispatched `main` checkout.

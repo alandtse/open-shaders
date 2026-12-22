@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 DEFINITION_PATHS = (".github/workflows", ".github/actions")
-FORWARDED_INPUTS = ("ff_target", "base_sha", "skip_feature_bumps")
+FORWARDED_INPUTS = ("ff_target", "base_sha", "skip_feature_bumps", "manual_release")
 
 
 class PlanError(Exception):
@@ -70,10 +70,12 @@ def plan(cwd, ref_name, ff_target, single_phase, base_sha, head_sha):
     return "release", "", "definitions identical"
 
 
-def gh_dispatch_args(ff_target, base_sha, skip_feature_bumps):
+def gh_dispatch_args(ff_target, base_sha, skip_feature_bumps, manual_release=False):
     args = ["-f", f"ff_target={ff_target}", "-f", f"base_sha={base_sha}"]
     if skip_feature_bumps:
         args += ["-f", "skip_feature_bumps=true"]
+    if manual_release:
+        args += ["-f", "manual_release=true"]
     return args
 
 
@@ -95,10 +97,14 @@ def main(argv=None):
     dispatch.add_argument("--ff-target", required=True)
     dispatch.add_argument("--base-sha", required=True)
     dispatch.add_argument("--skip-feature-bumps", default="false")
+    dispatch.add_argument("--manual-release", default="false")
     args = parser.parse_args(argv)
 
     if args.command == "dispatch-args":
-        print("\n".join(gh_dispatch_args(args.ff_target, args.base_sha, _flag(args.skip_feature_bumps))))
+        fields = gh_dispatch_args(
+            args.ff_target, args.base_sha, _flag(args.skip_feature_bumps), _flag(args.manual_release)
+        )
+        print("\n".join(fields))
         return 0
 
     try:
