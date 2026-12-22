@@ -9,6 +9,8 @@ namespace Util
 	/** @brief Creates a named D3D12 resource; allocation admission and fence retirement remain with the caller. */
 	winrt::com_ptr<ID3D12Resource> CreateNativeResource(ID3D12Device* device, D3D12_HEAP_TYPE heap,
 		const D3D12_RESOURCE_DESC& desc, D3D12_RESOURCE_STATES state, const wchar_t* name = nullptr);
+	/** @brief Call inside a catch block: reports whether memory ran out, so the work can be tried again later. */
+	[[nodiscard]] bool CaughtOutOfMemory();
 	/** @brief Maps an upload resource for the lifetime of the object. */
 	class NativeUploadMapping
 	{

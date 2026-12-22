@@ -3,6 +3,7 @@
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
+#include "NativeResourceUpload.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
@@ -175,6 +176,7 @@ namespace DX12Native
 		uint64_t resetSerial = 0;
 		bool changed = false;
 		bool reset = false;
+		bool retry = false;
 		std::shared_ptr<const DX12::Grid> next;
 		std::shared_ptr<const TopLevel> completed;
 		winrt::com_ptr<ID3D12Fence> waitFence;
@@ -209,7 +211,7 @@ namespace DX12Native
 			}
 			if (changed) {
 				ZoneScopedN("DX12::Acceleration::CollectInputs");
-				a_state->inputs = next ? CollectSceneInputs(std::move(next)) : nullptr;
+				a_state->inputs = next ? CollectSceneInputs(next) : nullptr;
 			}
 
 			if (!a_state->acceleration && a_state->inputs) {
@@ -240,15 +242,20 @@ namespace DX12Native
 					waitFence = acceleration.completion;
 			}
 		} catch (const std::exception& error) {
-			failure = error.what();
+			retry = Util::CaughtOutOfMemory();
+			if (!retry)
+				failure = error.what();
 		} catch (...) {
 			failure = "Unknown native acceleration task failure";
 		}
 
 		std::unique_lock lock(a_state->mutex);
-		a_state->processedEpoch = epoch;
+		if (!retry || !changed)
+			a_state->processedEpoch = epoch;
+		else if (epoch == a_state->epoch)
+			a_state->pending = std::move(next);
 		a_state->processedResetSerial = resetSerial;
-		a_state->needsAdvance = needsAdvance;
+		a_state->needsAdvance = needsAdvance || retry;
 		const bool newWait = a_state->waitFence.get() != waitFence.get() || a_state->waitValue != waitValue;
 		a_state->waitFence = std::move(waitFence);
 		a_state->waitValue = waitValue;
@@ -298,7 +305,7 @@ namespace DX12Native
 				}
 			}
 		}
-		const bool reschedule = !a_state->closing && a_state->failure.empty() &&
+		const bool reschedule = !retry && !a_state->closing && a_state->failure.empty() &&
 		                        (a_state->epoch != a_state->processedEpoch || (a_state->needsAdvance && a_state->waitReady));
 		lock.unlock();
 		if (reschedule)

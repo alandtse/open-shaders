@@ -211,6 +211,7 @@ namespace DX
 		}
 
 		const char* what() const noexcept override { return message.c_str(); }
+		HRESULT code() const noexcept { return result; }
 
 	private:
 		HRESULT result;
