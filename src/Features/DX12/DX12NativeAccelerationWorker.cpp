@@ -89,7 +89,8 @@ namespace DX12Native
 			if (staged)
 				current->staged.store(true, std::memory_order_release);
 			if (current->lastScope != scope || current->lastRevision != a_grid->geometryRevision) {
-				if (staged || wasStaged || (current->lastScope && current->lastScope != scope))
+				// A scene staged for this scope stays usable after arrival until its successor is built.
+				if ((staged && !wasStaged) || (current->lastScope && current->lastScope != scope))
 					current->published.store(nullptr, std::memory_order_release);
 				current->lastScope = scope;
 				current->lastRevision = a_grid->geometryRevision;
