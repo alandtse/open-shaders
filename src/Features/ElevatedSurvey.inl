@@ -98,7 +98,7 @@ namespace Survey
 	static void run(ID3D11DeviceContext* dc, ID3D11Buffer* camera, float width, float height)
 	{
 		gpu.poll(dc);
-		if (!Loft::active || globals::game::isVR || !ready || gpu.pending || clockTime < gpu.nextScan ||
+		if (!Loft::active || !ready || gpu.pending || clockTime < gpu.nextScan ||
 			renderFrame != globals::state->frameCountAtomic.load() || !globals::game::player)
 			return;
 		auto& h = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
