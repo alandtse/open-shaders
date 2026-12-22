@@ -1242,6 +1242,33 @@ namespace ShadowCasterManager
 		}
 	}
 
+	/// The engine files a light under the rooms around it only when it adds or enables it, and files none that is hidden or faded out. A light
+	/// refused for its rooms is therefore filed again once it has moved, been shown or lit since, or it stays refused in every room it reaches.
+	static void RefileRefusedLight(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
+	{
+		struct Filed
+		{
+			EnableInputs inputs{};
+			std::uint32_t frame{ 0 };
+		};
+		static std::unordered_map<const RE::BSShadowLight*, Filed> filed;
+
+		const EnableInputs now = CaptureEnableInputs(light, ssn);
+		if (now.hidden || now.fade <= kFadeOnThreshold)
+			return;
+		const std::uint32_t frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
+		if (filed.size() > 512)
+			std::erase_if(filed, [frame](const auto& kv) { return frame - kv.second.frame > 1; });
+		const auto [it, added] = filed.try_emplace(light);
+		// An entry from before the last frame is a light that was in view since, or another one at its address.
+		const bool known = !added && frame - it->second.frame <= 1;
+		it->second.frame = frame;
+		if (known && EnableInputsEquivalent(it->second.inputs, now))
+			return;
+		it->second.inputs = now;
+		GameEnableLight(ssn, light);
+	}
+
 	// Reset a promoted light's descriptor pool-slot indices to kNONE. BSShadowParabolicLight is
 	// allocated non-zeroed and no ctor writes them; the VR engine indexes the depth-stencil pool
 	// by the garbage -> nvwgf2umx OOB walk on teardown. kNONE forces re-allocation. Must run for
@@ -4010,6 +4037,8 @@ namespace ShadowCasterManager
 					if (!isUsableLight(c.light))
 						continue;
 
+					if (c.invalidPortal)
+						RefileRefusedLight(c.light, ssn);
 					// allowConvert=c.invalidCamera so portal-occluded omnis fall to
 					// Disable (cluster lighting has no portal-graph awareness).
 					ZoneNamedN(zCvt, "SCM::Engine::convertOrDisable(invalid)", true);
