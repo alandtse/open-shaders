@@ -20,7 +20,7 @@
 
 bool PhysicalBlood::IsEnabled() const noexcept
 {
-	return loaded && hookFeatureEnabled.load(std::memory_order_acquire) && globals::features::screenSpacePhysicalParticles.IsEnabled();
+	return loaded && texturesLoaded.load(std::memory_order_acquire) && hookFeatureEnabled.load(std::memory_order_acquire) && globals::features::screenSpacePhysicalParticles.IsEnabled();
 }
 
 void PhysicalBlood::SetupResources()
@@ -119,27 +119,31 @@ void PhysicalBlood::LoadBloodTextures(ID3D11Device* device)
 									  winrt::com_ptr<ID3D11Texture2D>& a_texture,
 									  winrt::com_ptr<ID3D11ShaderResourceView>& a_srv,
 									  const char* a_resourceName) {
+		if (a_srv)
+			return true;
 		const auto result = Util::LoadTextureFromFile(device, a_path, a_texture.put(), a_srv.put());
 		if (FAILED(result)) {
 			logger::critical(
 				"Required blood texture could not be loaded: {} (HRESULT=0x{:08X})",
 				a_path.string(),
 				static_cast<std::uint32_t>(result));
-			DX::ThrowIfFailed(result);
+			return false;
 		}
 		Util::SetResourceName(a_texture.get(), a_resourceName);
+		return true;
 	};
-	loadBloodTexture(
+	bool allLoaded = loadBloodTexture(
 		L"Data\\Shaders\\PhysicalBlood\\blooddropatlas5x5.dds",
 		bloodDiffuseTexture,
 		bloodDiffuseSRV,
 		"PhysicalBlood::BloodDropDiffuseAtlas");
-	loadBloodTexture(
+	allLoaded &= loadBloodTexture(
 		L"Data\\Shaders\\PhysicalBlood\\blooddropatlas5x5_n.dds",
 		bloodNormalTexture,
 		bloodNormalSRV,
 		"PhysicalBlood::BloodDropNormalAtlas");
-	loadBloodTexture(L"Data\\Shaders\\PhysicalBlood\\blood-ribbon.dds", ribbonTexture, ribbonTextureSRV, "PhysicalBlood::RibbonTexture");
+	allLoaded &= loadBloodTexture(L"Data\\Shaders\\PhysicalBlood\\blood-ribbon.dds", ribbonTexture, ribbonTextureSRV, "PhysicalBlood::RibbonTexture");
+	texturesLoaded.store(allLoaded, std::memory_order_release);
 }
 
 void PhysicalBlood::CreateWaterFieldResources(ID3D11Device* device)
@@ -675,6 +679,7 @@ void PhysicalBlood::ClearShaderCache()
 	trailShaderCompileFailed = false;
 	RefreshWeaponTrailActivationGate();
 	shaderFailureLogged = false;
+	LoadBloodTextures(globals::d3d::device);
 }
 
 void PhysicalBlood::RegisterUxActions()
