@@ -439,16 +439,18 @@ namespace DX12
 		AlphaBakeStats stats;
 		std::atomic<bool> done{ false };
 
-		/** @brief Processes the next bounded batch of inputs and marks the job done. */
+		/** @brief Processes inputs until enough of them needed a new bake, then marks the job done. */
 		void Run() noexcept
 		{
-			constexpr size_t kPlacementsPerBatch = 8;
+			constexpr size_t kBakesPerBatch = 8, kPlacementsPerBatch = 256;
+			size_t bakes = 0;
 			try {
 				const size_t end = std::min(inputs->size() - cursor, processed + kPlacementsPerBatch);
-				for (; processed < end; ++processed) {
+				for (; processed < end && bakes < kBakesPerBatch; ++processed) {
 					const auto& input = (*inputs)[cursor + processed];
 					bool reused = false;
 					auto mesh = cache->Resolve(input, reused);
+					bakes += !reused;
 					if (!mesh) {
 						++stats.failed;
 						continue;
