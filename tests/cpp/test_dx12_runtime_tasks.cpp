@@ -12,6 +12,7 @@
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
+#include "Features/DX12/ShadowSlotPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
 #include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
@@ -339,6 +340,18 @@ TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")
 	CHECK(ShadowVisibilityCapacity(32u) == 2u);
 	CHECK(ShadowVisibilityCapacity(33u) == 3u);
 	CHECK(ShadowVisibilityCapacity(kMaxLightVisibilitySlots) == kMaxLightVisibilitySlots / kSurfaceLightsPerWord);
+
+	CHECK(ShadowVisibilityTarget(40u) == 3u);
+	CHECK(ShadowVisibilityTarget(41u) == 4u);
+	CHECK_FALSE(ShadowVisibilitySuits(3u, 41u));
+	CHECK(ShadowVisibilitySuits(4u, 41u));
+	CHECK(ShadowVisibilitySuits(5u, 10u));
+	CHECK_FALSE(ShadowVisibilitySuits(6u, 10u));
+	for (uint32_t count = 1; count <= kMaxLightVisibilitySlots; ++count) {
+		INFO("lights " << count);
+		CHECK(ShadowVisibilitySuits(ShadowVisibilityTarget(count), count));
+		CHECK(ShadowVisibilityTarget(count) >= ShadowVisibilityCapacity(count));
+	}
 }
 
 namespace

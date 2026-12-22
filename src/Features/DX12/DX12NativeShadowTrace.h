@@ -181,6 +181,7 @@ namespace DX12Native
 		std::shared_ptr<SlotPreparation> slotPreparation;
 		std::shared_ptr<InputPreparation> SelectInputs(const GraphicsBackend&, std::shared_ptr<const NativeLLF::Frame>);
 		void FinishSlotPreparation(bool wait);
+		bool IsIdle(const std::shared_ptr<ShadowMaskFrame>& slot) const;
 		uint64_t TrackedSlotBytes() const;
 		static std::shared_ptr<ShadowMaskFrame> CreateSlot(const GraphicsBackend&, ID3D12PipelineState*, uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked);
 		std::shared_ptr<Warmup> warmup;
