@@ -36,9 +36,9 @@ std::string Skin::UsedLegacyTexture(const std::string& a_key, SkinMaterials::Mat
 	if (editor.draftTarget)
 		if (const auto found = editor.character.materials.find(a_key); found != editor.character.materials.end())
 			a_material = SkinMaterials::Apply(std::move(a_material), found->second);
-	if (!a_material.textures[a_slot].empty() || a_material.none[a_slot])
+	if (a_material.Overrides(a_slot))
 		return {};
-	return LegacyTexture(a_key, a_slot);
+	return LegacyTexture(a_key, a_slot, nullptr, true);
 }
 
 bool Skin::MaterialDirty() const

@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <dxgiformat.h>
 #include <string>
 #include <string_view>
 
@@ -10,7 +12,7 @@ namespace SkinLegacy
 {
 	/// Controls and wet, in the order of `SkinMaterials::TextureNames`.
 	inline constexpr size_t SlotCount = 2;
-	/// Textures no larger than this on either side are placeholders, not authored maps.
+	/// A texture with either side this small is a placeholder, not an authored map.
 	inline constexpr size_t PlaceholderSize = 32;
 	/// Wet material flag that selects the legacy decode; mirrored by Lighting.hlsl.
 	inline constexpr float WetFlag = 2.0f;
@@ -21,6 +23,42 @@ namespace SkinLegacy
 	inline constexpr uint8_t GrayscaleMaxSpread = 8;
 	inline constexpr std::string_view WetSuffix = "_wet.dds";
 	using Paths = std::array<std::string, SlotCount>;
+
+	inline constexpr bool IsPlaceholder(size_t a_width, size_t a_height)
+	{
+		return a_width <= PlaceholderSize || a_height <= PlaceholderSize;
+	}
+
+	/// Formats a material may name; auto-found files accept a few older ones too.
+	inline constexpr bool IsNamedFormat(DXGI_FORMAT a_format)
+	{
+		switch (a_format) {
+		case DXGI_FORMAT_R8G8B8A8_UNORM:
+		case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+		case DXGI_FORMAT_B8G8R8A8_UNORM:
+		case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+		case DXGI_FORMAT_BC1_UNORM:
+		case DXGI_FORMAT_BC1_UNORM_SRGB:
+		case DXGI_FORMAT_BC2_UNORM:
+		case DXGI_FORMAT_BC2_UNORM_SRGB:
+		case DXGI_FORMAT_BC3_UNORM:
+		case DXGI_FORMAT_BC3_UNORM_SRGB:
+		case DXGI_FORMAT_BC5_UNORM:
+		case DXGI_FORMAT_BC7_UNORM:
+		case DXGI_FORMAT_BC7_UNORM_SRGB:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	/// Whether a pixel reads as a grayscale wet map's; the same test Lighting.hlsl applies.
+	inline constexpr bool IsGrayscalePixel(uint8_t a_r, uint8_t a_g, uint8_t a_b, uint8_t a_a)
+	{
+		const bool redOnly = a_g == 0 && a_b == 0;
+		const int spread = std::max({ a_r, a_g, a_b }) - std::min({ a_r, a_g, a_b });
+		return redOnly || (spread <= GrayscaleMaxSpread && a_a >= GrayscaleMinAlpha);
+	}
 
 	/**
 	 * @brief Names the companion textures of a shape.

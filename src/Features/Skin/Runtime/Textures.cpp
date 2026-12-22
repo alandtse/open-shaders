@@ -31,11 +31,7 @@ namespace SkinTextures
 			for (size_t y = 0; y < source->height; ++y) {
 				const auto* pixel = source->pixels + y * source->rowPitch;
 				for (size_t x = 0; x < source->width; ++x, pixel += 4) {
-					// The same test Lighting.hlsl applies per pixel to legacy wet maps.
-					const bool redOnly = pixel[1] == 0 && pixel[2] == 0;
-					const auto [low, high] = std::minmax({ pixel[0], pixel[1], pixel[2] });
-					const bool gray = high - low <= SkinLegacy::GrayscaleMaxSpread && pixel[3] >= SkinLegacy::GrayscaleMinAlpha;
-					if (!redOnly && !gray)
+					if (!SkinLegacy::IsGrayscalePixel(pixel[0], pixel[1], pixel[2], pixel[3]))
 						return false;
 				}
 			}
@@ -63,28 +59,6 @@ namespace SkinTextures
 			return true;
 		}
 
-		bool IsPlaceholder(const DirectX::TexMetadata& a_metadata)
-		{
-			return a_metadata.width <= SkinLegacy::PlaceholderSize || a_metadata.height <= SkinLegacy::PlaceholderSize;
-		}
-
-		/// Formats a material may name; auto-found files accept a few older ones too.
-		bool IsNamedFormat(DXGI_FORMAT a_format)
-		{
-			switch (DirectX::MakeLinear(a_format)) {
-			case DXGI_FORMAT_R8G8B8A8_UNORM:
-			case DXGI_FORMAT_B8G8R8A8_UNORM:
-			case DXGI_FORMAT_BC1_UNORM:
-			case DXGI_FORMAT_BC2_UNORM:
-			case DXGI_FORMAT_BC3_UNORM:
-			case DXGI_FORMAT_BC5_UNORM:
-			case DXGI_FORMAT_BC7_UNORM:
-				return true;
-			default:
-				return false;
-			}
-		}
-
 		DirectX::TexMetadata Metadata(std::span<const uint8_t> a_bytes, bool a_legacy = false, bool a_singleChannel = false)
 		{
 			DirectX::TexMetadata metadata{};
@@ -92,12 +66,12 @@ namespace SkinTextures
 				metadata.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || metadata.arraySize != 1 || metadata.IsCubemap() ||
 				metadata.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || metadata.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
 				throw std::runtime_error(T("feature.skin.expected_a_single_2d_dds_texture", "Expected a single 2D DDS texture."));
-			if (a_legacy && IsPlaceholder(metadata))
+			if (a_legacy && SkinLegacy::IsPlaceholder(metadata.width, metadata.height))
 				return metadata;
 			const auto format = DirectX::MakeLinear(metadata.format);
 			const bool oldColor = a_legacy && format == DXGI_FORMAT_B8G8R8X8_UNORM;
 			const bool oldGray = a_singleChannel && (format == DXGI_FORMAT_BC4_UNORM || format == DXGI_FORMAT_R8_UNORM);
-			if (!IsNamedFormat(format) && !oldColor && !oldGray)
+			if (!SkinLegacy::IsNamedFormat(format) && !oldColor && !oldGray)
 				throw std::runtime_error(T("feature.skin.dds_format", "Use RGBA8, BC1/2/3/7, or BC5 UNORM for detail normals without a mask."));
 			return metadata;
 		}
@@ -127,7 +101,7 @@ namespace SkinTextures
 				return result;
 			const auto& bytes = *found;
 			const auto metadata = Metadata(bytes, a_legacy, a_legacy && a_path.ends_with(SkinLegacy::WetSuffix));
-			if (a_legacy && IsPlaceholder(metadata))
+			if (a_legacy && SkinLegacy::IsPlaceholder(metadata.width, metadata.height))
 				return result;
 			DirectX::ScratchImage image;
 			if (FAILED(DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, image)))
@@ -137,7 +111,7 @@ namespace SkinTextures
 			if (FAILED(DirectX::CreateShaderResourceView(globals::d3d::device, image.GetImages(), image.GetImageCount(), image.GetMetadata(), result.view.put())))
 				throw std::runtime_error(T("feature.skin.dds_resource_creation_failed", "DDS resource creation failed."));
 			result.grayscale = IsGrayscale(image);
-			result.legacyOnly = !IsNamedFormat(metadata.format);
+			result.legacyOnly = !SkinLegacy::IsNamedFormat(metadata.format);
 			if (!a_legacy)
 				result.fingerprint = SkinEditor::Fingerprint(bytes);
 			result.reconstructNormal = metadata.format == DXGI_FORMAT_BC5_UNORM;

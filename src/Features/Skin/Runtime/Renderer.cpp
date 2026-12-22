@@ -259,11 +259,13 @@ std::vector<const Skin::GeometryEntry*> Skin::EntriesShowing(const std::string& 
 	return result;
 }
 
-std::string Skin::LegacyTexture(const std::string& a_key, size_t a_slot, bool* a_legacyOnly) const
+std::string Skin::LegacyTexture(const std::string& a_key, size_t a_slot, bool* a_legacyOnly, bool a_usedOnly) const
 {
 	if (a_key.empty() || a_slot >= SkinLegacy::SlotCount)
 		return {};
 	for (const auto* entry : EntriesShowing(a_key)) {
+		if (a_usedOnly && entry->effective.Overrides(a_slot))
+			continue;
 		const auto& legacy = entry->legacy[a_slot];
 		if (legacy && legacy->resource.view && !legacy->resource.reconstructNormal) {
 			if (a_legacyOnly)
@@ -299,7 +301,7 @@ std::vector<std::string> Skin::TextureWarnings(const std::string& a_key) const
 		for (size_t i = 0; i < entry.textures.size(); ++i)
 			check(entry.textures[i], i, entry.effective.textures[i].empty() ? settings.DetailTexture : entry.effective.textures[i], false);
 		for (size_t i = 0; i < entry.legacy.size(); ++i)
-			if (entry.effective.textures[i].empty() && !entry.effective.none[i])
+			if (!entry.effective.Overrides(i))
 				check(entry.legacy[i], i, entry.legacyPaths[i], true);
 	}
 	return { warnings.begin(), warnings.end() };
@@ -429,7 +431,7 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 				bool legacyWet = false;
 				for (size_t i = 0; i < entry.legacy.size(); ++i) {
 					const auto& legacy = entry.legacy[i];
-					if (!entry.effective.textures[i].empty() || entry.effective.none[i] || !legacy || legacy->resource.reconstructNormal || !legacy->resource.view)
+					if (entry.effective.Overrides(i) || !legacy || legacy->resource.reconstructNormal || !legacy->resource.view)
 						continue;
 					pendingViews[i] = legacy->resource.view;
 					legacyWet |= i == 1;

@@ -264,7 +264,7 @@ void Skin::DrawTextureInputs(SkinMaterials::Changes& a_changes, const SkinMateri
 						       autoFound     ? TextureEdit{ TextureMode::Resource, legacy } :
 						                       TextureEdit{ TextureMode::Default, {} };
 				}
-				Util::AddTooltip(cannotPin ? T("feature.skin.auto_found_format_not_pinnable", "This file's format only loads when found automatically. Convert it to RGBA, BC1, BC3, BC5 or BC7 to name it in a material.") : tooltip.c_str(), ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled);
+				Util::AddTooltip(cannotPin ? T("feature.skin.auto_found_format_not_pinnable", "This file's format only loads when found automatically. Convert it to RGBA, BC1, BC3 or BC7 to name it in a material.") : tooltip.c_str(), ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled);
 				ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
 				// Archived files are not listed by the browser, so the path can always be typed.
 				std::string input = path;

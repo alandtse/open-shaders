@@ -261,7 +261,8 @@ void Skin::DrawTextureList()
 	const auto draw = [&](const std::string& key, const std::string& meta, const Row* row) {
 		const auto entry = FindMaterial(key);
 		auto face = Face(*entry);
-		if (entry->definition.status == Status::Missing && (!UsedLegacyTexture(key, {}, 0).empty() || !UsedLegacyTexture(key, {}, 1).empty()))
+		const auto draft = Apply({}, key == editor.draftKey ? editor.material : Changes{});
+		if (entry->definition.status == Status::Missing && (!UsedLegacyTexture(key, draft, 0).empty() || !UsedLegacyTexture(key, draft, 1).empty()))
 			face = { Util::Colors::GetInfo(), true, T("feature.skin.row_auto_found", "Uses textures found beside the skin's textures") };
 		const bool adjusted = editor.draftTarget && editor.character.materials.contains(key);
 		const bool unsaved = key == editor.draftKey && MaterialDirty();

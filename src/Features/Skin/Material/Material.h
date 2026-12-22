@@ -73,6 +73,8 @@ namespace SkinMaterials
 		std::array<bool, TextureCount> none{};  ///< Explicitly no texture, which also stops legacy discovery.
 		bool enabled = false;
 		bool operator==(const Material&) const = default;
+		/// Whether this material replaces or turns off the texture in a slot.
+		bool Overrides(size_t a_slot) const { return !textures[a_slot].empty() || none[a_slot]; }
 		bool Empty() const
 		{
 			return !enabled || (std::none_of(specified.begin(), specified.end(), [](bool v) { return v; }) &&
