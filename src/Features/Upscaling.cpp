@@ -827,7 +827,7 @@ void Upscaling::DrawUpscalingSettings()
 		T(TKEY("method_taa"), "TAA")
 	};
 
-	std::string fsrLabel = "AMD FSR 3.1";
+	std::string fsrLabel = T(TKEY("method_fsr"), "AMD FSR");
 	upscaleModes.push_back(fsrLabel);
 
 	std::string dlssLabel = "NVIDIA DLSS";
