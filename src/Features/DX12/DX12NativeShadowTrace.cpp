@@ -1407,7 +1407,9 @@ namespace DX12Native
 			}
 			if (!failureLogged) {
 				failureLogged = true;
-				logger::warn("[DX12NativeScene] Shadow dispatch failed: {}", Util::DescribeCurrentD3DException());
+				try {
+					logger::warn("[DX12NativeScene] Shadow dispatch failed: {}", Util::DescribeCurrentD3DException());
+				} catch (...) {}
 			}
 		}
 	}
