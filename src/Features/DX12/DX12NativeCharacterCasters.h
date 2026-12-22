@@ -1694,14 +1694,14 @@ namespace DX12Native
 		};
 		std::map<MeshKey, std::shared_ptr<RigidMesh>> moverMeshes;
 		std::vector<RigidInstance> movers;
-		std::array<std::shared_ptr<CharacterCasterFrame>, 4> moverSlots;
+		std::array<std::shared_ptr<CharacterCasterFrame>, 8> moverSlots;
 		std::shared_ptr<CharacterCasterFrame> combined;
 		uint32_t moverScope = 0, newMoverMeshes = 0;
 		std::array<float, 3> moverPlayerPosition{};
 		bool moverPlayerValid = false;
 		GraphicsBackend owner;
 		VideoMemoryBudget budget, moverBudget;
-		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 3>, 2> actorSlots;
+		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 5>, 2> actorSlots;
 		std::array<std::shared_ptr<CharacterCasterFrame>, 2> actorFrames;
 		std::array<ActorBuildSizing, 2> actorSizing{};
 		std::array<InfluenceCache, 2> actorInfluences{};
