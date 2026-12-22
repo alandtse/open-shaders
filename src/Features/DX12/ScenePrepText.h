@@ -35,7 +35,6 @@ namespace DX12
 	inline constexpr std::string_view kFailureSystemMemoryAllocationDeferred = "System memory allocation deferred";
 	inline constexpr std::string_view kFailureUnknown = "Unknown scene preparation failure";
 	inline constexpr std::string_view kFailureGeometryBytesOverflow = "Prepared geometry byte count overflow";
-	inline constexpr std::string_view kFailureReusedInteriorFormat = "Reused interior: {} extracted; {} scope-level rejection events (not tile-local)";
 	inline constexpr std::string_view kFailureCaptureMemoryBudgetDeferred = "System memory budget deferred during capture";
 	inline constexpr std::string_view kFailureDecodeMemoryAllocationDeferred = "System memory allocation deferred during decode";
 	inline constexpr std::string_view kFailureDecodeFailed = "Scene mesh decode batch failed";
