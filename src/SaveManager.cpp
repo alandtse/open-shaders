@@ -2,6 +2,7 @@
 
 #include "CSEditor/EditorWindow.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
+#include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "State.h"
@@ -54,6 +55,8 @@ namespace SaveManager
 
 	void SaveAll(Trigger trigger)
 	{
+		// A running test swaps the live settings, so put the user's own back before saving them.
+		ABTestingManager::GetSingleton()->Stop();
 		if (auto* state = globals::state)
 			state->Save();
 		if (WriteEditor(trigger))

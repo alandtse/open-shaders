@@ -169,6 +169,20 @@ void ABTestingManager::Disable()
 	}
 }
 
+void ABTestingManager::Stop()
+{
+	if (queueActive) {
+		EndComparisons(false);
+		return;
+	}
+	// The user's own variant is live here, so it also holds what was changed since the test began.
+	if (abTestingEnabled && usingTestConfig) {
+		testConfigSnapshot = nlohmann::json::object();
+		globals::state->SaveToJson(testConfigSnapshot);
+	}
+	Disable();
+}
+
 void ABTestingManager::Update()
 {
 	if (cancelRequested) {
