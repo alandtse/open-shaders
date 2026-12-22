@@ -162,14 +162,15 @@ namespace DX12
 			meta.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || meta.arraySize != 1 || meta.IsCubemap() ||
 			!meta.width || !meta.height || meta.width > 16384u || meta.height > 16384u)
 			return {};
-		PreparationMemoryReservation decodedMemory(uint64_t(meta.width) * meta.height * 12u);
+		const size_t mip = AlphaBakeMip(meta.width, meta.height, meta.mipLevels);
+		PreparationMemoryReservation decodedMemory(std::max<uint64_t>(meta.width >> mip, 1u) * std::max<uint64_t>(meta.height >> mip, 1u) * 12u);
 		if (!decodedMemory)
 			throw PreparationMemoryDeferred{};
 		DirectX::ScratchImage source, converted;
 		if (FAILED(DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, source)))
 			return {};
 		source.OverrideFormat(DirectX::MakeLinear(meta.format));
-		const auto* top = source.GetImage(0, 0, 0);
+		const auto* top = source.GetImage(mip, 0, 0);
 		if (!top)
 			return {};
 		if (top->format != DXGI_FORMAT_R8G8B8A8_UNORM) {

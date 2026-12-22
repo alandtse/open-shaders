@@ -1021,6 +1021,17 @@ TEST_CASE("Alpha baking keeps uniform coverage and isolates mixed coverage", "[d
 	CHECK(TaskLaneLimit(TaskLane::SceneDecode, 16u) == 16u);
 }
 
+TEST_CASE("Alpha baking decodes no more texture than it resolves", "[dx12][resources]")
+{
+	using DX12::AlphaBakeMip;
+	CHECK(AlphaBakeMip(1024, 1024, 11) == 0);
+	CHECK(AlphaBakeMip(512, 256, 10) == 0);
+	CHECK(AlphaBakeMip(4096, 4096, 13) == 2);
+	CHECK(AlphaBakeMip(256, 4096, 13) == 2);
+	CHECK(AlphaBakeMip(4096, 4096, 1) == 0);
+	CHECK(AlphaBakeMip(4096, 4096, 2) == 1);
+}
+
 TEST_CASE("Native geometry source and ray purpose masks are disjoint", "[dx12][runtime-task]")
 {
 	using namespace DX12Native;

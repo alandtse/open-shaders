@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 
 namespace DX12
@@ -39,4 +41,15 @@ namespace DX12
 		return a == b ? (a ? 1 : -1) : 0;
 	}
 
+	/** @brief Longest texture side worth decoding; baking resolves 1/128 of a texture, eight texels at this size. */
+	inline constexpr size_t kAlphaBakeTextureSize = 1024;
+
+	/** @brief Returns the largest mip level that fits the baking size, or the smallest one a texture has. */
+	constexpr size_t AlphaBakeMip(size_t width, size_t height, size_t levels)
+	{
+		size_t mip = 0;
+		while (mip + 1 < levels && (std::max(width, height) >> mip) > kAlphaBakeTextureSize)
+			++mip;
+		return mip;
+	}
 }
