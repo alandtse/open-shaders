@@ -1342,6 +1342,8 @@ PS_OUTPUT main(PS_INPUT input)
 	float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, float3(0, 0, 1), Skylighting::GetFadeOutFactor(input.WPosition.xyz));
 
 	wetnessOcclusion = inWorld ? pow(saturate(skylighting), 2) : 0;
+#			else
+	float skylightingDiffuse = 1.0;
 #			endif
 
 #			if defined(SKYLIGHTING)
@@ -1526,7 +1528,7 @@ PS_OUTPUT main(PS_INPUT input)
 #				if defined(UNDERWATER)
 	float3 finalSpecularColor = lerp(Color::Water(ShallowColor.xyz), specularColor, 0.5);
 #					if defined(PHYSICAL_BLOOD)
-	diffuseColor = ApplyPhysicalBloodWaterTint(diffuseColor, input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	diffuseColor = ApplyPhysicalBloodWaterTint(diffuseColor, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 #					endif
 	float3 finalColor = saturate(1 - length(input.WPosition.xyz) * 0.002) * ((1 - fresnel) * (diffuseColor - finalSpecularColor)) + finalSpecularColor;
 	// Add ripple and splash color effects for underwater
@@ -1561,7 +1563,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
 #						if defined(PHYSICAL_BLOOD)
-	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 #						endif
 
 #						if defined(PHYSICAL_SKY)
@@ -1711,7 +1713,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 finalColor = lerp(refractionColor, finalColorPreFog, waterOpacity);
 #						if defined(PHYSICAL_BLOOD)
-	float4 bloodTint = GetPhysicalBloodWaterTint(input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	float4 bloodTint = GetPhysicalBloodWaterTint(input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 	// Fog is affine, so tint the whole result; shallow refraction would otherwise erase small deposits:
 	// F(blood) = F(surface) + transmission * (blood - surface).
 	float3 foggedBloodColor = finalColorPreFog + surfaceTransmission * (bloodTint.rgb - unfoggedSurfaceColor);
