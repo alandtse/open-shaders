@@ -148,7 +148,7 @@ void PresetManager::ScanLocations()
 		if (Util::PathHelpers::SafeExists(childRoot / "enbseries.ini") && Util::PathHelpers::SafeIsDirectory(childRoot / "enbseries")) {
 			discoveredLocations.push_back({ PresetLocationKind::DataSubfolder,
 				childRoot,
-				"Data\\" + childRoot.filename().string(),
+				"Data\\" + Util::PathHelpers::ToUtf8(childRoot.filename()),
 				true });
 		}
 	}
@@ -196,7 +196,7 @@ std::string PresetManager::ToRelativeKey(const std::filesystem::path& a_root) co
 	auto relative = Util::PathHelpers::SafeRelative(a_root, Util::PathHelpers::GetDataPath().parent_path());
 	if (relative.is_absolute())
 		return {};
-	return relative.string();
+	return Util::PathHelpers::ToUtf8(relative);
 }
 
 const PresetLocation* PresetManager::FindByRelativeKey(const std::string& a_relativeKey) const
