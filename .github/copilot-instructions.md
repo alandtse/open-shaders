@@ -11,6 +11,6 @@ repeated here because Copilot Chat on GitHub.com reads this file but not `AGENTS
 - **VR:** non-VR is the primary path; keep VR divergence minimal (`globals::game::isVR` in C++, `#if defined(VR)` in HLSL).
 - **Build (Windows):** `./BuildRelease.bat ALL`. Linux/WSL can only cross-compile with `Linux-ClangCL`; shaders need Windows.
 - **Testing:** verify runtime-affecting changes in game via devbench on VR plus one flat variant (SE or AE).
-- **PR body:** state the builds, tests and runtimes that ran, what did not run, what was reused, and the measured cost of a new rendering feature.
+- **PR body:** state the builds, tests and runtimes that ran, what did not run, what was reused, and the measured cost of a new rendering feature. Comparison images need steps to reproduce them through devbench: build, location, camera pose, time of day, weather and settings.
 
 Detailed workflows are under `docs/development/`.

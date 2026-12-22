@@ -127,6 +127,12 @@ Each rule is stated once, in the section named in brackets.
 
 - **Verify runtime-affecting changes (UI, features, shader cache) in game via devbench** on **VR plus one flat variant (SE or AE)** before calling them done. A release candidate still gets the full per-edition pass in [release validation](docs/development/release-validation.md). Say in the PR which runtimes ran in game.
 - **Standard replays:** use the curated recordings that ship with devbench (`recordings/index.json`) via `record replay` so a before/after run covers the same path (cite the id in the PR). `DragonsreachTorchThirdPerson` is the indoor SE/AE/VR scene for perf and A/B runs (`coc WhiterunDragonsreach`, about 62 s). `GuardianStonesToWhiterun` is the outdoor SE/AE route (about 91 s); it has no VR variant, and outdoor scenes are too large to capture in RenderDoc ([shader-runtime-ab.md](docs/development/shader-runtime-ab.md)).
+- **Comparison images come with steps to reproduce them,** so another person or agent can retake the shots through devbench. Change only what is being compared. Give the steps as devbench calls or a `scenario`, or cite a replay id for motion; `inspect kind=scene` and, with the free camera on, `camera get` report most of the values. List in the PR:
+    - each image's commit or build, runtime (and eye for VR), resolution and upscaling mode;
+    - location: cell or worldspace and player position, plus any save or mod the scene needs;
+    - camera: POV and world FOV, or the free camera's `x, y, z, pitch, yaw` for `camera freecam` and `drive`;
+    - time of day and weather, by EditorID or plugin and FormID (load order changes the full ID), and the time scale if it was changed;
+    - the feature settings that differ from default, and anything else the effect depends on (wetness, lights, equipment, motion, settle time).
 - A new feature or settings surface ships with a devbench action in the same PR. Changing a devbench-exposed tool means updating its `RegisterTool` description and `inputSchema` in the same PR, since `GET /api/tools` and agents trust them.
 - **Automated tests:** C++ logic gets a Catch2 test in `tests/cpp` that includes or links the production code; Python tests are for Python tooling only, never for C++ behavior. **Prohibited, and a PR that adds or extends one is rejected:** a Python test that reads `src/` text and asserts on it (architecture lints for repo invariants excepted), that slices `src/` code into a stub program and compiles it (`compile_and_run`, `braced`), or that re-implements the logic under test; and any test no CI step runs. Do not add a test to a module that does this; port the logic to a header or seam and test it in Catch2. Details: [Automated Tests](docs/development/testing.md).
 - **Runtime-compiled shaders** (`Util::CompileShader`, standalone queues) are outside the hlslkit config: check them with `python tools/validate-runtime-shaders.py --from-source` (Windows, needs fxc). Defines that C++ adds dynamically, including `VR` and `FRAMEBUFFER`, go in `.github/configs/runtime-shader-variants.json`.
@@ -157,6 +163,7 @@ These apply to every contributor, with or without an agent. Reviewers check them
     - what changed and why;
     - which builds and tests ran, and their result;
     - which runtimes ran in game, on what scene, and which changed paths did not run;
+    - for comparison images, the steps to reproduce them ([Testing](#testing));
     - what was searched and reused, and why any near-duplicate stays separate;
     - measured cost for a `perf:` change or a new rendering feature;
     - PRs that must merge first, and known open items.
