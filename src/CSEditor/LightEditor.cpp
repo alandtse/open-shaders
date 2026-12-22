@@ -1021,7 +1021,10 @@ void LightEditor::DrawAdjustments(const ImVec2& size)
 		const auto bulbTypeLabel = fmt::format("{}##combo", T(TKEY("bulb_type"), "Bulb type"));
 		BrowserUI::SearchableFormCombo(
 			{ bulbTypeLabel.c_str(), kLighOverrideId, previewEdid, kOriginalLabel, current.data.lighFormId == original.data.lighFormId }, s_lighFormList,
-			[&] { current.data = original.data; },
+			[&] {
+				current.data = original.data;
+				SyncLPFlagsToRuntime();
+			},
 			[&](const std::string&, RE::TESObjectLIGH* ligh) { return ligh->GetFormID() == current.data.lighFormId; },
 			[&](const std::string&, RE::TESObjectLIGH* ligh) {
 				// Swap the LIGH form but keep the user's edited fade/radius/size/cutoff.
@@ -1034,6 +1037,7 @@ void LightEditor::DrawAdjustments(const ImVec2& size)
 				current.data.radius = savedRadius;
 				current.data.size = savedSize;
 				current.data.cutoffOverride = savedCutoff;
+				SyncLPFlagsToRuntime();
 			});
 	}
 
@@ -2695,7 +2699,7 @@ bool LightEditor::SaveToLightPlacer(bool includeColor, bool dryRun)
 
 nlohmann::ordered_json LightEditor::BuildEditedData(const nlohmann::ordered_json& existingData, bool includeColor) const
 {
-	const bool isInvSq = lpFlagSet.contains("InverseSquare");
+	const bool isInvSq = current.data.flags.any(LightLimitFix::LightFlags::InverseSquare);
 	std::string newFlags;
 	for (const auto& flag : lpFlagSet) {
 		if (!newFlags.empty())
@@ -3044,7 +3048,7 @@ void LightEditor::RefreshLPJsonState()
 
 	SyncLPFlagsToRuntime();
 
-	// SyncLPFlagsToRuntime only updates `current`; apply the JSON InverseSquare/Linear state to `original`
+	// SyncLPFlagsToRuntime only updates `current`; apply the InverseSquare/Linear state to `original`
 	// too, so RestoreOriginal can't re-assert a stale IS bit (which makes ProcessLight re-inflate the radius).
 	ApplyLPFalloffFlags(original.data, lpFlagSet);
 	// LP TES bits mirror the JSON flags, not the shared LIGH form; keep the baseline in step so the untouched light reads clean.
@@ -3053,14 +3057,16 @@ void LightEditor::RefreshLPJsonState()
 
 void LightEditor::ApplyLPFalloffFlags(LLFCommon::RuntimeLightDataExt& data, const std::set<std::string>& lpFlagSet)
 {
-	auto apply = [&](LightLimitFix::LightFlags bit, const char* name) {
-		if (lpFlagSet.contains(name))
+	// Light Placer also takes these flags from the light record.
+	const auto* ligh = RE::TESForm::LookupByID<RE::TESObjectLIGH>(data.lighFormId);
+	auto apply = [&](LightLimitFix::LightFlags bit, LLFCommon::TES_LIGHT_FLAGS_EXT recordBit, const char* name) {
+		if (lpFlagSet.contains(name) || (ligh && ligh->data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(recordBit))))
 			data.flags.set(bit);
 		else
 			data.flags.reset(bit);
 	};
-	apply(LightLimitFix::LightFlags::InverseSquare, "InverseSquare");
-	apply(LightLimitFix::LightFlags::Linear, "Linear");
+	apply(LightLimitFix::LightFlags::InverseSquare, LLFCommon::TES_LIGHT_FLAGS_EXT::kInverseSquare, "InverseSquare");
+	apply(LightLimitFix::LightFlags::Linear, LLFCommon::TES_LIGHT_FLAGS_EXT::kLinear, "Linear");
 }
 
 void LightEditor::SyncLPFlagsToRuntime()
