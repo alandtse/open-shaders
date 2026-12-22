@@ -255,16 +255,20 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float bloomThreshold = 0.0;
 	float bloomCeiling = VANILLA_BLOOM_CEILING;
+	bool limitBloomPeak = true;
 #		if defined(CS_UTILITY)
 	if (SharedData::bloomSettings.Enabled) {
 		bloomThreshold = SharedData::bloomSettings.CompressionThreshold;
 		bloomCeiling = SharedData::bloomSettings.CompressionCeiling;
+		limitBloomPeak = false;
 	}
 #		endif
 	bloomColor = CompressBloom(bloomColor, bloomThreshold, bloomCeiling);
 
 	if (ENABLE_ACEScg)
 		bloomColor = AP1TosRGB(bloomColor);
+	if (limitBloomPeak)
+		bloomColor /= max(1.0, max3(bloomColor));
 
 	float2 avgValue = AvgTex.Sample(AvgSampler, input.TexCoord.xy).xy;
 
