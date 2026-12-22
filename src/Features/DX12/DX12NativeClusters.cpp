@@ -88,6 +88,7 @@ namespace DX12Native
 		std::atomic<uint64_t> dirtyClusters{}, fullClusters{}, staticMaskRebuilds{};
 		std::atomic<uint64_t> unculledNoPublication{}, unculledIncompatible{};
 		bool failureLogged = false;
+		bool yielded = false;
 
 		~State()
 		{
@@ -344,6 +345,7 @@ namespace DX12Native
 				DX::ThrowIfFailed(backend.commandQueue->Signal(ready.fence12.get(), value));
 				slot.produced = value;
 				slot.nextCluster += count;
+				yielded = false;
 				steps.fetch_add(1, std::memory_order_relaxed);
 				if (submission->final) {
 					building.reset();
@@ -391,11 +393,13 @@ namespace DX12Native
 			Kick();
 		}
 
+		/** @brief Waits once per step, because on a busy GPU the next frame's trace is already pending when this one ends. */
 		bool YieldToSurface()
 		{
-			const auto pending = PendingSurfaceVisibilityDeadline();
+			const auto pending = yielded ? nullptr : PendingSurfaceVisibilityDeadline();
 			if (!pending)
 				return false;
+			yielded = true;
 			try {
 				const auto self = shared_from_this();
 				if (NotifyOnFence(*pending, [self] {
