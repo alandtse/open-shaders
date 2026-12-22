@@ -176,9 +176,10 @@ namespace ScreenSpacePhysicalParticles::Core
 		bool countOnly{};
 	};
 
-	/// Where a render class draws. Solid particles belong in kPreDecal or kDeferred: they write the G-buffer
-	/// and depth, so lighting, atmosphere and upscaling see them. kPostComposite draws have no depth and are
-	/// composited as whatever lies behind them; kPostWorld is for translucent particles.
+	/// Where a render class draws. Solid particles belong in kDeferred: they write the G-buffer and depth, so
+	/// lighting, atmosphere and upscaling see them. kPreDecal is for particles resting on a surface: they write
+	/// the G-buffer but must not write depth. kPostComposite draws have no depth and are composited as whatever
+	/// lies behind them; kPostWorld is for translucent particles.
 	enum class ParticleRenderStage
 	{
 		kPreDecal,

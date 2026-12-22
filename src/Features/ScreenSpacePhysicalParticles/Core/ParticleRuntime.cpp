@@ -3259,7 +3259,7 @@ namespace ScreenSpacePhysicalParticles::Core
 	{
 		if (!ready || !renderDrawArgs || !renderPreparationArgs || !renderIndexSRV)
 			return;
-		const bool writesSceneDepth = a_stage == ParticleRenderStage::kPreDecal || a_stage == ParticleRenderStage::kDeferred;
+		const bool writesSceneDepth = a_stage == ParticleRenderStage::kDeferred;
 		auto& terrain = globals::features::terrainBlending;
 		if (writesSceneDepth && terrain.loaded && terrain.settings.Enabled && !terrain.GetMergeDepthShader())
 			return;
