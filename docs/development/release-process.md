@@ -62,6 +62,16 @@ After a hotfix release, open PRs targeting `dev` are auto-rebased by the `Auto-r
 1. Cut RCs from `dev`: dispatch **Release: Semantic Version** on `dev`, `ff_target` empty → `vX.Y.Z-rc.N`.
 2. When ready, dispatch **Release: Semantic Version** on `main` with `ff_target = <dev SHA>` (typically the latest RC's SHA). The workflow FFs `main`, runs semantic-release to cut stable, then FFs `dev` to absorb the `chore(release):` commit.
 
+### Manual packaging and Nexus upload
+
+Set the repository Actions variable `MANUAL_RELEASE` to `true` before dispatching **Release: Semantic Version**. This affects all release cuts in the repository while enabled. Leave it unset or set it to `false` for normal automation.
+
+1. Follow the usual promotion steps above. Validation, versioning, tagging and branch reconciliation still run. The workflow leaves a GitHub draft with release notes.
+2. Build and [validate](release-validation.md) the artifacts locally from that tag, including the FOMOD with both shader caches. Attach the files to the draft and publish it.
+3. Keep `MANUAL_RELEASE` enabled through publication. Confirm that **Release: Build Artifacts** skipped the automatic build and Nexus upload for the published release. Then restore the variable and upload the same AIO to Nexus manually.
+
+An explicit **Release: Build Artifacts** dispatch still rebuilds and replaces the release assets. **Nexus: Upload Release** also remains available by request.
+
 ### Two-phase promotion
 
 A dispatch loads workflow and composite-action files from the dispatched ref, so a promotion whose `ff_target` changes `.github/workflows/` or `.github/actions/` would otherwise run main's stale copies. In that case the run fast-forwards `main`, then re-dispatches itself (phase 2) with `base_sha` set to main's previous tip, and phase 2 performs the release with the promoted workflow, action and `tools/` files. Phase 1 (`plan` and `promote`) runs `tools/release_plan.py` from the dispatched `main` checkout.

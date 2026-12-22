@@ -422,7 +422,7 @@ jobs:
                   } >> "$GITHUB_STEP_SUMMARY"
                   echo "::notice::Reconciled dev onto main via rebase (linear history preserved)."
 
-    # Attaches real artifacts to the draft before a human publishes it.
+    # Manual releases leave the draft open for locally built artifacts.
     # Publishing before this finishes races release-build.yaml's own
     # fallback build -- wait for attach-artifacts to finish first.
     build-artifacts:
@@ -430,7 +430,9 @@ jobs:
         # always()/!cancelled(): new-release-published reflects only the
         # Semantic Release step, which can succeed even if a LATER step
         # (dev reconciliation) fails the job's overall result.
-        if: always() && !cancelled() && needs.plan.outputs.mode == 'release' && needs.release.outputs.new-release-published == 'true'
+        if: >
+            always() && !cancelled() && vars.MANUAL_RELEASE != 'true' &&
+            needs.plan.outputs.mode == 'release' && needs.release.outputs.new-release-published == 'true'
         uses: ./.github/workflows/_shared-build.yaml
         with:
             ref: ${{ needs.release.outputs.new-release-tag }}
@@ -447,7 +449,8 @@ jobs:
     feature-flip-impact:
         needs: [plan, release, check-changes, validate-shaders, reuse-dev-shaders]
         if: >
-            always() && !cancelled() && needs.plan.outputs.mode == 'release' &&
+            always() && !cancelled() && vars.MANUAL_RELEASE != 'true' &&
+            needs.plan.outputs.mode == 'release' &&
             needs.release.outputs.new-release-published == 'true' &&
             needs.check-changes.outputs.hlsl-should-build != 'false' &&
             (needs.validate-shaders.result == 'success' || needs.reuse-dev-shaders.outputs.run-id != '')

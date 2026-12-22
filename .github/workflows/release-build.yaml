@@ -38,7 +38,7 @@ jobs:
     # skip rebuilding when the AIO archive is already attached.
     check-existing:
         name: Check for already-attached artifacts
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' && vars.MANUAL_RELEASE != 'true'
         runs-on: ubuntu-latest
         outputs:
             needs-build: ${{ steps.check.outputs.needs-build }}
@@ -62,7 +62,10 @@ jobs:
     build:
         name: Build
         needs: [check-existing]
-        if: always() && !cancelled() && (github.event_name != 'release' || needs.check-existing.outputs.needs-build == 'true')
+        if: >
+            always() && !cancelled() &&
+            (github.event_name == 'workflow_dispatch' || vars.MANUAL_RELEASE != 'true') &&
+            (github.event_name != 'release' || needs.check-existing.outputs.needs-build == 'true')
         uses: ./.github/workflows/_shared-build.yaml
         with:
             ref: ${{ github.ref }}
@@ -135,7 +138,7 @@ jobs:
         name: Nexus Upload
         needs: [check-existing, attach]
         if: >
-            always() && !cancelled() &&
+            always() && !cancelled() && vars.MANUAL_RELEASE != 'true' &&
             github.event_name == 'release' &&
             github.event.action == 'published' &&
             !contains(github.event.release.tag_name, '-') &&
