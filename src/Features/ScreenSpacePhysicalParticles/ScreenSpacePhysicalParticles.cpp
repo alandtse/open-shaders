@@ -1,4 +1,5 @@
 #include "ScreenSpacePhysicalParticles.h"
+#include "Features/SnowTransport.h"
 #include "GpuPass.h"
 #include "Menu.h"
 #include "Utils/ComponentTimers.h"
@@ -395,8 +396,17 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().Update(deltaTime);
 	ScreenSpacePhysicalParticles::StressTest::UpdateBeforeFrame(a_runtime, deltaTime);
-	const bool frameReady = a_runtime.RunFrame(deltaTime);
-	ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().Resolve();
+	bool frameReady = false;
+	try {
+		if (SnowTransport::available())
+			SnowTransport::tick(deltaTime);
+		frameReady = a_runtime.RunFrame(deltaTime);
+		ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().Resolve();
+	} catch (const std::exception& error) {
+		runtimeFailed.store(true, std::memory_order_release);
+		logger::error("[SSPP] Frame simulation failed: {}", error.what());
+		return false;
+	}
 
 	if (updateCollisionDebug) {
 		heightField.UpdateDebug(true, true, true);

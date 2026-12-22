@@ -146,7 +146,7 @@ void Example::DrawExtra() {
 
     def test_physical_snow_uses_native_scene_controls(self):
         entries = [e for e in self.entries if e["feature"] == "PhysicalSnow"]
-        self.assertEqual(len(entries), 22)
+        self.assertEqual(len(entries), 23)
         for entry in entries:
             self.assertIn(CONTROLLABLE_FLAG, entry["flags"])
             self.assertIn("Transitionable", entry["flags"])
@@ -156,7 +156,7 @@ void Example::DrawExtra() {
             self.assertLess(entry["minimum"], entry["maximum"])
             self.assertTrue(entry["access"].startswith("settings."))
         keys = {e["key"] for e in entries}
-        self.assertTrue({"EmissionDensity", "Opacity", "Lifetime", "ActorMeltDuration"} <= keys)
+        self.assertTrue({"EmissionDensity", "Opacity", "Lifetime", "ActorMeltDuration", "Sparkle"} <= keys)
         self.assertTrue(keys.isdisjoint({"Enabled", "MaximumParticles", "SpawnRadiusMeters", "SpawnHeightMeters"}))
 
     def test_inline_comment_does_not_hide_following_field(self):
@@ -1647,22 +1647,16 @@ void Synthetic::DrawGeneral() {
         self.assertEqual([choice[0] for choice in resolution_mode["choices"]], [0, 1, 2])
         self.assertEqual((fog_density["minimum"], fog_density["maximum"]), (0.0, 1.0))
 
-    def test_custom_ui_setting_is_scene_controllable_text(self):
-        lut_path = self.entries_by_id[("PostProcessing", "LUT/settings", "LutPath")]
-        self.assertEqual(lut_path["type"], "String")
-        self.assertEqual(lut_path["editorSemantic"], "Text")
-        self.assertIn("SceneControllable", lut_path["flags"])
-        self.assertNotIn("Hidden", lut_path["flags"])
-        self.assertNotIn("Transitionable", lut_path["flags"])
-
-    def test_lut_mapping_is_a_persisted_scene_choice(self):
-        mapping = self.entries_by_id[("PostProcessing", "LUT/settings", "Mapping")]
-        self.assertIn("Persisted", mapping["flags"])
-        self.assertIn("SceneControllable", mapping["flags"])
-        self.assertTrue(mapping["addressable"])
-        self.assertEqual(mapping["access"], "settings.Mapping")
-        self.assertEqual(mapping["editorSemantic"], "Choice")
-        self.assertEqual([choice[0] for choice in mapping["choices"]], [0, 1])
+    def test_color_grading_luts_are_scene_controllable_blends(self):
+        for key in ("displayTransformLut", "finishingLut"):
+            with self.subTest(key=key):
+                entry = self.entries_by_id[("PostProcessing", "Color Grading and Tone Mapping/settings", key)]
+                self.assertEqual(entry["type"], "Blend")
+                self.assertEqual(entry["editorSemantic"], "Blend")
+                self.assertIn("Persisted", entry["flags"])
+                self.assertIn("SceneControllable", entry["flags"])
+                self.assertIn("Transitionable", entry["flags"])
+                self.assertNotIn("Hidden", entry["flags"])
 
     def test_post_processing_sub_feature_enabled_is_scene_toggle(self):
         enabled = self.entries_by_id[("PostProcessing", "COD Bloom", "enabled")]

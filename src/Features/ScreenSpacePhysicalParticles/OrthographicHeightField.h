@@ -2,9 +2,9 @@
 
 #include "Buffer.h"
 #include "Feature.h"
-#include "OrthographicHeightUpdate.h"
+#include "Features/ScreenSpacePhysicalParticles/OrthographicHeightUpdate.h"
+#include "Features/ScreenSpacePhysicalParticles/Utils/GeometryCapture.h"
 #include "Utils/Game.h"
-#include "Utils/GeometryCapture.h"
 
 #include <ankerl/unordered_dense.h>
 #include <array>
@@ -50,6 +50,10 @@ namespace ScreenSpacePhysicalParticles
 		[[nodiscard]] ID3D11ShaderResourceView* SRV() const noexcept { return heightSRV.get(); }
 		/** @brief Borrowed debug view of the solid height field. */
 		[[nodiscard]] ID3D11ShaderResourceView* DebugSRV() const noexcept { return debugSRV.get(); }
+		/** @brief Terrain and static meshes before snow overlays. Borrow only within one capture frame. */
+		[[nodiscard]] ID3D11ShaderResourceView* TransportBaseSRV() const noexcept { return baseHeightSRV.get(); }
+		/** @brief LAND-only capture. Borrow only within one capture frame. */
+		[[nodiscard]] ID3D11ShaderResourceView* TerrainSurveySRV() const noexcept { return terrainHeightSRV.get(); }
 		/** @brief Borrowed overhead surface height view. */
 		[[nodiscard]] ID3D11ShaderResourceView* OcclusionSRV() const noexcept { return occlusionSRV.get(); }
 		/** @brief Borrowed debug view of the overhead surface field. */

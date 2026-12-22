@@ -57,6 +57,12 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertEqual(builder.cache_shader_permutations(self.config, "SE"), {
             "Lighting/1.pso": ("Lighting.hlsl", "Lighting:Pixel:ALPHA EMPTY SHADOWSPLITCOUNT=3 ZETA ")})
 
+    def test_hlslkit_compute_stage_key_maps_to_compute_class(self):
+        self.write_config(source="DeferredCompositeCS.hlsl", stage="CSHADER",
+                          entries=[{"entry": "DeferredCompositeCS:Compute:1", "defines": ["COMPUTESHADER", "ALPHA"]}])
+        self.assertEqual(builder.cache_shader_permutations(self.config, "SE"), {
+            "DeferredCompositeCS/1.cso": ("DeferredCompositeCS.hlsl", "DeferredCompositeCS:Compute:ALPHA ")})
+
     def test_imagespace_uses_runtime_technique_and_keeps_source(self):
         for runtime, descriptor in (("SE", "72"), ("VR", "75")):
             with self.subTest(runtime=runtime):
@@ -283,14 +289,25 @@ class ShaderCacheManifestTests(unittest.TestCase):
         requests = builder.extra_shader_requests(ROOT, "SE")
         for path in (
                 "Utility.hlsl.main.05194eb1a057e8bf03d59c3b115b4b39.gso",
+                "Utility.hlsl.main.4b44a2413fba45082160ffc0b62182a8.pso",
+                "Utility.hlsl.main.8af94fdae6777eb464c89aabf609c26d.pso",
+                "InteriorSun/WindowShadow.hlsl.FullscreenVS.87164d271ca72f78561d3a114a56a90a.vso",
+                "ScreenSpaceGI/gi.cs.hlsl.main.f7ed237bbd5bebc87aa2b03747f59104.cso",
+                "PhysicalSnow/PhysicalSnowShared.hlsl.PSMain.2157659d09f55f862e019ae96c9e4cbe.pso",
+                "PhysicalSnow/PhysicalSnowTerminalCS.hlsl.TransferMain.99ce2b03fd7d465436c0c0ef84da03f8.cso",
+                "ScreenSpacePhysicalParticles/Actors/ActorLookup.hlsl.CaptureGS.498f28ab775940763ca547d3935c3702.gso",
+                "ScreenSpacePhysicalParticles/Core/ParticleSimulationCS.hlsl.RibbonMain.e9af768e62b78c490ec49a160b02e511.cso",
+                "ScreenSpacePhysicalParticles/Fields/WindFieldUpdateCS.hlsl.Main.31c8ec19204b66df7d64225f04e66ad1.cso",
                 "DeferredCompositeCS.hlsl.main.069c329cba789db21d6ec2286fa0e190.cso",
                 "DeferredCompositeCS.hlsl.main.d099d26d637b0d18870799112ae009b4.cso",
-                "LightLimitFix/ShadowDepthWarp.hlsl.main.d8a58076b46c6698ce274e3b8454b966.cso",
+                "LightLimitFix/ShadowDepthWarp.hlsl.main.bce8f621a0ec739f6f693063c7c38854.cso",
                 "LightLimitFix/ShadowDepthWarp.hlsl.main.50cb34692b86f03e13663e579effc60f.pso",
                 "PostProcessing/fullscreen.hlsli.FullscreenTriangleVS.37e145e9968eeaa18b7353f4433df46f.vso",
                 "ViewAtmosphere/Composite.cs.hlsl.main.e03356bc74ca0b3066e79da3ea09d12f.cso"):
             self.assertIn(path, requests.keys())
-        self.assertFalse(any(path.startswith("VR/") for path in requests))
+        self.assertFalse(any(path.startswith(("VR/", "ReverseZ/", "VRStereoOptimizations/")) for path in requests))
+        depth = [dict(r["defines"]) for r in requests.values() if r["source"] == "TerrainBlending/DepthBlend.hlsl"]
+        self.assertEqual({"MERGE" in d for d in depth}, {False, True})
 
     def test_vr_startup_and_paraboloid_shaders_survive_packaging(self):
         requests = builder.extra_shader_requests(ROOT, "VR")
@@ -302,14 +319,26 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertEqual(len(stencil), 3)
         self.assertTrue(all(d["FRAMEBUFFER"] is None for d in stencil))
         reproject = [dict(r["defines"]) for r in requests.values() if r["source"] == "ScreenSpaceGI/reproject.cs.hlsl"]
-        self.assertEqual(len(reproject), 2)
-        self.assertTrue(all("GI" not in d and "HALF_RES" in d for d in reproject))
-        geometry = [path for path in requests if path.endswith(".gso")]
+        default = [d for d in reproject if "GI" not in d and "HALF_RES" in d and "TEMPORAL_DENOISER" in d]
+        self.assertEqual({"DEBUG_DISOCCLUSION" in d for d in default}, {True, False})
+        self.assertTrue(all("FRAMEBUFFER" in d for d in reproject))
+        self.assertEqual({r["source"] for r in requests.values() if r["source"].startswith("ReverseZ/")}, {
+            "ReverseZ/HiddenAreaMeshVS.hlsl", "ReverseZ/OccluderBoxVS.hlsl", "ReverseZ/OccluderDepthDownscalePS.hlsl"})
+        geometry = [path for path in requests if path.startswith("Utility.hlsl.") and path.endswith(".gso")]
         self.assertEqual(len(geometry), 32)
         blob = self.cache / geometry[0]
         blob.write_bytes(b"DXBC")
         builder.prune_non_cache_files(self.cache)
         self.assertTrue(blob.is_file())
+
+    def test_compute_stage_define_follows_the_selected_sources(self):
+        self.assertEqual(builder.compute_stage_define(self.root), "COMPUTESHADER")
+        (self.root / "src").mkdir()
+        cache = self.root / "src/ShaderCache.cpp"
+        cache.write_text('defines[0] = { "CSHADER", nullptr };', encoding="utf-8")
+        self.assertEqual(builder.compute_stage_define(self.root), "CSHADER")
+        cache.write_text('defines[0] = { "COMPUTESHADER", nullptr };', encoding="utf-8")
+        self.assertEqual(builder.compute_stage_define(self.root), "COMPUTESHADER")
 
     def test_captured_standalone_macros_target_each_runtime(self):
         self.write_extra_capture([{"kind": "standalone", "source": "Feature/Main.hlsl", "runtime": "SE",
@@ -326,16 +355,16 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertTrue(next(iter(se)).startswith("Feature/Main.hlsl.main."))
         self.assertTrue(next(iter(se)).endswith(".cso"))
 
-    def test_default_shadow_variants_cover_native_resolutions_and_both_vr_eyes(self):
+    def test_shadow_variants_cover_sample_multipliers_and_both_vr_eyes(self):
         self.write_extra_capture([{"kind": "standalone", "source": "ScreenSpaceShadows/RaymarchCS.hlsl",
                                    "runtime": "SE", "entryPoint": "main", "profile": "cs_5_0", "flags": 34818,
                                    "defines": [["COMPUTESHADER", ""], ["SAMPLE_COUNT", "80"]]}])
         se = builder.extra_shader_requests(self.root, "SE")
-        self.assertLessEqual({"64", "80", "120"}, {dict(r["defines"])["SAMPLE_COUNT"] for r in se.values()})
+        self.assertLessEqual({"64", "80", "120", "960"}, {dict(r["defines"])["SAMPLE_COUNT"] for r in se.values()})
         vr = list(builder.extra_shader_requests(self.root, "VR").values())
-        self.assertEqual(len(vr), 2)
-        self.assertEqual({dict(r["defines"])["SAMPLE_COUNT"] for r in vr}, {"64"})
-        self.assertEqual(sum("RIGHT" in dict(r["defines"]) for r in vr), 1)
+        for right in (False, True):
+            counts = {dict(r["defines"])["SAMPLE_COUNT"] for r in vr if ("RIGHT" in dict(r["defines"])) == right}
+            self.assertEqual(counts, {"64", "128", "192", "256"})
 
     def test_captured_engine_alias_uses_runtime_descriptor(self):
         self.write_extra_capture([{"kind": "engine", "runtime": "SE", "source": "ISLensFlareVisibility.hlsl",
@@ -352,6 +381,8 @@ class ShaderCacheManifestTests(unittest.TestCase):
         shaders.mkdir(parents=True)
         for source in ("DiffuseExtractionCS.hlsl", "SeparableSSSCS.hlsl"):
             (shaders / source).write_text("", encoding="utf-8")
+        self.assertFalse(builder.extra_shader_requests(self.root, "SE"))
+        (self.root / "features/SSS/CORE").touch()
         for runtime in ("SE", "VR"):
             requests = list(builder.extra_shader_requests(self.root, runtime).values())
             prepasses = [dict(r["defines"]) for r in requests if "DiffuseExtractionCS" in r["source"]]
@@ -432,6 +463,8 @@ class ShaderCacheManifestTests(unittest.TestCase):
                 ("ExponentialHeightFog/VolumetricFogLightScatteringCS.hlsl", "X4714", 0, True),
                 ("ExponentialHeightFog/VolumetricFogLightScatteringCS.hlsl", "X3206", 0, False),
                 ("LightLimitFix/ClusterCullingCS.hlsl", "X3206", 0, False),
+                ("SnowDeformation/SnowDeformationUpdateCS.hlsl", "X4000", 0, False),
+                ("ScreenSpacePhysicalParticles/Fields/WindFieldUpdateCS.hlsl", "X4000", 0, False),
                 ("Main.hlsl", "X1519", 0, True),
                 ("LightLimitFix/ClusterCullingCS.hlsl", "X1519", 1, False)):
             with self.subTest(source=source, warning=warning, returncode=returncode):
@@ -750,6 +783,7 @@ class AffectedExtraRequestTests(unittest.TestCase):
 
     def test_compiles_everything_when_the_narrowing_is_unprovable(self):
         for paths in ((), (".github/configs/shader-cache-inputs.json",), ("tools/build-shader-cache.py",),
+                      ("tools/validate-runtime-shaders.py",),
                       ("src/Features/PhysicalSky/ShaderPrograms.def",), ("tests/shaders/Test.hlsl",),
                       ("package/Shaders/Deleted.hlsli",)):
             with self.subTest(paths=paths):

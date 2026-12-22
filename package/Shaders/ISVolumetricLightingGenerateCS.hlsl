@@ -3,7 +3,7 @@
 #include "Common/ReverseZ.hlsli"
 #include "Common/VR.hlsli"
 
-#if defined(CSHADER)
+#if defined(COMPUTESHADER)
 SamplerState ShadowmapSampler : register(s0);
 SamplerState ShadowmapVLSampler : register(s1);
 SamplerState InverseRepartitionSampler : register(s2);

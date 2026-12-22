@@ -7,7 +7,7 @@ Produces the exact layout the runtime consumes at <GameData>/Data/ShaderCache/:
   ShaderCache/Manifest.json                                 (content-digest manifest)
 
 Pipeline per runtime (SE and VR):
-  1. Stage the merged shader tree (package/Shaders + every features/*/Shaders),
+  1. Stage the merged shader tree (package/Shaders + the profile's features),
      mirroring the deployed Data/Shaders layout the game compiles against.
   2. hlslkit-compile with RELEASE-PARITY flags (--strip-debug-defines,
      --optimization-level 3, /Od for SKIPPED_OPTIMIZATION_STAGES) over the
@@ -45,6 +45,7 @@ visible in OpenShaders.log as "Saved disk cache info (plugin version: X)").
 import argparse
 import configparser
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -65,16 +66,20 @@ CONFIGS = {
 }
 
 
-def stage_merged_shaders(stage: Path) -> None:
-    """Replicate the deployed Data/Shaders merge: package/Shaders + features/*/Shaders."""
+def shader_directories(source_root: Path, profile: str):
+    yield source_root / "package/Shaders"
+    for feature in sorted((source_root / "features").iterdir()):
+        shaders = feature / "Shaders"
+        if shaders.is_dir() and (profile != "aio" or feature_in_aio(feature)):
+            yield shaders
+
+
+def stage_merged_shaders(stage: Path, profile: str = "full") -> None:
+    """Stage only the features installed by the requested package."""
     if stage.exists():
         shutil.rmtree(stage)
-    shutil.copytree(REPO / "package/Shaders", stage)
-    features_root = REPO / "features"
-    for feature in sorted(features_root.iterdir()):
-        shaders = feature / "Shaders"
-        if shaders.is_dir():
-            shutil.copytree(shaders, stage, dirs_exist_ok=True)
+    for shaders in shader_directories(REPO, profile):
+        shutil.copytree(shaders, stage, dirs_exist_ok=True, ignore=shutil.ignore_patterns("Tests"))
 
 
 # Features that only register on one runtime: the runtime's Info.ini has no section
@@ -91,6 +96,7 @@ BLOB_SUFFIXES = {".pso", ".vso", ".gso", ".cso"}
 SKIPPED_OPTIMIZATION_STAGES = {("Effect", "Pixel"), ("Lighting", "Pixel")}
 SKIPPED_OPTIMIZATION_TAG = "opt=skip;"
 D3D11_MAX_TEXTURE_DIMENSION = 16384
+MAX_SHADOW_SAMPLE_MULTIPLIER = 4
 
 # Features whose required companion DLL is not bundled with the AIO.
 DEFAULT_DISABLED_COMPANION_FEATURES: set[str] = set()
@@ -660,13 +666,21 @@ def remap_imagespace_dirs(cache_dir: Path, runtime: str) -> dict:
     return renamed
 
 
-_SHADER_STAGES = {"PSHADER": ("Pixel", ".pso"), "VSHADER": ("Vertex", ".vso"), "CSHADER": ("Compute", ".cso")}
-_PROFILE_BY_STAGE = {"PSHADER": "ps_5_0", "VSHADER": "vs_5_0", "CSHADER": "cs_5_0"}
+_SHADER_STAGES = {"PSHADER": ("Pixel", ".pso"), "VSHADER": ("Vertex", ".vso"), "COMPUTESHADER": ("Compute", ".cso")}
+_PROFILE_BY_STAGE = {"PSHADER": "ps_5_0", "VSHADER": "vs_5_0", "COMPUTESHADER": "cs_5_0"}
 _STAGE_BY_CLASS = {shader_class: stage for stage, (shader_class, _) in _SHADER_STAGES.items()}
+_HLSLKIT_STAGES = {"CSHADER": "COMPUTESHADER"}
 _COMPILE_ONLY_DEFINES = {
-    "PSHADER", "VSHADER", "CSHADER", "VR", "DEBUG", "_DEBUG", "D3D_DEBUG_INFO",
+    "PSHADER", "VSHADER", "COMPUTESHADER", "VR", "DEBUG", "_DEBUG", "D3D_DEBUG_INFO",
     "D3DCOMPILE_DEBUG", "D3DCOMPILE_SKIP_OPTIMIZATION", "D3DCOMPILE_AVOID_FLOW_CONTROL",
 }
+
+
+def compute_stage_define(source_root: Path) -> str:
+    """Compute stage macro the selected sources compile under; releases before the unification use CSHADER."""
+    cache = source_root / "src/ShaderCache.cpp"
+    legacy = cache.is_file() and '"CSHADER"' in cache.read_text(encoding="utf-8", errors="replace")
+    return "CSHADER" if legacy else "COMPUTESHADER"
 
 
 def skip_optimization_arguments() -> list:
@@ -735,6 +749,7 @@ def cache_shader_permutations(config: Path, runtime: str) -> dict:
     imagespace_names = {descriptors[idx]: name for descriptors, name in IMAGESPACE_DIRS.items()}
     permutations = {}
     for source, stage, entry, defines in parse_shader_configs(str(config)):
+        stage = _HLSLKIT_STAGES.get(stage, stage)
         shader_class, suffix = _SHADER_STAGES[stage]
         descriptor = int(entry.rsplit(":", 1)[1], 16)
         shader_name = Path(source).stem
@@ -793,7 +808,7 @@ def engine_macros(key: str) -> dict:
             (define.partition("=") for define in key.split(":", 2)[2].split())}
 
 
-def post_processing_requests(add):
+def post_processing_requests(add, variants):
     """Cover the pipeline programs created at startup and the default graded composite."""
     def program(source, entry="main", defines=None):
         stage = entry[:2].lower() if entry != "main" else source.split(".")[-2]
@@ -801,22 +816,23 @@ def post_processing_requests(add):
 
     add("PostProcessing/fullscreen.hlsli", "vs_5_0", entry="FullscreenTriangleVS")
     for source in ("copy.ps", "Border/border.cs", "Border/border_clear_mv.cs", "Camera/camera.ps",
-                   "Camera/camera_finish.ps", "LUT/lut.ps", "Vignette/vignette.ps"):
+                   "Camera/camera_finish.ps", "Vignette/vignette.ps"):
         program(source + ".hlsl")
     for direction in ("horizontal", "vertical", "neighbor", "blur"):
         program(f"MotionBlur/motionblur_{direction}pass.cs.hlsl")
     for entry in ("Threshold", "Downsample", "Upsample", "Composite"):
         program("CODBloom/bloom.ps.hlsl", "PS_" + entry)
     program("CODBloom/bloom.ps.hlsl", "PS_Downsample", {"FIRST_MIP": ""})
+    tones = {d.split("=", 1)[1] for variant in variants.get("PostProcessing/ColorGrading/colorgrading.hlsl", [])
+             for d in variant["defines"] if d.startswith("TONEMAP_FUNC=")}
     for entry in ("CSLUTGen", "VSColorGrading", "PSColorGrading", "PSColorGradingMirror"):
-        for tone in ("GT7ToneMapping", "OpenDRTTransform"):
+        for tone in sorted(tones or {"GT7ToneMapping", "OpenDRTTransform"}):
             program("ColorGrading/colorgrading.hlsl", entry, {"TONEMAP_FUNC": tone})
-    flags = ("HAS_BLOOM", "HAS_LENS_FLARE", "HAS_GLARE", "HAS_EXPOSURE", "HAS_LOCAL_EXPOSURE")
+    flags = ("HAS_BLOOM", "HAS_LENS_FLARE", "HAS_GLARE", "HAS_EXPOSURE", "HAS_LOCAL_EXPOSURE", "HAS_PHYSICAL_LENS")
     for mask in range(1 << len(flags)):
         defines = {name: "" for bit, name in enumerate(flags) if mask & (1 << bit)}
-        program("Composite/composite.ps.hlsl", "PSComposite", defines)
-    graded = dict.fromkeys(set(flags) - {"HAS_GLARE"}, "")
-    program("Composite/composite.ps.hlsl", "PSComposite", graded | {"COMPOSITE_APPLY_LUT": ""})
+        for output in ({}, {"COMPOSITE_APPLY_LUT": ""}, {"COMPOSITE_CONVERT_OUTPUT": ""}):
+            program("Composite/composite.ps.hlsl", "PSComposite", defines | output)
     for entry in ("UpdateFocus", "CalculateCoC", "CoCTileFlatten", "CoCTileDilateH", "CoCTileDilateV",
                   "Downsample", "DownsampleLegacy", "ReduceColorCoC", "ReduceColor", "FarBlur", "NearBlur",
                   "GatherPostfilter", "Combiner", "PostSmoothing1", "PostSmoothing2AndFocusing"):
@@ -843,6 +859,47 @@ def post_processing_requests(add):
                     program(source, "CS_FFT", {"FFT_SIZE": size, axis: "", direction: ""})
 
 
+def screen_space_gi_requests(add, runtime):
+    """Cover ScreenSpaceGI::CompileComputeShaders, including AO with full GI resources."""
+    for resolution in ({}, {"HALF_RES": ""}, {"QUARTER_RES": ""}):
+        for temporal in ({}, {"TEMPORAL_DENOISER": ""}):
+            for lighting in ({}, {"GI": ""}, {"GI": "", "GI_SPECULAR": ""}):
+                common = resolution | temporal | lighting
+                add("ScreenSpaceGI/prefilterDepths.cs.hlsl", "cs_5_0", common | {"LINEAR_FILTER": ""})
+                for name in ("prefilterNormal", "prefilterRadiance", "radianceDisocc", "blur", "upsample"):
+                    add(f"ScreenSpaceGI/{name}.cs.hlsl", "cs_5_0", common)
+                eyes = [common]
+                if runtime == "VR":
+                    stereo = common | {"FRAMEBUFFER": ""}
+                    add("ScreenSpaceGI/stereoSync.cs.hlsl", "cs_5_0", stereo)
+                    add("ScreenSpaceGI/reproject.cs.hlsl", "cs_5_0", stereo, stereo | {"DEBUG_DISOCCLUSION": ""})
+                    if "GI_SPECULAR" not in lighting:
+                        eyes.append(stereo | {"STEREO_EYE0_ONLY": ""})
+                for eye in eyes:
+                    add("ScreenSpaceGI/gi.cs.hlsl", "cs_5_0", eye, eye | {"ADAPTIVE_SAMPLING": ""})
+
+
+def add_runtime_programs(add, requests, source_root, runtime, directories, sweep):
+    """Fill missing entry points from the runtime sweep, keeping captured and feature-specific macros."""
+    spec = importlib.util.spec_from_file_location("runtime_shaders", Path(__file__).with_name("validate-runtime-shaders.py"))
+    validator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(validator)
+    covered = {(r["source"], r["profile"], r["entryPoint"]) for r in requests if r["kind"] == "standalone"}
+    files = ((path.relative_to(root).as_posix(), path) for root in directories for path in root.rglob("*.hlsl")
+             if "PostProcessing" not in path.relative_to(root).parts)
+    jobs, _ = validator.collect_jobs(files, sweep, source_root)
+    vr_only = ("VR/", "VRStereoOptimizations/", "ReverseZ/", "Upscaling/FoveatedRender/",
+               "Upscaling/ClearHMDMaskCS.hlsl", "Effects11/EyeCropCopy")
+    for (source, profile, entry), variants in sorted(jobs.items()):
+        if (source, profile, entry) in covered or (runtime != "VR" and source.startswith(vr_only)):
+            continue
+        for variant in sorted(variants):
+            if runtime != "VR" and "VR" in variant:
+                continue
+            defines = {name: value for name, _, value in (d.partition("=") for d in variant)}
+            add(source, profile, defines, entry=entry)
+
+
 def default_standalone_requests(requests: list, runtime: str, source_root: Path, enabled: set, utility: set) -> list:
     """Include boot-loaded Physical Sky shaders, shadow variants, and runtime-specific requests."""
     result = physical_sky_shader_requests(source_root, runtime)
@@ -850,8 +907,9 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
         if request["kind"] != "standalone" or request["source"] != "ScreenSpaceShadows/RaymarchCS.hlsl":
             result.append(request)
             continue
-        maximum = math.ceil(60 * D3D11_MAX_TEXTURE_DIMENSION / math.sqrt(1920 * 1080) / 8) * 8
-        sample_counts = [64] if runtime == "VR" else range(8, maximum + 1, 8)
+        # ScreenSpaceShadows::GetScaledSampleCount quantizes flat resolution and uses whole waves in VR.
+        maximum = math.ceil(MAX_SHADOW_SAMPLE_MULTIPLIER * 60 * D3D11_MAX_TEXTURE_DIMENSION / math.sqrt(1920 * 1080) / 8) * 8
+        sample_counts = range(64, MAX_SHADOW_SAMPLE_MULTIPLIER * 64 + 1, 64) if runtime == "VR" else range(8, maximum + 1, 8)
         for count in sample_counts:
             for right in ([False, True] if runtime == "VR" else [False]):
                 defines = dict(request["defines"])
@@ -860,37 +918,49 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
                     defines["RIGHT"] = ""
                 result.append({**request, "defines": sorted(defines.items())})
 
+    directories = list(shader_directories(source_root, "aio"))
+    config_path = source_root / ".github/configs/runtime-shader-variants.json"
+    sweep = json.loads(config_path.read_text(encoding="utf-8")) if config_path.is_file() else {}
+
     def add(source, profile, *variants, entry="main"):
-        if not (source_root / "package/Shaders" / source).is_file() and not any(
-                (directory / "Shaders" / source).is_file() for directory in (source_root / "features").iterdir()):
+        if not any((directory / source).is_file() for directory in directories):
             return
-        stage = {"ps_5_0": "PSHADER", "vs_5_0": "VSHADER", "cs_5_0": "COMPUTESHADER",
-                 "gs_5_0": "GEOMETRYSHADER"}[profile]
+        stage = {"ps_5_0": "PSHADER", "vs_5_0": "VSHADER", "cs_5_0": compute_stage_define(source_root),
+                 "gs_5_0": "GEOMETRYSHADER", "hs_5_0": "HULLSHADER", "ds_5_0": "DOMAINSHADER"}[profile]
         for variant in variants or ({},):
             defines = {**variant, stage: "", "WINPC": "", "DX11": ""}
             result.append({"kind": "standalone", "runtime": runtime, "source": source, "profile": profile,
                            "entryPoint": entry, "flags": DEFAULT_STANDALONE_FLAGS, "defines": sorted(defines.items())})
 
-    # GetParaboloidClipShader uses the corresponding Utility vertex permutation's macros.
+    # Standalone shadow shaders use the corresponding Utility descriptor's technique macros.
+    windows = "InteriorSun" in enabled and "InteriorSun/WindowShadow.hlsl" in sweep.get("variants", {})
     config = source_root / ".github/configs" / CONFIGS[runtime].name
     if config.is_file():
         for source, key in cache_shader_permutations(config, runtime).values():
             if key.startswith("Utility:Vertex:") and "RENDER_SHADOWMAP_PB " in key:
                 add(source, "gs_5_0", engine_macros(key) | dict.fromkeys(utility))
+            if (windows and key.startswith("Utility:") and "RENDER_SHADOWMAP_PB " not in key
+                    and "RENDER_SHADOWMASK" not in key and ("RENDER_SHADOWMAP " in key or "RENDER_DEPTH " in key)):
+                entry = "ClipWindowCaster" if key.startswith("Utility:Vertex:") else "main"
+                add(source, "ps_5_0", engine_macros(key) | dict.fromkeys(utility) | {"INTERIOR_WINDOW_CASTER": "1"}, entry=entry)
+    if windows:
+        add("Utility.hlsl", "ps_5_0", {"INTERIOR_WINDOW_PANE": "1", "RENDER_SHADOWMAP": "1",
+            "TEXTURE": "1", "ALPHA_TEST": "1", "SHADOWFILTER": "0", "SHADOWSPLITCOUNT": "3"})
 
     add("Upscaling/CameraMotionVectorsPS.hlsl", "ps_5_0")
+    add("TerrainBlending/DepthBlend.hlsl", "cs_5_0", {}, {"MERGE": ""})
     add("SubsurfaceScattering/DiffuseExtractionCS.hlsl", "cs_5_0", {}, {"BURLEY": ""})
     add("SubsurfaceScattering/SeparableSSSCS.hlsl", "cs_5_0", {}, {"HORIZONTAL": ""}, {"BURLEY": ""})
     add("Upscaling/CompositeRainCS.hlsl", "cs_5_0")
     add("Screenshot/CompositeCS.hlsl", "cs_5_0")
     if "PostProcessing" in enabled:
-        post_processing_requests(add)
+        post_processing_requests(add, sweep.get("variants", {}))
     add("Effects11/CopyPS.hlsl", "ps_5_0", {"BROADCAST_FIRST_TEXEL": ""})
     add("UnderwaterFogToDepthOfField.hlsl", "vs_5_0")
     add("UnderwaterFogToDepthOfField.hlsl", "ps_5_0")
     for entry in ("UpdateField", "UpdateAmbientField"):
         add("TreeWindSpringCS.hlsl", "cs_5_0", entry=entry)
-    add("LightLimitFix/ShadowDepthWarp.hlsl", "cs_5_0", {"CSHADER": ""})
+    add("LightLimitFix/ShadowDepthWarp.hlsl", "cs_5_0")
     add("LightLimitFix/ShadowDepthWarp.hlsl", "ps_5_0")
 
     feature_defines = feature_define_map(source_root)
@@ -901,14 +971,38 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
     composite = dict.fromkeys(loaded("DynamicCubemaps", "ImageBasedLighting", "TerrainBlending"))
     if "ScreenSpaceGI" in enabled:
         composite["SSGI"] = None
+        screen_space_gi_requests(add, runtime)
     if runtime == "VR":
         composite["FRAMEBUFFER"] = None
     for scene in ({"INTERIOR": None}, dict.fromkeys(loaded("Skylighting", "PhysicalSky"))):
         add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene)
         if "ScreenSpaceGI" in enabled:
             add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | {"SSGI_AO_ONLY": None})
+            add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | {"SSGI_SPECULAR": None})
 
     shadows = loaded("TerrainShadows", "CloudShadows")
+    if "Effects11" in enabled:
+        add("Effects11/RaymarchVolumetricRaysPS.hlsl", "ps_5_0", dict.fromkeys(shadows | loaded("LODShadows")))
+        add("Effects11/BlurVolumetricRaysCS.hlsl", "cs_5_0", {}, {"HORIZONTAL": None})
+        add("Effects11/SunRaysPS.hlsl", "ps_5_0", {"MASK": None} | dict.fromkeys(loaded("CloudShadows")),
+            {"BLUR": None}, {"COMPOSITE": None})
+    if "SnowDeformation" in enabled:
+        for program in ("UpdateCS", "BlanketCS"):
+            add(f"SnowDeformation/SnowDeformation{program}.hlsl", "cs_5_0", loaded("Skylighting", "SnowCover"))
+        depth = [{"DEPTH_ONLY": ""}]
+        if runtime == "VR":
+            depth.append({"DEPTH_ONLY": "", "SD_STOCK_DEPTH": ""})
+        for stage in ("hs", "ds"):
+            add(f"SnowDeformation/SnowDeformation{stage.upper()}.hlsl", stage + "_5_0", {}, *depth)
+    if "PhysicalSnow" in enabled:
+        add("PhysicalSnow/PhysicalSnowShared.hlsl", "ps_5_0", shadows | loaded(
+            "ImageBasedLighting", "Skylighting", "ExponentialHeightFog", "PhysicalSky", "VolumetricShadows"), entry="PSMain")
+    if "ScreenSpacePhysicalParticles" in enabled:
+        particles = "ScreenSpacePhysicalParticles"
+        add(f"{particles}/Fields/WindFieldUpdateCS.hlsl", "cs_5_0", {"SSPP_CORE_WIND": ""} if "Wind" in enabled else {}, entry="Main")
+        add(f"{particles}/NativeParticles/NativeParticleRender.hlsl", "ps_5_0", loaded("ExponentialHeightFog", "Effects11"), entry="PSMain")
+        for entry in ("VisibleMain", "SettledMain", "SettledDispatchMain"):
+            add(f"{particles}/ParticlePointLightCS.hlsl", "cs_5_0", loaded("LightLimitFix", "Effects11"), entry=entry)
     if "ExponentialHeightFog" in enabled:
         scattering = shadows | loaded("LightLimitFix", "LODShadows", "PhysicalSky")
         for grid in ({}, {"VOLUMETRIC_FOG_FAR_GRID": ""}):
@@ -931,15 +1025,6 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
         add("Upscaling/ClearHMDMaskCS.hlsl", "cs_5_0")
         add("Effects11/EyeCropCopyPS.hlsl", "ps_5_0")
         add("Effects11/EyeCropCopyDepthPS.hlsl", "ps_5_0")
-        # VR defaults to AO-only; the flat capture enables GI.
-        ao = {"HALF_RES": "", "TEMPORAL_DENOISER": ""}
-        add("ScreenSpaceGI/prefilterDepths.cs.hlsl", "cs_5_0", ao | {"LINEAR_FILTER": ""})
-        for name in ("prefilterNormal", "radianceDisocc", "gi", "upsample"):
-            add(f"ScreenSpaceGI/{name}.cs.hlsl", "cs_5_0", ao)
-        stereo = ao | {"FRAMEBUFFER": ""}
-        add("ScreenSpaceGI/stereoSync.cs.hlsl", "cs_5_0", stereo)
-        add("ScreenSpaceGI/reproject.cs.hlsl", "cs_5_0", stereo, stereo | {"DEBUG_DISOCCLUSION": ""})
-        add("ScreenSpaceGI/gi.cs.hlsl", "cs_5_0", stereo | {"STEREO_EYE0_ONLY": ""})
         add("VR/DynamicNearClipCS.hlsl", "cs_5_0")
         for debug in ({}, {"DEBUG_BACKCHECK": ""}, {"DEBUG_BLEND_WEIGHT": ""}, {"DEBUG_EDGE_DETECTION": ""}):
             add("VR/StereoBlendCS.hlsl", "cs_5_0", {"FRAMEBUFFER": ""} | debug)
@@ -952,6 +1037,8 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
         add("VRStereoOptimizations/StencilWriteVS.hlsl", "vs_5_0")
         add("VRStereoOptimizations/StencilWritePS.hlsl", "ps_5_0")
         add("VRStereoOptimizations/DepthFillPS.hlsl", "ps_5_0")
+    if sweep:
+        add_runtime_programs(add, result, source_root, runtime, directories, sweep)
     return result
 
 
@@ -999,7 +1086,7 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
             request["key"] = "standalone:" + digest
         elif request["kind"] == "engine":
             stage = request["stage"]
-            stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": "CSHADER"}[stage]
+            stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": compute_stage_define(source_root)}[stage]
             names = engine_macros(request["key"])
             names.pop("REVERSE_Z", None)
             for name in strip | option_names:
@@ -1123,6 +1210,19 @@ STANDALONE_WARNINGS = {
     ("PostProcessing/PhysicalGlare/fft.cs.hlsl", "CS_FFT"): "X3078",
     ("PostProcessing/PhysicalGlare/psf.cs.hlsl", "CS_ChromaticBlur"): "X4122",
 }
+COLOR_GRADING_POW_WARNINGS = {
+    "ACESTonemap", "FrostbiteTonemap", "LottesFilmic", "MelonTonemap", "OpenDRTTransform", "UchimuraFilmic",
+}
+
+
+def known_early_return_warning(source: str, diagnostic: str) -> bool:
+    """FXC flags these fully assigned return values when it inlines the early exits."""
+    if source.startswith("SnowDeformation/"):
+        return (("MaterialCoverage.hlsli(" in diagnostic and diagnostic.endswith("(SDInitialBlanketHeight)")) or
+                ("Common.hlsli(" in diagnostic and diagnostic.endswith("(BlanketSampleAt)")))
+    if source.startswith("ScreenSpacePhysicalParticles/Fields/WindField"):
+        return "WindFieldCascade.hlsli(" in diagnostic and diagnostic.endswith(("(LoadCascadeVelocity)", "(LoadCascadeSolid)"))
+    return False
 
 
 def affected_extra_requests(requests: dict, shaders: Path, changed_list: Path) -> dict:
@@ -1179,13 +1279,18 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
             key = relative if request["kind"] == "standalone" else f"{request['type']}:{request['stage']}:{Path(relative).stem}"
             timings[key] = elapsed_ms
         diagnostics = result.stdout + result.stderr
-        warnings = re.findall(r"^.*warning (X\d+):.*$", diagnostics, re.MULTILINE)
+        warnings = set()
+        for match in re.finditer(r"^.*warning (X\d+):.*$", diagnostics, re.MULTILINE):
+            if match[1] == "X4000" and known_early_return_warning(request["source"], match[0]):
+                print(f"{relative}: known FXC warning {match[0]}")
+            else:
+                warnings.add(match[1])
         known = STANDALONE_WARNINGS.get((request["source"], request["entryPoint"]))
         if (request["source"] == "PostProcessing/ColorGrading/colorgrading.hlsl"
-                and dict(request["defines"]).get("TONEMAP_FUNC") == "OpenDRTTransform"):
+                and dict(request["defines"]).get("TONEMAP_FUNC") in COLOR_GRADING_POW_WARNINGS):
             known = "X3571"
         accepted = _UNOPTIMIZED_ACCEPTED_WARNINGS if native else {"X1519", known}
-        if result.returncode or set(warnings) - accepted:
+        if result.returncode or warnings - accepted:
             return f"Supplementary shader failed release validation: {relative}\n{diagnostics}"
         if known in warnings:
             print(f"{relative}: known FXC warning {known}")
@@ -1228,6 +1333,7 @@ def unoptimized_permutation_requests(cache_dir: Path, config: Path, runtime: str
 
     candidates = {}
     for source, stage, entry, defines in parse_shader_configs(str(config)):
+        stage = _HLSLKIT_STAGES.get(stage, stage)
         shader_class, suffix = _SHADER_STAGES[stage]
         relative = f"{Path(source).stem}/{entry.rsplit(':', 1)[1]}{suffix}"
         candidates[relative] = (stage, permutation_identity(source, sorted(defines)))
@@ -1441,6 +1547,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--plugin-version", help='Plugin::VERSION string, e.g. "1-7-1-0" (default: derived from CMakeLists.txt)')
     mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--stage-only", action="store_true", help="stage the profile's shaders under OUT/staged-shaders and exit")
     mode.add_argument("--finalize-existing", help="finalize an already-compiled cache dir (from CI shader validation) instead of compiling")
     mode.add_argument("--recompile-unoptimized", metavar="CACHE",
         help="recompile only the /Od permutations this cache already holds (see SKIPPED_OPTIMIZATION_STAGES), then exit")
@@ -1540,8 +1647,10 @@ def main() -> int:
 
     out_root = Path(args.out)
     stage = out_root / "staged-shaders"
-    stage_merged_shaders(stage)
+    stage_merged_shaders(stage, args.profile)
     print(f"staged merged shader tree: {stage}")
+    if args.stage_only:
+        return 0
 
     runtimes = ["SE", "VR"] if args.runtime == "both" else [args.runtime]
     for rt in runtimes:

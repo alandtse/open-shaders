@@ -59,6 +59,7 @@ _FEATURE_PREFIX = re.compile(r"^features/[^/]+/Shaders/(.+)$")
 _FULL_TRIGGERS = (
     re.compile(r"^\.github/configs/"),  # validation configs define entries/defines
     re.compile(r"^tools/build-shader-cache\.py$"),
+    re.compile(r"^tools/validate-runtime-shaders\.py$"),
     re.compile(r"^CMakeLists\.txt$"),
     re.compile(r"^CMakePresets\.json$"),
     re.compile(r"^cmake/"),

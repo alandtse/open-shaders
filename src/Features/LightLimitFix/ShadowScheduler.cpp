@@ -15,6 +15,7 @@
 #include "../../Utils/Game.h"
 #include "../../Utils/PerfUtils.h"
 #include "../../Utils/UI.h"
+#include "../../Utils/WorldCamera.h"
 #include "../LightLimitFix.h"
 #include "../Upscaling.h"
 #include "../VR.h"
@@ -2455,27 +2456,34 @@ namespace ShadowCasterManager
 	/// Latest per-candidate visibility audit, refilled only while diagnostics are wanted.
 	static std::vector<SchedSnapshot::LightVisibility> s_visAudit;
 
+	static Util::WorldCameraData s_worldCamera;
+	static bool s_hasWorldCamera = false;
+
 	/// Tests a sphere against the four side planes and the eye plane of every eye's view-projection,
 	/// independent of the engine's own frustum flag. `centre` is world space.
 	static bool OwnSphereInFrustum(const RE::NiPoint3& centre, float radius, float& nearestEyeDistance)
 	{
+		if (!s_hasWorldCamera) {
+			nearestEyeDistance = 0.0f;
+			return true;
+		}
 		const int eyes = Util::EyeCount();
 		bool inside = false;
 		nearestEyeDistance = FLT_MAX;
 		for (int eye = 0; eye < eyes; ++eye) {
-			const auto view = Util::GetCameraData(eye);
-			const auto rel = centre - Util::GetEyePosition(eye);
+			const auto& view = s_worldCamera.eyes[eye];
+			const auto rel = centre - view.posAdjust;
 			nearestEyeDistance = std::min(nearestEyeDistance, std::sqrt(rel.x * rel.x + rel.y * rel.y + rel.z * rel.z));
-			const auto& m = view.viewProjMat;
+			const auto& m = view.viewProjUnjittered;
 			bool eyeInside = true;
 			for (int side = 0; side < 5 && eyeInside; ++side) {
 				const int axis = side >> 1;
 				const float sign = (side & 1) ? -1.0f : 1.0f;
 				const float axisScale = side < 4 ? sign : 0.0f;
-				const float px = m.m[0][3] + axisScale * m.m[0][axis];
-				const float py = m.m[1][3] + axisScale * m.m[1][axis];
-				const float pz = m.m[2][3] + axisScale * m.m[2][axis];
-				const float pw = m.m[3][3] + axisScale * m.m[3][axis];
+				const float px = m.m[3][0] + axisScale * m.m[axis][0];
+				const float py = m.m[3][1] + axisScale * m.m[axis][1];
+				const float pz = m.m[3][2] + axisScale * m.m[axis][2];
+				const float pw = m.m[3][3] + axisScale * m.m[axis][3];
 				const float len = std::sqrt(px * px + py * py + pz * pz);
 				if (len <= 0.0f)
 					continue;
@@ -4535,6 +4543,7 @@ namespace ShadowCasterManager
 		// return leaves s_cameraHoldGeneration behind, correctly marking the hold
 		// set stale for this frame's readers instead of silently reusing an older one.
 		++s_scheduleGeneration;
+		s_hasWorldCamera = false;
 
 		// Advance once per frame, before accumulate and render-split, so a caster
 		// classifies identically across both (a mid-frame bump would double-count).
@@ -4633,6 +4642,8 @@ namespace ShadowCasterManager
 		// list is the same shape size each call (a few hundred lights at most).
 		static std::vector<CandidateLight> candidates;
 
+		// Shadow draws can bind a different view between scheduling and the warp decision.
+		s_hasWorldCamera = Util::GetWorldCameraData(s_worldCamera);
 		ScoreShadowCandidates(ssn, camera, sunLight, candidates);
 
 		{

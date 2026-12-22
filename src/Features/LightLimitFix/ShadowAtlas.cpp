@@ -72,7 +72,6 @@ namespace ShadowCasterManager
 			Util::LazyShader<ID3D11ComputeShader> warpCS;
 			Util::LazyShader<ID3D11PixelShader> warpResolvePS;
 			winrt::com_ptr<ID3D11Buffer> warpParams;
-			winrt::com_ptr<ID3D11Buffer> warpResolveParams;
 			struct WarpScratch
 			{
 				winrt::com_ptr<ID3D11Texture2D> texture;
@@ -1205,7 +1204,7 @@ namespace ShadowCasterManager
 		if (!device || !StaticAtlasReady() || !GetSlotTileTexels(poolSlot, t))
 			return false;
 		constexpr auto shaderPath = L"Data\\Shaders\\LightLimitFix\\ShadowDepthWarp.hlsl";
-		if (!s_atlas.warpCS.Get(shaderPath, { { "CSHADER", "" } }, "cs_5_0", "main", "SCM::ShadowDepthWarp CS") ||
+		if (!s_atlas.warpCS.Get(shaderPath, {}, "cs_5_0", "main", "SCM::ShadowDepthWarp CS") ||
 			!s_atlas.warpResolvePS.Get(shaderPath, { { "PSHADER", "" } }, "ps_5_0", "main", "SCM::ShadowDepthWarp Resolve PS"))
 			return false;
 
@@ -1236,12 +1235,6 @@ namespace ShadowCasterManager
 			if (FAILED(device->CreateBuffer(&bd, nullptr, s_atlas.warpParams.put())))
 				return false;
 			Util::SetResourceName(s_atlas.warpParams.get(), "SCM::ShadowDepthWarp Params");
-		}
-		if (!s_atlas.warpResolveParams) {
-			bd.ByteWidth = 16;
-			if (FAILED(device->CreateBuffer(&bd, nullptr, s_atlas.warpResolveParams.put())))
-				return false;
-			Util::SetResourceName(s_atlas.warpResolveParams.get(), "SCM::ShadowDepthWarp Resolve Params");
 		}
 		return true;
 	}
@@ -1294,8 +1287,6 @@ namespace ShadowCasterManager
 		context->CSSetConstantBuffers(0, 1, &nullCb);
 		context->CSSetShader(nullptr, nullptr, 0);
 
-		const uint32_t resolve[4] = { t.x, t.y, t.size, 0 };
-		context->UpdateSubresource(s_atlas.warpResolveParams.get(), 0, nullptr, resolve, 0, 0);
 		context->OMSetDepthStencilState(s_atlas.copyDepthState.get(), 0);
 		context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
 		context->RSSetState(s_atlas.copyRasterizerState.get());
@@ -1309,13 +1300,10 @@ namespace ShadowCasterManager
 		context->DSSetShader(nullptr, nullptr, 0);
 		context->GSSetShader(nullptr, nullptr, 0);
 		context->PSSetShader(s_atlas.warpResolvePS.get(), nullptr, 0);
-		auto* resolveBuffer = s_atlas.warpResolveParams.get();
-		context->PSSetConstantBuffers(0, 1, &resolveBuffer);
-		auto* warpedSrv = scratch.srv.get();
-		context->PSSetShaderResources(0, 1, &warpedSrv);
+		context->PSSetConstantBuffers(0, 1, &paramsBuffer);
+		ID3D11ShaderResourceView* resolveSrvs[]{ scratch.srv.get(), staticSrv };
+		context->PSSetShaderResources(0, std::size(resolveSrvs), resolveSrvs);
 		context->Draw(3, 0);
-		ID3D11ShaderResourceView* nullPsSrv = nullptr;
-		context->PSSetShaderResources(0, 1, &nullPsSrv);
 		context->OMSetRenderTargets(0, nullptr, nullptr);
 		return true;
 	}

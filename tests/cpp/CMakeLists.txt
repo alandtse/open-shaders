@@ -65,6 +65,7 @@ add_executable(
     test_bootsnapshot.cpp
     test_dynamicnearclip.cpp
     test_camera_reprojection.cpp
+    test_projection_math.cpp
     test_dlssg_dynamic.cpp
     test_dlssg_preset.cpp
     test_runtimeupscalerpolicy.cpp
@@ -181,6 +182,7 @@ add_executable(
     test_vr_helper_combo.cpp
     test_profiler.cpp
     test_ui_blend_coverage.cpp
+    test_isolatedcontextstate.cpp
     test_stagingreadbackring.cpp
     # Stub I18n::Get so units-under-test that call T() (Subrect's DrawEditor)
     # link without pulling the translation loader into the test binary.

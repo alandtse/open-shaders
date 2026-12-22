@@ -78,7 +78,7 @@ float3 SSPPApplyDirectionalDrag(float3 velocity, float3 diagonal, float3 offDiag
 }
 
 float3 SSPPIntegrateParticleForces(float3 position, float3 velocity, float elapsed, SSPPSimulationProfile profile,
-	float age = 0.0f, float seed = 0.0f)
+	float age = 0.0f, float seed = 0.0f, float4 transportAir = float4(0, 0, 0, 0))
 {
 	float3 externalAcceleration = profile.Acceleration;
 	[branch] if (profile.SphericalCount != 0)
@@ -96,7 +96,8 @@ float3 SSPPIntegrateParticleForces(float3 position, float3 velocity, float elaps
 			velocity = SSPPApplyDirectionalDrag(velocity, profile.LinearDragDiagonal.xyz, profile.LinearDragOffDiagonal.xyz, elapsed);
 		return velocity;
 	}
-	float3 wind = SSPPSampleWindField(position);
+	float3 wind = transportAir.xyz;
+	[branch] if (transportAir.w == 0) wind = SSPPSampleWindField(position);
 	[branch] if (profile.FallSpeed > 0)
 	{
 		wind *= profile.WindInfluence;

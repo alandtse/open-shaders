@@ -1,4 +1,7 @@
+#include "Features/SnowAccumulation.h"
 #include "Features/SnowDeformationMath.h"
+#include "Features/SnowDriftTiming.h"
+#include "Features/SnowMeshClearance.h"
 #include "Utils/LandscapeMaterialWeights.h"
 
 #include <catch2/catch_approx.hpp>
@@ -425,4 +428,89 @@ TEST_CASE("Prints fill to a tenth over their lifetime, faster as snowfall grows"
 	REQUIRE(Math::KeepPerSecond(lifetime, refill, 0.5f) == Approx(calm * 0.975f));
 	REQUIRE(Math::KeepPerSecond(lifetime, refill, 1.0f) == Approx(calm * 0.95f));
 	REQUIRE(Math::KeepPerSecond(lifetime, refill, 4.0f) == Approx(calm * 0.95f));
+}
+
+TEST_CASE("Mesh clearance checks the eight neighbours and never releases the centre", "[snow-deformation]")
+{
+	using namespace SnowMeshClearance;
+	int calls = 0;
+	const auto mask = CheckRing([&](int dx, int dy) {
+		++calls;
+		return dx != -1 || dy != 1;
+	});
+	REQUIRE(calls + 1 == kProbeCost);
+	REQUIRE((mask & kChecked) != 0);
+	REQUIRE((mask & Bit(0, 0)) == 0);
+	REQUIRE((mask & Bit(-1, 1)) == 0);
+	REQUIRE((mask & Bit(1, -1)) != 0);
+	REQUIRE(CheckRing([](int, int) { return false; }) == kChecked);
+	REQUIRE(CheckRing([](int, int) { return true; }) == 0x1ef + kChecked);
+}
+
+TEST_CASE("Mesh cap refresh keeps a confirmed ring until the replacement check is due", "[snow-deformation]")
+{
+	using namespace SnowMeshClearance;
+	REQUIRE(NeedsCheck(0u, 1, 1024));
+	REQUIRE_FALSE(NeedsCheck(kChecked, 1023, 1024));
+	REQUIRE_FALSE(NeedsCheck(kChecked | Bit(0, -1), 1023, 1024));
+	REQUIRE(NeedsCheck(kChecked | Bit(1, 0), 1024, 1024));
+}
+
+TEST_CASE("Snow accumulation defaults and saved switches are independent", "[snow-deformation]")
+{
+	using Options = SnowTransport::Options;
+	const auto defaults = Options::Load(nlohmann::json::object());
+	REQUIRE(defaults.snowbanks);
+	REQUIRE(defaults.groundDrift);
+	REQUIRE(defaults.spindrift);
+	const auto partial = Options::Load({ { "GroundDrift", false } });
+	REQUIRE(partial.snowbanks);
+	REQUIRE_FALSE(partial.groundDrift);
+	REQUIRE(partial.spindrift);
+	const auto mixed = Options::Load({ { "GroundDrift", "invalid" }, { "Spindrift", false } });
+	REQUIRE(mixed.groundDrift);
+	REQUIRE_FALSE(mixed.spindrift);
+	REQUIRE(Options::Load(nullptr).Save() == defaults.Save());
+	for (unsigned mask = 0; mask < 8; ++mask) {
+		Options choice{ bool(mask & 1), bool(mask & 2), bool(mask & 4) };
+		const auto saved = choice.Save();
+		const auto loaded = Options::Load(saved);
+		REQUIRE(saved.size() == 4);
+		REQUIRE(loaded.snowbanks == choice.snowbanks);
+		REQUIRE(loaded.groundDrift == choice.groundDrift);
+		REQUIRE(loaded.spindrift == choice.spindrift);
+		REQUIRE(loaded.NeedsGround() == bool(mask & 3));
+	}
+}
+
+TEST_CASE("Snowbank speed defaults, bounds and solver cadence", "[snow-deformation]")
+{
+	using Options = SnowTransport::Options;
+	const auto speed = [](const nlohmann::json& value) {
+		return Options::Load({ { "SimulationSpeed", value } }).simulationSpeed;
+	};
+	REQUIRE(Options::Load(nlohmann::json::object()).simulationSpeed == 1.f);
+	REQUIRE(speed("4") == 1.f);
+	REQUIRE(speed(nullptr) == 1.f);
+	REQUIRE(speed(-1) == 1.f);
+	REQUIRE(speed(8) == 4.f);
+	REQUIRE(speed(2.5) == 2.5f);
+	REQUIRE(speed(std::numeric_limits<double>::infinity()) == 1.f);
+	Options settings;
+	settings.simulationSpeed = 4.f;
+	REQUIRE(Options::Load(settings.Save()).simulationSpeed == 4.f);
+
+	for (float rate : { 1.f, 2.f, 4.f }) {
+		float last = -1.f;
+		REQUIRE(advanceBankClock(0, rate, last) == 0.f);
+		unsigned steps = 0;
+		for (int frame = 1; frame <= 64; ++frame) {
+			const float dt = advanceBankClock(frame / 64.f, rate, last);
+			if (dt > 0) {
+				REQUIRE(dt == 0.25f);
+				++steps;
+			}
+		}
+		REQUIRE(steps == 4 * rate);
+	}
 }

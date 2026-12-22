@@ -5,9 +5,9 @@ name: "Release: Semantic Version"
 # to its own release channel independently, uniformly).
 #
 # Promotion (ff_target on main): FF main to ff_target, run semantic-
-# release, then reconcile dev. Dev-source reconciles FF-only; hotfix-
-# staging source rebases dev onto the new main so the release tag
-# enters dev's ancestry — the only force-push this workflow performs.
+# release, then reconcile dev. Dev-source fast-forwards dev to main, or
+# merges main into dev when dev moved; hotfix-staging source rebases
+# dev onto the new main so the release tag enters dev's ancestry.
 # `auto-rebase-prs.yaml` then rebases open PRs targeting dev.
 
 on:
@@ -17,6 +17,10 @@ on:
                 description: "Promotion mode: dev SHA to fast-forward main to before releasing. Leave empty for a normal release on the dispatched branch."
                 required: false
                 default: ""
+            manual_release:
+                description: "Manual Release (leave a draft for local packaging and skip automatic Nexus upload)"
+                type: boolean
+                default: false
             skip_feature_bumps:
                 description: "Skip the automatic feature .ini version bumps (feature_version_audit.py --apply-bumps). Tick to bypass the bump algorithm and hand-manage feature versions for this release."
                 type: boolean
@@ -117,10 +121,13 @@ jobs:
                   FF_TARGET: ${{ inputs.ff_target }}
                   BASE_SHA: ${{ needs.plan.outputs.base_sha }}
                   SKIP_FEATURE_BUMPS: ${{ inputs.skip_feature_bumps }}
+                  MANUAL_RELEASE: ${{ inputs.manual_release }}
               run: |
                   set -euo pipefail
-                  mapfile -t DISPATCH_ARGS < <(python tools/release_plan.py dispatch-args \
-                    --ff-target "${FF_TARGET}" --base-sha "${BASE_SHA}" --skip-feature-bumps "${SKIP_FEATURE_BUMPS}")
+                  args=$(python tools/release_plan.py dispatch-args \
+                    --ff-target "${FF_TARGET}" --base-sha "${BASE_SHA}" --skip-feature-bumps "${SKIP_FEATURE_BUMPS}" \
+                    --manual-release "${MANUAL_RELEASE}")
+                  mapfile -t DISPATCH_ARGS <<< "$args"
                   if ! gh workflow run release-semantic.yaml --ref main "${DISPATCH_ARGS[@]}"; then
                     RECOVERY="gh workflow run release-semantic.yaml --ref main ${DISPATCH_ARGS[*]}"
                     {
@@ -301,6 +308,7 @@ jobs:
                       @semantic-release/github
                   tag_format: "v${version}"
               env:
+                  MANUAL_RELEASE: ${{ inputs.manual_release }}
                   # RELEASE_PAT required for two reasons:
                   # 1. Allows pushing the version commit and tag to the protected
                   #    target branch (GITHUB_TOKEN cannot bypass branch protection).
@@ -308,36 +316,59 @@ jobs:
                   #    (release-build.yaml); GITHUB_TOKEN pushes do not.
                   GITHUB_TOKEN: ${{ secrets.RELEASE_PAT }}
 
+            - name: Explain how to retry a failed manual release
+              if: ${{ failure() && inputs.manual_release && steps.semantic.outcome == 'failure' }}
+              run: |
+                  {
+                    echo "## ⚠️ Manual release failed"
+                    echo "Dispatch again on \`${GITHUB_REF_NAME}\` with **Manual Release** checked."
+                    echo "An unchecked retry can tag the manual release commit, which skips the Nexus upload."
+                    echo "If the tag already exists, finish its draft release by hand instead."
+                  } >> "$GITHUB_STEP_SUMMARY"
+
             - name: Reconcile dev with release commit (promotion mode, dev source only)
               if: ${{ inputs.ff_target != '' && steps.semantic.outputs.new_release_published == 'true' && steps.validate.outputs.source == 'dev' }}
               env:
                   TOKEN: ${{ secrets.RELEASE_PAT }}
               run: |
                   set -euo pipefail
-                  git fetch origin main dev
-                  # Verify dev is still an ancestor of main — if someone pushed
-                  # to dev during the release, exit with a warning instead of
-                  # rewriting their work.
-                  if ! git merge-base --is-ancestor origin/dev origin/main; then
-                    {
-                      echo ""
-                      echo "## ⚠️ Dev reconcile skipped — dev moved during promotion"
-                      echo "Dev was pushed to during the release. To reconcile manually:"
-                      echo ""
-                      echo '```bash'
-                      echo "git fetch && git checkout dev && git merge --ff-only origin/main && git push"
-                      echo '```'
-                    } >> "$GITHUB_STEP_SUMMARY"
-                    # Fail loud: tag is on main but dev isn't reconciled
-                    # (same invariant break as the hotfix-staging path).
-                    echo "::error::dev moved during promotion — dev is unreconciled. See job summary for manual remediation."
-                    exit 1
-                  fi
-                  NEW_MAIN=$(git rev-parse origin/main)
                   REMOTE="https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git"
-                  CURRENT_DEV=$(git rev-parse origin/dev)
-                  git push --force-with-lease="dev:${CURRENT_DEV}" "${REMOTE}" "${NEW_MAIN}:refs/heads/dev"
-                  echo "::notice::Reconciled dev to main ($NEW_MAIN)."
+                  # Dev can gain commits while the release validates; merge main in when
+                  # it cannot fast-forward. The lease turns a concurrent push into a retry.
+                  for attempt in 1 2 3; do
+                    git fetch origin main dev
+                    NEW_MAIN=$(git rev-parse origin/main)
+                    CURRENT_DEV=$(git rev-parse origin/dev)
+                    if git merge-base --is-ancestor "${CURRENT_DEV}" "${NEW_MAIN}"; then
+                      TIP="${NEW_MAIN}"
+                    else
+                      git checkout -B dev "${CURRENT_DEV}"
+                      if ! git merge --no-ff -m "chore(release): merge main into dev [skip ci]" "${NEW_MAIN}"; then
+                        git merge --abort || true
+                        {
+                          echo ""
+                          echo "## ⚠️ Dev reconcile FAILED — manual intervention required"
+                          echo "Merging the release commit into \`dev\` conflicted. The tag is on \`main\`."
+                          echo ""
+                          echo '```bash'
+                          echo "git fetch origin && git checkout dev && git reset --hard origin/dev"
+                          echo "git merge origin/main      # resolve conflicts, commit"
+                          echo "git push origin dev"
+                          echo '```'
+                        } >> "$GITHUB_STEP_SUMMARY"
+                        echo "::error::Merging main into dev conflicted — dev is unreconciled. See job summary."
+                        exit 1
+                      fi
+                      TIP=$(git rev-parse HEAD)
+                    fi
+                    if git push --force-with-lease="dev:${CURRENT_DEV}" "${REMOTE}" "${TIP}:refs/heads/dev"; then
+                      echo "::notice::Reconciled dev with main ($NEW_MAIN) at ${TIP}."
+                      exit 0
+                    fi
+                    echo "::warning::dev moved during reconcile (attempt ${attempt}); retrying."
+                  done
+                  echo "::error::dev kept moving — dev is unreconciled. Run: git fetch && git checkout dev && git merge origin/main && git push"
+                  exit 1
 
             - name: Rebase-reconcile dev with release commit (promotion mode, hotfix-staging source)
               if: ${{ inputs.ff_target != '' && steps.semantic.outputs.new_release_published == 'true' && steps.validate.outputs.source != 'dev' && steps.validate.outputs.source != '' }}
@@ -409,7 +440,7 @@ jobs:
                   } >> "$GITHUB_STEP_SUMMARY"
                   echo "::notice::Reconciled dev onto main via rebase (linear history preserved)."
 
-    # Attaches real artifacts to the draft before a human publishes it.
+    # Manual releases leave the draft open for locally built artifacts.
     # Publishing before this finishes races release-build.yaml's own
     # fallback build -- wait for attach-artifacts to finish first.
     build-artifacts:
@@ -417,7 +448,9 @@ jobs:
         # always()/!cancelled(): new-release-published reflects only the
         # Semantic Release step, which can succeed even if a LATER step
         # (dev reconciliation) fails the job's overall result.
-        if: always() && !cancelled() && needs.plan.outputs.mode == 'release' && needs.release.outputs.new-release-published == 'true'
+        if: >
+            always() && !cancelled() && !inputs.manual_release &&
+            needs.plan.outputs.mode == 'release' && needs.release.outputs.new-release-published == 'true'
         uses: ./.github/workflows/_shared-build.yaml
         with:
             ref: ${{ needs.release.outputs.new-release-tag }}
@@ -434,7 +467,8 @@ jobs:
     feature-flip-impact:
         needs: [plan, release, check-changes, validate-shaders, reuse-dev-shaders]
         if: >
-            always() && !cancelled() && needs.plan.outputs.mode == 'release' &&
+            always() && !cancelled() && !inputs.manual_release &&
+            needs.plan.outputs.mode == 'release' &&
             needs.release.outputs.new-release-published == 'true' &&
             needs.check-changes.outputs.hlsl-should-build != 'false' &&
             (needs.validate-shaders.result == 'success' || needs.reuse-dev-shaders.outputs.run-id != '')

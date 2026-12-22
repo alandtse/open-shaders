@@ -7,7 +7,7 @@
 /** @brief Upstream's scene color contract expressed through the Color.hlsli transfer functions. */
 namespace ColorManagement
 {
-#if defined(PSHADER) || defined(CSHADER) || defined(COMPUTESHADER)
+#if defined(PSHADER) || defined(COMPUTESHADER)
 	float3 SRGBToWorking(float3 color)
 	{
 		return ENABLE_LL ? Color::DecodeAuthoredColor(color) : color;

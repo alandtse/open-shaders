@@ -194,13 +194,15 @@ VS_OUTPUT main(VS_INPUT input)
 	precise int4 boneIndices = 765.01.xxxx * input.BoneIndices.xyzw;
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(
 		Bones, boneIndices, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, input.BoneWeights);
+#		else
+	float3x4 worldMatrix = (float3x4)World[eyeIndex];
 #		endif
 	TreeWind::Sample treeWindSample;
 	treeWindSample.trunkVelocity = 0.0.xxx;
 	treeWindSample.leafAnimationStrength = 0.0;
 	if (treeBendEnabled) {
 		TreeWind::SamplePositions treeSamplePositions = TreeWind::BuildSamplePositions(
-			World[eyeIndex], FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+			worldMatrix, FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 		float2 treeTransientInfluence = float2(
 			Permutation::TreeTransientWindInfluence, Permutation::TreeLeafTransientWindInfluence);
 #		if defined(VC) && defined(NORMALS) && defined(TREE_ANIM)
@@ -253,7 +255,7 @@ VS_OUTPUT main(VS_INPUT input)
 	if (treeBendEnabled) {
 		float3 restWorldPosition = mul(float4(input.PositionMS.xyz, 1.0), transpose(worldMatrix));
 		positionWS.xyz += TreeWind::GetWorldDisplacement(
-			restWorldPosition, positionWS.xyz, (float3x4)World[eyeIndex],
+			restWorldPosition, positionWS.xyz, worldMatrix,
 			treeWindSample.trunkVelocity.xy, treeBendNormalTransform);
 	}
 
@@ -263,7 +265,7 @@ VS_OUTPUT main(VS_INPUT input)
 		precise float4 positionWS = mul(World[eyeIndex], positionMS);
 		float3 restWorldPosition = mul(World[eyeIndex], float4(input.PositionMS.xyz, 1.0)).xyz;
 		positionWS.xyz += TreeWind::GetWorldDisplacement(
-			restWorldPosition, positionWS.xyz, (float3x4)World[eyeIndex],
+			restWorldPosition, positionWS.xyz, worldMatrix,
 			treeWindSample.trunkVelocity.xy, treeBendNormalTransform);
 		positionCS = mul(FrameBuffer::CameraViewProj[eyeIndex], positionWS);
 	} else {

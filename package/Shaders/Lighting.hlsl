@@ -281,6 +281,9 @@ VS_OUTPUT main(VS_INPUT input)
 		Skinned::GetBoneTransformMatrix(PreviousBones, actualIndices, PreviousBonesPivot[eyeIndex], input.BoneWeights);
 	float3x4 worldMatrix =
 		Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot[eyeIndex], input.BoneWeights);
+#	else
+	float3x4 previousWorldMatrix = PreviousWorld[eyeIndex];
+	float3x4 worldMatrix = World[eyeIndex];
 #	endif
 #	if defined(LODOBJECTS) || defined(LODOBJECTSHD)
 	const bool treeBendEnabled = false;
@@ -295,16 +298,16 @@ VS_OUTPUT main(VS_INPUT input)
 	previousTreeWindSample.leafAnimationStrength = 0.0;
 	if (treeBendEnabled) {
 #	if defined(SKINNED)
-		float3 currentTreeWorldOffset = 0.0.xxx;
-		float3 previousTreeWorldOffset = 0.0.xxx;
+		float3 currentTreeWorldOffset = BonesPivot[eyeIndex].xyz;
+		float3 previousTreeWorldOffset = PreviousBonesPivot[eyeIndex].xyz;
 #	else
 		float3 currentTreeWorldOffset = CameraPosAdjust[eyeIndex].xyz;
 		float3 previousTreeWorldOffset = CameraPreviousPosAdjust[eyeIndex].xyz;
 #	endif
 		TreeWind::SamplePositions currentTreeSamplePositions =
-			TreeWind::BuildSamplePositions(World[eyeIndex], currentTreeWorldOffset);
+			TreeWind::BuildSamplePositions(worldMatrix, currentTreeWorldOffset);
 		TreeWind::SamplePositions previousTreeSamplePositions =
-			TreeWind::BuildSamplePositions(PreviousWorld[eyeIndex], previousTreeWorldOffset);
+			TreeWind::BuildSamplePositions(previousWorldMatrix, previousTreeWorldOffset);
 		float2 treeTransientInfluence = float2(
 			Permutation::TreeTransientWindInfluence, Permutation::TreeLeafTransientWindInfluence);
 #	if defined(TREE_ANIM)
@@ -417,10 +420,10 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif
 		float3x3 previousTreeBendNormalTransform;
 		worldPosition.xyz += TreeWind::GetWorldDisplacement(
-			restWorldPosition, worldPosition.xyz, (float3x4)World[eyeIndex],
+			restWorldPosition, worldPosition.xyz, worldMatrix,
 			treeWindSample.trunkVelocity.xy, treeBendNormalTransform);
 		previousWorldPosition.xyz += TreeWind::GetWorldDisplacement(
-			previousRestWorldPosition, previousWorldPosition.xyz, (float3x4)PreviousWorld[eyeIndex],
+			previousRestWorldPosition, previousWorldPosition.xyz, previousWorldMatrix,
 			previousTreeWindSample.trunkVelocity.xy, previousTreeBendNormalTransform);
 	}
 
@@ -4005,6 +4008,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif
 	GetIndirectLobeWeights(indirectLobeWeights, indirectContext, material,
 		uvOriginal);
+#	if defined(CS_SKIN_SHADING) && defined(SSS) && defined(DEFERRED)
+	const float skinDiffuseAO = skinEnabled ? saturate(Skin::DiffuseAO(material)) : 1.0f;
+#	endif
 
 #	if defined(WETNESS_EFFECTS)
 	float3 wetnessReflectance = 0.0;
@@ -4512,17 +4518,30 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float masksZ = Color::RGBToYCoCg(directionalAmbientColor).x;
 #		endif
 
+	float masks2AO = vertexAO;
 #		if defined(SSS) && defined(SKIN)
 	float skinSSSAmount = baseColor.a;
 #			if defined(CS_SKIN_SHADING)
 	if (skinEnabled)
 		skinSSSAmount *= skinData.sssParams.z;
 #			endif
-	psout.Masks = float4(saturate(skinSSSAmount), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace), masksZ, psout.Diffuse.w);
 #			if defined(FUR_SHELLS)
 	if (input.FurShell > 0.0)
-		psout.Masks.x = 0;
+		skinSSSAmount = 0.0;
 #			endif
+#			if defined(SSPP_ACTOR_COATINGS)
+	skinSSSAmount *= 1 - actorCoating.x;
+#			endif
+	// Smallest normal R11G11B10_FLOAT value.
+	skinSSSAmount = skinSSSAmount < 6.103515625e-5 ? 0.0 : saturate(skinSSSAmount);
+	if (skinSSSAmount > 0.0) {
+		masks2AO = 1.0;
+#			if defined(CS_SKIN_SHADING)
+		masks2AO = saturate(max(skinDiffuseAO, max3(psout.Albedo.xyz)));
+		psout.Albedo.xyz /= max(masks2AO, EPSILON_DIVISION);
+#			endif
+	}
+	psout.Masks = float4(skinSSSAmount, !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace), masksZ, psout.Diffuse.w);
 #		else
 	psout.Masks = float4(0, 0, masksZ, psout.Diffuse.w);
 #			if defined(HAIR)
@@ -4555,20 +4574,20 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 
 #		if defined(SSPP_ACTOR_COATINGS) && defined(SSS) && defined(SKIN)
-	psout.Masks.xy *= 1 - actorCoating.x;
+	psout.Masks.y *= 1 - actorCoating.x;
 #		endif
 #		if defined(SCREEN_SPACE_PHYSICAL_PARTICLES) && defined(TREE_ANIM)
 	if (VegetationMotion::InMarkerRange(input.WorldPosition.xyz))
 		psout.Masks.xy = float2(0, VegetationMotion::Marker);
 #		endif
-	// Stored as 1 - vertexAO so the cleared default (0) means no occlusion
-	// for pixels that do not write to this RT (sky, water, grass, effects).
+	// Stored as 1 - AO so the cleared default (0) means no occlusion
+	// for pixels nothing writes (sky, water).
 	// A blended class ID decodes to None, so hair snaps to fully replace or leave the category.
 	float masks2Blend = psout.Diffuse.w;
 #		if defined(HAIR)
 	masks2Blend = step(0.5, psout.Diffuse.w);
 #		endif
-	psout.Masks2 = float4(1.0 - vertexAO, NeuralRenderingCategory::Encode(neuralRenderingCategory), 0, masks2Blend);
+	psout.Masks2 = float4(1.0 - masks2AO, NeuralRenderingCategory::Encode(neuralRenderingCategory), 0, masks2Blend);
 
 	// Additive layers (e.g. weapon blood sheen) only add light, so keep the normals and glossiness beneath them
 	const bool additiveLighting = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::AdditiveLighting;

@@ -1,4 +1,4 @@
-#define CSHADER
+#define COMPUTESHADER
 #define EFFECTS11
 #define LIGHTING
 #include "/Shaders/Common/SharedData.hlsli"
