@@ -56,6 +56,16 @@ namespace
 		}
 		result.footprint = RainRefractionTexture::GetFootprint({ source->pixels, source->slicePitch }, source->width, source->height, source->rowPitch);
 
+		// D3D11 only creates BC7 textures whose top mip is a multiple of four
+		if (const auto& size = image.GetMetadata(); size.width % 4 != 0 || size.height % 4 != 0) {
+			DirectX::ScratchImage resized;
+			hr = DirectX::Resize(image.GetImages(), image.GetImageCount(), size, (size.width + 3) & ~std::size_t{ 3 }, (size.height + 3) & ~std::size_t{ 3 },
+				DirectX::TEX_FILTER_DEFAULT, resized);
+			if (FAILED(hr))
+				return fail(std::format("Failed to resize texture (HRESULT 0x{:08X})", static_cast<uint32_t>(hr)));
+			image = std::move(resized);
+		}
+
 		DirectX::ScratchImage mipImage;
 		hr = DirectX::GenerateMipMaps(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::TEX_FILTER_DEFAULT, 0, mipImage);
 		if (FAILED(hr))
