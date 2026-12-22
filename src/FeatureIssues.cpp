@@ -548,16 +548,15 @@ namespace FeatureIssues
 		ImGui::TableNextColumn();
 		if (BrowserUI::BeginCard("##CleanupActions", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeY)) {
 			const ImVec2 buttonSize(ImGui::GetContentRegionAvail().x, 0.0f);
-			const auto openPath = [](const std::filesystem::path& path) { ShellExecuteA(NULL, "open", path.string().c_str(), NULL, NULL, SW_SHOWNORMAL); };
 			if (Util::LabeledButton("##OpenFeatures", Icons::TI(MenuIcons::kFolder), featuresLabel, buttonSize))
-				openPath(Util::PathHelpers::GetFeaturesRealPath());
+				Util::FileHelpers::OpenWithShell(Util::PathHelpers::GetFeaturesRealPath());
 			Util::HoverTip(T("menu.issues.open_features_folder_tooltip", "Opens the Features folder containing INI files for manual review."));
 			if (Util::LabeledButton("##OpenShaders", Icons::TI(MenuIcons::kFolder), shadersLabel, buttonSize))
-				openPath(Util::PathHelpers::GetShadersRealPath());
+				Util::FileHelpers::OpenWithShell(Util::PathHelpers::GetShadersRealPath());
 			Util::HoverTip(T("menu.issues.open_shaders_tooltip", "Opens the main Shaders directory to view individual feature shader folders."));
 			if (!logPath.empty()) {
 				if (Util::LabeledButton("##OpenLogs", Icons::TI(MenuIcons::kLogs), logsLabel, buttonSize))
-					openPath(logPath);
+					Util::FileHelpers::OpenWithShell(logPath);
 				Util::HoverTip(T("menu.issues.open_logs_tooltip", "Opens the OpenShaders.log file for manual review."));
 			}
 			if (Util::LabeledButton("##ClearIssues", Icons::TI(ICON_TI_TRASH), clearLabel, buttonSize))

@@ -338,7 +338,7 @@ namespace GoToIndex
 			addCommand("logs", T("menu.palette.cmd_logs", "Open logs folder"), [] {
 				const auto logFolder = Util::PathHelpers::GetLogPath().parent_path();
 				if (!logFolder.empty())
-					ShellExecuteA(nullptr, "open", logFolder.string().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+					Util::FileHelpers::OpenWithShell(logFolder);
 			});
 			addCommand("help", T("menu.palette.cmd_help", "Keyboard shortcuts and help"), {}, hint(Ids::kHelp), Ids::kHelp);
 		}
