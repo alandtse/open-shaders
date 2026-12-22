@@ -193,6 +193,13 @@ namespace ShadowCasterManager
 		return a_lastValidFrame == a_nowFrame;
 	}
 
+	/// Whether a light refused for its rooms is filed under them again: at once when newly refused, else no sooner than a_interval
+	/// frames after its last filing, and only if what the filing reads has changed.
+	inline bool RefilesRefusedLight(bool a_refusedLastFrame, bool a_changed, uint32_t a_framesSinceFiled, uint32_t a_interval) noexcept
+	{
+		return !a_refusedLastFrame || (a_changed && a_framesSinceFiled >= a_interval);
+	}
+
 	/// Share of the live fade a light's score fade takes each frame: a flicker averages out over about twenty frames.
 	inline constexpr float kScoreFadeSmoothing = 0.05f;
 

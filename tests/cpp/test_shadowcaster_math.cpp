@@ -44,6 +44,7 @@ using ShadowCasterManager::OwnerMotionKey;
 using ShadowCasterManager::OwnerMotionUntil;
 using ShadowCasterManager::ProjectedLightExtent;
 using ShadowCasterManager::QuantizeFloat;
+using ShadowCasterManager::RefilesRefusedLight;
 using ShadowCasterManager::ResumedFadeStart;
 using ShadowCasterManager::RimPastReach;
 using ShadowCasterManager::ShadowFadeAlpha;
@@ -762,4 +763,18 @@ TEST_CASE("DefersBakeForPose keeps a moving body's pose fresh without hiding a s
 	REQUIRE_FALSE(DefersBakeForPose(true, false, false, false));
 	REQUIRE_FALSE(DefersBakeForPose(false, false, true, false));
 	REQUIRE_FALSE(DefersBakeForPose(false, false, false, false));
+}
+
+TEST_CASE("RefilesRefusedLight files a newly refused light at once and a changing one once an interval", "[scm]")
+{
+	// Newly refused: filed whatever its inputs or age.
+	CHECK(RefilesRefusedLight(false, false, 0u, 8u));
+	CHECK(RefilesRefusedLight(false, true, 3u, 8u));
+	// Still refused and standing still: never again.
+	CHECK_FALSE(RefilesRefusedLight(true, false, 8u, 8u));
+	CHECK_FALSE(RefilesRefusedLight(true, false, 5000u, 8u));
+	// Moving or flickering: not before the interval is over.
+	CHECK_FALSE(RefilesRefusedLight(true, true, 1u, 8u));
+	CHECK_FALSE(RefilesRefusedLight(true, true, 7u, 8u));
+	CHECK(RefilesRefusedLight(true, true, 8u, 8u));
 }

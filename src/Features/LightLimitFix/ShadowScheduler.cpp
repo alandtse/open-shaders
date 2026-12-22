@@ -1107,6 +1107,12 @@ namespace ShadowCasterManager
 	constexpr float kWarpNearOccluderUnits = 16.0f;
 	constexpr uint32_t kWarpZeroDemandSamples = 30;
 
+	/// Staggered per light so the periodic refreshes do not land on one frame.
+	static std::uint32_t ReEnableInterval(const RE::BSShadowLight* light)
+	{
+		return kConvertReEnableRefreshFrames + static_cast<std::uint32_t>((reinterpret_cast<std::uintptr_t>(light) >> 4) % kConvertReEnableRefreshFrames);
+	}
+
 	/// Flicker-tolerant match against the last-enabled snapshot.
 	static bool EnableInputsEquivalent(const EnableInputs& a, const EnableInputs& b)
 	{
@@ -1195,9 +1201,7 @@ namespace ShadowCasterManager
 				return;
 			}
 			const std::uint32_t enableFrame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
-			// Staggered per light so the periodic refreshes do not land on one frame.
-			const std::uint32_t refreshInterval = kConvertReEnableRefreshFrames + static_cast<std::uint32_t>((reinterpret_cast<std::uintptr_t>(light) >> 4) % kConvertReEnableRefreshFrames);
-			if (known.enableValid && enableFrame - known.lastEnableFrame < refreshInterval && EnableInputsEquivalent(known.lastEnable, now)) {
+			if (known.enableValid && enableFrame - known.lastEnableFrame < ReEnableInterval(light) && EnableInputsEquivalent(known.lastEnable, now)) {
 				s_convertReEnableSkipped.fetch_add(1, std::memory_order_relaxed);
 				s_convertReEnableToleranceSkipped.fetch_add(1, std::memory_order_relaxed);
 				return;
@@ -1242,14 +1246,15 @@ namespace ShadowCasterManager
 		}
 	}
 
-	/// The engine files a light under the rooms around it only when it adds or enables it, and files none that is hidden or faded out. A light
-	/// refused for its rooms is therefore filed again once it has moved, been shown or lit since, or it stays refused in every room it reaches.
+	/// The engine files a light under its rooms only as it adds or enables it, never while it is hidden or faded out, so a refused light
+	/// that moved or was shown since would stay refused in every room it reaches.
 	static void RefileRefusedLight(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
 	{
 		struct Filed
 		{
 			EnableInputs inputs{};
-			std::uint32_t frame{ 0 };
+			std::uint32_t filedFrame{ 0 };
+			std::uint32_t refusedFrame{ 0 };
 		};
 		static std::unordered_map<const RE::BSShadowLight*, Filed> filed;
 
@@ -1258,14 +1263,17 @@ namespace ShadowCasterManager
 			return;
 		const std::uint32_t frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
 		if (filed.size() > 512)
-			std::erase_if(filed, [frame](const auto& kv) { return frame - kv.second.frame > 1; });
+			std::erase_if(filed, [frame](const auto& kv) { return frame - kv.second.refusedFrame > 1; });
 		const auto [it, added] = filed.try_emplace(light);
+		auto& last = it->second;
 		// An entry from before the last frame is a light that was in view since, or another one at its address.
-		const bool known = !added && frame - it->second.frame <= 1;
-		it->second.frame = frame;
-		if (known && EnableInputsEquivalent(it->second.inputs, now))
+		const bool refusedLastFrame = !added && frame - last.refusedFrame <= 1;
+		last.refusedFrame = frame;
+		if (!RefilesRefusedLight(refusedLastFrame, !EnableInputsEquivalent(last.inputs, now), frame - last.filedFrame, ReEnableInterval(light)))
 			return;
-		it->second.inputs = now;
+		last.inputs = now;
+		last.filedFrame = frame;
+		ZoneNamedN(zRefile, "SCM::Engine::RefileRefusedLight", true);
 		GameEnableLight(ssn, light);
 	}
 
@@ -4037,8 +4045,6 @@ namespace ShadowCasterManager
 					if (!isUsableLight(c.light))
 						continue;
 
-					if (c.invalidPortal)
-						RefileRefusedLight(c.light, ssn);
 					// allowConvert=c.invalidCamera so portal-occluded omnis fall to
 					// Disable (cluster lighting has no portal-graph awareness).
 					ZoneNamedN(zCvt, "SCM::Engine::convertOrDisable(invalid)", true);
@@ -4050,6 +4056,9 @@ namespace ShadowCasterManager
 							RestoreZeroedLodDimmer(c.light);
 					} else {
 						s_schedDiag.disabled_invalid++;
+						// Last use of the pointer, and off the convert list by now, so the engine files it as a shadow light.
+						if (c.invalidPortal)
+							RefileRefusedLight(c.light, ssn);
 					}
 					continue;
 				}
