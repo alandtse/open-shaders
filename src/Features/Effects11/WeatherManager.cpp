@@ -3,6 +3,7 @@
 #include "EffectManager.h"
 #include "PresetManager.h"
 #include "SettingManager.h"
+#include "Utils/StringUtils.h"
 #include "WeatherIDParser.h"
 #include <Windows.h>
 #include <charconv>
@@ -115,6 +116,16 @@ WeatherManager::WeatherEntry* WeatherManager::FindWeatherEntry(uint32_t weatherI
 		}
 	}
 	return nullptr;
+}
+
+std::vector<uint32_t> WeatherManager::GetWeatherIDsSharingFile(const WeatherEntry& entry) const
+{
+	std::vector<uint32_t> weatherIDs;
+	for (const auto& [sectionName, other] : weatherEntries) {
+		if (Util::IEquals(other.fileName, entry.fileName))
+			weatherIDs.insert(weatherIDs.end(), other.weatherIDs.begin(), other.weatherIDs.end());
+	}
+	return weatherIDs;
 }
 
 void WeatherManager::LoadLocationWeather()

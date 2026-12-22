@@ -23,6 +23,9 @@ public:
 	/** @brief Looks up a listed weather independently of EnableMultipleWeathers. */
 	WeatherEntry* FindWeatherEntry(uint32_t weatherID);
 
+	/** @brief The weather IDs of every section that names the entry's file, since an edit belongs to the file. */
+	std::vector<uint32_t> GetWeatherIDsSharingFile(const WeatherEntry& entry) const;
+
 	/// @brief Gets the effective weather ID, checking for location-based overrides first.
 	/// @param actualWeatherID The real weather form ID from the game
 	/// @return Location-mapped weather ID if applicable, otherwise the actual weather ID
