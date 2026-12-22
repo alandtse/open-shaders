@@ -1,5 +1,6 @@
 #include "Features/LightLimitFix/ParticleLights.h"
 
+#include "Utils/FileSystem.h"
 #include "Utils/MathUtils.h"
 #include "Utils/StringUtils.h"
 
@@ -15,6 +16,28 @@ namespace
 	{
 		return Util::ClampFinite(static_cast<float>(a_value), a_min, a_max, a_default);
 	}
+
+	/** @brief The folder's .ini files by name, so the "first wins" duplicate policy is the same across installs. */
+	std::vector<std::string> ListConfigs(const std::filesystem::path& a_folder)
+	{
+		std::vector<std::string> configs;
+		std::error_code ec;
+		for (std::filesystem::directory_iterator it(a_folder, ec), end; !ec && it != end; it.increment(ec)) {
+			const auto& path = it->path();
+			if (path.extension() != ".ini")
+				continue;
+			// A name outside the system code page can't match a texture name, which the game stores as narrow text.
+			try {
+				configs.push_back(path.string());
+			} catch (const std::exception&) {
+				logger::warn("[LLF] Skipping {}: its name is outside the system code page", Util::PathHelpers::ToUtf8(path));
+			}
+		}
+		if (ec)
+			logger::error("[LLF] Could not list {}: {}", Util::PathHelpers::ToUtf8(a_folder), ec.message());
+		std::ranges::sort(configs);
+		return configs;
+	}
 }
 
 void ParticleLights::GetConfigs()
@@ -28,10 +51,7 @@ void ParticleLights::GetConfigs()
 	if (std::filesystem::exists("Data\\ParticleLights")) {
 		logger::info("[LLF] Loading particle lights configs");
 
-		auto configs = clib_util::distribution::get_configs("Data\\ParticleLights", "", ".ini");
-		// get_configs order is filesystem-dependent; sort so the "first wins"
-		// duplicate policy below is deterministic across installs.
-		std::sort(configs.begin(), configs.end());
+		const auto configs = ListConfigs("Data\\ParticleLights");
 
 		if (configs.empty()) {
 			logger::warn("[LLF] No .ini files were found within the Data\\ParticleLights folder, aborting...");
@@ -78,9 +98,7 @@ void ParticleLights::GetConfigs()
 	if (std::filesystem::exists("Data\\ParticleLights\\Gradients")) {
 		logger::info("[LLF] Loading particle lights gradients configs");
 
-		auto configs = clib_util::distribution::get_configs("Data\\ParticleLights\\Gradients", "", ".ini");
-		// Deterministic "first wins" across installs (see above).
-		std::sort(configs.begin(), configs.end());
+		const auto configs = ListConfigs("Data\\ParticleLights\\Gradients");
 
 		if (configs.empty()) {
 			logger::warn("[LLF] No .ini files were found within the Data\\ParticleLights\\Gradients folder, aborting...");
