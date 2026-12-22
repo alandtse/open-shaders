@@ -7,8 +7,9 @@ namespace SkinTextures
 		winrt::com_ptr<ID3D11ShaderResourceView> view;
 		uint64_t fingerprint = 0;
 		bool reconstructNormal = false;
-		bool grayscale = false;  ///< A height or mask painted in grey, not a normal map.
-		bool srgb = false;       ///< Tagged sRGB in the file; sampled as linear.
+		bool grayscale = false;   ///< A height or mask painted in grey, not a normal map.
+		bool legacyOnly = false;  ///< A format that loads only as an auto-found file.
+		bool srgb = false;        ///< Tagged sRGB in the file; sampled as linear.
 		std::string error;
 	};
 	/// With `a_legacy`, a missing or placeholder-sized file yields an empty resource without an error, and

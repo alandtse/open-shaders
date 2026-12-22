@@ -233,7 +233,7 @@ void Skin::Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_state)
 		a_entry.diagnostic = e.what();
 	}
 	// Requested even where a material overrides them, so the editor can say the file exists.
-	for (size_t i = 0; settings.LegacyTextures && i < a_entry.legacy.size(); ++i) {
+	for (size_t i = 0; settings.EnableSkin && settings.LegacyTextures && i < a_entry.legacy.size(); ++i) {
 		const auto& path = a_entry.legacyPaths[i];
 		if (path.empty())
 			continue;
@@ -259,14 +259,17 @@ std::vector<const Skin::GeometryEntry*> Skin::EntriesShowing(const std::string& 
 	return result;
 }
 
-std::string Skin::LegacyTexture(const std::string& a_key, size_t a_slot) const
+std::string Skin::LegacyTexture(const std::string& a_key, size_t a_slot, bool* a_legacyOnly) const
 {
 	if (a_key.empty() || a_slot >= SkinLegacy::SlotCount)
 		return {};
 	for (const auto* entry : EntriesShowing(a_key)) {
 		const auto& legacy = entry->legacy[a_slot];
-		if (legacy && legacy->resource.view && !legacy->resource.reconstructNormal)
+		if (legacy && legacy->resource.view && !legacy->resource.reconstructNormal) {
+			if (a_legacyOnly)
+				*a_legacyOnly = legacy->resource.legacyOnly;
 			return entry->legacyPaths[a_slot];
+		}
 	}
 	return {};
 }

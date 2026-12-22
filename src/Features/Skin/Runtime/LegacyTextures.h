@@ -16,6 +16,9 @@ namespace SkinLegacy
 	inline constexpr float WetFlag = 2.0f;
 	/// Lowest 8-bit alpha still read as opaque when classifying a grayscale map; mirrored by Lighting.hlsl.
 	inline constexpr uint8_t GrayscaleMinAlpha = 253;
+	/// Largest 8-bit spread between color channels still read as gray (BC1/BC3 round them unevenly);
+	/// mirrored by Lighting.hlsl.
+	inline constexpr uint8_t GrayscaleMaxSpread = 8;
 	inline constexpr std::string_view WetSuffix = "_wet.dds";
 	using Paths = std::array<std::string, SlotCount>;
 

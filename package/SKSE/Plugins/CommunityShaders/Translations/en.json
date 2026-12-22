@@ -5456,6 +5456,7 @@
     "feature.skin.asset_read_limit": "Cannot read asset or asset exceeds 512 MiB: ",
     "feature.skin.assign_to_layer": "Use in {layer}",
     "feature.skin.assign_unavailable": "Select a skin texture and a layer that holds textures.",
+    "feature.skin.auto_found_format_not_pinnable": "This file's format only loads when found automatically. Convert it to RGBA, BC1, BC3, BC5 or BC7 to name it in a material.",
     "feature.skin.auto_found_hint": "Auto-found: {path}",
     "feature.skin.b_ambient_occlusion": "B: ambient occlusion",
     "feature.skin.backup": "; backup: ",

@@ -100,7 +100,7 @@ void Skin::DrawTextureHeader()
 	const auto draft = Apply({}, editor.material);
 	std::string legacyFiles;
 	for (size_t i = 0; i < SkinLegacy::SlotCount; ++i)
-		if (const auto path = LegacyTexture(editor.key, i); !path.empty() && draft.textures[i].empty() && !draft.none[i])
+		if (const auto path = UsedLegacyTexture(editor.key, draft, i); !path.empty())
 			legacyFiles += "\n" + path;
 	const bool onlyLegacy = !legacyFiles.empty() && entry->definition.status == Status::Missing;
 	if (!onlyLegacy) {

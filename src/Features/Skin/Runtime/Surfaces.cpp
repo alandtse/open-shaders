@@ -1,5 +1,18 @@
 #include "Surfaces.h"
 
+namespace SkinMaterials
+{
+	bool IsCompatible(const RE::BSShaderProperty* a_property)
+	{
+		const auto* material = a_property ? a_property->material : nullptr;
+		using Feature = RE::BSShaderMaterial::Feature;
+		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+		return material && material->GetType() == RE::BSShaderMaterial::Type::kLighting &&
+		       (material->GetFeature() == Feature::kFaceGen || material->GetFeature() == Feature::kFaceGenRGBTint) &&
+		       !a_property->flags.any(Flag::kMenuScreen, Flag::kEnvMap, Flag::kMultiLayerParallax, Flag::kDecal, Flag::kDynamicDecal);
+	}
+}
+
 namespace SkinSurfaces
 {
 	namespace

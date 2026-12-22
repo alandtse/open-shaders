@@ -237,7 +237,8 @@ void Skin::DrawTextureInputs(SkinMaterials::Changes& a_changes, const SkinMateri
 				auto& edit = a_changes.textures[i];
 				const auto applied = Apply(a_inherited, a_changes);
 				const auto path = applied.textures[i];
-				const auto legacy = LegacyTexture(editor.key, i);
+				bool legacyOnly = false;
+				const auto legacy = LegacyTexture(editor.key, i, &legacyOnly);
 				const bool autoFound = !legacy.empty() && path.empty() && !applied.none[i];
 				ImGui::TableNextRow();
 				ImGui::TableNextColumn();
@@ -252,15 +253,18 @@ void Skin::DrawTextureInputs(SkinMaterials::Changes& a_changes, const SkinMateri
 				ImGui::TableNextColumn();
 				const auto tint = TintOf(provenance);
 				bool own = provenance.own;
+				// Naming such a file in a material would make it fail to load and block saving.
+				const bool cannotPin = autoFound && legacyOnly && !own;
 				{
 					Tint scope(tint);
+					Util::DisableGuard disabled(cannotPin);
 					if (ImGui::Checkbox("##own", &own))
 						edit = !own          ? TextureEdit{} :
 						       !path.empty() ? TextureEdit{ TextureMode::Resource, path } :
 						       autoFound     ? TextureEdit{ TextureMode::Resource, legacy } :
 						                       TextureEdit{ TextureMode::Default, {} };
 				}
-				Util::AddTooltip(tooltip.c_str());
+				Util::AddTooltip(cannotPin ? T("feature.skin.auto_found_format_not_pinnable", "This file's format only loads when found automatically. Convert it to RGBA, BC1, BC3, BC5 or BC7 to name it in a material.") : tooltip.c_str(), ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled);
 				ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
 				// Archived files are not listed by the browser, so the path can always be typed.
 				std::string input = path;

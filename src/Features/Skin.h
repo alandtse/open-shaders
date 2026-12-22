@@ -219,7 +219,9 @@ private:
 	/// Tracked state of the editor's surfaces that show texture `a_key`.
 	std::vector<const GeometryEntry*> EntriesShowing(const std::string& a_key) const;
 	/// The discovered file a shown surface of texture `a_key` has for a slot; empty when there is none.
-	std::string LegacyTexture(const std::string& a_key, size_t a_slot) const;
+	std::string LegacyTexture(const std::string& a_key, size_t a_slot, bool* a_legacyOnly = nullptr) const;
+	/// `LegacyTexture`, empty where `a_material` or the edited character's overrides replace or disable it.
+	std::string UsedLegacyTexture(const std::string& a_key, SkinMaterials::Material a_material, size_t a_slot) const;
 	/// Load and format problems of the surfaces showing texture `a_key`.
 	std::vector<std::string> TextureWarnings(const std::string& a_key) const;
 	SkinLibrary::Pointer FindMaterial(const std::string& a_key);

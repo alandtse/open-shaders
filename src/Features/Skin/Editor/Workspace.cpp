@@ -31,6 +31,16 @@ namespace
 	}
 }
 
+std::string Skin::UsedLegacyTexture(const std::string& a_key, SkinMaterials::Material a_material, size_t a_slot) const
+{
+	if (editor.draftTarget)
+		if (const auto found = editor.character.materials.find(a_key); found != editor.character.materials.end())
+			a_material = SkinMaterials::Apply(std::move(a_material), found->second);
+	if (!a_material.textures[a_slot].empty() || a_material.none[a_slot])
+		return {};
+	return LegacyTexture(a_key, a_slot);
+}
+
 bool Skin::MaterialDirty() const
 {
 	return !editor.draftKey.empty() && editor.material != editor.materialBaseline;
