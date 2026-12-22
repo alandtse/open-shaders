@@ -985,7 +985,13 @@ namespace FeatureIssues
 		try {
 			for (const auto& entry : std::filesystem::directory_iterator(featuresPath)) {
 				if (entry.is_regular_file() && entry.path().extension() == ".ini") {
-					std::string featureName = entry.path().stem().string();
+					std::string featureName;
+					try {
+						featureName = entry.path().stem().string();
+					} catch (const std::exception&) {
+						logger::warn("Ignoring {}: its name is outside the system code page", Util::PathHelpers::ToUtf8(entry.path()));
+						continue;
+					}
 
 					// Skip if this feature is in the active list (it will be processed normally)
 					if (activeFeatureNames.find(featureName) != activeFeatureNames.end()) {
