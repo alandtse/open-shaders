@@ -3757,6 +3757,8 @@
     "feature.physical_snow.snowbanks_tip": "Requires Wind and a raised snow blanket in Snow Deformation. Turning this off clears the wind-built banks.",
     "feature.physical_snow.solid_fade_lifetime": "Ground fade duration",
     "feature.physical_snow.solid_fade_lifetime_tooltip": "Time for a landed flake to fade away.",
+    "feature.physical_snow.sparkle": "Sunlit sparkle",
+    "feature.physical_snow.sparkle_tooltip": "Brightens falling flakes seen towards the sun or moon, and adds brief glints as they tumble. Shadows and overcast skies reduce it. Zero disables.",
     "feature.physical_snow.spawn_height": "Spawn height",
     "feature.physical_snow.spawn_height_tooltip": "Global spawn height above player position. Doubling it doubles emission at the same density.",
     "feature.physical_snow.spawn_radius": "Spawn radius",

@@ -1,4 +1,5 @@
 // HLSL Unit Tests for Screen Space Physical Particles spawn, resting, drag and height field math
+#include "/Shaders/PhysicalSnow/SnowSparkle.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/ParticleForces.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/ParticleSpawnShape.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/RestingGeometry.hlsli"
@@ -128,4 +129,41 @@ SSPPBurstRequest MakeSpawnRequest(uint shape)
 	ASSERT(IsTrue, all(SSPP_HeightFieldPixel(float2(901.0, 2099.0), center, 100.0, 10.0) == int2(0, 0)));
 	ASSERT(IsTrue, all(SSPP_HeightFieldPixel(float2(1099.0, 1901.0), center, 100.0, 10.0) == int2(19, 19)));
 	ASSERT(IsTrue, all(SSPP_HeightFieldPixel(float2(899.0, 2101.0), center, 100.0, 10.0) == int2(-1, -1)));
+}
+
+/// @tags particles, snow
+[numthreads(1, 1, 1)] void TestSnowGlintPeaksWhenFacetMirrorsLight() {
+	const float3 light = normalize(float3(0.3, 0.2, 0.9));
+	const float3 viewRay = normalize(float3(0.7, -0.4, 0.1));
+	const float3 mirror = normalize(light - viewRay);
+	ASSERT(IsTrue, abs(SnowSparkle::FacetGlint(mirror, viewRay, light, 1.0) - SnowSparkle::FacetPeak) < 1e-2);
+	ASSERT(IsTrue, abs(SnowSparkle::FacetGlint(-mirror, viewRay, light, 1.0) - SnowSparkle::FacetPeak) < 1e-2);
+	ASSERT(IsTrue, SnowSparkle::FacetGlint(normalize(cross(mirror, viewRay)), viewRay, light, 1.0) < 1e-2);
+	ASSERT(IsTrue, isfinite(SnowSparkle::FacetGlint(mirror, light, light, 1.0)));
+	ASSERT(AreEqual, SnowSparkle::FacetGlint(mirror, viewRay, light, 0.0), 0.0);
+	ASSERT(IsTrue, abs(SnowSparkle::FacetGlint(mirror, viewRay, light, 2.0) - 2.0 * SnowSparkle::FacetPeak) < 1e-2);
+}
+
+	/// @tags particles, snow
+	[numthreads(1, 1, 1)] void TestSnowForwardScatterAveragesToOne()
+{
+	const uint steps = 256;
+	float sum = 0;
+	for (uint i = 0; i < steps; ++i) {
+		float cosine = (i + 0.5) / steps * 2.0 - 1.0;
+		sum += SnowSparkle::ForwardScatter(float3(sqrt(1.0 - cosine * cosine), 0, cosine), float3(0, 0, 1), 1.0);
+	}
+	ASSERT(IsTrue, abs(sum / steps - 1.0) < 1e-2);
+	ASSERT(IsTrue, SnowSparkle::ForwardScatter(float3(0, 0, 1), float3(0, 0, 1), 1.0) > 2.0);
+	ASSERT(AreEqual, SnowSparkle::ForwardScatter(float3(0, 0, 1), float3(0, 0, 1), 0.0), 1.0);
+}
+
+/// @tags particles, snow
+[numthreads(1, 1, 1)] void TestSnowFacetNormalTumblesAtUnitLength() {
+	for (uint i = 0; i < 16; ++i) {
+		const float3 facet = SnowSparkle::FacetNormal(i / 16.0, i * 1.1);
+		ASSERT(IsTrue, abs(length(facet) - 1.0) < 1e-4);
+		ASSERT(IsTrue, distance(facet, SnowSparkle::FacetNormal(i / 16.0, i * 1.1 + 0.5)) > 0.1);
+		ASSERT(IsTrue, distance(facet, SnowSparkle::FacetNormal((i + 0.5) / 16.0, i * 1.1)) > 1e-3);
+	}
 }
