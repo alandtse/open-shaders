@@ -221,7 +221,8 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 		float birth = powder ? 1.0f : smoothstep(0.0f, BirthGrowSeconds, positionAge.w);
 		radius *= birth;
 		if (!powder) {
-			output.AirborneFacet = SnowSparkle::FacetNormal(appearance.z, positionAge.w);
+			if (SparkleStrength > 0)
+				output.AirborneFacet = SnowSparkle::FacetNormal(appearance.z, positionAge.w);
 			opacity *= birth * saturate((1.0f - life) * SnowFadeSharpness);
 		}
 		float depth = mul(FrameBuffer::CameraViewProj[eye], float4(positionAge.xyz - FrameBuffer::CameraPosAdjust[eye].xyz, 1.0f)).w;
@@ -356,7 +357,7 @@ float4 PSMain(VertexOutput input) :
 		color = skylitColor;
 	}
 #	endif
-	color += directional * glint * SSPPColor::BRDFScale;
+	color += lightScale * directional * glint * SSPPColor::BRDFScale;
 	color += albedo * SnowBrightness * input.PointLights * lerp(SnowPointLightMinimumShare, 1.0f, SnowTransmission) * SSPPColor::BRDFScale;
 	color = SSPPColor::ToSceneTarget(color, SceneGammaTarget);
 	return float4(color, alpha);

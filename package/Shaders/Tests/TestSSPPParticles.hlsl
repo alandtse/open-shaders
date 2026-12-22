@@ -140,6 +140,8 @@ SSPPBurstRequest MakeSpawnRequest(uint shape)
 	ASSERT(IsTrue, abs(SnowSparkle::FacetGlint(-mirror, viewRay, light, 1.0) - SnowSparkle::FacetPeak) < 1e-2);
 	ASSERT(IsTrue, SnowSparkle::FacetGlint(normalize(cross(mirror, viewRay)), viewRay, light, 1.0) < 1e-2);
 	ASSERT(IsTrue, isfinite(SnowSparkle::FacetGlint(mirror, light, light, 1.0)));
+	ASSERT(AreEqual, SnowSparkle::FacetGlint(mirror, viewRay, light, 0.0), 0.0);
+	ASSERT(IsTrue, abs(SnowSparkle::FacetGlint(mirror, viewRay, light, 2.0) - 2.0 * SnowSparkle::FacetPeak) < 1e-2);
 }
 
 	/// @tags particles, snow
@@ -157,7 +159,11 @@ SSPPBurstRequest MakeSpawnRequest(uint shape)
 }
 
 /// @tags particles, snow
-[numthreads(1, 1, 1)] void TestSnowFacetNormalStaysUnitLength() {
-	for (uint i = 0; i < 16; ++i)
-		ASSERT(IsTrue, abs(length(SnowSparkle::FacetNormal(i / 16.0, i * 1.1)) - 1.0) < 1e-4);
+[numthreads(1, 1, 1)] void TestSnowFacetNormalTumblesAtUnitLength() {
+	for (uint i = 0; i < 16; ++i) {
+		const float3 facet = SnowSparkle::FacetNormal(i / 16.0, i * 1.1);
+		ASSERT(IsTrue, abs(length(facet) - 1.0) < 1e-4);
+		ASSERT(IsTrue, distance(facet, SnowSparkle::FacetNormal(i / 16.0, i * 1.1 + 0.5)) > 0.1);
+		ASSERT(IsTrue, distance(facet, SnowSparkle::FacetNormal((i + 0.5) / 16.0, i * 1.1)) > 1e-3);
+	}
 }
