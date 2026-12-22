@@ -94,6 +94,9 @@ private:
 		std::uint32_t sceneGammaTarget{};
 		float viewportHeight{};
 		std::uint32_t pad0[2]{};
+
+		float sparkle{ 1.0F };
+		float pad1[3]{};
 	};
 	STATIC_ASSERT_ALIGNAS_16(RenderCB);
 
