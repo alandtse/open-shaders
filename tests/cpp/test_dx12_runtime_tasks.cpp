@@ -1261,6 +1261,35 @@ TEST_CASE("Time-based workload governor ignores isolated hitches and paces recov
 	CHECK(controller.applied > double(controller.requestedStage));
 }
 
+TEST_CASE("Workload governor retries less often when restoring lights overloads the frame again", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	constexpr size_t kLights = 200;
+	FrameRateController controller;
+	const auto switches = [&](double milliseconds) {
+		unsigned count = 0;
+		int direction = 0;
+		for (double elapsed = 0; elapsed < milliseconds;) {
+			const auto before = AppliedLightExclusionCount(controller.applied, kLights);
+			const double frame = 15.0 + 6.0 * double(kLights - before) / double(kLights);
+			controller.Sample(frame, 60);
+			elapsed += frame;
+			const auto after = AppliedLightExclusionCount(controller.applied, kLights);
+			const int change = int(after > before) - int(after < before);
+			count += change && change != direction;
+			direction = change ? change : direction;
+		}
+		return count;
+	};
+	(void)switches(60000.0);
+	CHECK(switches(60000.0) <= 5);
+	CHECK(controller.stage > 0);
+	for (unsigned i = 0; i < 4000; ++i)
+		controller.Sample(10.0, 60);
+	CHECK(controller.stage == 0);
+	CHECK(controller.recoveryWaitMs == FrameRateController::kRecoveryMs);
+}
+
 TEST_CASE("Background concurrency restores one worker at a time", "[dx12][runtime-task]")
 {
 	using namespace DX12;
