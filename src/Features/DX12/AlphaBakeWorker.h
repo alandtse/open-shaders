@@ -390,12 +390,10 @@ namespace DX12
 				return it->second;
 			}
 			auto imageIt = images.find(m.path);
-			if (imageIt == images.end()) {
-				auto image = LoadAlphaBakeImage(m.path);
-				if (!image)
-					return {};
-				imageIt = images.emplace(m.path, std::move(image)).first;
-			}
+			if (imageIt == images.end())
+				imageIt = images.emplace(m.path, LoadAlphaBakeImage(m.path)).first;
+			if (!imageIt->second)
+				return {};
 			PreparationMemoryReservation memory(uint64_t(raw.vertexCount) * sizeof(AlphaBakeVertex));
 			if (!memory)
 				throw PreparationMemoryDeferred{};
