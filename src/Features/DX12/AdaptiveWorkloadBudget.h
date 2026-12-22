@@ -16,6 +16,8 @@ namespace DX12
 
 	/** @brief Fraction of the target frame rate below which the budget counts as overloaded. */
 	inline constexpr double kOverloadFpsFraction = 0.95;
+	/** @brief Frame time, as a multiple of the target, up to which load may recover; covers displays such as 59.94 Hz. */
+	inline constexpr double kRecoveryFrameScale = 1.02;
 
 	/** @brief Frame-time multiple of the target that counts as a severe overload. */
 	inline constexpr double kSevereOverloadFrameScale = 1.30;
@@ -182,7 +184,7 @@ namespace DX12
 			} else {
 				belowMs = 0;
 				overloadSamples = 0;
-				if (fastMs <= targetMs * 1.001 && slowMs <= targetMs * 1.001) {
+				if (fastMs <= targetMs * kRecoveryFrameScale && slowMs <= targetMs * kRecoveryFrameScale) {
 					aboveMs += dt;
 					recoveryStepMs += dt;
 					if (aboveMs >= kRecoveryMs && recoveryStepMs >= kRecoveryStepMs && requestedStage) {

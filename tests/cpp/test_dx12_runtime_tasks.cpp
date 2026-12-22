@@ -1261,6 +1261,23 @@ TEST_CASE("Time-based workload governor ignores isolated hitches and paces recov
 	CHECK(controller.applied > double(controller.requestedStage));
 }
 
+TEST_CASE("Workload governor recovers on displays just below the target rate", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	const auto stageAfterPacing = [](double pacedMs, double jitterMs) {
+		FrameRateController controller;
+		for (unsigned i = 0; i < 100; ++i)
+			controller.Sample(25.0, 60);
+		REQUIRE(controller.stage == kMaximumWorkloadStage);
+		for (unsigned i = 0; i < 1200; ++i)
+			controller.Sample(pacedMs + (i % 2 ? jitterMs : -jitterMs), 60);
+		return controller.stage;
+	};
+	CHECK(stageAfterPacing(1000.0 / 59.94, 0.0) == 0);
+	CHECK(stageAfterPacing(1000.0 / 59.94, 0.5) == 0);
+	CHECK(stageAfterPacing(1000.0 / 58.0, 0.0) == kMaximumWorkloadStage);
+}
+
 TEST_CASE("Background concurrency restores one worker at a time", "[dx12][runtime-task]")
 {
 	using namespace DX12;
