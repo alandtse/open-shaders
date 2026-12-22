@@ -146,6 +146,10 @@ void PresetManager::ScanLocations()
 
 	for (const auto& childRoot : Util::PathHelpers::SafeChildDirectories(dataRoot)) {
 		if (Util::PathHelpers::SafeExists(childRoot / "enbseries.ini") && Util::PathHelpers::SafeIsDirectory(childRoot / "enbseries")) {
+			if (!Util::PathHelpers::FitsAnsi(childRoot)) {
+				logger::warn("[Effects11] Skipping preset folder '{}': its name has characters outside the ANSI code page", Util::PathHelpers::ToUtf8(childRoot));
+				continue;
+			}
 			discoveredLocations.push_back({ PresetLocationKind::DataSubfolder,
 				childRoot,
 				"Data\\" + childRoot.filename().string(),
@@ -292,6 +296,10 @@ bool PresetManager::ValidateLibraryPreset(const std::filesystem::path& presetRoo
 	const auto iniPath = presetRoot / kEnbSeriesIniName;
 	const auto seriesPath = presetRoot / kEnbSeriesDirName;
 
+	if (!Util::PathHelpers::FitsAnsi(presetRoot)) {
+		outReason = T("feature.effects11.preset_unreadable_name", "The folder name has characters this Windows language can't read");
+		return false;
+	}
 	if (!std::filesystem::exists(iniPath)) {
 		outReason = std::vformat(T("feature.effects11.preset_missing_file", "Missing {}"), std::make_format_args(kEnbSeriesIniName));
 		return false;
@@ -495,6 +503,10 @@ bool PresetManager::ExportActivePresetTo(const std::filesystem::path& destRoot, 
 {
 	if (destRoot.empty()) {
 		logger::error("[Effects11] Export failed: destination root is empty");
+		return false;
+	}
+	if (!Util::PathHelpers::FitsAnsi(destRoot)) {
+		logger::error("[Effects11] Export failed: '{}' has characters outside the ANSI code page", Util::PathHelpers::ToUtf8(destRoot));
 		return false;
 	}
 

@@ -1343,6 +1343,7 @@
     "feature.effects11.preset_none_selected": "(none selected)",
     "feature.effects11.preset_tooltip_diff_vs": "Compared to selected preset (%s):",
     "feature.effects11.preset_tooltip_is_active": "(currently selected -- see settings below)",
+    "feature.effects11.preset_unreadable_name": "The folder name has characters this Windows language can't read",
     "feature.effects11.quality_high": "High",
     "feature.effects11.quality_low": "Low",
     "feature.effects11.quality_medium": "Medium",
