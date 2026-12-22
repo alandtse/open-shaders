@@ -185,7 +185,7 @@ namespace DX12Native
 					auto* nativeDevice = backend.d3d12Device.get();
 					const auto desc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_FLOAT, kResolution, kResolution, 1, 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
 					const auto bytes = nativeDevice->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
-					if (!bytes || bytes == UINT64_MAX || bytes > VideoMemoryBudget{}.Query(nativeDevice, 0).effectiveBytes)
+					if (!bytes || bytes == UINT64_MAX || bytes > VideoMemoryBudget::Query(nativeDevice, 0).effectiveBytes)
 						return;
 					pipeline->Initialize(nativeDevice);
 					entry->texture = Util::CreateNativeResource(nativeDevice, D3D12_HEAP_TYPE_DEFAULT, desc,
@@ -274,7 +274,6 @@ namespace DX12Native
 			uint32_t lastUsed;
 		};
 		std::unordered_map<Key, CachedEntry, KeyHash> entries;
-		VideoMemoryBudget guideBudget;
 		uint32_t lastBudgetFrame = UINT32_MAX;
 		uint32_t lastRequest = UINT32_MAX;
 		bool budgetAllowsBuild = true;
@@ -345,7 +344,7 @@ namespace DX12Native
 			uint64_t excess = 0;
 			if (lastBudgetFrame != frame) {
 				lastBudgetFrame = frame;
-				const auto budget = guideBudget.Query(device.get(), 0);
+				const auto budget = VideoMemoryBudget::Query(device.get(), 0);
 				if (budget.localBudget) {
 					const auto reserve = VideoMemoryBudget::Reserve(budget.localBudget);
 					const auto target = budget.localBudget - reserve;
@@ -569,7 +568,7 @@ namespace DX12Native
 				throw std::runtime_error("Native visibility allocation overflow");
 			allocation += sliceBytes;
 		}
-		const uint64_t allowance = VideoMemoryBudget{}.Query(requested.d3d12Device.get(), tracked).effectiveBytes;
+		const uint64_t allowance = VideoMemoryBudget::Query(requested.d3d12Device.get(), tracked).effectiveBytes;
 		if (allocation > allowance || tracked > allowance - allocation)
 			throw std::runtime_error("Native shadowmask allocation deferred by DXGI budget");
 		replacement->allocationBytes = allocation;
@@ -1313,7 +1312,7 @@ namespace DX12Native
 						const auto cpuDesc = CD3DX12_RESOURCE_DESC::Buffer(kShadowDiagnosticBytes);
 						const uint64_t bytes = device->GetResourceAllocationInfo(0, 1, &gpuDesc).SizeInBytes;
 						const uint64_t tracked = TrackedSlotBytes();
-						const uint64_t allowance = VideoMemoryBudget{}.Query(device, tracked).effectiveBytes;
+						const uint64_t allowance = VideoMemoryBudget::Query(device, tracked).effectiveBytes;
 						if (!bytes || bytes == UINT64_MAX || bytes > allowance || tracked > allowance - bytes)
 							throw std::runtime_error("Shadow diagnostic allocation deferred by DXGI budget");
 						auto gpu = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, gpuDesc, D3D12_RESOURCE_STATE_COMMON,
