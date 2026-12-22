@@ -110,6 +110,8 @@ namespace NativeLLF
 		void ObserveFrame(uint32_t frame);
 		/** @brief Acquires the immutable light inventory for a render frame. */
 		std::shared_ptr<const Frame> AcquireFrame(uint32_t frame, bool pinMissing = true);
+		/** @brief Drops the published inventory so gameplay queries fall back to the engine's own light values. */
+		void InvalidateInventory();
 		/** @brief Returns the published light inventory for a frame. */
 		std::shared_ptr<const Frame> Get(uint32_t frame) const;
 		/** @brief Returns the latest completed light inventory. */
@@ -147,7 +149,6 @@ namespace NativeLLF
 		void CollectLiveLight(const LiveCollection& context, RE::BSLight* source);
 		/** @brief Resolves prepared emitter references and authored data into the observation. */
 		void CollectPreparedLights(const PreparedCollection& context);
-		void InvalidateInventory();
 		std::atomic<std::shared_ptr<AsyncState>> async;
 		// Only the render owner touches this selection; gameplay callbacks use the atomic latest completed publication instead.
 		std::shared_ptr<const Frame> selected;
