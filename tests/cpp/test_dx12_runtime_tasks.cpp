@@ -320,6 +320,14 @@ TEST_CASE("DX12 empty tile classification distinguishes failure from completed e
 	CHECK(ClassifyTilePreparation(false, true, true, false) == TilePreparationOutcome::Retry);
 	CHECK(ClassifyTilePreparation(true, true, false, true) == TilePreparationOutcome::Partial);
 	CHECK(ClassifyTilePreparation(true, true, true, true) == TilePreparationOutcome::Ready);
+
+	using DX12::KeepsPreviousContents;
+	CHECK(KeepsPreviousContents(TilePreparationOutcome::Retry, false, true));
+	CHECK(KeepsPreviousContents(TilePreparationOutcome::Retry, false, false));
+	CHECK(KeepsPreviousContents(TilePreparationOutcome::Retry, true, true));
+	CHECK_FALSE(KeepsPreviousContents(TilePreparationOutcome::Retry, true, false));
+	CHECK_FALSE(KeepsPreviousContents(TilePreparationOutcome::Ready, false, true));
+	CHECK_FALSE(KeepsPreviousContents(TilePreparationOutcome::Empty, false, true));
 }
 
 TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")
