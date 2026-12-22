@@ -64,13 +64,13 @@ After a hotfix release, open PRs targeting `dev` are auto-rebased by the `Auto-r
 
 ### Manual packaging and Nexus upload
 
-Set the repository Actions variable `MANUAL_RELEASE` to `true` before dispatching **Release: Semantic Version**. This affects all release cuts in the repository while enabled. Leave it unset or set it to `false` for normal automation.
+Check **Manual Release** when dispatching **Release: Semantic Version**, or add `-f manual_release=true` to the usual `gh workflow run release-semantic.yaml` command. The checkbox defaults to off. A two-phase promotion carries the choice into the second run.
 
 1. Follow the usual promotion steps above. Validation, versioning, tagging and branch reconciliation still run. The workflow leaves a GitHub draft with release notes.
 2. Build and [validate](release-validation.md) the artifacts locally from that tag, including the FOMOD with both shader caches. Attach the files to the draft and publish it.
-3. Keep `MANUAL_RELEASE` enabled through publication. Confirm that **Release: Build Artifacts** skipped the automatic build and Nexus upload for the published release. Then restore the variable and upload the same AIO to Nexus manually.
+3. Upload the same AIO to Nexus manually. Publishing a stable release still triggers the Discord announcement.
 
-An explicit **Release: Build Artifacts** dispatch still rebuilds and replaces the release assets. **Nexus: Upload Release** also remains available by request.
+The release commit records `Manual-Release: vX.Y.Z` for that exact tag. If promotion leaves all version files unchanged, semantic-release creates an empty commit to record the choice. **Release: Build Artifacts** checks the tagged commit on push and publication so it skips automatic builds and Nexus uploads even if the draft is edited. Explicit rebuild and Nexus upload dispatches remain available.
 
 ### Two-phase promotion
 
