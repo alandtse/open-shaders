@@ -38,9 +38,8 @@ namespace NativeLLF
 	{
 		std::vector<DX12Native::WorldClusters::Sphere> envelopes;
 		uint32_t preparedCount = 0;
-		uint32_t scope = 0, cell = 0;
+		uint32_t scope = 0;
 		uintptr_t sceneIdentity = 0;
-		uint64_t contextEpoch = 0;
 	};
 
 	/** @brief Excluded-record subset and source mapping used by gameplay queries. */
@@ -61,9 +60,9 @@ namespace NativeLLF
 	/** @brief Immutable published light inventory for one render frame. */
 	struct Frame
 	{
-		uint32_t frame = 0, cell = 0, scope = 0, particleCount = 0, preparedCount = 0;
+		uint32_t frame = 0, scope = 0, particleCount = 0, preparedCount = 0;
 		uint64_t revision = 0, rasterRevision = 0, previousRasterRevision = 0;
-		uint64_t contextEpoch = 0, settingsRevision = 0;
+		uint64_t settingsRevision = 0;
 		uint32_t dirtyBegin = 0, dirtyEnd = 0;
 		uint32_t reusedInputs = 0, changedInputs = 0;
 		DX12Native::NativeLightSettings settings;
@@ -134,12 +133,11 @@ namespace NativeLLF
 		struct Work;
 		LightInput ObserveLight(RE::BSLight* source, RE::NiLight* light, const std::optional<Policy::AuthoredLight>& authored);
 		static ClusteredLighting::NativeLightData EvaluateLight(const LightInput& input);
-		std::shared_ptr<Observation> Observe(RE::ShadowSceneNode& node, uint32_t frame, uint32_t cell,
-			uint32_t scope, const std::shared_ptr<const DX12::Grid>& grid);
+		std::shared_ptr<Observation> Observe(RE::ShadowSceneNode& node, uint32_t frame, uint32_t scope, const std::shared_ptr<const DX12::Grid>& grid);
 		struct LiveCollection;
 		struct PreparedCollection;
 		/** @brief Creates the observation record and prunes retired light metadata. */
-		std::shared_ptr<Observation> BeginObservation(RE::ShadowSceneNode& node, uint32_t frame, uint32_t cell, uint32_t scope,
+		std::shared_ptr<Observation> BeginObservation(RE::ShadowSceneNode& node, uint32_t frame, uint32_t scope,
 			const std::shared_ptr<const DX12::Grid>& grid);
 		/** @brief Refreshes prepared candidate residency and reports whether the resident tile set changed. */
 		bool RefreshPreparedCandidates(const std::shared_ptr<const DX12::Grid>& grid);
