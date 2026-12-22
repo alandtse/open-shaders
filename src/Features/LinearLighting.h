@@ -31,7 +31,7 @@ struct LinearLighting : Feature
 		float conversionSaturation = 0.92f;
 
 		// Lighting multipliers
-		float ambientMult = 0.32f;
+		float ambientMult = 1.0f;
 	} settings;
 
 	struct alignas(16) PerFrameData
