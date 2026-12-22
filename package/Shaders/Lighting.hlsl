@@ -1947,6 +1947,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		skinsk = TexRimSoftLightWorldMapOverlaySampler.Sample(SampRimSoftLightWorldMapOverlaySampler, uv);
 	}
 	float4 skinWetnessNormal = float4(0.5f, 0.5f, 1.f, 1.f);
+	// Auto-found `_wet` files may be grayscale height maps, and their mask only gates the wet normal.
+	static const float LegacyWetFlag = 2.0f;
+	static const float GrayscaleMinAlpha = 253.0f / 255.0f;
+	bool legacyWetness = Skin::skinMaterialFlags.y == LegacyWetFlag;
+	bool skinWetNormalOff = false;
 
 	if (hasSkinExtra && skinEnabled) {
 		skinExtra = TexSkinExtraSampler.Sample(SampColorSampler, uv);
@@ -1957,8 +1962,19 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	}
 	if (hasSkinWetness && skinEnabled) {
 		skinWetnessSample = TexSkinWetnessSampler.Sample(SampColorSampler, uv);
-		skinWetnessNormal.xyz = skinWetnessSample.xyz;
-		skinWetMask = saturate(skinWetnessSample.w);
+		bool redOnly = skinWetnessSample.y == 0.0f && skinWetnessSample.z == 0.0f;
+		bool grayscale = skinWetnessSample.x == skinWetnessSample.y && skinWetnessSample.y == skinWetnessSample.z && skinWetnessSample.w >= GrayscaleMinAlpha;
+		if (legacyWetness && (redOnly || grayscale)) {
+			skinWetMask = skinWetnessSample.x;
+			skinWetnessNormal.xyz = CalculateNormalFromHeight(skinWetMask, skinData.wetParams.w * 0.0001f, uv) * 0.5f + 0.5f;
+		} else {
+			skinWetnessNormal.xyz = skinWetnessSample.xyz;
+			skinWetMask = saturate(skinWetnessSample.w);
+		}
+		if (legacyWetness) {
+			skinWetNormalOff = skinWetMask == 0.0f;
+			skinWetMask = 1.0f;
+		}
 	} else {
 		skinWetMask = 1.0;
 	}
@@ -2262,7 +2278,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			if (skinData.skinParams2.y > 1.0f) {
 				wetNormal = lerp(wetNormal, tangentNormal, saturate(skinData.skinParams2.y - 1.0f));
 			}
-			float3 combinedWetNormal = normalize(ReorientNormal(combinedTangentNormal, wetNormal));
+			float3 combinedWetNormal = skinWetNormalOff ? combinedTangentNormal : normalize(ReorientNormal(combinedTangentNormal, wetNormal));
 			skinWetNormal = normalize(lerp(worldNormal.xyz, mul(tbn, combinedWetNormal), saturate(skinWetness)));
 		}
 #		endif

@@ -13,9 +13,12 @@ void Skin::Invalidate(bool a_resources)
 	++revision;
 	if (a_resources) {
 		textures.clear();
+		legacyTextures.clear();
 		library.clear();
-		for (auto& [geometry, entry] : geometries)
+		for (auto& [geometry, entry] : geometries) {
 			entry.textures = {};
+			entry.legacy = {};
+		}
 	}
 }
 
@@ -189,6 +192,7 @@ Skin::GeometryEntry& Skin::Observe(RE::BSGeometry* a_geometry, RE::BSShaderPrope
 		entry.activeKey.clear();
 		entry.head = SkinSurfaces::IsHead(a_geometry);
 		entry.thickness = SkinSurfaces::HasThickness(a_property);
+		entry.legacyPaths = SkinSurfaces::LegacyTextures(a_property);
 		entry.ready = false;
 	}
 	return entry;
@@ -198,6 +202,7 @@ void Skin::Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_state)
 {
 	a_entry.diagnostic.clear();
 	a_entry.textures = {};
+	a_entry.legacy = {};
 	try {
 		const auto* customization = FindCustomization(a_entry.target, a_state);
 		a_entry.activeKey = ResolveActiveKey(a_entry.diffuseKey, a_entry.normalKey, customization);
@@ -227,9 +232,74 @@ void Skin::Prepare(GeometryEntry& a_entry, const SkinCharacters::State& a_state)
 		a_entry.effective = Resolve({}, settings.DefaultProfile);
 		a_entry.diagnostic = e.what();
 	}
+	// Requested even where a material overrides them, so the editor can say the file exists.
+	for (size_t i = 0; settings.LegacyTextures && i < a_entry.legacy.size(); ++i) {
+		const auto& path = a_entry.legacyPaths[i];
+		if (path.empty())
+			continue;
+		auto& texture = legacyTextures[path];
+		if (!texture)
+			texture = std::make_shared<TextureEntry>();
+		a_entry.legacy[i] = texture;
+	}
 	a_entry.revision = revision;
 	a_entry.characterRevision = a_state.revision;
 	a_entry.ready = true;
+}
+
+std::vector<const Skin::GeometryEntry*> Skin::EntriesShowing(const std::string& a_key) const
+{
+	std::vector<const GeometryEntry*> result;
+	for (const auto& surface : editor.surfaces) {
+		if (surface.diffuseKey != a_key && surface.normalKey != a_key)
+			continue;
+		if (const auto found = geometries.find(surface.geometry.get()); found != geometries.end())
+			result.push_back(&found->second);
+	}
+	return result;
+}
+
+std::string Skin::LegacyTexture(const std::string& a_key, size_t a_slot) const
+{
+	if (a_key.empty() || a_slot >= SkinLegacy::SlotCount)
+		return {};
+	for (const auto* entry : EntriesShowing(a_key)) {
+		const auto& legacy = entry->legacy[a_slot];
+		if (legacy && legacy->resource.view)
+			return entry->legacyPaths[a_slot];
+	}
+	return {};
+}
+
+std::vector<std::string> Skin::TextureWarnings(const std::string& a_key) const
+{
+	std::set<std::string> warnings;
+	const auto labels = TextureLabels();
+	const auto check = [&](const std::shared_ptr<TextureEntry>& a_texture, size_t a_slot, const std::string& a_path, bool a_legacy) {
+		if (!a_texture || !a_texture->prepared)
+			return;
+		const auto& resource = a_texture->resource;
+		const auto prefix = std::string(labels[a_slot]) + " (" + a_path + "): ";
+		if (!resource.error.empty())
+			warnings.insert(prefix + resource.error);
+		if (resource.srgb)
+			warnings.insert(prefix + T("feature.skin.warning_srgb", "The file is tagged sRGB but is read as linear data."));
+		if (a_slot == 1 && resource.grayscale && !a_legacy)
+			warnings.insert(prefix + T("feature.skin.warning_grayscale_wet", "This is a grayscale map. A material file reads wet textures as normal plus mask, so it will look wrong."));
+		if (a_legacy && resource.reconstructNormal)
+			warnings.insert(prefix + T("feature.skin.bc5_unorm_is_only_supported_for_detail_normals_without_a", "BC5 UNORM is only supported for detail normals without a mask."));
+	};
+	for (const auto* shown : EntriesShowing(a_key)) {
+		const auto& entry = *shown;
+		if (!entry.diagnostic.empty())
+			warnings.insert(entry.diagnostic);
+		for (size_t i = 0; i < entry.textures.size(); ++i)
+			check(entry.textures[i], i, entry.effective.textures[i].empty() ? settings.DetailTexture : entry.effective.textures[i], false);
+		for (size_t i = 0; i < entry.legacy.size(); ++i)
+			if (entry.effective.textures[i].empty() && !entry.effective.none[i])
+				check(entry.legacy[i], i, entry.legacyPaths[i], true);
+	}
+	return { warnings.begin(), warnings.end() };
 }
 
 void Skin::Prepass()
@@ -264,6 +334,12 @@ void Skin::Prepass()
 			entry->prepared = true;
 		}
 	}
+	for (auto& [path, entry] : legacyTextures) {
+		if (!entry->prepared) {
+			entry->resource = SkinTextures::Load(path, true);
+			entry->prepared = true;
+		}
+	}
 	const auto frame = globals::state->frameCount;
 	if (frame - lastPrune >= 120) {
 		lastPrune = frame;
@@ -272,6 +348,7 @@ void Skin::Prepass()
 			       std::none_of(editor.surfaces.begin(), editor.surfaces.end(), [&](const auto& surface) { return surface.geometry.get() == item.first; });
 		});
 		std::erase_if(textures, [](const auto& item) { return item.second.use_count() == 1; });
+		std::erase_if(legacyTextures, [](const auto& item) { return item.second.use_count() == 1; });
 	}
 }
 
@@ -346,7 +423,15 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 					if (entry.textures[i] && (i == 2 || !entry.textures[i]->resource.reconstructNormal))
 						pendingViews[i] = entry.textures[i]->resource.view;
 				}
-				data.materialFlags = float4{ float(bool(pendingViews[0])), float(bool(pendingViews[1])),
+				bool legacyWet = false;
+				for (size_t i = 0; i < entry.legacy.size(); ++i) {
+					const auto& legacy = entry.legacy[i];
+					if (!entry.effective.textures[i].empty() || entry.effective.none[i] || !legacy || legacy->resource.reconstructNormal || !legacy->resource.view)
+						continue;
+					pendingViews[i] = legacy->resource.view;
+					legacyWet |= i == 1;
+				}
+				data.materialFlags = float4{ float(bool(pendingViews[0])), legacyWet ? SkinLegacy::WetFlag : float(bool(pendingViews[1])),
 					float(entry.textures[2] && entry.textures[2]->resource.reconstructNormal), float(entry.thickness) };
 				if (!pendingViews[2])
 					data.profile.skinDetailParams.w = 0;

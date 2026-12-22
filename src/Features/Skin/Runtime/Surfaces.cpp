@@ -67,6 +67,22 @@ namespace SkinSurfaces
 		return TextureKeys(a_property).normal;
 	}
 
+	SkinLegacy::Paths LegacyTextures(RE::BSShaderProperty* a_property)
+	{
+		if (!SkinMaterials::IsCompatible(a_property))
+			return {};
+		auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(a_property->material);
+		auto* set = material->textureSet.get();
+		if (!set || !material->normalTexture)
+			return {};
+		const auto path = [set](RE::BSTextureSet::Texture a_slot) {
+			const auto* name = set->GetTexturePath(a_slot);
+			return SkinMaterials::TextureKey(name ? name : "");
+		};
+		return SkinLegacy::DerivePaths(material->specularBackLightingTexture ? path(RE::BSTextureSet::Texture::kSpecular) : std::string(),
+			path(RE::BSTextureSet::Texture::kNormal));
+	}
+
 	bool HasThickness(RE::BSShaderProperty* a_property)
 	{
 		if (!SkinMaterials::IsCompatible(a_property))

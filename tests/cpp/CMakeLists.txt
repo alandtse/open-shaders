@@ -88,6 +88,7 @@ add_executable(
     test_cloud_capture_window.cpp
     test_gpupassnames.cpp
     test_atlas_allocator.cpp
+    test_skin_legacy_textures.cpp
     test_mathutils.cpp
     test_capsule_fit.cpp
     test_preset_helpers.cpp

@@ -2,6 +2,7 @@
 
 #include "../Editor/Files.h"
 #include "Globals.h"
+#include "LegacyTextures.h"
 
 #include <DirectXTex.h>
 
@@ -9,7 +10,40 @@ namespace SkinTextures
 {
 	namespace
 	{
-		DirectX::TexMetadata Metadata(std::span<const uint8_t> a_bytes)
+		// Largest mip side that is still cheap to decode when classifying a texture.
+		constexpr size_t ClassifySize = 128;
+
+		bool IsGrayscale(const DirectX::ScratchImage& a_image)
+		{
+			const auto& metadata = a_image.GetMetadata();
+			size_t mip = 0;
+			while (mip + 1 < metadata.mipLevels && std::max(metadata.width >> mip, metadata.height >> mip) > ClassifySize)
+				++mip;
+			const auto* source = a_image.GetImage(mip, 0, 0);
+			DirectX::ScratchImage converted;
+			if (DirectX::IsCompressed(metadata.format)) {
+				if (FAILED(DirectX::Decompress(*source, DXGI_FORMAT_R8G8B8A8_UNORM, converted)))
+					return false;
+				source = converted.GetImage(0, 0, 0);
+			} else if (metadata.format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+				if (FAILED(DirectX::Convert(*source, DXGI_FORMAT_R8G8B8A8_UNORM, DirectX::TEX_FILTER_DEFAULT, DirectX::TEX_THRESHOLD_DEFAULT, converted)))
+					return false;
+				source = converted.GetImage(0, 0, 0);
+			}
+			for (size_t y = 0; y < source->height; ++y) {
+				const auto* pixel = source->pixels + y * source->rowPitch;
+				for (size_t x = 0; x < source->width; ++x, pixel += 4) {
+					// The same test Lighting.hlsl applies per pixel to legacy wet maps.
+					const bool redOnly = pixel[1] == 0 && pixel[2] == 0;
+					const bool gray = pixel[0] == pixel[1] && pixel[1] == pixel[2] && pixel[3] >= SkinLegacy::GrayscaleMinAlpha;
+					if (!redOnly && !gray)
+						return false;
+				}
+			}
+			return true;
+		}
+
+		DirectX::TexMetadata Metadata(std::span<const uint8_t> a_bytes, bool a_legacy = false)
 		{
 			DirectX::TexMetadata metadata{};
 			if (FAILED(DirectX::GetMetadataFromDDSMemory(a_bytes.data(), a_bytes.size(), DirectX::DDS_FLAGS_NONE, metadata)) ||
@@ -25,6 +59,12 @@ namespace SkinTextures
 			case DXGI_FORMAT_BC5_UNORM:
 			case DXGI_FORMAT_BC7_UNORM:
 				break;
+			case DXGI_FORMAT_B8G8R8X8_UNORM:
+			case DXGI_FORMAT_BC4_UNORM:
+			case DXGI_FORMAT_R8_UNORM:
+				if (a_legacy)
+					break;
+				[[fallthrough]];
 			default:
 				throw std::runtime_error(T("feature.skin.dds_format", "Use RGBA8, BC1/2/3/7, or BC5 UNORM for detail normals without a mask."));
 			}
@@ -45,20 +85,27 @@ namespace SkinTextures
 		return DXGI_FORMAT_UNKNOWN;
 	}
 
-	Resource Load(const std::string& a_path)
+	Resource Load(const std::string& a_path, bool a_legacy)
 	{
 		Resource result;
 		if (a_path.empty())
 			return result;
 		try {
-			const auto bytes = SkinEditor::ReadResource(a_path);
-			const auto metadata = Metadata(bytes);
+			const auto found = a_legacy ? SkinEditor::FindResource(a_path) : std::optional(SkinEditor::ReadResource(a_path));
+			if (!found)
+				return result;
+			const auto& bytes = *found;
+			const auto metadata = Metadata(bytes, a_legacy);
+			if (a_legacy && (metadata.width <= SkinLegacy::PlaceholderSize || metadata.height <= SkinLegacy::PlaceholderSize))
+				return result;
 			DirectX::ScratchImage image;
 			if (FAILED(DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, image)))
 				throw std::runtime_error(T("feature.skin.dds_decoding_failed", "DDS decoding failed."));
+			result.srgb = DirectX::MakeLinear(metadata.format) != metadata.format;
 			image.OverrideFormat(DirectX::MakeLinear(metadata.format));
 			if (FAILED(DirectX::CreateShaderResourceView(globals::d3d::device, image.GetImages(), image.GetImageCount(), image.GetMetadata(), result.view.put())))
 				throw std::runtime_error(T("feature.skin.dds_resource_creation_failed", "DDS resource creation failed."));
+			result.grayscale = IsGrayscale(image);
 			result.fingerprint = SkinEditor::Fingerprint(bytes);
 			result.reconstructNormal = metadata.format == DXGI_FORMAT_BC5_UNORM;
 			if (metadata.format == DXGI_FORMAT_BC5_SNORM)

@@ -64,6 +64,8 @@ struct Skin : Feature
 		float4 WetParams{ 512.0f, 0.7f, 10.0f, 4.0f };
 		/// Mod folder that receives material files saved by the editor; empty means the game's Data folder.
 		std::string MaterialOutputFolder;
+		/// Loads `_rfaos.dds` / `_wet.dds` named after a skin's texture set when no material supplies one.
+		bool LegacyTextures = true;
 	} settings;
 
 	struct alignas(16) SkinData
@@ -122,6 +124,8 @@ private:
 		std::string activeKey;
 		SkinMaterials::Material effective;
 		std::array<std::shared_ptr<TextureEntry>, SkinMaterials::TextureCount> textures;
+		SkinLegacy::Paths legacyPaths;
+		std::array<std::shared_ptr<TextureEntry>, SkinLegacy::SlotCount> legacy;
 		std::string diagnostic;
 		uint32_t frame = 0;
 		uint64_t revision = 0;
@@ -194,6 +198,7 @@ private:
 	std::recursive_mutex mutex;
 	std::unordered_map<RE::BSGeometry*, GeometryEntry> geometries;
 	std::unordered_map<std::string, std::shared_ptr<TextureEntry>> textures;
+	std::unordered_map<std::string, std::shared_ptr<TextureEntry>> legacyTextures;
 	std::unordered_map<std::string, SkinLibrary::Pointer> library;
 	std::unordered_map<uint32_t, ActorWetnessCacheEntry> actorWetnessMap;
 	std::array<winrt::com_ptr<ID3D11ShaderResourceView>, SkinMaterials::TextureCount> pendingViews;
@@ -211,6 +216,12 @@ private:
 
 	void Invalidate(bool a_resources = false);
 	std::shared_ptr<TextureEntry> RequestTexture(const std::string& a_path);
+	/// Tracked state of the editor's surfaces that show texture `a_key`.
+	std::vector<const GeometryEntry*> EntriesShowing(const std::string& a_key) const;
+	/// The discovered file a shown surface of texture `a_key` has for a slot; empty when there is none.
+	std::string LegacyTexture(const std::string& a_key, size_t a_slot) const;
+	/// Load and format problems of the surfaces showing texture `a_key`.
+	std::vector<std::string> TextureWarnings(const std::string& a_key) const;
 	SkinLibrary::Pointer FindMaterial(const std::string& a_key);
 	SkinMaterials::Material BaseMaterial(const std::string& a_key);
 	bool HasMaterialOverride(const std::string& a_key);

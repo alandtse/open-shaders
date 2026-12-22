@@ -7,9 +7,13 @@ namespace SkinTextures
 		winrt::com_ptr<ID3D11ShaderResourceView> view;
 		uint64_t fingerprint = 0;
 		bool reconstructNormal = false;
+		bool grayscale = false;  ///< A height or mask painted in grey, not a normal map.
+		bool srgb = false;       ///< Tagged sRGB in the file; sampled as linear.
 		std::string error;
 	};
-	Resource Load(const std::string& a_path);
+	/// With `a_legacy`, a missing or placeholder-sized file yields an empty resource without an error, and
+	/// the single-channel formats old wet maps use are accepted.
+	Resource Load(const std::string& a_path, bool a_legacy = false);
 	/// Decodes and validates a DDS once, returning its source format (UNKNOWN for an empty path).
 	DXGI_FORMAT Validate(const std::string& a_path);
 }
