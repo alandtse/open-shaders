@@ -1366,8 +1366,8 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 			feat->ReapplyOverrideSettings();
 
 		if (ImGui::MenuItem(T("menu.features.load_at_boot", "Load at Boot"), nullptr, !isDisabled)) {
-			const bool enabled = feat->ToggleAtBootSetting();
-			logger::info("{}: {} at boot.", featureName, enabled ? "Enabled" : "Disabled");
+			const bool disabled = feat->ToggleAtBootSetting();
+			logger::info("{}: {} at boot.", featureName, disabled ? "Disabled" : "Enabled");
 		}
 		Util::AddTooltip(T("menu.features.load_at_boot_tooltip", "Whether the game loads this feature at startup. Takes effect after a restart."));
 
