@@ -508,10 +508,11 @@ namespace Util
 			return migration.version;
 		}
 
-		DeletionResult SafeDelete(const std::string& path, const std::string& description)
+		DeletionResult SafeDelete(const std::filesystem::path& path, const std::string& description)
 		{
 			DeletionResult result;
-			result.deletedDescription = description + ": " + path;
+			const auto pathText = Util::PathHelpers::ToUtf8(path);
+			result.deletedDescription = description + ": " + pathText;
 
 			if (path.empty() || !std::filesystem::exists(path)) {
 				result.success = true;  // Consider non-existent files as successfully "deleted"
@@ -525,11 +526,11 @@ namespace Util
 					std::filesystem::remove(path);
 				}
 				result.success = true;
-				logger::info("Deleted {}: {}", description, path);
+				logger::info("Deleted {}: {}", description, pathText);
 			} catch (const std::filesystem::filesystem_error& e) {
 				result.success = false;
 				result.errorMessage = e.what();
-				logger::error("Failed to delete {}: {} - {}", description, path, e.what());
+				logger::error("Failed to delete {}: {} - {}", description, pathText, e.what());
 			}
 
 			return result;

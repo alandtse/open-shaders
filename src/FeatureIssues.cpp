@@ -217,14 +217,14 @@ namespace FeatureIssues
 		// Check for deployed INI file
 		if (std::filesystem::exists(deployedIniPath)) {
 			info.hasINI = true;
-			info.iniPath = deployedIniPath.string();
+			info.iniPath = Util::PathHelpers::ToUtf8(deployedIniPath);
 			updateTimestamp(deployedIniPath);
 		}
 
 		// Check for deployed shader directory and HLSL files
 		if (std::filesystem::exists(deployedShaderDir)) {
 			info.hasDeployedFolder = true;
-			info.deployedFolderPath = deployedShaderDir.string();
+			info.deployedFolderPath = Util::PathHelpers::ToUtf8(deployedShaderDir);
 			updateTimestamp(deployedShaderDir);
 
 			// Scan for HLSL files in deployed location
@@ -376,7 +376,7 @@ namespace FeatureIssues
 
 		// Delete INI file
 		if (issue.fileInfo.hasINI) {
-			auto result = Util::FileHelpers::SafeDelete(issue.fileInfo.iniPath, "INI file");
+			auto result = Util::FileHelpers::SafeDelete(Util::PathHelpers::FromUtf8(issue.fileInfo.iniPath), "INI file");
 			if (result.success) {
 				deletedFiles.push_back(result.deletedDescription);
 			} else {
@@ -387,7 +387,7 @@ namespace FeatureIssues
 
 		// Delete deployed shader directory
 		if (issue.fileInfo.hasDeployedFolder) {
-			auto result = Util::FileHelpers::SafeDelete(issue.fileInfo.deployedFolderPath, "Shader directory");
+			auto result = Util::FileHelpers::SafeDelete(Util::PathHelpers::FromUtf8(issue.fileInfo.deployedFolderPath), "Shader directory");
 			if (result.success) {
 				deletedFiles.push_back(result.deletedDescription);
 			} else {
