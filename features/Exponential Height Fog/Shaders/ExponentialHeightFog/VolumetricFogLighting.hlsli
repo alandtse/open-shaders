@@ -217,7 +217,7 @@ float3 AccumulateLocalLightScattering(
 
 		float3 L = toLight * rsqrt(distanceSqr);
 		// Both L and viewDirection point toward a light ahead of the camera for forward scattering.
-		float phase = ExponentialHeightFog::HenyeyGreenstein(dot(L, viewDirection), phaseG);
+		float phase = PhaseFunctions::HenyeyGreenstein(dot(L, viewDirection), phaseG);
 
 		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 		float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * attenuation * light.fade;
@@ -282,7 +282,7 @@ float4 ComputeLightScattering(uint3 coord, float3 cellOffset
 	float3 localScattering = 0.0f.xxx;
 #endif
 
-	float phase = ExponentialHeightFog::HenyeyGreenstein(
+	float phase = PhaseFunctions::HenyeyGreenstein(
 		dot(GetFogLightDirection(), viewDirection),
 		SharedData::exponentialHeightFogSettings.volumetricFogScatteringDistribution);
 
