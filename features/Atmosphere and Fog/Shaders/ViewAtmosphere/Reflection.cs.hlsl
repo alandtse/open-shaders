@@ -133,9 +133,9 @@ void BuildAngularPhase(uint2 pixel, uint ray)
 #	ifdef EXP_HEIGHT_FOG
 			const float g = SharedData::exponentialHeightFogSettings.volumetricFogEnabled ? SharedData::exponentialHeightFogSettings.volumetricFogScatteringDistribution : SharedData::exponentialHeightFogSettings.directionalInscatteringAnisotropy;
 			const float fogCosine = dot(direction, FogLightDirection());
-			fogPhase += weight * ExponentialHeightFog::HenyeyGreenstein(fogCosine, g);
+			fogPhase += weight * PhaseFunctions::HenyeyGreenstein(fogCosine, g);
 			if (SharedData::exponentialHeightFogSettings.volumetricFogEnabled && SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity > 0.0)
-				hazePhase += weight * ExponentialHeightFog::HenyeyGreenstein(fogCosine, SharedData::exponentialHeightFogSettings.directionalInscatteringAnisotropy);
+				hazePhase += weight * PhaseFunctions::HenyeyGreenstein(fogCosine, SharedData::exponentialHeightFogSettings.directionalInscatteringAnisotropy);
 #	endif
 		}
 	}

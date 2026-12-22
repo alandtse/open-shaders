@@ -104,7 +104,7 @@ float4 AnalyticalFogSource(float3 position, float3 materialPosition, float visib
 	color += Color::ApplyLinearSrgbTint(environment, fog.inscatteringTint.rgb) * fog.inscatteringTint.a;
 	if (fog.useVanillaFogSettings)
 		visibility *= fog.fogLightingInfluence;
-	color += ComputeDirectionalLightColor(position, eyeIndex) * ExponentialHeightFog::HenyeyGreenstein(dot(GetFogLightDirection(), direction), fog.directionalInscatteringAnisotropy) * fog.directionalInscatteringMultiplier * visibility;
+	color += ComputeDirectionalLightColor(position, eyeIndex) * PhaseFunctions::HenyeyGreenstein(dot(GetFogLightDirection(), direction), fog.directionalInscatteringAnisotropy) * fog.directionalInscatteringMultiplier * visibility;
 	return float4(max(ColorManagement::SceneToLinear(color), 0.0) * extinction, extinction);
 }
 #endif
