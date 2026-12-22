@@ -1,6 +1,7 @@
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/SnowTransportLayout.hlsli"
+#include "Common/VR.hlsli"
 static const uint MaxSurveyFires = 8u;
 cbuffer Survey : register(b0)
 {
@@ -126,12 +127,13 @@ uint classifySurface(int2 cell, inout SurveySample s)
 	if (clip.w <= 0 || clip.z < 0 || clip.z >= clip.w || any(abs(clip.xy) >= clip.w))
 		return OffScreen;
 	float2 uv = clip.xy / clip.w * float2(.5, -.5) + .5;
-	int2 pixel = int2(uv * ViewSize);
-	if (any(pixel < ScreenEdgeMargin) || any(pixel >= int2(ViewSize) - ScreenEdgeMargin))
+	float2 eyeSize = Stereo::ConvertToStereoUV(float2(1, 1), 0) * ViewSize;
+	int2 pixel = int2(Stereo::ConvertToStereoUV(uv, 0) * ViewSize);
+	if (any(pixel < ScreenEdgeMargin) || any(pixel >= int2(eyeSize) - ScreenEdgeMargin))
 		return OffScreen;
 	if (DepthReady != 0) {
 		float d = SceneZ.Load(int3(pixel, 0));
-		float2 ndc = ((float2(pixel) + .5) / ViewSize - .5) * float2(2, -2);
+		float2 ndc = ((float2(pixel) + .5) / eyeSize - .5) * float2(2, -2);
 		float4 actual = mul(FrameBuffer::CameraViewProjInverse[0], float4(ndc, d, 1));
 		if (d >= 1 || d <= 0 || abs(actual.w) < EPSILON_DIVISION_FINE || !all(isfinite(actual)) ||
 			distance(actual.xyz / actual.w, rel) > max(DepthTolerance, length(rel) * RelativeDepthTolerance))

@@ -373,7 +373,7 @@ namespace SnowTransport
 	{
 		auto& rt = ParticleRuntime::GetSingleton();
 		auto* player = globals::game::player;
-		const bool ok = exterior && options.spindrift && !globals::game::isVR &&
+		const bool ok = exterior && options.spindrift &&
 		                player && Loft::kind != kInvalidRoute && surface.IsReady() && ScreenSpacePhysicalParticles::WindField::GetSingleton().Ready();
 		if (!ok) {
 			if (Loft::active) {
