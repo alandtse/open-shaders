@@ -12,7 +12,7 @@ namespace SkinTextures
 		std::string error;
 	};
 	/// With `a_legacy`, a missing or placeholder-sized file yields an empty resource without an error, and
-	/// the single-channel formats old wet maps use are accepted.
+	/// old formats are accepted (single-channel ones for `_wet` files only). No fingerprint is taken.
 	Resource Load(const std::string& a_path, bool a_legacy = false);
 	/// Decodes and validates a DDS once, returning its source format (UNKNOWN for an empty path).
 	DXGI_FORMAT Validate(const std::string& a_path);

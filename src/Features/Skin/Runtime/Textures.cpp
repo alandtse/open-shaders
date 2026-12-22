@@ -50,7 +50,7 @@ namespace SkinTextures
 			const auto& source = *a_image.GetImage(mip, 0, 0);
 			const size_t stripHeight = DirectX::IsCompressed(metadata.format) ? 4 : 1;
 			const size_t strips = (source.height + stripHeight - 1) / stripHeight;
-			const size_t step = std::max<size_t>(1, strips / ClassifyStrips);
+			const size_t step = std::max<size_t>(1, (strips + ClassifyStrips - 1) / ClassifyStrips);
 			for (size_t i = 0; i < strips; i += step) {
 				auto strip = source;
 				strip.height = std::min(stripHeight, source.height - i * stripHeight);
@@ -62,7 +62,7 @@ namespace SkinTextures
 			return true;
 		}
 
-		DirectX::TexMetadata Metadata(std::span<const uint8_t> a_bytes, bool a_legacy = false)
+		DirectX::TexMetadata Metadata(std::span<const uint8_t> a_bytes, bool a_legacy = false, bool a_singleChannel = false)
 		{
 			DirectX::TexMetadata metadata{};
 			if (FAILED(DirectX::GetMetadataFromDDSMemory(a_bytes.data(), a_bytes.size(), DirectX::DDS_FLAGS_NONE, metadata)) ||
@@ -79,9 +79,12 @@ namespace SkinTextures
 			case DXGI_FORMAT_BC7_UNORM:
 				break;
 			case DXGI_FORMAT_B8G8R8X8_UNORM:
+				if (a_legacy)
+					break;
+				[[fallthrough]];
 			case DXGI_FORMAT_BC4_UNORM:
 			case DXGI_FORMAT_R8_UNORM:
-				if (a_legacy)
+				if (a_singleChannel)
 					break;
 				[[fallthrough]];
 			default:
@@ -114,7 +117,7 @@ namespace SkinTextures
 			if (!found)
 				return result;
 			const auto& bytes = *found;
-			const auto metadata = Metadata(bytes, a_legacy);
+			const auto metadata = Metadata(bytes, a_legacy, a_legacy && a_path.ends_with(SkinLegacy::WetSuffix));
 			if (a_legacy && (metadata.width <= SkinLegacy::PlaceholderSize || metadata.height <= SkinLegacy::PlaceholderSize))
 				return result;
 			DirectX::ScratchImage image;
@@ -125,7 +128,8 @@ namespace SkinTextures
 			if (FAILED(DirectX::CreateShaderResourceView(globals::d3d::device, image.GetImages(), image.GetImageCount(), image.GetMetadata(), result.view.put())))
 				throw std::runtime_error(T("feature.skin.dds_resource_creation_failed", "DDS resource creation failed."));
 			result.grayscale = IsGrayscale(image);
-			result.fingerprint = SkinEditor::Fingerprint(bytes);
+			if (!a_legacy)
+				result.fingerprint = SkinEditor::Fingerprint(bytes);
 			result.reconstructNormal = metadata.format == DXGI_FORMAT_BC5_UNORM;
 			if (metadata.format == DXGI_FORMAT_BC5_SNORM)
 				throw std::runtime_error(T("feature.skin.use_unsigned_bc5_or_an_rgb_normal_texture", "Use unsigned BC5 or an RGB normal texture."));

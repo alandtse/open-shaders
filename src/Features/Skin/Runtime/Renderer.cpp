@@ -265,7 +265,7 @@ std::string Skin::LegacyTexture(const std::string& a_key, size_t a_slot) const
 		return {};
 	for (const auto* entry : EntriesShowing(a_key)) {
 		const auto& legacy = entry->legacy[a_slot];
-		if (legacy && legacy->resource.view)
+		if (legacy && legacy->resource.view && !legacy->resource.reconstructNormal)
 			return entry->legacyPaths[a_slot];
 	}
 	return {};
