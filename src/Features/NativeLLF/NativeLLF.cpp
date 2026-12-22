@@ -875,6 +875,7 @@ namespace NativeLLF
 				}
 				result.source = raw.source;
 				result.source.authoredShadowCaster = raw.input.castsShadow;
+				result.source.dimmer = raw.input.lodDimmer * raw.input.placedScale;
 				result.raster = EvaluateLight(raw.input);
 				auto& light = result.source.light;
 				light.color = result.raster.color;
@@ -1138,15 +1139,21 @@ namespace NativeLLF
 															   (!source.prepared || found->second.anchorPosition == source.restPosition))
 					frozen = &found->second;
 			}
-			if (frozen && frozen->emitter) {
+			bool held = false;
+			if (frozen) {
 				using DX12Native::FullShadowDetail::HoldPeak;
+				auto kept = peak;
 				const auto read = [&](size_t index) {
 					const auto& value = frame->sources[index].light;
 					return std::tuple{ identity(index), value.color, value.fade };
 				};
-				if (!HoldPeak(peak, frozen->emitter, std::array{ anchor }, read))
-					HoldPeak(peak, frozen->emitter, members | std::views::transform([&](size_t ordinal) { return runtime[ordinal]; }), read);
+				if (frozen->emitter && !HoldPeak(kept, frozen->emitter, std::array{ anchor }, read))
+					HoldPeak(kept, frozen->emitter, members | std::views::transform([&](size_t ordinal) { return runtime[ordinal]; }), read);
+				held = DX12Native::FullShadowDetail::CoversFlicker(frozen->value, frame->sources[kept.source].dimmer, peak.strength);
+				if (held)
+					peak = kept;
 			}
+			const float dimmer = frame->sources[peak.source].dimmer;
 			peak.Apply(light);
 			const auto& emitter = frame->raster[peak.source];
 			for (const auto flag : { F::InverseSquare, F::Linear, F::NoWater })
@@ -1157,17 +1164,19 @@ namespace NativeLLF
 			if (!moveOrigin)
 				DX12Native::FullShadowDetail::PlaceAtWinner(frame->sources[peak.source], light);
 
-			if (frozen) {
+			if (frozen && (moveOrigin || held))
 				light.position = frozen->value.position;
-				DX12Native::FullShadowDetail::HoldFlickerEmission(light, frozen->value);
+			if (held) {
+				DX12Native::FullShadowDetail::HoldFlickerEmission(light, frozen->value, dimmer);
 				raster.lightFlags.set(frozen->inverseSquare, F::InverseSquare);
 				raster.lightFlags.set(frozen->linear, F::Linear);
 				raster.sizeBias = frozen->sizeBias;
 			}
 			if (stationary && key) {
 				job.stationaryKey = key;
-				job.stationary = { frame->cell, frame->frame, membership, light, frozen ? frozen->emitter : identity(peak.source),
+				job.stationary = { frame->cell, frame->frame, membership, light, held ? frozen->emitter : identity(peak.source),
 					raster.sizeBias, raster.lightFlags.any(F::InverseSquare), raster.lightFlags.any(F::Linear), source.restPosition };
+				job.stationary.value.fade = held ? frozen->value.fade : light.fade / dimmer;
 			}
 			raster.color = light.color;
 			raster.fade = light.fade;
@@ -1275,11 +1284,17 @@ namespace NativeLLF
 					continue;
 				auto& raster = frame->raster[i];
 				light.position = source.restPosition;
+				auto steady = light;
+				steady.fade = light.fade / source.dimmer;
 				const auto found = owner->stationarySingles.find(key);
 				if (found != owner->stationarySingles.end() && found->second.cell == frame->cell &&
-					found->second.frame == owner->lastFrame) {
+					found->second.frame == owner->lastFrame &&
+					DX12Native::FullShadowDetail::CoversFlicker(found->second.value, source.dimmer,
+						DX12Native::FullShadowDetail::PeakEmission{}.Consider(light))) {
 					const auto& held = found->second;
-					DX12Native::FullShadowDetail::HoldFlickerEmission(light, held.value);
+					steady = held.value;
+					steady.position = light.position;
+					DX12Native::FullShadowDetail::HoldFlickerEmission(light, held.value, source.dimmer);
 					raster.lightFlags.set(held.inverseSquare, F::InverseSquare);
 					raster.lightFlags.set(held.linear, F::Linear);
 					raster.sizeBias = held.sizeBias;
@@ -1293,7 +1308,7 @@ namespace NativeLLF
 				light.flags = raster.lightFlags.underlying();
 				SetWorldPosition(raster, light.position);
 				owner->stationarySingles.insert_or_assign(key, AsyncState::StationaryGroup{
-																   frame->cell, frame->frame, 0, light, light.runtimeIdentity, raster.sizeBias,
+																   frame->cell, frame->frame, 0, steady, light.runtimeIdentity, raster.sizeBias,
 																   raster.lightFlags.any(F::InverseSquare), raster.lightFlags.any(F::Linear) });
 			}
 			std::erase_if(owner->stationarySingles, [&](const auto& entry) {
