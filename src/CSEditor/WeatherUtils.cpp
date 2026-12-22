@@ -1166,7 +1166,12 @@ namespace TOD
 			}
 
 			// Color picker popup
-			if (ImGui::BeginPopup(id.c_str())) {
+			static std::map<std::string, bool> wasPopupOpen;
+			const bool isPopupOpen = ImGui::BeginPopup(id.c_str());
+			// Track color usage only when popup closes
+			if (std::exchange(wasPopupOpen[scopedId], isPopupOpen) && !isPopupOpen)
+				PaletteWindow::GetSingleton()->TrackColorUsage(colors[i]);
+			if (isPopupOpen) {
 				if (colorCache.find(scopedId) == colorCache.end()) {
 					colorCache[scopedId] = colors[i];
 				}
