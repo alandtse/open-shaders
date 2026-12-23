@@ -3,6 +3,7 @@
 #include "CursorLoader.h"
 #include "Menu.h"
 #include "Utils/Logging.h"
+#include "Utils/PathKey.h"
 
 #include <stb_image.h>
 
