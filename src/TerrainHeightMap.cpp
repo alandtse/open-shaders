@@ -11,11 +11,12 @@ void TerrainHeightMap::ParseHeightmapPath(std::filesystem::path p, bool xlodgen_
 	auto filename = p.filename();
 	if (filename.extension() != ".dds")
 		return;
-	logger::debug("Found dds: {}", filename.string());
+	const auto name = Util::PathHelpers::ToUtf8(filename);
+	logger::debug("Found dds: {}", name);
 
-	auto splitstr = pystring::split(filename.stem().string(), ".");
+	auto splitstr = pystring::split(Util::PathHelpers::ToUtf8(filename.stem()), ".");
 	if (splitstr.size() != (xlodgen_style ? 9 : 10)) {
-		logger::debug("{} has incorrect number ({}) of fields", filename.string(), splitstr.size());
+		logger::debug("{} has incorrect number ({}) of fields", name, splitstr.size());
 		return;
 	}
 
@@ -45,26 +46,26 @@ void TerrainHeightMap::ParseHeightmapPath(std::filesystem::path p, bool xlodgen_
 				metadata.zRange.y = std::stoi(splitstr[9]) * 8.f;
 			}
 		} catch (std::exception& e) {
-			logger::debug("Failed to parse {}. Error: {}", filename.string(), e.what());
+			logger::debug("Failed to parse {}. Error: {}", name, e.what());
 			return;
 		}
 
 		if (!(metadata.pos0.x < metadata.pos1.x) || !(metadata.pos1.y < metadata.pos0.y) ||
 			metadata.pos0.z == metadata.pos1.z || !(metadata.zRange.x < metadata.zRange.y)) {
-			logger::warn("Skipping height map {}: invalid coordinate spans", filename.string());
+			logger::warn("Skipping height map {}: invalid coordinate spans", name);
 			return;
 		}
 
 		metadata.dir = p.parent_path().wstring();
-		metadata.filename = filename.string();
+		metadata.filename = name;
 
 		if (heightmaps.contains(metadata.worldspace))
 			logger::warn("{} has more than one height maps!", metadata.worldspace);
 		heightmaps[metadata.worldspace] = metadata;
 
-		logger::info("{} loaded.", filename.string());
+		logger::info("{} loaded.", name);
 	} else
-		logger::debug("{} has unknown type ({})", filename.string(), splitstr[1]);
+		logger::debug("{} has unknown type ({})", name, splitstr[1]);
 }
 
 void TerrainHeightMap::Discover()
@@ -144,7 +145,7 @@ void TerrainHeightMap::LoadForCurrentWorldspace()
 		DirectX::ScratchImage image;
 		try {
 			std::filesystem::path path{ target_heightmap.dir };
-			path /= target_heightmap.filename;
+			path /= Util::PathHelpers::FromUtf8(target_heightmap.filename);
 
 			DX::ThrowIfFailed(LoadFromDDSFile(path.c_str(), DirectX::DDS_FLAGS_NONE, nullptr, image));
 		} catch (const DX::com_exception& e) {

@@ -418,6 +418,7 @@ bool GrassBucketStore::EnsureArgsCapacity(uint32_t count)
 bool GrassBucketStore::PrepareCullOutputs(std::span<GrassBucket*> visible)
 {
 	constexpr uint32_t kRetentionFrames = 600;
+	constexpr uint32_t kMinOutputCapacity = 65536;
 
 	if (!EnsureArgsCapacity((uint32_t)visible.size()))
 		return false;
@@ -433,14 +434,14 @@ bool GrassBucketStore::PrepareCullOutputs(std::span<GrassBucket*> visible)
 		return false;
 
 	// Delay shrinking so camera turns do not cause repeated reallocations.
-	if (CanReduceInstanceCapacity(cullOutput.capacity, (uint32_t)used))
+	if (cullOutput.capacity > kMinOutputCapacity && CanReduceInstanceCapacity(cullOutput.capacity, (uint32_t)used))
 		++cullOutput.underutilizedFrames;
 	else
 		cullOutput.underutilizedFrames = 0;
 
 	if (used > cullOutput.capacity || cullOutput.underutilizedFrames >= kRetentionFrames) {
 		cullOutput = {};
-		if (!CreateCullOutput(cullOutput, std::min(maxCapacity, std::max(65536u, ReservedInstanceCapacity((uint32_t)used)))))
+		if (!CreateCullOutput(cullOutput, std::min(maxCapacity, std::max(kMinOutputCapacity, ReservedInstanceCapacity((uint32_t)used)))))
 			return false;
 	}
 

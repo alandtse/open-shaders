@@ -7,6 +7,7 @@
 #include "Browser/BrowserWidgets.h"
 #include "EditorWindow.h"
 #include "IconsTabler.h"
+#include "LightPlacerText.h"
 #include "RE/B/BSLight.h"
 #include "RE/B/BSShadowLight.h"
 #include "RE/E/ExtraEmittanceSource.h"
@@ -137,61 +138,7 @@ static bool WriteLPConfig(const std::filesystem::path& filePath, nlohmann::order
 	static const std::regex vec3Pattern(R"(\[\n\s*([-\d.eE+]+),\n\s*([-\d.eE+]+),\n\s*([-\d.eE+]+)\n\s*\])");
 	output = std::regex_replace(output, vec3Pattern, "[$1, $2, $3]");
 
-	{
-		// Leading boundary group restricts rounding to genuine number tokens (preceded by ':', '[', ',', ws)
-		// so digits inside strings (e.g. "..._x1.4.nif") are untouched; std::regex has no lookbehind for this.
-		static const std::regex floatPattern(R"(([:\[,\s])(-?\d+\.\d+))");
-		std::string rounded;
-		rounded.reserve(output.size());
-		std::sregex_iterator it(output.begin(), output.end(), floatPattern), end;
-		size_t pos = 0;
-		for (; it != end; ++it) {
-			const auto& match = *it;
-			rounded += output.substr(pos, match.position() - pos);
-			rounded += match[1].str();
-			double v = std::round(std::stod(match[2].str()) * 10000.0) / 10000.0;
-			char buf[32];
-			std::snprintf(buf, sizeof(buf), "%.4f", v);
-			std::string s(buf);
-			s.erase(s.find_last_not_of('0') + 1);
-			if (s.back() == '.')
-				s.pop_back();
-			rounded += s;
-			pos = match.position() + match.length();
-		}
-		rounded += output.substr(pos);
-		output = std::move(rounded);
-	}
-
-	// Collapse whiteList / blackList string arrays onto a single line each.
-	{
-		static const std::regex filterListPattern(R"("(?:white|black)List":\s*\[[\s\S]*?\])");
-		static const std::regex quotedStr(R"("[^"]*")");
-		std::string result;
-		result.reserve(output.size());
-		std::sregex_iterator it(output.begin(), output.end(), filterListPattern), end;
-		std::string::const_iterator lastPos = output.cbegin();
-		for (; it != end; ++it) {
-			const auto& m = *it;
-			result.append(lastPos, m[0].first);
-			const std::string block(m[0].first, m[0].second);
-			const size_t bracket = block.find('[');
-			std::string line(block, 0, bracket);
-			line += '[';
-			bool first = true;
-			for (std::sregex_iterator s(block.cbegin() + bracket, block.cend(), quotedStr), sEnd; s != sEnd; ++s) {
-				if (!first)
-					line += ", ";
-				line += (*s)[0];
-				first = false;
-			}
-			line += ']';
-			result += line;
-			lastPos = m[0].second;
-		}
-		result.append(lastPos, output.cend());
-		output = std::move(result);
-	}
+	output = LightPlacerText::Compact(output);
 
 	if (!Util::FileHelpers::WriteFileAtomically(filePath, output, "Light Placer config")) {
 		logger::warn("[LightEditor] Failed to write Light Placer config: {}", filePath.string());
@@ -467,6 +414,11 @@ namespace
 	}
 
 	using BrowserUI::SameLineIfFits;
+
+	bool RecordHasFlag(const RE::TESObjectLIGH* ligh, LLFCommon::TES_LIGHT_FLAGS_EXT flag)
+	{
+		return ligh && ligh->data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(flag));
+	}
 
 	float CheckboxWidth(const char* label)
 	{
@@ -934,14 +886,17 @@ void LightEditor::DrawFlags()
 		float checkboxWidth = 0.0f;
 		for (const char* label : kLPFlagNames)
 			checkboxWidth = std::max(checkboxWidth, CheckboxWidth(label));
+		const auto* ligh = RE::TESForm::LookupByID<RE::TESObjectLIGH>(current.data.lighFormId);
 		if (ImGui::BeginTable("##LPFlags", FlagColumnCount(checkboxWidth), ImGuiTableFlags_SizingStretchSame)) {
 			for (const char* flagName : kLPFlagNames) {
 				ImGui::TableNextColumn();
 				const bool isInvSqEntry = (std::string_view(flagName) == "InverseSquare");
-				const bool disabled = isInvSqEntry && selected.isSpotlight;
+				const bool fromRecord = (isInvSqEntry && RecordHasFlag(ligh, LLFCommon::TES_LIGHT_FLAGS_EXT::kInverseSquare)) ||
+				                        (std::string_view(flagName) == "Linear" && RecordHasFlag(ligh, LLFCommon::TES_LIGHT_FLAGS_EXT::kLinear));
+				const bool disabled = fromRecord || (isInvSqEntry && selected.isSpotlight);
 				if (disabled)
 					ImGui::BeginDisabled();
-				bool inSet = lpFlagSet.contains(flagName);
+				bool inSet = fromRecord || lpFlagSet.contains(flagName);
 				if (ImGui::Checkbox(flagName, &inSet)) {
 					if (inSet)
 						lpFlagSet.insert(flagName);
@@ -1021,7 +976,10 @@ void LightEditor::DrawAdjustments(const ImVec2& size)
 		const auto bulbTypeLabel = fmt::format("{}##combo", T(TKEY("bulb_type"), "Bulb type"));
 		BrowserUI::SearchableFormCombo(
 			{ bulbTypeLabel.c_str(), kLighOverrideId, previewEdid, kOriginalLabel, current.data.lighFormId == original.data.lighFormId }, s_lighFormList,
-			[&] { current.data = original.data; },
+			[&] {
+				current.data = original.data;
+				SyncLPFlagsToRuntime();
+			},
 			[&](const std::string&, RE::TESObjectLIGH* ligh) { return ligh->GetFormID() == current.data.lighFormId; },
 			[&](const std::string&, RE::TESObjectLIGH* ligh) {
 				// Swap the LIGH form but keep the user's edited fade/radius/size/cutoff.
@@ -1034,6 +992,7 @@ void LightEditor::DrawAdjustments(const ImVec2& size)
 				current.data.radius = savedRadius;
 				current.data.size = savedSize;
 				current.data.cutoffOverride = savedCutoff;
+				SyncLPFlagsToRuntime();
 			});
 	}
 
@@ -2546,30 +2505,30 @@ bool LightEditor::MatchesLPFilters(const nlohmann::ordered_json& lightEntry, RE:
 	if (!refr)
 		return true;
 
-	auto matchesEntry = [&](const std::string& entry) -> bool {
-		if (entry.find('~') != std::string::npos || HasHexPrefix(entry)) {
-			const RE::FormID resolvedId = ResolveFormEntry(entry);
-			return resolvedId != 0 && resolvedId == refr->GetFormID();
-		}
-		if (auto* cell = refr->GetParentCell())
-			if (entry == cell->GetFormEditorID())
-				return true;
-		if (auto* worldspace = refr->GetWorldspace()) {
-			auto wsEdid = clib_util::editorID::get_editorID(worldspace);
-			if (entry == wsEdid)
-				return true;
-		}
-		return false;
-	};
+	// The forms Light Placer checks its filters against.
+	std::set<RE::FormID> filterIds{ refr->GetFormID() };
+	const auto addForm = [&](const RE::TESForm* form) { return form && filterIds.insert(form->GetFormID()).second; };
+	addForm(refr->GetObjectReference());
+	if (addForm(refr->GetParentCell())) {
+		addForm(refr->GetWorldspace());
+		const auto* location = refr->GetCurrentLocation();
+		while (addForm(location))
+			location = location->parentLoc;
+	}
 
 	auto anyMatches = [&](const nlohmann::ordered_json& list) {
-		for (const auto& item : list)
-			if (item.is_string() && matchesEntry(item.get<std::string>()))
-				return true;
-		return false;
+		return std::ranges::any_of(list, [&](const auto& item) {
+			if (!item.is_string())
+				return false;
+			const auto entry = item.template get<std::string>();
+			if (entry.find('~') != std::string::npos || HasHexPrefix(entry))
+				return filterIds.contains(ResolveFormEntry(entry));
+			const auto* form = RE::TESForm::LookupByEditorID(entry);
+			return form && filterIds.contains(form->GetFormID());
+		});
 	};
 
-	if (auto* wl = GetArrayMember(lightEntry, "whiteList"); wl && !anyMatches(*wl))
+	if (auto* wl = GetArrayMember(lightEntry, "whiteList"); wl && !wl->empty() && !anyMatches(*wl))
 		return false;
 	if (auto* bl = GetArrayMember(lightEntry, "blackList"); bl && anyMatches(*bl))
 		return false;
@@ -2695,7 +2654,7 @@ bool LightEditor::SaveToLightPlacer(bool includeColor, bool dryRun)
 
 nlohmann::ordered_json LightEditor::BuildEditedData(const nlohmann::ordered_json& existingData, bool includeColor) const
 {
-	const bool isInvSq = lpFlagSet.contains("InverseSquare");
+	const bool isInvSq = current.data.flags.any(LightLimitFix::LightFlags::InverseSquare);
 	std::string newFlags;
 	for (const auto& flag : lpFlagSet) {
 		if (!newFlags.empty())
@@ -3044,7 +3003,7 @@ void LightEditor::RefreshLPJsonState()
 
 	SyncLPFlagsToRuntime();
 
-	// SyncLPFlagsToRuntime only updates `current`; apply the JSON InverseSquare/Linear state to `original`
+	// SyncLPFlagsToRuntime only updates `current`; apply the InverseSquare/Linear state to `original`
 	// too, so RestoreOriginal can't re-assert a stale IS bit (which makes ProcessLight re-inflate the radius).
 	ApplyLPFalloffFlags(original.data, lpFlagSet);
 	// LP TES bits mirror the JSON flags, not the shared LIGH form; keep the baseline in step so the untouched light reads clean.
@@ -3053,14 +3012,16 @@ void LightEditor::RefreshLPJsonState()
 
 void LightEditor::ApplyLPFalloffFlags(LLFCommon::RuntimeLightDataExt& data, const std::set<std::string>& lpFlagSet)
 {
-	auto apply = [&](LightLimitFix::LightFlags bit, const char* name) {
-		if (lpFlagSet.contains(name))
+	// Light Placer also takes these flags from the light record.
+	const auto* ligh = RE::TESForm::LookupByID<RE::TESObjectLIGH>(data.lighFormId);
+	auto apply = [&](LightLimitFix::LightFlags bit, LLFCommon::TES_LIGHT_FLAGS_EXT recordBit, const char* name) {
+		if (lpFlagSet.contains(name) || RecordHasFlag(ligh, recordBit))
 			data.flags.set(bit);
 		else
 			data.flags.reset(bit);
 	};
-	apply(LightLimitFix::LightFlags::InverseSquare, "InverseSquare");
-	apply(LightLimitFix::LightFlags::Linear, "Linear");
+	apply(LightLimitFix::LightFlags::InverseSquare, LLFCommon::TES_LIGHT_FLAGS_EXT::kInverseSquare, "InverseSquare");
+	apply(LightLimitFix::LightFlags::Linear, LLFCommon::TES_LIGHT_FLAGS_EXT::kLinear, "Linear");
 }
 
 void LightEditor::SyncLPFlagsToRuntime()

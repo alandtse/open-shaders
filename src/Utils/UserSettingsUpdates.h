@@ -2,9 +2,12 @@
 
 #include "Presets/PresetState.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace UserSettingsUpdates
 {
@@ -17,6 +20,7 @@ namespace UserSettingsUpdates
 		const json& presetBoot;
 		const json& sources;
 		const json& customizations;
+		std::vector<std::string> manualBootFeatures{};
 	};
 
 	/** @brief Reads the file revision, treating unmarked imports as revision zero. */
@@ -41,7 +45,7 @@ namespace UserSettingsUpdates
 		auto custom = context.customizations;
 		bool overridesPreset = false;
 		for (const auto& [name, disabled] : context.bootDefaults.items()) {
-			if (name == "HorizonFix")
+			if (name == "HorizonFix" || std::ranges::contains(context.manualBootFeatures, name))
 				continue;
 			const auto path = json::json_pointer{} / boot / name;
 			if (disabled == true || settings.contains(path))
@@ -73,6 +77,15 @@ namespace UserSettingsUpdates
 			return false;
 		for (auto i = revision; i < kCurrentRevision; ++i)
 			kUpdates[i](settings, context);
+		if (revision == 0) {
+			auto& presets = settings["Presets"];
+			if (!presets.is_object())
+				presets = json::object();
+			auto& record = presets[PresetState::kBaseSettingsCustomizationsKey];
+			if (!record.is_object())
+				record = context.customizations;
+			record[PresetState::kImportingKey] = true;
+		}
 		settings[kRevisionKey] = std::to_string(kCurrentRevision);
 		return true;
 	}

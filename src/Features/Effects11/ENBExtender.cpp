@@ -187,6 +187,7 @@ namespace ENBExtender
 			return false;
 
 		std::string inner = line.substr(openParen + 1, closeParen - openParen - 1);
+		Trim(inner, " \t\r");
 
 		size_t typeEnd = inner.find_first_of(" \t");
 		if (typeEnd == std::string::npos)
@@ -295,12 +296,26 @@ namespace ENBExtender
 		"#define ENB_EXT_WVP_MAT_AVAILABLE 1\n"
 		"#define ENB_EXT_INV_WVP_MAT_AVAILABLE 1\n";
 
+	static size_t SkipSourceLiteralOrComment(std::string_view source, size_t pos);
+
+	/** @brief Blanks the text of comments so a pragma in one stays inert; marks and line breaks keep their place. */
+	static std::string BlankComments(std::string source)
+	{
+		for (size_t pos = 0; pos < source.size();) {
+			const auto end = std::max(SkipSourceLiteralOrComment(source, pos), pos + 1);
+			if (end > pos + 1 && source[pos] == '/')
+				std::replace_if(source.begin() + pos, source.begin() + end, [](char c) { return !std::string_view("/*\\\r\n").contains(c); }, ' ');
+			pos = end;
+		}
+		return source;
+	}
+
 	void ConvertExtenderSyntax(std::string& content, const std::filesystem::path& enbseriesPath, std::vector<Effect::UIDefineInfo>& uiDefines, const std::string& iniPath, const std::string& iniSection)
 	{
 		std::string result;
 		result.reserve(content.size() + extenderDefines.size());
 		result += extenderDefines;
-		std::istringstream stream(content);
+		std::istringstream stream(BlankComments(content));
 		std::string line;
 
 		while (std::getline(stream, line)) {
@@ -384,7 +399,11 @@ namespace ENBExtender
 	static size_t SkipSourceLiteralOrComment(std::string_view source, size_t pos)
 	{
 		const char quote = source[pos];
-		if (quote == '"' || quote == '\'') {
+		if (quote == '\'') {
+			const auto end = pos + (source.substr(pos + 1, 1) == "\\" ? 3 : 2);
+			return end < source.size() && source[end] == quote ? end + 1 : pos;
+		}
+		if (quote == '"') {
 			for (size_t end = pos + 1; end < source.size(); ++end) {
 				if (source[end] == '\\')
 					++end;

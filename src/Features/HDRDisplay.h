@@ -58,6 +58,8 @@ public:
 	static constexpr uint kHdrPeakNitsMin = 400;
 	static constexpr uint kHdrPeakNitsMax = 10000;
 	static constexpr uint kAutoHDRMaxNits = 500;
+	static constexpr float kHdrUIBrightnessMin = 0.5f;
+	static constexpr float kHdrUIBrightnessMax = 5.0f;
 
 	Settings settings;
 	std::mutex settingsMutex;

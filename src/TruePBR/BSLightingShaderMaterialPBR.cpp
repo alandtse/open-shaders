@@ -24,7 +24,7 @@ static void DiscardMislinkedTextureSet(RE::NiPointer<RE::BSTextureSet>& textureS
 BSLightingShaderMaterialPBR::~BSLightingShaderMaterialPBR()
 {
 	std::lock_guard lock(AllMutex);
-	All.erase(this);
+	SetExtensions({});
 }
 
 BSLightingShaderMaterialPBR* BSLightingShaderMaterialPBR::Make()
@@ -81,7 +81,7 @@ void BSLightingShaderMaterialPBR::CopyMembers(RE::BSShaderMaterial* that)
 	featuresTexture1 = pbrThat->featuresTexture1;
 
 	std::lock_guard lock(AllMutex);
-	All[this] = All[pbrThat];
+	SetExtensions(pbrThat->extensions);
 }
 
 std::uint32_t BSLightingShaderMaterialPBR::ComputeCRC32(uint32_t srcHash)
@@ -124,10 +124,8 @@ std::uint32_t BSLightingShaderMaterialPBR::ComputeCRC32(uint32_t srcHash)
 
 	{
 		std::lock_guard lock(AllMutex);
-		if (const auto it = All.find(this); it != All.end()) {
-			hashes.hasNifThinSurfaceParameters = it->second.nifThinSurfaceParameters.has_value();
-			hashes.hasNifFuzzParameters = it->second.nifFuzzParameters.has_value();
-		}
+		hashes.hasNifThinSurfaceParameters = extensions.nifThinSurfaceParameters.has_value();
+		hashes.hasNifFuzzParameters = extensions.nifFuzzParameters.has_value();
 	}
 
 	hashes.fuzzRoughnessTexture = fuzzRoughnessTexture;
@@ -218,12 +216,12 @@ void BSLightingShaderMaterialPBR::ApplyTextureSetData(const TruePBR::PBRTextureS
 	glintParameters = textureSetData.glintParameters;
 
 	std::lock_guard lock(AllMutex);
-	if (const auto it = All.find(this); it != All.end() && it->second.nifThinSurfaceParameters) {
-		ApplyNifThinSurfaceParameters(*it->second.nifThinSurfaceParameters);
+	if (extensions.nifThinSurfaceParameters) {
+		ApplyNifThinSurfaceParameters(*extensions.nifThinSurfaceParameters);
 	}
 
-	if (const auto it = All.find(this); it != All.end() && it->second.nifFuzzParameters) {
-		ApplyNifFuzzParameters(*it->second.nifFuzzParameters);
+	if (extensions.nifFuzzParameters) {
+		ApplyNifFuzzParameters(*extensions.nifFuzzParameters);
 	}
 }
 
@@ -242,7 +240,7 @@ bool BSLightingShaderMaterialPBR::ApplyNifFuzzParameters(std::span<const float> 
 	fuzzRoughness = roughness < 0.f ? -1.f : std::min(roughness, 1.f);
 	fuzzRoughnessTexture = useRoughnessTexture == 1.f;
 	std::lock_guard lock(AllMutex);
-	All[this].nifFuzzParameters = std::array{ fuzzRoughness, useRoughnessTexture };
+	extensions.nifFuzzParameters = std::array{ fuzzRoughness, useRoughnessTexture };
 
 	return true;
 }
@@ -258,7 +256,7 @@ bool BSLightingShaderMaterialPBR::ApplyNifThinSurfaceParameters(std::span<const 
 		std::clamp(parameters[2], 0.f, 1.f),
 		std::clamp(parameters[3], 0.f, 3.f) };
 	std::lock_guard lock(AllMutex);
-	All[this].nifThinSurfaceParameters = std::array{ subsurfaceBalance, thinSurfaceParameters[0], thinSurfaceParameters[1], thinSurfaceParameters[2] };
+	extensions.nifThinSurfaceParameters = std::array{ subsurfaceBalance, thinSurfaceParameters[0], thinSurfaceParameters[1], thinSurfaceParameters[2] };
 
 	return true;
 }
@@ -315,11 +313,12 @@ void BSLightingShaderMaterialPBR::OnLoadTextureSet(std::uint64_t arg1, RE::BSTex
 				std::lock_guard allLock(AllMutex);
 				if (textureSetData) {
 					ApplyTextureSetData(*textureSetData);
-					All[this].textureSetData = textureSetData;
-				} else if (const auto it = All.find(this); it != All.end()) {
-					it->second.textureSetData = nullptr;
-					it->second.nifThinSurfaceParameters.reset();
+				} else {
+					extensions.nifThinSurfaceParameters.reset();
 				}
+				auto updated = extensions;
+				updated.textureSetData = textureSetData;
+				SetExtensions(updated);
 			}
 		}
 

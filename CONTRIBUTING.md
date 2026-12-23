@@ -21,7 +21,7 @@ All contributions fall under this project's license, GPL-3.0 with the exceptions
 
 ## PR Guidelines
 
-- All PRs _must_ follow CS coding style and software development best practices.
+- All PRs _must_ follow the review requirements in [AGENTS.md](AGENTS.md). They apply to people as well as coding agents. Start with its Quick Checklist and [Pull Request Requirements](AGENTS.md#pull-request-requirements).
 - PRs should have atomic commits. A PR with one large commit may have to be resubmitted as a PR with atomic commits before it is reviewed.
 - PRs will only be merged if all comments are resolved.
     - The exception to this rule is Coderabbit comments, which can be dismissed if not applicable. However, you may need to explain why you dismissed a Coderabbit comment, so ensure you have good reason to do so.

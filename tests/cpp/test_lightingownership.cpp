@@ -3,32 +3,50 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <memory>
+#include <string>
 #include <vector>
 
-TEST_CASE("Geometry ownership preserves full LLF and lighting-only fallback", "[lighting]")
+TEST_CASE("Render pass filters preserve particle observation and reject stale geometry", "[lighting]")
 {
-	int populated = 0;
-	int classified = 0;
-	const auto populate = [&] { ++populated; };
-	const auto lighting = [&] {
-		++classified;
-		return true;
+	using LightingOwnership::ShouldSkipRenderPass;
+	std::string calls;
+	bool cullParticle = false;
+	bool skipFeature = false;
+	const auto observe = [&] {
+		calls += 'P';
+		return cullParticle;
 	};
-	const auto effect = [&] {
-		++classified;
-		return false;
+	const auto filter = [&] {
+		calls += 'F';
+		return skipFeature;
 	};
 
-	CHECK_FALSE(LightingOwnership::PopulateIfOwned(false, true, lighting, populate));
-	CHECK(populated == 0);
-	CHECK(classified == 0);
-	CHECK(LightingOwnership::PopulateIfOwned(true, true, lighting, populate));
-	CHECK_FALSE(LightingOwnership::PopulateIfOwned(true, true, effect, populate));
-	CHECK(populated == 1);
-	CHECK(classified == 2);
-	CHECK(LightingOwnership::PopulateIfOwned(true, false, effect, populate));
-	CHECK(populated == 2);
-	CHECK(classified == 2);
+	SECTION("Ordinary draws observe particles before a feature can veto the draw")
+	{
+		skipFeature = true;
+		CHECK(ShouldSkipRenderPass<false>(observe, filter));
+		CHECK(calls == "PF");
+	}
+	SECTION("Culled particles bypass ordinary feature filters")
+	{
+		cullParticle = true;
+		CHECK(ShouldSkipRenderPass<false>(observe, filter));
+		CHECK(calls == "P");
+	}
+	SECTION("Stale shadow passes are rejected before touching particle data")
+	{
+		skipFeature = true;
+		CHECK(ShouldSkipRenderPass<true>(observe, filter));
+		CHECK(calls == "F");
+	}
+	SECTION("Both paths admit a valid draw and visit each filter once")
+	{
+		CHECK_FALSE(ShouldSkipRenderPass<false>(observe, filter));
+		CHECK(calls == "PF");
+		calls.clear();
+		CHECK_FALSE(ShouldSkipRenderPass<true>(observe, filter));
+		CHECK(calls == "FP");
+	}
 }
 
 TEST_CASE("Particle queue retains the captured payload and skips replaced live data", "[lighting]")
@@ -72,4 +90,22 @@ TEST_CASE("Rejected particle enqueue does not transfer ownership", "[lighting]")
 	CHECK(original.expired());
 	CHECK(queued.size() == 1);
 	CHECK(live.use_count() == 1);
+}
+
+TEST_CASE("Geometry ownership follows runtime unload and session changes", "[lighting]")
+{
+	using LightingOwnership::GeometryActivation;
+	CHECK_FALSE(GeometryActivation{}.IsEnabled());
+	bool loaded = true;
+	const GeometryActivation ordinary{ .loaded = &loaded };
+	CHECK(ordinary.IsEnabled());
+	loaded = false;
+	CHECK_FALSE(ordinary.IsEnabled());
+
+	static bool active;
+	const GeometryActivation session{ .sessionActive = [] { return active; } };
+	active = false;
+	CHECK_FALSE(session.IsEnabled());
+	active = true;
+	CHECK(session.IsEnabled());
 }

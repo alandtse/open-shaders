@@ -277,9 +277,9 @@ void TruePBR::DrawSettings()
 			}
 			if (wasEdited) {
 				std::lock_guard lock(BSLightingShaderMaterialPBR::AllMutex);
-				for (auto& [material, extensions] : BSLightingShaderMaterialPBR::All) {
-					if (extensions.textureSetData == selectedPbrTextureSet) {
-						material->ApplyTextureSetData(*extensions.textureSetData);
+				for (auto* material : BSLightingShaderMaterialPBR::All) {
+					if (material->extensions.textureSetData == selectedPbrTextureSet) {
+						material->ApplyTextureSetData(*selectedPbrTextureSet);
 					}
 				}
 				std::lock_guard landscapeLock(BSLightingShaderMaterialPBRLandscape::AllMutex);
@@ -393,9 +393,9 @@ void TruePBR::DrawSettings()
 			}
 			if (wasEdited) {
 				std::lock_guard lock(BSLightingShaderMaterialPBR::AllMutex);
-				for (auto& [material, extensions] : BSLightingShaderMaterialPBR::All) {
-					if (extensions.materialObjectData == selectedPbrMaterialObject) {
-						material->ApplyMaterialObjectData(*extensions.materialObjectData);
+				for (auto* material : BSLightingShaderMaterialPBR::All) {
+					if (material->extensions.materialObjectData == selectedPbrMaterialObject) {
+						material->ApplyMaterialObjectData(*selectedPbrMaterialObject);
 					}
 				}
 			}
@@ -569,9 +569,9 @@ void TruePBR::ReloadTextureSetData()
 		} }, enableVerboseJsonLogging);
 
 	std::lock_guard lock(BSLightingShaderMaterialPBR::AllMutex);
-	for (const auto& [material, extensions] : BSLightingShaderMaterialPBR::All) {
-		if (extensions.textureSetData != nullptr) {
-			material->ApplyTextureSetData(*extensions.textureSetData);
+	for (auto* material : BSLightingShaderMaterialPBR::All) {
+		if (material->extensions.textureSetData != nullptr) {
+			material->ApplyTextureSetData(*material->extensions.textureSetData);
 		}
 	}
 	std::lock_guard landscapeLock(BSLightingShaderMaterialPBRLandscape::AllMutex);
@@ -1904,7 +1904,7 @@ struct TESBoundObject_Clone3D
 							shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kVertexLighting) &&
 							IsMaterialOfType<BSLightingShaderMaterialPBR>(shaderProperty->material)) {
 							if (auto* material = static_cast<BSLightingShaderMaterialPBR*>(shaderProperty->material)) {
-								auto& ext = BSLightingShaderMaterialPBR::GetExtensions(material);
+								const auto ext = BSLightingShaderMaterialPBR::GetExtensions(material);
 								const auto prevOwnerRefID = ext.lastOwnerRefFormID;
 
 								// Fork-before-write: if this material instance is already owned
@@ -1928,18 +1928,19 @@ struct TESBoundObject_Clone3D
 										srcMaterial.CopyMembers(material);
 										shaderProperty->SetMaterial(&srcMaterial, true);
 									}
-									targetMat = static_cast<BSLightingShaderMaterialPBR*>(shaderProperty->material);
-									if (!targetMat) {
+									if (!IsMaterialOfType<BSLightingShaderMaterialPBR>(shaderProperty->material)) {
 										logger::warn("[TruePBR] failed to clone PBR material for ref {:08X}; skipping to avoid contamination", ref->GetFormID());
 										return RE::BSVisit::BSVisitControl::kContinue;
 									}
+									targetMat = static_cast<BSLightingShaderMaterialPBR*>(shaderProperty->material);
 								}
 
-								targetMat->ApplyMaterialObjectData(*pbrData);
 								std::lock_guard extLock(BSLightingShaderMaterialPBR::AllMutex);
-								auto& targetExt = BSLightingShaderMaterialPBR::GetExtensions(targetMat);
+								targetMat->ApplyMaterialObjectData(*pbrData);
+								auto targetExt = targetMat->extensions;
 								targetExt.materialObjectData = pbrData;
 								targetExt.lastOwnerRefFormID = ref->GetFormID();
+								targetMat->SetExtensions(targetExt);
 							}
 						}
 					}

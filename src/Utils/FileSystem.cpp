@@ -78,7 +78,7 @@ namespace Util
 
 		std::filesystem::path GetImGuiIniPath()
 		{
-			return GetDataPath() / "SKSE" / "Plugins" / "CommunityShaders_ImGui.ini";
+			return GetDataPath() / "SKSE" / "Plugins" / "OpenShaders_ImGui.ini";
 		}
 
 		std::filesystem::path GetInterfacePath()
@@ -439,6 +439,16 @@ namespace Util
 			return stl::utf16_to_utf8(path.native()).value_or("<unprintable path>");
 		}
 
+		bool FitsAnsi(const std::filesystem::path& path) noexcept
+		{
+			try {
+				static_cast<void>(path.string());
+				return true;
+			} catch (const std::exception&) {
+				return false;
+			}
+		}
+
 		std::filesystem::path FromUtf8(std::string_view utf8)
 		{
 			if (utf8.empty())
@@ -468,15 +478,19 @@ namespace Util
 		{
 			std::error_code error;
 			const bool exists = std::filesystem::exists(path, error);
+			auto source = path;
+			if (!exists && !error) {
+				source = path.parent_path() / "CommunityShaders_ImGui.ini";
+				if (!std::filesystem::exists(source, error) && !error)
+					return ImGuiLayout::kVersion;
+			}
 			if (error) {
-				logger::warn("Could not inspect ImGui layout '{}': {}", PathHelpers::ToUtf8(path), error.message());
+				logger::warn("Could not inspect ImGui layout '{}': {}", PathHelpers::ToUtf8(source), error.message());
 				return std::nullopt;
 			}
-			if (!exists)
-				return ImGuiLayout::kVersion;
-			const auto resolvedPath = ResolveExistingFile(path);
+			const auto resolvedPath = ResolveExistingFile(source);
 			if (resolvedPath.empty()) {
-				logger::warn("Could not resolve ImGui layout '{}'", PathHelpers::ToUtf8(path));
+				logger::warn("Could not resolve ImGui layout '{}'", PathHelpers::ToUtf8(source));
 				return std::nullopt;
 			}
 			std::ifstream file(resolvedPath, std::ios::binary);
@@ -491,6 +505,11 @@ namespace Util
 			}
 			file.close();
 			const auto migration = ImGuiLayout::Prepare(contents);
+			if (!exists) {
+				if (!WriteFileAtomically(path, migration.changed ? migration.contents : contents, "ImGui layout"))
+					return std::nullopt;
+				return migration.version;
+			}
 			if (!migration.changed)
 				return migration.version;
 
@@ -508,10 +527,11 @@ namespace Util
 			return migration.version;
 		}
 
-		DeletionResult SafeDelete(const std::string& path, const std::string& description)
+		DeletionResult SafeDelete(const std::filesystem::path& path, const std::string& description)
 		{
 			DeletionResult result;
-			result.deletedDescription = description + ": " + path;
+			const auto pathText = Util::PathHelpers::ToUtf8(path);
+			result.deletedDescription = description + ": " + pathText;
 
 			if (path.empty() || !std::filesystem::exists(path)) {
 				result.success = true;  // Consider non-existent files as successfully "deleted"
@@ -525,11 +545,11 @@ namespace Util
 					std::filesystem::remove(path);
 				}
 				result.success = true;
-				logger::info("Deleted {}: {}", description, path);
+				logger::info("Deleted {}: {}", description, pathText);
 			} catch (const std::filesystem::filesystem_error& e) {
 				result.success = false;
 				result.errorMessage = e.what();
-				logger::error("Failed to delete {}: {} - {}", description, path, e.what());
+				logger::error("Failed to delete {}: {} - {}", description, pathText, e.what());
 			}
 
 			return result;

@@ -53,6 +53,8 @@ namespace Util::Settings
 	void EraseMetadataKeys(json& settings);
 	/** @brief Merges objects recursively, replacing values whose shape changes. */
 	void MergeSettings(json& target, const json& overlay);
+	/** @brief Repeats on the target every change and removal that turned one settings snapshot into another. */
+	void ApplyEdits(json& target, const json& before, const json& after);
 	/** @brief Validates a known setting's JSON type and numeric range. */
 	bool IsCompatibleSettingValue(const json& known, const json& value);
 	/** @brief Selects schema fields for an incoming document, using declared entry types for named maps. */

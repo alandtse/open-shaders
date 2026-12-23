@@ -12,3 +12,8 @@ const char* I18n::Get(std::string_view, const char* defaultText) const
 {
 	return defaultText ? defaultText : "";
 }
+
+std::string I18n::Format(std::string_view, const std::unordered_map<std::string, std::string>&, const char* defaultText) const
+{
+	return defaultText ? defaultText : "";
+}

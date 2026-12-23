@@ -474,6 +474,17 @@ SceneWidgetInterceptor::Scope::Scope(const Context& context) :
 	armed = installed && context.feature != nullptr;
 }
 
+SceneWidgetInterceptor::SuspendScope::SuspendScope() :
+	previous(insideInterceptedCall)
+{
+	insideInterceptedCall = true;
+}
+
+SceneWidgetInterceptor::SuspendScope::~SuspendScope()
+{
+	insideInterceptedCall = previous;
+}
+
 SceneWidgetInterceptor::Scope::~Scope()
 {
 	try {

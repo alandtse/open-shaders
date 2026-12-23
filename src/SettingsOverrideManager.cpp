@@ -22,11 +22,11 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 	auto overridesDir = GetOverridesDirectory();
 
 	if (!std::filesystem::exists(overridesDir)) {
-		logger::info("Overrides directory does not exist: {}", overridesDir.string());
+		logger::info("Overrides directory does not exist: {}", Util::PathHelpers::ToUtf8(overridesDir));
 		return 0;
 	}
 
-	logger::info("Discovering override files in: {}", overridesDir.string());
+	logger::info("Discovering override files in: {}", Util::PathHelpers::ToUtf8(overridesDir));
 
 	size_t filesProcessed = 0;
 	size_t filesLoaded = 0;
@@ -47,7 +47,7 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 			}
 
 			// Check filename length to prevent overly long names
-			std::string filename = entry.path().filename().string();
+			std::string filename = Util::PathHelpers::ToUtf8(entry.path().filename());
 			if (filename.length() > MAX_STRING_LENGTH) {
 				logger::info("Skipping override file with overly long name: {}", filename.substr(0, 50) + "...");
 				continue;
@@ -62,19 +62,19 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 			std::error_code ec;
 			auto fileSize = std::filesystem::file_size(entry.path(), ec);
 			if (ec) {
-				logger::info("Could not get size of override file, skipping: {}", entry.path().string());
+				logger::info("Could not get size of override file, skipping: {}", Util::PathHelpers::ToUtf8(entry.path()));
 				continue;
 			}
 
 			// Skip empty files or overly large files
 			if (fileSize == 0) {
-				logger::info("Skipping empty override file: {}", entry.path().string());
+				logger::info("Skipping empty override file: {}", Util::PathHelpers::ToUtf8(entry.path()));
 				continue;
 			}
 
 			constexpr size_t MAX_OVERRIDE_FILE_SIZE = 1024 * 1024;  // 1MB
 			if (fileSize > MAX_OVERRIDE_FILE_SIZE) {
-				logger::info("Skipping overly large override file ({}KB): {}", fileSize / 1024, entry.path().string());
+				logger::info("Skipping overly large override file ({}KB): {}", fileSize / 1024, Util::PathHelpers::ToUtf8(entry.path()));
 				continue;
 			}
 
@@ -87,7 +87,7 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 									return feature->UsesMainSettings() && feature->GetName() == key;
 								}))
 								continue;
-							ReportOverrideFailure(overrideInfo->modName, "", T("menu.presets.legacy_unsupported_global", "Only feature settings and Disable at Boot can be imported as Base Settings. Other global values remain in the original legacy file."));
+							ReportOverrideFailure(entry.path(), overrideInfo->modName, "", T("menu.presets.legacy_unsupported_global", "Only feature settings and Disable at Boot can be imported as Base Settings. Other global values remain in the original legacy file."));
 							break;
 						}
 					}
@@ -101,16 +101,16 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 					// LoadOverrideFile returned nullptr, parse filename to report error
 					auto [modName, featureName] = ParseOverrideFilename(Util::PathHelpers::ToUtf8(entry.path().filename()));
 					if (!modName.empty()) {
-						ReportOverrideFailure(modName, featureName, "File could not be loaded or parsed");
+						ReportOverrideFailure(entry.path(), modName, featureName, "File could not be loaded or parsed");
 					}
 				}
 			} catch (const std::exception& e) {
-				logger::info("Error loading override file {}: {}", entry.path().string(), e.what());
+				logger::info("Error loading override file {}: {}", Util::PathHelpers::ToUtf8(entry.path()), e.what());
 
 				// Report to Feature Issues
 				auto [modName, featureName] = ParseOverrideFilename(Util::PathHelpers::ToUtf8(entry.path().filename()));
 				if (!modName.empty()) {
-					ReportOverrideFailure(modName, featureName, e.what());
+					ReportOverrideFailure(entry.path(), modName, featureName, e.what());
 				}
 				continue;
 			}
@@ -138,20 +138,20 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 		std::error_code ec;
 		auto fileSize = std::filesystem::file_size(filePath, ec);
 		if (ec) {
-			logger::info("Could not get file size for override file: {}", filePath.string());
+			logger::info("Could not get file size for override file: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
 		// Limit file size to 1MB to prevent abuse
 		constexpr size_t MAX_OVERRIDE_FILE_SIZE = 1024 * 1024;
 		if (fileSize > MAX_OVERRIDE_FILE_SIZE) {
-			logger::info("Override file too large ({}KB, max 1MB): {}", fileSize / 1024, filePath.string());
+			logger::info("Override file too large ({}KB, max 1MB): {}", fileSize / 1024, Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
 		std::ifstream file(filePath);
 		if (!file.is_open()) {
-			logger::info("Could not open override file: {}", filePath.string());
+			logger::info("Could not open override file: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
@@ -163,7 +163,7 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 
 		// Validate file content is not empty
 		if (fileContent.empty()) {
-			logger::info("Override file is empty: {}", filePath.string());
+			logger::info("Override file is empty: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
@@ -173,21 +173,21 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 			overrideJson = json::parse(fileContent);
 		} catch (const json::parse_error& e) {
 			logger::info("JSON parse error in override file {}: {} at byte {}",
-				filePath.string(), e.what(), e.byte);
+				Util::PathHelpers::ToUtf8(filePath), e.what(), e.byte);
 			return nullptr;
 		} catch (const json::exception& e) {
-			logger::info("JSON error in override file {}: {}", filePath.string(), e.what());
+			logger::info("JSON error in override file {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
 			return nullptr;
 		}
 
 		// Validate override format and data types
-		if (!ValidateOverrideFormat(overrideJson, filePath.string())) {
-			logger::info("Invalid override file format: {}", filePath.string());
+		if (!ValidateOverrideFormat(overrideJson, Util::PathHelpers::ToUtf8(filePath))) {
+			logger::info("Invalid override file format: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
-		if (!ValidateJsonDataTypes(overrideJson, "", filePath.string())) {
-			logger::info("Invalid data types in override file: {}", filePath.string());
+		if (!ValidateJsonDataTypes(overrideJson, "", Util::PathHelpers::ToUtf8(filePath))) {
+			logger::info("Invalid data types in override file: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
@@ -197,12 +197,12 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 
 		// Validate mod name and feature name
 		if (modName.empty() || modName.length() > MAX_STRING_LENGTH) {
-			logger::info("Invalid mod name in override file: {}", filePath.string());
+			logger::info("Invalid mod name in override file: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
 		if (!featureName.empty() && featureName.length() > MAX_STRING_LENGTH) {
-			logger::info("Invalid feature name in override file: {}", filePath.string());
+			logger::info("Invalid feature name in override file: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
@@ -221,7 +221,7 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 					if (version.length() <= MAX_STRING_LENGTH) {
 						overrideInfo->version = version;
 					} else {
-						logger::info("Version string too long in override file: {}", filePath.string());
+						logger::info("Version string too long in override file: {}", Util::PathHelpers::ToUtf8(filePath));
 					}
 				}
 
@@ -230,7 +230,7 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 					if (description.length() <= MAX_STRING_LENGTH) {
 						overrideInfo->description = description;
 					} else {
-						logger::info("Description string too long in override file: {}", filePath.string());
+						logger::info("Description string too long in override file: {}", Util::PathHelpers::ToUtf8(filePath));
 					}
 				}
 
@@ -238,7 +238,7 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 					overrideInfo->enabled = metadata["enabled"];
 				}
 			} catch (const json::exception& e) {
-				logger::info("Error parsing metadata in override file {}: {}", filePath.string(), e.what());
+				logger::info("Error parsing metadata in override file {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
 				// Continue without metadata if it's malformed
 			}
 		}
@@ -252,10 +252,10 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 		return overrideInfo;
 
 	} catch (const std::filesystem::filesystem_error& e) {
-		logger::info("Filesystem error loading override file {}: {}", filePath.string(), e.what());
+		logger::info("Filesystem error loading override file {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
 		return nullptr;
 	} catch (const std::exception& e) {
-		logger::info("Unexpected error loading override file {}: {}", filePath.string(), e.what());
+		logger::info("Unexpected error loading override file {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
 		return nullptr;
 	}
 }
@@ -555,25 +555,20 @@ json SettingsOverrideManager::SanitizeJsonData(const json& jsonData)
 	}
 }
 
-void SettingsOverrideManager::ReportOverrideFailure(const std::string& modName, const std::string& featureName, const std::string& errorMessage)
+void SettingsOverrideManager::ReportOverrideFailure(const std::filesystem::path& filePath, const std::string& modName, const std::string& featureName, const std::string& errorMessage)
 {
 	// Create a feature file info for the override failure
 	FeatureIssues::FeatureFileInfo fileInfo;
 	fileInfo.featureName = featureName.empty() ? "Global" : featureName;
 
-	// Try to find the override file path for better error reporting
-	std::string filename = modName + "_" + (featureName.empty() ? "Global" : featureName) + ".json";
-	auto overridesDir = GetOverridesDirectory();
-	auto filePath = overridesDir / filename;
-
 	if (std::filesystem::exists(filePath)) {
 		fileInfo.hasINI = true;  // Using hasINI to indicate file exists (even though it's JSON)
-		fileInfo.iniPath = filePath.string();
+		fileInfo.iniPath = Util::PathHelpers::ToUtf8(filePath);
 
 		try {
 			auto timestamp = std::filesystem::last_write_time(filePath);
 			fileInfo.latestTimestamp = timestamp;
-			fileInfo.latestTimestampFile = filePath.string();
+			fileInfo.latestTimestampFile = Util::PathHelpers::ToUtf8(filePath);
 
 			// Format timestamp for display
 			auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(

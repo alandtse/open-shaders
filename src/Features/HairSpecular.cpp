@@ -133,7 +133,7 @@ void HairSpecular::SetupResources()
 			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
 			.Texture2D = {
 				.MostDetailedMip = 0,
-				.MipLevels = 10 }
+				.MipLevels = texTangentShift->desc.MipLevels }
 		};
 		texTangentShift->CreateSRV(srvDesc);
 	}

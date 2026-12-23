@@ -1342,6 +1342,8 @@ PS_OUTPUT main(PS_INPUT input)
 	float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, float3(0, 0, 1), Skylighting::GetFadeOutFactor(input.WPosition.xyz));
 
 	wetnessOcclusion = inWorld ? pow(saturate(skylighting), 2) : 0;
+#			else
+	float skylightingDiffuse = 1.0;
 #			endif
 
 #			if defined(SKYLIGHTING)
@@ -1445,10 +1447,11 @@ PS_OUTPUT main(PS_INPUT input)
 	uint lightCount = 0;
 
 	uint clusterIndex = 0;
-	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex)) {
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
-		uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
-
+	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WPosition.xyz, eyeIndex, clusterIndex)) {
+		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+		lightCount = clusterGrid.lightCount;
+		uint lightOffset = clusterGrid.offset;
+#					if !defined(NATIVE_LLF)
 		// Shadow-sampling setup shared by every light this pixel considers below, matching
 		// RunGrass.hlsl's clustered-light shadow pattern.
 		float screenNoise = Random::InterleavedGradientNoise(Stereo::EyeStableNoiseCoord(input.HPosition.xy, SharedData::BufferDim.xy), SharedData::FrameCount);
@@ -1467,11 +1470,12 @@ PS_OUTPUT main(PS_INPUT input)
 			contactShadowFade = LightLimitFix::GetContactShadowDistanceFade(viewPosition.z);
 			contactShadowSteps = contactShadowFade > 0.0 ? SharedData::lightLimitFixSettings.ContactShadowMaxSteps : 0;
 		}
+#					endif
 
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
-			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + i];
-			LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
+			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
+			LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 			if (LightLimitFix::IsLightIgnored(light) || (light.lightFlags & LightLimitFix::LightFlags::NoWater)) {
 				continue;
 			}
@@ -1479,7 +1483,7 @@ PS_OUTPUT main(PS_INPUT input)
 			float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WPosition.xyz;
 			float lightDist = length(lightDirection);
 
-			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
+			float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 
 			float3 normalizedLightDirection = normalize(lightDirection);
 
@@ -1489,6 +1493,7 @@ PS_OUTPUT main(PS_INPUT input)
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 			float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * (FresnelRI.z > 0.0 ? pow(HdotN, FresnelRI.z) : 1.0) * light.fade * intensityMultiplier;
 
+#					if !defined(NATIVE_LLF)
 			// Water lights only with its narrow specular lobe, which a lamp's reflection fills on a few pixels: shadows
 			// are only read where the lobe adds something.
 			const bool lobeVisible = max(lightColor.x, max(lightColor.y, lightColor.z)) > 1e-4;
@@ -1518,6 +1523,9 @@ PS_OUTPUT main(PS_INPUT input)
 			}
 
 			specularLighting += lightColor * lightShadow;
+#					else
+			specularLighting += lightColor;
+#					endif
 		}
 	}
 	specularColor += specularLighting * 3;
@@ -1526,7 +1534,7 @@ PS_OUTPUT main(PS_INPUT input)
 #				if defined(UNDERWATER)
 	float3 finalSpecularColor = lerp(Color::Water(ShallowColor.xyz), specularColor, 0.5);
 #					if defined(PHYSICAL_BLOOD)
-	diffuseColor = ApplyPhysicalBloodWaterTint(diffuseColor, input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	diffuseColor = ApplyPhysicalBloodWaterTint(diffuseColor, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 #					endif
 	float3 finalColor = saturate(1 - length(input.WPosition.xyz) * 0.002) * ((1 - fresnel) * (diffuseColor - finalSpecularColor)) + finalSpecularColor;
 	// Add ripple and splash color effects for underwater
@@ -1561,7 +1569,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
 #						if defined(PHYSICAL_BLOOD)
-	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 #						endif
 
 #						if defined(PHYSICAL_SKY)
@@ -1711,7 +1719,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 finalColor = lerp(refractionColor, finalColorPreFog, waterOpacity);
 #						if defined(PHYSICAL_BLOOD)
-	float4 bloodTint = GetPhysicalBloodWaterTint(input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	float4 bloodTint = GetPhysicalBloodWaterTint(input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 	// Fog is affine, so tint the whole result; shallow refraction would otherwise erase small deposits:
 	// F(blood) = F(surface) + transmission * (blood - surface).
 	float3 foggedBloodColor = finalColorPreFog + surfaceTransmission * (bloodTint.rgb - unfoggedSurfaceColor);

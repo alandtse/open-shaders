@@ -9,6 +9,7 @@
 #include "IconsFontAwesome5.h"
 #include "IconsGameIcons.h"
 #include "IconsTabler.h"
+#include "Utils/PathKey.h"
 
 #include <algorithm>
 #include <array>
@@ -155,12 +156,12 @@ namespace
 		config.PixelSnapH = true;
 
 		if (std::filesystem::exists(iconPath)) {
-			if (ImFont* font = atlas->AddFontFromFileTTF(iconPath.string().c_str(), fontSize, &config, glyphRanges)) {
+			if (ImFont* font = atlas->AddFontFromFileTTF(Util::PathHelpers::ToUtf8(iconPath).c_str(), fontSize, &config, glyphRanges)) {
 				return font;
 			}
 		}
 
-		logger::warn("Failed to load {} icons from {}", label, iconPath.string());
+		logger::warn("Failed to load {} icons from {}", label, Util::PathHelpers::ToUtf8(iconPath));
 		return nullptr;
 	}
 
@@ -200,10 +201,10 @@ namespace
 			if (style->file == atlas.cachedFontFilesByRole[bodyIndex])
 				return bodyFont;
 			const auto fontsRoot = Util::PathHelpers::GetFontsPath();
-			const auto fontPath = fontsRoot / style->file;
+			const auto fontPath = fontsRoot / Util::PathHelpers::FromUtf8(style->file);
 			if (!Util::IsPathWithinDirectory(fontsRoot, fontPath) || !std::filesystem::exists(fontPath))
 				continue;
-			if (auto* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(fontPath.string().c_str(), atlas.cachedFontPixelSizesByRole[bodyIndex], &config))
+			if (auto* font = ImGui::GetIO().Fonts->AddFontFromFileTTF(Util::PathHelpers::ToUtf8(fontPath).c_str(), atlas.cachedFontPixelSizesByRole[bodyIndex], &config))
 				return font;
 		}
 		return bodyFont;
@@ -358,9 +359,9 @@ ImFont* ThemeManager::LoadStandaloneFont(const Menu& menu)
 
 	ImFont* font = nullptr;
 	auto fontsRoot = Util::PathHelpers::GetFontsPath();
-	auto fontPath = fontsRoot / effective.File;
+	auto fontPath = fontsRoot / Util::PathHelpers::FromUtf8(effective.File);
 	if (Util::IsPathWithinDirectory(fontsRoot, fontPath) && std::filesystem::exists(fontPath))
-		font = io.Fonts->AddFontFromFileTTF(fontPath.string().c_str(), roundedSize, &font_config);
+		font = io.Fonts->AddFontFromFileTTF(Util::PathHelpers::ToUtf8(fontPath).c_str(), roundedSize, &font_config);
 	if (!font)
 		font = io.Fonts->AddFontDefault();
 
@@ -460,14 +461,14 @@ bool ThemeManager::ReloadFont(const Menu& menu, float& cachedFontSize)
 
 		ImFont* loadedFont = nullptr;
 		if (!effective.File.empty()) {
-			auto fontPath = fontsRoot / effective.File;
+			auto fontPath = fontsRoot / Util::PathHelpers::FromUtf8(effective.File);
 
 			// Security: Validate font path stays within fonts directory
 			if (!Util::IsPathWithinDirectory(fontsRoot, fontPath)) {
 				logger::error("Security: Font path traversal attempt for role '{}': {}",
 					Menu::GetFontRoleKey(role), effective.File);
 				effective = Menu::GetDefaultFontRole(role);
-				fontPath = fontsRoot / effective.File;
+				fontPath = fontsRoot / Util::PathHelpers::FromUtf8(effective.File);
 			}
 
 			if (std::filesystem::exists(fontPath)) {
@@ -477,7 +478,7 @@ bool ThemeManager::ReloadFont(const Menu& menu, float& cachedFontSize)
 					loadedFont = cached->second;
 				} else {
 					ImFontConfig cfg = font_config;
-					auto* font = io.Fonts->AddFontFromFileTTF(fontPath.string().c_str(), roundedSize, &cfg);
+					auto* font = io.Fonts->AddFontFromFileTTF(Util::PathHelpers::ToUtf8(fontPath).c_str(), roundedSize, &cfg);
 					if (font) {
 						atlasCache.emplace(cacheKey, font);
 						loadedFont = font;
@@ -507,7 +508,7 @@ bool ThemeManager::ReloadFont(const Menu& menu, float& cachedFontSize)
 		if (std::filesystem::exists(defaultPath)) {
 			std::string cacheKey = std::format("{}|{}", defaults.File, static_cast<int>(roundedBodySize));
 			ImFontConfig cfg = font_config;
-			bodyFont = io.Fonts->AddFontFromFileTTF(defaultPath.string().c_str(), roundedBodySize, &cfg);
+			bodyFont = io.Fonts->AddFontFromFileTTF(Util::PathHelpers::ToUtf8(defaultPath).c_str(), roundedBodySize, &cfg);
 			if (bodyFont) {
 				atlasCache.emplace(cacheKey, bodyFont);
 			}
@@ -640,7 +641,7 @@ bool ThemeManager::ReloadFont(const Menu& menu, float& cachedFontSize)
 						roleFile = Menu::GetDefaultFontRole(role).File;
 					}
 
-					auto fontPath = fontsRoot / roleFile;
+					auto fontPath = fontsRoot / Util::PathHelpers::FromUtf8(roleFile);
 					std::string cacheKey = std::format("{}|{}", roleFile, static_cast<int>(roleSize));
 
 					auto cached = cjkAtlasCache.find(cacheKey);
@@ -652,7 +653,7 @@ bool ThemeManager::ReloadFont(const Menu& menu, float& cachedFontSize)
 					ImFontConfig baseCfg = font_config;
 					ImFont* baseFont = nullptr;
 					if (std::filesystem::exists(fontPath)) {
-						baseFont = io.Fonts->AddFontFromFileTTF(fontPath.string().c_str(), roleSize, &baseCfg);
+						baseFont = io.Fonts->AddFontFromFileTTF(Util::PathHelpers::ToUtf8(fontPath).c_str(), roleSize, &baseCfg);
 					}
 
 					if (!baseFont) {

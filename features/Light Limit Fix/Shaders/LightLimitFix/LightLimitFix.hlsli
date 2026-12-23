@@ -28,9 +28,72 @@ namespace LightLimitFix
 	};
 
 	StructuredBuffer<Light> lights : register(t35);
-	StructuredBuffer<uint> lightList : register(t36);       //MAX_CLUSTER_LIGHTS * 16^3
-	StructuredBuffer<LightGrid> lightGrid : register(t37);  //16^3
 
+	// Native records are persistent absolute-world emitters. Rebase at the
+	// consuming camera, not at the asynchronous observation's camera.
+	// Strict geometry and baseline clustered records retain their existing ABI.
+	Light LoadClusterLight(uint index, uint eyeIndex)
+	{
+		Light light = lights[index];
+#if defined(NATIVE_LLF)
+		light.positionWS[eyeIndex].xyz -= FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+#endif
+		return light;
+	}
+#if defined(NATIVE_LLF)
+#	include "Common/NativeClusterLayout.hlsli"
+	Texture2D<uint> nativeClusterWords : register(t36);
+	StructuredBuffer<uint4> nativeClusterMetadata : register(t37);
+
+	LightGrid GetLightGrid(uint cluster)
+	{
+		if (cluster == kNativeUnculledCluster) {
+			LightGrid unculled = { kNativeUnculledOffset, SharedData::lightLimitFixSettings.ClusteredLightCount, 0, 0 };
+			return unculled;
+		}
+		const uint offset = NativeClusterOffset(cluster);
+		const uint directOffset = nativeClusterMetadata[0].w + cluster * nativeClusterMetadata[1].w;
+		LightGrid grid = { directOffset * 2u, nativeClusterWords.Load(int3(NativeClusterTexel(offset), 0)), 0, 0 };
+		return grid;
+	}
+
+	uint GetLightIndex(uint index)
+	{
+		if (index & kNativeUnculledOffset)
+			return index & ~kNativeUnculledOffset;
+		const uint pair = nativeClusterWords.Load(int3(NativeClusterTexel(index >> 1u), 0));
+		return (pair >> ((index & 1u) * 16u)) & 0xffffu;
+	}
+#else
+	StructuredBuffer<uint> lightList : register(t36);
+	StructuredBuffer<LightGrid> lightGrid : register(t37);
+
+	LightGrid GetLightGrid(uint cluster) { return lightGrid[cluster]; }
+	uint GetLightIndex(uint index) { return lightList[index]; }
+#endif
+
+#if defined(NATIVE_LLF)
+	bool GetWorldClusterIndex(float3 world, inout uint clusterIndex)
+	{
+		if (!SharedData::lightLimitFixSettings.ClusteredLightCount)
+			return false;
+		// Exact full inventory on cold start or a changed light envelope. This
+		// never samples unfinished storage or loses lights waiting for DX12.
+		if (!SharedData::lightLimitFixSettings.ClusterSize.x) {
+			clusterIndex = kNativeUnculledCluster;
+			return true;
+		}
+		const float3 origin = asfloat(nativeClusterMetadata[0].xyz);
+		const float3 inverseCell = asfloat(nativeClusterMetadata[1].xyz);
+		const uint3 size = nativeClusterMetadata[2].xyz;
+		const float3 tile = floor((world - origin) * inverseCell);
+		if (!all(isfinite(tile)) || any(tile < 0.0) || any(tile >= float3(size)))
+			return false;
+		const uint3 index = uint3(tile);
+		clusterIndex = index.x + size.x * (index.y + size.y * index.z);
+		return true;
+	}
+#else
 	bool GetClusterIndex(in float2 uv, in float z, inout uint clusterIndex)
 	{
 		bool found = false;
@@ -54,11 +117,39 @@ namespace LightLimitFix
 		}
 		return found;
 	}
+#endif
 
-#include "LightLimitFix/ContactShadows.hlsli"
+	// Native callers already have the actual receiver position. Baseline
+	// permutations retain their original screen/depth cluster lookup.
+	bool GetClusterIndex(float2 uv, float z, float3 relativePosition, uint eyeIndex, inout uint clusterIndex)
+	{
+#if defined(NATIVE_LLF)
+		return GetWorldClusterIndex(relativePosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, clusterIndex);
+#else
+		return GetClusterIndex(uv, z, clusterIndex);
+#endif
+	}
+
+#if !defined(NATIVE_LLF)
+#	include "LightLimitFix/ContactShadows.hlsli"
+#endif
+
+	// Grass, particles and fog have no geometry room binding, so a previous draw's room cannot establish membership.
+	bool IsLightIgnoredWithoutRoom(Light light)
+	{
+#if defined(NATIVE_LLF)
+		return (light.lightFlags & LightFlags::PortalStrict) != 0u;
+#else
+		return false;
+#endif
+	}
 
 	bool IsLightIgnored(Light light)
 	{
+#if defined(NATIVE_LLF)
+		if (RoomIndex < 0)
+			return IsLightIgnoredWithoutRoom(light);
+#endif
 		bool lightIgnored = false;
 		if ((light.lightFlags & LightFlags::PortalStrict) && RoomIndex >= 0) {
 			lightIgnored = true;

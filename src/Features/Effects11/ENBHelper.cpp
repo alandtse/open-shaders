@@ -67,7 +67,7 @@ namespace ENBHelper
 
 		if (const auto* calendar = globals::game::calendar) {
 			cachedTime.gameHour = calendar->GetHour();
-			cachedTime.dayOfYear = calendar->GetDay() + (calendar->GetMonth() - 1) * 30.0f;
+			cachedTime.dayOfYear = calendar->GetDay() + calendar->GetMonth() * 30.0f;
 		} else {
 			cachedTime.gameHour = 12.0f;
 			cachedTime.dayOfYear = 0.0f;

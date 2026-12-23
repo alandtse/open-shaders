@@ -243,12 +243,17 @@ void PaletteWindow::Load()
 		}
 	}
 
+	// Saved times count from the start of an earlier session; shift them so colors used in this one sort first.
+	float newestTime = 0.0f;
+	for (const auto& e : editorWindow->settings.paletteColors)
+		newestTime = std::max(newestTime, e.lastUsedTime);
+
 	colorEntries.clear();
 	for (const auto& e : editorWindow->settings.paletteColors) {
 		ColorEntry entry;
 		entry.color = float3{ e.r, e.g, e.b };
 		entry.useCount = e.useCount;
-		entry.lastUsedTime = e.lastUsedTime;
+		entry.lastUsedTime = e.lastUsedTime - newestTime;
 		colorEntries.push_back(entry);
 	}
 }

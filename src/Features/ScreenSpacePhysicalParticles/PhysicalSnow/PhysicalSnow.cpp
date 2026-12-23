@@ -64,7 +64,16 @@ public:
 	explicit Renderer(PhysicalSnow& a_owner) noexcept :
 		owner(a_owner) {}
 
-	void SetupResources() override { owner.SetupGraphicsResources(); }
+	void SetupResources() override
+	{
+		// The runtime is shared, so an exception here would take blood and leaves down with the snow.
+		try {
+			owner.SetupGraphicsResources();
+		} catch (const std::exception& error) {
+			owner.setupFailed = true;
+			logger::error("[PhysicalSnow] Renderer setup failed: {}", error.what());
+		}
+	}
 	void Reset() override { owner.ResetClientState(); }
 	void ClearShaderCache() override
 	{

@@ -199,7 +199,7 @@ size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& fea
 	return appliedCount;
 }
 
-json BaselineManager::BuildCustomizationSources()
+json BaselineManager::BuildCustomizationSources(const json& previous, json* active)
 {
 	json sources = json::object();
 	const auto& catalog = UnifiedPresetCatalog::GetSingleton();
@@ -221,6 +221,8 @@ json BaselineManager::BuildCustomizationSources()
 		if (!pack.valid)
 			continue;
 		std::vector<BaselineFile> suppliers;
+		std::vector<std::string> unreadable;
+		bool targetUnreadable = false;
 		if (pack.source == UnifiedPresetCatalog::SourceKind::LegacyBaseline) {
 			for (const auto& legacy : SettingsOverrideManager::GetSingleton()->GetBaselinePacks())
 				if (legacy.id == pack.id)
@@ -231,33 +233,50 @@ json BaselineManager::BuildCustomizationSources()
 			for (const auto& root : roots) {
 				const auto directory = root / "Baseline";
 				std::error_code error;
-				if (!std::filesystem::exists(directory, error)) {
-					if (error)
-						throw std::runtime_error("Could not inspect installed Base Settings suppliers");
+				if (!std::filesystem::exists(directory, error) && !error)
 					continue;
-				}
 				std::vector<std::filesystem::path> paths;
-				for (const auto& entry : std::filesystem::directory_iterator(directory))
-					if (entry.is_regular_file() && Feature::IsFeatureKnown(ParseBaselineFeatureName(entry.path())))
-						paths.push_back(entry.path());
+				for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
+					std::error_code typeError;
+					if ((it->is_regular_file(typeError) || typeError) && it->path().extension() == ".json" && Feature::IsFeatureKnown(ParseBaselineFeatureName(it->path())))
+						paths.push_back(it->path());
+				}
+				if (error) {
+					logger::warn("Could not read Baseline directory {}: {}", Util::PathHelpers::ToUtf8(directory), error.message());
+					for (auto* feature : Feature::GetFeatureList())
+						unreadable.push_back(feature->GetName());
+				}
 				std::ranges::sort(paths);
 				for (const auto& path : paths) {
 					const auto relative = std::filesystem::path("Baseline") / path.filename();
 					if (PresetState::FindFirstExistingPayload(roots, relative).lexically_normal() != path.lexically_normal())
 						continue;
 					auto file = LoadFile(path, pack.id);
-					if (!file)
-						throw std::runtime_error("Could not read installed Base Settings suppliers");
-					if (file->enabled)
-						suppliers.push_back(std::move(*file));
+					if (file) {
+						if (file->enabled)
+							suppliers.push_back(std::move(*file));
+						continue;
+					}
+					const auto name = ParseBaselineFeatureName(path);
+					if (auto* feature = Feature::FindRegisteredFeatureByShortName(name))
+						unreadable.push_back(feature->GetName());
+					targetUnreadable |= name == BaselineCompatibility::kTargetFeature;
+					if (name == BaselineCompatibility::kSourceFeature)
+						if (auto* feature = Feature::FindRegisteredFeatureByShortName(std::string(BaselineCompatibility::kTargetFeature)))
+							unreadable.push_back(feature->GetName());
 				}
 			}
 		}
 		BaselineCompatibility::ResolvePack(suppliers);
+		// The damaged file may set these itself, so aliases must not replace its recorded values.
+		if (targetUnreadable)
+			std::erase_if(suppliers, [](const auto& file) { return file.featureName == BaselineCompatibility::kTargetFeature; });
 		for (const auto& file : suppliers)
 			add(pack.id, file.featureName, file.values);
 		for (const auto& [name, disabled] : pack.disableAtBoot)
 			BaseSettingsCustomization::AddSource(sources, pack.id, json{ { "Disable at Boot", { { name, disabled } } } });
+		if (!unreadable.empty())
+			BaseSettingsCustomization::KeepSupplier(sources, previous, pack.id, unreadable, std::ranges::contains(catalog.GetBaselinePackIds(), pack.id) ? active : nullptr);
 	}
 	return sources;
 }
