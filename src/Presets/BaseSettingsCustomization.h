@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Presets/PresetState.h"
 #include "Utils/SettingsPatch.h"
 
 #include <algorithm>
@@ -73,7 +74,7 @@ namespace BaseSettingsCustomization
 			if (!active.contains(json::json_pointer(path)))
 				remove(path);
 		// Newly covered values in a shared import still belong to Community Shaders.
-		if (!importing) {
+		if (!importing && !previous.value(PresetState::kImportingKey, false)) {
 			owned.clear();
 			AddSource(owned, "active", active);
 			for (const auto& [path, _] : owned.items()) {

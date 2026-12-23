@@ -706,7 +706,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 	const auto previousFormRoots = catalog.GetActiveFormPackRoots();
 	const bool reloadFormEdits = a_configMode == ConfigMode::USER && (!restoring || FormEditSources::CanChangePacks());
 	auto* overrideManager = SettingsOverrideManager::GetSingleton();
-	const json previousCatalog{ { UnifiedPresetCatalog::kUserSettingsKey, catalog.SerializeActiveState() } };
+	json previousCatalog{ { UnifiedPresetCatalog::kUserSettingsKey, catalog.SerializeActiveState() } };
 	const auto previousFeatureBases = featureSettingsBases;
 	const auto previousUserEdits = userFeatureEdits;
 	const auto previousBootPreferences = userBootPreferences;
@@ -795,6 +795,10 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 		CaptureSavedSettingsFields(userSettings);
 	if (a_configMode == ConfigMode::USER)
 		userSettings["Presets"] = PresetPreferences::Restore(userSettings.value("Presets", json::object()));
+	// Saves after a rolled-back load would otherwise drop the mark that lets the next one resume the import.
+	const auto importMark = json::json_pointer{} / UnifiedPresetCatalog::kUserSettingsKey / PresetState::kBaseSettingsCustomizationsKey / PresetState::kImportingKey;
+	if (userSettings.contains(importMark))
+		previousCatalog[importMark] = true;
 	Feature::MigrateConfigSettings(userSettings);
 	if (const auto boot = userSettings.find("Disable at Boot"); boot != userSettings.end())
 		*boot = PresetState::NormalizeBootPreferences(*boot, defaultSettingsBaseline["Disable at Boot"],

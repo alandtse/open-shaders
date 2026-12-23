@@ -23,6 +23,8 @@ namespace PresetState
 	inline constexpr const char* kBootPreferencesVersionKey = "bootPreferencesVersion";
 	inline constexpr int kBootPreferencesVersion = 1;
 	inline constexpr const char* kBaseSettingsCustomizationsKey = "baseSettingsCustomizations";
+	/** @brief Set in the customization record until the first load of an imported document is saved. */
+	inline constexpr const char* kImportingKey = "importing";
 	inline constexpr const char* kBaselineOrderVersionKey = "baselineOrderVersion";
 	inline constexpr int kBaselineOrderVersion = 1;
 	inline constexpr const char* kPreferredScenePacksKey = "preferredScenePackIds";

@@ -27,6 +27,7 @@ TEST_CASE("User settings updates preserve unrelated data and run once per import
 	}
 	auto expected = settings;
 	expected[kRevisionKey] = std::to_string(kCurrentRevision);
+	expected["Presets"][PresetState::kBaseSettingsCustomizationsKey][PresetState::kImportingKey] = true;
 	for (const auto name : { "Skin", "UnifiedWater" })
 		if (expected.contains("Disable at Boot") && expected["Disable at Boot"].contains(name))
 			expected["Disable at Boot"][name] = false;
@@ -102,6 +103,30 @@ TEST_CASE("Boot updates survive preset reconciliation and restored private edits
 	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, saved }));
 	CHECK(settings["Disable at Boot"]["Skin"] == false);
 	CHECK(settings.at("Presets").at(PresetState::kBaseSettingsCustomizationsKey) == saved);
+}
+
+TEST_CASE("An import resumes after its first load failed", "[settingspatch][base-customization]")
+{
+	const json defaults{ { "Skin", false } };
+	const json boot{ { "Skin", true } };
+	const json active{ { "Disable at Boot", boot }, { "Feature", { { "Strength", 1.0 } } } };
+	json sources = json::object();
+	BaseSettingsCustomization::AddSource(sources, "Pack", active);
+	const json::json_pointer strength("/Feature/Strength");
+	auto presetBoot = json::object();
+	SECTION("No boot override") {}
+	SECTION("The update recorded the pack's boot override") { presetBoot = boot; }
+
+	json settings{ { "Feature", { { "Strength", 0.8 } } } };
+	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, presetBoot, sources, json::object() }));
+	const auto record = json::parse(settings.dump()).at("Presets").at(PresetState::kBaseSettingsCustomizationsKey);
+	const auto resumed = BaseSettingsCustomization::Reconcile(record, sources, active);
+	CHECK_FALSE(resumed.removed.contains(strength));
+	CHECK_FALSE(resumed.state.contains(PresetState::kImportingKey));
+
+	auto uncovered = resumed.state;
+	uncovered["active"].erase("Feature");
+	CHECK(BaseSettingsCustomization::Reconcile(uncovered, sources, active).removed.contains(strength));
 }
 
 TEST_CASE("Base Settings replace ordinary values but preserve saved post-preset edits", "[settingspatch][base-customization]")
