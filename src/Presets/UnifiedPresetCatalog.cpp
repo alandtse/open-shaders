@@ -988,15 +988,23 @@ bool UnifiedPresetCatalog::LoadTextureSRV(const std::filesystem::path& path, win
 	bool ok = false;
 	if (ext == ".dds") {
 		DirectX::ScratchImage image;
-		const HRESULT hrLoad = DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, image);
+		HRESULT hr = DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, image);
 		const auto& metadata = image.GetMetadata();
-		ok = SUCCEEDED(hrLoad) && metadata.dimension == DirectX::TEX_DIMENSION_TEXTURE2D && metadata.arraySize == 1 &&
-		     SUCCEEDED(DirectX::CreateShaderResourceView(globals::d3d::device, image.GetImages(), image.GetImageCount(), metadata, &srv));
-		if (!ok) {
-			logger::warn("[Presets] DDS artwork '{}' is not a readable 2D texture ({:x})", Util::PathHelpers::ToUtf8(path), static_cast<unsigned>(hrLoad));
+		if (SUCCEEDED(hr) && (metadata.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || metadata.arraySize != 1)) {
+			logger::warn("[Presets] DDS artwork '{}' is not a single 2D texture", Util::PathHelpers::ToUtf8(path));
 			return false;
 		}
+		if (SUCCEEDED(hr))
+			hr = DirectX::CreateShaderResourceView(globals::d3d::device, image.GetImages(), image.GetImageCount(), metadata, &srv);
+		if (FAILED(hr) || !srv) {
+			logger::warn("[Presets] Could not load DDS artwork '{}' ({:x})", Util::PathHelpers::ToUtf8(path), static_cast<unsigned>(hr));
+			return false;
+		}
+		winrt::com_ptr<ID3D11Resource> texture;
+		srv->GetResource(texture.put());
+		Util::SetResourceName(texture.get(), "UnifiedPresetCatalog::Artwork");
 		Util::SetResourceName(srv, "UnifiedPresetCatalog::Artwork SRV");
+		ok = true;
 	} else {
 		int width = 0, height = 0;
 		unsigned char* pixels = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, nullptr, kRgbaChannels);
