@@ -238,7 +238,7 @@ namespace FeatureIssues
 						}
 					}
 				}
-			} catch (const std::filesystem::filesystem_error& e) {
+			} catch (const std::exception& e) {
 				logger::warn("Error scanning deployed shader directory {}: {}", deployedShaderDir.string(), e.what());
 			}
 		}
