@@ -60,7 +60,7 @@ namespace
 				if (!isLineComment && !blockOpens)
 					break;  // a real (non-comment) code line ends the header block
 				if (blockOpens)
-					insideBlockComment = true;
+					insideBlockComment = line.find("*/", line.rfind("/*") + 2) == std::string::npos;
 			} else if (line.find("*/") != std::string::npos) {
 				insideBlockComment = false;
 			}
