@@ -1223,6 +1223,13 @@ namespace Util
 		ImVec2& out_size,
 		bool alphaMask = false);
 
+	/** @brief Creates a view of a decoded single 2D texture and names both; logs the reason and returns false on failure. */
+	bool CreateDDSTextureView(ID3D11Device* device,
+		const DirectX::ScratchImage& image,
+		const std::string& source,
+		const std::string& resourceName,
+		ID3D11ShaderResourceView** out_srv);
+
 	/** @brief Loads a DDS resource, optionally naming its texture and SRV for rendering diagnostics. */
 	bool LoadDDSTextureFromFile(ID3D11Device* device,
 		const char* filename,
