@@ -121,10 +121,13 @@ std::vector<WaterCache::Instruction>* WaterCache::RuntimeCache::GetInstructions(
 	GetLODCoords(lodLevel, x, y, lodCellX, lodCellY);
 	GetLODCoords(lodLevel, bounds.minX, bounds.minY, lodMinX, lodMinY);
 	GetLODCoords(lodLevel, bounds.maxX, bounds.maxY, lodMaxX, lodMaxY);
-	const int32_t lodWidth = lodMaxX - lodMinX + 1;
+	// A column past the edge would otherwise index a chunk of the next row
+	if (lodCellX < lodMinX || lodCellX > lodMaxX || lodCellY < lodMinY || lodCellY > lodMaxY)
+		return nullptr;
 
+	const int32_t lodWidth = lodMaxX - lodMinX + 1;
 	const auto lodCellIndex = (lodCellY - lodMinY) * lodWidth + lodCellX - lodMinX;
-	if (lodCellIndex < 0 || lodCellIndex >= static_cast<decltype(lodCellIndex)>(lodInstructions.size()))
+	if (lodCellIndex >= static_cast<decltype(lodCellIndex)>(lodInstructions.size()))
 		return nullptr;
 
 	return &lodInstructions[lodCellIndex];
