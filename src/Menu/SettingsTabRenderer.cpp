@@ -1066,8 +1066,7 @@ void SettingsTabRenderer::RenderThemesSection()
 
 	ImGui::SameLine();
 	if (Util::LabeledButton("##OpenThemesFolder", Icons::TI(MenuIcons::kFolder), T("menu.settings.open_themes_folder", "Open Themes Folder"))) {
-		std::filesystem::path themesPath = Util::PathHelpers::GetThemesRealPath();
-		ShellExecuteA(NULL, "open", themesPath.string().c_str(), NULL, NULL, SW_SHOWNORMAL);
+		Util::FileHelpers::OpenWithShell(Util::PathHelpers::GetThemesRealPath());
 	}
 	Util::HoverTip(T("menu.settings.open_themes_folder_tooltip", "Opens the Themes folder where you can add custom theme files."));
 

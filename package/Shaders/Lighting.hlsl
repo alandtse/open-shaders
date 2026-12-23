@@ -2693,12 +2693,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 					material.Roughness = envColorBase.a;
 				} else {
 #			if defined(VANILLA_FRESNEL)
-					material.F0 = saturate(Color::CompensateConvertedColor(Color::SkyrimGammaToLinear(envColorBase.rgb)) * Math::PI * SharedData::vanillaFresnelSettings.CubemapToF0Multiplier);
-					material.Roughness = material.Roughness;
-#			else
-					material.F0 = 1.0;
-					material.Roughness = 1.0 / 8.0;
+					if (enableVanillaFresnel)
+						material.F0 = saturate(Color::CompensateConvertedColor(Color::SkyrimGammaToLinear(envColorBase.rgb)) * Math::PI * SharedData::vanillaFresnelSettings.CubemapToF0Multiplier);
+					else
 #			endif
+					{
+						material.F0 = 1.0;
+						material.Roughness = 1.0 / 8.0;
+					}
 				}
 
 #			if defined(CREATOR)
