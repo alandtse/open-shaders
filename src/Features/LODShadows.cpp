@@ -8,6 +8,7 @@
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
 #include "Utils/Game.h"
+#include "Utils/GameConstants.h"
 #include "Utils/PerfUtils.h"
 
 namespace
@@ -612,19 +613,18 @@ void LODShadows::AddCaster(RE::BSGeometry* a_geometry)
 	caster.stride = Util::VertexStrideFromDesc(caster.vertexDescriptor);
 	caster.indexCount = shape->GetTrishapeRuntimeData().triangleCount * kIndicesPerTriangle;
 	if (type == RE::BSGeometry::Type::kMeshLODTriShape) {
-		constexpr uint8_t kSingleLevel = 0x80;
 		const auto mode = a_geometry->GetLODMode();
-		const uint32_t level = mode & ~kSingleLevel;
+		const uint32_t level = mode & ~Util::kMeshLODSingleLevel;
 		const auto& counts = static_cast<RE::BSMeshLODTriShape*>(a_geometry)->GetMeshLODTriShapeRuntimeData().lodTriangleCounts;
-		if (level > std::size(counts) || ((mode & kSingleLevel) && level == std::size(counts))) {
+		if (level > std::size(counts) || ((mode & Util::kMeshLODSingleLevel) && level == std::size(counts))) {
 			++unsupportedCasters;
 			return;
 		}
 		uint32_t prefix = 0;
 		for (uint32_t i = 0; i < level; ++i)
 			prefix += counts[i] * kIndicesPerTriangle;
-		caster.firstIndex = mode & kSingleLevel ? prefix : 0;
-		caster.indexCount = mode & kSingleLevel ? counts[level] * kIndicesPerTriangle : prefix;
+		caster.firstIndex = mode & Util::kMeshLODSingleLevel ? prefix : 0;
+		caster.indexCount = mode & Util::kMeshLODSingleLevel ? counts[level] * kIndicesPerTriangle : prefix;
 	}
 	caster.transform = a_geometry->world;
 	caster.bound = a_geometry->worldBound;

@@ -139,6 +139,7 @@ float3 ComputeDirectionalLightColor(float3 positionWS, uint eyeIndex)
 }
 
 #if defined(LIGHT_LIMIT_FIX)
+#	if !defined(NATIVE_LLF)
 float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint eyeIndex)
 {
 	float shadow = 1.0f;
@@ -151,8 +152,9 @@ float SampleLocalLightShadow(LightLimitFix::Light light, float3 positionWS, uint
 	}
 	return shadow;
 }
+#	endif
 
-float ComputeLocalLightAttenuation(float distanceSqr, float cellRadius, LightLimitFix::Light light)
+float ComputeLocalLightAttenuation(float distanceSqr, float3 toLight, float cellRadius, LightLimitFix::Light light)
 {
 	float distance = sqrt(max(distanceSqr, 1e-6f));
 
@@ -161,7 +163,7 @@ float ComputeLocalLightAttenuation(float distanceSqr, float cellRadius, LightLim
 		distance = sqrt(max(distanceSqr, cellRadius * cellRadius));
 	}
 
-	return LightLimitFix::GetAttenuation(distance, light);
+	return LightLimitFix::GetAttenuation(distance, light, toLight);
 }
 
 float3 AccumulateLocalLightScattering(
@@ -179,10 +181,10 @@ float3 AccumulateLocalLightScattering(
 	float2 screenUV = Stereo::ConvertFromStereoUV(volumeUV, eyeIndex);
 
 	uint clusterIndex = 0;
-	if (!LightLimitFix::GetClusterIndex(screenUV, viewDepth, clusterIndex))
+	if (!LightLimitFix::GetClusterIndex(screenUV, viewDepth, positionWS, eyeIndex, clusterIndex))
 		return 0.0f.xxx;
 
-	LightLimitFix::LightGrid grid = LightLimitFix::lightGrid[clusterIndex];
+	LightLimitFix::LightGrid grid = LightLimitFix::GetLightGrid(clusterIndex);
 	uint lightCount = min(grid.lightCount, (uint)MAX_CLUSTER_LIGHTS);
 
 	uint cornerEyeIndex;
@@ -195,8 +197,10 @@ float3 AccumulateLocalLightScattering(
 	float3 localScattering = 0.0f.xxx;
 	[loop] for (uint lightIndex = 0; lightIndex < lightCount; lightIndex++)
 	{
-		uint clusteredLightIndex = LightLimitFix::lightList[grid.offset + lightIndex];
-		LightLimitFix::Light light = LightLimitFix::lights[clusteredLightIndex];
+		uint clusteredLightIndex = LightLimitFix::GetLightIndex(grid.offset + lightIndex);
+		LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
+		if (LightLimitFix::IsLightIgnoredWithoutRoom(light))
+			continue;
 
 		// Lightning is integrated after the shared medium's history filter.
 		if (light.lightFlags & (LightLimitFix::LightFlags::Disabled | LightLimitFix::LightFlags::Lightning))
@@ -207,17 +211,19 @@ float3 AccumulateLocalLightScattering(
 		if (distanceSqr < 1e-6f)
 			continue;
 
-		float attenuation = ComputeLocalLightAttenuation(distanceSqr, cellRadius, light);
+		float attenuation = ComputeLocalLightAttenuation(distanceSqr, toLight, cellRadius, light);
 		if (attenuation < 1e-5f)
 			continue;
 
+#	if !defined(NATIVE_LLF)
 		attenuation *= SampleLocalLightShadow(light, positionWS, eyeIndex);
 		if (attenuation < 1e-5f)
 			continue;
+#	endif
 
 		float3 L = toLight * rsqrt(distanceSqr);
 		// Both L and viewDirection point toward a light ahead of the camera for forward scattering.
-		float phase = ExponentialHeightFog::HenyeyGreenstein(dot(L, viewDirection), phaseG);
+		float phase = PhaseFunctions::HenyeyGreenstein(dot(L, viewDirection), phaseG);
 
 		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 		float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * attenuation * light.fade;
@@ -282,7 +288,7 @@ float4 ComputeLightScattering(uint3 coord, float3 cellOffset
 	float3 localScattering = 0.0f.xxx;
 #endif
 
-	float phase = ExponentialHeightFog::HenyeyGreenstein(
+	float phase = PhaseFunctions::HenyeyGreenstein(
 		dot(GetFogLightDirection(), viewDirection),
 		SharedData::exponentialHeightFogSettings.volumetricFogScatteringDistribution);
 

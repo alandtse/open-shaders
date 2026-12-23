@@ -81,6 +81,7 @@ add_executable(
     test_stringutils.cpp
     test_isl_radiusmath.cpp
     test_lightingownership.cpp
+    test_lightplacer_text.cpp
     test_shadowcaster_math.cpp
     test_lodshadow_update_budget.cpp
     test_atmospherelutcache.cpp
@@ -114,6 +115,8 @@ add_executable(
     test_devbenchnotices.cpp
     test_shadercacheclear.cpp
     test_generationclaim.cpp
+    test_dx12_runtime_tasks.cpp
+    test_dx12_scene_prep.cpp
     test_framelatch.cpp
     test_revisioncache.cpp
     test_lastupload.cpp
@@ -180,6 +183,7 @@ add_executable(
     test_vr_helper_combo.cpp
     test_profiler.cpp
     test_ui_blend_coverage.cpp
+    test_isolatedcontextstate.cpp
     test_stagingreadbackring.cpp
     # Stub I18n::Get so units-under-test that call T() (Subrect's DrawEditor)
     # link without pulling the translation loader into the test binary.
@@ -215,7 +219,9 @@ target_link_libraries(cpp_tests PRIVATE unofficial::xatlas::xatlas)
 target_include_directories(
     cpp_tests
     SYSTEM
-    PRIVATE "${CMAKE_SOURCE_DIR}/extern/AntiLag2-SDK"
+    PRIVATE
+        "${CMAKE_SOURCE_DIR}/extern/AntiLag2-SDK"
+        ${BSHOSHANY_THREAD_POOL_INCLUDE_DIRS}
 )
 
 target_compile_definitions(

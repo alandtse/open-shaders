@@ -1,4 +1,5 @@
 #pragma once
+#include "Hash.h"
 #include <SimpleMath.h>
 
 #include <algorithm>
@@ -10,6 +11,10 @@
 
 namespace Util
 {
+	inline constexpr double kRec709LuminanceRed = 0.2126;
+	inline constexpr double kRec709LuminanceGreen = 0.7152;
+	inline constexpr double kRec709LuminanceBlue = 0.0722;
+
 	/** @brief Speed, in units per second, at or below which a velocity reads as not moving. */
 	inline constexpr float kStationarySpeedEpsilon = 1e-4f;
 
@@ -201,9 +206,6 @@ namespace Util
 	/** @brief FNV-1a 32-bit offset basis and prime. */
 	inline constexpr std::uint32_t kFnv1a32Basis = 2166136261u;
 	inline constexpr std::uint32_t kFnv1a32Prime = 16777619u;
-	/** @brief FNV-1a 64-bit offset basis and prime. */
-	inline constexpr std::uint64_t kFnv1a64Basis = 14695981039346656037ull;
-	inline constexpr std::uint64_t kFnv1a64Prime = 1099511628211ull;
 
 	/** @brief 32-bit FNV-1a of the bytes of @p a_text; pass a previous result as @p a_seed to hash several strings in sequence. */
 	[[nodiscard]] constexpr std::uint32_t Fnv1a32(std::string_view a_text, std::uint32_t a_seed = kFnv1a32Basis) noexcept
@@ -212,17 +214,6 @@ namespace Util
 		for (const char c : a_text) {
 			hash ^= static_cast<unsigned char>(c);
 			hash *= kFnv1a32Prime;
-		}
-		return hash;
-	}
-
-	/** @brief 64-bit FNV-1a of the bytes of @p a_text; pass a previous result as @p a_seed to hash several strings in sequence. */
-	[[nodiscard]] constexpr std::uint64_t Fnv1a64(std::string_view a_text, std::uint64_t a_seed = kFnv1a64Basis) noexcept
-	{
-		std::uint64_t hash = a_seed;
-		for (const char c : a_text) {
-			hash ^= static_cast<unsigned char>(c);
-			hash *= kFnv1a64Prime;
 		}
 		return hash;
 	}

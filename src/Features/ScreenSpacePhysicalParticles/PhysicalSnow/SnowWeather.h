@@ -22,7 +22,7 @@ namespace PhysicalSnowWeather
 		float meltLifetime{ 0.45F }, waterFlowSpeed{ 180.0F }, meltExpansion{ 2.5F };
 		float actorSnowSize{ 3.0F }, actorMeltDuration{ 2.1F };
 		float opacity{ 1.0F }, roughness{ 0.55F }, transmission{ 0.3F };
-		float stretch{ 1.0F };
+		float stretch{ 1.0F }, sparkle{ 1.0F };
 		float brightness{ 1.0F }, coverage{ 2.0F }, coatingBrightness{ .75F };
 		bool operator==(const Properties&) const = default;
 	};
@@ -70,6 +70,8 @@ namespace PhysicalSnowWeather
 			[] { return T("feature.physical_snow.roughness_tooltip", "Roughness of snow deposited on characters."); } },
 		Field{ "Transmission", &Properties::transmission, [] { return T("feature.physical_snow.transmission", "Light wrap"); }, 0, 1, "%.2f", 2,
 			[] { return T("feature.physical_snow.transmission_tooltip", "Softens directional shading on flakes. Does not change opacity."); } },
+		Field{ "Sparkle", &Properties::sparkle, [] { return T("feature.physical_snow.sparkle", "Sunlit sparkle"); }, 0, 2, "%.2fx", 2,
+			[] { return T("feature.physical_snow.sparkle_tooltip", "Brightens falling flakes seen towards the sun or moon, and adds brief glints as they tumble. Shadows and overcast skies reduce it. Zero disables."); } },
 		Field{ "SolidFadeLifetime", &Properties::solidFadeLifetime, [] { return T("feature.physical_snow.solid_fade_lifetime", "Ground fade duration"); }, .1F, 120, "%.2f s", 3,
 			[] { return T("feature.physical_snow.solid_fade_lifetime_tooltip", "Time for a landed flake to fade away."); } },
 		Field{ "MeltLifetime", &Properties::meltLifetime, [] { return T("feature.physical_snow.melt_lifetime", "Water melt / fade duration"); }, .05F, 120, "%.2f s", 3,

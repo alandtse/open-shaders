@@ -1972,6 +1972,7 @@ void EditorWindow::ShowSettingsWindow()
 					if (recordMarkers.find(renameInfo.second) == recordMarkers.end()) {
 						auto color = recordMarkers[renameInfo.first];
 						recordMarkers.erase(renameInfo.first);
+						labelBuffers.erase(renameInfo.first);
 						recordMarkers[renameInfo.second] = color;
 
 						// Update any records that were using the old marker name
@@ -1989,6 +1990,7 @@ void EditorWindow::ShowSettingsWindow()
 				// Process deletion
 				if (!markerToDelete.empty()) {
 					recordMarkers.erase(markerToDelete);
+					labelBuffers.erase(markerToDelete);
 
 					// Remove any records that were using this marker
 					for (auto it = settings.markedRecords.begin(); it != settings.markedRecords.end();) {
@@ -2012,7 +2014,11 @@ void EditorWindow::ShowSettingsWindow()
 					ImGui::AlignTextToFramePadding();
 					ImGui::TextUnformatted(T(TKEY("add_new_marker"), "Add new marker"));
 					if (addMarker) {
-						recordMarkers.insert({ I18n::GetSingleton()->Format(TKEY("new_marker_number"), { { "number", std::to_string(recordMarkers.size()) } }, "New marker {number}"), { 0.5f, 0.5f, 0.5f, 1.0f } });
+						// Deleting a marker can leave the next number in use; one of these is always free.
+						const size_t count = recordMarkers.size();
+						for (size_t number = count; number <= 2 * count; ++number)
+							if (recordMarkers.insert({ I18n::GetSingleton()->Format(TKEY("new_marker_number"), { { "number", std::to_string(number) } }, "New marker {number}"), { 0.5f, 0.5f, 0.5f, 1.0f } }).second)
+								break;
 						Save();
 					}
 				}

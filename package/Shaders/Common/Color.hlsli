@@ -12,6 +12,8 @@
 #endif
 
 #if defined(PSHADER) && defined(LIGHTING)
+#	include "Common/Permutation.hlsli"
+
 cbuffer LLPerGeometry : register(b8)
 {
 	float emissiveMult;
@@ -525,11 +527,22 @@ namespace Color
 		return AdjustUtilityColor(color, adjustment);
 	}
 
+	/** @brief Forward menu models use their own lights even when the world renders behind them. */
+	bool UseSceneLighting()
+	{
+#	if defined(PSHADER) && defined(LIGHTING) && !defined(EFFECT) && !defined(DEFERRED)
+		return (Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::InWorld | Permutation::ExtraFlags::InReflection)) != 0;
+#	else
+		return true;
+#	endif
+	}
+
 	float3 DirectionalLight(float3 color, bool isLinear = false)
 	{
-		return Light(color, isLinear, SharedData::csUtilitySettings.directionalLightColor) *
+		const bool useSceneLighting = UseSceneLighting();
+		return Light(color, isLinear, useSceneLighting ? SharedData::csUtilitySettings.directionalLightColor : float2(1.0, 0.0)) *
 		       ((ENABLE_LL && !isLinear) ? Math::PI : 1.0f) *
-		       SharedData::csUtilitySettings.directionalLightMult;
+		       (useSceneLighting ? SharedData::csUtilitySettings.directionalLightMult : 1.0f);
 	}
 
 	float GetPointLightMultiplier(bool isLinear)
@@ -569,10 +582,11 @@ namespace Color
 
 	float3 PointLight(float3 color, bool isLinear = false, uint lightFlags = 0)
 	{
-		return Light(color, isLinear, GetPointLightColorAdjustment(isLinear, lightFlags)) *
+		const bool useSceneLighting = UseSceneLighting();
+		return Light(color, isLinear, useSceneLighting ? GetPointLightColorAdjustment(isLinear, lightFlags) : float2(1.0, 0.0)) *
 		       ((ENABLE_LL && !isLinear) ? Math::PI : 1.0f) *
-		       GetPointLightMultiplier(isLinear) *
-		       GetPointLightTypeMultiplier(isLinear, lightFlags);
+		       (useSceneLighting ? GetPointLightMultiplier(isLinear) : 1.0f) *
+		       (useSceneLighting ? GetPointLightTypeMultiplier(isLinear, lightFlags) : 1.0f);
 	}
 
 	float3 EffectPointLight(float3 color, bool isLinear = false, uint lightFlags = 0)
@@ -632,9 +646,10 @@ namespace Color
 
 	float3 Ambient(float3 color)
 	{
-		return AdjustUtilityColor(AuthoredColor(color), SharedData::csUtilitySettings.ambientLightColor) *
-		       SharedData::csUtilitySettings.ambientLightMult *
-		       (ENABLE_LL ? SharedData::linearLightingSettings.ambientMult : 1.0);
+		color = AuthoredColor(color);
+		if (UseSceneLighting())
+			color = AdjustUtilityColor(color, SharedData::csUtilitySettings.ambientLightColor) * SharedData::csUtilitySettings.ambientLightMult;
+		return color * (ENABLE_LL ? SharedData::linearLightingSettings.ambientMult : 1.0);
 	}
 
 	float3 Fog(float3 color)

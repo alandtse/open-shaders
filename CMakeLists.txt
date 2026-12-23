@@ -27,7 +27,7 @@ endif()
 project(
     # gersemi: ignore
     CommunityShaders
-    VERSION 2.28.2
+    VERSION 2.29.0
     LANGUAGES CXX
 )
 
@@ -624,7 +624,9 @@ find_program(CLANG_FORMAT_PATH clang-format)
 if(CLANG_FORMAT_PATH)
     add_custom_target(
         FORMAT_CODE
-        COMMAND ${CLANG_FORMAT_PATH} -i -style=file ${CPP_SOURCES};${HLSL_FILES}
+        COMMAND
+            ${CLANG_FORMAT_PATH} -i -style=file
+            ${CPP_SOURCES};${HLSL_FILES};${NATIVE_HLSL_FILES}
         COMMENT "Running clang format for cpp and hlsl files"
     )
 endif()
@@ -1095,6 +1097,25 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ShaderStaging.cmake)
 endif()
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/DX12NativeShadow.cmake")
+set(_native_shader_deploy_deps)
+if(TARGET DX12NativeShadowAIO)
+    list(
+        APPEND _native_shader_deploy_deps
+        DX12NativeShadowAIO
+        ${_shadow_aio_outputs}
+    )
+endif()
+
+set(_native_shader_only_deps)
+if(TARGET DX12NativeShadowDXIL)
+    list(
+        APPEND _native_shader_only_deps
+        DX12NativeShadowDXIL
+        ${_shadow_outputs}
+    )
+endif()
+
 # Automatic deployment to CommunityShaders output directory.
 if(AUTO_PLUGIN_DEPLOYMENT)
     # On git HEAD change (branch switch/commit), wipe non-shader AIO content
@@ -1224,18 +1245,31 @@ if(AUTO_PLUGIN_DEPLOYMENT)
 
             list(APPEND DEPLOY_TARGET_HASHES ${DEPLOY_TARGET_HASH}_plugin.stamp)
 
-            # Incremental shader-only copy for fast dev iteration
-            # Depends ONLY on copy_shaders.stamp (no DLL, no PREPARE_AIO)
-            # Content-based, not robocopy: an unchanged shader keeps its
-            # existing destination mtime, so the disk cache and FileWatcher
-            # never see a false "source newer" event.
+            set(_native_shader_only_copy_commands)
+            if(TARGET DX12NativeShadowDXIL)
+                list(
+                    APPEND _native_shader_only_copy_commands
+                    COMMAND
+                    ${CMAKE_COMMAND}
+                    -E
+                    make_directory
+                    "${DEPLOY_TARGET}/Shaders/DX12NativeScene"
+                    COMMAND
+                    ${CMAKE_COMMAND}
+                    -E
+                    copy_if_different
+                    ${_shadow_outputs}
+                    "${DEPLOY_TARGET}/Shaders/DX12NativeScene"
+                )
+            endif()
             add_custom_command(
                 OUTPUT ${DEPLOY_TARGET_HASH}_shaders_only.stamp
                 COMMAND
                     ${CMAKE_COMMAND} -DSRC_DIR="${AIO_DIR}/Shaders"
                     -DDST_DIR="${DEPLOY_TARGET}/Shaders"
-                    ${_preserve_runtime_args} -P
+                    ${_preserve_runtime_args} -DEXCLUDE_NATIVE_DXIL=ON -P
                     "${CMAKE_SOURCE_DIR}/cmake/SyncShaderDeploy.cmake"
+                    ${_native_shader_only_copy_commands}
                 COMMAND
                     ${CMAKE_COMMAND} -E touch
                     ${DEPLOY_TARGET_HASH}_shaders_only.stamp
@@ -1245,6 +1279,8 @@ if(AUTO_PLUGIN_DEPLOYMENT)
                     ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
                     ${CMAKE_SOURCE_DIR}/cmake/SyncShaderDeploy.cmake
                     ${CMAKE_SOURCE_DIR}/cmake/PreservedRuntimePaths.cmake
+                    ${CMAKE_SOURCE_DIR}/cmake/NativeDXILManifest.cmake
+                    ${_native_shader_only_deps}
                 COMMENT "Fast shader-only deploy to ${DEPLOY_TARGET}/Shaders"
             )
 
@@ -1282,7 +1318,9 @@ if(AUTO_PLUGIN_DEPLOYMENT)
                     ${_all_feature_shader_files}
                     ${CMAKE_SOURCE_DIR}/cmake/SyncShaderDeploy.cmake
                     ${CMAKE_SOURCE_DIR}/cmake/PreservedRuntimePaths.cmake
+                    ${CMAKE_SOURCE_DIR}/cmake/NativeDXILManifest.cmake
                     ${CMAKE_CURRENT_BINARY_DIR}/${DEPLOY_TARGET_HASH}_deploy.stamp
+                    ${_native_shader_deploy_deps}
                 COMMENT
                     "Full shader deploy to ${DEPLOY_TARGET}/Shaders (with PREPARE_AIO)"
             )
@@ -1325,6 +1363,13 @@ if(AUTO_PLUGIN_DEPLOYMENT)
         ALL
         DEPENDS prepare_shaders ${DEPLOY_TARGET_HASHES}
         COMMENT "Full deployment: DLL + shaders + all files to game directory"
+    )
+endif()
+
+if(AIO_ZIP_TO_DIST AND NOT NATIVE_SHADOW_DXC)
+    message(
+        FATAL_ERROR
+        "Native DX12 AIO packaging requires dxc.exe (SM6.5 .dxil shader output)"
     )
 endif()
 
@@ -1500,6 +1545,14 @@ if(AIO_ZIP_TO_DIST)
         endforeach()
         set(_aio_archive_source_dir "${AIO_STAGE_DIR}")
     endif()
+    list(
+        APPEND _aio_zip_cmds
+        COMMAND
+        ${CMAKE_COMMAND}
+        -DAIO_STAGE_DIR="${_aio_archive_source_dir}"
+        -P
+        "${CMAKE_SOURCE_DIR}/cmake/VerifyAioPayload.cmake"
+    )
     if(SEVENZ_EXECUTABLE)
         list(
             APPEND _aio_zip_cmds
@@ -1549,11 +1602,17 @@ if(AIO_ZIP_TO_DIST)
 
     add_custom_command(
         OUTPUT ${AIO_ZIP_STAMP} ${_aio_zip_cmds}
-        DEPENDS PREPARE_AIO ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
+        DEPENDS
+            PREPARE_AIO
+            ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
+            ${_shadow_aio_outputs}
+            ${CMAKE_SOURCE_DIR}/cmake/VerifyAioPayload.cmake
+            ${CMAKE_SOURCE_DIR}/cmake/NativeDXILManifest.cmake
         COMMENT "Creating AIO archive ${AIO_ARCHIVE}"
     )
 
     add_custom_target(AIO_ZIP_PACKAGE ALL DEPENDS ${AIO_ZIP_STAMP})
+    add_dependencies(AIO_ZIP_PACKAGE DX12NativeShadowAIO)
 endif()
 
 if(NOT DEFINED ENV{CommunityShadersOutputDir})
@@ -1658,6 +1717,9 @@ if(TARGET PREPARE_AIO)
         "AIO"
         DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/prepare_aio.stamp copy_shaders.stamp
     )
+    if(TARGET DX12NativeShadowAIO)
+        add_dependencies(AIO DX12NativeShadowAIO)
+    endif()
 else()
     add_custom_command(
         OUTPUT ${AIO_DIR}/SKSE/Plugins/${PROJECT_NAME}.dll
@@ -1723,6 +1785,14 @@ if(AIO_EXCLUDED_FEATURE_NAMES)
     endforeach()
     set(_aio_manual_source_dir "${AIO_MANUAL_STAGE_DIR}")
 endif()
+list(
+    APPEND _aio_manual_cmds
+    COMMAND
+    ${CMAKE_COMMAND}
+    -DAIO_STAGE_DIR="${_aio_manual_source_dir}"
+    -P
+    "${CMAKE_SOURCE_DIR}/cmake/VerifyAioPayload.cmake"
+)
 if(SEVENZ_EXECUTABLE)
     list(
         APPEND _aio_manual_cmds
@@ -1763,7 +1833,13 @@ endif()
 
 add_custom_command(
     OUTPUT ${AIO_PACKAGE}
-    DEPENDS ${CORE_SOURCES} ${FFX_RUNTIME_FILES} ${_aio_manual_cmds}
+    DEPENDS
+        ${CORE_SOURCES}
+        ${FFX_RUNTIME_FILES}
+        ${_shadow_outputs}
+        ${CMAKE_SOURCE_DIR}/cmake/VerifyAioPayload.cmake
+        ${CMAKE_SOURCE_DIR}/cmake/NativeDXILManifest.cmake
+        ${_aio_manual_cmds}
     COMMENT "Creating AIO zip package (manual)"
 )
 add_custom_target("Package-AIO-Manual" DEPENDS ${AIO_PACKAGE})

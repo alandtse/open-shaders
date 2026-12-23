@@ -4,6 +4,7 @@
 #include "ShaderCompileStatus.h"
 #include "ShaderFileWatcher.h"
 #include "Util.h"
+#include "Utils/PerfUtils.h"
 
 #ifdef DEVBENCH_BRIDGE_ENABLED
 #	include <DevBenchAPI.h>
@@ -2024,6 +2025,44 @@ namespace SIE
 			return SUCCEEDED(D3DGetBlobPart(a_blob->GetBufferPointer(), a_blob->GetBufferSize(), D3D_BLOB_PDB, 0, pdb.put()));
 		}
 
+		struct PixelVariant
+		{
+			Feature* feature;
+			std::vector<std::string_view> defines;
+		};
+
+		static const auto& PixelVariants()
+		{
+			static const auto variants = [] {
+				std::vector<PixelVariant> result;
+				for (auto* feature : Feature::GetFeatureList()) {
+					if (!feature->loaded)
+						continue;
+					auto names = feature->GetPixelOnlyShaderDefines();
+					if (!names.empty())
+						result.push_back({ feature, std::move(names) });
+				}
+				return result;
+			}();
+			return variants;
+		}
+
+		static void RestrictShaderDefines(ShaderClass shaderClass, std::span<D3D_SHADER_MACRO> defines)
+		{
+			if (shaderClass == ShaderClass::Pixel)
+				return;
+			for (const auto& variant : PixelVariants()) {
+				if (!variant.feature->loaded)
+					continue;
+				for (const auto name : variant.defines) {
+					const auto end = std::remove_if(defines.begin(), defines.end(), [name](const auto& macro) {
+						return macro.Name && std::string_view(macro.Name) == name;
+					});
+					std::fill(end, defines.end(), D3D_SHADER_MACRO{});
+				}
+			}
+		}
+
 		std::wstring GetDiskPath(const RE::BSShader& shader, uint32_t descriptor, ShaderClass shaderClass)
 		{
 			const std::string_view name = shader.fxpFilename;
@@ -2034,7 +2073,16 @@ namespace SIE
 			}
 
 			const auto suffixNarrow = Util::GetShaderDefinesSuffix(globals::state->GetDefinesString());
-			const std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
+			std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
+			if (shaderClass == ShaderClass::Pixel) {
+				for (const auto& variant : PixelVariants()) {
+					if (!variant.feature->loaded)
+						continue;
+					const auto featureSuffix = variant.feature->GetPixelShaderCacheSuffix(shader.shaderType.get());
+					if (!featureSuffix.empty())
+						suffix += std::wstring(featureSuffix.begin(), featureSuffix.end());
+				}
+			}
 
 			const std::wstring wname(name.begin(), name.end());
 			switch (shaderClass) {
@@ -2055,6 +2103,7 @@ namespace SIE
 			auto sourceShaderFile = shader.fxpFilename;
 			std::array<D3D_SHADER_MACRO, kMaxShaderDefines> defines{};
 			SIE::SShaderCache::GetShaderDefines(shader, descriptor, std::span{ defines });
+			RestrictShaderDefines(shaderClass, defines);
 			if (exclude) {
 				for (auto& define : defines)
 					if (define.Name && exclude->contains(define.Name))
@@ -2250,6 +2299,9 @@ namespace SIE
 							} else {
 								cache.IncDigestHitTasks();
 							}
+						} else if (!PixelVariants().empty()) {
+							decidedByDigest = true;
+							diskCacheOutdated = true;
 						}
 					}
 				}
@@ -2356,6 +2408,7 @@ namespace SIE
 			}
 			defines[lastIndex] = { nullptr, nullptr };  // do final entry
 			GetShaderDefines(shader, descriptor, std::span{ defines }.subspan(lastIndex));
+			RestrictShaderDefines(shaderClass, std::span{ defines }.subspan(lastIndex));
 
 			auto pathString = Util::WStringToString(path);
 			if (!std::filesystem::exists(path)) {
@@ -4747,7 +4800,7 @@ namespace SIE
 		for (auto* feature : Feature::GetFeatureList()) {
 			const auto shortName = feature->GetShortName();
 			const bool cachedEnabled = ini.GetBoolValue(shortName.c_str(), "Enabled", false);
-			const bool nextEnabled = !globals::state->IsFeatureDisabled(shortName);
+			const bool nextEnabled = !globals::state->IsFeatureDisabled(shortName) && !Feature::IsFeatureReplaced(shortName, Feature::ReplacementState::Requested);
 			if (nextEnabled != cachedEnabled) {
 				ini.SetBoolValue(shortName.c_str(), "ExpectedEnabled", nextEnabled);
 				changed = true;

@@ -4543,6 +4543,7 @@ namespace ShadowCasterManager
 		// return leaves s_cameraHoldGeneration behind, correctly marking the hold
 		// set stale for this frame's readers instead of silently reusing an older one.
 		++s_scheduleGeneration;
+		s_hasWorldCamera = false;
 
 		// Advance once per frame, before accumulate and render-split, so a caster
 		// classifies identically across both (a mid-frame bump would double-count).

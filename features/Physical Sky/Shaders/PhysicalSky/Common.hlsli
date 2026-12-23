@@ -5,6 +5,7 @@
 #include "Common/ColorManagement.hlsli"
 #include "Common/Game.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/PhaseFunctions.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/ViewAtmosphere.hlsli"
@@ -288,20 +289,9 @@ Texture2D<float4> TexSkyTail : register(t66);
 
 	namespace Phase
 	{
-		float HG(float cos_theta, float g)
-		{
-			static const float scale = .25 * RCP_PI;
-			const float g2 = g * g;
-
-			float num = (1.0 - g2);
-			float denom = pow(abs(1.0 + g2 - 2.0 * g * cos_theta), 1.5);
-
-			return scale * num / denom;
-		}
-
 		float HGDualLobe(float cos_theta, float g_0, float g_1, float w)
 		{
-			return lerp(HG(cos_theta, g_0), HG(cos_theta, g_1), w);
+			return lerp(PhaseFunctions::HenyeyGreenstein(cos_theta, g_0), PhaseFunctions::HenyeyGreenstein(cos_theta, g_1), w);
 		}
 
 		float CornetteShanks(float cos_theta, float g)

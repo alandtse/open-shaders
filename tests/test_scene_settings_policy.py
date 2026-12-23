@@ -334,7 +334,7 @@ class SceneSettingsPolicyTests(unittest.TestCase):
     def test_snow_properties_are_available_to_weather_and_time_of_day(self):
         self.assertIn(("PhysicalSnow",), self.time_paths)
         snow = [entry for entry in self.entries if entry["feature"] == "PhysicalSnow"]
-        self.assertEqual(len(snow), 22)
+        self.assertEqual(len(snow), 23)
         blacklist = [normalize_path(path) for path in self.blacklist]
         for entry in snow:
             address = normalize_path(catalog_address(entry))

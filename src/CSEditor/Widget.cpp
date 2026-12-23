@@ -456,7 +456,7 @@ bool Widget::DrawTitleBarActions(bool showApply, bool showSaveLoadRevert, bool s
 
 	const auto& style = ImGui::GetStyle();
 	const auto& statusPalette = menu->GetTheme().StatusPalette;
-	const bool useIcons = !editorWindow->settings.useTextButtons;
+	const bool useIcons = !editorWindow->settings.useTextButtons && menu->GetTheme().ShowActionIcons;
 	const float scale = Util::GetUIScale();
 	using Kind = TitleBarAction::Kind;
 

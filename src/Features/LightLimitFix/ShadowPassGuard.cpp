@@ -1,8 +1,12 @@
 #include "../../Globals.h"
 #include "../../State.h"
+#include "../../Utils/Game.h"
 #include "ShadowCasterInternal.h"
 
 #include "PassChainGuard.h"
+#include "RE/B/BSShadowDirectionalLight.h"
+#include "RE/B/BSShadowFrustumLight.h"
+#include "RE/B/BSShadowParabolicLight.h"
 
 #include <Windows.h>  // SEH (__try) for reads and writes through a possibly torn pass chain
 
@@ -310,32 +314,12 @@ namespace ShadowCasterManager
 
 	namespace
 	{
-		std::pair<std::uintptr_t, std::uintptr_t> GameImageRange()
-		{
-			const auto base = REL::Module::get().base();
-			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(
-				base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-			return { base, base + nt->OptionalHeader.SizeOfImage };
-		}
-
-		bool PassShaderVtableInModule(const RE::BSRenderPass* a_pass, std::uintptr_t base, std::uintptr_t end)
-		{
-			__try {
-				const auto* shader = *reinterpret_cast<const std::uintptr_t* const*>(a_pass);
-				const auto vtable = shader ? *shader : 0;
-				return vtable >= base && vtable < end;
-			} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-				return false;
-			}
-		}
-
 		struct Hook_SetupAndDrawPass
 		{
 			// No `this`: the pass is the first argument. CommonLib's member binding of this id passes `this` first.
 			static void thunk(RE::BSRenderPass* a_pass, std::uint32_t a_technique, bool a_alphaTest, std::uint32_t a_renderFlags)
 			{
-				static const auto [imageBase, imageEnd] = GameImageRange();
-				if (InShadowRenderWindow() && a_pass && !PassShaderVtableInModule(a_pass, imageBase, imageEnd)) {
+				if (InShadowRenderWindow() && a_pass && Util::IsRenderPassFreed(a_pass, Util::PassCheck::Shader)) {
 					s_passGuardFaultSkipsTotal.fetch_add(1, std::memory_order_relaxed);
 					s_passGuardTripsThisRender.fetch_add(1, std::memory_order_relaxed);
 					return;
@@ -436,7 +420,8 @@ namespace ShadowCasterManager
 		}
 	}
 
-	bool ClearStaleAccumulatedPasses(RE::BSShadowLight* a_light)
+	template <bool IncludeFocus>
+	static bool ClearStaleAccumulatedPassesImpl(RE::BSShadowLight* a_light)
 	{
 		s_stalePassClearsTotal.fetch_add(1, std::memory_order_relaxed);
 		bool cleared = true;
@@ -450,10 +435,97 @@ namespace ShadowCasterManager
 				for (auto& accumulator : desc.shaderAccumulator)
 					clearAccumulator(accumulator.get());
 		} else {
-			for (auto& desc : a_light->GetRuntimeData().shadowmapDescriptors)
+			auto& data = a_light->GetRuntimeData();
+			for (auto& desc : data.shadowmapDescriptors)
 				clearAccumulator(desc.shaderAccumulator.get());
+			if constexpr (IncludeFocus) {
+				if (data.drawFocusShadows)
+					for (auto& desc : data.focusShadowmapDescriptors)
+						clearAccumulator(desc.shaderAccumulator.get());
+			}
 		}
 		return cleared;
+	}
+
+	bool ClearStaleAccumulatedPasses(RE::BSShadowLight* a_light)
+	{
+		return ClearStaleAccumulatedPassesImpl<false>(a_light);
+	}
+
+	void InvalidateEngineShadowBatches()
+	{
+		s_pendingCellReset.store(true, std::memory_order_release);
+	}
+
+	bool EngineShadowResetPending()
+	{
+		return s_pendingSessionReset.load(std::memory_order_acquire) || s_pendingCellReset.load(std::memory_order_acquire) ||
+		       s_teardownWaiting.load(std::memory_order_acquire);
+	}
+
+	namespace
+	{
+		std::mutex s_batchMutex;
+		PassChainGuard::PendingShadowBatches<kRenderFrameHistoryCap> s_pendingBatches;
+
+		bool PrepareEngineAccumulation(RE::BSShadowLight* light, uint32_t frame)
+		{
+			std::scoped_lock lock(s_batchMutex);
+			if (s_teardownWaiting.load(std::memory_order_acquire) || IsPortalGraphTransitioning())
+				return false;
+			const bool reset = s_pendingSessionReset.exchange(false, std::memory_order_acq_rel);
+			if (s_pendingCellReset.exchange(false, std::memory_order_acq_rel) || reset)
+				s_pendingBatches.Invalidate();
+			return s_pendingBatches.PrepareAccumulation(light, frame, [light] { return ClearStaleAccumulatedPassesImpl<true>(light); });
+		}
+
+		template <class Light>
+		struct Hook_EngineShadowAccumulate
+		{
+			static void thunk(Light* light, uint32_t& count, uint32_t channel, RE::NiAVObject* scene, uint8_t vrFlag)
+			{
+				PassChainGuard::ShadowSceneGate::Reader reader(s_engineShadowScene);
+				const auto frame = CurrentFrame();
+				if (!reader || !PrepareEngineAccumulation(light, frame))
+					return;
+				const auto before = count;
+				func(light, count, channel, scene, vrFlag);
+				std::scoped_lock lock(s_batchMutex);
+				s_pendingBatches.CompleteAccumulation(light, frame, before, count);
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		template <class Light>
+		struct Hook_EngineShadowRender
+		{
+			static void thunk(Light* light, uint32_t& index)
+			{
+				PassChainGuard::ShadowSceneGate::Reader reader(s_engineShadowScene);
+				PassChainGuard::ShadowBatch batch;
+				{
+					std::scoped_lock lock(s_batchMutex);
+					batch = s_pendingBatches.TakeForRender(light, CurrentFrame(), reader && !EngineShadowResetPending());
+				}
+				batch.RenderOrSkip(index, [&] { func(light, index); });
+			}
+			static inline REL::Relocation<decltype(thunk)> func;
+		};
+
+		template <class Light>
+		void InstallEngineShadowHooks()
+		{
+			stl::write_vfunc<0x09, Hook_EngineShadowAccumulate<Light>>(Light::VTABLE[0]);
+			stl::write_vfunc<0x0A, Hook_EngineShadowRender<Light>>(Light::VTABLE[0]);
+		}
+	}
+
+	void InstallEngineShadowGuards()
+	{
+		InstallEngineShadowSceneHooks();
+		InstallEngineShadowHooks<RE::BSShadowDirectionalLight>();
+		InstallEngineShadowHooks<RE::BSShadowFrustumLight>();
+		InstallEngineShadowHooks<RE::BSShadowParabolicLight>();
 	}
 
 	bool RenderLightGuarded(RE::BSShadowLight* a_light, uint32_t& a_index)

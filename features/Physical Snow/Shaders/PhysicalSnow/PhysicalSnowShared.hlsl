@@ -18,6 +18,7 @@ static const float SSPP_SNOW_ATLAS_PEAK_ALPHA_INVERSE = 255.0f / 136.0f;
 #	include "Common/SceneAmbient.hlsli"
 #	include "ScreenSpacePhysicalParticles/ParticleLighting.hlsli"
 #endif
+#include "PhysicalSnow/SnowSparkle.hlsli"
 
 cbuffer PhysicalSnowRender : register(b0)
 {
@@ -39,6 +40,9 @@ cbuffer PhysicalSnowRender : register(b0)
 	float ViewportHeight;
 	uint PowderStyle;
 	uint DriftStyle;
+
+	float SparkleStrength;
+	float3 PhysicalSnowRenderPadding;
 };
 
 #include "PhysicalSnow/SnowPowder.hlsli"
@@ -85,6 +89,7 @@ struct VertexOutput
 	nointerpolation float SurfacePhase: TEXCOORD5;
 	nointerpolation float3 PointLights: TEXCOORD7;
 	nointerpolation float DriftLife: TEXCOORD8;
+	nointerpolation float3 AirborneFacet: TEXCOORD9;
 #if defined(VR)
 	float ClipDistance: SV_ClipDistance0;
 	float CullDistance: SV_CullDistance0;
@@ -215,8 +220,11 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 		             .xyz;
 		float birth = powder ? 1.0f : smoothstep(0.0f, BirthGrowSeconds, positionAge.w);
 		radius *= birth;
-		if (!powder)
+		if (!powder) {
+			if (SparkleStrength > 0)
+				output.AirborneFacet = SnowSparkle::FacetNormal(appearance.z, positionAge.w);
 			opacity *= birth * saturate((1.0f - life) * SnowFadeSharpness);
+		}
 		float depth = mul(FrameBuffer::CameraViewProj[eye], float4(positionAge.xyz - FrameBuffer::CameraPosAdjust[eye].xyz, 1.0f)).w;
 		float radiusPixels = radius * abs(FrameBuffer::CameraProj[eye][1][1]) * 0.5f * ViewportHeight / max(depth, EPSILON_DIVISION_COARSE);
 		float rasterScale = max(1.0f, MinimumFlakeRadiusPixels / max(radiusPixels, EPSILON_DIVISION_COARSE));
@@ -318,6 +326,13 @@ float4 PSMain(VertexOutput input) :
 	float3 normal = naturalPowder ? float3(0, 0, 1) : input.Normal;
 	float3 lightDirection = SharedData::DirLightDirection.xyz;
 	float diffuseWeight = naturalPowder ? PowderDiffuseWeight : lerp(abs(dot(normal, lightDirection)), 1.0f, SnowTransmission);
+	float glint = 0;
+	[branch] if (SparkleStrength > 0 && any(input.AirborneFacet))
+	{
+		float3 viewRay = normalize(input.WorldPosition);
+		diffuseWeight *= SnowSparkle::ForwardScatter(viewRay, lightDirection, SparkleStrength);
+		glint = SnowSparkle::FacetGlint(input.AirborneFacet, viewRay, lightDirection, SparkleStrength);
+	}
 #	if defined(IBL) || defined(SKYLIGHTING)
 	float skylightVisibility = SSPPParticleLighting::SkylightVisibility(input.WorldPosition, normal);
 #	endif
@@ -342,6 +357,7 @@ float4 PSMain(VertexOutput input) :
 		color = skylitColor;
 	}
 #	endif
+	color += lightScale * directional * glint * SSPPColor::BRDFScale;
 	color += albedo * SnowBrightness * input.PointLights * lerp(SnowPointLightMinimumShare, 1.0f, SnowTransmission) * SSPPColor::BRDFScale;
 	color = SSPPColor::ToSceneTarget(color, SceneGammaTarget);
 	return float4(color, alpha);

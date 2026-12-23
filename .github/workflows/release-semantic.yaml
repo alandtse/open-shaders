@@ -17,6 +17,10 @@ on:
                 description: "Promotion mode: dev SHA to fast-forward main to before releasing. Leave empty for a normal release on the dispatched branch."
                 required: false
                 default: ""
+            manual_release:
+                description: "Manual Release (leave a draft for local packaging and skip automatic Nexus upload)"
+                type: boolean
+                default: false
             skip_feature_bumps:
                 description: "Skip the automatic feature .ini version bumps (feature_version_audit.py --apply-bumps). Tick to bypass the bump algorithm and hand-manage feature versions for this release."
                 type: boolean
@@ -117,10 +121,13 @@ jobs:
                   FF_TARGET: ${{ inputs.ff_target }}
                   BASE_SHA: ${{ needs.plan.outputs.base_sha }}
                   SKIP_FEATURE_BUMPS: ${{ inputs.skip_feature_bumps }}
+                  MANUAL_RELEASE: ${{ inputs.manual_release }}
               run: |
                   set -euo pipefail
-                  mapfile -t DISPATCH_ARGS < <(python tools/release_plan.py dispatch-args \
-                    --ff-target "${FF_TARGET}" --base-sha "${BASE_SHA}" --skip-feature-bumps "${SKIP_FEATURE_BUMPS}")
+                  args=$(python tools/release_plan.py dispatch-args \
+                    --ff-target "${FF_TARGET}" --base-sha "${BASE_SHA}" --skip-feature-bumps "${SKIP_FEATURE_BUMPS}" \
+                    --manual-release "${MANUAL_RELEASE}")
+                  mapfile -t DISPATCH_ARGS <<< "$args"
                   if ! gh workflow run release-semantic.yaml --ref main "${DISPATCH_ARGS[@]}"; then
                     RECOVERY="gh workflow run release-semantic.yaml --ref main ${DISPATCH_ARGS[*]}"
                     {
@@ -301,12 +308,23 @@ jobs:
                       @semantic-release/github
                   tag_format: "v${version}"
               env:
+                  MANUAL_RELEASE: ${{ inputs.manual_release }}
                   # RELEASE_PAT required for two reasons:
                   # 1. Allows pushing the version commit and tag to the protected
                   #    target branch (GITHUB_TOKEN cannot bypass branch protection).
                   # 2. A PAT-sourced tag push triggers downstream workflows
                   #    (release-build.yaml); GITHUB_TOKEN pushes do not.
                   GITHUB_TOKEN: ${{ secrets.RELEASE_PAT }}
+
+            - name: Explain how to retry a failed manual release
+              if: ${{ failure() && inputs.manual_release && steps.semantic.outcome == 'failure' }}
+              run: |
+                  {
+                    echo "## ⚠️ Manual release failed"
+                    echo "Dispatch again on \`${GITHUB_REF_NAME}\` with **Manual Release** checked."
+                    echo "An unchecked retry can tag the manual release commit, which skips the Nexus upload."
+                    echo "If the tag already exists, finish its draft release by hand instead."
+                  } >> "$GITHUB_STEP_SUMMARY"
 
             - name: Reconcile dev with release commit (promotion mode, dev source only)
               if: ${{ inputs.ff_target != '' && steps.semantic.outputs.new_release_published == 'true' && steps.validate.outputs.source == 'dev' }}
@@ -422,7 +440,7 @@ jobs:
                   } >> "$GITHUB_STEP_SUMMARY"
                   echo "::notice::Reconciled dev onto main via rebase (linear history preserved)."
 
-    # Attaches real artifacts to the draft before a human publishes it.
+    # Manual releases leave the draft open for locally built artifacts.
     # Publishing before this finishes races release-build.yaml's own
     # fallback build -- wait for attach-artifacts to finish first.
     build-artifacts:
@@ -430,7 +448,9 @@ jobs:
         # always()/!cancelled(): new-release-published reflects only the
         # Semantic Release step, which can succeed even if a LATER step
         # (dev reconciliation) fails the job's overall result.
-        if: always() && !cancelled() && needs.plan.outputs.mode == 'release' && needs.release.outputs.new-release-published == 'true'
+        if: >
+            always() && !cancelled() && !inputs.manual_release &&
+            needs.plan.outputs.mode == 'release' && needs.release.outputs.new-release-published == 'true'
         uses: ./.github/workflows/_shared-build.yaml
         with:
             ref: ${{ needs.release.outputs.new-release-tag }}
@@ -447,7 +467,8 @@ jobs:
     feature-flip-impact:
         needs: [plan, release, check-changes, validate-shaders, reuse-dev-shaders]
         if: >
-            always() && !cancelled() && needs.plan.outputs.mode == 'release' &&
+            always() && !cancelled() && !inputs.manual_release &&
+            needs.plan.outputs.mode == 'release' &&
             needs.release.outputs.new-release-published == 'true' &&
             needs.check-changes.outputs.hlsl-should-build != 'false' &&
             (needs.validate-shaders.result == 'success' || needs.reuse-dev-shaders.outputs.run-id != '')
