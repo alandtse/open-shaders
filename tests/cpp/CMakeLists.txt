@@ -150,6 +150,7 @@ add_executable(
     test_windstorm.cpp
     test_tree_geometry_names.cpp
     test_swingsuppression.cpp
+    test_water_cache_build.cpp
     test_water_flowmap_layout.cpp
     test_sehguard.cpp
     test_shader_lookup_cache.cpp
