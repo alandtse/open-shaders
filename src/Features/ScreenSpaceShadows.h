@@ -4,7 +4,7 @@
 #include <map>
 
 #include "Buffer.h"
-#include "HiZPyramid.h"
+#include "Features/ScreenSpaceShadows/LocalContactSettings.h"
 #include "Utils/AsyncShaderSet.h"
 #include "Utils/LazyShader.h"
 
@@ -43,57 +43,55 @@ public:
 
 	BendSettings bendSettings;
 
-	/** @brief Contact shadows for clustered local lights (the sun stays on Bend), traced for every significant light without accumulation over frames. */
-	struct LocalContactSettings
-	{
-		bool LocalContactEnable = true;  ///< On by default.
-		float LocalContactStrength = 1.0f;
-	};
+	/** @brief Contact shadows for clustered local lights (the sun stays on Bend), kept short and traced without accumulation over frames. */
+	LocalContact::Settings localContact;
 
-	LocalContactSettings localContact;
+	static constexpr uint32_t MAX_CONTACT_LIGHTS = 64;      ///< Mirrored in LocalContactCS.hlsl; one thread per light in its 8x8 groups.
+	static constexpr float CONTACT_MAX_DISTANCE = 1024.0f;  ///< Mirrors MAX_DISTANCE in LocalContactTrace.hlsli.
+	static constexpr float CONTACT_RANGE = 0.5f;            ///< Fraction of a light's radius its contact shadows reach. Mirrors RANGE in LocalContactTrace.hlsli.
 
 	struct alignas(16) LocalContactCB
 	{
-		float FullSize[2];
 		float OutputSize[2];
 		float Strength;
-		uint32_t NearestDepthMips;
-		uint32_t pad[2];
+		uint32_t LightCount;
+		struct alignas(16) Light
+		{
+			float3 Position;
+			float InvRange;
+			float Intensity;
+			float Strength;
+			float Radius;
+			float pad;
+		} Lights[MAX_CONTACT_LIGHTS];
 	};
 	STATIC_ASSERT_ALIGNAS_16(LocalContactCB);
 
 	ConstantBuffer* localContactCB = nullptr;
-	std::unique_ptr<Texture2D> localContactFilled;   ///< Half-resolution result before the blur.
-	std::unique_ptr<Texture2D> localContactBlurred;  ///< Blurred result read by lighting at t68.
-	HiZPyramid nearestDepth{ true };                 ///< Lets the trace skip empty space without missing thin occluders.
-	/** @brief The object a light belongs to (chandelier, brazier), which must not shadow what the light reaches. */
-	struct LightFixture
-	{
-		RE::ObjectRefHandle ref;
-		uint32_t nextSearchFrame = 0;
-		uint32_t lastSeenFrame = 0;
-	};
-	std::unordered_map<RE::NiLight*, LightFixture> lightFixtures;
-	std::unique_ptr<Buffer> lightFixtureSpheres;  ///< Per Light Limit Fix light: centre relative to the first eye and radius, 0 = none.
+	std::unique_ptr<Texture2D> localContactTexture;       ///< Half-resolution blurred result, read by lighting at t68.
+	std::unique_ptr<Texture2D> localContactTraceTexture;  ///< Quarter-resolution trace result, input of the blur.
+	std::unique_ptr<Texture2D> localContactSyncTexture;   ///< VR: localContactTexture reconciled between the eyes, read by lighting instead.
 
 	winrt::com_ptr<ID3D11ComputeShader> localContactShader;
-	winrt::com_ptr<ID3D11ComputeShader> localContactFillShader;
 	winrt::com_ptr<ID3D11ComputeShader> localContactBlurShader;
+	winrt::com_ptr<ID3D11ComputeShader> localContactSyncShader;  ///< VR only.
 	Util::AsyncShaderSet pendingLocalContactShader;
 	std::atomic_bool localContactInvalidateRequested{ false };
 	std::uint64_t localContactFailureGeneration = UINT64_MAX;  ///< Compile failure generation of the last queued compile; UINT64_MAX queues one now.
 
-	/** @brief Uploads the bounding sphere of every light's fixture, looking for missing fixtures about once a second. */
-	void UpdateLightFixtures();
-	/** @brief Creates the half-resolution local contact textures. */
+	/** @brief Draws the local light contact shadow options. */
+	void DrawLocalContactSettings();
+	/** @brief Fills the light list with the nearest lights in view of either eye. */
+	void GatherContactLights(LocalContactCB& a_data);
+	/** @brief Creates the local contact textures. */
 	void CreateLocalContactTextures();
-	/** @brief True once the trace, fill and blur shaders are ready; queues their compile if missing. False while compiling or after a failed compile (the pass then stays off). */
+	/** @brief True once the local contact shaders are ready; queues their compile if missing. False while compiling or after a failed compile (the pass then stays off). */
 	bool LocalContactShadersReady();
 	/**
-	 * @brief Traces and blurs local-light contact shadows. Needs Light Limit Fix.
-	 * @return False when the pass could not run; the caller then leaves t68 unbound so lighting skips it.
+	 * @brief Traces and blurs local-light contact shadows, and in VR reconciles the eyes. Needs Light Limit Fix.
+	 * @return The result for lighting at t68, or nullptr when the pass could not run; lighting then skips it.
 	 */
-	bool DrawLocalContactShadows();
+	ID3D11ShaderResourceView* DrawLocalContactShadows();
 
 	struct alignas(16) RaymarchCB
 	{
@@ -195,6 +193,8 @@ public:
 	/** @brief Clears the shadow texture and dispatches shadow ray marching if conditions are met. Runs after every feature's Prepass. */
 	virtual void PostPrepass() override;
 
+	/** @brief Takes over the contact shadow options once saved by Light Limit Fix. */
+	virtual void MigrateLegacySettings(json& a_config) const override;
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 

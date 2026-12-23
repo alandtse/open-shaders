@@ -4253,28 +4253,13 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	LightLimitFix::LLFDebugInfo llfDebug = LightLimitFix::LLFDebugInfoInit();
 #			endif
 
-#			if defined(DEFERRED) && !defined(NATIVE_LLF)
-	// Contact-shadow setup, gated on the runtime toggle so we don't pay the
-	// noise hash + step-count math for every pixel when the feature is off
-	// (it defaults off). The step count and noise are reused across every
-	// clustered light in this pixel so we hoist them out of the per-light loop.
-	uint contactShadowSteps = 0;
-	float contactShadowNoise = 0.0;
-	float contactShadowFade = 0.0;
-	[branch] if (totalLightCount > 0 && SharedData::lightLimitFixSettings.EnableContactShadows)
-	{
-		contactShadowFade = LightLimitFix::GetContactShadowDistanceFade(viewPosition.z);
-		contactShadowSteps = contactShadowFade > 0.0 ? SharedData::lightLimitFixSettings.ContactShadowMaxSteps : 0;
-		// The helper stays stereo-stable in VR — see
-		// LightLimitFix::GetContactShadowNoiseCoord for the eye-buffer math.
-		contactShadowNoise = Random::InterleavedGradientNoise(
-			LightLimitFix::GetContactShadowNoiseCoord(input.Position.xy, screenUV),
-			SharedData::FrameCount);
-	}
-#			endif
-
 #			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
+#				if defined(DO_ALPHA_TEST)
+	// Leaves shade each other in slivers thinner than the trace can resolve, which shimmers.
+	const float localContactVisibility = 1.0;
+#				else
 	const float localContactVisibility = numClusteredLights > 0 ? ScreenSpaceShadows::GetLocalContactShadow(input.Position.xy, viewPosition.z, eyeIndex) : 1.0;
+#				endif
 	const float3 contactFaceNormal = normalize(-cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz)));
 #			endif
 
@@ -4299,7 +4284,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			if (LightLimitFix::IsLightIgnored(light))
 				continue;
 #			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-			if (!(light.lightFlags & LightLimitFix::LightFlags::ContactShadowExcluded))
+			if (light.lightFlags & LightLimitFix::LightFlags::ContactShadow)
 				localContactShadow = localContactVisibility;
 #			endif
 		}
@@ -4354,46 +4339,6 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 		float lightAngle = dot(worldNormal.xyz, normalizedLightDirection.xyz);
 
-		float contactShadow = 1.0;
-
-#			if defined(DEFERRED) && !defined(NATIVE_LLF)
-		// Outer guard: contactShadowSteps > 0 covers both "feature off" and "pixel past
-		// MaxDistance", so all per-light intensity-gate math is paid only when a raymarch
-		// is actually possible. Without this, the falloff math fires for every clustered
-		// light even in the default-off case.
-		[branch] if (contactShadowSteps > 0)
-		{
-			// Strict lights always raymarch -- skip the falloff math for them entirely.
-			// Clustered lights fade by a normalized falloff, since GetAttenuation isn't
-			// [0,1]-normalized for inverse-square lights.
-			const bool isClusteredLight = lightIndex >= LightLimitFix::NumStrictLights;
-			const float contactShadowWeight = isClusteredLight ?
-			                                      contactShadowFade * LightLimitFix::GetContactShadowIntensityFade(lightDist, light.invRadius) :
-			                                      contactShadowFade;
-
-			// Particle lights carry both Simple and Particle bits. Simple-only lights are
-			// clustered fallbacks (no real emitter) and never trace; particle lights trace
-			// only when the user opted in via EnableParticleContactShadows.
-			const bool isParticleLight = (light.lightFlags & LightLimitFix::LightFlags::Particle) != 0;
-			const bool canShadow = isParticleLight ?
-			                           SharedData::lightLimitFixSettings.EnableParticleContactShadows :
-			                           !(light.lightFlags & LightLimitFix::LightFlags::Simple);
-			[branch] if (
-				canShadow &&
-				shadowComponent != 0.0 &&
-				lightAngle > 0.0 &&
-				contactShadowWeight > 0.0)
-			{
-				// Derive view-space position via CameraView; the Light struct only carries positionWS
-				// (camera-relative) so the matrix multiply here is the cheapest path until positionVS
-				// is added to the struct + populated CPU-side.
-				float3 lightPositionVS = mul(FrameBuffer::CameraView[eyeIndex], float4(light.positionWS[eyeIndex].xyz, 1)).xyz;
-				float3 normalizedLightDirectionVS = normalize(lightPositionVS - viewPosition.xyz);
-				contactShadow = lerp(1.0, LightLimitFix::ContactShadows(viewPosition, contactShadowNoise, normalizedLightDirectionVS, lightDist, contactShadowSteps, eyeIndex), contactShadowWeight);
-			}
-		}
-#			endif
-
 		float3 refractedLightDirection = normalizedLightDirection;
 #			if defined(TRUE_PBR) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 		[branch] if ((PBRFlags & PBR::Flags::InterlayerParallax) != 0)
@@ -4410,8 +4355,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			SharedData::extendedMaterialSettings.EnableShadows &&
 			!(light.lightFlags & LightLimitFix::LightFlags::Simple) &&
 			lightAngle > 0.0 &&
-			shadowComponent != 0.0 &&
-			contactShadow != 0.0)
+			shadowComponent != 0.0)
 		{
 			float3 lightDirectionTS = normalize(mul(refractedLightDirection, tbn).xyz);
 #				if defined(PARALLAX)
@@ -4432,11 +4376,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 		DirectContext pointLightContext;
 		DirectLightingOutput pointLightOutput;
-		float pointLightShadow = lightShadow * parallaxShadow * contactShadow;
+		float pointLightShadow = lightShadow * parallaxShadow;
 		// Transmission and other soft light keep pointLightShadow: they are lit from behind.
 		float pointLightDetailedShadow = pointLightShadow;
 #			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-		if (lightIndex >= LightLimitFix::NumStrictLights && !(light.lightFlags & LightLimitFix::LightFlags::ContactShadowExcluded))
+		if (lightIndex >= LightLimitFix::NumStrictLights && (light.lightFlags & LightLimitFix::LightFlags::ContactShadow))
 			pointLightDetailedShadow *= ScreenSpaceShadows::GetLocalContactFaceShadow(contactFaceNormal, normalizedLightDirection);
 #			endif
 #			if defined(TRUE_PBR)

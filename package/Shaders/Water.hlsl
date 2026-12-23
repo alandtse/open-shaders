@@ -1261,6 +1261,10 @@ float3 GetSunColor(float3 normal, float3 viewDirection, float3 worldPosition, ui
 
 #		if defined(LIGHT_LIMIT_FIX)
 #			include "LightLimitFix/LightLimitFix.hlsli"
+#			if defined(SCREEN_SPACE_SHADOWS) && !defined(NATIVE_LLF)
+#				define CONTACT_DEPTH(pixel) SharedData::DepthTexture.Load(int3(pixel, 0)).x
+#				include "ScreenSpaceShadows/LocalContactTrace.hlsli"
+#			endif
 #		endif
 
 #		if defined(IBL)
@@ -1464,15 +1468,10 @@ PS_OUTPUT main(PS_INPUT input)
 		float3 worldPositionWS = input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 
-		// Recovers occlusion for lights with no shadow-map slot; reflection passes render
-		// from another camera, so main-view depth can't be raymarched there.
-		uint contactShadowSteps = 0;
-		float contactShadowFade = 0.0;
-		[branch] if (SharedData::lightLimitFixSettings.EnableContactShadows && inWorld && !inReflection)
-		{
-			contactShadowFade = LightLimitFix::GetContactShadowDistanceFade(viewPosition.z);
-			contactShadowSteps = contactShadowFade > 0.0 ? SharedData::lightLimitFixSettings.ContactShadowMaxSteps : 0;
-		}
+#						if defined(SCREEN_SPACE_SHADOWS)
+		// Reflections render from another camera, whose depth is not the main view's.
+		const float contactStrength = inWorld && !inReflection ? SharedData::lightLimitFixSettings.WaterContactShadowStrength * LocalContact::GetDistanceFade(viewPosition.z) : 0.0;
+#						endif
 #					endif
 
 		[loop] for (uint i = 0; i < lightCount; i++)
@@ -1510,20 +1509,16 @@ PS_OUTPUT main(PS_INPUT input)
 				lightShadow = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 			}
 
-			// Skip the raymarch where its result can't matter: already fully shadow-mapped,
-			// or the specular lobe has no contribution from this light at this pixel.
-			[branch] if (contactShadowSteps > 0 && lightShadow != 0.0 && lobeVisible)
+#						if defined(SCREEN_SPACE_SHADOWS)
+			const float rangeShare = lightDist * light.invRadius / LocalContact::RANGE;
+			const float contactWeight = contactStrength * saturate(4.0 - 4.0 * rangeShare * rangeShare);
+			[branch] if (contactWeight > 0.0 && lightShadow != 0.0 && lobeVisible && (light.lightFlags & LightLimitFix::LightFlags::ContactShadow))
 			{
-				const bool isParticleLight = (light.lightFlags & LightLimitFix::LightFlags::Particle) != 0;
-				const bool canContactShadow = isParticleLight ?
-				                                  SharedData::lightLimitFixSettings.EnableParticleContactShadows :
-				                                  !(light.lightFlags & LightLimitFix::LightFlags::Simple);
-				const float contactShadowWeight = contactShadowFade * LightLimitFix::GetContactShadowIntensityFade(lightDist, light.invRadius);
-				if (canContactShadow && contactShadowWeight > 0.0) {
-					float3 lightPositionVS = mul(FrameBuffer::CameraView[eyeIndex], float4(light.positionWS[eyeIndex].xyz, 1)).xyz;
-					lightShadow *= lerp(1.0, LightLimitFix::ContactShadows(viewPosition, screenNoise, normalize(lightPositionVS - viewPosition), lightDist, contactShadowSteps, eyeIndex), contactShadowWeight);
-				}
+				const float3 surfaceUp = float3(0.0, 0.0, viewDirection.z < 0.0 ? 1.0 : -1.0);
+				const float3 contactOrigin = input.WPosition.xyz + LocalContact::EyeOffset(eyeIndex) + surfaceUp * LocalContact::GetOriginOffset(viewPosition.z);
+				lightShadow *= 1.0 - contactWeight * LocalContact::Trace(contactOrigin, light.positionWS[0].xyz, LocalContact::GetReach(light.radius), screenNoise, eyeIndex);
 			}
+#						endif
 
 			specularLighting += lightColor * lightShadow;
 #					else

@@ -105,13 +105,6 @@ namespace SceneSettingsPolicy
 		{ "SnowCover" },
 		{ "SubsurfaceScattering" },
 		{ "CSUtility" },
-		{ "LightLimitFix", "EnableContactShadows" },
-		{ "LightLimitFix", "EnableParticleContactShadows" },
-		{ "LightLimitFix", "ContactShadowMaxSteps" },
-		{ "LightLimitFix", "ContactShadowMaxDistance" },
-		{ "LightLimitFix", "ContactShadowLength" },
-		{ "LightLimitFix", "ContactShadowDepthThickness" },
-		{ "LightLimitFix", "ContactShadowMinIntensity" },
 		{ "VanillaFresnel" },
 	};
 

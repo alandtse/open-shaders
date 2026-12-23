@@ -130,10 +130,6 @@ namespace LightLimitFix
 #endif
 	}
 
-#if !defined(NATIVE_LLF)
-#	include "LightLimitFix/ContactShadows.hlsli"
-#endif
-
 	// Grass, particles and fog have no geometry room binding, so a previous draw's room cannot establish membership.
 	bool IsLightIgnoredWithoutRoom(Light light)
 	{

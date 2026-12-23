@@ -119,12 +119,8 @@ namespace SharedData
 
 	struct LightLimitFixSettings
 	{
-		uint EnableContactShadows;
-		uint ContactShadowMaxSteps;
-		float ContactShadowMaxDistance;
-		float ContactShadowLength;
-		float ContactShadowDepthThickness;
-		float ContactShadowMinIntensity;
+		float WaterContactShadowStrength;  // 0: water does not trace local contact shadows
+		uint padContact;
 		uint ShadowMapSlots;  // total shadow map texture-array capacity
 		// Removing this shifts ClusterSize off its required 16-byte boundary and the GPU
 		// reads the cluster config from the wrong offsets. The C++ mirror has the same hole.
@@ -134,12 +130,11 @@ namespace SharedData
 		// Debug (last)
 		uint EnableLightsVisualisation;
 		uint LightsVisualisationMode;
-		uint EnableParticleContactShadows;
 		uint ClusteredLightCount;
 		float SoftShadowScale;
 		uint TexelSizedSunShadows;
 		uint SmoothSunShadowEdges;
-		uint pad0;
+		uint2 pad0;
 	};
 
 	struct WetnessEffectsSettings

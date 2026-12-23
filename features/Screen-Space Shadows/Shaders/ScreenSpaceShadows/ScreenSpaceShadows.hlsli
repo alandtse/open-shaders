@@ -3,13 +3,13 @@ namespace ScreenSpaceShadows
 {
 	Texture2D<unorm float2> ScreenSpaceShadowsTexture : register(t45);
 
-	// Half-resolution local-light contact shadows (LocalContactCS.hlsl): r = contribution-weighted mean occlusion
-	// of the clustered lights not in LightFlags::ContactShadowExcluded, g = linear view depth; r is -1 where no light
-	// reaches the surface. Apply it to those lights only.
+	// Half-resolution local-light contact shadows (LocalContactCS.hlsl): r = occlusion of the clustered lights
+	// flagged LightFlags::ContactShadow, g = linear view depth; r is -1 where none reaches the surface. Apply it to
+	// those lights only.
 	// Nothing is bound while the pass is off, which GetDimensions reports as 0.
 	Texture2D<float2> LocalContactShadowTexture : register(t68);
 
-	/** @brief Weight of a local-contact texel at view depth sampleZ for a receiver at centerZ: 1 at equal depth, 0 past about 5%. Shared by the blur and the upsample. */
+	/** @brief Weight of a local-contact texel at view depth sampleZ for a receiver at centerZ: 1 at equal depth, 0 past about 5%. */
 	float LocalContactDepthWeight(float sampleZ, float centerZ)
 	{
 		return saturate(1.0 - abs(sampleZ - centerZ) / (0.05 * centerZ + 1.0));
@@ -34,7 +34,31 @@ namespace ScreenSpaceShadows
 		return clamp(texel, texelMin, texelMax);
 	}
 
-	/** @brief Visibility for clustered local lights not excluded from contact shadows; 1 while the pass is off. Depth-aware bilinear upsample within the eye. */
+	/**
+	 * @brief Depth-aware bilinear lookup in a half-resolution local-contact result, within one eye.
+	 * @param position Packed render-resolution position, as SV_Position.
+	 * @param extent Used size of contact.
+	 * @return x = occlusion, y = its weight, 0 where no texel holds an estimate at that depth.
+	 */
+	float2 SampleLocalContact(Texture2D<float2> contact, float2 position, float viewZ, uint eyeIndex, int2 extent)
+	{
+		float2 p = position * 0.5 - 0.5;
+		int2 base = int2(floor(p));
+		float2 f = p - float2(base);
+		float sum = 0.0;
+		float weight = 0.0;
+		[unroll] for (int i = 0; i < 4; i++)
+		{
+			int2 o = int2(i & 1, i >> 1);
+			float2 t = contact.Load(int3(ClampToEyeTexels(base + o, eyeIndex, 2u, extent), 0));
+			float w = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y) * LocalContactDepthWeight(t.y, viewZ) * (t.x >= 0.0);
+			sum += t.x * w;
+			weight += w;
+		}
+		return weight > 1e-3 ? float2(sum / weight, weight) : 0.0;
+	}
+
+	/** @brief Visibility for clustered local lights flagged ContactShadow; 1 while the pass is off. */
 	float GetLocalContactShadow(float2 screenPosition, float viewZ, uint eyeIndex)
 	{
 		uint width, height;
@@ -42,20 +66,8 @@ namespace ScreenSpaceShadows
 		float visibility = 1.0;
 		[branch] if (width > 0)
 		{
-			float2 p = screenPosition * 0.5 - 0.5;
-			int2 base = int2(floor(p));
-			float2 f = p - float2(base);
-			float sum = 0.0;
-			float weight = 0.0;
-			[unroll] for (int i = 0; i < 4; i++)
-			{
-				int2 o = int2(i & 1, i >> 1);
-				float2 t = LocalContactShadowTexture.Load(int3(ClampToEyeTexels(base + o, eyeIndex, 2u, int2(width, height)), 0));
-				float w = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y) * LocalContactDepthWeight(t.y, viewZ) * (t.x >= 0.0);
-				sum += t.x * w;
-				weight += w;
-			}
-			visibility = weight > 1e-3 ? 1.0 - sum / weight : 1.0;
+			const int2 used = int2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy + 1.0) / 2;
+			visibility = 1.0 - SampleLocalContact(LocalContactShadowTexture, screenPosition, viewZ, eyeIndex, min(used, int2(width, height))).x;
 		}
 		return visibility;
 	}

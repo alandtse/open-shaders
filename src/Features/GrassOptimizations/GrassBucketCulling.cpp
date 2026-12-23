@@ -5,37 +5,6 @@
 #include "State.h"
 #include "Utils/Game.h"
 
-static void ComputeCameraRelativeFrustumPlanes(float (*out)[4], const Matrix& viewProj)
-{
-	// Matches GrassCullingCS.hlsl's divide-by-zero guard convention (e.g. max(length(dvC), 1e-4)).
-	constexpr float kPlaneNormalizeEpsilon = 1e-4f;
-
-	const float rows[4][4] = {
-		{ viewProj._11, viewProj._12, viewProj._13, viewProj._14 },
-		{ viewProj._21, viewProj._22, viewProj._23, viewProj._24 },
-		{ viewProj._31, viewProj._32, viewProj._33, viewProj._34 },
-		{ viewProj._41, viewProj._42, viewProj._43, viewProj._44 }
-	};
-
-	const auto setPlane = [&](uint32_t index, uint32_t rowA, float signA, uint32_t rowB, float signB) {
-		float plane[4];
-		for (uint32_t component = 0; component < 4; ++component)
-			plane[component] = rows[rowA][component] * signA + rows[rowB][component] * signB;
-		const float invLength = 1.0f / std::max(std::sqrt(plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]), kPlaneNormalizeEpsilon);
-		out[index][0] = plane[0] * invLength;
-		out[index][1] = plane[1] * invLength;
-		out[index][2] = plane[2] * invLength;
-		out[index][3] = -plane[3] * invLength;
-	};
-
-	setPlane(0, 2, 1.0f, 2, 0.0f);
-	setPlane(1, 3, 1.0f, 2, -1.0f);
-	setPlane(2, 3, 1.0f, 0, 1.0f);
-	setPlane(3, 3, 1.0f, 0, -1.0f);
-	setPlane(4, 3, 1.0f, 1, -1.0f);
-	setPlane(5, 3, 1.0f, 1, 1.0f);
-}
-
 void GrassOptimizations::CullGrass(const RE::NiCamera* camera, const CullView& view)
 {
 	auto* ctx = globals::d3d::context;
@@ -66,7 +35,7 @@ void GrassOptimizations::CullGrass(const RE::NiCamera* camera, const CullView& v
 		params.cameraPos[eye][1] = position.y;
 		params.cameraPos[eye][2] = position.z;
 		if (globals::game::isVR) {
-			ComputeCameraRelativeFrustumPlanes(params.frustumPlanes + eye * 6, view.eyes[eye].viewProjUnjittered);
+			Util::ComputeCameraRelativeFrustumPlanes(params.frustumPlanes + eye * 6, view.eyes[eye].viewProjUnjittered);
 		} else {
 			for (uint32_t plane = 0; plane < 6; ++plane) {
 				const auto& source = frustums[eye].cullingPlanes[plane];
