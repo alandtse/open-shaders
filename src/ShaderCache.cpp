@@ -2471,7 +2471,7 @@ namespace SIE
 			// Compiling the preprocessed snapshot keeps the published bytecode matched to the key if the files change meanwhile.
 			const bool fromSnapshot = !shared.source.empty();
 			if (!dedupeHit && !shared.compileFailed) {
-				cache.MarkCompilationPhaseStarted();
+				cache.MarkCompilationPhaseStarted(type, a_taskGeneration);
 				logger::debug("Compiling {} {}:{}:{:X} to {}", pathString, magic_enum::enum_name(type), magic_enum::enum_name(shaderClass), descriptor, MergeDefinesString(defines));
 			}
 			const auto compileStart = !dedupeHit && !shared.compileFailed && a_taskGeneration ? Util::GetQpcTicks() : 0;
@@ -3819,7 +3819,8 @@ namespace SIE
 			ShaderCache& cache,
 			winrt::com_ptr<ID3DBlob>& blob,
 			winrt::com_ptr<ID3DBlob>& errors,
-			std::optional<Util::ContentHash::Hash128>& compileKey)
+			std::optional<Util::ContentHash::Hash128>& compileKey,
+			auto&& onCompile)
 		{
 			Util::CustomInclude include(srcPath);
 			const auto macros = ToMacros(defines);
@@ -3838,6 +3839,7 @@ namespace SIE
 				}
 			}
 
+			onCompile();
 			logger::debug("Compiling {} with {}", Util::WStringToString(srcPath.wstring()), Util::DefinesToString(macros));
 			const HRESULT result = D3DCompileFromFile(srcPath.c_str(), macros.data(), &include, entryPoint, profile, flags, 0, blob.put(), errors.put());
 			if (SUCCEEDED(result) && compileKey)
@@ -3878,9 +3880,13 @@ namespace SIE
 		const auto compileDigest = compileKey->compileDigest;
 		const auto diskPath = std::move(compileKey->diskPath);
 		const auto manifestKey = std::move(compileKey->manifestKey);
+		const auto ciMs = GetCompileMs(manifestKey);
+		LARGE_INTEGER enqueueTime{};
 		uint64_t request;
 		{
-			std::scoped_lock lock(standaloneMutex);
+			std::scoped_lock lock(compilationSet.compilationMutex, standaloneMutex);
+			if (taskGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire))
+				return;
 			if (standaloneGeneration != taskGeneration) {
 				standaloneGeneration = taskGeneration;
 				standaloneTotalTasks = standaloneCompletedTasks = standaloneFailedTasks = 0;
@@ -3889,14 +3895,9 @@ namespace SIE
 			}
 			request = ++standaloneTotalTasks;
 			standaloneCompilations[manifestKey] = { request, ShaderCompilationTask::Status::Pending };
-		}
-		LARGE_INTEGER enqueueTime{};
-		QueryPerformanceCounter(&enqueueTime);
-		const auto ciMs = GetCompileMs(manifestKey);
-		{
-			std::scoped_lock lock(compilationSet.compilationMutex);
-			if (taskGeneration == compilationSet.standaloneGeneration.load(std::memory_order_acquire))
-				compilationSet.estimate.standalone.emplace(request, Util::ShaderCompileEstimate::Job{ ciMs });
+			QueryPerformanceCounter(&enqueueTime);
+			compilationSet.TrackEnqueue(enqueueTime.QuadPart);
+			compilationSet.estimate.standalone.emplace(request, Util::ShaderCompileEstimate::Job{ ciMs });
 			compilationSet.standalonePendingCount.fetch_add(1, std::memory_order_release);
 		}
 		winrt::com_ptr<ID3D11Device> device;
@@ -3951,7 +3952,6 @@ namespace SIE
 						}
 					}
 					if (!shader) {
-						compilationSet.MarkPhaseStarted(request, taskGeneration);
 						LARGE_INTEGER start{};
 						QueryPerformanceCounter(&start);
 						const double queueWaitMs = static_cast<double>(start.QuadPart - enqueueTime.QuadPart) * 1000.0 / compilationSet.frequency.QuadPart;
@@ -3960,7 +3960,8 @@ namespace SIE
 						winrt::com_ptr<ID3DBlob> shaderBlob;
 						winrt::com_ptr<ID3DBlob> errorBlob;
 						std::optional<Util::ContentHash::Hash128> compileKey;
-						const HRESULT result = CompileStandaloneSource(srcPath, ownedDefines, entryPoint.c_str(), profile, flags, *this, shaderBlob, errorBlob, compileKey);
+						const HRESULT result = CompileStandaloneSource(srcPath, ownedDefines, entryPoint.c_str(), profile, flags, *this, shaderBlob, errorBlob, compileKey,
+							[&] { compilationSet.MarkPhaseStarted(request, taskGeneration); });
 						LARGE_INTEGER end{};
 						QueryPerformanceCounter(&end);
 						const double elapsedMs = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / compilationSet.frequency.QuadPart;
@@ -4050,7 +4051,7 @@ namespace SIE
 		winrt::com_ptr<ID3DBlob> shaderBlob;
 		winrt::com_ptr<ID3DBlob> shaderErrors;
 		std::optional<Util::ContentHash::Hash128> compileKey;
-		if (FAILED(CompileStandaloneSource(srcPath, key->defines, entryPoint, profile, key->flags, *this, shaderBlob, shaderErrors, compileKey))) {
+		if (FAILED(CompileStandaloneSource(srcPath, key->defines, entryPoint, profile, key->flags, *this, shaderBlob, shaderErrors, compileKey, [] {}))) {
 			logger::warn("Shader compilation failed:\n\n{}", shaderErrors ? std::string_view(static_cast<const char*>(shaderErrors->GetBufferPointer()), shaderErrors->GetBufferSize()) : std::string_view("Unknown error"));
 			return nullptr;
 		}
@@ -5119,7 +5120,8 @@ namespace SIE
 		TaskProgress progress{
 			compilationSet.completedTasks.load(std::memory_order_relaxed),
 			compilationSet.failedTasks.load(std::memory_order_relaxed),
-			compilationSet.totalTasks.load(std::memory_order_relaxed)
+			compilationSet.totalTasks.load(std::memory_order_relaxed),
+			compilationSet.batch
 		};
 		if (standaloneGeneration == compilationSet.standaloneGeneration.load(std::memory_order_acquire)) {
 			progress.successful += standaloneCompletedTasks;
@@ -5220,9 +5222,9 @@ namespace SIE
 	{
 		compilationSet.cacheHitTasks++;
 	}
-	void ShaderCache::MarkCompilationPhaseStarted()
+	void ShaderCache::MarkCompilationPhaseStarted(RE::BSShader::Type a_type, std::optional<uint64_t> a_taskGeneration)
 	{
-		compilationSet.MarkPhaseStarted();
+		compilationSet.MarkPhaseStarted(std::nullopt, a_taskGeneration, a_type);
 	}
 	void ShaderCache::RecordCompileTime(size_t a_id, RE::BSShader::Type a_type, uint64_t a_generation, double a_ms)
 	{
@@ -6194,6 +6196,7 @@ namespace SIE
 					lastCalculation = lastReset;
 				}
 
+				TrackEnqueue(now.QuadPart);
 				totalTasks++;
 				estimate.matrix.emplace(task.GetId(), Util::ShaderCompileEstimate::Job{ GetCompileMs(task.GetTimingKey()), 0, queuedTask.GetEnqueuedQpc() });
 			}
@@ -6303,12 +6306,18 @@ namespace SIE
 		conditionVariable.notify_one();
 	}
 
-	void CompilationSet::MarkPhaseStarted(std::optional<uint64_t> a_request, uint64_t a_generation)
+	void CompilationSet::MarkPhaseStarted(std::optional<uint64_t> a_request, std::optional<uint64_t> a_generation, RE::BSShader::Type a_type)
 	{
 		bool shouldLog = false;
 		uint64_t queuedAtPhaseStart = 0;
 		{
 			std::scoped_lock lock(compilationMutex);
+
+			if (a_generation) {
+				if (*a_generation != (a_request ? standaloneGeneration.load(std::memory_order_acquire) : LiveGeneration(a_type)))
+					return;
+				batch.MarkCompile(a_request.has_value());
+			}
 
 			// A real compile starting after a prior completion is an unambiguous
 			// new-session signal (disk hits never reach this call) -- restart the
@@ -6327,7 +6336,7 @@ namespace SIE
 				shouldLog = true;
 				queuedAtPhaseStart = totalTasks.load(std::memory_order_relaxed);
 			}
-			if (a_request && a_generation == standaloneGeneration.load(std::memory_order_acquire)) {
+			if (a_request) {
 				if (auto it = estimate.standalone.find(*a_request); it != estimate.standalone.end())
 					it->second.startQpc = Util::GetQpcTicks();
 			}
@@ -6423,12 +6432,14 @@ namespace SIE
 		LARGE_INTEGER currentTime;
 		QueryPerformanceCounter(&currentTime);
 
-		// Use completion time if compilation is finished, otherwise current time
-		int64_t endTime = (completionTime.load(std::memory_order_relaxed) != 0) ? completionTime.load(std::memory_order_relaxed) : currentTime.QuadPart;
-		double totalMs = static_cast<double>(endTime - lastReset.QuadPart) * 1000.0 / frequency.QuadPart;
+		// Cache-only batches leave the previous compilation's completion time intact.
+		const bool pending = MatrixPending() || standalonePendingCount.load(std::memory_order_relaxed) != 0;
+		const auto endTime = completionTime.load(std::memory_order_relaxed);
+		const double totalMs = pending ? batch.ElapsedMs(currentTime.QuadPart, frequency.QuadPart) :
+		                                 Util::QpcElapsedUs(lastReset.QuadPart, endTime ? endTime : currentTime.QuadPart, frequency.QuadPart) / 1000.0;
 
 		auto timing = GetHumanTime(totalMs);
-		if (!completionTime.load(std::memory_order_relaxed) && compilationPhaseStarted.load(std::memory_order_relaxed)) {
+		if (pending && batch.compiling) {
 			const double remainingMs = estimate.RemainingMs(currentTime.QuadPart, frequency.QuadPart, a_workers);
 			if (remainingMs >= 1000.0)
 				timing = I18n::GetSingleton()->Format("overlay.compile_remaining",

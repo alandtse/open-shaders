@@ -85,12 +85,14 @@ namespace
 	}
 
 	/** @brief Progress of the current standalone compile batch. */
-	void DrawFeatureShaderProgress(float barWidth = 0.0f)
+	void DrawFeatureShaderProgress(bool compiling, float barWidth = 0.0f)
 	{
 		const uint32_t completed = s_featureShaderBatchSize - s_featureShadersPending;
 		const float percent = static_cast<float>(completed) / static_cast<float>(s_featureShaderBatchSize);
 		const auto progressOverlay = fmt::format("{}/{} ({:2.1f}%)", completed, s_featureShaderBatchSize, 100 * percent);
-		const char* title = T("overlay.compiling_feature_shaders", "Compiling Feature Shaders");
+		const char* title = compiling ?
+		                        T("overlay.compiling_feature_shaders", "Compiling Feature Shaders") :
+		                        T("overlay.loading_feature_shaders", "Loading Feature Shaders");
 		const char* hint = T("overlay.feature_shaders_pending", "Some effects (e.g. Physical Sky) stay inactive until this finishes.");
 		const float width = std::max(1.0f, barWidth > 0.0f ? barWidth : ImGui::CalcItemWidth());
 		ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
@@ -399,8 +401,9 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 	const float scale = Util::GetUIScale();
 	const float pos = ThemeManager::Constants::OVERLAY_WINDOW_POSITION * scale;
 
-	uint64_t totalShaders = shaderCache->GetTotalTasks();
-	uint64_t compiledShaders = shaderCache->GetCompletedTasks();
+	const auto progress = shaderCache->GetTaskProgress();
+	const uint64_t totalShaders = progress.total;
+	const uint64_t compiledShaders = progress.successful;
 
 	auto state = globals::state;
 	auto& themeSettings = Menu::GetSingleton()->GetTheme();
@@ -419,7 +422,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 	const bool showFeatureProgress = s_featureShadersPending && !(globals::game::isVR && shaderCache->backgroundCompilation &&
 																	Menu::GetSingleton()->GetSettings().HideCompilationHUDInVR);
 
-	if (shaderCache->IsCompiling()) {
+	if (progress.Pending()) {
 		// VR immersion: suppress only the routine background-compile readout; the
 		// blocking-compile path and anything exceptional still show below.
 		const bool hideRoutineHud = globals::game::isVR && shaderCache->backgroundCompilation &&
@@ -437,15 +440,17 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 		if (!hideRoutineHud) {
 			std::string compilePrefix = shaderCache->backgroundCompilation ? T("overlay.background_prefix", "Background ") : "";
 			std::string shaderStats = shaderCache->GetShaderStatsString(!state->IsDeveloperMode());
-			auto progressTitle = std::vformat(T("overlay.compiling_shaders", "{}Compiling Shaders: {}"),
-				std::make_format_args(compilePrefix, shaderStats));
+			const auto* title = progress.batch.compiling ?
+			                        T("overlay.compiling_shaders", "{}Compiling Shaders: {}") :
+			                        T("overlay.loading_shaders", "{}Loading Shaders: {}");
+			auto progressTitle = std::vformat(title, std::make_format_args(compilePrefix, shaderStats));
 			const float percent = totalShaders > 0 ? static_cast<float>(compiledShaders) / static_cast<float>(totalShaders) : 0.0f;
 			auto progressOverlay = fmt::format("{}/{} ({:2.1f}%)", compiledShaders, totalShaders, 100 * percent);
 			ImGui::TextUnformatted(progressTitle.c_str());
 			DrawShaderProgressBar(percent, barWidth, progressOverlay.c_str());
 		}
 		if (showFeatureProgress)
-			DrawFeatureShaderProgress(barWidth);
+			DrawFeatureShaderProgress(progress.batch.standaloneCompiling, barWidth);
 		if (shaderCache->HasFeatureSetRevertPending()) {
 			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s",
 				T("overlay.revert_pending",
@@ -522,7 +527,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 		}
 
 		if (showFeatureProgress)
-			DrawFeatureShaderProgress();
+			DrawFeatureShaderProgress(progress.batch.standaloneCompiling);
 		DrawShaderCompilationFailures(failed, themeSettings);
 		DrawEffects11Errors(themeSettings);
 
@@ -536,7 +541,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			return;
 		}
 		if (showFeatureProgress)
-			DrawFeatureShaderProgress();
+			DrawFeatureShaderProgress(progress.batch.standaloneCompiling);
 		if (renderDocAvailable)
 			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", renderDocInformation.c_str());
 		EndShaderStatusCard(accent);
