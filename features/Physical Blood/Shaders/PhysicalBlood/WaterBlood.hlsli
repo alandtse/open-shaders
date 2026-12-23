@@ -4,6 +4,9 @@
 
 #include "ScreenSpacePhysicalParticles/BloodMaterial.hlsli"
 
+#include "Common/SceneAmbient.hlsli"
+#include "Common/SceneSunlight.hlsli"
+
 // Water vertices are camera-relative, whereas the blood density field uses absolute world XY.
 
 Texture2D<float2> PhysicalBloodWaterDensity : register(t96);
@@ -78,7 +81,7 @@ float GetPhysicalBloodWaterDensity(float3 cameraRelativePosition, uint eyeIndex)
 	return SamplePhysicalBloodCubicBSpline(uv, PhysicalBloodInverseDimensions);
 }
 
-float4 GetPhysicalBloodWaterTint(float3 cameraRelativePosition, float3 normal, float shadow, uint eyeIndex)
+float4 GetPhysicalBloodWaterTint(float3 cameraRelativePosition, float3 normal, float shadow, float skylightingDiffuse, uint eyeIndex)
 {
 	float4 tint = 0.0f;
 	[branch] if (HasPhysicalBloodWaterDensity())
@@ -92,10 +95,17 @@ float4 GetPhysicalBloodWaterTint(float3 cameraRelativePosition, float3 normal, f
 			                     .rgb;
 			pigment = PhysicalBloodColor(pigment);
 			float3 ambient = Color::Ambient(max(0.0f, SharedData::GetAmbient(normal)));
+			ambient = SceneAmbient::ApplyIBL(ambient, normal, skylightingDiffuse, cameraRelativePosition, true, false);
 			float cosine = saturate(dot(normal, SharedData::DirLightDirection.xyz));
-			float3 direct = ShadowSampling::GetDirectionalLighting() * cosine * shadow;
+			float3 direct = SceneSunlight::ApplyAtmosphere(ShadowSampling::GetDirectionalLighting(), cameraRelativePosition, eyeIndex, PhysicalBloodLinearClampSampler) * cosine * shadow;
 			direct *= SSPPColor::BRDFScale;
-			float3 bloodColor = pigment * (ambient + direct) * Color::PBRLightingScale;
+			float3 albedo = pigment * Color::PBRLightingScale;
+			float3 ambientPart = albedo * ambient;
+			float3 bloodColor = ambientPart + albedo * direct;
+#if defined(SKYLIGHTING)
+			if (SceneAmbient::SkylightingAppliesToAmbient())
+				Skylighting::ApplySkylighting(bloodColor, ambientPart, albedo, skylightingDiffuse);
+#endif
 			tint = float4(bloodColor, opacity);
 		}
 	}
@@ -103,9 +113,9 @@ float4 GetPhysicalBloodWaterTint(float3 cameraRelativePosition, float3 normal, f
 }
 
 // Call before applying atmospheric fog or underwater attenuation.
-float3 ApplyPhysicalBloodWaterTint(float3 color, float3 cameraRelativePosition, float3 normal, float shadow, uint eyeIndex)
+float3 ApplyPhysicalBloodWaterTint(float3 color, float3 cameraRelativePosition, float3 normal, float shadow, float skylightingDiffuse, uint eyeIndex)
 {
-	float4 tint = GetPhysicalBloodWaterTint(cameraRelativePosition, normal, shadow, eyeIndex);
+	float4 tint = GetPhysicalBloodWaterTint(cameraRelativePosition, normal, shadow, skylightingDiffuse, eyeIndex);
 	return lerp(color, tint.rgb, tint.a);
 }
 
