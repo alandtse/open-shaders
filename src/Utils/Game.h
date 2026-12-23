@@ -117,6 +117,8 @@ namespace Util::EnvironmentControls
 	bool IsTimePausedByPreview();
 	/// Return the timescale to restore when resuming.
 	float GetSavedTimeScale();
+	/// Give the game its own timescale back while it saves; MaintainLocks() pauses it again.
+	void ReleaseTimeForSave();
 	/// Reset the running or saved timescale to its default.
 	void ResetTimeScale();
 	/// Keep time running across loading, sleep/wait and fast-travel menus.

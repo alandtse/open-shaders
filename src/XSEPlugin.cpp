@@ -179,6 +179,9 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 			break;
 		}
+	case SKSE::MessagingInterface::kSaveGame:
+		Util::EnvironmentControls::ReleaseTimeForSave();
+		break;
 	case SKSE::MessagingInterface::kPostLoadGame:
 		{
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
