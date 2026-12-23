@@ -5949,7 +5949,7 @@
     "feature.vr.min_occludee_box_extent": "Min. rozmiar obwiedni testowanego obiektu",
     "feature.vr.min_occludee_box_extent_tooltip": "Minimalne wymiary prostopadłościanu otaczającego obiekt w teście Occlusion Culling. Niższe wartości poprawiają wydajność, ale mogą powodować artefakty obrazu.",
     "feature.vr.name": "VR",
-    "feature.vr.near_clip.enable": "Dynamic Near Clip",
+    "feature.vr.near_clip.enable": "Włącz Dynamic Near Clip",
     "feature.vr.near_clip.fog_constraint_reason": "Dynamic Near Clip wyłącza mgłę z podstawowej gry, aby pobliska geometria mgły nie zakłócała pomiarów sondy głębi. Do uzyskania mgły atmosferycznej włącz zamiast tego Exponential Height Fog.",
     "feature.vr.near_clip.fog_warning": "Włączenie tej opcji wyłącza mgłę z podstawowej gry. Zamiast niej włącz Exponential Height Fog.",
     "feature.vr.near_clip.header": "Dynamic Near Clip",
