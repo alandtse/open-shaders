@@ -7,6 +7,7 @@
 #include "Browser/BrowserWidgets.h"
 #include "EditorWindow.h"
 #include "IconsTabler.h"
+#include "LightPlacerText.h"
 #include "RE/B/BSLight.h"
 #include "RE/B/BSShadowLight.h"
 #include "RE/E/ExtraEmittanceSource.h"
@@ -137,61 +138,7 @@ static bool WriteLPConfig(const std::filesystem::path& filePath, nlohmann::order
 	static const std::regex vec3Pattern(R"(\[\n\s*([-\d.eE+]+),\n\s*([-\d.eE+]+),\n\s*([-\d.eE+]+)\n\s*\])");
 	output = std::regex_replace(output, vec3Pattern, "[$1, $2, $3]");
 
-	{
-		// Leading boundary group restricts rounding to genuine number tokens (preceded by ':', '[', ',', ws)
-		// so digits inside strings (e.g. "..._x1.4.nif") are untouched; std::regex has no lookbehind for this.
-		static const std::regex floatPattern(R"(([:\[,\s])(-?\d+\.\d+))");
-		std::string rounded;
-		rounded.reserve(output.size());
-		std::sregex_iterator it(output.begin(), output.end(), floatPattern), end;
-		size_t pos = 0;
-		for (; it != end; ++it) {
-			const auto& match = *it;
-			rounded += output.substr(pos, match.position() - pos);
-			rounded += match[1].str();
-			double v = std::round(std::stod(match[2].str()) * 10000.0) / 10000.0;
-			char buf[32];
-			std::snprintf(buf, sizeof(buf), "%.4f", v);
-			std::string s(buf);
-			s.erase(s.find_last_not_of('0') + 1);
-			if (s.back() == '.')
-				s.pop_back();
-			rounded += s;
-			pos = match.position() + match.length();
-		}
-		rounded += output.substr(pos);
-		output = std::move(rounded);
-	}
-
-	// Collapse whiteList / blackList string arrays onto a single line each.
-	{
-		static const std::regex filterListPattern(R"("(?:white|black)List":\s*\[[\s\S]*?\])");
-		static const std::regex quotedStr(R"("[^"]*")");
-		std::string result;
-		result.reserve(output.size());
-		std::sregex_iterator it(output.begin(), output.end(), filterListPattern), end;
-		std::string::const_iterator lastPos = output.cbegin();
-		for (; it != end; ++it) {
-			const auto& m = *it;
-			result.append(lastPos, m[0].first);
-			const std::string block(m[0].first, m[0].second);
-			const size_t bracket = block.find('[');
-			std::string line(block, 0, bracket);
-			line += '[';
-			bool first = true;
-			for (std::sregex_iterator s(block.cbegin() + bracket, block.cend(), quotedStr), sEnd; s != sEnd; ++s) {
-				if (!first)
-					line += ", ";
-				line += (*s)[0];
-				first = false;
-			}
-			line += ']';
-			result += line;
-			lastPos = m[0].second;
-		}
-		result.append(lastPos, output.cend());
-		output = std::move(result);
-	}
+	output = LightPlacerText::Compact(output);
 
 	if (!Util::FileHelpers::WriteFileAtomically(filePath, output, "Light Placer config")) {
 		logger::warn("[LightEditor] Failed to write Light Placer config: {}", filePath.string());
