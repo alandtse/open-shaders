@@ -242,8 +242,12 @@ void TerrainVTBake::EndBake()
 	savedPSConstants = nullptr;
 	savedPSViews[0] = nullptr;
 	savedPSViews[1] = nullptr;
-	context->VSSetShader(reinterpret_cast<ID3D11VertexShader*>((*globals::game::currentVertexShader)->shader), nullptr, 0);
-	context->PSSetShader(reinterpret_cast<ID3D11PixelShader*>((*globals::game::currentPixelShader)->shader), nullptr, 0);
+	// The engine's pointers can hold the vanilla shaders, and it does not rebind for a pass with the same technique.
+	const auto* state = globals::state;
+	const auto* vertexShader = state->customVertexShader ? state->customVertexShader : *globals::game::currentVertexShader;
+	const auto* pixelShader = state->customPixelShader ? state->customPixelShader : *globals::game::currentPixelShader;
+	context->VSSetShader(reinterpret_cast<ID3D11VertexShader*>(vertexShader->shader), nullptr, 0);
+	context->PSSetShader(reinterpret_cast<ID3D11PixelShader*>(pixelShader->shader), nullptr, 0);
 	// The engine binds its own input layout, topology and s0 only when they are dirty. The replayed draws
 	// already cleared those flags, so state saved before the bake may be stale; mark it dirty instead.
 	auto* flags = globals::game::stateUpdateFlags;
