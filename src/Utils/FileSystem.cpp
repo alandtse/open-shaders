@@ -439,6 +439,16 @@ namespace Util
 			return stl::utf16_to_utf8(path.native()).value_or("<unprintable path>");
 		}
 
+		bool FitsAnsi(const std::filesystem::path& path) noexcept
+		{
+			try {
+				static_cast<void>(path.string());
+				return true;
+			} catch (const std::exception&) {
+				return false;
+			}
+		}
+
 		std::filesystem::path FromUtf8(std::string_view utf8)
 		{
 			if (utf8.empty())

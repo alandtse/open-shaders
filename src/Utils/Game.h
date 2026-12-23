@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "Globals.h"
+#include "Utils/GameConstants.h"
 #include "Utils/ScreenRect.h"
 
 /**
@@ -269,6 +270,20 @@ namespace Util
 
 	/** @brief Whether the engine is accumulating the first-person view. */
 	bool IsFirstPersonPass();
+	/** @brief Whether the active accumulator is drawing a shadow map. */
+	bool IsShadowMapPass();
+
+	/** @brief Whether the address lies in the game executable's image, as the vtable pointer of a live game object does. */
+	bool InGameImage(std::uintptr_t address);
+
+	enum class PassCheck : uint8_t
+	{
+		Shader,
+		AttachedGeometry
+	};
+
+	/** @brief Last-resort validation of a shader or of a pass requiring the geometry's own property. */
+	bool IsRenderPassFreed(const RE::BSRenderPass* pass, PassCheck check) noexcept;
 	/** @brief Distance from the first eye to the near side of the geometry's bound; 0 in the first-person view. */
 	float GetPassDistance(const RE::BSGeometry& a_geometry);
 
@@ -526,9 +541,6 @@ namespace Util
 	 * @param y Output parameter for the cell Y coordinate.
 	 */
 	void WorldToCell(const RE::NiPoint3& worldPos, int32_t& x, int32_t& y);
-
-	/** @brief Side length of an exterior cell in world units. */
-	inline constexpr float ExteriorCellSize = 4096.0f;
 
 	/** @brief The square block of exterior cells the engine currently keeps loaded around the player. */
 	struct ExteriorGrid

@@ -177,19 +177,19 @@ namespace TreeWindPatcher
 
 			std::ofstream output(temporaryPath, std::ios::binary | std::ios::trunc);
 			if (!output) {
-				a_error = std::format("Failed to open temporary JSON for writing: {}", temporaryPath.string());
+				a_error = std::format("Failed to open temporary JSON for writing: {}", Util::PathHelpers::ToUtf8(temporaryPath));
 				return false;
 			}
 			output << a_root.dump(4) << '\n';
 			output.close();
 			if (!output) {
-				a_error = std::format("Failed while writing temporary JSON: {}", temporaryPath.string());
+				a_error = std::format("Failed while writing temporary JSON: {}", Util::PathHelpers::ToUtf8(temporaryPath));
 				return false;
 			}
 
 			if (!MoveFileExW(temporaryPath.c_str(), a_path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
 				const auto windowsError = GetLastError();
-				a_error = std::format("Failed to replace source JSON {}: Windows error {}", a_path.string(), windowsError);
+				a_error = std::format("Failed to replace source JSON {}: Windows error {}", Util::PathHelpers::ToUtf8(a_path), windowsError);
 				return false;
 			}
 
@@ -257,13 +257,13 @@ namespace TreeWindPatcher
 			if (valueIt == a_entry.end())
 				return std::nullopt;
 			if (!valueIt->is_number()) {
-				logger::warn("[TreeWindPatcher] Ignoring non-numeric '{}' in {} rule {}", a_key, a_filePath.string(), a_ruleIndex);
+				logger::warn("[TreeWindPatcher] Ignoring non-numeric '{}' in {} rule {}", a_key, Util::PathHelpers::ToUtf8(a_filePath), a_ruleIndex);
 				return std::nullopt;
 			}
 
 			const double value = valueIt->get<double>();
 			if (!std::isfinite(value)) {
-				logger::warn("[TreeWindPatcher] Ignoring non-finite '{}' in {} rule {}", a_key, a_filePath.string(), a_ruleIndex);
+				logger::warn("[TreeWindPatcher] Ignoring non-finite '{}' in {} rule {}", a_key, Util::PathHelpers::ToUtf8(a_filePath), a_ruleIndex);
 				return std::nullopt;
 			}
 
@@ -278,7 +278,7 @@ namespace TreeWindPatcher
 			if (!a_value)
 				return;
 
-			const std::string fileName = a_filePath.filename().string();
+			const std::string fileName = Util::PathHelpers::ToUtf8(a_filePath.filename());
 			auto& source = a_rule.sources[static_cast<std::size_t>(a_parameter)];
 			if (!source.empty() && source != fileName) {
 				a_conflicts.insert(source);
@@ -294,39 +294,39 @@ namespace TreeWindPatcher
 			std::error_code error;
 			const auto fileSize = std::filesystem::file_size(a_filePath, error);
 			if (error || fileSize > kMaximumPatchFileSize) {
-				logger::warn("[TreeWindPatcher] Skipping unreadable or oversized patch file: {}", a_filePath.string());
+				logger::warn("[TreeWindPatcher] Skipping unreadable or oversized patch file: {}", Util::PathHelpers::ToUtf8(a_filePath));
 				return false;
 			}
 
 			std::ifstream stream(a_filePath, std::ios::binary);
 			if (!stream) {
-				logger::warn("[TreeWindPatcher] Failed to open patch file: {}", a_filePath.string());
+				logger::warn("[TreeWindPatcher] Failed to open patch file: {}", Util::PathHelpers::ToUtf8(a_filePath));
 				return false;
 			}
 
 			try {
 				const auto root = nlohmann::json::parse(stream);
 				if (!root.is_object() || root.value("version", 0) != 1 || !root.contains("trees") || !root["trees"].is_array()) {
-					logger::warn("[TreeWindPatcher] Invalid version or trees array in {}", a_filePath.string());
+					logger::warn("[TreeWindPatcher] Invalid version or trees array in {}", Util::PathHelpers::ToUtf8(a_filePath));
 					return false;
 				}
 
 				const auto& treeEntries = root["trees"];
 				if (treeEntries.size() > kMaximumRulesPerFile) {
-					logger::warn("[TreeWindPatcher] Too many rules in {}; maximum is {}", a_filePath.string(), kMaximumRulesPerFile);
+					logger::warn("[TreeWindPatcher] Too many rules in {}; maximum is {}", Util::PathHelpers::ToUtf8(a_filePath), kMaximumRulesPerFile);
 					return false;
 				}
 
 				for (std::size_t ruleIndex = 0; ruleIndex < treeEntries.size(); ++ruleIndex) {
 					const auto& entry = treeEntries[ruleIndex];
 					if (!entry.is_object() || !entry.contains("mesh") || !entry["mesh"].is_string()) {
-						logger::warn("[TreeWindPatcher] Ignoring malformed rule {} in {}", ruleIndex, a_filePath.string());
+						logger::warn("[TreeWindPatcher] Ignoring malformed rule {} in {}", ruleIndex, Util::PathHelpers::ToUtf8(a_filePath));
 						continue;
 					}
 
 					const auto modelPath = NormalizeModelPath(entry["mesh"].get<std::string>());
 					if (!IsSafeModelPath(modelPath)) {
-						logger::warn("[TreeWindPatcher] Ignoring unsafe model path in {} rule {}", a_filePath.string(), ruleIndex);
+						logger::warn("[TreeWindPatcher] Ignoring unsafe model path in {} rule {}", Util::PathHelpers::ToUtf8(a_filePath), ruleIndex);
 						continue;
 					}
 
@@ -356,7 +356,7 @@ namespace TreeWindPatcher
 						if (enabled->is_boolean())
 							MergeValue(std::optional<bool>(enabled->get<bool>()), rule.bendEnabled, ResponseParameter::BendEnabled, rule, a_filePath, a_conflicts);
 						else
-							logger::warn("[TreeWindPatcher] Ignoring non-boolean bendEnabled in {} rule {}", a_filePath.string(), ruleIndex);
+							logger::warn("[TreeWindPatcher] Ignoring non-boolean bendEnabled in {} rule {}", Util::PathHelpers::ToUtf8(a_filePath), ruleIndex);
 					}
 					MergeValue(bendSensitivity, rule.bend, ResponseParameter::Bend, rule, a_filePath, a_conflicts);
 					MergeValue(leafAmbientSensitivity, rule.leafAmbient, ResponseParameter::LeafAmbient, rule, a_filePath, a_conflicts);
@@ -378,7 +378,7 @@ namespace TreeWindPatcher
 				}
 				return true;
 			} catch (const nlohmann::json::exception& exception) {
-				logger::error("[TreeWindPatcher] Failed to parse {}: {}", a_filePath.string(), exception.what());
+				logger::error("[TreeWindPatcher] Failed to parse {}: {}", Util::PathHelpers::ToUtf8(a_filePath), exception.what());
 				return false;
 			}
 		}
@@ -400,18 +400,18 @@ namespace TreeWindPatcher
 					error.clear();
 					continue;
 				}
-				const std::string fileName = Util::FixFilePath(iterator->path().filename().string());
+				const std::string fileName = Util::FixFilePath(Util::PathHelpers::ToUtf8(iterator->path().filename()));
 				if (!fileName.ends_with(".json") || fileName.ends_with("_backup.json") ||
 					fileName == Util::FixFilePath(std::string(kSchemaFileName)))
 					continue;
 				patchPaths.push_back(iterator->path());
 			}
 			if (error)
-				logger::warn("[TreeWindPatcher] Failed while scanning {}: {}", patchDirectory.string(), error.message());
+				logger::warn("[TreeWindPatcher] Failed while scanning {}: {}", Util::PathHelpers::ToUtf8(patchDirectory), error.message());
 
 			std::ranges::sort(patchPaths, [](const auto& a_lhs, const auto& a_rhs) {
-				const std::string lhsName = Util::FixFilePath(a_lhs.filename().string());
-				const std::string rhsName = Util::FixFilePath(a_rhs.filename().string());
+				const std::string lhsName = Util::FixFilePath(Util::PathHelpers::ToUtf8(a_lhs.filename()));
+				const std::string rhsName = Util::FixFilePath(Util::PathHelpers::ToUtf8(a_rhs.filename()));
 				return lhsName < rhsName;
 			});
 
@@ -480,7 +480,7 @@ namespace TreeWindPatcher
 
 			if (loadedFileCount > 0)
 				logger::info("[TreeWindPatcher] Loaded {} model rules from {} JSON files in {}",
-					runtimeRules.size(), loadedFileCount, patchDirectory.string());
+					runtimeRules.size(), loadedFileCount, Util::PathHelpers::ToUtf8(patchDirectory));
 		}
 
 		void IncludePoint(ModelAabb& a_bounds, const RE::NiPoint3& a_point)
@@ -1050,13 +1050,13 @@ namespace TreeWindPatcher
 			std::error_code error;
 			const auto fileSize = std::filesystem::file_size(path, error);
 			if (error || fileSize > kMaximumPatchFileSize) {
-				result.error = std::format("Source JSON is unreadable or oversized: {}", path.string());
+				result.error = std::format("Source JSON is unreadable or oversized: {}", Util::PathHelpers::ToUtf8(path));
 				return result;
 			}
 
 			std::ifstream input(path, std::ios::binary);
 			if (!input) {
-				result.error = std::format("Failed to open source JSON: {}", path.string());
+				result.error = std::format("Failed to open source JSON: {}", Util::PathHelpers::ToUtf8(path));
 				return result;
 			}
 
@@ -1064,12 +1064,12 @@ namespace TreeWindPatcher
 			try {
 				pending.root = nlohmann::json::parse(input);
 			} catch (const nlohmann::json::exception& exception) {
-				result.error = std::format("Failed to parse {}: {}", path.string(), exception.what());
+				result.error = std::format("Failed to parse {}: {}", Util::PathHelpers::ToUtf8(path), exception.what());
 				return result;
 			}
 			if (!pending.root.is_object() || pending.root.value("version", 0) != 1 ||
 				!pending.root.contains("trees") || !pending.root["trees"].is_array()) {
-				result.error = std::format("Invalid version or trees array in {}", path.string());
+				result.error = std::format("Invalid version or trees array in {}", Util::PathHelpers::ToUtf8(path));
 				return result;
 			}
 
@@ -1084,7 +1084,7 @@ namespace TreeWindPatcher
 						targetIndex = index;
 				}
 				if (!targetIndex) {
-					result.error = std::format("Tree {} is no longer present in {}", rule->mesh, path.string());
+					result.error = std::format("Tree {} is no longer present in {}", rule->mesh, Util::PathHelpers::ToUtf8(path));
 					return result;
 				}
 				pending.rules.emplace_back(rule, *targetIndex);
@@ -1125,7 +1125,7 @@ namespace TreeWindPatcher
 
 			if (!result.path.empty())
 				result.path += ", ";
-			result.path += pending.path.string();
+			result.path += Util::PathHelpers::ToUtf8(pending.path);
 			for (const auto& [rule, entryIndex] : pending.rules) {
 				(void)entryIndex;
 				MarkPersisted(*rule);

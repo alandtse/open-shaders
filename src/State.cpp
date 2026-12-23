@@ -641,7 +641,7 @@ static json BuildPresetBootSettings()
 			continue;
 		for (auto* feature : Feature::GetFeatureList()) {
 			const auto preference = pack->disableAtBoot.find(feature->GetShortName());
-			if (!feature->IsAlwaysEnabled() && preference != pack->disableAtBoot.end())
+			if (!feature->IsAlwaysEnabled() && feature->AllowsPresetBootPreference() && preference != pack->disableAtBoot.end())
 				result[feature->GetShortName()] = preference->second;
 		}
 	}
@@ -662,8 +662,11 @@ static void UpdateUserSettings(const std::filesystem::path& path, json& settings
 		if (!document)
 			return;
 		const auto previous = catalog.SerializeActiveState().value(PresetState::kBaseSettingsCustomizationsKey, json::object());
-		const UserSettingsUpdates::Context context{ defaults, BuildPresetBootSettings(),
+		UserSettingsUpdates::Context context{ defaults, BuildPresetBootSettings(),
 			BaselineManager::GetSingleton()->BuildCustomizationSources(previous), previous };
+		for (auto* feature : Feature::GetFeatureList())
+			if (feature->HasCustomBootUI() || !feature->AllowsPresetBootPreference())
+				context.manualBootFeatures.push_back(feature->GetShortName());
 		if (UserSettingsUpdates::Apply(*document, context) &&
 			Util::FileHelpers::WriteJsonAtomically(path, *document, 1, "user settings update")) {
 			settings = std::move(*document);
@@ -865,6 +868,10 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 				if (ec)
 					logger::warn("Could not determine install state for feature '{}': {}", featureName, ec.message());
 				feature->installed = ec || iniExists;
+				if (Feature::IsFeatureReplaced(featureName, Feature::ReplacementState::Effective)) {
+					feature->loaded = false;
+					continue;
+				}
 				if ((restoring || restoringDefaults) && !feature->loaded)
 					continue;
 				bool isDisabled = !feature->IsAlwaysEnabled() && ((disabledFeatures.contains(featureName) && disabledFeatures[featureName]) || !feature->conflictMessage.empty());
@@ -878,6 +885,8 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 					logger::info("Feature '{}' is disabled at boot.", featureName);
 				}
 			} catch (const std::exception& e) {
+				if (!feature->GetFeatureReplacements().empty() && !feature->HasActiveFeatureReplacements())
+					feature->loaded = false;
 				feature->failedLoadedMessage = feature->failedLoadedMessage.empty() ?
 				                                   (feature->GetDisplayName() + " failed to load. Check OpenShaders.log") :
 				                                   (feature->failedLoadedMessage + "\n" + feature->GetDisplayName() + " failed to load. Check OpenShaders.log");
@@ -1278,6 +1287,10 @@ void State::RestoreFeatureLayers(Feature* feature, bool currentPage)
 	} catch (...) {
 		feature->LoadSettings(previous);
 		throw;
+	}
+	if (feature->HasCustomBootUI() && (!currentPage || !feature->HasScopedDefaultSettings())) {
+		if (!ResetFeatureBootPreference(feature->GetShortName()))
+			logger::warn("Could not reset the {} boot preference; current session ownership remains unchanged.", feature->GetShortName());
 	}
 	InvalidateEditsUnderBaselines(feature);
 	CheckSettingsChanged();
@@ -1747,6 +1760,13 @@ void State::SaveToJson(nlohmann::json& settings)
 	// Save feature settings
 	for (auto* feature : Feature::GetFeatureList()) {
 		const std::string featureSettingsName = feature->GetName();
+		if (Feature::IsFeatureReplaced(feature->GetShortName(), Feature::ReplacementState::Effective)) {
+			if (!settings.contains(featureSettingsName) || !settings[featureSettingsName].is_object()) {
+				const auto& base = SettingsOverrideManager::GetSingleton()->GetBaseSettings();
+				settings[featureSettingsName] = base.value(featureSettingsName, json::object());
+			}
+			continue;
+		}
 		if (feature->loaded || !settings.contains(featureSettingsName) || !settings[featureSettingsName].is_object()) {
 			feature->Save(settings);
 		}
@@ -2164,6 +2184,10 @@ void State::SetDefines(std::string a_defines)
 			continue;
 		}
 		std::string name = pystring::strip(token[0]);
+		if (Feature::IsPixelOnlyShaderDefine(name)) {
+			logger::warn("Ignoring feature-owned shader define {}", name);
+			continue;
+		}
 		std::string definition = token.size() == 2 ? pystring::strip(token[1]) : std::string{};
 		definesString += pystring::strip(define) + ";";
 		parsedDefines.emplace_back(std::move(name), std::move(definition));

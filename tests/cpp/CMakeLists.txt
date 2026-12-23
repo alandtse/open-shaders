@@ -89,6 +89,8 @@ add_executable(
     test_cloud_capture_window.cpp
     test_gpupassnames.cpp
     test_atlas_allocator.cpp
+    test_skin_legacy_textures.cpp
+    test_skin_material.cpp
     test_mathutils.cpp
     test_capsule_fit.cpp
     test_preset_helpers.cpp
@@ -115,6 +117,8 @@ add_executable(
     test_devbenchnotices.cpp
     test_shadercacheclear.cpp
     test_generationclaim.cpp
+    test_dx12_runtime_tasks.cpp
+    test_dx12_scene_prep.cpp
     test_framelatch.cpp
     test_revisioncache.cpp
     test_lastupload.cpp
@@ -189,6 +193,7 @@ add_executable(
     # Compile the unit-under-test directly into the test binary so we don't
     # depend on the plugin DLL build (which pulls in FFX/Streamline/etc.).
     "${CMAKE_SOURCE_DIR}/src/Profiler.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Features/Skin/Material/Material.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/ActionRegistry.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/Subrect.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/RegionOverlay.cpp"
@@ -211,13 +216,21 @@ add_executable(
     "${CMAKE_SOURCE_DIR}/src/Features/ScreenSpacePhysicalParticles/Fields/WindFieldReadback.cpp"
 )
 
+set_source_files_properties(
+    "${CMAKE_SOURCE_DIR}/src/Features/Skin/Material/Material.cpp"
+    PROPERTIES
+        COMPILE_OPTIONS "/FI${CMAKE_CURRENT_SOURCE_DIR}/skin_material_prelude.h"
+)
+
 # CoatingUnwrap links xatlas, a test-only dependency kept off screenshot_tests_devbench.
 target_link_libraries(cpp_tests PRIVATE unofficial::xatlas::xatlas)
 
 target_include_directories(
     cpp_tests
     SYSTEM
-    PRIVATE "${CMAKE_SOURCE_DIR}/extern/AntiLag2-SDK"
+    PRIVATE
+        "${CMAKE_SOURCE_DIR}/extern/AntiLag2-SDK"
+        ${BSHOSHANY_THREAD_POOL_INCLUDE_DIRS}
 )
 
 target_compile_definitions(

@@ -94,7 +94,6 @@ namespace
 		{ Ids::kStyling, "menu.settings.frame_padding", "Frame Padding" },
 		{ Ids::kStyling, "menu.settings.item_spacing", "Item Spacing" },
 		{ Ids::kStyling, "menu.settings.styling_tab_borders", "Borders" },
-		{ Ids::kStyling, "menu.settings.widget_border_size", "OS Editor Widget Border Size" },
 		{ Ids::kStyling, "menu.settings.styling_tab_rounding", "Rounding" },
 		{ Ids::kStyling, "menu.settings.section_tables", "Tables" },
 		{ Ids::kStyling, "menu.settings.section_docking", "Docking" },
@@ -1849,10 +1848,11 @@ void SettingsTabRenderer::RenderColorsSection()
 	DrawColorCard("##ColorsBase", MenuIcons::kPresets, T("menu.settings.colors_card_base", "Base"), baseColors);
 	DrawColorCard("##ColorsStatus", ICON_TI_ALERT_TRIANGLE, T("menu.settings.status", "Status"), statusColors);
 
-	const bool minimizedShown = pageState.filter.PassFilter("Minimized Transparency") && (!pageState.changedOnly || minimizedChanged);
+	const char* minimizedLabel = T("menu.settings.color_minimized_transparency", "Minimized Transparency");
+	const bool minimizedShown = pageState.filter.PassFilter(minimizedLabel) && (!pageState.changedOnly || minimizedChanged);
 	DrawColorCard("##ColorsHeadings", ICON_TI_LAYOUT_COLUMNS, T("menu.settings.feature_headings", "Feature Headings"), headingColors,
 		minimizedShown ? std::function<void()>([&] {
-			ImGui::SliderFloat(T("menu.settings.color_minimized_transparency", "Minimized Transparency"), &themeSettings.FeatureHeading.MinimizedFactor, 0.0f, 1.0f, "%.2f");
+			ImGui::SliderFloat(minimizedLabel, &themeSettings.FeatureHeading.MinimizedFactor, 0.0f, 1.0f, "%.2f");
 			if (minimizedChanged) {
 				ImGui::SameLine();
 				if (Util::IconButton("##ResetMinimized", Icons::TI(MenuIcons::kRestore), T("menu.settings.color_reset_tooltip", "Reset to the theme's colour")))

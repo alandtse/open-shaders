@@ -1044,6 +1044,15 @@ namespace ShadowCasterManager
 	/// Resets transient pool entries and session overrides on scene transitions.
 	void ResetSession();
 
+	/// Installs teardown and queue guards for the engine's own shadow scheduler.
+	void InstallEngineShadowGuards();
+
+	/// Marks outstanding shadow batches stale without touching the departing scene.
+	void InvalidateEngineShadowBatches();
+
+	/// True while a scene change is invalidating queued engine shadow draws.
+	bool EngineShadowResetPending();
+
 	/// True on the thread driving a shadow light's Render(); render-pass hooks validate pass chains only inside it.
 	bool InShadowRenderWindow();
 

@@ -64,18 +64,22 @@ namespace SkinMaterials
 		bool operator==(const Parameters&) const = default;
 	};
 
-	/// A sparse material: only `specified` parameters and non-empty textures override the layer below.
+	/// A sparse material: only `specified` parameters, non-empty textures and `none` override the layer below.
 	struct Material
 	{
 		Parameters parameters;
 		std::array<bool, ParameterCount> specified{};
 		std::array<std::string, TextureCount> textures;
+		std::array<bool, TextureCount> none{};  ///< Explicitly no texture, which also stops legacy discovery.
 		bool enabled = false;
 		bool operator==(const Material&) const = default;
+		/// Whether this material replaces or turns off the texture in a slot.
+		bool Overrides(size_t a_slot) const { return !textures[a_slot].empty() || none[a_slot]; }
 		bool Empty() const
 		{
 			return !enabled || (std::none_of(specified.begin(), specified.end(), [](bool v) { return v; }) &&
-								   std::all_of(textures.begin(), textures.end(), [](const auto& path) { return path.empty(); }));
+								   std::all_of(textures.begin(), textures.end(), [](const auto& path) { return path.empty(); }) &&
+								   std::none_of(none.begin(), none.end(), [](bool v) { return v; }));
 		}
 	};
 
