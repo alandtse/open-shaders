@@ -12,6 +12,7 @@
 #include "EngineFixes/ShadowParabolicNullAccumulatorFix.h"
 #include "EngineFixes/ShadowmapCascadeCullingFix.h"
 #include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
+#include "EngineFixes/SunCasterListRaceFix.h"
 #include "EngineFixes/SunOcclusionPollFix.h"
 #include "EngineFixes/SunShadowMaskFix.h"
 #include "EngineFixes/WaterReflectionCubemapFix.h"
@@ -28,6 +29,7 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 	static ShadowmapCascadeCullingFix shadowmapCascadeCullingFix;
 	static ShadowmapRasterizerFix shadowmapRasterizerFix;
 	static ShadowParabolicNullAccumulatorFix shadowParabolicNullAccumulatorFix;
+	static SunCasterListRaceFix sunCasterListRaceFix;
 	static SunShadowMaskFix sunShadowMaskFix;
 	static SunOcclusionPollFix sunOcclusionPollFix;
 	static WaterReflectionCubemapFix waterReflectionCubemapFix;
@@ -45,6 +47,7 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 		&shadowmapCascadeCullingFix,
 		&shadowmapRasterizerFix,
 		&shadowParabolicNullAccumulatorFix,
+		&sunCasterListRaceFix,
 		&sunShadowMaskFix,
 		&sunOcclusionPollFix,
 		&waterReflectionCubemapFix
