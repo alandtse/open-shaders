@@ -117,10 +117,10 @@ TEST_CASE("Base Settings replace ordinary values but preserve saved post-preset 
 	auto values = ordinary;
 	Util::Settings::MergeSettings(values, active);
 	CHECK(values["Feature"]["Strength"] == 1.0);
-	CHECK(BaseSettingsCustomization::SaveEdits(first.state, values, values).at("edits").empty());
+	CHECK(BaseSettingsCustomization::SaveEdits(first.state, values, values, active).at("edits").empty());
 	const auto applied = values;
 	values["Feature"]["Strength"] = 1.2;
-	const auto saved = BaseSettingsCustomization::SaveEdits(first.state, values, applied);
+	const auto saved = BaseSettingsCustomization::SaveEdits(first.state, values, applied, active);
 	CHECK(saved.at("edits") == json{ { "Feature", { { "Strength", 1.2 } } } });
 	const auto restarted = BaseSettingsCustomization::Reconcile(json::parse(saved.dump()), sources, active);
 	CHECK(restarted.removed.empty());
@@ -168,6 +168,83 @@ TEST_CASE("Installed supplier changes clear affected customizations from both us
 	CHECK(changed.state.at("edits") == settings);
 }
 
+TEST_CASE("Customizations survive while a supplier cannot be read", "[settingspatch][base-customization]")
+{
+	const json readable{ { "Feature", { { "Strength", 1.0 } } } };
+	const json damaged{ { "Feature", { { "Strength", 2.0 } } }, { "Other", { { "Size", 3 } } } };
+	json recorded = json::object();
+	BaseSettingsCustomization::AddSource(recorded, "Readable", readable);
+	BaseSettingsCustomization::AddSource(recorded, "Damaged", damaged);
+	json sources = json::object();
+	BaseSettingsCustomization::AddSource(sources, "Readable", readable);
+	const std::vector<std::string> unreadable{ "Feature", "Other" };
+	SECTION("Another supplier owns the shared setting")
+	{
+		auto state = BaseSettingsCustomization::Reconcile(json::object(), recorded, readable).state;
+		state["edits"] = json{ { "Feature", { { "Strength", 1.2 } } } };
+		CHECK(BaseSettingsCustomization::Reconcile(state, sources, readable).state.at("edits").empty());
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", unreadable, nullptr);
+		CHECK(sources == recorded);
+		const auto kept = BaseSettingsCustomization::Reconcile(state, sources, readable);
+		CHECK(kept.removed.empty());
+		CHECK(kept.state == state);
+	}
+	SECTION("The damaged supplier is enabled and repaired later")
+	{
+		auto state = BaseSettingsCustomization::Reconcile(json::object(), recorded, damaged).state;
+		state["edits"] = json{ { "Other", { { "Size", 4 } } } };
+		auto active = readable;
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", unreadable, &active);
+		CHECK(active == json{ { "Feature", { { "Strength", 1.0 } } }, { "Other", { { "Size", 3 } } } });
+		const auto kept = BaseSettingsCustomization::Reconcile(state, sources, active);
+		CHECK(kept.removed.empty());
+		CHECK(BaseSettingsCustomization::Reconcile(kept.state, recorded, damaged).state == state);
+	}
+	SECTION("Only one of its files is damaged")
+	{
+		const json previous{ { "Feature", { { "Strength", 2.0 }, { "Removed", 5 } } }, { "Other", { { "Size", 3 } } }, { "Disable at Boot", { { "Other", true } } } };
+		json saved = json::object();
+		BaseSettingsCustomization::AddSource(saved, "Damaged", previous);
+		const auto state = BaseSettingsCustomization::Reconcile(json::object(), saved, previous).state;
+		const json fresh{ { "Feature", { { "Strength", 2.5 } } } };
+		sources = json::object();
+		BaseSettingsCustomization::AddSource(sources, "Damaged", fresh);
+		const std::vector<std::string> damagedFeatures{ "Other" };
+		auto active = fresh;
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", damagedFeatures, &active);
+		const json expected{ { "Feature", { { "Strength", 2.5 } } }, { "Other", { { "Size", 3 } } } };
+		json expectedSources = json::object();
+		BaseSettingsCustomization::AddSource(expectedSources, "Damaged", expected);
+		CHECK(active == expected);
+		CHECK(sources == expectedSources);
+		const std::vector<std::string> allFeatures{ "Feature", "Other" };
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", allFeatures, nullptr);
+		CHECK(sources.at("/Feature/Strength").at("Damaged") == 2.5);
+	}
+	SECTION("The player chooses the value on record while its file cannot be read")
+	{
+		auto state = BaseSettingsCustomization::Reconcile(json::object(), recorded, damaged).state;
+		json active = json::object();
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", unreadable, &active);
+		state = BaseSettingsCustomization::Reconcile(state, sources, active).state;
+		const json fallback{ { "Feature", { { "Strength", 1.0 } } }, { "Other", { { "Size", 1 } } } };
+		state = BaseSettingsCustomization::SaveEdits(state, damaged, fallback, fallback);
+		CHECK(BaseSettingsCustomization::UserLayer(damaged, state) == damaged);
+		const json changed{ { "Feature", { { "Strength", 4.0 } } } };
+		CHECK(BaseSettingsCustomization::SaveEdits(state, changed, damaged, json::object()).at("edits").at("Feature") == changed.at("Feature"));
+		state = BaseSettingsCustomization::SaveEdits(state, fallback, damaged, fallback);
+		CHECK(state.at("edits").empty());
+	}
+	SECTION("Nothing is on record")
+	{
+		auto active = readable;
+		const auto before = sources;
+		BaseSettingsCustomization::KeepSupplier(sources, json::object(), "Damaged", unreadable, &active);
+		CHECK(sources == before);
+		CHECK(active == readable);
+	}
+}
+
 TEST_CASE("Array customizations are atomic and resetting to preset removes a saved edit", "[settingspatch][base-customization]")
 {
 	const json active{ { "Feature", { { "Tint", { 1.0, 1.0, 1.0 } } } } };
@@ -177,9 +254,9 @@ TEST_CASE("Array customizations are atomic and resetting to preset removes a sav
 	CHECK(sources.size() == 1);
 	auto state = BaseSettingsCustomization::Reconcile(json::object(), sources, active).state;
 	const json changed{ { "Feature", { { "Tint", { 0.5, 1.0, 1.0 } } } } };
-	state = BaseSettingsCustomization::SaveEdits(state, changed, active);
+	state = BaseSettingsCustomization::SaveEdits(state, changed, active, active);
 	REQUIRE_FALSE(state.at("edits").empty());
-	state = BaseSettingsCustomization::SaveEdits(state, active, changed);
+	state = BaseSettingsCustomization::SaveEdits(state, active, changed, active);
 	CHECK(state.at("edits").empty());
 }
 

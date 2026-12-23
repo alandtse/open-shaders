@@ -664,7 +664,7 @@ static void UpdateUserSettings(const std::filesystem::path& path, json& settings
 			return;
 		const auto previous = catalog.SerializeActiveState().value(PresetState::kBaseSettingsCustomizationsKey, json::object());
 		UserSettingsUpdates::Context context{ defaults, BuildPresetBootSettings(),
-			BaselineManager::GetSingleton()->BuildCustomizationSources(), previous };
+			BaselineManager::GetSingleton()->BuildCustomizationSources(previous), previous };
 		for (auto* feature : Feature::GetFeatureList())
 			if (feature->HasCustomBootUI() || !feature->AllowsPresetBootPreference())
 				context.manualBootFeatures.push_back(feature->GetShortName());
@@ -827,9 +827,10 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 	}
 	if (a_configMode == ConfigMode::USER) {
 		const auto presetState = catalog.SerializeActiveState();
-		const auto reconciled = BaseSettingsCustomization::Reconcile(
-			presetState.value(PresetState::kBaseSettingsCustomizationsKey, json::object()),
-			baselines->BuildCustomizationSources(), baselineMasks);
+		const auto previousState = presetState.value(PresetState::kBaseSettingsCustomizationsKey, json::object());
+		auto owned = baselineMasks;
+		const auto sources = baselines->BuildCustomizationSources(previousState, &owned);
+		const auto reconciled = BaseSettingsCustomization::Reconcile(previousState, sources, owned);
 		baseSettingsInvalidations = reconciled.removed;
 		Util::Settings::RestoreSettings(userSettings, json::object(), reconciled.removed);
 		catalog.SetBaseSettingsCustomizations(reconciled.state);
@@ -1153,7 +1154,9 @@ bool State::ReapplyPresetLayers()
 		if (feature->UsesMainSettings())
 			active[feature->GetName()] = baselines->BuildFeatureBaseline(feature->GetShortName(), defaultSettingsBaseline[feature->GetName()]);
 	active["Disable at Boot"] = BuildPresetBootSettings();
-	const auto reconciled = BaseSettingsCustomization::Reconcile(previousState, baselines->BuildCustomizationSources(), active);
+	auto owned = active;
+	const auto sources = baselines->BuildCustomizationSources(previousState, &owned);
+	const auto reconciled = BaseSettingsCustomization::Reconcile(previousState, sources, owned);
 	Util::Settings::RestoreSettings(personal, json::object(), reconciled.removed);
 	Util::Settings::RestoreSettings(pending, json::object(), reconciled.removed);
 	auto retainedEdits = userFeatureEdits;
@@ -1943,7 +1946,7 @@ void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 				if (!feature->loaded)
 					customizationValues.erase(feature->GetName());
 			presetState[PresetState::kBaseSettingsCustomizationsKey] = BaseSettingsCustomization::SaveEdits(
-				presetState.value(PresetState::kBaseSettingsCustomizationsKey, json::object()), customizationValues, overrideManager->GetAppliedSettings());
+				presetState.value(PresetState::kBaseSettingsCustomizationsKey, json::object()), customizationValues, overrideManager->GetAppliedSettings(), featureSettingsBases);
 			presetState[PresetState::kBootPreferencesVersionKey] = PresetState::kBootPreferencesVersion;
 			for (auto* feature : Feature::GetFeatureList()) {
 				const auto name = feature->GetName();
@@ -2056,7 +2059,7 @@ bool State::SaveFeaturePreference(const json& patch, bool trackInSnapshot)
 		auto presetState = UnifiedPresetCatalog::GetSingleton().SerializeActiveState();
 		presetState[PresetState::kBaseSettingsCustomizationsKey] = BaseSettingsCustomization::SaveEdits(
 			presetState.value(PresetState::kBaseSettingsCustomizationsKey, json::object()), patch,
-			SettingsOverrideManager::GetSingleton()->GetAppliedSettings());
+			SettingsOverrideManager::GetSingleton()->GetAppliedSettings(), featureSettingsBases);
 		settings = BaseSettingsCustomization::UserLayer(std::move(settings), presetState.at(PresetState::kBaseSettingsCustomizationsKey));
 		settings[UnifiedPresetCatalog::kUserSettingsKey] = std::move(presetState);
 		std::filesystem::create_directories(Util::PathHelpers::GetCommunityShaderPath());
