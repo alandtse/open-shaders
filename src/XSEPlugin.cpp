@@ -18,6 +18,9 @@
 #include "Utils/VersionGate.h"
 #include "VRAPI/CSpluginapi.h"
 
+#include <fstream>
+#include <spdlog/sinks/ostream_sink.h>
+
 std::list<std::string> errors;
 
 bool Load();
@@ -32,7 +35,10 @@ void InitializeLog([[maybe_unused]] spdlog::level::level_enum a_level = spdlog::
 		util::report_and_fail("Failed to find standard logging directory"sv);
 	}
 
-	auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path.string(), true);
+	// spdlog's file sink needs an ANSI name, which a Documents folder does not always have.
+	Util::FileHelpers::EnsureDirectoryExists(path.parent_path());
+	auto file = std::make_shared<std::ofstream>(path, std::ios::binary | std::ios::trunc);
+	spdlog::sink_ptr sink(new spdlog::sinks::ostream_sink_mt(*file), [file](auto* a_sink) { delete a_sink; });
 #endif
 
 #ifndef NDEBUG

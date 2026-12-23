@@ -173,6 +173,7 @@ add_executable(
     test_furshellassetscan.cpp
     test_furshelllimits.cpp
     test_detailmaps_rulecache.cpp
+    test_pbr_material_extensions.cpp
     test_furinertiaspring.cpp
     test_region.cpp
     test_bound_points.cpp
