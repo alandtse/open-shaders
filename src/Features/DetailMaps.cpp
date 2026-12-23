@@ -180,11 +180,16 @@ void DetailMaps::LoadSets()
 	auto* device = globals::d3d::device;
 	const auto folder = Util::PathHelpers::GetShadersPath() / "DetailMaps" / "Sets";
 	for (const auto& path : ListFiles(folder, ".dds")) {
-		Set set{ Util::ToLowerAscii(path.stem().string()), nullptr };
-		const auto resourcePath = path.lexically_relative(Util::PathHelpers::GetDataPath()).make_preferred().string();
+		Set set{ Util::ToLowerAscii(Util::PathToUtf8(path.stem())), nullptr };
+		std::string resourcePath;
+		try {
+			resourcePath = path.lexically_relative(Util::PathHelpers::GetDataPath()).make_preferred().string();
+		} catch (const std::exception&) {
+			// The game opens files by ANSI name, so a name outside the system code page cannot be loaded.
+		}
 		ImVec2 size;
-		if (!Util::LoadDDSTextureFromFile(device, resourcePath.c_str(), set.view.put(), size, std::format("DetailMaps::{}", set.name).c_str())) {
-			ruleErrors.push_back(std::format("{}: {}", path.filename().string(), T(TKEY("set_load_failed"), "could not be loaded")));
+		if (resourcePath.empty() || !Util::LoadDDSTextureFromFile(device, resourcePath.c_str(), set.view.put(), size, std::format("DetailMaps::{}", set.name).c_str())) {
+			ruleErrors.push_back(std::format("{}: {}", Util::PathToUtf8(path.filename()), T(TKEY("set_load_failed"), "could not be loaded")));
 			continue;
 		}
 		sets.push_back(std::move(set));
@@ -200,7 +205,7 @@ void DetailMaps::LoadRules()
 	const auto folder = Util::PathHelpers::GetShadersPath() / "DetailMaps" / "Rules";
 	const auto files = ListFiles(folder, ".json");
 	for (size_t fileIndex = 0; fileIndex < files.size(); ++fileIndex) {
-		const auto fileName = files[fileIndex].filename().string();
+		const auto fileName = Util::PathToUtf8(files[fileIndex].filename());
 		std::string error;
 		const auto document = Util::FileHelpers::ReadJsonObject(files[fileIndex], "Detail Maps rules", MaxRuleFileBytes, &error, true);
 		if (!document) {
