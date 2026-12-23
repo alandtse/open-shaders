@@ -507,7 +507,10 @@ namespace ShadowCasterManager
 					std::scoped_lock lock(s_batchMutex);
 					batch = s_pendingBatches.TakeForRender(light, CurrentFrame(), reader && !EngineShadowResetPending());
 				}
-				batch.RenderOrSkip(index, [&] { func(light, index); });
+				batch.RenderOrSkip(index, [&] {
+					ShadowRenderWindowScope scope(light);
+					func(light, index);
+				});
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
