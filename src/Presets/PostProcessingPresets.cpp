@@ -59,8 +59,13 @@ namespace
 void PostProcessingPresets::MigrateLegacyPresets(json& state)
 {
 	static bool migrated = false;
-	if (std::exchange(migrated, true))
+	static std::vector<std::string> recorded;
+	if (std::exchange(migrated, true)) {
+		// Discovery rolls its state back when it cannot be saved, so offer the records again.
+		if (!recorded.empty())
+			state[PresetState::kImportedLegacyPresetIds] = recorded;
 		return;
+	}
 
 	const std::filesystem::path legacyDir = kLegacyPresetDir;
 	std::error_code ec;
@@ -99,6 +104,7 @@ void PostProcessingPresets::MigrateLegacyPresets(json& state)
 		imported.push_back(packId);
 		logger::info("[PostProcessingPresets] Copied Post Processing preset '{}' to the Presets pack '{}'", name, packId);
 	}
+	recorded = imported;
 	if (imported.size() != previousCount)
 		state[PresetState::kImportedLegacyPresetIds] = std::move(imported);
 }
