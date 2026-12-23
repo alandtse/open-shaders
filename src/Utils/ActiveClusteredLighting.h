@@ -3,9 +3,13 @@
 #include "ClusteredLightData.h"
 
 #include <array>
+#include <utility>
+#include <vector>
 
 namespace ClusteredLighting
 {
+	/** @brief Select native lighting once at boot, before installing hooks or starting rendering. */
+	void SelectNativeRenderer();
 	/** @brief True when a clustered-light renderer owns the session. */
 	bool IsActive();
 	/** @brief Shared shader constants from the active light owner. */
@@ -14,4 +18,8 @@ namespace ClusteredLighting
 	bool SunLitHairEnabled();
 	/** @brief Resources for the active owner's shader layout at t35 through t37. */
 	std::array<ID3D11ShaderResourceView*, 3> GetActiveClusterViews();
+	/** @brief Accepts records alone only when the native shader uses direct indexing. */
+	bool HasActiveLightData(const std::array<ID3D11ShaderResourceView*, 3>& views);
+	/** @brief Defines that compile a standalone shader against the active owner's light layout. */
+	void AppendShaderDefines(std::vector<std::pair<const char*, const char*>>& defines);
 }

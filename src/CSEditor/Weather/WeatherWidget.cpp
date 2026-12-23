@@ -1459,7 +1459,10 @@ void WeatherWidget::InheritAllFromParent()
 
 	// Clouds tab
 	for (int i = 0; i < TESWeather::kTotalLayers; i++) {
+		// Textures are only shown here, never applied to the weather, so keep its own.
+		auto texturePath = std::move(settings.clouds[i].texturePath);
 		settings.clouds[i] = parentWidget->settings.clouds[i];
+		settings.clouds[i].texturePath = std::move(texturePath);
 		settings.inheritFlags[std::format("Cloud{}_Color", i)] = true;
 		settings.inheritFlags[std::format("Cloud{}_Alpha", i)] = true;
 	}

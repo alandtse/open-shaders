@@ -557,6 +557,7 @@ private:
 	mutable bool openCompositeUpscalingBlockerCacheValid = false;
 	bool openCompositeUpscalingBackendSkipLogged = false;
 
+	template <bool Notify>
 	struct Main_UpdateJitter
 	{
 		static void thunk(RE::BSGraphics::State* a_state);

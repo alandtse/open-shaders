@@ -1146,6 +1146,8 @@ void SettingsTabRenderer::RenderThemesSection()
 					showUpdateFeedback = true;
 					changedSettings.clear();
 				}
+				// Saving rebuilds the theme list, so the old pointer is no longer valid.
+				currentThemeInfo = themeManager->GetThemeInfo(currentThemePreset);
 			} else {
 				logger::warn("Cannot update theme '{}' - theme info not found", currentThemePreset);
 				updateSuccess = false;

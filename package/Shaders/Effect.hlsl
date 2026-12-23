@@ -1175,9 +1175,15 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 		// Clustered lights are already inWorld-gated below; strict needs
 		// the same treatment for symmetry.
 		numStrictLights = LightLimitFix::NumStrictLights;
+#			if defined(NATIVE_LLF)
+		[branch] if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
+		{
+			LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+#			else
 		[branch] if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex))
 		{
 			LightLimitFix::LightGrid clusterGrid = LightLimitFix::lightGrid[clusterIndex];
+#			endif
 			numClusteredLights = clusterGrid.lightCount;
 			lightOffset = clusterGrid.offset;
 		}
@@ -1196,8 +1202,13 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 		if (i < numStrictLights) {
 			light = LightLimitFix::StrictLights[i];
 		} else {
+#			if defined(NATIVE_LLF)
+			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (i - numStrictLights));
+			light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
+#			else
 			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (i - numStrictLights)];
 			light = LightLimitFix::lights[clusteredLightIndex];
+#			endif
 			if (LightLimitFix::IsLightIgnored(light))
 				continue;
 		}
@@ -1205,9 +1216,13 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 		float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 		float lightDist = length(lightDirection);
 
+#			if defined(NATIVE_LLF)
+		float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
+#			else
 		float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
 		[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 			intensityMultiplier *= LightLimitFix::GetShadowLightFootprint(light.shadowMapIndex, input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+#			endif
 		if (intensityMultiplier < 1e-5)
 			continue;
 
@@ -1365,7 +1380,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #			elif defined(MULTBLEND) || defined(MULTBLEND_DECAL)
 			lightColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * Color::FogAlpha(input.FogParam.w)));
 #			else
-			lightColor = Color::EffectLightToGamma(ViewMedium::BlendVanillaFog(Color::EffectLight(lightColor), input.FogParam, input.WorldPosition.xyz, false));
+		lightColor = Color::EffectLightToGamma(ViewMedium::BlendVanillaFog(Color::EffectLight(lightColor), input.FogParam, input.WorldPosition.xyz, false));
 #			endif
 		}
 #		endif

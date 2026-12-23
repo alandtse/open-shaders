@@ -154,7 +154,7 @@ void VRDynamicNearClip::BeforeCameraUpdate()
 	settings.ClampNearClipSettings();
 	UpdateVanillaFogOverride();
 	const bool menuScene = globals::state->IsFullScreenMenuOpen() || globals::state->IsMainOrLoadingMenuOpen(globals::game::ui);
-	if (!hookReady || !resourcesReady || failed || !globals::features::vr.loaded || !settings.DynamicNearClip || menuScene) {
+	if (!CanRun() || menuScene) {
 		RestoreCamera();
 		if (!failed)
 			status = menuScene ? "Menu: engine near plane" : "Inactive";
@@ -267,12 +267,17 @@ void VRDynamicNearClip::BeforeCameraUpdate()
 	}
 }
 
+bool VRDynamicNearClip::CanRun() const
+{
+	return settings.DynamicNearClip && hookReady && resourcesReady && !failed && globals::features::vr.loaded;
+}
+
 void VRDynamicNearClip::UpdateVanillaFogOverride()
 {
 	auto* fogEnabled = RE::GetINISetting("bFogEnabled:Weather");
 	if (!fogEnabled)
 		return;
-	if (settings.DynamicNearClip) {
+	if (CanRun()) {
 		if (!vanillaFogBeforeOverride)
 			vanillaFogBeforeOverride = fogEnabled->GetBool();
 		fogEnabled->SetBool(false);
