@@ -6309,6 +6309,7 @@
     "feature.upscaling.low_latency_mode_tooltip_2": "Can reduce max FPS a little, but usually feels more responsive.",
     "feature.upscaling.marker_optimization_unavailable": "Marker optimization unavailable (PCL not loaded).",
     "feature.upscaling.method": "Method",
+    "feature.upscaling.method_fsr": "AMD FSR",
     "feature.upscaling.method_locked_opencomposite": "Locked to None while OpenComposite has %s=true.",
     "feature.upscaling.method_none": "None",
     "feature.upscaling.method_taa": "TAA",
