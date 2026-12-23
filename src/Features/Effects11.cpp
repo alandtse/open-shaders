@@ -33,6 +33,7 @@
 #include "Utils/ActionRegistry.h"
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/FileSystem.h"
 #include "Utils/Game.h"
 #include "Utils/Moon.h"
 #include "VolumetricLighting.h"
@@ -448,7 +449,7 @@ namespace
 			}
 
 			json entry;
-			entry["root"] = loc.root.string();
+			entry["root"] = Util::PathHelpers::ToUtf8(loc.root);
 			entry["label"] = loc.label;
 			entry["active"] = active && active->root == loc.root;
 			entry["headerComment"] = loc.headerComment;
@@ -457,7 +458,7 @@ namespace
 		}
 		json result;
 		result["locations"] = locations;
-		result["activeRoot"] = active ? active->root.string() : std::string{};
+		result["activeRoot"] = active ? Util::PathHelpers::ToUtf8(active->root) : std::string{};
 		return result;
 	}
 
@@ -528,7 +529,7 @@ namespace
 		const std::string root = args.value("root", std::string{});
 		auto& presetManager = PresetManager::GetSingleton();
 		for (const auto& loc : presetManager.GetDiscoveredLocations()) {
-			if (loc.root.string() == root) {
+			if (Util::PathHelpers::ToUtf8(loc.root) == root) {
 				presetManager.SetActiveLocation(loc.root);
 				globals::features::effects11.settings.presetLocation = presetManager.ToRelativeKey(loc.root);
 				// After Load()/Apply(), not before: Save() piggybacks an ENB save for
