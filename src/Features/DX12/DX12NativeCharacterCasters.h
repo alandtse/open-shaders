@@ -3,6 +3,7 @@
 
 #include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "AdaptiveWorkloadBudget.h"
+#include "CharacterCaptureOrder.h"
 #include "CharacterTopologyPolicy.h"
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
@@ -711,11 +712,23 @@ namespace DX12Native
 				TracyPlot("DX12.Characters.PlayerActorsCaptured", int64_t(actors));
 			} else {
 				ZoneScopedN("DX12::Characters::NPCCapture");
-				Util::ForEachLoadedActorWhile([&](RE::Actor* actor) {
-					if (actor != player)
-						captureActor(actor);
-					return actors < kMaxActors && needsMore();
+				struct Candidate
+				{
+					RE::NiPointer<RE::Actor> actor;
+					float distance = 0.0f;
+				};
+				std::vector<Candidate> candidates;
+				const auto origin = player ? player->GetPosition() : RE::NiPoint3{};
+				Util::ForEachLoadedActor([&](RE::Actor* actor) {
+					if (actor && actor != player && actor->Is3DLoaded())
+						candidates.push_back({ RE::NiPointer<RE::Actor>(actor), origin.GetSquaredDistance(actor->GetPosition()) });
 				});
+				KeepNearest(candidates, kMaxActors);
+				for (const auto& candidate : candidates) {
+					if (!needsMore())
+						break;
+					captureActor(candidate.actor.get());
+				}
 				TracyPlot("DX12.Characters.NPCActorsCaptured", int64_t(actors));
 			}
 			TracyPlot("DX12.Characters.StagedBytes", int64_t(stagedBytes));
