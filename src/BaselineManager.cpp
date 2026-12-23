@@ -222,6 +222,7 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 			continue;
 		std::vector<BaselineFile> suppliers;
 		std::vector<std::string> unreadable;
+		bool targetUnreadable = false;
 		if (pack.source == UnifiedPresetCatalog::SourceKind::LegacyBaseline) {
 			for (const auto& legacy : SettingsOverrideManager::GetSingleton()->GetBaselinePacks())
 				if (legacy.id == pack.id)
@@ -237,7 +238,7 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 				std::vector<std::filesystem::path> paths;
 				for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
 					std::error_code typeError;
-					if ((it->is_regular_file(typeError) || typeError) && Feature::IsFeatureKnown(ParseBaselineFeatureName(it->path())))
+					if ((it->is_regular_file(typeError) || typeError) && it->path().extension() == ".json" && Feature::IsFeatureKnown(ParseBaselineFeatureName(it->path())))
 						paths.push_back(it->path());
 				}
 				if (error) {
@@ -259,6 +260,7 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 					const auto name = ParseBaselineFeatureName(path);
 					if (auto* feature = Feature::FindRegisteredFeatureByShortName(name))
 						unreadable.push_back(feature->GetName());
+					targetUnreadable |= name == BaselineCompatibility::kTargetFeature;
 					if (name == BaselineCompatibility::kSourceFeature)
 						if (auto* feature = Feature::FindRegisteredFeatureByShortName(std::string(BaselineCompatibility::kTargetFeature)))
 							unreadable.push_back(feature->GetName());
@@ -266,6 +268,9 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 			}
 		}
 		BaselineCompatibility::ResolvePack(suppliers);
+		// The damaged file may set these itself, so aliases must not replace its recorded values.
+		if (targetUnreadable)
+			std::erase_if(suppliers, [](const auto& file) { return file.featureName == BaselineCompatibility::kTargetFeature; });
 		for (const auto& file : suppliers)
 			add(pack.id, file.featureName, file.values);
 		for (const auto& [name, disabled] : pack.disableAtBoot)
