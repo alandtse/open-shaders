@@ -624,7 +624,7 @@ void HDRDisplay::DrawSettings()
 
 			{
 				const SettingsControl::ProxyScope proxy(&settings.hdrUIBrightness, 1.0f);
-				ImGui::SliderFloat(T(TKEY("ui_brightness_multiplier"), "UI Brightness Multiplier"), &currentUIBrightness, 0.5f, 5.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+				ImGui::SliderFloat(T(TKEY("ui_brightness_multiplier"), "UI Brightness Multiplier"), &currentUIBrightness, kHdrUIBrightnessMin, kHdrUIBrightnessMax, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 			}
 			if (oldUIBrightness != currentUIBrightness) {
 				settings.hdrUIBrightness = currentUIBrightness;
@@ -658,7 +658,7 @@ void HDRDisplay::LoadSettings(json& o_json)
 	settings = o_json;
 	settings.hdrPeakNits = std::clamp(settings.hdrPeakNits, kHdrPaperWhiteMin + 1, kHdrPeakNitsMax);
 	settings.hdrPaperWhite = std::clamp(settings.hdrPaperWhite, kHdrPaperWhiteMin, settings.hdrPeakNits - 1);
-	settings.hdrUIBrightness = Util::ClampFinite(settings.hdrUIBrightness, 0.5f, 5.0f, 1.0f);
+	settings.hdrUIBrightness = Util::ClampFinite(settings.hdrUIBrightness, kHdrUIBrightnessMin, kHdrUIBrightnessMax, 1.0f);
 	hdrHeldOffBySwapChain = false;
 	HoldHDROffWithoutHDRSwapChain();
 
