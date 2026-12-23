@@ -523,6 +523,8 @@ void PhysicalBlood::PrepareFrame()
 {
 	deferredDepthWritten = false;
 	deferredDepthArgumentsReady = false;
+	if (textureReloadRequested.exchange(false, std::memory_order_acq_rel) && waterFieldCB)
+		LoadBloodTextures(globals::d3d::device);
 	if (!IsEnabled() && runtimeEnabledLastFrame)
 		runtimeResetPending.store(true, std::memory_order_release);
 	if (runtimeResetPending.exchange(false, std::memory_order_acq_rel))
@@ -679,7 +681,7 @@ void PhysicalBlood::ClearShaderCache()
 	trailShaderCompileFailed = false;
 	RefreshWeaponTrailActivationGate();
 	shaderFailureLogged = false;
-	LoadBloodTextures(globals::d3d::device);
+	textureReloadRequested.store(true, std::memory_order_release);
 }
 
 void PhysicalBlood::RegisterUxActions()
