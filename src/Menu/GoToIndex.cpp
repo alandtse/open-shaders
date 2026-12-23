@@ -28,7 +28,6 @@
 #include <format>
 #include <ranges>
 #include <set>
-#include <shellapi.h>
 #include <span>
 #include <unordered_map>
 
