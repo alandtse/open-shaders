@@ -115,6 +115,8 @@ add_executable(
     test_devbenchnotices.cpp
     test_shadercacheclear.cpp
     test_generationclaim.cpp
+    test_dx12_runtime_tasks.cpp
+    test_dx12_scene_prep.cpp
     test_framelatch.cpp
     test_revisioncache.cpp
     test_lastupload.cpp
@@ -217,7 +219,9 @@ target_link_libraries(cpp_tests PRIVATE unofficial::xatlas::xatlas)
 target_include_directories(
     cpp_tests
     SYSTEM
-    PRIVATE "${CMAKE_SOURCE_DIR}/extern/AntiLag2-SDK"
+    PRIVATE
+        "${CMAKE_SOURCE_DIR}/extern/AntiLag2-SDK"
+        ${BSHOSHANY_THREAD_POOL_INCLUDE_DIRS}
 )
 
 target_compile_definitions(

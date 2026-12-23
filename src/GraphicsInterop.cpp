@@ -1,6 +1,8 @@
 #include "GraphicsInterop.h"
 
 #include "Utils/D3D.h"
+
+#include <algorithm>
 #include <dxgi1_6.h>
 #include <utility>
 
@@ -47,9 +49,17 @@ WrappedResource::WrappedResource(D3D11_TEXTURE2D_DESC a_texDesc, ID3D11Device5* 
 	if (a_texDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) {
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
 		srvDesc.Format = a_texDesc.Format;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MostDetailedMip = 0;
-		srvDesc.Texture2D.MipLevels = 1;
+		if (a_texDesc.ArraySize > 1) {
+			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+			srvDesc.Texture2DArray.MostDetailedMip = 0;
+			srvDesc.Texture2DArray.MipLevels = 1;
+			srvDesc.Texture2DArray.FirstArraySlice = 0;
+			srvDesc.Texture2DArray.ArraySize = a_texDesc.ArraySize;
+		} else {
+			srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			srvDesc.Texture2D.MostDetailedMip = 0;
+			srvDesc.Texture2D.MipLevels = 1;
+		}
 
 		throwIfFailed(a_d3d11Device->CreateShaderResourceView(texture11.get(), &srvDesc, srv11.put()), "CreateShaderResourceView");
 		if (!a_name.empty())
@@ -115,4 +125,61 @@ WrappedResource::~WrappedResource()
 		rtv = nullptr;
 	}
 	// resource (winrt::com_ptr) will be automatically released
+}
+
+void SharedFence::Create(ID3D12Device* a_device12, ID3D11Device5* a_device11, const char* a_name)
+{
+	Reset();
+	try {
+		DX::ThrowIfFailed(a_device12->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence12)));
+		winrt::handle sharedHandle;
+		DX::ThrowIfFailed(a_device12->CreateSharedHandle(fence12.get(), nullptr, GENERIC_ALL, nullptr, sharedHandle.put()));
+		DX::ThrowIfFailed(a_device11->OpenSharedFence(sharedHandle.get(), IID_PPV_ARGS(&fence11)));
+
+		fence12->SetName(winrt::to_hstring(a_name).c_str());
+		Util::SetResourceName(fence11.get(), "%s", a_name);
+	} catch (...) {
+		Reset();
+		throw;
+	}
+}
+
+SharedFence::WaitOutcome SharedFence::CpuWaitOutcome(uint64_t a_value, DWORD a_timeoutMs, DWORD* a_error) const
+{
+	const auto failed = [a_error](DWORD a_lastError) {
+		if (a_error)
+			*a_error = a_lastError;
+		return WaitOutcome::kFailed;
+	};
+	if (!fence12 || a_value == 0)
+		return WaitOutcome::kComplete;
+	const auto completed = fence12->GetCompletedValue();
+	if (completed == UINT64_MAX)
+		return failed(static_cast<DWORD>(DXGI_ERROR_DEVICE_REMOVED));
+	if (completed >= a_value)
+		return WaitOutcome::kComplete;
+
+	winrt::handle fenceEvent(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+	if (!fenceEvent)
+		return failed(GetLastError());
+	if (const HRESULT registration = fence12->SetEventOnCompletion(a_value, fenceEvent.get()); FAILED(registration))
+		return failed(static_cast<DWORD>(registration));
+
+	winrt::com_ptr<ID3D12Device> device12;
+	DWORD waitedMs = 0;
+	while (waitedMs < a_timeoutMs) {
+		const DWORD sliceMs = std::min<DWORD>(kRemovalPollMs, a_timeoutMs - waitedMs);
+		const DWORD waitResult = WaitForSingleObject(fenceEvent.get(), sliceMs);
+		if (waitResult == WAIT_OBJECT_0)
+			return WaitOutcome::kComplete;
+		if (waitResult != WAIT_TIMEOUT)
+			return failed(GetLastError());
+		waitedMs += sliceMs;
+		if (!device12)
+			fence12->GetDevice(IID_PPV_ARGS(&device12));
+		if (device12 && FAILED(device12->GetDeviceRemovedReason()))
+			return WaitOutcome::kFailed;
+	}
+
+	return WaitOutcome::kTimeout;
 }
