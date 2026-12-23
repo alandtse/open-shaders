@@ -468,6 +468,11 @@ namespace
 
 	using BrowserUI::SameLineIfFits;
 
+	bool RecordHasFlag(const RE::TESObjectLIGH* ligh, LLFCommon::TES_LIGHT_FLAGS_EXT flag)
+	{
+		return ligh && ligh->data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(flag));
+	}
+
 	float CheckboxWidth(const char* label)
 	{
 		return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(label, nullptr, true).x;
@@ -934,14 +939,17 @@ void LightEditor::DrawFlags()
 		float checkboxWidth = 0.0f;
 		for (const char* label : kLPFlagNames)
 			checkboxWidth = std::max(checkboxWidth, CheckboxWidth(label));
+		const auto* ligh = RE::TESForm::LookupByID<RE::TESObjectLIGH>(current.data.lighFormId);
 		if (ImGui::BeginTable("##LPFlags", FlagColumnCount(checkboxWidth), ImGuiTableFlags_SizingStretchSame)) {
 			for (const char* flagName : kLPFlagNames) {
 				ImGui::TableNextColumn();
 				const bool isInvSqEntry = (std::string_view(flagName) == "InverseSquare");
-				const bool disabled = isInvSqEntry && selected.isSpotlight;
+				const bool fromRecord = (isInvSqEntry && RecordHasFlag(ligh, LLFCommon::TES_LIGHT_FLAGS_EXT::kInverseSquare)) ||
+				                        (std::string_view(flagName) == "Linear" && RecordHasFlag(ligh, LLFCommon::TES_LIGHT_FLAGS_EXT::kLinear));
+				const bool disabled = fromRecord || (isInvSqEntry && selected.isSpotlight);
 				if (disabled)
 					ImGui::BeginDisabled();
-				bool inSet = lpFlagSet.contains(flagName);
+				bool inSet = fromRecord || lpFlagSet.contains(flagName);
 				if (ImGui::Checkbox(flagName, &inSet)) {
 					if (inSet)
 						lpFlagSet.insert(flagName);
@@ -3060,7 +3068,7 @@ void LightEditor::ApplyLPFalloffFlags(LLFCommon::RuntimeLightDataExt& data, cons
 	// Light Placer also takes these flags from the light record.
 	const auto* ligh = RE::TESForm::LookupByID<RE::TESObjectLIGH>(data.lighFormId);
 	auto apply = [&](LightLimitFix::LightFlags bit, LLFCommon::TES_LIGHT_FLAGS_EXT recordBit, const char* name) {
-		if (lpFlagSet.contains(name) || (ligh && ligh->data.flags.any(static_cast<RE::TES_LIGHT_FLAGS>(recordBit))))
+		if (lpFlagSet.contains(name) || RecordHasFlag(ligh, recordBit))
 			data.flags.set(bit);
 		else
 			data.flags.reset(bit);
