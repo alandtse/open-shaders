@@ -1942,7 +1942,7 @@ void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 				if (!feature->loaded)
 					customizationValues.erase(feature->GetName());
 			presetState[PresetState::kBaseSettingsCustomizationsKey] = BaseSettingsCustomization::SaveEdits(
-				presetState.value(PresetState::kBaseSettingsCustomizationsKey, json::object()), customizationValues, overrideManager->GetAppliedSettings());
+				presetState.value(PresetState::kBaseSettingsCustomizationsKey, json::object()), customizationValues, overrideManager->GetAppliedSettings(), featureSettingsBases);
 			presetState[PresetState::kBootPreferencesVersionKey] = PresetState::kBootPreferencesVersion;
 			for (auto* feature : Feature::GetFeatureList()) {
 				const auto name = feature->GetName();
@@ -2055,7 +2055,7 @@ bool State::SaveFeaturePreference(const json& patch, bool trackInSnapshot)
 		auto presetState = UnifiedPresetCatalog::GetSingleton().SerializeActiveState();
 		presetState[PresetState::kBaseSettingsCustomizationsKey] = BaseSettingsCustomization::SaveEdits(
 			presetState.value(PresetState::kBaseSettingsCustomizationsKey, json::object()), patch,
-			SettingsOverrideManager::GetSingleton()->GetAppliedSettings());
+			SettingsOverrideManager::GetSingleton()->GetAppliedSettings(), featureSettingsBases);
 		settings = BaseSettingsCustomization::UserLayer(std::move(settings), presetState.at(PresetState::kBaseSettingsCustomizationsKey));
 		settings[UnifiedPresetCatalog::kUserSettingsKey] = std::move(presetState);
 		std::filesystem::create_directories(Util::PathHelpers::GetCommunityShaderPath());

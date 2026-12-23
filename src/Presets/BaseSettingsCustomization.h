@@ -93,13 +93,16 @@ namespace BaseSettingsCustomization
 		return settings;
 	}
 
-	/** @brief Captures only post-application edits, removing customizations reset to their preset value. */
-	inline json SaveEdits(json state, const json& current, const json& applied)
+	/**
+	 * @brief Captures only post-application edits, removing customizations reset to their preset value
+	 * @param base The values in force below the customizations; an unreadable preset is on record but not in force
+	 */
+	inline json SaveEdits(json state, const json& current, const json& applied, const json& base)
 	{
 		const auto active = state.value("active", json::object());
 		auto edits = Util::Settings::SelectSettings(state.value("edits", json::object()), active);
 		const auto pending = Util::Settings::SelectSettings(Util::Settings::BuildUserOverride(current, applied), active);
-		Util::Settings::RestoreSettings(edits, Util::Settings::BuildUserOverride(current, active), pending);
+		Util::Settings::RestoreSettings(edits, Util::Settings::SelectSettings(Util::Settings::BuildSettingsDelta(current, base), pending), pending);
 		state["edits"] = std::move(edits);
 		return state;
 	}
