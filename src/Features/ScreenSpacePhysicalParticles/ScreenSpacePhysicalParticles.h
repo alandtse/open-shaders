@@ -30,7 +30,7 @@ struct ScreenSpacePhysicalParticlesFeature final : Feature
 {
 	struct Settings
 	{
-		bool enabled{ true };
+		bool enabled{ false };
 		bool detailedProfiling{ false };
 		int actorCoatingCount{ 50 };
 		int actorCollisionCount{ 16 };
@@ -133,7 +133,7 @@ private:
 	void DrawRendererRegistrySection(const ScreenSpacePhysicalParticles::Core::DiagnosticsSnapshot& a_diagnostics);
 	/** @brief Draws per-pass GPU and CPU timings aggregated from the profiler. */
 	void DrawPerformanceTimingsSection();
-	std::atomic_bool enabled{ true };
+	std::atomic_bool enabled{ settings.enabled };
 	std::atomic_bool runtimeFailed{};
 	bool collisionPreviewsRequested{};
 	// Updates the capture gate from player travel during unpaused game time.

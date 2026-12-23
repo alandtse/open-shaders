@@ -665,6 +665,7 @@ static void UpdateUserSettings(const std::filesystem::path& path, json& settings
 		const auto previous = catalog.SerializeActiveState().value(PresetState::kBaseSettingsCustomizationsKey, json::object());
 		UserSettingsUpdates::Context context{ defaults, BuildPresetBootSettings(),
 			BaselineManager::GetSingleton()->BuildCustomizationSources(previous), previous };
+		context.baselinePackIds = catalog.GetBaselinePackIds();
 		for (auto* feature : Feature::GetFeatureList())
 			if (feature->HasCustomBootUI() || !feature->AllowsPresetBootPreference())
 				context.manualBootFeatures.push_back(feature->GetShortName());
