@@ -441,6 +441,8 @@ private:
 	bool addingBloodMeshProfile{};
 	bool bloodMeshProfileMessageIsError{};
 	std::atomic_bool hookFeatureEnabled{ true };
+	std::atomic_bool texturesLoaded{};
+	std::atomic_bool textureReloadRequested{};
 	std::atomic_bool hookNifHijackingEnabled{ true };
 	std::atomic_bool hookSuppressBodyDecals{ true };
 	std::atomic_bool hookSuppressMeshDecals{ true };

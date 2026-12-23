@@ -8,6 +8,7 @@
 #include "BaselineManager.h"
 #include "Features/PostProcessing.h"
 #include "Globals.h"
+#include "Presets/PresetState.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "State.h"
 #include "Utils/FileSystem.h"
@@ -20,7 +21,6 @@ namespace
 	/// The shipped defaults file, now baked into the sub-features' Settings initializers. Older
 	/// installs may still have it; it is the stock look, so it is not converted into a preset.
 	constexpr const char* kLegacyDefaultName = "default";
-	constexpr const char* kMigratedSuffix = ".migrated";
 	constexpr int kBaselineIndent = 4;
 
 	std::filesystem::path BaselinePath(const std::filesystem::path& packRoot)
@@ -46,6 +46,16 @@ namespace
 		return baselines && baselines->IsValidDocument(document, path);
 	}
 
+	bool HasBaseline(const std::filesystem::path& packRoot, const json& document)
+	{
+		const auto path = BaselinePath(packRoot);
+		std::error_code ec;
+		if (!std::filesystem::exists(path, ec))
+			return false;
+		const auto existing = Util::FileHelpers::ReadJsonFile(path, "post processing baseline");
+		return existing && *existing == document;
+	}
+
 	bool WriteDocument(const std::filesystem::path& packRoot, const json& document)
 	{
 		const auto path = BaselinePath(packRoot);
@@ -56,17 +66,24 @@ namespace
 	}
 }
 
-void PostProcessingPresets::MigrateLegacyPresets()
+void PostProcessingPresets::MigrateLegacyPresets(json& state)
 {
 	static bool migrated = false;
-	if (std::exchange(migrated, true))
+	static std::vector<std::string> recorded;
+	if (std::exchange(migrated, true)) {
+		// Discovery rolls its state back when it cannot be saved, so offer the records again.
+		if (!recorded.empty())
+			state[PresetState::kImportedLegacyPresetIds] = recorded;
 		return;
+	}
 
 	const std::filesystem::path legacyDir = kLegacyPresetDir;
 	std::error_code ec;
 	if (!std::filesystem::is_directory(legacyDir, ec))
 		return;
 
+	auto imported = PresetState::ReadIds(state, PresetState::kImportedLegacyPresetIds);
+	const auto previousCount = imported.size();
 	for (const auto& entry : std::filesystem::directory_iterator(legacyDir, ec)) {
 		const auto& source = entry.path();
 		if (!entry.is_regular_file(ec) || source.extension() != ".json" ||
@@ -75,30 +92,31 @@ void PostProcessingPresets::MigrateLegacyPresets()
 
 		const auto name = Util::PathHelpers::ToUtf8(source.stem());
 		const auto packId = Util::FileHelpers::SanitizeFileName(name);
-		if (packId.empty())
+		if (!PresetState::IsPackId(packId) || std::ranges::contains(imported, packId))
 			continue;
-		const auto packRoot = Util::PathHelpers::GetUnifiedPackPath(packId);
-		if (std::filesystem::exists(packRoot, ec)) {
-			logger::info("[PostProcessingPresets] '{}' left in PostProcessing/: a preset named '{}' already exists", name, packId);
-			continue;
-		}
-
 		auto document = Util::FileHelpers::ReadJsonFile(source, "post processing baseline");
 		if (!document)
 			continue;
-		if (!WriteDocument(packRoot, ToBaselineDocument(std::move(*document))) ||
+		const auto baseline = ToBaselineDocument(std::move(*document));
+		const auto packRoot = Util::PathHelpers::GetUnifiedPackPath(packId);
+		const bool packExists = std::filesystem::exists(packRoot, ec);
+		// Matching settings mean an earlier conversion that was not recorded or lacks its manifest.
+		if (packExists && !HasBaseline(packRoot, baseline)) {
+			logger::info("[PostProcessingPresets] '{}' left in PostProcessing/: a preset named '{}' already exists", name, packId);
+			continue;
+		}
+		if ((!packExists && !WriteDocument(packRoot, baseline)) ||
 			!UnifiedPresetCatalog::EnsureBaselineManifest(packRoot, name)) {
 			logger::warn("[PostProcessingPresets] Could not convert '{}' into a preset; it stays in PostProcessing/", name);
 			continue;
 		}
 
-		auto migratedPath = source;
-		migratedPath += kMigratedSuffix;
-		std::filesystem::rename(source, migratedPath, ec);
-		if (ec)
-			logger::warn("[PostProcessingPresets] Converted '{}' but could not rename the original: {}", name, ec.message());
-		logger::info("[PostProcessingPresets] Moved Post Processing preset '{}' to the Presets pack '{}'", name, packId);
+		imported.push_back(packId);
+		logger::info("[PostProcessingPresets] Post Processing preset '{}' is available as the Presets pack '{}'", name, packId);
 	}
+	recorded = imported;
+	if (imported.size() != previousCount)
+		state[PresetState::kImportedLegacyPresetIds] = std::move(imported);
 }
 
 bool PostProcessingPresets::WriteBaseline(const std::filesystem::path& packRoot)
