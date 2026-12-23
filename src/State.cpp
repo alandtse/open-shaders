@@ -27,6 +27,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Features/PostProcessing.h"
 #include "Features/RainRefraction.h"
 #include "Features/RemoteControl/NvPerf.h"
@@ -1929,6 +1930,9 @@ void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 	json userBaseSettings;
 	auto* overrideManager = SettingsOverrideManager::GetSingleton();
 	try {
+		// A running test swaps the live settings, so put the user's own back before saving them.
+		if (a_configMode == ConfigMode::USER)
+			ABTestingManager::GetSingleton()->Stop();
 		SaveToJson(settings);
 		if (a_configMode == ConfigMode::USER) {
 			userBaseSettings = settings;

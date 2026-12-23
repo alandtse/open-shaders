@@ -23,6 +23,7 @@
 #include "Utils/Format.h"
 #include "Utils/UI.h"
 
+#include <DirectXTex.h>
 #include <algorithm>
 #include <array>
 #include <format>
@@ -987,11 +988,16 @@ bool UnifiedPresetCatalog::LoadTextureSRV(const std::filesystem::path& path, win
 	}
 
 	ID3D11ShaderResourceView* srv = nullptr;
-	ImVec2 size{};
 	const auto ext = ToLower(Util::PathHelpers::ToUtf8(path.extension()));
 	bool ok = false;
 	if (ext == ".dds") {
-		ok = Util::LoadDDSTextureFromFile(globals::d3d::device, Util::PathHelpers::ToUtf8(path).c_str(), &srv, size);
+		DirectX::ScratchImage image;
+		const HRESULT hr = DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, image);
+		if (FAILED(hr)) {
+			logger::warn("[Presets] Could not read DDS artwork '{}' ({:x})", Util::PathHelpers::ToUtf8(path), static_cast<unsigned>(hr));
+			return false;
+		}
+		ok = Util::CreateDDSTextureView(globals::d3d::device, image, Util::PathHelpers::ToUtf8(path), "UnifiedPresetCatalog::Artwork", &srv);
 	} else {
 		int width = 0, height = 0;
 		unsigned char* pixels = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, nullptr, kRgbaChannels);
@@ -1033,7 +1039,6 @@ bool UnifiedPresetCatalog::LoadTextureSRV(const std::filesystem::path& path, win
 			return false;
 		}
 		Util::SetResourceName(srv, "UnifiedPresetCatalog::Artwork SRV");
-		size = ImVec2(static_cast<float>(width), static_cast<float>(height));
 		ok = true;
 	}
 	if (!ok || !srv)
