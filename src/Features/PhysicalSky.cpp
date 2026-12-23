@@ -2128,6 +2128,8 @@ void PhysicalSky::Reset()
 
 	if (cbData.zBottom != zBottom)
 		cloudAmbientValid = false;
+	// The shaders take square roots of the difference between the two radii.
+	const float planetRadiusKm = std::max(settings.planetRadius, 1.f);
 	cbData = {
 		.texDim = res,
 		.rcpTexDim = float2(1.0f) / res,
@@ -2146,8 +2148,8 @@ void PhysicalSky::Reset()
 		.directionalLightEnabled = skySync.active,
 		.vanillaMix = settings.vanillaMix,
 		.zBottom = zBottom,
-		.rPlanet = settings.planetRadius / Util::Units::GAME_UNIT_TO_KM,
-		.rAtmosphere = settings.atmosphereRadius / Util::Units::GAME_UNIT_TO_KM,
+		.rPlanet = planetRadiusKm / Util::Units::GAME_UNIT_TO_KM,
+		.rAtmosphere = std::max(settings.atmosphereRadius, planetRadiusKm + 1.f) / Util::Units::GAME_UNIT_TO_KM,
 		.groundAlbedo = sRGBToWorkingGamut(settings.groundAlbedo),
 		.cloudShadowRemapRange = settings.cloudShadowRemapRange,
 		.aerosolFalloff = settings.aerosolFalloff * Util::Units::GAME_UNIT_TO_KM,
