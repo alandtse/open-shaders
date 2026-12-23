@@ -766,6 +766,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 	}
 	settings = defaultSettingsBaseline;
 	json userSettings = json::object();
+	bool importingUserSettings = false;
 	if (a_configMode == ConfigMode::USER) {
 		std::ifstream userFile(userConfigFilePath);
 		if (userFile.is_open()) {
@@ -777,6 +778,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 				} else {
 					userSettings = std::move(parsed);
 					userFile.close();
+					importingUserSettings = !userSettings.contains(UserSettingsUpdates::kRevisionKey);
 					UpdateUserSettings(userConfigFilePath, userSettings, defaultSettingsBaseline["Disable at Boot"]);
 				}
 			} catch (const json::exception& e) {
@@ -828,7 +830,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 		const auto presetState = catalog.SerializeActiveState();
 		const auto reconciled = BaseSettingsCustomization::Reconcile(
 			presetState.value(PresetState::kBaseSettingsCustomizationsKey, json::object()),
-			baselines->BuildCustomizationSources(), baselineMasks);
+			baselines->BuildCustomizationSources(), baselineMasks, importingUserSettings);
 		baseSettingsInvalidations = reconciled.removed;
 		Util::Settings::RestoreSettings(userSettings, json::object(), reconciled.removed);
 		catalog.SetBaseSettingsCustomizations(reconciled.state);
@@ -2053,7 +2055,8 @@ bool State::SaveFeaturePreference(const json& patch, bool trackInSnapshot)
 		presetState[PresetState::kBaseSettingsCustomizationsKey] = BaseSettingsCustomization::SaveEdits(
 			presetState.value(PresetState::kBaseSettingsCustomizationsKey, json::object()), patch,
 			SettingsOverrideManager::GetSingleton()->GetAppliedSettings());
-		settings = BaseSettingsCustomization::UserLayer(std::move(settings), presetState.at(PresetState::kBaseSettingsCustomizationsKey));
+		const auto& custom = presetState.at(PresetState::kBaseSettingsCustomizationsKey);
+		Util::Settings::RestoreSettings(settings, custom.at("edits"), Util::Settings::SelectSettings(patch, custom.value("active", json::object())));
 		settings[UnifiedPresetCatalog::kUserSettingsKey] = std::move(presetState);
 		std::filesystem::create_directories(Util::PathHelpers::GetCommunityShaderPath());
 

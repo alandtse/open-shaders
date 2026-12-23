@@ -8,6 +8,7 @@
 #include "BaselineManager.h"
 #include "Features/PostProcessing.h"
 #include "Globals.h"
+#include "Presets/PresetState.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "State.h"
 #include "Utils/FileSystem.h"
@@ -20,7 +21,6 @@ namespace
 	/// The shipped defaults file, now baked into the sub-features' Settings initializers. Older
 	/// installs may still have it; it is the stock look, so it is not converted into a preset.
 	constexpr const char* kLegacyDefaultName = "default";
-	constexpr const char* kMigratedSuffix = ".migrated";
 	constexpr int kBaselineIndent = 4;
 
 	std::filesystem::path BaselinePath(const std::filesystem::path& packRoot)
@@ -56,7 +56,7 @@ namespace
 	}
 }
 
-void PostProcessingPresets::MigrateLegacyPresets()
+void PostProcessingPresets::MigrateLegacyPresets(json& state)
 {
 	static bool migrated = false;
 	if (std::exchange(migrated, true))
@@ -67,6 +67,8 @@ void PostProcessingPresets::MigrateLegacyPresets()
 	if (!std::filesystem::is_directory(legacyDir, ec))
 		return;
 
+	auto imported = PresetState::ReadIds(state, PresetState::kImportedLegacyPresetIds);
+	const auto previousCount = imported.size();
 	for (const auto& entry : std::filesystem::directory_iterator(legacyDir, ec)) {
 		const auto& source = entry.path();
 		if (!entry.is_regular_file(ec) || source.extension() != ".json" ||
@@ -75,7 +77,7 @@ void PostProcessingPresets::MigrateLegacyPresets()
 
 		const auto name = Util::PathHelpers::ToUtf8(source.stem());
 		const auto packId = Util::FileHelpers::SanitizeFileName(name);
-		if (packId.empty())
+		if (!PresetState::IsPackId(packId) || std::ranges::contains(imported, packId))
 			continue;
 		const auto packRoot = Util::PathHelpers::GetUnifiedPackPath(packId);
 		if (std::filesystem::exists(packRoot, ec)) {
@@ -92,13 +94,11 @@ void PostProcessingPresets::MigrateLegacyPresets()
 			continue;
 		}
 
-		auto migratedPath = source;
-		migratedPath += kMigratedSuffix;
-		std::filesystem::rename(source, migratedPath, ec);
-		if (ec)
-			logger::warn("[PostProcessingPresets] Converted '{}' but could not rename the original: {}", name, ec.message());
-		logger::info("[PostProcessingPresets] Moved Post Processing preset '{}' to the Presets pack '{}'", name, packId);
+		imported.push_back(packId);
+		logger::info("[PostProcessingPresets] Copied Post Processing preset '{}' to the Presets pack '{}'", name, packId);
 	}
+	if (imported.size() != previousCount)
+		state[PresetState::kImportedLegacyPresetIds] = std::move(imported);
 }
 
 bool PostProcessingPresets::WriteBaseline(const std::filesystem::path& packRoot)

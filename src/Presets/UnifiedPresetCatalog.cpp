@@ -828,7 +828,7 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 
 	// Before the scan, so the packs it creates are listed by it.
 	for (auto* provider : GetProviders())
-		provider->PrepareDiscovery();
+		provider->PrepareDiscovery(preservedState);
 	DiscoverUnifiedPacks();
 	DiscoverLegacyBaselines();
 	DiscoverLegacyScenes();

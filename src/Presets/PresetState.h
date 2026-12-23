@@ -28,9 +28,10 @@ namespace PresetState
 	inline constexpr const char* kPreferredScenePacksKey = "preferredScenePackIds";
 	inline constexpr const char* kScenePackOrderKey = "scenePackOrder";
 	inline constexpr const char* kUnavailableChoicesKey = "unavailablePresetChoices";
+	inline constexpr const char* kImportedLegacyPresetIds = "importedLegacyPresetIds";
 	inline constexpr std::array kPrivateKeys{
 		"featureSettingsVersion", "normalizedFeatureNames", "baseSettingsCustomizations",
-		"removedLegacyPackIds", "disabledBaselinePackIds", "enabledScenePackIds",
+		kImportedLegacyPresetIds, "removedLegacyPackIds", "disabledBaselinePackIds", "enabledScenePackIds",
 		"disabledScenePackIds", kPreferredScenePacksKey, kScenePackOrderKey, kUnavailableChoicesKey, "automaticPresets", "lastSharedActivePackId", "lastSharedBaselinePackIds", "baseSettingsOrderCustomized", "baselinePackOrder", kBaselineOrderVersionKey
 	};
 

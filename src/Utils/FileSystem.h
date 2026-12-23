@@ -62,8 +62,8 @@ namespace Util
 		std::filesystem::path GetCommunityShaderPath();
 
 		/**
-		 * Gets the CommunityShaders_ImGui.ini file path
-		 * @return Data / "SKSE" / "Plugins" / "CommunityShaders_ImGui.ini"
+		 * Gets the OpenShaders_ImGui.ini file path
+		 * @return Data / "SKSE" / "Plugins" / "OpenShaders_ImGui.ini"
 		 */
 		std::filesystem::path GetImGuiIniPath();
 
@@ -377,7 +377,7 @@ namespace Util
 			int indent, std::string_view context);
 		/** @brief Resolves an existing file's physical path through its handle, including virtual filesystems. */
 		std::filesystem::path ResolveExistingFile(const std::filesystem::path& path);
-		/** @brief Backs up and migrates obsolete ImGui geometry; failure preserves the existing file. */
+		/** @brief Imports the shared layout once and backs up obsolete private layouts before migration. */
 		std::optional<unsigned> PrepareImGuiLayout(const std::filesystem::path& path);
 
 		/**

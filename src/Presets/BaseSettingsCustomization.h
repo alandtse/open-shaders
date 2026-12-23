@@ -22,7 +22,7 @@ namespace BaseSettingsCustomization
 	};
 
 	/** @brief Invalidates changed suppliers and settings without any remaining enabled owner. */
-	inline Reconciled Reconcile(const json& previous, const json& sources, const json& active)
+	inline Reconciled Reconcile(const json& previous, const json& sources, const json& active, bool importing = false)
 	{
 		Reconciled result{ { { "sources", sources }, { "active", active }, { "edits", json::object() } } };
 		const auto oldSources = previous.value("sources", json::object());
@@ -44,12 +44,15 @@ namespace BaseSettingsCustomization
 		for (const auto& [path, _] : owned.items())
 			if (!active.contains(json::json_pointer(path)))
 				remove(path);
-		owned.clear();
-		AddSource(owned, "active", active);
-		for (const auto& [path, _] : owned.items()) {
-			const json::json_pointer pointer(path);
-			if (!oldActive.contains(pointer))
-				result.removed[pointer] = true;
+		// Newly covered values in a shared import still belong to Community Shaders.
+		if (!importing) {
+			owned.clear();
+			AddSource(owned, "active", active);
+			for (const auto& [path, _] : owned.items()) {
+				const json::json_pointer pointer(path);
+				if (!oldActive.contains(pointer))
+					result.removed[pointer] = true;
+			}
 		}
 		auto edits = Util::Settings::SelectSettings(oldEdits, active);
 		Util::Settings::RestoreSettings(edits, json::object(), result.removed);

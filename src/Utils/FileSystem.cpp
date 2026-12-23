@@ -78,7 +78,7 @@ namespace Util
 
 		std::filesystem::path GetImGuiIniPath()
 		{
-			return GetDataPath() / "SKSE" / "Plugins" / "CommunityShaders_ImGui.ini";
+			return GetDataPath() / "SKSE" / "Plugins" / "OpenShaders_ImGui.ini";
 		}
 
 		std::filesystem::path GetInterfacePath()
@@ -478,15 +478,19 @@ namespace Util
 		{
 			std::error_code error;
 			const bool exists = std::filesystem::exists(path, error);
+			auto source = path;
+			if (!exists && !error) {
+				source = path.parent_path() / "CommunityShaders_ImGui.ini";
+				if (!std::filesystem::exists(source, error) && !error)
+					return ImGuiLayout::kVersion;
+			}
 			if (error) {
-				logger::warn("Could not inspect ImGui layout '{}': {}", PathHelpers::ToUtf8(path), error.message());
+				logger::warn("Could not inspect ImGui layout '{}': {}", PathHelpers::ToUtf8(source), error.message());
 				return std::nullopt;
 			}
-			if (!exists)
-				return ImGuiLayout::kVersion;
-			const auto resolvedPath = ResolveExistingFile(path);
+			const auto resolvedPath = ResolveExistingFile(source);
 			if (resolvedPath.empty()) {
-				logger::warn("Could not resolve ImGui layout '{}'", PathHelpers::ToUtf8(path));
+				logger::warn("Could not resolve ImGui layout '{}'", PathHelpers::ToUtf8(source));
 				return std::nullopt;
 			}
 			std::ifstream file(resolvedPath, std::ios::binary);
@@ -501,6 +505,11 @@ namespace Util
 			}
 			file.close();
 			const auto migration = ImGuiLayout::Prepare(contents);
+			if (!exists) {
+				if (!WriteFileAtomically(path, migration.changed ? migration.contents : contents, "ImGui layout"))
+					return std::nullopt;
+				return migration.version;
+			}
 			if (!migration.changed)
 				return migration.version;
 
