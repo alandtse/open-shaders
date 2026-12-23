@@ -1180,7 +1180,11 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)
 					failure = std::format("fence wait returned 0x{:08X}", static_cast<uint32_t>(hr));
 			}
 		} catch (...) {
-			failure = Util::DescribeCurrentD3DException();
+			try {
+				failure = Util::DescribeCurrentD3DException();
+			} catch (...) {
+				return;
+			}
 		}
 		if (failure) {
 			if (!std::exchange(handOverFailureLogged, true))
