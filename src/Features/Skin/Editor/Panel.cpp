@@ -97,8 +97,20 @@ void Skin::DrawTextureHeader()
 		origin = T("feature.skin.badge_none", "Common settings only");
 		color = Util::Colors::GetDisabled();
 	}
-	BrowserUI::InlineBadge(origin, color);
-	Util::AddTooltip(entry->savedTo.empty() ? entry->path.c_str() : entry->savedTo.c_str());
+	const auto draft = Apply({}, editor.material);
+	std::string legacyFiles;
+	for (size_t i = 0; i < SkinLegacy::SlotCount; ++i)
+		if (const auto path = UsedLegacyTexture(editor.key, draft, i); !path.empty())
+			legacyFiles += "\n" + path;
+	const bool onlyLegacy = !legacyFiles.empty() && entry->definition.status == Status::Missing;
+	if (!onlyLegacy) {
+		BrowserUI::InlineBadge(origin, color);
+		Util::AddTooltip(entry->savedTo.empty() ? entry->path.c_str() : entry->savedTo.c_str());
+	}
+	if (!legacyFiles.empty()) {
+		BrowserUI::InlineBadge(T("feature.skin.badge_legacy", "Auto-found textures"), Util::Colors::GetInfo());
+		Util::AddTooltip((std::string(T("feature.skin.badge_legacy_tooltip", "No material file names these, so they were found beside the skin's textures:")) + legacyFiles).c_str());
+	}
 
 	const auto* customization = EditorCustomization();
 	bool isDiffuse = false;
@@ -151,6 +163,8 @@ void Skin::DrawTextureHeader()
 	}
 	if (!editor.fingerprintWarning.empty())
 		Util::StatusBanner(ICON_TI_ALERT_TRIANGLE, editor.fingerprintWarning.c_str(), Util::Colors::GetWarning());
+	for (const auto& warning : TextureWarnings(editor.key))
+		Util::StatusBanner(ICON_TI_ALERT_TRIANGLE, warning.c_str(), Util::Colors::GetWarning());
 	auto joinParts = [](const std::vector<std::string>& a_parts) {
 		std::string result;
 		for (const auto& part : a_parts)

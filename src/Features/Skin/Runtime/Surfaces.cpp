@@ -1,5 +1,18 @@
 #include "Surfaces.h"
 
+namespace SkinMaterials
+{
+	bool IsCompatible(const RE::BSShaderProperty* a_property)
+	{
+		const auto* material = a_property ? a_property->material : nullptr;
+		using Feature = RE::BSShaderMaterial::Feature;
+		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+		return material && material->GetType() == RE::BSShaderMaterial::Type::kLighting &&
+		       (material->GetFeature() == Feature::kFaceGen || material->GetFeature() == Feature::kFaceGenRGBTint) &&
+		       !a_property->flags.any(Flag::kMenuScreen, Flag::kEnvMap, Flag::kMultiLayerParallax, Flag::kDecal, Flag::kDynamicDecal);
+	}
+}
+
 namespace SkinSurfaces
 {
 	namespace
@@ -65,6 +78,22 @@ namespace SkinSurfaces
 	std::string NormalKey(RE::BSShaderProperty* a_property)
 	{
 		return TextureKeys(a_property).normal;
+	}
+
+	SkinLegacy::Paths LegacyTextures(RE::BSShaderProperty* a_property)
+	{
+		if (!SkinMaterials::IsCompatible(a_property))
+			return {};
+		auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(a_property->material);
+		auto* set = material->textureSet.get();
+		if (!set || !material->normalTexture)
+			return {};
+		const auto path = [set](RE::BSTextureSet::Texture a_slot) {
+			const auto* name = set->GetTexturePath(a_slot);
+			return SkinMaterials::TextureKey(name ? name : "");
+		};
+		return SkinLegacy::DerivePaths(material->specularBackLightingTexture ? path(RE::BSTextureSet::Texture::kSpecular) : std::string(),
+			path(RE::BSTextureSet::Texture::kNormal));
 	}
 
 	bool HasThickness(RE::BSShaderProperty* a_property)

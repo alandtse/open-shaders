@@ -61,7 +61,7 @@ void Skin::DrawMaterialControls()
 	const auto effective = Apply(inherited, changes);
 	switch (editor.section) {
 	case 1:
-		Util::Text::WrappedSecondary("%s", effective.textures[0].empty() ? T("feature.skin.specular_scalar_mode", "No RFAOS: the two lobes use their own roughness values and the native specular-map control. RFAOS multipliers are retained for use when a controls texture is assigned.") : T("feature.skin.specular_texture_mode", "RFAOS assigned: its red channel is multiplied separately for each lobe. Absolute roughness values are retained for use without RFAOS."));
+		Util::Text::WrappedSecondary("%s", effective.textures[0].empty() && (effective.none[0] || LegacyTexture(editor.key, 0).empty()) ? T("feature.skin.specular_scalar_mode", "No RFAOS: the two lobes use their own roughness values and the native specular-map control. RFAOS multipliers are retained for use when a controls texture is assigned.") : T("feature.skin.specular_texture_mode", "RFAOS assigned: its red channel is multiplied separately for each lobe. Absolute roughness values are retained for use without RFAOS."));
 		break;
 	case 3:
 		Util::Text::WrappedSecondary("%s", T("feature.skin.transmission_sss_help", "Transmission controls backlighting through the native thickness texture. SSS strength controls the separate post-process effect."));
@@ -235,7 +235,11 @@ void Skin::DrawTextureInputs(SkinMaterials::Changes& a_changes, const SkinMateri
 				const SKSE::stl::scope_exit popID([]() noexcept { ImGui::PopID(); });
 				const auto provenance = TextureProvenance(i, editor.layer);
 				auto& edit = a_changes.textures[i];
-				const auto path = Apply(a_inherited, a_changes).textures[i];
+				const auto applied = Apply(a_inherited, a_changes);
+				const auto path = applied.textures[i];
+				bool legacyOnly = false;
+				const auto legacy = LegacyTexture(editor.key, i, &legacyOnly);
+				const bool autoFound = !legacy.empty() && path.empty() && !applied.none[i];
 				ImGui::TableNextRow();
 				ImGui::TableNextColumn();
 				ImGui::AlignTextToFramePadding();
@@ -249,18 +253,27 @@ void Skin::DrawTextureInputs(SkinMaterials::Changes& a_changes, const SkinMateri
 				ImGui::TableNextColumn();
 				const auto tint = TintOf(provenance);
 				bool own = provenance.own;
+				// Naming such a file in a material would make it fail to load and block saving.
+				const bool cannotPin = autoFound && legacyOnly && !own;
 				{
 					Tint scope(tint);
+					Util::DisableGuard disabled(cannotPin);
 					if (ImGui::Checkbox("##own", &own))
-						edit = own ? (path.empty() ? TextureEdit{ TextureMode::Default, {} } : TextureEdit{ TextureMode::Resource, path }) : TextureEdit{};
+						edit = !own          ? TextureEdit{} :
+						       !path.empty() ? TextureEdit{ TextureMode::Resource, path } :
+						       autoFound     ? TextureEdit{ TextureMode::Resource, legacy } :
+						                       TextureEdit{ TextureMode::Default, {} };
 				}
-				Util::AddTooltip(tooltip.c_str());
+				Util::AddTooltip(cannotPin ? T("feature.skin.auto_found_format_not_pinnable", "This file's format only loads when found automatically. Convert it to RGBA, BC1, BC3 or BC7 to name it in a material.") : tooltip.c_str(), ImGuiHoveredFlags_DelayNormal | ImGuiHoveredFlags_AllowWhenDisabled);
 				ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
 				// Archived files are not listed by the browser, so the path can always be typed.
 				std::string input = path;
 				const float buttons = Util::IconButtonSize() * 3.0f + ImGui::GetStyle().ItemSpacing.x * 3.0f;
 				ImGui::SetNextItemWidth(std::max(ImGui::GetFontSize() * 8.0f, ImGui::GetContentRegionAvail().x - buttons));
-				const char* none = i == 2 ? T("feature.skin.global_detail", "Global detail") : T("feature.skin.no_texture_short", "None");
+				const auto autoHint = autoFound ? I18n::GetSingleton()->Format("feature.skin.auto_found_hint", { { "path", legacy } }, "Auto-found: {path}") : std::string();
+				const char* none = autoFound ? autoHint.c_str() :
+				                   i == 2    ? T("feature.skin.global_detail", "Global detail") :
+				                               T("feature.skin.no_texture_short", "None");
 				{
 					Tint scope(tint);
 					if (ImGui::InputTextWithHint("##path", none, &input, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll)) {
@@ -278,8 +291,11 @@ void Skin::DrawTextureInputs(SkinMaterials::Changes& a_changes, const SkinMateri
 					Invalidate(true);
 				}
 				ImGui::SameLine();
-				if (Util::IconButton("##none", Icons::TI(ICON_TI_X), i == 2 ? T("feature.skin.use_global_detail", "Use global detail") : T("feature.skin.use_neutral", "Use neutral")))
-					edit = material ? TextureEdit{} : TextureEdit{ TextureMode::Default, {} };
+				const char* clear = !legacy.empty() ? T("feature.skin.turn_off_auto_found", "Use neutral and ignore the auto-found file") :
+				                    i == 2          ? T("feature.skin.use_global_detail", "Use global detail") :
+				                                      T("feature.skin.use_neutral", "Use neutral");
+				if (Util::IconButton("##none", Icons::TI(ICON_TI_X), clear))
+					edit = material && legacy.empty() ? TextureEdit{} : TextureEdit{ TextureMode::Default, {} };
 				ImGui::SameLine();
 				if (i != 1 && Util::IconButton("##build", Icons::TI(ICON_TI_TOOLS), T("feature.skin.open_texture_tools", "Build a packed texture..."))) {
 					editor.tools.detail = i == 2;
@@ -305,6 +321,8 @@ void Skin::DrawTextureChannels(const SkinMaterials::Material& a_material)
 	auto path = a_material.textures[editor.texturePreview];
 	if (editor.texturePreview == 2 && path.empty())
 		path = settings.DetailTexture;
+	else if (path.empty() && !a_material.none[editor.texturePreview])
+		path = LegacyTexture(editor.key, editor.texturePreview);
 	const auto key = path + std::to_string(editor.channel);
 	if (editor.thumbnailKey != key) {
 		editor.thumbnail = {};

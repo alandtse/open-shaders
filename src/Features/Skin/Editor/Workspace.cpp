@@ -25,8 +25,20 @@ namespace
 		for (size_t i = 0; i < TextureCount; ++i)
 			if (!a_material.textures[i].empty())
 				result.textures[i] = { TextureMode::Resource, a_material.textures[i] };
+			else if (a_material.none[i])
+				result.textures[i] = { TextureMode::Default, {} };
 		return result;
 	}
+}
+
+std::string Skin::UsedLegacyTexture(const std::string& a_key, SkinMaterials::Material a_material, size_t a_slot) const
+{
+	if (editor.draftTarget)
+		if (const auto found = editor.character.materials.find(a_key); found != editor.character.materials.end())
+			a_material = SkinMaterials::Apply(std::move(a_material), found->second);
+	if (a_material.Overrides(a_slot))
+		return {};
+	return LegacyTexture(a_key, a_slot, nullptr, true);
 }
 
 bool Skin::MaterialDirty() const
