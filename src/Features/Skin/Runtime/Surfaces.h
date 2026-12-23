@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Material/Material.h"
+#include "LegacyTextures.h"
 
 // What a loaded skin shape is: which texture it shows and whose body it belongs to.
 namespace SkinSurfaces
@@ -27,6 +28,8 @@ namespace SkinSurfaces
 	Keys TextureKeys(RE::BSShaderProperty* a_property);
 	std::string DiffuseKey(RE::BSShaderProperty* a_property);
 	std::string NormalKey(RE::BSShaderProperty* a_property);
+	/// Companion textures named after the shape's texture set, whether or not the files exist.
+	SkinLegacy::Paths LegacyTextures(RE::BSShaderProperty* a_property);
 	/// Whether the shape has a native skin (subsurface) texture, which drives transmission thickness.
 	bool HasThickness(RE::BSShaderProperty* a_property);
 	bool IsRaceMenuOverlay(const RE::BSGeometry* a_geometry, const RE::BSShaderProperty* a_property);
