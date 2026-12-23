@@ -336,7 +336,7 @@ namespace
 
 	bool IsSupportedLutExtension(const std::filesystem::path& path)
 	{
-		const auto ext = Util::ToLowerAscii(path.extension().string());
+		const auto ext = Util::ToLowerAscii(Util::PathHelpers::ToUtf8(path.extension()));
 		return ext == ".dds" || ext == ".png" || ext == ".bmp";
 	}
 
@@ -1865,7 +1865,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 	if (!IsSupportedLutExtension(resolved)) {
 		entry.error = I18n::GetSingleton()->Format(
 			TKEY("lut_invalid_extension"),
-			{ { "extension", resolved.extension().string() } },
+			{ { "extension", Util::PathHelpers::ToUtf8(resolved.extension()) } },
 			"Invalid extension: {extension}. Only DDS, PNG and BMP are supported.");
 		entry.attempted = true;
 		return &entry;
