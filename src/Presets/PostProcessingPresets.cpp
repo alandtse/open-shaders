@@ -82,7 +82,8 @@ void PostProcessingPresets::MigrateLegacyPresets(json& state)
 		const auto packRoot = Util::PathHelpers::GetUnifiedPackPath(packId);
 		if (std::filesystem::exists(packRoot, ec)) {
 			logger::info("[PostProcessingPresets] '{}' left in PostProcessing/: a preset named '{}' already exists", name, packId);
-			imported.push_back(packId);
+			if (std::filesystem::exists(BaselinePath(packRoot), ec))
+				imported.push_back(packId);
 			continue;
 		}
 
