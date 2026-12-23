@@ -40,10 +40,10 @@ namespace NativeLLF::Policy
 		return current - lastSeen > kMetadataRetentionFrames;
 	}
 
-	/// A missing portal graph alone is common outside. Only a restricted, placed light waits for room assignment.
-	constexpr bool AwaitingRoom(bool interior, bool carried, bool authoredStrict, bool engineStrict, bool hasRooms) noexcept
+	/// Exteriors and many interiors have no rooms, so a restricted light waits for its room only in a cell that has any.
+	constexpr bool AwaitingRoom(bool cellHasRooms, bool carried, bool authoredStrict, bool engineStrict, bool hasRooms) noexcept
 	{
-		return !hasRooms && !carried && (authoredStrict || (interior && engineStrict));
+		return cellHasRooms && !hasRooms && !carried && (authoredStrict || engineStrict);
 	}
 
 	/** @brief The two engine views of the equipped light share one world emitter. */
