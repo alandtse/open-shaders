@@ -68,7 +68,7 @@ private:
 	bool ValidateOverrideFormat(const json& overrideJson, const std::string& filePath);
 	bool ValidateJsonDataTypes(const json& data, const std::string& path, const std::string& filePath, size_t depth = 0);
 	json SanitizeJsonData(const json& data);
-	void ReportOverrideFailure(const std::string& modName, const std::string& featureName, const std::string& message);
+	void ReportOverrideFailure(const std::filesystem::path& filePath, const std::string& modName, const std::string& featureName, const std::string& message);
 
 	std::vector<OverrideInfo> overrides;
 	mutable std::optional<std::vector<LegacyPack>> translatedPacks;
