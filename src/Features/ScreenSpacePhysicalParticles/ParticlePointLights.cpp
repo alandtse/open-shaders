@@ -33,10 +33,7 @@ namespace ScreenSpacePhysicalParticles
 
 	bool ParticlePointLights::Active() const noexcept
 	{
-		if (!globals::features::lightLimitFix.loaded)
-			return false;
-		const auto views = ClusteredLighting::GetActiveClusterViews();
-		return views[0] && views[1] && views[2];
+		return ClusteredLighting::HasActiveLightData(ClusteredLighting::GetActiveClusterViews());
 	}
 
 	void ParticlePointLights::ClearShaderCache()
@@ -68,8 +65,7 @@ namespace ScreenSpacePhysicalParticles
 				D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "SSPP::SettledPointLightArgs");
 
 		std::vector<std::pair<const char*, const char*>> defines;
-		if (globals::features::lightLimitFix.loaded)
-			defines.emplace_back("LIGHT_LIMIT_FIX", "");
+		ClusteredLighting::AppendShaderDefines(defines);
 		if (globals::features::effects11.loaded)
 			defines.emplace_back("EFFECTS11", "");
 		const auto compile = [&defines](auto& a_shader, const char* a_entry) {

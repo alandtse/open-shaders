@@ -4,6 +4,7 @@
 #include "../Globals.h"
 #include "../I18n/I18n.h"
 #include "../Utils/FileSystem.h"
+#include "../Utils/PathKey.h"
 #include "../Utils/StringUtils.h"
 #include "../Utils/UI.h"
 #include "ThemeManager.h"
@@ -287,46 +288,6 @@ done_loading:;
 
 namespace Util
 {
-	namespace
-	{
-		/// Windows compares paths case-insensitively, and components can be non-ASCII.
-		bool PathComponentsEqual(const std::filesystem::path& lhs, const std::filesystem::path& rhs)
-		{
-			const auto& left = lhs.native();
-			const auto& right = rhs.native();
-			return left.size() == right.size() &&
-			       CompareStringOrdinal(left.data(), static_cast<int>(left.size()), right.data(), static_cast<int>(right.size()), TRUE) == CSTR_EQUAL;
-		}
-	}
-
-	// Security: Validate that a path stays within an allowed directory
-	bool IsPathWithinDirectory(const std::filesystem::path& basePath, const std::filesystem::path& testPath)
-	{
-		if (basePath.empty() || testPath.empty())
-			return false;
-
-		std::error_code ec;
-		// Lexical only: resolving symlinks rejects legitimate files behind MO2/Vortex virtual trees
-		// and directory junctions, while lexically_normal still collapses the ".." this guards against.
-		const auto base = std::filesystem::absolute(basePath, ec).lexically_normal();
-		if (ec)
-			return false;
-		const auto test = std::filesystem::absolute(testPath, ec).lexically_normal();
-		if (ec)
-			return false;
-
-		auto baseIt = base.begin();
-		auto testIt = test.begin();
-		for (; baseIt != base.end(); ++baseIt, ++testIt) {
-			// lexically_normal leaves a trailing empty component on a directory path.
-			if (baseIt->empty())
-				break;
-			if (testIt == test.end() || !PathComponentsEqual(*baseIt, *testIt))
-				return false;
-		}
-		return true;
-	}
-
 	namespace
 	{
 		// Security: Sanitize user input to prevent path traversal

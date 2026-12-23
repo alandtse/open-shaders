@@ -29,6 +29,8 @@ public:
 	void BeginWorldDepth();
 	/** @brief Finish the world depth prepass and submit its probe. */
 	void FinishWorldDepth();
+	/** @brief Whether the near clip is switched on and its hook, shader and readback all work. */
+	bool CanRun() const;
 	/** @brief Whether this camera frame uses the adaptive override, including pending restoration. */
 	bool IsControllingCamera() const { return controlledCamera.get() != nullptr; }
 	/** @brief Draw controls and observed projection values in the VR settings panel. */

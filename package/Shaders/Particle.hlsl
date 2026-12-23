@@ -412,11 +412,12 @@ bool GetLightCluster(float3 positionWS, uint eyeIndex, out uint lightOffset, out
 
 	float3 viewPosition = FrameBuffer::WorldToView(positionWS, true, eyeIndex);
 	uint clusterIndex = 0;
-	if (!LightLimitFix::GetClusterIndex(FrameBuffer::ViewToUV(viewPosition, true, eyeIndex), viewPosition.z, clusterIndex))
+	if (!LightLimitFix::GetClusterIndex(FrameBuffer::ViewToUV(viewPosition, true, eyeIndex), viewPosition.z, positionWS, eyeIndex, clusterIndex))
 		return false;
 
-	lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
-	lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
+	const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+	lightOffset = clusterGrid.offset;
+	lightCount = clusterGrid.lightCount;
 	return true;
 }
 
@@ -426,17 +427,19 @@ float GetPointLightIntensity(LightLimitFix::Light light, float3 positionWS, uint
 	float lightDist = length(lightDirection);
 	lightDirection /= max(lightDist, ParticleLightDirectionEpsilon);
 
-	float intensity = LightLimitFix::GetAttenuation(lightDist, light);
+	float intensity = LightLimitFix::GetAttenuation(lightDist, light, lightDirection);
 	intensity *= light.fade;
 	if (intensity < ParticleLightIntensityCutoff)
 		return 0.0;
 
+#		if !defined(NATIVE_LLF)
 	[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
 	{
 		bool shadowCoverage;
 		float3 worldPositionWS = positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 		intensity *= LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, float2x2(1, 0, 0, 1), 8u, sqrt(light.sizeBias), shadowCoverage);
 	}
+#		endif
 
 	return intensity;
 }
@@ -534,13 +537,17 @@ void AddPointLighting(float3 positionWS, uint eyeIndex, ParticleSurface surface,
 		float3 pointLighting = 0.0;
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
-			LightLimitFix::Light light = LightLimitFix::lights[LightLimitFix::lightList[lightOffset + i]];
+			LightLimitFix::Light light = LightLimitFix::LoadClusterLight(LightLimitFix::GetLightIndex(lightOffset + i), eyeIndex);
 #		if defined(PHYSICAL_SKY) && defined(RAIN)
 			// Rain uses the luminous cloud's finite solid angle below.
 			if (light.lightFlags & LightLimitFix::LightFlags::Lightning)
 				continue;
 #		endif
+#		if !defined(NATIVE_LLF)
 			if (LightLimitFix::IsLightIgnored(light))
+#		else
+			if (LightLimitFix::IsLightIgnoredWithoutRoom(light))
+#		endif
 				continue;
 
 			float3 lightDirection;

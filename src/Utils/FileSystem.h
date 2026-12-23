@@ -353,6 +353,9 @@ namespace Util
 		 */
 		std::string ToUtf8(const std::filesystem::path& path);
 
+		/** @brief Whether path::string() can hold the path; it throws on characters outside the ANSI code page. */
+		bool FitsAnsi(const std::filesystem::path& path) noexcept;
+
 		/**
 		 * Path from UTF-8 text (path(std::string) reads it as ANSI), without throwing.
 		 * @param utf8 UTF-8 text, e.g. a JSON string

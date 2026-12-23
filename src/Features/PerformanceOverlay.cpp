@@ -134,18 +134,34 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	PositionSet,
 	HiddenProfilerGroups)
 
-static const std::unordered_map<RE::BSShader::Type, std::string> kShaderTypeTooltips = {
-	{ RE::BSShader::Type::Grass, T(TKEY("tip_grass"), "Draw calls using the Grass shader. Typically many, but each is usually cheap.") },
-	{ RE::BSShader::Type::Sky, T(TKEY("tip_sky"), "Draw calls for the sky dome, clouds, and related effects.") },
-	{ RE::BSShader::Type::Water, T(TKEY("tip_water"), "Draw calls for water surfaces and effects.") },
-	{ RE::BSShader::Type::Lighting, T(TKEY("tip_lighting"), "Draw calls for dynamic and static lighting passes.") },
-	{ RE::BSShader::Type::Effect, T(TKEY("tip_effect"), "Draw calls for special effects, particles, and post-processing.") },
-	{ RE::BSShader::Type::Utility, T(TKEY("tip_utility"), "Draw calls for utility passes, such as shadow masks or G-buffer fills.") },
-	{ RE::BSShader::Type::DistantTree, T(TKEY("tip_distant_tree"), "Draw calls for distant tree rendering (LOD vegetation).") },
-	{ RE::BSShader::Type::Particle, T(TKEY("tip_particle"), "Draw calls for particle systems (smoke, sparks, etc.).") },
-	{ RE::BSShader::Type::BloodSplatter, T(TKEY("tip_blood_splatter"), "Draw calls for blood splatter effects.") },
-	{ RE::BSShader::Type::ImageSpace, T(TKEY("tip_image_space"), "Draw calls for image space post-processing effects.") }
-};
+static const char* GetShaderTypeTooltip(RE::BSShader::Type type)
+{
+	switch (type) {
+	case RE::BSShader::Type::Grass:
+		return T(TKEY("tip_grass"), "Draw calls using the Grass shader. Typically many, but each is usually cheap.");
+	case RE::BSShader::Type::Sky:
+		return T(TKEY("tip_sky"), "Draw calls for the sky dome, clouds, and related effects.");
+	case RE::BSShader::Type::Water:
+		return T(TKEY("tip_water"), "Draw calls for water surfaces and effects.");
+	case RE::BSShader::Type::Lighting:
+		return T(TKEY("tip_lighting"), "Draw calls for dynamic and static lighting passes.");
+	case RE::BSShader::Type::Effect:
+		return T(TKEY("tip_effect"), "Draw calls for special effects, particles, and post-processing.");
+	case RE::BSShader::Type::Utility:
+		return T(TKEY("tip_utility"), "Draw calls for utility passes, such as shadow masks or G-buffer fills.");
+	case RE::BSShader::Type::DistantTree:
+		return T(TKEY("tip_distant_tree"), "Draw calls for distant tree rendering (LOD vegetation).");
+	case RE::BSShader::Type::Particle:
+		return T(TKEY("tip_particle"), "Draw calls for particle systems (smoke, sparks, etc.).");
+	case RE::BSShader::Type::BloodSplatter:
+		return T(TKEY("tip_blood_splatter"), "Draw calls for blood splatter effects.");
+	case RE::BSShader::Type::ImageSpace:
+		return T(TKEY("tip_image_space"), "Draw calls for image space post-processing effects.");
+	default:
+		return T(TKEY("tip_generic_shader"), "Draw calls for this shader type.");
+	}
+}
+
 // ============================================================================
 // VIRTUAL OVERRIDES (Feature.h interface)
 // ============================================================================
@@ -969,13 +985,7 @@ void PerformanceOverlay::ConvertABTestResultsToRows(const std::vector<Aggregated
 		row.testFrameTime = stat.meanB;
 		row.testCostPerCall = stat.medianB;
 		if (row.shaderType >= 0) {
-			auto shaderType = static_cast<RE::BSShader::Type>(row.shaderType);
-			auto tipIt = kShaderTypeTooltips.find(shaderType);
-			if (tipIt != kShaderTypeTooltips.end()) {
-				row.tooltip = tipIt->second;
-			} else {
-				row.tooltip = T(TKEY("tip_generic_shader"), "Draw calls for this shader type.");
-			}
+			row.tooltip = GetShaderTypeTooltip(static_cast<RE::BSShader::Type>(row.shaderType));
 		} else {
 			auto maybeSpecialType = magic_enum::enum_cast<SpecialShaderType>(row.shaderType);
 			if (maybeSpecialType.has_value()) {
@@ -1912,11 +1922,7 @@ std::pair<std::vector<DrawCallRow>, std::vector<DrawCallRow>> PerformanceOverlay
 			testCostPerCall = it->second.costPerCall;
 		}
 		std::string label = std::string(magic_enum::enum_name(type)) + ":";
-		std::string tooltip = T(TKEY("tip_generic_shader"), "Draw calls for this shader type.");
-		auto tipIt = kShaderTypeTooltips.find(type);
-		if (tipIt != kShaderTypeTooltips.end()) {
-			tooltip = tipIt->second;
-		}
+		std::string tooltip = GetShaderTypeTooltip(type);
 		mainRows.push_back({ label, typeIndex, static_cast<int>(drawCalls), frameTime, percent, costPerCall, tooltip, enabled, testFrameTime, testCostPerCall });
 		measuredSum += frameTime;
 	});

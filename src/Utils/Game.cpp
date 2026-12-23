@@ -375,6 +375,42 @@ namespace Util
 		return accumulator && accumulator->GetRuntimeData().renderMode == RE::BSShaderAccumulator::RENDER_MODE::kFirstPersonView;
 	}
 
+	bool IsShadowMapPass()
+	{
+		using enum RE::BSShaderAccumulator::RENDER_MODE;
+		const auto* current = globals::game::currentAccumulator.get();
+		const auto* accumulator = current ? *current : nullptr;
+		if (!accumulator)
+			return false;
+		const auto mode = accumulator->GetRuntimeData().renderMode;
+		return mode == kShadowMapPlain || mode == kShadowMapClamped || mode == kShadowMapPb || mode == kShadowMapCube;
+	}
+
+	bool InGameImage(std::uintptr_t address)
+	{
+		static const auto image = [] {
+			const auto base = REL::Module::get().base();
+			const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+			return std::pair{ base, base + nt->OptionalHeader.SizeOfImage };
+		}();
+		return address >= image.first && address < image.second;
+	}
+
+	bool IsRenderPassFreed(const RE::BSRenderPass* pass, PassCheck check) noexcept
+	{
+		__try {
+			const auto inImage = [](const void* object) { return object && Util::InGameImage(*static_cast<const std::uintptr_t*>(object)); };
+			if (!pass || !inImage(pass->shader))
+				return true;
+			if (check == PassCheck::Shader)
+				return false;
+			return !inImage(pass->geometry) || !inImage(pass->shaderProperty) ||
+			       pass->geometry->GetGeometryRuntimeData().shaderProperty.get() != pass->shaderProperty;
+		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+			return true;
+		}
+	}
+
 	float GetPassDistance(const RE::BSGeometry& a_geometry)
 	{
 		if (IsFirstPersonPass())

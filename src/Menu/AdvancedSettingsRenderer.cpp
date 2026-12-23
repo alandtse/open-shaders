@@ -59,8 +59,8 @@ namespace
 		{ Ids::kShaderDebug, "menu.advanced.replace_original_shaders", "Replace Original Shaders" },
 		{ Ids::kShaderDebug, "menu.advanced.enable_shader_blocking", "Enable Shader Blocking" },
 		{ Ids::kActiveShaders, "menu.advanced.active_shaders", "Active Shaders" },
-		// Testing (the A/B testing label is not translated)
-		{ Ids::kTesting, nullptr, "A/B Test Interval" },
+		// Testing
+		{ Ids::kTesting, "feature.perf_overlay.live_interval", "Live comparison seconds per swap" },
 		{ Ids::kTesting, "menu.advanced.test_conditions", "Test Conditions" },
 		// Disable at Boot
 		{ Ids::kDisableAtBoot, "menu.settings.disabled_only", "Disabled only" },

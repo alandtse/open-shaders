@@ -383,6 +383,32 @@ TEST_CASE("Exponential Height Fog baselines ignore retired volumetric settings",
 	CHECK(values == supported);
 }
 
+TEST_CASE("Post Processing baselines ignore the retired LUT only without a path", "[presets][baseline-compatibility]")
+{
+	const json lut{ { "states", json::array() } };
+	const json grading{ { "displayTransformLut", lut }, { "finishingLut", lut } };
+	const json supported{ { "Color Grading and Tone Mapping", { { "settings", grading } } } };
+	const auto check = [&](const json& legacy, const std::vector<std::string>& expected) {
+		auto values = supported;
+		values["LUT"] = legacy;
+		values["LutPath"] = "unknown.dds";
+		BaselineCompatibility::EraseIgnoredSettings("AnotherFeature", values);
+		REQUIRE(values.at("LUT") == legacy);
+		BaselineCompatibility::EraseIgnoredSettings("PostProcessing", values);
+		std::vector<std::string> unknown;
+		Util::Settings::PruneUnknownSettingKeys(values, supported, "", unknown);
+		CHECK(unknown == expected);
+		CHECK(values == supported);
+	};
+
+	check({ { "enabled", false } }, { "LutPath" });
+	check({ { "settings", { { "InputMin", { 0, 0, 0 } } } } }, { "LutPath" });
+	check({ { "enabled", false }, { "settings", { { "LutPath", "" } } } }, { "LutPath" });
+	for (const bool enabled : { false, true })
+		check({ { "enabled", enabled }, { "settings", { { "LutPath", "RD_128.png" } } } }, { "LUT", "LutPath" });
+	check({ { "settings", { { "LutPath", 42 } } } }, { "LUT", "LutPath" });
+}
+
 TEST_CASE("Baseline compatibility selects keys by feature name", "[presets][baseline-compatibility]")
 {
 	static constexpr std::string_view firstKeys[]{ "FirstKey" };

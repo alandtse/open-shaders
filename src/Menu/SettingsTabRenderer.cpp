@@ -94,7 +94,6 @@ namespace
 		{ Ids::kStyling, "menu.settings.frame_padding", "Frame Padding" },
 		{ Ids::kStyling, "menu.settings.item_spacing", "Item Spacing" },
 		{ Ids::kStyling, "menu.settings.styling_tab_borders", "Borders" },
-		{ Ids::kStyling, "menu.settings.widget_border_size", "OS Editor Widget Border Size" },
 		{ Ids::kStyling, "menu.settings.styling_tab_rounding", "Rounding" },
 		{ Ids::kStyling, "menu.settings.section_tables", "Tables" },
 		{ Ids::kStyling, "menu.settings.section_docking", "Docking" },
@@ -1146,6 +1145,8 @@ void SettingsTabRenderer::RenderThemesSection()
 					showUpdateFeedback = true;
 					changedSettings.clear();
 				}
+				// Saving rebuilds the theme list, so the old pointer is no longer valid.
+				currentThemeInfo = themeManager->GetThemeInfo(currentThemePreset);
 			} else {
 				logger::warn("Cannot update theme '{}' - theme info not found", currentThemePreset);
 				updateSuccess = false;

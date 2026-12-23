@@ -552,6 +552,8 @@ std::string FeatureListRenderer::TranslateCategory(std::string_view category)
 		return T("feature.category.characters", "Characters");
 	if (category == FeatureCategories::kDisplay)
 		return T("feature.category.display", "Display");
+	if (category == FeatureCategories::kDX12)
+		return T("feature.category.dx12", "DX12");
 	if (category == FeatureCategories::kFoliage)
 		return T("feature.category.grass", "Foliage");
 	if (category == FeatureCategories::kLandscapeAndTextures)
@@ -1237,7 +1239,7 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 	RenderRowContextMenu(feat);
 
 	// Drawn first, so a long name cannot push the lock past the edge of the list.
-	if (const auto lock = isLoaded ? Feature::FindSettingsLock(featureName) : Feature::SettingsLock{}) {
+	if (const auto lock = Feature::FindSettingsLock(featureName)) {
 		{
 			const float height = ImGui::GetTextLineHeight();
 			const Icons::GlyphRef glyph = Icons::TI(ICON_TI_LOCK);
@@ -1352,7 +1354,7 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 		}
 
 		// Row actions always target the entire feature.
-		const bool canRestore = isLoaded && !isDisabled && feat->UsesMainSettings();
+		const bool canRestore = isLoaded && (!isDisabled || feat->HasCustomBootUI()) && feat->UsesMainSettings();
 		const auto status = state->GetSettingsStatus(feat);
 		if (ImGui::MenuItem(T("menu.features.restore_defaults", "Restore Defaults"), nullptr, false,
 				canRestore && status.restoreDefaults)) {
@@ -1365,11 +1367,13 @@ void FeatureListRenderer::ListMenuVisitor::RenderRowContextMenu(Feature* feat) c
 				canRestore && status.applyPreset))
 			feat->ReapplyOverrideSettings();
 
-		if (ImGui::MenuItem(T("menu.features.load_at_boot", "Load at Boot"), nullptr, !isDisabled)) {
-			const bool disabled = feat->ToggleAtBootSetting();
-			logger::info("{}: {} at boot.", featureName, disabled ? "Disabled" : "Enabled");
+		if (!feat->HasCustomBootUI()) {
+			if (ImGui::MenuItem(T("menu.features.load_at_boot", "Load at Boot"), nullptr, !isDisabled)) {
+				const bool disabled = feat->ToggleAtBootSetting();
+				logger::info("{}: {} at boot.", featureName, disabled ? "Disabled" : "Enabled");
+			}
+			Util::AddTooltip(T("menu.features.load_at_boot_tooltip", "Whether the game loads this feature at startup. Takes effect after a restart."));
 		}
-		Util::AddTooltip(T("menu.features.load_at_boot_tooltip", "Whether the game loads this feature at startup. Takes effect after a restart."));
 
 		ImGui::Separator();
 		if (ImGui::MenuItem(T("menu.features.copy_name", "Copy Name")))
@@ -1407,7 +1411,8 @@ void FeatureListRenderer::DrawMenuVisitor::operator()(Feature* feat)
 		hooks->onFeatureShown(feat);
 	const auto featureName = feat->GetShortName();
 	const bool disabled = globals::state->IsFeatureDisabled(featureName);
-	if (feat->loaded && feat->UsesMainSettings() && !disabled && !SceneSettingsUI::IsFeaturePageEditing(feat))
+	const bool settingsDisabled = disabled && !feat->HasCustomBootUI();
+	if (feat->loaded && feat->UsesMainSettings() && !settingsDisabled && !SceneSettingsUI::IsFeaturePageEditing(feat))
 		globals::menu->WatchFeatureUndo(feat);
 	const auto& style = ImGui::GetStyle();
 	const float railWidth = BrowserUI::IconButtonSize() + style.FramePadding.x * 2.0f;
@@ -1420,7 +1425,7 @@ void FeatureListRenderer::DrawMenuVisitor::operator()(Feature* feat)
 				ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground)) {
 			if (showRail)
 				RenderFeatureHeader(feat, feat->loaded);
-			SceneSettingsUI::DrawFeaturePageControls(feat, !disabled && feat->loaded);
+			SceneSettingsUI::DrawFeaturePageControls(feat, !settingsDisabled && feat->loaded);
 			ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(style.ItemSpacing.x, 0.0f));
 			const bool settingsVisible = ImGui::BeginChild("##FeatureSettingsScroll", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoBackground);
 			ImGui::PopStyleVar();
@@ -1441,7 +1446,7 @@ void FeatureListRenderer::DrawMenuVisitor::operator()(Feature* feat)
 		ImGui::EndChild();
 		if (showRail) {
 			ImGui::SameLine();
-			RenderFeatureActions(feat, disabled, feat->loaded);
+			RenderFeatureActions(feat, settingsDisabled, feat->loaded);
 		}
 	}
 	ImGui::EndChild();
@@ -1502,7 +1507,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureActions(Feature* feat, b
 					DrawFeatureActionHint(label);
 				}
 			};
-			if (!feat->IsAlwaysEnabled())
+			if (!feat->IsAlwaysEnabled() && !feat->HasCustomBootUI())
 				action("##Boot", Icons::TI(ICON_TI_BULB), T("menu.features.enable_at_boot", "Enable at Boot"), true, !disabled, [&] { feat->ToggleAtBootSetting(); }, FlipImpactDisplay::Of(*feat));
 			RenderFavoriteButton(feat);
 			auto* manager = globals::sceneSettingsManager;
@@ -1642,7 +1647,17 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureSettings(Feature* feat, 
 {
 	auto& themeSettings = globals::menu->GetSettings().Theme;
 
-	if (isDisabled) {
+	if (feat->HasCustomBootUI() && feat->installed && !isLoaded) {
+		feat->DrawUnloadedUI();
+		return;
+	}
+	if (!isLoaded) {
+		if (const auto lock = Feature::FindSettingsLock(feat->GetShortName())) {
+			ImGui::TextWrapped("%s", lock.reason);
+			return;
+		}
+	}
+	if (isDisabled && !feat->HasCustomBootUI()) {
 		BrowserUI::EmptyState(T("menu.features.settings_hidden_disabled", "Feature settings are hidden because this feature is disabled at boot."),
 			T("menu.features.enable_at_boot_hint", "Load it at boot to use it the next time the game starts."));
 		ImGui::Spacing();
