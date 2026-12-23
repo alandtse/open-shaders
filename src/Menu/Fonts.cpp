@@ -558,10 +558,10 @@ namespace Util
 			Catalog catalog;
 			try {
 				auto fontsPath = Util::PathHelpers::GetFontsPath();
-				logger::debug("DiscoverFontCatalog: Scanning fonts directory: {}", fontsPath.string());
+				logger::debug("DiscoverFontCatalog: Scanning fonts directory: {}", Util::PathHelpers::ToUtf8(fontsPath));
 
 				if (!std::filesystem::exists(fontsPath)) {
-					logger::warn("DiscoverFontCatalog: Fonts directory does not exist: {}", fontsPath.string());
+					logger::warn("DiscoverFontCatalog: Fonts directory does not exist: {}", Util::PathHelpers::ToUtf8(fontsPath));
 					cachedCatalog = catalog;  // Cache empty result
 					return catalog;
 				}

@@ -160,7 +160,7 @@ namespace
 			}
 		}
 
-		logger::warn("Failed to load {} icons from {}", label, iconPath.string());
+		logger::warn("Failed to load {} icons from {}", label, Util::PathHelpers::ToUtf8(iconPath));
 		return nullptr;
 	}
 
