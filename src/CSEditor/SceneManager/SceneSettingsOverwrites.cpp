@@ -2,6 +2,7 @@
 
 #include "Presets/PresetContent.h"
 #include "Utils/FileSystem.h"
+#include "Utils/PathKey.h"
 
 #include <algorithm>
 #include <filesystem>

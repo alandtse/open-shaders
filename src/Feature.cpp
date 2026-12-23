@@ -9,6 +9,7 @@
 #include "Features/CSUtility.h"
 #include "Features/CloudRelight.h"
 #include "Features/CloudShadows.h"
+#include "Features/DX12/DX12Control.h"
 #include "Features/DetailMaps.h"
 #include "Features/DeveloperTools.h"
 #include "Features/DynamicCubemaps.h"
@@ -281,6 +282,7 @@ namespace
 			&globals::features::screenSpaceShadows,
 			&globals::features::extendedMaterials,
 			&globals::features::wetnessEffects,
+			&globals::features::dx12Control,
 			&globals::features::lightLimitFix,
 			&globals::features::dynamicCubemaps,
 			&globals::features::cloudShadows,
@@ -434,6 +436,37 @@ void Feature::ApplyOpaqueRasterReadyHooks()
 	ForEachLoadedFeature(GetOpaqueRasterReadyHookFeatures(), "OnOpaqueRasterReady", [](Feature* feature) { feature->OnOpaqueRasterReady(); }, true);
 }
 
+void Feature::ApplyPreShadowMapsCompleteHooks()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsPreShadowMapsCompleteHook(); });
+	ForEachLoadedFeature(features, "OnPreShadowMapsComplete", [](Feature* feature) { feature->OnPreShadowMapsComplete(); });
+}
+
+namespace
+{
+	const std::vector<Feature*>& WorldCameraHookFeatures()
+	{
+		static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsWorldCameraHooks(); });
+		return features;
+	}
+}
+
+void Feature::ApplyWorldCameraBuiltHooks(RE::BSGraphics::CameraStateData& a_entry, bool a_jitter)
+{
+	ForEachLoadedFeature(WorldCameraHookFeatures(), "OnWorldCameraBuilt", [&](Feature* feature) { feature->OnWorldCameraBuilt(a_entry, a_jitter); });
+}
+
+void Feature::ApplyWorldCameraPublishedHooks()
+{
+	ForEachLoadedFeature(WorldCameraHookFeatures(), "OnWorldCameraPublished", [](Feature* feature) { feature->OnWorldCameraPublished(); });
+}
+
+void Feature::ApplyFrameJitterReadyHooks()
+{
+	static const auto features = FilterFeatureList([](Feature* feature) { return feature->WantsFrameJitterReadyHook(); });
+	ForEachLoadedFeature(features, "OnFrameJitterReady", [](Feature* feature) { feature->OnFrameJitterReady(); });
+}
+
 void Feature::ApplyPreShadowMapsHooks()
 {
 	ForEachLoadedFeature(GetPreShadowMapsHookFeatures(), "PreShadowMaps", [](Feature* feature) { feature->PreShadowMaps(); }, true);
@@ -470,6 +503,13 @@ const std::vector<Feature*>& Feature::GetGrassMeshHookFeatures()
 {
 	static const std::vector<Feature*> hookFeatures = FilterFeatureList([](Feature* f) { return f->loaded && f->WantsGrassMeshHooks(); });
 	return hookFeatures;
+}
+
+bool Feature::IsPixelOnlyShaderDefine(std::string_view name)
+{
+	return std::ranges::any_of(GetAllFeatures(), [name](Feature* feature) {
+		return std::ranges::contains(feature->GetPixelOnlyShaderDefines(), name);
+	});
 }
 
 Feature* Feature::FindRegisteredFeatureByShortName(const std::string& shortName)
@@ -539,6 +579,33 @@ Feature* Feature::FindFeatureByShortName(const std::string& shortName)
 
 	const auto it = featuresByShortName.find(shortName);
 	return it != featuresByShortName.end() && it->second->loaded ? it->second : nullptr;
+}
+
+const Feature::FeatureReplacement* Feature::FindDeclaredReplacement(std::string_view featureShortName) const
+{
+	for (const auto& replacement : GetFeatureReplacements()) {
+		if (replacement.shortName == featureShortName)
+			return &replacement;
+	}
+	return nullptr;
+}
+
+bool Feature::IsFeatureReplaced(std::string_view featureShortName, ReplacementState state)
+{
+	static const auto providers = FilterFeatureList([](Feature* feature) { return !feature->GetFeatureReplacements().empty(); });
+	for (auto* provider : providers) {
+		if (!provider->FindDeclaredReplacement(featureShortName))
+			continue;
+		if (state == ReplacementState::Effective ? provider->HasActiveFeatureReplacements() : provider->HasRequestedFeatureReplacements())
+			return true;
+	}
+	return false;
+}
+
+const char* Feature::GetSettingsLockReason(std::string_view featureShortName) const
+{
+	const auto* replacement = FindDeclaredReplacement(featureShortName);
+	return replacement && replacement->settingsLockReason && HasActiveFeatureReplacements() ? replacement->settingsLockReason() : nullptr;
 }
 
 Feature::SettingsLock Feature::FindSettingsLock(std::string_view featureShortName)
@@ -633,6 +700,8 @@ std::string Feature::GetDisplayCategory() const
 		return T("feature.category.characters", "Characters");
 	if (category == FeatureCategories::kDisplay)
 		return T("feature.category.display", "Display");
+	if (category == FeatureCategories::kDX12)
+		return T("feature.category.dx12", "DX12");
 	if (category == FeatureCategories::kFoliage)
 		return T("feature.category.grass", "Foliage");
 	if (category == FeatureCategories::kLandscapeAndTextures)

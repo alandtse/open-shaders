@@ -5,6 +5,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
+#include <thread>
 #include <vector>
 
 using PassChainGuard::Verdict;
@@ -170,4 +172,172 @@ TEST_CASE("Walk accepts a chain whose end is read exactly at the cap", "[llf][pa
 	auto chain = MakeChain(50);
 	REQUIRE(Walk(&chain[0], kNext, 50) == Verdict::Clean);
 	REQUIRE(Walk(&chain[0], kNext, 49) == Verdict::CapExceeded);
+}
+
+TEST_CASE("Only unconsumed shadow batches are cleared across frames and scene resets", "[llf][passguard]")
+{
+	PassChainGuard::PendingShadowBatches<2> batches;
+	Node sun, local;
+	int clears = 0;
+	auto clear = [&] { ++clears; return true; };
+
+	REQUIRE(batches.PrepareAccumulation(&sun, 1, clear));
+	batches.CompleteAccumulation(&sun, 1, 0, 1);
+	REQUIRE_FALSE(batches.PrepareAccumulation(&sun, 1, clear));
+	REQUIRE(batches.PrepareAccumulation(&local, 1, clear));
+	batches.CompleteAccumulation(&local, 1, 0, 1);
+	REQUIRE(batches.TakeForRender(&local, 1, true).ready);
+	REQUIRE(batches.PrepareAccumulation(&local, 2, clear));
+	batches.CompleteAccumulation(&local, 2, 0, 1);
+	REQUIRE(clears == 0);
+	REQUIRE_FALSE(batches.TakeForRender(&sun, 2, true).ready);
+	REQUIRE(clears == 0);
+	REQUIRE(batches.PrepareAccumulation(&sun, 2, clear));
+	batches.CompleteAccumulation(&sun, 2, 0, 1);
+	REQUIRE(clears == 1);
+
+	batches.Invalidate();
+	REQUIRE_FALSE(batches.TakeForRender(&local, 2, true).ready);
+	REQUIRE(clears == 1);
+	REQUIRE_FALSE(batches.PrepareAccumulation(&local, 2, [] { return false; }));
+	REQUIRE_FALSE(batches.TakeForRender(&local, 2, true).ready);
+	REQUIRE(batches.PrepareAccumulation(&local, 2, clear));
+	batches.CompleteAccumulation(&local, 2, 0, 1);
+	REQUIRE(batches.TakeForRender(&local, 2, true).ready);
+	REQUIRE(batches.PrepareAccumulation(&local, 2, clear));
+	batches.CompleteAccumulation(&local, 2, 0, 1);
+	REQUIRE(batches.PrepareAccumulation(&sun, 2, clear));
+	batches.CompleteAccumulation(&sun, 2, 0, 1);
+	REQUIRE(clears == 3);
+	REQUIRE(batches.TakeForRender(&sun, 2, true).ready);
+	REQUIRE(clears == 3);
+}
+
+TEST_CASE("Abandoned lights cannot exhaust the shadow batch history", "[llf][passguard]")
+{
+	PassChainGuard::PendingShadowBatches<1> batches;
+	Node oldLight, newLight;
+	auto clear = [] { return true; };
+	REQUIRE(batches.PrepareAccumulation(&oldLight, 1, clear));
+	batches.CompleteAccumulation(&oldLight, 1, 0, 1);
+	REQUIRE_FALSE(batches.PrepareAccumulation(&newLight, 1, clear));
+	REQUIRE_FALSE(batches.TakeForRender(&newLight, 1, true).ready);
+	REQUIRE(batches.PrepareAccumulation(&newLight, 2, clear));
+	batches.CompleteAccumulation(&newLight, 2, 0, 1);
+	REQUIRE_FALSE(batches.TakeForRender(&oldLight, 2, true).ready);
+	REQUIRE(batches.TakeForRender(&newLight, 2, true).ready);
+	REQUIRE_FALSE(batches.PrepareAccumulation(&oldLight, 3, [] { return false; }));
+	REQUIRE(batches.PrepareAccumulation(&oldLight, 3, clear));
+	batches.CompleteAccumulation(&oldLight, 3, 0, 1);
+	batches.Invalidate();
+	REQUIRE_FALSE(batches.TakeForRender(&oldLight, 3, true).ready);
+}
+
+TEST_CASE("A scene reset drains nested engine readers and refuses new shadow draws", "[llf][passguard]")
+{
+	PassChainGuard::ShadowSceneGate scene;
+	using Reader = PassChainGuard::ShadowSceneGate::Reader;
+	using Reset = PassChainGuard::ShadowSceneGate::Reset;
+	std::atomic<bool> entered = false;
+	std::jthread writer;
+	{
+		Reader outer(scene);
+		REQUIRE(outer);
+		Reader nested(scene);
+		REQUIRE(nested);
+		CHECK(scene.Busy());
+		writer = std::jthread([&] {
+			Reset reset(scene);
+			entered = true;
+		});
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (Reader{ scene } && std::chrono::steady_clock::now() < deadline)
+			std::this_thread::yield();
+		CHECK_FALSE(Reader{ scene });
+		CHECK_FALSE(entered.load());
+	}
+	writer.join();
+	CHECK(entered.load());
+	CHECK_FALSE(scene.Busy());
+	{
+		Reset reset(scene);
+		CHECK_FALSE(Reader{ scene });
+		CHECK_FALSE(scene.Busy());
+	}
+	CHECK(Reader{ scene });
+}
+
+TEST_CASE("Skipped shadow draws advance the engine cursor without touching stale lights", "[llf][passguard]")
+{
+	PassChainGuard::PendingShadowBatches<2> batches;
+	Node sun, local, missing;
+	int draws = 0;
+	uint32_t index = 0;
+	auto draw = [&] { ++draws; };
+	auto clear = [] { return true; };
+	REQUIRE(batches.PrepareAccumulation(&sun, 1, clear));
+	batches.CompleteAccumulation(&sun, 1, 0, 1);
+	REQUIRE(batches.PrepareAccumulation(&local, 1, clear));
+	batches.CompleteAccumulation(&local, 1, 1, 3);
+
+	batches.TakeForRender(&sun, 1, false).RenderOrSkip(index, draw);
+	CHECK(index == 1);
+	batches.TakeForRender(&local, 1, false).RenderOrSkip(index, draw);
+	CHECK(index == 3);
+	CHECK_FALSE(batches.TakeForRender(&local, 1, true).ready);
+	batches.TakeForRender(&missing, 1, true).RenderOrSkip(index, draw);
+	CHECK(index == 4);
+	batches.Invalidate();
+	batches.TakeForRender(&local, 2, true).RenderOrSkip(index, draw);
+	CHECK(index == 6);
+	index = UINT32_MAX - 1;
+	batches.TakeForRender(&local, 2, true).RenderOrSkip(index, draw);
+	CHECK(index == UINT32_MAX);
+	CHECK(draws == 0);
+	int clears = 0;
+	CHECK(batches.PrepareAccumulation(&local, 2, [&] { ++clears; return true; }));
+	CHECK(clears == 1);
+}
+
+TEST_CASE("Shadow rendering preserves engine progress and covers empty or unadvanced batches", "[llf][passguard]")
+{
+	PassChainGuard::PendingShadowBatches<1> batches;
+	Node light;
+	int draws = 0;
+	uint32_t index = 7;
+	auto clear = [] { return true; };
+	REQUIRE(batches.PrepareAccumulation(&light, 1, clear));
+	batches.CompleteAccumulation(&light, 1, 7, 9);
+	batches.TakeForRender(&light, 1, true).RenderOrSkip(index, [&] {
+		++draws;
+		index += 3;
+	});
+	CHECK(index == 10);
+	REQUIRE(batches.PrepareAccumulation(&light, 2, clear));
+	batches.CompleteAccumulation(&light, 2, 10, 12);
+	batches.TakeForRender(&light, 2, true).RenderOrSkip(index, [&] { ++draws; });
+	CHECK(index == 12);
+	REQUIRE(batches.PrepareAccumulation(&light, 3, clear));
+	batches.CompleteAccumulation(&light, 3, 12, 12);
+	batches.TakeForRender(&light, 3, false).RenderOrSkip(index, [&] { ++draws; });
+	CHECK(index == 13);
+	CHECK(draws == 2);
+}
+
+TEST_CASE("An in-flight shadow batch cannot be drawn, cleared or evicted", "[llf][passguard]")
+{
+	PassChainGuard::PendingShadowBatches<1> batches;
+	Node light, other;
+	int clears = 0;
+	auto clear = [&] { ++clears; return true; };
+	REQUIRE(batches.PrepareAccumulation(&light, 1, clear));
+	CHECK_FALSE(batches.TakeForRender(&light, 1, true).ready);
+	batches.Invalidate();
+	CHECK_FALSE(batches.PrepareAccumulation(&light, 2, clear));
+	CHECK_FALSE(batches.PrepareAccumulation(&other, 2, clear));
+	CHECK(clears == 0);
+	batches.CompleteAccumulation(&light, 1, 0, 2);
+	CHECK_FALSE(batches.TakeForRender(&light, 1, true).ready);
+	CHECK(batches.PrepareAccumulation(&light, 2, clear));
+	CHECK(clears == 1);
 }

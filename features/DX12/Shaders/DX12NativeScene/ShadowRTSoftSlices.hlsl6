@@ -1,0 +1,2 @@
+#define NATIVE_SOFT_SHADOWS 1
+#include "ShadowRT.hlsl6"
