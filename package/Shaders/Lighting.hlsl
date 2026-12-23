@@ -631,6 +631,11 @@ struct PS_OUTPUT
 
 #ifdef PSHADER
 
+// Preserve the shared vertex layout, but only request primitive IDs where actor coatings can bind.
+#	if !defined(DEFERRED) || defined(HAIR) || defined(EYE)
+#		undef SSPP_ACTOR_COATINGS
+#	endif
+
 SamplerState SampTerrainParallaxSampler : register(s1);
 
 #	if defined(LANDSCAPE)
@@ -3140,12 +3145,15 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif
 
 #	ifdef SSPP_ACTOR_COATINGS
-	float2 coatingUV = -1;
-	[branch] if (CoatingEnabled != 0) coatingUV = GeneratedCoatingUV(primitive, input.CoatingPosition);
-	float4 actorCoating = ApplyActorCoating(coatingUV, SampColorSampler, material, baseColor.xyz);
+	float4 actorCoating = 0;
+	[branch] if (CoatingEnabled != 0)
+	{
+		float2 coatingUV = GeneratedCoatingUV(primitive, input.CoatingPosition);
+		actorCoating = ApplyActorCoating(coatingUV, SampColorSampler, material, baseColor.xyz);
 #		if defined(WETNESS_EFFECTS)
-	waterRoughnessSpecular = lerp(waterRoughnessSpecular, 1, actorCoating.x);
+		waterRoughnessSpecular = lerp(waterRoughnessSpecular, 1, actorCoating.x);
 #		endif
+	}
 #	endif
 
 	float llDirLightMult = SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear && (inWorld || inReflection) && !SharedData::InInterior ? SharedData::linearLightingSettings.dirLightMult : 1.0f;
