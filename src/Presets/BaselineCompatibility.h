@@ -93,6 +93,7 @@ namespace BaselineCompatibility
 	{
 		std::string_view featureName;
 		std::span<const std::string_view> ignoredKeys;
+		bool (*shouldIgnore)(const nlohmann::json&) = nullptr;
 	};
 
 	inline constexpr std::string_view kUpstreamLocalShadowKeys[]{
@@ -118,9 +119,23 @@ namespace BaselineCompatibility
 		"volumetricUpsampleJitterMultiplier",
 	};
 
+	inline constexpr std::string_view kRetiredPostProcessingKeys[]{ "LUT" };
+
+	inline bool HasNoLutPath(const nlohmann::json& lut)
+	{
+		if (!lut.is_object())
+			return false;
+		const auto settings = lut.find("settings");
+		if (settings == lut.end())
+			return true;
+		const auto path = settings->find("LutPath");
+		return settings->is_object() && (path == settings->end() || *path == "");
+	}
+
 	inline constexpr FeatureRule kRules[]{
 		{ "LightLimitFix", kUpstreamLocalShadowKeys },
 		{ "ExponentialHeightFog", kRetiredVolumetricFogKeys },
+		{ "PostProcessing", kRetiredPostProcessingKeys, HasNoLutPath },
 	};
 
 	/** @brief Erases the top-level settings ignored for the named feature. */
@@ -130,8 +145,11 @@ namespace BaselineCompatibility
 		for (const auto& rule : Rules) {
 			if (rule.featureName != featureName)
 				continue;
-			for (const auto key : rule.ignoredKeys)
-				values.erase(key);
+			for (const auto key : rule.ignoredKeys) {
+				const auto value = values.find(key);
+				if (value != values.end() && (!rule.shouldIgnore || rule.shouldIgnore(*value)))
+					values.erase(value);
+			}
 		}
 	}
 }
