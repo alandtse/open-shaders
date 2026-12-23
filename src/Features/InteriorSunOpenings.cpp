@@ -11,6 +11,7 @@ namespace InteriorSunOpenings
 		constexpr wchar_t kShader[] = L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl";
 		constexpr UINT kGroupSize = 8;
 		constexpr UINT kReduction = 4;
+		constexpr UINT kCellVertices = 6;
 		constexpr UINT kMaximumGrid = 1024;
 		constexpr UINT kMaximumRimPasses = 2 * kMaximumGrid / kGroupSize;
 		const std::array kFaceAxes{ -float3::UnitZ, float3::UnitZ, float3::UnitX, -float3::UnitX, float3::UnitY, -float3::UnitY };
@@ -205,7 +206,7 @@ namespace InteriorSunOpenings
 		readback.ByteWidth = sizeof(UINT);
 		readback.Usage = D3D11_USAGE_STAGING;
 		readback.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		rimReadback = std::make_unique<Buffer>(readback, nullptr, "InteriorSun::RimConvergenceReadback");
+		countReadback = std::make_unique<Buffer>(readback, nullptr, "InteriorSun::CountReadback");
 		shapeConstants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ShapeConstants>(), "InteriorSun::OpeningShell Constants");
 		constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Constants>(), "InteriorSun::OpeningConstants");
 		return true;
@@ -392,6 +393,16 @@ namespace InteriorSunOpenings
 		ctx->OMSetRenderTargets(0, nullptr, nullptr);
 	}
 
+	UINT Detector::ReadCount()
+	{
+		auto ctx = globals::d3d::context;
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		DX::ThrowIfFailed(ctx->Map(countReadback->resource.get(), 0, D3D11_MAP_READ, 0, &mapped));
+		const UINT count = *static_cast<const UINT*>(mapped.pData);
+		ctx->Unmap(countReadback->resource.get(), 0);
+		return count;
+	}
+
 	void Detector::RefineRims()
 	{
 		auto ctx = globals::d3d::context;
@@ -410,11 +421,8 @@ namespace InteriorSunOpenings
 			ctx->ClearUnorderedAccessViewUint(changes, clear);
 			Dispatch(refineRims.get(), *grid.candidates, nullptr, base.depth->srv.get(), base.rim->srv.get());
 			Dispatch(refineRims.get(), *base.rim, nullptr, base.depth->srv.get(), grid.candidates->srv.get());
-			ctx->CopyResource(rimReadback->resource.get(), rimChanges->resource.get());
-			D3D11_MAPPED_SUBRESOURCE mapped{};
-			DX::ThrowIfFailed(ctx->Map(rimReadback->resource.get(), 0, D3D11_MAP_READ, 0, &mapped));
-			changed = *static_cast<const UINT*>(mapped.pData) != 0;
-			ctx->Unmap(rimReadback->resource.get(), 0);
+			ctx->CopyResource(countReadback->resource.get(), rimChanges->resource.get());
+			changed = ReadCount() != 0;
 		}
 	}
 
@@ -488,13 +496,8 @@ namespace InteriorSunOpenings
 		face.cells->CreateSRV(srv);
 		const UINT reset = 0;
 		Dispatch(makeEntries.get(), gridSize.Width, gridSize.Height, face.cells->uav.get(), nullptr, entries, nullptr, grid.centers->srv.get(), &reset);
-		const D3D11_DRAW_INSTANCED_INDIRECT_ARGS initial{ 4, 0, 0, 0 };
-		D3D11_SUBRESOURCE_DATA data{ &initial };
-		D3D11_BUFFER_DESC args{};
-		args.ByteWidth = sizeof(initial);
-		args.MiscFlags = D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
-		face.drawArgs = std::make_unique<Buffer>(args, &data, "InteriorSun::ApertureDrawArgs");
-		globals::d3d::context->CopyStructureCount(face.drawArgs->resource.get(), offsetof(D3D11_DRAW_INSTANCED_INDIRECT_ARGS, InstanceCount), face.cells->uav.get());
+		ctx->CopyStructureCount(countReadback->resource.get(), 0, face.cells->uav.get());
+		face.cellCount = ReadCount();
 		const float3 origin = u * gridOrigin.x + v * gridOrigin.y + axis * gridOrigin.z;
 		const float3 x = u * pitch, y = v * pitch, z = axis * depthRange;
 		face.gridToWorld = float4x4{ x.x, x.y, x.z, 0, y.x, y.y, y.z, 0, z.x, z.y, z.z, 0, origin.x, origin.y, origin.z, 1 };
@@ -515,7 +518,7 @@ namespace InteriorSunOpenings
 		ctx->OMSetRenderTargets(0, nullptr, nullptr);
 
 		for (size_t i = 0; i < faces.size(); ++i)
-			if (projection.direction.Dot(kFaceAxes[i]) > 0 && !faces[i].drawArgs)
+			if (projection.direction.Dot(kFaceAxes[i]) > 0 && !faces[i].cells)
 				BuildFace(faces[i], kFaceAxes[i], raster, materialSamplers);
 
 		if (panes) {
@@ -536,7 +539,7 @@ namespace InteriorSunOpenings
 		ctx->RSSetViewports(1, &viewport);
 		ctx->RSSetState(twoSidedRaster.get());
 		ctx->IASetInputLayout(nullptr);
-		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		ctx->HSSetShader(nullptr, nullptr, 0);
 		ctx->DSSetShader(nullptr, nullptr, 0);
 		ctx->GSSetShader(nullptr, nullptr, 0);
@@ -554,19 +557,21 @@ namespace InteriorSunOpenings
 			auto previous = savedCells.get();
 			ctx->VSSetShaderResources(0, 1, &previous);
 		});
+		bool open = panes != nullptr;
 		for (size_t i = 0; i < faces.size(); ++i) {
-			if (projection.direction.Dot(kFaceAxes[i]) <= 0)
-				continue;
 			const auto& face = faces[i];
+			if (projection.direction.Dot(kFaceAxes[i]) <= 0 || !face.cellCount)
+				continue;
+			open = true;
 			constants->Update(Constants{ .slice = projection.slice, .drop = projection.rimClearance, .gridToShadow = face.gridToWorld * projection.worldToShadow });
 			auto cells = face.cells->srv.get();
 			ctx->VSSetShaderResources(0, 1, &cells);
-			ctx->DrawInstancedIndirect(face.drawArgs->resource.get(), 0);
+			ctx->Draw(kCellVertices * face.cellCount, 0);
 		}
-		viewport = { 0, 0, float(desc.Width), float(desc.Height), 0, 1 };
+		// The empty depth range writes zero without a shader depth output, which would cost depth compression.
+		viewport = { 0, 0, float(desc.Width), float(desc.Height), 0, 0 };
 		ctx->RSSetViewports(1, &viewport);
 		ctx->RSSetState(raster);
-		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		ctx->VSSetShader(fullscreen, nullptr, 0);
 		ctx->OMSetBlendState(nullptr, nullptr, UINT_MAX);
 
@@ -575,7 +580,12 @@ namespace InteriorSunOpenings
 
 		ID3D11ShaderResourceView* none[4]{};
 		ctx->PSSetShaderResources(0, ARRAYSIZE(inputs), none);
-		ctx->OMSetRenderTargets(0, nullptr, Util::AsReal(stencil.views[projection.slice]));
+		auto dsv = Util::AsReal(stencil.views[projection.slice]);
+		if (!open) {
+			ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, 0, 0);
+			return;
+		}
+		ctx->OMSetRenderTargets(0, nullptr, dsv);
 		ctx->OMSetDepthStencilState(writeDepth, 0);
 		ctx->PSSetShader(closeDepth.get(), nullptr, 0);
 		ctx->PSSetShaderResources(1, 1, &mergedEntries);

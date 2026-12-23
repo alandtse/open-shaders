@@ -67,16 +67,18 @@ namespace InteriorSunOpenings
 		};
 		struct Face
 		{
-			std::unique_ptr<Buffer> cells, drawArgs;
+			std::unique_ptr<Buffer> cells;
+			UINT cellCount{};
 			float4x4 gridToWorld;
 		};
 		bool Initialize();
 		void BuildFace(Face& face, float3 axis, ID3D11RasterizerState* raster, const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers);
 		void RefineRims();
+		UINT ReadCount();
 		void FitGrid(float3 ray, float minimumWidth);
 		void RasterizeShell(ID3D11RasterizerState* backCull, const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers);
 		Grid grid;
-		std::unique_ptr<Buffer> rimChanges, rimReadback;
+		std::unique_ptr<Buffer> rimChanges, countReadback;
 		std::array<Face, 6> faces;
 		std::vector<ShellShape> shell;
 		bool failed{}, forceDoubleSided{}, traceRims{};
