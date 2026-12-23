@@ -1893,9 +1893,15 @@ struct TESBoundObject_Clone3D
 			auto* stat = static_cast<RE::TESObjectSTAT*>(ref->data.objectReference);
 			RE::BGSMaterialObject* currentMato = stat->data.materialObj;
 
-			// Resolve PBR MATO data: non-null applies MATO to geometries with
-			// fork-before-write protection; null means no PBR config and is a no-op.
-			auto* pbrData = (currentMato != nullptr && currentMato->directionalData.singlePass) ? truePBR->GetPBRMaterialObjectData(currentMato) : nullptr;
+			// Resolve PBR MATO data: non-null applies MATO to geometries with fork-before-write
+			// protection, the defaults for a MATO without PBR config; null means no projection.
+			static TruePBR::PBRMaterialObjectData unconfigured;
+			TruePBR::PBRMaterialObjectData* pbrData = nullptr;
+			if (currentMato != nullptr && currentMato->directionalData.singlePass) {
+				pbrData = truePBR->GetPBRMaterialObjectData(currentMato);
+				if (pbrData == nullptr)
+					pbrData = &unconfigured;
+			}
 
 			if (pbrData != nullptr) {
 				RE::BSVisit::TraverseScenegraphGeometries(result, [pbrData, ref](RE::BSGeometry* geometry) {
