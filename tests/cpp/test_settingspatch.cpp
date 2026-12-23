@@ -177,12 +177,13 @@ TEST_CASE("Customizations survive while a supplier cannot be read", "[settingspa
 	BaseSettingsCustomization::AddSource(recorded, "Damaged", damaged);
 	json sources = json::object();
 	BaseSettingsCustomization::AddSource(sources, "Readable", readable);
+	const std::vector<std::string> unreadable{ "Feature", "Other" };
 	SECTION("Another supplier owns the shared setting")
 	{
 		auto state = BaseSettingsCustomization::Reconcile(json::object(), recorded, readable).state;
 		state["edits"] = json{ { "Feature", { { "Strength", 1.2 } } } };
 		CHECK(BaseSettingsCustomization::Reconcile(state, sources, readable).state.at("edits").empty());
-		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", nullptr);
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", unreadable, nullptr);
 		CHECK(sources == recorded);
 		const auto kept = BaseSettingsCustomization::Reconcile(state, sources, readable);
 		CHECK(kept.removed.empty());
@@ -193,17 +194,38 @@ TEST_CASE("Customizations survive while a supplier cannot be read", "[settingspa
 		auto state = BaseSettingsCustomization::Reconcile(json::object(), recorded, damaged).state;
 		state["edits"] = json{ { "Other", { { "Size", 4 } } } };
 		auto active = readable;
-		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", &active);
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", unreadable, &active);
 		CHECK(active == json{ { "Feature", { { "Strength", 1.0 } } }, { "Other", { { "Size", 3 } } } });
 		const auto kept = BaseSettingsCustomization::Reconcile(state, sources, active);
 		CHECK(kept.removed.empty());
 		CHECK(BaseSettingsCustomization::Reconcile(kept.state, recorded, damaged).state == state);
 	}
+	SECTION("Only one of its files is damaged")
+	{
+		const json previous{ { "Feature", { { "Strength", 2.0 }, { "Removed", 5 } } }, { "Other", { { "Size", 3 } } }, { "Disable at Boot", { { "Other", true } } } };
+		json saved = json::object();
+		BaseSettingsCustomization::AddSource(saved, "Damaged", previous);
+		const auto state = BaseSettingsCustomization::Reconcile(json::object(), saved, previous).state;
+		const json fresh{ { "Feature", { { "Strength", 2.5 } } } };
+		sources = json::object();
+		BaseSettingsCustomization::AddSource(sources, "Damaged", fresh);
+		const std::vector<std::string> damagedFeatures{ "Other" };
+		auto active = fresh;
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", damagedFeatures, &active);
+		const json expected{ { "Feature", { { "Strength", 2.5 } } }, { "Other", { { "Size", 3 } } } };
+		json expectedSources = json::object();
+		BaseSettingsCustomization::AddSource(expectedSources, "Damaged", expected);
+		CHECK(active == expected);
+		CHECK(sources == expectedSources);
+		const std::vector<std::string> allFeatures{ "Feature", "Other" };
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", allFeatures, nullptr);
+		CHECK(sources.at("/Feature/Strength").at("Damaged") == 2.5);
+	}
 	SECTION("Nothing is on record")
 	{
 		auto active = readable;
 		const auto before = sources;
-		BaseSettingsCustomization::KeepSupplier(sources, json::object(), "Damaged", &active);
+		BaseSettingsCustomization::KeepSupplier(sources, json::object(), "Damaged", unreadable, &active);
 		CHECK(sources == before);
 		CHECK(active == readable);
 	}

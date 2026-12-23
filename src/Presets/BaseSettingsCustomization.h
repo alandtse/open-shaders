@@ -2,6 +2,9 @@
 
 #include "Utils/SettingsPatch.h"
 
+#include <algorithm>
+#include <span>
+
 namespace BaseSettingsCustomization
 {
 	/** @brief Records installed suppliers at object leaves, treating arrays as complete settings. */
@@ -15,13 +18,20 @@ namespace BaseSettingsCustomization
 			sources[path.to_string()][provider] = values;
 	}
 
-	/** @brief Keeps an unreadable supplier on record and, while it is enabled, the settings it owned. */
-	inline void KeepSupplier(json& sources, const json& previous, const std::string& provider, json* active)
+	/**
+	 * @brief Keeps a supplier on record for the features whose files cannot be read, without replacing values it did supply
+	 * @param features Names of the features to keep
+	 * @param active Receives the kept settings the supplier owned; null while it is disabled
+	 */
+	inline void KeepSupplier(json& sources, const json& previous, const std::string& provider, std::span<const std::string> features, json* active)
 	{
 		const auto recorded = previous.value("sources", json::object());
 		json owned = json::object();
 		for (const auto& [path, providers] : recorded.items()) {
-			if (!providers.contains(provider))
+			const bool kept = std::ranges::any_of(features, [&](const auto& feature) {
+				return path.starts_with((json::json_pointer{} / feature).to_string() + "/");
+			});
+			if (!kept || !providers.contains(provider) || (sources.contains(path) && sources.at(path).contains(provider)))
 				continue;
 			sources[path][provider] = providers.at(provider);
 			owned[json::json_pointer(path)] = true;

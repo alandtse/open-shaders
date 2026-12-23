@@ -221,7 +221,7 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 		if (!pack.valid)
 			continue;
 		std::vector<BaselineFile> suppliers;
-		bool readable = true;
+		std::vector<std::string> unreadable;
 		if (pack.source == UnifiedPresetCatalog::SourceKind::LegacyBaseline) {
 			for (const auto& legacy : SettingsOverrideManager::GetSingleton()->GetBaselinePacks())
 				if (legacy.id == pack.id)
@@ -235,12 +235,15 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 				if (!std::filesystem::exists(directory, error) && !error)
 					continue;
 				std::vector<std::filesystem::path> paths;
-				for (const auto& entry : std::filesystem::directory_iterator(directory, error))
-					if (entry.is_regular_file() && Feature::IsFeatureKnown(ParseBaselineFeatureName(entry.path())))
-						paths.push_back(entry.path());
+				for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
+					std::error_code typeError;
+					if ((it->is_regular_file(typeError) || typeError) && Feature::IsFeatureKnown(ParseBaselineFeatureName(it->path())))
+						paths.push_back(it->path());
+				}
 				if (error) {
 					logger::warn("Could not read Baseline directory {}: {}", Util::PathHelpers::ToUtf8(directory), error.message());
-					readable = false;
+					for (auto* feature : Feature::GetFeatureList())
+						unreadable.push_back(feature->GetName());
 				}
 				std::ranges::sort(paths);
 				for (const auto& path : paths) {
@@ -248,10 +251,17 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 					if (PresetState::FindFirstExistingPayload(roots, relative).lexically_normal() != path.lexically_normal())
 						continue;
 					auto file = LoadFile(path, pack.id);
-					if (!file)
-						readable = false;
-					else if (file->enabled)
-						suppliers.push_back(std::move(*file));
+					if (file) {
+						if (file->enabled)
+							suppliers.push_back(std::move(*file));
+						continue;
+					}
+					const auto name = ParseBaselineFeatureName(path);
+					if (auto* feature = Feature::FindRegisteredFeatureByShortName(name))
+						unreadable.push_back(feature->GetName());
+					if (name == BaselineCompatibility::kSourceFeature)
+						if (auto* feature = Feature::FindRegisteredFeatureByShortName(std::string(BaselineCompatibility::kTargetFeature)))
+							unreadable.push_back(feature->GetName());
 				}
 			}
 		}
@@ -260,8 +270,8 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 			add(pack.id, file.featureName, file.values);
 		for (const auto& [name, disabled] : pack.disableAtBoot)
 			BaseSettingsCustomization::AddSource(sources, pack.id, json{ { "Disable at Boot", { { name, disabled } } } });
-		if (!readable)
-			BaseSettingsCustomization::KeepSupplier(sources, previous, pack.id, std::ranges::contains(catalog.GetBaselinePackIds(), pack.id) ? active : nullptr);
+		if (!unreadable.empty())
+			BaseSettingsCustomization::KeepSupplier(sources, previous, pack.id, unreadable, std::ranges::contains(catalog.GetBaselinePackIds(), pack.id) ? active : nullptr);
 	}
 	return sources;
 }
