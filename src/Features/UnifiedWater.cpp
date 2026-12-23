@@ -714,7 +714,7 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 		instructionResult = singleton.waterCache.GetInstructions(worldSpace, lodLevel, node->baseCellX, node->baseCellY);
 		const auto instructions = instructionResult.instructions;
 		if (!instructions) {
-			logger::warn("[Unified Water] No instructions found for {} chunk at {}, {}", worldSpace->GetFormEditorID(), node->baseCellX, node->baseCellY);
+			logger::debug("[Unified Water] No instructions found for {} chunk at {}, {}", worldSpace->GetFormEditorID(), node->baseCellX, node->baseCellY);
 			// Reattach the saved node before falling back to vanilla
 			block->chunk->AttachChild(water.get(), true);
 			func(block);

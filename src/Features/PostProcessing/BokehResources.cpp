@@ -83,7 +83,7 @@ bool BokehResources::LoadTextureFromFile(const std::filesystem::path& path, int 
 			DX::ThrowIfFailed(DirectX::LoadFromTGAFile(path.c_str(), nullptr, image));
 		else
 			DX::ThrowIfFailed(DirectX::LoadFromWICFile(path.c_str(), DirectX::WIC_FLAGS_NONE, nullptr, image));
-	} catch (std::runtime_error& e) {
+	} catch (const std::exception& e) {
 		logger::warn("BokehResources: Error loading bokeh shape {}: {}", path.string(), e.what());
 		return false;
 	}
@@ -109,7 +109,7 @@ bool BokehResources::LoadTextureFromFile(const std::filesystem::path& path, int 
 	winrt::com_ptr<ID3D11Resource> resource;
 	try {
 		DX::ThrowIfFailed(CreateTexture(device, image.GetImages(), image.GetImageCount(), metadata, resource.put()));
-	} catch (std::runtime_error& e) {
+	} catch (const std::exception& e) {
 		logger::warn("BokehResources: Error creating texture for bokeh shape {}: {}", path.string(), e.what());
 		return false;
 	}
@@ -132,7 +132,7 @@ bool BokehResources::LoadTextureFromFile(const std::filesystem::path& path, int 
 				.MipLevels = 1 }
 		};
 		texBokehShapes[index]->CreateSRV(srvDesc);
-	} catch (std::runtime_error& e) {
+	} catch (const std::exception& e) {
 		logger::warn("BokehResources: Error creating texture view for bokeh shape {}: {}", path.string(), e.what());
 		ClearShapeSlot(index);
 		return false;
@@ -144,7 +144,7 @@ bool BokehResources::LoadTextureFromFile(const std::filesystem::path& path, int 
 			ClearShapeSlot(index);
 			return false;
 		}
-	} catch (std::runtime_error& e) {
+	} catch (const std::exception& e) {
 		logger::warn("BokehResources: Error generating gather samples for bokeh shape {}: {}", path.string(), e.what());
 		ClearShapeSlot(index);
 		return false;

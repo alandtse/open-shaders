@@ -195,7 +195,11 @@ namespace
 			}
 			if (!result.empty()) {
 				if (result.size() > kMaxDescriptionLength) {
-					result.resize(kMaxDescriptionLength - kTruncationSuffix.size());
+					size_t length = kMaxDescriptionLength - kTruncationSuffix.size();
+					// A cut inside a UTF-8 sequence would leave an unreadable last character
+					while (length > 0 && (static_cast<unsigned char>(result[length]) & 0xC0) == 0x80)
+						--length;
+					result.resize(length);
 					result += kTruncationSuffix;
 				}
 				return result;

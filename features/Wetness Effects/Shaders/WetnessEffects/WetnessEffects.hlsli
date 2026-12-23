@@ -71,10 +71,11 @@ namespace WetnessEffects
 				[branch] if (enableSplashes)
 				{
 					float residual = t * intervalRcp / SharedData::wetnessEffectsSettings.SplashesLifetime + tOffset + worldPos.z * 0.001;
-					uint timestep = uint(residual);
+					// Ground below z = 0 has a negative time, which a direct uint cast would clamp to 0
+					int timestep = int(floor(residual));
 					residual -= timestep;
 
-					uint3 hash = Random::pcg3d(uint3(asuint(gridCurr), timestep));
+					uint3 hash = Random::pcg3d(uint3(asuint(gridCurr), asuint(timestep)));
 					float3 floatHash = float3(hash) * uintToFloat;
 
 					if (floatHash.z < SharedData::wetnessEffectsSettings.RaindropChance) {
@@ -93,10 +94,10 @@ namespace WetnessEffects
 				[branch] if (enableRipples)
 				{
 					float residual = t * intervalRcp + tOffset + worldPos.z * 0.001;
-					uint timestep = uint(residual);
+					int timestep = int(floor(residual));
 					residual -= timestep;
 
-					uint3 hash = Random::pcg3d(uint3(asuint(gridCurr), timestep));
+					uint3 hash = Random::pcg3d(uint3(asuint(gridCurr), asuint(timestep)));
 					float3 floatHash = float3(hash) * uintToFloat;
 
 					if (floatHash.z < SharedData::wetnessEffectsSettings.RaindropChance) {
