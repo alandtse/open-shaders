@@ -33,6 +33,12 @@ Each layer is sparse and overrides only the values it sets.
 
 A compatible surface uses the native FaceGen (4) or FaceGenRGBTint (5) lighting shader without environment mapping, multilayer parallax, decals or menu rendering. No mesh, record or plugin change is needed to make a surface eligible.
 
+## Auto-found `_rfaos` and `_wet` textures
+
+Where no layer supplies `controls` or `wet`, the files are looked for by name beside the shape's texture set: `<name>_s.dds` gives `<name>_rfaos.dds` and `<name>_wet.dds`, else the normal map's `_n.dds`, `_msn.dds` or `.dds` is replaced the same way. Files of 32 px or less on a side are ignored. An auto-found wet map may also be a grayscale height map; a wet map named by a material file is always normal plus mask.
+
+An empty string (`"controls": ""`) means explicitly no texture and stops the search. The **Use \_rfaos and \_wet textures from skin mods** setting turns it off for everything.
+
 ## Material key and file
 
 Each compatible surface exposes two candidate **material keys**: its bound normal texture (or texture set slot 1) and its bound diffuse texture (or texture set slot 0), each normalized to a lower-case `textures/...dds` path with forward slashes. A surface can match overrides on both its diffuse and normal textures; when both have an active override (a non-empty valid material file or character entry), the normal texture takes priority and replaces the diffuse override as a whole. A surface whose neither texture can be identified as a DDS file keeps the common settings.

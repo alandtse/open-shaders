@@ -342,7 +342,7 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 		.AdaptationRange = parameters.LuminanceRange,
 		.AdaptLerp = resetAdaptation ? 1.0f : std::clamp(1.f - exp(-RE::BSTimer::GetSingleton()->realTimeDelta * settings.AdaptSpeed), 0.f, 1.f),
 		.ExposureCompensation = parameters.CompensationScale(),
-		.PurkinjeStartEV = settings.PurkinjeStartEV,
+		.PurkinjeStartEV = std::max(settings.PurkinjeStartEV, settings.PurkinjeMaxEV + 0.01f),
 		.PurkinjeMaxEV = settings.PurkinjeMaxEV,
 		.PurkinjeStrength = settings.PurkinjeStrength,
 		.ExposureTarget = parameters.ExposureTarget,

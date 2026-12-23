@@ -23,6 +23,7 @@
 #include "Utils/Format.h"
 #include "Utils/UI.h"
 
+#include <DirectXTex.h>
 #include <algorithm>
 #include <array>
 #include <format>
@@ -140,20 +141,21 @@ namespace
 		return false;
 	}
 
-	/** @brief Feature short names set by a pack's Baseline folder, sorted and de-duplicated. */
-	std::vector<std::string> ListBaselineFeatures(const std::string& packId)
+	/** @brief Feature short names set by a pack's Baseline folder, sorted and de-duplicated; flags a folder that cannot be listed. */
+	std::vector<std::string> ListBaselineFeatures(const std::string& packId, bool& unreadable)
 	{
 		std::vector<std::string> features;
 		for (const auto& packPath : Util::PathHelpers::GetUnifiedPackPaths(packId)) {
 			std::error_code ec;
-			for (const auto& entry : std::filesystem::directory_iterator(packPath / UnifiedPresetCatalog::kBaselineSubdir, ec)) {
+			for (std::filesystem::directory_iterator it(packPath / UnifiedPresetCatalog::kBaselineSubdir, ec), end; !ec && it != end; it.increment(ec)) {
 				std::error_code typeEc;
-				if (!entry.is_regular_file(typeEc))
+				if (!it->is_regular_file(typeEc))
 					continue;
-				auto name = BaselineManager::ParseBaselineFeatureName(entry.path());
+				auto name = BaselineManager::ParseBaselineFeatureName(it->path());
 				if (!name.empty())
 					features.push_back(std::move(name));
 			}
+			unreadable |= ec && ec != std::errc::no_such_file_or_directory;
 		}
 		std::ranges::sort(features);
 		features.erase(std::unique(features.begin(), features.end()), features.end());
@@ -195,7 +197,11 @@ namespace
 			}
 			if (!result.empty()) {
 				if (result.size() > kMaxDescriptionLength) {
-					result.resize(kMaxDescriptionLength - kTruncationSuffix.size());
+					size_t length = kMaxDescriptionLength - kTruncationSuffix.size();
+					// A cut inside a UTF-8 sequence would leave an unreadable last character
+					while (length > 0 && (static_cast<unsigned char>(result[length]) & 0xC0) == 0x80)
+						--length;
+					result.resize(length);
 					result += kTruncationSuffix;
 				}
 				return result;
@@ -618,8 +624,9 @@ void UnifiedPresetCatalog::DiscoverUnifiedPacks()
 		}
 		pack.hasCSPresets = std::ranges::any_of(roots, SceneSettingsManager::HasScenePayload);
 		pack.hasFormEdits = std::ranges::any_of(roots, FormEditSources::HasPackFormFiles);
-		pack.baselineFeatures = ListBaselineFeatures(packId);
-		pack.hasBaseline = !pack.baselineFeatures.empty() || !pack.disableAtBoot.empty() ||
+		bool baselineUnreadable = false;
+		pack.baselineFeatures = ListBaselineFeatures(packId, baselineUnreadable);
+		pack.hasBaseline = baselineUnreadable || !pack.baselineFeatures.empty() || !pack.disableAtBoot.empty() ||
 		                   (pack.type && *pack.type == PresetType::Baseline);
 
 		if (pack.description.empty())
@@ -983,11 +990,16 @@ bool UnifiedPresetCatalog::LoadTextureSRV(const std::filesystem::path& path, win
 	}
 
 	ID3D11ShaderResourceView* srv = nullptr;
-	ImVec2 size{};
 	const auto ext = ToLower(Util::PathHelpers::ToUtf8(path.extension()));
 	bool ok = false;
 	if (ext == ".dds") {
-		ok = Util::LoadDDSTextureFromFile(globals::d3d::device, Util::PathHelpers::ToUtf8(path).c_str(), &srv, size);
+		DirectX::ScratchImage image;
+		const HRESULT hr = DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, image);
+		if (FAILED(hr)) {
+			logger::warn("[Presets] Could not read DDS artwork '{}' ({:x})", Util::PathHelpers::ToUtf8(path), static_cast<unsigned>(hr));
+			return false;
+		}
+		ok = Util::CreateDDSTextureView(globals::d3d::device, image, Util::PathHelpers::ToUtf8(path), "UnifiedPresetCatalog::Artwork", &srv);
 	} else {
 		int width = 0, height = 0;
 		unsigned char* pixels = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, nullptr, kRgbaChannels);
@@ -1029,7 +1041,6 @@ bool UnifiedPresetCatalog::LoadTextureSRV(const std::filesystem::path& path, win
 			return false;
 		}
 		Util::SetResourceName(srv, "UnifiedPresetCatalog::Artwork SRV");
-		size = ImVec2(static_cast<float>(width), static_cast<float>(height));
 		ok = true;
 	}
 	if (!ok || !srv)

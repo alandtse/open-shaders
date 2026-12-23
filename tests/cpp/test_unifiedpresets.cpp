@@ -631,7 +631,7 @@ TEST_CASE("First preset discovery preserves shared Post Processing settings bene
 	CHECK(effective.at(bloom) == active.at(bloom));
 	const auto applied = effective;
 	effective[threshold] = 0.5;
-	const auto edited = BaseSettingsCustomization::SaveEdits(restarted.state, effective, applied);
+	const auto edited = BaseSettingsCustomization::SaveEdits(restarted.state, effective, applied, active);
 	CHECK(BaseSettingsCustomization::UserLayer(shared, edited).at(threshold) == 0.5);
 }
 

@@ -396,7 +396,7 @@ namespace Util
 		 * @param description Human-readable description for logging
 		 * @return DeletionResult with success status and details
 		 */
-		DeletionResult SafeDelete(const std::string& path, const std::string& description);
+		DeletionResult SafeDelete(const std::filesystem::path& path, const std::string& description);
 
 		/**
 		 * Ensures a directory exists, creating it if necessary with proper error handling

@@ -221,7 +221,7 @@ void SettingManager::SetStoredValue(uint32_t id, uint32_t weatherID, const Store
 	const auto* entry = WeatherManager::GetSingleton().FindWeatherEntry(weatherID);
 	if (!entry)
 		return;
-	for (uint32_t linkedID : entry->weatherIDs) {
+	for (uint32_t linkedID : WeatherManager::GetSingleton().GetWeatherIDsSharingFile(*entry)) {
 		WeatherValuesFor(linkedID)[id] = stored.value;
 		WeatherDefinedFor(linkedID)[id] = stored.definedMask;
 	}
@@ -419,7 +419,7 @@ void SettingManager::SetValueInternal(uint32_t id, const T& value)
 
 		// Only the periods the edit changed become weather-defined; the rest keep following enbseries.ini
 		const uint8_t editedPeriods = ChangedPeriods(ResolveWeatherValue(targetWeatherID, id), value);
-		for (uint32_t linkedID : entry->weatherIDs) {
+		for (uint32_t linkedID : weatherManager.GetWeatherIDsSharingFile(*entry)) {
 			WeatherValuesFor(linkedID)[id] = value;
 			WeatherDefinedFor(linkedID)[id] |= editedPeriods;
 		}

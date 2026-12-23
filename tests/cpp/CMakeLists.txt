@@ -89,6 +89,8 @@ add_executable(
     test_cloud_capture_window.cpp
     test_gpupassnames.cpp
     test_atlas_allocator.cpp
+    test_skin_legacy_textures.cpp
+    test_skin_material.cpp
     test_mathutils.cpp
     test_capsule_fit.cpp
     test_preset_helpers.cpp
@@ -171,6 +173,7 @@ add_executable(
     test_furshellassetscan.cpp
     test_furshelllimits.cpp
     test_detailmaps_rulecache.cpp
+    test_pbr_material_extensions.cpp
     test_furinertiaspring.cpp
     test_region.cpp
     test_bound_points.cpp
@@ -191,6 +194,7 @@ add_executable(
     # Compile the unit-under-test directly into the test binary so we don't
     # depend on the plugin DLL build (which pulls in FFX/Streamline/etc.).
     "${CMAKE_SOURCE_DIR}/src/Profiler.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Features/Skin/Material/Material.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/ActionRegistry.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/Subrect.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/RegionOverlay.cpp"
@@ -211,6 +215,12 @@ add_executable(
     "${CMAKE_SOURCE_DIR}/src/Features/Wind/TransientWindImpulse.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/ScreenSpacePhysicalParticles/Actors/CoatingUnwrap.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/ScreenSpacePhysicalParticles/Fields/WindFieldReadback.cpp"
+)
+
+set_source_files_properties(
+    "${CMAKE_SOURCE_DIR}/src/Features/Skin/Material/Material.cpp"
+    PROPERTIES
+        COMPILE_OPTIONS "/FI${CMAKE_CURRENT_SOURCE_DIR}/skin_material_prelude.h"
 )
 
 # CoatingUnwrap links xatlas, a test-only dependency kept off screenshot_tests_devbench.

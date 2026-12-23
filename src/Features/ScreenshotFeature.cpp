@@ -323,11 +323,11 @@ namespace
 		const auto absolutePath = ResolveToAbsoluteGamePath(path);
 		std::error_code ec;
 		if (!std::filesystem::exists(absolutePath, ec)) {
-			logger::warn("Screenshot not found for clipboard: {}", absolutePath.string());
+			logger::warn("Screenshot not found for clipboard: {}", Util::PathHelpers::ToUtf8(absolutePath));
 			return;
 		}
 		if (std::filesystem::file_size(absolutePath, ec) == 0) {
-			logger::warn("Screenshot file is empty, skipping clipboard: {}", absolutePath.string());
+			logger::warn("Screenshot file is empty, skipping clipboard: {}", Util::PathHelpers::ToUtf8(absolutePath));
 			return;
 		}
 
@@ -500,7 +500,7 @@ namespace
 			st.wHour, st.wMinute, st.wSecond,
 			st.wMilliseconds,
 			extension);
-		return ResolveToAbsoluteGamePath(std::filesystem::path(screenshotPath) / buf);
+		return ResolveToAbsoluteGamePath(Util::PathHelpers::FromUtf8(screenshotPath) / buf);
 	}
 
 	// JxlColorEncoding code points the stb HDR-PNG writer signals via cICP/iCCP.
@@ -930,9 +930,9 @@ void ScreenshotFeature::DrawSettings()
 	const bool canOpen = !screenshotPath.empty();
 	ImGui::BeginDisabled(!canOpen);
 	if (Util::Button(openLabel)) {
-		std::error_code ec;
-		std::filesystem::create_directories(screenshotPath, ec);
-		ShellExecuteA(nullptr, "open", screenshotPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+		const auto folder = ResolveToAbsoluteGamePath(Util::PathHelpers::FromUtf8(screenshotPath));
+		Util::FileHelpers::EnsureDirectoryExists(folder);
+		Util::FileHelpers::OpenWithShell(folder);
 	}
 	ImGui::EndDisabled();
 	Util::SameLineIfFits(folderWidth);
@@ -1426,10 +1426,10 @@ void ScreenshotFeature::ScreenshotWorkerLoop()
 			if (!screenshot.silent)
 				ShowInGameNotification("Screenshot failed - see OpenShaders.log");
 		} else {
-			logger::info("Saved screenshot to {}", screenshot.outputPath.string());
+			logger::info("Saved screenshot to {}", Util::PathHelpers::ToUtf8(screenshot.outputPath));
 			if (!screenshot.silent) {
 				ShowInGameNotification(std::format("Screenshot saved: {}",
-					screenshot.outputPath.filename().string()));
+					Util::PathHelpers::ToUtf8(screenshot.outputPath.filename())));
 			}
 		}
 		finish(saveOk);

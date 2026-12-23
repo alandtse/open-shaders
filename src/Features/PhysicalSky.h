@@ -657,6 +657,7 @@ struct PhysicalSky final : public Feature
 	eastl::unique_ptr<ConstantBuffer> cloudCrossSectionCB = nullptr;
 	bool cloudCrossSectionDirty = true;
 	bool cloudCrossSectionReady = false;
+	uint cloudCrossSectionDrawFrame = 0;
 	float2 cloudCrossSectionCamera = {};
 	struct alignas(16) CloudCrossSectionCB
 	{

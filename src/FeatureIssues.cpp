@@ -205,10 +205,10 @@ namespace FeatureIssues
 				auto timestamp = std::filesystem::last_write_time(filePath);
 				if (timestamp > info.latestTimestamp) {
 					info.latestTimestamp = timestamp;
-					info.latestTimestampFile = filePath.string();
+					info.latestTimestampFile = Util::PathHelpers::ToUtf8(filePath);
 				}
 			} catch (const std::filesystem::filesystem_error& e) {
-				logger::warn("Error getting timestamp for {}: {}", filePath.string(), e.what());
+				logger::warn("Error getting timestamp for {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
 			}
 		};
 		std::filesystem::path deployedIniPath = Util::PathHelpers::GetFeatureIniPath(featureName);
@@ -217,28 +217,28 @@ namespace FeatureIssues
 		// Check for deployed INI file
 		if (std::filesystem::exists(deployedIniPath)) {
 			info.hasINI = true;
-			info.iniPath = deployedIniPath.string();
+			info.iniPath = Util::PathHelpers::ToUtf8(deployedIniPath);
 			updateTimestamp(deployedIniPath);
 		}
 
 		// Check for deployed shader directory and HLSL files
 		if (std::filesystem::exists(deployedShaderDir)) {
 			info.hasDeployedFolder = true;
-			info.deployedFolderPath = deployedShaderDir.string();
+			info.deployedFolderPath = Util::PathHelpers::ToUtf8(deployedShaderDir);
 			updateTimestamp(deployedShaderDir);
 
 			// Scan for HLSL files in deployed location
 			try {
 				for (const auto& hlslEntry : std::filesystem::recursive_directory_iterator(deployedShaderDir)) {
 					if (hlslEntry.is_regular_file()) {
-						std::string ext = hlslEntry.path().extension().string();
+						const auto ext = hlslEntry.path().extension();
 						if (ext == ".hlsl" || ext == ".hlsli") {
-							info.hlslFiles.push_back(hlslEntry.path().string());
+							info.hlslFiles.push_back(Util::PathHelpers::ToUtf8(hlslEntry.path()));
 							updateTimestamp(hlslEntry.path());
 						}
 					}
 				}
-			} catch (const std::filesystem::filesystem_error& e) {
+			} catch (const std::exception& e) {
 				logger::warn("Error scanning deployed shader directory {}: {}", deployedShaderDir.string(), e.what());
 			}
 		}
@@ -376,7 +376,7 @@ namespace FeatureIssues
 
 		// Delete INI file
 		if (issue.fileInfo.hasINI) {
-			auto result = Util::FileHelpers::SafeDelete(issue.fileInfo.iniPath, "INI file");
+			auto result = Util::FileHelpers::SafeDelete(Util::PathHelpers::FromUtf8(issue.fileInfo.iniPath), "INI file");
 			if (result.success) {
 				deletedFiles.push_back(result.deletedDescription);
 			} else {
@@ -387,7 +387,7 @@ namespace FeatureIssues
 
 		// Delete deployed shader directory
 		if (issue.fileInfo.hasDeployedFolder) {
-			auto result = Util::FileHelpers::SafeDelete(issue.fileInfo.deployedFolderPath, "Shader directory");
+			auto result = Util::FileHelpers::SafeDelete(Util::PathHelpers::FromUtf8(issue.fileInfo.deployedFolderPath), "Shader directory");
 			if (result.success) {
 				deletedFiles.push_back(result.deletedDescription);
 			} else {
@@ -548,16 +548,15 @@ namespace FeatureIssues
 		ImGui::TableNextColumn();
 		if (BrowserUI::BeginCard("##CleanupActions", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AutoResizeY)) {
 			const ImVec2 buttonSize(ImGui::GetContentRegionAvail().x, 0.0f);
-			const auto openPath = [](const std::filesystem::path& path) { ShellExecuteA(NULL, "open", path.string().c_str(), NULL, NULL, SW_SHOWNORMAL); };
 			if (Util::LabeledButton("##OpenFeatures", Icons::TI(MenuIcons::kFolder), featuresLabel, buttonSize))
-				openPath(Util::PathHelpers::GetFeaturesRealPath());
+				Util::FileHelpers::OpenWithShell(Util::PathHelpers::GetFeaturesRealPath());
 			Util::HoverTip(T("menu.issues.open_features_folder_tooltip", "Opens the Features folder containing INI files for manual review."));
 			if (Util::LabeledButton("##OpenShaders", Icons::TI(MenuIcons::kFolder), shadersLabel, buttonSize))
-				openPath(Util::PathHelpers::GetShadersRealPath());
+				Util::FileHelpers::OpenWithShell(Util::PathHelpers::GetShadersRealPath());
 			Util::HoverTip(T("menu.issues.open_shaders_tooltip", "Opens the main Shaders directory to view individual feature shader folders."));
 			if (!logPath.empty()) {
 				if (Util::LabeledButton("##OpenLogs", Icons::TI(MenuIcons::kLogs), logsLabel, buttonSize))
-					openPath(logPath);
+					Util::FileHelpers::OpenWithShell(logPath);
 				Util::HoverTip(T("menu.issues.open_logs_tooltip", "Opens the OpenShaders.log file for manual review."));
 			}
 			if (Util::LabeledButton("##ClearIssues", Icons::TI(ICON_TI_TRASH), clearLabel, buttonSize))
@@ -985,7 +984,13 @@ namespace FeatureIssues
 		try {
 			for (const auto& entry : std::filesystem::directory_iterator(featuresPath)) {
 				if (entry.is_regular_file() && entry.path().extension() == ".ini") {
-					std::string featureName = entry.path().stem().string();
+					std::string featureName;
+					try {
+						featureName = entry.path().stem().string();
+					} catch (const std::exception&) {
+						logger::warn("Ignoring {}: its name is outside the system code page", Util::PathHelpers::ToUtf8(entry.path()));
+						continue;
+					}
 
 					// Skip if this feature is in the active list (it will be processed normally)
 					if (activeFeatureNames.find(featureName) != activeFeatureNames.end()) {
