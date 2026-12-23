@@ -45,41 +45,116 @@ TEST_CASE("Detached water cache tasks report each outcome once", "[water][cache]
 	CHECK(reason == expected);
 }
 
-TEST_CASE("Worldspace workers share source access but keep their own readers", "[water][cache]")
+TEST_CASE("Worldspace workers serialize native reads across plugins", "[water][cache]")
 {
+	std::atomic_flag busy{};
+	std::atomic_bool overlap{};
 	struct Source
 	{
-		std::atomic_uint calls{};
-		std::atomic_flag busy{};
-		std::atomic_bool overlap{};
+		std::atomic_flag& busy;
+		std::atomic_bool& overlap;
+		unsigned calls{};
 
-		Source* Duplicate()
+		void Begin()
 		{
 			if (busy.test_and_set())
 				overlap = true;
-			++calls;
 			std::this_thread::yield();
+		}
+
+		Source* Duplicate()
+		{
+			Begin();
+			++calls;
 			busy.clear();
-			static thread_local Source reader;
+			thread_local Source reader{ busy, overlap };
 			return &reader;
 		}
+
+		bool SeekCell(int*, int, int)
+		{
+			Begin();
+			return true;
+		}
+		bool SeekLandscapeForCurrentCell() { return true; }
 	};
-	Source unused, shared;
-	const std::array sources{ &unused, &shared };
+	Source first{ busy, overlap }, second{ busy, overlap };
 	std::barrier start(2);
 	std::atomic_bool valid{ true };
-	const auto read = [&] {
+	const auto read = [&](Source* source) {
+		int world{};
+		const std::array sources{ source };
 		WaterCacheBuild::FileReaders files(&sources);
-		start.arrive_and_wait();
-		auto* reader = files[1];
-		if (!reader || reader == &shared || files[1] != reader)
-			valid = false;
+		const auto readWater = [&](Source* reader) {
+			if (reader == source)
+				valid = false;
+		};
+		for (int x = 0; x < 100; ++x) {
+			start.arrive_and_wait();
+			if (!files.ReadCell(&world, x, 0, readWater, [&](Source*) { busy.clear(); }))
+				valid = false;
+		}
 	};
-	std::jthread worker(read);
-	read();
+	std::jthread worker(read, &first);
+	read(&second);
 	worker.join();
 	CHECK(valid.load());
-	CHECK_FALSE(shared.overlap.load());
-	CHECK(shared.calls.load() == 2);
-	CHECK(unused.calls.load() == 0);
+	CHECK_FALSE(overlap.load());
+	CHECK(first.calls == 1);
+	CHECK(second.calls == 1);
+}
+
+TEST_CASE("Water overrides and landscapes follow reverse load order", "[water][cache]")
+{
+	struct Source
+	{
+		bool cell, land;
+		int opens{}, seeks{};
+
+		Source* Duplicate()
+		{
+			++opens;
+			return this;
+		}
+		bool SeekCell(int*, int, int)
+		{
+			++seeks;
+			return cell;
+		}
+		bool SeekLandscapeForCurrentCell() { return land; }
+	};
+	Source unused{ true, true }, base{ true, true }, patch{ true, false }, missing{ false, false };
+	const std::array sources{ &unused, &base, &patch, &missing };
+	WaterCacheBuild::FileReaders files(&sources);
+	int world{};
+	Source* water{};
+	Source* land{};
+	const auto read = [&] {
+		return files.ReadCell(&world, 0, 0, [&](Source* file) { water = file; }, [&](Source* file) { land = file; });
+	};
+	SECTION("An override inherits the original landscape")
+	{
+		CHECK(read());
+		CHECK(water == &patch);
+		CHECK(land == &base);
+		CHECK(base.seeks == 1);
+		CHECK(unused.opens == 0);
+	}
+	SECTION("An override includes its own landscape")
+	{
+		patch.land = true;
+		CHECK(read());
+		CHECK(water == &patch);
+		CHECK(land == &patch);
+		CHECK(base.opens == 0);
+	}
+	SECTION("No landscape is available")
+	{
+		base.land = unused.land = false;
+		CHECK_FALSE(read());
+		CHECK(water == &patch);
+		CHECK_FALSE(land);
+	}
+	CHECK(patch.seeks == 1);
+	CHECK(missing.seeks == 1);
 }

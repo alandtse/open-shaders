@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <mutex>
 #include <vector>
@@ -32,25 +32,37 @@ namespace WaterCacheBuild
 		explicit FileReaders(const FileArray* files) :
 			sources(files), readers(files ? files->size() : 0) {}
 
-		/** Number of sources in load order, including unopened files. */
-		[[nodiscard]] std::size_t size() const noexcept { return readers.size(); }
-
-		/** Opens a source on first use, leaving subsequent cell seeks independent. */
-		typename FileArray::value_type operator[](std::size_t index)
+		/** Reads the winning cell and its first available landscape in reverse load order. */
+		template <class World, class ReadWater, class ReadLand>
+		bool ReadCell(World* worldSpace, std::int32_t x, std::int32_t y, ReadWater&& readWater, ReadLand&& readLand)
 		{
-			auto& reader = readers[index];
-			if (!reader) {
-				if (auto* source = sources->data()[index]) {
-					// Duplicate inserts into the source file's shared thread map without locking.
-					std::scoped_lock lock(duplicateMutex);
-					reader = source->Duplicate();
+			// Duplicate updates the source's thread map and shares Skyrim's last record type with all seeks.
+			std::scoped_lock lock(readerMutex);
+			bool foundWaterData = false;
+			// Search through the files in reverse load order to find the cell and read the water height and waterForm FormID
+			for (auto fileIndex = readers.size(); fileIndex > 0; --fileIndex) {
+				auto& file = readers[fileIndex - 1];
+				if (!file) {
+					if (auto* source = sources->data()[fileIndex - 1])
+						file = source->Duplicate();
+				}
+				if (!file || !file->SeekCell(worldSpace, x, y))
+					continue;
+
+				if (!foundWaterData) {
+					readWater(file);
+					foundWaterData = true;
+				}
+				if (file->SeekLandscapeForCurrentCell()) {
+					readLand(file);
+					return true;
 				}
 			}
-			return reader;
+			return false;
 		}
 
 	private:
-		inline static std::mutex duplicateMutex;
+		inline static std::mutex readerMutex;
 		const FileArray* sources;
 		std::vector<typename FileArray::value_type> readers;
 	};

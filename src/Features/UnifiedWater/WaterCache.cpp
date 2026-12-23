@@ -798,33 +798,16 @@ bool WaterCache::TryGetCellData(RE::TESWorldSpace* worldSpace, WaterCacheBuild::
 	outWaterHeight = FLT_MAX;
 	outLandHeight = FLT_MAX;
 
-	auto fileIndex = files.size();
-	bool foundWaterData = false;
-	bool foundLandData = false;
-
-	// Search through the files in reverse load order to find the cell and read the water height and waterForm FormID
-	for (; fileIndex > 0; --fileIndex) {
-		auto* file = files[fileIndex - 1];
-		if (file && file->SeekCell(worldSpace, x, y)) {
+	const bool foundLandData = files.ReadCell(
+		worldSpace, x, y,
+		[&](RE::TESFile* file) {
 			ReadWaterData(file, outWaterHeight, outFormID);
 			if (resolveFormID && outFormID)
 				outFormID = file->GetRuntimeFormID(outFormID);
-			foundWaterData = true;
-			break;
-		}
-	}
+		},
+		[&](RE::TESFile* file) { ReadMinLandHeightData(file, outLandHeight); });
 
-	// Continue searching from the previous file to find the original record for the cell, this always has the landscape data - extract land height
-	for (; fileIndex > 0; --fileIndex) {
-		auto* file = files[fileIndex - 1];
-		if (file && file->SeekCell(worldSpace, x, y) && file->SeekLandscapeForCurrentCell()) {
-			ReadMinLandHeightData(file, outLandHeight);
-			foundLandData = true;
-			break;
-		}
-	}
-
-	if (!foundWaterData || !foundLandData) {
+	if (!foundLandData) {
 		outFormID = 0;
 		outWaterHeight = FLT_MIN;
 		outLandHeight = 0;
@@ -836,7 +819,7 @@ bool WaterCache::TryGetCellData(RE::TESWorldSpace* worldSpace, WaterCacheBuild::
 	if (outLandHeight == FLT_MAX)
 		outLandHeight = worldSpace->defaultLandHeight;
 
-	return foundWaterData && foundLandData;
+	return true;
 }
 
 void WaterCache::ReadWaterData(RE::TESFile* file, float& waterHeight, RE::FormID& formID)
