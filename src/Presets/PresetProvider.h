@@ -27,7 +27,7 @@ public:
 	/** @brief Returns the upstream manifest type associated with this payload. */
 	virtual std::string_view GetManifestType() const { return {}; }
 	/** @brief Prepares legacy imports before catalog discovery. */
-	virtual void PrepareDiscovery() {}
+	virtual void PrepareDiscovery(nlohmann::json&) {}
 	/** @brief Resolves a valid payload beneath a pack, or an empty path when absent. */
 	virtual std::filesystem::path ResolvePayloadRoot(const std::filesystem::path&, const nlohmann::json&) const { return {}; }
 	/** @brief Discovers standalone or legacy payloads outside the portable pack library. */

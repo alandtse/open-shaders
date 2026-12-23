@@ -706,7 +706,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 	const auto previousFormRoots = catalog.GetActiveFormPackRoots();
 	const bool reloadFormEdits = a_configMode == ConfigMode::USER && (!restoring || FormEditSources::CanChangePacks());
 	auto* overrideManager = SettingsOverrideManager::GetSingleton();
-	const json previousCatalog{ { UnifiedPresetCatalog::kUserSettingsKey, catalog.SerializeActiveState() } };
+	json previousCatalog{ { UnifiedPresetCatalog::kUserSettingsKey, catalog.SerializeActiveState() } };
 	const auto previousFeatureBases = featureSettingsBases;
 	const auto previousUserEdits = userFeatureEdits;
 	const auto previousBootPreferences = userBootPreferences;
@@ -767,6 +767,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 	}
 	settings = defaultSettingsBaseline;
 	json userSettings = json::object();
+	bool importingUserSettings = false;
 	if (a_configMode == ConfigMode::USER) {
 		std::ifstream userFile(userConfigFilePath);
 		if (userFile.is_open()) {
@@ -778,6 +779,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 				} else {
 					userSettings = std::move(parsed);
 					userFile.close();
+					importingUserSettings = !userSettings.contains(UserSettingsUpdates::kRevisionKey);
 					UpdateUserSettings(userConfigFilePath, userSettings, defaultSettingsBaseline["Disable at Boot"]);
 				}
 			} catch (const json::exception& e) {
@@ -793,6 +795,10 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 		CaptureSavedSettingsFields(userSettings);
 	if (a_configMode == ConfigMode::USER)
 		userSettings["Presets"] = PresetPreferences::Restore(userSettings.value("Presets", json::object()));
+	// Saves after a rolled-back load would otherwise drop the mark that lets the next one resume the import.
+	const auto importMark = json::json_pointer{} / UnifiedPresetCatalog::kUserSettingsKey / PresetState::kBaseSettingsCustomizationsKey / PresetState::kImportingKey;
+	if (userSettings.contains(importMark))
+		previousCatalog[importMark] = true;
 	Feature::MigrateConfigSettings(userSettings);
 	if (const auto boot = userSettings.find("Disable at Boot"); boot != userSettings.end())
 		*boot = PresetState::NormalizeBootPreferences(*boot, defaultSettingsBaseline["Disable at Boot"],
@@ -830,7 +836,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 		const auto previousState = presetState.value(PresetState::kBaseSettingsCustomizationsKey, json::object());
 		auto owned = baselineMasks;
 		const auto sources = baselines->BuildCustomizationSources(previousState, &owned);
-		const auto reconciled = BaseSettingsCustomization::Reconcile(previousState, sources, owned);
+		const auto reconciled = BaseSettingsCustomization::Reconcile(previousState, sources, owned, importingUserSettings);
 		baseSettingsInvalidations = reconciled.removed;
 		Util::Settings::RestoreSettings(userSettings, json::object(), reconciled.removed);
 		catalog.SetBaseSettingsCustomizations(reconciled.state);
@@ -2060,7 +2066,8 @@ bool State::SaveFeaturePreference(const json& patch, bool trackInSnapshot)
 		presetState[PresetState::kBaseSettingsCustomizationsKey] = BaseSettingsCustomization::SaveEdits(
 			presetState.value(PresetState::kBaseSettingsCustomizationsKey, json::object()), patch,
 			SettingsOverrideManager::GetSingleton()->GetAppliedSettings(), featureSettingsBases);
-		settings = BaseSettingsCustomization::UserLayer(std::move(settings), presetState.at(PresetState::kBaseSettingsCustomizationsKey));
+		const auto& custom = presetState.at(PresetState::kBaseSettingsCustomizationsKey);
+		Util::Settings::RestoreSettings(settings, custom.at("edits"), Util::Settings::SelectSettings(patch, custom.value("active", json::object())));
 		settings[UnifiedPresetCatalog::kUserSettingsKey] = std::move(presetState);
 		std::filesystem::create_directories(Util::PathHelpers::GetCommunityShaderPath());
 
