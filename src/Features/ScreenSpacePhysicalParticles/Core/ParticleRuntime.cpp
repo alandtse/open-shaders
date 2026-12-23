@@ -10,7 +10,6 @@
 #include "Features/ScreenSpacePhysicalParticles/RadialDepthCubemap.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/WaterRipples.h"
-#include "Features/TerrainBlending.h"
 #include "Features/UnifiedWater.h"
 #include "Globals.h"
 #include "GpuPass.h"
@@ -3224,17 +3223,6 @@ namespace ScreenSpacePhysicalParticles::Core
 	void ParticleRuntime::DrawDeferred()
 	{
 		PrepareAndDrawRenderers(ParticleRenderStage::kDeferred);
-		SyncSceneDepth();
-	}
-
-	void ParticleRuntime::SyncSceneDepth()
-	{
-		auto& terrain = globals::features::terrainBlending;
-		// Without Terrain Blending, Deferred copies the written depth itself.
-		if (!std::exchange(sceneDepthWritten, false) || !terrain.loaded || !terrain.settings.Enabled)
-			return;
-		CS_GPU_PASS("SSPP::Rendering::SceneDepthSync");
-		terrain.MergeSceneDepthIntoBlend();
 	}
 
 	void ParticleRuntime::DrawPostComposite()
@@ -3258,10 +3246,6 @@ namespace ScreenSpacePhysicalParticles::Core
 	void ParticleRuntime::PrepareAndDrawRenderers(ParticleRenderStage a_stage)
 	{
 		if (!ready || !renderDrawArgs || !renderPreparationArgs || !renderIndexSRV)
-			return;
-		const bool writesSceneDepth = a_stage == ParticleRenderStage::kDeferred;
-		auto& terrain = globals::features::terrainBlending;
-		if (writesSceneDepth && terrain.loaded && terrain.settings.Enabled && !terrain.GetMergeDepthShader())
 			return;
 		auto* context = globals::d3d::context;
 		ID3D11Buffer* perFrame = cameraFrameSnapshot.get();
@@ -3351,7 +3335,6 @@ namespace ScreenSpacePhysicalParticles::Core
 						context->PSSetConstantBuffers(13, 1, &stereo);
 					}
 					invocation.renderer->Draw(renderContext);
-					sceneDepthWritten |= writesSceneDepth;
 				}
 			}
 			ID3D11ShaderResourceView* nullSRVs[6]{};

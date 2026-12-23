@@ -855,8 +855,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		void PrepareRibbons();
 		void BuildRenderArguments(const FrameConstants& a_constants);
 		void PrepareAndDrawRenderers(ParticleRenderStage a_stage);
-		/// Folds depth written by this frame's G-buffer particles into Terrain Blending's scene depth.
-		void SyncSceneDepth();
 		void DrawBuiltinDebug(const ParticleRenderContext& a_context);
 		void QueueDiagnosticsReadback();
 		void ReadDiagnostics(const D3D11_MAPPED_SUBRESOURCE& a_mapped, const DiagnosticsReadbackMeta& a_meta);
@@ -886,7 +884,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::uint64_t frameCounter{};
 		double simulatedSeconds{};
 		bool postCompositePending{};
-		bool sceneDepthWritten{};
 		bool postWorldPending{};
 		bool ready{};
 		bool configurationDirty{ true };
