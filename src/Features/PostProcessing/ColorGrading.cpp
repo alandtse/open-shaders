@@ -1763,26 +1763,22 @@ void ColorGrading::OutputTextures(const Texture2D& colorOutput)
 	auto device = globals::d3d::device;
 	auto context = globals::d3d::context;
 
-	DirectX::ScratchImage lutImage;
-	DirectX::ScratchImage colorImage;
+	const std::filesystem::path savePath = outputPath;
+	std::error_code ec;
+	std::filesystem::create_directories(savePath, ec);
 
-	if (texLUT->resource) {
-		DirectX::CaptureTexture(device, context, texLUT->resource.get(), lutImage);
-	}
+	const auto save = [&](ID3D11Resource* texture, const char* fileName) {
+		DirectX::ScratchImage image;
+		auto hr = DirectX::CaptureTexture(device, context, texture, image);
+		if (SUCCEEDED(hr))
+			hr = DirectX::SaveToDDSFile(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::DDS_FLAGS_NONE, (savePath / fileName).c_str());
+		if (FAILED(hr))
+			logger::error("[Color Grading] Could not save {} to {}: 0x{:08X}", fileName, outputPath, static_cast<uint32_t>(hr));
+	};
 
-	DirectX::CaptureTexture(device, context, colorOutput.resource.get(), colorImage);
-
-	if (std::filesystem::create_directories(outputPath)) {
-		logger::info("Missing pp directory created: {}", outputPath);
-	}
-
-	std::filesystem::path savePath = outputPath;
-
-	std::filesystem::path lutPath = savePath / "PP_ColorGrading_BakedLUT.dds";
-	std::filesystem::path colorPath = savePath / "PP_ColorGrading_ColorOutput.dds";
-
-	DX::ThrowIfFailed(SaveToDDSFile(lutImage.GetImages(), lutImage.GetImageCount(), lutImage.GetMetadata(), DirectX::DDS_FLAGS::DDS_FLAGS_NONE, lutPath.c_str()));
-	DX::ThrowIfFailed(SaveToDDSFile(colorImage.GetImages(), colorImage.GetImageCount(), colorImage.GetMetadata(), DirectX::DDS_FLAGS::DDS_FLAGS_NONE, colorPath.c_str()));
+	if (texLUT->resource)
+		save(texLUT->resource.get(), "PP_ColorGrading_BakedLUT.dds");
+	save(colorOutput.resource.get(), "PP_ColorGrading_ColorOutput.dds");
 }
 
 void ColorGrading::RefreshDiscoveredLuts()
