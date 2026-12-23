@@ -1877,10 +1877,6 @@ void State::LoadFromJson(nlohmann::json& settings)
 
 void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 {
-	// A running test swaps the live settings, so put the user's own back before saving them.
-	if (a_configMode == ConfigMode::USER)
-		ABTestingManager::GetSingleton()->Stop();
-
 	std::string configPath = GetConfigPath(a_configMode);
 
 	try {
@@ -1914,6 +1910,9 @@ void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 	json userBaseSettings;
 	auto* overrideManager = SettingsOverrideManager::GetSingleton();
 	try {
+		// A running test swaps the live settings, so put the user's own back before saving them.
+		if (a_configMode == ConfigMode::USER)
+			ABTestingManager::GetSingleton()->Stop();
 		SaveToJson(settings);
 		if (a_configMode == ConfigMode::USER) {
 			userBaseSettings = settings;

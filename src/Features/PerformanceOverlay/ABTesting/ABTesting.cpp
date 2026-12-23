@@ -176,12 +176,8 @@ void ABTestingManager::Stop()
 		return;
 	nlohmann::json live = nlohmann::json::object();
 	globals::state->SaveToJson(live);
-	if (!queueActive && usingTestConfig) {
-		testConfigSnapshot = std::move(live);
-	} else {
-		const auto edits = Util::Settings::BuildSettingsDelta(live, usingTestConfig ? testConfigSnapshot : userConfigSnapshot);
-		Util::Settings::MergeSettings(queueActive ? queueOriginal : testConfigSnapshot, edits);
-	}
+	const auto shown = usingTestConfig ? testConfigSnapshot : userConfigSnapshot;
+	Util::Settings::ApplyEdits(queueActive ? queueOriginal : testConfigSnapshot, shown, live);
 	if (queueActive)
 		EndComparisons(false);
 	else

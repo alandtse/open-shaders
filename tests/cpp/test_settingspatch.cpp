@@ -922,3 +922,19 @@ TEST_CASE("CollectUnknownSettingKeys reports nesting under a known scalar field"
 	REQUIRE(unknown == std::vector<std::string>{ "A (wrong type)" });
 	REQUIRE(known == originalKnown);
 }
+
+TEST_CASE("Edits to one settings snapshot repeat on another", "[settingspatch]")
+{
+	const json shown{ { "Feature", { { "Strength", 1000.0 }, { "Size", 3 } } }, { "Favorites", { { "Wind", true }, { "Skin", true } } } };
+	json original{ { "Feature", { { "Strength", 1000.0 }, { "Size", 8 } } }, { "Favorites", { { "Wind", true }, { "Skin", true } } } };
+	const auto untouched = original;
+	Util::Settings::ApplyEdits(original, shown, shown);
+	CHECK(original == untouched);
+
+	auto edited = shown;
+	edited["Feature"]["Strength"] = 1000.001;
+	edited["Feature"]["Added"] = true;
+	edited["Favorites"].erase("Skin");
+	Util::Settings::ApplyEdits(original, shown, edited);
+	CHECK(original == json{ { "Feature", { { "Strength", 1000.001 }, { "Size", 8 }, { "Added", true } } }, { "Favorites", { { "Wind", true } } } });
+}
