@@ -1900,9 +1900,11 @@ void EditorWindow::ShowSettingsWindow()
 			ImGui::Separator();
 			ImGui::TextUnformatted(T(TKEY("session_history"), "Session & History"));
 
-			ImGui::SliderInt(T(TKEY("max_recent_widgets"), "Max recent widgets"), &settings.maxRecentWidgets, 5, 20);
-			if (ImGui::IsItemDeactivatedAfterEdit())
+			ImGui::SliderInt(T(TKEY("max_recent_widgets"), "Max recent widgets"), &settings.maxRecentWidgets, 5, 20, "%d", ImGuiSliderFlags_AlwaysClamp);
+			if (ImGui::IsItemDeactivatedAfterEdit()) {
+				TrimRecent();
 				Save();
+			}
 			Util::AddTooltip(T(TKEY("max_recent_widgets_tooltip"), "Maximum number of recent widgets to remember"));
 
 			if (Util::ButtonWithFlash(T(TKEY("clear_recent_history"), "Clear Recent History"))) {
@@ -2980,12 +2982,16 @@ void EditorWindow::AddToRecent(const std::string& widgetId, const std::string& c
 	// Add to front
 	categoryRecent.insert(categoryRecent.begin(), widgetId);
 
-	// Limit size
-	if (categoryRecent.size() > static_cast<size_t>(settings.maxRecentWidgets)) {
-		categoryRecent.resize(settings.maxRecentWidgets);
-	}
-
+	TrimRecent();
 	Save();
+}
+
+void EditorWindow::TrimRecent()
+{
+	for (auto& [category, recent] : settings.recentWidgets) {
+		if (recent.size() > static_cast<size_t>(settings.maxRecentWidgets))
+			recent.resize(settings.maxRecentWidgets);
+	}
 }
 
 void EditorWindow::ToggleFavorite(const std::string& widgetId)
