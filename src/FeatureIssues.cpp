@@ -205,10 +205,10 @@ namespace FeatureIssues
 				auto timestamp = std::filesystem::last_write_time(filePath);
 				if (timestamp > info.latestTimestamp) {
 					info.latestTimestamp = timestamp;
-					info.latestTimestampFile = filePath.string();
+					info.latestTimestampFile = Util::PathHelpers::ToUtf8(filePath);
 				}
 			} catch (const std::filesystem::filesystem_error& e) {
-				logger::warn("Error getting timestamp for {}: {}", filePath.string(), e.what());
+				logger::warn("Error getting timestamp for {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
 			}
 		};
 		std::filesystem::path deployedIniPath = Util::PathHelpers::GetFeatureIniPath(featureName);
@@ -231,9 +231,9 @@ namespace FeatureIssues
 			try {
 				for (const auto& hlslEntry : std::filesystem::recursive_directory_iterator(deployedShaderDir)) {
 					if (hlslEntry.is_regular_file()) {
-						std::string ext = hlslEntry.path().extension().string();
+						const auto ext = hlslEntry.path().extension();
 						if (ext == ".hlsl" || ext == ".hlsli") {
-							info.hlslFiles.push_back(hlslEntry.path().string());
+							info.hlslFiles.push_back(Util::PathHelpers::ToUtf8(hlslEntry.path()));
 							updateTimestamp(hlslEntry.path());
 						}
 					}
