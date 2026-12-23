@@ -2546,30 +2546,30 @@ bool LightEditor::MatchesLPFilters(const nlohmann::ordered_json& lightEntry, RE:
 	if (!refr)
 		return true;
 
-	auto matchesEntry = [&](const std::string& entry) -> bool {
-		if (entry.find('~') != std::string::npos || HasHexPrefix(entry)) {
-			const RE::FormID resolvedId = ResolveFormEntry(entry);
-			return resolvedId != 0 && resolvedId == refr->GetFormID();
-		}
-		if (auto* cell = refr->GetParentCell())
-			if (entry == cell->GetFormEditorID())
-				return true;
-		if (auto* worldspace = refr->GetWorldspace()) {
-			auto wsEdid = clib_util::editorID::get_editorID(worldspace);
-			if (entry == wsEdid)
-				return true;
-		}
-		return false;
-	};
+	// The forms Light Placer checks its filters against.
+	std::set<RE::FormID> filterIds{ refr->GetFormID() };
+	const auto addForm = [&](const RE::TESForm* form) { return form && filterIds.insert(form->GetFormID()).second; };
+	addForm(refr->GetObjectReference());
+	if (addForm(refr->GetParentCell())) {
+		addForm(refr->GetWorldspace());
+		const auto* location = refr->GetCurrentLocation();
+		while (addForm(location))
+			location = location->parentLoc;
+	}
 
 	auto anyMatches = [&](const nlohmann::ordered_json& list) {
-		for (const auto& item : list)
-			if (item.is_string() && matchesEntry(item.get<std::string>()))
-				return true;
-		return false;
+		return std::ranges::any_of(list, [&](const auto& item) {
+			if (!item.is_string())
+				return false;
+			const auto entry = item.template get<std::string>();
+			if (entry.find('~') != std::string::npos || HasHexPrefix(entry))
+				return filterIds.contains(ResolveFormEntry(entry));
+			const auto* form = RE::TESForm::LookupByEditorID(entry);
+			return form && filterIds.contains(form->GetFormID());
+		});
 	};
 
-	if (auto* wl = GetArrayMember(lightEntry, "whiteList"); wl && !anyMatches(*wl))
+	if (auto* wl = GetArrayMember(lightEntry, "whiteList"); wl && !wl->empty() && !anyMatches(*wl))
 		return false;
 	if (auto* bl = GetArrayMember(lightEntry, "blackList"); bl && anyMatches(*bl))
 		return false;
