@@ -11,6 +11,7 @@
 #include "ReferencePlacement.h"
 #include "ScenePrepMath.h"
 #include "SpatialGrid.h"
+#include "TilePreparationPolicy.h"
 
 #include <atomic>
 #include <cstdint>
@@ -347,13 +348,12 @@ private:
 	{
 		uint32_t scope = 0;
 		int64_t deadline = 0;
-		uint64_t cpuHeadroom = 0, gpuHeadroom = 0;
-		bool cpuBlocked = false, gpuBlocked = false;
+		DX12::ConsolidationHeadroom cpu, gpu;
 	};
 	ConsolidationRetry liveConsolidationRetry, loadingConsolidationRetry;
 	/** @brief Publishes a consolidation status message when not loading. */
 	void ReportConsolidation(bool loading, std::string status);
-	/** @brief Records a deferred consolidation retry with current memory headroom. */
+	/** @brief Records a deferred consolidation retry and the memory that blocked it. */
 	void DeferConsolidation(ConsolidationRetry& retry, bool loading, bool cpuBlocked, bool gpuBlocked, std::string reason);
 	/** @brief Publishes completed preparation results for the current pump. */
 	void PumpCompletedPreparations(DX12::ResourceGrid& target, const std::shared_ptr<DX12::TaskScheduler>& scheduler,

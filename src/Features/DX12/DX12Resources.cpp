@@ -3,7 +3,6 @@
 #include "RE/S/ScriptEventSourceHolder.h"
 #include "SceneCapturePolicy.h"
 #include "SystemMemoryBudget.h"
-#include "TilePreparationPolicy.h"
 
 #include "AlphaBakeWorker.h"
 #include "DX12Control.h"
@@ -1582,10 +1581,8 @@ void DX12Resources::ReportConsolidation(bool loading, std::string status)
 
 void DX12Resources::DeferConsolidation(ConsolidationRetry& retry, bool loading, bool cpuBlocked, bool gpuBlocked, std::string reason)
 {
-	retry.cpuBlocked = cpuBlocked;
-	retry.gpuBlocked = gpuBlocked;
-	retry.cpuHeadroom = DX12::AvailablePreparationMemory();
-	retry.gpuHeadroom = QueryGeometryVideoBudget().effectiveBytes;
+	retry.cpu = { cpuBlocked };
+	retry.gpu = { gpuBlocked };
 	retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
 	ReportConsolidation(loading, std::move(reason));
 }
@@ -1679,11 +1676,10 @@ DX12Resources::CaptureSelection DX12Resources::SelectCaptureRequest(DX12::Resour
 	                    inFlight.empty() && cell && cell->IsAttached();
 	if (requestWhole && attemptScope == scope) {
 		requestWhole = !retry.deadline || !Util::QpcDeadlinePending(Util::GetQpcTicks(), retry.deadline);
-		if (requestWhole && (retry.cpuBlocked || retry.gpuBlocked)) {
-			const auto cpu = DX12::AvailablePreparationMemory();
-			const auto gpu = QueryGeometryVideoBudget().effectiveBytes;
-			requestWhole = (!retry.cpuBlocked || DX12::ConsolidationHeadroomImproved(cpu, retry.cpuHeadroom)) &&
-			               (!retry.gpuBlocked || DX12::ConsolidationHeadroomImproved(gpu, retry.gpuHeadroom));
+		if (requestWhole && (retry.cpu.blocked || retry.gpu.blocked)) {
+			const bool cpu = retry.cpu.Allows(DX12::AvailablePreparationMemory());
+			const bool gpu = retry.gpu.Allows(QueryGeometryVideoBudget().effectiveBytes);
+			requestWhole = cpu && gpu;
 			if (!requestWhole)
 				retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
 		}
@@ -2169,7 +2165,7 @@ void DX12Resources::PreShadowMaps()
 			grid->Clear();
 			consolidationAttemptScope = scope;
 			liveConsolidationRetry = { scope, Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs),
-				DX12::AvailablePreparationMemory(), QueryGeometryVideoBudget().effectiveBytes, false, true };
+				{}, { true } };
 			consolidationStatus.store(std::make_shared<const std::string>(T("feature.dx12.prep.status.dxgi_deferred_subdivided", "DXGI budget deferred; subdivided residency")), std::memory_order_release);
 			deferredWholeRevision = UINT64_MAX;
 		}
