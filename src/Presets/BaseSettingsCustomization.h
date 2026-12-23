@@ -15,6 +15,24 @@ namespace BaseSettingsCustomization
 			sources[path.to_string()][provider] = values;
 	}
 
+	/** @brief Keeps an unreadable supplier on record and, while it is enabled, the settings it owned. */
+	inline void KeepSupplier(json& sources, const json& previous, const std::string& provider, json* active)
+	{
+		const auto recorded = previous.value("sources", json::object());
+		json owned = json::object();
+		for (const auto& [path, providers] : recorded.items()) {
+			if (!providers.contains(provider))
+				continue;
+			sources[path][provider] = providers.at(provider);
+			owned[json::json_pointer(path)] = true;
+		}
+		if (active) {
+			owned = Util::Settings::SelectSettings(previous.value("active", json::object()), owned);
+			owned.update(*active, true);
+			*active = std::move(owned);
+		}
+	}
+
 	struct Reconciled
 	{
 		json state;

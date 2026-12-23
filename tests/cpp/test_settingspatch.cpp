@@ -135,6 +135,47 @@ TEST_CASE("Installed supplier changes clear affected customizations from both us
 	CHECK(changed.state.at("edits") == settings);
 }
 
+TEST_CASE("Customizations survive while a supplier cannot be read", "[settingspatch][base-customization]")
+{
+	const json readable{ { "Feature", { { "Strength", 1.0 } } } };
+	const json damaged{ { "Feature", { { "Strength", 2.0 } } }, { "Other", { { "Size", 3 } } } };
+	json recorded = json::object();
+	BaseSettingsCustomization::AddSource(recorded, "Readable", readable);
+	BaseSettingsCustomization::AddSource(recorded, "Damaged", damaged);
+	json sources = json::object();
+	BaseSettingsCustomization::AddSource(sources, "Readable", readable);
+	SECTION("Another supplier owns the shared setting")
+	{
+		auto state = BaseSettingsCustomization::Reconcile(json::object(), recorded, readable).state;
+		state["edits"] = json{ { "Feature", { { "Strength", 1.2 } } } };
+		CHECK(BaseSettingsCustomization::Reconcile(state, sources, readable).state.at("edits").empty());
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", nullptr);
+		CHECK(sources == recorded);
+		const auto kept = BaseSettingsCustomization::Reconcile(state, sources, readable);
+		CHECK(kept.removed.empty());
+		CHECK(kept.state == state);
+	}
+	SECTION("The damaged supplier is enabled and repaired later")
+	{
+		auto state = BaseSettingsCustomization::Reconcile(json::object(), recorded, damaged).state;
+		state["edits"] = json{ { "Other", { { "Size", 4 } } } };
+		auto active = readable;
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", &active);
+		CHECK(active == json{ { "Feature", { { "Strength", 1.0 } } }, { "Other", { { "Size", 3 } } } });
+		const auto kept = BaseSettingsCustomization::Reconcile(state, sources, active);
+		CHECK(kept.removed.empty());
+		CHECK(BaseSettingsCustomization::Reconcile(kept.state, recorded, damaged).state == state);
+	}
+	SECTION("Nothing is on record")
+	{
+		auto active = readable;
+		const auto before = sources;
+		BaseSettingsCustomization::KeepSupplier(sources, json::object(), "Damaged", &active);
+		CHECK(sources == before);
+		CHECK(active == readable);
+	}
+}
+
 TEST_CASE("Array customizations are atomic and resetting to preset removes a saved edit", "[settingspatch][base-customization]")
 {
 	const json active{ { "Feature", { { "Tint", { 1.0, 1.0, 1.0 } } } } };

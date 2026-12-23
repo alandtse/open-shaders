@@ -199,7 +199,7 @@ size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& fea
 	return appliedCount;
 }
 
-json BaselineManager::BuildCustomizationSources()
+json BaselineManager::BuildCustomizationSources(const json& previous, json* active)
 {
 	json sources = json::object();
 	const auto& catalog = UnifiedPresetCatalog::GetSingleton();
@@ -221,6 +221,7 @@ json BaselineManager::BuildCustomizationSources()
 		if (!pack.valid)
 			continue;
 		std::vector<BaselineFile> suppliers;
+		bool readable = true;
 		if (pack.source == UnifiedPresetCatalog::SourceKind::LegacyBaseline) {
 			for (const auto& legacy : SettingsOverrideManager::GetSingleton()->GetBaselinePacks())
 				if (legacy.id == pack.id)
@@ -231,15 +232,16 @@ json BaselineManager::BuildCustomizationSources()
 			for (const auto& root : roots) {
 				const auto directory = root / "Baseline";
 				std::error_code error;
-				if (!std::filesystem::exists(directory, error)) {
-					if (error)
-						throw std::runtime_error("Could not inspect installed Base Settings suppliers");
+				if (!std::filesystem::exists(directory, error) && !error)
 					continue;
-				}
 				std::vector<std::filesystem::path> paths;
-				for (const auto& entry : std::filesystem::directory_iterator(directory))
+				for (const auto& entry : std::filesystem::directory_iterator(directory, error))
 					if (entry.is_regular_file() && Feature::IsFeatureKnown(ParseBaselineFeatureName(entry.path())))
 						paths.push_back(entry.path());
+				if (error) {
+					logger::warn("Could not read Baseline directory {}: {}", Util::PathHelpers::ToUtf8(directory), error.message());
+					readable = false;
+				}
 				std::ranges::sort(paths);
 				for (const auto& path : paths) {
 					const auto relative = std::filesystem::path("Baseline") / path.filename();
@@ -247,8 +249,8 @@ json BaselineManager::BuildCustomizationSources()
 						continue;
 					auto file = LoadFile(path, pack.id);
 					if (!file)
-						throw std::runtime_error("Could not read installed Base Settings suppliers");
-					if (file->enabled)
+						readable = false;
+					else if (file->enabled)
 						suppliers.push_back(std::move(*file));
 				}
 			}
@@ -258,6 +260,8 @@ json BaselineManager::BuildCustomizationSources()
 			add(pack.id, file.featureName, file.values);
 		for (const auto& [name, disabled] : pack.disableAtBoot)
 			BaseSettingsCustomization::AddSource(sources, pack.id, json{ { "Disable at Boot", { { name, disabled } } } });
+		if (!readable)
+			BaseSettingsCustomization::KeepSupplier(sources, previous, pack.id, std::ranges::contains(catalog.GetBaselinePackIds(), pack.id) ? active : nullptr);
 	}
 	return sources;
 }
