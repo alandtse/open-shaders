@@ -234,7 +234,7 @@ public:
 	 */
 	void Disable();
 
-	/** @brief Ends a live test or a benchmark run at once and restores the settings it started from. */
+	/** @brief Ends a live test or a benchmark run at once and restores the settings it started from, plus any edits made since. */
 	void Stop();
 
 	/**

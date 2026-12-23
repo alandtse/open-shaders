@@ -27,6 +27,7 @@
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Features/PostProcessing.h"
 #include "Features/RainRefraction.h"
 #include "Features/RemoteControl/NvPerf.h"
@@ -1876,6 +1877,10 @@ void State::LoadFromJson(nlohmann::json& settings)
 
 void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 {
+	// A running test swaps the live settings, so put the user's own back before saving them.
+	if (a_configMode == ConfigMode::USER)
+		ABTestingManager::GetSingleton()->Stop();
+
 	std::string configPath = GetConfigPath(a_configMode);
 
 	try {

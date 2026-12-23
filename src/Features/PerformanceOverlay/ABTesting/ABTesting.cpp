@@ -8,6 +8,7 @@
 #include "SceneSettingsManager.h"
 #include "State.h"
 #include "Utils/SettingsCatalog.h"
+#include "Utils/SettingsPatch.h"
 #include "Utils/UI.h"
 
 #define I18N_KEY_PREFIX "feature.perf_overlay."
@@ -171,16 +172,20 @@ void ABTestingManager::Disable()
 
 void ABTestingManager::Stop()
 {
-	if (queueActive) {
-		EndComparisons(false);
+	if (!abTestingEnabled && !queueActive)
 		return;
+	nlohmann::json live = nlohmann::json::object();
+	globals::state->SaveToJson(live);
+	if (!queueActive && usingTestConfig) {
+		testConfigSnapshot = std::move(live);
+	} else {
+		const auto edits = Util::Settings::BuildSettingsDelta(live, usingTestConfig ? testConfigSnapshot : userConfigSnapshot);
+		Util::Settings::MergeSettings(queueActive ? queueOriginal : testConfigSnapshot, edits);
 	}
-	// The user's own variant is live here, so it also holds what was changed since the test began.
-	if (abTestingEnabled && usingTestConfig) {
-		testConfigSnapshot = nlohmann::json::object();
-		globals::state->SaveToJson(testConfigSnapshot);
-	}
-	Disable();
+	if (queueActive)
+		EndComparisons(false);
+	else
+		Disable();
 }
 
 void ABTestingManager::Update()
