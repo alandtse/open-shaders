@@ -87,7 +87,7 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 									return feature->UsesMainSettings() && feature->GetName() == key;
 								}))
 								continue;
-							ReportOverrideFailure(overrideInfo->modName, "", T("menu.presets.legacy_unsupported_global", "Only feature settings and Disable at Boot can be imported as Base Settings. Other global values remain in the original legacy file."));
+							ReportOverrideFailure(entry.path(), overrideInfo->modName, "", T("menu.presets.legacy_unsupported_global", "Only feature settings and Disable at Boot can be imported as Base Settings. Other global values remain in the original legacy file."));
 							break;
 						}
 					}
@@ -101,7 +101,7 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 					// LoadOverrideFile returned nullptr, parse filename to report error
 					auto [modName, featureName] = ParseOverrideFilename(Util::PathHelpers::ToUtf8(entry.path().filename()));
 					if (!modName.empty()) {
-						ReportOverrideFailure(modName, featureName, "File could not be loaded or parsed");
+						ReportOverrideFailure(entry.path(), modName, featureName, "File could not be loaded or parsed");
 					}
 				}
 			} catch (const std::exception& e) {
@@ -110,7 +110,7 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 				// Report to Feature Issues
 				auto [modName, featureName] = ParseOverrideFilename(Util::PathHelpers::ToUtf8(entry.path().filename()));
 				if (!modName.empty()) {
-					ReportOverrideFailure(modName, featureName, e.what());
+					ReportOverrideFailure(entry.path(), modName, featureName, e.what());
 				}
 				continue;
 			}
@@ -555,16 +555,11 @@ json SettingsOverrideManager::SanitizeJsonData(const json& jsonData)
 	}
 }
 
-void SettingsOverrideManager::ReportOverrideFailure(const std::string& modName, const std::string& featureName, const std::string& errorMessage)
+void SettingsOverrideManager::ReportOverrideFailure(const std::filesystem::path& filePath, const std::string& modName, const std::string& featureName, const std::string& errorMessage)
 {
 	// Create a feature file info for the override failure
 	FeatureIssues::FeatureFileInfo fileInfo;
 	fileInfo.featureName = featureName.empty() ? "Global" : featureName;
-
-	// Try to find the override file path for better error reporting
-	std::string filename = modName + "_" + (featureName.empty() ? "Global" : featureName) + ".json";
-	auto overridesDir = GetOverridesDirectory();
-	auto filePath = overridesDir / Util::PathHelpers::FromUtf8(filename);
 
 	if (std::filesystem::exists(filePath)) {
 		fileInfo.hasINI = true;  // Using hasINI to indicate file exists (even though it's JSON)
