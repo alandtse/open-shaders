@@ -229,11 +229,11 @@ void I18n::DiscoverLocales()
 	for (const auto& entry : std::filesystem::directory_iterator(translationsPath)) {
 		if (!entry.is_regular_file())
 			continue;
-		auto ext = Util::ToLowerAscii(entry.path().extension().string());
+		auto ext = Util::ToLowerAscii(Util::PathHelpers::ToUtf8(entry.path().extension()));
 		if (ext != ".json")
 			continue;
 
-		auto locale = entry.path().stem().string();
+		auto locale = Util::PathHelpers::ToUtf8(entry.path().stem());
 		std::string displayName = locale;  // default to code
 
 		// Try to read _meta.language for a friendly display name
