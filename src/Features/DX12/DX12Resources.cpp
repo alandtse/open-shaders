@@ -454,6 +454,18 @@ namespace DX12
 		const auto outcome = ClassifyTilePreparation(publication.validated &&
 														 (!publication.wholeCell || consolidate),
 			publication.enumerationComplete || consolidate, complete, hasContent);
+		if (KeepsPreviousContents(outcome, publication.memoryDeferred, active != current->requested.end())) {
+			const Tile none;
+			const auto& kept = existing ? *existing : none;
+			tile->shapes = kept.shapes;
+			tile->bytes = kept.bytes;
+			tile->lights = kept.lights;
+			tile->eligibleShapes = kept.eligibleShapes;
+			tile->alphaInputs = kept.alphaInputs;
+			tile->alphaCursor = kept.alphaCursor;
+			tile->alphaStats = kept.alphaStats;
+			tile->hasUnattachedCells |= kept.hasUnattachedCells;
+		}
 		tile->memoryDeferred = publication.memoryDeferred;
 		if (publication.memoryDeferred) {
 			tile->state = Tile::State::RetryWaiting;
@@ -467,17 +479,12 @@ namespace DX12
 			tile->state = Tile::State::Empty;
 		else if (outcome == TilePreparationOutcome::EmptyPartial)
 			tile->state = Tile::State::EmptyPartial;
-		else {
-			tile->shapes.clear();
-			tile->lights.clear();
-			tile->bytes = 0;
-			if (tile->preparationAttempts < kPreparationAttemptLimit) {
-				tile->state = Tile::State::RetryWaiting;
-				tile->retryAfterQpc = Util::QpcDeadlineAfterMs(
-					Util::GetQpcTicks(), Util::GetQpcFrequency(), tile->preparationAttempts == 1 ? kFirstRetryDelayMs : kSecondRetryDelayMs);
-			} else {
-				tile->state = Tile::State::Incomplete;
-			}
+		else if (tile->preparationAttempts < kPreparationAttemptLimit) {
+			tile->state = Tile::State::RetryWaiting;
+			tile->retryAfterQpc = Util::QpcDeadlineAfterMs(
+				Util::GetQpcTicks(), Util::GetQpcFrequency(), tile->preparationAttempts == 1 ? kFirstRetryDelayMs : kSecondRetryDelayMs);
+		} else {
+			tile->state = Tile::State::Incomplete;
 		}
 		if (current->wholeCell && !consolidate)
 			return false;
@@ -508,7 +515,7 @@ namespace DX12
 			next->resident.front() = std::move(tile);
 			next->geometryRevision = NextGeometryRevision();
 		} else if (active != current->requested.end()) {
-			if (!tile->shapes.empty() || (existing && !existing->shapes.empty()))
+			if (existing ? tile->shapes != existing->shapes : !tile->shapes.empty())
 				next->geometryRevision = NextGeometryRevision();
 			next->resident[std::distance(current->requested.begin(), active)] = std::move(tile);
 		} else {
