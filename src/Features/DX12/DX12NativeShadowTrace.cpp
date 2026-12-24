@@ -10,6 +10,7 @@
 #include "GpuPass.h"
 #include "NativeLightPublication.h"
 #include "NativeResourceUpload.h"
+#include "ShadowSlotPolicy.h"
 #include "SurfaceVisibilityDeadline.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
@@ -540,7 +541,6 @@ namespace DX12Native
 
 	struct ShadowMaskTrace::SlotPreparation
 	{
-		size_t index = 0;
 		uint32_t width = 0, height = 0, capacity = 0;
 		std::shared_ptr<ShadowMaskFrame> slot;
 		std::atomic<bool> started{ false }, done{ false };
@@ -655,7 +655,7 @@ namespace DX12Native
 		return replacement;
 	}
 
-	void ShadowMaskTrace::FinishSlotPreparation(bool wait)
+	void ShadowMaskTrace::FinishSlotPreparation(bool wait, uint32_t width, uint32_t height, uint32_t lightCount)
 	{
 		if (!slotPreparation)
 			return;
@@ -665,9 +665,29 @@ namespace DX12Native
 		}
 		if (!slotPreparation->done.load(std::memory_order_acquire))
 			return;
-		auto job = std::move(slotPreparation);
-		if (job->slot)
-			slots[job->index] = std::move(job->slot);
+		auto& prepared = slotPreparation->slot;
+		if (!prepared)
+			oversizedChecks = 0;
+		else if (prepared->width == width && prepared->height == height && prepared->lightVisibilityCapacity >= ShadowVisibilityCapacity(lightCount)) {
+			const bool keepOversized = oversizedChecks < kOversizedSlotChecks;
+			const auto outdated = [&](const auto& slot) {
+				return !slot || slot->width != width || slot->height != height || !ShadowVisibilitySuits(slot->lightVisibilityCapacity, lightCount, keepOversized);
+			};
+			auto free = std::ranges::find_if(slots, [&](const auto& slot) { return slot && outdated(slot) && IsIdle(slot); });
+			if (free == slots.end())
+				free = std::ranges::find_if(slots, [&](const auto& slot) { return outdated(slot) && IsIdle(slot); });
+			if (free != slots.end())
+				*free = std::move(prepared);
+			else if (std::ranges::any_of(slots, outdated))
+				return;
+		}
+		slotPreparation.reset();
+	}
+
+	bool ShadowMaskTrace::IsIdle(const std::shared_ptr<ShadowMaskFrame>& slot) const
+	{
+		const uint64_t finished = completion ? completion->GetCompletedValue() : UINT64_MAX;
+		return finished != UINT64_MAX && (!slot || (slot.use_count() == 1 && slot->readyValue <= finished));
 	}
 
 	struct ShadowMaskTrace::Warmup
@@ -699,28 +719,23 @@ namespace DX12Native
 				return;
 			if (!inputPreparation || inputPreparation->done.load(std::memory_order_acquire))
 				SelectInputs(requested, inventory);
-			FinishSlotPreparation(false);
+			const uint32_t lightCount = InputPreparation::Count(*inventory);
+			FinishSlotPreparation(false, width, height, lightCount);
 			if (!pipeline || !completion || slotPreparation)
 				return;
-			const auto finished = completion->GetCompletedValue();
-			if (finished == UINT64_MAX)
+			const bool oversized = std::ranges::any_of(slots, [&](const auto& slot) {
+				return slot && (slot->width != width || slot->height != height || ShadowVisibilityOversized(slot->lightVisibilityCapacity, lightCount));
+			});
+			oversizedChecks = oversized ? oversizedChecks + 1u : 0u;
+			if (oversizedChecks < kOversizedSlotChecks && std::ranges::any_of(slots, [&](const auto& slot) { return slot && IsIdle(slot) && slot->width == width && slot->height == height && ShadowVisibilitySuits(slot->lightVisibilityCapacity, lightCount, true); }))
 				return;
-			const auto capacity = ShadowVisibilityCapacity(InputPreparation::Count(*inventory));
-			const auto idle = [finished](const auto& slot) { return !slot || (slot.use_count() == 1 && slot->readyValue <= finished); };
-			if (std::ranges::any_of(slots, [&](const auto& slot) {
-					return slot && idle(slot) && slot->width == width && slot->height == height && slot->lightVisibilityCapacity == capacity;
-				}))
-				return;
-			const auto free = std::ranges::find_if(slots, idle);
-			if (free == slots.end())
+			if (std::ranges::none_of(slots, [&](const auto& slot) { return IsIdle(slot); }))
 				return;
 			auto job = std::make_shared<SlotPreparation>();
-			job->index = size_t(free - slots.begin());
 			job->width = width;
 			job->height = height;
-			job->capacity = capacity;
+			job->capacity = ShadowVisibilityTarget(lightCount);
 			const auto tracked = TrackedSlotBytes();
-			// The reserved index stays untouched until this worker publishes or is claimed by dispatch.
 			const std::weak_ptr<SlotPreparation> weak = job;
 			job->work = [weak, requested, pipelineState = pipeline, tracked] {
 				const auto job = weak.lock();
@@ -904,7 +919,6 @@ namespace DX12Native
 
 	void ShadowMaskTrace::BeginFrame(uint32_t frame)
 	{
-		FinishSlotPreparation(false);
 		if (pending)
 			FinishPending(pending->slot->frame != frame);
 		if (current && current->frame != frame)
@@ -1279,7 +1293,6 @@ namespace DX12Native
 			if (!width || !height)
 				return ReportSkipped(Outcome::ViewportMismatch);
 			const uint32_t lightCount = InputPreparation::Count(inventory);
-			const uint32_t lightCapacity = ShadowVisibilityCapacity(lightCount);
 			auto inputs = SelectInputs(requested, inventoryOwner);
 			std::shared_ptr<StaticGuideCache::Selection> guides;
 			try {
@@ -1289,28 +1302,23 @@ namespace DX12Native
 					guides = staticGuides->Select(requested, scene, inventory, frame, controls, lightCount);
 				}
 			} catch (...) {}
-			FinishSlotPreparation(false);
-			const auto idle = [&](const auto& slot) {
-				if (slotPreparation && &slot == &slots[slotPreparation->index])
-					return false;
-				const auto retired = completion->GetCompletedValue();
-				return retired != UINT64_MAX && (!slot || (slot.use_count() == 1 && slot->readyValue <= retired));
-			};
+			FinishSlotPreparation(false, width, height, lightCount);
 			const auto matching = [&](const auto& slot) {
-				return slot && idle(slot) && slot->width == width && slot->height == height && slot->lightVisibilityCapacity == lightCapacity;
+				return slot && IsIdle(slot) && slot->width == width && slot->height == height && slot->lightVisibilityCapacity >= ShadowVisibilityCapacity(lightCount);
 			};
 			auto it = std::ranges::find_if(slots, matching);
-			if (it == slots.end() && slotPreparation) {
-				FinishSlotPreparation(true);
+			if (it == slots.end() && slotPreparation && slotPreparation->width == width && slotPreparation->height == height &&
+				slotPreparation->capacity >= ShadowVisibilityCapacity(lightCount) && std::ranges::any_of(slots, [&](const auto& slot) { return IsIdle(slot); })) {
+				FinishSlotPreparation(true, width, height, lightCount);
 				it = std::ranges::find_if(slots, matching);
 			}
 			if (it == slots.end())
-				it = std::ranges::find_if(slots, idle);
+				it = std::ranges::find_if(slots, [&](const auto& slot) { return IsIdle(slot); });
 			if (it == slots.end())
 				return ReportSkipped(Outcome::NoFreeSlot);
 			auto& slot = *it;
 			if (!matching(slot))
-				slot = CreateSlot(requested, pipeline.get(), width, height, lightCapacity, TrackedSlotBytes());
+				slot = CreateSlot(requested, pipeline.get(), width, height, ShadowVisibilityTarget(lightCount), TrackedSlotBytes());
 			slot->diagnosticStride = 0;
 			slot->diagnosticPending = false;
 			slot->diagnosticLight = controls.diagnosticLight;
