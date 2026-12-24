@@ -1094,17 +1094,15 @@ namespace Util::EnvironmentControls
 		void RestorePreviewTime(const Preview& previous)
 		{
 			savedTimeScale = previous.previousSavedTimeScale;
-			if (pauseReturnFrames > 0 && !timeRunningForMenu) {
-				if (!previous.previousTimePaused)
-					pauseReturnFrames = 0;
-				return;
-			}
-			pauseReturnFrames = 0;
-			timePaused = previous.previousTimePaused && !timeRunningForMenu;
+			const bool pauseReturning = pauseReturnFrames > 0 && previous.previousTimePaused && !timeRunningForMenu;
+			if (!pauseReturning)
+				pauseReturnFrames = 0;
+			const bool needsRunningTime = timeRunningForMenu || pauseReturning;
+			timePaused = previous.previousTimePaused && !needsRunningTime;
 			if (timeRunningForMenu)
 				restorePauseAfterMenu = previous.previousTimePaused;
 			if (auto* calendar = globals::game::calendar; calendar && calendar->timeScale) {
-				calendar->timeScale->value = timeRunningForMenu && previous.previousTimeScale <= 0.0f ?
+				calendar->timeScale->value = needsRunningTime && previous.previousTimeScale <= 0.0f ?
 				                                 (savedTimeScale > 0.0f ? savedTimeScale : kDefaultTimeScale) :
 				                                 previous.previousTimeScale;
 			}
@@ -1138,17 +1136,7 @@ namespace Util::EnvironmentControls
 				}
 			}
 		}
-		if (pauseReturnFrames > 0) {
-			if (RE::BGSSaveLoadGame::GetSingleton()->GetSaveGameSaving())
-				pauseReturnFrames = kFramesUntilPauseReturns;
-			if (--pauseReturnFrames > 0)
-				return;
-			if (timeRunningForMenu)
-				restorePauseAfterMenu = true;
-			else
-				PauseTimeInternal();
-		}
-		if (!preview || !preview->hour || timeRunningForMenu)
+		if (!preview || !preview->hour || timeRunningForMenu || pauseReturnFrames > 0)
 			return;
 		if (auto* calendar = globals::game::calendar; calendar && calendar->gameHour && calendar->timeScale) {
 			calendar->timeScale->value = 0.0f;
@@ -1316,6 +1304,21 @@ namespace Util::EnvironmentControls
 		ResumeTimeInternal();
 		if (!timePaused)
 			pauseReturnFrames = kFramesUntilPauseReturns;
+	}
+
+	void ReturnPauseAfterSave()
+	{
+		std::scoped_lock lock(environmentMutex);
+		if (pauseReturnFrames == 0)
+			return;
+		if (RE::BGSSaveLoadGame::GetSingleton()->GetSaveGameSaving())
+			pauseReturnFrames = kFramesUntilPauseReturns;
+		if (--pauseReturnFrames > 0)
+			return;
+		if (timeRunningForMenu)
+			restorePauseAfterMenu = true;
+		else
+			PauseTimeInternal();
 	}
 
 	void ResetTimeScale()
