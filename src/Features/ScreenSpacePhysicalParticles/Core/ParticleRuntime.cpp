@@ -926,8 +926,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		       simulationCS && indexParticlesCS && reorderParticlesCS && ribbonSimulationCS && ribbonPrepareCS && classifyPersistentCS &&
 		       buildRenderArgsCS && buildRouteArgsCS &&
 		       transitionCS && freeClaimCS && freeMergeCS && builtinMaintenanceCS &&
-		       countEventConsumerCS &&
-		       debugVS && debugPS;
+		       countEventConsumerCS;
 	}
 
 	void ParticleRuntime::EnsureShaders()
