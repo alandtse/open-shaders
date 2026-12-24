@@ -13,7 +13,6 @@
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Globals.h"
 #include "NativeLightDeliveryPolicy.h"
-#include "RE/B/BSPortalGraph.h"
 #include "RE/B/BSShadowLight.h"
 #include "RE/N/NiPointLight.h"
 #include "RE/P/PlayerCamera.h"
@@ -1992,7 +1991,7 @@ namespace NativeLLF
 		std::unordered_set<uint32_t> livePlaced;
 		const auto& runtimeData = node.GetRuntimeData();
 		// An interior is without a graph only for the frames of a cell change.
-		const bool cellHasRooms = interior && (!runtimeData.portalGraph || !runtimeData.portalGraph->rooms.empty());
+		const bool cellHasRooms = interior && ShadowCasterManager::PortalGraphHasRooms(node).value_or(true);
 		const size_t liveCapacity = size_t(runtimeData.activeShadowLights.size()) + runtimeData.activeLights.size();
 		input->live.reserve(liveCapacity);
 		const unsigned workloadStage = DX12::WorkloadBudget().Stage();
