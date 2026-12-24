@@ -765,16 +765,17 @@ TEST_CASE("DefersBakeForPose keeps a moving body's pose fresh without hiding a s
 	REQUIRE_FALSE(DefersBakeForPose(false, false, false, false));
 }
 
-TEST_CASE("RefilesRefusedLight files a newly refused light at once and a changing one once an interval", "[scm]")
+TEST_CASE("RefilesRefusedLight spreads newly refused lights and files a changing one once an interval", "[scm]")
 {
-	// Newly refused: filed whatever its inputs or age.
-	CHECK(RefilesRefusedLight(false, false, 0u, 8u));
-	CHECK(RefilesRefusedLight(false, true, 3u, 8u));
-	// Still refused and standing still: never again.
-	CHECK_FALSE(RefilesRefusedLight(true, false, 8u, 8u));
-	CHECK_FALSE(RefilesRefusedLight(true, false, 5000u, 8u));
+	// Newly refused: filed once its own share of the stagger is over, 0 to 7 frames.
+	CHECK(RefilesRefusedLight(false, false, 0u, 8u, 8u));
+	CHECK_FALSE(RefilesRefusedLight(false, false, 6u, 15u, 8u));
+	CHECK(RefilesRefusedLight(false, false, 7u, 15u, 8u));
+	// Filed and standing still: never again.
+	CHECK_FALSE(RefilesRefusedLight(true, false, 8u, 8u, 8u));
+	CHECK_FALSE(RefilesRefusedLight(true, false, 5000u, 8u, 8u));
 	// Moving or flickering: not before the interval is over.
-	CHECK_FALSE(RefilesRefusedLight(true, true, 1u, 8u));
-	CHECK_FALSE(RefilesRefusedLight(true, true, 7u, 8u));
-	CHECK(RefilesRefusedLight(true, true, 8u, 8u));
+	CHECK_FALSE(RefilesRefusedLight(true, true, 1u, 8u, 8u));
+	CHECK_FALSE(RefilesRefusedLight(true, true, 14u, 15u, 8u));
+	CHECK(RefilesRefusedLight(true, true, 15u, 15u, 8u));
 }

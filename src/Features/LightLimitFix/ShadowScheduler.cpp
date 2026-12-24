@@ -1278,12 +1278,14 @@ namespace ShadowCasterManager
 		const auto [it, added] = s_refusedLights.try_emplace(light);
 		auto& last = it->second;
 		// An entry from before the last frame is a light that was in view since, or another one at its address.
-		const bool refusedLastFrame = !added && frame - last.refusedFrame <= 1;
+		if (added || frame - last.refusedFrame > 1)
+			last = { .waitFrame = frame };
 		last.refusedFrame = frame;
-		if (!RefilesRefusedLight(refusedLastFrame, !EnableInputsEquivalent(last.inputs, now), frame - last.filedFrame, ReEnableInterval(light)))
+		const bool changed = last.filed && !EnableInputsEquivalent(*last.filed, now);
+		if (!RefilesRefusedLight(last.filed.has_value(), changed, frame - last.waitFrame, ReEnableInterval(light), kConvertReEnableRefreshFrames))
 			return;
-		last.inputs = now;
-		last.filedFrame = frame;
+		last.filed = now;
+		last.waitFrame = frame;
 		ZoneNamedN(zRefile, "SCM::Engine::RefileRefusedLight", true);
 		GameEnableLight(ssn, light);
 	}

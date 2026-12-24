@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <unordered_map>
@@ -211,11 +212,11 @@ namespace ShadowCasterManager
 	};
 	extern std::vector<ConvertedLight> s_normalConvert;
 
-	/// When a light refused for its rooms was last filed under them, and with what.
+	/// What a light refused for its rooms was last filed under them with, and since when it waits for its next filing.
 	struct RefusedLight
 	{
-		EnableInputs inputs{};
-		std::uint32_t filedFrame{ 0 };
+		std::optional<EnableInputs> filed;
+		std::uint32_t waitFrame{ 0 };
 		std::uint32_t refusedFrame{ 0 };
 	};
 	extern std::unordered_map<const RE::BSShadowLight*, RefusedLight> s_refusedLights;
