@@ -57,9 +57,9 @@ struct ScreenSpacePhysicalParticlesFeature final : Feature
 	std::string_view GetCategory() const override { return FeatureCategories::kParticles; }
 	std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override;
 	/** @brief True while particle frames are being simulated and drawn. */
-	[[nodiscard]] bool SimulationActive() const noexcept { return simulationActive; }
+	[[nodiscard]] bool SimulationActive() const noexcept { return IsEnabled() && simulationActive; }
 	/** @brief True while collision captures and the wind field are running. */
-	[[nodiscard]] bool FieldsActive() const noexcept { return fieldsActive; }
+	[[nodiscard]] bool FieldsActive() const noexcept { return IsEnabled() && fieldsActive; }
 
 	void SetupResources() override;
 	void PostPostLoad() override;
