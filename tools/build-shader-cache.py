@@ -169,7 +169,7 @@ def default_feature_option_defines(source_root: Path) -> tuple:
         owner = re.search(r'GetShaderDefineName\(\)[^{]*\{\s*return\s+"(\w+)"', header)
         body = re.search(r'::GetShaderDefineOptions\(\)\s*\{(.*?)\n\}', text, re.DOTALL)
         branches = re.findall(
-            r'if\s*\(settings\.(\w+)\)\s*\{\s*result\.push_back\(\{\s*"(\w+)"\s*,\s*"([^"]*)"\s*\}\);\s*\}',
+            r'if\s*\((?:settings\.)?(\w+)\)\s*\{\s*result\.push_back\(\{\s*"(\w+)"\s*,\s*"([^"]*)"\s*\}\);\s*\}',
             body.group(1) if body else "")
         if not owner or not branches or len(branches) != body.group(1).count("result.push_back("):
             raise ValueError(f"Cannot discover default shader options in {source}")
