@@ -1188,13 +1188,15 @@ namespace ShadowCasterManager
 				isKnown = true;
 			}
 		}
+		EnableInputs now{};
+		std::uint32_t enableFrame = 0;
 		if (isKnown) {
-			const EnableInputs now = CaptureEnableInputs(light, ssn);
+			now = CaptureEnableInputs(light, ssn);
 			if (known.enableValid && known.lastEnable == now) {
 				s_convertReEnableSkipped.fetch_add(1, std::memory_order_relaxed);
 				return;
 			}
-			const std::uint32_t enableFrame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
+			enableFrame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
 			// Staggered per light so the periodic refreshes do not land on one frame.
 			const std::uint32_t refreshInterval = kConvertReEnableRefreshFrames + static_cast<std::uint32_t>((reinterpret_cast<std::uintptr_t>(light) >> 4) % kConvertReEnableRefreshFrames);
 			if (known.enableValid && enableFrame - known.lastEnableFrame < refreshInterval && EnableInputsEquivalent(known.lastEnable, now)) {
@@ -1202,6 +1204,16 @@ namespace ShadowCasterManager
 				s_convertReEnableToleranceSkipped.fetch_add(1, std::memory_order_relaxed);
 				return;
 			}
+		}
+
+		// EnableLight asks IsShadowLight at both ends of its geometry walk.
+		auto& scene = ssn->GetRuntimeData();
+		RE::BSSpinLockGuard guard(scene.lightQueueLock);
+		if (std::any_of(scene.lightQueueRemove.begin(), scene.lightQueueRemove.end(),
+				[&](const auto& queued) { return queued.get() == light; }))
+			return;
+
+		if (isKnown) {
 			ZoneNamedN(zReEnable, "SCM::Engine::ConvertLight::ReEnable", true);
 			GameEnableLight(ssn, light);
 			{
