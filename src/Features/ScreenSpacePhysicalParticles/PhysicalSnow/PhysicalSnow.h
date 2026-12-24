@@ -118,6 +118,7 @@ private:
 		void ClearShaders();
 		[[nodiscard]] bool IsReady() const noexcept override;
 		void Consume(const ScreenSpacePhysicalParticles::Core::GPUEventConsumerContext& a_context) override;
+		[[nodiscard]] float LingerSeconds() const noexcept override;
 		void Draw(ID3D11DeviceContext* a_context, std::uint32_t a_kind);
 		/**
 		 * @brief A pool's current bindings, empty for an invalid or unallocated pool.

@@ -162,6 +162,13 @@ PhysicalSnow::TerminalStorage::PoolBinding PhysicalSnow::TerminalStorage::Curren
 	return { pool.data[pool.front]->srv.get(), pool.args[pool.front]->srv.get(), pool.capacity };
 }
 
+float PhysicalSnow::TerminalStorage::LingerSeconds() const noexcept
+{
+	return owner.settings.enabled ?
+	           std::max(owner.activeSettings.solidFadeLifetime, owner.activeSettings.meltLifetime) + kSolidUpdateIntervalSeconds :
+	           0.0F;
+}
+
 void PhysicalSnow::TerminalStorage::Consume(const ScreenSpacePhysicalParticles::Core::GPUEventConsumerContext& a_context)
 {
 	if (!IsReady())
@@ -174,7 +181,10 @@ void PhysicalSnow::TerminalStorage::Consume(const ScreenSpacePhysicalParticles::
 	const auto ripples = ScreenSpacePhysicalParticles::GetWaterRipples();
 	cb.rippleMapping = ripples.mapping;
 	ScreenSpacePhysicalParticles::Core::RestingInputs water{};
-	const auto& height = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
+	auto& height = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
+	// Flakes melting on water follow its captured surface after the last airborne one lands.
+	if (ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().EmptySeconds() <= owner.activeSettings.meltLifetime)
+		height.RequestCapture();
 	water.waterAvailable = height.WaterReady();
 	water.waterMapping = float4{ height.WaterCenter().x, height.WaterCenter().y, height.WaterHalfExtent(), height.WaterTexelSize() };
 	water.flowSpeed = owner.activeSettings.waterFlowSpeed;

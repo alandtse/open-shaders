@@ -53,8 +53,11 @@ namespace ScreenSpacePhysicalParticles
 		void InstallGameUpdateHook();
 		/// Publishes the current settings from the render thread before PrepareRenderFrame.
 		void PublishSelectionLimits(const SelectionLimits& a_limits) noexcept { selectionLimits.store(a_limits, std::memory_order_release); }
-		/** @brief Uploads the newest game-thread snapshot, or clears sampling when a_required is false. */
-		void PrepareRenderFrame(bool a_required);
+		/**
+		 * @brief Uploads the newest game-thread snapshot, or clears sampling when a_required is false.
+		 * @param a_colliding True while particles collide with actors; paint alone is sampled less often.
+		 */
+		void PrepareRenderFrame(bool a_required, bool a_colliding);
 		/** @brief Creates the actor capsule buffer. */
 		void SetupResources();
 		/** @brief Requests a reset of the sampler and its published snapshot. */
@@ -140,11 +143,13 @@ namespace ScreenSpacePhysicalParticles
 		std::unique_ptr<Buffer> actorBuffer;
 		std::uint32_t count{};
 		std::array<SnapshotSlot, 3> snapshotSlots{};
-		std::atomic_bool resetPending{}, samplingRequired{};
+		std::atomic_bool resetPending{}, samplingRequired{}, collisionRequired{};
 		std::atomic<SelectionLimits> selectionLimits{};
 		std::atomic<std::uint32_t> samplingGeneration{};
 		std::uint64_t nextSequence{};
 		std::uint32_t historyGeneration{};
+		double lastSampleSeconds{};
+		bool sampleSkipped{};
 		std::array<RE::ActorHandle, kResidentActors> residentHandles{};
 		std::array<History, kMaximumActors> history{};  // Game thread only; retains roots until the next sample.
 		double preparationMs{};

@@ -137,6 +137,11 @@ public:
 		owner.ConsumeSharedTerminalEvents(a_context);
 	}
 
+	[[nodiscard]] float LingerSeconds() const noexcept override
+	{
+		return owner.settings.enabled ? owner.settings.splatLifetime : 0.0F;
+	}
+
 private:
 	PhysicalBlood& owner;
 };

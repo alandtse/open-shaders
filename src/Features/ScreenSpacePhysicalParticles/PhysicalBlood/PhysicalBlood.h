@@ -187,6 +187,7 @@ public:
 	// Requests render-thread cleanup after an SSPP runtime reset.
 	void OnRuntimeReset() override;
 	void OnStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRenderStage a_stage) override;
+	bool HasIdleWork(ScreenSpacePhysicalParticles::Core::ParticleRenderStage a_stage) const override;
 
 	virtual void EarlyPrepass() override;
 
@@ -219,6 +220,10 @@ public:
 private:
 	/// Updates water dye inside SSPP's isolated main-view post-composite context.
 	void UpdateWaterPostComposite();
+	/// True when blood reached water since the epoch last seen, or a death still has dye to add.
+	bool HasNewWaterProducer(std::uint64_t a_epoch) const;
+	/// True when the camera has left the middle of an empty water field.
+	bool WaterRecenterDue() const;
 
 	class SharedRenderer;
 	class SharedTerminalEventConsumer;

@@ -73,6 +73,11 @@ namespace ScreenSpacePhysicalParticles::Core
 
 		using Util::CreateStructuredBuffer;
 
+		float ClampFrameDelta(float a_deltaTime) noexcept
+		{
+			return std::clamp(a_deltaTime, 0.0F, kMaximumFrameDeltaSeconds);
+		}
+
 		float3 NormalizeAxis(const float3& a_value) noexcept
 		{
 			const auto normalized = Util::SafeNormalize(a_value);
@@ -1066,6 +1071,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		for (auto& dropped : rejectedCPUDroppedByFeature)
 			dropped.store(0, std::memory_order_relaxed);
 		collisionProviderActivityState.store(0, std::memory_order_release);
+		idleTracker.Reset();
 		submittedActivityEpoch = 0;
 		diagnostics = {};
 		diagnostics.capacity = capacity;
@@ -1196,6 +1202,11 @@ namespace ScreenSpacePhysicalParticles::Core
 	{
 		for (auto* observer : observers)
 			observer->OnStageDrawn(a_stage);
+	}
+
+	bool ParticleRuntime::HasIdleWork(ParticleRenderStage a_stage) const
+	{
+		return std::ranges::any_of(observers, [a_stage](const auto* observer) { return observer->HasIdleWork(a_stage); });
 	}
 
 	void ParticleRuntime::ClearShaderCache()
@@ -3066,6 +3077,36 @@ namespace ScreenSpacePhysicalParticles::Core
 		globals::d3d::context->CSSetShaderResources(0, 1, &nullSRV);
 	}
 
+	double ParticleRuntime::UpdateIdle(float a_deltaTime, bool a_demand)
+	{
+		// Only RunFrame finishes these, so each one must keep it running.
+		const bool busy = a_demand || !ready || resetPending.load(std::memory_order_acquire) ||
+		                  rendererSetupPending.load(std::memory_order_acquire) ||
+		                  initializerSetupPending.load(std::memory_order_acquire) ||
+		                  pendingFeatureDrainCount != 0 || freeEmitterSlots.size() != emitterSlots.size() ||
+		                  std::ranges::any_of(burstQueue, [](const auto& slot) {
+							  return slot.state.load(std::memory_order_acquire) != BurstSlotState::kEmpty;
+						  });
+		return idleTracker.Advance(CollisionProviderActivityEpoch(), busy, ClampFrameDelta(a_deltaTime));
+	}
+
+	float ParticleRuntime::LingerSeconds() const noexcept
+	{
+		float seconds = 0.0F;
+		for (EventRouteID id = 0; id < registeredEventRouteCount; ++id)
+			if (const auto* consumer = eventConsumers[id].consumer)
+				seconds = std::max(seconds, consumer->LingerSeconds());
+		return seconds;
+	}
+
+	void ParticleRuntime::SkipFrame(float a_deltaTime) noexcept
+	{
+		postCompositePending = false;
+		postWorldPending = false;
+		// Resource leases expire on simulation time.
+		simulatedSeconds += ClampFrameDelta(a_deltaTime);
+	}
+
 	bool ParticleRuntime::RunFrame(float a_deltaTime)
 	{
 		postCompositePending = false;
@@ -3122,7 +3163,7 @@ namespace ScreenSpacePhysicalParticles::Core
 			constants.pad[1] = SnowTransport::available() ? kCounterCount + capacity * kRenderClassCount + kRibbonWords : 0u;
 			constants.registeredFeatureCount =
 				registeredFeatureCount.load(std::memory_order_acquire);
-			constants.deltaTime = std::clamp(a_deltaTime, 0.0F, kMaximumFrameDeltaSeconds);
+			constants.deltaTime = ClampFrameDelta(a_deltaTime);
 			emitterConstants.activeEmitterCount = emitterUploads.activeEmitters;
 			emitterConstants.cpuRequestCount = requestCount;
 			emitterConstants.emitterCommandCount = emitterUploads.commands;
@@ -3542,9 +3583,9 @@ namespace ScreenSpacePhysicalParticles::Core
 			}
 			for (const auto& providerMask : liveEmitterCollisionProviderMasks)
 				requiredProviders |= providerMask.load(std::memory_order_acquire);
-			ReconcileCollisionProviders(
-				static_cast<std::uint32_t>(a_meta.activityEpoch),
-				requiredProviders);
+			const auto sampledEpoch = static_cast<std::uint32_t>(a_meta.activityEpoch);
+			ReconcileCollisionProviders(sampledEpoch, requiredProviders);
+			idleTracker.Observe(sampledEpoch, snapshot.allocatedCount == 0 && snapshot.ribbonParticles == 0);
 		}
 	}
 

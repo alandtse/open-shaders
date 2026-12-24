@@ -611,7 +611,7 @@ namespace ScreenSpacePhysicalParticles
 		a_context.manualRecapture = recaptureRequested;
 		a_context.sceneKey =
 			a_context.interior || !a_context.worldspace ? a_context.cellKey : a_context.worldspaceKey;
-		const float scrollStep = std::max(dimension / 128U, 1U) * kSolidWorldUnitsPerTexel;
+		const float scrollStep = CenterStep();
 		a_context.nextCenter = float2{
 			std::floor(a_context.playerPosition.x / scrollStep) * scrollStep,
 			std::floor(a_context.playerPosition.y / scrollStep) * scrollStep
@@ -665,30 +665,21 @@ namespace ScreenSpacePhysicalParticles
 		return a_context.captureSolid || a_context.captureWater;
 	}
 
+	bool OrthographicHeightField::MissesSolidCapture(const CaptureContext& a_context, const RE::NiBound& a_bound) const noexcept
+	{
+		return !OverlapsCapture(a_bound, center, halfExtent, std::numeric_limits<float>::max(), bottomZ) ||
+		       !a_context.update.Touches(
+				   (a_bound.center.x - center.x + halfExtent) / kSolidWorldUnitsPerTexel,
+				   (center.y + halfExtent - a_bound.center.y) / kSolidWorldUnitsPerTexel,
+				   std::abs(a_bound.radius) / kSolidWorldUnitsPerTexel);
+	}
+
 	RE::BSVisit::BSVisitControl OrthographicHeightField::CollectSolidCandidate(
 		CaptureContext& a_context,
 		RE::BSGeometry* a_geometry)
 	{
-		if (!a_geometry)
-			return RE::BSVisit::BSVisitControl::kContinue;
-		if (!OverlapsCapture(a_geometry->worldBound, center, halfExtent,
-				std::numeric_limits<float>::max(), bottomZ))
-			return RE::BSVisit::BSVisitControl::kContinue;
-		const auto& bound = a_geometry->worldBound;
-		const float x = (bound.center.x - center.x + halfExtent) / kSolidWorldUnitsPerTexel;
-		const float y = (center.y + halfExtent - bound.center.y) / kSolidWorldUnitsPerTexel;
-		const float radius = std::abs(bound.radius) / kSolidWorldUnitsPerTexel;
-		bool dirty = false;
-		for (std::uint32_t r = 0; r < a_context.update.regionCount; ++r) {
-			if (x + radius >= a_context.update.rectangles[r][0] &&
-				x - radius <= a_context.update.rectangles[r][2] &&
-				y + radius >= a_context.update.rectangles[r][1] &&
-				y - radius <= a_context.update.rectangles[r][3]) {
-				dirty = true;
-				break;
-			}
-		}
-		if (!dirty || solidSeenScratch.contains(a_geometry))
+		if (!a_geometry || MissesSolidCapture(a_context, a_geometry->worldBound) ||
+			solidSeenScratch.contains(a_geometry))
 			return RE::BSVisit::BSVisitControl::kContinue;
 		if (!Utils::IsPositionOnlyCaptureGeometry(a_geometry))
 			return RE::BSVisit::BSVisitControl::kContinue;
@@ -742,9 +733,12 @@ namespace ScreenSpacePhysicalParticles
 		auto collectWaterTerrainCandidate = [&](RE::BSGeometry* a_geometry) {
 			return CollectWaterTerrainCandidate(a_context, a_geometry);
 		};
+		const auto missesSolidCapture = [&](const RE::NiBound& a_bound) {
+			return MissesSolidCapture(a_context, a_bound);
+		};
 		const auto collectSolidRoot = [&](RE::NiAVObject* a_root) {
 			if (a_context.captureSolid)
-				Utils::TraverseCaptureGeometries(a_root, collectSolidCandidate);
+				Utils::TraverseCaptureGeometries(a_root, collectSolidCandidate, missesSolidCapture);
 		};
 		const auto collectWaterTerrainRoot = [&](RE::NiAVObject* a_root) {
 			if (a_context.captureWater && !a_context.interior)

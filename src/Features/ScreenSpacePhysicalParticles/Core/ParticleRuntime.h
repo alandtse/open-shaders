@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Features/ScreenSpacePhysicalParticles/Core/IdleTracker.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleTypes.h"
 #include "Utils/StagingReadbackRing.h"
 
@@ -79,6 +80,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		[[nodiscard]] virtual bool IsReady() const noexcept = 0;
 		/** @brief Consumes this frame's events using the runtime's bound resources. */
 		virtual void Consume(const GPUEventConsumerContext& a_context) = 0;
+		/** @brief Longest time in seconds that visuals built from events outlive the last particle. */
+		[[nodiscard]] virtual float LingerSeconds() const noexcept { return 0.0F; }
 	};
 
 	struct NewbornInitializerDesc
@@ -267,6 +270,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		virtual void OnRuntimeReset() {}
 		/// Runs on the render thread after a stage's particles are drawn.
 		virtual void OnStageDrawn(ParticleRenderStage) {}
+		/// True when OnStageDrawn has GPU work for a stage although there are no particles to draw; an idle stage is not isolated otherwise.
+		[[nodiscard]] virtual bool HasIdleWork(ParticleRenderStage) const { return false; }
 	};
 
 	struct RendererInfo
@@ -413,6 +418,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		void AddObserver(IParticleRuntimeObserver* a_observer);
 		/// Notifies observers that a render stage has been drawn.
 		void NotifyStageDrawn(ParticleRenderStage a_stage);
+		/// True when an observer has work for a stage although there are no particles to draw.
+		[[nodiscard]] bool HasIdleWork(ParticleRenderStage a_stage) const;
 		/** @brief Registered renderers with their readiness and visible counts. */
 		[[nodiscard]] std::vector<RendererInfo> RendererInfos() const;
 		/** @brief Registered persistent lists with their active counts. */
@@ -429,6 +436,18 @@ namespace ScreenSpacePhysicalParticles::Core
 				collisionProviderActivityState.load(std::memory_order_acquire) >> 32U);
 		}
 
+		/**
+		 * @brief Advances the time since the pool last held particles or queued work; call once per frame before RunFrame.
+		 * @param a_demand True when a caller needs the simulation although no particle exists yet.
+		 * @return Unpaused seconds the pool has been empty; zero while anything is left to simulate.
+		 */
+		double UpdateIdle(float a_deltaTime, bool a_demand);
+		/** @brief The value the last UpdateIdle returned. */
+		[[nodiscard]] double EmptySeconds() const noexcept { return idleTracker.EmptySeconds(); }
+		/** @brief Longest time in seconds that any event consumer's visuals outlive the last particle. */
+		[[nodiscard]] float LingerSeconds() const noexcept;
+		/** @brief Stands in for RunFrame while nothing is left to simulate or draw. */
+		void SkipFrame(float a_deltaTime) noexcept;
 		/** @brief Simulates one frame from unpaused game time; false when no frame can be submitted. */
 		bool RunFrame(float a_deltaTime);
 		/// Draws the current frame's pre-decal classes before vanilla blended decals.
@@ -883,6 +902,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::uint32_t routeEpoch{ 1 };
 		std::uint64_t frameCounter{};
 		double simulatedSeconds{};
+		IdleTracker idleTracker;
 		bool postCompositePending{};
 		bool postWorldPending{};
 		bool ready{};
