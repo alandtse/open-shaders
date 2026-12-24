@@ -1663,10 +1663,12 @@ namespace DX12Native
 				}
 				combined = std::move(next);
 			} catch (const std::exception& error) {
-				failure = error.what();
 				// Only the attempted unsubmitted slot is invalidated; submitted work retains its fence ownership.
 				if (attempted && *attempted && !(*attempted)->readyValue)
 					attempted->reset();
+				try {
+					failure = error.what();
+				} catch (...) {}
 			}
 		}
 
