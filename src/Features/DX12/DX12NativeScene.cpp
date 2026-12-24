@@ -38,6 +38,7 @@
 #include <ranges>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace DX12Native
 {
@@ -136,6 +137,14 @@ namespace
 	{
 		return globals::state && globals::game::graphicsState && !globals::game::isVR && !globals::state->isMapMenuOpen &&
 		       !(globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+	}
+
+	std::pair<uint32_t, uint32_t> WorldRenderExtent()
+	{
+		// The upscaler keeps dynamic resolution locked until the world is drawn, but the world still uses the scaled size.
+		const auto size = Util::ConvertToDynamic(globals::state->screenSize, true);
+		const auto pixels = [](float value) { return std::isfinite(value) && value > 0.0f ? uint32_t(std::lround(value)) : 0u; };
+		return { pixels(size.x), pixels(size.y) };
 	}
 
 	void RecordWorldCamera(const DX12Native::CameraStateEntry& entry, bool jittered)
@@ -622,10 +631,9 @@ void DX12NativeScene::PrewarmShadowResources(uint32_t frame, uint32_t scope)
 {
 	if (!shadowBackend || !scope || !globals::state)
 		return;
-	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
+	const auto [viewportWidth, viewportHeight] = WorldRenderExtent();
 	const auto inventory = NativeLLF::Get().GetLatest();
-	runtime->shadows.Prepare(*shadowBackend, std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u,
-		std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u,
+	runtime->shadows.Prepare(*shadowBackend, viewportWidth, viewportHeight,
 		inventory && inventory->scope == scope ? inventory : nullptr, frame);
 	if (inventory && inventory->scope == scope) {
 		const auto controls = ShadowControls(inventory->rtShadowsOverdrive);
@@ -722,9 +730,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		return;
 
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
-	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
-	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
-	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
+	const auto [viewportWidth, viewportHeight] = WorldRenderExtent();
 	const auto observation = FreshWorldCameraObservation(frame);
 	const bool moversChanged = finalConsumer && characterCasters &&
 	                           (tracedMoverRevision != characterCasters->MoverRevision() || tracedActorRevision != characterCasters->ActorRevision() ||
