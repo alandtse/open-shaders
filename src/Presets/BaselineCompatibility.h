@@ -22,8 +22,6 @@ namespace BaselineCompatibility
 		{ "directionalLightMult", "directionalLightMult" },
 		{ "pointLightMult", "pointLightMult" },
 		{ "pointLightMult", "linearPointLightMult" },
-		{ "fireEffectMult", "fireEffectMult" },
-		{ "fireEffectCurve", "fireEffectCurve" },
 	};
 
 	inline bool IsAlias(std::string_view feature, std::string_view key)

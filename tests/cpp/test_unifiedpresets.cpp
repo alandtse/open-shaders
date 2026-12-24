@@ -52,28 +52,25 @@ TEST_CASE("Lighting preset aliases fill only missing utility sliders within a pa
 		BaselineCompatibility::ResolvePack(files, 1);
 		REQUIRE(files.size() == 4);
 		CHECK(files[utilityFirst ? 1 : 2].values == utility.values);
-		CHECK(files[utilityFirst ? 2 : 1].values == nlohmann::json{ { "ambientMult", 0.25 },
+		CHECK(files[utilityFirst ? 2 : 1].values == nlohmann::json{ { "ambientMult", 0.25 }, { "fireEffectMult", 2.7 }, { "fireEffectCurve", 1.25 },
 														{ "emitColorMult", 0.8 }, { "glowmapMult", 8 }, { "effectLightingMult", 0.75 } });
 		CHECK(files.back().packId == lighting.packId);
 		CHECK(files.back().filePath == lighting.filePath);
 		CHECK(files.back().featureName == "CSUtility");
-		CHECK(files.back().values == nlohmann::json{ { "directionalLightMult", 1.5 }, { "pointLightMult", 0.5 },
-										 { "fireEffectMult", 2.7 }, { "fireEffectCurve", 1.25 } });
+		CHECK(files.back().values == nlohmann::json{ { "directionalLightMult", 1.5 }, { "pointLightMult", 0.5 } });
 	}
 }
 
-TEST_CASE("Explicit utility fire controls take precedence independently", "[presets][baseline-compatibility]")
+TEST_CASE("Linear Lighting fire settings stay separate from utility controls", "[presets][baseline-compatibility]")
 {
 	std::vector<BaselineManager::BaselineFile> files{
-		{ .featureName = "LinearLighting", .values = { { "fireEffectMult", 2.7 }, { "fireEffectCurve", 1.0 } } },
+		{ .featureName = "LinearLighting", .values = { { "fireEffectMult", 2.7 }, { "fireEffectCurve", 1.25 } } },
 		{ .featureName = "CSUtility", .values = { { "fireEffectMult", 0 } } },
 	};
 	BaselineCompatibility::ResolvePack(files);
-	REQUIRE(files.size() == 3);
-	CHECK(files.front().values.empty());
+	REQUIRE(files.size() == 2);
+	CHECK(files.front().values == json{ { "fireEffectMult", 2.7 }, { "fireEffectCurve", 1.25 } });
 	CHECK(files[1].values == json{ { "fireEffectMult", 0 } });
-	CHECK(files.back().featureName == "CSUtility");
-	CHECK(files.back().values == json{ { "fireEffectCurve", 1.0 } });
 }
 
 TEST_CASE("Explicit utility lighting wins for aliases and leaves both ambient sliders independent", "[presets][baseline-compatibility]")
@@ -162,11 +159,11 @@ TEST_CASE("Saved flat scene assignments preserve Linear Lighting ambient and unr
 	CHECK(entries[1] == json{ { "feature", "CSUtility" }, { "setting", "directionalLightMult" }, { "value", 10 } });
 	CHECK(entries[2] == nested);
 	CHECK(entries[3] == invalid);
-	CHECK(entries[4] == json{ { "feature", "CSUtility" }, { "setting", "fireEffectMult" }, { "value", 2.7 } });
-	CHECK(entries[5] == json{ { "feature", "CSUtility" }, { "setting", "fireEffectCurve" }, { "value", 1.0 } });
+	CHECK(entries[4] == fire);
+	CHECK(entries[5] == curve);
 	CHECK(resolve(entries) == entries);
 	entries.erase(entries.begin());
-	CHECK(resolve(entries) == json::array({ entries[0], nested, invalid, entries[3], entries[4] }));
+	CHECK(resolve(entries) == json::array({ entries[0], nested, invalid, fire, curve }));
 }
 
 TEST_CASE("Preset aliases keep scene transitions and yield to explicit utility settings", "[presets]")
