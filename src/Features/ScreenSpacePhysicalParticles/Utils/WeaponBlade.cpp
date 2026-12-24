@@ -191,7 +191,7 @@ namespace ScreenSpacePhysicalParticles
 		if (!root)
 			return false;
 		RE::NiAVObject* collisionNode{};
-		RE::BSVisit::TraverseScenegraphCollision(root, [&](RE::bhkNiCollisionObject* collision) {
+		Util::TraverseCollision(root, [&](RE::bhkNiCollisionObject* collision) {
 			if (collision && collision->body && collision->body->referencedObject.get() == &a_body) {
 				collisionNode = collision->sceneObject;
 				return RE::BSVisit::BSVisitControl::kStop;
