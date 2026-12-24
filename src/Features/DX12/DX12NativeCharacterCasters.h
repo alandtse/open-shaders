@@ -1604,8 +1604,6 @@ namespace DX12Native
 							build.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress();
 							next->rigidResources.insert(next->rigidResources.end(), { positions, indices, scratch, blas });
 							cmd->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
-							const auto barrier = CD3DX12_RESOURCE_BARRIER::UAV(blas.get());
-							cmd->ResourceBarrier(1, &barrier);
 							built.emplace_back(mover.mesh, blas);
 						}
 					}
@@ -1638,6 +1636,10 @@ namespace DX12Native
 					next->scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON, L"NativeLLF::RigidMoverTLASScratch");
 					next->instance = makeBuffer(uint64_t(kMaxMovers + 2) * sizeof(instances.front()), D3D12_RESOURCE_STATE_GENERIC_READ, L"NativeLLF::RigidMoverInstance", D3D12_HEAP_TYPE_UPLOAD);
 				}
+				if (!built.empty()) {
+					const auto barrier = CD3DX12_RESOURCE_BARRIER::UAV(nullptr);
+					cmd->ResourceBarrier(1, &barrier);
+				}
 				UpdateTable(next->instance.get(), instances);
 				top.NumDescs = UINT(instances.size());
 				top.InstanceDescs = next->instance->GetGPUVirtualAddress();
@@ -1663,10 +1665,12 @@ namespace DX12Native
 				}
 				combined = std::move(next);
 			} catch (const std::exception& error) {
-				failure = error.what();
 				// Only the attempted unsubmitted slot is invalidated; submitted work retains its fence ownership.
 				if (attempted && *attempted && !(*attempted)->readyValue)
 					attempted->reset();
+				try {
+					failure = error.what();
+				} catch (...) {}
 			}
 		}
 
@@ -1694,14 +1698,14 @@ namespace DX12Native
 		};
 		std::map<MeshKey, std::shared_ptr<RigidMesh>> moverMeshes;
 		std::vector<RigidInstance> movers;
-		std::array<std::shared_ptr<CharacterCasterFrame>, 4> moverSlots;
+		std::array<std::shared_ptr<CharacterCasterFrame>, 8> moverSlots;
 		std::shared_ptr<CharacterCasterFrame> combined;
 		uint32_t moverScope = 0, newMoverMeshes = 0;
 		std::array<float, 3> moverPlayerPosition{};
 		bool moverPlayerValid = false;
 		GraphicsBackend owner;
 		VideoMemoryBudget budget, moverBudget;
-		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 3>, 2> actorSlots;
+		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 5>, 2> actorSlots;
 		std::array<std::shared_ptr<CharacterCasterFrame>, 2> actorFrames;
 		std::array<ActorBuildSizing, 2> actorSizing{};
 		std::array<InfluenceCache, 2> actorInfluences{};

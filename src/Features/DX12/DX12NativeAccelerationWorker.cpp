@@ -89,7 +89,8 @@ namespace DX12Native
 			if (staged)
 				current->staged.store(true, std::memory_order_release);
 			if (current->lastScope != scope || current->lastRevision != a_grid->geometryRevision) {
-				if (staged || wasStaged || (current->lastScope && current->lastScope != scope))
+				// A scene staged for this scope stays usable after arrival until its successor is built.
+				if ((staged && !wasStaged) || (current->lastScope && current->lastScope != scope))
 					current->published.store(nullptr, std::memory_order_release);
 				current->lastScope = scope;
 				current->lastRevision = a_grid->geometryRevision;
@@ -227,11 +228,12 @@ namespace DX12Native
 			if (a_state->acceleration && failure.empty()) {
 				auto& acceleration = *a_state->acceleration;
 				acceleration.Advance(a_state->inputs);
-				if (acceleration.BudgetDeferred() && a_state->inputs && a_state->inputs->residency && a_state->inputs->residency->wholeCell)
+				if (acceleration.BudgetDeferred() && acceleration.target == a_state->inputs && a_state->inputs && a_state->inputs->residency && a_state->inputs->residency->wholeCell)
 					deferredRevision = a_state->inputs->geometryRevision;
 				completed = acceleration.GetScene();
 				failure = acceleration.Failure();
-				needsAdvance = (a_state->inputs && !a_state->inputs->geometry.empty() && !completed) || acceleration.HasPendingBuilds();
+				needsAdvance = (a_state->inputs && !a_state->inputs->geometry.empty() && (!completed || completed->geometryRevision != a_state->inputs->geometryRevision)) ||
+				               acceleration.HasPendingBuilds();
 				for (const auto& build : acceleration.builds) {
 					if (build.fence && build.fence != UINT64_MAX && (!waitValue || build.fence < waitValue))
 						waitValue = build.fence;
@@ -256,19 +258,23 @@ namespace DX12Native
 			a_state->waitRegistered = false;
 			a_state->waitReady = false;
 		}
-		if (!a_state->closing && epoch == a_state->epoch) {
+		const bool latest = epoch == a_state->epoch;
+		const bool empty = !a_state->inputs || a_state->inputs->geometry.empty();
+		if (!a_state->closing && latest) {
 			a_state->budgetDeferredRevision.store(deferredRevision, std::memory_order_release);
 			if (!failure.empty()) {
 				a_state->failure = std::move(failure);
-				a_state->published.store(nullptr, std::memory_order_release);
 				logger::error("DX12 acceleration task failed: {}", a_state->failure);
-			} else if (a_state->inputs && a_state->inputs->geometry.empty()) {
-				a_state->published.store(nullptr, std::memory_order_release);
-			} else if (completed && completed != a_state->published.load(std::memory_order_acquire)) {
-				a_state->published.store(std::move(completed), std::memory_order_release);
-				a_state->scheduler->RecordPublication(DX12::TaskLane::Acceleration);
 			}
-		} else {
+			if (!a_state->failure.empty() || (a_state->inputs && empty))
+				a_state->published.store(nullptr, std::memory_order_release);
+		}
+		// A newer request for the same cell does not make a finished scene useless.
+		if (!a_state->closing && !empty && a_state->failure.empty() && resetSerial == a_state->resetSerial && completed &&
+			completed->scope == a_state->lastScope && completed != a_state->published.load(std::memory_order_acquire)) {
+			a_state->published.store(std::move(completed), std::memory_order_release);
+			a_state->scheduler->RecordPublication(DX12::TaskLane::Acceleration);
+		} else if (a_state->closing || !latest) {
 			a_state->scheduler->RecordCancellation(DX12::TaskLane::Acceleration);
 		}
 		a_state->scheduled = false;

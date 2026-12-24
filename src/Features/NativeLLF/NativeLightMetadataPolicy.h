@@ -22,6 +22,7 @@ namespace NativeLLF::Policy
 		float coneFov = 90.0f;
 		bool flickers = false;
 		bool portalStrict = false;
+		bool startsUnlit = false;
 		float movementAmplitude = 0.0f;
 	};
 
@@ -44,6 +45,12 @@ namespace NativeLLF::Policy
 	constexpr bool AwaitingRoom(bool interior, bool carried, bool authoredStrict, bool engineStrict, bool hasRooms) noexcept
 	{
 		return !hasRooms && !carried && (authoredStrict || (interior && engineStrict));
+	}
+
+	/** @brief Admits a placed light the engine has not lit, until the engine has attached its cell and model and decides. */
+	constexpr bool PlacedLightShines(bool startsUnlit, bool attached) noexcept
+	{
+		return !startsUnlit && !attached;
 	}
 
 	/** @brief The two engine views of the equipped light share one world emitter. */

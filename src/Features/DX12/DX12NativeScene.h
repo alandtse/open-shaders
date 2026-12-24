@@ -146,6 +146,7 @@ private:
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
+	bool handOverFailureLogged = false;
 	uint64_t tracedInventoryRevision = 0;
 	void RetireNativeVisibility();
 	struct SettingsDefaults

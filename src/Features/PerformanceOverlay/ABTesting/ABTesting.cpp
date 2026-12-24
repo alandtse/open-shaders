@@ -8,6 +8,7 @@
 #include "SceneSettingsManager.h"
 #include "State.h"
 #include "Utils/SettingsCatalog.h"
+#include "Utils/SettingsPatch.h"
 #include "Utils/UI.h"
 
 #define I18N_KEY_PREFIX "feature.perf_overlay."
@@ -167,6 +168,20 @@ void ABTestingManager::Disable()
 			logger::info("[A/B] Live test: {:+.3f} +/- {:.3f} ms", comparison.deltaMs, comparison.uncertaintyMs);
 		}
 	}
+}
+
+void ABTestingManager::Stop()
+{
+	if (!abTestingEnabled && !queueActive)
+		return;
+	nlohmann::json live = nlohmann::json::object();
+	globals::state->SaveToJson(live);
+	const auto shown = usingTestConfig ? testConfigSnapshot : userConfigSnapshot;
+	Util::Settings::ApplyEdits(queueActive ? queueOriginal : testConfigSnapshot, shown, live);
+	if (queueActive)
+		EndComparisons(false);
+	else
+		Disable();
 }
 
 void ABTestingManager::Update()
