@@ -603,14 +603,6 @@ float3 ApplyFireSettings(float3 color, float curve, float intensity, bool effect
 
 float3 ApplyAdditiveCurves(float3 color, bool isFire, bool isLightSprite)
 {
-#		if defined(SOFT)
-	const uint palette = Permutation::EffectFlags::GrayscaleToColor | Permutation::EffectFlags::GrayscaleToAlpha;
-	const bool fireEffect = (Permutation::PixelShaderDescriptor & palette) == palette;
-#		elif defined(PARTICLES) && defined(TEXCOORD_INDEX) && defined(INDEXED_TEXTURE)
-	const bool fireEffect = true;
-#		else
-	const bool fireEffect = false;
-#		endif
 #		if defined(EFFECTS11)
 	if (SharedData::enbSettings.Enable) {
 		if (isFire)
@@ -620,7 +612,7 @@ float3 ApplyAdditiveCurves(float3 color, bool isFire, bool isLightSprite)
 	} else
 #		endif
 	{
-		if (fireEffect)
+		if (isFire)
 			color = ApplyFireSettings(color, SharedData::csUtilitySettings.fireEffectCurve, SharedData::csUtilitySettings.fireEffectMult, false);
 	}
 	return color;
@@ -1506,6 +1498,8 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 		blendedColor = lerp(lightColor, fogColor, fogFactor.xxx);
 #			endif
 #		endif
+#	elif defined(ADDBLEND)
+		blendedColor = ApplyAdditiveCurves(lightColor, isFire, false);
 #	else
 		blendedColor = lightColor.xyz;
 #	endif

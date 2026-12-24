@@ -531,6 +531,12 @@ void CSUtility::DrawVanillaBloomSettings()
 void CSUtility::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	// The JSON macro reads rejected vectors as zero, which is also a valid black tint.
+	if (const auto tint = o_json.find("fireTint"); tint != o_json.end() && (tint->size() != 3 || settings.fireTint == float3::Zero)) {
+		settings.fireTint = Settings{}.fireTint;
+		if (tint->size() == 3)
+			tint->get_to(settings.fireTint);
+	}
 	SanitizeSettings(settings);
 }
 
