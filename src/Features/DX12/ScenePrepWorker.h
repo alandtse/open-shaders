@@ -96,13 +96,20 @@ namespace DX12
 	{
 		/** @brief Cache key identifying a mesh buffer configuration. */
 		using Key = std::tuple<uintptr_t, uint32_t, uint32_t, uint32_t, uint32_t>;
-		std::map<Key, std::weak_ptr<const CapturedMeshSlice>> meshes;
+		/** @brief Cached mesh and the capture pass that last matched it against the engine buffers. */
+		struct Entry
+		{
+			std::weak_ptr<const CapturedMeshSlice> mesh;
+			uint64_t verifiedPass = 0;
+		};
+		std::map<Key, Entry> meshes;
+		uint64_t pass = 0;
 		bool verifyBytes = false;
 
 		/** @brief Removes expired mesh cache entries. */
 		void Prune()
 		{
-			std::erase_if(meshes, [](const auto& entry) { return entry.second.expired(); });
+			std::erase_if(meshes, [](const auto& entry) { return entry.second.mesh.expired(); });
 		}
 	};
 
