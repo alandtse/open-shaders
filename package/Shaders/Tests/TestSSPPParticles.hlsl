@@ -4,6 +4,7 @@
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/ParticleSpawnShape.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/RestingGeometry.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/HeightFieldCollision.hlsli"
+#include "/Shaders/ScreenSpacePhysicalParticles/RadialCubeFaces.hlsli"
 #include "/Test/STF/ShaderTestFramework.hlsli"
 
 static const float kTolerance = 1e-4;
@@ -11,6 +12,58 @@ static const float kDensityTolerance = 0.15;
 static const uint kSamples = 4096;
 static const float3 kBoundsMin = float3(-100.0, -100.0, 10.0);
 static const float3 kBoundsMax = float3(100.0, 100.0, 50.0);
+
+static const uint RadialDepthAvailable = 1u;
+static const float3 RadialOrigin = float3(0.0, 0.0, 100.0);
+static const float RadialRange = 4096.0;
+static const uint kRadialDimension = 256u;
+static const float kCrateTop = 40.0;
+static const float3 kCrateCenter = float3(200.0, 0.0, kCrateTop);
+static const float kCrateHalfWidth = 30.0;
+static const float kWallDistance = 100.0;
+
+// Ray-traced stand-in for the captured cubemap: a floor at z = 0 with an optional crate top and wall.
+struct RadialScene
+{
+	bool hasFloor;
+	bool hasCrate;
+	bool hasWall;
+
+	void GetDimensions(out uint width, out uint height, out uint faces)
+	{
+		width = kRadialDimension;
+		height = kRadialDimension;
+		faces = 6u;
+	}
+
+	float Load(int4 texel)
+	{
+		const float2 xy = (float2(texel.xy) + 0.5) / kRadialDimension * float2(2, -2) + float2(-1, 1);
+		const float3 ray = normalize(RadialForward[texel.z] + RadialRight[texel.z] * xy.x + RadialUp[texel.z] * xy.y);
+		float nearest = 0.0;
+		if (hasFloor && ray.z < 0.0)
+			nearest = RadialOrigin.z / -ray.z;
+		if (hasCrate && ray.z < 0.0) {
+			const float hit = (RadialOrigin.z - kCrateTop) / -ray.z;
+			if (all(abs(RadialOrigin.xy + ray.xy * hit - kCrateCenter.xy) <= kCrateHalfWidth))
+				nearest = hit;
+		}
+		if (hasWall && ray.x > 0.0) {
+			const float hit = kWallDistance / ray.x;
+			nearest = nearest > 0.0 ? min(nearest, hit) : hit;
+		}
+		return nearest <= RadialRange ? nearest : 0.0;
+	}
+};
+static RadialScene RadialDepth;
+#include "/Shaders/ScreenSpacePhysicalParticles/RadialCollision.hlsli"
+
+void SetRadialScene(bool hasFloor, bool hasCrate, bool hasWall)
+{
+	RadialDepth.hasFloor = hasFloor;
+	RadialDepth.hasCrate = hasCrate;
+	RadialDepth.hasWall = hasWall;
+}
 
 SSPPBurstRequest MakeSpawnRequest(uint shape)
 {
@@ -166,4 +219,20 @@ SSPPBurstRequest MakeSpawnRequest(uint shape)
 		ASSERT(IsTrue, distance(facet, SnowSparkle::FacetNormal(i / 16.0, i * 1.1 + 0.5)) > 0.1);
 		ASSERT(IsTrue, distance(facet, SnowSparkle::FacetNormal((i + 0.5) / 16.0, i * 1.1)) > 1e-3);
 	}
+}
+
+	/// @tags particles, resting
+	[numthreads(1, 1, 1)] void TestSSPPRestingSupportIsMissingOnlyWhenTheCaptureShowsIt()
+{
+	const float3 up = float3(0.0, 0.0, 1.0);
+	const float offset = 1.0;
+	SetRadialScene(true, true, false);
+	ASSERT(IsFalse, RadialSupportMissing(kCrateCenter, up, offset));
+	SetRadialScene(true, false, false);
+	ASSERT(IsTrue, RadialSupportMissing(kCrateCenter, up, offset));
+	ASSERT(IsFalse, RadialSupportMissing(float3(2000.0, 0.0, 0.0), up, offset));
+	SetRadialScene(true, false, true);
+	ASSERT(IsFalse, RadialSupportMissing(float3(200.0, 0.0, 160.0), up, offset));
+	SetRadialScene(false, false, false);
+	ASSERT(IsFalse, RadialSupportMissing(kCrateCenter, up, offset));
 }
