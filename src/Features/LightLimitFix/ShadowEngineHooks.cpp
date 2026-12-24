@@ -334,6 +334,14 @@ namespace ShadowCasterManager
 		return !ssn || ssn->GetRuntimeData().portalGraph == nullptr;
 	}
 
+	std::optional<bool> PortalGraphHasRooms(const RE::ShadowSceneNode& node)
+	{
+		// Never block here: ResetScene holds the lock while it waits for the render thread.
+		std::shared_lock lock(s_portalGraphMutex, std::try_to_lock);
+		const auto* graph = lock.owns_lock() ? node.GetRuntimeData().portalGraph : nullptr;
+		return graph ? std::optional{ !graph->rooms.empty() } : std::nullopt;
+	}
+
 	bool GetSunBool2()
 	{
 		return RE::BSShaderManager::IsSunShadowCasterCalculationDisabled();

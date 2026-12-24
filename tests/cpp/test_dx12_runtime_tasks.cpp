@@ -472,6 +472,8 @@ TEST_CASE("Native room admission is retried when the engine attaches a room", "[
 	CHECK_FALSE(AwaitingRoom(true, false, true, true, true));
 	CHECK_FALSE(AwaitingRoom(true, true, false, true, false));
 	CHECK_FALSE(AwaitingRoom(false, false, false, false, false));
+	CHECK_FALSE(AwaitingRoom(false, false, true, false, false));
+	CHECK_FALSE(AwaitingRoom(false, false, false, true, false));
 }
 
 TEST_CASE("A placed light the engine leaves dark stays dark", "[dx12][native-llf]")
