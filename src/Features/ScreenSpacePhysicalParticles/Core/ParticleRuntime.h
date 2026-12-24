@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Features/ScreenSpacePhysicalParticles/Core/FeatureActivity.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/IdleTracker.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleTypes.h"
 #include "Utils/StagingReadbackRing.h"
@@ -259,6 +260,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		virtual void Prepare(const ParticleRenderContext& a_context) = 0;
 		/** @brief Draws this frame's visible particles using the runtime's bound resources. */
 		virtual void Draw(const ParticleRenderContext& a_context) = 0;
+		/** @brief True when Prepare and Draw have work although no particle of the render class exists; they are skipped otherwise. */
+		[[nodiscard]] virtual bool HasIdleWork() const { return false; }
 	};
 
 	/// Lets dependent features follow runtime resets and draw stages.
@@ -283,6 +286,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		bool enabled{};
 		bool rendererPresent{};
 		bool ready{};
+		bool active{};
 		std::uint32_t visibleCount{};
 	};
 
@@ -418,8 +422,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		void AddObserver(IParticleRuntimeObserver* a_observer);
 		/// Notifies observers that a render stage has been drawn.
 		void NotifyStageDrawn(ParticleRenderStage a_stage);
-		/// True when an observer has work for a stage although there are no particles to draw.
-		[[nodiscard]] bool HasIdleWork(ParticleRenderStage a_stage) const;
+		/// True when the last simulated frame has particles to draw in a stage, or an observer has work for it anyway.
+		[[nodiscard]] bool HasStageWork(ParticleRenderStage a_stage) const;
 		/** @brief Registered renderers with their readiness and visible counts. */
 		[[nodiscard]] std::vector<RendererInfo> RendererInfos() const;
 		/** @brief Registered persistent lists with their active counts. */
@@ -444,8 +448,11 @@ namespace ScreenSpacePhysicalParticles::Core
 		double UpdateIdle(float a_deltaTime, bool a_demand);
 		/** @brief The value the last UpdateIdle returned. */
 		[[nodiscard]] double EmptySeconds() const noexcept { return idleTracker.EmptySeconds(); }
-		/** @brief Longest time in seconds that any event consumer's visuals outlive the last particle. */
-		[[nodiscard]] float LingerSeconds() const noexcept;
+		/** @brief Simulated seconds since the last particle that wind can move; zero while one may be alive. */
+		[[nodiscard]] double WindEmptySeconds() const noexcept { return activity.WindEmptySeconds(); }
+		/** @brief True while a route can receive events or its consumer's visuals may still show. */
+		[[nodiscard]] bool EventRouteActive(EventRouteID a_id) const noexcept;
+		[[nodiscard]] bool AnyEventRouteActive() const noexcept;
 		/** @brief Stands in for RunFrame while nothing is left to simulate or draw. */
 		void SkipFrame(float a_deltaTime) noexcept;
 		/** @brief Simulates one frame from unpaused game time; false when no frame can be submitted. */
@@ -762,6 +769,7 @@ namespace ScreenSpacePhysicalParticles::Core
 			bool drainRequested{};
 			bool drainThisFrame{};
 			bool rebuildThisFrame{};
+			bool occupied{};
 		};
 
 		struct EventConsumerSlot
@@ -817,6 +825,7 @@ namespace ScreenSpacePhysicalParticles::Core
 			std::uint64_t rejectedEmitterCommands{};
 			std::uint64_t rejectedEmitterHandles{};
 			std::uint64_t activityEpoch{};
+			FeatureActivity<kMaxParticleFeatures>::RequestEpochs featureEpochs{};
 			std::array<std::uint64_t, kMaxParticleFeatures> rejectedCPURequestedByFeature{};
 			std::array<std::uint64_t, kMaxParticleFeatures> rejectedCPUDroppedByFeature{};
 		};
@@ -844,6 +853,11 @@ namespace ScreenSpacePhysicalParticles::Core
 		void RefreshRenderClassConfiguration();
 		[[nodiscard]] CollisionFrameConstants BuildCollisionFrameConstants() const noexcept;
 		[[nodiscard]] std::uint32_t InitializerMaskForTemplate(ParticleTemplateID a_template) const noexcept;
+		/// A newborn initializer that picks another profile must stay within the uses of its template's profile.
+		[[nodiscard]] ParticleUses UsesForTemplate(ParticleTemplateID a_template) const noexcept;
+		/// Adds the uses of a profile and of those its collisions switch to; a chain longer than a_transitions counts as using everything.
+		void AddProfileUses(SimulationProfileID a_profile, std::uint32_t a_transitions, ParticleUses& a_uses) const noexcept;
+		void RefreshActiveRenderers();
 		std::uint32_t UploadBurstRequests(std::uint32_t& a_initializerMask);
 		EmitterUploadCounts UploadEmitterCommands();
 		void CopyBurstRequestsToUnifiedArena(std::uint32_t a_requestCount);
@@ -903,6 +917,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::uint64_t frameCounter{};
 		double simulatedSeconds{};
 		IdleTracker idleTracker;
+		FeatureActivity<kMaxParticleFeatures> activity;
+		std::uint32_t activeStages{};
 		bool postCompositePending{};
 		bool postWorldPending{};
 		bool ready{};

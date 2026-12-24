@@ -59,6 +59,7 @@ namespace ScreenSpacePhysicalParticles
 		sourceBuffer->CreateSRV();
 		samplingCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SamplingConstants>(), "SSPP Force Mapping");
 		PublishMapping();
+		std::ignore = EnsureShaders();
 	}
 
 	WindField::EmitterHandle WindField::AddForceEmitter(const Emitter& a_emitter)

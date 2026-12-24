@@ -70,6 +70,9 @@ namespace ScreenSpacePhysicalParticles::Core
 	{
 		constexpr std::uint32_t kReorderMinimumActiveParticles = 4096;
 		constexpr float kMaximumFrameDeltaSeconds = 1.0F / 20.0F;
+		constexpr std::uint32_t kMaximumProfileTransitions = 3;
+
+		constexpr std::uint32_t StageBit(ParticleRenderStage a_stage) noexcept { return 1U << static_cast<std::uint32_t>(a_stage); }
 
 		using Util::CreateStructuredBuffer;
 
@@ -621,6 +624,7 @@ namespace ScreenSpacePhysicalParticles::Core
 			info.drawOrder = slot.desc.drawOrder;
 			info.enabled = slot.desc.enabled;
 			info.rendererPresent = slot.renderer != nullptr;
+			info.active = activeStages != 0 && std::ranges::any_of(rendererExecutionPlan, [index](const auto& planned) { return planned.enabled && planned.renderClass == index; });
 			if (diagnostics.valid)
 				info.visibleCount = diagnostics.visibleByRenderClass[index];
 			callbacks[result.size()] = slot.renderer;
@@ -1072,6 +1076,8 @@ namespace ScreenSpacePhysicalParticles::Core
 			dropped.store(0, std::memory_order_relaxed);
 		collisionProviderActivityState.store(0, std::memory_order_release);
 		idleTracker.Reset();
+		activity.Reset();
+		activeStages = 0;
 		submittedActivityEpoch = 0;
 		diagnostics = {};
 		diagnostics.capacity = capacity;
@@ -1204,9 +1210,9 @@ namespace ScreenSpacePhysicalParticles::Core
 			observer->OnStageDrawn(a_stage);
 	}
 
-	bool ParticleRuntime::HasIdleWork(ParticleRenderStage a_stage) const
+	bool ParticleRuntime::HasStageWork(ParticleRenderStage a_stage) const
 	{
-		return std::ranges::any_of(observers, [a_stage](const auto* observer) { return observer->HasIdleWork(a_stage); });
+		return (activeStages & StageBit(a_stage)) != 0 || std::ranges::any_of(observers, [a_stage](const auto* observer) { return observer->HasIdleWork(a_stage); });
 	}
 
 	void ParticleRuntime::ClearShaderCache()
@@ -2085,6 +2091,44 @@ namespace ScreenSpacePhysicalParticles::Core
 		return initializer < kMaxNewbornInitializers ? 1U << initializer : 0U;
 	}
 
+	ParticleUses ParticleRuntime::UsesForTemplate(ParticleTemplateID a_template) const noexcept
+	{
+		ParticleUses uses{};
+		if (a_template >= particleTemplates.size())
+			return uses;
+		const auto& source = particleTemplates[a_template];
+		if (source.renderClass < kRenderClassCount)
+			uses.renderClasses = 1U << source.renderClass;
+		if (source.persistentListID < kPersistentListCount)
+			uses.persistentLists = 1U << source.persistentListID;
+		AddProfileUses(source.simulationProfile, kMaximumProfileTransitions, uses);
+		return uses;
+	}
+
+	void ParticleRuntime::AddProfileUses(SimulationProfileID a_profile, std::uint32_t a_transitions, ParticleUses& a_uses) const noexcept
+	{
+		if (a_profile >= simulationProfiles.size())
+			return;
+		const auto& profile = simulationProfiles[a_profile];
+		a_uses.wind |= SamplesWind(profile);
+		for (std::uint32_t slot = 0; slot < kCollisionRuleSlots; ++slot) {
+			const auto ruleIndex = profile.responseTableOffset + slot;
+			if (ruleIndex >= collisionRules.size())
+				break;
+			const auto& rule = collisionRules[ruleIndex];
+			if (rule.eventRoute < kEventRouteCount)
+				a_uses.eventRoutes |= 1U << rule.eventRoute;
+			if (rule.destinationListID < kPersistentListCount)
+				a_uses.persistentLists |= 1U << rule.destinationListID;
+			if (rule.nextSimulationProfileID == kInvalidRoute || rule.nextSimulationProfileID == a_profile)
+				continue;
+			if (a_transitions != 0)
+				AddProfileUses(rule.nextSimulationProfileID, a_transitions - 1U, a_uses);
+			else
+				a_uses |= { 0U, ~0U, ~0U, true };
+		}
+	}
+
 	std::uint32_t ParticleRuntime::UploadBurstRequests(std::uint32_t& a_initializerMask)
 	{
 		a_initializerMask = 0;
@@ -2103,6 +2147,7 @@ namespace ScreenSpacePhysicalParticles::Core
 			}
 			if (slot.generation == generation && count < requests.size()) {
 				requests[count++] = slot.request;
+				activity.Request(slot.request.ownerFeature, UsesForTemplate(slot.request.particleTemplate));
 				a_initializerMask |= InitializerMaskForTemplate(slot.request.particleTemplate);
 				consumedProviderMask |=
 					CollisionProvidersForTemplate(slot.request.particleTemplate);
@@ -2173,7 +2218,9 @@ namespace ScreenSpacePhysicalParticles::Core
 
 		for (std::uint32_t emitterIndex = 0; emitterIndex < emitterSlots.size(); ++emitterIndex) {
 			if (emitterSlots[emitterIndex].state == CPUSlotState::kLive) {
-				result.initializerMask |= InitializerMaskForTemplate(emitterSlots[emitterIndex].desired.particleTemplate);
+				const auto& desired = emitterSlots[emitterIndex].desired;
+				activity.Request(desired.ownerFeature, UsesForTemplate(desired.particleTemplate));
+				result.initializerMask |= InitializerMaskForTemplate(desired.particleTemplate);
 				activeEmitterHandles[result.activeEmitters++] = {
 					emitterIndex, emitterSlots[emitterIndex].generation
 				};
@@ -2900,7 +2947,7 @@ namespace ScreenSpacePhysicalParticles::Core
 			const auto& source = eventConsumers[route];
 			consumers[route] = {
 				source.consumer,
-				source.registered,
+				source.registered && EventRouteActive(route),
 				source.desc.countOnly
 			};
 		}
@@ -3001,7 +3048,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		{
 			CS_GPU_PASS("SSPP::RestingVisibility");
 			for (std::uint32_t listID = 0; listID < publishedPersistentListCount; ++listID) {
-				if (!persistentLists[listID].registered || persistentLists[listID].rebuildThisFrame)
+				if (!persistentLists[listID].registered || !persistentLists[listID].occupied || persistentLists[listID].rebuildThisFrame)
 					continue;
 				const auto parity = persistentLists[listID].currentArena;
 				classifyConstants.inputCounterBase = parity != 0 ? kPersistentB : kPersistentA;
@@ -3090,17 +3137,36 @@ namespace ScreenSpacePhysicalParticles::Core
 		return idleTracker.Advance(CollisionProviderActivityEpoch(), busy, ClampFrameDelta(a_deltaTime));
 	}
 
-	float ParticleRuntime::LingerSeconds() const noexcept
+	bool ParticleRuntime::AnyEventRouteActive() const noexcept
 	{
-		float seconds = 0.0F;
 		for (EventRouteID id = 0; id < registeredEventRouteCount; ++id)
-			if (const auto* consumer = eventConsumers[id].consumer)
-				seconds = std::max(seconds, consumer->LingerSeconds());
-		return seconds;
+			if (EventRouteActive(id))
+				return true;
+		return false;
+	}
+
+	bool ParticleRuntime::EventRouteActive(EventRouteID a_id) const noexcept
+	{
+		if (a_id >= registeredEventRouteCount)
+			return false;
+		const auto* consumer = eventConsumers[a_id].consumer;
+		return activity.EmptySeconds(&ParticleUses::eventRoutes, a_id) <= (consumer ? consumer->LingerSeconds() : 0.0F);
+	}
+
+	void ParticleRuntime::RefreshActiveRenderers()
+	{
+		for (std::uint32_t index = 0; index < rendererExecutionCount; ++index) {
+			auto& slot = rendererExecutionPlan[index];
+			slot.enabled = slot.enabled &&
+			               (activity.EmptySeconds(&ParticleUses::renderClasses, slot.renderClass) <= 0.0 || slot.renderer->HasIdleWork());
+			if (slot.enabled)
+				activeStages |= StageBit(slot.desc.stage) | (slot.desc.additionalStage ? StageBit(*slot.desc.additionalStage) : 0U);
+		}
 	}
 
 	void ParticleRuntime::SkipFrame(float a_deltaTime) noexcept
 	{
+		activeStages = 0;
 		postCompositePending = false;
 		postWorldPending = false;
 		// Resource leases expire on simulation time.
@@ -3109,6 +3175,7 @@ namespace ScreenSpacePhysicalParticles::Core
 
 	bool ParticleRuntime::RunFrame(float a_deltaTime)
 	{
+		activeStages = 0;
 		postCompositePending = false;
 		postWorldPending = false;
 		if (!ready) {
@@ -3169,6 +3236,8 @@ namespace ScreenSpacePhysicalParticles::Core
 			emitterConstants.emitterCommandCount = emitterUploads.commands;
 			emitterConstants.emissionProfileCount = static_cast<std::uint32_t>(emissionProfiles.size());
 			emitterConstants.deltaTime = constants.deltaTime;
+			activity.Advance(constants.deltaTime);
+			RefreshActiveRenderers();
 			if (const auto* player = globals::game::player) {
 				const auto position = player->GetPosition();
 				if (Util::IsFinite(position)) {
@@ -3215,7 +3284,8 @@ namespace ScreenSpacePhysicalParticles::Core
 				const auto interval = std::max(list.desc.maintenanceIntervalSeconds, 0.0F);
 				const bool drainRequested = list.drainRequested;
 				list.drainRequested = false;
-				const bool cadenceDue = constants.deltaTime > 0.0F &&
+				list.occupied = activity.EmptySeconds(&ParticleUses::persistentLists, listID) <= 0.0;
+				const bool cadenceDue = constants.deltaTime > 0.0F && list.occupied &&
 				                        (interval <= 0.0F || list.elapsedSeconds >= interval);
 				const bool due = drainRequested || cadenceDue;
 				list.rebuildThisFrame = due;
@@ -3289,7 +3359,7 @@ namespace ScreenSpacePhysicalParticles::Core
 
 	void ParticleRuntime::PrepareAndDrawRenderers(ParticleRenderStage a_stage)
 	{
-		if (!ready || !renderDrawArgs || !renderPreparationArgs || !renderIndexSRV)
+		if (!ready || !renderDrawArgs || !renderPreparationArgs || !renderIndexSRV || (activeStages & StageBit(a_stage)) == 0)
 			return;
 		auto* context = globals::d3d::context;
 		ID3D11Buffer* perFrame = cameraFrameSnapshot.get();
@@ -3351,35 +3421,33 @@ namespace ScreenSpacePhysicalParticles::Core
 		renderContext.stage = a_stage;
 		for (std::uint32_t index = 0; index < rendererExecutionCount; ++index) {
 			const auto& invocation = rendererExecutionPlan[index];
-			if (invocation.desc.stage != a_stage && invocation.desc.additionalStage != a_stage)
+			if ((invocation.desc.stage != a_stage && invocation.desc.additionalStage != a_stage) || !invocation.enabled)
 				continue;
 			{
 				CS_GPU_PASS_DYNAMIC(invocation.desc.drawProfilerName);
-				if (invocation.enabled) {
-					ID3D11ShaderResourceView* srvs[]{
-						renderContext.positionAge,
-						renderContext.velocityLifetime,
-						renderContext.appearance,
-						renderContext.metadata,
-						renderContext.contactData,
-						renderContext.visibleParticleIDs
-					};
-					context->VSSetShaderResources(0, 6, srvs);
-					context->VSSetConstantBuffers(12, 1, &renderContext.gamePerFrameConstants);
-					renderContext.renderClass = invocation.renderClass;
-					renderContext.visibleSegmentBase = invocation.renderClass * capacity;
-					renderContext.preparationArgumentOffset =
-						invocation.renderClass * 3U * sizeof(std::uint32_t);
-					renderContext.drawArgumentOffset =
-						invocation.renderClass * sizeof(D3D11_DRAW_INSTANCED_INDIRECT_ARGS);
-					if (stereoConstants) {
-						ID3D11Buffer* stereo = stereoConstants->CB();
-						renderContext.stereoConstants = stereo;
-						context->VSSetConstantBuffers(13, 1, &stereo);
-						context->PSSetConstantBuffers(13, 1, &stereo);
-					}
-					invocation.renderer->Draw(renderContext);
+				ID3D11ShaderResourceView* srvs[]{
+					renderContext.positionAge,
+					renderContext.velocityLifetime,
+					renderContext.appearance,
+					renderContext.metadata,
+					renderContext.contactData,
+					renderContext.visibleParticleIDs
+				};
+				context->VSSetShaderResources(0, 6, srvs);
+				context->VSSetConstantBuffers(12, 1, &renderContext.gamePerFrameConstants);
+				renderContext.renderClass = invocation.renderClass;
+				renderContext.visibleSegmentBase = invocation.renderClass * capacity;
+				renderContext.preparationArgumentOffset =
+					invocation.renderClass * 3U * sizeof(std::uint32_t);
+				renderContext.drawArgumentOffset =
+					invocation.renderClass * sizeof(D3D11_DRAW_INSTANCED_INDIRECT_ARGS);
+				if (stereoConstants) {
+					ID3D11Buffer* stereo = stereoConstants->CB();
+					renderContext.stereoConstants = stereo;
+					context->VSSetConstantBuffers(13, 1, &stereo);
+					context->PSSetConstantBuffers(13, 1, &stereo);
 				}
+				invocation.renderer->Draw(renderContext);
 			}
 			ID3D11ShaderResourceView* nullSRVs[6]{};
 			context->VSSetShaderResources(0, 6, nullSRVs);
@@ -3456,6 +3524,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		slot->meta.rejectedEmitterHandles =
 			rejectedEmitterHandles.load(std::memory_order_relaxed);
 		slot->meta.activityEpoch = submittedActivityEpoch;
+		slot->meta.featureEpochs = activity.Epochs();
 		for (FeatureID feature = 0; feature < kMaxParticleFeatures; ++feature) {
 			slot->meta.rejectedCPURequestedByFeature[feature] =
 				rejectedCPURequestedByFeature[feature].load(std::memory_order_relaxed);
@@ -3586,6 +3655,7 @@ namespace ScreenSpacePhysicalParticles::Core
 			const auto sampledEpoch = static_cast<std::uint32_t>(a_meta.activityEpoch);
 			ReconcileCollisionProviders(sampledEpoch, requiredProviders);
 			idleTracker.Observe(sampledEpoch, snapshot.allocatedCount == 0 && snapshot.ribbonParticles == 0);
+			activity.Observe(a_meta.featureEpochs, snapshot.liveByFeature);
 		}
 	}
 

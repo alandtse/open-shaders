@@ -114,6 +114,11 @@ public:
 		owner.DrawSharedRenderer(splat, a_context);
 	}
 
+	[[nodiscard]] bool HasIdleWork() const override
+	{
+		return splat && ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().EventRouteActive(owner.sharedTerminalEventRoute.index);
+	}
+
 private:
 	PhysicalBlood& owner;
 	bool splat{};

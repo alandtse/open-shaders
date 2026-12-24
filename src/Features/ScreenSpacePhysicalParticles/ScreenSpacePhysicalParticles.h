@@ -58,7 +58,9 @@ struct ScreenSpacePhysicalParticlesFeature final : Feature
 	std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override;
 	/** @brief True while particle frames are being simulated and drawn. */
 	[[nodiscard]] bool SimulationActive() const noexcept { return simulationActive; }
-	/** @brief True while collision captures and the wind field are running. */
+	/** @brief True while collision is captured around the player. */
+	[[nodiscard]] bool CapturesActive() const noexcept { return capturesActive; }
+	/** @brief True while the wind field is running. */
 	[[nodiscard]] bool FieldsActive() const noexcept { return fieldsActive; }
 
 	void SetupResources() override;
@@ -150,7 +152,9 @@ private:
 	bool preDecalFrameReady{};
 	/** @brief Whether this frame simulates and draws particles; false once nothing is left to simulate or fade. */
 	bool simulationActive{ true };
-	/** @brief Whether this frame captures collision and advances the wind field. */
+	/** @brief Whether this frame captures collision around the player. */
+	bool capturesActive{ true };
+	/** @brief Whether this frame advances the wind field. */
 	bool fieldsActive{ true };
 	/** @brief Decides which parts run this frame; true when PrepareFrameAndCaptureCollisions needs an isolated context. */
 	bool PlanFrame(ScreenSpacePhysicalParticles::Core::ParticleRuntime& a_runtime);

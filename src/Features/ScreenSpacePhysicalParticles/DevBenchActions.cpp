@@ -37,6 +37,7 @@ namespace
 			renderers.push_back({ { "key", info.stableKey },
 				{ "enabled", info.enabled },
 				{ "ready", info.ready },
+				{ "active", info.active },
 				{ "visible", info.visibleCount } });
 		}
 		const auto& radial = ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton();
@@ -48,6 +49,7 @@ namespace
 		const auto& sspp = globals::features::screenSpacePhysicalParticles;
 		return json{ { "ready", runtime.Ready() },
 			{ "simulating", sspp.SimulationActive() },
+			{ "capturesActive", sspp.CapturesActive() },
 			{ "fieldsActive", sspp.FieldsActive() },
 			{ "emptySeconds", runtime.EmptySeconds() },
 			{ "frame", runtime.FrameCounter() },
@@ -94,7 +96,7 @@ void ScreenSpacePhysicalParticlesFeature::RegisterUxActions()
 		"Clear every live particle in the shared pool.",
 		[](Feature*, const json&) { ParticleRuntime::GetSingleton().Reset(); });
 	FEATURE_QUERY("particleStats",
-		"Shared particle runtime state: whether the simulation and the captures and wind field are running or idle, seconds since the pool emptied, frames simulated. Counters from the latest GPU readback: pool occupancy, visible and culled counts, per-client and per-renderer totals, whether the radial depth capture and actor capsule hooks produced data, native particle wind and gameplay force-source counters, and how many profiler passes were refused for slot capacity.",
+		"Shared particle runtime state: whether the simulation, the captures and the wind field are running or idle, seconds since the pool emptied, frames simulated, and per renderer whether the last simulated frame drew it (active) or skipped it because nothing it draws exists. Counters from the latest GPU readback: pool occupancy, visible and culled counts, per-client and per-renderer totals, whether the radial depth capture and actor capsule hooks produced data, native particle wind and gameplay force-source counters, and how many profiler passes were refused for slot capacity.",
 		[](const Feature*, const json&) -> json { return ParticleStats(); });
 	FEATURE_QUERY("actorSurfaces",
 		"Actor collision state from the game thread: per-actor capsules, native colliders, skinned meshes and partitions, and capsule preparation timings.",

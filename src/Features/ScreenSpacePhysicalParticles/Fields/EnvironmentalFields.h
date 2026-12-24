@@ -23,6 +23,8 @@ namespace ScreenSpacePhysicalParticles
 		void DrawDebug(ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo);
 		/** @brief Requests a reset of the fields on the render thread. */
 		void Reset() noexcept;
+		/** @brief Clears the fields at once, on the render thread, so nothing samples old wind while they are not updated. */
+		void ResetWorld();
 		/** @brief Drops the cached field shaders so they recompile on the next update. */
 		void ClearShaderCache();
 		/** @brief Draws the wind field settings pages. */
@@ -49,7 +51,6 @@ namespace ScreenSpacePhysicalParticles
 		void DrawGridPage();
 		void DrawParticleWindPage();
 		void DrawDebugPage();
-		void ResetWorld();
 		void UpdateDebugEmitter(RE::PlayerCharacter& a_player);
 		void UpdateAmbientWind(const RE::TESObjectCELL& a_cell);
 
