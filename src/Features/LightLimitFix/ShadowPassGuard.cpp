@@ -509,6 +509,7 @@ namespace ShadowCasterManager
 				}
 				batch.RenderOrSkip(index, [&] {
 					ShadowField(light, drawFocusShadows) = false;
+					ShadowRenderWindowScope scope(light);
 					func(light, index);
 				});
 			}
