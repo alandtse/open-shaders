@@ -6477,6 +6477,8 @@
     "feature.upscaling.neural_rendering.model_scale_tooltip": "Lower values can improve performance but reduce Neural Rendering quality and detail. Does not apply with Alternate eyes.",
     "feature.upscaling.neural_rendering.model_verify": "Compare Against Full Size",
     "feature.upscaling.neural_rendering.model_verify_tooltip": "With Side by side or a Model Scale below 1, also evaluates each eye alone at full size every frame so a verify capture can compare the two. Roughly doubles the model's GPU time.",
+    "feature.upscaling.neural_rendering.overall_strength": "NR Strength",
+    "feature.upscaling.neural_rendering.overall_strength_tooltip": "How strongly Neural Rendering changes the picture, at no extra GPU cost. 0 leaves the picture unchanged, 1 is the normal look, and about 1.6 to 1.8 is close to running the model twice. High values can crush shadows and exaggerate flicker. Colour Strength is never raised above its own setting.",
     "feature.upscaling.neural_rendering.pause_in_combat": "Pause NR During Combat",
     "feature.upscaling.neural_rendering.pause_in_combat_tooltip": "Pauses Neural Rendering for both eyes during player combat. Ordinary upscaling continues. Resumes with fresh history after three continuous seconds of peaceful, unpaused gameplay; the runtime stays initialized.",
     "feature.upscaling.neural_rendering.performance": "Performance",
