@@ -473,6 +473,15 @@ TEST_CASE("Native room admission is retried when the engine attaches a room", "[
 	CHECK_FALSE(AwaitingRoom(false, false, false, false, false));
 }
 
+TEST_CASE("A placed light the engine leaves dark stays dark", "[dx12][native-llf]")
+{
+	using NativeLLF::Policy::PlacedLightShines;
+	CHECK(PlacedLightShines(false, false));
+	CHECK_FALSE(PlacedLightShines(true, false));
+	CHECK_FALSE(PlacedLightShines(false, true));
+	CHECK_FALSE(PlacedLightShines(true, true));
+}
+
 TEST_CASE("The equipped torch selects one valid emitter after a load", "[dx12][native-llf]")
 {
 	using NativeLLF::Policy::EquippedLights;

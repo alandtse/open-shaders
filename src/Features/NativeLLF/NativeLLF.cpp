@@ -122,6 +122,7 @@ namespace NativeLLF
 				light.data.flags.any(RE::TES_LIGHT_FLAGS::kSpotShadow, RE::TES_LIGHT_FLAGS::kHemiShadow, RE::TES_LIGHT_FLAGS::kOmniShadow));
 			result.flickers = !light.GetNoFlicker();
 			result.portalStrict = light.data.flags.any(RE::TES_LIGHT_FLAGS::kPortalStrict);
+			result.startsUnlit = light.data.flags.any(RE::TES_LIGHT_FLAGS::kOffByDefault, RE::TES_LIGHT_FLAGS::kNegative);
 			result.movementAmplitude = light.data.flickerMovementAmplitude;
 			return result;
 		}
@@ -1958,7 +1959,8 @@ namespace NativeLLF
 						Feature::ApplyPointLightColorOverrides(entry.color);
 						if (const auto position = PlacedPosition(*ref)) {
 							entry.value.position = *position;
-							entry.enabled = true;
+							const auto* cell = ref->GetParentCell();
+							entry.enabled = Policy::PlacedLightShines(entry.authored.startsUnlit, cell && cell->IsAttached() && ref->Get3D());
 						}
 					}
 				}
