@@ -79,6 +79,14 @@ TEST_CASE("Whole interiors use enumeration and memory rather than spatial or lig
 	CHECK(ConsolidationHeadroomImproved(110, 100));
 	CHECK(ConsolidationHeadroomImproved(1, 0));
 	CHECK_FALSE(ConsolidationHeadroomImproved(0, 0));
+	ConsolidationHeadroom unblocked, blocked{ true };
+	CHECK(unblocked.Allows(0));
+	CHECK_FALSE(blocked.Allows(300));
+	CHECK_FALSE(blocked.Allows(329));
+	CHECK(blocked.Allows(330));
+	CHECK(ConsolidationRetryDelayMs(1) == 2000);
+	CHECK(ConsolidationRetryDelayMs(3) == 8000);
+	CHECK(ConsolidationRetryDelayMs(100) == 64000);
 }
 
 TEST_CASE("Runtime geometry uses the pool while queue backpressure scales with capacity", "[dx12][runtime-task]")
