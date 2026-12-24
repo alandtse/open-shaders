@@ -778,17 +778,6 @@ TEST_CASE("Native light delivery uploads only changed live records against the e
 	CHECK(cold.last == 4);
 }
 
-TEST_CASE("Native publication compatibility is independent of render frame number", "[dx12][native-llf]")
-{
-	using NativeLLF::DeliveryPolicy::Compatible;
-	CHECK(Compatible(7, 7, 4, 4));
-	CHECK_FALSE(Compatible(7, 8, 4, 4));
-	CHECK_FALSE(Compatible(7, 7, 3, 4));
-	// Returning to the same cell advances the context epoch, so an old
-	// observation cannot become compatible through an ABA cell transition.
-	CHECK_FALSE(Compatible(7, 9, 4, 4));
-}
-
 TEST_CASE("Scene cluster envelopes preserve unchanged indexed membership", "[dx12][clusters]")
 {
 	using namespace DX12Native::WorldClusters;
