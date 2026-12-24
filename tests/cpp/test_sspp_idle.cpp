@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <random>
@@ -9,6 +10,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 using ScreenSpacePhysicalParticles::Core::IdleTracker;
+using ScreenSpacePhysicalParticles::Core::ResidentLifetime;
 
 TEST_CASE("Particle pool counts as busy until a readback of the current epoch finds it empty", "[sspp][idle]")
 {
@@ -91,4 +93,53 @@ TEST_CASE("Delayed readbacks never report an occupied pool as empty", "[sspp][id
 		}
 		CHECK(idleFrames > 0);
 	}
+}
+
+TEST_CASE("A shorter lifetime applies only once every longer-lived record has expired", "[sspp][idle]")
+{
+	ResidentLifetime lifetime;
+	CHECK(lifetime.Seconds() == 0.0F);
+	lifetime.Record(0.0F, 10.0F);
+	CHECK(lifetime.Seconds() == 10.0F);
+	lifetime.Record(1.0F, 2.0F);
+	CHECK(lifetime.Seconds() == 10.0F);
+	lifetime.Record(9.0F, 2.0F);
+	CHECK(lifetime.Seconds() == 10.0F);
+	lifetime.Record(10.0F, 2.0F);
+	CHECK(lifetime.Seconds() == 2.0F);
+	lifetime.Record(10.5F, 30.0F);
+	CHECK(lifetime.Seconds() == 30.0F);
+	lifetime.Reset();
+	CHECK(lifetime.Seconds() == 0.0F);
+}
+
+TEST_CASE("Records never outlive the bound while the lifetime changes", "[sspp][idle]")
+{
+	struct Record
+	{
+		float expiry;
+		float lifetime;
+	};
+	constexpr std::array lifetimes{ 0.5F, 1.25F, 7.0F, 20.0F };
+	constexpr float frameSeconds = 0.25F;
+	constexpr int frames = 20000;
+	std::mt19937 random(11);
+	ResidentLifetime bound;
+	std::vector<Record> alive;
+	float current = lifetimes.front();
+	bool outlived = false;
+	int tight = 0;
+	for (int frame = 0; frame < frames; ++frame) {
+		const float now = static_cast<float>(frame) * frameSeconds;
+		if (random() % 40 == 0)
+			current = lifetimes[random() % lifetimes.size()];
+		std::erase_if(alive, [&](const Record& a_record) { return a_record.expiry <= now; });
+		alive.push_back({ now + current, current });
+		bound.Record(now, current);
+		const auto longest = std::ranges::max(alive, {}, &Record::lifetime).lifetime;
+		outlived |= bound.Seconds() < longest;
+		tight += bound.Seconds() == longest;
+	}
+	CHECK_FALSE(outlived);
+	CHECK(tight > frames / 2);
 }

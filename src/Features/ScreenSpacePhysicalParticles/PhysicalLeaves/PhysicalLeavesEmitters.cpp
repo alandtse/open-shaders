@@ -506,18 +506,17 @@ bool PhysicalLeaves::QueueCanopyHistory(const AspenEmitter& a_tree, const RE::Ni
 	if (groundCount == 0U)
 		return true;
 	auto& height = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
-	const auto covers = [&](float a_centerX, float a_centerY, float a_margin) {
-		const float reachX = height.HalfExtent() + a_emitter.boundsMax.x - a_emitter.boundsMin.x - a_margin;
-		const float reachY = height.HalfExtent() + a_emitter.boundsMax.y - a_emitter.boundsMin.y - a_margin;
+	const auto covers = [&](float a_centerX, float a_centerY, float a_reach) {
+		const float reachX = a_reach + a_emitter.boundsMax.x - a_emitter.boundsMin.x;
+		const float reachY = a_reach + a_emitter.boundsMax.y - a_emitter.boundsMin.y;
 		return std::abs(a_emitter.origin.x - a_centerX) <= reachX && std::abs(a_emitter.origin.y - a_centerY) <= reachY;
 	};
 	if (!height.Ready()) {
-		// A capture centers up to one step away from the player, so leave that margin or the request could repeat forever.
-		if (covers(a_playerPosition.x, a_playerPosition.y, height.CenterStep()))
+		if (covers(a_playerPosition.x, a_playerPosition.y, height.NextCaptureReach()))
 			height.RequestCapture();
 		return false;
 	}
-	if (!covers(height.Center().x, height.Center().y, 0.0F))
+	if (!covers(height.Center().x, height.Center().y, height.HalfExtent()))
 		return false;
 	BurstRequestGPU request{};
 	request.origin = a_emitter.origin;

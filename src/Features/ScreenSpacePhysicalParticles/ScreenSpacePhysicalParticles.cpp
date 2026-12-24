@@ -359,7 +359,7 @@ bool ScreenSpacePhysicalParticlesFeature::PlanFrame(
 	auto& fields = ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton();
 	const auto& heightField = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
 	const auto emptySeconds = a_runtime.UpdateIdle(globals::game::ui->GameIsPaused() ? 0.0F : *globals::game::deltaTime,
-		fields.DebugActive() || SnowTransport::needed());
+		fields.DebugActive() || SnowTransport::needed() || ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().HasPendingImports());
 	const bool fieldsWereActive = std::exchange(fieldsActive,
 		emptySeconds <= kIdleGraceSeconds || ScreenSpacePhysicalParticles::ParticleWind::GetSingleton().settings.enabled);
 	simulationActive = emptySeconds <= std::max(kIdleGraceSeconds, static_cast<double>(a_runtime.LingerSeconds()));
@@ -393,7 +393,7 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 			logger::error("[SSPP] Native particle import disabled after a failure: {}", error.what());
 		}
 	}
-	// A burst queued after PlanFrame waits for the next frame, which isolates the context.
+	// Any other burst queued after PlanFrame waits for the next frame, which isolates the context.
 	const auto requiredProviders = simulationActive ? a_runtime.RequiredCollisionProviders() : 0U;
 	auto& fields = ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton();
 	const bool captureAll = updateCollisionDebug || (fieldsActive && fields.NeedsCollisionCaptures());
