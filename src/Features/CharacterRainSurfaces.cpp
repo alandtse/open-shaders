@@ -164,7 +164,7 @@ namespace CharacterRainSurfaces
 	void Install()
 	{
 		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-		logger::info("[Wetness Effects] Installed character rain surface classification hook");
+		logger::debug("[Wetness Effects] Installed character rain surface classification hook");
 	}
 
 	void RegisterEvents()

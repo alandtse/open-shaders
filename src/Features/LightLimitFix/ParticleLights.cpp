@@ -49,7 +49,7 @@ void ParticleLights::GetConfigs()
 	particleLightConfigs["default"] = Config{};
 
 	if (std::filesystem::exists("Data\\ParticleLights")) {
-		logger::info("[LLF] Loading particle lights configs");
+		logger::debug("[LLF] Loading particle lights configs");
 
 		const auto configs = ListConfigs("Data\\ParticleLights");
 
@@ -59,7 +59,7 @@ void ParticleLights::GetConfigs()
 			logger::info("[LLF] {} matching inis found", configs.size());
 
 			for (auto& path : configs) {
-				logger::info("[LLF] loading ini : {}", path);
+				logger::debug("[LLF] loading ini : {}", path);
 
 				CSimpleIniA ini;
 				ini.SetUnicode();
@@ -96,7 +96,7 @@ void ParticleLights::GetConfigs()
 	}
 
 	if (std::filesystem::exists("Data\\ParticleLights\\Gradients")) {
-		logger::info("[LLF] Loading particle lights gradients configs");
+		logger::debug("[LLF] Loading particle lights gradients configs");
 
 		const auto configs = ListConfigs("Data\\ParticleLights\\Gradients");
 
@@ -108,7 +108,7 @@ void ParticleLights::GetConfigs()
 		logger::info("[LLF] {} matching inis found", configs.size());
 
 		for (auto& path : configs) {
-			logger::info("[LLF] loading ini : {}", path);
+			logger::debug("[LLF] loading ini : {}", path);
 
 			CSimpleIniA ini;
 			ini.SetUnicode();

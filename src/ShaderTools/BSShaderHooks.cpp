@@ -7,7 +7,7 @@ namespace BSShaderHooks
 	void hk_LoadShaders(RE::BSShader* bsShader, std::uintptr_t)
 	{
 		const std::string_view loaderType = bsShader->fxpFilename ? bsShader->fxpFilename : "Unknown";
-		logger::info("BSShader::LoadShaders called on {} - ps count {}", loaderType, bsShader->pixelShaders.size());
+		logger::debug("BSShader::LoadShaders called on {} - ps count {}", loaderType, bsShader->pixelShaders.size());
 
 		if (loaderType == "Lighting") {
 			std::unordered_map<std::uint32_t, std::wstring> techniqueFileMap;
@@ -26,7 +26,7 @@ namespace BSShaderHooks
 					auto filenameStr = entry.path().filename().string();
 					auto techniqueIdStr = filenameStr.substr(0, filenameStr.find('_'));
 					const std::uint32_t techniqueId = std::strtoul(techniqueIdStr.c_str(), nullptr, 16);
-					logger::info("found shader technique id {:08x} with path {}", techniqueId, entry.path().generic_string());
+					logger::debug("found shader technique id {:08x} with path {}", techniqueId, entry.path().generic_string());
 					foundCount++;
 					techniqueFileMap.insert(std::make_pair(techniqueId, absolute(entry.path()).wstring()));
 				}
@@ -35,7 +35,7 @@ namespace BSShaderHooks
 					auto tFileIt = techniqueFileMap.find(entry->id);
 					if (tFileIt != techniqueFileMap.end()) {
 						if (const auto shader = ShaderCompiler::CompileAndRegisterPixelShader(tFileIt->second)) {
-							logger::info("shader compiled successfully, replacing old shader");
+							logger::debug("shader compiled successfully, replacing old shader");
 							successCount++;
 							entry->shader = Util::AsW32(shader);
 						} else {
@@ -52,7 +52,7 @@ namespace BSShaderHooks
 
 		const auto shaderDir = std::filesystem::current_path() /= std::format("Data\\Shaders\\{}\\"sv, loaderType);
 		if (std::filesystem::exists(shaderDir)) {
-			logger::info("{}", shaderDir.generic_string());
+			logger::debug("{}", shaderDir.generic_string());
 
 			std::size_t foundCount = 0;
 			std::size_t successCount = 0;
@@ -76,7 +76,7 @@ namespace BSShaderHooks
 					continue;
 				}
 
-				logger::info("found shader technique id {:08x} with path {}", techniqueId, entry.path().generic_string());
+				logger::debug("found shader technique id {:08x} with path {}", techniqueId, entry.path().generic_string());
 				foundCount++;
 				techniqueFileMap.insert_or_assign(techniqueId, absolute(entry.path()).wstring());
 			}
@@ -86,7 +86,7 @@ namespace BSShaderHooks
 				if (tFileIt != techniqueFileMap.end()) {
 					bool compile = tFileIt->second.ends_with(L".hlsl");
 					if (const auto shader = compile ? ShaderCompiler::CompileAndRegisterPixelShader(tFileIt->second) : ShaderCompiler::RegisterPixelShader(tFileIt->second)) {
-						logger::info("shader compiled successfully, replacing old shader");
+						logger::debug("shader compiled successfully, replacing old shader");
 						successCount++;
 						entry->shader = Util::AsW32(shader);
 					} else {

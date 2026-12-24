@@ -221,7 +221,7 @@ namespace Util::CursorLoader
 			if (failedCount > 0) {
 				logger::warn("CursorLoader::Reload: Loaded {} custom cursor image(s); {} file(s) failed to decode", loadedCount, failedCount);
 			} else {
-				logger::info("CursorLoader::Reload: Loaded {} custom cursor image(s)", loadedCount);
+				logger::debug("CursorLoader::Reload: Loaded {} custom cursor image(s)", loadedCount);
 			}
 		}
 		return true;

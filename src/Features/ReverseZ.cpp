@@ -197,11 +197,11 @@ namespace
 
 	void LogProjection(const char* a_tag, const Matrix& a_proj, ZAxis a_axis)
 	{
-		logger::info("ReverseZ: {} z axis {}", a_tag,
+		logger::debug("ReverseZ: {} z axis {}", a_tag,
 			a_axis == ZAxis::kCol2 ? "m[2][*]" : a_axis == ZAxis::kRow2 ? "m[*][2]" :
 																		  "UNKNOWN");
 		for (int r = 0; r < 4; ++r)
-			logger::info("ReverseZ: {} projMat[{}] = {:.6f} {:.6f} {:.6f} {:.6f}", a_tag, r,
+			logger::debug("ReverseZ: {} projMat[{}] = {:.6f} {:.6f} {:.6f} {:.6f}", a_tag, r,
 				a_proj.m[r][0], a_proj.m[r][1], a_proj.m[r][2], a_proj.m[r][3]);
 	}
 
@@ -687,7 +687,7 @@ void ReverseZ::TracePublishedCamera(const RE::NiCamera* a_camera)
 	if (!seen.insert(key).second)
 		return;
 
-	logger::info("ReverseZ: camera {}{} publishes {} projection with depth target {}{}",
+	logger::debug("ReverseZ: camera {}{} publishes {} projection with depth target {}{}",
 		static_cast<const void*>(a_camera),
 		a_camera == RE::Main::WorldRootCamera() ? " (world root)" : "",
 		convention,
@@ -1073,7 +1073,7 @@ void ReverseZ::InstallRuntimeHooks()
 		stl::write_vfunc<0x1, BSImagespaceShaderDepthBuffer4xDownscale_Render>(RE::VTABLE_BSImagespaceShaderDepthBuffer4xDownscale[3]);
 	}
 
-	logger::info("ReverseZ: installed depth-state, depth-clear and state read-back hooks");
+	logger::debug("ReverseZ: installed depth-state, depth-clear and state read-back hooks");
 }
 
 void ReverseZ::ClearShaderCache()
@@ -1105,7 +1105,7 @@ void ReverseZ::InstallCameraHooks()
 			InstallCameraDetours<true>();
 		else
 			InstallCameraDetours<false>();
-		logger::info("ReverseZ: installed camera state build and publish hooks");
+		logger::debug("ReverseZ: installed camera state build and publish hooks");
 	});
 }
 

@@ -782,6 +782,8 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 				} else {
 					userSettings = std::move(parsed);
 					userFile.close();
+					if (!restoring)
+						ApplySavedLogLevel(userSettings);
 					importingUserSettings = !userSettings.contains(UserSettingsUpdates::kRevisionKey);
 					UpdateUserSettings(userConfigFilePath, userSettings, defaultSettingsBaseline["Disable at Boot"]);
 				}
@@ -865,7 +867,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 
 	try {
 		// Load core settings (Menu, Advanced, General, Replace Original Shaders)
-		logger::info("Loading core settings");
+		logger::debug("Loading core settings");
 		LoadFromJson(settings);
 		for (auto* feature : Feature::GetFeatureList()) {
 			try {
@@ -886,7 +888,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 					continue;
 				bool isDisabled = !feature->IsAlwaysEnabled() && ((disabledFeatures.contains(featureName) && disabledFeatures[featureName]) || !feature->conflictMessage.empty());
 				if (!isDisabled) {
-					logger::info("Loading Feature: '{}'", featureName);
+					logger::debug("Loading Feature: '{}'", featureName);
 
 					// Load base feature settings from merged config (default + user)
 					feature->Load(settings);
@@ -1824,14 +1826,7 @@ void State::LoadFromJson(nlohmann::json& settings)
 		json& advanced = settings["Advanced"];
 		if (advanced.contains("Dump Shaders") && advanced["Dump Shaders"].is_boolean())
 			shaderCache->SetDump(advanced["Dump Shaders"]);
-		if (advanced.contains("Log Level") && advanced["Log Level"].is_number_integer()) {
-			const auto rawLogLevel = advanced["Log Level"].get<int64_t>();
-			const auto newLogLevel = (rawLogLevel >= 0 && rawLogLevel <= static_cast<int64_t>(spdlog::level::off)) ?
-			                             magic_enum::enum_cast<spdlog::level::level_enum>(static_cast<int>(rawLogLevel)).value_or(spdlog::level::info) :
-			                             spdlog::level::info;
-			if (newLogLevel != logLevel)
-				SetLogLevel(newLogLevel);
-		}
+		ApplySavedLogLevel(settings);
 		if (advanced.contains("Developer Mode") && advanced["Developer Mode"].is_boolean())
 			enableDeveloperMode = advanced["Developer Mode"];
 		if (advanced.contains("Shader Defines") && advanced["Shader Defines"].is_string())
@@ -2170,6 +2165,23 @@ void State::WriteDiskCacheInfo(CSimpleIniA& a_ini)
 		feature->WriteDiskCacheInfo(a_ini);
 }
 
+void State::ApplySavedLogLevel(const json& a_settings)
+{
+	const auto advanced = a_settings.find("Advanced");
+	if (advanced == a_settings.end() || !advanced->is_object())
+		return;
+	const auto saved = advanced->find("Log Level");
+	if (saved == advanced->end() || !saved->is_number_integer())
+		return;
+
+	const auto rawLogLevel = saved->get<int64_t>();
+	const auto newLogLevel = (rawLogLevel >= 0 && rawLogLevel <= static_cast<int64_t>(spdlog::level::off)) ?
+	                             magic_enum::enum_cast<spdlog::level::level_enum>(static_cast<int>(rawLogLevel)).value_or(spdlog::level::info) :
+	                             spdlog::level::info;
+	if (newLogLevel != logLevel)
+		SetLogLevel(newLogLevel);
+}
+
 void State::SetLogLevel(spdlog::level::level_enum a_level)
 {
 	logLevel = a_level;
@@ -2297,7 +2309,7 @@ void State::CheckTypedUAVLoadSupport()
 	};
 
 	bool anyUnsupported = false;
-	logger::info("[TypedUAVLoad] Probing per-format UAV typed-load support:");
+	logger::debug("[TypedUAVLoad] Probing per-format UAV typed-load support:");
 	for (const auto& entry : kFormats) {
 		D3D11_FEATURE_DATA_FORMAT_SUPPORT2 support2{};
 		support2.InFormat = entry.format;
@@ -2309,7 +2321,7 @@ void State::CheckTypedUAVLoadSupport()
 		}
 		const bool supported = (support2.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
 		if (supported) {
-			logger::info("[TypedUAVLoad] {} — supported ({})", entry.name, entry.usage);
+			logger::debug("[TypedUAVLoad] {} — supported ({})", entry.name, entry.usage);
 		} else {
 			logger::warn("[TypedUAVLoad] {} — UNSUPPORTED ({})", entry.name, entry.usage);
 			anyUnsupported = true;
@@ -2902,7 +2914,7 @@ void State::LoadTheme()
 		themeManager->DiscoverThemes();
 	}
 
-	logger::info("Loading active theme preset: '{}'", presetName);
+	logger::debug("Loading active theme preset: '{}'", presetName);
 	if (!globals::menu->LoadThemePreset(presetName)) {
 		logger::warn("Failed to load preset '{}', attempting to fall back to 'Default'", presetName);
 		if (globals::menu->LoadThemePreset("Default")) {

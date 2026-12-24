@@ -211,7 +211,7 @@ public:
 		static void Install()
 		{
 			stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-			logger::info("[SSS] Installed hooks");
+			logger::debug("[SSS] Installed hooks");
 		}
 	};
 

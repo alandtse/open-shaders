@@ -811,7 +811,7 @@ void GrassOptimizations::Hooks::Install()
 	}
 	fadeBufferPatch.CaptureOptimized();
 
-	logger::info("[GRASS OPTIMIZATIONS] Installed hooks");
+	logger::debug("[GRASS OPTIMIZATIONS] Installed hooks");
 }
 
 void GrassOptimizations::ApplyActive(bool a_active)

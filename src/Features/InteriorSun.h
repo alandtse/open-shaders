@@ -118,7 +118,7 @@ public:
 			}
 			ui->GetEventSource<RE::MenuOpenCloseEvent>()->AddEventSink(&singleton);
 
-			logger::info("Registered {}", typeid(singleton).name());
+			logger::debug("Registered {}", typeid(singleton).name());
 			return true;
 		}
 	};

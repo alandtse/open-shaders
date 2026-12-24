@@ -289,7 +289,7 @@ bool PhysicalLeaves::RefreshAspenEmitters(const std::array<RE::TESObjectCELL*, 9
 			state.scanned = true;
 		}
 		reselect = true;
-		logger::info("[PhysicalLeaves] Aspen discovery: center={:08X} cells={} newTrees={} knownTrees={} emitterCap={} leafCap={}",
+		logger::debug("[PhysicalLeaves] Aspen discovery: center={:08X} cells={} newTrees={} knownTrees={} emitterCap={} leafCap={}",
 			aspenCell, aspenCells.size(), aspenEmitters.size() - initialCount, aspenEmitters.size(), settings.maximumAspens, settings.maximumLeaves);
 	}
 	return reselect;

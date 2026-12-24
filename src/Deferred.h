@@ -286,7 +286,7 @@ public:
 
 			stl::detour_thunk<Renderer_ResetState>(REL::RelocationID(75570, 77371));
 
-			logger::info("[Deferred] Installed hooks");
+			logger::debug("[Deferred] Installed hooks");
 		}
 	};
 };

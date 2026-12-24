@@ -293,7 +293,7 @@ namespace
 			RE::NiPointer<RE::NiTexture> texture;
 			RE::BSShaderManager::GetTexture(candidate.c_str(), true, texture, false);
 			if (texture && texture->GetRTTI() == globals::rtti::NiSourceTextureRTTI.get()) {
-				logger::info("[Fur Shells] {} uses {}", a_path, candidate);
+				logger::debug("[Fur Shells] {} uses {}", a_path, candidate);
 				a_shellPath = candidate;
 				return RE::NiSourceTexturePtr(static_cast<RE::NiSourceTexture*>(texture.get()));
 			}
@@ -536,7 +536,7 @@ void FurShells::LoadOverride(const std::string& a_shellPath, ShellData& a_data)
 				a_data.values = json::parse(text, nullptr, true, true).get<ShellOverride>();
 				FurShellLimits::ClampShellValues(a_data.values, MaxShells);
 				a_data.overridden = true;
-				logger::info("[Fur Shells] {} uses override {}", a_shellPath, path);
+				logger::debug("[Fur Shells] {} uses override {}", a_shellPath, path);
 			} catch (const json::exception& e) {
 				logger::warn("[Fur Shells] Failed to parse {}: {}", path, e.what());
 			}
@@ -1413,7 +1413,7 @@ void FurShells::SetupResources()
 		stl::detour_vfunc<12, Hooks::ID3D11DeviceContext_DrawIndexed>(globals::d3d::context);
 		if (globals::game::isVR)
 			stl::detour_vfunc<20, Hooks::ID3D11DeviceContext_DrawIndexedInstanced>(globals::d3d::context);
-		logger::info("[Fur Shells] Installed draw hook");
+		logger::debug("[Fur Shells] Installed draw hook");
 	}
 }
 
@@ -1422,7 +1422,7 @@ void FurShells::PostPostLoad()
 	stl::write_vfunc<0x6, Hooks::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_vfunc<0x7, Hooks::BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_thunk_call<Hooks::BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
-	logger::info("[Fur Shells] Installed hooks");
+	logger::debug("[Fur Shells] Installed hooks");
 
 	std::thread([this] {
 		const auto start = std::chrono::steady_clock::now();

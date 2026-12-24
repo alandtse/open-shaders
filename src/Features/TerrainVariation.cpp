@@ -208,7 +208,7 @@ struct TerrainVariation::Hooks
 	static void Install()
 	{
 		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-		logger::info("TerrainVariation: Installed hooks - BSLightingShader_SetupGeometry");
+		logger::debug("TerrainVariation: Installed hooks - BSLightingShader_SetupGeometry");
 	}
 };
 
@@ -216,7 +216,7 @@ void TerrainVariation::PostPostLoad()
 {
 	Hooks::Install();
 
-	logger::info("TerrainVariation: Feature initialized");
+	logger::debug("TerrainVariation: Feature initialized");
 }
 
 void TerrainVariation::LoadSettings(json& o_json)

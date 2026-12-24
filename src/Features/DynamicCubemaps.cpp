@@ -106,7 +106,7 @@ void DynamicCubemaps::DrawSettings()
 				DynamicCubeMapSavePath /= filename;
 
 				if (std::filesystem::exists(DynamicCubeMapSavePath)) {
-					logger::info("DynamicCubeMap Creator file for {} already exists, skipping.", filename.string());
+					logger::debug("DynamicCubeMap Creator file for {} already exists, skipping.", filename.string());
 				} else {
 					DX::ThrowIfFailed(SaveToDDSFile(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::DDS_FLAGS::DDS_FLAGS_NONE, DynamicCubeMapSavePath.c_str()));
 					logger::info("DynamicCubeMap Creator file for {} written", filename.string());

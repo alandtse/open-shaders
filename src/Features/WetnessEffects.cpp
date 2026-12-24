@@ -441,7 +441,7 @@ namespace Ripples
 		auto& wetnessEffects = globals::features::wetnessEffects;
 		REL::Relocation<std::uintptr_t> target{ RELOCATION_ID(25638, 26179), REL::VariantOffset(0x238, 0x223, 0x238) };
 		stl::write_thunk_call<ToggleWaterSplashes>(target.address());
-		logger::info("[{}] Installed ripple hooks", wetnessEffects.GetName());
+		logger::debug("[{}] Installed ripple hooks", wetnessEffects.GetName());
 	}
 }
 

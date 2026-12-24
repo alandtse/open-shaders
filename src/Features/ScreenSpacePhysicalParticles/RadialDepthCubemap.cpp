@@ -434,7 +434,7 @@ namespace ScreenSpacePhysicalParticles
 		hasCaptureContext = true;
 		++capturedFrames;
 		if (capturedFrames == 1 || contextChanged || manualRecapture || capturedFrames % 600 == 0) {
-			logger::info(
+			logger::debug(
 				"[SSPP] Radial depth capture: ready={} dimension={} range={:.0f} actor=({:.0f}, {:.0f}, {:.0f}) origin=({:.0f}, {:.0f}, {:.0f}) terrain={} static={}{}",
 				ready,
 				dimension,

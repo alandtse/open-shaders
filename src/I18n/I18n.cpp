@@ -290,7 +290,7 @@ bool I18n::LoadLocaleInto(const std::string& locale,
 		}
 	}
 
-	logger::info("[I18n] Loaded {} keys from '{}'", count, filePath.string());
+	logger::debug("[I18n] Loaded {} keys from '{}'", count, filePath.string());
 	return true;
 }
 

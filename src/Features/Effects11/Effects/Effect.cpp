@@ -270,7 +270,7 @@ bool Effect::Save()
 
 bool Effect::Apply()
 {
-	logger::info("[EFFECTS11] Applying effect '{}'", GetName());
+	logger::debug("[EFFECTS11] Applying effect '{}'", GetName());
 
 	Unload();
 
@@ -281,7 +281,7 @@ bool Effect::Apply()
 				logger::error("[EFFECTS11] Required effect file not found: '{}'", GetFilePath().string());
 				return false;
 			}
-			logger::info("[EFFECTS11] Effect file not found, skipping: '{}'", GetFilePath().string());
+			logger::debug("[EFFECTS11] Effect file not found, skipping: '{}'", GetFilePath().string());
 			return true;
 		}
 		// The file exists but could not be read or compiled; errors holds the specific reason
@@ -309,7 +309,7 @@ bool Effect::Apply()
 		return false;
 	}
 
-	logger::info("[EFFECTS11] Successfully applied effect '{}'", GetName());
+	logger::debug("[EFFECTS11] Successfully applied effect '{}'", GetName());
 	return true;
 }
 
@@ -341,7 +341,7 @@ void Effect::Unload()
 	filePresent = false;
 	errors.clear();
 
-	logger::info("[EFFECTS11] Unloaded effect '{}'", GetName());
+	logger::debug("[EFFECTS11] Unloaded effect '{}'", GetName());
 }
 
 bool Effect::LoadFXFile()
@@ -471,7 +471,7 @@ bool Effect::LoadFXFile()
 
 	ReflectCompiledEffect();
 
-	logger::info("[EFFECTS11] Successfully loaded FX file: {}", filePathStr);
+	logger::debug("[EFFECTS11] Successfully loaded FX file: {}", filePathStr);
 	return true;
 }
 
@@ -813,7 +813,7 @@ void Effect::LoadUIVariables()
 
 	ENBExtender::InsertUIDefines(*this);
 
-	logger::info("[EFFECTS11] Loaded {} UI variables for effect '{}'", uiVariables.size(), GetName());
+	logger::debug("[EFFECTS11] Loaded {} UI variables for effect '{}'", uiVariables.size(), GetName());
 }
 
 static std::string ReadAnnotationValue(ID3DX11EffectVariable* annotation)

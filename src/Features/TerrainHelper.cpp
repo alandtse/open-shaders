@@ -235,12 +235,12 @@ void TerrainHelper::Load()
 	// This ensures TH reads the vanilla material hashKey before TruePBR replaces it with a PBR material.
 	// This intentionally matches TruePBR's REL::RelocationID(18368, 18791), so no extra
 	// VR gate is needed unless those offsets diverge.
-	logger::info("[Terrain Helper] Hooking TESObjectLAND");
+	logger::debug("[Terrain Helper] Hooking TESObjectLAND");
 	stl::detour_thunk<TH_TESObjectLAND_SetupMaterial>(REL::RelocationID(18368, 18791));
 }
 
 void TerrainHelper::PostPostLoad()
 {
-	logger::info("[Terrain Helper] Hooking BSLightingShader::SetupMaterial");
+	logger::debug("[Terrain Helper] Hooking BSLightingShader::SetupMaterial");
 	stl::write_vfunc<0x4, TH_BSLightingShader_SetupMaterial>(RE::VTABLE_BSLightingShader[0]);
 }
