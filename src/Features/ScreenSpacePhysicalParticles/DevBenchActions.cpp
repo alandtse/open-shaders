@@ -32,12 +32,13 @@ namespace
 				{ "granted", info.grantedParticles },
 				{ "dropped", info.droppedParticles } });
 		}
+		const auto& sspp = globals::features::screenSpacePhysicalParticles;
 		json renderers = json::array();
 		for (const auto& info : runtime.RendererInfos()) {
 			renderers.push_back({ { "key", info.stableKey },
 				{ "enabled", info.enabled },
 				{ "ready", info.ready },
-				{ "active", info.active },
+				{ "active", sspp.SimulationActive() && info.active },
 				{ "visible", info.visibleCount } });
 		}
 		const auto& radial = ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton();
@@ -46,7 +47,6 @@ namespace
 			{ "actorCapsules", { { "ready", player.Ready() }, { "count", player.Count() } } } };
 		const auto& wind = ScreenSpacePhysicalParticles::ParticleWind::GetSingleton();
 		json hooks{ { "nativeWind", { { "available", wind.Available() }, { "attachedSystems", wind.attachedSystems.load(std::memory_order_relaxed) } } } };
-		const auto& sspp = globals::features::screenSpacePhysicalParticles;
 		return json{ { "ready", runtime.Ready() },
 			{ "simulating", sspp.SimulationActive() },
 			{ "capturesActive", sspp.CapturesActive() },
