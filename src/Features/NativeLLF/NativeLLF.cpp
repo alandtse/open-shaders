@@ -1305,15 +1305,28 @@ namespace NativeLLF
 			outputRaster.reserve(frame->raster.size());
 			std::vector<uint32_t> outputIndex(frame->sources.size(), UINT32_MAX);
 			frame->particleCount = 0;
-			const auto append = [&](const auto& indices) {
-				for (size_t i : indices) {
+			std::vector<bool> beyond(frame->sources.size(), false);
+			if (frame->sources.size() > capacity) {
+				std::vector<std::pair<double, size_t>> ranked;
+				for (size_t i = 0; i < frame->sources.size(); ++i) {
 					if (representative[i] != i)
 						continue;
-					const bool reserveEquipped = equippedIndex != SIZE_MAX && i != equippedIndex && outputIndex[equippedIndex] == UINT32_MAX;
-					if (sources.size() + size_t(reserveEquipped) >= capacity) {
-						++frame->overflowCount;
+					const auto& light = frame->sources[i].light;
+					double distance = i == equippedIndex ? -1.0 : 0.0;
+					if (const auto& player = observation->playerPosition; player && i != equippedIndex)
+						distance = DX12::LightInfluenceDistance(double(light.position.x) - player->x,
+							double(light.position.y) - player->y, double(light.position.z) - player->z, light.radius);
+					ranked.emplace_back(distance, i);
+				}
+				for (const size_t i : DX12::LightsBeyondCapacity(std::move(ranked), capacity)) {
+					beyond[i] = true;
+					++frame->overflowCount;
+				}
+			}
+			const auto append = [&](const auto& indices) {
+				for (size_t i : indices) {
+					if (representative[i] != i || beyond[i])
 						continue;
-					}
 					outputIndex[i] = uint32_t(sources.size());
 					if (!frame->sources[i].particleSources.empty())
 						++frame->particleCount;
@@ -1473,7 +1486,7 @@ namespace NativeLLF
 						frame->clusterMembership = std::move(membership);
 				}
 			}
-			if (frame->overflowCount && (!previous || previous->overflowCount != frame->overflowCount))
+			if (frame->overflowCount && (!previous || !previous->overflowCount))
 				logger::warn("[NativeLLF] Fixed DX11 light ABI capacity exceeded: {} emitters could not be published", frame->overflowCount);
 			const auto count = uint32_t(frame->raster.size());
 			frame->dirtyBegin = 0;

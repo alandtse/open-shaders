@@ -1166,6 +1166,18 @@ TEST_CASE("Engine phase consumers cannot steal another operation", "[dx12][runti
 	CHECK(queue.Snapshot().canceled == 1);
 }
 
+TEST_CASE("Lights over the capacity keep the nearest", "[dx12][runtime-task]")
+{
+	using DX12::LightsBeyondCapacity;
+	const std::vector<std::pair<double, size_t>> lights{ { 900.0, 0 }, { 0.0, 1 }, { 50.0, 2 }, { 50.0, 3 }, { -1.0, 4 }, { 4000.0, 5 } };
+	CHECK(LightsBeyondCapacity(lights, 6).empty());
+	CHECK(LightsBeyondCapacity(lights, 5) == std::vector<size_t>{ 5 });
+	auto beyond = LightsBeyondCapacity(lights, 3);
+	std::ranges::sort(beyond);
+	CHECK(beyond == std::vector<size_t>{ 0, 3, 5 });
+	CHECK(LightsBeyondCapacity(lights, 0).size() == 6);
+}
+
 TEST_CASE("Pre-FG governor degrades light work before non-character rigid updates", "[dx12][runtime-task]")
 {
 	using namespace DX12;
