@@ -2,6 +2,8 @@
 
 #include "Buffer.h"
 
+struct InteriorSunSettings;
+
 namespace InteriorSunOpenings
 {
 	inline constexpr float kSmallestOpeningWidth = 1.0f;
@@ -47,12 +49,16 @@ namespace InteriorSunOpenings
 	{
 		/** Updates the structural geometry used to find openings in the loaded interior. */
 		void SetShell(std::vector<ShellShape> shapes);
+		/** Invalidates the cached face grids when their classification settings change. */
+		void Configure(const InteriorSunSettings& settings);
+		/** True for an empty shell or when all six face grids are known to contain no openings. */
+		bool ConfirmedClosed() const;
 		/** Prepares the native cascade projection for the cell's physical openings. */
-		bool Prepare(Projection& projection, UINT target, UINT slice, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust, float minimumWidth, float maximumWidth, float depthDrop, int rimCoverage, bool doubleSided, bool traceRims);
+		bool Prepare(Projection& projection, UINT target, UINT slice, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust);
 		/** Combines admitted openings with authored panes and closes the remaining native shadow texels. */
 		void Draw(const Projection& projection, ID3D11ShaderResourceView* panes, ID3D11RenderTargetView* mergedTarget, ID3D11ShaderResourceView* mergedEntries,
 			ID3D11VertexShader* fullscreen, ID3D11RasterizerState* raster, ID3D11DepthStencilState* writeDepth,
-			const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers, ShadowMapPreview* preview, size_t cascadeIndex);
+			const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers, ShadowMapPreview* preview, size_t cascadeIndex, bool checkWholeShell);
 
 	private:
 		struct Grid

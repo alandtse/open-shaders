@@ -110,6 +110,7 @@ namespace
 		std::chrono::steady_clock::time_point nextScan{};
 		Pipeline pipeline;
 		bool detectionFailed{};
+		bool scannedLoadedCell{};
 		bool failed{}, shadowPhase{}, receiverBound{}, casterBound{};
 		UINT target{}, slice{};
 		Cascade* current{};
@@ -525,7 +526,7 @@ namespace
 		SizeCascade(cascade, desc.Width, desc.Height);
 		const auto& settings = globals::features::interiorSun.settings;
 		cascade.detectOpenings = !auxiliary && settings.DetectOpenings && !windows.detectionFailed &&
-		                         windows.detector.Prepare(cascade.openings, target, slice, eye, adjust, settings.MinimumOpeningWidth, settings.MaximumOpeningWidth, settings.MinimumDepthDrop, settings.MinimumRimCoverage, settings.ForceDoubleSidedRendering, settings.TraceOpeningRims);
+		                         windows.detector.Prepare(cascade.openings, target, slice, eye, adjust);
 		if (windows.preview && !cascade.detectOpenings && !auxiliary) {
 			cascade.openings.target = target;
 			cascade.openings.slice = slice;
@@ -698,14 +699,35 @@ void InteriorSun::PreShadowMaps()
 	auto cell = globals::game::tes->interiorCell;
 	if (IsInteriorWithSun(cell))
 		ApplyInteriorShadowDistance();
-	if ((windows.masks.empty() && !settings.DetectOpenings) || !IsInteriorWithSun(cell) || !globals::shaderCache->IsEnabled() || !globals::state->ShaderEnabled(RE::BSShader::Type::Utility)) {
+	if (!IsInteriorWithSun(cell) || !globals::shaderCache->IsEnabled() || !globals::state->ShaderEnabled(RE::BSShader::Type::Utility)) {
 		if (windows.cell)
 			OnSceneTransitionReset(true);
+		suppressedCell.store(nullptr, std::memory_order_relaxed);
 		return;
 	}
-	if (windows.cell != cell || std::chrono::steady_clock::now() >= windows.nextScan)
+	const auto* data = cell->GetRuntimeData().loadedData;
+	const bool ready = cell->IsAttached() && data && data->refsFullyLoaded;
+	if (windows.masks.empty() && !settings.DetectOpenings) {
+		if (windows.cell)
+			OnSceneTransitionReset(true);
+		suppressedCell.store(settings.ShouldSuppressSun(ready, false, false) ? cell : nullptr, std::memory_order_relaxed);
+		return;
+	}
+	if (!ready)
+		windows.scannedLoadedCell = false;
+	const bool firstLoadedScan = ready && !windows.scannedLoadedCell;
+	if (firstLoadedScan)
+		windows.references.clear();
+	if (windows.cell != cell || std::chrono::steady_clock::now() >= windows.nextScan || firstLoadedScan) {
 		CollectPanes(cell);
-	if ((windows.panes.empty() && !settings.DetectOpenings) || windows.failed)
+		windows.scannedLoadedCell = ready;
+	}
+	if (settings.DetectOpenings)
+		windows.detector.Configure(settings);
+	const bool closedShell = settings.DetectOpenings && windows.panes.empty() && !windows.failed && !windows.detectionFailed && windows.detector.ConfirmedClosed();
+	const bool suppress = settings.ShouldSuppressSun(windows.scannedLoadedCell, !windows.panes.empty(), closedShell);
+	suppressedCell.store(suppress ? cell : nullptr, std::memory_order_relaxed);
+	if (suppress || (windows.panes.empty() && !settings.DetectOpenings) || windows.failed)
 		return;
 	try {
 		if (!windows.pipeline.constants && !windows.pipeline.Initialize()) {
@@ -796,7 +818,7 @@ void InteriorSun::PostShadowMaps()
 						SizeCascade(merged, cascade.width, cascade.height);
 					auto& pipeline = windows.pipeline;
 					windows.detector.Draw(cascade.openings, panes, merged.rtv.get(), merged.srv.get(),
-						pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get(), pipeline.samplers, preview, i);
+						pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get(), pipeline.samplers, preview, i, windows.scannedLoadedCell);
 					if (panes) {
 						std::swap(cascade.srv, merged.srv);
 						std::swap(cascade.rtv, merged.rtv);
@@ -821,6 +843,8 @@ void InteriorSun::PostShadowMaps()
 
 void InteriorSun::OnSceneTransitionReset(bool)
 {
+	suppressedCell.store(nullptr, std::memory_order_relaxed);
+	windows.scannedLoadedCell = false;
 	windows.preview.reset();
 	windows.cell = nullptr;
 	windows.references.clear();
@@ -831,6 +855,7 @@ void InteriorSun::OnSceneTransitionReset(bool)
 
 void InteriorSun::ClearShaderCache()
 {
+	suppressedCell.store(nullptr, std::memory_order_relaxed);
 	UnbindCaster();
 	windows.pipeline = {};
 	windows.detector = {};
@@ -879,12 +904,13 @@ void InteriorSun::Reset()
 
 void InteriorSun::RegisterUxActions()
 {
-	FEATURE_QUERY("windowShadows", "Report matched window textures and meshes, sun cascades drawn, physical opening detection, shadow distances, and the active debug previews.", [](const Feature* feature, const json&) -> json {
+	FEATURE_QUERY("windowShadows", "Report matched window textures and meshes, whether the sun is suppressed for lack of openings, sun cascades drawn, physical opening detection, shadow distances, and active debug previews.", [](const Feature* feature, const json&) -> json {
 		auto result = json::object();
 		const auto self = static_cast<const InteriorSun*>(feature);
 		result["configuredDistance"] = self->settings.InteriorShadowDistance;
 		result["activeDistance"] = RE::BSShaderManager::GetShadowDistanceCurrent();
 		result["sunlit"] = self->IsActiveInteriorSun();
+		result["sunSuppressed"] = self->IsCurrentSunSuppressed();
 		auto& paths = result["matchedTextures"] = json::object();
 		for (const auto& pane : windows.panes)
 			paths[pane.sourcePath] = paths.value(pane.sourcePath, 0u) + 1u;
