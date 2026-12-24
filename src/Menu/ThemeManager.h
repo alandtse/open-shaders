@@ -239,6 +239,8 @@ public:
 		static constexpr float PRESET_DIALOG_HEIGHT = 720.0f;
 		static constexpr float PRESET_EXPORT_LIST_HEIGHT_RATIO = 0.55f;
 		static constexpr float PRESET_STACKED_LIST_RATIO = 0.5f;
+		static constexpr float PRESET_MISSING_SETTINGS_WIDTH_EM = 15.0f;
+		static constexpr float PRESET_MISSING_SETTINGS_MAX_HEIGHT_EM = 11.0f;
 		static constexpr float PALETTE_SWATCH_SIZE = 24.0f;
 		static constexpr float PALETTE_SWATCH_SPACING = 4.0f;
 		static constexpr float BUTTON_PADDING = 16.0f;

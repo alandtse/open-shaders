@@ -33,6 +33,7 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 			if (!info.enabled || info.isGlobal != global)
 				continue;
 			auto documents = LegacyPreset::Translate(info.overrideData, info.featureName, names);
+			std::multimap<std::string, std::string> retiredKeys;
 			for (auto& [name, document] : documents) {
 				auto* feature = Feature::FindRegisteredFeatureByShortName(name);
 				const auto* defaults = globals::state && feature ? globals::state->GetFeatureDefaults(feature->GetName()) : nullptr;
@@ -43,8 +44,8 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 					for (const auto& alias : group->settings)
 						schema[alias.sourceKey] = 1.0;
 				auto normalized = LegacyPreset::NormalizePayload(document, schema);
-				for (const auto& key : normalized.retiredKeys)
-					logger::warn("[Presets] Legacy file '{}' has retired setting '{}'; importing its recognized settings without changing the source file", info.filePath, key);
+				for (auto& key : normalized.retiredKeys)
+					retiredKeys.emplace(name, std::move(key));
 				document = std::move(normalized.values);
 			}
 			std::erase_if(documents, [](const auto& item) { return item.second.empty(); });
@@ -58,6 +59,7 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 			if (inserted)
 				packs.emplace_back();
 			auto& pack = packs[index->second];
+			pack.retiredKeys.merge(retiredKeys);
 			pack.id = id;
 			pack.name = global ? std::vformat(T("menu.presets.legacy_global_name", "{} (Global)"), std::make_format_args(info.modName)) : info.modName;
 			pack.version = info.version;
