@@ -439,8 +439,7 @@ namespace ShadowCasterManager
 	extern std::atomic<uint64_t> s_passGuardCapExceededTotal;
 	extern std::atomic<uint64_t> s_passGuardCycleRepairsTotal;
 
-	/// Why RenderScheduledShadowLights returned without rendering. Lights accumulated that frame keep
-	/// their pass groups linked, so a later registration of a recycled pass can close a ring.
+	/// Why RenderScheduledShadowLights returned without rendering the lights accumulated that frame.
 	enum class RenderSkipReason : size_t
 	{
 		SessionReset,
@@ -453,7 +452,7 @@ namespace ShadowCasterManager
 	extern std::atomic<uint64_t> s_renderSkipByReason[kRenderSkipReasonCount];
 	void NoteRenderSkipped(RenderSkipReason a_reason);
 
-	/// Lights accumulated in an earlier frame that were never rendered since.
+	/// Lights that were accumulated and then not rendered.
 	extern std::atomic<uint64_t> s_staleAccumulateTotal;
 	/// Stale lights that were accumulated in a frame whose render exited early.
 	extern std::atomic<uint64_t> s_staleAfterRenderSkipTotal;
@@ -461,8 +460,6 @@ namespace ShadowCasterManager
 	/// Frame and reason of the most recent early-exit render.
 	extern std::atomic<uint32_t> s_lastRenderSkipFrame;
 	extern std::atomic<size_t> s_lastRenderSkipReason;
-	/// Frame each light was last rendered by RenderLightGuarded (render thread only).
-	extern std::unordered_map<RE::BSShadowLight*, uint32_t> s_lightRenderFrame;
 
 	/// Subsets of the stale, repair and registration-ring counts that involved a promoted (normal->shadow) light.
 	extern std::atomic<uint64_t> s_stalePromotedTotal;

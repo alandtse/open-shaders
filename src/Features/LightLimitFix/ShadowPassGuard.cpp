@@ -31,7 +31,6 @@ namespace ShadowCasterManager
 	std::atomic<uint64_t> s_stalePromotedTotal{ 0 };
 	std::atomic<uint64_t> s_passGuardRepairsPromotedTotal{ 0 };
 	std::atomic<uint64_t> s_passRegRingsPromotedTotal{ 0 };
-	std::unordered_map<RE::BSShadowLight*, uint32_t> s_lightRenderFrame;
 
 	namespace
 	{
@@ -44,8 +43,7 @@ namespace ShadowCasterManager
 		constexpr uint32_t kGuardLogNodes = 12;
 		constexpr USHORT kRegistrationStackDepth = 24;
 		constexpr size_t kPassBytes = sizeof(RE::BSRenderPass);
-		constexpr size_t kRenderFrameHistoryCap = 512;
-		constexpr uint32_t kRenderFrameHistoryMaxAge = 3600;
+		constexpr size_t kPendingBatchCap = 512;
 		constexpr uint32_t kMaxForcedGuardEvents = 1000;
 
 		std::atomic<uint32_t> s_forcedSkips{ 0 };
@@ -475,7 +473,7 @@ namespace ShadowCasterManager
 	namespace
 	{
 		std::mutex s_batchMutex;
-		PassChainGuard::PendingShadowBatches<kRenderFrameHistoryCap> s_pendingBatches;
+		PassChainGuard::PendingShadowBatches<kPendingBatchCap> s_pendingBatches;
 
 		bool PrepareEngineAccumulation(RE::BSShadowLight* light, uint32_t frame)
 		{
@@ -546,12 +544,6 @@ namespace ShadowCasterManager
 	{
 		ShadowRenderWindowScope scope(a_light);
 		a_light->Render(a_index);
-		const bool complete = s_passGuardTripsThisRender.load(std::memory_order_relaxed) == 0;
-		if (complete) {
-			s_lightRenderFrame[a_light] = CurrentFrame();
-			if (s_lightRenderFrame.size() > kRenderFrameHistoryCap)
-				std::erase_if(s_lightRenderFrame, [now = CurrentFrame()](const auto& entry) { return now - entry.second > kRenderFrameHistoryMaxAge; });
-		}
-		return complete;
+		return s_passGuardTripsThisRender.load(std::memory_order_relaxed) == 0;
 	}
 }
