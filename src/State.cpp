@@ -508,6 +508,8 @@ void State::Reset()
 	// an off-by-one to correct for.
 	globals::profiler->EndFrame(frameCount);
 
+	Util::EnvironmentControls::ReturnPauseAfterSave();
+
 	// Cache menu open states once per frame to avoid repeated IsMenuOpen calls
 	// (each call constructs a BSFixedString, which is expensive at scale).
 	if (auto ui = globals::game::ui) {
