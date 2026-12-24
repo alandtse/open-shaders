@@ -169,11 +169,11 @@ namespace Util
 		Dest.m[2][3] = Source.translate.z;
 	}
 
-	float4 TryGetWaterData(float offsetX, float offsetY)
+	float4 TryGetWaterData(float offsetX, float offsetY, const RE::NiPoint3* a_eyePosition)
 	{
 		if (globals::game::shadowState) {
 			if (auto tes = globals::game::tes) {
-				auto position = GetEyePosition(0);
+				auto position = a_eyePosition ? *a_eyePosition : GetEyePosition(0);
 				position.x += offsetX;
 				position.y += offsetY;
 				if (auto cell = tes->GetCell(position)) {
