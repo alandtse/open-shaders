@@ -498,6 +498,14 @@ namespace ShadowCasterManager
 		RE::NiLight* niLight;
 	};
 	std::unordered_map<RE::BSShadowLight*, AccumulateRecord> s_lightAccumFrame;
+	/// Never pruned from s_lightAccumFrame: the sun does not accumulate indoors, so its stale passes would be forgotten and drawn later.
+	static const RE::BSShadowLight* s_accumulatedSun = nullptr;
+
+	static bool IsAccumulateUnrendered(RE::BSShadowLight* light, const AccumulateRecord& accum)
+	{
+		const auto rendered = s_lightRenderFrame.find(light);
+		return rendered == s_lightRenderFrame.end() || rendered->second < accum.frame;
+	}
 
 	static void AuditStaleAccumulates()
 	{
@@ -506,8 +514,7 @@ namespace ShadowCasterManager
 		for (const auto& [light, accum] : s_lightAccumFrame) {
 			if (accum.frame >= now)
 				continue;
-			const auto rendered = s_lightRenderFrame.find(light);
-			if (rendered != s_lightRenderFrame.end() && rendered->second >= accum.frame)
+			if (!IsAccumulateUnrendered(light, accum))
 				continue;
 			auto& seen = s_seen[light];
 			if (seen == accum.frame)
@@ -1880,16 +1887,14 @@ namespace ShadowCasterManager
 						logger::warn("[SCM] Skipped duplicate same-frame Accumulate (light={}, firstSlot={}, thisSlot={}, frame={}, n={})",
 							(void*)light, it->second.slot, idx, accumFrame, n);
 				} else {
-					const auto rendered = s_lightRenderFrame.find(light);
-					const bool stale = rendered == s_lightRenderFrame.end() || rendered->second < it->second.frame;
-					if (stale && !ClearStaleAccumulatedPasses(light))
+					if (IsAccumulateUnrendered(light, it->second) && !ClearStaleAccumulatedPasses(light))
 						skipAccumulate = true;
 					else
 						it->second = { accumFrame, idx, light->light.get() };
 				}
 			}
 			if (s_lightAccumFrame.size() > 512)
-				std::erase_if(s_lightAccumFrame, [&](const auto& kv) { return kv.second.frame != accumFrame; });
+				std::erase_if(s_lightAccumFrame, [&](const auto& kv) { return kv.second.frame != accumFrame && kv.first != s_accumulatedSun; });
 			bool narrowWalk = false;
 			if (!skipAccumulate) {
 				// Rebuild missed attachments: the engine attaches geometry once
@@ -2304,6 +2309,19 @@ namespace ShadowCasterManager
 		}
 	}
 
+	static bool PrepareSunAccumulate(RE::BSShadowLight* sun)
+	{
+		const AccumulateRecord current{ globals::state->frameCountAtomic.load(std::memory_order_relaxed), 0, sun->light.get() };
+		s_accumulatedSun = sun;
+		const auto [it, inserted] = s_lightAccumFrame.try_emplace(sun, current);
+		if (!inserted) {
+			if (IsAccumulateUnrendered(sun, it->second) && !ClearStaleAccumulatedPasses(sun))
+				return false;
+			it->second = current;
+		}
+		return true;
+	}
+
 	static RE::BSShadowLight* SetupSunLight(RE::ShadowSceneNode* ssn)
 	{
 		ZoneScopedN("SCM::Scheduler::SetupSun");
@@ -2311,7 +2329,7 @@ namespace ShadowCasterManager
 		// ---- Sun / directional light ----
 		if (!GetSunBool2()) {
 			auto* sun = ssn->GetRuntimeData().sunShadowDirLight;
-			if (sun) {
+			if (sun && PrepareSunAccumulate(sun)) {
 				uint8_t vrFlag = globals::game::isVR ? static_cast<uint8_t>(RE::BSShaderManager::IsSunShadowUpdateDue()) + 1 : 0;
 				SetSunCullCameras(sun);
 				sun->Accumulate(*GetAccumLightSlot(), 0, nullptr, vrFlag);
