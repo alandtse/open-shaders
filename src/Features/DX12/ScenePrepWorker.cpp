@@ -905,7 +905,7 @@ namespace DX12
 
 		ZoneScopedN("DX12::Preparation::Capture");
 		const auto captureStarted = Util::GetQpcTicks();
-		if (a_progress && (!a_cell->IsAttached() || (!a_world && !a_consolidate))) {
+		if (a_progress && !a_cell->IsAttached()) {
 			*a_progress = {};
 			return std::nullopt;
 		}

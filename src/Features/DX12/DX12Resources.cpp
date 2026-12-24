@@ -1752,7 +1752,7 @@ void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target,
 				task->interiorBatch = interiorBatch;
 			} else {
 				const auto started = Util::GetQpcTicks();
-				const bool startingCapture = (consolidate || world) && !sceneCapture;
+				const bool startingCapture = !sceneCapture;
 				if (sceneCaptureMeshScope != scope) {
 					sceneCaptureMeshes.reset();
 					sceneCaptureMeshScope = scope;
@@ -1815,17 +1815,18 @@ void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target,
 						}
 					} else {
 						TracyPlot("DX12.SceneCapture.RemainingReferences", int64_t(sceneCapture->references.size() - sceneCapture->next));
-						ReportConsolidation(loading, T("feature.dx12.prep.status.capturing_interior", "Capturing whole interior"));
+						if (consolidate)
+							ReportConsolidation(loading, T("feature.dx12.prep.status.capturing_interior", "Capturing whole interior"));
 					}
 					break;
 				}
-				const bool retryExterior = world && sceneCapture && !task;
+				const bool retryCapture = !consolidate && sceneCapture && !task;
 				sceneCapture.reset();
 				if (!consolidate && task)
 					completedWatch = captureWatch.load(std::memory_order_acquire);
 				else if (!consolidate)
 					captureWatch.store(nullptr, std::memory_order_release);
-				if (retryExterior) {
+				if (retryCapture) {
 					target.CancelPending(*key);
 					break;
 				}
@@ -2026,11 +2027,13 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			(captured.consolidate && (!settings.ConsolidateInterior || captured.key != neighborhood->requested.front())) ||
 			(!active && (!predictive || needActive)) || captured.size != neighborhood->size ||
 			captured.loading != loading || invalidated || !DX12::AvailablePreparationMemory()) {
-			const bool retrySameScope = captured.consolidate && invalidated && captured.key.scope == scope;
+			const bool consolidating = captured.consolidate;
+			const bool retrySameScope = consolidating && invalidated && captured.key.scope == scope;
 			target.CancelPending(captured.key);
 			sceneCapture.reset();
 			captureWatch.store(nullptr, std::memory_order_release);
-			attemptScope = retrySameScope ? scope : 0;
+			if (consolidating)
+				attemptScope = retrySameScope ? scope : 0;
 			if (retrySameScope)
 				DeferConsolidation(retry, loading, false, false, T("feature.dx12.prep.status.interior_changed", "Interior reference changed; retrying preparation"));
 		}
