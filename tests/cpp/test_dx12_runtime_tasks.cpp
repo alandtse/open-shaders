@@ -3,6 +3,7 @@
 #include "Features/DX12/AccelerationBatchPolicy.h"
 #include "Features/DX12/AdaptiveWorkloadBudget.h"
 #include "Features/DX12/AlphaBakePolicy.h"
+#include "Features/DX12/CharacterCaptureOrder.h"
 #include "Features/DX12/CharacterTopologyPolicy.h"
 #include "Features/DX12/DX12ControlMode.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
@@ -1068,6 +1069,30 @@ TEST_CASE("Alpha baking decodes no more texture than it resolves", "[dx12][resou
 	CHECK(AlphaBakeMip(256, 4096, 13) == 2);
 	CHECK(AlphaBakeMip(4096, 4096, 1) == 0);
 	CHECK(AlphaBakeMip(4096, 4096, 2) == 1);
+}
+
+TEST_CASE("Characters are captured from the nearest one on", "[dx12][runtime-task]")
+{
+	struct Entry
+	{
+		int id;
+		float distance;
+	};
+	const auto ids = [](const std::vector<Entry>& entries) {
+		std::vector<int> result;
+		for (const auto& entry : entries)
+			result.push_back(entry.id);
+		return result;
+	};
+	std::vector<Entry> entries{ { 1, 900.0f }, { 2, std::numeric_limits<float>::quiet_NaN() }, { 3, 4.0f }, { 4, 25.0f }, { 5, 4.0f } };
+	auto all = entries;
+	DX12Native::KeepNearest(all, 24);
+	CHECK(ids(all) == std::vector{ 3, 5, 4, 1, 2 });
+	DX12Native::KeepNearest(entries, 3);
+	CHECK(ids(entries) == std::vector{ 3, 5, 4 });
+	std::vector<Entry> none;
+	DX12Native::KeepNearest(none, 3);
+	CHECK(none.empty());
 }
 
 TEST_CASE("Native geometry source and ray purpose masks are disjoint", "[dx12][runtime-task]")
