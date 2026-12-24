@@ -448,6 +448,9 @@ float GetPointLightIntensity(LightLimitFix::Light light, float3 positionWS, uint
 #	if defined(REFRACTIVE_RAIN)
 #		include "Common/BRDF.hlsli"
 #		include "Common/LightDisk.hlsli"
+#		if defined(PHYSICAL_SKY)
+#			include "PhysicalSky/Common.hlsli"
+#		endif
 
 namespace Raindrop
 {
@@ -661,6 +664,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		ParticleSurface drop = { true, normalWS, V, refractDir };
 		float dirShadow;
 		float3 dirLightColor = GetDirLightColor(posWS.xyz, screenPosition, eyeIndex, dirShadow);
+#		if defined(PHYSICAL_SKY)
+		if (SharedData::physSkyData.enabled)
+			dirLightColor *= PhysSky::GetDirlightTransmittance(posWS.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, SampSourceTexture, true);
+#		endif
 		float3 directLighting = ShadeLight(drop, dirLightColor, dirShadow, SharedData::DirLightDirection.xyz, LightDisk::DirectionalSource());
 #		if defined(EFFECTS11)
 		float pointLightingScale = SharedData::enbSettings.EnableParticle ? SharedData::enbSettings.ParticlePointLightingInfluence : 1.0;
