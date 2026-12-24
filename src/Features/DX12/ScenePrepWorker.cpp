@@ -160,8 +160,7 @@ namespace DX12
 					a_outReason = kRejectUnsupportedAlphaMaterial;
 					return GeometryInspectResult::Rejected;
 				}
-				a_out.alpha = CaptureAlphaBakeMaterial(*runtime.alphaProperty,
-					*static_cast<const RE::BSLightingShaderMaterialBase*>(property->material), runtime.vertexDesc);
+				a_out.alpha = CaptureAlphaBakeMaterial(*runtime.alphaProperty, *property, runtime.vertexDesc);
 				if (!a_out.alpha) {
 					a_outReason = kRejectUnsupportedAlphaMaterial;
 					return GeometryInspectResult::Rejected;
