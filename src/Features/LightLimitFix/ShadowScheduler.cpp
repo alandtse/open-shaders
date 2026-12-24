@@ -1269,21 +1269,13 @@ namespace ShadowCasterManager
 	/// that moved or was shown since would stay refused in every room it reaches.
 	static void RefileRefusedLight(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
 	{
-		struct Filed
-		{
-			EnableInputs inputs{};
-			std::uint32_t filedFrame{ 0 };
-			std::uint32_t refusedFrame{ 0 };
-		};
-		static std::unordered_map<const RE::BSShadowLight*, Filed> filed;
-
 		const EnableInputs now = CaptureEnableInputs(light, ssn);
 		if (now.hidden || now.fade <= kFadeOnThreshold)
 			return;
 		const std::uint32_t frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
-		if (filed.size() > 512)
-			std::erase_if(filed, [frame](const auto& kv) { return frame - kv.second.refusedFrame > 1; });
-		const auto [it, added] = filed.try_emplace(light);
+		if (s_refusedLights.size() > 512)
+			std::erase_if(s_refusedLights, [frame](const auto& kv) { return frame - kv.second.refusedFrame > 1; });
+		const auto [it, added] = s_refusedLights.try_emplace(light);
 		auto& last = it->second;
 		// An entry from before the last frame is a light that was in view since, or another one at its address.
 		const bool refusedLastFrame = !added && frame - last.refusedFrame <= 1;

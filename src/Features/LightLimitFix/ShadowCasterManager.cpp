@@ -77,6 +77,7 @@ namespace ShadowCasterManager
 	std::unique_ptr<FormulaHelper> s_formulaRedrawBudget;
 
 	std::vector<ConvertedLight> s_normalConvert;
+	std::unordered_map<const RE::BSShadowLight*, RefusedLight> s_refusedLights;
 	std::shared_mutex s_normalConvertMutex;
 	std::set<RE::NiLight*> s_shadowConvert;
 	std::set<RE::NiLight*> s_shadowConvertDescriptorInited;
@@ -413,6 +414,7 @@ namespace ShadowCasterManager
 		s_pinConvert.clear();
 		s_soloLight = 0;
 		s_suppressedLights.clear();
+		s_refusedLights.clear();
 		// Demand is measured per pool slot; a new scene's light at the same slot
 		// index must not inherit the previous occupant's redraw deprioritization.
 		s_shadowDemand = ShadowDemandSample{};
