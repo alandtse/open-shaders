@@ -106,7 +106,7 @@ namespace DX12Native
 			DX12::ReferencePlacement source;
 		};
 		std::unordered_map<uintptr_t, TrackedObject> trackedObjects;
-		std::array<std::atomic<uint64_t>, 64> trackedFilter{};
+		std::array<std::atomic<uint64_t>, 1024> trackedFilter{};
 		void MarkTracked(uintptr_t object) noexcept;
 		bool MayTrack(uintptr_t object) const noexcept;
 		bool RejectLocked(uintptr_t object) noexcept;

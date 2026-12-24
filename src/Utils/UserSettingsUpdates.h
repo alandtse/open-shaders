@@ -77,6 +77,15 @@ namespace UserSettingsUpdates
 			return false;
 		for (auto i = revision; i < kCurrentRevision; ++i)
 			kUpdates[i](settings, context);
+		if (revision == 0) {
+			auto& presets = settings["Presets"];
+			if (!presets.is_object())
+				presets = json::object();
+			auto& record = presets[PresetState::kBaseSettingsCustomizationsKey];
+			if (!record.is_object())
+				record = context.customizations;
+			record[PresetState::kImportingKey] = true;
+		}
 		settings[kRevisionKey] = std::to_string(kCurrentRevision);
 		return true;
 	}

@@ -122,6 +122,7 @@ namespace NativeLLF
 				light.data.flags.any(RE::TES_LIGHT_FLAGS::kSpotShadow, RE::TES_LIGHT_FLAGS::kHemiShadow, RE::TES_LIGHT_FLAGS::kOmniShadow));
 			result.flickers = !light.GetNoFlicker();
 			result.portalStrict = light.data.flags.any(RE::TES_LIGHT_FLAGS::kPortalStrict);
+			result.startsUnlit = light.data.flags.any(RE::TES_LIGHT_FLAGS::kOffByDefault, RE::TES_LIGHT_FLAGS::kNegative);
 			result.movementAmplitude = light.data.flickerMovementAmplitude;
 			return result;
 		}
@@ -290,6 +291,11 @@ namespace NativeLLF
 			       std::isfinite(value.fade) && value.fade > 0.0f &&
 			       std::isfinite(value.color.x) && std::isfinite(value.color.y) && std::isfinite(value.color.z) &&
 			       (value.color.x + value.color.y + value.color.z) * value.fade > 1e-4f;
+		}
+
+		uint32_t SceneScope(const Util::PlayerSpatialLocation& location)
+		{
+			return location.worldspace ? location.worldspace->GetFormID() : location.cell->GetFormID();
 		}
 
 		float LitLodDimmer(RE::BSLight* source)
@@ -563,12 +569,12 @@ namespace NativeLLF
 			bool enabled = false, resolved = false;
 			uint32_t lastUpdate = 0;
 		};
-		uint32_t frame = 0, cell = 0, scope = 0, interval = 1, workloadStage = 0;
+		uint32_t frame = 0, scope = 0, interval = 1, workloadStage = 0;
 		double workloadPressure = 0;
 		bool rtShadowsOverdrive = false;
 		std::optional<RE::NiPoint3> playerPosition;
 		uintptr_t sceneIdentity = 0;
-		uint64_t preparedRevision = 0, contextEpoch = 0, settingsRevision = 0, engineEpoch = 0;
+		uint64_t preparedRevision = 0, settingsRevision = 0, engineEpoch = 0;
 		bool particleDetection = false;
 		DX12Native::NativeLightSettings settings;
 		std::array<RE::NiPoint3, 2> eyes{};
@@ -610,7 +616,7 @@ namespace NativeLLF
 		};
 		struct StationaryGroup
 		{
-			uint32_t cell = 0, frame = 0;
+			uint32_t frame = 0;
 			uint64_t members = 0;
 			DX12::PreparedLight value;
 			uint64_t emitter = 0;
@@ -627,8 +633,6 @@ namespace NativeLLF
 		std::mutex mutex;
 		bool scheduled = false;
 		std::atomic<bool> closing{ false };
-		std::atomic<uint32_t> currentCell{ 0 };
-		std::atomic<uint64_t> contextEpoch{ 1 };
 		std::shared_ptr<Observation> pending;
 		std::atomic<std::shared_ptr<const Frame>> ready;
 		std::unordered_map<uint64_t, Cached> live, prepared;
@@ -636,7 +640,6 @@ namespace NativeLLF
 		std::unordered_map<uint64_t, StationaryGroup> stationary, stationarySingles;
 		std::shared_ptr<const Frame> previous;
 		uint32_t lastFrame = UINT32_MAX;
-		uint64_t processedEpoch = 0;
 		uint64_t groupingPublications = 0;
 
 		void TrySchedule();
@@ -684,8 +687,7 @@ namespace NativeLLF
 
 		bool Canceled() const
 		{
-			return owner->closing.load(std::memory_order_acquire) || globals::game::quitGame ||
-			       owner->contextEpoch.load(std::memory_order_acquire) != observation->contextEpoch;
+			return owner->closing.load(std::memory_order_acquire) || globals::game::quitGame;
 		}
 
 		void Cancel()
@@ -758,21 +760,12 @@ namespace NativeLLF
 		{
 			ZoneScopedN("NativeLLF::Collection");
 			auto& input = *observation;
-			if (owner->processedEpoch != input.contextEpoch) {
-				owner->stationary.clear();
-				owner->stationarySingles.clear();
-				owner->spatial.reset();
-				owner->lastFrame = UINT32_MAX;
-				owner->processedEpoch = input.contextEpoch;
-			}
 			frame->frame = input.frame;
-			frame->cell = input.cell;
 			frame->scope = input.scope;
 			frame->sceneIdentity = input.sceneIdentity;
 			frame->particleDetectionEnabled = input.particleDetection;
 			frame->settings = input.settings;
 			frame->rtShadowsOverdrive = input.rtShadowsOverdrive;
-			frame->contextEpoch = input.contextEpoch;
 			frame->settingsRevision = input.settingsRevision;
 			frame->workloadStage = input.workloadStage;
 
@@ -1134,7 +1127,7 @@ namespace NativeLLF
 			const AsyncState::StationaryGroup* frozen = nullptr;
 			if (stationary && key) {
 				const auto& frozenGroups = std::as_const(owner->stationary);
-				if (const auto found = frozenGroups.find(key); found != frozenGroups.end() && found->second.cell == frame->cell &&
+				if (const auto found = frozenGroups.find(key); found != frozenGroups.end() &&
 															   found->second.frame == owner->lastFrame && found->second.members == membership &&
 															   (!source.prepared || found->second.anchorPosition == source.restPosition))
 					frozen = &found->second;
@@ -1174,7 +1167,7 @@ namespace NativeLLF
 			}
 			if (stationary && key) {
 				job.stationaryKey = key;
-				job.stationary = { frame->cell, frame->frame, membership, light, held ? frozen->emitter : identity(peak.source),
+				job.stationary = { frame->frame, membership, light, held ? frozen->emitter : identity(peak.source),
 					raster.sizeBias, raster.lightFlags.any(F::InverseSquare), raster.lightFlags.any(F::Linear), source.restPosition };
 				job.stationary.value.fade = held ? frozen->value.fade : light.fade / dimmer;
 			}
@@ -1270,7 +1263,7 @@ namespace NativeLLF
 				if (group.stationaryKey)
 					owner->stationary.insert_or_assign(group.stationaryKey, group.stationary);
 			std::erase_if(owner->stationary, [&](const auto& entry) {
-				return entry.second.cell != frame->cell || entry.second.frame != frame->frame;
+				return entry.second.frame != frame->frame;
 			});
 			for (size_t i = 0; i < frame->sources.size(); ++i) {
 				auto& source = frame->sources[i];
@@ -1287,7 +1280,7 @@ namespace NativeLLF
 				auto steady = light;
 				steady.fade = light.fade / source.dimmer;
 				const auto found = owner->stationarySingles.find(key);
-				if (found != owner->stationarySingles.end() && found->second.cell == frame->cell &&
+				if (found != owner->stationarySingles.end() &&
 					found->second.frame == owner->lastFrame &&
 					DX12Native::FullShadowDetail::CoversFlicker(found->second.value, source.dimmer,
 						DX12Native::FullShadowDetail::PeakEmission{}.Consider(light))) {
@@ -1308,11 +1301,11 @@ namespace NativeLLF
 				light.flags = raster.lightFlags.underlying();
 				SetWorldPosition(raster, light.position);
 				owner->stationarySingles.insert_or_assign(key, AsyncState::StationaryGroup{
-																   frame->cell, frame->frame, 0, steady, light.runtimeIdentity, raster.sizeBias,
+																   frame->frame, 0, steady, light.runtimeIdentity, raster.sizeBias,
 																   raster.lightFlags.any(F::InverseSquare), raster.lightFlags.any(F::Linear) });
 			}
 			std::erase_if(owner->stationarySingles, [&](const auto& entry) {
-				return entry.second.cell != frame->cell || entry.second.frame != frame->frame;
+				return entry.second.frame != frame->frame;
 			});
 			std::vector<Source> sources;
 			std::vector<ClusteredLighting::NativeLightData> outputRaster;
@@ -1320,15 +1313,28 @@ namespace NativeLLF
 			outputRaster.reserve(frame->raster.size());
 			std::vector<uint32_t> outputIndex(frame->sources.size(), UINT32_MAX);
 			frame->particleCount = 0;
-			const auto append = [&](const auto& indices) {
-				for (size_t i : indices) {
+			std::vector<bool> beyond(frame->sources.size(), false);
+			if (frame->sources.size() > capacity) {
+				std::vector<std::pair<double, size_t>> ranked;
+				for (size_t i = 0; i < frame->sources.size(); ++i) {
 					if (representative[i] != i)
 						continue;
-					const bool reserveEquipped = equippedIndex != SIZE_MAX && i != equippedIndex && outputIndex[equippedIndex] == UINT32_MAX;
-					if (sources.size() + size_t(reserveEquipped) >= capacity) {
-						++frame->overflowCount;
+					const auto& light = frame->sources[i].light;
+					double distance = i == equippedIndex ? -1.0 : 0.0;
+					if (const auto& player = observation->playerPosition; player && i != equippedIndex)
+						distance = DX12::LightInfluenceDistance(double(light.position.x) - player->x,
+							double(light.position.y) - player->y, double(light.position.z) - player->z, light.radius);
+					ranked.emplace_back(distance, i);
+				}
+				for (const size_t i : DX12::LightsBeyondCapacity(std::move(ranked), capacity)) {
+					beyond[i] = true;
+					++frame->overflowCount;
+				}
+			}
+			const auto append = [&](const auto& indices) {
+				for (size_t i : indices) {
+					if (representative[i] != i || beyond[i])
 						continue;
-					}
 					outputIndex[i] = uint32_t(sources.size());
 					if (!frame->sources[i].particleSources.empty())
 						++frame->particleCount;
@@ -1469,8 +1475,8 @@ namespace NativeLLF
 				const auto& residency = observation->residency;
 				const auto old = previous ? previous->clusterMembership : nullptr;
 				const bool sameScene = old && previous->rtShadowsOverdrive == frame->rtShadowsOverdrive &&
-				                       old->scope == frame->scope && old->cell == frame->cell &&
-				                       old->sceneIdentity == frame->sceneIdentity && old->contextEpoch == frame->contextEpoch;
+				                       old->scope == frame->scope &&
+				                       old->sceneIdentity == frame->sceneIdentity;
 				const bool samePartition = sameScene && residency && old->preparedCount == frame->preparedCount;
 				if (!observed.empty() && samePartition && EnvelopesCover(old->envelopes, observed)) {
 					frame->clusterMembership = old;
@@ -1478,9 +1484,7 @@ namespace NativeLLF
 					auto membership = std::make_shared<ClusterMembership>();
 					membership->preparedCount = frame->preparedCount;
 					membership->scope = frame->scope;
-					membership->cell = frame->cell;
 					membership->sceneIdentity = frame->sceneIdentity;
-					membership->contextEpoch = frame->contextEpoch;
 					const auto retained = samePartition ?
 					                          std::span<const Sphere>(old->envelopes) :
 					                          std::span<const Sphere>{};
@@ -1488,7 +1492,7 @@ namespace NativeLLF
 						frame->clusterMembership = std::move(membership);
 				}
 			}
-			if (frame->overflowCount && (!previous || previous->overflowCount != frame->overflowCount))
+			if (frame->overflowCount && (!previous || !previous->overflowCount))
 				logger::warn("[NativeLLF] Fixed DX11 light ABI capacity exceeded: {} emitters could not be published", frame->overflowCount);
 			const auto count = uint32_t(frame->raster.size());
 			frame->dirtyBegin = 0;
@@ -1562,8 +1566,7 @@ namespace NativeLLF
 	{
 		{
 			std::scoped_lock lock(mutex);
-			if (result && !closing.load(std::memory_order_acquire) &&
-				result->contextEpoch == contextEpoch.load(std::memory_order_acquire)) {
+			if (result && !closing.load(std::memory_order_acquire)) {
 				ready.store(std::move(result), std::memory_order_release);
 				scheduler->RecordPublication(DX12::TaskLane::LightCollection);
 			}
@@ -1614,10 +1617,7 @@ namespace NativeLLF
 		if (!state || state->closing.load(std::memory_order_acquire))
 			return {};
 		const auto result = state->ready.load(std::memory_order_acquire);
-		return result && DeliveryPolicy::Compatible(result->contextEpoch, state->contextEpoch.load(std::memory_order_acquire),
-							 result->settingsRevision, inputSettingsRevision.load(std::memory_order_acquire)) ?
-		           result :
-		           nullptr;
+		return result && result->settingsRevision == inputSettingsRevision.load(std::memory_order_acquire) ? result : nullptr;
 	}
 
 	std::shared_ptr<const Frame> Producer::Get(uint32_t frame) const
@@ -1635,10 +1635,10 @@ namespace NativeLLF
 			globals::features::dx12Resources().IsLoading() || !globals::state || globals::state->isMapMenuOpen)
 			return {};
 		const auto candidate = GetLatest();
-		const auto* cell = Util::GetPlayerCell();
+		const auto location = Util::GetPlayerSpatialLocation();
 		const auto* node = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
 		const auto& scene = globals::features::dx12NativeScene();
-		if (candidate && cell && candidate->cell == cell->GetFormID() &&
+		if (candidate && location && candidate->scope == SceneScope(*location) &&
 			candidate->sceneIdentity == reinterpret_cast<uintptr_t>(node) &&
 			candidate->settings == scene.NativeLLFSpatialSettings()) {
 			selectedFrame = frame;
@@ -1670,8 +1670,7 @@ namespace NativeLLF
 		TracyPlot("DX12.Workload.FastFrameMs", workload.fastMs);
 		TracyPlot("DX12.Workload.SlowFrameMs", workload.slowMs);
 		auto grid = globals::features::dx12Resources().GetGrid();
-		const auto cellID = cell->GetFormID();
-		const uint32_t scope = location->worldspace ? location->worldspace->GetFormID() : cellID;
+		const uint32_t scope = SceneScope(*location);
 		if (grid && grid->requested.front().scope != scope)
 			grid.reset();
 		auto state = async.load(std::memory_order_acquire);
@@ -1686,17 +1685,8 @@ namespace NativeLLF
 			async.store(state, std::memory_order_release);
 		}
 		observedFrame = frame;
-		{
-			std::scoped_lock lock(state->mutex);
-			if (state->currentCell.exchange(cellID, std::memory_order_acq_rel) != cellID) {
-				state->contextEpoch.fetch_add(1, std::memory_order_acq_rel);
-				state->ready.store(nullptr, std::memory_order_release);
-				state->pending.reset();
-			}
-		}
 		try {
-			auto input = Observe(*node, frame, cellID, scope, grid);
-			input->contextEpoch = state->contextEpoch.load(std::memory_order_acquire);
+			auto input = Observe(*node, frame, scope, grid);
 			{
 				std::scoped_lock lock(state->mutex);
 				if (state->closing.load(std::memory_order_acquire))
@@ -1735,7 +1725,7 @@ namespace NativeLLF
 		uint32_t &preparedLookups, &preparedHandleHits;
 	};
 
-	std::shared_ptr<Producer::Observation> Producer::BeginObservation(RE::ShadowSceneNode& node, uint32_t frame, uint32_t cell,
+	std::shared_ptr<Producer::Observation> Producer::BeginObservation(RE::ShadowSceneNode& node, uint32_t frame,
 		uint32_t scope, const std::shared_ptr<const DX12::Grid>& grid)
 	{
 		{
@@ -1747,7 +1737,6 @@ namespace NativeLLF
 		placedIntensity.Refresh();
 		auto input = std::make_shared<Observation>();
 		input->frame = frame;
-		input->cell = cell;
 		input->scope = scope;
 		input->residency = grid;
 		input->sceneIdentity = reinterpret_cast<uintptr_t>(&node);
@@ -1985,7 +1974,8 @@ namespace NativeLLF
 						Feature::ApplyPointLightColorOverrides(entry.color);
 						if (const auto position = PlacedPosition(*ref)) {
 							entry.value.position = *position;
-							entry.enabled = true;
+							const auto* cell = ref->GetParentCell();
+							entry.enabled = Policy::PlacedLightShines(entry.authored.startsUnlit, cell && cell->IsAttached() && ref->Get3D());
 						}
 					}
 				}
@@ -1994,11 +1984,11 @@ namespace NativeLLF
 		}
 	}
 
-	std::shared_ptr<Producer::Observation> Producer::Observe(RE::ShadowSceneNode& node, uint32_t frame, uint32_t cell,
+	std::shared_ptr<Producer::Observation> Producer::Observe(RE::ShadowSceneNode& node, uint32_t frame,
 		uint32_t scope, const std::shared_ptr<const DX12::Grid>& grid)
 	{
 		ZoneScopedN("NativeLLF::EngineObservation");
-		auto input = BeginObservation(node, frame, cell, scope, grid);
+		auto input = BeginObservation(node, frame, scope, grid);
 		const bool changedTiles = RefreshPreparedCandidates(grid);
 		input->preparedRevision = scope;
 		const bool interior = Util::IsInterior();
@@ -2013,9 +2003,9 @@ namespace NativeLLF
 		input->engineEpoch = DX12::WorkloadBudget().ObservationEpoch();
 		const auto previous = previousObservation;
 		const auto visual = input->workloadPressure > 1.0 ? GetLatest() : nullptr;
-		const bool compatibleVisual = visual && visual->cell == cell && visual->scope == scope &&
+		const bool compatibleVisual = visual && visual->scope == scope &&
 		                              visual->sceneIdentity == input->sceneIdentity && visual->settingsRevision == input->settingsRevision && visual->gameplay;
-		const bool reuseOwner = workloadStage && previous && previous->cell == cell &&
+		const bool reuseOwner = workloadStage && previous &&
 		                        previous->scope == scope && previous->sceneIdentity == input->sceneIdentity &&
 		                        previous->settingsRevision == input->settingsRevision && previous->settings == input->settings &&
 		                        previous->engineEpoch == input->engineEpoch && previous->frame + 1u == frame && input->playerPosition.has_value();

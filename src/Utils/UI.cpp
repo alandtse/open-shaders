@@ -4655,6 +4655,29 @@ namespace Util
 		return DrawWithFlash(id, flashDurationMs, [&] { return Util::LabeledButton(id, Icons::TI(tablerIcon), label); });
 	}
 
+	bool CreateDDSTextureView(ID3D11Device* device,
+		const DirectX::ScratchImage& image,
+		const std::string& source,
+		const std::string& resourceName,
+		ID3D11ShaderResourceView** out_srv)
+	{
+		const auto& metadata = image.GetMetadata();
+		if (metadata.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || metadata.arraySize != 1) {
+			logger::warn("CreateDDSTextureView: Only single 2D DDS textures are supported: {}", source);
+			return false;
+		}
+		const HRESULT hr = DirectX::CreateShaderResourceView(device, image.GetImages(), image.GetImageCount(), metadata, out_srv);
+		if (FAILED(hr) || !*out_srv) {
+			logger::warn("CreateDDSTextureView: Failed to create SRV for {}, HRESULT: 0x{:08X}", source, static_cast<uint32_t>(hr));
+			return false;
+		}
+		Util::SetResourceName(*out_srv, "%s SRV", resourceName.c_str());
+		winrt::com_ptr<ID3D11Resource> resource;
+		(*out_srv)->GetResource(resource.put());
+		Util::SetResourceName(resource.get(), "%s", resourceName.c_str());
+		return true;
+	}
+
 	bool LoadDDSTextureFromFile(ID3D11Device* device,
 		const char* filename,
 		ID3D11ShaderResourceView** out_srv,
@@ -4676,22 +4699,10 @@ namespace Util
 			return false;
 		}
 
-		const auto& metadata = image.GetMetadata();
-		if (metadata.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || metadata.arraySize != 1) {
-			logger::warn("LoadDDSTextureFromFile: Only single 2D DDS textures are supported: {}", filename);
+		if (!CreateDDSTextureView(device, image, filename, resourceName ? std::string(resourceName) : std::format("UI::DDS:{}", filename), out_srv))
 			return false;
-		}
-		const HRESULT hr = DirectX::CreateShaderResourceView(device, image.GetImages(), image.GetImageCount(), metadata, out_srv);
-		if (FAILED(hr) || !*out_srv) {
-			logger::warn("LoadDDSTextureFromFile: Failed to create SRV, HRESULT: 0x{:08X}", static_cast<uint32_t>(hr));
-			return false;
-		}
-		const std::string debugName = resourceName ? std::string(resourceName) : std::format("UI::DDS:{}", filename);
-		Util::SetResourceName(*out_srv, "%s SRV", debugName.c_str());
-		winrt::com_ptr<ID3D11Resource> resource;
-		(*out_srv)->GetResource(resource.put());
-		Util::SetResourceName(resource.get(), "%s", debugName.c_str());
 
+		const auto& metadata = image.GetMetadata();
 		out_size = ImVec2(static_cast<float>(metadata.width), static_cast<float>(metadata.height));
 		logger::debug("LoadDDSTextureFromFile: Successfully loaded {} ({}x{})", filename, metadata.width, metadata.height);
 		return true;

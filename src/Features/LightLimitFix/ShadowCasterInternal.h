@@ -475,6 +475,8 @@ namespace ShadowCasterManager
 	void InstallPassRegistrationHooks();
 	/// Protects the engine's queued shadow batches across teardown and cell-grid replacement.
 	void InstallEngineShadowSceneHooks();
+	/// Disables the engine's focus shadows; their render loop crashes on unallocated accumulators.
+	void SuppressEngineFocusShadows();
 
 	/// Unlinks the pass groups a light's accumulators kept from an accumulate that was never rendered, so the
 	/// next accumulate does not register recycled passes into them. False if any renderer faulted while clearing.

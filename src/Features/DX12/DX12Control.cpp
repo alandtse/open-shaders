@@ -54,7 +54,12 @@ struct DX12Control::Services
 };
 
 DX12Control::DX12Control() = default;
-DX12Control::~DX12Control() = default;
+
+DX12Control::~DX12Control()
+{
+	// The services wait for worker jobs, which Windows ends before static destructors run.
+	(void)services.release();
+}
 
 DX12Resources& DX12Control::Resources()
 {

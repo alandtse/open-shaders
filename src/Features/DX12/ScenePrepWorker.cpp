@@ -160,8 +160,7 @@ namespace DX12
 					a_outReason = kRejectUnsupportedAlphaMaterial;
 					return GeometryInspectResult::Rejected;
 				}
-				a_out.alpha = CaptureAlphaBakeMaterial(*runtime.alphaProperty,
-					*static_cast<const RE::BSLightingShaderMaterialBase*>(property->material), runtime.vertexDesc);
+				a_out.alpha = CaptureAlphaBakeMaterial(*runtime.alphaProperty, *property, runtime.vertexDesc);
 				if (!a_out.alpha) {
 					a_outReason = kRejectUnsupportedAlphaMaterial;
 					return GeometryInspectResult::Rejected;
@@ -327,10 +326,15 @@ namespace DX12
 			const auto vertexBytes = uint64_t(extracted.vertexCount) * extracted.stride;
 			const auto* first = extracted.rawIndices + extracted.firstIndex;
 			std::shared_ptr<const CapturedMeshSlice> mesh;
-			if (const auto found = a_cache.meshes.find(key); found != a_cache.meshes.end())
-				mesh = found->second.lock();
-			if (mesh && a_cache.verifyBytes && (mesh->vertices.size() != vertexBytes || mesh->indices.size() != extracted.indexCount || std::memcmp(mesh->vertices.data(), extracted.rawVertices, size_t(vertexBytes)) != 0 || std::memcmp(mesh->indices.data(), first, size_t(extracted.indexCount) * sizeof(uint16_t)) != 0))
+			const auto found = a_cache.meshes.find(key);
+			if (found != a_cache.meshes.end())
+				mesh = found->second.mesh.lock();
+			// Engine buffers can be freed and reused between passes, never within one.
+			const bool verify = mesh && a_cache.verifyBytes && found->second.verifiedPass != a_cache.pass;
+			if (verify && (mesh->vertices.size() != vertexBytes || mesh->indices.size() != extracted.indexCount || std::memcmp(mesh->vertices.data(), extracted.rawVertices, size_t(vertexBytes)) != 0 || std::memcmp(mesh->indices.data(), first, size_t(extracted.indexCount) * sizeof(uint16_t)) != 0))
 				mesh.reset();
+			else if (verify)
+				found->second.verifiedPass = a_cache.pass;
 			if (!mesh) {
 				const auto bytes = vertexBytes + uint64_t(extracted.indexCount) * sizeof(uint16_t);
 				PreparationMemoryReservation meshReservation(bytes + sizeof(CapturedMeshSlice) + sizeof(CaptureCache::Key));
@@ -344,7 +348,7 @@ namespace DX12
 				owned->vertices.assign(extracted.rawVertices, extracted.rawVertices + size_t(vertexBytes));
 				owned->indices.assign(first, first + extracted.indexCount);
 				mesh = std::move(owned);
-				a_cache.meshes.insert_or_assign(key, mesh);
+				a_cache.meshes.insert_or_assign(key, CaptureCache::Entry{ mesh, a_cache.pass });
 			}
 			if (extracted.alpha) {
 				PreparationMemoryReservation reservation(sizeof(AlphaBakeInput) * 2u + extracted.alpha->path.size());
@@ -905,7 +909,7 @@ namespace DX12
 
 		ZoneScopedN("DX12::Preparation::Capture");
 		const auto captureStarted = Util::GetQpcTicks();
-		if (a_progress && (!a_cell->IsAttached() || (!a_world && !a_consolidate))) {
+		if (a_progress && !a_cell->IsAttached()) {
 			*a_progress = {};
 			return std::nullopt;
 		}
@@ -914,6 +918,7 @@ namespace DX12
 		CaptureCache localCache;
 		auto& captureCache = a_sharedCache ? *a_sharedCache : (a_progress ? a_progress->meshCache : localCache);
 		captureCache.verifyBytes = a_sharedCache || a_progress;
+		++captureCache.pass;
 		if (a_progress && a_progress->initialized) {
 			if (request.key != a_key || request.size != a_size || request.loading != a_loading ||
 				request.worldspace != bool(a_world) || request.consolidate != a_consolidate) {

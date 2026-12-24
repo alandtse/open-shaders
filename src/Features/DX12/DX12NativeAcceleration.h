@@ -110,6 +110,7 @@ namespace DX12Native
 		uint32_t targetScope = 0;
 		std::string failure;
 		bool budgetDeferred = false;
+		bool stalled = false;
 	};
 
 	/** @brief Coordinates acceleration builds on the native task pool so consumers never build inline. */

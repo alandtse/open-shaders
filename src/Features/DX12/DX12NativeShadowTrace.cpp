@@ -171,6 +171,15 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12Resource> timestampReadback;
 			uint64_t timestampFrequency = 0;
 #endif
+			bool mayYield = true, yielded = false;
+
+			/** @brief Reports whether to give way to a surface trace, which the build after one that did must not do. */
+			bool Yields()
+			{
+				yielded = mayYield && PendingSurfaceVisibilityDeadline();
+				return yielded;
+			}
+
 			void Run(const GraphicsBackend& backend, PackedNativeLight record, float nearRadius)
 			{
 				ZoneScopedN("NativeLLF::BuildStaticGuide");
@@ -180,7 +189,7 @@ namespace DX12Native
 					~Notify() { job.done.store(true, std::memory_order_release); }
 				} notify{ *this };
 				try {
-					if (PendingSurfaceVisibilityDeadline())
+					if (Yields())
 						return;
 					auto* nativeDevice = backend.d3d12Device.get();
 					const auto desc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_FLOAT, kResolution, kResolution, 1, 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
@@ -244,7 +253,7 @@ namespace DX12Native
 					const auto barrier = CD3DX12_RESOURCE_BARRIER::Transition(entry->texture.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 					commands->ResourceBarrier(1, &barrier);
 					DX::ThrowIfFailed(commands->Close());
-					if (PendingSurfaceVisibilityDeadline())
+					if (Yields())
 						return;
 					const auto completed = scene->producerFence->GetCompletedValue();
 					if (completed == UINT64_MAX || completed < scene->producerValue)
@@ -278,6 +287,7 @@ namespace DX12Native
 		uint32_t lastBudgetFrame = UINT32_MAX;
 		uint32_t lastRequest = UINT32_MAX;
 		bool budgetAllowsBuild = true;
+		bool lastYielded = false;
 		bool failed = false;
 		~StaticGuideCache()
 		{
@@ -295,6 +305,7 @@ namespace DX12Native
 			device = backend.d3d12Device;
 			if (pending && pending->done.load(std::memory_order_acquire)) {
 				const auto finished = pending->submitted ? pending->fence->GetCompletedValue() : 0u;
+				lastYielded = pending->yielded;
 				if (pending->success && finished != UINT64_MAX && finished >= 1u) {
 #ifdef TRACY_ENABLE
 					if (pending->timestamps && pending->timestampReadback && pending->timestampFrequency) {
@@ -406,6 +417,7 @@ namespace DX12Native
 				job->entry->key = *keys[next];
 				job->scene = scene;
 				job->pipeline = pipeline;
+				job->mayYield = !lastYielded;
 				if (auto scheduler = DX12::GetTaskScheduler()) {
 					const auto record = inventory.shadowEmitters[next];
 					const float nearRadius = controls.nearExclusionRadius;
@@ -1407,7 +1419,9 @@ namespace DX12Native
 			}
 			if (!failureLogged) {
 				failureLogged = true;
-				logger::warn("[DX12NativeScene] Shadow dispatch failed: {}", Util::DescribeCurrentD3DException());
+				try {
+					logger::warn("[DX12NativeScene] Shadow dispatch failed: {}", Util::DescribeCurrentD3DException());
+				} catch (...) {}
 			}
 		}
 	}
