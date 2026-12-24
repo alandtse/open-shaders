@@ -99,6 +99,7 @@ add_executable(
     test_rain_texture_footprint.cpp
     test_rain_math.cpp
     test_real_rain_motion.cpp
+    test_real_rain_drop_anchor.cpp
     test_llf_sanitize.cpp
     test_llf_sun_shadows.cpp
     test_litregion.cpp

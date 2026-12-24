@@ -33,14 +33,6 @@ namespace RealRainMotion
 		return delta;
 	}
 
-	/** @brief Model-space drop Z mirroring Particle.hlsl's plain-wrap placement after cancelling the emitter's Z fall offset. */
-	inline float WrapDropPositionZ(float a_fVars0Z, float a_fVars1Z, float a_cubeSize, float a_seedZ, float a_fallPhase, float a_speedScale, float a_engineZOffset)
-	{
-		const float normalized = (a_fVars0Z + a_speedScale * a_fallPhase - a_engineZOffset + a_seedZ) / a_cubeSize;
-		const float wrapped = normalized - std::floor(normalized);
-		return wrapped * a_cubeSize - 0.5f * a_cubeSize + a_fVars1Z;
-	}
-
 	/** @brief Tracks consecutive-frame XY wind drift on a single rain emitter, resetting across frame gaps or emitter switches. */
 	struct EmitterDriftTracker
 	{
