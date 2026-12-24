@@ -8,7 +8,7 @@
 
 namespace ScreenSpacePhysicalParticles::Utils
 {
-	bool IsPositionOnlyCaptureGeometry(RE::BSGeometry* a_geometry) noexcept
+	bool IsPositionOnlyCaptureGeometry(RE::BSGeometry* a_geometry, bool a_includeMovable) noexcept
 	{
 		if (!a_geometry || !a_geometry->AsTriShape())
 			return false;
@@ -29,8 +29,8 @@ namespace ScreenSpacePhysicalParticles::Utils
 		if (!terrain && data.shaderProperty->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get())
 			return false;
 		const auto ownership = ClassifyGeometryOwnership(a_geometry, !terrain);
-		return IsSolidSceneGeometry(data.shaderProperty.get(), ownership) &&
-		       (terrain || !data.alphaProperty || !data.alphaProperty->GetAlphaTesting() || ownership.explicitStatic);
+		return IsSolidSceneGeometry(data.shaderProperty.get(), ownership, a_includeMovable) &&
+		       (terrain || !data.alphaProperty || !data.alphaProperty->GetAlphaTesting() || ownership.explicitStatic || (a_includeMovable && ownership.door));
 	}
 
 	ID3D11InputLayout* CaptureInputLayouts::Get(const RE::BSGraphics::VertexDesc& a_desc, ID3DBlob* a_vertexShader)

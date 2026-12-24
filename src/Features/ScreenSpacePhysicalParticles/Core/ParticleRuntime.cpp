@@ -2745,6 +2745,7 @@ namespace ScreenSpacePhysicalParticles::Core
 				if (globals::features::unifiedWater.loaded)
 					srvs[5] = globals::features::unifiedWater.GetFlowmapSRV();
 				srvs[6] = ripples.view;
+				srvs[8] = RadialDepthCubemap::GetSingleton().SRV();
 			}
 			srvs[7] = routeDescriptors->srv.get();
 			context->CSSetShaderResources(0, 10, srvs);
@@ -2777,6 +2778,8 @@ namespace ScreenSpacePhysicalParticles::Core
 				restingCB->Update(resting);
 				ID3D11Buffer* restingConstants = restingCB->CB();
 				context->CSSetConstantBuffers(4, 1, &restingConstants);
+				ID3D11Buffer* collisionFrame = collisionFrameCB->CB();
+				context->CSSetConstantBuffers(1, 1, &collisionFrame);
 				auto* sampler = rippleSampler.get();
 				context->CSSetSamplers(1, 1, &sampler);
 			}

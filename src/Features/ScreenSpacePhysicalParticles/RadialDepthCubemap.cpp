@@ -253,7 +253,7 @@ namespace ScreenSpacePhysicalParticles
 				maximumCenterDistance * maximumCenterDistance) {
 				return RE::BSVisit::BSVisitControl::kContinue;
 			}
-			if (seen.contains(a_geometry) || !Utils::IsPositionOnlyCaptureGeometry(a_geometry))
+			if (seen.contains(a_geometry) || !Utils::IsPositionOnlyCaptureGeometry(a_geometry, true))
 				return RE::BSVisit::BSVisitControl::kContinue;
 			if (candidates.size() >= kMaximumCapturedGeometry) {
 				a_captureTruncated = true;
