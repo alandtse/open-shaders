@@ -35,6 +35,7 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <optional>
 #include <ranges>
 #include <tuple>
 #include <unordered_map>
@@ -1172,17 +1173,31 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)
 		return;
 	}
 	if (boundCurrent != traced) {
+		std::optional<std::string> failure;
 		try {
 			if (!nativeVisibilityConsumed.fence11)
 				nativeVisibilityConsumed.Create(backend->d3d12Device.get(), backend->d3d11Device.get(), "NativeLLF::VisibilityConsumed");
 			const uint64_t completed = traced->lightVisibilityFence->GetCompletedValue();
 			TracyPlot("NativeLLF.visibilityQueueWait", int64_t(completed < traced->lightVisibilityValue));
-			if (completed == UINT64_MAX || (completed < traced->lightVisibilityValue &&
-											   FAILED(backend->d3d11Context->Wait(traced->lightVisibilityFence.get(), traced->lightVisibilityValue))))
-				return;
+			if (completed == UINT64_MAX)
+				failure = "the D3D12 device was removed";
+			else if (completed < traced->lightVisibilityValue) {
+				if (const HRESULT hr = backend->d3d11Context->Wait(traced->lightVisibilityFence.get(), traced->lightVisibilityValue); FAILED(hr))
+					failure = std::format("fence wait returned 0x{:08X}", static_cast<uint32_t>(hr));
+			}
 		} catch (...) {
+			try {
+				failure = Util::DescribeCurrentD3DException();
+			} catch (...) {
+				return;
+			}
+		}
+		if (failure) {
+			if (!std::exchange(handOverFailureLogged, true))
+				logger::warn("[DX12NativeScene] Traced shadows did not reach D3D11: {}", *failure);
 			return;
 		}
+		handOverFailureLogged = false;
 		boundCurrent = traced;
 	}
 	ID3D11ShaderResourceView* visibility = boundCurrent->lightVisibility->srv;
