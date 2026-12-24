@@ -830,6 +830,24 @@ TEST_CASE("Resident clusters localize dynamic membership changes and preserve st
 	CHECK(SameGrid(grid, grid));
 }
 
+TEST_CASE("A light grid shrinks once a far light has left", "[dx12][clusters]")
+{
+	using namespace DX12Native::WorldClusters;
+	const std::vector<Sphere> room{ { { 0, 0, 0 }, 500 }, { { 3000, 2000, 300 }, 500 } };
+	auto withFarLight = room;
+	withFarLight.push_back({ { 30000, 0, 0 }, 300 });
+	const auto fresh = MakeGrid(room), wide = MakeGrid(withFarLight);
+	REQUIRE((fresh && wide));
+	CHECK(KeepsGrid(*wide, *wide, withFarLight));
+	CHECK(GridCovers(*wide, room));
+	CHECK_FALSE(KeepsGrid(*wide, *fresh, room));
+
+	auto slightlyLarger = *fresh;
+	slightlyLarger.extent[0] *= 2;
+	CHECK(KeepsGrid(slightlyLarger, *fresh, room));
+	CHECK_FALSE(KeepsGrid(*fresh, *wide, withFarLight));
+}
+
 TEST_CASE("Static bottom levels batch at aligned offsets until the video budget is spent", "[dx12][acceleration]")
 {
 	using namespace DX12Native;
