@@ -171,7 +171,7 @@ SharedFence::WaitOutcome SharedFence::CpuWaitOutcome(uint64_t a_value, DWORD a_t
 		const DWORD sliceMs = std::min<DWORD>(kRemovalPollMs, a_timeoutMs - waitedMs);
 		const DWORD waitResult = WaitForSingleObject(fenceEvent.get(), sliceMs);
 		if (waitResult == WAIT_OBJECT_0)
-			return WaitOutcome::kComplete;
+			return fence12->GetCompletedValue() == UINT64_MAX ? failed(static_cast<DWORD>(DXGI_ERROR_DEVICE_REMOVED)) : WaitOutcome::kComplete;
 		if (waitResult != WAIT_TIMEOUT)
 			return failed(GetLastError());
 		waitedMs += sliceMs;

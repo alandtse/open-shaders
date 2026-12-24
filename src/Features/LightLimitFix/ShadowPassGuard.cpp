@@ -508,6 +508,7 @@ namespace ShadowCasterManager
 					batch = s_pendingBatches.TakeForRender(light, CurrentFrame(), reader && !EngineShadowResetPending());
 				}
 				batch.RenderOrSkip(index, [&] {
+					ShadowField(light, drawFocusShadows) = false;
 					ShadowRenderWindowScope scope(light);
 					func(light, index);
 				});
@@ -525,6 +526,7 @@ namespace ShadowCasterManager
 
 	void InstallEngineShadowGuards()
 	{
+		SuppressEngineFocusShadows();
 		InstallEngineShadowSceneHooks();
 		InstallEngineShadowHooks<RE::BSShadowDirectionalLight>();
 		InstallEngineShadowHooks<RE::BSShadowFrustumLight>();
