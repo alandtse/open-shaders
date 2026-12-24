@@ -38,6 +38,7 @@ TEST_CASE("Lighting preset aliases fill only missing utility sliders within a pa
 			{ "effectLightingMult", 0.75 },
 			{ "ambientMult", 0.25 },
 			{ "fireEffectMult", 2.7 },
+			{ "fireEffectCurve", 1.25 },
 		},
 	};
 	const File utility{
@@ -51,13 +52,28 @@ TEST_CASE("Lighting preset aliases fill only missing utility sliders within a pa
 		BaselineCompatibility::ResolvePack(files, 1);
 		REQUIRE(files.size() == 4);
 		CHECK(files[utilityFirst ? 1 : 2].values == utility.values);
-		CHECK(files[utilityFirst ? 2 : 1].values == nlohmann::json{ { "ambientMult", 0.25 }, { "fireEffectMult", 2.7 },
+		CHECK(files[utilityFirst ? 2 : 1].values == nlohmann::json{ { "ambientMult", 0.25 },
 														{ "emitColorMult", 0.8 }, { "glowmapMult", 8 }, { "effectLightingMult", 0.75 } });
 		CHECK(files.back().packId == lighting.packId);
 		CHECK(files.back().filePath == lighting.filePath);
 		CHECK(files.back().featureName == "CSUtility");
-		CHECK(files.back().values == nlohmann::json{ { "directionalLightMult", 1.5 }, { "pointLightMult", 0.5 } });
+		CHECK(files.back().values == nlohmann::json{ { "directionalLightMult", 1.5 }, { "pointLightMult", 0.5 },
+										 { "fireEffectMult", 2.7 }, { "fireEffectCurve", 1.25 } });
 	}
+}
+
+TEST_CASE("Explicit utility fire controls take precedence independently", "[presets][baseline-compatibility]")
+{
+	std::vector<BaselineManager::BaselineFile> files{
+		{ .featureName = "LinearLighting", .values = { { "fireEffectMult", 2.7 }, { "fireEffectCurve", 1.0 } } },
+		{ .featureName = "CSUtility", .values = { { "fireEffectMult", 0 } } },
+	};
+	BaselineCompatibility::ResolvePack(files);
+	REQUIRE(files.size() == 3);
+	CHECK(files.front().values.empty());
+	CHECK(files[1].values == json{ { "fireEffectMult", 0 } });
+	CHECK(files.back().featureName == "CSUtility");
+	CHECK(files.back().values == json{ { "fireEffectCurve", 1.0 } });
 }
 
 TEST_CASE("Explicit utility lighting wins for aliases and leaves both ambient sliders independent", "[presets][baseline-compatibility]")
@@ -128,6 +144,8 @@ TEST_CASE("Saved flat scene assignments preserve Linear Lighting ambient and unr
 {
 	const json ambient{ { "feature", "LinearLighting" }, { "setting", "ambientMult" }, { "value", 0.4 }, { "originalValue", 0.25 } };
 	const json sun{ { "feature", "LinearLighting" }, { "setting", "directionalLightMult" }, { "value", 10 } };
+	const json fire{ { "feature", "LinearLighting" }, { "setting", "fireEffectMult" }, { "value", 2.7 } };
+	const json curve{ { "feature", "LinearLighting" }, { "setting", "fireEffectCurve" }, { "value", 1.0 } };
 	auto nested = sun;
 	nested["path"] = { "group" };
 	auto invalid = sun;
@@ -138,15 +156,17 @@ TEST_CASE("Saved flat scene assignments preserve Linear Lighting ambient and unr
 			resolved.push_back(entry.item);
 		return resolved;
 	};
-	auto entries = resolve(json::array({ ambient, sun, nested, invalid }));
-	REQUIRE(entries.size() == 4);
+	auto entries = resolve(json::array({ ambient, sun, nested, invalid, fire, curve }));
+	REQUIRE(entries.size() == 6);
 	CHECK(entries[0] == ambient);
 	CHECK(entries[1] == json{ { "feature", "CSUtility" }, { "setting", "directionalLightMult" }, { "value", 10 } });
 	CHECK(entries[2] == nested);
 	CHECK(entries[3] == invalid);
+	CHECK(entries[4] == json{ { "feature", "CSUtility" }, { "setting", "fireEffectMult" }, { "value", 2.7 } });
+	CHECK(entries[5] == json{ { "feature", "CSUtility" }, { "setting", "fireEffectCurve" }, { "value", 1.0 } });
 	CHECK(resolve(entries) == entries);
 	entries.erase(entries.begin());
-	CHECK(resolve(entries) == json::array({ entries[0], nested, invalid }));
+	CHECK(resolve(entries) == json::array({ entries[0], nested, invalid, entries[3], entries[4] }));
 }
 
 TEST_CASE("Preset aliases keep scene transitions and yield to explicit utility settings", "[presets]")
