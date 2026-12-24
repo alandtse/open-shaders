@@ -507,7 +507,11 @@ namespace ShadowCasterManager
 					std::scoped_lock lock(s_batchMutex);
 					batch = s_pendingBatches.TakeForRender(light, CurrentFrame(), reader && !EngineShadowResetPending());
 				}
-				batch.RenderOrSkip(index, [&] { func(light, index); });
+				batch.RenderOrSkip(index, [&] {
+					ShadowField(light, drawFocusShadows) = false;
+					ShadowRenderWindowScope scope(light);
+					func(light, index);
+				});
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -522,6 +526,7 @@ namespace ShadowCasterManager
 
 	void InstallEngineShadowGuards()
 	{
+		SuppressEngineFocusShadows();
 		InstallEngineShadowSceneHooks();
 		InstallEngineShadowHooks<RE::BSShadowDirectionalLight>();
 		InstallEngineShadowHooks<RE::BSShadowFrustumLight>();

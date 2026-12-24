@@ -9,6 +9,49 @@ using Util::ShaderCostEstimate::InlinedSize;
 using Util::ShaderCostEstimate::kBytesPerPriorityPoint;
 using Util::ShaderCostEstimate::Priority;
 
+TEST_CASE("Shader loading starts a fresh clock after each idle period", "[shadercostestimate]")
+{
+	Util::ShaderBatchProgress batch;
+	batch.Enqueue(1000, false, false);
+	batch.Enqueue(2000, true, false);
+	CHECK_FALSE(batch.compiling);
+	CHECK(batch.ElapsedMs(4000, 1000) == 3000.0);
+
+	batch.MarkCompile(false);
+	batch.Enqueue(5000, true, false);
+	CHECK(batch.compiling);
+	CHECK_FALSE(batch.standaloneCompiling);
+	CHECK(batch.ElapsedMs(6000, 1000) == 5000.0);
+
+	batch.Enqueue(10000, false, false);
+	CHECK_FALSE(batch.compiling);
+	CHECK(batch.ElapsedMs(12000, 1000) == 2000.0);
+	batch.Enqueue(15000, false, false);
+	CHECK(batch.ElapsedMs(18000, 1000) == 3000.0);
+}
+
+TEST_CASE("Feature shader batches keep their own compile label", "[shadercostestimate]")
+{
+	Util::ShaderBatchProgress batch;
+	batch.Enqueue(1000, false, false);
+	CHECK_FALSE(batch.standaloneCompiling);
+	batch.MarkCompile(true);
+	batch.Enqueue(2000, false, true);
+	CHECK(batch.compiling);
+	CHECK(batch.standaloneCompiling);
+	batch.MarkCompile(false);
+	batch.Enqueue(3000, true, true);
+	CHECK(batch.standaloneCompiling);
+
+	batch.Enqueue(4000, true, false);
+	CHECK(batch.compiling);
+	CHECK_FALSE(batch.standaloneCompiling);
+	CHECK(batch.ElapsedMs(5000, 1000) == 4000.0);
+	batch.Enqueue(6000, false, false);
+	CHECK_FALSE(batch.compiling);
+	CHECK_FALSE(batch.standaloneCompiling);
+}
+
 TEST_CASE("Inlined size counts every call site", "[shadercostestimate]")
 {
 	// Bodies without whitespace: "{return1;}" is 10 bytes, "{a();a();}" is 10.

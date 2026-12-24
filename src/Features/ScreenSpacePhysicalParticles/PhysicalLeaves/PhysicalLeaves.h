@@ -53,7 +53,6 @@ public:
 
 	void SetupResources() override;
 	void EarlyPrepass() override;
-	void OnStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRenderStage a_stage) override;
 	void OnRuntimeReset() override;
 	void ClearShaderCache() override;
 	void DrawSettings() override;
@@ -164,9 +163,6 @@ private:
 	[[nodiscard]] bool SharedRendererReady() const noexcept;
 	void DrawSharedParticles(
 		const ScreenSpacePhysicalParticles::Core::ParticleRenderContext& a_context);
-	void DrawSharedParticlesPass(
-		const ScreenSpacePhysicalParticles::Core::ParticleRenderContext& a_context,
-		bool a_deferredResting);
 
 	std::atomic_bool resetPending{};
 	std::uint64_t debugLeafFieldSpawnCount{};
@@ -194,7 +190,6 @@ private:
 	std::unique_ptr<CanopyInitializer> canopyInitializer;
 	winrt::com_ptr<ID3D11VertexShader> sharedVertexShader;
 	winrt::com_ptr<ID3D11PixelShader> sharedPixelShader;
-	winrt::com_ptr<ID3D11PixelShader> sharedRestingPixelShader;
 
 	std::unique_ptr<ConstantBuffer> renderCB;
 	winrt::com_ptr<ID3D11ShaderResourceView> leafTextureSRV;
@@ -204,9 +199,7 @@ private:
 	bool leafCompanionsLoaded{};
 
 	winrt::com_ptr<ID3D11BlendState> blendState;
-	winrt::com_ptr<ID3D11BlendState> restingBlendState;
 	winrt::com_ptr<ID3D11DepthStencilState> depthState;
+	winrt::com_ptr<ID3D11DepthStencilState> restingDepthState;
 	winrt::com_ptr<ID3D11RasterizerState> rasterizerState;
-	ScreenSpacePhysicalParticles::Core::ParticleRenderContext cachedPreDecalContext{};
-	bool hasPreDecalContext{};
 };

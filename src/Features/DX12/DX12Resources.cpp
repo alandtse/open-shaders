@@ -3,7 +3,6 @@
 #include "RE/S/ScriptEventSourceHolder.h"
 #include "SceneCapturePolicy.h"
 #include "SystemMemoryBudget.h"
-#include "TilePreparationPolicy.h"
 
 #include "AlphaBakeWorker.h"
 #include "DX12Control.h"
@@ -194,6 +193,13 @@ namespace DX12
 			if (key.scope && bounds.MayOverlap(key.x, key.y, grid.size))
 				return key;
 		return std::nullopt;
+	}
+
+	bool Grid::NeedsWholeCellRefresh() const
+	{
+		const auto* tile = wholeCell ? resident.front().get() : nullptr;
+		return tile && (tile->state == Tile::State::Requested ||
+						   (tile->state == Tile::State::RetryWaiting && !Util::QpcDeadlinePending(Util::GetQpcTicks(), tile->retryAfterQpc)));
 	}
 
 	bool MayTakeRuntimeShape(const Grid& grid, const RE::NiBound& worldBound)
@@ -404,6 +410,18 @@ namespace DX12
 		return std::nullopt;
 	}
 
+	namespace
+	{
+		uint64_t BakedBytes(const std::vector<std::shared_ptr<const Shape>>& shapes)
+		{
+			uint64_t bytes = 0;
+			for (const auto& shape : shapes)
+				if (shape && shape->alphaBaked)
+					bytes += uint64_t(shape->positions.size()) * sizeof(float3) + uint64_t(shape->indices.size()) * sizeof(uint32_t);
+			return bytes;
+		}
+	}
+
 	bool ResourceGrid::Publish(TilePublication publication)
 	{
 		std::scoped_lock lock(mutex);
@@ -422,6 +440,7 @@ namespace DX12
 		                          current->resident[std::distance(current->requested.begin(), active)] :
 		                          current->predictiveResident[std::distance(current->predictive.begin(), predictive)];
 		tile->preparationAttempts = static_cast<uint8_t>(std::min<unsigned>(existing ? unsigned(existing->preparationAttempts) + 1 : 1u, kPreparationAttemptLimit));
+		tile->evictedBefore = existing && existing->evictedBefore;
 		tile->preparationValidated = publication.validated;
 		tile->enumerationComplete = publication.enumerationComplete;
 		tile->eligibleShapes = publication.eligibleShapes;
@@ -446,6 +465,21 @@ namespace DX12
 		const auto outcome = ClassifyTilePreparation(publication.validated &&
 														 (!publication.wholeCell || consolidate),
 			publication.enumerationComplete || consolidate, complete, hasContent);
+		if (KeepsPreviousContents(outcome, publication.memoryDeferred, active != current->requested.end())) {
+			const Tile none;
+			const auto& kept = existing ? *existing : none;
+			tile->shapes = kept.shapes;
+			tile->bytes = kept.bytes;
+			tile->lights = kept.lights;
+			tile->eligibleShapes = kept.eligibleShapes;
+			tile->alphaInputs = kept.alphaInputs;
+			tile->alphaCursor = kept.alphaCursor;
+			tile->alphaStats = kept.alphaStats;
+			tile->hasUnattachedCells |= kept.hasUnattachedCells;
+		} else if (existing && tile->alphaInputs) {
+			tile->eligibleShapes += static_cast<uint32_t>(CarryBakedShapes(tile->shapes, existing->shapes, *tile->alphaInputs));
+			tile->bytes += BakedBytes(tile->shapes);
+		}
 		tile->memoryDeferred = publication.memoryDeferred;
 		if (publication.memoryDeferred) {
 			tile->state = Tile::State::RetryWaiting;
@@ -459,17 +493,12 @@ namespace DX12
 			tile->state = Tile::State::Empty;
 		else if (outcome == TilePreparationOutcome::EmptyPartial)
 			tile->state = Tile::State::EmptyPartial;
-		else {
-			tile->shapes.clear();
-			tile->lights.clear();
-			tile->bytes = 0;
-			if (tile->preparationAttempts < kPreparationAttemptLimit) {
-				tile->state = Tile::State::RetryWaiting;
-				tile->retryAfterQpc = Util::QpcDeadlineAfterMs(
-					Util::GetQpcTicks(), Util::GetQpcFrequency(), tile->preparationAttempts == 1 ? kFirstRetryDelayMs : kSecondRetryDelayMs);
-			} else {
-				tile->state = Tile::State::Incomplete;
-			}
+		else if (tile->preparationAttempts < kPreparationAttemptLimit) {
+			tile->state = Tile::State::RetryWaiting;
+			tile->retryAfterQpc = Util::QpcDeadlineAfterMs(
+				Util::GetQpcTicks(), Util::GetQpcFrequency(), tile->preparationAttempts == 1 ? kFirstRetryDelayMs : kSecondRetryDelayMs);
+		} else {
+			tile->state = Tile::State::Incomplete;
 		}
 		if (current->wholeCell && !consolidate)
 			return false;
@@ -500,7 +529,7 @@ namespace DX12
 			next->resident.front() = std::move(tile);
 			next->geometryRevision = NextGeometryRevision();
 		} else if (active != current->requested.end()) {
-			if (!tile->shapes.empty() || (existing && !existing->shapes.empty()))
+			if (existing ? tile->shapes != existing->shapes : !tile->shapes.empty())
 				next->geometryRevision = NextGeometryRevision();
 			next->resident[std::distance(current->requested.begin(), active)] = std::move(tile);
 		} else {
@@ -526,9 +555,9 @@ namespace DX12
 			if (!memory)
 				return false;
 			auto tile = std::make_shared<Tile>(*old);
-			tile->shapes.insert(tile->shapes.end(), job.shapes.begin(), job.shapes.end());
-			tile->bytes += job.stats.bytes;
-			tile->eligibleShapes += static_cast<uint32_t>(job.shapes.size());
+			const size_t replaced = ReplaceBakedShapes(tile->shapes, job.shapes, std::span{ *job.inputs }.subspan(job.cursor, job.processed));
+			tile->eligibleShapes += static_cast<uint32_t>(job.shapes.size()) - static_cast<uint32_t>(replaced);
+			tile->bytes = tile->bytes - BakedBytes(old->shapes) + BakedBytes(tile->shapes);
 			tile->alphaCursor += job.processed;
 			auto& a = tile->alphaStats;
 			a.completed += job.stats.completed;
@@ -551,7 +580,7 @@ namespace DX12
 			}
 			auto next = std::make_shared<Grid>(*current);
 			next->resident[i] = std::move(tile);
-			if (!job.shapes.empty())
+			if (replaced || !job.shapes.empty())
 				next->geometryRevision = NextGeometryRevision();
 			PublishSnapshot(std::move(next));
 			return true;
@@ -778,9 +807,12 @@ namespace DX12
 					kept->alphaInputs.reset();
 					kept->alphaCursor = 0;
 					kept->alphaStats = {};
-					kept->state = Tile::State::Requested;
+					// Wait, because the object is probably still moving.
+					kept->state = Tile::State::RetryWaiting;
 					kept->preparationAttempts = 0;
-					kept->retryAfterQpc = 0;
+					kept->retryAfterQpc = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(),
+						kept->evictedBefore ? kSecondRetryDelayMs : kFirstRetryDelayMs);
+					kept->evictedBefore = true;
 					kept->failureReason.clear();
 				} else if (kept->shapes.empty() && kept->lights.empty() && !kept->alphaInputs) {
 					if (kept->state == Tile::State::Ready)
@@ -1582,11 +1614,12 @@ void DX12Resources::ReportConsolidation(bool loading, std::string status)
 
 void DX12Resources::DeferConsolidation(ConsolidationRetry& retry, bool loading, bool cpuBlocked, bool gpuBlocked, std::string reason)
 {
-	retry.cpuBlocked = cpuBlocked;
-	retry.gpuBlocked = gpuBlocked;
-	retry.cpuHeadroom = DX12::AvailablePreparationMemory();
-	retry.gpuHeadroom = QueryGeometryVideoBudget().effectiveBytes;
-	retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
+	retry.cpu = { cpuBlocked };
+	retry.gpu = { gpuBlocked };
+	const auto now = Util::GetQpcTicks();
+	retry.deadline = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
+	if (cpuBlocked || gpuBlocked)
+		retry.refreshDeadline = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::ConsolidationRetryDelayMs(++retry.memoryFailures));
 	ReportConsolidation(loading, std::move(reason));
 }
 
@@ -1679,11 +1712,11 @@ DX12Resources::CaptureSelection DX12Resources::SelectCaptureRequest(DX12::Resour
 	                    inFlight.empty() && cell && cell->IsAttached();
 	if (requestWhole && attemptScope == scope) {
 		requestWhole = !retry.deadline || !Util::QpcDeadlinePending(Util::GetQpcTicks(), retry.deadline);
-		if (requestWhole && (retry.cpuBlocked || retry.gpuBlocked)) {
-			const auto cpu = DX12::AvailablePreparationMemory();
-			const auto gpu = QueryGeometryVideoBudget().effectiveBytes;
-			requestWhole = (!retry.cpuBlocked || DX12::ConsolidationHeadroomImproved(cpu, retry.cpuHeadroom)) &&
-			               (!retry.gpuBlocked || DX12::ConsolidationHeadroomImproved(gpu, retry.gpuHeadroom));
+		if (requestWhole && (retry.cpu.blocked || retry.gpu.blocked)) {
+			const bool cpu = retry.cpu.Allows(DX12::AvailablePreparationMemory());
+			const bool gpu = retry.gpu.Allows(QueryGeometryVideoBudget().effectiveBytes);
+			// A consolidated cell has no subdivided tiles to fall back on, so its refresh also retries after a growing delay.
+			requestWhole = (cpu && gpu) || (before->wholeCell && !Util::QpcDeadlinePending(Util::GetQpcTicks(), retry.refreshDeadline));
 			if (!requestWhole)
 				retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
 		}
@@ -1752,7 +1785,7 @@ void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target,
 				task->interiorBatch = interiorBatch;
 			} else {
 				const auto started = Util::GetQpcTicks();
-				const bool startingCapture = (consolidate || world) && !sceneCapture;
+				const bool startingCapture = !sceneCapture;
 				if (sceneCaptureMeshScope != scope) {
 					sceneCaptureMeshes.reset();
 					sceneCaptureMeshScope = scope;
@@ -1815,17 +1848,18 @@ void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target,
 						}
 					} else {
 						TracyPlot("DX12.SceneCapture.RemainingReferences", int64_t(sceneCapture->references.size() - sceneCapture->next));
-						ReportConsolidation(loading, T("feature.dx12.prep.status.capturing_interior", "Capturing whole interior"));
+						if (consolidate)
+							ReportConsolidation(loading, T("feature.dx12.prep.status.capturing_interior", "Capturing whole interior"));
 					}
 					break;
 				}
-				const bool retryExterior = world && sceneCapture && !task;
+				const bool retryCapture = !consolidate && sceneCapture && !task;
 				sceneCapture.reset();
 				if (!consolidate && task)
 					completedWatch = captureWatch.load(std::memory_order_acquire);
 				else if (!consolidate)
 					captureWatch.store(nullptr, std::memory_order_release);
-				if (retryExterior) {
+				if (retryCapture) {
 					target.CancelPending(*key);
 					break;
 				}
@@ -2026,11 +2060,13 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			(captured.consolidate && (!settings.ConsolidateInterior || captured.key != neighborhood->requested.front())) ||
 			(!active && (!predictive || needActive)) || captured.size != neighborhood->size ||
 			captured.loading != loading || invalidated || !DX12::AvailablePreparationMemory()) {
-			const bool retrySameScope = captured.consolidate && invalidated && captured.key.scope == scope;
+			const bool consolidating = captured.consolidate;
+			const bool retrySameScope = consolidating && invalidated && captured.key.scope == scope;
 			target.CancelPending(captured.key);
 			sceneCapture.reset();
 			captureWatch.store(nullptr, std::memory_order_release);
-			attemptScope = retrySameScope ? scope : 0;
+			if (consolidating)
+				attemptScope = retrySameScope ? scope : 0;
 			if (retrySameScope)
 				DeferConsolidation(retry, loading, false, false, T("feature.dx12.prep.status.interior_changed", "Interior reference changed; retrying preparation"));
 		}
@@ -2040,12 +2076,14 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 
 void DX12Resources::Reset()
 {
-	if (!IsActive() || !IsLoading())
+	if (!IsActive())
 		return;
 	if (!globals::features::dx12NativeScene().AllowsNativeSceneWork()) {
 		SuspendPreparation();
 		return;
 	}
+	if (!IsLoading())
+		return;
 	const auto serial = loadingSerial.load(std::memory_order_acquire);
 	const auto destination = loadingDestination.load(std::memory_order_acquire);
 	if (loadingGrid && loadingGridSerial != serial) {
@@ -2169,7 +2207,7 @@ void DX12Resources::PreShadowMaps()
 			grid->Clear();
 			consolidationAttemptScope = scope;
 			liveConsolidationRetry = { scope, Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs),
-				DX12::AvailablePreparationMemory(), QueryGeometryVideoBudget().effectiveBytes, false, true };
+				{}, { true } };
 			consolidationStatus.store(std::make_shared<const std::string>(T("feature.dx12.prep.status.dxgi_deferred_subdivided", "DXGI budget deferred; subdivided residency")), std::memory_order_release);
 			deferredWholeRevision = UINT64_MAX;
 		}

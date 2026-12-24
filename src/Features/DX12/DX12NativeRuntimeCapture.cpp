@@ -229,17 +229,13 @@ namespace DX12Native
 					return frame - entry.second.frame > kObservationPruneIntervalFrames;
 				});
 			}
-			if (!stableObservations.contains(objectKey)) {
-				DX12::PreparationMemoryReservation metadata(sizeof(Observation) + sizeof(uint64_t) * 8u);
-				if (!metadata)
-					return;
-				try {
-					stableObservations.try_emplace(objectKey);
-				} catch (...) {
-					return;
-				}
+			Observation* observation = nullptr;
+			try {
+				observation = &stableObservations[objectKey];
+			} catch (...) {
+				return;
 			}
-			auto& seen = stableObservations.at(objectKey);
+			auto& seen = *observation;
 			if (seen.identity != id) {
 				seen = { id, frame, 1u };
 			} else if (seen.frame != frame) {
@@ -252,9 +248,6 @@ namespace DX12Native
 				return;
 			const auto scheduler = DX12::PeekTaskScheduler();
 			if (!scheduler || outstanding >= DX12::TaskLaneQueueLimit(DX12::TaskLane::RuntimeGeometry, scheduler->Capacity()) + scheduler->Capacity())
-				return;
-			DX12::PreparationMemoryReservation metadata(sizeof(uint64_t) * 16u);
-			if (!metadata)
 				return;
 			try {
 				if (const auto& record = captured.try_emplace(objectKey).first->second; record.identity == id && record.preparedRevision)

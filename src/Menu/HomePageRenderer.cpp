@@ -135,7 +135,9 @@ namespace
 		const auto progress = cache->GetTaskProgress();
 		const auto* status = !cache->IsEnabled()      ? T("menu.home.shaders_disabled", "Shaders disabled") :
 		                     cache->IsDiskCacheHeld() ? T("menu.home.cache_waiting", "Waiting for a cache decision") :
-		                     cache->IsCompiling()     ? T("menu.home.shaders_compiling", "Building shaders") :
+		                     progress.Pending()       ? (progress.batch.compiling ?
+																T("menu.home.shaders_compiling", "Building shaders") :
+																T("menu.home.shaders_loading", "Loading shaders")) :
 		                     progress.failed > 0      ? T("menu.home.shaders_failed", "Shaders need attention") :
 		                                                T("menu.home.shaders_ready", "Idle");
 		DashboardTitle(status);

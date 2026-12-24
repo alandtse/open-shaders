@@ -371,6 +371,9 @@ float4 PreviewShadowMap(float4 position : SV_Position) : SV_Target
 
 StructuredBuffer<uint3> ApertureCells : register(t0);
 
+static const uint CellVertices = 6;
+static const uint CellCorners[CellVertices] = { 0, 1, 2, 2, 1, 3 };
+
 struct OpeningVertex
 {
 	float4 position: SV_Position;
@@ -378,9 +381,10 @@ struct OpeningVertex
 	float clipDistance: SV_ClipDistance0;
 };
 
-OpeningVertex ProjectOpening(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+OpeningVertex ProjectOpening(uint index : SV_VertexID)
 {
-	uint3 cell = ApertureCells[instance];
+	uint3 cell = ApertureCells[index / CellVertices];
+	uint vertex = CellCorners[index % CellVertices];
 	float2 corner = float2(vertex & 1u, vertex >> 1u);
 	float2 grid = uint2(cell.x & 0xffffu, cell.x >> 16u) + corner;
 	uint row = vertex < 2 ? cell.y : cell.z;
@@ -404,10 +408,9 @@ float MergeEntries(OpeningVertex input) : SV_Target
 	return WindowShadow::Encode(input.depth, true);
 }
 
-float CloseShadowDepth(float4 position : SV_Position) : SV_Depth
+void CloseShadowDepth(float4 position : SV_Position)
 {
 	if (WindowShadow::Open(DepthGrid.Load(int3(int2(position.xy), 0))))
 		discard;
-	return 0;
 }
 #endif

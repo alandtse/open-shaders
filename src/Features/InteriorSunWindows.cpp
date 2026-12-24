@@ -698,7 +698,7 @@ void InteriorSun::PreShadowMaps()
 	auto cell = globals::game::tes->interiorCell;
 	if (IsInteriorWithSun(cell))
 		ApplyInteriorShadowDistance();
-	if (windows.masks.empty() || !IsInteriorWithSun(cell) || !globals::shaderCache->IsEnabled() || !globals::state->ShaderEnabled(RE::BSShader::Type::Utility)) {
+	if ((windows.masks.empty() && !settings.DetectOpenings) || !IsInteriorWithSun(cell) || !globals::shaderCache->IsEnabled() || !globals::state->ShaderEnabled(RE::BSShader::Type::Utility)) {
 		if (windows.cell)
 			OnSceneTransitionReset(true);
 		return;

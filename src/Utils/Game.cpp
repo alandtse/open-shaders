@@ -169,11 +169,11 @@ namespace Util
 		Dest.m[2][3] = Source.translate.z;
 	}
 
-	float4 TryGetWaterData(float offsetX, float offsetY)
+	float4 TryGetWaterData(float offsetX, float offsetY, const RE::NiPoint3* a_eyePosition)
 	{
 		if (globals::game::shadowState) {
 			if (auto tes = globals::game::tes) {
-				auto position = GetEyePosition(0);
+				auto position = a_eyePosition ? *a_eyePosition : GetEyePosition(0);
 				position.x += offsetX;
 				position.y += offsetY;
 				if (auto cell = tes->GetCell(position)) {
@@ -1036,6 +1036,9 @@ namespace Util::EnvironmentControls
 		float savedTimeScale = kDefaultTimeScale;
 		bool timeRunningForMenu = false;
 		bool restorePauseAfterMenu = false;
+		// SKSE announces a save before the engine flags it, so the pause returns only this many frames after the last flagged one.
+		constexpr uint32_t kFramesUntilPauseReturns = 30;
+		uint32_t pauseReturnFrames = 0;
 		constexpr float kHourLockTolerance = 0.001f;
 		constexpr float kWeatherTransitionMidpoint = 0.5f;
 		std::optional<RE::TESWeather*> scrubPreviousWeather;
@@ -1069,7 +1072,7 @@ namespace Util::EnvironmentControls
 
 		void PauseTimeInternal()
 		{
-			if (IsTimePaused())
+			if (IsTimePaused() || pauseReturnFrames > 0)
 				return;
 			if (auto* calendar = globals::game::calendar; calendar && calendar->timeScale) {
 				savedTimeScale = calendar->timeScale->value;
@@ -1091,11 +1094,15 @@ namespace Util::EnvironmentControls
 		void RestorePreviewTime(const Preview& previous)
 		{
 			savedTimeScale = previous.previousSavedTimeScale;
-			timePaused = previous.previousTimePaused && !timeRunningForMenu;
+			const bool pauseReturning = pauseReturnFrames > 0 && previous.previousTimePaused;
+			if (!pauseReturning)
+				pauseReturnFrames = 0;
+			const bool needsRunningTime = timeRunningForMenu || pauseReturning;
+			timePaused = previous.previousTimePaused && !needsRunningTime;
 			if (timeRunningForMenu)
 				restorePauseAfterMenu = previous.previousTimePaused;
 			if (auto* calendar = globals::game::calendar; calendar && calendar->timeScale) {
-				calendar->timeScale->value = timeRunningForMenu && previous.previousTimeScale <= 0.0f ?
+				calendar->timeScale->value = needsRunningTime && previous.previousTimeScale <= 0.0f ?
 				                                 (savedTimeScale > 0.0f ? savedTimeScale : kDefaultTimeScale) :
 				                                 previous.previousTimeScale;
 			}
@@ -1129,7 +1136,7 @@ namespace Util::EnvironmentControls
 				}
 			}
 		}
-		if (!preview || !preview->hour || timeRunningForMenu)
+		if (!preview || !preview->hour || timeRunningForMenu || pauseReturnFrames > 0)
 			return;
 		if (auto* calendar = globals::game::calendar; calendar && calendar->gameHour && calendar->timeScale) {
 			calendar->timeScale->value = 0.0f;
@@ -1273,7 +1280,9 @@ namespace Util::EnvironmentControls
 	void PauseTime()
 	{
 		std::scoped_lock lock(environmentMutex);
+		const auto returnFrames = pauseReturnFrames;
 		StopPreview();
+		pauseReturnFrames = returnFrames;
 		if (timeRunningForMenu)
 			restorePauseAfterMenu = true;
 		else
@@ -1285,7 +1294,33 @@ namespace Util::EnvironmentControls
 		std::scoped_lock lock(environmentMutex);
 		StopPreview();
 		restorePauseAfterMenu = false;
+		pauseReturnFrames = 0;
 		ResumeTimeInternal();
+	}
+
+	void ReleaseTimeForSave()
+	{
+		std::scoped_lock lock(environmentMutex);
+		if (!IsTimePaused() && !restorePauseAfterMenu && pauseReturnFrames == 0)
+			return;
+		ResumeTimeInternal();
+		if (!timePaused)
+			pauseReturnFrames = kFramesUntilPauseReturns;
+	}
+
+	void ReturnPauseAfterSave()
+	{
+		std::scoped_lock lock(environmentMutex);
+		if (pauseReturnFrames == 0)
+			return;
+		if (RE::BGSSaveLoadGame::GetSingleton()->GetSaveGameSaving())
+			pauseReturnFrames = kFramesUntilPauseReturns;
+		if (--pauseReturnFrames > 0)
+			return;
+		if (timeRunningForMenu)
+			restorePauseAfterMenu = true;
+		else
+			PauseTimeInternal();
 	}
 
 	void ResetTimeScale()
@@ -1325,7 +1360,7 @@ namespace Util::EnvironmentControls
 		auto* calendar = globals::game::calendar;
 		if (!weather && hour)
 			weather = GetWeatherForTimeChange();
-		if ((!weather && !hour) || timeRunningForMenu ||
+		if ((!weather && !hour) || timeRunningForMenu || (hour && pauseReturnFrames > 0) ||
 			(weather && !globals::game::sky) ||
 			(hour && (!std::isfinite(*hour) || *hour < 0.0f || *hour >= kHoursPerDay ||
 						 !calendar || !calendar->gameHour || !calendar->timeScale)))

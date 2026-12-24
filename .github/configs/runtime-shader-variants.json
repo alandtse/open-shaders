@@ -234,6 +234,7 @@
                 ]
             }
         ],
+        "ViewAtmosphere/Integrate.cs.hlsl": [{ "defines": ["PHYSICAL_SKY"] }],
         "ViewAtmosphere/Reflection.cs.hlsl": [
             { "defines": ["PHYSICAL_SKY"] },
             { "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "TERRAIN_SHADOWS", "CLOUD_SHADOWS"] },
@@ -301,6 +302,14 @@
         "ScreenSpacePhysicalParticles/Core/ParticleDebug.hlsl": [
             { "profile": "vs_5_0", "entry": "VSMain", "defines": ["VSHADER"] },
             { "profile": "ps_5_0", "entry": "PSMain", "defines": ["PSHADER"] }
+        ],
+        "PhysicalSnow/ElevatedSurvey.hlsl": [
+            { "profile": "cs_5_0", "entry": "SurveyCS", "defines": ["SURVEY_CS=1"] }
+        ],
+        "PhysicalSnow/SnowRedistribution.hlsl": [
+            { "profile": "cs_5_0", "entry": "PrepareSnow", "defines": ["PREPARE_SNOW=1"] },
+            { "profile": "cs_5_0", "entry": "ProfileSnow", "defines": ["PROFILE_SNOW=1"] },
+            { "profile": "cs_5_0", "entry": "StepSnow", "defines": [] }
         ],
         "ScreenSpacePhysicalParticles/OrthographicHeightCapture.hlsl": [
             { "profile": "vs_5_0", "entry": "main", "defines": [] },

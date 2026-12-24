@@ -3,6 +3,9 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <filesystem>
+#include <fstream>
+
 TEST_CASE("Effects11 accepts finite preset values", "[effects11]")
 {
 	float value = 0.0f;
@@ -58,4 +61,27 @@ TEST_CASE("Effects11 INI vectors retain component precision", "[effects11]")
 {
 	const float values[]{ 1.0e-8f, -1.25f, 1.2345678f };
 	REQUIRE(Effects11Util::Ini::FormatFloatList(values) == "1e-08, -1.25, 1.2345678");
+}
+
+TEST_CASE("Effects11 section reader finds what GetPrivateProfileString finds", "[effects11]")
+{
+	const auto path = std::filesystem::temp_directory_path() / std::format("os_sections_{}.ini", GetCurrentProcessId());
+	{
+		std::ofstream file(path, std::ios::binary);
+		file << "[First]\r\nPlain=1.5\r\n  Spaced  =  2 , 3 \r\nQUOTED=\"a b\"\r\nSingle='c'\r\nEmpty=\r\nTwice=1\r\nTwice=2\r\n"
+		     << ";Comment=1\r\nInline=4 ; note\r\nNoValue\r\nEquals=a=b\r\nHalf=\"open\r\n\r\n[ Second ]\r\nPlain=7\r\n[first]\r\nPlain=9\r\nLate=1\r\n[Long]\r\n";
+		for (int i = 0; i < 4000; ++i)
+			file << "Key" << i << "=value " << i << "\r\n";
+	}
+	Effects11Util::Ini::SectionReader reader(path.string());
+	for (const auto* section : { "First", "FIRST", "Second", " Second ", "Long", "Missing" }) {
+		for (const auto* key : { "Plain", "plain", "Spaced", " Spaced ", "Quoted", "Single", "Empty", "Twice", ";Comment", "Comment", "Inline", "NoValue", "Equals", "Half", "Late", "Key0", "Key3999", "Missing" }) {
+			CAPTURE(section, key);
+			char expected[256]{};
+			GetPrivateProfileStringA(section, key, "", expected, sizeof(expected), path.string().c_str());
+			const auto* value = reader.Find(section, key);
+			REQUIRE((value ? *value : std::string{}) == expected);
+		}
+	}
+	std::filesystem::remove(path);
 }

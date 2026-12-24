@@ -199,6 +199,19 @@ class ShaderCacheManifestTests(unittest.TestCase):
                 entries = yaml.safe_load(output.read_text())["shaders"][0]["configs"]["PSHADER"]["entries"]
                 self.assertEqual(entries[0]["defines"], [])
 
+    def test_option_of_an_unsaved_member_is_discovered(self):
+        headers = self.root / "src/Features"
+        headers.mkdir(parents=True)
+        (headers / "Sample.h").write_text(
+            'std::string GetShortName() override { return "Sample"; }\n'
+            'std::string_view GetShaderDefineName() override { return "SAMPLE"; }\n'
+            'bool ShowDebug = false;\n', encoding="utf-8")
+        (headers / "Sample.cpp").write_text(
+            'Options Sample::GetShaderDefineOptions()\n{\n'
+            ' if (ShowDebug) { result.push_back({ "SAMPLE_DEBUG", "" }); }\n'
+            ' return result;\n}\n', encoding="utf-8")
+        self.assertEqual(builder.default_feature_option_defines(self.root), ({}, {"SAMPLE_DEBUG"}))
+
     def test_profile_adds_global_and_multiple_type_declarations(self):
         import yaml
 

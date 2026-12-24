@@ -117,6 +117,10 @@ namespace Util::EnvironmentControls
 	bool IsTimePausedByPreview();
 	/// Return the timescale to restore when resuming.
 	float GetSavedTimeScale();
+	/// Give the game its own timescale back while it saves; ReturnPauseAfterSave() pauses it again.
+	void ReleaseTimeForSave();
+	/// Called once a frame, also with shader effects off; returns the pause once the save is over.
+	void ReturnPauseAfterSave();
 	/// Reset the running or saved timescale to its default.
 	void ResetTimeScale();
 	/// Keep time running across loading, sleep/wait and fast-travel menus.
@@ -224,7 +228,8 @@ namespace Util
 
 	void StoreTransform3x4NoScale(DirectX::XMFLOAT3X4& Dest, const RE::NiTransform& Source);
 
-	float4 TryGetWaterData(float offsetX, float offsetY);
+	/** @brief Samples cell water relative to the supplied eye position or the active view. */
+	float4 TryGetWaterData(float offsetX, float offsetY, const RE::NiPoint3* a_eyePosition = nullptr);
 	float4 GetCameraData();
 	bool GetTemporal();
 	// Toggle the ISTemporalAA scene-resolve flag (companion to GetTemporal).

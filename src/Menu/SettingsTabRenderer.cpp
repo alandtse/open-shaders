@@ -685,12 +685,14 @@ void SettingsTabRenderer::RenderShadersSection()
 		Util::SectionCard card("##ShaderCacheStatus", MenuIcons::kShaders, T("menu.settings.card_shader_cache", "Shader Cache"));
 		const auto progress = shaderCache->GetTaskProgress();
 		const uint64_t failed = progress.failed;
-		if (shaderCache->IsCompiling()) {
-			ImGui::TextColored(Util::Colors::GetInfo(), "%s",
-				i18n->Format("menu.status.compiling",
-						{ { "done", std::to_string(progress.successful + progress.failed) }, { "total", std::to_string(progress.total) } },
-						"Compiling shaders {done}/{total}")
-					.c_str());
+		if (progress.Pending()) {
+			const std::unordered_map<std::string, std::string> args{
+				{ "done", std::to_string(progress.successful + progress.failed) }, { "total", std::to_string(progress.total) }
+			};
+			const auto status = progress.batch.compiling ?
+			                        i18n->Format("menu.status.compiling", args, "Compiling shaders {done}/{total}") :
+			                        i18n->Format("menu.status.loading", args, "Loading shaders {done}/{total}");
+			ImGui::TextColored(Util::Colors::GetInfo(), "%s", status.c_str());
 		} else if (progress.total == 0) {
 			Util::Text::Disabled("%s", T("menu.home.shaders_none", "No shaders compiled yet"));
 		} else {

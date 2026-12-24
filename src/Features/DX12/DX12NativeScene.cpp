@@ -19,6 +19,7 @@
 #include "RE/T/TESObjectCELL.h"
 #include "RE/U/UI.h"
 #include "ScenePrepWorker.h"
+#include "ShaderCache.h"
 #include "State.h"
 #include "Utils/ActiveClusteredLighting.h"
 #include "Utils/D3D.h"
@@ -34,9 +35,11 @@
 #include <cstring>
 #include <format>
 #include <limits>
+#include <optional>
 #include <ranges>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace DX12Native
 {
@@ -135,6 +138,14 @@ namespace
 	{
 		return globals::state && globals::game::graphicsState && !globals::game::isVR && !globals::state->isMapMenuOpen &&
 		       !(globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
+	}
+
+	std::pair<uint32_t, uint32_t> WorldRenderExtent()
+	{
+		// The upscaler keeps dynamic resolution locked until the world is drawn, but the world still uses the scaled size.
+		const auto size = Util::ConvertToDynamic(globals::state->screenSize, true);
+		const auto pixels = [](float value) { return std::isfinite(value) && value > 0.0f ? uint32_t(std::lround(value)) : 0u; };
+		return { pixels(size.x), pixels(size.y) };
 	}
 
 	void RecordWorldCamera(const DX12Native::CameraStateEntry& entry, bool jittered)
@@ -454,7 +465,7 @@ void DX12NativeScene::SaveSettings(json& output, const DX12NativeScene* instance
 
 bool DX12NativeScene::AllowsNativeSceneWork() const
 {
-	return globals::features::dx12Control.UsesNativeLLF();
+	return globals::features::dx12Control.UsesNativeLLF() && globals::shaderCache->IsEnabled();
 }
 
 bool DX12NativeScene::CanTraceNativeShadowsInCurrentCell() const
@@ -621,10 +632,9 @@ void DX12NativeScene::PrewarmShadowResources(uint32_t frame, uint32_t scope)
 {
 	if (!shadowBackend || !scope || !globals::state)
 		return;
-	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
+	const auto [viewportWidth, viewportHeight] = WorldRenderExtent();
 	const auto inventory = NativeLLF::Get().GetLatest();
-	runtime->shadows.Prepare(*shadowBackend, std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u,
-		std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u,
+	runtime->shadows.Prepare(*shadowBackend, viewportWidth, viewportHeight,
 		inventory && inventory->scope == scope ? inventory : nullptr, frame);
 	if (inventory && inventory->scope == scope) {
 		const auto controls = ShadowControls(inventory->rtShadowsOverdrive);
@@ -721,9 +731,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		return;
 
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
-	const auto viewport = Util::ConvertToDynamic(globals::state->screenSize);
-	const uint32_t viewportWidth = std::isfinite(viewport.x) && viewport.x > 0.0f ? uint32_t(viewport.x) : 0u;
-	const uint32_t viewportHeight = std::isfinite(viewport.y) && viewport.y > 0.0f ? uint32_t(viewport.y) : 0u;
+	const auto [viewportWidth, viewportHeight] = WorldRenderExtent();
 	const auto observation = FreshWorldCameraObservation(frame);
 	const bool moversChanged = finalConsumer && characterCasters &&
 	                           (tracedMoverRevision != characterCasters->MoverRevision() || tracedActorRevision != characterCasters->ActorRevision() ||
@@ -998,8 +1006,8 @@ bool DX12NativeScene::CasterInTlas(RE::BSGeometry& geometry) const
 	transform[3] = geometry.world.translate.x;
 	transform[7] = geometry.world.translate.y;
 	transform[11] = geometry.world.translate.z;
-	const auto [first, last] = scene->inputs->casterSources.equal_range(live.geometry);
-	for (auto it = first; it != last; ++it) {
+	const auto [begin, end] = scene->inputs->casterSources.equal_range(live.geometry);
+	for (auto it = begin; it != end; ++it) {
 		const auto& shape = scene->inputs->geometry[it->second];
 		if (shape->shadowCaster && DX12::SameCasterSource(shape->casterSource, live, shape->transform, transform))
 			return true;
@@ -1165,17 +1173,31 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)
 		return;
 	}
 	if (boundCurrent != traced) {
+		std::optional<std::string> failure;
 		try {
 			if (!nativeVisibilityConsumed.fence11)
 				nativeVisibilityConsumed.Create(backend->d3d12Device.get(), backend->d3d11Device.get(), "NativeLLF::VisibilityConsumed");
 			const uint64_t completed = traced->lightVisibilityFence->GetCompletedValue();
 			TracyPlot("NativeLLF.visibilityQueueWait", int64_t(completed < traced->lightVisibilityValue));
-			if (completed == UINT64_MAX || (completed < traced->lightVisibilityValue &&
-											   FAILED(backend->d3d11Context->Wait(traced->lightVisibilityFence.get(), traced->lightVisibilityValue))))
-				return;
+			if (completed == UINT64_MAX)
+				failure = "the D3D12 device was removed";
+			else if (completed < traced->lightVisibilityValue) {
+				if (const HRESULT hr = backend->d3d11Context->Wait(traced->lightVisibilityFence.get(), traced->lightVisibilityValue); FAILED(hr))
+					failure = std::format("fence wait returned 0x{:08X}", static_cast<uint32_t>(hr));
+			}
 		} catch (...) {
+			try {
+				failure = Util::DescribeCurrentD3DException();
+			} catch (...) {
+				return;
+			}
+		}
+		if (failure) {
+			if (!std::exchange(handOverFailureLogged, true))
+				logger::warn("[DX12NativeScene] Traced shadows did not reach D3D11: {}", *failure);
 			return;
 		}
+		handOverFailureLogged = false;
 		boundCurrent = traced;
 	}
 	ID3D11ShaderResourceView* visibility = boundCurrent->lightVisibility->srv;
