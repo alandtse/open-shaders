@@ -1017,13 +1017,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		directColor += glowColor * emitVertexColor;
 	}
 
-	[branch] if (SharedData::grassLightingSettings.EnableNewLightingModel)
-	{
-		directColor *= Color::PBRLightingScale;
-		directionalAmbientColor *= Color::PBRLightingScale;
-		outputAlbedo *= Color::PBRLightingScale;
-		totalLighting.specular *= Color::PBRLightingScale;
-	}
+	directColor *= Color::PBRLightingScale;
+	directionalAmbientColor *= Color::PBRLightingScale;
+	outputAlbedo *= Color::PBRLightingScale;
+	totalLighting.specular *= Color::PBRLightingScale;
 
 	float3 outputColor = directColor;
 #				if defined(LIGHT_LIMIT_FIX) && defined(LLFDEBUG)
