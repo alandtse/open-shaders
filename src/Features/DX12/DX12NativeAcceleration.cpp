@@ -93,6 +93,8 @@ namespace DX12Native
 			failure.clear();
 			return true;
 		} catch (const std::exception& error) {
+			if (Util::CaughtOutOfMemory())
+				throw;
 			failure = error.what();
 			return false;
 		}
@@ -459,6 +461,10 @@ namespace DX12Native
 		// A scene that changes faster than it builds would otherwise never be shown.
 		const bool unfinished = target && targetScope == scope && !stalled && !a_inputs->geometry.empty() && !isCurrent();
 		if (!unfinished && (!target || targetRevision != a_inputs->geometryRevision || targetScope != scope)) {
+			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
+			for (const auto& input : a_inputs->geometry)
+				if (input)
+					wanted.insert(input->mesh);
 			if (targetScope && targetScope != scope)
 				Reset();
 			else {
@@ -470,10 +476,6 @@ namespace DX12Native
 			target = std::move(a_inputs);
 			targetRevision = target->geometryRevision;
 			targetScope = scope;
-			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
-			for (const auto& input : target->geometry)
-				if (input)
-					wanted.insert(input->mesh);
 			std::erase_if(bottoms, [&](const auto& pair) {
 				return !wanted.contains(pair.first);
 			});
@@ -551,7 +553,10 @@ namespace DX12Native
 				*available = {};
 		} catch (const std::exception& error) {
 			stalled = true;
-			failure = error.what();
+			if (Util::CaughtOutOfMemory())
+				budgetDeferred = !current;
+			else
+				failure = error.what();
 			if (!available->fence)
 				*available = {};
 		}
