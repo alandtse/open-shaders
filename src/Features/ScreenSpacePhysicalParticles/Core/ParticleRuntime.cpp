@@ -343,6 +343,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		RenderClassDesc debugDesc{};
 		debugDesc.name = "Built-in debug particles";
 		debugDesc.drawOrder = 0;
+		debugDesc.stage = ParticleRenderStage::kPostComposite;
 		debugDesc.vertexCountPerInstance = 4;
 		debugDesc.cullRadiusScale = 1.0F;
 		debugDesc.cullingFlags = static_cast<std::uint32_t>(RenderCullFlags::kFrustum);
@@ -3303,9 +3304,10 @@ namespace ScreenSpacePhysicalParticles::Core
 			UnbindComputeResources();
 		}
 
+		renderContext.stage = a_stage;
 		for (std::uint32_t index = 0; index < rendererExecutionCount; ++index) {
 			const auto& invocation = rendererExecutionPlan[index];
-			if (invocation.desc.stage != a_stage)
+			if (invocation.desc.stage != a_stage && invocation.desc.additionalStage != a_stage)
 				continue;
 			{
 				CS_GPU_PASS_DYNAMIC(invocation.desc.drawProfilerName);

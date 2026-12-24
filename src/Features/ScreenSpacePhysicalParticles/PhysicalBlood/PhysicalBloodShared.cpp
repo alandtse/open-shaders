@@ -13,7 +13,6 @@
 #include "Features/PhysicalSky.h"
 #include "Features/ScreenSpacePhysicalParticles/OrthographicHeightField.h"
 #include "Features/Skylighting.h"
-#include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
 #include "Features/VolumetricShadows.h"
 #include "Globals.h"
@@ -651,10 +650,6 @@ void PhysicalBlood::EnsureSharedShaders()
 			"ps_5_0",
 			"PSMain")));
 	}
-	if (!deferredDepthSyncCS) {
-		deferredDepthSyncCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodDepthSyncCS.hlsl", {}, "cs_5_0", "Main")));
-	}
 }
 
 bool PhysicalBlood::QueueSharedBurst(
@@ -745,7 +740,7 @@ bool PhysicalBlood::SharedRendererReady(bool a_splat) const noexcept
 		return false;
 	if (!sharedRegistrationReady || !bloodDiffuseSRV || !bloodNormalSRV ||
 		!blendState || !depthState ||
-		!rasterizerState || !bloodAtlasSampler || !deferredDepthSyncCS)
+		!rasterizerState || !bloodAtlasSampler)
 		return false;
 	if (a_splat)
 		return ownedSplatDrawArgsCS && sharedSplatVS && sharedSplatPS &&
@@ -769,11 +764,6 @@ void PhysicalBlood::PrepareSharedRenderer(
 	constants.splatLifetime = std::max(settings.splatLifetime, Util::kSplatLifetimeEpsilon);
 	constants.rainAge = static_cast<float>(splatRainAge);
 	constants.airborneRenderClass = sharedAirborneRenderClass;
-	const auto& terrain = globals::features::terrainBlending;
-	if (terrain.blendedDepthTexture) {
-		constants.depthSyncGroupsX = (terrain.blendedDepthTexture->desc.Width + 15U) / 16U;
-		constants.depthSyncGroupsY = (terrain.blendedDepthTexture->desc.Height + 7U) / 8U;
-	}
 	sharedRenderCB->Update(constants);
 	ID3D11Buffer* renderCB = sharedRenderCB->CB();
 	a_context.context->CSSetConstantBuffers(1, 1, &renderCB);
@@ -787,7 +777,6 @@ void PhysicalBlood::PrepareSharedRenderer(
 	a_context.context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
 	a_context.context->CSSetShader(ownedSplatDrawArgsCS.get(), nullptr, 0);
 	a_context.context->Dispatch(1, 1, 1);
-	deferredDepthArgumentsReady = true;
 	ID3D11ShaderResourceView* nullSRV{};
 	ID3D11UnorderedAccessView* nullUAVs[2]{};
 	a_context.context->CSSetShaderResources(0, 1, &nullSRV);
@@ -926,7 +915,6 @@ void PhysicalBlood::DrawSharedRenderer(
 			context->VSSetShaderResources(6, 1, &empty);
 			context->PSSetShaderResources(4, 1, &empty);
 		}
-		deferredDepthWritten = true;
 	}
 
 	if (a_splat) {
@@ -1005,41 +993,4 @@ void PhysicalBlood::ConsumeSharedTerminalEvents(
 	ID3D11ShaderResourceView* nullRainOcclusion{};
 	context->CSSetShaderResources(1, 1, &nullRainOcclusion);
 	QueueWaterActivityReadback(waterActivityEpoch.load(std::memory_order_acquire));
-}
-
-void PhysicalBlood::SyncDeferredDepth()
-{
-	if (!IsEnabled())
-		return;
-	const bool argumentsReady = std::exchange(deferredDepthArgumentsReady, false);
-	if (!std::exchange(deferredDepthWritten, false))
-		return;
-	auto* context = globals::d3d::context;
-	auto& depths = globals::game::renderer->GetDepthStencilData().depthStencils;
-	auto& main = depths[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-	auto& terrain = globals::features::terrainBlending;
-	context->OMSetRenderTargets(0, nullptr, nullptr);
-	{
-		CS_GPU_PASS("SSPP::Rendering::PhysicalBlood::DeferredDepthSync");
-		if (terrain.loaded && terrain.settings.Enabled) {
-			ID3D11ShaderResourceView* source = terrain.depthSRVBackup;
-			ID3D11UnorderedAccessView* destinations[]{
-				terrain.blendedDepthTexture->uav.get(), terrain.blendedDepthTexture16->uav.get()
-			};
-			context->CSSetShaderResources(0, 1, &source);
-			context->CSSetUnorderedAccessViews(0, 2, destinations, nullptr);
-			context->CSSetShader(deferredDepthSyncCS.get(), nullptr, 0);
-			const auto& desc = terrain.blendedDepthTexture->desc;
-			if (argumentsReady)
-				context->DispatchIndirect(ownedSplatDrawArguments->resource.get(), offsetof(OwnedSplatArguments, depthSync));
-			else
-				context->Dispatch((desc.Width + 15U) / 16U, (desc.Height + 7U) / 8U, 1);
-			ID3D11ShaderResourceView* nullSRV{};
-			ID3D11UnorderedAccessView* nullUAVs[2]{};
-			context->CSSetShaderResources(0, 1, &nullSRV);
-			context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
-		} else {
-			context->CopyResource(Util::AsReal(depths[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY].texture), Util::AsReal(main.texture));
-		}
-	}
 }
