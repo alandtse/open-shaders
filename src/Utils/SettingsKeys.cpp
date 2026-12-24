@@ -160,6 +160,26 @@ namespace Util::Settings
 		}
 	}
 
+	void ApplyEdits(json& target, const json& before, const json& after)
+	{
+		if (before == after)
+			return;
+		if (!target.is_object() || !before.is_object() || !after.is_object()) {
+			target = after;
+			return;
+		}
+		for (const auto& [key, value] : before.items())
+			if (!after.contains(key))
+				target.erase(key);
+		for (const auto& [key, value] : after.items()) {
+			const auto previous = before.find(key);
+			if (previous != before.end() && target.contains(key))
+				ApplyEdits(target[key], *previous, value);
+			else if (previous == before.end() || *previous != value)
+				target[key] = value;
+		}
+	}
+
 	bool IsCompatibleSettingValue(const json& known, const json& value)
 	{
 		if (known.is_null())

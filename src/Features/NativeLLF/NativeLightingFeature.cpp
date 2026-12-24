@@ -99,6 +99,8 @@ namespace NativeLLF
 	void LightingFeature::Reset()
 	{
 		Get().AdvanceParticleInput();
+		if (!globals::features::dx12NativeScene().AllowsNativeSceneWork())
+			Get().InvalidateInventory();
 		GetRenderer().Reset();
 	}
 

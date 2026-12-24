@@ -141,20 +141,21 @@ namespace
 		return false;
 	}
 
-	/** @brief Feature short names set by a pack's Baseline folder, sorted and de-duplicated. */
-	std::vector<std::string> ListBaselineFeatures(const std::string& packId)
+	/** @brief Feature short names set by a pack's Baseline folder, sorted and de-duplicated; flags a folder that cannot be listed. */
+	std::vector<std::string> ListBaselineFeatures(const std::string& packId, bool& unreadable)
 	{
 		std::vector<std::string> features;
 		for (const auto& packPath : Util::PathHelpers::GetUnifiedPackPaths(packId)) {
 			std::error_code ec;
-			for (const auto& entry : std::filesystem::directory_iterator(packPath / UnifiedPresetCatalog::kBaselineSubdir, ec)) {
+			for (std::filesystem::directory_iterator it(packPath / UnifiedPresetCatalog::kBaselineSubdir, ec), end; !ec && it != end; it.increment(ec)) {
 				std::error_code typeEc;
-				if (!entry.is_regular_file(typeEc))
+				if (!it->is_regular_file(typeEc))
 					continue;
-				auto name = BaselineManager::ParseBaselineFeatureName(entry.path());
+				auto name = BaselineManager::ParseBaselineFeatureName(it->path());
 				if (!name.empty())
 					features.push_back(std::move(name));
 			}
+			unreadable |= ec && ec != std::errc::no_such_file_or_directory;
 		}
 		std::ranges::sort(features);
 		features.erase(std::unique(features.begin(), features.end()), features.end());
@@ -623,8 +624,9 @@ void UnifiedPresetCatalog::DiscoverUnifiedPacks()
 		}
 		pack.hasCSPresets = std::ranges::any_of(roots, SceneSettingsManager::HasScenePayload);
 		pack.hasFormEdits = std::ranges::any_of(roots, FormEditSources::HasPackFormFiles);
-		pack.baselineFeatures = ListBaselineFeatures(packId);
-		pack.hasBaseline = !pack.baselineFeatures.empty() || !pack.disableAtBoot.empty() ||
+		bool baselineUnreadable = false;
+		pack.baselineFeatures = ListBaselineFeatures(packId, baselineUnreadable);
+		pack.hasBaseline = baselineUnreadable || !pack.baselineFeatures.empty() || !pack.disableAtBoot.empty() ||
 		                   (pack.type && *pack.type == PresetType::Baseline);
 
 		if (pack.description.empty())
@@ -833,7 +835,7 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 
 	// Before the scan, so the packs it creates are listed by it.
 	for (auto* provider : GetProviders())
-		provider->PrepareDiscovery();
+		provider->PrepareDiscovery(preservedState);
 	DiscoverUnifiedPacks();
 	DiscoverLegacyBaselines();
 	DiscoverLegacyScenes();

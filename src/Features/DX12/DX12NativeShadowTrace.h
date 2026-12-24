@@ -203,7 +203,8 @@ namespace DX12Native
 		SharedFence visibilityReady;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline, softPipeline;
-		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
+		// Three queued frames, the DXGI default, the one before them, the new one and a second trace of it.
+		std::array<std::shared_ptr<ShadowMaskFrame>, 6> slots;
 		std::shared_ptr<ShadowMaskFrame> current;
 		std::optional<ShadowDiagnosticSnapshot> diagnosticSnapshot;
 		uint64_t nextFence = 0;

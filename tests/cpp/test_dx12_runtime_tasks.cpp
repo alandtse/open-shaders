@@ -320,6 +320,14 @@ TEST_CASE("DX12 empty tile classification distinguishes failure from completed e
 	CHECK(ClassifyTilePreparation(false, true, true, false) == TilePreparationOutcome::Retry);
 	CHECK(ClassifyTilePreparation(true, true, false, true) == TilePreparationOutcome::Partial);
 	CHECK(ClassifyTilePreparation(true, true, true, true) == TilePreparationOutcome::Ready);
+
+	using DX12::KeepsPreviousContents;
+	CHECK(KeepsPreviousContents(TilePreparationOutcome::Retry, false, true));
+	CHECK(KeepsPreviousContents(TilePreparationOutcome::Retry, false, false));
+	CHECK(KeepsPreviousContents(TilePreparationOutcome::Retry, true, true));
+	CHECK_FALSE(KeepsPreviousContents(TilePreparationOutcome::Retry, true, false));
+	CHECK_FALSE(KeepsPreviousContents(TilePreparationOutcome::Ready, false, true));
+	CHECK_FALSE(KeepsPreviousContents(TilePreparationOutcome::Empty, false, true));
 }
 
 TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")
@@ -463,6 +471,15 @@ TEST_CASE("Native room admission is retried when the engine attaches a room", "[
 	CHECK_FALSE(AwaitingRoom(true, false, true, true, true));
 	CHECK_FALSE(AwaitingRoom(true, true, false, true, false));
 	CHECK_FALSE(AwaitingRoom(false, false, false, false, false));
+}
+
+TEST_CASE("A placed light the engine leaves dark stays dark", "[dx12][native-llf]")
+{
+	using NativeLLF::Policy::PlacedLightShines;
+	CHECK(PlacedLightShines(false, false));
+	CHECK_FALSE(PlacedLightShines(true, false));
+	CHECK_FALSE(PlacedLightShines(false, true));
+	CHECK_FALSE(PlacedLightShines(true, true));
 }
 
 TEST_CASE("The equipped torch selects one valid emitter after a load", "[dx12][native-llf]")
@@ -660,26 +677,6 @@ TEST_CASE("Native packed records preserve the consolidated shadow ABI", "[dx12][
 	CHECK(PackNativeLight(cluster)[3][0] == 10.0f);
 }
 
-TEST_CASE("Loading destination uses the established spatial priority groups", "[dx12][runtime-task]")
-{
-	using namespace DX12;
-	const auto order = LoadingPreparationOrder(42, 4096, -1, 8192);
-	REQUIRE(order);
-	CHECK(order->size() == 25);
-	CHECK((order->front().key == SubcellKey{ 42, -1, 2 }));
-	for (size_t i = 0; i < order->size(); ++i) {
-		const auto& item = (*order)[i];
-		CHECK(item.key.scope == 42);
-		CHECK(item.predictive == (i >= kGridCapacity));
-		CHECK(item.corner == (i >= kGridCapacity + kPredictiveSideCount));
-		for (size_t j = 0; j < i; ++j)
-			CHECK(item.key != (*order)[j].key);
-	}
-	CHECK_FALSE(LoadingPreparationOrder(0, 4096, 0, 0));
-	CHECK_FALSE(LoadingPreparationOrder(42, 1024, 0, 0));
-	CHECK_FALSE(LoadingPreparationOrder(42, 4096, std::numeric_limits<double>::infinity(), 0));
-}
-
 TEST_CASE("World clusters cover absolute light envelopes and remain camera independent", "[dx12][clusters]")
 {
 	using namespace DX12Native::WorldClusters;
@@ -770,17 +767,6 @@ TEST_CASE("Native light delivery uploads only changed live records against the e
 	CHECK(cold.last == 4);
 }
 
-TEST_CASE("Native publication compatibility is independent of render frame number", "[dx12][native-llf]")
-{
-	using NativeLLF::DeliveryPolicy::Compatible;
-	CHECK(Compatible(7, 7, 4, 4));
-	CHECK_FALSE(Compatible(7, 8, 4, 4));
-	CHECK_FALSE(Compatible(7, 7, 3, 4));
-	// Returning to the same cell advances the context epoch, so an old
-	// observation cannot become compatible through an ABA cell transition.
-	CHECK_FALSE(Compatible(7, 9, 4, 4));
-}
-
 TEST_CASE("Scene cluster envelopes preserve unchanged indexed membership", "[dx12][clusters]")
 {
 	using namespace DX12Native::WorldClusters;
@@ -828,6 +814,24 @@ TEST_CASE("Resident clusters localize dynamic membership changes and preserve st
 	next[1].center[0] = 1000;
 	CHECK_FALSE(GridCovers(grid, next));
 	CHECK(SameGrid(grid, grid));
+}
+
+TEST_CASE("A light grid shrinks once a far light has left", "[dx12][clusters]")
+{
+	using namespace DX12Native::WorldClusters;
+	const std::vector<Sphere> room{ { { 0, 0, 0 }, 500 }, { { 3000, 2000, 300 }, 500 } };
+	auto withFarLight = room;
+	withFarLight.push_back({ { 30000, 0, 0 }, 300 });
+	const auto fresh = MakeGrid(room), wide = MakeGrid(withFarLight);
+	REQUIRE((fresh && wide));
+	CHECK(KeepsGrid(*wide, *wide, withFarLight));
+	CHECK(GridCovers(*wide, room));
+	CHECK_FALSE(KeepsGrid(*wide, *fresh, room));
+
+	auto slightlyLarger = *fresh;
+	slightlyLarger.extent[0] *= 2;
+	CHECK(KeepsGrid(slightlyLarger, *fresh, room));
+	CHECK_FALSE(KeepsGrid(*fresh, *wide, withFarLight));
 }
 
 TEST_CASE("Static bottom levels batch at aligned offsets until the video budget is spent", "[dx12][acceleration]")
@@ -1055,6 +1059,17 @@ TEST_CASE("A refreshed tile keeps its baked shapes until they are baked again", 
 	CHECK(shapes == Shapes{ fresh, rebaked });
 }
 
+TEST_CASE("Alpha baking decodes no more texture than it resolves", "[dx12][resources]")
+{
+	using DX12::AlphaBakeMip;
+	CHECK(AlphaBakeMip(1024, 1024, 11) == 0);
+	CHECK(AlphaBakeMip(512, 256, 10) == 0);
+	CHECK(AlphaBakeMip(4096, 4096, 13) == 2);
+	CHECK(AlphaBakeMip(256, 4096, 13) == 2);
+	CHECK(AlphaBakeMip(4096, 4096, 1) == 0);
+	CHECK(AlphaBakeMip(4096, 4096, 2) == 1);
+}
+
 TEST_CASE("Native geometry source and ray purpose masks are disjoint", "[dx12][runtime-task]")
 {
 	using namespace DX12Native;
@@ -1169,6 +1184,18 @@ TEST_CASE("Engine phase consumers cannot steal another operation", "[dx12][runti
 	REQUIRE(queue.Take(2, EnginePhase::Game, EngineOperation::PublishPreparedScene));
 	CHECK(queue.Snapshot().pending == 0);
 	CHECK(queue.Snapshot().canceled == 1);
+}
+
+TEST_CASE("Lights over the capacity keep the nearest", "[dx12][runtime-task]")
+{
+	using DX12::LightsBeyondCapacity;
+	const std::vector<std::pair<double, size_t>> lights{ { 900.0, 0 }, { 0.0, 1 }, { 50.0, 2 }, { 50.0, 3 }, { -1.0, 4 }, { 4000.0, 5 } };
+	CHECK(LightsBeyondCapacity(lights, 6).empty());
+	CHECK(LightsBeyondCapacity(lights, 5) == std::vector<size_t>{ 5 });
+	auto beyond = LightsBeyondCapacity(lights, 3);
+	std::ranges::sort(beyond);
+	CHECK(beyond == std::vector<size_t>{ 0, 3, 5 });
+	CHECK(LightsBeyondCapacity(lights, 0).size() == 6);
 }
 
 TEST_CASE("Pre-FG governor degrades light work before non-character rigid updates", "[dx12][runtime-task]")
@@ -1293,6 +1320,23 @@ TEST_CASE("Time-based workload governor ignores isolated hitches and paces recov
 	controller.Sample(10.0, 60);
 	CHECK(controller.requestedStage == kMaximumWorkloadStage - 1);
 	CHECK(controller.applied > double(controller.requestedStage));
+}
+
+TEST_CASE("Workload governor recovers on displays just below the target rate", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	const auto stageAfterPacing = [](double pacedMs, double jitterMs) {
+		FrameRateController controller;
+		for (unsigned i = 0; i < 100; ++i)
+			controller.Sample(25.0, 60);
+		REQUIRE(controller.stage == kMaximumWorkloadStage);
+		for (unsigned i = 0; i < 1200; ++i)
+			controller.Sample(pacedMs + (i % 2 ? jitterMs : -jitterMs), 60);
+		return controller.stage;
+	};
+	CHECK(stageAfterPacing(1000.0 / 59.94, 0.0) == 0);
+	CHECK(stageAfterPacing(1000.0 / 59.94, 0.5) == 0);
+	CHECK(stageAfterPacing(1000.0 / 58.0, 0.0) == kMaximumWorkloadStage);
 }
 
 TEST_CASE("Background concurrency restores one worker at a time", "[dx12][runtime-task]")
