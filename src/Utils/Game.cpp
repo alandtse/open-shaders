@@ -1072,7 +1072,7 @@ namespace Util::EnvironmentControls
 
 		void PauseTimeInternal()
 		{
-			if (IsTimePaused())
+			if (IsTimePaused() || pauseReturnFrames > 0)
 				return;
 			if (auto* calendar = globals::game::calendar; calendar && calendar->timeScale) {
 				savedTimeScale = calendar->timeScale->value;
@@ -1094,7 +1094,7 @@ namespace Util::EnvironmentControls
 		void RestorePreviewTime(const Preview& previous)
 		{
 			savedTimeScale = previous.previousSavedTimeScale;
-			const bool pauseReturning = pauseReturnFrames > 0 && previous.previousTimePaused && !timeRunningForMenu;
+			const bool pauseReturning = pauseReturnFrames > 0 && previous.previousTimePaused;
 			if (!pauseReturning)
 				pauseReturnFrames = 0;
 			const bool needsRunningTime = timeRunningForMenu || pauseReturning;
@@ -1280,7 +1280,9 @@ namespace Util::EnvironmentControls
 	void PauseTime()
 	{
 		std::scoped_lock lock(environmentMutex);
+		const auto returnFrames = pauseReturnFrames;
 		StopPreview();
+		pauseReturnFrames = returnFrames;
 		if (timeRunningForMenu)
 			restorePauseAfterMenu = true;
 		else
@@ -1299,7 +1301,7 @@ namespace Util::EnvironmentControls
 	void ReleaseTimeForSave()
 	{
 		std::scoped_lock lock(environmentMutex);
-		if (!IsTimePaused())
+		if (!IsTimePaused() && !restorePauseAfterMenu && pauseReturnFrames == 0)
 			return;
 		ResumeTimeInternal();
 		if (!timePaused)
