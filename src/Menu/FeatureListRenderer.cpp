@@ -1239,7 +1239,8 @@ void FeatureListRenderer::ListMenuVisitor::operator()(Feature* feat)
 	RenderRowContextMenu(feat);
 
 	// Drawn first, so a long name cannot push the lock past the edge of the list.
-	if (const auto lock = Feature::FindSettingsLock(featureName)) {
+	const bool showLock = isLoaded || Feature::IsFeatureReplaced(featureName, Feature::ReplacementState::Effective);
+	if (const auto lock = showLock ? Feature::FindSettingsLock(featureName) : Feature::SettingsLock{}) {
 		{
 			const float height = ImGui::GetTextLineHeight();
 			const Icons::GlyphRef glyph = Icons::TI(ICON_TI_LOCK);
@@ -1651,7 +1652,7 @@ void FeatureListRenderer::DrawMenuVisitor::RenderFeatureSettings(Feature* feat, 
 		feat->DrawUnloadedUI();
 		return;
 	}
-	if (!isLoaded) {
+	if (!isLoaded && Feature::IsFeatureReplaced(feat->GetShortName(), Feature::ReplacementState::Effective)) {
 		if (const auto lock = Feature::FindSettingsLock(feat->GetShortName())) {
 			ImGui::TextWrapped("%s", lock.reason);
 			return;
