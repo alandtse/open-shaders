@@ -1265,31 +1265,6 @@ namespace ShadowCasterManager
 		}
 	}
 
-	/// The engine files a light under its rooms only as it adds or enables it, never while it is hidden or faded out, so a refused light
-	/// that moved or was shown since would stay refused in every room it reaches.
-	static void RefileRefusedLight(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
-	{
-		const EnableInputs now = CaptureEnableInputs(light, ssn);
-		if (now.hidden || now.fade <= kFadeOnThreshold)
-			return;
-		const std::uint32_t frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
-		if (s_refusedLights.size() > 512)
-			std::erase_if(s_refusedLights, [frame](const auto& kv) { return frame - kv.second.refusedFrame > 1; });
-		const auto [it, added] = s_refusedLights.try_emplace(light);
-		auto& last = it->second;
-		// An entry from before the last frame is a light that was in view since, or another one at its address.
-		if (added || frame - last.refusedFrame > 1)
-			last = { .waitFrame = frame };
-		last.refusedFrame = frame;
-		const bool changed = last.filed && !EnableInputsEquivalent(*last.filed, now);
-		if (!RefilesRefusedLight(last.filed.has_value(), changed, frame - last.waitFrame, ReEnableInterval(light), kConvertReEnableRefreshFrames))
-			return;
-		last.filed = now;
-		last.waitFrame = frame;
-		ZoneNamedN(zRefile, "SCM::Engine::RefileRefusedLight", true);
-		GameEnableLight(ssn, light);
-	}
-
 	// Reset a promoted light's descriptor pool-slot indices to kNONE. BSShadowParabolicLight is
 	// allocated non-zeroed and no ctor writes them; the VR engine indexes the depth-stencil pool
 	// by the garbage -> nvwgf2umx OOB walk on teardown. kNONE forces re-allocation. Must run for
@@ -2336,6 +2311,39 @@ namespace ShadowCasterManager
 			LogShadowSehCatch(e.Light);
 			return false;
 		}
+	}
+
+	/// The engine can meet a freed light in here, as in SafeEnableAndValidate: the fault skips this light alone.
+	__declspec(noinline) static void SafeFile(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
+	{
+		__try {
+			GameEnableLight(ssn, light);
+		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+			LogShadowSehCatch(light);
+		}
+	}
+
+	/// The engine files a light under its rooms only as it adds or enables it, never while it is hidden or faded out, so a refused light
+	/// that moved or was shown since would stay refused in every room it reaches.
+	static void RefileRefusedLight(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
+	{
+		const EnableInputs now = CaptureEnableInputs(light, ssn);
+		if (now.hidden || now.fade <= kFadeOnThreshold)
+			return;
+		const std::uint32_t frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
+		const auto [it, added] = s_refusedLights.try_emplace(light);
+		auto& last = it->second;
+		// An entry from before the last frame is a light that was in view since, or another one at its address.
+		if (added || frame - last.refusedFrame > 1)
+			last = { .waitFrame = frame };
+		last.refusedFrame = frame;
+		const bool changed = last.filed && (last.filed->translate != now.translate || !EnableInputsEquivalent(*last.filed, now));
+		if (!RefilesRefusedLight(last.filed.has_value(), changed, frame - last.waitFrame, ReEnableInterval(light), kConvertReEnableRefreshFrames))
+			return;
+		last.filed = now;
+		last.waitFrame = frame;
+		ZoneNamedN(zRefile, "SCM::Engine::RefileRefusedLight", true);
+		SafeFile(light, ssn);
 	}
 
 	static bool PrepareSunAccumulate(RE::BSShadowLight* sun)
@@ -4061,6 +4069,10 @@ namespace ShadowCasterManager
 			if (IsPortalGraphTransitioning())  // re-check once; stable now under the lock
 				return false;
 			ZoneNamedN(zoneAtomic, "SCM::AtomicMutationLoop", true);
+			if (s_refusedLights.size() > 512) {
+				const std::uint32_t frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
+				std::erase_if(s_refusedLights, [frame](const auto& kv) { return frame - kv.second.refusedFrame > 1; });
+			}
 			for (auto& c : candidates) {
 				if (c.invalid) {
 					// isUsableLight is the same gate the excess branch uses. Both
