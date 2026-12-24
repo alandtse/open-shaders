@@ -2043,12 +2043,14 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 
 void DX12Resources::Reset()
 {
-	if (!IsActive() || !IsLoading())
+	if (!IsActive())
 		return;
 	if (!globals::features::dx12NativeScene().AllowsNativeSceneWork()) {
 		SuspendPreparation();
 		return;
 	}
+	if (!IsLoading())
+		return;
 	const auto serial = loadingSerial.load(std::memory_order_acquire);
 	const auto destination = loadingDestination.load(std::memory_order_acquire);
 	if (loadingGrid && loadingGridSerial != serial) {

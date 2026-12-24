@@ -19,6 +19,7 @@
 #include "RE/T/TESObjectCELL.h"
 #include "RE/U/UI.h"
 #include "ScenePrepWorker.h"
+#include "ShaderCache.h"
 #include "State.h"
 #include "Utils/ActiveClusteredLighting.h"
 #include "Utils/D3D.h"
@@ -454,7 +455,7 @@ void DX12NativeScene::SaveSettings(json& output, const DX12NativeScene* instance
 
 bool DX12NativeScene::AllowsNativeSceneWork() const
 {
-	return globals::features::dx12Control.UsesNativeLLF();
+	return globals::features::dx12Control.UsesNativeLLF() && globals::shaderCache->IsEnabled();
 }
 
 bool DX12NativeScene::CanTraceNativeShadowsInCurrentCell() const
@@ -998,8 +999,8 @@ bool DX12NativeScene::CasterInTlas(RE::BSGeometry& geometry) const
 	transform[3] = geometry.world.translate.x;
 	transform[7] = geometry.world.translate.y;
 	transform[11] = geometry.world.translate.z;
-	const auto [first, last] = scene->inputs->casterSources.equal_range(live.geometry);
-	for (auto it = first; it != last; ++it) {
+	const auto [begin, end] = scene->inputs->casterSources.equal_range(live.geometry);
+	for (auto it = begin; it != end; ++it) {
 		const auto& shape = scene->inputs->geometry[it->second];
 		if (shape->shadowCaster && DX12::SameCasterSource(shape->casterSource, live, shape->transform, transform))
 			return true;
