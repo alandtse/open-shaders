@@ -162,7 +162,7 @@ void EvaluateLighting(DirectContext context, MaterialProperties material, float3
 		// SSS fallback for forward skin rendering
 #		if !defined(DEFERRED)
 		const float NdotL = dot(context.worldNormal, context.lightDir);
-		lightingOutput.diffuse += EvaluateSoftLighting(context, material, NdotL);
+		lightingOutput.diffuse += EvaluateSoftLighting(context, material, NdotL) * Color::VanillaNormalization();
 #		endif
 		return;
 	}
