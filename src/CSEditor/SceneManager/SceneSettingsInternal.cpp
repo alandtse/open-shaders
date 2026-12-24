@@ -794,7 +794,9 @@ namespace SceneSettingsInternal
 	{
 		const auto logName = [&] { return GetSettingLogName(featureShortName, settingPath, settingKey); };
 		if (!IsSettingAllowedBySceneTypePolicy(type, featureShortName, settingPath, settingKey)) {
-			logger::warn("[SceneSettings] {} entry {} is not whitelisted for this scene type", context, logName());
+			static Util::OnceSet reported;
+			if (reported.First(context, logName()))
+				logger::warn("[SceneSettings] {} entry {} is not whitelisted for this scene type", context, logName());
 			return false;
 		}
 		if (IsBlacklistedSceneSetting(featureShortName, settingPath, settingKey)) {

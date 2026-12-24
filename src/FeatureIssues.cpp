@@ -298,11 +298,11 @@ namespace FeatureIssues
 
 				// Log with obsolete-specific information
 				logger::warn("Found obsolete feature INI: {} version {}", shortName, version);
-				logger::info("  Reason: {}", issue.rejectionReason);
+				logger::warn("  Reason: {}", issue.rejectionReason);
 				if (!issue.replacementFeature.empty()) {
-					logger::info("  Replacement: {}", issue.replacementFeature);
+					logger::warn("  Replacement: {}", issue.replacementFeature);
 				}
-				logger::info("  Action: {}", issue.userMessage);
+				logger::warn("  Action: {}", issue.userMessage);
 			}
 		}
 

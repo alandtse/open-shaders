@@ -101,8 +101,12 @@ void Feature::Load(json& o_json)
 	SI_Error rc = ini.LoadFile(ini_path.c_str());
 
 	if (rc < 0) {
-		if (!FeatureIssues::IsObsoleteFeature(GetShortName()))
-			logger::info("{} failed to load, feature disabled", ini_filename);
+		if (!FeatureIssues::IsObsoleteFeature(GetShortName())) {
+			if (installed)
+				logger::warn("{} failed to load, feature disabled", ini_filename);
+			else
+				logger::info("{} is not installed, feature disabled", ini_filename);
+		}
 		loaded = false;
 		return;
 	}
