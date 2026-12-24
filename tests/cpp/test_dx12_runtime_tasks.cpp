@@ -347,10 +347,16 @@ TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")
 	CHECK(ShadowVisibilitySuits(4u, 41u));
 	CHECK(ShadowVisibilitySuits(5u, 10u));
 	CHECK_FALSE(ShadowVisibilitySuits(6u, 10u));
+	CHECK(ShadowVisibilitySuits(6u, 10u, true));
+	CHECK_FALSE(ShadowVisibilitySuits(1u, 33u, true));
+	CHECK_FALSE(ShadowVisibilityOversized(5u, 10u));
+	CHECK(ShadowVisibilityOversized(6u, 10u));
+	CHECK_FALSE(ShadowVisibilityOversized(2u, 33u));
 	for (uint32_t count = 1; count <= kMaxLightVisibilitySlots; ++count) {
 		INFO("lights " << count);
 		CHECK(ShadowVisibilitySuits(ShadowVisibilityTarget(count), count));
 		CHECK(ShadowVisibilityTarget(count) >= ShadowVisibilityCapacity(count));
+		CHECK_FALSE(ShadowVisibilityOversized(ShadowVisibilityTarget(count), count));
 	}
 }
 

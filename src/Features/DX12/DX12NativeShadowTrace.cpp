@@ -644,7 +644,7 @@ namespace DX12Native
 		return replacement;
 	}
 
-	void ShadowMaskTrace::FinishSlotPreparation(bool wait)
+	void ShadowMaskTrace::FinishSlotPreparation(bool wait, uint32_t width, uint32_t height, uint32_t lightCount)
 	{
 		if (!slotPreparation)
 			return;
@@ -655,11 +655,16 @@ namespace DX12Native
 		if (!slotPreparation->done.load(std::memory_order_acquire))
 			return;
 		auto& prepared = slotPreparation->slot;
-		if (prepared) {
+		if (!prepared)
+			oversizedChecks = 0;
+		else if (prepared->width == width && prepared->height == height && prepared->lightVisibilityCapacity >= ShadowVisibilityCapacity(lightCount)) {
+			const bool keepOversized = oversizedChecks < kOversizedSlotChecks;
 			const auto outdated = [&](const auto& slot) {
-				return !slot || slot->width != prepared->width || slot->height != prepared->height || slot->lightVisibilityCapacity != prepared->lightVisibilityCapacity;
+				return !slot || slot->width != width || slot->height != height || !ShadowVisibilitySuits(slot->lightVisibilityCapacity, lightCount, keepOversized);
 			};
-			const auto free = std::ranges::find_if(slots, [&](const auto& slot) { return outdated(slot) && IsIdle(slot); });
+			auto free = std::ranges::find_if(slots, [&](const auto& slot) { return slot && outdated(slot) && IsIdle(slot); });
+			if (free == slots.end())
+				free = std::ranges::find_if(slots, [&](const auto& slot) { return outdated(slot) && IsIdle(slot); });
 			if (free != slots.end())
 				*free = std::move(prepared);
 			else if (std::ranges::any_of(slots, outdated))
@@ -703,13 +708,15 @@ namespace DX12Native
 				return;
 			if (!inputPreparation || inputPreparation->done.load(std::memory_order_acquire))
 				SelectInputs(requested, inventory);
-			FinishSlotPreparation(false);
+			const uint32_t lightCount = InputPreparation::Count(*inventory);
+			FinishSlotPreparation(false, width, height, lightCount);
 			if (!pipeline || !completion || slotPreparation)
 				return;
-			const uint32_t lightCount = InputPreparation::Count(*inventory);
-			if (std::ranges::any_of(slots, [&](const auto& slot) {
-					return slot && IsIdle(slot) && slot->width == width && slot->height == height && ShadowVisibilitySuits(slot->lightVisibilityCapacity, lightCount);
-				}))
+			const bool oversized = std::ranges::any_of(slots, [&](const auto& slot) {
+				return slot && (slot->width != width || slot->height != height || ShadowVisibilityOversized(slot->lightVisibilityCapacity, lightCount));
+			});
+			oversizedChecks = oversized ? oversizedChecks + 1u : 0u;
+			if (oversizedChecks < kOversizedSlotChecks && std::ranges::any_of(slots, [&](const auto& slot) { return slot && IsIdle(slot) && slot->width == width && slot->height == height && ShadowVisibilitySuits(slot->lightVisibilityCapacity, lightCount, true); }))
 				return;
 			if (std::ranges::none_of(slots, [&](const auto& slot) { return IsIdle(slot); }))
 				return;
@@ -901,7 +908,6 @@ namespace DX12Native
 
 	void ShadowMaskTrace::BeginFrame(uint32_t frame)
 	{
-		FinishSlotPreparation(false);
 		if (pending)
 			FinishPending(pending->slot->frame != frame);
 		if (current && current->frame != frame)
@@ -1285,14 +1291,14 @@ namespace DX12Native
 					guides = staticGuides->Select(requested, scene, inventory, frame, controls, lightCount);
 				}
 			} catch (...) {}
-			FinishSlotPreparation(false);
+			FinishSlotPreparation(false, width, height, lightCount);
 			const auto matching = [&](const auto& slot) {
 				return slot && IsIdle(slot) && slot->width == width && slot->height == height && slot->lightVisibilityCapacity >= ShadowVisibilityCapacity(lightCount);
 			};
 			auto it = std::ranges::find_if(slots, matching);
 			if (it == slots.end() && slotPreparation && slotPreparation->width == width && slotPreparation->height == height &&
-				slotPreparation->capacity >= ShadowVisibilityCapacity(lightCount)) {
-				FinishSlotPreparation(true);
+				slotPreparation->capacity >= ShadowVisibilityCapacity(lightCount) && std::ranges::any_of(slots, [&](const auto& slot) { return IsIdle(slot); })) {
+				FinishSlotPreparation(true, width, height, lightCount);
 				it = std::ranges::find_if(slots, matching);
 			}
 			if (it == slots.end())
