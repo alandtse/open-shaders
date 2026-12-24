@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -50,6 +51,12 @@ namespace DX12
 			return false;
 		}
 	};
+
+	/** @brief Wait after consolidation has run out of memory this many times in a row: 2 s, doubling up to 64 s. */
+	constexpr uint32_t ConsolidationRetryDelayMs(uint32_t memoryFailures)
+	{
+		return 2000u << std::min(memoryFailures ? memoryFailures - 1u : 0u, 5u);
+	}
 
 	/** @brief Reports whether an untruncated whole-interior result can seed subdivided requests. */
 	constexpr bool CanReuseWholeInterior(bool attempted, bool consolidated, bool validated, bool enumerated,

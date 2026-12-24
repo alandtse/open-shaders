@@ -1583,7 +1583,10 @@ void DX12Resources::DeferConsolidation(ConsolidationRetry& retry, bool loading, 
 {
 	retry.cpu = { cpuBlocked };
 	retry.gpu = { gpuBlocked };
-	retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
+	const auto now = Util::GetQpcTicks();
+	retry.deadline = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
+	if (cpuBlocked || gpuBlocked)
+		retry.refreshDeadline = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::ConsolidationRetryDelayMs(++retry.memoryFailures));
 	ReportConsolidation(loading, std::move(reason));
 }
 
@@ -1679,7 +1682,8 @@ DX12Resources::CaptureSelection DX12Resources::SelectCaptureRequest(DX12::Resour
 		if (requestWhole && (retry.cpu.blocked || retry.gpu.blocked)) {
 			const bool cpu = retry.cpu.Allows(DX12::AvailablePreparationMemory());
 			const bool gpu = retry.gpu.Allows(QueryGeometryVideoBudget().effectiveBytes);
-			requestWhole = cpu && gpu;
+			// A consolidated cell has no subdivided tiles to fall back on, so its refresh also retries after a growing delay.
+			requestWhole = (cpu && gpu) || (before->wholeCell && !Util::QpcDeadlinePending(Util::GetQpcTicks(), retry.refreshDeadline));
 			if (!requestWhole)
 				retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
 		}

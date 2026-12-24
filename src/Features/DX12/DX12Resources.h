@@ -349,6 +349,8 @@ private:
 		uint32_t scope = 0;
 		int64_t deadline = 0;
 		DX12::ConsolidationHeadroom cpu, gpu;
+		uint32_t memoryFailures = 0;
+		int64_t refreshDeadline = 0;
 	};
 	ConsolidationRetry liveConsolidationRetry, loadingConsolidationRetry;
 	/** @brief Publishes a consolidation status message when not loading. */
