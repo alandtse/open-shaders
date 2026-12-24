@@ -3175,9 +3175,11 @@ namespace SIE
 		// Purge unstarted tasks so we only wait for compilations already in flight.
 		compilationPool.purge();
 		if (!compilationPool.wait_for(std::chrono::milliseconds(1000))) {
-			logger::warn("Tasks still running despite request to stop; killing management thread {}!", GetThreadId(managementHandle));
-			WaitForSingleObject(managementHandle, 1000);
-			TerminateThread(managementHandle, 0);
+			logger::warn("Shader compilations still running despite request to stop");
+			if (WaitForSingleObject(managementHandle, 1000) != WAIT_OBJECT_0) {
+				logger::warn("Management thread {} did not stop; terminating it", GetThreadId(managementHandle));
+				TerminateThread(managementHandle, 0);
+			}
 		}
 	}
 

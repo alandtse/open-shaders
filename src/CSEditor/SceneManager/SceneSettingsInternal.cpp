@@ -795,7 +795,7 @@ namespace SceneSettingsInternal
 		const auto logName = [&] { return GetSettingLogName(featureShortName, settingPath, settingKey); };
 		if (!IsSettingAllowedBySceneTypePolicy(type, featureShortName, settingPath, settingKey)) {
 			static Util::OnceSet reported;
-			if (reported.First(context, logName()))
+			if (spdlog::should_log(spdlog::level::warn) && reported.First(context, featureShortName, json(settingPath), settingKey))
 				logger::warn("[SceneSettings] {} entry {} is not whitelisted for this scene type", context, logName());
 			return false;
 		}

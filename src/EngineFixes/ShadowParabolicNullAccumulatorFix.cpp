@@ -11,7 +11,7 @@ void ShadowParabolicNullAccumulatorFix::BSParabolicCullingProcess_SetBackHemisph
 {
 	if (!a_this) {
 		static Util::OnceFlag logged;
-		if (logged.First())
+		if (spdlog::should_log(spdlog::level::debug) && logged.First())
 			logger::debug("[EngineFixes] Skipped SetBackHemisphereAccumulator on a null culling process (light not yet initialized)");
 		return;
 	}
