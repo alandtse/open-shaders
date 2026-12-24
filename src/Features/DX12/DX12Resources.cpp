@@ -411,6 +411,18 @@ namespace DX12
 		return std::nullopt;
 	}
 
+	namespace
+	{
+		uint64_t BakedBytes(const std::vector<std::shared_ptr<const Shape>>& shapes)
+		{
+			uint64_t bytes = 0;
+			for (const auto& shape : shapes)
+				if (shape && shape->alphaBaked)
+					bytes += uint64_t(shape->positions.size()) * sizeof(float3) + uint64_t(shape->indices.size()) * sizeof(uint32_t);
+			return bytes;
+		}
+	}
+
 	bool ResourceGrid::Publish(TilePublication publication)
 	{
 		std::scoped_lock lock(mutex);
@@ -465,6 +477,9 @@ namespace DX12
 			tile->alphaCursor = kept.alphaCursor;
 			tile->alphaStats = kept.alphaStats;
 			tile->hasUnattachedCells |= kept.hasUnattachedCells;
+		} else if (existing && tile->alphaInputs) {
+			tile->eligibleShapes += static_cast<uint32_t>(CarryBakedShapes(tile->shapes, existing->shapes, *tile->alphaInputs));
+			tile->bytes += BakedBytes(tile->shapes);
 		}
 		tile->memoryDeferred = publication.memoryDeferred;
 		if (publication.memoryDeferred) {
@@ -541,9 +556,9 @@ namespace DX12
 			if (!memory)
 				return false;
 			auto tile = std::make_shared<Tile>(*old);
-			tile->shapes.insert(tile->shapes.end(), job.shapes.begin(), job.shapes.end());
-			tile->bytes += job.stats.bytes;
-			tile->eligibleShapes += static_cast<uint32_t>(job.shapes.size());
+			const size_t replaced = ReplaceBakedShapes(tile->shapes, job.shapes, std::span{ *job.inputs }.subspan(job.cursor, job.processed));
+			tile->eligibleShapes += static_cast<uint32_t>(job.shapes.size()) - static_cast<uint32_t>(replaced);
+			tile->bytes = tile->bytes - BakedBytes(old->shapes) + BakedBytes(tile->shapes);
 			tile->alphaCursor += job.processed;
 			auto& a = tile->alphaStats;
 			a.completed += job.stats.completed;
@@ -566,7 +581,7 @@ namespace DX12
 			}
 			auto next = std::make_shared<Grid>(*current);
 			next->resident[i] = std::move(tile);
-			if (!job.shapes.empty())
+			if (replaced || !job.shapes.empty())
 				next->geometryRevision = NextGeometryRevision();
 			PublishSnapshot(std::move(next));
 			return true;

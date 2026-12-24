@@ -1025,6 +1025,40 @@ TEST_CASE("Alpha baking keeps uniform coverage and isolates mixed coverage", "[d
 	CHECK(TaskLaneLimit(TaskLane::SceneDecode, 16u) == 16u);
 }
 
+TEST_CASE("A refreshed tile keeps its baked shapes until they are baked again", "[dx12][alpha]")
+{
+	struct Input
+	{
+		uint64_t identity;
+		int source, transform;
+	};
+	struct Baked
+	{
+		uint64_t identity;
+		int source, transform;
+		bool alphaBaked;
+	};
+	using Shapes = std::vector<std::shared_ptr<const Baked>>;
+	const auto make = [](uint64_t id, int source, int transform, bool baked) {
+		return std::make_shared<const Baked>(Baked{ id, source, transform, baked });
+	};
+	const auto same = make(1, 10, 20, true), moved = make(2, 10, 20, true), gone = make(3, 10, 20, true);
+	const auto opaque = make(4, 10, 20, false), switched = make(5, 10, 20, true), fresh = make(6, 10, 20, false);
+	const std::vector<Input> inputs{ { 1, 10, 20 }, { 2, 10, 21 }, { 4, 10, 20 }, { 5, 11, 20 }, { 7, 10, 20 } };
+	Shapes shapes{ fresh };
+	CHECK(DX12::CarryBakedShapes(shapes, Shapes{ nullptr, same, moved, gone, opaque, switched }, inputs) == 1);
+	CHECK(shapes == Shapes{ fresh, same });
+
+	const auto rebaked = make(7, 10, 20, true);
+	CHECK(DX12::ReplaceBakedShapes(shapes, Shapes{ rebaked }, std::span{ inputs }.last(1)) == 0);
+	CHECK(shapes == Shapes{ fresh, same, rebaked });
+	const auto again = make(1, 10, 20, true);
+	CHECK(DX12::ReplaceBakedShapes(shapes, Shapes{ again }, std::span{ inputs }.first(4)) == 1);
+	CHECK(shapes == Shapes{ fresh, rebaked, again });
+	CHECK(DX12::ReplaceBakedShapes(shapes, {}, std::span{ inputs }.first(1)) == 1);
+	CHECK(shapes == Shapes{ fresh, rebaked });
+}
+
 TEST_CASE("Alpha baking decodes no more texture than it resolves", "[dx12][resources]")
 {
 	using DX12::AlphaBakeMip;
