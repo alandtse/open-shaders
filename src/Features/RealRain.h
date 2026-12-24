@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "GpuPass.h"
+#include "RealRain/RainMotion.h"
 #include "RealRain/TextureFootprint.h"
 #include "Utils/AsyncShaderSet.h"
 
@@ -36,8 +37,8 @@ struct RealRain : Feature
 	}
 
 	// Drops
-	static constexpr float kMinMotionStretch = 0.01f;
-	static constexpr float kMaxMotionStretch = 3.0f;
+	static constexpr float kMinMotionStretch = RealRainMotion::kMinMotionStretch;
+	static constexpr float kMaxMotionStretch = RealRainMotion::kMaxMotionStretch;
 	/** @brief Drop fall speeds are multiples of 1 / kFallSpeedSteps of the reference drop's. Mirrors Raindrop::SpeedSteps in Raindrop.hlsli. */
 	static constexpr int kFallSpeedSteps = 8;
 	static constexpr float kMinVisibility = 1.0f;
@@ -118,7 +119,7 @@ struct RealRain : Feature
 	struct Settings
 	{
 		bool Enable = false;
-		float MotionStretch = 0.9f;
+		float MotionStretch = RealRainMotion::kDefaultMotionStretch;
 		float MotionTransparency = 0.0f;
 		bool Layers = false;                ///< Draw the rain shells, which hold the drops beyond the engine's rain volume. GPU intensive
 		bool Gusts = false;                 ///< Gather rain into sheets that sweep past; costs GPU time in the shells
@@ -277,8 +278,8 @@ private:
 		float2 rasterSize{};
 		uint32_t testDepth = 0;
 		uint32_t sceneAvailable = 0;
-		uint32_t dropCopy = 0;  ///< 1 while DrawDropCopies draws, whose instances are the copies
-		uint32_t padding = 0;
+		uint32_t dropCopy = 0;       ///< 1 while DrawDropCopies draws, whose instances are the copies
+		float engineZOffset = 0.0f;  ///< Emitter offsetVector.z cancelled by Particle.hlsl
 	};
 	STATIC_ASSERT_ALIGNAS_16(DrawData);
 
@@ -477,20 +478,19 @@ private:
 	Util::FrameChecker perFrameCacheChecker;
 
 	// Rain motion, measured from the emitter and used by the next frame's buffer
-	RE::NiPoint3 lastDriftOffset{};
+	RealRainMotion::EmitterDriftTracker driftTracker;
+	float currentEngineZOffset = 0.0f;
 	float4 dropVelocity{};
 	float2 fieldWind{};  ///< Wind feature's wind as the rain follows it, weather wind units
 	bool hasFieldWind = false;
 	double fallPhase = 0.0;
-	bool hasLastDriftOffset = false;
-	uint32_t lastDriftFrame = 0;  ///< Frame lastDriftOffset was read, so velocity is only measured between consecutive draws
-	double gustDrift[2]{};        ///< Air drift with the wind, m; carries the gusts
-	double gustTime = 0.0;        ///< Gust clock, game s; also drives the storm swing
-	float cameraGust = 1.0f;      ///< Gust at the camera, 1 = mean
-	float2 gustPushVelocity{};    ///< Sideways push on the drops, game units/s
-	float pushedSheets = 0.0f;    ///< Sheet over the camera, eased over kGustPushResponse
-	double gustPush[2]{};         ///< Push so far, wrapped over the rain volume, game units
-	float rainCubeSize = 0.0f;    ///< Rain volume size, game units; 0 until measured
+	double gustDrift[2]{};      ///< Air drift with the wind, m; carries the gusts
+	double gustTime = 0.0;      ///< Gust clock, game s; also drives the storm swing
+	float cameraGust = 1.0f;    ///< Gust at the camera, 1 = mean
+	float2 gustPushVelocity{};  ///< Sideways push on the drops, game units/s
+	float pushedSheets = 0.0f;  ///< Sheet over the camera, eased over kGustPushResponse
+	double gustPush[2]{};       ///< Push so far, wrapped over the rain volume, game units
+	float rainCubeSize = 0.0f;  ///< Rain volume size, game units; 0 until measured
 	Util::FrameChecker dropVelocityChecker;
 	float4 lastCameraPosition{};  ///< Camera position the shaders saw last frame
 	float2 cameraVelocity{};      ///< Horizontal camera velocity eased over kCameraVelocityResponse, game units per real second

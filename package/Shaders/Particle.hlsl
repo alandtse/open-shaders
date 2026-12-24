@@ -18,7 +18,7 @@ cbuffer RainDrawData : register(b7)
 	uint RainTestDepth;
 	uint RainSceneAvailable;
 	uint RainDropCopy;  // 1 while RealRain::DrawDropCopies draws
-	uint RainDrawPadding;
+	float RainEngineZOffset;
 };
 
 float2 GetRainProjectionJitter(uint eyeIndex)
@@ -178,7 +178,7 @@ VS_OUTPUT main(VS_INPUT input)
 	const Raindrop::Variant variant = Raindrop::GetVariant(input.Position.xyz + dropOffset);
 	// Each drop falls at its own terminal velocity: replace the engine's vertical offset with this drop's share of the fall phase
 	if (SharedData::realRainSettings.Enable) {
-		dropOffset.z += variant.speedScale * SharedData::realRainSettings.FallPhase - fVars0.z;
+		dropOffset.z += variant.speedScale * SharedData::realRainSettings.FallPhase - RainEngineZOffset;
 		// Wind drift beyond the engine's, plus gust push
 		dropOffset.xy += SharedData::realRainSettings.GustPush.xy;
 	}

@@ -984,6 +984,19 @@ void RealRain::UpdateMotionHistory()
 	}
 }
 
+namespace
+{
+	const RE::BSParticleShaderCubeEmitter* GetRainCubeEmitter(const RE::BSRenderPass* a_pass)
+	{
+		const auto* property = a_pass ? netimmerse_cast<RE::BSParticleShaderProperty*>(a_pass->shaderProperty) : nullptr;
+		const auto* emitter = property ? property->particleEmitter : nullptr;
+		static const std::uintptr_t rainVtable = RE::VTABLE_BSParticleShaderRainEmitter[0].address();
+		if (!emitter || *reinterpret_cast<const std::uintptr_t*>(emitter) != rainVtable)
+			return nullptr;
+		return static_cast<const RE::BSParticleShaderCubeEmitter*>(emitter);
+	}
+}
+
 void RealRain::MeasureDropVelocity(RE::BSRenderPass* a_pass)
 {
 	if (!dropVelocityChecker.IsNewFrame())
@@ -994,20 +1007,12 @@ void RealRain::MeasureDropVelocity(RE::BSRenderPass* a_pass)
 	hasRainCameraPosition = true;
 	const uint32_t frame = globals::state->frameCount;
 	rainCameraFrame = frame;
-	const auto* property = a_pass ? netimmerse_cast<RE::BSParticleShaderProperty*>(a_pass->shaderProperty) : nullptr;
-	auto* emitter = property ? property->particleEmitter : nullptr;
-	// Only the engine's rain emitter, whose BSParticleShaderCubeEmitter layout we read
-	static const std::uintptr_t rainVtable = RE::VTABLE_BSParticleShaderRainEmitter[0].address();
-	// Velocity is measured only between consecutive rain draws: across a gap the offset's change belongs to many frames
-	if (lastDriftFrame + 1u != frame)
-		hasLastDriftOffset = false;
-	lastDriftFrame = frame;
-	if (!emitter || *reinterpret_cast<const std::uintptr_t*>(emitter) != rainVtable) {
-		hasLastDriftOffset = false;
+	const auto* cube = GetRainCubeEmitter(a_pass);
+	if (!cube) {
+		driftTracker.Reset();
 		dropVelocity = float4{};
 		return;
 	}
-	const auto* cube = static_cast<const RE::BSParticleShaderCubeEmitter*>(emitter);
 	// Wind drift only. compositeOffsetVector also includes the camera offset that holds the rain still in the world,
 	// which would count the player's movement as wind
 	const RE::NiPoint3 offset = cube->offsetVector;
@@ -1019,17 +1024,8 @@ void RealRain::MeasureDropVelocity(RE::BSRenderPass* a_pass)
 	const auto* timer = RE::BSTimer::GetSingleton();
 	const float seconds = timer->realTimeDelta;
 	const float fall = -referenceFallSpeed * timer->delta;
-	if (hasLastDriftOffset) {
-		// The offset wraps over the cube: take the shortest step
-		const auto step = [cubeSize](float a_now, float a_last) {
-			const float d = std::fmod(a_now - a_last, cubeSize);
-			if (d > 0.5f * cubeSize)
-				return d - cubeSize;
-			if (d < -0.5f * cubeSize)
-				return d + cubeSize;
-			return d;
-		};
-		const float3 travelled{ step(offset.x, lastDriftOffset.x), step(offset.y, lastDriftOffset.y), fall };
+	if (const auto step = driftTracker.Step(reinterpret_cast<std::uintptr_t>(cube), frame, offset.x, offset.y, cubeSize)) {
+		const float3 travelled{ (*step)[0], (*step)[1], fall };
 		// Wrapped over kFallSpeedSteps cubes, so every speed step's fall is a whole number of cubes at the wrap, which
 		// the shader's cube wrap hides
 		if (std::isfinite(travelled.z))
@@ -1042,8 +1038,6 @@ void RealRain::MeasureDropVelocity(RE::BSRenderPass* a_pass)
 				std::lerp(dropVelocity.z, measured.z, blend), 1.0f };
 		}
 	}
-	lastDriftOffset = offset;
-	hasLastDriftOffset = true;
 }
 
 std::function<void()> RealRain::OnRenderPassBegin(const RE::BSRenderPass* a_pass)
@@ -1060,6 +1054,8 @@ void RealRain::ModifyParticle(RE::BSRenderPass* a_pass)
 {
 	if (globals::state->currentPixelDescriptor != static_cast<uint32_t>(SIE::ShaderCache::ParticleShaderTechniques::EnvCubeRain))
 		return;
+	const auto* cube = GetRainCubeEmitter(a_pass);
+	currentEngineZOffset = cube && std::isfinite(cube->offsetVector.z) ? cube->offsetVector.z : 0.0f;
 	MeasureDropVelocity(a_pass);
 	if (renderSpaceResetRequested.exchange(false)) {
 		sceneColor.reset();
@@ -1130,7 +1126,7 @@ bool RealRain::CaptureSceneColor()
 
 bool RealRain::BindRenderSpace(float2 a_rasterSize, float2 a_sourceScale, bool a_testDepth)
 {
-	renderSpace = DrawData{ .sourceScale = a_sourceScale, .rasterSize = a_rasterSize, .testDepth = a_testDepth };
+	renderSpace = DrawData{ .sourceScale = a_sourceScale, .rasterSize = a_rasterSize, .testDepth = a_testDepth, .engineZOffset = currentEngineZOffset };
 	if (a_testDepth)
 		sceneTargets.Save(globals::d3d::context);
 	return BindDrawData(false);
