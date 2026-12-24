@@ -10,7 +10,7 @@
 float2 GetParallaxCoords(PS_INPUT input, float distance, float2 coords, float mipLevels[6], float maxTexDim, float3 viewDir, float3x3 tbn, float noise, DisplacementParams params[6],
 	StochasticOffsets sharedOffset,
 	out float2 surfaceHeight,
-	out float weights[6])
+	out float weights[6], float parallaxScale)
 #else
 float2 GetParallaxCoords(float distance, float2 coords, float mipLevel, float3 viewDir, float3x3 tbn, float noise, Texture2D<float4> tex, SamplerState texSampler, uint channel, DisplacementParams params, bool applyMeshTV, StochasticOffsets meshOffset, out float2 surfaceHeight)
 #endif
@@ -35,22 +35,26 @@ float2 GetParallaxCoords(float distance, float2 coords, float mipLevel, float3 v
 #	if defined(TRUE_PBR)
 	float scale = max(params[0].HeightScale * w1.x, max(params[1].HeightScale * w1.y, max(params[2].HeightScale * w1.z, max(params[3].HeightScale * w1.w, max(params[4].HeightScale * w2.x, params[5].HeightScale * w2.y)))));
 	float scalercp = rcp(max(scale, 1e-4));
-	float maxHeight = 0.1 * scale;
 #	else
 	float scale = 1;
-	float maxHeight = 0.1 * scale;
 #	endif
+	scale *= parallaxScale;
 #else
 	float nearBlendToFar = 0.0;
 	float scale = params.HeightScale;
-	float maxHeight = 0.1 * scale;
 #endif
+	float maxHeight = 0.1 * scale;
 	float minHeight = maxHeight * 0.5;
 
 	float2 resultCoords = coords;
 
 #if defined(LANDSCAPE)
-	if (nearBlendToFar < 1.0) {
+	[branch] if (parallaxScale == 0.0 && nearBlendToFar < 1.0)
+	{
+		GetTerrainHeight(noise, input, coords, mipLevels, params, blendFactor, w1, w2, sharedOffset, weights);
+	}
+	else if (nearBlendToFar < 1.0)
+	{
 #else
 #	if defined(TRUE_PBR)
 	if ((PBRFlags & PBR::Flags::InterlayerParallax) != 0 || nearBlendToFar < 1.0)
@@ -192,7 +196,9 @@ float2 GetParallaxCoords(float distance, float2 coords, float mipLevel, float3 v
 		float offset = (1.0 - parallaxAmount) * -maxHeight + minHeight;
 		surfaceHeight = float2(saturate(parallaxAmount), contactRefinement ? (1.0 - nearBlendToFar) * smoothstep(0.0, 0.01, scale) : 0.0);
 		resultCoords = lerp(viewDirTS.xy * offset + coords.xy, coords, nearBlendToFar);
-	} else {
+	}
+	else
+	{
 #if defined(LANDSCAPE)
 		weights[0] = input.LandBlendWeights1.x;
 		weights[1] = input.LandBlendWeights1.y;
