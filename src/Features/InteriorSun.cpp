@@ -148,7 +148,7 @@ void InteriorSun::PostPostLoad()
 
 void InteriorSun::EarlyPrepass()
 {
-	isInteriorWithSun = IsInteriorWithSun(RE::TES::GetSingleton()->interiorCell);
+	isInteriorWithSun = SunCastsShadows(globals::game::tes->interiorCell);
 	if (!isInteriorWithSun && !arraysCleared) {
 		ClearArrays();
 		currentCell = nullptr;
@@ -164,8 +164,18 @@ bool InteriorSun::IsInteriorWithSun(const RE::TESObjectCELL* cell)
 RE::TESWorldSpace* InteriorSun::GetWorldSpace::thunk(RE::TES* tes)
 {
 	if (const auto cell = tes->interiorCell)
-		return IsInteriorWithSun(cell) ? enableInteriorSun : disableInteriorSun;
+		return globals::features::interiorSun.SunCastsShadows(cell) ? enableInteriorSun : disableInteriorSun;
 	return func(tes);
+}
+
+bool InteriorSun::IsSunSuppressed(const RE::TESObjectCELL* cell) const
+{
+	return cell && suppressedCell.load(std::memory_order_relaxed) == cell && globals::shaderCache->IsEnabled();
+}
+
+bool InteriorSun::IsCurrentSunSuppressed() const
+{
+	return globals::game::tes && IsSunSuppressed(globals::game::tes->interiorCell);
 }
 
 RE::TESWorldSpace* InteriorSun::enableInteriorSun = [] {
