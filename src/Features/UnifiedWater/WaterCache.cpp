@@ -889,7 +889,9 @@ bool WaterCache::TryWriteCacheToFile(const std::string& name, const WorldSpaceHe
 	ofs.write(reinterpret_cast<const char*>(&header), sizeof(header));
 	ofs.write(reinterpret_cast<const char*>(vec.data()), vec.size() * sizeof(T));
 
-	if (!ofs.good()) {
+	// Closing flushes the last block, which can still fail on a full disk.
+	ofs.close();
+	if (ofs.fail()) {
 		logger::error("[Unified Water] [Cache] Failed to write cache '{}'", path.string());
 		return false;
 	}
