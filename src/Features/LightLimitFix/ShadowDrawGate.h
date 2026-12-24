@@ -15,7 +15,7 @@ public:
 	struct Entry
 	{
 		Light* light = nullptr;
-		Reference reference;  ///< null for a light whose owner counts no references (the sun): releasing ours would delete it
+		Reference reference;  ///< null for a light whose owner counts no references (the sun, which lives as long as its scene): releasing ours would delete it
 		uint32_t frame = 0;
 		uint32_t slot = 0;
 		bool waiting = true;   ///< may still be drawn

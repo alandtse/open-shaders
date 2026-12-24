@@ -532,6 +532,7 @@ namespace ShadowCasterManager
 	};
 
 	/// Settles the lights of a skipped draw step. While a teardown runs, the gate keeps them until the next schedule.
+	/// Clearing alongside it is safe: ClearLightArrays only queues light removals, and never frees the sun or edits a caster list.
 	static void SettleSkippedDraws()
 	{
 		const FlushReader flushReader;

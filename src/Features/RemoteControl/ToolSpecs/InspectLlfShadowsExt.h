@@ -25,7 +25,7 @@ namespace DevBenchBridge::ToolSpecs
 		R"(litSmoothed is litSum after the release filter and litCapped is the DemandTileCap latch holding the tile class at a quarter size; litMax and litTile are the best lit tap and its tile id and stay zero unless )"
 		R"(Shadow Demand Instrumentation is on; classes buckets renderedScale; atlas is all-zero when the shadow atlas is inactive; passGuard* count pass-chain guard activity during )"
 		R"(SCM shadow renders (cycles repaired in place, calls skipped when a repair failed or a link was unreadable, chains too long to prove); )"
-		R"(staleAccumulatesTotal counts lights accumulated and then not rendered (staleAfterRenderSkipTotal: those whose accumulate frame was a render-function early exit; )"
+		R"(staleAccumulatesTotal counts lights accumulated and then not rendered, or rendered with a pass call skipped by the guard (staleAfterRenderSkipTotal: those whose accumulate frame was a render-function early exit; )"
 		R"(stalePassClearsTotal: times such a light's pass groups were unlinked), renderSkip*Total count RenderScheduledShadowLights early exits by reason, )"
 		R"(*Promoted* count the subset of stale accumulates, in-place repairs and registration rings that involved a promoted (normal->shadow) light; )"
 		R"(passReg* count pass registrations checked and rings they closed (only while LightLimitFix tracePassRegistration is on); )"
