@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <utility>
+#include <vector>
 
 namespace DX12
 {
@@ -16,6 +18,8 @@ namespace DX12
 
 	/** @brief Fraction of the target frame rate below which the budget counts as overloaded. */
 	inline constexpr double kOverloadFpsFraction = 0.95;
+	/** @brief Frame time, as a multiple of the target, up to which load may recover; covers displays such as 59.94 Hz. */
+	inline constexpr double kRecoveryFrameScale = 1.02;
 
 	/** @brief Frame-time multiple of the target that counts as a severe overload. */
 	inline constexpr double kSevereOverloadFrameScale = 1.30;
@@ -55,6 +59,20 @@ namespace DX12
 			return 0.0;
 		const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
 		return std::isfinite(distance) ? std::max(0.0, distance - radius) : 0.0;
+	}
+
+	/** @brief Returns the lights to leave out so that the nearest ones fit, from their distances and indices. */
+	inline std::vector<size_t> LightsBeyondCapacity(std::vector<std::pair<double, size_t>> lights, size_t capacity)
+	{
+		std::vector<size_t> beyond;
+		if (lights.size() <= capacity)
+			return beyond;
+		const auto first = lights.begin() + ptrdiff_t(capacity);
+		std::ranges::nth_element(lights, first);
+		beyond.reserve(lights.size() - capacity);
+		for (auto light = first; light != lights.end(); ++light)
+			beyond.push_back(light->second);
+		return beyond;
 	}
 
 	/** @brief Returns how many eligible lights to exclude at the given governor pressure. */
@@ -182,7 +200,7 @@ namespace DX12
 			} else {
 				belowMs = 0;
 				overloadSamples = 0;
-				if (fastMs <= targetMs * 1.001 && slowMs <= targetMs * 1.001) {
+				if (fastMs <= targetMs * kRecoveryFrameScale && slowMs <= targetMs * kRecoveryFrameScale) {
 					aboveMs += dt;
 					recoveryStepMs += dt;
 					if (aboveMs >= kRecoveryMs && recoveryStepMs >= kRecoveryStepMs && requestedStage) {
