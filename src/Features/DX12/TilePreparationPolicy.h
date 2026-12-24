@@ -61,4 +61,10 @@ namespace DX12
 			return TilePreparationOutcome::Retry;
 		return complete ? TilePreparationOutcome::Empty : TilePreparationOutcome::EmptyPartial;
 	}
+
+	/** @brief Reports whether a failed refresh keeps the tile's contents; predictive tiles give theirs up to save memory. */
+	constexpr bool KeepsPreviousContents(TilePreparationOutcome outcome, bool memoryDeferred, bool active)
+	{
+		return memoryDeferred ? active : outcome == TilePreparationOutcome::Retry;
+	}
 }

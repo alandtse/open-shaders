@@ -443,6 +443,7 @@ namespace DX12Native
 		published.reset();
 		targetRevision = 0;
 		targetScope = 0;
+		stalled = false;
 	}
 
 	void AccelerationScene::Advance(std::shared_ptr<const SceneInputs> a_inputs)
@@ -456,7 +457,10 @@ namespace DX12Native
 		if (!a_inputs || !a_inputs->residency || !a_inputs->residency->requested.front().scope)
 			return;
 		const uint32_t scope = a_inputs->residency->requested.front().scope;
-		if (!target || targetRevision != a_inputs->geometryRevision || targetScope != scope) {
+		const auto isCurrent = [&] { return published && published->geometryRevision == targetRevision && published->scope == targetScope; };
+		// A scene that changes faster than it builds would otherwise never be shown.
+		const bool unfinished = target && targetScope == scope && !stalled && !a_inputs->geometry.empty() && !isCurrent();
+		if (!unfinished && (!target || targetRevision != a_inputs->geometryRevision || targetScope != scope)) {
 			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
 			for (const auto& input : a_inputs->geometry)
 				if (input)
@@ -465,8 +469,10 @@ namespace DX12Native
 				Reset();
 			else {
 				++generation;
-				published.reset();
+				if (a_inputs->geometry.empty())
+					published.reset();
 			}
+			stalled = false;
 			target = std::move(a_inputs);
 			targetRevision = target->geometryRevision;
 			targetScope = scope;
@@ -479,7 +485,7 @@ namespace DX12Native
 		}
 		if (!target)
 			return;
-		const bool current = published && published->geometryRevision == targetRevision && published->scope == targetScope;
+		const bool current = isCurrent();
 		if (current && !topStale && compactions.empty())
 			return;
 
@@ -508,8 +514,10 @@ namespace DX12Native
 					missing.push_back(input);
 			}
 			if (!missing.empty()) {
-				if (!BuildBottoms(*available, missing))
+				if (!BuildBottoms(*available, missing)) {
 					*available = {};
+					stalled = true;
+				}
 				return;
 			}
 			if (pending)
@@ -531,16 +539,20 @@ namespace DX12Native
 			if (!std::ranges::any_of(builds, [&](const auto& build) {
 					return build.generation == generation && build.top != nullptr;
 				})) {
-				if (BuildTop(*available))
+				if (BuildTop(*available)) {
 					topStale = false;
-				else
+				} else {
 					*available = {};
+					stalled = true;
+				}
 			}
 		} catch (const AllocationDeferred&) {
 			budgetDeferred = !current;
+			stalled = true;
 			if (!available->fence)
 				*available = {};
 		} catch (const std::exception& error) {
+			stalled = true;
 			if (Util::CaughtOutOfMemory())
 				budgetDeferred = !current;
 			else

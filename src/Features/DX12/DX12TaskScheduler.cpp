@@ -19,17 +19,12 @@ namespace DX12
 			std::mutex mutex;
 			std::shared_ptr<TaskScheduler> scheduler;
 			bool closed = false;
-
-			~SchedulerService()
-			{
-				if (scheduler)
-					scheduler->Close();
-			}
 		};
 
 		SchedulerService& Service()
 		{
-			static SchedulerService service;
+			// Windows ends the workers before static destructors run, so closing the pool there would never return.
+			static auto& service = *new SchedulerService;
 			return service;
 		}
 

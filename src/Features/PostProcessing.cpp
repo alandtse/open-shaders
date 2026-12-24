@@ -1197,7 +1197,7 @@ namespace
 	class ProcessingPresetProvider final : public PresetProvider
 	{
 	public:
-		void PrepareDiscovery() override { PostProcessingPresets::MigrateLegacyPresets(); }
+		void PrepareDiscovery(json& state) override { PostProcessingPresets::MigrateLegacyPresets(state); }
 		bool IsDefaultPipelineProvider() const override { return true; }
 		bool SetPipelineActive(bool active) override
 		{

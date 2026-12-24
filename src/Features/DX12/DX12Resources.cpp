@@ -196,6 +196,13 @@ namespace DX12
 		return std::nullopt;
 	}
 
+	bool Grid::NeedsWholeCellRefresh() const
+	{
+		const auto* tile = wholeCell ? resident.front().get() : nullptr;
+		return tile && (tile->state == Tile::State::Requested ||
+						   (tile->state == Tile::State::RetryWaiting && !Util::QpcDeadlinePending(Util::GetQpcTicks(), tile->retryAfterQpc)));
+	}
+
 	bool MayTakeRuntimeShape(const Grid& grid, const RE::NiBound& worldBound)
 	{
 		PreparationBounds bounds;
@@ -422,6 +429,7 @@ namespace DX12
 		                          current->resident[std::distance(current->requested.begin(), active)] :
 		                          current->predictiveResident[std::distance(current->predictive.begin(), predictive)];
 		tile->preparationAttempts = static_cast<uint8_t>(std::min<unsigned>(existing ? unsigned(existing->preparationAttempts) + 1 : 1u, kPreparationAttemptLimit));
+		tile->evictedBefore = existing && existing->evictedBefore;
 		tile->preparationValidated = publication.validated;
 		tile->enumerationComplete = publication.enumerationComplete;
 		tile->eligibleShapes = publication.eligibleShapes;
@@ -446,6 +454,18 @@ namespace DX12
 		const auto outcome = ClassifyTilePreparation(publication.validated &&
 														 (!publication.wholeCell || consolidate),
 			publication.enumerationComplete || consolidate, complete, hasContent);
+		if (KeepsPreviousContents(outcome, publication.memoryDeferred, active != current->requested.end())) {
+			const Tile none;
+			const auto& kept = existing ? *existing : none;
+			tile->shapes = kept.shapes;
+			tile->bytes = kept.bytes;
+			tile->lights = kept.lights;
+			tile->eligibleShapes = kept.eligibleShapes;
+			tile->alphaInputs = kept.alphaInputs;
+			tile->alphaCursor = kept.alphaCursor;
+			tile->alphaStats = kept.alphaStats;
+			tile->hasUnattachedCells |= kept.hasUnattachedCells;
+		}
 		tile->memoryDeferred = publication.memoryDeferred;
 		if (publication.memoryDeferred) {
 			tile->state = Tile::State::RetryWaiting;
@@ -459,17 +479,12 @@ namespace DX12
 			tile->state = Tile::State::Empty;
 		else if (outcome == TilePreparationOutcome::EmptyPartial)
 			tile->state = Tile::State::EmptyPartial;
-		else {
-			tile->shapes.clear();
-			tile->lights.clear();
-			tile->bytes = 0;
-			if (tile->preparationAttempts < kPreparationAttemptLimit) {
-				tile->state = Tile::State::RetryWaiting;
-				tile->retryAfterQpc = Util::QpcDeadlineAfterMs(
-					Util::GetQpcTicks(), Util::GetQpcFrequency(), tile->preparationAttempts == 1 ? kFirstRetryDelayMs : kSecondRetryDelayMs);
-			} else {
-				tile->state = Tile::State::Incomplete;
-			}
+		else if (tile->preparationAttempts < kPreparationAttemptLimit) {
+			tile->state = Tile::State::RetryWaiting;
+			tile->retryAfterQpc = Util::QpcDeadlineAfterMs(
+				Util::GetQpcTicks(), Util::GetQpcFrequency(), tile->preparationAttempts == 1 ? kFirstRetryDelayMs : kSecondRetryDelayMs);
+		} else {
+			tile->state = Tile::State::Incomplete;
 		}
 		if (current->wholeCell && !consolidate)
 			return false;
@@ -500,7 +515,7 @@ namespace DX12
 			next->resident.front() = std::move(tile);
 			next->geometryRevision = NextGeometryRevision();
 		} else if (active != current->requested.end()) {
-			if (!tile->shapes.empty() || (existing && !existing->shapes.empty()))
+			if (existing ? tile->shapes != existing->shapes : !tile->shapes.empty())
 				next->geometryRevision = NextGeometryRevision();
 			next->resident[std::distance(current->requested.begin(), active)] = std::move(tile);
 		} else {
@@ -778,9 +793,12 @@ namespace DX12
 					kept->alphaInputs.reset();
 					kept->alphaCursor = 0;
 					kept->alphaStats = {};
-					kept->state = Tile::State::Requested;
+					// Wait, because the object is probably still moving.
+					kept->state = Tile::State::RetryWaiting;
 					kept->preparationAttempts = 0;
-					kept->retryAfterQpc = 0;
+					kept->retryAfterQpc = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(),
+						kept->evictedBefore ? kSecondRetryDelayMs : kFirstRetryDelayMs);
+					kept->evictedBefore = true;
 					kept->failureReason.clear();
 				} else if (kept->shapes.empty() && kept->lights.empty() && !kept->alphaInputs) {
 					if (kept->state == Tile::State::Ready)
@@ -1752,7 +1770,7 @@ void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target,
 				task->interiorBatch = interiorBatch;
 			} else {
 				const auto started = Util::GetQpcTicks();
-				const bool startingCapture = (consolidate || world) && !sceneCapture;
+				const bool startingCapture = !sceneCapture;
 				if (sceneCaptureMeshScope != scope) {
 					sceneCaptureMeshes.reset();
 					sceneCaptureMeshScope = scope;
@@ -1815,17 +1833,18 @@ void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target,
 						}
 					} else {
 						TracyPlot("DX12.SceneCapture.RemainingReferences", int64_t(sceneCapture->references.size() - sceneCapture->next));
-						ReportConsolidation(loading, T("feature.dx12.prep.status.capturing_interior", "Capturing whole interior"));
+						if (consolidate)
+							ReportConsolidation(loading, T("feature.dx12.prep.status.capturing_interior", "Capturing whole interior"));
 					}
 					break;
 				}
-				const bool retryExterior = world && sceneCapture && !task;
+				const bool retryCapture = !consolidate && sceneCapture && !task;
 				sceneCapture.reset();
 				if (!consolidate && task)
 					completedWatch = captureWatch.load(std::memory_order_acquire);
 				else if (!consolidate)
 					captureWatch.store(nullptr, std::memory_order_release);
-				if (retryExterior) {
+				if (retryCapture) {
 					target.CancelPending(*key);
 					break;
 				}
@@ -2026,11 +2045,13 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			(captured.consolidate && (!settings.ConsolidateInterior || captured.key != neighborhood->requested.front())) ||
 			(!active && (!predictive || needActive)) || captured.size != neighborhood->size ||
 			captured.loading != loading || invalidated || !DX12::AvailablePreparationMemory()) {
-			const bool retrySameScope = captured.consolidate && invalidated && captured.key.scope == scope;
+			const bool consolidating = captured.consolidate;
+			const bool retrySameScope = consolidating && invalidated && captured.key.scope == scope;
 			target.CancelPending(captured.key);
 			sceneCapture.reset();
 			captureWatch.store(nullptr, std::memory_order_release);
-			attemptScope = retrySameScope ? scope : 0;
+			if (consolidating)
+				attemptScope = retrySameScope ? scope : 0;
 			if (retrySameScope)
 				DeferConsolidation(retry, loading, false, false, T("feature.dx12.prep.status.interior_changed", "Interior reference changed; retrying preparation"));
 		}
@@ -2040,12 +2061,14 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 
 void DX12Resources::Reset()
 {
-	if (!IsActive() || !IsLoading())
+	if (!IsActive())
 		return;
 	if (!globals::features::dx12NativeScene().AllowsNativeSceneWork()) {
 		SuspendPreparation();
 		return;
 	}
+	if (!IsLoading())
+		return;
 	const auto serial = loadingSerial.load(std::memory_order_acquire);
 	const auto destination = loadingDestination.load(std::memory_order_acquire);
 	if (loadingGrid && loadingGridSerial != serial) {

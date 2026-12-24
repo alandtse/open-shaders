@@ -88,6 +88,7 @@ namespace DX12Native
 		std::atomic<uint64_t> dirtyClusters{}, fullClusters{}, staticMaskRebuilds{};
 		std::atomic<uint64_t> unculledNoPublication{}, unculledIncompatible{};
 		bool failureLogged = false;
+		bool yielded = false;
 
 		~State()
 		{
@@ -206,15 +207,13 @@ namespace DX12Native
 				       slot->membership->scope == membership->scope && slot->membership->sceneIdentity == membership->sceneIdentity;
 			};
 			const auto latest = completed.load(std::memory_order_acquire);
-			std::optional<WorldClusters::Grid> grid;
-			if (sameWorld(latest) && WorldClusters::GridCovers(latest->grid, envelopes))
-				grid = latest->grid;
-			else
-				grid = WorldClusters::MakeGrid(envelopes);
+			auto grid = WorldClusters::MakeGrid(envelopes);
 			if (!grid) {
 				invalidInputs.fetch_add(1, std::memory_order_relaxed);
 				return false;
 			}
+			if (sameWorld(latest) && WorldClusters::KeepsGrid(latest->grid, *grid, envelopes))
+				grid = latest->grid;
 			const uint32_t directStride = ((uint32_t(envelopes.size()) + 31u) / 32u) * 16u;
 			const auto fits = [&](const auto& slot) {
 				return slot && slot->clusterCapacity >= grid->Count() && slot->directStride >= directStride;
@@ -344,6 +343,7 @@ namespace DX12Native
 				DX::ThrowIfFailed(backend.commandQueue->Signal(ready.fence12.get(), value));
 				slot.produced = value;
 				slot.nextCluster += count;
+				yielded = false;
 				steps.fetch_add(1, std::memory_order_relaxed);
 				if (submission->final) {
 					building.reset();
@@ -391,11 +391,13 @@ namespace DX12Native
 			Kick();
 		}
 
+		/** @brief Waits once per step, because on a busy GPU the next frame's trace is already pending when this one ends. */
 		bool YieldToSurface()
 		{
-			const auto pending = PendingSurfaceVisibilityDeadline();
+			const auto pending = yielded ? nullptr : PendingSurfaceVisibilityDeadline();
 			if (!pending)
 				return false;
+			yielded = true;
 			try {
 				const auto self = shared_from_this();
 				if (NotifyOnFence(*pending, [self] {
