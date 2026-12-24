@@ -86,6 +86,7 @@ namespace DX12
 		uint64_t bytes = 0;
 		uint8_t preparationAttempts = 0;
 		int64_t retryAfterQpc = 0;
+		bool evictedBefore = false;
 		State state = State::Requested;
 		bool preparationValidated = false;
 		bool enumerationComplete = false;
@@ -148,10 +149,7 @@ namespace DX12
 		std::shared_ptr<const PreparedGeometryIndex> preparedGeometry;
 
 		/** @brief A consolidated cell may only be replaced by another complete capture. */
-		[[nodiscard]] bool NeedsWholeCellRefresh() const noexcept
-		{
-			return wholeCell && resident.front() && resident.front()->state == Tile::State::Requested;
-		}
+		[[nodiscard]] bool NeedsWholeCellRefresh() const;
 	};
 
 	/** @brief Reports whether a drawn shape's world bound can fall in any requested tile. */
