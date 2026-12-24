@@ -2197,7 +2197,8 @@ void State::SetDefines(std::string a_defines)
 			continue;
 		}
 		std::string name = pystring::strip(token[0]);
-		if (Feature::IsPixelOnlyShaderDefine(name)) {
+		// Older versions saved LLFDEBUG here; Light Limit Fix sets it itself while its visualisation is on.
+		if (Feature::IsPixelOnlyShaderDefine(name) || name == "LLFDEBUG") {
 			logger::warn("Ignoring feature-owned shader define {}", name);
 			continue;
 		}
