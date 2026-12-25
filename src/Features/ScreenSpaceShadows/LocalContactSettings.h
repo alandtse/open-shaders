@@ -34,6 +34,9 @@ namespace LocalContact
 			return;
 		const bool enabled = found->contains("EnableContactShadows") && (*found)["EnableContactShadows"] == true;
 		const bool particles = found->contains("EnableParticleContactShadows") && (*found)["EnableParticleContactShadows"] == true;
+		const auto section = a_config.find("Screen Space Shadows");
+		if (enabled && section != a_config.end() && !section->is_null() && !section->is_object())
+			return;
 		for (const char* key : { "EnableContactShadows", "EnableParticleContactShadows", "ContactShadowMaxSteps", "ContactShadowMaxDistance",
 				 "ContactShadowLength", "ContactShadowDepthThickness", "ContactShadowMinIntensity" })
 			found->erase(key);
@@ -41,8 +44,6 @@ namespace LocalContact
 			return;
 
 		auto& target = a_config["Screen Space Shadows"];
-		if (!target.is_null() && !target.is_object())
-			return;
 		target["LocalContactEnable"] = true;
 		target["LocalContactWater"] = true;
 		target["LocalContactCarriedLights"] = true;

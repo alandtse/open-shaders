@@ -85,6 +85,8 @@ public:
 	void GatherContactLights(LocalContactCB& a_data);
 	/** @brief Creates the local contact textures. */
 	void CreateLocalContactTextures();
+	/** @brief True when the local contact pass reconciles the eyes, which needs its stereo shader. */
+	bool LocalContactStereoSyncActive() const;
 	/** @brief True once the local contact shaders are ready; queues their compile if missing. False while compiling or after a failed compile (the pass then stays off). */
 	bool LocalContactShadersReady();
 	/**
