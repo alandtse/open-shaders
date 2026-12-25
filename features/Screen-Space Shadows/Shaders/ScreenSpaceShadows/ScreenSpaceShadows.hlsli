@@ -66,7 +66,7 @@ namespace ScreenSpaceShadows
 		float visibility = 1.0;
 		[branch] if (width > 0)
 		{
-			const int2 used = int2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy + 1.0) / 2;
+			const int2 used = int2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy + 1.0) >> 1;
 			visibility = 1.0 - SampleLocalContact(LocalContactShadowTexture, screenPosition, viewZ, eyeIndex, min(used, int2(width, height))).x;
 		}
 		return visibility;
