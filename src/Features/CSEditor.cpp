@@ -624,7 +624,7 @@ void CSEditor::DrawWeatherFilterChips()
 	// One toggle: dim tint = off, bright tint + solid border = on.
 	auto drawChip = [&](const char* label, const ImVec4& color, bool active, const char* tooltip) -> bool {
 		const ImVec2 min = ImGui::GetCursorScreenPos();
-		const bool clicked = ImGui::InvisibleButton(label, ImVec2(cellW, cellH));
+		const bool clicked = ImGui::InvisibleButton(label, ImVec2(cellW, cellH), ImGuiButtonFlags_EnableNav);
 		const bool hovered = ImGui::IsItemHovered();
 		const ImVec2 max(min.x + cellW, min.y + cellH);
 
