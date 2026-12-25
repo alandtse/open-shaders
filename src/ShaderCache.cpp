@@ -43,6 +43,7 @@
 #include "Utils/StringUtils.h"
 
 #include "Features/DynamicCubemaps.h"
+#include "Features/ExtendedMaterials.h"
 #include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
 #include "Features/TreeWind.h"
@@ -721,7 +722,8 @@ namespace SIE
 
 		static void GetLightingShaderDefines(uint32_t descriptor, std::span<D3D_SHADER_MACRO> defines)
 		{
-			uint32_t variantMask = 0;
+			constexpr auto pbrMato = static_cast<uint32_t>(ShaderCache::LightingShaderFlags::PbrMato);
+			uint32_t variantMask = pbrMato;
 			for (auto* feature : Feature::GetFeatureList()) {
 				if (feature->loaded)
 					variantMask |= feature->GetLightingVariantFlag();
@@ -739,9 +741,9 @@ namespace SIE
 				if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::AnisoLighting)) != 0) {
 					defines[lastIndex++] = { "GLINT", nullptr };
 				}
-			}
-			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::LandscapeSeams)) != 0) {
-				defines[lastIndex++] = { "LANDSCAPE_SEAMS", nullptr };
+			} else if ((descriptor & pbrMato) && (descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::ProjectedUV))) {
+				defines[lastIndex++] = { "PBR_MATO", nullptr };
+				defines[lastIndex++] = { "GLINT", nullptr };
 			}
 			if ((descriptor & static_cast<uint32_t>(ShaderCache::LightingShaderFlags::FurShells)) != 0) {
 				defines[lastIndex++] = { "FUR_SHELLS", nullptr };
@@ -1344,6 +1346,10 @@ namespace SIE
 			// change Utility permutations); Tree Wind needs its define here so depth and shadows sway with Lighting.
 			if (globals::features::treeWind.loaded && globals::features::treeWind.HasShaderDefine(RE::BSShader::Type::Utility)) {
 				defines[lastIndex++] = { globals::features::treeWind.GetShaderDefineName().data(), nullptr };
+			}
+			// LOD land's depth pass snaps to the LAND heights as its Lighting pass does.
+			if ((descriptor & static_cast<uint32_t>(LodLandscape)) && globals::features::extendedMaterials.loaded && globals::features::extendedMaterials.TerrainVTActive()) {
+				defines[lastIndex++] = { "EM_TERRAIN_VT", nullptr };
 			}
 
 			defines[lastIndex++] = { nullptr, nullptr };
@@ -2098,6 +2104,12 @@ namespace SIE
 			return {};
 		}
 
+		/** @brief The shader map key for `defines`, the feature defines GetShaderDefines wrote. */
+		static std::string MakeShaderKey(ShaderClass shaderClass, const RE::BSShader& shader, std::array<D3D_SHADER_MACRO, kMaxShaderDefines>& defines)
+		{
+			return fmt::format("{}:{}:{}", shader.fxpFilename, magic_enum::enum_name(shaderClass), MergeDefinesString(defines, true));
+		}
+
 		static std::string GetShaderString(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, bool hashkey, const FeatureDefines* exclude)
 		{
 			auto sourceShaderFile = shader.fxpFilename;
@@ -2111,7 +2123,7 @@ namespace SIE
 			}
 			std::string result;
 			if (hashkey)  // generate hashkey so don't include descriptor
-				result = fmt::format("{}:{}:{}", sourceShaderFile, magic_enum::enum_name(shaderClass), SIE::SShaderCache::MergeDefinesString(defines, true));
+				result = MakeShaderKey(shaderClass, shader, defines);
 			else
 				result = fmt::format("{}:{}:{:X}:{}", sourceShaderFile, magic_enum::enum_name(shaderClass), descriptor, SIE::SShaderCache::MergeDefinesString(defines, true));
 			return result;
@@ -2226,14 +2238,20 @@ namespace SIE
 		 *
 		 * @return Compiled shader blob, or nullptr if compilation failed or source file not found.
 		 */
-		static winrt::com_ptr<ID3DBlob> CompileShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, bool useDiskCache, ShaderFileDependencyTracker* dependencyTracker, std::optional<uint64_t> a_taskGeneration = std::nullopt)
+		static winrt::com_ptr<ID3DBlob> CompileShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, bool useDiskCache, ShaderFileDependencyTracker* dependencyTracker, std::optional<uint64_t> a_taskGeneration = std::nullopt, std::string* a_key = nullptr)
 		{
 			if (!SShaderCache::ResolveImageSpaceDescriptor(shader, descriptor)) {
 				return nullptr;
 			}
 
 			auto& cache = ShaderCache::Instance();
-			auto key = SShaderCache::GetShaderString(shaderClass, shader, descriptor, true);
+			// One define snapshot for the key and the manifest digest: feature defines can change at runtime.
+			std::array<D3D_SHADER_MACRO, kMaxShaderDefines> keyDefines{};
+			GetShaderDefines(shader, descriptor, std::span{ keyDefines });
+			RestrictShaderDefines(shaderClass, keyDefines);
+			auto key = MakeShaderKey(shaderClass, shader, keyDefines);
+			if (a_key)
+				*a_key = key;
 
 			// Atomically check the shaderMap and either:
 			//  - return the blob if already Completed (cache hit),
@@ -2354,7 +2372,7 @@ namespace SIE
 					shaderBlob = std::move(intactBlob);
 					logger::debug("Loaded shader from {}", Util::WStringToString(diskPath));
 					TouchStoredBlob(GetManifestKey(diskPath));
-					if (!cache.AddCompletedShader(shaderClass, shader, descriptor, shaderBlob, /*fromDisk=*/true, a_taskGeneration)) {
+					if (!cache.AddCompletedShader(shaderClass, shader, descriptor, shaderBlob, /*fromDisk=*/true, a_taskGeneration, key)) {
 						// Stale generation or a concurrent Clear(path) eviction: see AddCompletedShader.
 						return nullptr;
 					}
@@ -2369,7 +2387,7 @@ namespace SIE
 					if (*recorded == Util::ContentHash::CombineHashes(*sourceDigest, GetPerShaderDefinesDigest(key)).ToHex()) {
 						auto blob = pack.Read(relative);
 						if (blob && HasDebugInfo(blob.get()) == debugCompile) {
-							if (!cache.AddCompletedShader(shaderClass, shader, descriptor, blob, true, a_taskGeneration))
+							if (!cache.AddCompletedShader(shaderClass, shader, descriptor, blob, true, a_taskGeneration, key))
 								return nullptr;
 							cache.RecordPrecompiledHit();
 							return blob;
@@ -2409,12 +2427,24 @@ namespace SIE
 			defines[lastIndex] = { nullptr, nullptr };  // do final entry
 			GetShaderDefines(shader, descriptor, std::span{ defines }.subspan(lastIndex));
 			RestrictShaderDefines(shaderClass, std::span{ defines }.subspan(lastIndex));
+			// Feature defines can change at runtime (a feature's gate closing): a compile whose defines no longer
+			// match its claimed key fails that key rather than storing bytecode under it. The define change clears
+			// the cache, so the shader recompiles under its new key.
+			{
+				std::array<D3D_SHADER_MACRO, kMaxShaderDefines> featureDefines{};
+				std::ranges::copy(std::span{ defines }.subspan(lastIndex), featureDefines.begin());
+				if (MakeShaderKey(shaderClass, shader, featureDefines) != key) {
+					logger::debug("Shader defines changed while compiling {}; dropping it", key);
+					cache.AddCompletedShader(shaderClass, shader, descriptor, nullptr, false, a_taskGeneration, key);
+					return nullptr;
+				}
+			}
 
 			auto pathString = Util::WStringToString(path);
 			if (!std::filesystem::exists(path)) {
 				logger::error("Failed to compile {} shader {}::{:X}: {} does not exist", magic_enum::enum_name(shaderClass), magic_enum::enum_name(type), descriptor, pathString);
 				cache.RecordCompileFailure(key, pathString, pathString + " does not exist");
-				cache.AddCompletedShader(shaderClass, shader, descriptor, nullptr, false, a_taskGeneration);
+				cache.AddCompletedShader(shaderClass, shader, descriptor, nullptr, false, a_taskGeneration, key);
 				return nullptr;
 			}
 			// compile shaders â€” match Utils/D3D.cpp CompileShader flag policy (strictness, optional toggles, validation).
@@ -2523,7 +2553,7 @@ namespace SIE
 				}
 #endif
 
-				cache.AddCompletedShader(shaderClass, shader, descriptor, nullptr, false, a_taskGeneration);
+				cache.AddCompletedShader(shaderClass, shader, descriptor, nullptr, false, a_taskGeneration, key);
 				return nullptr;
 			}
 			if (errorBlob) {
@@ -2601,7 +2631,7 @@ namespace SIE
 						GetShaderCacheManifest().SetContentKey(GetManifestKey(diskPath), contentKey->ToHex());
 				}
 			}
-			if (!cache.AddCompletedShader(shaderClass, shader, descriptor, shaderBlob, shared.origin == SharedCompileSource::ActiveCache, a_taskGeneration)) {
+			if (!cache.AddCompletedShader(shaderClass, shader, descriptor, shaderBlob, shared.origin == SharedCompileSource::ActiveCache, a_taskGeneration, key)) {
 				// Stale generation or a concurrent Clear(path) eviction: see AddCompletedShader.
 				return nullptr;
 			}
@@ -2949,7 +2979,7 @@ namespace SIE
 
 	std::vector<std::pair<const char*, const char*>> ShaderCache::GetTechniqueDefines(const RE::BSShader& shader, uint32_t descriptor)
 	{
-		std::array<D3D_SHADER_MACRO, 64> macros{};
+		std::array<D3D_SHADER_MACRO, kMaxShaderDefines> macros{};
 		SShaderCache::GetShaderDefines(shader, descriptor, std::span{ macros });
 		std::vector<std::pair<const char*, const char*>> defines;
 		for (const auto& macro : macros) {
@@ -3367,9 +3397,9 @@ namespace SIE
 		};
 	}
 
-	bool ShaderCache::AddCompletedShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, winrt::com_ptr<ID3DBlob> a_blob, bool fromDisk, std::optional<uint64_t> a_taskGeneration)
+	bool ShaderCache::AddCompletedShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, winrt::com_ptr<ID3DBlob> a_blob, bool fromDisk, std::optional<uint64_t> a_taskGeneration, const std::string& a_key)
 	{
-		auto key = SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true);
+		const auto key = a_key.empty() ? SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true) : a_key;
 		const auto keyWithDescriptor = spdlog::should_log(spdlog::level::debug) ?
 		                                   SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, false) :
 		                                   std::string{};
@@ -4924,8 +4954,10 @@ namespace SIE
 
 		// Otherwise, update with the actual file time
 		std::filesystem::path filePath{ SIE::SShaderCache::GetShaderPath(a_type) };
-		if (std::filesystem::exists(filePath)) {
-			auto fileTime = std::chrono::clock_cast<std::chrono::system_clock>(std::filesystem::last_write_time(filePath));
+		std::error_code ec;
+		const auto writeTime = std::filesystem::last_write_time(filePath, ec);
+		if (!ec) {
+			auto fileTime = std::chrono::clock_cast<std::chrono::system_clock>(writeTime);
 
 			// Update only if timestamp has changed
 			if (!modifiedShaderMap.contains(a_type) || modifiedShaderMap.at(a_type) != fileTime) {
@@ -4951,11 +4983,21 @@ namespace SIE
 		return !modifiedShaderMap.empty() && modifiedShaderMap.contains(a_type) && modifiedShaderMap.at(a_type) > a_current;
 	}
 
+	bool ShaderCache::IsStaleCompile(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, uint64_t generation, const std::string& compiledKey) const
+	{
+		// After a clear, a compile is stale only if its defines changed: one with unchanged defines is the shader the
+		// next request would build, and its published blob already stops CompilationSet::Add from queueing another.
+		return compilationSet.LiveGeneration(shader.shaderType.get()) != generation &&
+		       compiledKey != SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true);
+	}
+
 	RE::BSGraphics::VertexShader* ShaderCache::MakeAndAddVertexShader(const RE::BSShader& shader,
 		uint32_t descriptor, std::optional<uint64_t> a_taskGeneration)
 	{
+		const auto generation = compilationSet.LiveGeneration(shader.shaderType.get());
+		std::string compiledKey;
 		if (const auto shaderBlob =
-				SShaderCache::CompileShader(ShaderClass::Vertex, shader, descriptor, IsDiskCacheActive(), dependencyTracker.get(), a_taskGeneration)) {
+				SShaderCache::CompileShader(ShaderClass::Vertex, shader, descriptor, IsDiskCacheActive(), dependencyTracker.get(), a_taskGeneration, &compiledKey)) {
 			// Skip D3D resource creation for an invalidated task; it would only be
 			// discarded by the locked recheck below anyway.
 			if (IsTaskStale(a_taskGeneration, shader.shaderType.get())) {
@@ -4987,6 +5029,10 @@ namespace SIE
 					newShader->shader->Release();
 					return nullptr;
 				}
+				if (IsStaleCompile(ShaderClass::Vertex, shader, descriptor, generation, compiledKey)) {
+					newShader->shader->Release();
+					return nullptr;
+				}
 				shaderMapEpoch.fetch_add(1, std::memory_order_release);
 				auto& entry = vertexShaders[static_cast<size_t>(shader.shaderType.get())][descriptor];
 				if (entry && entry->shader)
@@ -5001,8 +5047,10 @@ namespace SIE
 	RE::BSGraphics::PixelShader* ShaderCache::MakeAndAddPixelShader(const RE::BSShader& shader,
 		uint32_t descriptor, std::optional<uint64_t> a_taskGeneration)
 	{
+		const auto generation = compilationSet.LiveGeneration(shader.shaderType.get());
+		std::string compiledKey;
 		if (const auto shaderBlob =
-				SShaderCache::CompileShader(ShaderClass::Pixel, shader, descriptor, IsDiskCacheActive(), dependencyTracker.get(), a_taskGeneration)) {
+				SShaderCache::CompileShader(ShaderClass::Pixel, shader, descriptor, IsDiskCacheActive(), dependencyTracker.get(), a_taskGeneration, &compiledKey)) {
 			// Skip D3D resource creation for an invalidated task; it would only be
 			// discarded by the locked recheck below anyway.
 			if (IsTaskStale(a_taskGeneration, shader.shaderType.get())) {
@@ -5034,6 +5082,10 @@ namespace SIE
 					newShader->shader->Release();
 					return nullptr;
 				}
+				if (IsStaleCompile(ShaderClass::Pixel, shader, descriptor, generation, compiledKey)) {
+					newShader->shader->Release();
+					return nullptr;
+				}
 				shaderMapEpoch.fetch_add(1, std::memory_order_release);
 				auto& entry = pixelShaders[static_cast<size_t>(shader.shaderType.get())][descriptor];
 				if (entry && entry->shader)
@@ -5048,8 +5100,10 @@ namespace SIE
 	RE::BSGraphics::ComputeShader* ShaderCache::MakeAndAddComputeShader(const RE::BSShader& shader,
 		uint32_t descriptor, std::optional<uint64_t> a_taskGeneration)
 	{
+		const auto generation = compilationSet.LiveGeneration(shader.shaderType.get());
+		std::string compiledKey;
 		if (const auto shaderBlob =
-				SShaderCache::CompileShader(ShaderClass::Compute, shader, descriptor, IsDiskCacheActive(), dependencyTracker.get(), a_taskGeneration)) {
+				SShaderCache::CompileShader(ShaderClass::Compute, shader, descriptor, IsDiskCacheActive(), dependencyTracker.get(), a_taskGeneration, &compiledKey)) {
 			// Skip D3D resource creation for an invalidated task; it would only be
 			// discarded by the locked recheck below anyway.
 			if (IsTaskStale(a_taskGeneration, shader.shaderType.get())) {
@@ -5078,6 +5132,10 @@ namespace SIE
 					logger::debug("Discarding stale-generation compute shader {}::{:X} (task gen {}, current {})",
 						magic_enum::enum_name(shader.shaderType.get()), descriptor, *a_taskGeneration,
 						compilationSet.LiveGeneration(shader.shaderType.get()));
+					newShader->shader->Release();
+					return nullptr;
+				}
+				if (IsStaleCompile(ShaderClass::Compute, shader, descriptor, generation, compiledKey)) {
 					newShader->shader->Release();
 					return nullptr;
 				}
@@ -6469,7 +6527,8 @@ namespace SIE
 	{
 		fileDone = true;
 		// Skip directories
-		if (std::filesystem::is_directory(filePath)) {
+		std::error_code fsError;
+		if (std::filesystem::is_directory(filePath, fsError) || fsError) {
 			return;
 		}
 		// Extract file components
@@ -6478,11 +6537,10 @@ namespace SIE
 		std::chrono::time_point<std::chrono::system_clock> modifiedTime{};
 		auto shaderType = magic_enum::enum_cast<RE::BSShader::Type>(shaderTypeString, magic_enum::case_insensitive);
 		// Check if the file exists and get its modified time
-		if (std::filesystem::exists(filePath)) {
-			modifiedTime = std::chrono::clock_cast<std::chrono::system_clock>(std::filesystem::last_write_time(filePath));
-		} else {
+		const auto writeTime = std::filesystem::last_write_time(filePath, fsError);
+		if (fsError)
 			return;
-		}
+		modifiedTime = std::chrono::clock_cast<std::chrono::system_clock>(writeTime);
 
 		// Ensure the file is not a directory and is a valid shader file (.hlsl)
 		const std::string lowerExtension = Util::ToLowerAscii(extension);
@@ -6491,7 +6549,7 @@ namespace SIE
 				if (feature->loaded)
 					feature->OnShaderSourceChanged(filePath);
 		}
-		if (!std::filesystem::is_directory(filePath) && lowerExtension == ".hlsl") {
+		if (lowerExtension == ".hlsl") {
 			// Update cache with the modified shader
 			cache->InsertModifiedShaderMap(shaderTypeString, modifiedTime);
 
@@ -6512,7 +6570,7 @@ namespace SIE
 			}
 		}
 		// Handle include file changes (.hlsli) by invalidating dependents
-		else if (!std::filesystem::is_directory(filePath) && lowerExtension == ".hlsli") {
+		else if (lowerExtension == ".hlsli") {
 			// Normalize to absolute canonical path to match how dependencies are tracked
 			std::error_code ec;
 			auto canonicalPath = std::filesystem::weakly_canonical(filePath, ec);
@@ -6548,32 +6606,40 @@ namespace SIE
 				Util::ClearShaderCompileFailures();
 				bool clearCache = false;
 				for (fileAction fAction : queue) {
-					const std::filesystem::path filePath = std::filesystem::path(std::format("{}\\{}", fAction.dir, fAction.filename));
-					bool fileDone = false;
-					switch (fAction.action) {
-					case efsw::Actions::Add:
-						logger::debug("Detected Added path {}", Util::PathToUtf8(filePath));
-						UpdateCache(filePath, cache, clearCache, fileDone);
-						break;
-					case efsw::Actions::Delete:
-						logger::debug("Detected Deleted path {}", Util::PathToUtf8(filePath));
-						break;
-					case efsw::Actions::Modified:
-						if (!std::filesystem::is_directory(filePath)) {
-							logger::debug("Detected Changed path {}", Util::PathToUtf8(filePath));
-						}
-						UpdateCache(filePath, cache, clearCache, fileDone);
-						break;
-					case efsw::Actions::Moved:
-						logger::debug("Detected Moved path {}", Util::PathToUtf8(filePath));
-						if (addsInclude(fAction) || Util::IEndsWith(fAction.filename, ".hlsl"))
+					// This thread has no outer handler, so a path the filesystem or a narrow conversion
+					// rejects must not escape: skip that file and keep watching.
+					try {
+						const std::filesystem::path filePath = std::filesystem::path(std::format("{}\\{}", fAction.dir, fAction.filename));
+						const std::string pathText = Util::PathToUtf8(filePath);
+						bool fileDone = false;
+						switch (fAction.action) {
+						case efsw::Actions::Add:
+							logger::debug("Detected Added path {}", pathText);
 							UpdateCache(filePath, cache, clearCache, fileDone);
-						break;
-					default:
-						logger::error("Filewatcher received invalid action {}", magic_enum::enum_name(fAction.action));
+							break;
+						case efsw::Actions::Delete:
+							logger::debug("Detected Deleted path {}", pathText);
+							break;
+						case efsw::Actions::Modified:
+							{
+								std::error_code fsError;
+								if (!std::filesystem::is_directory(filePath, fsError)) {
+									logger::debug("Detected Changed path {}", pathText);
+								}
+							}
+							UpdateCache(filePath, cache, clearCache, fileDone);
+							break;
+						case efsw::Actions::Moved:
+							logger::debug("Detected Moved path {}", pathText);
+							if (addsInclude(fAction) || Util::IEndsWith(fAction.filename, ".hlsl"))
+								UpdateCache(filePath, cache, clearCache, fileDone);
+							break;
+						default:
+							logger::error("Filewatcher received invalid action {}", magic_enum::enum_name(fAction.action));
+						}
+					} catch (const std::exception& e) {
+						logger::warn("Filewatcher skipped a change in {}: {}", fAction.dir, e.what());
 					}
-					if (fileDone)
-						continue;
 				}
 				if (clearCache) {
 					// DeleteDiskCache() also resets boot-mismatch/rollback UI state that

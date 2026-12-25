@@ -142,7 +142,8 @@ private:
 	std::array<double, 2> mistShapeAnimation = { kMistInitialShapeAngle, 0.0 };
 	uint32_t lastMistAnimationFrame = UINT32_MAX;
 	/** @brief Skips drawing height fog while the world map is open; CPU-side, not part of Settings. */
-	bool disableInWorldMap = false;
+	static constexpr bool kDefaultDisableInWorldMap = true;  // Weather fog over map-camera distances hides the map.
+	bool disableInWorldMap = kDefaultDisableInWorldMap;
 
 	struct VolumetricFogCB
 	{

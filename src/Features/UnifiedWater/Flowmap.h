@@ -34,7 +34,7 @@ public:
 	 * @brief Loads a validated replacement before discarding the previous flowmap.
 	 * @param cacheIdentity Load-order and plugin-version hash.
 	 * @param useMips Whether to generate mipmaps for the flowmap texture.
-	 * @return True if the flowmap was successfully regenerated and loaded.
+	 * @return True if the replacement is live; it persists across launches only when UWFlowmap.json was saved.
 	 */
 	bool RegenerateAndLoadFlowmap(uint64_t cacheIdentity, bool useMips = true);
 

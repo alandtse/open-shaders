@@ -172,6 +172,7 @@ bool WaterCache::LoadOrGenerateCaches()
 
 bool WaterCache::RegenerateCaches()
 {
+	// A second build would delete the files the running one is writing and race it on the shared progress.
 	if (IsBuildRunning())
 		return false;
 
@@ -345,6 +346,7 @@ bool WaterCache::GenerateCaches()
 			buildProgress.Stop();
 
 			logger::info("[Unified Water] [Cache] Disk caches generated in {} ms  ({} / {} complete - {} failed)", buildProgress.ElapsedMs(), buildProgress.completed.load(), buildProgress.total.load(), buildProgress.failed.load());
+			// A failed build leaves incomplete files; loading them would publish partial caches.
 			if (!HasBuildFailed() && !LoadCaches())
 				async.failed.store(true);
 		} catch (const std::exception& e) {

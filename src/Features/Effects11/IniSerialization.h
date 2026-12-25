@@ -39,16 +39,25 @@ namespace Effects11Util::Ini
 		/** @return The value without its quotes, or null when the key is missing or empty. */
 		const std::string* Find(const std::string& a_section, std::string_view a_key)
 		{
-			const auto [section, added] = sections.try_emplace(a_section);
-			if (added)
-				ReadSection(a_section, section->second);
-			const auto value = section->second.find(Util::ToLowerAscii(Util::TrimAscii(a_key)));
-			return value != section->second.end() && !value->second.empty() ? &value->second : nullptr;
+			const auto* value = Lookup(a_section, a_key);
+			return value && !value->empty() ? value : nullptr;
 		}
+
+		/** @return True when the file has the key, even with an empty value. */
+		bool Contains(const std::string& a_section, std::string_view a_key) { return Lookup(a_section, a_key) != nullptr; }
 
 	private:
 		using Values = std::unordered_map<std::string, std::string>;
 		static constexpr size_t kInitialSectionSize = 32768;
+
+		const std::string* Lookup(const std::string& a_section, std::string_view a_key)
+		{
+			const auto [section, added] = sections.try_emplace(a_section);
+			if (added)
+				ReadSection(a_section, section->second);
+			const auto value = section->second.find(Util::ToLowerAscii(Util::TrimAscii(a_key)));
+			return value != section->second.end() ? &value->second : nullptr;
+		}
 
 		void ReadSection(const std::string& a_section, Values& a_values) const
 		{

@@ -112,8 +112,9 @@ cbuffer PerTechnique : register(b0)
 			float shadowMapVLValue = ShadowmapVLTex.SampleLevel(ShadowmapVLSampler, float3(positionLS.xy, cascadeIndex), 0);
 			noShadow = noShadow & shadowMapVLValue >= positionLS.z - shadowMapThreshold;
 		}
-		[branch] if (noShadow && SharedData::InInterior && SharedData::HasDirectionalShadows)
-			noShadow = WindowShadow::Visibility(cascadeIndex, positionLS, false) != 0;
+		// Interior Sun clips casters sunward of a window pane, so only air past the pane may be lit
+		[branch] if (noShadow && SharedData::InInterior && SharedData::HasDirectionalShadows && WindowShadow::AnyActive())
+			noShadow = WindowShadow::ActiveVisibility(cascadeIndex, positionLS, false) > 0;
 	}
 
 	float3 noiseUv = 0.0125 * (InverseDensityScale * (positionWS.xyz + WindInput[eyeIndex]));

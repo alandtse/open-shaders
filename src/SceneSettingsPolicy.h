@@ -115,6 +115,11 @@ namespace SceneSettingsPolicy
 		{ "VanillaFresnel" },
 	};
 
+	/// Interior and location scenes may set these; a path missing from the other whitelists applies only while the player is indoors.
+	inline const std::vector<SettingPolicyPath> kInteriorFeatureWhitelist = {
+		{ "SkySync" },
+	};
+
 	inline const std::vector<SettingPolicyPath> kTimeOfDayFeatureWhitelist = {
 		{ "CloudShadows" },
 		{ "ExponentialHeightFog" },
@@ -125,6 +130,7 @@ namespace SceneSettingsPolicy
 		{ "PhysicalSnow" },
 		{ "PostProcessing" },
 		{ "ProceduralAurora" },
+		{ "RealRain" },
 		{ "ScreenSpaceGI" },
 		{ "ScreenSpaceShadows" },
 		{ "Skylighting" },

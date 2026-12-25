@@ -81,6 +81,8 @@ TEST_CASE("Effects11 section reader finds what GetPrivateProfileString finds", "
 			GetPrivateProfileStringA(section, key, "", expected, sizeof(expected), path.string().c_str());
 			const auto* value = reader.Find(section, key);
 			REQUIRE((value ? *value : std::string{}) == expected);
+			GetPrivateProfileStringA(section, key, "missing", expected, sizeof(expected), path.string().c_str());
+			REQUIRE(reader.Contains(section, key) == (std::string_view(expected) != "missing"));
 		}
 	}
 	std::filesystem::remove(path);

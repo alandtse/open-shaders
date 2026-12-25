@@ -21,6 +21,7 @@
 #include "Utils/RenderExtent.h"
 #include "Utils/SettingsControl.h"
 #include "Utils/SettingsPatch.h"
+#include "VanillaBinding.h"
 
 #include "Features/PostProcessing/PostProcessingUI.h"
 #include "Features/Upscaling.h"
@@ -294,25 +295,45 @@ void PostProcessing::LoadSettings(json& o_json)
 void PostProcessing::ProcessSettings(json& o_json)
 {
 	if (o_json.contains("cinematic_camera")) {
-		json cameraSettings;
-		cinematicCamera.SaveSettings(cameraSettings);
-		json merged{ { "cinematic_camera", std::move(cameraSettings) } };
-		Util::Settings::OverlayRecognizedRootSettings(merged, o_json);
-		cinematicCamera.LoadSettings(merged["cinematic_camera"]);
+		try {
+			json cameraSettings;
+			cinematicCamera.SaveSettings(cameraSettings);
+			json merged{ { "cinematic_camera", std::move(cameraSettings) } };
+			Util::Settings::OverlayRecognizedRootSettings(merged, o_json);
+			cinematicCamera.LoadSettings(merged["cinematic_camera"]);
+		} catch (const json::exception& e) {
+			logger::warn("Failed to load Post Processing cinematic camera settings: {}", e.what());
+			cinematicCamera.RestoreDefaultSettings();
+		}
 	}
 
 	logger::debug("Loading post processing settings...");
 
 	for (auto& feat : pipeline) {
 		if (feat && o_json.contains(feat->GetType())) {
-			json featureSettings;
-			feat->SaveSettings(featureSettings);
-			json merged{ { "enabled", feat->enabled }, { "settings", std::move(featureSettings) } };
-			Util::Settings::OverlayRecognizedRootSettings(merged, o_json[feat->GetType()]);
-			if (!feat->IsAutoEnabled())
-				feat->enabled = merged["enabled"].get<bool>();
-			feat->LoadSettings(merged["settings"]);
+			try {
+				json featureSettings;
+				feat->SaveSettings(featureSettings);
+				json merged{ { "enabled", feat->enabled }, { "settings", std::move(featureSettings) } };
+				Util::Settings::OverlayRecognizedRootSettings(merged, o_json[feat->GetType()]);
+				if (!feat->IsAutoEnabled())
+					feat->enabled = merged["enabled"].get<bool>();
+				feat->LoadSettings(merged["settings"]);
+			} catch (const json::exception& e) {
+				logger::warn("Failed to load Post Processing settings for {}: {}", feat->GetType(), e.what());
+				feat->RestoreDefaultSettings();
+			}
 		}
+	}
+}
+
+void PostProcessing::CollectPresetFiles(const json& a_settings, std::map<std::string, std::filesystem::path>& a_files) const
+{
+	for (const auto& pipe : pipeline) {
+		if (!pipe)
+			continue;
+		if (auto section = a_settings.find(pipe->GetType()); section != a_settings.end() && section->contains("settings"))
+			pipe->CollectPresetFiles((*section)["settings"], a_files);
 	}
 }
 
@@ -743,6 +764,10 @@ void PostProcessing::ReleaseIdleColorTargets()
 
 bool PostProcessing::BeginLinearProcessing(PostProcessFeature::TextureInfo& texture, bool scene)
 {
+	// Pipeline shaders decode PreExposure from b5. PS b4 stays free for Composite's own buffer, and binding
+	// before the RasterPass below makes its restore of PS b0-b5 keep SharedData.
+	VanillaBinding::BindSharedConstantBuffers(VanillaBinding::SharedBuffers::DataOnly);
+
 	const auto& ll = globals::features::linearLighting;
 	const bool linear = ll.IsLinearLightingActive();
 	if (scene && linear)
@@ -1120,6 +1145,13 @@ void PostProcessing::Prepass()
 	if (auto* grading = GetPipelineFeature<ColorGrading>(FeaturePipelineIndex::ColorGrading); grading && grading->recompileFlag)
 		grading->ReloadActiveShaders();
 	ReleaseIdleColorTargets();
+	for (size_t i = 0; i < pipeline.size(); ++i) {
+		if (pipeline[i] && !pipeline[i]->IsActive())
+			pipeline[i]->ReleaseIdleResources();
+		// Draw resets the idle count, so the instances for the other output size only age while unused.
+		if (const auto& other = alternatePipeline.effects[i]; other && other != pipeline[i])
+			other->ReleaseIdleResources();
+	}
 
 	// globals::game::imageSpaceManager isn't cached until OnDataLoaded(); skip
 	// the update rather than crash if Prepass() runs before that.

@@ -222,6 +222,8 @@ public:
 	void UpdateShadowDemand();
 
 	std::uint32_t lightCount = 0;
+	/** @brief Scene lights at the start of the lights buffer, in its order; later entries have no NiLight. Valid within the frame. */
+	std::vector<RE::NiLight*> sceneLights;
 	float lightsNear = 1;
 	float lightsFar = 16384;
 
