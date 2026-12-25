@@ -126,6 +126,7 @@ namespace ScreenSpacePhysicalParticles
 
 	void WindField::ClearShaderCache()
 	{
+		shaders.Cancel();
 		solver = nullptr;
 		localProjectionShader = nullptr;
 	}
@@ -255,19 +256,14 @@ namespace ScreenSpacePhysicalParticles
 
 	bool WindField::EnsureShaders()
 	{
-		const auto compileUpdate = [](winrt::com_ptr<ID3D11ComputeShader>& shader, const char* entry) {
-			std::vector<std::pair<const char*, const char*>> defines;
+		shaders.Update([this](Util::AsyncShaderSet& a_set) {
+			Util::AsyncShaderSet::Defines solverDefines;
 			if (UsesCoreWind())
-				defines.emplace_back("SSPP_CORE_WIND", "");
-			if (!shader)
-				shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-					L"Data/Shaders/ScreenSpacePhysicalParticles/Fields/WindFieldUpdateCS.hlsl", defines, "cs_5_0", entry)));
-			return bool(shader);
-		};
-		if (!localProjectionShader)
-			localProjectionShader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-				L"Data/Shaders/ScreenSpacePhysicalParticles/Fields/WindFieldLocalPressureCS.hlsl", {}, "cs_5_0", "PolynomialMain")));
-		return localProjectionShader && compileUpdate(solver, "Main");
+				solverDefines.emplace_back("SSPP_CORE_WIND", "");
+			a_set.Add<ID3D11ComputeShader>(solver, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Fields\\WindFieldUpdateCS.hlsl", std::move(solverDefines), "Main");
+			a_set.Add<ID3D11ComputeShader>(localProjectionShader, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Fields\\WindFieldLocalPressureCS.hlsl", {}, "PolynomialMain");
+		});
+		return localProjectionShader && solver;
 	}
 
 	bool WindField::GatherSources(std::array<Source, kMaximumSources>& a_sources,

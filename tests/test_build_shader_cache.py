@@ -13,6 +13,9 @@ ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location("build_shader_cache", ROOT / "tools/build-shader-cache.py")
 builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
+VALIDATOR_SPEC = importlib.util.spec_from_file_location("runtime_shaders", ROOT / "tools/validate-runtime-shaders.py")
+validator = importlib.util.module_from_spec(VALIDATOR_SPEC)
+VALIDATOR_SPEC.loader.exec_module(validator)
 
 
 class FakeFxc:
@@ -372,6 +375,74 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertFalse(any(path.startswith(("VR/", "ReverseZ/", "VRStereoOptimizations/")) for path in requests))
         depth = [dict(r["defines"]) for r in requests.values() if r["source"] == "TerrainBlending/DepthBlend.hlsl"]
         self.assertEqual({"MERGE" in d for d in depth}, {False, True})
+
+    def test_particle_shaders_are_cached_with_the_defines_the_game_uses(self):
+        lighting = {"IBL", "SKYLIGHTING", "EXP_HEIGHT_FOG", "PHYSICAL_SKY", "VOLUMETRIC_SHADOWS", "TERRAIN_SHADOWS", "CLOUD_SHADOWS"}
+        airborne, ribbon, splat = {"AIRBORNE_PASS"}, {"AIRBORNE_PASS", "RIBBON_PASS"}, {"SPLAT_PASS", "OWNED_SPLAT_STORAGE"}
+        blood, leaves = "PhysicalBlood/PhysicalBloodShared.hlsl", "PhysicalLeaves/PhysicalLeavesShared.hlsl"
+        expected = {
+            (blood, "VSMain"): [lighting | {"EFFECTS11"} | variant for variant in (airborne, splat)],
+            (blood, "RibbonVSMain"): [lighting | {"EFFECTS11"} | ribbon],
+            (blood, "PSMain"): [lighting | {"EFFECTS11"} | variant for variant in (airborne, ribbon, splat)],
+            (leaves, "VSMain"): [set()],
+            (leaves, "PSMain"): [lighting],
+            ("PhysicalSnow/PhysicalSnowShared.hlsl", "PSMain"): [lighting],
+            ("ScreenSpacePhysicalParticles/Core/ParticleEmissionCS.hlsl", "EmitMain"): [{"SSPP_SNOW_TRANSPORT"}],
+        }
+        values = {"SSPP_SNOW_TRANSPORT": "1"}
+        shared = {"WINPC", "DX11", "REVERSE_Z", "VR", "VSHADER", "PSHADER", "COMPUTESHADER"}
+        for runtime in ("SE", "VR"):
+            requests = builder.extra_shader_requests(ROOT, runtime).values()
+            for (source, entry), variants in expected.items():
+                with self.subTest(runtime=runtime, source=source, entry=entry):
+                    found = [{name: value for name, value in r["defines"] if name not in shared}
+                             for r in requests if (r["source"], r.get("entryPoint")) == (source, entry)]
+                    self.assertCountEqual(found, [{name: values.get(name, "") for name in variant} for variant in variants])
+
+    def test_rain_vertex_shaders_are_cached_with_sky_and_fog(self):
+        for runtime in ("SE", "VR"):
+            requests = builder.extra_shader_requests(ROOT, runtime).values()
+            for source in ("Curtains", "DropSkyLight", "Layers"):
+                with self.subTest(runtime=runtime, source=source):
+                    self.assertTrue(any(r["source"] == f"RealRain/{source}.hlsl" and r["profile"] == "vs_5_0" and
+                                        {"PHYSICAL_SKY", "EXP_HEIGHT_FOG"} <= set(dict(r["defines"])) for r in requests))
+
+    def test_define_lists_built_at_run_time_are_declared(self):
+        # The sweep cannot read these lists: undeclared, it caches a variant the game never asks for.
+        config = json.loads((ROOT / ".github/configs/runtime-shader-variants.json").read_text(encoding="utf-8"))
+        with patch.object(builder, "add_runtime_programs"):
+            declared = {(r["source"], r["profile"], r["entryPoint"]) for runtime in ("SE", "VR")
+                        for r in builder.extra_shader_requests(ROOT, runtime).values() if r["kind"] == "standalone"}
+        declared |= {(shader, variant.get("profile") or validator.suffix_profile(shader), variant.get("entry", "main"))
+                     for shader, variants in config["variants"].items() for variant in variants}
+        missing = {job for job in validator.runtime_define_jobs(ROOT) - declared if job[0] not in config["skip"]}
+        self.assertEqual(missing, set(), "add their release defines to default_standalone_requests in tools/build-shader-cache.py")
+
+    def test_queued_shaders_are_read_from_the_source(self):
+        self.write_extra_capture([])
+        source = self.root / "src/Features/Example.inl"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        path = 'L"Data\\\\Shaders\\\\Example\\\\{}.hlsl"'
+        source.write_text("\n".join((
+            f'set.Add<ID3D11GeometryShader>(slot->second, {path.format("Shape")}, {{ {{ "GSHADER", "1" }}, {{ "EXTRA", "" }} }}, "Main");',
+            f'set->Add<ID3D11ComputeShader>(blurCS, {path.format("BlurCS")});',
+            f'constexpr auto litPath = {path.format("Lit")};',
+            'set.Add<ID3D11PixelShader>(litPS, litPath, std::move(defines), "PSMain");')), encoding="utf-8")
+        calls, _ = validator.collect_calls(self.root)
+        self.assertEqual(calls, {
+            ("Example/Shape.hlsl", "gs_5_0", "Main"): {("GSHADER=1", "EXTRA")},
+            ("Example/BlurCS.hlsl", "cs_5_0", "main"): {()},
+            ("Example/Lit.hlsl", "ps_5_0", "PSMain"): {()}})
+        self.assertEqual(validator.runtime_define_jobs(self.root), {("Example/Lit.hlsl", "ps_5_0", "PSMain")})
+        source.write_text(f'set.Add<ID3D11PixelShader>(shader, {path.format("Lit")}, {{ {{ "SIZE", size }} }}, "PSMain");', encoding="utf-8")
+        self.assertEqual(validator.runtime_define_jobs(self.root), {("Example/Lit.hlsl", "ps_5_0", "PSMain")})
+        for call in ("set.Add<ID3D11PixelShader>(shader, path);",
+                     f'set.Add<ID3D11PixelShader>(shader, {path.format("Lit")}, {{}}, entry);',
+                     f'set.Add<ID3D11PixelShader>(shader, {path.format("Lit")}, wet ? a : b, "PSMain");',
+                     r'set.Add<ID3D11PixelShader>(shader, LR"(Data\Shaders\Example\Lit.hlsl)");'):
+            with self.subTest(call=call), self.assertRaisesRegex(ValueError, "literal or constexpr"):
+                source.write_text(call, encoding="utf-8")
+                validator.collect_calls(self.root)
 
     def test_vr_startup_and_paraboloid_shaders_survive_packaging(self):
         requests = builder.extra_shader_requests(ROOT, "VR")

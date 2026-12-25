@@ -1,4 +1,5 @@
 #include "GpuPass.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/MathUtils.h"
 #include "Features/ElevatedSnowSources.h"
 #include "Features/SnowDeformation.h"

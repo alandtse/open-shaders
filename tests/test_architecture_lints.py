@@ -23,6 +23,80 @@ class ArchitectureLintTests(unittest.TestCase):
                 found[path.relative_to(ROOT).as_posix()] = count
         self.assertEqual(found, allowed)
 
+    # Util::CompileShader, LazyShader and D3DCompile stop the game while they compile. Only lower these counts.
+    BLOCKING_COMPILES = {
+        "src/Deferred.h": 2,
+        "src/Features/DynamicCubemaps.h": 9,
+        "src/Features/Effects11/EffectManager.cpp": 7,
+        "src/Features/Effects11/Effects/ENBAdaptation.cpp": 1,
+        "src/Features/Effects11/Effects/Effect.cpp": 2,
+        "src/Features/Effects11/TextureManager.cpp": 2,
+        "src/Features/Effects11.cpp": 5,
+        "src/Features/ExponentialHeightFog.h": 10,
+        "src/Features/ExtendedMaterials/HeightPyramidCache.cpp": 1,
+        "src/Features/ExtendedMaterials/TerrainVT.cpp": 1,
+        "src/Features/ExtendedMaterials/TerrainVTBake.cpp": 2,
+        "src/Features/ExtendedMaterials/TerrainVTCompress.cpp": 1,
+        "src/Features/GrassCollision.h": 1,
+        "src/Features/GrassOptimizations/GrassMeshLibrary.cpp": 1,
+        "src/Features/GrassOptimizations.h": 1,
+        "src/Features/HDRDisplay.cpp": 2,
+        "src/Features/IBL.h": 1,
+        "src/Features/InteriorSunOpenings.cpp": 7,
+        "src/Features/InteriorSunWindows.cpp": 6,
+        "src/Features/LightLimitFix/ShadowAtlas.cpp": 4,
+        "src/Features/LightLimitFix.h": 4,
+        "src/Features/LinearLighting.cpp": 1,
+        "src/Features/LODShadows.cpp": 3,
+        "src/Features/LODShadows.h": 4,
+        "src/Features/PostProcessing.cpp": 2,
+        "src/Features/ReverseZ.cpp": 3,
+        "src/Features/ScreenshotFeature.cpp": 1,
+        "src/Features/ScreenSpaceGI.cpp": 1,
+        "src/Features/ScreenSpaceShadows.h": 1,
+        "src/Features/Skylighting.cpp": 1,
+        "src/Features/SnowDeformation.cpp": 13,
+        "src/Features/SubsurfaceScattering.h": 5,
+        "src/Features/TerrainBlending.h": 3,
+        "src/Features/TerrainShadows.h": 1,
+        "src/Features/UnderwaterDepthOfField.cpp": 2,
+        "src/Features/Upscaling/FoveatedRender/Core.cpp": 3,
+        "src/Features/Upscaling/FoveatedRender/Core.h": 1,
+        "src/Features/Upscaling/NeuralRendering.cpp": 4,
+        "src/Features/Upscaling/PerfMode/Core.cpp": 3,
+        "src/Features/Upscaling/RainLayer.h": 1,
+        "src/Features/Upscaling/RCAS/RCAS.cpp": 1,
+        "src/Features/Upscaling.h": 7,
+        "src/Features/VolumetricShadows.h": 4,
+        "src/Features/VR/DynamicNearClip.cpp": 1,
+        "src/Features/VR/StereoBlend.cpp": 4,
+        "src/Features/VRStereoOptimizations.cpp": 9,
+        "src/Features/Wind/Grass/GrassWindState.h": 1,
+        "src/Features/Wind/Trees/TreeWindState.h": 2,
+        "src/HiZPyramid.cpp": 2,
+        "src/Menu/BackgroundBlur.cpp": 1,
+        "src/ShaderCache.cpp": 6,
+        "src/ShaderCache.h": 1,
+        "src/ShaderTools/ShaderCompiler.cpp": 1,
+        "src/TruePBR.cpp": 1,
+        "src/Utils/D3D.cpp": 4,
+        "src/Utils/D3D.h": 2,
+        "src/Utils/LazyShader.h": 2,
+        "src/Utils/TexturePreview.cpp": 1,
+    }
+
+    def test_new_shaders_compile_on_the_queue(self):
+        blocking = re.compile(r"(?<!SShaderCache::)\b(?:CompileShader(?:Blob)?\s*\(|LazyShader<|(?:CompileStandaloneBlobCached|D3DCompile\w*)\s*\()")
+        found = {}
+        for path in sorted((ROOT / "src").rglob("*")):
+            if path.suffix in {".cpp", ".h", ".inl"}:
+                count = len(blocking.findall(path.read_text(encoding="utf-8", errors="replace")))
+                if count:
+                    found[path.relative_to(ROOT).as_posix()] = count
+        added = {path: count for path, count in found.items() if count > self.BLOCKING_COMPILES.get(path, 0)}
+        self.assertEqual(added, {}, "queue these shaders with Util::AsyncShaderSet: a blocking compile looks like a hung game")
+        self.assertEqual(found, self.BLOCKING_COMPILES, "fewer blocking compiles than listed: lower the counts here")
+
     def test_eye_count_and_width_use_the_shared_helpers(self):
         # Hand-rolled eye math drifts per feature: use Util::EyeCount()/EyeWidth() (Utils/Game.h).
         eyes = r"(?:2u?|2\.0f|0\.5f|k\w*EyeCount)"

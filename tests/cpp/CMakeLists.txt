@@ -120,6 +120,7 @@ add_executable(
     test_featureflipimpact.cpp
     test_devbenchnotices.cpp
     test_shadercacheclear.cpp
+    test_asyncshaderset.cpp
     test_generationclaim.cpp
     test_dx12_runtime_tasks.cpp
     test_dx12_scene_prep.cpp
@@ -202,6 +203,7 @@ add_executable(
     "${CMAKE_SOURCE_DIR}/src/Profiler.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/Skin/Material/Material.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/ActionRegistry.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Utils/AsyncShaderSet.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/Subrect.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/RegionOverlay.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/SphericalHarmonics.cpp"

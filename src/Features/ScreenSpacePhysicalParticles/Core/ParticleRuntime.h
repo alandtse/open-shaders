@@ -4,6 +4,7 @@
 #include "Features/ScreenSpacePhysicalParticles/Core/FeatureActivity.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/IdleTracker.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleTypes.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/StagingReadbackRing.h"
 
 #include <algorithm>
@@ -497,6 +498,8 @@ namespace ScreenSpacePhysicalParticles::Core
 
 		/** @brief True once the core resources and shaders are ready and RunFrame can submit. */
 		[[nodiscard]] bool Ready() const noexcept { return ready; }
+		/** @brief True while the runtime's shaders are still compiling, so not being ready is not a failure yet. */
+		[[nodiscard]] bool ShadersPending() const noexcept { return shaders.Pending(); }
 		/** @brief Slot count of the current pool. */
 		[[nodiscard]] std::uint32_t Capacity() const noexcept { return capacity; }
 		/** @brief Frames submitted since the last resource setup. */
@@ -835,6 +838,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		void CreateIndirectBuffers();
 		void CreateRenderStates();
 		void EnsureShaders();
+		void UpdateShaders();
 		bool ShadersReady() const noexcept;
 		[[nodiscard]] bool CoreResourcesReady() const noexcept;
 		void InitializePool();
@@ -1055,6 +1059,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		Util::StagingReadbackRing<ID3D11Buffer, kReadbackSlots, DiagnosticsReadbackMeta> diagnosticsReadback;
 		DiagnosticsSnapshot diagnostics{};
 
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11ComputeShader> resetCountersCS;
 		winrt::com_ptr<ID3D11ComputeShader> resetDynamicCountersCS;
 		winrt::com_ptr<ID3D11ComputeShader> buildSimulationArgsCS;

@@ -571,13 +571,16 @@ void PhysicalBlood::PrepareFrame()
 
 	InitializeWaterFieldCenter();
 	EnsureShaders();
+	if (!sharedRegistrationReady)
+		RegisterSharedRuntime();
 	const bool runtimeReady = sharedRegistrationReady && SharedRendererReady(false) &&
 	                          SharedRendererReady(true) && SharedTerminalEventConsumerReady() &&
 	                          waterAdvectCS && waterFieldCB && waterMixedSourceUAV &&
 	                          waterCoherentSourceUAV && waterActivityUAV;
 	sharedEmissionReady.store(runtimeReady, std::memory_order_release);
 	if (!runtimeReady) {
-		if (!shaderFailureLogged) {
+		const bool compiling = shaders.Pending() || ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().ShadersPending();
+		if (!shaderFailureLogged && !compiling) {
 			logger::critical(
 				"[Physical Blood] Shared runtime unavailable: registration={} waterAdvectCS={} terminalEventCS={} waterFieldCB={} waterSources={} waterActivity={}",
 				sharedRegistrationReady,
@@ -649,40 +652,22 @@ void PhysicalBlood::UpdateWaterPostComposite()
 
 void PhysicalBlood::EnsureShaders()
 {
-	const bool trailShaderSettled = !settings.weaponTrailsEnabled || trailNewbornCS ||
-	                                trailShaderCompileFailed;
-	if (ownedSplatDrawArgsCS && sharedTerminalEventCS && sharedAirborneVS &&
-		sharedAirbornePS && ribbonVS && ribbonPS && sharedSplatVS && sharedSplatPS && waterAdvectCS && waterCompactAdvectCS && waterPlanCS && waterDeathPaintCS &&
-		trailShaderSettled)
-		return;
-	EnsureSharedShaders();
-	if (settings.weaponTrailsEnabled && !trailShaderCompileFailed) {
-		try {
-			EnsureTrailShaders();
-			trailShaderCompileFailed = false;
-			RefreshWeaponTrailActivationGate();
-		} catch (const std::exception& e) {
-			trailShaderCompileFailed = true;
-			RefreshWeaponTrailActivationGate();
-			ResetWeaponTrails();
-			logger::error(
-				"[Physical Blood] Blood-trail shader compilation failed; restart or request shader reload to retry: {}",
-				e.what());
-		}
-	}
-	if (!waterAdvectCS)
-		waterAdvectCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\PhysicalBlood\\WaterBloodCS.hlsl", {}, "cs_5_0", "AdvectMain")));
-	if (!waterCompactAdvectCS)
-		waterCompactAdvectCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\PhysicalBlood\\WaterBloodCS.hlsl", { { "COMPACT_WATER", "" } }, "cs_5_0", "AdvectMain")));
-	if (!waterPlanCS)
-		waterPlanCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\PhysicalBlood\\WaterBloodCS.hlsl", { { "PLAN_WATER", "" } }, "cs_5_0", "PlanMain")));
-	if (!waterDeathPaintCS)
-		waterDeathPaintCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodWaterDeathCS.hlsl", {}, "cs_5_0", "PaintWaterDeathsMain")));
+	shaders.Update([this](Util::AsyncShaderSet& a_set) {
+		QueueSharedShaders(a_set);
+		a_set.Add<ID3D11ComputeShader>(waterAdvectCS, L"Data\\Shaders\\PhysicalBlood\\WaterBloodCS.hlsl", {}, "AdvectMain");
+		a_set.Add<ID3D11ComputeShader>(waterCompactAdvectCS, L"Data\\Shaders\\PhysicalBlood\\WaterBloodCS.hlsl", { { "COMPACT_WATER", "" } }, "AdvectMain");
+		a_set.Add<ID3D11ComputeShader>(waterPlanCS, L"Data\\Shaders\\PhysicalBlood\\WaterBloodCS.hlsl", { { "PLAN_WATER", "" } }, "PlanMain");
+		a_set.Add<ID3D11ComputeShader>(waterDeathPaintCS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodWaterDeathCS.hlsl", {}, "PaintWaterDeathsMain");
+	});
+	if (settings.weaponTrailsEnabled)
+		EnsureTrailShaders();
 }
 
 void PhysicalBlood::ClearShaderCache()
 {
 	sharedEmissionReady.store(false, std::memory_order_release);
+	shaders.Cancel();
+	trailShaders.Cancel();
 	waterAdvectCS = nullptr;
 	waterCompactAdvectCS = nullptr;
 	waterPlanCS = nullptr;
