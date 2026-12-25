@@ -673,13 +673,13 @@ void PhysicalSnow::EarlyPrepass()
 	SnowTransport::renderer(configured && RendererReady() && !cell->IsInteriorCell());
 	std::optional<RE::NiPoint3> burstOrigin;
 	bool burstRequested = false;
-	{
+	if (configured && RendererReady() && terminalStorage && terminalStorage->IsReady()) {
 		std::lock_guard lock(diagnosticMutex);
 		burstRequested = diagnosticBurst.exchange(false);
 		if (burstRequested)
 			burstOrigin = diagnosticOrigin;
 	}
-	if (burstRequested && configured) {
+	if (burstRequested) {
 		using namespace ScreenSpacePhysicalParticles::Core;
 		BurstRequestGPU request{};
 		const auto position = burstOrigin.value_or(player->GetPosition() + RE::NiPoint3{ 0, 0, player->GetHeight() + kDiagnosticBurstHeightUnits });

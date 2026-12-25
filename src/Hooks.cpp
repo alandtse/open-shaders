@@ -654,6 +654,9 @@ struct IDXGISwapChain_ResizeBuffers
 	static inline REL::Relocation<decltype(thunk)> func;
 };
 
+// Written by the thread that creates the render targets, which in VR is not the one that presents.
+static std::atomic<bool> startupSetupComplete = false;
+
 struct IDXGISwapChain_Present
 {
 	static HRESULT WINAPI thunk(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
@@ -674,6 +677,8 @@ struct IDXGISwapChain_Present
 
 		if (SUCCEEDED(retval) && armStartupMenuBlurSource)
 			globals::state->startupMenuBlurSourceReady = true;
+		if (SUCCEEDED(retval) && startupSetupComplete.load(std::memory_order_acquire))
+			globals::shaderCache->ReportStartupCompiles();
 
 		globals::state->Reset();
 
@@ -846,7 +851,7 @@ struct BSShaderRenderTargets_Create
 		if (perfMode.IsHookActive())
 			perfMode.SetupResources();
 
-		globals::shaderCache->ReportStartupCompiles();
+		startupSetupComplete.store(true, std::memory_order_release);
 	}
 	static inline REL::Relocation<decltype(thunk)> func;
 };

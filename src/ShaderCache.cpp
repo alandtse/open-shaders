@@ -4079,12 +4079,12 @@ namespace SIE
 		winrt::com_ptr<ID3DBlob> shaderBlob;
 		winrt::com_ptr<ID3DBlob> shaderErrors;
 		std::optional<Util::ContentHash::Hash128> compileKey;
+		bool compiledFromSource = false;
 		const double compileStart = Util::GetNowSecs();
-		const HRESULT compiled = CompileStandaloneSource(srcPath, key->defines, entryPoint, profile, key->flags, *this, shaderBlob, shaderErrors, compileKey, [] {});
-		{
+		const HRESULT compiled = CompileStandaloneSource(srcPath, key->defines, entryPoint, profile, key->flags, *this, shaderBlob, shaderErrors, compileKey, [&] { compiledFromSource = true; });
+		if (compiledFromSource && !startupCompilesReported) {
 			std::scoped_lock lock(startupCompilesMutex);
-			if (!startupCompilesReported)
-				startupCompiles.push_back({ std::format("{}:{}", srcPathStr, entryPoint), Util::GetNowSecs() - compileStart });
+			startupCompiles.push_back({ std::format("{}:{}", srcPathStr, entryPoint), Util::GetNowSecs() - compileStart });
 		}
 		if (FAILED(compiled)) {
 			logger::warn("Shader compilation failed:\n\n{}", shaderErrors ? std::string_view(static_cast<const char*>(shaderErrors->GetBufferPointer()), shaderErrors->GetBufferSize()) : std::string_view("Unknown error"));
@@ -4107,23 +4107,26 @@ namespace SIE
 
 	void ShaderCache::ReportStartupCompiles()
 	{
-		std::scoped_lock lock(startupCompilesMutex);
-		if (std::exchange(startupCompilesReported, true) || startupCompiles.empty())
+		if (startupCompilesReported.exchange(true))
 			return;
-		std::ranges::sort(startupCompiles, std::ranges::greater{}, &StartupCompile::seconds);
+		const auto compiles = GetStartupCompiles();
+		if (compiles.empty())
+			return;
 		double seconds = 0.0;
 		std::string shaders;
-		for (const auto& compile : startupCompiles) {
+		for (const auto& compile : compiles) {
 			seconds += compile.seconds;
 			shaders += std::format("\n  {:.2f} s {}", compile.seconds, compile.shader);
 		}
-		logger::warn("{} shader compiles outside the queue held up the first frame for {:.1f} s:{}", startupCompiles.size(), seconds, shaders);
+		logger::warn("{} shader compiles outside the queue held up the first frame for {:.1f} s:{}", compiles.size(), seconds, shaders);
 	}
 
 	std::vector<ShaderCache::StartupCompile> ShaderCache::GetStartupCompiles()
 	{
 		std::scoped_lock lock(startupCompilesMutex);
-		return startupCompiles;
+		auto compiles = startupCompiles;
+		std::ranges::sort(compiles, std::ranges::greater{}, &StartupCompile::seconds);
+		return compiles;
 	}
 
 	void ShaderCache::EnqueueComputeShaderCompile(

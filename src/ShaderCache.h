@@ -909,10 +909,10 @@ namespace SIE
 			double seconds;
 		};
 
-		/** @brief Ends start-up tracking and warns about every compile that held up the first frame. */
+		/** @brief Ends start-up tracking and warns about every compile that held up the first frame. Only the first call does anything. */
 		void ReportStartupCompiles();
 
-		/** @brief Returns the compiles that held up the first frame, slowest first once reported. */
+		/** @brief Returns the compiles that held up the first frame, slowest first. */
 		std::vector<StartupCompile> GetStartupCompiles();
 
 		/** @brief Queues a compute shader with the same path, define ownership and cancellation contract as EnqueueStandaloneShaderCompile. */
@@ -1499,7 +1499,7 @@ namespace SIE
 		ankerl::unordered_dense::map<std::string, StandaloneCompilation> standaloneCompilations;
 		std::mutex startupCompilesMutex;
 		std::vector<StartupCompile> startupCompiles;
-		bool startupCompilesReported = false;
+		std::atomic<bool> startupCompilesReported = false;
 		std::vector<std::string> heldMismatchDefines;
 		bool isSkipUnchangedShaders = true;  ///< when true, recompile a disk-cached shader only if its source is newer
 		bool isAsync = true;

@@ -270,6 +270,9 @@ knows about loads from the prebuilt cache instead of compiling:
 - It cannot read defines built at runtime. List the release variants in
   `default_standalone_requests` in `tools/build-shader-cache.py`, or in
   `.github/configs/runtime-shader-variants.json` for a fixed set.
+- Check that list against the C++ code whenever a define changes. Once a shader
+  is listed, only the listed variants are built, and no check notices a missing
+  one: the game then compiles it on first use.
 
 Three checks catch a shader that misses this:
 
