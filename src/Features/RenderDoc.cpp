@@ -96,7 +96,7 @@ void RenderDoc::Load()
 	// Load RenderDoc only from our expected location. Do not fall back to system PATH.
 	std::filesystem::path renderdocPath = GetRenderDocDllPath();
 	if (renderdocPath.empty() || !std::filesystem::exists(renderdocPath)) {
-		logger::debug("[RenderDoc] renderdoc.dll not found at expected path: {}", renderdocPath.string());
+		logger::warn("[RenderDoc] renderdoc.dll not found at expected path: {}", renderdocPath.string());
 		EnableInjectedNvApiPassthrough();
 		return;
 	}
@@ -107,7 +107,7 @@ void RenderDoc::Load()
 
 	renderDocModule = moduleHandle;
 	if (!renderDocModule) {
-		logger::debug("[RenderDoc] Failed to load renderdoc.dll from {}", renderdocPath.string());
+		logger::warn("[RenderDoc] Failed to load renderdoc.dll from {}", renderdocPath.string());
 		return;
 	}
 

@@ -577,7 +577,7 @@ bool ThemeManager::ReloadFont(const Menu& menu, float& cachedFontSize)
 
 			auto fontPaths = GetCJKFontPathCandidates(availableLocale);
 			if (fontPaths.empty()) {
-				logger::warn("[I18n] No supplemental CJK font path candidates for locale display '{}': {}", availableLocale, displayName);
+				logger::debug("[I18n] No supplemental CJK font path candidates for locale display '{}': {}", availableLocale, displayName);
 				continue;
 			}
 
