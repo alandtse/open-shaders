@@ -67,8 +67,10 @@ namespace ScreenSpacePhysicalParticles
 			float4 frame{ 0, 1, 0, 1 };  // left edge, width, top edge and height of its picture in the texture
 			float2 turn{ 1, 0 };         // cosine and sine of the game's clockwise rotation
 			float2 facing{ 1, 0 };       // level direction of the first card
+			float3 velocity{};
+			float padding{};
 		};
-		static_assert(sizeof(Flame) == 64);
+		static_assert(sizeof(Flame) == 80);
 
 		struct System
 		{
@@ -96,7 +98,9 @@ namespace ScreenSpacePhysicalParticles
 			float softDepth{};
 			float nearFadeDistance{};
 			std::uint32_t sceneGammaTarget{};
-			float2 padding{};
+			std::uint32_t additive{};
+			std::uint32_t stretchFlags{};
+			float4 stretch{};  // aspect, aspect at full speed, and the speeds between which it changes
 			float4 fogParameters{}, fogNear{}, fogFar{};
 			float3 emittance{};
 			float lightingInfluence{};
