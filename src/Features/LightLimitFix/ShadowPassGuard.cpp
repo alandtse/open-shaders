@@ -413,6 +413,15 @@ namespace ShadowCasterManager
 	{
 		__try {
 			a_renderer->ClearAllRenderPasses();
+			// ClearAllRenderPasses skips the geometry groups (decals), whose passes would then be drawn after their geometry is freed.
+			for (auto* group : std::span(a_renderer->geometryGroups, &a_renderer->GetAlphaGroup())) {
+				if (!group)
+					continue;
+				if (group->batchRenderer)
+					group->batchRenderer->ClearAllRenderPasses();
+				group->passList = {};
+				group->count = 0;
+			}
 			return true;
 		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
 			logger::warn("[SCM] ClearAllRenderPasses faulted on renderer {}", (void*)a_renderer);
