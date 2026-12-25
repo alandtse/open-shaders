@@ -569,6 +569,8 @@ namespace Util
 	 * @param edgePadding World units the four side planes are pushed outward.
 	 */
 	void ComputeFrustumPlanes(RE::NiFrustumPlanes& out, const RE::NiFrustum& viewFrustum, const RE::NiTransform& transform, float edgePadding = 0.0f);
+	/** @brief The six frustum planes (inward normal, distance) of a view-projection whose positions are camera-relative. Exact per eye in VR. */
+	void ComputeCameraRelativeFrustumPlanes(float (*out)[4], const Matrix& viewProj);
 
 	/** @brief True when a sphere is not fully outside any of the frustum's planes. */
 	[[nodiscard]] bool IsSphereInFrustum(const RE::NiFrustumPlanes& frustum, const RE::NiPoint3& center, float radius);

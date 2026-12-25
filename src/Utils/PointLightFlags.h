@@ -12,7 +12,7 @@ namespace PointLightFlags
 		Simple = (1u << 2),
 		Lightning = (1u << 5),
 		NoWater = (1u << 6),
-		PlayerAttached = (1u << 7),
+		ContactShadow = (1u << 7),  ///< Casts local contact shadows (Screen Space Shadows).
 
 		Initialised = (1u << 8),
 		Disabled = (1u << 9),

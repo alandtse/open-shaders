@@ -20,7 +20,6 @@
 struct LightLimitFix : OverlayFeature
 {
 private:
-	void DrawContactShadowSettings();
 	void DrawLightAttachSettings();
 	void DrawParticleLightSettings();
 	void DrawPlacedLightSettings();
@@ -222,8 +221,26 @@ public:
 	void UpdateShadowDemand();
 
 	std::uint32_t lightCount = 0;
-	/** @brief Scene lights at the start of the lights buffer, in its order; later entries have no NiLight. Valid within the frame. */
-	std::vector<RE::NiLight*> sceneLights;
+	/// Larger lights fill a room rather than burn in one spot. Pillars and walls would cast their contact shadows, which
+	/// come and go as the caster crosses the edge of the screen. A forge has 512.
+	static constexpr float CONTACT_MAX_LIGHT_RADIUS = 768.0f;
+	struct ContactLight
+	{
+		float3 position;  ///< Relative to eyePositionCached[0]; the rest position of a flickering light
+		float radius;     ///< At rest, without flicker
+		float intensity;  ///< At rest, without flicker
+	};
+	struct AverageFade
+	{
+		float fade;
+		bool seen;  ///< This frame
+	};
+	eastl::hash_map<const RE::NiLight*, AverageFade> contactLightFades;
+	std::vector<ContactLight> contactLights;  ///< This frame's lights flagged LightFlags::ContactShadow.
+	/** @brief Factor from a light's current brightness to its average over the last seconds, which evens out flicker. Call once per frame and light. */
+	float GetFlickerRestScale(const RE::NiLight* a_niLight, float a_fade);
+	/** @brief Flags a light that casts local contact shadows and adds it to contactLights. */
+	void AddContactLight(LightData& a_light, RE::BSLight* a_bsLight, RE::NiLight* a_niLight);
 	float lightsNear = 1;
 	float lightsFar = 16384;
 
@@ -347,22 +364,6 @@ public:
 
 	struct Settings : ParticleLighting::Settings, Util::PlacedLightSettings
 	{
-		bool EnableContactShadows = false;
-		// Max raymarch steps at zero depth; linearly ramps to 0 at MaxDistance.
-		uint ContactShadowMaxSteps = 4;
-		// View-space depth at which contact shadows fade fully off.
-		float ContactShadowMaxDistance = 1024.0f;
-		// Ray length toward each light in view-space units; grows with depth so the shadow
-		// keeps its screen-space size.
-		float ContactShadowLength = 8.0f;
-		// Assumed view-space thickness of a surface; a ray passing further behind one goes
-		// around it.
-		float ContactShadowDepthThickness = 16.0f;
-		// Skip contact shadows for CLUSTERED lights whose normalized distance falloff
-		// (1 - (lightDist/radius)^2) at the pixel is below this threshold. Strict
-		// lights always raymarch. 0 = never skip; 1 = always skip.
-		float ContactShadowMinIntensity = 0.25f;
-
 		/// Show the shadow caster overlay (suppression / debug-override table)
 		/// independently of the visualization mode and suppression state.
 		/// Without this, the overlay only appeared when a light was suppressed
@@ -372,8 +373,6 @@ public:
 
 		// Shadow caster scheduling (ShadowCasterManager)
 		ShadowCasterManager::Settings ShadowSettings;
-
-		bool EnableParticleContactShadows = false;
 
 		/// Hair takes the directional shadow the deferred pass computed instead of the engine's cheaper forward lookup, so it is lit by the sun like the rest of the scene.
 		bool SunLitHair = true;
