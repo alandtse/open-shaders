@@ -104,6 +104,7 @@ add_executable(
     test_interior_sun_intensity.cpp
     test_litcap.cpp
     test_passchainguard.cpp
+    test_shadowdrawgate.cpp
     test_hdr_png_metadata.cpp
     test_cacheinvalidation.cpp
     test_compilededupe.cpp
