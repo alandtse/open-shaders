@@ -1,5 +1,7 @@
 #pragma once
 
+#include "IniSerialization.h"
+
 #include <optional>
 #include <shared_mutex>
 #include <string_view>
@@ -290,7 +292,7 @@ private:
 	/** @brief Blends the periods by time-of-day weight; hdrWeighting also scales each weight by the period colour's luminance. */
 	float3 ComputeColorTimeOfDayInterpolation(const ColorTimeOfDayValue& value, bool hdrWeighting) const;
 	/** @return Bitmask of the periods the file set under any of its keys; scalars set every bit. */
-	uint8_t LoadSettingFromFile(const std::string& filePath, const std::string& section, const std::string& key, Setting& setting);
+	uint8_t LoadSettingFromFile(Effects11Util::Ini::SectionReader& file, const std::string& section, const std::string& key, Setting& setting);
 	/** @brief Writes the setting; time-of-day types write only the periods in periodMask. @return False when a value write failed. */
 	bool SaveSettingToFile(const std::string& filePath, const std::string& section, const std::string& key, const Setting& setting, uint8_t periodMask = AllPeriodsMask);
 };

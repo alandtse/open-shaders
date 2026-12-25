@@ -162,7 +162,7 @@ namespace DX12Native
 			for (const auto& retained : slots)
 				if (retained)
 					tracked += retained->allocationBytes;
-			const auto budget = VideoMemoryBudget{}.Query(native, tracked).effectiveBytes;
+			const auto budget = VideoMemoryBudget::Query(native, tracked).effectiveBytes;
 			if (!allocation || allocation > budget || tracked > budget - allocation) {
 				budgetDenied.fetch_add(1, std::memory_order_relaxed);
 				return {};

@@ -3,6 +3,7 @@
 #include "Features/DX12/AccelerationBatchPolicy.h"
 #include "Features/DX12/AdaptiveWorkloadBudget.h"
 #include "Features/DX12/AlphaBakePolicy.h"
+#include "Features/DX12/CharacterCaptureOrder.h"
 #include "Features/DX12/CharacterTopologyPolicy.h"
 #include "Features/DX12/DX12ControlMode.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
@@ -12,6 +13,7 @@
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
+#include "Features/DX12/ShadowSlotPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
 #include "Features/DX12/TilePreparationPolicy.h"
 #include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
@@ -79,6 +81,14 @@ TEST_CASE("Whole interiors use enumeration and memory rather than spatial or lig
 	CHECK(ConsolidationHeadroomImproved(110, 100));
 	CHECK(ConsolidationHeadroomImproved(1, 0));
 	CHECK_FALSE(ConsolidationHeadroomImproved(0, 0));
+	ConsolidationHeadroom unblocked, blocked{ true };
+	CHECK(unblocked.Allows(0));
+	CHECK_FALSE(blocked.Allows(300));
+	CHECK_FALSE(blocked.Allows(329));
+	CHECK(blocked.Allows(330));
+	CHECK(ConsolidationRetryDelayMs(1) == 2000);
+	CHECK(ConsolidationRetryDelayMs(3) == 8000);
+	CHECK(ConsolidationRetryDelayMs(100) == 64000);
 }
 
 TEST_CASE("Runtime geometry uses the pool while queue backpressure scales with capacity", "[dx12][runtime-task]")
@@ -348,6 +358,24 @@ TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")
 	CHECK(ShadowVisibilityCapacity(32u) == 2u);
 	CHECK(ShadowVisibilityCapacity(33u) == 3u);
 	CHECK(ShadowVisibilityCapacity(kMaxLightVisibilitySlots) == kMaxLightVisibilitySlots / kSurfaceLightsPerWord);
+
+	CHECK(ShadowVisibilityTarget(40u) == 3u);
+	CHECK(ShadowVisibilityTarget(41u) == 4u);
+	CHECK_FALSE(ShadowVisibilitySuits(3u, 41u));
+	CHECK(ShadowVisibilitySuits(4u, 41u));
+	CHECK(ShadowVisibilitySuits(5u, 10u));
+	CHECK_FALSE(ShadowVisibilitySuits(6u, 10u));
+	CHECK(ShadowVisibilitySuits(6u, 10u, true));
+	CHECK_FALSE(ShadowVisibilitySuits(1u, 33u, true));
+	CHECK_FALSE(ShadowVisibilityOversized(5u, 10u));
+	CHECK(ShadowVisibilityOversized(6u, 10u));
+	CHECK_FALSE(ShadowVisibilityOversized(2u, 33u));
+	for (uint32_t count = 1; count <= kMaxLightVisibilitySlots; ++count) {
+		INFO("lights " << count);
+		CHECK(ShadowVisibilitySuits(ShadowVisibilityTarget(count), count));
+		CHECK(ShadowVisibilityTarget(count) >= ShadowVisibilityCapacity(count));
+		CHECK_FALSE(ShadowVisibilityOversized(ShadowVisibilityTarget(count), count));
+	}
 }
 
 namespace
@@ -472,6 +500,8 @@ TEST_CASE("Native room admission is retried when the engine attaches a room", "[
 	CHECK_FALSE(AwaitingRoom(true, false, true, true, true));
 	CHECK_FALSE(AwaitingRoom(true, true, false, true, false));
 	CHECK_FALSE(AwaitingRoom(false, false, false, false, false));
+	CHECK_FALSE(AwaitingRoom(false, false, true, false, false));
+	CHECK_FALSE(AwaitingRoom(false, false, false, true, false));
 }
 
 TEST_CASE("A placed light the engine leaves dark stays dark", "[dx12][native-llf]")
@@ -1026,6 +1056,40 @@ TEST_CASE("Alpha baking keeps uniform coverage and isolates mixed coverage", "[d
 	CHECK(TaskLaneLimit(TaskLane::SceneDecode, 16u) == 16u);
 }
 
+TEST_CASE("A refreshed tile keeps its baked shapes until they are baked again", "[dx12][alpha]")
+{
+	struct Input
+	{
+		uint64_t identity;
+		int source, transform;
+	};
+	struct Baked
+	{
+		uint64_t identity;
+		int source, transform;
+		bool alphaBaked;
+	};
+	using Shapes = std::vector<std::shared_ptr<const Baked>>;
+	const auto make = [](uint64_t id, int source, int transform, bool baked) {
+		return std::make_shared<const Baked>(Baked{ id, source, transform, baked });
+	};
+	const auto same = make(1, 10, 20, true), moved = make(2, 10, 20, true), gone = make(3, 10, 20, true);
+	const auto opaque = make(4, 10, 20, false), switched = make(5, 10, 20, true), fresh = make(6, 10, 20, false);
+	const std::vector<Input> inputs{ { 1, 10, 20 }, { 2, 10, 21 }, { 4, 10, 20 }, { 5, 11, 20 }, { 7, 10, 20 } };
+	Shapes shapes{ fresh };
+	CHECK(DX12::CarryBakedShapes(shapes, Shapes{ nullptr, same, moved, gone, opaque, switched }, inputs) == 1);
+	CHECK(shapes == Shapes{ fresh, same });
+
+	const auto rebaked = make(7, 10, 20, true);
+	CHECK(DX12::ReplaceBakedShapes(shapes, Shapes{ rebaked }, std::span{ inputs }.last(1)) == 0);
+	CHECK(shapes == Shapes{ fresh, same, rebaked });
+	const auto again = make(1, 10, 20, true);
+	CHECK(DX12::ReplaceBakedShapes(shapes, Shapes{ again }, std::span{ inputs }.first(4)) == 1);
+	CHECK(shapes == Shapes{ fresh, rebaked, again });
+	CHECK(DX12::ReplaceBakedShapes(shapes, {}, std::span{ inputs }.first(1)) == 1);
+	CHECK(shapes == Shapes{ fresh, rebaked });
+}
+
 TEST_CASE("Alpha baking decodes no more texture than it resolves", "[dx12][resources]")
 {
 	using DX12::AlphaBakeMip;
@@ -1035,6 +1099,30 @@ TEST_CASE("Alpha baking decodes no more texture than it resolves", "[dx12][resou
 	CHECK(AlphaBakeMip(256, 4096, 13) == 2);
 	CHECK(AlphaBakeMip(4096, 4096, 1) == 0);
 	CHECK(AlphaBakeMip(4096, 4096, 2) == 1);
+}
+
+TEST_CASE("Characters are captured from the nearest one on", "[dx12][runtime-task]")
+{
+	struct Entry
+	{
+		int id;
+		float distance;
+	};
+	const auto ids = [](const std::vector<Entry>& entries) {
+		std::vector<int> result;
+		for (const auto& entry : entries)
+			result.push_back(entry.id);
+		return result;
+	};
+	std::vector<Entry> entries{ { 1, 900.0f }, { 2, std::numeric_limits<float>::quiet_NaN() }, { 3, 4.0f }, { 4, 25.0f }, { 5, 4.0f } };
+	auto all = entries;
+	DX12Native::KeepNearest(all, 24);
+	CHECK(ids(all) == std::vector{ 3, 5, 4, 1, 2 });
+	DX12Native::KeepNearest(entries, 3);
+	CHECK(ids(entries) == std::vector{ 3, 5, 4 });
+	std::vector<Entry> none;
+	DX12Native::KeepNearest(none, 3);
+	CHECK(none.empty());
 }
 
 TEST_CASE("Native geometry source and ray purpose masks are disjoint", "[dx12][runtime-task]")
@@ -1287,6 +1375,35 @@ TEST_CASE("Time-based workload governor ignores isolated hitches and paces recov
 	controller.Sample(10.0, 60);
 	CHECK(controller.requestedStage == kMaximumWorkloadStage - 1);
 	CHECK(controller.applied > double(controller.requestedStage));
+}
+
+TEST_CASE("Workload governor retries less often when restoring lights overloads the frame again", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	constexpr size_t kLights = 200;
+	FrameRateController controller;
+	const auto switches = [&](double milliseconds) {
+		unsigned count = 0;
+		int direction = 0;
+		for (double elapsed = 0; elapsed < milliseconds;) {
+			const auto before = AppliedLightExclusionCount(controller.applied, kLights);
+			const double frame = 15.0 + 6.0 * double(kLights - before) / double(kLights);
+			controller.Sample(frame, 60);
+			elapsed += frame;
+			const auto after = AppliedLightExclusionCount(controller.applied, kLights);
+			const int change = int(after > before) - int(after < before);
+			count += change && change != direction;
+			direction = change ? change : direction;
+		}
+		return count;
+	};
+	(void)switches(60000.0);
+	CHECK(switches(60000.0) <= 5);
+	CHECK(controller.stage > 0);
+	for (unsigned i = 0; i < 4000; ++i)
+		controller.Sample(10.0, 60);
+	CHECK(controller.stage == 0);
+	CHECK(controller.recoveryWaitMs == FrameRateController::kRecoveryMs);
 }
 
 TEST_CASE("Workload governor recovers on displays just below the target rate", "[dx12][runtime-task]")

@@ -164,6 +164,8 @@ namespace DX12Native
 					slot->diagnosticPending = false;
 			warmup.reset();
 			inputPreparation.reset();
+			slotPreparation.reset();
+			oversizedChecks = 0;
 			staticGuides.reset();
 			ReportSkipped(Outcome::None);
 			initializationFailed = false;
@@ -180,7 +182,9 @@ namespace DX12Native
 		std::shared_ptr<InputPreparation> inputPreparation;
 		std::shared_ptr<SlotPreparation> slotPreparation;
 		std::shared_ptr<InputPreparation> SelectInputs(const GraphicsBackend&, std::shared_ptr<const NativeLLF::Frame>);
-		void FinishSlotPreparation(bool wait);
+		/** @brief Installs a prepared slot if it still serves the given request, and drops it otherwise. */
+		void FinishSlotPreparation(bool wait, uint32_t width, uint32_t height, uint32_t lightCount);
+		bool IsIdle(const std::shared_ptr<ShadowMaskFrame>& slot) const;
 		uint64_t TrackedSlotBytes() const;
 		static std::shared_ptr<ShadowMaskFrame> CreateSlot(const GraphicsBackend&, ID3D12PipelineState*, uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked);
 		std::shared_ptr<Warmup> warmup;
@@ -208,6 +212,7 @@ namespace DX12Native
 		std::shared_ptr<ShadowMaskFrame> current;
 		std::optional<ShadowDiagnosticSnapshot> diagnosticSnapshot;
 		uint64_t nextFence = 0;
+		uint32_t oversizedChecks = 0;
 		uint32_t lastDispatchFrame = UINT32_MAX, dispatchesThisFrame = 0;
 		bool initializationFailed = false;
 		bool failureLogged = false;

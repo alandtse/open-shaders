@@ -123,11 +123,21 @@ namespace Util
 		}
 	}
 
-	bool LoadTextureFromFile(ID3D11Device* device, const char* filename, ID3D11ShaderResourceView** out_srv, ImVec2& out_size, bool alphaMask)
+	unsigned char* LoadImagePixels(const std::filesystem::path& path, int& width, int& height)
+	{
+		FILE* file = nullptr;
+		if (_wfopen_s(&file, path.c_str(), L"rb") != 0)
+			return nullptr;
+		auto* pixels = stbi_load_from_file(file, &width, &height, nullptr, STBI_rgb_alpha);
+		fclose(file);
+		return pixels;
+	}
+
+	bool LoadTextureFromFile(ID3D11Device* device, const std::filesystem::path& path, ID3D11ShaderResourceView** out_srv, ImVec2& out_size, bool alphaMask)
 	{
 		int image_width = 0;
 		int image_height = 0;
-		unsigned char* image_data = stbi_load(filename, &image_width, &image_height, nullptr, 4);
+		unsigned char* image_data = LoadImagePixels(path, image_width, image_height);
 		if (image_data == nullptr) {
 			return false;
 		}
@@ -175,7 +185,8 @@ namespace Util
 		if (!pTexture) {
 			return false;
 		}
-		Util::SetResourceName(pTexture, "IconLoader::%s", filename);
+		const auto name = PathHelpers::ToUtf8(path);
+		Util::SetResourceName(pTexture, "IconLoader::%s", name.c_str());
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
 		srvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -188,7 +199,7 @@ namespace Util
 			pTexture->Release();
 			return false;
 		}
-		Util::SetResourceName(*out_srv, "IconLoader::%s SRV", filename);
+		Util::SetResourceName(*out_srv, "IconLoader::%s SRV", name.c_str());
 
 		// One view per level, so a draw can start from the level nearest its size (see IconLoader::ViewForSize)
 		std::vector<ID3D11ShaderResourceView*> levelViews(levels.size(), nullptr);
@@ -199,7 +210,7 @@ namespace Util
 			if (FAILED(device->CreateShaderResourceView(pTexture, &levelDesc, &levelViews[i])))
 				levelViews[i] = nullptr;
 			else
-				Util::SetResourceName(levelViews[i], "IconLoader::%s Mip %zu SRV", filename, i);
+				Util::SetResourceName(levelViews[i], "IconLoader::%s Mip %zu SRV", name.c_str(), i);
 		}
 		auto* holder = new IconMipViews(std::move(levelViews), image_width, image_height);
 		(*out_srv)->SetPrivateDataInterface(kIconMipViewsGuid, holder);
@@ -331,13 +342,13 @@ namespace Util::IconLoader
 				return;
 			}
 
-			std::filesystem::path themeIconsPath = Util::PathHelpers::GetThemesPath() / selectedTheme;
+			std::filesystem::path themeIconsPath = Util::PathHelpers::GetThemesPath() / Util::PathHelpers::FromUtf8(selectedTheme);
 			if (!std::filesystem::exists(themeIconsPath) || !std::filesystem::is_directory(themeIconsPath)) {
-				logger::debug("LoadThemeSpecificIcons: Theme folder does not exist: {}", themeIconsPath.string());
+				logger::debug("LoadThemeSpecificIcons: Theme folder does not exist: {}", Util::PathHelpers::ToUtf8(themeIconsPath));
 				return;
 			}
 
-			logger::info("LoadThemeSpecificIcons: Checking for custom icons in theme '{}' at path: {}", selectedTheme, themeIconsPath.string());
+			logger::info("LoadThemeSpecificIcons: Checking for custom icons in theme '{}' at path: {}", selectedTheme, Util::PathHelpers::ToUtf8(themeIconsPath));
 
 			ID3D11DeviceContext* context = globals::d3d::context;
 			if (context)
@@ -352,7 +363,7 @@ namespace Util::IconLoader
 
 				std::filesystem::path iconPath = themeIconsPath / std::filesystem::path(iconDef.filename).filename();
 
-				logger::trace("LoadThemeSpecificIcons: Checking for icon: {}", iconPath.string());
+				logger::trace("LoadThemeSpecificIcons: Checking for icon: {}", Util::PathHelpers::ToUtf8(iconPath));
 
 				if (std::filesystem::exists(iconPath)) {
 					if (*iconDef.texture) {
@@ -360,7 +371,7 @@ namespace Util::IconLoader
 						*iconDef.texture = nullptr;
 					}
 
-					if (Util::LoadTextureFromFile(device, iconPath.string().c_str(), iconDef.texture, *iconDef.size, iconDef.alphaMask)) {
+					if (Util::LoadTextureFromFile(device, iconPath, iconDef.texture, *iconDef.size, iconDef.alphaMask)) {
 						logger::debug("LoadThemeSpecificIcons: Loaded custom icon: {}", iconPath.filename().string());
 						iconsOverridden++;
 					}
@@ -411,7 +422,7 @@ namespace Util::IconLoader
 
 		for (const auto& iconDef : iconDefs) {
 			std::string fullPath = basePath + iconDef.filename;
-			if (Util::LoadTextureFromFile(device, fullPath.c_str(), iconDef.texture, *iconDef.size, iconDef.alphaMask)) {
+			if (Util::LoadTextureFromFile(device, fullPath, iconDef.texture, *iconDef.size, iconDef.alphaMask)) {
 				iconsLoaded++;
 				anyIconLoaded = true;
 			} else {
@@ -420,7 +431,7 @@ namespace Util::IconLoader
 				const size_t pos = fallbackPath.find("\\Monochrome");
 				if (pos != std::string::npos) {
 					fallbackPath.erase(pos, 11);  // Remove "\Monochrome"
-					if (Util::LoadTextureFromFile(device, fallbackPath.c_str(), iconDef.texture, *iconDef.size, iconDef.alphaMask)) {
+					if (Util::LoadTextureFromFile(device, fallbackPath, iconDef.texture, *iconDef.size, iconDef.alphaMask)) {
 						iconsLoaded++;
 						anyIconLoaded = true;
 					} else {

@@ -176,6 +176,10 @@ namespace ScreenSpacePhysicalParticles::Core
 		bool countOnly{};
 	};
 
+	/// Where a render class draws. Solid particles belong in kDeferred: they write the G-buffer and depth, so
+	/// lighting, atmosphere and upscaling see them. kPreDecal is for particles resting on a surface: they write
+	/// the G-buffer but must not write depth. kPostComposite draws have no depth and are composited as whatever
+	/// lies behind them; kPostWorld is for translucent particles.
 	enum class ParticleRenderStage
 	{
 		kPreDecal,
@@ -198,7 +202,9 @@ namespace ScreenSpacePhysicalParticles::Core
 		std::uint32_t cullingFlags{ static_cast<std::uint32_t>(RenderCullFlags::kFrustum) };
 		std::string preparationProfilerName;
 		std::string drawProfilerName;
-		ParticleRenderStage stage{ ParticleRenderStage::kPostComposite };
+		ParticleRenderStage stage{ ParticleRenderStage::kDeferred };
+		/// A second draw of the same visible particles; preparation runs only for `stage`.
+		std::optional<ParticleRenderStage> additionalStage;
 	};
 
 	struct ParticleRenderContext
@@ -227,6 +233,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		ID3D11Buffer* stereoConstants{};
 		// Target holds gamma-space color; pass to SSPPColor::ToSceneTarget.
 		bool sceneGammaTarget{};
+		ParticleRenderStage stage{};  // The stage being drawn.
 
 		void DispatchPreparation() const noexcept;
 		void DrawInstancedIndirect() const noexcept;

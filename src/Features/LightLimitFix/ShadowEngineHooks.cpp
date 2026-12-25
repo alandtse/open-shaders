@@ -334,6 +334,14 @@ namespace ShadowCasterManager
 		return !ssn || ssn->GetRuntimeData().portalGraph == nullptr;
 	}
 
+	std::optional<bool> PortalGraphHasRooms(const RE::ShadowSceneNode& node)
+	{
+		// Never block here: ResetScene holds the lock while it waits for the render thread.
+		std::shared_lock lock(s_portalGraphMutex, std::try_to_lock);
+		const auto* graph = lock.owns_lock() ? node.GetRuntimeData().portalGraph : nullptr;
+		return graph ? std::optional{ !graph->rooms.empty() } : std::nullopt;
+	}
+
 	bool GetSunBool2()
 	{
 		return RE::BSShaderManager::IsSunShadowCasterCalculationDisabled();
@@ -840,11 +848,9 @@ namespace ShadowCasterManager
 
 	// The engine's queued removal searches the list IsShadowLight picks, so a light still in
 	// s_normalConvert is never found in activeShadowLights and stays there.
-	static void ForgetConvertedLight(RE::ShadowSceneNode* ssn, RE::BSLight* a_light)
+	static void ForgetConvertedLight(RE::BSLight* a_light)
 	{
-		if (ssn != GetShadowSceneNode())
-			return;
-		auto* light = a_light ? a_light->light.get() : nullptr;
+		auto* light = a_light->light.get();
 		bool converted = false;
 		if (light) {
 			std::unique_lock lock(s_normalConvertMutex);
@@ -880,7 +886,12 @@ namespace ShadowCasterManager
 	{
 		static void thunk(RE::ShadowSceneNode* a_ssn, const RE::NiPointer<RE::BSLight>& a_light)
 		{
-			ForgetConvertedLight(a_ssn, a_light.get());
+			if (!a_light || a_ssn != GetShadowSceneNode())
+				return func(a_ssn, a_light);
+
+			// Keep conversion out until the engine has queued the removal.
+			RE::BSSpinLockGuard guard(a_ssn->GetRuntimeData().lightQueueLock);
+			ForgetConvertedLight(a_light.get());
 			func(a_ssn, a_light);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;

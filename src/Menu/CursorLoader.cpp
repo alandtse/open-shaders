@@ -49,8 +49,8 @@ namespace Util::CursorLoader
 
 		HCURSOR LoadNativeCursor(const std::filesystem::path& path, const ImVec2& hotspot)
 		{
-			int width = 0, height = 0, channels = 0;
-			auto* pixels = stbi_load(path.string().c_str(), &width, &height, &channels, STBI_rgb_alpha);
+			int width = 0, height = 0;
+			auto* pixels = LoadImagePixels(path, width, height);
 			if (!pixels)
 				return nullptr;
 			const SKSE::stl::scope_exit freePixels([pixels] { stbi_image_free(pixels); });
@@ -120,12 +120,12 @@ namespace Util::CursorLoader
 			}
 			const auto& preset = menu.GetSettings().SelectedThemePreset;
 			if (!preset.empty()) {
-				auto themePath = Util::PathHelpers::GetThemesPath() / preset / fileName;
+				auto themePath = Util::PathHelpers::GetThemesPath() / PathHelpers::FromUtf8(preset) / PathHelpers::FromUtf8(fileName);
 				if (std::filesystem::exists(themePath)) {
 					return themePath;
 				}
 			}
-			auto sharedPath = Util::PathHelpers::GetCursorsPath() / fileName;
+			auto sharedPath = Util::PathHelpers::GetCursorsPath() / PathHelpers::FromUtf8(fileName);
 			return std::filesystem::exists(sharedPath) ? sharedPath : std::filesystem::path{};
 		}
 
@@ -201,7 +201,7 @@ namespace Util::CursorLoader
 
 			ID3D11ShaderResourceView* srv = nullptr;
 			ImVec2 size{};
-			if (!Util::LoadTextureFromFile(device, path.string().c_str(), &srv, size)) {
+			if (!Util::LoadTextureFromFile(device, path, &srv, size)) {
 				++failedCount;
 				return;
 			}

@@ -131,12 +131,12 @@ class ThemeManager
 public:
 	struct ThemeInfo
 	{
-		std::string name;         // Filename without extension
-		std::string displayName;  // Human-readable name from JSON
-		std::string description;  // Theme description from JSON
-		std::string filePath;     // Full path to theme file
-		json themeData;           // Complete theme settings
-		bool isValid = false;     // Whether theme loaded successfully
+		std::string name;                // Filename without extension, as UTF-8
+		std::string displayName;         // Human-readable name from JSON
+		std::string description;         // Theme description from JSON
+		std::filesystem::path filePath;  // Full path to theme file
+		json themeData;                  // Complete theme settings
+		bool isValid = false;            // Whether theme loaded successfully
 
 		// Metadata
 		std::string version;

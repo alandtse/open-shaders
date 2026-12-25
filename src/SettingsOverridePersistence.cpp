@@ -39,8 +39,8 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 				if (!defaults || defaults->empty())
 					continue;
 				auto schema = Util::Settings::BuildSettingsSchema(*defaults, document, feature->GetSettingMapEntrySchemas());
-				if (name == BaselineCompatibility::kSourceFeature)
-					for (const auto& alias : BaselineCompatibility::kLightingAliases)
+				if (const auto* group = BaselineCompatibility::FindAliases(name))
+					for (const auto& alias : group->settings)
 						schema[alias.sourceKey] = 1.0;
 				auto normalized = LegacyPreset::NormalizePayload(document, schema);
 				for (const auto& key : normalized.retiredKeys)

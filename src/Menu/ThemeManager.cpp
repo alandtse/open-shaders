@@ -947,9 +947,9 @@ bool ThemeManager::SaveTheme(const std::string& themeName, const json& themeSett
 
 	std::string safeFileName = Util::FileHelpers::SanitizeFileName(themeName);
 	auto themesDir = GetThemesDirectory();
-	auto filePath = themesDir / (safeFileName + ".json");
+	auto filePath = themesDir / Util::PathHelpers::FromUtf8(safeFileName + ".json");
 
-	logger::info("SaveTheme: Saving theme '{}' to file: {}", themeName, filePath.string());
+	logger::info("SaveTheme: Saving theme '{}' to file: {}", themeName, Util::PathHelpers::ToUtf8(filePath));
 	logger::debug("SaveTheme: Theme has {} top-level keys", fullTheme.size());
 
 	try {
@@ -959,11 +959,11 @@ bool ThemeManager::SaveTheme(const std::string& themeName, const json& themeSett
 
 		// Write the theme file
 		if (!Util::FileHelpers::WriteJsonAtomically(filePath, fullTheme, 4, "theme file")) {
-			logger::warn("Failed to write theme file: {}", filePath.string());
+			logger::warn("Failed to write theme file: {}", Util::PathHelpers::ToUtf8(filePath));
 			return false;
 		}
 
-		logger::info("Saved theme: {} to {}", themeName, filePath.string());
+		logger::info("Saved theme: {} to {}", themeName, Util::PathHelpers::ToUtf8(filePath));
 
 		// Refresh themes to include the new one
 		RefreshThemes();
@@ -1060,15 +1060,15 @@ void ThemeManager::CreateDefaultThemeFiles()
 std::unique_ptr<ThemeManager::ThemeInfo> ThemeManager::LoadThemeFile(const std::filesystem::path& filePath)
 {
 	auto themeInfo = std::make_unique<ThemeInfo>();
-	themeInfo->name = filePath.stem().string();
-	themeInfo->filePath = filePath.string();
+	themeInfo->name = Util::PathHelpers::ToUtf8(filePath.stem());
+	themeInfo->filePath = filePath;
 	themeInfo->lastModified = GetFileModTime(filePath);
 
 	const auto document = Util::FileHelpers::ReadJsonFile(filePath, "theme file", MAX_FILE_SIZE);
 	if (!document)
 		return themeInfo;
 	if (!ValidateThemeData(*document)) {
-		logger::warn("Invalid theme data in file: {}", filePath.string());
+		logger::warn("Invalid theme data in file: {}", Util::PathHelpers::ToUtf8(filePath));
 		return themeInfo;
 	}
 

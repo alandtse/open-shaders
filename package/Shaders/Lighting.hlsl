@@ -631,6 +631,11 @@ struct PS_OUTPUT
 
 #ifdef PSHADER
 
+// Preserve the shared vertex layout, but only request primitive IDs where actor coatings can bind.
+#	if !defined(DEFERRED) || defined(HAIR) || defined(EYE)
+#		undef SSPP_ACTOR_COATINGS
+#	endif
+
 SamplerState SampTerrainParallaxSampler : register(s1);
 
 #	if defined(LANDSCAPE)
@@ -1323,6 +1328,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	bool frontFace : SV_IsFrontFace)
 {
 	PS_OUTPUT psout;
+#	if defined(SNOW_COVER)
+	bool snowActive = SnowCover::IsActive() && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowInactive);
+#		if defined(TREE_ANIM)
+	const bool applySnow = snowActive;
+#		else
+	const bool applySnow = snowActive && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoSnow);
+#		endif
+#	endif
 #	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
 	const float groundCompaction = input.WorldPosition.w;
 	const float authoredSnowCompaction = input.PreviousWorldPosition.w;
@@ -1777,24 +1790,30 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		displacementParams[5].HeightScale *= LandscapeTexture6PBRParams.y;
 #			endif
 
+		DisplacementParams blendParams[6] = displacementParams;
+		float terrainParallaxScale = 1.0;
 #			if defined(SNOW_COVER) && defined(SNOW_DEFORMATION)
 		[unroll] for (uint layer = 0; layer < 6; ++layer)
 			displacementParams[layer]
 				.HeightScale *= 1.0 - snowBurial;
+		if (applySnow || !SharedData::extendedMaterialSettings.EnableHeightBlending)
+			blendParams = displacementParams;
+		else
+			terrainParallaxScale = 1.0 - snowBurial;
 #			endif
 		float weights[6];
 		weights[0] = weights[1] = weights[2] = weights[3] = weights[4] = weights[5] = 0.0;
 
 		const bool doTerrainPom = ExtendedMaterials::TerrainHasAnyDisplacement() &&
-		                          ExtendedMaterials::TerrainMaxWeightedHeightScale(input, displacementParams) > 0.01;
+		                          ExtendedMaterials::TerrainMaxWeightedHeightScale(input, blendParams) > 0.01;
 		[branch] if (doTerrainPom)
 		{
-			uv = ExtendedMaterials::GetParallaxCoords(input, viewPosition.z, uv, mipLevels, terrainMaxTexDim, viewDirection, tbnTr, screenNoise, displacementParams, sharedOffset, parallaxSurfaceHeight, weights);
+			uv = ExtendedMaterials::GetParallaxCoords(input, viewPosition.z, uv, mipLevels, terrainMaxTexDim, viewDirection, tbnTr, screenNoise, blendParams, sharedOffset, parallaxSurfaceHeight, weights, terrainParallaxScale);
 		}
 		else if (SharedData::extendedMaterialSettings.EnableHeightBlending)
 		{
 			float unusedHeight;
-			unusedHeight = ExtendedMaterials::GetTerrainHeight(screenNoise, input, uv, mipLevels, displacementParams, 1.0, input.LandBlendWeights1, input.LandBlendWeights2.xy, sharedOffset, weights);
+			unusedHeight = ExtendedMaterials::GetTerrainHeight(screenNoise, input, uv, mipLevels, blendParams, 1.0, input.LandBlendWeights1, input.LandBlendWeights2.xy, sharedOffset, weights);
 		}
 
 		if (SharedData::extendedMaterialSettings.EnableHeightBlending) {
@@ -2804,16 +2823,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float waterHeight = waterData.w;
 
 #	if defined(SNOW_COVER)
-	bool snowActive = SnowCover::IsActive() && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SnowInactive);
 	float snowFactor = 0;
 #		if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
 	float snowDeformationReveal = 0.0;
 #		endif
-	[branch] if (snowActive
-#		if !defined(TREE_ANIM)
-	             && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::NoSnow)
-#		endif
-	)
+	[branch] if (applySnow)
 	{
 #		if defined(SKYLIGHTING)
 		float snowSkyVisibility = (inWorld || inReflection) ? SphericalHarmonics::Unproject(skylightingSH, float3(0, 0, 1)) : 0;
@@ -3140,12 +3154,15 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif
 
 #	ifdef SSPP_ACTOR_COATINGS
-	float2 coatingUV = -1;
-	[branch] if (CoatingEnabled != 0) coatingUV = GeneratedCoatingUV(primitive, input.CoatingPosition);
-	float4 actorCoating = ApplyActorCoating(coatingUV, SampColorSampler, material, baseColor.xyz);
+	float4 actorCoating = 0;
+	[branch] if (CoatingEnabled != 0)
+	{
+		float2 coatingUV = GeneratedCoatingUV(primitive, input.CoatingPosition);
+		actorCoating = ApplyActorCoating(coatingUV, SampColorSampler, material, baseColor.xyz);
 #		if defined(WETNESS_EFFECTS)
-	waterRoughnessSpecular = lerp(waterRoughnessSpecular, 1, actorCoating.x);
+		waterRoughnessSpecular = lerp(waterRoughnessSpecular, 1, actorCoating.x);
 #		endif
+	}
 #	endif
 
 	float llDirLightMult = SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear && (inWorld || inReflection) && !SharedData::InInterior ? SharedData::linearLightingSettings.dirLightMult : 1.0f;

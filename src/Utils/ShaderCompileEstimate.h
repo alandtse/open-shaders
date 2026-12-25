@@ -7,6 +7,39 @@
 
 namespace Util
 {
+	/// Display state for one uninterrupted batch of shader work.
+	struct ShaderBatchProgress
+	{
+		int64_t startQpc = 0;
+		bool compiling = false;
+		bool standaloneCompiling = false;
+
+		/// Called before counting a new job, while the queue lock is held.
+		void Enqueue(int64_t a_now, bool a_matrixPending, bool a_standalonePending)
+		{
+			if (!a_standalonePending) {
+				standaloneCompiling = false;
+				if (!a_matrixPending) {
+					startQpc = a_now;
+					compiling = false;
+				}
+			}
+		}
+
+		/// Only source compilation advances the label, including for mixed batches.
+		void MarkCompile(bool a_standalone)
+		{
+			compiling = true;
+			standaloneCompiling |= a_standalone;
+		}
+
+		/// Elapsed wall time includes cache lookups before the first compile.
+		double ElapsedMs(int64_t a_now, int64_t a_frequency) const
+		{
+			return QpcElapsedUs(startQpc, a_now, a_frequency) / 1000.0;
+		}
+	};
+
 	/// Predict wall time from per-permutation CI worker time and matched local compiler calls.
 	class ShaderCompileEstimate
 	{

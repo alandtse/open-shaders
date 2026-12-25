@@ -234,6 +234,7 @@
                 ]
             }
         ],
+        "ViewAtmosphere/Integrate.cs.hlsl": [{ "defines": ["PHYSICAL_SKY"] }],
         "ViewAtmosphere/Reflection.cs.hlsl": [
             { "defines": ["PHYSICAL_SKY"] },
             { "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "TERRAIN_SHADOWS", "CLOUD_SHADOWS"] },

@@ -180,7 +180,8 @@ bool ViewAtmosphere::Prepare()
 		if (globals::state->IsMainOrLoadingMenuOpen())
 			lastFrame = UINT32_MAX;
 	}
-	if (!injectCS || !integrateCS) {
+	if (!scatteringShadersRequested) {
+		scatteringShadersRequested = true;
 		std::vector<std::pair<const char*, const char*>> defines{ { "PHYSICAL_SKY", "" } };
 		if (globals::features::exponentialHeightFog.loaded)
 			defines.emplace_back("EXP_HEIGHT_FOG", "");
@@ -189,13 +190,11 @@ bool ViewAtmosphere::Prepare()
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
 			defines.emplace_back("CLOUD_SHADOWS", "");
-		if (!injectCS)
-			injectCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ViewAtmosphere\\LightScattering.cs.hlsl", defines, "cs_5_0")));
-		if (!integrateCS)
-			integrateCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ViewAtmosphere\\Integrate.cs.hlsl", { { "PHYSICAL_SKY", "" } }, "cs_5_0")));
-		if (!injectCS || !integrateCS)
-			return false;
+		shaders.Add(injectCS, L"Data\\Shaders\\ViewAtmosphere\\LightScattering.cs.hlsl", std::move(defines));
+		shaders.Add(integrateCS, L"Data\\Shaders\\ViewAtmosphere\\Integrate.cs.hlsl", { { "PHYSICAL_SKY", "" } });
 	}
+	if (!injectCS || !integrateCS)
+		return false;
 	if (!parameters) {
 		parameters = std::make_unique<StructuredBuffer>(StructuredBufferDesc<Parameters>(uint64_t(1), false, true), 1u, "ViewAtmosphere::Parameters");
 		parameters->CreateSRV();
@@ -434,9 +433,9 @@ void ViewAtmosphere::RenderReflection()
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
 			defines.emplace_back("CLOUD_SHADOWS", "");
-		reflectionCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", defines, "cs_5_0")));
+		shaders.Add(reflectionCS, L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", defines);
 		defines.emplace_back("REFLECTION_SKY_SH", "");
-		reflectionSkyCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", defines, "cs_5_0")));
+		shaders.Add(reflectionSkyCS, L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", std::move(defines));
 	}
 	if (!reflectionCS || !reflectionSkyCS)
 		return;
@@ -588,6 +587,7 @@ void ViewAtmosphere::Unbind()
 void ViewAtmosphere::ClearShaderCache()
 {
 	preview.ClearShaderCache();
+	shaders.Cancel();
 	mediumCompositeCS = nullptr;
 	mediumShaderRequested = false;
 	reflectionCS = nullptr;
@@ -595,6 +595,7 @@ void ViewAtmosphere::ClearShaderCache()
 	reflectionShadersRequested = false;
 	injectCS = nullptr;
 	integrateCS = nullptr;
+	scatteringShadersRequested = false;
 	prepared = ready = false;
 	lastFrame = UINT32_MAX;
 	reflectionFrame = UINT32_MAX;
@@ -623,8 +624,12 @@ bool ViewAtmosphere::CompositeEnabled()
 		// Far water past the far plane must not be composited as sky (Composite.cs.hlsl)
 		if (globals::features::extendedHorizon.loaded)
 			defines.emplace_back("EXTENDED_HORIZON", "");
-		if (auto* shader = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\ViewAtmosphere\\Composite.cs.hlsl", defines, "cs_5_0")))
-			mediumCompositeCS.attach(shader);
+		shaders.Add(mediumCompositeCS, L"Data\\Shaders\\ViewAtmosphere\\Composite.cs.hlsl", std::move(defines));
+	}
+	// Later passes of a frame rely on the answer its first caller got.
+	if (shadersPublishedFrame != globals::state->frameCount) {
+		shadersPublishedFrame = globals::state->frameCount;
+		shaders.Publish();
 	}
 	if (mediumCompositeCS && !linearSampler) {
 		D3D11_SAMPLER_DESC desc{};

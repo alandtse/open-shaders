@@ -58,6 +58,7 @@
 #include "ShaderCache.h"
 #include "TruePBR.h"
 #include "Utils/FileSystem.h"
+#include "Utils/FrameLatch.h"
 #include "Utils/Game.h"
 #include "Utils/SettingsPatch.h"
 #include "Utils/SphericalHarmonics.h"
@@ -507,6 +508,8 @@ void State::Reset()
 	// only surface kFrameLatency frames later, so that lag is expected, not
 	// an off-by-one to correct for.
 	globals::profiler->EndFrame(frameCount);
+
+	Util::EnvironmentControls::ReturnPauseAfterSave();
 
 	// Cache menu open states once per frame to avoid repeated IsMenuOpen calls
 	// (each call constructs a BSFixedString, which is expensive at scale).
@@ -2195,7 +2198,8 @@ void State::SetDefines(std::string a_defines)
 			continue;
 		}
 		std::string name = pystring::strip(token[0]);
-		if (Feature::IsPixelOnlyShaderDefine(name)) {
+		// Older versions saved LLFDEBUG here; Light Limit Fix sets it itself while its visualisation is on.
+		if (Feature::IsPixelOnlyShaderDefine(name) || name == "LLFDEBUG") {
 			logger::warn("Ignoring feature-owned shader define {}", name);
 			continue;
 		}
@@ -2681,11 +2685,15 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 			tiles.fill(float4(0.0f, 0.0f, 0.0f, -FLT_MAX));
 			return tiles;
 		}();
-		if (a_inWorld) {
+		// Shoreline grass must see the same water height in its depth and color draws.
+		static Util::FrameLatch waterFrame;
+		auto* worldCamera = a_prepass ? Util::FindWorldCameraEntry() : nullptr;
+		const auto* eyePosition = worldCamera ? worldCamera->GetPosAdjust(0) : nullptr;
+		if (waterFrame.TryAdvance(frameCount, eyePosition || a_inWorld)) {
 			for (int i = -2; i <= 2; i++) {
 				for (int k = -2; k <= 2; k++) {
 					int waterTile = (i + 2) + ((k + 2) * 5);
-					waterTiles[waterTile] = Util::TryGetWaterData((float)i * 4096.0f, (float)k * 4096.0f);
+					waterTiles[waterTile] = Util::TryGetWaterData(i * Util::ExteriorCellSize, k * Util::ExteriorCellSize, eyePosition);
 				}
 			}
 		}

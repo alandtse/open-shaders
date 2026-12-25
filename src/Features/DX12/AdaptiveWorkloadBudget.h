@@ -155,16 +155,20 @@ namespace DX12
 		static constexpr double kEscalationMs = 150.0, kSevereMs = 75.0;
 		/** @brief Recovery dwell and step intervals in milliseconds. */
 		static constexpr double kRecoveryMs = 1500.0, kRecoveryStepMs = 500.0;
+		/** @brief Time a recovery must hold to count as kept, and the longest wait after ones that did not. */
+		static constexpr double kRecoveryHoldMs = 10000.0, kMaximumRecoveryMs = 30000.0;
 		/** @brief Time in milliseconds to apply one workload stage. */
 		static constexpr double kApplyStepMs = 100.0;
 		double fastMs = 0, slowMs = 0, fps = 0, applied = 0;
 		double belowMs = 0, aboveMs = 0, recoveryStepMs = 0;
+		double recoveryWaitMs = kRecoveryMs, recoveryHoldMs = 0;
 		unsigned stage = 0, requestedStage = 0, overloadSamples = 0;
 
 		/** @brief Clears timing history without changing the last safe workload. */
 		void ResetTiming()
 		{
-			fastMs = slowMs = fps = belowMs = aboveMs = recoveryStepMs = 0;
+			fastMs = slowMs = fps = belowMs = aboveMs = recoveryStepMs = recoveryHoldMs = 0;
+			recoveryWaitMs = kRecoveryMs;
 			overloadSamples = 0;
 		}
 
@@ -188,6 +192,8 @@ namespace DX12
 			fps = 1000.0 / fastMs;
 			const bool overloaded = fastMs > targetMs / kOverloadFpsFraction && value > targetMs / kOverloadFpsFraction;
 			const bool severe = fastMs > targetMs * kSevereOverloadFrameScale && value > targetMs * kSevereOverloadFrameScale;
+			if (recoveryHoldMs > 0 && (recoveryHoldMs -= dt) <= 0)
+				recoveryWaitMs = kRecoveryMs;
 			if (overloaded) {
 				aboveMs = recoveryStepMs = 0;
 				belowMs += dt;
@@ -196,6 +202,10 @@ namespace DX12
 					requestedStage = std::min(requestedStage + 1u, kMaximumWorkloadStage);
 					belowMs = 0;
 					overloadSamples = 0;
+					if (recoveryHoldMs > 0) {
+						recoveryWaitMs = std::min(recoveryWaitMs * 2.0, kMaximumRecoveryMs);
+						recoveryHoldMs = 0;
+					}
 				}
 			} else {
 				belowMs = 0;
@@ -203,9 +213,10 @@ namespace DX12
 				if (fastMs <= targetMs * kRecoveryFrameScale && slowMs <= targetMs * kRecoveryFrameScale) {
 					aboveMs += dt;
 					recoveryStepMs += dt;
-					if (aboveMs >= kRecoveryMs && recoveryStepMs >= kRecoveryStepMs && requestedStage) {
+					if (aboveMs >= recoveryWaitMs && recoveryStepMs >= kRecoveryStepMs && requestedStage) {
 						--requestedStage;
 						recoveryStepMs = 0;
+						recoveryHoldMs = kRecoveryHoldMs;
 					}
 				} else {
 					aboveMs = recoveryStepMs = 0;

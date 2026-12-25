@@ -219,8 +219,6 @@ public:
 private:
 	/// Updates water dye inside SSPP's isolated main-view post-composite context.
 	void UpdateWaterPostComposite();
-	// Updates scene-depth copies after blood's deferred material draws.
-	void SyncDeferredDepth();
 
 	class SharedRenderer;
 	class SharedTerminalEventConsumer;
@@ -310,8 +308,7 @@ private:
 		float deltaTime{};
 		float rainAge{};
 		std::uint32_t airborneRenderClass{};
-		std::uint32_t depthSyncGroupsX{};
-		std::uint32_t depthSyncGroupsY{};
+		float2 rainPadding{};
 		float velocityStretch{ 1.0F };
 		std::uint32_t sceneGammaTarget{};
 		float2 padding{};
@@ -322,10 +319,8 @@ private:
 	struct OwnedSplatArguments
 	{
 		D3D11_DRAW_INSTANCED_INDIRECT_ARGS draws[2]{ { 14U, 0U, 0U, 0U }, { 14U, 0U, 0U, 0U } };
-		std::array<std::uint32_t, 3> depthSync{ 0U, 1U, 1U };
 	};
-	static_assert(sizeof(OwnedSplatArguments) == 44);
-	static_assert(offsetof(OwnedSplatArguments, depthSync) == 32);
+	static_assert(sizeof(OwnedSplatArguments) == 32);
 
 	struct alignas(16) TerminalEventCB
 	{
@@ -477,9 +472,6 @@ private:
 	float waterUpdateAccumulator{};
 	std::uint64_t observedWaterActivityEpoch{};
 	bool waterFieldCenterInitialized{};
-	bool deferredDepthWritten{};
-	bool deferredDepthArgumentsReady{};
-	winrt::com_ptr<ID3D11ComputeShader> deferredDepthSyncCS;
 	bool waterDensityActive{};
 	bool coatingWashBound{};
 	std::uint32_t waterActiveTiles{};
