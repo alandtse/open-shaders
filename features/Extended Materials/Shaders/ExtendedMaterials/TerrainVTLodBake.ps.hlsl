@@ -37,6 +37,7 @@ VSOut FullscreenVS(uint id : SV_VertexID)
 	return o;
 }
 
+#ifdef PSHADER
 void Accumulate(uint2 texel, float f, inout float4 w03, inout float2 w45, inout float3 color)
 {
 	w03 += f * float4(texel.x & 0xFF, (texel.x >> 8) & 0xFF, (texel.x >> 16) & 0xFF, texel.x >> 24);
@@ -72,10 +73,10 @@ PSOut TerrainVTLodBakePS(VSOut input)
 	const float2 local = worldXY - LodTerrainWindow.xy;
 	// Absolute: the window corner is a whole number of UV tiles, so the wrap is the same.
 	const float2 uv = float2(worldXY.x, -worldXY.y) / EM_LOD_TERRAIN_TILE_UNITS;
-#if defined(TERRAIN_VARIATION)
+#	if defined(TERRAIN_VARIATION)
 	// Quad reads: taken before the per-texel branch.
 	const StochasticOffsets variation = ComputeStochasticOffsetsScaled(uv, EM_LOD_TERRAIN_VARIATION_SCALE, input.position.xy);
-#endif
+#	endif
 	// Bake texel against the palette texel (units per palette texel = tile units / palette texels).
 	const float lod = log2(max(LodBakeRect.z / EM_VT_BAKE_TILE / (EM_LOD_TERRAIN_TILE_UNITS / EM_LOD_TERRAIN_PALETTE_TEXELS), 1.0));
 
@@ -135,15 +136,15 @@ PSOut TerrainVTLodBakePS(VSOut input)
 				rmaosLayers[layer] = LodTerrainPbr[slice];
 				pbrLayers[layer] = any(rmaosLayers[layer] != 0.0);
 				// Each tap converts to working space before the blend, as loaded land's do.
-#if defined(TERRAIN_VARIATION)
+#	if defined(TERRAIN_VARIATION)
 				const float2 uv1 = frac(uv + variation.offset1);
 				const float2 uv2 = frac(uv + variation.offset2);
 				diffuse[layer] = StochasticBlendColorTaps(SamplePaletteDiffuse(uv1, slice, lod, pbrLayers[layer]), SamplePaletteDiffuse(uv2, slice, lod, pbrLayers[layer]), variation, true, pbrLayers[layer]);
 				normals[layer] = StochasticBlendColorTaps(LodTerrainPalette.SampleLevel(BakeSampler, float3(uv1, slice * 2 + 1), lod), LodTerrainPalette.SampleLevel(BakeSampler, float3(uv2, slice * 2 + 1), lod), variation);
-#else
-				diffuse[layer] = ColorManagement::DiffuseToWorking(SamplePaletteDiffuse(frac(uv), slice, lod, pbrLayers[layer]), pbrLayers[layer]);
+#	else
+				diffuse[layer] = Color::DiffuseToWorking(SamplePaletteDiffuse(frac(uv), slice, lod, pbrLayers[layer]), pbrLayers[layer]);
 				normals[layer] = LodTerrainPalette.SampleLevel(BakeSampler, float3(frac(uv), slice * 2 + 1), lod);
-#endif
+#	endif
 				specPowers[layer] = LodTerrainSpecPower[slice >> 2][slice & 3];
 				if (pbrLayers[layer]) {
 					const float2 xy = normals[layer].xy * 2.0 - 1.0;
@@ -212,3 +213,4 @@ PSOut TerrainVTLodBakePS(VSOut input)
 	}
 	return o;
 }
+#endif

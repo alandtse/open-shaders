@@ -1,7 +1,9 @@
 #include "VanillaBinding.h"
 
 #include "Deferred.h"
+#include "EngineFixes/WaterReflectionCubemapFix.h"
 #include "Features/CloudShadows.h"
+#include "Features/LODShadows.h"
 #include "Features/PhysicalSky.h"
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
@@ -58,10 +60,8 @@ namespace VanillaBinding
 	void BindGrassResources()
 	{
 		auto* state = globals::state;
-		auto* context = globals::d3d::context;
-
 		ID3D11Buffer* buffers[] = { state->permutationCB->CB(), state->sharedDataCB->CB(), state->featureDataCB->CB() };
-		context->VSSetConstantBuffers(4, static_cast<UINT>(std::size(buffers)), buffers);
+		globals::d3d::context->VSSetConstantBuffers(4, static_cast<UINT>(std::size(buffers)), buffers);
 
 		BindGrassLighting(false);
 	}
@@ -86,15 +86,15 @@ namespace VanillaBinding
 		(context->*setSamplers)(0, static_cast<UINT>(std::size(samplers)), samplers);
 
 		// Matches CloudShadows::BindOcclusion, so grass drops stale clouds with everything else.
-		bind(25, cloudShadows.captureWindow.IsCurrent(globals::state->frameCount) ? cloudShadows.texCubemapCloudOccCopy : nullptr);
-		bind(50, skylighting.texProbeArray);
-		bind(51, skylighting.texProbeCoverage);
-		bind(52, skylighting.texZenithOcclusion);
-		bind(53, skylighting.texShadowVisibility);
+		bind(25, cloudShadows.captureWindow.IsCurrent(WaterReflectionCubemapFix::GetCaptureFrame()) ? cloudShadows.texCubemapCloudOccCopy : nullptr);
+		const auto probes = skylighting.GetProbeSRVs();
+		(context->*setShaderResources)(50, static_cast<UINT>(probes.size()), probes.data());
 		bind(54, physicalSky.texDirLightTr);
-		bind(60, terrainShadows.texShadowHeight);
+		bind(60, terrainShadows.IsShadowMapReady() ? terrainShadows.texShadowHeight.get() : nullptr);
 		bind(69, physicalSky.texCloudShadowMean);
 		bind(112, physicalSky.texShadowVolume);
+		ID3D11ShaderResourceView* distantShadowMaps = globals::features::lodShadows.GetMapDataSRV();
+		(context->*setShaderResources)(118, 1, &distantShadowMaps);
 	}
 
 	void BindDrawResources()

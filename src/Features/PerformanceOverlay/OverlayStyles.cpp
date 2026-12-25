@@ -9,6 +9,7 @@
  */
 
 #include "Features/PerformanceOverlay.h"
+#include "Features/Upscaling.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
@@ -469,7 +470,7 @@ void PerformanceOverlay::DrawClassicStyle(const std::vector<DrawCallRow>& mainRo
 
 	// Fixed content width that every section fills, so changing numbers never resize the window
 	float baseWidth = Settings::kClassicBaseWidth;
-	if (settings.ShowDrawCalls || settings.ShowCSPasses)
+	if (settings.ShowDrawCalls || settings.ShowCSPasses || settings.ShowRenderTargets)
 		baseWidth = Settings::kDrawCallsTableWidth;
 	if (settings.ShowDrawCalls && !testData.empty())
 		baseWidth = Settings::kDrawCallsTestTableWidth;
@@ -527,12 +528,18 @@ void PerformanceOverlay::DrawClassicStyle(const std::vector<DrawCallRow>& mainRo
 
 		for (const GraphSource& source : GetGraphSources(*this, false)) {
 			ImGui::Dummy(ImVec2(0.0f, fontSize * 0.2f));
+			const char* postFGLabel = globals::features::upscaling.UsesDLSSGFrameGen() ? T(TKEY("post_fg_derived"), "Post-FG: Derived from reported flip count") :
+			                                                                             T(TKEY("classic_frametime_post_fg"), "Post-FG frametime (calculated)");
 			const char* graphLabel = !fg           ? T(TKEY("classic_frametime"), "Frametime") :
-			                         source.postFG ? T(TKEY("classic_frametime_post_fg"), "Post-FG frametime (calculated)") :
+			                         source.postFG ? postFGLabel :
 			                                         T(TKEY("classic_frametime_pre_fg"), "Pre-FG frametime");
 			ImGui::TextColored(dimColor, "%s", graphLabel);
+			if (source.postFG) {
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::Text("%s", T(TKEY("fsr_dlss_timing_tooltip"), "AMD FSR Frame Generation timing is calculated assuming 2x Pre-FG.\nNVIDIA DLSS Frame Generation timing is derived from the driver's reported flip count per real frame."));
+			}
 			// Slowest frame of the rolling window, which is what a spike on the graph reads as
-			const float worstMs = state.windowMaxFrameTimeMs / (source.postFG ? Settings::kFrameGenerationMultiplier : 1.0f);
+			const float worstMs = state.windowMaxFrameTimeMs / (source.postFG ? state.frameGenerationMultiplier : 1.0f);
 			if (worstMs > 0.0f) {
 				const std::string worst = I18n::GetSingleton()->Format(TKEY("classic_graph_worst"), { { "ms", std::format("{:.1f}", worstMs) } }, "worst {ms} ms");
 				ImGui::SameLine(x0 + width - ImGui::CalcTextSize(worst.c_str()).x, 0.0f);
@@ -559,10 +566,14 @@ void PerformanceOverlay::DrawClassicStyle(const std::vector<DrawCallRow>& mainRo
 	}
 
 	if (settings.ShowCSPasses) {
-		globals::profiler->KeepActive();
 		const float passesMs = globals::profiler->GetTotalTimeMs();
 		heading(T(TKEY("classic_render_passes"), "Render Passes"), passesMs > 0.0f ? std::format("{:.2f} {}", passesMs, kUnitMs) : std::string());
 		ProfilingRenderer::RenderOverlayGraph();
+	}
+
+	if (settings.ShowRenderTargets) {
+		heading(T(TKEY("render_targets_timed"), "Render Targets (GPU):"), std::format("{:.2f} {}", renderTargetStats.GetTimedMs(), kUnitMs));
+		DrawRenderTargets();
 	}
 
 	if (settings.ShowVRAM && globals::menu->GetDXGIAdapter3()) {

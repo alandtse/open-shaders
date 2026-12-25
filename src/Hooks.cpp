@@ -348,7 +348,7 @@ namespace GrassExtensions
 		{
 			auto* shape = func(grassManager, param, cellXDivided, cellYDivided, typeKey, modelPath);
 			if (shape && modelPath) {
-				Feature::ForEachLoadedFeature(Feature::GetGrassMeshHookFeatures(), "OnGrassMeshLoaded", [&](Feature* feature) { feature->OnGrassMeshLoaded(shape, modelPath->c_str()); }, false, false);
+				Feature::ForEachLoadedFeature(Feature::GetGrassMeshHookFeatures(), "OnGrassMeshLoaded", [&](Feature* feature) { feature->OnGrassMeshLoaded(shape, param, modelPath->c_str()); }, false, false);
 			}
 			return shape;
 		}

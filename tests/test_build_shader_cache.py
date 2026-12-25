@@ -505,6 +505,8 @@ class ShaderCacheManifestTests(unittest.TestCase):
                 ("LightLimitFix/ClusterCullingCS.hlsl", "X3206", 0, False),
                 ("SnowDeformation/SnowDeformationUpdateCS.hlsl", "X4000", 0, False),
                 ("ScreenSpacePhysicalParticles/Fields/WindFieldUpdateCS.hlsl", "X4000", 0, False),
+                ("ViewAtmosphere/LightScattering.cs.hlsl", "X3571", 0, True),
+                ("ViewAtmosphere/LightScattering.cs.hlsl", "X4000", 0, False),
                 ("Main.hlsl", "X1519", 0, True),
                 ("LightLimitFix/ClusterCullingCS.hlsl", "X1519", 1, False)):
             with self.subTest(source=source, warning=warning, returncode=returncode):

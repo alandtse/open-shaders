@@ -1,5 +1,7 @@
 #include "ShadowLightRoomListFix.h"
 
+#include "Globals.h"
+
 void ShadowLightRoomListFix::Install()
 {
 	stl::detour_thunk<EnableLight>(REL::RelocationID(99708, 106342));
@@ -12,7 +14,10 @@ void ShadowLightRoomListFix::EnableLight::thunk(RE::ShadowSceneNode* shadowScene
 		return;
 	}
 
-	auto& rooms = static_cast<RE::BSShadowLight*>(light)->GetRuntimeData().sceneAccumArray;
+	// The engine can release the light's last reference during the call.
+	const RE::NiPointer<RE::BSLight> lightReference(light);
+	auto* shadowLight = static_cast<RE::BSShadowLight*>(light);
+	auto& rooms = globals::game::isVR ? shadowLight->GetVRRuntimeData().sceneAccumArray : shadowLight->GetRuntimeData().sceneAccumArray;
 	const auto staleCount = rooms.size();
 	func(shadowSceneNode, light);
 

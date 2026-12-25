@@ -131,7 +131,7 @@ enum class GrassWindClass : uint32_t
 {
 	kNormal = 0,      // Full grass wind.
 	kStill = 1,       // Low ground cover its author froze with a near-zero wave period: no wind at all.
-	kUnderwater = 2,  // Placed under water: the vanilla wave along the model's own axis, no air wind.
+	kUnderwater = 2,  // Placed under water: no wind, like any grass below the water surface.
 };
 
 /** @brief Property and geometry inputs shared by every instance in an optimized draw. */

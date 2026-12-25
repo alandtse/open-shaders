@@ -13,8 +13,7 @@
  * are drawn with a margin and reused for a few frames while the margin still covers the slice and
  * the sun has turned less than about a texel. A reused cascade is neither culled nor drawn and keeps
  * the light transform it was drawn with, so the shadow mask and every `t98` consumer stay consistent
- * with its depth. Interiors are placed the same way but redrawn every frame. VR keeps the engine's own
- * cascade placement and cache, see EngineCachesSunCascades().
+ * with its depth. VR keeps the engine's own cascade placement and cache, see EngineCachesSunCascades().
  */
 struct ShadowCascadeCacheFix : EngineFix
 {
@@ -67,7 +66,7 @@ struct ShadowCascadeCacheFix : EngineFix
 	/** @brief Whether this accumulator fills a sun cascade that keeps its earlier shadow map this frame. */
 	static bool IsReused(const RE::BSShaderAccumulator* accumulator)
 	{
-		return accumulator && std::ranges::any_of(cascades, [&](const CascadeState& state) { return state.reused && state.accumulator == accumulator; });
+		return accumulator && std::ranges::any_of(cascades, [&](const CascadeState& state) { return state.reused && std::ranges::contains(state.accumulators, accumulator); });
 	}
 
 	/** @brief Times the sun cascade at this descriptor index was drawn; unchanged while its shadow map is kept. */

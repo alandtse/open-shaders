@@ -177,15 +177,16 @@ class PublishedVersionTests(unittest.TestCase):
         self.commit("fix: pr", "1-0-0", "pr")
         self.assertTrue(needs_bump())
 
-    def test_promotion_skips_a_release_baseline_shipped_before_the_beta(self):
+    def test_promotion_skips_a_version_shipped_during_the_beta(self):
         self.commit("feat: beta", "0-2-0", "beta", "v1.1.0", flag="Beta = true")
+        self.commit("fix: hotfix", "0-3-0", "hotfix", "v1.1.1", flag="Beta = true")
         audit.get_stable_tags.cache_clear()
-        for version, needs_bump in (("1-0-0", True), ("1-0-2", False)):
+        for version, needs_bump in (("0-3-0", True), ("0-3-1", False)):
             with self.subTest(version=version):
                 self.commit("feat: promote", version, "promoted")
                 result = audit.analyze_features(self.features, {}, "v1.1.0")[0][0]
                 self.assertEqual(result["needs_bump"], needs_bump)
-                self.assertEqual(result["proposed_ver_str"], "1-0-2")
+                self.assertEqual(result["proposed_ver_str"], "0-3-1")
 
     def test_breaking_promotion_names_the_free_version(self):
         self.commit("feat: beta", "0-2-0", "beta", "v1.1.0", flag="Beta = true")
