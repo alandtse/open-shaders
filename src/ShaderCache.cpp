@@ -479,11 +479,12 @@ namespace SIE
 	static void RecordDigestAndMaybeFlush(Util::ShaderCacheManifest::Manifest& manifest, const std::string& key, const std::string& digestHex, ID3DBlob* blob)
 	{
 		RecordBlobDigest(manifest, key, digestHex, blob);
+		const uint64_t lastFlushMs = g_manifestLastFlushMs.load(std::memory_order_acquire);
 		const uint64_t nowMs = GetTickCount64();
 		if (g_manifestPendingWrites.fetch_add(1, std::memory_order_relaxed) + 1 >= kManifestFlushBatchSize ||
-			nowMs - g_manifestLastFlushMs.load(std::memory_order_relaxed) >= kManifestFlushIntervalMs) {
+			nowMs - lastFlushMs >= kManifestFlushIntervalMs) {
 			g_manifestPendingWrites.store(0, std::memory_order_relaxed);
-			g_manifestLastFlushMs.store(nowMs, std::memory_order_relaxed);
+			g_manifestLastFlushMs.store(nowMs, std::memory_order_release);
 			manifest.Save();
 		}
 	}
@@ -5932,7 +5933,8 @@ namespace SIE
 					compilationPool.detach_task([this, work = std::move(work)]() mutable {
 						const SKSE::stl::scope_exit releaseSlot([this]() noexcept { compilationSet.ReleaseDispatchSlot(); });
 						// The loading screen waits for the longest compiles, and at low priority those take about twice as long.
-						SetThreadPriority(GetCurrentThread(), backgroundCompilation ? THREAD_PRIORITY_BELOW_NORMAL : THREAD_PRIORITY_NORMAL);
+						const bool loadingScreenWaits = !backgroundCompilation && !globals::state->startupMenuInitializationComplete.load(std::memory_order_acquire);
+						SetThreadPriority(GetCurrentThread(), loadingScreenWaits ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_BELOW_NORMAL);
 						if (const auto priority = work())
 							compilationSet.EnqueueAux(*priority, std::move(work));
 					});

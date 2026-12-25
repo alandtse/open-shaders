@@ -365,13 +365,15 @@ class ShaderCacheManifestTests(unittest.TestCase):
             ("PhysicalSnow/PhysicalSnowShared.hlsl", "PSMain"): [lighting],
             ("ScreenSpacePhysicalParticles/Core/ParticleEmissionCS.hlsl", "EmitMain"): [{"SSPP_SNOW_TRANSPORT"}],
         }
+        values = {"SSPP_SNOW_TRANSPORT": "1"}
         shared = {"WINPC", "DX11", "REVERSE_Z", "VR", "VSHADER", "PSHADER", "COMPUTESHADER"}
         for runtime in ("SE", "VR"):
             requests = builder.extra_shader_requests(ROOT, runtime).values()
             for (source, entry), variants in expected.items():
                 with self.subTest(runtime=runtime, source=source, entry=entry):
-                    found = [set(dict(r["defines"])) - shared for r in requests if (r["source"], r.get("entryPoint")) == (source, entry)]
-                    self.assertCountEqual(found, variants)
+                    found = [{name: value for name, value in r["defines"] if name not in shared}
+                             for r in requests if (r["source"], r.get("entryPoint")) == (source, entry)]
+                    self.assertCountEqual(found, [{name: values.get(name, "") for name in variant} for variant in variants])
 
     def test_rain_vertex_shaders_are_cached_with_sky_and_fog(self):
         for runtime in ("SE", "VR"):
