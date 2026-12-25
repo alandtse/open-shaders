@@ -214,6 +214,14 @@ namespace ScreenSpacePhysicalParticles
 		slot.ready = true;
 	}
 
+	bool NativeParticles::HasPendingImports()
+	{
+		if (!accepting.load(std::memory_order_acquire))
+			return false;
+		std::unique_lock lock(inboxMutex, std::try_to_lock);
+		return !lock.owns_lock() || pendingCount != 0;
+	}
+
 	void NativeParticles::Update(bool running)
 	{
 		if (!HooksInstalled() || !Enabled() || failed.load()) {

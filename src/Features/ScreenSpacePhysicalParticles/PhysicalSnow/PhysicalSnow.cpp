@@ -88,6 +88,10 @@ public:
 	{
 		owner.DrawParticles(a_context);
 	}
+	[[nodiscard]] bool HasIdleWork() const override
+	{
+		return ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().EventRouteActive(owner.terminalRoute.index) || SnowTransport::needed();
+	}
 
 private:
 	PhysicalSnow& owner;
@@ -173,7 +177,7 @@ void PhysicalSnow::SetupRuntime()
 	if (SnowTransport::available())
 		SnowTransport::setup(renderClass);
 	SetupGraphicsResources();
-	logger::info(
+	logger::debug(
 		"[PhysicalSnow] SSPP adapter registered: owner={:08X}, flight={}, terminalRoute={}, template={}, renderClass={}",
 		ownerFeature,
 		flightProfile,

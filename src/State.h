@@ -305,6 +305,9 @@ public:
 	 */
 	void WriteDiskCacheInfo(CSimpleIniA& a_ini);
 
+	/** @brief Applies the "Log Level" stored under "Advanced", if there is a valid one. */
+	void ApplySavedLogLevel(const json& a_settings);
+
 	/**
 	 * @brief Sets the global log level and flushes on that level.
 	 * @param a_level The spdlog severity level to apply.

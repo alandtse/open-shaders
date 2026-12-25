@@ -201,7 +201,7 @@ void Feature::Load(json& o_json)
 
 		// No errors, load settings now
 		if (o_json[GetName()].is_structured()) {
-			logger::info("Loading {} settings", GetName());
+			logger::debug("Loading {} settings", GetName());
 			try {
 				LoadSettings(o_json[GetName()]);
 			} catch (...) {
@@ -218,7 +218,7 @@ void Feature::Load(json& o_json)
 				}
 			}
 		} else {
-			logger::info("Loading default settings for {}", GetName());
+			logger::debug("Loading default settings for {}", GetName());
 			RestoreDefaultSettings();
 		}
 	}

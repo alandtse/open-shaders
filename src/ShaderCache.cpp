@@ -4894,7 +4894,7 @@ namespace SIE
 
 	void ShaderCache::StartFileWatcher()
 	{
-		logger::info("Starting FileWatcher");
+		logger::debug("Starting FileWatcher");
 		if (!fileWatcher) {
 			fileWatcher = new efsw::FileWatcher();
 			listener = new UpdateListener(dependencyTracker.get());
@@ -4921,7 +4921,7 @@ namespace SIE
 
 	void ShaderCache::StopFileWatcher()
 	{
-		logger::info("Stopping FileWatcher");
+		logger::debug("Stopping FileWatcher");
 		// Set flag first so processQueue()'s loop condition becomes false before we join.
 		useFileWatcher = false;
 		if (fileWatcher) {
@@ -5981,7 +5981,7 @@ namespace SIE
 												  static_cast<int>(descriptorComplexity), sourceBytes, GetCurrentThreadId(), start.QuadPart });
 
 		if (elapsedMs >= CompilationSet::TaskDurationStats::kVerySlowMs) {
-			logger::info("[ShaderTiming] Very slow {:.0f}ms | queue_wait={:.0f}ms | remaining={} | defines={} | src={}B | prio={} | {}",
+			logger::debug("[ShaderTiming] Very slow {:.0f}ms | queue_wait={:.0f}ms | remaining={} | defines={} | src={}B | prio={} | {}",
 				elapsedMs, queueWaitMs, remaining, descriptorComplexity, sourceBytes, task.GetPriority(), taskKey);
 		} else if (elapsedMs >= CompilationSet::TaskDurationStats::kSlowMs) {
 			logger::debug("[ShaderTiming] Slow {:.0f}ms | queue_wait={:.0f}ms | remaining={} | defines={} | src={}B | prio={} | {}",

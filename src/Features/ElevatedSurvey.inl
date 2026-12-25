@@ -95,6 +95,12 @@ namespace Survey
 		}
 	};
 	static Resources gpu;
+	/** Roof samples are only kept where Snow Cover lays snow. */
+	static bool hasSource()
+	{
+		const auto* player = globals::game::player;
+		return player && globals::features::snowCover.MayCover(player->GetPosition(), kReach, kRoofRise);
+	}
 	static void run(ID3D11DeviceContext* dc, ID3D11Buffer* camera, float width, float height)
 	{
 		gpu.poll(dc);

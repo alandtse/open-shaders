@@ -144,7 +144,7 @@ namespace DragonWindRuntime
 				eventSourceHolder->AddEventSink<RE::TESObjectLoadedEvent>(this);
 				eventSourceHolder->AddEventSink<RE::TESSpellCastEvent>(this);
 				registered = true;
-				logger::info("Registered dragon wind tracking{} with {} non-Fus shout variations",
+				logger::debug("Registered dragon wind tracking{} with {} non-Fus shout variations",
 					dragonKeyword ? "" : " with behavior-graph fallback", dragonShoutRoutes.size());
 			}
 

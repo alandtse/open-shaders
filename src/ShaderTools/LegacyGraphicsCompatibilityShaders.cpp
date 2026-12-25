@@ -187,7 +187,7 @@ namespace LegacyGraphicsCompatibility
 			return;
 		}
 
-		logger::info("Installing legacy image-space shader contract adapters");
+		logger::debug("Installing legacy image-space shader contract adapters");
 		stl::write_vfunc<0x1, ImageSpaceEffectDepthOfField_Render>(RE::VTABLE_ImageSpaceEffectDepthOfField[0]);
 		stl::write_vfunc<0x1, BSImagespaceShader_Render<RE::ImageSpaceManager::ISDoubleVision>>(
 			RE::VTABLE_BSImagespaceShaderDoubleVision[3]);

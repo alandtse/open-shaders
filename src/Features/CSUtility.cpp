@@ -771,7 +771,7 @@ struct CSUtility::Hooks
 	static void Install()
 	{
 		stl::write_vfunc<0x6, BSWaterShader_SetupGeometry>(RE::VTABLE_BSWaterShader[0]);
-		logger::info("[CSUtility] Installed hooks");
+		logger::debug("[CSUtility] Installed hooks");
 	}
 };
 

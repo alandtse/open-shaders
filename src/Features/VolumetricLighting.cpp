@@ -138,7 +138,7 @@ void VolumetricLighting::PostPostLoad()
 		if (settings.ExteriorEnabled || settings.InteriorEnabled)
 			EnableBooleanSettings(hiddenVRSettings, GetName());
 		auto address = REL::RelocationID(100475, 0).address() + 0x45b;  // AE not needed, VR only hook
-		logger::info("[{}] Hooking CopyResource at {:x}", GetName(), address);
+		logger::debug("[{}] Hooking CopyResource at {:x}", GetName(), address);
 		REL::safe_fill(address, REL::NOP, 7);
 		stl::write_thunk_call<CopyResource>(address);
 

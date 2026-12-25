@@ -758,7 +758,7 @@ void Menu::Init()
 		json tempSettings;
 		tempSettings["Theme"] = defaultThemeSettings;
 		LoadTheme(tempSettings);
-		logger::info("Applied Default.json theme immediately after ImGui context creation");
+		logger::debug("Applied Default.json theme immediately after ImGui context creation");
 	} else {
 		logger::warn("Could not load Default.json theme - trying direct force application");
 		// Last resort: Apply Default.json colors directly to ImGui
@@ -775,7 +775,7 @@ void Menu::Init()
 		if (!LoadThemePreset(settings.SelectedThemePreset)) {
 			logger::warn("Failed to re-apply preset '{}' during Menu::Init. Keeping Default.", settings.SelectedThemePreset);
 		} else {
-			logger::info("Re-applied preset '{}' during Menu::Init", settings.SelectedThemePreset);
+			logger::debug("Re-applied preset '{}' during Menu::Init", settings.SelectedThemePreset);
 		}
 	}
 

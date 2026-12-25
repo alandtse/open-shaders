@@ -77,7 +77,7 @@ struct ExtendedTranslucency::Hooks
 	static void Install()
 	{
 		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-		logger::info("[ExtendedTranslucency] Installed hooks - BSLightingShader_SetupGeometry");
+		logger::debug("[ExtendedTranslucency] Installed hooks - BSLightingShader_SetupGeometry");
 	}
 };
 

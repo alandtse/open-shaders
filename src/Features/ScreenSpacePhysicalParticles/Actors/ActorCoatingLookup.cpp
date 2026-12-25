@@ -225,7 +225,7 @@ namespace ScreenSpacePhysicalParticles
 			surface.generation = generation;
 		}
 		if (surfaceBuffer)
-			UploadSurfaces();
+			UpdateSurfaces();
 		if (activity) {
 			const UINT zero[4]{};
 			globals::d3d::context->ClearUnorderedAccessViewUint(activity->uav.get(), zero);
@@ -500,6 +500,7 @@ namespace ScreenSpacePhysicalParticles
 		published[4] = frame;
 		if (coatings && dumpRequested.exchange(false)) {
 			Resolve(true);
+			UploadSurfaces();
 			if (auto directory = SKSE::log::log_directory()) {
 				*directory /= "SSPP-actors";
 				std::filesystem::create_directories(*directory);

@@ -113,7 +113,7 @@ namespace DriftField
 				invalidate();
 				reset = false;
 			}
-			if (globals::game::ui->GameIsPaused()) {
+			if (globals::game::ui->GameIsPaused() || !groundSnowNear || banksHeld()) {
 				last = kNoBankTick;
 				return;
 			}

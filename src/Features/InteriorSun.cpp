@@ -156,7 +156,7 @@ void InteriorSun::PostPostLoad()
 
 	rasterStateCullMode = globals::game::isVR ? &globals::game::shadowState->GetVRRuntimeData().rasterStateCullMode : &globals::game::shadowState->GetRuntimeData().rasterStateCullMode;
 
-	logger::info("[Interior Sun] Installed hooks");
+	logger::debug("[Interior Sun] Installed hooks");
 }
 
 void InteriorSun::EarlyPrepass()
