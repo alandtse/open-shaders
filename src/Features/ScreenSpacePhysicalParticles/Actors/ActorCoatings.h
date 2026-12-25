@@ -6,6 +6,7 @@
 #include "CoatingUnwrap.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "State.h"
+#include "Utils/AsyncShaderSet.h"
 #include <array>
 #include <atomic>
 #include <future>
@@ -215,6 +216,7 @@ namespace ScreenSpacePhysicalParticles
 		std::vector<Pose> poses;
 		std::vector<Resident> residents;
 		std::unique_ptr<ConstantBuffer> constants;
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11VertexShader> referenceVS;
 		std::unique_ptr<Buffer> referenceCapsules;
 		winrt::com_ptr<ID3D11GeometryShader> lookupGS;

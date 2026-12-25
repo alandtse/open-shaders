@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "RE/N/NiSmartPointer.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/GeometryCapture.h"
 
 #include <ankerl/unordered_dense.h>
@@ -136,6 +137,7 @@ namespace ScreenSpacePhysicalParticles
 		winrt::com_ptr<ID3D11ShaderResourceView> debugSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> debugUAV;
 
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11VertexShader> captureVS;
 		winrt::com_ptr<ID3D11GeometryShader> captureGS;
 		winrt::com_ptr<ID3D11ComputeShader> depthToRadialCS;

@@ -466,7 +466,10 @@ namespace SIE
 	// Batches manifest writes instead of re-serializing the whole file per
 	// shader; CompilationSet::Complete() guarantees a final flush per batch.
 	constexpr uint64_t kManifestFlushBatchSize = 25;
+	// Slow compiles finish one by one at the end; without a time limit, quitting then discards them.
+	constexpr uint64_t kManifestFlushIntervalMs = 5000;
 	std::atomic<uint64_t> g_manifestPendingWrites = 0;
+	std::atomic<uint64_t> g_manifestLastFlushMs = 0;
 
 	static void RecordBlobDigest(Util::ShaderCacheManifest::Manifest& manifest, const std::string& key, const std::string& digestHex, ID3DBlob* blob)
 	{
@@ -476,8 +479,12 @@ namespace SIE
 	static void RecordDigestAndMaybeFlush(Util::ShaderCacheManifest::Manifest& manifest, const std::string& key, const std::string& digestHex, ID3DBlob* blob)
 	{
 		RecordBlobDigest(manifest, key, digestHex, blob);
-		if (g_manifestPendingWrites.fetch_add(1, std::memory_order_relaxed) + 1 >= kManifestFlushBatchSize) {
+		const uint64_t lastFlushMs = g_manifestLastFlushMs.load(std::memory_order_acquire);
+		const uint64_t nowMs = GetTickCount64();
+		if (g_manifestPendingWrites.fetch_add(1, std::memory_order_relaxed) + 1 >= kManifestFlushBatchSize ||
+			nowMs - lastFlushMs >= kManifestFlushIntervalMs) {
 			g_manifestPendingWrites.store(0, std::memory_order_relaxed);
+			g_manifestLastFlushMs.store(nowMs, std::memory_order_release);
 			manifest.Save();
 		}
 	}
@@ -3897,8 +3904,9 @@ namespace SIE
 		StandaloneShaderClass shaderClass,
 		StandaloneShaderReadyCallback onReady)
 	{
-		const char* profile = shaderClass == StandaloneShaderClass::Vertex ? "vs_5_0" : shaderClass == StandaloneShaderClass::Pixel ? "ps_5_0" :
-		                                                                                                                              "cs_5_0";
+		static constexpr std::array profiles{ "vs_5_0", "ps_5_0", "cs_5_0", "gs_5_0", "hs_5_0", "ds_5_0" };
+		static_assert(profiles.size() == magic_enum::enum_count<StandaloneShaderClass>());
+		const char* profile = profiles[std::to_underlying(shaderClass)];
 		const std::filesystem::path srcPath{ sourcePath };
 		const auto srcPathStr = Util::WStringToString(sourcePath);
 		const bool useDiskCache = IsDiskCacheActive();
@@ -3935,30 +3943,18 @@ namespace SIE
 		winrt::com_ptr<ID3D11Device> device;
 		device.copy_from(globals::d3d::device);
 		// Ranked ahead of every compile: the first pass only loads a cached blob or estimates the cost.
-		compilationSet.EnqueueAux(INT_MAX, [this, srcPath, srcPathStr, entryPoint = std::move(entryPoint), ownedDefines = std::move(ownedDefines), shaderClass, profile, flags, useDiskCache, taskGeneration, diskGeneration, request, compileDigest, diskPath, manifestKey, enqueueTime, device = std::move(device), onReady = std::move(onReady), ranked = false, taskPriority = 0]() mutable -> std::optional<int> {
+		compilationSet.EnqueueAux(INT_MAX, [this, srcPath, srcPathStr, entryPoint = std::move(entryPoint), ownedDefines = std::move(ownedDefines), profile, flags, useDiskCache, taskGeneration, diskGeneration, request, compileDigest, diskPath, manifestKey, enqueueTime, device = std::move(device), onReady = std::move(onReady), ranked = false, taskPriority = 0]() mutable -> std::optional<int> {
 			if (taskGeneration != compilationSet.standaloneGeneration.load(std::memory_order_acquire))
 				return std::nullopt;
 			winrt::com_ptr<ID3D11DeviceChild> shader;
+			winrt::com_ptr<ID3DBlob> bytecode;
 			std::string error;
-			const auto createShader = [&](ID3DBlob* blob) {
-				HRESULT result;
-				if (shaderClass == StandaloneShaderClass::Vertex) {
-					winrt::com_ptr<ID3D11VertexShader> created;
-					result = device->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, created.put());
-					shader.attach(created.detach());
-				} else if (shaderClass == StandaloneShaderClass::Pixel) {
-					winrt::com_ptr<ID3D11PixelShader> created;
-					result = device->CreatePixelShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, created.put());
-					shader.attach(created.detach());
-				} else {
-					winrt::com_ptr<ID3D11ComputeShader> created;
-					result = device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, created.put());
-					shader.attach(created.detach());
-				}
+			const auto createShader = [&](const winrt::com_ptr<ID3DBlob>& blob) {
+				const HRESULT result = Util::CreateShader(device.get(), blob.get(), profile, shader.put());
 				if (FAILED(result)) {
-					shader = nullptr;
 					error = std::format("CreateShader failed: 0x{:08X}", static_cast<uint32_t>(result));
 				} else {
+					bytecode = blob;
 					Util::SetResourceName(shader.get(), "%s::%s", srcPathStr.c_str(), entryPoint.c_str());
 				}
 			};
@@ -3970,7 +3966,7 @@ namespace SIE
 						const auto digest = useDiskCache ? ComputeStandaloneDigest(srcPath, compileDigest, *this) : std::nullopt;
 						if (digest) {
 							if (const auto cached = ReadCachedStandaloneBlob(diskPath, manifestKey, *digest, *this)) {
-								createShader(cached.get());
+								createShader(cached);
 								if (shader)
 									++compilationSet.diskHitTasks;
 							}
@@ -4008,7 +4004,7 @@ namespace SIE
 							error = errorBlob ? std::string{ static_cast<const char*>(errorBlob->GetBufferPointer()), errorBlob->GetBufferSize() } : std::format("D3DCompileFromFile failed: 0x{:08X}", static_cast<uint32_t>(result));
 						} else {
 							Util::LogShaderCompileWarnings(errorBlob.get(), srcPathStr);
-							createShader(shaderBlob.get());
+							createShader(shaderBlob);
 							if (shader && useDiskCache && IsDiskCacheActive()) {
 								std::scoped_lock lock(compilationSet.compilationMutex);
 								if (!IsGenerationStale(diskGeneration) && taskGeneration == compilationSet.standaloneGeneration.load(std::memory_order_acquire)) {
@@ -4032,7 +4028,7 @@ namespace SIE
 				logger::warn("Standalone {} shader compilation failed for {}:{}:\n{}", profile, srcPathStr, entryPoint, error);
 				RecordCompileFailure(manifestKey, srcPathStr, error);
 			}
-			onReady(shader.detach());
+			onReady(shader.detach(), bytecode.get());
 			bool batchComplete;
 			{
 				std::scoped_lock lock(standaloneMutex);
@@ -4083,7 +4079,15 @@ namespace SIE
 		winrt::com_ptr<ID3DBlob> shaderBlob;
 		winrt::com_ptr<ID3DBlob> shaderErrors;
 		std::optional<Util::ContentHash::Hash128> compileKey;
-		if (FAILED(CompileStandaloneSource(srcPath, key->defines, entryPoint, profile, key->flags, *this, shaderBlob, shaderErrors, compileKey, [] {}))) {
+		bool compiledFromSource = false;
+		const double compileStart = Util::GetNowSecs();
+		const HRESULT compiled = CompileStandaloneSource(srcPath, key->defines, entryPoint, profile, key->flags, *this, shaderBlob, shaderErrors, compileKey, [&] { compiledFromSource = true; });
+		if (compiledFromSource) {
+			std::scoped_lock lock(startupCompilesMutex);
+			if (!startupCompilesReported)
+				startupCompiles.push_back({ std::format("{}:{}", srcPathStr, entryPoint), Util::GetNowSecs() - compileStart });
+		}
+		if (FAILED(compiled)) {
 			logger::warn("Shader compilation failed:\n\n{}", shaderErrors ? std::string_view(static_cast<const char*>(shaderErrors->GetBufferPointer()), shaderErrors->GetBufferSize()) : std::string_view("Unknown error"));
 			return nullptr;
 		}
@@ -4102,6 +4106,30 @@ namespace SIE
 		return shaderBlob;
 	}
 
+	void ShaderCache::ReportStartupCompiles()
+	{
+		if (startupCompilesReported.exchange(true))
+			return;
+		const auto compiles = GetStartupCompiles();
+		if (compiles.empty())
+			return;
+		double seconds = 0.0;
+		std::string shaders;
+		for (const auto& compile : compiles) {
+			seconds += compile.seconds;
+			shaders += std::format("\n  {:.2f} s {}", compile.seconds, compile.shader);
+		}
+		logger::warn("{} shader compiles outside the queue held up the first frame for {:.1f} s:{}", compiles.size(), seconds, shaders);
+	}
+
+	std::vector<ShaderCache::StartupCompile> ShaderCache::GetStartupCompiles()
+	{
+		std::scoped_lock lock(startupCompilesMutex);
+		auto compiles = startupCompiles;
+		std::ranges::sort(compiles, std::ranges::greater{}, &StartupCompile::seconds);
+		return compiles;
+	}
+
 	void ShaderCache::EnqueueComputeShaderCompile(
 		std::wstring sourcePath,
 		std::string entryPoint,
@@ -4110,7 +4138,7 @@ namespace SIE
 	{
 		EnqueueStandaloneShaderCompile(std::move(sourcePath), std::move(entryPoint), std::move(defines),
 			StandaloneShaderClass::Compute,
-			[onReady = std::move(onReady)](ID3D11DeviceChild* shader) {
+			[onReady = std::move(onReady)](ID3D11DeviceChild* shader, ID3DBlob*) {
 				onReady(static_cast<ID3D11ComputeShader*>(shader));
 			});
 	}
@@ -5908,6 +5936,9 @@ namespace SIE
 				} else {
 					compilationPool.detach_task([this, work = std::move(work)]() mutable {
 						const SKSE::stl::scope_exit releaseSlot([this]() noexcept { compilationSet.ReleaseDispatchSlot(); });
+						// The loading screen waits for the longest compiles, and at low priority those take about twice as long.
+						const bool loadingScreenWaits = !backgroundCompilation && !globals::state->startupMenuInitializationComplete.load(std::memory_order_acquire);
+						SetThreadPriority(GetCurrentThread(), loadingScreenWaits ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_BELOW_NORMAL);
 						if (const auto priority = work())
 							compilationSet.EnqueueAux(*priority, std::move(work));
 					});

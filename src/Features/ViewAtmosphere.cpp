@@ -197,8 +197,8 @@ bool ViewAtmosphere::Prepare()
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
 			defines.emplace_back("CLOUD_SHADOWS", "");
-		shaders.Add(injectCS, L"Data\\Shaders\\ViewAtmosphere\\LightScattering.cs.hlsl", std::move(defines));
-		shaders.Add(integrateCS, L"Data\\Shaders\\ViewAtmosphere\\Integrate.cs.hlsl", { { "PHYSICAL_SKY", "" } });
+		shaders.Add<ID3D11ComputeShader>(injectCS, L"Data\\Shaders\\ViewAtmosphere\\LightScattering.cs.hlsl", std::move(defines));
+		shaders.Add<ID3D11ComputeShader>(integrateCS, L"Data\\Shaders\\ViewAtmosphere\\Integrate.cs.hlsl", { { "PHYSICAL_SKY", "" } });
 	}
 	if (!injectCS || !integrateCS)
 		return false;
@@ -440,9 +440,9 @@ void ViewAtmosphere::RenderReflection()
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
 			defines.emplace_back("CLOUD_SHADOWS", "");
-		shaders.Add(reflectionCS, L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", defines);
+		shaders.Add<ID3D11ComputeShader>(reflectionCS, L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", defines);
 		defines.emplace_back("REFLECTION_SKY_SH", "");
-		shaders.Add(reflectionSkyCS, L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", std::move(defines));
+		shaders.Add<ID3D11ComputeShader>(reflectionSkyCS, L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", std::move(defines));
 	}
 	if (!reflectionCS || !reflectionSkyCS)
 		return;
@@ -631,7 +631,7 @@ bool ViewAtmosphere::CompositeEnabled()
 		// Far water past the far plane must not be composited as sky (Composite.cs.hlsl)
 		if (globals::features::extendedHorizon.loaded)
 			defines.emplace_back("EXTENDED_HORIZON", "");
-		shaders.Add(mediumCompositeCS, L"Data\\Shaders\\ViewAtmosphere\\Composite.cs.hlsl", std::move(defines));
+		shaders.Add<ID3D11ComputeShader>(mediumCompositeCS, L"Data\\Shaders\\ViewAtmosphere\\Composite.cs.hlsl", std::move(defines));
 	}
 	// Later passes of a frame rely on the answer its first caller got.
 	if (shadersPublishedFrame != globals::state->frameCount) {

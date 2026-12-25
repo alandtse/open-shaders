@@ -721,13 +721,12 @@ namespace ScreenSpacePhysicalParticles::Core
 			return;
 		a_capacity = std::clamp(a_capacity, kMinimumCapacity, kMaximumCapacity);
 		if (capacity == a_capacity && CoreResourcesReady()) {
-			EnsureShaders();
 			UploadRouteDescriptors();
 			SetupRegisteredInitializers();
 			RefreshInitializerExecutionPlan();
 			SetupRegisteredRenderers();
 			RefreshRenderClassConfiguration();
-			ready = ShadersReady();
+			UpdateShaders();
 			return;
 		}
 
@@ -941,84 +940,41 @@ namespace ScreenSpacePhysicalParticles::Core
 
 	void ParticleRuntime::EnsureShaders()
 	{
-		const std::wstring core = L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\";
-		const auto compile = [&](const wchar_t* a_file,
-								 const std::vector<std::pair<const char*, const char*>>& a_defines,
-								 const char* a_target,
-								 const char* a_entry) {
-			const auto path = core + a_file;
-			return Util::CompileShader(path.c_str(), a_defines, a_target, a_entry);
-		};
-		if (!resetCountersCS)
-			resetCountersCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleArgsCS.hlsl", {}, "cs_5_0", "ResetAndBuildSimulationArgsMain")));
-		if (!resetDynamicCountersCS)
-			resetDynamicCountersCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleArgsCS.hlsl", {}, "cs_5_0", "ResetDynamicCountersMain")));
-		if (!buildSimulationArgsCS)
-			buildSimulationArgsCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleArgsCS.hlsl", {}, "cs_5_0", "BuildSimulationArgsMain")));
-		if (!buildRenderArgsCS)
-			buildRenderArgsCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleArgsCS.hlsl", {}, "cs_5_0", "FinalizeFrameArgsMain")));
-		if (!buildRouteArgsCS)
-			buildRouteArgsCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleArgsCS.hlsl", {}, "cs_5_0", "BuildRouteArgsMain")));
-		if (!emissionPlanCS)
-			emissionPlanCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleEmissionPlanCS.hlsl", {}, "cs_5_0", "PlanMain")));
-		if (!emissionCS) {
-			std::vector<std::pair<const char*, const char*>> defines;
+		shaders.Update([this](Util::AsyncShaderSet& a_set) {
+			Util::AsyncShaderSet::Defines emissionDefines;
 			if (SnowTransport::available())
-				defines.emplace_back("SSPP_SNOW_TRANSPORT", "1");
-			emissionCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleEmissionCS.hlsl", defines, "cs_5_0", "EmitMain")));
-		}
+				emissionDefines.emplace_back("SSPP_SNOW_TRANSPORT", "1");
+			a_set.Add<ID3D11ComputeShader>(resetCountersCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleArgsCS.hlsl", {}, "ResetAndBuildSimulationArgsMain");
+			a_set.Add<ID3D11ComputeShader>(resetDynamicCountersCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleArgsCS.hlsl", {}, "ResetDynamicCountersMain");
+			a_set.Add<ID3D11ComputeShader>(buildSimulationArgsCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleArgsCS.hlsl", {}, "BuildSimulationArgsMain");
+			a_set.Add<ID3D11ComputeShader>(buildRenderArgsCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleArgsCS.hlsl", {}, "FinalizeFrameArgsMain");
+			a_set.Add<ID3D11ComputeShader>(buildRouteArgsCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleArgsCS.hlsl", {}, "BuildRouteArgsMain");
+			a_set.Add<ID3D11ComputeShader>(emissionPlanCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleEmissionPlanCS.hlsl", {}, "PlanMain");
+			a_set.Add<ID3D11ComputeShader>(emissionCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleEmissionCS.hlsl", std::move(emissionDefines), "EmitMain");
+			a_set.Add<ID3D11ComputeShader>(applyEmitterCommandsCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleEmitterCommandCS.hlsl", {}, "ApplyEmitterCommandsMain");
+			a_set.Add<ID3D11ComputeShader>(updateEmittersCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleEmitterUpdateCS.hlsl", {}, "UpdateEmittersMain");
+			a_set.Add<ID3D11ComputeShader>(simulationCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleSimulationCS.hlsl", {}, "SimulateMain");
+			a_set.Add<ID3D11ComputeShader>(indexParticlesCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleReorderCS.hlsl", {}, "IndexMain");
+			a_set.Add<ID3D11ComputeShader>(reorderParticlesCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleReorderCS.hlsl", {}, "ReorderMain");
+			a_set.Add<ID3D11ComputeShader>(ribbonSimulationCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleSimulationCS.hlsl", { { "SSPP_RIBBON_SIMULATION", "1" } }, "RibbonMain");
+			a_set.Add<ID3D11ComputeShader>(ribbonPrepareCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleRibbonPrepareCS.hlsl", {}, "PrepareMain");
+			a_set.Add<ID3D11ComputeShader>(reclassifySimulationProfilesCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleProfileReclassifyCS.hlsl", {}, "ReclassifyMain");
+			a_set.Add<ID3D11ComputeShader>(classifyPersistentCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleClassifyCS.hlsl", {}, "ClassifyPersistentMain");
+			a_set.Add<ID3D11ComputeShader>(transitionCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleTransitionCS.hlsl", {}, "TransitionMain");
+			a_set.Add<ID3D11ComputeShader>(freeClaimCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleTransitionCS.hlsl", {}, "ClaimFreeMain");
+			a_set.Add<ID3D11ComputeShader>(freeMergeCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleFreeMergeCS.hlsl", {}, "MergeFreeReturnsMain");
+			a_set.Add<ID3D11ComputeShader>(builtinMaintenanceCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleBuiltinMaintenanceCS.hlsl", {}, "MaintainMain");
+			a_set.Add<ID3D11ComputeShader>(countEventConsumerCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleEventConsumerCS.hlsl", {}, "CountEventsMain");
+			a_set.Add<ID3D11VertexShader>(debugVS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleDebug.hlsl", { { "VSHADER", "" } }, "VSMain");
+			a_set.Add<ID3D11PixelShader>(debugPS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Core\\ParticleDebug.hlsl", { { "PSHADER", "" } }, "PSMain");
+		});
+	}
 
-		if (!applyEmitterCommandsCS)
-			applyEmitterCommandsCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleEmitterCommandCS.hlsl", {}, "cs_5_0", "ApplyEmitterCommandsMain")));
-		if (!updateEmittersCS)
-			updateEmittersCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleEmitterUpdateCS.hlsl", {}, "cs_5_0", "UpdateEmittersMain")));
-		if (!simulationCS)
-			simulationCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleSimulationCS.hlsl", {}, "cs_5_0", "SimulateMain")));
-		if (!indexParticlesCS)
-			indexParticlesCS.attach(static_cast<ID3D11ComputeShader*>(compile(L"ParticleReorderCS.hlsl", {}, "cs_5_0", "IndexMain")));
-		if (!reorderParticlesCS)
-			reorderParticlesCS.attach(static_cast<ID3D11ComputeShader*>(compile(L"ParticleReorderCS.hlsl", {}, "cs_5_0", "ReorderMain")));
-		if (!ribbonSimulationCS)
-			ribbonSimulationCS.attach(static_cast<ID3D11ComputeShader*>(compile(L"ParticleSimulationCS.hlsl", { { "SSPP_RIBBON_SIMULATION", "1" } }, "cs_5_0", "RibbonMain")));
-		if (!ribbonPrepareCS)
-			ribbonPrepareCS.attach(static_cast<ID3D11ComputeShader*>(compile(L"ParticleRibbonPrepareCS.hlsl", {}, "cs_5_0", "PrepareMain")));
-		if (!reclassifySimulationProfilesCS)
-			reclassifySimulationProfilesCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleProfileReclassifyCS.hlsl", {}, "cs_5_0", "ReclassifyMain")));
-		if (!classifyPersistentCS)
-			classifyPersistentCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleClassifyCS.hlsl", {}, "cs_5_0", "ClassifyPersistentMain")));
-		if (!transitionCS)
-			transitionCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleTransitionCS.hlsl", {}, "cs_5_0", "TransitionMain")));
-		if (!freeClaimCS)
-			freeClaimCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleTransitionCS.hlsl", {}, "cs_5_0", "ClaimFreeMain")));
-		if (!freeMergeCS)
-			freeMergeCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleFreeMergeCS.hlsl", {}, "cs_5_0", "MergeFreeReturnsMain")));
-		if (!builtinMaintenanceCS)
-			builtinMaintenanceCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleBuiltinMaintenanceCS.hlsl", {}, "cs_5_0", "MaintainMain")));
-		if (!countEventConsumerCS)
-			countEventConsumerCS.attach(static_cast<ID3D11ComputeShader*>(
-				compile(L"ParticleEventConsumerCS.hlsl", {}, "cs_5_0", "CountEventsMain")));
-		if (!debugVS)
-			debugVS.attach(static_cast<ID3D11VertexShader*>(
-				compile(L"ParticleDebug.hlsl", { { "VSHADER", "" } }, "vs_5_0", "VSMain")));
-		if (!debugPS)
-			debugPS.attach(static_cast<ID3D11PixelShader*>(
-				compile(L"ParticleDebug.hlsl", { { "PSHADER", "" } }, "ps_5_0", "PSMain")));
+	void ParticleRuntime::UpdateShaders()
+	{
+		EnsureShaders();
+		if (!std::exchange(ready, ShadersReady()) && ready)
+			logger::info("[SSPP 2.0] Shared runtime shaders ready");
 	}
 
 	void ParticleRuntime::InitializePool()
@@ -1240,6 +1196,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		initializerSetupPending.store(true, std::memory_order_release);
 		for (std::uint32_t index = 0; index < initializerCallbackCount; ++index)
 			initializerCallbacks[index]->ClearShaderCache();
+		shaders.Cancel();
 		resetCountersCS = nullptr;
 		resetDynamicCountersCS = nullptr;
 		buildSimulationArgsCS = nullptr;
@@ -3181,11 +3138,11 @@ namespace ScreenSpacePhysicalParticles::Core
 		if (!ready) {
 			if (!CoreResourcesReady())
 				return false;
-			EnsureShaders();
-			ready = ShadersReady();
+			UpdateShaders();
 			if (!ready)
 				return false;
 		}
+		shaders.Publish();
 		if (resetPending.exchange(false, std::memory_order_acq_rel))
 			InitializePool();
 		auto* cameraSource = *globals::game::perFrame;

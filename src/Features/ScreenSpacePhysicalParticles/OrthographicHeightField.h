@@ -4,6 +4,7 @@
 #include "Feature.h"
 #include "Features/ScreenSpacePhysicalParticles/OrthographicHeightUpdate.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/GeometryCapture.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/Game.h"
 
 #include <algorithm>
@@ -248,6 +249,7 @@ namespace ScreenSpacePhysicalParticles
 		winrt::com_ptr<ID3D11RenderTargetView> scratchHeightRTV, scratchOcclusionRTV, scratchTerrainRTV;
 		winrt::com_ptr<ID3D11ShaderResourceView> scratchHeightSRV, scratchOcclusionSRV, scratchTerrainSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> scratchHeightUAV, scratchOcclusionUAV, scratchTerrainUAV;
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11ComputeShader> scrollCS;
 		winrt::com_ptr<ID3D11GeometryShader> regionGS;
 		winrt::com_ptr<ID3D11Texture2D> heightTexture;

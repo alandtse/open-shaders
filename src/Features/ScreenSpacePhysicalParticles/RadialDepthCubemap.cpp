@@ -182,23 +182,14 @@ namespace ScreenSpacePhysicalParticles
 
 	void RadialDepthCubemap::EnsureShaders()
 	{
-		auto* device = globals::d3d::device;
-		if (!device)
+		if (!globals::d3d::device)
 			return;
-		constexpr auto capturePath = L"Data\\Shaders\\ScreenSpacePhysicalParticles\\RadialDepthCapture.hlsl";
-		if (!captureVS)
-			captureVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(capturePath, {}, "vs_5_0", "main", captureVSBlob.put())));
-		if (!captureGS)
-			captureGS.attach(static_cast<ID3D11GeometryShader*>(Util::CompileShader(capturePath, { { "GSHADER", "" } }, "gs_5_0")));
-		if (!depthToRadialCS)
-			depthToRadialCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(capturePath, { { "CONVERTCS", "" } }, "cs_5_0")));
-		if (!debugCS) {
-			debugCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\RadialDepthDebugCS.hlsl",
-				{},
-				"cs_5_0",
-				"Main")));
-		}
+		shaders.Update([this](Util::AsyncShaderSet& a_set) {
+			a_set.Add<ID3D11VertexShader>(captureVS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\RadialDepthCapture.hlsl", {}, "main", &captureVSBlob);
+			a_set.Add<ID3D11GeometryShader>(captureGS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\RadialDepthCapture.hlsl", { { "GSHADER", "" } });
+			a_set.Add<ID3D11ComputeShader>(depthToRadialCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\RadialDepthCapture.hlsl", { { "CONVERTCS", "" } });
+			a_set.Add<ID3D11ComputeShader>(debugCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\RadialDepthDebugCS.hlsl", {}, "Main");
+		});
 	}
 
 	bool RadialDepthCubemap::DrawGeometry(RE::BSGeometry* a_geometry)
@@ -520,6 +511,7 @@ namespace ScreenSpacePhysicalParticles
 
 	void RadialDepthCubemap::ClearShaderCache()
 	{
+		shaders.Cancel();
 		captureVS = nullptr;
 		captureGS = nullptr;
 		depthToRadialCS = nullptr;

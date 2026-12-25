@@ -129,9 +129,7 @@ namespace ShadowCasterManager
 		return FlickerIntensityAmplitude(ni, FlickerOf(ni));
 	}
 
-	/// Where a flickering light rests: the engine and Light Placer move it inside its parent node every frame, so the parent's
-	/// position; the live position for any other light.
-	static RE::NiPoint3 RestOrigin(RE::NiLight* ni)
+	RE::NiPoint3 RestOrigin(RE::NiLight* ni)
 	{
 		static PerFrameCache<const RE::NiLight*, std::optional<RE::NiPoint3>> rests;
 		const auto& rest = rests.Get(static_cast<uint32_t>(*globals::game::frameCounter), ni, [ni]() -> std::optional<RE::NiPoint3> {

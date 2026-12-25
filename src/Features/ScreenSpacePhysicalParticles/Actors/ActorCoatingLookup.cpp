@@ -253,6 +253,7 @@ namespace ScreenSpacePhysicalParticles
 	}
 	void ActorCoatings::ClearShaderCache()
 	{
+		shaders.Cancel();
 		referenceVS = nullptr;
 		lookupGS = nullptr;
 		lookupPS = nullptr;
@@ -263,8 +264,6 @@ namespace ScreenSpacePhysicalParticles
 	void ActorCoatings::Setup()
 	{
 		auto* device = globals::d3d::device;
-		if (!referenceVS)
-			referenceVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(LR"(Data\Shaders\ScreenSpacePhysicalParticles\Actors\ActorReferenceVS.hlsl)", { { "VSHADER", "1" } }, "vs_5_0", "main")));
 		if (!referenceCapsules) {
 			constexpr UINT records = SSPP_ACTOR_COLLISION_ACTORS * sizeof(ActorCollisionProvider::ActorGPU) / sizeof(float4);
 			referenceCapsules = std::make_unique<Buffer>(StructuredBufferDesc<float4>(records, false, false), nullptr, "SSPP::ReferenceCapsules");
@@ -273,11 +272,6 @@ namespace ScreenSpacePhysicalParticles
 			view.Buffer.NumElements = records;
 			referenceCapsules->CreateSRV(view);
 		}
-		const auto lookupPath = LR"(Data\Shaders\ScreenSpacePhysicalParticles\Actors\ActorLookup.hlsl)";
-		if (!lookupGS)
-			lookupGS.attach(static_cast<ID3D11GeometryShader*>(Util::CompileShader(lookupPath, { { "LOOKUPGS", "1" } }, "gs_5_0", "CaptureGS")));
-		if (!lookupPS)
-			lookupPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(lookupPath, { { "LOOKUPPS", "1" } }, "ps_5_0", "CapturePS")));
 		if (constants)
 			return;
 		constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Constants>(), "SSPP::ActorLookup");

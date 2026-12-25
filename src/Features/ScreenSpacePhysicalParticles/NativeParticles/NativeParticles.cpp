@@ -50,6 +50,7 @@ namespace ScreenSpacePhysicalParticles
 	void NativeParticles::ClearShaderCache()
 	{
 		StopAccepting();
+		shaders.Cancel();
 		initializeShader = nullptr;
 		vertexShader = nullptr;
 		pixelShader = nullptr;
@@ -123,26 +124,23 @@ namespace ScreenSpacePhysicalParticles
 			DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&desc, samplers[mode].put()));
 			Util::SetResourceName(samplers[mode].get(), std::format("SSPP.NativeSampler{}", mode).c_str());
 		}
-		if (!initializeShader)
-			initializeShader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\NativeParticles\\NativeParticleNewbornCS.hlsl", {}, "cs_5_0", "InitializeMain")));
-		for (auto [shader, entry] : { std::pair{ &binCountShader, "CountMain" }, { &binPrefixShader, "PrefixMain" }, { &binScatterShader, "ScatterMain" } })
-			if (!*shader)
-				shader->attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-					L"Data\\Shaders\\ScreenSpacePhysicalParticles\\NativeParticles\\NativeParticleBinCS.hlsl", {}, "cs_5_0", entry)));
-		if (!vertexShader)
-			vertexShader.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(
-				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\NativeParticles\\NativeParticleRender.hlsl", { { "VSHADER", "" } }, "vs_5_0", "VSMain")));
-		if (!pixelShader) {
-			std::vector<std::pair<const char*, const char*>> defines{ { "PSHADER", "" } };
+	}
+
+	void NativeParticles::EnsureShaders()
+	{
+		shaders.Update([this](Util::AsyncShaderSet& set) {
+			set.Add<ID3D11ComputeShader>(initializeShader, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\NativeParticles\\NativeParticleNewbornCS.hlsl", {}, "InitializeMain");
+			set.Add<ID3D11ComputeShader>(binCountShader, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\NativeParticles\\NativeParticleBinCS.hlsl", {}, "CountMain");
+			set.Add<ID3D11ComputeShader>(binPrefixShader, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\NativeParticles\\NativeParticleBinCS.hlsl", {}, "PrefixMain");
+			set.Add<ID3D11ComputeShader>(binScatterShader, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\NativeParticles\\NativeParticleBinCS.hlsl", {}, "ScatterMain");
+			set.Add<ID3D11VertexShader>(vertexShader, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\NativeParticles\\NativeParticleRender.hlsl", { { "VSHADER", "" } }, "VSMain");
+			Util::AsyncShaderSet::Defines defines{ { "PSHADER", "" } };
 			if (globals::features::exponentialHeightFog.loaded)
 				defines.emplace_back("EXP_HEIGHT_FOG", "");
 			if (globals::features::effects11.loaded)
 				defines.emplace_back("EFFECTS11", "");
-			pixelShader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
-				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\NativeParticles\\NativeParticleRender.hlsl",
-				defines, "ps_5_0", "PSMain")));
-		}
+			set.Add<ID3D11PixelShader>(pixelShader, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\NativeParticles\\NativeParticleRender.hlsl", std::move(defines), "PSMain");
+		});
 	}
 
 	void NativeParticles::RegisterSlot(unsigned index)
@@ -228,6 +226,7 @@ namespace ScreenSpacePhysicalParticles
 			accepting.store(false, std::memory_order_release);
 			return;
 		}
+		EnsureShaders();
 		auto& runtime = Core::ParticleRuntime::GetSingleton();
 		if (!runtime.Ready()) {
 			accepting.store(false);
