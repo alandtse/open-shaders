@@ -41,7 +41,8 @@
             { "defines": ["BLUR", "TERRAIN_BLENDING"] },
             { "defines": ["VR", "FRAMEBUFFER"] },
             { "defines": ["BLUR", "VR", "FRAMEBUFFER"] },
-            { "defines": ["STEREO_SYNC", "VR", "FRAMEBUFFER"] }
+            { "defines": ["STEREO_SYNC", "VR", "FRAMEBUFFER"] },
+            { "defines": ["STEREO_SYNC", "TERRAIN_BLENDING", "VR", "FRAMEBUFFER"] }
         ],
         "DeferredCompositeCS.hlsl": [
             { "defines": [] },
