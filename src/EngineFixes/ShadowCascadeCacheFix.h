@@ -61,6 +61,18 @@ struct ShadowCascadeCacheFix : EngineFix
 	 */
 	static bool SkipsTerrain(const RE::BSShaderAccumulator* accumulator);
 
+	/** @brief Whether the sun cascade at this descriptor index keeps its earlier shadow map this frame. */
+	static bool IsReused(size_t index) { return index < kMaxCascades && cascades[index].reused; }
+
+	/** @brief Whether this accumulator fills a sun cascade that keeps its earlier shadow map this frame. */
+	static bool IsReused(const RE::BSShaderAccumulator* accumulator)
+	{
+		return accumulator && std::ranges::any_of(cascades, [&](const CascadeState& state) { return state.reused && state.accumulator == accumulator; });
+	}
+
+	/** @brief Times the sun cascade at this descriptor index was drawn; unchanged while its shadow map is kept. */
+	static uint32_t DrawCount(size_t index) { return index < kMaxCascades ? cascades[index].drawCount : 0; }
+
 	/** @brief Drops every cached cascade so the next frame draws them all again. */
 	static void Invalidate()
 	{
@@ -86,6 +98,7 @@ private:
 		float w = 0;           // slice centre along the light's view axis when drawn
 		RE::NiPoint3 sunVector;
 		uint32_t framesReused = 0;
+		uint32_t drawCount = 0;
 		float texelSize = 0;  // world units per shadow map texel of the cascade's current contents
 		float sign = 1.0f;    // sign of the engine's culling plane distances on the inside
 		REX::W32::XMFLOAT4X4 lightTransform{};
@@ -100,7 +113,7 @@ private:
 	static Fit FitSlice(const RE::NiCamera* viewCamera, const RE::NiCamera* lightCamera, float a_near, float a_far);
 	/** @brief Re-places a cascade camera on a texel-snapped square and culls to that square. */
 	static void PlaceCascade(RE::BSShadowLight::ShadowmapDescriptor& desc, const Fit& fit, float halfExtent, CascadeState& state);
-	/** @brief Makes the cascade's culling volume empty so its cull visits nothing. */
+	/** @brief Makes the cascade's culling volume empty so its cull visits next to nothing. */
 	static void RejectAllCasters(RE::BSShadowLight::ShadowmapDescriptor& desc, float sign);
 	/** @brief Size of the sun shadow map array's slices in texels. */
 	static uint32_t GetShadowMapSize();

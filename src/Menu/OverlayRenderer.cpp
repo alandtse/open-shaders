@@ -27,10 +27,12 @@
 #include "Globals.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
+#include "IconsTabler.h"
 #include "Menu.h"
 #include "Menu/CursorLoader.h"
 #include "Menu/DesktopMirrorDrawData.h"
 #include "Menu/FontAtlasState.h"
+#include "Menu/Icons/helpers/IconFonts.h"
 #include "Menu/Presets/PresetExportPanel.h"
 #include "Menu/PresetsPageRenderer.h"
 #include "Menu/SettingsTabRenderer.h"
@@ -115,28 +117,49 @@ namespace
 		       format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
 	}
 
-	bool BeginShaderStatusCard(const ImVec2& cardPosition)
+	/**
+	 * @brief Begins an auto-sized status window on the themed OverlayCard surface, kept behind the main menu.
+	 * @param name ImGui window name.
+	 * @param position Screen position of the pivot point.
+	 * @param pivot Window anchor: (0, 0) is its top-left corner, (1, 0) its top-right.
+	 * @param padding Window padding in pixels, already scaled.
+	 * @return False when the window is collapsed or clipped; EndOverlaySurface must still be called.
+	 */
+	bool BeginOverlaySurface(const char* name, const ImVec2& position, const ImVec2& pivot, const ImVec2& padding, ImGuiWindowFlags extraFlags = 0)
 	{
 		using Constants = ThemeManager::Constants;
-		const float scale = Util::GetUIScale();
-		ImGui::SetNextWindowPos(cardPosition);
+		ImGui::SetNextWindowPos(position, ImGuiCond_Always, pivot);
 		ImGui::SetNextWindowBgAlpha(0.0f);
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, ImGui::GetStyle().FrameRounding * Constants::TOAST_ROUNDING_SCALE);
-		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
-			ImVec2(Constants::TOAST_PADDING_X * scale, Constants::TOAST_PADDING_Y * scale));
+		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-		const bool visible = ImGui::Begin("ShaderCompilationInfo", nullptr,
-			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+		const bool visible = ImGui::Begin(name, nullptr,
+			ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | extraFlags);
 		if (auto* menuWindow = ImGui::FindWindowByID(ImHashStr("###CommunityShaders")); menuWindow && menuWindow->WasActive)
 			ImGui::BringWindowToDisplayBehind(ImGui::GetCurrentWindow(), menuWindow);
 		if (visible) {
 			Util::Surface::Options surface;
 			surface.rounding = ImGui::GetStyle().WindowRounding;
-			const ImVec2 position = ImGui::GetWindowPos();
+			const ImVec2 windowPos = ImGui::GetWindowPos();
 			const ImVec2 size = ImGui::GetWindowSize();
-			Util::Surface::Draw(ImGui::GetWindowDrawList(), position, ImVec2(position.x + size.x, position.y + size.y), Util::Surface::Role::OverlayCard, surface);
+			Util::Surface::Draw(ImGui::GetWindowDrawList(), windowPos, ImVec2(windowPos.x + size.x, windowPos.y + size.y), Util::Surface::Role::OverlayCard, surface);
 		}
 		return visible;
+	}
+
+	/** @brief Ends the window begun by BeginOverlaySurface. */
+	void EndOverlaySurface()
+	{
+		ImGui::End();
+		ImGui::PopStyleVar(3);
+	}
+
+	bool BeginShaderStatusCard(const ImVec2& cardPosition)
+	{
+		using Constants = ThemeManager::Constants;
+		const float scale = Util::GetUIScale();
+		return BeginOverlaySurface("ShaderCompilationInfo", cardPosition, ImVec2(0.0f, 0.0f),
+			ImVec2(Constants::TOAST_PADDING_X * scale, Constants::TOAST_PADDING_Y * scale));
 	}
 
 	void EndShaderStatusCard(const ImVec4& accentColor)
@@ -150,8 +173,34 @@ namespace
 		const float rounding = ImGui::GetStyle().WindowRounding;
 		const ImU32 accent = ImGui::ColorConvertFloat4ToU32(ImVec4(accentColor.x, accentColor.y, accentColor.z, Constants::TOAST_ACCENT_ALPHA));
 		Util::Surface::DrawAccentFrame(draw, p0, p1, accent, rounding, Constants::TOAST_BORDER_THICKNESS * scale, 0.0f);
-		ImGui::End();
-		ImGui::PopStyleVar(3);
+		EndOverlaySurface();
+	}
+
+	/** @brief One-line chip in the top-right corner, shown while RenderDoc is attached and its overlay is not hidden. */
+	void DrawRenderDocChip()
+	{
+		if (!RenderDoc::GetSingleton()->ShouldShowOverlay())
+			return;
+
+		using Constants = ThemeManager::Constants;
+		const float scale = Util::GetUIScale();
+		const float margin = Constants::OVERLAY_WINDOW_POSITION * scale;
+		const ImGuiViewport* viewport = ImGui::GetMainViewport();
+		const ImVec2 topRight(viewport->WorkPos.x + viewport->WorkSize.x - margin, viewport->WorkPos.y + margin);
+		const ImVec2 padding(Constants::OVERLAY_CHIP_PADDING_X * scale, Constants::OVERLAY_CHIP_PADDING_Y * scale);
+
+		if (BeginOverlaySurface("RenderDocInfo", topRight, ImVec2(1.0f, 0.0f), padding,
+				ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing)) {
+			const float gap = Constants::ICON_LABEL_GAP * scale;
+			ImGui::PushStyleColor(ImGuiCol_Text, Menu::GetSingleton()->GetTheme().StatusPalette.Warning);
+			Icons::Text(Icons::TI(ICON_TI_APERTURE));
+			ImGui::PopStyleColor();
+			ImGui::SameLine(0.0f, gap);
+			ImGui::TextUnformatted(T("feature.developer_tools.renderdoc", "RenderDoc"));
+			ImGui::SameLine(0.0f, gap);
+			ImGui::TextDisabled("%s", T("overlay.renderdoc_capture_hint", "F12 to capture"));
+		}
+		EndOverlaySurface();
 	}
 
 	void DrawShaderCompilationFailures(uint64_t failed, const Menu::ThemeSettings& themeSettings)
@@ -238,6 +287,7 @@ void OverlayRenderer::RenderOverlay(
 
 	RenderShaderCompilationStatus(keyIdToString);
 	RenderShaderBlockingStatus();
+	DrawRenderDocChip();
 
 	auto& effects11Editor = Effects11Editor::GetSingleton();
 	if (effects11Editor.IsOpen() && menu.IsOpen())
@@ -407,16 +457,10 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 
 	auto state = globals::state;
 	auto& themeSettings = Menu::GetSingleton()->GetTheme();
-	auto* renderDoc = RenderDoc::GetSingleton();
-	bool renderDocAvailable = renderDoc->ShouldShowOverlay();
-	// Runs every frame, so only build the strings a visible card shows
-	const auto renderDocInformation = renderDocAvailable ? renderDoc->GetOverlayWarningMessage() : std::string();
 
 	uint32_t effectFailed = EffectManager::GetSingleton().IsInitialized() ? EffectManager::GetSingleton().GetFailedEffectCount() : 0;
 
-	const ImVec4 accent = (failed && !hide) || effectFailed ? themeSettings.StatusPalette.Error :
-	                      renderDocAvailable                ? themeSettings.StatusPalette.Warning :
-	                                                          themeSettings.StatusPalette.InfoColor;
+	const ImVec4 accent = (failed && !hide) || effectFailed ? themeSettings.StatusPalette.Error : themeSettings.StatusPalette.InfoColor;
 
 	// Feature compiles are routine readout, so they follow the same VR immersion setting.
 	const bool showFeatureProgress = s_featureShadersPending && !(globals::game::isVR && shaderCache->backgroundCompilation &&
@@ -428,7 +472,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 		const bool hideRoutineHud = globals::game::isVR && shaderCache->backgroundCompilation &&
 		                            Menu::GetSingleton()->GetSettings().HideCompilationHUDInVR;
 		const bool hasExceptionalInfo = shaderCache->IsDiskCacheHeld() || shaderCache->HasFeatureSetChanges() || FeatureIssues::CountLoadFailures() > 0 ||
-		                                (failed && !hide) || effectFailed || renderDocAvailable || state->IsDeveloperMode();
+		                                (failed && !hide) || effectFailed || state->IsDeveloperMode();
 		if (hideRoutineHud && !hasExceptionalInfo)
 			return;
 
@@ -513,9 +557,6 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			DrawShaderCompilationFailures(failed, themeSettings);
 		DrawEffects11Errors(themeSettings);
 
-		if (renderDocAvailable)
-			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", renderDocInformation.c_str());
-
 		EndShaderStatusCard(accent);
 		return;
 	}
@@ -531,19 +572,13 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 		DrawShaderCompilationFailures(failed, themeSettings);
 		DrawEffects11Errors(themeSettings);
 
-		if (renderDocAvailable)
-			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", renderDocInformation.c_str());
-
 		EndShaderStatusCard(accent);
-	} else if (renderDocAvailable || showFeatureProgress) {
+	} else if (showFeatureProgress) {
 		if (!BeginShaderStatusCard(ImVec2(pos, pos))) {
 			EndShaderStatusCard(accent);
 			return;
 		}
-		if (showFeatureProgress)
-			DrawFeatureShaderProgress(progress.batch.standaloneCompiling);
-		if (renderDocAvailable)
-			ImGui::TextColored(themeSettings.StatusPalette.Warning, "%s", renderDocInformation.c_str());
+		DrawFeatureShaderProgress(progress.batch.standaloneCompiling);
 		EndShaderStatusCard(accent);
 	}
 }

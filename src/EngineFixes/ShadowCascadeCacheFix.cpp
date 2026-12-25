@@ -134,7 +134,8 @@ void ShadowCascadeCacheFix::PlaceCascade(RE::BSShadowLight::ShadowmapDescriptor&
 
 void ShadowCascadeCacheFix::RejectAllCasters(RE::BSShadowLight::ShadowmapDescriptor& desc, float sign)
 {
-	// Two opposed planes leave an empty volume, so the cull rejects the scene root and visits nothing.
+	// Two opposed planes leave an empty volume. Objects flagged kAlwaysDraw skip the plane test, so
+	// ShadowCasterFlagFix also withholds the passes of a reused cascade.
 	auto& planes = CullPlanes(desc);
 	using P = RE::NiFrustumPlanes::Planes;
 	const RE::NiPoint3 axis{ 0.0f, 0.0f, 1.0f };
@@ -258,8 +259,11 @@ bool ShadowCascadeCacheFix::TrySkipCascade(const RE::BSShadowDirectionalLight* l
 
 void ShadowCascadeCacheFix::CascadeDrawn(const RE::BSShadowDirectionalLight* light, const RE::BSShadowLight::ShadowmapDescriptor& desc)
 {
-	if (light == sunLight && desc.shadowmapIndex < kMaxCascades)
-		cascades[desc.shadowmapIndex].lightTransform = desc.lightTransform;
+	if (light != sunLight || desc.shadowmapIndex >= kMaxCascades)
+		return;
+	auto& state = cascades[desc.shadowmapIndex];
+	state.lightTransform = desc.lightTransform;
+	++state.drawCount;
 }
 
 bool ShadowCascadeCacheFix::SkipsTerrain(const RE::BSShaderAccumulator* accumulator)

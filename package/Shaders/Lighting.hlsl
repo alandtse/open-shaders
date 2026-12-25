@@ -11,6 +11,7 @@
 #define SSPP_COATING_LIGHTING_BINDINGS
 
 #define LIGHTING
+#define PHYSSKY_CACHED_DIRLIGHT_TR
 
 #include "Common/Color.hlsli"
 #include "Common/ColorManagement.hlsli"
@@ -1030,6 +1031,16 @@ float GetLodLandBlendMultiplier(float parameter, float mask)
 	return 0.8333333 * (parameter * (0.37 - mask) + mask) + 0.37;
 }
 
+#	if defined(LODLANDNOISE)
+/// Noise multiplier of the decoded LOD diffuse. It is calibrated for the gamma-encoded one: on linear color the same factor would darken far less.
+float3 GetLodLandNoiseMultiplier(float3 encodedColor, float2 uv)
+{
+	const float noise = TexLandLodNoiseSampler.Sample(SampLandLodNoiseSampler, uv * 3.0.xx).x;
+	const float multiplier = GetLodLandBlendMultiplier(GetLodLandBlendParameter(encodedColor), noise);
+	return ENABLE_LL ? Color::Diffuse(encodedColor * multiplier) / max(Color::Diffuse(encodedColor), EPSILON_DIVISION) : multiplier;
+}
+#	endif
+
 #	if defined(FACEGEN)
 float3 GetFacegenBaseColor(float3 rawBaseColor, float2 uv)
 {
@@ -1383,8 +1394,8 @@ bool UseSkylightingShadowVisibility()
 #	endif
 
 #	if defined(EM_LOD_TERRAIN) && !defined(TRUE_PBR)
-/// Sun specular of LOD land under terrain virtual texture pages; pbrWeight is the share baked from TruePBR land.
-float3 GetLodTerrainSpecular(float3 legacySpecular, DirectContext context, float3 pbrF0, float pbrRoughness, float pbrWeight)
+/// Sun lighting of LOD land under terrain virtual texture pages; pbrWeight is the share baked from TruePBR land.
+void ApplyLodTerrainLighting(inout DirectLightingOutput lighting, DirectContext context, float3 pbrF0, float pbrRoughness, float ao, float pbrWeight)
 {
 	const float3 N = context.worldNormal;
 	const float3 V = context.viewDir;
@@ -1395,10 +1406,10 @@ float3 GetLodTerrainSpecular(float3 legacySpecular, DirectContext context, float
 	if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX)
 		legacyScale = 1.0;  // its GGX lobe already has N.L
 #		endif
-	float3 specular = legacySpecular * legacyScale;
+	lighting.specular *= legacyScale;
 	[branch] if (pbrWeight > 0.0)
 	{
-		// TruePBR land's sun specular (PBR::GetDirectLightInput without glints, fuzz or thin surfaces).
+		// TruePBR land's sun lighting (PBR::GetDirectLightInput without glints, fuzz or thin surfaces).
 		const float3 L = LightDisk::SpecularDirection(N, V, context.lightDir, context.lightDisk);
 		const float3 H = normalize(V + L);
 		const float NdotL = saturate(dot(N, L));
@@ -1408,9 +1419,10 @@ float3 GetLodTerrainSpecular(float3 legacySpecular, DirectContext context, float
 		const float3 F = BRDF::F_Schlick(pbrF0, saturate(dot(V, H)));
 		// Legacy light units, scaled as EvaluateWetnessLighting scales its PBR lobe in legacy shaders.
 		const float3 pbrSpecular = D * visibility * F * context.lightColor * context.detailedShadow * NdotL * Color::PBRLightingCompensation * Color::PBRLightingScale;
-		specular = lerp(specular, pbrSpecular, pbrWeight);
+		const float microShadow = SharedData::truePBRSettings.EnableMicroShadows != 0 ? lerp(1.0, ApproximateDirectOcculusion(ao, dot(N, context.lightDir)), SharedData::truePBRSettings.MicroShadowStrength) : 1.0;
+		lighting.specular = lerp(lighting.specular, pbrSpecular * microShadow, pbrWeight);
+		lighting.diffuse *= lerp(1.0, (1.0 - F) * microShadow, pbrWeight);
 	}
-	return specular;
 }
 #	endif
 
@@ -2323,9 +2335,18 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float4 rawBaseColor;
 #		if defined(WORLD_MAP)
 	MESH_TV_SAMPLE_BIAS(rawBaseColor, TexColorSampler, SampColorSampler, diffuseUv, false);
+#			if defined(LODLANDNOISE)
+	const float3 encodedLodDiffuse = rawBaseColor.rgb;
+#			endif
 	baseColor = float4(Color::Diffuse(rawBaseColor.rgb), rawBaseColor.a);
 #		else
+#			if defined(LODLANDNOISE)
+	MESH_TV_SAMPLE_BIAS(rawBaseColor, TexColorSampler, SampColorSampler, diffuseUv, false);
+	const float3 encodedLodDiffuse = rawBaseColor.rgb;
+	rawBaseColor.rgb = Color::DiffuseToWorking(encodedLodDiffuse);
+#			else
 	MESH_TV_SAMPLE_BIAS(rawBaseColor, TexColorSampler, SampColorSampler, diffuseUv, true);
+#			endif
 #			if defined(FUR_SHELLS)
 	[branch] if (FurShells::ShellColor > 0.0 && input.FurShell > 0.0)
 		rawBaseColor.rgb = lerp(rawBaseColor.rgb, Color::DiffuseToWorking(furSample.rgb, pbrTextures), FurShells::ShellColor);
@@ -2410,9 +2431,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	if defined(MODELSPACENORMALS)
 #		if defined(LODLANDNOISE)
 	normal.xyz = normal.xzy - 0.5.xxx;
-	float lodLandNoiseParameter = GetLodLandBlendParameter(baseColor.xyz);
-	float noise = TexLandLodNoiseSampler.Sample(SampLandLodNoiseSampler, uv * 3.0.xx).x;
-	float lodLandNoiseMultiplier = GetLodLandBlendMultiplier(lodLandNoiseParameter, noise);
+	float3 lodLandNoiseMultiplier = GetLodLandNoiseMultiplier(ENABLE_LL ? encodedLodDiffuse : baseColor.xyz, uv);
 #			if defined(SNOW_COVER)
 	if (!SnowCover::IsActive())
 #			endif
@@ -2540,11 +2559,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif  // CS_SKIN
 
 #	if defined(CS_HAIR_SHADING)
-	float3 hairTint = 0;
+	// Vertex RGB is an ordinary colour over the NPC hair colour; black marks an accessory that takes neither.
+	const float hairTintWeight = Hair::GetTintWeight(input.Color.xyz);
+	const float3 hairTint = lerp(1, Color::AuthoredColor(TintColor.xyz), hairTintWeight);
+	const float3 hairVertexColor = lerp(1, Color::AuthoredColor(input.Color.xyz), hairTintWeight);
 
 	if (SharedData::hairSpecularSettings.Enabled) {
-		hairTint = lerp(1, Color::AuthoredColor(TintColor.xyz), input.Color.y);
-		baseColor.xyz *= hairTint;
+		// Before the mode step, so the vertex colour gets the same Marschner compensation as the texture and tint.
+		baseColor.xyz *= hairTint * hairVertexColor;
 		baseColor.xyz = Hair::GetHairBaseColor(baseColor.xyz);
 	}
 
@@ -2959,7 +2981,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	if defined(CS_HAIR_SHADING)
 	float3 Bitangent = normalize(float3(input.TBN0.y, input.TBN1.y, input.TBN2.y));
 	float3 hairT = 0;
-	hairT = useHairFlowMap ? normalize(mul(tbn, sampledHairFlow)) : Bitangent;
+	const float3 flowDirection = mul(tbn, sampledHairFlow);
+	hairT = useHairFlowMap && dot(flowDirection, flowDirection) > EPSILON_LENGTH_SQ ? normalize(flowDirection) : Bitangent;
 	hairT = Hair::ReorientTangent(hairT, worldNormal);
 
 	if (SharedData::hairSpecularSettings.Enabled) {
@@ -3108,6 +3131,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	// image-based and deferred reflections follow the page like TruePBR land (min roughness: PBR::Constants).
 	const float3 lodPbrF0 = lerp(lodPbrRmaos.w, baseColor.xyz, lodPbrRmaos.y);
 	const float lodPbrRoughness = clamp(lodPbrRmaos.x, 0.04, 1.0);
+	material.AO = lerp(1.0, lodPbrRmaos.z, lodPbrWeight);
 #		else
 	material.SpecularColor = hasSpecular ? SpecularColor.xyz : 0;
 #		endif
@@ -4013,6 +4037,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	// Directional Lighting
 	DirectContext dirLightContext;
 	DirectLightingOutput dirLightOutput;
+	const bool dirLightVisible = dirDetailedShadow != 0 || dirSoftShadow != 0;
 #	if defined(TRUE_PBR)
 	dirLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedDirLightDirection, DirLightDirection, dirLightColor, dirDetailedShadow, dirSoftShadow);
 	dirLightContext.frontTransmissionVisibility = dirFrontContactShadow;
@@ -4035,13 +4060,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	}
 #		endif
 #		if defined(CS_HAIR_SHADING)
-	if (SharedData::hairSpecularSettings.Enabled) {
+	if (SharedData::hairSpecularSettings.Enabled && dirLightVisible) {
 		float hairShadow = Hair::HairSelfShadow(input.WorldPosition.xyz, DirLightDirection, screenNoise, eyeIndex);
 		dirLightContext.hairShadow = hairShadow;
 	}
 #		endif
 #	endif
 	dirLightContext.lightDisk = LightDisk::DirectionalSource();
+	dirLightOutput = (DirectLightingOutput)0;
 
 #	if defined(PBR_MATO)
 	[branch] if (projection.weight > 0)
@@ -4069,16 +4095,18 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		if defined(CAPTURE_REFLECTION_RADIANCE)
 	ProjectedLayer radianceProjection = projection;
 #		endif
-	dirLightOutput = (DirectLightingOutput)0;
-	AccumulateProjectedLight(projection, dirLightContext, tbnTr, uvOriginal);
+	if (dirLightVisible)
+		AccumulateProjectedLight(projection, dirLightContext, tbnTr, uvOriginal);
 
-	[branch] if (projection.weight < 1)
+	[branch] if (dirLightVisible && projection.weight < 1)
+#	else
+	[branch] if (dirLightVisible)
 #	endif
 	{
 		EvaluateLighting(dirLightContext, material,
 			tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, dirLightOutput);
 #	if defined(EM_LOD_TERRAIN) && !defined(TRUE_PBR)
-		dirLightOutput.specular = GetLodTerrainSpecular(dirLightOutput.specular, dirLightContext, lodPbrF0, lodPbrRoughness, lodPbrWeight);
+		ApplyLodTerrainLighting(dirLightOutput, dirLightContext, lodPbrF0, lodPbrRoughness, material.AO, lodPbrWeight);
 #	endif
 		dirLightOutput.transmission *= dirTransmissionContactShadow;
 #	if defined(WETNESS_EFFECTS)
@@ -4118,7 +4146,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		{
 			EvaluateLighting(radianceContext, material, tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, radianceLightOutput);
 #		if defined(EM_LOD_TERRAIN) && !defined(TRUE_PBR)
-			radianceLightOutput.specular = GetLodTerrainSpecular(radianceLightOutput.specular, radianceContext, lodPbrF0, lodPbrRoughness, lodPbrWeight);
+			ApplyLodTerrainLighting(radianceLightOutput, radianceContext, lodPbrF0, lodPbrRoughness, material.AO, lodPbrWeight);
 #		endif
 			radianceLightOutput.transmission *= dirTransmissionContactShadow;
 #		if defined(WETNESS_EFFECTS)
@@ -4170,6 +4198,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			if (lightIndex < numShadowLights) {
 				lightShadow *= shadowColor[ShadowLightMaskSelect[lightIndex]];
 			}
+		}
+		if (lightShadow == 0) {
+			continue;
 		}
 
 		float3 normalizedLightDirection = normalize(lightDirection);
@@ -4328,7 +4359,6 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			}
 #			endif
 		}
-
 #			if defined(LLFDEBUG) && !defined(NATIVE_LLF)
 		uint llfShadowType = (light.lightFlags & LightLimitFix::LightFlags::Shadow &&
 								 light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots) ?
@@ -4336,6 +4366,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		                         0;
 		LightLimitFix::LLFDebugAccumulate(llfDebug, light, shadowComponent, shadowCoverage, llfShadowType);
 #			endif
+
+		if (lightShadow == 0) {
+			continue;
+		}
 
 		float lightAngle = dot(worldNormal.xyz, normalizedLightDirection.xyz);
 
@@ -4508,12 +4542,12 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif
 
 #	if defined(HAIR)
-	float3 vertexColor = lerp(1, Color::AuthoredColor(TintColor.xyz), input.Color.y);
-	float vertexAO = 1;
 #		if defined(CS_HAIR_SHADING)
-	if (SharedData::hairSpecularSettings.Enabled)
-		vertexColor = 1;
+	float3 vertexColor = SharedData::hairSpecularSettings.Enabled ? 1 : hairTint * hairVertexColor;
+#		else
+	float3 vertexColor = lerp(1, Color::AuthoredColor(TintColor.xyz), input.Color.y);
 #		endif
+	float vertexAO = 1;
 #		if defined(SKYLIGHTING)
 	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, input.WorldPosition.xyz, ambientNormal);
 #		endif
@@ -4601,6 +4635,12 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif
 		GetIndirectLobeWeights(indirectLobeWeights, indirectContext, material,
 			uvOriginal);
+
+#	if defined(EM_LOD_TERRAIN) && !defined(TRUE_PBR)
+	// Ambient occlusion as PBR::GetIndirectLobeWeights applies it; a legacy page's AO is 1, which changes nothing.
+	indirectLobeWeights.diffuse *= MultiBounceAO(material.BaseColor, material.AO);
+	indirectLobeWeights.specular *= SpecularOcclusion(saturate(dot(indirectContext.worldNormal, indirectContext.viewDir)), material.Roughness * material.Roughness, material.AO);
+#	endif
 
 #	if defined(CS_SKIN_SHADING) && defined(SSS) && defined(DEFERRED)
 	const float skinDiffuseAO = skinEnabled ? saturate(Skin::DiffuseAO(material)) : 1.0f;
@@ -4757,6 +4797,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		radianceSpecularColor *= Color::PBRLightingScale;
 #		endif
 	}
+#	elif defined(EM_LOD_TERRAIN)
+	// The PBR sun specular above already carries the scale.
+	const float lodPbrScale = lerp(1.0, Color::PBRLightingScale, lodPbrWeight);
+	color.xyz *= lodPbrScale;
+	indirectLobeWeights.diffuse *= lodPbrScale;
 #	endif
 
 	float3 outputAlbedo = indirectLobeWeights.diffuse * vertexColor.xyz;
@@ -4767,6 +4812,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float3 skylightingAlbedo = outputAlbedo;
 #		if defined(TRUE_PBR)
 	skylightingAlbedo /= Color::PBRLightingScale;
+#		elif defined(EM_LOD_TERRAIN)
+	skylightingAlbedo /= lodPbrScale;
 #		endif
 	if (SceneAmbient::SkylightingAppliesToAmbient()) {
 #		if defined(CAPTURE_REFLECTION_RADIANCE)

@@ -590,6 +590,10 @@ void PostProcessing::CreatePipelineResources(bool fallback)
 		texOutput->CreateRTV({ .Format = desc.Format, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = 0 } });
 	}
 
+	// The engine can recreate its render targets, so carry settings over to the rebuilt pipeline
+	if (pipeline[static_cast<size_t>(FeaturePipelineIndex::AutoExposure)])
+		SaveSettings(pendingSettings);
+
 	BuildPipeline();
 	if (fallback) {
 		pipeline[static_cast<size_t>(FeaturePipelineIndex::AutoExposure)] = alternatePipeline.effects[static_cast<size_t>(FeaturePipelineIndex::AutoExposure)];
