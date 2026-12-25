@@ -49,6 +49,7 @@ namespace ScreenSpacePhysicalParticles
 		void ClearShaderCache() override;
 		bool IsReady() const noexcept override;
 		void Dispatch(const Core::NewbornInitializationContext& context) override;
+		void DiscardRequests() override { ReleaseUpload(); }
 
 	private:
 		struct Hooks;
@@ -114,6 +115,7 @@ namespace ScreenSpacePhysicalParticles
 		void SetupGraphics();
 		void RegisterSlot(unsigned index);
 		void RegisterPhysics(unsigned index);
+		void ReleaseUpload();
 		void Prepare(const Core::ParticleRenderContext& context);
 		void Draw(const Core::ParticleRenderContext& context);
 
