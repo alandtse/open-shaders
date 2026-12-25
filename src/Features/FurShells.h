@@ -287,6 +287,7 @@ private:
 	Util::LastUpload<PerPass> lastPerPass;
 	winrt::com_ptr<ID3D11VertexShader> savedVertexShader;
 	winrt::com_ptr<ID3D11PixelShader> savedPixelShader;
+	winrt::com_ptr<ID3D11Buffer> savedVertexConstants;
 	ID3D11VertexShader* furVertexShader = nullptr;
 	ID3D11PixelShader* furPixelShader = nullptr;
 	ID3D11PixelShader* depthPixelShader = nullptr;
