@@ -225,7 +225,9 @@ AIO layout and passes them to `hlslkit-compile --changed-files`.
 ### CI
 
 The PR shader-validation job feeds the PR's changed-file list (from
-`tj-actions/changed-files`) into the same wrapper. Validation is **only**
+`tj-actions/changed-files`) into the same wrapper. The supplementary cache
+shaders and the separate job for runtime-compiled shaders use the same list, and
+every pass compiles variants with identical preprocessed source once. Validation is **only**
 narrowed when provably safe — any of these forces a full run:
 
 - a change to a validation config (`.github/configs/**`), CMake, or a submodule
