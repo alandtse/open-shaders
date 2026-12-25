@@ -5,6 +5,7 @@
 #include "Buffer.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "I18n/I18n.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/MathUtils.h"
 #include "Utils/PerfUtils.h"
 #include "Utils/StagingReadbackRing.h"
@@ -581,6 +582,8 @@ private:
 	winrt::com_ptr<ID3D11Texture1D> waterActivityTexture;
 	winrt::com_ptr<ID3D11UnorderedAccessView> waterActivityUAV;
 	Util::StagingReadbackRing<ID3D11Texture1D, kWaterActivityReadbackCount, std::uint64_t> waterActivityReadback;
+	Util::AsyncShaderSet shaders;
+	Util::AsyncShaderSet trailShaders;
 	winrt::com_ptr<ID3D11ComputeShader> waterAdvectCS;
 	winrt::com_ptr<ID3D11ComputeShader> waterCompactAdvectCS;
 	winrt::com_ptr<ID3D11ComputeShader> waterPlanCS;
@@ -669,7 +672,7 @@ private:
 	void PublishHookSettings();
 	void SetupSharedResources();
 	void RecreateOwnedSplatResources(std::uint32_t a_capacity);
-	void EnsureSharedShaders();
+	void QueueSharedShaders(Util::AsyncShaderSet& a_set);
 	void RegisterSharedRuntime();
 	void RefreshSharedRuntimeConfiguration();
 	[[nodiscard]] bool ConfigureSharedSimulation();

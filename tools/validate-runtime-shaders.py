@@ -35,9 +35,21 @@ SUFFIX_PROFILES = [
     ("HS.hlsl", "hs_5_0"), ("DS.hlsl", "ds_5_0"),
 ]
 
-CALL_RE = re.compile(
-    r'CompileShader\(\s*L"Data\\\\Shaders\\\\([^"]+)"\s*,\s*(\{[^;]*?\}\s*\}|\{\s*\}|[A-Za-z_][\w.()]*)\s*,\s*"(\w+)"(?:\s*,\s*"(\w+)"|(?=\s*\)))'
+CALL_ARGUMENTS = (
+    r'\(\s*L"Data(?:\\\\|/)Shaders(?:\\\\|/)([^"]+)"\s*,\s*(\{[^;]*?\}\s*\}|\{\s*\}|[A-Za-z_][\w.:()]*)\s*,\s*"(\w+)"'
+    r'(?:\s*,\s*"(\w+)"|(?=\s*\)))'
 )
+CALL_RE = re.compile("CompileShader" + CALL_ARGUMENTS)
+LAZY_RE = re.compile(r"\.Get" + CALL_ARGUMENTS)  # Util::LazyShader::Get
+# Util::AsyncShaderSet::Add<ID3D11XxxShader>(target, path, defines, "Entry"); path is a literal or a named constant.
+SET_CALL_RE = re.compile(r"(?:\.|->)Add<\w+>\(")
+SET_ADD_RE = re.compile(
+    r'(?:\.|->)Add<ID3D11(\w+)Shader>\([^,;"]+,\s*(L"[^"]+"|\w+)'
+    r'(?:\s*,\s*(\{[^;]*?\}\s*\}|\{\s*\}|(?:std::move\()?\w+\)?)(?:\s*,\s*"(\w+)"(?:\s*,\s*&\w+)?)?)?\s*\)'
+)
+SET_PATH_RE = re.compile(r'L"Data(?:\\\\|/)Shaders(?:\\\\|/)([^"]+\.hlsl)"')
+PATH_CONSTANT_RE = re.compile(r'constexpr\s+auto\s+(\w+)\s*=\s*(L"[^"]+")')
+SET_PROFILES = {"Vertex": "vs_5_0", "Pixel": "ps_5_0", "Compute": "cs_5_0", "Geometry": "gs_5_0", "Hull": "hs_5_0", "Domain": "ds_5_0"}
 PAIR_RE = re.compile(r'\{\s*(?:"(\w+)"|[^{},]*\?\s*"(\w+)"\s*:\s*"(\w+)")\s*,\s*(?:nullptr|"([^"]*)")\s*\}')
 # PostProcessFeature::Compile{Compute,Raster}ShadersAsync descriptor lists (std::vector or std::array): each
 # `{ &program, "file.hlsl", { defines }, "Entry" }` entry is one job, its stage taken from the list's element
@@ -103,24 +115,61 @@ def collect_queued(text, calls):
                     calls.setdefault((f"{directory}/{filename}", QUEUE_PROFILES[kind], entry or "main"), set()).add(tuple(d))
 
 
+def suffix_profile(shader):
+    """Returns the profile a shader's file name implies, or None."""
+    return next((profile for suffix, profile in SUFFIX_PROFILES if shader.endswith(suffix)), None)
+
+
 def source_texts(source_root=ROOT):
     """Yields the text of every C++ source and header under src/."""
     for path in (source_root / "src").rglob("*"):
-        if path.suffix in (".cpp", ".h"):
+        if path.suffix in (".cpp", ".h", ".inl"):
             yield path.read_text(encoding="utf-8", errors="ignore")
 
 
+def parse_calls(pattern, text):
+    """Yields ((shader, profile, entry), defines text) for every blocking compile the pattern matches."""
+    for shader, defines, profile, entry in pattern.findall(text):
+        yield (shader.replace("\\\\", "/"), profile, entry or "main"), defines
+
+
+def parse_set_calls(text):
+    """Yields ((shader, profile, entry), defines text) for every Util::AsyncShaderSet::Add call."""
+    constants = dict(PATH_CONSTANT_RE.findall(text))
+    for start in SET_CALL_RE.finditer(text):
+        call = SET_ADD_RE.match(text, start.start())
+        path = call and SET_PATH_RE.fullmatch(constants.get(call[2], call[2]))
+        if not path:
+            line = text[start.start():].split("\n", 1)[0]
+            raise ValueError(f"{line}: queue shaders with a literal or constexpr path and a literal entry point, so the release cache includes them")
+        yield (path[1].replace("\\\\", "/"), SET_PROFILES[call[1]], call[4] or "main"), call[3] or "{}"
+
+
+def is_literal(defines):
+    """True when parse_literal_defines reads every pair of the list."""
+    return defines.startswith("{") and len(re.findall(r"\{[^{}]*\}", defines[1:-1])) == len(PAIR_RE.findall(defines))
+
+
 def collect_calls(source_root=ROOT):
-    """Returns (direct, queued): Util::CompileShader jobs and PostProcessFeature queue jobs."""
+    """Returns (direct, queued): Util::CompileShader and AsyncShaderSet jobs, and PostProcessFeature queue jobs."""
     calls, queued = {}, {}
     for text in source_texts(source_root):
-        for m in CALL_RE.finditer(text):
-            shader, defines, profile, entry = m.group(1).replace("\\\\", "/"), m.group(2), m.group(3), m.group(4) or "main"
+        for key, defines in (*parse_calls(CALL_RE, text), *parse_set_calls(text)):
             literal = parse_literal_defines(defines) if defines.startswith("{") else [[]]
             for d in literal:
-                calls.setdefault((shader, profile, entry), set()).add(tuple(d))
+                calls.setdefault(key, set()).add(tuple(d))
         collect_queued(text, queued)
     return calls, queued
+
+
+def runtime_define_jobs(source_root=ROOT):
+    """Returns the (shader, profile, entry) jobs that are passed a define list C++ builds at runtime.
+
+    The parser cannot read such a list, so the release cache misses the shader unless its defines are declared.
+    """
+    return {key for text in source_texts(source_root)
+            for key, defines in (*parse_calls(CALL_RE, text), *parse_calls(LAZY_RE, text), *parse_set_calls(text))
+            if not is_literal(defines)}
 
 
 def discover_entries(source, profile):
@@ -147,7 +196,7 @@ def collect_jobs(shader_files, config, source_root):
     for rel, path in shader_files:
         if "/" not in rel or rel.lower() in covered:
             continue
-        profile = next((p for suffix, p in SUFFIX_PROFILES if rel.endswith(suffix)), None)
+        profile = suffix_profile(rel)
         if not profile:
             continue
         for entry in discover_entries(path.read_text(encoding="utf-8", errors="ignore"), profile):
@@ -158,7 +207,7 @@ def collect_jobs(shader_files, config, source_root):
         # An override without "profile" takes the stage the shader was discovered with, else its suffix's stage.
         default_profile = next((p for (s, p, _) in jobs if s == shader), None)
         if not default_profile:
-            default_profile = next((p for suffix, p in SUFFIX_PROFILES if shader.endswith(suffix)), "cs_5_0")
+            default_profile = suffix_profile(shader) or "cs_5_0"
         keyed = [((o.get("profile", default_profile), o.get("entry", "main")), tuple(o["defines"])) for o in overrides]
         listed = {k for k, _ in keyed}
         for key in [k for k in scanned if k[0] == shader and k[2] == "main" and k[1:] not in listed]:

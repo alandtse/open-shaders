@@ -96,12 +96,13 @@ namespace ScreenSpacePhysicalParticles
 	void ActorCoatings::SetupCoatings()
 	{
 		auto* device = globals::d3d::device;
-		const auto path = LR"(Data\Shaders\ScreenSpacePhysicalParticles\Actors\ActorCoatings.hlsl)";
-		if (!ageCS)
-			ageCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(path, { { "AGE", "1" } }, "cs_5_0", "Age")));
-		const auto paintPath = LR"(Data\Shaders\ScreenSpacePhysicalParticles\Actors\ActorLookup.hlsl)";
-		if (!mapCS)
-			mapCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(paintPath, { { "PAINTLOOKUP", "1" } }, "cs_5_0", "Paint")));
+		shaders.Update([this](Util::AsyncShaderSet& a_set) {
+			a_set.Add<ID3D11ComputeShader>(ageCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Actors\\ActorCoatings.hlsl", { { "AGE", "1" } }, "Age");
+			a_set.Add<ID3D11ComputeShader>(mapCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Actors\\ActorLookup.hlsl", { { "PAINTLOOKUP", "1" } }, "Paint");
+			a_set.Add<ID3D11VertexShader>(referenceVS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Actors\\ActorReferenceVS.hlsl", { { "VSHADER", "1" } });
+			a_set.Add<ID3D11GeometryShader>(lookupGS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Actors\\ActorLookup.hlsl", { { "LOOKUPGS", "1" } }, "CaptureGS");
+			a_set.Add<ID3D11PixelShader>(lookupPS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Actors\\ActorLookup.hlsl", { { "LOOKUPPS", "1" } }, "CapturePS");
+		});
 		Setup();
 		if (coatings) {
 			ResizeSurfaces(RequiredSurfaces(surfaceSpan));

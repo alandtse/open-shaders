@@ -265,9 +265,9 @@ bool ScreenSpaceShadows::LocalContactShadersReady()
 		if (globals::features::terrainBlending.loaded)
 			defines.push_back({ "TERRAIN_BLENDING", "" });
 		static constexpr auto path = L"Data\\Shaders\\ScreenSpaceShadows\\LocalContactCS.hlsl";
-		pendingLocalContactShader.Add(localContactShader, path, defines);
-		pendingLocalContactShader.Add(localContactFillShader, path, defines, "Fill");
-		pendingLocalContactShader.Add(localContactBlurShader, path, std::move(defines), "Blur");
+		pendingLocalContactShader.Add<ID3D11ComputeShader>(localContactShader, path, defines);
+		pendingLocalContactShader.Add<ID3D11ComputeShader>(localContactFillShader, path, defines, "Fill");
+		pendingLocalContactShader.Add<ID3D11ComputeShader>(localContactBlurShader, path, std::move(defines), "Blur");
 	}
 	return false;
 }
@@ -504,7 +504,7 @@ ID3D11ComputeShader* ScreenSpaceShadows::GetComputeRaymarchVariant(bool a_right)
 		// (R24_UNORM_X8_TYPELESS game depth) to `Texture2D<float>` (R32_FLOAT blendedDepth).
 		if (globals::features::terrainBlending.loaded)
 			defines.push_back({ "TERRAIN_BLENDING", "" });
-		pendingRaymarchShaders.Add(slot->second, L"Data\\Shaders\\ScreenSpaceShadows\\RaymarchCS.hlsl", std::move(defines));
+		pendingRaymarchShaders.Add<ID3D11ComputeShader>(slot->second, L"Data\\Shaders\\ScreenSpaceShadows\\RaymarchCS.hlsl", std::move(defines));
 	}
 	if (slot->second)
 		return slot->second.get();

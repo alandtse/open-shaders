@@ -238,6 +238,47 @@ find in the shader tree falls back to full validation. Preprocessor guards are
 ignored when scanning `#include`s, so the affected set is always a conservative
 superset — over-validating costs time, never correctness.
 
+## Compile new shaders on the queue
+
+Features set up their resources before the game draws its first frame. A shader
+compiled there on the render thread leaves the window blank until it finishes,
+and one large compute shader can take 30 seconds. Use `Util::AsyncShaderSet`,
+which compiles on the shader cache's worker threads and shows up in the compile
+overlay:
+
+```cpp
+void MyFeature::EnsureShaders()  // From SetupResources, then every frame.
+{
+	shaders.Update([this](Util::AsyncShaderSet& a_set) {
+		a_set.Add<ID3D11ComputeShader>(blurCS, L"Data\\Shaders\\MyFeature\\BlurCS.hlsl", { { "HALF_RES", "" } });
+	});
+}
+```
+
+- Skip the pass while its shader is null. Not ready yet is not a failure, so do
+  not log it or disable the feature.
+- Call `shaders.Cancel()` in `ClearShaderCache()`, then reset the shaders.
+- To build an input layout, pass a `com_ptr<ID3DBlob>*` as the last argument.
+
+The queue and the release build use the same cache key, so a shader the build
+knows about loads from the prebuilt cache instead of compiling:
+
+- `tools/validate-runtime-shaders.py` reads every `Add` call. It fails when the
+  path or entry point is not a literal, since it cannot tell what to cache.
+- It cannot read defines built at runtime. List the release variants in
+  `default_standalone_requests` in `tools/build-shader-cache.py`, or in
+  `.github/configs/runtime-shader-variants.json` for a fixed set.
+
+Three checks catch a shader that misses this:
+
+- `tests/test_architecture_lints.py` fails when a file gains a blocking compile,
+  such as `Util::CompileShader` or `Util::LazyShader`.
+- `tests/test_build_shader_cache.py` fails when a shader builds its defines at
+  runtime and no release variant is declared.
+- The game logs a warning that names each shader compiled outside the queue
+  before the first frame, with its time. `inspect` with `kind=shadercache`
+  returns the same list as `startupCompiles`.
+
 ## Compile-impact tiers in the Disable at Boot list
 
 The list colors each feature by how much shader compiling a flip causes, from

@@ -968,6 +968,9 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
             "TEXTURE": "1", "ALPHA_TEST": "1", "SHADOWFILTER": "0", "SHADOWSPLITCOUNT": "3"})
 
     add("Upscaling/CameraMotionVectorsPS.hlsl", "ps_5_0")
+    add("Upscaling/EncodeTexturesCS.hlsl", "cs_5_0", {"DEPTH_OUTPUT": ""})
+    for method in ("DLSS", "FSR"):
+        add("Upscaling/EncodeTexturesCS.hlsl", "cs_5_0", {method: ""}, {method: "", "DEPTH_OUTPUT": ""})
     add("TerrainBlending/DepthBlend.hlsl", "cs_5_0", {}, {"MERGE": ""})
     add("SubsurfaceScattering/DiffuseExtractionCS.hlsl", "cs_5_0", {}, {"BURLEY": ""})
     add("SubsurfaceScattering/SeparableSSSCS.hlsl", "cs_5_0", {}, {"HORIZONTAL": ""}, {"BURLEY": ""})
@@ -1014,12 +1017,23 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
             depth.append({"DEPTH_ONLY": "", "SD_STOCK_DEPTH": ""})
         for stage in ("hs", "ds"):
             add(f"SnowDeformation/SnowDeformation{stage.upper()}.hlsl", stage + "_5_0", {}, *depth)
-    if "PhysicalSnow" in enabled:
-        add("PhysicalSnow/PhysicalSnowShared.hlsl", "ps_5_0", shadows | loaded(
-            "ImageBasedLighting", "Skylighting", "ExponentialHeightFog", "PhysicalSky", "VolumetricShadows"), entry="PSMain")
+    particle_lighting = shadows | loaded("ImageBasedLighting", "Skylighting", "ExponentialHeightFog", "PhysicalSky", "VolumetricShadows")
+    for name in ("PhysicalSnow", "PhysicalLeaves"):
+        if name in enabled:
+            add(f"{name}/{name}Shared.hlsl", "ps_5_0", particle_lighting, entry="PSMain")
+    if "PhysicalBlood" in enabled:
+        blood = particle_lighting | loaded("Effects11")
+        airborne = blood | {"AIRBORNE_PASS": ""}
+        ribbon = airborne | {"RIBBON_PASS": ""}
+        splat = blood | {"SPLAT_PASS": "", "OWNED_SPLAT_STORAGE": ""}
+        add("PhysicalBlood/PhysicalBloodShared.hlsl", "vs_5_0", airborne, splat, entry="VSMain")
+        add("PhysicalBlood/PhysicalBloodShared.hlsl", "vs_5_0", ribbon, entry="RibbonVSMain")
+        add("PhysicalBlood/PhysicalBloodShared.hlsl", "ps_5_0", airborne, ribbon, splat, entry="PSMain")
     if "ScreenSpacePhysicalParticles" in enabled:
         particles = "ScreenSpacePhysicalParticles"
         add(f"{particles}/Fields/WindFieldUpdateCS.hlsl", "cs_5_0", {"SSPP_CORE_WIND": ""} if "Wind" in enabled else {}, entry="Main")
+        snow_transport = {"PhysicalSnow", "SnowDeformation"} <= enabled
+        add(f"{particles}/Core/ParticleEmissionCS.hlsl", "cs_5_0", {"SSPP_SNOW_TRANSPORT": "1"} if snow_transport else {}, entry="EmitMain")
         add(f"{particles}/NativeParticles/NativeParticleRender.hlsl", "ps_5_0", loaded("ExponentialHeightFog", "Effects11"), entry="PSMain")
         for entry in ("VisibleMain", "SettledMain", "SettledDispatchMain"):
             add(f"{particles}/ParticlePointLightCS.hlsl", "cs_5_0", loaded("LightLimitFix", "Effects11"), entry=entry)

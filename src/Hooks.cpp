@@ -845,6 +845,8 @@ struct BSShaderRenderTargets_Create
 		// upscaling toggle), so SetupResources runs here directly.
 		if (perfMode.IsHookActive())
 			perfMode.SetupResources();
+
+		globals::shaderCache->ReportStartupCompiles();
 	}
 	static inline REL::Relocation<decltype(thunk)> func;
 };

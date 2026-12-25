@@ -870,11 +870,15 @@ namespace SIE
 		{
 			Vertex,
 			Pixel,
-			Compute
+			Compute,
+			Geometry,
+			Hull,
+			Domain
 		};
 
-		/** Receives an owned reference of the requested stage; otherwise follows ComputeShaderReadyCallback. */
-		using StandaloneShaderReadyCallback = std::function<void(ID3D11DeviceChild*)>;
+		/** Receives an owned reference of the requested stage and its bytecode, which is only borrowed for the call and
+		 * null on failure; otherwise follows ComputeShaderReadyCallback. */
+		using StandaloneShaderReadyCallback = std::function<void(ID3D11DeviceChild*, ID3DBlob*)>;
 
 		/** @brief Queues a standalone shader on the compilation pool, loading valid disk-cached bytecode when available.
 		 * @param sourcePath HLSL source path under Data/Shaders.
@@ -897,6 +901,19 @@ namespace SIE
 			const std::vector<std::pair<const char*, const char*>>& defines,
 			const char* profile,
 			const char* entryPoint);
+
+		/** @brief A shader that CompileStandaloneBlobCached had to compile before the first frame. */
+		struct StartupCompile
+		{
+			std::string shader;  ///< Source path and entry point.
+			double seconds;
+		};
+
+		/** @brief Ends start-up tracking and warns about every compile that held up the first frame. */
+		void ReportStartupCompiles();
+
+		/** @brief Returns the compiles that held up the first frame, slowest first once reported. */
+		std::vector<StartupCompile> GetStartupCompiles();
 
 		/** @brief Queues a compute shader with the same path, define ownership and cancellation contract as EnqueueStandaloneShaderCompile. */
 		void EnqueueComputeShaderCompile(
@@ -1480,6 +1497,9 @@ namespace SIE
 		uint64_t standaloneCompletedTasks = 0;
 		uint64_t standaloneFailedTasks = 0;
 		ankerl::unordered_dense::map<std::string, StandaloneCompilation> standaloneCompilations;
+		std::mutex startupCompilesMutex;
+		std::vector<StartupCompile> startupCompiles;
+		bool startupCompilesReported = false;
 		std::vector<std::string> heldMismatchDefines;
 		bool isSkipUnchangedShaders = true;  ///< when true, recompile a disk-cached shader only if its source is newer
 		bool isAsync = true;

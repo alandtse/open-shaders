@@ -350,10 +350,14 @@
         "RealRain/DropSkyLight.hlsl": [
             { "profile": "vs_5_0", "defines": [] },
             { "profile": "ps_5_0", "defines": [] },
-            { "profile": "ps_5_0", "defines": ["PHYSICAL_SKY"] }
+            { "profile": "ps_5_0", "defines": ["PHYSICAL_SKY"] },
+            { "profile": "vs_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
+            { "profile": "ps_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] }
         ],
         "RealRain/Layers.hlsl": [
             { "profile": "vs_5_0", "defines": [] },
+            { "profile": "vs_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
+            { "profile": "vs_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "SHELL_FIELDS"] },
             { "profile": "ps_5_0", "defines": [] },
             { "profile": "ps_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
             { "profile": "vs_5_0", "defines": ["SHELL_FIELDS"] },
@@ -362,6 +366,7 @@
         ],
         "RealRain/Curtains.hlsl": [
             { "profile": "vs_5_0", "defines": [] },
+            { "profile": "vs_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
             { "profile": "ps_5_0", "defines": ["CURTAINS_TRACE"] },
             {
                 "profile": "ps_5_0",

@@ -523,32 +523,18 @@ namespace ScreenSpacePhysicalParticles
 
 	void OrthographicHeightField::EnsureShaders()
 	{
-		auto* device = globals::d3d::device;
-		if (!device)
+		if (!globals::d3d::device)
 			return;
-		constexpr auto updatePath = L"Data\\Shaders\\ScreenSpacePhysicalParticles\\OrthographicHeightUpdate.hlsl";
-		if (!scrollCS)
-			scrollCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(updatePath, {}, "cs_5_0", "ScrollMain")));
-		if (!regionGS)
-			regionGS.attach(static_cast<ID3D11GeometryShader*>(Util::CompileShader(updatePath, { { "GSHADER", "1" } }, "gs_5_0", "Main")));
-		constexpr auto capturePath = L"Data\\Shaders\\ScreenSpacePhysicalParticles\\OrthographicHeightCapture.hlsl";
-		if (!captureVS)
-			captureVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(capturePath, {}, "vs_5_0", "main", captureVSBlob.put())));
-		if (!capturePS)
-			capturePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(capturePath, {}, "ps_5_0")));
-		if (!waterTerrainVS)
-			waterTerrainVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(capturePath, { { "WATER_TERRAIN_VSHADER", "" } }, "vs_5_0")));
-		if (!waterCaptureVS)
-			waterCaptureVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(capturePath, { { "WATER_VSHADER", "" } }, "vs_5_0")));
-		if (!waterCapturePS)
-			waterCapturePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(capturePath, { { "WATER_PSHADER", "" } }, "ps_5_0")));
-		if (!debugCS) {
-			debugCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\OrthographicHeightDebugCS.hlsl",
-				{},
-				"cs_5_0",
-				"Main")));
-		}
+		shaders.Update([this](Util::AsyncShaderSet& a_set) {
+			a_set.Add<ID3D11ComputeShader>(scrollCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\OrthographicHeightUpdate.hlsl", {}, "ScrollMain");
+			a_set.Add<ID3D11GeometryShader>(regionGS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\OrthographicHeightUpdate.hlsl", { { "GSHADER", "1" } }, "Main");
+			a_set.Add<ID3D11VertexShader>(captureVS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\OrthographicHeightCapture.hlsl", {}, "main", &captureVSBlob);
+			a_set.Add<ID3D11PixelShader>(capturePS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\OrthographicHeightCapture.hlsl");
+			a_set.Add<ID3D11VertexShader>(waterTerrainVS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\OrthographicHeightCapture.hlsl", { { "WATER_TERRAIN_VSHADER", "" } });
+			a_set.Add<ID3D11VertexShader>(waterCaptureVS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\OrthographicHeightCapture.hlsl", { { "WATER_VSHADER", "" } });
+			a_set.Add<ID3D11PixelShader>(waterCapturePS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\OrthographicHeightCapture.hlsl", { { "WATER_PSHADER", "" } });
+			a_set.Add<ID3D11ComputeShader>(debugCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\OrthographicHeightDebugCS.hlsl", {}, "Main");
+		});
 	}
 
 	bool OrthographicHeightField::DrawGeometry(
@@ -1256,6 +1242,7 @@ namespace ScreenSpacePhysicalParticles
 
 	void OrthographicHeightField::ClearShaderCache()
 	{
+		shaders.Cancel();
 		scrollCS = nullptr;
 		regionGS = nullptr;
 		captureVS = nullptr;

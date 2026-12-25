@@ -277,6 +277,8 @@ void ScreenSpacePhysicalParticlesFeature::SetupResources()
 		ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton().SetupResources();
 		ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().SetupResources();
 		ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().SetupResources();
+		if (auto& native = ScreenSpacePhysicalParticles::NativeParticles::GetSingleton(); native.HooksInstalled() && native.Enabled())
+			native.EnsureShaders();
 		ScreenSpacePhysicalParticles::ActorCoatings::InstallDrawHooks();
 	} catch (const std::exception& error) {
 		runtimeFailed.store(true, std::memory_order_release);
@@ -556,6 +558,7 @@ void ScreenSpacePhysicalParticlesFeature::ClearShaderCache()
 	ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().ClearShaderCache();
+	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::ParticlePointLights::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().ClearShaderCache();
 }
