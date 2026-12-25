@@ -360,7 +360,8 @@ bool ScreenSpacePhysicalParticlesFeature::PlanFrame(
 	const auto& heightField = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
 	const bool windNeeded = fields.DebugActive() || SnowTransport::needed();
 	const bool nativeWind = ScreenSpacePhysicalParticles::ParticleWind::GetSingleton().settings.enabled;
-	const auto emptySeconds = a_runtime.UpdateIdle(globals::game::ui->GameIsPaused() ? 0.0F : *globals::game::deltaTime, windNeeded);
+	const auto emptySeconds = a_runtime.UpdateIdle(globals::game::ui->GameIsPaused() ? 0.0F : *globals::game::deltaTime,
+		windNeeded || ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().HasPendingImports());
 	capturesActive = emptySeconds <= kIdleGraceSeconds || nativeWind;
 	const bool fieldsWereActive = std::exchange(fieldsActive,
 		capturesActive && (windNeeded || nativeWind || a_runtime.WindEmptySeconds() <= kIdleGraceSeconds));
@@ -395,7 +396,7 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 			logger::error("[SSPP] Native particle import disabled after a failure: {}", error.what());
 		}
 	}
-	// A burst queued after PlanFrame waits for the next frame, which isolates the context.
+	// Any other burst queued after PlanFrame waits for the next frame, which isolates the context.
 	const auto requiredProviders = simulationActive ? a_runtime.RequiredCollisionProviders() : 0U;
 	auto& fields = ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton();
 	const bool captureAll = updateCollisionDebug || (capturesActive && fields.NeedsCollisionCaptures());
@@ -415,7 +416,7 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 	if ((requiredProviders & heightFieldProviders) != 0U || captureAll || captureRequested ||
 		heightField.RecaptureRequested()) {
 		heightField.Capture(!capturePaused);
-	} else if (!capturesActive && heightField.Ready()) {
+	} else if (a_runtime.EmptySeconds() > kIdleGraceSeconds && heightField.Ready()) {
 		// A scrolled capture keeps old texels, so one resumed later must start over.
 		heightField.Reset();
 	}

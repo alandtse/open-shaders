@@ -226,10 +226,21 @@ namespace ScreenSpacePhysicalParticles
 			expectedToken, 0, std::memory_order_acq_rel, std::memory_order_relaxed));
 	}
 
+	std::uint32_t OrthographicHeightField::RequestedDimension() noexcept
+	{
+		return static_cast<std::uint32_t>(std::clamp(
+			globals::features::screenSpacePhysicalParticles.settings.orthographicResolution, SettingsLimits::kHeightResolutionMin, SettingsLimits::kHeightResolutionMax));
+	}
+
+	float OrthographicHeightField::NextCaptureReach() noexcept
+	{
+		const auto requestedDimension = RequestedDimension();
+		return static_cast<float>(requestedDimension) * kSolidWorldUnitsPerTexel * 0.5F - CenterStep(requestedDimension);
+	}
+
 	void OrthographicHeightField::SetupResources()
 	{
-		const auto requestedDimension = static_cast<std::uint32_t>(std::clamp(
-			globals::features::screenSpacePhysicalParticles.settings.orthographicResolution, SettingsLimits::kHeightResolutionMin, SettingsLimits::kHeightResolutionMax));
+		const auto requestedDimension = RequestedDimension();
 		if (dimension != requestedDimension) {
 			dimension = requestedDimension;
 			heightTexture = nullptr;
@@ -611,7 +622,7 @@ namespace ScreenSpacePhysicalParticles
 		a_context.manualRecapture = recaptureRequested;
 		a_context.sceneKey =
 			a_context.interior || !a_context.worldspace ? a_context.cellKey : a_context.worldspaceKey;
-		const float scrollStep = CenterStep();
+		const float scrollStep = CenterStep(dimension);
 		a_context.nextCenter = float2{
 			std::floor(a_context.playerPosition.x / scrollStep) * scrollStep,
 			std::floor(a_context.playerPosition.y / scrollStep) * scrollStep

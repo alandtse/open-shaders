@@ -5,6 +5,7 @@
 #include "../Actors/CoatingChannel.h"
 #include "Buffer.h"
 #include "Feature.h"
+#include "Features/ScreenSpacePhysicalParticles/Core/IdleTracker.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "SnowWeather.h"
 
@@ -148,6 +149,7 @@ private:
 		winrt::com_ptr<ID3D11ComputeShader> prepareCS, updateCS, transferCS;
 		winrt::com_ptr<ID3D11SamplerState> rippleSampler;
 		float lastUpdate{}, lastSolidUpdate{};
+		ScreenSpacePhysicalParticles::Core::ResidentLifetime solidLifetime, waterLifetime;
 		std::array<std::uint32_t, 2> failedRequest{};
 		bool allocationFailed{};
 	};

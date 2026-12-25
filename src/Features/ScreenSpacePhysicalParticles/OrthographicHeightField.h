@@ -74,8 +74,8 @@ namespace ScreenSpacePhysicalParticles
 		[[nodiscard]] float Extent() const noexcept { return halfExtent * 2.0F; }
 		/** @brief World-space half-width of the solid capture. */
 		[[nodiscard]] float HalfExtent() const noexcept { return halfExtent; }
-		/** @brief World-space grid the solid capture's center snaps to as the player moves. */
-		[[nodiscard]] float CenterStep() const noexcept { return std::max(dimension / 128U, 1U) * kSolidWorldUnitsPerTexel; }
+		/** @brief World-space distance from the player that the next solid capture covers wherever its center snaps. */
+		[[nodiscard]] static float NextCaptureReach() noexcept;
 		/** @brief World units covered by one solid texel. */
 		[[nodiscard]] float TexelSize() const noexcept { return Extent() / static_cast<float>(dimension); }
 		/** @brief World-space center of the water capture. */
@@ -229,6 +229,8 @@ namespace ScreenSpacePhysicalParticles
 		void ApplySolidOverlays(bool a_capturedSolid);
 		void EnsureShaders();
 		void ApplyPendingReset() noexcept;
+		[[nodiscard]] static std::uint32_t RequestedDimension() noexcept;
+		[[nodiscard]] static constexpr float CenterStep(std::uint32_t a_dimension) noexcept { return std::max(a_dimension / 128U, 1U) * kSolidWorldUnitsPerTexel; }
 		void QueueWaterSystemSnapshot();
 		void BuildWaterSystemSnapshot(std::uint64_t a_generation);
 		bool DrawGeometry(
