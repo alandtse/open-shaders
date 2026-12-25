@@ -24,6 +24,8 @@ namespace ScreenSpacePhysicalParticles
 	{
 		constexpr float kMaximumCapsuleTeleportUnits = 128.0F;
 		constexpr float kMaximumCapsuleRadiusChangeUnits = 1.0F;
+		// Paint alone only has to notice new meshes and water, not every pose.
+		constexpr double kPaintSampleSeconds = 1.0 / 15.0;
 	}
 
 	ActorCollisionProvider& ActorCollisionProvider::GetSingleton() noexcept
@@ -66,9 +68,10 @@ namespace ScreenSpacePhysicalParticles
 		logger::info("[SSPP] Installed game-thread actor-collision snapshot hook");
 	}
 
-	void ActorCollisionProvider::PrepareRenderFrame(bool a_required)
+	void ActorCollisionProvider::PrepareRenderFrame(bool a_required, bool a_colliding)
 	{
 		ApplyPendingReset();
+		collisionRequired.store(a_colliding, std::memory_order_release);
 		if (!a_required) {
 			Snapshot discarded;
 			ConsumeLatestSnapshot(discarded);
@@ -239,8 +242,15 @@ namespace ScreenSpacePhysicalParticles
 			return;
 		}
 		const double started = Util::GetNowSecs();
+		const auto generation = samplingGeneration.load(std::memory_order_acquire);
+		const bool colliding = collisionRequired.load(std::memory_order_acquire);
+		if (!colliding && historyGeneration == generation && started - lastSampleSeconds < kPaintSampleSeconds) {
+			sampleSkipped = true;
+			return;
+		}
+		lastSampleSeconds = started;
 		Snapshot snapshot;
-		snapshot.generation = samplingGeneration.load(std::memory_order_acquire);
+		snapshot.generation = generation;
 		snapshot.sequence = ++nextSequence;
 		if (historyGeneration != snapshot.generation) {
 			history = {};
@@ -251,7 +261,8 @@ namespace ScreenSpacePhysicalParticles
 		if (!ui || !globals::game::deltaTime)
 			return;
 		auto* player = globals::game::player;
-		const float dt = ui->GameIsPaused() ? 0.0F : *globals::game::deltaTime;
+		// The last sample is several frames old after a skip, so it cannot give a velocity.
+		const float dt = std::exchange(sampleSkipped, false) || ui->GameIsPaused() ? 0.0F : *globals::game::deltaTime;
 		const auto limits = selectionLimits.load(std::memory_order_acquire);
 		const auto residentLimit = std::clamp(limits.residentActors, 1, static_cast<int>(kResidentActors));
 		const auto limit = std::clamp(limits.collidingActors, 1, std::min(residentLimit, static_cast<int>(kMaximumActors)));

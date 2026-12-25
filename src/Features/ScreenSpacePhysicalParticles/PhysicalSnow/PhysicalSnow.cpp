@@ -88,6 +88,10 @@ public:
 	{
 		owner.DrawParticles(a_context);
 	}
+	[[nodiscard]] bool HasIdleWork() const override
+	{
+		return ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().EventRouteActive(owner.terminalRoute.index) || SnowTransport::needed();
+	}
 
 private:
 	PhysicalSnow& owner;

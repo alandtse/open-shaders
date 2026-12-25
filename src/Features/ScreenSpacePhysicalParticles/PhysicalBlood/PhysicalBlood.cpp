@@ -455,6 +455,14 @@ void PhysicalBlood::OnStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRen
 	}
 }
 
+bool PhysicalBlood::HasIdleWork(ScreenSpacePhysicalParticles::Core::ParticleRenderStage a_stage) const
+{
+	return a_stage == ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPostComposite && IsEnabled() &&
+	       sharedEmissionReady.load(std::memory_order_acquire) &&
+	       (waterDensityActive || coatingWashBound || waterActivityReadback.HasPending() ||
+			   HasNewWaterProducer(waterActivityEpoch.load(std::memory_order_acquire)) || WaterRecenterDue());
+}
+
 void PhysicalBlood::EarlyPrepass()
 {
 	PrepareFrame();
@@ -584,6 +592,21 @@ void PhysicalBlood::PrepareFrame()
 	}
 }
 
+bool PhysicalBlood::HasNewWaterProducer(std::uint64_t a_epoch) const
+{
+	return a_epoch != observedWaterActivityEpoch ||
+	       std::ranges::any_of(recentDeaths, [](const auto& entry) { return entry.pendingMass > 0.0F; });
+}
+
+bool PhysicalBlood::WaterRecenterDue() const
+{
+	const auto& camera = globals::game::frameBufferCached.GetCameraPosAdjust();
+	constexpr float idleRecenterDistance = kWaterFieldExtent * 0.125F;
+	return !waterDensityActive &&
+	       (std::abs(camera.x - waterFieldCenter.x) >= idleRecenterDistance ||
+			   std::abs(camera.y - waterFieldCenter.y) >= idleRecenterDistance);
+}
+
 void PhysicalBlood::UpdateWaterPostComposite()
 {
 	if (!IsEnabled() || !sharedEmissionReady.load(std::memory_order_acquire))
@@ -591,18 +614,16 @@ void PhysicalBlood::UpdateWaterPostComposite()
 	CS_GPU_PASS("PhysicalBlood::WaterPreparation");
 	const auto deltaTime = globals::game::ui->GameIsPaused() ? 0.0F : *globals::game::deltaTime;
 	const auto activityEpoch = waterActivityEpoch.load(std::memory_order_acquire);
-	const bool newWaterProducer = activityEpoch != observedWaterActivityEpoch ||
-	                              std::ranges::any_of(recentDeaths, [](const auto& entry) { return entry.pendingMass > 0.0F; });
+	const bool newWaterProducer = HasNewWaterProducer(activityEpoch);
 	observedWaterActivityEpoch = activityEpoch;
 	PollWaterActivityReadbacks();
 	// Coating washes only set the GPU activity flag, so an idle field wakes from this readback instead of stepping every frame.
 	if (std::exchange(coatingWashBound, false) && !waterDensityActive && !newWaterProducer)
 		QueueWaterActivityReadback(activityEpoch);
-	const auto& camera = globals::game::frameBufferCached.GetCameraPosAdjust();
-	constexpr float idleRecenterDistance = kWaterFieldExtent * 0.125F;
-	const bool idleRecenter = !waterDensityActive &&
-	                          (std::abs(camera.x - waterFieldCenter.x) >= idleRecenterDistance ||
-								  std::abs(camera.y - waterFieldCenter.y) >= idleRecenterDistance);
+	const bool idleRecenter = WaterRecenterDue();
+	// Ripples move the dye through the captured water surface. An empty field also turns active when it recenters, until its readback.
+	if (waterDensityActive && waterActiveTiles != 0 && ScreenSpacePhysicalParticles::GetWaterRipples().view)
+		ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton().RequestCapture();
 	if (!waterDensityActive && !newWaterProducer && !idleRecenter) {
 		waterUpdateAccumulator = 0.0F;
 		return;
@@ -615,9 +636,11 @@ void PhysicalBlood::UpdateWaterPostComposite()
 	if (waterUpdateAccumulator < updateInterval)
 		return;
 
-	if (idleRecenter)
+	if (idleRecenter) {
+		const auto& camera = globals::game::frameBufferCached.GetCameraPosAdjust();
 		logger::debug("[Physical Blood] Recenter idle water field: ({:.0f}, {:.0f}) -> ({:.0f}, {:.0f})",
 			waterFieldCenter.x, waterFieldCenter.y, camera.x, camera.y);
+	}
 	const auto updateDelta = std::min(waterUpdateAccumulator, kMaximumSimulationStepSeconds);
 	waterUpdateAccumulator = std::fmod(waterUpdateAccumulator, updateInterval);
 	PaintWaterDeaths();

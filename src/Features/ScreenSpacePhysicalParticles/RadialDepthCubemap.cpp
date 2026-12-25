@@ -233,24 +233,22 @@ namespace ScreenSpacePhysicalParticles
 		seen.clear();
 		candidates.reserve(4096);
 		seen.reserve(8192);
+		const auto outOfRange = [&](const RE::NiBound& a_bound) {
+			const float radius = std::max(std::abs(a_bound.radius), 0.0F);
+			if (!std::isfinite(a_bound.center.x) || !std::isfinite(a_bound.center.y) ||
+				!std::isfinite(a_bound.center.z) || !std::isfinite(radius)) {
+				return true;
+			}
+			const float deltaX = a_bound.center.x - origin.x;
+			const float deltaY = a_bound.center.y - origin.y;
+			const float deltaZ = a_bound.center.z - origin.z;
+			const float maximumCenterDistance = range + radius;
+			return deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ >
+			       maximumCenterDistance * maximumCenterDistance;
+		};
 		const auto collectCandidate = [&](
 										  RE::BSGeometry* a_geometry) {
-			if (!a_geometry) {
-				return RE::BSVisit::BSVisitControl::kContinue;
-			}
-
-			const auto& bound = a_geometry->worldBound;
-			const float radius = std::max(std::abs(bound.radius), 0.0F);
-			if (!std::isfinite(bound.center.x) || !std::isfinite(bound.center.y) ||
-				!std::isfinite(bound.center.z) || !std::isfinite(radius)) {
-				return RE::BSVisit::BSVisitControl::kContinue;
-			}
-			const float deltaX = bound.center.x - origin.x;
-			const float deltaY = bound.center.y - origin.y;
-			const float deltaZ = bound.center.z - origin.z;
-			const float maximumCenterDistance = range + radius;
-			if (deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ >
-				maximumCenterDistance * maximumCenterDistance) {
+			if (!a_geometry || outOfRange(a_geometry->worldBound)) {
 				return RE::BSVisit::BSVisitControl::kContinue;
 			}
 			if (seen.contains(a_geometry) || !Utils::IsPositionOnlyCaptureGeometry(a_geometry, true))
@@ -272,7 +270,7 @@ namespace ScreenSpacePhysicalParticles
 		}
 		{
 			CS_GPU_PASS("SSPP::RadialDepthPreparation");
-			Utils::TraverseCaptureGeometries(worldRoot, collectCandidate);
+			Utils::TraverseCaptureGeometries(worldRoot, collectCandidate, outOfRange);
 			if (!a_interior) {
 				if (const auto exterior = Util::GetExteriorGrid()) {
 					for (std::uint32_t x = 0; x < exterior->width; ++x) {
@@ -281,7 +279,7 @@ namespace ScreenSpacePhysicalParticles
 							if (!land)
 								continue;
 							for (auto* mesh : land->loadedData->mesh)
-								Utils::TraverseCaptureGeometries(mesh, collectCandidate);
+								Utils::TraverseCaptureGeometries(mesh, collectCandidate, outOfRange);
 						}
 					}
 				}

@@ -145,6 +145,8 @@ void PhysicalSnow::TerminalStorage::Reset()
 			if (args)
 				globals::d3d::context->ClearUnorderedAccessViewUint(args->uav.get(), clear);
 	lastUpdate = lastSolidUpdate = globals::state->timer;
+	solidLifetime.Reset();
+	waterLifetime.Reset();
 }
 
 float PhysicalSnow::TerminalStorage::MemoryMiB() const noexcept
@@ -162,6 +164,13 @@ PhysicalSnow::TerminalStorage::PoolBinding PhysicalSnow::TerminalStorage::Curren
 	return { pool.data[pool.front]->srv.get(), pool.args[pool.front]->srv.get(), pool.capacity };
 }
 
+float PhysicalSnow::TerminalStorage::LingerSeconds() const noexcept
+{
+	return owner.settings.enabled ?
+	           std::max(solidLifetime.Seconds(), waterLifetime.Seconds()) + kSolidUpdateIntervalSeconds :
+	           0.0F;
+}
+
 void PhysicalSnow::TerminalStorage::Consume(const ScreenSpacePhysicalParticles::Core::GPUEventConsumerContext& a_context)
 {
 	if (!IsReady())
@@ -171,10 +180,15 @@ void PhysicalSnow::TerminalStorage::Consume(const ScreenSpacePhysicalParticles::
 	Constants cb{ now, std::clamp(now - lastUpdate, 0.0F, kMaximumUpdateDeltaSeconds), 0, 0,
 		owner.activeSettings.solidFadeLifetime, owner.activeSettings.meltLifetime, pools[0].capacity, pools[1].capacity };
 	lastUpdate = now;
+	solidLifetime.Record(now, cb.solidLifetime);
+	waterLifetime.Record(now, cb.waterLifetime);
 	const auto ripples = ScreenSpacePhysicalParticles::GetWaterRipples();
 	cb.rippleMapping = ripples.mapping;
 	ScreenSpacePhysicalParticles::Core::RestingInputs water{};
-	const auto& height = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
+	auto& height = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
+	// Flakes melting on water follow its captured surface after the last airborne one lands.
+	if (ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().EmptySeconds() <= waterLifetime.Seconds())
+		height.RequestCapture();
 	water.waterAvailable = height.WaterReady();
 	water.waterMapping = float4{ height.WaterCenter().x, height.WaterCenter().y, height.WaterHalfExtent(), height.WaterTexelSize() };
 	water.flowSpeed = owner.activeSettings.waterFlowSpeed;

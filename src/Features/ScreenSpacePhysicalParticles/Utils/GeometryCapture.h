@@ -8,8 +8,10 @@
 #include "RE/P/Projectile.h"
 #include "RE/T/TESObjectREFR.h"
 #include "Utils/Game.h"
+#include "Utils/MathUtils.h"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
@@ -32,9 +34,27 @@ namespace ScreenSpacePhysicalParticles::Utils
 	 */
 	[[nodiscard]] bool IsPositionOnlyCaptureGeometry(RE::BSGeometry* a_geometry, bool a_includeMovable = false) noexcept;
 
-	/** @brief Walks a_geometry's active switch branch and calls a_callback for each geometry until it stops. */
-	template <class Callback>
-	RE::BSVisit::BSVisitControl TraverseCaptureGeometries(RE::NiAVObject* a_object, Callback& a_callback)
+	/** @brief True when the engine keeps a_node's world bound around everything below it, so it can stand in for its contents. */
+	[[nodiscard]] inline bool HasEnclosingBound(const RE::NiNode& a_node) noexcept
+	{
+		using Flag = RE::NiAVObject::Flag;
+		const auto& bound = a_node.worldBound;
+		return bound.radius > 0.0F && std::isfinite(bound.radius) && Util::IsFinite(bound.center) &&
+		       a_node.GetFlags().none(Flag::kAlwaysDraw, Flag::kFixedBound);
+	}
+
+	/** @brief Default branch test for TraverseCaptureGeometries: walks everything. */
+	struct WalkAllBranches
+	{
+		bool operator()(const RE::NiBound&) const noexcept { return false; }
+	};
+
+	/**
+	 * @brief Walks a_geometry's active switch branch and calls a_callback for each geometry until it stops.
+	 * @param a_rejects Returns true for a world bound whose contents a_callback would all ignore, which skips that branch.
+	 */
+	template <class Callback, class Rejects = WalkAllBranches>
+	RE::BSVisit::BSVisitControl TraverseCaptureGeometries(RE::NiAVObject* a_object, Callback& a_callback, const Rejects& a_rejects = {})
 	{
 		using Control = RE::BSVisit::BSVisitControl;
 		if (!a_object || a_object->GetAppCulled())
@@ -42,17 +62,17 @@ namespace ScreenSpacePhysicalParticles::Utils
 		if (auto* geometry = a_object->AsGeometry())
 			return a_callback(geometry);
 		auto* node = a_object->AsNode();
-		if (!node)
+		if (!node || (HasEnclosingBound(*node) && a_rejects(node->worldBound)))
 			return Control::kContinue;
 		const auto& children = node->GetChildren();
 		if (auto* switchNode = a_object->AsSwitchNode()) {
 			const auto activeIndex = switchNode->GetSwitchRuntimeData().index;
 			if (activeIndex < 0 || static_cast<std::size_t>(activeIndex) >= children.free_idx())
 				return Control::kContinue;
-			return TraverseCaptureGeometries(children[static_cast<std::uint16_t>(activeIndex)].get(), a_callback);
+			return TraverseCaptureGeometries(children[static_cast<std::uint16_t>(activeIndex)].get(), a_callback, a_rejects);
 		}
 		for (std::uint16_t index = 0; index < children.free_idx(); ++index) {
-			if (TraverseCaptureGeometries(children[index].get(), a_callback) == Control::kStop)
+			if (TraverseCaptureGeometries(children[index].get(), a_callback, a_rejects) == Control::kStop)
 				return Control::kStop;
 		}
 		return Control::kContinue;

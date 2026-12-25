@@ -763,6 +763,27 @@ bool SnowCover::IsBuilding(RE::TESObjectREFR* reference)
 	return building;
 }
 
+std::optional<float> SnowCover::MaximumAltitudeSnow(const RE::NiPoint3& a_center, float a_radius, float a_top) const
+{
+	const auto mapMaximum = snowMap.Maximum((a_center.x - a_radius) * wsettings.mapScale.x + wsettings.mapOffset.x,
+		(a_center.y - a_radius) * wsettings.mapScale.y + wsettings.mapOffset.y,
+		(a_center.x + a_radius) * wsettings.mapScale.x + wsettings.mapOffset.x,
+		(a_center.y + a_radius) * wsettings.mapScale.y + wsettings.mapOffset.y);
+	if (!mapMaximum)
+		return std::nullopt;
+	return (a_top + SnowBoundsPadding - settings.SnowHeightOffset + (*mapMaximum + MapFilterPadding - 0.5f) * wsettings.mapZscale + perFrame.SeasonalAltitude) / wsettings.BlendSmoothness;
+}
+
+bool SnowCover::MayCover(const RE::NiPoint3& a_center, float a_reach, float a_rise) const
+{
+	if (!loaded || !wsettings.EnableSnowCover || !views[6])
+		return false;
+	if (perFrame.TimeSnowing > 0.0f)
+		return true;
+	const auto amount = MaximumAltitudeSnow(a_center, a_reach, a_center.z + a_rise);
+	return !amount || !(*amount < 0.0f);
+}
+
 bool SnowCover::IsSnowFree(const RE::BSRenderPass* pass, uint32_t flags) const
 {
 	using Material = RE::BSShaderMaterial::Feature;
@@ -781,18 +802,11 @@ bool SnowCover::IsSnowFree(const RE::BSRenderPass* pass, uint32_t flags) const
 		displacement = 0.5f * std::max(0.0f, static_cast<const BSLightingShaderMaterialPBR*>(material)->GetDisplacementScale());
 	const auto& bound = pass->geometry->worldBound;
 	const float radius = std::max(bound.radius, 0.0f);
-	const auto mapMaximum = snowMap.Maximum((bound.center.x - radius) * wsettings.mapScale.x + wsettings.mapOffset.x,
-		(bound.center.y - radius) * wsettings.mapScale.y + wsettings.mapOffset.y,
-		(bound.center.x + radius) * wsettings.mapScale.x + wsettings.mapOffset.x,
-		(bound.center.y + radius) * wsettings.mapScale.y + wsettings.mapOffset.y);
-	if (!mapMaximum)
-		return false;
 	const float rooftop = (flags & static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowRooftop)) != 0 ? settings.RooftopSnow : 0.0f;
-	const float top = bound.center.z + radius + SnowBoundsPadding + rooftop;
-	const float environment = (top - settings.SnowHeightOffset + (*mapMaximum + MapFilterPadding - 0.5f) * wsettings.mapZscale + perFrame.SeasonalAltitude) / wsettings.BlendSmoothness;
-	if (!(environment + DisplacementInfluence * displacement < 0.0f))
+	const auto environment = MaximumAltitudeSnow(bound.center, radius, bound.center.z + radius + rooftop);
+	if (!environment || !(*environment + DisplacementInfluence * displacement < 0.0f))
 		return false;
-	return !tree || !wsettings.AffectTreeTint || environment < wsettings.FoliageHeightOffset / FoliageTransitionWidth;
+	return !tree || !wsettings.AffectTreeTint || *environment < wsettings.FoliageHeightOffset / FoliageTransitionWidth;
 }
 
 void SnowCover::DataLoaded()

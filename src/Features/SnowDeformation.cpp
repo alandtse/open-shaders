@@ -1390,6 +1390,12 @@ bool SnowDeformation::IsSnowCoverActive() const
 	return settings.UseSnowCover && snowCover.loaded && snowCover.wsettings.EnableSnowCover && snowCover.views[6] && !Util::IsInterior();
 }
 
+bool SnowDeformation::MaySnowLie(const RE::NiPoint3& a_position, float a_reach) const
+{
+	return (CoverageMask(a_position.x - a_reach, a_position.y - a_reach, a_position.x + a_reach, a_position.y + a_reach) & 1u) != 0 ||
+	       (IsSnowCoverActive() && globals::features::snowCover.MayCover(a_position, a_reach, a_reach));
+}
+
 void SnowDeformation::ClearLevel(Level& a_level)
 {
 	if (a_level.texture) {
@@ -3590,7 +3596,7 @@ void SnowDeformation::UpdateField()
 		UpdateLevel(i, position, decay, deltaTime, snowfall, sinking, gateSnowCover, skylightingReady);
 	if (SnowTransport::available() && uploadedCoverageWorld == worldspace && coverageTextures[0] && coverageTextures[1] && coverageTextures[2]) {
 		const auto surfaceView = GetSurfaceView();
-		SnowTransport::begin(worldspace, coverageX * kCoverageQuadSize, coverageY * kCoverageQuadSize, surfaceView.blanketMinX, surfaceView.blanketMinY, surfaceView.blanket, surfaceView.field, blanketLandTexture ? blanketLandTexture->srv.get() : nullptr, coverageTextures[0]->srv.get(), coverageTextures[1]->srv.get(), coverageTextures[2]->srv.get(), fieldSampler.get());
+		SnowTransport::begin(worldspace, MaySnowLie(position, SnowTransport::kReach), coverageX * kCoverageQuadSize, coverageY * kCoverageQuadSize, surfaceView.blanketMinX, surfaceView.blanketMinY, surfaceView.blanket, surfaceView.field, blanketLandTexture ? blanketLandTexture->srv.get() : nullptr, coverageTextures[0]->srv.get(), coverageTextures[1]->srv.get(), coverageTextures[2]->srv.get(), fieldSampler.get());
 	}
 }
 

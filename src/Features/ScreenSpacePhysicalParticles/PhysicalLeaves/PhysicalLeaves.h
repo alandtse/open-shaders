@@ -116,7 +116,7 @@ private:
 		float lastShedIntensity{ 0.0F };
 		std::uint32_t shedRemainingCount{ 0U };
 	};
-	bool QueueCanopyHistory(const AspenEmitter& a_tree);
+	bool QueueCanopyHistory(const AspenEmitter& a_tree, const RE::NiPoint3& a_playerPosition);
 	struct ShedDisturbance
 	{
 		float3 origin;

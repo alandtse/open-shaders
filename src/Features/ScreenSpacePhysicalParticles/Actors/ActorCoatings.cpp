@@ -15,6 +15,9 @@ namespace ScreenSpacePhysicalParticles
 {
 	namespace
 	{
+		// ActorCoatings.hlsl washes above the same height; a mismatch skips passes that still have paint to wash.
+		constexpr float kMinimumWaterHeight = -1e20F;
+
 		struct BSLightingShader_SetupGeometry
 		{
 			static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t flags)
@@ -218,7 +221,7 @@ namespace ScreenSpacePhysicalParticles
 		meshBindings = makeBindings(SSPP_ACTOR_COLLISION_ACTORS * kSurfaces, "SSPP::MeshBindings");
 		ResizeSurfaces(RequiredSurfaces(0));
 		EnsureLookup();
-		UploadSurfaces();
+		UpdateSurfaces();
 	}
 
 	std::uint32_t ActorCoatings::RequiredSurfaces(std::uint32_t demand) const
@@ -387,10 +390,11 @@ namespace ScreenSpacePhysicalParticles
 		InvalidateLookup();
 	}
 
-	void ActorCoatings::UploadSurfaces()
+	void ActorCoatings::UpdateSurfaces()
 	{
-		std::array<SurfaceGPU, kSurfaces> records{};
+		std::fill_n(surfaceRecords.begin(), surfaceSpan, SurfaceGPU{});
 		occupied = surfaceSpan = 0;
+		agingDue = false;
 		unsigned rebases = 0;
 		std::array<UINT, SSPP_RESIDENT_ACTORS> painted{};
 		UINT paintedCount = 0;
@@ -398,7 +402,7 @@ namespace ScreenSpacePhysicalParticles
 		for (const auto& pose : poses)
 			if (pose.actorIndex < active.size())
 				active[pose.actorIndex] = &pose;
-		for (unsigned i = 0; i < kSurfaces; ++i) {
+		for (unsigned i = 0; i < surfaceCapacity.load(); ++i) {
 			const auto& surface = surfaces[i];
 			if (!surface.geometry)
 				continue;
@@ -407,30 +411,39 @@ namespace ScreenSpacePhysicalParticles
 			scale = float2{ static_cast<float>(std::exp(surface.decayOrigin[0] - decayTime[0])), static_cast<float>(std::exp(surface.decayOrigin[1] - decayTime[1])) };
 			rebase[i] = ((scale.x < .001F || scale.y < .001F) && rebases < 8) || scale.x < Util::kDegenerateScaleEpsilon || scale.y < Util::kDegenerateScaleEpsilon;
 			rebases += rebase[i];
-			records[i] = { { surface.generation, surface.actor, 1, surface.actorIndex }, { pose ? pose->waterHeight : -1e30F, scale.x, scale.y, rebase[i] ? 1.0F : 0.0F } };
+			surfaceRecords[i] = { { surface.generation, surface.actor, 1, surface.actorIndex }, { pose ? pose->waterHeight : -1e30F, scale.x, scale.y, rebase[i] ? 1.0F : 0.0F } };
 			const auto size = meshes[surface.mesh].unitsPerUV;
 			const float worldScale = std::abs(surface.geometry->world.scale);
-			records[i].worldUVSize = float4{ size.x * worldScale, size.y * worldScale, 0, 0 };
+			surfaceRecords[i].worldUVSize = float4{ size.x * worldScale, size.y * worldScale, 0, 0 };
+			agingDue |= rebase[i] || surfaceRecords[i].water.x > kMinimumWaterHeight;
 			if (paintedCount < painted.size() && std::find(painted.begin(), painted.begin() + paintedCount, surface.actor) == painted.begin() + paintedCount)
 				painted[paintedCount++] = surface.actor;
 			surfaceSpan = i + 1;
 			++occupied;
 		}
 		paintedActorCount = paintedCount;
+		recordsPending = true;
+		published[0] = occupied;
+		published[1] = rejected;
+	}
+
+	void ActorCoatings::UploadSurfaces()
+	{
+		if (!std::exchange(recordsPending, false))
+			return;
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		auto* context = globals::d3d::context;
 		DX::ThrowIfFailed(context->Map(surfaceBuffer->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
-		std::memcpy(mapped.pData, records.data(), sizeof(records));
+		std::memcpy(mapped.pData, surfaceRecords.data(), sizeof(surfaceRecords));
 		context->Unmap(surfaceBuffer->resource.get(), 0);
-		published[0] = occupied;
-		published[1] = rejected;
 	}
 
 	void ActorCoatings::Reconcile()
 	{
 		std::uint32_t changedActors = 0;
+		bool meshReleased = false;
 		const auto changed = [&](UINT index) { if (index < SSPP_ACTOR_COLLISION_ACTORS) changedActors |= 1U << index; };
-		for (auto& surface : surfaces) {
+		for (auto& surface : std::span(surfaces).first(surfaceCapacity.load())) {
 			surface.seen = surface.geometry &&
 			               std::ranges::any_of(residents, [&](const Resident& actor) { return actor.actor == surface.actor && actor.root == surface.root && actor.collisionIndex == Core::kInvalidRoute; });
 			if (surface.seen && surface.actorIndex != Core::kInvalidRoute) {
@@ -458,13 +471,13 @@ namespace ScreenSpacePhysicalParticles
 				surface.actorIndex = pose.actorIndex;
 			}
 		}
-		for (auto& surface : surfaces) {
+		for (auto& surface : std::span(surfaces).first(surfaceCapacity.load())) {
 			if (surface.geometry && !surface.seen) {
 				changed(surface.actorIndex);
 				surfaceSlots.erase(surface.geometry.get());
 
 				if (surface.mesh < meshes.size())
-					--meshes[surface.mesh].references;
+					meshReleased |= --meshes[surface.mesh].references == 0;
 				const auto generation = surface.generation;
 				surface = {};
 				surface.generation = generation;
@@ -512,11 +525,12 @@ namespace ScreenSpacePhysicalParticles
 			++lookupReconciles;
 			ReconcileLookups(changedActors);
 		}
-		for (auto& mesh : meshes)
-			if (!mesh.references) {
-				meshWorkPending |= !mesh.draws.empty();
-				mesh = {};
-			}
+		if (meshReleased)
+			for (auto& mesh : meshes)
+				if (!mesh.references) {
+					meshWorkPending |= !mesh.draws.empty();
+					mesh = {};
+				}
 	}
 
 	void ActorCoatings::SetChannelProvider(CoatingChannel channel, ICoatingChannelProvider* provider) noexcept
@@ -569,7 +583,7 @@ namespace ScreenSpacePhysicalParticles
 		coatingParameters.blood = blood;
 		coatingParameters.snow = snow;
 		coatingParameters.route = eventRoute.index;
-		UploadSurfaces();
+		UpdateSurfaces();
 		coatingCB->Update(coatingParameters);
 		if (!blood && !snow && !frameRequired && !requested.load())
 			Reset();
@@ -580,7 +594,8 @@ namespace ScreenSpacePhysicalParticles
 		if (!IsReady())
 			return;
 		if (occupied && (resolveDelta >= 1.0F / 30 || coatingParameters.padding != 0 || force)) {
-			AgeCoatings(resolveDelta);
+			if (PaintChanging())
+				AgeCoatings(resolveDelta);
 			resolveDelta = 0;
 			coatingParameters.padding = 0;
 			for (unsigned i = 0; i < surfaceSpan; ++i)
@@ -596,12 +611,14 @@ namespace ScreenSpacePhysicalParticles
 		if (deltaTime <= 0 && !captureRequired && coatingParameters.blood && coatingParameters.snow)
 			return;
 		CS_GPU_PASS("SSPP::CoatingAgeAndResolve");
+		UploadSurfaces();
+		depositsPending = false;
 		coatingParameters.delta = deltaTime;
 		auto* context = globals::d3d::context;
 		ID3D11ShaderResourceView* nullMaterial[kMaterialViewCount]{};
 		context->PSSetShaderResources(kMaterialViewSlot, kMaterialViewCount, nullMaterial);
 		coatingParameters.waterField = float4{};
-		if (std::ranges::any_of(poses, [](const Pose& p) { return p.waterHeight > -1e20F; }))
+		if (std::ranges::any_of(poses, [](const Pose& p) { return p.waterHeight > kMinimumWaterHeight; }))
 			for (auto* provider : channelProviders)
 				if (provider && provider->BindCoatingWashWater(coatingParameters.waterField))
 					break;
@@ -632,6 +649,8 @@ namespace ScreenSpacePhysicalParticles
 		auto* context = globals::d3d::context;
 		ID3D11UnorderedAccessView* nullUAVs[8]{};
 		CS_GPU_PASS("SSPP::CoatingLookupPaint");
+		UploadSurfaces();
+		depositsPending = true;
 		constants->Update(frameConstants);
 		auto* cb = constants->CB();
 		context->CSSetConstantBuffers(0, 1, &cb);

@@ -20,6 +20,8 @@ namespace ScreenSpacePhysicalParticles
 		static void InstallHooks();
 		static bool HooksInstalled() noexcept;
 		void Update(bool running);
+		/** @brief True while accepted imports, which the game no longer draws, wait for Update. */
+		[[nodiscard]] bool HasPendingImports();
 		void DrawSettings();
 		json Experiment(const json& request);
 #ifdef DEVBENCH_BRIDGE_ENABLED

@@ -114,6 +114,11 @@ public:
 		owner.DrawSharedRenderer(splat, a_context);
 	}
 
+	[[nodiscard]] bool HasIdleWork() const override
+	{
+		return splat && ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().EventRouteActive(owner.sharedTerminalEventRoute.index);
+	}
+
 private:
 	PhysicalBlood& owner;
 	bool splat{};
@@ -135,6 +140,11 @@ public:
 		const ScreenSpacePhysicalParticles::Core::GPUEventConsumerContext& a_context) override
 	{
 		owner.ConsumeSharedTerminalEvents(a_context);
+	}
+
+	[[nodiscard]] float LingerSeconds() const noexcept override
+	{
+		return owner.settings.enabled ? owner.settings.splatLifetime : 0.0F;
 	}
 
 private:
