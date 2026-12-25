@@ -36,7 +36,7 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 		for (const auto& entry : std::filesystem::directory_iterator(overridesDir)) {
 			// Safety check to prevent infinite loops or DoS
 			if (filesProcessed >= maxFilesToProcess) {
-				logger::info("Reached maximum file processing limit ({}), stopping discovery", maxFilesToProcess);
+				logger::warn("Reached maximum file processing limit ({}), stopping discovery", maxFilesToProcess);
 				break;
 			}
 			filesProcessed++;
@@ -49,7 +49,7 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 			// Check filename length to prevent overly long names
 			std::string filename = Util::PathHelpers::ToUtf8(entry.path().filename());
 			if (filename.length() > MAX_STRING_LENGTH) {
-				logger::info("Skipping override file with overly long name: {}", filename.substr(0, 50) + "...");
+				logger::warn("Skipping override file with overly long name: {}", filename.substr(0, 50) + "...");
 				continue;
 			}
 
@@ -62,19 +62,19 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 			std::error_code ec;
 			auto fileSize = std::filesystem::file_size(entry.path(), ec);
 			if (ec) {
-				logger::info("Could not get size of override file, skipping: {}", Util::PathHelpers::ToUtf8(entry.path()));
+				logger::warn("Could not get size of override file, skipping: {}", Util::PathHelpers::ToUtf8(entry.path()));
 				continue;
 			}
 
 			// Skip empty files or overly large files
 			if (fileSize == 0) {
-				logger::info("Skipping empty override file: {}", Util::PathHelpers::ToUtf8(entry.path()));
+				logger::warn("Skipping empty override file: {}", Util::PathHelpers::ToUtf8(entry.path()));
 				continue;
 			}
 
 			constexpr size_t MAX_OVERRIDE_FILE_SIZE = 1024 * 1024;  // 1MB
 			if (fileSize > MAX_OVERRIDE_FILE_SIZE) {
-				logger::info("Skipping overly large override file ({}KB): {}", fileSize / 1024, Util::PathHelpers::ToUtf8(entry.path()));
+				logger::warn("Skipping overly large override file ({}KB): {}", fileSize / 1024, Util::PathHelpers::ToUtf8(entry.path()));
 				continue;
 			}
 
@@ -105,7 +105,7 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 					}
 				}
 			} catch (const std::exception& e) {
-				logger::info("Error loading override file {}: {}", Util::PathHelpers::ToUtf8(entry.path()), e.what());
+				logger::warn("Error loading override file {}: {}", Util::PathHelpers::ToUtf8(entry.path()), e.what());
 
 				// Report to Feature Issues
 				auto [modName, featureName] = ParseOverrideFilename(Util::PathHelpers::ToUtf8(entry.path().filename()));
@@ -116,9 +116,9 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 			}
 		}
 	} catch (const std::filesystem::filesystem_error& e) {
-		logger::info("Error accessing overrides directory: {}", e.what());
+		logger::warn("Error accessing overrides directory: {}", e.what());
 	} catch (const std::exception& e) {
-		logger::info("Unexpected error during override discovery: {}", e.what());
+		logger::warn("Unexpected error during override discovery: {}", e.what());
 	}
 
 	logger::info("Discovered {} override files ({} processed)", filesLoaded, filesProcessed);
@@ -138,20 +138,20 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 		std::error_code ec;
 		auto fileSize = std::filesystem::file_size(filePath, ec);
 		if (ec) {
-			logger::info("Could not get file size for override file: {}", Util::PathHelpers::ToUtf8(filePath));
+			logger::warn("Could not get file size for override file: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
 		// Limit file size to 1MB to prevent abuse
 		constexpr size_t MAX_OVERRIDE_FILE_SIZE = 1024 * 1024;
 		if (fileSize > MAX_OVERRIDE_FILE_SIZE) {
-			logger::info("Override file too large ({}KB, max 1MB): {}", fileSize / 1024, Util::PathHelpers::ToUtf8(filePath));
+			logger::warn("Override file too large ({}KB, max 1MB): {}", fileSize / 1024, Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
 		std::ifstream file(filePath);
 		if (!file.is_open()) {
-			logger::info("Could not open override file: {}", Util::PathHelpers::ToUtf8(filePath));
+			logger::warn("Could not open override file: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
@@ -163,7 +163,7 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 
 		// Validate file content is not empty
 		if (fileContent.empty()) {
-			logger::info("Override file is empty: {}", Util::PathHelpers::ToUtf8(filePath));
+			logger::warn("Override file is empty: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
@@ -172,22 +172,22 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 		try {
 			overrideJson = json::parse(fileContent);
 		} catch (const json::parse_error& e) {
-			logger::info("JSON parse error in override file {}: {} at byte {}",
+			logger::warn("JSON parse error in override file {}: {} at byte {}",
 				Util::PathHelpers::ToUtf8(filePath), e.what(), e.byte);
 			return nullptr;
 		} catch (const json::exception& e) {
-			logger::info("JSON error in override file {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
+			logger::warn("JSON error in override file {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
 			return nullptr;
 		}
 
 		// Validate override format and data types
 		if (!ValidateOverrideFormat(overrideJson, Util::PathHelpers::ToUtf8(filePath))) {
-			logger::info("Invalid override file format: {}", Util::PathHelpers::ToUtf8(filePath));
+			logger::warn("Invalid override file format: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
 		if (!ValidateJsonDataTypes(overrideJson, "", Util::PathHelpers::ToUtf8(filePath))) {
-			logger::info("Invalid data types in override file: {}", Util::PathHelpers::ToUtf8(filePath));
+			logger::warn("Invalid data types in override file: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
@@ -197,12 +197,12 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 
 		// Validate mod name and feature name
 		if (modName.empty() || modName.length() > MAX_STRING_LENGTH) {
-			logger::info("Invalid mod name in override file: {}", Util::PathHelpers::ToUtf8(filePath));
+			logger::warn("Invalid mod name in override file: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
 		if (!featureName.empty() && featureName.length() > MAX_STRING_LENGTH) {
-			logger::info("Invalid feature name in override file: {}", Util::PathHelpers::ToUtf8(filePath));
+			logger::warn("Invalid feature name in override file: {}", Util::PathHelpers::ToUtf8(filePath));
 			return nullptr;
 		}
 
@@ -221,7 +221,7 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 					if (version.length() <= MAX_STRING_LENGTH) {
 						overrideInfo->version = version;
 					} else {
-						logger::info("Version string too long in override file: {}", Util::PathHelpers::ToUtf8(filePath));
+						logger::warn("Version string too long in override file: {}", Util::PathHelpers::ToUtf8(filePath));
 					}
 				}
 
@@ -230,7 +230,7 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 					if (description.length() <= MAX_STRING_LENGTH) {
 						overrideInfo->description = description;
 					} else {
-						logger::info("Description string too long in override file: {}", Util::PathHelpers::ToUtf8(filePath));
+						logger::warn("Description string too long in override file: {}", Util::PathHelpers::ToUtf8(filePath));
 					}
 				}
 
@@ -238,7 +238,7 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 					overrideInfo->enabled = metadata["enabled"];
 				}
 			} catch (const json::exception& e) {
-				logger::info("Error parsing metadata in override file {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
+				logger::warn("Error parsing metadata in override file {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
 				// Continue without metadata if it's malformed
 			}
 		}
@@ -252,10 +252,10 @@ std::unique_ptr<SettingsOverrideManager::OverrideInfo> SettingsOverrideManager::
 		return overrideInfo;
 
 	} catch (const std::filesystem::filesystem_error& e) {
-		logger::info("Filesystem error loading override file {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
+		logger::warn("Filesystem error loading override file {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
 		return nullptr;
 	} catch (const std::exception& e) {
-		logger::info("Unexpected error loading override file {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
+		logger::warn("Unexpected error loading override file {}: {}", Util::PathHelpers::ToUtf8(filePath), e.what());
 		return nullptr;
 	}
 }
@@ -294,7 +294,7 @@ bool SettingsOverrideManager::ValidateOverrideFormat(const json& overrideJson, c
 		// Basic validation - must be an object
 		if (!overrideJson.is_object()) {
 			if (!filePath.empty()) {
-				logger::info("Override file must contain a JSON object: {}", filePath);
+				logger::warn("Override file must contain a JSON object: {}", filePath);
 			}
 			return false;
 		}
@@ -302,7 +302,7 @@ bool SettingsOverrideManager::ValidateOverrideFormat(const json& overrideJson, c
 		// Check object size limits
 		if (overrideJson.size() > MAX_OBJECT_SIZE) {
 			if (!filePath.empty()) {
-				logger::info("Override file contains too many top-level properties (max {}): {}", MAX_OBJECT_SIZE, filePath);
+				logger::warn("Override file contains too many top-level properties (max {}): {}", MAX_OBJECT_SIZE, filePath);
 			}
 			return false;
 		}
@@ -318,7 +318,7 @@ bool SettingsOverrideManager::ValidateOverrideFormat(const json& overrideJson, c
 
 		if (!hasNonMetadata) {
 			if (!filePath.empty()) {
-				logger::info("Override file contains only metadata, no actual overrides: {}", filePath);
+				logger::warn("Override file contains only metadata, no actual overrides: {}", filePath);
 			}
 			return false;
 		}
@@ -328,7 +328,7 @@ bool SettingsOverrideManager::ValidateOverrideFormat(const json& overrideJson, c
 			const auto& metadata = overrideJson["_metadata"];
 			if (!metadata.is_object()) {
 				if (!filePath.empty()) {
-					logger::info("_metadata must be an object in override file: {}", filePath);
+					logger::warn("_metadata must be an object in override file: {}", filePath);
 				}
 				return false;
 			}
@@ -338,20 +338,20 @@ bool SettingsOverrideManager::ValidateOverrideFormat(const json& overrideJson, c
 				if (key == "version" || key == "description") {
 					if (!value.is_string()) {
 						if (!filePath.empty()) {
-							logger::info("Metadata field '{}' must be a string in override file: {}", key, filePath);
+							logger::warn("Metadata field '{}' must be a string in override file: {}", key, filePath);
 						}
 						return false;
 					}
 					if (value.get<std::string>().length() > MAX_STRING_LENGTH) {
 						if (!filePath.empty()) {
-							logger::info("Metadata field '{}' too long (max {} chars) in override file: {}", key, MAX_STRING_LENGTH, filePath);
+							logger::warn("Metadata field '{}' too long (max {} chars) in override file: {}", key, MAX_STRING_LENGTH, filePath);
 						}
 						return false;
 					}
 				} else if (key == "enabled") {
 					if (!value.is_boolean()) {
 						if (!filePath.empty()) {
-							logger::info("Metadata field 'enabled' must be a boolean in override file: {}", filePath);
+							logger::warn("Metadata field 'enabled' must be a boolean in override file: {}", filePath);
 						}
 						return false;
 					}
@@ -359,14 +359,14 @@ bool SettingsOverrideManager::ValidateOverrideFormat(const json& overrideJson, c
 					// Allow modName in metadata but validate it
 					if (!value.is_string()) {
 						if (!filePath.empty()) {
-							logger::info("Metadata field 'modName' must be a string in override file: {}", filePath);
+							logger::warn("Metadata field 'modName' must be a string in override file: {}", filePath);
 						}
 						return false;
 					}
 				} else {
 					// Unknown metadata field - warn but don't fail
 					if (!filePath.empty()) {
-						logger::info("Unknown metadata field '{}' in override file: {}", key, filePath);
+						logger::warn("Unknown metadata field '{}' in override file: {}", key, filePath);
 					}
 				}
 			}
@@ -376,12 +376,12 @@ bool SettingsOverrideManager::ValidateOverrideFormat(const json& overrideJson, c
 
 	} catch (const json::exception& e) {
 		if (!filePath.empty()) {
-			logger::info("JSON error during validation of override file {}: {}", filePath, e.what());
+			logger::warn("JSON error during validation of override file {}: {}", filePath, e.what());
 		}
 		return false;
 	} catch (const std::exception& e) {
 		if (!filePath.empty()) {
-			logger::info("Error during validation of override file {}: {}", filePath, e.what());
+			logger::warn("Error during validation of override file {}: {}", filePath, e.what());
 		}
 		return false;
 	}
@@ -393,7 +393,7 @@ bool SettingsOverrideManager::ValidateJsonDataTypes(const json& jsonData, const 
 		// Check nesting depth
 		if (depth > MAX_JSON_DEPTH) {
 			if (!filePath.empty()) {
-				logger::info("JSON nesting too deep at '{}' (max {}) in override file: {}", path, MAX_JSON_DEPTH, filePath);
+				logger::warn("JSON nesting too deep at '{}' (max {}) in override file: {}", path, MAX_JSON_DEPTH, filePath);
 			}
 			return false;
 		}
@@ -401,7 +401,7 @@ bool SettingsOverrideManager::ValidateJsonDataTypes(const json& jsonData, const 
 		if (jsonData.is_object()) {
 			if (jsonData.size() > MAX_OBJECT_SIZE) {
 				if (!filePath.empty()) {
-					logger::info("JSON object too large at '{}' (max {} properties) in override file: {}", path, MAX_OBJECT_SIZE, filePath);
+					logger::warn("JSON object too large at '{}' (max {} properties) in override file: {}", path, MAX_OBJECT_SIZE, filePath);
 				}
 				return false;
 			}
@@ -410,7 +410,7 @@ bool SettingsOverrideManager::ValidateJsonDataTypes(const json& jsonData, const 
 				// Validate key length
 				if (key.length() > MAX_STRING_LENGTH) {
 					if (!filePath.empty()) {
-						logger::info("JSON property name too long at '{}' (max {} chars) in override file: {}", path + "." + key, MAX_STRING_LENGTH, filePath);
+						logger::warn("JSON property name too long at '{}' (max {} chars) in override file: {}", path + "." + key, MAX_STRING_LENGTH, filePath);
 					}
 					return false;
 				}
@@ -424,7 +424,7 @@ bool SettingsOverrideManager::ValidateJsonDataTypes(const json& jsonData, const 
 		} else if (jsonData.is_array()) {
 			if (jsonData.size() > MAX_ARRAY_SIZE) {
 				if (!filePath.empty()) {
-					logger::info("JSON array too large at '{}' (max {} elements) in override file: {}", path, MAX_ARRAY_SIZE, filePath);
+					logger::warn("JSON array too large at '{}' (max {} elements) in override file: {}", path, MAX_ARRAY_SIZE, filePath);
 				}
 				return false;
 			}
@@ -438,7 +438,7 @@ bool SettingsOverrideManager::ValidateJsonDataTypes(const json& jsonData, const 
 		} else if (jsonData.is_string()) {
 			if (jsonData.get<std::string>().length() > MAX_STRING_LENGTH) {
 				if (!filePath.empty()) {
-					logger::info("JSON string too long at '{}' (max {} chars) in override file: {}", path, MAX_STRING_LENGTH, filePath);
+					logger::warn("JSON string too long at '{}' (max {} chars) in override file: {}", path, MAX_STRING_LENGTH, filePath);
 				}
 				return false;
 			}
@@ -446,7 +446,7 @@ bool SettingsOverrideManager::ValidateJsonDataTypes(const json& jsonData, const 
 			double value = jsonData.get<double>();
 			if (value > MAX_NUMERIC_VALUE || value < MIN_NUMERIC_VALUE) {
 				if (!filePath.empty()) {
-					logger::info("JSON numeric value out of range at '{}' ({} to {}) in override file: {}", path, MIN_NUMERIC_VALUE, MAX_NUMERIC_VALUE, filePath);
+					logger::warn("JSON numeric value out of range at '{}' ({} to {}) in override file: {}", path, MIN_NUMERIC_VALUE, MAX_NUMERIC_VALUE, filePath);
 				}
 				return false;
 			}
@@ -454,7 +454,7 @@ bool SettingsOverrideManager::ValidateJsonDataTypes(const json& jsonData, const 
 			// Check for NaN and infinity
 			if (std::isnan(value) || std::isinf(value)) {
 				if (!filePath.empty()) {
-					logger::info("JSON numeric value is NaN or infinity at '{}' in override file: {}", path, filePath);
+					logger::warn("JSON numeric value is NaN or infinity at '{}' in override file: {}", path, filePath);
 				}
 				return false;
 			}
@@ -465,12 +465,12 @@ bool SettingsOverrideManager::ValidateJsonDataTypes(const json& jsonData, const 
 
 	} catch (const json::exception& e) {
 		if (!filePath.empty()) {
-			logger::info("JSON error during data type validation at '{}' in override file {}: {}", path, filePath, e.what());
+			logger::warn("JSON error during data type validation at '{}' in override file {}: {}", path, filePath, e.what());
 		}
 		return false;
 	} catch (const std::exception& e) {
 		if (!filePath.empty()) {
-			logger::info("Error during data type validation at '{}' in override file {}: {}", path, filePath, e.what());
+			logger::warn("Error during data type validation at '{}' in override file {}: {}", path, filePath, e.what());
 		}
 		return false;
 	}
@@ -501,7 +501,7 @@ json SettingsOverrideManager::SanitizeJsonData(const json& jsonData)
 					}
 
 					if (isDangerous) {
-						logger::info("Removing potentially dangerous key from override: {}", key);
+						logger::warn("Removing potentially dangerous key from override: {}", key);
 						it = data.erase(it);
 					} else {
 						// Recursively sanitize the value
@@ -525,7 +525,7 @@ json SettingsOverrideManager::SanitizeJsonData(const json& jsonData)
 				// Truncate if too long
 				if (str.length() > MAX_STRING_LENGTH) {
 					str = str.substr(0, MAX_STRING_LENGTH);
-					logger::info("Truncated overly long string in override data");
+					logger::warn("Truncated overly long string in override data");
 				}
 
 				data = str;
@@ -535,13 +535,13 @@ json SettingsOverrideManager::SanitizeJsonData(const json& jsonData)
 				// Clamp to safe ranges
 				if (value > MAX_NUMERIC_VALUE) {
 					data = MAX_NUMERIC_VALUE;
-					logger::info("Clamped numeric value to maximum allowed value");
+					logger::warn("Clamped numeric value to maximum allowed value");
 				} else if (value < MIN_NUMERIC_VALUE) {
 					data = MIN_NUMERIC_VALUE;
-					logger::info("Clamped numeric value to minimum allowed value");
+					logger::warn("Clamped numeric value to minimum allowed value");
 				} else if (std::isnan(value) || std::isinf(value)) {
 					data = 0.0;
-					logger::info("Replaced NaN/infinity numeric value with 0");
+					logger::warn("Replaced NaN/infinity numeric value with 0");
 				}
 			}
 		};
@@ -550,7 +550,7 @@ json SettingsOverrideManager::SanitizeJsonData(const json& jsonData)
 		return sanitized;
 
 	} catch (const std::exception& e) {
-		logger::info("Error during JSON sanitization: {}", e.what());
+		logger::warn("Error during JSON sanitization: {}", e.what());
 		return json::object();  // Return empty object on error
 	}
 }
