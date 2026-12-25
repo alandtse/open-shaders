@@ -413,7 +413,7 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 	if ((requiredProviders & heightFieldProviders) != 0U || captureAll || captureRequested ||
 		heightField.RecaptureRequested()) {
 		heightField.Capture(!capturePaused);
-	} else if (!fieldsActive && heightField.Ready()) {
+	} else if (a_runtime.EmptySeconds() > kIdleGraceSeconds && heightField.Ready()) {
 		// A scrolled capture keeps old texels, so one resumed later must start over.
 		heightField.Reset();
 	}
