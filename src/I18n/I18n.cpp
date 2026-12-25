@@ -171,7 +171,7 @@ void I18n::Init()
 
 	// Always load English as the fallback
 	if (!LoadLocaleInto("en", fallback_)) {
-		logger::info(
+		logger::warn(
 			"[I18n] en.json not found or empty. "
 			"Inline defaults from T(key, default) will be used.");
 	}
@@ -341,7 +341,7 @@ void I18n::DiscoverLocales()
 	auto translationsPath = Util::PathHelpers::GetTranslationsPath();
 
 	if (!std::filesystem::exists(translationsPath)) {
-		logger::info("[I18n] Translations directory not found: {}",
+		logger::warn("[I18n] Translations directory not found: {}",
 			translationsPath.string());
 		// At minimum, register English as available
 		availableLocales_.emplace_back("en", "English");

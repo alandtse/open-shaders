@@ -286,7 +286,7 @@ bool Effect::Apply()
 		if (!filePresent) {
 			// A missing optional effect is normal, a missing required one means there is no preset
 			if (IsRequired()) {
-				logger::error("[EFFECTS11] Required effect file not found: '{}'", GetFilePath().string());
+				logger::debug("[EFFECTS11] Required effect file not found: '{}'", GetFilePath().string());
 				return false;
 			}
 			logger::info("[EFFECTS11] Effect file not found, skipping: '{}'", GetFilePath().string());
