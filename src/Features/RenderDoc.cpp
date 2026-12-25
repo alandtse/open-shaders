@@ -96,7 +96,7 @@ void RenderDoc::Load()
 	// Load RenderDoc only from our expected location. Do not fall back to system PATH.
 	std::filesystem::path renderdocPath = GetRenderDocDllPath();
 	if (renderdocPath.empty() || !std::filesystem::exists(renderdocPath)) {
-		logger::debug("[RenderDoc] renderdoc.dll not found at expected path: {}", renderdocPath.string());
+		logger::warn("[RenderDoc] renderdoc.dll not found at expected path: {}", renderdocPath.string());
 		EnableInjectedNvApiPassthrough();
 		return;
 	}
@@ -107,7 +107,7 @@ void RenderDoc::Load()
 
 	renderDocModule = moduleHandle;
 	if (!renderDocModule) {
-		logger::debug("[RenderDoc] Failed to load renderdoc.dll from {}", renderdocPath.string());
+		logger::warn("[RenderDoc] Failed to load renderdoc.dll from {}", renderdocPath.string());
 		return;
 	}
 
@@ -523,7 +523,7 @@ void RenderDoc::DrawSettings()
 
 					if (Util::Button(T(TKEY("delete"), "Delete"))) {
 						try {
-							auto deleteResult = Util::FileHelpers::SafeDelete(pendingDeletion.fullPath.string(), "capture file");
+							auto deleteResult = Util::FileHelpers::SafeDelete(pendingDeletion.fullPath, "capture file");
 							if (!deleteResult.success) {
 								failedDeletions[pendingDeletion.fullPath] = deleteResult.errorMessage;
 							}
@@ -569,7 +569,7 @@ void RenderDoc::ClearFrameCaptures()
 
 			if (IsCaptureFile(entry)) {
 				// Use safe delete with proper error handling and logging
-				auto deleteResult = Util::FileHelpers::SafeDelete(entry.path().string(), "capture file");
+				auto deleteResult = Util::FileHelpers::SafeDelete(entry.path(), "capture file");
 				if (!deleteResult.success) {
 					logger::warn("[RenderDoc] Failed to delete capture file '{}': {}", entry.path().string(), deleteResult.errorMessage);
 

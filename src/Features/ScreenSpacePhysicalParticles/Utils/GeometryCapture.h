@@ -20,13 +20,17 @@ namespace ScreenSpacePhysicalParticles::Utils
 	{
 		bool hasReference{};
 		bool explicitStatic{};
+		bool door{};
 		bool invalidReference{};
 		bool dynamicReference{};
 		bool dynamicSceneFlags{};
 	};
 
-	/** @brief True when a_geometry can be drawn into a position-only capture. */
-	[[nodiscard]] bool IsPositionOnlyCaptureGeometry(RE::BSGeometry* a_geometry) noexcept;
+	/**
+	 * @brief True when a_geometry can be drawn into a position-only capture.
+	 * @param a_includeMovable Also accept doors, containers and clutter; only for captures that refresh often enough to follow them.
+	 */
+	[[nodiscard]] bool IsPositionOnlyCaptureGeometry(RE::BSGeometry* a_geometry, bool a_includeMovable = false) noexcept;
 
 	/** @brief Walks a_geometry's active switch branch and calls a_callback for each geometry until it stops. */
 	template <class Callback>
@@ -68,6 +72,7 @@ namespace ScreenSpacePhysicalParticles::Utils
 			} else if (const auto* base = owner->GetBaseObject()) {
 				result.explicitStatic =
 					base->Is(RE::FormType::Static, RE::FormType::StaticCollection);
+				result.door = base->Is(RE::FormType::Door);
 			}
 			return result;
 		}
@@ -139,16 +144,17 @@ namespace ScreenSpacePhysicalParticles::Utils
 		return true;
 	}
 
-	/** @brief True when the geometry is static scene geometry rather than a moving or invalid attachment. */
+	/** @brief True when the geometry is scene geometry rather than an actor, projectile or invalid attachment. */
 	[[nodiscard]] inline bool IsSolidSceneGeometry(
 		const RE::BSShaderProperty* a_shaderProperty,
-		const GeometryOwnership& a_ownership) noexcept
+		const GeometryOwnership& a_ownership,
+		bool a_includeMovable) noexcept
 	{
 		if (a_ownership.dynamicReference || a_ownership.invalidReference)
 			return false;
 		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 		if (a_shaderProperty->flags.all(Flag::kMultiTextureLandscape) ||
-			a_ownership.explicitStatic)
+			a_ownership.explicitStatic || (a_includeMovable && a_ownership.hasReference))
 			return true;
 		return !a_ownership.hasReference && !a_ownership.dynamicSceneFlags;
 	}

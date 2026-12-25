@@ -5,7 +5,35 @@
 # (tools/build-shader-cache.py's default_disabled_features(), via
 # tools/feature_version_audit.py's line-anchored match) against this same logic.
 
-# Sets ${out_alpha_var}/${out_beta_var} to TRUE/FALSE from a feature .ini's raw
+# Sets ${out_var} to the lowercase, stripped lines of a feature .ini's [Info]
+# sections. Reads one physical line at a time because brackets in comments and
+# values affect CMake list splitting.
+function(feature_ini_info content out_var)
+    string(ASCII 239 187 191 _bom)
+    string(REGEX REPLACE "^${_bom}" "" _text "${content}\n")
+    set(_info "")
+    set(_in_info FALSE)
+    while(NOT _text STREQUAL "")
+        string(FIND "${_text}" "\n" _line_end)
+        string(SUBSTRING "${_text}" 0 ${_line_end} _line)
+        math(EXPR _next_line "${_line_end} + 1")
+        string(SUBSTRING "${_text}" ${_next_line} -1 _text)
+        string(STRIP "${_line}" _line)
+        string(TOLOWER "${_line}" _line)
+        if(_line MATCHES "^\\[([^]]+)\\]")
+            if(CMAKE_MATCH_1 STREQUAL "info")
+                set(_in_info TRUE)
+            else()
+                set(_in_info FALSE)
+            endif()
+        elseif(_in_info)
+            string(APPEND _info "${_line}\n")
+        endif()
+    endwhile()
+    set(${out_var} "${_info}" PARENT_SCOPE)
+endfunction()
+
+# Sets ${out_alpha_var}/${out_beta_var} to TRUE/FALSE from feature_ini_info()
 # text. Alpha takes precedence when both are set; absent or non-truthy means
 # Release. Anchored to a line start ((^|[\r\n]); CMake regex has no multiline
 # mode) so a settings key ending in "alpha"/"beta" (e.g. WaterAlpha = 1) is not

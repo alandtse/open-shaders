@@ -18,6 +18,7 @@
 
 namespace
 {
+	// Mirrors the NearEntry/FarEntry/DistantEntry and CasterEntry registers in Common/WindowShadow.hlsli.
 	constexpr UINT kReceiverSlot = 47;
 	constexpr UINT kCasterSlot = 69;
 	constexpr size_t kCascadeCount = 3;
@@ -100,6 +101,8 @@ namespace
 		std::vector<Pane> panes;
 		std::unordered_map<RE::FormID, LoadedReference> references;
 		std::unordered_set<const RE::BSGeometry*> geometries;
+		// Panes drawn into the current camera's entries; a transmit-only pane keeps its native caster.
+		std::unordered_set<const RE::BSGeometry*> skippedCasters;
 		std::array<Cascade, kCascadeCount> cascades;
 		Cascade volumetricCasterEntry;
 		Cascade mergedEntry;
@@ -113,11 +116,19 @@ namespace
 		bool failed{}, shadowPhase{}, receiverBound{}, casterBound{};
 		UINT target{}, slice{};
 		Cascade* current{};
+		uint32_t idleFrames{};
 		winrt::com_ptr<ID3D11PixelShader> savedPS;
 		ID3D11PixelShader* overridePS{};
 	};
 	WindowState windows;
 	thread_local bool renderThread = false;
+
+	void BindReceivers(ID3D11ShaderResourceView* const (&entries)[kCascadeCount])
+	{
+		auto context = globals::d3d::context;
+		context->PSSetShaderResources(kReceiverSlot, UINT(kCascadeCount), entries);
+		context->CSSetShaderResources(kReceiverSlot, UINT(kCascadeCount), entries);
+	}
 
 	bool ReadMeshList(const json& list, std::vector<std::string>& meshes)
 	{
@@ -222,8 +233,11 @@ namespace
 		std::vector<InteriorSunOpenings::ShellShape> shell;
 		float3 shellMin{ FLT_MAX }, shellMax{ -FLT_MAX };
 		std::unordered_set<const RE::BSGeometry*> geometries;
-		if (windows.cell != cell)
+		if (windows.cell != cell) {
 			windows.references.clear();
+			// A merge failure belongs to the cell whose shell caused it; give the next cell a fresh attempt.
+			windows.detectionFailed = false;
+		}
 		cell->ForEachReference([&](RE::TESObjectREFR* ref) {
 			auto root = ref->Get3D();
 			if (!root || ref->IsDisabled())
@@ -369,6 +383,26 @@ namespace
 		return it->second.get();
 	}
 
+	// Frees the window entry maps once interior sun shadows have stopped drawing; SizeCascade recreates them.
+	void ReleaseCascades()
+	{
+		if (std::exchange(windows.receiverBound, false)) {
+			ID3D11ShaderResourceView* entries[kCascadeCount]{};
+			BindReceivers(entries);
+		}
+		auto release = [](Cascade& cascade) {
+			cascade.rtv = nullptr;
+			cascade.srv = nullptr;
+			cascade.width = cascade.height = 0;
+			cascade.written = false;
+		};
+		for (auto& cascade : windows.cascades)
+			release(cascade);
+		release(windows.volumetricCasterEntry);
+		release(windows.mergedEntry);
+		windows.current = nullptr;
+	}
+
 	void SizeCascade(Cascade& cascade, UINT width, UINT height)
 	{
 		if (cascade.width == width && cascade.height == height && cascade.srv)
@@ -489,8 +523,13 @@ namespace
 		const UINT alphaReferenceSlot = globals::game::isVR ? 13 : 11;
 		context->PSSetConstantBuffers(alphaReferenceSlot, 1, &cb);
 		bool drew = false;
-		for (auto& pane : windows.panes)
-			drew |= DrawPane(pane, eye, adjust);
+		for (auto& pane : windows.panes) {
+			if (!DrawPane(pane, eye, adjust))
+				continue;
+			drew = true;
+			if (!pane.transmitOnly)
+				windows.skippedCasters.insert(pane.geometry.get());
+		}
 		// The volumetric pass intersects both depth maps, so only the main map should impose the pane's alpha.
 		if (cascade.detectOpenings || !drew || !dsv)
 			return drew || cascade.detectOpenings;
@@ -544,6 +583,7 @@ namespace
 	{
 		UnbindCaster();
 		windows.current = nullptr;
+		windows.skippedCasters.clear();
 		auto scene = globals::game::smState->shadowSceneNode[0];
 		auto sun = scene ? scene->GetRuntimeData().sunShadowDirLight : nullptr;
 		if (!sun)
@@ -691,14 +731,13 @@ void InteriorSun::PreShadowMaps()
 	renderThread = true;
 	if (windows.receiverBound) {
 		ID3D11ShaderResourceView* none[kCascadeCount]{};
-		globals::d3d::context->PSSetShaderResources(kReceiverSlot, UINT(kCascadeCount), none);
-		globals::d3d::context->CSSetShaderResources(kReceiverSlot, UINT(kCascadeCount), none);
+		BindReceivers(none);
 		windows.receiverBound = false;
 	}
-	auto cell = globals::game::tes->interiorCell;
+	auto cell = globals::game::tes ? globals::game::tes->interiorCell : nullptr;
 	if (IsInteriorWithSun(cell))
 		ApplyInteriorShadowDistance();
-	if (windows.masks.empty() || !IsInteriorWithSun(cell) || !globals::shaderCache->IsEnabled() || !globals::state->ShaderEnabled(RE::BSShader::Type::Utility)) {
+	if ((windows.masks.empty() && !settings.DetectOpenings) || !IsInteriorWithSun(cell) || !globals::shaderCache->IsEnabled() || !globals::state->ShaderEnabled(RE::BSShader::Type::Utility)) {
 		if (windows.cell)
 			OnSceneTransitionReset(true);
 		return;
@@ -770,7 +809,8 @@ void InteriorSun::OnDraw()
 
 bool InteriorSun::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 {
-	return renderThread && windows.shadowPhase && !windows.geometries.empty() && IsCurrentTarget() && windows.geometries.contains(pass->geometry);
+	return renderThread && windows.shadowPhase && !windows.failed && !windows.skippedCasters.empty() && IsCurrentTarget() &&
+	       windows.skippedCasters.contains(pass->geometry);
 }
 
 void InteriorSun::PostShadowMaps()
@@ -779,8 +819,13 @@ void InteriorSun::PostShadowMaps()
 	if (preview)
 		for (auto& cascade : preview->cascades)
 			cascade.drawn = false;
-	if (!windows.shadowPhase)
+	if (!windows.shadowPhase) {
+		constexpr uint32_t kIdleReleaseFrames = 600;
+		if (++windows.idleFrames == kIdleReleaseFrames)
+			ReleaseCascades();
 		return;
+	}
+	windows.idleFrames = 0;
 	UnbindCaster();
 	windows.current = nullptr;
 	windows.shadowPhase = false;
@@ -807,6 +852,10 @@ void InteriorSun::PostShadowMaps()
 					cascade.detectOpenings = false;
 					if (windows.panes.empty())
 						continue;
+					// Rasterize left the depth close to the detector, so close it with the authored panes alone.
+					Util::FullscreenPassScope scope(globals::d3d::context);
+					auto& pipeline = windows.pipeline;
+					windows.detector.CloseShadowDepth(cascade.openings, cascade.srv.get(), pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get());
 				}
 			}
 			if (preview && !cascade.detectOpenings)
@@ -815,8 +864,7 @@ void InteriorSun::PostShadowMaps()
 			windows.receiverBound = true;
 		}
 	}
-	globals::d3d::context->PSSetShaderResources(kReceiverSlot, UINT(kCascadeCount), entries);
-	globals::d3d::context->CSSetShaderResources(kReceiverSlot, UINT(kCascadeCount), entries);
+	BindReceivers(entries);
 }
 
 void InteriorSun::OnSceneTransitionReset(bool)

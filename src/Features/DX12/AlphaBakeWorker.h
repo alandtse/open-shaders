@@ -162,14 +162,15 @@ namespace DX12
 			meta.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || meta.arraySize != 1 || meta.IsCubemap() ||
 			!meta.width || !meta.height || meta.width > 16384u || meta.height > 16384u)
 			return {};
-		PreparationMemoryReservation decodedMemory(uint64_t(meta.width) * meta.height * 12u);
+		const size_t mip = AlphaBakeMip(meta.width, meta.height, meta.mipLevels);
+		PreparationMemoryReservation decodedMemory(std::max<uint64_t>(meta.width >> mip, 1u) * std::max<uint64_t>(meta.height >> mip, 1u) * 12u);
 		if (!decodedMemory)
 			throw PreparationMemoryDeferred{};
 		DirectX::ScratchImage source, converted;
 		if (FAILED(DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, source)))
 			return {};
 		source.OverrideFormat(DirectX::MakeLinear(meta.format));
-		const auto* top = source.GetImage(0, 0, 0);
+		const auto* top = source.GetImage(mip, 0, 0);
 		if (!top)
 			return {};
 		if (top->format != DXGI_FORMAT_R8G8B8A8_UNORM) {
@@ -390,12 +391,10 @@ namespace DX12
 				return it->second;
 			}
 			auto imageIt = images.find(m.path);
-			if (imageIt == images.end()) {
-				auto image = LoadAlphaBakeImage(m.path);
-				if (!image)
-					return {};
-				imageIt = images.emplace(m.path, std::move(image)).first;
-			}
+			if (imageIt == images.end())
+				imageIt = images.emplace(m.path, LoadAlphaBakeImage(m.path)).first;
+			if (!imageIt->second)
+				return {};
 			PreparationMemoryReservation memory(uint64_t(raw.vertexCount) * sizeof(AlphaBakeVertex));
 			if (!memory)
 				throw PreparationMemoryDeferred{};
@@ -439,16 +438,18 @@ namespace DX12
 		AlphaBakeStats stats;
 		std::atomic<bool> done{ false };
 
-		/** @brief Processes the next bounded batch of inputs and marks the job done. */
+		/** @brief Processes inputs until enough of them needed a new bake, then marks the job done. */
 		void Run() noexcept
 		{
-			constexpr size_t kPlacementsPerBatch = 8;
+			constexpr size_t kBakesPerBatch = 8, kPlacementsPerBatch = 256;
+			size_t bakes = 0;
 			try {
 				const size_t end = std::min(inputs->size() - cursor, processed + kPlacementsPerBatch);
-				for (; processed < end; ++processed) {
+				for (; processed < end && bakes < kBakesPerBatch; ++processed) {
 					const auto& input = (*inputs)[cursor + processed];
 					bool reused = false;
 					auto mesh = cache->Resolve(input, reused);
+					bakes += !reused;
 					if (!mesh) {
 						++stats.failed;
 						continue;

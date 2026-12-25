@@ -96,7 +96,6 @@ namespace DX12Native
 		bool IsLive(const std::shared_ptr<const BottomLevel>& a_bottom) const;
 
 		GraphicsBackend backend;
-		mutable VideoMemoryBudget videoBudget;
 		winrt::com_ptr<ID3D12Device5> device;
 		winrt::com_ptr<ID3D12Fence> completion;
 		std::array<Build, 2> builds;
@@ -110,6 +109,7 @@ namespace DX12Native
 		uint32_t targetScope = 0;
 		std::string failure;
 		bool budgetDeferred = false;
+		bool stalled = false;
 	};
 
 	/** @brief Coordinates acceleration builds on the native task pool so consumers never build inline. */

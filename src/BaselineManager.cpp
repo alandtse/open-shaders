@@ -92,7 +92,7 @@ size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory
 		for (const auto& entry : std::filesystem::directory_iterator(directory)) {
 			// Safety check to prevent infinite loops or DoS
 			if (entries.size() >= maxFilesToProcess) {
-				logger::info("Reached maximum file processing limit ({}), stopping discovery", maxFilesToProcess);
+				logger::warn("Reached maximum file processing limit ({}), stopping discovery", maxFilesToProcess);
 				break;
 			}
 			entries.push_back(entry);
@@ -114,7 +114,7 @@ size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory
 			// Check filename length to prevent overly long names
 			std::string filename = Util::PathHelpers::ToUtf8(entry.path().filename());
 			if (filename.length() > MAX_STRING_LENGTH) {
-				logger::info("Skipping Baseline file with overly long name: {}", filename.substr(0, 50) + "...");
+				logger::warn("Skipping Baseline file with overly long name: {}", filename.substr(0, 50) + "...");
 				continue;
 			}
 
@@ -126,7 +126,7 @@ size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory
 
 			// Pack files are per-feature only; this is what keeps Advanced/General/Menu keys (e.g. compiler threads) unshippable.
 			// Checked against the build rather than load state: discovery runs before features load at boot.
-			const auto featureName = ParseBaselineFeatureName(entry.path());
+			const auto featureName = Feature::CurrentShortName(ParseBaselineFeatureName(entry.path()));
 			if (!Feature::IsFeatureKnown(featureName)) {
 				logger::warn("Baseline file {} targets '{}', which is not a feature in this build; skipping", Util::PathHelpers::ToUtf8(entry.path()), featureName);
 				ReportFailure(packId, featureName, "Feature is not part of this Community Shaders build", entry.path());
@@ -147,15 +147,15 @@ size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory
 					ReportFailure(packId, featureName, "File could not be loaded or parsed", entry.path());
 				}
 			} catch (const std::exception& e) {
-				logger::info("Error loading Baseline file {}: {}", Util::PathHelpers::ToUtf8(entry.path()), e.what());
+				logger::warn("Error loading Baseline file {}: {}", Util::PathHelpers::ToUtf8(entry.path()), e.what());
 				ReportFailure(packId, featureName, e.what(), entry.path());
 				continue;
 			}
 		}
 	} catch (const std::filesystem::filesystem_error& e) {
-		logger::info("Error accessing Baseline directory: {}", e.what());
+		logger::warn("Error accessing Baseline directory: {}", e.what());
 	} catch (const std::exception& e) {
-		logger::info("Unexpected error during Baseline discovery: {}", e.what());
+		logger::warn("Unexpected error during Baseline discovery: {}", e.what());
 	}
 
 	logger::info("Loaded {} Baseline files from {} ({} processed)", filesLoaded, Util::PathHelpers::ToUtf8(directory), filesProcessed);
@@ -187,7 +187,7 @@ size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& fea
 				Util::Settings::MergeSettings(featureJson, file.values);
 				appliedCount++;
 			} catch (const std::exception& e) {
-				logger::info("Failed to apply Baseline file from {} to {}: {}", file.packId, featureName, e.what());
+				logger::warn("Failed to apply Baseline file from {} to {}: {}", file.packId, featureName, e.what());
 				ReportFailure(file.packId, featureName, "Failed to apply: " + std::string(e.what()), Util::PathHelpers::FromUtf8(file.filePath));
 			}
 		}
@@ -238,7 +238,7 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 				std::vector<std::filesystem::path> paths;
 				for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
 					std::error_code typeError;
-					if ((it->is_regular_file(typeError) || typeError) && it->path().extension() == ".json" && Feature::IsFeatureKnown(ParseBaselineFeatureName(it->path())))
+					if ((it->is_regular_file(typeError) || typeError) && it->path().extension() == ".json" && Feature::IsFeatureKnown(Feature::CurrentShortName(ParseBaselineFeatureName(it->path()))))
 						paths.push_back(it->path());
 				}
 				if (error) {
@@ -257,7 +257,7 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 							suppliers.push_back(std::move(*file));
 						continue;
 					}
-					const auto name = ParseBaselineFeatureName(path);
+					const auto name = Feature::CurrentShortName(ParseBaselineFeatureName(path));
 					if (auto* feature = Feature::FindRegisteredFeatureByShortName(name))
 						unreadable.push_back(feature->GetName());
 					targetUnreadable |= name == BaselineCompatibility::kTargetFeature;
@@ -348,7 +348,7 @@ std::unique_ptr<BaselineManager::BaselineFile> BaselineManager::LoadFile(const s
 
 	auto baselineFile = std::make_unique<BaselineFile>();
 	baselineFile->packId = packId;
-	baselineFile->featureName = ParseBaselineFeatureName(filePath);
+	baselineFile->featureName = Feature::CurrentShortName(ParseBaselineFeatureName(filePath));
 	assert(Feature::IsFeatureKnown(baselineFile->featureName));
 	baselineFile->filePath = Util::PathHelpers::ToUtf8(filePath);
 
@@ -372,7 +372,7 @@ bool BaselineManager::ValidateFormat(const json& fileJson, const std::string& fi
 		// Basic validation - must be an object
 		if (!fileJson.is_object()) {
 			if (!filePath.empty()) {
-				logger::info("Baseline file must contain a JSON object: {}", filePath);
+				logger::warn("Baseline file must contain a JSON object: {}", filePath);
 			}
 			return false;
 		}
@@ -380,7 +380,7 @@ bool BaselineManager::ValidateFormat(const json& fileJson, const std::string& fi
 		// Check object size limits
 		if (fileJson.size() > MAX_OBJECT_SIZE) {
 			if (!filePath.empty()) {
-				logger::info("Baseline file contains too many top-level properties (max {}): {}", MAX_OBJECT_SIZE, filePath);
+				logger::warn("Baseline file contains too many top-level properties (max {}): {}", MAX_OBJECT_SIZE, filePath);
 			}
 			return false;
 		}
@@ -396,7 +396,7 @@ bool BaselineManager::ValidateFormat(const json& fileJson, const std::string& fi
 
 		if (!hasNonMetadata) {
 			if (!filePath.empty()) {
-				logger::info("Baseline file contains only metadata, no settings: {}", filePath);
+				logger::warn("Baseline file contains only metadata, no settings: {}", filePath);
 			}
 			return false;
 		}
@@ -406,7 +406,7 @@ bool BaselineManager::ValidateFormat(const json& fileJson, const std::string& fi
 			const auto& metadata = fileJson["_metadata"];
 			if (!metadata.is_object()) {
 				if (!filePath.empty()) {
-					logger::info("_metadata must be an object in Baseline file: {}", filePath);
+					logger::warn("_metadata must be an object in Baseline file: {}", filePath);
 				}
 				return false;
 			}
@@ -416,20 +416,20 @@ bool BaselineManager::ValidateFormat(const json& fileJson, const std::string& fi
 				if (key == "version" || key == "description") {
 					if (!value.is_string()) {
 						if (!filePath.empty()) {
-							logger::info("Metadata field '{}' must be a string in Baseline file: {}", key, filePath);
+							logger::warn("Metadata field '{}' must be a string in Baseline file: {}", key, filePath);
 						}
 						return false;
 					}
 					if (value.get<std::string>().length() > MAX_STRING_LENGTH) {
 						if (!filePath.empty()) {
-							logger::info("Metadata field '{}' too long (max {} chars) in Baseline file: {}", key, MAX_STRING_LENGTH, filePath);
+							logger::warn("Metadata field '{}' too long (max {} chars) in Baseline file: {}", key, MAX_STRING_LENGTH, filePath);
 						}
 						return false;
 					}
 				} else if (key == "enabled") {
 					if (!value.is_boolean()) {
 						if (!filePath.empty()) {
-							logger::info("Metadata field 'enabled' must be a boolean in Baseline file: {}", filePath);
+							logger::warn("Metadata field 'enabled' must be a boolean in Baseline file: {}", filePath);
 						}
 						return false;
 					}
@@ -437,14 +437,14 @@ bool BaselineManager::ValidateFormat(const json& fileJson, const std::string& fi
 					// Allow modName in metadata but validate it
 					if (!value.is_string()) {
 						if (!filePath.empty()) {
-							logger::info("Metadata field 'modName' must be a string in Baseline file: {}", filePath);
+							logger::warn("Metadata field 'modName' must be a string in Baseline file: {}", filePath);
 						}
 						return false;
 					}
 				} else {
 					// Unknown metadata field - warn but don't fail
 					if (!filePath.empty()) {
-						logger::info("Unknown metadata field '{}' in Baseline file: {}", key, filePath);
+						logger::warn("Unknown metadata field '{}' in Baseline file: {}", key, filePath);
 					}
 				}
 			}
@@ -454,12 +454,12 @@ bool BaselineManager::ValidateFormat(const json& fileJson, const std::string& fi
 
 	} catch (const json::exception& e) {
 		if (!filePath.empty()) {
-			logger::info("JSON error during validation of Baseline file {}: {}", filePath, e.what());
+			logger::warn("JSON error during validation of Baseline file {}: {}", filePath, e.what());
 		}
 		return false;
 	} catch (const std::exception& e) {
 		if (!filePath.empty()) {
-			logger::info("Error during validation of Baseline file {}: {}", filePath, e.what());
+			logger::warn("Error during validation of Baseline file {}: {}", filePath, e.what());
 		}
 		return false;
 	}
@@ -471,7 +471,7 @@ bool BaselineManager::ValidateJsonDataTypes(const json& jsonData, const std::str
 		// Counted rather than read off the path, which arrays extend without a dot: this recursion is the stack.
 		if (depth > MAX_JSON_DEPTH) {
 			if (!filePath.empty()) {
-				logger::info("JSON nesting too deep at '{}' (max {}) in Baseline file: {}", path, MAX_JSON_DEPTH, filePath);
+				logger::warn("JSON nesting too deep at '{}' (max {}) in Baseline file: {}", path, MAX_JSON_DEPTH, filePath);
 			}
 			return false;
 		}
@@ -479,7 +479,7 @@ bool BaselineManager::ValidateJsonDataTypes(const json& jsonData, const std::str
 		if (jsonData.is_object()) {
 			if (jsonData.size() > MAX_OBJECT_SIZE) {
 				if (!filePath.empty()) {
-					logger::info("JSON object too large at '{}' (max {} properties) in Baseline file: {}", path, MAX_OBJECT_SIZE, filePath);
+					logger::warn("JSON object too large at '{}' (max {} properties) in Baseline file: {}", path, MAX_OBJECT_SIZE, filePath);
 				}
 				return false;
 			}
@@ -488,7 +488,7 @@ bool BaselineManager::ValidateJsonDataTypes(const json& jsonData, const std::str
 				// Validate key length
 				if (key.length() > MAX_STRING_LENGTH) {
 					if (!filePath.empty()) {
-						logger::info("JSON property name too long at '{}' (max {} chars) in Baseline file: {}", path + "." + key, MAX_STRING_LENGTH, filePath);
+						logger::warn("JSON property name too long at '{}' (max {} chars) in Baseline file: {}", path + "." + key, MAX_STRING_LENGTH, filePath);
 					}
 					return false;
 				}
@@ -502,7 +502,7 @@ bool BaselineManager::ValidateJsonDataTypes(const json& jsonData, const std::str
 		} else if (jsonData.is_array()) {
 			if (jsonData.size() > MAX_ARRAY_SIZE) {
 				if (!filePath.empty()) {
-					logger::info("JSON array too large at '{}' (max {} elements) in Baseline file: {}", path, MAX_ARRAY_SIZE, filePath);
+					logger::warn("JSON array too large at '{}' (max {} elements) in Baseline file: {}", path, MAX_ARRAY_SIZE, filePath);
 				}
 				return false;
 			}
@@ -516,7 +516,7 @@ bool BaselineManager::ValidateJsonDataTypes(const json& jsonData, const std::str
 		} else if (jsonData.is_string()) {
 			if (jsonData.get<std::string>().length() > MAX_STRING_LENGTH) {
 				if (!filePath.empty()) {
-					logger::info("JSON string too long at '{}' (max {} chars) in Baseline file: {}", path, MAX_STRING_LENGTH, filePath);
+					logger::warn("JSON string too long at '{}' (max {} chars) in Baseline file: {}", path, MAX_STRING_LENGTH, filePath);
 				}
 				return false;
 			}
@@ -524,7 +524,7 @@ bool BaselineManager::ValidateJsonDataTypes(const json& jsonData, const std::str
 			double value = jsonData.get<double>();
 			if (value > MAX_NUMERIC_VALUE || value < MIN_NUMERIC_VALUE) {
 				if (!filePath.empty()) {
-					logger::info("JSON numeric value out of range at '{}' ({} to {}) in Baseline file: {}", path, MIN_NUMERIC_VALUE, MAX_NUMERIC_VALUE, filePath);
+					logger::warn("JSON numeric value out of range at '{}' ({} to {}) in Baseline file: {}", path, MIN_NUMERIC_VALUE, MAX_NUMERIC_VALUE, filePath);
 				}
 				return false;
 			}
@@ -532,7 +532,7 @@ bool BaselineManager::ValidateJsonDataTypes(const json& jsonData, const std::str
 			// Check for NaN and infinity
 			if (std::isnan(value) || std::isinf(value)) {
 				if (!filePath.empty()) {
-					logger::info("JSON numeric value is NaN or infinity at '{}' in Baseline file: {}", path, filePath);
+					logger::warn("JSON numeric value is NaN or infinity at '{}' in Baseline file: {}", path, filePath);
 				}
 				return false;
 			}
@@ -543,12 +543,12 @@ bool BaselineManager::ValidateJsonDataTypes(const json& jsonData, const std::str
 
 	} catch (const json::exception& e) {
 		if (!filePath.empty()) {
-			logger::info("JSON error during data type validation at '{}' in Baseline file {}: {}", path, filePath, e.what());
+			logger::warn("JSON error during data type validation at '{}' in Baseline file {}: {}", path, filePath, e.what());
 		}
 		return false;
 	} catch (const std::exception& e) {
 		if (!filePath.empty()) {
-			logger::info("Error during data type validation at '{}' in Baseline file {}: {}", path, filePath, e.what());
+			logger::warn("Error during data type validation at '{}' in Baseline file {}: {}", path, filePath, e.what());
 		}
 		return false;
 	}
@@ -579,7 +579,7 @@ json BaselineManager::SanitizeJsonData(const json& jsonData, const json& mapEntr
 					}
 
 					if (isDangerous && !namedEntries) {
-						logger::info("Removing potentially dangerous key from file: {}", key);
+						logger::warn("Removing potentially dangerous key from file: {}", key);
 						it = data.erase(it);
 					} else {
 						// Recursively sanitize the value
@@ -602,7 +602,7 @@ json BaselineManager::SanitizeJsonData(const json& jsonData, const json& mapEntr
 		return sanitized;
 
 	} catch (const std::exception& e) {
-		logger::info("Error during JSON sanitization: {}", e.what());
+		logger::warn("Error during JSON sanitization: {}", e.what());
 		return json::object();  // Return empty object on error
 	}
 }

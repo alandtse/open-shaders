@@ -220,7 +220,7 @@ void ExtendedEffect::LoadWeatherData()
 		if (!std::filesystem::exists(filePath))
 			continue;
 
-		std::string filePathStr = filePath.string();
+		Effects11Util::Ini::SectionReader file(filePath.string());
 
 		WeatherValues values;
 		for (const auto& uiVar : uiVariables) {
@@ -235,12 +235,15 @@ void ExtendedEffect::LoadWeatherData()
 			if (iniKey.empty())
 				continue;
 
+			const auto& alias = uiVar.hasRootAlias ? uiVar.displayName : uiVar.legacyKey;
 			auto readValue = [&](const std::string& suffix) {
 				const auto key = iniKey + suffix;
-				char buffer[1024];
-				if (GetPrivateProfileStringA(section.c_str(), key.c_str(), "", buffer, sizeof(buffer), filePathStr.c_str()) ||
-					(uiVar.hasRootAlias && GetPrivateProfileStringA(section.c_str(), (uiVar.displayName + suffix).c_str(), "", buffer, sizeof(buffer), filePathStr.c_str())))
-					values[key] = buffer;
+				const auto* value = file.Find(section, key);
+				// An empty override blocks the alias.
+				if (!value && !alias.empty() && !file.Contains(section, key))
+					value = file.Find(section, alias + suffix);
+				if (value)
+					values[key] = *value;
 			};
 			if (IsPerComponentVector(uiVar)) {
 				for (int c = 0; c < GetComponentCount(uiVar.type); ++c)

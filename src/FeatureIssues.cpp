@@ -142,7 +142,15 @@ namespace FeatureIssues
 									 .userMessage = kBuiltIntoPlugin,
 									 .removedInVersion = { 0, 8, 0 },
 									 .modifiedShaderDirectory = true,
-									 .issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
+									 .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+		{ "RainRefraction", { .shortName = "RainRefraction",
+								.displayName = "Rain Refraction",
+								.rejectionReason = "Renamed to Real Rain",
+								.replacementFeature = "RealRain",
+								.userMessage = "Rain Refraction is now Real Rain and your settings carry over. Remove the old Rain Refraction files.",
+								.removedInVersion = { 2, 1, 0 },
+								.modifiedShaderDirectory = false,
+								.issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
 	};
 
 	const std::vector<FeatureIssueInfo>& GetFeatureIssues()
@@ -298,11 +306,6 @@ namespace FeatureIssues
 
 				// Log with obsolete-specific information
 				logger::warn("Found obsolete feature INI: {} version {}", shortName, version);
-				logger::info("  Reason: {}", issue.rejectionReason);
-				if (!issue.replacementFeature.empty()) {
-					logger::info("  Replacement: {}", issue.replacementFeature);
-				}
-				logger::info("  Action: {}", issue.userMessage);
 			}
 		}
 
@@ -315,6 +318,14 @@ namespace FeatureIssues
 				issue.removedInVersion = it->second.removedInVersion;
 				issue.modifiedShaderDirectory = it->second.modifiedShaderDirectory;
 			}
+		}
+
+		if (issue.issueType == FeatureIssueInfo::IssueType::OBSOLETE) {
+			logger::warn("  Reason: {}", issue.rejectionReason);
+			if (!issue.replacementFeature.empty()) {
+				logger::warn("  Replacement: {}", issue.replacementFeature);
+			}
+			logger::warn("  Action: {}", issue.userMessage);
 		}
 
 		// Cache replacement feature information for efficient access (only if there's actually a replacement)
@@ -1025,12 +1036,12 @@ namespace FeatureIssues
 							version = value;
 						}
 
+						logger::warn("Found orphaned obsolete feature INI: {} version {}", featureName, version);
+
 						FeatureFileInfo fileInfo = GetFeatureFileInfo(featureName);
 						AddFeatureIssue(featureName, version,
 							std::format("{} is an obsolete feature that has been removed", featureName),
 							FeatureIssueInfo::IssueType::OBSOLETE, fileInfo);
-
-						logger::warn("Found orphaned obsolete feature INI: {} version {}", featureName, version);
 					} else {
 						// Unknown orphaned feature
 						FeatureFileInfo fileInfo = GetFeatureFileInfo(featureName);

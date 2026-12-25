@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../Utils/MathUtils.h"
+#include "../../Utils/ObjectAddress.h"
 
 #include <algorithm>
 #include <cmath>
@@ -154,7 +155,7 @@ namespace ShadowCasterManager
 	// (BSShadowLight is pointer-aligned). Callers stop at the first implausible entry.
 	inline bool IsPlausibleShadowLightPtr(std::uintptr_t raw) noexcept
 	{
-		return raw >= 0x10000ull && raw < 0x0000800000000000ull && (raw & 0x7) == 0;
+		return Util::IsPlausibleObjectAddress(raw);
 	}
 
 	/// How far a challenger must out-score a light already holding a shadow slot.

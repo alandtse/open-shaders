@@ -577,7 +577,7 @@ bool ThemeManager::ReloadFont(const Menu& menu, float& cachedFontSize)
 
 			auto fontPaths = GetCJKFontPathCandidates(availableLocale);
 			if (fontPaths.empty()) {
-				logger::warn("[I18n] No supplemental CJK font path candidates for locale display '{}': {}", availableLocale, displayName);
+				logger::debug("[I18n] No supplemental CJK font path candidates for locale display '{}': {}", availableLocale, displayName);
 				continue;
 			}
 
@@ -803,25 +803,26 @@ size_t ThemeManager::DiscoverThemes()
 
 	// Primary themes directory (always check this first)
 	auto themesDir = GetThemesDirectory();
-	logger::info("Checking base themes directory: {}", themesDir.string());
-	if (std::filesystem::exists(themesDir)) {
+	logger::info("Checking base themes directory: {}", Util::PathHelpers::ToUtf8(themesDir));
+	std::error_code existsError;
+	if (std::filesystem::exists(themesDir, existsError)) {
 		searchPaths.push_back(themesDir);
 		logger::info("Base themes directory exists, added to search paths");
 	} else {
-		logger::warn("Base themes directory does not exist: {}", themesDir.string());
+		logger::warn("Base themes directory does not exist: {}", Util::PathHelpers::ToUtf8(themesDir));
 	}
 
 	// Check for MO2 Overwrite directory
 	auto dataPath = Util::PathHelpers::GetDataPath();
 	auto parentPath = dataPath.parent_path();  // Go up from Data to game root or MO2 instance
 
-	logger::info("Data path: {}", dataPath.string());
-	logger::info("Parent path: {}", parentPath.string());
+	logger::info("Data path: {}", Util::PathHelpers::ToUtf8(dataPath));
+	logger::info("Parent path: {}", Util::PathHelpers::ToUtf8(parentPath));
 
 	// MO2 Overwrite path: <MO2 instance>/overwrite/SKSE/Plugins/CommunityShaders/Themes
 	auto mo2OverwritePath = parentPath / "overwrite" / "SKSE" / "Plugins" / "CommunityShaders" / "Themes";
-	logger::info("Checking MO2 Overwrite path: {}", mo2OverwritePath.string());
-	if (std::filesystem::exists(mo2OverwritePath)) {
+	logger::info("Checking MO2 Overwrite path: {}", Util::PathHelpers::ToUtf8(mo2OverwritePath));
+	if (std::filesystem::exists(mo2OverwritePath, existsError)) {
 		searchPaths.push_back(mo2OverwritePath);
 		logger::info("Found MO2 Overwrite themes directory");
 	} else {
@@ -838,7 +839,7 @@ size_t ThemeManager::DiscoverThemes()
 
 	// Search all paths for theme files
 	for (const auto& searchPath : searchPaths) {
-		logger::info("Searching for themes in: {}", searchPath.string());
+		logger::info("Searching for themes in: {}", Util::PathHelpers::ToUtf8(searchPath));
 
 		try {
 			for (const auto& entry : std::filesystem::directory_iterator(searchPath)) {
@@ -857,8 +858,8 @@ size_t ThemeManager::DiscoverThemes()
 					logger::info("Discovered theme: {} ({})", themes.back().name, themes.back().displayName);
 				}
 			}
-		} catch (const std::filesystem::filesystem_error& e) {
-			logger::warn("Error discovering themes in {}: {}", searchPath.string(), e.what());
+		} catch (const std::exception& e) {
+			logger::warn("Error discovering themes in {}: {}", Util::PathHelpers::ToUtf8(searchPath), e.what());
 		}
 	}
 
@@ -947,9 +948,9 @@ bool ThemeManager::SaveTheme(const std::string& themeName, const json& themeSett
 
 	std::string safeFileName = Util::FileHelpers::SanitizeFileName(themeName);
 	auto themesDir = GetThemesDirectory();
-	auto filePath = themesDir / (safeFileName + ".json");
+	auto filePath = themesDir / Util::PathHelpers::FromUtf8(safeFileName + ".json");
 
-	logger::info("SaveTheme: Saving theme '{}' to file: {}", themeName, filePath.string());
+	logger::info("SaveTheme: Saving theme '{}' to file: {}", themeName, Util::PathHelpers::ToUtf8(filePath));
 	logger::debug("SaveTheme: Theme has {} top-level keys", fullTheme.size());
 
 	try {
@@ -959,11 +960,11 @@ bool ThemeManager::SaveTheme(const std::string& themeName, const json& themeSett
 
 		// Write the theme file
 		if (!Util::FileHelpers::WriteJsonAtomically(filePath, fullTheme, 4, "theme file")) {
-			logger::warn("Failed to write theme file: {}", filePath.string());
+			logger::warn("Failed to write theme file: {}", Util::PathHelpers::ToUtf8(filePath));
 			return false;
 		}
 
-		logger::info("Saved theme: {} to {}", themeName, filePath.string());
+		logger::info("Saved theme: {} to {}", themeName, Util::PathHelpers::ToUtf8(filePath));
 
 		// Refresh themes to include the new one
 		RefreshThemes();
@@ -1060,15 +1061,15 @@ void ThemeManager::CreateDefaultThemeFiles()
 std::unique_ptr<ThemeManager::ThemeInfo> ThemeManager::LoadThemeFile(const std::filesystem::path& filePath)
 {
 	auto themeInfo = std::make_unique<ThemeInfo>();
-	themeInfo->name = filePath.stem().string();
-	themeInfo->filePath = filePath.string();
+	themeInfo->name = Util::PathHelpers::ToUtf8(filePath.stem());
+	themeInfo->filePath = filePath;
 	themeInfo->lastModified = GetFileModTime(filePath);
 
 	const auto document = Util::FileHelpers::ReadJsonFile(filePath, "theme file", MAX_FILE_SIZE);
 	if (!document)
 		return themeInfo;
 	if (!ValidateThemeData(*document)) {
-		logger::warn("Invalid theme data in file: {}", filePath.string());
+		logger::warn("Invalid theme data in file: {}", Util::PathHelpers::ToUtf8(filePath));
 		return themeInfo;
 	}
 

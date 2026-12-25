@@ -5,6 +5,7 @@
 
 #include "FeatureIssues.h"
 #include "FeatureVersions.h"
+#include "Features/AtmosphericOptics.h"
 #include "Features/CSEditor.h"
 #include "Features/CSUtility.h"
 #include "Features/CloudRelight.h"
@@ -36,7 +37,7 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralSun.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/ReverseZ.h"
 #include "Features/SceneManager.h"
 #include "Features/SceneSelector.h"
@@ -101,8 +102,12 @@ void Feature::Load(json& o_json)
 	SI_Error rc = ini.LoadFile(ini_path.c_str());
 
 	if (rc < 0) {
-		if (!FeatureIssues::IsObsoleteFeature(GetShortName()))
-			logger::info("{} failed to load, feature disabled", ini_filename);
+		if (!FeatureIssues::IsObsoleteFeature(GetShortName())) {
+			if (installed)
+				logger::warn("{} failed to load, feature disabled", ini_filename);
+			else
+				logger::info("{} is not installed, feature disabled", ini_filename);
+		}
 		loaded = false;
 		return;
 	}
@@ -289,6 +294,7 @@ namespace
 			&globals::features::cloudRelight,
 			&globals::features::proceduralSun,
 			&globals::features::proceduralAurora,
+			&globals::features::atmosphericOptics,
 			&globals::features::waterEffects,
 			&globals::features::screenSpacePhysicalParticles,
 			&globals::features::physicalBlood,
@@ -324,7 +330,7 @@ namespace
 			&globals::features::screenshotFeature,
 			&globals::features::linearLighting,
 			&globals::features::effects11,
-			&globals::features::rainRefraction,
+			&globals::features::realRain,
 			&globals::features::unifiedWater,
 			&globals::features::extendedHorizon,
 			&globals::features::treeWind,
@@ -789,6 +795,20 @@ std::string Feature::GetFeatureRequiredVersion(const std::string& shortName)
 	}
 
 	return "unknown";
+}
+
+std::string Feature::CurrentShortName(const std::string& shortName)
+{
+	static const auto currentByLegacy = [] {
+		std::unordered_map<std::string, std::string> index;
+		for (auto* feature : GetAllFeatures())
+			if (auto legacy = feature->GetLegacyNames(); !legacy.shortName.empty())
+				index.emplace(std::move(legacy.shortName), feature->GetShortName());
+		return index;
+	}();
+
+	const auto it = currentByLegacy.find(shortName);
+	return it != currentByLegacy.end() ? it->second : shortName;
 }
 
 bool Feature::IsFeatureKnown(const std::string& shortName, REL::Version* outVersion)

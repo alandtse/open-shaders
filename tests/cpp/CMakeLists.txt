@@ -98,12 +98,15 @@ add_executable(
     test_snowdeformation_math.cpp
     test_rain_texture_footprint.cpp
     test_rain_math.cpp
+    test_real_rain_motion.cpp
+    test_real_rain_drop_anchor.cpp
     test_llf_sanitize.cpp
     test_llf_sun_shadows.cpp
     test_litregion.cpp
     test_interior_sun_intensity.cpp
     test_litcap.cpp
     test_passchainguard.cpp
+    test_shadowdrawgate.cpp
     test_hdr_png_metadata.cpp
     test_cacheinvalidation.cpp
     test_compilededupe.cpp
@@ -152,6 +155,7 @@ add_executable(
     test_windstorm.cpp
     test_tree_geometry_names.cpp
     test_swingsuppression.cpp
+    test_water_cache_build.cpp
     test_water_flowmap_layout.cpp
     test_sehguard.cpp
     test_shader_lookup_cache.cpp

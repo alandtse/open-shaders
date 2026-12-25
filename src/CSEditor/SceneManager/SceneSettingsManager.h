@@ -424,6 +424,9 @@ public:
 	/** @brief Linear progress in 0..1 eased toward smootherstep by the Ease control. */
 	float EaseTransition(float linear) const;
 
+	/// The period at the current game hour, independent of transition length.
+	static TimeOfDayPeriod GetClockPeriod();
+
 	/// Returns the period the time-of-day blend is in: mid-blend, the outgoing one.
 	static TimeOfDayPeriod GetCurrentPeriod();
 
@@ -1285,6 +1288,8 @@ private:
 	using ResolvedSettingMap = std::map<SettingAddress, json>;
 	ResolvedSettingMap baselineSettings;
 	ResolvedSettingMap appliedSettings;
+	/// Pre-map values lifted by a suspend while the map is open; the map cannot re-resolve them on resume.
+	ResolvedSettingMap mapHeldSettings;
 	/// Sketched addresses, each with the base it held before its first sketch. One feature at a time.
 	ResolvedSettingMap sketchOriginals;
 	bool sketchesRetained = false;
@@ -1511,7 +1516,7 @@ private:
 	void ResolveWeatherSettings(ResolvedSettingMap& resolved, const PeriodSettingMap& timeOfDayValues) const;
 	/** @brief Previews only the retained feature through its selected context's existing resolver layers. */
 	void ApplyContextEditPreview(ResolvedSettingMap& resolved, bool interior);
-	/** @brief Walks the chain into flat overrides and per-period values, narrowest link winning. */
+	/** @brief Walks the chain into flat overrides and per-period values, narrowest link winning; outdoors it skips interior-scoped settings. */
 	void ResolveLocationSettings(ResolvedSettingMap& resolved, PeriodSettingMap& periodValues,
 		const std::vector<LocationTarget>& locationTargets, bool collectTransitionDurations);
 	/** @brief Layers one chain link's active set over the links broader than it. */
@@ -1716,7 +1721,7 @@ private:
 	void FlushDeferredSceneChanges();
 	/** @brief Restores every applied setting and halts resolving; nests, so pair each with a resume. */
 	void SuspendSceneLayer();
-	/** @brief Ends one suspend; the outermost drops the cached feature snapshots and re-resolves. */
+	/** @brief Ends one suspend; the outermost drops the cached feature snapshots and re-resolves, or re-applies the held pre-map values in the map. */
 	void ResumeSceneLayer();
 	/** @brief Stages validated callback changes before replacing one context's entry list. */
 	bool ApplyReplicaSettingsChanges(Feature& feature, const SceneContextId& context,

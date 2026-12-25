@@ -507,6 +507,8 @@ public:
 		GrassPBR = 1 << 13,
 		NoSkyScattering = 1 << 9,  ///< Cloud layer drawn without Effects11 cloud scattering
 		IsSecunda = 1 << 14,
+		WaterFlowmapAtlas = 1 << 15,  ///< Water draw whose ObjectUV and CellTexCoordOffset hold Unified Water flowmap atlas values
+		HairNormalFlow = 1 << 16,     ///< Hair normal map holds the normal xy in RG and the flow xy in BA (HairSpecular)
 		// --- Open Shaders fork-only flags below: reserved high end, not upstream's sequence. ---
 		IsEye = 1u << 31,
 		IsCharacterRainSurface = 1u << 30,
@@ -520,8 +522,7 @@ public:
 		SnowLODTree = 1u << 22,
 		SnowInactive = 1u << 21,
 		MenuItem = 1u << 20,
-		CarriedShadowLight = 1u << 19,
-		WaterFlowmapAtlas = 1u << 18
+		CarriedShadowLight = 1u << 19
 	};
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */
@@ -535,7 +536,8 @@ public:
 		THLand5HasDisplacement = 1 << 5,
 		ETMaterialModel = 0b111 << 6,
 		THLandHasDisplacement = 1 << 9,
-		TVMeshVariation = 1 << 10
+		TVMeshVariation = 1 << 10,
+		TerrainNoBlend = 1 << 11
 	};
 
 	bool inWorld = false;
@@ -581,7 +583,7 @@ public:
 	/**
 	 * @brief Updates the shared constant buffer data based on world state and rendering pass.
 	 * @note Every call re-uploads the whole buffer from a zeroed struct, so a field only set when a_inWorld is true
-	 * reads as zero after an out-of-world call. WaterData is carried over from the last in-world call.
+	 * reads as zero after an out-of-world call. WaterData is shared across the frame's depth and color passes.
 	 * @param a_inWorld Whether the camera is in world space.
 	 * @param a_prepass Whether this is a prepass rendering phase.
 	 */
@@ -635,7 +637,7 @@ public:
 		float TreeLeafBaseWindFlutterGain;
 		uint EnableAmbientGrassWind;
 
-		float MaterialEmissiveMultiplier = 1.0f;
+		float MaterialEmissiveMultiplier = 1.0f;  // Interior Sun window glow scale for this lighting draw, 1 otherwise
 		float GrassWindFlutterStrength;
 		float GrassWindFlutterFrequency;
 		float GrassWindSensitivity;
@@ -656,6 +658,10 @@ public:
 		float3 canopyPadding;
 
 		float4 PerDrawFeatureData[kPerDrawFeatureDataCount];
+
+		// Extended Materials height pyramid slices of the draw's height sources, two 16-bit
+		// slices per element (ExtendedMaterials::PrepareHeightPyramids).
+		uint HeightPyramidSlices[4];
 
 		bool operator==(const PermutationCB& other) const
 		{
@@ -692,7 +698,8 @@ public:
 			       TreeWindProbeTop.y == other.TreeWindProbeTop.y &&
 			       TreeWindProbeTop.z == other.TreeWindProbeTop.z &&
 			       GrassCanopyHeight == other.GrassCanopyHeight &&
-			       std::ranges::equal(PerDrawFeatureData, other.PerDrawFeatureData);
+			       std::ranges::equal(PerDrawFeatureData, other.PerDrawFeatureData) &&
+			       std::ranges::equal(HeightPyramidSlices, other.HeightPyramidSlices);
 		}
 	};
 	static_assert(offsetof(PermutationCB, EnableAmbientGrassWind) == 60);
@@ -704,7 +711,8 @@ public:
 	static_assert(offsetof(PermutationCB, TreeWindProbeTop) == 128);
 	static_assert(offsetof(PermutationCB, GrassCanopyHeight) == 144);
 	static_assert(offsetof(PermutationCB, PerDrawFeatureData) == 160);
-	static_assert(sizeof(PermutationCB) == 256);
+	static_assert(offsetof(PermutationCB, HeightPyramidSlices) == 256);
+	static_assert(sizeof(PermutationCB) == 272);
 	static_assert(sizeof(PermutationCB) % 16 == 0);
 	STATIC_ASSERT_ALIGNAS_16(PermutationCB);
 

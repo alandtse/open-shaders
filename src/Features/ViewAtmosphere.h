@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/TexturePreview.h"
 
 class ViewAtmosphere : public Feature
@@ -91,10 +92,14 @@ private:
 	STATIC_ASSERT_ALIGNAS_16(Parameters);
 	static_assert(sizeof(Grid) == 48 && sizeof(Parameters) == 320);
 	TexturePreview preview;
+	Util::AsyncShaderSet shaders;  ///< Every shader of this feature; compiled off the render thread.
+	uint32_t shadersPublishedFrame = UINT32_MAX;
 	Parameters data{};
 	std::unique_ptr<StructuredBuffer> parameters;
 	std::unique_ptr<ConstantBuffer> dispatchCB;
 	std::unique_ptr<Texture3D> source, history, integratedLum, integratedTr;
+	uint32_t idleFrames = 0;
+	static constexpr uint32_t kReleaseIdleFrames = 600;  // Frames without the shared volume before it is freed.
 	winrt::com_ptr<ID3D11ComputeShader> injectCS, integrateCS;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler, shadowSampler;
 	winrt::com_ptr<ID3D11ComputeShader> mediumCompositeCS;
@@ -110,6 +115,7 @@ private:
 	bool reflectionShadersRequested = false;
 	uint32_t mediumCompositeFrame = UINT32_MAX;
 	bool mediumShaderRequested = false;
+	bool scatteringShadersRequested = false;
 	bool prepared = false;
 	bool ready = false;
 	uint32_t lastFrame = UINT32_MAX;

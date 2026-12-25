@@ -131,12 +131,12 @@ class ThemeManager
 public:
 	struct ThemeInfo
 	{
-		std::string name;         // Filename without extension
-		std::string displayName;  // Human-readable name from JSON
-		std::string description;  // Theme description from JSON
-		std::string filePath;     // Full path to theme file
-		json themeData;           // Complete theme settings
-		bool isValid = false;     // Whether theme loaded successfully
+		std::string name;                // Filename without extension, as UTF-8
+		std::string displayName;         // Human-readable name from JSON
+		std::string description;         // Theme description from JSON
+		std::filesystem::path filePath;  // Full path to theme file
+		json themeData;                  // Complete theme settings
+		bool isValid = false;            // Whether theme loaded successfully
 
 		// Metadata
 		std::string version;
@@ -402,6 +402,7 @@ public:
 		static constexpr float HOME_PRESET_THUMB_SIZE = 64.0f;                              // Active preset thumbnail edge
 		static constexpr float HOME_DISCORD_BANNER_MAX_HEIGHT = 110.0f;                     // Discord banner height cap; its width follows the aspect ratio
 		static constexpr float ISSUES_REFRESH_SECONDS = 0.5f;                               // How often the Issues nav entry and Home recount active constraints
+		static constexpr size_t INTEGRITY_TOOLTIP_MAX_FILES = 20;                           // Modified shader paths the Needs Attention tooltip lists before "and N more"
 		static constexpr float HOME_STRIP_FIRST_FRAME_FRAMES = 4.0f;                        // Bottom strip height guess for the first frame, in frame heights
 		static constexpr ImVec4 HOME_DISCORD_BANNER_HOVER_COLOR{ 0.1f, 0.1f, 0.1f, 0.3f };  // Subtle hover behind the transparent banner button
 		static constexpr ImVec4 HOME_DISCORD_BANNER_ACTIVE_COLOR{ 0.2f, 0.2f, 0.2f, 0.5f };

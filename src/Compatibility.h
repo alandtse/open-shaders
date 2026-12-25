@@ -42,6 +42,7 @@ namespace Compatibility
 			{ L"Data/SKSE/Plugins/DynamicWetness.dll" },
 			{ L"Data/SKSE/Plugins/DripSim.dll" },
 			{ L"Data/SKSE/Plugins/DripSimRain.dll" },
+			{ L"Data/SKSE/Plugins/FasterLighting.dll" },
 			{ L"Data/SKSE/Plugins/ShadowFixes.dll", "superseded by the built-in shadow engine fixes" },
 			{ L"Data/SKSE/Plugins/skyrim-runtime-extender/reversed_z.dll", "superseded by the built-in Reverse Z; both reverse depth and break every shader" } });
 	}

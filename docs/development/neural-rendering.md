@@ -49,6 +49,7 @@ The controls persist under `Upscaling.neuralRenderingTuning`:
 | ------------------------ | ------------------------ | --------------------------- | ---------- | ------------------------------- |
 | Style                    | `style`                  | Style 0 / Style 1 / Style 2 | 0          | `DLSSNR.Style`                  |
 | Intensity                | `intensity`              | 0–1                         | 1.0        | `DLSSNR.Intensity`              |
+| NR Strength              | `overallStrength`        | 0–2                         | 1.0        | none (composite only)           |
 | Local Tone Strength      | `localToneStrength`      | 0–2                         | 1.0        | `DLSSNR.LocalToneStrength`      |
 | Local Structure Strength | `localStructureStrength` | 0–2                         | 1.0        | `DLSSNR.LocalStructureStrength` |
 | Skin Structure Strength  | `skinStructureStrength`  | -1–2 (-1 displays Auto)     | -1         | `DLSSNR.SkinStructureStrength`  |
@@ -56,6 +57,10 @@ The controls persist under `Upscaling.neuralRenderingTuning`:
 | Use Auto Mask            | `useAutoMask`            | Off / On                    | On         | `DLSSNR.UseAutoMask`            |
 
 Feature 18 clamps Intensity at 1, so settings above 1 load as 1.
+
+NR Strength is not an evaluation parameter: the composite multiplies the local tone and
+structure strengths by it, within the two-stop gain limit. Colour Strength is multiplied by it only
+up to 1, because amplified colour tints the frame.
 
 Colour Strength is not an evaluation parameter: the composite applies
 `ColorStrength` times the model's per-channel colour shift (its change in each
@@ -72,7 +77,7 @@ intensity, tone, structure and skin at every evaluate (checked in game on 310.8 
 editing them keeps the Feature 18 handles; only **Use NGX Automatic Mask** recreates them.
 Existing config values are preserved when present. Missing or
 invalid values use the defaults above and are bounded to the documented ranges.
-**Restore NR Defaults** resets all seven controls; **Reset NR History** invalidates
+**Restore NR Defaults** resets all eight controls; **Reset NR History** invalidates
 both eye histories without changing tuning.
 
 Developer mode also exposes **Use resolution-scaled NR motion**. It is a

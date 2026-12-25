@@ -12,6 +12,7 @@
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "IconsTabler.h"
+#include "Integrity.h"
 #include "Menu.h"
 #include "Menu/FeatureListRenderer.h"
 #include "Menu/IconLoader.h"
@@ -135,7 +136,9 @@ namespace
 		const auto progress = cache->GetTaskProgress();
 		const auto* status = !cache->IsEnabled()      ? T("menu.home.shaders_disabled", "Shaders disabled") :
 		                     cache->IsDiskCacheHeld() ? T("menu.home.cache_waiting", "Waiting for a cache decision") :
-		                     cache->IsCompiling()     ? T("menu.home.shaders_compiling", "Building shaders") :
+		                     progress.Pending()       ? (progress.batch.compiling ?
+																T("menu.home.shaders_compiling", "Building shaders") :
+																T("menu.home.shaders_loading", "Loading shaders")) :
 		                     progress.failed > 0      ? T("menu.home.shaders_failed", "Shaders need attention") :
 		                                                T("menu.home.shaders_ready", "Idle");
 		DashboardTitle(status);
@@ -231,6 +234,26 @@ namespace
 		ImGui::Unindent(indent);
 	}
 
+	/** @brief The first INTEGRITY_TOOLTIP_MAX_FILES paths one per line, then how many more there are. */
+	std::string ListPaths(const std::vector<std::string>& paths)
+	{
+		const size_t shown = std::min(paths.size(), ThemeManager::Constants::INTEGRITY_TOOLTIP_MAX_FILES);
+		std::string text = paths | std::views::take(shown) | std::views::join_with('\n') | std::ranges::to<std::string>();
+		if (paths.size() > shown)
+			text += "\n" + I18n::GetSingleton()->Format("menu.home.integrity_more_files", { { "count", std::to_string(paths.size() - shown) } }, "and {count} more");
+		return text;
+	}
+
+	/** @brief Needs Attention entry for shaders that differ from the ones this DLL was built with. */
+	void RenderModifiedShadersEntry(const std::vector<std::string>& modifiedShaders)
+	{
+		ImGui::TextWrapped("%s", I18n::GetSingleton()->Format("menu.home.integrity_shaders", { { "count", std::to_string(modifiedShaders.size()) } }, "{count} shader files differ from this version").c_str());
+		std::string tooltip = T("menu.home.integrity_shaders_tooltip",
+			"Another mod overwrites these {brand} files, or they were edited. Reinstall {brand} or remove the mod that overwrites them.");
+		tooltip += "\n\n" + ListPaths(modifiedShaders);
+		Util::AddTooltip(tooltip.c_str());
+	}
+
 	void RenderFAQContents()
 	{
 		constexpr auto flags = ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth;
@@ -303,8 +326,9 @@ void HomePageRenderer::RenderHomePage()
 
 		const auto featureIssues = IssuesPageRenderer::GetFeatureIssueCount();
 		const auto constraints = IssuesPageRenderer::GetConstraintCount();
+		const auto integrityIssues = IssuesPageRenderer::GetIntegrityIssueCount();
 		auto* cache = globals::shaderCache;
-		const bool needsAttention = featureIssues > 0 || constraints > 0 || cache->GetFailedTasks() > 0 || cache->IsDiskCacheHeld() || cache->HasFeatureSetChanges() ||
+		const bool needsAttention = featureIssues > 0 || constraints > 0 || integrityIssues > 0 || cache->GetFailedTasks() > 0 || cache->IsDiskCacheHeld() || cache->HasFeatureSetChanges() ||
 		                            cache->GetWrongRuntimeCache() != Util::CacheInvalidation::CacheRuntime::Unknown;
 		const char* status = needsAttention ? T("menu.home.needs_attention", "Needs attention") : T("menu.home.no_issues", "No issues detected");
 		{
@@ -382,6 +406,8 @@ void HomePageRenderer::RenderHomePage()
 		ImGui::SetNextWindowSizeConstraints(ImVec2(popupSize.x, 0.0f), popupSize);
 		if (ImGui::BeginPopup("##NeedsAttention")) {
 			DashboardTitle(T("menu.home.needs_attention", "Needs attention"));
+			if (integrityIssues > 0)
+				RenderModifiedShadersEntry(Integrity::GetReport()->modifiedShaders);
 			if (featureIssues > 0) {
 				BrowserUI::HelpMarkerRight(FeatureIssues::GetCleanupGuide().c_str());
 				FeatureIssues::DrawFeatureIssuesUI();

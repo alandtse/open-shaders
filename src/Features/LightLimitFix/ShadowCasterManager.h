@@ -6,6 +6,7 @@
 #include <array>
 #include <d3d11.h>
 #include <functional>
+#include <optional>
 
 #include "RE/B/BSShadowLight.h"
 #include "RE/S/ShadowSceneNode.h"
@@ -823,7 +824,7 @@ namespace ShadowCasterManager
 		uint64_t passGuardCapExceededTotal = 0;
 		uint64_t passGuardCycleRepairsTotal = 0;
 
-		/// Lights accumulated in an earlier frame and never rendered since, and renders skipped outright, by
+		/// Lights accumulated and then not rendered, and renders skipped outright, by
 		/// reason (session reset, portal rebuild, teardown wait, teardown race).
 		uint64_t staleAccumulatesTotal = 0;
 		uint64_t staleAfterRenderSkipTotal = 0;
@@ -1052,6 +1053,9 @@ namespace ShadowCasterManager
 
 	/// True while a scene change is invalidating queued engine shadow draws.
 	bool EngineShadowResetPending();
+
+	/// Whether the scene's portal graph has rooms, or nothing while there is no graph or a cell change is replacing it.
+	std::optional<bool> PortalGraphHasRooms(const RE::ShadowSceneNode& node);
 
 	/// True on the thread driving a shadow light's Render(); render-pass hooks validate pass chains only inside it.
 	bool InShadowRenderWindow();

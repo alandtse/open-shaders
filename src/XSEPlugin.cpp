@@ -6,6 +6,7 @@
 #include "Globals.h"
 #include "Hooks.h"
 #include "I18n/I18n.h"
+#include "Integrity.h"
 #include "Menu.h"
 #include "Menu/AdvancedSettingsRenderer.h"
 #include "Menu/ThemeManager.h"
@@ -185,6 +186,9 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 			break;
 		}
+	case SKSE::MessagingInterface::kSaveGame:
+		Util::EnvironmentControls::ReleaseTimeForSave();
+		break;
 	case SKSE::MessagingInterface::kPostLoadGame:
 		{
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
@@ -239,6 +243,8 @@ bool Load()
 
 	auto log = spdlog::default_logger();
 	log->set_level(state->GetLogLevel());
+
+	Integrity::Start();
 
 	for (const auto& plugin : Compatibility::GetIncompatiblePlugins()) {
 		if (std::filesystem::exists(plugin.dll)) {

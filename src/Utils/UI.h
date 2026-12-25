@@ -238,6 +238,9 @@ namespace Util
 	/** @brief Opens a native menu with a rounded highlight and padding for its themed popup corners. */
 	bool BeginRoundedMenu(const char* label, bool enabled = true);
 
+	/** @brief Editor IDs of the realms that bring their own sky: Sovngarde, the Soul Cairn and Apocrypha. */
+	inline const std::array<std::string, 4> kOtherRealms{ "Sovngarde", "DLC01SoulCairn", "DLC01Boneyard", "DLC2ApocryphaWorld" };
+
 	/** @brief True when the worldspace's editor ID is in the list, case-insensitive like the engine. */
 	bool IsWorldspaceListed(std::span<const std::string> a_list, const RE::TESWorldSpace* a_worldspace);
 
@@ -1214,11 +1217,14 @@ namespace Util
 	/** @brief Main viewport size multiplied by scale. */
 	ImVec2 GetNativeViewportSizeScaled(float scale);
 
+	/** @brief Decodes an image file to RGBA pixels, or returns null. Free with stbi_image_free(). */
+	unsigned char* LoadImagePixels(const std::filesystem::path& path, int& width, int& height);
+
 	// Icon loading functions
 	// `device` must remain alive for the SRV lifetime. Caller owns *out_srv and must `Release()` it.
 	/** @brief Loads an RGBA texture, optionally using its alpha as a white tintable mask. */
 	bool LoadTextureFromFile(ID3D11Device* device,
-		const char* filename,
+		const std::filesystem::path& path,
 		ID3D11ShaderResourceView** out_srv,
 		ImVec2& out_size,
 		bool alphaMask = false);

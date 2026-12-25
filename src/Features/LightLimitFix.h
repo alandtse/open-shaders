@@ -40,6 +40,7 @@ public:
 	virtual std::string GetDisplayName() override { return T("feature.light_limit_fix.name", "Light Limit Fix"); }
 	virtual inline std::string GetShortName() override { return "LightLimitFix"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
+	virtual std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
 	virtual std::string_view GetCategory() const override { return FeatureCategories::kLighting; }
 
 	/** @brief Returns a localized description and list of key features for the UI summary panel. */
@@ -221,6 +222,8 @@ public:
 	void UpdateShadowDemand();
 
 	std::uint32_t lightCount = 0;
+	/** @brief Scene lights at the start of the lights buffer, in its order; later entries have no NiLight. Valid within the frame. */
+	std::vector<RE::NiLight*> sceneLights;
 	float lightsNear = 1;
 	float lightsFar = 16384;
 

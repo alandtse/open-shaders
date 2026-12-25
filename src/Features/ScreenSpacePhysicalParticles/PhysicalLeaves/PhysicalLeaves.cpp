@@ -97,7 +97,6 @@ public:
 	{
 		owner.sharedVertexShader = nullptr;
 		owner.sharedPixelShader = nullptr;
-		owner.sharedRestingPixelShader = nullptr;
 	}
 	[[nodiscard]] bool IsReady() const noexcept override { return owner.SharedRendererReady(); }
 	void Prepare(const ScreenSpacePhysicalParticles::Core::ParticleRenderContext&) override {}
@@ -300,31 +299,22 @@ void PhysicalLeaves::CreateSharedGraphicsResources(ID3D11Device* a_device)
 	}
 	if (!blendState) {
 		D3D11_BLEND_DESC blendDesc{};
-		blendDesc.RenderTarget[0].BlendEnable = true;
-		blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
-		blendDesc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
-		blendDesc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-		blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-		blendDesc.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-		blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
 		blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
 		DX::ThrowIfFailed(a_device->CreateBlendState(&blendDesc, blendState.put()));
-		Util::SetResourceName(blendState.get(), "PhysicalLeaves::SharedBlendState");
+		Util::SetResourceName(blendState.get(), "PhysicalLeaves::BlendState");
 	}
-	if (!restingBlendState) {
-		D3D11_BLEND_DESC blendDesc{};
-		blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-		DX::ThrowIfFailed(a_device->CreateBlendState(&blendDesc, restingBlendState.put()));
-		Util::SetResourceName(restingBlendState.get(), "PhysicalLeaves::RestingBlendState");
-	}
-	if (!depthState) {
+	const auto createDepthState = [&](D3D11_DEPTH_WRITE_MASK writeMask, winrt::com_ptr<ID3D11DepthStencilState>& state, const char* name) {
+		if (state)
+			return;
 		D3D11_DEPTH_STENCIL_DESC depthDesc{};
 		depthDesc.DepthEnable = true;
-		depthDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+		depthDesc.DepthWriteMask = writeMask;
 		depthDesc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
-		DX::ThrowIfFailed(a_device->CreateDepthStencilState(&depthDesc, depthState.put()));
-		Util::SetResourceName(depthState.get(), "PhysicalLeaves::SharedDepthState");
-	}
+		DX::ThrowIfFailed(a_device->CreateDepthStencilState(&depthDesc, state.put()));
+		Util::SetResourceName(state.get(), name);
+	};
+	createDepthState(D3D11_DEPTH_WRITE_MASK_ALL, depthState, "PhysicalLeaves::DepthState");
+	createDepthState(D3D11_DEPTH_WRITE_MASK_ZERO, restingDepthState, "PhysicalLeaves::RestingDepthState");
 	if (!rasterizerState) {
 		D3D11_RASTERIZER_DESC rasterDesc{};
 		rasterDesc.FillMode = D3D11_FILL_SOLID;
@@ -349,7 +339,7 @@ void PhysicalLeaves::EnsureSharedShaders()
 			"vs_5_0",
 			"VSMain")));
 	}
-	if (!sharedPixelShader || !sharedRestingPixelShader) {
+	if (!sharedPixelShader) {
 		std::vector<std::pair<const char*, const char*>> defines{ { "PSHADER", "" } };
 		if (globals::features::ibl.loaded)
 			defines.emplace_back("IBL", "");
@@ -365,21 +355,11 @@ void PhysicalLeaves::EnsureSharedShaders()
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
 			defines.emplace_back("CLOUD_SHADOWS", "");
-		if (!sharedPixelShader) {
-			sharedPixelShader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
-				L"Data\\Shaders\\PhysicalLeaves\\PhysicalLeavesShared.hlsl",
-				defines,
-				"ps_5_0",
-				"PSMain")));
-		}
-		if (!sharedRestingPixelShader) {
-			defines.emplace_back("DEFERRED_RESTING", "");
-			sharedRestingPixelShader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
-				L"Data\\Shaders\\PhysicalLeaves\\PhysicalLeavesShared.hlsl",
-				defines,
-				"ps_5_0",
-				"PSMain")));
-		}
+		sharedPixelShader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
+			L"Data\\Shaders\\PhysicalLeaves\\PhysicalLeavesShared.hlsl",
+			defines,
+			"ps_5_0",
+			"PSMain")));
 	}
 }
 
@@ -393,8 +373,8 @@ bool PhysicalLeaves::SharedRendererReady() const noexcept
 bool PhysicalLeaves::HasSharedResources() const noexcept
 {
 	return renderCB && leafTextureSRV && leafSampler && sharedVertexShader &&
-	       sharedPixelShader && sharedRestingPixelShader &&
-	       blendState && restingBlendState && depthState && rasterizerState;
+	       sharedPixelShader &&
+	       blendState && depthState && restingDepthState && rasterizerState;
 }
 
 void PhysicalLeaves::SetupSharedRuntime()
@@ -424,6 +404,7 @@ void PhysicalLeaves::SetupSharedRuntime()
 	ScreenSpacePhysicalParticles::Core::RenderClassDesc rendererDesc{};
 	rendererDesc.name = "Physical leaves";
 	rendererDesc.stage = ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPreDecal;
+	rendererDesc.additionalStage = ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kDeferred;
 	rendererDesc.drawOrder = 50U;
 	rendererDesc.vertexCountPerInstance = 4U;
 	rendererDesc.cullRadiusScale = 1.5F;
@@ -635,72 +616,29 @@ void PhysicalLeaves::ResetSharedClientState()
 	lastWorldspaceKey = 0U;
 	debugLeafFieldSpawnCount = 0U;
 	debugLeafFieldSequence = 0U;
-	hasPreDecalContext = false;
 }
 
 void PhysicalLeaves::DrawSharedParticles(
 	const ScreenSpacePhysicalParticles::Core::ParticleRenderContext& a_context)
-{
-	cachedPreDecalContext = a_context;
-	hasPreDecalContext = true;
-	DrawSharedParticlesPass(a_context, true);
-}
-
-void PhysicalLeaves::OnStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRenderStage a_stage)
-{
-	if (a_stage != ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPostComposite ||
-		!std::exchange(hasPreDecalContext, false))
-		return;
-	CS_GPU_PASS("SSPP::Rendering::PhysicalLeaves::Airborne");
-	if (auto* context = cachedPreDecalContext.context) {
-		ID3D11ShaderResourceView* srvs[]{
-			cachedPreDecalContext.positionAge,
-			cachedPreDecalContext.velocityLifetime,
-			cachedPreDecalContext.appearance,
-			cachedPreDecalContext.metadata,
-			cachedPreDecalContext.contactData,
-			cachedPreDecalContext.visibleParticleIDs
-		};
-		context->VSSetShaderResources(0, 6, srvs);
-		context->VSSetConstantBuffers(12, 1, &cachedPreDecalContext.gamePerFrameConstants);
-		if (cachedPreDecalContext.stereoConstants) {
-			context->VSSetConstantBuffers(13, 1, &cachedPreDecalContext.stereoConstants);
-			context->PSSetConstantBuffers(13, 1, &cachedPreDecalContext.stereoConstants);
-		}
-		DrawSharedParticlesPass(cachedPreDecalContext, false);
-		ID3D11ShaderResourceView* nullSRVs[6]{};
-		context->VSSetShaderResources(0, 6, nullSRVs);
-	}
-}
-
-void PhysicalLeaves::DrawSharedParticlesPass(
-	const ScreenSpacePhysicalParticles::Core::ParticleRenderContext& a_context,
-	bool a_deferredResting)
 {
 	if (!SharedRendererReady() || !a_context.context)
 		return;
 	auto* renderer = globals::game::renderer;
 	if (!renderer || !globals::deferred)
 		return;
-	const auto mainTarget = globals::deferred->forwardRenderTargets[0];
-	auto& targets = renderer->GetRuntimeData().renderTargets;
+	// Resting leaves draw before decals so decals cover them; airborne leaves draw after and write depth.
+	const bool resting = a_context.stage == ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPreDecal;
 	auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-	ID3D11DepthStencilView* dsv =
-		Util::AsReal(depth.readOnlyViews[0] ? depth.readOnlyViews[0] : depth.views[0]);
+	ID3D11DepthStencilView* dsv = Util::AsReal(
+		resting && depth.readOnlyViews[0] ? depth.readOnlyViews[0] : depth.views[0]);
+	ID3D11RenderTargetView* rtvs[ScreenSpacePhysicalParticles::kDeferredTargetCount];
+	if (!dsv ||
+		!ScreenSpacePhysicalParticles::GetDeferredTargetViews(
+			renderer->GetRuntimeData().renderTargets, globals::deferred->forwardRenderTargets[0], rtvs))
+		return;
 
 	auto* context = a_context.context;
-	if (a_deferredResting) {
-		ID3D11RenderTargetView* rtvs[ScreenSpacePhysicalParticles::kDeferredTargetCount];
-		if (!dsv ||
-			!ScreenSpacePhysicalParticles::GetDeferredTargetViews(targets, mainTarget, rtvs))
-			return;
-		context->OMSetRenderTargets(static_cast<UINT>(std::size(rtvs)), rtvs, dsv);
-	} else {
-		ID3D11RenderTargetView* rtv = Util::AsReal(targets[mainTarget].RTV);
-		if (!rtv)
-			return;
-		context->OMSetRenderTargets(1, &rtv, dsv);
-	}
+	context->OMSetRenderTargets(static_cast<UINT>(std::size(rtvs)), rtvs, dsv);
 	auto resolution = globals::state->screenSize;
 	resolution = Util::ConvertToDynamic(resolution, true);
 	const D3D11_VIEWPORT viewport{
@@ -708,9 +646,8 @@ void PhysicalLeaves::DrawSharedParticlesPass(
 	};
 	context->RSSetViewports(1, &viewport);
 	context->RSSetState(rasterizerState.get());
-	context->OMSetBlendState(
-		a_deferredResting ? restingBlendState.get() : blendState.get(), nullptr, 0xFFFFFFFFU);
-	context->OMSetDepthStencilState(depthState.get(), 0);
+	context->OMSetBlendState(blendState.get(), nullptr, 0xFFFFFFFFU);
+	context->OMSetDepthStencilState(resting ? restingDepthState.get() : depthState.get(), 0);
 	ID3D11Buffer* nullVertexBuffer{};
 	UINT stride{};
 	UINT offset{};
@@ -727,7 +664,7 @@ void PhysicalLeaves::DrawSharedParticlesPass(
 	renderConstants.proceduralLeafDetail = settings.proceduralLeafDetail && !leafCompanionsLoaded ? 1U : 0U;
 	renderConstants.fadeEndDistance = settings.leafRangeMeters * kSkyrimUnitsPerMeter;
 	renderConstants.fadeStartDistance = renderConstants.fadeEndDistance * kLeafFadeStartFraction;
-	renderConstants.drawStage = a_deferredResting ? 0U : 1U;
+	renderConstants.drawStage = resting ? 0U : 1U;
 	renderCB->Update(renderConstants);
 	ID3D11Buffer* renderConstantsBuffer = renderCB->CB();
 	context->VSSetConstantBuffers(0, 1, &renderConstantsBuffer);
@@ -751,10 +688,7 @@ void PhysicalLeaves::DrawSharedParticlesPass(
 	ID3D11SamplerState* sampler = leafSampler.get();
 	context->PSSetSamplers(0, 1, &sampler);
 	context->VSSetShader(sharedVertexShader.get(), nullptr, 0);
-	context->PSSetShader(
-		a_deferredResting ? sharedRestingPixelShader.get() : sharedPixelShader.get(),
-		nullptr,
-		0);
+	context->PSSetShader(sharedPixelShader.get(), nullptr, 0);
 	a_context.DrawInstancedIndirect();
 	ID3D11ShaderResourceView* nullAuxiliary{};
 	context->VSSetShaderResources(6, 1, &nullAuxiliary);
@@ -807,7 +741,6 @@ void PhysicalLeaves::ClearShaderCache()
 	rendererFailed = false;
 	sharedVertexShader = nullptr;
 	sharedPixelShader = nullptr;
-	sharedRestingPixelShader = nullptr;
 	if (canopyInitializer)
 		canopyInitializer->ClearShaderCache();
 }

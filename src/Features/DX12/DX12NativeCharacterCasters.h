@@ -3,6 +3,7 @@
 
 #include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "AdaptiveWorkloadBudget.h"
+#include "CharacterCaptureOrder.h"
 #include "CharacterTopologyPolicy.h"
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
@@ -711,11 +712,23 @@ namespace DX12Native
 				TracyPlot("DX12.Characters.PlayerActorsCaptured", int64_t(actors));
 			} else {
 				ZoneScopedN("DX12::Characters::NPCCapture");
-				Util::ForEachLoadedActorWhile([&](RE::Actor* actor) {
-					if (actor != player)
-						captureActor(actor);
-					return actors < kMaxActors && needsMore();
+				struct Candidate
+				{
+					RE::NiPointer<RE::Actor> actor;
+					float distance = 0.0f;
+				};
+				std::vector<Candidate> candidates;
+				const auto origin = player ? player->GetPosition() : RE::NiPoint3{};
+				Util::ForEachLoadedActor([&](RE::Actor* actor) {
+					if (actor && actor != player && actor->Is3DLoaded())
+						candidates.push_back({ RE::NiPointer<RE::Actor>(actor), origin.GetSquaredDistance(actor->GetPosition()) });
 				});
+				KeepNearest(candidates, kMaxActors);
+				for (const auto& candidate : candidates) {
+					if (!needsMore())
+						break;
+					captureActor(candidate.actor.get());
+				}
 				TracyPlot("DX12.Characters.NPCActorsCaptured", int64_t(actors));
 			}
 			TracyPlot("DX12.Characters.StagedBytes", int64_t(stagedBytes));
@@ -1351,7 +1364,7 @@ namespace DX12Native
 					for (const auto& slot : pool)
 						if (slot)
 							tracked += slot->allocationBytes;
-				const auto allowance = budget.Query(device, tracked);
+				const auto allowance = VideoMemoryBudget::Query(device, tracked);
 				if (!allowance.localBudget || required > allowance.effectiveBytes ||
 					tracked > allowance.effectiveBytes - required) {
 					input.failure = "Character caster DXGI budget deferred";
@@ -1535,7 +1548,7 @@ namespace DX12Native
 					const auto flags = heap == D3D12_HEAP_TYPE_DEFAULT ? uav : D3D12_RESOURCE_FLAG_NONE;
 					const auto desc = CD3DX12_RESOURCE_DESC::Buffer(bytes, flags);
 					const auto allocation = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
-					if (!allocation || allocation == UINT64_MAX || allocation > moverBudget.Query(device.get(), 0).effectiveBytes)
+					if (!allocation || allocation == UINT64_MAX || allocation > VideoMemoryBudget::Query(device.get(), 0).effectiveBytes)
 						throw std::runtime_error("Rigid caster allocation exceeds DXGI allowance");
 					return Buffer(device.get(), bytes, heap, state, flags, name);
 				};
@@ -1604,8 +1617,6 @@ namespace DX12Native
 							build.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress();
 							next->rigidResources.insert(next->rigidResources.end(), { positions, indices, scratch, blas });
 							cmd->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
-							const auto barrier = CD3DX12_RESOURCE_BARRIER::UAV(blas.get());
-							cmd->ResourceBarrier(1, &barrier);
 							built.emplace_back(mover.mesh, blas);
 						}
 					}
@@ -1638,6 +1649,10 @@ namespace DX12Native
 					next->scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON, L"NativeLLF::RigidMoverTLASScratch");
 					next->instance = makeBuffer(uint64_t(kMaxMovers + 2) * sizeof(instances.front()), D3D12_RESOURCE_STATE_GENERIC_READ, L"NativeLLF::RigidMoverInstance", D3D12_HEAP_TYPE_UPLOAD);
 				}
+				if (!built.empty()) {
+					const auto barrier = CD3DX12_RESOURCE_BARRIER::UAV(nullptr);
+					cmd->ResourceBarrier(1, &barrier);
+				}
 				UpdateTable(next->instance.get(), instances);
 				top.NumDescs = UINT(instances.size());
 				top.InstanceDescs = next->instance->GetGPUVirtualAddress();
@@ -1663,10 +1678,12 @@ namespace DX12Native
 				}
 				combined = std::move(next);
 			} catch (const std::exception& error) {
-				failure = error.what();
 				// Only the attempted unsubmitted slot is invalidated; submitted work retains its fence ownership.
 				if (attempted && *attempted && !(*attempted)->readyValue)
 					attempted->reset();
+				try {
+					failure = error.what();
+				} catch (...) {}
 			}
 		}
 
@@ -1694,14 +1711,13 @@ namespace DX12Native
 		};
 		std::map<MeshKey, std::shared_ptr<RigidMesh>> moverMeshes;
 		std::vector<RigidInstance> movers;
-		std::array<std::shared_ptr<CharacterCasterFrame>, 4> moverSlots;
+		std::array<std::shared_ptr<CharacterCasterFrame>, 8> moverSlots;
 		std::shared_ptr<CharacterCasterFrame> combined;
 		uint32_t moverScope = 0, newMoverMeshes = 0;
 		std::array<float, 3> moverPlayerPosition{};
 		bool moverPlayerValid = false;
 		GraphicsBackend owner;
-		VideoMemoryBudget budget, moverBudget;
-		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 3>, 2> actorSlots;
+		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 5>, 2> actorSlots;
 		std::array<std::shared_ptr<CharacterCasterFrame>, 2> actorFrames;
 		std::array<ActorBuildSizing, 2> actorSizing{};
 		std::array<InfluenceCache, 2> actorInfluences{};

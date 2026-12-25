@@ -13,6 +13,16 @@
         "ScreenSpaceGI/reproject.cs.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
         "ScreenSpaceGI/stereoSync.cs.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
         "ScreenSpaceShadows/StereoSyncCS.hlsl": [{ "defines": ["VR", "FRAMEBUFFER"] }],
+        "ExtendedMaterials/HeightPyramid.cs.hlsl": [
+            { "defines": ["PASS=0"] },
+            { "defines": ["PASS=1"] },
+            { "defines": ["PASS=2"] }
+        ],
+        "ExtendedMaterials/TerrainVTLodBake.ps.hlsl": [
+            { "profile": "vs_5_0", "entry": "FullscreenVS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": ["TERRAIN_VARIATION"] }
+        ],
         "ScreenSpaceGI/prefilterDepths.cs.hlsl": [
             { "defines": ["LINEAR_FILTER"] },
             { "defines": ["LINEAR_FILTER", "HALF_RES"] },
@@ -23,6 +33,19 @@
             { "defines": ["SAMPLE_COUNT=64", "TERRAIN_BLENDING"] },
             { "defines": ["SAMPLE_COUNT=184"] },
             { "defines": ["SAMPLE_COUNT=184", "TERRAIN_BLENDING"] }
+        ],
+        "Common/HiZ/GrassHiZCS.hlsl": [{ "defines": [] }, { "defines": ["NEAREST_DEPTH"] }],
+        "Common/HiZ/SPD.hlsl": [{ "defines": [] }, { "defines": ["NEAREST_DEPTH"] }],
+        "ScreenSpaceShadows/LocalContactCS.hlsl": [
+            { "defines": [] },
+            { "defines": ["TERRAIN_BLENDING"] },
+            { "entry": "Fill", "defines": [] },
+            { "entry": "Fill", "defines": ["TERRAIN_BLENDING"] },
+            { "entry": "Blur", "defines": [] },
+            { "entry": "Blur", "defines": ["TERRAIN_BLENDING"] },
+            { "defines": ["VR", "FRAMEBUFFER"] },
+            { "entry": "Fill", "defines": ["VR", "FRAMEBUFFER"] },
+            { "entry": "Blur", "defines": ["VR", "FRAMEBUFFER"] }
         ],
         "DeferredCompositeCS.hlsl": [
             { "defines": [] },
@@ -172,36 +195,6 @@
             { "profile": "ps_5_0", "entry": "PS_Scene", "defines": [] },
             { "profile": "ps_5_0", "entry": "PS_Clear", "defines": [] }
         ],
-        "InteriorSun/WindowShadow.hlsl": [
-            { "profile": "vs_5_0", "entry": "PaneVS", "defines": [] },
-            { "profile": "vs_5_0", "entry": "FullscreenVS", "defines": [] },
-            { "profile": "ps_5_0", "entry": "InitializeDepthPS", "defines": [] },
-            { "profile": "ps_5_0", "entry": "OpaqueCasterPS", "defines": [] }
-        ],
-        "InteriorSun/OpeningShell.hlsl": [
-            { "profile": "vs_5_0", "entry": "ShellVS", "defines": [] },
-            { "profile": "ps_5_0", "entry": "ShellDepth", "defines": [] },
-            { "profile": "ps_5_0", "entry": "ShellCutoutDepth", "defines": [] }
-        ],
-        "InteriorSun/PhysicalOpenings.hlsl": [
-            { "profile": "cs_5_0", "entry": "ReduceDepth", "defines": [] },
-            { "profile": "cs_5_0", "entry": "FindRims", "defines": [] },
-            { "profile": "cs_5_0", "entry": "RefineRims", "defines": [] },
-            { "profile": "cs_5_0", "entry": "ClassifyOpenings", "defines": [] },
-            { "profile": "cs_5_0", "entry": "FindWideCenters", "defines": [] },
-            { "profile": "cs_5_0", "entry": "ExtendOpeningRims", "defines": [] },
-            { "profile": "cs_5_0", "entry": "SeedRegions", "defines": ["OPENING_REGIONS=1"] },
-            { "profile": "cs_5_0", "entry": "JoinRegions", "defines": ["OPENING_REGIONS=1"] },
-            { "profile": "cs_5_0", "entry": "MeasureRims", "defines": ["OPENING_REGIONS=1"] },
-            { "profile": "cs_5_0", "entry": "OpeningEntries", "defines": ["OPENING_CELLS=1"] },
-            { "profile": "ps_5_0", "entry": "MergeEntries", "defines": ["OPENING_COMPOSITE=1"] },
-            {
-                "profile": "ps_5_0",
-                "entry": "CloseShadowDepth",
-                "defines": ["OPENING_COMPOSITE=1"]
-            },
-            { "profile": "vs_5_0", "entry": "ProjectOpening", "defines": ["OPENING_COMPOSITE=1"] }
-        ],
         "ViewAtmosphere/LightScattering.cs.hlsl": [
             { "defines": ["PHYSICAL_SKY"] },
             {
@@ -234,6 +227,7 @@
                 ]
             }
         ],
+        "ViewAtmosphere/Integrate.cs.hlsl": [{ "defines": ["PHYSICAL_SKY"] }],
         "ViewAtmosphere/Reflection.cs.hlsl": [
             { "defines": ["PHYSICAL_SKY"] },
             { "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "TERRAIN_SHADOWS", "CLOUD_SHADOWS"] },
@@ -302,6 +296,14 @@
             { "profile": "vs_5_0", "entry": "VSMain", "defines": ["VSHADER"] },
             { "profile": "ps_5_0", "entry": "PSMain", "defines": ["PSHADER"] }
         ],
+        "PhysicalSnow/ElevatedSurvey.hlsl": [
+            { "profile": "cs_5_0", "entry": "SurveyCS", "defines": ["SURVEY_CS=1"] }
+        ],
+        "PhysicalSnow/SnowRedistribution.hlsl": [
+            { "profile": "cs_5_0", "entry": "PrepareSnow", "defines": ["PREPARE_SNOW=1"] },
+            { "profile": "cs_5_0", "entry": "ProfileSnow", "defines": ["PROFILE_SNOW=1"] },
+            { "profile": "cs_5_0", "entry": "StepSnow", "defines": [] }
+        ],
         "ScreenSpacePhysicalParticles/OrthographicHeightCapture.hlsl": [
             { "profile": "vs_5_0", "entry": "main", "defines": [] },
             { "profile": "ps_5_0", "entry": "main", "defines": [] },
@@ -343,6 +345,99 @@
                 "profile": "cs_5_0",
                 "entry": "SettledMain",
                 "defines": ["LIGHT_LIMIT_FIX", "NATIVE_LLF=1"]
+            }
+        ],
+        "RealRain/DropSkyLight.hlsl": [
+            { "profile": "vs_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": ["PHYSICAL_SKY"] }
+        ],
+        "RealRain/Layers.hlsl": [
+            { "profile": "vs_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
+            { "profile": "vs_5_0", "defines": ["SHELL_FIELDS"] },
+            { "profile": "ps_5_0", "defines": ["SHELL_FIELDS"] },
+            { "profile": "ps_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "SHELL_FIELDS"] }
+        ],
+        "RealRain/Curtains.hlsl": [
+            { "profile": "vs_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": ["CURTAINS_TRACE"] },
+            {
+                "profile": "ps_5_0",
+                "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "CURTAINS_TRACE"]
+            },
+            { "profile": "ps_5_0", "defines": ["CURTAINS_COMPOSITE"] },
+            {
+                "profile": "ps_5_0",
+                "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "CURTAINS_COMPOSITE"]
+            }
+        ],
+        "InteriorSun/PhysicalOpenings.hlsl": [
+            { "profile": "cs_5_0", "entry": "ReduceDepth", "defines": [] },
+            { "profile": "cs_5_0", "entry": "FindRims", "defines": [] },
+            { "profile": "cs_5_0", "entry": "RefineRims", "defines": [] },
+            { "profile": "cs_5_0", "entry": "SeedRegions", "defines": ["OPENING_REGIONS"] },
+            { "profile": "cs_5_0", "entry": "JoinRegions", "defines": ["OPENING_REGIONS"] },
+            { "profile": "cs_5_0", "entry": "MeasureRims", "defines": ["OPENING_REGIONS"] },
+            { "profile": "cs_5_0", "entry": "ClassifyOpenings", "defines": [] },
+            { "profile": "cs_5_0", "entry": "FindWideCenters", "defines": [] },
+            { "profile": "cs_5_0", "entry": "ExtendOpeningRims", "defines": [] },
+            { "profile": "cs_5_0", "entry": "OpeningEntries", "defines": ["OPENING_CELLS"] },
+            { "profile": "vs_5_0", "entry": "ProjectOpening", "defines": ["OPENING_COMPOSITE"] },
+            { "profile": "ps_5_0", "entry": "MergeEntries", "defines": ["OPENING_COMPOSITE"] },
+            { "profile": "ps_5_0", "entry": "CloseShadowDepth", "defines": ["OPENING_COMPOSITE"] },
+            { "profile": "ps_5_0", "entry": "PreviewShadowMap", "defines": ["OPENING_COMPOSITE"] }
+        ],
+        "InteriorSun/OpeningShell.hlsl": [
+            { "profile": "vs_5_0", "entry": "ShellVS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "ShellDepth", "defines": [] },
+            { "profile": "ps_5_0", "entry": "ShellCutoutDepth", "defines": [] }
+        ],
+        "InteriorSun/WindowShadow.hlsl": [
+            { "profile": "vs_5_0", "entry": "PaneVS", "defines": [] },
+            { "profile": "vs_5_0", "entry": "FullscreenVS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "InitializeDepthPS", "defines": [] },
+            { "profile": "ps_5_0", "entry": "OpaqueCasterPS", "defines": [] }
+        ],
+        "Utility.hlsl": [
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "INTERIOR_WINDOW_PANE",
+                    "RENDER_SHADOWMAP",
+                    "TEXTURE",
+                    "ALPHA_TEST",
+                    "SHADOWFILTER=0",
+                    "SHADOWSPLITCOUNT=3"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "main",
+                "defines": [
+                    "INTERIOR_WINDOW_CASTER",
+                    "RENDER_SHADOWMAP",
+                    "TEXTURE",
+                    "ALPHA_TEST",
+                    "SHADOWSPLITCOUNT=3"
+                ]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "ClipWindowCaster",
+                "defines": ["INTERIOR_WINDOW_CASTER", "RENDER_SHADOWMAP", "SHADOWSPLITCOUNT=3"]
+            },
+            {
+                "profile": "ps_5_0",
+                "entry": "ClipWindowCaster",
+                "defines": [
+                    "INTERIOR_WINDOW_CASTER",
+                    "RENDER_SHADOWMAP",
+                    "SKINNED",
+                    "SHADOWSPLITCOUNT=3"
+                ]
             }
         ]
     },

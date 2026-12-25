@@ -634,10 +634,11 @@ void SettingManager::LoadWeatherSettings(const std::vector<uint32_t>& weatherIDs
 	for (size_t i = 0; i < settingsCopy.size(); ++i) {
 		loadedValues[i] = settingsCopy[i].currentValue;
 	}
+	Effects11Util::Ini::SectionReader file(filePath);
 	for (auto& setting : settingsCopy) {
 		if (setting.hasWeatherSupport) {
 			setting.defaultValue = setting.currentValue;
-			definedValues[setting.id] = LoadSettingFromFile(filePath, setting.category, setting.key, setting);
+			definedValues[setting.id] = LoadSettingFromFile(file, setting.category, setting.key, setting);
 			loadedValues[setting.id] = setting.currentValue;
 		}
 	}
@@ -771,7 +772,7 @@ void SettingManager::LoadFromFile(const std::string& filePath)
 	std::filesystem::path absPath = Util::PathHelpers::SafeAbsolute(filePath);
 
 	if (!Util::PathHelpers::SafeExists(absPath)) {
-		logger::warn("[SettingManager] Settings file not found: {}, using defaults", absPath.string());
+		logger::debug("[SettingManager] Settings file not found: {}, using defaults", absPath.string());
 		return;
 	}
 
@@ -793,8 +794,9 @@ void SettingManager::LoadFromFile(const std::string& filePath)
 
 	// Do all file I/O without holding any lock
 	std::string absPathStr = absPath.string();
+	Effects11Util::Ini::SectionReader file(absPathStr);
 	for (auto& setting : settingsCopy) {
-		LoadSettingFromFile(absPathStr, setting.category, setting.key, setting);
+		LoadSettingFromFile(file, setting.category, setting.key, setting);
 		setting.lastSavedValue = setting.currentValue;
 	}
 
@@ -984,13 +986,12 @@ float3 SettingManager::ComputeColorTimeOfDayInterpolation(const ColorTimeOfDayVa
 }
 
 /** @brief Reads a raw ini value; returns false if the key is missing or empty. */
-static bool ReadIniValue(const std::string& filePath, const std::string& section, const std::string& key, std::string& a_out)
+static bool ReadIniValue(Effects11Util::Ini::SectionReader& file, const std::string& section, const std::string& key, std::string& a_out)
 {
-	char buffer[256];
-	DWORD length = GetPrivateProfileStringA(section.c_str(), key.c_str(), "", buffer, sizeof(buffer), filePath.c_str());
-	if (length == 0)
+	const auto* value = file.Find(section, key);
+	if (!value)
 		return false;
-	a_out.assign(buffer, length);
+	a_out = *value;
 	return true;
 }
 
@@ -1016,7 +1017,7 @@ static bool TryParseColor(const std::string& a_value, float a_min, float a_max, 
 	return true;
 }
 
-uint8_t SettingManager::LoadSettingFromFile(const std::string& filePath, const std::string& section, const std::string& key, Setting& setting)
+uint8_t SettingManager::LoadSettingFromFile(Effects11Util::Ini::SectionReader& file, const std::string& section, const std::string& key, Setting& setting)
 {
 	// Later keys override earlier ones, so the canonical key goes last to win over legacy names
 	std::vector<std::string> keys{ setting.legacyKeys };
@@ -1030,7 +1031,7 @@ uint8_t SettingManager::LoadSettingFromFile(const std::string& filePath, const s
 			for (const auto& k : keys) {
 				std::string str;
 				bool parsed;
-				if (ReadIniValue(filePath, section, k, str) && TryParseBool(str, parsed)) {
+				if (ReadIniValue(file, section, k, str) && TryParseBool(str, parsed)) {
 					value = parsed;
 					foundMask = AllPeriodsMask;
 				}
@@ -1044,7 +1045,7 @@ uint8_t SettingManager::LoadSettingFromFile(const std::string& filePath, const s
 			for (const auto& k : keys) {
 				std::string str;
 				float parsed;
-				if (ReadIniValue(filePath, section, k, str) && Effects11Settings::TryParseFloat(str, parsed)) {
+				if (ReadIniValue(file, section, k, str) && Effects11Settings::TryParseFloat(str, parsed)) {
 					value = std::clamp(parsed, setting.minValue, setting.maxValue);
 					foundMask = AllPeriodsMask;
 				}
@@ -1059,13 +1060,13 @@ uint8_t SettingManager::LoadSettingFromFile(const std::string& filePath, const s
 			for (const auto& k : keys) {
 				std::string str;
 				float parsed;
-				if (ReadIniValue(filePath, section, k, str) && Effects11Settings::TryParseFloat(str, parsed)) {
+				if (ReadIniValue(file, section, k, str) && Effects11Settings::TryParseFloat(str, parsed)) {
 					std::fill(std::begin(timeOfDayValue.values), std::end(timeOfDayValue.values), std::clamp(parsed, setting.minValue, setting.maxValue));
 					foundMask = AllPeriodsMask;
 				}
 
 				for (int i = 0; i < 8; ++i) {
-					if (ReadIniValue(filePath, section, k + kTimeOfDayNames[i], str) && Effects11Settings::TryParseFloat(str, parsed)) {
+					if (ReadIniValue(file, section, k + kTimeOfDayNames[i], str) && Effects11Settings::TryParseFloat(str, parsed)) {
 						timeOfDayValue.values[i] = std::clamp(parsed, setting.minValue, setting.maxValue);
 						foundMask |= PeriodBit(i);
 					}
@@ -1082,13 +1083,13 @@ uint8_t SettingManager::LoadSettingFromFile(const std::string& filePath, const s
 			for (const auto& k : keys) {
 				std::string str;
 				float3 parsed;
-				if (ReadIniValue(filePath, section, k, str) && TryParseColor(str, setting.minValue, setting.maxValue, parsed)) {
+				if (ReadIniValue(file, section, k, str) && TryParseColor(str, setting.minValue, setting.maxValue, parsed)) {
 					std::fill(std::begin(colorTimeOfDayValue.values), std::end(colorTimeOfDayValue.values), parsed);
 					foundMask = AllPeriodsMask;
 				}
 
 				for (int i = 0; i < 8; ++i) {
-					if (ReadIniValue(filePath, section, k + kTimeOfDayNames[i], str) && TryParseColor(str, setting.minValue, setting.maxValue, parsed)) {
+					if (ReadIniValue(file, section, k + kTimeOfDayNames[i], str) && TryParseColor(str, setting.minValue, setting.maxValue, parsed)) {
 						colorTimeOfDayValue.values[i] = parsed;
 						foundMask |= PeriodBit(i);
 					}

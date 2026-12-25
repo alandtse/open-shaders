@@ -155,7 +155,10 @@ def static_feature_defines(source_root: Path) -> dict:
 
 
 def default_feature_option_defines(source_root: Path) -> tuple:
-    """Discover default-enabled boolean shader options alongside their owning feature define."""
+    """Discover default-enabled boolean shader options alongside their owning feature define.
+
+    An option gated on a member function reports runtime readiness rather than a setting, so it counts as enabled.
+    """
     defaults = {}
     options = set()
     for source in sorted((source_root / "src/Features").rglob("*.cpp")):
@@ -169,10 +172,17 @@ def default_feature_option_defines(source_root: Path) -> tuple:
         owner = re.search(r'GetShaderDefineName\(\)[^{]*\{\s*return\s+"(\w+)"', header)
         body = re.search(r'::GetShaderDefineOptions\(\)\s*\{(.*?)\n\}', text, re.DOTALL)
         branches = re.findall(
-            r'if\s*\(settings\.(\w+)\)\s*\{\s*result\.push_back\(\{\s*"(\w+)"\s*,\s*"([^"]*)"\s*\}\);\s*\}',
+            r'if\s*\((?:settings\.)?(\w+)\)\s*\{\s*result\.push_back\(\{\s*"(\w+)"\s*,\s*"([^"]*)"\s*\}\);\s*\}',
             body.group(1) if body else "")
-        if not owner or not branches or len(branches) != body.group(1).count("result.push_back("):
+        ready = re.findall(
+            r'if\s*\(\w+\(\)\)\s*(?:\{\s*)?\w+\.emplace_back\(\s*"(\w+)"\s*,\s*"([^"]*)"\s*\);',
+            body.group(1) if body else "")
+        option_count = len(re.findall(r'\.(?:push|emplace)_back\(', body.group(1))) if body else 0
+        if not owner or not option_count or len(branches) + len(ready) != option_count:
             raise ValueError(f"Cannot discover default shader options in {source}")
+        for name, value in ready:
+            options.add(name)
+            defaults.setdefault(owner.group(1), set()).add(f"{name}={value}" if value else name)
         for setting, name, value in branches:
             initial = re.search(rf'\b(?:bool|uint|uint32_t)\s+{re.escape(setting)}\s*=\s*(true|false|0|1)\s*;', header)
             if not initial:
@@ -186,6 +196,14 @@ def default_feature_option_defines(source_root: Path) -> tuple:
 def options_for_features(defines: set, defaults: dict) -> set:
     """Select default shader options only for feature defines present in this request."""
     return {option for owner, options in defaults.items() if owner in defines for option in options}
+
+
+def utility_option_defines(source_root: Path, present: set, drop: set, defaults: dict) -> set:
+    """Options the Utility define builder injects itself, for the permutation flag it tests."""
+    feature = feature_define_map(source_root).get("ExtendedMaterials")
+    if "LOD_LANDSCAPE" not in present or not feature or feature in drop:
+        return set()
+    return options_for_features({feature}, defaults) & {"EM_TERRAIN_VT"}
 
 
 def default_reverse_z_defines(source_root: Path) -> set:
@@ -627,6 +645,8 @@ def filter_profile_defines(config: Path, out: Path, drop: set, source_root: Path
                     declared = declared | feature_defines.get("*", set())
                 added = (global_defines | declared) - drop - present
                 added |= options_for_features((present | added) - drop, option_defaults)
+                if shader_type == "Utility":
+                    added |= utility_option_defines(source_root, present, drop, option_defaults)
                 if added:
                     entry["defines"] = sorted(set(defines) | added)
     out.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
@@ -1205,10 +1225,12 @@ def capture_shader_inputs(log: Path, output: Path) -> None:
 # Existing FXC diagnostics on standalone programs compiled with the runtime's release flags.
 STANDALONE_WARNINGS = {
     ("ExponentialHeightFog/VolumetricFogLightScatteringCS.hlsl", "main"): "X4714",
+    ("ExtendedMaterials/HeightPyramid.cs.hlsl", "main"): "X3556",
     ("PostProcessing/HistogramAutoExposure/histogram.cs.hlsl", "CS_Average"): "X4714",
     ("PostProcessing/PhysicalGlare/aperture.cs.hlsl", "CS_Aperture"): "X3556",
     ("PostProcessing/PhysicalGlare/fft.cs.hlsl", "CS_FFT"): "X3078",
     ("PostProcessing/PhysicalGlare/psf.cs.hlsl", "CS_ChromaticBlur"): "X4122",
+    ("ScreenSpaceShadows/LocalContactCS.hlsl", "main"): "X3557",
 }
 COLOR_GRADING_POW_WARNINGS = {
     "ACESTonemap", "FrostbiteTonemap", "LottesFilmic", "MelonTonemap", "OpenDRTTransform", "UchimuraFilmic",

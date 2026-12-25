@@ -379,7 +379,7 @@ namespace SIE
 		 *  returns a priority is queued again at it. Wakes TryTakeNext(). */
 		void EnqueueAux(int priority, AuxWork work);
 		/** @brief Logs the first non-disk-hit compile once per phase when it begins. */
-		void MarkPhaseStarted(std::optional<uint64_t> a_request = std::nullopt, uint64_t a_generation = 0);
+		void MarkPhaseStarted(std::optional<uint64_t> a_request, std::optional<uint64_t> a_generation, RE::BSShader::Type a_type = RE::BSShader::Type::None);
 		/** @brief Resets matrix work, optionally invalidating standalone jobs when their owners are also cleared. */
 		void Clear(bool a_includeStandalone = false);
 		/** @brief Atomically advances the generation counter without touching queues/counters.
@@ -531,6 +531,9 @@ namespace SIE
 		void EmitCompletionSummary(const CompletionSummary& a_summary) const;
 		void RecordTaskTimingLocked(SlowTaskRecord a_record);
 		void RecordTaskTiming(const ShaderCompilationTask& a_task, SlowTaskRecord a_record);
+		bool MatrixPending() const { return completedTasks + failedTasks < totalTasks; }
+		void TrackEnqueue(int64_t a_now) { batch.Enqueue(a_now, MatrixPending(), standalonePendingCount.load(std::memory_order_relaxed) != 0); }
+		Util::ShaderBatchProgress batch;
 		Util::ShaderCompileEstimate estimate;
 		TaskDurationStats taskDurationStats;
 		uint64_t taskDurationGeneration = 0;
@@ -818,9 +821,13 @@ namespace SIE
 		*/
 		bool Clear(const std::string& a_path);
 
-		/** @brief Publishes a_blob as this task's result. Returns false if the compile
-		 *  failed, a_taskGeneration is stale, or Clear(path) evicted this key mid-flight. */
-		bool AddCompletedShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, winrt::com_ptr<ID3DBlob> a_blob, bool fromDisk = false, std::optional<uint64_t> a_taskGeneration = std::nullopt);
+		/**
+		 * @brief Publishes a_blob as this task's result and wakes threads waiting on its key. Returns false if the
+		 *        compile failed, a_taskGeneration is stale, or Clear(path) evicted this key mid-flight.
+		 * @param a_key The key ClaimCompilation was given; empty recomputes it from the current defines, which a
+		 *        runtime define change since the claim would make differ and leave the claimed key Pending.
+		 */
+		bool AddCompletedShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, winrt::com_ptr<ID3DBlob> a_blob, bool fromDisk = false, std::optional<uint64_t> a_taskGeneration = std::nullopt, const std::string& a_key = {});
 
 		enum class ClaimResult
 		{
@@ -923,6 +930,10 @@ namespace SIE
 			uint64_t successful = 0;
 			uint64_t failed = 0;
 			uint64_t total = 0;
+			Util::ShaderBatchProgress batch;
+
+			/// True while a matrix or standalone task is outstanding.
+			bool Pending() const { return successful + failed < total; }
 		};
 		/** Returns completion counts from one locked snapshot. */
 		TaskProgress GetTaskProgress();
@@ -971,7 +982,7 @@ namespace SIE
 		uint64_t GetDigestMissTasks();
 		void IncCacheHitTasks();
 		/** @brief Forwards to CompilationSet::MarkPhaseStarted(); call right before a real compile begins. */
-		void MarkCompilationPhaseStarted();
+		void MarkCompilationPhaseStarted(RE::BSShader::Type a_type, std::optional<uint64_t> a_taskGeneration);
 		/** @brief Calibrates the active queue using a successful source compile. */
 		void RecordCompileTime(size_t a_id, RE::BSShader::Type a_type, uint64_t a_generation, double a_ms);
 		void RecordDigestComputeTime(int64_t a_elapsedUs);
@@ -1120,13 +1131,14 @@ namespace SIE
 			VC = 1 << 0,
 			Skinned = 1 << 1,
 			ModelSpaceNormals = 1 << 2,
-			// flags 3 to 8 are unused by vanilla
+			// Bits 3-8 hold light counts in raw techniques and are free in vanilla shader descriptors.
 			// Community Shaders start
 			TruePbr = 1 << 3,
 			Deferred = 1 << 4,
-			LandscapeSeams = 1 << 5,
+			LandscapeSeams = 1 << 5,  // Runtime pixel bit: stripped from lookups, read by Lighting.hlsl
+			PbrMato = 1 << 6,         // Pixel descriptor only; raw techniques carry a shadow light count here.
 			// Community Shaders end
-			DetailMaps = 1 << 6,
+			DetailMaps = 1 << 8,
 			Specular = 1 << 9,
 			SoftLighting = 1 << 10,
 			RimLighting = 1 << 11,
@@ -1431,6 +1443,9 @@ namespace SIE
 		ShaderMapArray<RE::BSGraphics::VertexShader, SShaderCache::VertexShaderDeleter> vertexShaders;
 		ShaderMapArray<RE::BSGraphics::PixelShader> pixelShaders;
 		ShaderMapArray<RE::BSGraphics::ComputeShader> computeShaders;
+		/** @brief True when a compile that recorded LiveGeneration() as `generation` and claimed `compiledKey` must not
+		 *  be inserted. Covers synchronous compiles, which carry no task generation for IsTaskStale(). */
+		bool IsStaleCompile(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, uint64_t generation, const std::string& compiledKey) const;
 
 		bool isEnabled = true;
 		// Read by compile workers through IsDiskCacheActive() while the menu or a settings load sets it.
