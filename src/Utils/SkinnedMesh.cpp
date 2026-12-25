@@ -1,9 +1,15 @@
 #include "SkinnedMesh.h"
 
 #include <DirectXPackedVector.h>
+#include <cstring>
 
 namespace Util
 {
+	namespace
+	{
+		constexpr size_t kDynamicPositionStride = 16;
+	}
+
 	bool ReadSkinnedVertices(RE::BSGeometry* a_geometry, std::vector<SkinnedVertex>& a_vertices)
 	{
 		a_vertices.clear();
@@ -40,5 +46,18 @@ namespace Util
 			}
 		}
 		return !a_vertices.empty();
+	}
+
+	std::vector<std::array<float, 3>> ReadDynamicPositions(RE::BSDynamicTriShape& a_shape)
+	{
+		auto& data = a_shape.GetDynamicTrishapeRuntimeData();
+		RE::BSSpinLockGuard lock(data.lock);
+		if (!data.dynamicData)
+			return {};
+		std::vector<std::array<float, 3>> positions(data.dataSize / kDynamicPositionStride);
+		const auto* source = static_cast<const uint8_t*>(data.dynamicData);
+		for (size_t vertex = 0; vertex < positions.size(); ++vertex)
+			std::memcpy(positions[vertex].data(), source + vertex * kDynamicPositionStride, sizeof(positions[vertex]));
+		return positions;
 	}
 }
