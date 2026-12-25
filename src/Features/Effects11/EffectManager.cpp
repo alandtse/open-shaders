@@ -172,7 +172,7 @@ void EffectManager::Apply()
 			auto& settingManager = SettingManager::GetSingleton();
 			return RealRain::PerFrame{
 				.Enable = settingManager.GetValue<bool>(EffectManager::GetSingleton().ids.enableRain),
-				.MotionStretch = settingManager.GetInterpolatedTimeOfDayValue("MotionStretch", "RAIN"),
+				.MotionStretch = RealRainMotion::ScalePresetMotionStretch(settingManager.GetInterpolatedTimeOfDayValue("MotionStretch", "RAIN")),
 				.MotionTransparency = settingManager.GetInterpolatedTimeOfDayValue("MotionTransparency", "RAIN")
 			};
 		});
@@ -390,7 +390,7 @@ void EffectManager::RegisterSettings()
 	settingManager.RegisterTimeOfDaySetting("Curve", "LIGHTSPRITE", 1.0f, 0.1f, 8.0f, 0.01f, true);
 
 	settingManager.RegisterBoolSetting("Enable", "RAIN", true, false);
-	settingManager.RegisterTimeOfDaySetting("MotionStretch", "RAIN", 0.28f, 0.0f, 1.0f, 0.01f, true);
+	settingManager.RegisterTimeOfDaySetting("MotionStretch", "RAIN", RealRainMotion::kPresetDefaultMotionStretch, 0.0f, RealRainMotion::kPresetMaxMotionStretch, 0.01f, true);
 	settingManager.RegisterTimeOfDaySetting("MotionTransparency", "RAIN", 0.1f, 0.0f, 1.0f, 0.01f, true);
 
 	settingManager.RegisterTimeOfDaySetting("Amount", "CLOUDSHADOWS", 0.8f, 0.0f, 4.0f, 0.01f, true);
