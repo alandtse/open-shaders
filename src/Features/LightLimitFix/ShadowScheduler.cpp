@@ -2310,13 +2310,15 @@ namespace ShadowCasterManager
 		}
 	}
 
-	/// The engine can meet a freed light in here, as in SafeEnableAndValidate: the fault skips this light alone.
-	__declspec(noinline) static void SafeFile(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
+	/// The engine can meet a freed light in here, as in SafeEnableAndValidate: the fault skips this light alone. Returns false then.
+	__declspec(noinline) static bool SafeFile(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
 	{
 		__try {
 			GameEnableLight(ssn, light);
+			return true;
 		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
 			LogShadowSehCatch(light);
+			return false;
 		}
 	}
 
@@ -2334,13 +2336,13 @@ namespace ShadowCasterManager
 		if (added || frame - last.refusedFrame > 1)
 			last = { .waitFrame = frame };
 		last.refusedFrame = frame;
-		const bool changed = last.filed && (last.filed->translate != now.translate || !EnableInputsEquivalent(*last.filed, now));
+		const bool changed = last.filed && (last.faulted || last.filed->translate != now.translate || !EnableInputsEquivalent(*last.filed, now));
 		if (!RefilesRefusedLight(last.filed.has_value(), changed, frame - last.waitFrame, ReEnableInterval(light), kConvertReEnableRefreshFrames))
 			return;
 		last.filed = now;
 		last.waitFrame = frame;
 		ZoneNamedN(zRefile, "SCM::Engine::RefileRefusedLight", true);
-		SafeFile(light, ssn);
+		last.faulted = !SafeFile(light, ssn);
 	}
 
 	static RE::BSShadowLight* SetupSunLight(RE::ShadowSceneNode* ssn)
