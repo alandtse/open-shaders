@@ -120,10 +120,10 @@ def suffix_profile(shader):
     return next((profile for suffix, profile in SUFFIX_PROFILES if shader.endswith(suffix)), None)
 
 
-def source_texts(source_root=ROOT):
-    """Yields the text of every C++ source and header under src/."""
+def source_texts(source_root=ROOT, only=None):
+    """Yields the text of every C++ source and header under src/, or of the repo-relative paths in `only`."""
     for path in (source_root / "src").rglob("*"):
-        if path.suffix in (".cpp", ".h", ".inl"):
+        if path.suffix in (".cpp", ".h", ".inl") and (only is None or path.relative_to(source_root).as_posix() in only):
             yield path.read_text(encoding="utf-8", errors="ignore")
 
 
@@ -223,31 +223,56 @@ def build_jobs(shader_dir, config):
     return collect_jobs(files, config, ROOT)
 
 
-def find_unswept(shader_dir, jobs, skip):
-    """Returns shaders that C++ names but no job compiles, such as ones compiled through a path constant.
+def names_shader(sources, rel):
+    """Whether C++ text names the shader's file.
 
-    A file name only counts as named when no identifier character touches it, so aces.hlsl is not matched
-    inside a mention of ColorSpaces.hlsli.
+    No identifier character may touch the name, so aces.hlsl is not matched inside a mention of ColorSpaces.hlsli.
     """
+    return re.search(rf"(?<!\w){re.escape(rel.rpartition('/')[2])}(?!\w)", sources) is not None
+
+
+def find_unswept(shader_dir, jobs, skip):
+    """Returns shaders that C++ names but no job compiles, such as ones compiled through a path constant."""
     sources = "\n".join(source_texts())
     swept = {shader.lower() for shader, _, _ in jobs} | {shader.lower() for shader in skip}
     found = (path.relative_to(shader_dir).as_posix() for path in shader_dir.rglob("*.hlsl"))
-
-    def named(rel):
-        return re.search(rf"(?<!\w){re.escape(rel.rsplit('/', 1)[1])}(?!\w)", sources) is not None
-
-    return sorted(r for r in found if "/" in r and r.lower() not in swept and named(r))
+    return sorted(r for r in found if "/" in r and r.lower() not in swept and names_shader(sources, r))
 
 
-def compile_one(fxc, shader_dir, job):
+def load_builder():
+    spec = importlib.util.spec_from_file_location("build_shader_cache", ROOT / "tools/build-shader-cache.py")
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    return builder
+
+
+def select_affected(builder, jobs, shader_dir, changed_list, source_root=ROOT):
+    """Keeps the jobs whose shader, an include of it, or the C++ file naming it changed.
+
+    Returns every job when the shader change set cannot be narrowed."""
+    affected, changed = builder.affected_shader_sources(shader_dir, changed_list, "Runtime shader selection")
+    if affected is None:
+        return jobs
+    from hlslkit.include_graph import normalize_rel
+
+    sources = "\n".join(source_texts(source_root, only={path.replace("\\", "/") for path in changed}))
+    return {key: sets for key, sets in jobs.items()
+            if normalize_rel(key[0]) in affected or names_shader(sources, key[0])}
+
+
+def compile_command(fxc, shader_dir, job):
     (shader, profile, entry), defines, variant = job
-    source = shader_dir / shader
-    if not source.exists():
-        return job, False, f"missing source {shader}"
     args = [fxc, "-nologo", "-T", profile, "-E", entry, "-I", str(shader_dir), "-Fo", os.devnull]
     for d in [STAGE_DEFINES[profile[:2]], *defines, *GLOBAL_VARIANTS[variant]]:
         args.append("-D" + d)
-    result = subprocess.run(args + [str(source)], capture_output=True, text=True)
+    return args + [str(shader_dir / shader)]
+
+
+def compile_one(shader_dir, job, command):
+    shader = job[0][0]
+    if not (shader_dir / shader).exists():
+        return job, False, f"missing source {shader}"
+    result = subprocess.run(command, capture_output=True, text=True)
     errors = [line for line in (result.stdout + result.stderr).splitlines() if "error" in line.lower()]
     return job, result.returncode == 0, "\n".join(errors[:5])
 
@@ -258,27 +283,32 @@ def main():
     parser.add_argument("--from-source", action="store_true", help="assemble package/ and features/ shaders into a temp dir")
     parser.add_argument("--fxc")
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
+    parser.add_argument("--changed-list-file", type=Path,
+                        help="changed repo-relative paths, one per line; compile only what they affect (empty: everything)")
     args = parser.parse_args()
 
     fxc = find_fxc(args.fxc)
     config = json.loads(VARIANTS_FILE.read_text(encoding="utf-8"))
+    builder = load_builder()
     with tempfile.TemporaryDirectory() as temp:
         shader_dir = args.shader_dir
         if args.from_source:
-            spec = importlib.util.spec_from_file_location("build_shader_cache", ROOT / "tools/build-shader-cache.py")
-            builder = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(builder)
             shader_dir = Path(temp) / "Shaders"
             builder.stage_merged_shaders(shader_dir)
         elif not shader_dir.is_dir():
             sys.exit(f"{shader_dir} does not exist: run the prepare_shaders target or pass --from-source")
 
         jobs, skip = build_jobs(shader_dir, config)
+        unswept = find_unswept(shader_dir, jobs, skip)
+        if args.changed_list_file:
+            jobs = select_affected(builder, jobs, shader_dir, args.changed_list_file)
         tasks = [(key, d, v) for key, sets in sorted(jobs.items()) for d in sorted(sets) for v in GLOBAL_VARIANTS
                  if not ("VR" in GLOBAL_VARIANTS[v] and ("VR" in d or "NATIVE_LLF=1" in d))]
-        unswept = find_unswept(shader_dir, jobs, skip)
+        commands = [compile_command(fxc, shader_dir, task) for task in tasks]
+        groups = builder.group_identical_compiles(commands, args.jobs)
         with ThreadPoolExecutor(args.jobs) as pool:
-            results = list(pool.map(lambda t: compile_one(fxc, shader_dir, t), tasks))
+            compiled = pool.map(lambda group: compile_one(shader_dir, tasks[group[0]], commands[group[0]]), groups)
+            results = [(tasks[index], ok, err) for group, (_, ok, err) in zip(groups, compiled) for index in group]
 
     failures = [(job, err) for job, ok, err in results if not ok]
     for ((shader, profile, entry), defines, variant), err in failures:
@@ -287,7 +317,7 @@ def main():
         print(f"SKIP {shader}: {reason}")
     for shader in unswept:
         print(f"UNSWEPT {shader}: add its entries to {VARIANTS_FILE.name}")
-    print(f"{len(results)} compiles across {len(jobs)} shader entries, {len(failures)} failed")
+    print(f"{len(results)} variants ({len(groups)} distinct) across {len(jobs)} shader entries, {len(failures)} failed")
     return 1 if failures or unswept else 0
 
 
