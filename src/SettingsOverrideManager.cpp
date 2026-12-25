@@ -22,11 +22,11 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 	auto overridesDir = GetOverridesDirectory();
 
 	if (!std::filesystem::exists(overridesDir)) {
-		logger::info("Overrides directory does not exist: {}", Util::PathHelpers::ToUtf8(overridesDir));
+		logger::debug("Overrides directory does not exist: {}", Util::PathHelpers::ToUtf8(overridesDir));
 		return 0;
 	}
 
-	logger::info("Discovering override files in: {}", Util::PathHelpers::ToUtf8(overridesDir));
+	logger::debug("Discovering override files in: {}", Util::PathHelpers::ToUtf8(overridesDir));
 
 	size_t filesProcessed = 0;
 	size_t filesLoaded = 0;
@@ -55,7 +55,7 @@ size_t SettingsOverrideManager::DiscoverOverrides()
 
 			// Skip hidden files or files starting with special characters
 			if (filename.empty() || filename[0] == '.' || filename[0] == '~') {
-				logger::info("Skipping hidden/temporary file: {}", filename);
+				logger::debug("Skipping hidden/temporary file: {}", filename);
 				continue;
 			}
 

@@ -63,7 +63,7 @@ void TerrainHeightMap::ParseHeightmapPath(std::filesystem::path p, bool xlodgen_
 			logger::warn("{} has more than one height maps!", metadata.worldspace);
 		heightmaps[metadata.worldspace] = metadata;
 
-		logger::info("{} loaded.", name);
+		logger::debug("{} loaded.", name);
 	} else
 		logger::debug("{} has unknown type ({})", name, splitstr[1]);
 }

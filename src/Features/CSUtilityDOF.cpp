@@ -751,7 +751,7 @@ void CSUtility::InstallDepthOfFieldHooks()
 	stl::write_vfunc<0x1, ImageSpaceEffectDepthOfField_Render>(RE::VTABLE_ImageSpaceEffectDepthOfField[0]);
 	stl::write_vfunc<0x6, ImageSpaceEffectDepthOfField_IsActive>(RE::VTABLE_ImageSpaceEffectDepthOfField[0]);
 	stl::write_vfunc<0x7, ImageSpaceEffectDepthOfField_UpdateParams>(RE::VTABLE_ImageSpaceEffectDepthOfField[0]);
-	logger::info("[CSUtility] Installed vanilla depth of field hooks");
+	logger::debug("[CSUtility] Installed vanilla depth of field hooks");
 }
 
 #undef I18N_KEY_PREFIX

@@ -4812,7 +4812,7 @@ void SnowDeformation::Hooks::Install()
 	} else {
 		logger::warn("[SnowDeformation] Trampoline has {} bytes free; gathering footprints on the render thread instead", SKSE::GetTrampoline().free_size());
 	}
-	logger::info("[SnowDeformation] Installed hooks");
+	logger::debug("[SnowDeformation] Installed hooks");
 }
 
 void SnowDeformation::PostPostLoad()

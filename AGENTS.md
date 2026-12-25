@@ -117,6 +117,7 @@ Each rule is stated once, in the section named in brackets.
 ## Error Handling & Security
 
 - Features disable cleanly on shader-compile or DirectX failures and fall back to a working render path rather than crashing or corrupting state.
+- **Log levels:** `error` for something that failed and stays broken, `warn` for a problem worked around or user content rejected, `info` for one-off status a user or bug report needs (versions, totals, user actions), `debug` for hook installs, per-file and per-feature steps and runtime diagnostics. An expected state, such as an optional file that is absent, is never `warn` or `error`; log a repeating message once (`Util::OnceFlag`, `Util::OnceSet`).
 - Validate shader parameters and buffer sizes to avoid GPU driver crashes.
 - Validate and bound all external input (settings JSON, child-process replies, archives, NIF data); sanitize paths against traversal.
 - A feature that launches an executable or adds a build or runtime dependency (such as a .NET SDK) is off by default, builds without it where possible, and states the new requirement in the PR and the docs.

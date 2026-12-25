@@ -240,7 +240,7 @@ public:
 			stl::detour_thunk<BSShader_BeginTechnique>(REL::RelocationID(101341, 108328));
 			stl::detour_thunk<BSGraphics_SetDirtyStates>(REL::RelocationID(75580, 77386));
 
-			logger::info("[Terrain Blending] Installed hooks");
+			logger::debug("[Terrain Blending] Installed hooks");
 		}
 	};
 };

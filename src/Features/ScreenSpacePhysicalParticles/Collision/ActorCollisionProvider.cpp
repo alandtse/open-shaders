@@ -65,7 +65,7 @@ namespace ScreenSpacePhysicalParticles
 
 		stl::write_thunk_call<MainUpdateCaptureHook>(Util::MainUpdateCallSite());
 		hookInstalled = true;
-		logger::info("[SSPP] Installed game-thread actor-collision snapshot hook");
+		logger::debug("[SSPP] Installed game-thread actor-collision snapshot hook");
 	}
 
 	void ActorCollisionProvider::PrepareRenderFrame(bool a_required, bool a_colliding)

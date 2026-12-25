@@ -77,11 +77,11 @@ size_t BaselineManager::DiscoverFiles()
 size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory, const std::string& packId)
 {
 	if (!std::filesystem::exists(directory)) {
-		logger::info("Baseline directory does not exist: {}", Util::PathHelpers::ToUtf8(directory));
+		logger::debug("Baseline directory does not exist: {}", Util::PathHelpers::ToUtf8(directory));
 		return 0;
 	}
 
-	logger::info("Discovering Baseline files in: {}", Util::PathHelpers::ToUtf8(directory));
+	logger::debug("Discovering Baseline files in: {}", Util::PathHelpers::ToUtf8(directory));
 
 	size_t filesProcessed = 0;
 	size_t filesLoaded = 0;
@@ -121,7 +121,7 @@ size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory
 
 			// Skip hidden files or files starting with special characters
 			if (filename.empty() || filename[0] == '.' || filename[0] == '~') {
-				logger::info("Skipping hidden/temporary file: {}", filename);
+				logger::debug("Skipping hidden/temporary file: {}", filename);
 				continue;
 			}
 
@@ -143,7 +143,7 @@ size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory
 						continue;
 					files.push_back(std::move(*baselineFile));
 					filesLoaded++;
-					logger::info("Loaded Baseline file: {} for {}", packId, files.back().featureName);
+					logger::debug("Loaded Baseline file: {} for {}", packId, files.back().featureName);
 				} else {
 					ReportFailure(packId, featureName, "File could not be loaded or parsed", entry.path());
 				}

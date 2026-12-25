@@ -74,7 +74,7 @@ namespace NativeMenu::Vendor::SystemMenuHook
 				if (view->GetVariable(&root, kMenuRootPath) && FindSystemPage(root, page, 10)) {
 					root.SetMember(kSystemPageMember, page);
 					g_injected.store(true);
-					logger::info("NativeMenu: found the System menu's SettingsPage");
+					logger::debug("NativeMenu: found the System menu's SettingsPage");
 				}
 				return;
 			}
@@ -138,6 +138,6 @@ namespace NativeMenu::Vendor::SystemMenuHook
 		stl::write_vfunc<0x5, JournalMenu_AdvanceMovie>(RE::JournalMenu::VTABLE[0]);
 		if (auto* ui = globals::game::ui)
 			ui->GetEventSource<RE::MenuOpenCloseEvent>()->AddEventSink(JournalSink::GetSingleton());
-		logger::info("NativeMenu: System menu hooks installed");
+		logger::debug("NativeMenu: System menu hooks installed");
 	}
 }

@@ -768,7 +768,7 @@ namespace TreeWindPatcher
 	{
 		LoadRules();
 		stl::write_vfunc<0x1, TESProcessorPostCreate>(RE::VTABLE_TESModelDB____TESProcessor[0]);
-		logger::info("[TreeWindPatcher] Installed model creation hook");
+		logger::debug("[TreeWindPatcher] Installed model creation hook");
 	}
 
 	Sensitivities GetSensitivities(const RE::BSGeometry* a_geometry)

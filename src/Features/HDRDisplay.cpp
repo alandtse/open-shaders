@@ -710,7 +710,7 @@ void HDRDisplay::PostPostLoad()
 	// When Upscaling is loaded it installs equivalent hooks for these same addresses in its own
 	// PostPostLoad. Only install here when Upscaling is absent.
 	if (!globals::features::upscaling.loaded) {
-		logger::info("[HDR Display] Installing HDR pipeline hooks (Upscaling not loaded)");
+		logger::debug("[HDR Display] Installing HDR pipeline hooks (Upscaling not loaded)");
 		stl::detour_thunk<HDR_MenuManagerDrawInterfaceStartHook>(REL::RelocationID(79947, 82084));
 		stl::write_thunk_call<HDR_Main_PostProcessing>(REL::RelocationID(100430, 107148).address() + REL::Relocate(0x1F0, 0x1E7, 0x206));
 	}
@@ -1605,7 +1605,7 @@ void HDRDisplay::UpgradeLDRRenderTargets()
 		rt.UAV = Util::AsW32(newUAV);
 
 		savedLDRTargets.push_back({ targetId, saved });
-		logger::info("[HDR] Upgraded render target {} to R16G16B16A16_FLOAT (was format {})", static_cast<int>(targetId), static_cast<int>(origDesc.Format));
+		logger::debug("[HDR] Upgraded render target {} to R16G16B16A16_FLOAT (was format {})", static_cast<int>(targetId), static_cast<int>(origDesc.Format));
 	}
 }
 

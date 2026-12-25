@@ -8,6 +8,7 @@
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/GeometryCapture.h"
+#include "Utils/Logging.h"
 #include "Utils/MathUtils.h"
 
 #include <algorithm>
@@ -431,8 +432,11 @@ namespace ScreenSpacePhysicalParticles
 		lastInterior = interior;
 		hasCaptureContext = true;
 		++capturedFrames;
+		static Util::OnceFlag truncationLogged;
+		if (captureTruncated && truncationLogged.First())
+			logger::warn("[SSPP] Radial depth capture hit its geometry limit; collision may miss some surfaces");
 		if (capturedFrames == 1 || contextChanged || manualRecapture || capturedFrames % 600 == 0) {
-			logger::info(
+			logger::debug(
 				"[SSPP] Radial depth capture: ready={} dimension={} range={:.0f} actor=({:.0f}, {:.0f}, {:.0f}) origin=({:.0f}, {:.0f}, {:.0f}) terrain={} static={}{}",
 				ready,
 				dimension,

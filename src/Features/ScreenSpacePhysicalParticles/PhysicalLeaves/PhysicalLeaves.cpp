@@ -418,7 +418,7 @@ void PhysicalLeaves::SetupSharedRuntime()
 		sharedRenderer.get());
 	ConfigureSharedRuntime();
 	SetupSharedGraphicsResources();
-	logger::info(
+	logger::debug(
 		"[PhysicalLeaves] SSPP adapter registered: owner={:08X}, profile={}, template={}, persistentList={}, renderClass={}, capacity={}",
 		sharedOwnerFeature,
 		sharedSimulationProfile,

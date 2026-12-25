@@ -177,7 +177,7 @@ void PhysicalSnow::SetupRuntime()
 	if (SnowTransport::available())
 		SnowTransport::setup(renderClass);
 	SetupGraphicsResources();
-	logger::info(
+	logger::debug(
 		"[PhysicalSnow] SSPP adapter registered: owner={:08X}, flight={}, terminalRoute={}, template={}, renderClass={}",
 		ownerFeature,
 		flightProfile,
