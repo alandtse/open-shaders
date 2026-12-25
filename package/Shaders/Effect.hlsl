@@ -566,6 +566,20 @@ float GetAuthoredColorScale(float3 light)
 	return saturate(Color::RGBToLuminance(light));
 }
 
+static const float SELF_LIT_ASH_BRIGHTNESS = 0.45;
+static const float AUTHORED_WHITE_BRIGHTNESS = 1.0;
+
+/** @brief Share of its own light a pixel gives off: bright parts of palette effects authored brighter than white, such as flames and embers. */
+float GetSelfLitAmount(float3 authoredColor)
+{
+	// The engine writes BaseColorScale only with a color palette; otherwise BaseColor already contains it.
+	const bool isAuthoredBright = (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToColor) ?
+	                                  BaseColorScale.x > AUTHORED_WHITE_BRIGHTNESS :
+	                                  (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToAlpha) && any(BaseColor.xyz > AUTHORED_WHITE_BRIGHTNESS);
+	const float brightness = max3(authoredColor);
+	return isAuthoredBright ? smoothstep(SELF_LIT_ASH_BRIGHTNESS, AUTHORED_WHITE_BRIGHTNESS, brightness) : 0.0;
+}
+
 #	if defined(EFFECTS11)
 float3 ApplyEnbAdditiveCurves(float3 color, bool isFire, bool isLightSprite)
 {
@@ -1297,6 +1311,15 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	[branch] if (applyLighting)
 	{
 		float3 unlitColor = useAmbientLighting || !isSkyObject ? baseColor.xyz : lightColor;
+#		if !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
+		float3 selfLitColor = lightColor;
+#			if defined(EFFECTS11) && !defined(IS_VOLUMETRIC_FOG)
+		// propertyColor already contains the particle intensity, which ambient lighting applies to the unlit part as well.
+		if (useAmbientLighting && particleIntensityApplies)
+			selfLitColor = lerp(baseColor.xyz * SharedData::enbSettings.ParticleIntensity, propertyColor * baseColor.xyz, lightingInfluence);
+#			endif
+		selfLitColor *= isSkyObject ? 0.0 : GetSelfLitAmount(baseColor.xyz);
+#		endif
 		bool relightSkyStatic = false;
 #		if defined(PHYSICAL_SKY)
 		relightSkyStatic = isSkyStatic && SharedData::physSkyData.enabled && SharedData::physSkyData.lightSkyStatics;
@@ -1306,6 +1329,9 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #		if defined(EFFECTS11) && !defined(IS_VOLUMETRIC_FOG) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
 		if (useAmbientLighting && !isSkyStatic && particleIntensityApplies)
 			lightColor *= SharedData::enbSettings.ParticleIntensity;
+#		endif
+#		if !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
+		lightColor = max(lightColor, selfLitColor);
 #		endif
 	}
 #		if defined(ADDBLEND) && defined(PHYSICAL_SKY) && !defined(DEFERRED) && !defined(BLOOD) && !defined(PROJECTED_UV)
