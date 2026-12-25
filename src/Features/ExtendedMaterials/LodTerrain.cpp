@@ -531,14 +531,17 @@ void LodTerrain::WorkerLoop(std::stop_token stop)
 			std::visit(Overloaded{
 						   [this](const LoadRequest& load) {
 							   LandRecord land;
-							   std::vector<uint8_t> acquired;
 							   CellJob job{ load.id, load.x, load.y };
-							   if (workerWorldSpace && ReadLand(workerWorldSpace, load.x, load.y, land)) {
-								   job = BuildCell(load, land, acquired);
-								   cellRefs[load.id] = std::move(acquired);
+							   try {
+								   if (workerWorldSpace && ReadLand(workerWorldSpace, load.x, load.y, land))
+									   job = BuildCell(load, land, cellRefs[load.id]);
+								   std::lock_guard lock(mutex);
+								   jobs.push_back(std::move(job));
+							   } catch (...) {
+								   // Update() posts no release for a cell that never loaded.
+								   Release(load.id);
+								   throw;
 							   }
-							   std::lock_guard lock(mutex);
-							   jobs.push_back(std::move(job));
 						   },
 						   [this](const ReleaseRequest& release) { Release(release.id); },
 						   [this](const ResetRequest& reset) {
