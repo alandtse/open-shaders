@@ -412,6 +412,12 @@ namespace SharedData
 		float waterSaturation;
 		float waterShallowStrength;
 		float2 sceneColor;
+		float fireEffectMult;
+		float fireEffectCurve;
+		float fireColorPreservation;
+		float fireBrightness;
+		float3 fireTint;
+		float fireSaturation;
 	};
 
 	struct WindSettings
