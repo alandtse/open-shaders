@@ -10,8 +10,13 @@ TEST_CASE("Render pass filters preserve particle observation and reject stale ge
 {
 	using LightingOwnership::ShouldSkipRenderPass;
 	std::string calls;
+	bool stale = false;
 	bool cullParticle = false;
 	bool skipFeature = false;
+	const auto validate = [&] {
+		calls += 'V';
+		return stale;
+	};
 	const auto observe = [&] {
 		calls += 'P';
 		return cullParticle;
@@ -21,31 +26,34 @@ TEST_CASE("Render pass filters preserve particle observation and reject stale ge
 		return skipFeature;
 	};
 
-	SECTION("Ordinary draws observe particles before a feature can veto the draw")
+	SECTION("Both orders observe particles before a feature can veto the draw")
 	{
 		skipFeature = true;
-		CHECK(ShouldSkipRenderPass<false>(observe, filter));
+		CHECK(ShouldSkipRenderPass<false>(validate, observe, filter));
 		CHECK(calls == "PF");
+		calls.clear();
+		CHECK(ShouldSkipRenderPass<true>(validate, observe, filter));
+		CHECK(calls == "VPF");
 	}
 	SECTION("Culled particles bypass ordinary feature filters")
 	{
 		cullParticle = true;
-		CHECK(ShouldSkipRenderPass<false>(observe, filter));
+		CHECK(ShouldSkipRenderPass<false>(validate, observe, filter));
 		CHECK(calls == "P");
 	}
 	SECTION("Stale shadow passes are rejected before touching particle data")
 	{
-		skipFeature = true;
-		CHECK(ShouldSkipRenderPass<true>(observe, filter));
-		CHECK(calls == "F");
+		stale = true;
+		CHECK(ShouldSkipRenderPass<true>(validate, observe, filter));
+		CHECK(calls == "V");
 	}
 	SECTION("Both paths admit a valid draw and visit each filter once")
 	{
-		CHECK_FALSE(ShouldSkipRenderPass<false>(observe, filter));
+		CHECK_FALSE(ShouldSkipRenderPass<false>(validate, observe, filter));
 		CHECK(calls == "PF");
 		calls.clear();
-		CHECK_FALSE(ShouldSkipRenderPass<true>(observe, filter));
-		CHECK(calls == "FP");
+		CHECK_FALSE(ShouldSkipRenderPass<true>(validate, observe, filter));
+		CHECK(calls == "VPF");
 	}
 }
 

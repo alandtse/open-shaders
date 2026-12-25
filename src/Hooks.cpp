@@ -1431,13 +1431,13 @@ namespace Hooks
 #endif
 	}
 
-	bool ShouldSkipRenderPassForFeatures(const RE::BSRenderPass* a_pass)
+	bool ShouldSkipRenderPassForFeatures(const std::vector<Feature*>& a_features, const RE::BSRenderPass* a_pass)
 	{
 		constexpr bool kEmitGpuZone = false;
 		constexpr bool kEmitCpuZone = false;
 		bool skip = false;
 		Feature::ForEachLoadedFeature(
-			Feature::GetRenderPassSkipFeatures(), "ShouldSkipRenderPass",
+			a_features, "ShouldSkipRenderPass",
 			[&](Feature* feature) { skip = skip || feature->ShouldSkipRenderPass(a_pass); },
 			kEmitGpuZone, kEmitCpuZone);
 		return skip;
@@ -1449,8 +1449,9 @@ namespace Hooks
 		static void thunk(RE::BSRenderPass* a_pass, uint32_t a_technique, bool a_alphaTest, uint32_t a_renderFlags)
 		{
 			if (LightingOwnership::ShouldSkipRenderPass<ValidateFirst>(
+					[a_pass] { return ShouldSkipRenderPassForFeatures(Feature::GetRenderPassValidationFeatures(), a_pass); },
 					[a_pass] { return ShouldSkipRenderPassForParticleLights(a_pass); },
-					[a_pass] { return ShouldSkipRenderPassForFeatures(a_pass); }))
+					[a_pass] { return ShouldSkipRenderPassForFeatures(Feature::GetRenderPassSkipFeatures(), a_pass); }))
 				return;
 
 			std::optional<Feature::RenderScope> renderPassHookScope;
@@ -1654,7 +1655,7 @@ namespace Hooks
 		// 1.7.99 shifted this offset; pre-1.7.99 AE keeps the old one.
 		stl::write_thunk_call<BSLightingShader_SetupGeometry_GeometrySetupConstantPointLights>(REL::RelocationID(100565, 107300).address() + REL::Relocate<std::uintptr_t>(0x523, REL::Module::IsAtLeast(REL::Version(1, 7, 99, 0)) ? 0xB30 : 0xB0E, 0x5FE));
 
-		if (Feature::FindLoadedFeature([](Feature* f) { return f->RequiresEarlyRenderPassValidation(); }))
+		if (!Feature::GetRenderPassValidationFeatures().empty())
 			InstallRenderPassHooks<true>();
 		else
 			InstallRenderPassHooks<false>();
