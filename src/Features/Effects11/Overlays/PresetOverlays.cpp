@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Features/Effects11/Editor/Effects11Editor.h"
 #include "Features/Effects11/EffectManager.h"
 #include "Features/Effects11/IniSerialization.h"
 #include "Features/Effects11/PresetManager.h"
@@ -636,6 +637,9 @@ namespace Overlays
 			const bool settingsSaved = SettingManager::GetSingleton().Save();
 			baseSaved = EffectManager::GetSingleton().Save() && settingsSaved;
 		}
-		return SaveDirtyOverlays() && baseSaved;
+		if (!SaveDirtyOverlays() || !baseSaved)
+			return false;
+		Effects11Editor::GetSingleton().OnPresetSynced();
+		return true;
 	}
 }
