@@ -41,6 +41,7 @@ size_t BaselineManager::DiscoverFiles()
 
 	// Each enabled pack in layering order: later files win merge conflicts.
 	for (const auto& packId : UnifiedPresetCatalog::GetSingleton().GetBaselinePackIds()) {
+		missingSettings.erase(packId);
 		const auto first = files.size();
 		const auto* pack = UnifiedPresetCatalog::GetSingleton().FindPack(packId);
 		if (pack && pack->source == UnifiedPresetCatalog::SourceKind::LegacyBaseline) {
@@ -202,17 +203,17 @@ size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& fea
 json BaselineManager::BuildCustomizationSources(const json& previous, json* active)
 {
 	json sources = json::object();
+	missingSettings.clear();
 	const auto& catalog = UnifiedPresetCatalog::GetSingleton();
 	const auto add = [&](const std::string& id, const std::string& shortName, const json& values) {
 		auto* feature = Feature::FindRegisteredFeatureByShortName(shortName);
 		const auto* defaults = feature ? globals::state->GetFeatureDefaults(feature->GetName()) : nullptr;
-		if (!defaults)
+		if (!defaults || defaults->empty())
 			return;
 		auto recognized = values;
-		std::vector<std::string> unknown;
 		const auto mapEntries = feature->GetSettingMapEntrySchemas();
 		const auto schema = Util::Settings::BuildSettingsSchema(*defaults, values, mapEntries);
-		Util::Settings::PruneUnknownSettingKeys(recognized, schema, "", unknown);
+		BaselineCompatibility::PruneSettings(shortName, recognized, schema, missingSettings[id]);
 		Util::Settings::FillEmptySettingMapEntries(recognized, *defaults, mapEntries);
 		if (!recognized.empty())
 			BaseSettingsCustomization::AddSource(sources, id, json{ { feature->GetName(), recognized } });
@@ -225,9 +226,12 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 		bool targetUnreadable = false;
 		if (pack.source == UnifiedPresetCatalog::SourceKind::LegacyBaseline) {
 			for (const auto& legacy : SettingsOverrideManager::GetSingleton()->GetBaselinePacks())
-				if (legacy.id == pack.id)
+				if (legacy.id == pack.id) {
+					for (const auto& [name, key] : legacy.retiredKeys)
+						missingSettings[pack.id][name].insert(key);
 					for (const auto& [name, values] : legacy.documents)
 						suppliers.push_back({ .featureName = name, .values = values });
+				}
 		} else {
 			const auto roots = catalog.GetPackRoots(pack.id);
 			for (const auto& root : roots) {
@@ -279,6 +283,13 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 			BaseSettingsCustomization::KeepSupplier(sources, previous, pack.id, unreadable, std::ranges::contains(catalog.GetBaselinePackIds(), pack.id) ? active : nullptr);
 	}
 	return sources;
+}
+
+const BaselineManager::MissingSettings& BaselineManager::GetMissingSettings(const std::string& packId) const
+{
+	static const MissingSettings empty;
+	const auto found = missingSettings.find(packId);
+	return found == missingSettings.end() ? empty : found->second;
 }
 
 json BaselineManager::BuildFeatureBaseline(const std::string& featureName, const json& known, std::string_view packId)
@@ -362,7 +373,6 @@ std::unique_ptr<BaselineManager::BaselineFile> BaselineManager::LoadFile(const s
 	const auto* feature = Feature::FindRegisteredFeatureByShortName(baselineFile->featureName);
 	baselineFile->values = SanitizeJsonData(*fileJson, feature ? feature->GetSettingMapEntrySchemas() : json{});
 	Util::Settings::EraseMetadataKeys(baselineFile->values);
-	BaselineCompatibility::EraseIgnoredSettings(baselineFile->featureName, baselineFile->values);
 	return baselineFile;
 }
 
@@ -612,18 +622,16 @@ void BaselineManager::PruneUnknownKeys(BaselineFile& file, const json& featureJs
 	// The merge would carry unknown keys through silently; an empty target has no shape to prune against.
 	if (!featureJson.is_object() || featureJson.empty())
 		return;
-	std::vector<std::string> pruned;
 	const auto* feature = Feature::FindRegisteredFeatureByShortName(file.featureName);
 	const auto schema = Util::Settings::BuildSettingsSchema(featureJson, file.values, feature ? feature->GetSettingMapEntrySchemas() : json{});
-	Util::Settings::PruneUnknownSettingKeys(file.values, schema, "", pruned);
+	const auto pruned = BaselineCompatibility::PruneSettings(file.featureName, file.values, schema, missingSettings[file.packId]);
 	if (pruned.empty())
 		return;
 	std::string keys;
 	for (const auto& key : pruned)
 		keys += (keys.empty() ? "" : ", ") + key;
-	logger::warn("Ignored unrecognized keys in Baseline file from {} to {}: {}", file.packId, file.featureName, keys);
-	ReportFailure(file.packId, file.featureName, "Unrecognized settings keys: " + keys, Util::PathHelpers::FromUtf8(file.filePath), kLoadedWithIgnoredKeys);
-	file.unknownKeys.insert(file.unknownKeys.end(), pruned.begin(), pruned.end());
+	logger::warn("Invalid setting values in Baseline file from {} to {}: {}", file.packId, file.featureName, keys);
+	ReportFailure(file.packId, file.featureName, keys, Util::PathHelpers::FromUtf8(file.filePath), kLoadedWithIgnoredKeys);
 }
 
 void BaselineManager::ReportFailure(const std::string& packId, const std::string& featureName, const std::string& errorMessage,

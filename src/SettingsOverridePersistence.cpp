@@ -27,10 +27,14 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 		return *translatedPacks;
 	std::vector<LegacyPack> packs;
 	std::unordered_map<std::string, size_t> packIndices;
+	std::unordered_map<std::string, decltype(LegacyPack::retiredKeys)> retiredKeysByPack;
 	const auto names = GetFeatureNames();
 	for (bool global : { true, false }) {
 		for (const auto& info : overrides) {
 			if (!info.enabled || info.isGlobal != global)
+				continue;
+			const auto id = LegacyPreset::BuildPackId(Util::FileHelpers::SanitizeFileName(info.modName), global);
+			if (!PresetState::IsPackId(id))
 				continue;
 			auto documents = LegacyPreset::Translate(info.overrideData, info.featureName, names);
 			for (auto& [name, document] : documents) {
@@ -43,16 +47,13 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 					for (const auto& alias : group->settings)
 						schema[alias.sourceKey] = 1.0;
 				auto normalized = LegacyPreset::NormalizePayload(document, schema);
-				for (const auto& key : normalized.retiredKeys)
-					logger::warn("[Presets] Legacy file '{}' has retired setting '{}'; importing its recognized settings without changing the source file", info.filePath, key);
+				for (auto& key : normalized.retiredKeys)
+					retiredKeysByPack[id].emplace(name, std::move(key));
 				document = std::move(normalized.values);
 			}
 			std::erase_if(documents, [](const auto& item) { return item.second.empty(); });
 			const auto boot = info.isGlobal ? LegacyPreset::TranslateBoot(info.overrideData, names) : std::unordered_map<std::string, bool>{};
 			if (documents.empty() && boot.empty())
-				continue;
-			const auto id = LegacyPreset::BuildPackId(Util::FileHelpers::SanitizeFileName(info.modName), global);
-			if (!PresetState::IsPackId(id))
 				continue;
 			const auto [index, inserted] = packIndices.try_emplace(id, packs.size());
 			if (inserted)
@@ -74,6 +75,9 @@ const std::vector<SettingsOverrideManager::LegacyPack>& SettingsOverrideManager:
 			}
 		}
 	}
+	for (auto& [id, keys] : retiredKeysByPack)
+		if (const auto index = packIndices.find(id); index != packIndices.end())
+			packs[index->second].retiredKeys = std::move(keys);
 	translatedPacks = std::move(packs);
 	return *translatedPacks;
 }

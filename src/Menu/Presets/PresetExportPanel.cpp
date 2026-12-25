@@ -27,6 +27,7 @@
 #include "Feature.h"
 #include "I18n/I18n.h"
 #include "Menu/Presets/BaseSettingsEditor.h"
+#include "Menu/Presets/ConflictPrompt.h"
 #include "Menu/Presets/SceneFilesPanel.h"
 #include "Menu/PresetsPageRenderer.h"
 #include "Presets/PresetCompatibility.h"
@@ -183,17 +184,18 @@ namespace
 	void RequestApplyExportedPack(const std::string& name, bool recordsChanged, const std::vector<std::string>& conflicts)
 	{
 		const auto& catalog = UnifiedPresetCatalog::GetSingleton();
+		const auto prompt = PresetCompatibility::GetConflictPrompt(conflicts.size());
 		pendingApplyName = name;
 		pendingApplyRecords = recordsChanged;
 		applyConfirmation.title = T(TKEY("scene_export_apply_title"), "Apply exported preset");
-		applyConfirmation.message = T("menu.presets.replace_conflicts", "Applying this preset will disable these conflicting presets:");
+		applyConfirmation.message = prompt.message;
 		applyConfirmation.bulletItems.clear();
 		for (const auto& id : conflicts) {
 			const auto* other = catalog.FindPack(id);
 			applyConfirmation.bulletItems.push_back(other ? other->name : id);
 		}
 		applyConfirmation.footer = T(TKEY("scene_export_apply_message"), "Apply it now? Either way the preset stays on disk.");
-		applyConfirmation.confirmLabel = T("menu.presets.apply", "Enable Preset");
+		applyConfirmation.confirmLabel = prompt.confirmLabel;
 		applyConfirmation.cancelLabel = T(TKEY("scene_export_apply_later"), "Not Now");
 		applyConfirmation.focus = Util::ConfirmationPopup::Focus::Cancel;
 		applyConfirmation.Request();
