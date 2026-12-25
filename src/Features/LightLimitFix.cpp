@@ -1108,7 +1108,7 @@ void LightLimitFix::AddContactLight(LightData& a_light, RE::BSLight* a_bsLight, 
 {
 	const auto& contactShadows = globals::features::screenSpaceShadows;
 	if (a_light.lightFlags.any(LightFlags::Disabled) || !contactShadows.loaded || !contactShadows.localContact.LocalContactEnable ||
-		(!contactShadows.localContact.LocalContactCarriedLights && ShadowCasterManager::IsPlayerAttachedLight(a_niLight)))
+		(!contactShadows.localContact.LocalContactCarriedLights && ShadowCasterManager::IsPlayerAttached(a_niLight)))
 		return;
 	// Intensity and radius decide which light a ray is traced to, so their flicker would shuffle the rays.
 	const auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_niLight);
@@ -1351,17 +1351,23 @@ void LightLimitFix::UpdateLights()
 	const auto particleBufferStart = lightsData.size();
 	{
 		CS_PROFILE_CPU_SCOPE(globals::profiler, "LightLimitFix::ParticleLightsCPU");
-		particleLighting.Collect(lightsData, eyePositionCached, eyeCount);
+		std::function<bool(const RE::NiAVObject*)> castsContactShadow;
+		if (const auto& contactShadows = globals::features::screenSpaceShadows; contactShadows.loaded && contactShadows.localContact.LocalContactEnable && contactShadows.localContact.LocalContactParticleLights)
+			castsContactShadow = [carried = contactShadows.localContact.LocalContactCarriedLights](const RE::NiAVObject* a_node) {
+				return carried || !ShadowCasterManager::IsPlayerAttached(a_node);
+			};
+		particleLighting.Collect(lightsData, eyePositionCached, eyeCount, castsContactShadow);
 		bufferedParticleLightCount.store(static_cast<uint32_t>(lightsData.size() - particleBufferStart), std::memory_order_relaxed);
 	}
 
-	if (const auto& contactShadows = globals::features::screenSpaceShadows; contactShadows.loaded && contactShadows.localContact.LocalContactEnable && contactShadows.localContact.LocalContactParticleLights) {
-		for (auto& light : std::span(lightsData).subspan(particleBufferStart)) {
-			if (light.radius >= CONTACT_MAX_LIGHT_RADIUS)
-				continue;
-			light.lightFlags.set(LightFlags::ContactShadow);
-			contactLights.push_back({ light.positionWS[0].data, light.radius, GetContactIntensity(light) });
+	for (auto& light : std::span(lightsData).subspan(particleBufferStart)) {
+		if (!light.lightFlags.any(LightFlags::ContactShadow))
+			continue;
+		if (light.radius >= CONTACT_MAX_LIGHT_RADIUS) {
+			light.lightFlags.reset(LightFlags::ContactShadow);
+			continue;
 		}
+		contactLights.push_back({ light.positionWS[0].data, light.radius, GetContactIntensity(light) });
 	}
 
 	const auto& flash = globals::features::physicalSky.cbData;

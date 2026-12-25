@@ -85,7 +85,9 @@ public:
 	void GatherContactLights(LocalContactCB& a_data);
 	/** @brief Creates the local contact textures. */
 	void CreateLocalContactTextures();
-	/** @brief True once the local contact shaders are ready; queues their compile if missing. False while compiling or after a failed compile (the pass then stays off). */
+	/** @brief True when the local contact pass reconciles the eyes, which needs its stereo shader. */
+	bool LocalContactStereoSyncActive() const;
+	/** @brief True once the local contact shaders the pass uses are ready; queues their compile if missing. False while they compile or after one fails (the pass then stays off). */
 	bool LocalContactShadersReady();
 	/**
 	 * @brief Traces and blurs local-light contact shadows, and in VR reconciles the eyes. Needs Light Limit Fix.

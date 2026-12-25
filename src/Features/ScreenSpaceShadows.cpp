@@ -243,6 +243,11 @@ void ScreenSpaceShadows::ClearShaderCache()
 	localContactInvalidateRequested = true;
 }
 
+bool ScreenSpaceShadows::LocalContactStereoSyncActive() const
+{
+	return globals::game::isVR && enableStereoSync;
+}
+
 bool ScreenSpaceShadows::LocalContactShadersReady()
 {
 	if (localContactInvalidateRequested.exchange(false)) {
@@ -253,10 +258,10 @@ bool ScreenSpaceShadows::LocalContactShadersReady()
 		localContactFailureGeneration = UINT64_MAX;
 	}
 	pendingLocalContactShader.Publish();
+	if (localContactShader && localContactBlurShader && (localContactSyncShader || !LocalContactStereoSyncActive()))
+		return true;
 	if (pendingLocalContactShader.Pending())
 		return false;
-	if (localContactShader && localContactBlurShader && (localContactSyncShader || !globals::game::isVR))
-		return true;
 
 	// Nothing queued and a shader missing: first use, an invalidation, or a failed compile. Retry a failure only
 	// after the compile failure memo has been cleared (any shader or include edit); otherwise the pass stays off.
@@ -378,7 +383,7 @@ ID3D11ShaderResourceView* ScreenSpaceShadows::DrawLocalContactShadows()
 	};
 	dispatch(localContactShader.get(), nullptr, *localContactTraceTexture, (sizeX + 1) / 2, (sizeY + 1) / 2);
 	dispatch(localContactBlurShader.get(), localContactTraceTexture.get(), *localContactTexture, sizeX, sizeY);
-	const bool stereoSync = globals::game::isVR && enableStereoSync;
+	const bool stereoSync = LocalContactStereoSyncActive();
 	if (stereoSync)
 		dispatch(localContactSyncShader.get(), localContactTexture.get(), *localContactSyncTexture, sizeX, sizeY);
 

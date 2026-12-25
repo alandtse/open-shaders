@@ -306,9 +306,9 @@ namespace ShadowCasterManager
 		{ "stableframes", "consecutive frames EMA has been below frametarget", kFormulaParam_StableFrames },
 	};
 
-	/// True if the light's scene-graph ancestry reaches the player's 3D
+	/// True if the node's scene-graph ancestry reaches the player's 3D
 	/// (either person): held torches and Candlelight-style spell lights.
-	bool IsPlayerAttachedLight(const RE::NiLight* ni);
+	bool IsPlayerAttached(const RE::NiAVObject* node);
 
 	/// Where a flickering light rests: the engine and Light Placer move it inside its parent node every frame, so the parent's
 	/// position; the live position for any other light.
