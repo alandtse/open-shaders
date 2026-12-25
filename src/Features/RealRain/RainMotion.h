@@ -22,15 +22,10 @@ namespace RealRainMotion
 		return std::clamp(a_presetStretch * (kMaxMotionStretch / kPresetMaxMotionStretch), 0.0f, kMaxMotionStretch);
 	}
 
-	/** @brief Shortest signed displacement between two wrapped cube offsets in (-0.5 * a_cubeSize, 0.5 * a_cubeSize]. */
+	/** @brief Shortest signed displacement between two wrapped cube offsets. */
 	inline float ShortestCubeStep(float a_now, float a_last, float a_cubeSize)
 	{
-		const float delta = std::fmod(a_now - a_last, a_cubeSize);
-		if (delta > 0.5f * a_cubeSize)
-			return delta - a_cubeSize;
-		if (delta <= -0.5f * a_cubeSize)
-			return delta + a_cubeSize;
-		return delta;
+		return std::remainder(a_now - a_last, a_cubeSize);
 	}
 
 	/** @brief Tracks consecutive-frame XY wind drift on a single rain emitter, resetting across frame gaps or emitter switches. */
