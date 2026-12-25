@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Features/RealRain.h"
 #include "Features/Wind/WindStorm.h"
 #include "Globals.h"
 #include "State.h"
@@ -96,6 +97,12 @@ std::function<void()> Wind::BeginPrecipitationPass(const RE::BSRenderPass* a_pas
 
 	auto* cube = static_cast<RE::BSParticleShaderCubeEmitter*>(candidate);
 	const int type = isRain ? 1 : 0;
+	if (isRain && globals::features::realRain.loaded && globals::features::realRain.GetCommonBufferData().Enable) {
+		drift.lastTime[type] = -1.0;
+		drift.extra[type][0] = drift.extra[type][1] = 0.0;
+		drift.step[type][0] = drift.step[type][1] = 0.0;
+		return nullptr;
+	}
 	const double cubeSize = std::max(static_cast<double>(cube->cubeSize), 1.0);
 	// One step per frame and emitter type.
 	if (state->frameCount != drift.lastFrame[type]) {
