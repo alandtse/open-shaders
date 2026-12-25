@@ -83,6 +83,7 @@ public:
 	{
 		ID3D11ShaderResourceView* shadowMap = shadowCopySRV;
 		a_context->PSSetShaderResources(kSharedShadowMapShaderSlot, 1, &shadowMap);
+		a_context->CSSetShaderResources(kSharedShadowMapShaderSlot, 1, &shadowMap);
 	}
 
 	virtual void LoadSettings(json& o_json) override;

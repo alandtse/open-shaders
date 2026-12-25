@@ -151,6 +151,8 @@ add_executable(
     test_sspp_idle.cpp
     test_sspp_native_particles.cpp
     test_sspp_pressure_filter.cpp
+    test_sspp_replaced_sprites.cpp
+    test_sspp_smoke_selection.cpp
     test_sspp_snow_rate.cpp
     test_sspp_snow_weather.cpp
     test_sspp_weapon_trail_curve.cpp

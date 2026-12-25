@@ -1,6 +1,7 @@
 #include "NativeParticles.h"
 #include "Features/ScreenSpacePhysicalParticles/ParticlePointLights.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
+#include "Features/ScreenSpacePhysicalParticles/Utils/SceneFog.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/SettingsUI.h"
 
 #include "Deferred.h"
@@ -368,14 +369,10 @@ namespace ScreenSpacePhysicalParticles
 			float4 fogParameters{}, fogNear{}, fogFar{};
 		};
 		FrameConstants data{ { context.particleCapacity, debugQuads ? 1U : 0U, context.sceneGammaTarget ? 1U : 0U, 0 } };
-		if (auto* node = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr) {
-			if (const auto& fog = node->GetRuntimeData().fogProperty) {
-				const float range = std::max(fog->farDistance - fog->nearDistance, 1.0F);
-				data.fogParameters = float4{ fog->nearDistance / range, 1.0F / range, fog->power, fog->clamp };
-				data.fogNear = float4{ fog->nearColor.red, fog->nearColor.green, fog->nearColor.blue, 0 };
-				data.fogFar = float4{ fog->farColor.red, fog->farColor.green, fog->farColor.blue, 0 };
-			}
-		}
+		const auto fog = SceneFog::Read();
+		data.fogParameters = fog.parameters;
+		data.fogNear = fog.nearColor;
+		data.fogFar = fog.farColor;
 		constants->Update(data);
 		ID3D11Buffer* cb = constants->CB();
 		dc->VSSetConstantBuffers(7, 1, &cb);

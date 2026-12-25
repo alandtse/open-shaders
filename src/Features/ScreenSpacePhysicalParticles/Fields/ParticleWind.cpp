@@ -1,6 +1,7 @@
 #include "ParticleWind.h"
 #include "EnvironmentalFields.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
+#include "Features/ScreenSpacePhysicalParticles/SmokeVolume/SmokeVolume.h"
 #include "Globals.h"
 #include "State.h"
 #include "Utils/MathUtils.h"
@@ -94,7 +95,7 @@ namespace ScreenSpacePhysicalParticles
 			static void thunk(T* a_system, float a_time)
 			{
 				auto& wind = ParticleWind::GetSingleton();
-				if (wind.Available()) {
+				if (wind.Available() && wind.Moves(*a_system)) {
 					bool hasWind = false;
 					for (const auto& modifier : a_system->GetParticleSystemRuntimeData().modifierList) {
 						if (netimmerse_cast<RE::BSWindModifier*>(modifier.get())) {
@@ -139,6 +140,9 @@ namespace ScreenSpacePhysicalParticles
 				if (!snapshot || !a_data || !a_modifier->target)
 					return true;
 				const auto& system = *a_modifier->target;
+				if (!wind.Moves(system))
+					return true;
+				const bool keepsRising = SmokeVolumes::GetSingleton().FollowsWind(system);
 				if (!std::isfinite(system.world.scale) || std::abs(system.world.scale) < Util::kNearZeroScaleEpsilon)
 					return true;
 				const auto worldToLocal = system.world.rotate.Transpose();
@@ -166,6 +170,8 @@ namespace ScreenSpacePhysicalParticles
 						continue;
 					RE::NiPoint3 target{ cosine * velocity[0] - sine * velocity[1], sine * velocity[0] + cosine * velocity[1], velocity[2] };
 					target *= controls[0];
+					if (keepsRising)
+						target.z = (system.world.rotate * info[i].velocity).z * system.world.scale;
 					target = (worldToLocal * target) / system.world.scale;
 					if (Util::IsFinite(target))
 						info[i].velocity += (target - info[i].velocity) * response;
@@ -225,9 +231,20 @@ namespace ScreenSpacePhysicalParticles
 		return globals::features::screenSpacePhysicalParticles.IsEnabled() && available.load(std::memory_order_acquire);
 	}
 
+	bool ParticleWind::Needed() const
+	{
+		return settings.enabled || SmokeVolumes::GetSingleton().HasWork();
+	}
+
+	bool ParticleWind::Moves(const RE::NiParticleSystem& a_system) const
+	{
+		return everySystem.load(std::memory_order_relaxed) || SmokeVolumes::GetSingleton().FollowsWind(a_system);
+	}
+
 	void ParticleWind::Update(bool a_running, const WindField& a_field, std::uint32_t a_frame)
 	{
-		if (!a_running || !settings.enabled || !a_field.Ready()) {
+		everySystem.store(settings.enabled, std::memory_order_relaxed);
+		if (!a_running || !Needed() || !a_field.Ready()) {
 			Clear();
 			snapshot.TryPublish({});
 			return;

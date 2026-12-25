@@ -2320,6 +2320,9 @@ void PhysicalSky::BindShadowResources(ID3D11DeviceContext* a_context) const
 	a_context->PSSetShaderResources(61, 1, &transmittance);
 	a_context->PSSetShaderResources(69, 1, &cloudShadowMean);
 	a_context->PSSetShaderResources(112, 1, &cloudShadowVolume);
+	a_context->CSSetShaderResources(61, 1, &transmittance);
+	a_context->CSSetShaderResources(69, 1, &cloudShadowMean);
+	a_context->CSSetShaderResources(112, 1, &cloudShadowVolume);
 }
 
 void PhysicalSky::ReflectionsPrepass()

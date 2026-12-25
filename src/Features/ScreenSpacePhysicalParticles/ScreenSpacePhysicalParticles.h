@@ -73,6 +73,9 @@ struct ScreenSpacePhysicalParticlesFeature final : Feature
 	// Draws forward particle classes after deferred lighting without resimulating.
 	void PostComposite() override;
 	void PostWorld() override;
+	bool WantsRenderPassSkipHook() const override { return true; }
+	bool ShouldSkipRenderPass(const RE::BSRenderPass* a_pass) override;
+	void OnSceneTransitionReset(bool a_opening) override;
 	void GameLoaded() override;
 	void ClearShaderCache() override;
 	void DrawSettings() override;
