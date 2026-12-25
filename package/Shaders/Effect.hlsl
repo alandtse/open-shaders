@@ -1400,68 +1400,76 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #	endif
 	{
 #	if defined(DEFERRED) && defined(MEMBRANE) && !defined(ADDBLEND)
-		// Fogging each overlapping membrane compounds the fog applied by the scene composite.
-		fogMul.xyz = 1.0;
-#	elif !defined(MOTIONVECTORS_NORMALS)
-		float fogFactor = Color::FogAlpha(input.FogParam.w);
-		float3 fogColor = Color::Fog(input.FogParam.xyz);
+		// ISSAOComposite fogs deferred output only while PostWaterComposite is off; fogging each overlapping
+		// membrane on top of it compounds the fog into bright streaks.
+		const bool applyFog = SharedData::PostWaterComposite != 0;
+		if (!applyFog)
+			fogMul.xyz = 1.0;
+#	else
+		const bool applyFog = true;
+#	endif
+#	if !defined(MOTIONVECTORS_NORMALS)
+		if (applyFog) {
+			float fogFactor = Color::FogAlpha(input.FogParam.w);
+			float3 fogColor = Color::Fog(input.FogParam.xyz);
 #		if defined(IBL)
-		if (SharedData::iblSettings.EnableIBL) {
-			fogColor = ImageBasedLighting::GetFogIBLColor(fogColor, input.WorldPosition.xyz);
-		}
+			if (SharedData::iblSettings.EnableIBL) {
+				fogColor = ImageBasedLighting::GetFogIBLColor(fogColor, input.WorldPosition.xyz);
+			}
 #		endif
 #		if defined(EXP_HEIGHT_FOG)
-		float vanillaFogFactor = fogFactor;
-		float3 vanillaFogColor = fogColor;
-		float expFogFactor = 0;
-		bool disableVanillaFog = false;
-		if (SharedData::exponentialHeightFogSettings.enabled) {
-			float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFog(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, fogColor, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1));
-			expFogFactor = exponentialHeightFog.w;
-			fogColor = exponentialHeightFog.xyz;
+			float vanillaFogFactor = fogFactor;
+			float3 vanillaFogColor = fogColor;
+			float expFogFactor = 0;
+			bool disableVanillaFog = false;
+			if (SharedData::exponentialHeightFogSettings.enabled) {
+				float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFog(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, fogColor, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1));
+				expFogFactor = exponentialHeightFog.w;
+				fogColor = exponentialHeightFog.xyz;
 #			if !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
-			// Weather-matched fog changes radiance, not mountain-mist material coverage.
-			if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings == 0)
-				alpha *= 1 - exponentialHeightFog.w;
+				// Weather-matched fog changes radiance, not mountain-mist material coverage.
+				if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings == 0)
+					alpha *= 1 - exponentialHeightFog.w;
 #			endif
-			disableVanillaFog = ExponentialHeightFog::ShouldDisableVanillaFog();
-		}
-		vanillaFogColor = Color::EffectLightToGamma(vanillaFogColor);
-		if (disableVanillaFog) {
-			vanillaFogColor = lightColor;
-			vanillaFogFactor = 0;
-		}
+				disableVanillaFog = ExponentialHeightFog::ShouldDisableVanillaFog();
+			}
+			vanillaFogColor = Color::EffectLightToGamma(vanillaFogColor);
+			if (disableVanillaFog) {
+				vanillaFogColor = lightColor;
+				vanillaFogFactor = 0;
+			}
 #		else
-		fogColor = Color::EffectLightToGamma(fogColor);
+			fogColor = Color::EffectLightToGamma(fogColor);
 #		endif
 #		if defined(ADDBLEND)
 #			if defined(EXP_HEIGHT_FOG)
-		blendedColor = lightColor * (1 - vanillaFogFactor) * (1 - expFogFactor);
+			blendedColor = lightColor * (1 - vanillaFogFactor) * (1 - expFogFactor);
 #			else
-		blendedColor = lightColor * (1 - fogFactor);
+			blendedColor = lightColor * (1 - fogFactor);
 #			endif
 #			if defined(EFFECTS11)
-		blendedColor = ApplyEnbAdditiveCurves(blendedColor, isFire, isLightSprite);
+			blendedColor = ApplyEnbAdditiveCurves(blendedColor, isFire, isLightSprite);
 #			endif
 #		elif defined(MULTBLEND) || defined(MULTBLEND_DECAL)
 #			if defined(EXP_HEIGHT_FOG)
-		blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * vanillaFogFactor).xxx);
-		blendedColor = lerp(blendedColor, 1.0.xxx, saturate(1.5 * expFogFactor).xxx);
+			blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * vanillaFogFactor).xxx);
+			blendedColor = lerp(blendedColor, 1.0.xxx, saturate(1.5 * expFogFactor).xxx);
 #			else
-		blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * fogFactor).xxx);
+			blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * fogFactor).xxx);
 #			endif
 #		else
 #			if defined(EXP_HEIGHT_FOG)
-		blendedColor = lerp(lightColor, vanillaFogColor, vanillaFogFactor.xxx);
-		if (SharedData::exponentialHeightFogSettings.enabled) {
-			float fogFade = ExponentialHeightFog::GetLinearVanillaFogFade(input.FogAlpha);
-			blendedColor = Color::EffectLightToGamma(fogFade * lerp(Color::EffectLight(blendedColor), fogColor, expFogFactor.xxx));
-			fogMul.xyz = 1.0.xxx;
-		}
+			blendedColor = lerp(lightColor, vanillaFogColor, vanillaFogFactor.xxx);
+			if (SharedData::exponentialHeightFogSettings.enabled) {
+				float fogFade = ExponentialHeightFog::GetLinearVanillaFogFade(input.FogAlpha);
+				blendedColor = Color::EffectLightToGamma(fogFade * lerp(Color::EffectLight(blendedColor), fogColor, expFogFactor.xxx));
+				fogMul.xyz = 1.0.xxx;
+			}
 #			else
-		blendedColor = lerp(lightColor, fogColor, fogFactor.xxx);
+			blendedColor = lerp(lightColor, fogColor, fogFactor.xxx);
 #			endif
 #		endif
+		}
 #	else
 		blendedColor = lightColor.xyz;
 #	endif

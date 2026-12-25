@@ -19,6 +19,7 @@ namespace LightFlags
 	static const uint Simple = POINT_LIGHT_FLAG_SIMPLE;
 	static const uint Lightning = POINT_LIGHT_FLAG_LIGHTNING;
 	static const uint NoWater = POINT_LIGHT_FLAG_NO_WATER;
+	static const uint PlayerAttached = POINT_LIGHT_FLAG_PLAYER_ATTACHED;
 
 	static const uint Initialised = POINT_LIGHT_FLAG_INITIALISED;
 	static const uint Disabled = POINT_LIGHT_FLAG_DISABLED;
@@ -27,6 +28,12 @@ namespace LightFlags
 	static const uint Particle = POINT_LIGHT_FLAG_PARTICLE;
 	static const uint Spot = POINT_LIGHT_FLAG_SPOT;
 	static const uint OmniDirectional = POINT_LIGHT_FLAG_OMNIDIRECTIONAL;
+
+	// The local contact pass neither traces nor darkens these: a carried light would shadow everything with the
+	// player's body, and particle lights have no fixture to exclude.
+	static const uint ContactShadowExcluded = PlayerAttached | Particle;
+	// Shadow-mapped lights: traced only a short way, to close the gap the shadow map's depth bias leaves.
+	static const uint ShadowMapped = Shadow;
 }
 
 struct ClusterAABB

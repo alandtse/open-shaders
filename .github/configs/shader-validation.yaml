@@ -174,7 +174,7 @@ file_common_defines:
             - IBL
             - LIGHT_LIMIT_FIX
             - LOD_BLENDING
-            - RAIN_REFRACTION
+            - REAL_RAIN
             - SCREEN_SPACE_SHADOWS
             - SKYLIGHTING
             - SSS
@@ -213,6 +213,7 @@ file_common_defines:
     Sky.hlsl:
         CSHADER: *id001
         PSHADER: &id005
+            - ATMOSPHERIC_OPTICS
             - CLOUD_RELIGHT
             - CLOUD_SHADOWS
             - DYNAMIC_CUBEMAPS
@@ -11703,94 +11704,6 @@ shaders:
                         - LODLANDSCAPE
                         - MODELSPACENORMALS
                         - WORLD_MAP
-                  - entry: Lighting:Pixel:13000001
-                    defines:
-                        - LANDSCAPE
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                  - entry: Lighting:Pixel:13000009
-                    defines:
-                        - LANDSCAPE
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:13000011
-                    defines:
-                        - DEFERRED
-                        - LANDSCAPE
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                  - entry: Lighting:Pixel:13000019
-                    defines:
-                        - DEFERRED
-                        - LANDSCAPE
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:13000021
-                    defines:
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                  - entry: Lighting:Pixel:13000029
-                    defines:
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:13000031
-                    defines:
-                        - DEFERRED
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                  - entry: Lighting:Pixel:13000039
-                    defines:
-                        - DEFERRED
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:13010009
-                    defines:
-                        - ANISO_LIGHTING
-                        - GLINT
-                        - LANDSCAPE
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:13010019
-                    defines:
-                        - ANISO_LIGHTING
-                        - DEFERRED
-                        - GLINT
-                        - LANDSCAPE
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:13010029
-                    defines:
-                        - ANISO_LIGHTING
-                        - GLINT
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:13010039
-                    defines:
-                        - ANISO_LIGHTING
-                        - DEFERRED
-                        - GLINT
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
                   - entry: Lighting:Pixel:15
                     defines:
                         - DEFERRED
@@ -12054,30 +11967,6 @@ shaders:
                         - LANDSCAPE
                         - MULTI_TEXTURE
                         - TRUE_PBR
-                  - entry: Lighting:Pixel:8000021
-                    defines:
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - MULTI_TEXTURE
-                  - entry: Lighting:Pixel:8000029
-                    defines:
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:8000031
-                    defines:
-                        - DEFERRED
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - MULTI_TEXTURE
-                  - entry: Lighting:Pixel:8000039
-                    defines:
-                        - DEFERRED
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
                   - entry: Lighting:Pixel:8001
                     defines: &id507
                         - PROJECTED_UV
@@ -12098,23 +11987,6 @@ shaders:
                         - DEFERRED
                         - GLINT
                         - LANDSCAPE
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:8010029
-                    defines:
-                        - ANISO_LIGHTING
-                        - GLINT
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:8010039
-                    defines:
-                        - ANISO_LIGHTING
-                        - DEFERRED
-                        - GLINT
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
                         - MULTI_TEXTURE
                         - TRUE_PBR
                   - entry: Lighting:Pixel:8011
@@ -12724,6 +12596,50 @@ shaders:
                         - ENVMAP
                         - FUR_SHELLS
                         - FUR_SHELLS_DEPTH
+                  - entry: Lighting:Pixel:1118051
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:8041
+                    defines:
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:8051
+                    defines:
+                        - DEFERRED
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:B008001
+                    defines:
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:B008011
+                    defines:
+                        - DEFERRED
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:B108001
+                    defines:
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:B108011
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                        - PROJECTED_UV
           VSHADER:
               common_defines:
                   - CLOUD_SHADOWS
@@ -12792,12 +12708,6 @@ shaders:
                     defines: *id502
                   - entry: Lighting:Vertex:12040004
                     defines: *id503
-                  - entry: Lighting:Vertex:13000001
-                    defines:
-                        - LANDSCAPE
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - VC
                   - entry: Lighting:Vertex:2
                     defines:
                         - SKINNED
@@ -12908,6 +12818,17 @@ shaders:
                         - FUR_SHELLS
                         - SKINNED
                         - VC
+                  - entry: Lighting:Vertex:B008000
+                    defines:
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                        - PROJECTED_UV
+                  - entry: Lighting:Vertex:B008001
+                    defines:
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                        - PROJECTED_UV
+                        - VC
     - file: Particle.hlsl
       configs:
           PSHADER:
@@ -12922,7 +12843,7 @@ shaders:
                   - LIGHT_LIMIT_FIX
                   - LOD_BLENDING
                   - PSHADER
-                  - RAIN_REFRACTION
+                  - REAL_RAIN
                   - SCREEN_SPACE_SHADOWS
                   - SKYLIGHTING
                   - SSS
@@ -12965,7 +12886,7 @@ shaders:
                   - IBL
                   - LIGHT_LIMIT_FIX
                   - LOD_BLENDING
-                  - RAIN_REFRACTION
+                  - REAL_RAIN
                   - SCREEN_SPACE_SHADOWS
                   - SKYLIGHTING
                   - SSS
@@ -13078,6 +12999,7 @@ shaders:
       configs:
           PSHADER:
               common_defines:
+                  - ATMOSPHERIC_OPTICS
                   - CLOUD_RELIGHT
                   - CLOUD_SHADOWS
                   - D3DCOMPILE_DEBUG
@@ -13182,6 +13104,7 @@ shaders:
                         - DITHER
           VSHADER:
               common_defines:
+                  - ATMOSPHERIC_OPTICS
                   - CLOUD_RELIGHT
                   - CLOUD_SHADOWS
                   - D3DCOMPILE_DEBUG
