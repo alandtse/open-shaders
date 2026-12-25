@@ -1055,6 +1055,7 @@ void FurShells::BindPass(const PerPass& a_perPass, ID3D11ShaderResourceView* a_s
 	auto* context = globals::d3d::context;
 	context->VSGetShader(savedVertexShader.put(), nullptr, nullptr);
 	context->PSGetShader(savedPixelShader.put(), nullptr, nullptr);
+	context->VSGetConstantBuffers(VertexPerPassSlot, 1, savedVertexConstants.put());
 	if (!overlayPass) {
 		context->VSSetShader(furVertexShader, nullptr, 0);
 		context->PSSetShader(furPixelShader, nullptr, 0);
@@ -1082,8 +1083,11 @@ void FurShells::EndPass()
 	auto* context = globals::d3d::context;
 	context->VSSetShader(savedVertexShader.get(), nullptr, 0);
 	context->PSSetShader(savedPixelShader.get(), nullptr, 0);
+	ID3D11Buffer* vertexConstants = savedVertexConstants.get();
+	context->VSSetConstantBuffers(VertexPerPassSlot, 1, &vertexConstants);
 	savedVertexShader = nullptr;
 	savedPixelShader = nullptr;
+	savedVertexConstants = nullptr;
 }
 
 const FurShells::DepthStates* FurShells::GetDepthStates(ID3D11DepthStencilState* a_source)
