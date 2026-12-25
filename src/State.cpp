@@ -9,7 +9,6 @@
 #include "CSEditor/FormEditSources.h"
 #include "CSEditor/SceneManager/SceneSettingsUI.h"
 #include "Deferred.h"
-#include "EngineFixes/LODBlendRingFix.h"
 #include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/SunShadowMaskFix.h"
 #include "FeatureIssues.h"
@@ -22,14 +21,16 @@
 #include "Features/Effects11/Overlays/PresetOverlays.h"
 #include "Features/Effects11/SettingManager.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedMaterials.h"
 #include "Features/FoveatedCommon.h"
 #include "Features/HDRDisplay.h"
+#include "Features/HairSpecular.h"
 #include "Features/InteriorSun.h"
 #include "Features/LinearLighting.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Features/PostProcessing.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/RemoteControl/NvPerf.h"
 #include "Features/SceneManager.h"
 #include "Features/SceneSelector.h"
@@ -134,11 +135,15 @@ void State::DispatchSceneTransitions()
 
 void State::UpdateLightingShaderPermutation(RE::BSRenderPass* a_pass)
 {
-	constexpr auto additiveLighting = static_cast<uint32_t>(State::ExtraShaderDescriptors::AdditiveLighting);
-	permutationData.ExtraShaderDescriptor &= ~additiveLighting;
+	constexpr auto additiveLighting = static_cast<uint32_t>(ExtraShaderDescriptors::AdditiveLighting);
+	constexpr auto hairNormalFlow = static_cast<uint32_t>(ExtraShaderDescriptors::HairNormalFlow);
+	permutationData.ExtraShaderDescriptor &= ~(additiveLighting | hairNormalFlow);
 
 	if (!a_pass || !a_pass->geometry)
 		return;
+
+	if (HairSpecular::HasNormalFlow(a_pass->shaderProperty))
+		permutationData.ExtraShaderDescriptor |= hairNormalFlow;
 
 	auto* alphaProperty = a_pass->geometry->GetGeometryRuntimeData().alphaProperty.get();
 	if (alphaProperty && alphaProperty->GetAlphaBlending() &&
@@ -282,9 +287,9 @@ void State::Draw(bool a_isCompute)
 			cloudShadows.SkyShaderHacks();
 		}
 
-		if (globals::features::rainRefraction.loaded) {
-			CS_DRAW_ZONE("RainRefraction::ParticleShaderHacks");
-			globals::features::rainRefraction.ParticleShaderHacks();
+		if (globals::features::realRain.loaded) {
+			CS_DRAW_ZONE("RealRain::ParticleShaderHacks");
+			globals::features::realRain.ParticleShaderHacks();
 		}
 
 		if (terrainHelper.loaded) {
@@ -313,6 +318,11 @@ void State::Draw(bool a_isCompute)
 			globals::features::treeWind.SetShaderResources(context);
 		}
 
+		if (globals::features::extendedMaterials.loaded) {
+			CS_DRAW_ZONE("ExtendedMaterials::PrepareHeightPyramids");
+			globals::features::extendedMaterials.PrepareHeightPyramids(context);
+		}
+
 		UpdatePermutationBuffer();
 
 		if (currentShader && updateShader) {
@@ -326,6 +336,10 @@ void State::Draw(bool a_isCompute)
 		// SetDirtyStates also runs for dispatches, and currentShader keeps the last graphics technique
 		if (currentShader && !a_isCompute)
 			Feature::ApplyDrawHooks();
+
+		// Last, so the bake's target, viewport and shaders replace whatever the hooks above bound.
+		if (globals::features::extendedMaterials.loaded && globals::features::extendedMaterials.terrainVTBake.IsBaking())
+			globals::features::extendedMaterials.terrainVTBake.ShaderHacks();
 
 		if (globals::features::performanceOverlay.loaded && globals::features::performanceOverlay.IsOverlayVisible())
 			Debug();
@@ -530,7 +544,6 @@ void State::Reset()
 
 	Feature::ForEachLoadedFeature("Reset", [](Feature* feature) { feature->Reset(); });
 	LandscapeSeamsFix::GetInstance().Reset();
-	LODBlendRingFix::GetInstance().Update();
 	SunShadowMaskFix::Update();
 
 	worldRenderedThisFrame = false;
@@ -652,6 +665,31 @@ static json BuildPresetBootSettings()
 	return result;
 }
 
+/** @brief Moves settings, boot toggles and favorites saved under a renamed feature's former names to its current ones. */
+static void MoveRenamedFeatureSettings(json& userSettings)
+{
+	const auto moveKey = [](json& section, const std::string& from, const std::string& to) {
+		if (from.empty() || !section.is_object() || section.contains(to))
+			return false;
+		const auto found = section.find(from);
+		if (found == section.end())
+			return false;
+		json value = std::move(*found);
+		section.erase(found);
+		section[to] = std::move(value);
+		return true;
+	};
+	for (auto* feature : Feature::GetFeatureList()) {
+		const auto legacy = feature->GetLegacyNames();
+		if (moveKey(userSettings, legacy.name, feature->GetName()))
+			logger::info("Moving {} settings to {}", legacy.name, feature->GetName());
+		for (const auto* section : { "Disable at Boot", "Favorites" }) {
+			if (const auto found = userSettings.find(section); found != userSettings.end())
+				moveKey(*found, legacy.shortName, feature->GetShortName());
+		}
+	}
+}
+
 static void UpdateUserSettings(const std::filesystem::path& path, json& settings, const json& defaults)
 {
 	try {
@@ -769,6 +807,9 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 		}
 	}
 	settings = defaultSettingsBaseline;
+	// The locale captured at startup is not a saved user preference.
+	if (auto general = settings.find("General"); general != settings.end() && general->is_object())
+		general->erase("Language");
 	json userSettings = json::object();
 	bool importingUserSettings = false;
 	if (a_configMode == ConfigMode::USER) {
@@ -798,6 +839,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 		CaptureSavedSettingsFields(userSettings);
 	if (a_configMode == ConfigMode::USER)
 		userSettings["Presets"] = PresetPreferences::Restore(userSettings.value("Presets", json::object()));
+	MoveRenamedFeatureSettings(userSettings);
 	// Saves after a rolled-back load would otherwise drop the mark that lets the next one resume the import.
 	const auto importMark = json::json_pointer{} / UnifiedPresetCatalog::kUserSettingsKey / PresetState::kBaseSettingsCustomizationsKey / PresetState::kImportingKey;
 	if (userSettings.contains(importMark))
@@ -1327,6 +1369,7 @@ State::SavedFeatureSettings State::ReadSavedFeatureSettings(Feature& feature) co
 		if (!userSettings.is_object())
 			throw std::runtime_error("Saved settings must be a JSON object");
 	}
+	MoveRenamedFeatureSettings(userSettings);
 	Feature::MigrateConfigSettings(userSettings);
 	const auto currentState = UnifiedPresetCatalog::GetSingleton().SerializeActiveState().value(PresetState::kBaseSettingsCustomizationsKey, json::object());
 	const auto savedState = BaseSettingsCustomization::Reconcile(
@@ -1785,6 +1828,7 @@ void State::SaveToJson(nlohmann::json& settings)
 
 void State::LoadFromJson(nlohmann::json& settings)
 {
+	MoveRenamedFeatureSettings(settings);
 	Feature::MigrateConfigSettings(settings);
 	SceneSettingsManager::SceneLayerGuard sceneLayerGuard;
 	std::lock_guard<std::mutex> lock(m_mutex);
@@ -1879,7 +1923,7 @@ void State::LoadFromJson(nlohmann::json& settings)
 			// No saved language preference — auto-detect from system locale on first launch
 			auto* i18n = I18n::GetSingleton();
 			auto detected = i18n->DetectSystemLocale();
-			if (detected != "en" && detected != i18n->GetCurrentLocale()) {
+			if (detected != i18n->GetCurrentLocale()) {
 				i18n->SetLocale(detected);
 				logger::info("[I18n] Auto-detected system locale: '{}'", detected);
 			}
@@ -2401,11 +2445,13 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 										(uint32_t)SIE::ShaderCache::LightingShaderFlags::TruePbr |
 										(uint32_t)SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
 
+				// LandscapeSeams is a runtime branch in Lighting.hlsl: stripping it here leaves it in the uploaded descriptor.
 				a_pixelDescriptor &= ~((uint32_t)SIE::ShaderCache::LightingShaderFlags::AmbientSpecular |
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::ShadowDir |
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::DefShadow |
 									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::CharacterLight |
-									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BaseObjectIsSnow);
+									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::BaseObjectIsSnow |
+									   (uint32_t)SIE::ShaderCache::LightingShaderFlags::LandscapeSeams);
 
 				{
 					const auto technique = SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor);
@@ -2426,6 +2472,11 @@ void State::ModifyShaderLookup(const RE::BSShader& a_shader, uint& a_vertexDescr
 
 				// Improved snow is unsupported (forced off in Reset), and Lighting.hlsl has no SNOW permutation.
 				a_pixelDescriptor &= ~((uint32_t)SIE::ShaderCache::LightingShaderFlags::Snow);
+
+				// MTLandLODBlend draws as MTLand: LOD terrain carries the real landscape layers (Extended
+				// Materials LodTerrain), so loaded terrain no longer fades to the LOD diffuse.
+				if (SIE::ShaderCache::GetLightingTechnique(a_pixelDescriptor) == SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend)
+					a_pixelDescriptor = (a_pixelDescriptor & ~(0x3Fu << 24)) | ((uint32_t)SIE::ShaderCache::LightingShaderTechniques::MTLand << 24);
 
 				if (deferred->deferredPass || a_forceDeferred)
 					a_pixelDescriptor |= (uint32_t)SIE::ShaderCache::LightingShaderFlags::Deferred;

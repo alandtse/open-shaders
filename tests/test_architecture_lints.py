@@ -58,6 +58,7 @@ class ArchitectureLintTests(unittest.TestCase):
     # Reads reached only on flat (an isVR early return or else branch further than the window above), keyed by file
     # and exact line so edits elsewhere do not shift them.
     FLAT_ONLY_READS = {
+        "src/Features/InteriorSun.cpp": {"auto& matrix = camera.GetRuntimeData().worldToCam;"},
         "src/Features/InteriorSunWindows.cpp": {
             "auto& state = globals::game::shadowState->GetRuntimeData();",
             "auto& depth = camera.GetRuntimeData().worldToCam[2];",

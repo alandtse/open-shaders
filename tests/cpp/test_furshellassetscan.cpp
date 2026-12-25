@@ -7,7 +7,9 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <process.h>
 #include <string>
 #include <vector>
 
@@ -15,14 +17,18 @@ namespace
 {
 	struct TempDir
 	{
-		std::filesystem::path path = std::filesystem::temp_directory_path() / "cs_furshell_scan_test";
+		std::filesystem::path path = std::filesystem::temp_directory_path() / std::format("cs_furshell_scan_test_{}", ::_getpid());
 
 		TempDir()
 		{
 			std::filesystem::remove_all(path);
 			std::filesystem::create_directories(path);
 		}
-		~TempDir() { std::filesystem::remove_all(path); }
+		~TempDir()
+		{
+			std::error_code ec;
+			std::filesystem::remove_all(path, ec);
+		}
 	};
 
 	void WriteArchive(const std::filesystem::path& a_path, const std::vector<std::string>& a_names, uint32_t a_flags)

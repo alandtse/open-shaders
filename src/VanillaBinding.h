@@ -7,8 +7,15 @@ namespace RE
 
 namespace VanillaBinding
 {
-	/** @brief Binds shared pixel and compute buffers at the runtime's supported slots. */
-	void BindSharedConstantBuffers();
+	/** Which of the shared constant buffers BindSharedConstantBuffers binds. */
+	enum class SharedBuffers
+	{
+		All,       ///< PS b4-b6 (Permutation, SharedData, FeatureData) and CS b5-b6.
+		DataOnly,  ///< PS and CS b5-b6 only, for passes that own PS b4 (Post Processing's Composite).
+	};
+
+	/** @brief Binds the shared constant buffers at the slots the shaders declare them on. */
+	void BindSharedConstantBuffers(SharedBuffers a_buffers = SharedBuffers::All);
 	/** @brief Binds current scene depth for custom pixel shaders. */
 	void BindSceneDepth();
 	/** @brief Binds shared buffers and non-conflicting depth for sun glare draws. */

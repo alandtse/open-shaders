@@ -28,7 +28,7 @@ struct InteriorSun;
 struct FurShells;
 struct DetailMaps;
 struct PhysicalSky;
-struct RainRefraction;
+struct RealRain;
 struct ScreenSpaceGI;
 struct ScreenSpaceShadows;
 struct Skylighting;
@@ -69,6 +69,7 @@ struct Skin;
 struct SceneManager;
 struct ReverseZ;
 struct ProceduralAurora;
+struct AtmosphericOptics;
 struct DX12Control;
 
 class State;
@@ -145,7 +146,7 @@ namespace globals
 		extern FurShells furShells;
 		extern DetailMaps detailMaps;
 		extern PhysicalSky physicalSky;
-		extern RainRefraction rainRefraction;
+		extern RealRain realRain;
 		extern ScreenSpaceGI screenSpaceGI;
 		extern ScreenSpaceShadows screenSpaceShadows;
 		extern Skylighting skylighting;
@@ -190,6 +191,7 @@ namespace globals
 		extern PostProcessing postProcessing;
 		extern SceneManager sceneManager;
 		extern ProceduralAurora proceduralAurora;
+		extern AtmosphericOptics atmosphericOptics;
 		extern DX12Control dx12Control;
 
 		namespace llf

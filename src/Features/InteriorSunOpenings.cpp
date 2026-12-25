@@ -568,27 +568,40 @@ namespace InteriorSunOpenings
 			ctx->VSSetShaderResources(0, 1, &cells);
 			ctx->Draw(kCellVertices * face.cellCount, 0);
 		}
-		// The empty depth range writes zero without a shader depth output, which would cost depth compression.
-		viewport = { 0, 0, float(desc.Width), float(desc.Height), 0, 0 };
-		ctx->RSSetViewports(1, &viewport);
-		ctx->RSSetState(raster);
-		ctx->VSSetShader(fullscreen, nullptr, 0);
-		ctx->OMSetBlendState(nullptr, nullptr, UINT_MAX);
-
 		if (preview)
 			preview->Draw(cascadeIndex, projection, mergedEntries, fullscreen, raster);
-
-		ID3D11ShaderResourceView* none[4]{};
-		ctx->PSSetShaderResources(0, ARRAYSIZE(inputs), none);
-		auto dsv = Util::AsReal(stencil.views[projection.slice]);
 		if (!open) {
-			ctx->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, 0, 0);
+			ctx->ClearDepthStencilView(Util::AsReal(stencil.views[projection.slice]), D3D11_CLEAR_DEPTH, 0, 0);
 			return;
 		}
-		ctx->OMSetRenderTargets(0, nullptr, dsv);
+		CloseShadowDepth(projection, mergedEntries, fullscreen, raster, writeDepth);
+	}
+
+	void Detector::CloseShadowDepth(const Projection& projection, ID3D11ShaderResourceView* entries, ID3D11VertexShader* fullscreen, ID3D11RasterizerState* raster, ID3D11DepthStencilState* writeDepth)
+	{
+		assert(closeDepth);
+		auto ctx = globals::d3d::context;
+		auto& stencil = globals::game::renderer->GetDepthStencilData().depthStencils[projection.target];
+		D3D11_TEXTURE2D_DESC desc;
+		Util::AsReal(stencil.texture)->GetDesc(&desc);
+		// The empty depth range writes zero without a shader depth output, which would cost depth compression.
+		const D3D11_VIEWPORT viewport{ 0, 0, float(desc.Width), float(desc.Height), 0, 0 };
+		ctx->RSSetViewports(1, &viewport);
+		ctx->RSSetState(raster);
+		ctx->IASetInputLayout(nullptr);
+		ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ctx->GSSetShader(nullptr, nullptr, 0);
+		ctx->HSSetShader(nullptr, nullptr, 0);
+		ctx->DSSetShader(nullptr, nullptr, 0);
+		ctx->VSSetShader(fullscreen, nullptr, 0);
+		ctx->OMSetBlendState(nullptr, nullptr, UINT_MAX);
+		// The native depth SRV must leave t0 before its DSV binds.
+		ID3D11ShaderResourceView* none[2]{};
+		ctx->PSSetShaderResources(0, ARRAYSIZE(none), none);
+		ctx->OMSetRenderTargets(0, nullptr, Util::AsReal(stencil.views[projection.slice]));
 		ctx->OMSetDepthStencilState(writeDepth, 0);
 		ctx->PSSetShader(closeDepth.get(), nullptr, 0);
-		ctx->PSSetShaderResources(1, 1, &mergedEntries);
+		ctx->PSSetShaderResources(1, 1, &entries);
 		ctx->Draw(3, 0);
 		ctx->OMSetRenderTargets(0, nullptr, nullptr);
 	}

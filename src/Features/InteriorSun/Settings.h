@@ -7,6 +7,7 @@ struct InteriorSunSettings
 	float WindowGlowMultiplier = 1.0f;
 	bool DetectOpenings = false;
 	bool TraceOpeningRims = false;
+	bool StabilizeShadows = true;
 	float MinimumOpeningWidth = 16.0f;
 	float MaximumOpeningWidth = 0.0f;
 	float MinimumDepthDrop = 64.0f;

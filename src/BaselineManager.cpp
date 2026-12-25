@@ -126,7 +126,7 @@ size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory
 
 			// Pack files are per-feature only; this is what keeps Advanced/General/Menu keys (e.g. compiler threads) unshippable.
 			// Checked against the build rather than load state: discovery runs before features load at boot.
-			const auto featureName = ParseBaselineFeatureName(entry.path());
+			const auto featureName = Feature::CurrentShortName(ParseBaselineFeatureName(entry.path()));
 			if (!Feature::IsFeatureKnown(featureName)) {
 				logger::warn("Baseline file {} targets '{}', which is not a feature in this build; skipping", Util::PathHelpers::ToUtf8(entry.path()), featureName);
 				ReportFailure(packId, featureName, "Feature is not part of this Community Shaders build", entry.path());
@@ -238,7 +238,7 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 				std::vector<std::filesystem::path> paths;
 				for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end; it.increment(error)) {
 					std::error_code typeError;
-					if ((it->is_regular_file(typeError) || typeError) && it->path().extension() == ".json" && Feature::IsFeatureKnown(ParseBaselineFeatureName(it->path())))
+					if ((it->is_regular_file(typeError) || typeError) && it->path().extension() == ".json" && Feature::IsFeatureKnown(Feature::CurrentShortName(ParseBaselineFeatureName(it->path()))))
 						paths.push_back(it->path());
 				}
 				if (error) {
@@ -257,7 +257,7 @@ json BaselineManager::BuildCustomizationSources(const json& previous, json* acti
 							suppliers.push_back(std::move(*file));
 						continue;
 					}
-					const auto name = ParseBaselineFeatureName(path);
+					const auto name = Feature::CurrentShortName(ParseBaselineFeatureName(path));
 					if (auto* feature = Feature::FindRegisteredFeatureByShortName(name))
 						unreadable.push_back(feature->GetName());
 					targetUnreadable |= name == BaselineCompatibility::kTargetFeature;
@@ -348,7 +348,7 @@ std::unique_ptr<BaselineManager::BaselineFile> BaselineManager::LoadFile(const s
 
 	auto baselineFile = std::make_unique<BaselineFile>();
 	baselineFile->packId = packId;
-	baselineFile->featureName = ParseBaselineFeatureName(filePath);
+	baselineFile->featureName = Feature::CurrentShortName(ParseBaselineFeatureName(filePath));
 	assert(Feature::IsFeatureKnown(baselineFile->featureName));
 	baselineFile->filePath = Util::PathHelpers::ToUtf8(filePath);
 

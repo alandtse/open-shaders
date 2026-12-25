@@ -824,7 +824,7 @@ namespace ShadowCasterManager
 		uint64_t passGuardCapExceededTotal = 0;
 		uint64_t passGuardCycleRepairsTotal = 0;
 
-		/// Lights accumulated in an earlier frame and never rendered since, and renders skipped outright, by
+		/// Lights accumulated and then not rendered, and renders skipped outright, by
 		/// reason (session reset, portal rebuild, teardown wait, teardown race).
 		uint64_t staleAccumulatesTotal = 0;
 		uint64_t staleAfterRenderSkipTotal = 0;

@@ -80,6 +80,8 @@ PS_OUTPUT main(PS_INPUT input)
 #		include "Common/ExtendedHorizon.hlsli"
 #	endif
 
+// UNIFIED_WATER only means the feature is loaded. WaterFlowmapAtlas is set per draw once its ObjectUV and
+// CellTexCoordOffset hold flowmap atlas values, so interior water and draws before the atlas loads keep vanilla UVs.
 #	if defined(UNIFIED_WATER)
 static const bool useFlowmapAtlas = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::WaterFlowmapAtlas) != 0;
 #	else
@@ -87,6 +89,7 @@ static const bool useFlowmapAtlas = false;
 #	endif
 
 #	if defined(VC)
+// Vertex-coloured streams keep native distance blending and per-vertex fog.
 static const bool useUnifiedSurface = false;
 #	else
 // Native and replacement tiles meet at cell edges and must share distance and fog interpolation.

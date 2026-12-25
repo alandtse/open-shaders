@@ -907,14 +907,14 @@ namespace ShadowCasterManager
 		{
 			if (a_ssn == GetShadowSceneNode()) {
 				if constexpr (EngineBatches) {
-					s_teardownWaiting.store(true, std::memory_order_release);
+					s_teardownWaiting.store(true, std::memory_order_seq_cst);
 					s_pendingSessionReset.store(true, std::memory_order_release);
 				} else {
 					s_pendingSessionReset.store(true, std::memory_order_release);
-					s_teardownWaiting.store(true, std::memory_order_release);
+					s_teardownWaiting.store(true, std::memory_order_seq_cst);
 				}
 				const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-				while (s_shadowFlushReaders.load(std::memory_order_acquire) > 0 || (EngineBatches && s_engineShadowScene.Busy())) {
+				while (s_shadowFlushReaders.load(std::memory_order_seq_cst) > 0 || (EngineBatches && s_engineShadowScene.Busy())) {
 					if (std::chrono::steady_clock::now() > deadline) {
 						logger::warn("[SCM] ClearLightArrays proceeding with a shadow render still in flight (reader wait timed out)");
 						break;
