@@ -30,6 +30,7 @@ public:
 		float4x4 InvShadowProj[2];
 		float2 EndSplitDistances;
 		float2 StartSplitDistances;
+		// Third sun cascade, which reaches past the two cascades above; Interior Sun samples its window entries.
 		float DistantEndSplit;
 		uint pad0[3];
 		float4x4 DistantShadowProj;
@@ -41,7 +42,7 @@ public:
 	// 5 float4x4 (Shadow + Inv + Distant) + 2 float4 (splits + distant split/pad).
 	static_assert(sizeof(DirectionalShadowLightData) == 5 * sizeof(float4x4) + 2 * sizeof(float4),
 		"DirectionalShadowLightData layout drifted from its HLSL mirrors in ShadowSampling.hlsli, "
-		"UpdateProbesCS.hlsl, and VolumetricFogLightScatteringCS.hlsl");
+		"UpdateProbesCS.hlsl, VolumetricFogLightScatteringCS.hlsl, LightScattering.cs.hlsl, and ApShadow.hlsli");
 	// The sizeof guard above only catches drift that changes total size, not field order --
 	// the two local struct copies below only depend on these leading fields staying in place.
 	static_assert(offsetof(DirectionalShadowLightData, ShadowProj) == 0,

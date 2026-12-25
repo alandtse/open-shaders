@@ -4,6 +4,7 @@
 #include "Features/LightLimitFix/LightAttach.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 #include "Features/LightLimitFix/SettingsSanitize.h"
+#include "Features/LightLimitFix/ShadowCasterInternal.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Features/LightLimitFix/ShadowMeshExclusions.h"
 #include "Features/PhysicalSky.h"
@@ -1161,6 +1162,8 @@ void LightLimitFix::UpdateLights()
 {
 	ZoneScopedN("LLF::UpdateLights");
 
+	sceneLights.clear();
+
 	auto context = globals::d3d::context;
 	if (!context || !lights || !lights->resource) {
 		// Drop last frame's particle lights so AddParticleLightLuminance (gameplay
@@ -1245,6 +1248,8 @@ void LightLimitFix::UpdateLights()
 						SetPointLightTypeFlags(light, bsLight);
 						if (!bsLight->affectWater)
 							light.lightFlags.set(LightFlags::NoWater);
+						if (ShadowCasterManager::IsPlayerAttachedLight(niLight))
+							light.lightFlags.set(LightFlags::PlayerAttached);
 						light.fade *= bsLight->lodDimmer;
 						const bool isPortalStrict = !IsGlobalLight(bsLight);
 
@@ -1267,6 +1272,7 @@ void LightLimitFix::UpdateLights()
 
 						if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4 && light.radius > 1e-4) {
 							lightsData.push_back(light);
+							sceneLights.push_back(niLight);
 						}
 					}
 				}
@@ -1283,6 +1289,8 @@ void LightLimitFix::UpdateLights()
 					SetPointLightTypeFlags(light, shadowLight);
 					if (!shadowLight->affectWater)
 						light.lightFlags.set(LightFlags::NoWater);
+					if (ShadowCasterManager::IsPlayerAttachedLight(niLight))
+						light.lightFlags.set(LightFlags::PlayerAttached);
 					light.fade *= shadowLight->lodDimmer;
 
 					if (!IsGlobalLight(shadowLight)) {
@@ -1313,6 +1321,7 @@ void LightLimitFix::UpdateLights()
 
 					if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4 && light.radius > 1e-4) {
 						lightsData.push_back(light);
+						sceneLights.push_back(niLight);
 					}
 				}
 			}

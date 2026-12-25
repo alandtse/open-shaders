@@ -235,11 +235,13 @@ void ExtendedEffect::LoadWeatherData()
 			if (iniKey.empty())
 				continue;
 
+			const auto& alias = uiVar.hasRootAlias ? uiVar.displayName : uiVar.legacyKey;
 			auto readValue = [&](const std::string& suffix) {
 				const auto key = iniKey + suffix;
 				const auto* value = file.Find(section, key);
-				if (!value && uiVar.hasRootAlias)
-					value = file.Find(section, uiVar.displayName + suffix);
+				// An empty override blocks the alias.
+				if (!value && !alias.empty() && !file.Contains(section, key))
+					value = file.Find(section, alias + suffix);
 				if (value)
 					values[key] = *value;
 			};

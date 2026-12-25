@@ -182,6 +182,33 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertIn("REFLECTIONS ", captured["key"])
         self.assertIn(("REFLECTIONS", None), captured["defines"])
 
+    def test_profile_enables_options_gated_on_runtime_readiness(self):
+        import yaml
+
+        headers = self.root / "src/Features"
+        headers.mkdir(parents=True)
+        (headers / "ExtendedMaterials.h").write_text(
+            'std::string GetShortName() override { return "ExtendedMaterials"; }\n'
+            'std::string_view GetShaderDefineName() override { return "EXTENDED_MATERIALS"; }\n'
+            'bool HasShaderDefine(RE::BSShader::Type type) override { return type == RE::BSShader::Type::BloodSplatter; }\n',
+            encoding="utf-8")
+        (headers / "ExtendedMaterials.cpp").write_text(
+            'Options ExtendedMaterials::GetShaderDefineOptions()\n{\n'
+            ' if (TerrainReady())\n  options.emplace_back("EM_TERRAIN_VT", "");\n'
+            ' return options;\n}\n', encoding="utf-8")
+        self.write_config(entries=[{"entry": "BloodSplatter:Pixel:1", "defines": []},
+                                   {"entry": "Utility:Pixel:1", "defines": ["LOD_LANDSCAPE"]},
+                                   {"entry": "Utility:Pixel:2", "defines": []}])
+        output = self.root / "profile.yaml"
+        builder.filter_profile_defines(self.config, output, set(), self.root)
+        entries = yaml.safe_load(output.read_text())["shaders"][0]["configs"]["PSHADER"]["entries"]
+        self.assertIn("EM_TERRAIN_VT", entries[0]["defines"])
+        self.assertIn("EM_TERRAIN_VT", entries[1]["defines"])
+        self.assertNotIn("EM_TERRAIN_VT", entries[2]["defines"])
+        builder.filter_profile_defines(self.config, output, {"EXTENDED_MATERIALS"}, self.root)
+        entries = yaml.safe_load(output.read_text())["shaders"][0]["configs"]["PSHADER"]["entries"]
+        self.assertTrue(all("EM_TERRAIN_VT" not in entry["defines"] for entry in entries))
+
     def test_profile_keeps_reverse_z_disabled_for_older_defaults(self):
         import yaml
 

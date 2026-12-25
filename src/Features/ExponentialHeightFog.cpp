@@ -199,7 +199,7 @@ namespace
 void ExponentialHeightFog::RestoreDefaultSettings()
 {
 	settings = {};
-	disableInWorldMap = false;
+	disableInWorldMap = kDefaultDisableInWorldMap;
 }
 
 void ExponentialHeightFog::LoadSettings(json& o_json)
@@ -210,7 +210,7 @@ void ExponentialHeightFog::LoadSettings(json& o_json)
 	settings.volumetricFogNoiseType = std::min(settings.volumetricFogNoiseType, kVolumetricNoiseTypeCount - 1u);
 	settings.vanillaFogStrength = std::clamp(std::isfinite(settings.vanillaFogStrength) ? settings.vanillaFogStrength : Settings{}.vanillaFogStrength, 0.0f, 4.0f);
 	settings.fogLightingInfluence = std::clamp(std::isfinite(settings.fogLightingInfluence) ? settings.fogLightingInfluence : Settings{}.fogLightingInfluence, 0.0f, 1.0f);
-	disableInWorldMap = o_json.value("disableInWorldMap", false);
+	disableInWorldMap = o_json.value("disableInWorldMap", kDefaultDisableInWorldMap);
 }
 
 void ExponentialHeightFog::SaveSettings(json& o_json)
