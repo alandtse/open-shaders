@@ -525,13 +525,23 @@ class ShaderCacheManifestTests(unittest.TestCase):
         requests = {"a.cso": request, "b.cso": dict(request, defines=[["UNUSED", ""]]),
                     "used.cso": dict(request, defines=[["USED", ""]]), "entry.cso": dict(request, entryPoint="other")}
         fxc = FakeFxc(preprocess=lambda command: "used" if "/DUSED= " in command else "plain")
-        output = self.root / "timings.json"
         with patch.object(builder, "extra_shader_requests", return_value=requests), \
                 patch.object(builder.subprocess, "run", side_effect=fxc):
-            builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1, extra_timings=output)
+            builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1)
         self.assertEqual([path.name for path in fxc.compiled], ["a.cso", "used.cso", "entry.cso"])
         self.assertEqual((self.cache / "b.cso").read_bytes(), (self.cache / "a.cso").read_bytes())
-        self.assertEqual(json.loads(output.read_text())["b.cso"], 0)
+
+    def test_duplicate_timings_follow_what_the_runtime_shares(self):
+        standalone = {"kind": "standalone", "source": "Main.hlsl", "entryPoint": "main", "profile": "ps_5_0", "defines": []}
+        engine = dict(standalone, kind="engine", type="Grass", stage="Pixel")
+        requests = {"a.pso": standalone, "Grass/1.pso": engine, "b.pso": standalone, "Grass/2.pso": engine}
+        output = self.root / "timings.json"
+        with patch.object(builder, "extra_shader_requests", return_value=requests), \
+                patch.object(builder.subprocess, "run", side_effect=FakeFxc()), \
+                patch.object(builder.time, "perf_counter", side_effect=[0, 2]):
+            builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1, extra_timings=output)
+        self.assertEqual(json.loads(output.read_text()),
+                         {"a.pso": 2000, "b.pso": 2000, "Grass:Pixel:1": 2000, "Grass:Pixel:2": 0})
 
     def test_unpreprocessable_compiles_are_never_merged(self):
         commands = [["fxc.exe", "/T", "cs_5_0", "/Fo", name, "Main.hlsl"] for name in ("a", "b")]

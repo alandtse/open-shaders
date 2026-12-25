@@ -1329,7 +1329,7 @@ def group_identical_compiles(commands: list, jobs: int) -> list:
 def compile_distinct(commands: list, destinations: list, compile_one, jobs: int) -> tuple:
     """Run compile_one(index) once per distinct command and copy its blob to the duplicates.
 
-    Returns (failures, number of compiles run)."""
+    Returns (failures, index groups that shared a compile)."""
     groups = group_identical_compiles(commands, jobs)
 
     def compile_group(group):
@@ -1340,7 +1340,7 @@ def compile_distinct(commands: list, destinations: list, compile_one, jobs: int)
         return failure
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        return [failure for failure in pool.map(compile_group, groups) if failure], len(groups)
+        return [failure for failure in pool.map(compile_group, groups) if failure], groups
 
 
 def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jobs: int,
@@ -1351,7 +1351,7 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
         total = len(requests)
         requests = affected_extra_requests(requests, shaders, changed_list)
         print(f"{runtime}: {len(requests)}/{total} supplementary shaders selected")
-    timings = {}
+    elapsed_ms = {}
     items = list(requests.items())
     destinations = [cache / relative for relative in requests]
     include_dirs = unoptimized_include_dirs(shaders)
@@ -1381,8 +1381,7 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
         unoptimized = skips_optimization(relative) or NATIVE_LLF_CACHE_SUFFIX in destinations[index].stem
         start = time.perf_counter()
         result = subprocess.run(commands[index], capture_output=True, text=True)
-        if extra_timings:
-            timings[timing_key(relative, request)] = round((time.perf_counter() - start) * 1000)
+        elapsed_ms[index] = round((time.perf_counter() - start) * 1000)
         diagnostics = result.stdout + result.stderr
         warnings = set()
         for match in re.finditer(r"^.*warning (X\d+):.*$", diagnostics, re.MULTILINE):
@@ -1401,14 +1400,18 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
             print(f"{relative}: known FXC warning {known}")
         return None
 
-    failures, compiled = compile_distinct(commands, destinations, compile_one, jobs)
+    failures, groups = compile_distinct(commands, destinations, compile_one, jobs)
     if failures:
         raise ValueError("\n".join(failures))
     if extra_timings:
-        # A duplicate costs nothing, as in hlslkit's timing report: the runtime shares the compile too.
-        timings = {timing_key(*item): 0 for item in items} | timings
+        # The runtime shares identical engine compiles but runs every standalone one, so only the former cost zero.
+        timings = {}
+        for group in groups:
+            engine = [index for index in group if items[index][1]["kind"] == "engine"]
+            for index in group:
+                timings[timing_key(*items[index])] = 0 if index in engine[1:] else elapsed_ms[group[0]]
         extra_timings.write_text(json.dumps(timings, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"{runtime}: compiled {len(requests)} supplementary cache shaders ({compiled} distinct)")
+    print(f"{runtime}: compiled {len(requests)} supplementary cache shaders ({len(groups)} distinct)")
 
 
 # /Od surfaces optimizer-dependent diagnostics the /O3 release gate never sees: X4000 reports a value
@@ -1520,7 +1523,7 @@ def compile_unoptimized_permutations(cache: Path, shaders: Path, runtime: str, f
 
     destinations = [task[2] for task in missing]
     commands = [build_command(task, task[2]) for task in missing]
-    failures, compiled = compile_distinct(
+    failures, groups = compile_distinct(
         commands, destinations, lambda index: compile_command(commands[index], destinations[index]), jobs)
 
     with tempfile.TemporaryDirectory() as directory:
@@ -1536,7 +1539,7 @@ def compile_unoptimized_permutations(cache: Path, shaders: Path, runtime: str, f
             failures += [failure for failure in pool.map(verify, enumerate(sample)) if failure]
     if failures:
         raise ValueError("\n".join(failures))
-    print(f"{runtime}: compiled {len(missing)} NativeLLF permutations with /Od ({compiled} distinct); "
+    print(f"{runtime}: compiled {len(missing)} NativeLLF permutations with /Od ({len(groups)} distinct); "
           f"verified {len(sample)} of {len(present)} other /Od permutations")
 
 
