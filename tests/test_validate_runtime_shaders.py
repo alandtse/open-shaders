@@ -49,6 +49,7 @@ class RuntimeShaderSelectionTests(unittest.TestCase):
 
     def test_keeps_everything_when_the_change_set_cannot_be_narrowed(self):
         for paths in ((), (".github/configs/runtime-shader-variants.json",), ("tools/validate-runtime-shaders.py",),
+                      ("src/Features/PhysicalSky/ShaderPrograms.def", "package/Shaders/Root.hlsl"),
                       ("package/Shaders/Deleted.hlsli",)):
             with self.subTest(paths=paths):
                 self.assertEqual(self.select(*paths), {"Blur", "Glow", "Root.hlsl"})

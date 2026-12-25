@@ -1259,7 +1259,7 @@ def affected_shader_sources(shaders: Path, changed_list: Path, label: str) -> tu
     except (OSError, UnicodeDecodeError) as error:
         print(f"{label}: cannot read the changed-file list ({error}); compiling every shader")
         return None, []
-    if not changed:
+    if not changed or PHYSICAL_SKY_PROGRAMS in changed:
         return None, changed
     files, reason = classify_changes(changed)
     print(f"{label}: {reason}")
@@ -1276,8 +1276,8 @@ def affected_extra_requests(requests: dict, shaders: Path, changed_list: Path) -
     """Keep the requests whose source or transitive include changed, or all of them when that is unprovable."""
     from hlslkit.include_graph import normalize_rel
 
-    affected, changed = affected_shader_sources(shaders, changed_list, "Supplementary selection")
-    if affected is None or PHYSICAL_SKY_PROGRAMS in changed:
+    affected, _ = affected_shader_sources(shaders, changed_list, "Supplementary selection")
+    if affected is None:
         return requests
     return {relative: request for relative, request in requests.items()
             if normalize_rel(request["source"]) in affected}

@@ -20,9 +20,10 @@ class FakeFxc:
 
     BLOB = b"DXBC"
 
-    def __init__(self, preprocess=None, stderr=""):
+    def __init__(self, preprocess=None, stderr="", blob=None):
         self.preprocess = preprocess or (lambda command: "|".join(arg for arg in command if arg.startswith("/D")))
         self.stderr = stderr
+        self.blob = blob or (lambda command: self.BLOB)
         self.commands = []
 
     @property
@@ -34,7 +35,7 @@ class FakeFxc:
             Path(command[command.index("/P") + 1]).write_text(self.preprocess(command), encoding="utf-8")
         else:
             self.commands.append(command)
-            self.compiled[-1].write_bytes(self.BLOB)
+            self.compiled[-1].write_bytes(self.blob(command))
         return Mock(returncode=0, stdout="", stderr=self.stderr)
 
 
@@ -524,12 +525,13 @@ class ShaderCacheManifestTests(unittest.TestCase):
         request = {"kind": "standalone", "source": "Main.hlsl", "entryPoint": "main", "profile": "cs_5_0", "defines": []}
         requests = {"a.cso": request, "b.cso": dict(request, defines=[["UNUSED", ""]]),
                     "used.cso": dict(request, defines=[["USED", ""]]), "entry.cso": dict(request, entryPoint="other")}
-        fxc = FakeFxc(preprocess=lambda command: "used" if "/DUSED= " in command else "plain")
+        fxc = FakeFxc(preprocess=lambda command: "used" if "/DUSED= " in command else "plain",
+                      blob=lambda command: Path(command[command.index("/Fo") + 1]).name.encode())
         with patch.object(builder, "extra_shader_requests", return_value=requests), \
                 patch.object(builder.subprocess, "run", side_effect=fxc):
             builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1)
-        self.assertEqual([path.name for path in fxc.compiled], ["a.cso", "used.cso", "entry.cso"])
-        self.assertEqual((self.cache / "b.cso").read_bytes(), (self.cache / "a.cso").read_bytes())
+        self.assertEqual({name: (self.cache / name).read_bytes() for name in requests},
+                         {"a.cso": b"a.cso", "b.cso": b"a.cso", "used.cso": b"used.cso", "entry.cso": b"entry.cso"})
 
     def test_duplicate_timings_follow_what_the_runtime_shares(self):
         standalone = {"kind": "standalone", "source": "Main.hlsl", "entryPoint": "main", "profile": "ps_5_0", "defines": []}
