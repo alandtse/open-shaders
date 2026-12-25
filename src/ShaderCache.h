@@ -902,7 +902,7 @@ namespace SIE
 			const char* profile,
 			const char* entryPoint);
 
-		/** @brief A shader that CompileStandaloneBlobCached had to compile before the first frame. */
+		/** @brief A shader that CompileStandaloneBlobCached had to compile before the first frame was shown. */
 		struct StartupCompile
 		{
 			std::string shader;  ///< Source path and entry point.

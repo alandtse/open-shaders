@@ -4082,9 +4082,10 @@ namespace SIE
 		bool compiledFromSource = false;
 		const double compileStart = Util::GetNowSecs();
 		const HRESULT compiled = CompileStandaloneSource(srcPath, key->defines, entryPoint, profile, key->flags, *this, shaderBlob, shaderErrors, compileKey, [&] { compiledFromSource = true; });
-		if (compiledFromSource && !startupCompilesReported) {
+		if (compiledFromSource) {
 			std::scoped_lock lock(startupCompilesMutex);
-			startupCompiles.push_back({ std::format("{}:{}", srcPathStr, entryPoint), Util::GetNowSecs() - compileStart });
+			if (!startupCompilesReported)
+				startupCompiles.push_back({ std::format("{}:{}", srcPathStr, entryPoint), Util::GetNowSecs() - compileStart });
 		}
 		if (FAILED(compiled)) {
 			logger::warn("Shader compilation failed:\n\n{}", shaderErrors ? std::string_view(static_cast<const char*>(shaderErrors->GetBufferPointer()), shaderErrors->GetBufferSize()) : std::string_view("Unknown error"));
