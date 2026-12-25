@@ -1312,7 +1312,13 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	{
 		float3 unlitColor = useAmbientLighting || !isSkyObject ? baseColor.xyz : lightColor;
 #		if !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
-		const float3 selfLitColor = isSkyObject ? 0.0.xxx : lightColor * GetSelfLitAmount(baseColor.xyz);
+		float3 selfLitColor = lightColor;
+#			if defined(EFFECTS11) && !defined(IS_VOLUMETRIC_FOG)
+		// propertyColor already contains the particle intensity, which ambient lighting applies to the unlit part as well.
+		if (useAmbientLighting && particleIntensityApplies)
+			selfLitColor = lerp(baseColor.xyz * SharedData::enbSettings.ParticleIntensity, propertyColor * baseColor.xyz, lightingInfluence);
+#			endif
+		selfLitColor *= isSkyObject ? 0.0 : GetSelfLitAmount(baseColor.xyz);
 #		endif
 		bool relightSkyStatic = false;
 #		if defined(PHYSICAL_SKY)
