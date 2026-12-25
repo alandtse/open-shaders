@@ -173,8 +173,26 @@ file_common_defines:
             - WETNESS_EFFECTS
     Particle.hlsl:
         CSHADER: *id001
-        PSHADER: *id002
-        VSHADER: *id002
+        PSHADER: &id003a
+            - CLOUD_SHADOWS
+            - DYNAMIC_CUBEMAPS
+            - EFFECTS11
+            - EXP_HEIGHT_FOG
+            - IBL
+            - LIGHT_LIMIT_FIX
+            - LOD_BLENDING
+            - REAL_RAIN
+            - SCREEN_SPACE_SHADOWS
+            - SKYLIGHTING
+            - SSS
+            - TERRAIN_BLENDING
+            - TERRAIN_SHADOWS
+            - UNIFIED_WATER
+            - VANILLA_FRESNEL
+            - VOLUMETRIC_SHADOWS
+            - WATER_EFFECTS
+            - WETNESS_EFFECTS
+        VSHADER: *id003a
     RunGrass.hlsl:
         CSHADER: *id001
         PSHADER: &id004
@@ -202,6 +220,7 @@ file_common_defines:
     Sky.hlsl:
         CSHADER: *id001
         PSHADER: &id005
+            - ATMOSPHERIC_OPTICS
             - CLOUD_RELIGHT
             - CLOUD_SHADOWS
             - DYNAMIC_CUBEMAPS
@@ -211,6 +230,7 @@ file_common_defines:
             - IBL
             - LIGHT_LIMIT_FIX
             - LOD_BLENDING
+            - PROCEDURAL_AURORA
             - PROCEDURAL_SUN
             - SCREEN_SPACE_SHADOWS
             - SKYLIGHTING
@@ -12873,6 +12893,26 @@ shaders:
                         - ENVMAP
                         - FUR_SHELLS
                         - FUR_SHELLS_DEPTH
+                  - entry: Lighting:Pixel:1118051
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:8041
+                    defines:
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:8051
+                    defines:
+                        - DEFERRED
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
           VSHADER:
               common_defines:
                   - CLOUD_SHADOWS
@@ -13039,7 +13079,29 @@ shaders:
     - file: Particle.hlsl
       configs:
           PSHADER:
-              common_defines: *id010
+              common_defines:
+                  - CLOUD_SHADOWS
+                  - D3DCOMPILE_DEBUG
+                  - D3DCOMPILE_SKIP_OPTIMIZATION
+                  - DYNAMIC_CUBEMAPS
+                  - EFFECTS11
+                  - EXP_HEIGHT_FOG
+                  - IBL
+                  - LIGHT_LIMIT_FIX
+                  - LOD_BLENDING
+                  - PSHADER
+                  - REAL_RAIN
+                  - SCREEN_SPACE_SHADOWS
+                  - SKYLIGHTING
+                  - SSS
+                  - TERRAIN_BLENDING
+                  - TERRAIN_SHADOWS
+                  - UNIFIED_WATER
+                  - VANILLA_FRESNEL
+                  - VOLUMETRIC_SHADOWS
+                  - VR
+                  - WATER_EFFECTS
+                  - WETNESS_EFFECTS
               entries:
                   - entry: Particle:Pixel:0
                     defines: *id001
@@ -13062,7 +13124,29 @@ shaders:
                         - ENVCUBE
                         - RAIN
           VSHADER:
-              common_defines: *id011
+              common_defines:
+                  - CLOUD_SHADOWS
+                  - D3DCOMPILE_DEBUG
+                  - D3DCOMPILE_SKIP_OPTIMIZATION
+                  - DYNAMIC_CUBEMAPS
+                  - EFFECTS11
+                  - EXP_HEIGHT_FOG
+                  - IBL
+                  - LIGHT_LIMIT_FIX
+                  - LOD_BLENDING
+                  - REAL_RAIN
+                  - SCREEN_SPACE_SHADOWS
+                  - SKYLIGHTING
+                  - SSS
+                  - TERRAIN_BLENDING
+                  - TERRAIN_SHADOWS
+                  - UNIFIED_WATER
+                  - VANILLA_FRESNEL
+                  - VOLUMETRIC_SHADOWS
+                  - VR
+                  - VSHADER
+                  - WATER_EFFECTS
+                  - WETNESS_EFFECTS
               entries:
                   - entry: Particle:Vertex:0
                     defines: *id001
@@ -13166,6 +13250,7 @@ shaders:
       configs:
           PSHADER:
               common_defines:
+                  - ATMOSPHERIC_OPTICS
                   - CLOUD_RELIGHT
                   - CLOUD_SHADOWS
                   - D3DCOMPILE_DEBUG
@@ -13177,6 +13262,7 @@ shaders:
                   - IBL
                   - LIGHT_LIMIT_FIX
                   - LOD_BLENDING
+                  - PROCEDURAL_AURORA
                   - PROCEDURAL_SUN
                   - PSHADER
                   - SCREEN_SPACE_SHADOWS
@@ -13270,6 +13356,7 @@ shaders:
                         - DITHER
           VSHADER:
               common_defines:
+                  - ATMOSPHERIC_OPTICS
                   - CLOUD_RELIGHT
                   - CLOUD_SHADOWS
                   - D3DCOMPILE_DEBUG
@@ -13281,6 +13368,7 @@ shaders:
                   - IBL
                   - LIGHT_LIMIT_FIX
                   - LOD_BLENDING
+                  - PROCEDURAL_AURORA
                   - PROCEDURAL_SUN
                   - SCREEN_SPACE_SHADOWS
                   - SKYLIGHTING

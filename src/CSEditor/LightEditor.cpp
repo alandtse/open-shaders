@@ -660,7 +660,7 @@ void LightEditor::DrawLightTable(const ImVec2& size)
 				ImGui::SetScrollY(0.0f);
 			}
 
-			const auto* player = RE::PlayerCharacter::GetSingleton();
+			const auto* player = globals::game::player;
 			const RE::NiPoint3 playerPos = player ? player->GetPosition() : RE::NiPoint3{};
 			ImGuiListClipper clipper;
 			clipper.Begin(static_cast<int>(visible.size()), rowHeight);
@@ -2923,7 +2923,7 @@ void LightEditor::SortLights()
 	switch (sortOption) {
 	case SortOption::Distance:
 		{
-			const auto* player = RE::PlayerCharacter::GetSingleton();
+			const auto* player = globals::game::player;
 			const RE::NiPoint3 playerPos = player ? player->GetPosition() : RE::NiPoint3{};
 			sortBy([&](const LightInfo& a, const LightInfo& b) {
 				// Lights without a position always go last.

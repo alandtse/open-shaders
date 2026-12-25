@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "GpuPass.h"
 #include "State.h"
 #include "Util.h"
 
@@ -332,7 +333,7 @@ uint16_t HeightPyramidCache::Acquire(ID3D11ShaderResourceView* source, uint32_t 
 
 void HeightPyramidCache::Build(ID3D11DeviceContext* context, ID3D11ShaderResourceView* source, uint32_t channel, uint16_t slice)
 {
-	ZoneScopedN("HeightPyramidCache::Build");
+	CS_GPU_PASS("ExtendedMaterials::HeightPyramid");
 	const ComputeStateBackup backup(context);
 
 	ID3D11Buffer* cb = buildCB->CB();

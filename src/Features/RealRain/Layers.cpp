@@ -185,8 +185,19 @@ void RealRain::RestoreRainResources(RainResourceSlots& a_saved)
 
 void RealRain::RestoreParticleResources()
 {
+	auto* context = globals::d3d::context;
 	if (std::exchange(particleResourcesBound, false))
 		RestoreRainResources(particleResources);
+	if (std::exchange(drawDataBound, false)) {
+		ID3D11Buffer* vertexCB = savedVertexDrawCB.get();
+		ID3D11Buffer* pixelCB = savedPixelDrawCB.get();
+		context->VSSetConstantBuffers(kDrawDataSlot, 1, &vertexCB);
+		context->PSSetConstantBuffers(kDrawDataSlot, 1, &pixelCB);
+		savedVertexDrawCB = nullptr;
+		savedPixelDrawCB = nullptr;
+		ID3D11ShaderResourceView* nullSRVs[3]{};
+		context->PSSetShaderResources(kRaindropTextureSlot, 3, nullSRVs);
+	}
 	sceneTargets = {};
 }
 

@@ -1161,6 +1161,11 @@ bool RealRain::BindDrawData(bool a_dropCopy)
 			drawDataFailed = true;
 		}
 	}
+	if (!drawDataBound) {
+		context->VSGetConstantBuffers(kDrawDataSlot, 1, savedVertexDrawCB.put());
+		context->PSGetConstantBuffers(kDrawDataSlot, 1, savedPixelDrawCB.put());
+		drawDataBound = true;
+	}
 	context->VSSetConstantBuffers(kDrawDataSlot, 1, &cb);
 	context->PSSetConstantBuffers(kDrawDataSlot, 1, &cb);
 	context->PSSetShaderResources(kSceneColorSlot, 1, &srv);

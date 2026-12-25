@@ -1225,10 +1225,12 @@ def capture_shader_inputs(log: Path, output: Path) -> None:
 # Existing FXC diagnostics on standalone programs compiled with the runtime's release flags.
 STANDALONE_WARNINGS = {
     ("ExponentialHeightFog/VolumetricFogLightScatteringCS.hlsl", "main"): "X4714",
+    ("ExtendedMaterials/HeightPyramid.cs.hlsl", "main"): "X3556",
     ("PostProcessing/HistogramAutoExposure/histogram.cs.hlsl", "CS_Average"): "X4714",
     ("PostProcessing/PhysicalGlare/aperture.cs.hlsl", "CS_Aperture"): "X3556",
     ("PostProcessing/PhysicalGlare/fft.cs.hlsl", "CS_FFT"): "X3078",
     ("PostProcessing/PhysicalGlare/psf.cs.hlsl", "CS_ChromaticBlur"): "X4122",
+    ("ScreenSpaceShadows/LocalContactCS.hlsl", "main"): "X3557",
 }
 COLOR_GRADING_POW_WARNINGS = {
     "ACESTonemap", "FrostbiteTonemap", "LottesFilmic", "MelonTonemap", "OpenDRTTransform", "UchimuraFilmic",

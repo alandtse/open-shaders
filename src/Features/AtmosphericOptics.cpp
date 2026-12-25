@@ -190,7 +190,7 @@ float AtmosphericOptics::GetSkyStrength()
 	if (!sky || sky->mode.get() != RE::Sky::Mode::kFull)
 		return 0.0f;
 	// Region weather lists only change with the cell, so the coldness is worked out once per cell
-	const auto player = RE::PlayerCharacter::GetSingleton();
+	const auto player = globals::game::player;
 	const auto cell = player ? player->GetParentCell() : nullptr;
 	if (cell != coldnessCell) {
 		if (const auto known = GetColdness(cell)) {
@@ -211,8 +211,7 @@ float AtmosphericOptics::GetCoronaWeather(const RE::TESWeather* a_weather)
 
 uint32_t AtmosphericOptics::GetDayIndex(float a_offset)
 {
-	// The cached global is taken before the game creates its calendar, so ask for it directly
-	const auto calendar = RE::Calendar::GetSingleton();
+	const auto calendar = globals::game::calendar;
 	return calendar ? static_cast<uint32_t>(std::max(std::floor(calendar->GetDaysPassed() + a_offset), 0.0f)) : 0;
 }
 
@@ -256,7 +255,7 @@ AtmosphericOptics::DayType AtmosphericOptics::GetDay(Display& o_display, float& 
 	// Thin cloud greys the display out, whatever the crystals
 	o_display = Lerp(o_display, kThin, GetCloudiness());
 	// A chosen display or an incoming front shows throughout; otherwise only in passing spells
-	const auto calendar = RE::Calendar::GetSingleton();
+	const auto calendar = globals::game::calendar;
 	const float hours = calendar ? calendar->GetDaysPassed() * 24.0f : 0.0f;
 	const float start = period * 24.0f + (night ? -kSpellStartHour : kSpellStartHour);
 	o_spell = always ? 1.0f : GetSpell(seed, hours, start);
@@ -266,7 +265,7 @@ AtmosphericOptics::DayType AtmosphericOptics::GetDay(Display& o_display, float& 
 AtmosphericOptics::CommonBufferData AtmosphericOptics::GetCommonBufferData()
 {
 	// Off under Physical Sky and in realms with their own sky
-	const auto player = RE::PlayerCharacter::GetSingleton();
+	const auto player = globals::game::player;
 	const auto worldspace = player ? player->GetWorldspace() : nullptr;
 	if (worldspace != realmWorldspace) {
 		realmWorldspace = worldspace;
@@ -286,7 +285,7 @@ AtmosphericOptics::CommonBufferData AtmosphericOptics::GetCommonBufferData()
 
 	// Ease the strength and the crystals so halos fade in and out, and a new day or the turn to night blends
 	const auto now = std::chrono::steady_clock::now();
-	const auto calendar = RE::Calendar::GetSingleton();
+	const auto calendar = globals::game::calendar;
 	const float days = calendar ? calendar->GetDaysPassed() : 0.0f;
 	const bool snap = lastUpdate.time_since_epoch().count() == 0 || std::abs(days - lastDays) > kTimeSkipDays;
 	lastDays = days;

@@ -746,7 +746,7 @@ void PhysicalSky::ReleaseVolumetricScreenResources()
 	for (const auto& target : kScreenTargets)
 		(this->*target.texture).reset();
 	volMainHistoryValid = false;
-	volHistoryFrameDim = {};
+	volHistoryFrameDim = float2{};
 }
 
 bool PhysicalSky::EnsureCloudAmbientTransportResources()

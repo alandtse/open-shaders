@@ -6,6 +6,7 @@
 #include <sstream>
 
 #include "Features/TerrainVariation.h"
+#include "GpuPass.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
@@ -318,6 +319,7 @@ void TerrainVTBake::Bake(TerrainVT& terrainVT, LodTerrain& lodTerrain, const std
 	if (pages.empty())
 		return;
 
+	CS_GPU_PASS("ExtendedMaterials::TerrainVTBake");
 	vt = &terrainVT;
 	lod = &lodTerrain;
 	BeginBake();

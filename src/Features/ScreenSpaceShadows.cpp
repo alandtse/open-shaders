@@ -212,9 +212,13 @@ void ScreenSpaceShadows::DrawSettings()
 	}
 
 	ImGui::SeparatorText(T(TKEY("local_contact_header"), "Local Light Contact Shadows"));
+	if (globals::game::isVR) {
+		ImGui::TextWrapped("%s", T(TKEY("local_contact_vr_unsupported"), "Local light contact shadows are not supported in VR."));
+		return;
+	}
 	ImGui::Checkbox(T(TKEY("local_contact_enable"), "Enable Local Light Contact Shadows"), &localContact.LocalContactEnable);
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("%s", T(TKEY("local_contact_enable_tooltip"), "Traces the depth buffer toward nearby lights to darken them with small contact detail. Needs Light Limit Fix. Costs GPU time."));
+		ImGui::Text("%s", T(TKEY("local_contact_enable_tooltip"), "Traces the depth buffer toward nearby lights to darken them with small contact detail. Needs Light Limit Fix, and stays off while its own contact shadows are enabled. Costs GPU time."));
 	{
 		Util::DisableGuard disable(!localContact.LocalContactEnable);
 		ImGui::SliderFloat(T(TKEY("local_contact_strength"), "Strength"), &localContact.LocalContactStrength, 0.0f, 1.0f);
@@ -278,7 +282,7 @@ static const RE::NiBound* GetFixtureBound(RE::TESObjectREFR* a_ref, float a_ligh
 /** @brief Finds the largest object whose bounding box contains the light. Most lights are separate references, so nothing else links them. */
 static RE::ObjectRefHandle FindLightFixture(const RE::NiPoint3& a_position, float a_lightRadius)
 {
-	auto* tes = RE::TES::GetSingleton();
+	auto* tes = globals::game::tes;
 	// shortcut: searches only the light's own cell, extend to its neighbours if fixtures on exterior cell borders matter
 	auto* cell = !tes ? nullptr : tes->interiorCell ? tes->interiorCell :
 	                                                  tes->GetCell(a_position);
@@ -337,7 +341,7 @@ void ScreenSpaceShadows::UpdateLightFixtures()
 		}
 		if (bound) {
 			const auto center = bound->center - llf.eyePositionCached[0];
-			spheres[i] = { center.x, center.y, center.z, bound->radius };
+			spheres[i] = float4{ center.x, center.y, center.z, bound->radius };
 		}
 	}
 	std::erase_if(lightFixtures, [&](const auto& a_item) { return a_item.second.lastSeenFrame != frame; });
@@ -869,7 +873,8 @@ void ScreenSpaceShadows::PostPrepass()
 	context->PSSetShaderResources(45, 1, &view);
 
 	// Unbound while off: GetLocalContactShadow sees zero dimensions and skips its loads.
-	const bool localContactDrawn = localContact.LocalContactEnable && DrawLocalContactShadows();
+	// Lighting multiplies both systems, so drawing this with Light Limit Fix contact shadows on would darken twice.
+	const bool localContactDrawn = !globals::game::isVR && localContact.LocalContactEnable && !globals::features::lightLimitFix.settings.EnableContactShadows && DrawLocalContactShadows();
 	ID3D11ShaderResourceView* localView = localContactDrawn ? localContactBlurred->srv.get() : nullptr;
 	context->PSSetShaderResources(kLocalContactSlot, 1, &localView);
 }

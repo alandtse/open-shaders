@@ -125,7 +125,7 @@ namespace
 		// The diffuse alpha is the layer's height for the bake's height blend. A PBR set's height is its displacement
 		// map (slot 3) scaled about 0.5 by displacementScale, and 0.5 (no relief) without one, as loaded terrain reads it.
 		// shortcut: Terrain Helper displacement maps of legacy sets are not read; the diffuse alpha stands in.
-		pbr = {};
+		pbr = float4{};
 		if (const auto* pbrData = globals::features::truePBR.GetPBRTextureSetData(textureSet)) {
 			const char* heightPath = textureSet->GetTexturePath(static_cast<RE::BSTextureSet::Texture>(3));
 			const auto height = heightPath && *heightPath ? DecodeTexture(heightPath) : std::vector<uint8_t>{};
@@ -294,11 +294,11 @@ void LodTerrain::Post(Request request)
 
 RE::TESWorldSpace* LodTerrain::CurrentLandWorldSpace()
 {
-	auto* player = RE::PlayerCharacter::GetSingleton();
+	auto* player = globals::game::player;
 	auto* parentCell = player ? player->GetParentCell() : nullptr;
 	if (!parentCell || parentCell->IsInteriorCell())
 		return nullptr;
-	auto* tes = RE::TES::GetSingleton();
+	auto* tes = globals::game::tes;
 	return tes ? Util::GetLandDataWorldspace(tes->GetRuntimeData2().worldSpace) : nullptr;
 }
 
@@ -482,6 +482,9 @@ void LodTerrain::Bind(ID3D11DeviceContext* context, bool vertex)
 	if (vertex) {
 		context->VSSetShaderResources(kDataSlot, 1, srvs);
 		context->VSSetConstantBuffers(kVertexConstantSlot, 1, &constants);
+		// Clear VR's cached binding: grass draws skip rebinding their fade index here while it still matches.
+		if (globals::game::isVR)
+			globals::game::shadowState->GetVRRuntimeData().VSConstantBuffers[kVertexConstantSlot] = nullptr;
 	}
 }
 
@@ -514,6 +517,7 @@ void LodTerrain::BindForBake(ID3D11DeviceContext* context, float2 minimum, float
 
 void LodTerrain::WorkerLoop(std::stop_token stop)
 {
+	bool failureLogged = false;
 	while (!stop.stop_requested()) {
 		Request request;
 		{
@@ -523,25 +527,33 @@ void LodTerrain::WorkerLoop(std::stop_token stop)
 			request = std::move(requests.front());
 			requests.pop_front();
 		}
-		std::visit(Overloaded{
-					   [this](const LoadRequest& load) {
-						   LandRecord land;
-						   std::vector<uint8_t> acquired;
-						   CellJob job{ load.id, load.x, load.y };
-						   if (workerWorldSpace && ReadLand(workerWorldSpace, load.x, load.y, land)) {
-							   job = BuildCell(load, land, acquired);
-							   cellRefs[load.id] = std::move(acquired);
-						   }
-						   std::lock_guard lock(mutex);
-						   jobs.push_back(std::move(job));
-					   },
-					   [this](const ReleaseRequest& release) { Release(release.id); },
-					   [this](const ResetRequest& reset) {
-						   workerWorldSpace = reset.worldSpace;
-						   cellRefs.clear();
-						   paletteRefs.fill(0);
-					   } },
-			request);
+		try {
+			std::visit(Overloaded{
+						   [this](const LoadRequest& load) {
+							   LandRecord land;
+							   std::vector<uint8_t> acquired;
+							   CellJob job{ load.id, load.x, load.y };
+							   if (workerWorldSpace && ReadLand(workerWorldSpace, load.x, load.y, land)) {
+								   job = BuildCell(load, land, acquired);
+								   cellRefs[load.id] = std::move(acquired);
+							   }
+							   std::lock_guard lock(mutex);
+							   jobs.push_back(std::move(job));
+						   },
+						   [this](const ReleaseRequest& release) { Release(release.id); },
+						   [this](const ResetRequest& reset) {
+							   workerWorldSpace = reset.worldSpace;
+							   cellRefs.clear();
+							   paletteRefs.fill(0);
+						   } },
+				request);
+		} catch (const std::exception& e) {
+			if (!std::exchange(failureLogged, true))
+				logger::error("[Extended Materials] LOD terrain worker request failed; its cell keeps the LOD diffuse: {}", e.what());
+		} catch (...) {
+			if (!std::exchange(failureLogged, true))
+				logger::error("[Extended Materials] LOD terrain worker request failed; its cell keeps the LOD diffuse");
+		}
 	}
 }
 

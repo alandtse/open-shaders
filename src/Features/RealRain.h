@@ -367,8 +367,12 @@ private:
 	/** @brief Puts back the views BindRainResources saved, and clears a_saved. */
 	static void RestoreRainResources(RainResourceSlots& a_saved);
 	static constexpr UINT kRaindropTextureSlot = 80;  ///< Mirrors TexRaindropNormals in Particle.hlsl
-	RainResourceSlots particleResources{};            ///< Saved around the engine's rain draw
+	static_assert(kSceneColorSlot == kRaindropTextureSlot + 1 && kSceneDepthSlot == kRaindropTextureSlot + 2);
+	RainResourceSlots particleResources{};  ///< Saved around the engine's rain draw
+	winrt::com_ptr<ID3D11Buffer> savedVertexDrawCB;
+	winrt::com_ptr<ID3D11Buffer> savedPixelDrawCB;
 	bool particleResourcesBound = false;
+	bool drawDataBound = false;
 
 	// Rain shells, all drawn by one cone. Mirrors RainLayers::Segments in Layers.hlsl
 	static constexpr UINT kLayerSegments = 64;

@@ -105,7 +105,7 @@ private:
 	/** @brief Size of the sun shadow map array's slices in texels. */
 	static uint32_t GetShadowMapSize();
 
-	static inline std::array<CascadeState, kMaxCascades> cascades{};
+	static std::array<CascadeState, kMaxCascades> cascades;
 	static inline const RE::BSShadowDirectionalLight* sunLight = nullptr;
 	static inline uint32_t shadowMapSize = 0;
 	static inline uint32_t cascadeCount = 0;

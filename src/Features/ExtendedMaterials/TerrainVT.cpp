@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "GpuPass.h"
 #include "State.h"
 #include "Util.h"
 
@@ -224,6 +225,7 @@ void TerrainVT::DispatchFeedback(ID3D11ShaderResourceView* depth)
 	D3D11_TEXTURE2D_DESC depthDesc;
 	texture->GetDesc(&depthDesc);
 
+	CS_GPU_PASS("ExtendedMaterials::TerrainVTFeedback");
 	auto* context = globals::d3d::context;
 	winrt::com_ptr<ID3D11ComputeShader> oldShader;
 	context->CSGetShader(oldShader.put(), nullptr, nullptr);
