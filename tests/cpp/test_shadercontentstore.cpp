@@ -314,6 +314,8 @@ TEST_CASE("Readers never see a torn blob while writers and Trim run", "[ShaderCo
 	std::vector<std::string> blobs;
 	for (unsigned i = 0; i < kKeys; ++i)
 		blobs.push_back(BinaryBlob(100000, i));
+	// On a busy PC every reader can finish before the first writer starts
+	REQUIRE(store.Put(MakeKey(WithFlags(0)), blobs[0].data(), blobs[0].size()));
 	std::atomic<unsigned> torn{ 0 };
 	std::atomic<unsigned> hits{ 0 };
 	RunTogether(12, [&](unsigned t) {
