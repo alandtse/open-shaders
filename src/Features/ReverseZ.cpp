@@ -624,7 +624,7 @@ void ReverseZ::ApplyReverseProjection(void* a_cameraStateEntry, const RE::NiCame
 
 		g_reversalActive.store(true, std::memory_order_relaxed);
 		static bool logged = false;
-		if (!logged) {
+		if (!logged && spdlog::should_log(spdlog::level::debug)) {
 			logged = true;
 			LogProjection("cache entry", viewData.projMat, axis);
 		}
@@ -654,7 +654,7 @@ void ReverseZ::ReversePublishedProjection()
 		if (axis == ZAxis::kUnknown || AlreadyReversed(viewData->projMat, axis))
 			continue;
 		static bool logged = false;
-		if (!logged) {
+		if (!logged && spdlog::should_log(spdlog::level::debug)) {
 			logged = true;
 			LogProjection("published", viewData->projMat, axis);
 		}
@@ -672,7 +672,7 @@ void ReverseZ::TracePublishedCamera(const RE::NiCamera* a_camera)
 {
 	static std::unordered_set<uint64_t> seen;
 	constexpr size_t kMaxTraced = 64;
-	if (!activeThisBoot || seen.size() >= kMaxTraced)
+	if (!activeThisBoot || seen.size() >= kMaxTraced || !spdlog::should_log(spdlog::level::debug))
 		return;
 
 	auto* viewData = PublishedViewData(0);

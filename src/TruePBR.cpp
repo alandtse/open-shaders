@@ -135,7 +135,7 @@ namespace PNState
 			bool anyFailed = false;
 			for (auto& path : configs) {
 				if (enableVerboseJsonLogging) {
-					logger::debug("[TruePBR] loading json : {}", path);
+					logger::info("[TruePBR] loading json : {}", path);
 				}
 
 				std::string error;

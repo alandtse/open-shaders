@@ -52,7 +52,7 @@ namespace BSShaderHooks
 
 		const auto shaderDir = std::filesystem::current_path() /= std::format("Data\\Shaders\\{}\\"sv, loaderType);
 		if (std::filesystem::exists(shaderDir)) {
-			logger::debug("{}", shaderDir.generic_string());
+			logger::info("{}", shaderDir.generic_string());
 
 			std::size_t foundCount = 0;
 			std::size_t successCount = 0;

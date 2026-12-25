@@ -823,8 +823,11 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 				} else {
 					userSettings = std::move(parsed);
 					userFile.close();
-					if (!restoring)
-						ApplySavedLogLevel(userSettings);
+					if (!restoring) {
+						json earlySettings = { { "Advanced", defaultSettingsBaseline["Advanced"] } };
+						Util::Settings::OverlayRecognizedRootSettings(earlySettings, userSettings);
+						ApplySavedLogLevel(earlySettings);
+					}
 					importingUserSettings = !userSettings.contains(UserSettingsUpdates::kRevisionKey);
 					UpdateUserSettings(userConfigFilePath, userSettings, defaultSettingsBaseline["Disable at Boot"]);
 				}
