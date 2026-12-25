@@ -282,7 +282,7 @@ namespace
 					continue;
 				}
 				const auto file = std::ranges::find(contents, relativeFile, &PresetContent::File::relative);
-				auto* feature = Feature::FindFeatureByShortName(BaselineManager::ParseBaselineFeatureName(relativeFile));
+				auto* feature = Feature::FindFeatureByShortName(Feature::CurrentShortName(BaselineManager::ParseBaselineFeatureName(relativeFile)));
 				if (file == contents.end() || !file->document || !feature || !feature->HasPersonalSettings()) {
 					logger::warn("Could not copy Base Settings from '{}' for '{}'", sourcePack, Util::PathToUtf8(relativeFile));
 					result.cancelled = true;

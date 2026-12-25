@@ -13,12 +13,33 @@
 namespace PBR
 {
 #if defined(GLINT)
+	bool HasGlints(float logDensity)
+	{
+		return logDensity > 1.1f;
+	}
+
+	void PrepareGlints(inout MaterialProperties material, float4 parameters, float screenNoise, float2 position, float2 uv, float2 dx, float2 dy)
+	{
+		material.Noise = screenNoise;
+		material.GlintScreenSpaceScale = max(1, parameters.x);
+		material.GlintLogMicrofacetDensity = clamp(Constants::MaxGlintDensity - parameters.y, Constants::MinGlintDensity, Constants::MaxGlintDensity);
+
+		[branch] if (HasGlints(material.GlintLogMicrofacetDensity))
+		{
+			material.GlintMicrofacetRoughness = clamp(parameters.z, Constants::MinGlintRoughness, Constants::MaxGlintRoughness);
+			material.GlintDensityRandomization = clamp(parameters.w, Constants::MinGlintDensityRandomization, Constants::MaxGlintDensityRandomization);
+
+			float glintNoise = Random::R1Modified(float(SharedData::FrameCount), (Random::pcg2d(uint2(position)) / 4294967296.0).x);
+			Glints::PrecomputeGlints(glintNoise, uv, dx, dy, material.GlintScreenSpaceScale, material.GlintCache);
+		}
+	}
+
 	float3 SpecularMicrofacetWithGlint(float noise, float roughness, float3 F0, float NdotL, float NdotV, float NdotH, float VdotH, float3x3 tbnTr, float3 H,
 		float logDensity, float microfacetRoughness, float densityRandomization, Glints::GlintCachedVars glintCache,
 		out float3 F)
 	{
 		float D = BRDF::D_GGX(roughness, NdotH);
-		[branch] if (logDensity > 1.1)
+		[branch] if (HasGlints(logDensity))
 		{
 			float D_max = BRDF::D_GGX(roughness, 1);
 			D = Glints::SampleGlints2023NDF(noise, logDensity, microfacetRoughness, densityRandomization, glintCache, mul(tbnTr, H), D, D_max).x;
@@ -213,7 +234,7 @@ namespace PBR
 			float D = BRDF::D_GGX(material.Roughness, NdotH);
 
 #	if defined(GLINT)
-			[branch] if (material.GlintLogMicrofacetDensity > 1.1f)
+			[branch] if (HasGlints(material.GlintLogMicrofacetDensity))
 			{
 				float Dmax = BRDF::D_GGX(material.Roughness, 1.0f);
 				D = Glints::SampleGlints2023NDF(material.Noise, material.GlintLogMicrofacetDensity, material.GlintMicrofacetRoughness,

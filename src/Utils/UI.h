@@ -238,6 +238,9 @@ namespace Util
 	/** @brief Opens a native menu with a rounded highlight and padding for its themed popup corners. */
 	bool BeginRoundedMenu(const char* label, bool enabled = true);
 
+	/** @brief Editor IDs of the realms that bring their own sky: Sovngarde, the Soul Cairn and Apocrypha. */
+	inline const std::array<std::string, 4> kOtherRealms{ "Sovngarde", "DLC01SoulCairn", "DLC01Boneyard", "DLC2ApocryphaWorld" };
+
 	/** @brief True when the worldspace's editor ID is in the list, case-insensitive like the engine. */
 	bool IsWorldspaceListed(std::span<const std::string> a_list, const RE::TESWorldSpace* a_worldspace);
 

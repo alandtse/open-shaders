@@ -142,7 +142,15 @@ namespace FeatureIssues
 									 .userMessage = kBuiltIntoPlugin,
 									 .removedInVersion = { 0, 8, 0 },
 									 .modifiedShaderDirectory = true,
-									 .issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
+									 .issueType = FeatureIssueInfo::IssueType::OBSOLETE } },
+		{ "RainRefraction", { .shortName = "RainRefraction",
+								.displayName = "Rain Refraction",
+								.rejectionReason = "Renamed to Real Rain",
+								.replacementFeature = "RealRain",
+								.userMessage = "Rain Refraction is now Real Rain and your settings carry over. Remove the old Rain Refraction files.",
+								.removedInVersion = { 2, 1, 0 },
+								.modifiedShaderDirectory = false,
+								.issueType = FeatureIssueInfo::IssueType::OBSOLETE } }
 	};
 
 	const std::vector<FeatureIssueInfo>& GetFeatureIssues()

@@ -15,6 +15,7 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedMaterials.h"
 #include "Features/IBL.h"
 #include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Features/PhysicalSky.h"
@@ -448,6 +449,10 @@ void Deferred::DeferredPasses()
 	sceneDepthFinal = true;
 	if (auto& volumetricLighting = globals::features::volumetricLighting; volumetricLighting.loaded)
 		volumetricLighting.RenderAfterOpaqueVR();
+
+	// The pages the terrain shaders sample next frame: nothing is bound as a depth target here.
+	if (globals::features::extendedMaterials.loaded)
+		globals::features::extendedMaterials.terrainVT.DispatchFeedback(Util::AsReal(finalDepthCopy.depthSRV));
 	auto reflectance = renderer->GetRuntimeData().renderTargets[REFLECTANCE];
 
 	auto motionVectors = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
@@ -1027,7 +1032,7 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 	if (globals::shaderCache->IsEnabled() && globals::state->inWorld) {
 		auto& terrainBlending = globals::features::terrainBlending;
 		// Defer terrain rendering until after everything else
-		if (terrainBlending.loaded && terrainBlending.settings.Enabled) {
+		if ((terrainBlending.loaded && terrainBlending.settings.Enabled) || terrainBlending.useTerrainVT) {
 			terrainBlending.RenderTerrainBlendingPasses();
 		}
 	}
