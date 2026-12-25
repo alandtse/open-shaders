@@ -19,7 +19,7 @@ namespace
 		{ "LinearLighting", &Ownership::linearLighting },
 		{ "PostProcessing", &Ownership::postProcessing },
 		{ "ProceduralSun", &Ownership::proceduralSun },
-		{ "RainRefraction", &Ownership::rainRefraction },
+		{ "RealRain", &Ownership::realRain },
 	} };
 }
 

@@ -98,12 +98,15 @@ add_executable(
     test_snowdeformation_math.cpp
     test_rain_texture_footprint.cpp
     test_rain_math.cpp
+    test_real_rain_motion.cpp
+    test_real_rain_drop_anchor.cpp
     test_llf_sanitize.cpp
     test_llf_sun_shadows.cpp
     test_litregion.cpp
     test_interior_sun_intensity.cpp
     test_litcap.cpp
     test_passchainguard.cpp
+    test_shadowdrawgate.cpp
     test_hdr_png_metadata.cpp
     test_cacheinvalidation.cpp
     test_compilededupe.cpp

@@ -21,6 +21,7 @@ namespace Permutation
 	{
 		static const uint Glowmap = 2;
 		static const uint TreeAnim = 12;
+		static const uint MTLandLODBlend = 19;
 	}
 
 	namespace LightingFlags
@@ -28,7 +29,8 @@ namespace Permutation
 		static const uint VertexColor = (1 << 0);
 		static const uint Skinned = (1 << 1);
 		static const uint ModelSpaceNormals = (1 << 2);
-		// Flags 3 to 8 are unused
+		// Flags 3 to 8 are unused by vanilla; Community Shaders uses 3 to 5 (TruePbr, Deferred, LandscapeSeams)
+		static const uint LandscapeSeams = (1 << 5);  // Pixel lookup strips it, so it reaches the shader at runtime
 		static const uint Specular = (1 << 9);
 		static const uint SoftLighting = (1 << 10);
 		static const uint RimLighting = (1 << 11);
@@ -84,6 +86,8 @@ namespace Permutation
 		static const uint IsSecunda = (1 << 14);
 		static const uint ProjectedTextureIsSRGB = (1 << 12);
 		static const uint GrassPBR = (1 << 13);
+		static const uint WaterFlowmapAtlas = (1 << 15);
+		static const uint HairNormalFlow = (1 << 16);
 		// Fork-only flags reserve the high end so upstream's next sequential flag never collides.
 		static const uint TreeBend = (1u << 28);
 		static const uint IsEye = (1u << 31);
@@ -93,7 +97,6 @@ namespace Permutation
 		static const uint CaptureReflectionRadiance = (1u << 26);
 		static const uint MenuItem = (1u << 20);
 		static const uint CarriedShadowLight = (1u << 19);
-		static const uint WaterFlowmapAtlas = (1u << 18);
 #if defined(SNOW_COVER) && defined(PSHADER)
 		static const uint NoSnow = (1u << 25);
 		static const uint NoFoliageTint = (1u << 24);
@@ -113,6 +116,7 @@ namespace Permutation
 		static const int THLand5HasDisplacement = (1 << 5);
 		static const int THLandHasDisplacement = (1 << 9);
 		static const int TVMeshVariation = (1 << 10);
+		static const int TerrainNoBlend = (1 << 11);  // the mesh opts out of Terrain Blending
 	}
 
 	cbuffer PerShader : register(b4)
@@ -137,7 +141,7 @@ namespace Permutation
 		float TreeLeafBaseWindFlutterGain;
 		uint EnableAmbientGrassWind;
 
-		float MaterialEmissiveMultiplier;
+		float MaterialEmissiveMultiplier;  // Interior Sun window glow scale for this lighting draw, 1 otherwise
 		float GrassWindFlutterStrength;
 		float GrassWindFlutterFrequency;
 		float GrassWindSensitivity;
@@ -158,6 +162,10 @@ namespace Permutation
 		float3 canopyPadding;
 
 		float4 PerDrawFeatureData[6];
+
+		// Extended Materials height pyramid slices of the draw's height sources, two 16-bit
+		// slices per component (ExtendedMaterials::HeightPyramidSlice).
+		uint4 HeightPyramidSlices;
 	};
 
 	bool IsReflectionRadianceCapture()
