@@ -216,7 +216,6 @@ namespace ShadowCasterManager
 	struct RefusedLight
 	{
 		std::optional<EnableInputs> filed;
-		bool faulted{ false };  ///< the last filing broke off in the engine, so it is due again
 		std::uint32_t waitFrame{ 0 };
 		std::uint32_t refusedFrame{ 0 };
 	};

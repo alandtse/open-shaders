@@ -2310,18 +2310,6 @@ namespace ShadowCasterManager
 		}
 	}
 
-	/// The engine can meet a freed light in here, as in SafeEnableAndValidate: the fault skips this light alone. Returns false then.
-	__declspec(noinline) static bool SafeFile(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
-	{
-		__try {
-			GameEnableLight(ssn, light);
-			return true;
-		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-			LogShadowSehCatch(light);
-			return false;
-		}
-	}
-
 	/// The engine files a light under its rooms only as it adds or enables it, never while it is hidden or faded out, so a refused light
 	/// that moved or was shown since would stay refused in every room it reaches.
 	static void RefileRefusedLight(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
@@ -2336,13 +2324,15 @@ namespace ShadowCasterManager
 		if (added || frame - last.refusedFrame > 1)
 			last = { .waitFrame = frame };
 		last.refusedFrame = frame;
-		const bool changed = last.filed && (last.faulted || last.filed->translate != now.translate || !EnableInputsEquivalent(*last.filed, now));
+		const bool changed = last.filed && (last.filed->translate != now.translate || !EnableInputsEquivalent(*last.filed, now));
 		if (!RefilesRefusedLight(last.filed.has_value(), changed, frame - last.waitFrame, ReEnableInterval(light), kConvertReEnableRefreshFrames))
 			return;
 		last.filed = now;
 		last.waitFrame = frame;
 		ZoneNamedN(zRefile, "SCM::Engine::RefileRefusedLight", true);
-		last.faulted = !SafeFile(light, ssn);
+		GameEnableLight(ssn, light);
+		// Only a draw empties the scene roots the engine adds here, so a refused light's would pile up and be walked once per filing.
+		ShadowField(light, sceneAccumArray).clear();
 	}
 
 	static RE::BSShadowLight* SetupSunLight(RE::ShadowSceneNode* ssn)
@@ -4661,6 +4651,7 @@ namespace ShadowCasterManager
 			s_everHadShadow.clear();  // a cell swap recycles NiLight addresses
 			s_fadedOutLights.clear();
 			std::erase_if(s_lastValidFrame, [ssn](const auto& kv) { return !KeepsSlotThroughCellShift(ssn, kv.first); });
+			s_refusedLights.clear();
 			s_splitState.clear();  // bakeQueued defaults true: every light re-bakes
 			ShadowCasterManager::InvalidateAllStaticBakes();
 		}
