@@ -1,13 +1,11 @@
 #include "MenuManager.h"
 
-#include "EffectManager.h"
+#include "Editor/Effects11Editor.h"
 #include "Features/Effects11.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "PresetManager.h"
-#include "SettingManager.h"
-#include "State.h"
 #include "TextureManager.h"
 #include "Utils/UI.h"
 
@@ -84,8 +82,6 @@ MenuManager& MenuManager::GetSingleton()
 bool MenuManager::RenderPresetSelector()
 {
 	bool changed = false;
-	auto& settingManager = SettingManager::GetSingleton();
-	auto& effectManager = EffectManager::GetSingleton();
 	auto& effects11 = globals::features::effects11;
 	auto& presetManager = PresetManager::GetSingleton();
 
@@ -104,16 +100,8 @@ bool MenuManager::RenderPresetSelector()
 		if (ImGui::BeginCombo(T("feature.effects11.preset_location", "Preset location"), previewLabel.c_str())) {
 			for (const auto& loc : locations) {
 				const bool isSelected = active && active->root == loc.root;
-				if (Util::RoundedSelectable(loc.label.c_str(), isSelected)) {
-					presetManager.SetActiveLocation(loc.root);
-					effects11.settings.presetLocation = presetManager.ToRelativeKey(loc.root);
-					// After Load()/Apply(), not before: Save() piggybacks an ENB save for
-					// whatever preset is currently loaded, which would still be the old one.
-					settingManager.Load();
-					effectManager.Apply();
-					globals::state->Save();
-					changed = true;
-				}
+				if (Util::RoundedSelectable(loc.label.c_str(), isSelected))
+					Effects11Editor::GetSingleton().RequestPresetSwitch(loc.root);
 				RenderPresetTooltip(loc, active);
 			}
 			ImGui::EndCombo();
