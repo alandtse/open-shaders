@@ -258,10 +258,10 @@ bool ScreenSpaceShadows::LocalContactShadersReady()
 		localContactFailureGeneration = UINT64_MAX;
 	}
 	pendingLocalContactShader.Publish();
-	if (pendingLocalContactShader.Pending())
-		return false;
 	if (localContactShader && localContactBlurShader && (localContactSyncShader || !LocalContactStereoSyncActive()))
 		return true;
+	if (pendingLocalContactShader.Pending())
+		return false;
 
 	// Nothing queued and a shader missing: first use, an invalidation, or a failed compile. Retry a failure only
 	// after the compile failure memo has been cleared (any shader or include edit); otherwise the pass stays off.
