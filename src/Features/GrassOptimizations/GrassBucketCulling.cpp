@@ -1,9 +1,17 @@
+#include "Features/CloudShadows.h"
+#include "Features/ExponentialHeightFog.h"
 #include "Features/GrassCollision.h"
+#include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
+#include "Features/LODShadows.h"
+#include "Features/PhysicalSky.h"
+#include "Features/Skylighting.h"
+#include "Features/TerrainShadows.h"
 #include "Features/Wind/Wind.h"
 #include "GpuPass.h"
 #include "State.h"
 #include "Utils/Game.h"
+#include "VanillaBinding.h"
 
 void GrassOptimizations::CullGrass(const RE::NiCamera* camera, const CullView& view)
 {
@@ -134,11 +142,27 @@ void GrassOptimizations::CullGrass(const RE::NiCamera* camera, const CullView& v
 
 ID3D11ComputeShader* GrassOptimizations::GetCullCS()
 {
+	// Match the defines of the grass vertex shader.
+	Feature* features[] = {
+		&globals::features::grassCollision,
+		&globals::features::grassLighting,
+		&globals::features::skylighting,
+		&globals::features::physicalSky,
+		&globals::features::exponentialHeightFog,
+		&globals::features::cloudShadows,
+		&globals::features::terrainShadows,
+		&globals::features::lodShadows,
+	};
+
 	std::vector<std::pair<const char*, const char*>> defines;
-	if (globals::features::grassCollision.loaded)
-		defines.emplace_back("GRASS_COLLISION", "1");
+	for (auto* feature : features) {
+		if (feature->loaded)
+			defines.emplace_back(feature->GetShaderDefineName().data(), "1");
+	}
+
+	// Change the entry point's version with any binding or record layout change, so a mismatched DLL and shader fail to compile.
 	return cullCS.Get(L"Data\\Shaders\\GrassOptimizations\\GrassCullingCS.hlsl", defines,
-		"cs_5_0", "main", "GrassOptimizations::CullCS");
+		"cs_5_0", "CullGrassStereoV1", "GrassOptimizations::CullCS");
 }
 
 bool GrassOptimizations::DispatchCull(ID3D11DeviceContext* ctx)
@@ -182,9 +206,13 @@ bool GrassOptimizations::DispatchCull(ID3D11DeviceContext* ctx)
 	ctx->CSSetShaderResources(4, 1, &buckets);
 	ID3D11Buffer* paramsCB = cullDispatchCB->CB();
 	ctx->CSSetConstantBuffers(1, 1, &paramsCB);
-	ID3D11UnorderedAccessView* outputs[1 + kTierCount] = { bucketStore.arguments->uav.get() };
-	for (uint32_t tier = 0; tier < kTierCount; ++tier)
-		outputs[1 + tier] = bucketStore.cullOutput.tiers[tier]->UAV();
+	ID3D11UnorderedAccessView* outputs[1 + kTierCount * 2] = { bucketStore.arguments->uav.get() };
+	for (uint32_t tier = 0; tier < kTierCount; ++tier) {
+		if (const auto& buffer = bucketStore.cullOutput.tiers[tier])
+			outputs[1 + tier] = buffer->uav.get();
+		if (const auto& lightingBuffer = bucketStore.cullOutput.lightingTiers[tier])
+			outputs[1 + kTierCount + tier] = lightingBuffer->uav.get();
+	}
 	ctx->CSSetUnorderedAccessViews(0, ARRAYSIZE(outputs), outputs, nullptr);
 	ctx->Dispatch(params.dispatchWidth, (params.groupCount + params.dispatchWidth - 1) / params.dispatchWidth, 1);
 
@@ -585,10 +613,21 @@ void GrassOptimizations::DisableOptimizedDraws()
 
 void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB& params)
 {
+	activeDrawGroupMask = 0;
 	if (visibleBuckets.empty()) {
-		bucketStore.PrepareCullOutputs({});
+		bucketStore.PrepareCullOutputs({}, 0);
 		return;
 	}
+
+	uint32_t drawGroupMask = 1u;
+	for (const GrassBucket* bucket : visibleBuckets) {
+		if (bucket->lodMeshes[0])
+			drawGroupMask |= 1u << 1;
+		if (bucket->lodMeshes[1])
+			drawGroupMask |= 1u << 2;
+	}
+	if (settings.SimpleShadingPixelSize > 0.0f)
+		drawGroupMask |= drawGroupMask << kTierCount;
 
 	bool prepared;
 	{
@@ -596,13 +635,22 @@ void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB&
 
 		ID3D11ShaderResourceView* nullInstanceView = nullptr;
 		ctx->VSSetShaderResources(2, 1, &nullInstanceView);
+		ctx->VSSetShaderResources(6, 1, &nullInstanceView);
 
-		prepared = bucketStore.PrepareCullOutputs(visibleBuckets) && UploadCullBucketConstants(ctx) && UploadSliceTable(ctx);
+		const bool outputsReady = bucketStore.PrepareCullOutputs(visibleBuckets, drawGroupMask);
+		if (!outputsReady) {
+			// Covered shapes draw nothing, so return grass to the engine.
+			logger::error("[GRASS OPTIMIZATIONS] cull output unavailable; optimized drawing disabled");
+			releaseGrassAtPresent = true;
+		}
+
+		prepared = outputsReady && UploadCullBucketConstants(ctx) && UploadSliceTable(ctx);
 	}
 	if (!prepared) {
 		DisableOptimizedDraws();
 		return;
 	}
+	activeDrawGroupMask = drawGroupMask;
 
 	// Hi-Z changes compute bindings, so build it before binding the culling shader.
 	const bool useHiZ = settings.EnableOcclusionCulling && globals::hiZPyramid->Build(globals::d3d::device, ctx);
@@ -639,22 +687,29 @@ void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB&
 	ID3D11Buffer* frameBuffers[1]{ *globals::game::perFrame.get() };
 	ctx->CSSetConstantBuffers(12, 1, frameBuffers);
 
+	VanillaBinding::BindGrassLighting(true);
+	cullSkylightingCB->Update(globals::features::skylighting.BuildBufferData({ params.cameraPos[0][0], params.cameraPos[0][1], params.cameraPos[0][2] }));
+	ID3D11Buffer* skylightingCB = cullSkylightingCB->CB();
+	ctx->CSSetConstantBuffers(7, 1, &skylightingCB);
+
 	ID3D11Buffer* paramsCB = cullParamsCB->CB();
 	ctx->CSSetConstantBuffers(0, 1, &paramsCB);
 	ctx->CSSetShader(cullCS.get(), nullptr, 0);
 
 	// Reset all bucket arguments with one upload before dispatching.
 	const uint32_t eyeCount = Util::EyeCount();
-	const uint32_t argumentCount = (uint32_t)visibleBuckets.size() * eyeCount * kTierCount * kArgsStride / sizeof(uint32_t);
+	constexpr uint32_t kArgsDwords = kArgsStride / sizeof(uint32_t);
+	const uint32_t argumentCount = (uint32_t)visibleBuckets.size() * eyeCount * kDrawGroupCount * kArgsDwords;
 	cullArguments.assign(argumentCount, 0);
 
 	for (const GrassBucket* bucket : visibleBuckets) {
 		for (uint32_t eye = 0; eye < eyeCount; ++eye) {
-			auto* arguments = cullArguments.data() + (bucket->cullSlot * eyeCount + eye) * kTierCount * kArgsStride / sizeof(uint32_t);
-			arguments[0] = 3u * bucket->drawResources.key.triCount;
-			for (uint32_t tier = 1; tier < kTierCount; ++tier) {
-				if (const auto* lod = bucket->lodMeshes[tier - 1])
-					arguments[tier * kArgsStride / sizeof(uint32_t)] = lod->indexCount;
+			auto* arguments = cullArguments.data() + (bucket->cullSlot * eyeCount + eye) * kDrawGroupCount * kArgsDwords;
+			for (uint32_t tier = 0; tier < kTierCount; ++tier) {
+				const auto* lod = tier ? bucket->lodMeshes[tier - 1] : nullptr;
+				const uint32_t indexCount = tier ? (lod ? lod->indexCount : 0u) : 3u * bucket->drawResources.key.triCount;
+				arguments[tier * kArgsDwords] = indexCount;
+				arguments[(tier + kTierCount) * kArgsDwords] = indexCount;
 			}
 		}
 	}
@@ -666,13 +721,18 @@ void GrassOptimizations::UploadCullState(ID3D11DeviceContext* ctx, CullParamsCB&
 	ctx->CSSetShaderResources(2, 2, sharedSRVs);
 	const bool dispatched = DispatchCull(ctx);
 
-	ID3D11UnorderedAccessView* nullUAVs[1 + kTierCount] = {};
+	ID3D11UnorderedAccessView* nullUAVs[1 + kTierCount * 2] = {};
 	ctx->CSSetUnorderedAccessViews(0, (UINT)std::size(nullUAVs), nullUAVs, nullptr);
 	ID3D11ShaderResourceView* nullSRVs[5] = {};
 	ctx->CSSetShaderResources(0, (UINT)std::size(nullSRVs), nullSRVs);
 	// Shared b5/b6 must stay bound for subsequent compute passes.
 	ID3D11Buffer* nullDeformationBuffers[2] = {};
 	ctx->CSSetConstantBuffers(3, ARRAYSIZE(nullDeformationBuffers), nullDeformationBuffers);
+	ctx->CSSetConstantBuffers(7, 1, nullDeformationBuffers);
+	// Leave the cloud, terrain and distant shadow data at t25, t60 and t118 bound for later compute passes.
+	ctx->CSSetShaderResources(50, (UINT)std::size(nullSRVs), nullSRVs);
+	ctx->CSSetShaderResources(69, 1, nullSRVs);
+	ctx->CSSetShaderResources(112, 1, nullSRVs);
 	ID3D11SamplerState* nullDeformationSamplers[2] = {};
 	ctx->CSSetSamplers(14, ARRAYSIZE(nullDeformationSamplers), nullDeformationSamplers);
 	ctx->CSSetShader(nullptr, nullptr, 0);
