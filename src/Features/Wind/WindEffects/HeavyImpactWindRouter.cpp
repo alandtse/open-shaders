@@ -347,7 +347,7 @@ public:
 		if (auto* player = globals::game::player)
 			SubscribeToActor(*player);
 		DiscoverTrackedActors(HeavyImpactWindRouter::Settings::kDefaultTrackingDistance, weaponSwingsActive.load(std::memory_order_acquire));
-		logger::info("Registered heavy-impact wind routing");
+		logger::debug("Registered heavy-impact wind routing");
 	}
 
 	void Update(float a_frameTime, const HeavyImpactWindRouter::Settings& a_settings)

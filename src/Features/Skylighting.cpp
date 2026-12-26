@@ -99,10 +99,11 @@ void Skylighting::ReleaseProbeVolumes()
 {
 	if (!texProbeArray)
 		return;
-	ID3D11ShaderResourceView* nullViews[2] = {};
+	ID3D11ShaderResourceView* nullViews[4] = {};
 	auto context = globals::d3d::context;
 	context->PSSetShaderResources(50, 2, nullViews);
 	context->PSSetShaderResources(53, 1, nullViews);
+	context->VSSetShaderResources(50, 4, nullViews);
 	texProbeArray.reset();
 	texAccumFramesArray.reset();
 	texProbeCoverage.reset();
@@ -280,6 +281,17 @@ void Skylighting::SetupResources()
 		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, comparisonSampler.put()));
 		Util::SetResourceName(comparisonSampler.get(), "Skylighting::ComparisonSampler");
+
+		D3D11_SAMPLER_DESC wrapDesc = {};
+		wrapDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+		wrapDesc.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+		wrapDesc.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+		wrapDesc.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+		wrapDesc.MaxAnisotropy = 1;
+		wrapDesc.MinLOD = 0;
+		wrapDesc.MaxLOD = D3D11_FLOAT32_MAX;
+		DX::ThrowIfFailed(device->CreateSamplerState(&wrapDesc, linearWrapSampler.put()));
+		Util::SetResourceName(linearWrapSampler.get(), "Skylighting::LinearWrapSampler");
 	}
 
 	CompileComputeShaders();
@@ -425,6 +437,36 @@ float3 Skylighting::GetProbeCell(float3 eyePosition) const
 	return { round(cellID.x), round(cellID.y), round(cellID.z) };
 }
 
+Skylighting::SkylightingCB Skylighting::BuildBufferData(const float3& a_eyePos) const
+{
+	const auto cellID = GetProbeCell(a_eyePos);
+
+	return {
+		.OcclusionViewProj = OcclusionTransform,
+		.ZenithViewProj = ZenithTransform,
+		.OcclusionSHBasis4Pi = OcclusionSHBasis4Pi,
+		.PosOffset = cellID * GetProbeCellSize() - a_eyePos,
+		.ArrayOrigin = {
+			WrapProbeOrigin(cellID.x, probeArrayDims[0]),
+			WrapProbeOrigin(cellID.y, probeArrayDims[1]),
+			WrapProbeOrigin(cellID.z, probeArrayDims[2]) },
+		// A pending capture was taken from this frame's eye
+		.ZenithOffset = zenithEyePending ? float3{} : a_eyePos - zenithEyePos,
+		// False once Skylighting is switched off live: its capture is no longer bound for the shaders that read it
+		.ZenithValid = loaded && (zenithValid || zenithEyePending),
+		.MinDiffuseVisibility = settings.MinDiffuseVisibility,
+		.MinSpecularVisibility = settings.MinSpecularVisibility,
+		.ProbeDataReady = probeDataReady && HasProbeResources() && !queuedResetSkylighting.load(),
+		.ShadowDataAvailable = HasShadowData(),
+		.ArrayDims = { probeArrayDims[0], probeArrayDims[1], probeArrayDims[2] },
+		.ProbeArrayWorldSize = occlusionDistance,
+		.Enabled = settings.EnableSkylighting,
+		.AccumulateOcclusion = !zenithFrame,
+		.SliceStart = 0,
+		.SliceCount = probeArrayDims[2]
+	};
+}
+
 Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 {
 	ApplyProbeGrid();
@@ -444,9 +486,7 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 		zenithEyePending = false;
 	}
 
-	const auto cellSize = GetProbeCellSize();
 	const auto cellID = GetProbeCell(eyePos);
-	auto cellOrigin = cellID * cellSize;
 	float3 cellIDDiff = previousProbeCell - cellID;
 	pendingProbeCell = cellID;
 	const uint sliceCount = settings.EnableIncrementalProbeUpdates ? std::clamp(settings.StableSliceCount, 1u, probeArrayDims[2]) : 0u;
@@ -466,32 +506,15 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 		dispatchSliceStart = sliceCursor;
 		dispatchSliceCount = std::min(sliceCount, probeArrayDims[2] - sliceCursor);
 	}
-	probeGridBottomZ = cellOrigin.z - cellSize.z * probeArrayDims[2] * .5f;
+	probeGridBottomZ = (cellID.z - probeArrayDims[2] * .5f) * GetProbeCellSize().z;
 
-	return {
-		.OcclusionViewProj = OcclusionTransform,
-		.ZenithViewProj = ZenithTransform,
-		.OcclusionSHBasis4Pi = OcclusionSHBasis4Pi,
-		.PosOffset = cellOrigin - eyePos,
-		.ArrayOrigin = {
-			WrapProbeOrigin(cellID.x, probeArrayDims[0]),
-			WrapProbeOrigin(cellID.y, probeArrayDims[1]),
-			WrapProbeOrigin(cellID.z, probeArrayDims[2]) },
-		.ValidMargin = { (int)cellIDDiff.x, (int)cellIDDiff.y, (int)cellIDDiff.z },
-		.ZenithOffset = eyePos - zenithEyePos,
-		// False once Skylighting is switched off live: its capture is no longer bound for the shaders that read it
-		.ZenithValid = loaded && zenithValid,
-		.MinDiffuseVisibility = settings.MinDiffuseVisibility,
-		.MinSpecularVisibility = settings.MinSpecularVisibility,
-		.ProbeDataReady = probeDataReady && HasProbeResources() && !queuedResetSkylighting.load(),
-		.ShadowDataAvailable = HasShadowData(),
-		.ArrayDims = { probeArrayDims[0], probeArrayDims[1], probeArrayDims[2] },
-		.ProbeArrayWorldSize = occlusionDistance,
-		.Enabled = settings.EnableSkylighting,
-		.AccumulateOcclusion = !zenithFrame,
-		.SliceStart = dispatchSliceStart,
-		.SliceCount = dispatchSliceCount
-	};
+	auto data = BuildBufferData(eyePos);
+	data.ValidMargin[0] = (int)cellIDDiff.x;
+	data.ValidMargin[1] = (int)cellIDDiff.y;
+	data.ValidMargin[2] = (int)cellIDDiff.z;
+	data.SliceStart = dispatchSliceStart;
+	data.SliceCount = dispatchSliceCount;
+	return data;
 }
 
 bool Skylighting::HasShadowData() const
@@ -515,22 +538,22 @@ bool Skylighting::HasShadowData() const
 	return desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DARRAY && desc.Texture2DArray.ArraySize >= 2;
 }
 
+std::array<ID3D11ShaderResourceView*, 4> Skylighting::GetProbeSRVs() const
+{
+	return {
+		probeDataReady && texProbeArray ? texProbeArray->srv.get() : nullptr,
+		texProbeCoverage ? texProbeCoverage->srv.get() : nullptr,
+		texZenithOcclusion ? texZenithOcclusion->srv.get() : nullptr,
+		!probeDataReady || Util::IsInterior() || !texShadowVisibility ? nullptr : texShadowVisibility->srv.get()
+	};
+}
+
 void Skylighting::BindProbeResources(ID3D11DeviceContext* a_context)
 {
 	if (!a_context)
 		return;
-	const bool interior = Util::IsInterior();
-	ID3D11ShaderResourceView* srv = probeDataReady && texProbeArray ? texProbeArray->srv.get() : nullptr;
-	a_context->PSSetShaderResources(50, 1, &srv);
-
-	srv = !probeDataReady || interior || !texShadowVisibility ? nullptr : texShadowVisibility->srv.get();
-	a_context->PSSetShaderResources(53, 1, &srv);
-
-	std::array<ID3D11ShaderResourceView*, 2> coverageSrvs = {
-		texProbeCoverage ? texProbeCoverage->srv.get() : nullptr,
-		texZenithOcclusion ? texZenithOcclusion->srv.get() : nullptr
-	};
-	a_context->PSSetShaderResources(51, (uint)coverageSrvs.size(), coverageSrvs.data());
+	const auto srvs = GetProbeSRVs();
+	a_context->PSSetShaderResources(50, (uint)srvs.size(), srvs.data());
 }
 
 void Skylighting::Prepass()
@@ -618,6 +641,8 @@ void Skylighting::Prepass()
 			ID3D11ShaderResourceView* nullProbe = nullptr;
 			context->PSSetShaderResources(50, 1, &nullProbe);
 			context->PSSetShaderResources(53, 1, &nullProbe);
+			ID3D11ShaderResourceView* nullViews[4] = {};
+			context->VSSetShaderResources(50, (uint)std::size(nullViews), nullViews);
 			context->CSSetSamplers(0, (uint)samplers.size(), samplers.data());
 			context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 			context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
@@ -663,7 +688,7 @@ void Skylighting::Prepass()
 
 void Skylighting::PostPostLoad()
 {
-	logger::info("[SKYLIGHTING] Hooking BSLightingShaderProperty::GetPrecipitationOcclusionMapRenderPassesImp");
+	logger::debug("[SKYLIGHTING] Hooking BSLightingShaderProperty::GetPrecipitationOcclusionMapRenderPassesImp");
 	stl::write_vfunc<0x2D, BSLightingShaderProperty_GetPrecipitationOcclusionMapRenderPassesImpl>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::write_vfunc<0x6, BSUtilityShader_SetupGeometry>(RE::VTABLE_BSUtilityShader[0]);
 	stl::write_vfunc<0x7, BSUtilityShader_RestoreGeometry>(RE::VTABLE_BSUtilityShader[0]);
@@ -982,9 +1007,10 @@ void Skylighting::RenderOcclusion()
 
 	auto* occlusionTarget = zenithFrame ? texZenithOcclusion : texOcclusion;
 	if (zenithFrame) {
-		// Bound to pixel shaders since the last Prepass; unbind before writing it as depth
+		// Bound to pixel shaders since the last Prepass and to grass vertex shaders since their last draw; unbind before writing it as depth
 		ID3D11ShaderResourceView* nullSrv = nullptr;
 		globals::d3d::context->PSSetShaderResources(52, 1, &nullSrv);
+		globals::d3d::context->VSSetShaderResources(52, 1, &nullSrv);
 	}
 	precipitationTarget.depthSRV = Util::AsW32(occlusionTarget->srv.get());
 	precipitationTarget.texture = Util::AsW32(occlusionTarget->resource.get());

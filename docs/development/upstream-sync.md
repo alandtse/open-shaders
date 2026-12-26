@@ -24,7 +24,7 @@ Work in this order. The PR body records the result of every step, including the 
 1. Read the incoming commits for intent and list any that conflict with a decision the fork already made (rules 8 and 22). Settle those with the maintainer before merging.
 2. Merge the pinned upstream SHA with no strategy option and resolve each hunk by hand ([Commit structure](#commit-structure-for-a-conflicted-sync)).
 3. Check for losses in both directions and for stale leftovers (rules 7, 13 and 19), then restore what was lost (rules 10, 11 and 14).
-4. Check the incoming code itself: VR ([VR checks](#vr-checks-after-a-sync), rule 9), reuse (rule 18), Nexus flags (rule 17) and shader early returns (rule 20).
+4. Check the incoming code itself: VR ([VR checks](#vr-checks-after-a-sync), rule 9), reuse (rule 18), engine values driven twice (rule 23), Nexus flags (rule 17) and shader early returns (rule 20).
 5. Build `ALL`, build `Linux-ClangCL` (rules 15 and 16), and run the C++ and Python tests.
 6. Run the result in game on VR and one flat variant (rule 6), and write down what did not run. Do this before step 3 when the sync touches the files rule 6 names.
 7. Put upstream's own bugs on a follow-up list, not in the sync (rule 21).
@@ -112,6 +112,7 @@ The workflow `git merge --abort`s, posts the conflicted file list to the workflo
 6. **Run a shader-touching sync in game; a diff audit is not enough.** Fork code and upstream code can each be intact and still disagree once combined (for example a C++ constant-buffer binding against a different HLSL register layout), and only the rendered frame shows it.
     - For any change under `package/Shaders/`, look at the affected feature in game, including transitions the change reaches (resize, loading screen, menu open/close).
     - For `src/Features/Upscaling/`, `src/ShaderCache.*` or `src/Hooks.cpp`, do this as soon as the sync builds, before the loss passes.
+    - Move, look up and down, and change area and weather while the effect is on. Still images and a headset on the null driver cannot show an effect that wrongly follows the camera.
     - List in the PR body every changed path that never ran, per runtime. Loading a save does not exercise a feature that was off.
 7. **Run a fork-loss pass and an upstream-loss pass, each over every changed file.** The first looks for fork content missing from the result, the second for upstream content or intent. Give each reviewer rule 13's flagged lines plus the full `git diff <fork-pre-sync>..<HEAD> --stat` list, and treat any file its report does not name as unreviewed. The PR body states that both ran, how many files each covered and what they found.
 
@@ -126,6 +127,8 @@ The workflow `git merge --abort`s, posts the conflicted file list to the workflo
 10. **Restore the whole fix, not the flagged line.** When fork content is missing, find the commit that added it (`git log -S'<removed text>'`), read its message, and confirm every site it touched is still present.
 11. **Check that a replacement covers what it replaced.** When the merge swaps a fork counter, predicate or invariant for an upstream equivalent, compare what each one counts, what feeds it and what set it draws from. A plausible comment on the new code is not evidence.
 12. **Review your own adaptations like any other change.** Before adding a variable or mechanism to fix a build break, check whether the enclosing function already holds an equivalent value.
+    - If a port drops or changes upstream code that saves, restores or clears state, name what does that job in ours, or keep it.
+    - If a port moves a register or resource slot, list everything else that uses the new slot in that stage, the engine included.
 13. **Verify mechanically that every fork-added line survived.** For each file the merge touched (`git diff --name-only <pre-sync>..HEAD`):
     ```bash
     git diff $(git merge-base <pre-sync> upstream/dev) <pre-sync> -- <file>              # fork's own + lines before this sync
@@ -151,6 +154,7 @@ The workflow `git merge --abort`s, posts the conflicted file list to the workflo
 20. **Check incoming shader functions for early returns.** Compile the changed shaders with fxc before pushing. It reports X4000 for some functions that return from inside a branch, and shader validation accepts no new warnings; assign one result and return once at the end.
 21. **Leave upstream's own bugs out of the sync.** Fix them in separate PRs afterwards. List each one in the sync PR and say which must be fixed before the next release.
 22. **Raise upstream changes that reverse a fork decision before merging them.** Name the commit, the earlier decision and the trade-off, and ask the maintainer; do not settle it silently in either direction.
+23. **Check whether two features now drive the same engine value.** For each incoming hook or write to an engine field, search our tree for other hooks and writes on it, and decide which one acts when both features are on. Each side can be intact, so no diff pass shows it.
 
 ### Commit structure for a conflicted sync
 
@@ -179,14 +183,17 @@ Caches live in `.git/rr-cache/` and aren't pushed, so each maintainer builds the
 
 ## VR checks after a sync
 
-Upstream writes new code against the flat game, and a clean merge brings it in unchanged. Before merging the sync PR, search the incoming diff for the four patterns that break the side-by-side VR target:
+Upstream writes new code against the flat game, and a clean merge brings it in unchanged. Before merging the sync PR, search the incoming diff for the five patterns that break VR:
 
 - `graphicsState->screenWidth` / `screenHeight`: in VR these are the desktop preview window, not the headset target. Size a pass from the dimensions of its own input or output target. `globals::state->screenSize` is the full target in most passes, but under PerfMode it is the render resolution, so upscaler output sizes come from the display size instead. `Util::EyeWidth()` gives one eye of the chosen target.
 - A hand-rolled `isVR ? 2 : 1` or `/ 2` for eye math: use `Util::EyeCount()` and `Util::EyeWidth()`. The lint only matches the ternary forms, so review a manual `/ 2` by hand.
 - `GetRuntimeData()` on `RendererShadowState`, `NiCamera`, `PlayerCamera` or `ImageSpaceManager` with no VR branch: VR lays these out differently (`NiCamera`, `PlayerCamera` and `ImageSpaceManager` put the flat data at offset 0), so the flat read lands on other fields. Use `GET_INSTANCE_MEMBER` or an `isVR ? GetVRRuntimeData() : GetRuntimeData()` branch. Other classes with a `GetVRRuntimeData()` (`BSShadowLight`, `BSShaderAccumulator`) are not linted; check their new reads by hand.
 - A bound against `RE::RENDER_TARGETS::kTOTAL` or `RE::RENDER_TARGETS_DEPTHSTENCIL::kTOTAL`: VR has more targets, and the VR sun shadow passes use depth targets 17 and 18, so the bound rejects them. Use `Util::GetRenderTargetCount()` or `Util::GetDepthStencilCount()`. A comparison for equality is fine.
+- A constant buffer left bound in a slot the engine tracks: VR records vertex slots 0-2 and 7-11 and pixel slots 0 and 2 in `RendererShadowState` and skips the bind when its record matches. Restore the previous buffer after the draw, or clear the record.
 
 Also check any new screen-space rect, viewport or dispatch size: a rect projected with one view-projection matrix is only valid for that eye, so it needs one pass per eye with the eye index.
+
+Add each new shader define to `.github/configs/shader-validation-vr.yaml` wherever `shader-validation.yaml` has it. CI compiles only the listed combinations, so a missing define means its VR code is never compiled.
 
 `tests/test_architecture_lints.py` fails the sync PR on the preview-window size reads, the ternary eye-count forms, unbranched flat reads on those four classes and `kTOTAL` render-target bounds. A VR frame with the changed feature on is still the proof for sizing code; see [VR eye handling](vr-eye-handling.md).
 

@@ -57,7 +57,7 @@ namespace LODShadows
 #endif
 	Texture2D<float4> FilteredMask : register(t75);
 #if defined(EFFECT) && defined(PSHADER)
-	Texture2DArray<float2> RayDepthBounds : register(t54);
+	Texture2DArray<float2> RayDepthBounds : register(t34);
 
 	float GetRayVisibility(float3 start, float3 end, float slice, float bias, float texelSize)
 	{

@@ -665,6 +665,14 @@ namespace
 		return out;
 	}
 
+	json StartupCompilesToJson(const std::vector<SIE::ShaderCache::StartupCompile>& a_compiles)
+	{
+		json out = json::array();
+		for (const auto& compile : a_compiles)
+			out.push_back({ { "shader", compile.shader }, { "seconds", compile.seconds } });
+		return out;
+	}
+
 	json BuildInspectShadercacheResult(const json&)
 	{
 		// Built from thread-safe ShaderCache accessors. Poll completedTasks against a
@@ -683,6 +691,7 @@ namespace
 		return json{
 			{ "compiling", compiling || totalTasks != totalBefore },
 			{ "standalonePending", standalonePending },
+			{ "startupCompiles", StartupCompilesToJson(cache->GetStartupCompiles()) },
 			{ "completedTasks", cache->GetCompletedTasks() },
 			{ "totalTasks", totalTasks },
 			{ "failedTasks", cache->GetFailedTasks() },

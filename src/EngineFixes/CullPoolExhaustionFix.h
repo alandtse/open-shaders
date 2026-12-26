@@ -1,7 +1,7 @@
 #pragma once
 
 /**
- * @brief Drops culling appends once the BSCullingProcess free pool is nearly exhausted.
+ * @brief Appends ordered geometry unsorted once the BSCullingProcess free pool is nearly exhausted.
  *
  * BSCullingProcess::AppendVirtual writes through PopFreeQueueEntry's result with no null check,
  * so an exhausted 8192-entry pool is a guaranteed null write. Hooked on both the base and the
@@ -14,7 +14,7 @@ struct CullPoolExhaustionFix : EngineFix
 
 	void Install() override;
 
-	/** @brief Appends dropped since the last reset; the shadow scheduler drains it per frame. */
+	/** @brief Appends that bypassed the pool since the last reset; the shadow scheduler drains it per frame. */
 	static inline std::atomic<std::uint32_t> dropCount{ 0 };
 
 	template <class Vtable>

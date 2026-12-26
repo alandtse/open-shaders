@@ -8,6 +8,16 @@
 void HiZPyramid::SetupResources()
 {
 	paramsCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BaseParams>(), "HiZPyramid::ParamsCB");
+
+	D3D11_SAMPLER_DESC samplerDesc{};
+	samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+	samplerDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+	samplerDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+	samplerDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+	samplerDesc.ComparisonFunc = D3D11_COMPARISON_NEVER;
+	samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
+	DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&samplerDesc, pointClampSampler.put()));
+	Util::SetResourceName(pointClampSampler.get(), "HiZPyramid::PointClampSampler");
 }
 
 void HiZPyramid::ClearShaderCache()
@@ -57,6 +67,12 @@ ID3D11ShaderResourceView* HiZPyramid::GetLiveDepthSRV()
 	return Util::AsReal(renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV);
 }
 
+ID3D11ShaderResourceView* HiZPyramid::GetTerrainDepthSRV()
+{
+	auto& terrainBlending = globals::features::terrainBlending;
+	return terrainBlending.BlendsDepth() && terrainBlending.renderDepth ? Util::AsReal(terrainBlending.terrainDepth.depthSRV) : nullptr;
+}
+
 bool HiZPyramid::CreateTexture(ID3D11Device* device, uint32_t dstW, uint32_t dstH, uint32_t outputMipCount)
 {
 	D3D11_TEXTURE2D_DESC textureDesc{};
@@ -71,7 +87,7 @@ bool HiZPyramid::CreateTexture(ID3D11Device* device, uint32_t dstW, uint32_t dst
 	textureDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
 
 	try {
-		auto newTexture = std::make_unique<Texture2D>(textureDesc, nearest ? "HiZPyramid::Nearest" : "HiZPyramid::Texture");
+		auto newTexture = std::make_unique<Texture2D>(textureDesc, "HiZPyramid::Texture");
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		srvDesc.Format = DXGI_FORMAT_R32_FLOAT;
@@ -156,16 +172,12 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx, bool forc
 	// Preserve fractional tiles to keep UVs aligned with source depth.
 	uvScale = float2{ (float)srcW / kDownsampleFactor, (float)srcH / kDownsampleFactor };
 
-	std::vector<std::pair<const char*, const char*>> defines;
-	if (nearest)
-		defines.push_back({ "NEAREST_DEPTH", "" });
-
 	if (!baseCS) {
 		if (baseCSFailed)
 			return false;
 
 		baseCS.attach(static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\Common\\HiZ\\GrassHiZCS.hlsl", defines, "cs_5_0")));
+			Util::CompileShader(L"Data\\Shaders\\Common\\HiZ\\GrassHiZCS.hlsl", {}, "cs_5_0")));
 		if (!baseCS) {
 			baseCSFailed = true;
 			logger::error("[HiZ Pyramid] HiZ CS load failed ; occlusion culling disabled");
@@ -175,21 +187,28 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx, bool forc
 
 	if (!spdCS && !spdCSFailed) {
 		spdCS.attach(static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\Common\\HiZ\\SPD.hlsl", defines, "cs_5_0")));
+			Util::CompileShader(L"Data\\Shaders\\Common\\HiZ\\SPD.hlsl", {}, "cs_5_0")));
 		if (!spdCS) {
 			spdCSFailed = true;
 			logger::error("[HiZ Pyramid] SPD load failed ; large instances will not be occlusion culled");
 		}
 	}
 
-	paramsCB->Update(BaseParams{ srcW, srcH, padW, padH });
+	ID3D11ShaderResourceView* baseSRVs[2] = { srcSRV, usingLiveDepth ? GetTerrainDepthSRV() : nullptr };
+
+	D3D11_TEXTURE2D_DESC sourceDesc{};
+	if (!Util::GetTexture2DDesc(srcSRV, sourceDesc))
+		return false;
+
+	paramsCB->Update(BaseParams{ srcW, srcH, padW, padH, 1.0f / sourceDesc.Width, 1.0f / sourceDesc.Height, baseSRVs[1] ? 1u : 0u, 0 });
 
 	ID3D11UnorderedAccessView* nullUAVs[kOutputMipCount]{};
-	ID3D11ShaderResourceView* nullSRV = nullptr;
+	ID3D11ShaderResourceView* nullSRVs[2]{};
+	ID3D11SamplerState* nullSampler = nullptr;
 	ctx->CSSetUnorderedAccessViews(0, kOutputMipCount, nullUAVs, nullptr);
 
 	{
-		CS_GPU_PASS_SELECT(nearest, "HiZPyramid::NearestBase", "HiZPyramid::Base");
+		CS_GPU_PASS("HiZPyramid::Base");
 		// Detach kMAIN's DSV before sampling its depth.
 		ID3D11RenderTargetView* rtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
 		ID3D11DepthStencilView* dsv = nullptr;
@@ -200,13 +219,16 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx, bool forc
 
 		ID3D11Buffer* cb = paramsCB->CB();
 		ID3D11UnorderedAccessView* baseUAV = texture->uav.get();
+		ID3D11SamplerState* sampler = pointClampSampler.get();
 		ctx->CSSetShader(baseCS.get(), nullptr, 0);
 		ctx->CSSetConstantBuffers(0, 1, &cb);
-		ctx->CSSetShaderResources(0, 1, &srcSRV);
+		ctx->CSSetSamplers(0, 1, &sampler);
+		ctx->CSSetShaderResources(0, 2, baseSRVs);
 		ctx->CSSetUnorderedAccessViews(0, 1, &baseUAV, nullptr);
 		ctx->Dispatch((padW + 7) / 8, (padH + 7) / 8, 1);
 		ctx->CSSetUnorderedAccessViews(0, 1, nullUAVs, nullptr);
-		ctx->CSSetShaderResources(0, 1, &nullSRV);
+		ctx->CSSetShaderResources(0, 2, nullSRVs);
+		ctx->CSSetSamplers(0, 1, &nullSampler);
 
 		if (usingLiveDepth) {
 			ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, dsv);
@@ -221,7 +243,7 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx, bool forc
 
 	// Each group reduces one 64x64 base tile in shared memory.
 	if (spdCS) {
-		CS_GPU_PASS_SELECT(nearest, "HiZPyramid::NearestMips", "HiZPyramid::Mips");
+		CS_GPU_PASS("HiZPyramid::Mips");
 
 		const uint32_t groupsX = padW / kTileSize;
 		const uint32_t groupsY = padH / kTileSize;
@@ -240,7 +262,7 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx, bool forc
 		ctx->Dispatch(groupsX, groupsY, 1);
 
 		ctx->CSSetUnorderedAccessViews(0, kOutputMipCount, nullUAVs, nullptr);
-		ctx->CSSetShaderResources(0, 1, &nullSRV);
+		ctx->CSSetShaderResources(0, 1, nullSRVs);
 	}
 
 	valid = true;

@@ -176,7 +176,7 @@ void SpellShoutWindRouter::DataLoaded()
 
 	eventSourceHolder->AddEventSink<RE::TESSpellCastEvent>(this);
 	registered = true;
-	logger::info("Registered spell and shout wind router with {} cast records", routes.size());
+	logger::debug("Registered spell and shout wind router with {} cast records", routes.size());
 }
 
 void SpellShoutWindRouter::Reset()

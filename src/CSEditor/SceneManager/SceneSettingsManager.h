@@ -152,7 +152,7 @@ public:
 			}
 			eventSource->AddEventSink(&singleton);
 			registered = true;
-			logger::info("[SceneSettings] Registered MenuOpenCloseEventHandler");
+			logger::debug("[SceneSettings] Registered MenuOpenCloseEventHandler");
 			return true;
 		}
 	};

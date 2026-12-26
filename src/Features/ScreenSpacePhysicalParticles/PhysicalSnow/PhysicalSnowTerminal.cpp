@@ -83,14 +83,6 @@ bool PhysicalSnow::TerminalStorage::EnsureResources()
 			winrt::check_hresult(globals::d3d::device->CreateSamplerState(&sampler, rippleSampler.put()));
 			Util::SetResourceName(rippleSampler.get(), "PhysicalSnow::RippleSampler");
 		}
-		const auto compile = [](auto& shader, const char* entry) {
-			if (!shader)
-				shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-					L"Data\\Shaders\\PhysicalSnow\\PhysicalSnowTerminalCS.hlsl", {}, "cs_5_0", entry)));
-		};
-		compile(prepareCS, "PrepareMain");
-		compile(updateCS, "UpdateMain");
-		compile(transferCS, "TransferMain");
 		for (std::uint32_t kind = 0; kind < 2; ++kind) {
 			auto& pool = pools[kind];
 			if (requested[kind] <= pool.capacity && pool.capacity <= owner.settings.maximumSettledParticles)
@@ -128,6 +120,13 @@ bool PhysicalSnow::TerminalStorage::IsReady() const noexcept
 	return constants && waterInputs && rippleSampler && workArgs && prepareCS && updateCS && transferCS && pools[0].capacity && pools[1].capacity;
 }
 
+void PhysicalSnow::TerminalStorage::QueueShaders(Util::AsyncShaderSet& a_set)
+{
+	a_set.Add<ID3D11ComputeShader>(prepareCS, L"Data\\Shaders\\PhysicalSnow\\PhysicalSnowTerminalCS.hlsl", {}, "PrepareMain");
+	a_set.Add<ID3D11ComputeShader>(updateCS, L"Data\\Shaders\\PhysicalSnow\\PhysicalSnowTerminalCS.hlsl", {}, "UpdateMain");
+	a_set.Add<ID3D11ComputeShader>(transferCS, L"Data\\Shaders\\PhysicalSnow\\PhysicalSnowTerminalCS.hlsl", {}, "TransferMain");
+}
+
 void PhysicalSnow::TerminalStorage::ClearShaders()
 {
 	prepareCS = nullptr;
@@ -145,6 +144,8 @@ void PhysicalSnow::TerminalStorage::Reset()
 			if (args)
 				globals::d3d::context->ClearUnorderedAccessViewUint(args->uav.get(), clear);
 	lastUpdate = lastSolidUpdate = globals::state->timer;
+	solidLifetime.Reset();
+	waterLifetime.Reset();
 }
 
 float PhysicalSnow::TerminalStorage::MemoryMiB() const noexcept
@@ -162,6 +163,13 @@ PhysicalSnow::TerminalStorage::PoolBinding PhysicalSnow::TerminalStorage::Curren
 	return { pool.data[pool.front]->srv.get(), pool.args[pool.front]->srv.get(), pool.capacity };
 }
 
+float PhysicalSnow::TerminalStorage::LingerSeconds() const noexcept
+{
+	return owner.settings.enabled ?
+	           std::max(solidLifetime.Seconds(), waterLifetime.Seconds()) + kSolidUpdateIntervalSeconds :
+	           0.0F;
+}
+
 void PhysicalSnow::TerminalStorage::Consume(const ScreenSpacePhysicalParticles::Core::GPUEventConsumerContext& a_context)
 {
 	if (!IsReady())
@@ -171,10 +179,15 @@ void PhysicalSnow::TerminalStorage::Consume(const ScreenSpacePhysicalParticles::
 	Constants cb{ now, std::clamp(now - lastUpdate, 0.0F, kMaximumUpdateDeltaSeconds), 0, 0,
 		owner.activeSettings.solidFadeLifetime, owner.activeSettings.meltLifetime, pools[0].capacity, pools[1].capacity };
 	lastUpdate = now;
+	solidLifetime.Record(now, cb.solidLifetime);
+	waterLifetime.Record(now, cb.waterLifetime);
 	const auto ripples = ScreenSpacePhysicalParticles::GetWaterRipples();
 	cb.rippleMapping = ripples.mapping;
 	ScreenSpacePhysicalParticles::Core::RestingInputs water{};
-	const auto& height = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
+	auto& height = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
+	// Flakes melting on water follow its captured surface after the last airborne one lands.
+	if (ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().EmptySeconds() <= waterLifetime.Seconds())
+		height.RequestCapture();
 	water.waterAvailable = height.WaterReady();
 	water.waterMapping = float4{ height.WaterCenter().x, height.WaterCenter().y, height.WaterHalfExtent(), height.WaterTexelSize() };
 	water.flowSpeed = owner.activeSettings.waterFlowSpeed;

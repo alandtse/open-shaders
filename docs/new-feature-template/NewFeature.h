@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include "Utils/AsyncShaderSet.h"
+
 struct NewFeature : public Feature
 {
 	////////////////////////////////////////////////// Boilerplate
@@ -51,7 +53,8 @@ struct NewFeature : public Feature
 	// Resources
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
-	void CompileShaders();
+	void CompileShaders();  ///< Queues the shaders on the first call and collects the finished ones after that.
+	virtual void Prepass() override;
 
 	////////////////////////////////////////////////// Feature Specific Data
 	struct Settings
@@ -75,5 +78,6 @@ struct NewFeature : public Feature
 	eastl::unique_ptr<ConstantBuffer> cheeseCb = nullptr;  // Omit this if you want to put your CB in src/FeatureBuffer.cpp
 	eastl::unique_ptr<Texture2D> cheeseTex = nullptr;
 	winrt::com_ptr<ID3D11SamplerState> cheeseSampler = nullptr;
+	Util::AsyncShaderSet shaders;
 	winrt::com_ptr<ID3D11ComputeShader> cheeseCs = nullptr;
 };

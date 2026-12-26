@@ -110,7 +110,7 @@ namespace
 		{
 			const auto result = stl::detour_thunk<ConsoleCommandHook>(REL::RelocationID(50157, 51084));
 			if (result == NO_ERROR)
-				logger::info("[Terrain Shadows] Installed console time-change hook");
+				logger::debug("[Terrain Shadows] Installed console time-change hook");
 			else
 				logger::error("[Terrain Shadows] Failed to install console time-change hook: {}", result);
 		}
@@ -134,7 +134,7 @@ namespace
 
 			const auto result = stl::detour_thunk<VRFastTravelHook>(REL::RelocationID(39373, 40445));
 			if (result == NO_ERROR)
-				logger::info("[Terrain Shadows] Installed VR fast-travel completion hook");
+				logger::debug("[Terrain Shadows] Installed VR fast-travel completion hook");
 			else
 				logger::error("[Terrain Shadows] Failed to install VR fast-travel completion hook: {}", result);
 		}
@@ -159,7 +159,7 @@ namespace
 		{
 			const auto result = stl::detour_thunk<PapyrusSetGlobalValueHook>(REL::RelocationID(55352, 55923));
 			if (result == NO_ERROR)
-				logger::info("[Terrain Shadows] Installed Papyrus GameHour change hook");
+				logger::debug("[Terrain Shadows] Installed Papyrus GameHour change hook");
 			else
 				logger::error("[Terrain Shadows] Failed to install Papyrus GameHour change hook: {}", result);
 		}
@@ -333,7 +333,7 @@ void TerrainShadows::Precompute()
 	if (!globals::terrainHeightMap->GetCached())
 		return;
 
-	logger::info("Creating shadow texture...");
+	logger::debug("Creating shadow texture...");
 	{
 		if (texShadowHeight) {
 			auto context = globals::d3d::context;

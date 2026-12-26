@@ -114,6 +114,11 @@ public:
 		owner.DrawSharedRenderer(splat, a_context);
 	}
 
+	[[nodiscard]] bool HasIdleWork() const override
+	{
+		return splat && ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().EventRouteActive(owner.sharedTerminalEventRoute.index);
+	}
+
 private:
 	PhysicalBlood& owner;
 	bool splat{};
@@ -135,6 +140,11 @@ public:
 		const ScreenSpacePhysicalParticles::Core::GPUEventConsumerContext& a_context) override
 	{
 		owner.ConsumeSharedTerminalEvents(a_context);
+	}
+
+	[[nodiscard]] float LingerSeconds() const noexcept override
+	{
+		return owner.settings.enabled ? owner.settings.splatLifetime : 0.0F;
 	}
 
 private:
@@ -508,10 +518,8 @@ void PhysicalBlood::RefreshSharedRuntimeConfiguration()
 {
 	using namespace ScreenSpacePhysicalParticles::Core;
 	auto& runtime = ParticleRuntime::GetSingleton();
-	if (!sharedRegistrationReady) {
-		RegisterSharedRuntime();
+	if (!sharedRegistrationReady)
 		return;
-	}
 	static_cast<void>(runtime.SetFeatureLiveParticleBudget(sharedOwnerFeature, settings.maximumParticles));
 	if (sharedConfiguredEnabled != settings.enabled) {
 		static_cast<void>(runtime.SetRendererEnabled(sharedSplatRenderClass, settings.enabled));
@@ -557,7 +565,7 @@ void PhysicalBlood::InitializeWaterFieldCenter()
 	waterFieldCenterInitialized = true;
 }
 
-void PhysicalBlood::EnsureSharedShaders()
+void PhysicalBlood::QueueSharedShaders(Util::AsyncShaderSet& a_set)
 {
 	std::vector<std::pair<const char*, const char*>> lightingDefines;
 	if (globals::features::effects11.loaded)
@@ -577,78 +585,47 @@ void PhysicalBlood::EnsureSharedShaders()
 	if (globals::features::cloudShadows.loaded)
 		lightingDefines.emplace_back("CLOUD_SHADOWS", "");
 
-	if (!ownedSplatDrawArgsCS) {
-		ownedSplatDrawArgsCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodSplatStorageCS.hlsl",
-			{},
-			"cs_5_0",
-			"BuildDrawArgumentsMain")));
-	}
-	if (!sharedTerminalEventCS) {
-		sharedTerminalEventCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodWaterEventCS.hlsl",
-			{},
-			"cs_5_0",
-			"ConsumeTerminalEventsMain")));
-	}
-	if (!sharedAirborneVS) {
+	a_set.Add<ID3D11ComputeShader>(ownedSplatDrawArgsCS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodSplatStorageCS.hlsl", {}, "BuildDrawArgumentsMain");
+	a_set.Add<ID3D11ComputeShader>(sharedTerminalEventCS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodWaterEventCS.hlsl", {}, "ConsumeTerminalEventsMain");
+	{
 		auto defines = lightingDefines;
 		defines.emplace_back("VSHADER", "");
 		defines.emplace_back("AIRBORNE_PASS", "");
-		sharedAirborneVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl",
-			defines,
-			"vs_5_0",
-			"VSMain")));
+		a_set.Add<ID3D11VertexShader>(sharedAirborneVS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", std::move(defines), "VSMain");
 	}
-	if (!ribbonVS) {
+	{
 		auto defines = lightingDefines;
 		defines.emplace_back("VSHADER", "");
 		defines.emplace_back("AIRBORNE_PASS", "");
 		defines.emplace_back("RIBBON_PASS", "");
-		ribbonVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl",
-			defines, "vs_5_0", "RibbonVSMain")));
+		a_set.Add<ID3D11VertexShader>(ribbonVS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", std::move(defines), "RibbonVSMain");
 	}
-	if (!ribbonPS) {
+	{
 		auto defines = lightingDefines;
 		defines.emplace_back("PSHADER", "");
 		defines.emplace_back("AIRBORNE_PASS", "");
 		defines.emplace_back("RIBBON_PASS", "");
-		ribbonPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", defines, "ps_5_0", "PSMain")));
+		a_set.Add<ID3D11PixelShader>(ribbonPS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", std::move(defines), "PSMain");
 	}
-	if (!sharedSplatVS) {
+	{
 		auto defines = lightingDefines;
 		defines.emplace_back("VSHADER", "");
 		defines.emplace_back("SPLAT_PASS", "");
 		defines.emplace_back("OWNED_SPLAT_STORAGE", "");
-		sharedSplatVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl",
-			defines,
-			"vs_5_0",
-			"VSMain")));
+		a_set.Add<ID3D11VertexShader>(sharedSplatVS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", std::move(defines), "VSMain");
 	}
-	if (!sharedAirbornePS) {
+	{
 		auto defines = lightingDefines;
 		defines.emplace_back("PSHADER", "");
 		defines.emplace_back("AIRBORNE_PASS", "");
-		sharedAirbornePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl",
-			defines,
-			"ps_5_0",
-			"PSMain")));
+		a_set.Add<ID3D11PixelShader>(sharedAirbornePS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", std::move(defines), "PSMain");
 	}
-	if (!sharedSplatPS) {
+	{
 		auto defines = lightingDefines;
 		defines.emplace_back("PSHADER", "");
 		defines.emplace_back("SPLAT_PASS", "");
 		defines.emplace_back("OWNED_SPLAT_STORAGE", "");
-		sharedSplatPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl",
-			defines,
-			"ps_5_0",
-			"PSMain")));
+		a_set.Add<ID3D11PixelShader>(sharedSplatPS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", std::move(defines), "PSMain");
 	}
 }
 

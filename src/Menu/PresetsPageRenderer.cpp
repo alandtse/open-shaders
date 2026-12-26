@@ -1,6 +1,7 @@
 #include "PresetsPageRenderer.h"
 #include "PCH.h"
 
+#include "BaselineManager.h"
 #include "CSEditor/Browser/BrowserWidgets.h"
 #include "CSEditor/EditorWindow.h"
 #include "Feature.h"
@@ -12,6 +13,8 @@
 #include "Menu/FeatureListRenderer.h"
 #include "Menu/IconLoader.h"
 #include "Menu/Icons/helpers/IconFonts.h"
+#include "Menu/Presets/ConflictPrompt.h"
+#include "Menu/Presets/MissingSettings.h"
 #include "Menu/Presets/PresetExportPanel.h"
 #include "Menu/Presets/SceneFilesPanel.h"
 #include "Menu/ThemeManager.h"
@@ -183,6 +186,7 @@ namespace
 			ApplyPack(pack);
 			return;
 		}
+		const auto prompt = PresetCompatibility::GetConflictPrompt(conflicts.size());
 		std::string message;
 		for (const auto* line : { &pack.compat.versionMessage, &pack.compat.featuresMessage }) {
 			if (!line->empty())
@@ -191,7 +195,7 @@ namespace
 		if (!conflicts.empty()) {
 			if (!message.empty())
 				message += "\n\n";
-			message += T("menu.presets.replace_conflicts", "Applying this preset will disable these conflicting presets:");
+			message += prompt.message;
 		}
 
 		pendingApplyPackId = pack.id;
@@ -202,8 +206,7 @@ namespace
 			const auto* other = UnifiedPresetCatalog::GetSingleton().FindPack(id);
 			applyConfirmation.bulletItems.push_back(other ? other->name : id);
 		}
-		applyConfirmation.footer = T("menu.presets.compat_apply_anyway", "Apply it anyway?");
-		applyConfirmation.confirmLabel = T("menu.presets.apply", "Enable Preset");
+		applyConfirmation.confirmLabel = prompt.confirmLabel;
 		applyConfirmation.cancelLabel = T("ui.cancel", "Cancel");
 		applyConfirmation.Request();
 	}
@@ -327,6 +330,35 @@ namespace
 		return clicked;
 	}
 
+	void DrawPackMetadata(const UnifiedPresetCatalog::PackInfo& pack, const std::string& metaLine)
+	{
+		const auto& missing = BaselineManager::GetSingleton()->GetMissingSettings(pack.id);
+		if (!metaLine.empty()) {
+			if (!missing.empty())
+				ImGui::AlignTextToFramePadding();
+			Util::Text::Secondary("%s", metaLine.c_str());
+		}
+		if (missing.empty())
+			return;
+
+		const auto* title = T("menu.presets.missing_settings", "Missing settings");
+		ImGui::PushID(pack.id.c_str());
+		const SKSE::stl::scope_exit restoreID([] { ImGui::PopID(); });
+		PresetMissingSettings::DrawButton(!metaLine.empty(), Util::IconButtonSize(), [](const char* id) {
+			return Util::IconButton(id, Icons::TI(ICON_TI_EXCLAMATION_CIRCLE), nullptr, false, ImGui::GetColorU32(Util::Colors::GetWarning()));
+		});
+		if (!ImGui::IsPopupOpen(PresetMissingSettings::kPopup)) {
+			Util::AddTooltip(title);
+			return;
+		}
+		PresetMissingSettings::DrawPopup(missing, title,
+			T("menu.presets.missing_settings_note", "This version of {brand} skips these settings. The rest of the preset still applies."),
+			[](const std::string& featureName) {
+				auto* feature = Feature::FindRegisteredFeatureByShortName(featureName);
+				return feature ? feature->GetDisplayName() : featureName;
+			});
+	}
+
 	/** @brief Lists the preset's features and disable-at-boot choices. */
 	void DrawBaselineDetails(const UnifiedPresetCatalog::PackInfo& pack)
 	{
@@ -405,7 +437,7 @@ namespace
 				if (!enabled)
 					ImGui::PopStyleColor(4);
 			});
-			if (Util::ButtonWithFlash(enabled ? T("menu.presets.disable", "Disable Preset") : T("menu.presets.apply", "Enable Preset"))) {
+			if (Util::ButtonWithFlash(enabled ? T("menu.presets.disable", "Disable Presets") : T("menu.presets.apply", "Enable Preset"))) {
 				if (enabled) {
 					if (!catalog.DisablePack(pack.id))
 						ReportPresetChangeFailure();
@@ -414,11 +446,6 @@ namespace
 			}
 		}
 		ImGui::EndDisabled();
-		if (pack.source == UnifiedPresetCatalog::SourceKind::UnifiedPack && pack.valid) {
-			BrowserUI::SameLineIfFits(Util::IconButtonSize());
-			if (Util::IconButton("##DuplicatePack", Icons::TI(ICON_TI_COPY), T("menu.presets.duplicate", "Duplicate Preset")))
-				RequestDuplicatePack(pack);
-		}
 
 		if (pack.hasCSPresets || pack.hasBaseline || pack.hasFormEdits) {
 			BrowserUI::SameLineIfFits(ImGui::CalcTextSize(T("menu.presets.manage_contents", "Manage Preset...")).x + ImGui::GetStyle().FramePadding.x * 2.0f);
@@ -436,6 +463,12 @@ namespace
 			ImGui::PopStyleVar();
 		}
 		Util::AddTooltip(T("menu.presets.open_pack", "Open Preset Folder"));
+
+		if (pack.source == UnifiedPresetCatalog::SourceKind::UnifiedPack && pack.valid) {
+			BrowserUI::SameLineIfFits(Util::IconButtonSize());
+			if (Util::IconButton("##DuplicatePack", Icons::TI(ICON_TI_COPY), T("menu.presets.duplicate", "Duplicate Preset")))
+				RequestDuplicatePack(pack);
+		}
 
 		if (catalog.CanDeletePack(pack.id)) {
 			BrowserUI::SameLineIfFits(BrowserUI::IconButtonSize());
@@ -479,16 +512,14 @@ namespace
 		{
 			const Util::DisableGuard unavailable(priority >= count);
 			ImGui::SetCursorScreenPos(origin);
-			if (ImGui::ArrowButton("##Raise", ImGuiDir_Up))
+			if (Util::IconButton("##Raise", Icons::TI(ICON_TI_CHEVRON_UP), T("menu.presets.raise_priority", "Increase Base Settings priority")))
 				raise = true;
-			Util::AddTooltip(T("menu.presets.raise_priority", "Increase Base Settings priority"));
 		}
 		{
 			const Util::DisableGuard unavailable(priority <= 1);
-			ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + height - ImGui::GetFrameHeight()));
-			if (ImGui::ArrowButton("##Lower", ImGuiDir_Down))
+			ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + height - Util::IconButtonSize()));
+			if (Util::IconButton("##Lower", Icons::TI(ICON_TI_CHEVRON_DOWN), T("menu.presets.lower_priority", "Decrease Base Settings priority")))
 				raise = false;
-			Util::AddTooltip(T("menu.presets.lower_priority", "Decrease Base Settings priority"));
 		}
 		return raise;
 	}
@@ -623,7 +654,7 @@ void PresetsPageRenderer::RenderList()
 	const float rowGap = ImGui::GetStyle().ItemSpacing.y;
 	const float rowInset = ThemeManager::Constants::PRESET_ROW_INSET * scale;
 	const float statusGap = ThemeManager::Constants::PRESET_ROW_STATUS_GAP * scale;
-	const float buttonSize = ImGui::GetFrameHeight();
+	const float buttonSize = Util::IconButtonSize();
 	const float controlsWidth = buttonSize + rowInset;
 	const float controlsHeight = buttonSize * 2.0f + ImGui::GetStyle().ItemInnerSpacing.y;
 	const float rowWidth = ImGui::GetContentRegionAvail().x;
@@ -871,8 +902,7 @@ void PresetsPageRenderer::RenderDetail(const ImVec2& size)
 						metaLine += "  ·  ";
 					metaLine += "v" + pack->version;
 				}
-				if (!metaLine.empty())
-					Util::Text::Secondary("%s", metaLine.c_str());
+				DrawPackMetadata(*pack, metaLine);
 				if (!pack->nexusUrl.empty()) {
 					ImGui::SameLine(0.0f, style.ItemSpacing.x);
 					if (Util::LabeledButton("##NexusLink", Icons::TI(ICON_TI_EXTERNAL_LINK)))

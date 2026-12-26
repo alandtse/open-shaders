@@ -860,7 +860,7 @@ namespace NativeMenu::Vendor::VanillaSettingsEngine
 			a_list.Invoke("UpdateList");
 			RefreshRowAppearance(a_list);
 			g_optionsListTouched = true;
-			logger::info("VanillaSettingsEngine: injected {} setting(s) into '{}'", added, a_tab);
+			logger::debug("VanillaSettingsEngine: injected {} setting(s) into '{}'", added, a_tab);
 		}
 
 		// A tab opens at the top; the list otherwise keeps the last one's offset.
@@ -938,7 +938,7 @@ namespace NativeMenu::Vendor::VanillaSettingsEngine
 
 			g_showingCustomTab = true;
 			g_optionsListTouched = true;
-			logger::info("VanillaSettingsEngine: showing custom tab '{}' ({} setting(s))", a_tab, count);
+			logger::debug("VanillaSettingsEngine: showing custom tab '{}' ({} setting(s))", a_tab, count);
 		}
 
 		// Toggles which tab's rows OptionsList shows: vanilla's handler for a native
@@ -1083,7 +1083,7 @@ namespace NativeMenu::Vendor::VanillaSettingsEngine
 			BindItemPress(a_view, list, a_page, "onCSSettingsPress", &g_settingsPressHandler);
 
 			g_settingsListInjected = true;
-			logger::info("VanillaSettingsEngine: '{}' tab ready in the Settings list", g_customTab);
+			logger::debug("VanillaSettingsEngine: '{}' tab ready in the Settings list", g_customTab);
 		}
 
 		// Clips are recycled as the list scrolls, so the entry says which

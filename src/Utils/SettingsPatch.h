@@ -77,6 +77,10 @@ namespace Util::Settings
 	void PruneUnknownSettingKeys(json& a_incoming, const json& a_known,
 		const std::string& a_prefix, std::vector<std::string>& a_out);
 
+	/** @brief Reports missing paths separately from known settings with invalid values. */
+	void PruneUnknownSettingKeys(json& a_incoming, const json& a_known,
+		const std::string& a_prefix, std::vector<std::string>& a_out, std::vector<std::string>& mismatched);
+
 	// Collects keys of a_incoming that a_known has no counterpart for, as dotted
 	// paths, recursing into nested groups. The settings serializers drop keys they
 	// don't recognize, so a mis-nested or misspelled key would otherwise apply

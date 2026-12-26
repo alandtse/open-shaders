@@ -17,10 +17,14 @@ namespace ScreenSpacePhysicalParticles
 		void Update(float a_deltaTime);
 		/** @brief True when collision captures must run for the wind field or a debug view. */
 		bool NeedsCollisionCaptures() const noexcept { return WindField::GetSingleton().settings.enabled || voxels.settings.debug || forceDebug; }
+		/** @brief True while a debug view or the debug force needs the fields although no particle samples them. */
+		bool DebugActive() const noexcept { return voxels.settings.debug || forceDebug || debugEmitterEnabled.load(std::memory_order_acquire); }
 		/** @brief Draws the boundary cells and force arrows into the world camera's view. */
 		void DrawDebug(ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo);
 		/** @brief Requests a reset of the fields on the render thread. */
 		void Reset() noexcept;
+		/** @brief Clears the fields at once, on the render thread, so nothing samples old wind while they are not updated. */
+		void ResetWorld();
 		/** @brief Drops the cached field shaders so they recompile on the next update. */
 		void ClearShaderCache();
 		/** @brief Draws the wind field settings pages. */
@@ -47,7 +51,6 @@ namespace ScreenSpacePhysicalParticles
 		void DrawGridPage();
 		void DrawParticleWindPage();
 		void DrawDebugPage();
-		void ResetWorld();
 		void UpdateDebugEmitter(RE::PlayerCharacter& a_player);
 		void UpdateAmbientWind(const RE::TESObjectCELL& a_cell);
 

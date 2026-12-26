@@ -5,6 +5,7 @@
 #include "NativeParticleCurves.h"
 #include "NativeParticleLease.h"
 #include "NativeParticleLifetime.h"
+#include "Utils/AsyncShaderSet.h"
 
 #include <atomic>
 #include <mutex>
@@ -20,6 +21,8 @@ namespace ScreenSpacePhysicalParticles
 		static void InstallHooks();
 		static bool HooksInstalled() noexcept;
 		void Update(bool running);
+		/** @brief True while accepted imports, which the game no longer draws, wait for Update. */
+		[[nodiscard]] bool HasPendingImports();
 		void DrawSettings();
 		json Experiment(const json& request);
 #ifdef DEVBENCH_BRIDGE_ENABLED
@@ -40,6 +43,8 @@ namespace ScreenSpacePhysicalParticles
 			StopAccepting();
 		}
 		bool Enabled() const { return enabled.load(); }
+		/** @brief Queues the shaders on the first call and collects the finished ones after that. */
+		void EnsureShaders();
 		float LifetimeMultiplier() const { return lifetimeMultiplier.load(std::memory_order_relaxed); }
 		void SetLifetimeMultiplier(float value) { lifetimeMultiplier.store(Native::ClampLifetimeMultiplier(value), std::memory_order_relaxed); }
 		bool Verbose() const { return verbose.load(std::memory_order_relaxed); }
@@ -171,6 +176,7 @@ namespace ScreenSpacePhysicalParticles
 		std::unique_ptr<Renderer> renderer;
 		float cullRadiusScale{ 1 };
 		std::unique_ptr<Buffer> materialBins, materialDrawArgs, materialVisibleIDs;
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11ComputeShader> binCountShader, binPrefixShader, binScatterShader;
 		std::unique_ptr<Buffer> importBuffer;
 		std::unique_ptr<ConstantBuffer> constants;

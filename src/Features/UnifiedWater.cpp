@@ -397,7 +397,7 @@ bool UnifiedWater::MenuOpenCloseEventHandler::Register()
 
 	source->AddEventSink(&singleton);
 	registered = true;
-	logger::info("[Unified Water] Registered MenuOpenCloseEventHandler");
+	logger::debug("[Unified Water] Registered MenuOpenCloseEventHandler");
 	return true;
 }
 
@@ -542,7 +542,7 @@ void UnifiedWater::PostPostLoad()
 	gDisplacementMeshPos = &RE::BSShaderManager::GetWaterDisplacementMeshPosition();
 	gDisplacementMeshFlowCellOffset = &RE::BSShaderManager::GetWaterDisplacementMeshFlowCellOffset();
 
-	logger::info("[Unified Water] Installed hooks");
+	logger::debug("[Unified Water] Installed hooks");
 }
 
 namespace

@@ -12,6 +12,7 @@
 #include "Menu/ThemeManager.h"
 #include "NativeMenu/NativeMenu.h"
 #include "OSAPI/OSPluginApi.h"
+#include "Presets/UnifiedPresetCatalog.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/EditorIDCache.h"
@@ -104,7 +105,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			if (!messaging || !messaging->RegisterListener(nullptr, PluginApiMessageHandler))
 				logger::error("Failed to register Community Shaders API message listener");
 			else
-				logger::info("Registered Community Shaders API message listener during PostLoad");
+				logger::debug("Registered Community Shaders API message listener during PostLoad");
 
 			break;
 		}
@@ -157,6 +158,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			if (errors.empty()) {
 				globals::OnDataLoaded();
 				State::RegisterSceneTransitions();
+				UnifiedPresetCatalog::GetSingleton().ShowStartupConflicts();
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();
 
@@ -300,7 +302,7 @@ bool Load()
 
 	if (errors.empty()) {
 		Hooks::InstallEarlyHooks();
-		logger::info("Calling feature Load methods");
+		logger::debug("Calling feature Load methods");
 		Feature::ForEachLoadedFeature("Load", [](Feature* feature) { feature->Load(); });
 	}
 

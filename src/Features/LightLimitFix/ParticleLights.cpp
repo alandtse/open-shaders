@@ -49,7 +49,7 @@ void ParticleLights::GetConfigs()
 	particleLightConfigs["default"] = Config{};
 
 	if (std::filesystem::exists("Data\\ParticleLights")) {
-		logger::info("[LLF] Loading particle lights configs");
+		logger::debug("[LLF] Loading particle lights configs");
 
 		const auto configs = ListConfigs("Data\\ParticleLights");
 
@@ -59,14 +59,14 @@ void ParticleLights::GetConfigs()
 			logger::info("[LLF] {} matching inis found", configs.size());
 
 			for (auto& path : configs) {
-				logger::info("[LLF] loading ini : {}", path);
+				logger::debug("[LLF] loading ini : {}", path);
 
 				CSimpleIniA ini;
 				ini.SetUnicode();
 				ini.SetMultiKey();
 
 				if (const auto rc = ini.LoadFile(path.c_str()); rc < 0) {
-					logger::error("\t\t[LLF] couldn't read INI");
+					logger::error("\t\t[LLF] couldn't read INI: {}", path);
 					continue;
 				}
 
@@ -96,7 +96,7 @@ void ParticleLights::GetConfigs()
 	}
 
 	if (std::filesystem::exists("Data\\ParticleLights\\Gradients")) {
-		logger::info("[LLF] Loading particle lights gradients configs");
+		logger::debug("[LLF] Loading particle lights gradients configs");
 
 		const auto configs = ListConfigs("Data\\ParticleLights\\Gradients");
 
@@ -108,14 +108,14 @@ void ParticleLights::GetConfigs()
 		logger::info("[LLF] {} matching inis found", configs.size());
 
 		for (auto& path : configs) {
-			logger::info("[LLF] loading ini : {}", path);
+			logger::debug("[LLF] loading ini : {}", path);
 
 			CSimpleIniA ini;
 			ini.SetUnicode();
 			ini.SetMultiKey();
 
 			if (const auto rc = ini.LoadFile(path.c_str()); rc < 0) {
-				logger::error("\t\t[LLF] couldn't read INI");
+				logger::error("\t\t[LLF] couldn't read INI: {}", path);
 				continue;
 			}
 
@@ -145,15 +145,15 @@ void ParticleLights::GetConfigs()
 						uint32_t color = static_cast<uint32_t>(std::stoul(std::string(str), nullptr, 16));
 						data.color = color;
 					} catch (const std::exception&) {
-						logger::error("[LLF] invalid color");
+						logger::error("[LLF] invalid color: {}", path);
 						continue;
 					}
 				} else {
-					logger::error("[LLF] invalid color");
+					logger::error("[LLF] invalid color: {}", path);
 					continue;
 				}
 			} else {
-				logger::error("[LLF] missing color");
+				logger::error("[LLF] missing color: {}", path);
 				continue;
 			}
 

@@ -281,6 +281,8 @@ public:
 
 	/** @brief Returns the largest altitude-map value in a UV rectangle, or nothing when the map is not loaded or the rectangle leaves it. */
 	std::optional<float> GetSnowMapMaximum(float u0, float v0, float u1, float v1) const { return snowMap.Maximum(u0, v0, u1, v1); }
+	/** @brief Whether altitude or weather may lay snow within a_reach of a point, up to a_rise above it. */
+	bool MayCover(const RE::NiPoint3& a_center, float a_reach, float a_rise) const;
 
 private:
 	std::atomic<bool> active{ false };
@@ -303,6 +305,8 @@ private:
 	void DrawMaterialSettings();
 	bool IsBuilding(RE::TESObjectREFR* ref);
 	bool IsSnowFree(const RE::BSRenderPass* pass, uint32_t flags) const;
+	/** @brief Upper bound of the snow amount that altitude gives a column of this radius and top, or nothing where the map cannot tell. */
+	std::optional<float> MaximumAltitudeSnow(const RE::NiPoint3& a_center, float a_radius, float a_top) const;
 	void UpdateSurvival();
 	void ReleaseTextures();
 	Util::HeightMap snowMap;

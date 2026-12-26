@@ -101,7 +101,7 @@ void VanillaFresnel::PostPostLoad()
 {
 	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_vfunc<0x7, BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
-	logger::info("[VanillaFresnel] Installed hooks - BSLightingShader_SetupGeometry, BSLightingShader_RestoreGeometry");
+	logger::debug("[VanillaFresnel] Installed hooks - BSLightingShader_SetupGeometry, BSLightingShader_RestoreGeometry");
 }
 
 void VanillaFresnel::RestoreDefaultSettings()

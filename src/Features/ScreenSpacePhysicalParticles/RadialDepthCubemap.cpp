@@ -8,6 +8,7 @@
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/GeometryCapture.h"
+#include "Utils/Logging.h"
 #include "Utils/MathUtils.h"
 
 #include <algorithm>
@@ -181,23 +182,14 @@ namespace ScreenSpacePhysicalParticles
 
 	void RadialDepthCubemap::EnsureShaders()
 	{
-		auto* device = globals::d3d::device;
-		if (!device)
+		if (!globals::d3d::device)
 			return;
-		constexpr auto capturePath = L"Data\\Shaders\\ScreenSpacePhysicalParticles\\RadialDepthCapture.hlsl";
-		if (!captureVS)
-			captureVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(capturePath, {}, "vs_5_0", "main", captureVSBlob.put())));
-		if (!captureGS)
-			captureGS.attach(static_cast<ID3D11GeometryShader*>(Util::CompileShader(capturePath, { { "GSHADER", "" } }, "gs_5_0")));
-		if (!depthToRadialCS)
-			depthToRadialCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(capturePath, { { "CONVERTCS", "" } }, "cs_5_0")));
-		if (!debugCS) {
-			debugCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\RadialDepthDebugCS.hlsl",
-				{},
-				"cs_5_0",
-				"Main")));
-		}
+		shaders.Update([this](Util::AsyncShaderSet& a_set) {
+			a_set.Add<ID3D11VertexShader>(captureVS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\RadialDepthCapture.hlsl", {}, "main", &captureVSBlob);
+			a_set.Add<ID3D11GeometryShader>(captureGS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\RadialDepthCapture.hlsl", { { "GSHADER", "" } });
+			a_set.Add<ID3D11ComputeShader>(depthToRadialCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\RadialDepthCapture.hlsl", { { "CONVERTCS", "" } });
+			a_set.Add<ID3D11ComputeShader>(debugCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\RadialDepthDebugCS.hlsl", {}, "Main");
+		});
 	}
 
 	bool RadialDepthCubemap::DrawGeometry(RE::BSGeometry* a_geometry)
@@ -233,24 +225,22 @@ namespace ScreenSpacePhysicalParticles
 		seen.clear();
 		candidates.reserve(4096);
 		seen.reserve(8192);
+		const auto outOfRange = [&](const RE::NiBound& a_bound) {
+			const float radius = std::max(std::abs(a_bound.radius), 0.0F);
+			if (!std::isfinite(a_bound.center.x) || !std::isfinite(a_bound.center.y) ||
+				!std::isfinite(a_bound.center.z) || !std::isfinite(radius)) {
+				return true;
+			}
+			const float deltaX = a_bound.center.x - origin.x;
+			const float deltaY = a_bound.center.y - origin.y;
+			const float deltaZ = a_bound.center.z - origin.z;
+			const float maximumCenterDistance = range + radius;
+			return deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ >
+			       maximumCenterDistance * maximumCenterDistance;
+		};
 		const auto collectCandidate = [&](
 										  RE::BSGeometry* a_geometry) {
-			if (!a_geometry) {
-				return RE::BSVisit::BSVisitControl::kContinue;
-			}
-
-			const auto& bound = a_geometry->worldBound;
-			const float radius = std::max(std::abs(bound.radius), 0.0F);
-			if (!std::isfinite(bound.center.x) || !std::isfinite(bound.center.y) ||
-				!std::isfinite(bound.center.z) || !std::isfinite(radius)) {
-				return RE::BSVisit::BSVisitControl::kContinue;
-			}
-			const float deltaX = bound.center.x - origin.x;
-			const float deltaY = bound.center.y - origin.y;
-			const float deltaZ = bound.center.z - origin.z;
-			const float maximumCenterDistance = range + radius;
-			if (deltaX * deltaX + deltaY * deltaY + deltaZ * deltaZ >
-				maximumCenterDistance * maximumCenterDistance) {
+			if (!a_geometry || outOfRange(a_geometry->worldBound)) {
 				return RE::BSVisit::BSVisitControl::kContinue;
 			}
 			if (seen.contains(a_geometry) || !Utils::IsPositionOnlyCaptureGeometry(a_geometry, true))
@@ -272,7 +262,7 @@ namespace ScreenSpacePhysicalParticles
 		}
 		{
 			CS_GPU_PASS("SSPP::RadialDepthPreparation");
-			Utils::TraverseCaptureGeometries(worldRoot, collectCandidate);
+			Utils::TraverseCaptureGeometries(worldRoot, collectCandidate, outOfRange);
 			if (!a_interior) {
 				if (const auto exterior = Util::GetExteriorGrid()) {
 					for (std::uint32_t x = 0; x < exterior->width; ++x) {
@@ -281,7 +271,7 @@ namespace ScreenSpacePhysicalParticles
 							if (!land)
 								continue;
 							for (auto* mesh : land->loadedData->mesh)
-								Utils::TraverseCaptureGeometries(mesh, collectCandidate);
+								Utils::TraverseCaptureGeometries(mesh, collectCandidate, outOfRange);
 						}
 					}
 				}
@@ -433,8 +423,11 @@ namespace ScreenSpacePhysicalParticles
 		lastInterior = interior;
 		hasCaptureContext = true;
 		++capturedFrames;
+		static Util::OnceFlag truncationLogged;
+		if (captureTruncated && truncationLogged.First())
+			logger::warn("[SSPP] Radial depth capture hit its geometry limit; collision may miss some surfaces");
 		if (capturedFrames == 1 || contextChanged || manualRecapture || capturedFrames % 600 == 0) {
-			logger::info(
+			logger::debug(
 				"[SSPP] Radial depth capture: ready={} dimension={} range={:.0f} actor=({:.0f}, {:.0f}, {:.0f}) origin=({:.0f}, {:.0f}, {:.0f}) terrain={} static={}{}",
 				ready,
 				dimension,
@@ -518,6 +511,7 @@ namespace ScreenSpacePhysicalParticles
 
 	void RadialDepthCubemap::ClearShaderCache()
 	{
+		shaders.Cancel();
 		captureVS = nullptr;
 		captureGS = nullptr;
 		depthToRadialCS = nullptr;
