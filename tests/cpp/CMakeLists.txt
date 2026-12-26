@@ -147,6 +147,7 @@ add_executable(
     test_windfield.cpp
     test_sspp_coating_capacity.cpp
     test_sspp_coating_unwrap.cpp
+    test_sspp_flame_selection.cpp
     test_sspp_height_scroll.cpp
     test_sspp_idle.cpp
     test_sspp_native_particles.cpp

@@ -345,6 +345,23 @@
             { "profile": "gs_5_0", "entry": "main", "defines": ["GSHADER"] },
             { "profile": "cs_5_0", "entry": "main", "defines": ["CONVERTCS"] }
         ],
+        "ScreenSpacePhysicalParticles/Flames/FlameCards.hlsl": [
+            { "profile": "vs_5_0", "entry": "VSMain", "defines": ["VSHADER"] },
+            { "profile": "ps_5_0", "entry": "PSMain", "defines": ["PSHADER"] },
+            {
+                "profile": "ps_5_0",
+                "entry": "PSMain",
+                "defines": [
+                    "PSHADER",
+                    "EFFECTS11",
+                    "IBL",
+                    "EXP_HEIGHT_FOG",
+                    "PHYSICAL_SKY",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS"
+                ]
+            }
+        ],
         "ScreenSpacePhysicalParticles/SmokeVolume/SmokeVolumeCS.hlsl": [
             { "profile": "cs_5_0", "entry": "DensityMain", "defines": [] },
             { "profile": "cs_5_0", "entry": "LightingMain", "defines": ["SMOKE_LIGHTING"] },
