@@ -1782,7 +1782,7 @@ void SnowDeformation::GatherStamps()
 	if (player && player->Is3DLoaded()) {
 		const RE::NiPoint3 anchor = player->GetPosition();
 		if (auto* space = player->GetWorldspace())
-			GatherMaterialCoverage(anchor, space->GetFormID());
+			GatherMaterialCoverage(anchor, space->GetFormID(), Util::GetLandDataWorldspace(space)->GetFormID());
 		AppendImpactStamps(gatherStamps);
 		if (auto handle = player->GetHandle().get())
 			actors.push_back(handle);
@@ -1897,7 +1897,7 @@ namespace
 	}
 }
 
-void SnowDeformation::GatherMaterialCoverage(const RE::NiPoint3& a_position, RE::FormID a_worldspace)
+void SnowDeformation::GatherMaterialCoverage(const RE::NiPoint3& a_position, RE::FormID a_worldspace, RE::FormID a_landWorldspace)
 {
 	using namespace LandscapeMaterialWeights;
 	const int32_t minX = FloorDiv(a_position.x, 2048.0f) - kCoverageQuads / 2;
@@ -1937,7 +1937,7 @@ void SnowDeformation::GatherMaterialCoverage(const RE::NiPoint3& a_position, RE:
 				NativeGrid native{};
 				std::array<RE::TESLandTexture*, EngineLayers> slots{};
 				ReadNativeQuad(*land->loadedData, quad, RE::TESLandTexture::GetDefaultLandTexture(), slots, native);
-				const auto healed = LandscapeSeamsFix::GetInstance().GetMaterialWeights({ a_worldspace, quadX, quadY });
+				const auto healed = LandscapeSeamsFix::GetInstance().GetMaterialWeights({ a_landWorldspace, quadX, quadY });
 				const auto diagonals = healed ? CellDiagonals{} : ReadLandDiagonals(land, quad, quadX, quadY);
 				for (size_t cy = 0; cy < 16; ++cy)
 					for (size_t cx = 0; cx < 16; ++cx)
@@ -2496,7 +2496,7 @@ uint8_t SnowDeformation::ClassifyLandTexture(RE::TESLandTexture* a_texture) cons
 		return 7;
 	if (const auto found = settings.SurfaceFormOverrides.find(std::format("{:08X}", a_texture->GetFormID())); found != settings.SurfaceFormOverrides.end())
 		return static_cast<uint8_t>(std::min(found->second, 7u));
-	auto* textureSet = a_texture->textureSet ? Util::GetSeasonalSwap(a_texture->textureSet) : nullptr;
+	auto* textureSet = a_texture->textureSet ? Util::ResolveSeasonalSwap(a_texture->textureSet) : nullptr;
 	const auto* diffuse = textureSet ? textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse) : nullptr;
 	const auto path = Util::ToGameAssetPath(diffuse ? diffuse : "");
 	if (const auto found = settings.SurfaceTextureOverrides.find(path); found != settings.SurfaceTextureOverrides.end())

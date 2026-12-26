@@ -6270,7 +6270,7 @@
     "feature.terrain_variation.always_enabled_note": "Terrain Variation is always enabled when installed. To turn it off, use Disable at Boot.",
     "feature.terrain_variation.description": "Terrain Variation reduces the repeating pattern effect on terrain textures.\nThis technique creates more natural-looking terrain by adding variation to texture sampling.",
     "feature.terrain_variation.enable_mesh_support": "Enable Mesh Support",
-    "feature.terrain_variation.enable_mesh_support_tooltip": "Applies terrain variation to meshes whose diffuse texture is referenced by a landscape texture record.\nCopies in landscape folders also qualify when their filenames match a referenced texture.\nOther textures, alpha-tested meshes, decals and materials without texture wrapping are excluded.",
+    "feature.terrain_variation.enable_mesh_support_tooltip": "Applies terrain variation to meshes whose diffuse texture is referenced by a landscape texture record.\nIn landscape folders, cliff faces, mountain slabs and copies whose filenames match a referenced texture also qualify.\nOther textures, alpha-tested meshes, decals and materials without texture wrapping are excluded.",
     "feature.terrain_variation.key_feature_1": "Reduces terrain texture tiling",
     "feature.terrain_variation.key_feature_2": "Stochastic texture sampling",
     "feature.terrain_variation.key_feature_3": "Improved terrain visual quality",
