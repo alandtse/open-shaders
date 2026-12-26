@@ -1124,6 +1124,12 @@ namespace ShadowCasterManager
 	constexpr float kWarpNearOccluderUnits = 16.0f;
 	constexpr uint32_t kWarpZeroDemandSamples = 30;
 
+	/// Staggered per light so the periodic refreshes do not land on one frame.
+	static std::uint32_t ReEnableInterval(const RE::BSShadowLight* light)
+	{
+		return kConvertReEnableRefreshFrames + static_cast<std::uint32_t>((reinterpret_cast<std::uintptr_t>(light) >> 4) % kConvertReEnableRefreshFrames);
+	}
+
 	/// Flicker-tolerant match against the last-enabled snapshot.
 	static bool EnableInputsEquivalent(const EnableInputs& a, const EnableInputs& b)
 	{
@@ -1214,9 +1220,7 @@ namespace ShadowCasterManager
 				return;
 			}
 			enableFrame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
-			// Staggered per light so the periodic refreshes do not land on one frame.
-			const std::uint32_t refreshInterval = kConvertReEnableRefreshFrames + static_cast<std::uint32_t>((reinterpret_cast<std::uintptr_t>(light) >> 4) % kConvertReEnableRefreshFrames);
-			if (known.enableValid && enableFrame - known.lastEnableFrame < refreshInterval && EnableInputsEquivalent(known.lastEnable, now)) {
+			if (known.enableValid && enableFrame - known.lastEnableFrame < ReEnableInterval(light) && EnableInputsEquivalent(known.lastEnable, now)) {
 				s_convertReEnableSkipped.fetch_add(1, std::memory_order_relaxed);
 				s_convertReEnableToleranceSkipped.fetch_add(1, std::memory_order_relaxed);
 				return;
@@ -2302,6 +2306,31 @@ namespace ShadowCasterManager
 			LogShadowSehCatch(e.Light);
 			return false;
 		}
+	}
+
+	/// The engine files a light under its rooms only as it adds or enables it, never while it is hidden or faded out, so a refused light
+	/// that moved or was shown since would stay refused in every room it reaches.
+	static void RefileRefusedLight(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
+	{
+		const EnableInputs now = CaptureEnableInputs(light, ssn);
+		if (now.hidden || now.fade <= kFadeOnThreshold)
+			return;
+		const std::uint32_t frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
+		const auto [it, added] = s_refusedLights.try_emplace(light);
+		auto& last = it->second;
+		// An entry from before the last frame is a light that was in view since, or another one at its address.
+		if (added || frame - last.refusedFrame > 1)
+			last = { .waitFrame = frame };
+		last.refusedFrame = frame;
+		const bool changed = last.filed && (last.filed->translate != now.translate || !EnableInputsEquivalent(*last.filed, now));
+		if (!RefilesRefusedLight(last.filed.has_value(), changed, frame - last.waitFrame, ReEnableInterval(light), kConvertReEnableRefreshFrames))
+			return;
+		last.filed = now;
+		last.waitFrame = frame;
+		ZoneNamedN(zRefile, "SCM::Engine::RefileRefusedLight", true);
+		GameEnableLight(ssn, light);
+		// Only a draw empties the scene roots the engine adds here, so a refused light's would pile up and be walked once per filing.
+		ShadowField(light, sceneAccumArray).clear();
 	}
 
 	static RE::BSShadowLight* SetupSunLight(RE::ShadowSceneNode* ssn)
@@ -4014,6 +4043,10 @@ namespace ShadowCasterManager
 			if (IsPortalGraphTransitioning())  // re-check once; stable now under the lock
 				return false;
 			ZoneNamedN(zoneAtomic, "SCM::AtomicMutationLoop", true);
+			if (s_refusedLights.size() > 512) {
+				const std::uint32_t frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
+				std::erase_if(s_refusedLights, [frame](const auto& kv) { return frame - kv.second.refusedFrame > 1; });
+			}
 			for (auto& c : candidates) {
 				if (c.invalid) {
 					// isUsableLight is the same gate the excess branch uses. Both
@@ -4033,6 +4066,9 @@ namespace ShadowCasterManager
 							RestoreZeroedLodDimmer(c.light);
 					} else {
 						s_schedDiag.disabled_invalid++;
+						// Last use of the pointer, and off the convert list by now, so the engine files it as a shadow light.
+						if (c.invalidPortal)
+							RefileRefusedLight(c.light, ssn);
 					}
 					continue;
 				}
@@ -4613,6 +4649,7 @@ namespace ShadowCasterManager
 			s_everHadShadow.clear();  // a cell swap recycles NiLight addresses
 			s_fadedOutLights.clear();
 			std::erase_if(s_lastValidFrame, [ssn](const auto& kv) { return !KeepsSlotThroughCellShift(ssn, kv.first); });
+			s_refusedLights.clear();
 			s_splitState.clear();  // bakeQueued defaults true: every light re-bakes
 			ShadowCasterManager::InvalidateAllStaticBakes();
 		}

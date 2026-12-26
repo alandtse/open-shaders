@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <unordered_map>
@@ -210,6 +211,15 @@ namespace ShadowCasterManager
 		RE::NiLight* niLight{ nullptr };
 	};
 	extern std::vector<ConvertedLight> s_normalConvert;
+
+	/// What a light refused for its rooms was last filed under them with, and since when it waits for its next filing.
+	struct RefusedLight
+	{
+		std::optional<EnableInputs> filed;
+		std::uint32_t waitFrame{ 0 };
+		std::uint32_t refusedFrame{ 0 };
+	};
+	extern std::unordered_map<const RE::BSShadowLight*, RefusedLight> s_refusedLights;
 
 	// Cell detach calls RemoveLight on a job thread while the main thread schedules, so every
 	// s_normalConvert access takes this; engine calls stay outside it.
