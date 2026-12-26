@@ -209,6 +209,7 @@ namespace SharedData
 		float CharacterImpactIntensity;
 		float CharacterRetainedWetness;
 		float2 CharacterStatePadding;
+		float4 LoadedArea;  // xy: world centre of the loaded cells, z: half their side
 	};
 
 	struct SkylightingSettings
