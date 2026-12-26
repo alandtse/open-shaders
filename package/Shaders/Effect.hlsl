@@ -4,6 +4,7 @@
 #define EFFECT
 
 #include "Common/Color.hlsli"
+#include "Common/EffectContrast.hlsli"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "Common/Math.hlsli"
@@ -1275,16 +1276,10 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #		endif
 	}
 #		if defined(ADDBLEND) && defined(PHYSICAL_SKY) && !defined(DEFERRED) && !defined(BLOOD) && !defined(PROJECTED_UV)
-	else if ((isFire || grayscaleToColor) && !isSkyObject && SharedData::physSkyData.enabled &&
-			 ENABLE_LL && SharedData::linearLightingSettings.isDirLightLinear && !SharedData::InInterior && !SharedData::InMapMenu &&
+	else if ((isFire || grayscaleToColor) && !isSkyObject && EffectContrast::UsesPhysicalSky() &&
 			 (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld) &&
 			 !(Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::InReflection | Permutation::ExtraFlags::MenuItem)))
-	{
-		// Authored white sunlight receives the Lambert factor and image-space scale that the physical override bypasses.
-		const float authoredSunlight = Math::PI * max(1.0, SharedData::linearLightingSettings.dirLightMult);
-		const float physicalSunlight = Color::RGBToLuminance(SharedData::DirLightColor.rgb, Color::kRec709LuminanceWeights);
-		lightColor *= Color::LinearToSkyrimGamma(max(1.0, physicalSunlight / authoredSunlight));
-	}
+		lightColor *= EffectContrast::PhysicalSkyScale();
 #		endif
 #		if defined(PARTICLES) && !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
 	else if (!isSkyObject && lightingInfluence > 0.0 && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))

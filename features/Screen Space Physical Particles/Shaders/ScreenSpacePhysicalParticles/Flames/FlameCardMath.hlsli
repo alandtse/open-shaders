@@ -28,10 +28,10 @@ namespace FlameCards
 		return fourth / max(dot(fourth, abs(cosines)), EPSILON_DIVISION);
 	}
 
-	/// Opacity a card needs so that several cards with these shares cover the scene like one sprite.
-	float CardOpacity(float opacity, float share)
+	/// Opacity a card needs so that several cards with these shares cover the scene, or when additive light it, like one sprite.
+	float CardOpacity(float opacity, float share, bool additive)
 	{
-		return 1.0f - pow(1.0f - clamp(opacity, 0.0f, kMaximumOpacity), share);
+		return additive ? opacity * share : 1.0f - pow(1.0f - clamp(opacity, 0.0f, kMaximumOpacity), share);
 	}
 }
 

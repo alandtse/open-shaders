@@ -330,9 +330,24 @@ SSPPBurstRequest MakeSpawnRequest(uint shape)
 }
 
 	/// @tags sspp, flames
-	/// The cards of a flame together cover as much as one sprite facing the viewer, from every direction.
-	[numthreads(1, 1, 1)] void TestFlameCardsKeepTheirLightFromEverySide()
+	/// Stretched sprites keep their width, grow by the aspect their speed gives them, and lean along their movement when asked to.
+	[numthreads(1, 1, 1)] void TestStretchedSpriteFollowsItsSpeed()
 {
+	const uint kAlongMovement = 1u;
+	const uint kBySpeed = 2u;
+	const float2 aspects = float2(1.0f, 0.5f);
+	const float2 speeds = float2(10.0f, 30.0f);
+	const float2 corner = float2(1.0f, 1.0f);
+	ASSERT(IsTrue, all(abs(NativeBillboardOffset(corner, float2(0.0f, 5.0f), 0.0f, kBySpeed, aspects, speeds) - float2(1.0f, 1.0f)) < 1e-5f));
+	ASSERT(IsTrue, all(abs(NativeBillboardOffset(corner, float2(0.0f, 20.0f), 0.0f, kBySpeed, aspects, speeds) - float2(1.0f, 1.0f / 0.75f)) < 1e-5f));
+	ASSERT(IsTrue, all(abs(NativeBillboardOffset(corner, float2(40.0f, 0.0f), 0.0f, kBySpeed, aspects, speeds) - float2(1.0f, 2.0f)) < 1e-5f));
+	ASSERT(IsTrue, all(abs(NativeBillboardOffset(corner, float2(40.0f, 0.0f), 0.0f, kBySpeed | kAlongMovement, aspects, speeds) - float2(2.0f, -1.0f)) < 1e-5f));
+	ASSERT(IsTrue, all(abs(NativeBillboardOffset(corner, 0.0f.xx, 0.0f, kAlongMovement, aspects, speeds) - float2(1.0f, 1.0f)) < 1e-5f));
+}
+
+/// @tags sspp, flames
+/// The cards of a flame together cover as much as one sprite facing the viewer, from every direction.
+[numthreads(1, 1, 1)] void TestFlameCardsKeepTheirLightFromEverySide() {
 	const float3 views[4] = { float3(1.0f, 0.0f, 0.0f), float3(0.0f, 0.0f, -1.0f), float3(0.6f, -0.8f, 0.0f), float3(-0.48f, 0.6f, 0.64f) };
 	for (uint index = 0; index < 4; ++index)
 		ASSERT(IsTrue, abs(dot(FlameCards::CardShares(views[index]), abs(views[index])) - 1.0f) < 1e-4f);
@@ -340,10 +355,13 @@ SSPPBurstRequest MakeSpawnRequest(uint shape)
 	ASSERT(AreEqual, FlameCards::CardShares(views[0]).z, 0.0f);
 }
 
-/// @tags sspp, flames
-/// Cards that share a flame let through as much of the scene as its sprite did.
-[numthreads(1, 1, 1)] void TestFlameCardOpacityAddsUp() {
-	const float through = (1.0f - FlameCards::CardOpacity(0.6f, 0.3f)) * (1.0f - FlameCards::CardOpacity(0.6f, 0.7f));
+	/// @tags sspp, flames
+	/// Cards that share a flame let through as much of the scene as its sprite did.
+	[numthreads(1, 1, 1)] void TestFlameCardOpacityAddsUp()
+{
+	const float through = (1.0f - FlameCards::CardOpacity(0.6f, 0.3f, false)) * (1.0f - FlameCards::CardOpacity(0.6f, 0.7f, false));
 	ASSERT(IsTrue, abs(through - 0.4f) < 1e-4f);
-	ASSERT(AreEqual, FlameCards::CardOpacity(0.0f, 0.5f), 0.0f);
+	ASSERT(AreEqual, FlameCards::CardOpacity(0.0f, 0.5f, false), 0.0f);
+	const float added = FlameCards::CardOpacity(0.6f, 0.3f, true) + FlameCards::CardOpacity(0.6f, 0.7f, true);
+	ASSERT(IsTrue, abs(added - 0.6f) < 1e-4f);
 }
