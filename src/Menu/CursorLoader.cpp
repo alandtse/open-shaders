@@ -125,7 +125,7 @@ namespace Util::CursorLoader
 		std::string FindSourceTheme(const Menu& menu, const Menu::ThemeSettings::CursorImageSettings& settings, const char* defaultFile)
 		{
 			for (const auto& themeName : { menu.GetSettings().SelectedThemePreset, settings.SourceTheme }) {
-				if (!themeName.empty() && IsUsableFile(Util::PathHelpers::GetThemesPath() / themeName / EffectiveFile(settings, defaultFile))) {
+				if (!themeName.empty() && IsUsableFile(Util::PathHelpers::GetThemesPath() / PathHelpers::FromUtf8(themeName) / PathHelpers::FromUtf8(EffectiveFile(settings, defaultFile)))) {
 					return themeName;
 				}
 			}
@@ -134,9 +134,9 @@ namespace Util::CursorLoader
 
 		std::filesystem::path ResolvePath(const Menu& menu, const Menu::ThemeSettings::CursorImageSettings& settings, const char* defaultFile)
 		{
-			const auto fileName = EffectiveFile(settings, defaultFile);
+			const auto fileName = PathHelpers::FromUtf8(EffectiveFile(settings, defaultFile));
 			if (const auto themeName = FindSourceTheme(menu, settings, defaultFile); !themeName.empty()) {
-				return Util::PathHelpers::GetThemesPath() / themeName / fileName;
+				return Util::PathHelpers::GetThemesPath() / PathHelpers::FromUtf8(themeName) / fileName;
 			}
 			const auto sharedPath = Util::PathHelpers::GetCursorsPath() / fileName;
 			return IsUsableFile(sharedPath) ? sharedPath : std::filesystem::path{};

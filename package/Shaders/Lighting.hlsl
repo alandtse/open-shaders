@@ -1730,7 +1730,7 @@ VTBakeOutput TerrainVTBakePS(PS_INPUT input)
 	float maxTexDim;
 	ExtendedMaterials::InitializeTerrainMipLevels(uv, mipLevels, maxTexDim);
 #		if defined(TERRAIN_VARIATION)
-	StochasticOffsets sharedOffset = ComputeStochasticOffsets(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust.xy, input.Position.xy);
+	StochasticOffsets sharedOffset = ComputeStochasticOffsets(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust[0].xy, input.Position.xy);
 #		else
 	StochasticOffsets sharedOffset = (StochasticOffsets)0;
 #		endif
@@ -2310,7 +2310,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	wetnessParallaxOffset = WetnessEffects::GetParallaxSampleOffset(uv - uvOriginal, uvOriginal_ddx, uvOriginal_ddy, parallaxSurfaceHeight.y);
 #		endif
 #		if !defined(MODELSPACENORMALS) && !defined(LANDSCAPE)
-	WetnessEffects::WallRainState wetnessRainFlow = EvaluateWallRain(input, vertexNormal, inWorld, nearFactor, wetnessParallaxOffset);
+	WetnessEffects::WallRainState wetnessRainFlow = EvaluateWallRain(input, vertexNormal, inWorld, nearFactor, wetnessParallaxOffset, eyeIndex);
 #		endif
 #	endif
 
@@ -3616,7 +3616,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		else
 	float wetnessOcclusion = inWorld;
 #		endif
-	const bool actorRainSurface = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsCharacterRainSurface) != 0;
+	const bool actorRainSurface = IsActorRainSurface();
 #		if defined(CHARACTER_RAIN_SURFACE)
 	const bool characterRainSurface = actorRainSurface && SharedData::wetnessEffectsSettings.EnableCharacterRainSpots &&
 	                                  (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) == 0;

@@ -218,7 +218,7 @@ PSOut TerrainVTLodBakePS(VSOut input)
 				const float4 diffuse = StochasticBlendColorTaps(SamplePaletteDiffuse(uv1, slice, lod, layerPbr), SamplePaletteDiffuse(uv2, slice, lod, layerPbr), variation, true, layerPbr);
 				float4 normal = StochasticBlendColorTaps(LodTerrainPalette.SampleLevel(BakeSampler, float3(uv1, slice * 2 + 1), lod), LodTerrainPalette.SampleLevel(BakeSampler, float3(uv2, slice * 2 + 1), lod), variation);
 #	else
-				const float4 diffuse = ColorManagement::DiffuseToWorking(SamplePaletteDiffuse(frac(uv), slice, lod, layerPbr), layerPbr);
+				const float4 diffuse = Color::DiffuseToWorking(SamplePaletteDiffuse(frac(uv), slice, lod, layerPbr), layerPbr);
 				float4 normal = LodTerrainPalette.SampleLevel(BakeSampler, float3(frac(uv), slice * 2 + 1), lod);
 #	endif
 				if (layerPbr) {

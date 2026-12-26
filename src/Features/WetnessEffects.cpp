@@ -1126,12 +1126,10 @@ WetnessEffects::PerFrame WetnessEffects::GetCommonBufferData(RainAnalysis* rainA
 	UpdateCharacterRainData(data);
 
 	// Interiors have no LOD land to match, so nothing fades there.
-	data.LoadedArea = { 0.0f, 0.0f, 1e9f, 0.0f };
-	if (const auto* tes = globals::game::tes; tes && !tes->interiorCell && tes->gridCells) {
-		constexpr float kCell = 4096.0f;
-		const float length = static_cast<float>(tes->gridCells->length);
-		const float first = std::floor(length * 0.5f);
-		data.LoadedArea = { (tes->currentGridX - first + length * 0.5f) * kCell, (tes->currentGridY - first + length * 0.5f) * kCell, length * 0.5f * kCell, 0.0f };
+	data.LoadedArea = float4{ 0.0f, 0.0f, 1e9f, 0.0f };
+	if (const auto grid = Util::GetExteriorGrid()) {
+		const float halfWidth = grid->width * 0.5f;
+		data.LoadedArea = float4{ grid->originX + halfWidth, grid->originY + halfWidth, halfWidth, 0.0f } * Util::ExteriorCellSize;
 	}
 
 	return data;

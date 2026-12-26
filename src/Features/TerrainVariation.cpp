@@ -27,7 +27,7 @@ void TerrainVariation::DrawSettings()
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_mesh_support_tooltip"),
-							  "Applies terrain variation to meshes whose diffuse texture is referenced by a landscape texture record.\nCopies in landscape folders also qualify when their filenames match a referenced texture.\nOther textures, alpha-tested meshes, decals and materials without texture wrapping are excluded."));
+							  "Applies terrain variation to meshes whose diffuse texture is referenced by a landscape texture record.\nIn landscape folders, cliff faces, mountain slabs and copies whose filenames match a referenced texture also qualify.\nOther textures, alpha-tested meshes, decals and materials without texture wrapping are excluded."));
 	}
 }
 

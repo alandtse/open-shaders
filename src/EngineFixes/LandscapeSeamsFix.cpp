@@ -723,8 +723,10 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 			// Healed from the previous data, so they must not be bound until Rebuild replaces them.
 			staleResources.push_back(std::move(quad.resources));
 			// Rebuild skips a quad that has no blend and gets none, so the end of this one is reported here.
-			if (std::exchange(quad.blendHash, 0) != 0)
+			if (std::exchange(quad.blendHash, 0) != 0) {
 				changedQuads.insert(entry.key);
+				materialRevision.fetch_add(1, std::memory_order_release);
+			}
 
 			keys.push_back(entry.key);
 		}
