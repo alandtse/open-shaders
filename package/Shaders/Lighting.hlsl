@@ -3717,7 +3717,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 #	ifdef SSPP_ACTOR_COATINGS
 	float4 actorCoating = 0;
-	[branch] if (CoatingEnabled != 0)
+	[branch] if (CoatingEnabled != 0 && CoatingSlot < SSPP_COATING_SURFACES)
 	{
 		float2 coatingUV = GeneratedCoatingUV(primitive, input.CoatingPosition);
 		actorCoating = ApplyActorCoating(coatingUV, SampColorSampler, material, baseColor.xyz);
@@ -4285,22 +4285,30 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			endif
 
 #			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-#				if defined(DO_ALPHA_TEST)
-	// Leaves shade each other in slivers thinner than the trace can resolve, which shimmers.
-	const float localContactVisibility = 1.0;
-#				else
-	const float localContactVisibility = numClusteredLights > 0 ? ScreenSpaceShadows::GetLocalContactShadow(input.Position.xy, viewPosition.z, eyeIndex) : 1.0;
+	const uint2 localContactSize = ScreenSpaceShadows::GetLocalContactSize();
+	const uint localContactMask = localContactSize.x > 0 ? LightLimitFix::LightFlags::ContactShadow : 0;
+	float localContactVisibility = 1.0;
+	float3 contactFaceNormal = 0.0;
+	[branch] if (localContactSize.x > 0)
+	{
+		contactFaceNormal = normalize(-cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz)));
+#				if !defined(DO_ALPHA_TEST)
+		// Leaves shade each other in slivers thinner than the trace can resolve, which shimmers.
+		[branch] if (numClusteredLights > 0)
+			localContactVisibility = ScreenSpaceShadows::GetLocalContactShadow(input.Position.xy, viewPosition.z, eyeIndex, localContactSize);
 #				endif
-	const float3 contactFaceNormal = normalize(-cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz)));
+	}
 #			endif
 
 #			if defined(NATIVE_LLF)
 	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), totalLightCount > 0 && inWorld && !inReflection && !LightLimitFix::FirstPerson);
+#			else
+	const float3 shadowPositionWS = worldPositionWS + (localShadowPosition - input.WorldPosition.xyz);
 #			endif
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
 	{
 		LightLimitFix::Light light;
-		float localContactShadow = 1.0;
+		float lightShadow = 1.0;
 		if (lightIndex < LightLimitFix::NumStrictLights) {
 			light = LightLimitFix::StrictLights[lightIndex];
 		} else {
@@ -4315,8 +4323,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			if (LightLimitFix::IsLightIgnored(light))
 				continue;
 #			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-			if (light.lightFlags & LightLimitFix::LightFlags::ContactShadow)
-				localContactShadow = localContactVisibility;
+			if (light.lightFlags & localContactMask)
+				lightShadow = localContactVisibility;
 #			endif
 		}
 
@@ -4333,7 +4341,6 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 		float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * light.fade;
-		float lightShadow = localContactShadow;
 		float3 normalizedLightDirection = normalize(lightDirection);
 
 #			if defined(SKYLIGHTING)
@@ -4354,7 +4361,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			else
 			[branch] if (light.lightFlags & LightLimitFix::LightFlags::Shadow)
 			{
-				shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS + (localShadowPosition - input.WorldPosition.xyz), rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
+				shadowComponent = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, shadowPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 				lightShadow *= shadowComponent;
 			}
 #			endif
@@ -4414,7 +4421,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		// Transmission and other soft light keep pointLightShadow: they are lit from behind.
 		float pointLightDetailedShadow = pointLightShadow;
 #			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-		if (lightIndex >= LightLimitFix::NumStrictLights && (light.lightFlags & LightLimitFix::LightFlags::ContactShadow))
+		if (lightIndex >= LightLimitFix::NumStrictLights && (light.lightFlags & localContactMask))
 			pointLightDetailedShadow *= ScreenSpaceShadows::GetLocalContactFaceShadow(contactFaceNormal, normalizedLightDirection);
 #			endif
 #			if defined(TRUE_PBR)
