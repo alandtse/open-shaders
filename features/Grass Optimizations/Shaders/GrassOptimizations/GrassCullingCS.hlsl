@@ -1,3 +1,7 @@
+#define GRASS_INSTANCE_LIGHTING
+#define PHYSSKY_CACHED_DIRLIGHT_TR
+#define SKYLIGHTING_SETTINGS_REGISTER b7
+
 #include "Common/GrassInstance.hlsli"
 #include "Common/GrassWindResponse.hlsli"
 #include "Common/ReverseZ.hlsli"
@@ -92,7 +96,11 @@ struct CullBucket
 	float StormPrevTimer;
 	// Buckets are sorted by DispatchStart for lookup.
 	uint DispatchStart;
-	uint _entryPad1;
+	// Set for ground cover its author froze and for plants placed under water.
+	uint WindStill;
+	// Record capacity per eye. Simple-shading records fill it from the back.
+	uint OutputCount;
+	uint3 _pad;
 };
 StructuredBuffer<CullBucket> Buckets : register(t4);
 
@@ -105,6 +113,9 @@ cbuffer DispatchParams : register(b1)
 };
 
 // All threads in a group share one bucket.
+groupshared uint SharedActiveGroup;
+groupshared CullBucket SharedBucket;
+groupshared GrassInstance::CullGroup SharedGroup;
 static CullBucket Bucket;
 
 ByteAddressBuffer Instances : register(t0);
@@ -115,27 +126,19 @@ StructuredBuffer<uint2> SliceTable : register(t3);
 
 static const uint TierCount = 3;
 static const uint ArgsStride = 20;
-static const uint TierCulled = TierCount;
+// Each LOD tier has a full-shading and a simple-shading draw group.
+static const uint DrawGroupCount = TierCount * 2;
+static const uint DrawGroupCulled = DrawGroupCount;
 
-// Each tier's DrawIndexedInstanced arguments store the instance count at byte offset 4.
+// Each draw group's DrawIndexedInstanced arguments store the instance count at byte offset 4.
 RWByteAddressBuffer Args : register(u0);
-// RunGrass resolves each output record against its source instance and group.
-RWStructuredBuffer<GrassInstance::CullRecord> Compacted[TierCount] : register(u1);
+// Records and skylighting SH per LOD tier.
+RWByteAddressBuffer Compacted[TierCount] : register(u1);
+RWByteAddressBuffer CompactedLighting[TierCount] : register(u4);
 
-// Aggregate survivors within each group to issue one global atomic per occupied tier.
-groupshared uint GroupTierCount[TierCount * 2];
-groupshared uint GroupTierBase[TierCount * 2];
-
-float RandFloat(uint bits)
-{
-	const uint mantissaMask = 0x007FFFFFu;
-	const uint one = 0x3F800000u;
-
-	bits &= mantissaMask;
-	bits |= one;
-
-	return asfloat(bits) - 1.0;
-}
+// Reserve output once per eye and occupied draw group to reduce global atomics.
+groupshared uint LocalDrawGroupCount[DrawGroupCount * 2];
+groupshared uint LocalDrawGroupBase[DrawGroupCount * 2];
 
 float4 ProjectDirection(float3 v, uint eyeIndex)
 {
@@ -233,27 +236,30 @@ bool OccludedSphere(float3 centerDV, float radius, uint eyeIndex)
 	return true;
 }
 
-// Return the LOD tier or TierCulled and populate the output record for surviving instances.
-uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassInstance::CullGroup group, uint eyeIndex, out float fade, out uint flags)
+float3 GetCanopyOffset(uint tier, float sizeVariance, float3 up)
+{
+	const float canopyMid = 0.5 * abs(tier == 0 ? Bucket.CanopyHeights.x : (tier == 1 ? Bucket.CanopyHeights.y : Bucket.CanopyHeights.z));
+	return canopyMid * (1.0 + sizeVariance) * up;
+}
+
+// Return the draw group or DrawGroupCulled, with the fade and flags of surviving instances.
+uint CullInstance(float3 world, float sizeVariance, float3 up, float fadeStart, uint eyeIndex, out float fade, out uint flags)
 {
 	fade = 0.0;
 	flags = 0;
 
-	const float3 world = data1.xyz + group.Origin;
-
 	const float3 dv = world - CameraPos[eyeIndex].xyz;
 	const float distSq = dot(dv, dv);
 	if (distSq > MaxDistSq)
-		return TierCulled;
+		return DrawGroupCulled;
 
 	// Frustum bounds include the mesh offset, scaling and deformation.
-	const float sizeVariance = data4.y;
 	const float boundsRadius = Bucket.BoundExtent * max(1.0, abs(1.0 + sizeVariance)) + 128.0;
 
 	[unroll] for (uint p = 0; p < 6; ++p)
 	{
 		if (dot(FrustumPlanes[eyeIndex * 6 + p].xyz, EyeCount > 1 ? dv : world) - FrustumPlanes[eyeIndex * 6 + p].w < -boundsRadius)
-			return TierCulled;
+			return DrawGroupCulled;
 	}
 
 	const float dist = sqrt(distSq);
@@ -268,7 +274,7 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 	// Seed from world position so compaction cannot change density or LOD choices.
 	const uint2 rand = Random::pcg2d(asuint(world.xy) ^ asuint(world.z));
 
-	const float h = RandFloat(rand.y);
+	const float h = Random::BitsToFloat(rand.y);
 	const float halfBand = MeshLODBandPx * 0.5;
 	const float bandRcp = 1.0 / max(MeshLODBandPx, 1e-4);
 
@@ -286,7 +292,7 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 	const float effMaxDistSq = MaxDistSq * dScale * dScale;
 
 	if (distSq > effMaxDistSq)
-		return TierCulled;
+		return DrawGroupCulled;
 
 	const float pxScale = lerp(1.0, meshCost, effCostBias);
 	float lodFade = 1.0;
@@ -297,12 +303,12 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 	if (projPx < effFullPx) {
 		const float ratio = saturate((effFullPx - projPx) / max(effFullPx - minDensityPx, 1e-4));
 		const float keep = lerp(1.0, LODMinKeep, ratio);
-		const float densityRandom = RandFloat(rand.x);
+		const float densityRandom = Random::BitsToFloat(rand.x);
 
 		// Scale the fade band with density to avoid retaining too many fading instances.
 		const float cutoff = keep * (1.0 + LODFadeBand);
 		if (densityRandom > cutoff)
-			return TierCulled;
+			return DrawGroupCulled;
 
 		lodFade = saturate((cutoff - densityRandom) / max(keep * LODFadeBand, 1e-4));
 	}
@@ -310,7 +316,7 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 	const float4 clipOffset = float4(CameraViewProj[eyeIndex * 4 + 0].w, CameraViewProj[eyeIndex * 4 + 1].w, CameraViewProj[eyeIndex * 4 + 2].w, CameraViewProj[eyeIndex * 4 + 3].w);
 	const float4 clip = ProjectDirection(dv, eyeIndex) + clipOffset;
 	float distFade = 1.0 - saturate((length(FrameBuffer::ToStandardClip(clip, ReverseProjection > 0.5)) - AlphaParam1) / AlphaParam2);
-	const float spawnFade = saturate((FadeNow - group.FadeStart) * FadeInTimeRcp);
+	const float spawnFade = saturate((FadeNow - fadeStart) * FadeInTimeRcp);
 
 	[branch] if (EdgeFadeEnabled != 0 && EdgeFadeFraction > 0.0)
 	{
@@ -323,116 +329,147 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 
 	fade = distFade * spawnFade * lodFade;
 	if (fade <= InvisibleFadeCull)
-		return TierCulled;
+		return DrawGroupCulled;
 
-	// Match the vertex shader's 9-bit fade and allow for interpolation rounding.
+	// Match the vertex shader's packed fade and allow for interpolation rounding.
 	const float storedFade = round(saturate(fade) * GrassInstance::RecordFadeMask) / GrassInstance::RecordFadeMask;
 	if (storedFade < Bucket.AlphaTestRef - 1e-3)
-		return TierCulled;
+		return DrawGroupCulled;
 
 	// Occlusion uses the canopy sphere without frustum deformation padding.
 	[branch] if (HiZEnabled > 0.5)
 	{
-		const float canopyMid = 0.5 * abs(tier == 0 ? Bucket.CanopyHeights.x : (tier == 1 ? Bucket.CanopyHeights.y : Bucket.CanopyHeights.z));
-		const float3 canopyOffset = canopyMid * (1.0 + sizeVariance) * float3(data2.z, data3.z, data3.w);
-
-		const float3 occCenter = dv + canopyOffset;
+		const float3 occCenter = dv + GetCanopyOffset(tier, sizeVariance, up);
 		const float occRadius = Bucket.OcclusionRadius * max(1.0, abs(1.0 + sizeVariance));
 
 		if (OccludedSphere(occCenter, occRadius * OcclusionTightness, eyeIndex))
-			return TierCulled;
+			return DrawGroupCulled;
 	}
 
 	flags = tier << GrassInstance::FlagTierShift;
-	if (SimpleShadingPixelSize > 0.0 && projPx < SimpleShadingPixelSize)
+	uint drawGroup = tier;
+	if (SimpleShadingPixelSize > 0.0 && projPx < SimpleShadingPixelSize) {
 		flags |= GrassInstance::FlagSimpleShading;
-
-	return tier;
-}
-
-[numthreads(64, 1, 1)] void main(uint3 groupId : SV_GroupID, uint threadIdx : SV_GroupIndex) {
-	if (threadIdx < TierCount * EyeCount)
-		GroupTierCount[threadIdx] = 0;
-	GroupMemoryBarrierWithGroupSync();
-
-	uint tier[2] = { TierCulled, TierCulled };
-	float fade[2] = { 0.0, 0.0 };
-	uint flags[2] = { 0, 0 };
-	uint groupIndex = 0;
-	uint sourceIndex = 0;
-	float4 data1 = 0.0, data2, data3, data4;
-	GrassInstance::CullGroup group = (GrassInstance::CullGroup)0;
-	const uint dispatchIdx = groupId.y * DispatchRowWidth + groupId.x;
-	bool activeGroup = dispatchIdx < DispatchGroupCount;
-	uint groupIdx = 0;
-
-	if (activeGroup) {
-		uint first = 0;
-		uint last = BucketCount - 1;
-		[loop] while (first < last)
-		{
-			const uint mid = (first + last + 1) >> 1;
-			if (Buckets[mid].DispatchStart <= dispatchIdx)
-				first = mid;
-			else
-				last = mid - 1;
-		}
-
-		Bucket = Buckets[first];
-		groupIdx = dispatchIdx - Bucket.DispatchStart;
-		activeGroup = groupIdx < Bucket.GroupCount;
+		drawGroup += TierCount;
 	}
 
-	if (activeGroup) {
-		uint lo = 0;
-		uint hi = Bucket.SliceCount - 1;
-		[loop] while (lo < hi)
-		{
-			const uint mid = (lo + hi + 1) >> 1;
-			if (SliceTable[Bucket.SliceTableOffset + mid].y <= groupIdx)
-				lo = mid;
-			else
-				hi = mid - 1;
+	return drawGroup;
+}
+
+/** @brief Lighting at mid canopy, shared by every vertex of the instance in both eyes. */
+GrassInstance::InstanceLighting GetInstanceLighting(float3 eyeRel, float3 up, bool simpleShading)
+{
+	GrassInstance::InstanceLighting lighting;
+	lighting.sunAttenuation = GrassInstance::GetSunAttenuation(eyeRel, CameraPos[0].xyz, 0);
+	lighting.skylightingSH = 0.0;
+	lighting.skylightingShadowVisibility = 1.0;
+#if defined(SKYLIGHTING)
+	lighting.skylightingSH = GrassInstance::SampleSkylighting(eyeRel, up, lighting.skylightingShadowVisibility, simpleShading);
+#endif
+	return lighting;
+}
+
+// The versioned name must match GetCullCS, so a DLL with a different buffer layout cannot load this shader.
+[numthreads(64, 1, 1)] void CullGrassStereoV1(uint3 groupId : SV_GroupID, uint threadIdx : SV_GroupIndex) {
+	const uint drawGroupTotal = DrawGroupCount * EyeCount;
+	if (threadIdx < drawGroupTotal)
+		LocalDrawGroupCount[threadIdx] = 0;
+
+	if (threadIdx == 0) {
+		const uint dispatchIdx = groupId.y * DispatchRowWidth + groupId.x;
+		bool activeGroup = dispatchIdx < DispatchGroupCount;
+		uint bucketIdx = 0;
+		uint groupIdx = 0;
+
+		if (activeGroup) {
+			uint first = 0;
+			uint last = BucketCount - 1;
+			[loop] while (first < last)
+			{
+				const uint mid = (first + last + 1) >> 1;
+				if (Buckets[mid].DispatchStart <= dispatchIdx)
+					first = mid;
+				else
+					last = mid - 1;
+			}
+
+			bucketIdx = first;
+			groupIdx = dispatchIdx - Buckets[first].DispatchStart;
+			activeGroup = groupIdx < Buckets[first].GroupCount;
 		}
 
-		const uint2 run = SliceTable[Bucket.SliceTableOffset + lo];
-		groupIndex = run.x + (groupIdx - run.y);
-		group = Groups[Bucket.GroupBase + groupIndex];
-		if (threadIdx < group.Count) {
-			sourceIndex = group.SourceStart + threadIdx;
-			GrassInstance::Decode(Instances.Load4(sourceIndex * GrassInstance::Stride), data1, data2, data3, data4);
-			[unroll] for (uint cullEye = 0; cullEye < 2; ++cullEye)
+		CullBucket bucket = (CullBucket)0;
+		GrassInstance::CullGroup group = (GrassInstance::CullGroup)0;
+
+		if (activeGroup) {
+			bucket = Buckets[bucketIdx];
+
+			uint lo = 0;
+			uint hi = bucket.SliceCount - 1;
+			[loop] while (lo < hi)
 			{
-				if (cullEye < EyeCount)
-					tier[cullEye] = CullInstance(data1, data2, data3, data4, group, cullEye, fade[cullEye], flags[cullEye]);
+				const uint mid = (lo + hi + 1) >> 1;
+				if (SliceTable[bucket.SliceTableOffset + mid].y <= groupIdx)
+					lo = mid;
+				else
+					hi = mid - 1;
 			}
+
+			const uint2 run = SliceTable[bucket.SliceTableOffset + lo];
+			group = Groups[bucket.GroupBase + run.x + (groupIdx - run.y)];
+		}
+
+		SharedActiveGroup = activeGroup ? 1u : 0u;
+		SharedBucket = bucket;
+		SharedGroup = group;
+	}
+	GroupMemoryBarrierWithGroupSync();
+
+	Bucket = SharedBucket;
+	const GrassInstance::CullGroup group = SharedGroup;
+
+	uint drawGroup[2] = { DrawGroupCulled, DrawGroupCulled };
+	float fade[2] = { 0.0, 0.0 };
+	uint flags[2] = { 0, 0 };
+	float3 localPos = 0.0;
+	float sizeVariance = 0.0;
+	float4 rotation = float4(0.0, 0.0, 0.0, 1.0);
+
+	if (SharedActiveGroup != 0 && threadIdx < group.Count) {
+		const uint4 packed = Instances.Load4((group.SourceStart + threadIdx) * GrassInstance::Stride);
+		GrassInstance::DecodePosScale(packed, localPos, sizeVariance);
+		rotation = GrassInstance::DecodeQuaternion(packed.z, packed.w);
+		[unroll] for (uint cullEye = 0; cullEye < 2; ++cullEye)
+		{
+			if (cullEye < EyeCount)
+				drawGroup[cullEye] = CullInstance(localPos + group.Origin, sizeVariance, GrassInstance::GetUpVector(rotation), group.FadeStart, cullEye, fade[cullEye], flags[cullEye]);
 		}
 	}
 
 	uint localSlot[2] = { 0, 0 };
 	[unroll] for (uint countEye = 0; countEye < 2; ++countEye)
 	{
-		if (countEye < EyeCount && tier[countEye] != TierCulled)
-			InterlockedAdd(GroupTierCount[countEye * TierCount + tier[countEye]], 1, localSlot[countEye]);
+		if (countEye < EyeCount && drawGroup[countEye] != DrawGroupCulled)
+			InterlockedAdd(LocalDrawGroupCount[countEye * DrawGroupCount + drawGroup[countEye]], 1, localSlot[countEye]);
 	}
 
 	GroupMemoryBarrierWithGroupSync();
-	if (threadIdx < TierCount * EyeCount && GroupTierCount[threadIdx] != 0) {
+	if (threadIdx < drawGroupTotal && LocalDrawGroupCount[threadIdx] != 0) {
 		uint base;
-		Args.InterlockedAdd(Bucket.ArgsOffset + threadIdx * ArgsStride + 4, GroupTierCount[threadIdx], base);
-		GroupTierBase[threadIdx] = base;
+		Args.InterlockedAdd(Bucket.ArgsOffset + threadIdx * ArgsStride + 4, LocalDrawGroupCount[threadIdx], base);
+		LocalDrawGroupBase[threadIdx] = base;
 	}
 	GroupMemoryBarrierWithGroupSync();
-	if (tier[0] == TierCulled && tier[1] == TierCulled)
+	if (drawGroup[0] == DrawGroupCulled && drawGroup[1] == DrawGroupCulled)
 		return;
 
-	const float3 world = data1.xyz + group.Origin;
+	const float3 world = localPos + group.Origin;
 	float4 currentResponse, previousResponse;
 	float2 flutter;
-	GrassWindResponse::SampleWithStormTimers(data1.xy, world.xy, world.xy, Math::IdentityMatrix, Math::IdentityMatrix,
+	GrassWindResponse::SampleWithStormTimers(localPos.xy, world.xy, world.xy, Math::IdentityMatrix, Math::IdentityMatrix,
 		Bucket.TimeBase * Bucket.WavePeriod, Bucket.PrevTimeBase * Bucket.WavePeriod,
 		float2(Bucket.StormTimer, Bucket.StormPrevTimer), true,
-		WaterHeight::IsBelowSurface(world - FrameBuffer::CameraPosAdjust[0].xyz),
+		Bucket.WindStill != 0 || WaterHeight::IsBelowSurface(world - FrameBuffer::CameraPosAdjust[0].xyz),
 		currentResponse, previousResponse, flutter);
 	float4 currentCollision = 0.0;
 	float4 previousCollision = 0.0;
@@ -444,17 +481,42 @@ uint CullInstance(float4 data1, float4 data2, float4 data3, float4 data4, GrassI
 	currentCollision.w = smoothstep(GrassCollision::FADE_DISTANCE, 0.0, length(currentRoot));
 	previousCollision.w = smoothstep(GrassCollision::FADE_DISTANCE, 0.0, length(previousRoot));
 #endif
+
+	// Both eyes share one lighting result, at full quality unless neither draws the instance with full shading.
+	const uint lightingDrawGroup = min(drawGroup[0], drawGroup[1]);
+	const float3 up = GrassInstance::GetUpVector(rotation);
+	const float3 canopyOffset = GetCanopyOffset(lightingDrawGroup % TierCount, sizeVariance, up);
+	const uint3 lighting = GrassInstance::PackLighting(GetInstanceLighting(world + canopyOffset - CameraPos[0].xyz, up, lightingDrawGroup >= TierCount));
+
+	const uint4 row1 = uint4(GrassInstance::PackRotation(rotation), GrassInstance::PackRecordHalf2(flutter), lighting.x);
+	const uint4 row2 = uint4(GrassInstance::PackRecordHalf4(currentResponse), GrassInstance::PackRecordHalf4(previousResponse));
+	const uint4 row3 = uint4(GrassInstance::PackRecordHalf4(currentCollision), GrassInstance::PackRecordHalf4(previousCollision));
+
 	[unroll] for (uint eye = 0; eye < 2; ++eye)
 	{
-		if (eye >= EyeCount || tier[eye] == TierCulled)
+		if (eye >= EyeCount || drawGroup[eye] == DrawGroupCulled)
 			continue;
-		const uint slot = Bucket.OutputOffset + eye * Bucket.TierStride + GroupTierBase[eye * TierCount + tier[eye]] + localSlot[eye];
-		GrassInstance::CullRecord record = { sourceIndex, GrassInstance::PackRecord(groupIndex, fade[eye], flags[eye]), flutter,
-			currentResponse, previousResponse, currentCollision, previousCollision };
+		const uint drawGroupSlot = LocalDrawGroupBase[eye * DrawGroupCount + drawGroup[eye]] + localSlot[eye];
+		if (drawGroupSlot >= Bucket.OutputCount)
+			continue;
+
+		const uint tier = drawGroup[eye] % TierCount;
+		const uint slot = Bucket.OutputOffset + eye * Bucket.TierStride + (drawGroup[eye] < TierCount ? drawGroupSlot : Bucket.OutputCount - 1 - drawGroupSlot);
+		const uint recordOffset = slot * GrassInstance::RecordStride;
+		const uint4 row0 = uint4(asuint(world), GrassInstance::PackMeta(fade[eye], flags[eye], sizeVariance));
+
+		// Shader Model 5.0 requires literal UAV array indices.
 		[unroll] for (uint outTier = 0; outTier < TierCount; ++outTier)
 		{
-			if (tier[eye] == outTier)
-				Compacted[outTier][slot] = record;
+			if (tier == outTier) {
+				Compacted[outTier].Store4(recordOffset, row0);
+				Compacted[outTier].Store4(recordOffset + 16, row1);
+				Compacted[outTier].Store4(recordOffset + 32, row2);
+				Compacted[outTier].Store4(recordOffset + 48, row3);
+#if defined(SKYLIGHTING)
+				CompactedLighting[outTier].Store2(slot * GrassInstance::LightingStride, lighting.yz);
+#endif
+			}
 		}
 	}
 }

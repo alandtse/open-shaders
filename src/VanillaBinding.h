@@ -20,6 +20,10 @@ namespace VanillaBinding
 	void BindSceneDepth();
 	/** @brief Binds shared buffers and non-conflicting depth for sun glare draws. */
 	void BindSkyResources(const RE::BSRenderPass* a_pass);
+	/** @brief Binds the shared buffers and lighting inputs of the grass vertex shader. */
+	void BindGrassResources();
+	/** @brief Binds the textures and samplers of the per-instance grass lighting to the vertex or compute stage. */
+	void BindGrassLighting(bool a_compute);
 	/** @brief Supplies vanilla resources required by the current custom draw. */
 	void BindDrawResources();
 }

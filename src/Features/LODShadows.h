@@ -57,6 +57,8 @@ struct LODShadows : Feature
 	bool SetRuntimeFlag(std::string_view a_name, bool a_value) override;
 	/** @brief Returns whether complete terrain maps can replace heightmap shadows. */
 	bool ReplacesTerrainShadows() const;
+	/** @brief Returns the map projections, which ReplacesTerrainShadows reads from t118 outside pixel shaders. */
+	ID3D11ShaderResourceView* GetMapDataSRV() const { return mapBuffer ? mapBuffer->srv.get() : nullptr; }
 	/** @brief Returns the comparison sampler for standalone pixel passes. */
 	ID3D11SamplerState* GetComparisonSampler() const { return comparisonSampler.get(); }
 	/** @brief Pixel sampler slot shared with LOD shadow consumers. */
@@ -73,7 +75,7 @@ private:
 	static constexpr uint32_t kMaskDownsample = 2;
 	static constexpr uint32_t kDataSlot = 118;
 	static constexpr uint32_t kPixelDataSlot = 57;
-	static constexpr uint32_t kRayBoundsSlot = 54;
+	static constexpr uint32_t kRayBoundsSlot = 34;
 	static constexpr uint32_t kEffectMapBufferSlot = 7;
 	static constexpr uint32_t kRayBoundsTileSize = 16;
 	static constexpr uint32_t kRayBoundsResolution = kResolution / kRayBoundsTileSize;
