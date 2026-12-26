@@ -959,7 +959,7 @@ void PresetsPageRenderer::RenderDetail(const ImVec2& size)
 				ImGui::SameLine(0.0f, style.ItemSpacing.x);
 			ImGui::PushID(static_cast<int>(i));
 			const bool isOpen = static_cast<int>(i) == lightboxImageIndex;
-			const bool clicked = ImGui::InvisibleButton("##shot", ImVec2(thumb, thumbH));
+			const bool clicked = ImGui::InvisibleButton("##shot", ImVec2(thumb, thumbH), ImGuiButtonFlags_EnableNav);
 			const ImVec2 p0 = ImGui::GetItemRectMin();
 			const ImVec2 p1 = ImGui::GetItemRectMax();
 			ImDrawList* dl = ImGui::GetWindowDrawList();
