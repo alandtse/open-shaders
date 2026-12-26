@@ -95,6 +95,14 @@ TEST_CASE("IStartsWith and IEndsWith ignore ASCII case", "[stringutils]")
 	REQUIRE(Util::IEndsWith("abc", ""));
 }
 
+TEST_CASE("Only http and https addresses count as web links", "[stringutils]")
+{
+	for (std::string_view url : { "https://www.nexusmods.com/skyrimspecialedition/mods/1", "http://a.b", "HTTPS://A.B" })
+		REQUIRE(Util::IsWebUrl(url));
+	for (std::string_view text : { "", "https:", "www.nexusmods.com", "C:\\Windows\\notepad.exe", "file:///C:/a.exe", "steam://run/1", " https://a.b" })
+		REQUIRE_FALSE(Util::IsWebUrl(text));
+}
+
 TEST_CASE("IContains finds a needle in any case and accepts an empty needle", "[stringutils]")
 {
 	REQUIRE(Util::IContains("Dragonsreach Keep", "REACH"));

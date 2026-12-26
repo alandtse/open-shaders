@@ -134,6 +134,12 @@ namespace Util
 		return a_text.size() >= a_prefix.size() && IEquals(a_text.substr(0, a_prefix.size()), a_prefix);
 	}
 
+	/** @brief Tests that @p a_text is an http(s) address; the shell opens other text as a file or program. */
+	inline bool IsWebUrl(std::string_view a_text)
+	{
+		return IStartsWith(a_text, "https://") || IStartsWith(a_text, "http://");
+	}
+
 	/** @brief Case-insensitive (ASCII) test that @p a_text ends with @p a_suffix. */
 	inline bool IEndsWith(std::string_view a_text, std::string_view a_suffix)
 	{
