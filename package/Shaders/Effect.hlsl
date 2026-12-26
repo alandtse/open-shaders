@@ -552,32 +552,21 @@ cbuffer PerGeometry : register(b2)
 #		include "Common/ViewMedium.hlsli"
 #	endif
 
+#	include "Common/EffectSceneLight.hlsli"
 #	include "Common/ShadowSampling.hlsli"
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
 #	endif
 
-static const float EffectDirectionalLightScale = 0.5;
-
-/** @brief Share of an authored, unlit colour kept under the given light: all of it from unit luminance up, proportionally less below. */
-float GetAuthoredColorScale(float3 light)
-{
-	return saturate(Color::RGBToLuminance(light));
-}
-
-static const float SELF_LIT_ASH_BRIGHTNESS = 0.45;
-static const float AUTHORED_WHITE_BRIGHTNESS = 1.0;
-
 /** @brief Share of its own light a pixel gives off: bright parts of palette effects authored brighter than white, such as flames and embers. */
 float GetSelfLitAmount(float3 authoredColor)
 {
 	// The engine writes BaseColorScale only with a color palette; otherwise BaseColor already contains it.
 	const bool isAuthoredBright = (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToColor) ?
-	                                  BaseColorScale.x > AUTHORED_WHITE_BRIGHTNESS :
-	                                  (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToAlpha) && any(BaseColor.xyz > AUTHORED_WHITE_BRIGHTNESS);
-	const float brightness = max3(authoredColor);
-	return isAuthoredBright ? smoothstep(SELF_LIT_ASH_BRIGHTNESS, AUTHORED_WHITE_BRIGHTNESS, brightness) : 0.0;
+	                                  BaseColorScale.x > EffectSceneLight::AuthoredWhite :
+	                                  (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToAlpha) && any(BaseColor.xyz > EffectSceneLight::AuthoredWhite);
+	return isAuthoredBright ? EffectSceneLight::GetSelfLitAmount(authoredColor) : 0.0;
 }
 
 #	if defined(EFFECTS11)
@@ -595,36 +584,16 @@ float3 ApplyEnbAdditiveCurves(float3 color, bool isFire, bool isLightSprite)
 
 bool UseAmbientEffectLighting()
 {
-	return SharedData::csUtilitySettings.useAmbientEffectLighting && !SharedData::InInterior && !SharedData::InMapMenu &&
-	       (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
-}
-
-float3 GetEffectDirectionalLighting()
-{
-	float intensity = (ENABLE_LL && !SharedData::linearLightingSettings.isDirLightLinear) ? SharedData::linearLightingSettings.dirLightMult : 1.0;
-	float3 sourceColor = SharedData::DirLightColor.xyz / max(intensity, ShadowSampling::MinDirectionalLightMultiplier);
-	return Color::AdjustUtilityColor(SharedData::linearLightingSettings.isDirLightLinear ? Color::EffectLight(sourceColor, true) : Color::AuthoredColor(sourceColor), SharedData::csUtilitySettings.directionalLightColor) *
-	       intensity * SharedData::csUtilitySettings.directionalLightMult;
+	return EffectSceneLight::UsesAmbient() && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 }
 
 float3 GetWeatherEffectLighting(bool isSkyObject)
 {
-	const float3 weatherLightingColor = isSkyObject ? SharedData::linearLightingSettings.skyStaticsColor : SharedData::linearLightingSettings.effectLightingColor;
 #	if defined(LIGHTING)
-	return Color::WeatherEffect(ENABLE_LL ? Color::EffectLight(weatherLightingColor, true) * SharedData::linearLightingSettings.dirLightMult : DLightColor.xyz, isSkyObject, true);
+	return Color::WeatherEffect(ENABLE_LL ? EffectSceneLight::GetWeatherColor(isSkyObject) : DLightColor.xyz, isSkyObject, true);
 #	else
-	return Color::WeatherEffect(Color::EffectLight(weatherLightingColor, true) * SharedData::linearLightingSettings.dirLightMult, isSkyObject, true);
+	return Color::WeatherEffect(EffectSceneLight::GetWeatherColor(isSkyObject), isSkyObject, true);
 #	endif
-}
-
-float3 LimitWeatherEffectLighting(float3 weatherReference, float3 sceneReference)
-{
-	if (SharedData::InInterior || !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
-		return weatherReference;
-
-	// Limit the authored light before splitting it, so lost sunlight cannot reappear as ambient.
-	float available = Color::RGBToLuminance(sceneReference) * SharedData::csUtilitySettings.effectBrightness;
-	return weatherReference * saturate(available / max(Color::RGBToLuminance(weatherReference), EPSILON_DIVISION));
 }
 
 void ExtractEffectLightingReference(
@@ -653,7 +622,7 @@ void ExtractEffectLighting(float3 inputColor, float3 ambientLighting, out float3
 	ExtractEffectLightingReference(
 		Color::EffectLightToGamma(inputColor),
 		Color::EffectLightToGamma(ambientLighting),
-		Color::EffectLightToGamma(GetEffectDirectionalLighting()),
+		Color::EffectLightToGamma(EffectSceneLight::GetDirectionalLighting()),
 		dirColor,
 		ambientColor);
 }
@@ -707,9 +676,9 @@ float3 GetLightingColor(
 	if (useWeatherEffectLighting) {
 		float3 weatherReference = Color::EffectLightToGamma(color);
 		float3 ambientReference = Color::EffectLightToGamma(sceneAmbientColor);
-		float3 directionalReference = Color::EffectLightToGamma(GetEffectDirectionalLighting());
+		float3 directionalReference = Color::EffectLightToGamma(EffectSceneLight::GetDirectionalLighting());
 		if (!isSkyObject)
-			weatherReference = LimitWeatherEffectLighting(weatherReference, ambientReference + directionalReference);
+			weatherReference = EffectSceneLight::LimitWeather(weatherReference, ambientReference + directionalReference, Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 		ExtractEffectLightingReference(weatherReference, ambientReference, directionalReference, dirColor, ambientColor);
 		applyWeatherInfluenceToShadows = ENABLE_LL && lightingInfluence > 0.0 && lightingInfluence < 1.0;
 		if (applyWeatherInfluenceToShadows) {
@@ -717,7 +686,7 @@ float3 GetLightingColor(
 			ExtractEffectLightingReference(influencedReference, ambientReference, directionalReference, influencedDirColor, influencedAmbientColor);
 		}
 	} else {
-		dirColor = useAmbientEffectLighting ? GetEffectDirectionalLighting() * EffectDirectionalLightScale : ShadowSampling::GetDirectionalLighting();
+		dirColor = useAmbientEffectLighting ? EffectSceneLight::GetDirectionalLighting() * EffectSceneLight::DirectionalLightScale : ShadowSampling::GetDirectionalLighting();
 		ambientColor = sceneAmbientColor;
 	}
 
@@ -885,21 +854,13 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 	if (isSkyObject)
 		color = Color::WeatherEffect(color, true, true);
 
-	float3 dirColor;
-	float3 ambientColor;
 #		if defined(SKYLIGHTING) && !defined(INTERIOR)
 	float3 ambientLighting = ShadowSampling::GetAmbientLightingOccluded(1.0, worldPosition);
 #		else
 	float3 ambientLighting = ShadowSampling::GetAmbientLighting(worldPosition);
 #		endif
 	const bool useAmbientEffectLighting = UseAmbientEffectLighting();
-	if (useAmbientEffectLighting) {
-		dirColor = GetEffectDirectionalLighting() * EffectDirectionalLightScale;
-		ambientColor = ambientLighting;
-	} else {
-		dirColor = GetEffectDirectionalLighting();
-		ambientColor = ambientLighting;
-	}
+	const float3 sunColor = EffectSceneLight::GetSunColor(useAmbientEffectLighting);
 
 	float shadow;
 	[branch] if (isSkyObject)
@@ -913,17 +874,8 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 
 	shadowVariance = 1.0 - sqrt(saturate(fwidth(shadow)));
 
-#		if defined(EXP_HEIGHT_FOG)
-	[branch] if (SharedData::exponentialHeightFogSettings.enabled)
-	{
-		shadow *= ExponentialHeightFog::GetSunlightFogAttenuation(worldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
-	}
-#		endif
-
-	float3 sunlightTransmission = shadow;
+	float3 sunlightTransmission = EffectSceneLight::GetSunlightTransmission(shadow, worldPosition, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, SampDepthSampler);
 #		if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled)
-		sunlightTransmission *= PhysSky::SampleDirLightTr(SampDepthSampler);
 	if (relightSkyStatic) {
 		float3 sunLight = ShadowSampling::GetDirectionalLighting();
 		float3 sceneLight = ShadowSampling::GetSceneLightingColor(worldPosition);
@@ -931,28 +883,8 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 		color = materialColor * Color::EffectLightToGamma(shadowedSceneLight * SharedData::physSkyData.skyStaticsBrightness / Math::PI);
 	} else
 #		endif
-		if (useAmbientEffectLighting) {
-		dirColor *= sunlightTransmission;
-		float brightness = isSkyObject ? SharedData::csUtilitySettings.skyStaticBrightness : SharedData::csUtilitySettings.effectBrightness;
-		float3 lighting = Color::EffectLightToGamma(Color::WeatherEffect(dirColor + ambientColor, isSkyObject));
-		color = materialColor * (isSkyObject ? lighting : Color::EffectLighting(lighting)) * brightness;
-	} else {
-		float3 directionalReference = Color::EffectLightToGamma(dirColor);
-		float3 sceneReference = directionalReference + Color::EffectLightToGamma(ambientColor);
-		float3 shadowScale = 1.0 - saturate(directionalReference * (1.0 - sunlightTransmission) / max(sceneReference, EPSILON_DIVISION));
-		// Authored colours keep their hue: a per-channel ratio would tint them opposite a coloured light
-		if (isSkyObject) {
-			shadowScale = Color::RGBToLuminance(sceneReference * shadowScale) / max(Color::RGBToLuminance(sceneReference), EPSILON_DIVISION);
-			if (!SharedData::InInterior && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
-				shadowScale *= GetAuthoredColorScale(sceneReference);
-#		if defined(EFFECTS11)
-			if (SharedData::enbSettings.Enable)
-				shadowScale *= SharedData::csUtilitySettings.skyStaticBrightness;
-#		endif
-		}
-		float3 reference = isSkyObject ? Color::EffectLightToGamma(color) : LimitWeatherEffectLighting(Color::EffectLightToGamma(GetWeatherEffectLighting(false)), sceneReference);
-		color = isSkyObject ? reference * shadowScale : materialColor * Color::EffectLighting(reference * shadowScale);
-	}
+		color = EffectSceneLight::Shade(materialColor, color, sunColor, ambientLighting, sunlightTransmission, useAmbientEffectLighting, isSkyObject,
+			Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
 	return color;
 }
 #	endif
@@ -1264,7 +1196,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	// Membranes may hold unfilled light constants, and a smaller multiply factor darkens the background
 #		if !defined(MEMBRANE) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
 	if (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld)
-		unlitScale = GetAuthoredColorScale(propertyColor);
+		unlitScale = EffectSceneLight::GetAuthoredColorScale(propertyColor);
 #		endif
 #	elif defined(MEMBRANE)
 	propertyColor *= 0;
@@ -1357,9 +1289,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #		if defined(PARTICLES) && !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
 	else if (!isSkyObject && lightingInfluence > 0.0 && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
 	{
-		float3 lighting = Color::EffectLightToGamma(Color::WeatherEffect(Color::EffectLight(propertyColor), false, true));
-		lighting = Color::EffectLighting(lighting) * SharedData::csUtilitySettings.effectBrightness;
-		lightColor = baseColor.xyz * lerp(1.0.xxx, lighting, lightingInfluence);
+		lightColor = EffectSceneLight::Tint(baseColor.xyz, propertyColor, lightingInfluence);
 	}
 #		endif
 #	endif
