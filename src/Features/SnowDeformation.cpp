@@ -4076,7 +4076,7 @@ bool SnowDeformation::PrepareCamera(DrawKind a_kind, bool a_clamped)
 		a_block.inverseRow2 = { static_cast<float>(inverse[2][0]), static_cast<float>(inverse[2][1]), static_cast<float>(inverse[2][2]), 0.0f };
 		a_block.translation = { static_cast<float>(rows[0][3]), static_cast<float>(rows[1][3]), static_cast<float>(rows[2][3]), perspective ? 1.0f : 0.0f };
 		a_block.depthColumn = { static_cast<float>(e(0, 2)), static_cast<float>(e(1, 2)), static_cast<float>(e(2, 2)), static_cast<float>(e(3, 2)) };
-		a_block.windowOffset = { static_cast<float>(static_cast<double>(a_posAdjust.x) - originX), static_cast<float>(static_cast<double>(a_posAdjust.y) - originY), fine.tileSize, 1.0f / fine.tileSize };
+		a_block.windowOffset = { static_cast<float>(static_cast<double>(a_posAdjust.x) - originX), static_cast<float>(static_cast<double>(a_posAdjust.y) - originY), 0.0f, 0.0f };
 		a_block.eyePosition = { mainPosAdjust.x - a_posAdjust.x, mainPosAdjust.y - a_posAdjust.y, mainPosAdjust.z - a_posAdjust.z, 0.0f };
 		return true;
 	};
@@ -4126,6 +4126,8 @@ void SnowDeformation::PopulateFieldDrawParams(DrawParams& o_params, float a_spac
 	const double blanketOffsetX = std::fmod(originX / kBlanketCell, blanketPeriod);
 	const double blanketOffsetY = std::fmod(originY / kBlanketCell, blanketPeriod);
 
+	o_params.WindowOffset.z = fine.tileSize;
+	o_params.WindowOffset.w = 1.0f / fine.tileSize;
 	o_params.FieldParams = { 1.0f / fine.cellSize, static_cast<float>((static_cast<uint32_t>(fine.windowTileX) & (kSlots - 1)) * kTileTexels),
 		static_cast<float>((static_cast<uint32_t>(fine.windowTileY) & (kSlots - 1)) * kTileTexels), 1.0f / static_cast<float>(kTexels) };
 	o_params.FadeParams = { fine.tileSize * 0.5f, fine.fadeStart, 1.0f / (fine.fadeEnd - fine.fadeStart), 2.0f * fine.cellSize };
