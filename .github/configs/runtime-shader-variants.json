@@ -23,6 +23,34 @@
             { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": [] },
             { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": ["TERRAIN_VARIATION"] }
         ],
+        "GrassOptimizations/GrassCullingCS.hlsl": [
+            { "entry": "CullGrassStereoV1", "defines": [] },
+            { "entry": "CullGrassStereoV1", "defines": ["GRASS_COLLISION"] },
+            {
+                "entry": "CullGrassStereoV1",
+                "defines": [
+                    "GRASS_COLLISION",
+                    "GRASS_LIGHTING",
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "CLOUD_SHADOWS",
+                    "TERRAIN_SHADOWS",
+                    "LOD_SHADOWS"
+                ]
+            },
+            {
+                "entry": "CullGrassStereoV1",
+                "defines": [
+                    "SKYLIGHTING",
+                    "PHYSICAL_SKY",
+                    "EXP_HEIGHT_FOG",
+                    "CLOUD_SHADOWS",
+                    "TERRAIN_SHADOWS",
+                    "LOD_SHADOWS"
+                ]
+            }
+        ],
         "ScreenSpaceGI/prefilterDepths.cs.hlsl": [
             { "defines": ["LINEAR_FILTER"] },
             { "defines": ["LINEAR_FILTER", "HALF_RES"] },
@@ -34,18 +62,15 @@
             { "defines": ["SAMPLE_COUNT=184"] },
             { "defines": ["SAMPLE_COUNT=184", "TERRAIN_BLENDING"] }
         ],
-        "Common/HiZ/GrassHiZCS.hlsl": [{ "defines": [] }, { "defines": ["NEAREST_DEPTH"] }],
-        "Common/HiZ/SPD.hlsl": [{ "defines": [] }, { "defines": ["NEAREST_DEPTH"] }],
         "ScreenSpaceShadows/LocalContactCS.hlsl": [
             { "defines": [] },
             { "defines": ["TERRAIN_BLENDING"] },
-            { "entry": "Fill", "defines": [] },
-            { "entry": "Fill", "defines": ["TERRAIN_BLENDING"] },
-            { "entry": "Blur", "defines": [] },
-            { "entry": "Blur", "defines": ["TERRAIN_BLENDING"] },
+            { "defines": ["BLUR"] },
+            { "defines": ["BLUR", "TERRAIN_BLENDING"] },
             { "defines": ["VR", "FRAMEBUFFER"] },
-            { "entry": "Fill", "defines": ["VR", "FRAMEBUFFER"] },
-            { "entry": "Blur", "defines": ["VR", "FRAMEBUFFER"] }
+            { "defines": ["BLUR", "VR", "FRAMEBUFFER"] },
+            { "defines": ["STEREO_SYNC", "VR", "FRAMEBUFFER"] },
+            { "defines": ["STEREO_SYNC", "TERRAIN_BLENDING", "VR", "FRAMEBUFFER"] }
         ],
         "DeferredCompositeCS.hlsl": [
             { "defines": [] },
@@ -350,10 +375,14 @@
         "RealRain/DropSkyLight.hlsl": [
             { "profile": "vs_5_0", "defines": [] },
             { "profile": "ps_5_0", "defines": [] },
-            { "profile": "ps_5_0", "defines": ["PHYSICAL_SKY"] }
+            { "profile": "ps_5_0", "defines": ["PHYSICAL_SKY"] },
+            { "profile": "vs_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
+            { "profile": "ps_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] }
         ],
         "RealRain/Layers.hlsl": [
             { "profile": "vs_5_0", "defines": [] },
+            { "profile": "vs_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
+            { "profile": "vs_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG", "SHELL_FIELDS"] },
             { "profile": "ps_5_0", "defines": [] },
             { "profile": "ps_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
             { "profile": "vs_5_0", "defines": ["SHELL_FIELDS"] },
@@ -362,6 +391,7 @@
         ],
         "RealRain/Curtains.hlsl": [
             { "profile": "vs_5_0", "defines": [] },
+            { "profile": "vs_5_0", "defines": ["PHYSICAL_SKY", "EXP_HEIGHT_FOG"] },
             { "profile": "ps_5_0", "defines": ["CURTAINS_TRACE"] },
             {
                 "profile": "ps_5_0",

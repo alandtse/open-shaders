@@ -289,7 +289,7 @@ bool PhysicalLeaves::RefreshAspenEmitters(const std::array<RE::TESObjectCELL*, 9
 			state.scanned = true;
 		}
 		reselect = true;
-		logger::info("[PhysicalLeaves] Aspen discovery: center={:08X} cells={} newTrees={} knownTrees={} emitterCap={} leafCap={}",
+		logger::debug("[PhysicalLeaves] Aspen discovery: center={:08X} cells={} newTrees={} knownTrees={} emitterCap={} leafCap={}",
 			aspenCell, aspenCells.size(), aspenEmitters.size() - initialCount, aspenEmitters.size(), settings.maximumAspens, settings.maximumLeaves);
 	}
 	return reselect;
@@ -349,7 +349,7 @@ std::size_t PhysicalLeaves::UpdateAspenEmitterSet(const RE::NiPoint3& a_position
 			emitter.handle = {};
 		}
 		if (emitter.historyPending)
-			emitter.historyPending = !QueueCanopyHistory(emitter);
+			emitter.historyPending = !QueueCanopyHistory(emitter, position);
 	}
 	return selected;
 }
@@ -491,7 +491,7 @@ void PhysicalLeaves::UpdateAspenShedding(const RE::NiPoint3& a_position, std::si
 	lastPlayerSampleSeconds = nowSeconds;
 }
 
-bool PhysicalLeaves::QueueCanopyHistory(const AspenEmitter& a_tree)
+bool PhysicalLeaves::QueueCanopyHistory(const AspenEmitter& a_tree, const RE::NiPoint3& a_playerPosition)
 {
 	using namespace ScreenSpacePhysicalParticles::Core;
 	const auto& a_emitter = a_tree.desc;
@@ -501,21 +501,23 @@ bool PhysicalLeaves::QueueCanopyHistory(const AspenEmitter& a_tree)
 	const auto groundCover = groundCoverTimes.find(a_emitter.seed);
 	if (groundCover != groundCoverTimes.end() && now - groundCover->second.seconds < kGroundCoverLifetimeSeconds)
 		return true;
-	const auto& height = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
-	if (!height.Ready())
-		return false;
-	{
-		const auto center = height.Center();
-		const float radiusX = a_emitter.boundsMax.x - a_emitter.boundsMin.x;
-		const float radiusY = a_emitter.boundsMax.y - a_emitter.boundsMin.y;
-		if (std::abs(a_emitter.origin.x - center.x) > height.HalfExtent() + radiusX ||
-			std::abs(a_emitter.origin.y - center.y) > height.HalfExtent() + radiusY)
-			return false;
-	}
 	float count = static_cast<float>(settings.groundLeavesPerTree) * a_tree.heightScale;
 	const auto groundCount = static_cast<std::uint32_t>(std::min(std::ceil(count), float(EffectiveMaximumLeaves())));
 	if (groundCount == 0U)
 		return true;
+	auto& height = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
+	const auto covers = [&](float a_centerX, float a_centerY, float a_reach) {
+		const float reachX = a_reach + a_emitter.boundsMax.x - a_emitter.boundsMin.x;
+		const float reachY = a_reach + a_emitter.boundsMax.y - a_emitter.boundsMin.y;
+		return std::abs(a_emitter.origin.x - a_centerX) <= reachX && std::abs(a_emitter.origin.y - a_centerY) <= reachY;
+	};
+	if (!height.Ready()) {
+		if (covers(a_playerPosition.x, a_playerPosition.y, height.NextCaptureReach()))
+			height.RequestCapture();
+		return false;
+	}
+	if (!covers(height.Center().x, height.Center().y, height.HalfExtent()))
+		return false;
 	BurstRequestGPU request{};
 	request.origin = a_emitter.origin;
 	request.seed = a_emitter.seed;

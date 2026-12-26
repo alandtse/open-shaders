@@ -1,5 +1,8 @@
 #include "TruePBR.h"
 
+#include "Features/ExtendedMaterials.h"
+#include "Features/GrassOptimizations.h"
+
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "TruePBR/BSLightingShaderMaterialPBRLandscape.h"
 
@@ -787,6 +790,21 @@ namespace Permutations
 
 		return GenerateFlagPermutations(flags, constantFlags);
 	}
+
+	std::unordered_set<uint32_t> GeneratePBRGrassPixelPermutations()
+	{
+		using enum SIE::ShaderCache::GrassShaderFlags;
+
+		constexpr std::array flags{ AlphaTest };
+		constexpr std::array materialFlags{ AlphaTest, PbrNoFuzz };
+		constexpr uint32_t constantFlags = static_cast<uint32_t>(SIE::ShaderCache::GrassShaderTechniques::TruePbr);
+
+		std::unordered_set<uint32_t> result = GenerateFlagPermutations(flags, constantFlags);
+		result.merge(GenerateFlagPermutations(materialFlags, constantFlags | static_cast<uint32_t>(PbrNoDisplacement)));
+		result.merge(GenerateFlagPermutations(flags, constantFlags | static_cast<uint32_t>(SimpleShading)));
+
+		return result;
+	}
 }
 
 void TruePBR::GenerateShaderPermutations(RE::BSShader* shader)
@@ -803,6 +821,10 @@ void TruePBR::GenerateShaderPermutations(RE::BSShader* shader)
 		}
 	} else if (shader->shaderType == RE::BSShader::Type::Utility) {
 		for (auto descriptor : Permutations::GeneratePBRUtilityPixelPermutations()) {
+			std::ignore = shaderCache->GetPixelShader(*shader, descriptor, true);
+		}
+	} else if (shader->shaderType == RE::BSShader::Type::Grass && globals::features::grassOptimizations.loaded) {
+		for (auto descriptor : Permutations::GeneratePBRGrassPixelPermutations()) {
 			std::ignore = shaderCache->GetPixelShader(*shader, descriptor, true);
 		}
 	}
@@ -1718,10 +1740,19 @@ static bool HasGrassEmissive(const BSLightingShaderMaterialPBR* material)
 	       material->emissiveTexture != globals::game::graphicsState->GetRuntimeData().defaultTextureBlack;
 }
 
-void TruePBR::SetGrassPBRTextures(const BSLightingShaderMaterialPBR* material)
+void TruePBR::SetGrassPBRTextures(const BSLightingShaderMaterialPBR* material, bool simpleOnly)
 {
 	auto* shadowState = globals::game::shadowState;
 	const auto clampMode = static_cast<RE::BSGraphics::TextureAddressMode>(material->textureClampMode);
+
+	if (HasGrassEmissive(material)) {
+		shadowState->SetPSTexture(6, material->emissiveTexture->rendererTexture);
+		shadowState->SetPSTextureAddressMode(6, clampMode);
+		shadowState->SetPSTextureFilterMode(6, RE::BSGraphics::TextureFilterMode::kAnisotropic);
+	}
+
+	if (simpleOnly)
+		return;
 
 	shadowState->SetPSTexture(2, material->normalTexture->rendererTexture);
 	shadowState->SetPSTextureAddressMode(2, clampMode);
@@ -1735,19 +1766,25 @@ void TruePBR::SetGrassPBRTextures(const BSLightingShaderMaterialPBR* material)
 		shadowState->SetPSTextureAddressMode(4, clampMode);
 		shadowState->SetPSTextureFilterMode(4, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 	}
+
 	if (HasGrassFeaturesTexture1(material)) {
 		shadowState->SetPSTexture(5, material->featuresTexture1->rendererTexture);
 		shadowState->SetPSTextureAddressMode(5, clampMode);
 		shadowState->SetPSTextureFilterMode(5, RE::BSGraphics::TextureFilterMode::kAnisotropic);
 	}
-	if (HasGrassEmissive(material)) {
-		shadowState->SetPSTexture(6, material->emissiveTexture->rendererTexture);
-		shadowState->SetPSTextureAddressMode(6, clampMode);
-		shadowState->SetPSTextureFilterMode(6, RE::BSGraphics::TextureFilterMode::kAnisotropic);
-	}
+
 	if (HasDisplacementTexture(material)) {
 		shadowState->SetPSTexture(7, material->displacementTexture->rendererTexture);
 	}
+}
+
+uint32_t TruePBR::GetGrassPBRPixelDescriptor(uint32_t descriptor, uint32_t pbrFlags)
+{
+	if ((pbrFlags & static_cast<uint32_t>(PBRShaderFlags::Fuzz)) == 0)
+		descriptor |= static_cast<uint32_t>(SIE::ShaderCache::GrassShaderFlags::PbrNoFuzz);
+	if ((pbrFlags & static_cast<uint32_t>(PBRShaderFlags::HasDisplacement)) == 0 || !globals::features::extendedMaterials.loaded)
+		descriptor |= static_cast<uint32_t>(SIE::ShaderCache::GrassShaderFlags::PbrNoDisplacement);
+	return descriptor;
 }
 
 TruePBR::GrassPBRConstants TruePBR::GetGrassPBRConstants(const BSLightingShaderMaterialPBR* material)
@@ -1966,7 +2003,7 @@ struct BSGrassShader_SetupMaterial
 		// Let vanilla bind the diffuse texture and clamp addressing, so it matches the depth pass
 		func(shader, material);
 
-		const auto technique = static_cast<SIE::ShaderCache::GrassShaderTechniques>(globals::state->currentPixelDescriptor & 0b1111);
+		const auto technique = SIE::ShaderCache::GetGrassTechnique(globals::state->currentPixelDescriptor);
 		if (technique != SIE::ShaderCache::GrassShaderTechniques::TruePbr) {
 			return;
 		}
@@ -1981,12 +2018,15 @@ struct BSGrassShader_SetupMaterial
 
 		const TruePBR::GrassPBRConstants constants = TruePBR::GetGrassPBRConstants(pbrMaterial);
 		shadowState->SetPSConstant(constants.flags, RE::BSGraphics::ConstantGroupLevel::PerMaterial, grassPSConstants.PBRFlags);
+
 		std::array<float, 3> pbrParams1{ constants.params1[0], constants.params1[1], constants.params1[2] };
 		shadowState->SetPSConstant(pbrParams1, RE::BSGraphics::ConstantGroupLevel::PerMaterial, grassPSConstants.PBRParams1);
+
 		std::array<float, 4> pbrParams2{ constants.params2[0], constants.params2[1], constants.params2[2], constants.params2[3] };
 		std::array<float, 4> pbrParams3{ constants.params3[0], constants.params3[1], constants.params3[2], constants.params3[3] };
 		std::array<float, 4> pbrParams4{ constants.params4[0], constants.params4[1], constants.params4[2], constants.params4[3] };
 		std::array<float, 4> pbrParams5{ constants.params5[0], constants.params5[1], constants.params5[2], constants.params5[3] };
+
 		shadowState->SetPSConstant(pbrParams2, RE::BSGraphics::ConstantGroupLevel::PerMaterial, grassPSConstants.PBRParams2);
 		shadowState->SetPSConstant(pbrParams3, RE::BSGraphics::ConstantGroupLevel::PerMaterial, grassPSConstants.PBRParams3);
 		shadowState->SetPSConstant(pbrParams4, RE::BSGraphics::ConstantGroupLevel::PerMaterial, grassPSConstants.PBRParams4);
@@ -2142,47 +2182,47 @@ struct PBR_BSLightingShader_SetupMaterial
 
 void TruePBR::PostPostLoad()
 {
-	logger::info("[TruePBR] Hooking BGSTextureSet");
+	logger::debug("[TruePBR] Hooking BGSTextureSet");
 	stl::detour_thunk<BGSTextureSet_ToShaderTextureSet>(REL::RelocationID(20905, 21361));
 
-	logger::info("[TruePBR] Hooking BSLightingShaderProperty");
+	logger::debug("[TruePBR] Hooking BSLightingShaderProperty");
 	stl::write_vfunc<0x18, BSLightingShaderProperty_LoadBinary>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::write_vfunc<0x1E, BSLightingShaderProperty_PostLinkObject>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::write_vfunc<0x2A, BSLightingShaderProperty_GetRenderPasses>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::write_vfunc<0x2C, BSLightingShaderProperty_GetRenderPasses_LocalMap>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::detour_thunk<BSLightingShaderProperty_OnLoadTextureSet>(REL::RelocationID(99865, 106510));
 
-	logger::info("[TruePBR] Hooking BSLightingShader");
+	logger::debug("[TruePBR] Hooking BSLightingShader");
 	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::detour_thunk_ignore_func<BSLightingShader_GetPixelTechnique>(REL::RelocationID(101633, 108700));
 
-	logger::info("[TruePBR] Hooking TESLandTexture");
+	logger::debug("[TruePBR] Hooking TESLandTexture");
 	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_TESLandTexture[0]);
 	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_BGSTextureSet[0]);
 	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_BGSMaterialObject[0]);
 	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_BGSLightingTemplate[0]);
 	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_TESWeather[0]);
 
-	logger::info("[TruePBR] Hooking BSTempEffectSimpleDecal");
+	logger::debug("[TruePBR] Hooking BSTempEffectSimpleDecal");
 	stl::detour_thunk<BSTempEffectSimpleDecal_SetupGeometry>(REL::RelocationID(29253, 30108));
 
-	logger::info("[TruePBR] Hooking BSTempEffectGeometryDecal");
+	logger::debug("[TruePBR] Hooking BSTempEffectGeometryDecal");
 	stl::write_vfunc<0x25, BSTempEffectGeometryDecal_Initialize>(RE::VTABLE_BSTempEffectGeometryDecal[0]);
 
-	logger::info("[TruePBR] Hooking BSGrassShaderProperty");
+	logger::debug("[TruePBR] Hooking BSGrassShaderProperty");
 	stl::write_vfunc<0x2A, BSGrassShaderProperty_GetRenderPasses>(RE::VTABLE_BSGrassShaderProperty[0]);
 
-	logger::info("[TruePBR] Hooking BSGrassShader");
+	logger::debug("[TruePBR] Hooking BSGrassShader");
 	stl::write_vfunc<0x2, BSGrassShader_SetupTechnique>(RE::VTABLE_BSGrassShader[0]);
 	stl::write_vfunc<0x4, BSGrassShader_SetupMaterial>(RE::VTABLE_BSGrassShader[0]);
 
-	logger::info("[TruePBR] Hooking TESObjectSTAT");
+	logger::debug("[TruePBR] Hooking TESObjectSTAT");
 	stl::write_vfunc<0x4A, TESBoundObject_Clone3D>(RE::VTABLE_TESObjectSTAT[0]);
 
-	logger::info("[TruePBR] Hooking TESObjectLAND");
+	logger::debug("[TruePBR] Hooking TESObjectLAND");
 	stl::detour_thunk<PBR_TESObjectLAND_SetupMaterial>(REL::RelocationID(18368, 18791));
 
-	logger::info("[TruePBR] Hooking BSLightingShader::SetupMaterial");
+	logger::debug("[TruePBR] Hooking BSLightingShader::SetupMaterial");
 	stl::write_vfunc<0x4, PBR_BSLightingShader_SetupMaterial>(RE::VTABLE_BSLightingShader[0]);
 }
 

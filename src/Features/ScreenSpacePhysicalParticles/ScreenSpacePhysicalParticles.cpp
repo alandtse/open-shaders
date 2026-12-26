@@ -37,6 +37,8 @@ namespace UI = ScreenSpacePhysicalParticles::SettingsUI;
 
 namespace
 {
+	// Bridges short gaps between bursts so the captures and wind field are not rebuilt for each one.
+	constexpr double kIdleGraceSeconds = 2.0;
 	constexpr std::string_view kUnavailableValue = "--";
 	constexpr ImU32 kMarkerOutlineColor = IM_COL32(0, 0, 0, 230);
 	constexpr ImU32 kMarkerAccentColor = IM_COL32(255, 220, 32, 255);
@@ -275,6 +277,8 @@ void ScreenSpacePhysicalParticlesFeature::SetupResources()
 		ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton().SetupResources();
 		ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().SetupResources();
 		ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().SetupResources();
+		if (auto& native = ScreenSpacePhysicalParticles::NativeParticles::GetSingleton(); native.HooksInstalled() && native.Enabled())
+			native.EnsureShaders();
 		ScreenSpacePhysicalParticles::ActorCoatings::InstallDrawHooks();
 	} catch (const std::exception& error) {
 		runtimeFailed.store(true, std::memory_order_release);
@@ -285,7 +289,7 @@ void ScreenSpacePhysicalParticlesFeature::SetupResources()
 void ScreenSpacePhysicalParticlesFeature::Reset()
 {
 	if (!IsEnabled()) {
-		ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().PrepareRenderFrame(false);
+		ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().PrepareRenderFrame(false, false);
 		return;
 	}
 	try {
@@ -345,10 +349,30 @@ void ScreenSpacePhysicalParticlesFeature::Prepass()
 		auto& actorProvider = ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton();
 		actorProvider.PublishSelectionLimits({ settings.actorCoatingCount, settings.actorCollisionCount,
 			settings.actorCoatingRadius, settings.actorCollisionRadius });
-		actorProvider.PrepareRenderFrame(actors || capture.Needed());
+		actorProvider.PrepareRenderFrame(actors || capture.Needed(), actors);
 		capture.BeginFrame(deltaTime, actors);
 		capture.Capture();
 	});
+}
+
+bool ScreenSpacePhysicalParticlesFeature::PlanFrame(
+	ScreenSpacePhysicalParticles::Core::ParticleRuntime& a_runtime)
+{
+	auto& fields = ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton();
+	const auto& heightField = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
+	const bool windNeeded = fields.DebugActive() || SnowTransport::needed();
+	const bool nativeWind = ScreenSpacePhysicalParticles::ParticleWind::GetSingleton().settings.enabled;
+	const auto emptySeconds = a_runtime.UpdateIdle(globals::game::ui->GameIsPaused() ? 0.0F : *globals::game::deltaTime,
+		windNeeded || ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().HasPendingImports());
+	capturesActive = emptySeconds <= kIdleGraceSeconds || nativeWind;
+	const bool fieldsWereActive = std::exchange(fieldsActive,
+		capturesActive && (windNeeded || nativeWind || a_runtime.WindEmptySeconds() <= kIdleGraceSeconds));
+	simulationActive = emptySeconds <= kIdleGraceSeconds || a_runtime.AnyEventRouteActive();
+	if (fieldsWereActive && !fieldsActive)
+		fields.ResetWorld();
+	return simulationActive || capturesActive || collisionPreviewsRequested || heightField.CaptureRequested() ||
+	       heightField.RecaptureRequested() || ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton().RecaptureRequested() ||
+	       ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().Active();
 }
 
 bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
@@ -374,11 +398,13 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 			logger::error("[SSPP] Native particle import disabled after a failure: {}", error.what());
 		}
 	}
-	const auto requiredProviders = a_runtime.RequiredCollisionProviders();
+	// Any other burst queued after PlanFrame waits for the next frame, which isolates the context.
+	const auto requiredProviders = simulationActive ? a_runtime.RequiredCollisionProviders() : 0U;
+	auto& fields = ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton();
+	const bool captureAll = updateCollisionDebug || (capturesActive && fields.NeedsCollisionCaptures());
 
 	if ((requiredProviders & static_cast<std::uint32_t>(ScreenSpacePhysicalParticles::Core::CollisionQueryPolicy::kRadialDepth)) != 0U ||
-		updateCollisionDebug || ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton().RecaptureRequested() ||
-		ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().NeedsCollisionCaptures())
+		captureAll || ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton().RecaptureRequested())
 		ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton().Capture(!capturePaused);
 	const auto heightFieldProviders =
 		static_cast<std::uint32_t>(
@@ -388,19 +414,27 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 		static_cast<std::uint32_t>(
 			ScreenSpacePhysicalParticles::Core::CollisionQueryPolicy::kWaterHeightField);
 
-	if ((requiredProviders & heightFieldProviders) != 0U || updateCollisionDebug ||
-		heightField.RecaptureRequested() || ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().NeedsCollisionCaptures()) {
+	const bool captureRequested = heightField.TakeCaptureRequest();
+	if ((requiredProviders & heightFieldProviders) != 0U || captureAll || captureRequested ||
+		heightField.RecaptureRequested()) {
 		heightField.Capture(!capturePaused);
+	} else if (a_runtime.EmptySeconds() > kIdleGraceSeconds && heightField.Ready()) {
+		// A scrolled capture keeps old texels, so one resumed later must start over.
+		heightField.Reset();
 	}
 	ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().FinishCapture();
 
-	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().Update(deltaTime);
+	if (fieldsActive)
+		fields.Update(deltaTime);
 	ScreenSpacePhysicalParticles::StressTest::UpdateBeforeFrame(a_runtime, deltaTime);
 	bool frameReady = false;
 	try {
 		if (SnowTransport::available())
 			SnowTransport::tick(deltaTime);
-		frameReady = a_runtime.RunFrame(deltaTime);
+		if (simulationActive)
+			frameReady = a_runtime.RunFrame(deltaTime);
+		else
+			a_runtime.SkipFrame(deltaTime);
 		ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().Resolve();
 	} catch (const std::exception& error) {
 		runtimeFailed.store(true, std::memory_order_release);
@@ -423,8 +457,10 @@ void ScreenSpacePhysicalParticlesFeature::OnBeforeBlendedDecals()
 		return;
 	RunRenderHook("OnBeforeBlendedDecals", [&] {
 		CS_GPU_PASS("SSPP::PreDecal");
-		ScopedParticleContextState stateScope(globals::d3d::context);
 		auto& particleRuntime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
+		std::optional<ScopedParticleContextState> stateScope;
+		if (PlanFrame(particleRuntime) || particleRuntime.HasStageWork(ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPreDecal))
+			stateScope.emplace(globals::d3d::context);
 		preDecalFrameReady = PrepareFrameAndCaptureCollisions(particleRuntime);
 		preDecalFramePrepared = true;
 		if (preDecalFrameReady) {
@@ -444,9 +480,13 @@ void ScreenSpacePhysicalParticlesFeature::BeforeDeferredComposite()
 	}
 	RunRenderHook("BeforeDeferredComposite", [&] {
 		CS_GPU_PASS("SSPP::SubmissionAndSynchronization");
-		ScopedParticleContextState stateScope(globals::d3d::context);
 		auto& particleRuntime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
-		const bool frameReady = std::exchange(preDecalFramePrepared, false) ?
+		const bool prepared = std::exchange(preDecalFramePrepared, false);
+		std::optional<ScopedParticleContextState> stateScope;
+		if ((!prepared && PlanFrame(particleRuntime)) ||
+			particleRuntime.HasStageWork(ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kDeferred))
+			stateScope.emplace(globals::d3d::context);
+		const bool frameReady = prepared ?
 		                            std::exchange(preDecalFrameReady, false) :
 		                            PrepareFrameAndCaptureCollisions(particleRuntime);
 		{
@@ -463,9 +503,11 @@ void ScreenSpacePhysicalParticlesFeature::PostComposite()
 	if (!IsEnabled())
 		return;
 	RunRenderHook("PostComposite", [&] {
+		auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
+		if (!runtime.HasStageWork(ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPostComposite))
+			return;
 		CS_GPU_PASS("SSPP::SubmissionAndSynchronization");
 		ScopedParticleContextState stateScope(globals::d3d::context);
-		auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 		{
 			CS_GPU_PASS("SSPP::Rendering::Submission");
 			runtime.DrawPostComposite();
@@ -480,13 +522,14 @@ void ScreenSpacePhysicalParticlesFeature::PostWorld()
 		return;
 	auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 	RunRenderHook("PostWorld", [&] {
-		{
+		auto& fields = ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton();
+		if (runtime.HasStageWork(ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPostWorld) || fields.DebugActive()) {
 			CS_GPU_PASS("SSPP::Rendering::Submission");
 			ScopedParticleContextState stateScope(globals::d3d::context, true);
 			auto* camera = runtime.PendingWorldCamera();
 			runtime.DrawPostWorld();
 			if (camera)
-				ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().DrawDebug(camera, runtime.StereoConstants());
+				fields.DrawDebug(camera, runtime.StereoConstants());
 		}
 		ScreenSpacePhysicalParticles::StressTest::UpdateAfterFrame(runtime);
 	});
@@ -515,6 +558,7 @@ void ScreenSpacePhysicalParticlesFeature::ClearShaderCache()
 	ScreenSpacePhysicalParticles::RadialDepthCubemap::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().ClearShaderCache();
+	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::ParticlePointLights::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().ClearShaderCache();
 }

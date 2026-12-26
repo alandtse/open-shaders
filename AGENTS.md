@@ -18,6 +18,7 @@ Each rule is stated once, in the section named in brackets.
 - **Feature boundaries:** treat every other feature as optional; guard each use and never copy its bindings. [Code Quality]
 - **D3D naming:** name every D3D11 resource with `Util::SetResourceName` and every D3D12 object with `SetName`. [DirectX Naming]
 - **Perf instrumentation:** `CS_GPU_PASS` at every render-pass entry point, including ported code. [Performance]
+- **Queued shaders:** new and ported shaders compile through `Util::AsyncShaderSet`, never on the render thread. [Performance]
 - **Threads & lifetime:** no thread, process or D3D work at static init, atomic cross-thread settings, stop-token workers, nothing escapes a thread body. [Concurrency & Lifetime]
 - **VR maintenance:** keep VR divergence minimal; resolve merge conflicts in favor of keeping VR. [VR]
 - **Verify in game:** runtime-affecting changes are verified via devbench on VR plus one flat variant. [Testing]
@@ -95,6 +96,7 @@ Each rule is stated once, in the section named in brackets.
 
 - **Pass instrumentation:** wrap every render pass entry point, new or ported, with `CS_GPU_PASS("Feature::Pass")` (RAII `ScopedGpuPass`, `src/GpuPass.h`): it wires the internal profiler, Tracy CPU/GPU zones and RenderDoc/PIX annotation. Never hand-roll `State::BeginPerfEvent`/`EndPerfEvent` or raw `TracyD3D11Zone` at a pass entry. Raw zones are only for sub-dispatches where profiler granularity isn't needed.
 - **Ported code:** swap another fork's raw annotations for `CS_GPU_PASS` during the port, not in a follow-up. Give the runtime and fallback dispatch paths of a feature distinct pass names (`Feature::RuntimeDispatch` vs `Feature::HostDispatch`) so they can be A/B'd in Tracy.
+- **Queued shaders:** compile every new or ported shader with `Util::AsyncShaderSet` (`src/Utils/AsyncShaderSet.h`) and skip the pass until it is ready. `Util::CompileShader` and `Util::LazyShader` block the render thread, and before the first frame that looks like a hung game. Keep the path literal so the release cache includes the shader, and declare defines built at runtime in `tools/build-shader-cache.py`. Details: [Compile new shaders on the queue](docs/development/shader-workflow.md#compile-new-shaders-on-the-queue).
 - **Hot-path hooks:** per-draw and per-light callbacks (render-pass hooks, the SCM cull) do their cheap rejects first and take no lock, heap allocation or string formatting until a candidate passes them.
 - **Timing code:** new per-frame or hot-path timing uses `QueryPerformanceCounter`, not `std::chrono`.
 - **New rendering features** state their GPU and CPU cost in the PR, measured with the feature on and off as described below.
@@ -117,6 +119,7 @@ Each rule is stated once, in the section named in brackets.
 ## Error Handling & Security
 
 - Features disable cleanly on shader-compile or DirectX failures and fall back to a working render path rather than crashing or corrupting state.
+- **Log levels:** `error` for something that failed and stays broken, `warn` for a problem worked around or user content rejected, `info` for one-off status a user or bug report needs (versions, totals, user actions), `debug` for hook installs, per-file and per-feature steps and runtime diagnostics. An expected state, such as an optional file that is absent, is never `warn` or `error`; log a repeating message once (`Util::OnceFlag`, `Util::OnceSet`).
 - Validate shader parameters and buffer sizes to avoid GPU driver crashes.
 - Validate and bound all external input (settings JSON, child-process replies, archives, NIF data); sanitize paths against traversal.
 - A feature that launches an executable or adds a build or runtime dependency (such as a .NET SDK) is off by default, builds without it where possible, and states the new requirement in the PR and the docs.

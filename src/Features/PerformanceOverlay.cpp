@@ -415,11 +415,6 @@ void PerformanceOverlay::RestoreDefaultSettings()
 void PerformanceOverlay::ResetWindowLayout()
 {
 	this->settings.PositionSet = false;
-	this->resetWindowSize = true;
-	this->resizeWindowHeight = false;
-	this->hadWideContent = false;
-	this->currentWindowWidth = 0.0f;
-	this->lastContentHeight = 0.0f;
 }
 
 void PerformanceOverlay::DataLoaded()
@@ -490,43 +485,12 @@ void PerformanceOverlay::DrawOverlay()
 		ImGui::SetNextWindowPos(*defaultPlacement);
 	}
 
-	// Calculate the minimum width needed by the enabled content.
-	bool hasGraphs = this->settings.ShowPreFGFrameTimeGraph ||
-	                 (this->settings.ShowPostFGFrameTimeGraph && this->state.isFrameGenerationActive);
-	float minWidth = 0.0f;
-	const bool hasWideContent = hasGraphs || this->settings.ShowDrawCalls || this->settings.ShowCSPasses || this->settings.ShowRenderTargets;
-	if (hasWideContent) {
-		minWidth = Settings::kDefaultContentWidth * scale * this->settings.TextSize;
-	}
-
-	if (this->settings.ShowFPS) {
-		std::string fpsText = std::format("{:.1f} ({:.2f} ms)", this->state.smoothFps, this->state.smoothFrameTimeMs);
-		if (this->state.isFrameGenerationActive) {
-			fpsText = std::format("Raw FPS: {:.1f} ({:.2f} ms)", this->state.smoothFps, this->state.smoothFrameTimeMs);
-		}
-		const float fpsWidth = ImGui::CalcTextSize(fpsText.c_str()).x;
-		minWidth = std::max(minWidth, fpsWidth + Settings::kLabelPadding * scale);
-	}
-	if (this->settings.ShowVRAM && menu->GetDXGIAdapter3()) {
-		minWidth = std::max(minWidth, Settings::kVRAMSectionWidth * scale * this->settings.TextSize);
-	}
-
-	minWidth += Settings::kWindowBorderPadding * scale;
-	const bool expandForContent = hasWideContent && !this->hadWideContent && this->currentWindowWidth > 0.0f;
-	if (this->currentWindowWidth == 0.0f) {
-		ImGui::SetNextWindowSize(ImVec2(minWidth, 0.0f), this->resetWindowSize ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
-	} else if (this->resetWindowSize || this->resizeWindowHeight || expandForContent) {
-		const float targetWidth =
-			expandForContent ? std::max(this->currentWindowWidth, minWidth) : this->currentWindowWidth;
-		ImGui::SetNextWindowSize(ImVec2(targetWidth, 0.0f), ImGuiCond_Always);
-	}
-	this->hadWideContent = hasWideContent;
-	this->resizeWindowHeight = false;
+	// Sized to its content every frame, so it shrinks when sections are hidden and ignores a stale saved size
+	windowFlags |= ImGuiWindowFlags_AlwaysAutoResize;
+	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Settings::kClassicWindowPadding.x * scale, Settings::kClassicWindowPadding.y * scale));
 
 	// Create the window
 	Util::BeginWithRoundedClose(std::format("{}{}", T(TKEY("overlay_title"), "Performance Overlay"), kWindowId).c_str(), nullptr, windowFlags);
-	this->currentWindowWidth = ImGui::GetWindowWidth();
-	this->resetWindowSize = false;
 
 	const ImVec2 placedPos = this->settings.PositionSet ? this->settings.Position : *defaultPlacement;
 	if (ImGui::IsWindowAppearing()) {
@@ -539,198 +503,26 @@ void PerformanceOverlay::DrawOverlay()
 		this->settings.PositionSet = true;
 	}
 
-	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4.0f * scale, 1.0f * scale));
+	ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6.0f * scale, 3.0f * scale));
 	ImGui::SetWindowFontScale(this->settings.TextSize);
 
-	// Update graph values
 	this->UpdateGraphValues();
-
-	bool needsSeparator = false;
-
-	if (this->settings.ShowFPS) {
-		DrawFPS();
-		needsSeparator = true;
-	}
-
-	if (this->settings.ShowDrawCalls) {
-		DrawDrawCallsTable(mainRows, summaryRows);
-		needsSeparator = false;
-	}
-
-	if (this->settings.ShowCSPasses) {
-		if (needsSeparator)
-			ImGui::Separator();
-		ProfilingRenderer::RenderOverlayGraph();
-		needsSeparator = true;
-	}
-
-	if (this->settings.ShowRenderTargets) {
-		if (needsSeparator)
-			ImGui::Separator();
-		DrawRenderTargets();
-		needsSeparator = true;
-	}
-
-	if (this->settings.ShowVRAM && menu->GetDXGIAdapter3()) {
-		if (needsSeparator)
-			ImGui::Separator();
-		DrawVRAM();
-		needsSeparator = true;
-	}
+	DrawClassicStyle(mainRows, summaryRows);
 
 	ImGui::PopStyleVar();             // ItemSpacing
 	ImGui::SetWindowFontScale(1.0f);  // Reset font scale
 
 	// --- A/B Test Section ---
 	DrawABTestSection(allRows);
-	const float contentHeight = ImGui::GetCursorPosY();
-	if (this->lastContentHeight == 0.0f ||
-		std::abs(contentHeight - this->lastContentHeight) > Settings::kLayoutChangeEpsilon) {
-		this->resizeWindowHeight = true;
-	}
-	this->lastContentHeight = contentHeight;
 
 	ImGui::End();
-	ImGui::PopStyleVar();    // WindowBorderSize
+	ImGui::PopStyleVar(2);   // WindowPadding, WindowBorderSize
 	ImGui::PopStyleColor();  // WindowBg
-}
-// ============================================================================
-// CORE PERFORMANCE DISPLAY FUNCTIONS
-// ============================================================================
-
-void PerformanceOverlay::DrawFPS()
-{
-	if (ImGui::BeginTable("FrametimeTargets", 2, ImGuiTableFlags_SizingStretchProp)) {
-		ImGui::TableSetupColumn("##prop", ImGuiTableColumnFlags_WidthFixed, ImGui::GetTextLineHeight() * 5);
-		ImGui::TableSetupColumn("##value");
-
-		ImGui::TableNextColumn();
-		ImGui::TextUnformatted(this->state.isFrameGenerationActive ? T(TKEY("raw_fps"), "Raw FPS:") : T(TKEY("fps"), "FPS:"));
-		ImGui::TableNextColumn();
-
-		ImGui::Text("%.1f (%.2f ms)", this->state.smoothFps, this->state.smoothFrameTimeMs);
-
-		if (this->state.avgFps > 0.0f) {
-			ImGui::TableNextColumn();
-			ImGui::Text("%s", T(TKEY("avg_fps"), "Avg:"));
-			ImGui::TableNextColumn();
-			ImGui::Text("%.1f | %s %.1f", this->state.avgFps, T(TKEY("one_percent_low"), "1% Low:"), this->state.onePercentLowFps);
-			if (ImGui::IsItemHovered())
-				ImGui::SetTooltip("%s", T(TKEY("avg_fps_tooltip"), "Average FPS (frames / time) and 1% low (FPS of the 99th percentile frame time) over the last 5 seconds."));
-		}
-
-		if (this->state.isFrameGenerationActive) {
-			ImGui::TableNextColumn();
-			ImGui::TextUnformatted(T(TKEY("post_fg_fps"), "Post-FG FPS:"));
-			ImGui::TableNextColumn();
-			ImGui::Text("%.1f (%.2f ms)", this->state.postFGSmoothFps, this->state.postFGSmoothFrameTimeMs);
-		}
-
-		ImGui::EndTable();
-	}
-
-	// Show Pre-FG frametime graph if enabled
-	if (this->settings.ShowPreFGFrameTimeGraph) {
-		// Prepare overlay text
-		char overlay_text[128];
-		snprintf(overlay_text, IM_ARRAYSIZE(overlay_text),
-			T(TKEY("graph_overlay_fmt"), "%s%.2f ms (%.1f FPS)"),
-			this->state.isFrameGenerationActive ? T(TKEY("pre_fg_prefix"), "Pre-FG: ") : "",
-			this->state.smoothFrameTimeMs, this->state.smoothFps);
-
-		// Set graph colors
-		ImGui::PushStyleColor(ImGuiCol_PlotLines, ImVec4(0.0f, 1.0f, 0.0f, 1.0f));  // Green line
-
-		// Draw the graph
-		float graphWidth = ImGui::GetWindowWidth() * 0.9f;
-		ImGui::PlotLines("##frametime",
-			this->state.frameTimeHistory.GetData().data(),
-			this->settings.FrameHistorySize,
-			static_cast<int>(this->state.frameTimeHistory.GetHeadIdx()),
-			overlay_text,
-			this->state.smoothedMinFrameTime, this->state.smoothedMaxFrameTime,
-			ImVec2(graphWidth, 50.0f * Util::GetUIScale() * this->settings.TextSize));
-
-		ImGui::PopStyleColor();
-
-		// Draw frametime target reference lines
-		if (ImGui::BeginTable("FrametimeTargets", 3, ImGuiTableFlags_SizingStretchSame)) {
-			ImGui::TableNextColumn();
-			ImGui::Text("%s", T(TKEY("ref_30fps"), "30 FPS: 33.3 ms"));
-
-			ImGui::TableNextColumn();
-			ImGui::Text("%s", T(TKEY("ref_60fps"), "60 FPS: 16.7 ms"));
-
-			ImGui::TableNextColumn();
-			ImGui::Text("%s", T(TKEY("ref_120fps"), "120 FPS: 8.3 ms"));
-
-			ImGui::EndTable();
-		}
-	}
-
-	// Show Post-FG frametime graph if enabled
-	if (this->settings.ShowPostFGFrameTimeGraph && this->state.isFrameGenerationActive) {
-		// Gate this row on the FG method only: keying it on per-frame timing
-		// availability makes it pop in and out, resizing the window every frame.
-		if (globals::features::upscaling.UsesDLSSGFrameGen()) {
-			Util::Text::Info("%s", T(TKEY("post_fg_derived"), "Post-FG: Derived from reported flip count"));
-		} else {
-			Util::Text::Warning("%s", T(TKEY("post_fg_calculated"), "Post-FG: Calculated timing (2x Pre-FG)"));
-		}
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T(TKEY("fsr_dlss_timing_tooltip"), "AMD FSR Frame Generation timing is calculated assuming 2x Pre-FG.\nNVIDIA DLSS Frame Generation timing is derived from the driver's reported flip count per real frame."));
-		}
-
-		// Show post-FG graph for both DLSS and FSR (FSR uses calculated data)
-		this->DrawPostFGFrameTimeGraph();
-	}
-}
-
-void PerformanceOverlay::DrawVRAM()
-{
-	auto menu = Menu::GetSingleton();
-	if (!menu)
-		return;
-	auto dxgiAdapter3 = menu->GetDXGIAdapter3();
-	if (!dxgiAdapter3)
-		return;
-	DXGI_QUERY_VIDEO_MEMORY_INFO videoMemoryInfo{};
-	HRESULT hr = dxgiAdapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &videoMemoryInfo);
-
-	// Only proceed if the call succeeded and Budget is not zero
-	if (SUCCEEDED(hr) && videoMemoryInfo.Budget > 0) {
-		float currentGpuUsage = videoMemoryInfo.CurrentUsage / (1024.f * 1024.f * 1024.f);
-		float totalGpuMemory = videoMemoryInfo.Budget / (1024.f * 1024.f * 1024.f);
-		float percent = currentGpuUsage / totalGpuMemory;
-
-		// Center the VRAM text
-		ImGui::TextUnformatted(T(TKEY("vram_usage"), "VRAM Usage:"));
-
-		// Use a centered text format for the numeric values
-		std::string vramText = std::format("{:.2f}GB/{:.2f}GB ({:.1f}%)", currentGpuUsage, totalGpuMemory, 100 * percent);
-		float textWidth = ImGui::CalcTextSize(vramText.c_str()).x;
-		float windowWidth = ImGui::GetWindowWidth();
-
-		// Center the text if it fits within the window
-		if (textWidth < windowWidth) {
-			ImGui::SetCursorPosX((windowWidth - textWidth) * 0.5f);
-			ImGui::Text("%s", vramText.c_str());
-		} else {
-			ImGui::Text("%s", vramText.c_str());
-		}
-
-		// Only move the progress bar, not the text
-		ImGui::ProgressBar(percent, ImVec2(ImGui::GetWindowWidth() * 0.9f, 0.0f), "");
-	} else {
-		// Display a fallback message if we couldn't get the VRAM info
-		ImGui::Text("%s", T(TKEY("vram_not_available"), "VRAM Usage: Not available"));
-	}
 }
 
 void PerformanceOverlay::DrawRenderTargets()
 {
 	const auto rows = this->renderTargetStats.GetRows();
-	ImGui::Text("%s", std::format("{} {:.2f} ms", T(TKEY("render_targets_timed"), "Render Targets (GPU):"), this->renderTargetStats.GetTimedMs()).c_str());
 	if (this->renderTargetStats.IsSpanLimitHit() || this->renderTargetStats.IsBindingLimitHit())
 		ImGui::TextUnformatted(T(TKEY("render_targets_limit"), "Some draws were not timed (limit reached)."));
 	if (rows.empty())
@@ -783,44 +575,6 @@ void PerformanceOverlay::Reset()
 		this->renderTargetStats.EndFrame();
 	else
 		this->renderTargetStats.Clear();
-}
-
-void PerformanceOverlay::DrawPostFGFrameTimeGraph()
-{
-	// Prepare overlay text
-	char overlay_text[128];
-	snprintf(overlay_text, IM_ARRAYSIZE(overlay_text),
-		T(TKEY("post_fg_graph_overlay_fmt"), "Post-FG: %.2f ms (%.1f FPS)"),
-		state.postFGSmoothFrameTimeMs, state.postFGSmoothFps);
-
-	// Set graph colors - blue for post-FG
-	ImGui::PushStyleColor(ImGuiCol_PlotLines, ImVec4(0.0f, 0.5f, 1.0f, 1.0f));  // Blue line
-
-	// Draw the graph
-	float graphWidth = ImGui::GetWindowWidth() * 0.9f;
-	ImGui::PlotLines("##postfgframetime",
-		state.postFGFrameTimeHistory.GetData().data(),
-		settings.FrameHistorySize,
-		static_cast<int>(state.postFGFrameTimeHistory.GetHeadIdx()),
-		overlay_text,
-		state.smoothedMinFrameTime, state.smoothedMaxFrameTime,
-		ImVec2(graphWidth, 50.0f * Util::GetUIScale() * settings.TextSize));
-
-	ImGui::PopStyleColor();
-
-	// Draw frametime target reference lines
-	if (ImGui::BeginTable("PostFGFrametimeTargets", 3, ImGuiTableFlags_SizingStretchSame)) {
-		ImGui::TableNextColumn();
-		ImGui::Text("%s", T(TKEY("ref_30fps"), "30 FPS: 33.3 ms"));
-
-		ImGui::TableNextColumn();
-		ImGui::Text("%s", T(TKEY("ref_60fps"), "60 FPS: 16.7 ms"));
-
-		ImGui::TableNextColumn();
-		ImGui::Text("%s", T(TKEY("ref_120fps"), "120 FPS: 8.3 ms"));
-
-		ImGui::EndTable();
-	}
 }
 
 // ============================================================================
@@ -1756,7 +1510,7 @@ void PerformanceOverlay::DrawDrawCallsTable(const std::vector<DrawCallRow>& main
 		summaryRowsCopy,
 		ImVec2(0.0f, 0.0f),
 		false,
-		ImGuiTableFlags_Borders);
+		ImGuiTableFlags_BordersOuterH | ImGuiTableFlags_PadOuterX);
 
 	// Handle clear test data request
 	if (clearTestDataRequested) {

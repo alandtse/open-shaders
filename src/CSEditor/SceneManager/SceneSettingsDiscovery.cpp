@@ -51,7 +51,7 @@ void SceneSettingsManager::DiscoverOverwritesInDir(SceneType type, const std::fi
 	if (!std::filesystem::exists(dir, ec))
 		return;
 
-	logger::info("[SceneSettings] Discovering {} overwrites in: {}", typeName, Util::PathHelpers::ToUtf8(dir));
+	logger::debug("[SceneSettings] Discovering {} overwrites in: {}", typeName, Util::PathHelpers::ToUtf8(dir));
 
 	bool requireNumeric = (type == SceneType::TimeOfDay);
 	auto& vec = GetEntriesMut(type);
@@ -75,7 +75,7 @@ void SceneSettingsManager::DiscoverOverwritesInDir(SceneType type, const std::fi
 	}
 
 	if (filesFound > 0)
-		logger::info("[SceneSettings] {} overwrite scan: {} files, {} loaded", typeName, filesFound, overwritesLoaded);
+		logger::debug("[SceneSettings] {} overwrite scan: {} files, {} loaded", typeName, filesFound, overwritesLoaded);
 }
 
 std::vector<std::string> SceneSettingsManager::GetOverwriteModNames()
@@ -742,7 +742,7 @@ void SceneSettingsManager::DiscoverWeatherOverwrites()
 		std::error_code ec;
 		if (!std::filesystem::exists(baseDir, ec))
 			continue;
-		logger::info("[SceneSettings] Discovering weather overwrites in: {}", Util::PathHelpers::ToUtf8(baseDir));
+		logger::debug("[SceneSettings] Discovering weather overwrites in: {}", Util::PathHelpers::ToUtf8(baseDir));
 		for (const auto& weatherDirectory : GetSortedDirectoryPaths(baseDir, true, "weather overwrite directories")) {
 			auto folderName = Util::PathHelpers::ToUtf8(weatherDirectory.filename());
 			RE::FormID weatherId = Util::SpidToFormId(folderName);

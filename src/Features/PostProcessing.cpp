@@ -1186,7 +1186,7 @@ void PostProcessing::Prepass()
 
 void PostProcessing::PostPostLoad()
 {
-	logger::info("Hooking preprocess passes");
+	logger::debug("Hooking preprocess passes");
 	stl::write_vfunc<0x6, VanillaDoF_IsActive>(RE::VTABLE_ImageSpaceEffectDepthOfField[0]);
 	stl::write_vfunc<0x1, VanillaBlur_Render>(RE::VTABLE_ImageSpaceEffectBlur[0]);
 	stl::write_vfunc<0x2, BSImagespaceShaderRefraction_SetupTechnique>(RE::VTABLE_BSImagespaceShaderRefraction[0]);

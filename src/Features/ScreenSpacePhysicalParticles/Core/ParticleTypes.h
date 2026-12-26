@@ -232,6 +232,12 @@ namespace ScreenSpacePhysicalParticles::Core
 	STATIC_ASSERT_ALIGNAS_16(SimulationProfileGPU);
 	static_assert(sizeof(SimulationProfileGPU) == 160);
 
+	/** @brief True when particles of a profile sample the wind field; covers the wind branches of ParticleForces.hlsli and ParticleResting.hlsli. */
+	[[nodiscard]] constexpr bool SamplesWind(const SimulationProfileGPU& a_profile) noexcept
+	{
+		return a_profile.fallSpeed > 0.0F || a_profile.materialDensity > 0.0F || a_profile.plateResponse > 0.0F;
+	}
+
 	struct alignas(16) CollisionRuleGPU
 	{
 		std::uint32_t response{ static_cast<std::uint32_t>(CollisionResponse::kIgnore) };

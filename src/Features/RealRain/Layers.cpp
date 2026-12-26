@@ -66,19 +66,19 @@ void RealRain::UpdateLayerShaders(bool a_shells, bool a_curtains)
 		defines.emplace_back("EXP_HEIGHT_FOG", "");
 	if ((a_shells || a_curtains) && !skyTableShadersQueued) {
 		constexpr auto skyTablePath = L"Data\\Shaders\\RealRain\\DropSkyLight.hlsl";
-		layerShaders.Add(skyTableVS, skyTablePath, defines);
-		layerShaders.Add(skyTablePS, skyTablePath, defines);
+		layerShaders.Add<ID3D11VertexShader>(skyTableVS, skyTablePath, defines);
+		layerShaders.Add<ID3D11PixelShader>(skyTablePS, skyTablePath, defines);
 		skyTableShadersQueued = true;
 		layerShadersChecked = false;
 	}
 	if (a_shells && !shellShadersQueued) {
 		constexpr auto layersPath = L"Data\\Shaders\\RealRain\\Layers.hlsl";
-		layerShaders.Add(layersVS, layersPath, defines);
-		layerShaders.Add(layersPS, layersPath, defines);
+		layerShaders.Add<ID3D11VertexShader>(layersVS, layersPath, defines);
+		layerShaders.Add<ID3D11PixelShader>(layersPS, layersPath, defines);
 		auto fieldDefines = defines;
 		fieldDefines.emplace_back("SHELL_FIELDS", "");
-		layerShaders.Add(shellFieldsVS, layersPath, fieldDefines);
-		layerShaders.Add(shellFieldsPS, layersPath, std::move(fieldDefines));
+		layerShaders.Add<ID3D11VertexShader>(shellFieldsVS, layersPath, fieldDefines);
+		layerShaders.Add<ID3D11PixelShader>(shellFieldsPS, layersPath, std::move(fieldDefines));
 		shellShadersQueued = true;
 		layerShadersChecked = false;
 	}
@@ -88,9 +88,9 @@ void RealRain::UpdateLayerShaders(bool a_shells, bool a_curtains)
 		traceDefines.emplace_back("CURTAINS_TRACE", "");
 		auto compositeDefines = defines;
 		compositeDefines.emplace_back("CURTAINS_COMPOSITE", "");
-		layerShaders.Add(curtainsVS, curtainsPath, defines);
-		layerShaders.Add(curtainsTracePS, curtainsPath, std::move(traceDefines));
-		layerShaders.Add(curtainsCompositePS, curtainsPath, std::move(compositeDefines));
+		layerShaders.Add<ID3D11VertexShader>(curtainsVS, curtainsPath, defines);
+		layerShaders.Add<ID3D11PixelShader>(curtainsTracePS, curtainsPath, std::move(traceDefines));
+		layerShaders.Add<ID3D11PixelShader>(curtainsCompositePS, curtainsPath, std::move(compositeDefines));
 		curtainShadersQueued = true;
 		layerShadersChecked = false;
 	}

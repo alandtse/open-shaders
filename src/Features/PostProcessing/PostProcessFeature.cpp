@@ -19,7 +19,7 @@ namespace
 	{
 		globals::shaderCache->EnqueueStandaloneShaderCompile(
 			path.wstring(), entry, defines, shaderClass,
-			[weak = feature.weak_from_this(), ptr = programPtr, generation = feature.shaderGeneration.load(std::memory_order_relaxed)](ID3D11DeviceChild* shader) {
+			[weak = feature.weak_from_this(), ptr = programPtr, generation = feature.shaderGeneration.load(std::memory_order_relaxed)](ID3D11DeviceChild* shader, ID3DBlob*) {
 				if (!shader)
 					return;
 				auto self = weak.lock();

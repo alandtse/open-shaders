@@ -4,6 +4,7 @@
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/ParticleSpawnShape.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/RestingGeometry.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/HeightFieldCollision.hlsli"
+#include "/Shaders/ScreenSpacePhysicalParticles/NativeParticles/NativeParticleBillboard.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/RadialCubeFaces.hlsli"
 #include "/Test/STF/ShaderTestFramework.hlsli"
 
@@ -235,4 +236,24 @@ SSPPBurstRequest MakeSpawnRequest(uint shape)
 	ASSERT(IsFalse, RadialSupportMissing(float3(200.0, 0.0, 160.0), up, offset));
 	SetRadialScene(false, false, false);
 	ASSERT(IsFalse, RadialSupportMissing(kCrateCenter, up, offset));
+}
+
+/// @tags particles, vr
+[numthreads(1, 1, 1)] void TestNativeUprightCardIgnoresHeadRotation() {
+	const float3 fromViewer = float3(30.0, 400.0, -120.0);
+	const float3 level = NativeUprightRight(fromViewer, float3(1.0, 0.0, 0.0));
+	const float3 turned = NativeUprightRight(fromViewer, normalize(float3(-0.4, 0.7, 0.6)));
+	ASSERT(IsTrue, distance(level, turned) < kTolerance);
+	ASSERT(IsTrue, abs(length(level) - 1.0) < kTolerance);
+	ASSERT(IsTrue, abs(dot(level, fromViewer)) < kTolerance * length(fromViewer));
+	ASSERT(AreEqual, level.z, 0.0);
+	ASSERT(IsTrue, NativeUprightRight(float3(0.0, 1.0, 0.0), float3(0.0, 1.0, 0.0)).x > 0.0);
+}
+
+	/// @tags particles, vr
+	[numthreads(1, 1, 1)] void TestNativeUprightCardStaysUsableOverhead()
+{
+	const float3 right = NativeUprightRight(float3(0.0, 0.0, 250.0), normalize(float3(0.6, 0.8, 0.3)));
+	ASSERT(IsTrue, distance(right, float3(0.6, 0.8, 0.0)) < kTolerance);
+	ASSERT(IsFalse, any(isnan(NativeUprightRight(float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 1.0)))));
 }

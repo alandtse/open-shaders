@@ -348,7 +348,7 @@ namespace Util::IconLoader
 				return;
 			}
 
-			logger::info("LoadThemeSpecificIcons: Checking for custom icons in theme '{}' at path: {}", selectedTheme, Util::PathHelpers::ToUtf8(themeIconsPath));
+			logger::debug("LoadThemeSpecificIcons: Checking for custom icons in theme '{}' at path: {}", selectedTheme, Util::PathHelpers::ToUtf8(themeIconsPath));
 
 			ID3D11DeviceContext* context = globals::d3d::context;
 			if (context)
@@ -379,7 +379,7 @@ namespace Util::IconLoader
 			}
 
 			if (iconsOverridden > 0) {
-				logger::info("LoadThemeSpecificIcons: Loaded {} custom icon(s) from theme '{}'", iconsOverridden, selectedTheme);
+				logger::debug("LoadThemeSpecificIcons: Loaded {} custom icon(s) from theme '{}'", iconsOverridden, selectedTheme);
 			}
 		}
 	}  // namespace
@@ -411,7 +411,7 @@ namespace Util::IconLoader
 		}
 
 		std::string basePath = Util::PathHelpers::GetIconsPath().string() + "\\";
-		logger::info("InitializeMenuIcons: Loading icons from base path: {}", basePath);
+		logger::debug("InitializeMenuIcons: Loading icons from base path: {}", basePath);
 
 		auto iconDefs = GetIconDefinitions(menu);
 

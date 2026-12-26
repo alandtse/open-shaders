@@ -16,6 +16,7 @@
 #include "Features/Skylighting.h"
 #include "Features/TerrainShadows.h"
 #include "GpuPass.h"
+#include "HiZPyramid.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
@@ -197,15 +198,15 @@ bool ViewAtmosphere::Prepare()
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
 			defines.emplace_back("CLOUD_SHADOWS", "");
-		shaders.Add(injectCS, L"Data\\Shaders\\ViewAtmosphere\\LightScattering.cs.hlsl", std::move(defines));
-		shaders.Add(integrateCS, L"Data\\Shaders\\ViewAtmosphere\\Integrate.cs.hlsl", { { "PHYSICAL_SKY", "" } });
+		shaders.Add<ID3D11ComputeShader>(injectCS, L"Data\\Shaders\\ViewAtmosphere\\LightScattering.cs.hlsl", std::move(defines));
+		shaders.Add<ID3D11ComputeShader>(integrateCS, L"Data\\Shaders\\ViewAtmosphere\\Integrate.cs.hlsl", { { "PHYSICAL_SKY", "" } });
 	}
 	if (!injectCS || !integrateCS)
 		return false;
 	if (!parameters) {
 		parameters = std::make_unique<StructuredBuffer>(StructuredBufferDesc<Parameters>(uint64_t(1), false, true), 1u, "ViewAtmosphere::Parameters");
 		parameters->CreateSRV();
-		dispatchCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<DirectX::XMUINT4>(), "ViewAtmosphere::Dispatch");
+		dispatchCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<DispatchParameters>(), "ViewAtmosphere::Dispatch");
 		D3D11_SAMPLER_DESC desc{};
 		desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 		desc.AddressU = desc.AddressV = desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -341,6 +342,8 @@ void ViewAtmosphere::Render()
 	               (localShadows ? 64u : 0u) | (terrainReady ? 256u : 0u) | (cloudLayer ? 512u : 0u) | (environment ? 1024u : 0u);
 	if ((data.flags.z & (1u | 256u | 512u)) != previousShadowFlags)
 		data.history.x = 0.0f;
+	// Cells behind the farthest depth update less often. Built before any binding below, as it clears the slots it uses.
+	const uint32_t farthestDepthMips = data.history.x > 0.0f && globals::hiZPyramid->Build(globals::d3d::device, context) ? globals::hiZPyramid->GetMipCount() : 0u;
 	parameters->Update(&data, sizeof(data));
 	auto* paramSrv = parameters->SRV();
 	context->CSSetShaderResources(127, 1, &paramSrv);
@@ -356,6 +359,7 @@ void ViewAtmosphere::Render()
 	bind(0, history->srv.get());
 	bind(1, shadowView);
 	bind(2, sky.texMsLut->srv.get());
+	bind(4, farthestDepthMips ? globals::hiZPyramid->GetSRV() : nullptr);
 	bind(25, cloudLayer ? cloudLayer->srv.get() : nullptr);
 	bind(31, environment);
 	bind(35, localLights ? localLightViews[0] : nullptr);
@@ -374,7 +378,7 @@ void ViewAtmosphere::Render()
 	{
 		CS_GPU_PASS("ViewAtmosphere::LightScattering");
 		for (uint32_t level = 0; level < 3; ++level) {
-			dispatchCB->Update(DirectX::XMUINT4{ level, 0, 0, 0 });
+			dispatchCB->Update(DispatchParameters{ level, farthestDepthMips, globals::hiZPyramid->GetUVScale() });
 			auto* uav = source->uav.get();
 			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 			context->CSSetShader(injectCS.get(), nullptr, 0);
@@ -387,7 +391,7 @@ void ViewAtmosphere::Render()
 	{
 		CS_GPU_PASS("ViewAtmosphere::Integration");
 		for (uint32_t level = 0; level < 3; ++level) {
-			dispatchCB->Update(DirectX::XMUINT4{ level, 0, 0, 0 });
+			dispatchCB->Update(DispatchParameters{ level });
 			ID3D11UnorderedAccessView* uavs[] = { integratedLum->uav.get(), integratedTr->uav.get() };
 			context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 			context->CSSetShader(integrateCS.get(), nullptr, 0);
@@ -396,7 +400,7 @@ void ViewAtmosphere::Render()
 			context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
 		}
 	}
-	for (UINT slot : { 0u, 1u, 2u, 25u, 31u, 35u, 36u, 37u, 50u, 60u, 61u, 67u, 68u, 69u, 70u, 76u, 77u, 98u, 112u, 127u })
+	for (UINT slot : { 0u, 1u, 2u, 4u, 25u, 31u, 35u, 36u, 37u, 50u, 60u, 61u, 67u, 68u, 69u, 70u, 76u, 77u, 98u, 112u, 127u })
 		bind(slot, nullptr);
 	if (localShadows)
 		lights.UnbindShadowResourcesCS();
@@ -440,9 +444,9 @@ void ViewAtmosphere::RenderReflection()
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
 			defines.emplace_back("CLOUD_SHADOWS", "");
-		shaders.Add(reflectionCS, L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", defines);
+		shaders.Add<ID3D11ComputeShader>(reflectionCS, L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", defines);
 		defines.emplace_back("REFLECTION_SKY_SH", "");
-		shaders.Add(reflectionSkyCS, L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", std::move(defines));
+		shaders.Add<ID3D11ComputeShader>(reflectionSkyCS, L"Data\\Shaders\\ViewAtmosphere\\Reflection.cs.hlsl", std::move(defines));
 	}
 	if (!reflectionCS || !reflectionSkyCS)
 		return;
@@ -631,7 +635,7 @@ bool ViewAtmosphere::CompositeEnabled()
 		// Far water past the far plane must not be composited as sky (Composite.cs.hlsl)
 		if (globals::features::extendedHorizon.loaded)
 			defines.emplace_back("EXTENDED_HORIZON", "");
-		shaders.Add(mediumCompositeCS, L"Data\\Shaders\\ViewAtmosphere\\Composite.cs.hlsl", std::move(defines));
+		shaders.Add<ID3D11ComputeShader>(mediumCompositeCS, L"Data\\Shaders\\ViewAtmosphere\\Composite.cs.hlsl", std::move(defines));
 	}
 	// Later passes of a frame rely on the answer its first caller got.
 	if (shadersPublishedFrame != globals::state->frameCount) {

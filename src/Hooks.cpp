@@ -287,6 +287,9 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 	state->lastModifiedVertexDescriptor = state->modifiedVertexDescriptor;
 	state->lastModifiedPixelDescriptor = state->modifiedPixelDescriptor;
 
+	if (type == RE::BSShader::Type::Grass)
+		VanillaBinding::BindGrassResources();
+
 	return shaderFound;
 }
 
@@ -345,7 +348,7 @@ namespace GrassExtensions
 		{
 			auto* shape = func(grassManager, param, cellXDivided, cellYDivided, typeKey, modelPath);
 			if (shape && modelPath) {
-				Feature::ForEachLoadedFeature(Feature::GetGrassMeshHookFeatures(), "OnGrassMeshLoaded", [&](Feature* feature) { feature->OnGrassMeshLoaded(shape, modelPath->c_str()); }, false, false);
+				Feature::ForEachLoadedFeature(Feature::GetGrassMeshHookFeatures(), "OnGrassMeshLoaded", [&](Feature* feature) { feature->OnGrassMeshLoaded(shape, param, modelPath->c_str()); }, false, false);
 			}
 			return shape;
 		}
@@ -654,6 +657,9 @@ struct IDXGISwapChain_ResizeBuffers
 	static inline REL::Relocation<decltype(thunk)> func;
 };
 
+// Written by the thread that creates the render targets, which in VR is not the one that presents.
+static std::atomic<bool> startupSetupComplete = false;
+
 struct IDXGISwapChain_Present
 {
 	static HRESULT WINAPI thunk(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
@@ -674,6 +680,8 @@ struct IDXGISwapChain_Present
 
 		if (SUCCEEDED(retval) && armStartupMenuBlurSource)
 			globals::state->startupMenuBlurSourceReady = true;
+		if (SUCCEEDED(retval) && startupSetupComplete.load(std::memory_order_acquire))
+			globals::shaderCache->ReportStartupCompiles();
 
 		globals::state->Reset();
 
@@ -845,6 +853,8 @@ struct BSShaderRenderTargets_Create
 		// upscaling toggle), so SetupResources runs here directly.
 		if (perfMode.IsHookActive())
 			perfMode.SetupResources();
+
+		startupSetupComplete.store(true, std::memory_order_release);
 	}
 	static inline REL::Relocation<decltype(thunk)> func;
 };
@@ -864,7 +874,7 @@ bool Hooks::InstallBeforeInputPoll()
 {
 	if (BSInputDeviceManager_BeforeInputPoll::func.address())
 		return true;
-	logger::info("Hooking BSInputDeviceManager::PollInputDevices entry");
+	logger::debug("Hooking BSInputDeviceManager::PollInputDevices entry");
 	return stl::detour_thunk<BSInputDeviceManager_BeforeInputPoll>(REL::RelocationID(67315, 68617)) == NO_ERROR;
 }
 
@@ -962,14 +972,14 @@ namespace Hooks
 			const auto swapChain = RE::BSGraphics::Renderer::GetSingleton()->GetRuntimeData().renderWindows->swapChain;
 			const auto originalPresent = (*reinterpret_cast<std::uintptr_t**>(swapChain))[8];
 
-			logger::info("Calling original Init3D");
+			logger::debug("Calling original Init3D");
 
 			func();
 
-			logger::info("Accessing render device information");
+			logger::debug("Accessing render device information");
 			globals::ReInit();
 
-			logger::info("Detouring virtual function tables");
+			logger::debug("Detouring virtual function tables");
 			stl::detour_vfunc<13, IDXGISwapChain_ResizeBuffers>(globals::d3d::swapChain);
 			// InstallSwapChainPresentHooks installs SwapChainPresentBottom (suppression) and OMSetBlendState first.
 			// IDXGISwapChain_Present is installed last so it sits above SwapChainPresentBottom and fires first of the two.
@@ -1307,6 +1317,7 @@ namespace Hooks
 				auto shaderCache = globals::shaderCache;
 				auto& vl = globals::features::volumetricLighting;
 				bool isVLGenerate = false;
+				bool isVLRaymarch = false;
 
 				if (shaderCache->IsEnabled() && state->ShaderEnabled(RE::BSShader::Type::ImageSpace)) {
 					RE::BSImagespaceShader* isShader = CurrentlyDispatchedShader;
@@ -1320,6 +1331,7 @@ namespace Hooks
 								vl.SetGenerateResources(true);
 							} else if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingRaymarchCS"sv) {
 								isShader = vl.GetOrCreateRaymarchCS(CurrentlyDispatchedComputeShader);
+								isVLRaymarch = true;
 							}
 						} else if (CurrentlyDispatchedComputeShader->name == "ISVolumetricLightingBlurHCS"sv) {
 							techniqueId = 0;
@@ -1334,11 +1346,16 @@ namespace Hooks
 						}
 					}
 					if (isShader != nullptr) {
-						if (auto* computeShader = shaderCache->GetComputeShader(*isShader, techniqueId)) {
+						auto* computeShader = shaderCache->GetComputeShader(*isShader, techniqueId);
+						if (computeShader)
 							shader = computeShader;
-						}
+						if (isVLGenerate)
+							vl.OnGenerateDispatch(computeShader != nullptr, threadGroupCountZ);
 					}
 				}
+				// Our generate shader already accumulates the volume along depth
+				if (isVLRaymarch && vl.IsVolumeAccumulated())
+					return;
 				func(renderer, shader, threadGroupCountX, threadGroupCountY, threadGroupCountZ);
 				if (isVLGenerate)
 					vl.SetGenerateResources(false);
@@ -1482,7 +1499,7 @@ namespace Hooks
 	template <bool ValidateFirst>
 	static void InstallRenderPassHooks()
 	{
-		logger::info("Hooking BSBatchRenderer::RenderPassImmediately");
+		logger::debug("Hooking BSBatchRenderer::RenderPassImmediately");
 		stl::write_thunk_call<RenderPassImmediately<1, ValidateFirst>>(
 			REL::RelocationID(100877, 107673).address() + REL::Relocate(0x1E5, 0x1EE));
 		stl::write_thunk_call<RenderPassImmediately<2, ValidateFirst>>(
@@ -1495,7 +1512,7 @@ namespace Hooks
 			const auto persistentPassCall = FindPersistentPassListDrawCall<ValidateFirst>();
 			if (persistentPassCall && SKSE::GetTrampoline().free_size() >= kPersistentPassTrampolineBytes) {
 				stl::write_thunk_call<RenderPassImmediately<4, ValidateFirst>>(persistentPassCall);
-				logger::info("Hooked persistent-pass draw call at {:X}", persistentPassCall);
+				logger::debug("Hooked persistent-pass draw call at {:X}", persistentPassCall);
 			} else {
 				logger::warn("Persistent-pass render hook not installed; existing render-pass hooks remain active");
 			}
@@ -1510,36 +1527,36 @@ namespace Hooks
 	void Install()
 	{
 		if (!globals::game::isVR) {
-			logger::info("Hooking BSImageSpace::Init::IBLF");
+			logger::debug("Hooking BSImageSpace::Init::IBLF");
 			stl::detour_thunk<BSImageSpace_Init_IBLF>(REL::RelocationID(100480, 107198));
 		}
 
 		// This input hook also drives per-frame Reflex update (see BSInputDeviceManager_PollInputDevices::thunk).
-		logger::info("Hooking BSInputDeviceManager::PollInputDevices");
+		logger::debug("Hooking BSInputDeviceManager::PollInputDevices");
 		stl::write_thunk_call<BSInputDeviceManager_PollInputDevices>(REL::RelocationID(67315, 68617).address() + REL::Relocate(0x7B, 0x7B, 0x81));
 
-		logger::info("Hooking BSShader::LoadShaders");
+		logger::debug("Hooking BSShader::LoadShaders");
 		stl::detour_thunk<BSShader_LoadShaders>(REL::RelocationID(101339, 108326));
 
-		logger::info("Hooking BSShader::BeginTechnique");
+		logger::debug("Hooking BSShader::BeginTechnique");
 		stl::detour_thunk<BSShader_BeginTechnique>(REL::RelocationID(101341, 108328));
 
 		stl::write_thunk_call<BSShader__BeginTechnique_SetVertexShader>(REL::RelocationID(101341, 108328).address() + REL::Relocate(0xC3, 0xD5));
 		stl::write_thunk_call<BSShader__BeginTechnique_SetPixelShader>(REL::RelocationID(101341, 108328).address() + REL::Relocate(0xD7, 0xEB));
 
-		logger::info("Hooking BSGraphics::SetDirtyStates");
+		logger::debug("Hooking BSGraphics::SetDirtyStates");
 		stl::detour_thunk<BSGraphics_SetDirtyStates>(REL::RelocationID(75580, 77386));
 
-		logger::info("Hooking BSGraphics::Renderer::InitD3D");
+		logger::debug("Hooking BSGraphics::Renderer::InitD3D");
 		stl::write_thunk_call<BSGraphics_Renderer_Init_InitD3D>(REL::RelocationID(75595, 77226).address() + REL::Relocate(0x50, 0x2BC));
 
-		logger::info("Hooking WndProcHandler");
+		logger::debug("Hooking WndProcHandler");
 		stl::write_thunk_call<RegisterClassA_Hook, 6>(REL::VariantID(75591, 77226, 0xDC4B90).address() + REL::VariantOffset(0x8E, 0x15C, 0x99).offset());
 
-		logger::info("Hooking BSShaderRenderTargets::Create");
+		logger::debug("Hooking BSShaderRenderTargets::Create");
 		stl::detour_thunk<BSShaderRenderTargets_Create>(REL::RelocationID(100458, 107175));
 
-		logger::info("Hooking BSShaderRenderTargets::Create::CreateRenderTarget(s)");
+		logger::debug("Hooking BSShaderRenderTargets::Create::CreateRenderTarget(s)");
 		stl::write_thunk_call<CreateRenderTarget_Main>(REL::RelocationID(100458, 107175).address() + REL::Relocate(0x3F0, 0x3F3, 0x548));
 		stl::write_thunk_call<CreateRenderTarget_Snow>(REL::RelocationID(100458, 107175).address() + REL::Relocate(0x406, 0x409, 0x55E));
 		stl::write_thunk_call<CreateRenderTarget_SnowSwap>(REL::RelocationID(100458, 107175).address() + REL::Relocate(0x41C, 0x41F, 0x574));
@@ -1560,22 +1577,22 @@ namespace Hooks
 		stl::write_thunk_call<Main_Update>(REL::RelocationID(35551, 36544).address() + REL::Relocate(0x11F, 0x160));
 #endif
 
-		logger::info("Hooking BSImagespaceShader");
+		logger::debug("Hooking BSImagespaceShader");
 		stl::detour_thunk<CSShadersSupport::BSImagespaceShader_DispatchComputeShader>(REL::RelocationID(100952, 107734));
 		stl::write_vfunc<0x1, WaterBlendHistory::BSImagespaceShader_Render>(RE::VTABLE_BSImagespaceShaderISWaterBlend[3]);
 
 		LegacyGraphicsCompatibility::Install();
 
-		logger::info("Hooking BSComputeShader");
+		logger::debug("Hooking BSComputeShader");
 		stl::write_vfunc<0x02, CSShadersSupport::BSComputeShader_Dispatch>(RE::VTABLE_BSComputeShader[0]);
 
-		logger::info("Hooking Renderer::DispatchCSShader");
+		logger::debug("Hooking Renderer::DispatchCSShader");
 		stl::detour_thunk<CSShadersSupport::Renderer_DispatchCSShader>(REL::RelocationID(75532, 77329));
 
-		logger::info("Hooking TESWaterReflections::Update_Actor::GetLOSPosition for Sky Reflection Fix");
+		logger::debug("Hooking TESWaterReflections::Update_Actor::GetLOSPosition for Sky Reflection Fix");
 		stl::write_thunk_call<TESWaterReflections_Update_Actor_GetLOSPosition>(REL::RelocationID(31373, 32160).address() + REL::Relocate(0x1AD, 0x1CA, 0x1ed));
 
-		logger::info("Hooking weather extensions");
+		logger::debug("Hooking weather extensions");
 		stl::detour_thunk<WeatherExtensions::Precipitation_Restore>(REL::VariantID(25640, 26181, 0x3BEE00).address());
 		stl::detour_thunk<WeatherExtensions::Sky_GetFog>(REL::RelocationID(25686, 26233));
 		stl::detour_thunk<WeatherExtensions::Sky_UpdateWeather>(REL::RelocationID(25684, 26231, 25684));
@@ -1583,10 +1600,10 @@ namespace Hooks
 		if (globals::game::isVR)
 			stl::write_vfunc<0x2A, WeatherExtensions::VRWorldSpaceUI_Hook>(RE::VTABLE_BSShaderAccumulator[0]);
 
-		logger::info("Hooking MenuManager::DrawInterfaceStart for menu TAA");
+		logger::debug("Hooking MenuManager::DrawInterfaceStart for menu TAA");
 		stl::detour_thunk<MenuManagerDrawInterfaceStart>(REL::RelocationID(79947, 82084));
 
-		logger::info("Installing SetupGeometry hooks");
+		logger::debug("Installing SetupGeometry hooks");
 		stl::write_vfunc<0x6, LightingExtensions::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 		stl::write_vfunc<0x6, EffectExtensions::BSEffectShader_SetupGeometry>(RE::VTABLE_BSEffectShader[0]);
 		stl::write_vfunc<0x6, SkyExtensions::BSSkyShader_SetupGeometry>(RE::VTABLE_BSSkyShader[0]);
@@ -1601,7 +1618,7 @@ namespace Hooks
 
 		// Only serves Effects11's tonemap takeover (HandlePostProcessing is a no-op
 		// without it), so it's installed on VR too.
-		logger::info("Installing post-processing hooks");
+		logger::debug("Installing post-processing hooks");
 		stl::write_thunk_call<PostProcessingExtensions::Main_ScenePostProcessing>(REL::RelocationID(100430, 107148).address() + REL::Relocate(0x1F0, 0x1E7, 0x206));
 		// AE's a2 slot here is an effects-array index, not a pointer.
 		stl::write_thunk_call<PostProcessingExtensions::Main_HDRTonemapBlendCinematic_Render>(REL::RelocationID(99023, 105674, 99023).address() + REL::Relocate(0x1EA, 0x178, 0x20E));
@@ -1613,7 +1630,7 @@ namespace Hooks
 		// The variable updateEyePosition is set to 1 when not skinned. By patching to be 0 it will always use world space
 		// We offset from the base address of the containing function to the start of the patch
 		{
-			logger::info("Patching BSLightingShader::SetupGeometry::updateEyePosition");
+			logger::debug("Patching BSLightingShader::SetupGeometry::updateEyePosition");
 			auto setupGeometryUpdateRenderSpace = REL::RelocationID(100565, 107300).address();
 
 			if (REL::Module::IsAE()) {
@@ -1646,11 +1663,11 @@ namespace Hooks
 	void InstallEarlyHooks()
 	{
 		if (!globals::features::upscaling.loaded) {
-			logger::info("Hooking D3D11CreateDeviceAndSwapChain");
+			logger::debug("Hooking D3D11CreateDeviceAndSwapChain");
 			*(uintptr_t*)&ptrD3D11CreateDeviceAndSwapChain = SKSE::PatchIAT(hk_D3D11CreateDeviceAndSwapChain, "d3d11.dll", "D3D11CreateDeviceAndSwapChain");
 		}
 
-		logger::info("Hooking CreateDXGIFactory");
+		logger::debug("Hooking CreateDXGIFactory");
 		*(uintptr_t*)&ptrCreateDXGIFactory = SKSE::PatchIAT(hk_CreateDXGIFactory, "dxgi.dll", !globals::game::isVR ? "CreateDXGIFactory" : "CreateDXGIFactory1");
 	}
 }

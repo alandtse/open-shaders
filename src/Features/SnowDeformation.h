@@ -523,6 +523,8 @@ private:
 	bool EnsureShaders();
 	bool IsActiveContext() const;
 	bool IsSnowCoverActive() const;
+	/** @brief Whether authored snow or Snow Cover's may lie on the ground within a_reach of a_position. */
+	bool MaySnowLie(const RE::NiPoint3& a_position, float a_reach) const;
 	void UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a_worldspace);
 	bool InBlanketRange(const RE::NiBound& a_bound) const;
 	void ClearLevel(Level& a_level);

@@ -256,7 +256,7 @@ void PhysicalBlood::UpdateWeaponTrails(float delta)
 	trailPreviousWallSeconds = trailSampleWallSeconds;
 	trailSampleWallSeconds = Util::GetNowSecs();
 	trailFrameDelta = std::isfinite(delta) && delta > 0 ? delta : 0;
-	if (!settings.weaponTrailsEnabled || settings.weaponTrailDropletsPerUnit <= 0 || settings.weaponTrailLength <= 0 || trailShaderCompileFailed) {
+	if (!settings.weaponTrailsEnabled || settings.weaponTrailDropletsPerUnit <= 0 || settings.weaponTrailLength <= 0 || !trailNewbornCS) {
 		if (weaponTrailsEnabledLastFrame)
 			ResetWeaponTrails();
 		weaponTrailsEnabledLastFrame = false;
@@ -395,10 +395,17 @@ void PhysicalBlood::ObserveActorUpdate(RE::Actor* a_actor) noexcept
 
 void PhysicalBlood::EnsureTrailShaders()
 {
-	if (!trailNewbornCS) {
-		trailNewbornCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodWeaponEmitterNewbornCS.hlsl",
-			{}, "cs_5_0", "InitializeMain")));
+	trailShaders.Update([this](Util::AsyncShaderSet& a_set) {
+		a_set.Add<ID3D11ComputeShader>(trailNewbornCS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodWeaponEmitterNewbornCS.hlsl", {}, "InitializeMain");
+	});
+	RefreshWeaponTrailActivationGate();
+	const bool failed = !trailShaders.Pending() && !trailNewbornCS;
+	if (failed == trailShaderCompileFailed)
+		return;
+	trailShaderCompileFailed = failed;
+	if (failed) {
+		ResetWeaponTrails();
+		logger::error("[Physical Blood] Blood-trail shader compilation failed; restart or request shader reload to retry");
 	}
 }
 
@@ -407,7 +414,7 @@ void PhysicalBlood::RefreshWeaponTrailActivationGate() noexcept
 	const bool enabled = settings.enabled && settings.weaponTrailsEnabled &&
 	                     settings.weaponTrailDropletsPerUnit > 0.0F &&
 	                     settings.weaponTrailLength > 0.0F &&
-	                     !trailShaderCompileFailed;
+	                     trailNewbornCS;
 	hookWeaponTrailsEnabled.store(enabled, std::memory_order_release);
 }
 

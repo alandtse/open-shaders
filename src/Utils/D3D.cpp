@@ -219,44 +219,39 @@ namespace Util
 		return blob;
 	}
 
+	HRESULT CreateShader(ID3D11Device* Device, ID3DBlob* Bytecode, std::string_view Profile, ID3D11DeviceChild** Shader)
+	{
+		const auto create = [&]<class T>(HRESULT (STDMETHODCALLTYPE ID3D11Device::*Create)(const void*, SIZE_T, ID3D11ClassLinkage*, T**)) {
+			T* created = nullptr;
+			const HRESULT result = (Device->*Create)(Bytecode->GetBufferPointer(), Bytecode->GetBufferSize(), nullptr, &created);
+			*Shader = SUCCEEDED(result) ? created : nullptr;
+			return result;
+		};
+		*Shader = nullptr;
+		if (Profile.starts_with("ps_"))
+			return create(&ID3D11Device::CreatePixelShader);
+		if (Profile.starts_with("vs_"))
+			return create(&ID3D11Device::CreateVertexShader);
+		if (Profile.starts_with("cs_"))
+			return create(&ID3D11Device::CreateComputeShader);
+		if (Profile.starts_with("gs_"))
+			return create(&ID3D11Device::CreateGeometryShader);
+		if (Profile.starts_with("hs_"))
+			return create(&ID3D11Device::CreateHullShader);
+		if (Profile.starts_with("ds_"))
+			return create(&ID3D11Device::CreateDomainShader);
+		return E_INVALIDARG;
+	}
+
 	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program, ID3DBlob** bytecode)
 	{
-		auto device = globals::d3d::device;
 		auto shaderBlob = CompileShaderBlob(FilePath, Defines, ProgramType, Program);
 		if (!shaderBlob)
 			return nullptr;
 
 		std::string str = Util::WStringToString(FilePath);
-		HRESULT hr = S_OK;
 		ID3D11DeviceChild* regShader = nullptr;
-		if (!_stricmp(ProgramType, "ps_5_0") || !_stricmp(ProgramType, "ps_4_0")) {
-			ID3D11PixelShader* shader = nullptr;
-			hr = device->CreatePixelShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
-			regShader = shader;
-		} else if (!_stricmp(ProgramType, "vs_5_0") || !_stricmp(ProgramType, "vs_4_0")) {
-			ID3D11VertexShader* shader = nullptr;
-			hr = device->CreateVertexShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
-			regShader = shader;
-		} else if (!_stricmp(ProgramType, "gs_5_0")) {
-			ID3D11GeometryShader* shader = nullptr;
-			hr = device->CreateGeometryShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
-			regShader = shader;
-		} else if (!_stricmp(ProgramType, "hs_5_0")) {
-			ID3D11HullShader* shader = nullptr;
-			hr = device->CreateHullShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
-			regShader = shader;
-		} else if (!_stricmp(ProgramType, "ds_5_0")) {
-			ID3D11DomainShader* shader = nullptr;
-			hr = device->CreateDomainShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
-			regShader = shader;
-		} else if (!_stricmp(ProgramType, "cs_5_0") || !_stricmp(ProgramType, "cs_4_0")) {
-			ID3D11ComputeShader* shader = nullptr;
-			hr = device->CreateComputeShader(shaderBlob->GetBufferPointer(), shaderBlob->GetBufferSize(), nullptr, &shader);
-			regShader = shader;
-		} else {
-			return nullptr;
-		}
-
+		const HRESULT hr = CreateShader(globals::d3d::device, shaderBlob.get(), ProgramType, &regShader);
 		if (FAILED(hr)) {
 			logger::error("Failed to create shader object for {}:{}", str, Program);
 			return nullptr;

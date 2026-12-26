@@ -424,7 +424,7 @@ bool I18n::LoadLocaleInto(const std::string& locale,
 
 	if (locale != "en")
 		DropUnsafeFormats(target, fallback_, locale);
-	logger::info("[I18n] Loaded {} keys from '{}'", target.size(), filePath.string());
+	logger::debug("[I18n] Loaded {} keys from '{}'", target.size(), filePath.string());
 	return !target.empty();
 }
 
