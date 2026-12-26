@@ -3120,11 +3120,30 @@ namespace ScreenSpacePhysicalParticles::Core
 		}
 	}
 
-	void ParticleRuntime::SkipFrame(float a_deltaTime) noexcept
+	bool ParticleRuntime::CaptureCamera()
+	{
+		auto* cameraSource = *globals::game::perFrame;
+		if (!cameraSource)
+			return false;
+		if (!cameraFrameSnapshot) {
+			D3D11_BUFFER_DESC desc{};
+			cameraSource->GetDesc(&desc);
+			desc.Usage = D3D11_USAGE_DEFAULT;
+			desc.CPUAccessFlags = 0;
+			DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&desc, nullptr, cameraFrameSnapshot.put()));
+			Util::SetResourceName(cameraFrameSnapshot.get(), "SSPP::CameraFrameSnapshot");
+		}
+		globals::d3d::context->CopyResource(cameraFrameSnapshot.get(), cameraSource);
+		std::memcpy(classifiedViewProjection.data(),
+			&globals::game::frameBufferCached.GetCameraViewProj(), sizeof(classifiedViewProjection));
+		return true;
+	}
+
+	void ParticleRuntime::SkipFrame(float a_deltaTime, bool a_captureCamera)
 	{
 		activeStages = 0;
 		postCompositePending = false;
-		postWorldPending = false;
+		postWorldPending = a_captureCamera && CaptureCamera();
 		// Resource leases expire on simulation time.
 		simulatedSeconds += ClampFrameDelta(a_deltaTime);
 	}
@@ -3144,8 +3163,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		shaders.Publish();
 		if (resetPending.exchange(false, std::memory_order_acq_rel))
 			InitializePool();
-		auto* cameraSource = *globals::game::perFrame;
-		if (!cameraSource)
+		if (!CaptureCamera())
 			return false;
 		FrameConstants constants{};
 		EmitterFrameConstants emitterConstants{};
@@ -3153,17 +3171,6 @@ namespace ScreenSpacePhysicalParticles::Core
 		CollisionFrameConstants collisionConstants{};
 		{
 			CS_GPU_PASS("SSPP::RuntimePreparation");
-			if (!cameraFrameSnapshot) {
-				D3D11_BUFFER_DESC desc{};
-				cameraSource->GetDesc(&desc);
-				desc.Usage = D3D11_USAGE_DEFAULT;
-				desc.CPUAccessFlags = 0;
-				DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&desc, nullptr, cameraFrameSnapshot.put()));
-				Util::SetResourceName(cameraFrameSnapshot.get(), "SSPP::CameraFrameSnapshot");
-			}
-			globals::d3d::context->CopyResource(cameraFrameSnapshot.get(), cameraSource);
-			std::memcpy(classifiedViewProjection.data(),
-				&globals::game::frameBufferCached.GetCameraViewProj(), sizeof(classifiedViewProjection));
 			SetupRegisteredInitializers();
 			RefreshInitializerExecutionPlan();
 			SetupRegisteredRenderers();
@@ -3313,6 +3320,12 @@ namespace ScreenSpacePhysicalParticles::Core
 		PrepareAndDrawRenderers(ParticleRenderStage::kPostWorld);
 	}
 
+	bool ParticleRuntime::SceneTargetIsGamma() noexcept
+	{
+		return globals::state && (globals::state->permutationData.ExtraShaderDescriptor &
+									 static_cast<std::uint32_t>(State::ExtraShaderDescriptors::GammaRenderTarget)) != 0;
+	}
+
 	void ParticleRuntime::PrepareAndDrawRenderers(ParticleRenderStage a_stage)
 	{
 		if (!ready || !renderDrawArgs || !renderPreparationArgs || !renderIndexSRV || (activeStages & StageBit(a_stage)) == 0)
@@ -3342,8 +3355,7 @@ namespace ScreenSpacePhysicalParticles::Core
 		renderContext.ribbonData = ribbonDataSRV.get();
 		renderContext.ribbonConstants = ribbonCB->CB();
 		renderContext.ribbonDrawArguments = ribbonDrawArgs->resource.get();
-		renderContext.sceneGammaTarget = globals::state && (globals::state->permutationData.ExtraShaderDescriptor &
-															   static_cast<std::uint32_t>(State::ExtraShaderDescriptors::GammaRenderTarget)) != 0;
+		renderContext.sceneGammaTarget = SceneTargetIsGamma();
 
 		for (std::uint32_t index = 0; index < rendererExecutionCount; ++index) {
 			const auto& invocation = rendererExecutionPlan[index];

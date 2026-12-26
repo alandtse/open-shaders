@@ -60,6 +60,8 @@ public:
 	/** @brief Projects environment and sky cubemaps into spherical harmonics and binds the resulting IBL textures. */
 	virtual void Prepass() override;
 
+	/** @brief The environment and sky IBL textures, or nulls when this frame has none. */
+	std::array<ID3D11ShaderResourceView*, 2> GetDynamicTextures() const;
 	/** @brief Binds the environment and sky IBL textures to the pixel shader, or nulls them when this frame has none. */
 	void BindDynamicTextures(ID3D11DeviceContext* a_context);
 	/** @brief Creates IBL textures, compiles the diffuse IBL compute shader, and loads static fallback cubemaps. */

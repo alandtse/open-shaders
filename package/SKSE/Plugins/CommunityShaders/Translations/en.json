@@ -5534,6 +5534,8 @@
     "feature.screen_space_physical_particles.simulation_world_player": "World + player",
     "feature.screen_space_physical_particles.simulation_world_water": "World + water",
     "feature.screen_space_physical_particles.since_reset": "Since reset",
+    "feature.screen_space_physical_particles.smoke_volume.enable": "Volumetric campfire smoke (experimental)",
+    "feature.screen_space_physical_particles.smoke_volume.enable_tooltip": "Replaces the flat smoke sprites of nearby campfires with a lit 3D volume that drifts with the wind.",
     "feature.screen_space_physical_particles.snapshot": "Snapshot",
     "feature.screen_space_physical_particles.snapshot_tooltip": "Frame number and age of the latest GPU readback.",
     "feature.screen_space_physical_particles.stale_references": "Stale references",

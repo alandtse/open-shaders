@@ -17,6 +17,7 @@
 #include "Features/ScreenSpacePhysicalParticles/OrthographicHeightField.h"
 #include "Features/ScreenSpacePhysicalParticles/ParticlePointLights.h"
 #include "Features/ScreenSpacePhysicalParticles/RadialDepthCubemap.h"
+#include "Features/ScreenSpacePhysicalParticles/SmokeVolume/SmokeVolume.h"
 #include "Features/ScreenSpacePhysicalParticles/StressTest.h"
 #include "Globals.h"
 #include "Profiler.h"
@@ -63,6 +64,12 @@ namespace
 		else
 			state.Reset();
 		return state;
+	}
+
+	/** @brief True while draws outside the particle runtime need the post-world stage and its camera. */
+	bool HasOverlayWork()
+	{
+		return ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().HasWork();
 	}
 
 	class ScopedParticleContextState
@@ -361,7 +368,7 @@ bool ScreenSpacePhysicalParticlesFeature::PlanFrame(
 	auto& fields = ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton();
 	const auto& heightField = ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton();
 	const bool windNeeded = fields.DebugActive() || SnowTransport::needed();
-	const bool nativeWind = ScreenSpacePhysicalParticles::ParticleWind::GetSingleton().settings.enabled;
+	const bool nativeWind = ScreenSpacePhysicalParticles::ParticleWind::GetSingleton().Needed();
 	const auto emptySeconds = a_runtime.UpdateIdle(globals::game::ui->GameIsPaused() ? 0.0F : *globals::game::deltaTime,
 		windNeeded || ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().HasPendingImports());
 	capturesActive = emptySeconds <= kIdleGraceSeconds || nativeWind;
@@ -434,7 +441,7 @@ bool ScreenSpacePhysicalParticlesFeature::PrepareFrameAndCaptureCollisions(
 		if (simulationActive)
 			frameReady = a_runtime.RunFrame(deltaTime);
 		else
-			a_runtime.SkipFrame(deltaTime);
+			a_runtime.SkipFrame(deltaTime, HasOverlayWork());
 		ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().Resolve();
 	} catch (const std::exception& error) {
 		runtimeFailed.store(true, std::memory_order_release);
@@ -523,16 +530,28 @@ void ScreenSpacePhysicalParticlesFeature::PostWorld()
 	auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 	RunRenderHook("PostWorld", [&] {
 		auto& fields = ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton();
-		if (runtime.HasStageWork(ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPostWorld) || fields.DebugActive()) {
+		if (runtime.HasStageWork(ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPostWorld) || fields.DebugActive() || HasOverlayWork()) {
 			CS_GPU_PASS("SSPP::Rendering::Submission");
 			ScopedParticleContextState stateScope(globals::d3d::context, true);
 			auto* camera = runtime.PendingWorldCamera();
 			runtime.DrawPostWorld();
 			if (camera)
 				fields.DrawDebug(camera, runtime.StereoConstants());
+			ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().Draw(camera, runtime.StereoConstants(), runtime.SceneTargetIsGamma());
 		}
 		ScreenSpacePhysicalParticles::StressTest::UpdateAfterFrame(runtime);
 	});
+}
+
+bool ScreenSpacePhysicalParticlesFeature::ShouldSkipRenderPass(const RE::BSRenderPass* a_pass)
+{
+	return a_pass->geometry && a_pass->geometry->GetType() == RE::BSGeometry::Type::kParticles &&
+	       ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().Replaces(a_pass->geometry);
+}
+
+void ScreenSpacePhysicalParticlesFeature::OnSceneTransitionReset(bool)
+{
+	ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().Reset();
 }
 
 void ScreenSpacePhysicalParticlesFeature::GameLoaded()
@@ -549,6 +568,7 @@ void ScreenSpacePhysicalParticlesFeature::GameLoaded()
 	ScreenSpacePhysicalParticles::ActorCollisionProvider::GetSingleton().Reset();
 	ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().requested.store(false);
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().Reset();
+	ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().Reset();
 	particleRuntime.Reset();
 }
 
@@ -561,6 +581,7 @@ void ScreenSpacePhysicalParticlesFeature::ClearShaderCache()
 	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::ParticlePointLights::GetSingleton().ClearShaderCache();
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().ClearShaderCache();
+	ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().ClearShaderCache();
 }
 
 namespace
@@ -629,6 +650,7 @@ void ScreenSpacePhysicalParticlesFeature::DrawSettings()
 void ScreenSpacePhysicalParticlesFeature::DrawNativeParticlesPage()
 {
 	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().DrawSettings();
+	ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().DrawSettings();
 }
 
 void ScreenSpacePhysicalParticlesFeature::DrawActorCoatingPage()
@@ -1485,6 +1507,7 @@ void ScreenSpacePhysicalParticlesFeature::LoadSettings(json& a_json)
 	auto& native = ScreenSpacePhysicalParticles::NativeParticles::GetSingleton();
 	native.SetEnabled(a_json.value("ImportNativeParticles", false));
 	native.SetLifetimeMultiplier(a_json.value("NativeParticleLifetimeMultiplier", 1.0F));
+	ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().SetEnabled(a_json.value("VolumetricCampfireSmoke", false));
 	settings.actorCoatingCount = std::clamp(a_json.value("ActorCoatingCount", settings.actorCoatingCount), 1, SSPP_RESIDENT_ACTORS);
 	settings.actorCollisionCount = std::clamp(a_json.value("ActorCollisionCount", settings.actorCollisionCount), 1, std::min(settings.actorCoatingCount, SSPP_ACTOR_COLLISION_ACTORS));
 	settings.actorCollisionRadius = std::clamp(a_json.value("ActorCollisionRadius", settings.actorCollisionRadius), ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMin, ScreenSpacePhysicalParticles::SettingsLimits::kActorRadiusMax);
@@ -1516,6 +1539,7 @@ void ScreenSpacePhysicalParticlesFeature::SaveSettings(json& a_json)
 		{ "Enabled", settings.enabled },
 		{ "ImportNativeParticles", ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().Enabled() },
 		{ "NativeParticleLifetimeMultiplier", ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().LifetimeMultiplier() },
+		{ "VolumetricCampfireSmoke", ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().Enabled() },
 		{ "ParticleCapacity", settings.particleCapacity },
 		{ "MaximumEmitterDistanceMeters", settings.maximumEmitterDistanceMeters },
 		{ "DetailedProfiling", settings.detailedProfiling },
@@ -1536,6 +1560,7 @@ void ScreenSpacePhysicalParticlesFeature::RestoreDefaultSettings()
 {
 	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().SetEnabled(false);
 	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().SetLifetimeMultiplier(1.0F);
+	ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().SetEnabled(false);
 	SetEnabled(true);
 	settings = {};
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().RestoreDefaults();

@@ -26,6 +26,8 @@
 #define EPSILON_DEPTH_FAR_PLANE 1e-7f       // Captured depth this close to 1 hit nothing
 #define EPSILON_CONTACT_THICKNESS 0.01f     // Minimum particle contact radius and footprint, in game units
 #define EPSILON_CONTACT_PLANE 0.05f         // Distance from a surface plane still counted as touching, in game units
+#define EPSILON_EXTINCTION 1e-5f            // Smoke extinction per game unit below which a voxel is empty
+#define EPSILON_VISIBLE_ALPHA 0.002f        // Opacity below which an overlay pixel cannot be seen
 
 #define EPSILON_LIFETIME_COARSE 0.001f             // Minimum particle or splat lifetime before age/lifetime division
 #define EPSILON_DIVISION_COARSEST 0.001f           // For division by positive physical magnitudes that need a larger floor than EPSILON_DIVISION_COARSE

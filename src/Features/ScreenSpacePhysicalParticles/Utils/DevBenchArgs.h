@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Utils/MathUtils.h"
+
 #include <cmath>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -19,5 +21,15 @@ namespace ScreenSpacePhysicalParticles
 			return false;
 		o_origin = RE::NiPoint3{ value[0].get<float>(), value[1].get<float>(), value[2].get<float>() };
 		return true;
+	}
+
+	/** @brief Upper end of the near fade controls, in world units from the eye. */
+	inline constexpr float kMaximumNearFadeDistance = 500.0F;
+
+	/** @brief Copies an optional number into @p a_target, clamped to its valid range. */
+	inline void ClampInto(const json& a_values, const char* a_key, float& a_target, float a_minimum, float a_maximum)
+	{
+		if (const auto found = a_values.find(a_key); found != a_values.end() && found->is_number())
+			a_target = Util::ClampFinite(found->get<float>(), a_minimum, a_maximum, a_target);
 	}
 }

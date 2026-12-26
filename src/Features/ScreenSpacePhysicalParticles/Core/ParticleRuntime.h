@@ -454,8 +454,11 @@ namespace ScreenSpacePhysicalParticles::Core
 		/** @brief True while a route can receive events or its consumer's visuals may still show. */
 		[[nodiscard]] bool EventRouteActive(EventRouteID a_id) const noexcept;
 		[[nodiscard]] bool AnyEventRouteActive() const noexcept;
-		/** @brief Stands in for RunFrame while nothing is left to simulate or draw. */
-		void SkipFrame(float a_deltaTime) noexcept;
+		/**
+		 * @brief Stands in for RunFrame while there are no particles to simulate or draw.
+		 * @param a_captureCamera Provides PendingWorldCamera for other post-world draws.
+		 */
+		void SkipFrame(float a_deltaTime, bool a_captureCamera);
 		/** @brief Simulates one frame from unpaused game time; false when no frame can be submitted. */
 		bool RunFrame(float a_deltaTime);
 		/// Draws the current frame's pre-decal classes before vanilla blended decals.
@@ -471,6 +474,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		ID3D11Buffer* PendingWorldCamera() const noexcept { return postWorldPending ? cameraFrameSnapshot.get() : nullptr; }
 		/// Returns the borrowed b13 eye-remap buffer, or nullptr outside VR.
 		ID3D11Buffer* StereoConstants() const noexcept { return stereoConstants ? stereoConstants->CB() : nullptr; }
+		/** @brief True while the scene target expects gamma-encoded colour. */
+		[[nodiscard]] static bool SceneTargetIsGamma() noexcept;
 
 		/** @brief Overwrites a registered simulation profile; invalid ids are counted and ignored. */
 		void SetSimulationProfile(SimulationProfileID a_id, const SimulationProfileGPU& a_profile);
@@ -839,6 +844,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		void CreateRenderStates();
 		void EnsureShaders();
 		void UpdateShaders();
+		/** @brief Copies the main view's constants, which later passes overwrite; false when the game has none. */
+		[[nodiscard]] bool CaptureCamera();
 		bool ShadersReady() const noexcept;
 		[[nodiscard]] bool CoreResourcesReady() const noexcept;
 		void InitializePool();

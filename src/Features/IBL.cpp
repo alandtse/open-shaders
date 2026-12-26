@@ -274,15 +274,18 @@ bool IBL::IsDisabledForCurrentScene() const
 	return settings.DisableInInteriors && Util::IsInterior();
 }
 
-void IBL::BindDynamicTextures(ID3D11DeviceContext* a_context)
+std::array<ID3D11ShaderResourceView*, 2> IBL::GetDynamicTextures() const
 {
 	// dynamicIBLValid is false when the diffuse IBL compute shader failed to compile.
-	const bool bind = !IsDisabledForCurrentScene() && dynamicIBLValid;
-	ID3D11ShaderResourceView* textures[]{
-		bind ? envIBLTexture->srv.get() : nullptr,
-		bind ? skyIBLTexture->srv.get() : nullptr
-	};
-	a_context->PSSetShaderResources(76, 2, textures);
+	if (!loaded || IsDisabledForCurrentScene() || !dynamicIBLValid)
+		return {};
+	return { envIBLTexture->srv.get(), skyIBLTexture->srv.get() };
+}
+
+void IBL::BindDynamicTextures(ID3D11DeviceContext* a_context)
+{
+	const auto textures = GetDynamicTextures();
+	a_context->PSSetShaderResources(76, static_cast<UINT>(textures.size()), textures.data());
 }
 
 void IBL::ReflectionsPrepass()

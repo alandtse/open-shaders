@@ -49,6 +49,10 @@ namespace ScreenSpacePhysicalParticles
 		}
 		/** @brief True when the feature is enabled and a GPU snapshot has been published. */
 		bool Available() const noexcept;
+		/** @brief True while the wind must be simulated for the game's own particles. */
+		[[nodiscard]] bool Needed() const;
+		/** @brief True when the wind may push this system: every system with the setting on, otherwise only campfire smoke while volumes are on. */
+		[[nodiscard]] bool Moves(const RE::NiParticleSystem& a_system) const;
 		/** @brief The published wind snapshot for the current epoch, or null while unavailable. */
 		std::shared_ptr<const WindFieldSnapshot> Snapshot() const noexcept
 		{
@@ -77,7 +81,7 @@ namespace ScreenSpacePhysicalParticles
 	private:
 		WindFieldReadback readback;
 		WindFieldSnapshotMailbox snapshot;
-		std::atomic_bool available{};
+		std::atomic_bool available{}, everySystem{};
 		std::atomic_uint64_t controls{}, epoch{};
 		std::uint64_t readbackEpoch{};
 		static_assert(std::atomic_uint64_t::is_always_lock_free);

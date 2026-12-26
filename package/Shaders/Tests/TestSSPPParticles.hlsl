@@ -6,6 +6,7 @@
 #include "/Shaders/ScreenSpacePhysicalParticles/HeightFieldCollision.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/NativeParticles/NativeParticleBillboard.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/RadialCubeFaces.hlsli"
+#include "/Shaders/ScreenSpacePhysicalParticles/SmokeVolume/SmokeVolumeMath.hlsli"
 #include "/Test/STF/ShaderTestFramework.hlsli"
 
 static const float kTolerance = 1e-4;
@@ -256,4 +257,62 @@ SSPPBurstRequest MakeSpawnRequest(uint shape)
 	const float3 right = NativeUprightRight(float3(0.0, 0.0, 250.0), normalize(float3(0.6, 0.8, 0.3)));
 	ASSERT(IsTrue, distance(right, float3(0.6, 0.8, 0.0)) < kTolerance);
 	ASSERT(IsFalse, any(isnan(NativeUprightRight(float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 1.0)))));
+}
+
+/// @tags sspp, smoke
+/// A ray from outside or along a face enters and leaves at the box ends, and one from inside starts at the viewer.
+[numthreads(1, 1, 1)] void TestSmokeBoxIntervalFromOutsideAndInside() {
+	const float3 boxMin = float3(10.0f, -5.0f, -5.0f);
+	const float3 boxMax = float3(30.0f, 5.0f, 5.0f);
+	const float2 outside = SmokeVolume::BoxInterval(0.0f.xxx, float3(1.0f, 0.0f, 0.0f), boxMin, boxMax);
+	ASSERT(IsTrue, abs(outside.x - 10.0f) < kTolerance);
+	ASSERT(IsTrue, abs(outside.y - 30.0f) < kTolerance);
+	const float2 inside = SmokeVolume::BoxInterval(float3(20.0f, 0.0f, 0.0f), float3(-1.0f, 0.0f, 0.0f), boxMin, boxMax);
+	ASSERT(IsTrue, inside.x == 0.0f);
+	ASSERT(IsTrue, abs(inside.y - 10.0f) < kTolerance);
+	const float2 alongFace = SmokeVolume::BoxInterval(float3(0.0f, -5.0f, 0.0f), float3(1.0f, 0.0f, 0.0f), boxMin, boxMax);
+	ASSERT(IsTrue, abs(alongFace.x - 10.0f) < kTolerance);
+	ASSERT(IsTrue, abs(alongFace.y - 30.0f) < kTolerance);
+}
+
+	/// @tags sspp, smoke
+	/// Rays that miss, point away or run parallel outside the box give an empty interval.
+	[numthreads(1, 1, 1)] void TestSmokeBoxIntervalMisses()
+{
+	const float3 boxMin = float3(10.0f, -5.0f, -5.0f);
+	const float3 boxMax = float3(30.0f, 5.0f, 5.0f);
+	const float2 away = SmokeVolume::BoxInterval(0.0f.xxx, float3(-1.0f, 0.0f, 0.0f), boxMin, boxMax);
+	ASSERT(IsTrue, away.x >= away.y);
+	const float2 parallel = SmokeVolume::BoxInterval(float3(0.0f, 6.0f, 0.0f), float3(1.0f, 0.0f, 0.0f), boxMin, boxMax);
+	ASSERT(IsTrue, parallel.x >= parallel.y);
+	const float2 beside = SmokeVolume::BoxInterval(0.0f.xxx, normalize(float3(1.0f, 1.0f, 0.0f)), boxMin, boxMax);
+	ASSERT(IsTrue, beside.x >= beside.y);
+}
+
+/// @tags sspp, smoke
+/// Smoke thins only between the eye and the fade distance, and a zero distance leaves it whole.
+[numthreads(1, 1, 1)] void TestSmokeNearFade() {
+	ASSERT(AreEqual, SmokeVolume::NearFade(0.0f, 96.0f), 0.0f);
+	ASSERT(AreEqual, SmokeVolume::NearFade(48.0f, 96.0f), 0.5f);
+	ASSERT(AreEqual, SmokeVolume::NearFade(300.0f, 96.0f), 1.0f);
+	ASSERT(AreEqual, SmokeVolume::NearFade(1.0f, 0.0f), 1.0f);
+}
+
+	/// @tags sspp, smoke
+	/// Looking through the middle of a puff absorbs the opacity of the sprite it replaces, whatever its size.
+	[numthreads(1, 1, 1)] void TestSmokePuffKeepsSpriteOpacity()
+{
+	static const uint kSteps = 512u;
+	const float opacities[3] = { 0.1f, 0.5f, 0.9f };
+	const float radii[3] = { 6.0f, 12.0f, 48.0f };
+	for (uint index = 0; index < 3; ++index) {
+		const float extinction = SmokeVolume::PuffExtinction(opacities[index], radii[index]);
+		const float stepLength = 2.0f * radii[index] / kSteps;
+		float optical = 0.0f;
+		for (uint step = 0; step < kSteps; ++step) {
+			const float r = (step + 0.5f) / kSteps * 2.0f - 1.0f;
+			optical += extinction * (1.0f - r * r) * (1.0f - r * r) * stepLength;
+		}
+		ASSERT(IsTrue, abs(1.0f - exp(-optical) - opacities[index]) < 0.001f);
+	}
 }
