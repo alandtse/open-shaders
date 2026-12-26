@@ -7,6 +7,7 @@
 #include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "State.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
 #include "Utils/DevBenchUx.h"
@@ -23,7 +24,7 @@ namespace
 	constexpr UINT kReceiverSlot = 47;
 	constexpr UINT kCasterSlot = 69;
 	constexpr size_t kCascadeCount = 3;
-	constexpr wchar_t kShader[] = L"Data\\Shaders\\InteriorSun\\WindowShadow.hlsl";
+	constexpr auto kShader = L"Data\\Shaders\\InteriorSun\\WindowShadow.hlsl";
 	constexpr wchar_t kUtilityShader[] = L"Data\\Shaders\\Utility.hlsl";
 	constexpr auto kRescanInterval = std::chrono::seconds(2);
 
@@ -94,7 +95,10 @@ namespace
 		std::unordered_map<UINT, winrt::com_ptr<ID3D11InputLayout>> layouts;
 		std::array<std::unordered_map<uint32_t, winrt::com_ptr<ID3D11PixelShader>>, 2> utilityCasters;
 
+		Util::AsyncShaderSet shaders;
+
 		bool Initialize();
+		bool NativeCameraPaneReady();
 		ID3D11InputLayout* Layout(UINT uvOffset);
 		ID3D11PixelShader* UtilityCaster(const RE::BSShader& shader, uint32_t descriptor, bool opaque);
 	};
@@ -314,12 +318,6 @@ namespace
 			return false;
 		DX::ThrowIfFailed(device->CreateVertexShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), nullptr, paneVS.put()));
 		Util::SetResourceName(paneVS.get(), "InteriorSun::Pane VS");
-		if (globals::game::isVR) {
-			nativeCameraPaneVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(kShader, { { "WINDOW_CASTER_CAMERA", "1" } }, "vs_5_0", "PaneVS")));
-			if (!nativeCameraPaneVS)
-				return false;
-			Util::SetResourceName(nativeCameraPaneVS.get(), "InteriorSun::NativeCameraPane VS");
-		}
 		fullscreenVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(kShader, {}, "vs_5_0", "FullscreenVS")));
 		const std::vector<std::pair<const char*, const char*>> paneDefines{
 			{ "INTERIOR_WINDOW_PANE", "1" }, { "RENDER_SHADOWMAP", "1" }, { "TEXTURE", "1" }, { "ALPHA_TEST", "1" },
@@ -375,6 +373,14 @@ namespace
 		}
 		constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PaneConstants>(), "InteriorSun::PaneConstants");
 		return true;
+	}
+
+	bool Pipeline::NativeCameraPaneReady()
+	{
+		shaders.Update([this](Util::AsyncShaderSet& a_set) {
+			a_set.Add<ID3D11VertexShader>(nativeCameraPaneVS, kShader, { { "WINDOW_CASTER_CAMERA", "1" } }, "PaneVS");
+		});
+		return nativeCameraPaneVS != nullptr;
 	}
 
 	ID3D11InputLayout* Pipeline::Layout(UINT uvOffset)
@@ -862,6 +868,12 @@ void InteriorSun::ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirect
 	}
 }
 
+void InteriorSun::SetupResources()
+{
+	if (globals::game::isVR)
+		windows.pipeline.NativeCameraPaneReady();
+}
+
 void InteriorSun::PreShadowMaps()
 {
 	if (windowShadersChanged.load(std::memory_order_relaxed) && windowShadersChanged.exchange(false, std::memory_order_acquire))
@@ -889,6 +901,8 @@ void InteriorSun::PreShadowMaps()
 			windows.failed = true;
 			return;
 		}
+		if (globals::game::isVR && !settings.DetectOpenings && !windows.pipeline.NativeCameraPaneReady())
+			return;
 		windows.shadowPhase = true;
 		if (globals::game::isVR && settings.DetectOpenings)
 			windows.vrWorkingEntries.reset();

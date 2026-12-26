@@ -426,6 +426,7 @@
         ],
         "InteriorSun/WindowShadow.hlsl": [
             { "profile": "vs_5_0", "entry": "PaneVS", "defines": [] },
+            { "profile": "vs_5_0", "entry": "PaneVS", "defines": ["WINDOW_CASTER_CAMERA"] },
             { "profile": "vs_5_0", "entry": "FullscreenVS", "defines": [] },
             { "profile": "ps_5_0", "entry": "InitializeDepthPS", "defines": [] },
             { "profile": "ps_5_0", "entry": "OpaqueCasterPS", "defines": [] }
