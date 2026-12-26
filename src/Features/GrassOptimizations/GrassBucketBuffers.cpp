@@ -1,5 +1,6 @@
 #include "Features/GrassLighting.h"
 #include "Features/GrassOptimizations.h"
+#include "Features/Skylighting.h"
 #include "Features/Wind/Wind.h"
 #include "Utils/Game.h"
 
@@ -9,9 +10,10 @@ void GrassOptimizations::SetupResources()
 {
 	eyeIndexCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc((Util::EyeCount()) * kEyeSlotBytes), "GrassOptimizations::EyeIndexCB");
 	cullParamsCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CullParamsCB>(), "GrassOptimizations::CullParamsCB");
+	cullSkylightingCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Skylighting::SkylightingCB>(), "GrassOptimizations::CullSkylightingCB");
 	{
 		// Select the engine instance stream in the optimized shader.
-		std::array<uint32_t, sizeof(CullBucketCB) / sizeof(uint32_t)> marker{};
+		std::array<uint32_t, sizeof(DrawBucketCB) / sizeof(uint32_t)> marker{};
 		marker[0] = 0xFFFFFFFFu;
 		vanillaDrawCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc(sizeof(marker), false), "GrassOptimizations::VanillaDrawCB");
 		vanillaDrawCB->Update(marker);
@@ -114,6 +116,15 @@ bool GrassOptimizations::UploadCullBucketConstants(ID3D11DeviceContext* ctx)
 			return lod ? lod->canopyHeight : canopyHeight;
 		};
 
+		const auto swayRcpHeight = [](bool pinBase, float height) {
+			return pinBase ? 1.0f / std::max(std::abs(height), 1.0f) : 0.0f;
+		};
+
+		const auto lodSwayRcpHeight = [bucket, &draw, &swayRcpHeight, &lodCanopyHeight](size_t tier) {
+			const auto* lod = bucket->lodMeshes[tier];
+			return swayRcpHeight(lod ? lod->pinBase : draw.pinBase, lodCanopyHeight(tier));
+		};
+
 		const CullBucketCB cull{
 			.groupCount = bucket->groupCount,
 			.sliceTableOffset = bucket->sliceTableOffset,
@@ -121,7 +132,7 @@ bool GrassOptimizations::UploadCullBucketConstants(ID3D11DeviceContext* ctx)
 			.groupBase = bucket->groupBase,
 			.tierStride = bucketStore.cullOutput.capacity,
 			.outputOffset = bucket->outputOffset,
-			.argsOffset = slot * (Util::EyeCount()) * kTierCount * kArgsStride,
+			.argsOffset = slot * (Util::EyeCount()) * kDrawGroupCount * kArgsStride,
 			.occlusionRadius = occlusionRadius,
 			.boundExtent = bucket->boundExtent,
 			.modelRadius = draw.modelRadius,
@@ -139,13 +150,23 @@ bool GrassOptimizations::UploadCullBucketConstants(ID3D11DeviceContext* ctx)
 			.alphaTestRef = bucket->alphaTestRefKnown ? bucket->alphaTestRef : 0.0f
 		};
 
-		data.cull = cull;
+		data.draw = { cull, { swayRcpHeight(draw.pinBase, canopyHeight), lodSwayRcpHeight(0), lodSwayRcpHeight(1) }, 0 };
+		data.simple = data.draw;
+		data.simple.cull.outputOffset = bucket->outputOffset + std::max(bucket->outputCount, 1u) - 1;
+		data.simple.outputReversed = 1;
+
 		const float2 stormTimers = globals::features::wind.GetGrassStormTimers(timeBase, prevTimeBase, draw.wavePeriod);
-		cullEntries.push_back({ .cull = cull, .stormTimer = stormTimers.x, .stormPrevTimer = stormTimers.y });
+		cullEntries.push_back({ .cull = cull, .stormTimer = stormTimers.x, .stormPrevTimer = stormTimers.y, .windStill = draw.windClass != GrassWindClass::kNormal, .outputCount = bucket->outputCount });
 		++slot;
 	}
 
 	ctx->Unmap(cullBucketCB->CB(), 0);
+
+	if (FAILED(ctx->Map(eyeIndexCB->CB(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+		return false;
+	for (uint32_t eye = 0; eye < Util::EyeCount(); ++eye)
+		*reinterpret_cast<EyeIndexCB*>(static_cast<uint8_t*>(mapped.pData) + eye * kEyeSlotBytes) = { eye, eye * bucketStore.cullOutput.capacity, {} };
+	ctx->Unmap(eyeIndexCB->CB(), 0);
 
 	return true;
 }
@@ -372,26 +393,41 @@ std::unique_ptr<Buffer> GrassBucketStore::CreateGroupPoolBuffer(uint32_t capacit
 	}
 }
 
-bool GrassBucketStore::CreateCullOutput(GrassCullBuffers& buffers, uint32_t capacity)
+bool GrassBucketStore::CreateCullOutput(GrassCullBuffers& buffers, uint32_t capacity, uint32_t tierMask)
 {
+	if (!tierMask)
+		return false;
+
+	const auto createRecords = [capacity](uint32_t stride, const std::string& name) {
+		const uint64_t bytes = (uint64_t)capacity * Util::EyeCount() * stride;
+		auto buffer = Util::CreateRawBuffer(bytes, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, 0, name.c_str());
+		D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+		srv.Format = DXGI_FORMAT_R32_TYPELESS;
+		srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+		srv.BufferEx.NumElements = (UINT)(bytes / sizeof(uint32_t));
+		srv.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+		buffer->CreateSRV(srv);
+		return buffer;
+	};
+
 	try {
-		const uint32_t count = capacity * Util::EyeCount();
-		const auto desc = StructuredBufferDesc<std::array<std::byte, kCullRecordStride>>(count, true, false);
 		GrassCullBuffers output;
 		for (uint32_t tier = 0; tier < kTierCount; ++tier) {
-			const auto name = std::format("GrassOptimizations::CompactedBuf Tier{}", tier);
-			auto& buffer = output.tiers[tier];
-			buffer = std::make_unique<StructuredBuffer>(desc, count, name.c_str());
-			buffer->CreateSRV();
-			buffer->CreateUAV();
+			if (!((tierMask >> tier) & 1u))
+				continue;
+
+			output.tiers[tier] = createRecords(kCullRecordStride, std::format("GrassOptimizations::CompactedBuf Tier{}", tier));
+			if (globals::features::skylighting.loaded)
+				output.lightingTiers[tier] = createRecords(kCullLightingStride, std::format("GrassOptimizations::CompactedLightingBuf Tier{}", tier));
 		}
 
+		output.tierMask = tierMask;
 		output.capacity = capacity;
 		buffers = std::move(output);
 
 		return true;
 	} catch (...) {
-		logger::error("[GRASS OPTIMIZATIONS] cull output create failed instances={}", capacity);
+		logger::error("[GRASS OPTIMIZATIONS] cull output create failed instances={} tiers={:#x}", capacity, tierMask);
 		return false;
 	}
 }
@@ -404,7 +440,7 @@ bool GrassBucketStore::EnsureArgsCapacity(uint32_t count)
 	const uint64_t capacity = std::max<uint64_t>(count, 2ull * argsCapacity);
 
 	try {
-		auto buffer = Util::CreateRawBuffer(capacity * (Util::EyeCount()) * kTierCount * kArgsStride, D3D11_BIND_UNORDERED_ACCESS, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "GrassOptimizations::ArgsBuf");
+		auto buffer = Util::CreateRawBuffer(capacity * (Util::EyeCount()) * kDrawGroupCount * kArgsStride, D3D11_BIND_UNORDERED_ACCESS, D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "GrassOptimizations::ArgsBuf");
 		arguments = std::move(buffer);
 		argsCapacity = (uint32_t)capacity;
 
@@ -415,7 +451,7 @@ bool GrassBucketStore::EnsureArgsCapacity(uint32_t count)
 	}
 }
 
-bool GrassBucketStore::PrepareCullOutputs(std::span<GrassBucket*> visible)
+bool GrassBucketStore::PrepareCullOutputs(std::span<GrassBucket*> visible, uint32_t drawGroupMask)
 {
 	constexpr uint32_t kRetentionFrames = 600;
 	constexpr uint32_t kMinOutputCapacity = 65536;
@@ -426,12 +462,9 @@ bool GrassBucketStore::PrepareCullOutputs(std::span<GrassBucket*> visible)
 	uint64_t used = 0;
 	for (auto* bucket : visible) {
 		bucket->outputOffset = (uint32_t)used;
-		used += std::min((uint64_t)bucket->residentInstances, (uint64_t)bucket->groupCount * kCullGroupSize);
+		bucket->outputCount = (uint32_t)std::min((uint64_t)bucket->residentInstances, (uint64_t)bucket->groupCount * kCullGroupSize);
+		used += bucket->outputCount;
 	}
-
-	const uint32_t maxCapacity = UINT32_MAX / (Util::EyeCount() * kCullRecordStride);
-	if (used > maxCapacity)
-		return false;
 
 	// Delay shrinking so camera turns do not cause repeated reallocations.
 	if (cullOutput.capacity > kMinOutputCapacity && CanReduceInstanceCapacity(cullOutput.capacity, (uint32_t)used))
@@ -439,13 +472,32 @@ bool GrassBucketStore::PrepareCullOutputs(std::span<GrassBucket*> visible)
 	else
 		cullOutput.underutilizedFrames = 0;
 
-	if (used > cullOutput.capacity || cullOutput.underutilizedFrames >= kRetentionFrames) {
-		cullOutput = {};
-		if (!CreateCullOutput(cullOutput, std::min(maxCapacity, std::max(kMinOutputCapacity, ReservedInstanceCapacity((uint32_t)used)))))
-			return false;
+	const uint32_t tierMask = TierMaskFromDrawGroups(drawGroupMask);
+	const bool shrink = cullOutput.underutilizedFrames >= kRetentionFrames;
+	const bool grow = used > cullOutput.capacity || (tierMask & ~cullOutput.tierMask) != 0;
+	if (!grow && !shrink)
+		return true;
+
+	// Keep earlier tiers until the next shrink, unless allocation fails.
+	const uint32_t preferredMask = shrink ? tierMask : (tierMask | cullOutput.tierMask);
+	const uint32_t needed = (uint32_t)std::max<uint64_t>(used, 1);
+	const uint32_t reserved = std::max(kMinOutputCapacity, ReservedInstanceCapacity(needed));
+
+	cullOutput = {};
+
+	for (const uint32_t mask : { preferredMask, tierMask }) {
+		for (const uint32_t capacity : { reserved, needed }) {
+			if (CreateCullOutput(cullOutput, capacity, mask))
+				return true;
+			if (reserved == needed)
+				break;
+		}
+
+		if (preferredMask == tierMask)
+			break;
 	}
 
-	return true;
+	return false;
 }
 
 void GrassBucketStore::UploadPending(ID3D11DeviceContext* ctx)

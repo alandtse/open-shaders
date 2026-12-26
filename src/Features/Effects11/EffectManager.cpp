@@ -799,7 +799,7 @@ void EffectManager::CreateCopyShaders()
 	globals::d3d::device->CreateBuffer(&cbDesc, nullptr, ditherConstantBuffer.put());
 	Util::SetResourceName(ditherConstantBuffer.get(), "EffectManager::DitherCB");
 
-	logger::info("[EFFECTS11] Created texture copy shaders successfully");
+	logger::debug("[EFFECTS11] Created texture copy shaders successfully");
 }
 
 void EffectManager::CreateColorCorrectionShader()
@@ -826,7 +826,7 @@ void EffectManager::CreateColorCorrectionShader()
 	}
 	Util::SetResourceName(colorCorrectionConstantBuffer.get(), "EffectManager::ColorCorrectionCB");
 
-	logger::info("[EFFECTS11] Created color correction compute shader successfully");
+	logger::debug("[EFFECTS11] Created color correction compute shader successfully");
 }
 
 void EffectManager::UpdateCommonData()

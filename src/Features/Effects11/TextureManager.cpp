@@ -235,7 +235,7 @@ TextureManager::DownsampleTexture TextureManager::CreateDownsampleTexture(DXGI_F
 	Util::SetResourceName(fixedTexture.srv.get(), "TextureManager::DownsampleTexture SRV 1024x1024");
 	Util::SetResourceName(fixedTexture.srvBlurry.get(), "TextureManager::DownsampleTexture SRV 256x256");
 
-	logger::info("[TextureManager] Created downsample texture: 1024x1024 with 3 mips (1024, 512, 256)");
+	logger::debug("[TextureManager] Created downsample texture: 1024x1024 with 3 mips (1024, 512, 256)");
 
 	return fixedTexture;
 }

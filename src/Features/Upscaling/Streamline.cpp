@@ -105,7 +105,7 @@ void Streamline::LoadInterposer()
 		logger::warn("[Streamline {}] Failed to load interposer: Error Code {:x}", instanceTag, errorCode);
 		return;
 	} else {
-		logger::info("[Streamline {}] Interposer loaded at address: {:p}", instanceTag, static_cast<void*>(interposer));
+		logger::debug("[Streamline {}] Interposer loaded at address: {:p}", instanceTag, static_cast<void*>(interposer));
 	}
 
 	// Only log DLL versions from the DX11 instance to avoid duplicate output.
@@ -115,7 +115,7 @@ void Streamline::LoadInterposer()
 			logger::info("[Streamline DX11] {} version: {}", name, versionStr);
 	}
 
-	logger::info("[Streamline {}] Initializing Streamline", instanceTag);
+	logger::debug("[Streamline {}] Initializing Streamline", instanceTag);
 
 	sl::Preferences pref;
 
@@ -159,7 +159,7 @@ void Streamline::LoadInterposer()
 	const wchar_t* pluginPaths[1] = { pluginDirAbsoluteW.c_str() };
 	pref.pathsToPlugins = pluginPaths;
 	pref.numPathsToPlugins = 1;
-	logger::info("[Streamline {}] Plugin search path: {}", instanceTag, pluginDirAbsolute.string());
+	logger::debug("[Streamline {}] Plugin search path: {}", instanceTag, pluginDirAbsolute.string());
 
 	pref.engine = sl::EngineType::eCustom;
 	pref.engineVersion = "1.0.0";
@@ -211,7 +211,7 @@ void Streamline::LoadInterposer()
 
 void Streamline::CheckFeatures(IDXGIAdapter* a_adapter)
 {
-	logger::info("[Streamline {}] Checking features", instanceTag);
+	logger::debug("[Streamline {}] Checking features", instanceTag);
 	DXGI_ADAPTER_DESC adapterDesc;
 	a_adapter->GetDesc(&adapterDesc);
 	reflexSupportedOnCurrentAdapter = adapterDesc.VendorId == kNvidiaVendorId;
@@ -237,7 +237,7 @@ void Streamline::CheckFeatures(IDXGIAdapter* a_adapter)
 			return;
 		}
 
-		logger::info("[Streamline {}] {} feature is loaded", instanceTag, featureName);
+		logger::debug("[Streamline {}] {} feature is loaded", instanceTag, featureName);
 		outAvailable = slIsFeatureSupported(feature, adapterInfo) == sl::Result::eOk;
 	};
 
@@ -480,7 +480,7 @@ bool Streamline::EnsureFrameToken()
 	return frameToken != nullptr;
 }
 
-bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport, uint32_t eyeIndex)
+bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport, bool motionVectorsDilated, uint32_t eyeIndex)
 {
 	if (!initialized)
 		return false;
@@ -538,7 +538,8 @@ bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport, uint32_t eye
 	slConstants.motionVectors3D = sl::Boolean::eFalse;
 	slConstants.motionVectorsInvalidValue = FLT_MIN;
 	slConstants.orthographicProjection = sl::Boolean::eFalse;
-	slConstants.motionVectorsDilated = sl::Boolean::eFalse;
+	// EncodeTexturesCS dilates the motion vectors (fading out close to the camera), so DLSS must not dilate them again.
+	slConstants.motionVectorsDilated = motionVectorsDilated ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 	slConstants.motionVectorsJittered = sl::Boolean::eFalse;
 
 	if (SL_FAILED(res, slSetConstants(slConstants, *frameToken, p_viewport))) {
@@ -688,7 +689,7 @@ bool Streamline::EvaluateDLSS(sl::ViewportHandle vp, uint32_t eyeIndex,
 	sl::Resource reactiveMaskRes = { sl::ResourceType::eTex2d, reactiveMask, 0 };
 	sl::Resource transparencyMaskRes = { sl::ResourceType::eTex2d, transparencyMask, 0 };
 
-	if (!CheckFrameConstants(vp, eyeIndex))
+	if (!CheckFrameConstants(vp, true, eyeIndex))
 		return false;
 
 	const bool emitPCLMarkers =

@@ -225,7 +225,9 @@ AIO layout and passes them to `hlslkit-compile --changed-files`.
 ### CI
 
 The PR shader-validation job feeds the PR's changed-file list (from
-`tj-actions/changed-files`) into the same wrapper. Validation is **only**
+`tj-actions/changed-files`) into the same wrapper. The supplementary cache
+shaders and the separate job for runtime-compiled shaders use the same list, and
+every pass compiles variants with identical preprocessed source once. Validation is **only**
 narrowed when provably safe — any of these forces a full run:
 
 - a change to a validation config (`.github/configs/**`), CMake, or a submodule
@@ -237,6 +239,51 @@ narrowed when provably safe — any of these forces a full run:
 find in the shader tree falls back to full validation. Preprocessor guards are
 ignored when scanning `#include`s, so the affected set is always a conservative
 superset — over-validating costs time, never correctness.
+
+## Compile new shaders on the queue
+
+Features set up their resources before the game draws its first frame. A shader
+compiled there on the render thread leaves the window blank until it finishes,
+and one large compute shader can take 30 seconds. Use `Util::AsyncShaderSet`,
+which compiles on the shader cache's worker threads and shows up in the compile
+overlay:
+
+```cpp
+void MyFeature::EnsureShaders()  // From SetupResources, then every frame.
+{
+	shaders.Update([this](Util::AsyncShaderSet& a_set) {
+		a_set.Add<ID3D11ComputeShader>(blurCS, L"Data\\Shaders\\MyFeature\\BlurCS.hlsl", { { "HALF_RES", "" } });
+	});
+}
+```
+
+- Skip the pass while its shader is null. Not ready yet is not a failure, so do
+  not log it or disable the feature.
+- Call `shaders.Cancel()` in `ClearShaderCache()`, then reset the shaders.
+- To build an input layout, pass a `com_ptr<ID3DBlob>*` as the last argument.
+
+The queue and the release build use the same cache key, so a shader the build
+knows about loads from the prebuilt cache instead of compiling:
+
+- `tools/validate-runtime-shaders.py` reads every `Add` call. It fails when the
+  path or entry point is not a literal, since it cannot tell what to cache.
+- It cannot read defines built at runtime. List the release variants in
+  `default_standalone_requests` in `tools/build-shader-cache.py`, or in
+  `.github/configs/runtime-shader-variants.json` for a fixed set.
+- Once an entry point is in `default_standalone_requests`, the build stops
+  reading its `Add` calls, so list its literal variants too.
+- Check the list against the C++ code whenever a define changes. No check notices
+  a missing variant: the game compiles it on first use.
+
+Three checks catch a shader that misses this:
+
+- `tests/test_architecture_lints.py` fails when a file gains a blocking compile,
+  such as `Util::CompileShader` or `Util::LazyShader`.
+- `tests/test_build_shader_cache.py` fails when a shader builds its defines at
+  runtime and no release variant is declared.
+- The game logs a warning that names each shader compiled outside the queue
+  before the first frame was shown, with its time. `inspect` with
+  `kind=shadercache` returns the same list as `startupCompiles`.
 
 ## Compile-impact tiers in the Disable at Boot list
 
@@ -332,7 +379,7 @@ maintained config entry for each such shader.
 **Second known gap, confirmed 2026-08-19:** even within the `ShaderClass`
 system, a handful of shaders only compile when live scene/weather state
 happens to need them, not just when their feature is loaded -- e.g.
-`ISVolumetricLightingBlurHCS`/`BlurVCS`/`GenerateCS`/`RaymarchCS` (require a
+`ISVolumetricLightingBlurHCS`/`BlurVCS`/`AccumulateCS`/`RaymarchCS` (require a
 real exterior/lit-interior scene with Dynamic Resolution active) and VR's
 `ISFullScreenVR` (a native engine full-screen image-space effect, not yet
 root-caused which runtime state gates it) never fired during a static

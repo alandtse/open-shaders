@@ -493,10 +493,6 @@ jobs:
                       EXTRA_SCOPE_ARGS="--extra-timings build/shader-compile-extra-${{ matrix.config.runtime }}.json"
                     fi
                     python tools/build-shader-cache.py --compile-extra build/ShaderCache --shader-dir "$CACHE_SHADERS" --runtime ${{ matrix.config.runtime }} --fxc "$FXC" $EXTRA_SCOPE_ARGS
-                    # Runtime-compiled shaders (Util::CompileShader) are outside the hlslkit config. Report-only
-                    # until the sweep has passed on dev; then drop the fallback so a failure fails the job.
-                    python tools/validate-runtime-shaders.py --fxc "$FXC" --shader-dir build/ALL/aio/Shaders ||
-                      echo "::warning title=Runtime shader validation::tools/validate-runtime-shaders.py reported failures (report-only)"
                     if [ "${{ inputs.cache-artifacts }}" = "true" ] || [ "${{ inputs.upload-compiled-shaders }}" = "true" ]; then
                       python tools/build-shader-cache.py --recompile-unoptimized build/ShaderCache --shader-dir "$CACHE_SHADERS" --runtime ${{ matrix.config.runtime }} --fxc "$FXC"
                       python tools/build-shader-cache.py --record-compile build/ShaderCache --shader-dir "$CACHE_SHADERS" --runtime ${{ matrix.config.runtime }}
@@ -572,6 +568,59 @@ jobs:
                       build/shader-compile-runner-${{ matrix.config.runtime }}.json
                   retention-days: 30
                   if-no-files-found: ignore
+
+    # Runtime-compiled shaders (Util::CompileShader) are outside the hlslkit config. One job covers flat and
+    # VR. Report-only until the sweep has passed on dev; then drop the fallback and continue-on-error.
+    runtime-shader-validation:
+        name: Validate runtime-compiled shaders
+        if: >
+            inputs.run-shader-validation && !inputs.reuse-compiled-shaders &&
+            (inputs.cache-artifacts || inputs.release-parity-validation)
+        runs-on: windows-2025-vs2026
+        continue-on-error: true
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v6
+              with:
+                  ref: ${{ inputs.ref }}
+                  repository: ${{ inputs.repository }}
+                  persist-credentials: false
+                  allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+            - name: Check for HLSL Changes
+              id: check-hlsl
+              uses: ./.github/actions/check-hlsl-changes
+              with:
+                  hlsl-should-build: ${{ inputs.hlsl-should-build }}
+
+            - name: Set up Python
+              if: steps.check-hlsl.outputs.skip != 'true'
+              uses: actions/setup-python@v6
+              with:
+                  python-version: "3.12"
+
+            - name: Install Python dependencies
+              if: steps.check-hlsl.outputs.skip != 'true'
+              shell: bash
+              run: python -m pip install --quiet pyyaml git+https://github.com/alandtse/hlslkit.git@de42eafb9b840bab0394a8318817c745025e0689
+
+            - name: Validate runtime-compiled shaders
+              if: steps.check-hlsl.outputs.skip != 'true'
+              shell: bash
+              env:
+                  CHANGED_FILES_JSON: ${{ inputs.changed-files-json }}
+              run: |
+                  SCOPE_ARGS=""
+                  # PR runs pair this workflow with the head's script, which may predate the flag.
+                  if [ -n "$CHANGED_FILES_JSON" ] && [[ "$(python tools/validate-runtime-shaders.py --help)" == *--changed-list-file* ]]; then
+                    # An empty list means "unknown change set" and compiles everything.
+                    printf '%s' "$CHANGED_FILES_JSON" | jq -r '.[]' > changed_files.txt || : > changed_files.txt
+                    SCOPE_ARGS="--changed-list-file changed_files.txt"
+                  fi
+                  python tools/validate-runtime-shaders.py --from-source $SCOPE_ARGS ||
+                    echo "::warning title=Runtime shader validation::tools/validate-runtime-shaders.py reported failures (report-only)"
 
     feature-flip-impact:
         name: Generate feature flip impact

@@ -3,6 +3,7 @@
 #include "Buffer.h"
 #include "Feature.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
+#include "Utils/AsyncShaderSet.h"
 
 #include <array>
 #include <atomic>
@@ -116,7 +117,7 @@ private:
 		float lastShedIntensity{ 0.0F };
 		std::uint32_t shedRemainingCount{ 0U };
 	};
-	bool QueueCanopyHistory(const AspenEmitter& a_tree);
+	bool QueueCanopyHistory(const AspenEmitter& a_tree, const RE::NiPoint3& a_playerPosition);
 	struct ShedDisturbance
 	{
 		float3 origin;
@@ -188,6 +189,7 @@ private:
 	std::unique_ptr<SharedRenderer> sharedRenderer;
 	std::unique_ptr<RestingInput> restingInput;
 	std::unique_ptr<CanopyInitializer> canopyInitializer;
+	Util::AsyncShaderSet shaders;
 	winrt::com_ptr<ID3D11VertexShader> sharedVertexShader;
 	winrt::com_ptr<ID3D11PixelShader> sharedPixelShader;
 

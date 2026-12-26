@@ -216,7 +216,7 @@ void ProjectileMagicWindRouter::DataLoaded()
 
 	eventSourceHolder->AddEventSink<RE::TESSpellCastEvent>(this);
 	recordsLoaded = true;
-	logger::info("Registered projectile magic wind: {} magic items, {} effects, and {} projectiles",
+	logger::debug("Registered projectile magic wind: {} magic items, {} effects, and {} projectiles",
 		magicItemProfiles.size(), magicEffectProfiles.size(), projectileProfiles.size());
 }
 

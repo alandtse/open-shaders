@@ -3,17 +3,12 @@
 #include "Buffer.h"
 
 /**
- * @brief Depth pyramid: farthest depth for conservative occlusion culling (globals::hiZPyramid), or nearest depth
- * for skipping empty space along screen-space rays.
+ * @brief Shared max-depth pyramid for conservative occlusion culling.
  * Depth stays in the scene's convention (see Common/ReverseZ.hlsli); padding uses far depth.
  */
 class HiZPyramid
 {
 public:
-	/** @param nearest Keep the nearest instead of the farthest depth of each tile. */
-	explicit HiZPyramid(bool nearest = false) :
-		nearest(nearest) {}
-
 	/**
 	 * @brief Builds from main depth or the prepass copy, reusing this frame's cached pyramid.
 	 * @param device Device for texture and view creation.
@@ -57,6 +52,10 @@ private:
 		uint32_t srcHeight;
 		uint32_t dstWidth;
 		uint32_t dstHeight;
+		float invTexWidth;
+		float invTexHeight;
+		uint32_t useTerrainDepth;
+		uint32_t pad;
 	};
 	STATIC_ASSERT_ALIGNAS_16(BaseParams);
 
@@ -75,10 +74,12 @@ private:
 	/** @brief Returns the original main-depth SRV, or nullptr. */
 	static ID3D11ShaderResourceView* GetLiveDepthSRV();
 
+	/** @brief Returns Terrain Blending's depth SRV while it holds terrain missing from main depth, or nullptr. */
+	static ID3D11ShaderResourceView* GetTerrainDepthSRV();
+
 	/** @brief Creates up to outputMipCount reduction levels, limited by the texture dimensions. */
 	bool CreateTexture(ID3D11Device* device, uint32_t dstW, uint32_t dstH, uint32_t outputMipCount);
 
-	const bool nearest;
 	std::unique_ptr<Texture2D> texture;
 	bool usingLiveDepth = false;
 	// SPD writes mips 1 and above; the texture owns the mip-0 UAV.
@@ -88,6 +89,7 @@ private:
 
 	winrt::com_ptr<ID3D11ComputeShader> baseCS;
 	winrt::com_ptr<ID3D11ComputeShader> spdCS;
+	winrt::com_ptr<ID3D11SamplerState> pointClampSampler;
 	// Failed compiles are retried only after ClearShaderCache.
 	bool baseCSFailed = false;
 	bool spdCSFailed = false;

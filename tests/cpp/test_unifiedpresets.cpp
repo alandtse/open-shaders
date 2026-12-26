@@ -392,109 +392,43 @@ TEST_CASE("Pack conflicts use valid effective assignments across edited siblings
 	}
 }
 
-TEST_CASE("Light Limit Fix baselines ignore upstream local shadow settings", "[presets][baseline-compatibility]")
+TEST_CASE("Missing preset settings are listed once per feature without rejecting supported values", "[presets][baseline-compatibility]")
 {
-	const nlohmann::json upstream{
+	BaselineManager::MissingSettings missing;
+	const json supported{ { "EnableContactShadows", false }, { "ShadowSettings", { { "MaxRedrawPerFrame", 4 } } } };
+	json values{
 		{ "EnableLocalShadows", true },
-		{ "LocalShadowFilterScale", 1.0 },
-		{ "LocalShadowResolution", 0 },
-		{ "LocalShadowSamples", 8 },
-		{ "LocalShadowSlots", 16 },
-	};
-	const nlohmann::json supported{
 		{ "EnableContactShadows", true },
-		{ "ShadowSettings", { { "MaxRedrawPerFrame", 8 } } },
+		{ "ShadowSettings", { { "MaxRedrawPerFrame", 8 }, { "Retired", 2 } } },
 	};
-	auto values = upstream;
-	BaselineCompatibility::EraseIgnoredSettings("LightLimitFix", values);
-	CHECK(values.empty());
+	CHECK(BaselineCompatibility::PruneSettings("LightLimitFix", values, supported, missing).empty());
+	CHECK(values == json{ { "EnableContactShadows", true }, { "ShadowSettings", { { "MaxRedrawPerFrame", 8 } } } });
 
-	values = upstream;
-	BaselineCompatibility::EraseIgnoredSettings("AnotherFeature", values);
-	CHECK(values == upstream);
-
-	values = upstream;
-	values.update(supported);
-	values["LocalShadowSlot"] = 16;
-	BaselineCompatibility::EraseIgnoredSettings("LightLimitFix", values);
-	std::vector<std::string> unknown;
-	Util::Settings::CollectUnknownSettingKeys(values, supported, "", unknown);
-	CHECK(unknown == std::vector<std::string>{ "LocalShadowSlot" });
-	values.erase("LocalShadowSlot");
-	CHECK(values == supported);
+	json another{ { "EnableLocalShadows", false }, { "LocalShadowSlots", 16 } };
+	CHECK(BaselineCompatibility::PruneSettings("LightLimitFix", another, supported, missing).empty());
+	CHECK(another.empty());
+	json fog{ { "volumetricFogDistance", 60000.0 }, { "volumetricFogEnabled", 1 } };
+	CHECK(BaselineCompatibility::PruneSettings("ExponentialHeightFog", fog, { { "volumetricFogEnabled", 0 } }, missing).empty());
+	CHECK(fog == json{ { "volumetricFogEnabled", 1 } });
+	CHECK(missing == BaselineManager::MissingSettings{
+						 { "LightLimitFix", { "EnableLocalShadows", "LocalShadowSlots", "ShadowSettings.Retired" } },
+						 { "ExponentialHeightFog", { "volumetricFogDistance" } } });
 }
 
-TEST_CASE("Exponential Height Fog baselines ignore retired volumetric settings", "[presets][baseline-compatibility]")
+TEST_CASE("Preset warnings follow the current schema and keep invalid values separate", "[presets][baseline-compatibility]")
 {
-	const nlohmann::json supported{ { "volumetricFogEnabled", 0 }, { "volumetricFogStartDistance", 100.0 } };
-	auto values = supported;
-	values["volumetricDepthDistributionScale"] = 8.0;
-	values["volumetricFarGridPixelSize"] = 64;
-	values["volumetricFarGridSizeZ"] = 32;
-	values["volumetricFogDistance"] = 60000.0;
-	values["volumetricGridPixelSize"] = 16;
-	values["volumetricGridSizeZ"] = 64;
-	values["volumetricHistoryMissSampleCount"] = 4;
-	values["volumetricHistoryWeight"] = 0.96;
-	values["volumetricNearGridDistance"] = 8000.0;
-	values["volumetricSampleJitterMultiplier"] = 0.0;
-	values["volumetricShadowBias"] = 0.002;
-	values["volumetricUpsampleJitterMultiplier"] = 1.0;
-	values["volumetricGridSize"] = 64;
+	BaselineManager::MissingSettings missing;
+	const json supported{ { "LocalShadowSlots", 4 }, { "Group", { { "Enabled", false } } } };
+	json values{ { "LocalShadowSlots", 16 } };
+	CHECK(BaselineCompatibility::PruneSettings("LightLimitFix", values, supported, missing).empty());
+	CHECK(values.at("LocalShadowSlots") == 16);
+	CHECK(missing.empty());
 
-	BaselineCompatibility::EraseIgnoredSettings("ExponentialHeightFog", values);
-	std::vector<std::string> unknown;
-	Util::Settings::CollectUnknownSettingKeys(values, supported, "", unknown);
-	CHECK(unknown == std::vector<std::string>{ "volumetricGridSize" });
-	values.erase("volumetricGridSize");
-	CHECK(values == supported);
-}
-
-TEST_CASE("Post Processing baselines ignore the retired LUT only without a path", "[presets][baseline-compatibility]")
-{
-	const json lut{ { "states", json::array() } };
-	const json grading{ { "displayTransformLut", lut }, { "finishingLut", lut } };
-	const json supported{ { "Color Grading and Tone Mapping", { { "settings", grading } } } };
-	const auto check = [&](const json& legacy, const std::vector<std::string>& expected) {
-		auto values = supported;
-		values["LUT"] = legacy;
-		values["LutPath"] = "unknown.dds";
-		BaselineCompatibility::EraseIgnoredSettings("AnotherFeature", values);
-		REQUIRE(values.at("LUT") == legacy);
-		BaselineCompatibility::EraseIgnoredSettings("PostProcessing", values);
-		std::vector<std::string> unknown;
-		Util::Settings::PruneUnknownSettingKeys(values, supported, "", unknown);
-		CHECK(unknown == expected);
-		CHECK(values == supported);
-	};
-
-	check({ { "enabled", false } }, { "LutPath" });
-	check({ { "settings", { { "InputMin", { 0, 0, 0 } } } } }, { "LutPath" });
-	check({ { "enabled", false }, { "settings", { { "LutPath", "" } } } }, { "LutPath" });
-	for (const bool enabled : { false, true })
-		check({ { "enabled", enabled }, { "settings", { { "LutPath", "RD_128.png" } } } }, { "LUT", "LutPath" });
-	check({ { "settings", { { "LutPath", 42 } } } }, { "LUT", "LutPath" });
-}
-
-TEST_CASE("Baseline compatibility selects keys by feature name", "[presets][baseline-compatibility]")
-{
-	static constexpr std::string_view firstKeys[]{ "FirstKey" };
-	static constexpr std::string_view secondKeys[]{ "SecondKey", "SharedKey" };
-	static constexpr BaselineCompatibility::FeatureRule rules[]{
-		{ "FirstFeature", firstKeys },
-		{ "SecondFeature", secondKeys },
-	};
-	const nlohmann::json original{ { "FirstKey", 1 }, { "SecondKey", 2 }, { "SharedKey", true } };
-
-	auto values = original;
-	BaselineCompatibility::EraseIgnoredSettings<rules>("FirstFeature", values);
-	const nlohmann::json firstExpected{ { "SecondKey", 2 }, { "SharedKey", true } };
-	CHECK(values == firstExpected);
-
-	values = original;
-	BaselineCompatibility::EraseIgnoredSettings<rules>("SecondFeature", values);
-	const nlohmann::json secondExpected{ { "FirstKey", 1 } };
-	CHECK(values == secondExpected);
+	values["Group"] = { { "Enabled", "invalid" }, { "Removed", true } };
+	const auto errors = BaselineCompatibility::PruneSettings("LightLimitFix", values, supported, missing);
+	CHECK(errors == std::vector<std::string>{ "Group.Enabled (wrong type)" });
+	CHECK(missing == BaselineManager::MissingSettings{ { "LightLimitFix", { "Group.Removed" } } });
+	CHECK(values == json{ { "LocalShadowSlots", 16 } });
 }
 
 TEST_CASE("Scene presets take precedence over values saved for the same scene", "[presets][scene-settings]")
@@ -917,6 +851,34 @@ TEST_CASE("Automatic scene presets resolve current conflicts in stable order", "
 	REQUIRE(Select(candidates, {}, existing, true).enabled == std::vector<std::string>{ "First", "Third" });
 	REQUIRE_FALSE(Conflicts({ { "same", 1 } }, { { "same", 1.0 } }));
 	REQUIRE(Conflicts({ { "exclusive/e11", true } }, { { "exclusive/e11", true } }));
+}
+
+TEST_CASE("Auto Apply leaves incompatible presets to the user", "[presets]")
+{
+	using namespace PresetActivation;
+	const Candidate newer{ "Newer", { { "weather/day", 1 } }, false };
+	const Candidate usable{ "Usable", { { "weather/day", 2 } } };
+	const std::array priority{ newer.id, usable.id };
+
+	const auto selection = Select({ newer, usable }, {}, {}, true, priority);
+	CHECK(selection.enabled == std::vector{ usable.id });
+	CHECK(selection.blocked.empty());
+
+	const std::array chosen{ newer.id };
+	CHECK(Select({ newer, usable }, chosen, {}, true, priority).enabled == std::vector{ newer.id });
+	CHECK(Select({ newer, usable }, chosen, {}, false).enabled == std::vector{ newer.id });
+}
+
+TEST_CASE("Startup reports each preset conflict once", "[presets]")
+{
+	using namespace PresetActivation;
+	const std::vector<Candidate> candidates{ { "New", { { "weather/day", 1 } } }, { "Old", { { "weather/day", 2 } } } };
+	const std::vector<std::string> priority{ "New", "Old" };
+	const std::vector<std::string> old{ "Old" };
+	const auto replaced = Select(candidates, old, {}, true, priority);
+	CHECK(FindNewlyBlocked(replaced, old, old) == old);
+	CHECK(FindNewlyBlocked(Select(candidates, replaced.enabled, {}, true, priority), replaced.enabled, priority).empty());
+	CHECK(FindNewlyBlocked(Select(candidates, {}, {}, true, priority), {}, {}) == old);
 }
 
 TEST_CASE("Auto Apply prioritizes Post Processing and E11 only among new scenes", "[presets]")
@@ -1686,6 +1648,49 @@ TEST_CASE("Primary preset files shadow complete fallback documents before parsin
 	REQUIRE(PresetState::FindFirstExistingPayload(roots, "missing.json").empty());
 	REQUIRE(PresetState::FindFirstExistingPayload(roots, "../outside.json").empty());
 	REQUIRE(PresetState::FindFirstExistingPayload(roots, roots[0] / relative).empty());
+}
+
+TEST_CASE("Rescans only read preset files that changed", "[presets]")
+{
+	const auto path = std::filesystem::temp_directory_path() /
+	                  std::format("preset_cache_{}_{}.json", ::GetCurrentProcessId(), std::chrono::steady_clock::now().time_since_epoch().count());
+	struct RemoveFile
+	{
+		std::filesystem::path path;
+		~RemoveFile()
+		{
+			std::error_code error;
+			std::filesystem::remove(path, error);
+		}
+	} cleanup{ path };
+	const auto write = [&](std::string_view data, std::chrono::seconds age) {
+		std::ofstream(path, std::ios::binary | std::ios::trunc) << data;
+		std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now() - age);
+	};
+	int reads = 0;
+	const auto read = [&](const std::filesystem::path& file) -> std::optional<nlohmann::json> {
+		++reads;
+		std::ifstream input(file);
+		auto document = nlohmann::json::parse(input, nullptr, false);
+		return document.is_discarded() ? std::nullopt : std::optional(std::move(document));
+	};
+	PresetState::DocumentCache cache;
+	CHECK_FALSE(cache.Read(path, read));
+
+	reads = 0;
+	write(R"({"Value":1})", std::chrono::seconds(30));
+	CHECK(cache.Read(path, read) == nlohmann::json{ { "Value", 1 } });
+	CHECK(cache.Read(path, read) == nlohmann::json{ { "Value", 1 } });
+	CHECK(reads == 1);
+
+	write(R"({"Value":2})", std::chrono::seconds(20));
+	CHECK(cache.Read(path, read) == nlohmann::json{ { "Value", 2 } });
+	CHECK(reads == 2);
+
+	write("{invalid", std::chrono::seconds(10));
+	CHECK_FALSE(cache.Read(path, read));
+	CHECK_FALSE(cache.Read(path, read));
+	CHECK(reads == 4);
 }
 
 TEST_CASE("Malformed preset state cannot escape the preset root", "[presets]")

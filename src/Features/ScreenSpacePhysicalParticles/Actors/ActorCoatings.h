@@ -6,6 +6,7 @@
 #include "CoatingUnwrap.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "State.h"
+#include "Utils/AsyncShaderSet.h"
 #include <array>
 #include <atomic>
 #include <future>
@@ -73,6 +74,8 @@ namespace ScreenSpacePhysicalParticles
 		ID3D11ShaderResourceView* MeshBindingsSRV() const noexcept { return meshBindings ? meshBindings->srv.get() : nullptr; }
 		void Consume(const Core::GPUEventConsumerContext& input) override;
 		bool Needed() const noexcept { return required.load() || requested.load() || dumpRequested.load(); }
+		/** @brief True when a frame without particles still has coating work that needs an isolated context. */
+		bool Active() const noexcept { return meshWorkPending || captureRequired.load() || PaintChanging(); }
 		nlohmann::json Inspect() const;
 		void Reset();
 		void ClearShaderCache();
@@ -203,12 +206,17 @@ namespace ScreenSpacePhysicalParticles
 		void ReconcileLookups(std::uint32_t changedActors);
 		void ClearLookup(std::uint32_t slot);
 		void Reconcile();
+		/// False while aging would leave every texel as it is: no new deposit, washing water, rebase or switched channel.
+		bool PaintChanging() const noexcept { return occupied != 0 && (depositsPending || agingDue || coatingParameters.padding != 0); }
 		void AgeCoatings(float deltaTime);
+		void UpdateSurfaces();
+		/// Sends the records of the last UpdateSurfaces unless the GPU already has them; call before a pass reads them.
 		void UploadSurfaces();
 		void InvalidateLookup();
 		std::vector<Pose> poses;
 		std::vector<Resident> residents;
 		std::unique_ptr<ConstantBuffer> constants;
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11VertexShader> referenceVS;
 		std::unique_ptr<Buffer> referenceCapsules;
 		winrt::com_ptr<ID3D11GeometryShader> lookupGS;
@@ -222,6 +230,8 @@ namespace ScreenSpacePhysicalParticles
 		std::array<Surface, kSurfaces> surfaces{};
 		std::unordered_map<RE::BSGeometry*, std::uint32_t> surfaceSlots;
 		std::unique_ptr<Buffer> surfaceBuffer, activity;
+		std::array<SurfaceGPU, kSurfaces> surfaceRecords{};
+		bool recordsPending{};
 		std::unique_ptr<ConstantBuffer> coatingCB;
 		std::unique_ptr<ConstantBuffer> coordinateCB;
 		Constants frameConstants{};
@@ -232,6 +242,8 @@ namespace ScreenSpacePhysicalParticles
 		float resolveDelta{};
 		std::array<float2, kSurfaces> decayScales{};
 		std::array<bool, kSurfaces> rebase{};
+		bool agingDue{};
+		bool depositsPending{};
 		winrt::com_ptr<ID3D11Texture2D> coatings, attachments;
 		winrt::com_ptr<ID3D11ShaderResourceView> attachmentSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> attachmentUAV;

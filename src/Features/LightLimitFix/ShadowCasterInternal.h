@@ -310,6 +310,10 @@ namespace ShadowCasterManager
 	/// (either person): held torches and Candlelight-style spell lights.
 	bool IsPlayerAttachedLight(const RE::NiLight* ni);
 
+	/// Where a flickering light rests: the engine and Light Placer move it inside its parent node every frame, so the parent's
+	/// position; the live position for any other light.
+	RE::NiPoint3 RestOrigin(RE::NiLight* ni);
+
 	/// True when `node` is `root0` or `root1` or hangs under one of them; false past 64 parents or on a chain freed mid-walk.
 	bool HangsUnder(const RE::NiAVObject* node, const RE::NiAVObject* root0, const RE::NiAVObject* root1 = nullptr) noexcept;
 

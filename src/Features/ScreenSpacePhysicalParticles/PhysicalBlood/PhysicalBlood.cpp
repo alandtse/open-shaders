@@ -455,6 +455,14 @@ void PhysicalBlood::OnStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRen
 	}
 }
 
+bool PhysicalBlood::HasIdleWork(ScreenSpacePhysicalParticles::Core::ParticleRenderStage a_stage) const
+{
+	return a_stage == ScreenSpacePhysicalParticles::Core::ParticleRenderStage::kPostComposite && IsEnabled() &&
+	       sharedEmissionReady.load(std::memory_order_acquire) &&
+	       (waterDensityActive || coatingWashBound || waterActivityReadback.HasPending() ||
+			   HasNewWaterProducer(waterActivityEpoch.load(std::memory_order_acquire)) || WaterRecenterDue());
+}
+
 void PhysicalBlood::EarlyPrepass()
 {
 	PrepareFrame();
@@ -563,13 +571,16 @@ void PhysicalBlood::PrepareFrame()
 
 	InitializeWaterFieldCenter();
 	EnsureShaders();
+	if (!sharedRegistrationReady)
+		RegisterSharedRuntime();
 	const bool runtimeReady = sharedRegistrationReady && SharedRendererReady(false) &&
 	                          SharedRendererReady(true) && SharedTerminalEventConsumerReady() &&
 	                          waterAdvectCS && waterFieldCB && waterMixedSourceUAV &&
 	                          waterCoherentSourceUAV && waterActivityUAV;
 	sharedEmissionReady.store(runtimeReady, std::memory_order_release);
 	if (!runtimeReady) {
-		if (!shaderFailureLogged) {
+		const bool compiling = shaders.Pending() || ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().ShadersPending();
+		if (!shaderFailureLogged && !compiling) {
 			logger::critical(
 				"[Physical Blood] Shared runtime unavailable: registration={} waterAdvectCS={} terminalEventCS={} waterFieldCB={} waterSources={} waterActivity={}",
 				sharedRegistrationReady,
@@ -584,6 +595,21 @@ void PhysicalBlood::PrepareFrame()
 	}
 }
 
+bool PhysicalBlood::HasNewWaterProducer(std::uint64_t a_epoch) const
+{
+	return a_epoch != observedWaterActivityEpoch ||
+	       std::ranges::any_of(recentDeaths, [](const auto& entry) { return entry.pendingMass > 0.0F; });
+}
+
+bool PhysicalBlood::WaterRecenterDue() const
+{
+	const auto& camera = globals::game::frameBufferCached.GetCameraPosAdjust();
+	constexpr float idleRecenterDistance = kWaterFieldExtent * 0.125F;
+	return !waterDensityActive &&
+	       (std::abs(camera.x - waterFieldCenter.x) >= idleRecenterDistance ||
+			   std::abs(camera.y - waterFieldCenter.y) >= idleRecenterDistance);
+}
+
 void PhysicalBlood::UpdateWaterPostComposite()
 {
 	if (!IsEnabled() || !sharedEmissionReady.load(std::memory_order_acquire))
@@ -591,18 +617,16 @@ void PhysicalBlood::UpdateWaterPostComposite()
 	CS_GPU_PASS("PhysicalBlood::WaterPreparation");
 	const auto deltaTime = globals::game::ui->GameIsPaused() ? 0.0F : *globals::game::deltaTime;
 	const auto activityEpoch = waterActivityEpoch.load(std::memory_order_acquire);
-	const bool newWaterProducer = activityEpoch != observedWaterActivityEpoch ||
-	                              std::ranges::any_of(recentDeaths, [](const auto& entry) { return entry.pendingMass > 0.0F; });
+	const bool newWaterProducer = HasNewWaterProducer(activityEpoch);
 	observedWaterActivityEpoch = activityEpoch;
 	PollWaterActivityReadbacks();
 	// Coating washes only set the GPU activity flag, so an idle field wakes from this readback instead of stepping every frame.
 	if (std::exchange(coatingWashBound, false) && !waterDensityActive && !newWaterProducer)
 		QueueWaterActivityReadback(activityEpoch);
-	const auto& camera = globals::game::frameBufferCached.GetCameraPosAdjust();
-	constexpr float idleRecenterDistance = kWaterFieldExtent * 0.125F;
-	const bool idleRecenter = !waterDensityActive &&
-	                          (std::abs(camera.x - waterFieldCenter.x) >= idleRecenterDistance ||
-								  std::abs(camera.y - waterFieldCenter.y) >= idleRecenterDistance);
+	const bool idleRecenter = WaterRecenterDue();
+	// Ripples move the dye through the captured water surface. An empty field also turns active when it recenters, until its readback.
+	if (waterDensityActive && waterActiveTiles != 0 && ScreenSpacePhysicalParticles::GetWaterRipples().view)
+		ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton().RequestCapture();
 	if (!waterDensityActive && !newWaterProducer && !idleRecenter) {
 		waterUpdateAccumulator = 0.0F;
 		return;
@@ -615,9 +639,11 @@ void PhysicalBlood::UpdateWaterPostComposite()
 	if (waterUpdateAccumulator < updateInterval)
 		return;
 
-	if (idleRecenter)
+	if (idleRecenter) {
+		const auto& camera = globals::game::frameBufferCached.GetCameraPosAdjust();
 		logger::debug("[Physical Blood] Recenter idle water field: ({:.0f}, {:.0f}) -> ({:.0f}, {:.0f})",
 			waterFieldCenter.x, waterFieldCenter.y, camera.x, camera.y);
+	}
 	const auto updateDelta = std::min(waterUpdateAccumulator, kMaximumSimulationStepSeconds);
 	waterUpdateAccumulator = std::fmod(waterUpdateAccumulator, updateInterval);
 	PaintWaterDeaths();
@@ -626,40 +652,22 @@ void PhysicalBlood::UpdateWaterPostComposite()
 
 void PhysicalBlood::EnsureShaders()
 {
-	const bool trailShaderSettled = !settings.weaponTrailsEnabled || trailNewbornCS ||
-	                                trailShaderCompileFailed;
-	if (ownedSplatDrawArgsCS && sharedTerminalEventCS && sharedAirborneVS &&
-		sharedAirbornePS && ribbonVS && ribbonPS && sharedSplatVS && sharedSplatPS && waterAdvectCS && waterCompactAdvectCS && waterPlanCS && waterDeathPaintCS &&
-		trailShaderSettled)
-		return;
-	EnsureSharedShaders();
-	if (settings.weaponTrailsEnabled && !trailShaderCompileFailed) {
-		try {
-			EnsureTrailShaders();
-			trailShaderCompileFailed = false;
-			RefreshWeaponTrailActivationGate();
-		} catch (const std::exception& e) {
-			trailShaderCompileFailed = true;
-			RefreshWeaponTrailActivationGate();
-			ResetWeaponTrails();
-			logger::error(
-				"[Physical Blood] Blood-trail shader compilation failed; restart or request shader reload to retry: {}",
-				e.what());
-		}
-	}
-	if (!waterAdvectCS)
-		waterAdvectCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\PhysicalBlood\\WaterBloodCS.hlsl", {}, "cs_5_0", "AdvectMain")));
-	if (!waterCompactAdvectCS)
-		waterCompactAdvectCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\PhysicalBlood\\WaterBloodCS.hlsl", { { "COMPACT_WATER", "" } }, "cs_5_0", "AdvectMain")));
-	if (!waterPlanCS)
-		waterPlanCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\PhysicalBlood\\WaterBloodCS.hlsl", { { "PLAN_WATER", "" } }, "cs_5_0", "PlanMain")));
-	if (!waterDeathPaintCS)
-		waterDeathPaintCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodWaterDeathCS.hlsl", {}, "cs_5_0", "PaintWaterDeathsMain")));
+	shaders.Update([this](Util::AsyncShaderSet& a_set) {
+		QueueSharedShaders(a_set);
+		a_set.Add<ID3D11ComputeShader>(waterAdvectCS, L"Data\\Shaders\\PhysicalBlood\\WaterBloodCS.hlsl", {}, "AdvectMain");
+		a_set.Add<ID3D11ComputeShader>(waterCompactAdvectCS, L"Data\\Shaders\\PhysicalBlood\\WaterBloodCS.hlsl", { { "COMPACT_WATER", "" } }, "AdvectMain");
+		a_set.Add<ID3D11ComputeShader>(waterPlanCS, L"Data\\Shaders\\PhysicalBlood\\WaterBloodCS.hlsl", { { "PLAN_WATER", "" } }, "PlanMain");
+		a_set.Add<ID3D11ComputeShader>(waterDeathPaintCS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodWaterDeathCS.hlsl", {}, "PaintWaterDeathsMain");
+	});
+	if (settings.weaponTrailsEnabled)
+		EnsureTrailShaders();
 }
 
 void PhysicalBlood::ClearShaderCache()
 {
 	sharedEmissionReady.store(false, std::memory_order_release);
+	shaders.Cancel();
+	trailShaders.Cancel();
 	waterAdvectCS = nullptr;
 	waterCompactAdvectCS = nullptr;
 	waterPlanCS = nullptr;
