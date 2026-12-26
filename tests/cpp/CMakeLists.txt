@@ -130,6 +130,7 @@ add_executable(
     test_render_extent.cpp
     test_dlssg_input_fence.cpp
     test_lightattachgate.cpp
+    test_childslots.cpp
     test_pointersearch.cpp
     test_splitlatchbackoff.cpp
     test_shaderinclude.cpp

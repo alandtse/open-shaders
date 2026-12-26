@@ -119,7 +119,10 @@ namespace Util
 	void ForEachGeometryWhile(RE::NiAVObject* a_root, const std::function<bool(RE::BSGeometry*)>& a_callback);
 
 	/**
-	 * @brief Visits every collision object below a scenegraph root without trusting a child array the game is releasing.
+	 * @brief Visits every collision object below a scenegraph root, tolerating a child count that changes or an array already null when read.
+	 * @details Storage or a child freed during the walk is not protected against. Walk live actors from the
+	 *          Util::MainUpdateCallSite() hook, not from Present or Reset: the engine's non-render-safe AI jobs
+	 *          attach and detach actor parts while the frame is presented.
 	 * @param a_root Scenegraph root to traverse; kept referenced for the duration of the walk.
 	 * @param a_func Callback invoked for each collision object; return kStop to end the walk.
 	 * @return The last control value returned by the callback.
