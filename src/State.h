@@ -541,7 +541,9 @@ public:
 		ETMaterialModel = 0b111 << 6,
 		THLandHasDisplacement = 1 << 9,
 		TVMeshVariation = 1 << 10,
-		TerrainNoBlend = 1 << 11
+		TerrainNoBlend = 1 << 11,
+		// --- Open Shaders fork-only flags below: reserved high end, not upstream's sequence. ---
+		FirstPersonView = 1u << 31  ///< Flat first-person pass, whose posAdjust sits near the origin
 	};
 
 	bool inWorld = false;

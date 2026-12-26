@@ -3,6 +3,7 @@
 #include "CSEditor/EditorWindow.h"
 #include "Globals.h"
 #include "State.h"
+#include "Utils/Game.h"
 
 #include <cmath>
 
@@ -416,8 +417,13 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 	data.profile.skinParams.w = 0;
 	if (a_pass && a_pass->geometry && !SkinSurfaces::IsRaceMenuOverlay(a_pass->geometry, a_pass->shaderProperty)) {
 		// GetWetness walks the parent chain to find the actor; skip statics, which are never skinned.
-		if (a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kSkinned))
+		if (a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kSkinned)) {
 			data.skinPerGeometry = GetWetness(a_pass->geometry);
+			// The flat first-person pass moves posAdjust near the origin, so the water level has to move with it.
+			auto* worldCamera = !globals::game::isVR && Util::IsFirstPersonPass() ? Util::FindWorldCameraEntry() : nullptr;
+			if (const auto* worldEye = worldCamera ? worldCamera->GetPosAdjust(0) : nullptr)
+				data.skinPerGeometry.z += Util::GetEyePosition(0).z - worldEye->z;
+		}
 		if (SkinMaterials::IsCompatible(a_pass->shaderProperty)) {
 			auto& entry = Observe(a_pass->geometry, a_pass->shaderProperty);
 			data.profile = DefaultData(entry.head);

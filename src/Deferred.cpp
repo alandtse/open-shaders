@@ -1080,9 +1080,10 @@ void Deferred::Hooks::Main_RenderFirstPersonView::thunk(bool a1, bool a2)
 	auto& permutationData = globals::state->permutationData;
 	permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 	// The pass rebases posAdjust near the origin, so shaders cannot find the ground under the view model.
-	permutationData.ExtraFeatureDescriptor |= static_cast<uint32_t>(State::ExtraFeatureDescriptors::TerrainNoBlend);
+	constexpr auto viewModelFlags = static_cast<uint32_t>(State::ExtraFeatureDescriptors::TerrainNoBlend) | static_cast<uint32_t>(State::ExtraFeatureDescriptors::FirstPersonView);
+	permutationData.ExtraFeatureDescriptor |= viewModelFlags;
 	func(a1, a2);
-	permutationData.ExtraFeatureDescriptor &= ~static_cast<uint32_t>(State::ExtraFeatureDescriptors::TerrainNoBlend);
+	permutationData.ExtraFeatureDescriptor &= ~viewModelFlags;
 	permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 }
 

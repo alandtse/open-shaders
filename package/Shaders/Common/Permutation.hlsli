@@ -118,6 +118,8 @@ namespace Permutation
 		static const int THLandHasDisplacement = (1 << 9);
 		static const int TVMeshVariation = (1 << 10);
 		static const int TerrainNoBlend = (1 << 11);  // the mesh opts out of Terrain Blending
+		// Fork-only flags reserve the high end so upstream's next sequential flag never collides.
+		static const uint FirstPersonView = (1u << 31);
 	}
 
 	cbuffer PerShader : register(b4)
@@ -173,6 +175,12 @@ namespace Permutation
 	{
 		const uint flags = ExtraFlags::InReflection | ExtraFlags::CaptureReflectionRadiance;
 		return (ExtraShaderDescriptor & flags) == flags;
+	}
+
+	// The flat first-person pass moves CameraPosAdjust near the origin, so adding it gives no world position there.
+	bool IsFirstPersonView()
+	{
+		return (ExtraFeatureDescriptor & ExtraFeatureFlags::FirstPersonView) != 0;
 	}
 
 }

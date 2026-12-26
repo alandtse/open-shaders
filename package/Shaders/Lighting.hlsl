@@ -3445,7 +3445,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float skylightingSpecularFadeOut = Skylighting::GetHorizontalFadeOutFactor(positionMSSkylight);
 #	endif
 
-	float4 waterData = SharedData::GetWaterData(input.WorldPosition.xyz, eyeIndex);
+	const float3 waterTileOffset = Permutation::IsFirstPersonView() ? 0.0 : input.WorldPosition.xyz;
+	float4 waterData = SharedData::GetWaterData(waterTileOffset, eyeIndex);
 	float waterHeight = waterData.w;
 
 #	if defined(SNOW_COVER)
