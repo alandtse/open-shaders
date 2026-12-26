@@ -4,6 +4,7 @@
 #include "Common/BRDF.hlsli"
 #include "Common/Game.hlsli"
 #include "Common/LightDisk.hlsli"
+#include "Common/Permutation.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/Shading.hlsli"
 #include "Common/SharedData.hlsli"
@@ -680,7 +681,8 @@ namespace WetnessEffects
 		// LOD land is never wet, so shores dry out over the last SHORE_EDGE_FADE units of the loaded cells.
 		float2 loadedOffset = abs(puddlePosition.xy - SharedData::wetnessEffectsSettings.LoadedArea.xy);
 		float loadedEdge = SharedData::wetnessEffectsSettings.LoadedArea.z - max(loadedOffset.x, loadedOffset.y);
-		float maxShoreWetness = SharedData::wetnessEffectsSettings.MaxShoreWetness * smoothstep(0.0, SHORE_EDGE_FADE, loadedEdge);
+		float loadedEdgeFade = Permutation::IsFirstPersonView() ? 1.0 : smoothstep(0.0, SHORE_EDGE_FADE, loadedEdge);
+		float maxShoreWetness = SharedData::wetnessEffectsSettings.MaxShoreWetness * loadedEdgeFade;
 
 		float minWetnessValue = SharedData::wetnessEffectsSettings.MinRainWetness;
 		float minWetnessAngle = saturate(max(minWetnessValue, vertexNormal.z));
