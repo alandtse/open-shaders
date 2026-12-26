@@ -34,7 +34,6 @@ namespace DX12
 	class TaskScheduler;
 	class AlphaBakeCache;
 	struct AlphaBakeJob;
-	struct InteriorPreparationBatch;
 	struct SceneCaptureProgress;
 	struct SceneCaptureMeshCache;
 	class PreparedGeometryIndex;
@@ -117,7 +116,6 @@ namespace DX12
 		uint32_t rejectedLights = 0;
 		bool enumerationComplete = false;
 		bool wholeCell = false;
-		bool spatialBoundsComplete = false;
 		bool hasUnattachedCells = false;
 		std::string failureReason;
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
@@ -177,7 +175,6 @@ namespace DX12
 	struct PreparationStats
 	{
 		PreparationTiming active, predictive, corners, capture, publication;
-		uint64_t reusedInterior = 0;
 	};
 
 	/** @brief Owns resident and predictive tiles and publishes immutable grid snapshots. */
@@ -395,7 +392,6 @@ private:
 	std::unique_ptr<DX12::ScenePrepWorker> worker;
 	uint32_t workerRestarts = 0;
 	bool workerUnavailable = false;
-	std::shared_ptr<const DX12::InteriorPreparationBatch> interiorBatch;
 	std::unique_ptr<DX12::SceneCaptureProgress> sceneCapture;
 	std::unique_ptr<DX12::SceneCaptureMeshCache> sceneCaptureMeshes;
 	uint32_t sceneCaptureMeshScope = 0;

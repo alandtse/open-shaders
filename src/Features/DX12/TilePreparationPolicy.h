@@ -58,14 +58,6 @@ namespace DX12
 		return 2000u << std::min(memoryFailures ? memoryFailures - 1u : 0u, 5u);
 	}
 
-	/** @brief Reports whether an untruncated whole-interior result can seed subdivided requests. */
-	constexpr bool CanReuseWholeInterior(bool attempted, bool consolidated, bool validated, bool enumerated,
-		bool budgetExceeded, bool captureBudgetExceeded, bool rejectedLights, bool allEligibleExtracted)
-	{
-		return attempted && !consolidated && validated && enumerated && !budgetExceeded &&
-		       !captureBudgetExceeded && !rejectedLights && allEligibleExtracted;
-	}
-
 	/** @brief Classification of one tile preparation result. */
 	enum class TilePreparationOutcome
 	{
