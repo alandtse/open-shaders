@@ -521,6 +521,33 @@ namespace
 		return globals::game::isVR ? matches(globals::game::shadowState->GetVRRuntimeData()) : matches(globals::game::shadowState->GetRuntimeData());
 	}
 
+	void SetPassState(const D3D11_VIEWPORT& viewport)
+	{
+		auto context = globals::d3d::context;
+		context->RSSetViewports(1, &viewport);
+		context->RSSetState(windows.pipeline.raster.get());
+		context->GSSetShader(nullptr, nullptr, 0);
+		context->HSSetShader(nullptr, nullptr, 0);
+		context->DSSetShader(nullptr, nullptr, 0);
+		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	}
+
+	/** Shuts the depth texels the window entries leave closed. The caller restores pipeline state. */
+	void CloseDepth(const Cascade& entries, ID3D11DepthStencilView* dsv)
+	{
+		auto context = globals::d3d::context;
+		auto& pipeline = windows.pipeline;
+		context->OMSetRenderTargets(0, nullptr, dsv);
+		context->OMSetDepthStencilState(globals::game::isVR ? pipeline.restrictDepth.get() : pipeline.writeDepth.get(), 0);
+		context->OMSetBlendState(nullptr, nullptr, UINT_MAX);
+		context->IASetInputLayout(nullptr);
+		context->VSSetShader(pipeline.fullscreenVS.get(), nullptr, 0);
+		context->PSSetShader(pipeline.initializePS.get(), nullptr, 0);
+		auto entry = entries.srv.get();
+		context->PSSetShaderResources(0, 1, &entry);
+		context->Draw(3, 0);
+	}
+
 	bool Rasterize(Cascade& cascade, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust, ID3D11DepthStencilView* dsv, bool nativeCamera)
 	{
 		CS_GPU_PASS("InteriorSun::WindowShadow");
@@ -537,12 +564,7 @@ namespace
 		}
 		if (viewport.Width <= 0 || viewport.Height <= 0)
 			return false;
-		context->RSSetViewports(1, &viewport);
-		context->RSSetState(pipeline.raster.get());
-		context->GSSetShader(nullptr, nullptr, 0);
-		context->HSSetShader(nullptr, nullptr, 0);
-		context->DSSetShader(nullptr, nullptr, 0);
-		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		SetPassState(viewport);
 		const float clear[4]{};
 		context->ClearRenderTargetView(cascade.rtv.get(), clear);
 		auto rtv = cascade.rtv.get();
@@ -564,19 +586,9 @@ namespace
 				cascade.skippedCasters.insert(pane.geometry.get());
 		}
 		// The volumetric pass intersects both depth maps, so only the main map should impose the pane's alpha.
-		if (cascade.detectOpenings || !drew || !dsv)
-			return drew || cascade.detectOpenings;
-
-		context->OMSetRenderTargets(0, nullptr, dsv);
-		context->OMSetDepthStencilState(globals::game::isVR ? pipeline.restrictDepth.get() : pipeline.writeDepth.get(), 0);
-		context->OMSetBlendState(nullptr, nullptr, UINT_MAX);
-		context->IASetInputLayout(nullptr);
-		context->VSSetShader(pipeline.fullscreenVS.get(), nullptr, 0);
-		context->PSSetShader(pipeline.initializePS.get(), nullptr, 0);
-		auto entry = cascade.srv.get();
-		context->PSSetShaderResources(0, 1, &entry);
-		context->Draw(3, 0);
-		return true;
+		if (drew && dsv && !cascade.detectOpenings)
+			CloseDepth(cascade, dsv);
+		return drew || cascade.detectOpenings;
 	}
 
 	Cascade* VRWorkingEntry(UINT index, UINT target)
@@ -595,7 +607,8 @@ namespace
 		return windows.detector.Prepare(cascade.openings, target, slice, eye, adjust, settings.MinimumOpeningWidth, settings.MaximumOpeningWidth, settings.MinimumDepthDrop, settings.MinimumRimCoverage, settings.ForceDoubleSidedRendering, settings.TraceOpeningRims);
 	}
 
-	bool PrepareVRReceiverCascade(Cascade& cascade, const RE::BSShadowLight::ShadowmapDescriptorVR& descriptor)
+	/** Finds what lights a cascade of the final VR shadow map: the panes drawn into its source map, and the physical openings. */
+	bool PrepareVRReceiverCascade(UINT index, const RE::BSShadowLight::ShadowmapDescriptorVR& descriptor, Cascade*& panes)
 	{
 		const auto target = descriptor.renderTarget;
 		const auto slice = descriptor.shadowmapIndex;
@@ -609,18 +622,34 @@ namespace
 		if (slice >= desc.ArraySize)
 			return false;
 
-		// Receivers transform absolute world positions to shadow UV and depth, not camera-relative clip space.
-		const auto worldToUV = DirectX::XMLoadFloat4x4(Util::AsReal(&descriptor.lightTransform));
-		auto columns = DirectX::XMMatrixTranspose(worldToUV);
-		columns.r[3] = DirectX::g_XMIdentityR3;
-		RE::BSGraphics::ViewData eye{};
-		eye.viewProjMat = DirectX::XMMatrixTranspose(columns) * DirectX::XMMatrixScaling(2, -2, 1) * DirectX::XMMatrixTranslation(-1, 1, 0);
-		eye.viewPort[1] = eye.viewPort[2] = 1;
-		SizeCascade(cascade, desc.Width, desc.Height);
+		// After the native swap, slot 1 is the source copied into the final cascade.
+		panes = windows.panes.empty() ? nullptr : VRWorkingEntry(index, descriptor.vrRenderTarget[1]);
+		if (panes && (!panes->written || panes->width != desc.Width || panes->height != desc.Height))
+			panes = nullptr;
+
+		auto& cascade = windows.cascades[index];
+		const bool detect = globals::features::interiorSun.settings.DetectOpenings && !windows.detectionFailed;
+		if (detect)
+			SizeCascade(cascade, desc.Width, desc.Height);
 		cascade.openings.target = target;
 		cascade.openings.slice = slice;
-		cascade.detectOpenings = !windows.detectionFailed && PrepareOpenings(cascade, target, slice, eye, {});
-		const bool panes = !windows.panes.empty() && Rasterize(cascade, eye, {}, Util::AsReal(stencil.views[slice]), false);
+		cascade.detectOpenings = false;
+		if (detect) {
+			// Receivers transform absolute world positions to shadow UV and depth, not camera-relative clip space.
+			const auto worldToUV = DirectX::XMLoadFloat4x4(Util::AsReal(&descriptor.lightTransform));
+			auto columns = DirectX::XMMatrixTranspose(worldToUV);
+			columns.r[3] = DirectX::g_XMIdentityR3;
+			RE::BSGraphics::ViewData eye{};
+			eye.viewProjMat = DirectX::XMMatrixTranspose(columns) * DirectX::XMMatrixScaling(2, -2, 1) * DirectX::XMMatrixTranslation(-1, 1, 0);
+			eye.viewPort[1] = eye.viewPort[2] = 1;
+			cascade.detectOpenings = PrepareOpenings(cascade, target, slice, eye, {});
+		}
+		if (panes && !cascade.detectOpenings) {
+			CS_GPU_PASS("InteriorSun::CloseWindowDepth");
+			Util::FullscreenPassScope scope(globals::d3d::context);
+			SetPassState({ 0, 0, float(desc.Width), float(desc.Height), 0, 1 });
+			CloseDepth(*panes, Util::AsReal(stencil.views[slice]));
+		}
 		return cascade.detectOpenings || panes;
 	}
 
@@ -649,14 +678,15 @@ namespace
 			SizeCascade(cascade, desc.Width, desc.Height);
 			if (working)
 				cascade.written = cascade.held = false;
-			const bool finalVRDetection = globals::game::isVR && settings.DetectOpenings;
-			cascade.detectOpenings = !finalVRDetection && !auxiliary && settings.DetectOpenings && !windows.detectionFailed &&
+			// VR detects openings and closes the depth on the final map, see PrepareVRReceiverCascade.
+			const bool closesDepth = !globals::game::isVR && !auxiliary;
+			cascade.detectOpenings = closesDepth && settings.DetectOpenings && !windows.detectionFailed &&
 			                         PrepareOpenings(cascade, target, slice, eye, adjust);
 			if (windows.preview && !cascade.detectOpenings && !auxiliary) {
 				cascade.openings.target = target;
 				cascade.openings.slice = slice;
 			}
-			const bool written = windows.panes.empty() ? cascade.detectOpenings : Rasterize(cascade, eye, adjust, auxiliary || finalVRDetection ? nullptr : dsv.get(), working != nullptr);
+			const bool written = windows.panes.empty() ? cascade.detectOpenings : Rasterize(cascade, eye, adjust, closesDepth ? dsv.get() : nullptr, working != nullptr);
 			if (!written)
 				return false;
 		}
@@ -706,7 +736,7 @@ namespace
 		if (!windows.failed && IsCurrentTarget())
 			return true;
 		UnbindCaster();
-		if (windows.failed || !globals::game::isVR || globals::features::interiorSun.settings.DetectOpenings)
+		if (windows.failed || !globals::game::isVR)
 			return false;
 		windows.current = nullptr;
 		try {
@@ -740,9 +770,7 @@ namespace
 					const auto viewData = Util::GetCameraData(view);
 					const auto posAdjust = Util::GetEyePosition(view);
 					const auto draw = [&](UINT target) {
-						if (!globals::features::interiorSun.settings.DetectOpenings && IsVRMappedSunTarget(target))
-							return false;
-						return DrawCascade(i, target, descriptor.shadowmapIndex, viewData, posAdjust);
+						return !IsVRMappedSunTarget(target) && DrawCascade(i, target, descriptor.shadowmapIndex, viewData, posAdjust);
 					};
 					if (draw(descriptor.renderTarget) || draw(descriptor.vrRenderTarget[pass]))
 						return;
@@ -901,11 +929,9 @@ void InteriorSun::PreShadowMaps()
 			windows.failed = true;
 			return;
 		}
-		if (globals::game::isVR && !settings.DetectOpenings && !windows.pipeline.NativeCameraPaneReady())
+		if (globals::game::isVR && !windows.panes.empty() && !windows.pipeline.NativeCameraPaneReady())
 			return;
 		windows.shadowPhase = true;
-		if (globals::game::isVR && settings.DetectOpenings)
-			windows.vrWorkingEntries.reset();
 		for (auto& cascade : windows.cascades)
 			cascade.written = false;
 	} catch (const std::exception& e) {
@@ -963,7 +989,7 @@ bool InteriorSun::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 {
 	if (!renderThread || !windows.shadowPhase || windows.failed || windows.geometries.empty())
 		return false;
-	if (!IsCurrentTarget() && (!globals::game::isVR || settings.DetectOpenings || !windows.geometries.contains(pass->geometry) || !EnsureCasterEntry()))
+	if (!IsCurrentTarget() && (!globals::game::isVR || !windows.geometries.contains(pass->geometry) || !EnsureCasterEntry()))
 		return false;
 	return windows.current->skippedCasters.contains(pass->geometry);
 }
@@ -993,36 +1019,32 @@ void InteriorSun::PostShadowMaps()
 	auto scene = globals::game::isVR ? globals::game::smState->shadowSceneNode[0] : nullptr;
 	auto sun = scene ? scene->GetRuntimeData().sunShadowDirLight : nullptr;
 	for (UINT i = 0; i < kCascadeCount; ++i) {
-		Cascade* copied = nullptr;
-		if (globals::game::isVR && settings.DetectOpenings && !windows.cascades[i].held) {
-			auto& receiver = windows.cascades[i];
-			receiver.written = false;
+		auto& cascade = windows.cascades[i];
+		auto* panes = windows.panes.empty() ? nullptr : &cascade;
+		if (globals::game::isVR) {
+			cascade.written = false;
 			if (!sun || i >= sun->shadowMapCount || i >= sun->GetVRRuntimeData().shadowmapDescriptors.size())
 				continue;
 			try {
-				receiver.written = PrepareVRReceiverCascade(receiver, sun->GetVRRuntimeData().shadowmapDescriptors[i]);
+				cascade.written = PrepareVRReceiverCascade(i, sun->GetVRRuntimeData().shadowmapDescriptors[i], panes);
 			} catch (const std::exception& e) {
 				logger::error("[Interior Sun] Could not prepare VR receiver cascade: {}", e.what());
 				windows.failed = true;
 				break;
 			}
-		} else if (sun && !settings.DetectOpenings && i < sun->shadowMapCount) {
-			auto& maps = sun->GetVRRuntimeData().shadowmapDescriptors;
-			if (i < maps.size() && maps[i].renderTarget == RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM)
-				copied = VRWorkingEntry(i, maps[i].vrRenderTarget[1]);
 		}
-		auto& cascade = copied ? *copied : windows.cascades[i];
+		auto* receiver = &cascade;
 		if (cascade.written) {
 			if (cascade.detectOpenings) {
 				try {
-					auto panes = windows.panes.empty() ? nullptr : cascade.srv.get();
-					auto& merged = panes ? windows.mergedEntry : cascade;
-					if (panes)
+					const bool inPlace = panes == &cascade;
+					auto& merged = inPlace ? windows.mergedEntry : cascade;
+					if (inPlace)
 						SizeCascade(merged, cascade.width, cascade.height);
 					auto& pipeline = windows.pipeline;
-					windows.detector.Draw(cascade.openings, panes, merged.rtv.get(), merged.srv.get(),
+					windows.detector.Draw(cascade.openings, panes ? panes->srv.get() : nullptr, merged.rtv.get(), merged.srv.get(),
 						pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get(), pipeline.samplers, preview, i);
-					if (panes) {
+					if (inPlace) {
 						std::swap(cascade.srv, merged.srv);
 						std::swap(cascade.rtv, merged.rtv);
 					}
@@ -1030,26 +1052,22 @@ void InteriorSun::PostShadowMaps()
 					logger::error("[Interior Sun] Could not combine physical openings: {}", e.what());
 					windows.detectionFailed = true;
 					cascade.detectOpenings = false;
-					if (windows.panes.empty())
+					if (!panes)
 						continue;
 					// Rasterize left the depth close to the detector, so close it with the authored panes alone.
 					Util::FullscreenPassScope scope(globals::d3d::context);
 					auto& pipeline = windows.pipeline;
-					windows.detector.CloseShadowDepth(cascade.openings, cascade.srv.get(), pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get());
+					windows.detector.CloseShadowDepth(cascade.openings, panes->srv.get(), pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get());
 				}
 			}
-			if (preview && !cascade.detectOpenings) {
-				if (copied) {
-					cascade.openings.target = RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM;
-					cascade.openings.slice = sun->GetVRRuntimeData().shadowmapDescriptors[i].shadowmapIndex;
-				}
-				preview->Draw(i, cascade.openings, cascade.srv.get(), windows.pipeline.fullscreenVS.get(), windows.pipeline.raster.get());
-			}
+			receiver = cascade.detectOpenings ? &cascade : panes;
+			if (preview && !cascade.detectOpenings)
+				preview->Draw(i, cascade.openings, receiver->srv.get(), windows.pipeline.fullscreenVS.get(), windows.pipeline.raster.get());
 			cascade.held = true;
 			cascade.drawCount = ShadowCascadeCacheFix::DrawCount(i);
 		}
 		if (cascade.held) {
-			entries[i] = cascade.srv.get();
+			entries[i] = receiver->srv.get();
 			++windows.boundReceiverCascades;
 		}
 	}
