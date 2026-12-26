@@ -146,7 +146,7 @@ void Example::DrawExtra() {
 
     def test_physical_snow_uses_native_scene_controls(self):
         entries = [e for e in self.entries if e["feature"] == "PhysicalSnow"]
-        self.assertEqual(len(entries), 23)
+        self.assertEqual(len(entries), 24)
         for entry in entries:
             self.assertIn(CONTROLLABLE_FLAG, entry["flags"])
             self.assertIn("Transitionable", entry["flags"])

@@ -5,5 +5,5 @@ struct ActorSurfaceRecord
 	uint4 Identity;
 	float4 Water;
 	float4 WorldUVSize;
-};  // generation, actor, occupied, actor slot; water height
+};  // generation, actor, occupied, actor slot; water height; world units per UV, faded snow amount
 #endif

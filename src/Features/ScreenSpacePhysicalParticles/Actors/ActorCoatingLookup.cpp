@@ -52,6 +52,7 @@ namespace ScreenSpacePhysicalParticles
 				pose.waterHeight = actor->GetWaterHeight();
 			pose.textureTransform = float4{ material->texCoordScale[0].x, material->texCoordScale[0].y, material->texCoordOffset[0].x, material->texCoordOffset[0].y };
 			pose.alpha = material->materialAlpha;
+			pose.bareSkin = feature == RE::BSShaderMaterial::Feature::kFaceGen || feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint;
 			if (data.alphaProperty && data.alphaProperty->GetAlphaTesting()) {
 				pose.alphaFunction = (data.alphaProperty->alphaFlags >> 10) & 7;
 				pose.alphaThreshold = data.alphaProperty->alphaThreshold / 255.0F;

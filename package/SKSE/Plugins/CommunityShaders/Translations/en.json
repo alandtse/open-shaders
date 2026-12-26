@@ -3927,6 +3927,8 @@
     "feature.physical_snow.simulation_speed": "Simulation speed",
     "feature.physical_snow.simulation_speed_help": "Speeds up wind-driven snowbank buildup and erosion wherever there is loose snow.",
     "feature.physical_snow.simulation_speed_tip": "1x is normal. Higher speeds move existing snow faster and can increase GPU load. Snowfall and game time stay the same.",
+    "feature.physical_snow.skin_meltwater_duration": "Skin: meltwater duration",
+    "feature.physical_snow.skin_meltwater_duration_tooltip": "Snow on bare skin melts within a second and leaves water drops that dry over this duration. The drops need Wetness Effects with Character Wet Drops. Zero fades snow on skin like on other surfaces.",
     "feature.physical_snow.snowbanks": "Wind-driven snowbanks",
     "feature.physical_snow.snowbanks_help": "Wind piles snow against obstacles and in sheltered spots, changing the snow depth.",
     "feature.physical_snow.snowbanks_tip": "Requires Wind and a raised snow blanket in Snow Deformation. Turning this off clears the wind-built banks.",
