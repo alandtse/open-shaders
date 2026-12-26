@@ -1125,6 +1125,13 @@ WetnessEffects::PerFrame WetnessEffects::GetCommonBufferData(RainAnalysis* rainA
 	data.settings.RippleLifetime = settings.RaindropInterval / settings.RippleLifetime;
 	UpdateCharacterRainData(data);
 
+	// Interiors have no LOD land to match, so nothing fades there.
+	data.LoadedArea = float4{ 0.0f, 0.0f, 1e9f, 0.0f };
+	if (const auto grid = Util::GetExteriorGrid()) {
+		const float halfWidth = grid->width * 0.5f;
+		data.LoadedArea = float4{ grid->originX + halfWidth, grid->originY + halfWidth, halfWidth, 0.0f } * Util::ExteriorCellSize;
+	}
+
 	return data;
 }
 

@@ -2496,7 +2496,7 @@ uint8_t SnowDeformation::ClassifyLandTexture(RE::TESLandTexture* a_texture) cons
 		return 7;
 	if (const auto found = settings.SurfaceFormOverrides.find(std::format("{:08X}", a_texture->GetFormID())); found != settings.SurfaceFormOverrides.end())
 		return static_cast<uint8_t>(std::min(found->second, 7u));
-	auto* textureSet = a_texture->textureSet ? Util::GetSeasonalSwap(a_texture->textureSet) : nullptr;
+	auto* textureSet = a_texture->textureSet ? Util::ResolveSeasonalSwap(a_texture->textureSet) : nullptr;
 	const auto* diffuse = textureSet ? textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse) : nullptr;
 	const auto path = Util::ToGameAssetPath(diffuse ? diffuse : "");
 	if (const auto found = settings.SurfaceTextureOverrides.find(path); found != settings.SurfaceTextureOverrides.end())
