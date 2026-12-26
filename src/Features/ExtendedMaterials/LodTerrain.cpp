@@ -351,15 +351,13 @@ RE::TESWorldSpace* LodTerrain::CurrentLandWorldSpace()
 
 namespace
 {
-	/// `texels` unloaded data texels. Zero weights: an unfilled slot blends nothing and keeps the LOD diffuse. Its
-	/// elevation is the no-heights sentinel: cell (0, 0) matches the zero key before its upload, and must not read as
-	/// ground at z 0.
+	/// Key of cell (-32768, -32768), which no worldspace has. Zero is the key of cell (0, 0).
+	constexpr uint32_t kUnloadedKey = 0x80008000u;
+
+	/// `texels` unloaded data texels. Nothing reads a slot's other values without its key.
 	std::vector<uint32_t> UnloadedTexels(size_t texels)
 	{
-		std::vector<uint32_t> out(texels * 4, 0u);
-		for (size_t i = 2; i < out.size(); i += 4)
-			out[i] = std::bit_cast<uint32_t>(-std::numeric_limits<float>::max());
-		return out;
+		return std::vector<uint32_t>(texels * 4, kUnloadedKey);
 	}
 }
 

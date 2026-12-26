@@ -660,7 +660,8 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 		return;
 
 	const auto* coordinates = cell->GetCoordinates();
-	const auto* worldSpace = cell->GetRuntimeData().worldSpace;
+	// LodTerrain adds unloaded cells under the worldspace that owns the land.
+	const auto* worldSpace = Util::GetLandDataWorldspace(cell->GetRuntimeData().worldSpace);
 	if (coordinates == nullptr || worldSpace == nullptr)
 		return;
 
@@ -720,8 +721,10 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 			quad.grid = std::move(entry.quad.grid);
 			quad.geometry = entry.quad.geometry;
 			quad.pbr = entry.quad.pbr;
-			// Healed from the previous data, so they must not be bound until Rebuild replaces them.
+			// Healed from the previous data, so they must not be bound until Rebuild replaces them,
+			// nor published by a Rebuild already running on another thread.
 			staleResources.push_back(std::move(quad.resources));
+			++quad.generation;
 			// Rebuild skips a quad that has no blend and gets none, so the end of this one is reported here.
 			if (std::exchange(quad.blendHash, 0) != 0) {
 				changedQuads.insert(entry.key);
