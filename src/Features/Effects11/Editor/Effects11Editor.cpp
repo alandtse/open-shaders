@@ -1624,16 +1624,48 @@ void Effects11Editor::ReloadShaders()
 	shaderReloadNeeded = false;
 }
 
+void Effects11Editor::SwitchPreset()
+{
+	auto& presetManager = PresetManager::GetSingleton();
+	presetManager.SetActiveLocation(requestedPresetRoot);
+	globals::features::effects11.settings.presetLocation = presetManager.ToRelativeKey(requestedPresetRoot);
+	presetManager.ReloadActive();
+	RefreshPresetPaths();
+	dirty = false;
+	shaderReloadNeeded = false;
+	// Last, because it also saves whichever preset is loaded
+	globals::state->Save();
+}
+
+void Effects11Editor::RequestPresetSwitch(const std::filesystem::path& a_root)
+{
+	requestedPresetRoot = a_root;
+	RequestAction(PendingAction::SwitchPreset);
+}
+
 void Effects11Editor::RequestAction(PendingAction a_action)
 {
-	if (HasUnsavedChanges()) {
+	if (HasUnsavedChanges())
 		pendingAction = a_action;
-		return;
-	}
-	if (a_action == PendingAction::Revert)
+	else
+		RunAction(a_action);
+}
+
+void Effects11Editor::RunAction(PendingAction a_action)
+{
+	switch (a_action) {
+	case PendingAction::Revert:
 		Revert();
-	else if (a_action == PendingAction::ReloadShaders)
+		break;
+	case PendingAction::ReloadShaders:
 		ReloadShaders();
+		break;
+	case PendingAction::SwitchPreset:
+		SwitchPreset();
+		break;
+	default:
+		break;
+	}
 }
 
 void Effects11Editor::DrawPendingActionPopup()
@@ -1646,10 +1678,19 @@ void Effects11Editor::DrawPendingActionPopup()
 	if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize))
 		return;
 
-	const bool reload = pendingAction == PendingAction::ReloadShaders;
-	const char* reloadBody = T(TKEY("unsaved_reload_body"), "Reloading shaders reads every value from disk again.\nWhat should happen to your unsaved changes?");
-	const char* revertBody = T(TKEY("unsaved_revert_body"), "Reverting discards all unsaved changes.");
-	ImGui::TextUnformatted(reload ? reloadBody : revertBody);
+	const char* body = T(TKEY("unsaved_revert_body"), "Reverting discards all unsaved changes.");
+	const char* saveLabel = nullptr;
+	const char* discardLabel = T(TKEY("discard_changes"), "Discard changes");
+	if (pendingAction == PendingAction::ReloadShaders) {
+		body = T(TKEY("unsaved_reload_body"), "Reloading shaders reads every value from disk again.\nWhat should happen to your unsaved changes?");
+		saveLabel = T(TKEY("save_and_reload"), "Save and reload");
+		discardLabel = T(TKEY("reload_without_saving"), "Reload without saving");
+	} else if (pendingAction == PendingAction::SwitchPreset) {
+		body = T(TKEY("unsaved_switch_body"), "Loading a preset reads every value from disk.\nWhat should happen to your unsaved changes?");
+		saveLabel = T(TKEY("save_and_load"), "Save and load");
+		discardLabel = T(TKEY("load_without_saving"), "Load without saving");
+	}
+	ImGui::TextUnformatted(body);
 	ImGui::Spacing();
 
 	auto finish = [this]() {
@@ -1657,19 +1698,16 @@ void Effects11Editor::DrawPendingActionPopup()
 		ImGui::CloseCurrentPopup();
 	};
 
-	if (reload) {
-		if (Util::SuccessButton(T(TKEY("save_and_reload"), "Save and reload"))) {
+	if (saveLabel) {
+		if (Util::SuccessButton(saveLabel)) {
 			if (Save())
-				ReloadShaders();
+				RunAction(pendingAction);
 			finish();
 		}
 		ImGui::SameLine();
 	}
-	if (Util::WarningButton(reload ? T(TKEY("reload_without_saving"), "Reload without saving") : T(TKEY("discard_changes"), "Discard changes"))) {
-		if (reload)
-			ReloadShaders();
-		else
-			Revert();
+	if (Util::WarningButton(discardLabel)) {
+		RunAction(pendingAction);
 		finish();
 	}
 	ImGui::SameLine();
