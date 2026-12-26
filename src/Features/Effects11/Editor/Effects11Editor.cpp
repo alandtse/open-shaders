@@ -1564,10 +1564,7 @@ bool Effects11Editor::Save()
 {
 	if (!EffectManager::GetSingleton().IsPresetLoaded())
 		return false;
-	if (!Overlays::Manager::GetSingleton().SavePreset())
-		return false;
-	dirty = false;
-	return true;
+	return Overlays::Manager::GetSingleton().SavePreset();
 }
 
 void Effects11Editor::RefreshPresetPaths()
@@ -1603,13 +1600,7 @@ void Effects11Editor::Revert()
 {
 	RefreshPresetPaths();
 	SettingManager::GetSingleton().Load();
-	// Load only overwrites keys present in the ini, so edits to omitted keys must be reset first
-	for (const auto& file : GetEffectFiles()) {
-		for (auto& uiVar : file.effect->uiVariables)
-			Effect::RestoreDefaultValue(uiVar);
-	}
 	EffectManager::GetSingleton().Load();
-	dirty = false;
 	shaderReloadNeeded = false;
 }
 
@@ -1620,8 +1611,6 @@ void Effects11Editor::ReloadShaders()
 	Util::SettingsPatches::Load();
 	SettingManager::GetSingleton().Load();
 	EffectManager::GetSingleton().Apply();
-	dirty = false;
-	shaderReloadNeeded = false;
 }
 
 void Effects11Editor::RequestAction(PendingAction a_action)

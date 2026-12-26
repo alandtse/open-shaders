@@ -193,11 +193,17 @@ void EffectManager::Apply()
 #endif
 
 	Overlays::Manager::GetSingleton().OnStoresLoaded();
+	Effects11Editor::GetSingleton().OnShadersReloaded();
 	LogPresetStatus();
 }
 
 void EffectManager::Load()
 {
+	// Loading only overwrites keys present in the ini, so edits to omitted keys must be reset first
+	for (auto* effect : AllEffects()) {
+		for (auto& uiVar : effect->uiVariables)
+			Effect::RestoreDefaultValue(uiVar);
+	}
 	Overlays::Manager::GetSingleton().LoadFiles();
 	for (auto* effect : AllEffects()) {
 		effect->Load();
