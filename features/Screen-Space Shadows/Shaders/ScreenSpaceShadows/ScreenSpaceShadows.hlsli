@@ -77,8 +77,10 @@ namespace ScreenSpaceShadows
 	float GetLocalContactShadow(float2 screenPosition, float viewZ, uint eyeIndex)
 	{
 		const uint2 size = GetLocalContactSize();
-		[branch] if (size.x > 0) return GetLocalContactShadow(screenPosition, viewZ, eyeIndex, size);
-		return 1.0;
+		float visibility = 1.0;
+		[branch] if (size.x > 0)
+			visibility = GetLocalContactShadow(screenPosition, viewZ, eyeIndex, size);
+		return visibility;
 	}
 
 	/** @brief Self-shadowing for the lights GetLocalContactShadow covers, whose trace has no result on faces turned away from them. Blocks the light a normal map would still catch there; the fade hides the facets of smooth-shaded meshes. */
