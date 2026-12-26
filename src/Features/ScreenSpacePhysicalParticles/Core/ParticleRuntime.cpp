@@ -1,5 +1,6 @@
 #include "ParticleRuntime.h"
 #include "Features/SnowTransport.h"
+#include "NewbornRequests.h"
 #include "Utils/ActorUtils.h"
 
 #include "Deferred.h"
@@ -3206,13 +3207,9 @@ namespace ScreenSpacePhysicalParticles::Core
 			                                       0U :
 			                                       static_cast<std::uint32_t>(
 													   frameCounter % constants.registeredFeatureCount);
-			for (std::uint32_t index = 0; index < initializerExecutionCount; ++index) {
-				const auto& initializer = initializerExecutionPlan[index];
-				// Run initializers even with zero GPU grants because native imports release resource leases there.
-				if ((requestedInitializers & (1U << initializer.id)) != 0 &&
-					initializer.initializer && initializer.initializer->IsReady())
-					emitterConstants.readyInitializerMask |= 1U << initializer.id;
-			}
+			// Run initializers even with zero GPU grants because native imports release resource leases there.
+			emitterConstants.readyInitializerMask = RouteNewbornRequests(
+				std::span<const InitializerExecutionSlot>(initializerExecutionPlan.data(), initializerExecutionCount), requestedInitializers);
 			routeEpoch += 1U;
 			if (routeEpoch == 0)
 				routeEpoch = 1U;
