@@ -1082,7 +1082,7 @@ void PresetsPageRenderer::RenderScreenshotLightbox()
 	if (lightboxSuppressClose && !ImGui::IsMouseDown(ImGuiMouseButton_Left))
 		lightboxSuppressClose = false;
 
-	if (ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+	if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
 		lightboxImageIndex = -1;
 	else if (!lightboxSuppressClose && !navigated && (imageClicked || backdropClicked))
 		lightboxImageIndex = -1;
