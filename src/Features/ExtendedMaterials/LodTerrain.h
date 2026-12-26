@@ -173,7 +173,7 @@ private:
 	void Post(Request request);
 	void Upload(PaletteJob& job);
 	void Upload(CellJob& job);
-	/** @brief Resets every data slot to unloaded: zero layer weights and the no-heights sentinel. */
+	/** @brief Resets every data slot to unloaded, so no cell matches its key. */
 	void ClearData();
 	/** @brief Resets cell (x, y)'s data slot to unloaded. */
 	void ClearSlot(int32_t x, int32_t y);

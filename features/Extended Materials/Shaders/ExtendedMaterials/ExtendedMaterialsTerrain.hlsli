@@ -6,6 +6,7 @@
 // A quad's landscape layers: the engine's six, and in a page bake also the two that LandscapeSeams borrows from
 // neighbouring quads (weights in LandBlendWeights2.zw). Both sides of a quad border then blend the same textures with
 // the same weights by the same heights.
+#define EM_TERRAIN_ENGINE_LAYERS 6
 #if defined(EM_VT_BAKE)
 #	define EM_TERRAIN_LAYERS 8
 #	define EM_TERRAIN_WEIGHTS2 float4
@@ -15,7 +16,7 @@
 static float2 terrainUvDdx = 0.0;
 static float2 terrainUvDdy = 0.0;
 #else
-#	define EM_TERRAIN_LAYERS 6
+#	define EM_TERRAIN_LAYERS EM_TERRAIN_ENGINE_LAYERS
 #	define EM_TERRAIN_WEIGHTS2 float2
 #	define EM_TERRAIN_WEIGHTS2_SWIZZLE xy
 #endif
@@ -162,8 +163,10 @@ void SharpenTerrainWeights(TerrainHeightBlend blend, float heights[EM_TERRAIN_LA
 	float hMax = heights[0];
 	[unroll] for (int i = 1; i < EM_TERRAIN_LAYERS; i++)
 	{
-		hMin = min(hMin, heights[i]);
-		hMax = max(hMax, heights[i]);
+		// An unused borrowed layer has no height, and live land, which has no such layers, must blend the same.
+		const float height = i < EM_TERRAIN_ENGINE_LAYERS || blend.baseWeights[i] > 0.0 ? heights[i] : heights[0];
+		hMin = min(hMin, height);
+		hMax = max(hMax, height);
 	}
 
 	[branch] if ((hMax - hMin) > 1e-3)

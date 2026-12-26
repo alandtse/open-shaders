@@ -532,7 +532,7 @@ private:
 	void UpdateField();
 	void GatherStamps();
 	void MeasureBlanket();
-	void GatherMaterialCoverage(const RE::NiPoint3& a_position, RE::FormID a_worldspace);
+	void GatherMaterialCoverage(const RE::NiPoint3& a_position, RE::FormID a_worldspace, RE::FormID a_landWorldspace);
 	void UploadMaterialCoverage(RE::FormID a_worldspace);
 	uint8_t CoverageMask(float a_lowX, float a_lowY, float a_highX, float a_highY) const;
 	bool GatherTerrainMayRespond(float a_lowX, float a_lowY, float a_highX, float a_highY) const;
