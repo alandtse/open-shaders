@@ -669,7 +669,7 @@ struct TonemapperInfo
 				{ f4{ 1.f, 0.f, 1000.f, 0.f } }, {} },
 
 			{ "PsychoV"sv, "PsychoVTonemap"sv,
-				T(TKEY("tonemapper.psychov.description"), "PsychoV 30 tonemapper by Carlos Lopez, from RenoDX."),
+				T(TKEY("tonemapper.psychov.description"), "PsychoV 35 tonemapper by Carlos Lopez, from RenoDX."),
 				0, 0, true, 0, 0,
 				[](CTP& params) {
 					exposureSlider(&params[0].x);
@@ -1113,7 +1113,7 @@ void ColorGrading::ResolveTonemapperFromSettings()
 		tonemapperType = static_cast<int>(it - tonemappers.begin());
 		if (it->name == "PsychoV"sv) {
 			auto& params = settings.tonemapParams;
-			// PsychoV 17 saves only carried exposure; PsychoV 30 divides by contrast.
+			// PsychoV 17 saves only carried exposure; PsychoV 35 divides by contrast.
 			if (params[0].w <= 0.f) {
 				const float exposure = params[0].x;
 				params = it->default_settings;
