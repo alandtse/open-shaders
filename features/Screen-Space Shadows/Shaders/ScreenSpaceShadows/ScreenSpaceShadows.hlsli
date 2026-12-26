@@ -58,26 +58,33 @@ namespace ScreenSpaceShadows
 		return weight > 1e-3 ? float2(sum / weight, weight) : 0.0;
 	}
 
+	/** @brief Bound local contact texture size, or zero when the pass is unavailable. */
+	uint2 GetLocalContactSize()
+	{
+		uint width, height;
+		LocalContactShadowTexture.GetDimensions(width, height);
+		return uint2(width, height);
+	}
+
+	/** @brief Sample the bound local contact texture within the active resolution. */
+	float GetLocalContactShadow(float2 screenPosition, float viewZ, uint eyeIndex, uint2 size)
+	{
+		const int2 used = int2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy + 1.0) >> 1;
+		return 1.0 - SampleLocalContact(LocalContactShadowTexture, screenPosition, viewZ, eyeIndex, min(used, int2(size))).x;
+	}
+
 	/** @brief Visibility for clustered local lights flagged ContactShadow; 1 while the pass is off. */
 	float GetLocalContactShadow(float2 screenPosition, float viewZ, uint eyeIndex)
 	{
-		uint width, height;
-		LocalContactShadowTexture.GetDimensions(width, height);
-		float visibility = 1.0;
-		[branch] if (width > 0)
-		{
-			const int2 used = int2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy + 1.0) >> 1;
-			visibility = 1.0 - SampleLocalContact(LocalContactShadowTexture, screenPosition, viewZ, eyeIndex, min(used, int2(width, height))).x;
-		}
-		return visibility;
+		const uint2 size = GetLocalContactSize();
+		[branch] if (size.x > 0) return GetLocalContactShadow(screenPosition, viewZ, eyeIndex, size);
+		return 1.0;
 	}
 
-	/** @brief Self-shadowing for the lights GetLocalContactShadow covers, whose trace has no result on faces turned away from them. Blocks the light a normal map would still catch there; the fade hides the facets of smooth-shaded meshes. 1 while the pass is off. */
+	/** @brief Self-shadowing for the lights GetLocalContactShadow covers, whose trace has no result on faces turned away from them. Blocks the light a normal map would still catch there; the fade hides the facets of smooth-shaded meshes. */
 	float GetLocalContactFaceShadow(float3 faceNormal, float3 lightDirection)
 	{
-		uint width, height;
-		LocalContactShadowTexture.GetDimensions(width, height);
-		return width > 0 ? saturate(1.0 + 3.0 * dot(faceNormal, lightDirection)) : 1.0;
+		return saturate(1.0 + 3.0 * dot(faceNormal, lightDirection));
 	}
 
 	float2 GetScreenSpaceShadows(float3 screenPosition, float2 uv, float noise)
