@@ -632,7 +632,9 @@ namespace
 		const bool auxiliary = target == RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM;
 		if (auxiliary && windows.panes.empty())
 			return false;
-		auto& cascade = copied ? *copied : working ? *working : auxiliary ? windows.volumetricCasterEntry : windows.cascades[index];
+		auto& cascade = copied ? *copied : working ? *working :
+		                               auxiliary   ? windows.volumetricCasterEntry :
+		                                             windows.cascades[index];
 		const auto& settings = globals::features::interiorSun.settings;
 		if (copied) {
 			if (!cascade.written || cascade.width != desc.Width || cascade.height != desc.Height)
