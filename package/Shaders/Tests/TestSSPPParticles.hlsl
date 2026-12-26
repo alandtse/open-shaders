@@ -3,6 +3,7 @@
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/ParticleForces.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/ParticleSpawnShape.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/RestingGeometry.hlsli"
+#include "/Shaders/ScreenSpacePhysicalParticles/Flames/FlameCardMath.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/HeightFieldCollision.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/NativeParticles/NativeParticleBillboard.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/RadialCubeFaces.hlsli"
@@ -315,4 +316,34 @@ SSPPBurstRequest MakeSpawnRequest(uint shape)
 		}
 		ASSERT(IsTrue, abs(1.0f - exp(-optical) - opacities[index]) < 0.001f);
 	}
+}
+
+/// @tags sspp, flames
+/// A flame's picture stands upright on its card, and the game's rotation turns it clockwise.
+[numthreads(1, 1, 1)] void TestFlamePictureStandsUpright() {
+	const float2 topLeft = float2(-1.0f, 1.0f);
+	const float4 frame = float4(0.25f, 0.25f, 0.5f, 0.5f);
+	ASSERT(IsTrue, all(abs(FlameCards::PictureUV(topLeft, frame) - float2(0.25f, 0.5f)) < 1e-6f));
+	ASSERT(IsTrue, all(abs(FlameCards::PictureUV(-topLeft, frame) - float2(0.5f, 1.0f)) < 1e-6f));
+	const float2 quarterTurn = float2(0.0f, 1.0f);
+	ASSERT(IsTrue, all(abs(FlameCards::TurnCorner(float2(0.0f, 1.0f), quarterTurn) - float2(1.0f, 0.0f)) < 1e-6f));
+}
+
+	/// @tags sspp, flames
+	/// The cards of a flame together cover as much as one sprite facing the viewer, from every direction.
+	[numthreads(1, 1, 1)] void TestFlameCardsKeepTheirLightFromEverySide()
+{
+	const float3 views[4] = { float3(1.0f, 0.0f, 0.0f), float3(0.0f, 0.0f, -1.0f), float3(0.6f, -0.8f, 0.0f), float3(-0.48f, 0.6f, 0.64f) };
+	for (uint index = 0; index < 4; ++index)
+		ASSERT(IsTrue, abs(dot(FlameCards::CardShares(views[index]), abs(views[index])) - 1.0f) < 1e-4f);
+	ASSERT(IsTrue, abs(FlameCards::CardShares(views[0]).x - 1.0f) < 1e-4f);
+	ASSERT(AreEqual, FlameCards::CardShares(views[0]).z, 0.0f);
+}
+
+/// @tags sspp, flames
+/// Cards that share a flame let through as much of the scene as its sprite did.
+[numthreads(1, 1, 1)] void TestFlameCardOpacityAddsUp() {
+	const float through = (1.0f - FlameCards::CardOpacity(0.6f, 0.3f)) * (1.0f - FlameCards::CardOpacity(0.6f, 0.7f));
+	ASSERT(IsTrue, abs(through - 0.4f) < 1e-4f);
+	ASSERT(AreEqual, FlameCards::CardOpacity(0.0f, 0.5f), 0.0f);
 }
