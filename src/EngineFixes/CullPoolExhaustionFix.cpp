@@ -15,6 +15,8 @@ namespace
 	struct BaseVtable;
 	struct ParabolicVtable;
 
+	constexpr std::int32_t kNoAlphaGroup = -1;
+
 	std::atomic<bool> s_loggedDrop{ false };
 
 	bool NearExhaustion(const RE::BSCullingProcess* a_this)
@@ -35,10 +37,12 @@ void CullPoolExhaustionFix::Install()
 template <class Vtable>
 void CullPoolExhaustionFix::AppendVirtualGuard<Vtable>::thunk(RE::BSCullingProcess* a_this, RE::BSGeometry& a_visible, std::int32_t a_alphaGroupIndex)
 {
-	if (NearExhaustion(a_this)) {
+	const bool usesPool = a_alphaGroupIndex != kNoAlphaGroup || a_this->isGroupingAlphas;
+	if (usesPool && NearExhaustion(a_this)) {
 		dropCount.fetch_add(1, std::memory_order_relaxed);
 		if (!s_loggedDrop.exchange(true, std::memory_order_relaxed))
-			logger::warn("[EngineFixes] Culling pool near exhaustion; dropping appends");
+			logger::warn("[EngineFixes] Culling pool near exhaustion; extra ordered geometry renders unsorted");
+		a_this->AppendNonAccum(a_visible, a_this->alphaGroupStopIndex);
 		return;
 	}
 	func(a_this, a_visible, a_alphaGroupIndex);

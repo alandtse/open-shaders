@@ -379,7 +379,7 @@ maintained config entry for each such shader.
 **Second known gap, confirmed 2026-08-19:** even within the `ShaderClass`
 system, a handful of shaders only compile when live scene/weather state
 happens to need them, not just when their feature is loaded -- e.g.
-`ISVolumetricLightingBlurHCS`/`BlurVCS`/`GenerateCS`/`RaymarchCS` (require a
+`ISVolumetricLightingBlurHCS`/`BlurVCS`/`AccumulateCS`/`RaymarchCS` (require a
 real exterior/lit-interior scene with Dynamic Resolution active) and VR's
 `ISFullScreenVR` (a native engine full-screen image-space effect, not yet
 root-caused which runtime state gates it) never fired during a static

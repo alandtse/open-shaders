@@ -1246,9 +1246,11 @@ STANDALONE_WARNINGS = {
     ("PostProcessing/PhysicalGlare/fft.cs.hlsl", "CS_FFT"): "X3078",
     ("PostProcessing/PhysicalGlare/psf.cs.hlsl", "CS_ChromaticBlur"): "X4122",
     ("ScreenSpaceShadows/LocalContactCS.hlsl", "main"): "X3557",
+    ("ViewAtmosphere/LightScattering.cs.hlsl", "main"): "X3571",
 }
 COLOR_GRADING_POW_WARNINGS = {
-    "ACESTonemap", "FrostbiteTonemap", "LottesFilmic", "MelonTonemap", "OpenDRTTransform", "UchimuraFilmic",
+    "ACESTonemap", "FrostbiteTonemap", "LottesFilmic", "MelonTonemap", "OpenDRTTransform", "PsychoVTonemap",
+    "UchimuraFilmic",
 }
 
 
@@ -1259,6 +1261,8 @@ def known_early_return_warning(source: str, diagnostic: str) -> bool:
                 ("Common.hlsli(" in diagnostic and diagnostic.endswith("(BlanketSampleAt)")))
     if source.startswith("ScreenSpacePhysicalParticles/Fields/WindField"):
         return "WindFieldCascade.hlsli(" in diagnostic and diagnostic.endswith(("(LoadCascadeVelocity)", "(LoadCascadeSolid)"))
+    if source == "ViewAtmosphere/LightScattering.cs.hlsl":
+        return "LightScattering.cs.hlsl(" in diagnostic and diagnostic.endswith(("(IsCellHidden)", "(GetUpdateInterval)"))
     return False
 
 
