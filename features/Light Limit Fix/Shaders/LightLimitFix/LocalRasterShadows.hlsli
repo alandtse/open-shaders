@@ -149,20 +149,26 @@ float GetSpotlightShadow(ShadowLightData shadowLightData, uint shadowIndex, floa
 	const bool useAtlas = shadowLightData.AtlasRect.x > 0.0;
 	float2 clampLo, clampHi;
 	GetShadowTapClamp(useAtlas, shadowLightData.AtlasRect, tileScale, clampLo, clampHi);
-	[branch] if (sampleCount <= 1) return SampleShadowTapBilinear(shadowIndex, positionLS.xy, positionLS.z, useAtlas, shadowLightData.AtlasRect, tileScale, clampLo, clampHi);
 	float shadow = 0.0;
-
-	// Dynamic loop instead of unrolling this branchy tap body 8x: measured
-	// ~3x faster GPU cost AND ~29% faster fxc /O3 compile time versus the
-	// unrolled version (Tracy zone comparison, 26k+ samples each side).
-	[loop] for (int i = 0; i < 8; i++)
+	[branch] if (sampleCount <= 1)
 	{
-		float2 sampleOffset = mul(Random::SpiralSampleOffsets8[i], rotationMatrix);
-		float2 uv = positionLS.xy + sampleOffset * PCFRadius2D;
-		shadow += SampleShadowTap(shadowIndex, uv, positionLS.z, useAtlas, shadowLightData.AtlasRect, tileScale, clampLo, clampHi);
+		shadow = SampleShadowTapBilinear(shadowIndex, positionLS.xy, positionLS.z, useAtlas, shadowLightData.AtlasRect, tileScale, clampLo, clampHi);
+	}
+	else
+	{
+		// Dynamic loop instead of unrolling this branchy tap body 8x: measured
+		// ~3x faster GPU cost AND ~29% faster fxc /O3 compile time versus the
+		// unrolled version (Tracy zone comparison, 26k+ samples each side).
+		[loop] for (int i = 0; i < 8; i++)
+		{
+			float2 sampleOffset = mul(Random::SpiralSampleOffsets8[i], rotationMatrix);
+			float2 uv = positionLS.xy + sampleOffset * PCFRadius2D;
+			shadow += SampleShadowTap(shadowIndex, uv, positionLS.z, useAtlas, shadowLightData.AtlasRect, tileScale, clampLo, clampHi);
+		}
+		shadow /= 8.0;
 	}
 
-	return shadow / 8.0;
+	return shadow;
 }
 
 /// Radius, in paraboloid units, of the rim a PCF tap is held inside: the tile guard, in texels of the
@@ -231,12 +237,19 @@ float SampleParaboloidShadow(uint shadowIndex, float2 sampleUV, float depth, flo
 	GetShadowTapClamp(useAtlas, atlasRect, tileScale, clampLo, clampHi);
 	const bool lowerHalf = isDualParaboloid && sampleUV.y >= 0.5;
 	const float rimRadius = GetParaboloidRimRadius(useAtlas, atlasRect, tileScale, isDualParaboloid);
-	[branch] if (sampleCount <= 1) return SampleShadowTapBilinear(shadowIndex, ClampToParaboloid(sampleUV, lowerHalf, isDualParaboloid, rimRadius), depth, useAtlas, atlasRect, tileScale, clampLo, clampHi);
 	float shadow;
-	[branch] if (useAtlas)
-		shadow = SampleParaboloidShadowTaps(shadowIndex, sampleUV, depth, rotationMatrix, isDualParaboloid, tileScale, atlasRect, pcfRadius, clampLo, clampHi, lowerHalf, rimRadius, true);
-	else shadow = SampleParaboloidShadowTaps(shadowIndex, sampleUV, depth, rotationMatrix, isDualParaboloid, tileScale, atlasRect, pcfRadius, clampLo, clampHi, lowerHalf, rimRadius, false);
-	return shadow / 8.0;
+	[branch] if (sampleCount <= 1)
+	{
+		shadow = SampleShadowTapBilinear(shadowIndex, ClampToParaboloid(sampleUV, lowerHalf, isDualParaboloid, rimRadius), depth, useAtlas, atlasRect, tileScale, clampLo, clampHi);
+	}
+	else
+	{
+		[branch] if (useAtlas)
+			shadow = SampleParaboloidShadowTaps(shadowIndex, sampleUV, depth, rotationMatrix, isDualParaboloid, tileScale, atlasRect, pcfRadius, clampLo, clampHi, lowerHalf, rimRadius, true);
+		else shadow = SampleParaboloidShadowTaps(shadowIndex, sampleUV, depth, rotationMatrix, isDualParaboloid, tileScale, atlasRect, pcfRadius, clampLo, clampHi, lowerHalf, rimRadius, false);
+		shadow /= 8.0;
+	}
+	return shadow;
 }
 
 // In full-slice paraboloid UV like PCFRadius2D: TileUV / AtlasUV scale it into the tile, so it spans the same angle on every tile class.
