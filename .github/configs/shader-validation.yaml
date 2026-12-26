@@ -12947,12 +12947,48 @@ shaders:
                     defines:
                         - DO_ALPHA_TEST
                         - TRUE_PBR
+                  - entry: Grass:Pixel:20006
+                    defines:
+                        - GRASS_SIMPLE_SHADING
+                  - entry: Grass:Pixel:20009
+                    defines:
+                        - GRASS_SIMPLE_SHADING
+                        - TRUE_PBR
+                  - entry: Grass:Pixel:30006
+                    defines:
+                        - DO_ALPHA_TEST
+                        - GRASS_SIMPLE_SHADING
+                  - entry: Grass:Pixel:30009
+                    defines:
+                        - DO_ALPHA_TEST
+                        - GRASS_SIMPLE_SHADING
+                        - TRUE_PBR
                   - entry: Grass:Pixel:6
                     defines: *id001
                   - entry: Grass:Pixel:7
                     defines: *id012
+                  - entry: Grass:Pixel:80009
+                    defines:
+                        - GRASS_PBR_NO_DISPLACEMENT
+                        - TRUE_PBR
                   - entry: Grass:Pixel:9
                     defines:
+                        - TRUE_PBR
+                  - entry: Grass:Pixel:90009
+                    defines:
+                        - DO_ALPHA_TEST
+                        - GRASS_PBR_NO_DISPLACEMENT
+                        - TRUE_PBR
+                  - entry: Grass:Pixel:C0009
+                    defines:
+                        - GRASS_PBR_NO_DISPLACEMENT
+                        - GRASS_PBR_NO_FUZZ
+                        - TRUE_PBR
+                  - entry: Grass:Pixel:D0009
+                    defines:
+                        - DO_ALPHA_TEST
+                        - GRASS_PBR_NO_DISPLACEMENT
+                        - GRASS_PBR_NO_FUZZ
                         - TRUE_PBR
           VSHADER:
               common_defines:

@@ -512,16 +512,14 @@ namespace
 		{
 			const Util::DisableGuard unavailable(priority >= count);
 			ImGui::SetCursorScreenPos(origin);
-			if (ImGui::ArrowButton("##Raise", ImGuiDir_Up))
+			if (Util::IconButton("##Raise", Icons::TI(ICON_TI_CHEVRON_UP), T("menu.presets.raise_priority", "Increase Base Settings priority")))
 				raise = true;
-			Util::AddTooltip(T("menu.presets.raise_priority", "Increase Base Settings priority"));
 		}
 		{
 			const Util::DisableGuard unavailable(priority <= 1);
-			ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + height - ImGui::GetFrameHeight()));
-			if (ImGui::ArrowButton("##Lower", ImGuiDir_Down))
+			ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + height - Util::IconButtonSize()));
+			if (Util::IconButton("##Lower", Icons::TI(ICON_TI_CHEVRON_DOWN), T("menu.presets.lower_priority", "Decrease Base Settings priority")))
 				raise = false;
-			Util::AddTooltip(T("menu.presets.lower_priority", "Decrease Base Settings priority"));
 		}
 		return raise;
 	}
@@ -656,7 +654,7 @@ void PresetsPageRenderer::RenderList()
 	const float rowGap = ImGui::GetStyle().ItemSpacing.y;
 	const float rowInset = ThemeManager::Constants::PRESET_ROW_INSET * scale;
 	const float statusGap = ThemeManager::Constants::PRESET_ROW_STATUS_GAP * scale;
-	const float buttonSize = ImGui::GetFrameHeight();
+	const float buttonSize = Util::IconButtonSize();
 	const float controlsWidth = buttonSize + rowInset;
 	const float controlsHeight = buttonSize * 2.0f + ImGui::GetStyle().ItemInnerSpacing.y;
 	const float rowWidth = ImGui::GetContentRegionAvail().x;

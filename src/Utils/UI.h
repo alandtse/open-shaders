@@ -1520,10 +1520,13 @@ namespace Util
 				}
 			}
 
-			// Render static footer rows (not sorted)
+			// Render static footer rows (not sorted), tinted like the header so they read as one summary block
+			const ImVec4 headerBg = ImGui::GetStyleColorVec4(ImGuiCol_TableHeaderBg);
+			const ImU32 footerBg = ImGui::GetColorU32(ImVec4(headerBg.x, headerBg.y, headerBg.z, headerBg.w * 0.6f));
 			for (size_t rowIdx = 0; rowIdx < footerRows.size(); ++rowIdx) {
 				const auto& row = footerRows[rowIdx];
 				ImGui::TableNextRow();
+				ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, footerBg);
 				for (size_t col = 0; col < headers.size(); ++col) {
 					ImGui::TableSetColumnIndex(static_cast<int>(col));
 					if (cellRender) {

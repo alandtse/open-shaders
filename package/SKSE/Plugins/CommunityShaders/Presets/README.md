@@ -65,6 +65,10 @@ Presets/MyModpack/
 - Open Shaders also reads existing `CommunityShaders/Overrides/` files; new preset packs use `Baseline/`.
 - Author one from **Feature Overrides > Export Settings**, or **Export to Preset** on a feature's right-side action rail. Choose the pack name and settings to write to `Presets/<Pack Name>/Baseline/<Feature>.json` with a starter manifest. Full scene presets export from the standalone Scene Manager page.
 
+## Automatic presets
+
+With **Automatically Apply Presets at Startup** on, a newly installed pack is applied at startup unless a feature in its `requiredFeatures` is not installed or its `csVersion` is a major version ahead. Newer scene packs win over older ones; a pack left off because of that conflict is named in a toast. Base Settings packs all apply, in their priority order. A pack duplicated in game stays off until the user applies it, and so does an exported one whose conflict prompt was declined.
+
 ## Discovery
 
 Packs are found under both the Data (VFS) path and the Community Shaders mod's own folder, so packs from other MO2 mods and packs created mid-session both show up. Folders starting with `_` or `.` are ignored.

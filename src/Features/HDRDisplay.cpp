@@ -261,6 +261,22 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	// While a menu pauses the game, post-processing renders once into kMENUBG and this copies it to kFRAMEBUFFER
+	// every frame. ApplyHDR composites over hdrTexture, so the copy has to land there.
+	struct HDR_MenuBackground_Draw
+	{
+		static void thunk()
+		{
+			auto& hdr = globals::features::hdrDisplay;
+			hdr.RedirectFramebuffer();
+			globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
+			func();
+			hdr.RestoreFramebuffer();
+			globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	// Bink draws outside both redirects, so route its frame into the UI buffer before HDR compositing.
 	struct HDR_Movie_Draw
 	{
@@ -715,6 +731,9 @@ void HDRDisplay::PostPostLoad()
 		stl::write_thunk_call<HDR_Main_PostProcessing>(REL::RelocationID(100430, 107148).address() + REL::Relocate(0x1F0, 0x1E7, 0x206));
 	}
 
+	// Not in the VR address library.
+	if (!globals::game::isVR)
+		stl::detour_thunk<HDR_MenuBackground_Draw>(REL::RelocationID(100412, 107130));
 	stl::detour_thunk<HDR_Movie_Draw>(REL::RelocationID(87907, 90279));
 }
 
@@ -1528,6 +1547,7 @@ void HDRDisplay::UpgradeLDRRenderTargets()
 	auto device = globals::d3d::device;
 
 	static const RE::RENDER_TARGETS::RENDER_TARGET ldrTargets[] = {
+		RE::RENDER_TARGETS::kMENUBG,
 		RE::RENDER_TARGETS::kLDR_DOWNSAMPLE0,
 		RE::RENDER_TARGETS::kLDR_BLURSWAP,
 		RE::RENDER_TARGETS::kBLURFULL_BUFFER,
