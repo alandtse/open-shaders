@@ -853,6 +853,34 @@ TEST_CASE("Automatic scene presets resolve current conflicts in stable order", "
 	REQUIRE(Conflicts({ { "exclusive/e11", true } }, { { "exclusive/e11", true } }));
 }
 
+TEST_CASE("Auto Apply leaves incompatible presets to the user", "[presets]")
+{
+	using namespace PresetActivation;
+	const Candidate newer{ "Newer", { { "weather/day", 1 } }, false };
+	const Candidate usable{ "Usable", { { "weather/day", 2 } } };
+	const std::array priority{ newer.id, usable.id };
+
+	const auto selection = Select({ newer, usable }, {}, {}, true, priority);
+	CHECK(selection.enabled == std::vector{ usable.id });
+	CHECK(selection.blocked.empty());
+
+	const std::array chosen{ newer.id };
+	CHECK(Select({ newer, usable }, chosen, {}, true, priority).enabled == std::vector{ newer.id });
+	CHECK(Select({ newer, usable }, chosen, {}, false).enabled == std::vector{ newer.id });
+}
+
+TEST_CASE("Startup reports each preset conflict once", "[presets]")
+{
+	using namespace PresetActivation;
+	const std::vector<Candidate> candidates{ { "New", { { "weather/day", 1 } } }, { "Old", { { "weather/day", 2 } } } };
+	const std::vector<std::string> priority{ "New", "Old" };
+	const std::vector<std::string> old{ "Old" };
+	const auto replaced = Select(candidates, old, {}, true, priority);
+	CHECK(FindNewlyBlocked(replaced, old, old) == old);
+	CHECK(FindNewlyBlocked(Select(candidates, replaced.enabled, {}, true, priority), replaced.enabled, priority).empty());
+	CHECK(FindNewlyBlocked(Select(candidates, {}, {}, true, priority), {}, {}) == old);
+}
+
 TEST_CASE("Auto Apply prioritizes Post Processing and E11 only among new scenes", "[presets]")
 {
 	using namespace PresetActivation;
@@ -1620,6 +1648,49 @@ TEST_CASE("Primary preset files shadow complete fallback documents before parsin
 	REQUIRE(PresetState::FindFirstExistingPayload(roots, "missing.json").empty());
 	REQUIRE(PresetState::FindFirstExistingPayload(roots, "../outside.json").empty());
 	REQUIRE(PresetState::FindFirstExistingPayload(roots, roots[0] / relative).empty());
+}
+
+TEST_CASE("Rescans only read preset files that changed", "[presets]")
+{
+	const auto path = std::filesystem::temp_directory_path() /
+	                  std::format("preset_cache_{}_{}.json", ::GetCurrentProcessId(), std::chrono::steady_clock::now().time_since_epoch().count());
+	struct RemoveFile
+	{
+		std::filesystem::path path;
+		~RemoveFile()
+		{
+			std::error_code error;
+			std::filesystem::remove(path, error);
+		}
+	} cleanup{ path };
+	const auto write = [&](std::string_view data, std::chrono::seconds age) {
+		std::ofstream(path, std::ios::binary | std::ios::trunc) << data;
+		std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now() - age);
+	};
+	int reads = 0;
+	const auto read = [&](const std::filesystem::path& file) -> std::optional<nlohmann::json> {
+		++reads;
+		std::ifstream input(file);
+		auto document = nlohmann::json::parse(input, nullptr, false);
+		return document.is_discarded() ? std::nullopt : std::optional(std::move(document));
+	};
+	PresetState::DocumentCache cache;
+	CHECK_FALSE(cache.Read(path, read));
+
+	reads = 0;
+	write(R"({"Value":1})", std::chrono::seconds(30));
+	CHECK(cache.Read(path, read) == nlohmann::json{ { "Value", 1 } });
+	CHECK(cache.Read(path, read) == nlohmann::json{ { "Value", 1 } });
+	CHECK(reads == 1);
+
+	write(R"({"Value":2})", std::chrono::seconds(20));
+	CHECK(cache.Read(path, read) == nlohmann::json{ { "Value", 2 } });
+	CHECK(reads == 2);
+
+	write("{invalid", std::chrono::seconds(10));
+	CHECK_FALSE(cache.Read(path, read));
+	CHECK_FALSE(cache.Read(path, read));
+	CHECK(reads == 4);
 }
 
 TEST_CASE("Malformed preset state cannot escape the preset root", "[presets]")

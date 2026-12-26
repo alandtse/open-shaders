@@ -874,13 +874,13 @@ namespace ShadowCasterManager
 		/// cell-grid-shift invalidation fires only on zone transitions or also on ordinary movement.
 		uint64_t cellResetsTotal = 0;
 
-		/// Cumulative caster appends dropped for free-pool exhaustion (see
-		/// s_cullPoolDropTotal) -- climbing during flicker signals a starved
-		/// accumulate the geomList.empty() guard alone can't see.
+		/// Cumulative ordered appends drawn unsorted for free-pool exhaustion (see
+		/// s_cullPoolDropTotal).
 		uint64_t cullPoolDropsTotal = 0;
 
-		/// Same blind-spot signal as cullPoolDropsTotal, for the angular-size
-		/// contribution cull instead of pool exhaustion (see s_casterCullTotal).
+		/// Cumulative casters dropped by the angular-size contribution cull (see
+		/// s_casterCullTotal) -- climbing during flicker signals a starved
+		/// accumulate the geomList.empty() guard alone can't see.
 		uint64_t casterCullDropsTotal = 0;
 
 		/// Front-hemisphere reassignments (s_hemisphereReassignTotal).

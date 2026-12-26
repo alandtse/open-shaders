@@ -11,6 +11,7 @@
 #include "Feature.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
+#include "Menu/ThemeManager.h"
 #include "PostProcessingMode.h"
 #include "Presets/PresetCompatibility.h"
 #include "Presets/PresetContent.h"
@@ -21,6 +22,7 @@
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
+#include "Utils/Notifications.h"
 #include "Utils/UI.h"
 
 #include <DirectXTex.h>
@@ -54,6 +56,22 @@ namespace
 	constexpr const char* kPipelineRevisionKey = "pipelineRevision";
 	using PresetActivation::IsDefaultPackId;
 	using PresetActivation::kPipelineKey;
+
+	/** @brief Whether every feature runs on this game version and has its .ini on disk. Features are not loaded yet when packs are picked at boot. */
+	bool AreFeaturesInstalled(const std::vector<std::string>& shortNames)
+	{
+		return std::ranges::all_of(shortNames, [](const std::string& shortName) {
+			std::error_code ec;
+			return std::ranges::contains(Feature::GetFeatureList(), shortName, &Feature::GetShortName) &&
+			       std::filesystem::exists(Util::PathHelpers::GetFeatureIniPath(shortName), ec);
+		});
+	}
+
+	/** @brief Whether startup may enable a pack the user has not applied. */
+	bool CanApplyAutomatically(const UnifiedPresetCatalog::PackInfo& pack)
+	{
+		return pack.compat.versionGap != PresetCompatibility::VersionGap::Major && AreFeaturesInstalled(pack.requiredFeatures);
+	}
 
 	/** @brief The Effects 11 preset id a pack switches to, read off the form of its id. */
 
@@ -776,11 +794,16 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 		if (IsDefaultPackId(pack.id))
 			PresetActivation::MarkDefaultAlternative(footprint, pack.id);
 		sceneFootprints[pack.id] = footprint;
-		candidates.push_back({ pack.id, std::move(footprint) });
+		candidates.push_back({ pack.id, std::move(footprint), !automatic || CanApplyAutomatically(pack) });
 	}
 	const auto disabled = PresetState::ReadIds(preservedState, "disabledScenePackIds");
+	const auto previousOrder = PresetState::ReadIds(preservedState, PresetState::kScenePackOrderKey);
 	const auto preferred = PresetActivation::UpdateScenePackOrder(preservedState, sceneFootprints, enabledScenePackIds, automatic);
 	const auto selection = PresetActivation::Select(std::move(candidates), enabledScenePackIds, disabled, automatic, preferred, returning);
+	if (automatic)
+		for (const auto& id : PresetActivation::FindNewlyBlocked(selection, enabledScenePackIds, previousOrder))
+			if (!std::ranges::contains(startupConflictIds, id))
+				startupConflictIds.push_back(id);
 	for (const auto& id : enabledScenePackIds)
 		if (std::ranges::find(selection.enabled, id) == selection.enabled.end())
 			std::erase(baselinePackIds, id);
@@ -887,7 +910,7 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 	PresetActivation::ReconcileUnavailableChoices(unavailable, "enabledScenePackIds", enabledScenePackIds, isMissing, startup);
 	std::vector<std::string> automaticBaselines;
 	for (const auto& id : discoveredBaselines)
-		if (const auto* pack = FindPack(id); pack && pack->valid && (IsBaselineEnabled(id) || (!IsDefaultPackId(id) && pack->IsBaseline() && !pack->IsCS() && !pack->IsE11())))
+		if (const auto* pack = FindPack(id); pack && pack->valid && (IsBaselineEnabled(id) || (!IsDefaultPackId(id) && pack->IsBaseline() && !pack->IsCS() && !pack->IsE11() && CanApplyAutomatically(*pack))))
 			automaticBaselines.push_back(id);
 	const auto previousOrder = std::move(baselinePackOrder);
 	baselinePackOrder = PresetState::RetainBaselineOrder(previousOrder, baselinePackIds, discoveredBaselines);
@@ -1247,10 +1270,35 @@ bool UnifiedPresetCatalog::DisablePack(const std::string& id)
 	if (!pack || (!pack->valid && pack->rootPath.empty()))
 		return false;
 	return ApplyChange([&] {
-		PresetState::SetDisabled(preservedState, "disabledScenePackIds", id, true);
-		PresetState::SetDisabled(preservedState, "disabledBaselinePackIds", id, true);
+		MarkDisabled(id);
 		return DeactivatePack(id);
 	});
+}
+
+void UnifiedPresetCatalog::MarkDisabled(const std::string& id)
+{
+	PresetState::SetDisabled(preservedState, "disabledScenePackIds", id, true);
+	PresetState::SetDisabled(preservedState, "disabledBaselinePackIds", id, true);
+}
+
+void UnifiedPresetCatalog::RequireManualApply(const std::string& id)
+{
+	MarkDisabled(id);
+	SaveActiveState();
+}
+
+void UnifiedPresetCatalog::ShowStartupConflicts() const
+{
+	std::string names;
+	for (const auto& id : startupConflictIds)
+		if (const auto* pack = FindPack(id); pack && !IsScenePackEnabled(id))
+			names += (names.empty() ? "" : ", ") + (pack->name.empty() ? id : pack->name);
+	if (names.empty())
+		return;
+	const auto message = I18n::GetSingleton()->Format("menu.presets.startup_conflict", { { "packs", names } },
+		"Presets not applied because they conflict with another preset: {packs}. Apply the one you want on the Presets page.");
+	logger::warn("[Presets] {}", message);
+	Util::Notifications::Show(message, Util::Colors::GetWarning(), ThemeManager::Constants::BASELINE_CONFLICT_TOAST_SECONDS);
 }
 
 bool UnifiedPresetCatalog::DeactivatePack(const std::string& id)
@@ -1781,6 +1829,7 @@ std::string UnifiedPresetCatalog::DuplicatePack(const std::string& id, const std
 		logger::error("[Presets] Failed to duplicate '{}' as '{}': {}", id, newId, e.what());
 		return {};
 	}
+	RequireManualApply(newId);
 	logger::info("[Presets] Duplicated '{}' as '{}'", id, newId);
 	return newId;
 }
