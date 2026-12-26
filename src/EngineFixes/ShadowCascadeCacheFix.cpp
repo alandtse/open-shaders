@@ -4,7 +4,6 @@
 #include "Globals.h"
 #include "State.h"
 #include "Utils/D3D.h"
-#include "Utils/Game.h"
 
 std::array<ShadowCascadeCacheFix::CascadeState, ShadowCascadeCacheFix::kMaxCascades> ShadowCascadeCacheFix::cascades;
 
@@ -134,7 +133,8 @@ void ShadowCascadeCacheFix::PlaceCascade(RE::BSShadowLight::ShadowmapDescriptor&
 
 void ShadowCascadeCacheFix::RejectAllCasters(RE::BSShadowLight::ShadowmapDescriptor& desc, float sign)
 {
-	// Two opposed planes leave an empty volume, so the cull rejects the scene root and visits nothing.
+	// Two opposed planes leave an empty volume. Objects flagged kAlwaysDraw skip the plane test, so
+	// ShadowCasterFlagFix also withholds the passes of a reused cascade.
 	auto& planes = CullPlanes(desc);
 	using P = RE::NiFrustumPlanes::Planes;
 	const RE::NiPoint3 axis{ 0.0f, 0.0f, 1.0f };
@@ -174,9 +174,6 @@ void ShadowCascadeCacheFix::OnCamerasUpdated(RE::BSShadowDirectionalLight* light
 	const auto& sun = light->GetShadowDirectionalLightRuntimeData();
 	const uint32_t count = std::min<uint32_t>(descriptors.size(), kMaxCascades);
 	cascadeCount = count;
-	// Interior Sun rewrites its window entries only while a cascade is drawn, so interiors redraw every cascade.
-	const bool interior = Util::IsInterior();
-	const auto maxReuseFrames = [interior](uint32_t cascade) { return interior ? 0u : kMaxReuseFrames[cascade]; };
 
 	for (uint32_t i = 0; i < kMaxCascades; ++i) {
 		auto& state = cascades[i];
@@ -210,8 +207,8 @@ void ShadowCascadeCacheFix::OnCamerasUpdated(RE::BSShadowDirectionalLight* light
 		// The engine nudges the sun vector every frame; redraw once it has turned about a texel at the slice's edge.
 		const float maxTurn = state.texelSize / fit.radius;
 		const bool sunSame = state.valid && 1.0f - state.sunVector.Dot(sun.sunVector) <= 0.5f * maxTurn * maxTurn;
-		reusable[i] = maxReuseFrames(i) && covered && sunSame;
-		if (maxReuseFrames(i) && !reusable[i])
+		reusable[i] = kMaxReuseFrames[i] && covered && sunSame;
+		if (kMaxReuseFrames[i] && !reusable[i])
 			cachedRedraw = true;
 	}
 
@@ -220,7 +217,7 @@ void ShadowCascadeCacheFix::OnCamerasUpdated(RE::BSShadowDirectionalLight* light
 			continue;
 		auto& desc = descriptors[i];
 		auto& state = cascades[i];
-		const uint32_t maxReuse = maxReuseFrames(i);
+		const uint32_t maxReuse = kMaxReuseFrames[i];
 
 		// Staggers timed redraws so two cached cascades never redraw on the same frame; a cascade that no
 		// longer covers its slice is always redrawn at once, and a deferred one waits at most a frame.
@@ -258,8 +255,11 @@ bool ShadowCascadeCacheFix::TrySkipCascade(const RE::BSShadowDirectionalLight* l
 
 void ShadowCascadeCacheFix::CascadeDrawn(const RE::BSShadowDirectionalLight* light, const RE::BSShadowLight::ShadowmapDescriptor& desc)
 {
-	if (light == sunLight && desc.shadowmapIndex < kMaxCascades)
-		cascades[desc.shadowmapIndex].lightTransform = desc.lightTransform;
+	if (light != sunLight || desc.shadowmapIndex >= kMaxCascades)
+		return;
+	auto& state = cascades[desc.shadowmapIndex];
+	state.lightTransform = desc.lightTransform;
+	++state.drawCount;
 }
 
 bool ShadowCascadeCacheFix::SkipsTerrain(const RE::BSShaderAccumulator* accumulator)

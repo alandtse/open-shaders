@@ -657,7 +657,7 @@ public:
 	/** @brief Opts into the shared grass lifecycle and geometry setup hooks. */
 	virtual bool WantsGrassMeshHooks() const { return false; }
 	/** @brief Called after a grass type loads with its source NIF path. */
-	virtual void OnGrassMeshLoaded(RE::BSMultiStreamInstanceTriShape*, const char*) {}
+	virtual void OnGrassMeshLoaded(RE::BSMultiStreamInstanceTriShape*, const RE::GrassParam*, const char*) {}
 	/** @brief Called before a grass shape is destroyed, including after runtime disablement. */
 	virtual void OnGrassMeshDestroyed(RE::BSMultiStreamInstanceTriShape*) {}
 	/** @brief Called after the engine sets up a grass geometry draw. */

@@ -1232,6 +1232,8 @@ void PresetExportPanel::Draw()
 			const bool recordsChanged = info.recordFiles && !info.recordFiles->empty();
 			if (applied && info.type != PresetType::Baseline) {
 				if (const auto conflicts = catalog.GetConflictingPacks(sanitizedName); !conflicts.empty()) {
+					if (!catalog.IsScenePackEnabled(sanitizedName))
+						catalog.RequireManualApply(sanitizedName);
 					RequestApplyExportedPack(sanitizedName, recordsChanged, conflicts);
 				} else {
 					applied = catalog.ApplyPack(sanitizedName, true, true, recordsChanged);
