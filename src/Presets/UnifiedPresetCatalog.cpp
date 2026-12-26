@@ -241,7 +241,7 @@ namespace
 			"banner.png", "banner.jpg", "header.png", "header.jpg"
 		};
 		static constexpr const char* kShotDirs[] = {
-			"gallery", "screenshots", "Screenshots", "images", "Images", "previews", "Previews"
+			"gallery", "screenshots", "images", "previews"
 		};
 
 		if (pack.logoPath.empty())
