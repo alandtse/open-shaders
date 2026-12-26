@@ -12,6 +12,7 @@
 #include "Menu/ThemeManager.h"
 #include "NativeMenu/NativeMenu.h"
 #include "OSAPI/OSPluginApi.h"
+#include "Presets/UnifiedPresetCatalog.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/EditorIDCache.h"
@@ -157,6 +158,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			if (errors.empty()) {
 				globals::OnDataLoaded();
 				State::RegisterSceneTransitions();
+				UnifiedPresetCatalog::GetSingleton().ShowStartupConflicts();
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();
 

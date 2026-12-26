@@ -20,21 +20,27 @@
 
 namespace SceneSunlight
 {
-	/** @brief Applies height fog and sky transmittance to a directional light colour at a camera-relative position, matching the deferred lighting path. */
-	float3 ApplyAtmosphere(float3 sunColor, float3 positionWS, uint eyeIndex, SamplerState samp)
+	/** @brief Height fog and sky transmittance of the directional light at positionWS, which is relative to cameraWS. */
+	float3 GetAtmosphereAttenuation(float3 positionWS, float3 cameraWS, SamplerState samp)
 	{
-		float3 dirLightColor = sunColor;
+		float3 attenuation = 1.0;
 #if defined(EXP_HEIGHT_FOG)
 		if (SharedData::exponentialHeightFogSettings.enabled)
-			dirLightColor *= ExponentialHeightFog::GetSunlightFogAttenuation(positionWS, FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+			attenuation *= ExponentialHeightFog::GetSunlightFogAttenuation(positionWS, cameraWS);
 #endif
 #if defined(PHYSICAL_SKY)
 		if (SharedData::physSkyData.enabled) {
-			dirLightColor *= PhysSky::SampleDirLightTr(samp);
-			dirLightColor *= PhysSky::GetDirlightTransmittance(positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, samp, true);
+			attenuation *= PhysSky::SampleDirLightTr(samp);
+			attenuation *= PhysSky::GetDirlightTransmittance(positionWS + cameraWS, samp, true);
 		}
 #endif
-		return dirLightColor;
+		return attenuation;
+	}
+
+	/** @brief Applies height fog and sky transmittance to a directional light colour at a camera-relative position, matching the deferred lighting path. */
+	float3 ApplyAtmosphere(float3 sunColor, float3 positionWS, uint eyeIndex, SamplerState samp)
+	{
+		return sunColor * GetAtmosphereAttenuation(positionWS, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, samp);
 	}
 
 #if defined(SCENE_SUNLIGHT_SAMPLER)

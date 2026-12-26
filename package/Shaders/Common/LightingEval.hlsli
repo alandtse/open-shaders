@@ -48,6 +48,24 @@ DirectContext CreateDirectLightingContext(float3 worldNormal, float3 vertexNorma
 	return context;
 }
 
+#if defined(TRUE_PBR)
+/** @brief CreateDirectLightingContext without the half vectors and coat, which grass does not use. Expects unit vectors. */
+DirectContext CreateGrassDirectContext(float3 worldNormal, float3 vertexNormal, float3 viewDir, float3 lightDir, float3 lightColor, float detailedShadow, float softShadow)
+{
+	DirectContext context = (DirectContext)0;
+	context.worldNormal = worldNormal;
+	context.vertexNormal = vertexNormal;
+	context.viewDir = viewDir;
+	context.lightDir = lightDir;
+	context.lightColor = lightColor;
+	context.detailedShadow = detailedShadow;
+	context.softShadow = softShadow;
+	context.frontTransmissionVisibility = 1.0f;
+	context.backTransmissionVisibility = 1.0f;
+	return context;
+}
+#endif
+
 IndirectContext CreateIndirectLightingContext(float3 worldNormal, float3 vertexNormal, float3 viewDir)
 {
 	IndirectContext context = (IndirectContext)0;
@@ -322,13 +340,15 @@ float3 GetThinSurfaceTransmissionLighting(float3 ambientColor, float3 transmissi
 #	endif
 #	if defined(SKYLIGHTING)
 	,
-	sh2 skylightingSH
+	sh2 skylightingSH,
+	float fadeOutFactor = -1.0f
 #	endif
 )
 {
 #	if defined(SKYLIGHTING)
 	// Sample the requested hemisphere so backlighting can use downward normals.
-	float skylightingDiffuse = SharedData::InInterior ? 1.0f : saturate(Skylighting::EvaluateDiffuse(skylightingSH, transmissionNormal, Skylighting::GetFadeOutFactor(worldPosition)) / max(vertexAO, EPSILON_DIVISION));
+	fadeOutFactor = fadeOutFactor >= 0.0f ? fadeOutFactor : Skylighting::GetFadeOutFactor(worldPosition);
+	float skylightingDiffuse = SharedData::InInterior ? 1.0f : saturate(Skylighting::EvaluateDiffuse(skylightingSH, transmissionNormal, fadeOutFactor) / max(vertexAO, EPSILON_DIVISION));
 	float canopyVisibility = PBR::GetFoliageSkyVisibility(skylightingDiffuse, skyOccluderOpacity);
 #	endif
 #	if defined(IBL)
