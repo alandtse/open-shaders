@@ -956,7 +956,7 @@ void PresetsPageRenderer::RenderDetail(const ImVec2& size)
 		const float thumbH = thumb * (9.0f / 16.0f);
 		for (size_t i = 0; i < pack->screenshotSRVs.size(); ++i) {
 			if (i > 0)
-				ImGui::SameLine(0.0f, style.ItemSpacing.x);
+				BrowserUI::SameLineIfFits(thumb);
 			ImGui::PushID(static_cast<int>(i));
 			const bool isOpen = static_cast<int>(i) == lightboxImageIndex;
 			const bool clicked = ImGui::InvisibleButton("##shot", ImVec2(thumb, thumbH));
