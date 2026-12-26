@@ -116,11 +116,13 @@ public:
 		float CharacterImpactIntensity;
 		float CharacterRetainedWetness;
 		float2 CharacterStatePadding;
-		float TailPadding[3]{};
+		float LoadedAreaPadding[3]{};
+		float4 LoadedArea;  // xy: world centre of the loaded cells, z: half their side
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 	static_assert(offsetof(PerFrame, settings) == 80);
-	static_assert(sizeof(PerFrame) == 304);
+	static_assert(offsetof(PerFrame, LoadedArea) == 304);
+	static_assert(sizeof(PerFrame) == 320);
 
 	struct DebugSettings
 	{
