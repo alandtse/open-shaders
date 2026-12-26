@@ -60,6 +60,8 @@ public:
 
 	/** @brief Collects the diffuse texture paths referenced by every landscape texture record. */
 	virtual void DataLoaded() override;
+	/** @brief Adds the seasonal swaps of a newly set up land record's textures, which Seasons of Skyrim stores only then. */
+	void TESObjectLAND_SetupMaterial(const RE::TESObjectLAND* a_land);
 	/** @brief Initializes the feature and applies shader settings after plugin load. */
 	virtual void PostPostLoad() override;
 
@@ -83,6 +85,10 @@ public:
 	 * @return True if the texture qualifies for mesh stochastic variation.
 	 */
 	bool IsLandscapeDiffuseTexture(const RE::BSFixedString& a_name);
+	/** @brief Adds a texture set's diffuse path; true when it is new. Needs meshTextureMutex held exclusively. */
+	bool AddLandscapeDiffusePath(RE::BGSTextureSet* a_textureSet);
+	/** @brief Forgets every memoised match. Needs meshTextureMutex held exclusively. */
+	void ClearMeshTextureCache();
 
 	/**
 	 * @brief Flags qualifying non-landscape draws so the shader applies stochastic variation.
