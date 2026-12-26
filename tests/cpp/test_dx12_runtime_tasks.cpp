@@ -21,6 +21,7 @@
 #include "Features/NativeLLF/NativeLightSpatialPolicy.h"
 #include "Utils/ParticleLightMath.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
@@ -1630,13 +1631,51 @@ TEST_CASE("Static flicker holds emission and reach but leaves the current positi
 	};
 	const Light held{ { 1, 0.5f, 0.25f }, { 1, 2, 3 }, 0.8f, 100, 4, true };
 	Light live{ { 0.5f, 0.25f, 0.1f }, { 5, 6, 7 }, 0.4f, 50, 2, false };
-	DX12Native::FullShadowDetail::HoldFlickerEmission(live, held);
+	DX12Native::FullShadowDetail::HoldFlickerEmission(live, held, 0.5f);
 	CHECK(live.color.x == held.color.x);
 	CHECK(live.color.y == held.color.y);
 	CHECK(live.color.z == held.color.z);
-	CHECK(live.fade == held.fade);
+	CHECK(live.fade == held.fade * 0.5f);
 	CHECK(live.radius == held.radius);
 	CHECK(live.emitterRadius == held.emitterRadius);
 	CHECK(live.position.x == 5);
 	CHECK_FALSE(live.eligible);
+}
+
+TEST_CASE("A fire first seen far away reaches its full brightness and then stops flickering", "[dx12][shadow]")
+{
+	using namespace DX12Native::FullShadowDetail;
+	struct Light
+	{
+		struct Vec
+		{
+			float x, y, z;
+		};
+		Vec color, position;
+		float fade, radius, emitterRadius;
+	};
+	const auto observe = [](float flicker, float dimmer) { return Light{ { 1, 0.6f, 0.3f }, {}, 2.0f * flicker * dimmer, 300, 4 }; };
+	const auto strength = [](const Light& light) { return PeakEmission{}.Consider(light); };
+	float dimmer = 0.02f;
+	auto steady = observe(0.8f, 1.0f);
+	uint32_t changes = 0;
+	for (uint32_t frame = 0; frame < 400; ++frame) {
+		dimmer = std::min(1.0f, dimmer + 0.01f);
+		const float flicker = 0.8f + 0.2f * std::abs(std::sin(float(frame) * 0.37f));
+		auto light = observe(flicker, dimmer);
+		const double seen = strength(light);
+		if (CoversFlicker(steady, dimmer, seen)) {
+			HoldFlickerEmission(light, steady, dimmer);
+		} else {
+			steady = light;
+			steady.fade /= dimmer;
+			++changes;
+		}
+		CHECK(strength(light) * kFlickerRise >= seen);
+	}
+	CHECK(steady.fade > 1.95f);
+	CHECK(steady.fade < 2.01f);
+	CHECK(changes < 12);
+	CHECK(CoversFlicker(steady, 0.1f, strength(observe(1.0f, 0.1f))));
+	CHECK_FALSE(CoversFlicker(steady, 0.1f, strength(observe(1.0f, 0.2f))));
 }
