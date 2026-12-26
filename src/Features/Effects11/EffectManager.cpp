@@ -193,11 +193,17 @@ void EffectManager::Apply()
 #endif
 
 	Overlays::Manager::GetSingleton().OnStoresLoaded();
+	Effects11Editor::GetSingleton().OnShadersReloaded();
 	LogPresetStatus();
 }
 
 void EffectManager::Load()
 {
+	// Loading only overwrites keys present in the ini, so edits to omitted keys must be reset first
+	for (auto* effect : AllEffects()) {
+		for (auto& uiVar : effect->uiVariables)
+			Effect::RestoreDefaultValue(uiVar);
+	}
 	Overlays::Manager::GetSingleton().LoadFiles();
 	for (auto* effect : AllEffects()) {
 		effect->Load();
@@ -421,6 +427,9 @@ void EffectManager::RegisterSettings()
 	settingManager.SetCategoryDependency("SKYSCATTERING", "EnableCloudsScattering", "EFFECT");
 	settingManager.SetCategoryDependency("IMAGEBASEDLIGHTING", "EnableImageBasedLighting", "EFFECT");
 	settingManager.SetCategoryDependency("VOLUMETRICRAYS", "EnableVolumetricRays", "EFFECT");
+	settingManager.SetCategoryDependency("DEPTHOFFIELD", "EnableDepthOfField", "EFFECT");
+	settingManager.SetCategoryDependency("PROCEDURALSUN", "EnableProceduralSun", "EFFECT");
+	settingManager.SetCategoryDependency("WATER", "EnableWater", "EFFECT");
 
 	settingManager.SetSettingDependency("ProceduralGradientWeightCurve", "SKY", "UseProceduralGradientWeights", "SKY");
 	settingManager.SetSettingDependency("StarsAnimationTime", "SKY", "EnableAnimatedStars", "SKY");

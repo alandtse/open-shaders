@@ -1,4 +1,7 @@
 #include "Common/WindowShadow.hlsli"
+#ifdef WINDOW_CASTER_CAMERA
+#	include "Common/FrameBuffer.hlsli"
+#endif
 
 cbuffer Pane : register(b0)
 {
@@ -27,6 +30,10 @@ PaneVertex PaneVS(float3 position : POSITION, float2 uv : TEXCOORD0)
 {
 	PaneVertex output;
 	output.position = mul(float4(position, 1), WorldViewProj);
+#ifdef WINDOW_CASTER_CAMERA
+	output.position.xyz -= FrameBuffer::CameraPosAdjust[0].xyz;
+	output.position = mul(FrameBuffer::CameraViewProj[0], output.position);
+#endif
 	output.texCoord = float4(output.position.zw, uv * UVTransform.xy + UVTransform.zw);
 	// A pane sunward of the cascade still illuminates receivers inside it.
 	output.clipDistance = output.position.w - output.position.z;

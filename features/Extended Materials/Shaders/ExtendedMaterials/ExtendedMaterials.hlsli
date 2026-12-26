@@ -66,21 +66,13 @@ namespace ExtendedMaterials
 		return float4(AdjustDisplacementNormalized(displacement.x, params), AdjustDisplacementNormalized(displacement.y, params), AdjustDisplacementNormalized(displacement.z, params), AdjustDisplacementNormalized(displacement.w, params));
 	}
 
-	float GetMipLevelFromDims(float2 coords, float2 textureDims)
+	/// Parallax mip of a texture whose texel coordinates change by dxSize and dySize per pixel.
+	float GetMipLevelFromTexelGradients(float2 dxSize, float2 dySize)
 	{
-#if !defined(PARALLAX) && !defined(TRUE_PBR)
-		textureDims /= 2.0;
-#endif
-
 #if defined(VR)
-		textureDims /= 2.0;
+		dxSize /= 2.0;
+		dySize /= 2.0;
 #endif
-
-		float2 texCoordsPerSize = coords * textureDims;
-
-		// Compute the current gradients:
-		float2 dxSize = ddx(texCoordsPerSize);
-		float2 dySize = ddy(texCoordsPerSize);
 
 		// Standard mipmapping uses max here
 		float minTexCoordDelta = min(dot(dxSize, dxSize), dot(dySize, dySize));
@@ -93,6 +85,16 @@ namespace ExtendedMaterials
 #endif
 
 		return floor(max(mipLevel + SharedData::MipBias, 0));
+	}
+
+	float GetMipLevelFromDims(float2 coords, float2 textureDims)
+	{
+#if !defined(PARALLAX) && !defined(TRUE_PBR)
+		textureDims /= 2.0;
+#endif
+
+		float2 texCoordsPerSize = coords * textureDims;
+		return GetMipLevelFromTexelGradients(ddx(texCoordsPerSize), ddy(texCoordsPerSize));
 	}
 
 	float GetMipLevel(float2 coords, Texture2D<float4> tex)

@@ -1,6 +1,7 @@
 #include "PackManifest.h"
 
 #include "Feature.h"
+#include "Utils/StringUtils.h"
 
 using json = nlohmann::json;
 
@@ -10,6 +11,12 @@ namespace
 	{
 		const auto it = manifest.find(key);
 		return it != manifest.end() && it->is_string() ? it->get<std::string>() : std::string{};
+	}
+
+	std::string ReadUrl(const json& manifest, const char* key)
+	{
+		auto url = ReadString(manifest, key);
+		return Util::IsWebUrl(url) ? url : std::string{};
 	}
 
 	std::vector<std::string> ReadStrings(const json& manifest, const char* key)
@@ -41,7 +48,7 @@ PackManifest PackManifest::Read(const json& manifest, std::string_view fallbackN
 		.version = ReadString(manifest, kVersionKey),
 		.author = ReadString(manifest, kAuthorKey),
 		.description = ReadString(manifest, kDescriptionKey),
-		.nexusUrl = ReadString(manifest, kNexusUrlKey),
+		.nexusUrl = ReadUrl(manifest, kNexusUrlKey),
 		.tags = ReadStrings(manifest, kTagsKey),
 		.csVersion = ReadString(manifest, kCsVersionKey),
 		.requiredFeatures = ReadStrings(manifest, kRequiredFeaturesKey),

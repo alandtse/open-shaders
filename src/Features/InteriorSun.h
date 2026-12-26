@@ -33,6 +33,8 @@ public:
 	virtual void PostPostLoad() override;
 	/** @brief Updates the interior sun state based on the current cell during the early prepass. */
 	virtual void EarlyPrepass() override;
+	/** @brief Queues the VR window pane shader, so it is ready before the first interior. */
+	void SetupResources() override;
 	bool WantsPreShadowMapsHook() const override { return true; }
 	/** @brief Collects the cell's mapped window panes and prepares their pipeline before the sun cascades render. */
 	void PreShadowMaps() override;

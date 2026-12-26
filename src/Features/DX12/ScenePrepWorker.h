@@ -36,26 +36,6 @@ namespace DX12
 		ReferencePlacement source;
 	};
 
-	/** @brief Whole-interior preparation batch shared with worker requests. */
-	struct InteriorPreparationBatch
-	{
-		/** @brief One bounded shape and its stored byte size. */
-		struct BoundedShape
-		{
-			std::shared_ptr<const Shape> shape;
-			PreparationBounds bounds;
-			uint64_t bytes = 0;
-		};
-		SubcellKey center;
-		uint32_t size = 0;
-		bool loading = false;
-		int64_t expiresQpc = 0;
-		std::vector<BoundedShape> shapes;
-		std::vector<PreparedLight> lights;
-		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
-		uint32_t scopeRejections = 0;
-	};
-
 	/** @brief Engine-thread snapshot of a reference's current placement. */
 	[[nodiscard]] ReferencePlacement ReadPlacement(const RE::TESObjectREFR& reference, RE::NiAVObject* geometry = nullptr);
 
@@ -76,9 +56,6 @@ namespace DX12
 		bool hasUnattachedCells = false;
 		bool lightCapacityExceeded = false;
 		bool captureBudgetExceeded = false;
-		bool spatialBoundsKnown = true;
-		PreparationBounds spatialBounds;
-		std::shared_ptr<const InteriorPreparationBatch> interiorBatch;
 		uint32_t unlocalizedRejections = 0;
 		double captureMs = 0.0;
 		std::vector<CapturedAttachedShape> attachedShapes;
@@ -152,8 +129,6 @@ namespace DX12
 		bool predictive = false;
 		bool corner = false;
 		bool consolidationAttempt = false;
-		bool reusedInterior = false;
-		std::shared_ptr<const InteriorPreparationBatch> interiorBatch;
 		double preparationMs = 0.0;
 		double captureMs = 0.0;
 	};
