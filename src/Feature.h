@@ -228,6 +228,9 @@ public:
 	virtual bool AllowsPresetBootPreference() const { return true; }
 	/** @brief The feature presents its own restart-gated boot control. */
 	virtual bool HasCustomBootUI() const { return false; }
+	/** @brief Keep boot preferences accessible even when the feature itself is disabled. */
+	virtual void SaveBootPreferences(json&) const {}
+	virtual void LoadBootPreferences(const json&) {}
 	virtual bool UsesMainSettings() const { return true; }
 	/** @brief Whether personal settings are persisted independently of portable settings eligibility. */
 	virtual bool HasPersonalSettings() const { return UsesMainSettings(); }
@@ -252,12 +255,12 @@ public:
 		Requested
 	};
 	/** @brief Boot-time ownership declarations. Register providers before their targets in load order. */
-	virtual std::span<const FeatureReplacement> GetFeatureReplacements() const { return {}; }
+	virtual std::span<const FeatureReplacement> GetFeatureReplacements(ReplacementState = ReplacementState::Effective) const { return {}; }
 	/** @brief Ownership for this session, including a latched runtime failure. */
 	virtual bool HasActiveFeatureReplacements() const { return false; }
 	/** @brief Expected ownership after restart, independent of current initialization. */
 	virtual bool HasRequestedFeatureReplacements() const { return false; }
-	const FeatureReplacement* FindDeclaredReplacement(std::string_view featureShortName) const;
+	const FeatureReplacement* FindDeclaredReplacement(std::string_view featureShortName, ReplacementState state = ReplacementState::Effective) const;
 	static bool IsFeatureReplaced(std::string_view featureShortName, ReplacementState state);
 	/** @brief Returns a localized reason while this feature owns another feature's settings. */
 	virtual const char* GetSettingsLockReason(std::string_view featureShortName) const;

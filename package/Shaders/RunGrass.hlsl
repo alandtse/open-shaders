@@ -232,27 +232,6 @@ cbuffer cb8 : register(b8)
 	float4 cb8[240];
 }
 
-float3 ApplyGrassWindResponse(VS_INPUT input, float flutterWeight, float modelHeight, float rootHeight, float bladeReach,
-	float4 response, float flutter, out float3 bendAxis, out float bendAngle)
-{
-	bendAxis = float3(response.xy, 0.0);
-	float3 displacement = 0.0f.xxx;
-	if (Permutation::EnableGrassWindSpringBend != 0u) {
-		displacement = GrassWind::CalculateAmbientDisplacement(
-			input.Color.w, modelHeight, rootHeight, bendAxis, response.z, response.w, bendAngle);
-	} else {
-		bendAngle = 0.0f;
-	}
-	if (Permutation::EnableAmbientGrassWind != 0 && response.w >= 0.0f) {
-		float3 flutterDisplacement = GrassWind::CalculateFlutterDisplacement(
-			flutterWeight, bladeReach, bendAxis, flutter);
-		return displacement + GrassWind::RotateVector(flutterDisplacement, bendAxis, bendAngle);
-	}
-	float3 vanillaDisplacement = float3(WindVector.xy, 0.0) *
-	                             (WindVector.z * flutter * (0.5 * flutterWeight * flutterWeight));
-	return displacement + GrassWind::RotateVector(vanillaDisplacement, bendAxis, bendAngle);
-}
-
 #	ifdef GRASS_LIGHTING
 // The bounds fallback marks the canopy fully exposed.
 float GetCanopyHeight(VS_INPUT input, float canopyHeight)
@@ -324,9 +303,9 @@ VS_OUTPUT VanillaVertex(VS_INPUT input)
 	float bendAngle, previousBendAngle;
 	float4 previousMsPosition = msPosition;
 	const float bladeReach = length(msPosition.xyz - input.InstanceData1.xyz);
-	msPosition.xyz += ApplyGrassWindResponse(input, input.Color.w, msPosition.z, input.InstanceData1.z, bladeReach,
+	msPosition.xyz += GrassWind::ApplyResponse(input.Color.w, input.Color.w, WindVector, msPosition.z, input.InstanceData1.z, bladeReach,
 		currentResponse, flutter.x, bendAxis, bendAngle);
-	previousMsPosition.xyz += ApplyGrassWindResponse(input, input.Color.w, previousMsPosition.z, input.InstanceData1.z, bladeReach,
+	previousMsPosition.xyz += GrassWind::ApplyResponse(input.Color.w, input.Color.w, WindVector, previousMsPosition.z, input.InstanceData1.z, bladeReach,
 		previousResponse, flutter.y, previousBendAxis, previousBendAngle);
 
 #	ifdef GRASS_COLLISION
@@ -464,10 +443,10 @@ VS_OUTPUT main(VS_INPUT input, uint instanceID : SV_InstanceID)
 	float3 bendAxis, previousBendAxis;
 	float bendAngle, previousBendAngle;
 	float4 previousMsPosition = msPosition;
-	msPosition.xyz += ApplyGrassWindResponse(input, flutterWeight, msPosition.z, 0.0, bladeReach,
+	msPosition.xyz += GrassWind::ApplyResponse(input.Color.w, flutterWeight, WindVector, msPosition.z, 0.0, bladeReach,
 		GrassInstance::UnpackRecordHalf4(windRecord.xy), flutter.x, bendAxis, bendAngle);
 #		if !defined(RENDER_DEPTH)
-	previousMsPosition.xyz += ApplyGrassWindResponse(input, flutterWeight, previousMsPosition.z, 0.0, bladeReach,
+	previousMsPosition.xyz += GrassWind::ApplyResponse(input.Color.w, flutterWeight, WindVector, previousMsPosition.z, 0.0, bladeReach,
 		GrassInstance::UnpackRecordHalf4(windRecord.zw), flutter.y, previousBendAxis, previousBendAngle);
 #		endif
 

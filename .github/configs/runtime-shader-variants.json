@@ -72,8 +72,29 @@
             { "defines": ["STEREO_SYNC", "VR", "FRAMEBUFFER"] },
             { "defines": ["STEREO_SYNC", "TERRAIN_BLENDING", "VR", "FRAMEBUFFER"] }
         ],
+        "DX12NativeScene/DeformIllumination.hlsl": [
+            { "profile": "cs_5_0", "defines": [] },
+            { "profile": "cs_5_0", "defines": ["TREE_WIND"] },
+            { "profile": "cs_5_0", "defines": ["ILLUMINATION_GRASS"] },
+            { "profile": "cs_5_0", "defines": ["ILLUMINATION_GRASS", "GRASS_COLLISION"] }
+        ],
+        "DX12NativeScene/PrepareIllumination.hlsl": [
+            { "profile": "cs_5_0", "defines": [] },
+            { "profile": "cs_5_0", "defines": ["TERRAIN_BLENDING"] }
+        ],
         "DeferredCompositeCS.hlsl": [
             { "defines": [] },
+            { "defines": ["RAYTRACED_ILLUMINATION=1"] },
+            {
+                "defines": [
+                    "RAYTRACED_ILLUMINATION=1",
+                    "SKYLIGHTING",
+                    "IBL",
+                    "PHYSICAL_SKY",
+                    "TERRAIN_BLENDING"
+                ]
+            },
+            { "defines": ["INTERIOR", "RAYTRACED_ILLUMINATION=1", "IBL", "TERRAIN_BLENDING"] },
             {
                 "defines": [
                     "DYNAMIC_CUBEMAPS",

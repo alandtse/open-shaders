@@ -31,8 +31,15 @@ Texture2D<float> DepthTexture : register(t4);
 Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t4);
 #endif
 
-#if defined(DYNAMIC_CUBEMAPS)
+#if defined(DYNAMIC_CUBEMAPS) || defined(RAYTRACED_ILLUMINATION)
 Texture2D<float3> ReflectanceTexture : register(t5);
+#endif
+
+#if defined(RAYTRACED_ILLUMINATION)
+#	include "Common/ResolveIllumination.hlsli"
+#endif
+
+#if defined(DYNAMIC_CUBEMAPS)
 TextureCube<float3> EnvTexture : register(t6);
 TextureCube<float3> EnvReflectionsTexture : register(t7);
 
@@ -137,7 +144,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		diffuseColor = Color::SceneGammaToLinear(diffuseColor);
 	float3 specularColor = PreExposure::Decode(SpecularTexture[dispatchID.xy]);
 	float3 albedo = AlbedoTexture[dispatchID.xy];
-#if defined(SSGI) || defined(DEBUG)
+#if defined(SSGI) || defined(RAYTRACED_ILLUMINATION) || defined(DEBUG)
 	const bool subsurfaceSkin = MasksTexture[dispatchID.xy].x > 0.0;
 	const float masks2AO = 1.0 - Masks2Texture[dispatchID.xy].x;
 	if (subsurfaceSkin)
@@ -221,6 +228,30 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #endif
 
 	float3 color = linDiffuseColor + specularColor;
+
+#if defined(RAYTRACED_ILLUMINATION)
+	if (depth != FrameBuffer::FarPlaneDepth() && all(isfinite(positionWS.xyz))) {
+		const RaytracedIllumination::Lighting light = RaytracedIllumination::Resolve(dispatchID.xy, positionWS.xyz, normalWS, glossiness);
+		const float3 receiver = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
+		// Masks.z carries raster ambient luminance. Never occlude the direct or specular terms.
+		if (light.occlusion > 0) {
+			const float3 ambient = Color::Ambient(max(0, SharedData::GetAmbient(normalWS))) * albedo;
+			const float luminance = Color::RGBToYCoCg(ambient).x;
+			const float3 contribution = min(max(0, diffuseColor), ambient * saturate(MasksTexture[dispatchID.xy].z / max(luminance, EPSILON_DIVISION)));
+			const float vertexAO = subsurfaceSkin ? 1 : masks2AO;
+			const float visibility = saturate((1 - light.occlusion) / max(vertexAO, EPSILON_DIVISION));
+			color -= Color::IrradianceToLinear(contribution) * (1 - MultiBounceAO(saturate(receiver), visibility));
+		}
+		color += light.diffuse * receiver;
+
+		const float3 reflectance = ReflectanceTexture[dispatchID.xy];
+		if (any(reflectance > 0)) {
+			const float3 reflected = reflect(normalize(positionWS.xyz), normalWS);
+			const float3 fallback = Color::IrradianceToLinear(Color::Ambient(max(0, SharedData::GetAmbient(reflected))) * Color::ReflectionNormalisationScale);
+			color += reflectance * (light.specular.rgb + fallback * (1.0f - saturate(light.specular.a)));
+		}
+	}
+#endif
 
 #if defined(DYNAMIC_CUBEMAPS)
 

@@ -1,0 +1,183 @@
+#define RTI_PIPELINE 1
+bool IlluminationOccluder(RaytracingAccelerationStructure scene, RayDesc ray, uint mask);
+#include "Common/Math.hlsli"
+#include "Common/NativeRayVisibility.hlsli"
+#include "Common/RaytracedIllumination.hlsli"
+
+RaytracingAccelerationStructure Scene : register(t0);
+RaytracingAccelerationStructure MovingScene : register(t1);
+Texture2DArray<float4> Receivers : register(t2);
+Texture2DArray<uint> RadianceCache : register(t3);
+RWTexture2D<float4> Diffuse : register(u0);
+RWTexture2D<float4> Specular : register(u1);
+RWTexture2D<float4> HitDistances : register(u2);
+
+cbuffer IlluminationInputs : register(b0)
+{
+	row_major float4x4 ViewProjection;
+	row_major float4x4 InverseViewProjection;
+	float4 CameraAdjust;
+	float4 Eye;
+	float4 MovingMin;
+	float4 MovingMax;
+	uint2 Size;
+	uint Stamp;
+	uint HasMoving;
+	uint Flags, StaticCount, MovingCount, StaticTextures;
+	float GiStrength, ReflectionStrength, GiDistance, ReflectionDistance;
+	float MaxRoughness;
+	uint LightCount;
+	uint CheckerMask;
+};
+
+#include "IlluminationShading.hlsli"
+static const uint kCacheLifetime = 12u;
+static const float kDepthTolerance = 0.006f;
+static const float kDepthFloor = 2.0f;
+
+#include "IlluminationTraceRay.hlsli"
+
+float4 HitRadiance(float3 world, bool moving)
+{
+	const float3 position = world - CameraAdjust.xyz;
+	const float4 clip = mul(ViewProjection, float4(position, 1));
+	if (clip.w > EPSILON_PROJECTION_DIVISION) {
+		const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+		if (all(uv >= 0) && all(uv < 1)) {
+			const uint2 pixel = uint2(uv * Size) / kIlluminationScale;
+			const float4 sampleValue = Receivers[uint3(pixel, RaytracedIllumination::kRadiance)];
+			const float distanceToEye = length(position - Eye.xyz);
+			if (sampleValue.a > 0 && abs(sampleValue.a - distanceToEye) < max(kDepthFloor, distanceToEye * kDepthTolerance))
+				return float4(sampleValue.rgb, 1);
+		}
+	}
+	if (!moving) {
+		const uint key = RaytracedIllumination::CacheKey(world);
+		const uint2 pixel = RaytracedIllumination::CachePixel(key);
+		const uint last = RadianceCache[uint3(pixel, 0)];
+		if (last && Stamp - last <= kCacheLifetime && RadianceCache[uint3(pixel, 1)] == key) {
+			const uint rg = RadianceCache[uint3(pixel, 2)];
+			const uint b = RadianceCache[uint3(pixel, 3)];
+			return float4(f16tof32(rg), f16tof32(rg >> 16), f16tof32(b), 1);
+		}
+	}
+	return 0;
+}
+
+float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflection, out float distanceToHit)
+{
+	RayDesc ray;
+	ray.Origin = CameraAdjust.xyz + position + normal * kNativeRayMinDistance;
+	ray.Direction = direction;
+	ray.TMin = kNativeRayMinDistance;
+	const float reach = reflection ? ReflectionDistance : GiDistance;
+	BounceHit hit = (BounceHit)0;
+	hit.distance = ray.TMax = reach;
+	Closest(Scene, ray, kIlluminationGeometry, false, hit);
+	ray.TMax = hit.distance;
+	if (HasMoving && NativeRayMayIntersectBounds(ray, MovingMin, MovingMax))
+		Closest(MovingScene, ray, kDynamicReceiver | kDynamicCaster, true, hit);
+	distanceToHit = hit.distance;
+	if (hit.distance >= reach || (!reflection && GiStrength <= 0))
+		return 0;
+	const float3 world = ray.Origin + direction * hit.distance;
+	const float4 lit = HitRadiance(world, hit.moving);
+	if (lit.a > 0 || !(Flags & (reflection ? kHitOffscreenReflection : kHitOffscreenGI)))
+		return lit;
+	return ShadeHit(hit, world, direction, reflection);
+}
+
+float3 DiffuseDirection(float3 normal, uint seed, uint signal)
+{
+	// Hash each dimension independently, including when a checkerboard pixel is revisited.
+	const uint key = seed + signal * 2u;
+	static const uint kRandomBits = 24u;
+	const float2 samplePoint = float2(Random::lowbias32(key) >> (32u - kRandomBits),
+		Random::lowbias32(key + 1u) >> (32u - kRandomBits)) / (1u << kRandomBits);
+	const float z = 2.0f * samplePoint.x - 1.0f;
+	const float phi = Math::TAU * samplePoint.y;
+	const float3 sphere = float3(float2(cos(phi), sin(phi)) * sqrt(saturate(1.0f - z * z)), z);
+	const float3 direction = normal + sphere;
+	return dot(direction, direction) > EPSILON_LENGTH_SQ_DEGENERATE ? normalize(direction) : normal;
+}
+
+float ScreenOcclusion(int2 center, float3 position, float3 normal, float radius)
+{
+	static const int2 kTaps[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1),
+		int2(-3, -3), int2(3, -3), int2(-3, 3), int2(3, 3) };
+	static const float kHorizonBias = 0.075f;
+	float occlusion = 0;
+	[unroll] for (uint i = 0; i < 8; ++i) {
+		const int2 p = center + kTaps[i];
+		const float depth = Receivers.Load(int4(p, RaytracedIllumination::kRadiance, 0)).a;
+		const float2 uv = (float2(p) * kIlluminationScale + 0.5f) / Size;
+		const float4 mid = mul(InverseViewProjection, float4(uv * float2(2, -2) + float2(-1, 1), 0.5f, 1));
+		if (depth > 0 && abs(mid.w) > EPSILON_DIVISION_FINE) {
+			const float3 delta = Eye.xyz + normalize(mid.xyz / mid.w - Eye.xyz) * depth - position;
+			const float distanceToTap = max(length(delta), EPSILON_DIVISION);
+			occlusion += saturate(dot(normal, delta) / distanceToTap - kHorizonBias) * saturate(1 - distanceToTap / radius);
+		}
+	}
+	return saturate(occlusion * (2.0f / 8.0f));
+}
+
+[shader("raygeneration")]
+void IlluminationRayGen()
+{
+	const uint3 id = DispatchRaysIndex();
+	const uint2 pixel = id.xy * kIlluminationScale;
+	if (any(pixel >= Size))
+		return;
+
+	const uint skipped = ((id.x + id.y + Stamp) & 1u) ? (CheckerMask & Flags) : 0;
+	const uint trace = Flags & kHitSignals & ~skipped;
+	float4 distances = -1;
+	float4 diffuse = 0, specular = 0;
+	const float4 plane = Receivers[uint3(id.xy, RaytracedIllumination::kWater)];
+	const float distanceToEye = Receivers[uint3(id.xy, RaytracedIllumination::kRadiance)].a + plane.z;
+	const float2 clip = (float2(pixel) + 0.5f) / Size * float2(2, -2) + float2(-1, 1);
+	const float4 mid = mul(InverseViewProjection, float4(clip, 0.5f, 1));
+	if (distanceToEye > 0 && abs(mid.w) > EPSILON_DIVISION_FINE) {
+		const float3 incident = normalize(mid.xyz / mid.w - Eye.xyz);
+		const float3 position = Eye.xyz + incident * distanceToEye;
+		const float4 surface = Receivers[uint3(id.xy, RaytracedIllumination::kSurface)];
+		const float3 normal = normalize(surface.xyz);
+		const uint seed = Random::murmur3(uint3(id.xy, Stamp));
+		float hit;
+		if (trace & kHitGI) {
+			diffuse.rgb = GiStrength * TraceBounce(position, normal, DiffuseDirection(normal, seed, kHitGI), false, hit).rgb;
+			distances.x = hit < GiDistance ? hit : -1;
+		}
+		if (!(skipped & kHitGI) && (Flags & (kHitRayAO | kHitScreenAO))) {
+			const float radius = max(1u, (Flags >> kHitAORadiusShift) & kHitAOQuantization);
+			const float strength = float(Flags >> kHitAOStrengthShift) / kHitAOQuantization;
+			[branch] if (Flags & kHitScreenAO)
+				diffuse.a = strength * ScreenOcclusion(int2(id.xy), position, normal, radius);
+			else if (distances.x > 0)
+				diffuse.a = strength * saturate(1.0f - distances.x / radius);
+		}
+
+		const bool water = (Flags & kHitWater) && plane.w != 0 && incident.z < -EPSILON_DIVISION;
+		const float roughness = water ? RaytracedIllumination::WaveRoughness(plane) : 1.0f - surface.a;
+		const bool reflective = water || (surface.a >= 0 && roughness <= MaxRoughness);
+		if (reflective && (skipped & kHitReflection))
+			specular.a = water ? RaytracedIllumination::kWaterHole : -1;
+		if (reflective && (trace & kHitReflection)) {
+			const float3 origin = water ? Eye.xyz + incident * ((plane.w - Eye.z) / incident.z) : position;
+			const float3 n = water ? RaytracedIllumination::WaveNormal(plane) : normal;
+			const float3 mirror = reflect(incident, n);
+			const float3 ray = lerp(mirror, DiffuseDirection(n, seed, kHitReflection), roughness * roughness);
+			if (dot(n, ray) > EPSILON_DOT_CLAMP && (!water || ray.z > 0)) {
+				specular = TraceBounce(origin, n, normalize(ray), true, hit);
+				distances.y = hit < ReflectionDistance ? hit : -1;
+			}
+			specular.rgb *= ReflectionStrength;
+			if (water)
+				specular.a = specular.a > 0 ? RaytracedIllumination::kWaterHit : RaytracedIllumination::kWaterMiss;
+		}
+	}
+	Diffuse[id.xy] = (skipped & kHitGI) ? float4(0, 0, 0, -1) : diffuse;
+	Specular[id.xy] = specular;
+	if (Flags & kHitRecordDistances)
+		HitDistances[id.xy] = distances;
+}

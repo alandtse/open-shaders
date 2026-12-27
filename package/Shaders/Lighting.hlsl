@@ -1161,6 +1161,13 @@ float3 GetWorldMapBaseColor(float3 originalBaseColor, float3 rawBaseColor, float
 #	endif
 
 #	include "Common/LightingCommon.hlsli"
+#	if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED) && !defined(TRUE_PBR)
+#		include "Common/RaytracedIllumination.hlsli"
+#	endif
+#	if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED) && !defined(TRUE_PBR) && !defined(SKINNED) && !defined(SKIN) && !defined(EYE) && !defined(HAIR) && !defined(WORLD_MAP)
+#		define ILLUMINATION_WINTER
+#		include "Common/IlluminationWinter.hlsli"
+#	endif
 #	ifdef SSPP_ACTOR_COATINGS
 #		include "ScreenSpacePhysicalParticles/Actors/ActorCoatingMaterial.hlsli"
 #	endif
@@ -2904,6 +2911,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			projectedMaterialWeight = 1;
 			projection.material.BaseColor = Color::AuthoredColor(ProjectedUVParams2.xyz * max(0, ProjectedColorScale));
 #			else
+#				if defined(ILLUMINATION_WINTER)
+			projectedMaterialWeight = 1.0f;
+#				endif
 			baseColor.xyz = Color::AuthoredColor(ProjectedUVParams2.xyz);
 #				if !defined(TRUE_PBR)
 			baseColor.xyz = Color::EnbColorPow(baseColor.xyz);
@@ -3223,6 +3233,16 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	material.F0 = max((enableVanillaFresnel ? SharedData::vanillaFresnelSettings.MinF0 : 0.0), material.F0 * SharedData::vanillaFresnelSettings.BaseF0Multiplier);
 	const float3 baseF0 = material.F0;
 #		endif  // VANILLA_FRESNEL
+#		if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED)
+#			if defined(VANILLA_FRESNEL)
+	if (!enableVanillaFresnel)
+#			endif
+	{
+		const float minimumRoughness = 0.045f;
+		material.F0 = RaytracedIllumination::LegacyF0(material.SpecularColor, material.Glossiness);
+		material.Roughness = clamp(ShininessToRoughness(material.Shininess), minimumRoughness, 1.0f);
+	}
+#		endif
 #		if defined(EM_LOD_TERRAIN)
 	material.F0 = lerp(material.F0, lodPbrF0, lodPbrWeight);
 	material.Roughness = lerp(material.Roughness, lodPbrRoughness, lodPbrWeight);
@@ -3291,7 +3311,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float3 envColor = 0.0;
 
 	if (envMask > 0.0) {
-#		if defined(DYNAMIC_CUBEMAPS)
+#		if defined(DYNAMIC_CUBEMAPS) || (defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED))
 		uint2 envSize;
 		TexEnvSampler.GetDimensions(envSize.x, envSize.y);
 
@@ -3396,8 +3416,32 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 
 		if (!dynamicCubemap) {
+#		if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED)
+#			if !defined(TRUE_PBR)
+#				if defined(EYE)
+			const float eyeF0 = 0.08f;
+			const float eyeRoughness = 0.1f;
+#					if defined(VANILLA_FRESNEL)
+			if (!enableVanillaFresnel || !SharedData::vanillaFresnelSettings.EnableEyeSpecialHandling)
+#					endif
+				material.F0 = saturate(eyeF0 * envMask);
+			material.Roughness = eyeRoughness;
+#				else
+			float environmentF0 = 1.0f;
+#					if defined(VANILLA_FRESNEL)
+			if (enableVanillaFresnel)
+				environmentF0 = saturate(SharedData::vanillaFresnelSettings.CubemapToF0Multiplier);
+#					endif
+			material.F0 = lerp(material.F0, environmentF0, saturate(envMask));
+			const float defaultEnvironmentRoughness = 1.0f / 8.0f;
+			if (!hasSpecular)
+				material.Roughness = defaultEnvironmentRoughness;
+#				endif
+#			endif
+#		else
 			float3 envColorBase = Color::CompensateConvertedColor(Color::SkyrimGammaToLinear(TexEnvSampler.Sample(SampEnvSampler, envSamplingPoint).xyz));
 			envColor = envColorBase.xyz * envMask;
+#		endif
 		}
 	}
 
@@ -3569,6 +3613,24 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		material.BaseColor *= snowFactor + (1 - snowFactor) * lodLandNoiseMultiplier;
 #		endif
 #	endif  // SNOW_COVER
+
+#	if defined(ILLUMINATION_WINTER)
+#		if defined(LANDSCAPE)
+	const float paintedSnow = saturate(dot(input.LandBlendWeights1, LandscapeTexture1to4IsSnow) +
+	                                   dot(input.LandBlendWeights2.xy, LandscapeTexture5to6IsSnow.xy));
+#		else
+	const bool baseSnow = (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::BaseObjectIsSnow) ||
+	                      (Permutation::ExtraFeatureDescriptor & kIlluminationSnow);
+	const float paintedSnow = baseSnow ? 1.0f : ((Permutation::ExtraFeatureDescriptor & kIlluminationProjectedSnow) ? projectedMaterialWeight : 0.0f);
+#		endif
+#		if defined(SNOW_COVER)
+	const float weatherSnow = saturate(snowFactor);
+#		else
+	const float weatherSnow = 0.0f;
+#		endif
+	IlluminationWinter::Apply(material, worldNormal, input.WorldPosition.xyz, eyeIndex, paintedSnow, weatherSnow);
+	screenSpaceNormal = normalize(FrameBuffer::WorldToView(worldNormal, false, eyeIndex));
+#	endif
 
 #	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
 	[branch] if (input.LandBlendWeights2.z > 0.0 || authoredSnowCompaction > 0.0)
@@ -4722,7 +4784,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 #	if defined(WETNESS_EFFECTS)
 	float3 wetnessReflectance = 0.0;
-#		if defined(DYNAMIC_CUBEMAPS)
+#		if defined(DYNAMIC_CUBEMAPS) || (defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED))
 	if (waterRoughnessSpecular < 1.0)
 		wetnessReflectance = GetWetnessIndirectLobeWeights(indirectLobeWeights, wetnessNormal, waterRoughnessSpecular, indirectContext);
 #		endif
@@ -4735,6 +4797,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 #	endif
 #	if defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)
+#		if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED) && !defined(TRUE_PBR)
+	// Static cubemap replacement already folded the mask into F0.
+	envMask = dynamicCubemap ? envMask : 1.0f;
+#		endif
 #		if defined(VANILLA_FRESNEL)
 	if (!enableVanillaFresnel
 #			if defined(MULTI_LAYER_PARALLAX)

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Globals.h"
+#include "IlluminationCoverage.h"
+#include "IlluminationTerrain.h"
 #include "RE/B/BSGeometry.h"
 #include "RE/B/BSLightingShaderProperty.h"
 #include "RE/N/NiAlphaProperty.h"
@@ -17,27 +19,21 @@ namespace DX12Native
 	/** @brief Entries in the per-thread lighting-material participation cache. */
 	inline constexpr size_t kMaterialCacheSize = 2048;
 
-	/** @brief Reason a geometry is rejected from native scene participation. */
-	enum class GeometryRejection : uint8_t
+	/** @brief Rigid triangle formats supported by the scene preparation decoder. */
+	inline bool IsSupportedRigidGeometryType(RE::BSGeometry::Type a_type) noexcept
 	{
-		None,
-		Hidden,
-		NonLighting,
-		VisualEffect,
-		Billboard,
-		Blended,
-		UnbakedAlpha,
-		NonSolid,
-		Count
-	};
-	/** @brief Records whether a geometry participates as a receiver or caster. */
-	struct GeometryParticipation
-	{
-		bool receiver = false, caster = false;
-		GeometryRejection rejection = GeometryRejection::None;
-		/** @brief Reports whether the geometry participates in any role. */
-		explicit operator bool() const { return receiver || caster; }
-	};
+		switch (a_type) {
+		case RE::BSGeometry::Type::kTriShape:
+		case RE::BSGeometry::Type::kMeshLODTriShape:
+		case RE::BSGeometry::Type::kLODMultiIndexTriShape:
+		case RE::BSGeometry::Type::kMultiIndexTriShape:
+		case RE::BSGeometry::Type::kSubIndexTriShape:
+		case RE::BSGeometry::Type::kSubIndexLandTriShape:
+			return true;
+		default:
+			return false;
+		}
+	}
 
 	/** @brief Reports whether a billboard node is among the ancestors of a node. */
 	inline bool HasBillboardAncestor(const RE::NiAVObject* parent, uint32_t frame)
@@ -142,6 +138,40 @@ namespace DX12Native
 		if (!depthWriting && !caster)
 			return { false, false, GeometryRejection::NonSolid };
 		return { depthWriting, caster, GeometryRejection::None };
+	}
+
+	/** @brief Admit additional rigid lighting surfaces after checking the original shadow policy. */
+	inline GeometryParticipation ExtendIlluminationCoverage(RE::BSGeometry& geometry, GeometryParticipation roles, uint32_t frame)
+	{
+		if (roles || (roles.rejection != GeometryRejection::NonSolid && roles.rejection != GeometryRejection::Blended &&
+			roles.rejection != GeometryRejection::UnbakedAlpha))
+			return roles;
+		const auto& runtime = geometry.GetGeometryRuntimeData();
+		const auto* property = runtime.shaderProperty.get();
+		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+		if (!property || property->flags.any(Flag::kCloudLOD, Flag::kMenuScreen) || HasBillboardAncestor(geometry.parent, frame))
+			return roles;
+		// Blend-only sheets and visual effects keep their original rejection.
+		const bool cutout = runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting() &&
+			!runtime.alphaProperty->GetControllers() && !property->GetControllers();
+		return WithIlluminationCoverage(roles, DX12::IlluminationTerrain::IsTerrain(property), cutout);
+	}
+
+	/** @brief Streamed LOD needs active index ranges from the world scan. */
+	inline bool IsIlluminationLod(const RE::BSGeometry& geometry)
+	{
+		using Type = RE::BSGeometry::Type;
+		const auto type = geometry.GetType().get();
+		if (type != Type::kMeshLODTriShape && type != Type::kSubIndexTriShape &&
+			type != Type::kSubIndexLandTriShape && type != Type::kLODMultiIndexTriShape)
+			return false;
+		const auto& land = RE::BGSTerrainManager::GetLODLandRoot();
+		const auto& objects = RE::BGSTerrainManager::GetLODObjectRoot();
+		for (const RE::NiAVObject* node = geometry.parent; node; node = node->parent) {
+			if (node == land.get() || node == objects.get())
+				return true;
+		}
+		return false;
 	}
 
 	/** @brief Classifies geometry participation from the geometry's own runtime data. */

@@ -31,6 +31,7 @@ namespace DX12Native
 		std::optional<HeldGeometryKey> heldKey;
 		uintptr_t parentIdentity = 0, propertyIdentity = 0;
 		DX12::ReferencePlacement source;
+		const RE::BSGeometry* illuminationGeometry = nullptr;
 	};
 
 	/** @brief Captures observed rigid geometry on the CPU and publishes it asynchronously. */
@@ -71,6 +72,7 @@ namespace DX12Native
 			uint32_t stride = 0, vertexCount = 0;
 			std::vector<uint8_t> vertices;
 			std::vector<uint16_t> indices;
+			std::shared_ptr<const DX12::IlluminationSource> illumination;
 			std::weak_ptr<const DX12::Shape> covering;
 			bool recheck = false;
 			DX12::ReferencePlacement source;

@@ -1,0 +1,188 @@
+#include "Common/Math.hlsli"
+#include "Common/RaytracedIllumination.hlsli"
+
+Texture2DArray<float4> Receivers : register(t0);
+Texture2D<uint4> PreviousGuide : register(t1);
+Texture2D<float4> PreviousGI : register(t2);
+Texture2D<float4> PreviousReflection : register(t3);
+RWTexture2D<float4> Diffuse : register(u0);
+RWTexture2D<float4> Specular : register(u1);
+RWTexture2D<float4> Distances : register(u2);
+RWTexture2D<uint4> NextGuide : register(u3);
+RWTexture2D<float4> NextGI : register(u4);
+RWTexture2D<float4> NextReflection : register(u5);
+
+cbuffer Parameters : register(b0)
+{
+	uint2 Size;
+	uint Signals;
+	uint History;
+	float2 JitterDelta;
+	uint Regenerated;
+};
+
+static const uint kMaxHistory = 12;
+static const float kNormalAgreement = 0.9f;
+static const float kDepthTolerance = 0.015f;
+static const float kGlossTolerance = 0.15f;
+
+uint PackNormal(float3 normal, float gloss)
+{
+	const uint4 q = uint4(round(saturate(float4(normal * 0.5f + 0.5f, gloss)) * 255));
+	return q.x | (q.y << 8) | (q.z << 16) | (q.w << 24);
+}
+
+bool Compatible(uint packed, float3 normal, float gloss, bool reflection)
+{
+	const float3 other = float3(packed & 255, (packed >> 8) & 255, (packed >> 16) & 255) * (2.0f / 255) - 1;
+	return dot(normal, other) > kNormalAgreement && (!reflection || abs(gloss - (packed >> 24) / 255.0f) < kGlossTolerance);
+}
+
+bool SameDepth(float a, float b)
+{
+	return a != 0 && b != 0 && abs(a - b) <= max(1.0f, abs(a) * kDepthTolerance);
+}
+
+bool SameHit(float a, float b)
+{
+	return (a > 0) == (b > 0) && abs(a - b) <= max(4.0f, a * 0.15f);
+}
+
+bool Water(float alpha)
+{
+	return alpha >= RaytracedIllumination::kWaterHit;
+}
+
+bool Hole(float alpha)
+{
+	return alpha < 0 || alpha == RaytracedIllumination::kWaterHole;
+}
+
+struct Receiver
+{
+	float3 normal;
+	float gloss;
+	float depth;
+	float3 motion;
+	bool water;
+};
+
+Receiver GetReceiver(uint2 p, bool water)
+{
+	Receiver r;
+	r.water = water;
+	const float4 motion = Receivers[uint3(p, RaytracedIllumination::kMotion)];
+	if (water) {
+		const float4 plane = Receivers[uint3(p, RaytracedIllumination::kWater)];
+		const float4 guide = Receivers[uint3(p, RaytracedIllumination::kWaterMotionDepth)];
+		r.normal = RaytracedIllumination::WaveNormal(plane);
+		r.gloss = 1 - RaytracedIllumination::WaveRoughness(plane);
+		r.depth = guide.z + motion.w;
+		r.motion = guide.xyw;
+	} else {
+		const float4 surface = Receivers[uint3(p, RaytracedIllumination::kSurface)];
+		r.normal = surface.xyz;
+		r.gloss = surface.w;
+		r.depth = Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a + motion.z;
+		r.motion = float3(motion.xy, Receivers[uint3(p, RaytracedIllumination::kSpecularDepthDelta)].a);
+	}
+	return r;
+}
+
+float4 Filter(uint2 p, Receiver r, bool reflection, float4 center, inout float hit, out uint age)
+{
+	age = 0;
+	const bool sampled = !Hole(center.a);
+	if (!r.depth || (reflection && (r.gloss < 0 || center.a == 0 || center.a == RaytracedIllumination::kWaterMiss)))
+		return center;
+	const float filter = reflection ? RaytracedIllumination::ReflectionFilter(1 - r.gloss) : 1;
+	age = sampled ? 1 : 0;
+	if (sampled && filter == 0)
+		return center;
+
+	float4 old = 0;
+	uint oldAge = 0;
+	const float2 previous = float2(p) + r.motion.xy * Size + JitterDelta;
+	const int2 q = int2(round(previous));
+	if (History && all(q >= 0) && all(q < int2(Size))) {
+		const uint4 guide = PreviousGuide[q];
+		const float depth = f16tof32(r.water ? guide.z >> 16 : guide.z & 65535);
+		const float oldHit = f16tof32(guide.w >> 16);
+		old = reflection ? PreviousReflection[q] : PreviousGI[q];
+		if (SameDepth(r.depth + r.motion.z, depth) && Compatible(r.water ? guide.y : guide.x, r.normal, r.gloss, reflection) &&
+			(!reflection || (Water(old.a) == r.water && (!sampled || SameHit(hit, oldHit))))) {
+			oldAge = (guide.w >> (reflection ? 8 : 0)) & 255;
+			if (reflection && !sampled && oldAge)
+				hit = oldHit;
+		}
+	}
+	// A smooth mirror may reuse a matching checkerboard sample without blurring its neighbours.
+	if (oldAge && !sampled && filter == 0) {
+		age = 1;
+		return old;
+	}
+
+	float4 sum = sampled ? center : 0;
+	float weight = sampled ? 1 : 0;
+	float4 lower = sampled ? center : 65504;
+	float4 upper = max(0, sum);
+	static const int2 kTaps[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+	[unroll] for (uint i = 0; i < 4; ++i) {
+		const int2 tap = int2(p) + kTaps[i];
+		if (any(tap < 0) || any(tap >= int2(Size)))
+			continue;
+		const float4 value = reflection ? Specular[tap] : Diffuse[tap];
+		if (Hole(value.a) || (reflection && value.a != (r.water ? RaytracedIllumination::kWaterHit : 1)))
+			continue;
+		if (r.water && Receivers[uint3(tap, RaytracedIllumination::kWater)].w != Receivers[uint3(p, RaytracedIllumination::kWater)].w)
+			continue;
+		const Receiver s = GetReceiver(tap, r.water);
+		if (!SameDepth(r.depth, s.depth) || dot(r.normal, s.normal) < kNormalAgreement ||
+			(reflection && (abs(r.gloss - s.gloss) > kGlossTolerance || (sampled && !SameHit(hit, Distances[tap].y)))))
+			continue;
+		const float w = sampled ? 0.25f * filter : 1;
+		sum += w * value;
+		weight += w;
+		lower = min(lower, value);
+		upper = max(upper, value);
+	}
+	if (!weight)
+		return oldAge ? old : center;
+	float4 result = sum / weight;
+	if (oldAge) {
+		const float4 margin = (upper - lower) * 0.5f + 0.01f;
+		const float historyWeight = float(oldAge) / (oldAge + 1);
+		result = lerp(result, clamp(old, lower - margin, upper + margin), historyWeight * (sampled ? filter : 1));
+	}
+	if (reflection)
+		result.a = r.water ? RaytracedIllumination::kWaterHit : 1;
+	else
+		result.a = saturate(result.a);
+	age = min(oldAge + uint(sampled), kMaxHistory);
+	return result;
+}
+
+[numthreads(kIlluminationGroup, kIlluminationGroup, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	const uint2 p = id.xy;
+	if (any(p >= Size))
+		return;
+	const Receiver opaque = GetReceiver(p, false);
+	const float4 specular = Specular[p];
+	const Receiver surface = GetReceiver(p, Water(specular.a));
+	uint diffuseAge = 0, specularAge = 0;
+	float hit = Distances[p].y;
+	if (Signals & kIlluminationRRGI) {
+		float unused = 0;
+		const float4 raw = Diffuse[p];
+		float4 value = Filter(p, opaque, false, raw, unused, diffuseAge);
+		if (Regenerated & kIlluminationRRGI)
+			value.rgb = raw.rgb;
+		NextGI[p] = value;
+	}
+	if (Signals & kIlluminationRRSpecular)
+		NextReflection[p] = Filter(p, surface, true, specular, hit, specularAge);
+	NextGuide[p] = uint4(PackNormal(opaque.normal, opaque.gloss), PackNormal(surface.normal, surface.gloss),
+		f32tof16(opaque.depth) | (f32tof16(surface.depth) << 16), diffuseAge | (specularAge << 8) | (f32tof16(hit) << 16));
+}

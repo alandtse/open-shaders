@@ -3,6 +3,7 @@
 #include "Features/Skylighting.h"
 #include "Features/Wind/Wind.h"
 #include "Utils/Game.h"
+#include "Utils/GrassWindInput.h"
 
 #include <bit>
 
@@ -61,12 +62,10 @@ bool GrassOptimizations::UploadCullBucketConstants(ID3D11DeviceContext* ctx)
 
 	// SetupTechnique populates the fog color for PerGeometry register c16.
 	static const auto* fogNearColor = reinterpret_cast<const float*>(REL::VariantID(527805, 414756, 0x34240D0).address() + (globals::game::isVR ? 0x200 : 0x100));
-	static const auto* grassWindAmount = reinterpret_cast<const float*>(REL::VariantID(527802, 414753, 0x34240B8).address());
-	static const auto* windGrassMultiplier = reinterpret_cast<const float*>(REL::VariantID(513337, 391112, 0x1ED3E48).address());
 
 	GrassPerGeometry geometry{};
 	std::memcpy(geometry.fogNearColor, fogNearColor, sizeof(geometry.fogNearColor));
-	geometry.windVector[2] = std::min(*grassWindAmount, 60.0f) * *windGrassMultiplier;
+	geometry.windVector[2] = Util::GrassWindIntensity();
 	geometry.scaleMask[2] = 1.0f;
 
 	if (auto* sunLight = GetSunLight()) {

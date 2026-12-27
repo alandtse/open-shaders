@@ -1463,7 +1463,7 @@ namespace NativeLLF
 				word[1] = prefix;
 				prefix += uint32_t(std::popcount(word[0]));
 			}
-			frame->shadowClusterMappingValid = validMapping && prefix == shadowCount;
+			frame->shadowClusterMappingValid = shadowCount != 0 && validMapping && prefix == shadowCount;
 			TracyPlot("NativeLLF.residentStaticShadowcasters", int64_t(residentStaticCount));
 			frame->revision = publicationSerial.fetch_add(1, std::memory_order_relaxed) + 1;
 			{

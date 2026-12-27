@@ -197,7 +197,7 @@ public:
 	json GetUnsavedSettingsChanges();
 
 	/** @brief Saves a feature's boot preference immediately; returns false on failure. */
-	bool SetFeatureBootEnabled(const std::string& featureName, bool enabled);
+	bool SetFeatureBootEnabled(const std::string& featureName, bool enabled, json preferences = json::object());
 	/** @brief Saves a loaded feature's favorite status immediately; returns false on failure. */
 	bool SetFeatureFavorite(const std::string& featureName, bool favorite);
 	/** @brief Saves category or alphabetical feature sorting immediately; returns false on failure. */

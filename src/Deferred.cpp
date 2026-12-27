@@ -12,6 +12,8 @@
 #include "WaterReflectionSchedule.h"
 
 #include "Features/CSEditor.h"
+#include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12NativeScene.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
@@ -466,6 +468,10 @@ void Deferred::DeferredPasses()
 	auto& skylighting = globals::features::skylighting;
 
 	auto& ssgi = globals::features::screenSpaceGI;
+	const bool raytraced = globals::features::dx12Control.ExecutesRaytracedIllumination();
+	auto* illumination = raytraced ? globals::features::dx12NativeScene().SubmitIllumination({
+		Util::AsReal(main.SRV), Util::AsReal(normalRoughness.SRV), Util::AsReal(reflectance.SRV), Util::GetCurrentSceneDepthSRV(false),
+		Util::AsReal(albedo.SRV), Util::AsReal(motionVectors.SRV) }) : nullptr;
 	if (ssgi.loaded)
 		ssgi.DrawSSGI();
 	auto [ssgi_ao, ssgi_y, ssgi_cocg, ssgi_gi_spec] = ssgi.GetOutputTextures();
@@ -479,6 +485,7 @@ void Deferred::DeferredPasses()
 	auto& dynamicCubemaps = globals::features::dynamicCubemaps;
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.UpdateCubemap();
+	const auto indirect = illumination ? illumination->Acquire() : DX12Native::IlluminationOutputs{};
 
 	auto& ibl = globals::features::ibl;
 
@@ -498,14 +505,14 @@ void Deferred::DeferredPasses()
 			Util::AsReal(albedo.SRV),                                                                        // t1  AlbedoTexture
 			Util::AsReal(normalRoughness.SRV),                                                               // t2  NormalRoughnessTexture
 			Util::AsReal(masks.SRV),                                                                         // t3  MasksTexture
-			dynamicCubemaps.loaded || globals::game::isVR ? Util::GetCurrentSceneDepthSRV(false) : nullptr,  // t4  DepthTexture (24/32-bit; HLSL type baked at compile via TERRAIN_BLENDING)
-			dynamicCubemaps.loaded ? Util::AsReal(reflectance.SRV) : nullptr,                                // t5  ReflectanceTexture
-			dynamicCubemaps.loaded ? dynamicCubemaps.envTexture->srv.get() : nullptr,                        // t6  EnvTexture
+			dynamicCubemaps.loaded || raytraced || globals::game::isVR ? Util::GetCurrentSceneDepthSRV(false) : nullptr,  // t4  DepthTexture
+			dynamicCubemaps.loaded || raytraced ? Util::AsReal(reflectance.SRV) : nullptr,                  // t5  ReflectanceTexture
+			dynamicCubemaps.loaded ? dynamicCubemaps.envTexture->srv.get() : indirect.specular,             // t6  EnvTexture or reflected radiance
 			dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr,             // t7  EnvReflectionsTexture
 			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                            // t8  SkylightingProbeArray
 			Util::AsReal(masks2.SRV),                                                                        // t9  Masks2Texture (vertexAO in .x, category in .y)
-			ssgi_ao,                                                                                         // t10 SsgiAoTexture
-			ssgi_y,                                                                                          // t11 SsgiYTexture
+			raytraced ? indirect.diffuse : ssgi_ao,                                                         // t10 SsgiAoTexture or diffuse bounce and occlusion
+			raytraced ? indirect.receivers : ssgi_y,                                                        // t11 SsgiYTexture or receiver guides
 			ssgi_cocg,                                                                                       // t12 SsgiCoCgTexture
 			ssgi_gi_spec,                                                                                    // t13 SsgiSpecularTexture
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                             // t14 EnvIBLTexture
@@ -574,6 +581,8 @@ void Deferred::DeferredPasses()
 
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.PostDeferred();
+	else if (raytraced)
+		indirect.BindWater();
 
 	if (globals::features::effects11.loaded)
 		globals::features::effects11.DrawVolumetricRays();
@@ -846,6 +855,8 @@ ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
 
 void Deferred::ClearShaderCache()
 {
+	if (globals::features::dx12Control.ExecutesRaytracedIllumination())
+		globals::features::dx12NativeScene().ResetIllumination();
 	mainCompositeCS.Reset();
 	mainCompositeInteriorCS.Reset();
 }
@@ -906,6 +917,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 
 	if (globals::features::dynamicCubemaps.loaded)
 		defines.push_back({ "DYNAMIC_CUBEMAPS", nullptr });
+	else if (globals::features::dx12Control.ExecutesRaytracedIllumination())
+		defines.emplace_back(DX12Native::kIlluminationDefine, "1");
 
 	if (globals::features::skylighting.loaded)
 		defines.push_back({ "SKYLIGHTING", nullptr });
@@ -948,6 +961,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 
 	if (globals::features::dynamicCubemaps.loaded)
 		defines.push_back({ "DYNAMIC_CUBEMAPS", nullptr });
+	else if (globals::features::dx12Control.ExecutesRaytracedIllumination())
+		defines.emplace_back(DX12Native::kIlluminationDefine, "1");
 
 	if (globals::features::screenSpaceGI.loaded) {
 		defines.push_back({ "SSGI", nullptr });

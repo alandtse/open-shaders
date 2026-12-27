@@ -98,6 +98,9 @@ public:
 	/** @brief Binds the wind buffer, and the bend data for a tree LOD draw, for the current Lighting, Utility or DistantTree draw when they differ from what is bound. Called from State::Draw for draws only. */
 	void SetShaderResources(ID3D11DeviceContext* a_context);
 
+	/** @brief Binds the same billboard phase used by DistantTree, including map-menu suppression. */
+	void BindBillboardCS(ID3D11DeviceContext* context) const;
+
 	void ApplyPreset(Preset a_preset);
 
 	/** @brief Picks out the tree LOD draws between SetupGeometry and RestoreGeometry of the Lighting and Utility shaders. */

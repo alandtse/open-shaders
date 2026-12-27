@@ -14,6 +14,9 @@
 
 namespace DX12Native
 {
+	struct IlluminationGeometry;
+	struct VegetationInstances;
+
 	/** @brief Built bottom-level acceleration structure for one mesh. */
 	struct BottomLevel
 	{
@@ -27,6 +30,8 @@ namespace DX12Native
 	{
 		std::shared_ptr<const SceneInputs> inputs;
 		std::vector<std::shared_ptr<const BottomLevel>> bottoms;
+		std::shared_ptr<const IlluminationGeometry> illumination;
+		std::shared_ptr<const VegetationInstances> vegetation;
 		winrt::com_ptr<ID3D12Resource> acceleration;
 		winrt::com_ptr<ID3D12Fence> producerFence;
 		uint64_t producerValue = 0;
@@ -35,6 +40,13 @@ namespace DX12Native
 		uint32_t alphaInstances = 0, alphaUniqueBlas = 0;
 		uint64_t geometryRevision = 0;
 		uint32_t scope = 0;
+
+		/** @brief Supplemental LOD and vegetation leave static shadow guides valid. */
+		[[nodiscard]] uint64_t ShadowRevision() const
+		{
+			const auto base = inputs && inputs->residency ? inputs->residency->illuminationBaseRevision : 0;
+			return base ? base : geometryRevision;
+		}
 	};
 
 	/** @brief Advances rigid BLAS and TLAS builds on the native DX12 queue. */
@@ -71,6 +83,7 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12CommandAllocator> allocator;
 			winrt::com_ptr<ID3D12GraphicsCommandList4> commands;
 			winrt::com_ptr<ID3D12Resource> sourceUpload;
+			std::vector<winrt::com_ptr<ID3D12Resource>> hitUploads;
 			winrt::com_ptr<ID3D12Resource> scratch;
 			std::vector<std::shared_ptr<BottomLevel>> bottomLevels;
 			std::vector<std::shared_ptr<const BottomLevel>> compacted;
@@ -104,6 +117,7 @@ namespace DX12Native
 		bool topStale = false;
 		std::shared_ptr<const SceneInputs> target;
 		std::shared_ptr<const TopLevel> published;
+		std::shared_ptr<const IlluminationGeometry> hitGeometry;
 		uint64_t generation = 0, nextFence = 0;
 		uint64_t targetRevision = 0;
 		uint32_t targetScope = 0;

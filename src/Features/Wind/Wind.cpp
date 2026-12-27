@@ -55,11 +55,6 @@ namespace
 		       netimmerse_cast<RE::BSLeafAnimNode*>(a_geometry->parent);
 	}
 
-	bool IsTreeGeometry(const RE::BSGeometry* a_geometry)
-	{
-		return IsExplicitTrunkGeometry(a_geometry) || IsExplicitTreeLeavesGeometry(a_geometry);
-	}
-
 	bool SupportsTreeBend(const RE::BSShader& a_shader, uint32_t a_vertexDescriptor)
 	{
 		if (a_shader.shaderType == RE::BSShader::Type::Lighting) {
@@ -87,7 +82,7 @@ namespace
 
 		const auto shaderType = a_pass->shader->shaderType.get();
 		return (shaderType == RE::BSShader::Type::Lighting || shaderType == RE::BSShader::Type::Utility) &&
-		       IsTreeGeometry(a_pass->geometry);
+		       Wind::IsTreeBendGeometry(a_pass->geometry);
 	}
 }
 
@@ -785,6 +780,11 @@ void Wind::SetupResources()
 {
 	SetupGrassWindResources();
 	SetupTreeWindResources();
+}
+
+bool Wind::IsTreeBendGeometry(const RE::BSGeometry* geometry)
+{
+	return IsExplicitTrunkGeometry(geometry) || IsExplicitTreeLeavesGeometry(geometry);
 }
 
 bool Wind::IsTreeBendRenderPass(const RE::BSRenderPass* a_pass) const

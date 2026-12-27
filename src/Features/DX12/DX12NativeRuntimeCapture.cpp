@@ -2,6 +2,7 @@
 #include "DX12Control.h"
 #include "DX12ShapeEquivalence.h"
 #include "DX12TaskScheduler.h"
+#include "IlluminationMaterialCapture.h"
 #include "SystemMemoryBudget.h"
 
 #include "Globals.h"
@@ -291,6 +292,12 @@ namespace DX12Native
 			if (recheck) {
 				packet.covering = std::move(covering);
 			} else {
+				if (candidate.illuminationGeometry) {
+					const auto& runtime = candidate.illuminationGeometry->GetGeometryRuntimeData();
+					packet.illumination = std::make_shared<const DX12::IlluminationSource>(
+						DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), runtime.vertexDesc,
+							!candidate.primaryReceiver && !candidate.shadowCaster ? runtime.alphaProperty.get() : nullptr, candidate.illuminationGeometry));
+				}
 				packet.vertices.resize(static_cast<size_t>(vertexBytes));
 				std::memcpy(packet.vertices.data(), candidate.vertices, packet.vertices.size());
 				packet.indices.assign(candidate.indices, candidate.indices + indexCount);
@@ -391,6 +398,7 @@ namespace DX12Native
 			return { true, grid->preparedGeometryRevision, covering };
 		}
 		DX12::PreparationMemoryReservation allocation(uint64_t(packet.vertexCount) * sizeof(float3) +
+			(packet.illumination ? packet.illumination->DecodedBytes(packet.vertexCount) : 0) +
 													  uint64_t(packet.indices.size()) * sizeof(uint32_t) + sizeof(DX12::Shape));
 		if (!allocation)
 			return {};
@@ -420,6 +428,8 @@ namespace DX12Native
 		if (!std::ranges::all_of(packet.indices, [&](uint16_t index) { return index < packet.vertexCount; }))
 			return {};
 		shape->indices.assign(packet.indices.begin(), packet.indices.end());
+		if (packet.illumination)
+			shape->illumination = packet.illumination->Decode(packet.vertices, packet.stride);
 		shape->mesh = DX12::MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));
 
 		const auto grid = globals::features::dx12Resources().GetGrid();

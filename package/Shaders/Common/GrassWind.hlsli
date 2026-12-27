@@ -59,7 +59,7 @@ namespace GrassWind
 		float2 instanceCoordinates, float tipWeight, float3 windVector, float windTimer, float windIntensityScale)
 	{
 		float windPower = windVector.z * windIntensityScale *
-		                  (CalculateFlutterWave(instanceCoordinates, windTimer) * (0.5 * (tipWeight * tipWeight)));
+		                  (CalculateFlutterWave(instanceCoordinates, windTimer) * (0.5 * (flutterWeight * flutterWeight)));
 
 		return float3(windVector.xy, 0) * windPower;
 	}
@@ -90,6 +90,27 @@ namespace GrassWind
 		float3 deformedPosition = RotateVector(relativePosition, bendAxis, bendAngle);
 		deformedPosition.z *= 1.0 - compression;
 		return deformedPosition - relativePosition;
+	}
+
+	float3 ApplyResponse(float tipWeight, float flutterWeight, float3 wind, float modelHeight, float rootHeight, float bladeReach,
+		float4 response, float flutter, out float3 bendAxis, out float bendAngle)
+	{
+		bendAxis = float3(response.xy, 0.0);
+		float3 displacement = 0.0f.xxx;
+		if (Permutation::EnableGrassWindSpringBend != 0u) {
+			displacement = CalculateAmbientDisplacement(
+				tipWeight, modelHeight, rootHeight, bendAxis, response.z, response.w, bendAngle);
+		} else {
+			bendAngle = 0.0f;
+		}
+		if (Permutation::EnableAmbientGrassWind != 0 && response.w >= 0.0f) {
+			float3 flutterDisplacement = CalculateFlutterDisplacement(
+				flutterWeight, bladeReach, bendAxis, flutter);
+			return displacement + RotateVector(flutterDisplacement, bendAxis, bendAngle);
+		}
+		float3 vanillaDisplacement = float3(wind.xy, 0.0) *
+		                             (wind.z * flutter * (0.5 * flutterWeight * flutterWeight));
+		return displacement + RotateVector(vanillaDisplacement, bendAxis, bendAngle);
 	}
 }
 

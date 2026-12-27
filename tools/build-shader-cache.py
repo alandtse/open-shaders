@@ -993,6 +993,13 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
     def loaded(*features):
         return {feature_defines[name]: "" for name in features if name in enabled}
 
+    illumination = raytraced_illumination_available(source_root, runtime)
+    if illumination:
+        add("DX12NativeScene/PrepareIllumination.hlsl", "cs_5_0", {}, {"TERRAIN_BLENDING": None})
+        grass = {"ILLUMINATION_GRASS": None}
+        add("DX12NativeScene/DeformIllumination.hlsl", "cs_5_0", {}, {"TREE_WIND": None},
+            grass, grass | {"GRASS_COLLISION": None})
+
     composite = dict.fromkeys(loaded("DynamicCubemaps", "ImageBasedLighting", "TerrainBlending"))
     if "ScreenSpaceGI" in enabled:
         composite["SSGI"] = None
@@ -1001,6 +1008,8 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
         composite["FRAMEBUFFER"] = None
     for scene in ({"INTERIOR": None}, dict.fromkeys(loaded("Skylighting", "PhysicalSky"))):
         add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene)
+        if illumination:
+            add("DeferredCompositeCS.hlsl", "cs_5_0", illumination_defines(composite) | scene)
         if "ScreenSpaceGI" in enabled:
             add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | {"SSGI_AO_ONLY": None})
             add("DeferredCompositeCS.hlsl", "cs_5_0", composite | scene | {"SSGI_SPECULAR": None})
@@ -1163,27 +1172,61 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
 
 
 NATIVE_LLF_CACHE_SUFFIX = "-NativeLLF-Od"
+ILLUMINATION_CACHE_SUFFIX = "-NativeLLF-RTGI-Od"
 
 
-def native_llf_cache_path(relative: str) -> str:
+def native_llf_cache_path(relative: str, illumination: bool = False) -> str:
     path = Path(relative)
-    return (path.parent / (path.stem + NATIVE_LLF_CACHE_SUFFIX + path.suffix)).as_posix()
+    suffix = ILLUMINATION_CACHE_SUFFIX if illumination else NATIVE_LLF_CACHE_SUFFIX
+    return (path.parent / (path.stem + suffix + path.suffix)).as_posix()
+
+
+def native_llf_blob(path: Path) -> bool:
+    return path.stem.endswith((NATIVE_LLF_CACHE_SUFFIX, ILLUMINATION_CACHE_SUFFIX))
+
+
+def raytraced_illumination_available(source_root: Path, runtime: str) -> bool:
+    return runtime == "SE" and (source_root / "src/Features/DX12/RaytracedIllumination.cpp").is_file()
+
+
+def illumination_defines(names: dict) -> dict:
+    replaced = {"DYNAMIC_CUBEMAPS", "ENABLESSR", "SSGI", "SSGI_AO_ONLY", "SSGI_SPECULAR"}
+    return {name: value for name, value in names.items() if name not in replaced} | {"RAYTRACED_ILLUMINATION": "1"}
 
 
 def native_llf_available(source_root: Path, runtime: str) -> bool:
     return runtime == "SE" and (source_root / "src/Features/NativeLLF/NativeLightingFeature.cpp").is_file()
 
 
-def native_llf_key(key: str) -> str:
-    names = engine_macros(key)
-    names.update({"LIGHT_LIMIT_FIX": None, "NATIVE_LLF": "1"})
+def native_llf_defines(names: dict, illumination: bool) -> dict:
+    names = names | {"LIGHT_LIMIT_FIX": None, "NATIVE_LLF": "1"}
+    return illumination_defines(names) if illumination else names
+
+
+def native_llf_key(key: str, illumination: bool = False) -> str:
+    names = native_llf_defines(engine_macros(key), illumination)
     return key.split(":", 2)[0] + ":Pixel:" + "".join(
         name + (f"={value}" if value else "") + " " for name, value in sorted(names.items()))
 
 
 def native_llf_candidate(relative: str, source: str) -> bool:
     path = Path(relative)
-    return source == "Lighting.hlsl" and path.parent.as_posix() == "Lighting" and path.suffix == ".pso" and NATIVE_LLF_CACHE_SUFFIX not in path.stem
+    return source == "Lighting.hlsl" and path.parent.as_posix() == "Lighting" and path.suffix == ".pso" and not native_llf_blob(path)
+
+
+def native_llf_modes(source_root: Path, runtime: str) -> tuple:
+    if not native_llf_available(source_root, runtime):
+        return ()
+    return (False, True) if raytraced_illumination_available(source_root, runtime) else (False,)
+
+
+def add_native_lighting(permutations: dict, source_root: Path, runtime: str) -> None:
+    modes = native_llf_modes(source_root, runtime)
+    for relative, (source, key) in list(permutations.items()):
+        if native_llf_candidate(relative, source):
+            for illumination in modes:
+                path = native_llf_cache_path(relative, illumination)
+                permutations[path] = (source, native_llf_key(key, illumination))
 
 
 def release_shader_permutations(config: Path, runtime: str, source_root: Path) -> dict:
@@ -1194,10 +1237,7 @@ def release_shader_permutations(config: Path, runtime: str, source_root: Path) -
         if relative in permutations and permutations[relative] != permutation:
             raise ValueError(f"Captured shader conflicts with validation matrix: {relative}")
         permutations[relative] = permutation
-    if native_llf_available(source_root, runtime):
-        for relative, (source, key) in list(permutations.items()):
-            if native_llf_candidate(relative, source):
-                permutations[native_llf_cache_path(relative)] = (source, native_llf_key(key))
+    add_native_lighting(permutations, source_root, runtime)
     return permutations
 
 
@@ -1213,10 +1253,7 @@ def capture_shader_inputs(log: Path, output: Path) -> None:
     with tempfile.TemporaryDirectory() as directory:
         config = filter_profile_defines(CONFIGS[runtime], Path(directory) / "profile.yaml", strip)
         base = cache_shader_permutations(config, runtime)
-        if native_llf_available(REPO, runtime):
-            for relative, (source, key) in list(base.items()):
-                if native_llf_candidate(relative, source):
-                    base[native_llf_cache_path(relative)] = (source, native_llf_key(key))
+        add_native_lighting(base, REPO, runtime)
     requests = {}
     for record in records:
         if record["kind"] == "standalone":
@@ -1377,7 +1414,7 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
     def build_command(item, destination):
         relative, request = item
         destination.parent.mkdir(parents=True, exist_ok=True)
-        native = NATIVE_LLF_CACHE_SUFFIX in destination.stem
+        native = native_llf_blob(destination)
         if skips_optimization(relative) and not native:
             identity = permutation_identity(request["source"], request_defines(request))
             return _fxc_command(fxc, _STAGE_BY_CLASS[request["stage"]], identity, destination, include_dirs) + [
@@ -1396,7 +1433,7 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
 
     def compile_one(index):
         relative, request = items[index]
-        unoptimized = skips_optimization(relative) or NATIVE_LLF_CACHE_SUFFIX in destinations[index].stem
+        unoptimized = skips_optimization(relative) or native_llf_blob(destinations[index])
         start = time.perf_counter()
         result = subprocess.run(commands[index], capture_output=True, text=True)
         elapsed_ms[index] = round((time.perf_counter() - start) * 1000)
@@ -1472,14 +1509,17 @@ def unoptimized_permutation_requests(cache_dir: Path, config: Path, runtime: str
                 request["source"], request_defines(request)))
 
     tasks = []
+    modes = native_llf_modes(REPO, runtime)
     for relative, (stage, identity) in sorted(candidates.items()):
         if skips_optimization(relative) and (cache_dir / relative).is_file():
             tasks.append((stage, identity, cache_dir / relative))
-            if native_llf_available(REPO, runtime) and native_llf_candidate(relative, identity["source"]):
-                defines = {define.partition("=")[0]: define for define in identity["defines"]}
-                defines.update({"LIGHT_LIMIT_FIX": "LIGHT_LIMIT_FIX", "NATIVE_LLF": "NATIVE_LLF=1"})
-                native_identity = permutation_identity(identity["source"], sorted(defines.values()))
-                tasks.append((stage, native_identity, cache_dir / native_llf_cache_path(relative)))
+            if native_llf_candidate(relative, identity["source"]):
+                names = {name: value for name, _, value in (d.partition("=") for d in identity["defines"])}
+                for illumination in modes:
+                    defines = native_llf_defines(names, illumination)
+                    native_identity = permutation_identity(identity["source"], sorted(
+                        name + (f"={value}" if value else "") for name, value in defines.items()))
+                    tasks.append((stage, native_identity, cache_dir / native_llf_cache_path(relative, illumination)))
     return tasks
 
 
@@ -1497,7 +1537,7 @@ def _fxc_command(fxc: str, stage: str, identity: dict, destination: Path, includ
     """The runtime's unoptimized compile, minus strictness and disk-cache validation."""
     command = [fxc, "/nologo", "/T", _PROFILE_BY_STAGE[stage], "/E", "main", "/Od",
                "/Fo", str(destination)]
-    if NATIVE_LLF_CACHE_SUFFIX in destination.stem:
+    if native_llf_blob(destination):
         command.extend(("/Ges", "/Vd"))
     for directory in include_dirs:
         command.extend(("/I", directory))
@@ -1522,8 +1562,8 @@ def compile_unoptimized_permutations(cache: Path, shaders: Path, runtime: str, f
         raise ValueError("Compiled cache is missing CompileConfig.yaml")
     include_dirs = unoptimized_include_dirs(shaders)
     tasks = unoptimized_permutation_requests(cache, config, runtime)
-    missing = [task for task in tasks if NATIVE_LLF_CACHE_SUFFIX in task[2].stem]
-    present = [task for task in tasks if NATIVE_LLF_CACHE_SUFFIX not in task[2].stem]
+    missing = [task for task in tasks if native_llf_blob(task[2])]
+    present = [task for task in tasks if not native_llf_blob(task[2])]
     sample = random.Random(0).sample(present, min(UNOPTIMIZED_VERIFY_SAMPLE, len(present)))
 
     def build_command(task, destination):

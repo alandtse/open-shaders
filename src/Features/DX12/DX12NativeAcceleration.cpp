@@ -1,8 +1,11 @@
 #include "DX12NativeAcceleration.h"
-#include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "AccelerationBatchPolicy.h"
 #include "DX12GpuRetirement.h"
 #include "GraphicsInterop.h"
+#include "IlluminationCapture.h"
+#include "IlluminationCoverage.h"
+#include "IlluminationGeometry.h"
+#include "IlluminationMotionData.h"
 #include "NativeResourceUpload.h"
 #include "SurfaceVisibilityDeadline.h"
 #include "Utils/TracyZones.h"
@@ -334,7 +337,7 @@ namespace DX12Native
 	bool AccelerationScene::BuildTop(Build& a_build)
 	{
 		ZoneScopedN("DX12::Acceleration::BuildTLAS");
-		if (!target || target->geometry.empty() || target->geometry.size() > kMaximumInstances)
+		if (!target || target->geometry.empty() || target->InstanceCount() > kMaximumInstances)
 			return false;
 		std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
 		auto top = std::make_shared<TopLevel>();
@@ -342,25 +345,44 @@ namespace DX12Native
 		top->geometryRevision = targetRevision;
 		top->scope = targetScope;
 		top->producerFence = completion;
-		instances.reserve(target->geometry.size());
+		instances.reserve(target->InstanceCount());
 		top->bottoms.reserve(target->geometry.size());
 
 		std::unordered_set<const BottomLevel*> counted;
 		std::unordered_set<const ID3D12Resource*> resident, alphaResident;
 		std::unordered_set<const BottomLevel*> alphaCounted;
+		std::shared_ptr<VegetationInstances> vegetation;
+		if (target->movingVegetation) {
+			vegetation = std::make_shared<VegetationInstances>();
+			vegetation->fixed.reserve(target->InstanceCount() - target->movingVegetation);
+		}
+		bool hasHitMaterials = false;
+		UINT geometryIndex = 0;
 		for (const auto& input : target->geometry) {
 			const auto found = bottoms.find(input->mesh);
 			if (found == bottoms.end())
 				return false;
 			D3D12_RAYTRACING_INSTANCE_DESC desc{};
 			std::memcpy(desc.Transform, input->transform.data(), sizeof(desc.Transform));
-			desc.InstanceID = UINT(instances.size());
-			const bool prepared = instances.size() < target->preparedInstanceCount;
-			desc.InstanceMask = (input->primaryReceiver ? (prepared ? kPreparedReceiver : kRuntimeReceiver) : 0u) |
-			                    (input->shadowCaster ? (prepared ? kPreparedCaster : kRuntimeCaster) : 0u);
+			const bool prepared = geometryIndex < target->preparedInstanceCount;
+			desc.InstanceID = geometryIndex++;
+			desc.InstanceMask = StaticGeometryMask(prepared, input->primaryReceiver, input->shadowCaster, bool(input->illumination));
 			desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
+			if (desc.InstanceMask == kIlluminationReceiver && input->illumination->HasCutout())
+				desc.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;
 			desc.AccelerationStructure = found->second->acceleration->GetGPUVirtualAddress() + found->second->offset;
+			const size_t first = instances.size();
 			instances.push_back(desc);
+			// Static hit records are indexed by InstanceID so all placements use one material and one BLAS.
+			if (desc.InstanceMask == kIlluminationReceiver) {
+				for (const auto& placement : input->illumination->extraPlacements) {
+					std::memcpy(desc.Transform, placement.data(), sizeof(desc.Transform));
+					instances.push_back(desc);
+				}
+			}
+			if (vegetation)
+				vegetation->Append(std::span(instances).subspan(first), input->illumination ? input->illumination->motion.get() : nullptr);
+			hasHitMaterials |= bool(input->illumination);
 			if (input->alphaBaked) {
 				++top->alphaInstances;
 				if (alphaCounted.insert(found->second.get()).second)
@@ -374,6 +396,7 @@ namespace DX12Native
 				top->blasBytes += found->second->acceleration->GetDesc().Width;
 		}
 
+		top->vegetation = std::move(vegetation);
 		const uint64_t bytes = uint64_t(instances.size()) * sizeof(instances.front());
 		a_build.sourceUpload = Buffer(bytes, D3D12_HEAP_TYPE_UPLOAD,
 			D3D12_RESOURCE_STATE_GENERIC_READ, L"DX12NativeScene::InstanceUpload");
@@ -397,6 +420,18 @@ namespace DX12Native
 			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::TLASScratch");
 		a_build.top = std::move(top);
 		Begin(a_build);
+		if (hasHitMaterials) {
+			const auto* previous = published && published->scope == targetScope ? published.get() : nullptr;
+			try {
+				if (previous && previous->inputs == target && previous->illumination)
+					a_build.top->illumination = previous->illumination;
+				else
+					a_build.top->illumination = IlluminationGeometry::Build(device.get(), a_build.commands.get(), *target,
+						hitGeometry.get(), a_build.hitUploads);
+			} catch (const std::exception& error) {
+				logger::warn("[Raytraced Illumination] Static hit data unavailable: {}", error.what());
+			}
+		}
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 		build.Inputs = inputs;
 		build.DestAccelerationStructureData = a_build.top->acceleration->GetGPUVirtualAddress();
@@ -406,6 +441,8 @@ namespace DX12Native
 		a_build.commands->ResourceBarrier(1, &barrier);
 		Submit(a_build);
 		a_build.top->producerValue = a_build.fence;
+		// Shadow publication is cleared on placement changes. Keep immutable pages on the same producer queue.
+		hitGeometry = a_build.top->illumination;
 		return true;
 	}
 
@@ -441,6 +478,7 @@ namespace DX12Native
 		compactions.clear();
 		topStale = false;
 		published.reset();
+		hitGeometry.reset();
 		targetRevision = 0;
 		targetScope = 0;
 		stalled = false;

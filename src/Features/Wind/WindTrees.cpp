@@ -296,7 +296,7 @@ void Wind::SetupTreeWindResources()
 	Util::SetResourceName(treeState.springSampler.get(), "Wind::TreeWindSpringSampler");
 }
 
-void Wind::UpdateTreeWindSpring()
+void Wind::UpdateTreeWindSpring(bool a_compute)
 {
 	if (!treeState.springConstantBuffer || !treeState.springSampler.get() || !globals::state)
 		return;
@@ -435,7 +435,6 @@ void Wind::UpdateTreeWindSpring()
 	}
 
 	ID3D11Buffer* springBuffer = treeState.springConstantBuffer->CB();
-	context->VSSetConstantBuffers(kTreeWindSpringVertexConstantBufferSlot, 1, &springBuffer);
 	std::array<ID3D11ShaderResourceView*, kTreeWindSpringFieldCount> currentSpringSrvs{};
 	std::array<ID3D11ShaderResourceView*, kTreeWindSpringFieldCount> previousSpringSrvs{};
 	std::array<ID3D11ShaderResourceView*, kTreeWindSpringFieldCount> currentTransientSrvs{};
@@ -447,6 +446,17 @@ void Wind::UpdateTreeWindSpring()
 		currentTransientSrvs[qualityIndex] = treeState.transientTextures[qualityIndex][currentTextureIndex]->srv.get();
 		previousTransientSrvs[qualityIndex] = treeState.transientTextures[qualityIndex][currentTextureIndex ^ 1u]->srv.get();
 	}
+	ID3D11SamplerState* samplers[]{ treeState.springSampler.get() };
+	if (a_compute) {
+		context->CSSetConstantBuffers(kTreeWindSpringVertexConstantBufferSlot, 1, &springBuffer);
+		context->CSSetShaderResources(kTreeWindSpringCurrentTextureSlot,
+			static_cast<UINT>(currentSpringSrvs.size()), currentSpringSrvs.data());
+		context->CSSetShaderResources(kTreeWindTransientCurrentTextureSlot,
+			static_cast<UINT>(currentTransientSrvs.size()), currentTransientSrvs.data());
+		context->CSSetSamplers(kTreeWindSpringSamplerSlot, ARRAYSIZE(samplers), samplers);
+		return;
+	}
+	context->VSSetConstantBuffers(kTreeWindSpringVertexConstantBufferSlot, 1, &springBuffer);
 	context->VSSetShaderResources(kTreeWindSpringCurrentTextureSlot,
 		static_cast<UINT>(currentSpringSrvs.size()), currentSpringSrvs.data());
 	context->VSSetShaderResources(kTreeWindSpringPreviousTextureSlot,
@@ -455,6 +465,5 @@ void Wind::UpdateTreeWindSpring()
 		static_cast<UINT>(currentTransientSrvs.size()), currentTransientSrvs.data());
 	context->VSSetShaderResources(kTreeWindTransientPreviousTextureSlot,
 		static_cast<UINT>(previousTransientSrvs.size()), previousTransientSrvs.data());
-	ID3D11SamplerState* samplers[]{ treeState.springSampler.get() };
 	context->VSSetSamplers(kTreeWindSpringSamplerSlot, ARRAYSIZE(samplers), samplers);
 }

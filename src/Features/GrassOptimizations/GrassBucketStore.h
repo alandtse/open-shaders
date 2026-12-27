@@ -143,25 +143,12 @@ private:
 	};
 	using PendingEvent = std::variant<PendingCapture, Removal>;
 
-	/** @brief Locks the engine's shared instance-group table. */
-	class EngineGroupLock
-	{
-	public:
-		EngineGroupLock();
-		~EngineGroupLock();
-		EngineGroupLock(const EngineGroupLock&) = delete;
-		EngineGroupLock& operator=(const EngineGroupLock&) = delete;
-
-	private:
-		inline static REL::Relocation<volatile long*> word{ REL::VariantID(524610, 411250, 0x317C990) };
-	};
-
 	/** @brief Packs native 32-byte records into the layout decoded by Common/GrassInstance.hlsli. */
 	static void PackInstances(GrassInstanceSlice& slice, const void* sourceData);
 
 	static std::optional<PendingCapture> CaptureMetadata(RE::BSMultiStreamInstanceTriShape* shape, uint32_t count, uint32_t stride);
 
-	// Requires pendingMutex and EngineGroupLock while reading native group data.
+	// Requires pendingMutex and InstanceGroupLock while reading native group data.
 	void CaptureEngineGroup(const std::shared_ptr<GrassShapeRegistration>& registration, uint32_t engineGroup);
 
 	// Requires pendingMutex while invalidating lifetimes and updating the queues.

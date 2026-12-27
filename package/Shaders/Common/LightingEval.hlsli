@@ -233,7 +233,7 @@ void GetIndirectLobeWeights(out IndirectLobeWeights lobeWeights, IndirectContext
 	}
 #	endif
 	lobeWeights.diffuse = material.BaseColor;
-#	if defined(DYNAMIC_CUBEMAPS)
+#	if defined(DYNAMIC_CUBEMAPS) || (defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED))
 	if (any(material.F0 > 0.0)) {
 		const float3 N = context.worldNormal;
 		const float3 V = context.viewDir;

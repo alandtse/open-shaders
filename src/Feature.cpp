@@ -587,9 +587,9 @@ Feature* Feature::FindFeatureByShortName(const std::string& shortName)
 	return it != featuresByShortName.end() && it->second->loaded ? it->second : nullptr;
 }
 
-const Feature::FeatureReplacement* Feature::FindDeclaredReplacement(std::string_view featureShortName) const
+const Feature::FeatureReplacement* Feature::FindDeclaredReplacement(std::string_view featureShortName, ReplacementState state) const
 {
-	for (const auto& replacement : GetFeatureReplacements()) {
+	for (const auto& replacement : GetFeatureReplacements(state)) {
 		if (replacement.shortName == featureShortName)
 			return &replacement;
 	}
@@ -600,7 +600,7 @@ bool Feature::IsFeatureReplaced(std::string_view featureShortName, ReplacementSt
 {
 	static const auto providers = FilterFeatureList([](Feature* feature) { return !feature->GetFeatureReplacements().empty(); });
 	for (auto* provider : providers) {
-		if (!provider->FindDeclaredReplacement(featureShortName))
+		if (!provider->FindDeclaredReplacement(featureShortName, state))
 			continue;
 		if (state == ReplacementState::Effective ? provider->HasActiveFeatureReplacements() : provider->HasRequestedFeatureReplacements())
 			return true;

@@ -9,6 +9,7 @@
 #include "TruePBR.h"
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "Utils/Game.h"
+#include "Utils/GrassWindInput.h"
 #include "Utils/VersionedRelocation.h"
 #include "Wind/Wind.h"
 
@@ -268,7 +269,7 @@ void GrassOptimizations::UpdateGrass(const RE::NiCamera* cam, const CullView& vi
 
 	timeAccum += globals::game::smState->timerValues[1];
 	prevTimeBase = timeBase;
-	timeBase = globals::game::smState->timerValues[4] * 0.0016666667f * 6.2831802f;
+	timeBase = Util::GrassWindPhase();
 	// The storm time steps with vanilla's float grass timer, so it is only as precise as that timer; the double wrap only keeps the shader argument small.
 	globals::features::wind.AdvanceGrassStormTime(timeBase - prevTimeBase);
 

@@ -36,6 +36,23 @@ namespace DX12Native
 	{
 		constexpr uint64_t kMaxShadowBytecodeBytes = 4 * VideoMemoryBudget::kMiB;
 		constexpr uint32_t kShadowThreadGroupSize = 8;
+		// Slot growth and shrinking apply to light words. The optional last layer is never a light word.
+		struct VisibilityLayers
+		{
+			uint32_t count;
+			bool shareReceiver;
+
+			uint32_t Minimum() const { return ShadowVisibilityLayers(count, shareReceiver); }
+			uint32_t Target() const { return count ? ShadowVisibilityTarget(count) + uint32_t(shareReceiver) : Minimum(); }
+			bool Oversized(uint32_t capacity) const { return ShadowVisibilityOversized(capacity - uint32_t(shareReceiver), count); }
+			bool Suits(uint32_t capacity, bool keepOversized) const
+			{
+				if (!count)
+					return capacity >= Minimum() && (keepOversized || !Oversized(capacity));
+				return ShadowVisibilitySuits(capacity - uint32_t(shareReceiver), count, keepOversized);
+			}
+		};
+
 		struct Constants
 		{
 			Matrix projectionInverse, viewInverse;
@@ -44,13 +61,13 @@ namespace DX12Native
 			float reach, nearExclusionRadius;
 			uint32_t characterCasters, useWorldClusters;
 			float4 dynamicBoundsMin, dynamicBoundsMax;
-			uint32_t staticValidationPhase, reservedShadowPolicy;
+			uint32_t staticValidationPhase, receiverLayer;
 			uint32_t diagnosticStride, diagnosticLight, staticGeometryMask, guideEnabled;
 			float softness;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		static_assert(offsetof(Constants, dynamicBoundsMin) == 176 && offsetof(Constants, staticValidationPhase) == 208 &&
-					  offsetof(Constants, reservedShadowPolicy) == 212 && offsetof(Constants, diagnosticStride) == 216 &&
+					  offsetof(Constants, receiverLayer) == 212 && offsetof(Constants, diagnosticStride) == 216 &&
 					  offsetof(Constants, staticGeometryMask) == 224 && offsetof(Constants, softness) == 232);
 		uint32_t ProjectionMode(const Matrix& m)
 		{
@@ -329,8 +346,9 @@ namespace DX12Native
 				}
 			}
 			const float reach = controls.reach > 0.0f ? controls.reach : kNativeSurfaceShadowReach;
+			const auto shadowRevision = scene->ShadowRevision();
 			const auto keyFor = [&](const PackedNativeLight& r) {
-				return Key{ r[0], r[2], controls.nearExclusionRadius * std::max(1.0f, r[3][0]), reach, scene->scope, kStaticCasters, scene->geometryRevision };
+				return Key{ r[0], r[2], controls.nearExclusionRadius * std::max(1.0f, r[3][0]), reach, scene->scope, kStaticCasters, shadowRevision };
 			};
 			std::vector<std::optional<Key>> keys(count);
 			std::unordered_set<Key, KeyHash> wanted;
@@ -348,7 +366,7 @@ namespace DX12Native
 				wanted.insert(key);
 			}
 			std::erase_if(entries, [&](const auto& item) {
-				return item.first.scope != scene->scope || item.first.revision != scene->geometryRevision;
+				return item.first.scope != scene->scope || item.first.revision != shadowRevision;
 			});
 			for (const auto& key : wanted)
 				if (const auto found = entries.find(key); found != entries.end())
@@ -655,7 +673,7 @@ namespace DX12Native
 		return replacement;
 	}
 
-	void ShadowMaskTrace::FinishSlotPreparation(bool wait, uint32_t width, uint32_t height, uint32_t lightCount)
+	void ShadowMaskTrace::FinishSlotPreparation(bool wait, uint32_t width, uint32_t height, uint32_t lightCount, bool shareReceiver)
 	{
 		if (!slotPreparation)
 			return;
@@ -666,12 +684,13 @@ namespace DX12Native
 		if (!slotPreparation->done.load(std::memory_order_acquire))
 			return;
 		auto& prepared = slotPreparation->slot;
+		const VisibilityLayers layers{ lightCount, shareReceiver };
 		if (!prepared)
 			oversizedChecks = 0;
-		else if (prepared->width == width && prepared->height == height && prepared->lightVisibilityCapacity >= ShadowVisibilityCapacity(lightCount)) {
+		else if (prepared->width == width && prepared->height == height && prepared->lightVisibilityCapacity >= layers.Minimum()) {
 			const bool keepOversized = oversizedChecks < kOversizedSlotChecks;
 			const auto outdated = [&](const auto& slot) {
-				return !slot || slot->width != width || slot->height != height || !ShadowVisibilitySuits(slot->lightVisibilityCapacity, lightCount, keepOversized);
+				return !slot || slot->width != width || slot->height != height || !layers.Suits(slot->lightVisibilityCapacity, keepOversized);
 			};
 			auto free = std::ranges::find_if(slots, [&](const auto& slot) { return slot && outdated(slot) && IsIdle(slot); });
 			if (free == slots.end())
@@ -697,7 +716,7 @@ namespace DX12Native
 	};
 
 	void ShadowMaskTrace::Prepare(const GraphicsBackend& requested, uint32_t width, uint32_t height,
-		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t)
+		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t, bool shareReceiver)
 	{
 		try {
 			const auto scheduler = DX12::GetTaskScheduler();
@@ -715,26 +734,29 @@ namespace DX12Native
 					}))
 					warmup = std::move(job);
 			}
-			if (!inventory || !InputPreparation::Count(*inventory) || !width || !height)
+			if (!inventory || !width || !height)
 				return;
-			if (!inputPreparation || inputPreparation->done.load(std::memory_order_acquire))
-				SelectInputs(requested, inventory);
 			const uint32_t lightCount = InputPreparation::Count(*inventory);
-			FinishSlotPreparation(false, width, height, lightCount);
+			if (!lightCount && !shareReceiver)
+				return;
+			if (lightCount && (!inputPreparation || inputPreparation->done.load(std::memory_order_acquire)))
+				SelectInputs(requested, inventory);
+			const VisibilityLayers layers{ lightCount, shareReceiver };
+			FinishSlotPreparation(false, width, height, lightCount, shareReceiver);
 			if (!pipeline || !completion || slotPreparation)
 				return;
 			const bool oversized = std::ranges::any_of(slots, [&](const auto& slot) {
-				return slot && (slot->width != width || slot->height != height || ShadowVisibilityOversized(slot->lightVisibilityCapacity, lightCount));
+				return slot && (slot->width != width || slot->height != height || layers.Oversized(slot->lightVisibilityCapacity));
 			});
 			oversizedChecks = oversized ? oversizedChecks + 1u : 0u;
-			if (oversizedChecks < kOversizedSlotChecks && std::ranges::any_of(slots, [&](const auto& slot) { return slot && IsIdle(slot) && slot->width == width && slot->height == height && ShadowVisibilitySuits(slot->lightVisibilityCapacity, lightCount, true); }))
+			if (oversizedChecks < kOversizedSlotChecks && std::ranges::any_of(slots, [&](const auto& slot) { return slot && IsIdle(slot) && slot->width == width && slot->height == height && layers.Suits(slot->lightVisibilityCapacity, true); }))
 				return;
 			if (std::ranges::none_of(slots, [&](const auto& slot) { return IsIdle(slot); }))
 				return;
 			auto job = std::make_shared<SlotPreparation>();
 			job->width = width;
 			job->height = height;
-			job->capacity = ShadowVisibilityTarget(lightCount);
+			job->capacity = layers.Target();
 			const auto tracked = TrackedSlotBytes();
 			const std::weak_ptr<SlotPreparation> weak = job;
 			job->work = [weak, requested, pipelineState = pipeline, tracked] {
@@ -979,7 +1001,8 @@ namespace DX12Native
 					}
 				}
 			}
-			slot->characters.reset();
+			if (slot->frame != frame || !slot->shareReceiver)
+				slot->characters.reset();
 			slot->clusterOwner.reset();
 			slot->inputOwner.reset();
 			slot->guideOwner.reset();
@@ -1009,12 +1032,13 @@ namespace DX12Native
 	{
 		if (!scene || !inventory || scene->scope != inventory->scope || !scene->acceleration || !scene->producerFence)
 			return;
-		if (!controls.UsesStaticGuides())
+		const uint32_t lightCount = InputPreparation::Count(*inventory);
+		if (!lightCount || !controls.UsesStaticGuides())
 			return;
 		try {
 			if (!staticGuides)
 				staticGuides = std::make_shared<StaticGuideCache>();
-			staticGuides->Select(requested, scene, *inventory, frame, controls, InputPreparation::Count(*inventory));
+			staticGuides->Select(requested, scene, *inventory, frame, controls, lightCount);
 		} catch (...) {
 		}
 	}
@@ -1047,20 +1071,22 @@ namespace DX12Native
 		const auto& inventory = *params.inventoryOwner;
 		const auto& lights = inventory.shadowLights;
 		auto prepared = params.inputs;
-		prepared->Run(requested);
-		if (!prepared->done.load(std::memory_order_acquire))
-			prepared->done.wait(false, std::memory_order_acquire);
-		if (!prepared->lightRecords || !prepared->sourceWords) {
-			prepared = std::make_shared<InputPreparation>();
-			prepared->inventory = params.inventoryOwner;
+		if (params.lightCount) {
 			prepared->Run(requested);
+			if (!prepared->done.load(std::memory_order_acquire))
+				prepared->done.wait(false, std::memory_order_acquire);
+			if (!prepared->lightRecords || !prepared->sourceWords) {
+				prepared = std::make_shared<InputPreparation>();
+				prepared->inventory = params.inventoryOwner;
+				prepared->Run(requested);
+			}
+			if (!prepared->lightRecords || !prepared->sourceWords)
+				throw std::runtime_error("Native shadow inventory preparation failed");
 		}
-		if (!prepared->lightRecords || !prepared->sourceWords)
-			throw std::runtime_error("Native shadow inventory preparation failed");
 		slot->inputOwner = prepared;
 		params.prepared = prepared;
 		const auto& cluster = params.cluster;
-		const bool useClusters = inventory.shadowClusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
+		const bool useClusters = params.lightCount && inventory.shadowClusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
 		                         params.lightCount <= kClusterLightLimit && params.controls.reach > 0.0f && params.controls.reach <= kNativeSurfaceShadowReach &&
 		                         (cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
 		slot->clusterOwner = useClusters ? cluster.owner : nullptr;
@@ -1087,7 +1113,7 @@ namespace DX12Native
 			params.controls.reach, params.controls.nearExclusionRadius, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
 			{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
 			{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
-			params.frame & 15u, 1u,
+			params.frame & 15u, slot->shareReceiver ? slot->lightVisibilityCapacity - 1u : 0u,
 			slot->diagnosticStride, slot->diagnosticLight, slot->diagnosticGeometryMask, useGuides ? 1u : 0u, params.controls.softness
 		};
 		Util::WriteNativeUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
@@ -1156,10 +1182,13 @@ namespace DX12Native
 		command->SetComputeRootDescriptorTable(7, gpu);
 		gpu.ptr += step;
 		command->SetComputeRootDescriptorTable(9, gpu);
-		command->SetComputeRootShaderResourceView(8, (useGuides ? slot->guideMapping : prepared->lightRecords)->GetGPUVirtualAddress());
-		command->SetComputeRootShaderResourceView(6, prepared->sourceWords->GetGPUVirtualAddress());
-		command->SetComputeRootShaderResourceView(2, prepared->lightRecords->GetGPUVirtualAddress());
-		command->SetComputeRootConstantBufferView(3, slot->cameraUpload->GetGPUVirtualAddress());
+		// With no lights these root SRVs are unused. Bind a valid upload address without allocating empty buffers.
+		const auto camera = slot->cameraUpload->GetGPUVirtualAddress();
+		const auto records = prepared ? prepared->lightRecords->GetGPUVirtualAddress() : camera;
+		command->SetComputeRootShaderResourceView(8, useGuides ? slot->guideMapping->GetGPUVirtualAddress() : records);
+		command->SetComputeRootShaderResourceView(6, prepared ? prepared->sourceWords->GetGPUVirtualAddress() : camera);
+		command->SetComputeRootShaderResourceView(2, records);
+		command->SetComputeRootConstantBufferView(3, camera);
 		command->SetComputeRootShaderResourceView(4, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 
 #ifdef TRACY_ENABLE
@@ -1278,7 +1307,7 @@ namespace DX12Native
 		if (!scene || !scene->acceleration || !scene->producerFence) {
 			return ReportSkipped(Outcome::NoScene);
 		}
-		if (lights.empty() || inventory.shadowEmitters.size() != lights.size()) {
+		if ((!controls.shareReceiver && lights.empty()) || inventory.shadowEmitters.size() != lights.size()) {
 			return ReportSkipped(Outcome::NoLights);
 		}
 		CS_GPU_PASS("NativeLLF::DispatchShadowVisibility");
@@ -1293,23 +1322,24 @@ namespace DX12Native
 			if (!width || !height)
 				return ReportSkipped(Outcome::ViewportMismatch);
 			const uint32_t lightCount = InputPreparation::Count(inventory);
-			auto inputs = SelectInputs(requested, inventoryOwner);
+			const VisibilityLayers layers{ lightCount, controls.shareReceiver };
+			auto inputs = lightCount ? SelectInputs(requested, inventoryOwner) : nullptr;
 			std::shared_ptr<StaticGuideCache::Selection> guides;
 			try {
-				if (controls.UsesStaticGuides()) {
+				if (lightCount && controls.UsesStaticGuides()) {
 					if (!staticGuides)
 						staticGuides = std::make_shared<StaticGuideCache>();
 					guides = staticGuides->Select(requested, scene, inventory, frame, controls, lightCount);
 				}
 			} catch (...) {}
-			FinishSlotPreparation(false, width, height, lightCount);
+			FinishSlotPreparation(false, width, height, lightCount, controls.shareReceiver);
 			const auto matching = [&](const auto& slot) {
-				return slot && IsIdle(slot) && slot->width == width && slot->height == height && slot->lightVisibilityCapacity >= ShadowVisibilityCapacity(lightCount);
+				return slot && IsIdle(slot) && slot->width == width && slot->height == height && slot->lightVisibilityCapacity >= layers.Minimum();
 			};
 			auto it = std::ranges::find_if(slots, matching);
 			if (it == slots.end() && slotPreparation && slotPreparation->width == width && slotPreparation->height == height &&
-				slotPreparation->capacity >= ShadowVisibilityCapacity(lightCount) && std::ranges::any_of(slots, [&](const auto& slot) { return IsIdle(slot); })) {
-				FinishSlotPreparation(true, width, height, lightCount);
+				slotPreparation->capacity >= layers.Minimum() && std::ranges::any_of(slots, [&](const auto& slot) { return IsIdle(slot); })) {
+				FinishSlotPreparation(true, width, height, lightCount, controls.shareReceiver);
 				it = std::ranges::find_if(slots, matching);
 			}
 			if (it == slots.end())
@@ -1318,7 +1348,7 @@ namespace DX12Native
 				return ReportSkipped(Outcome::NoFreeSlot);
 			auto& slot = *it;
 			if (!matching(slot))
-				slot = CreateSlot(requested, pipeline.get(), width, height, ShadowVisibilityTarget(lightCount), TrackedSlotBytes());
+				slot = CreateSlot(requested, pipeline.get(), width, height, layers.Target(), TrackedSlotBytes());
 			slot->diagnosticStride = 0;
 			slot->diagnosticPending = false;
 			slot->diagnosticLight = controls.diagnosticLight;
@@ -1370,8 +1400,9 @@ namespace DX12Native
 			slot->height = height;
 			slot->lightVisibilityValue = 0;
 			slot->visibilityLightCount = lightCount;
-			auto cluster = std::exchange(inputs->earlyCluster, ClusterResource{});
-			if (!cluster.resource && inventory.shadowClusterMappingValid)
+			slot->shareReceiver = controls.shareReceiver;
+			auto cluster = inputs ? std::exchange(inputs->earlyCluster, ClusterResource{}) : ClusterResource{};
+			if (lightCount && !cluster.resource && inventory.shadowClusterMappingValid)
 				cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(inventory);
 			auto job = std::make_shared<Pending>();
 			job->slot = slot;

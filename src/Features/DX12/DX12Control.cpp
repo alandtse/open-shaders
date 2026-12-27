@@ -7,6 +7,7 @@
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
 #include "GraphicsBackend.h"
+#include "IlluminationMaterials.h"
 #include "State.h"
 #include "Utils/ActiveClusteredLighting.h"
 #include "Utils/DevBenchUx.h"
@@ -22,7 +23,7 @@
 
 namespace
 {
-	LUID ProbeEngineAdapter()
+	LUID ProbeEngineAdapter(bool illumination)
 	{
 		winrt::com_ptr<IDXGIFactory1> factory;
 		DX::ThrowIfFailed(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
@@ -36,11 +37,16 @@ namespace
 		DX::ThrowIfFailed(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options)));
 		if (options.RaytracingTier < D3D12_RAYTRACING_TIER_1_1)
 			throw std::runtime_error("the game's adapter has no DXR tier 1.1");
-		for (const auto* name : { "BuildLightClusters.dxil", "BuildStaticLightGuide.dxil", "CharacterSkinning.dxil", "ShadowRTRawSlices.dxil", "ShadowRTSoftSlices.dxil" }) {
+		const auto requireShader = [](const char* name) {
 			std::error_code ec;
 			if (!std::filesystem::is_regular_file(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / name, ec))
 				throw std::runtime_error(std::format("missing native shader {}", name));
-		}
+		};
+		for (const auto* name : { "BuildLightClusters.dxil", "BuildStaticLightGuide.dxil", "CharacterSkinning.dxil", "ShadowRTRawSlices.dxil", "ShadowRTSoftSlices.dxil" })
+			requireShader(name);
+		if (illumination)
+			for (const auto* name : { "IlluminationPipeline.dxil", "IlluminationDenoise.dxil", "IlluminationRegeneration.dxil", "PrepareIllumination.hlsl", "DeformIllumination.hlsl" })
+				requireShader(name);
 		GraphicsBackend::AdoptSharedDevice(std::move(device));
 		return desc.AdapterLuid;
 	}
@@ -85,17 +91,47 @@ namespace globals::features
 	DX12NativeScene& dx12NativeScene() { return dx12Control.Scene(); }
 }
 
-bool DX12Control::HasAnyPendingRestart() const
+void DX12Control::SaveBootPreferences(json& general) const
 {
-	return globals::state && (!globals::state->IsFeatureDisabled("DX12") != UsesNativeLLF());
+	general["DX12 Mode"] = std::string(DX12Native::RendererModeName(GetPreferredMode()));
 }
 
-std::span<const Feature::FeatureReplacement> DX12Control::GetFeatureReplacements() const
+void DX12Control::LoadBootPreferences(const json& general)
 {
-	static const std::array replacements{
-		FeatureReplacement{ "LightLimitFix", []() -> const char* { return T("menu.dx12.master.llf_replaced", "NativeLLF replaces Light Limit Fix for this session."); } }
+	const auto mode = general.find("DX12 Mode");
+	SetPreferredMode(mode != general.end() && mode->is_string() ?
+		DX12Native::PreferredRendererMode(mode->get_ref<const std::string&>()) : DX12Native::RendererMode::RTShadows);
+}
+
+DX12Native::RendererMode DX12Control::GetSelectedMode() const
+{
+	return DX12Native::ResolveRendererMode(globals::state && !globals::state->IsFeatureDisabled("DX12"), GetPreferredMode());
+}
+
+DX12Native::RendererMode DX12Control::GetActiveMode() const
+{
+	if (!UsesNativeLLF())
+		return DX12Native::RendererMode::Off;
+	return modeBootSnapshot.Boot(&DX12Native::RendererModeSettings::mode);
+}
+
+bool DX12Control::HasAnyPendingRestart() const
+{
+	return globals::state && GetSelectedMode() != GetActiveMode();
+}
+
+std::span<const Feature::FeatureReplacement> DX12Control::GetFeatureReplacements(ReplacementState state) const
+{
+	static constexpr auto indirect = []() -> const char* {
+		return T("menu.dx12.master.illumination_replaced", "Raytraced Illumination replaces this feature for the current session.");
 	};
-	return replacements;
+	static const std::array replacements{
+		FeatureReplacement{ "LightLimitFix", []() -> const char* { return T("menu.dx12.master.llf_replaced", "NativeLLF replaces Light Limit Fix for this session."); } },
+		FeatureReplacement{ "ScreenSpaceGI", indirect },
+		FeatureReplacement{ "DynamicCubemaps", indirect }
+	};
+	const auto mode = state == ReplacementState::Effective ? GetActiveMode() : GetSelectedMode();
+	return std::span(replacements).first(mode == DX12Native::RendererMode::RaytracedIllumination ? replacements.size() : 1);
 }
 
 bool DX12Control::HasRequestedFeatureReplacements() const
@@ -112,11 +148,31 @@ void DX12Control::DrawUnloadedUI()
 
 void DX12Control::DrawSimpleSettings()
 {
-	bool enabled = !globals::state->IsFeatureDisabled(GetShortName());
-	if (ImGui::Checkbox(T("menu.dx12.master.enable", "Enable native DX12 features (restart required)"), &enabled))
-		globals::state->SetFeatureBootEnabled(GetShortName(), enabled);
+	using DX12Native::RendererMode;
+	const char* modes[] = {
+		T("menu.dx12.master.mode_off", "Off"),
+		T("menu.dx12.master.mode_rt_shadows", "RT Shadows"),
+		T("menu.dx12.master.mode_raytraced_illumination", "Raytraced Illumination")
+	};
+	int selected = static_cast<int>(GetSelectedMode());
+	if (ImGui::Combo(T("menu.dx12.master.mode", "DX12 Mode"), &selected, modes, IM_ARRAYSIZE(modes))) {
+		const auto requested = static_cast<RendererMode>(selected);
+		const auto previous = GetPreferredMode();
+		const auto preferred = requested == RendererMode::Off ? previous : requested;
+		// SetFeatureBootEnabled records the next shader cache's expected feature replacements.
+		SetPreferredMode(preferred);
+		json preferences;
+		SaveBootPreferences(preferences["General"]);
+		if (globals::state->SetFeatureBootEnabled(GetShortName(), requested != RendererMode::Off, preferences)) {
+			globals::state->CheckSettingsChanged({ { "General", { { "DX12 Mode", true } } }, { "Disable at Boot", { { GetShortName(), true } } } });
+		} else
+			SetPreferredMode(previous);
+	}
+	ImGui::TextDisabled(T("menu.dx12.master.active_mode", "Current session: %s"), modes[static_cast<int>(GetActiveMode())]);
 	if (HasAnyPendingRestart())
-		ImGui::TextDisabled(T("menu.dx12.master.restart_boot_state", "A game restart is required; DX12 Resources retains its boot state until then."));
+		ImGui::TextDisabled(T("menu.dx12.master.restart_boot_state", "Restart the game to apply this mode. The current renderer stays active until then."));
+	if (GetSelectedMode() == RendererMode::RaytracedIllumination)
+		ImGui::TextWrapped("%s", T("menu.dx12.master.illumination_summary", "Keeps DX11 rendering and PBR materials. Adds ray-traced shadows and indirect lighting, plus procedural water, ice and snow. Replaces Screen Space GI and Dynamic Cubemaps."));
 	if (!IsActive())
 		return;
 
@@ -129,6 +185,88 @@ void DX12Control::DrawSimpleSettings()
 		DX12::WorkloadBudget().Configure(settings.Budget);
 	ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
 	Scene().DrawSettings();
+}
+
+void DX12Control::DrawIlluminationSettings()
+{
+	auto values = GetIlluminationSettings();
+	const auto slider = [](const char* label, float& value, Util::Range range, const char* format) {
+		const float previous = value;
+		if (!ImGui::SliderFloat(label, &value, range.minimum, range.maximum, format, ImGuiSliderFlags_AlwaysClamp))
+			return false;
+		value = Util::ClampFinite(value, range.minimum, range.maximum, previous);
+		return true;
+	};
+
+	const auto trace = [](const char* id, DX12::IlluminationTrace& signal, bool radiance) {
+		ImGui::PushID(id);
+		bool edited = false;
+		edited |= Util::CheckboxTip(T("menu.dx12.illumination.checker", "Checkerboard"), &signal.checkerboard,
+			T("menu.dx12.illumination.checker_tip", "Trace alternating pixels on the half-resolution grid. The pattern swaps each frame."));
+		const char* choices[]{
+			T("menu.dx12.illumination.native", "Native universal"),
+			T("menu.dx12.illumination.regenerate", "FSR Ray Regeneration")
+		};
+		int selection = signal.rayRegeneration && radiance ? 1 : 0;
+		ImGui::BeginDisabled(!radiance);
+		if (ImGui::Combo(T("menu.dx12.illumination.denoiser", "Denoiser"), &selection, choices, IM_ARRAYSIZE(choices))) {
+			signal.rayRegeneration = selection != 0;
+			edited = true;
+		}
+		Util::HoverTip(T("menu.dx12.illumination.denoiser_tip", "Native filters this signal using surface motion and nearby samples. FSR uses its own history and falls back to Native when unavailable. Ray-traced occlusion always uses Native."));
+		ImGui::EndDisabled();
+		ImGui::PopID();
+		return edited;
+	};
+
+	ImGui::SeparatorText(T("menu.dx12.illumination.gi", "Global illumination"));
+	bool changed = ImGui::Checkbox(T("menu.dx12.illumination.enable_gi", "Enable diffuse GI"), &values.enableGI);
+	ImGui::BeginDisabled(!values.enableGI);
+	changed |= slider(T("menu.dx12.illumination.gi_strength", "GI strength"), values.giStrength, values.kStrength, "%.2f");
+	changed |= slider(T("menu.dx12.illumination.gi_distance", "GI distance (game units)"), values.giDistance, values.kDistance, "%.0f");
+	changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_gi", "Offscreen GI"), &values.offscreenGI,
+		T("menu.dx12.illumination.offscreen_gi_tip", "Use each material's average color for indirect light when a surface has no recent screen sample."));
+	ImGui::EndDisabled();
+	ImGui::BeginDisabled(!values.TraceGI() && !values.TraceAO());
+	changed |= trace("GI", values.giTrace, values.TraceGI());
+	ImGui::EndDisabled();
+
+	ImGui::SeparatorText(T("menu.dx12.illumination.ao", "Ambient occlusion"));
+	const char* modes[]{
+		T("menu.dx12.illumination.ao_off", "Off"),
+		T("menu.dx12.illumination.ao_screen", "Screen space"),
+		T("menu.dx12.illumination.ao_ray", "Ray traced")
+	};
+	int mode = int(values.occlusion);
+	changed |= ImGui::Combo(T("menu.dx12.illumination.ao_method", "Occlusion method"), &mode, modes, IM_ARRAYSIZE(modes));
+	values.occlusion = DX12::AmbientOcclusion(mode);
+	Util::HoverTip(T("menu.dx12.illumination.ao_tip", "Screen space samples nearby depth. Ray traced reuses the GI ray or traces a short ray when GI is off. Both affect only ambient lighting."));
+	ImGui::BeginDisabled(values.occlusion == DX12::AmbientOcclusion::Off);
+	changed |= slider(T("menu.dx12.illumination.ao_radius", "AO radius (game units)"), values.aoRadius, values.kAORadius, "%.0f");
+	changed |= slider(T("menu.dx12.illumination.ao_strength", "AO strength"), values.aoStrength, values.kAOStrength, "%.2f");
+	ImGui::EndDisabled();
+
+	ImGui::SeparatorText(T("menu.dx12.illumination.reflections", "Reflections"));
+	changed |= ImGui::Checkbox(T("menu.dx12.illumination.enable_reflections", "Enable reflections"), &values.enableReflections);
+	ImGui::BeginDisabled(!values.enableReflections);
+	changed |= slider(T("menu.dx12.illumination.reflection_strength", "Reflection strength"), values.reflectionStrength, values.kStrength, "%.2f");
+	changed |= slider(T("menu.dx12.illumination.reflection_distance", "Reflection distance (game units)"), values.reflectionDistance, values.kDistance, "%.0f");
+	changed |= slider(T("menu.dx12.illumination.max_roughness", "Maximum surface roughness"), values.maxRoughness, values.kRoughness, "%.2f");
+	Util::HoverTip(T("menu.dx12.illumination.max_roughness_tip", "Lower this to trace reflections only on smoother opaque surfaces."));
+	changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_reflections", "Offscreen reflections"), &values.offscreenReflections,
+		T("menu.dx12.illumination.offscreen_reflections_tip", "Use low-resolution diffuse textures for reflected surfaces with no recent screen sample."));
+	changed |= trace("Reflections", values.reflectionTrace, true);
+	changed |= ImGui::Checkbox(T("menu.dx12.illumination.water", "Trace water reflections"), &values.waterReflections);
+	Util::HoverTip(T("menu.dx12.illumination.water_tip", "Water uses the same ray, checkerboard pattern and regeneration settings as other reflections. A water surface takes priority over the surface beneath it."));
+	ImGui::EndDisabled();
+
+	ImGui::SeparatorText(T("menu.dx12.illumination.shared", "Offscreen lighting"));
+	ImGui::BeginDisabled(!(values.enableGI && values.offscreenGI) && !(values.enableReflections && values.offscreenReflections));
+	changed |= Util::CheckboxTip(T("menu.dx12.illumination.secondary_shadows", "Trace shadows at secondary hits"), &values.secondaryShadows,
+		T("menu.dx12.illumination.secondary_shadows_tip", "Trace additional visibility rays to reduce light leaking through walls in offscreen GI and reflections."));
+	ImGui::EndDisabled();
+	if (changed)
+		illumination.store(values, std::memory_order_relaxed);
 }
 
 void DX12Control::DrawSettings()
@@ -146,6 +284,10 @@ void DX12Control::DrawSettings()
 	}
 	if (Util::BeginPillTabItem(T("menu.dx12.tab.settings", "Settings"))) {
 		DrawSimpleSettings();
+		Util::EndPillTabItem();
+	}
+	if (ExecutesRaytracedIllumination() && Util::BeginPillTabItem(T("menu.dx12.tab.illumination", "Illumination"))) {
+		DrawIlluminationSettings();
 		Util::EndPillTabItem();
 	}
 	if (IsActive() && developerMode && Util::BeginPillTabItem(T("menu.dx12.tab.dev", "Dev"))) {
@@ -178,24 +320,29 @@ void DX12Control::DrawSettings()
 
 std::vector<std::pair<std::string_view, std::string_view>> DX12Control::GetShaderDefineOptions()
 {
+	if (ExecutesRaytracedIllumination())
+		return { { "NATIVE_LLF", "1" }, { DX12Native::kIlluminationDefine, "1" } };
 	return { { "NATIVE_LLF", "1" } };
 }
 
 std::vector<std::string_view> DX12Control::GetPixelOnlyShaderDefines()
 {
-	return { "NATIVE_LLF" };
+	return { "NATIVE_LLF", DX12Native::kIlluminationDefine };
 }
 
 std::string_view DX12Control::GetPixelShaderCacheSuffix(RE::BSShader::Type a_type)
 {
 	if (!loaded || !HasShaderDefine(a_type))
 		return {};
+	if (ExecutesRaytracedIllumination())
+		return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-RTGI-Od" : "-NativeLLF-RTGI";
 	return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-Od" : "-NativeLLF";
 }
 
 void DX12Control::LoadSettings(json& input)
 {
 	const Settings defaults{};
+	illumination.store(input.value("RaytracedIllumination", DX12::IlluminationSettings{}), std::memory_order_relaxed);
 	settings.Budget.enabled = input.value("DynamicBudget", defaults.Budget.enabled);
 	settings.Budget.targetFps = std::clamp(input.value("TargetPreFGFPS", defaults.Budget.targetFps), DX12::kMinTargetFps, DX12::kMaxTargetFps);
 	if (globals::game::isVR) {
@@ -211,7 +358,7 @@ void DX12Control::LoadSettings(json& input)
 	if (current == SessionState::Stopped)
 		return;
 	if (current == SessionState::Inactive) {
-		probedAdapter = ProbeEngineAdapter();
+		probedAdapter = ProbeEngineAdapter(GetPreferredMode() == DX12Native::RendererMode::RaytracedIllumination);
 		auto candidate = std::make_unique<Services>();
 		candidate->resources.LoadSettings(resources);
 		candidate->scene.LoadSettings(scene);
@@ -219,6 +366,7 @@ void DX12Control::LoadSettings(json& input)
 		DX12::WorkloadBudget().Configure(settings.Budget);
 		ClusteredLighting::SelectNativeRenderer();
 		services = std::move(candidate);
+		modeBootSnapshot.LatchIfNeeded(modeSettings);
 		session.store(SessionState::Active, std::memory_order_release);
 	} else {
 		DX12::WorkloadBudget().Configure(settings.Budget);
@@ -232,6 +380,7 @@ void DX12Control::SaveSettings(json& output)
 {
 	output = { { "DynamicBudget", settings.Budget.enabled },
 		{ "TargetPreFGFPS", settings.Budget.targetFps } };
+	output["RaytracedIllumination"] = GetIlluminationSettings();
 	NativeLLF::LightingFeature::SaveSettings(output["NativeLLF"], services ? &services->lighting : nullptr);
 	DX12Resources::SaveSettings(output["Resources"], services ? &services->resources : nullptr);
 	DX12NativeScene::SaveSettings(output["NativeScene"], services ? &services->scene : nullptr);
@@ -265,6 +414,8 @@ void DX12Control::RegisterUxActions()
 		return;
 	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12NativeScene().GetStatus(); });
+	FEATURE_QUERY("illumination", "Current indirect lighting and occlusion settings.",
+		[](const Feature*, const json&) -> json { return globals::features::dx12Control.GetIlluminationSettings(); });
 	FEATURE_QUERY("inventory", "Returns the current native light inventory counts and frame. Params: none.",
 		([](const Feature*, const json&) {
 			const auto snapshot = NativeLLF::Get().GetLatest();
@@ -378,6 +529,8 @@ bool DX12Control::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 
 std::function<void()> DX12Control::OnRenderPassBegin(const RE::BSRenderPass* pass)
 {
+	if (ExecutesRaytracedIllumination())
+		DX12::UpdateIlluminationMaterial(pass);
 	return IsActive() ? Scene().OnRenderPassBegin(pass) : nullptr;
 }
 
