@@ -1,5 +1,6 @@
 #ifndef RAYTRACED_ILLUMINATION_SHARED_HLSLI
 #define RAYTRACED_ILLUMINATION_SHARED_HLSLI
+#include "Common/NativeReceiverGrid.hlsli"
 
 #ifdef __cplusplus
 namespace DX12Native
@@ -11,7 +12,6 @@ namespace DX12Native
 #	include "Common/Random.hlsli"
 #	define RTI_CONST static const uint
 #endif
-	RTI_CONST kIlluminationScale = 2u;
 	RTI_CONST kIlluminationGroup = 8u;
 	RTI_CONST kIlluminationCacheSide = 512u;
 	RTI_CONST kIlluminationCacheLayers = 4u;

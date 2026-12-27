@@ -24,13 +24,6 @@ namespace DX12Native
 		const uint words = (count + kSurfaceLightsPerWord - 1u) / kSurfaceLightsPerWord;
 		return words == 1u ? 2u : words;
 	}
-
-	NATIVE_POLICY_FUNC uint ShadowVisibilityLayers(uint count, bool shareReceiver)
-	{
-		// Keep the Texture2DArray binding even on frames with only a receiver slice.
-		const uint minimumArrayLayers = 2u;
-		return shareReceiver && count == 0u ? minimumArrayLayers : ShadowVisibilityCapacity(count) + (shareReceiver ? 1u : 0u);
-	}
 #ifdef __cplusplus
 }
 #endif

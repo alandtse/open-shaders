@@ -3,6 +3,7 @@
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
 #include "DX12NativeRuntimeCapture.h"
+#include "IlluminationSettings.h"
 #include "IlluminationWorld.h"
 #include "RaytracedIllumination.h"
 #include "DX12NativeShadowTrace.h"
@@ -82,6 +83,7 @@ struct DX12NativeScene final
 		runtime->geometryCapture.Reset();
 		illuminationWorld.Reset();
 		illumination.Reset();
+		shareReceiver = false;
 		shadowLightScope.store(0, std::memory_order_release);
 		return true;
 	}
@@ -153,6 +155,8 @@ private:
 	std::optional<Runtime> runtime;
 	DX12Native::IlluminationWorld illuminationWorld;
 	DX12Native::IlluminationPass illumination;
+	DX12::IlluminationSettings frameIllumination;
+	bool shareReceiver = false;
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;

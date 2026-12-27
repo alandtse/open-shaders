@@ -3,7 +3,6 @@
 #include "DX12Resources.h"
 #include "RE/B/BSResourceNiBinaryStream.h"
 #include "SystemMemoryBudget.h"
-#include "Utils/Hash.h"
 #include <DirectXPackedVector.h>
 #include <DirectXTex.h>
 #include <algorithm>
@@ -328,13 +327,9 @@ namespace DX12
 
 		struct VertexKeyHash
 		{
-			template <size_t N>
-			size_t operator()(const std::array<uint32_t, N>& k) const noexcept
+			size_t operator()(const std::array<uint32_t, 3>& k) const noexcept
 			{
-				auto key = size_t(k[0]) * 0x9e3779b1u ^ size_t(k[1]) * 0x85ebca77u ^ size_t(k[2]) * 0xc2b2ae3du;
-				if constexpr (N > 3)
-					Util::CombineHash(key, k[3]);
-				return key;
+				return size_t(k[0]) * 0x9e3779b1u ^ size_t(k[1]) * 0x85ebca77u ^ size_t(k[2]) * 0xc2b2ae3du;
 			}
 		};
 
@@ -352,41 +347,24 @@ namespace DX12
 			PreparationMemoryReservation memory(uint64_t(mesh.positions.size()) * (sizeof(float3) + 64u + (captureUV ? sizeof(uint32_t) : 0)));
 			if (!memory)
 				throw PreparationMemoryDeferred{};
+			// Keep UVs in triangle corner order so texture seams never split welded shadow vertices.
 			if (captureUV)
-				Weld<true>();
-			else
-				Weld<false>();
-			mesh.key = MeshKey(std::as_bytes(std::span(mesh.positions)), std::as_bytes(std::span(mesh.indices)));
-			return std::make_shared<const AlphaBakeMesh>(std::move(mesh));
-		}
-
-	private:
-		template <bool WithUV>
-		void Weld()
-		{
-			using Key = std::array<uint32_t, WithUV ? 4 : 3>;
-			std::unordered_map<Key, uint32_t, VertexKeyHash> weld;
+				mesh.uvKey = IlluminationCapture::UVKey(mesh.packedUVs);
+			std::unordered_map<std::array<uint32_t, 3>, uint32_t, VertexKeyHash> weld;
 			std::vector<float3> unique;
 			unique.reserve(mesh.positions.size());
 			for (auto& index : mesh.indices) {
 				const auto& p = mesh.positions[index];
 				const auto bits = [](float f) { return f == 0 ? 0u : std::bit_cast<uint32_t>(f); };
-				Key key{ bits(p.x), bits(p.y), bits(p.z) };
-				if constexpr (WithUV)
-					key[3] = mesh.packedUVs[index];
+				const std::array<uint32_t, 3> key{ bits(p.x), bits(p.y), bits(p.z) };
 				const auto [it, inserted] = weld.try_emplace(key, uint32_t(unique.size()));
-				if (inserted) {
-					if constexpr (WithUV)
-						mesh.packedUVs[unique.size()] = mesh.packedUVs[index];
+				if (inserted)
 					unique.push_back(p);
-				}
 				index = it->second;
 			}
 			mesh.positions = std::move(unique);
-			if constexpr (WithUV) {
-				mesh.packedUVs.resize(mesh.positions.size());
-				mesh.uvKey = IlluminationCapture::UVKey(mesh.packedUVs);
-			}
+			mesh.key = MeshKey(std::as_bytes(std::span(mesh.positions)), std::as_bytes(std::span(mesh.indices)));
+			return std::make_shared<const AlphaBakeMesh>(std::move(mesh));
 		}
 	};
 

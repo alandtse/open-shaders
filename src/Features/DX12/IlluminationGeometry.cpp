@@ -32,8 +32,9 @@ namespace DX12Native
 					return {};
 				const auto& v = shape.positions[vertex];
 				p[j] = DirectX::XMVectorSet(v.x, v.y, v.z, 0);
-				if (shape.illumination && vertex < shape.illumination->packedUVs.size())
-					triangle.uv[j] = shape.illumination->packedUVs[vertex];
+				const auto uv = shape.alphaBaked ? index + j : vertex;
+				if (shape.illumination && uv < shape.illumination->packedUVs.size())
+					triangle.uv[j] = shape.illumination->packedUVs[uv];
 			}
 			const auto n = DirectX::XMVector3Normalize(DirectX::XMVector3Cross(
 				DirectX::XMVectorSubtract(p[1], p[0]), DirectX::XMVectorSubtract(p[2], p[0])));
@@ -117,7 +118,7 @@ namespace DX12Native
 			const auto* capture = shape->illumination.get();
 			auto key = shape->mesh;
 			if (capture && capture->uvKey)
-				key = Util::ContentHash::CombineHashes(key, { 0, capture->uvKey });
+				key = Util::ContentHash::CombineHashes(key, { uint64_t(shape->alphaBaked), capture->uvKey });
 			const auto [entry, added] = result->meshes.try_emplace(key, Slice{ kHitNoResource, 0 });
 			auto& slice = entry->second;
 			if (added && previous) {

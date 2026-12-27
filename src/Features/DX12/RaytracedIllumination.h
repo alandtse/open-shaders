@@ -4,6 +4,10 @@
 #include <memory>
 
 struct GraphicsBackend;
+namespace DX12
+{
+	struct IlluminationSettings;
+}
 
 namespace DX12Native
 {
@@ -19,7 +23,7 @@ namespace DX12Native
 		ID3D11ShaderResourceView* depth;
 		ID3D11ShaderResourceView* albedo;
 		ID3D11ShaderResourceView* motion;
-		ID3D11ShaderResourceView* shadowVisibility = nullptr;
+		ID3D11ShaderResourceView* receiverDepth = nullptr;
 		UINT width = 0, height = 0;
 	};
 
@@ -41,8 +45,11 @@ namespace DX12Native
 		~IlluminationPass();
 		/** @brief Release the cache and retire in-flight work after a scene or shader reset. */
 		void Reset();
+		/** @brief Release finished submissions before the shadow caster pool picks its next slot. */
+		void RetireCompleted();
 		/** @brief Queue the opaque receiver snapshot and the DXR pass. */
-		bool Submit(const GraphicsBackend&, const IlluminationInputs&, std::shared_ptr<const TopLevel>, std::shared_ptr<const CharacterCasterFrame>);
+		bool Submit(const GraphicsBackend&, const IlluminationInputs&, const DX12::IlluminationSettings&,
+			std::shared_ptr<const TopLevel>, std::shared_ptr<const CharacterCasterFrame>);
 		/** @brief Order the deferred composite after the GPU writes without waiting on the CPU. */
 		IlluminationOutputs Acquire();
 

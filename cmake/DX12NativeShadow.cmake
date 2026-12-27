@@ -15,6 +15,7 @@ if(NATIVE_SHADOW_DXC)
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeRayVisibility.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeGeometryMasks.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowRT.hlsli"
+        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeReceiverGrid.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowVisibilityABI.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
     )
@@ -45,6 +46,7 @@ if(NATIVE_SHADOW_DXC)
                 "${_native_common_dir}/Math.hlsli"
                 "${_native_common_dir}/Random.hlsli"
                 "${_native_common_dir}/RaytracedIllumination.hlsli"
+                "${_native_common_dir}/NativeReceiverGrid.hlsli"
             )
             if(_name STREQUAL "IlluminationPipeline")
                 set(_profile lib_6_5)

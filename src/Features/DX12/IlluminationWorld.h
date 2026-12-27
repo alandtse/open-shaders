@@ -15,14 +15,20 @@ namespace DX12Native
 	class IlluminationWorld
 	{
 	public:
-		/** @brief Snapshots live sources on the render thread and consumes completed CPU decodes. */
-		std::shared_ptr<const DX12::Grid> Update(std::shared_ptr<const DX12::Grid> grid, uint32_t frame,
-			const DX12::IlluminationSettings& settings);
+		/** @brief Attach the last completed supplemental snapshot without scanning the world. */
+		std::shared_ptr<const DX12::Grid> Attach(std::shared_ptr<const DX12::Grid> grid);
+		/** @brief Capture the next snapshot after the current shadow offer has been consumed. */
+		void Capture(uint32_t frame, const DX12::IlluminationSettings& settings);
 		/** @brief Drops old world snapshots without blocking on owned decode jobs. */
-		void Reset() { state.reset(); }
+		void Reset()
+		{
+			pendingGrid.reset();
+			state.reset();
+		}
 
 	private:
 		struct State;
 		std::shared_ptr<State> state;
+		std::shared_ptr<const DX12::Grid> pendingGrid;
 	};
 }

@@ -1,7 +1,6 @@
 #include "RaytracedIllumination.h"
 
 #include "DX12GpuRetirement.h"
-#include "DX12Control.h"
 #include "IlluminationCapture.h"
 #include "IlluminationGeometry.h"
 #include "IlluminationAtlas.h"
@@ -92,8 +91,8 @@ namespace DX12Native
 			{
 				auto* device = backend.d3d12Device.get();
 				D3D11_TEXTURE2D_DESC desc{};
-				desc.Width = (w + kIlluminationScale - 1) / kIlluminationScale;
-				desc.Height = (h + kIlluminationScale - 1) / kIlluminationScale;
+				desc.Width = ReceiverExtent(w);
+				desc.Height = ReceiverExtent(h);
 				desc.MipLevels = desc.SampleDesc.Count = 1;
 				desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 				desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -243,6 +242,22 @@ namespace DX12Native
 			traced.Create(device, raster, "RaytracedIllumination::Traced");
 		}
 
+		void RetireCompleted(uint64_t completed)
+		{
+			for (auto& slot : submissions) {
+				if (!slot.completion || slot.completion > completed)
+					continue;
+				slot.scene.reset();
+				slot.vegetation.reset();
+				slot.moving.reset();
+				slot.regeneration.reset();
+				slot.filter.reset();
+				slot.targets.reset();
+				slot.upload.clusters.reset();
+				slot.completion = 0;
+			}
+		}
+
 		Submission* Begin(UINT width, UINT height, bool guides)
 		{
 			shaders.Update([this](Util::AsyncShaderSet& queue) {
@@ -257,21 +272,9 @@ namespace DX12Native
 			const auto completed = traced.fence12->GetCompletedValue();
 			if (completed == UINT64_MAX)
 				throw std::runtime_error("illumination device removed");
-			Submission* available = nullptr;
-			for (auto& slot : submissions) {
-				if (slot.completion > completed)
-					continue;
-				slot.scene.reset();
-				slot.vegetation.reset();
-				slot.moving.reset();
-				slot.regeneration.reset();
-				slot.filter.reset();
-				slot.targets.reset();
-				slot.upload.clusters.reset();
-				if (!available)
-					available = &slot;
-			}
-			if (!available)
+			RetireCompleted(completed);
+			const auto available = std::ranges::find(submissions, 0u, &Submission::completion);
+			if (available == submissions.end())
 				return nullptr;
 			if (!current || current->width != width || current->height != height || current->requestedGuides != guides) {
 				try {
@@ -298,7 +301,7 @@ namespace DX12Native
 				DX::ThrowIfFailed(device->CreateCommandList(0, type, slot.allocator.get(), nullptr, IID_PPV_ARGS(slot.list.put())));
 				slot.list->SetName(L"RaytracedIllumination::Commands");
 			}
-			return available;
+			return &slot;
 		}
 
 		void Capture(const IlluminationInputs& inputs, uint32_t scope)
@@ -310,7 +313,7 @@ namespace DX12Native
 				context->ClearUnorderedAccessViewUint(current->cache->uav, zero);
 				current->scope = scope;
 			}
-			ID3D11ShaderResourceView* sources[]{ inputs.main, inputs.normalGloss, inputs.reflectance, inputs.depth, inputs.shadowVisibility, inputs.albedo, inputs.motion };
+			ID3D11ShaderResourceView* sources[]{ inputs.main, inputs.normalGloss, inputs.reflectance, inputs.depth, inputs.receiverDepth, inputs.albedo, inputs.motion };
 			ID3D11UnorderedAccessView* outputs[]{ current->receivers->uav, current->cache->uav };
 			globals::state->BindSharedDataCS(context);
 			context->CSSetShaderResources(0, UINT(std::size(sources)), sources);
@@ -545,7 +548,16 @@ namespace DX12Native
 		}
 	}
 
-	bool IlluminationPass::Submit(const GraphicsBackend& backend, const IlluminationInputs& inputs,
+	void IlluminationPass::RetireCompleted()
+	{
+		if (!resources || failed)
+			return;
+		const auto completed = resources->traced.fence12->GetCompletedValue();
+		if (completed != UINT64_MAX)
+			resources->RetireCompleted(completed);
+	}
+
+	bool IlluminationPass::Submit(const GraphicsBackend& backend, const IlluminationInputs& inputs, const DX12::IlluminationSettings& settings,
 		std::shared_ptr<const TopLevel> scene, std::shared_ptr<const CharacterCasterFrame> moving)
 	{
 		if (failed || !scene || !scene->acceleration || !scene->inputs || !inputs.main || !inputs.normalGloss || !inputs.reflectance || !inputs.depth)
@@ -555,7 +567,6 @@ namespace DX12Native
 			return false;
 		CS_GPU_PASS("RaytracedIllumination::Trace");
 		try {
-			const auto settings = globals::features::dx12Control.GetIlluminationSettings();
 			const DX12::IlluminationPlan plan(settings);
 			if (!plan.active && !settings.OcclusionFlags())
 				return false;

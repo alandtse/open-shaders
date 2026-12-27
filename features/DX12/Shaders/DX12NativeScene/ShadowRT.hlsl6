@@ -1,4 +1,5 @@
 #include "Common/NativeClusterLayout.hlsli"
+#include "Common/NativeReceiverGrid.hlsli"
 #include "Common/NativeRayVisibility.hlsli"
 #include "Common/NativeShadowRT.hlsli"
 RaytracingAccelerationStructure Scene : register(t0);
@@ -10,6 +11,7 @@ StructuredBuffer<uint> StaticGuideSlots : register(t6);
 Texture2DArray<float> StaticGuides[kMaxLightVisibilitySlots] : register(t7);
 RWTexture2DArray<uint> LightMask : register(u0);
 RWByteAddressBuffer DiagnosticSamples : register(u1);
+RWTexture2D<uint> ReceiverDepth : register(u2);
 cbuffer ShadowInputs : register(b0)
 {
 	row_major float4x4 InverseProjection;
@@ -25,7 +27,7 @@ cbuffer ShadowInputs : register(b0)
 	float4 DynamicBoundsMin;
 	float4 DynamicBoundsMax;
 	uint StaticValidationPhase;
-	uint ReceiverLayer;
+	uint ShareReceiver;
 	uint DiagnosticStride;
 	uint DiagnosticLight;
 	uint StaticGeometryMask;
@@ -76,9 +78,10 @@ float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray
 	return query.CommittedRayT();
 }
 
-bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool dynamicReceiver, out float receiverDistance)
+bool TraceReceiver(uint2 packed, out float3 world, out float3 relativePosition, out uint2 surface, out bool dynamicReceiver, out float receiverDistance)
 {
 	world = 0;
+	relativePosition = 0;
 	receiverDistance = 0.0f;
 	surface = uint2(0xffffffffu, 0xffffffffu);
 	dynamicReceiver = false;
@@ -151,7 +154,8 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	if (!isfinite(hit) || hit <= 0.0f || hit >= primaryMax)
 		return false;
 	receiverDistance = hit;
-	world = (origin + ray.Direction * hit) + PositionAdjust.xyz;
+	relativePosition = origin + ray.Direction * hit;
+	world = relativePosition + PositionAdjust.xyz;
 	return all(isfinite(world));
 }
 
@@ -472,12 +476,14 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 #endif
 
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
-	const uint2 packed = id.xy;
-	float3 world;
+	// With no lights, only the indirect grid needs camera hits. Diagnostics retain full resolution.
+	const bool receiversOnly = LightCount == 0u && DiagnosticStride == 0u;
+	const uint2 packed = receiversOnly ? id.xy * kIlluminationScale : id.xy;
+	float3 world, relativePosition;
 	uint2 surface;
 	bool dynamicReceiver;
 	float receiverDistance;
-	const bool valid = TraceReceiver(packed, world, surface, dynamicReceiver, receiverDistance);
+	const bool valid = TraceReceiver(packed, world, relativePosition, surface, dynamicReceiver, receiverDistance);
 	// Keep lanes active until receiver rejection; large inventories retain the complete ordered light loop.
 	const bool tiled = UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
 	if (tiled)
@@ -485,11 +491,11 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 	if (any(packed >= Size))
 		return;
 	const uint outputWords = ShadowVisibilityCapacity(LightCount);
-	[branch] if (ReceiverLayer != 0u) {
+	[branch] if (ShareReceiver != 0u && all(packed % kIlluminationScale == 0u)) {
 		// Share the eye-relative distance. Its sign identifies a moving receiver.
 		const float3 eye = mul(InverseView, float4(0, 0, 0, 1)).xyz;
-		const float radialDepth = valid ? length(world - PositionAdjust.xyz - eye) : 0.0f;
-		LightMask[uint3(packed, ReceiverLayer)] = asuint(dynamicReceiver ? -radialDepth : radialDepth);
+		const float radialDepth = valid ? length(relativePosition - eye) : 0.0f;
+		ReceiverDepth[packed / kIlluminationScale] = asuint(dynamicReceiver ? -radialDepth : radialDepth);
 	}
 	if (!valid) {
 		[loop] for (uint word = 0u; word < outputWords; ++word)

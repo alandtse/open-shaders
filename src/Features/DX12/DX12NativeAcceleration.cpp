@@ -16,6 +16,7 @@
 #include <directx/d3dx12.h>
 #include <limits>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -28,6 +29,32 @@ namespace DX12Native
 		struct AllocationDeferred
 		{};
 
+		bool SameShadowPrefix(const SceneInputs& previous, const SceneInputs& next)
+		{
+			if ((!previous.illuminationOnly && !next.illuminationOnly) || previous.preparedInstanceCount != next.preparedInstanceCount)
+				return false;
+			// Immutable shape identity covers transform, mesh and participation.
+			return std::ranges::equal(previous.ShadowShapes(), next.ShadowShapes());
+		}
+
+		std::shared_ptr<const SceneInputs> InitialShadowScene(const SceneInputs& source)
+		{
+			const auto shapes = source.ShadowShapes();
+			auto initial = std::make_shared<SceneInputs>();
+			initial->residency = source.residency;
+			initial->geometry.assign(shapes.begin(), shapes.end());
+			initial->casterSources = source.casterSources;
+			initial->preparedInstanceCount = initial->preparedShapes = source.preparedInstanceCount;
+			initial->observedShapes = shapes.size() - initial->preparedShapes;
+			for (const auto& shape : shapes) {
+				initial->triangles += shape->indices.size() / 3;
+				if (shape->illumination && shape->illumination->motion)
+					++initial->movingVegetation;
+			}
+			// An interim publication must not satisfy the worker's request for the complete grid.
+			initial->geometryRevision = DX12::NextGeometryRevision();
+			return initial;
+		}
 	}
 
 	AccelerationScene::~AccelerationScene()
@@ -345,6 +372,9 @@ namespace DX12Native
 		top->geometryRevision = targetRevision;
 		top->scope = targetScope;
 		top->producerFence = completion;
+		const auto* previous = published && published->scope == targetScope ? published.get() : nullptr;
+		if (previous && (previous->ShadowRevision() == top->ShadowRevision() || SameShadowPrefix(*previous->inputs, *target)))
+			top->retainedGuideRevision = previous->StaticGuideRevision();
 		instances.reserve(target->InstanceCount());
 		top->bottoms.reserve(target->geometry.size());
 
@@ -421,7 +451,6 @@ namespace DX12Native
 		a_build.top = std::move(top);
 		Begin(a_build);
 		if (hasHitMaterials) {
-			const auto* previous = published && published->scope == targetScope ? published.get() : nullptr;
 			try {
 				if (previous && previous->inputs == target && previous->illumination)
 					a_build.top->illumination = previous->illumination;
@@ -497,7 +526,9 @@ namespace DX12Native
 		const uint32_t scope = a_inputs->residency->requested.front().scope;
 		const auto isCurrent = [&] { return published && published->geometryRevision == targetRevision && published->scope == targetScope; };
 		// A scene that changes faster than it builds would otherwise never be shown.
-		const bool unfinished = target && targetScope == scope && !stalled && !a_inputs->geometry.empty() && !isCurrent();
+		const bool retryInitial = stalled && !published && target && target->residency == a_inputs->residency &&
+		                          targetRevision != a_inputs->geometryRevision;
+		const bool unfinished = target && targetScope == scope && (!stalled || retryInitial) && !a_inputs->geometry.empty() && !isCurrent();
 		if (!unfinished && (!target || targetRevision != a_inputs->geometryRevision || targetScope != scope)) {
 			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
 			for (const auto& input : a_inputs->geometry)
@@ -511,7 +542,11 @@ namespace DX12Native
 					published.reset();
 			}
 			stalled = false;
-			target = std::move(a_inputs);
+			// On a cold start, publish the original RT Shadows set before building extra terrain and foliage.
+			if (!published && a_inputs->illuminationOnly && !a_inputs->ShadowShapes().empty())
+				target = InitialShadowScene(*a_inputs);
+			else
+				target = std::move(a_inputs);
 			targetRevision = target->geometryRevision;
 			targetScope = scope;
 			std::erase_if(bottoms, [&](const auto& pair) {

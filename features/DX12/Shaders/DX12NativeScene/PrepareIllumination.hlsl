@@ -14,7 +14,7 @@ Texture2D<float> DepthTexture : register(t3);
 #else
 Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t3);
 #endif
-Texture2DArray<uint> ShadowVisibility : register(t4);
+Texture2D<uint> ReceiverDepth : register(t4);
 Texture2D<unorm float3> AlbedoTexture : register(t5);
 Texture2D<float2> MotionTexture : register(t6);
 RWTexture2DArray<float4> Receivers : register(u0);
@@ -93,7 +93,9 @@ void main(uint3 id : SV_DispatchThreadID)
 
 	const uint2 pixel = id.xy * kIlluminationScale;
 	const float depth = DepthTexture[pixel];
-	const float2 uv = (pixel + 0.5f) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
+	// Match the rounded world viewport used by the primary traversal and DXR ray generation.
+	const float2 extent = max(1.0f, floor(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy + 0.5f));
+	const float2 uv = (pixel + 0.5f) / extent;
 	const float4 projected = mul(FrameBuffer::CameraViewProjInverse[0], float4(uv * float2(2, -2) + float2(-1, 1), depth, 1));
 	const float3 eye = mul(FrameBuffer::CameraViewInverse[0], float4(0, 0, 0, 1)).xyz;
 	float4 outgoing = 0, surface = 0, water = 0;
@@ -101,11 +103,8 @@ void main(uint3 id : SV_DispatchThreadID)
 	if (depth != FrameBuffer::FarPlaneDepth() && abs(projected.w) > EPSILON_DIVISION_FINE) {
 		float3 position = projected.xyz / projected.w;
 		float distanceToEye = length(position - eye);
-		uint3 extent;
-		ShadowVisibility.GetDimensions(extent.x, extent.y, extent.z);
-		float primary = 0;
-		if (extent.z && all(pixel < extent.xy))
-			primary = asfloat(ShadowVisibility[uint3(pixel, extent.z - 1u)]);
+		// An unbound SRV or a missed primary ray yields zero and keeps raster depth.
+		const float primary = asfloat(ReceiverDepth.Load(int3(id.xy, 0)));
 		// Alpha holes and raster-only meshes can put the first visible surface in front of the TLAS hit.
 		const float kAgreementFloor = 2.0f;
 		const float kAgreementSlope = 0.003f;

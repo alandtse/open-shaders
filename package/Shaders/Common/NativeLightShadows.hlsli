@@ -28,11 +28,7 @@ NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, bool enabled)
 		NativeLightShadowWords.GetDimensions(extent.x, extent.y, extent.z);
 		context.pixel = pixel;
 		context.wordCount = extent.z;
-#	if defined(RAYTRACED_ILLUMINATION)
-		if (context.wordCount)
-			--context.wordCount;
-#	endif
-		context.valid = all(pixel < extent.xy) && context.wordCount != 0u;
+		context.valid = all(pixel < extent.xy) && extent.z != 0u;
 	}
 	return context;
 }

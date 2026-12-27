@@ -59,7 +59,7 @@ namespace DX12
 	};
 	static_assert(sizeof(VegetationMotion) == 48);
 
-	/** @brief One material range per hit surface and packed UVs in BLAS vertex order. */
+	/** @brief Packed UVs follow BLAS vertex order except on alpha-baked shapes, which retain one UV per triangle corner. */
 	struct IlluminationCapture
 	{
 		std::vector<uint32_t> packedUVs;

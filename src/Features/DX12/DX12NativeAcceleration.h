@@ -39,14 +39,18 @@ namespace DX12Native
 		uint64_t alphaBlasBytes = 0;
 		uint32_t alphaInstances = 0, alphaUniqueBlas = 0;
 		uint64_t geometryRevision = 0;
+		uint64_t retainedGuideRevision = 0;
 		uint32_t scope = 0;
 
-		/** @brief Supplemental LOD and vegetation leave static shadow guides valid. */
+		/** @brief Grid revision before the streamed world snapshot was attached. */
 		[[nodiscard]] uint64_t ShadowRevision() const
 		{
 			const auto base = inputs && inputs->residency ? inputs->residency->illuminationBaseRevision : 0;
 			return base ? base : geometryRevision;
 		}
+
+		/** @brief Guide identity survives changes confined to secondary-only geometry. */
+		[[nodiscard]] uint64_t StaticGuideRevision() const { return retainedGuideRevision ? retainedGuideRevision : ShadowRevision(); }
 	};
 
 	/** @brief Advances rigid BLAS and TLAS builds on the native DX12 queue. */

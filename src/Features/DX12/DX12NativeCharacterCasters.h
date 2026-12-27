@@ -378,6 +378,14 @@ namespace DX12Native
 			return std::isfinite(tolerance) && x * x + y * y + z * z <= tolerance * tolerance;
 		}
 
+		static auto CaptureRigidSurface(const auto& runtime, size_t count)
+		{
+			auto desc = runtime.vertexDesc;
+			const auto stride = desc.GetSize();
+			return DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), desc).Decode(
+				{ runtime.rendererData->rawVertexData, count * stride }, stride, true);
+		}
+
 		bool CaptureRigid(RE::BSGeometry& geometry, Snapshot& out, bool captureBounds)
 		{
 			auto* tri = geometry.AsTriShape();
@@ -429,8 +437,7 @@ namespace DX12Native
 				out.boundParts.push_back({ base, uint32_t(count), bone, 1u, {}, {} });
 			out.indices.insert(out.indices.end(), indices.begin(), indices.end());
 			if (captureIllumination)
-				out.illumination = DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), desc).Decode(
-					{ runtime.rendererData->rawVertexData, size_t(count) * stride }, stride, true);
+				out.illumination = CaptureRigidSurface(runtime, count);
 			++out.parts;
 			return true;
 		}
@@ -858,8 +865,8 @@ namespace DX12Native
 			auto desc = runtime.vertexDesc;
 			const MeshKey key{ reinterpret_cast<uintptr_t>(&geometry), reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData),
 				reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData),
-				uintptr_t(counts.vertexCount), uintptr_t(counts.triangleCount), uintptr_t(desc.GetSize()),
-				captureIllumination && runtime.shaderProperty ? reinterpret_cast<uintptr_t>(runtime.shaderProperty->material) : 0 };
+				uintptr_t(counts.vertexCount), uintptr_t(counts.triangleCount), uintptr_t(desc.GetSize()) };
+			const auto material = captureIllumination && runtime.shaderProperty ? reinterpret_cast<uintptr_t>(runtime.shaderProperty->material) : 0;
 			auto transform = Rows(geometry.world);
 			if (!Finite(transform))
 				return;
@@ -881,6 +888,7 @@ namespace DX12Native
 				}
 				mesh->indices = std::move(snapshot.indices);
 				if (captureIllumination) {
+					mesh->materialIdentity = material;
 					mesh->surface.vertexCount = uint32_t(mesh->positions.size());
 					mesh->surface.illumination = std::move(snapshot.illumination);
 				}
@@ -888,6 +896,11 @@ namespace DX12Native
 				++newMoverMeshes;
 			}
 			auto& mesh = *found->second;
+			// Material changes only affect future hit records. Keep the mover's BLAS and transform history.
+			if (captureIllumination && mesh.materialIdentity != material) {
+				mesh.surface.illumination = CaptureRigidSurface(runtime, mesh.surface.vertexCount);
+				mesh.materialIdentity = material;
+			}
 			if (observed) {
 				mesh.lastFrame = frame;
 				mesh.lastOwnerValidation = frame;
@@ -948,12 +961,13 @@ namespace DX12Native
 			auto desc = runtime.vertexDesc;
 			const MeshKey key{ reinterpret_cast<uintptr_t>(&geometry), reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData),
 				reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData), uintptr_t(counts.vertexCount),
-				uintptr_t(counts.triangleCount), uintptr_t(desc.GetSize()),
-				captureIllumination && runtime.shaderProperty ? reinterpret_cast<uintptr_t>(runtime.shaderProperty->material) : 0 };
+				uintptr_t(counts.triangleCount), uintptr_t(desc.GetSize()) };
 			const auto found = moverMeshes.find(key);
 			if (found == moverMeshes.end())
 				return false;
 			const auto& mesh = *found->second;
+			if (captureIllumination && mesh.materialIdentity != (runtime.shaderProperty ? reinterpret_cast<uintptr_t>(runtime.shaderProperty->material) : 0))
+				return false;
 			const uint32_t mask = (participation.receiver ? kDynamicReceiver : 0u) | (participation.caster ? kDynamicCaster : 0u);
 			if (mesh.lastFrame != frame || mesh.lastOwnerValidation != frame || mesh.lastObservedMask != mask ||
 				mesh.ownerEpoch != DX12::WorkloadBudget().ObservationEpoch() ||
@@ -1747,11 +1761,12 @@ namespace DX12Native
 		}
 
 		static constexpr uint32_t kMaxMovers = 512, kMaxNewMovers = 8, kMaxCachedMeshes = 512, kMoverRetentionFrames = 300;
-		using MeshKey = std::array<uintptr_t, 7>;
+		using MeshKey = std::array<uintptr_t, 6>;
 		struct RigidMesh
 		{
 			RE::NiPointer<RE::BSGeometry> geometry;
 			CharacterSurface surface;
+			uintptr_t materialIdentity = 0;
 			std::vector<std::array<float, 3>> positions;
 			CasterBounds localBounds;
 			std::vector<uint32_t> indices;

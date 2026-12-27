@@ -361,23 +361,47 @@ namespace DX12Native
 		std::shared_ptr<const DX12::Grid> augmented;
 	};
 
-	std::shared_ptr<const DX12::Grid> IlluminationWorld::Update(std::shared_ptr<const DX12::Grid> grid, uint32_t frame,
-		const DX12::IlluminationSettings& settings)
+	std::shared_ptr<const DX12::Grid> IlluminationWorld::Attach(std::shared_ptr<const DX12::Grid> grid)
 	{
-		if (!grid || !grid->size || !grid->requested.front().scope || grid->wholeCell ||
+		pendingGrid = grid;
+		if (!state || !grid || grid->wholeCell || state->center.scope != grid->requested.front().scope)
+			return grid;
+		auto& world = *state;
+		if (world.cached.empty() && world.vegetation.Empty())
+			return grid;
+		if (!world.augmented || world.baseRevision != grid->geometryRevision) {
+			auto next = std::make_shared<DX12::Grid>(*grid);
+			next->illuminationWorld.reserve(world.cached.size());
+			for (const auto& [_, shape] : world.cached)
+				next->illuminationWorld.push_back(shape);
+			world.vegetation.Append(next->illuminationWorld);
+			world.baseRevision = grid->geometryRevision;
+			next->illuminationBaseRevision = world.baseRevision;
+			next->geometryRevision = DX12::NextGeometryRevision();
+			world.augmented = std::move(next);
+		}
+		return world.augmented;
+	}
+
+	void IlluminationWorld::Capture(uint32_t frame, const DX12::IlluminationSettings& settings)
+	{
+		const auto grid = std::move(pendingGrid);
+		if (!grid)
+			return;
+		if (!grid->size || !grid->requested.front().scope || grid->wholeCell ||
 			!globals::state || !globals::d3d::device || !globals::d3d::context) {
 			Reset();
-			return grid;
+			return;
 		}
 		const auto* manager = RE::BGSTerrainManager::GetActiveManager();
 		if (globals::state->isMapMenuOpen || (manager && manager->mapMode))
-			return grid;
+			return;
 		const auto active = DX12::IlluminationPlan(settings).active;
 		const float distance = std::max((active & kHitGI) ? (settings.TraceGI() ? settings.giDistance : settings.aoRadius) : 0.f,
 			(active & kHitReflection) ? settings.reflectionDistance : 0.f);
 		if (!std::isfinite(distance) || distance <= 0.f) {
 			Reset();
-			return grid;
+			return;
 		}
 		const auto center = grid->requested.front();
 		if (!state || state->center.scope != center.scope)
@@ -410,19 +434,5 @@ namespace DX12Native
 			world.pending->submitted = scheduler &&
 				scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = world.pending] { batch->Decode(); });
 		}
-		if (world.cached.empty() && world.vegetation.Empty())
-			return grid;
-		if (!world.augmented || world.baseRevision != grid->geometryRevision) {
-			auto next = std::make_shared<DX12::Grid>(*grid);
-			next->illuminationWorld.reserve(world.cached.size());
-			for (const auto& [_, shape] : world.cached)
-				next->illuminationWorld.push_back(shape);
-			world.vegetation.Append(next->illuminationWorld);
-			world.baseRevision = grid->geometryRevision;
-			next->illuminationBaseRevision = world.baseRevision;
-			next->geometryRevision = DX12::NextGeometryRevision();
-			world.augmented = std::move(next);
-		}
-		return world.augmented;
 	}
 }

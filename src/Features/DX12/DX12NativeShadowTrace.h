@@ -97,8 +97,11 @@ namespace DX12Native
 		uint64_t lightVisibilityValue = 0;
 		uint32_t lightVisibilityCapacity = 0;
 		uint32_t visibilityLightCount = 0;
-		// When enabled the final physical layer stores signed radial depth, outside the packed visibility words.
-		bool shareReceiver = false;
+		// The receiver shares the visibility fences, but never consumes a packed light word.
+		std::unique_ptr<WrappedResource> receiverDepth;
+		uint64_t receiverBytes = 0;
+		uint32_t receiverRetryUses = 0;
+		bool receiverRequested = false;
 	};
 
 	/** @brief Dispatches native DXR 1.1 primary shadow visibility queries. */
@@ -186,10 +189,10 @@ namespace DX12Native
 		std::shared_ptr<SlotPreparation> slotPreparation;
 		std::shared_ptr<InputPreparation> SelectInputs(const GraphicsBackend&, std::shared_ptr<const NativeLLF::Frame>);
 		/** @brief Installs a prepared slot if it still serves the given request, and drops it otherwise. */
-		void FinishSlotPreparation(bool wait, uint32_t width, uint32_t height, uint32_t lightCount, bool shareReceiver);
+		void FinishSlotPreparation(bool wait, uint32_t width, uint32_t height, uint32_t lightCount);
 		bool IsIdle(const std::shared_ptr<ShadowMaskFrame>& slot) const;
 		uint64_t TrackedSlotBytes() const;
-		static std::shared_ptr<ShadowMaskFrame> CreateSlot(const GraphicsBackend&, ID3D12PipelineState*, uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked);
+		static std::shared_ptr<ShadowMaskFrame> CreateSlot(const GraphicsBackend&, ID3D12PipelineState*, uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked, bool shareReceiver);
 		std::shared_ptr<Warmup> warmup;
 		std::shared_ptr<Pending> pending;
 		std::function<void()> pendingWork;
