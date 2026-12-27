@@ -921,7 +921,11 @@ namespace ShadowCasterManager
 					}
 					std::this_thread::yield();
 				}
-				func(a_ssn, a_2, a_3, a_4);
+				{
+					// The draw erases queued lights under this lock; a list that shrinks mid-walk sends the engine's loop past its end.
+					RE::BSSpinLockGuard guard(a_ssn->GetRuntimeData().lightQueueLock);
+					func(a_ssn, a_2, a_3, a_4);
+				}
 				if constexpr (EngineBatches)
 					s_pendingSessionReset.store(true, std::memory_order_release);
 				s_teardownWaiting.store(false, std::memory_order_release);
