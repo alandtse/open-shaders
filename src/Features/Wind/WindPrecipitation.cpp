@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Features/RealRain.h"
 #include "Features/Wind/WindStorm.h"
 #include "Globals.h"
+#include "ShaderCache.h"
 #include "State.h"
 #include "Utils/Game.h"
 #include "Utils/WeatherStorm.h"
@@ -23,10 +25,10 @@ namespace
 			return a_weather && a_weather->data.flags.any(a_flag) ? 1.0f : 0.0f;
 		};
 		const auto* current = a_sky->currentWeather;
-		const auto* last = a_sky->lastWeather;
+		const auto* previous = a_sky->lastWeather;
 		const auto blend = [&](Flag a_flag) {
 			const float now = share(current, a_flag);
-			return last ? Util::WeatherStorm::Blend(share(last, a_flag), now, a_sky->currentWeatherPct) : now;
+			return previous ? Util::WeatherStorm::Blend(share(previous, a_flag), now, a_sky->currentWeatherPct) : now;
 		};
 		o_rain = blend(Flag::kRainy);
 		o_snow = blend(Flag::kSnow);
@@ -96,6 +98,12 @@ std::function<void()> Wind::BeginPrecipitationPass(const RE::BSRenderPass* a_pas
 
 	auto* cube = static_cast<RE::BSParticleShaderCubeEmitter*>(candidate);
 	const int type = isRain ? 1 : 0;
+	if (isRain && globals::shaderCache->IsEnabled() && globals::features::realRain.loaded && globals::features::realRain.GetCommonBufferData().Enable) {
+		drift.lastTime[type] = -1.0;
+		drift.extra[type][0] = drift.extra[type][1] = 0.0;
+		drift.step[type][0] = drift.step[type][1] = 0.0;
+		return nullptr;
+	}
 	const double cubeSize = std::max(static_cast<double>(cube->cubeSize), 1.0);
 	// One step per frame and emitter type.
 	if (state->frameCount != drift.lastFrame[type]) {

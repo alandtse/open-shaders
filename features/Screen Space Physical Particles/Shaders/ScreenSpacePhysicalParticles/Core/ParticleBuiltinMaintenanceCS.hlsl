@@ -1,3 +1,4 @@
+#include "ScreenSpacePhysicalParticles/Core/Collision/ParticleCollisionFrame.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleCommon.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleForces.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/ParticleResting.hlsli"
@@ -21,6 +22,9 @@ StructuredBuffer<uint4> ParticleMetadata : register(t1);
 StructuredBuffer<SSPPSimulationProfile> SimulationProfiles : register(t2);
 StructuredBuffer<float4> Appearance : register(t3);
 StructuredBuffer<SSPPRouteDescriptor> MaintenanceRouteDescriptors : register(t7);
+Texture2DArray<float> RadialDepth : register(t8);
+
+#include "ScreenSpacePhysicalParticles/RadialCollision.hlsli"
 
 RWStructuredBuffer<float4> PositionAge : register(u0);
 RWStructuredBuffer<float4> VelocityLifetime : register(u1);
@@ -294,9 +298,16 @@ void DecideMaintenanceLifetime(inout SSPPMaintenanceDecision decision, inout flo
 			float4 previousContact = contact;
 			float4 previousVelocity = velocityLifetime;
 			float4 positionAge = decision.PositionAge;
-			bool wake;
-			bool alive = MaintainResting(positionAge, velocityLifetime, contact, profile,
-				Appearance[decision.ParticleID].z, Appearance[decision.ParticleID].x, elapsed, wake);
+			float radius = Appearance[decision.ParticleID].x;
+			float3 supportNormal = SSPPSafeNormalize(contact.xyz, float3(0, 0, 1));
+			float contactOffset = max(radius, 0) + max(profile.SurfaceOffset, 0);
+			bool wake = contact.w != 1.0f && RadialSupportMissing(positionAge.xyz, supportNormal, contactOffset);
+			bool alive = true;
+			if (wake)
+				velocityLifetime.xyz = 0;
+			else
+				alive = MaintainResting(positionAge, velocityLifetime, contact, profile,
+					Appearance[decision.ParticleID].z, radius, elapsed, wake);
 			decision.PositionAge = positionAge;
 			PositionAge[decision.ParticleID] = decision.PositionAge;
 			if (any(velocityLifetime != previousVelocity))

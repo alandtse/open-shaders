@@ -91,6 +91,16 @@ struct DoF : public PostProcessFeature
 	float proceduralBokehMaxRadius = 1.0f;
 	float proceduralBokehAreaScale = 1.0f;
 
+	/** @brief Scene size at setup. Both pipelines share this instance, so the size selected at draw time can differ. */
+	D3D11_TEXTURE2D_DESC textureDesc{};
+	/** @brief Creates the working textures on first use; false while creation is failing. */
+	bool EnsureTextures();
+	void ReleaseTextures();
+	uint32_t idleFrames = 0;
+	uint32_t textureFailFrame = 0u - kTextureRetryFrames;
+	static constexpr uint32_t kIdleReleaseFrames = 600;
+	static constexpr uint32_t kTextureRetryFrames = 300;
+
 	eastl::unique_ptr<Texture2D> texPreBlurred = nullptr;
 	eastl::unique_ptr<Texture2D> texFarBlurred = nullptr;
 	eastl::unique_ptr<Texture2D> texNearBlurred = nullptr;
@@ -132,6 +142,7 @@ struct DoF : public PostProcessFeature
 
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
+	virtual void ReleaseIdleResources() override;
 	void CompileComputeShaders();
 
 	virtual void RestoreDefaultSettings() override;

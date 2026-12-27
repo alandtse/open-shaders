@@ -5,6 +5,7 @@
 #include "Buffer.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "I18n/I18n.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/MathUtils.h"
 #include "Utils/PerfUtils.h"
 #include "Utils/StagingReadbackRing.h"
@@ -187,6 +188,7 @@ public:
 	// Requests render-thread cleanup after an SSPP runtime reset.
 	void OnRuntimeReset() override;
 	void OnStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRenderStage a_stage) override;
+	bool HasIdleWork(ScreenSpacePhysicalParticles::Core::ParticleRenderStage a_stage) const override;
 
 	virtual void EarlyPrepass() override;
 
@@ -219,8 +221,10 @@ public:
 private:
 	/// Updates water dye inside SSPP's isolated main-view post-composite context.
 	void UpdateWaterPostComposite();
-	// Updates scene-depth copies after blood's deferred material draws.
-	void SyncDeferredDepth();
+	/// True when blood reached water since the epoch last seen, or a death still has dye to add.
+	bool HasNewWaterProducer(std::uint64_t a_epoch) const;
+	/// True when the camera has left the middle of an empty water field.
+	bool WaterRecenterDue() const;
 
 	class SharedRenderer;
 	class SharedTerminalEventConsumer;
@@ -310,8 +314,7 @@ private:
 		float deltaTime{};
 		float rainAge{};
 		std::uint32_t airborneRenderClass{};
-		std::uint32_t depthSyncGroupsX{};
-		std::uint32_t depthSyncGroupsY{};
+		float2 rainPadding{};
 		float velocityStretch{ 1.0F };
 		std::uint32_t sceneGammaTarget{};
 		float2 padding{};
@@ -322,10 +325,8 @@ private:
 	struct OwnedSplatArguments
 	{
 		D3D11_DRAW_INSTANCED_INDIRECT_ARGS draws[2]{ { 14U, 0U, 0U, 0U }, { 14U, 0U, 0U, 0U } };
-		std::array<std::uint32_t, 3> depthSync{ 0U, 1U, 1U };
 	};
-	static_assert(sizeof(OwnedSplatArguments) == 44);
-	static_assert(offsetof(OwnedSplatArguments, depthSync) == 32);
+	static_assert(sizeof(OwnedSplatArguments) == 32);
 
 	struct alignas(16) TerminalEventCB
 	{
@@ -477,9 +478,6 @@ private:
 	float waterUpdateAccumulator{};
 	std::uint64_t observedWaterActivityEpoch{};
 	bool waterFieldCenterInitialized{};
-	bool deferredDepthWritten{};
-	bool deferredDepthArgumentsReady{};
-	winrt::com_ptr<ID3D11ComputeShader> deferredDepthSyncCS;
 	bool waterDensityActive{};
 	bool coatingWashBound{};
 	std::uint32_t waterActiveTiles{};
@@ -584,6 +582,8 @@ private:
 	winrt::com_ptr<ID3D11Texture1D> waterActivityTexture;
 	winrt::com_ptr<ID3D11UnorderedAccessView> waterActivityUAV;
 	Util::StagingReadbackRing<ID3D11Texture1D, kWaterActivityReadbackCount, std::uint64_t> waterActivityReadback;
+	Util::AsyncShaderSet shaders;
+	Util::AsyncShaderSet trailShaders;
 	winrt::com_ptr<ID3D11ComputeShader> waterAdvectCS;
 	winrt::com_ptr<ID3D11ComputeShader> waterCompactAdvectCS;
 	winrt::com_ptr<ID3D11ComputeShader> waterPlanCS;
@@ -672,7 +672,7 @@ private:
 	void PublishHookSettings();
 	void SetupSharedResources();
 	void RecreateOwnedSplatResources(std::uint32_t a_capacity);
-	void EnsureSharedShaders();
+	void QueueSharedShaders(Util::AsyncShaderSet& a_set);
 	void RegisterSharedRuntime();
 	void RefreshSharedRuntimeConfiguration();
 	[[nodiscard]] bool ConfigureSharedSimulation();

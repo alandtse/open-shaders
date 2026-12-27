@@ -566,14 +566,68 @@ float GetAuthoredColorScale(float3 light)
 	return saturate(Color::RGBToLuminance(light));
 }
 
-#	if defined(EFFECTS11)
-float3 ApplyEnbAdditiveCurves(float3 color, bool isFire, bool isLightSprite)
+static const float SELF_LIT_ASH_BRIGHTNESS = 0.45;
+static const float AUTHORED_WHITE_BRIGHTNESS = 1.0;
+
+/** @brief Share of its own light a pixel gives off: bright parts of palette effects authored brighter than white, such as flames and embers. */
+float GetSelfLitAmount(float3 authoredColor)
 {
+	// The engine writes BaseColorScale only with a color palette; otherwise BaseColor already contains it.
+	const bool isAuthoredBright = (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToColor) ?
+	                                  BaseColorScale.x > AUTHORED_WHITE_BRIGHTNESS :
+	                                  (Permutation::PixelShaderDescriptor & Permutation::EffectFlags::GrayscaleToAlpha) && any(BaseColor.xyz > AUTHORED_WHITE_BRIGHTNESS);
+	const float brightness = max3(authoredColor);
+	return isAuthoredBright ? smoothstep(SELF_LIT_ASH_BRIGHTNESS, AUTHORED_WHITE_BRIGHTNESS, brightness) : 0.0;
+}
+
+#	if defined(ADDBLEND)
+float3 ApplyFireSettings(float3 color, float curve, float intensity, bool effects11)
+{
+	const float preservation = SharedData::csUtilitySettings.fireColorPreservation;
+	const bool adjustColor = SharedData::csUtilitySettings.fireBrightness != 1.0 || SharedData::csUtilitySettings.fireSaturation != 1.0 || any(SharedData::csUtilitySettings.fireTint != 1.0);
+	const bool grade = adjustColor || preservation > 0.0;
+	float3 fire = color;
+	[branch] if (effects11 || grade || curve != 1.0 || intensity != 1.0)
+	{
+		// Effects 11 curves operate in scene gamma, while CS curves operate in working space.
+		fire = pow(abs(effects11 ? color : Color::EffectLight(color)), curve) * intensity;
+		if (effects11 && grade)
+			fire = Color::EffectLight(fire);
+		[branch] if (preservation > 0.0)
+		{
+			float3 authored = max(color, 0.0);
+			if (ENABLE_LL)
+				authored = pow(authored, Color::GameGamma / Color::LegacyTextureGamma);
+			float3 displayed = Color::SrgbToLinear(saturate(authored * Color::LinearToSrgb(max(intensity, 0.0).xxx)));
+			displayed = Color::EffectLight(displayed, true);
+			const float luminance = Color::RGBToLuminance(displayed);
+			if (luminance > EPSILON_DIVISION)
+				fire = lerp(fire, displayed * (Color::RGBToLuminance(fire) / luminance), preservation);
+		}
+		[branch] if (adjustColor)
+		{
+			fire = Color::Saturation(fire, SharedData::csUtilitySettings.fireSaturation);
+			fire = Color::ApplyLinearSrgbTint(fire, SharedData::csUtilitySettings.fireTint) * SharedData::csUtilitySettings.fireBrightness;
+		}
+		if (!effects11 || grade)
+			fire = Color::EffectLightToGamma(fire);
+	}
+	return fire;
+}
+
+float3 ApplyAdditiveCurves(float3 color, bool isFire, bool isLightSprite)
+{
+#		if defined(EFFECTS11)
 	if (SharedData::enbSettings.Enable) {
 		if (isFire)
-			color = pow(abs(color), SharedData::enbSettings.FireCurve) * SharedData::enbSettings.FireIntensity;
+			color = ApplyFireSettings(color, SharedData::enbSettings.FireCurve, SharedData::enbSettings.FireIntensity, true);
 		else if (isLightSprite)
 			color = pow(abs(color), SharedData::enbSettings.LightSpriteCurve) * SharedData::enbSettings.LightSpriteIntensity;
+	} else
+#		endif
+	{
+		if (isFire)
+			color = ApplyFireSettings(color, SharedData::csUtilitySettings.fireEffectCurve, SharedData::csUtilitySettings.fireEffectMult, false);
 	}
 	return color;
 }
@@ -1054,7 +1108,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 	float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
 
-#	if defined(EFFECTS11) || defined(PHYSICAL_SKY)
+#	if defined(ADDBLEND) || defined(EFFECTS11) || defined(PHYSICAL_SKY)
 	bool isFire = false;
 	bool isLightSprite = false;
 #		if defined(ADDBLEND) && !defined(LIGHTING) && !defined(MEMBRANE) && !defined(BLOOD) && !defined(PROJECTED_UV)
@@ -1140,6 +1194,14 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	if (alpha * fogMul.w - AlphaTestRefRS < 0) {
 		discard;
 	}
+
+#		if !defined(DEFERRED)
+	// Blends to nothing, so skip the lighting. Returning instead of discarding keeps any depth write.
+	[branch] if (alpha == 0.0 && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SourceAlphaBlend))
+	{
+		return psout;
+	}
+#		endif
 #	endif
 
 	float3 viewPosition = mul(FrameBuffer::CameraView[eyeIndex], float4(input.WorldPosition.xyz, 1)).xyz;
@@ -1297,6 +1359,15 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	[branch] if (applyLighting)
 	{
 		float3 unlitColor = useAmbientLighting || !isSkyObject ? baseColor.xyz : lightColor;
+#		if !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
+		float3 selfLitColor = lightColor;
+#			if defined(EFFECTS11) && !defined(IS_VOLUMETRIC_FOG)
+		// propertyColor already contains the particle intensity, which ambient lighting applies to the unlit part as well.
+		if (useAmbientLighting && particleIntensityApplies)
+			selfLitColor = lerp(baseColor.xyz * SharedData::enbSettings.ParticleIntensity, propertyColor * baseColor.xyz, lightingInfluence);
+#			endif
+		selfLitColor *= isSkyObject ? 0.0 : GetSelfLitAmount(baseColor.xyz);
+#		endif
 		bool relightSkyStatic = false;
 #		if defined(PHYSICAL_SKY)
 		relightSkyStatic = isSkyStatic && SharedData::physSkyData.enabled && SharedData::physSkyData.lightSkyStatics;
@@ -1306,6 +1377,9 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #		if defined(EFFECTS11) && !defined(IS_VOLUMETRIC_FOG) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
 		if (useAmbientLighting && !isSkyStatic && particleIntensityApplies)
 			lightColor *= SharedData::enbSettings.ParticleIntensity;
+#		endif
+#		if !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
+		lightColor = max(lightColor, selfLitColor);
 #		endif
 	}
 #		if defined(ADDBLEND) && defined(PHYSICAL_SKY) && !defined(DEFERRED) && !defined(BLOOD) && !defined(PROJECTED_UV)
@@ -1385,9 +1459,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 		}
 #		endif
 #		if defined(ADDBLEND)
-#			if defined(EFFECTS11)
-		blendedColor = ApplyEnbAdditiveCurves(blendedColor, isFire, isLightSprite);
-#			endif
+		blendedColor = ApplyAdditiveCurves(blendedColor, isFire, isLightSprite);
 		blendedColor = Color::EffectLightToGamma(ColorManagement::SceneColor::ScaleByLinear(Color::EffectLight(blendedColor), medium.transmittance));
 #		elif defined(MULTBLEND) || defined(MULTBLEND_DECAL)
 		blendedColor = lerp(1.0.xxx, lightColor, medium.transmittance);
@@ -1400,68 +1472,76 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #	endif
 	{
 #	if defined(DEFERRED) && defined(MEMBRANE) && !defined(ADDBLEND)
-		// Fogging each overlapping membrane compounds the fog applied by the scene composite.
-		fogMul.xyz = 1.0;
-#	elif !defined(MOTIONVECTORS_NORMALS)
-		float fogFactor = Color::FogAlpha(input.FogParam.w);
-		float3 fogColor = Color::Fog(input.FogParam.xyz);
+		// ISSAOComposite fogs deferred output only while PostWaterComposite is off; fogging each overlapping
+		// membrane on top of it compounds the fog into bright streaks.
+		const bool applyFog = SharedData::PostWaterComposite != 0;
+		if (!applyFog)
+			fogMul.xyz = 1.0;
+#	else
+		const bool applyFog = true;
+#	endif
+#	if !defined(MOTIONVECTORS_NORMALS)
+		if (applyFog) {
+			float fogFactor = Color::FogAlpha(input.FogParam.w);
+			float3 fogColor = Color::Fog(input.FogParam.xyz);
 #		if defined(IBL)
-		if (SharedData::iblSettings.EnableIBL) {
-			fogColor = ImageBasedLighting::GetFogIBLColor(fogColor, input.WorldPosition.xyz);
-		}
+			if (SharedData::iblSettings.EnableIBL) {
+				fogColor = ImageBasedLighting::GetFogIBLColor(fogColor, input.WorldPosition.xyz);
+			}
 #		endif
 #		if defined(EXP_HEIGHT_FOG)
-		float vanillaFogFactor = fogFactor;
-		float3 vanillaFogColor = fogColor;
-		float expFogFactor = 0;
-		bool disableVanillaFog = false;
-		if (SharedData::exponentialHeightFogSettings.enabled) {
-			float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFog(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, fogColor, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1));
-			expFogFactor = exponentialHeightFog.w;
-			fogColor = exponentialHeightFog.xyz;
+			float vanillaFogFactor = fogFactor;
+			float3 vanillaFogColor = fogColor;
+			float expFogFactor = 0;
+			bool disableVanillaFog = false;
+			if (SharedData::exponentialHeightFogSettings.enabled) {
+				float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFog(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, fogColor, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1));
+				expFogFactor = exponentialHeightFog.w;
+				fogColor = exponentialHeightFog.xyz;
 #			if !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
-			// Weather-matched fog changes radiance, not mountain-mist material coverage.
-			if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings == 0)
-				alpha *= 1 - exponentialHeightFog.w;
+				// Weather-matched fog changes radiance, not mountain-mist material coverage.
+				if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings == 0)
+					alpha *= 1 - exponentialHeightFog.w;
 #			endif
-			disableVanillaFog = ExponentialHeightFog::ShouldDisableVanillaFog();
-		}
-		vanillaFogColor = Color::EffectLightToGamma(vanillaFogColor);
-		if (disableVanillaFog) {
-			vanillaFogColor = lightColor;
-			vanillaFogFactor = 0;
-		}
+				disableVanillaFog = ExponentialHeightFog::ShouldDisableVanillaFog();
+			}
+			vanillaFogColor = Color::EffectLightToGamma(vanillaFogColor);
+			if (disableVanillaFog) {
+				vanillaFogColor = lightColor;
+				vanillaFogFactor = 0;
+			}
 #		else
-		fogColor = Color::EffectLightToGamma(fogColor);
+			fogColor = Color::EffectLightToGamma(fogColor);
 #		endif
 #		if defined(ADDBLEND)
 #			if defined(EXP_HEIGHT_FOG)
-		blendedColor = lightColor * (1 - vanillaFogFactor) * (1 - expFogFactor);
+			blendedColor = lightColor * (1 - vanillaFogFactor) * (1 - expFogFactor);
 #			else
-		blendedColor = lightColor * (1 - fogFactor);
+			blendedColor = lightColor * (1 - fogFactor);
 #			endif
-#			if defined(EFFECTS11)
-		blendedColor = ApplyEnbAdditiveCurves(blendedColor, isFire, isLightSprite);
-#			endif
+			blendedColor = ApplyAdditiveCurves(blendedColor, isFire, isLightSprite);
 #		elif defined(MULTBLEND) || defined(MULTBLEND_DECAL)
 #			if defined(EXP_HEIGHT_FOG)
-		blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * vanillaFogFactor).xxx);
-		blendedColor = lerp(blendedColor, 1.0.xxx, saturate(1.5 * expFogFactor).xxx);
+			blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * vanillaFogFactor).xxx);
+			blendedColor = lerp(blendedColor, 1.0.xxx, saturate(1.5 * expFogFactor).xxx);
 #			else
-		blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * fogFactor).xxx);
+			blendedColor = lerp(lightColor, 1.0.xxx, saturate(1.5 * fogFactor).xxx);
 #			endif
 #		else
 #			if defined(EXP_HEIGHT_FOG)
-		blendedColor = lerp(lightColor, vanillaFogColor, vanillaFogFactor.xxx);
-		if (SharedData::exponentialHeightFogSettings.enabled) {
-			float fogFade = ExponentialHeightFog::GetLinearVanillaFogFade(input.FogAlpha);
-			blendedColor = Color::EffectLightToGamma(fogFade * lerp(Color::EffectLight(blendedColor), fogColor, expFogFactor.xxx));
-			fogMul.xyz = 1.0.xxx;
-		}
+			blendedColor = lerp(lightColor, vanillaFogColor, vanillaFogFactor.xxx);
+			if (SharedData::exponentialHeightFogSettings.enabled) {
+				float fogFade = ExponentialHeightFog::GetLinearVanillaFogFade(input.FogAlpha);
+				blendedColor = Color::EffectLightToGamma(fogFade * lerp(Color::EffectLight(blendedColor), fogColor, expFogFactor.xxx));
+				fogMul.xyz = 1.0.xxx;
+			}
 #			else
-		blendedColor = lerp(lightColor, fogColor, fogFactor.xxx);
+			blendedColor = lerp(lightColor, fogColor, fogFactor.xxx);
 #			endif
 #		endif
+		}
+#	elif defined(ADDBLEND)
+		blendedColor = ApplyAdditiveCurves(lightColor, isFire, false);
 #	else
 		blendedColor = lightColor.xyz;
 #	endif

@@ -316,11 +316,14 @@ TEST_CASE("Readers never see a torn blob while writers and Trim run", "[ShaderCo
 		blobs.push_back(BinaryBlob(100000, i));
 	std::atomic<unsigned> torn{ 0 };
 	std::atomic<unsigned> hits{ 0 };
+	std::atomic<unsigned> writing{ 4 };
 	RunTogether(12, [&](unsigned t) {
-		for (unsigned n = 0; n < 150; ++n) {
+		const bool writes = t % 3 == 0;
+		// Writers go on until a reader has found a blob, so at least one read runs beside them
+		for (unsigned n = 0; writes ? n < 150 || (hits == 0 && n < 15000) : writing > 0; ++n) {
 			const unsigned k = (t + n) % kKeys;
 			const auto key = MakeKey(WithFlags(k));
-			if (t % 3 == 0) {
+			if (writes) {
 				store.Put(key, blobs[k].data(), blobs[k].size());
 			} else {
 				const auto got = store.Get(key);
@@ -331,6 +334,8 @@ TEST_CASE("Readers never see a torn blob while writers and Trim run", "[ShaderCo
 					++torn;
 			}
 		}
+		if (writes)
+			--writing;
 	});
 	CHECK(torn == 0);
 	CHECK(hits > 0);

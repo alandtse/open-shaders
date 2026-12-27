@@ -105,14 +105,12 @@ namespace SceneSettingsPolicy
 		{ "SnowCover" },
 		{ "SubsurfaceScattering" },
 		{ "CSUtility" },
-		{ "LightLimitFix", "EnableContactShadows" },
-		{ "LightLimitFix", "EnableParticleContactShadows" },
-		{ "LightLimitFix", "ContactShadowMaxSteps" },
-		{ "LightLimitFix", "ContactShadowMaxDistance" },
-		{ "LightLimitFix", "ContactShadowLength" },
-		{ "LightLimitFix", "ContactShadowDepthThickness" },
-		{ "LightLimitFix", "ContactShadowMinIntensity" },
 		{ "VanillaFresnel" },
+	};
+
+	/// Interior and location scenes may set these; a path missing from the other whitelists applies only while the player is indoors.
+	inline const std::vector<SettingPolicyPath> kInteriorFeatureWhitelist = {
+		{ "SkySync" },
 	};
 
 	inline const std::vector<SettingPolicyPath> kTimeOfDayFeatureWhitelist = {
@@ -125,6 +123,7 @@ namespace SceneSettingsPolicy
 		{ "PhysicalSnow" },
 		{ "PostProcessing" },
 		{ "ProceduralAurora" },
+		{ "RealRain" },
 		{ "ScreenSpaceGI" },
 		{ "ScreenSpaceShadows" },
 		{ "Skylighting" },

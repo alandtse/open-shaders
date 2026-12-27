@@ -4,11 +4,12 @@
 #include "EngineFixes/CullPoolExhaustionFix.h"
 #include "EngineFixes/EffectShaderNoDecalsFix.h"
 #include "EngineFixes/EmptyOverlayCullFix.h"
-#include "EngineFixes/LODBlendRingFix.h"
 #include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/LightListSearchFix.h"
 #include "EngineFixes/RegionLightEmittanceFix.h"
+#include "EngineFixes/ShadowCascadeCacheFix.h"
 #include "EngineFixes/ShadowCasterFlagFix.h"
+#include "EngineFixes/ShadowLightRoomListFix.h"
 #include "EngineFixes/ShadowParabolicNullAccumulatorFix.h"
 #include "EngineFixes/ShadowmapCascadeCullingFix.h"
 #include "EngineFixes/ShadowmapCascadeRasterizerFix.h"
@@ -21,10 +22,12 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 	static AlphaGeometryGroupCeilingFix alphaGeometryGroupCeilingFix;
 	static CullPoolExhaustionFix cullPoolExhaustionFix;
 	static EffectShaderNoDecalsFix effectShaderNoDecalsFix;
+	static EmptyOverlayCullFix emptyOverlayCullFix;
 	static LightListSearchFix lightListSearchFix;
 	static RegionLightEmittanceFix regionLightEmittanceFix;
-	static EmptyOverlayCullFix emptyOverlayCullFix;
+	static ShadowCascadeCacheFix shadowCascadeCacheFix;
 	static ShadowCasterFlagFix shadowCasterFlagFix;
+	static ShadowLightRoomListFix shadowLightRoomListFix;
 	static ShadowmapCascadeCullingFix shadowmapCascadeCullingFix;
 	static ShadowmapRasterizerFix shadowmapRasterizerFix;
 	static ShadowParabolicNullAccumulatorFix shadowParabolicNullAccumulatorFix;
@@ -38,10 +41,11 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 		&effectShaderNoDecalsFix,
 		&emptyOverlayCullFix,
 		&LandscapeSeamsFix::GetInstance(),
-		&LODBlendRingFix::GetInstance(),
 		&lightListSearchFix,
 		&regionLightEmittanceFix,
+		&shadowCascadeCacheFix,
 		&shadowCasterFlagFix,
+		&shadowLightRoomListFix,
 		&shadowmapCascadeCullingFix,
 		&shadowmapRasterizerFix,
 		&shadowParabolicNullAccumulatorFix,

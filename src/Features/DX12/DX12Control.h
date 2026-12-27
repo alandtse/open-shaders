@@ -113,7 +113,7 @@ struct DX12Control final : OverlayFeature
 	bool WantsRenderPassSkipHook() const override { return UsesNativeLLF(); }
 	/** @brief Reject stale shadow passes before particle collection reads their geometry. */
 	bool RequiresEarlyRenderPassValidation() const override { return UsesNativeLLF(); }
-	/** @brief Skips a shadow-map draw whose geometry or shader property was freed after the pass was queued. */
+	/** @brief Skips a shadow-map draw on a cyclic pass chain, or whose geometry or shader property was freed after it was queued. */
 	bool ShouldSkipRenderPass(const RE::BSRenderPass* pass) override;
 	/** @brief Reports whether the opaque raster ready hook is needed. */
 	bool WantsOpaqueRasterReadyHook() const override { return IsActive(); }

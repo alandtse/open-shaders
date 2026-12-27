@@ -320,7 +320,6 @@ namespace BackgroundBlur
 		{
 			std::vector<WindowBlur> windows;
 			auto* ctx = ImGui::GetCurrentContext();
-			const auto* performanceOverlay = ImGui::FindWindowByName(T("feature.perf_overlay.overlay_title", "Performance Overlay"));
 			const bool fittedMirror = sourceDrawData && sourceDrawData != drawData;
 			DesktopMirrorDrawData::FitTransform fit{};
 			if (fittedMirror && !DesktopMirrorDrawData::GetFitTransform(*sourceDrawData, drawData->DisplaySize, fit))
@@ -334,7 +333,8 @@ namespace BackgroundBlur
 					continue;
 				if (window->Flags & (ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_DockNodeHost))
 					continue;
-				if (window == performanceOverlay || Util::IsUnblurredFlyoutWindowName(window->Name))
+				const std::string_view windowName = window->Name ? window->Name : "";
+				if (windowName.ends_with(PerformanceOverlay::kWindowId) || windowName.ends_with(PerformanceOverlay::kStyledWindowId) || Util::IsUnblurredFlyoutWindowName(window->Name))
 					continue;
 
 				// Docked backgrounds and tabs are drawn by the host before the window's content.

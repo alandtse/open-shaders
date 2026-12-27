@@ -47,6 +47,18 @@ namespace ScreenSpacePhysicalParticles
 			return result;
 		}
 
+		/** @brief True when a square of half-width @p a_radius around a destination texel position reaches a dirty rectangle. */
+		[[nodiscard]] bool Touches(float a_x, float a_y, float a_radius) const noexcept
+		{
+			for (std::uint32_t i = 0; i < regionCount; ++i) {
+				const auto& rectangle = rectangles[i];
+				if (a_x + a_radius >= static_cast<float>(rectangle[0]) && a_x - a_radius <= static_cast<float>(rectangle[2]) &&
+					a_y + a_radius >= static_cast<float>(rectangle[1]) && a_y - a_radius <= static_cast<float>(rectangle[3]))
+					return true;
+			}
+			return false;
+		}
+
 		[[nodiscard]] std::uint32_t DirtyCount() const noexcept
 		{
 			std::uint32_t count = 0;

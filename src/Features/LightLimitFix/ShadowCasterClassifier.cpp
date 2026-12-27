@@ -17,12 +17,11 @@ namespace ShadowCasterManager
 	std::atomic<uint32_t> s_casterCullCount{ 0 };
 
 	/// Running total of CullPoolExhaustionFix::dropCount (frame-reset, Tracy-only),
-	/// published for devbench inspect kind=llfshadows -- catches drops the
-	/// empty-render guard's geomList.empty() check misses.
+	/// published for devbench inspect kind=llfshadows.
 	std::atomic<uint64_t> s_cullPoolDropTotal{ 0 };
 
-	/// Running total of s_casterCullCount; same blind spot as above,
-	/// for the angular-cull path.
+	/// Running total of s_casterCullCount -- catches drops the empty-render
+	/// guard's geomList.empty() check misses.
 	std::atomic<uint64_t> s_casterCullTotal{ 0 };
 
 	/// Front-hemisphere reassignments (separate from the drop path above, which

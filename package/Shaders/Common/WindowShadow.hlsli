@@ -50,6 +50,7 @@ namespace WindowShadow
 		return Encode(depth, false) >= EntryDepth(entry);
 	}
 
+	// A transmit-only pane (a trellis or grate) lets its own geometry keep casting shadows.
 	bool KeepCaster(float depth, float entry)
 	{
 		return (asuint(entry) & TransmitOnlyBit) != 0u || ReachesPane(depth, entry);
@@ -103,6 +104,31 @@ namespace WindowShadow
 		else
 			visibility = ReceiverVisibility(DistantEntry, positionLS, filtered);
 		return visibility;
+	}
+
+	/// True when the cascade's window entry map was written this frame.
+	bool Active(uint cascade)
+	{
+		uint width, height;
+		if (cascade == 0)
+			NearEntry.GetDimensions(width, height);
+		else if (cascade == 1)
+			FarEntry.GetDimensions(width, height);
+		else
+			DistantEntry.GetDimensions(width, height);
+		return width != 0;
+	}
+
+	/// With no window entry map written, the sun keeps its legacy unmasked path.
+	bool AnyActive()
+	{
+		return Active(0) || Active(1) || Active(2);
+	}
+
+	/// Once any cascade has window entries, a cascade without them admits no sunlight.
+	float ActiveVisibility(uint cascade, float3 positionLS, bool filtered = true)
+	{
+		return Active(cascade) ? Visibility(cascade, positionLS, filtered) : 0;
 	}
 }
 #endif

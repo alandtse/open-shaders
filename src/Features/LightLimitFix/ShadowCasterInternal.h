@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <unordered_map>
@@ -211,6 +212,15 @@ namespace ShadowCasterManager
 	};
 	extern std::vector<ConvertedLight> s_normalConvert;
 
+	/// What a light refused for its rooms was last filed under them with, and since when it waits for its next filing.
+	struct RefusedLight
+	{
+		std::optional<EnableInputs> filed;
+		std::uint32_t waitFrame{ 0 };
+		std::uint32_t refusedFrame{ 0 };
+	};
+	extern std::unordered_map<const RE::BSShadowLight*, RefusedLight> s_refusedLights;
+
 	// Cell detach calls RemoveLight on a job thread while the main thread schedules, so every
 	// s_normalConvert access takes this; engine calls stay outside it.
 	extern std::shared_mutex s_normalConvertMutex;
@@ -306,9 +316,13 @@ namespace ShadowCasterManager
 		{ "stableframes", "consecutive frames EMA has been below frametarget", kFormulaParam_StableFrames },
 	};
 
-	/// True if the light's scene-graph ancestry reaches the player's 3D
+	/// True if the node's scene-graph ancestry reaches the player's 3D
 	/// (either person): held torches and Candlelight-style spell lights.
-	bool IsPlayerAttachedLight(const RE::NiLight* ni);
+	bool IsPlayerAttached(const RE::NiAVObject* node);
+
+	/// Where a flickering light rests: the engine and Light Placer move it inside its parent node every frame, so the parent's
+	/// position; the live position for any other light.
+	RE::NiPoint3 RestOrigin(RE::NiLight* ni);
 
 	/// True when `node` is `root0` or `root1` or hangs under one of them; false past 64 parents or on a chain freed mid-walk.
 	bool HangsUnder(const RE::NiAVObject* node, const RE::NiAVObject* root0, const RE::NiAVObject* root1 = nullptr) noexcept;
@@ -439,8 +453,7 @@ namespace ShadowCasterManager
 	extern std::atomic<uint64_t> s_passGuardCapExceededTotal;
 	extern std::atomic<uint64_t> s_passGuardCycleRepairsTotal;
 
-	/// Why RenderScheduledShadowLights returned without rendering. Lights accumulated that frame keep
-	/// their pass groups linked, so a later registration of a recycled pass can close a ring.
+	/// Why RenderScheduledShadowLights returned without rendering the lights accumulated that frame.
 	enum class RenderSkipReason : size_t
 	{
 		SessionReset,
@@ -453,7 +466,7 @@ namespace ShadowCasterManager
 	extern std::atomic<uint64_t> s_renderSkipByReason[kRenderSkipReasonCount];
 	void NoteRenderSkipped(RenderSkipReason a_reason);
 
-	/// Lights accumulated in an earlier frame that were never rendered since.
+	/// Lights that were accumulated and then not rendered.
 	extern std::atomic<uint64_t> s_staleAccumulateTotal;
 	/// Stale lights that were accumulated in a frame whose render exited early.
 	extern std::atomic<uint64_t> s_staleAfterRenderSkipTotal;
@@ -461,8 +474,6 @@ namespace ShadowCasterManager
 	/// Frame and reason of the most recent early-exit render.
 	extern std::atomic<uint32_t> s_lastRenderSkipFrame;
 	extern std::atomic<size_t> s_lastRenderSkipReason;
-	/// Frame each light was last rendered by RenderLightGuarded (render thread only).
-	extern std::unordered_map<RE::BSShadowLight*, uint32_t> s_lightRenderFrame;
 
 	/// Subsets of the stale, repair and registration-ring counts that involved a promoted (normal->shadow) light.
 	extern std::atomic<uint64_t> s_stalePromotedTotal;
@@ -475,6 +486,8 @@ namespace ShadowCasterManager
 	void InstallPassRegistrationHooks();
 	/// Protects the engine's queued shadow batches across teardown and cell-grid replacement.
 	void InstallEngineShadowSceneHooks();
+	/// Disables the engine's focus shadows; their render loop crashes on unallocated accumulators.
+	void SuppressEngineFocusShadows();
 
 	/// Unlinks the pass groups a light's accumulators kept from an accumulate that was never rendered, so the
 	/// next accumulate does not register recycled passes into them. False if any renderer faulted while clearing.

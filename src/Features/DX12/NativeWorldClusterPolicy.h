@@ -165,6 +165,14 @@ namespace DX12Native::WorldClusters
 		return true;
 	}
 
+	/** @brief Reports whether a grid still covers the spheres with cells not much larger than a fresh grid would use. */
+	inline bool KeepsGrid(const Grid& grid, const Grid& fresh, std::span<const Sphere> spheres)
+	{
+		constexpr double kMaxVolumeRatio = 4.0;
+		const auto volume = [](const Grid& g) { return double(g.extent[0]) * g.extent[1] * g.extent[2]; };
+		return GridCovers(grid, spheres) && volume(grid) < volume(fresh) * kMaxVolumeRatio;
+	}
+
 	/** @brief Cells and flags needing update after a membership change. */
 	struct DirtyMembership
 	{

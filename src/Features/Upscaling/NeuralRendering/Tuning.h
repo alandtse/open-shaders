@@ -57,6 +57,8 @@ namespace NR
 		static constexpr uint32_t kMaxModelPreset = 1;
 		uint32_t style = 0;
 		float intensity = kDefaultStrength;
+		/** @brief Scales the finished edit in the composite: 0 leaves the frame unchanged, above 1 exaggerates the model's tone edit. */
+		float overallStrength = kDefaultStrength;
 		float localToneStrength = kDefaultStrength;
 		float localStructureStrength = kDefaultStrength;
 		float skinStructureStrength = kAutomaticSkinStructure;
@@ -242,6 +244,19 @@ namespace NR
 			return useAutoMask != other.useAutoMask;
 		}
 
+		/** @brief The strengths the composite applies to the model's edit. */
+		struct CompositeStrengths
+		{
+			float toneLow, toneHigh, color;
+		};
+
+		/** @brief Applies the overall strength; colour fades with it but is never boosted, since amplified colour tints the frame. */
+		[[nodiscard]] CompositeStrengths ResolveCompositeStrengths() const
+		{
+			return { localToneStrength * overallStrength, localStructureStrength * overallStrength,
+				colorStrength * std::min(overallStrength, kDefaultStrength) };
+		}
+
 		/** @brief Writes the eight strengths, in NeuralRenderingCategory id order, leaving the by-material switch alone. */
 		void ApplyStrengths(const std::array<float, MaterialStrength::kCount>& strengths)
 		{
@@ -256,7 +271,7 @@ namespace NR
 			style = std::min(style, kMaxStyle);
 			regionFit = std::min(regionFit, kMaxRegionFit);
 			intensity = Util::ClampFinite(intensity, kMinStrength, kMaxIntensity, kDefaultStrength);
-			for (auto* strength : { &localToneStrength, &localStructureStrength,
+			for (auto* strength : { &overallStrength, &localToneStrength, &localStructureStrength,
 					 &skinToneStrength, &hairToneStrength, &eyeToneStrength, &foliageToneStrength, &landscapeToneStrength })
 				*strength = Util::ClampFinite(*strength, kMinStrength, kMaxStrength, kDefaultStrength);
 			skinStructureStrength = Util::ClampFinite(skinStructureStrength, kAutomaticSkinStructure, kMaxStrength, kAutomaticSkinStructure);

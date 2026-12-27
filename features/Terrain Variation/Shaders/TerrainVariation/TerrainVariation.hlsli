@@ -12,7 +12,11 @@
 // --------------------- CONSTANTS AND STRUCTURES --------------------- //
 static const float HEIGHT_INFLUENCE = 0.3;  // How much height affects blending (0=pure stochastic, 1=pure height)
 static const float2x2 SKEW_MATRIX = float2x2(1.0, 0.0, -0.57735027, 1.15470054);
-static const float WORLD_SCALE = 332.54;
+// World units per landscape texture tile (fLandTextureTilingMult = 3, its default), and lattice cells per tile.
+static const float LANDSCAPE_TILE_UNITS = 512.0 / 3.0;
+static const float LANDSCAPE_SCALE = 3.46395833;
+// Lattice cells before the landscape's offsets repeat: small enough for the hash's float precision.
+static const float LANDSCAPE_PERIOD = 128.0;
 // Mesh UVs already tile, so one lattice cell maps to one UV tile.
 static const float MESH_SCALE = 1.0;
 static const float2 HASH_MULTIPLIER = float2(1271.5151, 3337.8237);
@@ -20,8 +24,6 @@ static const float2 HASH_MULTIPLIER = float2(1271.5151, 3337.8237);
 static const float TAP_SWAP_FADE_WIDTH = 0.1;
 // Disables the rank-swap fade near c0/c1 ties so the primary swap stays symmetric.
 static const float DOMINANCE_GUARD_WIDTH = 0.02;
-static const float STOCHASTIC_LOD_PHI = 1.618;
-static const float STOCHASTIC_LOD_BLEND = 0.65;
 
 // Structure to hold stochastic sampling offsets and tap weights
 struct StochasticOffsets
@@ -46,12 +48,6 @@ inline float2 hash2D2D(float2 s)
 	s = frac(s * HASH_MULTIPLIER);
 	s += dot(s, s.yx + 19.19);
 	return frac((s.xx + s.yy) * s.yx);
-}
-
-inline float2 hashLOD(float2 p)
-{
-	p = frac(p * 0.318);
-	return frac(float2(dot(p, float2(1.0, 17.0)), dot(p, float2(1.0, 23.0))));
 }
 
 // Barycentric weight of a lattice corner (hat function of the skewed triangular grid).
@@ -100,11 +96,18 @@ inline float StochasticCornerWeight(float2 skewUV, float2 cell)
 		c2 = t;                                       \
 	}
 
+// period < 1 leaves the cell as is. The max() is for fxc: a literal 0 period would otherwise warn X4008.
+inline float2 WrapCell(float2 cell, float period)
+{
+	return period >= 1.0 ? cell - period * floor(cell / max(period, 1.0)) : cell;
+}
+
 // Two highest barycentric corners of the triangular grid.
 // Near c1/c2 ties, fade w2 so the discarded corner cannot pop;
 // near c0/c1 ties, disable that fade so the primary swap stays symmetric.
 // Contrast exponent is 2, so weights are squared rather than pow()'d.
-inline StochasticOffsets ComputeStochasticOffsetsScaled(float2 uv, float scale, float2 pixelPos)
+// period >= 1 hashes the cells modulo period, for UVs past the hash's precision.
+inline StochasticOffsets ComputeStochasticOffsetsScaled(float2 uv, float scale, float period, float2 pixelPos)
 {
 	STOCHASTIC_CORNERS(uv, scale)
 
@@ -125,16 +128,10 @@ inline StochasticOffsets ComputeStochasticOffsetsScaled(float2 uv, float scale, 
 	float w2 = b2 * b2 * (b1 < b2 ? 1.0 : fade);
 
 	StochasticOffsets o;
-	o.offset1 = hash2D2D(tapCells.xy);
-	o.offset2 = hash2D2D(tapCells.zw);
+	o.offset1 = hash2D2D(WrapCell(tapCells.xy, period));
+	o.offset2 = hash2D2D(WrapCell(tapCells.zw, period));
 	o.tap1Weight = w1 * rcp(max(w1 + w2, 1e-8));
 	return o;
-}
-
-// period < 1 leaves the cell as is. The max() is for fxc: a literal 0 period would otherwise warn X4008.
-inline float2 WrapCell(float2 cell, float period)
-{
-	return period >= 1.0 ? cell - period * floor(cell / max(period, 1.0)) : cell;
 }
 
 // Per-pixel corners, no quad read: sample with an explicit mip level or gradients, because plain Sample would
@@ -171,14 +168,16 @@ inline float2 StochasticCellUV(float2 cell, float scale)
 }
 
 // pixelPos is SV_Position.xy; it selects the pixel's slot in its 2x2 quad.
-inline StochasticOffsets ComputeStochasticOffsets(float2 landscapeUV, float2 pixelPos)
+// Landscape offsets at absolute world xy: a lattice fixed in the world runs on across land borders, and
+// loaded and LOD terrain share it.
+inline StochasticOffsets ComputeStochasticOffsets(float2 worldXY, float2 pixelPos)
 {
-	return ComputeStochasticOffsetsScaled(landscapeUV, WORLD_SCALE, pixelPos);
+	return ComputeStochasticOffsetsScaled(worldXY / LANDSCAPE_TILE_UNITS, LANDSCAPE_SCALE, LANDSCAPE_PERIOD, pixelPos);
 }
 
 inline StochasticOffsets ComputeStochasticOffsetsMesh(float2 meshUV, float2 pixelPos)
 {
-	return ComputeStochasticOffsetsScaled(meshUV, MESH_SCALE, pixelPos);
+	return ComputeStochasticOffsetsScaled(meshUV, MESH_SCALE, 0.0, pixelPos);
 }
 
 // --------------------- STOCHASTIC SAMPLING FUNCTIONS --------------------- //
@@ -191,24 +190,7 @@ inline float4 StochasticBlendTwoSamples(float4 s1, float4 s2, float tap1Weight, 
 	return lerp(s2, s1, w1 * rcp(max(w1 + w2, 1e-8)));
 }
 
-// Stochastic sampling function for Terrain LOD & LOD Mask.
-inline float4 StochasticSampleLOD(float rnd, Texture2D tex, SamplerState samp, float2 uv)
-{
-	float2 cellID = floor(uv * 255437.0);
-	float2 offset1 = hashLOD(cellID) * 0.08;
-	float2 offset2 = hashLOD(cellID + 127.0) * 0.08;
-
-	// Cheap pseudo-rotation using simple transforms
-	float2 jitter = float2(rnd - 0.5, frac(rnd * STOCHASTIC_LOD_PHI) - 0.5);
-	float2 j1 = (offset1 + jitter) * 0.01;
-	float2 j2 = (offset2 + float2(jitter.y, -jitter.x)) * 0.01;
-	float4 s1 = Color::DiffuseToWorking(tex.SampleBias(samp, uv + j1, SharedData::MipBias));
-	float4 s2 = Color::DiffuseToWorking(tex.SampleBias(samp, uv + j2, SharedData::MipBias));
-
-	// Simple 2-sample blend weighted toward first sample
-	return lerp(s2, s1, STOCHASTIC_LOD_BLEND);
-}
-
+// Height-aware blend of two color taps: luminance for RGB data, alpha when available.
 inline float4 StochasticBlendColorTaps(float4 s1, float4 s2, StochasticOffsets offsets, bool colorTexture = false, bool linearInput = false)
 {
 	// Height calculation - use luminance for RGB data, alpha when available

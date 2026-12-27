@@ -600,7 +600,7 @@ static auto ResolveUserEntries(const json& entries, PeriodField period, const ch
 void SceneSettingsManager::LoadAllUserSettings()
 {
 	auto path = GetUserSettingsFilePath();
-	logger::info("[SceneSettings] Loading user settings from: {}", Util::PathHelpers::ToUtf8(path));
+	logger::debug("[SceneSettings] Loading user settings from: {}", Util::PathHelpers::ToUtf8(path));
 	savedPresetPauses.clear();
 	presetPauses.clear();
 	for (auto type : { SceneType::InteriorOnly, SceneType::TimeOfDay })
@@ -622,7 +622,7 @@ void SceneSettingsManager::LoadAllUserSettings()
 		if (ec)
 			logger::error("[SceneSettings] Could not inspect SceneManager.json: {}", ec.message());
 		else
-			logger::info("[SceneSettings] SceneManager.json not found at {}", Util::PathHelpers::ToUtf8(path));
+			logger::debug("[SceneSettings] SceneManager.json not found at {}", Util::PathHelpers::ToUtf8(path));
 		return;
 	}
 
@@ -678,12 +678,12 @@ void SceneSettingsManager::LoadAllUserSettings()
 				loaded++;
 			}
 			if (loaded > 0)
-				logger::info("[SceneSettings] Loaded {} {} user settings", loaded, typeName);
+				logger::debug("[SceneSettings] Loaded {} {} user settings", loaded, typeName);
 		}
 
 		// Weather and location are loaded lazily once game data is available.
 
-		logger::info("[SceneSettings] Loaded SceneManager.json (non-weather)");
+		logger::debug("[SceneSettings] Loaded SceneManager.json (non-weather)");
 	} catch (const std::exception& e) {
 		userSettingsDocumentLoaded = true;
 		userSettingsDocumentWritable = false;
@@ -828,7 +828,7 @@ void SceneSettingsManager::LoadWeatherUserSettings()
 		}
 
 		FeatureSettingsCache featureSettingsCache;
-		logger::info("[SceneSettings] Weather section found with {} entries", weatherIt->size());
+		logger::debug("[SceneSettings] Weather section found with {} entries", weatherIt->size());
 		for (const auto& [spidKey, weatherData] : weatherIt->items()) {
 			RE::FormID weatherId = Util::SpidToFormId(spidKey);
 			if (weatherId == 0) {
@@ -868,11 +868,11 @@ void SceneSettingsManager::LoadWeatherUserSettings()
 				loaded++;
 			}
 			if (loaded > 0)
-				logger::info("[SceneSettings] Loaded {} weather entries for {}", loaded, spidKey);
+				logger::debug("[SceneSettings] Loaded {} weather entries for {}", loaded, spidKey);
 			unresolvedWeatherUserSettings[spidKey] = std::move(preservedWeather);
 		}
 
-		logger::info("[SceneSettings] Loaded weather user settings");
+		logger::debug("[SceneSettings] Loaded weather user settings");
 	} catch (const std::exception& e) {
 		logger::error("[SceneSettings] Failed to load weather user settings: {}", e.what());
 	}

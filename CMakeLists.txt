@@ -423,16 +423,17 @@ foreach(FEATURE_PATH ${FEATURE_CONFIG_FILES})
     get_filename_component(FEATURE ${FEATURE_PATH} NAME_WE)
     file(READ "${FEATURE_PATH}" CONFIG_VALUE)
     string(STRIP "${CONFIG_VALUE}" CONFIG_VALUE)
+    feature_ini_info("${CONFIG_VALUE}" _INFO)
     if(CONFIG_VALUE)
         string(
-            REGEX MATCH "[Vv]ersion[ \t]*=[ \t]*([0-9]+)-([0-9]+)-([0-9]+)"
+            REGEX MATCH "(^|\n)version[ \t]*=[ \t]*([0-9]+)-([0-9]+)-([0-9]+)"
             _VERSION_MATCH
-            "${CONFIG_VALUE}"
+            "${_INFO}"
         )
+        set(ver_major "${CMAKE_MATCH_2}")
+        set(ver_minor "${CMAKE_MATCH_3}")
+        set(ver_patch "${CMAKE_MATCH_4}")
         if(_VERSION_MATCH)
-            set(ver_major ${CMAKE_MATCH_1})
-            set(ver_minor ${CMAKE_MATCH_2})
-            set(ver_patch ${CMAKE_MATCH_3})
             list(
                 APPEND FEATURE_VERSIONS
                 "\t\t{\"${FEATURE}\"sv, {${ver_major},${ver_minor},${ver_patch}}}"
@@ -452,29 +453,22 @@ foreach(FEATURE_PATH ${FEATURE_CONFIG_FILES})
 
     # Detect release stage from Alpha/Beta flags (cmake/FeatureStaging.cmake,
     # shared with the standalone CI emitter so there is one implementation).
-    feature_ini_stage("${CONFIG_VALUE}" _STAGE_IS_ALPHA _STAGE_IS_BETA)
+    feature_ini_stage("${_INFO}" _STAGE_IS_ALPHA _STAGE_IS_BETA)
     if(_STAGE_IS_ALPHA)
         list(APPEND FEATURE_ALPHA_NAMES "\t\t\"${FEATURE}\"sv")
     elseif(_STAGE_IS_BETA)
         list(APPEND FEATURE_BETA_NAMES "\t\t\"${FEATURE}\"sv")
     endif()
-    feature_ini_default_disabled("${CONFIG_VALUE}" "${_STAGE_IS_ALPHA}" "${_STAGE_IS_BETA}" _DISABLED_AT_BOOT)
+    feature_ini_default_disabled("${_INFO}" "${_STAGE_IS_ALPHA}" "${_STAGE_IS_BETA}" _DISABLED_AT_BOOT)
     if(_DISABLED_AT_BOOT)
         list(APPEND FEATURE_DEFAULT_DISABLED_NAMES "\t\t\"${FEATURE}\"sv")
     endif()
 
-    # Detect the Unreleased flag, which gates UI visibility independently of the
-    # release stage above. Same line anchoring and CMAKE_MATCH_2 guard.
-    set(_STAGE_UNRELEASED "")
-    string(
-        REGEX MATCH "(^|[\r\n])[ \t]*[Uu]nreleased[ \t]*=[ \t]*([A-Za-z0-9]+)"
-        _STAGE_UNRELEASED_MATCH
-        "${CONFIG_VALUE}"
+    if(
+        _INFO
+            MATCHES
+            "(^|\n)unreleased[ \t]*=[ \t]*(true|1|yes|on)[ \t]*([;#\n]|$)"
     )
-    if(_STAGE_UNRELEASED_MATCH)
-        string(TOLOWER "${CMAKE_MATCH_2}" _STAGE_UNRELEASED)
-    endif()
-    if(_STAGE_UNRELEASED MATCHES "^(true|1|yes|on)$")
         list(APPEND FEATURE_UNRELEASED_NAMES "\t\t\"${FEATURE}\"sv")
     endif()
 
@@ -518,6 +512,32 @@ target_sources(
     "${PROJECT_NAME}"
     PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/cmake/FeatureVersions.h
 )
+
+# Shipped shader hashes, compiled in and checked at startup (src/Integrity.cpp)
+file(
+    GLOB_RECURSE CS_MANIFEST_SHADERS
+    LIST_DIRECTORIES false
+    CONFIGURE_DEPENDS
+    "${CMAKE_SOURCE_DIR}/package/Shaders/*.hlsl"
+    "${CMAKE_SOURCE_DIR}/package/Shaders/*.hlsli"
+    "${CMAKE_SOURCE_DIR}/features/*.hlsl"
+    "${CMAKE_SOURCE_DIR}/features/*.hlsli"
+)
+set(CS_SHADER_MANIFEST "${CMAKE_CURRENT_BINARY_DIR}/cmake/ShaderManifest.cpp")
+add_custom_command(
+    OUTPUT "${CS_SHADER_MANIFEST}"
+    COMMAND
+        ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+        -DOUTPUT=${CS_SHADER_MANIFEST} -P
+        "${CMAKE_SOURCE_DIR}/cmake/GenerateShaderManifest.cmake"
+    DEPENDS
+        ${CS_MANIFEST_SHADERS}
+        ${FEATURE_CONFIG_FILES}
+        "${CMAKE_SOURCE_DIR}/cmake/GenerateShaderManifest.cmake"
+    COMMENT "Hashing shipped shaders"
+    VERBATIM
+)
+target_sources(${PROJECT_NAME} PRIVATE "${CS_SHADER_MANIFEST}")
 
 # #######################################################################################################################
 # # Theme presets

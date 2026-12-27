@@ -154,11 +154,14 @@ public:
 	};
 	static_assert(sizeof(GrassPBRConstants) == 80 && offsetof(GrassPBRConstants, params4) == 48 && offsetof(GrassPBRConstants, params5) == 64);
 
-	/** @brief Set the renderer's textures and samplers for a PBR grass material. */
-	static void SetGrassPBRTextures(const BSLightingShaderMaterialPBR* material);
+	/** @brief Set the renderer's textures and samplers for a PBR grass material. @param simpleOnly Binds only the emissive texture. */
+	static void SetGrassPBRTextures(const BSLightingShaderMaterialPBR* material, bool simpleOnly = false);
 
 	/** @brief Return a PBR grass material's PerMaterial constants. */
 	static GrassPBRConstants GetGrassPBRConstants(const BSLightingShaderMaterialPBR* material);
+
+	/** @brief Flag the fuzz and displacement code a PBR material doesn't use in a grass descriptor. */
+	static uint32_t GetGrassPBRPixelDescriptor(uint32_t descriptor, uint32_t pbrFlags);
 
 	/**
 	 * @brief Binds extended PBR shader resources (displacement, RMAOS textures) to the device context.
@@ -169,6 +172,13 @@ public:
 	 * @param a_context The D3D11 device context to bind resources on.
 	 */
 	void SetShaderResources(ID3D11DeviceContext* a_context);
+	/**
+	 * @brief Returns the displacement map last set for landscape layer `layer` (t80 + layer).
+	 * @param layer Landscape layer, 0-5.
+	 * @return The SRV, or nullptr when none was set. The shader reads it only for tiles whose
+	 * PBRFlags mark displacement, so a value left from an earlier draw is never sampled.
+	 */
+	ID3D11ShaderResourceView* GetLandscapeDisplacementSRV(uint32_t layer) const;
 	/**
 	 * @brief Pre-compiles all PBR-specific lighting shader permutations.
 	 * @param shader The BSShader whose PBR permutations to generate.
@@ -249,7 +259,22 @@ public:
 		float specularLevel = 0.04f;
 
 		GlintParameters glintParameters;
+		int32_t bindingIndex = 0;  // Runtime-only index for vanilla meshes with a configured PBR projection.
 	};
+
+	std::vector<std::unique_ptr<ConstantBuffer>> hybridMaterialBuffers;
+
+	// GetRenderPasses reserves bit 4 for batching. Only the pixel descriptor uses it for deferred rendering.
+	static constexpr uint32_t PassPbrMato = 1u << 4;
+
+	/** @brief Checks whether a raw lighting pass projects a PBR material onto a vanilla mesh. */
+	bool IsHybridPass(uint32_t technique) const;
+	/** @brief Returns the geometry extra-data key for the projected material's binding index. */
+	const RE::BSFixedString& GetMaterialObjectKey() const;
+	/** @brief Returns the projection buffer for this geometry, or null if no binding is ready. */
+	ID3D11Buffer* GetHybridMaterialBuffer(const RE::BSGeometry* geometry) const;
+	/** @brief Upload projection constants, keeping the last successful binding on failure. */
+	void UpdateMaterialObjectBinding(std::string_view editorId, const PBRMaterialObjectData& data);
 
 	/** @brief Loads all PBR material object configurations from JSON files in Data/PBRMaterialObjects. */
 	void SetupMaterialObjectData();

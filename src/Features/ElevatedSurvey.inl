@@ -10,6 +10,7 @@ namespace Survey
 	static constexpr float referenceSnowDensity = 500.f;
 	struct Resources
 	{
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11ComputeShader> cs;
 		winrt::com_ptr<ID3D11Buffer> cb, samples, staging;
 
@@ -27,18 +28,17 @@ namespace Survey
 		{
 			if (failed)
 				return false;
+			shaders.Update([this](Util::AsyncShaderSet& a_set) {
+				a_set.Add<ID3D11ComputeShader>(cs, L"Data\\Shaders\\PhysicalSnow\\ElevatedSurvey.hlsl", { { "SURVEY_CS", "1" } }, "SurveyCS");
+			});
+			if (!cs)
+				return false;
 			if (sampler)
 				return true;
 			auto* dev = globals::d3d::device;
 			if (!dev)
 				return false;
 			failed = true;
-			const auto path = L"Data\\Shaders\\PhysicalSnow\\ElevatedSurvey.hlsl";
-			cs.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(path, { { "SURVEY_CS", "1" } }, "cs_5_0", "SurveyCS")));
-			if (!cs) {
-				logger::error("[PhysicalSnow] Failed to compile elevated snow survey");
-				return false;
-			}
 			D3D11_BUFFER_DESC b{};
 			b.ByteWidth = sizeof(Params);
 			b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -95,6 +95,12 @@ namespace Survey
 		}
 	};
 	static Resources gpu;
+	/** Roof samples are only kept where Snow Cover lays snow. */
+	static bool hasSource()
+	{
+		const auto* player = globals::game::player;
+		return player && globals::features::snowCover.MayCover(player->GetPosition(), kReach, kRoofRise);
+	}
 	static void run(ID3D11DeviceContext* dc, ID3D11Buffer* camera, float width, float height)
 	{
 		gpu.poll(dc);
@@ -201,6 +207,8 @@ void surveyDraw(ID3D11DeviceContext* dc, ID3D11Buffer* camera, float width, floa
 }
 void surveyClear()
 {
+	DriftField::solver.shaders.Cancel();
+	Survey::gpu.shaders.Cancel();
 	DriftField::solver = {};
 	Loft::reset();
 	Survey::gpu = {};

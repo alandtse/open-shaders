@@ -63,7 +63,7 @@ void TerrainHeightMap::ParseHeightmapPath(std::filesystem::path p, bool xlodgen_
 			logger::warn("{} has more than one height maps!", metadata.worldspace);
 		heightmaps[metadata.worldspace] = metadata;
 
-		logger::info("{} loaded.", name);
+		logger::debug("{} loaded.", name);
 	} else
 		logger::debug("{} has unknown type ({})", name, splitstr[1]);
 }
@@ -115,8 +115,14 @@ void TerrainHeightMap::LoadForCurrentWorldspace()
 
 	if (!worldspace) {
 		lastWorldspace.clear();
+		if (texHeightMap && ++framesWithoutWorld >= kReleaseFrames) {
+			texHeightMap = nullptr;
+			cachedHeightmap = nullptr;
+			++loadGeneration;
+		}
 		return;
 	}
+	framesWithoutWorld = 0;
 
 	std::string worldspace_name = worldspace->GetFormEditorID();
 	const bool enteredWorldspace = worldspace_name != lastWorldspace;

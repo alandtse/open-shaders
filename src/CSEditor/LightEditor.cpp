@@ -19,6 +19,7 @@
 
 #include <array>
 #include <filesystem>
+#include <limits>
 #include <numbers>
 #include <regex>
 #include <sstream>
@@ -189,15 +190,45 @@ static nlohmann::ordered_json MakeLightObject(const std::string& lighEdid)
 	return light;
 }
 
-/** @brief Overwrites a light entry's first point/node with the integer-rounded position (no-op if absent). */
-static void SetFirstPointFromPos(nlohmann::ordered_json& lightEntry, const RE::NiPoint3& pos)
+/**
+ * @brief Moves the point a bulb sits on by the distance the bulb was moved, rounding only the moved axes.
+ * @details The bulb's node stands at the point plus the entry's "offset", so its position cannot be stored as the point.
+ */
+static void MovePoint(nlohmann::ordered_json& lightEntry, const RE::NiPoint3& from, const RE::NiPoint3& to)
 {
-	const char* pointsKey = lightEntry.contains("points") ? "points" : (lightEntry.contains("nodes") ? "nodes" : nullptr);
-	if (!pointsKey)
+	const auto pointsIt = lightEntry.find("points");
+	if (from == to || pointsIt == lightEntry.end() || !pointsIt->is_array())
 		return;
-	auto& pts = lightEntry[pointsKey];
-	if (pts.is_array() && !pts.empty() && pts[0].is_array() && pts[0].size() >= 3)
-		pts[0] = nlohmann::ordered_json::array({ static_cast<int>(pos.x), static_cast<int>(pos.y), static_cast<int>(pos.z) });
+
+	const auto isVector = [](const nlohmann::ordered_json& value) {
+		return value.is_array() && value.size() >= 3 && value[0].is_number() && value[1].is_number() && value[2].is_number();
+	};
+	const auto toVector = [](const nlohmann::ordered_json& value) {
+		return RE::NiPoint3{ value[0].get<float>(), value[1].get<float>(), value[2].get<float>() };
+	};
+
+	RE::NiPoint3 offset;
+	if (const auto dataIt = lightEntry.find("data"); dataIt != lightEntry.end() && dataIt->is_object())
+		if (const auto offsetIt = dataIt->find("offset"); offsetIt != dataIt->end() && isVector(*offsetIt))
+			offset = toVector(*offsetIt);
+
+	nlohmann::ordered_json* nearest = nullptr;
+	float nearestDistance = std::numeric_limits<float>::max();
+	for (auto& point : *pointsIt) {
+		if (!isVector(point))
+			continue;
+		if (const float distance = (toVector(point) + offset).GetSquaredDistance(from); distance < nearestDistance) {
+			nearest = &point;
+			nearestDistance = distance;
+		}
+	}
+	if (!nearest)
+		return;
+
+	const RE::NiPoint3 moved = toVector(*nearest) + (to - from);
+	for (size_t axis = 0; axis < 3; ++axis)
+		if (to[axis] != from[axis])
+			(*nearest)[axis] = static_cast<int>(std::lround(moved[axis]));
 }
 
 /** @brief True if the entry's "lights" array already contains a light with the given EDID. */
@@ -629,7 +660,7 @@ void LightEditor::DrawLightTable(const ImVec2& size)
 				ImGui::SetScrollY(0.0f);
 			}
 
-			const auto* player = RE::PlayerCharacter::GetSingleton();
+			const auto* player = globals::game::player;
 			const RE::NiPoint3 playerPos = player ? player->GetPosition() : RE::NiPoint3{};
 			ImGuiListClipper clipper;
 			clipper.Begin(static_cast<int>(visible.size()), rowHeight);
@@ -1139,7 +1170,7 @@ std::vector<std::string> LightEditor::ScanLPConfigPaths() const
 			if (!rel.empty() && rel.find("..") == std::string::npos)
 				paths.push_back(std::move(rel));
 		}
-	} catch (const std::filesystem::filesystem_error& e) {
+	} catch (const std::exception& e) {
 		logger::warn("[LightEditor] ScanLPConfigPaths error: {}", e.what());
 	}
 	logger::info("[LightEditor] Found {} LP config(s)", paths.size());
@@ -2639,7 +2670,7 @@ bool LightEditor::SaveToLightPlacer(bool includeColor, bool dryRun)
 	auto& data = (*matchedEntry)["data"];
 	data = BuildEditedData(data, includeColor);
 
-	SetFirstPointFromPos(*matchedEntry, current.pos);
+	MovePoint(*matchedEntry, original.pos, current.pos);
 
 	NormalizeConfig(configArray);
 
@@ -2784,7 +2815,7 @@ bool LightEditor::SaveAsSeparateEntry(bool includeColor)
 	nlohmann::ordered_json forkedEntry = sourceEntry;
 	forkedEntry["data"] = BuildEditedData(sourceEntry["data"], includeColor);
 
-	SetFirstPointFromPos(forkedEntry, current.pos);
+	MovePoint(forkedEntry, original.pos, current.pos);
 
 	forkedEntry.erase("blackList");
 	forkedEntry["whiteList"] = nlohmann::ordered_json::array({ ownerEntry });
@@ -2892,7 +2923,8 @@ void LightEditor::SortLights()
 	switch (sortOption) {
 	case SortOption::Distance:
 		{
-			const auto playerPos = RE::PlayerCharacter::GetSingleton()->GetPosition();
+			const auto* player = globals::game::player;
+			const RE::NiPoint3 playerPos = player ? player->GetPosition() : RE::NiPoint3{};
 			sortBy([&](const LightInfo& a, const LightInfo& b) {
 				// Lights without a position always go last.
 				if (a.hasPosition != b.hasPosition)

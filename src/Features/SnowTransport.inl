@@ -1,4 +1,5 @@
 #include "GpuPass.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/MathUtils.h"
 #include "Features/ElevatedSnowSources.h"
 #include "Features/SnowDeformation.h"
@@ -31,7 +32,7 @@ namespace SnowTransport
 	}
 
 	static Options options;
-	static bool ready = false, groundReady = false;
+	static bool ready = false, groundReady = false, groundSnowNear = false;
 	static bool snowing = false, driftActive = false;
 	static constexpr float driftDensity = 1, sensitivity = 1;
 	static float credit = 0, windIntensity = 0;
@@ -150,6 +151,13 @@ namespace SnowTransport
 		}
 	};
 	static Surface surface;
+	/** Snowbanks stay as they are while the runtime rests away from snow and until its captures and wind are back. */
+	static bool banksHeld()
+	{
+		const auto& wind = ScreenSpacePhysicalParticles::WindField::GetSingleton();
+		return surface.params.valid && wind.settings.enabled &&
+		       !(wind.Ready() && ScreenSpacePhysicalParticles::OrthographicHeightField::GetSingleton().Ready());
+	}
 #include "Features/SnowRedistribution.inl"
 #include "Features/ElevatedSurvey.inl"
 	static_assert(sizeof(Surface::Params) == 80);
@@ -246,7 +254,7 @@ namespace SnowTransport
 		ready = value;
 		renderFrame = globals::state->frameCountAtomic.load();
 	}
-	void begin(uint32_t world, float x, float y, int bx, int by, ID3D11ShaderResourceView* blanket, ID3D11ShaderResourceView* fine, ID3D11ShaderResourceView* land, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, ID3D11ShaderResourceView* topology, ID3D11SamplerState* sampler)
+	void begin(uint32_t world, bool snowNear, float x, float y, int bx, int by, ID3D11ShaderResourceView* blanket, ID3D11ShaderResourceView* fine, ID3D11ShaderResourceView* land, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b, ID3D11ShaderResourceView* topology, ID3D11SamplerState* sampler)
 	{
 		if (worldID != world) {
 			Loft::reset();
@@ -258,6 +266,7 @@ namespace SnowTransport
 				(void)ParticleRuntime::GetSingleton().RequestFeatureDrain(driftOwner);
 		}
 		stampFrame = globals::state->frameCountAtomic.load();
+		groundSnowNear = snowNear;
 		const auto& sd = globals::features::snowDeformation;
 		const auto v = sd.GetSurfaceView();
 		surface.params = { x, y, bx, by, 0, uint32_t(blanket != nullptr), uint32_t(fine != nullptr), 0,
@@ -310,7 +319,7 @@ namespace SnowTransport
 		auto* sky = globals::game::sky;
 		groundReady = available && options.NeedsGround() && driftTemplate != kInvalidRoute && player && tes && sky &&
 		              ScreenSpacePhysicalParticles::WindField::GetSingleton().Ready();
-		if (!groundReady || !options.groundDrift) {
+		if (!groundReady || !groundSnowNear || !options.groundDrift) {
 			if (driftActive)
 				(void)rt.RequestFeatureDrain(driftOwner);
 			driftActive = false;
@@ -331,6 +340,7 @@ namespace SnowTransport
 		constexpr unsigned phaseBits = 24, phaseShift = std::numeric_limits<uint32_t>::digits - phaseBits;
 		constexpr float phaseScale = ElevatedSnow::fullTurn / float(1u << phaseBits);
 		constexpr float halfWidth = 54.f, minLift = 2.f, maxLift = 9.f;
+		static_assert(minRadius + radialSpan + halfWidth < kReach);
 		constexpr float calmGrains = 26.f, stormGrains = 6.f;
 		constexpr float bandBase = .5f, bandPhaseAWeight = .27f, bandPhaseBWeight = .23f;
 		static float phaseA = 0, phaseB = 0;
@@ -373,7 +383,7 @@ namespace SnowTransport
 	{
 		auto& rt = ParticleRuntime::GetSingleton();
 		auto* player = globals::game::player;
-		const bool ok = exterior && options.spindrift &&
+		const bool ok = exterior && options.spindrift && Survey::hasSource() &&
 		                player && Loft::kind != kInvalidRoute && surface.IsReady() && ScreenSpacePhysicalParticles::WindField::GetSingleton().Ready();
 		if (!ok) {
 			if (Loft::active) {
@@ -416,6 +426,7 @@ namespace SnowTransport
 		const float intensity = ElevatedSnow::rate(windIntensity, blizzard, Loft::gain);
 		constexpr float sourceReach = 1550.f;
 		constexpr float sourceSpanScale = .68f, sourceSpanMin = 5.f, sourceSpanMax = 16.f, sourceCrosswindScale = .72f;
+		static_assert(sourceReach + sourceSpanMax < kReach);
 		constexpr float lipLifetimeMin = 1.2f, roofLifetimeMin = .86f, lipLifetimeMax = 2.35f, roofLifetimeMax = 1.58f;
 		constexpr float loftRadiusMin = 1.05f, loftRadiusMax = 1.95f;
 		constexpr float loftOpacityMin = .58f, loftOpacityMax = .96f;
@@ -454,16 +465,31 @@ namespace SnowTransport
 			}
 		}
 	}
+	static bool surfaceCurrent(uint32_t frame)
+	{
+		return ready && renderFrame == frame && stampFrame == frame && surface.sampler;
+	}
+	bool needed()
+	{
+		if (!available() || !ScreenSpacePhysicalParticles::WindField::GetSingleton().settings.enabled)
+			return false;
+		const auto frame = globals::state->frameCountAtomic.load();
+		return (options.NeedsGround() && groundSnowNear && driftTemplate != kInvalidRoute && surfaceCurrent(frame)) ||
+		       (options.spindrift && Loft::kind != kInvalidRoute && ready && renderFrame == frame && Survey::hasSource());
+	}
 	void tick(float dt)
 	{
 		const auto frame = globals::state->frameCountAtomic.load();
-		const bool valid = (options.NeedsGround() || options.spindrift) && ready && renderFrame == frame && stampFrame == frame && surface.sampler;
+		const bool valid = (options.NeedsGround() || options.spindrift) && surfaceCurrent(frame);
 		if (valid)
 			surface.SetupResources();
 		const bool available = valid && surface.IsReady();
 		surface.params.valid = uint32_t(available);
 		updateStorm(dt);
 		advanceDrift(dt, available);
+		// The solver withdraws its banks itself, but only while the runtime draws.
+		if (dt > 0 && !groundReady && !banksHeld())
+			DriftField::solver.withdraw();
 		advanceLoft(dt, ready && renderFrame == frame);
 		surface.params.storm = uint32_t(std::round(std::clamp(blizzard, 0.f, 1.f) * kStormByteMax));
 		if (dt > 0)

@@ -130,10 +130,6 @@ namespace LightLimitFix
 #endif
 	}
 
-#if !defined(NATIVE_LLF)
-#	include "LightLimitFix/ContactShadows.hlsli"
-#endif
-
 	// Grass, particles and fog have no geometry room binding, so a previous draw's room cannot establish membership.
 	bool IsLightIgnoredWithoutRoom(Light light)
 	{
@@ -144,28 +140,20 @@ namespace LightLimitFix
 #endif
 	}
 
+	static const uint ROOM_FLAG_COUNT = 128;  // Bits in Light::roomFlags
+
 	bool IsLightIgnored(Light light)
 	{
 #if defined(NATIVE_LLF)
 		if (RoomIndex < 0)
 			return IsLightIgnoredWithoutRoom(light);
 #endif
-		bool lightIgnored = false;
-		if ((light.lightFlags & LightFlags::PortalStrict) && RoomIndex >= 0) {
-			lightIgnored = true;
-			int roomIndex = RoomIndex;
-			[unroll] for (int flagsIndex = 0; flagsIndex < 4; ++flagsIndex)
-			{
-				if (roomIndex < 32) {
-					if (((light.roomFlags[flagsIndex] >> roomIndex) & 1) == 1) {
-						lightIgnored = false;
-					}
-					break;
-				}
-				roomIndex -= 32;
-			}
-		}
-		return lightIgnored;
+		// The unsigned compare also rejects -1, which means no room
+		if (!(light.lightFlags & LightFlags::PortalStrict) || (uint)RoomIndex >= ROOM_FLAG_COUNT)
+			return false;
+
+		// Index the word directly: NVIDIA drivers miscompile an unrolled loop here in unoptimized shaders
+		return !(light.roomFlags[(uint)RoomIndex >> 5] & (1u << (RoomIndex & 31)));
 	}
 
 	struct ShadowLightData

@@ -124,6 +124,7 @@ Beta = True
 - `alpha -> beta` bumps the minor and resets the patch.
 - Within the same pre-release stage, normal semver applies inside `0.x`.
 - A breaking change (`feat!:` / `BREAKING CHANGE:`) on a pre-release feature **promotes it to release `1-0-0` and strips the Alpha/Beta flag**. `--apply-bumps` performs both the version bump and the flag removal automatically.
+- An auto-uploaded feature never reuses a version that any stable release, hotfix lines included, shipped with different files: Nexus skips versions it already has. The audit moves on to the next free patch.
 - Stage transitions are exact-match enforced (and may legitimately LOWER the version, e.g. release `1.x` -> beta `0-2-0`), unlike the lenient `>` check used within a stage.
 
 ---

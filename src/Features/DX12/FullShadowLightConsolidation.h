@@ -105,12 +105,22 @@ namespace DX12Native
 			return false;
 		}
 
-		/** @brief Reuses the held emitter's colour, fade and radii to suppress flicker. */
+		/** @brief Flicker only dims a light, so a steady emission lasts until the light is seen brighter than this factor. */
+		inline constexpr double kFlickerRise = 1.01;
+
+		/** @brief Reports whether a steady emission, dimmed by the current distance fade, covers the observed strength. */
 		template <class Light>
-		void HoldFlickerEmission(Light& light, const Light& held)
+		bool CoversFlicker(const Light& steady, float dimmer, double observed)
+		{
+			return PeakEmission{}.Consider(steady.color, steady.fade * dimmer) * kFlickerRise >= observed;
+		}
+
+		/** @brief Reuses the held emitter's colour, undimmed fade and radii to suppress flicker, keeping the distance fade live. */
+		template <class Light>
+		void HoldFlickerEmission(Light& light, const Light& held, float dimmer)
 		{
 			light.color = held.color;
-			light.fade = held.fade;
+			light.fade = held.fade * dimmer;
 			light.radius = held.radius;
 			light.emitterRadius = held.emitterRadius;
 		}

@@ -13,12 +13,33 @@
 namespace PBR
 {
 #if defined(GLINT)
+	bool HasGlints(float logDensity)
+	{
+		return logDensity > 1.1f;
+	}
+
+	void PrepareGlints(inout MaterialProperties material, float4 parameters, float screenNoise, float2 position, float2 uv, float2 dx, float2 dy)
+	{
+		material.Noise = screenNoise;
+		material.GlintScreenSpaceScale = max(1, parameters.x);
+		material.GlintLogMicrofacetDensity = clamp(Constants::MaxGlintDensity - parameters.y, Constants::MinGlintDensity, Constants::MaxGlintDensity);
+
+		[branch] if (HasGlints(material.GlintLogMicrofacetDensity))
+		{
+			material.GlintMicrofacetRoughness = clamp(parameters.z, Constants::MinGlintRoughness, Constants::MaxGlintRoughness);
+			material.GlintDensityRandomization = clamp(parameters.w, Constants::MinGlintDensityRandomization, Constants::MaxGlintDensityRandomization);
+
+			float glintNoise = Random::R1Modified(float(SharedData::FrameCount), (Random::pcg2d(uint2(position)) / 4294967296.0).x);
+			Glints::PrecomputeGlints(glintNoise, uv, dx, dy, material.GlintScreenSpaceScale, material.GlintCache);
+		}
+	}
+
 	float3 SpecularMicrofacetWithGlint(float noise, float roughness, float3 F0, float NdotL, float NdotV, float NdotH, float VdotH, float3x3 tbnTr, float3 H,
 		float logDensity, float microfacetRoughness, float densityRandomization, Glints::GlintCachedVars glintCache,
 		out float3 F)
 	{
 		float D = BRDF::D_GGX(roughness, NdotH);
-		[branch] if (logDensity > 1.1)
+		[branch] if (HasGlints(logDensity))
 		{
 			float D_max = BRDF::D_GGX(roughness, 1);
 			D = Glints::SampleGlints2023NDF(noise, logDensity, microfacetRoughness, densityRandomization, glintCache, mul(tbnTr, H), D, D_max).x;
@@ -155,6 +176,8 @@ namespace PBR
 		float3 frontTransmissionAlbedo;
 		float3 backTransmissionAlbedo;
 		float3 specularAlbedo;
+		float3 scatteringThroughput;
+		float3 transmissionAlbedo;
 	};
 
 	ThinSurface CreateThinSurface(MaterialProperties material, float NdotV, bool doSpecular, bool reflectionIncludesBaseColor = true)
@@ -168,12 +191,17 @@ namespace PBR
 			GetThinSurfaceSubsurfaceAlbedos(saturate(material.BaseColor), saturate(material.SubsurfaceColor), material.Thickness, material.SubsurfaceBalance,
 				reflectionWeight, surface.frontTransmissionAlbedo, surface.backTransmissionAlbedo);
 			surface.reflectionAlbedo *= reflectionWeight;
+			float3 transmittance = Color::LinearToPBRMaterial((1.0f - saturate(material.Thickness)).xxx);
+			surface.transmissionAlbedo = saturate(material.BaseColor * transmittance + surface.backTransmissionAlbedo);
 		}
 
 		[branch] if (doSpecular)
 		{
 			surface.specularAlbedo = saturate(material.ThinSurfaceSpecularWeight) * saturate(SpecularDirectionalAlbedo(material.F0, material.Roughness, NdotV));
 		}
+
+		float fuzzThroughput = 1.0f - material.Fuzz.weightedAlbedo;
+		surface.scatteringThroughput = (1.0f - surface.specularAlbedo) * Color::LinearToPBRMaterial(fuzzThroughput.xxx);
 
 		return surface;
 	}
@@ -188,32 +216,26 @@ namespace PBR
 		float3 L = context.lightDir;
 
 		float NdotL = dot(N, L);
-		float3 specularNormal = GetThinSurfaceNormal(N, V);
-		float NdotV = clamp(dot(specularNormal, V), EPSILON_DOT_CLAMP, 1.0f);
-		float specularNdotL = saturate(dot(specularNormal, L));
-
-		float fuzzThroughput = 1.0f - material.Fuzz.weightedAlbedo;
-		float3 scatteringThroughput = (1.0f - surface.specularAlbedo) * Color::LinearToPBRMaterial(fuzzThroughput.xxx);
-
-		float3 irradiance = context.lightColor * BRDF::Diffuse_Lambert() * scatteringThroughput;
-		float3 shineThroughAlbedo = (PBRFlags & Flags::Subsurface) != 0 ? material.BaseColor : 0.0f;
+		float3 irradiance = context.lightColor * BRDF::Diffuse_Lambert() * surface.scatteringThroughput;
 
 		float2 transmissionShadows = context.softShadow * float2(context.frontTransmissionVisibility, context.backTransmissionVisibility);
-		GetThinSurfaceDirectScattering(surface.reflectionAlbedo, surface.frontTransmissionAlbedo, surface.backTransmissionAlbedo, shineThroughAlbedo,
-			material.Thickness, irradiance, NdotL, wrap, context.detailedShadow, transmissionShadows,
+		GetThinSurfaceDirectScattering(surface.reflectionAlbedo, surface.frontTransmissionAlbedo, surface.transmissionAlbedo,
+			irradiance, NdotL, wrap, context.detailedShadow, transmissionShadows,
 			lightingOutput.diffuse, lightingOutput.transmission, context.lightDisk);
 
 		[branch] if (doSpecular)
 		{
+			float3 specularNormal = GetThinSurfaceNormal(N, V);
+			float NdotV = clamp(dot(specularNormal, V), EPSILON_DOT_CLAMP, 1.0f);
 			float3 specularLight = LightDisk::SpecularDirection(specularNormal, V, L, context.lightDisk);
 			float3 H = normalize(V + specularLight);
-			specularNdotL = saturate(dot(specularNormal, specularLight));
+			float specularNdotL = saturate(dot(specularNormal, specularLight));
 			float NdotH = saturate(dot(specularNormal, H));
 			float VdotH = saturate(dot(V, H));
 			float D = BRDF::D_GGX(material.Roughness, NdotH);
 
 #	if defined(GLINT)
-			[branch] if (material.GlintLogMicrofacetDensity > 1.1f)
+			[branch] if (HasGlints(material.GlintLogMicrofacetDensity))
 			{
 				float Dmax = BRDF::D_GGX(material.Roughness, 1.0f);
 				D = Glints::SampleGlints2023NDF(material.Noise, material.GlintLogMicrofacetDensity, material.GlintMicrofacetRoughness,
@@ -222,7 +244,7 @@ namespace PBR
 			}
 #	endif
 			D *= LightDisk::GGXNormalization(material.Roughness, context.lightDisk);
-			float visibility = BRDF::Vis_SmithJoint(material.Roughness, NdotV, max(specularNdotL, EPSILON_DOT_CLAMP));
+			float visibility = BRDF::Vis_SmithJointApprox(material.Roughness, NdotV, max(specularNdotL, EPSILON_DOT_CLAMP));
 			float3 F = BRDF::F_Schlick(material.F0, VdotH);
 			float3 detailedLightColor = context.lightColor * context.detailedShadow;
 			lightingOutput.specular = saturate(material.ThinSurfaceSpecularWeight) * D * visibility * F * detailedLightColor * specularNdotL * material.Fuzz.specularThroughput;

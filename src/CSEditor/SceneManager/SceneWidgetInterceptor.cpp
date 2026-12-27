@@ -452,7 +452,7 @@ bool SceneWidgetInterceptor::Install()
 
 	installed = true;
 	SettingsControl::SetCallbacks({ &IsArmed, &InterceptInt, &CustomSceneControls::DrawPathSceneControls, &CustomSceneControls::RecordBaselineEdit, &InterceptString });
-	logger::info("SceneWidgetInterceptor: installed {} entry points", GetDetourTable().size());
+	logger::debug("SceneWidgetInterceptor: installed {} entry points", GetDetourTable().size());
 	return true;
 }
 

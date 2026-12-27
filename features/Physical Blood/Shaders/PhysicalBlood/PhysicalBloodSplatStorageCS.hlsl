@@ -23,8 +23,6 @@ cbuffer PhysicalBloodSharedRender : register(b1)
 
 	float RainAge;
 	uint AirborneRenderClass;
-	uint DepthSyncGroupsX;
-	uint DepthSyncGroupsY;
 };
 
 void StoreDrawArguments(uint byteOffset, uint instanceCount)
@@ -92,7 +90,4 @@ void StoreDrawArguments(uint byteOffset, uint instanceCount)
 	uint firstCount = min(liveCount, capacity - firstSlot);
 	StoreDrawArguments(0u, firstCount);
 	StoreDrawArguments(16u, liveCount - firstCount);
-	bool depthNeeded = liveCount != 0u || ParticleCounters[SSPPRenderCounterBase + AirborneRenderClass] != 0u ||
-	                   ParticleCounters[RibbonQueueCount] != 0u;
-	SplatDrawArguments.Store3(32u, uint3(depthNeeded ? DepthSyncGroupsX : 0u, DepthSyncGroupsY, 1u));
 }

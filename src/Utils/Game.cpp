@@ -169,11 +169,11 @@ namespace Util
 		Dest.m[2][3] = Source.translate.z;
 	}
 
-	float4 TryGetWaterData(float offsetX, float offsetY)
+	float4 TryGetWaterData(float offsetX, float offsetY, const RE::NiPoint3* a_eyePosition)
 	{
 		if (globals::game::shadowState) {
 			if (auto tes = globals::game::tes) {
-				auto position = GetEyePosition(0);
+				auto position = a_eyePosition ? *a_eyePosition : GetEyePosition(0);
 				position.x += offsetX;
 				position.y += offsetY;
 				if (auto cell = tes->GetCell(position)) {
@@ -695,6 +695,27 @@ namespace Util
 		return textureSet;
 	}
 
+	RE::BGSTextureSet* ResolveSeasonalSwap(RE::BGSTextureSet* textureSet)
+	{
+		using GetAsShaderTextureSet = RE::BSTextureSet*(RE::BGSTextureSet*);
+		// The call in TESObjectLAND::SetupMaterial that Seasons of Skyrim redirects to its swap lookup.
+		static const auto lookUpSwap = []() -> GetAsShaderTextureSet* {
+			constexpr std::uint8_t kCallOpcode = 0xE8;  // CALL rel32
+			constexpr std::size_t kCallSize = 5;
+			if (!IsSeasonsOfSkyrimLoaded())
+				return nullptr;
+			const auto site = REL::RelocationID(18368, 18791).address() + REL::Relocate(0x172, 0x174);
+			if (*reinterpret_cast<const std::uint8_t*>(site) != kCallOpcode) {
+				logger::warn("Seasons of Skyrim land texture hook not found; LOD land keeps its unswapped textures");
+				return nullptr;
+			}
+			return reinterpret_cast<GetAsShaderTextureSet*>(site + kCallSize + *reinterpret_cast<const std::int32_t*>(site + 1));
+		}();
+
+		auto* swapped = textureSet && lookUpSwap ? lookUpSwap(textureSet) : nullptr;
+		return swapped ? static_cast<RE::BGSTextureSet*>(swapped) : textureSet;
+	}
+
 	float GetSunVisibility(const RE::Sun* a_sun)
 	{
 		if (!a_sun || !a_sun->root || !a_sun->sunBaseNode || !a_sun->sunBase)
@@ -1017,6 +1038,37 @@ namespace Util
 			out.cullingPlanes[planeIndex].constant -= edgePadding;
 	}
 
+	void ComputeCameraRelativeFrustumPlanes(float (*out)[4], const Matrix& viewProj)
+	{
+		// Matches GrassCullingCS.hlsl's divide-by-zero guard convention (e.g. max(length(dvC), 1e-4)).
+		constexpr float kPlaneNormalizeEpsilon = 1e-4f;
+
+		const float rows[4][4] = {
+			{ viewProj._11, viewProj._12, viewProj._13, viewProj._14 },
+			{ viewProj._21, viewProj._22, viewProj._23, viewProj._24 },
+			{ viewProj._31, viewProj._32, viewProj._33, viewProj._34 },
+			{ viewProj._41, viewProj._42, viewProj._43, viewProj._44 }
+		};
+
+		const auto setPlane = [&](uint32_t index, uint32_t rowA, float signA, uint32_t rowB, float signB) {
+			float plane[4];
+			for (uint32_t component = 0; component < 4; ++component)
+				plane[component] = rows[rowA][component] * signA + rows[rowB][component] * signB;
+			const float invLength = 1.0f / std::max(std::sqrt(plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]), kPlaneNormalizeEpsilon);
+			out[index][0] = plane[0] * invLength;
+			out[index][1] = plane[1] * invLength;
+			out[index][2] = plane[2] * invLength;
+			out[index][3] = -plane[3] * invLength;
+		};
+
+		setPlane(0, 2, 1.0f, 2, 0.0f);
+		setPlane(1, 3, 1.0f, 2, -1.0f);
+		setPlane(2, 3, 1.0f, 0, 1.0f);
+		setPlane(3, 3, 1.0f, 0, -1.0f);
+		setPlane(4, 3, 1.0f, 1, -1.0f);
+		setPlane(5, 3, 1.0f, 1, 1.0f);
+	}
+
 	bool IsSphereInFrustum(const RE::NiFrustumPlanes& frustum, const RE::NiPoint3& center, float radius)
 	{
 		return std::ranges::all_of(frustum.cullingPlanes, [&](const RE::NiPlane& plane) {
@@ -1036,6 +1088,9 @@ namespace Util::EnvironmentControls
 		float savedTimeScale = kDefaultTimeScale;
 		bool timeRunningForMenu = false;
 		bool restorePauseAfterMenu = false;
+		// SKSE announces a save before the engine flags it, so the pause returns only this many frames after the last flagged one.
+		constexpr uint32_t kFramesUntilPauseReturns = 30;
+		uint32_t pauseReturnFrames = 0;
 		constexpr float kHourLockTolerance = 0.001f;
 		constexpr float kWeatherTransitionMidpoint = 0.5f;
 		std::optional<RE::TESWeather*> scrubPreviousWeather;
@@ -1069,7 +1124,7 @@ namespace Util::EnvironmentControls
 
 		void PauseTimeInternal()
 		{
-			if (IsTimePaused())
+			if (IsTimePaused() || pauseReturnFrames > 0)
 				return;
 			if (auto* calendar = globals::game::calendar; calendar && calendar->timeScale) {
 				savedTimeScale = calendar->timeScale->value;
@@ -1091,11 +1146,15 @@ namespace Util::EnvironmentControls
 		void RestorePreviewTime(const Preview& previous)
 		{
 			savedTimeScale = previous.previousSavedTimeScale;
-			timePaused = previous.previousTimePaused && !timeRunningForMenu;
+			const bool pauseReturning = pauseReturnFrames > 0 && previous.previousTimePaused;
+			if (!pauseReturning)
+				pauseReturnFrames = 0;
+			const bool needsRunningTime = timeRunningForMenu || pauseReturning;
+			timePaused = previous.previousTimePaused && !needsRunningTime;
 			if (timeRunningForMenu)
 				restorePauseAfterMenu = previous.previousTimePaused;
 			if (auto* calendar = globals::game::calendar; calendar && calendar->timeScale) {
-				calendar->timeScale->value = timeRunningForMenu && previous.previousTimeScale <= 0.0f ?
+				calendar->timeScale->value = needsRunningTime && previous.previousTimeScale <= 0.0f ?
 				                                 (savedTimeScale > 0.0f ? savedTimeScale : kDefaultTimeScale) :
 				                                 previous.previousTimeScale;
 			}
@@ -1129,7 +1188,7 @@ namespace Util::EnvironmentControls
 				}
 			}
 		}
-		if (!preview || !preview->hour || timeRunningForMenu)
+		if (!preview || !preview->hour || timeRunningForMenu || pauseReturnFrames > 0)
 			return;
 		if (auto* calendar = globals::game::calendar; calendar && calendar->gameHour && calendar->timeScale) {
 			calendar->timeScale->value = 0.0f;
@@ -1273,7 +1332,9 @@ namespace Util::EnvironmentControls
 	void PauseTime()
 	{
 		std::scoped_lock lock(environmentMutex);
+		const auto returnFrames = pauseReturnFrames;
 		StopPreview();
+		pauseReturnFrames = returnFrames;
 		if (timeRunningForMenu)
 			restorePauseAfterMenu = true;
 		else
@@ -1285,7 +1346,33 @@ namespace Util::EnvironmentControls
 		std::scoped_lock lock(environmentMutex);
 		StopPreview();
 		restorePauseAfterMenu = false;
+		pauseReturnFrames = 0;
 		ResumeTimeInternal();
+	}
+
+	void ReleaseTimeForSave()
+	{
+		std::scoped_lock lock(environmentMutex);
+		if (!IsTimePaused() && !restorePauseAfterMenu && pauseReturnFrames == 0)
+			return;
+		ResumeTimeInternal();
+		if (!timePaused)
+			pauseReturnFrames = kFramesUntilPauseReturns;
+	}
+
+	void ReturnPauseAfterSave()
+	{
+		std::scoped_lock lock(environmentMutex);
+		if (pauseReturnFrames == 0)
+			return;
+		if (RE::BGSSaveLoadGame::GetSingleton()->GetSaveGameSaving())
+			pauseReturnFrames = kFramesUntilPauseReturns;
+		if (--pauseReturnFrames > 0)
+			return;
+		if (timeRunningForMenu)
+			restorePauseAfterMenu = true;
+		else
+			PauseTimeInternal();
 	}
 
 	void ResetTimeScale()
@@ -1325,7 +1412,7 @@ namespace Util::EnvironmentControls
 		auto* calendar = globals::game::calendar;
 		if (!weather && hour)
 			weather = GetWeatherForTimeChange();
-		if ((!weather && !hour) || timeRunningForMenu ||
+		if ((!weather && !hour) || timeRunningForMenu || (hour && pauseReturnFrames > 0) ||
 			(weather && !globals::game::sky) ||
 			(hour && (!std::isfinite(*hour) || *hour < 0.0f || *hour >= kHoursPerDay ||
 						 !calendar || !calendar->gameHour || !calendar->timeScale)))

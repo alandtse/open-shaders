@@ -1,29 +1,40 @@
 #include "AsyncShaderSet.h"
 
-#include "ShaderCache.h"
+#include <cassert>
 
 namespace Util
 {
 	void AsyncShaderSet::Enqueue(std::wstring a_path, std::string a_entry, Defines a_defines, Stage a_stage, Assign a_assign)
 	{
-		static_assert(static_cast<int>(Stage::Compute) == static_cast<int>(SIE::ShaderCache::StandaloneShaderClass::Compute));
 		++outstanding;
 		uint32_t generation;
 		{
 			std::scoped_lock lock(shared->mutex);
 			generation = shared->generation;
 		}
-		globals::shaderCache->EnqueueStandaloneShaderCompile(std::move(a_path), std::move(a_entry), std::move(a_defines),
-			static_cast<SIE::ShaderCache::StandaloneShaderClass>(a_stage),
-			[shared = shared, generation, assign = std::move(a_assign)](ID3D11DeviceChild* a_shader) mutable {
+		Submit(std::move(a_path), std::move(a_entry), std::move(a_defines), a_stage,
+			[shared = shared, generation, assign = std::move(a_assign)](ID3D11DeviceChild* a_shader, ID3DBlob* a_bytecode) mutable {
+				winrt::com_ptr<ID3D11DeviceChild> shader;
+				shader.attach(a_shader);
 				std::scoped_lock lock(shared->mutex);
-				if (shared->generation != generation) {
-					if (a_shader)
-						a_shader->Release();
+				if (shared->generation != generation)
 					return;
-				}
-				shared->finished.push_back({ std::move(assign), a_shader });
+				winrt::com_ptr<ID3DBlob> bytecode;
+				bytecode.copy_from(a_bytecode);
+				shared->finished.push_back({ std::move(assign), std::move(shader), std::move(bytecode) });
 			});
+	}
+
+	void AsyncShaderSet::MarkQueued()
+	{
+		failureGeneration = FailureGeneration();
+		queued = true;
+		failed = false;
+	}
+
+	bool AsyncShaderSet::RetryFailed() const
+	{
+		return failed && !Pending() && failureGeneration != FailureGeneration();
 	}
 
 	void AsyncShaderSet::Publish()
@@ -37,9 +48,11 @@ namespace Util
 		}
 		assert(finished.size() <= outstanding);
 		outstanding -= static_cast<uint32_t>(finished.size());
-		for (auto& [assign, shader] : finished) {
+		for (auto& [assign, shader, bytecode] : finished) {
 			if (shader)
-				assign(shader);
+				assign(shader.detach(), bytecode);
+			else
+				failed = true;
 		}
 	}
 
@@ -47,11 +60,8 @@ namespace Util
 	{
 		std::scoped_lock lock(shared->mutex);
 		++shared->generation;
-		for (const auto& entry : shared->finished) {
-			if (entry.shader)
-				entry.shader->Release();
-		}
 		shared->finished.clear();
 		outstanding = 0;
+		queued = false;
 	}
 }
