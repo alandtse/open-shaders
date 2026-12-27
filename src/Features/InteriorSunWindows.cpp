@@ -1,5 +1,6 @@
 #include "InteriorSun.h"
 #include "InteriorSun/DepthExtension.h"
+#include "InteriorSun/WindowFiles.h"
 #include "InteriorSunOpenings.h"
 
 #include "Buffer.h"
@@ -790,20 +791,15 @@ void InteriorSun::InstallWindowGlowHooks()
 	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 }
 
-void InteriorSun::LoadWindowTextures()
+static void LoadWindowTextureRules(const json& config)
 {
-	auto path = Util::PathHelpers::GetCommunityShaderPath() / "InteriorSun" / "InteriorSunWindows.json";
-	std::error_code ec;
-	if (!std::filesystem::exists(path, ec))
-		return;
-	auto config = Util::FileHelpers::ReadJsonObject(path, "Interior Sun window textures");
-	if (!config)
-		return;
-	for (const auto& [source, value] : config->items()) {
+	for (const auto& [source, value] : config.items()) {
 		auto resolved = Util::NormalizeTexturePath(source);
 		if (!Util::IsValidTexturePath(resolved))
 			continue;
 		auto key = Util::ToForwardSlashes(std::move(resolved));
+		if (windows.masks.contains(key))
+			continue;
 		auto original = std::filesystem::path(key);
 		WindowTextureRule rule;
 		const json* mask = &value;
@@ -844,6 +840,22 @@ void InteriorSun::LoadWindowTextures()
 			rule.mask.reset(static_cast<RE::NiSourceTexture*>(texture.get()));
 		}
 		windows.masks.emplace(key, std::move(rule));
+	}
+}
+
+void InteriorSun::LoadWindowTextures()
+{
+	const auto directory = Util::PathHelpers::GetCommunityShaderPath() / "InteriorSun";
+	std::error_code ec;
+	if (!std::filesystem::is_directory(directory, ec))
+		return;
+
+	constexpr std::string_view context = "Interior Sun window textures";
+	auto files = Util::FileHelpers::GetSortedDirectoryPaths(directory, false, context);
+	InteriorSunWindows::SelectWindowFiles(files);
+	for (const auto& path : files) {
+		if (const auto config = Util::FileHelpers::ReadJsonObject(path, context))
+			LoadWindowTextureRules(*config);
 	}
 	logger::info("[Interior Sun] Loaded {} window texture mappings", windows.masks.size());
 }
