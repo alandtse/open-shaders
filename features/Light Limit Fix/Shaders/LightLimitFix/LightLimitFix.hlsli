@@ -36,7 +36,7 @@ namespace LightLimitFix
 	{
 		Light light = lights[index];
 #if defined(NATIVE_LLF)
-		light.positionWS[eyeIndex].xyz -= FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+		light.positionWS[eyeIndex].xyz -= SharedData::GetWorldEyePosition(eyeIndex);
 #endif
 		return light;
 	}
@@ -124,7 +124,7 @@ namespace LightLimitFix
 	bool GetClusterIndex(float2 uv, float z, float3 relativePosition, uint eyeIndex, inout uint clusterIndex)
 	{
 #if defined(NATIVE_LLF)
-		return GetWorldClusterIndex(relativePosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, clusterIndex);
+		return GetWorldClusterIndex(relativePosition + SharedData::GetWorldEyePosition(eyeIndex), clusterIndex);
 #else
 		return GetClusterIndex(uv, z, clusterIndex);
 #endif

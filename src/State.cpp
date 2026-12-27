@@ -473,6 +473,12 @@ void State::SetPostProcessingFallback(bool fallback)
 	sharedDataCB->Update(sharedData);
 }
 
+void State::SetFirstPersonView(bool firstPersonView)
+{
+	sharedData.FirstPersonView = firstPersonView;
+	sharedDataCB->Update(sharedData);
+}
+
 bool State::HandlePostProcessing(RE::RENDER_TARGET a_input, RE::RENDER_TARGET a_output)
 {
 	if (!ReplacesTonemap(a_output) || !globals::features::effects11.RenderTonemap(a_input, a_output))
@@ -2763,6 +2769,7 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 		}();
 		// Shoreline grass must see the same water height in its depth and color draws.
 		static Util::FrameLatch waterFrame;
+		static RE::NiPoint3 worldEye;
 		auto* worldCamera = a_prepass ? Util::FindWorldCameraEntry() : nullptr;
 		const auto* eyePosition = worldCamera ? worldCamera->GetPosAdjust(0) : nullptr;
 		if (waterFrame.TryAdvance(frameCount, eyePosition || a_inWorld)) {
@@ -2772,7 +2779,9 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 					waterTiles[waterTile] = Util::TryGetWaterData(i * Util::ExteriorCellSize, k * Util::ExteriorCellSize, eyePosition);
 				}
 			}
+			worldEye = eyePosition ? *eyePosition : Util::GetEyePosition(0);
 		}
+		data.WorldEyePosition = float3(worldEye.x, worldEye.y, worldEye.z);
 		std::copy(waterTiles.begin(), waterTiles.end(), data.WaterData);
 
 		// Fallback water height for the VR analytical mask when tile 12 returns the sentinel.

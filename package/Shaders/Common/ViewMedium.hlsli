@@ -49,7 +49,7 @@ namespace ViewMedium
 		}
 #ifdef EXP_HEIGHT_FOG
 		else if (SharedData::exponentialHeightFogSettings.enabled && dot(position, position) > 1e-8) {
-			const float4 fog = ExponentialHeightFog::GetExponentialHeightFog(position, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, 0.0.xxx);
+			const float4 fog = ExponentialHeightFog::GetExponentialHeightFog(position, SharedData::GetWorldEyePosition(eyeIndex), 0.0.xxx);
 			result.luminance = ColorManagement::SceneToLinear(fog.rgb) * (fog.a * ExponentialHeightFog::GetMediumFogFade());
 			result.transmittance = 1.0 - fog.a;
 		}

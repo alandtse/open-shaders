@@ -151,6 +151,8 @@ public:
 	/// Publishes the tone pass result to ISHDR and HDR Display without changing frame ownership.
 	void SetPostProcessingFallback(bool fallback);
 	bool IsPostProcessingFallback() const { return postProcessingFallback; }
+	/** @brief Tells shaders the first-person pass is drawing, so they take absolute positions from the world eye. */
+	void SetFirstPersonView(bool firstPersonView);
 	/// True during the scene's post-processing; false for the engine's 3D menu pass.
 	bool inScenePostProcessing = false;
 	/** Dispatches the HDR tonemap pass when a feature replaces vanilla rendering. */
@@ -541,9 +543,7 @@ public:
 		ETMaterialModel = 0b111 << 6,
 		THLandHasDisplacement = 1 << 9,
 		TVMeshVariation = 1 << 10,
-		TerrainNoBlend = 1 << 11,
-		// --- Open Shaders fork-only flags below: reserved high end, not upstream's sequence. ---
-		FirstPersonView = 1u << 31  ///< Flat first-person pass, whose posAdjust sits near the origin
+		TerrainNoBlend = 1 << 11
 	};
 
 	bool inWorld = false;
@@ -759,7 +759,9 @@ public:
 		float RcpPreExposure = 1.0f;
 		float PreviousPreExposure = 1.0f;
 		float PreExposureHistoryRatio = 1.0f;
-		float RefractionScale;  // ISRefraction.hlsl heat-shimmer multiplier; 1.0 = unmodified vanilla strength
+		float3 WorldEyePosition;  // Eye of the main world view
+		uint FirstPersonView;     // The first-person pass is drawing
+		float RefractionScale;    // ISRefraction.hlsl heat-shimmer multiplier; 1.0 = unmodified vanilla strength
 		float3 pad1;
 		WindField::WindTuning WindFieldTuning;
 		float4 WindFieldAmbient;  // xyz: selected mean weather velocity, w: accumulated gust travel
@@ -780,6 +782,7 @@ public:
 	static_assert(offsetof(SharedDataCB, VRFoveationData0) % 16 == 0);
 	static_assert(offsetof(SharedDataCB, VRFoveationCenterOffsets) % 16 == 0);
 	static_assert(offsetof(SharedDataCB, HDRData) % 16 == 0);
+	static_assert(offsetof(SharedDataCB, WorldEyePosition) % 16 == 0);
 	static_assert(offsetof(SharedDataCB, WindFieldTuning) % 16 == 0);
 	static_assert(offsetof(SharedDataCB, WindFieldAmbient) % 16 == 0);
 	static_assert(offsetof(SharedDataCB, WindFieldPreviousAmbient) % 16 == 0);
