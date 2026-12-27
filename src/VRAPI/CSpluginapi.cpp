@@ -28,7 +28,6 @@ namespace CSPluginAPI
 		constexpr const char* kFeatureUpscaling = "Upscaling";
 		constexpr const char* kFeatureScreenSpaceGI = "ScreenSpaceGI";
 		constexpr const char* kFeatureScreenSpaceShadows = "ScreenSpaceShadows";
-		constexpr const char* kFeatureLightLimitFix = "LightLimitFix";
 		constexpr const char* kFeatureVolumetricLighting = "VolumetricLighting";
 
 		// Reserved staging key. The target field depends on Streamline's DLSS availability,
@@ -337,12 +336,12 @@ namespace CSPluginAPI
 
 	bool CSInterface001::GetLightLimitFixContactShadowsEnabled()
 	{
-		return globals::features::lightLimitFix.settings.EnableContactShadows;
+		return globals::features::screenSpaceShadows.loaded && globals::features::screenSpaceShadows.localContact.LocalContactEnable;
 	}
 
 	void CSInterface001::SetLightLimitFixContactShadowsEnabled(bool enabled)
 	{
-		StagePatch(kFeatureLightLimitFix, { { "EnableContactShadows", enabled } });
+		StagePatch(kFeatureScreenSpaceShadows, { { "LocalContactEnable", enabled } });
 	}
 
 	DLSSProfile CSInterface001::GetDLSSProfile()

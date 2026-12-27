@@ -145,7 +145,7 @@ void WeaponThrowVRWind::DataLoaded()
 		dispatcher.ObserveProjectileType(*projectile, ProjectileHookDispatcher::Event::Motion);
 	}
 	pluginDetected = true;
-	logger::info("Registered Weapon Throw VR wind for {} projectile records", projectileForms.size());
+	logger::debug("Registered Weapon Throw VR wind for {} projectile records", projectileForms.size());
 }
 
 void WeaponThrowVRWind::Update(float a_frameTime)

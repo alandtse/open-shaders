@@ -238,6 +238,9 @@ namespace Util
 	/** @brief Opens a native menu with a rounded highlight and padding for its themed popup corners. */
 	bool BeginRoundedMenu(const char* label, bool enabled = true);
 
+	/** @brief Editor IDs of the realms that bring their own sky: Sovngarde, the Soul Cairn and Apocrypha. */
+	inline const std::array<std::string, 4> kOtherRealms{ "Sovngarde", "DLC01SoulCairn", "DLC01Boneyard", "DLC2ApocryphaWorld" };
+
 	/** @brief True when the worldspace's editor ID is in the list, case-insensitive like the engine. */
 	bool IsWorldspaceListed(std::span<const std::string> a_list, const RE::TESWorldSpace* a_worldspace);
 
@@ -1517,10 +1520,13 @@ namespace Util
 				}
 			}
 
-			// Render static footer rows (not sorted)
+			// Render static footer rows (not sorted), tinted like the header so they read as one summary block
+			const ImVec4 headerBg = ImGui::GetStyleColorVec4(ImGuiCol_TableHeaderBg);
+			const ImU32 footerBg = ImGui::GetColorU32(ImVec4(headerBg.x, headerBg.y, headerBg.z, headerBg.w * 0.6f));
 			for (size_t rowIdx = 0; rowIdx < footerRows.size(); ++rowIdx) {
 				const auto& row = footerRows[rowIdx];
 				ImGui::TableNextRow();
+				ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, footerBg);
 				for (size_t col = 0; col < headers.size(); ++col) {
 					ImGui::TableSetColumnIndex(static_cast<int>(col));
 					if (cellRender) {

@@ -24,6 +24,7 @@
 #include "LitCap.h"
 #include "LitRegion.h"
 #include "ShadowCasterInternal.h"
+#include "ShadowDrawGate.h"
 #include "ShadowMeshExclusions.h"
 #include "SplitLatchBackoff.h"
 #include "Utils/Game.h"
@@ -128,9 +129,7 @@ namespace ShadowCasterManager
 		return FlickerIntensityAmplitude(ni, FlickerOf(ni));
 	}
 
-	/// Where a flickering light rests: the engine and Light Placer move it inside its parent node every frame, so the parent's
-	/// position; the live position for any other light.
-	static RE::NiPoint3 RestOrigin(RE::NiLight* ni)
+	RE::NiPoint3 RestOrigin(RE::NiLight* ni)
 	{
 		static PerFrameCache<const RE::NiLight*, std::optional<RE::NiPoint3>> rests;
 		const auto& rest = rests.Get(static_cast<uint32_t>(*globals::game::frameCounter), ni, [ni]() -> std::optional<RE::NiPoint3> {
@@ -489,53 +488,64 @@ namespace ShadowCasterManager
 			std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
 	}
 
-	/// Kept across ResetSession on purpose: that reset skips the render, and dropping this record
-	/// brings pass-group rings back. Keys can dangle, so never dereference them.
-	struct AccumulateRecord
-	{
-		uint32_t frame;
-		uint32_t slot;
-		RE::NiLight* niLight;
-	};
-	std::unordered_map<RE::BSShadowLight*, AccumulateRecord> s_lightAccumFrame;
-	/// Never pruned from s_lightAccumFrame: the sun does not accumulate indoors, so its stale passes would be forgotten and drawn later.
-	static const RE::BSShadowLight* s_accumulatedSun = nullptr;
+	using ShadowDraws = ShadowDrawGate<RE::BSShadowLight, RE::NiPointer<RE::BSShadowLight>>;
+	/// Every shadow light, the sun included, collects and draws through this.
+	static ShadowDraws s_shadowDraws;
 
-	static bool IsAccumulateUnrendered(RE::BSShadowLight* light, const AccumulateRecord& accum)
+	static void NoteUndrawnLight(const ShadowDraws::Entry& a_entry)
 	{
-		const auto rendered = s_lightRenderFrame.find(light);
-		return rendered == s_lightRenderFrame.end() || rendered->second < accum.frame;
+		auto* light = a_entry.light;
+		const bool promoted = IsPromotedLight(light->light.get());
+		if (promoted)
+			s_stalePromotedTotal.fetch_add(1, std::memory_order_relaxed);
+		const bool afterSkippedRender = a_entry.frame == s_lastRenderSkipFrame.load(std::memory_order_relaxed);
+		if (afterSkippedRender)
+			s_staleAfterRenderSkipTotal.fetch_add(1, std::memory_order_relaxed);
+		if (s_staleAccumulateTotal.fetch_add(1, std::memory_order_relaxed) >= 8)
+			return;
+		const bool demoted = [&] {
+			std::shared_lock lock(s_normalConvertMutex);
+			return std::any_of(s_normalConvert.begin(), s_normalConvert.end(), [&](const ConvertedLight& c) { return c.light == light; });
+		}();
+		logger::warn("[SCM] Light {} (promoted={}, demoted={}) was accumulated in frame {} and not rendered (afterSkippedRender={}, skipReason={}, slot={}, sessionReset={}, teardownWaiting={})",
+			(void*)light, promoted, demoted, a_entry.frame, afterSkippedRender, s_lastRenderSkipReason.load(std::memory_order_relaxed), a_entry.slot,
+			s_pendingSessionReset.load(std::memory_order_relaxed), s_teardownWaiting.load(std::memory_order_relaxed));
 	}
 
-	static void AuditStaleAccumulates()
+	static bool DiscardUndrawnLight(const ShadowDraws::Entry& a_entry)
 	{
-		static std::unordered_map<RE::BSShadowLight*, uint32_t> s_seen;
-		const uint32_t now = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
-		for (const auto& [light, accum] : s_lightAccumFrame) {
-			if (accum.frame >= now)
-				continue;
-			if (!IsAccumulateUnrendered(light, accum))
-				continue;
-			auto& seen = s_seen[light];
-			if (seen == accum.frame)
-				continue;
-			seen = accum.frame;
-			const bool promoted = IsPromotedLight(accum.niLight);
-			const bool demoted = [&] {
-				std::shared_lock lock(s_normalConvertMutex);
-				return std::any_of(s_normalConvert.begin(), s_normalConvert.end(), [&](const ConvertedLight& c) { return c.light == light; });
-			}();
-			if (promoted)
-				s_stalePromotedTotal.fetch_add(1, std::memory_order_relaxed);
-			const bool afterSkippedRender = accum.frame == s_lastRenderSkipFrame.load(std::memory_order_relaxed);
-			if (afterSkippedRender)
-				s_staleAfterRenderSkipTotal.fetch_add(1, std::memory_order_relaxed);
-			if (s_staleAccumulateTotal.fetch_add(1, std::memory_order_relaxed) < 8)
-				logger::warn("[SCM] Light {} (promoted={}, demoted={}) was accumulated in frame {} and not rendered by frame {} (afterSkippedRender={}, skipReason={}, slot={}, sessionReset={}, teardownWaiting={})",
-					(void*)light, promoted, demoted, accum.frame, now, afterSkippedRender, s_lastRenderSkipReason.load(std::memory_order_relaxed), accum.slot, s_pendingSessionReset.load(std::memory_order_relaxed),
-					s_teardownWaiting.load(std::memory_order_relaxed));
-		}
-		PruneIfOversized(s_seen, 512);
+		NoteUndrawnLight(a_entry);
+		return ClearStaleAccumulatedPasses(a_entry.light);
+	}
+
+	/// Reader side of the teardown serialization: ClearLightArrays must not free lights or passes while one is alive.
+	/// A counter, not a shared_mutex, so nested engine re-entry on this thread stays defined.
+	struct FlushReader
+	{
+		FlushReader() { s_shadowFlushReaders.fetch_add(1, std::memory_order_seq_cst); }
+		~FlushReader() { s_shadowFlushReaders.fetch_sub(1, std::memory_order_acq_rel); }
+
+		/// Sequentially consistent on both sides, or a teardown and a reader starting together can miss each other.
+		bool TeardownStarted() const { return s_teardownWaiting.load(std::memory_order_seq_cst); }
+	};
+
+	/// Settles the lights of a skipped draw step. While a teardown runs, the gate keeps them until the next schedule.
+	/// Clearing alongside it is safe: ClearLightArrays only queues light removals, and never frees the sun or edits a caster list.
+	static void SettleSkippedDraws()
+	{
+		const FlushReader flushReader;
+		s_shadowDraws.Settle(DiscardUndrawnLight, !flushReader.TeardownStarted());
+	}
+
+	static bool BeginCollect(RE::BSShadowLight* a_light, uint32_t a_slot)
+	{
+		const uint32_t frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
+		return s_shadowDraws.BeginCollect(a_light, frame, a_slot, [&] { return ClearStaleAccumulatedPasses(a_light); });
+	}
+
+	static bool DrawCollected(RE::BSShadowLight* a_light, uint32_t& a_index)
+	{
+		return s_shadowDraws.Draw(a_light, [&] { return RenderLightGuarded(a_light, a_index); });
 	}
 
 	/// Camera position when the current light's accumulate begins. The contribution
@@ -1114,6 +1124,12 @@ namespace ShadowCasterManager
 	constexpr float kWarpNearOccluderUnits = 16.0f;
 	constexpr uint32_t kWarpZeroDemandSamples = 30;
 
+	/// Staggered per light so the periodic refreshes do not land on one frame.
+	static std::uint32_t ReEnableInterval(const RE::BSShadowLight* light)
+	{
+		return kConvertReEnableRefreshFrames + static_cast<std::uint32_t>((reinterpret_cast<std::uintptr_t>(light) >> 4) % kConvertReEnableRefreshFrames);
+	}
+
 	/// Flicker-tolerant match against the last-enabled snapshot.
 	static bool EnableInputsEquivalent(const EnableInputs& a, const EnableInputs& b)
 	{
@@ -1204,9 +1220,7 @@ namespace ShadowCasterManager
 				return;
 			}
 			enableFrame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
-			// Staggered per light so the periodic refreshes do not land on one frame.
-			const std::uint32_t refreshInterval = kConvertReEnableRefreshFrames + static_cast<std::uint32_t>((reinterpret_cast<std::uintptr_t>(light) >> 4) % kConvertReEnableRefreshFrames);
-			if (known.enableValid && enableFrame - known.lastEnableFrame < refreshInterval && EnableInputsEquivalent(known.lastEnable, now)) {
+			if (known.enableValid && enableFrame - known.lastEnableFrame < ReEnableInterval(light) && EnableInputsEquivalent(known.lastEnable, now)) {
 				s_convertReEnableSkipped.fetch_add(1, std::memory_order_relaxed);
 				s_convertReEnableToleranceSkipped.fetch_add(1, std::memory_order_relaxed);
 				return;
@@ -1709,8 +1723,7 @@ namespace ShadowCasterManager
 			const uint32_t nowFrame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
 			SplitState* st = &s_splitState[light];
 			// A second accumulate this frame is skipped below, so it keeps the first call's split decision.
-			const auto prior = s_lightAccumFrame.find(light);
-			const bool repeatThisFrame = prior != s_lightAccumFrame.end() && prior->second.frame == nowFrame;
+			const bool repeatThisFrame = s_shadowDraws.Waiting(light) != nullptr;
 			if (!repeatThisFrame) {
 				st->fullThisFrame = !split;
 				st->bakeThisFrame = false;
@@ -1873,28 +1886,14 @@ namespace ShadowCasterManager
 			} clearGuard;
 
 			uint32_t idx = static_cast<uint32_t>(slotIndex);
-			// One Accumulate per light per frame (see s_lightAccumFrame): dedup
-			// the ring-forming double and log which two slots collided.
-			const uint32_t accumFrame =
-				globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
-			bool skipAccumulate = false;
-			if (auto [it, inserted] = s_lightAccumFrame.try_emplace(light, AccumulateRecord{ accumFrame, idx, light->light.get() }); !inserted) {
-				skipAccumulate = it->second.frame == accumFrame;
-				if (skipAccumulate) {
-					static std::atomic<uint32_t> s_dupAccumCount{ 0 };
-					const uint32_t n = s_dupAccumCount.fetch_add(1, std::memory_order_relaxed) + 1;
-					if (n <= 8u || (n % 1000u) == 0u)
-						logger::warn("[SCM] Skipped duplicate same-frame Accumulate (light={}, firstSlot={}, thisSlot={}, frame={}, n={})",
-							(void*)light, it->second.slot, idx, accumFrame, n);
-				} else {
-					if (IsAccumulateUnrendered(light, it->second) && !ClearStaleAccumulatedPasses(light))
-						skipAccumulate = true;
-					else
-						it->second = { accumFrame, idx, light->light.get() };
-				}
+			const bool skipAccumulate = !BeginCollect(light, idx);
+			if (repeatThisFrame) {
+				static std::atomic<uint32_t> s_dupAccumCount{ 0 };
+				const uint32_t n = s_dupAccumCount.fetch_add(1, std::memory_order_relaxed) + 1;
+				if (n <= 8u || (n % 1000u) == 0u)
+					logger::warn("[SCM] Skipped duplicate same-frame Accumulate (light={}, firstSlot={}, thisSlot={}, frame={}, n={})",
+						(void*)light, s_shadowDraws.Waiting(light)->slot, idx, nowFrame, n);
 			}
-			if (s_lightAccumFrame.size() > 512)
-				std::erase_if(s_lightAccumFrame, [&](const auto& kv) { return kv.second.frame != accumFrame && kv.first != s_accumulatedSun; });
 			bool narrowWalk = false;
 			if (!skipAccumulate) {
 				// Rebuild missed attachments: the engine attaches geometry once
@@ -2309,17 +2308,29 @@ namespace ShadowCasterManager
 		}
 	}
 
-	static bool PrepareSunAccumulate(RE::BSShadowLight* sun)
+	/// The engine files a light under its rooms only as it adds or enables it, never while it is hidden or faded out, so a refused light
+	/// that moved or was shown since would stay refused in every room it reaches.
+	static void RefileRefusedLight(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
 	{
-		const AccumulateRecord current{ globals::state->frameCountAtomic.load(std::memory_order_relaxed), 0, sun->light.get() };
-		s_accumulatedSun = sun;
-		const auto [it, inserted] = s_lightAccumFrame.try_emplace(sun, current);
-		if (!inserted) {
-			if (IsAccumulateUnrendered(sun, it->second) && !ClearStaleAccumulatedPasses(sun))
-				return false;
-			it->second = current;
-		}
-		return true;
+		const EnableInputs now = CaptureEnableInputs(light, ssn);
+		if (now.hidden || now.fade <= kFadeOnThreshold)
+			return;
+		const std::uint32_t frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
+		const auto [it, added] = s_refusedLights.try_emplace(light);
+		auto& last = it->second;
+		// An entry from before the last frame is a light that was in view since, or another one at its address.
+		if (added || frame - last.refusedFrame > 1)
+			last = { .waitFrame = frame };
+		last.refusedFrame = frame;
+		const bool changed = last.filed && (last.filed->translate != now.translate || !EnableInputsEquivalent(*last.filed, now));
+		if (!RefilesRefusedLight(last.filed.has_value(), changed, frame - last.waitFrame, ReEnableInterval(light), kConvertReEnableRefreshFrames))
+			return;
+		last.filed = now;
+		last.waitFrame = frame;
+		ZoneNamedN(zRefile, "SCM::Engine::RefileRefusedLight", true);
+		GameEnableLight(ssn, light);
+		// Only a draw empties the scene roots the engine adds here, so a refused light's would pile up and be walked once per filing.
+		ShadowField(light, sceneAccumArray).clear();
 	}
 
 	static RE::BSShadowLight* SetupSunLight(RE::ShadowSceneNode* ssn)
@@ -2329,7 +2340,7 @@ namespace ShadowCasterManager
 		// ---- Sun / directional light ----
 		if (!GetSunBool2()) {
 			auto* sun = ssn->GetRuntimeData().sunShadowDirLight;
-			if (sun && PrepareSunAccumulate(sun)) {
+			if (sun && BeginCollect(sun, 0)) {
 				uint8_t vrFlag = globals::game::isVR ? static_cast<uint8_t>(RE::BSShaderManager::IsSunShadowUpdateDue()) + 1 : 0;
 				SetSunCullCameras(sun);
 				sun->Accumulate(*GetAccumLightSlot(), 0, nullptr, vrFlag);
@@ -4032,6 +4043,10 @@ namespace ShadowCasterManager
 			if (IsPortalGraphTransitioning())  // re-check once; stable now under the lock
 				return false;
 			ZoneNamedN(zoneAtomic, "SCM::AtomicMutationLoop", true);
+			if (s_refusedLights.size() > 512) {
+				const std::uint32_t frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
+				std::erase_if(s_refusedLights, [frame](const auto& kv) { return frame - kv.second.refusedFrame > 1; });
+			}
 			for (auto& c : candidates) {
 				if (c.invalid) {
 					// isUsableLight is the same gate the excess branch uses. Both
@@ -4051,6 +4066,9 @@ namespace ShadowCasterManager
 							RestoreZeroedLodDimmer(c.light);
 					} else {
 						s_schedDiag.disabled_invalid++;
+						// Last use of the pointer, and off the convert list by now, so the engine files it as a shadow light.
+						if (c.invalidPortal)
+							RefileRefusedLight(c.light, ssn);
 					}
 					continue;
 				}
@@ -4177,8 +4195,7 @@ namespace ShadowCasterManager
 
 					// Sample the cached slice even on a geometry hash mismatch -- a 1-2
 					// frame lag beats hash-gated flicker; the mismatch priority hint keeps
-					// stale entries at the queue front so it self-corrects. GameSetShadowCasterSlot
-					// calls Accumulate virtually; reuse isUsableLight's vtable guard.
+					// stale entries at the queue front so it self-corrects.
 					if (!isVtableValid(e.Light)) {
 						e.Light = nullptr;
 						continue;
@@ -4569,6 +4586,9 @@ namespace ShadowCasterManager
 			}
 		} guard;
 
+		// Ahead of every early return below, or a run of them keeps the lights of a skipped draw step alive.
+		SettleSkippedDraws();
+
 		// Marks a genuine attempt, ahead of every early return below -- an early
 		// return leaves s_cameraHoldGeneration behind, correctly marking the hold
 		// set stale for this frame's readers instead of silently reusing an older one.
@@ -4629,6 +4649,7 @@ namespace ShadowCasterManager
 			s_everHadShadow.clear();  // a cell swap recycles NiLight addresses
 			s_fadedOutLights.clear();
 			std::erase_if(s_lastValidFrame, [ssn](const auto& kv) { return !KeepsSlotThroughCellShift(ssn, kv.first); });
+			s_refusedLights.clear();
 			s_splitState.clear();  // bakeQueued defaults true: every light re-bakes
 			ShadowCasterManager::InvalidateAllStaticBakes();
 		}
@@ -4722,8 +4743,6 @@ namespace ShadowCasterManager
 
 	void RenderScheduledShadowLights()
 	{
-		AuditStaleAccumulates();
-
 		// A teardown landing between schedule and this pass would flush a freed
 		// accumulator -> AV in BSBatchRenderer. Skip while a reset is pending; only
 		// LOAD here, never exchange, or s_lights would never reset (ScheduleShadowCasters owns the drain).
@@ -4743,22 +4762,20 @@ namespace ShadowCasterManager
 		// lock in ScheduleShadowCasters for why it must cover the whole pass.
 		std::shared_lock poolLock(s_lightsPoolMutex);
 
-		// Reader side of the teardown serialization: ClearLightArrays must not free
-		// lights/passes while this pass iterates them. Counter (not a shared_mutex)
-		// so nested engine re-entry on this thread stays defined.
 		if (s_teardownWaiting.load(std::memory_order_acquire)) {
 			NoteRenderSkipped(RenderSkipReason::TeardownWaiting);
 			return;
 		}
-		s_shadowFlushReaders.fetch_add(1, std::memory_order_acq_rel);
-		struct FlushReaderGuard
-		{
-			~FlushReaderGuard() { s_shadowFlushReaders.fetch_sub(1, std::memory_order_acq_rel); }
-		} flushReaderGuard;
-		if (s_teardownWaiting.load(std::memory_order_acquire)) {
+		const FlushReader flushReader;
+		if (flushReader.TeardownStarted()) {
 			NoteRenderSkipped(RenderSkipReason::TeardownRace);
 			return;  // teardown won the race between our check and increment
 		}
+		// Declared after flushReader: it may release a light, which a teardown must not run alongside.
+		struct SettleGuard
+		{
+			~SettleGuard() { s_shadowDraws.Settle(DiscardUndrawnLight); }
+		} settleGuard;
 
 		// Atlas resource creation happens here at the pass boundary so
 		// readiness cannot flip between draws of the same frame.
@@ -4829,12 +4846,12 @@ namespace ShadowCasterManager
 		// RenderActiveShadowCasterLights dispatches this via the same vtable walk we
 		// replaced with this loop, so sun.Render must be called explicitly here.
 		// Without this, exterior scenes render with no sun shadow.
-		if (s_lights.Sun && s_lights.Lights[0].Light &&
+		if (s_lights.Sun && s_shadowDraws.Waiting(s_lights.Lights[0].Light) &&
 			!s_pendingSessionReset.load(std::memory_order_acquire)) {
 			ZoneNamedN(zSun, "SCM::Render::Sun", true);
 			CS_GPU_PASS("SCM::Render::Sun");
 			s_budget.BeginLight(s_lights.Lights[0].Light, 1);
-			RenderLightGuarded(s_lights.Lights[0].Light, tmp);
+			DrawCollected(s_lights.Lights[0].Light, tmp);
 			s_budget.EndLight(s_lights.Lights[0].Light, 1);
 		}
 
@@ -4851,6 +4868,16 @@ namespace ShadowCasterManager
 				auto& e = s_lights.Lights[i];
 				if (!e.Light || !e.RedrawFrame)
 					continue;
+				// A bake this draw never runs is still armed: queue it again.
+				const auto requeueBake = [&] {
+					if (auto it = s_splitState.find(e.Light); it != s_splitState.end() && it->second.bakeThisFrame)
+						it->second.bakeQueued = true;
+				};
+				// Without this frame's collect the light may be freed, and drawing it would blank a good shadow.
+				if (!s_shadowDraws.Waiting(e.Light)) {
+					requeueBake();
+					continue;
+				}
 				const CarriedShadowScope carriedShadow(CarrierBody(e.Light) != nullptr);
 				bool keepPriorContent = false;
 				bool emptyRender = false;
@@ -4869,13 +4896,10 @@ namespace ShadowCasterManager
 						// group is freed-but-not-unlinked at frame end. The viewport hook
 						// collapses a tile-less raster to zero size, so this draws nothing.
 						s_budget.BeginLight(e.Light, 1);
-						s_cpuSubmitUs.fetch_add(TimeUs([&] { RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);
+						s_cpuSubmitUs.fetch_add(TimeUs([&] { DrawCollected(e.Light, tmp); }), std::memory_order_relaxed);
 						s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 						s_budget.EndLight(e.Light, 1);
-						// This frame bailed before running the bake EnableLight already
-						// armed -- restore bakeQueued so it retries instead of being lost.
-						if (auto it = s_splitState.find(e.Light); it != s_splitState.end() && it->second.bakeThisFrame)
-							it->second.bakeQueued = true;
+						requeueBake();
 						continue;
 					}
 					// On a bake frame, render the static subset into the cache atlas;
@@ -4888,7 +4912,7 @@ namespace ShadowCasterManager
 							ClearStaticSlotTile(i);
 							s_budget.BeginLight(e.Light, 1);
 							bool rendered = true;
-							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);
+							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = DrawCollected(e.Light, tmp); }), std::memory_order_relaxed);
 							s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 							s_staticPassActive.store(false, std::memory_order_relaxed);
 							// A skipped bake leaves the static tile blank: drop the slot's static cache and re-arm.
@@ -4950,7 +4974,7 @@ namespace ShadowCasterManager
 								st.bakeQueued = true;
 							}
 							bool rendered = true;
-							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);  // composite movers on top (no clear)
+							s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = DrawCollected(e.Light, tmp); }), std::memory_order_relaxed);  // composite movers on top (no clear)
 							s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 							s_budget.EndLight(e.Light, 1);
 							// A reprojected seed already has this redraw's pose, the matrix it is sampled with does not.
@@ -4982,7 +5006,7 @@ namespace ShadowCasterManager
 				}
 				s_budget.BeginLight(e.Light, 1);
 				bool rendered = true;
-				s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = RenderLightGuarded(e.Light, tmp); }), std::memory_order_relaxed);
+				s_cpuSubmitUs.fetch_add(TimeUs([&] { rendered = DrawCollected(e.Light, tmp); }), std::memory_order_relaxed);
 				s_cpuSubmitN.fetch_add(1, std::memory_order_relaxed);
 				s_budget.EndLight(e.Light, 1);
 				if (!rendered && !keepPriorContent)

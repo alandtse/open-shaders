@@ -237,8 +237,14 @@ public:
 	/** @brief Commits the saved comparison baseline after a successful file write. */
 	virtual void CommitSavedSettings() {}
 
-	/** @brief Returns true if a saved JSON file exists on disk for this widget. */
+	/** @brief Returns true if a saved JSON file exists on disk for this widget; false when the check fails. */
 	bool HasSavedFile() const;
+
+	/**
+	 * @brief Checks whether a saved JSON file exists on disk for this widget.
+	 * @return Whether the file exists, or std::nullopt when the filesystem query fails.
+	 */
+	std::optional<bool> CheckSavedFile() const;
 
 	/** @brief Delete this widget's saved JSON file from disk. */
 	virtual void Delete();

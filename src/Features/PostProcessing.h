@@ -70,6 +70,7 @@ struct PostProcessing : Feature
 	void DrawImageSpaceDebug();
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
+	virtual void CollectPresetFiles(const json& a_settings, std::map<std::string, std::filesystem::path>& a_files) const override;
 	/** @brief Exposes dedicated portable Baseline authoring and legacy migration. */
 	PresetProvider* GetPresetProvider() override;
 	virtual void RestoreDefaultSettings() override;

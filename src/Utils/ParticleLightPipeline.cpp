@@ -705,7 +705,8 @@ namespace ParticleLighting
 		}
 	}
 
-	void Pipeline::Collect(eastl::vector<LightData>& lightsData, const RE::NiPoint3* eyePositions, int eyeCount)
+	void Pipeline::Collect(eastl::vector<LightData>& lightsData, const RE::NiPoint3* eyePositions, int eyeCount,
+		const std::function<bool(const RE::NiAVObject*)>& castsContactShadow)
 	{
 		const auto controls = SnapshotSettings();
 		std::unique_lock lock{ cachedParticleLightsMutex };
@@ -713,6 +714,7 @@ namespace ParticleLighting
 
 		LightData clusteredLight{};
 		uint32_t clusteredLights = 0;
+		bool clusterCastsContactShadow = false;
 
 		auto flushClusteredLight = [&]() {
 			if (!clusteredLights)
@@ -733,6 +735,8 @@ namespace ParticleLighting
 
 			clusteredLight.lightFlags.set(LightFlags::Simple);
 			clusteredLight.lightFlags.set(LightFlags::Particle);
+			if (clusterCastsContactShadow)
+				clusteredLight.lightFlags.set(LightFlags::ContactShadow);
 			AppendLight(lightsData, clusteredLight, controls, eyePositions[0]);
 
 			clusteredLights = 0;
@@ -742,6 +746,8 @@ namespace ParticleLighting
 		for (const auto& particleLight : currentParticleLights) {
 			if (!particleLight.node)
 				continue;
+
+			const bool castsContact = castsContactShadow && castsContactShadow(particleLight.node.get());
 
 			if (!particleLight.billboard) {
 				auto particleSystem = static_cast<RE::NiParticleSystem*>(particleLight.node.get());
@@ -768,7 +774,7 @@ namespace ParticleLighting
 							auto averagePosition = clusteredLight.positionWS[0].data / (float)clusteredLights;
 							float positionDiff = positionWS.GetDistance({ averagePosition.x, averagePosition.y, averagePosition.z });
 
-							if (SplitParticleGroup(radiusDiff, positionDiff, controls.ParticleClusterThreshold, controls.EnableParticleLightsOptimization)) {
+							if (castsContact != clusterCastsContactShadow || SplitParticleGroup(radiusDiff, positionDiff, controls.ParticleClusterThreshold, controls.EnableParticleLightsOptimization)) {
 								flushClusteredLight();
 							}
 						}
@@ -793,6 +799,7 @@ namespace ParticleLighting
 						clusteredLight.positionWS[0].data.y += positionWS.y;
 						clusteredLight.positionWS[0].data.z += positionWS.z;
 
+						clusterCastsContactShadow = castsContact;
 						clusteredLights++;
 					}
 				}
@@ -816,6 +823,8 @@ namespace ParticleLighting
 
 				light.lightFlags.set(LightFlags::Simple);
 				light.lightFlags.set(LightFlags::Particle);
+				if (castsContact)
+					light.lightFlags.set(LightFlags::ContactShadow);
 
 				AppendLight(lightsData, light, controls, eyePositions[0]);
 			}

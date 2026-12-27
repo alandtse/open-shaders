@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BaselineManager.h"
+#include "Utils/SettingsPatch.h"
 
 #include <algorithm>
 #include <nlohmann/json.hpp>
@@ -130,67 +131,15 @@ namespace BaselineCompatibility
 			files.push_back(std::move(file));
 	}
 
-	struct FeatureRule
+	/** @brief Collects missing paths across a pack's files and returns only invalid values for error reporting. */
+	inline std::vector<std::string> PruneSettings(const std::string& featureName, json& values, const json& schema,
+		BaselineManager::MissingSettings& missing)
 	{
-		std::string_view featureName;
-		std::span<const std::string_view> ignoredKeys;
-		bool (*shouldIgnore)(const nlohmann::json&) = nullptr;
-	};
-
-	inline constexpr std::string_view kUpstreamLocalShadowKeys[]{
-		"EnableLocalShadows",
-		"LocalShadowFilterScale",
-		"LocalShadowResolution",
-		"LocalShadowSamples",
-		"LocalShadowSlots",
-	};
-
-	inline constexpr std::string_view kRetiredVolumetricFogKeys[]{
-		"volumetricDepthDistributionScale",
-		"volumetricFarGridPixelSize",
-		"volumetricFarGridSizeZ",
-		"volumetricFogDistance",
-		"volumetricGridPixelSize",
-		"volumetricGridSizeZ",
-		"volumetricHistoryMissSampleCount",
-		"volumetricHistoryWeight",
-		"volumetricNearGridDistance",
-		"volumetricSampleJitterMultiplier",
-		"volumetricShadowBias",
-		"volumetricUpsampleJitterMultiplier",
-	};
-
-	inline constexpr std::string_view kRetiredPostProcessingKeys[]{ "LUT" };
-
-	inline bool HasNoLutPath(const nlohmann::json& lut)
-	{
-		if (!lut.is_object())
-			return false;
-		const auto settings = lut.find("settings");
-		if (settings == lut.end())
-			return true;
-		const auto path = settings->find("LutPath");
-		return settings->is_object() && (path == settings->end() || *path == "");
-	}
-
-	inline constexpr FeatureRule kRules[]{
-		{ "LightLimitFix", kUpstreamLocalShadowKeys },
-		{ "ExponentialHeightFog", kRetiredVolumetricFogKeys },
-		{ "PostProcessing", kRetiredPostProcessingKeys, HasNoLutPath },
-	};
-
-	/** @brief Erases the top-level settings ignored for the named feature. */
-	template <const auto& Rules = kRules>
-	void EraseIgnoredSettings(std::string_view featureName, nlohmann::json& values)
-	{
-		for (const auto& rule : Rules) {
-			if (rule.featureName != featureName)
-				continue;
-			for (const auto key : rule.ignoredKeys) {
-				const auto value = values.find(key);
-				if (value != values.end() && (!rule.shouldIgnore || rule.shouldIgnore(*value)))
-					values.erase(value);
-			}
-		}
+		std::vector<std::string> unknown;
+		std::vector<std::string> mismatched;
+		Util::Settings::PruneUnknownSettingKeys(values, schema, "", unknown, mismatched);
+		if (!unknown.empty())
+			missing[featureName].insert(unknown.begin(), unknown.end());
+		return mismatched;
 	}
 }

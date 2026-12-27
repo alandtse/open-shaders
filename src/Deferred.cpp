@@ -15,6 +15,7 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/ExtendedMaterials.h"
 #include "Features/IBL.h"
 #include "Features/LightLimitFix/ShadowCasterManager.h"
 #include "Features/PhysicalSky.h"
@@ -448,6 +449,10 @@ void Deferred::DeferredPasses()
 	sceneDepthFinal = true;
 	if (auto& volumetricLighting = globals::features::volumetricLighting; volumetricLighting.loaded)
 		volumetricLighting.RenderAfterOpaqueVR();
+
+	// The pages the terrain shaders sample next frame: nothing is bound as a depth target here.
+	if (globals::features::extendedMaterials.loaded)
+		globals::features::extendedMaterials.terrainVT.DispatchFeedback(Util::AsReal(finalDepthCopy.depthSRV));
 	auto reflectance = renderer->GetRuntimeData().renderTargets[REFLECTANCE];
 
 	auto motionVectors = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
@@ -1027,7 +1032,7 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 	if (globals::shaderCache->IsEnabled() && globals::state->inWorld) {
 		auto& terrainBlending = globals::features::terrainBlending;
 		// Defer terrain rendering until after everything else
-		if (terrainBlending.loaded && terrainBlending.settings.Enabled) {
+		if ((terrainBlending.loaded && terrainBlending.settings.Enabled) || terrainBlending.useTerrainVT) {
 			terrainBlending.RenderTerrainBlendingPasses();
 		}
 	}
@@ -1072,10 +1077,14 @@ void Deferred::Hooks::BSCubeMapCamera_RenderCubemap::thunk(RE::NiAVObject* camer
 
 void Deferred::Hooks::Main_RenderFirstPersonView::thunk(bool a1, bool a2)
 {
-	auto* const state = globals::state;
-	state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
+	auto& permutationData = globals::state->permutationData;
+	permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
+	// The pass rebases posAdjust near the origin, so shaders cannot find the ground under the view model.
+	constexpr auto viewModelFlags = static_cast<uint32_t>(State::ExtraFeatureDescriptors::TerrainNoBlend) | static_cast<uint32_t>(State::ExtraFeatureDescriptors::FirstPersonView);
+	permutationData.ExtraFeatureDescriptor |= viewModelFlags;
 	func(a1, a2);
-	state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
+	permutationData.ExtraFeatureDescriptor &= ~viewModelFlags;
+	permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 }
 
 void Deferred::Hooks::Main_RenderPlayerView_EndWorld::thunk(bool a1)

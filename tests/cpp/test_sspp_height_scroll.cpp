@@ -47,3 +47,26 @@ TEST_CASE("Height update dirty regions match the exposed destination texels", "[
 		}
 	}
 }
+
+TEST_CASE("Height update reaches exactly the squares that overlap a dirty texel", "[sspp][height]")
+{
+	constexpr int n = 16;
+	for (int dx : { -5, 0, 3, n })
+		for (int dy : { -2, 0, 7 }) {
+			const auto update = OrthographicHeightUpdate::Build(n, { dx, dy }, true);
+			for (float radius : { 0.0F, 0.75F, 2.5F })
+				for (float y = -6.0F; y <= n + 6.0F; y += 0.75F)
+					for (float x = -6.0F; x <= n + 6.0F; x += 0.75F) {
+						bool overlaps = false;
+						for (unsigned r = 0; r < update.regionCount; ++r)
+							for (int ty = update.rectangles[r][1]; ty < update.rectangles[r][3]; ++ty)
+								for (int tx = update.rectangles[r][0]; tx < update.rectangles[r][2]; ++tx)
+									overlaps |= x + radius >= float(tx) && x - radius <= float(tx + 1) &&
+									            y + radius >= float(ty) && y - radius <= float(ty + 1);
+						CHECK(update.Touches(x, y, radius) == overlaps);
+						// Skipping a branch by its bound is only safe if the bound reaches everything its contents reach.
+						if (overlaps)
+							CHECK(update.Touches(x + 0.5F, y - 0.5F, radius + 0.5F));
+					}
+		}
+}

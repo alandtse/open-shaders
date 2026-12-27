@@ -1,6 +1,7 @@
 #include "SettingManager.h"
 #include "SettingValueParser.h"
 
+#include "Editor/Effects11Editor.h"
 #include "IniSerialization.h"
 #include "Overlays/PresetOverlays.h"
 #include "PresetManager.h"
@@ -772,7 +773,7 @@ void SettingManager::LoadFromFile(const std::string& filePath)
 	std::filesystem::path absPath = Util::PathHelpers::SafeAbsolute(filePath);
 
 	if (!Util::PathHelpers::SafeExists(absPath)) {
-		logger::warn("[SettingManager] Settings file not found: {}, using defaults", absPath.string());
+		logger::debug("[SettingManager] Settings file not found: {}, using defaults", absPath.string());
 		return;
 	}
 
@@ -1232,6 +1233,7 @@ void SettingManager::Load()
 	Overlays::Manager::GetSingleton().RestoreBeforeReload();
 	LoadFromFile(PresetManager::GetSingleton().GetENBSeriesIniPath().string());
 	ReloadAllWeatherSettings();
+	Effects11Editor::GetSingleton().OnPresetSynced();
 }
 
 bool SettingManager::Save()

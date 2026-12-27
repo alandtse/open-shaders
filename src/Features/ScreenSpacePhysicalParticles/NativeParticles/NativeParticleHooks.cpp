@@ -54,7 +54,7 @@ namespace ScreenSpacePhysicalParticles
 		static_cast<void>(GetSingleton());
 		stl::write_vfunc<RE::NiParticleSystem, Hooks>();
 		Hooks::installed = true;
-		logger::info("[SSPP Native] System-update takeover hook installed");
+		logger::debug("[SSPP Native] System-update takeover hook installed");
 	}
 
 	bool NativeParticles::HooksInstalled() noexcept { return Hooks::installed; }

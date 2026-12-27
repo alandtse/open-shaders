@@ -26,8 +26,8 @@ outputs:
         description: "True if the Python unit tests should run: any cpp-tests-should-build trigger, or a Python test or tool changed (or detection failed)."
         value: ${{ steps.changed-files.outputs.python_tests_any_changed == 'true' || steps.changed-files.outputs.cpp_tests_any_changed == 'true' || steps.changed-files.outputs.cpp_any_changed == 'true' || steps.changed-files.outputs.cmake_scripts_any_changed == 'true' || steps.changed-files.outputs.cmake_any_changed == 'true' || steps.changed-files.outputs.cmake_root_any_changed == 'true' || steps.changed-files.outputs.build_ci_any_changed == 'true' || steps.changed-files.outcome == 'failure' }}
     changed-files-json:
-        description: "JSON array of every changed path. Empty (or absent on detection failure) means callers should treat the change set as unknown and validate in full."
-        value: ${{ steps.changed-files-json.outcome == 'success' && steps.changed-files-json.outputs.all_changed_files || '' }}
+        description: "JSON array of every changed path, deletions and both names of a rename included. Empty (or absent on detection failure) means callers should treat the change set as unknown and validate in full."
+        value: ${{ steps.changed-files-json.outcome == 'success' && steps.changed-files-json.outputs.all_modified_files || '' }}
 
 runs:
     using: "composite"
@@ -120,6 +120,7 @@ runs:
               fetch_additional_submodule_history: true
               json: true
               escape_json: false
+              output_renamed_files_as_deleted_and_added: true
               base_sha: ${{ inputs.base-sha }}
               sha: ${{ inputs.head-sha }}
 

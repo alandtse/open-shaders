@@ -66,7 +66,7 @@ void Util::EditorIDCache::Install()
 		stl::write_thunk_call<TESWeather_Load_ReadEditorID>(
 			REL::RelocationID(0, 20396).address() + kWeatherEditorIDReadOffset);
 
-	logger::info("[EditorIDCache] Installed");
+	logger::debug("[EditorIDCache] Installed");
 }
 
 const char* Util::EditorIDCache::Find(RE::FormID formId)

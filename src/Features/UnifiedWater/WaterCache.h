@@ -144,6 +144,7 @@ private:
 		std::vector<Instruction>* GetInstructions(int32_t lodLevel, int32_t x, int32_t y);
 	};
 
+	/** The monitor is last so it joins before the pool and flags it uses are destroyed. */
 	struct AsyncBuild
 	{
 		std::unique_ptr<BS::thread_pool<>> pool;
@@ -213,6 +214,8 @@ private:
 	std::shared_ptr<RuntimeCache> currentCache;
 	std::string currentWorldSpace;
 	const RE::TESWorldSpace* currentWorldSpacePtr = nullptr;
+
+	// Last, so the build threads stop before the caches and progress they write are destroyed.
 	AsyncBuild async;
 
 	/** @brief Same as SetCurrentWorldSpace, but assumes currentCacheMutex is already held. */

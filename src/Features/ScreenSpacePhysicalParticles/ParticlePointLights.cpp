@@ -19,7 +19,6 @@ namespace ScreenSpacePhysicalParticles
 	{
 		constexpr std::uint32_t kSettledPoolCount = 2U;
 		constexpr std::uint32_t kDispatchArgumentCount = 3U;
-		constexpr const wchar_t* kShaderPath = L"Data\\Shaders\\ScreenSpacePhysicalParticles\\ParticlePointLightCS.hlsl";
 	}
 
 	ParticlePointLights& ParticlePointLights::GetSingleton() noexcept
@@ -38,10 +37,10 @@ namespace ScreenSpacePhysicalParticles
 
 	void ParticlePointLights::ClearShaderCache()
 	{
+		shaders.Cancel();
 		visibleCS = nullptr;
 		settledCS = nullptr;
 		settledArgumentsCS = nullptr;
-		compileFailed = false;
 		visibleValid = false;
 		settledValid = {};
 	}
@@ -56,28 +55,23 @@ namespace ScreenSpacePhysicalParticles
 
 	bool ParticlePointLights::EnsureShaders()
 	{
-		if (compileFailed)
+		shaders.Update([this](Util::AsyncShaderSet& a_set) {
+			Util::AsyncShaderSet::Defines defines;
+			ClusteredLighting::AppendShaderDefines(defines);
+			if (globals::features::effects11.loaded)
+				defines.emplace_back("EFFECTS11", "");
+			a_set.Add<ID3D11ComputeShader>(visibleCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\ParticlePointLightCS.hlsl", defines, "VisibleMain");
+			a_set.Add<ID3D11ComputeShader>(settledArgumentsCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\ParticlePointLightCS.hlsl", defines, "SettledDispatchMain");
+			a_set.Add<ID3D11ComputeShader>(settledCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\ParticlePointLightCS.hlsl", defines, "SettledMain");
+		});
+		if (!visibleCS || !settledCS || !settledArgumentsCS)
 			return false;
 		if (!parameters)
 			parameters = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Parameters>(), "SSPP::PointLightParams");
 		if (!settledArguments)
 			settledArguments = Util::CreateRawBuffer(kDispatchArgumentCount * sizeof(std::uint32_t), D3D11_BIND_UNORDERED_ACCESS,
 				D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS, "SSPP::SettledPointLightArgs");
-
-		std::vector<std::pair<const char*, const char*>> defines;
-		ClusteredLighting::AppendShaderDefines(defines);
-		if (globals::features::effects11.loaded)
-			defines.emplace_back("EFFECTS11", "");
-		const auto compile = [&defines](auto& a_shader, const char* a_entry) {
-			if (!a_shader)
-				a_shader.attach(static_cast<ID3D11ComputeShader*>(
-					Util::CompileShader(kShaderPath, defines, "cs_5_0", a_entry)));
-		};
-		compile(visibleCS, "VisibleMain");
-		compile(settledArgumentsCS, "SettledDispatchMain");
-		compile(settledCS, "SettledMain");
-		compileFailed = !visibleCS || !settledCS || !settledArgumentsCS;
-		return !compileFailed && parameters && settledArguments;
+		return parameters && settledArguments;
 	}
 
 	bool ParticlePointLights::EnsureLight(std::unique_ptr<Buffer>& a_light, std::uint32_t a_capacity, const char* a_name)

@@ -24,7 +24,7 @@ file(
 set(_names "")
 foreach(_ini IN LISTS _ini_paths)
     file(READ "${_ini}" _content)
-    string(STRIP "${_content}" _content)
+    feature_ini_info("${_content}" _content)
     feature_ini_stage("${_content}" _is_alpha _is_beta)
     feature_ini_default_disabled("${_content}" "${_is_alpha}" "${_is_beta}" _disabled)
     if(_disabled)

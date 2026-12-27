@@ -96,7 +96,7 @@ void RenderDoc::Load()
 	// Load RenderDoc only from our expected location. Do not fall back to system PATH.
 	std::filesystem::path renderdocPath = GetRenderDocDllPath();
 	if (renderdocPath.empty() || !std::filesystem::exists(renderdocPath)) {
-		logger::debug("[RenderDoc] renderdoc.dll not found at expected path: {}", renderdocPath.string());
+		logger::warn("[RenderDoc] renderdoc.dll not found at expected path: {}", renderdocPath.string());
 		EnableInjectedNvApiPassthrough();
 		return;
 	}
@@ -107,7 +107,7 @@ void RenderDoc::Load()
 
 	renderDocModule = moduleHandle;
 	if (!renderDocModule) {
-		logger::debug("[RenderDoc] Failed to load renderdoc.dll from {}", renderdocPath.string());
+		logger::warn("[RenderDoc] Failed to load renderdoc.dll from {}", renderdocPath.string());
 		return;
 	}
 
@@ -1017,15 +1017,6 @@ void RenderDoc::ApplyAutomaticCommentsToNewCaptures()
 		pendingCaptureComments.clear();
 		lastCaptureCount = i + 1;
 	}
-}
-
-std::string RenderDoc::GetOverlayWarningMessage() const
-{
-	return T(TKEY("overlay_warning"),
-		"WARNING: RenderDoc capture is active, performance will be severely impacted.\n"
-		"Upscaling and Framegeneration may be incompatible.\n"
-		"Press F12, Print Screen or press the Capture button in the RenderDoc feature settings.\n"
-		"Disable RenderDoc capture in the RenderDoc feature settings.");
 }
 
 void RenderDoc::ClearFailedDeletions()

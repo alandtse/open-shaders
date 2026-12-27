@@ -907,21 +907,25 @@ namespace ShadowCasterManager
 		{
 			if (a_ssn == GetShadowSceneNode()) {
 				if constexpr (EngineBatches) {
-					s_teardownWaiting.store(true, std::memory_order_release);
+					s_teardownWaiting.store(true, std::memory_order_seq_cst);
 					s_pendingSessionReset.store(true, std::memory_order_release);
 				} else {
 					s_pendingSessionReset.store(true, std::memory_order_release);
-					s_teardownWaiting.store(true, std::memory_order_release);
+					s_teardownWaiting.store(true, std::memory_order_seq_cst);
 				}
 				const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-				while (s_shadowFlushReaders.load(std::memory_order_acquire) > 0 || (EngineBatches && s_engineShadowScene.Busy())) {
+				while (s_shadowFlushReaders.load(std::memory_order_seq_cst) > 0 || (EngineBatches && s_engineShadowScene.Busy())) {
 					if (std::chrono::steady_clock::now() > deadline) {
 						logger::warn("[SCM] ClearLightArrays proceeding with a shadow render still in flight (reader wait timed out)");
 						break;
 					}
 					std::this_thread::yield();
 				}
-				func(a_ssn, a_2, a_3, a_4);
+				{
+					// The draw erases queued lights under this lock; a list that shrinks mid-walk sends the engine's loop past its end.
+					RE::BSSpinLockGuard guard(a_ssn->GetRuntimeData().lightQueueLock);
+					func(a_ssn, a_2, a_3, a_4);
+				}
 				if constexpr (EngineBatches)
 					s_pendingSessionReset.store(true, std::memory_order_release);
 				s_teardownWaiting.store(false, std::memory_order_release);

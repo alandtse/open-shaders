@@ -397,7 +397,7 @@ bool UnifiedWater::MenuOpenCloseEventHandler::Register()
 
 	source->AddEventSink(&singleton);
 	registered = true;
-	logger::info("[Unified Water] Registered MenuOpenCloseEventHandler");
+	logger::debug("[Unified Water] Registered MenuOpenCloseEventHandler");
 	return true;
 }
 
@@ -542,7 +542,7 @@ void UnifiedWater::PostPostLoad()
 	gDisplacementMeshPos = &RE::BSShaderManager::GetWaterDisplacementMeshPosition();
 	gDisplacementMeshFlowCellOffset = &RE::BSShaderManager::GetWaterDisplacementMeshFlowCellOffset();
 
-	logger::info("[Unified Water] Installed hooks");
+	logger::debug("[Unified Water] Installed hooks");
 }
 
 namespace
@@ -882,6 +882,8 @@ void UnifiedWater::BSWaterShader_SetupGeometry::thunk(RE::BSShader* waterShader,
 {
 	auto& singleton = globals::features::unifiedWater;
 
+	// Both water stages read WaterFlowmapAtlas to choose atlas or vanilla UVs and fog. Only draws whose ObjectUV and
+	// CellTexCoordOffset are rewritten below set it, so interior water keeps vanilla UVs while the atlas is loaded.
 	constexpr auto atlas = static_cast<uint32_t>(State::ExtraShaderDescriptors::WaterFlowmapAtlas);
 	auto& descriptor = globals::state->permutationData.ExtraShaderDescriptor;
 	descriptor &= ~atlas;

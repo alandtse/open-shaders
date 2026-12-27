@@ -3,9 +3,11 @@
 #include "InteriorSunOpenings.h"
 
 #include "Buffer.h"
+#include "EngineFixes/ShadowCascadeCacheFix.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
 #include "State.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
 #include "Utils/DevBenchUx.h"
@@ -18,10 +20,11 @@
 
 namespace
 {
+	// Mirrors the NearEntry/FarEntry/DistantEntry and CasterEntry registers in Common/WindowShadow.hlsli.
 	constexpr UINT kReceiverSlot = 47;
 	constexpr UINT kCasterSlot = 69;
 	constexpr size_t kCascadeCount = 3;
-	constexpr wchar_t kShader[] = L"Data\\Shaders\\InteriorSun\\WindowShadow.hlsl";
+	constexpr auto kShader = L"Data\\Shaders\\InteriorSun\\WindowShadow.hlsl";
 	constexpr wchar_t kUtilityShader[] = L"Data\\Shaders\\Utility.hlsl";
 	constexpr auto kRescanInterval = std::chrono::seconds(2);
 
@@ -72,24 +75,30 @@ namespace
 		winrt::com_ptr<ID3D11ShaderResourceView> srv;
 		UINT width{}, height{};
 		bool written{};
+		bool held{};           // the entries match the depth the shadow map slice currently holds
+		uint32_t drawCount{};  // the shadow map draw the entries were made for
 		bool detectOpenings{};
 		InteriorSunOpenings::Projection openings;
+		std::unordered_set<const RE::BSGeometry*> skippedCasters;
 	};
 
 	struct Pipeline
 	{
 		winrt::com_ptr<ID3DBlob> bytecode;
-		winrt::com_ptr<ID3D11VertexShader> paneVS, fullscreenVS;
+		winrt::com_ptr<ID3D11VertexShader> paneVS, nativeCameraPaneVS, fullscreenVS;
 		winrt::com_ptr<ID3D11PixelShader> panePS, initializePS, opaquePS;
 		winrt::com_ptr<ID3D11RasterizerState> raster;
 		winrt::com_ptr<ID3D11BlendState> furthestPane;
-		winrt::com_ptr<ID3D11DepthStencilState> writeDepth;
+		winrt::com_ptr<ID3D11DepthStencilState> writeDepth, restrictDepth;
 		std::array<winrt::com_ptr<ID3D11SamplerState>, 4> samplers;
 		std::unique_ptr<ConstantBuffer> constants;
 		std::unordered_map<UINT, winrt::com_ptr<ID3D11InputLayout>> layouts;
 		std::array<std::unordered_map<uint32_t, winrt::com_ptr<ID3D11PixelShader>>, 2> utilityCasters;
 
+		Util::AsyncShaderSet shaders;
+
 		bool Initialize();
+		bool NativeCameraPaneReady();
 		ID3D11InputLayout* Layout(UINT uvOffset);
 		ID3D11PixelShader* UtilityCaster(const RE::BSShader& shader, uint32_t descriptor, bool opaque);
 	};
@@ -101,6 +110,7 @@ namespace
 		std::unordered_map<RE::FormID, LoadedReference> references;
 		std::unordered_set<const RE::BSGeometry*> geometries;
 		std::array<Cascade, kCascadeCount> cascades;
+		std::optional<std::array<std::array<Cascade, 2>, kCascadeCount>> vrWorkingEntries;
 		Cascade volumetricCasterEntry;
 		Cascade mergedEntry;
 		InteriorSunOpenings::Detector detector;
@@ -111,14 +121,23 @@ namespace
 		Pipeline pipeline;
 		bool detectionFailed{};
 		bool scannedLoadedCell{};
-		bool failed{}, shadowPhase{}, receiverBound{}, casterBound{};
+		bool failed{}, shadowPhase{}, casterBound{};
+		UINT boundReceiverCascades{};
 		UINT target{}, slice{};
 		Cascade* current{};
+		uint32_t idleFrames{};
 		winrt::com_ptr<ID3D11PixelShader> savedPS;
 		ID3D11PixelShader* overridePS{};
 	};
 	WindowState windows;
 	thread_local bool renderThread = false;
+
+	void BindReceivers(ID3D11ShaderResourceView* const (&entries)[kCascadeCount])
+	{
+		auto context = globals::d3d::context;
+		context->PSSetShaderResources(kReceiverSlot, UINT(kCascadeCount), entries);
+		context->CSSetShaderResources(kReceiverSlot, UINT(kCascadeCount), entries);
+	}
 
 	bool ReadMeshList(const json& list, std::vector<std::string>& meshes)
 	{
@@ -223,8 +242,11 @@ namespace
 		std::vector<InteriorSunOpenings::ShellShape> shell;
 		float3 shellMin{ FLT_MAX }, shellMax{ -FLT_MAX };
 		std::unordered_set<const RE::BSGeometry*> geometries;
-		if (windows.cell != cell)
+		if (windows.cell != cell) {
 			windows.references.clear();
+			// A merge failure belongs to the cell whose shell caused it; give the next cell a fresh attempt.
+			windows.detectionFailed = false;
+		}
 		cell->ForEachReference([&](RE::TESObjectREFR* ref) {
 			auto root = ref->Get3D();
 			if (!root || ref->IsDisabled())
@@ -275,8 +297,11 @@ namespace
 		std::erase_if(windows.references, [](const auto& pair) { return !pair.second.seen; });
 		for (auto& [id, reference] : windows.references)
 			reference.seen = false;
-		if (windows.cell != cell || geometries != windows.geometries)
+		if (windows.cell != cell || geometries != windows.geometries) {
+			windows.current = nullptr;
+			windows.vrWorkingEntries.reset();
 			logger::info("[Interior Sun] Cell {:08X}: {} mapped window shapes", cell->GetFormID(), panes.size());
+		}
 		windows.shellMin = shellMin;
 		windows.shellMax = shellMax;
 		windows.detector.SetShell(std::move(shell));
@@ -330,6 +355,12 @@ namespace
 		depth.DepthFunc = D3D11_COMPARISON_ALWAYS;
 		DX::ThrowIfFailed(device->CreateDepthStencilState(&depth, writeDepth.put()));
 		Util::SetResourceName(writeDepth.get(), "InteriorSun::WriteWindowDepth");
+		if (globals::game::isVR) {
+			// A VR cascade can already contain casters: closing a texel must never reopen one.
+			depth.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+			DX::ThrowIfFailed(device->CreateDepthStencilState(&depth, restrictDepth.put()));
+			Util::SetResourceName(restrictDepth.get(), "InteriorSun::RestrictWindowDepth");
+		}
 		D3D11_SAMPLER_DESC sampling{};
 		sampling.Filter = D3D11_FILTER_ANISOTROPIC;
 		sampling.MaxAnisotropy = D3D11_MAX_MAXANISOTROPY;
@@ -343,6 +374,14 @@ namespace
 		}
 		constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PaneConstants>(), "InteriorSun::PaneConstants");
 		return true;
+	}
+
+	bool Pipeline::NativeCameraPaneReady()
+	{
+		shaders.Update([this](Util::AsyncShaderSet& a_set) {
+			a_set.Add<ID3D11VertexShader>(nativeCameraPaneVS, kShader, { { "WINDOW_CASTER_CAMERA", "1" } }, "PaneVS");
+		});
+		return nativeCameraPaneVS != nullptr;
 	}
 
 	ID3D11InputLayout* Pipeline::Layout(UINT uvOffset)
@@ -368,6 +407,27 @@ namespace
 			it->second.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kUtilityShader, defines, "ps_5_0", opaque ? "ClipWindowCaster" : "main")));
 		}
 		return it->second.get();
+	}
+
+	// Frees the window entry maps once interior sun shadows have stopped drawing; SizeCascade recreates them.
+	void ReleaseCascades()
+	{
+		if (std::exchange(windows.boundReceiverCascades, 0u)) {
+			ID3D11ShaderResourceView* entries[kCascadeCount]{};
+			BindReceivers(entries);
+		}
+		auto release = [](Cascade& cascade) {
+			cascade.rtv = nullptr;
+			cascade.srv = nullptr;
+			cascade.width = cascade.height = 0;
+			cascade.written = cascade.held = false;
+		};
+		for (auto& cascade : windows.cascades)
+			release(cascade);
+		release(windows.volumetricCasterEntry);
+		release(windows.mergedEntry);
+		windows.current = nullptr;
+		windows.vrWorkingEntries.reset();
 	}
 
 	void SizeCascade(Cascade& cascade, UINT width, UINT height)
@@ -462,7 +522,7 @@ namespace
 		return globals::game::isVR ? matches(globals::game::shadowState->GetVRRuntimeData()) : matches(globals::game::shadowState->GetRuntimeData());
 	}
 
-	bool Rasterize(Cascade& cascade, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust, ID3D11DepthStencilView* dsv)
+	bool Rasterize(Cascade& cascade, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust, ID3D11DepthStencilView* dsv, bool nativeCamera)
 	{
 		CS_GPU_PASS("InteriorSun::WindowShadow");
 		auto context = globals::d3d::context;
@@ -470,6 +530,12 @@ namespace
 		Util::FullscreenPassScope scope(context);
 		D3D11_VIEWPORT viewport{ eye.viewPort[0] * cascade.width, (1.0f - eye.viewPort[2]) * cascade.height,
 			(eye.viewPort[1] - eye.viewPort[0]) * cascade.width, (eye.viewPort[2] - eye.viewPort[3]) * cascade.height, 0.0f, 1.0f };
+		if (nativeCamera) {
+			UINT count = 1;
+			context->RSGetViewports(&count, &viewport);
+			if (count == 0)
+				return false;
+		}
 		if (viewport.Width <= 0 || viewport.Height <= 0)
 			return false;
 		context->RSSetViewports(1, &viewport);
@@ -483,21 +549,27 @@ namespace
 		auto rtv = cascade.rtv.get();
 		context->OMSetRenderTargets(1, &rtv, nullptr);
 		context->OMSetBlendState(pipeline.furthestPane.get(), nullptr, UINT_MAX);
-		context->VSSetShader(pipeline.paneVS.get(), nullptr, 0);
+		context->VSSetShader(nativeCamera ? pipeline.nativeCameraPaneVS.get() : pipeline.paneVS.get(), nullptr, 0);
 		context->PSSetShader(pipeline.panePS.get(), nullptr, 0);
 		auto cb = pipeline.constants->CB();
 		context->VSSetConstantBuffers(0, 1, &cb);
 		const UINT alphaReferenceSlot = globals::game::isVR ? 13 : 11;
 		context->PSSetConstantBuffers(alphaReferenceSlot, 1, &cb);
 		bool drew = false;
-		for (auto& pane : windows.panes)
-			drew |= DrawPane(pane, eye, adjust);
+		cascade.skippedCasters.clear();
+		for (auto& pane : windows.panes) {
+			if (!DrawPane(pane, eye, adjust))
+				continue;
+			drew = true;
+			if (!pane.transmitOnly)
+				cascade.skippedCasters.insert(pane.geometry.get());
+		}
 		// The volumetric pass intersects both depth maps, so only the main map should impose the pane's alpha.
 		if (cascade.detectOpenings || !drew || !dsv)
 			return drew || cascade.detectOpenings;
 
 		context->OMSetRenderTargets(0, nullptr, dsv);
-		context->OMSetDepthStencilState(pipeline.writeDepth.get(), 0);
+		context->OMSetDepthStencilState(globals::game::isVR ? pipeline.restrictDepth.get() : pipeline.writeDepth.get(), 0);
 		context->OMSetBlendState(nullptr, nullptr, UINT_MAX);
 		context->IASetInputLayout(nullptr);
 		context->VSSetShader(pipeline.fullscreenVS.get(), nullptr, 0);
@@ -508,7 +580,46 @@ namespace
 		return true;
 	}
 
-	bool DrawCascade(UINT index, UINT target, UINT slice, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust)
+	Cascade* VRWorkingEntry(UINT index, UINT target)
+	{
+		using Target = RE::RENDER_TARGET_DEPTHSTENCIL;
+		if (target != Target::kSHADOWMAPS_ESRAM1 && target != Target::kSHADOWMAPS_ESRAM2)
+			return nullptr;
+		if (!windows.vrWorkingEntries)
+			windows.vrWorkingEntries.emplace();
+		return &(*windows.vrWorkingEntries)[index][target == Target::kSHADOWMAPS_ESRAM2];
+	}
+
+	bool PrepareVRReceiverCascade(Cascade& cascade, const RE::BSShadowLight::ShadowmapDescriptorVR& descriptor)
+	{
+		const auto target = descriptor.renderTarget;
+		const auto slice = descriptor.shadowmapIndex;
+		if (target != RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM)
+			return false;
+		auto& stencil = globals::game::renderer->GetDepthStencilData().depthStencils[target];
+		if (!stencil.texture || !stencil.depthSRV || slice >= std::size(stencil.views) || !stencil.views[slice])
+			return false;
+		D3D11_TEXTURE2D_DESC desc;
+		Util::AsReal(stencil.texture)->GetDesc(&desc);
+		if (slice >= desc.ArraySize)
+			return false;
+
+		// Receivers transform absolute world positions to shadow UV and depth, not camera-relative clip space.
+		const auto worldToUV = DirectX::XMLoadFloat4x4(Util::AsReal(&descriptor.lightTransform));
+		auto columns = DirectX::XMMatrixTranspose(worldToUV);
+		columns.r[3] = DirectX::g_XMIdentityR3;
+		RE::BSGraphics::ViewData eye{};
+		eye.viewProjMat = DirectX::XMMatrixTranspose(columns) * DirectX::XMMatrixScaling(2, -2, 1) * DirectX::XMMatrixTranslation(-1, 1, 0);
+		eye.viewPort[1] = eye.viewPort[2] = 1;
+		SizeCascade(cascade, desc.Width, desc.Height);
+		cascade.openings.target = target;
+		cascade.openings.slice = slice;
+		cascade.detectOpenings = !windows.detectionFailed && windows.detector.Prepare(cascade.openings, target, slice, eye, {});
+		const bool panes = !windows.panes.empty() && Rasterize(cascade, eye, {}, Util::AsReal(stencil.views[slice]), false);
+		return cascade.detectOpenings || panes;
+	}
+
+	bool DrawCascade(UINT index, UINT target, UINT slice, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust, Cascade* working = nullptr, Cascade* copied = nullptr)
 	{
 		auto& targets = globals::game::renderer->GetDepthStencilData().depthStencils;
 		if (target >= UINT(Util::GetDepthStencilCount()) || slice >= std::size(targets[target].views) || !targets[target].texture)
@@ -522,23 +633,84 @@ namespace
 		const bool auxiliary = target == RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM;
 		if (auxiliary && windows.panes.empty())
 			return false;
-		auto& cascade = auxiliary ? windows.volumetricCasterEntry : windows.cascades[index];
-		SizeCascade(cascade, desc.Width, desc.Height);
+		auto& cascade = copied ? *copied : working ? *working :
+		                               auxiliary   ? windows.volumetricCasterEntry :
+		                                             windows.cascades[index];
 		const auto& settings = globals::features::interiorSun.settings;
-		cascade.detectOpenings = !auxiliary && settings.DetectOpenings && !windows.detectionFailed &&
-		                         windows.detector.Prepare(cascade.openings, target, slice, eye, adjust);
-		if (windows.preview && !cascade.detectOpenings && !auxiliary) {
-			cascade.openings.target = target;
-			cascade.openings.slice = slice;
+		if (copied) {
+			if (!cascade.written || cascade.width != desc.Width || cascade.height != desc.Height)
+				return false;
+		} else {
+			SizeCascade(cascade, desc.Width, desc.Height);
+			if (working)
+				cascade.written = cascade.held = false;
+			const bool finalVRDetection = globals::game::isVR && settings.DetectOpenings;
+			cascade.detectOpenings = !finalVRDetection && !auxiliary && settings.DetectOpenings && !windows.detectionFailed &&
+			                         windows.detector.Prepare(cascade.openings, target, slice, eye, adjust);
+			if (windows.preview && !cascade.detectOpenings && !auxiliary) {
+				cascade.openings.target = target;
+				cascade.openings.slice = slice;
+			}
+			const bool written = windows.panes.empty() ? cascade.detectOpenings : Rasterize(cascade, eye, adjust, auxiliary || finalVRDetection ? nullptr : dsv.get(), working != nullptr);
+			if (!written)
+				return false;
 		}
-		const bool written = windows.panes.empty() ? cascade.detectOpenings : Rasterize(cascade, eye, adjust, auxiliary ? nullptr : dsv.get());
-		if (!written)
-			return false;
 		windows.current = &cascade;
 		windows.target = target;
 		windows.slice = slice;
 		cascade.written = true;
 		return true;
+	}
+
+	bool IsVRMappedSunTarget(UINT target)
+	{
+		using Target = RE::RENDER_TARGET_DEPTHSTENCIL;
+		return target == Target::kSHADOWMAPS_ESRAM || target == Target::kSHADOWMAPS_ESRAM1 || target == Target::kSHADOWMAPS_ESRAM2;
+	}
+
+	void BeginBoundVRCascade()
+	{
+		auto& state = globals::game::shadowState->GetVRRuntimeData();
+		if (!IsVRMappedSunTarget(state.depthStencil))
+			return;
+		auto scene = globals::game::smState->shadowSceneNode[0];
+		auto sun = scene ? scene->GetRuntimeData().sunShadowDirLight : nullptr;
+		if (!sun)
+			return;
+		auto& descriptors = sun->GetVRRuntimeData().shadowmapDescriptors;
+		const auto count = std::min({ sun->shadowMapCount, descriptors.size(), UINT(kCascadeCount) });
+		for (UINT i = 0; i < count; ++i) {
+			if (descriptors[i].shadowmapIndex == state.depthStencilSlice) {
+				auto view = Util::GetCameraData(0);
+				auto working = VRWorkingEntry(i, state.depthStencil);
+				if (working) {
+					view.viewProjMat = DirectX::XMMatrixIdentity();
+					DrawCascade(i, state.depthStencil, state.depthStencilSlice, view, {}, working);
+				} else {
+					// After the native swap, slot 1 is the source copied into the final cascade.
+					auto copied = VRWorkingEntry(i, descriptors[i].vrRenderTarget[1]);
+					DrawCascade(i, state.depthStencil, state.depthStencilSlice, view, Util::GetEyePosition(0), nullptr, copied);
+				}
+				return;
+			}
+		}
+	}
+
+	bool EnsureCasterEntry()
+	{
+		if (!windows.failed && IsCurrentTarget())
+			return true;
+		UnbindCaster();
+		if (windows.failed || !globals::game::isVR || globals::features::interiorSun.settings.DetectOpenings)
+			return false;
+		windows.current = nullptr;
+		try {
+			BeginBoundVRCascade();
+		} catch (const std::exception& e) {
+			logger::error("[Interior Sun] Could not prepare bound VR window cascade: {}", e.what());
+			windows.failed = true;
+		}
+		return windows.current != nullptr;
 	}
 
 	void BeginCamera(RE::NiCamera* camera)
@@ -550,6 +722,8 @@ namespace
 		if (!sun)
 			return;
 		if (globals::game::isVR) {
+			if (windows.panes.empty())
+				return;
 			auto& descriptors = sun->GetVRRuntimeData().shadowmapDescriptors;
 			for (UINT i = 0; i < std::min({ sun->shadowMapCount, descriptors.size(), UINT(kCascadeCount) }); ++i) {
 				auto& descriptor = descriptors[i];
@@ -560,8 +734,12 @@ namespace
 					constexpr UINT view = 0;
 					const auto viewData = Util::GetCameraData(view);
 					const auto posAdjust = Util::GetEyePosition(view);
-					if (DrawCascade(i, descriptor.renderTarget, descriptor.shadowmapIndex, viewData, posAdjust) ||
-						DrawCascade(i, descriptor.vrRenderTarget[pass], descriptor.shadowmapIndex, viewData, posAdjust))
+					const auto draw = [&](UINT target) {
+						if (!globals::features::interiorSun.settings.DetectOpenings && IsVRMappedSunTarget(target))
+							return false;
+						return DrawCascade(i, target, descriptor.shadowmapIndex, viewData, posAdjust);
+					};
+					if (draw(descriptor.renderTarget) || draw(descriptor.vrRenderTarget[pass]))
 						return;
 				}
 			}
@@ -685,18 +863,23 @@ void InteriorSun::ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirect
 	}
 }
 
+void InteriorSun::SetupResources()
+{
+	if (globals::game::isVR)
+		windows.pipeline.NativeCameraPaneReady();
+}
+
 void InteriorSun::PreShadowMaps()
 {
 	if (windowShadersChanged.load(std::memory_order_relaxed) && windowShadersChanged.exchange(false, std::memory_order_acquire))
 		ClearShaderCache();
 	renderThread = true;
-	if (windows.receiverBound) {
+	if (windows.boundReceiverCascades) {
 		ID3D11ShaderResourceView* none[kCascadeCount]{};
-		globals::d3d::context->PSSetShaderResources(kReceiverSlot, UINT(kCascadeCount), none);
-		globals::d3d::context->CSSetShaderResources(kReceiverSlot, UINT(kCascadeCount), none);
-		windows.receiverBound = false;
+		BindReceivers(none);
+		windows.boundReceiverCascades = 0;
 	}
-	auto cell = globals::game::tes->interiorCell;
+	auto cell = globals::game::tes ? globals::game::tes->interiorCell : nullptr;
 	if (IsInteriorWithSun(cell))
 		ApplyInteriorShadowDistance();
 	if (!IsInteriorWithSun(cell) || !globals::shaderCache->IsEnabled() || !globals::state->ShaderEnabled(RE::BSShader::Type::Utility)) {
@@ -734,7 +917,11 @@ void InteriorSun::PreShadowMaps()
 			windows.failed = true;
 			return;
 		}
+		if (globals::game::isVR && !settings.DetectOpenings && !windows.pipeline.NativeCameraPaneReady())
+			return;
 		windows.shadowPhase = true;
+		if (globals::game::isVR && settings.DetectOpenings)
+			windows.vrWorkingEntries.reset();
 		for (auto& cascade : windows.cascades)
 			cascade.written = false;
 	} catch (const std::exception& e) {
@@ -760,10 +947,8 @@ void InteriorSun::OnDraw()
 {
 	if (!renderThread || !windows.shadowPhase || windows.panes.empty())
 		return;
-	if (windows.failed || !IsCurrentTarget()) {
-		UnbindCaster();
+	if (!EnsureCasterEntry())
 		return;
-	}
 	auto context = globals::d3d::context;
 	if (!windows.casterBound) {
 		auto srv = windows.current->srv.get();
@@ -792,23 +977,57 @@ void InteriorSun::OnDraw()
 
 bool InteriorSun::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 {
-	return renderThread && windows.shadowPhase && !windows.geometries.empty() && IsCurrentTarget() && windows.geometries.contains(pass->geometry);
+	if (!renderThread || !windows.shadowPhase || windows.failed || windows.geometries.empty())
+		return false;
+	if (!IsCurrentTarget() && (!globals::game::isVR || settings.DetectOpenings || !windows.geometries.contains(pass->geometry) || !EnsureCasterEntry()))
+		return false;
+	return windows.current->skippedCasters.contains(pass->geometry);
 }
 
 void InteriorSun::PostShadowMaps()
 {
 	auto* preview = windows.preview.get();
-	if (preview)
-		for (auto& cascade : preview->cascades)
-			cascade.drawn = false;
-	if (!windows.shadowPhase)
+	for (size_t i = 0; i < kCascadeCount; ++i) {
+		auto& cascade = windows.cascades[i];
+		// A reused cascade's entries and preview stay valid with its depth, unless it was drawn while shaders were off.
+		cascade.held = cascade.held && windows.shadowPhase && !cascade.written && ShadowCascadeCacheFix::IsReused(i) &&
+		               cascade.drawCount == ShadowCascadeCacheFix::DrawCount(i);
+		if (preview && !cascade.held)
+			preview->cascades[i].drawn = false;
+	}
+	if (!windows.shadowPhase) {
+		constexpr uint32_t kIdleReleaseFrames = 600;
+		if (++windows.idleFrames == kIdleReleaseFrames)
+			ReleaseCascades();
 		return;
+	}
+	windows.idleFrames = 0;
 	UnbindCaster();
 	windows.current = nullptr;
 	windows.shadowPhase = false;
 	ID3D11ShaderResourceView* entries[kCascadeCount]{};
-	for (size_t i = 0; i < kCascadeCount; ++i) {
-		auto& cascade = windows.cascades[i];
+	auto scene = globals::game::isVR ? globals::game::smState->shadowSceneNode[0] : nullptr;
+	auto sun = scene ? scene->GetRuntimeData().sunShadowDirLight : nullptr;
+	for (UINT i = 0; i < kCascadeCount; ++i) {
+		Cascade* copied = nullptr;
+		if (globals::game::isVR && settings.DetectOpenings && !windows.cascades[i].held) {
+			auto& receiver = windows.cascades[i];
+			receiver.written = false;
+			if (!sun || i >= sun->shadowMapCount || i >= sun->GetVRRuntimeData().shadowmapDescriptors.size())
+				continue;
+			try {
+				receiver.written = PrepareVRReceiverCascade(receiver, sun->GetVRRuntimeData().shadowmapDescriptors[i]);
+			} catch (const std::exception& e) {
+				logger::error("[Interior Sun] Could not prepare VR receiver cascade: {}", e.what());
+				windows.failed = true;
+				break;
+			}
+		} else if (sun && !settings.DetectOpenings && i < sun->shadowMapCount) {
+			auto& maps = sun->GetVRRuntimeData().shadowmapDescriptors;
+			if (i < maps.size() && maps[i].renderTarget == RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM)
+				copied = VRWorkingEntry(i, maps[i].vrRenderTarget[1]);
+		}
+		auto& cascade = copied ? *copied : windows.cascades[i];
 		if (cascade.written) {
 			if (cascade.detectOpenings) {
 				try {
@@ -829,22 +1048,40 @@ void InteriorSun::PostShadowMaps()
 					cascade.detectOpenings = false;
 					if (windows.panes.empty())
 						continue;
+					// Rasterize left the depth close to the detector, so close it with the authored panes alone.
+					Util::FullscreenPassScope scope(globals::d3d::context);
+					auto& pipeline = windows.pipeline;
+					windows.detector.CloseShadowDepth(cascade.openings, cascade.srv.get(), pipeline.fullscreenVS.get(), pipeline.raster.get(), pipeline.writeDepth.get());
 				}
 			}
-			if (preview && !cascade.detectOpenings)
+			if (preview && !cascade.detectOpenings) {
+				if (copied) {
+					cascade.openings.target = RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS_ESRAM;
+					cascade.openings.slice = sun->GetVRRuntimeData().shadowmapDescriptors[i].shadowmapIndex;
+				}
 				preview->Draw(i, cascade.openings, cascade.srv.get(), windows.pipeline.fullscreenVS.get(), windows.pipeline.raster.get());
+			}
+			cascade.held = true;
+			cascade.drawCount = ShadowCascadeCacheFix::DrawCount(i);
+		}
+		if (cascade.held) {
 			entries[i] = cascade.srv.get();
-			windows.receiverBound = true;
+			++windows.boundReceiverCascades;
 		}
 	}
-	globals::d3d::context->PSSetShaderResources(kReceiverSlot, UINT(kCascadeCount), entries);
-	globals::d3d::context->CSSetShaderResources(kReceiverSlot, UINT(kCascadeCount), entries);
+	BindReceivers(entries);
 }
 
 void InteriorSun::OnSceneTransitionReset(bool)
 {
 	suppressedCell.store(nullptr, std::memory_order_relaxed);
 	windows.scannedLoadedCell = false;
+	// The shadow maps still hold the previous cell, which a load that opens and closes between frames hides from the cache.
+	for (auto& cascade : windows.cascades)
+		cascade.held = false;
+	ShadowCascadeCacheFix::Invalidate();
+	windows.current = nullptr;
+	windows.vrWorkingEntries.reset();
 	windows.preview.reset();
 	windows.cell = nullptr;
 	windows.references.clear();
@@ -858,6 +1095,8 @@ void InteriorSun::ClearShaderCache()
 	suppressedCell.store(nullptr, std::memory_order_relaxed);
 	UnbindCaster();
 	windows.pipeline = {};
+	windows.current = nullptr;
+	windows.vrWorkingEntries.reset();
 	windows.detector = {};
 	windows.preview.reset();
 	windows.nextScan = {};
@@ -871,9 +1110,12 @@ void InteriorSun::DrawDebugSection()
 	if (!section)
 		return;
 	section.Hint(T(TKEY("shadow_map_legend"), "Gray shows shadow depth. Orange marks detected openings and open parts of mapped windows."));
-	if (windows.receiverBound) {
-		if (!windows.preview)
+	if (windows.boundReceiverCascades) {
+		if (!windows.preview) {
 			windows.preview = std::make_unique<InteriorSunOpenings::ShadowMapPreview>(kCascadeCount);
+			// Previews need the depth from before openings close it, so reused cascades must be drawn again.
+			ShadowCascadeCacheFix::Invalidate();
+		}
 		auto& preview = *windows.preview;
 		preview.visibleThisFrame = true;
 		const auto count = std::ranges::count(preview.cascades, true, &InteriorSunOpenings::ShadowMapPreview::Cascade::drawn);
@@ -922,8 +1164,8 @@ void InteriorSun::RegisterUxActions()
 			}
 		result["mappings"] = windows.masks.size();
 		result["panes"] = windows.panes.size();
-		result["cascades"] = windows.receiverBound ? std::ranges::count(windows.cascades, true, &Cascade::written) : 0;
-		result["openingCascades"] = windows.receiverBound ? std::ranges::count_if(windows.cascades, [](const Cascade& c) { return c.written && c.detectOpenings; }) : 0;
+		result["cascades"] = windows.boundReceiverCascades;
+		result["openingCascades"] = windows.boundReceiverCascades ? std::ranges::count_if(windows.cascades, [](const Cascade& c) { return c.written && c.detectOpenings; }) : 0;
 		result["failed"] = windows.failed;
 		auto& displayed = result["previewCascades"] = json::array();
 		result["previewAllocated"] = bool(windows.preview);

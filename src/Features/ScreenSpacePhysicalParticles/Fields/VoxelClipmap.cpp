@@ -48,18 +48,12 @@ namespace ScreenSpacePhysicalParticles
 
 	void VoxelClipmap::EnsureShaders()
 	{
-		if (!boundaryCS)
-			boundaryCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Fields\\DepthBoundaryCS.hlsl", {}, "cs_5_0", "Main")));
-		if (!debugVS)
-			debugVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(
-				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Fields\\VoxelDebug.hlsl", { { "VSHADER", "" } }, "vs_5_0", "VSMain")));
-		if (!debugGS)
-			debugGS.attach(static_cast<ID3D11GeometryShader*>(Util::CompileShader(
-				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Fields\\VoxelDebug.hlsl", { { "GSHADER", "" } }, "gs_5_0", "GSMain")));
-		if (!debugPS)
-			debugPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
-				L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Fields\\VoxelDebug.hlsl", { { "PSHADER", "" } }, "ps_5_0", "PSMain")));
+		shaders.Update([this](Util::AsyncShaderSet& a_set) {
+			a_set.Add<ID3D11ComputeShader>(boundaryCS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Fields\\DepthBoundaryCS.hlsl", {}, "Main");
+			a_set.Add<ID3D11VertexShader>(debugVS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Fields\\VoxelDebug.hlsl", { { "VSHADER", "" } }, "VSMain");
+			a_set.Add<ID3D11GeometryShader>(debugGS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Fields\\VoxelDebug.hlsl", { { "GSHADER", "" } }, "GSMain");
+			a_set.Add<ID3D11PixelShader>(debugPS, L"Data\\Shaders\\ScreenSpacePhysicalParticles\\Fields\\VoxelDebug.hlsl", { { "PSHADER", "" } }, "PSMain");
+		});
 	}
 
 	std::uint32_t VoxelClipmap::RequestedDimension(std::uint32_t a_index) const noexcept
@@ -188,6 +182,7 @@ namespace ScreenSpacePhysicalParticles
 
 	void VoxelClipmap::ClearShaderCache()
 	{
+		shaders.Cancel();
 		boundaryCS = nullptr;
 		debugVS = nullptr;
 		debugGS = nullptr;

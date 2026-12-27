@@ -15,6 +15,8 @@ namespace PresetActivation
 	{
 		std::string id;
 		Footprint settings;
+		/// Automatic activation leaves the pack off unless it is already enabled.
+		bool automaticAllowed = true;
 	};
 
 	struct Selection
@@ -178,7 +180,7 @@ namespace PresetActivation
 		const auto consider = [&](const Candidate& candidate) {
 			if (std::ranges::find(disabled, candidate.id) != disabled.end())
 				return;
-			if (automatic && candidate.settings.contains(kDefaultAlternative) && !std::ranges::contains(enabled, candidate.id))
+			if (automatic && (!candidate.automaticAllowed || candidate.settings.contains(kDefaultAlternative)) && !std::ranges::contains(enabled, candidate.id))
 				return;
 			std::vector<std::string> conflicts;
 			for (const auto* other : accepted)
@@ -210,6 +212,17 @@ namespace PresetActivation
 		} else if (!manualOrder.empty()) {
 			std::ranges::sort(result.enabled, {}, [&](const auto& id) { return std::ranges::find(enabled, id); });
 		}
+		return result;
+	}
+
+	/** @brief Blocked packs that were enabled until now or are newly installed, so a standing conflict is reported once. */
+	inline std::vector<std::string> FindNewlyBlocked(const Selection& selection, std::span<const std::string> previouslyEnabled,
+		std::span<const std::string> previousOrder)
+	{
+		std::vector<std::string> result;
+		for (const auto& [id, _] : selection.blocked)
+			if (std::ranges::contains(previouslyEnabled, id) || !std::ranges::contains(previousOrder, id))
+				result.push_back(id);
 		return result;
 	}
 }

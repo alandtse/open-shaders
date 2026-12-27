@@ -523,6 +523,8 @@ private:
 	bool EnsureShaders();
 	bool IsActiveContext() const;
 	bool IsSnowCoverActive() const;
+	/** @brief Whether authored snow or Snow Cover's may lie on the ground within a_reach of a_position. */
+	bool MaySnowLie(const RE::NiPoint3& a_position, float a_reach) const;
 	void UpdateBlanket(const RE::NiPoint3& a_position, RE::FormID a_worldspace);
 	bool InBlanketRange(const RE::NiBound& a_bound) const;
 	void ClearLevel(Level& a_level);
@@ -530,7 +532,7 @@ private:
 	void UpdateField();
 	void GatherStamps();
 	void MeasureBlanket();
-	void GatherMaterialCoverage(const RE::NiPoint3& a_position, RE::FormID a_worldspace);
+	void GatherMaterialCoverage(const RE::NiPoint3& a_position, RE::FormID a_worldspace, RE::FormID a_landWorldspace);
 	void UploadMaterialCoverage(RE::FormID a_worldspace);
 	uint8_t CoverageMask(float a_lowX, float a_lowY, float a_highX, float a_highY) const;
 	bool GatherTerrainMayRespond(float a_lowX, float a_lowY, float a_highX, float a_highY) const;

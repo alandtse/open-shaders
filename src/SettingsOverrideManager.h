@@ -36,6 +36,7 @@ public:
 		std::filesystem::path sourcePath;
 		std::map<std::string, json> documents;
 		std::map<std::string, std::filesystem::path> documentSources;
+		std::multimap<std::string, std::string> retiredKeys;
 		std::unordered_map<std::string, bool> disableAtBoot;
 	};
 

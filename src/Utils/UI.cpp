@@ -1139,7 +1139,7 @@ namespace Util
 		ImGui::PopStyleColor();
 
 		ImGui::SetCursorScreenPos(min);
-		const bool clicked = ImGui::InvisibleButton("##StatusBanner", { width, height });
+		const bool clicked = ImGui::InvisibleButton("##StatusBanner", { width, height }, ImGuiButtonFlags_EnableNav);
 		if (ImGui::IsItemHovered())
 			ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 		return clicked;
@@ -2496,7 +2496,7 @@ namespace Util
 
 		// Submitted last, so the layout continues below the card with no cursor fix-up
 		ImGui::SetCursorScreenPos(min);
-		if (ImGui::InvisibleButton("##Card", ImVec2(width, height)) && result == OptionCardClick::None)
+		if (ImGui::InvisibleButton("##Card", ImVec2(width, height), ImGuiButtonFlags_EnableNav) && result == OptionCardClick::None)
 			result = OptionCardClick::Card;
 		const bool hovered = ImGui::IsItemHovered();
 		ImGui::PopID();
@@ -3081,7 +3081,7 @@ namespace Util
 		ImGui::PushID(categoryKey);
 		ImGui::SetCursorScreenPos(pos);
 		const float pad = ThemeManager::Constants::CATEGORY_HEADER_PAD * scale;
-		const bool clicked = ImGui::InvisibleButton("##CategoryHeader", ImVec2(availableWidth, textSize.y + pad));
+		const bool clicked = ImGui::InvisibleButton("##CategoryHeader", ImVec2(availableWidth, textSize.y + pad), ImGuiButtonFlags_EnableNav);
 		// The pad is split evenly above and below the label, so the gap to the row above matches the gap below
 		pos.y += pad * 0.5f;
 		const bool hovered = ImGui::IsItemHovered();
@@ -4721,7 +4721,7 @@ namespace Util
 
 		ImGui::PushID(label);
 		const ImGuiID id = ImGui::GetID("toggle");
-		const bool clicked = ImGui::InvisibleButton("##toggle", toggleSize);
+		const bool clicked = ImGui::InvisibleButton("##toggle", toggleSize, ImGuiButtonFlags_EnableNav);
 		const bool hovered = ImGui::IsItemHovered();
 		if (clicked)
 			*enabled = !*enabled;

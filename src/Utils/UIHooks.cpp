@@ -68,7 +68,7 @@ namespace Util::UIHooks
 		}
 
 		installed = true;
-		logger::info("UIHooks: installed");
+		logger::debug("UIHooks: installed");
 		return true;
 	}
 }

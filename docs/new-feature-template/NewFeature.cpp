@@ -113,12 +113,22 @@ void NewFeature::SetupResources()
 
 void NewFeature::ClearShaderCache()
 {
-	cheeseCs = nullptr;  // This is actually optional
-	CompileShaders();
+	shaders.Cancel();
+	cheeseCs = nullptr;
 }
 
 void NewFeature::CompileShaders()
 {
-	if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\NewFeature\\nonexistent.cs.hlsl", { { "SOME_MACRO", "0" } }, "cs_5_0")); rawPtr)
-		cheeseCs.attach(rawPtr);
+	shaders.Update([this](Util::AsyncShaderSet& a_set) {
+		a_set.Add<ID3D11ComputeShader>(cheeseCs, L"Data\\Shaders\\NewFeature\\nonexistent.cs.hlsl", { { "SOME_MACRO", "0" } });
+	});
+}
+
+void NewFeature::Prepass()
+{
+	CompileShaders();
+	if (!cheeseCs)
+		return;  // Still compiling, or failed: skip the pass and leave the frame as it is.
+
+	// Dispatch here.
 }

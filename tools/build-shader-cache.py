@@ -49,10 +49,12 @@ import importlib.util
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -155,7 +157,10 @@ def static_feature_defines(source_root: Path) -> dict:
 
 
 def default_feature_option_defines(source_root: Path) -> tuple:
-    """Discover default-enabled boolean shader options alongside their owning feature define."""
+    """Discover default-enabled boolean shader options alongside their owning feature define.
+
+    An option gated on a member function reports runtime readiness rather than a setting, so it counts as enabled.
+    """
     defaults = {}
     options = set()
     for source in sorted((source_root / "src/Features").rglob("*.cpp")):
@@ -171,8 +176,15 @@ def default_feature_option_defines(source_root: Path) -> tuple:
         branches = re.findall(
             r'if\s*\((?:settings\.)?(\w+)\)\s*\{\s*result\.push_back\(\{\s*"(\w+)"\s*,\s*"([^"]*)"\s*\}\);\s*\}',
             body.group(1) if body else "")
-        if not owner or not branches or len(branches) != body.group(1).count("result.push_back("):
+        ready = re.findall(
+            r'if\s*\(\w+\(\)\)\s*(?:\{\s*)?\w+\.emplace_back\(\s*"(\w+)"\s*,\s*"([^"]*)"\s*\);',
+            body.group(1) if body else "")
+        option_count = len(re.findall(r'\.(?:push|emplace)_back\(', body.group(1))) if body else 0
+        if not owner or not option_count or len(branches) + len(ready) != option_count:
             raise ValueError(f"Cannot discover default shader options in {source}")
+        for name, value in ready:
+            options.add(name)
+            defaults.setdefault(owner.group(1), set()).add(f"{name}={value}" if value else name)
         for setting, name, value in branches:
             initial = re.search(rf'\b(?:bool|uint|uint32_t)\s+{re.escape(setting)}\s*=\s*(true|false|0|1)\s*;', header)
             if not initial:
@@ -186,6 +198,14 @@ def default_feature_option_defines(source_root: Path) -> tuple:
 def options_for_features(defines: set, defaults: dict) -> set:
     """Select default shader options only for feature defines present in this request."""
     return {option for owner, options in defaults.items() if owner in defines for option in options}
+
+
+def utility_option_defines(source_root: Path, present: set, drop: set, defaults: dict) -> set:
+    """Options the Utility define builder injects itself, for the permutation flag it tests."""
+    feature = feature_define_map(source_root).get("ExtendedMaterials")
+    if "LOD_LANDSCAPE" not in present or not feature or feature in drop:
+        return set()
+    return options_for_features({feature}, defaults) & {"EM_TERRAIN_VT"}
 
 
 def default_reverse_z_defines(source_root: Path) -> set:
@@ -627,6 +647,8 @@ def filter_profile_defines(config: Path, out: Path, drop: set, source_root: Path
                     declared = declared | feature_defines.get("*", set())
                 added = (global_defines | declared) - drop - present
                 added |= options_for_features((present | added) - drop, option_defaults)
+                if shader_type == "Utility":
+                    added |= utility_option_defines(source_root, present, drop, option_defaults)
                 if added:
                     entry["defines"] = sorted(set(defines) | added)
     out.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
@@ -948,6 +970,9 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
             "TEXTURE": "1", "ALPHA_TEST": "1", "SHADOWFILTER": "0", "SHADOWSPLITCOUNT": "3"})
 
     add("Upscaling/CameraMotionVectorsPS.hlsl", "ps_5_0")
+    add("Upscaling/EncodeTexturesCS.hlsl", "cs_5_0", {"DEPTH_OUTPUT": ""})
+    for method in ("DLSS", "FSR"):
+        add("Upscaling/EncodeTexturesCS.hlsl", "cs_5_0", {method: ""}, {method: "", "DEPTH_OUTPUT": ""})
     add("TerrainBlending/DepthBlend.hlsl", "cs_5_0", {}, {"MERGE": ""})
     add("SubsurfaceScattering/DiffuseExtractionCS.hlsl", "cs_5_0", {}, {"BURLEY": ""})
     add("SubsurfaceScattering/SeparableSSSCS.hlsl", "cs_5_0", {}, {"HORIZONTAL": ""}, {"BURLEY": ""})
@@ -994,12 +1019,23 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
             depth.append({"DEPTH_ONLY": "", "SD_STOCK_DEPTH": ""})
         for stage in ("hs", "ds"):
             add(f"SnowDeformation/SnowDeformation{stage.upper()}.hlsl", stage + "_5_0", {}, *depth)
-    if "PhysicalSnow" in enabled:
-        add("PhysicalSnow/PhysicalSnowShared.hlsl", "ps_5_0", shadows | loaded(
-            "ImageBasedLighting", "Skylighting", "ExponentialHeightFog", "PhysicalSky", "VolumetricShadows"), entry="PSMain")
+    particle_lighting = shadows | loaded("ImageBasedLighting", "Skylighting", "ExponentialHeightFog", "PhysicalSky", "VolumetricShadows")
+    for name in ("PhysicalSnow", "PhysicalLeaves"):
+        if name in enabled:
+            add(f"{name}/{name}Shared.hlsl", "ps_5_0", particle_lighting, entry="PSMain")
+    if "PhysicalBlood" in enabled:
+        blood = particle_lighting | loaded("Effects11")
+        airborne = blood | {"AIRBORNE_PASS": ""}
+        ribbon = airborne | {"RIBBON_PASS": ""}
+        splat = blood | {"SPLAT_PASS": "", "OWNED_SPLAT_STORAGE": ""}
+        add("PhysicalBlood/PhysicalBloodShared.hlsl", "vs_5_0", airborne, splat, entry="VSMain")
+        add("PhysicalBlood/PhysicalBloodShared.hlsl", "vs_5_0", ribbon, entry="RibbonVSMain")
+        add("PhysicalBlood/PhysicalBloodShared.hlsl", "ps_5_0", airborne, ribbon, splat, entry="PSMain")
     if "ScreenSpacePhysicalParticles" in enabled:
         particles = "ScreenSpacePhysicalParticles"
         add(f"{particles}/Fields/WindFieldUpdateCS.hlsl", "cs_5_0", {"SSPP_CORE_WIND": ""} if "Wind" in enabled else {}, entry="Main")
+        snow_transport = {"PhysicalSnow", "SnowDeformation"} <= enabled
+        add(f"{particles}/Core/ParticleEmissionCS.hlsl", "cs_5_0", {"SSPP_SNOW_TRANSPORT": "1"} if snow_transport else {}, entry="EmitMain")
         add(f"{particles}/NativeParticles/NativeParticleRender.hlsl", "ps_5_0", loaded("ExponentialHeightFog", "Effects11"), entry="PSMain")
         for entry in ("VisibleMain", "SettledMain", "SettledDispatchMain"):
             add(f"{particles}/ParticlePointLightCS.hlsl", "cs_5_0", loaded("LightLimitFix", "Effects11"), entry=entry)
@@ -1174,7 +1210,6 @@ def capture_shader_inputs(log: Path, output: Path) -> None:
         raise ValueError("Capture must contain exactly one live runtime")
     runtime = runtimes.pop()
     strip, _, _ = profile_strip_defines(REPO, "aio", runtime)
-    import tempfile
     with tempfile.TemporaryDirectory() as directory:
         config = filter_profile_defines(CONFIGS[runtime], Path(directory) / "profile.yaml", strip)
         base = cache_shader_permutations(config, runtime)
@@ -1205,13 +1240,17 @@ def capture_shader_inputs(log: Path, output: Path) -> None:
 # Existing FXC diagnostics on standalone programs compiled with the runtime's release flags.
 STANDALONE_WARNINGS = {
     ("ExponentialHeightFog/VolumetricFogLightScatteringCS.hlsl", "main"): "X4714",
+    ("ExtendedMaterials/HeightPyramid.cs.hlsl", "main"): "X3556",
     ("PostProcessing/HistogramAutoExposure/histogram.cs.hlsl", "CS_Average"): "X4714",
     ("PostProcessing/PhysicalGlare/aperture.cs.hlsl", "CS_Aperture"): "X3556",
     ("PostProcessing/PhysicalGlare/fft.cs.hlsl", "CS_FFT"): "X3078",
     ("PostProcessing/PhysicalGlare/psf.cs.hlsl", "CS_ChromaticBlur"): "X4122",
+    ("ScreenSpaceShadows/LocalContactCS.hlsl", "main"): "X3557",
+    ("ViewAtmosphere/LightScattering.cs.hlsl", "main"): "X3571",
 }
 COLOR_GRADING_POW_WARNINGS = {
-    "ACESTonemap", "FrostbiteTonemap", "LottesFilmic", "MelonTonemap", "OpenDRTTransform", "UchimuraFilmic",
+    "ACESTonemap", "FrostbiteTonemap", "LottesFilmic", "MelonTonemap", "OpenDRTTransform", "PsychoVTonemap",
+    "UchimuraFilmic",
 }
 
 
@@ -1222,11 +1261,13 @@ def known_early_return_warning(source: str, diagnostic: str) -> bool:
                 ("Common.hlsli(" in diagnostic and diagnostic.endswith("(BlanketSampleAt)")))
     if source.startswith("ScreenSpacePhysicalParticles/Fields/WindField"):
         return "WindFieldCascade.hlsli(" in diagnostic and diagnostic.endswith(("(LoadCascadeVelocity)", "(LoadCascadeSolid)"))
+    if source == "ViewAtmosphere/LightScattering.cs.hlsl":
+        return "LightScattering.cs.hlsl(" in diagnostic and diagnostic.endswith(("(IsCellHidden)", "(GetUpdateInterval)"))
     return False
 
 
-def affected_extra_requests(requests: dict, shaders: Path, changed_list: Path) -> dict:
-    """Keep the requests whose source or transitive include changed, or all of them when that is unprovable."""
+def affected_shader_sources(shaders: Path, changed_list: Path, label: str) -> tuple:
+    """Return (sources that changed or include a change, changed paths); sources is None when that is unprovable."""
     from hlslkit.include_graph import build_include_graph, compute_affected_files, normalize_rel
     sys.path.insert(0, str(Path(__file__).parent))
     from validate_changed_shaders import classify_changes, read_changed_list_file
@@ -1234,21 +1275,90 @@ def affected_extra_requests(requests: dict, shaders: Path, changed_list: Path) -
     try:
         changed = read_changed_list_file(changed_list)
     except (OSError, UnicodeDecodeError) as error:
-        print(f"Cannot read the changed-file list ({error}); compiling every supplementary shader")
-        return requests
+        print(f"{label}: cannot read the changed-file list ({error}); compiling every shader")
+        return None, []
     if not changed or PHYSICAL_SKY_PROGRAMS in changed:
-        return requests
+        return None, changed
     files, reason = classify_changes(changed)
-    print(f"Supplementary selection: {reason}")
+    print(f"{label}: {reason}")
     if files is None:
-        return requests
+        return None, changed
     graph = build_include_graph(str(shaders))
     if any(normalize_rel(file) not in graph for file in files):
-        print("A changed shader is not in the staged tree; compiling every supplementary shader")
+        print(f"{label}: a changed shader is not in the staged tree; compiling every shader")
+        return None, changed
+    return compute_affected_files(graph, files), changed
+
+
+def affected_extra_requests(requests: dict, shaders: Path, changed_list: Path) -> dict:
+    """Keep the requests whose source or transitive include changed, or all of them when that is unprovable."""
+    from hlslkit.include_graph import normalize_rel
+
+    affected, _ = affected_shader_sources(shaders, changed_list, "Supplementary selection")
+    if affected is None:
         return requests
-    affected = compute_affected_files(graph, files)
     return {relative: request for relative, request in requests.items()
             if normalize_rel(request["source"]) in affected}
+
+
+def group_identical_compiles(commands: list, jobs: int) -> list:
+    """Group the indices of fxc commands whose preprocessed source and remaining arguments match.
+
+    Each command is [fxc, options..., source]. One that fails to preprocess keeps a group of its own.
+    """
+    ungrouped = [[index] for index in range(len(commands))]
+    try:
+        from hlslkit import dedupe
+    except ImportError:
+        print("hlslkit.dedupe is not installed; compiling every variant")
+        return ungrouped
+    if len(commands) < 2:
+        return ungrouped
+
+    def preprocess(task):
+        index = task[2]
+        fxc, *options, source = commands[index]
+        macros, identity = [], [source]
+        remaining = iter(options)
+        for option in remaining:
+            if option[1:] == "I":
+                macros += [option, next(remaining)]
+            elif option[1:] == "Fo":
+                next(remaining)
+            elif option[1:2] == "D":
+                macros.append(option)
+            else:
+                identity.append(option)
+        output = Path(directory) / f"{index}.hlsl"
+        result = subprocess.run([fxc, "/P", str(output), *macros, source], capture_output=True, text=True)
+        if result.returncode or not output.is_file():
+            return None
+        text = output.read_text(encoding="utf-8", errors="surrogateescape")
+        output.unlink()
+        return "\n".join([*identity, text])
+
+    with tempfile.TemporaryDirectory() as directory:
+        # The identity line carries the profile and flags, so the key's own stage and level stay constant.
+        groups, _ = dedupe.group_variants([("", "CSHADER", index) for index in range(len(commands))], preprocess,
+                                          optimization_level="", force_partial_precision=False, max_workers=jobs)
+    return groups
+
+
+def compile_distinct(commands: list, destinations: list, compile_one, jobs: int) -> tuple:
+    """Run compile_one(index) once per distinct command and copy its blob to the duplicates.
+
+    Returns (failures, index groups that shared a compile)."""
+    groups = group_identical_compiles(commands, jobs)
+
+    def compile_group(group):
+        failure = compile_one(group[0])
+        if not failure:
+            for index in group[1:]:
+                shutil.copyfile(destinations[group[0]], destinations[index])
+        return failure
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        return [failure for failure in pool.map(compile_group, groups) if failure], groups
 
 
 def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jobs: int,
@@ -1259,25 +1369,37 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
         total = len(requests)
         requests = affected_extra_requests(requests, shaders, changed_list)
         print(f"{runtime}: {len(requests)}/{total} supplementary shaders selected")
-    timings = {}
+    elapsed_ms = {}
+    items = list(requests.items())
+    destinations = [cache / relative for relative in requests]
+    include_dirs = unoptimized_include_dirs(shaders)
 
-    def compile_one(item):
+    def build_command(item, destination):
         relative, request = item
-        destination = cache / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         native = NATIVE_LLF_CACHE_SUFFIX in destination.stem
+        if skips_optimization(relative) and not native:
+            identity = permutation_identity(request["source"], request_defines(request))
+            return _fxc_command(fxc, _STAGE_BY_CLASS[request["stage"]], identity, destination, include_dirs) + [
+                str(shaders / request["source"])]
         command = [fxc, "/nologo", "/T", request["profile"], "/E", request["entryPoint"],
                    "/Od" if native else "/O3", "/Ges", "/Vd", "/I", str(shaders), "/Fo", str(destination)]
         for name, value in request["defines"]:
             # FXC consumes the next argument when an empty macro ends immediately after '='.
             command.append("/D" + (name if value is None else f"{name}={value or ' '}"))
+        return command + [str(shaders / request["source"])]
+
+    def timing_key(relative, request):
+        return relative if request["kind"] == "standalone" else f"{request['type']}:{request['stage']}:{Path(relative).stem}"
+
+    commands = [build_command(item, destination) for item, destination in zip(items, destinations)]
+
+    def compile_one(index):
+        relative, request = items[index]
+        unoptimized = skips_optimization(relative) or NATIVE_LLF_CACHE_SUFFIX in destinations[index].stem
         start = time.perf_counter()
-        result = subprocess.run(command + [str(shaders / request["source"])], capture_output=True, text=True)
-        # This pass uses /O3, so its timings cannot calibrate shaders compiled with /Od in game.
-        if extra_timings and not skips_optimization(relative):
-            elapsed_ms = round((time.perf_counter() - start) * 1000)
-            key = relative if request["kind"] == "standalone" else f"{request['type']}:{request['stage']}:{Path(relative).stem}"
-            timings[key] = elapsed_ms
+        result = subprocess.run(commands[index], capture_output=True, text=True)
+        elapsed_ms[index] = round((time.perf_counter() - start) * 1000)
         diagnostics = result.stdout + result.stderr
         warnings = set()
         for match in re.finditer(r"^.*warning (X\d+):.*$", diagnostics, re.MULTILINE):
@@ -1289,25 +1411,33 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
         if (request["source"] == "PostProcessing/ColorGrading/colorgrading.hlsl"
                 and dict(request["defines"]).get("TONEMAP_FUNC") in COLOR_GRADING_POW_WARNINGS):
             known = "X3571"
-        accepted = _UNOPTIMIZED_ACCEPTED_WARNINGS if native else {"X1519", known}
+        accepted = _UNOPTIMIZED_ACCEPTED_WARNINGS if unoptimized else {"X1519", known}
         if result.returncode or warnings - accepted:
             return f"Supplementary shader failed release validation: {relative}\n{diagnostics}"
         if known in warnings:
             print(f"{relative}: known FXC warning {known}")
         return None
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        failures = [failure for failure in pool.map(compile_one, requests.items()) if failure]
+
+    failures, groups = compile_distinct(commands, destinations, compile_one, jobs)
     if failures:
         raise ValueError("\n".join(failures))
     if extra_timings:
+        # The runtime shares identical engine compiles but runs every standalone one, so only the former cost zero.
+        timings = {}
+        for group in groups:
+            engine = [index for index in group if items[index][1]["kind"] == "engine"]
+            for index in group:
+                timings[timing_key(*items[index])] = 0 if index in engine[1:] else elapsed_ms[group[0]]
         extra_timings.write_text(json.dumps(timings, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"{runtime}: compiled {len(requests)} supplementary cache shaders")
+    print(f"{runtime}: compiled {len(requests)} supplementary cache shaders ({len(groups)} distinct)")
 
 
 # /Od surfaces optimizer-dependent diagnostics the /O3 release gate never sees: X4000 reports a value
 # the optimizer proved initialized. The /O3 leg stays --max-warnings 0, so these are accepted only
 # here and the cache build remains the stricter of the two.
 _UNOPTIMIZED_ACCEPTED_WARNINGS = {"X1519", "X4000"}
+# Blobs recompiled to prove the earlier passes built the skipped stages with the runtime's /Od flags.
+UNOPTIMIZED_VERIFY_SAMPLE = 16
 
 
 def standalone_blob(relative_path: str, request: dict) -> bool:
@@ -1322,12 +1452,10 @@ def standalone_blob(relative_path: str, request: dict) -> bool:
 
 
 def unoptimized_permutation_requests(cache_dir: Path, config: Path, runtime: str) -> list:
-    """The /Od recompile targets already present in the cache, from both compile sources.
+    """The /Od permutations already present in the cache, plus the NativeLLF twin of each Lighting one.
 
-    hlslkit applies one /O level per run, so the release-parity pass leaves /O3 bytes in the
-    permutations the runtime builds with D3DCOMPILE_SKIP_OPTIMIZATION. Reading them back off the
-    cache rather than off CompileConfig.yaml also covers the supplementary engine permutations that
-    --compile-extra writes, which that config never lists.
+    Reading them back off the cache rather than off CompileConfig.yaml also covers the supplementary
+    engine permutations that --compile-extra writes, which that config never lists.
     """
     from hlslkit.compile_shaders import parse_shader_configs
 
@@ -1341,7 +1469,7 @@ def unoptimized_permutation_requests(cache_dir: Path, config: Path, runtime: str
         if not standalone_blob(relative, request):
             # A captured engine request names the stage class; a config entry names the define.
             candidates[relative] = (_STAGE_BY_CLASS[request["stage"]], permutation_identity(
-                request["source"], [f"{name}={value or ''}" for name, value in request["defines"]]))
+                request["source"], request_defines(request)))
 
     tasks = []
     for relative, (stage, identity) in sorted(candidates.items()):
@@ -1353,6 +1481,16 @@ def unoptimized_permutation_requests(cache_dir: Path, config: Path, runtime: str
                 native_identity = permutation_identity(identity["source"], sorted(defines.values()))
                 tasks.append((stage, native_identity, cache_dir / native_llf_cache_path(relative)))
     return tasks
+
+
+def request_defines(request: dict) -> list:
+    """A supplementary request's defines as NAME=VALUE strings."""
+    return [f"{name}={value or ''}" for name, value in request["defines"]]
+
+
+def unoptimized_include_dirs(shaders: Path) -> list:
+    """Include directories of the /Od compiles: the shader root and each of its top-level directories."""
+    return [str(shaders)] + [str(path) for path in sorted(shaders.iterdir()) if path.is_dir()]
 
 
 def _fxc_command(fxc: str, stage: str, identity: dict, destination: Path, include_dirs: list) -> list:
@@ -1374,23 +1512,26 @@ def _fxc_command(fxc: str, stage: str, identity: dict, destination: Path, includ
 
 def compile_unoptimized_permutations(cache: Path, shaders: Path, runtime: str, fxc: str, jobs: int,
         config: Path = None) -> None:
-    """Recompile the permutations the runtime builds with fxc /Od.
+    """Add the NativeLLF permutations and check the other /Od blobs against the runtime's compile.
 
-    hlslkit applies one /O level to a whole run, so the release-parity pass above produces /O3
-    blobs for Effect and Lighting pixel shaders while the runtime compiles those with
-    D3DCOMPILE_SKIP_OPTIMIZATION. Without this pass the shipped cache would never be reused for
-    them and every user would recompile ~1150 permutations per runtime on first boot."""
+    hlslkit-compile --skip-optimization and compile_extra_shaders already build the skipped stages with
+    /Od. If either stopped, the runtime would reject or misuse those blobs, so a sample is recompiled
+    and has to match byte for byte."""
     config = config or cache / "CompileConfig.yaml"
     if not config.is_file():
         raise ValueError("Compiled cache is missing CompileConfig.yaml")
-    include_dirs = [str(shaders)] + [str(path) for path in sorted(shaders.iterdir()) if path.is_dir()]
+    include_dirs = unoptimized_include_dirs(shaders)
     tasks = unoptimized_permutation_requests(cache, config, runtime)
+    missing = [task for task in tasks if NATIVE_LLF_CACHE_SUFFIX in task[2].stem]
+    present = [task for task in tasks if NATIVE_LLF_CACHE_SUFFIX not in task[2].stem]
+    sample = random.Random(0).sample(present, min(UNOPTIMIZED_VERIFY_SAMPLE, len(present)))
 
-    def recompile(task):
-        stage, identity, destination = task
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        command = _fxc_command(fxc, stage, identity, destination, include_dirs)
-        result = subprocess.run(command + [str(shaders / identity["source"])], capture_output=True, text=True)
+    def build_command(task, destination):
+        stage, identity, _ = task
+        return _fxc_command(fxc, stage, identity, destination, include_dirs) + [str(shaders / identity["source"])]
+
+    def compile_command(command, destination):
+        result = subprocess.run(command, capture_output=True, text=True)
         diagnostics = result.stdout + result.stderr
         warnings = re.findall(r"^.*warning (X\d+):.*$", diagnostics, re.MULTILINE)
         if result.returncode or any(code not in _UNOPTIMIZED_ACCEPTED_WARNINGS for code in warnings):
@@ -1398,12 +1539,26 @@ def compile_unoptimized_permutations(cache: Path, shaders: Path, runtime: str, f
                     + "\n" + diagnostics)
         return None
 
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        failures = [failure for failure in pool.map(recompile, tasks) if failure]
+    destinations = [task[2] for task in missing]
+    commands = [build_command(task, task[2]) for task in missing]
+    failures, groups = compile_distinct(
+        commands, destinations, lambda index: compile_command(commands[index], destinations[index]), jobs)
+
+    with tempfile.TemporaryDirectory() as directory:
+        def verify(item):
+            index, task = item
+            fresh = Path(directory) / f"{index}{task[2].suffix}"
+            failure = compile_command(build_command(task, fresh), task[2])
+            if not failure and fresh.read_bytes() != task[2].read_bytes():
+                failure = f"Cached shader does not match the runtime's /Od compile: {task[2]}"
+            return failure
+
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            failures += [failure for failure in pool.map(verify, enumerate(sample)) if failure]
     if failures:
         raise ValueError("\n".join(failures))
-    # Pixel shaders only: the skip set is defined over (feature, Pixel) and nothing else.
-    print(f"{runtime}: compiled {len(tasks)} pixel-shader permutations with /Od (including NativeLLF where available)")
+    print(f"{runtime}: compiled {len(missing)} NativeLLF permutations with /Od ({len(groups)} distinct); "
+          f"verified {len(sample)} of {len(present)} other /Od permutations")
 
 
 def global_digest_table(runtime: str) -> dict:
@@ -1550,7 +1705,7 @@ def main() -> int:
     mode.add_argument("--stage-only", action="store_true", help="stage the profile's shaders under OUT/staged-shaders and exit")
     mode.add_argument("--finalize-existing", help="finalize an already-compiled cache dir (from CI shader validation) instead of compiling")
     mode.add_argument("--recompile-unoptimized", metavar="CACHE",
-        help="recompile only the /Od permutations this cache already holds (see SKIPPED_OPTIMIZATION_STAGES), then exit")
+        help="add the NativeLLF /Od permutations to this cache and verify a sample of its other /Od blobs, then exit")
     mode.add_argument("--record-compile", help="record inputs immediately after compiling this cache dir for later finalization")
     ap.add_argument("--shader-dir", help="merged shader tree used for --record-compile/--finalize-existing (e.g. build/ALL/aio/Shaders)")
     ap.add_argument("--runtime", choices=["SE", "VR", "both"], default="both")
@@ -1669,6 +1824,7 @@ def main() -> int:
                 *skip_optimization_arguments(),
                 "--suppress-warnings", "X1519",
                 "--max-warnings", "0",
+                "--dedupe",
                 "--jobs", str(args.jobs),
             ]
             if args.fxc:

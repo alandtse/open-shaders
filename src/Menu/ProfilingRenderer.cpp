@@ -33,6 +33,7 @@ static constexpr uint32_t kDisplayedRollingFrameCount = 60;
 static constexpr float kMaxDisplayTimingSampleMs = 1000.0f;
 static constexpr float kGraphHeadroomScale = 1.2f;
 static constexpr float kMainGraphHeight = 180.0f;
+static constexpr float kOverlayGraphLegendRows = 8.0f;  // Performance Overlay pass graph height, in legend rows
 static constexpr auto kFeatureTimersPopup = "##FeatureProfilingPopover";
 static constexpr float kFeatureGraphHeight = 100.0f;
 static constexpr float kMainGraphMinFrameTimeSec = 0.0001f;
@@ -217,7 +218,7 @@ int ProfilingRenderer::ComputeFeatureGraphLegendWidth(const FeatureTimingData& d
 		return 0;
 
 	const float uiScale = Util::GetUIScale();
-	constexpr float legendTextScale = 0.74f;
+	constexpr float legendTextScale = ImGuiUtils::ProfilerGraph::kLegendTextScale;
 	const float markerAndConnectorWidth = (3.0f + 5.0f + 18.0f + 8.0f + 5.0f) * uiScale;
 	const float textColumnWidth = std::max(
 		48.0f * uiScale,
@@ -987,7 +988,10 @@ void ProfilingRenderer::RenderOverlayGraph()
 		ImGui::TextDisabled("%s", T("menu.profiling.all_groups_hidden", "Every render pass is hidden. Pick some in the Performance Overlay settings."));
 		return;
 	}
-	RenderTaskGraph(overlayGraph, overlayGraphGate, tasks, kMainGraphHeight * Util::GetUIScale(), true);
+	// The legend shows a fixed number of rows however large the overlay's text is
+	const float uiScale = Util::GetUIScale();
+	const float legendRowHeight = std::max(10.0f * uiScale, ImGui::GetTextLineHeight() * ImGuiUtils::ProfilerGraph::kLegendTextScale) + ImGuiUtils::ProfilerGraph::kLegendRowSpacing * uiScale;
+	RenderTaskGraph(overlayGraph, overlayGraphGate, tasks, legendRowHeight * kOverlayGraphLegendRows, true);
 }
 
 std::vector<std::string> ProfilingRenderer::GetActiveGroups()

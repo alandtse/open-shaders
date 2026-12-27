@@ -17,14 +17,14 @@ namespace LightingBudget
 	}
 
 	constexpr uint32_t kEngineMask = Bits(0, 2) | Bits(9, 23);
-	constexpr uint32_t kUpstreamMask = Bits(3, 5);
+	constexpr uint32_t kUpstreamMask = Bits(3, 6);
 	/** Technique index (`0x3F & (descriptor >> 24)`). Bit 29 is technique bit 5 and is decoded unmasked, so it is never a feature flag. */
 	constexpr uint32_t kTechniqueMask = Bits(24, 29);
 	constexpr uint32_t kForkMask = Bits(30, 31);
-	/** Detail Maps' compiled variant; the one bit between the upstream flags and the still-free range. */
+	/** Detail Maps' compiled variant, between the still-free bit and the engine flags. */
 	constexpr uint32_t kDetailMapsMask = static_cast<uint32_t>(Flags::DetailMaps);
 	/** Bits still available to a feature that needs a distinct compiled variant. */
-	constexpr uint32_t kFreeMask = Bits(7, 8);
+	constexpr uint32_t kFreeMask = Bits(7, 7);
 
 	static_assert((kEngineMask & kUpstreamMask) == 0);
 	static_assert((kEngineMask & kTechniqueMask) == 0);
@@ -49,16 +49,15 @@ namespace LightingBudget
 	}
 
 	static_assert(Mask(Flags::DetailMaps) == kDetailMapsMask);
-	static_assert((Mask(Flags::TruePbr) | Mask(Flags::Deferred) | Mask(Flags::LandscapeSeams)) == kUpstreamMask);
+	static_assert((Mask(Flags::TruePbr) | Mask(Flags::Deferred) | Mask(Flags::LandscapeSeams) | Mask(Flags::PbrMato)) == kUpstreamMask);
 	static_assert((Mask(Flags::FurShells) | Mask(Flags::FurShellsDepth)) == kForkMask);
 	static_assert((Mask(Flags::VC) | Mask(Flags::Skinned) | Mask(Flags::ModelSpaceNormals)) == Bits(0, 2));
 	static_assert((Mask(Flags::Specular) | Mask(Flags::AdditionalAlphaMask)) <= Bits(9, 23));
 	static_assert(static_cast<uint32_t>(SIE::ShaderCache::LightingShaderTechniques::MTLandLODBlend) < 32u, "technique bit 5 must stay clear");
 
-	/** Pixel-shader constant buffer slots of the Lighting shader and the feature that owns each. */
+	/** Pixel-shader constant buffer slots of the Lighting shader; none is free on both flat and VR. */
 	namespace PS
 	{
-		constexpr uint32_t kFree = 9;
 		constexpr uint32_t kFreeVROnly = 11;
 	}
 

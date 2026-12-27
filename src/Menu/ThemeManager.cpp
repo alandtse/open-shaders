@@ -577,7 +577,7 @@ bool ThemeManager::ReloadFont(const Menu& menu, float& cachedFontSize)
 
 			auto fontPaths = GetCJKFontPathCandidates(availableLocale);
 			if (fontPaths.empty()) {
-				logger::warn("[I18n] No supplemental CJK font path candidates for locale display '{}': {}", availableLocale, displayName);
+				logger::debug("[I18n] No supplemental CJK font path candidates for locale display '{}': {}", availableLocale, displayName);
 				continue;
 			}
 
@@ -803,29 +803,30 @@ size_t ThemeManager::DiscoverThemes()
 
 	// Primary themes directory (always check this first)
 	auto themesDir = GetThemesDirectory();
-	logger::info("Checking base themes directory: {}", themesDir.string());
-	if (std::filesystem::exists(themesDir)) {
+	logger::debug("Checking base themes directory: {}", Util::PathHelpers::ToUtf8(themesDir));
+	std::error_code existsError;
+	if (std::filesystem::exists(themesDir, existsError)) {
 		searchPaths.push_back(themesDir);
-		logger::info("Base themes directory exists, added to search paths");
+		logger::debug("Base themes directory exists, added to search paths");
 	} else {
-		logger::warn("Base themes directory does not exist: {}", themesDir.string());
+		logger::warn("Base themes directory does not exist: {}", Util::PathHelpers::ToUtf8(themesDir));
 	}
 
 	// Check for MO2 Overwrite directory
 	auto dataPath = Util::PathHelpers::GetDataPath();
 	auto parentPath = dataPath.parent_path();  // Go up from Data to game root or MO2 instance
 
-	logger::info("Data path: {}", dataPath.string());
-	logger::info("Parent path: {}", parentPath.string());
+	logger::debug("Data path: {}", Util::PathHelpers::ToUtf8(dataPath));
+	logger::debug("Parent path: {}", Util::PathHelpers::ToUtf8(parentPath));
 
 	// MO2 Overwrite path: <MO2 instance>/overwrite/SKSE/Plugins/CommunityShaders/Themes
 	auto mo2OverwritePath = parentPath / "overwrite" / "SKSE" / "Plugins" / "CommunityShaders" / "Themes";
-	logger::info("Checking MO2 Overwrite path: {}", mo2OverwritePath.string());
-	if (std::filesystem::exists(mo2OverwritePath)) {
+	logger::debug("Checking MO2 Overwrite path: {}", Util::PathHelpers::ToUtf8(mo2OverwritePath));
+	if (std::filesystem::exists(mo2OverwritePath, existsError)) {
 		searchPaths.push_back(mo2OverwritePath);
-		logger::info("Found MO2 Overwrite themes directory");
+		logger::debug("Found MO2 Overwrite themes directory");
 	} else {
-		logger::info("MO2 Overwrite themes directory does not exist");
+		logger::debug("MO2 Overwrite themes directory does not exist");
 	}
 
 	if (searchPaths.empty()) {
@@ -834,11 +835,11 @@ size_t ThemeManager::DiscoverThemes()
 		return 0;
 	}
 
-	logger::info("Discovering themes in {} directories", searchPaths.size());
+	logger::debug("Discovering themes in {} directories", searchPaths.size());
 
 	// Search all paths for theme files
 	for (const auto& searchPath : searchPaths) {
-		logger::info("Searching for themes in: {}", searchPath.string());
+		logger::debug("Searching for themes in: {}", Util::PathHelpers::ToUtf8(searchPath));
 
 		try {
 			for (const auto& entry : std::filesystem::directory_iterator(searchPath)) {
@@ -854,11 +855,11 @@ size_t ThemeManager::DiscoverThemes()
 				auto themeInfo = LoadThemeFile(entry.path());
 				if (themeInfo && themeInfo->isValid) {
 					themes.push_back(std::move(*themeInfo));
-					logger::info("Discovered theme: {} ({})", themes.back().name, themes.back().displayName);
+					logger::debug("Discovered theme: {} ({})", themes.back().name, themes.back().displayName);
 				}
 			}
-		} catch (const std::filesystem::filesystem_error& e) {
-			logger::warn("Error discovering themes in {}: {}", searchPath.string(), e.what());
+		} catch (const std::exception& e) {
+			logger::warn("Error discovering themes in {}: {}", Util::PathHelpers::ToUtf8(searchPath), e.what());
 		}
 	}
 
@@ -912,7 +913,7 @@ bool ThemeManager::LoadTheme(const std::string& themeName, json& themeSettings)
 	try {
 		if (it->themeData.contains("Theme") && it->themeData["Theme"].is_object()) {
 			themeSettings = it->themeData["Theme"];
-			logger::info("Loaded theme: {} ({})", it->name, it->displayName);
+			logger::debug("Loaded theme: {} ({})", it->name, it->displayName);
 			return true;
 		} else {
 			logger::warn("Theme file missing 'Theme' object: {}", themeName);
@@ -936,16 +937,18 @@ bool ThemeManager::SaveTheme(const std::string& themeName, const json& themeSett
 		return false;
 	}
 
+	std::string safeFileName = Util::FileHelpers::SanitizeFileName(themeName);
+	const auto* saved = GetThemeInfo(safeFileName);
+
 	// Create the full theme JSON structure
 	json fullTheme = {
 		{ "DisplayName", displayName.empty() ? themeName : displayName },
 		{ "Description", description.empty() ? "Custom user theme" : description },
-		{ "Version", "1.0.0" },
-		{ "Author", "User" },
+		{ "Version", saved && !saved->version.empty() ? saved->version : "1.0.0" },
+		{ "Author", saved && !saved->author.empty() ? saved->author : "User" },
 		{ "Theme", themeSettings }
 	};
 
-	std::string safeFileName = Util::FileHelpers::SanitizeFileName(themeName);
 	auto themesDir = GetThemesDirectory();
 	auto filePath = themesDir / Util::PathHelpers::FromUtf8(safeFileName + ".json");
 
@@ -1009,7 +1012,7 @@ void ThemeManager::CreateDefaultThemeFiles()
 
 	try {
 		std::filesystem::create_directories(themesDir);
-		logger::info("Ensured themes directory exists: {}", themesDir.string());
+		logger::debug("Ensured themes directory exists: {}", themesDir.string());
 	} catch (const std::filesystem::filesystem_error& e) {
 		logger::warn("Failed to create themes directory: {}", e.what());
 		return;
@@ -1029,7 +1032,7 @@ void ThemeManager::CreateDefaultThemeFiles()
 	}
 
 	if (hasThemes) {
-		logger::info("Theme files already exist, skipping default creation");
+		logger::debug("Theme files already exist, skipping default creation");
 		return;
 	}
 

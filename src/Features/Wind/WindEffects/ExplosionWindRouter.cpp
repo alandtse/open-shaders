@@ -184,7 +184,7 @@ void ExplosionWindRouter::DataLoaded()
 	eventSourceHolder->AddEventSink<RE::TESMagicEffectApplyEvent>(this);
 	eventSourceHolder->AddEventSink<RE::TESSpellCastEvent>(this);
 	registered = true;
-	logger::info("Registered explosive magic wind: {} projectile, {} magic-effect, and {} hit-source profiles",
+	logger::debug("Registered explosive magic wind: {} projectile, {} magic-effect, and {} hit-source profiles",
 		projectileProfiles.size(), magicEffectProfiles.size(), sourceProfiles.size());
 }
 

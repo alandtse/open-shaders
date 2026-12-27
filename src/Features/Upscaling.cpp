@@ -1501,7 +1501,7 @@ bool Upscaling::MenuOpenCloseEventHandler::Register()
 		return false;
 	}
 	ui->GetEventSource<RE::MenuOpenCloseEvent>()->AddEventSink(&singleton);
-	logger::info("[Upscaling] Registered MenuOpenCloseEventHandler for DLSS reset-on-load");
+	logger::debug("[Upscaling] Registered MenuOpenCloseEventHandler for DLSS reset-on-load");
 	return true;
 }
 
@@ -1651,10 +1651,10 @@ void Upscaling::PostPostLoad()
 	// SSR raymarch GPU zone — see the SSRPreRender_Hook / SSRPostRender_Hook definitions above.
 	stl::write_vfunc<0x0A, SSRPreRender_Hook>(RE::VTABLE_BSImagespaceShaderReflectionsRayTracing[0]);
 	stl::write_vfunc<0x0B, SSRPostRender_Hook>(RE::VTABLE_BSImagespaceShaderReflectionsRayTracing[0]);
-	logger::info("[Upscaling] Installed SSR ReflectionsRayTracing Tracy zone (PreRender/PostRender 0x0A/0x0B, TRACY_ENABLE)");
+	logger::debug("[Upscaling] Installed SSR ReflectionsRayTracing Tracy zone (PreRender/PostRender 0x0A/0x0B, TRACY_ENABLE)");
 #endif
 
-	logger::info("[Upscaling] Installed hooks");
+	logger::debug("[Upscaling] Installed hooks");
 }
 
 float Upscaling::GetQualityModeRatio(uint qualityMode)
@@ -2109,7 +2109,7 @@ void Upscaling::CreateVRIntermediateTextures(uint32_t inWidth, uint32_t inHeight
 		vrIntermediateTransparencyMask[i] = CreateTextureFromSource(transparencySrc, inWidth, inHeight, false, true, true, ("Upscale_Transparency_" + suffix).c_str());
 	}
 
-	logger::info("[Upscaling] Created VR intermediate textures: per-eye in {}x{}, out {}x{}",
+	logger::debug("[Upscaling] Created VR intermediate textures: per-eye in {}x{}, out {}x{}",
 		inWidth, inHeight, outWidth, outHeight);
 }
 

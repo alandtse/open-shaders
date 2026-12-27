@@ -10,6 +10,10 @@ namespace SnowTransport
 {
 	inline constexpr uint32_t kGridWidth = 256u;
 	inline constexpr uint32_t kGridCells = kGridWidth * kGridWidth;
+	// How close snow must be before any of it can move: maxRange in SnowRedistribution.hlsl plus the spacing of the terrain vertices.
+	inline constexpr float kReach = 1750.0f;
+	// Roof snow also lies on cliffs and towers above the player.
+	inline constexpr float kRoofRise = 8192.0f;
 	// Mirrors STChannels in SnowActivity.hlsli.
 	inline constexpr uint32_t kChannelCount = 2u;
 	inline constexpr uint32_t kCounterWords = kChannelCount * kGridCells;
@@ -34,6 +38,8 @@ namespace SnowTransport
 
 	/** Both optional packages provide shader includes for transport. */
 	[[nodiscard]] bool available();
+	/** Whether drift, snowbanks or roof snow can form near the player, which needs wind and captures before any particle exists. */
+	[[nodiscard]] bool needed();
 	void bind(ID3D11DeviceContext*);
 	void bindWind(ID3D11DeviceContext*);
 	void snowEventView(ID3D11Buffer*, uint32_t);
@@ -54,7 +60,8 @@ namespace SnowTransport
 	void configure(const Options& options);
 	void tick(float dt);
 	void renderer(bool ready);
-	void begin(uint32_t world, float x, float y, int bx, int by, ID3D11ShaderResourceView* blanket,
+	/** Publish this frame's snow surface; snowNear tells whether snow may lie on the ground within kReach of the player. */
+	void begin(uint32_t world, bool snowNear, float x, float y, int bx, int by, ID3D11ShaderResourceView* blanket,
 		ID3D11ShaderResourceView* fine, ID3D11ShaderResourceView* land, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b,
 		ID3D11ShaderResourceView* topology, ID3D11SamplerState* sampler);
 }
