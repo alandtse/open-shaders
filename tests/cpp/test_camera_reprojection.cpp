@@ -78,6 +78,24 @@ TEST_CASE("The engine camera table and the constant buffer give the same camera 
 	REQUIRE(table.previousOrigin == constantBuffer.previousOrigin);
 }
 
+TEST_CASE("The camera frame comes from the table outside VR and the cache otherwise", "[upscaling][camera]")
+{
+	UpscalingCamera::CameraFrame table{ .origin = float3(1.0f, 2.0f, 3.0f) };
+	const UpscalingCamera::CameraFrame cache{ .origin = float3(4.0f, 5.0f, 6.0f) };
+	bool lookedUp = false;
+	const auto select = [&](bool a_isVR, UpscalingCamera::CameraFrame* a_entry) {
+		lookedUp = false;
+		return UpscalingCamera::SelectCameraFrame(
+			a_isVR, [&] { lookedUp = true; return a_entry; }, [](const auto& a_found) { return a_found; }, [&] { return cache; })
+		    .origin;
+	};
+	REQUIRE(select(false, &table) == table.origin);
+	REQUIRE(select(false, nullptr) == cache.origin);
+	REQUIRE(lookedUp);
+	REQUIRE(select(true, &table) == cache.origin);
+	REQUIRE_FALSE(lookedUp);
+}
+
 TEST_CASE("DLSS and frame generation share repeatable camera transforms", "[upscaling][camera]")
 {
 	const float4x4 projection(DirectX::XMMatrixPerspectiveFovLH(1.2f, 16.0f / 9.0f, 15.0f, 370000.0f));

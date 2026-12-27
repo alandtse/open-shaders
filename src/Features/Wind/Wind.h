@@ -260,9 +260,14 @@ struct Wind : Feature
 	void AdvanceGrassStormTime(float a_step);
 	/** @brief Grass storm wave time now (x) and last frame (y) for a bucket, wrapped for the shader; both 0 until a wave applies. */
 	[[nodiscard]] float2 GetGrassStormTimers(float a_timeBase, float a_prevTimeBase, float a_wavePeriod) const;
+	/** @brief Shared phase before multiplying by an individual mesh's wave period. */
+	[[nodiscard]] float GrassStormPhase(float time) const { return float(time + grassState.vanillaStormTime); }
 	/** @brief The published storm shift and camera gust, for the precipitation hooks. */
 	[[nodiscard]] PrecipitationWind GetPrecipitationWind() const noexcept;
-	void UpdateTreeWindSpring();
+	/** @brief True for tree meshes handled by the trunk and canopy bend pass. */
+	[[nodiscard]] static bool IsTreeBendGeometry(const RE::BSGeometry* geometry);
+	/** @brief Advance once and bind the current field to the requested shader stage. */
+	void UpdateTreeWindSpring(bool a_compute = false);
 	void RecreateGrassWindSpringTextures(uint32_t a_qualityIndex, uint32_t a_textureSize);
 	[[nodiscard]] ID3D11ShaderResourceView* GetGrassWindSpringDebugSRV() const;
 

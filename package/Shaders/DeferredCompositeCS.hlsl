@@ -31,8 +31,15 @@ Texture2D<float> DepthTexture : register(t4);
 Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t4);
 #endif
 
-#if defined(DYNAMIC_CUBEMAPS)
+#if defined(DYNAMIC_CUBEMAPS) || defined(RAYTRACED_ILLUMINATION)
 Texture2D<float3> ReflectanceTexture : register(t5);
+#endif
+
+#if defined(RAYTRACED_ILLUMINATION)
+#	include "Common/ResolveIllumination.hlsli"
+#endif
+
+#if defined(DYNAMIC_CUBEMAPS)
 TextureCube<float3> EnvTexture : register(t6);
 TextureCube<float3> EnvReflectionsTexture : register(t7);
 
@@ -52,6 +59,21 @@ Texture2D<float4> SsgiAoTexture : register(t10);
 Texture2D<float4> SsgiYTexture : register(t11);
 Texture2D<float4> SsgiCoCgTexture : register(t12);
 Texture2D<float4> SsgiSpecularTexture : register(t13);
+
+/** @brief Diffuse bounce luma (irradiance / PI) for a normal. */
+float GetSSGIDiffuseY(float4 ilYSh, float3 normalWS)
+{
+	return max(0, SphericalHarmonics::FuncProductIntegral(ilYSh, SphericalHarmonics::EvaluateCosineLobe(normalWS)) / Math::PI);
+}
+
+/** @brief Bounce color from decoded luma; CoCg is stored at the scale of the diffuse luma. */
+float3 GetSSGIColor(uint2 pixCoord, float4 ilYSh, float3 normalWS, float ilY)
+{
+	// Every hit decodes to at least its band 0 share, which bounds the ratio when the normal differs from the GI pass.
+	const float minDiffuseY = max(GetSSGIDiffuseY(ilYSh, 0), EPSILON_DIVISION);
+	const float2 coCg = SsgiCoCgTexture[pixCoord].xy * (ilY / max(GetSSGIDiffuseY(ilYSh, normalWS), minDiffuseY));
+	return max(0, Color::YCoCgToRGB(float3(ilY, coCg)));
+}
 #	endif
 
 void SampleSSGI(uint2 pixCoord, float3 normalWS, out float ao, out float3 il)
@@ -61,11 +83,8 @@ void SampleSSGI(uint2 pixCoord, float3 normalWS, out float ao, out float3 il)
 	il = 0;
 #	else
 	float4 ssgiIlYSh = SsgiYTexture[pixCoord];
-	// without ZH hallucination
-	// float ssgiIlY = SphericalHarmonics::FuncProductIntegral(ssgiIlYSh, SphericalHarmonics::EvaluateCosineLobe(normalWS));
-	float ssgiIlY = SphericalHarmonics::SHHallucinateZH3Irradiance(ssgiIlYSh, normalWS);
-	float2 ssgiIlCoCg = SsgiCoCgTexture[pixCoord].xy;
-	il = max(0, Color::YCoCgToRGB(float3(ssgiIlY, ssgiIlCoCg)));
+	// Linear decode: the GI pass cancels the cosine lobe per hit, which ZH3's nonlinear term would offset.
+	il = GetSSGIColor(pixCoord, ssgiIlYSh, normalWS, GetSSGIDiffuseY(ssgiIlYSh, normalWS));
 #	endif
 }
 
@@ -84,12 +103,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #	else
 	float4 ssgiIlYSh = SsgiYTexture[pixCoord];
 	float ssgiIlY = SphericalHarmonics::FuncProductIntegral(ssgiIlYSh, lobe);
-	float2 ssgiIlCoCg = SsgiCoCgTexture[pixCoord].xy;
-
-	// pi to compensate for the /pi in specularLobe
-	// i don't think there really should be a 1/PI but without it the specular is too strong
-	// reflectance being ambient reflectance doesn't help either
-	il = max(0, Color::YCoCgToRGB(float3(ssgiIlY, ssgiIlCoCg / Math::PI)));
+	il = GetSSGIColor(pixCoord, ssgiIlYSh, normal, ssgiIlY);
 #	endif
 }
 #endif
@@ -130,6 +144,12 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		diffuseColor = Color::SceneGammaToLinear(diffuseColor);
 	float3 specularColor = PreExposure::Decode(SpecularTexture[dispatchID.xy]);
 	float3 albedo = AlbedoTexture[dispatchID.xy];
+#if defined(SSGI) || defined(RAYTRACED_ILLUMINATION) || defined(DEBUG)
+	const bool subsurfaceSkin = MasksTexture[dispatchID.xy].x > 0.0;
+	const float masks2AO = 1.0 - Masks2Texture[dispatchID.xy].x;
+	if (subsurfaceSkin)
+		albedo *= masks2AO;
+#endif
 
 	float depth = DepthTexture[dispatchID.xy];
 	float4 positionWS = float4(2 * float2(uv.x, -uv.y + 1) - 1, depth, 1);
@@ -160,9 +180,8 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	float3 ssgiIl;
 	SampleSSGI(dispatchID.xy, normalWS, ssgiAo, ssgiIl);
 
-	// Masks2.x stores 1 - vertexAO (Lighting.hlsl only); cleared to 0 for
-	// pixels with no vertex AO contribution, so vertexAO defaults to 1.
-	float vertexAO = 1.0 - Masks2Texture[dispatchID.xy].x;
+	// Masks2 is cleared to 0 for pixels with no vertex AO contribution, so vertexAO defaults to 1.
+	float vertexAO = subsurfaceSkin ? 1.0 : masks2AO;
 	ssgiAo = saturate(ssgiAo / max(vertexAO, EPSILON_DIVISION));
 
 	float3 linAlbedo = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
@@ -209,6 +228,30 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #endif
 
 	float3 color = linDiffuseColor + specularColor;
+
+#if defined(RAYTRACED_ILLUMINATION)
+	if (depth != FrameBuffer::FarPlaneDepth() && all(isfinite(positionWS.xyz))) {
+		const RaytracedIllumination::Lighting light = RaytracedIllumination::Resolve(dispatchID.xy, positionWS.xyz, normalWS, glossiness);
+		const float3 receiver = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
+		// Masks.z carries raster ambient luminance. Never occlude the direct or specular terms.
+		if (light.occlusion > 0) {
+			const float3 ambient = Color::Ambient(max(0, SharedData::GetAmbient(normalWS))) * albedo;
+			const float luminance = Color::RGBToYCoCg(ambient).x;
+			const float3 contribution = min(max(0, diffuseColor), ambient * saturate(MasksTexture[dispatchID.xy].z / max(luminance, EPSILON_DIVISION)));
+			const float vertexAO = subsurfaceSkin ? 1 : masks2AO;
+			const float visibility = saturate((1 - light.occlusion) / max(vertexAO, EPSILON_DIVISION));
+			color -= Color::IrradianceToLinear(contribution) * (1 - MultiBounceAO(saturate(receiver), visibility));
+		}
+		color += light.diffuse * receiver;
+
+		const float3 reflectance = ReflectanceTexture[dispatchID.xy];
+		if (any(reflectance > 0)) {
+			const float3 reflected = reflect(normalize(positionWS.xyz), normalWS);
+			const float3 fallback = Color::IrradianceToLinear(Color::Ambient(max(0, SharedData::GetAmbient(reflected))) * Color::ReflectionNormalisationScale);
+			color += reflectance * (light.specular.rgb + fallback * (1.0f - saturate(light.specular.a)));
+		}
+	}
+#endif
 
 #if defined(DYNAMIC_CUBEMAPS)
 

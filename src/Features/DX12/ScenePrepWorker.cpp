@@ -1,6 +1,8 @@
 #include "ScenePrepWorker.h"
 #include "AlphaBakeCapture.h"
+#include "DX12Control.h"
 #include "DX12TaskScheduler.h"
+#include "IlluminationMaterialCapture.h"
 #include "NativeGeometryPolicy.h"
 #include "SystemMemoryBudget.h"
 
@@ -36,7 +38,6 @@
 #include <cmath>
 #include <condition_variable>
 #include <format>
-#include <limits>
 #include <map>
 #include <new>
 #include <ranges>
@@ -52,7 +53,6 @@ namespace DX12
 		constexpr size_t kMaxNifSources = 4096;
 		constexpr size_t kMaxMissingShapes = 4096;
 		constexpr size_t kMaxRejectionReasons = 12;
-		constexpr uint32_t kInteriorReuseLifetimeMs = 2000;
 		constexpr uint32_t kMaxSceneGraphDepth = 32;
 		constexpr uint32_t kTerrainOrdinalBase = 0x10000u;
 
@@ -96,21 +96,6 @@ namespace DX12
 				++request.nifSources;
 		}
 
-		bool IsSupportedRigidGeometryType(RE::BSGeometry::Type a_type) noexcept
-		{
-			switch (a_type) {
-			case RE::BSGeometry::Type::kTriShape:
-			case RE::BSGeometry::Type::kMeshLODTriShape:
-			case RE::BSGeometry::Type::kLODMultiIndexTriShape:
-			case RE::BSGeometry::Type::kMultiIndexTriShape:
-			case RE::BSGeometry::Type::kSubIndexTriShape:
-			case RE::BSGeometry::Type::kSubIndexLandTriShape:
-				return true;
-			default:
-				return false;
-			}
-		}
-
 		struct ExtractedShapeDesc
 		{
 			const RE::BSGraphics::TriShape* rendererData = nullptr;
@@ -121,6 +106,7 @@ namespace DX12
 			uint32_t indexCount = 0;
 			uint32_t stride = 0;
 			std::optional<AlphaBakeMaterial> alpha;
+			std::shared_ptr<const IlluminationSource> illumination;
 			bool primaryReceiver = true, shadowCaster = true;
 		};
 
@@ -132,14 +118,14 @@ namespace DX12
 		};
 
 		GeometryInspectResult InspectGeometry(
-			RE::BSGeometry& a_geom, ExtractedShapeDesc& a_out, std::string_view& a_outReason)
+			RE::BSGeometry& a_geom, ExtractedShapeDesc& a_out, std::string_view& a_outReason, bool illumination, bool vegetation = false)
 		{
 			auto* tri = a_geom.AsTriShape();
 			if (a_geom.AsDynamicTriShape()) {
 				a_outReason = kRejectDynamicTriShape;
 				return GeometryInspectResult::Rejected;
 			}
-			if (!tri || !IsSupportedRigidGeometryType(a_geom.GetType().get())) {
+			if (!tri || !DX12Native::IsSupportedRigidGeometryType(a_geom.GetType().get())) {
 				a_outReason = kRejectUnsupportedGeometryType;
 				return GeometryInspectResult::Rejected;
 			}
@@ -148,25 +134,28 @@ namespace DX12
 				a_outReason = kRejectSkinnedGeometry;
 				return GeometryInspectResult::Rejected;
 			}
-			const auto participation = DX12Native::ClassifyGeometry(a_geom, true);
+			auto participation = DX12Native::ClassifyGeometry(a_geom, !vegetation);
+			if (illumination)
+				participation = DX12Native::ExtendIlluminationCoverage(a_geom, participation, UINT32_MAX);
 			if (!participation)
 				return GeometryInspectResult::SkippedNonShadow;
-			a_out.primaryReceiver = participation.receiver;
-			a_out.shadowCaster = participation.caster;
+			const bool supplemental = vegetation || participation.illuminationOnly;
+			a_out.primaryReceiver = !supplemental && participation.receiver;
+			a_out.shadowCaster = !supplemental && participation.caster;
 			const auto* property = runtime.shaderProperty.get();
-			if (runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting()) {
+			const bool terrain = supplemental && IlluminationTerrain::IsTerrain(property);
+			if (!supplemental && runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting()) {
 				if (!property->material ||
 					property->material->GetType() != RE::BSShaderMaterial::Type::kLighting) {
 					a_outReason = kRejectUnsupportedAlphaMaterial;
 					return GeometryInspectResult::Rejected;
 				}
-				a_out.alpha = CaptureAlphaBakeMaterial(*runtime.alphaProperty,
-					*static_cast<const RE::BSLightingShaderMaterialBase*>(property->material), runtime.vertexDesc);
+				a_out.alpha = CaptureAlphaBakeMaterial(*runtime.alphaProperty, *property, runtime.vertexDesc);
 				if (!a_out.alpha) {
 					a_outReason = kRejectUnsupportedAlphaMaterial;
 					return GeometryInspectResult::Rejected;
 				}
-			} else if (runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending()) {
+			} else if (!terrain && runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending() && !runtime.alphaProperty->GetAlphaTesting()) {
 				a_outReason = kRejectAlphaBlendedGeometry;
 				return GeometryInspectResult::Rejected;
 			}
@@ -204,6 +193,9 @@ namespace DX12
 			a_out.firstIndex = firstIndex;
 			a_out.indexCount = indexCount;
 			a_out.stride = stride;
+			if (illumination)
+				a_out.illumination = std::make_shared<const IlluminationSource>(CaptureIlluminationSource(property, desc,
+					supplemental ? runtime.alphaProperty.get() : nullptr, &a_geom));
 			return GeometryInspectResult::Accepted;
 		}
 
@@ -267,8 +259,15 @@ namespace DX12
 				a_visit(child.get(), path);
 		}
 
+		struct FoliageSource
+		{
+			RE::TESObjectREFR* owner = nullptr;
+			bool vegetation = false;
+		};
+
 		void CaptureAttachedSubtree(
-			RE::NiAVObject* a_obj, uint32_t a_ownerFormID, std::string_view a_nifPath, uint32_t& a_shapeOrdinal, uint32_t a_depth, ScenePrepRequest& a_request, CaptureCache& a_cache, const ReferencePlacement& a_source = {})
+			RE::NiAVObject* a_obj, uint32_t a_ownerFormID, std::string_view a_nifPath, uint32_t& a_shapeOrdinal, uint32_t a_depth, ScenePrepRequest& a_request, CaptureCache& a_cache, const ReferencePlacement& a_source = {},
+			FoliageSource foliage = {})
 		{
 			if (a_request.captureBudgetExceeded || !a_obj || a_obj->GetAppCulled())
 				return;
@@ -284,7 +283,7 @@ namespace DX12
 			}
 			if (auto* node = a_obj->AsNode()) {
 				ForEachDrawnChild(*node, a_depth, a_source.switchPath, [&](RE::NiAVObject* a_child, const SwitchPath& path) {
-					CaptureAttachedSubtree(a_child, a_ownerFormID, a_nifPath, a_shapeOrdinal, a_depth + 1, a_request, a_cache, a_source.WithSwitchPath(path));
+					CaptureAttachedSubtree(a_child, a_ownerFormID, a_nifPath, a_shapeOrdinal, a_depth + 1, a_request, a_cache, a_source.WithSwitchPath(path), foliage);
 				});
 				return;
 			}
@@ -295,10 +294,22 @@ namespace DX12
 			const uint32_t ordinal = a_shapeOrdinal++;
 			ExtractedShapeDesc extracted{};
 			std::string_view rejectReason;
-			const auto status = InspectGeometry(*geom, extracted, rejectReason);
+			const auto status = InspectGeometry(*geom, extracted, rejectReason, a_request.illumination, foliage.vegetation);
 			if (status == GeometryInspectResult::SkippedNonShadow)
 				return;
 			if (status == GeometryInspectResult::Rejected) {
+				// Defer GPU-only mesh reads to the render thread, where handles can be resolved again.
+				if (foliage.owner && rejectReason == kRejectMissingCpuMesh) {
+					const auto& runtime = geom->GetGeometryRuntimeData();
+					auto& handles = a_request.foliageReadbacks;
+					if ((foliage.vegetation || (runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting())) &&
+						runtime.rendererData && runtime.rendererData->vertexBuffer && runtime.rendererData->indexBuffer &&
+						handles.size() < DX12Native::kMaxFoliageReadbacks) {
+						const auto handle = foliage.owner->GetHandle();
+						if (handle && (handles.empty() || handles.back() != handle))
+							handles.push_back(handle);
+					}
+				}
 				RecordRejection(a_request.rejectionReasons, a_request.failedShapes, rejectReason);
 				AddMissingShape(a_request.missingShapes, a_nifPath);
 				return;
@@ -327,10 +338,15 @@ namespace DX12
 			const auto vertexBytes = uint64_t(extracted.vertexCount) * extracted.stride;
 			const auto* first = extracted.rawIndices + extracted.firstIndex;
 			std::shared_ptr<const CapturedMeshSlice> mesh;
-			if (const auto found = a_cache.meshes.find(key); found != a_cache.meshes.end())
-				mesh = found->second.lock();
-			if (mesh && a_cache.verifyBytes && (mesh->vertices.size() != vertexBytes || mesh->indices.size() != extracted.indexCount || std::memcmp(mesh->vertices.data(), extracted.rawVertices, size_t(vertexBytes)) != 0 || std::memcmp(mesh->indices.data(), first, size_t(extracted.indexCount) * sizeof(uint16_t)) != 0))
+			const auto found = a_cache.meshes.find(key);
+			if (found != a_cache.meshes.end())
+				mesh = found->second.mesh.lock();
+			// Engine buffers can be freed and reused between passes, never within one.
+			const bool verify = mesh && a_cache.verifyBytes && found->second.verifiedPass != a_cache.pass;
+			if (verify && (mesh->vertices.size() != vertexBytes || mesh->indices.size() != extracted.indexCount || std::memcmp(mesh->vertices.data(), extracted.rawVertices, size_t(vertexBytes)) != 0 || std::memcmp(mesh->indices.data(), first, size_t(extracted.indexCount) * sizeof(uint16_t)) != 0))
 				mesh.reset();
+			else if (verify)
+				found->second.verifiedPass = a_cache.pass;
 			if (!mesh) {
 				const auto bytes = vertexBytes + uint64_t(extracted.indexCount) * sizeof(uint16_t);
 				PreparationMemoryReservation meshReservation(bytes + sizeof(CapturedMeshSlice) + sizeof(CaptureCache::Key));
@@ -344,22 +360,23 @@ namespace DX12
 				owned->vertices.assign(extracted.rawVertices, extracted.rawVertices + size_t(vertexBytes));
 				owned->indices.assign(first, first + extracted.indexCount);
 				mesh = std::move(owned);
-				a_cache.meshes.insert_or_assign(key, mesh);
+				a_cache.meshes.insert_or_assign(key, CaptureCache::Entry{ mesh, a_cache.pass });
 			}
+			const CasterSource source{ reinterpret_cast<uintptr_t>(geom), reinterpret_cast<uintptr_t>(extracted.rawVertices),
+				reinterpret_cast<uintptr_t>(extracted.rawIndices), extracted.vertexCount, extracted.indexCount,
+				extracted.stride, extracted.firstIndex };
 			if (extracted.alpha) {
 				PreparationMemoryReservation reservation(sizeof(AlphaBakeInput) * 2u + extracted.alpha->path.size());
 				if (!reservation) {
 					a_request.captureBudgetExceeded = true;
 					return;
 				}
-				a_request.alphaShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows, std::move(*extracted.alpha), extracted.primaryReceiver, extracted.shadowCaster, a_source });
+				a_request.alphaShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows, std::move(*extracted.alpha), extracted.primaryReceiver, extracted.shadowCaster,
+					a_source, a_request.illumination ? source : CasterSource{}, std::move(extracted.illumination) });
 				return;
 			}
 			a_request.attachedShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows,
-				{ reinterpret_cast<uintptr_t>(geom), reinterpret_cast<uintptr_t>(extracted.rawVertices),
-					reinterpret_cast<uintptr_t>(extracted.rawIndices), extracted.vertexCount, extracted.indexCount,
-					extracted.stride, extracted.firstIndex },
-				extracted.primaryReceiver, extracted.shadowCaster, a_source });
+				source, extracted.primaryReceiver, extracted.shadowCaster, a_source, std::move(extracted.illumination) });
 		}
 
 		struct CachedDecodedMesh
@@ -376,6 +393,7 @@ namespace DX12
 			AffineTransform toModel{};
 			bool primaryReceiver = true, shadowCaster = true;
 			SwitchPath switchPath;
+			std::shared_ptr<const IlluminationCapture> illumination;
 		};
 
 		struct CachedModelExtraction
@@ -389,6 +407,7 @@ namespace DX12
 				AlphaBakeMaterial material;
 				bool primaryReceiver, shadowCaster;
 				SwitchPath switchPath;
+				std::shared_ptr<const IlluminationSource> illumination;
 			};
 			std::vector<AlphaModelShape> alphaShapes;
 			uint32_t missing = 0;
@@ -398,7 +417,7 @@ namespace DX12
 
 		void WalkDemandModelSubtree(
 			RE::NiAVObject* a_obj, const AffineTransform& a_parentTransform, uint32_t& a_shapeOrdinal,
-			uint32_t a_depth, CachedModelExtraction& a_out, const SwitchPath& a_path = {})
+			uint32_t a_depth, CachedModelExtraction& a_out, bool illumination, const SwitchPath& a_path = {})
 		{
 			if (!a_obj || a_obj->GetAppCulled())
 				return;
@@ -417,7 +436,7 @@ namespace DX12
 			const auto currentTransform = ComposeAffine(a_parentTransform, FromNiTransform(a_obj->local));
 			if (auto* node = a_obj->AsNode()) {
 				ForEachDrawnChild(*node, a_depth, a_path, [&](RE::NiAVObject* a_child, const SwitchPath& path) {
-					WalkDemandModelSubtree(a_child, currentTransform, a_shapeOrdinal, a_depth + 1, a_out, path);
+					WalkDemandModelSubtree(a_child, currentTransform, a_shapeOrdinal, a_depth + 1, a_out, illumination, path);
 				});
 				return;
 			}
@@ -428,7 +447,7 @@ namespace DX12
 			const uint32_t ordinal = a_shapeOrdinal++;
 			ExtractedShapeDesc extracted{};
 			std::string_view rejectReason;
-			const auto status = InspectGeometry(*geom, extracted, rejectReason);
+			const auto status = InspectGeometry(*geom, extracted, rejectReason, illumination);
 			if (status == GeometryInspectResult::SkippedNonShadow)
 				return;
 			if (status == GeometryInspectResult::Rejected) {
@@ -457,10 +476,11 @@ namespace DX12
 				const auto* first = extracted.rawIndices + extracted.firstIndex;
 				owned->indices.assign(first, first + extracted.indexCount);
 				a_out.bytes += bytes;
-				a_out.alphaShapes.push_back({ ordinal, std::move(owned), currentTransform, std::move(*extracted.alpha), extracted.primaryReceiver, extracted.shadowCaster, a_path });
+				a_out.alphaShapes.push_back({ ordinal, std::move(owned), currentTransform, std::move(*extracted.alpha), extracted.primaryReceiver, extracted.shadowCaster, a_path, std::move(extracted.illumination) });
 				return;
 			}
 			PreparationMemoryReservation reservation(uint64_t(extracted.vertexCount) * sizeof(float3) +
+				(extracted.illumination ? extracted.illumination->DecodedBytes(extracted.vertexCount) : 0) +
 													 uint64_t(extracted.indexCount) * sizeof(uint32_t) + sizeof(CachedDecodedMesh) + sizeof(ExtractedModelShape));
 			if (!reservation)
 				throw PreparationMemoryDeferred{};
@@ -475,8 +495,10 @@ namespace DX12
 			}
 			mesh->bytes = uint64_t(mesh->positions.size()) * sizeof(float3) +
 			              uint64_t(mesh->indices.size()) * sizeof(uint32_t);
-			a_out.bytes += 128ull + mesh->bytes;
-			a_out.shapes.push_back({ ordinal, std::move(mesh), currentTransform, extracted.primaryReceiver, extracted.shadowCaster, a_path });
+			auto capture = extracted.illumination ? extracted.illumination->Decode(
+				{ extracted.rawVertices, size_t(extracted.vertexCount) * extracted.stride }, extracted.stride) : nullptr;
+			a_out.bytes += 128ull + mesh->bytes + (capture ? capture->Bytes() : 0);
+			a_out.shapes.push_back({ ordinal, std::move(mesh), currentTransform, extracted.primaryReceiver, extracted.shadowCaster, a_path, std::move(capture) });
 		}
 
 		struct CaptureVisitContext
@@ -519,20 +541,16 @@ namespace DX12
 			if (!base) {
 				RecordRejection(request.rejectionReasons, request.failedShapes, kRejectUnresolvedBase);
 				++request.unlocalizedRejections;
-				request.spatialBoundsKnown = false;
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
 
 			if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) {
 				RecordRejection(request.rejectionReasons, request.failedShapes, kRejectInvalidPlacement);
 				++request.unlocalizedRejections;
-				request.spatialBoundsKnown = false;
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
 
 			if (const auto* light = base->As<RE::TESObjectLIGH>()) {
-				if (request.consolidate)
-					request.spatialBounds.Include(pos.x, pos.y);
 				if (request.consolidate || InsideSubcellXY(pos.x, pos.y, a_key.x, a_key.y, a_size)) {
 					if (request.lights.size() < kMaxPreparedLights) {
 						PreparedLight prepared;
@@ -580,17 +598,13 @@ namespace DX12
 				if (!knownBounds)
 					request.unlocalizedRejections += request.failedShapes - beforeRejections;
 			});
-			const bool supportedStatic = base->Is(
+			const bool vegetation = request.illumination && base->Is(RE::FormType::Tree, RE::FormType::Flora);
+			// Streamed tree LOD covers vegetation outside the attached cells.
+			if (vegetation && !root)
+				return RE::BSContainer::ForEachResult::kContinue;
+			const bool supportedStatic = vegetation || base->Is(
 				RE::FormType::Static, RE::FormType::StaticCollection,
 				RE::FormType::Furniture, RE::FormType::MovableStatic);
-			if (request.consolidate && (supportedStatic || hasModelPath)) {
-				if (knownBounds) {
-					request.spatialBounds.Include(bounds.minX, bounds.minY);
-					request.spatialBounds.Include(bounds.maxX, bounds.maxY);
-				} else {
-					request.spatialBoundsKnown = false;
-				}
-			}
 			if (!supportedStatic) {
 				if (hasModelPath && (request.consolidate || (knownBounds ? bounds.MayOverlap(a_key.x, a_key.y, a_size) :
 																		   !request.worldspace || InsideSubcellXY(pos.x, pos.y, a_key.x, a_key.y, a_size)))) {
@@ -608,7 +622,8 @@ namespace DX12
 				if (!request.consolidate && knownBounds && !bounds.MayOverlap(a_key.x, a_key.y, a_size))
 					return RE::BSContainer::ForEachResult::kContinue;
 				uint32_t ordinal = 0;
-				CaptureAttachedSubtree(root, refID, nifView, ordinal, 0, request, captureCache, ReadPlacement(*a_ref));
+				CaptureAttachedSubtree(root, refID, nifView, ordinal, 0, request, captureCache, ReadPlacement(*a_ref),
+					{ request.illumination && request.worldspace ? a_ref : nullptr, vegetation });
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
 
@@ -905,22 +920,25 @@ namespace DX12
 
 		ZoneScopedN("DX12::Preparation::Capture");
 		const auto captureStarted = Util::GetQpcTicks();
-		if (a_progress && (!a_cell->IsAttached() || (!a_world && !a_consolidate))) {
+		if (a_progress && !a_cell->IsAttached()) {
 			*a_progress = {};
 			return std::nullopt;
 		}
+		const bool illumination = globals::features::dx12Control.ExecutesRaytracedIllumination();
 		ScenePrepRequest local;
 		auto& request = a_progress ? a_progress->request : local;
 		CaptureCache localCache;
 		auto& captureCache = a_sharedCache ? *a_sharedCache : (a_progress ? a_progress->meshCache : localCache);
 		captureCache.verifyBytes = a_sharedCache || a_progress;
+		++captureCache.pass;
 		if (a_progress && a_progress->initialized) {
-			if (request.key != a_key || request.size != a_size || request.loading != a_loading ||
+			if (request.illumination != illumination || request.key != a_key || request.size != a_size || request.loading != a_loading ||
 				request.worldspace != bool(a_world) || request.consolidate != a_consolidate) {
 				*a_progress = {};
 				return std::nullopt;
 			}
 		} else {
+			request.illumination = illumination;
 			request.key = a_key;
 			request.size = a_size;
 			request.worldspace = a_world != nullptr;
@@ -1021,10 +1039,7 @@ namespace DX12
 		std::atomic<bool> decodeFailed{ false }, decodeMemoryDeferred{ false };
 
 		std::unordered_set<uint64_t> emittedIdentities;
-		double lowX = std::numeric_limits<double>::infinity(), lowY = lowX;
-		double highX = -lowX, highY = -lowY;
 		uint64_t cacheAllowance = 0;
-		std::vector<InteriorPreparationBatch::BoundedShape> batchShapes;
 		std::unordered_map<std::string, std::shared_ptr<const CachedModelExtraction>> modelCache;
 		uint64_t modelCacheBytes = 0;
 		size_t nextPlacement = 0;
@@ -1043,17 +1058,14 @@ namespace DX12
 		void Finish() noexcept
 		{
 			result.consolidationAttempt = request.consolidate;
-			result.reusedInterior = bool(request.interiorBatch);
 			result.predictive = request.predictive;
 			result.corner = request.corner;
 			result.captureMs = request.captureMs;
 			result.preparationMs = Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency()) / 1000.0;
 			request.attachedShapes.clear();
 			request.unattachedPlacements.clear();
-			request.interiorBatch.reset();
 			decodeInputs.clear();
 			modelCache.clear();
-			batchShapes.clear();
 			emittedIdentities.clear();
 			if (Canceled())
 				owner->scheduler->RecordCancellation(TaskLane::ScenePrepare);
@@ -1108,19 +1120,12 @@ namespace DX12
 			}
 		}
 
-		void Include(double x, double y)
-		{
-			lowX = std::min(lowX, x);
-			lowY = std::min(lowY, y);
-			highX = std::max(highX, x);
-			highY = std::max(highY, y);
-		}
-
 		void EmitShape(
 			uint64_t a_identity, const std::vector<float3>& a_positions,
 			const std::vector<uint32_t>& a_indices, const std::array<float, 12>& a_transform,
 			std::string_view a_nifPath, CasterSource a_source = {}, bool primaryReceiver = true, bool shadowCaster = true,
-			const ReferencePlacement& a_placement = {})
+			const ReferencePlacement& a_placement = {}, std::shared_ptr<const IlluminationCapture> illumination = {},
+			const CapturedAttachedShape* attached = nullptr)
 		{
 			const auto& a_request = request;
 			auto& pub = result.publication;
@@ -1132,18 +1137,9 @@ namespace DX12
 			}
 			if (!*overlaps && !a_request.consolidate)
 				return;
-			PreparationBounds shapeBounds;
-			if (a_request.consolidate) {
-				for (const auto& p : a_positions)
-					shapeBounds.Include(double(a_transform[0]) * p.x + double(a_transform[1]) * p.y + double(a_transform[2]) * p.z + a_transform[3],
-						double(a_transform[4]) * p.x + double(a_transform[5]) * p.y + double(a_transform[6]) * p.z + a_transform[7]);
-				Include(shapeBounds.minX, shapeBounds.minY);
-				Include(shapeBounds.maxX, shapeBounds.maxY);
-			}
-
 			++pub.eligibleShapes;
 			const uint64_t bytes = uint64_t(a_positions.size()) * sizeof(float3) +
-			                       uint64_t(a_indices.size()) * sizeof(uint32_t);
+			                       uint64_t(a_indices.size()) * sizeof(uint32_t) + (illumination ? illumination->Bytes() : 0);
 			if (!a_identity || !emittedIdentities.insert(a_identity).second) {
 				RecordRejection(pub.rejectionReasons, pub.failedShapes, kRejectDuplicateShapeIdentity);
 				return;
@@ -1151,7 +1147,8 @@ namespace DX12
 
 			if (bytes > UINT64_MAX - pub.geometryBytes)
 				throw std::overflow_error(std::string(kFailureGeometryBytesOverflow));
-			PreparationMemoryReservation reservation(bytes + sizeof(Shape) + sizeof(InteriorPreparationBatch::BoundedShape));
+			const uint64_t hitBytes = attached && attached->illumination ? attached->illumination->DecodedBytes(a_positions.size()) : 0;
+			PreparationMemoryReservation reservation(bytes + hitBytes + sizeof(Shape));
 			if (!reservation)
 				throw PreparationMemoryDeferred{};
 			auto shape = std::make_shared<Shape>();
@@ -1160,13 +1157,13 @@ namespace DX12
 			shape->primaryReceiver = primaryReceiver;
 			shape->shadowCaster = shadowCaster;
 			shape->source = a_placement;
+			shape->illumination = attached && attached->illumination ?
+				attached->illumination->Decode(attached->mesh->vertices, attached->mesh->stride) : std::move(illumination);
 			shape->positions = a_positions;
 			shape->indices = a_indices;
 			shape->mesh = MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));
 			shape->transform = a_transform;
-			pub.geometryBytes += bytes;
-			if (a_request.consolidate)
-				batchShapes.push_back({ shape, shapeBounds, bytes });
+			pub.geometryBytes += bytes + (attached ? shape->ShadingBytes() : 0);
 			pub.shapes.push_back(std::move(shape));
 		}
 
@@ -1187,45 +1184,11 @@ namespace DX12
 			pub.rejectedLights = a_request.rejectedLights;
 			pub.hasUnattachedCells = a_request.hasUnattachedCells;
 
-			if (a_request.interiorBatch) {
-				const auto& batch = *a_request.interiorBatch;
-				if (batch.center.scope != a_request.key.scope || batch.size != a_request.size || batch.loading != a_request.loading ||
-					a_request.worldspace || Canceled()) {
-					Finish();
-					return;
-				}
-				for (const auto& item : batch.shapes) {
-					if (Canceled()) {
-						Finish();
-						return;
-					}
-					if (!item.bounds.MayOverlap(pub.key.x, pub.key.y, a_request.size))
-						continue;
-					pub.shapes.push_back(item.shape);
-					pub.geometryBytes += item.bytes;
-				}
-				for (const auto& light : batch.lights)
-					if (InsideSubcellXY(light.position.x, light.position.y, pub.key.x, pub.key.y, a_request.size))
-						pub.lights.push_back(light);
-				pub.eligibleShapes = static_cast<uint32_t>(pub.shapes.size());
-				pub.unlocalizedRejections = batch.scopeRejections;
-				pub.rejectionReasons = batch.rejectionReasons;
-				pub.enumerationComplete = true;
-				pub.validated = true;
-				result.failure = std::format(kFailureReusedInteriorFormat,
-					pub.shapes.size(), pub.unlocalizedRejections);
-				Finish();
-				return;
-			}
-
 			if (a_request.captureBudgetExceeded) {
 				Fail(kFailureCaptureMemoryBudgetDeferred, true);
 				return;
 			}
 			cacheAllowance = AvailablePreparationMemory() / std::max<uint64_t>(1u, owner->scheduler->Capacity()) / 2u;
-			if (a_request.consolidate)
-				for (const auto& light : pub.lights)
-					Include(light.position.x, light.position.y);
 
 			std::unordered_set<const CapturedMeshSlice*> seen;
 			uint64_t reserved = 0;
@@ -1368,11 +1331,11 @@ namespace DX12
 					RecordRejection(pub.rejectionReasons, pub.failedShapes, kRejectInvalidDecodedMesh);
 					continue;
 				}
-				if (!HasAvailableSystemMemory(decoded->bytes + sizeof(Shape) + sizeof(InteriorPreparationBatch::BoundedShape))) {
+				if (!HasAvailableSystemMemory(decoded->bytes + sizeof(Shape))) {
 					rawCache.clear();
 					rawCacheBytes = 0;
 				}
-				EmitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, attached.casterSource, attached.primaryReceiver, attached.shadowCaster, attached.source);
+				EmitShape(attached.identity, decoded->positions, decoded->indices, attached.transform, {}, attached.casterSource, attached.primaryReceiver, attached.shadowCaster, attached.source, {}, &attached);
 			}
 			rawCache.clear();
 			a_request.attachedShapes.clear();
@@ -1435,7 +1398,7 @@ namespace DX12
 					++fresh->missing;
 				} else {
 					uint32_t ordinal = 0;
-					WalkDemandModelSubtree(modelRoot.get(), AffineTransform{}, ordinal, 0, *fresh);
+					WalkDemandModelSubtree(modelRoot.get(), AffineTransform{}, ordinal, 0, *fresh, request.illumination);
 					if (fresh->shapes.empty() && fresh->alphaShapes.empty() && !fresh->missing) {
 						uint32_t ignored = 0;
 						RecordRejection(fresh->rejections, ignored, kRejectNoOpaqueTriangles);
@@ -1476,7 +1439,7 @@ namespace DX12
 				PreparationMemoryReservation reservation(sizeof(AlphaBakeInput) * 2u + alpha.material.path.size());
 				if (!reservation)
 					throw PreparationMemoryDeferred{};
-				request.alphaShapes.push_back({ MakeShapeIdentity(placement.refFormID, alpha.ordinal), alpha.mesh, rows, alpha.material, alpha.primaryReceiver, alpha.shadowCaster, placement.source.WithSwitchPath(alpha.switchPath) });
+				request.alphaShapes.push_back({ MakeShapeIdentity(placement.refFormID, alpha.ordinal), alpha.mesh, rows, alpha.material, alpha.primaryReceiver, alpha.shadowCaster, placement.source.WithSwitchPath(alpha.switchPath), {}, alpha.illumination });
 			}
 			for (const auto& modelShape : extraction->shapes) {
 				const auto worldAffine = ComposeAffine(placement.transform, modelShape.toModel);
@@ -1485,14 +1448,14 @@ namespace DX12
 					RecordRejection(pub.rejectionReasons, pub.failedShapes, kRejectInvalidPlacedBounds);
 					continue;
 				}
-				if (!HasAvailableSystemMemory(modelShape.mesh->bytes + sizeof(Shape) + sizeof(InteriorPreparationBatch::BoundedShape))) {
+				if (!HasAvailableSystemMemory(modelShape.mesh->bytes + sizeof(Shape))) {
 					modelCache.clear();
 					modelCacheBytes = 0;
 				}
 				EmitShape(
 					MakeShapeIdentity(placement.refFormID, modelShape.ordinal),
 					modelShape.mesh->positions, modelShape.mesh->indices, rows,
-					placement.nifPath, {}, modelShape.primaryReceiver, modelShape.shadowCaster, placement.source.WithSwitchPath(modelShape.switchPath));
+					placement.nifPath, {}, modelShape.primaryReceiver, modelShape.shadowCaster, placement.source.WithSwitchPath(modelShape.switchPath), modelShape.illumination);
 			}
 		}
 
@@ -1501,32 +1464,14 @@ namespace DX12
 			auto& a_request = request;
 			auto& pub = result.publication;
 			pub.validated = true;
+			if (!a_request.foliageReadbacks.empty())
+				pub.foliageReadbacks = std::make_shared<const std::vector<RE::ObjectRefHandle>>(std::move(a_request.foliageReadbacks));
 			if (!a_request.alphaShapes.empty())
 				pub.alphaInputs = std::make_shared<const std::vector<AlphaBakeInput>>(std::move(a_request.alphaShapes));
 			pub.enumerationComplete = a_request.enumerationComplete;
-			pub.spatialBoundsComplete = pub.enumerationComplete && a_request.spatialBoundsKnown &&
-			                            !a_request.captureBudgetExceeded && !pub.rejectedLights;
-			if (a_request.consolidate) {
-				if (std::isfinite(lowX) && std::isfinite(lowY)) {
-					a_request.spatialBounds.Include(lowX, lowY);
-					a_request.spatialBounds.Include(highX, highY);
-				}
+			if (a_request.consolidate)
 				pub.wholeCell = CanConsolidateInterior(a_request.consolidate, pub.enumerationComplete, a_request.captureBudgetExceeded);
-			}
 			pub.failedShapes -= std::min(pub.failedShapes, pub.unlocalizedRejections);
-			if (CanReuseWholeInterior(a_request.consolidate, pub.wholeCell, pub.validated, pub.enumerationComplete,
-					false, a_request.captureBudgetExceeded, pub.rejectedLights != 0, !pub.alphaInputs && pub.eligibleShapes == pub.shapes.size())) {
-				auto batch = std::make_shared<InteriorPreparationBatch>();
-				batch->center = a_request.key;
-				batch->size = a_request.size;
-				batch->loading = a_request.loading;
-				batch->expiresQpc = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), kInteriorReuseLifetimeMs);
-				batch->shapes = std::move(batchShapes);
-				batch->lights = pub.lights;
-				batch->rejectionReasons = pub.rejectionReasons;
-				batch->scopeRejections = pub.failedShapes + pub.unlocalizedRejections;
-				result.interiorBatch = std::move(batch);
-			}
 			if (!pub.enumerationComplete || pub.failedShapes || pub.unlocalizedRejections || pub.rejectedLights || pub.eligibleShapes != pub.shapes.size()) {
 				result.failure = std::format(
 					kFailureRequestSummaryFormat,

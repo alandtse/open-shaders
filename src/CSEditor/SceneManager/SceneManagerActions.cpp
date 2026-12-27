@@ -414,13 +414,14 @@ void SceneManager::RegisterUxActions()
 			manager.SetEntryLayerPaused(ParseEntryLayerSource(args), args.at("paused").get<bool>(), ParseEntryLayerScope(args));
 		}));
 	FEATURE_QUERY("presets",
-		"List unified preset packs and current selection. Args: none. Returns activePack, enabled baselinePacks in precedence order, baselineOrder including disabled packs, and packs with id/name/version, valid/error, scene/form/Baseline payload flags, enabled scene state, automatic startup activation and conflict blockers. This reads the current catalog; refresh through managePreset action=refresh.",
+		"List unified preset packs and current selection. Args: none. Returns activePack, enabled baselinePacks in precedence order, baselineOrder including disabled packs, and packs with id/name/version, valid/error, missingSettings grouped by feature, scene/form/Baseline payload flags, enabled scene state, automatic startup activation and conflict blockers. This reads the current catalog; refresh through managePreset action=refresh.",
 		([](const Feature*, const json&) -> json {
 			auto& catalog = UnifiedPresetCatalog::GetSingleton();
 			json packs = json::array();
 			for (const auto& pack : catalog.GetPacks())
 				packs.push_back({ { "id", pack.id }, { "name", pack.name }, { "version", pack.version },
 					{ "valid", pack.valid }, { "error", pack.invalidReason }, { "hasScenes", pack.hasCSPresets },
+					{ "missingSettings", BaselineManager::GetSingleton()->GetMissingSettings(pack.id) },
 					{ "hasForms", pack.hasFormEdits }, { "hasBaseline", pack.hasBaseline },
 					{ "baselineEnabled", catalog.IsBaselineEnabled(pack.id) }, { "sceneEnabled", catalog.IsScenePackEnabled(pack.id) }, { "conflicts", catalog.GetConflictingPacks(pack.id) } });
 			return { { "activePack", catalog.GetActivePackId() }, { "baselinePacks", catalog.GetBaselinePackIds() }, { "baselineOrder", catalog.GetBaselinePackOrder() }, { "packs", packs }, { "automatic", catalog.GetAutomaticPresets() } };

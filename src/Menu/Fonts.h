@@ -135,9 +135,6 @@ namespace Util
 	}
 
 	bool ValidateFont(const std::string& fontName);
-
-	// Security: Path validation helpers
-	bool IsPathWithinDirectory(const std::filesystem::path& basePath, const std::filesystem::path& testPath);
 }
 
 inline const Util::Fonts::FamilyInfo* Util::Fonts::Catalog::FindFamily(const std::string& name) const

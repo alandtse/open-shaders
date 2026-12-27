@@ -3,6 +3,8 @@
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
 #include "DX12NativeRuntimeCapture.h"
+#include "IlluminationWorld.h"
+#include "RaytracedIllumination.h"
 #include "DX12NativeShadowTrace.h"
 #include "Feature.h"
 #include "NativeLightPublication.h"
@@ -78,6 +80,8 @@ struct DX12NativeScene final
 			return false;
 		runtime->acceleration.Reset();
 		runtime->geometryCapture.Reset();
+		illuminationWorld.Reset();
+		illumination.Reset();
 		shadowLightScope.store(0, std::memory_order_release);
 		return true;
 	}
@@ -93,6 +97,10 @@ struct DX12NativeScene final
 	static void SaveSettings(json& output, const DX12NativeScene* instance);
 	/** @brief Dispatches visibility after opaque rendering. */
 	void OnOpaqueRasterReady();
+	/** @brief Consume the signed primary distance from this frame's published RT shadow mask. */
+	DX12Native::IlluminationPass* SubmitIllumination(DX12Native::IlluminationInputs inputs);
+	/** @brief Retire reconstruction histories and the secondary pipeline after a shader change. */
+	void ResetIllumination() { illumination.Reset(); }
 	/** @brief Installs post-load camera hooks. */
 	void PostPostLoad();
 	/** @brief Prewarms native resources when frame jitter is ready. */
@@ -143,9 +151,12 @@ private:
 		DX12Native::ShadowMaskTrace shadows;
 	};
 	std::optional<Runtime> runtime;
+	DX12Native::IlluminationWorld illuminationWorld;
+	DX12Native::IlluminationPass illumination;
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
+	bool handOverFailureLogged = false;
 	uint64_t tracedInventoryRevision = 0;
 	void RetireNativeVisibility();
 	struct SettingsDefaults

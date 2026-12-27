@@ -26,7 +26,7 @@ void RCAS::Initialize()
 	if (rcasConfigCB)
 		return;
 
-	logger::info("[RCAS] Creating resources");
+	logger::debug("[RCAS] Creating resources");
 	CreateComputeShader();
 	rcasConfigCB = new ConstantBuffer(ConstantBufferDesc<RCASConfig>(), "Upscaling::RCASConfigCB");
 }

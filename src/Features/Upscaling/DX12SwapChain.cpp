@@ -520,7 +520,7 @@ HRESULT DX12SwapChain::PresentImpl(UINT SyncInterval, UINT Flags)
 		streamlineDX12.EmitPCLMarker(sl::PCLMarker::eRenderSubmitStart);
 		// Skip tagging/interpolation without valid per-frame constants -- otherwise
 		// DLSS-G interpolates against stale or default camera data.
-		if (streamlineDX12.CheckFrameConstants(streamlineDX12.viewport)) {
+		if (streamlineDX12.CheckFrameConstants(streamlineDX12.viewport, false)) {
 			if (const auto inputs = CopyDLSSGInputs(commandLists[frameIndex].get())) {
 				streamlineDX12.TagDX12Resources(commandLists[frameIndex].get(),
 					(*inputs)[kDLSSGDepth], (*inputs)[kDLSSGMotionVectors], (*inputs)[kDLSSGHUDLessColor], (*inputs)[kDLSSGUIColorAndAlpha],

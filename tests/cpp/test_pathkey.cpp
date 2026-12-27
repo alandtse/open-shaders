@@ -2,6 +2,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <filesystem>
+
 using Util::FileSystemPathKey;
 
 TEST_CASE("FileSystemPathKey folds ASCII case and separators", "[pathkey]")
@@ -24,4 +26,20 @@ TEST_CASE("FileSystemPathKey is locale-independent", "[pathkey]")
 {
 	CHECK(FileSystemPathKey(L"files/i.dds") == FileSystemPathKey(L"files/I.dds"));
 	CHECK(FileSystemPathKey(L"").empty());
+}
+
+TEST_CASE("IsPathWithinDirectory accepts descendants and rejects escapes", "[pathkey]")
+{
+	using Util::IsPathWithinDirectory;
+	const std::filesystem::path root = L"C:/Data/LUTs";
+	CHECK(IsPathWithinDirectory(root, root / "a.dds"));
+	CHECK(IsPathWithinDirectory(root, root / "sub/../a.dds"));
+	CHECK(IsPathWithinDirectory(L"C:/Data/LUTs/", root / "sub/a.dds"));
+	CHECK(IsPathWithinDirectory(root, L"c:/data/luts/A.DDS"));
+	CHECK(IsPathWithinDirectory(root, root));
+	CHECK_FALSE(IsPathWithinDirectory(root, root / "../secret.dds"));
+	CHECK_FALSE(IsPathWithinDirectory(root, root / "sub/../../secret.dds"));
+	CHECK_FALSE(IsPathWithinDirectory(root, root / "C:/Windows/x.dds"));
+	CHECK_FALSE(IsPathWithinDirectory(root, L"C:/Data/LUTsEvil/a.dds"));
+	CHECK_FALSE(IsPathWithinDirectory(std::filesystem::path{}, root / "a.dds"));
 }

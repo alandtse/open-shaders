@@ -1,8 +1,11 @@
 // HLSL Unit Tests for Screen Space Physical Particles spawn, resting, drag and height field math
+#include "/Shaders/PhysicalSnow/SnowSparkle.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/ParticleForces.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/ParticleSpawnShape.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/Core/RestingGeometry.hlsli"
 #include "/Shaders/ScreenSpacePhysicalParticles/HeightFieldCollision.hlsli"
+#include "/Shaders/ScreenSpacePhysicalParticles/NativeParticles/NativeParticleBillboard.hlsli"
+#include "/Shaders/ScreenSpacePhysicalParticles/RadialCubeFaces.hlsli"
 #include "/Test/STF/ShaderTestFramework.hlsli"
 
 static const float kTolerance = 1e-4;
@@ -10,6 +13,58 @@ static const float kDensityTolerance = 0.15;
 static const uint kSamples = 4096;
 static const float3 kBoundsMin = float3(-100.0, -100.0, 10.0);
 static const float3 kBoundsMax = float3(100.0, 100.0, 50.0);
+
+static const uint RadialDepthAvailable = 1u;
+static const float3 RadialOrigin = float3(0.0, 0.0, 100.0);
+static const float RadialRange = 4096.0;
+static const uint kRadialDimension = 256u;
+static const float kCrateTop = 40.0;
+static const float3 kCrateCenter = float3(200.0, 0.0, kCrateTop);
+static const float kCrateHalfWidth = 30.0;
+static const float kWallDistance = 100.0;
+
+// Ray-traced stand-in for the captured cubemap: a floor at z = 0 with an optional crate top and wall.
+struct RadialScene
+{
+	bool hasFloor;
+	bool hasCrate;
+	bool hasWall;
+
+	void GetDimensions(out uint width, out uint height, out uint faces)
+	{
+		width = kRadialDimension;
+		height = kRadialDimension;
+		faces = 6u;
+	}
+
+	float Load(int4 texel)
+	{
+		const float2 xy = (float2(texel.xy) + 0.5) / kRadialDimension * float2(2, -2) + float2(-1, 1);
+		const float3 ray = normalize(RadialForward[texel.z] + RadialRight[texel.z] * xy.x + RadialUp[texel.z] * xy.y);
+		float nearest = 0.0;
+		if (hasFloor && ray.z < 0.0)
+			nearest = RadialOrigin.z / -ray.z;
+		if (hasCrate && ray.z < 0.0) {
+			const float hit = (RadialOrigin.z - kCrateTop) / -ray.z;
+			if (all(abs(RadialOrigin.xy + ray.xy * hit - kCrateCenter.xy) <= kCrateHalfWidth))
+				nearest = hit;
+		}
+		if (hasWall && ray.x > 0.0) {
+			const float hit = kWallDistance / ray.x;
+			nearest = nearest > 0.0 ? min(nearest, hit) : hit;
+		}
+		return nearest <= RadialRange ? nearest : 0.0;
+	}
+};
+static RadialScene RadialDepth;
+#include "/Shaders/ScreenSpacePhysicalParticles/RadialCollision.hlsli"
+
+void SetRadialScene(bool hasFloor, bool hasCrate, bool hasWall)
+{
+	RadialDepth.hasFloor = hasFloor;
+	RadialDepth.hasCrate = hasCrate;
+	RadialDepth.hasWall = hasWall;
+}
 
 SSPPBurstRequest MakeSpawnRequest(uint shape)
 {
@@ -128,4 +183,77 @@ SSPPBurstRequest MakeSpawnRequest(uint shape)
 	ASSERT(IsTrue, all(SSPP_HeightFieldPixel(float2(901.0, 2099.0), center, 100.0, 10.0) == int2(0, 0)));
 	ASSERT(IsTrue, all(SSPP_HeightFieldPixel(float2(1099.0, 1901.0), center, 100.0, 10.0) == int2(19, 19)));
 	ASSERT(IsTrue, all(SSPP_HeightFieldPixel(float2(899.0, 2101.0), center, 100.0, 10.0) == int2(-1, -1)));
+}
+
+/// @tags particles, snow
+[numthreads(1, 1, 1)] void TestSnowGlintPeaksWhenFacetMirrorsLight() {
+	const float3 light = normalize(float3(0.3, 0.2, 0.9));
+	const float3 viewRay = normalize(float3(0.7, -0.4, 0.1));
+	const float3 mirror = normalize(light - viewRay);
+	ASSERT(IsTrue, abs(SnowSparkle::FacetGlint(mirror, viewRay, light, 1.0) - SnowSparkle::FacetPeak) < 1e-2);
+	ASSERT(IsTrue, abs(SnowSparkle::FacetGlint(-mirror, viewRay, light, 1.0) - SnowSparkle::FacetPeak) < 1e-2);
+	ASSERT(IsTrue, SnowSparkle::FacetGlint(normalize(cross(mirror, viewRay)), viewRay, light, 1.0) < 1e-2);
+	ASSERT(IsTrue, isfinite(SnowSparkle::FacetGlint(mirror, light, light, 1.0)));
+	ASSERT(AreEqual, SnowSparkle::FacetGlint(mirror, viewRay, light, 0.0), 0.0);
+	ASSERT(IsTrue, abs(SnowSparkle::FacetGlint(mirror, viewRay, light, 2.0) - 2.0 * SnowSparkle::FacetPeak) < 1e-2);
+}
+
+	/// @tags particles, snow
+	[numthreads(1, 1, 1)] void TestSnowForwardScatterAveragesToOne()
+{
+	const uint steps = 256;
+	float sum = 0;
+	for (uint i = 0; i < steps; ++i) {
+		float cosine = (i + 0.5) / steps * 2.0 - 1.0;
+		sum += SnowSparkle::ForwardScatter(float3(sqrt(1.0 - cosine * cosine), 0, cosine), float3(0, 0, 1), 1.0);
+	}
+	ASSERT(IsTrue, abs(sum / steps - 1.0) < 1e-2);
+	ASSERT(IsTrue, SnowSparkle::ForwardScatter(float3(0, 0, 1), float3(0, 0, 1), 1.0) > 2.0);
+	ASSERT(AreEqual, SnowSparkle::ForwardScatter(float3(0, 0, 1), float3(0, 0, 1), 0.0), 1.0);
+}
+
+/// @tags particles, snow
+[numthreads(1, 1, 1)] void TestSnowFacetNormalTumblesAtUnitLength() {
+	for (uint i = 0; i < 16; ++i) {
+		const float3 facet = SnowSparkle::FacetNormal(i / 16.0, i * 1.1);
+		ASSERT(IsTrue, abs(length(facet) - 1.0) < 1e-4);
+		ASSERT(IsTrue, distance(facet, SnowSparkle::FacetNormal(i / 16.0, i * 1.1 + 0.5)) > 0.1);
+		ASSERT(IsTrue, distance(facet, SnowSparkle::FacetNormal((i + 0.5) / 16.0, i * 1.1)) > 1e-3);
+	}
+}
+
+	/// @tags particles, resting
+	[numthreads(1, 1, 1)] void TestSSPPRestingSupportIsMissingOnlyWhenTheCaptureShowsIt()
+{
+	const float3 up = float3(0.0, 0.0, 1.0);
+	const float offset = 1.0;
+	SetRadialScene(true, true, false);
+	ASSERT(IsFalse, RadialSupportMissing(kCrateCenter, up, offset));
+	SetRadialScene(true, false, false);
+	ASSERT(IsTrue, RadialSupportMissing(kCrateCenter, up, offset));
+	ASSERT(IsFalse, RadialSupportMissing(float3(2000.0, 0.0, 0.0), up, offset));
+	SetRadialScene(true, false, true);
+	ASSERT(IsFalse, RadialSupportMissing(float3(200.0, 0.0, 160.0), up, offset));
+	SetRadialScene(false, false, false);
+	ASSERT(IsFalse, RadialSupportMissing(kCrateCenter, up, offset));
+}
+
+/// @tags particles, vr
+[numthreads(1, 1, 1)] void TestNativeUprightCardIgnoresHeadRotation() {
+	const float3 fromViewer = float3(30.0, 400.0, -120.0);
+	const float3 level = NativeUprightRight(fromViewer, float3(1.0, 0.0, 0.0));
+	const float3 turned = NativeUprightRight(fromViewer, normalize(float3(-0.4, 0.7, 0.6)));
+	ASSERT(IsTrue, distance(level, turned) < kTolerance);
+	ASSERT(IsTrue, abs(length(level) - 1.0) < kTolerance);
+	ASSERT(IsTrue, abs(dot(level, fromViewer)) < kTolerance * length(fromViewer));
+	ASSERT(AreEqual, level.z, 0.0);
+	ASSERT(IsTrue, NativeUprightRight(float3(0.0, 1.0, 0.0), float3(0.0, 1.0, 0.0)).x > 0.0);
+}
+
+	/// @tags particles, vr
+	[numthreads(1, 1, 1)] void TestNativeUprightCardStaysUsableOverhead()
+{
+	const float3 right = NativeUprightRight(float3(0.0, 0.0, 250.0), normalize(float3(0.6, 0.8, 0.3)));
+	ASSERT(IsTrue, distance(right, float3(0.6, 0.8, 0.0)) < kTolerance);
+	ASSERT(IsFalse, any(isnan(NativeUprightRight(float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 1.0)))));
 }

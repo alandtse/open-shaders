@@ -41,8 +41,9 @@ float HistogramAutoExposure::GetPreExposure()
 
 HistogramAutoExposure::ExposureParameters HistogramAutoExposure::GetExposureParameters() const
 {
+	const auto [minimumEV, maximumEV] = std::minmax(settings.AdaptationRange.x, settings.AdaptationRange.y);
 	ExposureParameters parameters{
-		.LuminanceRange = { exp2(settings.AdaptationRange.x - 3.0f), exp2(settings.AdaptationRange.y - 3.0f) },
+		.LuminanceRange = { exp2(minimumEV - 3.0f), exp2(maximumEV - 3.0f) },
 		.CompensationEV = settings.ExposureCompensation,
 	};
 	if (const auto* cam = owner ? owner->GetActivePhysicalCameraState() : nullptr) {
@@ -341,7 +342,7 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 		.AdaptationRange = parameters.LuminanceRange,
 		.AdaptLerp = resetAdaptation ? 1.0f : std::clamp(1.f - exp(-RE::BSTimer::GetSingleton()->realTimeDelta * settings.AdaptSpeed), 0.f, 1.f),
 		.ExposureCompensation = parameters.CompensationScale(),
-		.PurkinjeStartEV = settings.PurkinjeStartEV,
+		.PurkinjeStartEV = std::max(settings.PurkinjeStartEV, settings.PurkinjeMaxEV + 0.01f),
 		.PurkinjeMaxEV = settings.PurkinjeMaxEV,
 		.PurkinjeStrength = settings.PurkinjeStrength,
 		.ExposureTarget = parameters.ExposureTarget,

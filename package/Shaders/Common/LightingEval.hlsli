@@ -5,7 +5,7 @@
 #include "Common/BRDF.hlsli"
 #include "Common/LightDisk.hlsli"
 #include "Common/Math.hlsli"
-#if defined(TRUE_PBR)
+#if defined(TRUE_PBR) || defined(PBR_MATO)
 #	include "Common/PBR.hlsli"
 #elif defined(GRASS_LIGHTING)
 #	include "Common/PBRMath.hlsli"
@@ -47,6 +47,24 @@ DirectContext CreateDirectLightingContext(float3 worldNormal, float3 vertexNorma
 #endif
 	return context;
 }
+
+#if defined(TRUE_PBR)
+/** @brief CreateDirectLightingContext without the half vectors and coat, which grass does not use. Expects unit vectors. */
+DirectContext CreateGrassDirectContext(float3 worldNormal, float3 vertexNormal, float3 viewDir, float3 lightDir, float3 lightColor, float detailedShadow, float softShadow)
+{
+	DirectContext context = (DirectContext)0;
+	context.worldNormal = worldNormal;
+	context.vertexNormal = vertexNormal;
+	context.viewDir = viewDir;
+	context.lightDir = lightDir;
+	context.lightColor = lightColor;
+	context.detailedShadow = detailedShadow;
+	context.softShadow = softShadow;
+	context.frontTransmissionVisibility = 1.0f;
+	context.backTransmissionVisibility = 1.0f;
+	return context;
+}
+#endif
 
 IndirectContext CreateIndirectLightingContext(float3 worldNormal, float3 vertexNormal, float3 viewDir)
 {
@@ -162,7 +180,7 @@ void EvaluateLighting(DirectContext context, MaterialProperties material, float3
 		// SSS fallback for forward skin rendering
 #		if !defined(DEFERRED)
 		const float NdotL = dot(context.worldNormal, context.lightDir);
-		lightingOutput.diffuse += EvaluateSoftLighting(context, material, NdotL);
+		lightingOutput.diffuse += EvaluateSoftLighting(context, material, NdotL) * Color::VanillaNormalization();
 #		endif
 		return;
 	}
@@ -215,7 +233,7 @@ void GetIndirectLobeWeights(out IndirectLobeWeights lobeWeights, IndirectContext
 	}
 #	endif
 	lobeWeights.diffuse = material.BaseColor;
-#	if defined(DYNAMIC_CUBEMAPS)
+#	if defined(DYNAMIC_CUBEMAPS) || (defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED))
 	if (any(material.F0 > 0.0)) {
 		const float3 N = context.worldNormal;
 		const float3 V = context.viewDir;
@@ -270,6 +288,47 @@ float3 GetWetnessIndirectLobeWeights(inout IndirectLobeWeights lobeWeights, floa
 }
 #endif
 
+#if defined(PBR_MATO)
+// Reuse light attenuation, disk and shadowing. The base light color has vanilla normalization.
+void AccumulateProjectedLight(inout ProjectedLayer layer, DirectContext context, float3x3 tbnTr, float2 uv)
+{
+	[branch] if (layer.weight > 0)
+	{
+		context.worldNormal = layer.normal;
+		DirectContext pbrContext = context;
+		pbrContext.lightColor *= Color::PBRLightingCompensation;
+
+		DirectLightingOutput lighting;
+		PBR::GetDirectLightInput(lighting, pbrContext, layer.material, tbnTr, uv);
+		lighting.specular *= Color::PBRLightingScale;
+
+#	if defined(WETNESS_EFFECTS)
+		// The non-TRUE_PBR wetness evaluator compensates the film's light color itself.
+		if (layer.wetRoughness < 1)
+			EvaluateWetnessLighting(layer.wetNormal, context, layer.wetRoughness, lighting);
+#	endif
+
+		layer.diffuse += lighting.diffuse;
+		layer.specular += lighting.specular;
+	}
+}
+#endif
+
+#if defined(LIGHTING)
+// World IBL needs the skylighting visibility, so SceneAmbient::ApplyIBL adds it later.
+float3 GetAmbientLighting(float3 normal, bool inWorld, bool inReflection)
+{
+	float3 ambient = Color::Ambient(max(0, mul(DirectionalAmbient, float4(normal, 1.0))));
+
+#	if defined(IBL)
+	if (ImageBasedLighting::UseForDraw() && SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection)
+		ambient = ImageBasedLighting::GetStaticDiffuseIBL(normal, SampColorSampler);
+#	endif
+
+	return ambient;
+}
+#endif
+
 // Only PBR materials and grass have thin surfaces.
 #if defined(TRUE_PBR) || defined(GRASS_LIGHTING)
 // Foliage uses its own opacity as a canopy proxy. An opacity of 1 treats occluders as opaque.
@@ -277,33 +336,34 @@ float3 GetThinSurfaceTransmissionLighting(float3 ambientColor, float3 transmissi
 	float3 worldPosition, float vertexAO, float skyOccluderOpacity
 #	if defined(IBL) && defined(LIGHTING)
 	,
-	SamplerState iblSampler, bool useStaticIBL
+	bool useStaticIBL
 #	endif
 #	if defined(SKYLIGHTING)
 	,
-	sh2 skylightingSH
+	sh2 skylightingSH,
+	float fadeOutFactor = -1.0f
 #	endif
 )
 {
 #	if defined(SKYLIGHTING)
 	// Sample the requested hemisphere so backlighting can use downward normals.
-	float skylightingDiffuse = SharedData::InInterior ? 1.0f : saturate(Skylighting::EvaluateDiffuse(skylightingSH, transmissionNormal, Skylighting::GetFadeOutFactor(worldPosition)) / max(vertexAO, EPSILON_DIVISION));
+	fadeOutFactor = fadeOutFactor >= 0.0f ? fadeOutFactor : Skylighting::GetFadeOutFactor(worldPosition);
+	float skylightingDiffuse = SharedData::InInterior ? 1.0f : saturate(Skylighting::EvaluateDiffuse(skylightingSH, transmissionNormal, fadeOutFactor) / max(vertexAO, EPSILON_DIVISION));
 	float canopyVisibility = PBR::GetFoliageSkyVisibility(skylightingDiffuse, skyOccluderOpacity);
 #	endif
 #	if defined(IBL)
-	if (ImageBasedLighting::UseForDraw()) {
 #		if defined(LIGHTING)
-		if (useStaticIBL)
-			ambientColor = ImageBasedLighting::GetStaticDiffuseIBL(transmissionNormal, iblSampler);
-		else
-#		endif
-		{
-#		if defined(SKYLIGHTING) && !defined(INTERIOR)
-			ambientColor = ImageBasedLighting::GetDiffuseIBLOccluded(ambientColor, -transmissionNormal, canopyVisibility, worldPosition);
+	// GetAmbientLighting already returned the static IBL.
+	const bool useWorldIBL = ImageBasedLighting::UseForDraw() && !useStaticIBL;
 #		else
-			ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, -transmissionNormal, worldPosition);
+	const bool useWorldIBL = ImageBasedLighting::UseForDraw();
 #		endif
-		}
+	if (useWorldIBL) {
+#		if defined(SKYLIGHTING) && !defined(INTERIOR)
+		ambientColor = ImageBasedLighting::GetDiffuseIBLOccluded(ambientColor, -transmissionNormal, canopyVisibility, worldPosition);
+#		else
+		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, -transmissionNormal, worldPosition);
+#		endif
 	}
 #	endif
 	float3 transmittedAmbientColor = transmissionWeight * ambientColor;

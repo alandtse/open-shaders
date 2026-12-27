@@ -31,6 +31,7 @@ namespace DX12Native
 	{
 		uint32_t viewportWidth = 0, viewportHeight = 0;
 		bool captureDebugLights = false;
+		bool shareReceiver = false;
 		uint32_t debugPreparedCount = 0;
 		float reach = 0.0f;
 		float nearExclusionRadius = kNativeNearExclusionRadius;
@@ -96,6 +97,8 @@ namespace DX12Native
 		uint64_t lightVisibilityValue = 0;
 		uint32_t lightVisibilityCapacity = 0;
 		uint32_t visibilityLightCount = 0;
+		// When enabled the final physical layer stores signed radial depth, outside the packed visibility words.
+		bool shareReceiver = false;
 	};
 
 	/** @brief Dispatches native DXR 1.1 primary shadow visibility queries. */
@@ -131,7 +134,7 @@ namespace DX12Native
 		void BeginFrame(uint32_t frame);
 		/** @brief Prepares immutable pipeline state on the native CPU executor. */
 		void Prepare(const GraphicsBackend& requested, uint32_t width = 0, uint32_t height = 0,
-			std::shared_ptr<const NativeLLF::Frame> inventory = {}, uint32_t frame = 0);
+			std::shared_ptr<const NativeLLF::Frame> inventory = {}, uint32_t frame = 0, bool shareReceiver = false);
 		/** @brief Prepares static visibility guides for the current scene and inventory. */
 		void PrewarmStaticGuides(const GraphicsBackend&, std::shared_ptr<const TopLevel>, std::shared_ptr<const NativeLLF::Frame>, uint32_t frame, const ShadowTraceControls&);
 		/** @brief Reports whether a visibility offer exists for a frame. */
@@ -164,6 +167,8 @@ namespace DX12Native
 					slot->diagnosticPending = false;
 			warmup.reset();
 			inputPreparation.reset();
+			slotPreparation.reset();
+			oversizedChecks = 0;
 			staticGuides.reset();
 			ReportSkipped(Outcome::None);
 			initializationFailed = false;
@@ -180,7 +185,9 @@ namespace DX12Native
 		std::shared_ptr<InputPreparation> inputPreparation;
 		std::shared_ptr<SlotPreparation> slotPreparation;
 		std::shared_ptr<InputPreparation> SelectInputs(const GraphicsBackend&, std::shared_ptr<const NativeLLF::Frame>);
-		void FinishSlotPreparation(bool wait);
+		/** @brief Installs a prepared slot if it still serves the given request, and drops it otherwise. */
+		void FinishSlotPreparation(bool wait, uint32_t width, uint32_t height, uint32_t lightCount, bool shareReceiver);
+		bool IsIdle(const std::shared_ptr<ShadowMaskFrame>& slot) const;
 		uint64_t TrackedSlotBytes() const;
 		static std::shared_ptr<ShadowMaskFrame> CreateSlot(const GraphicsBackend&, ID3D12PipelineState*, uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked);
 		std::shared_ptr<Warmup> warmup;
@@ -203,10 +210,12 @@ namespace DX12Native
 		SharedFence visibilityReady;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline, softPipeline;
-		std::array<std::shared_ptr<ShadowMaskFrame>, 4> slots;
+		// Three queued frames, the DXGI default, the one before them, the new one and a second trace of it.
+		std::array<std::shared_ptr<ShadowMaskFrame>, 6> slots;
 		std::shared_ptr<ShadowMaskFrame> current;
 		std::optional<ShadowDiagnosticSnapshot> diagnosticSnapshot;
 		uint64_t nextFence = 0;
+		uint32_t oversizedChecks = 0;
 		uint32_t lastDispatchFrame = UINT32_MAX, dispatchesThisFrame = 0;
 		bool initializationFailed = false;
 		bool failureLogged = false;

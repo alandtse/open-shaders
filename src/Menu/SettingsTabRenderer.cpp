@@ -94,7 +94,6 @@ namespace
 		{ Ids::kStyling, "menu.settings.frame_padding", "Frame Padding" },
 		{ Ids::kStyling, "menu.settings.item_spacing", "Item Spacing" },
 		{ Ids::kStyling, "menu.settings.styling_tab_borders", "Borders" },
-		{ Ids::kStyling, "menu.settings.widget_border_size", "OS Editor Widget Border Size" },
 		{ Ids::kStyling, "menu.settings.styling_tab_rounding", "Rounding" },
 		{ Ids::kStyling, "menu.settings.section_tables", "Tables" },
 		{ Ids::kStyling, "menu.settings.section_docking", "Docking" },
@@ -686,12 +685,14 @@ void SettingsTabRenderer::RenderShadersSection()
 		Util::SectionCard card("##ShaderCacheStatus", MenuIcons::kShaders, T("menu.settings.card_shader_cache", "Shader Cache"));
 		const auto progress = shaderCache->GetTaskProgress();
 		const uint64_t failed = progress.failed;
-		if (shaderCache->IsCompiling()) {
-			ImGui::TextColored(Util::Colors::GetInfo(), "%s",
-				i18n->Format("menu.status.compiling",
-						{ { "done", std::to_string(progress.successful + progress.failed) }, { "total", std::to_string(progress.total) } },
-						"Compiling shaders {done}/{total}")
-					.c_str());
+		if (progress.Pending()) {
+			const std::unordered_map<std::string, std::string> args{
+				{ "done", std::to_string(progress.successful + progress.failed) }, { "total", std::to_string(progress.total) }
+			};
+			const auto status = progress.batch.compiling ?
+			                        i18n->Format("menu.status.compiling", args, "Compiling shaders {done}/{total}") :
+			                        i18n->Format("menu.status.loading", args, "Loading shaders {done}/{total}");
+			ImGui::TextColored(Util::Colors::GetInfo(), "%s", status.c_str());
 		} else if (progress.total == 0) {
 			Util::Text::Disabled("%s", T("menu.home.shaders_none", "No shaders compiled yet"));
 		} else {
@@ -849,13 +850,13 @@ void SettingsTabRenderer::RenderLanguageSection()
 {
 	auto* i18n = I18n::GetSingleton();
 	RenderLanguageCombo(T("menu.settings.language", "Language"));
+	Util::HoverTip(T("menu.settings.language_tooltip", "Select the display language for the {brand} interface."));
 	if (const int coverage = i18n->GetCoveragePercent(); coverage < 100) {
 		ImGui::TextDisabled("%s", i18n->Format("menu.settings.language_coverage",
 										  { { "percent", std::to_string(coverage) } },
 										  "Only {percent}% of the interface is translated in this language; the rest stays in English.")
 									  .c_str());
 	}
-	Util::HoverTip(T("menu.settings.language_tooltip", "Select the display language for the {brand} interface."));
 }
 
 void SettingsTabRenderer::RenderInterfaceOptions()
@@ -1067,8 +1068,7 @@ void SettingsTabRenderer::RenderThemesSection()
 
 	ImGui::SameLine();
 	if (Util::LabeledButton("##OpenThemesFolder", Icons::TI(MenuIcons::kFolder), T("menu.settings.open_themes_folder", "Open Themes Folder"))) {
-		std::filesystem::path themesPath = Util::PathHelpers::GetThemesRealPath();
-		ShellExecuteA(NULL, "open", themesPath.string().c_str(), NULL, NULL, SW_SHOWNORMAL);
+		Util::FileHelpers::OpenWithShell(Util::PathHelpers::GetThemesRealPath());
 	}
 	Util::HoverTip(T("menu.settings.open_themes_folder_tooltip", "Opens the Themes folder where you can add custom theme files."));
 
@@ -1146,6 +1146,8 @@ void SettingsTabRenderer::RenderThemesSection()
 					showUpdateFeedback = true;
 					changedSettings.clear();
 				}
+				// Saving rebuilds the theme list, so the old pointer is no longer valid.
+				currentThemeInfo = themeManager->GetThemeInfo(currentThemePreset);
 			} else {
 				logger::warn("Cannot update theme '{}' - theme info not found", currentThemePreset);
 				updateSuccess = false;
@@ -1300,6 +1302,10 @@ void SettingsTabRenderer::RenderThemesSection()
 				// Use the existing SaveTheme method to serialize the theme settings
 				json currentThemeJson;
 				globals::menu->SaveTheme(currentThemeJson);
+				// The new theme has no folder of its own, so it keeps using the cursor images of the themes they came from
+				auto newTheme = globals::menu->GetSettings().Theme;
+				Util::CursorLoader::RecordSourceThemes(*globals::menu, newTheme);
+				currentThemeJson["Theme"] = Menu::ThemeToJson(newTheme);
 
 				std::string displayName = strlen(newThemeDisplayName) > 0 ? std::string(newThemeDisplayName) : std::string(newThemeName);
 				std::string description = strlen(newThemeDescription) > 0 ? std::string(newThemeDescription) : "";
@@ -1442,11 +1448,11 @@ void SettingsTabRenderer::RenderFontsSection()
 			if (ImGui::BeginChild("##FontPreview", ImVec2(0.0f, 0.0f), ImGuiChildFlags_FrameStyle | ImGuiChildFlags_AutoResizeY)) {
 				MenuFonts::FontRoleGuard sampleFont(role);
 				ImGui::TextWrapped("%s", T("menu.settings.font_preview_sample", "The quick brown fox jumps over the lazy dog."));
-				ImGui::TextWrapped("%s", "0123456789 ABCDEFGHIJKLM abcdefghijklm");
+				ImGui::TextWrapped("%s", "0123456789 ABCDEFGHIJKLM abcdefghijklm");  // i18n-ignore: Latin glyph sample
 			}
 			ImGui::EndChild();
 			ImGui::PopStyleVar();
-			Util::SettingHint(Util::PathHelpers::ToUtf8(std::filesystem::path(roleSettings.File).filename()).c_str(), false);
+			Util::SettingHint(Util::PathHelpers::ToUtf8(Util::PathHelpers::FromUtf8(roleSettings.File).filename()).c_str(), false);
 
 			// Actions for this role
 			ImGui::Spacing();
@@ -1847,10 +1853,11 @@ void SettingsTabRenderer::RenderColorsSection()
 	DrawColorCard("##ColorsBase", MenuIcons::kPresets, T("menu.settings.colors_card_base", "Base"), baseColors);
 	DrawColorCard("##ColorsStatus", ICON_TI_ALERT_TRIANGLE, T("menu.settings.status", "Status"), statusColors);
 
-	const bool minimizedShown = pageState.filter.PassFilter("Minimized Transparency") && (!pageState.changedOnly || minimizedChanged);
+	const char* minimizedLabel = T("menu.settings.color_minimized_transparency", "Minimized Transparency");
+	const bool minimizedShown = pageState.filter.PassFilter(minimizedLabel) && (!pageState.changedOnly || minimizedChanged);
 	DrawColorCard("##ColorsHeadings", ICON_TI_LAYOUT_COLUMNS, T("menu.settings.feature_headings", "Feature Headings"), headingColors,
 		minimizedShown ? std::function<void()>([&] {
-			ImGui::SliderFloat(T("menu.settings.color_minimized_transparency", "Minimized Transparency"), &themeSettings.FeatureHeading.MinimizedFactor, 0.0f, 1.0f, "%.2f");
+			ImGui::SliderFloat(minimizedLabel, &themeSettings.FeatureHeading.MinimizedFactor, 0.0f, 1.0f, "%.2f");
 			if (minimizedChanged) {
 				ImGui::SameLine();
 				if (Util::IconButton("##ResetMinimized", Icons::TI(MenuIcons::kRestore), T("menu.settings.color_reset_tooltip", "Reset to the theme's colour")))

@@ -2,7 +2,7 @@
 
 #include <DirectXTex.h>
 
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "GpuPass.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -79,7 +79,7 @@ void RainLayer::CaptureDraw(ID3D11UnorderedAccessView* a_output)
 	if (state->currentShader->shaderType.get() != RE::BSShader::Type::Particle ||
 		state->currentPixelDescriptor != static_cast<uint32_t>(SIE::ShaderCache::ParticleShaderTechniques::EnvCubeRain))
 		return;
-	if (!globals::features::rainRefraction.loaded)
+	if (!globals::features::realRain.loaded)
 		return;
 
 	auto* context = globals::d3d::context;
@@ -120,7 +120,7 @@ void RainLayer::CaptureDraw(ID3D11UnorderedAccessView* a_output)
 	D3D11_VIEWPORT viewport{};
 	context->RSGetViewports(&viewportCount, &viewport);
 	const float2 rasterSize{ static_cast<float>(texture->desc.Width), static_cast<float>(texture->desc.Height) };
-	if (!globals::features::rainRefraction.BindRenderSpace(rasterSize, { viewport.Width / rasterSize.x, viewport.Height / rasterSize.y }, true))
+	if (!globals::features::realRain.BindRenderSpace(rasterSize, { viewport.Width / rasterSize.x, viewport.Height / rasterSize.y }, true))
 		return;
 
 	if (frame != state->frameCount) {
@@ -136,7 +136,7 @@ void RainLayer::CaptureDraw(ID3D11UnorderedAccessView* a_output)
 	viewport.Width = rasterSize.x;
 	viewport.Height = rasterSize.y;
 	context->RSSetViewports(1, &viewport);
-	context->OMSetBlendState(globals::features::rainRefraction.GetCommonBufferData().Enable ? alphaBlend.get() : additiveBlend.get(), blendFactor, sampleMask);
+	context->OMSetBlendState(globals::features::realRain.GetCommonBufferData().Enable ? alphaBlend.get() : additiveBlend.get(), blendFactor, sampleMask);
 	globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET, RE::BSGraphics::ShaderFlags::DIRTY_ALPHA_BLEND, RE::BSGraphics::ShaderFlags::DIRTY_VIEWPORT);
 	pending = true;
 }

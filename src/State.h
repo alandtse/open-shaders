@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <d3d11_1.h>
 #include <format>
 #include <iterator>
@@ -151,6 +152,8 @@ public:
 	/// Publishes the tone pass result to ISHDR and HDR Display without changing frame ownership.
 	void SetPostProcessingFallback(bool fallback);
 	bool IsPostProcessingFallback() const { return postProcessingFallback; }
+	/** @brief Tells shaders the first-person pass is drawing, so they take absolute positions from the world eye. */
+	void SetFirstPersonView(bool firstPersonView);
 	/// True during the scene's post-processing; false for the engine's 3D menu pass.
 	bool inScenePostProcessing = false;
 	/** Dispatches the HDR tonemap pass when a feature replaces vanilla rendering. */
@@ -194,7 +197,7 @@ public:
 	json GetUnsavedSettingsChanges();
 
 	/** @brief Saves a feature's boot preference immediately; returns false on failure. */
-	bool SetFeatureBootEnabled(const std::string& featureName, bool enabled);
+	bool SetFeatureBootEnabled(const std::string& featureName, bool enabled, json preferences = json::object());
 	/** @brief Saves a loaded feature's favorite status immediately; returns false on failure. */
 	bool SetFeatureFavorite(const std::string& featureName, bool favorite);
 	/** @brief Saves category or alphabetical feature sorting immediately; returns false on failure. */
@@ -304,6 +307,9 @@ public:
 	 * @param a_ini The cache INI to write into.
 	 */
 	void WriteDiskCacheInfo(CSimpleIniA& a_ini);
+
+	/** @brief Applies the "Log Level" stored under "Advanced", if there is a valid one. */
+	void ApplySavedLogLevel(const json& a_settings);
 
 	/**
 	 * @brief Sets the global log level and flushes on that level.
@@ -501,12 +507,15 @@ public:
 		IsSun = 1 << 4,
 		SuppressExternalEmittance = 1 << 5,
 		AdditiveLighting = 1 << 6,
+		SourceAlphaBlend = 1 << 8,
 		IsAurora = 1 << 10,
 		IsMoon = 1 << 11,
 		ProjectedTextureIsSRGB = 1 << 12,
 		GrassPBR = 1 << 13,
 		NoSkyScattering = 1 << 9,  ///< Cloud layer drawn without Effects11 cloud scattering
 		IsSecunda = 1 << 14,
+		WaterFlowmapAtlas = 1 << 15,  ///< Water draw whose ObjectUV and CellTexCoordOffset hold Unified Water flowmap atlas values
+		HairNormalFlow = 1 << 16,     ///< Hair normal map holds the normal xy in RG and the flow xy in BA (HairSpecular)
 		// --- Open Shaders fork-only flags below: reserved high end, not upstream's sequence. ---
 		IsEye = 1u << 31,
 		IsCharacterRainSurface = 1u << 30,
@@ -520,8 +529,7 @@ public:
 		SnowLODTree = 1u << 22,
 		SnowInactive = 1u << 21,
 		MenuItem = 1u << 20,
-		CarriedShadowLight = 1u << 19,
-		WaterFlowmapAtlas = 1u << 18
+		CarriedShadowLight = 1u << 19
 	};
 
 	/** @brief Bitflags describing extra feature-specific properties related to terrain displacement and material models. */
@@ -535,7 +543,8 @@ public:
 		THLand5HasDisplacement = 1 << 5,
 		ETMaterialModel = 0b111 << 6,
 		THLandHasDisplacement = 1 << 9,
-		TVMeshVariation = 1 << 10
+		TVMeshVariation = 1 << 10,
+		TerrainNoBlend = 1 << 11
 	};
 
 	bool inWorld = false;
@@ -581,7 +590,7 @@ public:
 	/**
 	 * @brief Updates the shared constant buffer data based on world state and rendering pass.
 	 * @note Every call re-uploads the whole buffer from a zeroed struct, so a field only set when a_inWorld is true
-	 * reads as zero after an out-of-world call. WaterData is carried over from the last in-world call.
+	 * reads as zero after an out-of-world call. WaterData is shared across the frame's depth and color passes.
 	 * @param a_inWorld Whether the camera is in world space.
 	 * @param a_prepass Whether this is a prepass rendering phase.
 	 */
@@ -635,7 +644,7 @@ public:
 		float TreeLeafBaseWindFlutterGain;
 		uint EnableAmbientGrassWind;
 
-		float MaterialEmissiveMultiplier = 1.0f;
+		float MaterialEmissiveMultiplier = 1.0f;  // Interior Sun window glow scale for this lighting draw, 1 otherwise
 		float GrassWindFlutterStrength;
 		float GrassWindFlutterFrequency;
 		float GrassWindSensitivity;
@@ -656,6 +665,10 @@ public:
 		float3 canopyPadding;
 
 		float4 PerDrawFeatureData[kPerDrawFeatureDataCount];
+
+		// Extended Materials height pyramid slices of the draw's height sources, two 16-bit
+		// slices per element (ExtendedMaterials::PrepareHeightPyramids).
+		uint HeightPyramidSlices[4];
 
 		bool operator==(const PermutationCB& other) const
 		{
@@ -692,7 +705,9 @@ public:
 			       TreeWindProbeTop.y == other.TreeWindProbeTop.y &&
 			       TreeWindProbeTop.z == other.TreeWindProbeTop.z &&
 			       GrassCanopyHeight == other.GrassCanopyHeight &&
-			       std::ranges::equal(PerDrawFeatureData, other.PerDrawFeatureData);
+			       // Features store integers here; as floats some are NaN, which never compares equal.
+			       std::memcmp(PerDrawFeatureData, other.PerDrawFeatureData, sizeof(PerDrawFeatureData)) == 0 &&
+			       std::ranges::equal(HeightPyramidSlices, other.HeightPyramidSlices);
 		}
 	};
 	static_assert(offsetof(PermutationCB, EnableAmbientGrassWind) == 60);
@@ -704,7 +719,8 @@ public:
 	static_assert(offsetof(PermutationCB, TreeWindProbeTop) == 128);
 	static_assert(offsetof(PermutationCB, GrassCanopyHeight) == 144);
 	static_assert(offsetof(PermutationCB, PerDrawFeatureData) == 160);
-	static_assert(sizeof(PermutationCB) == 256);
+	static_assert(offsetof(PermutationCB, HeightPyramidSlices) == 256);
+	static_assert(sizeof(PermutationCB) == 272);
 	static_assert(sizeof(PermutationCB) % 16 == 0);
 	STATIC_ASSERT_ALIGNAS_16(PermutationCB);
 
@@ -745,7 +761,9 @@ public:
 		float RcpPreExposure = 1.0f;
 		float PreviousPreExposure = 1.0f;
 		float PreExposureHistoryRatio = 1.0f;
-		float RefractionScale;  // ISRefraction.hlsl heat-shimmer multiplier; 1.0 = unmodified vanilla strength
+		float3 WorldEyePosition;  // Eye of the main world view
+		uint FirstPersonView;     // The first-person pass is drawing
+		float RefractionScale;    // ISRefraction.hlsl heat-shimmer multiplier; 1.0 = unmodified vanilla strength
 		float3 pad1;
 		WindField::WindTuning WindFieldTuning;
 		float4 WindFieldAmbient;  // xyz: selected mean weather velocity, w: accumulated gust travel
@@ -766,6 +784,7 @@ public:
 	static_assert(offsetof(SharedDataCB, VRFoveationData0) % 16 == 0);
 	static_assert(offsetof(SharedDataCB, VRFoveationCenterOffsets) % 16 == 0);
 	static_assert(offsetof(SharedDataCB, HDRData) % 16 == 0);
+	static_assert(offsetof(SharedDataCB, WorldEyePosition) % 16 == 0);
 	static_assert(offsetof(SharedDataCB, WindFieldTuning) % 16 == 0);
 	static_assert(offsetof(SharedDataCB, WindFieldAmbient) % 16 == 0);
 	static_assert(offsetof(SharedDataCB, WindFieldPreviousAmbient) % 16 == 0);

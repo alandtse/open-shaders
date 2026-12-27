@@ -6,6 +6,7 @@
 #include "CoatingUnwrap.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "State.h"
+#include "Utils/AsyncShaderSet.h"
 #include <array>
 #include <atomic>
 #include <future>
@@ -60,10 +61,10 @@ namespace ScreenSpacePhysicalParticles
 		void Capture();
 		void FinishCapture();
 		void PrepareDraw(ID3D11DeviceContext* context, UINT indexCount, UINT startIndex, INT baseVertex);
-		void SetDrawGeometry(RE::BSGeometry* geometry);
+		/** @brief Sets or clears the coating constants for a lighting draw. @return True if the geometry holds a coating surface, so PrepareDraw must see its draws. */
+		bool BeginDraw(RE::BSGeometry* geometry);
 		void BeginFrame(float deltaTime, bool required);
 		void Resolve(bool force = false);
-		void BindMaterial(RE::BSGeometry* geometry);
 		/// Sets the feature that owns a channel; call during setup with a provider that outlives the singleton.
 		void SetChannelProvider(CoatingChannel channel, ICoatingChannelProvider* provider) noexcept;
 		Core::EventRouteHandle Register();
@@ -73,6 +74,8 @@ namespace ScreenSpacePhysicalParticles
 		ID3D11ShaderResourceView* MeshBindingsSRV() const noexcept { return meshBindings ? meshBindings->srv.get() : nullptr; }
 		void Consume(const Core::GPUEventConsumerContext& input) override;
 		bool Needed() const noexcept { return required.load() || requested.load() || dumpRequested.load(); }
+		/** @brief True when a frame without particles still has coating work that needs an isolated context. */
+		bool Active() const noexcept { return meshWorkPending || captureRequired.load() || PaintChanging(); }
 		nlohmann::json Inspect() const;
 		void Reset();
 		void ClearShaderCache();
@@ -176,6 +179,7 @@ namespace ScreenSpacePhysicalParticles
 		static constexpr UINT kCoordinatesSlot = 123, kBindPositionsSlot = 125;
 		// Layout of ActorCoatingDrawData.hlsli.
 		static void WriteDrawData(const MaterialParameters& material, const std::array<UINT, 4>& coordinates);
+		void BindMaterial(std::uint32_t slot);
 		CoatingChannelState ChannelState(CoatingChannel channel) const noexcept;
 		std::array<ICoatingChannelProvider*, std::to_underlying(CoatingChannel::kCount)> channelProviders{};
 		void Setup();
@@ -203,12 +207,17 @@ namespace ScreenSpacePhysicalParticles
 		void ReconcileLookups(std::uint32_t changedActors);
 		void ClearLookup(std::uint32_t slot);
 		void Reconcile();
+		/// False while aging would leave every texel as it is: no new deposit, washing water, rebase or switched channel.
+		bool PaintChanging() const noexcept { return occupied != 0 && (depositsPending || agingDue || coatingParameters.padding != 0); }
 		void AgeCoatings(float deltaTime);
+		void UpdateSurfaces();
+		/// Sends the records of the last UpdateSurfaces unless the GPU already has them; call before a pass reads them.
 		void UploadSurfaces();
 		void InvalidateLookup();
 		std::vector<Pose> poses;
 		std::vector<Resident> residents;
 		std::unique_ptr<ConstantBuffer> constants;
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11VertexShader> referenceVS;
 		std::unique_ptr<Buffer> referenceCapsules;
 		winrt::com_ptr<ID3D11GeometryShader> lookupGS;
@@ -222,6 +231,8 @@ namespace ScreenSpacePhysicalParticles
 		std::array<Surface, kSurfaces> surfaces{};
 		std::unordered_map<RE::BSGeometry*, std::uint32_t> surfaceSlots;
 		std::unique_ptr<Buffer> surfaceBuffer, activity;
+		std::array<SurfaceGPU, kSurfaces> surfaceRecords{};
+		bool recordsPending{};
 		std::unique_ptr<ConstantBuffer> coatingCB;
 		std::unique_ptr<ConstantBuffer> coordinateCB;
 		Constants frameConstants{};
@@ -232,6 +243,8 @@ namespace ScreenSpacePhysicalParticles
 		float resolveDelta{};
 		std::array<float2, kSurfaces> decayScales{};
 		std::array<bool, kSurfaces> rebase{};
+		bool agingDue{};
+		bool depositsPending{};
 		winrt::com_ptr<ID3D11Texture2D> coatings, attachments;
 		winrt::com_ptr<ID3D11ShaderResourceView> attachmentSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> attachmentUAV;

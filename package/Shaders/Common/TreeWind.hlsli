@@ -84,20 +84,17 @@ namespace TreeWind
 	}
 
 	/** @brief Bends the common tree axis at constant arc length and carries detail motion with it. */
-	float3 GetWorldDisplacement(float3 restPosition, float3 animatedPosition,
-		row_major float3x4 worldMatrix, float2 windVelocity, out float3x3 normalTransform)
+	float3 BendDisplacement(float3 restPosition, float3 animatedPosition,
+		float2 windVelocity, float3 root, float3 treeAxis,
+		float boundsHeight, float upperRange, float maximumPercent, float sensitivity, out float3x3 normalTransform)
 	{
 		normalTransform = (float3x3)Math::IdentityMatrix;
-		float3 root = mul(worldMatrix, float4(Permutation::TreeWindProbeBase.xyz, 1.0)).xyz;
-		float3 treeAxis = mul(worldMatrix, float4(
-											   Permutation::TreeWindProbeTop.xyz - Permutation::TreeWindProbeBase.xyz, 0.0))
-		                      .xyz;
 		float treeHeight = length(treeAxis);
-		if (Permutation::TreeWindBoundsHeight <= EPSILON_WIND_HEIGHT || treeHeight <= EPSILON_WIND_HEIGHT)
+		if (boundsHeight <= EPSILON_WIND_HEIGHT || treeHeight <= EPSILON_WIND_HEIGHT)
 			return 0.0.xxx;
 		treeAxis /= treeHeight;
 
-		float upperBendRange = max(Permutation::TreeWindUpperBendRange * 0.01, 0.05);
+		float upperBendRange = max(upperRange * 0.01, 0.05);
 		float bendLength = treeHeight * upperBendRange;
 		float bendStart = treeHeight - bendLength;
 		float vertexHeight = dot(restPosition - root, treeAxis);
@@ -105,9 +102,9 @@ namespace TreeWind
 		if (arcLength <= 0.0)
 			return 0.0.xxx;
 
-		float bendStrength = max(Permutation::TreeWindMaximumDisplacementPercent, 0.0) * 0.01 *
+		float bendStrength = max(maximumPercent, 0.0) * 0.01 *
 		                     max(Permutation::TrunkWindBendSensitivity, 0.0) *
-		                     max(Permutation::TreeBendModelSensitivity, 0.0);
+		                     max(sensitivity, 0.0);
 		float3 bendDirection = float3(windVelocity, 0.0);
 		bendDirection -= treeAxis * dot(bendDirection, treeAxis);
 		float windStrength = length(bendDirection);
@@ -147,6 +144,18 @@ namespace TreeWind
 		float3 sectionPosition = radialPosition + treeAxis * max(vertexHeight - treeHeight, 0.0) +
 		                         (animatedPosition - restPosition);
 		return centerDisplacement + mul(rotation, sectionPosition) - sectionPosition;
+	}
+
+	float3 GetWorldDisplacement(float3 restPosition, float3 animatedPosition,
+		row_major float3x4 worldMatrix, float2 windVelocity, out float3x3 normalTransform)
+	{
+		float3 root = mul(worldMatrix, float4(Permutation::TreeWindProbeBase.xyz, 1.0)).xyz;
+		float3 treeAxis = mul(worldMatrix, float4(
+											   Permutation::TreeWindProbeTop.xyz - Permutation::TreeWindProbeBase.xyz, 0.0))
+		                      .xyz;
+		return BendDisplacement(restPosition, animatedPosition, windVelocity, root, treeAxis, Permutation::TreeWindBoundsHeight,
+			Permutation::TreeWindUpperBendRange, Permutation::TreeWindMaximumDisplacementPercent,
+			Permutation::TreeBendModelSensitivity, normalTransform);
 	}
 
 	struct SamplePositions
@@ -190,12 +199,12 @@ namespace TreeWind
 			return sample;
 		}
 
-		float3 LimitTrunkTransientVelocity(float3 transientVelocity)
+		float3 LimitTrunkTransientVelocity(float3 transientVelocity, float sensitivity, float maximumBend)
 		{
 			float bendSensitivity = max(Permutation::TrunkWindBendSensitivity, 0.0f) *
-			                        max(Permutation::TreeBendModelSensitivity, 0.0f);
+			                        max(sensitivity, 0.0f);
 			float responseSpeed = length(transientVelocity) * bendSensitivity;
-			float maximumResponse = max(Permutation::TreeTransientMaximumBendMultiplier, 0.0f);
+			float maximumResponse = max(maximumBend, 0.0f);
 			if (maximumResponse <= EPSILON_WIND_RESPONSE)
 				return 0.0.xxx;
 			float responseRatio = responseSpeed / maximumResponse;
@@ -209,7 +218,8 @@ namespace TreeWind
 		{
 			Sample sample = ResolveAmbientSample(filteredAmbientVelocity);
 			float3 trunkTransientVelocity = LimitTrunkTransientVelocity(
-				trunkTransientSample.velocity * max(transientInfluence.x, 0.0f));
+				trunkTransientSample.velocity * max(transientInfluence.x, 0.0f),
+				Permutation::TreeBendModelSensitivity, Permutation::TreeTransientMaximumBendMultiplier);
 			float leafTransientInfluence = max(transientInfluence.y, 0.0f);
 			float transientLeafSpeed =
 				length(leafTransientSample.velocity.xy) +

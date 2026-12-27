@@ -65,6 +65,7 @@ add_executable(
     test_bootsnapshot.cpp
     test_dynamicnearclip.cpp
     test_camera_reprojection.cpp
+    test_projection_math.cpp
     test_dlssg_dynamic.cpp
     test_dlssg_preset.cpp
     test_runtimeupscalerpolicy.cpp
@@ -80,6 +81,7 @@ add_executable(
     test_stringutils.cpp
     test_isl_radiusmath.cpp
     test_lightingownership.cpp
+    test_lightplacer_text.cpp
     test_shadowcaster_math.cpp
     test_lodshadow_update_budget.cpp
     test_atmospherelutcache.cpp
@@ -87,6 +89,8 @@ add_executable(
     test_cloud_capture_window.cpp
     test_gpupassnames.cpp
     test_atlas_allocator.cpp
+    test_skin_legacy_textures.cpp
+    test_skin_material.cpp
     test_mathutils.cpp
     test_capsule_fit.cpp
     test_preset_helpers.cpp
@@ -94,12 +98,16 @@ add_executable(
     test_snowdeformation_math.cpp
     test_rain_texture_footprint.cpp
     test_rain_math.cpp
+    test_real_rain_motion.cpp
+    test_real_rain_drop_anchor.cpp
     test_llf_sanitize.cpp
     test_llf_sun_shadows.cpp
+    test_local_contact_settings.cpp
     test_litregion.cpp
     test_interior_sun_intensity.cpp
     test_litcap.cpp
     test_passchainguard.cpp
+    test_shadowdrawgate.cpp
     test_hdr_png_metadata.cpp
     test_cacheinvalidation.cpp
     test_compilededupe.cpp
@@ -112,6 +120,7 @@ add_executable(
     test_featureflipimpact.cpp
     test_devbenchnotices.cpp
     test_shadercacheclear.cpp
+    test_asyncshaderset.cpp
     test_generationclaim.cpp
     test_dx12_runtime_tasks.cpp
     test_dx12_scene_prep.cpp
@@ -121,6 +130,7 @@ add_executable(
     test_render_extent.cpp
     test_dlssg_input_fence.cpp
     test_lightattachgate.cpp
+    test_childslots.cpp
     test_pointersearch.cpp
     test_splitlatchbackoff.cpp
     test_shaderinclude.cpp
@@ -139,7 +149,9 @@ add_executable(
     test_sspp_coating_capacity.cpp
     test_sspp_coating_unwrap.cpp
     test_sspp_height_scroll.cpp
+    test_sspp_idle.cpp
     test_sspp_native_particles.cpp
+    test_sspp_newborn_requests.cpp
     test_sspp_pressure_filter.cpp
     test_sspp_snow_rate.cpp
     test_sspp_snow_weather.cpp
@@ -148,6 +160,7 @@ add_executable(
     test_windstorm.cpp
     test_tree_geometry_names.cpp
     test_swingsuppression.cpp
+    test_water_cache_build.cpp
     test_water_flowmap_layout.cpp
     test_sehguard.cpp
     test_shader_lookup_cache.cpp
@@ -169,6 +182,7 @@ add_executable(
     test_furshellassetscan.cpp
     test_furshelllimits.cpp
     test_detailmaps_rulecache.cpp
+    test_pbr_material_extensions.cpp
     test_furinertiaspring.cpp
     test_region.cpp
     test_bound_points.cpp
@@ -181,6 +195,7 @@ add_executable(
     test_vr_helper_combo.cpp
     test_profiler.cpp
     test_ui_blend_coverage.cpp
+    test_isolatedcontextstate.cpp
     test_stagingreadbackring.cpp
     # Stub I18n::Get so units-under-test that call T() (Subrect's DrawEditor)
     # link without pulling the translation loader into the test binary.
@@ -188,7 +203,9 @@ add_executable(
     # Compile the unit-under-test directly into the test binary so we don't
     # depend on the plugin DLL build (which pulls in FFX/Streamline/etc.).
     "${CMAKE_SOURCE_DIR}/src/Profiler.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Features/Skin/Material/Material.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/ActionRegistry.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Utils/AsyncShaderSet.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/Subrect.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/RegionOverlay.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/SphericalHarmonics.cpp"
@@ -208,6 +225,12 @@ add_executable(
     "${CMAKE_SOURCE_DIR}/src/Features/Wind/TransientWindImpulse.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/ScreenSpacePhysicalParticles/Actors/CoatingUnwrap.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/ScreenSpacePhysicalParticles/Fields/WindFieldReadback.cpp"
+)
+
+set_source_files_properties(
+    "${CMAKE_SOURCE_DIR}/src/Features/Skin/Material/Material.cpp"
+    PROPERTIES
+        COMPILE_OPTIONS "/FI${CMAKE_CURRENT_SOURCE_DIR}/skin_material_prelude.h"
 )
 
 # CoatingUnwrap links xatlas, a test-only dependency kept off screenshot_tests_devbench.

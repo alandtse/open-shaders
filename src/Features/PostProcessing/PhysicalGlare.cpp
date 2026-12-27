@@ -456,6 +456,15 @@ void PhysicalGlare::ReleaseFFTTextures()
 	outputReady = false;
 }
 
+void PhysicalGlare::ReleaseIdleResources()
+{
+	constexpr uint32_t kIdleReleaseFrames = 600;
+	if (!texOutput || ++idleFrames <= kIdleReleaseFrames)
+		return;
+	ReleaseFFTTextures();
+	texOutput.reset();
+}
+
 bool PhysicalGlare::EnsureTargets(uint resolution)
 {
 	if (texOutput && currentFFTResolution == resolution)
@@ -922,6 +931,7 @@ void PhysicalGlare::Draw(TextureInfo& inout_tex)
 		}))
 		return;
 
+	idleFrames = 0;
 	if (!EnsureTargets(NormaliseFFTResolution(settings.FFTResolution))) {
 		outputReady = false;
 		return;

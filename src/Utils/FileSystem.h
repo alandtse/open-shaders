@@ -47,6 +47,7 @@ namespace Util
 		/** @brief Preset library folders, relative to the CommunityShaders plugin directory. */
 		constexpr const char* kUnifiedPresetsSubdir = "Presets";
 		constexpr const char* kEffects11PresetsSubdir = "Effects11/Presets";
+		constexpr const char* kLutsSubdir = "LUTs";
 
 		/**
 		 * Gets the base Data directory path
@@ -61,8 +62,8 @@ namespace Util
 		std::filesystem::path GetCommunityShaderPath();
 
 		/**
-		 * Gets the CommunityShaders_ImGui.ini file path
-		 * @return Data / "SKSE" / "Plugins" / "CommunityShaders_ImGui.ini"
+		 * Gets the OpenShaders_ImGui.ini file path
+		 * @return Data / "SKSE" / "Plugins" / "OpenShaders_ImGui.ini"
 		 */
 		std::filesystem::path GetImGuiIniPath();
 
@@ -126,6 +127,12 @@ namespace Util
 		 * @return CommunityShaderPath / "Themes"
 		 */
 		std::filesystem::path GetThemesPath();
+
+		/**
+		 * Gets the LUTs directory path
+		 * @return CommunityShaderPath / "LUTs"
+		 */
+		std::filesystem::path GetLutsPath();
 
 		/**
 		 * Gets the Translations directory path for i18n locale files
@@ -234,6 +241,13 @@ namespace Util
 		std::filesystem::path GetUnifiedPresetsRealPath();
 
 		/**
+		 * Returns the real path to the LUTs directory (for Explorer / file dialog initial directory).
+		 * @return  <mod_root> / "SKSE" / "Plugins" / "CommunityShaders" / "LUTs", or the in-game path when
+		 *          the mod root is unknown
+		 */
+		std::filesystem::path GetLutsRealPath();
+
+		/**
 		 * @brief Directories to scan for a CommunityShaders subfolder: the Data (VFS) path, then the mod's
 		 * real folder when distinct, since MO2 hides folders created there mid-session from the VFS.
 		 * @param relativePath Path under CommunityShaders, e.g. "Presets".
@@ -339,6 +353,9 @@ namespace Util
 		 */
 		std::string ToUtf8(const std::filesystem::path& path);
 
+		/** @brief Whether path::string() can hold the path; it throws on characters outside the ANSI code page. */
+		bool FitsAnsi(const std::filesystem::path& path) noexcept;
+
 		/**
 		 * Path from UTF-8 text (path(std::string) reads it as ANSI), without throwing.
 		 * @param utf8 UTF-8 text, e.g. a JSON string
@@ -360,7 +377,7 @@ namespace Util
 			int indent, std::string_view context);
 		/** @brief Resolves an existing file's physical path through its handle, including virtual filesystems. */
 		std::filesystem::path ResolveExistingFile(const std::filesystem::path& path);
-		/** @brief Backs up and migrates obsolete ImGui geometry; failure preserves the existing file. */
+		/** @brief Imports the shared layout once and backs up obsolete private layouts before migration. */
 		std::optional<unsigned> PrepareImGuiLayout(const std::filesystem::path& path);
 
 		/**
@@ -379,7 +396,7 @@ namespace Util
 		 * @param description Human-readable description for logging
 		 * @return DeletionResult with success status and details
 		 */
-		DeletionResult SafeDelete(const std::string& path, const std::string& description);
+		DeletionResult SafeDelete(const std::filesystem::path& path, const std::string& description);
 
 		/**
 		 * Ensures a directory exists, creating it if necessary with proper error handling

@@ -144,7 +144,6 @@ namespace SkinMaterials
 			if (!a_value.contains("version") || a_value.at("version") != Version)
 				throw std::runtime_error(T("feature.skin.material_file_wrong_version", "Unsupported Skin material file version."));
 			Definition result;
-			// A material file has no layer of its own to fall back to, so "explicitly none" and "not set" mean the same.
 			result.material = Apply({}, DecodeChanges(a_value));
 			if (a_value.contains("authoredFor")) {
 				const auto& authored = a_value.at("authoredFor");
@@ -223,8 +222,10 @@ namespace SkinMaterials
 			}
 		for (size_t i = 0; i < a_changes.textures.size(); ++i) {
 			const auto& texture = a_changes.textures[i];
-			if (texture.mode != TextureMode::Inherit)
+			if (texture.mode != TextureMode::Inherit) {
 				a_base.textures[i] = texture.mode == TextureMode::Resource ? texture.path : "";
+				a_base.none[i] = texture.mode == TextureMode::Default;
+			}
 		}
 		a_base.enabled = true;
 		return a_base;
@@ -235,8 +236,10 @@ namespace SkinMaterials
 		for (size_t i = 0; i < ParameterCount; ++i)
 			if (!a_material.enabled || !a_material.specified[i])
 				a_material.parameters.values[i] = a_defaults.values[i];
-		if (!a_material.enabled)
+		if (!a_material.enabled) {
 			a_material.textures = {};
+			a_material.none = {};
+		}
 		a_material.specified.fill(true);
 		a_material.enabled = true;
 		return a_material;
@@ -246,16 +249,6 @@ namespace SkinMaterials
 	{
 		a_changes.textures = {};
 		return a_changes;
-	}
-
-	bool IsCompatible(const RE::BSShaderProperty* a_property)
-	{
-		const auto* material = a_property ? a_property->material : nullptr;
-		using Feature = RE::BSShaderMaterial::Feature;
-		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-		return material && material->GetType() == RE::BSShaderMaterial::Type::kLighting &&
-		       (material->GetFeature() == Feature::kFaceGen || material->GetFeature() == Feature::kFaceGenRGBTint) &&
-		       !a_property->flags.any(Flag::kMenuScreen, Flag::kEnvMap, Flag::kMultiLayerParallax, Flag::kDecal, Flag::kDynamicDecal);
 	}
 
 	nlohmann::ordered_json Encode(const Changes& a_changes)
@@ -283,6 +276,8 @@ namespace SkinMaterials
 		for (size_t i = 0; i < TextureCount; ++i)
 			if (!a_material.textures[i].empty())
 				changes.textures[i] = { TextureMode::Resource, a_material.textures[i] };
+			else if (a_material.none[i])
+				changes.textures[i] = { TextureMode::Default, {} };
 		const auto body = Encode(changes);
 		nlohmann::ordered_json result{ { "format", Format }, { "version", Version } };
 		result["parameters"] = body.at("parameters");

@@ -3,6 +3,8 @@
 
 #include "SnowDeformation/Noise.hlsli"
 #include "SnowDeformation/Surface.hlsli"
+#define SD_BLANKET_SAMPLE_SCALE 4.0
+#define SD_BLANKET_SAMPLE_INVERSE_SCALE 0.25
 
 #ifndef SD_MATERIAL_REGISTER0
 #	define SD_MATERIAL_REGISTER0 t7
@@ -78,6 +80,7 @@ float SDBlanketHeight(float4 data, SDMaterial material)
 	return material.valid * min(data.x * max(material.first.x, saturate(data.z)), data.y);
 }
 
+// A single return avoids FXC reporting an uninitialized height in the transport passes.
 float SDInitialBlanketHeight(float coverage, float potential, float2 cellPosition)
 {
 	static const float octaveRatio = 0.5;
@@ -85,21 +88,29 @@ float SDInitialBlanketHeight(float coverage, float potential, float2 cellPositio
 	static const float fineAmplitude = coarseAmplitude * octaveRatio;
 	static const float minThreshold = fineAmplitude;
 	static const float maxThreshold = 1.0 - fineAmplitude;
-	[branch] if (potential <= 0.0 || coverage <= minThreshold) return 0.0;
-	[branch] if (coverage >= 1.0) return potential;
-
-	// cellPosition must be wrapped to the blanket grid, or the hole pattern jumps.
-	const float coarse = 2.0 * SDBlanketNoise(cellPosition * octaveRatio, (BLANKET_TEXELS / 2) - 1) - 1.0;
-	const float coarseThreshold = 0.5 + coarseAmplitude * coarse;
-	const float low = clamp(coarseThreshold - fineAmplitude, minThreshold, maxThreshold);
-	const float high = clamp(coarseThreshold + fineAmplitude, minThreshold, maxThreshold);
-	[branch] if (coverage <= low) return 0.0;
-	[branch] if (coverage >= min(high + coarseAmplitude, 1.0)) return potential;
-
-	const float2 warped = cellPosition + octaveRatio * (1.0 + coarse * float2(1.0, -1.0));
-	const float fine = 2.0 * SDBlanketNoise(warped, BLANKET_TEXELS - 1) - 1.0;
-	const float threshold = clamp(coarseThreshold + fineAmplitude * fine, minThreshold, maxThreshold);
-	return potential * smoothstep(threshold, min(threshold + coarseAmplitude, 1.0), coverage);
+	float result = 0.0;
+	if (potential > 0 && coverage > minThreshold) {
+		if (coverage >= 1.0)
+			result = potential;
+		else {
+			// cellPosition must be wrapped to the blanket grid, or the hole pattern jumps.
+			const float coarse = 2.0 * SDBlanketNoise(cellPosition * octaveRatio, (BLANKET_TEXELS / 2) - 1) - 1.0;
+			const float coarseThreshold = 0.5 + coarseAmplitude * coarse;
+			const float low = clamp(coarseThreshold - fineAmplitude, minThreshold, maxThreshold);
+			const float high = clamp(coarseThreshold + fineAmplitude, minThreshold, maxThreshold);
+			if (coverage > low) {
+				if (coverage >= min(high + coarseAmplitude, 1.0))
+					result = potential;
+				else {
+					const float2 warped = cellPosition + octaveRatio * (1.0 + coarse * float2(1.0, -1.0));
+					const float fine = 2.0 * SDBlanketNoise(warped, BLANKET_TEXELS - 1) - 1.0;
+					const float threshold = clamp(coarseThreshold + fineAmplitude * fine, minThreshold, maxThreshold);
+					result = potential * smoothstep(threshold, min(threshold + coarseAmplitude, 1.0), coverage);
+				}
+			}
+		}
+	}
+	return result;
 }
 
 #endif

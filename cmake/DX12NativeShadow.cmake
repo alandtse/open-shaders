@@ -29,6 +29,8 @@ if(NATIVE_SHADOW_DXC)
     foreach(_name IN LISTS NATIVE_DXIL_OUTPUT_NAMES)
         set(_source_name "${_name}")
         set(_contracts)
+        set(_profile cs_6_5)
+        set(_entry -E main)
         if(_name STREQUAL "ShadowRTRawSlices")
             set(_source_name "ShadowRT")
             set(_contracts ${_shadow_contracts})
@@ -37,6 +39,31 @@ if(NATIVE_SHADOW_DXC)
                 ${_shadow_contracts}
                 "${_native_source_dir}/ShadowRT.hlsl6"
             )
+        elseif(_name MATCHES "^(IlluminationPipeline|IlluminationRegeneration|IlluminationDenoise)$")
+            set(_contracts
+                "${_native_common_dir}/NativeWaterWaves.hlsli"
+                "${_native_common_dir}/Math.hlsli"
+                "${_native_common_dir}/Random.hlsli"
+                "${_native_common_dir}/RaytracedIllumination.hlsli"
+            )
+            if(_name STREQUAL "IlluminationPipeline")
+                set(_profile lib_6_5)
+                set(_entry)
+                list(APPEND _contracts
+                    "${_native_source_dir}/IlluminationShading.hlsli"
+                    "${_native_source_dir}/IlluminationTraceRay.hlsli"
+                    "${_native_source_dir}/NativeIce.hlsli"
+                    "${_native_source_dir}/NativeSnowMaterial.hlsli"
+                    "${_native_source_dir}/NativeLightFalloff.hlsli"
+                    "${_native_common_dir}/IlluminationHit.hlsli"
+                    "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
+                    "${_native_common_dir}/NativeClusterLayout.hlsli"
+                    "${_native_common_dir}/NativeRayVisibility.hlsli"
+                    "${_native_common_dir}/NativeGeometryMasks.hlsli"
+                )
+            elseif(_name STREQUAL "IlluminationRegeneration")
+                list(APPEND _contracts "${_native_common_dir}/NativeRayRegeneration.hlsli")
+            endif()
         elseif(_name STREQUAL "BuildStaticLightGuide")
             set(_contracts
                 "${_native_common_dir}/NativeRayVisibility.hlsli"
@@ -51,9 +78,11 @@ if(NATIVE_SHADOW_DXC)
             OUTPUT "${_dxil}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
             COMMAND
-                "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
+                "${NATIVE_SHADOW_DXC}" -T ${_profile} ${_entry} -HV 2021 -O3
                 ${NATIVE_SHADER_VALIDATION_FLAGS} -I
-                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_dxil}"
+                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders"
+                -I "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12/Shaders"
+                -Fo "${_dxil}"
                 "${_source}"
             DEPENDS "${_source}" ${_contracts}
             VERBATIM

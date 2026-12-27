@@ -1,5 +1,6 @@
 // Unit tests for Util::FindPointer, which lets the light list search answer from a vector compare instead of one entry at a time.
 
+#include "Utils/ObjectAddress.h"
 #include "Utils/PointerSearch.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -16,6 +17,14 @@ namespace
 			list[i] = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(0x1000) + i * 0x140);
 		return list;
 	}
+}
+
+TEST_CASE("Collision object addresses must be aligned and in user space", "[utils][collision]")
+{
+	CHECK_FALSE(Util::IsPlausibleObjectAddress(0xFFFFFFFF30000A04ull));
+	CHECK_FALSE(Util::IsPlausibleObjectAddress(0xFFFFFFFF30000A00ull));
+	CHECK_FALSE(Util::IsPlausibleObjectAddress(0x30000A04ull));
+	CHECK(Util::IsPlausibleObjectAddress(0x30000A00ull));
 }
 
 TEST_CASE("An empty list never contains the pointer", "[PointerSearch]")

@@ -2,16 +2,19 @@
 
 #include "Buffer.h"
 #include "Feature.h"
-#include "OrthographicHeightUpdate.h"
+#include "Features/ScreenSpacePhysicalParticles/OrthographicHeightUpdate.h"
+#include "Features/ScreenSpacePhysicalParticles/Utils/GeometryCapture.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/Game.h"
-#include "Utils/GeometryCapture.h"
 
+#include <algorithm>
 #include <ankerl/unordered_dense.h>
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 #include <winrt/base.h>
 
@@ -45,11 +48,15 @@ namespace ScreenSpacePhysicalParticles
 		void Reset() noexcept;
 
 		/** @brief True once a solid height capture exists. */
-		[[nodiscard]] bool Ready() const noexcept { return ready; }
+		[[nodiscard]] bool Ready() const noexcept { return ready && !resetPending.load(std::memory_order_acquire); }
 		/** @brief Borrowed solid height field view; zero marks a missing surface. */
 		[[nodiscard]] ID3D11ShaderResourceView* SRV() const noexcept { return heightSRV.get(); }
 		/** @brief Borrowed debug view of the solid height field. */
 		[[nodiscard]] ID3D11ShaderResourceView* DebugSRV() const noexcept { return debugSRV.get(); }
+		/** @brief Terrain and static meshes before snow overlays. Borrow only within one capture frame. */
+		[[nodiscard]] ID3D11ShaderResourceView* TransportBaseSRV() const noexcept { return baseHeightSRV.get(); }
+		/** @brief LAND-only capture. Borrow only within one capture frame. */
+		[[nodiscard]] ID3D11ShaderResourceView* TerrainSurveySRV() const noexcept { return terrainHeightSRV.get(); }
 		/** @brief Borrowed overhead surface height view. */
 		[[nodiscard]] ID3D11ShaderResourceView* OcclusionSRV() const noexcept { return occlusionSRV.get(); }
 		/** @brief Borrowed debug view of the overhead surface field. */
@@ -57,7 +64,7 @@ namespace ScreenSpacePhysicalParticles
 		/** @brief Highest overhead surface in the capture. */
 		[[nodiscard]] float OcclusionTopZ() const noexcept { return occlusionTopZ; }
 		/** @brief True once a water height capture exists. */
-		[[nodiscard]] bool WaterReady() const noexcept { return waterReady; }
+		[[nodiscard]] bool WaterReady() const noexcept { return waterReady && !resetPending.load(std::memory_order_acquire); }
 		/** @brief Borrowed water height view. */
 		[[nodiscard]] ID3D11ShaderResourceView* WaterSRV() const noexcept { return waterHeightSRV.get(); }
 		/** @brief Borrowed debug view of the water height field. */
@@ -68,6 +75,8 @@ namespace ScreenSpacePhysicalParticles
 		[[nodiscard]] float Extent() const noexcept { return halfExtent * 2.0F; }
 		/** @brief World-space half-width of the solid capture. */
 		[[nodiscard]] float HalfExtent() const noexcept { return halfExtent; }
+		/** @brief World-space distance from the player that the next solid capture covers wherever its center snaps. */
+		[[nodiscard]] static float NextCaptureReach() noexcept;
 		/** @brief World units covered by one solid texel. */
 		[[nodiscard]] float TexelSize() const noexcept { return Extent() / static_cast<float>(dimension); }
 		/** @brief World-space center of the water capture. */
@@ -97,6 +106,12 @@ namespace ScreenSpacePhysicalParticles
 		[[nodiscard]] float CapturedWaterMaximumHeight() const noexcept { return capturedWaterMaximumHeight; }
 		/** @brief True while a manual recapture is pending. */
 		[[nodiscard]] bool RecaptureRequested() const noexcept { return recaptureRequested; }
+		/** @brief Asks for the next frame's captures while no particle needs them; ask again every frame they are needed. */
+		void RequestCapture() noexcept { captureRequested = true; }
+		/** @brief True when a caller asked for this frame's captures. */
+		[[nodiscard]] bool CaptureRequested() const noexcept { return captureRequested; }
+		/** @brief Returns CaptureRequested and withdraws the request. */
+		[[nodiscard]] bool TakeCaptureRequest() noexcept { return std::exchange(captureRequested, false); }
 		/** @brief Full solid captures since the last reset. */
 		[[nodiscard]] std::uint64_t FullCaptureCount() const noexcept { return fullCaptureCount; }
 		/** @brief Scroll captures since the last reset. */
@@ -195,6 +210,8 @@ namespace ScreenSpacePhysicalParticles
 		void SetupCapturePipelineResources(ID3D11Device* a_device);
 		/** @brief Evaluates capture preconditions, recentering, and solid/water capture readiness. */
 		bool PrepareCapture(bool a_captureAllowed, CaptureContext& a_context);
+		/** @brief True when nothing inside a_bound can change the texels this solid capture redraws. */
+		[[nodiscard]] bool MissesSolidCapture(const CaptureContext& a_context, const RE::NiBound& a_bound) const noexcept;
 		/** @brief Evaluates and records a solid height capture geometry candidate if inside dirty bounds. */
 		RE::BSVisit::BSVisitControl CollectSolidCandidate(CaptureContext& a_context, RE::BSGeometry* a_geometry);
 		/** @brief Evaluates and records a landscape geometry candidate for water terrain depth capture. */
@@ -213,6 +230,8 @@ namespace ScreenSpacePhysicalParticles
 		void ApplySolidOverlays(bool a_capturedSolid);
 		void EnsureShaders();
 		void ApplyPendingReset() noexcept;
+		[[nodiscard]] static std::uint32_t RequestedDimension() noexcept;
+		[[nodiscard]] static constexpr float CenterStep(std::uint32_t a_dimension) noexcept { return std::max(a_dimension / 128U, 1U) * kSolidWorldUnitsPerTexel; }
 		void QueueWaterSystemSnapshot();
 		void BuildWaterSystemSnapshot(std::uint64_t a_generation);
 		bool DrawGeometry(
@@ -230,6 +249,7 @@ namespace ScreenSpacePhysicalParticles
 		winrt::com_ptr<ID3D11RenderTargetView> scratchHeightRTV, scratchOcclusionRTV, scratchTerrainRTV;
 		winrt::com_ptr<ID3D11ShaderResourceView> scratchHeightSRV, scratchOcclusionSRV, scratchTerrainSRV;
 		winrt::com_ptr<ID3D11UnorderedAccessView> scratchHeightUAV, scratchOcclusionUAV, scratchTerrainUAV;
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11ComputeShader> scrollCS;
 		winrt::com_ptr<ID3D11GeometryShader> regionGS;
 		winrt::com_ptr<ID3D11Texture2D> heightTexture;
@@ -299,6 +319,7 @@ namespace ScreenSpacePhysicalParticles
 		bool lastInterior{};
 		bool hasCaptureAnchor{};
 		bool recaptureRequested{};
+		bool captureRequested{};
 		bool worldRootUnavailableLogged{};
 		bool ready{};
 		bool waterReady{};

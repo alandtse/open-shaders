@@ -10,6 +10,7 @@
 #include "GpuPass.h"
 #include "NativeLightPublication.h"
 #include "NativeResourceUpload.h"
+#include "ShadowSlotPolicy.h"
 #include "SurfaceVisibilityDeadline.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
@@ -35,6 +36,23 @@ namespace DX12Native
 	{
 		constexpr uint64_t kMaxShadowBytecodeBytes = 4 * VideoMemoryBudget::kMiB;
 		constexpr uint32_t kShadowThreadGroupSize = 8;
+		// Slot growth and shrinking apply to light words. The optional last layer is never a light word.
+		struct VisibilityLayers
+		{
+			uint32_t count;
+			bool shareReceiver;
+
+			uint32_t Minimum() const { return ShadowVisibilityLayers(count, shareReceiver); }
+			uint32_t Target() const { return count ? ShadowVisibilityTarget(count) + uint32_t(shareReceiver) : Minimum(); }
+			bool Oversized(uint32_t capacity) const { return ShadowVisibilityOversized(capacity - uint32_t(shareReceiver), count); }
+			bool Suits(uint32_t capacity, bool keepOversized) const
+			{
+				if (!count)
+					return capacity >= Minimum() && (keepOversized || !Oversized(capacity));
+				return ShadowVisibilitySuits(capacity - uint32_t(shareReceiver), count, keepOversized);
+			}
+		};
+
 		struct Constants
 		{
 			Matrix projectionInverse, viewInverse;
@@ -43,13 +61,13 @@ namespace DX12Native
 			float reach, nearExclusionRadius;
 			uint32_t characterCasters, useWorldClusters;
 			float4 dynamicBoundsMin, dynamicBoundsMax;
-			uint32_t staticValidationPhase, reservedShadowPolicy;
+			uint32_t staticValidationPhase, receiverLayer;
 			uint32_t diagnosticStride, diagnosticLight, staticGeometryMask, guideEnabled;
 			float softness;
 		};
 		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		static_assert(offsetof(Constants, dynamicBoundsMin) == 176 && offsetof(Constants, staticValidationPhase) == 208 &&
-					  offsetof(Constants, reservedShadowPolicy) == 212 && offsetof(Constants, diagnosticStride) == 216 &&
+					  offsetof(Constants, receiverLayer) == 212 && offsetof(Constants, diagnosticStride) == 216 &&
 					  offsetof(Constants, staticGeometryMask) == 224 && offsetof(Constants, softness) == 232);
 		uint32_t ProjectionMode(const Matrix& m)
 		{
@@ -171,6 +189,15 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12Resource> timestampReadback;
 			uint64_t timestampFrequency = 0;
 #endif
+			bool mayYield = true, yielded = false;
+
+			/** @brief Reports whether to give way to a surface trace, which the build after one that did must not do. */
+			bool Yields()
+			{
+				yielded = mayYield && PendingSurfaceVisibilityDeadline();
+				return yielded;
+			}
+
 			void Run(const GraphicsBackend& backend, PackedNativeLight record, float nearRadius)
 			{
 				ZoneScopedN("NativeLLF::BuildStaticGuide");
@@ -180,12 +207,12 @@ namespace DX12Native
 					~Notify() { job.done.store(true, std::memory_order_release); }
 				} notify{ *this };
 				try {
-					if (PendingSurfaceVisibilityDeadline())
+					if (Yields())
 						return;
 					auto* nativeDevice = backend.d3d12Device.get();
 					const auto desc = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_FLOAT, kResolution, kResolution, 1, 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
 					const auto bytes = nativeDevice->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
-					if (!bytes || bytes == UINT64_MAX || bytes > VideoMemoryBudget{}.Query(nativeDevice, 0).effectiveBytes)
+					if (!bytes || bytes == UINT64_MAX || bytes > VideoMemoryBudget::Query(nativeDevice, 0).effectiveBytes)
 						return;
 					pipeline->Initialize(nativeDevice);
 					entry->texture = Util::CreateNativeResource(nativeDevice, D3D12_HEAP_TYPE_DEFAULT, desc,
@@ -244,7 +271,7 @@ namespace DX12Native
 					const auto barrier = CD3DX12_RESOURCE_BARRIER::Transition(entry->texture.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 					commands->ResourceBarrier(1, &barrier);
 					DX::ThrowIfFailed(commands->Close());
-					if (PendingSurfaceVisibilityDeadline())
+					if (Yields())
 						return;
 					const auto completed = scene->producerFence->GetCompletedValue();
 					if (completed == UINT64_MAX || completed < scene->producerValue)
@@ -274,10 +301,10 @@ namespace DX12Native
 			uint32_t lastUsed;
 		};
 		std::unordered_map<Key, CachedEntry, KeyHash> entries;
-		VideoMemoryBudget guideBudget;
 		uint32_t lastBudgetFrame = UINT32_MAX;
 		uint32_t lastRequest = UINT32_MAX;
 		bool budgetAllowsBuild = true;
+		bool lastYielded = false;
 		bool failed = false;
 		~StaticGuideCache()
 		{
@@ -295,6 +322,7 @@ namespace DX12Native
 			device = backend.d3d12Device;
 			if (pending && pending->done.load(std::memory_order_acquire)) {
 				const auto finished = pending->submitted ? pending->fence->GetCompletedValue() : 0u;
+				lastYielded = pending->yielded;
 				if (pending->success && finished != UINT64_MAX && finished >= 1u) {
 #ifdef TRACY_ENABLE
 					if (pending->timestamps && pending->timestampReadback && pending->timestampFrequency) {
@@ -318,8 +346,9 @@ namespace DX12Native
 				}
 			}
 			const float reach = controls.reach > 0.0f ? controls.reach : kNativeSurfaceShadowReach;
+			const auto shadowRevision = scene->ShadowRevision();
 			const auto keyFor = [&](const PackedNativeLight& r) {
-				return Key{ r[0], r[2], controls.nearExclusionRadius * std::max(1.0f, r[3][0]), reach, scene->scope, kStaticCasters, scene->geometryRevision };
+				return Key{ r[0], r[2], controls.nearExclusionRadius * std::max(1.0f, r[3][0]), reach, scene->scope, kStaticCasters, shadowRevision };
 			};
 			std::vector<std::optional<Key>> keys(count);
 			std::unordered_set<Key, KeyHash> wanted;
@@ -337,7 +366,7 @@ namespace DX12Native
 				wanted.insert(key);
 			}
 			std::erase_if(entries, [&](const auto& item) {
-				return item.first.scope != scene->scope || item.first.revision != scene->geometryRevision;
+				return item.first.scope != scene->scope || item.first.revision != shadowRevision;
 			});
 			for (const auto& key : wanted)
 				if (const auto found = entries.find(key); found != entries.end())
@@ -345,7 +374,7 @@ namespace DX12Native
 			uint64_t excess = 0;
 			if (lastBudgetFrame != frame) {
 				lastBudgetFrame = frame;
-				const auto budget = guideBudget.Query(device.get(), 0);
+				const auto budget = VideoMemoryBudget::Query(device.get(), 0);
 				if (budget.localBudget) {
 					const auto reserve = VideoMemoryBudget::Reserve(budget.localBudget);
 					const auto target = budget.localBudget - reserve;
@@ -406,6 +435,7 @@ namespace DX12Native
 				job->entry->key = *keys[next];
 				job->scene = scene;
 				job->pipeline = pipeline;
+				job->mayYield = !lastYielded;
 				if (auto scheduler = DX12::GetTaskScheduler()) {
 					const auto record = inventory.shadowEmitters[next];
 					const float nearRadius = controls.nearExclusionRadius;
@@ -529,7 +559,6 @@ namespace DX12Native
 
 	struct ShadowMaskTrace::SlotPreparation
 	{
-		size_t index = 0;
 		uint32_t width = 0, height = 0, capacity = 0;
 		std::shared_ptr<ShadowMaskFrame> slot;
 		std::atomic<bool> started{ false }, done{ false };
@@ -569,7 +598,7 @@ namespace DX12Native
 				throw std::runtime_error("Native visibility allocation overflow");
 			allocation += sliceBytes;
 		}
-		const uint64_t allowance = VideoMemoryBudget{}.Query(requested.d3d12Device.get(), tracked).effectiveBytes;
+		const uint64_t allowance = VideoMemoryBudget::Query(requested.d3d12Device.get(), tracked).effectiveBytes;
 		if (allocation > allowance || tracked > allowance - allocation)
 			throw std::runtime_error("Native shadowmask allocation deferred by DXGI budget");
 		replacement->allocationBytes = allocation;
@@ -644,7 +673,7 @@ namespace DX12Native
 		return replacement;
 	}
 
-	void ShadowMaskTrace::FinishSlotPreparation(bool wait)
+	void ShadowMaskTrace::FinishSlotPreparation(bool wait, uint32_t width, uint32_t height, uint32_t lightCount, bool shareReceiver)
 	{
 		if (!slotPreparation)
 			return;
@@ -654,9 +683,30 @@ namespace DX12Native
 		}
 		if (!slotPreparation->done.load(std::memory_order_acquire))
 			return;
-		auto job = std::move(slotPreparation);
-		if (job->slot)
-			slots[job->index] = std::move(job->slot);
+		auto& prepared = slotPreparation->slot;
+		const VisibilityLayers layers{ lightCount, shareReceiver };
+		if (!prepared)
+			oversizedChecks = 0;
+		else if (prepared->width == width && prepared->height == height && prepared->lightVisibilityCapacity >= layers.Minimum()) {
+			const bool keepOversized = oversizedChecks < kOversizedSlotChecks;
+			const auto outdated = [&](const auto& slot) {
+				return !slot || slot->width != width || slot->height != height || !layers.Suits(slot->lightVisibilityCapacity, keepOversized);
+			};
+			auto free = std::ranges::find_if(slots, [&](const auto& slot) { return slot && outdated(slot) && IsIdle(slot); });
+			if (free == slots.end())
+				free = std::ranges::find_if(slots, [&](const auto& slot) { return outdated(slot) && IsIdle(slot); });
+			if (free != slots.end())
+				*free = std::move(prepared);
+			else if (std::ranges::any_of(slots, outdated))
+				return;
+		}
+		slotPreparation.reset();
+	}
+
+	bool ShadowMaskTrace::IsIdle(const std::shared_ptr<ShadowMaskFrame>& slot) const
+	{
+		const uint64_t finished = completion ? completion->GetCompletedValue() : UINT64_MAX;
+		return finished != UINT64_MAX && (!slot || (slot.use_count() == 1 && slot->readyValue <= finished));
 	}
 
 	struct ShadowMaskTrace::Warmup
@@ -666,7 +716,7 @@ namespace DX12Native
 	};
 
 	void ShadowMaskTrace::Prepare(const GraphicsBackend& requested, uint32_t width, uint32_t height,
-		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t)
+		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t, bool shareReceiver)
 	{
 		try {
 			const auto scheduler = DX12::GetTaskScheduler();
@@ -684,32 +734,30 @@ namespace DX12Native
 					}))
 					warmup = std::move(job);
 			}
-			if (!inventory || !InputPreparation::Count(*inventory) || !width || !height)
+			if (!inventory || !width || !height)
 				return;
-			if (!inputPreparation || inputPreparation->done.load(std::memory_order_acquire))
+			const uint32_t lightCount = InputPreparation::Count(*inventory);
+			if (!lightCount && !shareReceiver)
+				return;
+			if (lightCount && (!inputPreparation || inputPreparation->done.load(std::memory_order_acquire)))
 				SelectInputs(requested, inventory);
-			FinishSlotPreparation(false);
+			const VisibilityLayers layers{ lightCount, shareReceiver };
+			FinishSlotPreparation(false, width, height, lightCount, shareReceiver);
 			if (!pipeline || !completion || slotPreparation)
 				return;
-			const auto finished = completion->GetCompletedValue();
-			if (finished == UINT64_MAX)
+			const bool oversized = std::ranges::any_of(slots, [&](const auto& slot) {
+				return slot && (slot->width != width || slot->height != height || layers.Oversized(slot->lightVisibilityCapacity));
+			});
+			oversizedChecks = oversized ? oversizedChecks + 1u : 0u;
+			if (oversizedChecks < kOversizedSlotChecks && std::ranges::any_of(slots, [&](const auto& slot) { return slot && IsIdle(slot) && slot->width == width && slot->height == height && layers.Suits(slot->lightVisibilityCapacity, true); }))
 				return;
-			const auto capacity = ShadowVisibilityCapacity(InputPreparation::Count(*inventory));
-			const auto idle = [finished](const auto& slot) { return !slot || (slot.use_count() == 1 && slot->readyValue <= finished); };
-			if (std::ranges::any_of(slots, [&](const auto& slot) {
-					return slot && idle(slot) && slot->width == width && slot->height == height && slot->lightVisibilityCapacity == capacity;
-				}))
-				return;
-			const auto free = std::ranges::find_if(slots, idle);
-			if (free == slots.end())
+			if (std::ranges::none_of(slots, [&](const auto& slot) { return IsIdle(slot); }))
 				return;
 			auto job = std::make_shared<SlotPreparation>();
-			job->index = size_t(free - slots.begin());
 			job->width = width;
 			job->height = height;
-			job->capacity = capacity;
+			job->capacity = layers.Target();
 			const auto tracked = TrackedSlotBytes();
-			// The reserved index stays untouched until this worker publishes or is claimed by dispatch.
 			const std::weak_ptr<SlotPreparation> weak = job;
 			job->work = [weak, requested, pipelineState = pipeline, tracked] {
 				const auto job = weak.lock();
@@ -893,7 +941,6 @@ namespace DX12Native
 
 	void ShadowMaskTrace::BeginFrame(uint32_t frame)
 	{
-		FinishSlotPreparation(false);
 		if (pending)
 			FinishPending(pending->slot->frame != frame);
 		if (current && current->frame != frame)
@@ -954,7 +1001,8 @@ namespace DX12Native
 					}
 				}
 			}
-			slot->characters.reset();
+			if (slot->frame != frame || !slot->shareReceiver)
+				slot->characters.reset();
 			slot->clusterOwner.reset();
 			slot->inputOwner.reset();
 			slot->guideOwner.reset();
@@ -984,12 +1032,13 @@ namespace DX12Native
 	{
 		if (!scene || !inventory || scene->scope != inventory->scope || !scene->acceleration || !scene->producerFence)
 			return;
-		if (!controls.UsesStaticGuides())
+		const uint32_t lightCount = InputPreparation::Count(*inventory);
+		if (!lightCount || !controls.UsesStaticGuides())
 			return;
 		try {
 			if (!staticGuides)
 				staticGuides = std::make_shared<StaticGuideCache>();
-			staticGuides->Select(requested, scene, *inventory, frame, controls, InputPreparation::Count(*inventory));
+			staticGuides->Select(requested, scene, *inventory, frame, controls, lightCount);
 		} catch (...) {
 		}
 	}
@@ -1022,20 +1071,22 @@ namespace DX12Native
 		const auto& inventory = *params.inventoryOwner;
 		const auto& lights = inventory.shadowLights;
 		auto prepared = params.inputs;
-		prepared->Run(requested);
-		if (!prepared->done.load(std::memory_order_acquire))
-			prepared->done.wait(false, std::memory_order_acquire);
-		if (!prepared->lightRecords || !prepared->sourceWords) {
-			prepared = std::make_shared<InputPreparation>();
-			prepared->inventory = params.inventoryOwner;
+		if (params.lightCount) {
 			prepared->Run(requested);
+			if (!prepared->done.load(std::memory_order_acquire))
+				prepared->done.wait(false, std::memory_order_acquire);
+			if (!prepared->lightRecords || !prepared->sourceWords) {
+				prepared = std::make_shared<InputPreparation>();
+				prepared->inventory = params.inventoryOwner;
+				prepared->Run(requested);
+			}
+			if (!prepared->lightRecords || !prepared->sourceWords)
+				throw std::runtime_error("Native shadow inventory preparation failed");
 		}
-		if (!prepared->lightRecords || !prepared->sourceWords)
-			throw std::runtime_error("Native shadow inventory preparation failed");
 		slot->inputOwner = prepared;
 		params.prepared = prepared;
 		const auto& cluster = params.cluster;
-		const bool useClusters = inventory.shadowClusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
+		const bool useClusters = params.lightCount && inventory.shadowClusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
 		                         params.lightCount <= kClusterLightLimit && params.controls.reach > 0.0f && params.controls.reach <= kNativeSurfaceShadowReach &&
 		                         (cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) != 0;
 		slot->clusterOwner = useClusters ? cluster.owner : nullptr;
@@ -1062,7 +1113,7 @@ namespace DX12Native
 			params.controls.reach, params.controls.nearExclusionRadius, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
 			{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
 			{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
-			params.frame & 15u, 1u,
+			params.frame & 15u, slot->shareReceiver ? slot->lightVisibilityCapacity - 1u : 0u,
 			slot->diagnosticStride, slot->diagnosticLight, slot->diagnosticGeometryMask, useGuides ? 1u : 0u, params.controls.softness
 		};
 		Util::WriteNativeUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
@@ -1131,10 +1182,13 @@ namespace DX12Native
 		command->SetComputeRootDescriptorTable(7, gpu);
 		gpu.ptr += step;
 		command->SetComputeRootDescriptorTable(9, gpu);
-		command->SetComputeRootShaderResourceView(8, (useGuides ? slot->guideMapping : prepared->lightRecords)->GetGPUVirtualAddress());
-		command->SetComputeRootShaderResourceView(6, prepared->sourceWords->GetGPUVirtualAddress());
-		command->SetComputeRootShaderResourceView(2, prepared->lightRecords->GetGPUVirtualAddress());
-		command->SetComputeRootConstantBufferView(3, slot->cameraUpload->GetGPUVirtualAddress());
+		// With no lights these root SRVs are unused. Bind a valid upload address without allocating empty buffers.
+		const auto camera = slot->cameraUpload->GetGPUVirtualAddress();
+		const auto records = prepared ? prepared->lightRecords->GetGPUVirtualAddress() : camera;
+		command->SetComputeRootShaderResourceView(8, useGuides ? slot->guideMapping->GetGPUVirtualAddress() : records);
+		command->SetComputeRootShaderResourceView(6, prepared ? prepared->sourceWords->GetGPUVirtualAddress() : camera);
+		command->SetComputeRootShaderResourceView(2, records);
+		command->SetComputeRootConstantBufferView(3, camera);
 		command->SetComputeRootShaderResourceView(4, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 
 #ifdef TRACY_ENABLE
@@ -1253,7 +1307,7 @@ namespace DX12Native
 		if (!scene || !scene->acceleration || !scene->producerFence) {
 			return ReportSkipped(Outcome::NoScene);
 		}
-		if (lights.empty() || inventory.shadowEmitters.size() != lights.size()) {
+		if ((!controls.shareReceiver && lights.empty()) || inventory.shadowEmitters.size() != lights.size()) {
 			return ReportSkipped(Outcome::NoLights);
 		}
 		CS_GPU_PASS("NativeLLF::DispatchShadowVisibility");
@@ -1268,38 +1322,33 @@ namespace DX12Native
 			if (!width || !height)
 				return ReportSkipped(Outcome::ViewportMismatch);
 			const uint32_t lightCount = InputPreparation::Count(inventory);
-			const uint32_t lightCapacity = ShadowVisibilityCapacity(lightCount);
-			auto inputs = SelectInputs(requested, inventoryOwner);
+			const VisibilityLayers layers{ lightCount, controls.shareReceiver };
+			auto inputs = lightCount ? SelectInputs(requested, inventoryOwner) : nullptr;
 			std::shared_ptr<StaticGuideCache::Selection> guides;
 			try {
-				if (controls.UsesStaticGuides()) {
+				if (lightCount && controls.UsesStaticGuides()) {
 					if (!staticGuides)
 						staticGuides = std::make_shared<StaticGuideCache>();
 					guides = staticGuides->Select(requested, scene, inventory, frame, controls, lightCount);
 				}
 			} catch (...) {}
-			FinishSlotPreparation(false);
-			const auto idle = [&](const auto& slot) {
-				if (slotPreparation && &slot == &slots[slotPreparation->index])
-					return false;
-				const auto retired = completion->GetCompletedValue();
-				return retired != UINT64_MAX && (!slot || (slot.use_count() == 1 && slot->readyValue <= retired));
-			};
+			FinishSlotPreparation(false, width, height, lightCount, controls.shareReceiver);
 			const auto matching = [&](const auto& slot) {
-				return slot && idle(slot) && slot->width == width && slot->height == height && slot->lightVisibilityCapacity == lightCapacity;
+				return slot && IsIdle(slot) && slot->width == width && slot->height == height && slot->lightVisibilityCapacity >= layers.Minimum();
 			};
 			auto it = std::ranges::find_if(slots, matching);
-			if (it == slots.end() && slotPreparation) {
-				FinishSlotPreparation(true);
+			if (it == slots.end() && slotPreparation && slotPreparation->width == width && slotPreparation->height == height &&
+				slotPreparation->capacity >= layers.Minimum() && std::ranges::any_of(slots, [&](const auto& slot) { return IsIdle(slot); })) {
+				FinishSlotPreparation(true, width, height, lightCount, controls.shareReceiver);
 				it = std::ranges::find_if(slots, matching);
 			}
 			if (it == slots.end())
-				it = std::ranges::find_if(slots, idle);
+				it = std::ranges::find_if(slots, [&](const auto& slot) { return IsIdle(slot); });
 			if (it == slots.end())
 				return ReportSkipped(Outcome::NoFreeSlot);
 			auto& slot = *it;
 			if (!matching(slot))
-				slot = CreateSlot(requested, pipeline.get(), width, height, lightCapacity, TrackedSlotBytes());
+				slot = CreateSlot(requested, pipeline.get(), width, height, layers.Target(), TrackedSlotBytes());
 			slot->diagnosticStride = 0;
 			slot->diagnosticPending = false;
 			slot->diagnosticLight = controls.diagnosticLight;
@@ -1313,7 +1362,7 @@ namespace DX12Native
 						const auto cpuDesc = CD3DX12_RESOURCE_DESC::Buffer(kShadowDiagnosticBytes);
 						const uint64_t bytes = device->GetResourceAllocationInfo(0, 1, &gpuDesc).SizeInBytes;
 						const uint64_t tracked = TrackedSlotBytes();
-						const uint64_t allowance = VideoMemoryBudget{}.Query(device, tracked).effectiveBytes;
+						const uint64_t allowance = VideoMemoryBudget::Query(device, tracked).effectiveBytes;
 						if (!bytes || bytes == UINT64_MAX || bytes > allowance || tracked > allowance - bytes)
 							throw std::runtime_error("Shadow diagnostic allocation deferred by DXGI budget");
 						auto gpu = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, gpuDesc, D3D12_RESOURCE_STATE_COMMON,
@@ -1351,8 +1400,9 @@ namespace DX12Native
 			slot->height = height;
 			slot->lightVisibilityValue = 0;
 			slot->visibilityLightCount = lightCount;
-			auto cluster = std::exchange(inputs->earlyCluster, ClusterResource{});
-			if (!cluster.resource && inventory.shadowClusterMappingValid)
+			slot->shareReceiver = controls.shareReceiver;
+			auto cluster = inputs ? std::exchange(inputs->earlyCluster, ClusterResource{}) : ClusterResource{};
+			if (lightCount && !cluster.resource && inventory.shadowClusterMappingValid)
 				cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(inventory);
 			auto job = std::make_shared<Pending>();
 			job->slot = slot;
@@ -1390,7 +1440,7 @@ namespace DX12Native
 			FinishPending(false);
 		} catch (...) {
 			ReportSkipped(Outcome::Failed);
-			initializationFailed = !pipeline;
+			initializationFailed = !pipeline && !Util::CaughtOutOfMemory();
 			if (attempted) {
 				{
 					attempted->readyValue = 0;
@@ -1407,7 +1457,9 @@ namespace DX12Native
 			}
 			if (!failureLogged) {
 				failureLogged = true;
-				logger::warn("[DX12NativeScene] Shadow dispatch failed: {}", Util::DescribeCurrentD3DException());
+				try {
+					logger::warn("[DX12NativeScene] Shadow dispatch failed: {}", Util::DescribeCurrentD3DException());
+				} catch (...) {}
 			}
 		}
 	}

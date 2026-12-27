@@ -1,4 +1,5 @@
 #include "Features/DX12/DX12MeshKey.h"
+#include "Features/DX12/MemoryHeadroomPolicy.h"
 #include "Features/DX12/NativeCasterSource.h"
 #include "Features/DX12/ReferencePlacement.h"
 #include "Features/DX12/ScenePrepMath.h"
@@ -245,6 +246,41 @@ TEST_CASE("Meshes share a content key only when vertices and indices match", "[d
 	CHECK(key(positions, indices) == key(copy, indices));
 	CHECK_FALSE(key(positions, indices) == key(positions, flipped));
 	CHECK_FALSE(key(positions, indices) == key(moved, indices));
+}
+
+TEST_CASE("Preparation memory reuses a reading but never refuses on a stale one", "[dx12][scene-prep]")
+{
+	DX12::MemoryHeadroom headroom;
+	uint64_t free = 100;
+	unsigned reads = 0;
+	const auto read = [&] { ++reads; return free; };
+
+	REQUIRE(headroom.Reserve(40, 1, read));
+	REQUIRE(headroom.Reserve(40, 2, read));
+	CHECK(reads == 1);
+
+	SECTION("a released allocation stays charged until the next reading")
+	{
+		headroom.Release(80);
+		CHECK(headroom.Available(0, 3, read) == 20);
+		free = 30;
+		CHECK(headroom.Available(0, 1 + DX12::MemoryHeadroom::kReadingLifetimeMs, read) == 30);
+		CHECK(reads == 2);
+	}
+	SECTION("a request beyond the reading reads again before it is refused")
+	{
+		CHECK_FALSE(headroom.Reserve(30, 3, read));
+		free = 120;
+		CHECK(headroom.Reserve(30, 3, read));
+		CHECK(reads == 3);
+	}
+	SECTION("in-flight allocations above the free memory leave nothing")
+	{
+		free = 50;
+		CHECK(headroom.Available(0, 100, read) == 0);
+		free = 90;
+		CHECK(headroom.Available(0, 101, read) == 10);
+	}
 }
 
 TEST_CASE("Placement sweep resumes across runtime, resident and predictive groups", "[dx12][scene-prep]")

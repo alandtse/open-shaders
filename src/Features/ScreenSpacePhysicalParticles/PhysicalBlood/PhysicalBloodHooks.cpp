@@ -43,12 +43,12 @@ void PhysicalBlood::PostPostLoad()
 	const auto bloodSpawnOpcode = *reinterpret_cast<const std::uint8_t*>(bloodSpawnCall);
 	if (bloodSpawnOpcode == 0xE8) {
 		stl::write_thunk_call<HitBloodSpawnHook>(bloodSpawnCall);
-		logger::info("[Physical Blood] Installed blood spawn hook at 0x{:X}", bloodSpawnCall);
+		logger::debug("[Physical Blood] Installed blood spawn hook at 0x{:X}", bloodSpawnCall);
 	} else {
 		logger::warn("[Physical Blood] NIF hijacking unavailable at 0x{:X}: expected CALL, found 0x{:02X}", bloodSpawnCall, bloodSpawnOpcode);
 	}
 	stl::detour_thunk<BloodDecalHook>(REL::RelocationID(15029, 15203));
-	logger::info("[Physical Blood] Installed actor/world blood decal filter");
+	logger::debug("[Physical Blood] Installed actor/world blood decal filter");
 
 	REL::Relocation<std::uintptr_t> processHit{ REL::RelocationID(37673, 38627) };
 	const auto callSite = processHit.address() + REL::Relocate(0x3C0, 0x4A8);
@@ -63,11 +63,11 @@ void PhysicalBlood::PostPostLoad()
 	}
 
 	stl::write_thunk_call<ActorProcessHitHook>(callSite);
-	logger::info("[Physical Blood] Installed chained Actor::ProcessHit hook at 0x{:X}", callSite);
+	logger::debug("[Physical Blood] Installed chained Actor::ProcessHit hook at 0x{:X}", callSite);
 
 	stl::write_vfunc<0x79, CharacterAnimationUpdateHook>(RE::VTABLE_Character[0]);
 	stl::write_vfunc<0x79, PlayerAnimationUpdateHook>(RE::VTABLE_PlayerCharacter[0]);
-	logger::info("[Physical Blood] Installed chained actor attack-update observers");
+	logger::debug("[Physical Blood] Installed chained actor attack-update observers");
 }
 
 void PhysicalBlood::WaterRestoreGeometryHook::thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_flags)
@@ -122,7 +122,7 @@ void PhysicalBlood::InstallPrecisionTrailObserver()
 		});
 	if (result == PhysicalBloodPrecision::Result::kOK) {
 		precisionTrailAPI = api;
-		logger::info("[Physical Blood] Registered Precision blood-trail capsule observer");
+		logger::debug("[Physical Blood] Registered Precision blood-trail capsule observer");
 	}
 }
 

@@ -53,6 +53,8 @@ namespace Util::Settings
 	void EraseMetadataKeys(json& settings);
 	/** @brief Merges objects recursively, replacing values whose shape changes. */
 	void MergeSettings(json& target, const json& overlay);
+	/** @brief Repeats on the target every change and removal that turned one settings snapshot into another. */
+	void ApplyEdits(json& target, const json& before, const json& after);
 	/** @brief Validates a known setting's JSON type and numeric range. */
 	bool IsCompatibleSettingValue(const json& known, const json& value);
 	/** @brief Selects schema fields for an incoming document, using declared entry types for named maps. */
@@ -74,6 +76,10 @@ namespace Util::Settings
 	/** @brief Erases the keys of a_incoming that a_known lacks or holds with another type, appending their dotted paths to a_out. */
 	void PruneUnknownSettingKeys(json& a_incoming, const json& a_known,
 		const std::string& a_prefix, std::vector<std::string>& a_out);
+
+	/** @brief Reports missing paths separately from known settings with invalid values. */
+	void PruneUnknownSettingKeys(json& a_incoming, const json& a_known,
+		const std::string& a_prefix, std::vector<std::string>& a_out, std::vector<std::string>& mismatched);
 
 	// Collects keys of a_incoming that a_known has no counterpart for, as dotted
 	// paths, recursing into nested groups. The settings serializers drop keys they

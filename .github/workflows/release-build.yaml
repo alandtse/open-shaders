@@ -37,8 +37,8 @@ jobs:
     # (manual draft, workflow_dispatch, direct tag push, or a failed chain):
     # skip rebuilding when the AIO archive is already attached.
     check-existing:
-        name: Check for already-attached artifacts
-        if: github.event_name == 'release'
+        name: Check release mode and attached artifacts
+        if: github.event_name != 'workflow_dispatch'
         runs-on: ubuntu-latest
         outputs:
             needs-build: ${{ steps.check.outputs.needs-build }}
@@ -48,21 +48,33 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
                   GH_REPO: ${{ github.repository }}
-                  RELEASE_TAG: ${{ github.event.release.tag_name }}
+                  RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
               run: |
                   set -euo pipefail
-                  if gh release view "$RELEASE_TAG" --json assets -q '.assets[].name' 2>/dev/null | grep -q '^CommunityShaders_AIO-.*\.7z$'; then
+                  for attempt in 1 2 3; do
+                    message=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq .commit.message) && break
+                    [[ "$attempt" == 3 ]] && exit 1
+                    sleep $((attempt * 10))
+                  done
+                  if grep -Fxq "Manual-Release: $RELEASE_TAG" <<< "$message"; then
+                    # Leave needs-build unset because false permits a Nexus upload.
+                    echo "Manual release $RELEASE_TAG -- skipping automatic packaging and Nexus upload."
+                    exit 0
+                  fi
+                  if [[ "$GITHUB_EVENT_NAME" == release ]] && gh release view "$RELEASE_TAG" --json assets -q '.assets[].name' 2>/dev/null | grep -q '^CommunityShaders_AIO-.*\.7z$'; then
                     echo "AIO archive already attached to $RELEASE_TAG -- skipping rebuild."
                     echo "needs-build=false" >> "$GITHUB_OUTPUT"
                   else
-                    echo "No AIO archive on $RELEASE_TAG yet -- building."
+                    echo "Building release artifacts for $RELEASE_TAG."
                     echo "needs-build=true" >> "$GITHUB_OUTPUT"
                   fi
 
     build:
         name: Build
         needs: [check-existing]
-        if: always() && !cancelled() && (github.event_name != 'release' || needs.check-existing.outputs.needs-build == 'true')
+        if: >
+            always() && !cancelled() &&
+            (github.event_name == 'workflow_dispatch' || needs.check-existing.outputs.needs-build == 'true')
         uses: ./.github/workflows/_shared-build.yaml
         with:
             ref: ${{ github.ref }}

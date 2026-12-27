@@ -1,9 +1,12 @@
 #include "PresetManager.h"
 #include "EffectManager.h"
+#include "Features/Effects11.h"
+#include "Globals.h"
 #include "I18n/I18n.h"
 #include "Overlays/PresetOverlays.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "SettingManager.h"
+#include "State.h"
 #include "Utils/StringUtils.h"
 
 #include <Windows.h>
@@ -60,7 +63,7 @@ namespace
 				if (!isLineComment && !blockOpens)
 					break;  // a real (non-comment) code line ends the header block
 				if (blockOpens)
-					insideBlockComment = true;
+					insideBlockComment = line.find("*/", line.rfind("/*") + 2) == std::string::npos;
 			} else if (line.find("*/") != std::string::npos) {
 				insideBlockComment = false;
 			}
@@ -146,9 +149,13 @@ void PresetManager::ScanLocations()
 
 	for (const auto& childRoot : Util::PathHelpers::SafeChildDirectories(dataRoot)) {
 		if (Util::PathHelpers::SafeExists(childRoot / "enbseries.ini") && Util::PathHelpers::SafeIsDirectory(childRoot / "enbseries")) {
+			if (!Util::PathHelpers::FitsAnsi(childRoot)) {
+				logger::warn("[Effects11] Skipping preset folder '{}': its name has characters outside the ANSI code page", Util::PathHelpers::ToUtf8(childRoot));
+				continue;
+			}
 			discoveredLocations.push_back({ PresetLocationKind::DataSubfolder,
 				childRoot,
-				"Data\\" + childRoot.filename().string(),
+				"Data\\" + Util::PathHelpers::ToUtf8(childRoot.filename()),
 				true });
 		}
 	}
@@ -196,7 +203,7 @@ std::string PresetManager::ToRelativeKey(const std::filesystem::path& a_root) co
 	auto relative = Util::PathHelpers::SafeRelative(a_root, Util::PathHelpers::GetDataPath().parent_path());
 	if (relative.is_absolute())
 		return {};
-	return relative.string();
+	return Util::PathHelpers::ToUtf8(relative);
 }
 
 const PresetLocation* PresetManager::FindByRelativeKey(const std::string& a_relativeKey) const
@@ -292,6 +299,10 @@ bool PresetManager::ValidateLibraryPreset(const std::filesystem::path& presetRoo
 	const auto iniPath = presetRoot / kEnbSeriesIniName;
 	const auto seriesPath = presetRoot / kEnbSeriesDirName;
 
+	if (!Util::PathHelpers::FitsAnsi(presetRoot)) {
+		outReason = T("feature.effects11.preset_unreadable_name", "The folder name has characters this Windows language can't read");
+		return false;
+	}
 	if (!std::filesystem::exists(iniPath)) {
 		outReason = std::vformat(T("feature.effects11.preset_missing_file", "Missing {}"), std::make_format_args(kEnbSeriesIniName));
 		return false;
@@ -448,6 +459,15 @@ void PresetManager::ReloadActive()
 	EffectManager::GetSingleton().Apply();
 }
 
+void PresetManager::SwitchLocation(const std::filesystem::path& root)
+{
+	SetActiveLocation(root);
+	globals::features::effects11.settings.presetLocation = ToRelativeKey(root);
+	ReloadActive();
+	// Last, because it also saves whichever preset is loaded
+	globals::state->Save();
+}
+
 bool PresetManager::SwitchPreset(const std::string& id, bool saveCurrent)
 {
 	if (!discovered)
@@ -495,6 +515,10 @@ bool PresetManager::ExportActivePresetTo(const std::filesystem::path& destRoot, 
 {
 	if (destRoot.empty()) {
 		logger::error("[Effects11] Export failed: destination root is empty");
+		return false;
+	}
+	if (!Util::PathHelpers::FitsAnsi(destRoot)) {
+		logger::error("[Effects11] Export failed: '{}' has characters outside the ANSI code page", Util::PathHelpers::ToUtf8(destRoot));
 		return false;
 	}
 

@@ -183,7 +183,9 @@ void VolumetricShadows::CopyShadowLightData()
 						auto renderer = globals::game::renderer;
 						auto& esramDepthStencil = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kVOLUMETRIC_LIGHTING_SHADOWMAPS_ESRAM];
 
-						ID3D11ShaderResourceView* csSrvs[2]{ Util::AsReal(shadowView), Util::AsReal(esramDepthStencil.depthSRV) };
+						// VR can leave this target without an SRV; a null t1 reads 0 and zeroes the min.
+						auto* esramSRV = Util::AsReal(esramDepthStencil.depthSRV);
+						ID3D11ShaderResourceView* csSrvs[2]{ Util::AsReal(shadowView), esramSRV ? esramSRV : Util::AsReal(shadowView) };
 						context->CSSetShaderResources(0, 2, csSrvs);
 
 						context->CSSetSamplers(0, 1, &linearSampler);

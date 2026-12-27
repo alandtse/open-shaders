@@ -19,7 +19,7 @@
 #include "Features/Effects11/ShaderPatches.h"
 #include "Features/Effects11/UITree.h"
 #include "Features/Effects11/WeatherManager.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "IconsTabler.h"
@@ -398,6 +398,7 @@ void Effects11Editor::Close(bool a_restoreMenu)
 	if (!open.exchange(false, std::memory_order_relaxed))
 		return;
 	pendingAction = PendingAction::None;
+	pendingSaveFailed = false;
 	if (a_restoreMenu && returnToMenu)
 		globals::menu->Open();
 	returnToMenu = false;
@@ -928,15 +929,15 @@ void Effects11Editor::DrawCategory(const std::string& a_category, const char* a_
 		}
 	}
 
-	// Rain is drawn by Rain Refraction, which needs a raindrop texture from the preset or its own default
-	const auto& rainRefraction = globals::features::rainRefraction;
-	const bool usable = a_category != "RAIN" || (rainRefraction.loaded && rainRefraction.GetRaindropSRV());
+	// Rain is drawn by Real Rain, which needs a raindrop texture from the preset or its own default
+	const auto& realRain = globals::features::realRain;
+	const bool usable = a_category != "RAIN" || (realRain.loaded && realRain.GetRaindropSRV());
 	if (!usable) {
-		const std::string reason = rainRefraction.loaded ? rainRefraction.defaultRaindrops.status : T(TKEY("rain_refraction_disabled"), "Rain Refraction is disabled");
+		const std::string reason = realRain.loaded ? realRain.defaultRaindrops.status : T(TKEY("real_rain_disabled"), "Real Rain is disabled");
 		const auto unavailable = I18n::GetSingleton()->Format(TKEY("rain_unavailable"), { { "reason", reason } }, "Rain is unavailable: {reason}");
 		Util::Text::WrappedWarning("%s", unavailable.c_str());
-	} else if (a_category == "RAIN" && !rainRefraction.presetRaindrops.status.empty()) {
-		const auto fallback = I18n::GetSingleton()->Format(TKEY("rain_bundled_texture"), { { "reason", rainRefraction.presetRaindrops.status } }, "Using the bundled raindrop texture: {reason}");
+	} else if (a_category == "RAIN" && !realRain.presetRaindrops.status.empty()) {
+		const auto fallback = I18n::GetSingleton()->Format(TKEY("rain_bundled_texture"), { { "reason", realRain.presetRaindrops.status } }, "Using the bundled raindrop texture: {reason}");
 		Util::Text::WrappedInfo("%s", fallback.c_str());
 	}
 
@@ -1564,10 +1565,7 @@ bool Effects11Editor::Save()
 {
 	if (!EffectManager::GetSingleton().IsPresetLoaded())
 		return false;
-	if (!Overlays::Manager::GetSingleton().SavePreset())
-		return false;
-	dirty = false;
-	return true;
+	return Overlays::Manager::GetSingleton().SavePreset();
 }
 
 void Effects11Editor::RefreshPresetPaths()
@@ -1603,13 +1601,7 @@ void Effects11Editor::Revert()
 {
 	RefreshPresetPaths();
 	SettingManager::GetSingleton().Load();
-	// Load only overwrites keys present in the ini, so edits to omitted keys must be reset first
-	for (const auto& file : GetEffectFiles()) {
-		for (auto& uiVar : file.effect->uiVariables)
-			Effect::RestoreDefaultValue(uiVar);
-	}
 	EffectManager::GetSingleton().Load();
-	dirty = false;
 	shaderReloadNeeded = false;
 }
 
@@ -1620,20 +1612,50 @@ void Effects11Editor::ReloadShaders()
 	Util::SettingsPatches::Load();
 	SettingManager::GetSingleton().Load();
 	EffectManager::GetSingleton().Apply();
+}
+
+void Effects11Editor::SwitchPreset()
+{
+	auto& presetManager = PresetManager::GetSingleton();
+	if (std::ranges::find(presetManager.GetDiscoveredLocations(), requestedPresetRoot, &PresetLocation::root) == presetManager.GetDiscoveredLocations().end()) {
+		logger::warn("[Effects11] The requested preset location no longer exists: {}", Util::PathHelpers::ToUtf8(requestedPresetRoot));
+		return;
+	}
+	presetManager.SwitchLocation(requestedPresetRoot);
+	RefreshPresetPaths();
 	dirty = false;
 	shaderReloadNeeded = false;
 }
 
+void Effects11Editor::RequestPresetSwitch(const std::filesystem::path& a_root)
+{
+	requestedPresetRoot = a_root;
+	RequestAction(PendingAction::SwitchPreset);
+}
+
 void Effects11Editor::RequestAction(PendingAction a_action)
 {
-	if (HasUnsavedChanges()) {
+	if (HasUnsavedChanges())
 		pendingAction = a_action;
-		return;
-	}
-	if (a_action == PendingAction::Revert)
+	else
+		RunAction(a_action);
+}
+
+void Effects11Editor::RunAction(PendingAction a_action)
+{
+	switch (a_action) {
+	case PendingAction::Revert:
 		Revert();
-	else if (a_action == PendingAction::ReloadShaders)
+		break;
+	case PendingAction::ReloadShaders:
 		ReloadShaders();
+		break;
+	case PendingAction::SwitchPreset:
+		SwitchPreset();
+		break;
+	default:
+		break;
+	}
 }
 
 void Effects11Editor::DrawPendingActionPopup()
@@ -1646,34 +1668,48 @@ void Effects11Editor::DrawPendingActionPopup()
 	if (!ImGui::BeginPopupModal(title.c_str(), nullptr, ImGuiWindowFlags_AlwaysAutoResize))
 		return;
 
-	const bool reload = pendingAction == PendingAction::ReloadShaders;
-	const char* reloadBody = T(TKEY("unsaved_reload_body"), "Reloading shaders reads every value from disk again.\nWhat should happen to your unsaved changes?");
-	const char* revertBody = T(TKEY("unsaved_revert_body"), "Reverting discards all unsaved changes.");
-	ImGui::TextUnformatted(reload ? reloadBody : revertBody);
+	const char* body = T(TKEY("unsaved_revert_body"), "Reverting discards all unsaved changes.");
+	const char* saveLabel = nullptr;
+	const char* discardLabel = T(TKEY("discard_changes"), "Discard changes");
+	if (pendingAction == PendingAction::ReloadShaders) {
+		body = T(TKEY("unsaved_reload_body"), "Reloading shaders reads every value from disk again.\nWhat should happen to your unsaved changes?");
+		saveLabel = T(TKEY("save_and_reload"), "Save and reload");
+		discardLabel = T(TKEY("reload_without_saving"), "Reload without saving");
+	} else if (pendingAction == PendingAction::SwitchPreset) {
+		body = T(TKEY("unsaved_switch_body"), "Loading a preset reads every value from disk.\nWhat should happen to your unsaved changes?");
+		saveLabel = T(TKEY("save_and_load"), "Save and load");
+		discardLabel = T(TKEY("load_without_saving"), "Load without saving");
+	}
+	ImGui::TextUnformatted(body);
+	if (pendingSaveFailed)
+		Util::Text::Error("%s", T(TKEY("unsaved_save_failed"), "The preset could not be saved. Your changes are still unsaved."));
 	ImGui::Spacing();
 
 	auto finish = [this]() {
 		pendingAction = PendingAction::None;
+		pendingSaveFailed = false;
 		ImGui::CloseCurrentPopup();
 	};
 
-	if (reload) {
-		if (Util::SuccessButton(T(TKEY("save_and_reload"), "Save and reload"))) {
-			if (Save())
-				ReloadShaders();
-			finish();
+	if (saveLabel) {
+		if (Util::SuccessButton(saveLabel)) {
+			pendingSaveFailed = !Save();
+			if (!pendingSaveFailed) {
+				RunAction(pendingAction);
+				finish();
+			}
 		}
 		ImGui::SameLine();
 	}
-	if (Util::WarningButton(reload ? T(TKEY("reload_without_saving"), "Reload without saving") : T(TKEY("discard_changes"), "Discard changes"))) {
-		if (reload)
-			ReloadShaders();
-		else
-			Revert();
+	if (Util::WarningButton(discardLabel)) {
+		RunAction(pendingAction);
 		finish();
 	}
 	ImGui::SameLine();
-	if (Util::Button(T(TKEY("cancel"), "Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+	const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+	if (escaped && !IsOpen())
+		globals::menu->ConsumeEscape();
+	if (Util::Button(T(TKEY("cancel"), "Cancel")) || escaped)
 		finish();
 
 	ImGui::EndPopup();

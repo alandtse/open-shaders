@@ -125,7 +125,7 @@ void StormCallWindRouter::DataLoaded()
 			*effect->data.projectileBase, ProjectileHookDispatcher::Event::Impact);
 
 	recordsLoaded = true;
-	logger::info("Registered Storm Call strike wind for {} bolt spells and {} magic effects",
+	logger::debug("Registered Storm Call strike wind for {} bolt spells and {} magic effects",
 		boltStrengthBySpell.size(), boltStrengthByMagicEffect.size());
 }
 

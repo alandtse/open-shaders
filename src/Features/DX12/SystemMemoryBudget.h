@@ -1,5 +1,7 @@
 #pragma once
 
+#include "MemoryHeadroomPolicy.h"
+
 #include <Windows.h>
 #include <algorithm>
 #include <cstdint>
@@ -9,11 +11,11 @@ namespace DX12
 {
 	/** @brief Guards pending preparation memory reservations. */
 	inline std::mutex preparationMemoryMutex;
-	/** @brief Bytes reserved for in-flight preparation allocations until the OS accounts for them. */
-	inline uint64_t pendingPreparationBytes = 0;
+	/** @brief Free memory left for preparation after its in-flight allocations. */
+	inline MemoryHeadroom preparationMemory;
 
-	/** @brief Returns available system memory minus pending reservations while the lock is held. */
-	inline uint64_t AvailablePreparationMemoryLocked()
+	/** @brief Reads the free system memory above the reserve kept for the game. */
+	inline uint64_t ReadFreePreparationMemory()
 	{
 		MEMORYSTATUSEX memory{};
 		memory.dwLength = sizeof(memory);
@@ -23,22 +25,21 @@ namespace DX12
 			const auto reserve = (total / 100u) * 4u;
 			return available > reserve ? available - reserve : 0ull;
 		};
-		const uint64_t available = (std::min)(remaining(memory.ullAvailPhys, memory.ullTotalPhys),
+		return (std::min)(remaining(memory.ullAvailPhys, memory.ullTotalPhys),
 			remaining(memory.ullAvailPageFile, memory.ullTotalPageFile));
-		return available > pendingPreparationBytes ? available - pendingPreparationBytes : 0;
 	}
 
-	/** @brief Returns available system memory for preparation after pending reservations. */
-	inline uint64_t AvailablePreparationMemory()
+	/** @brief Returns the system memory left for preparation, read again if it does not cover the given bytes. */
+	inline uint64_t AvailablePreparationMemory(uint64_t bytes = 0)
 	{
 		std::scoped_lock lock(preparationMemoryMutex);
-		return AvailablePreparationMemoryLocked();
+		return preparationMemory.Available(bytes, GetTickCount64(), ReadFreePreparationMemory);
 	}
 
 	/** @brief Reports whether the requested preparation memory is available. */
 	inline bool HasAvailableSystemMemory(uint64_t bytes)
 	{
-		return bytes <= AvailablePreparationMemory();
+		return bytes <= AvailablePreparationMemory(bytes);
 	}
 
 	/** @brief Charges a preparation allocation against available system memory for its lifetime. */
@@ -53,10 +54,9 @@ namespace DX12
 				return;
 			}
 			std::scoped_lock lock(preparationMemoryMutex);
-			if (bytes <= AvailablePreparationMemoryLocked()) {
+			if (preparationMemory.Reserve(bytes, GetTickCount64(), ReadFreePreparationMemory)) {
 				reserved = bytes;
 				admitted = true;
-				pendingPreparationBytes += bytes;
 			}
 		}
 		/** @brief Releases the reserved bytes. */
@@ -64,7 +64,7 @@ namespace DX12
 		{
 			if (reserved) {
 				std::scoped_lock lock(preparationMemoryMutex);
-				pendingPreparationBytes -= reserved;
+				preparationMemory.Release(reserved);
 			}
 		}
 		/** @brief Disables copying a reservation. */

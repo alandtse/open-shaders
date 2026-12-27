@@ -11,6 +11,7 @@
 #include "Util.h"
 #include "Utils/DebugSection.h"
 #include "Utils/Game.h"
+#include "Utils/ProjectionMath.h"
 #include "Utils/RenderExtent.h"
 #include "Utils/SettingsControl.h"
 
@@ -864,11 +865,18 @@ void ScreenSpaceGI::UpdateSB()
 				currentInvView = globals::game::frameBufferCached.GetCameraViewInverse(eyeIndex);
 			}
 
+			float projOffsetX = 0.0f;
+			float projOffsetY = 0.0f;
+			if (globals::game::isVR) {
+				const auto& projOffsets = useUnjitteredCamera ? globals::game::frameBufferCached.GetCameraProjUnjittered(eyeIndex) : globals::game::frameBufferCached.GetCameraProj(eyeIndex);
+				projOffsetX = projOffsets._13;
+				projOffsetY = projOffsets._23;
+			}
+			const auto screenToView = Util::ProjectionMath::MakeScreenToView(proj11, proj22, projOffsetX, projOffsetY, globals::game::isVR);
+
 			data.PrevInvViewMat[eyeIndex] = prevInvView[eyeIndex];
-			data.NDCToViewMul[eyeIndex] = float2{ 2.0f / proj11, -2.0f / proj22 };
-			data.NDCToViewAdd[eyeIndex] = float2{ -1.0f / proj11, 1.0f / proj22 };
-			if (globals::game::isVR)
-				data.NDCToViewMul[eyeIndex].x *= 2;
+			data.NDCToViewMul[eyeIndex] = float2{ screenToView.mulX, screenToView.mulY };
+			data.NDCToViewAdd[eyeIndex] = float2{ screenToView.addX, screenToView.addY };
 
 			prevInvView[eyeIndex] = currentInvView;
 		}
@@ -887,7 +895,7 @@ void ScreenSpaceGI::UpdateSB()
 		data.GIRadius = settings.GIRadius / data.EffectRadius;
 		data.Thickness = settings.Thickness;
 		data.DepthFadeRange = settings.DepthFadeRange;
-		data.DepthFadeScaleConst = 1 / (settings.DepthFadeRange.y - settings.DepthFadeRange.x);
+		data.DepthFadeScaleConst = 1 / std::max(settings.DepthFadeRange.y - settings.DepthFadeRange.x, 1.0f);
 
 		data.GISaturation = settings.GISaturation;
 		data.GIDistanceCompensation = settings.GIDistanceCompensation;
@@ -937,16 +945,6 @@ void ScreenSpaceGI::DrawSSGI()
 	}
 
 	const bool runILPath = IsGIActive();
-
-	// Full-profile resources stay allocated with GI off, so the composite keeps
-	// sampling these UAVs even though DrawSSGI no longer writes them -- without
-	// this they freeze on the last lit frame instead of reading as AO-only.
-	if (HasGIResources() && !runILPath) {
-		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
-		context->ClearUnorderedAccessViewFloat(texIlY[outputIlIdx]->uav.get(), clr);
-		context->ClearUnorderedAccessViewFloat(texIlCoCg[outputIlIdx]->uav.get(), clr);
-		context->ClearUnorderedAccessViewFloat(texGiSpecular[outputAoIdx]->uav.get(), clr);
-	}
 
 	CS_GPU_PASS("ScreenSpaceGI::SSGI");
 
@@ -1227,6 +1225,9 @@ void ScreenSpaceGI::DrawSSGI()
 
 		inputAoTexIdx = !inputAoTexIdx;
 		inputGITexIdx = !inputGITexIdx;
+		// Upsample writes full-res IL into the other buffer, so the next frame's history must stay on this one.
+		if (runILPath)
+			lastFrameGITexIdx = inputGITexIdx;
 	}
 
 	// upsample
@@ -1263,6 +1264,15 @@ void ScreenSpaceGI::DrawSSGI()
 
 	// cleanup
 	resetViews();
+
+	// Full-profile resources stay allocated with GI off, so the composite keeps sampling the published
+	// buffers; clear the ones published this frame or they freeze on the last lit frame.
+	if (HasGIResources() && !runILPath) {
+		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
+		context->ClearUnorderedAccessViewFloat(texIlY[outputIlIdx]->uav.get(), clr);
+		context->ClearUnorderedAccessViewFloat(texIlCoCg[outputIlIdx]->uav.get(), clr);
+		context->ClearUnorderedAccessViewFloat(texGiSpecular[outputAoIdx]->uav.get(), clr);
+	}
 
 	samplers.fill(nullptr);
 	cb = nullptr;

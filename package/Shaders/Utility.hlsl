@@ -156,6 +156,11 @@ float2 SmoothSaturate(float2 value)
 #		include "TreeWind/TreeWind.hlsli"
 #	endif
 
+#	if defined(EM_TERRAIN_VT) && defined(LOD_LANDSCAPE) && !defined(RENDER_SHADOWMAP)
+#		define EM_LOD_TERRAIN_VS
+#		include "ExtendedMaterials/ExtendedMaterialsLodTerrain.hlsli"
+#	endif
+
 #	if defined(TREE_WIND_VS)
 VS_OUTPUT main(VS_INPUT input, uint vertexID : SV_VertexID)
 #	else
@@ -194,13 +199,15 @@ VS_OUTPUT main(VS_INPUT input)
 	precise int4 boneIndices = 765.01.xxxx * input.BoneIndices.xyzw;
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(
 		Bones, boneIndices, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, input.BoneWeights);
+#		else
+	float3x4 worldMatrix = (float3x4)World[eyeIndex];
 #		endif
 	TreeWind::Sample treeWindSample;
 	treeWindSample.trunkVelocity = 0.0.xxx;
 	treeWindSample.leafAnimationStrength = 0.0;
 	if (treeBendEnabled) {
 		TreeWind::SamplePositions treeSamplePositions = TreeWind::BuildSamplePositions(
-			World[eyeIndex], FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+			worldMatrix, FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 		float2 treeTransientInfluence = float2(
 			Permutation::TreeTransientWindInfluence, Permutation::TreeLeafTransientWindInfluence);
 #		if defined(VC) && defined(NORMALS) && defined(TREE_ANIM)
@@ -243,6 +250,11 @@ VS_OUTPUT main(VS_INPUT input)
 	}
 #		endif
 
+#		if defined(EM_LOD_TERRAIN_VS)
+	// Mirrors Lighting.hlsl's LOD land snap, so the depth prepass matches the colour pass: a colour pass below the
+	// prepass depth fails its depth test and leaves holes.
+	positionMS.z += LodTerrainSnap(mul(World[eyeIndex], positionMS).xyz, eyeIndex) * rcp(World[eyeIndex][2][2]);
+#		endif
 #		if defined(LOD_LANDSCAPE)
 	positionMS = LodLandscape::AdjustLodLandscapeVertexPositionMS(positionMS, World[eyeIndex], HighDetailRange[eyeIndex]);
 #		endif
@@ -253,7 +265,7 @@ VS_OUTPUT main(VS_INPUT input)
 	if (treeBendEnabled) {
 		float3 restWorldPosition = mul(float4(input.PositionMS.xyz, 1.0), transpose(worldMatrix));
 		positionWS.xyz += TreeWind::GetWorldDisplacement(
-			restWorldPosition, positionWS.xyz, (float3x4)World[eyeIndex],
+			restWorldPosition, positionWS.xyz, worldMatrix,
 			treeWindSample.trunkVelocity.xy, treeBendNormalTransform);
 	}
 
@@ -263,7 +275,7 @@ VS_OUTPUT main(VS_INPUT input)
 		precise float4 positionWS = mul(World[eyeIndex], positionMS);
 		float3 restWorldPosition = mul(World[eyeIndex], float4(input.PositionMS.xyz, 1.0)).xyz;
 		positionWS.xyz += TreeWind::GetWorldDisplacement(
-			restWorldPosition, positionWS.xyz, (float3x4)World[eyeIndex],
+			restWorldPosition, positionWS.xyz, worldMatrix,
 			treeWindSample.trunkVelocity.xy, treeBendNormalTransform);
 		positionCS = mul(FrameBuffer::CameraViewProj[eyeIndex], positionWS);
 	} else {

@@ -1,6 +1,7 @@
 #pragma once
 #include "AlphaBakeData.h"
 #include "RE/B/BSLightingShaderMaterialBase.h"
+#include "RE/B/BSShaderProperty.h"
 #include "RE/B/BSTextureSet.h"
 #include "RE/N/NiAlphaProperty.h"
 #include "RE/N/NiSourceTexture.h"
@@ -11,11 +12,13 @@
 
 namespace DX12
 {
-	/** @brief Captures alpha-test material parameters for a drawn geometry when baking is possible. */
+	/** @brief Captures alpha-test parameters of a property with a lighting material when baking is possible. */
 	inline std::optional<AlphaBakeMaterial> CaptureAlphaBakeMaterial(const RE::NiAlphaProperty& alpha,
-		const RE::BSLightingShaderMaterialBase& material, RE::BSGraphics::VertexDesc desc)
+		const RE::BSShaderProperty& property, RE::BSGraphics::VertexDesc desc)
 	{
 		using Vertex = RE::BSGraphics::Vertex;
+		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+		const auto& material = *static_cast<const RE::BSLightingShaderMaterialBase*>(property.material);
 		if (!alpha.GetAlphaTesting() || !desc.HasFlag(Vertex::VF_UV))
 			return std::nullopt;
 		AlphaBakeMaterial result;
@@ -44,7 +47,9 @@ namespace DX12
 		result.clampMode = uint32_t(material.textureClampMode) & 3u;
 		result.uvOffset = desc.GetAttributeOffset(Vertex::VA_TEXCOORD0);
 		result.colorOffset = desc.GetAttributeOffset(Vertex::VA_COLOR);
-		result.vertexAlpha = desc.HasFlag(Vertex::VF_COLORS);
+		// Animated trees keep their wind strength in this channel.
+		result.vertexAlpha = desc.HasFlag(Vertex::VF_COLORS) && property.flags.any(Flag::kVertexColors) &&
+		                     property.flags.none(Flag::kTreeAnim, Flag::kLODObjects, Flag::kHDLODObjects);
 		if (!std::isfinite(result.scaleU) || !std::isfinite(result.scaleV) || !std::isfinite(result.offsetU) ||
 			!std::isfinite(result.offsetV) || !std::isfinite(result.materialAlpha) || result.materialAlpha < 0 ||
 			desc.GetSize() < 4u || result.uvOffset > desc.GetSize() - 4u ||

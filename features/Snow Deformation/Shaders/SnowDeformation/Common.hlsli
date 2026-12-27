@@ -198,7 +198,7 @@ float BlanketSampleAt(float2 windowPosition, SDMaterial material, out float flat
 	[branch] if (SDBlanketWindowContains(inside))
 	{
 		cellPosition = SDWrappedGridCell(windowPosition, BlanketParams.xy, BLANKET_CELL, BLANKET_TEXELS);
-		const float4 data = Blanket.SampleLevel(FieldSampler, SDGridUV(cellPosition, 1.0 / BLANKET_TEXELS), 0);
+		const float4 data = Blanket.SampleLevel(FieldSampler, SDGridUV(SD_BLANKET_SAMPLE_SCALE * cellPosition, SD_BLANKET_SAMPLE_INVERSE_SCALE / BLANKET_TEXELS), 0);
 		potential = SDBlanketHeight(data, material);
 		coverage = saturate(max(material.first.x, data.z));
 		if (BlanketWindow.z > 0.5)

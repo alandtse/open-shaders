@@ -97,7 +97,7 @@ void VR::RestoreDefaultSettings()
 
 std::vector<FeatureConstraints::Constraint> VR::GetActiveConstraints() const
 {
-	if (!dynamicNearClip.settings.DynamicNearClip)
+	if (!dynamicNearClip.CanRun())
 		return {};
 	return { { { "Engine", "bFogEnabled:Weather" }, false,
 		T("feature.vr.near_clip.fog_constraint_reason", "Dynamic Near Clip disables vanilla fog so its depth probe is not confused by nearby fog geometry. Enable Exponential Height Fog for atmospheric fog instead."),
@@ -154,7 +154,7 @@ void VR::SetupResources()
 			if (globals::state->IsDeveloperMode()) {
 				logger::info("OpenVR not natively compatible, but developer mode is active - VR menus enabled");
 			} else {
-				logger::info("OpenVR version is incompatible. {} VR menus will be disabled for stability", Plugin::DISPLAY_NAME);
+				logger::warn("OpenVR version is incompatible. {} VR menus will be disabled for stability", Plugin::DISPLAY_NAME);
 			}
 		}
 	} else {

@@ -13,6 +13,33 @@ ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location("build_shader_cache", ROOT / "tools/build-shader-cache.py")
 builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
+VALIDATOR_SPEC = importlib.util.spec_from_file_location("runtime_shaders", ROOT / "tools/validate-runtime-shaders.py")
+validator = importlib.util.module_from_spec(VALIDATOR_SPEC)
+VALIDATOR_SPEC.loader.exec_module(validator)
+
+
+class FakeFxc:
+    """Stands in for subprocess.run(fxc): writes the /P text or the /Fo blob a real compile would."""
+
+    BLOB = b"DXBC"
+
+    def __init__(self, preprocess=None, stderr="", blob=None):
+        self.preprocess = preprocess or (lambda command: "|".join(arg for arg in command if arg.startswith("/D")))
+        self.stderr = stderr
+        self.blob = blob or (lambda command: self.BLOB)
+        self.commands = []
+
+    @property
+    def compiled(self):
+        return [Path(command[command.index("/Fo") + 1]) for command in self.commands]
+
+    def __call__(self, command, **_):
+        if "/P" in command:
+            Path(command[command.index("/P") + 1]).write_text(self.preprocess(command), encoding="utf-8")
+        else:
+            self.commands.append(command)
+            self.compiled[-1].write_bytes(self.blob(command))
+        return Mock(returncode=0, stdout="", stderr=self.stderr)
 
 
 class ShaderCacheManifestTests(unittest.TestCase):
@@ -56,6 +83,12 @@ class ShaderCacheManifestTests(unittest.TestCase):
                                   "D3DCOMPILE_DEBUG", "D3DCOMPILE_SKIP_OPTIMIZATION"])
         self.assertEqual(builder.cache_shader_permutations(self.config, "SE"), {
             "Lighting/1.pso": ("Lighting.hlsl", "Lighting:Pixel:ALPHA EMPTY SHADOWSPLITCOUNT=3 ZETA ")})
+
+    def test_hlslkit_compute_stage_key_maps_to_compute_class(self):
+        self.write_config(source="DeferredCompositeCS.hlsl", stage="CSHADER",
+                          entries=[{"entry": "DeferredCompositeCS:Compute:1", "defines": ["COMPUTESHADER", "ALPHA"]}])
+        self.assertEqual(builder.cache_shader_permutations(self.config, "SE"), {
+            "DeferredCompositeCS/1.cso": ("DeferredCompositeCS.hlsl", "DeferredCompositeCS:Compute:ALPHA ")})
 
     def test_imagespace_uses_runtime_technique_and_keeps_source(self):
         for runtime, descriptor in (("SE", "72"), ("VR", "75")):
@@ -176,6 +209,33 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertIn("REFLECTIONS ", captured["key"])
         self.assertIn(("REFLECTIONS", None), captured["defines"])
 
+    def test_profile_enables_options_gated_on_runtime_readiness(self):
+        import yaml
+
+        headers = self.root / "src/Features"
+        headers.mkdir(parents=True)
+        (headers / "ExtendedMaterials.h").write_text(
+            'std::string GetShortName() override { return "ExtendedMaterials"; }\n'
+            'std::string_view GetShaderDefineName() override { return "EXTENDED_MATERIALS"; }\n'
+            'bool HasShaderDefine(RE::BSShader::Type type) override { return type == RE::BSShader::Type::BloodSplatter; }\n',
+            encoding="utf-8")
+        (headers / "ExtendedMaterials.cpp").write_text(
+            'Options ExtendedMaterials::GetShaderDefineOptions()\n{\n'
+            ' if (TerrainReady())\n  options.emplace_back("EM_TERRAIN_VT", "");\n'
+            ' return options;\n}\n', encoding="utf-8")
+        self.write_config(entries=[{"entry": "BloodSplatter:Pixel:1", "defines": []},
+                                   {"entry": "Utility:Pixel:1", "defines": ["LOD_LANDSCAPE"]},
+                                   {"entry": "Utility:Pixel:2", "defines": []}])
+        output = self.root / "profile.yaml"
+        builder.filter_profile_defines(self.config, output, set(), self.root)
+        entries = yaml.safe_load(output.read_text())["shaders"][0]["configs"]["PSHADER"]["entries"]
+        self.assertIn("EM_TERRAIN_VT", entries[0]["defines"])
+        self.assertIn("EM_TERRAIN_VT", entries[1]["defines"])
+        self.assertNotIn("EM_TERRAIN_VT", entries[2]["defines"])
+        builder.filter_profile_defines(self.config, output, {"EXTENDED_MATERIALS"}, self.root)
+        entries = yaml.safe_load(output.read_text())["shaders"][0]["configs"]["PSHADER"]["entries"]
+        self.assertTrue(all("EM_TERRAIN_VT" not in entry["defines"] for entry in entries))
+
     def test_profile_keeps_reverse_z_disabled_for_older_defaults(self):
         import yaml
 
@@ -192,6 +252,19 @@ class ShaderCacheManifestTests(unittest.TestCase):
                 builder.filter_profile_defines(self.config, output, set(), self.root)
                 entries = yaml.safe_load(output.read_text())["shaders"][0]["configs"]["PSHADER"]["entries"]
                 self.assertEqual(entries[0]["defines"], [])
+
+    def test_option_of_an_unsaved_member_is_discovered(self):
+        headers = self.root / "src/Features"
+        headers.mkdir(parents=True)
+        (headers / "Sample.h").write_text(
+            'std::string GetShortName() override { return "Sample"; }\n'
+            'std::string_view GetShaderDefineName() override { return "SAMPLE"; }\n'
+            'bool ShowDebug = false;\n', encoding="utf-8")
+        (headers / "Sample.cpp").write_text(
+            'Options Sample::GetShaderDefineOptions()\n{\n'
+            ' if (ShowDebug) { result.push_back({ "SAMPLE_DEBUG", "" }); }\n'
+            ' return result;\n}\n', encoding="utf-8")
+        self.assertEqual(builder.default_feature_option_defines(self.root), ({}, {"SAMPLE_DEBUG"}))
 
     def test_profile_adds_global_and_multiple_type_declarations(self):
         import yaml
@@ -283,14 +356,93 @@ class ShaderCacheManifestTests(unittest.TestCase):
         requests = builder.extra_shader_requests(ROOT, "SE")
         for path in (
                 "Utility.hlsl.main.05194eb1a057e8bf03d59c3b115b4b39.gso",
+                "Utility.hlsl.main.4b44a2413fba45082160ffc0b62182a8.pso",
+                "Utility.hlsl.main.8af94fdae6777eb464c89aabf609c26d.pso",
+                "InteriorSun/WindowShadow.hlsl.FullscreenVS.87164d271ca72f78561d3a114a56a90a.vso",
+                "ScreenSpaceGI/gi.cs.hlsl.main.f7ed237bbd5bebc87aa2b03747f59104.cso",
+                "PhysicalSnow/PhysicalSnowShared.hlsl.PSMain.2157659d09f55f862e019ae96c9e4cbe.pso",
+                "PhysicalSnow/PhysicalSnowTerminalCS.hlsl.TransferMain.99ce2b03fd7d465436c0c0ef84da03f8.cso",
+                "ScreenSpacePhysicalParticles/Actors/ActorLookup.hlsl.CaptureGS.498f28ab775940763ca547d3935c3702.gso",
+                "ScreenSpacePhysicalParticles/Core/ParticleSimulationCS.hlsl.RibbonMain.e9af768e62b78c490ec49a160b02e511.cso",
+                "ScreenSpacePhysicalParticles/Fields/WindFieldUpdateCS.hlsl.Main.31c8ec19204b66df7d64225f04e66ad1.cso",
                 "DeferredCompositeCS.hlsl.main.069c329cba789db21d6ec2286fa0e190.cso",
                 "DeferredCompositeCS.hlsl.main.d099d26d637b0d18870799112ae009b4.cso",
-                "LightLimitFix/ShadowDepthWarp.hlsl.main.d8a58076b46c6698ce274e3b8454b966.cso",
+                "LightLimitFix/ShadowDepthWarp.hlsl.main.bce8f621a0ec739f6f693063c7c38854.cso",
                 "LightLimitFix/ShadowDepthWarp.hlsl.main.50cb34692b86f03e13663e579effc60f.pso",
                 "PostProcessing/fullscreen.hlsli.FullscreenTriangleVS.37e145e9968eeaa18b7353f4433df46f.vso",
                 "ViewAtmosphere/Composite.cs.hlsl.main.e03356bc74ca0b3066e79da3ea09d12f.cso"):
             self.assertIn(path, requests.keys())
-        self.assertFalse(any(path.startswith("VR/") for path in requests))
+        self.assertFalse(any(path.startswith(("VR/", "ReverseZ/", "VRStereoOptimizations/")) for path in requests))
+        depth = [dict(r["defines"]) for r in requests.values() if r["source"] == "TerrainBlending/DepthBlend.hlsl"]
+        self.assertEqual({"MERGE" in d for d in depth}, {False, True})
+
+    def test_particle_shaders_are_cached_with_the_defines_the_game_uses(self):
+        lighting = {"IBL", "SKYLIGHTING", "EXP_HEIGHT_FOG", "PHYSICAL_SKY", "VOLUMETRIC_SHADOWS", "TERRAIN_SHADOWS", "CLOUD_SHADOWS"}
+        airborne, ribbon, splat = {"AIRBORNE_PASS"}, {"AIRBORNE_PASS", "RIBBON_PASS"}, {"SPLAT_PASS", "OWNED_SPLAT_STORAGE"}
+        blood, leaves = "PhysicalBlood/PhysicalBloodShared.hlsl", "PhysicalLeaves/PhysicalLeavesShared.hlsl"
+        expected = {
+            (blood, "VSMain"): [lighting | {"EFFECTS11"} | variant for variant in (airborne, splat)],
+            (blood, "RibbonVSMain"): [lighting | {"EFFECTS11"} | ribbon],
+            (blood, "PSMain"): [lighting | {"EFFECTS11"} | variant for variant in (airborne, ribbon, splat)],
+            (leaves, "VSMain"): [set()],
+            (leaves, "PSMain"): [lighting],
+            ("PhysicalSnow/PhysicalSnowShared.hlsl", "PSMain"): [lighting],
+            ("ScreenSpacePhysicalParticles/Core/ParticleEmissionCS.hlsl", "EmitMain"): [{"SSPP_SNOW_TRANSPORT"}],
+        }
+        values = {"SSPP_SNOW_TRANSPORT": "1"}
+        shared = {"WINPC", "DX11", "REVERSE_Z", "VR", "VSHADER", "PSHADER", "COMPUTESHADER"}
+        for runtime in ("SE", "VR"):
+            requests = builder.extra_shader_requests(ROOT, runtime).values()
+            for (source, entry), variants in expected.items():
+                with self.subTest(runtime=runtime, source=source, entry=entry):
+                    found = [{name: value for name, value in r["defines"] if name not in shared}
+                             for r in requests if (r["source"], r.get("entryPoint")) == (source, entry)]
+                    self.assertCountEqual(found, [{name: values.get(name, "") for name in variant} for variant in variants])
+
+    def test_rain_vertex_shaders_are_cached_with_sky_and_fog(self):
+        for runtime in ("SE", "VR"):
+            requests = builder.extra_shader_requests(ROOT, runtime).values()
+            for source in ("Curtains", "DropSkyLight", "Layers"):
+                with self.subTest(runtime=runtime, source=source):
+                    self.assertTrue(any(r["source"] == f"RealRain/{source}.hlsl" and r["profile"] == "vs_5_0" and
+                                        {"PHYSICAL_SKY", "EXP_HEIGHT_FOG"} <= set(dict(r["defines"])) for r in requests))
+
+    def test_define_lists_built_at_run_time_are_declared(self):
+        # The sweep cannot read these lists: undeclared, it caches a variant the game never asks for.
+        config = json.loads((ROOT / ".github/configs/runtime-shader-variants.json").read_text(encoding="utf-8"))
+        with patch.object(builder, "add_runtime_programs"):
+            declared = {(r["source"], r["profile"], r["entryPoint"]) for runtime in ("SE", "VR")
+                        for r in builder.extra_shader_requests(ROOT, runtime).values() if r["kind"] == "standalone"}
+        declared |= {(shader, variant.get("profile") or validator.suffix_profile(shader), variant.get("entry", "main"))
+                     for shader, variants in config["variants"].items() for variant in variants}
+        missing = {job for job in validator.runtime_define_jobs(ROOT) - declared if job[0] not in config["skip"]}
+        self.assertEqual(missing, set(), "add their release defines to default_standalone_requests in tools/build-shader-cache.py")
+
+    def test_queued_shaders_are_read_from_the_source(self):
+        self.write_extra_capture([])
+        source = self.root / "src/Features/Example.inl"
+        source.parent.mkdir(parents=True, exist_ok=True)
+        path = 'L"Data\\\\Shaders\\\\Example\\\\{}.hlsl"'
+        source.write_text("\n".join((
+            f'set.Add<ID3D11GeometryShader>(slot->second, {path.format("Shape")}, {{ {{ "GSHADER", "1" }}, {{ "EXTRA", "" }} }}, "Main");',
+            f'set->Add<ID3D11ComputeShader>(blurCS, {path.format("BlurCS")});',
+            f'constexpr auto litPath = {path.format("Lit")};',
+            'set.Add<ID3D11PixelShader>(litPS, litPath, std::move(defines), "PSMain");')), encoding="utf-8")
+        calls, _ = validator.collect_calls(self.root)
+        self.assertEqual(calls, {
+            ("Example/Shape.hlsl", "gs_5_0", "Main"): {("GSHADER=1", "EXTRA")},
+            ("Example/BlurCS.hlsl", "cs_5_0", "main"): {()},
+            ("Example/Lit.hlsl", "ps_5_0", "PSMain"): {()}})
+        self.assertEqual(validator.runtime_define_jobs(self.root), {("Example/Lit.hlsl", "ps_5_0", "PSMain")})
+        source.write_text(f'set.Add<ID3D11PixelShader>(shader, {path.format("Lit")}, {{ {{ "SIZE", size }} }}, "PSMain");', encoding="utf-8")
+        self.assertEqual(validator.runtime_define_jobs(self.root), {("Example/Lit.hlsl", "ps_5_0", "PSMain")})
+        for call in ("set.Add<ID3D11PixelShader>(shader, path);",
+                     f'set.Add<ID3D11PixelShader>(shader, {path.format("Lit")}, {{}}, entry);',
+                     f'set.Add<ID3D11PixelShader>(shader, {path.format("Lit")}, wet ? a : b, "PSMain");',
+                     r'set.Add<ID3D11PixelShader>(shader, LR"(Data\Shaders\Example\Lit.hlsl)");'):
+            with self.subTest(call=call), self.assertRaisesRegex(ValueError, "literal or constexpr"):
+                source.write_text(call, encoding="utf-8")
+                validator.collect_calls(self.root)
 
     def test_vr_startup_and_paraboloid_shaders_survive_packaging(self):
         requests = builder.extra_shader_requests(ROOT, "VR")
@@ -302,14 +454,26 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertEqual(len(stencil), 3)
         self.assertTrue(all(d["FRAMEBUFFER"] is None for d in stencil))
         reproject = [dict(r["defines"]) for r in requests.values() if r["source"] == "ScreenSpaceGI/reproject.cs.hlsl"]
-        self.assertEqual(len(reproject), 2)
-        self.assertTrue(all("GI" not in d and "HALF_RES" in d for d in reproject))
-        geometry = [path for path in requests if path.endswith(".gso")]
+        default = [d for d in reproject if "GI" not in d and "HALF_RES" in d and "TEMPORAL_DENOISER" in d]
+        self.assertEqual({"DEBUG_DISOCCLUSION" in d for d in default}, {True, False})
+        self.assertTrue(all("FRAMEBUFFER" in d for d in reproject))
+        self.assertEqual({r["source"] for r in requests.values() if r["source"].startswith("ReverseZ/")}, {
+            "ReverseZ/HiddenAreaMeshVS.hlsl", "ReverseZ/OccluderBoxVS.hlsl", "ReverseZ/OccluderDepthDownscalePS.hlsl"})
+        geometry = [path for path in requests if path.startswith("Utility.hlsl.") and path.endswith(".gso")]
         self.assertEqual(len(geometry), 32)
         blob = self.cache / geometry[0]
         blob.write_bytes(b"DXBC")
         builder.prune_non_cache_files(self.cache)
         self.assertTrue(blob.is_file())
+
+    def test_compute_stage_define_follows_the_selected_sources(self):
+        self.assertEqual(builder.compute_stage_define(self.root), "COMPUTESHADER")
+        (self.root / "src").mkdir()
+        cache = self.root / "src/ShaderCache.cpp"
+        cache.write_text('defines[0] = { "CSHADER", nullptr };', encoding="utf-8")
+        self.assertEqual(builder.compute_stage_define(self.root), "CSHADER")
+        cache.write_text('defines[0] = { "COMPUTESHADER", nullptr };', encoding="utf-8")
+        self.assertEqual(builder.compute_stage_define(self.root), "COMPUTESHADER")
 
     def test_captured_standalone_macros_target_each_runtime(self):
         self.write_extra_capture([{"kind": "standalone", "source": "Feature/Main.hlsl", "runtime": "SE",
@@ -326,16 +490,16 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertTrue(next(iter(se)).startswith("Feature/Main.hlsl.main."))
         self.assertTrue(next(iter(se)).endswith(".cso"))
 
-    def test_default_shadow_variants_cover_native_resolutions_and_both_vr_eyes(self):
+    def test_shadow_variants_cover_sample_multipliers_and_both_vr_eyes(self):
         self.write_extra_capture([{"kind": "standalone", "source": "ScreenSpaceShadows/RaymarchCS.hlsl",
                                    "runtime": "SE", "entryPoint": "main", "profile": "cs_5_0", "flags": 34818,
                                    "defines": [["COMPUTESHADER", ""], ["SAMPLE_COUNT", "80"]]}])
         se = builder.extra_shader_requests(self.root, "SE")
-        self.assertLessEqual({"64", "80", "120"}, {dict(r["defines"])["SAMPLE_COUNT"] for r in se.values()})
+        self.assertLessEqual({"64", "80", "120", "960"}, {dict(r["defines"])["SAMPLE_COUNT"] for r in se.values()})
         vr = list(builder.extra_shader_requests(self.root, "VR").values())
-        self.assertEqual(len(vr), 2)
-        self.assertEqual({dict(r["defines"])["SAMPLE_COUNT"] for r in vr}, {"64"})
-        self.assertEqual(sum("RIGHT" in dict(r["defines"]) for r in vr), 1)
+        for right in (False, True):
+            counts = {dict(r["defines"])["SAMPLE_COUNT"] for r in vr if ("RIGHT" in dict(r["defines"])) == right}
+            self.assertEqual(counts, {"64", "128", "192", "256"})
 
     def test_captured_engine_alias_uses_runtime_descriptor(self):
         self.write_extra_capture([{"kind": "engine", "runtime": "SE", "source": "ISLensFlareVisibility.hlsl",
@@ -352,6 +516,8 @@ class ShaderCacheManifestTests(unittest.TestCase):
         shaders.mkdir(parents=True)
         for source in ("DiffuseExtractionCS.hlsl", "SeparableSSSCS.hlsl"):
             (shaders / source).write_text("", encoding="utf-8")
+        self.assertFalse(builder.extra_shader_requests(self.root, "SE"))
+        (self.root / "features/SSS/CORE").touch()
         for runtime in ("SE", "VR"):
             requests = list(builder.extra_shader_requests(self.root, runtime).values())
             prepasses = [dict(r["defines"]) for r in requests if "DiffuseExtractionCS" in r["source"]]
@@ -421,9 +587,53 @@ class ShaderCacheManifestTests(unittest.TestCase):
                     "Main.hlsl.main.abc.pso": dict(request, kind="standalone")}
         with patch.object(builder, "extra_shader_requests", return_value=requests), \
                 patch.object(builder.subprocess, "run", return_value=Mock(returncode=0, stdout="", stderr="")), \
-                patch.object(builder.time, "perf_counter", side_effect=[0, 1.25, 1.5, 2, 2.5]):
+                patch.object(builder.time, "perf_counter", side_effect=[0, 1.25, 1.5, 2, 2.5, 3]):
             builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1, extra_timings=output)
-        self.assertEqual(json.loads(output.read_text()), {"Grass:Pixel:1A": 1250, "Main.hlsl.main.abc.pso": 500})
+        self.assertEqual(json.loads(output.read_text()),
+                         {"Grass:Pixel:1A": 1250, "Lighting:Pixel:1": 500, "Main.hlsl.main.abc.pso": 500})
+
+    def test_identical_supplementary_compiles_run_once(self):
+        request = {"kind": "standalone", "source": "Main.hlsl", "entryPoint": "main", "profile": "cs_5_0", "defines": []}
+        requests = {"a.cso": request, "b.cso": dict(request, defines=[["UNUSED", ""]]),
+                    "used.cso": dict(request, defines=[["USED", ""]]), "entry.cso": dict(request, entryPoint="other")}
+        fxc = FakeFxc(preprocess=lambda command: "used" if "/DUSED= " in command else "plain",
+                      blob=lambda command: Path(command[command.index("/Fo") + 1]).name.encode())
+        with patch.object(builder, "extra_shader_requests", return_value=requests), \
+                patch.object(builder.subprocess, "run", side_effect=fxc):
+            builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1)
+        self.assertEqual({name: (self.cache / name).read_bytes() for name in requests},
+                         {"a.cso": b"a.cso", "b.cso": b"a.cso", "used.cso": b"used.cso", "entry.cso": b"entry.cso"})
+
+    def test_duplicate_timings_follow_what_the_runtime_shares(self):
+        standalone = {"kind": "standalone", "source": "Main.hlsl", "entryPoint": "main", "profile": "ps_5_0", "defines": []}
+        engine = dict(standalone, kind="engine", type="Grass", stage="Pixel")
+        requests = {"a.pso": standalone, "Grass/1.pso": engine, "b.pso": standalone, "Grass/2.pso": engine}
+        output = self.root / "timings.json"
+        with patch.object(builder, "extra_shader_requests", return_value=requests), \
+                patch.object(builder.subprocess, "run", side_effect=FakeFxc()), \
+                patch.object(builder.time, "perf_counter", side_effect=[0, 2]):
+            builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1, extra_timings=output)
+        self.assertEqual(json.loads(output.read_text()),
+                         {"a.pso": 2000, "b.pso": 2000, "Grass:Pixel:1": 2000, "Grass:Pixel:2": 0})
+
+    def test_unpreprocessable_compiles_are_never_merged(self):
+        commands = [["fxc.exe", "/T", "cs_5_0", "/Fo", name, "Main.hlsl"] for name in ("a", "b")]
+        with patch.object(builder.subprocess, "run", return_value=Mock(returncode=1, stdout="", stderr="")):
+            self.assertEqual(builder.group_identical_compiles(commands, 1), [[0], [1]])
+
+    def test_grouping_without_hlslkit_compiles_everything(self):
+        with patch.dict(sys.modules, {"hlslkit": None}):
+            self.assertEqual(builder.group_identical_compiles([["fxc.exe", "Main.hlsl"]] * 2, 1), [[0], [1]])
+
+    def test_supplementary_skipped_stages_compile_like_the_runtime(self):
+        requests = {"Lighting/1.pso": {"kind": "engine", "type": "Lighting", "stage": "Pixel", "source": "Lighting.hlsl",
+                                       "entryPoint": "main", "profile": "ps_5_0", "defines": [["PSHADER", None]]}}
+        fxc = FakeFxc()
+        with patch.object(builder, "extra_shader_requests", return_value=requests), \
+                patch.object(builder.subprocess, "run", side_effect=fxc):
+            builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1)
+        self.assertIn("/Od", fxc.commands[0])
+        self.assertNotIn("/Ges", fxc.commands[0])
 
     def test_supplementary_compiler_rejects_unsuppressed_warnings(self):
         for source, warning, returncode, accepted in (
@@ -432,6 +642,10 @@ class ShaderCacheManifestTests(unittest.TestCase):
                 ("ExponentialHeightFog/VolumetricFogLightScatteringCS.hlsl", "X4714", 0, True),
                 ("ExponentialHeightFog/VolumetricFogLightScatteringCS.hlsl", "X3206", 0, False),
                 ("LightLimitFix/ClusterCullingCS.hlsl", "X3206", 0, False),
+                ("SnowDeformation/SnowDeformationUpdateCS.hlsl", "X4000", 0, False),
+                ("ScreenSpacePhysicalParticles/Fields/WindFieldUpdateCS.hlsl", "X4000", 0, False),
+                ("ViewAtmosphere/LightScattering.cs.hlsl", "X3571", 0, True),
+                ("ViewAtmosphere/LightScattering.cs.hlsl", "X4000", 0, False),
                 ("Main.hlsl", "X1519", 0, True),
                 ("LightLimitFix/ClusterCullingCS.hlsl", "X1519", 1, False)):
             with self.subTest(source=source, warning=warning, returncode=returncode):
@@ -503,12 +717,12 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertEqual(to_hex(builder.global_digest_table("VR")[False]), "6fb35f1393d16f1d7d6651d60a4129e2")
 
     def seed_skip_set_blobs(self, entries=("Effect:Pixel:0",)):
-        """Pre-create the /O3 blobs hlslkit would have produced, so the /Od pass has targets."""
+        """Pre-create the blobs the earlier passes would have produced, so the /Od pass has targets."""
         for entry in entries:
             source, hexid = entry.split(":")[0], entry.rsplit(":", 1)[1]
             blob = self.cache / source / (hexid + ".pso")
             blob.parent.mkdir(parents=True, exist_ok=True)
-            blob.write_bytes(b"O3PLACEHOLDER")
+            blob.write_bytes(FakeFxc.BLOB)
 
     def test_record_compile_inputs_only_records(self):
         """Recording is the hashing step; the /Od pass is a separate mode that runs before it."""
@@ -568,14 +782,13 @@ class ShaderCacheManifestTests(unittest.TestCase):
         for warning, accepted in (("X4000", True), ("X1519", True), ("X3206", False), ("X3557", False)):
             with self.subTest(warning=warning):
                 diagnostics = "warning " + warning + ": optimizer-dependent diagnostic\n"
-                with patch.object(builder.subprocess, "run",
-                        return_value=Mock(returncode=0, stdout="", stderr=diagnostics)) as compile_one:
+                with patch.object(builder.subprocess, "run", side_effect=FakeFxc(stderr=diagnostics)) as compile_one:
                     if accepted:
                         builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1)
                     else:
                         with self.assertRaisesRegex(ValueError, warning):
                             builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1)
-                # Only the Effect pixel permutation is recompiled; the vertex one stays /O3.
+                # Only the Effect pixel permutation is checked; the vertex one stays /O3.
                 self.assertEqual(len(compile_one.call_args_list), 1)
                 self.assertIn("/Od", compile_one.call_args.args[0])
 
@@ -589,10 +802,17 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.seed_skip_set_blobs()
         # prune_non_cache_files() deletes the sidecar before this pass runs in the build path.
         self.assertFalse((self.cache / "CompileConfig.yaml").exists())
-        with patch.object(builder.subprocess, "run",
-                return_value=Mock(returncode=0, stdout="", stderr="")) as compile_one:
+        with patch.object(builder.subprocess, "run", side_effect=FakeFxc()) as compile_one:
             builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1, self.config)
         self.assertEqual(len(compile_one.call_args_list), 1)
+
+    def test_unoptimized_pass_rejects_a_blob_the_runtime_would_not_produce(self):
+        self.write_config(source="Effect.hlsl", entries=[{"entry": "Effect:Pixel:0", "defines": ["A"]}])
+        self.seed_skip_set_blobs()
+        (self.cache / "Effect/0.pso").write_bytes(b"built with /O3")
+        with patch.object(builder.subprocess, "run", side_effect=FakeFxc()), \
+                self.assertRaisesRegex(ValueError, "does not match the runtime's /Od compile"):
+            builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1, self.config)
 
     def test_unoptimized_pass_includes_supplementary_engine_permutations(self):
         import yaml
@@ -614,20 +834,17 @@ class ShaderCacheManifestTests(unittest.TestCase):
         for relative in ("Lighting/40000001.pso", "Lighting/41000001.vso"):
             blob = self.cache / relative
             blob.parent.mkdir(parents=True, exist_ok=True)
-            blob.write_bytes(b"O3PLACEHOLDER")
-        with patch.object(builder, "extra_shader_requests", return_value=supplementary),                 patch.object(builder.subprocess, "run",
-                        return_value=Mock(returncode=0, stdout="", stderr="")) as compile_one:
+            blob.write_bytes(FakeFxc.BLOB)
+        fxc = FakeFxc()
+        with patch.object(builder, "extra_shader_requests", return_value=supplementary), \
+                patch.object(builder.subprocess, "run", side_effect=fxc):
             builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1, self.config)
-        # --compile-extra writes blobs CompileConfig.yaml never lists, so reading the config
-        # alone would leave their /O3 bytes under an opt=skip digest.
-        destinations = sorted(str(arg) for call in compile_one.call_args_list
-                              for arg in call.args[0] if str(arg).endswith((".pso", ".vso")))
-        self.assertEqual([Path(path).name for path in destinations],
+        # --compile-extra writes blobs CompileConfig.yaml never lists; they need a NativeLLF twin and a check too.
+        self.assertEqual(sorted(path.name for path in (self.cache / "Lighting").iterdir()),
                          ["1-NativeLLF-Od.pso", "1.pso",
-                          "40000001-NativeLLF-Od.pso", "40000001.pso"])
-        self.assertEqual(len(compile_one.call_args_list), 4)
-        for call in compile_one.call_args_list:
-            command = call.args[0]
+                          "40000001-NativeLLF-Od.pso", "40000001.pso", "41000001.vso"])
+        self.assertEqual(len(fxc.commands), 4)
+        for command in fxc.commands:
             destination = Path(command[command.index("/Fo") + 1])
             self.assertIn("/Od", command)
             if destination.stem.endswith("-NativeLLF-Od"):
@@ -750,6 +967,7 @@ class AffectedExtraRequestTests(unittest.TestCase):
 
     def test_compiles_everything_when_the_narrowing_is_unprovable(self):
         for paths in ((), (".github/configs/shader-cache-inputs.json",), ("tools/build-shader-cache.py",),
+                      ("tools/validate-runtime-shaders.py",),
                       ("src/Features/PhysicalSky/ShaderPrograms.def",), ("tests/shaders/Test.hlsl",),
                       ("package/Shaders/Deleted.hlsli",)):
             with self.subTest(paths=paths):

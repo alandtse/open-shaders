@@ -18,11 +18,9 @@ SamplerState LeafSampler : register(s0);
 #		include "IBL/IBL.hlsli"
 #	endif
 #	include "Common/SceneAmbient.hlsli"
-#	if defined(DEFERRED_RESTING)
-#		include "Common/GBuffer.hlsli"
-#		include "Common/MotionBlur.hlsli"
-#		include "Common/Random.hlsli"
-#	endif
+#	include "Common/GBuffer.hlsli"
+#	include "Common/MotionBlur.hlsli"
+#	include "Common/Random.hlsli"
 #endif
 
 cbuffer RenderSettings : register(b0)
@@ -220,7 +218,6 @@ float LeafDamageMask(float2 uv, float3 variation)
 	return dot(uv - LEAF_DAMAGE_CENTRE, float2(cos(angle), sin(angle))) > offset ? 0.0f : 1.0f;
 }
 
-#	if defined(DEFERRED_RESTING)
 PixelOutput BuildDeferredLeafOutput(
 	float3 worldPosition,
 	float3 previousWorldPosition,
@@ -250,10 +247,6 @@ PixelOutput BuildDeferredLeafOutput(
 }
 
 PixelOutput PSMain(VertexOutput input)
-#	else
-float4 PSMain(VertexOutput input) :
-	SV_TARGET
-#	endif
 {
 	uint eye = 0u;
 #	if defined(VR)
@@ -263,7 +256,6 @@ float4 PSMain(VertexOutput input) :
 	opacity *= 1.0f - smoothstep(FadeStartDistance, FadeEndDistance, length(input.WorldPosition));
 	clip(opacity - LEAF_OPACITY_CLIP);
 	if (DebugWhiteQuads != 0u) {
-#	if defined(DEFERRED_RESTING)
 		float debugNoise = Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount);
 		if (debugNoise >= opacity)
 			discard;
@@ -278,9 +270,6 @@ float4 PSMain(VertexOutput input) :
 			float3(0.0f, 0.0f, 0.0f),
 			white,
 			eye);
-#	else
-		return float4(1.0f, 1.0f, 1.0f, opacity);
-#	endif
 	}
 
 	float3 leafAlbedo;
@@ -323,12 +312,10 @@ float4 PSMain(VertexOutput input) :
 	if (input.Variation.y > 0.5f)
 		leafNormalTangent.x = -leafNormalTangent.x;
 	float3 view = normalize(-input.WorldPosition);
-#	if defined(DEFERRED_RESTING)
 	float coverageNoise = Random::InterleavedGradientNoise(
 		input.Position.xy, SharedData::FrameCount);
 	if (coverageNoise >= leafAlpha)
 		discard;
-#	endif
 	float3 normal = normalize(input.Normal);
 	float3 bitangent = cross(normal, input.Tangent);
 	leafNormalTangent.y += (input.TexCoord.x - 0.5f) * 0.25f;
@@ -365,7 +352,6 @@ float4 PSMain(VertexOutput input) :
 	}
 #	endif
 	float3 specularColor = specular * direct * Color::PBRLightingCompensation * Color::PBRLightingScale;
-#	if defined(DEFERRED_RESTING)
 	return BuildDeferredLeafOutput(
 		input.WorldPosition,
 		input.PreviousWorldPosition,
@@ -376,9 +362,5 @@ float4 PSMain(VertexOutput input) :
 		specularColor,
 		ambientPart,
 		eye);
-#	else
-	color += specularColor;
-	return float4(SSPPColor::ToSceneTarget(color, SceneGammaTarget), leafAlpha);
-#	endif
 }
 #endif

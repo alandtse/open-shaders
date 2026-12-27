@@ -105,6 +105,9 @@ struct FurShells : Feature
 	/** @brief True while a fur pass is active or deferred passes are replaying, except during the fur draws themselves so VR's DrawIndexedInstanced hook does not re-enter. */
 	bool IsDrawing() const { return !issuingDraw && (instanceCount != 0 || replaying); }
 
+	/** @brief Rebuilds the touch capsules and advances the dents; call it on the main thread once the frame's engine jobs have finished. */
+	void UpdateTouch();
+
 private:
 	struct Hooks;
 
@@ -287,6 +290,7 @@ private:
 	Util::LastUpload<PerPass> lastPerPass;
 	winrt::com_ptr<ID3D11VertexShader> savedVertexShader;
 	winrt::com_ptr<ID3D11PixelShader> savedPixelShader;
+	winrt::com_ptr<ID3D11Buffer> savedVertexConstants;
 	ID3D11VertexShader* furVertexShader = nullptr;
 	ID3D11PixelShader* furPixelShader = nullptr;
 	ID3D11PixelShader* depthPixelShader = nullptr;
@@ -294,4 +298,5 @@ private:
 	uint32_t resolveBudget = 0;
 	uint32_t passCount = 0;
 	uint32_t lastPassCount = 0;
+	bool touchUpdatePending = false;
 };

@@ -3,10 +3,12 @@
 #include "Skin/Editor/Files.h"
 #include "State.h"
 #include "Utils/DebugSection.h"
+#include "Utils/MathUtils.h"
 #include "Utils/UI.h"
 
 #include <cmath>
 #include <imgui_stdlib.h>
+#include <limits>
 
 using namespace SkinMaterials;
 
@@ -18,6 +20,7 @@ void Skin::LoadSettings(json& a_json)
 		next.EnableSkin = a_json.value("EnableSkin", next.EnableSkin);
 		next.DetailTexture = a_json.value("DetailTexture", next.DetailTexture);
 		next.MaterialOutputFolder = a_json.value("MaterialOutputFolder", next.MaterialOutputFolder);
+		next.LegacyTextures = a_json.value("LegacyTextures", next.LegacyTextures);
 		auto number = [&](const char* name, float& value, float minimum, float maximum) {
 			const float input = a_json.value(name, value);
 			if (!std::isfinite(input))
@@ -41,7 +44,7 @@ void Skin::LoadSettings(json& a_json)
 			number("BodyTiling", next.DefaultProfile[Parameter::BodyTilingMultiplier], 0.1f, 5);
 		}
 		number("ExtraSkinWetness", next.ExtraSkinWetness, 0, 2);
-		number("WetFadeTime", next.WetFadeTime, 0, 50);
+		number("WetFadeTime", next.WetFadeTime, 0, std::numeric_limits<float>::max());
 		number("StartSweat", next.StartSweat, 0, 1);
 		number("FullSweat", next.FullSweat, 0, 1);
 		if (a_json.contains("WetParams")) {
@@ -66,7 +69,7 @@ void Skin::SaveSettings(json& a_json)
 	for (size_t i = 0; i < fields.size(); ++i)
 		profile[SettingName(i)] = fields[i].integer ? json(settings.DefaultProfile.values[i] != 0) : json(settings.DefaultProfile.values[i]);
 	a_json = { { "EnableSkin", settings.EnableSkin }, { "DefaultProfile", profile },
-		{ "DetailTexture", settings.DetailTexture }, { "MaterialOutputFolder", settings.MaterialOutputFolder },
+		{ "DetailTexture", settings.DetailTexture }, { "MaterialOutputFolder", settings.MaterialOutputFolder }, { "LegacyTextures", settings.LegacyTextures },
 		{ "ExtraSkinWetness", settings.ExtraSkinWetness }, { "WetFadeTime", settings.WetFadeTime },
 		{ "StartSweat", settings.StartSweat }, { "FullSweat", settings.FullSweat }, { "WetParams", settings.WetParams } };
 }
@@ -83,6 +86,8 @@ void Skin::DrawSettings()
 	std::lock_guard lock(mutex);
 	bool changed = ImGui::Checkbox(T("feature.skin.enable_advanced_skin", "Enable Advanced Skin"), &settings.EnableSkin);
 	ImGui::TextWrapped("%s", T("feature.skin.global_material_inheritance_v2", "Applies to all compatible skin. A skin texture's material file and per-character adjustments override only the values they explicitly set. Edit them in CS Editor > Skin Editor."));
+	changed |= ImGui::Checkbox(T("feature.skin.use_legacy_textures", "Use _rfaos and _wet textures from skin mods"), &settings.LegacyTextures);
+	Util::AddTooltip(T("feature.skin.use_legacy_textures_tooltip", "Loads these files from beside a skin's specular or normal texture when no material file supplies one. Where a controls file is used, it replaces the roughness and reflectance sliders."));
 	if (ImGui::CollapsingHeader(T("feature.skin.common_parameters", "Common skin parameters"), ImGuiTreeNodeFlags_DefaultOpen)) {
 		const auto fields = ParameterTable();
 		const auto* base = globals::state->GetFeatureBase(GetName());
@@ -159,7 +164,11 @@ void Skin::DrawDebugSection()
 void Skin::DrawGlobalSettings()
 {
 	bool changed = ImGui::SliderFloat(T("feature.skin.extra_skin_wetness", "Extra skin wetness"), &settings.ExtraSkinWetness, 0, 2, "%.3f", ImGuiSliderFlags_AlwaysClamp);
-	changed |= ImGui::SliderFloat(T("feature.skin.wetness_fade_time", "Wetness fade time"), &settings.WetFadeTime, 0, 50, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+	const float previousWetFadeTime = settings.WetFadeTime;
+	if (ImGui::SliderFloat(T("feature.skin.wetness_fade_time", "Wetness fade time"), &settings.WetFadeTime, 0, 50, "%.3f")) {
+		settings.WetFadeTime = Util::ClampFinite(settings.WetFadeTime, 0.0f, std::numeric_limits<float>::max(), previousWetFadeTime);
+		changed |= settings.WetFadeTime != previousWetFadeTime;
+	}
 	changed |= ImGui::SliderFloat(T("feature.skin.sweat_starts_below_stamina", "Sweat starts below stamina"), &settings.StartSweat, 0, 1, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	changed |= ImGui::SliderFloat(T("feature.skin.full_sweat_below_stamina", "Full sweat below stamina"), &settings.FullSweat, 0, 1, "%.3f", ImGuiSliderFlags_AlwaysClamp);
 	changed |= ImGui::SliderFloat(T("feature.skin.wetness_perlin_noise_scale", "Wetness Perlin Noise Scale"), &settings.WetParams.x, 0, 1024, "%.1f", ImGuiSliderFlags_AlwaysClamp);

@@ -405,6 +405,7 @@ TEST_CASE("Tuning::Sanitize bounds every strength knob", "[nr]")
 	NR::Tuning tuning;
 	tuning.style = 7;
 	tuning.intensity = 5.0f;
+	tuning.overallStrength = 9.0f;
 	tuning.localToneStrength = -3.0f;
 	tuning.localStructureStrength = std::numeric_limits<float>::quiet_NaN();
 	tuning.skinStructureStrength = 9.0f;
@@ -412,6 +413,7 @@ TEST_CASE("Tuning::Sanitize bounds every strength knob", "[nr]")
 	tuning.Sanitize();
 	REQUIRE(tuning.style == NR::Tuning::kMaxStyle);
 	REQUIRE(tuning.intensity == NR::Tuning::kMaxIntensity);
+	REQUIRE(tuning.overallStrength == NR::Tuning::kMaxStrength);
 	REQUIRE(tuning.localToneStrength == NR::Tuning::kMinStrength);
 	REQUIRE(tuning.localStructureStrength == NR::Tuning::kDefaultStrength);
 	REQUIRE(tuning.skinStructureStrength == NR::Tuning::kMaxStrength);
@@ -443,6 +445,37 @@ TEST_CASE("Tuning::Sanitize bounds every strength knob", "[nr]")
 	REQUIRE(tuning.intensity == Catch::Approx(0.75f));
 	REQUIRE(tuning.localToneStrength == Catch::Approx(0.25f));
 	REQUIRE(tuning.style == 1);
+}
+
+TEST_CASE("Overall strength scales the tone edit and only fades colour", "[nr]")
+{
+	NR::Tuning tuning;
+	tuning.localToneStrength = 0.5f;
+	tuning.localStructureStrength = 1.25f;
+	tuning.colorStrength = 0.6f;
+	const auto at = [&](float strength) {
+		tuning.overallStrength = strength;
+		return tuning.ResolveCompositeStrengths();
+	};
+
+	const auto normal = at(NR::Tuning::kDefaultStrength);
+	REQUIRE(normal.toneLow == 0.5f);
+	REQUIRE(normal.toneHigh == 1.25f);
+	REQUIRE(normal.color == 0.6f);
+
+	const auto off = at(0.0f);
+	REQUIRE(off.toneLow == 0.0f);
+	REQUIRE(off.toneHigh == 0.0f);
+	REQUIRE(off.color == 0.0f);
+
+	const auto half = at(0.5f);
+	REQUIRE(half.toneLow == Catch::Approx(0.25f));
+	REQUIRE(half.color == Catch::Approx(0.3f));
+
+	const auto boosted = at(2.0f);
+	REQUIRE(boosted.toneLow == Catch::Approx(1.0f));
+	REQUIRE(boosted.toneHigh == Catch::Approx(2.5f));
+	REQUIRE(boosted.color == 0.6f);
 }
 
 TEST_CASE("SanitizeFrameTimeMs passes a real frame time and bounds a bad one", "[nr]")
@@ -478,6 +511,7 @@ TEST_CASE("Only the values the model is created with ask for a rebuild", "[nr]")
 	REQUIRE(differs([](NR::Tuning& tuning) { tuning.useAutoMask = false; }));
 	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.style = 1; }));
 	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.intensity = 0.5f; }));
+	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.overallStrength = 1.5f; }));
 	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.localToneStrength = 0.5f; }));
 	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.localStructureStrength = 0.5f; }));
 	REQUIRE_FALSE(differs([](NR::Tuning& tuning) { tuning.skinStructureStrength = 0.5f; }));

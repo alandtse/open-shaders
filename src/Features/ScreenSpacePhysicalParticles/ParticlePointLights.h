@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/AsyncShaderSet.h"
 
 #include <array>
 #include <cstdint>
@@ -79,7 +80,6 @@ namespace ScreenSpacePhysicalParticles
 		STATIC_ASSERT_ALIGNAS_16(Parameters);
 
 		[[nodiscard]] bool EnsureShaders();
-		bool compileFailed{};
 		bool visibleValid{};
 		std::array<bool, 2> settledValid{};
 		static bool EnsureLight(std::unique_ptr<Buffer>& a_light, std::uint32_t a_capacity, const char* a_name);
@@ -90,6 +90,7 @@ namespace ScreenSpacePhysicalParticles
 		std::unique_ptr<Buffer> visibleLight;
 		std::array<std::unique_ptr<Buffer>, 2> settledLights{};
 		std::unique_ptr<Buffer> settledArguments;
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11ComputeShader> visibleCS, settledCS, settledArgumentsCS;
 	};
 }

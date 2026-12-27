@@ -35,10 +35,4 @@ namespace NativeLLF::DeliveryPolicy
 		return resident && resident == previous ? dirty : DirtyRange{ 0, count, false };
 	}
 
-	/** @brief Reports whether an observation matches the current epoch and settings. */
-	constexpr bool Compatible(uint64_t observationEpoch, uint64_t currentEpoch,
-		uint64_t observationSettings, uint64_t currentSettings)
-	{
-		return observationEpoch == currentEpoch && observationSettings == currentSettings;
-	}
 }

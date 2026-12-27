@@ -21,10 +21,7 @@ public:
 	virtual inline std::string GetShortName() override { return "TerrainVariation"; }
 	virtual inline std::string GetFeatureModLink() override { return MakeNexusModURL(MOD_ID); }
 	virtual inline std::string_view GetShaderDefineName() override { return "TERRAIN_VARIATION"; }
-	/**
-	 * @brief Returns true for Lighting shaders when the feature is loaded.
-	 * @details LOD tiling remains gated by @c enableLODTerrainTilingFix.
-	 */
+	/** @brief Returns true for Lighting shaders when the feature is loaded. */
 	virtual inline bool HasShaderDefine(RE::BSShader::Type shaderType) override
 	{
 		return loaded && shaderType == RE::BSShader::Type::Lighting;
@@ -45,9 +42,8 @@ public:
 
 	struct alignas(16) Settings
 	{
-		uint32_t enableLODTerrainTilingFix = 1;
 		uint32_t enableMeshSupport = 1;
-		uint32_t pad[2]{};
+		uint32_t pad[3]{};
 	};
 
 	STATIC_ASSERT_ALIGNAS_16(Settings);
@@ -64,6 +60,8 @@ public:
 
 	/** @brief Collects the diffuse texture paths referenced by every landscape texture record. */
 	virtual void DataLoaded() override;
+	/** @brief Adds the seasonal swaps of a newly set up land record's textures, which Seasons of Skyrim stores only then. */
+	void TESObjectLAND_SetupMaterial(const RE::TESObjectLAND* a_land);
 	/** @brief Initializes the feature and applies shader settings after plugin load. */
 	virtual void PostPostLoad() override;
 
@@ -82,11 +80,15 @@ public:
 	bool lastMeshTextureResult = false;
 
 	/**
-	 * @brief Matches landscape diffuse paths or landscape copies with a matching file name, memoising the result.
+	 * @brief Matches landscape diffuse paths, landscape copies with a matching file name, cliff faces and mountain slabs, memoising the result.
 	 * @param a_name The interned diffuse texture name from the shader property.
 	 * @return True if the texture qualifies for mesh stochastic variation.
 	 */
 	bool IsLandscapeDiffuseTexture(const RE::BSFixedString& a_name);
+	/** @brief Adds a texture set's diffuse path; true when it is new. Needs meshTextureMutex held exclusively. */
+	bool AddLandscapeDiffusePath(RE::BGSTextureSet* a_textureSet);
+	/** @brief Forgets every memoised match. Needs meshTextureMutex held exclusively. */
+	void ClearMeshTextureCache();
 
 	/**
 	 * @brief Flags qualifying non-landscape draws so the shader applies stochastic variation.

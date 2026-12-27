@@ -4,6 +4,7 @@
 #include "../Globals.h"
 #include "../I18n/I18n.h"
 #include "../Utils/FileSystem.h"
+#include "../Utils/PathKey.h"
 #include "../Utils/StringUtils.h"
 #include "../Utils/UI.h"
 #include "ThemeManager.h"
@@ -48,8 +49,7 @@ namespace MenuFonts
 			if (path.empty()) {
 				return {};
 			}
-			std::filesystem::path asPath(path);
-			auto normalized = asPath.generic_string();
+			auto normalized = Util::PathHelpers::ToGenericUtf8(Util::PathHelpers::FromUtf8(path));
 			while (!normalized.empty() && (normalized.front() == '/' || normalized.front() == '\\')) {
 				normalized.erase(normalized.begin());
 			}
@@ -61,19 +61,19 @@ namespace MenuFonts
 			if (role.File.empty()) {
 				return;
 			}
-			std::filesystem::path relative(role.File);
+			const auto relative = Util::PathHelpers::FromUtf8(role.File);
 			if (role.Family.empty()) {
 				auto parent = relative.parent_path();
 				if (!parent.empty()) {
-					role.Family = parent.begin()->string();
+					role.Family = Util::PathHelpers::ToUtf8(*parent.begin());
 				} else {
-					auto stem = relative.stem().string();
+					auto stem = Util::PathHelpers::ToUtf8(relative.stem());
 					auto split = stem.find_first_of("-_ ");
 					role.Family = split != std::string::npos ? stem.substr(0, split) : stem;
 				}
 			}
 			if (role.Style.empty()) {
-				auto stem = relative.stem().string();
+				auto stem = Util::PathHelpers::ToUtf8(relative.stem());
 				auto split = stem.find_first_of("-_ ");
 				if (split != std::string::npos && split + 1 < stem.size()) {
 					role.Style = stem.substr(split + 1);
@@ -232,7 +232,7 @@ namespace MenuFonts
 					continue;
 				}
 
-				const auto fontPath = fontsRoot / style.file;
+				const auto fontPath = fontsRoot / Util::PathHelpers::FromUtf8(style.file);
 				if (!Util::IsPathWithinDirectory(fontsRoot, fontPath)) {
 					continue;
 				}
@@ -245,7 +245,7 @@ namespace MenuFonts
 				}
 
 				ImFont* font = io.Fonts->AddFontFromFileTTF(
-					fontPath.string().c_str(), clampedSize, &cfg, g_previewGlyphRanges);
+					Util::PathHelpers::ToUtf8(fontPath).c_str(), clampedSize, &cfg, g_previewGlyphRanges);
 				if (font) {
 					g_previewFontsByFile.emplace(style.file, font);
 					consecutiveFailures = 0;
@@ -289,46 +289,6 @@ namespace Util
 {
 	namespace
 	{
-		/// Windows compares paths case-insensitively, and components can be non-ASCII.
-		bool PathComponentsEqual(const std::filesystem::path& lhs, const std::filesystem::path& rhs)
-		{
-			const auto& left = lhs.native();
-			const auto& right = rhs.native();
-			return left.size() == right.size() &&
-			       CompareStringOrdinal(left.data(), static_cast<int>(left.size()), right.data(), static_cast<int>(right.size()), TRUE) == CSTR_EQUAL;
-		}
-	}
-
-	// Security: Validate that a path stays within an allowed directory
-	bool IsPathWithinDirectory(const std::filesystem::path& basePath, const std::filesystem::path& testPath)
-	{
-		if (basePath.empty() || testPath.empty())
-			return false;
-
-		std::error_code ec;
-		// Lexical only: resolving symlinks rejects legitimate files behind MO2/Vortex virtual trees
-		// and directory junctions, while lexically_normal still collapses the ".." this guards against.
-		const auto base = std::filesystem::absolute(basePath, ec).lexically_normal();
-		if (ec)
-			return false;
-		const auto test = std::filesystem::absolute(testPath, ec).lexically_normal();
-		if (ec)
-			return false;
-
-		auto baseIt = base.begin();
-		auto testIt = test.begin();
-		for (; baseIt != base.end(); ++baseIt, ++testIt) {
-			// lexically_normal leaves a trailing empty component on a directory path.
-			if (baseIt->empty())
-				break;
-			if (testIt == test.end() || !PathComponentsEqual(*baseIt, *testIt))
-				return false;
-		}
-		return true;
-	}
-
-	namespace
-	{
 		// Security: Sanitize user input to prevent path traversal
 		std::string SanitizeFontPath(const std::string& input)
 		{
@@ -360,7 +320,7 @@ namespace Util
 		std::string NormalizeRelativeFontPath(const std::filesystem::path& root, const std::filesystem::path& absolute)
 		{
 			auto relative = absolute.lexically_relative(root);
-			auto normalized = relative.generic_string();
+			auto normalized = Util::PathHelpers::ToGenericUtf8(relative);
 			while (!normalized.empty() && (normalized.front() == '/' || normalized.front() == '\\')) {
 				normalized.erase(normalized.begin());
 			}
@@ -405,10 +365,10 @@ namespace Util
 			if (relativePath.has_parent_path()) {
 				auto it = relativePath.begin();
 				if (it != relativePath.end()) {
-					return it->string();
+					return Util::PathHelpers::ToUtf8(*it);
 				}
 			}
-			auto stem = relativePath.stem().string();
+			auto stem = Util::PathHelpers::ToUtf8(relativePath.stem());
 
 			// Split by delimiters and take tokens before width variants
 			const auto tokens = SplitFontTokens(stem);
@@ -436,7 +396,7 @@ namespace Util
 
 		std::string ExtractStyleName(const std::filesystem::path& relativePath, const std::string& family)
 		{
-			std::string stem = relativePath.stem().string();
+			std::string stem = Util::PathHelpers::ToUtf8(relativePath.stem());
 			std::string lowerStem = Util::ToLower(stem);
 			std::string lowerFamily = Util::ToLower(family);
 
@@ -559,10 +519,10 @@ namespace Util
 			Catalog catalog;
 			try {
 				auto fontsPath = Util::PathHelpers::GetFontsPath();
-				logger::debug("DiscoverFontCatalog: Scanning fonts directory: {}", fontsPath.string());
+				logger::debug("DiscoverFontCatalog: Scanning fonts directory: {}", Util::PathHelpers::ToUtf8(fontsPath));
 
 				if (!std::filesystem::exists(fontsPath)) {
-					logger::warn("DiscoverFontCatalog: Fonts directory does not exist: {}", fontsPath.string());
+					logger::warn("DiscoverFontCatalog: Fonts directory does not exist: {}", Util::PathHelpers::ToUtf8(fontsPath));
 					cachedCatalog = catalog;  // Cache empty result
 					return catalog;
 				}
@@ -574,7 +534,7 @@ namespace Util
 						continue;
 					}
 
-					const auto extension = Util::ToLower(entry.path().extension().string());
+					const auto extension = Util::ToLower(Util::PathHelpers::ToUtf8(entry.path().extension()));
 					if (extension != ".ttf" && extension != ".otf") {
 						continue;
 					}
@@ -583,19 +543,19 @@ namespace Util
 					try {
 						relativePath = NormalizeRelativeFontPath(fontsPath, entry.path());
 					} catch (const std::exception& e) {
-						logger::warn("DiscoverFontCatalog: Unable to relativize '{}': {}", entry.path().string(), e.what());
+						logger::warn("DiscoverFontCatalog: Unable to relativize '{}': {}", Util::PathHelpers::ToUtf8(entry.path()), e.what());
 						continue;
 					}
 
-					std::filesystem::path relPath(relativePath);
+					const auto relPath = Util::PathHelpers::FromUtf8(relativePath);
 					// Skip leftover Fonts/Icons trees from older packages; icon fonts now live
 					// under Icons/glyphs and are loaded explicitly by ThemeManager.
-					if (auto it = relPath.begin(); it != relPath.end() && _stricmp(it->string().c_str(), "Icons") == 0) {
+					if (auto it = relPath.begin(); it != relPath.end() && _wcsicmp(it->c_str(), L"Icons") == 0) {
 						continue;
 					}
 					std::string family = ExtractFamilyName(relPath);
 					if (family.empty()) {
-						family = relPath.stem().string();
+						family = Util::PathHelpers::ToUtf8(relPath.stem());
 					}
 					std::string style = ExtractStyleName(relPath, family);
 					std::string familyKey = Util::ToLower(family);
@@ -716,7 +676,7 @@ namespace Util
 				return false;
 			}
 
-			std::filesystem::path relative(sanitizedName);
+			const auto relative = Util::PathHelpers::FromUtf8(sanitizedName);
 			std::filesystem::path directPath = fontsPath / relative;
 
 			// Security: Verify the resolved path stays within fonts directory
@@ -726,7 +686,7 @@ namespace Util
 			}
 
 			auto isValidExtension = [](const std::filesystem::path& candidate) {
-				const auto extension = Util::ToLower(candidate.extension().string());
+				const auto extension = Util::ToLower(Util::PathHelpers::ToUtf8(candidate.extension()));
 				return extension == ".ttf" || extension == ".otf";
 			};
 
@@ -736,13 +696,13 @@ namespace Util
 
 			// Performance: Use cached catalog for case-insensitive search instead of scanning filesystem
 			auto catalog = Fonts::DiscoverFontCatalog();  // Uses cache
-			std::string targetNormalized = Util::ToLower(relative.generic_string());
-			std::string targetFilename = Util::ToLower(relative.filename().string());
+			std::string targetNormalized = Util::ToLower(Util::PathHelpers::ToGenericUtf8(relative));
+			std::string targetFilename = Util::ToLower(Util::PathHelpers::ToUtf8(relative.filename()));
 
 			for (const auto& family : catalog.families) {
 				for (const auto& style : family.styles) {
 					std::string fileLower = Util::ToLower(style.file);
-					std::string filenameLower = Util::ToLower(std::filesystem::path(style.file).filename().string());
+					std::string filenameLower = Util::ToLower(Util::PathHelpers::ToUtf8(Util::PathHelpers::FromUtf8(style.file).filename()));
 
 					if (fileLower == targetNormalized || filenameLower == targetFilename) {
 						return true;

@@ -31,7 +31,6 @@ namespace ShadowCasterManager
 	std::atomic<uint64_t> s_stalePromotedTotal{ 0 };
 	std::atomic<uint64_t> s_passGuardRepairsPromotedTotal{ 0 };
 	std::atomic<uint64_t> s_passRegRingsPromotedTotal{ 0 };
-	std::unordered_map<RE::BSShadowLight*, uint32_t> s_lightRenderFrame;
 
 	namespace
 	{
@@ -44,8 +43,7 @@ namespace ShadowCasterManager
 		constexpr uint32_t kGuardLogNodes = 12;
 		constexpr USHORT kRegistrationStackDepth = 24;
 		constexpr size_t kPassBytes = sizeof(RE::BSRenderPass);
-		constexpr size_t kRenderFrameHistoryCap = 512;
-		constexpr uint32_t kRenderFrameHistoryMaxAge = 3600;
+		constexpr size_t kPendingBatchCap = 512;
 		constexpr uint32_t kMaxForcedGuardEvents = 1000;
 
 		std::atomic<uint32_t> s_forcedSkips{ 0 };
@@ -413,6 +411,15 @@ namespace ShadowCasterManager
 	{
 		__try {
 			a_renderer->ClearAllRenderPasses();
+			// ClearAllRenderPasses skips the geometry groups (decals), whose passes would then be drawn after their geometry is freed.
+			for (auto* group : std::span(a_renderer->geometryGroups, &a_renderer->GetAlphaGroup())) {
+				if (!group)
+					continue;
+				if (group->batchRenderer)
+					group->batchRenderer->ClearAllRenderPasses();
+				group->passList = {};
+				group->count = 0;
+			}
 			return true;
 		} __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
 			logger::warn("[SCM] ClearAllRenderPasses faulted on renderer {}", (void*)a_renderer);
@@ -466,7 +473,7 @@ namespace ShadowCasterManager
 	namespace
 	{
 		std::mutex s_batchMutex;
-		PassChainGuard::PendingShadowBatches<kRenderFrameHistoryCap> s_pendingBatches;
+		PassChainGuard::PendingShadowBatches<kPendingBatchCap> s_pendingBatches;
 
 		bool PrepareEngineAccumulation(RE::BSShadowLight* light, uint32_t frame)
 		{
@@ -507,7 +514,11 @@ namespace ShadowCasterManager
 					std::scoped_lock lock(s_batchMutex);
 					batch = s_pendingBatches.TakeForRender(light, CurrentFrame(), reader && !EngineShadowResetPending());
 				}
-				batch.RenderOrSkip(index, [&] { func(light, index); });
+				batch.RenderOrSkip(index, [&] {
+					ShadowField(light, drawFocusShadows) = false;
+					ShadowRenderWindowScope scope(light);
+					func(light, index);
+				});
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -522,6 +533,7 @@ namespace ShadowCasterManager
 
 	void InstallEngineShadowGuards()
 	{
+		SuppressEngineFocusShadows();
 		InstallEngineShadowSceneHooks();
 		InstallEngineShadowHooks<RE::BSShadowDirectionalLight>();
 		InstallEngineShadowHooks<RE::BSShadowFrustumLight>();
@@ -532,12 +544,6 @@ namespace ShadowCasterManager
 	{
 		ShadowRenderWindowScope scope(a_light);
 		a_light->Render(a_index);
-		const bool complete = s_passGuardTripsThisRender.load(std::memory_order_relaxed) == 0;
-		if (complete) {
-			s_lightRenderFrame[a_light] = CurrentFrame();
-			if (s_lightRenderFrame.size() > kRenderFrameHistoryCap)
-				std::erase_if(s_lightRenderFrame, [now = CurrentFrame()](const auto& entry) { return now - entry.second > kRenderFrameHistoryMaxAge; });
-		}
-		return complete;
+		return s_passGuardTripsThisRender.load(std::memory_order_relaxed) == 0;
 	}
 }

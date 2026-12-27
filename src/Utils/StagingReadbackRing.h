@@ -77,6 +77,9 @@ namespace Util
 		/** @brief Whether Create has run. */
 		[[nodiscard]] bool Created() const noexcept { return slots[0].resources[0] != nullptr; }
 
+		/** @brief Whether a submitted result has not been read yet. */
+		[[nodiscard]] bool HasPending() const noexcept { return std::ranges::any_of(slots, &Slot::pending); }
+
 		/** @brief A free slot to copy into, or null while every slot is still pending. */
 		[[nodiscard]] Slot* Acquire() noexcept
 		{

@@ -951,9 +951,11 @@ namespace TOD
 			}
 
 			// Color picker popup
-			static std::map<std::string, bool> wasPopupOpen;
+			static std::map<ImGuiID, bool> wasPopupOpen;
+			// Taken before BeginPopup, which changes the current window; labels repeat across cloud layers.
+			const ImGuiID popupId = ImGui::GetID(id.c_str());
 			bool isPopupOpen = ImGui::BeginPopup(id.c_str());
-			bool wasOpen = wasPopupOpen[scopedId];
+			bool wasOpen = wasPopupOpen[popupId];
 
 			if (isPopupOpen) {
 				// Use ColorPicker4 with ref_col to show original color preview
@@ -973,7 +975,7 @@ namespace TOD
 				PaletteWindow::GetSingleton()->TrackColorUsage(colors[i]);
 			}
 
-			wasPopupOpen[scopedId] = isPopupOpen;
+			wasPopupOpen[popupId] = isPopupOpen;
 
 			Util::AddTooltip(std::format("{} - {:.0f}%", GetPeriodName(i), factors[i] * 100.0f).c_str());
 
@@ -1166,7 +1168,13 @@ namespace TOD
 			}
 
 			// Color picker popup
-			if (ImGui::BeginPopup(id.c_str())) {
+			static std::map<ImGuiID, bool> wasPopupOpen;
+			const ImGuiID popupId = ImGui::GetID(id.c_str());
+			const bool isPopupOpen = ImGui::BeginPopup(id.c_str());
+			// Track color usage only when popup closes
+			if (std::exchange(wasPopupOpen[popupId], isPopupOpen) && !isPopupOpen)
+				PaletteWindow::GetSingleton()->TrackColorUsage(colors[i]);
+			if (isPopupOpen) {
 				if (colorCache.find(scopedId) == colorCache.end()) {
 					colorCache[scopedId] = colors[i];
 				}

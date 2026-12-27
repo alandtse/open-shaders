@@ -1,8 +1,11 @@
 #include "DX12NativeAcceleration.h"
-#include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "AccelerationBatchPolicy.h"
 #include "DX12GpuRetirement.h"
 #include "GraphicsInterop.h"
+#include "IlluminationCapture.h"
+#include "IlluminationCoverage.h"
+#include "IlluminationGeometry.h"
+#include "IlluminationMotionData.h"
 #include "NativeResourceUpload.h"
 #include "SurfaceVisibilityDeadline.h"
 #include "Utils/TracyZones.h"
@@ -93,6 +96,8 @@ namespace DX12Native
 			failure.clear();
 			return true;
 		} catch (const std::exception& error) {
+			if (Util::CaughtOutOfMemory())
+				throw;
 			failure = error.what();
 			return false;
 		}
@@ -107,7 +112,7 @@ namespace DX12Native
 		const uint64_t bytes = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
 		if (!bytes || bytes == UINT64_MAX)
 			throw std::runtime_error("Invalid native acceleration allocation");
-		if (bytes > videoBudget.Query(device.get(), 0).effectiveBytes)
+		if (bytes > VideoMemoryBudget::Query(device.get(), 0).effectiveBytes)
 			throw AllocationDeferred{};
 		return Util::CreateNativeResource(device.get(), a_heap, desc, a_state, a_name);
 	}
@@ -160,7 +165,7 @@ namespace DX12Native
 		planned.reserve(a_shapes.size());
 		BottomBatch batch;
 		const uint64_t transientLimit = PendingSurfaceVisibilityDeadline() ? kBottomBatchDuringSurfaceBytes : kBottomBatchTransientBytes;
-		const uint64_t allowance = videoBudget.Query(device.get(), 0).effectiveBytes;
+		const uint64_t allowance = VideoMemoryBudget::Query(device.get(), 0).effectiveBytes;
 		for (const auto& shape : a_shapes) {
 			if (!shape || !shape->identity || shape->positions.empty() ||
 				shape->indices.empty() || shape->indices.size() % 3u ||
@@ -332,7 +337,7 @@ namespace DX12Native
 	bool AccelerationScene::BuildTop(Build& a_build)
 	{
 		ZoneScopedN("DX12::Acceleration::BuildTLAS");
-		if (!target || target->geometry.empty() || target->geometry.size() > kMaximumInstances)
+		if (!target || target->geometry.empty() || target->InstanceCount() > kMaximumInstances)
 			return false;
 		std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
 		auto top = std::make_shared<TopLevel>();
@@ -340,25 +345,44 @@ namespace DX12Native
 		top->geometryRevision = targetRevision;
 		top->scope = targetScope;
 		top->producerFence = completion;
-		instances.reserve(target->geometry.size());
+		instances.reserve(target->InstanceCount());
 		top->bottoms.reserve(target->geometry.size());
 
 		std::unordered_set<const BottomLevel*> counted;
 		std::unordered_set<const ID3D12Resource*> resident, alphaResident;
 		std::unordered_set<const BottomLevel*> alphaCounted;
+		std::shared_ptr<VegetationInstances> vegetation;
+		if (target->movingVegetation) {
+			vegetation = std::make_shared<VegetationInstances>();
+			vegetation->fixed.reserve(target->InstanceCount() - target->movingVegetation);
+		}
+		bool hasHitMaterials = false;
+		UINT geometryIndex = 0;
 		for (const auto& input : target->geometry) {
 			const auto found = bottoms.find(input->mesh);
 			if (found == bottoms.end())
 				return false;
 			D3D12_RAYTRACING_INSTANCE_DESC desc{};
 			std::memcpy(desc.Transform, input->transform.data(), sizeof(desc.Transform));
-			desc.InstanceID = UINT(instances.size());
-			const bool prepared = instances.size() < target->preparedInstanceCount;
-			desc.InstanceMask = (input->primaryReceiver ? (prepared ? kPreparedReceiver : kRuntimeReceiver) : 0u) |
-			                    (input->shadowCaster ? (prepared ? kPreparedCaster : kRuntimeCaster) : 0u);
+			const bool prepared = geometryIndex < target->preparedInstanceCount;
+			desc.InstanceID = geometryIndex++;
+			desc.InstanceMask = StaticGeometryMask(prepared, input->primaryReceiver, input->shadowCaster, bool(input->illumination));
 			desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
+			if (desc.InstanceMask == kIlluminationReceiver && input->illumination->HasCutout())
+				desc.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;
 			desc.AccelerationStructure = found->second->acceleration->GetGPUVirtualAddress() + found->second->offset;
+			const size_t first = instances.size();
 			instances.push_back(desc);
+			// Static hit records are indexed by InstanceID so all placements use one material and one BLAS.
+			if (desc.InstanceMask == kIlluminationReceiver) {
+				for (const auto& placement : input->illumination->extraPlacements) {
+					std::memcpy(desc.Transform, placement.data(), sizeof(desc.Transform));
+					instances.push_back(desc);
+				}
+			}
+			if (vegetation)
+				vegetation->Append(std::span(instances).subspan(first), input->illumination ? input->illumination->motion.get() : nullptr);
+			hasHitMaterials |= bool(input->illumination);
 			if (input->alphaBaked) {
 				++top->alphaInstances;
 				if (alphaCounted.insert(found->second.get()).second)
@@ -372,6 +396,7 @@ namespace DX12Native
 				top->blasBytes += found->second->acceleration->GetDesc().Width;
 		}
 
+		top->vegetation = std::move(vegetation);
 		const uint64_t bytes = uint64_t(instances.size()) * sizeof(instances.front());
 		a_build.sourceUpload = Buffer(bytes, D3D12_HEAP_TYPE_UPLOAD,
 			D3D12_RESOURCE_STATE_GENERIC_READ, L"DX12NativeScene::InstanceUpload");
@@ -395,6 +420,18 @@ namespace DX12Native
 			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::TLASScratch");
 		a_build.top = std::move(top);
 		Begin(a_build);
+		if (hasHitMaterials) {
+			const auto* previous = published && published->scope == targetScope ? published.get() : nullptr;
+			try {
+				if (previous && previous->inputs == target && previous->illumination)
+					a_build.top->illumination = previous->illumination;
+				else
+					a_build.top->illumination = IlluminationGeometry::Build(device.get(), a_build.commands.get(), *target,
+						hitGeometry.get(), a_build.hitUploads);
+			} catch (const std::exception& error) {
+				logger::warn("[Raytraced Illumination] Static hit data unavailable: {}", error.what());
+			}
+		}
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 		build.Inputs = inputs;
 		build.DestAccelerationStructureData = a_build.top->acceleration->GetGPUVirtualAddress();
@@ -404,6 +441,8 @@ namespace DX12Native
 		a_build.commands->ResourceBarrier(1, &barrier);
 		Submit(a_build);
 		a_build.top->producerValue = a_build.fence;
+		// Shadow publication is cleared on placement changes. Keep immutable pages on the same producer queue.
+		hitGeometry = a_build.top->illumination;
 		return true;
 	}
 
@@ -439,8 +478,10 @@ namespace DX12Native
 		compactions.clear();
 		topStale = false;
 		published.reset();
+		hitGeometry.reset();
 		targetRevision = 0;
 		targetScope = 0;
+		stalled = false;
 	}
 
 	void AccelerationScene::Advance(std::shared_ptr<const SceneInputs> a_inputs)
@@ -454,20 +495,25 @@ namespace DX12Native
 		if (!a_inputs || !a_inputs->residency || !a_inputs->residency->requested.front().scope)
 			return;
 		const uint32_t scope = a_inputs->residency->requested.front().scope;
-		if (!target || targetRevision != a_inputs->geometryRevision || targetScope != scope) {
+		const auto isCurrent = [&] { return published && published->geometryRevision == targetRevision && published->scope == targetScope; };
+		// A scene that changes faster than it builds would otherwise never be shown.
+		const bool unfinished = target && targetScope == scope && !stalled && !a_inputs->geometry.empty() && !isCurrent();
+		if (!unfinished && (!target || targetRevision != a_inputs->geometryRevision || targetScope != scope)) {
+			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
+			for (const auto& input : a_inputs->geometry)
+				if (input)
+					wanted.insert(input->mesh);
 			if (targetScope && targetScope != scope)
 				Reset();
 			else {
 				++generation;
-				published.reset();
+				if (a_inputs->geometry.empty())
+					published.reset();
 			}
+			stalled = false;
 			target = std::move(a_inputs);
 			targetRevision = target->geometryRevision;
 			targetScope = scope;
-			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
-			for (const auto& input : target->geometry)
-				if (input)
-					wanted.insert(input->mesh);
 			std::erase_if(bottoms, [&](const auto& pair) {
 				return !wanted.contains(pair.first);
 			});
@@ -477,7 +523,7 @@ namespace DX12Native
 		}
 		if (!target)
 			return;
-		const bool current = published && published->geometryRevision == targetRevision && published->scope == targetScope;
+		const bool current = isCurrent();
 		if (current && !topStale && compactions.empty())
 			return;
 
@@ -506,8 +552,10 @@ namespace DX12Native
 					missing.push_back(input);
 			}
 			if (!missing.empty()) {
-				if (!BuildBottoms(*available, missing))
+				if (!BuildBottoms(*available, missing)) {
 					*available = {};
+					stalled = true;
+				}
 				return;
 			}
 			if (pending)
@@ -529,17 +577,24 @@ namespace DX12Native
 			if (!std::ranges::any_of(builds, [&](const auto& build) {
 					return build.generation == generation && build.top != nullptr;
 				})) {
-				if (BuildTop(*available))
+				if (BuildTop(*available)) {
 					topStale = false;
-				else
+				} else {
 					*available = {};
+					stalled = true;
+				}
 			}
 		} catch (const AllocationDeferred&) {
 			budgetDeferred = !current;
+			stalled = true;
 			if (!available->fence)
 				*available = {};
 		} catch (const std::exception& error) {
-			failure = error.what();
+			stalled = true;
+			if (Util::CaughtOutOfMemory())
+				budgetDeferred = !current;
+			else
+				failure = error.what();
 			if (!available->fence)
 				*available = {};
 		}

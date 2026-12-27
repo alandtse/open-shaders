@@ -68,13 +68,16 @@ bool GrassMeshLibrary::CreateDrawResources(GrassDrawResources& asset, RE::BSMult
 
 void GrassMeshLibrary::ReleaseDrawResources(const GrassDrawResources& asset)
 {
-	auto* tex = asset.diffuseTexture.get();
-	if (auto it = complexCache.find(tex); it != complexCache.end()) {
+	ReleaseTextureUser(asset.diffuseTexture.get());
+	ReleaseMesh(*asset.key.mesh);
+}
+
+void GrassMeshLibrary::ReleaseTextureUser(RE::NiSourceTexture* texture)
+{
+	if (auto it = complexCache.find(texture); it != complexCache.end()) {
 		if (--it->second.activeUsers == 0)
 			complexCache.erase(it);
 	}
-
-	ReleaseMesh(*asset.key.mesh);
 }
 
 GrassMaterialKey GrassMeshLibrary::CaptureMaterial(RE::BSShaderMaterial* material, bool pbr)
@@ -91,6 +94,53 @@ GrassMaterialKey GrassMeshLibrary::CaptureMaterial(RE::BSShaderMaterial* materia
 	}
 
 	return key;
+}
+
+bool GrassMeshLibrary::NeedsBasePin(RE::BSTriShape* shape)
+{
+	// Unreadable meshes keep the pin, which only ever holds a base down.
+	const auto* data = shape->GetGeometryRuntimeData().rendererData;
+	const uint32_t vertexCount = shape->GetTrishapeRuntimeData().vertexCount;
+	if (!data || !data->rawVertexData || !vertexCount)
+		return true;
+
+	using Vertex = RE::BSGraphics::Vertex;
+	auto desc = data->vertexDesc;  // GetSize is not const.
+	if (!desc.HasFlag(Vertex::VF_COLORS))
+		return false;  // No vertex alpha: vanilla wind does not move the mesh, and the cap would change nothing.
+
+	// Grass meshes store float4 positions without setting VF_FULLPREC, so check the layout instead of the flag.
+	constexpr uint32_t kPositionSize = 4 * sizeof(float);
+	const uint32_t stride = desc.GetSize();
+	const uint32_t colorOffset = desc.GetAttributeOffset(Vertex::VA_COLOR);
+	if (desc.GetAttributeOffset(Vertex::VA_TEXCOORD0) != kPositionSize || colorOffset + sizeof(uint32_t) > stride)
+		return true;
+
+	const auto heightOf = [&](uint32_t vertexIndex) {
+		float height;
+		std::memcpy(&height, data->rawVertexData + static_cast<size_t>(stride) * vertexIndex + 2 * sizeof(float), sizeof(height));
+		return height;
+	};
+
+	float lowest = FLT_MAX, highest = -FLT_MAX;
+	for (uint32_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+		const float height = heightOf(vertexIndex);
+		lowest = std::min(lowest, height);
+		highest = std::max(highest, height);
+	}
+
+	// Vanilla grass paints alpha 0 at the ground. A mesh needs the pin only if a vertex near its base has alpha.
+	// RunGrass caps sway from z = 0, so roots below the ground do not lower the base.
+	constexpr float kBaseBand = 0.1f;
+	constexpr uint8_t kBaseAlpha = 26;  // About 0.1.
+	const float base = std::max(lowest, 0.0f);
+	const float baseTop = base + std::max(highest - base, 0.0f) * kBaseBand;
+	for (uint32_t vertexIndex = 0; vertexIndex < vertexCount; ++vertexIndex) {
+		const uint8_t alpha = data->rawVertexData[static_cast<size_t>(stride) * vertexIndex + colorOffset + 3];
+		if (alpha > kBaseAlpha && heightOf(vertexIndex) <= baseTop)
+			return true;
+	}
+	return false;
 }
 
 void GrassMeshLibrary::ClearShaderCache()
@@ -217,6 +267,8 @@ void GrassMeshLibrary::CommitLoadedLODMeshes()
 			continue;
 		}
 		entry = std::move(result.mesh);
+		if (entry.material)
+			++complexCache[entry.material->diffuseTexture.get()].activeUsers;
 	}
 
 	done.clear();
@@ -238,8 +290,12 @@ void GrassMeshLibrary::ReleaseMesh(RegisteredMesh& mesh)
 		return;
 
 	for (auto& entry : mesh.lodMeshes) {
-		if (entry.state == LoadState::kReady)
-			entry = {};
+		if (entry.state != LoadState::kReady)
+			continue;
+
+		if (entry.material)
+			ReleaseTextureUser(entry.material->diffuseTexture.get());
+		entry = {};
 	}
 }
 
@@ -264,6 +320,18 @@ bool GrassMeshLibrary::FindLODShape(RE::NiAVObject* object, RE::BSTriShape*& sha
 	}
 
 	return true;
+}
+
+const RE::BSLightingShaderMaterialBase* GrassMeshLibrary::FindLODMaterial(RE::BSTriShape* shape)
+{
+	const auto* property = shape->GetGeometryRuntimeData().shaderProperty.get();
+	if (!property || property->GetRTTI() != globals::rtti::BSLightingShaderPropertyRTTI.get() || !property->material)
+		return nullptr;
+
+	// The engine loads a model's textures while linking it.
+	const auto* material = static_cast<const RE::BSLightingShaderMaterialBase*>(property->material);
+	const auto& diffuse = material->diffuseTexture;
+	return diffuse && diffuse != globals::game::graphicsState->GetRuntimeData().defaultTextureNormalMap ? material : nullptr;
 }
 
 void GrassMeshLibrary::LoadLODMesh(LODMesh& entry, const std::string& stem, LODTier tier)
@@ -297,6 +365,8 @@ void GrassMeshLibrary::LoadLODMesh(LODMesh& entry, const std::string& stem, LODT
 				entry.boundExtent = bound.center.Length() + bound.radius;
 				entry.canopyHeight = GrassLighting::GetCanopyHeight(bound.center.z, bound.radius);
 				entry.occlusionRadius = bound.radius + std::hypot(bound.center.x, bound.center.y, bound.center.z - 0.5f * std::abs(entry.canopyHeight));
+				entry.pinBase = NeedsBasePin(ts);
+				entry.material = FindLODMaterial(ts);
 
 				if (entry.vertexStride != 0 && entry.indexCount != 0)
 					entry.state = LoadState::kReady;

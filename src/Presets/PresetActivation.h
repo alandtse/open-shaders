@@ -15,6 +15,8 @@ namespace PresetActivation
 	{
 		std::string id;
 		Footprint settings;
+		/// Automatic activation leaves the pack off unless it is already enabled.
+		bool automaticAllowed = true;
 	};
 
 	struct Selection
@@ -56,19 +58,32 @@ namespace PresetActivation
 			footprint[kPipelineKey] = usesEffects11 ? "E11" : "CS";
 	}
 
-	/** @brief Applies pipeline Base Settings last among presets installed together. */
-	inline void PrioritizePipelineBaselines(std::span<std::string> order, std::span<const std::string> previous, bool automatic, auto hasPipeline)
+	/** @brief Upgrades the old automatic Base Settings order separately from each new group. */
+	inline void PrioritizePipelineBaselines(nlohmann::json& state, std::span<std::string> order, std::span<const std::string> previous,
+		std::span<const std::string> enabled, bool automatic, auto hasPipeline)
 	{
+		const bool first = state.emplace(PresetState::kBaselineOrderVersionKey, PresetState::kBaselineOrderVersion).second;
 		if (!automatic)
 			return;
+		const bool migrate = first && state.contains("baselinePackOrder") && state.value("baseSettingsOrderCustomized", nlohmann::json(false)) == false;
+		std::vector<std::string> legacy;
 		std::vector<std::string> added;
-		for (const auto& id : order)
-			if (!IsDefaultPackId(id) && !std::ranges::contains(previous, id))
+		for (const auto& id : order) {
+			if (IsDefaultPackId(id))
+				continue;
+			if (!std::ranges::contains(previous, id))
 				added.push_back(id);
-		if (added.size() > 1) {
-			std::ranges::stable_partition(added, [&](const auto& id) { return !hasPipeline(id); });
-			PresetState::ApplyBaselineSubsetOrder(order, added);
+			else if (migrate && std::ranges::contains(enabled, id))
+				legacy.push_back(id);
 		}
+		const auto prioritize = [&](auto& group) {
+			if (group.size() > 1) {
+				std::ranges::stable_partition(group, [&](const auto& id) { return !hasPipeline(id); });
+				PresetState::ApplyBaselineSubsetOrder(order, group);
+			}
+		};
+		prioritize(legacy);
+		prioritize(added);
 	}
 
 	/** @brief Combines enabled pack defaults before applying the active pack's saved handoffs. */
@@ -165,7 +180,7 @@ namespace PresetActivation
 		const auto consider = [&](const Candidate& candidate) {
 			if (std::ranges::find(disabled, candidate.id) != disabled.end())
 				return;
-			if (automatic && candidate.settings.contains(kDefaultAlternative) && !std::ranges::contains(enabled, candidate.id))
+			if (automatic && (!candidate.automaticAllowed || candidate.settings.contains(kDefaultAlternative)) && !std::ranges::contains(enabled, candidate.id))
 				return;
 			std::vector<std::string> conflicts;
 			for (const auto* other : accepted)
@@ -197,6 +212,17 @@ namespace PresetActivation
 		} else if (!manualOrder.empty()) {
 			std::ranges::sort(result.enabled, {}, [&](const auto& id) { return std::ranges::find(enabled, id); });
 		}
+		return result;
+	}
+
+	/** @brief Blocked packs that were enabled until now or are newly installed, so a standing conflict is reported once. */
+	inline std::vector<std::string> FindNewlyBlocked(const Selection& selection, std::span<const std::string> previouslyEnabled,
+		std::span<const std::string> previousOrder)
+	{
+		std::vector<std::string> result;
+		for (const auto& [id, _] : selection.blocked)
+			if (std::ranges::contains(previouslyEnabled, id) || !std::ranges::contains(previousOrder, id))
+				result.push_back(id);
 		return result;
 	}
 }

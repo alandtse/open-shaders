@@ -4,6 +4,7 @@
 #include "Common/Color.hlsli"
 #include "Common/DirectionalIrradiance.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/PhaseFunctions.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/ValueNoise.hlsli"
 
@@ -36,13 +37,6 @@ namespace ExponentialHeightFog
 		float hazeDistance = max(horizontalDistance - SharedData::exponentialHeightFogSettings.distanceHazeStartDistance, 0.0f);
 		float fadeDistance = max(SharedData::exponentialHeightFogSettings.distanceHazeFadeDistance, MinDistanceHazeFadeDistance);
 		return saturate(SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity) * smoothstep(0.0f, fadeDistance, hazeDistance);
-	}
-
-	float HenyeyGreenstein(float cosTheta, float g)
-	{
-		float g2 = g * g;
-		float denom = 1.0f + g2 - 2.0f * g * cosTheta;
-		return (1.0f - g2) / (4.0f * Math::PI * pow(max(denom, 1e-5f), 1.5f));
 	}
 
 	float GetHeightFogFalloff()

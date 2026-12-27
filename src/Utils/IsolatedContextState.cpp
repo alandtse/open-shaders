@@ -30,21 +30,4 @@ namespace Util
 		state = nullptr;
 		context = nullptr;
 	}
-
-	ScopedContextStateSwap::ScopedContextStateSwap(const IsolatedContextState& a_state)
-	{
-		if (!a_state.Available())
-			return;
-		context = a_state.Context();
-		context->SwapDeviceContextState(a_state.State(), previous.put());
-		context->ClearState();
-	}
-
-	ScopedContextStateSwap::~ScopedContextStateSwap()
-	{
-		if (!context)
-			return;
-		context->ClearState();
-		context->SwapDeviceContextState(previous.get(), nullptr);
-	}
 }

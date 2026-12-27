@@ -27,6 +27,7 @@ TEST_CASE("User settings updates preserve unrelated data and run once per import
 	}
 	auto expected = settings;
 	expected[kRevisionKey] = std::to_string(kCurrentRevision);
+	expected["Presets"][PresetState::kBaseSettingsCustomizationsKey][PresetState::kImportingKey] = true;
 	for (const auto name : { "Skin", "UnifiedWater" })
 		if (expected.contains("Disable at Boot") && expected["Disable at Boot"].contains(name))
 			expected["Disable at Boot"][name] = false;
@@ -79,29 +80,119 @@ TEST_CASE("Boot updates leave manual preset edits untouched", "[settingspatch]")
 	CHECK(edits.at("Disable at Boot") == json{ { "DX12", true }, { "Other", false } });
 }
 
-TEST_CASE("Boot updates survive preset reconciliation and restored private edits", "[settingspatch]")
+TEST_CASE("Physical Particles switches off once without changing boot choices or particle tuning", "[settingspatch]")
+{
+	using namespace UserSettingsUpdates;
+	const json defaults{ { "ScreenSpacePhysicalParticles", false } };
+	const auto empty = json::object();
+	constexpr auto feature = "Screen Space Physical Particles";
+	json settings{
+		{ kRevisionKey, "1" },
+		{ "Disable at Boot", { { "ScreenSpacePhysicalParticles", true } } },
+		{ feature, { { "Enabled", true }, { "ParticleCapacity", 32768 } } },
+		{ "Physical Blood", { { "Enabled", false } } },
+		{ "Physical Leaves", { { "AspenEnabled", true } } },
+		{ "Physical Snow", { { "Enabled", true } } }
+	};
+	SECTION("Disabled at boot") {}
+	SECTION("Loaded at boot") { settings["Disable at Boot"]["ScreenSpacePhysicalParticles"] = false; }
+	SECTION("Already off") { settings[feature]["Enabled"] = false; }
+	SECTION("Inherits the default") { settings[feature].erase("Enabled"); }
+	auto expected = settings;
+	if (expected[feature].contains("Enabled"))
+		expected[feature]["Enabled"] = false;
+	expected[kRevisionKey] = std::to_string(kCurrentRevision);
+	REQUIRE(Apply(settings, { defaults, empty, empty, empty }));
+	CHECK(settings == expected);
+	settings[feature]["Enabled"] = true;
+	auto reloaded = json::parse(settings.dump());
+	CHECK_FALSE(Apply(reloaded, { defaults, empty, empty, empty }));
+	CHECK(reloaded == settings);
+}
+
+TEST_CASE("The Physical Particles update respects enabled preset order on first discovery", "[settingspatch]")
+{
+	using namespace UserSettingsUpdates;
+	constexpr auto feature = "Screen Space Physical Particles";
+	const json active{ { feature, { { "Enabled", true } } } };
+	const auto empty = json::object();
+	auto sources = empty;
+	BaseSettingsCustomization::AddSource(sources, "On", active);
+	BaseSettingsCustomization::AddSource(sources, "Off", json{ { feature, { { "Enabled", false } } } });
+	std::vector<std::string> packs;
+	SECTION("Active preset enables particles") { packs = { "Off", "On" }; }
+	SECTION("A later preset switches them off") { packs = { "On", "Off" }; }
+	SECTION("Both presets are inactive") {}
+	json settings{ { kRevisionKey, "1" } };
+	REQUIRE(Apply(settings, { empty, empty, sources, empty, {}, packs }));
+	if (packs.empty() || packs.back() == "Off") {
+		CHECK_FALSE(settings.contains("Presets"));
+		return;
+	}
+	const auto& custom = settings.at("Presets").at(PresetState::kBaseSettingsCustomizationsKey);
+	const auto reconciled = BaseSettingsCustomization::Reconcile(custom, sources, active);
+	CHECK(reconciled.state.at("edits").at(feature).at("Enabled") == false);
+}
+
+TEST_CASE("User settings updates survive preset reconciliation and restored private edits", "[settingspatch]")
 {
 	const json defaults{ { "Skin", false }, { "UnifiedWater", false }, { "HorizonFix", false } };
-	const json active{ { "Disable at Boot", { { "Skin", true }, { "UnifiedWater", false }, { "HorizonFix", true } } } };
+	constexpr auto feature = "Screen Space Physical Particles";
+	const json active{ { "Disable at Boot", { { "Skin", true }, { "UnifiedWater", false }, { "HorizonFix", true } } },
+		{ feature, { { "Enabled", true } } } };
 	json sources = json::object();
 	BaseSettingsCustomization::AddSource(sources, "Pack", active);
+	const std::vector<std::string> packs{ "Pack" };
 	auto previous = BaseSettingsCustomization::Reconcile(json::object(), sources, active).state;
 	previous["edits"]["Disable at Boot"]["UnifiedWater"] = true;
 	previous["edits"]["Other"] = 42;
 	json settings = json::object();
-	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, previous }));
+	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, previous, {}, packs }));
 	const auto saved = json::parse(settings.dump()).at("Presets").at(PresetState::kBaseSettingsCustomizationsKey);
 	CHECK(saved.at("edits").at("Other") == 42);
 	const auto reconciled = BaseSettingsCustomization::Reconcile(saved, sources, active);
 	auto effective = active;
 	Util::Settings::MergeSettings(effective, reconciled.state.at("edits"));
 	CHECK(effective.at("Disable at Boot") == json{ { "Skin", false }, { "UnifiedWater", false }, { "HorizonFix", true } });
+	CHECK(effective.at(feature).at("Enabled") == false);
 	settings.erase(UserSettingsUpdates::kRevisionKey);
 	settings.erase("Presets");
 	settings["Disable at Boot"]["Skin"] = true;
-	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, saved }));
+	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, saved, {}, packs }));
 	CHECK(settings["Disable at Boot"]["Skin"] == false);
 	CHECK(settings.at("Presets").at(PresetState::kBaseSettingsCustomizationsKey) == saved);
+
+	settings = json{ { UserSettingsUpdates::kRevisionKey, "1" } };
+	previous["edits"][feature]["Enabled"] = true;
+	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, previous }));
+	const auto& edits = settings.at("Presets").at(PresetState::kBaseSettingsCustomizationsKey).at("edits");
+	CHECK(edits.at(feature).at("Enabled") == false);
+	CHECK(edits.at("Disable at Boot") == previous.at("edits").at("Disable at Boot"));
+	CHECK(edits.at("Other") == 42);
+}
+
+TEST_CASE("An import resumes after its first load failed", "[settingspatch][base-customization]")
+{
+	const json defaults{ { "Skin", false } };
+	const json boot{ { "Skin", true } };
+	const json active{ { "Disable at Boot", boot }, { "Feature", { { "Strength", 1.0 } } } };
+	json sources = json::object();
+	BaseSettingsCustomization::AddSource(sources, "Pack", active);
+	const json::json_pointer strength("/Feature/Strength");
+	auto presetBoot = json::object();
+	SECTION("No boot override") {}
+	SECTION("The update recorded the pack's boot override") { presetBoot = boot; }
+
+	json settings{ { "Feature", { { "Strength", 0.8 } } } };
+	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, presetBoot, sources, json::object() }));
+	const auto record = json::parse(settings.dump()).at("Presets").at(PresetState::kBaseSettingsCustomizationsKey);
+	const auto resumed = BaseSettingsCustomization::Reconcile(record, sources, active);
+	CHECK_FALSE(resumed.removed.contains(strength));
+	CHECK_FALSE(resumed.state.contains(PresetState::kImportingKey));
+
+	auto uncovered = resumed.state;
+	uncovered["active"].erase("Feature");
+	CHECK(BaseSettingsCustomization::Reconcile(uncovered, sources, active).removed.contains(strength));
 }
 
 TEST_CASE("Base Settings replace ordinary values but preserve saved post-preset edits", "[settingspatch][base-customization]")
@@ -117,10 +208,10 @@ TEST_CASE("Base Settings replace ordinary values but preserve saved post-preset 
 	auto values = ordinary;
 	Util::Settings::MergeSettings(values, active);
 	CHECK(values["Feature"]["Strength"] == 1.0);
-	CHECK(BaseSettingsCustomization::SaveEdits(first.state, values, values).at("edits").empty());
+	CHECK(BaseSettingsCustomization::SaveEdits(first.state, values, values, active).at("edits").empty());
 	const auto applied = values;
 	values["Feature"]["Strength"] = 1.2;
-	const auto saved = BaseSettingsCustomization::SaveEdits(first.state, values, applied);
+	const auto saved = BaseSettingsCustomization::SaveEdits(first.state, values, applied, active);
 	CHECK(saved.at("edits") == json{ { "Feature", { { "Strength", 1.2 } } } });
 	const auto restarted = BaseSettingsCustomization::Reconcile(json::parse(saved.dump()), sources, active);
 	CHECK(restarted.removed.empty());
@@ -168,6 +259,83 @@ TEST_CASE("Installed supplier changes clear affected customizations from both us
 	CHECK(changed.state.at("edits") == settings);
 }
 
+TEST_CASE("Customizations survive while a supplier cannot be read", "[settingspatch][base-customization]")
+{
+	const json readable{ { "Feature", { { "Strength", 1.0 } } } };
+	const json damaged{ { "Feature", { { "Strength", 2.0 } } }, { "Other", { { "Size", 3 } } } };
+	json recorded = json::object();
+	BaseSettingsCustomization::AddSource(recorded, "Readable", readable);
+	BaseSettingsCustomization::AddSource(recorded, "Damaged", damaged);
+	json sources = json::object();
+	BaseSettingsCustomization::AddSource(sources, "Readable", readable);
+	const std::vector<std::string> unreadable{ "Feature", "Other" };
+	SECTION("Another supplier owns the shared setting")
+	{
+		auto state = BaseSettingsCustomization::Reconcile(json::object(), recorded, readable).state;
+		state["edits"] = json{ { "Feature", { { "Strength", 1.2 } } } };
+		CHECK(BaseSettingsCustomization::Reconcile(state, sources, readable).state.at("edits").empty());
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", unreadable, nullptr);
+		CHECK(sources == recorded);
+		const auto kept = BaseSettingsCustomization::Reconcile(state, sources, readable);
+		CHECK(kept.removed.empty());
+		CHECK(kept.state == state);
+	}
+	SECTION("The damaged supplier is enabled and repaired later")
+	{
+		auto state = BaseSettingsCustomization::Reconcile(json::object(), recorded, damaged).state;
+		state["edits"] = json{ { "Other", { { "Size", 4 } } } };
+		auto active = readable;
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", unreadable, &active);
+		CHECK(active == json{ { "Feature", { { "Strength", 1.0 } } }, { "Other", { { "Size", 3 } } } });
+		const auto kept = BaseSettingsCustomization::Reconcile(state, sources, active);
+		CHECK(kept.removed.empty());
+		CHECK(BaseSettingsCustomization::Reconcile(kept.state, recorded, damaged).state == state);
+	}
+	SECTION("Only one of its files is damaged")
+	{
+		const json previous{ { "Feature", { { "Strength", 2.0 }, { "Removed", 5 } } }, { "Other", { { "Size", 3 } } }, { "Disable at Boot", { { "Other", true } } } };
+		json saved = json::object();
+		BaseSettingsCustomization::AddSource(saved, "Damaged", previous);
+		const auto state = BaseSettingsCustomization::Reconcile(json::object(), saved, previous).state;
+		const json fresh{ { "Feature", { { "Strength", 2.5 } } } };
+		sources = json::object();
+		BaseSettingsCustomization::AddSource(sources, "Damaged", fresh);
+		const std::vector<std::string> damagedFeatures{ "Other" };
+		auto active = fresh;
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", damagedFeatures, &active);
+		const json expected{ { "Feature", { { "Strength", 2.5 } } }, { "Other", { { "Size", 3 } } } };
+		json expectedSources = json::object();
+		BaseSettingsCustomization::AddSource(expectedSources, "Damaged", expected);
+		CHECK(active == expected);
+		CHECK(sources == expectedSources);
+		const std::vector<std::string> allFeatures{ "Feature", "Other" };
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", allFeatures, nullptr);
+		CHECK(sources.at("/Feature/Strength").at("Damaged") == 2.5);
+	}
+	SECTION("The player chooses the value on record while its file cannot be read")
+	{
+		auto state = BaseSettingsCustomization::Reconcile(json::object(), recorded, damaged).state;
+		json active = json::object();
+		BaseSettingsCustomization::KeepSupplier(sources, state, "Damaged", unreadable, &active);
+		state = BaseSettingsCustomization::Reconcile(state, sources, active).state;
+		const json fallback{ { "Feature", { { "Strength", 1.0 } } }, { "Other", { { "Size", 1 } } } };
+		state = BaseSettingsCustomization::SaveEdits(state, damaged, fallback, fallback);
+		CHECK(BaseSettingsCustomization::UserLayer(damaged, state) == damaged);
+		const json changed{ { "Feature", { { "Strength", 4.0 } } } };
+		CHECK(BaseSettingsCustomization::SaveEdits(state, changed, damaged, json::object()).at("edits").at("Feature") == changed.at("Feature"));
+		state = BaseSettingsCustomization::SaveEdits(state, fallback, damaged, fallback);
+		CHECK(state.at("edits").empty());
+	}
+	SECTION("Nothing is on record")
+	{
+		auto active = readable;
+		const auto before = sources;
+		BaseSettingsCustomization::KeepSupplier(sources, json::object(), "Damaged", unreadable, &active);
+		CHECK(sources == before);
+		CHECK(active == readable);
+	}
+}
+
 TEST_CASE("Array customizations are atomic and resetting to preset removes a saved edit", "[settingspatch][base-customization]")
 {
 	const json active{ { "Feature", { { "Tint", { 1.0, 1.0, 1.0 } } } } };
@@ -177,9 +345,9 @@ TEST_CASE("Array customizations are atomic and resetting to preset removes a sav
 	CHECK(sources.size() == 1);
 	auto state = BaseSettingsCustomization::Reconcile(json::object(), sources, active).state;
 	const json changed{ { "Feature", { { "Tint", { 0.5, 1.0, 1.0 } } } } };
-	state = BaseSettingsCustomization::SaveEdits(state, changed, active);
+	state = BaseSettingsCustomization::SaveEdits(state, changed, active, active);
 	REQUIRE_FALSE(state.at("edits").empty());
-	state = BaseSettingsCustomization::SaveEdits(state, active, changed);
+	state = BaseSettingsCustomization::SaveEdits(state, active, changed, active);
 	CHECK(state.at("edits").empty());
 }
 
@@ -954,4 +1122,20 @@ TEST_CASE("CollectUnknownSettingKeys reports nesting under a known scalar field"
 	Util::Settings::CollectUnknownSettingKeys(patch, known, "", unknown);
 	REQUIRE(unknown == std::vector<std::string>{ "A (wrong type)" });
 	REQUIRE(known == originalKnown);
+}
+
+TEST_CASE("Edits to one settings snapshot repeat on another", "[settingspatch]")
+{
+	const json shown{ { "Feature", { { "Strength", 1000.0 }, { "Size", 3 } } }, { "Favorites", { { "Wind", true }, { "Skin", true } } } };
+	json original{ { "Feature", { { "Strength", 1000.0 }, { "Size", 8 } } }, { "Favorites", { { "Wind", true }, { "Skin", true } } } };
+	const auto untouched = original;
+	Util::Settings::ApplyEdits(original, shown, shown);
+	CHECK(original == untouched);
+
+	auto edited = shown;
+	edited["Feature"]["Strength"] = 1000.001;
+	edited["Feature"]["Added"] = true;
+	edited["Favorites"].erase("Skin");
+	Util::Settings::ApplyEdits(original, shown, edited);
+	CHECK(original == json{ { "Feature", { { "Strength", 1000.001 }, { "Size", 8 }, { "Added", true } } }, { "Favorites", { { "Wind", true } } } });
 }

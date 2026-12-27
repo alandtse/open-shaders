@@ -103,7 +103,7 @@ try {
         $Profile = if ($relPath -match 'CS\.hlsl$') { "cs_5_0" } else { "ps_5_0" }
     }
     $stageDefine = switch -Wildcard ($Profile) {
-        "cs_*" { "CSHADER" }
+        "cs_*" { "COMPUTESHADER" }
         "vs_*" { "VSHADER" }
         default { "PSHADER" }
     }

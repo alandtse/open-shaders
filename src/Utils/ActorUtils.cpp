@@ -2,6 +2,8 @@
 
 #include "Globals.h"
 #include "Utils/CapsuleFit.h"
+#include "Utils/ChildSlots.h"
+#include "Utils/ObjectAddress.h"
 #include "Utils/StringUtils.h"
 
 #include <algorithm>
@@ -218,23 +220,17 @@ namespace Util
 			return RE::BSVisit::BSVisitControl::kContinue;
 
 		const RE::NiPointer<RE::NiAVObject> keepAlive{ a_root };
-		if (auto* collision = static_cast<RE::bhkNiCollisionObject*>(a_root->collisionObject.get())) {
-			if (a_func(collision) == RE::BSVisit::BSVisitControl::kStop)
+		if (auto* collision = a_root->collisionObject.get(); collision && IsPlausibleObjectAddress(reinterpret_cast<std::uintptr_t>(collision))) {
+			if (auto* havok = collision->AsBhkNiCollisionObject(); havok && a_func(havok) == RE::BSVisit::BSVisitControl::kStop)
 				return RE::BSVisit::BSVisitControl::kStop;
 		}
 
 		auto result = RE::BSVisit::BSVisitControl::kContinue;
 		if (auto* node = a_root->AsNode()) {
-			auto& children = node->GetChildren();
-			for (std::uint16_t index = 0; index < children.capacity(); ++index) {
-				// A node being destroyed on another thread leaves capacity set while its storage is already gone.
-				if (!children.begin())
-					break;
-				const RE::NiPointer<RE::NiAVObject> child = children[index];
-				result = TraverseCollision(child.get(), a_func);
-				if (result == RE::BSVisit::BSVisitControl::kStop)
-					break;
-			}
+			VisitChildSlots(node->GetChildren(), [&](RE::NiAVObject* a_child) {
+				result = TraverseCollision(a_child, a_func);
+				return result != RE::BSVisit::BSVisitControl::kStop;
+			});
 		}
 		return result;
 	}

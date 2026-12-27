@@ -80,7 +80,7 @@ RE::FormID Util::SpidToFormId(const std::string& spid)
 	                           components.localFormId;
 	auto* directForm = RE::TESForm::LookupByID(reconstructed);
 	if (directForm) {
-		logger::info("[FormIdentity] SpidToFormId: '{}' resolved via direct reconstruction to 0x{:08X}", spid, reconstructed);
+		logger::debug("[FormIdentity] SpidToFormId: '{}' resolved via direct reconstruction to 0x{:08X}", spid, reconstructed);
 		return reconstructed;
 	}
 

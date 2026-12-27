@@ -452,7 +452,7 @@ bool SceneWidgetInterceptor::Install()
 
 	installed = true;
 	SettingsControl::SetCallbacks({ &IsArmed, &InterceptInt, &CustomSceneControls::DrawPathSceneControls, &CustomSceneControls::RecordBaselineEdit, &InterceptString });
-	logger::info("SceneWidgetInterceptor: installed {} entry points", GetDetourTable().size());
+	logger::debug("SceneWidgetInterceptor: installed {} entry points", GetDetourTable().size());
 	return true;
 }
 
@@ -472,6 +472,17 @@ SceneWidgetInterceptor::Scope::Scope(const Context& context) :
 	++scopeDepth;
 	armedContext = context;
 	armed = installed && context.feature != nullptr;
+}
+
+SceneWidgetInterceptor::SuspendScope::SuspendScope() :
+	previous(insideInterceptedCall)
+{
+	insideInterceptedCall = true;
+}
+
+SceneWidgetInterceptor::SuspendScope::~SuspendScope()
+{
+	insideInterceptedCall = previous;
 }
 
 SceneWidgetInterceptor::Scope::~Scope()

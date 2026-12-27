@@ -194,7 +194,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Menu::ThemeSettings::CursorImageSettings,
 	File,
 	HotspotX,
-	HotspotY)
+	HotspotY,
+	SourceTheme)
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Menu::ThemeSettings::CursorSettings,
@@ -325,7 +326,7 @@ void Menu::CursorToJson(json& cursorJson, const ThemeSettings::CursorSettings& c
 	json types = json::object();
 	for (const auto& [key, type] : kCursorTypeKeys) {
 		const auto& settings = cursor.Types[static_cast<size_t>(type)];
-		if (!settings.File.empty() || settings.HotspotX != 0.0f || settings.HotspotY != 0.0f) {
+		if (!settings.File.empty() || settings.HotspotX != 0.0f || settings.HotspotY != 0.0f || !settings.SourceTheme.empty()) {
 			types[key] = settings;
 		}
 	}
@@ -758,7 +759,7 @@ void Menu::Init()
 		json tempSettings;
 		tempSettings["Theme"] = defaultThemeSettings;
 		LoadTheme(tempSettings);
-		logger::info("Applied Default.json theme immediately after ImGui context creation");
+		logger::debug("Applied Default.json theme immediately after ImGui context creation");
 	} else {
 		logger::warn("Could not load Default.json theme - trying direct force application");
 		// Last resort: Apply Default.json colors directly to ImGui
@@ -775,7 +776,7 @@ void Menu::Init()
 		if (!LoadThemePreset(settings.SelectedThemePreset)) {
 			logger::warn("Failed to re-apply preset '{}' during Menu::Init. Keeping Default.", settings.SelectedThemePreset);
 		} else {
-			logger::info("Re-applied preset '{}' during Menu::Init", settings.SelectedThemePreset);
+			logger::debug("Re-applied preset '{}' during Menu::Init", settings.SelectedThemePreset);
 		}
 	}
 
@@ -789,7 +790,7 @@ void Menu::Init()
 	imgui_io.ConfigDockingWithShift = settings.RequireShiftToDock;
 	imgui_io.BackendFlags = ImGuiBackendFlags_HasMouseCursors | ImGuiBackendFlags_RendererHasVtxOffset | ImGuiBackendFlags_HasGamepad;
 
-	cachedIniPath = Util::PathHelpers::GetImGuiIniPath().string();
+	cachedIniPath = Util::PathHelpers::ToUtf8(Util::PathHelpers::GetImGuiIniPath());
 	const auto layoutVersion = Util::FileHelpers::PrepareImGuiLayout(Util::PathHelpers::GetImGuiIniPath());
 	imgui_io.IniFilename = layoutVersion ? cachedIniPath.c_str() : nullptr;
 	struct IniSettings

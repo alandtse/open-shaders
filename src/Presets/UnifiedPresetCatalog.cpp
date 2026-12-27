@@ -11,6 +11,7 @@
 #include "Feature.h"
 #include "Globals.h"
 #include "I18n/I18n.h"
+#include "Menu/ThemeManager.h"
 #include "PostProcessingMode.h"
 #include "Presets/PresetCompatibility.h"
 #include "Presets/PresetContent.h"
@@ -21,8 +22,10 @@
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
+#include "Utils/Notifications.h"
 #include "Utils/UI.h"
 
+#include <DirectXTex.h>
 #include <algorithm>
 #include <array>
 #include <format>
@@ -54,6 +57,22 @@ namespace
 	using PresetActivation::IsDefaultPackId;
 	using PresetActivation::kPipelineKey;
 
+	/** @brief Whether every feature runs on this game version and has its .ini on disk. Features are not loaded yet when packs are picked at boot. */
+	bool AreFeaturesInstalled(const std::vector<std::string>& shortNames)
+	{
+		return std::ranges::all_of(shortNames, [](const std::string& shortName) {
+			std::error_code ec;
+			return std::ranges::contains(Feature::GetFeatureList(), shortName, &Feature::GetShortName) &&
+			       std::filesystem::exists(Util::PathHelpers::GetFeatureIniPath(shortName), ec);
+		});
+	}
+
+	/** @brief Whether startup may enable a pack the user has not applied. */
+	bool CanApplyAutomatically(const UnifiedPresetCatalog::PackInfo& pack)
+	{
+		return pack.compat.versionGap != PresetCompatibility::VersionGap::Major && AreFeaturesInstalled(pack.requiredFeatures);
+	}
+
 	/** @brief The Effects 11 preset id a pack switches to, read off the form of its id. */
 
 	std::string GetPayloadPresetId(const std::string& packId)
@@ -67,7 +86,8 @@ namespace
 		if (rel.empty())
 			return {};
 		auto path = root / Util::PathHelpers::FromUtf8(rel);
-		return std::filesystem::exists(path) ? path : std::filesystem::path{};
+		std::error_code ec;
+		return std::filesystem::exists(path, ec) ? path : std::filesystem::path{};
 	}
 
 	/** @brief The first candidate that exists under root, or an empty path. */
@@ -140,20 +160,21 @@ namespace
 		return false;
 	}
 
-	/** @brief Feature short names set by a pack's Baseline folder, sorted and de-duplicated. */
-	std::vector<std::string> ListBaselineFeatures(const std::string& packId)
+	/** @brief Feature short names set by a pack's Baseline folder, sorted and de-duplicated; flags a folder that cannot be listed. */
+	std::vector<std::string> ListBaselineFeatures(const std::string& packId, bool& unreadable)
 	{
 		std::vector<std::string> features;
 		for (const auto& packPath : Util::PathHelpers::GetUnifiedPackPaths(packId)) {
 			std::error_code ec;
-			for (const auto& entry : std::filesystem::directory_iterator(packPath / UnifiedPresetCatalog::kBaselineSubdir, ec)) {
+			for (std::filesystem::directory_iterator it(packPath / UnifiedPresetCatalog::kBaselineSubdir, ec), end; !ec && it != end; it.increment(ec)) {
 				std::error_code typeEc;
-				if (!entry.is_regular_file(typeEc))
+				if (!it->is_regular_file(typeEc))
 					continue;
-				auto name = BaselineManager::ParseBaselineFeatureName(entry.path());
+				auto name = Feature::CurrentShortName(BaselineManager::ParseBaselineFeatureName(it->path()));
 				if (!name.empty())
 					features.push_back(std::move(name));
 			}
+			unreadable |= ec && ec != std::errc::no_such_file_or_directory;
 		}
 		std::ranges::sort(features);
 		features.erase(std::unique(features.begin(), features.end()), features.end());
@@ -195,7 +216,11 @@ namespace
 			}
 			if (!result.empty()) {
 				if (result.size() > kMaxDescriptionLength) {
-					result.resize(kMaxDescriptionLength - kTruncationSuffix.size());
+					size_t length = kMaxDescriptionLength - kTruncationSuffix.size();
+					// A cut inside a UTF-8 sequence would leave an unreadable last character
+					while (length > 0 && (static_cast<unsigned char>(result[length]) & 0xC0) == 0x80)
+						--length;
+					result.resize(length);
 					result += kTruncationSuffix;
 				}
 				return result;
@@ -216,7 +241,7 @@ namespace
 			"banner.png", "banner.jpg", "header.png", "header.jpg"
 		};
 		static constexpr const char* kShotDirs[] = {
-			"gallery", "screenshots", "Screenshots", "images", "Images", "previews", "Previews"
+			"gallery", "screenshots", "images", "previews"
 		};
 
 		if (pack.logoPath.empty())
@@ -232,18 +257,19 @@ namespace
 			const auto dir = pack.rootPath / dirName;
 			if (!std::filesystem::is_directory(dir, ec))
 				continue;
-			for (const auto& file : std::filesystem::directory_iterator(dir, ec)) {
-				if (ec || !file.is_regular_file(ec) || !IsImageExtension(file.path()))
+			for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+				if (std::error_code fileEc; !it->is_regular_file(fileEc) || !IsImageExtension(it->path()))
 					continue;
-				pack.screenshotPaths.push_back(file.path());
+				pack.screenshotPaths.push_back(it->path());
 			}
 		}
 
 		// Loose images at pack root (skip logo/cover already chosen).
-		for (const auto& file : std::filesystem::directory_iterator(pack.rootPath, ec)) {
-			if (ec || !file.is_regular_file(ec) || !IsImageExtension(file.path()))
+		ec.clear();
+		for (std::filesystem::directory_iterator it(pack.rootPath, ec), end; !ec && it != end; it.increment(ec)) {
+			if (std::error_code fileEc; !it->is_regular_file(fileEc) || !IsImageExtension(it->path()))
 				continue;
-			const auto path = file.path();
+			const auto path = it->path();
 			if ((!pack.logoPath.empty() && path == pack.logoPath) ||
 				(!pack.coverPath.empty() && path == pack.coverPath))
 				continue;
@@ -462,18 +488,11 @@ void UnifiedPresetCatalog::LoadActiveState(const json& settings)
 		if (!activePackId.empty())
 			PresetState::SetDisabled(preservedState, "disabledScenePackIds", activePackId, false);
 	}
-	if (const auto previous = preservedState.find("lastSharedBaselinePackIds"); previous != preservedState.end() && previous->is_array())
-		for (const auto& id : *previous)
-			if (id.is_string() && std::ranges::find(preservedState.at(kBaselinePackIdsKey), id) == preservedState.at(kBaselinePackIdsKey).end())
-				PresetState::SetDisabled(preservedState, "disabledBaselinePackIds", id.get<std::string>(), true);
-	if (const auto previous = preservedState.find("lastSharedBaselinePackIds"); previous != preservedState.end() && previous->is_array())
-		for (const auto& id : preservedState.at(kBaselinePackIdsKey))
-			if (std::ranges::find(*previous, id) == previous->end())
-				PresetState::SetDisabled(preservedState, "disabledBaselinePackIds", id.get<std::string>(), false);
 	const auto previousOrder = PresetState::ReadIds(preservedState, "lastSharedBaselinePackIds");
 	auto sortedPrevious = previousOrder;
 	auto sortedCurrent = PresetState::ReadIds(preservedState, kBaselinePackIdsKey);
 	const auto currentOrder = sortedCurrent;
+	PresetState::ReconcileSharedBaselines(preservedState, previousOrder, currentOrder);
 	std::ranges::sort(sortedPrevious);
 	std::ranges::sort(sortedCurrent);
 	if (previousOrder != currentOrder && sortedPrevious == sortedCurrent)
@@ -599,7 +618,7 @@ void UnifiedPresetCatalog::DiscoverUnifiedPacks()
 		if (const auto disableAtBoot = meta.find(kDisableAtBootKey); disableAtBoot != meta.end() && disableAtBoot->is_object()) {
 			for (auto it = disableAtBoot->begin(); it != disableAtBoot->end(); ++it) {
 				if (it.value().is_boolean())
-					pack.disableAtBoot[it.key()] = it.value().get<bool>();
+					pack.disableAtBoot[Feature::CurrentShortName(it.key())] = it.value().get<bool>();
 			}
 		}
 
@@ -625,8 +644,9 @@ void UnifiedPresetCatalog::DiscoverUnifiedPacks()
 		}
 		pack.hasCSPresets = std::ranges::any_of(roots, SceneSettingsManager::HasScenePayload);
 		pack.hasFormEdits = std::ranges::any_of(roots, FormEditSources::HasPackFormFiles);
-		pack.baselineFeatures = ListBaselineFeatures(packId);
-		pack.hasBaseline = !pack.baselineFeatures.empty() || !pack.disableAtBoot.empty() ||
+		bool baselineUnreadable = false;
+		pack.baselineFeatures = ListBaselineFeatures(packId, baselineUnreadable);
+		pack.hasBaseline = baselineUnreadable || !pack.baselineFeatures.empty() || !pack.disableAtBoot.empty() ||
 		                   (pack.type && *pack.type == PresetType::Baseline);
 
 		if (pack.description.empty())
@@ -774,11 +794,16 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 		if (IsDefaultPackId(pack.id))
 			PresetActivation::MarkDefaultAlternative(footprint, pack.id);
 		sceneFootprints[pack.id] = footprint;
-		candidates.push_back({ pack.id, std::move(footprint) });
+		candidates.push_back({ pack.id, std::move(footprint), !automatic || CanApplyAutomatically(pack) });
 	}
 	const auto disabled = PresetState::ReadIds(preservedState, "disabledScenePackIds");
+	const auto previousOrder = PresetState::ReadIds(preservedState, PresetState::kScenePackOrderKey);
 	const auto preferred = PresetActivation::UpdateScenePackOrder(preservedState, sceneFootprints, enabledScenePackIds, automatic);
 	const auto selection = PresetActivation::Select(std::move(candidates), enabledScenePackIds, disabled, automatic, preferred, returning);
+	if (automatic)
+		for (const auto& id : PresetActivation::FindNewlyBlocked(selection, enabledScenePackIds, previousOrder))
+			if (!std::ranges::contains(startupConflictIds, id))
+				startupConflictIds.push_back(id);
 	for (const auto& id : enabledScenePackIds)
 		if (std::ranges::find(selection.enabled, id) == selection.enabled.end())
 			std::erase(baselinePackIds, id);
@@ -835,7 +860,7 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 
 	// Before the scan, so the packs it creates are listed by it.
 	for (auto* provider : GetProviders())
-		provider->PrepareDiscovery();
+		provider->PrepareDiscovery(preservedState);
 	DiscoverUnifiedPacks();
 	DiscoverLegacyBaselines();
 	DiscoverLegacyScenes();
@@ -885,14 +910,14 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 	PresetActivation::ReconcileUnavailableChoices(unavailable, "enabledScenePackIds", enabledScenePackIds, isMissing, startup);
 	std::vector<std::string> automaticBaselines;
 	for (const auto& id : discoveredBaselines)
-		if (const auto* pack = FindPack(id); pack && pack->valid && (IsBaselineEnabled(id) || (!IsDefaultPackId(id) && pack->IsBaseline() && !pack->IsCS() && !pack->IsE11())))
+		if (const auto* pack = FindPack(id); pack && pack->valid && (IsBaselineEnabled(id) || (!IsDefaultPackId(id) && pack->IsBaseline() && !pack->IsCS() && !pack->IsE11() && CanApplyAutomatically(*pack))))
 			automaticBaselines.push_back(id);
 	const auto previousOrder = std::move(baselinePackOrder);
 	baselinePackOrder = PresetState::RetainBaselineOrder(previousOrder, baselinePackIds, discoveredBaselines);
 	const auto automaticState = PresetState::DiscoverBaselines(SerializeActiveState(), automaticBaselines, automatic);
 	baselinePackIds = PresetState::ReadIds(automaticState, kBaselinePackIdsKey);
 	DiscoverSceneActivation(automatic, returning);
-	PresetActivation::PrioritizePipelineBaselines(baselinePackOrder, previousOrder, automatic, [&](const auto& id) {
+	PresetActivation::PrioritizePipelineBaselines(preservedState, baselinePackOrder, previousOrder, baselinePackIds, automatic, [&](const auto& id) {
 		if (const auto scene = sceneFootprints.find(id); scene != sceneFootprints.end())
 			return scene->second.contains(kPipelineKey);
 		const auto* pack = FindPack(id);
@@ -968,7 +993,8 @@ std::vector<size_t> UnifiedPresetCatalog::Query(std::optional<PresetType> typeFi
 bool UnifiedPresetCatalog::LoadTextureSRV(const std::filesystem::path& path, winrt::com_ptr<ID3D11ShaderResourceView>& outSRV)
 {
 	outSRV = nullptr;
-	if (path.empty() || !std::filesystem::exists(path) || !globals::d3d::device)
+	std::error_code existsEc;
+	if (path.empty() || !std::filesystem::exists(path, existsEc) || !globals::d3d::device)
 		return false;
 
 	// Read via filesystem::path so MO2 / Unicode paths work; stbi_load(char*) uses fopen and can fail.
@@ -990,11 +1016,16 @@ bool UnifiedPresetCatalog::LoadTextureSRV(const std::filesystem::path& path, win
 	}
 
 	ID3D11ShaderResourceView* srv = nullptr;
-	ImVec2 size{};
 	const auto ext = ToLower(Util::PathHelpers::ToUtf8(path.extension()));
 	bool ok = false;
 	if (ext == ".dds") {
-		ok = Util::LoadDDSTextureFromFile(globals::d3d::device, Util::PathHelpers::ToUtf8(path).c_str(), &srv, size);
+		DirectX::ScratchImage image;
+		const HRESULT hr = DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, image);
+		if (FAILED(hr)) {
+			logger::warn("[Presets] Could not read DDS artwork '{}' ({:x})", Util::PathHelpers::ToUtf8(path), static_cast<unsigned>(hr));
+			return false;
+		}
+		ok = Util::CreateDDSTextureView(globals::d3d::device, image, Util::PathHelpers::ToUtf8(path), "UnifiedPresetCatalog::Artwork", &srv);
 	} else {
 		int width = 0, height = 0;
 		unsigned char* pixels = stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &width, &height, nullptr, kRgbaChannels);
@@ -1036,7 +1067,6 @@ bool UnifiedPresetCatalog::LoadTextureSRV(const std::filesystem::path& path, win
 			return false;
 		}
 		Util::SetResourceName(srv, "UnifiedPresetCatalog::Artwork SRV");
-		size = ImVec2(static_cast<float>(width), static_cast<float>(height));
 		ok = true;
 	}
 	if (!ok || !srv)
@@ -1240,10 +1270,35 @@ bool UnifiedPresetCatalog::DisablePack(const std::string& id)
 	if (!pack || (!pack->valid && pack->rootPath.empty()))
 		return false;
 	return ApplyChange([&] {
-		PresetState::SetDisabled(preservedState, "disabledScenePackIds", id, true);
-		PresetState::SetDisabled(preservedState, "disabledBaselinePackIds", id, true);
+		MarkDisabled(id);
 		return DeactivatePack(id);
 	});
+}
+
+void UnifiedPresetCatalog::MarkDisabled(const std::string& id)
+{
+	PresetState::SetDisabled(preservedState, "disabledScenePackIds", id, true);
+	PresetState::SetDisabled(preservedState, "disabledBaselinePackIds", id, true);
+}
+
+void UnifiedPresetCatalog::RequireManualApply(const std::string& id)
+{
+	MarkDisabled(id);
+	SaveActiveState();
+}
+
+void UnifiedPresetCatalog::ShowStartupConflicts() const
+{
+	std::string names;
+	for (const auto& id : startupConflictIds)
+		if (const auto* pack = FindPack(id); pack && !IsScenePackEnabled(id))
+			names += (names.empty() ? "" : ", ") + (pack->name.empty() ? id : pack->name);
+	if (names.empty())
+		return;
+	const auto message = I18n::GetSingleton()->Format("menu.presets.startup_conflict", { { "packs", names } },
+		"Presets not applied because they conflict with another preset: {packs}. Apply the one you want on the Presets page.");
+	logger::warn("[Presets] {}", message);
+	Util::Notifications::Show(message, Util::Colors::GetWarning(), ThemeManager::Constants::BASELINE_CONFLICT_TOAST_SECONDS);
 }
 
 bool UnifiedPresetCatalog::DeactivatePack(const std::string& id)
@@ -1774,6 +1829,7 @@ std::string UnifiedPresetCatalog::DuplicatePack(const std::string& id, const std
 		logger::error("[Presets] Failed to duplicate '{}' as '{}': {}", id, newId, e.what());
 		return {};
 	}
+	RequireManualApply(newId);
 	logger::info("[Presets] Duplicated '{}' as '{}'", id, newId);
 	return newId;
 }

@@ -251,7 +251,7 @@ struct TreeWind::Hooks
 		stl::write_vfunc<0x7, BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
 		stl::write_vfunc<0x6, BSUtilityShader_SetupGeometry>(RE::VTABLE_BSUtilityShader[0]);
 		stl::write_vfunc<0x7, BSUtilityShader_RestoreGeometry>(RE::VTABLE_BSUtilityShader[0]);
-		logger::info("[Tree Wind] Installed hooks - BSLightingShader and BSUtilityShader Setup/RestoreGeometry");
+		logger::debug("[Tree Wind] Installed hooks - BSLightingShader and BSUtilityShader Setup/RestoreGeometry");
 	}
 };
 
@@ -364,6 +364,12 @@ void TreeWind::Reset()
 	} else if (globals::state->frameCount % 300 == 0) {
 		bendWeights.Evict();
 	}
+}
+
+void TreeWind::BindBillboardCS(ID3D11DeviceContext* context) const
+{
+	auto* buffer = swayActive && windOnCB ? windOnCB->CB() : nullptr;
+	context->CSSetConstantBuffers(kWindVertexSlot, 1, &buffer);
 }
 
 void TreeWind::SetShaderResources(ID3D11DeviceContext* a_context)

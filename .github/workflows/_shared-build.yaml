@@ -87,6 +87,15 @@ on:
                 description: "CMake configure/build preset for the C++ build (ALL = full LTCG shipping flags; PR = mild optimization without LTCG or full debug info)"
                 type: string
                 default: "ALL"
+            sign:
+                description: "Authenticode-sign the plugin DLL with the release certificate (release builds only)"
+                type: boolean
+                default: false
+        secrets:
+            CS_SIGNING_PFX_BASE64:
+                required: false
+            CS_SIGNING_PFX_PASSWORD:
+                required: false
         outputs:
             version:
                 description: "CMake project version extracted from the build"
@@ -172,12 +181,48 @@ jobs:
                   clang-cl --version
                   lld-link --version
 
+            - name: Decode signing certificate
+              if: inputs.sign
+              shell: pwsh
+              env:
+                  PFX_BASE64: ${{ secrets.CS_SIGNING_PFX_BASE64 }}
+              run: |
+                  if (-not $env:PFX_BASE64) {
+                    Write-Error "sign is true but the CS_SIGNING_PFX_BASE64 secret is not set" -ErrorAction Stop
+                  }
+                  $pfx = Join-Path $env:RUNNER_TEMP "cs-signing.pfx"
+                  [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+                  "CS_SIGN_PFX=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Append
+
             - name: Build using run-cmake
               uses: lukka/run-cmake@v10
               with:
                   configurePreset: ${{ matrix.compiler.cmake-preset }}
                   configurePresetAdditionalArgs: "['-DBUILD_SHADER_TESTS=OFF']"
                   buildPreset: ${{ matrix.compiler.cmake-preset }}
+              env:
+                  CS_SIGN_PASSWORD: ${{ inputs.sign && secrets.CS_SIGNING_PFX_PASSWORD || '' }}
+
+            - name: Verify release signature
+              if: inputs.sign
+              shell: pwsh
+              run: |
+                  $pin = (Select-String -Path src/Integrity.cpp -Pattern 'kReleaseCertSha256 = "([0-9a-f]{64})"').Matches[0].Groups[1].Value
+                  if (-not $pin) { Write-Error "Pinned fingerprint not found in src/Integrity.cpp" -ErrorAction Stop }
+                  $dll = "${{ matrix.compiler.build-dir }}/aio/SKSE/Plugins/CommunityShaders.dll"
+                  $signer = (Get-AuthenticodeSignature $dll).SignerCertificate
+                  if (-not $signer) { Write-Error "$dll is not signed" -ErrorAction Stop }
+                  $actual = $signer.GetCertHashString([Security.Cryptography.HashAlgorithmName]::SHA256).ToLowerInvariant()
+                  if ($actual -ne $pin) { Write-Error "$dll signer $actual does not match pinned $pin" -ErrorAction Stop }
+                  Write-Host "Signed by pinned certificate $pin"
+                  # Release notes section, so support can match the DLL hash a user's log reports
+                  $hash = (Get-FileHash $dll -Algorithm SHA256).Hash.ToLowerInvariant()
+                  @(
+                    "# Build Verification", "",
+                    "- ``CommunityShaders.dll`` SHA-256: ``$hash``",
+                    "- Signing certificate SHA-256: ``$pin``", "",
+                    "An unmodified install logs this DLL hash and ``signature Official`` in ``CommunityShaders.log``."
+                  ) | Set-Content dist/build-verification.md
 
             - name: Warn when CommonLib was built from source
               shell: pwsh
@@ -223,6 +268,11 @@ jobs:
                     Write-Host "CMakeLists.txt version matches tag."
                   }
 
+            - name: Remove signing certificate
+              if: always() && inputs.sign
+              shell: pwsh
+              run: Remove-Item -Force -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP "cs-signing.pfx")
+
             - name: Upload dist artifacts
               if: success() && matrix.compiler.primary
               uses: actions/upload-artifact@v7
@@ -242,7 +292,7 @@ jobs:
 
     shader-validation:
         # Full-config and release-parity are independent fxc invocations against
-        # the same prepared shader tree (~30-40 min each on a PR) -- splitting
+        # their respective shader trees (~30-40 min each on a PR) -- splitting
         # them into their own matrix legs instead of running sequentially in one
         # job roughly halves shader-validation wall-clock. `matrix` isn't
         # available in a job-level `if` (evaluated before matrix expansion), so
@@ -346,8 +396,7 @@ jobs:
                     }
                   }
 
-            # --shader-dir stays on build/ALL: prepare-shaders always populates
-            # the ALL preset; inputs.cmake-preset only selects the C++ tier.
+            # Full validation uses build/ALL. Release binaries use the AIO file set.
             # validate_changed_shaders builds the #include graph and compiles
             # only entry points that transitively include a changed file, so
             # both passes stay bounded by the change set:
@@ -360,6 +409,18 @@ jobs:
             #     (e.g. X4000 uninitialized return).
             #   skipped-stages-o3: the stages both passes build with /Od, alone
             #     at /O3, where X4000 is not an early-return false positive.
+            - name: Stage the default installation for the shader cache
+              if: matrix.pass == 'release-parity' && steps.check-hlsl.outputs.skip != 'true'
+              shell: bash
+              run: |
+                  # Pull requests can still check out a builder that predates profile staging.
+                  if [[ "$GITHUB_EVENT_NAME" == pull_request* && "$(python tools/build-shader-cache.py --help)" != *--stage-only* ]]; then
+                    echo "CACHE_SHADERS=build/ALL/aio/Shaders" >> "$GITHUB_ENV"
+                  else
+                    python tools/build-shader-cache.py --stage-only --out build
+                    echo "CACHE_SHADERS=build/staged-shaders" >> "$GITHUB_ENV"
+                  fi
+
             - name: Download pre-compiled shader binaries (${{ matrix.config.runtime }})
               if: matrix.pass == 'release-parity' && inputs.reuse-compiled-shaders && steps.check-hlsl.outputs.skip != 'true'
               uses: actions/download-artifact@v7
@@ -406,6 +467,22 @@ jobs:
                     python tools/validate_changed_shaders.py --changed-list-file changed_files.txt -- \
                       hlslkit-compile --fxc "$FXC" --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCacheFull --config "$PLAIN_CONFIG" $SKIP_OPTIMIZATION_ARGS --max-warnings 0 --suppress-warnings X1519 --dedupe
                     echo "::endgroup::"
+                    # The runtime configs carry no EM_TERRAIN_VT variant. This pass is for errors such as
+                    # register clashes, so X4000 is not baselined.
+                    TERRAIN_VT_SOURCE=.github/configs/shader-validation-terrain-vt.yaml
+                    # Pull requests can still check out a tree that predates this config.
+                    if [ -f "$TERRAIN_VT_SOURCE" ]; then
+                      echo "::group::Terrain virtual texture validation"
+                      TERRAIN_VT_CONFIG="terrain-vt-config-${{ matrix.config.runtime }}.yaml"
+                      if [ "${{ matrix.config.runtime }}" = "VR" ]; then
+                        sed -e 's/^    - EM_TERRAIN_VT$/&\n    - VR/' -e 's/EM_TERRAIN_VT, TREE_WIND\]/EM_TERRAIN_VT, TREE_WIND, VR]/' "$TERRAIN_VT_SOURCE" > "$TERRAIN_VT_CONFIG"
+                      else
+                        cp "$TERRAIN_VT_SOURCE" "$TERRAIN_VT_CONFIG"
+                      fi
+                      python tools/validate_changed_shaders.py --changed-list-file changed_files.txt -- \
+                        hlslkit-compile --fxc "$FXC" --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCacheFull/TerrainVT --config "$TERRAIN_VT_CONFIG" $SKIP_OPTIMIZATION_ARGS --max-warnings 0 --suppress-warnings X1519,X4000 --dedupe
+                      echo "::endgroup::"
+                    fi
                   elif [ "${{ matrix.pass }}" = "skipped-stages-o3" ]; then
                     mkdir -p build/ShaderCacheO3
                     echo "::group::/O3 check of the stages the runtime builds unoptimized"
@@ -422,7 +499,7 @@ jobs:
                     PROFILE_CONFIG="profile-config-${{ matrix.config.runtime }}.yaml"
                     python tools/build-shader-cache.py --emit-profile-config "$PLAIN_CONFIG" "$PROFILE_CONFIG"
                     python tools/validate_changed_shaders.py --changed-list-file changed_files.txt -- \
-                      hlslkit-compile --fxc "$FXC" --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCache --config "$PROFILE_CONFIG" $SKIP_OPTIMIZATION_ARGS --max-warnings 0 --suppress-warnings X1519 --strip-debug-defines --optimization-level 3 --dedupe --timing-report "build/shader-compile-timing-${{ matrix.config.runtime }}.json"
+                      hlslkit-compile --fxc "$FXC" --shader-dir "$CACHE_SHADERS" --output-dir build/ShaderCache --config "$PROFILE_CONFIG" $SKIP_OPTIMIZATION_ARGS --max-warnings 0 --suppress-warnings X1519 --strip-debug-defines --optimization-level 3 --dedupe --timing-report "build/shader-compile-timing-${{ matrix.config.runtime }}.json"
                     cp "$PROFILE_CONFIG" build/ShaderCache/CompileConfig.yaml
                     # PR runs pair this workflow with the head's script, which may predate the flag.
                     EXTRA_SCOPE_ARGS=""
@@ -431,14 +508,10 @@ jobs:
                     elif [ "$KEEPS_BINARIES" = "true" ] && [[ "$(python tools/build-shader-cache.py --help)" == *--extra-timings* ]]; then
                       EXTRA_SCOPE_ARGS="--extra-timings build/shader-compile-extra-${{ matrix.config.runtime }}.json"
                     fi
-                    python tools/build-shader-cache.py --compile-extra build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }} --fxc "$FXC" $EXTRA_SCOPE_ARGS
-                    # Runtime-compiled shaders (Util::CompileShader) are outside the hlslkit config. Report-only
-                    # until the sweep has passed on dev; then drop the fallback so a failure fails the job.
-                    python tools/validate-runtime-shaders.py --fxc "$FXC" --shader-dir build/ALL/aio/Shaders ||
-                      echo "::warning title=Runtime shader validation::tools/validate-runtime-shaders.py reported failures (report-only)"
+                    python tools/build-shader-cache.py --compile-extra build/ShaderCache --shader-dir "$CACHE_SHADERS" --runtime ${{ matrix.config.runtime }} --fxc "$FXC" $EXTRA_SCOPE_ARGS
                     if [ "${{ inputs.cache-artifacts }}" = "true" ] || [ "${{ inputs.upload-compiled-shaders }}" = "true" ]; then
-                      python tools/build-shader-cache.py --recompile-unoptimized build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }} --fxc "$FXC"
-                      python tools/build-shader-cache.py --record-compile build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }}
+                      python tools/build-shader-cache.py --recompile-unoptimized build/ShaderCache --shader-dir "$CACHE_SHADERS" --runtime ${{ matrix.config.runtime }} --fxc "$FXC"
+                      python tools/build-shader-cache.py --record-compile build/ShaderCache --shader-dir "$CACHE_SHADERS" --runtime ${{ matrix.config.runtime }}
                     fi
                     echo "::endgroup::"
                   fi
@@ -462,14 +535,9 @@ jobs:
               run: |
                   python -m pip install --quiet "setuptools>=60,<80" pyfomod pyyaml
                   python -m unittest discover -s tests -p 'test_*.py'
-                  # A reused artifact skipped the compile (and its /Od pass) entirely; finish that
-                  # here before finalize re-checks the recorded inputs against the blobs.
-                  if [ "${{ inputs.reuse-compiled-shaders }}" = "true" ]; then
-                    python tools/build-shader-cache.py --recompile-unoptimized build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }} --fxc "${{ steps.find_fxc.outputs.fxc_path }}"
-                    python tools/build-shader-cache.py --record-compile build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }}
-                  fi
-                  python tools/build-shader-cache.py --finalize-existing build/ShaderCache --shader-dir build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }}
-                  python tools/verify_shader_cache.py artifact --cache build/ShaderCache --shaders build/ALL/aio/Shaders --runtime ${{ matrix.config.runtime }}
+                  # Reused binaries already carry the compile-time record. Keep it intact for the input check.
+                  python tools/build-shader-cache.py --finalize-existing build/ShaderCache --shader-dir "$CACHE_SHADERS" --runtime ${{ matrix.config.runtime }}
+                  python tools/verify_shader_cache.py artifact --cache build/ShaderCache --shaders "$CACHE_SHADERS" --runtime ${{ matrix.config.runtime }}
 
             - name: Upload shader cache artifact (${{ matrix.config.runtime }})
               if: matrix.pass == 'release-parity' && inputs.cache-artifacts && github.event_name != 'pull_request_target' && inputs.repository == github.repository && steps.check-hlsl.outputs.skip != 'true'
@@ -493,6 +561,7 @@ jobs:
                       build/ShaderCache/*.log
                       build/ShaderCacheFull/new_issues.log
                       build/ShaderCacheFull/*.log
+                      build/ShaderCacheFull/TerrainVT/*.log
                       build/ShaderCacheO3/*.log
                   retention-days: 7
                   if-no-files-found: ignore
@@ -516,6 +585,59 @@ jobs:
                       build/shader-compile-runner-${{ matrix.config.runtime }}.json
                   retention-days: 30
                   if-no-files-found: ignore
+
+    # Runtime-compiled shaders (Util::CompileShader) are outside the hlslkit config. One job covers flat and
+    # VR. Report-only until the sweep has passed on dev; then drop the fallback and continue-on-error.
+    runtime-shader-validation:
+        name: Validate runtime-compiled shaders
+        if: >
+            inputs.run-shader-validation && !inputs.reuse-compiled-shaders &&
+            (inputs.cache-artifacts || inputs.release-parity-validation)
+        runs-on: windows-2025-vs2026
+        continue-on-error: true
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout code
+              uses: actions/checkout@v6
+              with:
+                  ref: ${{ inputs.ref }}
+                  repository: ${{ inputs.repository }}
+                  persist-credentials: false
+                  allow-unsafe-pr-checkout: ${{ github.event_name == 'pull_request_target' }}
+
+            - name: Check for HLSL Changes
+              id: check-hlsl
+              uses: ./.github/actions/check-hlsl-changes
+              with:
+                  hlsl-should-build: ${{ inputs.hlsl-should-build }}
+
+            - name: Set up Python
+              if: steps.check-hlsl.outputs.skip != 'true'
+              uses: actions/setup-python@v6
+              with:
+                  python-version: "3.12"
+
+            - name: Install Python dependencies
+              if: steps.check-hlsl.outputs.skip != 'true'
+              shell: bash
+              run: python -m pip install --quiet pyyaml git+https://github.com/alandtse/hlslkit.git@de42eafb9b840bab0394a8318817c745025e0689
+
+            - name: Validate runtime-compiled shaders
+              if: steps.check-hlsl.outputs.skip != 'true'
+              shell: bash
+              env:
+                  CHANGED_FILES_JSON: ${{ inputs.changed-files-json }}
+              run: |
+                  SCOPE_ARGS=""
+                  # PR runs pair this workflow with the head's script, which may predate the flag.
+                  if [ -n "$CHANGED_FILES_JSON" ] && [[ "$(python tools/validate-runtime-shaders.py --help)" == *--changed-list-file* ]]; then
+                    # An empty list means "unknown change set" and compiles everything.
+                    printf '%s' "$CHANGED_FILES_JSON" | jq -r '.[]' > changed_files.txt || : > changed_files.txt
+                    SCOPE_ARGS="--changed-list-file changed_files.txt"
+                  fi
+                  python tools/validate-runtime-shaders.py --from-source $SCOPE_ARGS ||
+                    echo "::warning title=Runtime shader validation::tools/validate-runtime-shaders.py reported failures (report-only)"
 
     feature-flip-impact:
         name: Generate feature flip impact

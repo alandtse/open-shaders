@@ -1,5 +1,6 @@
 #pragma once
 
+#include "NativeCasterSource.h"
 #include "ReferencePlacement.h"
 
 #include <array>
@@ -10,6 +11,8 @@
 
 namespace DX12
 {
+	struct IlluminationSource;
+
 	/** @brief Copies one mesh's vertex and index buffers for alpha baking. */
 	struct CapturedMeshSlice
 	{
@@ -38,6 +41,8 @@ namespace DX12
 		AlphaBakeMaterial material;
 		bool primaryReceiver = true, shadowCaster = true;
 		ReferencePlacement source;
+		CasterSource casterSource;
+		std::shared_ptr<const IlluminationSource> illumination;
 	};
 
 	/** @brief Reports alpha-bake work and memory counters. */

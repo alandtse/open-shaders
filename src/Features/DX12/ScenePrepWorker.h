@@ -25,6 +25,7 @@ namespace DX12
 		CasterSource casterSource;
 		bool primaryReceiver = true, shadowCaster = true;
 		ReferencePlacement source;
+		std::shared_ptr<const IlluminationSource> illumination;
 	};
 
 	/** @brief Placement description for an unattached model reference. */
@@ -34,26 +35,6 @@ namespace DX12
 		std::string nifPath;
 		AffineTransform transform{};
 		ReferencePlacement source;
-	};
-
-	/** @brief Whole-interior preparation batch shared with worker requests. */
-	struct InteriorPreparationBatch
-	{
-		/** @brief One bounded shape and its stored byte size. */
-		struct BoundedShape
-		{
-			std::shared_ptr<const Shape> shape;
-			PreparationBounds bounds;
-			uint64_t bytes = 0;
-		};
-		SubcellKey center;
-		uint32_t size = 0;
-		bool loading = false;
-		int64_t expiresQpc = 0;
-		std::vector<BoundedShape> shapes;
-		std::vector<PreparedLight> lights;
-		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
-		uint32_t scopeRejections = 0;
 	};
 
 	/** @brief Engine-thread snapshot of a reference's current placement. */
@@ -72,17 +53,16 @@ namespace DX12
 		bool corner = false;
 		bool consolidate = false;
 		bool loading = false;
+		bool illumination = false;
 		bool enumerationComplete = false;
 		bool hasUnattachedCells = false;
 		bool lightCapacityExceeded = false;
 		bool captureBudgetExceeded = false;
-		bool spatialBoundsKnown = true;
-		PreparationBounds spatialBounds;
-		std::shared_ptr<const InteriorPreparationBatch> interiorBatch;
 		uint32_t unlocalizedRejections = 0;
 		double captureMs = 0.0;
 		std::vector<CapturedAttachedShape> attachedShapes;
 		std::vector<AlphaBakeInput> alphaShapes;
+		std::vector<RE::ObjectRefHandle> foliageReadbacks;
 		std::vector<UnattachedModelPlacement> unattachedPlacements;
 		std::vector<PreparedLight> lights;
 		uint32_t nifSources = 0, missingShapes = 0;
@@ -96,13 +76,20 @@ namespace DX12
 	{
 		/** @brief Cache key identifying a mesh buffer configuration. */
 		using Key = std::tuple<uintptr_t, uint32_t, uint32_t, uint32_t, uint32_t>;
-		std::map<Key, std::weak_ptr<const CapturedMeshSlice>> meshes;
+		/** @brief Cached mesh and the capture pass that last matched it against the engine buffers. */
+		struct Entry
+		{
+			std::weak_ptr<const CapturedMeshSlice> mesh;
+			uint64_t verifiedPass = 0;
+		};
+		std::map<Key, Entry> meshes;
+		uint64_t pass = 0;
 		bool verifyBytes = false;
 
 		/** @brief Removes expired mesh cache entries. */
 		void Prune()
 		{
-			std::erase_if(meshes, [](const auto& entry) { return entry.second.expired(); });
+			std::erase_if(meshes, [](const auto& entry) { return entry.second.mesh.expired(); });
 		}
 	};
 
@@ -145,8 +132,6 @@ namespace DX12
 		bool predictive = false;
 		bool corner = false;
 		bool consolidationAttempt = false;
-		bool reusedInterior = false;
-		std::shared_ptr<const InteriorPreparationBatch> interiorBatch;
 		double preparationMs = 0.0;
 		double captureMs = 0.0;
 	};

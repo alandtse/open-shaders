@@ -39,6 +39,7 @@ DRAW_METHOD_NAMES = ("DrawSettings", "DrawDebugSection")
 # the generator instead of SceneSettingsPolicy.h. Generic names like "Settings" must be qualified.
 UNCATALOGED_PERSISTED_AGGREGATE_TYPES = {
     "DebugSettings",
+    "DynamicCubemaps::float4",
 }
 
 

@@ -80,6 +80,8 @@ PS_OUTPUT main(PS_INPUT input)
 #		include "Common/ExtendedHorizon.hlsli"
 #	endif
 
+// UNIFIED_WATER only means the feature is loaded. WaterFlowmapAtlas is set per draw once its ObjectUV and
+// CellTexCoordOffset hold flowmap atlas values, so interior water and draws before the atlas loads keep vanilla UVs.
 #	if defined(UNIFIED_WATER)
 static const bool useFlowmapAtlas = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::WaterFlowmapAtlas) != 0;
 #	else
@@ -87,6 +89,7 @@ static const bool useFlowmapAtlas = false;
 #	endif
 
 #	if defined(VC)
+// Vertex-coloured streams keep native distance blending and per-vertex fog.
 static const bool useUnifiedSurface = false;
 #	else
 // Native and replacement tiles meet at cell edges and must share distance and fog interpolation.
@@ -812,6 +815,52 @@ FlowmapData GetFlowmapDataWorldSpace(FlowmapData textureSpaceData)
 
 #			if defined(DYNAMIC_CUBEMAPS)
 #				include "DynamicCubemaps/DynamicCubemaps.hlsli"
+#			elif defined(RAYTRACED_ILLUMINATION)
+#				include "Common/NativeWaterWaves.hlsli"
+#				include "Common/RaytracedIllumination.hlsli"
+Texture2D<float4> ReflectionRadiance : register(t30);
+Texture2DArray<float4> ReflectionReceivers : register(t31);
+
+bool MatchesWaterReceiver(int2 tap, float4 reflected, float height, float tolerance)
+{
+	return reflected.a == RaytracedIllumination::kWaterHit && all(isfinite(reflected.rgb)) &&
+	       abs(height - ReflectionReceivers.Load(int4(tap, RaytracedIllumination::kWater, 0)).w) <= tolerance;
+}
+
+float4 ResolveWaterRadiance(uint2 pixel, float waterHeight)
+{
+	const float halfRelativePrecision = 1.0f / 1024.0f;
+	const float minimumPlaneTolerance = 1.0f;
+	const float tolerance = max(minimumPlaneTolerance, abs(waterHeight) * halfRelativePrecision);
+	const float2 origin = float2(pixel) / kIlluminationScale;
+	const uint2 center = pixel / kIlluminationScale;
+	const float2 blend = frac(origin);
+	float4 radiance = 0.0f;
+	bool missingCenter = false;
+	[unroll] for (uint y = 0; y < 2; ++y) {
+		[unroll] for (uint x = 0; x < 2; ++x) {
+			const uint2 offset = uint2(x, y);
+			const float4 reflected = ReflectionRadiance.Load(int3(center + offset, 0));
+			if (x == 0 && y == 0)
+				missingCenter = reflected.a == RaytracedIllumination::kWaterHole;
+			if (MatchesWaterReceiver(int2(center + offset), reflected, waterHeight, tolerance)) {
+				const float2 weight = lerp(1.0f - blend, blend, float2(offset));
+				radiance += float4(reflected.rgb, 1.0f) * weight.x * weight.y;
+			}
+		}
+	}
+	// At an exact texel center, bilinear filtering gives no weight to the traced neighbors.
+	[branch] if (missingCenter && radiance.w == 0) {
+		static const int2 neighbors[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+		[unroll] for (uint i = 0; i < 4; ++i) {
+			const int2 tap = int2(center) + neighbors[i];
+			const float4 reflected = ReflectionRadiance.Load(int3(tap, 0));
+			if (MatchesWaterReceiver(tap, reflected, waterHeight, tolerance))
+				radiance += float4(reflected.rgb, 1.0f);
+		}
+	}
+	return radiance;
+}
 #			endif
 
 #			if defined(WETNESS_EFFECTS)
@@ -930,6 +979,12 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 		normalize(float3(0, 0, 1) + normalsAmplitude.xxx * normals1);
 #			endif
 
+#			if defined(RAYTRACED_ILLUMINATION) && !defined(DYNAMIC_CUBEMAPS)
+	const float2 worldXY = input.WPosition.xy + FrameBuffer::CameraPosAdjust[eyeIndex].xy;
+	const float3 waveNormal = NativeWaterNormal(worldXY, length(input.WPosition.xyz), SharedData::Timer);
+	finalNormal = normalize(ReorientNormal(waveNormal, finalNormal));
+#			endif
+
 #			if defined(WADING_RT) || defined(WADING)
 #				if defined(WADING_RT)
 	const bool isWading = Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Wading;
@@ -1001,6 +1056,14 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 
 float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection, float distanceFactor, float skylightingSpecular)
 {
+#			if defined(RAYTRACED_ILLUMINATION) && !defined(DYNAMIC_CUBEMAPS) && !defined(UNDERWATER)
+	const uint worldMask = Permutation::ExtraFlags::InWorld | Permutation::ExtraFlags::InReflection;
+	if ((Permutation::ExtraShaderDescriptor & worldMask) == Permutation::ExtraFlags::InWorld) {
+		const float4 reflected = ResolveWaterRadiance(uint2(input.HPosition.xy), input.WPosition.z);
+		if (reflected.w > 0.0f)
+			return Color::IrradianceToGamma(max(0.0f, reflected.rgb / reflected.w)) * SharedData::csUtilitySettings.waterReflectionAmount;
+	}
+#			endif
 #			if !defined(DYNAMIC_CUBEMAPS)
 	if (!(Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections))
 		return ReflectionColor.xyz * VarAmounts.y * SharedData::csUtilitySettings.waterReflectionAmount;
@@ -1258,6 +1321,10 @@ float3 GetSunColor(float3 normal, float3 viewDirection, float3 worldPosition, ui
 
 #		if defined(LIGHT_LIMIT_FIX)
 #			include "LightLimitFix/LightLimitFix.hlsli"
+#			if defined(SCREEN_SPACE_SHADOWS) && !defined(NATIVE_LLF)
+#				define CONTACT_DEPTH(pixel) SharedData::DepthTexture.Load(int3(pixel, 0)).x
+#				include "ScreenSpaceShadows/LocalContactTrace.hlsli"
+#			endif
 #		endif
 
 #		if defined(IBL)
@@ -1342,6 +1409,8 @@ PS_OUTPUT main(PS_INPUT input)
 	float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, float3(0, 0, 1), Skylighting::GetFadeOutFactor(input.WPosition.xyz));
 
 	wetnessOcclusion = inWorld ? pow(saturate(skylighting), 2) : 0;
+#			else
+	float skylightingDiffuse = 1.0;
 #			endif
 
 #			if defined(SKYLIGHTING)
@@ -1459,15 +1528,10 @@ PS_OUTPUT main(PS_INPUT input)
 		float3 worldPositionWS = input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 
-		// Recovers occlusion for lights with no shadow-map slot; reflection passes render
-		// from another camera, so main-view depth can't be raymarched there.
-		uint contactShadowSteps = 0;
-		float contactShadowFade = 0.0;
-		[branch] if (SharedData::lightLimitFixSettings.EnableContactShadows && inWorld && !inReflection)
-		{
-			contactShadowFade = LightLimitFix::GetContactShadowDistanceFade(viewPosition.z);
-			contactShadowSteps = contactShadowFade > 0.0 ? SharedData::lightLimitFixSettings.ContactShadowMaxSteps : 0;
-		}
+#						if defined(SCREEN_SPACE_SHADOWS)
+		// Reflections render from another camera, whose depth is not the main view's.
+		const float contactStrength = inWorld && !inReflection ? SharedData::lightLimitFixSettings.WaterContactShadowStrength * LocalContact::GetDistanceFade(viewPosition.z) : 0.0;
+#						endif
 #					endif
 
 		[loop] for (uint i = 0; i < lightCount; i++)
@@ -1505,20 +1569,16 @@ PS_OUTPUT main(PS_INPUT input)
 				lightShadow = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 			}
 
-			// Skip the raymarch where its result can't matter: already fully shadow-mapped,
-			// or the specular lobe has no contribution from this light at this pixel.
-			[branch] if (contactShadowSteps > 0 && lightShadow != 0.0 && lobeVisible)
+#						if defined(SCREEN_SPACE_SHADOWS)
+			const float rangeShare = lightDist * light.invRadius / LocalContact::RANGE;
+			const float contactWeight = contactStrength * saturate(4.0 - 4.0 * rangeShare * rangeShare);
+			[branch] if (contactWeight > 0.0 && lightShadow != 0.0 && lobeVisible && (light.lightFlags & LightLimitFix::LightFlags::ContactShadow))
 			{
-				const bool isParticleLight = (light.lightFlags & LightLimitFix::LightFlags::Particle) != 0;
-				const bool canContactShadow = isParticleLight ?
-				                                  SharedData::lightLimitFixSettings.EnableParticleContactShadows :
-				                                  !(light.lightFlags & LightLimitFix::LightFlags::Simple);
-				const float contactShadowWeight = contactShadowFade * LightLimitFix::GetContactShadowIntensityFade(lightDist, light.invRadius);
-				if (canContactShadow && contactShadowWeight > 0.0) {
-					float3 lightPositionVS = mul(FrameBuffer::CameraView[eyeIndex], float4(light.positionWS[eyeIndex].xyz, 1)).xyz;
-					lightShadow *= lerp(1.0, LightLimitFix::ContactShadows(viewPosition, screenNoise, normalize(lightPositionVS - viewPosition), lightDist, contactShadowSteps, eyeIndex), contactShadowWeight);
-				}
+				const float3 surfaceUp = float3(0.0, 0.0, viewDirection.z < 0.0 ? 1.0 : -1.0);
+				const float3 contactOrigin = input.WPosition.xyz + LocalContact::EyeOffset(eyeIndex) + surfaceUp * LocalContact::GetOriginOffset(viewPosition.z);
+				lightShadow *= 1.0 - contactWeight * LocalContact::Trace(contactOrigin, light.positionWS[0].xyz, LocalContact::GetReach(light.radius), screenNoise, eyeIndex);
 			}
+#						endif
 
 			specularLighting += lightColor * lightShadow;
 #					else
@@ -1532,7 +1592,7 @@ PS_OUTPUT main(PS_INPUT input)
 #				if defined(UNDERWATER)
 	float3 finalSpecularColor = lerp(Color::Water(ShallowColor.xyz), specularColor, 0.5);
 #					if defined(PHYSICAL_BLOOD)
-	diffuseColor = ApplyPhysicalBloodWaterTint(diffuseColor, input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	diffuseColor = ApplyPhysicalBloodWaterTint(diffuseColor, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 #					endif
 	float3 finalColor = saturate(1 - length(input.WPosition.xyz) * 0.002) * ((1 - fresnel) * (diffuseColor - finalSpecularColor)) + finalSpecularColor;
 	// Add ripple and splash color effects for underwater
@@ -1567,7 +1627,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
 #						if defined(PHYSICAL_BLOOD)
-	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 #						endif
 
 #						if defined(PHYSICAL_SKY)
@@ -1717,7 +1777,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 finalColor = lerp(refractionColor, finalColorPreFog, waterOpacity);
 #						if defined(PHYSICAL_BLOOD)
-	float4 bloodTint = GetPhysicalBloodWaterTint(input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	float4 bloodTint = GetPhysicalBloodWaterTint(input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 	// Fog is affine, so tint the whole result; shallow refraction would otherwise erase small deposits:
 	// F(blood) = F(surface) + transmission * (blood - surface).
 	float3 foggedBloodColor = finalColorPreFog + surfaceTransmission * (bloodTint.rgb - unfoggedSurfaceColor);

@@ -188,15 +188,20 @@ bool SSPPLoadSimulationReference(uint3 dispatchID, out SSPPParticleReference ref
 	return true;
 }
 
+#include "ScreenSpacePhysicalParticles/Core/SnowActivity.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/TransportFlow.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/TransportSkip.hlsli"
+#include "ScreenSpacePhysicalParticles/Core/TransportWind.hlsli"
+cbuffer STSimulationWind : register(b4) { float4 WindSettings : packoffset(c4); };
 void SSPPStoreDynamic(SSPPParticleReference reference, uint4 metadata,
 	float4 positionAge, float4 velocityLifetime, float4 appearance, out uint visibleClass)
 {
 	visibleClass = SSPP_INVALID_ID;
 	PositionAge[reference.ParticleID] = positionAge;
 	VelocityLifetime[reference.ParticleID] = velocityLifetime;
-	if (positionAge.w >= velocityLifetime.w)
+	if (positionAge.w >= velocityLifetime.w) {
 		SSPPRouteFree(reference);
-	else
+	} else
 		KeepVisibleDynamic(reference, SSPPDispatchClass, metadata, positionAge, appearance, visibleClass);
 }
 
@@ -218,7 +223,7 @@ bool SSPPFollowAttachedVegetation(SSPPParticleReference reference, uint4 metadat
 	return attached;
 }
 
-float3 SSPPIntegrateDynamicStep(uint particleID, SSPPSimulationProfile profile,
+float3 SSPPIntegrateDynamicStep(uint particleID, uint payload, SSPPSimulationProfile profile,
 	float3 previousPosition, float3 previousVelocity, float previousAge, float stepTime, float4 appearance)
 {
 	float3 impactVelocity;
@@ -237,7 +242,15 @@ float3 SSPPIntegrateDynamicStep(uint particleID, SSPPSimulationProfile profile,
 	else
 	{
 		float forceSeed = profile.TurbulenceAcceleration > 0.0f ? frac(particleID * 0.61803399f) : appearance.z;
-		impactVelocity = SSPPIntegrateParticleForces(previousPosition, previousVelocity, stepTime, profile, previousAge, forceSeed);
+		float4 localAir = 0;
+		[branch] if (any(WindSettings.xyz > 0) && SolidHeightAvailable &&
+					 (payload == STGround || payload == STRoof || payload == STLip))
+		{
+			float3 raw = SSPPSampleWindField(previousPosition);
+			STAir field = STWind(OverheadHeightField, SolidHeightCenter, SolidHeightHalfExtent, previousPosition, raw, WindSettings);
+			localAir = float4(field.flow, 1);
+		}
+		impactVelocity = SSPPIntegrateParticleForces(previousPosition, previousVelocity, stepTime, profile, previousAge, forceSeed, localAir);
 	}
 	return impactVelocity;
 }
@@ -443,8 +456,18 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 			return;
 		vegetationEnabled = false;
 	}
-	float3 impactVelocity = SSPPIntegrateDynamicStep(particleID, profile, previousPosition, previousVelocity,
+	float3 impactVelocity = SSPPIntegrateDynamicStep(particleID, auxiliary.FeaturePayloadID, profile, previousPosition, previousVelocity,
 		previousAge, stepTime, appearance);
+	// Only surface-origin Snow Transport grains use the extra height samples.
+	// Direct edge releases and previously detached grains keep their ballistic path.
+	bool crossedDrop = false;
+	[branch] if (auxiliary.FeaturePayloadID == STRoof)
+	{
+		[branch] if (ContactData[particleID].w != STCrossedDropContact)
+		{
+			crossedDrop = STGlide(OverheadHeightField, previousPosition, stepTime, appearance.z, impactVelocity) == STGlideDrop;
+		}
+	}
 	float3 proposedPosition = previousPosition + impactVelocity * stepTime;
 	float nextAge = positionAge.w + stepTime;
 	if (!all(isfinite(impactVelocity)) || !all(isfinite(proposedPosition)) ||
@@ -465,6 +488,9 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 			return;
 	}
 	if (hit.Valid == 0u) {
+		if (crossedDrop) {
+			ContactData[particleID] = float4(0, 0, 0, STCrossedDropContact);
+		}
 		positionAge.xyz = proposedPosition;
 		SSPPStoreDynamic(reference, metadata, positionAge, velocityLifetime, appearance, visibleClass);
 		return;
@@ -481,6 +507,8 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	float collisionRadius = max(appearance.x, 0.0f) * max(rule.CollisionRadiusScale, 0.0f);
 	float separation = max(collisionRadius + profile.SurfaceOffset + rule.SeparationOffset, 0.0f);
 	float3 contactCenter = hit.Position + normal * separation;
+	if (auxiliary.FeaturePayloadID == STGround && normal.z > STGroundMinNormalZ)
+		STActivity(hit.Position.xy, 1u);
 	float restitution = saturate(rule.RestitutionOverride >= 0.0f ?
 									 rule.RestitutionOverride :
 									 profile.Restitution);
@@ -491,6 +519,19 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 		impactVelocity, hit.SurfaceVelocity, normal, restitution, friction);
 	uint resolvedResponse = SSPPResolveCollisionResponse(rule, profile, hit, impactVelocity, bouncedVelocity,
 		normal, contactCenter);
+	bool skipped = false;
+	[branch] if (auxiliary.FeaturePayloadID == STGround &&
+				 hit.Channel == SSPP_COLLISION_WORLD_SOLID && resolvedResponse == SSPP_RESPONSE_KILL)
+	{
+		float3 relativeVelocity = impactVelocity - hit.SurfaceVelocity;
+		if (STSkip(appearance.z, normal.z, -dot(relativeVelocity, normal), ContactData[particleID].w)) {
+			bouncedVelocity = hit.SurfaceVelocity + STRebound(relativeVelocity, normal);
+			resolvedResponse = SSPP_RESPONSE_BOUNCE;
+			skipped = true;
+			contactCenter += normal * STSkipSeparation;
+			velocityLifetime.w = min(velocityLifetime.w, positionAge.w + STSkipLifetime);
+		}
+	}
 	InterlockedAdd(SSPPCollisionDiagnostics[SSPP_DIAGNOSTIC_COLLISION_RESPONSES + resolvedResponse - SSPP_DIAGNOSTIC_COLLISION_QUERIES], 1u);
 	if (resolvedResponse == SSPP_RESPONSE_KILL) {
 		SSPPRouteFree(reference);
@@ -510,7 +551,9 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 		}
 		return;
 	}
-	if (profile.PlateResponse <= 0.0f || resolvedResponse == SSPP_RESPONSE_SETTLE || resolvedResponse == SSPP_RESPONSE_STICK)
+	if (skipped)
+		ContactData[particleID] = float4(normal, STSkipped);
+	else if (profile.PlateResponse <= 0.0f || resolvedResponse == SSPP_RESPONSE_SETTLE || resolvedResponse == SSPP_RESPONSE_STICK)
 		ContactData[particleID] = float4(normal, hit.Channel == SSPP_COLLISION_WATER ? 1.0f : 0.0f);
 
 	bool settleFallback = rule.Response == SSPP_RESPONSE_SETTLE &&
@@ -537,9 +580,9 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 	PositionAge[particleID] = positionAge;
 	VelocityLifetime[particleID] = velocityLifetime;
 	Metadata[particleID] = metadata;
-	if (positionAge.w >= velocityLifetime.w)
+	if (positionAge.w >= velocityLifetime.w) {
 		SSPPRouteFree(reference);
-	else if (metadata.x == inputSimulationProfile)
+	} else if (metadata.x == inputSimulationProfile)
 		KeepVisibleDynamic(reference, SSPPDispatchClass, metadata, positionAge, appearance, visibleClass);
 	else
 		SSPPRouteCurrentDynamic(reference, metadata, positionAge, appearance, visibleClass);
@@ -573,6 +616,7 @@ void SimulateParticle(uint3 dispatchID, out uint visibleID, out uint visibleClas
 			visibleClass = SSPP_INVALID_ID;
 		}
 	}
+
 	SSPPAppendRenderGroup(lane, visibleID, visibleClass);
 	if (lane < SSPPCollisionDiagnosticCount && SSPPCollisionDiagnostics[lane] != 0u)
 		InterlockedAdd(Counters[SSPPDiagnosticsBase + SSPP_DIAGNOSTIC_COLLISION_QUERIES + lane], SSPPCollisionDiagnostics[lane]);

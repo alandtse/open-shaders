@@ -3,6 +3,7 @@
 #include "DX12Resources.h"
 #include "RE/B/BSResourceNiBinaryStream.h"
 #include "SystemMemoryBudget.h"
+#include "Utils/Hash.h"
 #include <DirectXPackedVector.h>
 #include <DirectXTex.h>
 #include <algorithm>
@@ -162,14 +163,15 @@ namespace DX12
 			meta.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || meta.arraySize != 1 || meta.IsCubemap() ||
 			!meta.width || !meta.height || meta.width > 16384u || meta.height > 16384u)
 			return {};
-		PreparationMemoryReservation decodedMemory(uint64_t(meta.width) * meta.height * 12u);
+		const size_t mip = AlphaBakeMip(meta.width, meta.height, meta.mipLevels);
+		PreparationMemoryReservation decodedMemory(std::max<uint64_t>(meta.width >> mip, 1u) * std::max<uint64_t>(meta.height >> mip, 1u) * 12u);
 		if (!decodedMemory)
 			throw PreparationMemoryDeferred{};
 		DirectX::ScratchImage source, converted;
 		if (FAILED(DirectX::LoadFromDDSMemory(bytes.data(), bytes.size(), DirectX::DDS_FLAGS_NONE, nullptr, source)))
 			return {};
 		source.OverrideFormat(DirectX::MakeLinear(meta.format));
-		const auto* top = source.GetImage(0, 0, 0);
+		const auto* top = source.GetImage(mip, 0, 0);
 		if (!top)
 			return {};
 		if (top->format != DXGI_FORMAT_R8G8B8A8_UNORM) {
@@ -211,6 +213,8 @@ namespace DX12
 		std::vector<float3> positions;
 		std::vector<uint32_t> indices;
 		Util::ContentHash::Hash128 key{};
+		std::vector<uint32_t> packedUVs;
+		uint64_t uvKey = 0;
 	};
 
 	/** @brief Approximates alpha-tested triangles at a bounded resolution. */
@@ -220,6 +224,7 @@ namespace DX12
 		const AlphaBakeMaterial& material;
 		const size_t maxTriangles;
 		const unsigned maxDepth;
+		const bool captureUV;
 		AlphaBakeMesh mesh;
 		bool overflow = false;
 
@@ -240,16 +245,23 @@ namespace DX12
 				return;
 			if (mesh.positions.capacity() - mesh.positions.size() < 3u || mesh.indices.capacity() - mesh.indices.size() < 3u) {
 				const size_t capacity = std::min(maxTriangles * 3u, std::max<size_t>(mesh.positions.size() + 3u, std::max<size_t>(192u, mesh.positions.capacity() * 2u)));
-				PreparationMemoryReservation memory(uint64_t(capacity) * (sizeof(float3) + sizeof(uint32_t)));
+				PreparationMemoryReservation memory(uint64_t(capacity) * (sizeof(float3) + sizeof(uint32_t) + (captureUV ? sizeof(uint32_t) : 0)));
 				if (!memory)
 					throw PreparationMemoryDeferred{};
 				mesh.positions.reserve(capacity);
 				mesh.indices.reserve(capacity);
+				if (captureUV)
+					mesh.packedUVs.reserve(capacity);
 			}
 			const auto first = uint32_t(mesh.positions.size());
 			mesh.positions.push_back(a.p);
 			mesh.positions.push_back(b.p);
 			mesh.positions.push_back(c.p);
+			if (captureUV) {
+				mesh.packedUVs.push_back(PackHitUV({ a.u, a.v }));
+				mesh.packedUVs.push_back(PackHitUV({ b.u, b.v }));
+				mesh.packedUVs.push_back(PackHitUV({ c.u, c.v }));
+			}
 			mesh.indices.push_back(first);
 			mesh.indices.push_back(first + 1);
 			mesh.indices.push_back(first + 2);
@@ -316,16 +328,20 @@ namespace DX12
 
 		struct VertexKeyHash
 		{
-			size_t operator()(const std::array<uint32_t, 3>& k) const noexcept
+			template <size_t N>
+			size_t operator()(const std::array<uint32_t, N>& k) const noexcept
 			{
-				return size_t(k[0]) * 0x9e3779b1u ^ size_t(k[1]) * 0x85ebca77u ^ size_t(k[2]) * 0xc2b2ae3du;
+				auto key = size_t(k[0]) * 0x9e3779b1u ^ size_t(k[1]) * 0x85ebca77u ^ size_t(k[2]) * 0xc2b2ae3du;
+				if constexpr (N > 3)
+					Util::CombineHash(key, k[3]);
+				return key;
 			}
 		};
 
 	public:
 		/** @brief Creates a tessellator for one image, material and triangle budget. */
-		AlphaTessellator(const AlphaBakeImage& i, const AlphaBakeMaterial& m, size_t limit, unsigned depth) :
-			image(i), material(m), maxTriangles(limit), maxDepth(depth) {}
+		AlphaTessellator(const AlphaBakeImage& i, const AlphaBakeMaterial& m, size_t limit, unsigned depth, bool uv = false) :
+			image(i), material(m), maxTriangles(limit), maxDepth(depth), captureUV(uv) {}
 		/** @brief Tessellates the indexed triangle list into a baked mesh. */
 		std::shared_ptr<const AlphaBakeMesh> Run(std::span<const AlphaBakeVertex> vertices, std::span<const uint16_t> indices)
 		{
@@ -333,24 +349,44 @@ namespace DX12
 				Visit(vertices[indices[i]], vertices[indices[i + 1]], vertices[indices[i + 2]], 0);
 			if (overflow)
 				return {};
-			PreparationMemoryReservation memory(uint64_t(mesh.positions.size()) * (sizeof(float3) + 64u));
+			PreparationMemoryReservation memory(uint64_t(mesh.positions.size()) * (sizeof(float3) + 64u + (captureUV ? sizeof(uint32_t) : 0)));
 			if (!memory)
 				throw PreparationMemoryDeferred{};
-			std::unordered_map<std::array<uint32_t, 3>, uint32_t, VertexKeyHash> weld;
+			if (captureUV)
+				Weld<true>();
+			else
+				Weld<false>();
+			mesh.key = MeshKey(std::as_bytes(std::span(mesh.positions)), std::as_bytes(std::span(mesh.indices)));
+			return std::make_shared<const AlphaBakeMesh>(std::move(mesh));
+		}
+
+	private:
+		template <bool WithUV>
+		void Weld()
+		{
+			using Key = std::array<uint32_t, WithUV ? 4 : 3>;
+			std::unordered_map<Key, uint32_t, VertexKeyHash> weld;
 			std::vector<float3> unique;
 			unique.reserve(mesh.positions.size());
 			for (auto& index : mesh.indices) {
 				const auto& p = mesh.positions[index];
 				const auto bits = [](float f) { return f == 0 ? 0u : std::bit_cast<uint32_t>(f); };
-				const std::array<uint32_t, 3> key{ bits(p.x), bits(p.y), bits(p.z) };
+				Key key{ bits(p.x), bits(p.y), bits(p.z) };
+				if constexpr (WithUV)
+					key[3] = mesh.packedUVs[index];
 				const auto [it, inserted] = weld.try_emplace(key, uint32_t(unique.size()));
-				if (inserted)
+				if (inserted) {
+					if constexpr (WithUV)
+						mesh.packedUVs[unique.size()] = mesh.packedUVs[index];
 					unique.push_back(p);
+				}
 				index = it->second;
 			}
 			mesh.positions = std::move(unique);
-			mesh.key = MeshKey(std::as_bytes(std::span(mesh.positions)), std::as_bytes(std::span(mesh.indices)));
-			return std::make_shared<const AlphaBakeMesh>(std::move(mesh));
+			if constexpr (WithUV) {
+				mesh.packedUVs.resize(mesh.positions.size());
+				mesh.uvKey = IlluminationCapture::UVKey(mesh.packedUVs);
+			}
 		}
 	};
 
@@ -379,9 +415,9 @@ namespace DX12
 				(m.vertexAlpha && m.colorOffset > raw.stride - 4u) ||
 				!std::ranges::all_of(raw.indices, [&](uint16_t i) { return i < raw.vertexCount; }))
 				return {};
-			const std::array<uint32_t, 12> params{ std::bit_cast<uint32_t>(m.scaleU), std::bit_cast<uint32_t>(m.scaleV),
+			const std::array<uint32_t, 13> params{ std::bit_cast<uint32_t>(m.scaleU), std::bit_cast<uint32_t>(m.scaleV),
 				std::bit_cast<uint32_t>(m.offsetU), std::bit_cast<uint32_t>(m.offsetV), std::bit_cast<uint32_t>(m.materialAlpha),
-				std::bit_cast<uint32_t>(m.threshold), m.comparison, m.clampMode, m.uvOffset, m.colorOffset, uint32_t(m.vertexAlpha), raw.stride };
+				std::bit_cast<uint32_t>(m.threshold), m.comparison, m.clampMode, m.uvOffset, m.colorOffset, uint32_t(m.vertexAlpha), raw.stride, uint32_t(bool(input.illumination)) };
 			using namespace Util::ContentHash;
 			const auto key = CombineHashes(CombineHashes(HashString(m.path), HashBytes(params.data(), sizeof(params))),
 				CombineHashes(HashBytes(raw.vertices.data(), raw.vertices.size()), HashBytes(raw.indices.data(), raw.indices.size() * sizeof(uint16_t))));
@@ -390,12 +426,10 @@ namespace DX12
 				return it->second;
 			}
 			auto imageIt = images.find(m.path);
-			if (imageIt == images.end()) {
-				auto image = LoadAlphaBakeImage(m.path);
-				if (!image)
-					return {};
-				imageIt = images.emplace(m.path, std::move(image)).first;
-			}
+			if (imageIt == images.end())
+				imageIt = images.emplace(m.path, LoadAlphaBakeImage(m.path)).first;
+			if (!imageIt->second)
+				return {};
 			PreparationMemoryReservation memory(uint64_t(raw.vertexCount) * sizeof(AlphaBakeVertex));
 			if (!memory)
 				throw PreparationMemoryDeferred{};
@@ -414,7 +448,7 @@ namespace DX12
 			}
 			const size_t limit = std::max<size_t>(1024u, raw.indices.size() / 3u * 32u);
 			for (unsigned depth = 7;; --depth) {
-				AlphaTessellator tess(*imageIt->second, m, limit, depth);
+				AlphaTessellator tess(*imageIt->second, m, limit, depth, bool(input.illumination));
 				if (auto mesh = tess.Run(vertices, raw.indices)) {
 					meshes.emplace(key, mesh);
 					return mesh;
@@ -439,16 +473,18 @@ namespace DX12
 		AlphaBakeStats stats;
 		std::atomic<bool> done{ false };
 
-		/** @brief Processes the next bounded batch of inputs and marks the job done. */
+		/** @brief Processes inputs until enough of them needed a new bake, then marks the job done. */
 		void Run() noexcept
 		{
-			constexpr size_t kPlacementsPerBatch = 8;
+			constexpr size_t kBakesPerBatch = 8, kPlacementsPerBatch = 256;
+			size_t bakes = 0;
 			try {
 				const size_t end = std::min(inputs->size() - cursor, processed + kPlacementsPerBatch);
-				for (; processed < end; ++processed) {
+				for (; processed < end && bakes < kBakesPerBatch; ++processed) {
 					const auto& input = (*inputs)[cursor + processed];
 					bool reused = false;
 					auto mesh = cache->Resolve(input, reused);
+					bakes += !reused;
 					if (!mesh) {
 						++stats.failed;
 						continue;
@@ -472,7 +508,8 @@ namespace DX12
 							continue;
 						}
 					}
-					const uint64_t bytes = uint64_t(mesh->positions.size()) * sizeof(float3) + uint64_t(mesh->indices.size()) * sizeof(uint32_t);
+					const uint64_t bytes = uint64_t(mesh->positions.size()) * sizeof(float3) + uint64_t(mesh->indices.size()) * sizeof(uint32_t) +
+						(input.illumination ? input.illumination->DecodedBytes(mesh->packedUVs.size()) : 0);
 					PreparationMemoryReservation memory(bytes + sizeof(Shape) + sizeof(std::shared_ptr<const Shape>));
 					if (!memory)
 						throw PreparationMemoryDeferred{};
@@ -486,6 +523,15 @@ namespace DX12
 					shape->primaryReceiver = input.primaryReceiver;
 					shape->shadowCaster = input.shadowCaster;
 					shape->source = input.source;
+					shape->casterSource = input.casterSource;
+					if (input.illumination) {
+						auto capture = std::make_shared<IlluminationCapture>();
+						capture->motion = input.illumination->motion;
+						capture->packedUVs = mesh->packedUVs;
+						capture->uvKey = mesh->uvKey;
+						capture->parts.emplace_back(input.illumination->material).hasUV = !mesh->packedUVs.empty();
+						shape->illumination = std::move(capture);
+					}
 					shapes.push_back(std::move(shape));
 					++stats.completed;
 					stats.reused += reused;

@@ -183,7 +183,7 @@ class ShaderCostReportTest(unittest.TestCase):
         def files(body):
             return {
                 "Lit.hlsl": '#include "Data.hlsli"\n',
-                "Data.hlsli": f"float a;\n#if defined(SNOW) && (defined(PSHADER) || defined(CSHADER))\n{body}\n#endif\n",
+                "Data.hlsli": f"float a;\n#if defined(SNOW) && (defined(PSHADER) || defined(COMPUTESHADER))\n{body}\n#endif\n",
             }
 
         old, new = files("float snow;"), files("float snow; float more;")

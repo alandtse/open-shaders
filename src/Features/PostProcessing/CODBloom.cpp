@@ -73,17 +73,16 @@ void CODBloom::SaveSettings(json& o_json)
 	o_json = settings;
 }
 
-void CODBloom::SetupResources()
+bool CODBloom::EnsureTextures()
 {
+	if (texBloom)
+		return true;
+	const uint32_t frame = globals::state->frameCount;
+	if (frame - textureFailFrame < kTextureRetryFrames)
+		return false;
+
 	auto device = globals::d3d::device;
-
-	logger::debug("Creating buffers...");
-	{
-		bloomCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BloomCB>(), "Post Processing COD Bloom CB");
-	}
-
-	logger::debug("Creating 2D textures...");
-	{
+	try {
 		// texBloom for bloom mip chain
 		auto texDesc = owner->GetPipelineTextureDesc();
 
@@ -124,6 +123,36 @@ void CODBloom::SetupResources()
 			DX::ThrowIfFailed(device->CreateRenderTargetView(texBloom->resource.get(), &mipRtvDesc, texBloomMipRTVs[i].put()));
 			Util::SetResourceName(texBloomMipRTVs[i].get(), "PostProcessing::CODBloom Mip %u RTV", i);
 		}
+	} catch (const std::exception& e) {
+		logger::error("[PostProcessing] Could not create bloom textures: {}", e.what());
+		ReleaseTextures();
+		textureFailFrame = frame;
+		return false;
+	}
+	return true;
+}
+
+void CODBloom::ReleaseTextures()
+{
+	outputReady = false;
+	texBloomMipSRVs = {};
+	texBloomMipRTVs = {};
+	texBloom.reset();
+}
+
+void CODBloom::ReleaseIdleResources()
+{
+	if (texBloom && ++idleFrames > kIdleReleaseFrames)
+		ReleaseTextures();
+}
+
+void CODBloom::SetupResources()
+{
+	auto device = globals::d3d::device;
+
+	logger::debug("Creating buffers...");
+	{
+		bloomCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BloomCB>(), "Post Processing COD Bloom CB");
 	}
 
 	logger::debug("Creating samplers...");
@@ -197,6 +226,9 @@ void CODBloom::Draw(TextureInfo& inout_tex)
 	if (!AllShadersReady({ &thresholdPS, &downsampleFirstMipPS, &downsamplePS, &upsamplePS }))
 		return;
 	if (!owner || !owner->GetFullscreenVS())
+		return;
+	idleFrames = 0;
+	if (!EnsureTextures())
 		return;
 
 	CS_GPU_PASS("PostProcessing::CODBloom");

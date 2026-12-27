@@ -24,6 +24,7 @@ on:
             - "package/Shaders/**"
             - "tests/**"
             - "tools/build-shader-cache.py"
+            - "tools/validate-runtime-shaders.py"
             - "tools/verify_shader_cache.py"
             - "CMakeLists.txt"
             - "CMakePresets.json"

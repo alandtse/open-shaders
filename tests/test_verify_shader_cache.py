@@ -89,6 +89,29 @@ class ArtifactTests(unittest.TestCase):
         self.assertIn("FutureFeature", self.verify()["defaultDisabledFeatures"])
 
     @unittest.skipUnless(sys.platform == "win32", "Windows digest ordering")
+    def test_guarded_include_from_an_unshipped_feature_cannot_enter_release_digests(self):
+        package = self.root / "package/Shaders"
+        package.mkdir(parents=True)
+        (package / "Sky.hlsl").write_text('#ifdef OPTIONAL\n#include "Optional/Tint.hlsli"\n#endif\n')
+        optional = self.root / "features/Extra/Shaders"
+        (optional / "Optional").mkdir(parents=True)
+        (optional / "Optional/Tint.hlsli").write_text("float tint;\n")
+        (optional / "Features").mkdir()
+        (optional / "Features/Extra.ini").write_text("[Info]\nVersion = 1-0-0\n")
+        with patch.object(builder, "REPO", self.root):
+            builder.stage_merged_shaders(self.shaders)
+            self.assertTrue((self.shaders / "Optional/Tint.hlsli").exists())
+            builder.write_shader_cache_manifest(self.cache, self.shaders, "SE", self.profile)
+            with self.assertRaisesRegex(ValueError, "Non-AIO features"):
+                self.verify()
+            builder.stage_merged_shaders(self.shaders, "aio")
+            self.assertFalse((self.shaders / "Optional/Tint.hlsli").exists())
+            with self.assertRaisesRegex(ValueError, "permutation digests"):
+                self.verify()
+            builder.write_shader_cache_manifest(self.cache, self.shaders, "SE", self.profile)
+            self.assertEqual(self.verify()["entries"], 1)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows digest ordering")
     def test_future_default_disabled_feature_flip_is_rejected(self):
         info = self.cache / "Info.ini"
         info.write_text(info.read_text(encoding="utf-8-sig").replace("Enabled = false", "Enabled = true"))

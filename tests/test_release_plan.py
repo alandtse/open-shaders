@@ -143,6 +143,13 @@ class PhaseTwoTests(unittest.TestCase):
 
 
 class DispatchArgsTests(unittest.TestCase):
+    def test_manual_release_is_opt_in_and_survives_promotion(self):
+        self.assertEqual(release_plan.gh_dispatch_args("a", "b", False), ["-f", "ff_target=a", "-f", "base_sha=b"])
+        for skip in (False, True):
+            default = release_plan.gh_dispatch_args("a", "b", skip)
+            self.assertEqual(release_plan.gh_dispatch_args("a", "b", skip, False), default)
+            self.assertEqual(release_plan.gh_dispatch_args("a", "b", skip, True), default + ["-f", "manual_release=true"])
+
     def test_skip_feature_bumps_forwarded_only_when_true(self):
         self.assertNotIn("skip_feature_bumps=true", release_plan.gh_dispatch_args("a", "b", False))
         self.assertIn("skip_feature_bumps=true", release_plan.gh_dispatch_args("a", "b", True))
@@ -153,7 +160,10 @@ class DispatchArgsTests(unittest.TestCase):
         except ImportError:
             self.skipTest("PyYAML not installed")
         workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "release-semantic.yaml").read_text(encoding="utf-8"))
-        declared = set(workflow[True]["workflow_dispatch"]["inputs"])
+        inputs = workflow[True]["workflow_dispatch"]["inputs"]
+        self.assertEqual(inputs["manual_release"]["type"], "boolean")
+        self.assertIs(inputs["manual_release"]["default"], False)
+        declared = set(inputs)
         self.assertEqual(declared - {"single_phase"}, set(release_plan.FORWARDED_INPUTS))
 
 

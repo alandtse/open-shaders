@@ -5,6 +5,7 @@
 #include "Common/ColorManagement.hlsli"
 #include "Common/Game.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/PhaseFunctions.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/ViewAtmosphere.hlsli"
@@ -53,6 +54,8 @@ Texture2D<float4> TexTrLut : register(t61);
 Texture2D<float4> TexSvLut : register(t62);
 Texture3D<float4> TexApLut : register(t63);
 Texture2D<unorm float> TexApShadow : register(t64);
+// Bound only for shaders that define PHYSSKY_CACHED_DIRLIGHT_TR.
+Texture2D<float4> TexDirLightTr : register(t54);
 Texture2D<float4> TexSkyTail : register(t66);
 #endif
 
@@ -288,20 +291,9 @@ Texture2D<float4> TexSkyTail : register(t66);
 
 	namespace Phase
 	{
-		float HG(float cos_theta, float g)
-		{
-			static const float scale = .25 * RCP_PI;
-			const float g2 = g * g;
-
-			float num = (1.0 - g2);
-			float denom = pow(abs(1.0 + g2 - 2.0 * g * cos_theta), 1.5);
-
-			return scale * num / denom;
-		}
-
 		float HGDualLobe(float cos_theta, float g_0, float g_1, float w)
 		{
-			return lerp(HG(cos_theta, g_0), HG(cos_theta, g_1), w);
+			return lerp(PhaseFunctions::HenyeyGreenstein(cos_theta, g_0), PhaseFunctions::HenyeyGreenstein(cos_theta, g_1), w);
 		}
 
 		float CornetteShanks(float cos_theta, float g)
@@ -449,7 +441,11 @@ Texture2D<float4> TexSkyTail : register(t66);
 	{
 		if (!SharedData::physSkyData.directionalLightEnabled)
 			return 1.0;
+#		if defined(PHYSSKY_CACHED_DIRLIGHT_TR) && !defined(PS_DEFERRED_RSRCS) && !defined(PS_PREPASS_RSRCS)
+		return TexDirLightTr.Load(int3(0, 0, 0)).rgb;
+#		else
 		return SampleTr(GetDirLightBodyDir(), samp, SharedData::physSkyData.diskAngularRadius.w);
+#		endif
 	}
 
 	float3 SampleViewCelestialTr(float3 direction, SamplerState samp)
@@ -796,7 +792,7 @@ Texture2D<float4> TexSkyTail : register(t66);
 		TexShadowVolume.GetDimensions(dimensions.x, dimensions.y, dimensions.z);
 		if (any(dimensions == 0u))
 			return -1.0;
-		const float2 center = CloudShadowVolume::GridCenter(FrameBuffer::CameraPosAdjust[0].xy, data.shadowVolumeRange, dimensions.xy);
+		const float2 center = CloudShadowVolume::GridCenter(SharedData::GetWorldEyePosition().xy, data.shadowVolumeRange, dimensions.xy);
 		float3 boundsMin = float3(center - 0.5 * data.shadowVolumeRange, data.volCloudLowBottom);
 		float3 boundsMax = float3(center + 0.5 * data.shadowVolumeRange, data.volCloudLowBottom + data.volCloudLowThickness);
 

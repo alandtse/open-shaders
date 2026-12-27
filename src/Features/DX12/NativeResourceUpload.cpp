@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <new>
 #include <stdexcept>
 
 winrt::com_ptr<ID3D12Resource> Util::CreateNativeResource(ID3D12Device* device, D3D12_HEAP_TYPE heap,
@@ -14,6 +15,19 @@ winrt::com_ptr<ID3D12Resource> Util::CreateNativeResource(ID3D12Device* device, 
 	if (name)
 		resource->SetName(name);
 	return resource;
+}
+
+bool Util::CaughtOutOfMemory()
+{
+	try {
+		throw;
+	} catch (const DX::com_exception& error) {
+		return error.code() == E_OUTOFMEMORY;
+	} catch (const std::bad_alloc&) {
+		return true;
+	} catch (...) {
+		return false;
+	}
 }
 
 Util::NativeUploadMapping::NativeUploadMapping(ID3D12Resource* target) : resource(target)

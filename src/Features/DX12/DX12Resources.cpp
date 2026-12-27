@@ -3,7 +3,6 @@
 #include "RE/S/ScriptEventSourceHolder.h"
 #include "SceneCapturePolicy.h"
 #include "SystemMemoryBudget.h"
-#include "TilePreparationPolicy.h"
 
 #include "AlphaBakeWorker.h"
 #include "DX12Control.h"
@@ -143,19 +142,6 @@ namespace DX12
 			return T("feature.dx12.prep.failure.model_integration_unavailable", "Scene model integration continuation unavailable");
 		if (english == kFailureInteriorIncomplete)
 			return T("feature.dx12.prep.failure.interior_incomplete", "Whole-interior enumeration incomplete");
-		constexpr std::string_view reusedPrefix = "Reused interior: ";
-		if (english.starts_with(reusedPrefix)) {
-			auto rest = english.substr(reusedPrefix.size());
-			std::string_view extracted, rejections;
-			if (ParseUnsignedField(rest, " extracted; ", extracted) &&
-				ParseUnsignedField(rest, " scope-level rejection events (not tile-local)", rejections) && rest.empty()) {
-				thread_local std::string localized;
-				localized = I18n::GetSingleton()->Format("feature.dx12.prep.failure.reused_interior",
-					{ { "extracted", std::string(extracted) }, { "rejections", std::string(rejections) } },
-					"Reused interior: {extracted} extracted; {rejections} scope-level rejection events (not tile-local)");
-				return localized.c_str();
-			}
-		}
 		constexpr std::string_view requestPrefix = "Request: ";
 		if (english.starts_with(requestPrefix)) {
 			auto rest = english.substr(requestPrefix.size());
@@ -194,6 +180,13 @@ namespace DX12
 			if (key.scope && bounds.MayOverlap(key.x, key.y, grid.size))
 				return key;
 		return std::nullopt;
+	}
+
+	bool Grid::NeedsWholeCellRefresh() const
+	{
+		const auto* tile = wholeCell ? resident.front().get() : nullptr;
+		return tile && (tile->state == Tile::State::Requested ||
+						   (tile->state == Tile::State::RetryWaiting && !Util::QpcDeadlinePending(Util::GetQpcTicks(), tile->retryAfterQpc)));
 	}
 
 	bool MayTakeRuntimeShape(const Grid& grid, const RE::NiBound& worldBound)
@@ -404,6 +397,18 @@ namespace DX12
 		return std::nullopt;
 	}
 
+	namespace
+	{
+		uint64_t BakedBytes(const std::vector<std::shared_ptr<const Shape>>& shapes)
+		{
+			uint64_t bytes = 0;
+			for (const auto& shape : shapes)
+				if (shape && shape->alphaBaked)
+					bytes += uint64_t(shape->positions.size()) * sizeof(float3) + uint64_t(shape->indices.size()) * sizeof(uint32_t) + shape->ShadingBytes();
+			return bytes;
+		}
+	}
+
 	bool ResourceGrid::Publish(TilePublication publication)
 	{
 		std::scoped_lock lock(mutex);
@@ -422,6 +427,7 @@ namespace DX12
 		                          current->resident[std::distance(current->requested.begin(), active)] :
 		                          current->predictiveResident[std::distance(current->predictive.begin(), predictive)];
 		tile->preparationAttempts = static_cast<uint8_t>(std::min<unsigned>(existing ? unsigned(existing->preparationAttempts) + 1 : 1u, kPreparationAttemptLimit));
+		tile->evictedBefore = existing && existing->evictedBefore;
 		tile->preparationValidated = publication.validated;
 		tile->enumerationComplete = publication.enumerationComplete;
 		tile->eligibleShapes = publication.eligibleShapes;
@@ -435,6 +441,7 @@ namespace DX12
 		tile->missingShapes = publication.missingShapes;
 		tile->shapes = std::move(publication.shapes);
 		tile->alphaInputs = std::move(publication.alphaInputs);
+		tile->foliageReadbacks = std::move(publication.foliageReadbacks);
 		tile->alphaStats.discovered = tile->alphaInputs ? tile->alphaInputs->size() : 0;
 		tile->bytes = publication.geometryBytes;
 		tile->lights = std::move(publication.lights);
@@ -446,6 +453,22 @@ namespace DX12
 		const auto outcome = ClassifyTilePreparation(publication.validated &&
 														 (!publication.wholeCell || consolidate),
 			publication.enumerationComplete || consolidate, complete, hasContent);
+		if (KeepsPreviousContents(outcome, publication.memoryDeferred, active != current->requested.end())) {
+			const Tile none;
+			const auto& kept = existing ? *existing : none;
+			tile->shapes = kept.shapes;
+			tile->bytes = kept.bytes;
+			tile->lights = kept.lights;
+			tile->eligibleShapes = kept.eligibleShapes;
+			tile->alphaInputs = kept.alphaInputs;
+			tile->foliageReadbacks = kept.foliageReadbacks;
+			tile->alphaCursor = kept.alphaCursor;
+			tile->alphaStats = kept.alphaStats;
+			tile->hasUnattachedCells |= kept.hasUnattachedCells;
+		} else if (existing && tile->alphaInputs) {
+			tile->eligibleShapes += static_cast<uint32_t>(CarryBakedShapes(tile->shapes, existing->shapes, *tile->alphaInputs));
+			tile->bytes += BakedBytes(tile->shapes);
+		}
 		tile->memoryDeferred = publication.memoryDeferred;
 		if (publication.memoryDeferred) {
 			tile->state = Tile::State::RetryWaiting;
@@ -459,17 +482,12 @@ namespace DX12
 			tile->state = Tile::State::Empty;
 		else if (outcome == TilePreparationOutcome::EmptyPartial)
 			tile->state = Tile::State::EmptyPartial;
-		else {
-			tile->shapes.clear();
-			tile->lights.clear();
-			tile->bytes = 0;
-			if (tile->preparationAttempts < kPreparationAttemptLimit) {
-				tile->state = Tile::State::RetryWaiting;
-				tile->retryAfterQpc = Util::QpcDeadlineAfterMs(
-					Util::GetQpcTicks(), Util::GetQpcFrequency(), tile->preparationAttempts == 1 ? kFirstRetryDelayMs : kSecondRetryDelayMs);
-			} else {
-				tile->state = Tile::State::Incomplete;
-			}
+		else if (tile->preparationAttempts < kPreparationAttemptLimit) {
+			tile->state = Tile::State::RetryWaiting;
+			tile->retryAfterQpc = Util::QpcDeadlineAfterMs(
+				Util::GetQpcTicks(), Util::GetQpcFrequency(), tile->preparationAttempts == 1 ? kFirstRetryDelayMs : kSecondRetryDelayMs);
+		} else {
+			tile->state = Tile::State::Incomplete;
 		}
 		if (current->wholeCell && !consolidate)
 			return false;
@@ -500,7 +518,7 @@ namespace DX12
 			next->resident.front() = std::move(tile);
 			next->geometryRevision = NextGeometryRevision();
 		} else if (active != current->requested.end()) {
-			if (!tile->shapes.empty() || (existing && !existing->shapes.empty()))
+			if (existing ? tile->shapes != existing->shapes : !tile->shapes.empty())
 				next->geometryRevision = NextGeometryRevision();
 			next->resident[std::distance(current->requested.begin(), active)] = std::move(tile);
 		} else {
@@ -526,9 +544,9 @@ namespace DX12
 			if (!memory)
 				return false;
 			auto tile = std::make_shared<Tile>(*old);
-			tile->shapes.insert(tile->shapes.end(), job.shapes.begin(), job.shapes.end());
-			tile->bytes += job.stats.bytes;
-			tile->eligibleShapes += static_cast<uint32_t>(job.shapes.size());
+			const size_t replaced = ReplaceBakedShapes(tile->shapes, job.shapes, std::span{ *job.inputs }.subspan(job.cursor, job.processed));
+			tile->eligibleShapes += static_cast<uint32_t>(job.shapes.size()) - static_cast<uint32_t>(replaced);
+			tile->bytes = tile->bytes - BakedBytes(old->shapes) + BakedBytes(tile->shapes);
 			tile->alphaCursor += job.processed;
 			auto& a = tile->alphaStats;
 			a.completed += job.stats.completed;
@@ -551,7 +569,7 @@ namespace DX12
 			}
 			auto next = std::make_shared<Grid>(*current);
 			next->resident[i] = std::move(tile);
-			if (!job.shapes.empty())
+			if (replaced || !job.shapes.empty())
 				next->geometryRevision = NextGeometryRevision();
 			PublishSnapshot(std::move(next));
 			return true;
@@ -565,7 +583,7 @@ namespace DX12
 			shape->indices.size() % 3)
 			return RuntimeShapePublication::Refused;
 		const uint64_t shapeBytes = uint64_t(shape->positions.size()) * sizeof(float3) +
-		                            uint64_t(shape->indices.size()) * sizeof(uint32_t);
+		                            uint64_t(shape->indices.size()) * sizeof(uint32_t) + shape->ShadingBytes();
 		if (!shapeBytes || !IsInvertibleTransform3x4(shape->transform))
 			return RuntimeShapePublication::Refused;
 		std::scoped_lock lock(mutex);
@@ -770,7 +788,7 @@ namespace DX12
 						return false;
 					refresh |= shape->alphaBaked || bool(shape->source.switchPath);
 					kept->bytes -= std::min(kept->bytes, uint64_t(shape->positions.size()) * sizeof(float3) +
-															 uint64_t(shape->indices.size()) * sizeof(uint32_t));
+															 uint64_t(shape->indices.size()) * sizeof(uint32_t) + shape->ShadingBytes());
 					kept->eligibleShapes -= std::min(kept->eligibleShapes, 1u);
 					return true;
 				});
@@ -778,9 +796,12 @@ namespace DX12
 					kept->alphaInputs.reset();
 					kept->alphaCursor = 0;
 					kept->alphaStats = {};
-					kept->state = Tile::State::Requested;
+					// Wait, because the object is probably still moving.
+					kept->state = Tile::State::RetryWaiting;
 					kept->preparationAttempts = 0;
-					kept->retryAfterQpc = 0;
+					kept->retryAfterQpc = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(),
+						kept->evictedBefore ? kSecondRetryDelayMs : kFirstRetryDelayMs);
+					kept->evictedBefore = true;
 					kept->failureReason.clear();
 				} else if (kept->shapes.empty() && kept->lights.empty() && !kept->alphaInputs) {
 					if (kept->state == Tile::State::Ready)
@@ -1238,7 +1259,6 @@ void DX12Resources::OnLoadingMenuEvent(bool opening)
 
 void DX12Resources::CancelPreparationWork()
 {
-	interiorBatch.reset();
 	sceneCapture.reset();
 	sceneCaptureMeshes.reset();
 	sceneCaptureMeshScope = 0;
@@ -1429,7 +1449,7 @@ void DX12Resources::DrawDevResourceStatus()
 				scene->bottoms.size(), inputs.geometry.size());
 			ImGui::Text(T("menu.dx12.resources.as_bytes", "AS allocation bytes: BLAS %llu | TLAS %llu"),
 				static_cast<unsigned long long>(scene->blasBytes), static_cast<unsigned long long>(scene->tlasBytes));
-			ImGui::TextUnformatted(scene->geometryRevision == snapshot->geometryRevision ?
+			ImGui::TextUnformatted(scene->ShadowRevision() == snapshot->geometryRevision ?
 									   T("menu.dx12.resources.tlas_current", "TLAS: current") :
 									   T("menu.dx12.resources.tlas_previous", "TLAS: previous revision retained"));
 		} else {
@@ -1517,7 +1537,6 @@ void DX12Resources::DrawResourceStatus()
 			show(T("menu.dx12.resources.stats.corners", "Corners"), timing->corners);
 			show(T("menu.dx12.resources.stats.capture", "Engine capture"), timing->capture);
 			show(T("menu.dx12.resources.stats.publication", "Publication"), timing->publication);
-			ImGui::Text(T("menu.dx12.resources.stats.interior_reuse", "Reused interior requests: %llu"), static_cast<unsigned long long>(timing->reusedInterior));
 		}
 	};
 
@@ -1582,11 +1601,12 @@ void DX12Resources::ReportConsolidation(bool loading, std::string status)
 
 void DX12Resources::DeferConsolidation(ConsolidationRetry& retry, bool loading, bool cpuBlocked, bool gpuBlocked, std::string reason)
 {
-	retry.cpuBlocked = cpuBlocked;
-	retry.gpuBlocked = gpuBlocked;
-	retry.cpuHeadroom = DX12::AvailablePreparationMemory();
-	retry.gpuHeadroom = QueryGeometryVideoBudget().effectiveBytes;
-	retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
+	retry.cpu = { cpuBlocked };
+	retry.gpu = { gpuBlocked };
+	const auto now = Util::GetQpcTicks();
+	retry.deadline = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
+	if (cpuBlocked || gpuBlocked)
+		retry.refreshDeadline = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::ConsolidationRetryDelayMs(++retry.memoryFailures));
 	ReportConsolidation(loading, std::move(reason));
 }
 
@@ -1617,10 +1637,6 @@ void DX12Resources::PumpCompletedPreparations(DX12::ResourceGrid& target, const 
 		const auto current = target.Snapshot();
 		const bool active = std::ranges::contains(current->requested, key);
 		const bool predictive = std::ranges::contains(current->predictive, key);
-		if (result->interiorBatch && result->interiorBatch->center == current->requested.front() &&
-			result->interiorBatch->size == current->size && result->interiorBatch->loading == loading &&
-			Util::QpcDeadlinePending(Util::GetQpcTicks(), result->interiorBatch->expiresQpc))
-			interiorBatch = std::move(result->interiorBatch);
 		if (result->consolidationAttempt && !result->publication.wholeCell) {
 			DeferConsolidation(retry, loading, result->publication.memoryDeferred, false,
 				result->failure.empty() ? T("feature.dx12.prep.failure.interior_unavailable", "Whole-interior preparation unavailable; subdivided residency") : result->failure);
@@ -1659,10 +1675,7 @@ void DX12Resources::PumpCompletedPreparations(DX12::ResourceGrid& target, const 
 				stats.worstMs = std::max(stats.worstMs, ms);
 			};
 			record(timing, result->preparationMs);
-			if (result->reusedInterior)
-				++next->reusedInterior;
-			else
-				record(next->capture, result->captureMs);
+			record(next->capture, result->captureMs);
 			record(next->publication, publicationMs);
 			generationStats.store(std::move(next), std::memory_order_release);
 		}
@@ -1679,11 +1692,11 @@ DX12Resources::CaptureSelection DX12Resources::SelectCaptureRequest(DX12::Resour
 	                    inFlight.empty() && cell && cell->IsAttached();
 	if (requestWhole && attemptScope == scope) {
 		requestWhole = !retry.deadline || !Util::QpcDeadlinePending(Util::GetQpcTicks(), retry.deadline);
-		if (requestWhole && (retry.cpuBlocked || retry.gpuBlocked)) {
-			const auto cpu = DX12::AvailablePreparationMemory();
-			const auto gpu = QueryGeometryVideoBudget().effectiveBytes;
-			requestWhole = (!retry.cpuBlocked || DX12::ConsolidationHeadroomImproved(cpu, retry.cpuHeadroom)) &&
-			               (!retry.gpuBlocked || DX12::ConsolidationHeadroomImproved(gpu, retry.gpuHeadroom));
+		if (requestWhole && (retry.cpu.blocked || retry.gpu.blocked)) {
+			const bool cpu = retry.cpu.Allows(DX12::AvailablePreparationMemory());
+			const bool gpu = retry.gpu.Allows(QueryGeometryVideoBudget().effectiveBytes);
+			// A consolidated cell has no subdivided tiles to fall back on, so its refresh also retries after a growing delay.
+			requestWhole = (cpu && gpu) || (before->wholeCell && !Util::QpcDeadlinePending(Util::GetQpcTicks(), retry.refreshDeadline));
 			if (!requestWhole)
 				retry.deadline = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs);
 		}
@@ -1699,11 +1712,8 @@ DX12Resources::CaptureSelection DX12Resources::SelectCaptureRequest(DX12::Resour
 	if (sceneCapture && !std::ranges::contains(before->requested, sceneCapture->request.key) && !allowPredictive)
 		return selection;
 	selection.key = sceneCapture ? std::optional{ sceneCapture->request.key } : target.NextRequest(requestWhole, allowPredictive);
-	if (!selection.key) {
-		if (inFlight.empty())
-			interiorBatch.reset();
+	if (!selection.key)
 		return selection;
-	}
 	selection.requested = target.Snapshot();
 	selection.predictive = !std::ranges::contains(selection.requested->requested, *selection.key);
 	selection.corner = selection.predictive &&
@@ -1742,93 +1752,84 @@ void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target,
 		try {
 			std::optional<DX12::ScenePrepRequest> task;
 			std::shared_ptr<const CaptureWatch> completedWatch;
-			if (interiorBatch && !consolidate) {
-				task.emplace();
-				task->key = *key;
-				task->size = requested->size;
-				task->predictive = predictive;
-				task->corner = corner;
-				task->loading = loading;
-				task->interiorBatch = interiorBatch;
-			} else {
-				const auto started = Util::GetQpcTicks();
-				const bool startingCapture = (consolidate || world) && !sceneCapture;
-				if (sceneCaptureMeshScope != scope) {
-					sceneCaptureMeshes.reset();
-					sceneCaptureMeshScope = scope;
-				}
-				if (!sceneCaptureMeshes)
-					sceneCaptureMeshes = std::make_unique<DX12::SceneCaptureMeshCache>();
-				if (!sceneCapture)
-					sceneCaptureMeshes->Prune();
-				if (startingCapture) {
-					sceneCapture = std::make_unique<DX12::SceneCaptureProgress>();
+			const auto started = Util::GetQpcTicks();
+			const bool startingCapture = !sceneCapture;
+			if (sceneCaptureMeshScope != scope) {
+				sceneCaptureMeshes.reset();
+				sceneCaptureMeshScope = scope;
+			}
+			if (!sceneCaptureMeshes)
+				sceneCaptureMeshes = std::make_unique<DX12::SceneCaptureMeshCache>();
+			if (!sceneCapture)
+				sceneCaptureMeshes->Prune();
+			if (startingCapture) {
+				sceneCapture = std::make_unique<DX12::SceneCaptureProgress>();
+				auto watch = std::make_shared<CaptureWatch>();
+				watch->invalidated = std::make_shared<std::atomic<bool>>(false);
+				captureWatch.store(std::move(watch), std::memory_order_release);
+			}
+			task = DX12::CaptureScenePrepRequest(*key, requested->size, cell, world, predictive, corner, consolidate, loading,
+				sceneCapture.get(), std::max(1.0, effectiveSliceUs - Util::QpcElapsedUs(captureStarted, started, Util::GetQpcFrequency())), sceneCaptureMeshes.get());
+			if (sceneCapture && sceneCapture->initialized && (startingCapture || world)) {
+				const auto previous = captureWatch.load(std::memory_order_acquire);
+				size_t observedCount = sceneCapture->references.size() + sceneCapture->exteriorCells.size();
+				for (const auto& refs : sceneCapture->exteriorReferences)
+					observedCount += refs.size();
+				if (previous && observedCount != previous->observedCount) {
 					auto watch = std::make_shared<CaptureWatch>();
-					watch->invalidated = std::make_shared<std::atomic<bool>>(false);
+					watch->invalidated = previous->invalidated;
+					watch->observedCount = observedCount;
+					watch->sortedReferences.reserve(observedCount);
+					for (const auto& reference : sceneCapture->references)
+						watch->sortedReferences.push_back(reference.formID);
+					for (const auto& entry : sceneCapture->exteriorCells)
+						watch->sortedReferences.push_back(entry.formID);
+					for (const auto& refs : sceneCapture->exteriorReferences)
+						for (const auto& reference : refs)
+							watch->sortedReferences.push_back(reference.formID);
+					std::ranges::sort(watch->sortedReferences);
+					watch->sortedReferences.erase(std::unique(watch->sortedReferences.begin(), watch->sortedReferences.end()), watch->sortedReferences.end());
 					captureWatch.store(std::move(watch), std::memory_order_release);
 				}
-				task = DX12::CaptureScenePrepRequest(*key, requested->size, cell, world, predictive, corner, consolidate, loading,
-					sceneCapture.get(), std::max(1.0, effectiveSliceUs - Util::QpcElapsedUs(captureStarted, started, Util::GetQpcFrequency())), sceneCaptureMeshes.get());
-				if (sceneCapture && sceneCapture->initialized && (startingCapture || world)) {
-					const auto previous = captureWatch.load(std::memory_order_acquire);
-					size_t observedCount = sceneCapture->references.size() + sceneCapture->exteriorCells.size();
-					for (const auto& refs : sceneCapture->exteriorReferences)
-						observedCount += refs.size();
-					if (previous && observedCount != previous->observedCount) {
-						auto watch = std::make_shared<CaptureWatch>();
-						watch->invalidated = previous->invalidated;
-						watch->observedCount = observedCount;
-						watch->sortedReferences.reserve(observedCount);
-						for (const auto& reference : sceneCapture->references)
-							watch->sortedReferences.push_back(reference.formID);
-						for (const auto& entry : sceneCapture->exteriorCells)
-							watch->sortedReferences.push_back(entry.formID);
-						for (const auto& refs : sceneCapture->exteriorReferences)
-							for (const auto& reference : refs)
-								watch->sortedReferences.push_back(reference.formID);
-						std::ranges::sort(watch->sortedReferences);
-						watch->sortedReferences.erase(std::unique(watch->sortedReferences.begin(), watch->sortedReferences.end()), watch->sortedReferences.end());
-						captureWatch.store(std::move(watch), std::memory_order_release);
-					}
-				}
-				if (sceneCapture && CaptureInvalidated()) {
-					sceneCapture.reset();
-					captureWatch.store(nullptr, std::memory_order_release);
-					task.reset();
-					if (!consolidate) {
-						target.CancelPending(*key);
-						break;
-					}
-				}
-				const double captureUs = Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency());
-				TracyPlot("DX12.SceneCapture.EngineUs", captureUs);
-				TracyPlot("DX12.SceneCapture.LoadingOverrun", int64_t(loading && captureUs > effectiveSliceUs));
-				TracyPlot("DX12.SceneCapture.BudgetUs", effectiveSliceUs);
-				if (scheduler)
-					scheduler->RecordEngineCapture(captureUs);
-				if (!task && sceneCapture && sceneCapture->initialized) {
-					if (world) {
-						TracyPlot("DX12.SceneCapture.RemainingCells", int64_t(sceneCapture->exteriorCells.size() - sceneCapture->next));
-						if (sceneCapture->next < sceneCapture->exteriorReferences.size()) {
-							TracyPlot("DX12.SceneCapture.RemainingReferences",
-								int64_t(sceneCapture->exteriorReferences[sceneCapture->next].size() - sceneCapture->nextReference));
-						}
-					} else {
-						TracyPlot("DX12.SceneCapture.RemainingReferences", int64_t(sceneCapture->references.size() - sceneCapture->next));
-						ReportConsolidation(loading, T("feature.dx12.prep.status.capturing_interior", "Capturing whole interior"));
-					}
-					break;
-				}
-				const bool retryExterior = world && sceneCapture && !task;
+			}
+			if (sceneCapture && CaptureInvalidated()) {
 				sceneCapture.reset();
-				if (!consolidate && task)
-					completedWatch = captureWatch.load(std::memory_order_acquire);
-				else if (!consolidate)
-					captureWatch.store(nullptr, std::memory_order_release);
-				if (retryExterior) {
+				captureWatch.store(nullptr, std::memory_order_release);
+				task.reset();
+				if (!consolidate) {
 					target.CancelPending(*key);
 					break;
 				}
+			}
+			const double captureUs = Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency());
+			TracyPlot("DX12.SceneCapture.EngineUs", captureUs);
+			TracyPlot("DX12.SceneCapture.LoadingOverrun", int64_t(loading && captureUs > effectiveSliceUs));
+			TracyPlot("DX12.SceneCapture.BudgetUs", effectiveSliceUs);
+			if (scheduler)
+				scheduler->RecordEngineCapture(captureUs);
+			if (!task && sceneCapture && sceneCapture->initialized) {
+				if (world) {
+					TracyPlot("DX12.SceneCapture.RemainingCells", int64_t(sceneCapture->exteriorCells.size() - sceneCapture->next));
+					if (sceneCapture->next < sceneCapture->exteriorReferences.size()) {
+						TracyPlot("DX12.SceneCapture.RemainingReferences",
+							int64_t(sceneCapture->exteriorReferences[sceneCapture->next].size() - sceneCapture->nextReference));
+					}
+				} else {
+					TracyPlot("DX12.SceneCapture.RemainingReferences", int64_t(sceneCapture->references.size() - sceneCapture->next));
+					if (consolidate)
+						ReportConsolidation(loading, T("feature.dx12.prep.status.capturing_interior", "Capturing whole interior"));
+				}
+				break;
+			}
+			const bool retryCapture = !consolidate && sceneCapture && !task;
+			sceneCapture.reset();
+			if (!consolidate && task)
+				completedWatch = captureWatch.load(std::memory_order_acquire);
+			else if (!consolidate)
+				captureWatch.store(nullptr, std::memory_order_release);
+			if (retryCapture) {
+				target.CancelPending(*key);
+				break;
 			}
 			if (task) {
 				if (completedWatch) {
@@ -1949,7 +1950,6 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		inFlight.clear();
 		consolidationInFlight.reset();
 		target.CancelPending();
-		interiorBatch.reset();
 		sceneCapture.reset();
 		sceneCaptureMeshes.reset();
 		sceneCaptureMeshScope = 0;
@@ -1963,17 +1963,11 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 		worker.reset();
 		return;
 	}
-	if (interiorBatch && (world || interiorBatch->center != neighborhood->requested.front() ||
-							 interiorBatch->size != neighborhood->size || interiorBatch->loading != loading ||
-							 !Util::QpcDeadlinePending(Util::GetQpcTicks(), interiorBatch->expiresQpc)))
-		interiorBatch.reset();
-
 	if (!inFlight.empty() && inFlightSize != neighborhood->size) {
 		worker->Cancel();
 		target.CancelPending();
 		inFlight.clear();
 		consolidationInFlight.reset();
-		interiorBatch.reset();
 		sceneCapture.reset();
 		sceneCaptureMeshes.reset();
 		sceneCaptureMeshScope = 0;
@@ -2026,11 +2020,13 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 			(captured.consolidate && (!settings.ConsolidateInterior || captured.key != neighborhood->requested.front())) ||
 			(!active && (!predictive || needActive)) || captured.size != neighborhood->size ||
 			captured.loading != loading || invalidated || !DX12::AvailablePreparationMemory()) {
-			const bool retrySameScope = captured.consolidate && invalidated && captured.key.scope == scope;
+			const bool consolidating = captured.consolidate;
+			const bool retrySameScope = consolidating && invalidated && captured.key.scope == scope;
 			target.CancelPending(captured.key);
 			sceneCapture.reset();
 			captureWatch.store(nullptr, std::memory_order_release);
-			attemptScope = retrySameScope ? scope : 0;
+			if (consolidating)
+				attemptScope = retrySameScope ? scope : 0;
 			if (retrySameScope)
 				DeferConsolidation(retry, loading, false, false, T("feature.dx12.prep.status.interior_changed", "Interior reference changed; retrying preparation"));
 		}
@@ -2040,12 +2036,14 @@ void DX12Resources::PumpPreparation(DX12::ResourceGrid& target, const RE::TESObj
 
 void DX12Resources::Reset()
 {
-	if (!IsActive() || !IsLoading())
+	if (!IsActive())
 		return;
 	if (!globals::features::dx12NativeScene().AllowsNativeSceneWork()) {
 		SuspendPreparation();
 		return;
 	}
+	if (!IsLoading())
+		return;
 	const auto serial = loadingSerial.load(std::memory_order_acquire);
 	const auto destination = loadingDestination.load(std::memory_order_acquire);
 	if (loadingGrid && loadingGridSerial != serial) {
@@ -2169,7 +2167,7 @@ void DX12Resources::PreShadowMaps()
 			grid->Clear();
 			consolidationAttemptScope = scope;
 			liveConsolidationRetry = { scope, Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::kConsolidationRetryDelayMs),
-				DX12::AvailablePreparationMemory(), QueryGeometryVideoBudget().effectiveBytes, false, true };
+				{}, { true } };
 			consolidationStatus.store(std::make_shared<const std::string>(T("feature.dx12.prep.status.dxgi_deferred_subdivided", "DXGI budget deferred; subdivided residency")), std::memory_order_release);
 			deferredWholeRevision = UINT64_MAX;
 		}

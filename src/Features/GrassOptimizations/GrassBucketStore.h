@@ -68,7 +68,10 @@ public:
 	void EndFrame();
 
 	/** @brief Registers a model and queues captures of its existing instance groups. */
-	void RegisterModel(RE::BSMultiStreamInstanceTriShape* shape, const char* modelPath);
+	void RegisterModel(RE::BSMultiStreamInstanceTriShape* shape, const char* modelPath, GrassWindClass windClass = GrassWindClass::kNormal);
+
+	/** @brief Chooses a grass type's wind class from its GRAS record and model bounds. */
+	static GrassWindClass ClassifyWind(const RE::GrassParam* param, const RE::BSMultiStreamInstanceTriShape* shape);
 
 	/** @brief Copies an engine group's instance data for background packing. */
 	void CaptureEngineGroup(RE::BSMultiStreamInstanceTriShape* shape, uint32_t engineGroup);
@@ -94,6 +97,8 @@ public:
 
 	/** @brief Resolves LOD meshes and updates bounds padding before culling. */
 	void PrepareBucket(GrassBucket& bucket);
+	/** @brief Picks each tier's textures once per frame, so depth and color draws match. */
+	void ResolveTierTextures(GrassBucket& bucket, ID3D11DeviceContext* ctx);
 
 	/** @brief Adds uploaded slices to cached runs, rebuilding invalidated runs. */
 	void MergeSlicesIntoRuns(GrassBucket& bucket);
@@ -105,7 +110,7 @@ public:
 	void UploadCullGroups(GrassBucket& bucket, ID3D11DeviceContext* ctx);
 
 	/** @brief Allocates shared cull output and assigns each visible bucket a range. */
-	bool PrepareCullOutputs(std::span<GrassBucket*> visible);
+	bool PrepareCullOutputs(std::span<GrassBucket*> visible, uint32_t drawGroupMask);
 
 	/** @brief Shared indirect arguments for the current visible-bucket order. */
 	std::unique_ptr<Buffer> arguments;
@@ -138,25 +143,12 @@ private:
 	};
 	using PendingEvent = std::variant<PendingCapture, Removal>;
 
-	/** @brief Locks the engine's shared instance-group table. */
-	class EngineGroupLock
-	{
-	public:
-		EngineGroupLock();
-		~EngineGroupLock();
-		EngineGroupLock(const EngineGroupLock&) = delete;
-		EngineGroupLock& operator=(const EngineGroupLock&) = delete;
-
-	private:
-		inline static REL::Relocation<volatile long*> word{ REL::VariantID(524610, 411250, 0x317C990) };
-	};
-
 	/** @brief Packs native 32-byte records into the layout decoded by Common/GrassInstance.hlsli. */
 	static void PackInstances(GrassInstanceSlice& slice, const void* sourceData);
 
 	static std::optional<PendingCapture> CaptureMetadata(RE::BSMultiStreamInstanceTriShape* shape, uint32_t count, uint32_t stride);
 
-	// Requires pendingMutex and EngineGroupLock while reading native group data.
+	// Requires pendingMutex and InstanceGroupLock while reading native group data.
 	void CaptureEngineGroup(const std::shared_ptr<GrassShapeRegistration>& registration, uint32_t engineGroup);
 
 	// Requires pendingMutex while invalidating lifetimes and updating the queues.
@@ -200,7 +192,7 @@ private:
 	static std::unique_ptr<Buffer> CreateInstancePoolBuffer(uint32_t capacity);
 	static std::unique_ptr<Buffer> CreateGroupPoolBuffer(uint32_t capacity);
 
-	static bool CreateCullOutput(GrassCullBuffers& buffers, uint32_t capacity);
+	static bool CreateCullOutput(GrassCullBuffers& buffers, uint32_t capacity, uint32_t tierMask);
 
 	bool EnsureArgsCapacity(uint32_t count);
 
