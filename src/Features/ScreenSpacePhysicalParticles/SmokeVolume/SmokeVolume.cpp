@@ -41,10 +41,8 @@ namespace ScreenSpacePhysicalParticles
 		constexpr std::array<std::string_view, 3> kFireRootPrefixes{ "campfire01", "fireplacewood01burning", "fxfirewithembers" };
 		// Cooking pots and spits stand lower than this over a fire; higher surfaces count as its roof.
 		constexpr float kRoofClearance = 60.0F;
-		// The tallest plume seen in game reached 300 units.
 		constexpr float kRoofReach = 400.0F;
 		constexpr std::uint32_t kMaximumActorHits = 3;
-		// A ray that met an actor goes on this many units further.
 		constexpr float kActorThickness = 60.0F;
 		constexpr UINT kBoxVertices = 36;
 		constexpr UINT kConstantSlot = 4;
@@ -311,7 +309,6 @@ namespace ScreenSpacePhysicalParticles
 		roof->lastFrame = globals::state->frameCount;
 
 		Room room{ roof->map, roof->base.z };
-		// Fires take turns, so their rechecks fall on different frames.
 		const auto turn = static_cast<std::uint32_t>(std::distance(roofs.begin(), roof));
 		if ((roof->lastFrame + turn) % kRoofRefreshFrames == 0)
 			roof->map.RefreshNext([&room](float a_x, float a_y) { return room.Find(a_x, a_y); });
@@ -321,7 +318,6 @@ namespace ScreenSpacePhysicalParticles
 			const auto previous = std::ranges::find(roof->tracks, puff.seed, &Smoke::RoofTrack::seed);
 			const auto& track = tracks.emplace_back(Smoke::AdvanceRoof(previous == roof->tracks.end() ? nullptr : std::to_address(previous),
 				{ puff.seed, puff.age, puff.center, puff.radius }, roof->base, room));
-			// A wider puff holds the same smoke, so it is thinner.
 			const float growth = track.Growth();
 			puff.center = track.center;
 			puff.radius *= growth;

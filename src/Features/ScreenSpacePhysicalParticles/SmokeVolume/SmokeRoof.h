@@ -179,7 +179,6 @@ namespace ScreenSpacePhysicalParticles::Smoke
 			const float slide = std::max(wanted - std::max(reached, a_track.center.z), 0.0F);
 			a_track.center.z = reached;
 
-			// The free drift is tried first, then the slide alone, turned ever further from its heading.
 			constexpr float kTurn = std::numbers::pi_v<float> / 4.0F;
 			constexpr std::array<float, 8> kTurns{ 0.0F, kTurn, -kTurn, 2.0F * kTurn, -2.0F * kTurn, 3.0F * kTurn, -3.0F * kTurn, 4.0F * kTurn };
 			const auto slideAlong = [&](float a_heading) { return float3(slide * std::cos(a_heading), slide * std::sin(a_heading), 0.0F); };
@@ -234,7 +233,6 @@ namespace ScreenSpacePhysicalParticles::Smoke
 		for (float step = 0.0F; step < steps; step += 1.0F)
 			Detail::Step(track, move / steps, gap, maximumDrop / steps, a_room);
 
-		// Higher ceilings than this leave the puff whole, so easing starts from here.
 		const float openCeiling = track.center.z + kRoofReachRadii * a_puff.radius * track.Growth();
 		const float target = track.covered ? std::min(a_room.Ceiling(track.center.x, track.center.y), openCeiling) : openCeiling;
 		if (a_previous) {
