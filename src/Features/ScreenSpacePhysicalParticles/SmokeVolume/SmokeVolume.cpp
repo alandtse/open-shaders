@@ -39,6 +39,11 @@ namespace ScreenSpacePhysicalParticles
 		constexpr std::string_view kSmokeSystemPrefix = "smoke";
 		// Root nodes of the open fires whose smoke shares one recipe: about 30 soft grey puffs rising 1.2 m.
 		constexpr std::array<std::string_view, 3> kFireRootPrefixes{ "campfire01", "fireplacewood01burning", "fxfirewithembers" };
+		// Cooking pots and spits stand lower than this over a fire; higher surfaces count as its roof.
+		constexpr float kRoofClearance = 60.0F;
+		constexpr float kRoofReach = 400.0F;
+		constexpr std::uint32_t kMaximumActorHits = 3;
+		constexpr float kActorThickness = 60.0F;
 		constexpr UINT kBoxVertices = 36;
 		constexpr UINT kConstantSlot = 4;
 		constexpr UINT kClusterSlot = 35;
@@ -68,6 +73,57 @@ namespace ScreenSpacePhysicalParticles
 			texture->CreateUAV(uav);
 			return texture;
 		}
+
+		/** @brief Share of the way from one point to another at which a ray meets something solid that is not an actor; 1 when it is clear. */
+		float TraceSolid(const float3& a_from, const float3& a_to)
+		{
+			auto* tes = globals::game::tes;
+			if (!tes)
+				return 1.0F;
+			const float scale = RE::bhkWorld::GetWorldScale();
+			const float length = float3::Distance(a_from, a_to);
+			float start = 0.0F;
+			for (std::uint32_t attempt = 0; attempt < kMaximumActorHits && start < 1.0F; ++attempt) {
+				const float3 from = float3::Lerp(a_from, a_to, start);
+				RE::bhkPickData pick{};
+				pick.rayInput.from = RE::hkVector4(from.x * scale, from.y * scale, from.z * scale, 0.0F);
+				pick.rayInput.to = RE::hkVector4(a_to.x * scale, a_to.y * scale, a_to.z * scale, 0.0F);
+				pick.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
+				tes->Pick(pick);
+				if (!pick.rayOutput.HasHit())
+					return 1.0F;
+				const float hit = std::lerp(start, 1.0F, std::clamp(pick.rayOutput.hitFraction, 0.0F, 1.0F));
+				const auto* collidable = pick.rayOutput.rootCollidable;
+				const auto* reference = collidable ? RE::TESHavokUtilities::FindCollidableRef(*collidable) : nullptr;
+				if (!reference || !reference->Is(RE::FormType::ActorCharacter))
+					return hit;
+				start = hit + kActorThickness / length;
+			}
+			return 1.0F;
+		}
+
+		/** @brief The surroundings of one fire: looks ceilings and walls up in the game's collision, through the fire's map. */
+		struct Room
+		{
+			Smoke::RoofMap& map;
+			float baseZ{};
+
+			[[nodiscard]] float Find(float a_x, float a_y) const
+			{
+				const float3 from{ a_x, a_y, baseZ + kRoofClearance };
+				const float hit = TraceSolid(from, { a_x, a_y, baseZ + kRoofReach });
+				return hit < 1.0F ? std::lerp(from.z, baseZ + kRoofReach, hit) : Smoke::kNoRoof;
+			}
+			[[nodiscard]] float Ceiling(float a_x, float a_y)
+			{
+				return map.Ceiling(a_x, a_y, [this](float a_columnX, float a_columnY) { return Find(a_columnX, a_columnY); });
+			}
+			[[nodiscard]] bool HasWall(const float3& a_from, const float3& a_to)
+			{
+				return map.HasWall(
+					a_from, a_to, [this](float a_x, float a_y) { return Find(a_x, a_y); }, [](const float3& a_start, const float3& a_end) { return TraceSolid(a_start, a_end) < 1.0F; });
+			}
+		};
 	}
 
 	SmokeVolumes::SmokeVolumes() = default;
@@ -78,22 +134,23 @@ namespace ScreenSpacePhysicalParticles
 		return instance;
 	}
 
-	bool SmokeVolumes::IsFireSmoke(const RE::NiParticleSystem& a_system)
+	const RE::NiNode* SmokeVolumes::FindFire(const RE::NiParticleSystem& a_system)
 	{
 		const char* name = a_system.name.c_str();
 		if (!name || !Util::IStartsWith(name, kSmokeSystemPrefix))
-			return false;
+			return nullptr;
 		for (const RE::NiNode* node = a_system.parent; node; node = node->parent) {
 			const char* nodeName = node->name.c_str();
 			if (nodeName && std::ranges::any_of(kFireRootPrefixes, [nodeName](std::string_view prefix) { return Util::IStartsWith(nodeName, prefix); }))
-				return true;
+				return node;
 		}
-		return false;
+		return nullptr;
 	}
 
 	bool SmokeVolumes::Observe(RE::NiParticleSystem& a_system)
 	{
-		if (!Enabled() || !IsFireSmoke(a_system))
+		const RE::NiNode* root = Enabled() ? FindFire(a_system) : nullptr;
+		if (!root)
 			return false;
 		const auto* data = FindReadableParticles(a_system);
 		if (!data)
@@ -116,26 +173,32 @@ namespace ScreenSpacePhysicalParticles
 				return false;
 			fire = fires.insert(fires.end(), Fire{ &a_system });
 		}
+		fire->base = Util::ToFloat3(root->world.translate);
 		fire->puffs.assign(puffs.begin(), puffs.end());
-		if (!puffs.empty()) {
-			fire->minimum = fire->maximum = puffs.front().center;
-			for (const auto& puff : puffs) {
-				const float3 extent{ puff.radius, puff.radius, puff.radius };
-				fire->minimum = float3::Min(fire->minimum, puff.center - extent);
-				fire->maximum = float3::Max(fire->maximum, puff.center + extent);
-			}
-			const float3 size = fire->maximum - fire->minimum;
-			const auto fit = [](float a_current, float a_extent, std::uint32_t a_gridVoxels) {
-				return Smoke::FitVoxelSize(a_current, a_extent, a_gridVoxels, kMarginVoxels, kFinestVoxel, kCoarsestVoxel);
-			};
-			fire->voxelSize = {
-				fit(fire->voxelSize.x, size.x, kGridSize[0]),
-				fit(fire->voxelSize.y, size.y, kGridSize[1]),
-				fit(fire->voxelSize.z, size.z, kGridSize[2])
-			};
-		}
+		FitGrid(*fire);
 		fire->missedFrames = 0;
 		return true;
+	}
+
+	void SmokeVolumes::FitGrid(Fire& a_fire)
+	{
+		if (a_fire.puffs.empty())
+			return;
+		a_fire.minimum = a_fire.maximum = a_fire.puffs.front().center;
+		for (const auto& puff : a_fire.puffs) {
+			const float3 extent{ puff.radius, puff.radius, puff.radius };
+			a_fire.minimum = float3::Min(a_fire.minimum, puff.center - extent);
+			a_fire.maximum = float3::Max(a_fire.maximum, puff.center + extent);
+		}
+		const float3 size = a_fire.maximum - a_fire.minimum;
+		const auto fit = [](float a_current, float a_extent, std::uint32_t a_gridVoxels) {
+			return Smoke::FitVoxelSize(a_current, a_extent, a_gridVoxels, kMarginVoxels, kFinestVoxel, kCoarsestVoxel);
+		};
+		a_fire.voxelSize = {
+			fit(a_fire.voxelSize.x, size.x, kGridSize[0]),
+			fit(a_fire.voxelSize.y, size.y, kGridSize[1]),
+			fit(a_fire.voxelSize.z, size.z, kGridSize[2])
+		};
 	}
 
 	bool SmokeVolumes::HasWork()
@@ -209,9 +272,14 @@ namespace ScreenSpacePhysicalParticles
 		const auto eye = view.Center();
 		const auto distanceTo = [&eye](const Fire& fire) { return float3::Distance(0.5F * (fire.minimum + fire.maximum), eye); };
 		const auto isVisible = [&](const Fire& fire) {
-			const float3 center = 0.5F * (fire.minimum + fire.maximum);
+			// Smoke that slid along a roof reaches further than the game's particles.
+			const auto roof = std::ranges::find(roofs, fire.system, &Roof::system);
+			const bool roofed = tuning.roofSpread && roof != roofs.end();
+			const float3 minimum = roofed ? float3::Min(fire.minimum, roof->minimum) : fire.minimum;
+			const float3 maximum = roofed ? float3::Max(fire.maximum, roof->maximum) : fire.maximum;
+			const float3 center = 0.5F * (minimum + maximum);
 			return !haveView || std::ranges::any_of(view.frustums | std::views::take(Util::EyeCount()), [&](const RE::NiFrustumPlanes& frustum) {
-				return Util::IsSphereInFrustum(frustum, { center.x, center.y, center.z }, float3::Distance(center, fire.maximum));
+				return Util::IsSphereInFrustum(frustum, { center.x, center.y, center.z }, float3::Distance(center, maximum));
 			});
 		};
 		{
@@ -229,6 +297,40 @@ namespace ScreenSpacePhysicalParticles
 		}
 		std::ranges::sort(a_drawn, std::ranges::greater{}, distanceTo);
 		return haveView ? Smoke::PickFires(candidates, kMaximumVolumes, kMaximumDistance) : a_hidden;
+	}
+
+	void SmokeVolumes::ApplyRoof(Fire& a_fire)
+	{
+		auto roof = std::ranges::find(roofs, a_fire.system, &Roof::system);
+		if (roof == roofs.end())
+			roof = roofs.insert(roofs.end(), Roof{ a_fire.system, a_fire.base, a_fire.voxelSize });
+		else if (float3::Distance(roof->base, a_fire.base) > Smoke::RoofMap::kColumnWidth)
+			*roof = Roof{ a_fire.system, a_fire.base, a_fire.voxelSize };
+		roof->lastFrame = globals::state->frameCount;
+
+		Room room{ roof->map, roof->base.z };
+		const auto turn = static_cast<std::uint32_t>(std::distance(roofs.begin(), roof));
+		if ((roof->lastFrame + turn) % kRoofRefreshFrames == 0)
+			roof->map.RefreshNext([&room](float a_x, float a_y) { return room.Find(a_x, a_y); });
+		std::vector<Smoke::RoofTrack> tracks;
+		tracks.reserve(a_fire.puffs.size());
+		for (auto& puff : a_fire.puffs) {
+			const auto previous = std::ranges::find(roof->tracks, puff.seed, &Smoke::RoofTrack::seed);
+			const auto& track = tracks.emplace_back(Smoke::AdvanceRoof(previous == roof->tracks.end() ? nullptr : std::to_address(previous),
+				{ puff.seed, puff.age, puff.center, puff.radius }, roof->base, room));
+			const float growth = track.Growth();
+			puff.center = track.center;
+			puff.radius *= growth;
+			puff.opacity *= track.visibility / (growth * growth);
+			puff.ceiling = track.ceiling;
+			spreadPuffs += track.slid > 0.0F ? 1U : 0U;
+		}
+		roof->tracks = std::move(tracks);
+		a_fire.voxelSize = roof->voxelSize;
+		FitGrid(a_fire);
+		roof->voxelSize = a_fire.voxelSize;
+		roof->minimum = a_fire.minimum;
+		roof->maximum = a_fire.maximum;
 	}
 
 	bool SmokeVolumes::Upload(Volume& a_volume, Fire& a_fire, bool a_lightFootprint, bool a_sceneGammaTarget)
@@ -269,8 +371,10 @@ namespace ScreenSpacePhysicalParticles
 		constants.fogFar = fog.farColor;
 		if (constants.boxMin.x >= constants.boxMax.x || constants.boxMin.y >= constants.boxMax.y || constants.boxMin.z >= constants.boxMax.z)
 			return false;
-		for (auto& puff : a_fire.puffs)
+		for (auto& puff : a_fire.puffs) {
 			puff.center -= origin;
+			puff.ceiling -= origin.z;
+		}
 		a_volume.constants->Update(constants);
 		a_volume.puffs->UpdatePartial(a_fire.puffs.data(), a_fire.puffs.size() * sizeof(Puff));
 		a_volume.layerGroups = Smoke::LayerGroups(constants.boxMax.z, voxel.z, kMarginVoxels, kGridSize[2], kThreadGroupSize);
@@ -345,7 +449,7 @@ namespace ScreenSpacePhysicalParticles
 
 	void SmokeVolumes::Draw(ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo, bool a_sceneGammaTarget)
 	{
-		drawnVolumes = 0;
+		drawnVolumes = spreadPuffs = 0;
 		if (!Enabled() || !a_camera || !globals::deferred || !globals::game::renderer || !globals::state)
 			return;
 		// The world pass has already hidden these sprites, so exactly these fires are drawn; the next pick starts a frame later.
@@ -358,6 +462,9 @@ namespace ScreenSpacePhysicalParticles
 		hiddenSystems.Pick(next, globals::state->frameCount);
 		if (drawn.empty())
 			return;
+		if (tuning.roofSpread)
+			std::ranges::for_each(drawn, [this](Fire& fire) { ApplyRoof(fire); });
+		std::erase_if(roofs, [](const Roof& roof) { return globals::state->frameCount - roof.lastFrame > kRoofMemoryFrames; });
 		BindSceneShadowResources(globals::d3d::context);
 		const bool footprint = globals::features::lightLimitFix.BindShadowResourcesCS();
 		std::uint32_t count = 0;
@@ -400,14 +507,19 @@ namespace ScreenSpacePhysicalParticles
 				tracked.push_back(std::move(entry));
 			}
 		}
-		return { { "enabled", Enabled() }, { "drawnVolumes", drawnVolumes }, { "replacedFires", hiddenSystems.Count() }, { "compiling", shaders.Pending() }, { "shadersReady", ShadersReady() }, { "fires", std::move(tracked) },
-			{ "tuning", { { "extinctionScale", tuning.extinctionScale }, { "noiseFrequency", tuning.noiseFrequency }, { "erosion", tuning.erosion }, { "churn", tuning.churn }, { "albedo", tuning.albedo }, { "sunScatter", tuning.sunScatter }, { "pointLightScatter", tuning.pointLightScatter }, { "jitter", tuning.jitter }, { "nearFadeDistance", tuning.nearFadeDistance }, { "stepLimit", tuning.stepLimit } } } };
+		json found = json::array();
+		for (const auto& roof : roofs)
+			found.push_back({ { "base", { roof.base.x, roof.base.y, roof.base.z } }, { "columns", roof.map.Columns() }, { "lowest", roof.map.Lowest() }, { "minimum", { roof.minimum.x, roof.minimum.y, roof.minimum.z } }, { "maximum", { roof.maximum.x, roof.maximum.y, roof.maximum.z } } });
+		return { { "enabled", Enabled() }, { "drawnVolumes", drawnVolumes }, { "spreadPuffs", spreadPuffs }, { "roofs", std::move(found) }, { "replacedFires", hiddenSystems.Count() }, { "compiling", shaders.Pending() }, { "shadersReady", ShadersReady() }, { "fires", std::move(tracked) },
+			{ "tuning", { { "extinctionScale", tuning.extinctionScale }, { "noiseFrequency", tuning.noiseFrequency }, { "erosion", tuning.erosion }, { "churn", tuning.churn }, { "albedo", tuning.albedo }, { "sunScatter", tuning.sunScatter }, { "pointLightScatter", tuning.pointLightScatter }, { "jitter", tuning.jitter }, { "nearFadeDistance", tuning.nearFadeDistance }, { "stepLimit", tuning.stepLimit }, { "roofSpread", tuning.roofSpread } } } };
 	}
 
 	void SmokeVolumes::Tune(const json& a_values)
 	{
 		if (const auto found = a_values.find("enabled"); found != a_values.end() && found->is_boolean())
 			SetEnabled(found->get<bool>());
+		if (const auto found = a_values.find("roofSpread"); found != a_values.end() && found->is_boolean())
+			tuning.roofSpread = found->get<bool>();
 		ClampInto(a_values, "extinctionScale", tuning.extinctionScale, 0.0F, 20.0F);
 		ClampInto(a_values, "noiseFrequency", tuning.noiseFrequency, 0.0F, 1.0F);
 		ClampInto(a_values, "erosion", tuning.erosion, 0.0F, 1.0F);

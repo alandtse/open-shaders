@@ -128,10 +128,10 @@ void ScreenSpacePhysicalParticlesFeature::RegisterUxActions()
 			ParticleRuntime::GetSingleton().SetReorderInterval(static_cast<std::uint32_t>(interval));
 		});
 	FEATURE_COMMAND("tuneSmokeVolumes",
-		"Volumetric campfire smoke controls. Args: enabled (bool); session-only look values extinctionScale (0-20), noiseFrequency (0-1 per unit), erosion (0-1), churn (0-5), albedo (0-1), sunScatter (0-5), pointLightScatter (0-5), jitter (0-1 of a step), nearFadeDistance (0-500 units from the eye) and stepLimit (1-128 samples per ray).",
+		"Volumetric campfire smoke controls. Args: enabled (bool); session-only look values extinctionScale (0-20), noiseFrequency (0-1 per unit), erosion (0-1), churn (0-5), albedo (0-1), sunScatter (0-5), pointLightScatter (0-5), jitter (0-1 of a step), nearFadeDistance (0-500 units from the eye), stepLimit (1-128 samples per ray) and roofSpread (bool, smoke spreads out below roofs instead of passing through).",
 		[](Feature*, const json& args) { ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().Tune(args); });
 	FEATURE_QUERY("smokeVolumes",
-		"Volumetric campfire smoke state: tracked fires with their live puff counts, world bounds and voxel sizes, volumes drawn last frame, shader failure and tuning.",
+		"Volumetric campfire smoke state: tracked fires with their live puff counts, world bounds and voxel sizes, volumes and puffs spread along a roof drawn last frame, known roofs, shader failure and tuning.",
 		[](const Feature*, const json&) -> json { return ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().Inspect(); });
 	FEATURE_COMMAND("tuneFlameCards",
 		"Controls of flames drawn as standing cards. Args: enabled (bool); session-only nearFadeDistance (0-500 units from the eye).",

@@ -57,7 +57,7 @@ float3 VoxelCenter(uint3 voxel) { return (voxel + 0.5f) * VoxelSize; }
 			const float3 noisePosition = offset * NoiseFrequency + puff.Seed * SMOKE_SEED_OFFSETS - float3(0.0f, 0.0f, puff.Age * Churn);
 			const float detail = lerp(ValueNoise::Evaluate3(noisePosition).x, ValueNoise::Evaluate3(noisePosition * SMOKE_FINE_NOISE_SCALE).y, SMOKE_FINE_NOISE_WEIGHT);
 			const float falloff = (1.0f - distanceSquared) * (1.0f - distanceSquared);
-			extinction += SmokeVolume::PuffExtinction(puff.Opacity, puff.Radius) * falloff *
+			extinction += SmokeVolume::PuffExtinction(puff.Opacity, puff.Radius) * SmokeVolume::RoofFade(puff.Ceiling - position.z, puff.Radius) * falloff *
 			              smoothstep(0.0f, SMOKE_EDGE_SOFTNESS, falloff + (1.0f - Erosion) - detail);
 		}
 		const float3 border = min(float3(voxel) + 0.5f, float3(GridSize - voxel) - 0.5f);

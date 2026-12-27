@@ -365,3 +365,13 @@ SSPPBurstRequest MakeSpawnRequest(uint shape)
 	const float added = FlameCards::CardOpacity(0.6f, 0.3f, true) + FlameCards::CardOpacity(0.6f, 0.7f, true);
 	ASSERT(IsTrue, abs(added - 0.6f) < 1e-4f);
 }
+
+/// @tags sspp, smoke
+/// Smoke ends at the ceiling and is whole half a radius below it.
+[numthreads(1, 1, 1)] void TestSmokeRoofFade() {
+	ASSERT(AreEqual, SmokeVolume::RoofFade(-5.0f, 20.0f), 0.0f);
+	ASSERT(AreEqual, SmokeVolume::RoofFade(0.0f, 20.0f), 0.0f);
+	ASSERT(IsTrue, abs(SmokeVolume::RoofFade(5.0f, 20.0f) - 0.5f) < 0.001f);
+	ASSERT(AreEqual, SmokeVolume::RoofFade(10.0f, 20.0f), 1.0f);
+	ASSERT(AreEqual, SmokeVolume::RoofFade(3.0e38f, 20.0f), 1.0f);
+}

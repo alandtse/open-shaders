@@ -34,7 +34,7 @@ struct SmokePuff
 	float Opacity;
 	float Seed;
 	float Age;
-	float Padding;
+	float Ceiling;
 };
 
 #endif
