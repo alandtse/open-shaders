@@ -32,8 +32,6 @@ public:
 	struct Settings
 	{
 		bool EnableGrassCollision = 1;
-		bool TrackRagdolls = 1;
-		bool EnableBlur = 1;
 		float CollisionRadiusScale = 1.0f;
 		float GrassInteractionRadius = 25.0f;
 		float CollisionImpactStrength = 3.0f;
@@ -185,7 +183,7 @@ public:
 		{
 			stl::write_vfunc<0x6, BSGrassShader_SetupGeometry>(RE::VTABLE_BSGrassShader[0]);
 			stl::write_thunk_call<MainUpdate_QueueCollisions>(Util::MainUpdateCallSite());
-			logger::info("[GRASS COLLISION] Installed hooks");
+			logger::debug("[GRASS COLLISION] Installed hooks");
 		}
 	};
 };

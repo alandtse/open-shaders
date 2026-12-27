@@ -483,6 +483,9 @@ public:
 	 */
 	void AddToRecent(const std::string& widgetId, const std::string& category);
 
+	/** @brief Cuts every category's recent-usage list to the Max recent widgets setting. */
+	void TrimRecent();
+
 	/**
 	 * @brief Toggle the favorite status of a widget.
 	 * @param widgetId The widget's editor ID.

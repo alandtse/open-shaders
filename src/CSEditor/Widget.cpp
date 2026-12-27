@@ -206,7 +206,16 @@ void Widget::Delete()
 
 bool Widget::HasSavedFile() const
 {
-	return std::filesystem::exists(GetSaveFilePath());
+	return CheckSavedFile().value_or(false);
+}
+
+std::optional<bool> Widget::CheckSavedFile() const
+{
+	std::error_code ec;
+	const bool exists = std::filesystem::exists(GetSaveFilePath(), ec);
+	if (ec)
+		return std::nullopt;
+	return exists;
 }
 
 std::optional<Widget::PackBadge> Widget::GetPackBadge() const
@@ -456,7 +465,7 @@ bool Widget::DrawTitleBarActions(bool showApply, bool showSaveLoadRevert, bool s
 
 	const auto& style = ImGui::GetStyle();
 	const auto& statusPalette = menu->GetTheme().StatusPalette;
-	const bool useIcons = !editorWindow->settings.useTextButtons;
+	const bool useIcons = !editorWindow->settings.useTextButtons && menu->GetTheme().ShowActionIcons;
 	const float scale = Util::GetUIScale();
 	using Kind = TitleBarAction::Kind;
 

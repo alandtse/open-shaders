@@ -71,7 +71,7 @@ jobs:
                   }
                   python -m pip install pre-commit
                   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-                  $files = @(git ls-files -- '*.hlsl6' 'features/DX12/Shaders/*.hlsli' 'features/Native Composite/Shaders/*.hlsli')
+                  $files = @(git ls-files -- '*.hlsl6' 'package/Shaders/Common/Native*.hlsli')
                   if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { throw 'Native shader sources not found' }
                   python -m pre_commit run clang-format --files @files
                   $formatStatus = $LASTEXITCODE

@@ -293,7 +293,7 @@ namespace
 			RE::NiPointer<RE::NiTexture> texture;
 			RE::BSShaderManager::GetTexture(candidate.c_str(), true, texture, false);
 			if (texture && texture->GetRTTI() == globals::rtti::NiSourceTextureRTTI.get()) {
-				logger::info("[Fur Shells] {} uses {}", a_path, candidate);
+				logger::debug("[Fur Shells] {} uses {}", a_path, candidate);
 				a_shellPath = candidate;
 				return RE::NiSourceTexturePtr(static_cast<RE::NiSourceTexture*>(texture.get()));
 			}
@@ -536,7 +536,7 @@ void FurShells::LoadOverride(const std::string& a_shellPath, ShellData& a_data)
 				a_data.values = json::parse(text, nullptr, true, true).get<ShellOverride>();
 				FurShellLimits::ClampShellValues(a_data.values, MaxShells);
 				a_data.overridden = true;
-				logger::info("[Fur Shells] {} uses override {}", a_shellPath, path);
+				logger::debug("[Fur Shells] {} uses override {}", a_shellPath, path);
 			} catch (const json::exception& e) {
 				logger::warn("[Fur Shells] Failed to parse {}: {}", path, e.what());
 			}
@@ -606,13 +606,7 @@ void FurShells::Reset()
 	lastTouchNearestGap = touchNearestGap;
 	touchNearestGap = FLT_MAX;
 	maxTouchPerPass = 0;
-	if (!IsTouchActive()) {
-		dentMemory.Clear();
-	} else {
-		if (lastPassCount > 0)
-			bodies.Update(TouchActorRange);
-		dentMemory.Advance();
-	}
+	touchUpdatePending = true;
 	maxShells = 0;
 	minDensity = 1.0f;
 	stereoDraws = 0;
@@ -625,6 +619,19 @@ void FurShells::Reset()
 	deferredOverlayPasses.clear();
 	frameBodies.clear();
 	deferralClosed = false;
+}
+
+void FurShells::UpdateTouch()
+{
+	if (!std::exchange(touchUpdatePending, false))
+		return;
+	if (!IsTouchActive()) {
+		dentMemory.Clear();
+		return;
+	}
+	if (lastPassCount > 0)
+		Util::BodyCapsules::GetTracker().Update(TouchActorRange);
+	dentMemory.Advance();
 }
 
 void FurShells::GenerateShaderPermutations(RE::BSShader* a_shader)
@@ -1055,6 +1062,7 @@ void FurShells::BindPass(const PerPass& a_perPass, ID3D11ShaderResourceView* a_s
 	auto* context = globals::d3d::context;
 	context->VSGetShader(savedVertexShader.put(), nullptr, nullptr);
 	context->PSGetShader(savedPixelShader.put(), nullptr, nullptr);
+	context->VSGetConstantBuffers(VertexPerPassSlot, 1, savedVertexConstants.put());
 	if (!overlayPass) {
 		context->VSSetShader(furVertexShader, nullptr, 0);
 		context->PSSetShader(furPixelShader, nullptr, 0);
@@ -1082,8 +1090,11 @@ void FurShells::EndPass()
 	auto* context = globals::d3d::context;
 	context->VSSetShader(savedVertexShader.get(), nullptr, 0);
 	context->PSSetShader(savedPixelShader.get(), nullptr, 0);
+	ID3D11Buffer* vertexConstants = savedVertexConstants.get();
+	context->VSSetConstantBuffers(VertexPerPassSlot, 1, &vertexConstants);
 	savedVertexShader = nullptr;
 	savedPixelShader = nullptr;
+	savedVertexConstants = nullptr;
 }
 
 const FurShells::DepthStates* FurShells::GetDepthStates(ID3D11DepthStencilState* a_source)
@@ -1188,6 +1199,16 @@ bool FurShells::DrawShells(UINT a_indexCount, UINT a_engineInstances, UINT a_sta
 
 struct FurShells::Hooks
 {
+	struct MainUpdate_UpdateTouch
+	{
+		static void thunk()
+		{
+			func();
+			globals::features::furShells.UpdateTouch();
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	struct BSLightingShader_SetupGeometry
 	{
 		static void thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_renderFlags)
@@ -1413,7 +1434,7 @@ void FurShells::SetupResources()
 		stl::detour_vfunc<12, Hooks::ID3D11DeviceContext_DrawIndexed>(globals::d3d::context);
 		if (globals::game::isVR)
 			stl::detour_vfunc<20, Hooks::ID3D11DeviceContext_DrawIndexedInstanced>(globals::d3d::context);
-		logger::info("[Fur Shells] Installed draw hook");
+		logger::debug("[Fur Shells] Installed draw hook");
 	}
 }
 
@@ -1422,7 +1443,8 @@ void FurShells::PostPostLoad()
 	stl::write_vfunc<0x6, Hooks::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_vfunc<0x7, Hooks::BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_thunk_call<Hooks::BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
-	logger::info("[Fur Shells] Installed hooks");
+	stl::write_thunk_call<Hooks::MainUpdate_UpdateTouch>(Util::MainUpdateCallSite());
+	logger::debug("[Fur Shells] Installed hooks");
 
 	std::thread([this] {
 		const auto start = std::chrono::steady_clock::now();

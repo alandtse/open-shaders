@@ -133,7 +133,7 @@ void HairSpecular::SetupResources()
 			.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
 			.Texture2D = {
 				.MostDetailedMip = 0,
-				.MipLevels = 10 }
+				.MipLevels = texTangentShift->desc.MipLevels }
 		};
 		texTangentShift->CreateSRV(srvDesc);
 	}
@@ -147,6 +147,31 @@ void HairSpecular::Prepass()
 		ID3D11ShaderResourceView* srv = texTangentShift->srv.get();
 		context->PSSetShaderResources(73, 1, &srv);
 	}
+}
+
+void HairSpecular::PostPostLoad()
+{
+	Hooks::Install();
+}
+
+void HairSpecular::Hooks::BSLightingShaderProperty_PostLinkObject::thunk(RE::BSLightingShaderProperty* a_property, RE::NiStream& a_stream)
+{
+	func(a_property, a_stream);
+	// Extra data is linked by now; the shader property's own flags pick the hair technique.
+	if (!a_property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kHairTint))
+		return;
+
+	const auto* extra = a_property->GetExtraData(NormalFlowMarker);
+	if (!extra)
+		return;
+
+	const auto* marker = netimmerse_cast<const RE::NiIntegerExtraData*>(extra);
+	if (!marker) {
+		logger::warn("[HairSpecular] {} has {} extra data that is not an NiIntegerExtraData", a_stream.inputFilePath, NormalFlowMarker);
+		return;
+	}
+	if (marker->value != 0)
+		a_property->flags.set(NormalFlowFlag);
 }
 
 #undef I18N_KEY_PREFIX

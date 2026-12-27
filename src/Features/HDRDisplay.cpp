@@ -261,6 +261,22 @@ namespace
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	// While a menu pauses the game, post-processing renders once into kMENUBG and this copies it to kFRAMEBUFFER
+	// every frame. ApplyHDR composites over hdrTexture, so the copy has to land there.
+	struct HDR_MenuBackground_Draw
+	{
+		static void thunk()
+		{
+			auto& hdr = globals::features::hdrDisplay;
+			hdr.RedirectFramebuffer();
+			globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
+			func();
+			hdr.RestoreFramebuffer();
+			globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	// Bink draws outside both redirects, so route its frame into the UI buffer before HDR compositing.
 	struct HDR_Movie_Draw
 	{
@@ -624,7 +640,7 @@ void HDRDisplay::DrawSettings()
 
 			{
 				const SettingsControl::ProxyScope proxy(&settings.hdrUIBrightness, 1.0f);
-				ImGui::SliderFloat(T(TKEY("ui_brightness_multiplier"), "UI Brightness Multiplier"), &currentUIBrightness, 0.5f, 5.0f, "%.2fx");
+				ImGui::SliderFloat(T(TKEY("ui_brightness_multiplier"), "UI Brightness Multiplier"), &currentUIBrightness, kHdrUIBrightnessMin, kHdrUIBrightnessMax, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
 			}
 			if (oldUIBrightness != currentUIBrightness) {
 				settings.hdrUIBrightness = currentUIBrightness;
@@ -658,8 +674,7 @@ void HDRDisplay::LoadSettings(json& o_json)
 	settings = o_json;
 	settings.hdrPeakNits = std::clamp(settings.hdrPeakNits, kHdrPaperWhiteMin + 1, kHdrPeakNitsMax);
 	settings.hdrPaperWhite = std::clamp(settings.hdrPaperWhite, kHdrPaperWhiteMin, settings.hdrPeakNits - 1);
-	if (!std::isfinite(settings.hdrUIBrightness))
-		settings.hdrUIBrightness = 1.0f;
+	settings.hdrUIBrightness = Util::ClampFinite(settings.hdrUIBrightness, kHdrUIBrightnessMin, kHdrUIBrightnessMax, 1.0f);
 	hdrHeldOffBySwapChain = false;
 	HoldHDROffWithoutHDRSwapChain();
 
@@ -711,11 +726,14 @@ void HDRDisplay::PostPostLoad()
 	// When Upscaling is loaded it installs equivalent hooks for these same addresses in its own
 	// PostPostLoad. Only install here when Upscaling is absent.
 	if (!globals::features::upscaling.loaded) {
-		logger::info("[HDR Display] Installing HDR pipeline hooks (Upscaling not loaded)");
+		logger::debug("[HDR Display] Installing HDR pipeline hooks (Upscaling not loaded)");
 		stl::detour_thunk<HDR_MenuManagerDrawInterfaceStartHook>(REL::RelocationID(79947, 82084));
 		stl::write_thunk_call<HDR_Main_PostProcessing>(REL::RelocationID(100430, 107148).address() + REL::Relocate(0x1F0, 0x1E7, 0x206));
 	}
 
+	// Not in the VR address library.
+	if (!globals::game::isVR)
+		stl::detour_thunk<HDR_MenuBackground_Draw>(REL::RelocationID(100412, 107130));
 	stl::detour_thunk<HDR_Movie_Draw>(REL::RelocationID(87907, 90279));
 }
 
@@ -1078,6 +1096,7 @@ namespace
 	// Vtable slot 35 — patches alpha blend to accumulate coverage when UI is composited from a
 	// separate buffer. Mods using [InvSrcAlpha, Zero] (e.g. IED) write alpha*(1-alpha) instead
 	// of alpha, causing ~94% scene bleed through opaque windows in the HDROutputCS composite.
+	// Only states set while the UI target is bound are patched, so other passes keep the alpha they write.
 	struct ID3D11DeviceContext_OMSetBlendState
 	{
 		static void WINAPI thunk(ID3D11DeviceContext* This, ID3D11BlendState* pBlendState, const FLOAT BlendFactor[4], UINT SampleMask)
@@ -1528,6 +1547,7 @@ void HDRDisplay::UpgradeLDRRenderTargets()
 	auto device = globals::d3d::device;
 
 	static const RE::RENDER_TARGETS::RENDER_TARGET ldrTargets[] = {
+		RE::RENDER_TARGETS::kMENUBG,
 		RE::RENDER_TARGETS::kLDR_DOWNSAMPLE0,
 		RE::RENDER_TARGETS::kLDR_BLURSWAP,
 		RE::RENDER_TARGETS::kBLURFULL_BUFFER,
@@ -1605,7 +1625,7 @@ void HDRDisplay::UpgradeLDRRenderTargets()
 		rt.UAV = Util::AsW32(newUAV);
 
 		savedLDRTargets.push_back({ targetId, saved });
-		logger::info("[HDR] Upgraded render target {} to R16G16B16A16_FLOAT (was format {})", static_cast<int>(targetId), static_cast<int>(origDesc.Format));
+		logger::debug("[HDR] Upgraded render target {} to R16G16B16A16_FLOAT (was format {})", static_cast<int>(targetId), static_cast<int>(origDesc.Format));
 	}
 }
 

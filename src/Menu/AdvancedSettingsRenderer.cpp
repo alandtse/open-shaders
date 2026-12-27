@@ -59,8 +59,8 @@ namespace
 		{ Ids::kShaderDebug, "menu.advanced.replace_original_shaders", "Replace Original Shaders" },
 		{ Ids::kShaderDebug, "menu.advanced.enable_shader_blocking", "Enable Shader Blocking" },
 		{ Ids::kActiveShaders, "menu.advanced.active_shaders", "Active Shaders" },
-		// Testing (the A/B testing label is not translated)
-		{ Ids::kTesting, nullptr, "A/B Test Interval" },
+		// Testing
+		{ Ids::kTesting, "feature.perf_overlay.live_interval", "Live comparison seconds per swap" },
 		{ Ids::kTesting, "menu.advanced.test_conditions", "Test Conditions" },
 		// Disable at Boot
 		{ Ids::kDisableAtBoot, "menu.settings.disabled_only", "Disabled only" },
@@ -251,7 +251,7 @@ void AdvancedSettingsRenderer::RenderLoggingSection()
 	if (const auto logPath = Util::PathHelpers::GetLogPath(); !logPath.empty()) {
 		ImGui::SameLine();
 		if (Util::LabeledButton("##OpenLogs", Icons::TI(MenuIcons::kLogs), T("menu.advanced.open_logs", "Open Logs")))
-			ShellExecuteA(NULL, "open", logPath.string().c_str(), NULL, NULL, SW_SHOWNORMAL);
+			Util::FileHelpers::OpenWithShell(logPath);
 	}
 }
 
@@ -1019,7 +1019,7 @@ void AdvancedSettingsRenderer::RenderCompileTraceExport()
 	if (Util::Button(T("menu.advanced.export_compile_trace", "Export Trace (Perfetto)"), { -1, 0 })) {
 		const auto path = Util::PathHelpers::GetLogPath().parent_path() / "compile-trace.json";
 		lastExportOk = shaderCache->ExportCompileTrace(path);
-		lastExportPath = path.string();
+		lastExportPath = Util::PathHelpers::ToUtf8(path);
 	}
 	ImGui::EndDisabled();
 

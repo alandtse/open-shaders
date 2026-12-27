@@ -30,6 +30,15 @@ std::filesystem::path Effect::GetFilePath() const
 
 bool Effect::Load()
 {
+	// A reload of a preset that saves no choice must drop the unsaved one
+	selectedTechniqueIndex = defaultTechniqueIndex;
+	// Loading only overwrites keys present in the ini, and a #define has no shader default to go back to
+	for (auto& uiVar : uiVariables) {
+		if (!uiVar.isDefine)
+			continue;
+		if (const auto saved = savedValues.find(GetVariableIniKey(uiVar)); saved != savedValues.end())
+			LoadVariableFromString(uiVar, saved->second);
+	}
 	std::filesystem::path iniPath = PresetManager::GetSingleton().GetENBSeriesPath() / (GetName() + ".ini");
 
 	if (!std::filesystem::exists(iniPath)) {
@@ -44,9 +53,11 @@ bool Effect::Load()
 
 	// D3DPreprocess and ENB stringify dots differently, so saved keys need normalized spacing.
 	std::unordered_multimap<std::string, std::string> normalizedIniKeys;
+	bool keyListComplete = false;
 	{
 		std::vector<char> keysBuf(65536);
 		DWORD keysLen = GetPrivateProfileStringA(section.c_str(), nullptr, "", keysBuf.data(), static_cast<DWORD>(keysBuf.size()), iniPath.string().c_str());
+		keyListComplete = keysLen > 0 && keysLen < keysBuf.size() - 2;
 		const char* p = keysBuf.data();
 		while (p < keysBuf.data() + keysLen && *p) {
 			std::string iniKey(p);
@@ -77,8 +88,12 @@ bool Effect::Load()
 		if (isPerComponent) {
 			int numComponents = (uiVar.type == UIVariableType::Float2) ? 2 : (uiVar.type == UIVariableType::Float3) ? 3 :
 			                                                                                                          4;
+			const auto& alias = uiVar.hasRootAlias ? uiVar.displayName : uiVar.componentAlias;
 			for (int i = 0; i < numComponents; ++i) {
-				std::string compKey = iniKey + kComponentSuffixes[i];
+				std::string compKey = (uiVar.useLegacyKey[i] ? uiVar.legacyKey : iniKey) + kComponentSuffixes[i];
+				// Older saves can leave one component at the root. An empty grouped key still takes precedence.
+				if (!alias.empty() && keyListComplete && !normalizedIniKeys.contains(NormalizeIniKey(compKey)))
+					compKey = alias + kComponentSuffixes[i];
 				const auto& realKey = findIniKey(compKey);
 				std::vector<char> valueBuffer(1024);
 				DWORD result = GetPrivateProfileStringA(section.c_str(), realKey.c_str(), "", valueBuffer.data(), 1024, iniPath.string().c_str());
@@ -89,7 +104,7 @@ bool Effect::Load()
 			if (uiVar.effectVariable)
 				uiVar.effectVariable->AsVector()->SetFloatVector(uiVar.vectorValue);
 		} else {
-			const auto& realKey = findIniKey(iniKey);
+			const auto& realKey = findIniKey(uiVar.useLegacyKey[0] ? uiVar.legacyKey : iniKey);
 			std::vector<char> valueBuffer(1024);
 			DWORD result = GetPrivateProfileStringA(section.c_str(), realKey.c_str(), "", valueBuffer.data(), 1024, iniPath.string().c_str());
 			if (result > 0) {
@@ -193,6 +208,8 @@ std::vector<std::pair<std::string, std::string>> Effect::SerializeValues() const
 		if (iniKey.empty())
 			continue;
 
+		if (!IsPerComponentVector(uiVar) && uiVar.useLegacyKey[0])
+			iniKey = uiVar.legacyKey;
 		const bool useBase = IsWeatherSeparated(uiVar);
 		const float* vectorValue = useBase ? uiVar.baseVectorValue : uiVar.vectorValue;
 
@@ -213,7 +230,7 @@ std::vector<std::pair<std::string, std::string>> Effect::SerializeValues() const
 				const int numComponents = GetComponentCount(uiVar.type);
 				if (IsPerComponentVector(uiVar)) {
 					for (int i = 0; i < numComponents; ++i)
-						add(iniKey + kComponentSuffixes[i], Effects11Util::Ini::FormatFloat(vectorValue[i]));
+						add((uiVar.useLegacyKey[i] ? uiVar.legacyKey : iniKey) + kComponentSuffixes[i], Effects11Util::Ini::FormatFloat(vectorValue[i]));
 				} else {
 					add(std::move(iniKey), Effects11Util::Ini::FormatFloatList({ vectorValue, static_cast<size_t>(numComponents) }));
 				}
@@ -268,7 +285,7 @@ bool Effect::Save()
 
 bool Effect::Apply()
 {
-	logger::info("[EFFECTS11] Applying effect '{}'", GetName());
+	logger::debug("[EFFECTS11] Applying effect '{}'", GetName());
 
 	Unload();
 
@@ -276,10 +293,10 @@ bool Effect::Apply()
 		if (!filePresent) {
 			// A missing optional effect is normal, a missing required one means there is no preset
 			if (IsRequired()) {
-				logger::error("[EFFECTS11] Required effect file not found: '{}'", GetFilePath().string());
+				logger::debug("[EFFECTS11] Required effect file not found: '{}'", GetFilePath().string());
 				return false;
 			}
-			logger::info("[EFFECTS11] Effect file not found, skipping: '{}'", GetFilePath().string());
+			logger::debug("[EFFECTS11] Effect file not found, skipping: '{}'", GetFilePath().string());
 			return true;
 		}
 		// The file exists but could not be read or compiled; errors holds the specific reason
@@ -307,7 +324,7 @@ bool Effect::Apply()
 		return false;
 	}
 
-	logger::info("[EFFECTS11] Successfully applied effect '{}'", GetName());
+	logger::debug("[EFFECTS11] Successfully applied effect '{}'", GetName());
 	return true;
 }
 
@@ -316,6 +333,7 @@ void Effect::ReleaseEffect()
 	techniques.clear();
 	variables.clear();
 	uiVariables.clear();
+	savedValues.clear();
 	externBindings.clear();
 	ClearVariableCache();
 	effect = nullptr;
@@ -339,7 +357,7 @@ void Effect::Unload()
 	filePresent = false;
 	errors.clear();
 
-	logger::info("[EFFECTS11] Unloaded effect '{}'", GetName());
+	logger::debug("[EFFECTS11] Unloaded effect '{}'", GetName());
 }
 
 bool Effect::LoadFXFile()
@@ -469,7 +487,7 @@ bool Effect::LoadFXFile()
 
 	ReflectCompiledEffect();
 
-	logger::info("[EFFECTS11] Successfully loaded FX file: {}", filePathStr);
+	logger::debug("[EFFECTS11] Successfully loaded FX file: {}", filePathStr);
 	return true;
 }
 
@@ -679,6 +697,7 @@ void Effect::LoadUITechniques()
 {
 	uiTechniques.clear();
 	selectedTechniqueIndex = 0;
+	defaultTechniqueIndex = 0;
 
 	D3DX11_EFFECT_DESC effectDesc;
 	if (FAILED(effect->GetDesc(&effectDesc)))
@@ -735,7 +754,7 @@ void Effect::LoadUITechniques()
 	}
 
 	if (defaultIndex < uiTechniques.size())
-		selectedTechniqueIndex = defaultIndex;
+		selectedTechniqueIndex = defaultTechniqueIndex = defaultIndex;
 }
 
 TextureManager::Texture* Effect::GetRenderTarget(const std::string& renderTargetName, TextureManager::Texture* fallback)
@@ -810,7 +829,7 @@ void Effect::LoadUIVariables()
 
 	ENBExtender::InsertUIDefines(*this);
 
-	logger::info("[EFFECTS11] Loaded {} UI variables for effect '{}'", uiVariables.size(), GetName());
+	logger::debug("[EFFECTS11] Loaded {} UI variables for effect '{}'", uiVariables.size(), GetName());
 }
 
 static std::string ReadAnnotationValue(ID3DX11EffectVariable* annotation)

@@ -61,6 +61,7 @@ namespace DriftField
 	struct Solver
 	{
 		Grid state, offers, shaped;
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11ComputeShader> prepare, profile, step;
 		winrt::com_ptr<ID3D11Buffer> cb;
 		uint32_t world = 0;
@@ -71,18 +72,17 @@ namespace DriftField
 		{
 			if (failed)
 				return false;
+			shaders.Update([this](Util::AsyncShaderSet& a_set) {
+				a_set.Add<ID3D11ComputeShader>(prepare, L"Data\\Shaders\\PhysicalSnow\\SnowRedistribution.hlsl", { { "PREPARE_SNOW", "1" } }, "PrepareSnow");
+				a_set.Add<ID3D11ComputeShader>(profile, L"Data\\Shaders\\PhysicalSnow\\SnowRedistribution.hlsl", { { "PROFILE_SNOW", "1" } }, "ProfileSnow");
+				a_set.Add<ID3D11ComputeShader>(step, L"Data\\Shaders\\PhysicalSnow\\SnowRedistribution.hlsl", {}, "StepSnow");
+			});
+			if (!prepare || !profile || !step)
+				return false;
 			if (cb)
 				return true;
 			failed = true;
 			auto* dev = globals::d3d::device;
-			const auto path = L"Data\\Shaders\\PhysicalSnow\\SnowRedistribution.hlsl";
-			prepare.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(path, { { "PREPARE_SNOW", "1" } }, "cs_5_0", "PrepareSnow")));
-			profile.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(path, { { "PROFILE_SNOW", "1" } }, "cs_5_0", "ProfileSnow")));
-			step.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(path, {}, "cs_5_0", "StepSnow")));
-			if (!prepare || !profile || !step) {
-				logger::error("[PhysicalSnow] Failed to compile snowbank shaders");
-				return false;
-			}
 			if (!shaped.create(dev, offerStride) || !state.create(dev, sizeof(Node)) || !offers.create(dev, offerStride))
 				return false;
 			D3D11_BUFFER_DESC d{};
@@ -113,7 +113,7 @@ namespace DriftField
 				invalidate();
 				reset = false;
 			}
-			if (globals::game::ui->GameIsPaused()) {
+			if (globals::game::ui->GameIsPaused() || !groundSnowNear || banksHeld()) {
 				last = kNoBankTick;
 				return;
 			}

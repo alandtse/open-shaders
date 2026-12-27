@@ -160,6 +160,26 @@ namespace Util::Settings
 		}
 	}
 
+	void ApplyEdits(json& target, const json& before, const json& after)
+	{
+		if (before == after)
+			return;
+		if (!target.is_object() || !before.is_object() || !after.is_object()) {
+			target = after;
+			return;
+		}
+		for (const auto& [key, value] : before.items())
+			if (!after.contains(key))
+				target.erase(key);
+		for (const auto& [key, value] : after.items()) {
+			const auto previous = before.find(key);
+			if (previous != before.end() && target.contains(key))
+				ApplyEdits(target[key], *previous, value);
+			else if (previous == before.end() || *previous != value)
+				target[key] = value;
+		}
+	}
+
 	bool IsCompatibleSettingValue(const json& known, const json& value)
 	{
 		if (known.is_null())
@@ -486,6 +506,12 @@ namespace Util::Settings
 	void PruneUnknownSettingKeys(json& a_incoming, const json& a_known,
 		const std::string& a_prefix, std::vector<std::string>& a_out)
 	{
+		PruneUnknownSettingKeys(a_incoming, a_known, a_prefix, a_out, a_out);
+	}
+
+	void PruneUnknownSettingKeys(json& a_incoming, const json& a_known,
+		const std::string& a_prefix, std::vector<std::string>& a_out, std::vector<std::string>& mismatched)
+	{
 		if (!a_incoming.is_object())
 			return;
 		for (auto it = a_incoming.begin(); it != a_incoming.end();) {
@@ -501,13 +527,13 @@ namespace Util::Settings
 			}
 			const auto& known = a_known[it.key()];
 			if (!IsCompatibleSettingValue(known, it.value())) {
-				a_out.push_back(path + " (wrong type)");
+				mismatched.push_back(path + " (wrong type)");
 				it = a_incoming.erase(it);
 				continue;
 			}
 			// A null known value accepts any shape, so there is nothing to prune its children against.
 			if (it.value().is_object() && !it.value().empty() && !known.is_null() && !(SceneBlend::IsValid(known) && SceneBlend::IsValid(it.value()))) {
-				PruneUnknownSettingKeys(it.value(), known, path, a_out);
+				PruneUnknownSettingKeys(it.value(), known, path, a_out, mismatched);
 				if (it.value().empty()) {
 					it = a_incoming.erase(it);
 					continue;

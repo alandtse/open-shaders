@@ -21,6 +21,7 @@ namespace
 	{
 		REQUIRE(a_left.style == a_right.style);
 		REQUIRE(a_left.intensity == a_right.intensity);
+		REQUIRE(a_left.overallStrength == a_right.overallStrength);
 		REQUIRE(a_left.localToneStrength == a_right.localToneStrength);
 		REQUIRE(a_left.localStructureStrength == a_right.localStructureStrength);
 		REQUIRE(a_left.skinStructureStrength == a_right.skinStructureStrength);
@@ -58,6 +59,7 @@ namespace
 		NR::Tuning tuning;
 		tuning.style = 2;
 		tuning.intensity = 0.75f;
+		tuning.overallStrength = 1.5f;
 		tuning.localToneStrength = 0.5f;
 		tuning.localStructureStrength = 1.25f;
 		tuning.skinStructureStrength = 0.75f;

@@ -13,7 +13,6 @@
 #include "Features/PhysicalSky.h"
 #include "Features/ScreenSpacePhysicalParticles/OrthographicHeightField.h"
 #include "Features/Skylighting.h"
-#include "Features/TerrainBlending.h"
 #include "Features/TerrainShadows.h"
 #include "Features/VolumetricShadows.h"
 #include "Globals.h"
@@ -115,6 +114,11 @@ public:
 		owner.DrawSharedRenderer(splat, a_context);
 	}
 
+	[[nodiscard]] bool HasIdleWork() const override
+	{
+		return splat && ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().EventRouteActive(owner.sharedTerminalEventRoute.index);
+	}
+
 private:
 	PhysicalBlood& owner;
 	bool splat{};
@@ -136,6 +140,11 @@ public:
 		const ScreenSpacePhysicalParticles::Core::GPUEventConsumerContext& a_context) override
 	{
 		owner.ConsumeSharedTerminalEvents(a_context);
+	}
+
+	[[nodiscard]] float LingerSeconds() const noexcept override
+	{
+		return owner.settings.enabled ? owner.settings.splatLifetime : 0.0F;
 	}
 
 private:
@@ -509,10 +518,8 @@ void PhysicalBlood::RefreshSharedRuntimeConfiguration()
 {
 	using namespace ScreenSpacePhysicalParticles::Core;
 	auto& runtime = ParticleRuntime::GetSingleton();
-	if (!sharedRegistrationReady) {
-		RegisterSharedRuntime();
+	if (!sharedRegistrationReady)
 		return;
-	}
 	static_cast<void>(runtime.SetFeatureLiveParticleBudget(sharedOwnerFeature, settings.maximumParticles));
 	if (sharedConfiguredEnabled != settings.enabled) {
 		static_cast<void>(runtime.SetRendererEnabled(sharedSplatRenderClass, settings.enabled));
@@ -558,7 +565,7 @@ void PhysicalBlood::InitializeWaterFieldCenter()
 	waterFieldCenterInitialized = true;
 }
 
-void PhysicalBlood::EnsureSharedShaders()
+void PhysicalBlood::QueueSharedShaders(Util::AsyncShaderSet& a_set)
 {
 	std::vector<std::pair<const char*, const char*>> lightingDefines;
 	if (globals::features::effects11.loaded)
@@ -578,82 +585,47 @@ void PhysicalBlood::EnsureSharedShaders()
 	if (globals::features::cloudShadows.loaded)
 		lightingDefines.emplace_back("CLOUD_SHADOWS", "");
 
-	if (!ownedSplatDrawArgsCS) {
-		ownedSplatDrawArgsCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodSplatStorageCS.hlsl",
-			{},
-			"cs_5_0",
-			"BuildDrawArgumentsMain")));
-	}
-	if (!sharedTerminalEventCS) {
-		sharedTerminalEventCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodWaterEventCS.hlsl",
-			{},
-			"cs_5_0",
-			"ConsumeTerminalEventsMain")));
-	}
-	if (!sharedAirborneVS) {
+	a_set.Add<ID3D11ComputeShader>(ownedSplatDrawArgsCS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodSplatStorageCS.hlsl", {}, "BuildDrawArgumentsMain");
+	a_set.Add<ID3D11ComputeShader>(sharedTerminalEventCS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodWaterEventCS.hlsl", {}, "ConsumeTerminalEventsMain");
+	{
 		auto defines = lightingDefines;
 		defines.emplace_back("VSHADER", "");
 		defines.emplace_back("AIRBORNE_PASS", "");
-		sharedAirborneVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl",
-			defines,
-			"vs_5_0",
-			"VSMain")));
+		a_set.Add<ID3D11VertexShader>(sharedAirborneVS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", std::move(defines), "VSMain");
 	}
-	if (!ribbonVS) {
+	{
 		auto defines = lightingDefines;
 		defines.emplace_back("VSHADER", "");
 		defines.emplace_back("AIRBORNE_PASS", "");
 		defines.emplace_back("RIBBON_PASS", "");
-		ribbonVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl",
-			defines, "vs_5_0", "RibbonVSMain")));
+		a_set.Add<ID3D11VertexShader>(ribbonVS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", std::move(defines), "RibbonVSMain");
 	}
-	if (!ribbonPS) {
+	{
 		auto defines = lightingDefines;
 		defines.emplace_back("PSHADER", "");
 		defines.emplace_back("AIRBORNE_PASS", "");
 		defines.emplace_back("RIBBON_PASS", "");
-		ribbonPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", defines, "ps_5_0", "PSMain")));
+		a_set.Add<ID3D11PixelShader>(ribbonPS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", std::move(defines), "PSMain");
 	}
-	if (!sharedSplatVS) {
+	{
 		auto defines = lightingDefines;
 		defines.emplace_back("VSHADER", "");
 		defines.emplace_back("SPLAT_PASS", "");
 		defines.emplace_back("OWNED_SPLAT_STORAGE", "");
-		sharedSplatVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl",
-			defines,
-			"vs_5_0",
-			"VSMain")));
+		a_set.Add<ID3D11VertexShader>(sharedSplatVS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", std::move(defines), "VSMain");
 	}
-	if (!sharedAirbornePS) {
+	{
 		auto defines = lightingDefines;
 		defines.emplace_back("PSHADER", "");
 		defines.emplace_back("AIRBORNE_PASS", "");
-		sharedAirbornePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl",
-			defines,
-			"ps_5_0",
-			"PSMain")));
+		a_set.Add<ID3D11PixelShader>(sharedAirbornePS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", std::move(defines), "PSMain");
 	}
-	if (!sharedSplatPS) {
+	{
 		auto defines = lightingDefines;
 		defines.emplace_back("PSHADER", "");
 		defines.emplace_back("SPLAT_PASS", "");
 		defines.emplace_back("OWNED_SPLAT_STORAGE", "");
-		sharedSplatPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl",
-			defines,
-			"ps_5_0",
-			"PSMain")));
-	}
-	if (!deferredDepthSyncCS) {
-		deferredDepthSyncCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodDepthSyncCS.hlsl", {}, "cs_5_0", "Main")));
+		a_set.Add<ID3D11PixelShader>(sharedSplatPS, L"Data\\Shaders\\PhysicalBlood\\PhysicalBloodShared.hlsl", std::move(defines), "PSMain");
 	}
 }
 
@@ -745,7 +717,7 @@ bool PhysicalBlood::SharedRendererReady(bool a_splat) const noexcept
 		return false;
 	if (!sharedRegistrationReady || !bloodDiffuseSRV || !bloodNormalSRV ||
 		!blendState || !depthState ||
-		!rasterizerState || !bloodAtlasSampler || !deferredDepthSyncCS)
+		!rasterizerState || !bloodAtlasSampler)
 		return false;
 	if (a_splat)
 		return ownedSplatDrawArgsCS && sharedSplatVS && sharedSplatPS &&
@@ -769,11 +741,6 @@ void PhysicalBlood::PrepareSharedRenderer(
 	constants.splatLifetime = std::max(settings.splatLifetime, Util::kSplatLifetimeEpsilon);
 	constants.rainAge = static_cast<float>(splatRainAge);
 	constants.airborneRenderClass = sharedAirborneRenderClass;
-	const auto& terrain = globals::features::terrainBlending;
-	if (terrain.blendedDepthTexture) {
-		constants.depthSyncGroupsX = (terrain.blendedDepthTexture->desc.Width + 15U) / 16U;
-		constants.depthSyncGroupsY = (terrain.blendedDepthTexture->desc.Height + 7U) / 8U;
-	}
 	sharedRenderCB->Update(constants);
 	ID3D11Buffer* renderCB = sharedRenderCB->CB();
 	a_context.context->CSSetConstantBuffers(1, 1, &renderCB);
@@ -787,7 +754,6 @@ void PhysicalBlood::PrepareSharedRenderer(
 	a_context.context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
 	a_context.context->CSSetShader(ownedSplatDrawArgsCS.get(), nullptr, 0);
 	a_context.context->Dispatch(1, 1, 1);
-	deferredDepthArgumentsReady = true;
 	ID3D11ShaderResourceView* nullSRV{};
 	ID3D11UnorderedAccessView* nullUAVs[2]{};
 	a_context.context->CSSetShaderResources(0, 1, &nullSRV);
@@ -926,7 +892,6 @@ void PhysicalBlood::DrawSharedRenderer(
 			context->VSSetShaderResources(6, 1, &empty);
 			context->PSSetShaderResources(4, 1, &empty);
 		}
-		deferredDepthWritten = true;
 	}
 
 	if (a_splat) {
@@ -1005,41 +970,4 @@ void PhysicalBlood::ConsumeSharedTerminalEvents(
 	ID3D11ShaderResourceView* nullRainOcclusion{};
 	context->CSSetShaderResources(1, 1, &nullRainOcclusion);
 	QueueWaterActivityReadback(waterActivityEpoch.load(std::memory_order_acquire));
-}
-
-void PhysicalBlood::SyncDeferredDepth()
-{
-	if (!IsEnabled())
-		return;
-	const bool argumentsReady = std::exchange(deferredDepthArgumentsReady, false);
-	if (!std::exchange(deferredDepthWritten, false))
-		return;
-	auto* context = globals::d3d::context;
-	auto& depths = globals::game::renderer->GetDepthStencilData().depthStencils;
-	auto& main = depths[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-	auto& terrain = globals::features::terrainBlending;
-	context->OMSetRenderTargets(0, nullptr, nullptr);
-	{
-		CS_GPU_PASS("SSPP::Rendering::PhysicalBlood::DeferredDepthSync");
-		if (terrain.loaded && terrain.settings.Enabled) {
-			ID3D11ShaderResourceView* source = terrain.depthSRVBackup;
-			ID3D11UnorderedAccessView* destinations[]{
-				terrain.blendedDepthTexture->uav.get(), terrain.blendedDepthTexture16->uav.get()
-			};
-			context->CSSetShaderResources(0, 1, &source);
-			context->CSSetUnorderedAccessViews(0, 2, destinations, nullptr);
-			context->CSSetShader(deferredDepthSyncCS.get(), nullptr, 0);
-			const auto& desc = terrain.blendedDepthTexture->desc;
-			if (argumentsReady)
-				context->DispatchIndirect(ownedSplatDrawArguments->resource.get(), offsetof(OwnedSplatArguments, depthSync));
-			else
-				context->Dispatch((desc.Width + 15U) / 16U, (desc.Height + 7U) / 8U, 1);
-			ID3D11ShaderResourceView* nullSRV{};
-			ID3D11UnorderedAccessView* nullUAVs[2]{};
-			context->CSSetShaderResources(0, 1, &nullSRV);
-			context->CSSetUnorderedAccessViews(0, 2, nullUAVs, nullptr);
-		} else {
-			context->CopyResource(Util::AsReal(depths[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY].texture), Util::AsReal(main.texture));
-		}
-	}
 }

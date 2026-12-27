@@ -8,6 +8,8 @@
 #include "State.h"
 #include "Util.h"
 #include "Utils/FileSystem.h"
+#include "Utils/PathKey.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/SettingsControl.h"
 #include "Utils/StringUtils.h"
 #include "Utils/UI.h"
@@ -47,6 +49,7 @@ namespace
 		std::array<float, 4> color;
 	};
 
+	constexpr uint32_t kLutSourceCheckIntervalMs = 1000;
 	constexpr size_t ColorMixerHueCount = 7;
 	constexpr int AllRGBChannelCount = 3;
 	constexpr float AllRGBAllSliderWeight = 2.f;
@@ -315,12 +318,27 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 namespace
 {
 	constexpr float kLutWeightEpsilon = 1e-4f;
+	constexpr int kSDRColorSpace = 0;  // sRGB / BT709 gamut
+	constexpr int kHDRColorSpace = 2;  // BT2020
+	constexpr int kACEScgColorSpace = 5;
+
+	int ColorSpaceIndexForGamut(PostProcessFeature::Gamut gamut)
+	{
+		switch (gamut) {
+		case PostProcessFeature::Gamut::ACEScg:
+			return kACEScgColorSpace;
+		case PostProcessFeature::Gamut::Rec2020:
+			return kHDRColorSpace;
+		default:
+			return kSDRColorSpace;
+		}
+	}
 	const SceneSettingsManager::SettingIdentity kDisplayTransformLutSetting{ "PostProcessing", { "Color Grading and Tone Mapping", "settings" }, "displayTransformLut" };
 	const SceneSettingsManager::SettingIdentity kFinishingLutSetting{ "PostProcessing", { "Color Grading and Tone Mapping", "settings" }, "finishingLut" };
 
 	bool IsSupportedLutExtension(const std::filesystem::path& path)
 	{
-		const auto ext = Util::ToLowerAscii(path.extension().string());
+		const auto ext = Util::ToLowerAscii(Util::PathHelpers::ToUtf8(path.extension()));
 		return ext == ".dds" || ext == ".png" || ext == ".bmp";
 	}
 
@@ -342,20 +360,25 @@ namespace
 
 		for (const auto& root : Util::PathHelpers::GetCommunityShaderScanRoots(Util::PathHelpers::kLutsSubdir)) {
 			auto candidate = root / relFs;
-			if (std::filesystem::is_regular_file(candidate, ec))
+			if (Util::IsPathWithinDirectory(root, candidate) && std::filesystem::is_regular_file(candidate, ec))
 				return candidate;
 		}
 
 		const auto& catalog = UnifiedPresetCatalog::GetSingleton();
+		const auto inActivePack = [&](const std::filesystem::path& path) {
+			return std::ranges::any_of(catalog.GetActivePackRoots(), [&](const auto& packRoot) { return Util::IsPathWithinDirectory(packRoot, path); });
+		};
 		auto packLut = catalog.ResolveActivePackPath(std::format("{}/{}", Util::PathHelpers::kLutsSubdir, normalized));
-		if (std::filesystem::is_regular_file(packLut, ec))
+		if (inActivePack(packLut) && std::filesystem::is_regular_file(packLut, ec))
 			return packLut;
 
 		auto packDirect = catalog.ResolveActivePackPath(normalized);
-		if (std::filesystem::is_regular_file(packDirect, ec))
+		if (inActivePack(packDirect) && std::filesystem::is_regular_file(packDirect, ec))
 			return packDirect;
 
-		return Util::PathHelpers::GetLutsPath() / relFs;
+		const auto lutsRoot = Util::PathHelpers::GetLutsPath();
+		auto fallback = lutsRoot / relFs;
+		return Util::IsPathWithinDirectory(lutsRoot, fallback) ? fallback : std::filesystem::path{};
 	}
 
 	std::optional<std::string> TryMakeRelativeToLutRoots(const std::filesystem::path& absolutePath)
@@ -648,7 +671,7 @@ struct TonemapperInfo
 				{ f4{ 1.f, 0.f, 1000.f, 0.f } }, {} },
 
 			{ "PsychoV"sv, "PsychoVTonemap"sv,
-				T(TKEY("tonemapper.psychov.description"), "PsychoV 30 tonemapper by Carlos Lopez, from RenoDX."),
+				T(TKEY("tonemapper.psychov.description"), "PsychoV 35 tonemapper by Carlos Lopez, from RenoDX."),
 				0, 0, true, 0, 0,
 				[](CTP& params) {
 					exposureSlider(&params[0].x);
@@ -1054,8 +1077,6 @@ void ColorGrading::DrawSettings()
 		auto& hdr = globals::features::hdrDisplay;
 		const bool hdrEnabled = hdr.loaded && hdr.settings.enableHDR;
 
-		constexpr int kHDRColorSpace = 2;  // BT2020
-		constexpr int kSDRColorSpace = 0;  // sRGB / BT709 gamut
 		const int outputColorSpace = hdrEnabled ? kHDRColorSpace : kSDRColorSpace;
 
 		auto& linearLighting = globals::features::linearLighting;
@@ -1094,7 +1115,7 @@ void ColorGrading::ResolveTonemapperFromSettings()
 		tonemapperType = static_cast<int>(it - tonemappers.begin());
 		if (it->name == "PsychoV"sv) {
 			auto& params = settings.tonemapParams;
-			// PsychoV 17 saves only carried exposure; PsychoV 30 divides by contrast.
+			// PsychoV 17 saves only carried exposure; PsychoV 35 divides by contrast.
 			if (params[0].w <= 0.f) {
 				const float exposure = params[0].x;
 				params = it->default_settings;
@@ -1212,12 +1233,8 @@ void ColorGrading::UpdateColorSpaceTransforms(bool hdrEnabled, Gamut inputGamut)
 
 	auto& tonemappers = TonemapperInfo::GetTonemappers();
 
-	constexpr int kHDRColorSpace = 2;
-	constexpr int kSDRColorSpace = 0;
-	constexpr int kACEScgColorSpace = 5;
 	constexpr int kXYZColorSpace = 4;
-	const int inputColorSpace = inputGamut == Gamut::ACEScg ? kACEScgColorSpace : inputGamut == Gamut::Rec2020 ? kHDRColorSpace :
-	                                                                                                             kSDRColorSpace;
+	const int inputColorSpace = ColorSpaceIndexForGamut(inputGamut);
 	const int outputColorSpace = hdrEnabled ? kHDRColorSpace : kSDRColorSpace;
 	const int tonemapInputSpace =
 		!settings.enableTonemap ? settings.processColorSpace :
@@ -1532,9 +1549,8 @@ void ColorGrading::UpdateConstantsAndLUT(Gamut inputGamut)
 	};
 
 	const auto& spaces = getAvailableColorSpaces();
-	const bool wideGamutActive = globals::features::linearLighting.IsACEScgActive();
-	const int sceneInputSpace = wideGamutActive ? 5 : 0;
-	const int displayOutputSpace = hdrEnabled ? 2 : 0;
+	const int sceneInputSpace = ColorSpaceIndexForGamut(inputGamut);
+	const int displayOutputSpace = hdrEnabled ? kHDRColorSpace : kSDRColorSpace;
 
 	std::array<uint64_t, kMaxExternalLuts * 2> currentExternalVersions = {};
 	std::array<ID3D11ShaderResourceView*, kMaxExternalLuts * 2> externalLutSRVs = {};
@@ -1715,6 +1731,7 @@ void ColorGrading::FinishDraw(const Texture2D* colorOutput)
 
 	const bool curveReadbackActive =
 		curveReadbackRequested &&
+		!settings.skipLUT &&
 		ImGui::GetCurrentContext() &&
 		curveReadbackRequestFrame >= static_cast<int64_t>(globals::state->frameCount) - 1;
 	if (!curveReadbackActive)
@@ -1748,26 +1765,49 @@ void ColorGrading::OutputTextures(const Texture2D& colorOutput)
 	auto device = globals::d3d::device;
 	auto context = globals::d3d::context;
 
-	DirectX::ScratchImage lutImage;
-	DirectX::ScratchImage colorImage;
+	const std::filesystem::path savePath = outputPath;
+	std::error_code ec;
+	std::filesystem::create_directories(savePath, ec);
 
-	if (texLUT->resource) {
-		DirectX::CaptureTexture(device, context, texLUT->resource.get(), lutImage);
+	const auto save = [&](ID3D11Resource* texture, const char* fileName) {
+		DirectX::ScratchImage image;
+		auto hr = DirectX::CaptureTexture(device, context, texture, image);
+		if (SUCCEEDED(hr))
+			hr = DirectX::SaveToDDSFile(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::DDS_FLAGS_NONE, (savePath / fileName).c_str());
+		if (FAILED(hr))
+			logger::error("[Color Grading] Could not save {} to {}: 0x{:08X}", fileName, outputPath, static_cast<uint32_t>(hr));
+	};
+
+	if (texLUT->resource)
+		save(texLUT->resource.get(), "PP_ColorGrading_BakedLUT.dds");
+	save(colorOutput.resource.get(), "PP_ColorGrading_ColorOutput.dds");
+}
+
+void ColorGrading::CollectPresetFiles(const json& a_settings, std::map<std::string, std::filesystem::path>& a_files) const
+{
+	const std::filesystem::path lutsDir = Util::PathHelpers::kLutsSubdir;
+	for (const auto* setting : { &kDisplayTransformLutSetting, &kFinishingLutSetting }) {
+		const auto value = a_settings.find(setting->settingKey);
+		if (value == a_settings.end() || !SceneBlend::IsValid(*value))
+			continue;
+		for (const auto& state : (*value)["states"]) {
+			const auto& lut = state["value"];
+			const auto it = lut.find("path");
+			if (it == lut.end() || !it->is_string())
+				continue;
+			const auto relative = NormalizeRelativeLutPath(it->get<std::string>());
+			if (relative.empty())
+				continue;
+			const auto source = ResolveLutFilePath(relative);
+			const auto dest = lutsDir / Util::PathHelpers::FromUtf8(relative);
+			std::error_code ec;
+			if (IsSupportedLutExtension(source) && std::filesystem::is_regular_file(source, ec) &&
+				Util::IsPathWithinDirectory(lutsDir, dest))
+				a_files.emplace(Util::PathHelpers::ToGenericUtf8(dest), source);
+			else
+				logger::warn("ColorGrading LUT '{}' cannot be added to a preset: no usable file in a LUTs folder", relative);
+		}
 	}
-
-	DirectX::CaptureTexture(device, context, colorOutput.resource.get(), colorImage);
-
-	if (std::filesystem::create_directories(outputPath)) {
-		logger::info("Missing pp directory created: {}", outputPath);
-	}
-
-	std::filesystem::path savePath = outputPath;
-
-	std::filesystem::path lutPath = savePath / "PP_ColorGrading_BakedLUT.dds";
-	std::filesystem::path colorPath = savePath / "PP_ColorGrading_ColorOutput.dds";
-
-	DX::ThrowIfFailed(SaveToDDSFile(lutImage.GetImages(), lutImage.GetImageCount(), lutImage.GetMetadata(), DirectX::DDS_FLAGS::DDS_FLAGS_NONE, lutPath.c_str()));
-	DX::ThrowIfFailed(SaveToDDSFile(colorImage.GetImages(), colorImage.GetImageCount(), colorImage.GetMetadata(), DirectX::DDS_FLAGS::DDS_FLAGS_NONE, colorPath.c_str()));
 }
 
 void ColorGrading::RefreshDiscoveredLuts()
@@ -1818,6 +1858,12 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 	const auto scenePackIds = catalog.GetEnabledScenePackIds();
 
 	auto& entry = lutCache[normalized];
+	// Called every frame: resolving and stat-ing the file each time costs ~0.75 ms under a virtual file system.
+	const auto now = Util::GetQpcTicks();
+	if (entry.attempted && Util::QpcDeadlinePending(now, entry.nextSourceCheckQpc) && entry.attemptedPackId == activePackId && entry.attemptedScenePackIds == scenePackIds)
+		return &entry;
+	entry.nextSourceCheckQpc = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), kLutSourceCheckIntervalMs);
+
 	const auto resolved = ResolveLutFilePath(normalized);
 
 	std::error_code ec;
@@ -1844,10 +1890,17 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 	entry.attemptedPackId = activePackId;
 	entry.attemptedScenePackIds = scenePackIds;
 
+	if (resolved.empty()) {
+		logger::warn("LUT path '{}' is outside the LUTs folder and was ignored", normalized);
+		entry.error = T(TKEY("lut_outside_directory_error"),
+			"Selected file must be inside Data/SKSE/Plugins/CommunityShaders/LUTs (or the active preset pack's LUTs folder).");
+		entry.attempted = true;
+		return &entry;
+	}
 	if (!IsSupportedLutExtension(resolved)) {
 		entry.error = I18n::GetSingleton()->Format(
 			TKEY("lut_invalid_extension"),
-			{ { "extension", resolved.extension().string() } },
+			{ { "extension", Util::PathHelpers::ToUtf8(resolved.extension()) } },
 			"Invalid extension: {extension}. Only DDS, PNG and BMP are supported.");
 		entry.attempted = true;
 		return &entry;
@@ -1906,7 +1959,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 		}
 
 		entry.texture = eastl::make_unique<Texture3D>(reinterpret_cast<ID3D11Texture3D*>(rawResource));
-		Util::SetResourceName(entry.texture->resource.get(), std::format("ColorGrading::LUT3D::{}", normalized).c_str());
+		Util::SetResourceName(entry.texture->resource.get(), "ColorGrading::LUT3D::%s", normalized.c_str());
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		srvDesc.Format = DirectX::MakeLinear(entry.texture->desc.Format);
@@ -1914,7 +1967,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 		srvDesc.Texture3D.MostDetailedMip = 0;
 		srvDesc.Texture3D.MipLevels = 1;
 		entry.texture->CreateSRV(srvDesc);
-		Util::SetResourceName(entry.texture->srv.get(), std::format("ColorGrading::LUT3D::{} SRV", normalized).c_str());
+		Util::SetResourceName(entry.texture->srv.get(), "ColorGrading::LUT3D::%s SRV", normalized.c_str());
 
 		entry.width = static_cast<uint32_t>(srcMeta.width);
 		entry.height = static_cast<uint32_t>(srcMeta.height);
@@ -1998,7 +2051,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 		}
 
 		entry.texture = eastl::make_unique<Texture3D>(rawTex);
-		Util::SetResourceName(entry.texture->resource.get(), std::format("ColorGrading::LUT2DAs3D::{}", normalized).c_str());
+		Util::SetResourceName(entry.texture->resource.get(), "ColorGrading::LUT2DAs3D::%s", normalized.c_str());
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		srvDesc.Format = kVolumeFormat;
@@ -2006,7 +2059,7 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 		srvDesc.Texture3D.MostDetailedMip = 0;
 		srvDesc.Texture3D.MipLevels = 1;
 		entry.texture->CreateSRV(srvDesc);
-		Util::SetResourceName(entry.texture->srv.get(), std::format("ColorGrading::LUT2DAs3D::{} SRV", normalized).c_str());
+		Util::SetResourceName(entry.texture->srv.get(), "ColorGrading::LUT2DAs3D::%s SRV", normalized.c_str());
 
 		entry.width = dimX;
 		entry.height = dimY;
@@ -2360,7 +2413,10 @@ void ColorGrading::DrawDisplayTransformLutSection()
 	bool changed = false;
 
 	ImGui::BeginDisabled(!editable);
-	changed |= ImGui::Checkbox(T(TKEY("enable_display_transform_lut"), "Enable Display Transform LUT"), &state.enabled);
+	{
+		const SceneWidgetInterceptor::SuspendScope manualControl;
+		changed |= ImGui::Checkbox(T(TKEY("enable_display_transform_lut"), "Enable Display Transform LUT"), &state.enabled);
+	}
 	if (state.enabled) {
 		ImGui::SameLine(0.0f, ImGui::GetStyle().ItemInnerSpacing.x);
 		Util::DrawHdrSdrCapabilityPill(state.supportsHDR);
@@ -2372,24 +2428,27 @@ void ColorGrading::DrawDisplayTransformLutSection()
 		changed |= DrawLutFilePicker("##DisplayLutPicker", state.path, displayLutFilter, displayLutPickerError, editable);
 
 		ImGui::BeginDisabled(!editable);
-		const auto& spaces = getAvailableColorSpaces();
-		changed |= ImGui::Combo(T(TKEY("display_lut_input_space"), "Input Color Space"), &state.inputColorSpace, spaces.data(), static_cast<int>(spaces.size()));
-		Util::HoverTip(T(TKEY("display_lut_input_space_tooltip"), "Linear RGB color space expected by the LUT before any Log encoding."));
+		{
+			const SceneWidgetInterceptor::SuspendScope manualControl;
+			const auto& spaces = getAvailableColorSpaces();
+			changed |= ImGui::Combo(T(TKEY("display_lut_input_space"), "Input Color Space"), &state.inputColorSpace, spaces.data(), static_cast<int>(spaces.size()));
+			Util::HoverTip(T(TKEY("display_lut_input_space_tooltip"), "Linear RGB color space expected by the LUT before any Log encoding."));
 
-		changed |= ImGui::Combo(T(TKEY("display_lut_output_space"), "Output Color Space"), &state.outputColorSpace, spaces.data(), static_cast<int>(spaces.size()));
-		Util::HoverTip(T(TKEY("display_lut_output_space_tooltip"), "RGB color space produced by the LUT. Automatically converted to the display gamut (SDR sRGB / HDR BT2020)."));
+			changed |= ImGui::Combo(T(TKEY("display_lut_output_space"), "Output Color Space"), &state.outputColorSpace, spaces.data(), static_cast<int>(spaces.size()));
+			Util::HoverTip(T(TKEY("display_lut_output_space_tooltip"), "RGB color space produced by the LUT. Automatically converted to the display gamut (SDR sRGB / HDR BT2020)."));
 
-		const char* logModes[] = {
-			T(TKEY("display_lut_log_none"), "None (Linear)"),
-			T(TKEY("log_type_acescct"), "ACEScct"),
-			T(TKEY("log_type_arrilogc4"), "ARRILogC4"),
-			T(TKEY("log_type_sonyslog3"), "SonySLog3"),
-		};
-		changed |= ImGui::Combo(T(TKEY("display_lut_log_mode"), "Log Mode"), &state.logMode, logModes, IM_ARRAYSIZE(logModes));
-		Util::HoverTip(T(TKEY("display_lut_log_mode_tooltip"), "Log encoding applied to scene linear color before sampling the LUT."));
+			const char* logModes[] = {
+				T(TKEY("display_lut_log_none"), "None (Linear)"),
+				T(TKEY("log_type_acescct"), "ACEScct"),
+				T(TKEY("log_type_arrilogc4"), "ARRILogC4"),
+				T(TKEY("log_type_sonyslog3"), "SonySLog3"),
+			};
+			changed |= ImGui::Combo(T(TKEY("display_lut_log_mode"), "Log Mode"), &state.logMode, logModes, IM_ARRAYSIZE(logModes));
+			Util::HoverTip(T(TKEY("display_lut_log_mode_tooltip"), "Log encoding applied to scene linear color before sampling the LUT."));
 
-		changed |= ImGui::Checkbox(T(TKEY("display_lut_supports_hdr"), "Supports HDR Output"), &state.supportsHDR);
-		Util::HoverTip(T(TKEY("display_lut_supports_hdr_tooltip"), "Enable if this LUT natively outputs HDR range. When disabled and HDR Display is active, AutoHDR can expand highlights."));
+			changed |= ImGui::Checkbox(T(TKEY("display_lut_supports_hdr"), "Supports HDR Output"), &state.supportsHDR);
+			Util::HoverTip(T(TKEY("display_lut_supports_hdr_tooltip"), "Enable if this LUT natively outputs HDR range. When disabled and HDR Display is active, AutoHDR can expand highlights."));
+		}
 
 		auto& hdrRef = globals::features::hdrDisplay;
 		const bool hdrActive = hdrRef.loaded && hdrRef.settings.enableHDR;
@@ -2496,7 +2555,10 @@ void ColorGrading::DrawFinishingLutSection()
 	bool changed = false;
 
 	ImGui::BeginDisabled(!editable);
-	changed |= ImGui::Checkbox(T(TKEY("enable_finishing_lut"), "Enable Finishing LUT"), &state.enabled);
+	{
+		const SceneWidgetInterceptor::SuspendScope manualControl;
+		changed |= ImGui::Checkbox(T(TKEY("enable_finishing_lut"), "Enable Finishing LUT"), &state.enabled);
+	}
 	ImGui::EndDisabled();
 
 	if (state.enabled) {
@@ -2504,7 +2566,10 @@ void ColorGrading::DrawFinishingLutSection()
 		changed |= DrawLutFilePicker("##FinishingLutPicker", state.path, finishingLutFilter, finishingLutPickerError, editable);
 
 		ImGui::BeginDisabled(!editable);
-		changed |= ImGui::SliderFloat(T(TKEY("finishing_lut_strength"), "Strength"), &state.strength, 0.0f, 1.0f, "%.2f");
+		{
+			const SceneWidgetInterceptor::SuspendScope manualControl;
+			changed |= ImGui::SliderFloat(T(TKEY("finishing_lut_strength"), "Strength"), &state.strength, 0.0f, 1.0f, "%.2f");
+		}
 		Util::HoverTip(T(TKEY("finishing_lut_strength_tooltip"), "Blend between the post-tonemap image (0) and the full Finishing LUT result (1)."));
 		ImGui::EndDisabled();
 		ImGui::Unindent();

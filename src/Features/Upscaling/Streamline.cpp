@@ -19,7 +19,7 @@
 #include "../../Util.h"
 #include "../../Utils/NvApiDrs.h"
 #include "../Upscaling.h"
-#include "CameraReprojection.h"
+#include "CameraFrameSource.h"
 #include "DLSSGDynamic.h"
 #include "DLSSGPreset.h"
 #include "DX12SwapChain.h"
@@ -27,26 +27,6 @@
 #include "FoveatedRender/Ops.h"
 #include "PerfMode.h"
 #include "Utils/Logging.h"
-
-namespace
-{
-	/**
-	 * @brief The world camera's frame from the engine camera table; nullopt in VR or when the table has no entry.
-	 */
-	std::optional<UpscalingCamera::CameraFrame> GetWorldCameraFrame()
-	{
-		if (globals::game::isVR)
-			return std::nullopt;
-		auto* match = Util::FindWorldCameraEntry();
-		if (!match)
-			return std::nullopt;
-		const auto& view = *match->GetViewData();
-		const auto& runtime = *match->GetFlatRuntimeData();
-		return UpscalingCamera::FromCameraTable(view.viewMat, view.viewProjMatrixUnjittered, view.previousViewProjMatrixUnjittered,
-			float3(runtime.posAdjust.x, runtime.posAdjust.y, runtime.posAdjust.z),
-			float3(runtime.previousPosAdjust.x, runtime.previousPosAdjust.y, runtime.previousPosAdjust.z));
-	}
-}
 
 void LoggingCallback(sl::LogType type, const char* msg)
 {
@@ -122,10 +102,10 @@ void Streamline::LoadInterposer()
 	interposer = LoadLibraryW(interposerPath.c_str());
 	if (interposer == nullptr) {
 		DWORD errorCode = GetLastError();
-		logger::info("[Streamline {}] Failed to load interposer: Error Code {:x}", instanceTag, errorCode);
+		logger::warn("[Streamline {}] Failed to load interposer: Error Code {:x}", instanceTag, errorCode);
 		return;
 	} else {
-		logger::info("[Streamline {}] Interposer loaded at address: {:p}", instanceTag, static_cast<void*>(interposer));
+		logger::debug("[Streamline {}] Interposer loaded at address: {:p}", instanceTag, static_cast<void*>(interposer));
 	}
 
 	// Only log DLL versions from the DX11 instance to avoid duplicate output.
@@ -135,7 +115,7 @@ void Streamline::LoadInterposer()
 			logger::info("[Streamline DX11] {} version: {}", name, versionStr);
 	}
 
-	logger::info("[Streamline {}] Initializing Streamline", instanceTag);
+	logger::debug("[Streamline {}] Initializing Streamline", instanceTag);
 
 	sl::Preferences pref;
 
@@ -179,7 +159,7 @@ void Streamline::LoadInterposer()
 	const wchar_t* pluginPaths[1] = { pluginDirAbsoluteW.c_str() };
 	pref.pathsToPlugins = pluginPaths;
 	pref.numPathsToPlugins = 1;
-	logger::info("[Streamline {}] Plugin search path: {}", instanceTag, pluginDirAbsolute.string());
+	logger::debug("[Streamline {}] Plugin search path: {}", instanceTag, pluginDirAbsolute.string());
 
 	pref.engine = sl::EngineType::eCustom;
 	pref.engineVersion = "1.0.0";
@@ -231,7 +211,7 @@ void Streamline::LoadInterposer()
 
 void Streamline::CheckFeatures(IDXGIAdapter* a_adapter)
 {
-	logger::info("[Streamline {}] Checking features", instanceTag);
+	logger::debug("[Streamline {}] Checking features", instanceTag);
 	DXGI_ADAPTER_DESC adapterDesc;
 	a_adapter->GetDesc(&adapterDesc);
 	reflexSupportedOnCurrentAdapter = adapterDesc.VendorId == kNvidiaVendorId;
@@ -257,7 +237,7 @@ void Streamline::CheckFeatures(IDXGIAdapter* a_adapter)
 			return;
 		}
 
-		logger::info("[Streamline {}] {} feature is loaded", instanceTag, featureName);
+		logger::debug("[Streamline {}] {} feature is loaded", instanceTag, featureName);
 		outAvailable = slIsFeatureSupported(feature, adapterInfo) == sl::Result::eOk;
 	};
 
@@ -500,7 +480,7 @@ bool Streamline::EnsureFrameToken()
 	return frameToken != nullptr;
 }
 
-bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport, uint32_t eyeIndex)
+bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport, bool motionVectorsDilated, uint32_t eyeIndex)
 {
 	if (!initialized)
 		return false;
@@ -522,25 +502,16 @@ bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport, uint32_t eye
 	slConstants.cameraNear = *globals::game::cameraNear;
 	slConstants.cameraFar = *globals::game::cameraFar;
 
-	// The per-frame camera cache holds whichever camera uploaded last, often the first-person camera, which breaks DLSS-G's background reprojection.
-	auto camera = GetWorldCameraFrame();
-	if (!camera) {
-		const auto& frameBuffer = globals::game::frameBufferCached;
-		const auto& cameraPosition = frameBuffer.GetCameraPosAdjust(eyeIndex);
-		const auto& previousCameraPosition = frameBuffer.GetCameraPreviousPosAdjust(eyeIndex);
-		camera = UpscalingCamera::FromConstantBuffer(frameBuffer.GetCameraViewInverse(eyeIndex), frameBuffer.GetCameraViewProjUnjittered(eyeIndex),
-			frameBuffer.GetCameraPreviousViewProjUnjittered(eyeIndex), float3(cameraPosition.x, cameraPosition.y, cameraPosition.z),
-			float3(previousCameraPosition.x, previousCameraPosition.y, previousCameraPosition.z));
-	}
-	const auto& viewMatrix = camera->viewInverse;
-	const auto cameraMatrices = UpscalingCamera::BuildReprojection(viewMatrix, camera->viewProjection, camera->previousViewProjection, camera->origin - camera->previousOrigin);
+	const auto camera = UpscalingCamera::GetCameraFrame(eyeIndex);
+	const auto& viewMatrix = camera.viewInverse;
+	const auto cameraMatrices = UpscalingCamera::BuildReprojection(viewMatrix, camera.viewProjection, camera.previousViewProjection, camera.origin - camera.previousOrigin);
 
 	slConstants.cameraMotionIncluded = sl::Boolean::eTrue;
 	slConstants.cameraPinholeOffset = { 0.f, 0.f };
 	slConstants.cameraRight = { viewMatrix._11, viewMatrix._12, viewMatrix._13 };
 	slConstants.cameraUp = { viewMatrix._21, viewMatrix._22, viewMatrix._23 };
 	slConstants.cameraFwd = { viewMatrix._31, viewMatrix._32, viewMatrix._33 };
-	slConstants.cameraPos = { camera->origin.x, camera->origin.y, camera->origin.z };
+	slConstants.cameraPos = { camera.origin.x, camera.origin.y, camera.origin.z };
 	slConstants.cameraViewToClip = std::bit_cast<sl::float4x4>(cameraMatrices.cameraViewToClip);
 	slConstants.clipToCameraView = std::bit_cast<sl::float4x4>(cameraMatrices.clipToCameraView);
 	slConstants.clipToPrevClip = std::bit_cast<sl::float4x4>(cameraMatrices.clipToPrevClip);
@@ -567,7 +538,8 @@ bool Streamline::CheckFrameConstants(sl::ViewportHandle p_viewport, uint32_t eye
 	slConstants.motionVectors3D = sl::Boolean::eFalse;
 	slConstants.motionVectorsInvalidValue = FLT_MIN;
 	slConstants.orthographicProjection = sl::Boolean::eFalse;
-	slConstants.motionVectorsDilated = sl::Boolean::eFalse;
+	// EncodeTexturesCS dilates the motion vectors (fading out close to the camera), so DLSS must not dilate them again.
+	slConstants.motionVectorsDilated = motionVectorsDilated ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 	slConstants.motionVectorsJittered = sl::Boolean::eFalse;
 
 	if (SL_FAILED(res, slSetConstants(slConstants, *frameToken, p_viewport))) {
@@ -717,7 +689,7 @@ bool Streamline::EvaluateDLSS(sl::ViewportHandle vp, uint32_t eyeIndex,
 	sl::Resource reactiveMaskRes = { sl::ResourceType::eTex2d, reactiveMask, 0 };
 	sl::Resource transparencyMaskRes = { sl::ResourceType::eTex2d, transparencyMask, 0 };
 
-	if (!CheckFrameConstants(vp, eyeIndex))
+	if (!CheckFrameConstants(vp, true, eyeIndex))
 		return false;
 
 	const bool emitPCLMarkers =

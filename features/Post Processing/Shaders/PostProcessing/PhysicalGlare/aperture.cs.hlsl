@@ -105,7 +105,7 @@ float EyelashMask(float2 pos, float radius)
 		return 1.0;
 
 	float mask = 1.0;
-	uint totalLashes = EyelashCount;
+	uint totalLashes = min(EyelashCount, 80u);
 	// Upper lashes: ~60% of count, lower lashes: ~40%
 	uint upperCount = max(totalLashes * 3 / 5, 1u);
 	uint lowerCount = max(totalLashes - upperCount, 1u);

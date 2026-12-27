@@ -1,5 +1,6 @@
 #include "ShadowmapCascadeRasterizerFix.h"
 
+#include "ShadowCascadeCacheFix.h"
 #include "Utils/D3D.h"
 
 void ShadowmapRasterizerFix::Install()
@@ -18,6 +19,12 @@ void ShadowmapRasterizerFix::Install()
 
 void ShadowmapRasterizerFix::BSShadowDirectionalLight_RenderShadowmaps_RenderCascade::thunk(RE::BSShadowDirectionalLight* light, void* a_descriptor, void* arg2, uint32_t flags)
 {
+	// Null in VR, where the engine caches its own cascades and the descriptor layout differs.
+	auto* cached = ShadowCascadeCacheFix::EngineCachesSunCascades() ? nullptr : static_cast<RE::BSShadowLight::ShadowmapDescriptor*>(a_descriptor);
+	// A reused cascade keeps last frame's depth: nothing to draw or clear.
+	if (cached && ShadowCascadeCacheFix::TrySkipCascade(light, *cached, *static_cast<uint32_t*>(arg2)))
+		return;
+
 	// The engine writes the cascade index into the shadowmap descriptor right before this call;
 	// read it rather than counting calls so we can never desync from the engine's own loop (its
 	// cascade count is not capped at 3 like ours). The descriptor layout differs per runtime.
@@ -48,6 +55,8 @@ void ShadowmapRasterizerFix::BSShadowDirectionalLight_RenderShadowmaps_RenderCas
 	globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RASTER_DEPTH_BIAS);
 
 	func(light, a_descriptor, arg2, flags);
+	if (cached)
+		ShadowCascadeCacheFix::CascadeDrawn(light, *cached);
 
 	// Restore unconditionally so the biased table can never leak past this cascade.
 	std::memcpy(gRasterStates, backupGameRasterStates, bytes);

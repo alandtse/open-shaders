@@ -6,17 +6,22 @@
 #include "Globals.h"
 #include "Hooks.h"
 #include "I18n/I18n.h"
+#include "Integrity.h"
 #include "Menu.h"
 #include "Menu/AdvancedSettingsRenderer.h"
 #include "Menu/ThemeManager.h"
 #include "NativeMenu/NativeMenu.h"
 #include "OSAPI/OSPluginApi.h"
+#include "Presets/UnifiedPresetCatalog.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/EditorIDCache.h"
 #include "Utils/FileSystem.h"
 #include "Utils/VersionGate.h"
 #include "VRAPI/CSpluginapi.h"
+
+#include <fstream>
+#include <spdlog/sinks/ostream_sink.h>
 
 std::list<std::string> errors;
 
@@ -32,7 +37,10 @@ void InitializeLog([[maybe_unused]] spdlog::level::level_enum a_level = spdlog::
 		util::report_and_fail("Failed to find standard logging directory"sv);
 	}
 
-	auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path.string(), true);
+	// spdlog's file sink needs an ANSI name, which a Documents folder does not always have.
+	Util::FileHelpers::EnsureDirectoryExists(path.parent_path());
+	auto file = std::make_shared<std::ofstream>(path, std::ios::binary | std::ios::trunc);
+	spdlog::sink_ptr sink(new spdlog::sinks::ostream_sink_mt(*file), [file](auto* a_sink) { delete a_sink; });
 #endif
 
 #ifndef NDEBUG
@@ -97,7 +105,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			if (!messaging || !messaging->RegisterListener(nullptr, PluginApiMessageHandler))
 				logger::error("Failed to register Community Shaders API message listener");
 			else
-				logger::info("Registered Community Shaders API message listener during PostLoad");
+				logger::debug("Registered Community Shaders API message listener during PostLoad");
 
 			break;
 		}
@@ -150,6 +158,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			if (errors.empty()) {
 				globals::OnDataLoaded();
 				State::RegisterSceneTransitions();
+				UnifiedPresetCatalog::GetSingleton().ShowStartupConflicts();
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();
 
@@ -179,6 +188,9 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 			break;
 		}
+	case SKSE::MessagingInterface::kSaveGame:
+		Util::EnvironmentControls::ReleaseTimeForSave();
+		break;
 	case SKSE::MessagingInterface::kPostLoadGame:
 		{
 			AdvancedSettingsRenderer::ResetDevelopmentConditionsState();
@@ -234,6 +246,8 @@ bool Load()
 	auto log = spdlog::default_logger();
 	log->set_level(state->GetLogLevel());
 
+	Integrity::Start();
+
 	for (const auto& plugin : Compatibility::GetIncompatiblePlugins()) {
 		if (std::filesystem::exists(plugin.dll)) {
 			auto dllName = stl::utf16_to_utf8(plugin.dll).value_or("<unicode conversion error>"s);
@@ -288,7 +302,7 @@ bool Load()
 
 	if (errors.empty()) {
 		Hooks::InstallEarlyHooks();
-		logger::info("Calling feature Load methods");
+		logger::debug("Calling feature Load methods");
 		Feature::ForEachLoadedFeature("Load", [](Feature* feature) { feature->Load(); });
 	}
 

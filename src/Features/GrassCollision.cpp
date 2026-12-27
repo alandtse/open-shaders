@@ -56,7 +56,6 @@ struct GrassCollisionShapeCandidate
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	GrassCollision::Settings,
 	EnableGrassCollision,
-	TrackRagdolls,
 	CollisionRadiusScale,
 	GrassInteractionRadius,
 	CollisionImpactStrength,

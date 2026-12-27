@@ -3,6 +3,7 @@
 #include "CursorLoader.h"
 #include "Menu.h"
 #include "Utils/Logging.h"
+#include "Utils/PathKey.h"
 
 #include <stb_image.h>
 
@@ -48,8 +49,8 @@ namespace Util::CursorLoader
 
 		HCURSOR LoadNativeCursor(const std::filesystem::path& path, const ImVec2& hotspot)
 		{
-			int width = 0, height = 0, channels = 0;
-			auto* pixels = stbi_load(path.string().c_str(), &width, &height, &channels, STBI_rgb_alpha);
+			int width = 0, height = 0;
+			auto* pixels = LoadImagePixels(path, width, height);
 			if (!pixels)
 				return nullptr;
 			const SKSE::stl::scope_exit freePixels([pixels] { stbi_image_free(pixels); });
@@ -112,26 +113,33 @@ namespace Util::CursorLoader
 			return !settings.File.empty() ? settings.File : defaultFile;
 		}
 
-		std::filesystem::path ResolvePath(const Menu& menu, const std::string& fileName)
+		bool IsUsableFile(const std::filesystem::path& path)
 		{
-			if (fileName.empty()) {
-				return {};
-			}
-			const auto& preset = menu.GetSettings().SelectedThemePreset;
-			if (!preset.empty()) {
-				auto themePath = Util::PathHelpers::GetThemesPath() / preset / fileName;
-				if (std::filesystem::exists(themePath)) {
-					return themePath;
-				}
-			}
-			auto sharedPath = Util::PathHelpers::GetCursorsPath() / fileName;
-			return std::filesystem::exists(sharedPath) ? sharedPath : std::filesystem::path{};
+			std::error_code ec;
+			return (Util::IsPathWithinDirectory(Util::PathHelpers::GetThemesPath(), path) ||
+					   Util::IsPathWithinDirectory(Util::PathHelpers::GetCursorsPath(), path)) &&
+			       std::filesystem::exists(path, ec);
 		}
 
-		bool IsPathAllowed(const std::filesystem::path& path)
+		/** @brief The theme whose folder has the image: the selected theme, else the slot's source theme. Empty when neither does. */
+		std::string FindSourceTheme(const Menu& menu, const Menu::ThemeSettings::CursorImageSettings& settings, const char* defaultFile)
 		{
-			return Util::IsPathWithinDirectory(Util::PathHelpers::GetThemesPath(), path) ||
-			       Util::IsPathWithinDirectory(Util::PathHelpers::GetCursorsPath(), path);
+			for (const auto& themeName : { menu.GetSettings().SelectedThemePreset, settings.SourceTheme }) {
+				if (!themeName.empty() && IsUsableFile(Util::PathHelpers::GetThemesPath() / PathHelpers::FromUtf8(themeName) / PathHelpers::FromUtf8(EffectiveFile(settings, defaultFile)))) {
+					return themeName;
+				}
+			}
+			return {};
+		}
+
+		std::filesystem::path ResolvePath(const Menu& menu, const Menu::ThemeSettings::CursorImageSettings& settings, const char* defaultFile)
+		{
+			const auto fileName = PathHelpers::FromUtf8(EffectiveFile(settings, defaultFile));
+			if (const auto themeName = FindSourceTheme(menu, settings, defaultFile); !themeName.empty()) {
+				return Util::PathHelpers::GetThemesPath() / PathHelpers::FromUtf8(themeName) / fileName;
+			}
+			const auto sharedPath = Util::PathHelpers::GetCursorsPath() / fileName;
+			return IsUsableFile(sharedPath) ? sharedPath : std::filesystem::path{};
 		}
 	}
 
@@ -144,6 +152,15 @@ namespace Util::CursorLoader
 			arrow.HotspotX = theme.Cursor.HotspotX;
 			arrow.HotspotY = theme.Cursor.HotspotY;
 		}
+	}
+
+	void RecordSourceThemes(const Menu& menu, Menu::ThemeSettings& theme)
+	{
+		ForEachSlot(theme, [&](ImGuiMouseCursor cursor, const char* defaultFile, const Menu::ThemeSettings::CursorImageSettings& settings) {
+			if (auto themeName = FindSourceTheme(menu, settings, defaultFile); !themeName.empty()) {
+				theme.Cursor.Types[static_cast<size_t>(cursor)].SourceTheme = std::move(themeName);
+			}
+		});
 	}
 
 	int GetLoadedCount()
@@ -192,15 +209,14 @@ namespace Util::CursorLoader
 		int loadedCount = 0;
 		int failedCount = 0;
 		ForEachSlot(theme, [&](ImGuiMouseCursor cursor, const char* defaultFile, const Menu::ThemeSettings::CursorImageSettings& settings) {
-			const auto fileName = EffectiveFile(settings, defaultFile);
-			const auto path = ResolvePath(*menu, fileName);
-			if (path.empty() || !IsPathAllowed(path)) {
+			const auto path = ResolvePath(*menu, settings, defaultFile);
+			if (path.empty()) {
 				return;
 			}
 
 			ID3D11ShaderResourceView* srv = nullptr;
 			ImVec2 size{};
-			if (!Util::LoadTextureFromFile(device, path.string().c_str(), &srv, size)) {
+			if (!Util::LoadTextureFromFile(device, path, &srv, size)) {
 				++failedCount;
 				return;
 			}
@@ -220,7 +236,7 @@ namespace Util::CursorLoader
 			if (failedCount > 0) {
 				logger::warn("CursorLoader::Reload: Loaded {} custom cursor image(s); {} file(s) failed to decode", loadedCount, failedCount);
 			} else {
-				logger::info("CursorLoader::Reload: Loaded {} custom cursor image(s)", loadedCount);
+				logger::debug("CursorLoader::Reload: Loaded {} custom cursor image(s)", loadedCount);
 			}
 		}
 		return true;

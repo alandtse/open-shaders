@@ -102,11 +102,20 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 		radius *= lerp(Scale[a / 4][a % 4], Scale[b / 4][b % 4], frac(location));
 	}
 	float2 corner = GetProceduralQuadCorner(vertexID);
-	float2 viewVelocity = mul(FrameBuffer::CameraView[eye], float4(velocity.xyz, 0)).xy;
-	float2 rotated = NativeBillboardOffset(corner, viewVelocity,
+#	if defined(VR)
+	// Both eyes share one card orientation; turning it per eye would give them mismatched images.
+	float3 viewer = 0.5 * (FrameBuffer::CameraPosAdjust[0].xyz + FrameBuffer::CameraPosAdjust[1].xyz);
+	float3 quadRight = NativeUprightRight(position.xyz - viewer, mul(FrameBuffer::CameraViewInverse[0], float4(1, 0, 0, 0)).xyz);
+	float3 quadUp = float3(0, 0, 1);
+#	else
+	float3 quadRight = mul(FrameBuffer::CameraViewInverse[eye], float4(1, 0, 0, 0)).xyz;
+	float3 quadUp = mul(FrameBuffer::CameraViewInverse[eye], float4(0, 1, 0, 0)).xyz;
+#	endif
+	float2 cardVelocity = float2(dot(velocity.xyz, quadRight), dot(velocity.xyz, quadUp));
+	float2 rotated = NativeBillboardOffset(corner, cardVelocity,
 		appearance.y + position.w * appearance.z, BillboardFlags,
 		float2(AspectRatio, SpeedAspect), float2(SpeedStart, SpeedEnd));
-	float3 offset = mul(FrameBuffer::CameraViewInverse[eye], float4(rotated * radius, 0, 0)).xyz;
+	float3 offset = (rotated.x * quadRight + rotated.y * quadUp) * radius;
 	float3 relative = position.xyz - FrameBuffer::CameraPosAdjust[eye].xyz;
 	output.RelativePosition = relative + offset;
 	output.Position = mul(FrameBuffer::CameraViewProj[eye], float4(relative + offset, 1));

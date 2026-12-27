@@ -6,6 +6,7 @@ This directory contains configuration files used by the CI/CD pipeline for build
 
 - `shader-validation.yaml`: Configuration for shader compilation validation using hlslkit (Skyrim SE)
 - `shader-validation-vr.yaml`: VR Configuration for shader compilation validation using hlslkit (Skyrim VR)
+- `shader-validation-terrain-vt.yaml`: Hand-written Lighting and Utility permutations with `EM_TERRAIN_VT`, which the generated config does not carry. Add an entry when a new technique uses the terrain virtual texture; the generation script leaves this file alone. CI adds `VR` for the VR pass
 
 ## Generating Configuration Files
 

@@ -80,6 +80,8 @@ PS_OUTPUT main(PS_INPUT input)
 #		include "Common/ExtendedHorizon.hlsli"
 #	endif
 
+// UNIFIED_WATER only means the feature is loaded. WaterFlowmapAtlas is set per draw once its ObjectUV and
+// CellTexCoordOffset hold flowmap atlas values, so interior water and draws before the atlas loads keep vanilla UVs.
 #	if defined(UNIFIED_WATER)
 static const bool useFlowmapAtlas = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::WaterFlowmapAtlas) != 0;
 #	else
@@ -87,6 +89,7 @@ static const bool useFlowmapAtlas = false;
 #	endif
 
 #	if defined(VC)
+// Vertex-coloured streams keep native distance blending and per-vertex fog.
 static const bool useUnifiedSurface = false;
 #	else
 // Native and replacement tiles meet at cell edges and must share distance and fog interpolation.
@@ -1258,6 +1261,10 @@ float3 GetSunColor(float3 normal, float3 viewDirection, float3 worldPosition, ui
 
 #		if defined(LIGHT_LIMIT_FIX)
 #			include "LightLimitFix/LightLimitFix.hlsli"
+#			if defined(SCREEN_SPACE_SHADOWS) && !defined(NATIVE_LLF)
+#				define CONTACT_DEPTH(pixel) SharedData::DepthTexture.Load(int3(pixel, 0)).x
+#				include "ScreenSpaceShadows/LocalContactTrace.hlsli"
+#			endif
 #		endif
 
 #		if defined(IBL)
@@ -1342,6 +1349,8 @@ PS_OUTPUT main(PS_INPUT input)
 	float skylightingDiffuse = Skylighting::EvaluateDiffuse(skylightingSH, float3(0, 0, 1), Skylighting::GetFadeOutFactor(input.WPosition.xyz));
 
 	wetnessOcclusion = inWorld ? pow(saturate(skylighting), 2) : 0;
+#			else
+	float skylightingDiffuse = 1.0;
 #			endif
 
 #			if defined(SKYLIGHTING)
@@ -1459,15 +1468,10 @@ PS_OUTPUT main(PS_INPUT input)
 		float3 worldPositionWS = input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 		const bool inReflection = Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection;
 
-		// Recovers occlusion for lights with no shadow-map slot; reflection passes render
-		// from another camera, so main-view depth can't be raymarched there.
-		uint contactShadowSteps = 0;
-		float contactShadowFade = 0.0;
-		[branch] if (SharedData::lightLimitFixSettings.EnableContactShadows && inWorld && !inReflection)
-		{
-			contactShadowFade = LightLimitFix::GetContactShadowDistanceFade(viewPosition.z);
-			contactShadowSteps = contactShadowFade > 0.0 ? SharedData::lightLimitFixSettings.ContactShadowMaxSteps : 0;
-		}
+#						if defined(SCREEN_SPACE_SHADOWS)
+		// Reflections render from another camera, whose depth is not the main view's.
+		const float contactStrength = inWorld && !inReflection ? SharedData::lightLimitFixSettings.WaterContactShadowStrength * LocalContact::GetDistanceFade(viewPosition.z) : 0.0;
+#						endif
 #					endif
 
 		[loop] for (uint i = 0; i < lightCount; i++)
@@ -1505,20 +1509,16 @@ PS_OUTPUT main(PS_INPUT input)
 				lightShadow = LightLimitFix::GetShadowLightShadow(light.shadowMapIndex, worldPositionWS, rotationMatrix, 8u, sqrt(light.sizeBias), shadowCoverage);
 			}
 
-			// Skip the raymarch where its result can't matter: already fully shadow-mapped,
-			// or the specular lobe has no contribution from this light at this pixel.
-			[branch] if (contactShadowSteps > 0 && lightShadow != 0.0 && lobeVisible)
+#						if defined(SCREEN_SPACE_SHADOWS)
+			const float rangeShare = lightDist * light.invRadius / LocalContact::RANGE;
+			const float contactWeight = contactStrength * saturate(4.0 - 4.0 * rangeShare * rangeShare);
+			[branch] if (contactWeight > 0.0 && lightShadow != 0.0 && lobeVisible && (light.lightFlags & LightLimitFix::LightFlags::ContactShadow))
 			{
-				const bool isParticleLight = (light.lightFlags & LightLimitFix::LightFlags::Particle) != 0;
-				const bool canContactShadow = isParticleLight ?
-				                                  SharedData::lightLimitFixSettings.EnableParticleContactShadows :
-				                                  !(light.lightFlags & LightLimitFix::LightFlags::Simple);
-				const float contactShadowWeight = contactShadowFade * LightLimitFix::GetContactShadowIntensityFade(lightDist, light.invRadius);
-				if (canContactShadow && contactShadowWeight > 0.0) {
-					float3 lightPositionVS = mul(FrameBuffer::CameraView[eyeIndex], float4(light.positionWS[eyeIndex].xyz, 1)).xyz;
-					lightShadow *= lerp(1.0, LightLimitFix::ContactShadows(viewPosition, screenNoise, normalize(lightPositionVS - viewPosition), lightDist, contactShadowSteps, eyeIndex), contactShadowWeight);
-				}
+				const float3 surfaceUp = float3(0.0, 0.0, viewDirection.z < 0.0 ? 1.0 : -1.0);
+				const float3 contactOrigin = input.WPosition.xyz + LocalContact::EyeOffset(eyeIndex) + surfaceUp * LocalContact::GetOriginOffset(viewPosition.z);
+				lightShadow *= 1.0 - contactWeight * LocalContact::Trace(contactOrigin, light.positionWS[0].xyz, LocalContact::GetReach(light.radius), screenNoise, eyeIndex);
 			}
+#						endif
 
 			specularLighting += lightColor * lightShadow;
 #					else
@@ -1532,7 +1532,7 @@ PS_OUTPUT main(PS_INPUT input)
 #				if defined(UNDERWATER)
 	float3 finalSpecularColor = lerp(Color::Water(ShallowColor.xyz), specularColor, 0.5);
 #					if defined(PHYSICAL_BLOOD)
-	diffuseColor = ApplyPhysicalBloodWaterTint(diffuseColor, input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	diffuseColor = ApplyPhysicalBloodWaterTint(diffuseColor, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 #					endif
 	float3 finalColor = saturate(1 - length(input.WPosition.xyz) * 0.002) * ((1 - fresnel) * (diffuseColor - finalSpecularColor)) + finalSpecularColor;
 	// Add ripple and splash color effects for underwater
@@ -1567,7 +1567,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
 #						if defined(PHYSICAL_BLOOD)
-	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 #						endif
 
 #						if defined(PHYSICAL_SKY)
@@ -1717,7 +1717,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float3 finalColor = lerp(refractionColor, finalColorPreFog, waterOpacity);
 #						if defined(PHYSICAL_BLOOD)
-	float4 bloodTint = GetPhysicalBloodWaterTint(input.WPosition.xyz, normal, surfaceShadow, eyeIndex);
+	float4 bloodTint = GetPhysicalBloodWaterTint(input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 	// Fog is affine, so tint the whole result; shallow refraction would otherwise erase small deposits:
 	// F(blood) = F(surface) + transmission * (blood - surface).
 	float3 foggedBloodColor = finalColorPreFog + surfaceTransmission * (bloodTint.rgb - unfoggedSurfaceColor);

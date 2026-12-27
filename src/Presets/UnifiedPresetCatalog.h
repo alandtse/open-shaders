@@ -213,6 +213,10 @@ public:
 	bool DeletePackSettings(const std::string& id, const std::filesystem::path& relative, std::span<const std::string> paths, bool entireFile);
 	/** @brief Deletes settings across files as one rollback-capable preset transaction. */
 	bool DeletePackSettings(const std::string& id, const PresetContent::Selection& selection);
+	/** @brief Keeps a pack made in game off, across restarts too, until the user applies it. */
+	void RequireManualApply(const std::string& id);
+	/** @brief Toasts the packs automatic activation left off because they conflict; call once ImGui is initialised. */
+	void ShowStartupConflicts() const;
 	/** @brief Whether a pack has its own deletable library folder. */
 	bool CanDeletePack(const std::string& id) const;
 	/** @brief Disables a pack and moves its folder to the library's hidden deleted-presets folder. */
@@ -283,6 +287,8 @@ private:
 	bool ApplyChange(const std::function<bool()>& change, const std::function<bool()>& rollback = {}, bool forceFormReload = false);
 	/** @brief Removes a pack's selected layers inside an active selection transaction. */
 	bool DeactivatePack(const std::string& id);
+	/** @brief Records that the user turned every layer of a pack off; the caller persists. */
+	void MarkDisabled(const std::string& id);
 	/** @brief Adds a pack whose Baseline sets settings the user changed to the pending overlap prompt. */
 	void QueueBaselineOverlap(const std::string& packId, const std::vector<Feature*>& features);
 
@@ -313,6 +319,7 @@ private:
 	std::vector<std::string> baselinePackIds;
 	std::vector<std::string> baselinePackOrder;
 	std::vector<std::string> enabledScenePackIds;
+	std::vector<std::string> startupConflictIds;
 	std::map<std::string, PresetActivation::Footprint> sceneFootprints;
 	mutable std::map<std::string, std::pair<std::uint64_t, std::vector<std::string>>> conflictCache;
 	std::optional<PostProcessingMode::Mode> activePipeline;

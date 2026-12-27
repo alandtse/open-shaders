@@ -64,7 +64,16 @@ public:
 	explicit Renderer(PhysicalSnow& a_owner) noexcept :
 		owner(a_owner) {}
 
-	void SetupResources() override { owner.SetupGraphicsResources(); }
+	void SetupResources() override
+	{
+		// The runtime is shared, so an exception here would take blood and leaves down with the snow.
+		try {
+			owner.SetupGraphicsResources();
+		} catch (const std::exception& error) {
+			owner.setupFailed = true;
+			logger::error("[PhysicalSnow] Renderer setup failed: {}", error.what());
+		}
+	}
 	void Reset() override { owner.ResetClientState(); }
 	void ClearShaderCache() override
 	{
@@ -78,6 +87,10 @@ public:
 	void Draw(const ScreenSpacePhysicalParticles::Core::ParticleRenderContext& a_context) override
 	{
 		owner.DrawParticles(a_context);
+	}
+	[[nodiscard]] bool HasIdleWork() const override
+	{
+		return ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().EventRouteActive(owner.terminalRoute.index) || SnowTransport::needed();
 	}
 
 private:
@@ -108,6 +121,7 @@ void PhysicalSnow::SetupResources()
 	}
 	try {
 		SetupRuntime();
+		EnsureShaders();
 		ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().AddObserver(this);
 		ScreenSpacePhysicalParticles::ActorCoatings::GetSingleton().SetChannelProvider(
 			ScreenSpacePhysicalParticles::CoatingChannel::kSnow, this);
@@ -164,7 +178,7 @@ void PhysicalSnow::SetupRuntime()
 	if (SnowTransport::available())
 		SnowTransport::setup(renderClass);
 	SetupGraphicsResources();
-	logger::info(
+	logger::debug(
 		"[PhysicalSnow] SSPP adapter registered: owner={:08X}, flight={}, terminalRoute={}, template={}, renderClass={}",
 		ownerFeature,
 		flightProfile,
@@ -335,27 +349,18 @@ void PhysicalSnow::SetupGraphicsResources()
 		DX::ThrowIfFailed(device->CreateRasterizerState(&desc, rasterizerState.put()));
 		Util::SetResourceName(rasterizerState.get(), "PhysicalSnow::RasterizerState");
 	}
-	EnsureShaders();
 	if (terminalStorage)
 		static_cast<void>(terminalStorage->EnsureResources());
 }
 
 void PhysicalSnow::EnsureShaders()
 {
-	if (!terminalVertexShader) {
-		terminalVertexShader.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalSnow\\PhysicalSnowShared.hlsl",
-			{ { "VSHADER", "" }, { "TERMINAL_SNOW", "" } }, "vs_5_0", "VSMain")));
-	}
-	if (!vertexShader) {
-		vertexShader.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalSnow\\PhysicalSnowShared.hlsl",
-			{ { "VSHADER", "" } },
-			"vs_5_0",
-			"VSMain")));
-	}
-	if (!pixelShader) {
-		std::vector<std::pair<const char*, const char*>> defines{ { "PSHADER", "" } };
+	shaders.Update([this](Util::AsyncShaderSet& a_set) {
+		if (terminalStorage)
+			terminalStorage->QueueShaders(a_set);
+		a_set.Add<ID3D11VertexShader>(terminalVertexShader, L"Data\\Shaders\\PhysicalSnow\\PhysicalSnowShared.hlsl", { { "VSHADER", "" }, { "TERMINAL_SNOW", "" } }, "VSMain");
+		a_set.Add<ID3D11VertexShader>(vertexShader, L"Data\\Shaders\\PhysicalSnow\\PhysicalSnowShared.hlsl", { { "VSHADER", "" } }, "VSMain");
+		Util::AsyncShaderSet::Defines defines{ { "PSHADER", "" } };
 		if (globals::features::ibl.loaded)
 			defines.emplace_back("IBL", "");
 		if (globals::features::skylighting.loaded)
@@ -370,12 +375,8 @@ void PhysicalSnow::EnsureShaders()
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
 			defines.emplace_back("CLOUD_SHADOWS", "");
-		pixelShader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalSnow\\PhysicalSnowShared.hlsl",
-			defines,
-			"ps_5_0",
-			"PSMain")));
-	}
+		a_set.Add<ID3D11PixelShader>(pixelShader, L"Data\\Shaders\\PhysicalSnow\\PhysicalSnowShared.hlsl", std::move(defines), "PSMain");
+	});
 }
 
 bool PhysicalSnow::RendererReady() const noexcept
@@ -648,6 +649,7 @@ void PhysicalSnow::EarlyPrepass()
 	if (!runtime.Ready())
 		return;
 	static_cast<void>(runtime.SetRendererEnabled(renderClass, settings.enabled));
+	EnsureShaders();
 	try {
 		if (!RendererReady())
 			SetupGraphicsResources();
@@ -671,13 +673,13 @@ void PhysicalSnow::EarlyPrepass()
 	SnowTransport::renderer(configured && RendererReady() && !cell->IsInteriorCell());
 	std::optional<RE::NiPoint3> burstOrigin;
 	bool burstRequested = false;
-	{
+	if (configured && RendererReady() && terminalStorage && terminalStorage->IsReady()) {
 		std::lock_guard lock(diagnosticMutex);
 		burstRequested = diagnosticBurst.exchange(false);
 		if (burstRequested)
 			burstOrigin = diagnosticOrigin;
 	}
-	if (burstRequested && configured) {
+	if (burstRequested) {
 		using namespace ScreenSpacePhysicalParticles::Core;
 		BurstRequestGPU request{};
 		const auto position = burstOrigin.value_or(player->GetPosition() + RE::NiPoint3{ 0, 0, player->GetHeight() + kDiagnosticBurstHeightUnits });
@@ -720,6 +722,7 @@ void PhysicalSnow::EarlyPrepass()
 void PhysicalSnow::ClearShaderCache()
 {
 	SnowTransport::surveyClear();
+	shaders.Cancel();
 	vertexShader = nullptr;
 	terminalVertexShader = nullptr;
 	pixelShader = nullptr;

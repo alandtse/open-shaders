@@ -323,7 +323,7 @@ struct LinearLighting::Hooks
 	static void Install()
 	{
 		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
-		logger::info("[LinearLighting] Installed lighting shader hook");
+		logger::debug("[LinearLighting] Installed lighting shader hook");
 	}
 };
 

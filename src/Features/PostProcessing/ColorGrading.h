@@ -66,6 +66,7 @@ struct ColorGrading : public PostProcessFeature
 		std::string error;
 		std::filesystem::path resolvedPath;
 		std::filesystem::file_time_type lastWriteTime{};
+		int64_t nextSourceCheckQpc = 0;
 		std::string attemptedPackId;
 		std::vector<std::string> attemptedScenePackIds;
 		uint64_t resourceVersion = 0;
@@ -271,6 +272,9 @@ struct ColorGrading : public PostProcessFeature
 	virtual void RestoreDefaultSettings() override;
 	virtual void LoadSettings(json&) override;
 	virtual void SaveSettings(json&) override;
+	/// Adds the file behind each Display Transform and Finishing LUT, keyed by its place in a preset's LUTs folder.
+	/// A LUT that has no file, or sits outside the LUTs folders, is left out.
+	virtual void CollectPresetFiles(const json& a_settings, std::map<std::string, std::filesystem::path>& a_files) const override;
 	virtual void ApplyContextualDefaults(json&) const override;
 
 	virtual void DrawSettings() override;

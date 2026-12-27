@@ -45,6 +45,15 @@ namespace UpscalingCamera
 		return { a_view.Invert(), a_viewProjection, a_previousViewProjection, a_origin, a_previousOrigin };
 	}
 
+	/** @brief Reads the world camera's table entry outside VR, else the per-frame constant buffer cache; the table is never looked up in VR. */
+	template <class FindTableEntry, class ReadTableEntry, class ReadCache>
+	CameraFrame SelectCameraFrame(bool a_isVR, FindTableEntry&& a_findTableEntry, ReadTableEntry&& a_readTableEntry, ReadCache&& a_readCache)
+	{
+		if (auto* entry = a_isVR ? nullptr : a_findTableEntry())
+			return a_readTableEntry(*entry);
+		return a_readCache();
+	}
+
 	/** @brief Builds unjittered row-vector transforms, accounting for the change in camera-relative origin. */
 	inline Reprojection BuildReprojection(
 		const DirectX::SimpleMath::Matrix& a_cameraViewInverse,

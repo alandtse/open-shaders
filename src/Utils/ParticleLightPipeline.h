@@ -5,6 +5,7 @@
 #include "RE/N/NiPSysData.h"
 
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <shared_mutex>
 #include <vector>
@@ -63,8 +64,12 @@ namespace ParticleLighting
 		void ClearEmitters();
 		/** @brief Collect a recognized emitter, returning whether its pass should draw. */
 		bool CheckPass(RE::BSRenderPass* pass);
-		/** @brief Expand captured emitters relative to the frame's eye positions. */
-		void Collect(eastl::vector<LightData>& lights, const RE::NiPoint3* eyePositions, int eyeCount);
+		/**
+		 * @brief Expand captured emitters relative to the frame's eye positions.
+		 * @param castsContactShadow Flags the lights of the emitters it accepts, never grouping them with rejected ones.
+		 */
+		void Collect(eastl::vector<LightData>& lights, const RE::NiPoint3* eyePositions, int eyeCount,
+			const std::function<bool(const RE::NiAVObject*)>& castsContactShadow);
 		struct NativeSample
 		{
 			float3 position{}, emission{};

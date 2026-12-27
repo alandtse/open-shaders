@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MaterialExtensions.h"
 #include "TruePBR.h"
 
 enum class PBRFlags : uint32_t
@@ -46,19 +47,7 @@ enum class PBRShaderFlags : uint32_t
 class BSLightingShaderMaterialPBR : public RE::BSLightingShaderMaterialBase
 {
 public:
-	struct MaterialExtensions
-	{
-		TruePBR::PBRTextureSetData* textureSetData = nullptr;
-		TruePBR::PBRMaterialObjectData* materialObjectData = nullptr;
-		std::optional<std::array<float, 4>> nifThinSurfaceParameters;
-		std::optional<std::array<float, 2>> nifFuzzParameters;
-		/**
-		 * FormID of the TESObjectREFR whose Clone3D call last wrote MATO data to this
-		 * material.  Used by the fork-before-write check to detect when a pooled material
-		 * instance would be overwritten by a different ref, triggering a clone instead.
-		 */
-		RE::FormID lastOwnerRefFormID = 0;
-	};
+	using MaterialExtensions = PBRMaterialExtensions<TruePBR::PBRTextureSetData, TruePBR::PBRMaterialObjectData>;
 
 	inline static constexpr auto FEATURE = static_cast<RE::BSShaderMaterial::Feature>(32);
 
@@ -68,7 +57,7 @@ public:
 	inline static constexpr auto FeaturesTexture0 = static_cast<RE::BSTextureSet::Texture>(7);
 	inline static constexpr auto FeaturesTexture1 = static_cast<RE::BSTextureSet::Texture>(6);
 
-	/** @brief Destructor that removes this material from the global tracking map. */
+	/** @brief Removes this material from live settings updates. */
 	~BSLightingShaderMaterialPBR();
 
 	// override (BSLightingShaderMaterialBase)
@@ -210,15 +199,21 @@ public:
 	/** @brief Returns the glint rendering parameters for this material's base surface. */
 	const GlintParameters& GetGlintParameters() const;
 
-	inline static std::unordered_map<BSLightingShaderMaterialPBR*, MaterialExtensions> All;
+	inline static std::set<BSLightingShaderMaterialPBR*> All;
 	/** @brief Guards All: materials are created, copied and destroyed on the main thread and on background loader threads (Clone3D, NIF loads). Recursive for ApplyTextureSetData inside the settings iterations; never held across engine calls. */
 	inline static std::recursive_mutex AllMutex;
 
-	/** @brief Returns the material's extensions, creating them on first use; locks AllMutex for the lookup only. */
-	static MaterialExtensions& GetExtensions(BSLightingShaderMaterialPBR* material)
+	/** @brief Snapshot the extension data before calling into the engine. */
+	static MaterialExtensions GetExtensions(const BSLightingShaderMaterialPBR* material)
 	{
 		std::lock_guard lock(AllMutex);
-		return All[material];
+		return material->extensions;
+	}
+
+	/** @brief Update live settings membership while holding AllMutex. */
+	void SetExtensions(const MaterialExtensions& updated)
+	{
+		extensions.Assign(this, All, updated);
 	}
 
 	// members
@@ -260,4 +255,5 @@ public:
 	float projectedMaterialSpecularLevel = 0.04f;
 	GlintParameters projectedMaterialGlintParameters;
 	std::string inputFilePath = "";
+	MaterialExtensions extensions;
 };

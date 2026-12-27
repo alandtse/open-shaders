@@ -4,6 +4,7 @@
 #include <cctype>
 #include <ranges>
 
+#include "EngineFixes/ShadowCascadeCacheFix.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
@@ -15,6 +16,7 @@
 #include "Util.h"
 #include "Utils/DebugSection.h"
 #include "Utils/StringUtils.h"
+#include "Utils/UI.h"
 
 #define I18N_KEY_PREFIX "feature.terrain_shadows."
 
@@ -108,7 +110,7 @@ namespace
 		{
 			const auto result = stl::detour_thunk<ConsoleCommandHook>(REL::RelocationID(50157, 51084));
 			if (result == NO_ERROR)
-				logger::info("[Terrain Shadows] Installed console time-change hook");
+				logger::debug("[Terrain Shadows] Installed console time-change hook");
 			else
 				logger::error("[Terrain Shadows] Failed to install console time-change hook: {}", result);
 		}
@@ -132,7 +134,7 @@ namespace
 
 			const auto result = stl::detour_thunk<VRFastTravelHook>(REL::RelocationID(39373, 40445));
 			if (result == NO_ERROR)
-				logger::info("[Terrain Shadows] Installed VR fast-travel completion hook");
+				logger::debug("[Terrain Shadows] Installed VR fast-travel completion hook");
 			else
 				logger::error("[Terrain Shadows] Failed to install VR fast-travel completion hook: {}", result);
 		}
@@ -157,7 +159,7 @@ namespace
 		{
 			const auto result = stl::detour_thunk<PapyrusSetGlobalValueHook>(REL::RelocationID(55352, 55923));
 			if (result == NO_ERROR)
-				logger::info("[Terrain Shadows] Installed Papyrus GameHour change hook");
+				logger::debug("[Terrain Shadows] Installed Papyrus GameHour change hook");
 			else
 				logger::error("[Terrain Shadows] Failed to install Papyrus GameHour change hook: {}", result);
 		}
@@ -169,7 +171,8 @@ namespace
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	TerrainShadows::Settings,
-	EnableTerrainShadow)
+	EnableTerrainShadow,
+	ReplaceFarCascadeTerrain)
 
 void TerrainShadows::PostPostLoad()
 {
@@ -218,6 +221,10 @@ void TerrainShadows::SaveSettings(json& o_json)
 void TerrainShadows::DrawSettings()
 {
 	ImGui::Checkbox(T(TKEY("enable_terrain_shadow"), "Enable Terrain Shadow"), &settings.EnableTerrainShadow);
+	if (ImGui::Checkbox(T(TKEY("replace_far_cascade_terrain"), "Replace Far Cascade Terrain"), &settings.ReplaceFarCascadeTerrain))
+		ShadowCascadeCacheFix::Invalidate();
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("%s", T(TKEY("replace_far_cascade_terrain_tooltip"), "Stops drawing terrain into the farthest sun shadow cascade and relies on terrain shadows there instead. Saves some shadow rendering, but ridges lower than a few metres no longer cast shadows at that distance."));
 }
 
 void TerrainShadows::DrawDebugSection()
@@ -326,7 +333,7 @@ void TerrainShadows::Precompute()
 	if (!globals::terrainHeightMap->GetCached())
 		return;
 
-	logger::info("Creating shadow texture...");
+	logger::debug("Creating shadow texture...");
 	{
 		if (texShadowHeight) {
 			auto context = globals::d3d::context;

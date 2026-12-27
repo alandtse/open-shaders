@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -117,6 +118,10 @@ namespace Util::EnvironmentControls
 	bool IsTimePausedByPreview();
 	/// Return the timescale to restore when resuming.
 	float GetSavedTimeScale();
+	/// Give the game its own timescale back while it saves; ReturnPauseAfterSave() pauses it again.
+	void ReleaseTimeForSave();
+	/// Called once a frame, also with shader effects off; returns the pause once the save is over.
+	void ReturnPauseAfterSave();
 	/// Reset the running or saved timescale to its default.
 	void ResetTimeScale();
 	/// Keep time running across loading, sleep/wait and fast-travel menus.
@@ -224,7 +229,8 @@ namespace Util
 
 	void StoreTransform3x4NoScale(DirectX::XMFLOAT3X4& Dest, const RE::NiTransform& Source);
 
-	float4 TryGetWaterData(float offsetX, float offsetY);
+	/** @brief Samples cell water relative to the supplied eye position or the active view. */
+	float4 TryGetWaterData(float offsetX, float offsetY, const RE::NiPoint3* a_eyePosition = nullptr);
 	float4 GetCameraData();
 	bool GetTemporal();
 	// Toggle the ISTemporalAA scene-resolve flag (companion to GetTemporal).
@@ -468,6 +474,19 @@ namespace Util
      */
 	[[nodiscard]] RE::BGSTextureSet* GetSeasonalSwap(RE::BGSTextureSet* textureSet);
 
+	/** @brief Whether Seasons of Skyrim (po3_SeasonsOfSkyrim.dll) is loaded. */
+	[[nodiscard]] inline bool IsSeasonsOfSkyrimLoaded()
+	{
+		static const bool loaded = GetModuleHandle(L"po3_SeasonsOfSkyrim.dll") != nullptr;
+		return loaded;
+	}
+
+	/**
+	 * @brief GetSeasonalSwap for land that may never have loaded. Seasons of Skyrim writes pad12C only when the engine
+	 * sets up a loaded cell's land, so this asks it for the swap in the current season and worldspace instead.
+	 */
+	[[nodiscard]] RE::BGSTextureSet* ResolveSeasonalSwap(RE::BGSTextureSet* textureSet);
+
 	// TESForm formatting helpers
 	std::string FormatTESForm(const RE::TESForm* form);
 	std::string FormatWeather(const RE::TESWeather* weather);
@@ -524,6 +543,9 @@ namespace Util
 	 */
 	RE::TESWorldSpace* GetLandDataWorldspace(RE::TESWorldSpace* worldSpace);
 
+	/** @brief Calls `visit` with every cell of the loaded exterior grid and its absolute cell coordinates. */
+	void ForEachGridCell(const std::function<void(RE::TESObjectCELL& cell, int32_t x, int32_t y)>& visit);
+
 	/**
 	 * @brief Converts a 2D world position to cell coordinates.
 	 *
@@ -564,6 +586,8 @@ namespace Util
 	 * @param edgePadding World units the four side planes are pushed outward.
 	 */
 	void ComputeFrustumPlanes(RE::NiFrustumPlanes& out, const RE::NiFrustum& viewFrustum, const RE::NiTransform& transform, float edgePadding = 0.0f);
+	/** @brief The six frustum planes (inward normal, distance) of a view-projection whose positions are camera-relative. Exact per eye in VR. */
+	void ComputeCameraRelativeFrustumPlanes(float (*out)[4], const Matrix& viewProj);
 
 	/** @brief True when a sphere is not fully outside any of the frustum's planes. */
 	[[nodiscard]] bool IsSphereInFrustum(const RE::NiFrustumPlanes& frustum, const RE::NiPoint3& center, float radius);

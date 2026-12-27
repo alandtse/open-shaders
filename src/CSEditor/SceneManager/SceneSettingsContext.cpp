@@ -8,6 +8,7 @@
 #include "State.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Game.h"
+#include "Utils/PathKey.h"
 #include "Utils/SettingsCatalog.h"
 
 #include <algorithm>

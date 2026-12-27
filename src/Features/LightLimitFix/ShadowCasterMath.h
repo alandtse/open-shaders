@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../Utils/MathUtils.h"
+#include "../../Utils/ObjectAddress.h"
 
 #include <algorithm>
 #include <cmath>
@@ -154,7 +155,7 @@ namespace ShadowCasterManager
 	// (BSShadowLight is pointer-aligned). Callers stop at the first implausible entry.
 	inline bool IsPlausibleShadowLightPtr(std::uintptr_t raw) noexcept
 	{
-		return raw >= 0x10000ull && raw < 0x0000800000000000ull && (raw & 0x7) == 0;
+		return Util::IsPlausibleObjectAddress(raw);
 	}
 
 	/// How far a challenger must out-score a light already holding a shadow slot.
@@ -191,6 +192,13 @@ namespace ShadowCasterManager
 	inline bool KeepsLastValidOnAcquire(int32_t a_lastValidFrame, int32_t a_nowFrame) noexcept
 	{
 		return a_lastValidFrame == a_nowFrame;
+	}
+
+	/// Whether a light refused for its rooms is filed under them again: once a_interval frames after its last filing if what the filing
+	/// reads has changed, and a newly refused one after its share past a_shortest, as a whole room can go out of view in one frame.
+	inline bool RefilesRefusedLight(bool a_filed, bool a_changed, uint32_t a_framesWaited, uint32_t a_interval, uint32_t a_shortest) noexcept
+	{
+		return a_filed ? a_changed && a_framesWaited >= a_interval : a_framesWaited + a_shortest >= a_interval;
 	}
 
 	/// Share of the live fade a light's score fade takes each frame: a flicker averages out over about twenty frames.

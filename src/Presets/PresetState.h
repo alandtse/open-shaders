@@ -6,10 +6,13 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "Utils/StringUtils.h"
@@ -23,15 +26,49 @@ namespace PresetState
 	inline constexpr const char* kBootPreferencesVersionKey = "bootPreferencesVersion";
 	inline constexpr int kBootPreferencesVersion = 1;
 	inline constexpr const char* kBaseSettingsCustomizationsKey = "baseSettingsCustomizations";
+	/** @brief Set in the customization record until the first load of an imported document is saved. */
+	inline constexpr const char* kImportingKey = "importing";
 	inline constexpr const char* kBaselineOrderVersionKey = "baselineOrderVersion";
 	inline constexpr int kBaselineOrderVersion = 1;
 	inline constexpr const char* kPreferredScenePacksKey = "preferredScenePackIds";
 	inline constexpr const char* kScenePackOrderKey = "scenePackOrder";
 	inline constexpr const char* kUnavailableChoicesKey = "unavailablePresetChoices";
+	inline constexpr const char* kImportedLegacyPresetIds = "importedLegacyPresetIds";
 	inline constexpr std::array kPrivateKeys{
 		"featureSettingsVersion", "normalizedFeatureNames", "baseSettingsCustomizations",
-		"removedLegacyPackIds", "disabledBaselinePackIds", "enabledScenePackIds",
+		kImportedLegacyPresetIds, "removedLegacyPackIds", "disabledBaselinePackIds", "enabledScenePackIds",
 		"disabledScenePackIds", kPreferredScenePacksKey, kScenePackOrderKey, kUnavailableChoicesKey, "automaticPresets", "lastSharedActivePackId", "lastSharedBaselinePackIds", "baseSettingsOrderCustomized", "baselinePackOrder", kBaselineOrderVersionKey
+	};
+
+	/** @brief Keeps parsed preset files, so a rescan only reads the ones whose size or modification time changed. */
+	class DocumentCache
+	{
+	public:
+		/** @param read Reads and parses the file; a failed read is retried on the next call. */
+		std::optional<nlohmann::json> Read(const std::filesystem::path& path, auto read)
+		{
+			std::error_code error;
+			const std::filesystem::directory_entry file(path, error);
+			const auto modified = file.last_write_time(error);
+			const auto size = error ? 0 : file.file_size(error);
+			if (error)
+				return read(path);
+			const std::scoped_lock lock(mutex);
+			auto& entry = entries[path.native()];
+			if (!entry.document || entry.modified != modified || entry.size != size)
+				entry = { modified, size, read(path) };
+			return entry.document;
+		}
+
+	private:
+		struct Entry
+		{
+			std::filesystem::file_time_type modified;
+			std::uintmax_t size = 0;
+			std::optional<nlohmann::json> document;
+		};
+		std::mutex mutex;
+		std::unordered_map<std::filesystem::path::string_type, Entry> entries;
 	};
 
 	/** @brief Reads explicit boot preferences and drops copied defaults from legacy settings. */

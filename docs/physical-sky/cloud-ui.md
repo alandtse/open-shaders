@@ -71,7 +71,8 @@ texture, which is drawn inside the altitude profile's low-cloud band:
 - Source data: the generated NDF height/modeling maps, the profile LUT and the top-expansion LUT.
 - Excluded by design: local clouds, wind, evolution, detail shape noise and lighting. The result is
   a smooth, static density preview of the authored coverage and vertical profile.
-- The preview refreshes when the settings change or the camera moves 32 m; otherwise it is static.
+- While the page is open, the preview refreshes when the settings change or the camera moves 32 m;
+  otherwise it is static.
 - `cloudCrossSectionDirty` / `cloudCrossSectionReady` gate the dispatch. If the shader or texture is
   unavailable, the altitude profile falls back to its plain altitude band.
 

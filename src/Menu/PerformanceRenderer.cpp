@@ -124,7 +124,7 @@ static bool DrawProfileCard(const char* title, const char* description, bool sel
 	const float padding = ThemeManager::Constants::BUTTON_PADDING * scale;
 	const ImVec2 cardMin = ImGui::GetCursorScreenPos();
 	const ImVec2 cardSize(ImGui::GetContentRegionAvail().x, kProfileCardHeight * scale);
-	const bool pressed = ImGui::InvisibleButton("##ProfileCard", cardSize);
+	const bool pressed = ImGui::InvisibleButton("##ProfileCard", cardSize, ImGuiButtonFlags_EnableNav);
 	const bool hovered = ImGui::IsItemHovered();
 	const bool held = ImGui::IsItemActive();
 	const ImVec2 cardMax = ImGui::GetItemRectMax();

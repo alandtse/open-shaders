@@ -45,6 +45,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float volumetricLightingPower = VLSourceTex.Sample(VLSourceSampler, screenPosition).x;
 	float3 volumetricLightingColor = VolumetricLightingColor.xyz;
 #		if defined(EFFECTS11)
+	// Interior Sun cells (interior with directional shadows) keep the game's rays, so no preset cap or grade there
 	if (SharedData::enbSettings.Enable && !(SharedData::InInterior && SharedData::HasDirectionalShadows)) {
 		// Preset intensities are far above vanilla, so the accumulated power must be capped or the rays become a flat veil
 		volumetricLightingPower = saturate(volumetricLightingPower);

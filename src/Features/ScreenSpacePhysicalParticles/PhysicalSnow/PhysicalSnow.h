@@ -5,8 +5,10 @@
 #include "../Actors/CoatingChannel.h"
 #include "Buffer.h"
 #include "Feature.h"
+#include "Features/ScreenSpacePhysicalParticles/Core/IdleTracker.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "SnowWeather.h"
+#include "Utils/AsyncShaderSet.h"
 
 #include <atomic>
 #include <memory>
@@ -115,9 +117,11 @@ private:
 		};
 		bool EnsureResources();
 		void Reset();
+		void QueueShaders(Util::AsyncShaderSet& a_set);
 		void ClearShaders();
 		[[nodiscard]] bool IsReady() const noexcept override;
 		void Consume(const ScreenSpacePhysicalParticles::Core::GPUEventConsumerContext& a_context) override;
+		[[nodiscard]] float LingerSeconds() const noexcept override;
 		void Draw(ID3D11DeviceContext* a_context, std::uint32_t a_kind);
 		/**
 		 * @brief A pool's current bindings, empty for an invalid or unallocated pool.
@@ -147,6 +151,7 @@ private:
 		winrt::com_ptr<ID3D11ComputeShader> prepareCS, updateCS, transferCS;
 		winrt::com_ptr<ID3D11SamplerState> rippleSampler;
 		float lastUpdate{}, lastSolidUpdate{};
+		ScreenSpacePhysicalParticles::Core::ResidentLifetime solidLifetime, waterLifetime;
 		std::array<std::uint32_t, 2> failedRequest{};
 		bool allocationFailed{};
 	};
@@ -206,6 +211,7 @@ private:
 	std::unique_ptr<Renderer> renderer;
 	std::unique_ptr<TerminalStorage> terminalStorage;
 	std::unique_ptr<ConstantBuffer> renderCB;
+	Util::AsyncShaderSet shaders;
 	winrt::com_ptr<ID3D11VertexShader> vertexShader;
 	winrt::com_ptr<ID3D11VertexShader> terminalVertexShader;
 	winrt::com_ptr<ID3D11PixelShader> pixelShader;

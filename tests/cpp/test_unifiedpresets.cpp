@@ -14,6 +14,7 @@
 #include "CSEditor/SceneManager/SceneEntryDraft.h"
 #include "CSEditor/SceneManager/SceneEntryPrecedence.h"
 #include "CSEditor/SceneManager/ScenePresetPauses.h"
+#include "Presets/BaseSettingsCustomization.h"
 #include "Presets/BaselineCompatibility.h"
 #include "Presets/LegacyPreset.h"
 #include "Presets/PresetActivation.h"
@@ -21,6 +22,72 @@
 #include "Presets/PresetState.h"
 #include "Utils/RenderTaskQueue.h"
 #include "Utils/SettingsPatch.h"
+
+TEST_CASE("Wetness presets import the old multiplier only when the pack omits hair wetness", "[presets][baseline-compatibility]")
+{
+	using File = BaselineManager::BaselineFile;
+	const File legacy{ .featureName = "WetnessEffects", .values = { { "SkinWetness", 0.95 }, { "EnableWetnessEffects", 0 } } };
+	const File explicitHair{ .featureName = "WetnessEffects", .values = { { "HairWetness", 0 } } };
+	std::vector<File> files{ explicitHair, legacy };
+	BaselineCompatibility::ResolvePack(files, 1);
+	REQUIRE(files.size() == 2);
+	CHECK(files.back().values == json{ { "HairWetness", 0.95 }, { "EnableWetnessEffects", 0 } });
+	BaselineCompatibility::ResolvePack(files, 1);
+	CHECK(files.back().values.at("HairWetness") == 0.95);
+
+	for (const bool first : { true, false }) {
+		files = { first ? legacy : explicitHair, first ? explicitHair : legacy };
+		BaselineCompatibility::ResolvePack(files);
+		CHECK(files[first ? 0 : 1].values == json{ { "EnableWetnessEffects", 0 } });
+		CHECK(files[first ? 1 : 0].values == explicitHair.values);
+	}
+	files = { legacy };
+	files.front().values["HairWetness"] = 0;
+	BaselineCompatibility::ResolvePack(files);
+	CHECK(files.front().values == json{ { "HairWetness", 0 }, { "EnableWetnessEffects", 0 } });
+	files = { legacy, legacy };
+	files.back().values["SkinWetness"] = 0;
+	BaselineCompatibility::ResolvePack(files);
+	CHECK(files.back().values.at("HairWetness") == 0);
+	files = { legacy };
+	files.front().featureName = "Other";
+	BaselineCompatibility::ResolvePack(files);
+	CHECK(files.front().values == legacy.values);
+}
+
+TEST_CASE("Wetness aliases retain the authored scene key and respect explicit values by period", "[presets][baseline-compatibility]")
+{
+	using namespace PresetContent;
+	const json day{ { "feature", "WetnessEffects" }, { "setting", "SkinWetness" }, { "value", 0.95 }, { "period", "Day" } };
+	auto night = day;
+	night["period"] = "Night";
+	const json current{ { "feature", "WetnessEffects" }, { "setting", "HairWetness" }, { "value", 0 }, { "period", "Night" } };
+	auto retained = json::array();
+	const auto rows = ResolveSceneEntries(json::array({ day, night, current }), false, [](const auto&) { return true; }, [&](const auto& item) { retained.push_back(item); });
+	REQUIRE(rows.size() == 2);
+	CHECK(rows.front().item.at("setting") == "HairWetness");
+	CHECK(rows.front().item.at("value") == 0.95);
+	CHECK(rows.back().item == current);
+	CHECK(retained == json::array({ night }));
+	auto saved = json::array();
+	AppendSceneEntry(saved, rows.front().item, rows.front().source);
+	CHECK(saved == json::array({ day }));
+
+	const auto path = "TimeOfDay/Day/A_WetnessEffects.json";
+	const json legacy{ { "SkinWetness", 0.95 }, { "nested", { { "SkinWetness", 0.1 } } } };
+	std::vector<File> files{ { path, {}, std::optional<json>{ legacy } } };
+	const auto address = "scene/timeofday/day/WetnessEffects/HairWetness";
+	auto effective = DescribePack(files);
+	CHECK(effective.at(address).at("value") == 0.95);
+	CHECK(effective.contains("scene/timeofday/day/WetnessEffects/nested/SkinWetness"));
+	files.front().document->emplace("HairWetness", 0);
+	CHECK(DescribePack(files).at(address).at("value") == 0);
+	using namespace ScenePresetPauses;
+	const State previous{ { "A", "WetnessEffects", {}, "SkinWetness", "Day" } };
+	const State migrated{ { "A", "WetnessEffects", {}, "HairWetness", "Day" } };
+	CHECK(ResolvePauses(previous) == migrated);
+	CHECK(ResolvePauses(SerializedPauses(migrated, previous)) == migrated);
+}
 
 TEST_CASE("Lighting preset aliases fill only missing utility sliders within a pack", "[presets][baseline-compatibility]")
 {
@@ -37,6 +104,7 @@ TEST_CASE("Lighting preset aliases fill only missing utility sliders within a pa
 			{ "effectLightingMult", 0.75 },
 			{ "ambientMult", 0.25 },
 			{ "fireEffectMult", 2.7 },
+			{ "fireEffectCurve", 1.25 },
 		},
 	};
 	const File utility{
@@ -50,13 +118,25 @@ TEST_CASE("Lighting preset aliases fill only missing utility sliders within a pa
 		BaselineCompatibility::ResolvePack(files, 1);
 		REQUIRE(files.size() == 4);
 		CHECK(files[utilityFirst ? 1 : 2].values == utility.values);
-		CHECK(files[utilityFirst ? 2 : 1].values == nlohmann::json{ { "ambientMult", 0.25 }, { "fireEffectMult", 2.7 },
+		CHECK(files[utilityFirst ? 2 : 1].values == nlohmann::json{ { "ambientMult", 0.25 }, { "fireEffectMult", 2.7 }, { "fireEffectCurve", 1.25 },
 														{ "emitColorMult", 0.8 }, { "glowmapMult", 8 }, { "effectLightingMult", 0.75 } });
 		CHECK(files.back().packId == lighting.packId);
 		CHECK(files.back().filePath == lighting.filePath);
 		CHECK(files.back().featureName == "CSUtility");
 		CHECK(files.back().values == nlohmann::json{ { "directionalLightMult", 1.5 }, { "pointLightMult", 0.5 } });
 	}
+}
+
+TEST_CASE("Linear Lighting fire settings stay separate from utility controls", "[presets][baseline-compatibility]")
+{
+	std::vector<BaselineManager::BaselineFile> files{
+		{ .featureName = "LinearLighting", .values = { { "fireEffectMult", 2.7 }, { "fireEffectCurve", 1.25 } } },
+		{ .featureName = "CSUtility", .values = { { "fireEffectMult", 0 } } },
+	};
+	BaselineCompatibility::ResolvePack(files);
+	REQUIRE(files.size() == 2);
+	CHECK(files.front().values == json{ { "fireEffectMult", 2.7 }, { "fireEffectCurve", 1.25 } });
+	CHECK(files[1].values == json{ { "fireEffectMult", 0 } });
 }
 
 TEST_CASE("Explicit utility lighting wins for aliases and leaves both ambient sliders independent", "[presets][baseline-compatibility]")
@@ -127,6 +207,8 @@ TEST_CASE("Saved flat scene assignments preserve Linear Lighting ambient and unr
 {
 	const json ambient{ { "feature", "LinearLighting" }, { "setting", "ambientMult" }, { "value", 0.4 }, { "originalValue", 0.25 } };
 	const json sun{ { "feature", "LinearLighting" }, { "setting", "directionalLightMult" }, { "value", 10 } };
+	const json fire{ { "feature", "LinearLighting" }, { "setting", "fireEffectMult" }, { "value", 2.7 } };
+	const json curve{ { "feature", "LinearLighting" }, { "setting", "fireEffectCurve" }, { "value", 1.0 } };
 	auto nested = sun;
 	nested["path"] = { "group" };
 	auto invalid = sun;
@@ -137,15 +219,17 @@ TEST_CASE("Saved flat scene assignments preserve Linear Lighting ambient and unr
 			resolved.push_back(entry.item);
 		return resolved;
 	};
-	auto entries = resolve(json::array({ ambient, sun, nested, invalid }));
-	REQUIRE(entries.size() == 4);
+	auto entries = resolve(json::array({ ambient, sun, nested, invalid, fire, curve }));
+	REQUIRE(entries.size() == 6);
 	CHECK(entries[0] == ambient);
 	CHECK(entries[1] == json{ { "feature", "CSUtility" }, { "setting", "directionalLightMult" }, { "value", 10 } });
 	CHECK(entries[2] == nested);
 	CHECK(entries[3] == invalid);
+	CHECK(entries[4] == fire);
+	CHECK(entries[5] == curve);
 	CHECK(resolve(entries) == entries);
 	entries.erase(entries.begin());
-	CHECK(resolve(entries) == json::array({ entries[0], nested, invalid }));
+	CHECK(resolve(entries) == json::array({ entries[0], nested, invalid, fire, curve }));
 }
 
 TEST_CASE("Preset aliases keep scene transitions and yield to explicit utility settings", "[presets]")
@@ -325,83 +409,43 @@ TEST_CASE("Pack conflicts use valid effective assignments across edited siblings
 	}
 }
 
-TEST_CASE("Light Limit Fix baselines ignore upstream local shadow settings", "[presets][baseline-compatibility]")
+TEST_CASE("Missing preset settings are listed once per feature without rejecting supported values", "[presets][baseline-compatibility]")
 {
-	const nlohmann::json upstream{
+	BaselineManager::MissingSettings missing;
+	const json supported{ { "EnableContactShadows", false }, { "ShadowSettings", { { "MaxRedrawPerFrame", 4 } } } };
+	json values{
 		{ "EnableLocalShadows", true },
-		{ "LocalShadowFilterScale", 1.0 },
-		{ "LocalShadowResolution", 0 },
-		{ "LocalShadowSamples", 8 },
-		{ "LocalShadowSlots", 16 },
-	};
-	const nlohmann::json supported{
 		{ "EnableContactShadows", true },
-		{ "ShadowSettings", { { "MaxRedrawPerFrame", 8 } } },
+		{ "ShadowSettings", { { "MaxRedrawPerFrame", 8 }, { "Retired", 2 } } },
 	};
-	auto values = upstream;
-	BaselineCompatibility::EraseIgnoredSettings("LightLimitFix", values);
-	CHECK(values.empty());
+	CHECK(BaselineCompatibility::PruneSettings("LightLimitFix", values, supported, missing).empty());
+	CHECK(values == json{ { "EnableContactShadows", true }, { "ShadowSettings", { { "MaxRedrawPerFrame", 8 } } } });
 
-	values = upstream;
-	BaselineCompatibility::EraseIgnoredSettings("AnotherFeature", values);
-	CHECK(values == upstream);
-
-	values = upstream;
-	values.update(supported);
-	values["LocalShadowSlot"] = 16;
-	BaselineCompatibility::EraseIgnoredSettings("LightLimitFix", values);
-	std::vector<std::string> unknown;
-	Util::Settings::CollectUnknownSettingKeys(values, supported, "", unknown);
-	CHECK(unknown == std::vector<std::string>{ "LocalShadowSlot" });
-	values.erase("LocalShadowSlot");
-	CHECK(values == supported);
+	json another{ { "EnableLocalShadows", false }, { "LocalShadowSlots", 16 } };
+	CHECK(BaselineCompatibility::PruneSettings("LightLimitFix", another, supported, missing).empty());
+	CHECK(another.empty());
+	json fog{ { "volumetricFogDistance", 60000.0 }, { "volumetricFogEnabled", 1 } };
+	CHECK(BaselineCompatibility::PruneSettings("ExponentialHeightFog", fog, { { "volumetricFogEnabled", 0 } }, missing).empty());
+	CHECK(fog == json{ { "volumetricFogEnabled", 1 } });
+	CHECK(missing == BaselineManager::MissingSettings{
+						 { "LightLimitFix", { "EnableLocalShadows", "LocalShadowSlots", "ShadowSettings.Retired" } },
+						 { "ExponentialHeightFog", { "volumetricFogDistance" } } });
 }
 
-TEST_CASE("Exponential Height Fog baselines ignore retired volumetric settings", "[presets][baseline-compatibility]")
+TEST_CASE("Preset warnings follow the current schema and keep invalid values separate", "[presets][baseline-compatibility]")
 {
-	const nlohmann::json supported{ { "volumetricFogEnabled", 0 }, { "volumetricFogStartDistance", 100.0 } };
-	auto values = supported;
-	values["volumetricDepthDistributionScale"] = 8.0;
-	values["volumetricFarGridPixelSize"] = 64;
-	values["volumetricFarGridSizeZ"] = 32;
-	values["volumetricFogDistance"] = 60000.0;
-	values["volumetricGridPixelSize"] = 16;
-	values["volumetricGridSizeZ"] = 64;
-	values["volumetricHistoryMissSampleCount"] = 4;
-	values["volumetricHistoryWeight"] = 0.96;
-	values["volumetricNearGridDistance"] = 8000.0;
-	values["volumetricSampleJitterMultiplier"] = 0.0;
-	values["volumetricShadowBias"] = 0.002;
-	values["volumetricUpsampleJitterMultiplier"] = 1.0;
-	values["volumetricGridSize"] = 64;
+	BaselineManager::MissingSettings missing;
+	const json supported{ { "LocalShadowSlots", 4 }, { "Group", { { "Enabled", false } } } };
+	json values{ { "LocalShadowSlots", 16 } };
+	CHECK(BaselineCompatibility::PruneSettings("LightLimitFix", values, supported, missing).empty());
+	CHECK(values.at("LocalShadowSlots") == 16);
+	CHECK(missing.empty());
 
-	BaselineCompatibility::EraseIgnoredSettings("ExponentialHeightFog", values);
-	std::vector<std::string> unknown;
-	Util::Settings::CollectUnknownSettingKeys(values, supported, "", unknown);
-	CHECK(unknown == std::vector<std::string>{ "volumetricGridSize" });
-	values.erase("volumetricGridSize");
-	CHECK(values == supported);
-}
-
-TEST_CASE("Baseline compatibility selects keys by feature name", "[presets][baseline-compatibility]")
-{
-	static constexpr std::string_view firstKeys[]{ "FirstKey" };
-	static constexpr std::string_view secondKeys[]{ "SecondKey", "SharedKey" };
-	static constexpr BaselineCompatibility::FeatureRule rules[]{
-		{ "FirstFeature", firstKeys },
-		{ "SecondFeature", secondKeys },
-	};
-	const nlohmann::json original{ { "FirstKey", 1 }, { "SecondKey", 2 }, { "SharedKey", true } };
-
-	auto values = original;
-	BaselineCompatibility::EraseIgnoredSettings<rules>("FirstFeature", values);
-	const nlohmann::json firstExpected{ { "SecondKey", 2 }, { "SharedKey", true } };
-	CHECK(values == firstExpected);
-
-	values = original;
-	BaselineCompatibility::EraseIgnoredSettings<rules>("SecondFeature", values);
-	const nlohmann::json secondExpected{ { "FirstKey", 1 } };
-	CHECK(values == secondExpected);
+	values["Group"] = { { "Enabled", "invalid" }, { "Removed", true } };
+	const auto errors = BaselineCompatibility::PruneSettings("LightLimitFix", values, supported, missing);
+	CHECK(errors == std::vector<std::string>{ "Group.Enabled (wrong type)" });
+	CHECK(missing == BaselineManager::MissingSettings{ { "LightLimitFix", { "Group.Removed" } } });
+	CHECK(values == json{ { "LocalShadowSlots", 16 } });
 }
 
 TEST_CASE("Scene presets take precedence over values saved for the same scene", "[presets][scene-settings]")
@@ -575,17 +619,53 @@ TEST_CASE("Base Settings default to all enabled and retain explicit disabled cho
 	REQUIRE(PresetState::DiscoverBaselines(nlohmann::json::object(), order, false).at("baselinePackIds").empty());
 }
 
+TEST_CASE("First preset discovery preserves shared Post Processing settings beneath the active pack", "[presets][base-customization]")
+{
+	const json::json_pointer bloom("/Post Processing/COD Bloom");
+	const auto threshold = bloom / "settings" / "Threshold";
+	json original;
+	original[bloom / "enabled"] = false;
+	original[threshold] = 0.25;
+	original["Post Processing"]["LUT"]["enabled"] = true;
+	json active;
+	active[bloom / "enabled"] = true;
+	active[threshold] = 0.75;
+	json sources = json::object();
+	BaseSettingsCustomization::AddSource(sources, "DONG CS 26.02.18", active);
+	const auto disabled = BaseSettingsCustomization::Reconcile(json::object(), sources, json::object(), true);
+	CHECK(BaseSettingsCustomization::UserLayer(original, disabled.state) == original);
+	const auto first = BaseSettingsCustomization::Reconcile(json::object(), sources, active, true);
+	auto shared = original;
+	Util::Settings::RestoreSettings(shared, json::object(), first.removed);
+	CHECK(shared == original);
+
+	const auto restarted = BaseSettingsCustomization::Reconcile(json::parse(first.state.dump()), sources, active);
+	CHECK(restarted.removed.empty());
+	const auto personal = BaseSettingsCustomization::UserLayer(shared, restarted.state);
+	CHECK_FALSE(personal.contains(bloom));
+	auto effective = shared;
+	Util::Settings::MergeSettings(effective, active);
+	CHECK(effective.at(bloom) == active.at(bloom));
+	const auto applied = effective;
+	effective[threshold] = 0.5;
+	const auto edited = BaseSettingsCustomization::SaveEdits(restarted.state, effective, applied, active);
+	CHECK(BaseSettingsCustomization::UserLayer(shared, edited).at(threshold) == 0.5);
+}
+
 TEST_CASE("Upstream preset-state saves do not discard OS preferences", "[presets]")
 {
 	const nlohmann::json privateState{ { "disabledBaselinePackIds", { "Off" } }, { "baseSettingsCustomizations", { "Feature" } },
+		{ "importedLegacyPresetIds", { "DONG CS 26.02.18" } },
 		{ "removedLegacyPackIds", { "Legacy - Old" } }, { "automaticPresets", false } };
-	const auto restored = PresetState::RestorePrivateState({ { "activePackId", "CS Selection" } }, privateState);
+	auto restored = PresetState::RestorePrivateState({ { "activePackId", "CS Selection" } }, privateState);
 	REQUIRE(restored.at("activePackId") == "CS Selection");
 	REQUIRE(restored.at("disabledBaselinePackIds") == nlohmann::json({ "Off" }));
 	REQUIRE(restored.at("baseSettingsCustomizations") == nlohmann::json({ "Feature" }));
 	REQUIRE(restored.at("removedLegacyPackIds") == nlohmann::json({ "Legacy - Old" }));
 	REQUIRE(restored.at("automaticPresets") == false);
 	REQUIRE(PresetState::RestorePrivateState({ { "automaticPresets", true } }, privateState).at("automaticPresets") == true);
+	PresetActivation::RetainInstalledChoices(restored, [](const auto&) { return true; });
+	REQUIRE(PresetState::ReadIds(restored, PresetState::kImportedLegacyPresetIds) == std::vector<std::string>{ "DONG CS 26.02.18" });
 }
 
 TEST_CASE("Legacy settings saves retain the last shared Base Settings selection", "[presets]")
@@ -788,6 +868,34 @@ TEST_CASE("Automatic scene presets resolve current conflicts in stable order", "
 	REQUIRE(Select(candidates, {}, existing, true).enabled == std::vector<std::string>{ "First", "Third" });
 	REQUIRE_FALSE(Conflicts({ { "same", 1 } }, { { "same", 1.0 } }));
 	REQUIRE(Conflicts({ { "exclusive/e11", true } }, { { "exclusive/e11", true } }));
+}
+
+TEST_CASE("Auto Apply leaves incompatible presets to the user", "[presets]")
+{
+	using namespace PresetActivation;
+	const Candidate newer{ "Newer", { { "weather/day", 1 } }, false };
+	const Candidate usable{ "Usable", { { "weather/day", 2 } } };
+	const std::array priority{ newer.id, usable.id };
+
+	const auto selection = Select({ newer, usable }, {}, {}, true, priority);
+	CHECK(selection.enabled == std::vector{ usable.id });
+	CHECK(selection.blocked.empty());
+
+	const std::array chosen{ newer.id };
+	CHECK(Select({ newer, usable }, chosen, {}, true, priority).enabled == std::vector{ newer.id });
+	CHECK(Select({ newer, usable }, chosen, {}, false).enabled == std::vector{ newer.id });
+}
+
+TEST_CASE("Startup reports each preset conflict once", "[presets]")
+{
+	using namespace PresetActivation;
+	const std::vector<Candidate> candidates{ { "New", { { "weather/day", 1 } } }, { "Old", { { "weather/day", 2 } } } };
+	const std::vector<std::string> priority{ "New", "Old" };
+	const std::vector<std::string> old{ "Old" };
+	const auto replaced = Select(candidates, old, {}, true, priority);
+	CHECK(FindNewlyBlocked(replaced, old, old) == old);
+	CHECK(FindNewlyBlocked(Select(candidates, replaced.enabled, {}, true, priority), replaced.enabled, priority).empty());
+	CHECK(FindNewlyBlocked(Select(candidates, {}, {}, true, priority), {}, {}) == old);
 }
 
 TEST_CASE("Auto Apply prioritizes Post Processing and E11 only among new scenes", "[presets]")
@@ -1557,6 +1665,49 @@ TEST_CASE("Primary preset files shadow complete fallback documents before parsin
 	REQUIRE(PresetState::FindFirstExistingPayload(roots, "missing.json").empty());
 	REQUIRE(PresetState::FindFirstExistingPayload(roots, "../outside.json").empty());
 	REQUIRE(PresetState::FindFirstExistingPayload(roots, roots[0] / relative).empty());
+}
+
+TEST_CASE("Rescans only read preset files that changed", "[presets]")
+{
+	const auto path = std::filesystem::temp_directory_path() /
+	                  std::format("preset_cache_{}_{}.json", ::GetCurrentProcessId(), std::chrono::steady_clock::now().time_since_epoch().count());
+	struct RemoveFile
+	{
+		std::filesystem::path path;
+		~RemoveFile()
+		{
+			std::error_code error;
+			std::filesystem::remove(path, error);
+		}
+	} cleanup{ path };
+	const auto write = [&](std::string_view data, std::chrono::seconds age) {
+		std::ofstream(path, std::ios::binary | std::ios::trunc) << data;
+		std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now() - age);
+	};
+	int reads = 0;
+	const auto read = [&](const std::filesystem::path& file) -> std::optional<nlohmann::json> {
+		++reads;
+		std::ifstream input(file);
+		auto document = nlohmann::json::parse(input, nullptr, false);
+		return document.is_discarded() ? std::nullopt : std::optional(std::move(document));
+	};
+	PresetState::DocumentCache cache;
+	CHECK_FALSE(cache.Read(path, read));
+
+	reads = 0;
+	write(R"({"Value":1})", std::chrono::seconds(30));
+	CHECK(cache.Read(path, read) == nlohmann::json{ { "Value", 1 } });
+	CHECK(cache.Read(path, read) == nlohmann::json{ { "Value", 1 } });
+	CHECK(reads == 1);
+
+	write(R"({"Value":2})", std::chrono::seconds(20));
+	CHECK(cache.Read(path, read) == nlohmann::json{ { "Value", 2 } });
+	CHECK(reads == 2);
+
+	write("{invalid", std::chrono::seconds(10));
+	CHECK_FALSE(cache.Read(path, read));
+	CHECK_FALSE(cache.Read(path, read));
+	CHECK(reads == 4);
 }
 
 TEST_CASE("Malformed preset state cannot escape the preset root", "[presets]")

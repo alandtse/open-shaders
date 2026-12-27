@@ -71,7 +71,7 @@ namespace EffectSourceCompatibility
 			return S_OK;
 		} catch (const std::bad_alloc&) {
 			return E_OUTOFMEMORY;
-		} catch (const std::filesystem::filesystem_error&) {
+		} catch (const std::system_error&) {
 			return E_FAIL;
 		}
 	}

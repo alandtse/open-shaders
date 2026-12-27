@@ -4,8 +4,10 @@
 
 #include <ctime>
 #include <filesystem>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -37,10 +39,9 @@ public:
 		std::string description;
 		/// `_metadata.enabled`; a disabled file is skipped at discovery.
 		bool enabled = true;
-
-		// Keys the feature does not serialize; dropped from values when the file is applied
-		std::vector<std::string> unknownKeys;
 	};
+
+	using MissingSettings = std::map<std::string, std::set<std::string>>;
 
 	static constexpr std::string_view kFailedToLoad = "failed to load";
 	static constexpr std::string_view kLoadedWithIgnoredKeys = "loaded with some settings ignored";
@@ -87,8 +88,14 @@ public:
 	size_t ApplyBaselines(const std::string& featureName, json& featureJson, std::span<const std::string> packIds = {});
 	/** @brief Builds the validated partial contribution, optionally restricted to one enabled pack. */
 	json BuildFeatureBaseline(const std::string& featureName, const json& known, std::string_view packId = {});
-	/** @brief Records installed Base Settings suppliers independently of their enabled state. */
-	json BuildCustomizationSources();
+	/**
+	 * @brief Records installed Base Settings suppliers independently of their enabled state
+	 * @param previous The saved customization state; a supplier that cannot be read keeps the values recorded there
+	 * @param active The settings enabled suppliers own; receives those of an enabled supplier that cannot be read
+	 */
+	json BuildCustomizationSources(const json& previous, json* active = nullptr);
+	/** @brief Missing setting paths grouped by feature for one installed preset. */
+	const MissingSettings& GetMissingSettings(const std::string& packId) const;
 
 	/**
 	 * @brief Gets list of all discovered Baseline files
@@ -213,13 +220,14 @@ private:
 	json SanitizeJsonData(const json& jsonData, const json& mapEntries);
 
 	/**
-	 * @brief Drops from a file the keys the feature does not serialize, warning about them, so the rest still applies.
-	 * @param file The file to prune; the dropped keys are added to its unknownKeys
+	 * @brief Skips missing settings and reports invalid values so the rest of the file still applies.
+	 * @param file The file to prune
 	 * @param featureJson Canonical settings blob; an empty object has no shape and prunes nothing
 	 */
 	void PruneUnknownKeys(BaselineFile& file, const json& featureJson);
 
 	std::vector<BaselineFile> files;
+	std::unordered_map<std::string, MissingSettings> missingSettings;
 	std::unordered_map<std::string, std::vector<size_t>> featureFileMap;  // Maps feature name to file indices
 	bool discovered = false;
 	std::uint64_t revision = 0;

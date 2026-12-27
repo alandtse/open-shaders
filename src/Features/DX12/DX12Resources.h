@@ -11,6 +11,7 @@
 #include "ReferencePlacement.h"
 #include "ScenePrepMath.h"
 #include "SpatialGrid.h"
+#include "TilePreparationPolicy.h"
 
 #include <atomic>
 #include <cstdint>
@@ -33,7 +34,6 @@ namespace DX12
 	class TaskScheduler;
 	class AlphaBakeCache;
 	struct AlphaBakeJob;
-	struct InteriorPreparationBatch;
 	struct SceneCaptureProgress;
 	struct SceneCaptureMeshCache;
 	class PreparedGeometryIndex;
@@ -86,6 +86,7 @@ namespace DX12
 		uint64_t bytes = 0;
 		uint8_t preparationAttempts = 0;
 		int64_t retryAfterQpc = 0;
+		bool evictedBefore = false;
 		State state = State::Requested;
 		bool preparationValidated = false;
 		bool enumerationComplete = false;
@@ -115,7 +116,6 @@ namespace DX12
 		uint32_t rejectedLights = 0;
 		bool enumerationComplete = false;
 		bool wholeCell = false;
-		bool spatialBoundsComplete = false;
 		bool hasUnattachedCells = false;
 		std::string failureReason;
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
@@ -148,10 +148,7 @@ namespace DX12
 		std::shared_ptr<const PreparedGeometryIndex> preparedGeometry;
 
 		/** @brief A consolidated cell may only be replaced by another complete capture. */
-		[[nodiscard]] bool NeedsWholeCellRefresh() const noexcept
-		{
-			return wholeCell && resident.front() && resident.front()->state == Tile::State::Requested;
-		}
+		[[nodiscard]] bool NeedsWholeCellRefresh() const;
 	};
 
 	/** @brief Reports whether a drawn shape's world bound can fall in any requested tile. */
@@ -178,7 +175,6 @@ namespace DX12
 	struct PreparationStats
 	{
 		PreparationTiming active, predictive, corners, capture, publication;
-		uint64_t reusedInterior = 0;
 	};
 
 	/** @brief Owns resident and predictive tiles and publishes immutable grid snapshots. */
@@ -347,13 +343,14 @@ private:
 	{
 		uint32_t scope = 0;
 		int64_t deadline = 0;
-		uint64_t cpuHeadroom = 0, gpuHeadroom = 0;
-		bool cpuBlocked = false, gpuBlocked = false;
+		DX12::ConsolidationHeadroom cpu, gpu;
+		uint32_t memoryFailures = 0;
+		int64_t refreshDeadline = 0;
 	};
 	ConsolidationRetry liveConsolidationRetry, loadingConsolidationRetry;
 	/** @brief Publishes a consolidation status message when not loading. */
 	void ReportConsolidation(bool loading, std::string status);
-	/** @brief Records a deferred consolidation retry with current memory headroom. */
+	/** @brief Records a deferred consolidation retry and the memory that blocked it. */
 	void DeferConsolidation(ConsolidationRetry& retry, bool loading, bool cpuBlocked, bool gpuBlocked, std::string reason);
 	/** @brief Publishes completed preparation results for the current pump. */
 	void PumpCompletedPreparations(DX12::ResourceGrid& target, const std::shared_ptr<DX12::TaskScheduler>& scheduler,
@@ -395,7 +392,6 @@ private:
 	std::unique_ptr<DX12::ScenePrepWorker> worker;
 	uint32_t workerRestarts = 0;
 	bool workerUnavailable = false;
-	std::shared_ptr<const DX12::InteriorPreparationBatch> interiorBatch;
 	std::unique_ptr<DX12::SceneCaptureProgress> sceneCapture;
 	std::unique_ptr<DX12::SceneCaptureMeshCache> sceneCaptureMeshes;
 	uint32_t sceneCaptureMeshScope = 0;

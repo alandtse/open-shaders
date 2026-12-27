@@ -93,6 +93,8 @@ namespace DX12Native
 			failure.clear();
 			return true;
 		} catch (const std::exception& error) {
+			if (Util::CaughtOutOfMemory())
+				throw;
 			failure = error.what();
 			return false;
 		}
@@ -107,7 +109,7 @@ namespace DX12Native
 		const uint64_t bytes = device->GetResourceAllocationInfo(0, 1, &desc).SizeInBytes;
 		if (!bytes || bytes == UINT64_MAX)
 			throw std::runtime_error("Invalid native acceleration allocation");
-		if (bytes > videoBudget.Query(device.get(), 0).effectiveBytes)
+		if (bytes > VideoMemoryBudget::Query(device.get(), 0).effectiveBytes)
 			throw AllocationDeferred{};
 		return Util::CreateNativeResource(device.get(), a_heap, desc, a_state, a_name);
 	}
@@ -160,7 +162,7 @@ namespace DX12Native
 		planned.reserve(a_shapes.size());
 		BottomBatch batch;
 		const uint64_t transientLimit = PendingSurfaceVisibilityDeadline() ? kBottomBatchDuringSurfaceBytes : kBottomBatchTransientBytes;
-		const uint64_t allowance = videoBudget.Query(device.get(), 0).effectiveBytes;
+		const uint64_t allowance = VideoMemoryBudget::Query(device.get(), 0).effectiveBytes;
 		for (const auto& shape : a_shapes) {
 			if (!shape || !shape->identity || shape->positions.empty() ||
 				shape->indices.empty() || shape->indices.size() % 3u ||
@@ -441,6 +443,7 @@ namespace DX12Native
 		published.reset();
 		targetRevision = 0;
 		targetScope = 0;
+		stalled = false;
 	}
 
 	void AccelerationScene::Advance(std::shared_ptr<const SceneInputs> a_inputs)
@@ -454,20 +457,25 @@ namespace DX12Native
 		if (!a_inputs || !a_inputs->residency || !a_inputs->residency->requested.front().scope)
 			return;
 		const uint32_t scope = a_inputs->residency->requested.front().scope;
-		if (!target || targetRevision != a_inputs->geometryRevision || targetScope != scope) {
+		const auto isCurrent = [&] { return published && published->geometryRevision == targetRevision && published->scope == targetScope; };
+		// A scene that changes faster than it builds would otherwise never be shown.
+		const bool unfinished = target && targetScope == scope && !stalled && !a_inputs->geometry.empty() && !isCurrent();
+		if (!unfinished && (!target || targetRevision != a_inputs->geometryRevision || targetScope != scope)) {
+			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
+			for (const auto& input : a_inputs->geometry)
+				if (input)
+					wanted.insert(input->mesh);
 			if (targetScope && targetScope != scope)
 				Reset();
 			else {
 				++generation;
-				published.reset();
+				if (a_inputs->geometry.empty())
+					published.reset();
 			}
+			stalled = false;
 			target = std::move(a_inputs);
 			targetRevision = target->geometryRevision;
 			targetScope = scope;
-			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
-			for (const auto& input : target->geometry)
-				if (input)
-					wanted.insert(input->mesh);
 			std::erase_if(bottoms, [&](const auto& pair) {
 				return !wanted.contains(pair.first);
 			});
@@ -477,7 +485,7 @@ namespace DX12Native
 		}
 		if (!target)
 			return;
-		const bool current = published && published->geometryRevision == targetRevision && published->scope == targetScope;
+		const bool current = isCurrent();
 		if (current && !topStale && compactions.empty())
 			return;
 
@@ -506,8 +514,10 @@ namespace DX12Native
 					missing.push_back(input);
 			}
 			if (!missing.empty()) {
-				if (!BuildBottoms(*available, missing))
+				if (!BuildBottoms(*available, missing)) {
 					*available = {};
+					stalled = true;
+				}
 				return;
 			}
 			if (pending)
@@ -529,17 +539,24 @@ namespace DX12Native
 			if (!std::ranges::any_of(builds, [&](const auto& build) {
 					return build.generation == generation && build.top != nullptr;
 				})) {
-				if (BuildTop(*available))
+				if (BuildTop(*available)) {
 					topStale = false;
-				else
+				} else {
 					*available = {};
+					stalled = true;
+				}
 			}
 		} catch (const AllocationDeferred&) {
 			budgetDeferred = !current;
+			stalled = true;
 			if (!available->fence)
 				*available = {};
 		} catch (const std::exception& error) {
-			failure = error.what();
+			stalled = true;
+			if (Util::CaughtOutOfMemory())
+				budgetDeferred = !current;
+			else
+				failure = error.what();
 			if (!available->fence)
 				*available = {};
 		}
