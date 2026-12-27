@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Features/ScreenSpacePhysicalParticles/SmokeVolume/SmokeRoof.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/ReplacedSprites.h"
 #include "Features/ScreenSpacePhysicalParticles/Utils/SceneOverlay.h"
 #include "Utils/AsyncShaderSet.h"
@@ -38,6 +39,7 @@ namespace ScreenSpacePhysicalParticles
 			float jitter{ 1.0F };
 			float nearFadeDistance{ 96.0F };
 			std::uint32_t stepLimit{ 32 };
+			bool roofSpread{ true };
 		};
 
 		static SmokeVolumes& GetSingleton() noexcept;
@@ -50,7 +52,7 @@ namespace ScreenSpacePhysicalParticles
 		/** @brief Copies a fire's live smoke particles after the game has updated them; false when the system is left alone. Any thread. */
 		[[nodiscard]] bool Observe(RE::NiParticleSystem& a_system);
 		/** @brief True for campfire smoke, which the wind carries sideways while volumes are on. Any thread. */
-		[[nodiscard]] bool FollowsWind(const RE::NiParticleSystem& a_system) const { return Enabled() && IsFireSmoke(a_system); }
+		[[nodiscard]] bool FollowsWind(const RE::NiParticleSystem& a_system) const { return Enabled() && FindFire(a_system) != nullptr; }
 		/** @brief True while fires are tracked, so Draw must run every frame. Any thread. */
 		[[nodiscard]] bool HasWork();
 		/** @brief True when a volume stands in for the sprites the game is about to draw. Render thread. */
@@ -81,6 +83,10 @@ namespace ScreenSpacePhysicalParticles
 		static constexpr float kFrustumPadding = 64.0F;
 		// Empty voxels kept around the smoke for blending.
 		static constexpr std::uint32_t kMarginVoxels = 2;
+		// Drawn frames after which the roof over a fire that is no longer drawn is forgotten.
+		static constexpr std::uint32_t kRoofMemoryFrames = 600;
+		// Frames between two rechecks of a fire's surroundings; each recheck covers one column of its map.
+		static constexpr std::uint32_t kRoofRefreshFrames = 8;
 
 		struct Puff
 		{
@@ -89,7 +95,7 @@ namespace ScreenSpacePhysicalParticles
 			float opacity{};
 			float seed{};
 			float age{};
-			float padding{};
+			float ceiling{ Smoke::kNoRoof };
 		};
 		static_assert(sizeof(Puff) == 32);
 
@@ -97,9 +103,22 @@ namespace ScreenSpacePhysicalParticles
 		{
 			const RE::BSGeometry* system{};  // identity only, never dereferenced after Observe
 			std::vector<Puff> puffs;         // world space
+			float3 base{};                   // world position of the fire
 			float3 minimum{}, maximum{};     // world bounds of the puffs
 			float3 voxelSize{ kFinestVoxel, kFinestVoxel, kFinestVoxel };
 			std::uint32_t missedFrames{};
+		};
+
+		/** @brief The surroundings of one drawn fire and where its puffs went below them. */
+		struct Roof
+		{
+			const RE::BSGeometry* system{};  // identity only, never dereferenced
+			float3 base{};
+			float3 voxelSize{ kFinestVoxel, kFinestVoxel, kFinestVoxel };
+			float3 minimum{ base }, maximum{ base };  // world bounds of the smoke as drawn
+			Smoke::RoofMap map;
+			std::vector<Smoke::RoofTrack> tracks;
+			std::uint32_t lastFrame{};
 		};
 
 		struct alignas(16) Constants
@@ -138,7 +157,8 @@ namespace ScreenSpacePhysicalParticles
 		using Systems = std::vector<const RE::BSGeometry*>;
 
 		SmokeVolumes();
-		[[nodiscard]] static bool IsFireSmoke(const RE::NiParticleSystem& a_system);
+		/** @brief Root node of the campfire a smoke system belongs to; null for any other system. */
+		[[nodiscard]] static const RE::NiNode* FindFire(const RE::NiParticleSystem& a_system);
 		[[nodiscard]] bool ShadersReady() const noexcept;
 		void QueueShaders(Util::AsyncShaderSet& a_set);
 		/** @brief Compiles the shaders in the background; false until all are ready. */
@@ -149,6 +169,10 @@ namespace ScreenSpacePhysicalParticles
 		 * @param a_hidden Fires whose sprites the world pass skipped this frame; only these are drawn.
 		 */
 		[[nodiscard]] Systems SelectFires(const Systems& a_hidden, std::vector<Fire>& a_drawn);
+		/** @brief Holds a drawn fire's puffs below the roof over it, where they spread out. Render thread. */
+		void ApplyRoof(Fire& a_fire);
+		/** @brief Fits bounds and voxel size to the puffs. */
+		static void FitGrid(Fire& a_fire);
 		/** @brief Places the grid around a fire's particles and uploads both; false when nothing would show. */
 		[[nodiscard]] bool Upload(Volume& a_volume, Fire& a_fire, bool a_lightFootprint, bool a_sceneGammaTarget);
 		void DispatchVolumes(std::uint32_t a_count, ID3D11Buffer* a_camera, ID3D11Buffer* a_stereo);
@@ -160,7 +184,9 @@ namespace ScreenSpacePhysicalParticles
 		std::vector<Fire> fires;
 		std::array<Volume, kMaximumVolumes> volumes;
 		ReplacedSprites::HiddenSystems<RE::BSGeometry> hiddenSystems;
+		std::vector<Roof> roofs;
 		std::uint32_t drawnVolumes{};
+		std::uint32_t spreadPuffs{};
 		std::atomic_bool recompileRequested{ false };
 		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11ComputeShader> densityCS, lightingCS;

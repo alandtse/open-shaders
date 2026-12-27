@@ -15,6 +15,15 @@ namespace SmokeVolume
 		return -log(1.0f - clamp(opacity, 0.0f, kMaximumPuffOpacity)) / max(kPuffChord * radius, EPSILON_DIVISION_COARSE);
 	}
 
+	// Share of a puff's radius over which it thins out below a ceiling.
+	static const float kRoofSoftness = 0.5f;
+
+	/// Share of a puff's smoke left at a height below the ceiling over it; none reaches the ceiling.
+	float RoofFade(float clearance, float radius)
+	{
+		return smoothstep(0.0f, max(kRoofSoftness * radius, EPSILON_DIVISION), clearance);
+	}
+
 	/// Thins smoke next to the eye so that standing in it does not veil the whole view; a zero fade distance turns it off.
 	float NearFade(float eyeDistance, float fadeDistance)
 	{
