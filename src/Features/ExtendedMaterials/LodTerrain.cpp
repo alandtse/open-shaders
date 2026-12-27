@@ -49,9 +49,10 @@ namespace
 	/**
 	 * @brief Decodes a texture set texture to kPaletteResolution^2 RGBA8 with kPaletteMips mips, packed
 	 * largest first. Texel values stay as stored (the shader decodes them like the layer itself).
+	 * @param opaqueLastMip Receives whether the texture's own smallest mip is opaque, as TerrainColorHeight tests it.
 	 * @return Empty on any failure.
 	 */
-	std::vector<uint8_t> DecodeTexture(const char* setPath)
+	std::vector<uint8_t> DecodeTexture(const char* setPath, bool* opaqueLastMip = nullptr)
 	{
 		const std::string path = TexturePath(setPath);
 		auto fail = [&](const char* stage) {
@@ -77,15 +78,25 @@ namespace
 
 		// Never WIC: it needs COM, which this worker thread does not initialise.
 		constexpr auto kFilter = DirectX::TEX_FILTER_DEFAULT | DirectX::TEX_FILTER_FORCE_NON_WIC;
+		auto decode = [&](const DirectX::Image& encoded, DirectX::ScratchImage& decoded) -> const DirectX::Image* {
+			// Convert rejects a source already in the target format.
+			if (encoded.format == format)
+				return &encoded;
+			const HRESULT result = DirectX::IsCompressed(encoded.format) ? DirectX::Decompress(encoded, format, decoded) :
+			                                                               DirectX::Convert(encoded, format, kFilter, 0.5f, decoded);
+			return FAILED(result) ? nullptr : decoded.GetImage(0, 0, 0);
+		};
 		DirectX::ScratchImage decoded;
-		const DirectX::Image* top = &image;
-		// Convert rejects a source already in the target format.
-		if (image.format != format) {
-			const HRESULT decodeResult = DirectX::IsCompressed(image.format) ? DirectX::Decompress(image, format, decoded) :
-			                                                                   DirectX::Convert(image, format, kFilter, 0.5f, decoded);
-			if (FAILED(decodeResult))
+		const DirectX::Image* top = decode(image, decoded);
+		if (!top)
+			return fail("decode");
+		if (opaqueLastMip) {
+			DirectX::ScratchImage decodedLast;
+			const DirectX::Image* last = decode(*source.GetImage(metadata.mipLevels - 1, 0, 0), decodedLast);
+			if (!last)
 				return fail("decode");
-			top = decoded.GetImage(0, 0, 0);
+			// With a single mip, loaded terrain tests each texel against itself.
+			*opaqueLastMip = metadata.mipLevels == 1 || last->pixels[3] == kOpaqueAlpha;
 		}
 
 		DirectX::ScratchImage resized;
@@ -165,12 +176,13 @@ namespace
 			logger::warn("[Extended Materials] LOD terrain has no diffuse for land texture {:08X} (form {}, texture set {})", landTextureID, landTexture != nullptr, textureSet != nullptr);
 			return {};
 		}
-		auto pixels = DecodeTexture(diffusePath);
+		bool opaqueLastMip = false;
+		auto pixels = DecodeTexture(diffusePath, &opaqueLastMip);
 		if (pixels.empty())
 			return {};
 		// The diffuse alpha is the layer's height for the bake's height blend. A PBR set's height is its displacement
 		// map (slot 3) scaled about 0.5 by displacementScale, and 0.5 (no relief) without one, as loaded terrain reads it.
-		// A legacy diffuse opaque down to its 1x1 mip holds no height either (TerrainColorHeight).
+		// An opaque texel of a legacy diffuse whose smallest mip is opaque holds no height either (TerrainColorHeight).
 		// shortcut: Terrain Helper displacement maps of legacy sets are not read; the diffuse alpha stands in.
 		pbr = float4{};
 		if (const auto* pbrData = globals::features::truePBR.GetPBRTextureSetData(textureSet)) {
@@ -184,9 +196,10 @@ namespace
 			// The last 4 bytes are the 1x1 mip: the map's box-filtered mean.
 			const float4 mean = rmaos.size() >= 4 ? float4(rmaos[rmaos.size() - 4], rmaos[rmaos.size() - 3], rmaos[rmaos.size() - 2], rmaos[rmaos.size() - 1]) / 255.0f : float4(1.0f, 1.0f, 1.0f, 1.0f);
 			pbr = mean * float4(pbrData->roughnessScale, 1.0f, 1.0f, pbrData->specularLevel);
-		} else if (pixels.back() == kOpaqueAlpha) {
+		} else if (opaqueLastMip) {
 			for (size_t i = 3; i < pixels.size(); i += 4)
-				pixels[i] = kNeutralHeight;
+				if (pixels[i] == kOpaqueAlpha)
+					pixels[i] = kNeutralHeight;
 		}
 		specularExponent = GetSpecularExponent(landTexture, textureSet);
 

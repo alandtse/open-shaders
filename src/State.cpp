@@ -2781,7 +2781,7 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 			}
 			worldEye = eyePosition ? *eyePosition : Util::GetEyePosition(0);
 		}
-		data.WorldEyePosition = { worldEye.x, worldEye.y, worldEye.z };
+		data.WorldEyePosition = float3(worldEye.x, worldEye.y, worldEye.z);
 		std::copy(waterTiles.begin(), waterTiles.end(), data.WaterData);
 
 		// Fallback water height for the VR analytical mask when tile 12 returns the sentinel.

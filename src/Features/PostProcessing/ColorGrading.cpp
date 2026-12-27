@@ -9,6 +9,7 @@
 #include "Util.h"
 #include "Utils/FileSystem.h"
 #include "Utils/PathKey.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/SettingsControl.h"
 #include "Utils/StringUtils.h"
 #include "Utils/UI.h"
@@ -48,6 +49,7 @@ namespace
 		std::array<float, 4> color;
 	};
 
+	constexpr uint32_t kLutSourceCheckIntervalMs = 1000;
 	constexpr size_t ColorMixerHueCount = 7;
 	constexpr int AllRGBChannelCount = 3;
 	constexpr float AllRGBAllSliderWeight = 2.f;
@@ -1857,10 +1859,10 @@ const ColorGrading::CachedLutTexture* ColorGrading::EnsureLutLoaded(const std::s
 
 	auto& entry = lutCache[normalized];
 	// Called every frame: resolving and stat-ing the file each time costs ~0.75 ms under a virtual file system.
-	const auto now = std::chrono::steady_clock::now();
-	if (entry.attempted && now < entry.nextSourceCheck && entry.attemptedPackId == activePackId && entry.attemptedScenePackIds == scenePackIds)
+	const auto now = Util::GetQpcTicks();
+	if (entry.attempted && Util::QpcDeadlinePending(now, entry.nextSourceCheckQpc) && entry.attemptedPackId == activePackId && entry.attemptedScenePackIds == scenePackIds)
 		return &entry;
-	entry.nextSourceCheck = now + std::chrono::seconds(1);
+	entry.nextSourceCheckQpc = Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), kLutSourceCheckIntervalMs);
 
 	const auto resolved = ResolveLutFilePath(normalized);
 

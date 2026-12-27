@@ -747,9 +747,9 @@ float3 GetLightingColor(
 		float2 rotation;
 		sincos(Math::TAU * screenNoise, rotation.y, rotation.x);
 		float2x2 rotationMatrix = float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
-		float3 worldPositionWS = worldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+		float3 worldPositionWS = worldPosition.xyz + SharedData::GetWorldEyePosition(eyeIndex);
 		dirShadow = LightLimitFix::GetDirectionalShadow(worldPosition.xyz, worldPositionWS, rotationMatrix, eyeIndex);
-		dirShadow *= ShadowSampling::GetWorldShadow(worldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, false, sampleDistantShadow);
+		dirShadow *= ShadowSampling::GetWorldShadow(worldPosition.xyz, SharedData::GetWorldEyePosition(eyeIndex), eyeIndex, false, sampleDistantShadow);
 #		else
 		dirShadow = ShadowSampling::Get3DFilteredShadow(worldPosition.xyz, viewDirection, screenPosition, eyeIndex, unusedSurfaceShadow, sampleDistantShadow);
 #		endif
@@ -851,8 +851,8 @@ float GetViewRayShadow(float3 worldPosition, float depth, uint eyeIndex, float n
 	{
 		shadow = 0.0;
 #		if defined(LOD_SHADOWS)
-		LODShadows::RayProjection lodRay = LODShadows::PrepareRay(startPosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz,
-			endPosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, sampleDistantShadow && ShadowSampling::HasDistantShadows());
+		LODShadows::RayProjection lodRay = LODShadows::PrepareRay(startPosition + SharedData::GetWorldEyePosition(eyeIndex),
+			endPosition + SharedData::GetWorldEyePosition(eyeIndex), sampleDistantShadow && ShadowSampling::HasDistantShadows());
 		[branch] if (lodRay.mode != LODShadows::RayOccluded)
 #		endif
 			for (uint i = 0; i < sampleCount; i++)
@@ -908,7 +908,7 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 	}
 	else
 	{
-		shadow = ShadowSampling::GetWorldShadow(worldPosition, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, false, sampleDistantShadow);
+		shadow = ShadowSampling::GetWorldShadow(worldPosition, SharedData::GetWorldEyePosition(eyeIndex), eyeIndex, false, sampleDistantShadow);
 	}
 
 	shadowVariance = 1.0 - sqrt(saturate(fwidth(shadow)));
@@ -1243,7 +1243,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #			else
 		float intensityMultiplier = LightLimitFix::GetAttenuation(lightDist, light);
 		[branch] if ((light.lightFlags & LightLimitFix::LightFlags::Shadow) && light.shadowMapIndex < SharedData::lightLimitFixSettings.ShadowMapSlots)
-			intensityMultiplier *= LightLimitFix::GetShadowLightFootprint(light.shadowMapIndex, input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+			intensityMultiplier *= LightLimitFix::GetShadowLightFootprint(light.shadowMapIndex, input.WorldPosition.xyz + SharedData::GetWorldEyePosition(eyeIndex));
 #			endif
 		if (intensityMultiplier < 1e-5)
 			continue;

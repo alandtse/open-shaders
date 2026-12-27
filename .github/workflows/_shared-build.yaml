@@ -475,7 +475,7 @@ jobs:
                       echo "::group::Terrain virtual texture validation"
                       TERRAIN_VT_CONFIG="terrain-vt-config-${{ matrix.config.runtime }}.yaml"
                       if [ "${{ matrix.config.runtime }}" = "VR" ]; then
-                        sed 's/^    - EM_TERRAIN_VT$/&\n    - VR/' "$TERRAIN_VT_SOURCE" > "$TERRAIN_VT_CONFIG"
+                        sed -e 's/^    - EM_TERRAIN_VT$/&\n    - VR/' -e 's/EM_TERRAIN_VT, TREE_WIND\]/EM_TERRAIN_VT, TREE_WIND, VR]/' "$TERRAIN_VT_SOURCE" > "$TERRAIN_VT_CONFIG"
                       else
                         cp "$TERRAIN_VT_SOURCE" "$TERRAIN_VT_CONFIG"
                       fi

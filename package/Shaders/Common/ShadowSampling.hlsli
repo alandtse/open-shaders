@@ -158,7 +158,7 @@ namespace ShadowSampling
 			worldShadowSample = TerrainShadows::GetColumnShadow(terrainColumn, sampledPositionWS.z + SharedData::GetWorldEyePosition(eyeIndex).z);
 #	endif
 			if (sampleDistantShadow)
-				worldShadowSample *= GetDistantShadow(sampledPositionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, false);
+				worldShadowSample *= GetDistantShadow(sampledPositionWS + SharedData::GetWorldEyePosition(eyeIndex), eyeIndex, false);
 #endif
 			surfaceShadow = worldShadowSample;
 			worldShadow += worldShadowSample;
@@ -192,7 +192,7 @@ namespace ShadowSampling
 		}
 
 #if defined(VOLUMETRIC_SHADOWS)
-		float shadow = VolumetricShadows::GetVSMShadow2D(worldPosition, worldPosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, detailedShadow);
+		float shadow = VolumetricShadows::GetVSMShadow2D(worldPosition, worldPosition + SharedData::GetWorldEyePosition(eyeIndex), eyeIndex, detailedShadow);
 		return shadow;
 #else
 		detailedShadow = 1.0;
