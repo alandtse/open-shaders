@@ -1142,6 +1142,7 @@ namespace NativeLLF
 					frozen = &found->second;
 			}
 			bool held = false;
+			float dimmer = frame->sources[peak.source].dimmer;
 			if (frozen) {
 				using DX12Native::FullShadowDetail::HoldPeak;
 				auto kept = peak;
@@ -1151,11 +1152,13 @@ namespace NativeLLF
 				};
 				if (frozen->emitter && !HoldPeak(kept, frozen->emitter, std::array{ anchor }, read))
 					HoldPeak(kept, frozen->emitter, members | std::views::transform([&](size_t ordinal) { return runtime[ordinal]; }), read);
-				held = DX12Native::FullShadowDetail::CoversFlicker(frozen->value, frame->sources[kept.source].dimmer, peak.strength);
-				if (held)
+				const float keptDimmer = frozen->emitter ? frame->sources[kept.source].dimmer : Source{}.dimmer;
+				held = DX12Native::FullShadowDetail::CoversFlicker(frozen->value, keptDimmer, peak.strength);
+				if (held) {
 					peak = kept;
+					dimmer = keptDimmer;
+				}
 			}
-			const float dimmer = frame->sources[peak.source].dimmer;
 			peak.Apply(light);
 			const auto& emitter = frame->raster[peak.source];
 			for (const auto flag : { F::InverseSquare, F::Linear, F::NoWater })
