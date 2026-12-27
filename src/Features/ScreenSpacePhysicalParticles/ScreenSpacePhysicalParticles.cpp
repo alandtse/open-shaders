@@ -1536,8 +1536,8 @@ void ScreenSpacePhysicalParticlesFeature::RestoreDefaultSettings()
 {
 	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().SetEnabled(false);
 	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().SetLifetimeMultiplier(1.0F);
-	SetEnabled(true);
 	settings = {};
+	SetEnabled(settings.enabled);
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().RestoreDefaults();
 	particleCapacityDraft = settings.particleCapacity;
 	debugBurstRejected = false;

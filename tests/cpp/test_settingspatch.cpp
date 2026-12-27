@@ -80,29 +80,95 @@ TEST_CASE("Boot updates leave manual preset edits untouched", "[settingspatch]")
 	CHECK(edits.at("Disable at Boot") == json{ { "DX12", true }, { "Other", false } });
 }
 
-TEST_CASE("Boot updates survive preset reconciliation and restored private edits", "[settingspatch]")
+TEST_CASE("Physical Particles switches off once without changing boot choices or particle tuning", "[settingspatch]")
+{
+	using namespace UserSettingsUpdates;
+	const json defaults{ { "ScreenSpacePhysicalParticles", false } };
+	const auto empty = json::object();
+	constexpr auto feature = "Screen Space Physical Particles";
+	json settings{
+		{ kRevisionKey, "1" },
+		{ "Disable at Boot", { { "ScreenSpacePhysicalParticles", true } } },
+		{ feature, { { "Enabled", true }, { "ParticleCapacity", 32768 } } },
+		{ "Physical Blood", { { "Enabled", false } } },
+		{ "Physical Leaves", { { "AspenEnabled", true } } },
+		{ "Physical Snow", { { "Enabled", true } } }
+	};
+	SECTION("Disabled at boot") {}
+	SECTION("Loaded at boot") { settings["Disable at Boot"]["ScreenSpacePhysicalParticles"] = false; }
+	SECTION("Already off") { settings[feature]["Enabled"] = false; }
+	SECTION("Inherits the default") { settings[feature].erase("Enabled"); }
+	auto expected = settings;
+	if (expected[feature].contains("Enabled"))
+		expected[feature]["Enabled"] = false;
+	expected[kRevisionKey] = std::to_string(kCurrentRevision);
+	REQUIRE(Apply(settings, { defaults, empty, empty, empty }));
+	CHECK(settings == expected);
+	settings[feature]["Enabled"] = true;
+	auto reloaded = json::parse(settings.dump());
+	CHECK_FALSE(Apply(reloaded, { defaults, empty, empty, empty }));
+	CHECK(reloaded == settings);
+}
+
+TEST_CASE("The Physical Particles update respects enabled preset order on first discovery", "[settingspatch]")
+{
+	using namespace UserSettingsUpdates;
+	constexpr auto feature = "Screen Space Physical Particles";
+	const json active{ { feature, { { "Enabled", true } } } };
+	const auto empty = json::object();
+	auto sources = empty;
+	BaseSettingsCustomization::AddSource(sources, "On", active);
+	BaseSettingsCustomization::AddSource(sources, "Off", json{ { feature, { { "Enabled", false } } } });
+	std::vector<std::string> packs;
+	SECTION("Active preset enables particles") { packs = { "Off", "On" }; }
+	SECTION("A later preset switches them off") { packs = { "On", "Off" }; }
+	SECTION("Both presets are inactive") {}
+	json settings{ { kRevisionKey, "1" } };
+	REQUIRE(Apply(settings, { empty, empty, sources, empty, {}, packs }));
+	if (packs.empty() || packs.back() == "Off") {
+		CHECK_FALSE(settings.contains("Presets"));
+		return;
+	}
+	const auto& custom = settings.at("Presets").at(PresetState::kBaseSettingsCustomizationsKey);
+	const auto reconciled = BaseSettingsCustomization::Reconcile(custom, sources, active);
+	CHECK(reconciled.state.at("edits").at(feature).at("Enabled") == false);
+}
+
+TEST_CASE("User settings updates survive preset reconciliation and restored private edits", "[settingspatch]")
 {
 	const json defaults{ { "Skin", false }, { "UnifiedWater", false }, { "HorizonFix", false } };
-	const json active{ { "Disable at Boot", { { "Skin", true }, { "UnifiedWater", false }, { "HorizonFix", true } } } };
+	constexpr auto feature = "Screen Space Physical Particles";
+	const json active{ { "Disable at Boot", { { "Skin", true }, { "UnifiedWater", false }, { "HorizonFix", true } } },
+		{ feature, { { "Enabled", true } } } };
 	json sources = json::object();
 	BaseSettingsCustomization::AddSource(sources, "Pack", active);
+	const std::vector<std::string> packs{ "Pack" };
 	auto previous = BaseSettingsCustomization::Reconcile(json::object(), sources, active).state;
 	previous["edits"]["Disable at Boot"]["UnifiedWater"] = true;
 	previous["edits"]["Other"] = 42;
 	json settings = json::object();
-	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, previous }));
+	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, previous, {}, packs }));
 	const auto saved = json::parse(settings.dump()).at("Presets").at(PresetState::kBaseSettingsCustomizationsKey);
 	CHECK(saved.at("edits").at("Other") == 42);
 	const auto reconciled = BaseSettingsCustomization::Reconcile(saved, sources, active);
 	auto effective = active;
 	Util::Settings::MergeSettings(effective, reconciled.state.at("edits"));
 	CHECK(effective.at("Disable at Boot") == json{ { "Skin", false }, { "UnifiedWater", false }, { "HorizonFix", true } });
+	CHECK(effective.at(feature).at("Enabled") == false);
 	settings.erase(UserSettingsUpdates::kRevisionKey);
 	settings.erase("Presets");
 	settings["Disable at Boot"]["Skin"] = true;
-	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, saved }));
+	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, saved, {}, packs }));
 	CHECK(settings["Disable at Boot"]["Skin"] == false);
 	CHECK(settings.at("Presets").at(PresetState::kBaseSettingsCustomizationsKey) == saved);
+
+	settings = json{ { UserSettingsUpdates::kRevisionKey, "1" } };
+	previous["edits"][feature]["Enabled"] = true;
+	REQUIRE(UserSettingsUpdates::Apply(settings, { defaults, active.at("Disable at Boot"), sources, previous }));
+	const auto& edits = settings.at("Presets").at(PresetState::kBaseSettingsCustomizationsKey).at("edits");
+	CHECK(edits.at(feature).at("Enabled") == false);
+	CHECK(edits.at("Disable at Boot") == previous.at("edits").at("Disable at Boot"));
+	CHECK(edits.at("Other") == 42);
 }
 
 TEST_CASE("An import resumes after its first load failed", "[settingspatch][base-customization]")
