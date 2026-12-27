@@ -1,3 +1,4 @@
+#include "Features/ScreenSpacePhysicalParticles/Utils/SpriteStretch.h"
 #include "NativeParticles.h"
 #include "Utils/MathUtils.h"
 #include "Utils/PerfUtils.h"
@@ -154,24 +155,14 @@ namespace ScreenSpacePhysicalParticles
 		const auto& data = particleData->GetParticlesRuntimeData();
 		if (data.rotations || data.rotationAxes)
 			return TraceCapture(system, "3D particle rotation storage");
-		if (!data.rotationAngles) {
-			out.billboardFlags = (data.unk88 ? 1U : 0U) | (data.unk89 ? 2U : 0U);
-			if (out.billboardFlags) {
-				if (!std::isfinite(data.aspectRatio) || data.aspectRatio <= 0)
-					return TraceCapture(system, "invalid particle aspect ratio");
-				out.aspectRatio = data.aspectRatio;
-			}
-			if (data.unk89) {
-				out.speedAspect = data.speedToAspectAspect2;
-				// Aspect1 holds the first speed threshold in LoadBinary.
-				out.speedStart = data.speedToAspectAspect1 * system.world.scale;
-				out.speedEnd = data.speedToAspectSpeed2 * system.world.scale;
-				if (!std::isfinite(out.speedAspect) || out.speedAspect <= 0 ||
-					!std::isfinite(out.speedStart) || out.speedStart < 0 ||
-					!std::isfinite(out.speedEnd) || out.speedEnd <= out.speedStart)
-					return TraceCapture(system, "invalid speed-to-aspect parameters");
-			}
-		}
+		const auto stretch = ReadSpriteStretch(*particleData, system.world.scale);
+		if (!stretch)
+			return TraceCapture(system, "invalid sprite stretch");
+		out.billboardFlags = stretch->flags;
+		out.aspectRatio = stretch->aspect;
+		out.speedAspect = stretch->fastAspect;
+		out.speedStart = stretch->startSpeed;
+		out.speedEnd = stretch->endSpeed;
 		if (data.subTextureOffsetsCount > Native::kAtlasFrameLimit)
 			return TraceCapture(system, "atlas exceeds the frame limit");
 		return true;

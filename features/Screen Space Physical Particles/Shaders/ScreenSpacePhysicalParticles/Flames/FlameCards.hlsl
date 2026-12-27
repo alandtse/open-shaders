@@ -11,7 +11,9 @@ cbuffer FlameCardConstants : register(b4)
 	float SoftDepth;
 	float NearFadeDistance;
 	uint SceneGammaTarget;
-	float2 FlameCardPadding;
+	uint Additive;
+	uint StretchFlags;
+	float4 Stretch;  // aspect, aspect at full speed, and the speeds between which it changes
 	float4 FogParameters;
 	float4 FogNearColor;
 	float4 FogFarColor;
@@ -35,6 +37,7 @@ struct VertexOutput
 };
 
 #if defined(VSHADER)
+#	include "ScreenSpacePhysicalParticles/NativeParticles/NativeParticleBillboard.hlsli"
 #	include "ScreenSpacePhysicalParticles/ProceduralQuad.hlsli"
 
 struct Flame
@@ -45,6 +48,8 @@ struct Flame
 	float4 Frame;
 	float2 Turn;
 	float2 Facing;
+	float3 Velocity;
+	float Padding;
 };
 StructuredBuffer<Flame> Flames : register(t0);
 
@@ -64,7 +69,10 @@ VertexOutput VSMain(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID
 	const float3 across = float3(-flame.Facing.y, flame.Facing.x, 0.0f);
 	const float3 right = output.Card == 1u ? across : along;
 	const float3 up = output.Card == LEVEL_CARD ? across : float3(0.0f, 0.0f, 1.0f);
-	const float2 place = FlameCards::TurnCorner(corner, flame.Turn) * flame.Radius;
+	const float2 cardVelocity = float2(dot(flame.Velocity, right), dot(flame.Velocity, up));
+	const float2 place = flame.Radius * (StretchFlags != 0u ?
+												NativeBillboardOffset(corner, cardVelocity, 0.0f, StretchFlags, Stretch.xy, Stretch.zw) :
+												FlameCards::TurnCorner(corner, flame.Turn));
 	output.RelativePosition = flame.Center - FrameBuffer::CameraPosAdjust[eye].xyz + right * place.x + up * place.y;
 	output.UV = FlameCards::PictureUV(corner, flame.Frame);
 	output.Color = flame.Color;
@@ -89,6 +97,7 @@ SamplerState LinearSampler : register(s0);
 #	define SCENE_SUNLIGHT_SAMPLER LinearSampler
 #	include "Common/SceneSunlight.hlsli"
 
+#	include "Common/EffectContrast.hlsli"
 #	include "Common/EffectSceneLight.hlsli"
 #	include "ScreenSpacePhysicalParticles/ColorCompat.hlsli"
 #	include "ScreenSpacePhysicalParticles/SceneFog.hlsli"
@@ -96,6 +105,8 @@ SamplerState LinearSampler : register(s0);
 static const float FLAME_INVISIBLE_SHARE = 0.01f;
 // Depth, in flame radii, over which a card fades into the surface it cuts through.
 static const float FLAME_CONTACT_RADII = 0.2f;
+// Farthest distance to the eye, in flame radii, at which a card starts to fade; keeps small torch flames whole at arm's length.
+static const float FLAME_NEAR_FADE_RADII = 2.0f;
 
 /** @brief Outdoor light on a flame that covers what is behind it, as Effect.hlsl gives it to the game's sprites: brighter by day, and never darker than its own glow. */
 float3 SceneLitFlame(float3 authored, float3 worldPosition, uint eye)
@@ -139,12 +150,21 @@ float4 PSMain(VertexOutput input) :
 	const float4 texel = Picture.Sample(LinearSampler, input.UV);
 	const float3 authored = (PaletteFlags & 1u) != 0u ? Palette.SampleLevel(LinearSampler, float2(texel.g, input.Color.r), 0).rgb : texel.rgb * input.Color.rgb;
 	float opacity = (PaletteFlags & 2u) != 0u ? Palette.SampleLevel(LinearSampler, float2(texel.a, input.Color.a), 0).a : texel.a * input.Color.a;
-	opacity *= saturate(clearance / max(SoftDepth, FLAME_CONTACT_RADII * input.FacingAndRadius.z)) * saturate(eyeDistance / max(NearFadeDistance, EPSILON_DIVISION));
-	const float alpha = FlameCards::CardOpacity(opacity, share);
+	const float radius = input.FacingAndRadius.z;
+	const float nearFade = min(NearFadeDistance, FLAME_NEAR_FADE_RADII * radius);
+	opacity *= saturate(clearance / max(SoftDepth, FLAME_CONTACT_RADII * radius)) * saturate(eyeDistance / max(nearFade, EPSILON_DIVISION));
+	const float alpha = FlameCards::CardOpacity(opacity, share, Additive != 0u);
 	clip(alpha - EPSILON_VISIBLE_ALPHA);
 
-	const float3 light = Color::CompensateGammaInput(authored * ColorScale, Color::GameGamma);
-	const float3 fogged = SSPPSceneFog::Apply(Color::EffectLight(SceneLitFlame(light, input.RelativePosition, eye)), SSPPSceneFog::Amount(eyeDistance, FogParameters), FogNearColor.rgb, FogFarColor.rgb);
-	return float4(SSPPColor::ToSceneTarget(fogged, SceneGammaTarget) * alpha, alpha);
+	const float fog = SSPPSceneFog::Amount(eyeDistance, FogParameters);
+	float3 light = Color::CompensateGammaInput(authored * ColorScale, Color::GameGamma);
+	[branch] if (Additive != 0u)
+	{
+		[branch] if (EffectContrast::UsesPhysicalSky())
+			light *= EffectContrast::PhysicalSkyScale();
+		light = Color::EffectLight(SSPPColor::AdditiveEffect(light * (1.0f - fog), true));
+	}
+	else light = SSPPSceneFog::Apply(Color::EffectLight(SceneLitFlame(light, input.RelativePosition, eye)), fog, FogNearColor.rgb, FogFarColor.rgb);
+	return float4(SSPPColor::ToSceneTarget(light, SceneGammaTarget) * alpha, Additive != 0u ? 0.0f : alpha);
 }
 #endif

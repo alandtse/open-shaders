@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Features/ScreenSpacePhysicalParticles/Utils/SpriteStretch.h"
+
 #include <cstdint>
 #include <winrt/base.h>
 
@@ -17,10 +19,12 @@ namespace ScreenSpacePhysicalParticles
 		float softDepth{};             // zero when the sprites do not fade towards the scene
 		std::uint32_t paletteFlags{};  // as Native::PaletteFlags
 		bool usesParticleColor{};
+		bool isAdditive{};  // the sprites only add light to the scene
+		SpriteStretch stretch;
 
 		/**
-		 * @brief Reads the material of a system whose sprites are flames of a placed object.
-		 * @return False when it is anything else, when its pictures are stretched along their motion, or while its textures load. Any thread.
+		 * @brief Reads the material of a system whose sprites are flames of a placed object or of a torch, carried ones included.
+		 * @return False when it is anything else, when its sprites cannot be read, or while its textures load. Any thread.
 		 */
 		[[nodiscard]] static bool Read(const RE::NiParticleSystem& a_system, FlameMaterial& a_out);
 	};

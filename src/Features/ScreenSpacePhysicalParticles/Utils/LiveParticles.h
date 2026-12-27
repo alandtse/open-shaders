@@ -16,6 +16,7 @@ namespace ScreenSpacePhysicalParticles
 	{
 		std::uint16_t index{};
 		RE::NiPoint3 center;
+		RE::NiPoint3 velocity;  // units per second
 		float radius{};
 		float age{};
 		// Random per particle and constant, so it identifies the particle when the game reorders its arrays.
@@ -51,7 +52,7 @@ namespace ScreenSpacePhysicalParticles
 		const auto& particles = a_data.GetParticlesRuntimeData();
 		const auto* info = a_data.GetPSysRuntimeData().particleInfo;
 		for (std::uint16_t index = 0; index < particles.numVertices; ++index) {
-			const LiveParticle particle{ index, a_system.world * particles.positions[index],
+			const LiveParticle particle{ index, a_system.world * particles.positions[index], a_system.world.rotate * info[index].velocity * a_system.world.scale,
 				a_system.world.scale * particles.radii[index] * (particles.sizes ? particles.sizes[index] : 1.0F), info[index].age, info[index].lifespan };
 			const bool isAlive = Util::IsFinite(particle.center) && std::isfinite(particle.radius) && particle.radius > 0.0F &&
 			                     std::isfinite(particle.age) && std::isfinite(particle.lifespan) && particle.age < particle.lifespan;

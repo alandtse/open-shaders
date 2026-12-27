@@ -61,13 +61,14 @@ namespace ScreenSpacePhysicalParticles
 			const auto tint = particles.color && material.usesParticleColor ? particles.color[particle.index] : RE::NiColorA{ 1, 1, 1, 1 };
 			const float4 color = material.tint * float4{ tint.red, tint.green, tint.blue, tint.alpha };
 			const float angle = particles.rotationAngles ? particles.rotationAngles[particle.index] : 0.0F;
-			if (!std::isfinite(color.x + color.y + color.z + color.w) || color.w <= 0.0F || !std::isfinite(angle))
+			if (!std::isfinite(color.x + color.y + color.z + color.w) || color.w <= 0.0F || !std::isfinite(angle) || !Util::IsFinite(particle.velocity))
 				return true;
 			const float facing = particle.lifespan * kFacingPerLifespan;
 			auto& flame = live.emplace_back(Flame{ .center = Util::ToFloat3(particle.center), .radius = particle.radius, .color = color });
 			flame.color.w = std::min(color.w, 1.0F);
 			flame.turn = { std::cos(angle), std::sin(angle) };
 			flame.facing = { std::cos(facing), std::sin(facing) };
+			flame.velocity = Util::ToFloat3(particle.velocity);
 			if (particles.subTextureOffsetsCount) {
 				const auto& frame = particles.subtextureOffsets[std::min<std::uint32_t>(particles.textureIndices[particle.index], particles.subTextureOffsetsCount - 1)];
 				flame.frame = { frame.red, frame.green, frame.blue, frame.alpha };
@@ -210,7 +211,7 @@ namespace ScreenSpacePhysicalParticles
 		context->PSSetSamplers(0, 1, &sampler);
 		for (const auto& batch : batches) {
 			const auto& material = batch.material;
-			constantBuffer->Update(Constants{ .firstFlame = batch.firstFlame, .paletteFlags = material.paletteFlags, .colorScale = material.colorScale, .softDepth = material.softDepth, .nearFadeDistance = nearFadeDistance, .sceneGammaTarget = a_sceneGammaTarget ? 1U : 0U, .fogParameters = fog.parameters, .fogNear = fog.nearColor, .fogFar = fog.farColor, .emittance = material.emittance, .lightingInfluence = material.lightingInfluence });
+			constantBuffer->Update(Constants{ .firstFlame = batch.firstFlame, .paletteFlags = material.paletteFlags, .colorScale = material.colorScale, .softDepth = material.softDepth, .nearFadeDistance = nearFadeDistance, .sceneGammaTarget = a_sceneGammaTarget ? 1U : 0U, .additive = material.isAdditive ? 1U : 0U, .stretchFlags = material.stretch.flags, .stretch = { material.stretch.aspect, material.stretch.fastAspect, material.stretch.startSpeed, material.stretch.endSpeed }, .fogParameters = fog.parameters, .fogNear = fog.nearColor, .fogFar = fog.farColor, .emittance = material.emittance, .lightingInfluence = material.lightingInfluence });
 			ID3D11ShaderResourceView* textures[]{ material.picture.get(), material.palette.get() };
 			context->PSSetShaderResources(0, 2, textures);
 			context->DrawInstanced(kCardVertices, batch.flameCount * Util::EyeCount(), 0, 0);
@@ -244,7 +245,7 @@ namespace ScreenSpacePhysicalParticles
 		bool value = Enabled();
 		if (ImGui::Checkbox(T("feature.screen_space_physical_particles.flame_cards.enable", "3D flames (experimental)"), &value))
 			SetEnabled(value);
-		Util::AddTooltip(T("feature.screen_space_physical_particles.flame_cards.enable_tooltip", "Campfire flames stand still in the world instead of turning with your view. Uses the flame textures you have installed. Forges, braziers and other fires made of flat flame sheets keep the game's flames."));
+		Util::AddTooltip(T("feature.screen_space_physical_particles.flame_cards.enable_tooltip", "Campfire and torch flames stand still in the world instead of turning with your view. Uses the flame textures you have installed. Forges, braziers and other fires made of flat flame sheets keep the game's flames."));
 	}
 
 	json FlameCards::Inspect()
@@ -255,8 +256,9 @@ namespace ScreenSpacePhysicalParticles
 			for (const auto& system : systems) {
 				const auto& fade = system.fade;
 				json entry{ { "flames", system.flames.size() }, { "missedFrames", system.missedFrames }, { "fadeDistances", { fade.farEnd, fade.farStart, fade.nearEnd, fade.nearStart } },
-					{ "colorScale", system.material.colorScale }, { "softDepth", system.material.softDepth }, { "paletteFlags", system.material.paletteFlags },
-					{ "emittance", { system.material.emittance.x, system.material.emittance.y, system.material.emittance.z } }, { "lightingInfluence", system.material.lightingInfluence } };
+					{ "colorScale", system.material.colorScale }, { "softDepth", system.material.softDepth }, { "paletteFlags", system.material.paletteFlags }, { "additive", system.material.isAdditive },
+					{ "emittance", { system.material.emittance.x, system.material.emittance.y, system.material.emittance.z } }, { "lightingInfluence", system.material.lightingInfluence },
+					{ "stretch", { system.material.stretch.flags, system.material.stretch.aspect, system.material.stretch.fastAspect, system.material.stretch.startSpeed, system.material.stretch.endSpeed } } };
 				if (!system.flames.empty()) {
 					const auto& flame = system.flames.front();
 					entry["position"] = { flame.center.x, flame.center.y, flame.center.z };
