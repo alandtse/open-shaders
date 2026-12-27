@@ -141,7 +141,7 @@ namespace ShadowSampling
 
 #	if defined(TERRAIN_SHADOWS)
 		// Water's 128-unit ray spans about one heightmap texel: one column lookup at its middle serves every step's height.
-		TerrainShadows::ShadowColumn terrainColumn = TerrainShadows::GetShadowColumn((startPosition.xy + endPosition.xy) * 0.5 + FrameBuffer::CameraPosAdjust[eyeIndex].xy, LinearSampler);
+		TerrainShadows::ShadowColumn terrainColumn = TerrainShadows::GetShadowColumn((startPosition.xy + endPosition.xy) * 0.5 + SharedData::GetWorldEyePosition(eyeIndex).xy, LinearSampler);
 		terrainColumn.lit = terrainColumn.lit || !worldShadows || (sampleDistantShadow && HasDistantShadows());
 #	endif
 #endif
@@ -151,14 +151,14 @@ namespace ShadowSampling
 			float t = (float(i) + noise) * rcpSampleCount;
 			float3 sampledPositionWS = lerp(endPosition, startPosition, t);
 #if defined(EFFECT)
-			float worldShadowSample = ShadowSampling::GetWorldShadow(sampledPositionWS, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, false, sampleDistantShadow);
+			float worldShadowSample = ShadowSampling::GetWorldShadow(sampledPositionWS, SharedData::GetWorldEyePosition(eyeIndex), eyeIndex, false, sampleDistantShadow);
 #else
 			float worldShadowSample = 1.0;
 #	if defined(TERRAIN_SHADOWS)
-			worldShadowSample = TerrainShadows::GetColumnShadow(terrainColumn, sampledPositionWS.z + FrameBuffer::CameraPosAdjust[eyeIndex].z);
+			worldShadowSample = TerrainShadows::GetColumnShadow(terrainColumn, sampledPositionWS.z + SharedData::GetWorldEyePosition(eyeIndex).z);
 #	endif
 			if (sampleDistantShadow)
-				worldShadowSample *= GetDistantShadow(sampledPositionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, false);
+				worldShadowSample *= GetDistantShadow(sampledPositionWS + SharedData::GetWorldEyePosition(eyeIndex), eyeIndex, false);
 #endif
 			surfaceShadow = worldShadowSample;
 			worldShadow += worldShadowSample;
@@ -192,7 +192,7 @@ namespace ShadowSampling
 		}
 
 #if defined(VOLUMETRIC_SHADOWS)
-		float shadow = VolumetricShadows::GetVSMShadow2D(worldPosition, worldPosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, detailedShadow);
+		float shadow = VolumetricShadows::GetVSMShadow2D(worldPosition, worldPosition + SharedData::GetWorldEyePosition(eyeIndex), eyeIndex, detailedShadow);
 		return shadow;
 #else
 		detailedShadow = 1.0;

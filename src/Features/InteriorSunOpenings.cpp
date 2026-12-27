@@ -1,4 +1,5 @@
 #include "InteriorSunOpenings.h"
+#include "InteriorSun/Settings.h"
 
 #include "GpuPass.h"
 #include "Utils/D3D.h"
@@ -270,7 +271,26 @@ namespace InteriorSunOpenings
 		}
 	}
 
-	bool Detector::Prepare(Projection& projection, UINT target, UINT slice, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust, float minimumWidth, float newMaximumWidth, float depthDrop, int rimCoverage, bool doubleSided, bool newTraceRims)
+	void Detector::Configure(const InteriorSunSettings& settings)
+	{
+		const float newDrop = std::clamp(settings.MinimumDepthDrop, 8.0f, 512.0f);
+		const UINT newCoverage = std::clamp(settings.MinimumRimCoverage, 1, 100);
+		if (width != settings.MinimumOpeningWidth || maximumWidth != settings.MaximumOpeningWidth || drop != newDrop || coverage != newCoverage || forceDoubleSided != settings.ForceDoubleSidedRendering || traceRims != settings.TraceOpeningRims)
+			faces = {};
+		width = settings.MinimumOpeningWidth;
+		maximumWidth = settings.MaximumOpeningWidth;
+		drop = newDrop;
+		coverage = newCoverage;
+		forceDoubleSided = settings.ForceDoubleSidedRendering;
+		traceRims = settings.TraceOpeningRims;
+	}
+
+	bool Detector::ConfirmedClosed() const
+	{
+		return !failed && (shell.empty() || std::ranges::all_of(faces, [](const Face& face) { return face.cells && face.cellCount == 0; }));
+	}
+
+	bool Detector::Prepare(Projection& projection, UINT target, UINT slice, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust)
 	{
 		if (failed || shell.empty())
 			return false;
@@ -298,17 +318,7 @@ namespace InteriorSunOpenings
 			failed = true;
 			return false;
 		}
-		const float newDrop = std::clamp(depthDrop, 8.0f, 512.0f);
-		const UINT newCoverage = std::clamp(rimCoverage, 1, 100);
-		if (width != minimumWidth || maximumWidth != newMaximumWidth || drop != newDrop || coverage != newCoverage || forceDoubleSided != doubleSided || traceRims != newTraceRims)
-			faces = {};
-		width = minimumWidth;
-		maximumWidth = newMaximumWidth;
-		drop = newDrop;
-		coverage = newCoverage;
-		forceDoubleSided = doubleSided;
-		traceRims = newTraceRims;
-		projection.rimClearance = traceRims ? newDrop / nativeRange : 0.0f;
+		projection.rimClearance = traceRims ? drop / nativeRange : 0.0f;
 		projection.target = target;
 		projection.slice = slice;
 		projection.direction = ray;
@@ -505,7 +515,7 @@ namespace InteriorSunOpenings
 
 	void Detector::Draw(const Projection& projection, ID3D11ShaderResourceView* panes, ID3D11RenderTargetView* mergedTarget, ID3D11ShaderResourceView* mergedEntries,
 		ID3D11VertexShader* fullscreen, ID3D11RasterizerState* raster, ID3D11DepthStencilState* writeDepth,
-		const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers, ShadowMapPreview* preview, size_t cascadeIndex)
+		const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers, ShadowMapPreview* preview, size_t cascadeIndex, bool checkWholeShell)
 	{
 		CS_GPU_PASS("InteriorSun::DetectPhysicalOpenings");
 		auto ctx = globals::d3d::context;
@@ -520,6 +530,14 @@ namespace InteriorSunOpenings
 		for (size_t i = 0; i < faces.size(); ++i)
 			if (projection.direction.Dot(kFaceAxes[i]) > 0 && !faces[i].cells)
 				BuildFace(faces[i], kFaceAxes[i], raster, materialSamplers);
+		if (checkWholeShell && !panes && std::ranges::none_of(faces, &Face::cellCount)) {
+			// A dark cascade cannot rule out an opening facing away from the current sun.
+			for (size_t i = 0; i < faces.size(); ++i)
+				if (!faces[i].cells) {
+					BuildFace(faces[i], kFaceAxes[i], raster, materialSamplers);
+					break;
+				}
+		}
 
 		if (panes) {
 			winrt::com_ptr<ID3D11Resource> authored, merged;

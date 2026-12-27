@@ -606,13 +606,7 @@ void FurShells::Reset()
 	lastTouchNearestGap = touchNearestGap;
 	touchNearestGap = FLT_MAX;
 	maxTouchPerPass = 0;
-	if (!IsTouchActive()) {
-		dentMemory.Clear();
-	} else {
-		if (lastPassCount > 0)
-			bodies.Update(TouchActorRange);
-		dentMemory.Advance();
-	}
+	touchUpdatePending = true;
 	maxShells = 0;
 	minDensity = 1.0f;
 	stereoDraws = 0;
@@ -625,6 +619,19 @@ void FurShells::Reset()
 	deferredOverlayPasses.clear();
 	frameBodies.clear();
 	deferralClosed = false;
+}
+
+void FurShells::UpdateTouch()
+{
+	if (!std::exchange(touchUpdatePending, false))
+		return;
+	if (!IsTouchActive()) {
+		dentMemory.Clear();
+		return;
+	}
+	if (lastPassCount > 0)
+		Util::BodyCapsules::GetTracker().Update(TouchActorRange);
+	dentMemory.Advance();
 }
 
 void FurShells::GenerateShaderPermutations(RE::BSShader* a_shader)
@@ -1192,6 +1199,16 @@ bool FurShells::DrawShells(UINT a_indexCount, UINT a_engineInstances, UINT a_sta
 
 struct FurShells::Hooks
 {
+	struct MainUpdate_UpdateTouch
+	{
+		static void thunk()
+		{
+			func();
+			globals::features::furShells.UpdateTouch();
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	struct BSLightingShader_SetupGeometry
 	{
 		static void thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_renderFlags)
@@ -1426,6 +1443,7 @@ void FurShells::PostPostLoad()
 	stl::write_vfunc<0x6, Hooks::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_vfunc<0x7, Hooks::BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_thunk_call<Hooks::BSBatchRenderer_RenderPassImmediately>(REL::RelocationID(100852, 107642).address() + REL::Relocate(0x29E, 0x28F));
+	stl::write_thunk_call<Hooks::MainUpdate_UpdateTouch>(Util::MainUpdateCallSite());
 	logger::debug("[Fur Shells] Installed hooks");
 
 	std::thread([this] {

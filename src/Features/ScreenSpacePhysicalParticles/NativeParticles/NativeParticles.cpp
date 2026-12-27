@@ -334,6 +334,11 @@ namespace ScreenSpacePhysicalParticles
 		context.context->CSSetShader(initializeShader.get(), nullptr, 0);
 		context.context->DispatchIndirect(context.dispatchArguments, context.dispatchArgumentOffset);
 		context.Unbind(boundSRVs);
+		ReleaseUpload();
+	}
+
+	void NativeParticles::ReleaseUpload()
+	{
 		std::scoped_lock lock(inboxMutex);
 		const double now = Core::ParticleRuntime::GetSingleton().SimulatedSeconds();
 		for (unsigned i = 0; i < uploadCount; ++i) {

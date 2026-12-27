@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -473,6 +474,19 @@ namespace Util
      */
 	[[nodiscard]] RE::BGSTextureSet* GetSeasonalSwap(RE::BGSTextureSet* textureSet);
 
+	/** @brief Whether Seasons of Skyrim (po3_SeasonsOfSkyrim.dll) is loaded. */
+	[[nodiscard]] inline bool IsSeasonsOfSkyrimLoaded()
+	{
+		static const bool loaded = GetModuleHandle(L"po3_SeasonsOfSkyrim.dll") != nullptr;
+		return loaded;
+	}
+
+	/**
+	 * @brief GetSeasonalSwap for land that may never have loaded. Seasons of Skyrim writes pad12C only when the engine
+	 * sets up a loaded cell's land, so this asks it for the swap in the current season and worldspace instead.
+	 */
+	[[nodiscard]] RE::BGSTextureSet* ResolveSeasonalSwap(RE::BGSTextureSet* textureSet);
+
 	// TESForm formatting helpers
 	std::string FormatTESForm(const RE::TESForm* form);
 	std::string FormatWeather(const RE::TESWeather* weather);
@@ -528,6 +542,9 @@ namespace Util
 	 * @return The LAND owner, or nullptr for a null input.
 	 */
 	RE::TESWorldSpace* GetLandDataWorldspace(RE::TESWorldSpace* worldSpace);
+
+	/** @brief Calls `visit` with every cell of the loaded exterior grid and its absolute cell coordinates. */
+	void ForEachGridCell(const std::function<void(RE::TESObjectCELL& cell, int32_t x, int32_t y)>& visit);
 
 	/**
 	 * @brief Converts a 2D world position to cell coordinates.

@@ -130,6 +130,7 @@ add_executable(
     test_render_extent.cpp
     test_dlssg_input_fence.cpp
     test_lightattachgate.cpp
+    test_childslots.cpp
     test_pointersearch.cpp
     test_splitlatchbackoff.cpp
     test_shaderinclude.cpp
@@ -151,6 +152,7 @@ add_executable(
     test_sspp_height_scroll.cpp
     test_sspp_idle.cpp
     test_sspp_native_particles.cpp
+    test_sspp_newborn_requests.cpp
     test_sspp_pressure_filter.cpp
     test_sspp_replaced_sprites.cpp
     test_sspp_smoke_selection.cpp

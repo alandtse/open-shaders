@@ -45,6 +45,8 @@ namespace SharedData
 		float RcpPreExposure;
 		float PreviousPreExposure;
 		float PreExposureHistoryRatio;
+		float3 WorldEyePosition;  // Eye of the main world view
+		bool FirstPersonView;     // The first-person pass is drawing
 		float RefractionScale;
 		float3 pad1;
 		WindField::WindTuning WindFieldTuning;
@@ -209,6 +211,7 @@ namespace SharedData
 		float CharacterImpactIntensity;
 		float CharacterRetainedWetness;
 		float2 CharacterStatePadding;
+		float4 LoadedArea;  // xy: world centre of the loaded cells, z: half their side
 	};
 
 	struct SkylightingSettings
@@ -406,6 +409,12 @@ namespace SharedData
 		float waterSaturation;
 		float waterShallowStrength;
 		float2 sceneColor;
+		float fireEffectMult;
+		float fireEffectCurve;
+		float fireColorPreservation;
+		float fireBrightness;
+		float3 fireTint;
+		float fireSaturation;
 	};
 
 	struct WindSettings
@@ -1050,6 +1059,12 @@ namespace SharedData
 		return GetScreenDepth(depth);
 	}
 
+	/** @brief Offset from camera-relative to absolute positions. The first-person pass rebases CameraPosAdjust near the world origin. */
+	float3 GetWorldEyePosition(uint eyeIndex = 0)
+	{
+		return FirstPersonView ? WorldEyePosition : FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+	}
+
 	// Returns water data for the tile containing worldPosition (camera-relative XY).
 	// The .w component (water surface height) is stored in C++ as camera-relative Z of
 	// eye 0 (left eye).  Pass eyeIndex to have .w corrected into the current eye's
@@ -1057,8 +1072,8 @@ namespace SharedData
 	float4 GetWaterData(float3 worldPosition, uint eyeIndex = 0)
 	{
 		// floor keeps negative coordinates and cell borders exact
-		float2 absolutePosition = worldPosition.xy + FrameBuffer::CameraPosAdjust[0].xy;
-		int2 cellInt = (int2)(floor(absolutePosition / 4096.0) - floor(FrameBuffer::CameraPosAdjust[0].xy / 4096.0)) + 2;  // 5x5 cell grid
+		float2 eyePosition = GetWorldEyePosition().xy;
+		int2 cellInt = (int2)(floor((worldPosition.xy + eyePosition) / 4096.0) - floor(eyePosition / 4096.0)) + 2;  // 5x5 cell grid
 
 		uint waterTile = (uint)clamp(cellInt.x + (cellInt.y * 5), 0, 24);  // remap xy to 0-24
 

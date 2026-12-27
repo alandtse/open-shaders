@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <shared_mutex>
 #include <unordered_map>
@@ -211,6 +212,15 @@ namespace ShadowCasterManager
 	};
 	extern std::vector<ConvertedLight> s_normalConvert;
 
+	/// What a light refused for its rooms was last filed under them with, and since when it waits for its next filing.
+	struct RefusedLight
+	{
+		std::optional<EnableInputs> filed;
+		std::uint32_t waitFrame{ 0 };
+		std::uint32_t refusedFrame{ 0 };
+	};
+	extern std::unordered_map<const RE::BSShadowLight*, RefusedLight> s_refusedLights;
+
 	// Cell detach calls RemoveLight on a job thread while the main thread schedules, so every
 	// s_normalConvert access takes this; engine calls stay outside it.
 	extern std::shared_mutex s_normalConvertMutex;
@@ -306,9 +316,9 @@ namespace ShadowCasterManager
 		{ "stableframes", "consecutive frames EMA has been below frametarget", kFormulaParam_StableFrames },
 	};
 
-	/// True if the light's scene-graph ancestry reaches the player's 3D
+	/// True if the node's scene-graph ancestry reaches the player's 3D
 	/// (either person): held torches and Candlelight-style spell lights.
-	bool IsPlayerAttachedLight(const RE::NiLight* ni);
+	bool IsPlayerAttached(const RE::NiAVObject* node);
 
 	/// Where a flickering light rests: the engine and Light Placer move it inside its parent node every frame, so the parent's
 	/// position; the live position for any other light.

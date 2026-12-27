@@ -200,7 +200,7 @@ void VolumetricLighting::EarlyPrepass()
 	const auto interiorCell = RE::TES::GetSingleton()->interiorCell;
 	const bool currentlyInInterior = interiorCell != nullptr;
 
-	const bool currentlyInInteriorWithSun = InteriorSun::IsInteriorWithSun(interiorCell);
+	const bool currentlyInInteriorWithSun = globals::features::interiorSun.SunCastsShadows(interiorCell);
 
 	if (initialised && currentlyInInterior == inInterior && currentlyInInteriorWithSun == inInteriorWithSun)
 		return;

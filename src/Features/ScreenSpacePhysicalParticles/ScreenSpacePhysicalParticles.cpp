@@ -1572,8 +1572,8 @@ void ScreenSpacePhysicalParticlesFeature::RestoreDefaultSettings()
 	ScreenSpacePhysicalParticles::NativeParticles::GetSingleton().SetLifetimeMultiplier(1.0F);
 	ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().SetEnabled(false);
 	ScreenSpacePhysicalParticles::FlameCards::GetSingleton().SetEnabled(false);
-	SetEnabled(true);
 	settings = {};
+	SetEnabled(settings.enabled);
 	ScreenSpacePhysicalParticles::EnvironmentalFields::GetSingleton().RestoreDefaults();
 	particleCapacityDraft = settings.particleCapacity;
 	debugBurstRejected = false;

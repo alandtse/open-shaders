@@ -61,10 +61,10 @@ namespace ScreenSpacePhysicalParticles
 		void Capture();
 		void FinishCapture();
 		void PrepareDraw(ID3D11DeviceContext* context, UINT indexCount, UINT startIndex, INT baseVertex);
-		void SetDrawGeometry(RE::BSGeometry* geometry);
+		/** @brief Sets or clears the coating constants for a lighting draw. @return True if the geometry holds a coating surface, so PrepareDraw must see its draws. */
+		bool BeginDraw(RE::BSGeometry* geometry);
 		void BeginFrame(float deltaTime, bool required);
 		void Resolve(bool force = false);
-		void BindMaterial(RE::BSGeometry* geometry);
 		/// Sets the feature that owns a channel; call during setup with a provider that outlives the singleton.
 		void SetChannelProvider(CoatingChannel channel, ICoatingChannelProvider* provider) noexcept;
 		Core::EventRouteHandle Register();
@@ -179,6 +179,7 @@ namespace ScreenSpacePhysicalParticles
 		static constexpr UINT kCoordinatesSlot = 123, kBindPositionsSlot = 125;
 		// Layout of ActorCoatingDrawData.hlsli.
 		static void WriteDrawData(const MaterialParameters& material, const std::array<UINT, 4>& coordinates);
+		void BindMaterial(std::uint32_t slot);
 		CoatingChannelState ChannelState(CoatingChannel channel) const noexcept;
 		std::array<ICoatingChannelProvider*, std::to_underlying(CoatingChannel::kCount)> channelProviders{};
 		void Setup();

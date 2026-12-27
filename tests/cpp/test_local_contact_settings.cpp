@@ -62,6 +62,15 @@ TEST_CASE("Disabled Light Limit Fix contact shadows leave the new options alone"
 	CHECK_FALSE(config.contains("Screen Space Shadows"));
 }
 
+TEST_CASE("A malformed destination keeps enabled contact shadows for a later load", "[sss][local-contact]")
+{
+	auto config = LegacyConfig(true, true);
+	config["Screen Space Shadows"] = 1;
+	const auto expected = config;
+	MigrateLightLimitFixSettings(config);
+	CHECK(config == expected);
+}
+
 TEST_CASE("Migrating contact shadows twice changes nothing", "[sss][local-contact]")
 {
 	auto config = LegacyConfig(true, true);

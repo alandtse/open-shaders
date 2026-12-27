@@ -32,6 +32,13 @@ bool Effect::Load()
 {
 	// A reload of a preset that saves no choice must drop the unsaved one
 	selectedTechniqueIndex = defaultTechniqueIndex;
+	// Loading only overwrites keys present in the ini, and a #define has no shader default to go back to
+	for (auto& uiVar : uiVariables) {
+		if (!uiVar.isDefine)
+			continue;
+		if (const auto saved = savedValues.find(GetVariableIniKey(uiVar)); saved != savedValues.end())
+			LoadVariableFromString(uiVar, saved->second);
+	}
 	std::filesystem::path iniPath = PresetManager::GetSingleton().GetENBSeriesPath() / (GetName() + ".ini");
 
 	if (!std::filesystem::exists(iniPath)) {
@@ -326,6 +333,7 @@ void Effect::ReleaseEffect()
 	techniques.clear();
 	variables.clear();
 	uiVariables.clear();
+	savedValues.clear();
 	externBindings.clear();
 	ClearVariableCache();
 	effect = nullptr;

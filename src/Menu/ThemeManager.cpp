@@ -937,16 +937,18 @@ bool ThemeManager::SaveTheme(const std::string& themeName, const json& themeSett
 		return false;
 	}
 
+	std::string safeFileName = Util::FileHelpers::SanitizeFileName(themeName);
+	const auto* saved = GetThemeInfo(safeFileName);
+
 	// Create the full theme JSON structure
 	json fullTheme = {
 		{ "DisplayName", displayName.empty() ? themeName : displayName },
 		{ "Description", description.empty() ? "Custom user theme" : description },
-		{ "Version", "1.0.0" },
-		{ "Author", "User" },
+		{ "Version", saved && !saved->version.empty() ? saved->version : "1.0.0" },
+		{ "Author", saved && !saved->author.empty() ? saved->author : "User" },
 		{ "Theme", themeSettings }
 	};
 
-	std::string safeFileName = Util::FileHelpers::SanitizeFileName(themeName);
 	auto themesDir = GetThemesDirectory();
 	auto filePath = themesDir / Util::PathHelpers::FromUtf8(safeFileName + ".json");
 
