@@ -34,7 +34,7 @@ namespace WaterEffects
 
 		// Gradients come from the unwrapped UV and are taken outside the branch: PanCausticsUV's frac() would put a
 		// mip seam at every wrap, and screen derivatives are undefined in divergent control flow.
-		float2 causticsUV = (worldPosition.xy + FrameBuffer::CameraPosAdjust[eyeIndex].xy) * (CausticsUVScale * SharedData::csUtilitySettings.waterCausticsTiling);
+		float2 causticsUV = (worldPosition.xy + SharedData::GetWorldEyePosition(eyeIndex).xy) * (CausticsUVScale * SharedData::csUtilitySettings.waterCausticsTiling);
 		float dispersionAmount = CausticsDispersionScale * shoreFactorCaustics * saturate(causticsDistToWater / 256.0) * SharedData::csUtilitySettings.waterCausticsDispersion;
 		float2 dispersionOffset = float2(0.6, 0.8) * dispersionAmount;
 		const float mipScale = exp2(SharedData::MipBias);

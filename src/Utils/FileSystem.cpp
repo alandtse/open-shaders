@@ -713,6 +713,17 @@ namespace Util
 			return paths;
 		}
 
+		std::vector<std::filesystem::path> GetSortedFiles(
+			const std::filesystem::path& directory, std::string_view extension, std::string_view context)
+		{
+			std::error_code ec;
+			if (!std::filesystem::is_directory(directory, ec))
+				return {};
+			auto files = GetSortedDirectoryPaths(directory, false, context);
+			std::erase_if(files, [&](const auto& path) { return !IEquals(PathToUtf8(path.extension()), extension); });
+			return files;
+		}
+
 		template <class Json>
 		std::optional<Json> ReadJsonFile(const std::filesystem::path& path, std::string_view context, std::uintmax_t maxBytes, std::string* error, bool allowComments)
 		{
