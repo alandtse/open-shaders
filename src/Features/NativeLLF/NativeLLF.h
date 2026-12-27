@@ -27,6 +27,7 @@ namespace NativeLLF
 		DX12::PreparedLight light;
 		bool spot = false, projectionValid = false, prepared = false, flickers = false, carried = false;
 		float3 restPosition{};
+		float dimmer = 1.0f;  ///< Distance and placement fade that light.fade already contains.
 		bool authoredShadowCaster = false;
 		bool proximityShadowCaster = false;
 		bool activeGridShadowCaster = false;
