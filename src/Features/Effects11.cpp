@@ -531,13 +531,7 @@ namespace
 		auto& presetManager = PresetManager::GetSingleton();
 		for (const auto& loc : presetManager.GetDiscoveredLocations()) {
 			if (Util::PathHelpers::ToUtf8(loc.root) == root) {
-				presetManager.SetActiveLocation(loc.root);
-				globals::features::effects11.settings.presetLocation = presetManager.ToRelativeKey(loc.root);
-				// After Load()/Apply(), not before: Save() piggybacks an ENB save for
-				// whatever preset is currently loaded, which would still be the old one.
-				SettingManager::GetSingleton().Load();
-				EffectManager::GetSingleton().Apply();
-				globals::state->Save();
+				presetManager.SwitchLocation(loc.root);
 				return;
 			}
 		}

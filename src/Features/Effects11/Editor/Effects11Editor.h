@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,9 @@ public:
 	/** @brief True if ESC should close the editor (no popup or text field consumed it). */
 	bool ShouldHandleEscapeKey();
 
+	/** @brief Loads the preset at this location, asking first when the current one has unsaved changes. */
+	void RequestPresetSwitch(const std::filesystem::path& a_root);
+
 	/** @brief Clears the unsaved mark; every route that writes the preset or reads it from disk calls it. */
 	void OnPresetSynced() { dirty = false; }
 
@@ -68,7 +72,8 @@ private:
 	{
 		None,
 		Revert,
-		ReloadShaders
+		ReloadShaders,
+		SwitchPreset
 	};
 
 	// Windows
@@ -105,7 +110,9 @@ private:
 	bool Save();
 	void Revert();
 	void ReloadShaders();
+	void SwitchPreset();
 	void RequestAction(PendingAction a_action);
+	void RunAction(PendingAction a_action);
 	void DrawPendingActionPopup();
 	void HandleShortcuts(bool& a_focusSearch);
 
@@ -138,6 +145,8 @@ private:
 	int periodFocus = kFocusCurrent;
 	int hiddenPeriodParameters = 0;
 	PendingAction pendingAction = PendingAction::None;
+	bool pendingSaveFailed = false;
+	std::filesystem::path requestedPresetRoot;
 	std::string settingsFilter;
 	std::string shaderFilter;
 

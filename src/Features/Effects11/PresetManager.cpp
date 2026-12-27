@@ -1,9 +1,12 @@
 #include "PresetManager.h"
 #include "EffectManager.h"
+#include "Features/Effects11.h"
+#include "Globals.h"
 #include "I18n/I18n.h"
 #include "Overlays/PresetOverlays.h"
 #include "Presets/UnifiedPresetCatalog.h"
 #include "SettingManager.h"
+#include "State.h"
 #include "Utils/StringUtils.h"
 
 #include <Windows.h>
@@ -454,6 +457,15 @@ void PresetManager::ReloadActive()
 	// EffectManager::Apply() unloads/recompiles ENB FX only, not the CS shader cache.
 	SettingManager::GetSingleton().Load();
 	EffectManager::GetSingleton().Apply();
+}
+
+void PresetManager::SwitchLocation(const std::filesystem::path& root)
+{
+	SetActiveLocation(root);
+	globals::features::effects11.settings.presetLocation = ToRelativeKey(root);
+	ReloadActive();
+	// Last, because it also saves whichever preset is loaded
+	globals::state->Save();
 }
 
 bool PresetManager::SwitchPreset(const std::string& id, bool saveCurrent)
