@@ -851,14 +851,9 @@ static void LoadWindowTextureRules(const json& config, std::string_view fileName
 
 void InteriorSun::LoadWindowTextures()
 {
-	const auto directory = Util::PathHelpers::GetCommunityShaderPath() / "InteriorSun";
-	std::error_code ec;
-	if (!std::filesystem::is_directory(directory, ec))
-		return;
-
 	constexpr std::string_view context = "Interior Sun window textures";
-	auto files = Util::FileHelpers::GetSortedDirectoryPaths(directory, false, context);
-	InteriorSunWindows::SelectWindowFiles(files);
+	auto files = Util::FileHelpers::GetSortedFiles(Util::PathHelpers::GetCommunityShaderPath() / "InteriorSun", ".json", context);
+	InteriorSunWindows::PutOriginalFirst(files);
 	for (const auto& path : files) {
 		if (const auto config = Util::FileHelpers::ReadJsonObject(path, context))
 			LoadWindowTextureRules(*config, Util::PathToUtf8(path.filename()));

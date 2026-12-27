@@ -8,9 +8,9 @@ TEST_CASE("Interior Sun reads the original window list before mod JSON files", "
 	const auto original = folder / "InteriorSunWindows.json";
 	const auto first = folder / "Castle.JSON";
 	const auto second = folder / "Temple.json";
-	std::vector files{ first, original, folder / "Temple.dds", second, folder / "Temple.json.bak" };
+	std::vector files{ first, original, second };
 
-	InteriorSunWindows::SelectWindowFiles(files);
+	InteriorSunWindows::PutOriginalFirst(files);
 	CHECK(files == std::vector{ original, first, second });
 }
 
@@ -18,6 +18,6 @@ TEST_CASE("Interior Sun accepts mod window lists without the original file", "[i
 {
 	std::vector<std::filesystem::path> files{ "Castle.json", "Temple.json" };
 	const auto expected = files;
-	InteriorSunWindows::SelectWindowFiles(files);
+	InteriorSunWindows::PutOriginalFirst(files);
 	CHECK(files == expected);
 }
