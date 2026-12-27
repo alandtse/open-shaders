@@ -51,6 +51,7 @@ public:
 	/** @brief Flags the window pipeline for a rebuild on the next shadow pass after a watched shader edit. */
 	void OnShaderSourceChanged(const std::filesystem::path& path) override;
 	void OnSceneTransitionReset(bool opening) override;
+	void OnRuntimeDisabled() override { OnSceneTransitionReset(true); }
 	void RegisterUxActions() override;
 
 	/** @brief Registers the menu open/close event handler and loads the window texture mappings. */
@@ -136,15 +137,20 @@ public:
 	 * @return True if the cell is an interior configured for sun and sky lighting with sunlight shadows.
 	 */
 	static bool IsInteriorWithSun(const RE::TESObjectCELL* cell);
+	/** Whether the engine should create a directional shadow caster for this cell. */
+	bool SunCastsShadows(const RE::TESObjectCELL* cell) const { return IsInteriorWithSun(cell) && !IsSunSuppressed(cell); }
 	/** @brief Returns whether this feature is loaded and the current cell has interior sun enabled. */
 	bool IsActiveInteriorSun() const { return loaded && isInteriorWithSun.load(); }
 	/** @brief Surface directional-light multiplier for the current cell. */
-	float GetDirectionalIntensity() const { return settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
+	float GetDirectionalIntensity() const { return IsCurrentSunSuppressed() ? 0.0f : settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
 	/** @brief Directional scattering multiplier for the current cell. */
-	float GetVolumetricIntensity() const { return settings.GetVolumetricIntensity(IsActiveInteriorSun()); }
+	float GetVolumetricIntensity() const { return IsCurrentSunSuppressed() ? 0.0f : settings.GetVolumetricIntensity(IsActiveInteriorSun()); }
 	virtual bool IsCore() const override { return true; };
 
 private:
+	std::atomic<const RE::TESObjectCELL*> suppressedCell{};
+	bool IsSunSuppressed(const RE::TESObjectCELL* cell) const;
+	bool IsCurrentSunSuppressed() const;
 	std::atomic<bool> windowShadersChanged{ false };
 	/** @brief Rasterizes the mapped window panes into the cascade the shadow camera is about to render. */
 	struct StartShadowCamera
