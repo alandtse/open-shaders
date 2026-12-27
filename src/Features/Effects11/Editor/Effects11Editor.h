@@ -145,6 +145,7 @@ private:
 	int periodFocus = kFocusCurrent;
 	int hiddenPeriodParameters = 0;
 	PendingAction pendingAction = PendingAction::None;
+	bool pendingSaveFailed = false;
 	std::filesystem::path requestedPresetRoot;
 	std::string settingsFilter;
 	std::string shaderFilter;

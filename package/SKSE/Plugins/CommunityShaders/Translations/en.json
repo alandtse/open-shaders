@@ -1329,6 +1329,7 @@
     "feature.effects11.editor.unsaved_changes_tooltip": "There are unsaved changes. Click to save.",
     "feature.effects11.editor.unsaved_reload_body": "Reloading shaders reads every value from disk again.\nWhat should happen to your unsaved changes?",
     "feature.effects11.editor.unsaved_revert_body": "Reverting discards all unsaved changes.",
+    "feature.effects11.editor.unsaved_save_failed": "The preset could not be saved. Your changes are still unsaved.",
     "feature.effects11.editor.unsaved_switch_body": "Loading a preset reads every value from disk.\nWhat should happen to your unsaved changes?",
     "feature.effects11.editor.unsaved_title": "Unsaved changes",
     "feature.effects11.editor.weather_current": "(current)",

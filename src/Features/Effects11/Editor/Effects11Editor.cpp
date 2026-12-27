@@ -1615,7 +1615,12 @@ void Effects11Editor::ReloadShaders()
 
 void Effects11Editor::SwitchPreset()
 {
-	PresetManager::GetSingleton().SwitchLocation(requestedPresetRoot);
+	auto& presetManager = PresetManager::GetSingleton();
+	if (std::ranges::find(presetManager.GetDiscoveredLocations(), requestedPresetRoot, &PresetLocation::root) == presetManager.GetDiscoveredLocations().end()) {
+		logger::warn("[Effects11] The requested preset location no longer exists: {}", Util::PathHelpers::ToUtf8(requestedPresetRoot));
+		return;
+	}
+	presetManager.SwitchLocation(requestedPresetRoot);
 	RefreshPresetPaths();
 	dirty = false;
 	shaderReloadNeeded = false;
@@ -1675,18 +1680,23 @@ void Effects11Editor::DrawPendingActionPopup()
 		discardLabel = T(TKEY("load_without_saving"), "Load without saving");
 	}
 	ImGui::TextUnformatted(body);
+	if (pendingSaveFailed)
+		Util::Text::Error("%s", T(TKEY("unsaved_save_failed"), "The preset could not be saved. Your changes are still unsaved."));
 	ImGui::Spacing();
 
 	auto finish = [this]() {
 		pendingAction = PendingAction::None;
+		pendingSaveFailed = false;
 		ImGui::CloseCurrentPopup();
 	};
 
 	if (saveLabel) {
 		if (Util::SuccessButton(saveLabel)) {
-			if (Save())
+			pendingSaveFailed = !Save();
+			if (!pendingSaveFailed) {
 				RunAction(pendingAction);
-			finish();
+				finish();
+			}
 		}
 		ImGui::SameLine();
 	}
@@ -1695,7 +1705,10 @@ void Effects11Editor::DrawPendingActionPopup()
 		finish();
 	}
 	ImGui::SameLine();
-	if (Util::Button(T(TKEY("cancel"), "Cancel")) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+	const bool escaped = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+	if (escaped && !IsOpen())
+		globals::menu->ConsumeEscape();
+	if (Util::Button(T(TKEY("cancel"), "Cancel")) || escaped)
 		finish();
 
 	ImGui::EndPopup();
