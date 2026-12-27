@@ -77,14 +77,6 @@ namespace SceneSettingsInternal
 		return std::nullopt;
 	}
 
-	std::vector<std::filesystem::path> GetSortedJsonFiles(
-		const std::filesystem::path& directory, std::string_view context)
-	{
-		auto paths = GetSortedDirectoryPaths(directory, false, context);
-		std::erase_if(paths, [](const auto& path) { return path.extension() != ".json"; });
-		return paths;
-	}
-
 	std::string NormalizeLocationFormKey(std::string_view formKey)
 	{
 		const auto components = Util::ParseSpid(std::string(formKey));

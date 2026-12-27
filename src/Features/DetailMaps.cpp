@@ -72,16 +72,6 @@ namespace
 		return std::ranges::any_of(a_patterns, [&](const std::string& a_pattern) { return Util::MatchesAssetGlob(a_path, a_pattern); });
 	}
 
-	std::vector<std::filesystem::path> ListFiles(const std::filesystem::path& a_folder, std::string_view a_extension)
-	{
-		std::error_code error;
-		if (!std::filesystem::is_directory(a_folder, error))
-			return {};
-		auto files = Util::FileHelpers::GetSortedDirectoryPaths(a_folder, false, "Detail Maps content");
-		std::erase_if(files, [&](const auto& a_path) { return !Util::IEquals(Util::PathToUtf8(a_path.extension()), a_extension); });
-		return files;
-	}
-
 	std::vector<std::string> ReadPatterns(const json& a_object, const char* a_key)
 	{
 		std::vector<std::string> patterns;
@@ -179,7 +169,7 @@ void DetailMaps::LoadSets()
 	sets.clear();
 	auto* device = globals::d3d::device;
 	const auto folder = Util::PathHelpers::GetShadersPath() / "DetailMaps" / "Sets";
-	for (const auto& path : ListFiles(folder, ".dds")) {
+	for (const auto& path : Util::FileHelpers::GetSortedFiles(folder, ".dds", "Detail Maps sets")) {
 		Set set{ Util::ToLowerAscii(Util::PathToUtf8(path.stem())), nullptr };
 		std::string resourcePath;
 		try {
@@ -203,7 +193,7 @@ void DetailMaps::LoadRules()
 	excludes.clear();
 
 	const auto folder = Util::PathHelpers::GetShadersPath() / "DetailMaps" / "Rules";
-	const auto files = ListFiles(folder, ".json");
+	const auto files = Util::FileHelpers::GetSortedFiles(folder, ".json", "Detail Maps rules");
 	for (size_t fileIndex = 0; fileIndex < files.size(); ++fileIndex) {
 		const auto fileName = Util::PathToUtf8(files[fileIndex].filename());
 		std::string error;

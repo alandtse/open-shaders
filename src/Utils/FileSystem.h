@@ -439,6 +439,14 @@ namespace Util
 		 */
 		std::vector<std::filesystem::path> GetSortedDirectoryPaths(const std::filesystem::path& directory, bool directories, std::string_view context);
 
+		/**
+		 * @brief The direct regular files of @p directory with one extension, sorted by path.
+		 * @param extension Extension including the leading dot, matched ignoring case
+		 * @param context Human-readable description used in the log message
+		 * @return What could be listed; empty without a log message when the directory does not exist
+		 */
+		std::vector<std::filesystem::path> GetSortedFiles(const std::filesystem::path& directory, std::string_view extension, std::string_view context);
+
 		/** @brief ReadJsonFile that also rejects documents whose root is not an object. */
 		std::optional<nlohmann::json> ReadJsonObject(const std::filesystem::path& path, std::string_view context, std::uintmax_t maxBytes = 0, std::string* error = nullptr, bool allowComments = false);
 	}
