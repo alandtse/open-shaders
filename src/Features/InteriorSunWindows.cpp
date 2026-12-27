@@ -1,5 +1,6 @@
 #include "InteriorSun.h"
 #include "InteriorSun/DepthExtension.h"
+#include "InteriorSun/WindowFiles.h"
 #include "InteriorSunOpenings.h"
 
 #include "Buffer.h"
@@ -790,32 +791,31 @@ void InteriorSun::InstallWindowGlowHooks()
 	stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 }
 
-void InteriorSun::LoadWindowTextures()
+static void LoadWindowTextureRules(const json& config, std::string_view fileName)
 {
-	auto path = Util::PathHelpers::GetCommunityShaderPath() / "InteriorSun" / "InteriorSunWindows.json";
-	std::error_code ec;
-	if (!std::filesystem::exists(path, ec))
-		return;
-	auto config = Util::FileHelpers::ReadJsonObject(path, "Interior Sun window textures");
-	if (!config)
-		return;
-	for (const auto& [source, value] : config->items()) {
+	size_t duplicates = 0;
+	for (const auto& [source, value] : config.items()) {
 		auto resolved = Util::NormalizeTexturePath(source);
 		if (!Util::IsValidTexturePath(resolved))
 			continue;
 		auto key = Util::ToForwardSlashes(std::move(resolved));
+		if (windows.masks.contains(key)) {
+			++duplicates;
+			logger::debug("[Interior Sun] Ignoring {} in {}: it already has a rule", source, fileName);
+			continue;
+		}
 		auto original = std::filesystem::path(key);
 		WindowTextureRule rule;
 		const json* mask = &value;
 		if (value.is_object()) {
 			if ((value.contains("whitelist") && !ReadMeshList(value.at("whitelist"), rule.whitelist.emplace())) ||
 				(value.contains("blacklist") && !ReadMeshList(value.at("blacklist"), rule.blacklist))) {
-				logger::warn("[Interior Sun] Invalid mesh list for {}", source);
+				logger::warn("[Interior Sun] Invalid mesh list for {} in {}", source, fileName);
 				continue;
 			}
 			if (const auto it = value.find("transmitOnly"); it != value.end()) {
 				if (!it->is_boolean()) {
-					logger::warn("[Interior Sun] Invalid transmitOnly value for {}", source);
+					logger::warn("[Interior Sun] Invalid transmitOnly value for {} in {}", source, fileName);
 					continue;
 				}
 				rule.transmitOnly = it->get<bool>();
@@ -831,7 +831,7 @@ void InteriorSun::LoadWindowTextures()
 			continue;
 		auto file = std::filesystem::path(mask->get<std::string>());
 		if (!file.has_filename() || file != file.filename() || Util::FixFilePath(file.extension().string()) != ".dds") {
-			logger::warn("[Interior Sun] Invalid sibling DDS mapping for {}", source);
+			logger::warn("[Interior Sun] Invalid sibling DDS mapping for {} in {}", source, fileName);
 			continue;
 		}
 		auto replacement = (original.parent_path() / file).make_preferred().string();
@@ -839,11 +839,24 @@ void InteriorSun::LoadWindowTextures()
 		if (RE::BSResourceNiBinaryStream(replacement).good())
 			RE::BSShaderManager::GetTexture(replacement.c_str(), true, texture, false);
 		if (!texture || texture->GetRTTI() != globals::rtti::NiSourceTextureRTTI.get()) {
-			logger::warn("[Interior Sun] Could not load window shadow texture {}", replacement);
+			logger::warn("[Interior Sun] Could not load window shadow texture {} for {} in {}", replacement, source, fileName);
 		} else {
 			rule.mask.reset(static_cast<RE::NiSourceTexture*>(texture.get()));
 		}
 		windows.masks.emplace(key, std::move(rule));
+	}
+	if (duplicates)
+		logger::info("[Interior Sun] Ignored {} textures in {} that already have a rule", duplicates, fileName);
+}
+
+void InteriorSun::LoadWindowTextures()
+{
+	constexpr std::string_view context = "Interior Sun window textures";
+	auto files = Util::FileHelpers::GetSortedFiles(Util::PathHelpers::GetCommunityShaderPath() / "InteriorSun", ".json", context);
+	InteriorSunWindows::PutOriginalFirst(files);
+	for (const auto& path : files) {
+		if (const auto config = Util::FileHelpers::ReadJsonObject(path, context))
+			LoadWindowTextureRules(*config, Util::PathToUtf8(path.filename()));
 	}
 	logger::info("[Interior Sun] Loaded {} window texture mappings", windows.masks.size());
 }
