@@ -532,7 +532,6 @@ namespace
 		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	}
 
-	/** Shuts the depth texels the window entries leave closed. The caller restores pipeline state. */
 	void CloseDepth(const Cascade& entries, ID3D11DepthStencilView* dsv)
 	{
 		auto context = globals::d3d::context;
@@ -607,7 +606,6 @@ namespace
 		return windows.detector.Prepare(cascade.openings, target, slice, eye, adjust, settings.MinimumOpeningWidth, settings.MaximumOpeningWidth, settings.MinimumDepthDrop, settings.MinimumRimCoverage, settings.ForceDoubleSidedRendering, settings.TraceOpeningRims);
 	}
 
-	/** Finds what lights a cascade of the final VR shadow map: the panes drawn into its source map, and the physical openings. */
 	bool PrepareVRReceiverCascade(UINT index, const RE::BSShadowLight::ShadowmapDescriptorVR& descriptor, Cascade*& panes)
 	{
 		const auto target = descriptor.renderTarget;
@@ -678,7 +676,6 @@ namespace
 			SizeCascade(cascade, desc.Width, desc.Height);
 			if (working)
 				cascade.written = cascade.held = false;
-			// VR detects openings and closes the depth on the final map, see PrepareVRReceiverCascade.
 			const bool closesDepth = !globals::game::isVR && !auxiliary;
 			cascade.detectOpenings = closesDepth && settings.DetectOpenings && !windows.detectionFailed &&
 			                         PrepareOpenings(cascade, target, slice, eye, adjust);
