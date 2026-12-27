@@ -365,7 +365,7 @@ namespace Util
 			std::error_code ec;
 			auto result = std::filesystem::absolute(path, ec);
 			if (ec) {
-				logger::warn("Failed to resolve absolute path for '{}': {}", path.string(), ec.message());
+				logger::warn("Failed to resolve absolute path for '{}': {}", ToUtf8(path), ec.message());
 				return path;
 			}
 			return result;
@@ -376,7 +376,7 @@ namespace Util
 			std::error_code ec;
 			bool result = std::filesystem::exists(path, ec);
 			if (ec) {
-				logger::warn("Failed to check existence of '{}': {}", path.string(), ec.message());
+				logger::warn("Failed to check existence of '{}': {}", ToUtf8(path), ec.message());
 				return false;
 			}
 			return result;
@@ -387,7 +387,7 @@ namespace Util
 			std::error_code ec;
 			bool result = std::filesystem::is_directory(path, ec);
 			if (ec) {
-				logger::warn("Failed to check directory status of '{}': {}", path.string(), ec.message());
+				logger::warn("Failed to check directory status of '{}': {}", ToUtf8(path), ec.message());
 				return false;
 			}
 			return result;
@@ -398,7 +398,7 @@ namespace Util
 			std::error_code ec;
 			auto result = std::filesystem::relative(path, base, ec);
 			if (ec) {
-				logger::warn("Failed to resolve '{}' relative to '{}': {}", path.string(), base.string(), ec.message());
+				logger::warn("Failed to resolve '{}' relative to '{}': {}", ToUtf8(path), ToUtf8(base), ec.message());
 				return path;
 			}
 			return result;

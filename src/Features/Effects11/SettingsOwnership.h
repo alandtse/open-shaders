@@ -17,7 +17,7 @@ namespace E11Handoff
 		LinearLighting,
 		PhysicalSky,
 		ProceduralSun,
-		RainRefraction
+		RealRain
 	};
 
 	/** @brief The other features' settings Effects 11 currently owns; each flag holds its own condition. */
@@ -31,7 +31,7 @@ namespace E11Handoff
 		bool linearLighting = false;
 		bool postProcessing = false;
 		bool proceduralSun = false;
-		bool rainRefraction = false;
+		bool realRain = false;
 	};
 
 	/** @brief A feature whose settings Effects 11 can own, and the lock it shows then. */
@@ -51,7 +51,7 @@ namespace E11Handoff
 		LockableFeature{ "LinearLighting", &Ownership::linearLighting, LockBanner::LinearLighting },
 		LockableFeature{ "PostProcessing", &Ownership::postProcessing, LockBanner::PostProcessing },
 		LockableFeature{ "ProceduralSun", &Ownership::proceduralSun, LockBanner::ProceduralSun },
-		LockableFeature{ "RainRefraction", &Ownership::rainRefraction, LockBanner::RainRefraction },
+		LockableFeature{ "RealRain", &Ownership::realRain, LockBanner::RealRain },
 	};
 
 	/** @brief The entry for a CS short name, or null when Effects 11 never owns that feature's settings. */

@@ -5,6 +5,7 @@
 #include "Buffer.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "I18n/I18n.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/MathUtils.h"
 #include "Utils/PerfUtils.h"
 #include "Utils/StagingReadbackRing.h"
@@ -187,6 +188,7 @@ public:
 	// Requests render-thread cleanup after an SSPP runtime reset.
 	void OnRuntimeReset() override;
 	void OnStageDrawn(ScreenSpacePhysicalParticles::Core::ParticleRenderStage a_stage) override;
+	bool HasIdleWork(ScreenSpacePhysicalParticles::Core::ParticleRenderStage a_stage) const override;
 
 	virtual void EarlyPrepass() override;
 
@@ -219,6 +221,10 @@ public:
 private:
 	/// Updates water dye inside SSPP's isolated main-view post-composite context.
 	void UpdateWaterPostComposite();
+	/// True when blood reached water since the epoch last seen, or a death still has dye to add.
+	bool HasNewWaterProducer(std::uint64_t a_epoch) const;
+	/// True when the camera has left the middle of an empty water field.
+	bool WaterRecenterDue() const;
 
 	class SharedRenderer;
 	class SharedTerminalEventConsumer;
@@ -576,6 +582,8 @@ private:
 	winrt::com_ptr<ID3D11Texture1D> waterActivityTexture;
 	winrt::com_ptr<ID3D11UnorderedAccessView> waterActivityUAV;
 	Util::StagingReadbackRing<ID3D11Texture1D, kWaterActivityReadbackCount, std::uint64_t> waterActivityReadback;
+	Util::AsyncShaderSet shaders;
+	Util::AsyncShaderSet trailShaders;
 	winrt::com_ptr<ID3D11ComputeShader> waterAdvectCS;
 	winrt::com_ptr<ID3D11ComputeShader> waterCompactAdvectCS;
 	winrt::com_ptr<ID3D11ComputeShader> waterPlanCS;
@@ -664,7 +672,7 @@ private:
 	void PublishHookSettings();
 	void SetupSharedResources();
 	void RecreateOwnedSplatResources(std::uint32_t a_capacity);
-	void EnsureSharedShaders();
+	void QueueSharedShaders(Util::AsyncShaderSet& a_set);
 	void RegisterSharedRuntime();
 	void RefreshSharedRuntimeConfiguration();
 	[[nodiscard]] bool ConfigureSharedSimulation();

@@ -7,6 +7,15 @@
 #include "Utils/FileSystem.h"
 #include "Utils/Form.h"
 
+namespace
+{
+	std::optional<nlohmann::json> ReadPresetFile(const std::filesystem::path& path, std::string_view context)
+	{
+		static PresetState::DocumentCache cache;
+		return cache.Read(path, [&](const auto& file) { return Util::FileHelpers::ReadJsonObject(file, context, PresetState::kMaxDocumentBytes); });
+	}
+}
+
 std::string PresetContent::CanonicalFormKey(const std::string& formKey)
 {
 	const auto components = Util::ParseSpid(formKey);
@@ -55,7 +64,7 @@ std::vector<PresetContent::File> PresetContent::List(const std::string& packId)
 	}
 	if (pack->source == UnifiedPresetCatalog::SourceKind::LegacyScene) {
 		for (const auto& path : pack->legacySceneFiles)
-			files.push_back({ path.lexically_relative(pack->rootPath), path, Util::FileHelpers::ReadJsonObject(path, "legacy scene", PresetState::kMaxDocumentBytes) });
+			files.push_back({ path.lexically_relative(pack->rootPath), path, ReadPresetFile(path, "legacy scene") });
 		return files;
 	}
 	std::set<std::filesystem::path> seen;
@@ -73,7 +82,7 @@ std::vector<PresetContent::File> PresetContent::List(const std::string& packId)
 			if (!IsSceneFile(relative) && first != "Baseline" && first != "Forms")
 				continue;
 			if (seen.insert(relative).second)
-				files.push_back({ relative, it->path(), Util::FileHelpers::ReadJsonObject(it->path(), "preset contents", PresetState::kMaxDocumentBytes) });
+				files.push_back({ relative, it->path(), ReadPresetFile(it->path(), "preset contents") });
 		}
 	}
 	std::ranges::sort(files, {}, &File::relative);

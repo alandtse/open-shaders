@@ -4,6 +4,7 @@
 
 #include "Deferred.h"
 #include "Feature.h"
+#include "Features/AtmosphericOptics.h"
 #include "Features/CSEditor.h"
 #include "Features/CSUtility.h"
 #include "Features/CloudRelight.h"
@@ -35,7 +36,7 @@
 #include "Features/PostProcessing.h"
 #include "Features/ProceduralAurora.h"
 #include "Features/ProceduralSun.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/RemoteControl.h"
 #include "Features/RenderDoc.h"
 #include "Features/ReverseZ.h"
@@ -110,7 +111,7 @@ namespace globals
 		FurShells furShells{};
 		DetailMaps detailMaps{};
 		PhysicalSky physicalSky{};
-		RainRefraction rainRefraction{};
+		RealRain realRain{};
 		ScreenSpaceGI screenSpaceGI{};
 		ScreenSpaceShadows screenSpaceShadows{};
 		Skylighting skylighting{};
@@ -154,6 +155,7 @@ namespace globals
 		PostProcessing postProcessing{};
 		SceneManager sceneManager{};
 		ProceduralAurora proceduralAurora{};
+		AtmosphericOptics atmosphericOptics{};
 		DX12Control dx12Control{};
 
 		namespace llf

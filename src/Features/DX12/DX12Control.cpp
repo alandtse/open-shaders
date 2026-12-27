@@ -365,7 +365,7 @@ bool DX12Control::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 {
 	if (!pass || !Util::IsShadowMapPass())
 		return false;
-	if (ShadowCasterManager::EngineShadowResetPending())
+	if (ShadowCasterManager::RejectCyclicPassChain(pass) || ShadowCasterManager::EngineShadowResetPending())
 		return true;
 	const bool freed = Util::IsRenderPassFreed(pass, Util::PassCheck::AttachedGeometry);
 	if (freed) {

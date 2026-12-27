@@ -1178,6 +1178,9 @@ bool ScreenshotFeature::RequestCapture(CaptureRequest request)
 void ScreenshotFeature::SnapshotCleanScene()
 {
 	const bool previewWanted = std::exchange(previewVisible, false);
+	constexpr uint32_t kIdleReleaseFrames = 600;
+	if (cleanSceneTexture && globals::state->frameCount - cleanSceneFrame > kIdleReleaseFrames)
+		cleanSceneTexture.reset();
 	if (!loaded || globals::game::isVR || IsFlatHdrScreenshotCapture() || !globals::game::renderer)
 		return;
 	bool requestWanted = false;

@@ -2,6 +2,7 @@
 
 #include "VoxelClipmap.h"
 
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/Game.h"
 
 #include <array>
@@ -188,6 +189,7 @@ namespace ScreenSpacePhysicalParticles
 		std::unique_ptr<ConstantBuffer> pressureFilterCB;
 		std::unique_ptr<StructuredBuffer> sourceBuffer;
 		winrt::com_ptr<ID3D11SamplerState> sampler;
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11ComputeShader> solver;
 		winrt::com_ptr<ID3D11ComputeShader> localProjectionShader;
 		std::mutex sourceMutex;

@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace DX12
 {
@@ -32,12 +34,28 @@ namespace DX12
 		return current > previous && current - previous >= (previous / 10u ? previous / 10u : 1u);
 	}
 
-	/** @brief Reports whether an untruncated whole-interior result can seed subdivided requests. */
-	constexpr bool CanReuseWholeInterior(bool attempted, bool consolidated, bool validated, bool enumerated,
-		bool budgetExceeded, bool captureBudgetExceeded, bool rejectedLights, bool allEligibleExtracted)
+	/** @brief Memory a deferred consolidation waits for, first read once the failed attempt has released its own. */
+	struct ConsolidationHeadroom
 	{
-		return attempted && !consolidated && validated && enumerated && !budgetExceeded &&
-		       !captureBudgetExceeded && !rejectedLights && allEligibleExtracted;
+		bool blocked = false;
+		std::optional<uint64_t> baseline{};
+
+		/** @brief Reports whether enough memory became free since the first reading to try again. */
+		constexpr bool Allows(uint64_t current)
+		{
+			if (!blocked)
+				return true;
+			if (baseline)
+				return ConsolidationHeadroomImproved(current, *baseline);
+			baseline = current;
+			return false;
+		}
+	};
+
+	/** @brief Wait after consolidation has run out of memory this many times in a row: 2 s, doubling up to 64 s. */
+	constexpr uint32_t ConsolidationRetryDelayMs(uint32_t memoryFailures)
+	{
+		return 2000u << std::min(memoryFailures ? memoryFailures - 1u : 0u, 5u);
 	}
 
 	/** @brief Classification of one tile preparation result. */

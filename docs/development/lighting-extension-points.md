@@ -10,14 +10,14 @@ which was revised after two independent reviews (deepseek and Gemini, with a reb
 
 ### Descriptor bits (`LightingShaderFlags`, `src/ShaderCache.h`)
 
-| Bits      | Owner                                                    |
-| --------- | -------------------------------------------------------- |
-| 0-2, 9-23 | Engine                                                   |
-| 3, 4, 5   | Shared with upstream (TruePbr, Deferred, LandscapeSeams) |
-| 24-29     | Technique, decoded as `0x3F & (descriptor >> 24)`        |
-| 30, 31    | Open Shaders (FurShells, FurShellsDepth)                 |
-| 6         | Detail Maps (`kDetailMapsMask`)                          |
-| 7, 8      | **Free: the only two bits left**                         |
+| Bits      | Owner                                                             |
+| --------- | ----------------------------------------------------------------- |
+| 0-2, 9-23 | Engine                                                            |
+| 3-6       | Shared with upstream (TruePbr, Deferred, LandscapeSeams, PbrMato) |
+| 24-29     | Technique, decoded as `0x3F & (descriptor >> 24)`                 |
+| 30, 31    | Open Shaders (FurShells, FurShellsDepth)                          |
+| 8         | Detail Maps (`kDetailMapsMask`)                                   |
+| 7         | **Free: the only bit left**                                       |
 
 Bit 29 is **not** usable. It is technique bit 5 and is decoded unmasked at about a dozen sites
 (`Deferred.cpp`, `State.cpp`, `ShaderCache.cpp`, `LinearLighting.cpp`, `TruePBR.cpp`, `FurShells.cpp`,
@@ -27,10 +27,10 @@ Each bit can double the permutations it applies to, so compile cost binds before
 
 ### Constant buffers (measured from compiled `.pso`)
 
-| Stage | Used                              | Free                       |
-| ----- | --------------------------------- | -------------------------- |
-| PS    | b0-b8, b10-b13 (b11 is flat only) | b9 (flat); b9 and b11 (VR) |
-| VS    | b0-b8, b9/b10 (bones), b12        | b11                        |
+| Stage | Used                       | Free                  |
+| ----- | -------------------------- | --------------------- |
+| PS    | b0-b13 (b11 is flat only)  | none (flat); b11 (VR) |
+| VS    | b0-b8, b9/b10 (bones), b12 | b11                   |
 
 No slot is free in both stages. `Common/Skinned.hlsli` declares b9/b10 unconditionally and
 `Lighting.hlsl` includes it in every permutation, so b9 is occupied in the VS.
@@ -38,7 +38,8 @@ No slot is free in both stages. `Common/Skinned.hlsli` declares b9/b10 unconditi
 ### Per-draw payload sizes
 
 LinearLighting 16 B, Detail Maps 32 B, Skin 144 B, FurShells 704 B (bound at VS b7 and PS b10; it can
-never join a shared PS buffer).
+never join a shared PS buffer). Extended Materials' `LodTerrain` uses the same two slots, so fur permutations
+must not read it and its bind is skipped during fur draws.
 
 ## What already exists (and the first draft missed)
 
@@ -75,7 +76,8 @@ text pass may remain as a fast ownership pre-check with explicit exceptions.
 The shared b9 per-draw buffer is cut. Detail Maps needs 32 B, which fits two `float4` appended to
 `PermutationCB`; a shared buffer would cost every Lighting draw an extra `Map`/`Unmap`/bind for one
 consumer, and `PSSetConstantBuffers1` windows must be multiples of 256 B so 64 B slots cannot be windowed.
-b9 stays reserved for a future consumer that needs more than 16 B of per-draw PS data and cannot share b4.
+PS b9 holds upstream's hybrid PBR material buffer (`MaterialObject`, moved from b8 because LinearLighting
+owns that slot), so a consumer that cannot share b4 has no flat PS slot left.
 
 Skin, LinearLighting and FurShells do not migrate.
 
@@ -102,7 +104,7 @@ remaining bits and bit 29 is reserved.
 ### Phase 4: wider shader key (dropped)
 
 `GetDiskPath` keys on the 32-bit descriptor and `GetShaderString(hashkey)` keys on defines, so extending
-`MakeId` alone keys neither and two variants would collide on one `.pso`. Revisit only if bits 7-8 run out.
+`MakeId` alone keys neither and two variants would collide on one `.pso`. Revisit only if bit 7 is taken.
 
 ## Detail Maps port
 

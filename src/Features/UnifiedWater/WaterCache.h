@@ -3,6 +3,8 @@
 
 #include <BS_thread_pool.hpp>
 
+#include "WaterCacheBuild.h"
+
 /** @brief Manages cached water placement instructions for all worldspaces and LOD levels. */
 class WaterCache
 {
@@ -142,6 +144,7 @@ private:
 		std::vector<Instruction>* GetInstructions(int32_t lodLevel, int32_t x, int32_t y);
 	};
 
+	/** The monitor is last so it joins before the pool and flags it uses are destroyed. */
 	struct AsyncBuild
 	{
 		std::unique_ptr<BS::thread_pool<>> pool;
@@ -211,6 +214,8 @@ private:
 	std::shared_ptr<RuntimeCache> currentCache;
 	std::string currentWorldSpace;
 	const RE::TESWorldSpace* currentWorldSpacePtr = nullptr;
+
+	// Last, so the build threads stop before the caches and progress they write are destroyed.
 	AsyncBuild async;
 
 	/** @brief Same as SetCurrentWorldSpace, but assumes currentCacheMutex is already held. */
@@ -225,7 +230,7 @@ private:
 	static std::vector<RE::TESWorldSpace*> GetValidWorldSpaces();
 	static void GetLODCoords(int32_t lodLevel, int32_t x, int32_t y, int32_t& outX, int32_t& outY);
 
-	static bool TryGetCellData(RE::TESWorldSpace* worldSpace, RE::TESFileArray* files, int32_t x, int32_t y, RE::FormID& outFormID, float& outWaterHeight, float& outLandHeight, bool resolveFormID);
+	static bool TryGetCellData(RE::TESWorldSpace* worldSpace, WaterCacheBuild::FileReaders<RE::TESFileArray>& files, int32_t x, int32_t y, RE::FormID& outFormID, float& outWaterHeight, float& outLandHeight, bool resolveFormID);
 	static void ReadWaterData(RE::TESFile* file, float& waterHeight, RE::FormID& formID);
 	static void ReadMinLandHeightData(RE::TESFile* file, float& minHeight);
 

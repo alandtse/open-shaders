@@ -8,8 +8,10 @@
 #include "RE/P/Projectile.h"
 #include "RE/T/TESObjectREFR.h"
 #include "Utils/Game.h"
+#include "Utils/MathUtils.h"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <unordered_map>
@@ -20,17 +22,39 @@ namespace ScreenSpacePhysicalParticles::Utils
 	{
 		bool hasReference{};
 		bool explicitStatic{};
+		bool door{};
 		bool invalidReference{};
 		bool dynamicReference{};
 		bool dynamicSceneFlags{};
 	};
 
-	/** @brief True when a_geometry can be drawn into a position-only capture. */
-	[[nodiscard]] bool IsPositionOnlyCaptureGeometry(RE::BSGeometry* a_geometry) noexcept;
+	/**
+	 * @brief True when a_geometry can be drawn into a position-only capture.
+	 * @param a_includeMovable Also accept doors, containers and clutter; only for captures that refresh often enough to follow them.
+	 */
+	[[nodiscard]] bool IsPositionOnlyCaptureGeometry(RE::BSGeometry* a_geometry, bool a_includeMovable = false) noexcept;
 
-	/** @brief Walks a_geometry's active switch branch and calls a_callback for each geometry until it stops. */
-	template <class Callback>
-	RE::BSVisit::BSVisitControl TraverseCaptureGeometries(RE::NiAVObject* a_object, Callback& a_callback)
+	/** @brief True when the engine keeps a_node's world bound around everything below it, so it can stand in for its contents. */
+	[[nodiscard]] inline bool HasEnclosingBound(const RE::NiNode& a_node) noexcept
+	{
+		using Flag = RE::NiAVObject::Flag;
+		const auto& bound = a_node.worldBound;
+		return bound.radius > 0.0F && std::isfinite(bound.radius) && Util::IsFinite(bound.center) &&
+		       a_node.GetFlags().none(Flag::kAlwaysDraw, Flag::kFixedBound);
+	}
+
+	/** @brief Default branch test for TraverseCaptureGeometries: walks everything. */
+	struct WalkAllBranches
+	{
+		bool operator()(const RE::NiBound&) const noexcept { return false; }
+	};
+
+	/**
+	 * @brief Walks a_geometry's active switch branch and calls a_callback for each geometry until it stops.
+	 * @param a_rejects Returns true for a world bound whose contents a_callback would all ignore, which skips that branch.
+	 */
+	template <class Callback, class Rejects = WalkAllBranches>
+	RE::BSVisit::BSVisitControl TraverseCaptureGeometries(RE::NiAVObject* a_object, Callback& a_callback, const Rejects& a_rejects = {})
 	{
 		using Control = RE::BSVisit::BSVisitControl;
 		if (!a_object || a_object->GetAppCulled())
@@ -38,17 +62,17 @@ namespace ScreenSpacePhysicalParticles::Utils
 		if (auto* geometry = a_object->AsGeometry())
 			return a_callback(geometry);
 		auto* node = a_object->AsNode();
-		if (!node)
+		if (!node || (HasEnclosingBound(*node) && a_rejects(node->worldBound)))
 			return Control::kContinue;
 		const auto& children = node->GetChildren();
 		if (auto* switchNode = a_object->AsSwitchNode()) {
 			const auto activeIndex = switchNode->GetSwitchRuntimeData().index;
 			if (activeIndex < 0 || static_cast<std::size_t>(activeIndex) >= children.free_idx())
 				return Control::kContinue;
-			return TraverseCaptureGeometries(children[static_cast<std::uint16_t>(activeIndex)].get(), a_callback);
+			return TraverseCaptureGeometries(children[static_cast<std::uint16_t>(activeIndex)].get(), a_callback, a_rejects);
 		}
 		for (std::uint16_t index = 0; index < children.free_idx(); ++index) {
-			if (TraverseCaptureGeometries(children[index].get(), a_callback) == Control::kStop)
+			if (TraverseCaptureGeometries(children[index].get(), a_callback, a_rejects) == Control::kStop)
 				return Control::kStop;
 		}
 		return Control::kContinue;
@@ -68,6 +92,7 @@ namespace ScreenSpacePhysicalParticles::Utils
 			} else if (const auto* base = owner->GetBaseObject()) {
 				result.explicitStatic =
 					base->Is(RE::FormType::Static, RE::FormType::StaticCollection);
+				result.door = base->Is(RE::FormType::Door);
 			}
 			return result;
 		}
@@ -139,16 +164,17 @@ namespace ScreenSpacePhysicalParticles::Utils
 		return true;
 	}
 
-	/** @brief True when the geometry is static scene geometry rather than a moving or invalid attachment. */
+	/** @brief True when the geometry is scene geometry rather than an actor, projectile or invalid attachment. */
 	[[nodiscard]] inline bool IsSolidSceneGeometry(
 		const RE::BSShaderProperty* a_shaderProperty,
-		const GeometryOwnership& a_ownership) noexcept
+		const GeometryOwnership& a_ownership,
+		bool a_includeMovable) noexcept
 	{
 		if (a_ownership.dynamicReference || a_ownership.invalidReference)
 			return false;
 		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 		if (a_shaderProperty->flags.all(Flag::kMultiTextureLandscape) ||
-			a_ownership.explicitStatic)
+			a_ownership.explicitStatic || (a_includeMovable && a_ownership.hasReference))
 			return true;
 		return !a_ownership.hasReference && !a_ownership.dynamicSceneFlags;
 	}

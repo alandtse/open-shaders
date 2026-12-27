@@ -98,12 +98,16 @@ add_executable(
     test_snowdeformation_math.cpp
     test_rain_texture_footprint.cpp
     test_rain_math.cpp
+    test_real_rain_motion.cpp
+    test_real_rain_drop_anchor.cpp
     test_llf_sanitize.cpp
     test_llf_sun_shadows.cpp
+    test_local_contact_settings.cpp
     test_litregion.cpp
     test_interior_sun_intensity.cpp
     test_litcap.cpp
     test_passchainguard.cpp
+    test_shadowdrawgate.cpp
     test_hdr_png_metadata.cpp
     test_cacheinvalidation.cpp
     test_compilededupe.cpp
@@ -116,6 +120,7 @@ add_executable(
     test_featureflipimpact.cpp
     test_devbenchnotices.cpp
     test_shadercacheclear.cpp
+    test_asyncshaderset.cpp
     test_generationclaim.cpp
     test_dx12_runtime_tasks.cpp
     test_dx12_scene_prep.cpp
@@ -125,6 +130,7 @@ add_executable(
     test_render_extent.cpp
     test_dlssg_input_fence.cpp
     test_lightattachgate.cpp
+    test_childslots.cpp
     test_pointersearch.cpp
     test_splitlatchbackoff.cpp
     test_shaderinclude.cpp
@@ -143,7 +149,9 @@ add_executable(
     test_sspp_coating_capacity.cpp
     test_sspp_coating_unwrap.cpp
     test_sspp_height_scroll.cpp
+    test_sspp_idle.cpp
     test_sspp_native_particles.cpp
+    test_sspp_newborn_requests.cpp
     test_sspp_pressure_filter.cpp
     test_sspp_snow_rate.cpp
     test_sspp_snow_weather.cpp
@@ -152,6 +160,7 @@ add_executable(
     test_windstorm.cpp
     test_tree_geometry_names.cpp
     test_swingsuppression.cpp
+    test_water_cache_build.cpp
     test_water_flowmap_layout.cpp
     test_sehguard.cpp
     test_shader_lookup_cache.cpp
@@ -196,6 +205,7 @@ add_executable(
     "${CMAKE_SOURCE_DIR}/src/Profiler.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/Skin/Material/Material.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/ActionRegistry.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Utils/AsyncShaderSet.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/Subrect.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/RegionOverlay.cpp"
     "${CMAKE_SOURCE_DIR}/src/Utils/SphericalHarmonics.cpp"

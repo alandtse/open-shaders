@@ -13,7 +13,10 @@ inline constexpr uint32_t kMaxRecordGroups = 1u << 19;
 
 // Draw tiers use the full mesh followed by the middle and far LOD meshes.
 inline constexpr uint32_t kTierCount = 1 + (uint32_t)GrassMeshLibrary::LODTier::kCount;
-inline constexpr uint32_t kCullRecordStride = 80;
+// Full-shading draw groups, then simple-shading draw groups.
+inline constexpr uint32_t kDrawGroupCount = kTierCount * 2;
+inline constexpr uint32_t kCullRecordStride = 64;   // Matches GrassInstance::RecordStride.
+inline constexpr uint32_t kCullLightingStride = 8;  // Matches GrassInstance::LightingStride.
 // Each indirect draw stores five DWORDs, with the instance count second.
 inline constexpr uint32_t kArgsStride = 5 * sizeof(uint32_t);
 
@@ -82,6 +85,8 @@ struct GrassShapeRegistration
 	RE::BSMultiStreamInstanceTriShape* native = nullptr;
 	GrassMeshLibrary::RegisteredMesh* mesh = nullptr;
 	RE::NiPointer<RE::BSMultiStreamInstanceTriShape> geometry;
+	GrassWindClass windClass = GrassWindClass::kNormal;
+	bool pinBase = true;
 
 	std::atomic<bool> registered{ true };
 	// The lifecycle mutex protects groups, while the render thread owns chunks.
@@ -133,14 +138,24 @@ struct GrassPool
 	GrassRangeAllocator ranges;
 };
 
-/** @brief The cull output shared by every bucket, with one buffer per LOD tier. */
+/**
+ * @brief The cull output shared by every bucket, with one buffer per LOD tier so no single buffer holds them all.
+ * Full and simple shading fill a bucket's range from opposite ends.
+ */
 struct GrassCullBuffers
 {
-	std::array<std::unique_ptr<StructuredBuffer>, kTierCount> tiers;
+	std::array<std::unique_ptr<Buffer>, kTierCount> tiers;
+	std::array<std::unique_ptr<Buffer>, kTierCount> lightingTiers;
 
-	uint32_t capacity = 0;  // Records per tier.
+	uint32_t tierMask = 0;  // Tiers with a buffer.
+	uint32_t capacity = 0;  // Records per eye in each tier buffer.
 	uint32_t underutilizedFrames = 0;
 };
+
+constexpr uint32_t TierMaskFromDrawGroups(uint32_t drawGroupMask)
+{
+	return (drawGroupMask | (drawGroupMask >> kTierCount)) & ((1u << kTierCount) - 1u);
+}
 
 /** @brief Holds a larger pool buffer created off the render thread until it is adopted. */
 struct GrassPoolGrowth
@@ -240,6 +255,7 @@ struct GrassBucket
 	float distScale = 1.0f;
 	float minPixelScale = 1.0f;
 	uint32_t outputOffset = 0;  // This bucket's records start here in each tier of the shared cull output.
+	uint32_t outputCount = 0;
 	uint32_t cullSlot = UINT32_MAX;
 
 	// This window selects visible source runs from the shared slice table.

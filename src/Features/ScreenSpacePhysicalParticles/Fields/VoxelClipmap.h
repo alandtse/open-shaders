@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/AsyncShaderSet.h"
 #include "WindFieldLayout.h"
 
 #include <array>
@@ -130,6 +131,7 @@ namespace ScreenSpacePhysicalParticles
 		std::array<winrt::com_ptr<ID3D11ShaderResourceView>, kCascadeCount> srvs;
 		std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, kCascadeCount> uavs;
 		std::unique_ptr<ConstantBuffer> boundaryCB;
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11ComputeShader> boundaryCS;
 		std::unique_ptr<ConstantBuffer> debugCB;
 		winrt::com_ptr<ID3D11VertexShader> debugVS;

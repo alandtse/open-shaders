@@ -422,13 +422,20 @@
         },
         {
             "defines": [
+                ["CLOUD_SHADOWS", "1"],
                 ["COMPUTESHADER", ""],
                 ["DX11", ""],
+                ["EXP_HEIGHT_FOG", "1"],
                 ["GRASS_COLLISION", "1"],
+                ["GRASS_LIGHTING", "1"],
+                ["LOD_SHADOWS", "1"],
+                ["PHYSICAL_SKY", "1"],
                 ["REVERSE_Z", ""],
+                ["SKYLIGHTING", "1"],
+                ["TERRAIN_SHADOWS", "1"],
                 ["WINPC", ""]
             ],
-            "entryPoint": "main",
+            "entryPoint": "CullGrassStereoV1",
             "flags": 34818,
             "kind": "standalone",
             "profile": "cs_5_0",
@@ -1285,7 +1292,7 @@
         },
         {
             "descriptor": 106,
-            "key": "ISVolumetricLightingBlurHCS:Compute:CLOUD_SHADOWS CS_UTILITY DYNAMIC_CUBEMAPS EFFECTS11 ENABLESSR EXP_HEIGHT_FOG HDR_OUTPUT IBL LIGHT_LIMIT_FIX LOD_BLENDING LOD_SHADOWS REVERSE_Z SCREEN_SPACE_SHADOWS SKYLIGHTING SSS TERRAIN_BLENDING TERRAIN_SHADOWS VANILLA_FRESNEL VOLUMETRIC_SHADOWS WATER_EFFECTS WETNESS_EFFECTS ",
+            "key": "ISVolumetricLightingBlurHCS:Compute:CLOUD_SHADOWS CS_UTILITY DYNAMIC_CUBEMAPS EFFECTS11 ENABLESSR EXP_HEIGHT_FOG HDR_OUTPUT IBL LIGHT_LIMIT_FIX LOD_BLENDING LOD_SHADOWS REVERSE_Z SCREEN_SPACE_SHADOWS SKYLIGHTING SSS TERRAIN_BLENDING TERRAIN_SHADOWS VANILLA_FRESNEL VOLUMETRIC_SHADOWS WATER_EFFECTS WETNESS_EFFECTS WINDOW=14 ",
             "kind": "engine",
             "path": "ISVolumetricLightingBlurHCS/6A.cso",
             "runtime": "SE",
@@ -1296,7 +1303,7 @@
         },
         {
             "descriptor": 107,
-            "key": "ISVolumetricLightingBlurVCS:Compute:CLOUD_SHADOWS CS_UTILITY DYNAMIC_CUBEMAPS EFFECTS11 ENABLESSR EXP_HEIGHT_FOG HDR_OUTPUT IBL LIGHT_LIMIT_FIX LOD_BLENDING LOD_SHADOWS REVERSE_Z SCREEN_SPACE_SHADOWS SKYLIGHTING SSS TERRAIN_BLENDING TERRAIN_SHADOWS VANILLA_FRESNEL VOLUMETRIC_SHADOWS WATER_EFFECTS WETNESS_EFFECTS ",
+            "key": "ISVolumetricLightingBlurVCS:Compute:CLOUD_SHADOWS CS_UTILITY DYNAMIC_CUBEMAPS EFFECTS11 ENABLESSR EXP_HEIGHT_FOG HDR_OUTPUT IBL LIGHT_LIMIT_FIX LOD_BLENDING LOD_SHADOWS REVERSE_Z SCREEN_SPACE_SHADOWS SKYLIGHTING SSS TERRAIN_BLENDING TERRAIN_SHADOWS VANILLA_FRESNEL VOLUMETRIC_SHADOWS WATER_EFFECTS WETNESS_EFFECTS WINDOW=14 ",
             "kind": "engine",
             "path": "ISVolumetricLightingBlurVCS/6B.cso",
             "runtime": "SE",
@@ -1527,12 +1534,12 @@
         },
         {
             "descriptor": 257,
-            "key": "ISVolumetricLightingGenerateCS:Compute:CLOUD_SHADOWS CS_UTILITY DYNAMIC_CUBEMAPS EFFECTS11 ENABLESSR EXP_HEIGHT_FOG HDR_OUTPUT IBL LIGHT_LIMIT_FIX LOD_BLENDING LOD_SHADOWS REVERSE_Z SCREEN_SPACE_SHADOWS SKYLIGHTING SSS TERRAIN_BLENDING TERRAIN_SHADOWS VANILLA_FRESNEL VOLUMETRIC_SHADOWS WATER_EFFECTS WETNESS_EFFECTS ",
+            "key": "ISVolumetricLightingAccumulateCS:Compute:CLOUD_SHADOWS CS_UTILITY DYNAMIC_CUBEMAPS EFFECTS11 ENABLESSR EXP_HEIGHT_FOG HDR_OUTPUT IBL LIGHT_LIMIT_FIX LOD_BLENDING LOD_SHADOWS REVERSE_Z SCREEN_SPACE_SHADOWS SKYLIGHTING SSS TERRAIN_BLENDING TERRAIN_SHADOWS VANILLA_FRESNEL VOLUMETRIC_SHADOWS WATER_EFFECTS WETNESS_EFFECTS ",
             "kind": "engine",
-            "path": "ISVolumetricLightingGenerateCS/101.cso",
+            "path": "ISVolumetricLightingAccumulateCS/101.cso",
             "runtime": "SE",
-            "shader": "ISVolumetricLightingGenerateCS",
-            "source": "ISVolumetricLightingGenerateCS.hlsl",
+            "shader": "ISVolumetricLightingAccumulateCS",
+            "source": "ISVolumetricLightingAccumulateCS.hlsl",
             "stage": "Compute",
             "type": "ImageSpace"
         },

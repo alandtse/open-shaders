@@ -226,7 +226,7 @@ void FusRoDahWind::DataLoaded()
 
 	eventSourceHolder->AddEventSink<RE::TESSpellCastEvent>(this);
 	registered = true;
-	logger::info("Registered {} player and dragon Unrelenting Force variations", routes.size());
+	logger::debug("Registered {} player and dragon Unrelenting Force variations", routes.size());
 }
 
 void FusRoDahWind::CollectOwnedMagicItems(RE::TESDataHandler& a_dataHandler,
@@ -315,7 +315,7 @@ void FusRoDahWind::QueueEffect(RE::Actor& a_actor, const Route& a_route) const
 		Wind::TransientWindSourceOwner::FusRoDah,
 		Wind::TransientWindSourcePriority::FusRoDah,
 		Wind::TransientWindPhysics::Native);
-	logger::info(
+	logger::debug(
 		"Queued Unrelenting Force wind impulse: rank {}, strength {:.3f}, core {:.1f} deg / {:.1f} radius, vertical {:.2f}x, "
 		"origin ({:.1f}, {:.1f}, {:.1f}), direction ({:.3f}, {:.3f}, {:.3f})",
 		rank + 1, profile.strength * settings.intensity,

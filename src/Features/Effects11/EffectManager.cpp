@@ -2,7 +2,7 @@
 
 #include "Editor/Effects11Editor.h"
 #include "Features/Effects11.h"
-#include "Features/RainRefraction.h"
+#include "Features/RealRain.h"
 #include "Features/ReverseZ.h"
 #include "Features/Upscaling.h"
 #include "Globals.h"
@@ -147,7 +147,7 @@ void EffectManager::LogPresetStatus() const
 
 	// Effects11 stays inert without a preset, so make the reason findable
 	if (!enbEffect.IsFilePresent()) {
-		logger::warn("[EFFECTS11] No preset in use: '{}' not found", enbEffect.GetFilePath().string());
+		logger::info("[EFFECTS11] No preset in use: '{}' not found", enbEffect.GetFilePath().string());
 	} else {
 		const auto& errors = enbEffect.GetErrors();
 		logger::error("[EFFECTS11] No preset in use: '{}' failed to load: {}", enbEffect.GetFilePath().string(),
@@ -160,9 +160,9 @@ void EffectManager::Apply()
 	// Overlays must be read before compiling, since #define values are taken from them while preprocessing
 	Overlays::Manager::GetSingleton().LoadFiles();
 	Overlays::Manager::GetSingleton().ClearCompiledDefines();
-	if (auto& rainRefraction = globals::features::rainRefraction; rainRefraction.loaded) {
-		rainRefraction.LoadPresetRaindrops(PresetManager::GetSingleton().GetENBSeriesPath());
-		rainRefraction.SetPresetResolver([]() -> std::optional<RainRefraction::PerFrame> {
+	if (auto& realRain = globals::features::realRain; realRain.loaded) {
+		realRain.LoadPresetRaindrops(PresetManager::GetSingleton().GetENBSeriesPath());
+		realRain.SetPresetResolver([]() -> std::optional<RealRain::PerFrame> {
 			auto& effects11 = globals::features::effects11;
 			if (!effects11.loaded)
 				return std::nullopt;
@@ -170,9 +170,9 @@ void EffectManager::Apply()
 			if (!effects11.enableEffect)
 				return std::nullopt;
 			auto& settingManager = SettingManager::GetSingleton();
-			return RainRefraction::PerFrame{
+			return RealRain::PerFrame{
 				.Enable = settingManager.GetValue<bool>(EffectManager::GetSingleton().ids.enableRain),
-				.MotionStretch = settingManager.GetInterpolatedTimeOfDayValue("MotionStretch", "RAIN"),
+				.MotionStretch = RealRainMotion::ScalePresetMotionStretch(settingManager.GetInterpolatedTimeOfDayValue("MotionStretch", "RAIN")),
 				.MotionTransparency = settingManager.GetInterpolatedTimeOfDayValue("MotionTransparency", "RAIN")
 			};
 		});
@@ -193,11 +193,17 @@ void EffectManager::Apply()
 #endif
 
 	Overlays::Manager::GetSingleton().OnStoresLoaded();
+	Effects11Editor::GetSingleton().OnShadersReloaded();
 	LogPresetStatus();
 }
 
 void EffectManager::Load()
 {
+	// Loading only overwrites keys present in the ini, so edits to omitted keys must be reset first
+	for (auto* effect : AllEffects()) {
+		for (auto& uiVar : effect->uiVariables)
+			Effect::RestoreDefaultValue(uiVar);
+	}
 	Overlays::Manager::GetSingleton().LoadFiles();
 	for (auto* effect : AllEffects()) {
 		effect->Load();
@@ -390,7 +396,7 @@ void EffectManager::RegisterSettings()
 	settingManager.RegisterTimeOfDaySetting("Curve", "LIGHTSPRITE", 1.0f, 0.1f, 8.0f, 0.01f, true);
 
 	settingManager.RegisterBoolSetting("Enable", "RAIN", true, false);
-	settingManager.RegisterTimeOfDaySetting("MotionStretch", "RAIN", 0.28f, 0.0f, 1.0f, 0.01f, true);
+	settingManager.RegisterTimeOfDaySetting("MotionStretch", "RAIN", RealRainMotion::kPresetDefaultMotionStretch, 0.0f, RealRainMotion::kPresetMaxMotionStretch, 0.01f, true);
 	settingManager.RegisterTimeOfDaySetting("MotionTransparency", "RAIN", 0.1f, 0.0f, 1.0f, 0.01f, true);
 
 	settingManager.RegisterTimeOfDaySetting("Amount", "CLOUDSHADOWS", 0.8f, 0.0f, 4.0f, 0.01f, true);
@@ -421,6 +427,9 @@ void EffectManager::RegisterSettings()
 	settingManager.SetCategoryDependency("SKYSCATTERING", "EnableCloudsScattering", "EFFECT");
 	settingManager.SetCategoryDependency("IMAGEBASEDLIGHTING", "EnableImageBasedLighting", "EFFECT");
 	settingManager.SetCategoryDependency("VOLUMETRICRAYS", "EnableVolumetricRays", "EFFECT");
+	settingManager.SetCategoryDependency("DEPTHOFFIELD", "EnableDepthOfField", "EFFECT");
+	settingManager.SetCategoryDependency("PROCEDURALSUN", "EnableProceduralSun", "EFFECT");
+	settingManager.SetCategoryDependency("WATER", "EnableWater", "EFFECT");
 
 	settingManager.SetSettingDependency("ProceduralGradientWeightCurve", "SKY", "UseProceduralGradientWeights", "SKY");
 	settingManager.SetSettingDependency("StarsAnimationTime", "SKY", "EnableAnimatedStars", "SKY");
@@ -799,7 +808,7 @@ void EffectManager::CreateCopyShaders()
 	globals::d3d::device->CreateBuffer(&cbDesc, nullptr, ditherConstantBuffer.put());
 	Util::SetResourceName(ditherConstantBuffer.get(), "EffectManager::DitherCB");
 
-	logger::info("[EFFECTS11] Created texture copy shaders successfully");
+	logger::debug("[EFFECTS11] Created texture copy shaders successfully");
 }
 
 void EffectManager::CreateColorCorrectionShader()
@@ -826,7 +835,7 @@ void EffectManager::CreateColorCorrectionShader()
 	}
 	Util::SetResourceName(colorCorrectionConstantBuffer.get(), "EffectManager::ColorCorrectionCB");
 
-	logger::info("[EFFECTS11] Created color correction compute shader successfully");
+	logger::debug("[EFFECTS11] Created color correction compute shader successfully");
 }
 
 void EffectManager::UpdateCommonData()

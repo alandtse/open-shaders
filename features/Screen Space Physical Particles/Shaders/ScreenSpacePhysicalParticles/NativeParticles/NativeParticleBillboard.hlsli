@@ -21,4 +21,14 @@ float2 NativeBillboardOffset(float2 corner, float2 velocity, float angle,
 	return right * corner.x + up * (corner.y / ratio);
 }
 
+// Horizontal right axis of an upright card, as Skyrim VR builds it: it follows the direction from the viewer, so turning
+// or tilting the head never moves the card.
+float3 NativeUprightRight(float3 fromViewer, float3 viewRight)
+{
+	float2 right = float2(fromViewer.y, -fromViewer.x);
+	if (dot(right, right) < EPSILON_LENGTH_SQ_DEGENERATE)
+		right = viewRight.xy;
+	return float3(right * rsqrt(max(dot(right, right), EPSILON_LENGTH_SQ_DEGENERATE)), 0);
+}
+
 #endif

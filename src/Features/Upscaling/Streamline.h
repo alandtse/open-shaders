@@ -226,7 +226,8 @@ public:
 
 	/** @brief Acquires a new frame token from Streamline for the current frame. */
 	bool EnsureFrameToken();
-	bool CheckFrameConstants(sl::ViewportHandle p_viewport, uint32_t eyeIndex = 0);
+	/** @param motionVectorsDilated Whether the motion vectors tagged for this viewport went through EncodeTexturesCS. */
+	bool CheckFrameConstants(sl::ViewportHandle p_viewport, bool motionVectorsDilated, uint32_t eyeIndex = 0);
 
 	// height = 0 -> use full per-eye DisplayRes height (default for the standard
 	// upscale path). Non-zero is the subrect height the FoveatedRender route needs.

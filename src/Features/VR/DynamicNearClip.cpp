@@ -66,7 +66,7 @@ void VRDynamicNearClip::Install()
 	}
 	stl::write_thunk_call<PrepareWorldCamera>(call);
 	hookReady = true;
-	logger::info("VR dynamic near clip: installed before eye frustum construction and world culling");
+	logger::debug("VR dynamic near clip: installed before eye frustum construction and world culling");
 	const auto depthCopy = REL::Offset(0x13235BD).address();
 	if (!REL::verify_code(depthCopy, REL::make_pattern<"41 FF 91 78 01 00 00">()) ||
 		!REL::verify_code(REL::Offset(0x1349770).address(), REL::make_pattern<"33 C0 48 89 05 DF CA 18 02 89 05 D5 CA 18 02 48 89 05 DA 9A 39 02 C3">())) {

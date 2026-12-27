@@ -93,11 +93,7 @@ public:
 
 	void SetupResources() override { owner.SetupSharedGraphicsResources(); }
 	void Reset() override { owner.ResetSharedClientState(); }
-	void ClearShaderCache() override
-	{
-		owner.sharedVertexShader = nullptr;
-		owner.sharedPixelShader = nullptr;
-	}
+	void ClearShaderCache() override { owner.ClearShaderCache(); }
 	[[nodiscard]] bool IsReady() const noexcept override { return owner.SharedRendererReady(); }
 	void Prepare(const ScreenSpacePhysicalParticles::Core::ParticleRenderContext&) override {}
 	void Draw(const ScreenSpacePhysicalParticles::Core::ParticleRenderContext& a_context) override
@@ -145,9 +141,10 @@ public:
 			return;
 		if (!constants)
 			constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Constants>(), "PhysicalLeaves::CanopyNewborn");
-		if (!shader)
-			shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-				L"Data\\Shaders\\PhysicalLeaves\\PhysicalLeavesCanopyNewbornCS.hlsl", {}, "cs_5_0", "InitializeMain")));
+	}
+	void QueueShader(Util::AsyncShaderSet& a_set)
+	{
+		a_set.Add<ID3D11ComputeShader>(shader, L"Data\\Shaders\\PhysicalLeaves\\PhysicalLeavesCanopyNewbornCS.hlsl", {}, "InitializeMain");
 	}
 	void ClearShaderCache() override { shader = nullptr; }
 	[[nodiscard]] bool IsReady() const noexcept override { return shader && constants; }
@@ -211,6 +208,7 @@ void PhysicalLeaves::SetupResources()
 		return;
 	}
 	SetupSharedRuntime();
+	EnsureSharedShaders();
 	ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton().AddObserver(this);
 }
 
@@ -219,6 +217,9 @@ void PhysicalLeaves::SetupSharedGraphicsResources()
 	auto& runtime = ScreenSpacePhysicalParticles::Core::ParticleRuntime::GetSingleton();
 	auto* device = globals::d3d::device;
 	if (rendererFailed || !device || !globals::d3d::context || !runtime.Ready())
+		return;
+	EnsureSharedShaders();
+	if (shaders.Pending())
 		return;
 
 	try {
@@ -325,22 +326,15 @@ void PhysicalLeaves::CreateSharedGraphicsResources(ID3D11Device* a_device)
 		Util::SetResourceName(
 			rasterizerState.get(), "PhysicalLeaves::SharedRasterizerState");
 	}
-	EnsureSharedShaders();
 }
 
 void PhysicalLeaves::EnsureSharedShaders()
 {
-	if (canopyInitializer)
-		canopyInitializer->SetupResources();
-	if (!sharedVertexShader) {
-		sharedVertexShader.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalLeaves\\PhysicalLeavesShared.hlsl",
-			{ { "VSHADER", "" } },
-			"vs_5_0",
-			"VSMain")));
-	}
-	if (!sharedPixelShader) {
-		std::vector<std::pair<const char*, const char*>> defines{ { "PSHADER", "" } };
+	shaders.Update([this](Util::AsyncShaderSet& a_set) {
+		if (canopyInitializer)
+			canopyInitializer->QueueShader(a_set);
+		a_set.Add<ID3D11VertexShader>(sharedVertexShader, L"Data\\Shaders\\PhysicalLeaves\\PhysicalLeavesShared.hlsl", { { "VSHADER", "" } }, "VSMain");
+		Util::AsyncShaderSet::Defines defines{ { "PSHADER", "" } };
 		if (globals::features::ibl.loaded)
 			defines.emplace_back("IBL", "");
 		if (globals::features::skylighting.loaded)
@@ -355,12 +349,8 @@ void PhysicalLeaves::EnsureSharedShaders()
 			defines.emplace_back("TERRAIN_SHADOWS", "");
 		if (globals::features::cloudShadows.loaded)
 			defines.emplace_back("CLOUD_SHADOWS", "");
-		sharedPixelShader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(
-			L"Data\\Shaders\\PhysicalLeaves\\PhysicalLeavesShared.hlsl",
-			defines,
-			"ps_5_0",
-			"PSMain")));
-	}
+		a_set.Add<ID3D11PixelShader>(sharedPixelShader, L"Data\\Shaders\\PhysicalLeaves\\PhysicalLeavesShared.hlsl", std::move(defines), "PSMain");
+	});
 }
 
 bool PhysicalLeaves::SharedRendererReady() const noexcept
@@ -418,7 +408,7 @@ void PhysicalLeaves::SetupSharedRuntime()
 		sharedRenderer.get());
 	ConfigureSharedRuntime();
 	SetupSharedGraphicsResources();
-	logger::info(
+	logger::debug(
 		"[PhysicalLeaves] SSPP adapter registered: owner={:08X}, profile={}, template={}, persistentList={}, renderClass={}, capacity={}",
 		sharedOwnerFeature,
 		sharedSimulationProfile,
@@ -723,6 +713,7 @@ void PhysicalLeaves::EarlyPrepass()
 		lastWorldspaceKey = worldspaceKey;
 	}
 
+	EnsureSharedShaders();
 	if (!SharedRendererReady())
 		SetupSharedGraphicsResources();
 	if (rendererFailed) {
@@ -730,6 +721,8 @@ void PhysicalLeaves::EarlyPrepass()
 			ResetSharedRuntimeState();
 		return;
 	}
+	if (!SharedRendererReady() || shaders.Pending())
+		return;
 	if (!sharedConfigured)
 		ConfigureSharedRuntime();
 	leavesActive = true;
@@ -739,6 +732,7 @@ void PhysicalLeaves::EarlyPrepass()
 void PhysicalLeaves::ClearShaderCache()
 {
 	rendererFailed = false;
+	shaders.Cancel();
 	sharedVertexShader = nullptr;
 	sharedPixelShader = nullptr;
 	if (canopyInitializer)

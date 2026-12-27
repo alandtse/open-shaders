@@ -49,12 +49,8 @@ namespace ClusteredLighting
 
 	struct alignas(16) PerFrame
 	{
-		uint EnableContactShadows;
-		uint ContactShadowMaxSteps;
-		float ContactShadowMaxDistance;
-		float ContactShadowLength;
-		float ContactShadowDepthThickness;
-		float ContactShadowMinIntensity;
+		float WaterContactShadowStrength;  // 0: water does not trace local contact shadows
+		uint padContact;
 		uint32_t ShadowMapSlots;  // total shadow map texture-array capacity
 		// Removing this shifts ClusterSize off its required 16-byte boundary and the GPU reads
 		// the cluster config from the wrong offsets. SharedData::LightLimitFixSettings mirrors it.
@@ -64,12 +60,11 @@ namespace ClusteredLighting
 		// Debug (last)
 		uint EnableLightsVisualisation;
 		uint LightsVisualisationMode;
-		uint EnableParticleContactShadows;
 		uint ClusteredLightCount;
 		float SoftShadowScale;
 		uint TexelSizedSunShadows;
 		uint SmoothSunShadowEdges;
-		uint pad0;
+		uint pad0[2];
 	};
 	static_assert(alignof(PerFrame) == 16 && sizeof(PerFrame) % 16 == 0);
 	// Compile-time size lock catches CPU/GPU cbuffer layout drift. STATIC_ASSERT_ALIGNAS_16
@@ -79,7 +74,7 @@ namespace ClusteredLighting
 	// SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli
 	// (embedded in the shared FeatureData cbuffer at b6), and must match this layout
 	// field-for-field. Update both sides when the layout changes, then bump this constant.
-	static_assert(sizeof(PerFrame) == 80,
+	static_assert(sizeof(PerFrame) == 64,
 		"LightLimitFix::PerFrame layout drifted -- update SharedData::LightLimitFixSettings in package/Shaders/Common/SharedData.hlsli to match, then update this assert.");
 
 	template <class Light>

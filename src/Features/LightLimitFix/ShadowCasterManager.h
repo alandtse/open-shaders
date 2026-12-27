@@ -6,6 +6,7 @@
 #include <array>
 #include <d3d11.h>
 #include <functional>
+#include <optional>
 
 #include "RE/B/BSShadowLight.h"
 #include "RE/S/ShadowSceneNode.h"
@@ -823,7 +824,7 @@ namespace ShadowCasterManager
 		uint64_t passGuardCapExceededTotal = 0;
 		uint64_t passGuardCycleRepairsTotal = 0;
 
-		/// Lights accumulated in an earlier frame and never rendered since, and renders skipped outright, by
+		/// Lights accumulated and then not rendered, and renders skipped outright, by
 		/// reason (session reset, portal rebuild, teardown wait, teardown race).
 		uint64_t staleAccumulatesTotal = 0;
 		uint64_t staleAfterRenderSkipTotal = 0;
@@ -873,13 +874,13 @@ namespace ShadowCasterManager
 		/// cell-grid-shift invalidation fires only on zone transitions or also on ordinary movement.
 		uint64_t cellResetsTotal = 0;
 
-		/// Cumulative caster appends dropped for free-pool exhaustion (see
-		/// s_cullPoolDropTotal) -- climbing during flicker signals a starved
-		/// accumulate the geomList.empty() guard alone can't see.
+		/// Cumulative ordered appends drawn unsorted for free-pool exhaustion (see
+		/// s_cullPoolDropTotal).
 		uint64_t cullPoolDropsTotal = 0;
 
-		/// Same blind-spot signal as cullPoolDropsTotal, for the angular-size
-		/// contribution cull instead of pool exhaustion (see s_casterCullTotal).
+		/// Cumulative casters dropped by the angular-size contribution cull (see
+		/// s_casterCullTotal) -- climbing during flicker signals a starved
+		/// accumulate the geomList.empty() guard alone can't see.
 		uint64_t casterCullDropsTotal = 0;
 
 		/// Front-hemisphere reassignments (s_hemisphereReassignTotal).
@@ -1052,6 +1053,9 @@ namespace ShadowCasterManager
 
 	/// True while a scene change is invalidating queued engine shadow draws.
 	bool EngineShadowResetPending();
+
+	/// Whether the scene's portal graph has rooms, or nothing while there is no graph or a cell change is replacing it.
+	std::optional<bool> PortalGraphHasRooms(const RE::ShadowSceneNode& node);
 
 	/// True on the thread driving a shadow light's Render(); render-pass hooks validate pass chains only inside it.
 	bool InShadowRenderWindow();

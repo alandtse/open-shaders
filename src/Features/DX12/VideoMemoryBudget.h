@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#include <mutex>
 #include <winrt/base.h>
 
 namespace DX12Native
@@ -26,8 +27,6 @@ namespace DX12Native
 			uint64_t localBudget = 0, localUsage = 0;
 			uint64_t effectiveBytes = 0;
 		};
-		winrt::com_ptr<IDXGIAdapter3> adapter;
-		LUID adapterLuid{};
 
 		/** @brief Applies DXGI headroom to tracked allocations without double-counting. */
 		static Snapshot Evaluate(uint64_t budget, uint64_t usage, uint64_t trackedBytes)
@@ -54,12 +53,20 @@ namespace DX12Native
 			return Evaluate(info.Budget, info.CurrentUsage, trackedBytes);
 		}
 
-		/** @brief Queries the device adapter's video-memory budget, refreshing the adapter handle when needed. */
-		Snapshot Query(ID3D12Device* device, uint64_t trackedBytes)
+		/** @brief Queries the device adapter's video-memory budget; safe to call from any thread. */
+		static Snapshot Query(ID3D12Device* device, uint64_t trackedBytes)
 		{
-			if (!device)
-				return {};
-			const auto luid = device->GetAdapterLuid();
+			return device ? QueryAdapter(SharedAdapter(device->GetAdapterLuid()).get(), trackedBytes) : Snapshot{};
+		}
+
+	private:
+		// Creating a DXGI factory enumerates every adapter, so the handle outlives the query.
+		static winrt::com_ptr<IDXGIAdapter3> SharedAdapter(LUID luid)
+		{
+			static std::mutex mutex;
+			static winrt::com_ptr<IDXGIAdapter3> adapter;
+			static LUID adapterLuid{};
+			std::scoped_lock lock(mutex);
 			if (!adapter || adapterLuid.LowPart != luid.LowPart || adapterLuid.HighPart != luid.HighPart) {
 				adapter = nullptr;
 				winrt::com_ptr<IDXGIFactory4> factory;
@@ -67,7 +74,7 @@ namespace DX12Native
 					SUCCEEDED(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(adapter.put()))))
 					adapterLuid = luid;
 			}
-			return QueryAdapter(adapter.get(), trackedBytes);
+			return adapter;
 		}
 	};
 }

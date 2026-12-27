@@ -464,7 +464,7 @@ namespace LegacyGraphicsCompatibility
 
 			AlphaBlend_SetViewport::func = expectedTarget;
 			SKSE::GetTrampoline().write_call<5>(callSite, AlphaBlend_SetViewport::thunk);
-			logger::info("Installed legacy AlphaBlend bounds-to-extents adapter");
+			logger::debug("Installed legacy AlphaBlend bounds-to-extents adapter");
 		}
 
 		void InstallShadowBoundsExtentsAdapter()
@@ -478,7 +478,7 @@ namespace LegacyGraphicsCompatibility
 
 			ShadowBounds_SetViewport::func = expectedTarget;
 			SKSE::GetTrampoline().write_call<5>(callSite, ShadowBounds_SetViewport::thunk);
-			logger::info("Installed legacy shadow bounds-to-extents adapter");
+			logger::debug("Installed legacy shadow bounds-to-extents adapter");
 		}
 
 		void InstallStateCameraProjectionAdapter()
@@ -524,7 +524,7 @@ namespace LegacyGraphicsCompatibility
 			State_SetCameraData::func = setCameraData;
 			SKSE::GetTrampoline().write_call<5>(updateJitterCallSite, Main_UpdateJitter::thunk);
 			stl::detour_thunk<State_SetCameraData>(setCameraData);
-			logger::info("Installed legacy jitter-preservation and State::SetCameraData adapters");
+			logger::debug("Installed legacy jitter-preservation and State::SetCameraData adapters");
 		}
 
 		[[nodiscard]] bool InstallFullScreenBlurAdapters()
@@ -623,7 +623,7 @@ namespace LegacyGraphicsCompatibility
 				return false;
 			}
 
-			logger::info("Installed legacy Skyrim 1.7 FullScreenBlur CPU chain");
+			logger::debug("Installed legacy Skyrim 1.7 FullScreenBlur CPU chain");
 			return true;
 		}
 
@@ -644,7 +644,7 @@ namespace LegacyGraphicsCompatibility
 
 			ShadowSceneNode_ctor::func = constructor;
 			stl::detour_thunk<ShadowSceneNode_ctor>(constructor);
-			logger::info("Installed legacy ShadowSceneNode 1.7 tail initialization");
+			logger::debug("Installed legacy ShadowSceneNode 1.7 tail initialization");
 		}
 	}
 

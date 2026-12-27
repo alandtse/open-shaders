@@ -1,3 +1,5 @@
+#include "Menu/Presets/ConflictPrompt.h"
+#include "Menu/Presets/MissingSettings.h"
 #include "Utils/ImGuiLayout.h"
 #include "Utils/MenuItem.h"
 
@@ -6,6 +8,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <imgui_internal.h>
 #include <memory>
+#include <string>
 
 // Use native menu input without linking the plugin's themed drawing code.
 bool Util::RoundedMenuItem(const char* label, const char* shortcut, bool selected, bool enabled)
@@ -48,6 +51,94 @@ TEST_CASE("Float reset restores the exact default only on an enabled click", "[i
 	io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
 	CHECK(frame() == enabled);
 	CHECK(value == (enabled ? initial : edited));
+}
+
+TEST_CASE("Preset confirmations match the number of conflicts", "[presets][menu]")
+{
+	const auto none = PresetCompatibility::GetConflictPrompt(0);
+	CHECK(std::string(none.message).empty());
+	CHECK(std::string(none.confirmLabel) == "Enable Preset");
+
+	const auto single = PresetCompatibility::GetConflictPrompt(1);
+	CHECK(std::string(single.message) == "Enabling this preset will disable the following conflicting preset:");
+	CHECK(std::string(single.confirmLabel) == "Disable Preset");
+
+	const auto multiple = PresetCompatibility::GetConflictPrompt(2);
+	CHECK(std::string(multiple.message) == "Enabling this preset will disable the following conflicting presets:");
+	CHECK(std::string(multiple.confirmLabel) == "Disable Presets");
+}
+
+TEST_CASE("The preset warning opens a compact scrollable list below the icon", "[imguilayout][presets]")
+{
+	const float scale = GENERATE(0.75f, 1.0f, 1.5f);
+	const bool narrow = GENERATE(false, true);
+	CAPTURE(scale, narrow);
+	const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> context(ImGui::CreateContext(), &ImGui::DestroyContext);
+	auto& io = ImGui::GetIO();
+	io.IniFilename = nullptr;
+	io.DisplaySize = ImVec2(narrow ? 256.0f : 1024.0f, 768.0f);
+	ImGui::GetStyle().ScaleAllSizes(scale);
+	ImGui::GetStyle().FontScaleDpi = scale;
+	io.Fonts->AddFontDefault();
+	REQUIRE(io.Fonts->Build());
+
+	BaselineManager::MissingSettings missing{ { "First", { "Group.Removed" } } };
+	for (int i = 0; i < 60; ++i)
+		missing["Second"].insert(std::format("Setting{}", i));
+	ImVec2 center;
+	float bottom = 0.0f;
+	std::vector<std::string> shown;
+	const auto frame = [&] {
+		ImGui::NewFrame();
+		ImGui::SetNextWindowPos(ImVec2(narrow ? 0.0f : 300.0f, 60.0f));
+		ImGui::SetNextWindowSize(ImVec2(std::min(io.DisplaySize.x, 320.0f), 100.0f));
+		ImGui::Begin("Preset");
+		ImGui::AlignTextToFramePadding();
+		ImGui::TextUnformatted("Author · v1.0");
+		const ImRect version(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+		const float size = ImGui::GetFrameHeight();
+		PresetMissingSettings::DrawButton(true, size, [size](const char* id) {
+			return ImGui::InvisibleButton(id, ImVec2(size, size));
+		});
+		center = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()).GetCenter();
+		bottom = ImGui::GetItemRectMax().y;
+		CHECK(ImGui::GetItemRectMin().x > version.Max.x);
+		CHECK(center.y == Catch::Approx(version.GetCenter().y).margin(1.0f));
+		shown.clear();
+		PresetMissingSettings::DrawPopup(missing, "Missing settings", "Skipped settings", [&](const std::string& feature) {
+			shown.push_back(feature);
+			return feature;
+		});
+		ImGui::End();
+		ImGui::EndFrame();
+	};
+	frame();
+	io.AddMousePosEvent(center.x, center.y);
+	frame();
+	CHECK(shown.empty());
+	io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+	frame();
+	io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+	frame();
+	frame();
+	CHECK(shown == std::vector<std::string>{ "First", "Second" });
+	REQUIRE(context->OpenPopupStack.Size == 1);
+	REQUIRE(context->OpenPopupStack[0].Window);
+	const auto* popup = context->OpenPopupStack[0].Window;
+	CHECK(popup->ScrollMax.y > 0.0f);
+	CHECK(popup->Pos.y > bottom);
+	CHECK(popup->Pos.x >= 0.0f);
+	CHECK(popup->Pos.x + popup->Size.x <= io.DisplaySize.x);
+	CHECK(popup->Size.y < io.DisplaySize.y * 0.5f);
+	if (!narrow) {
+		CHECK(popup->Rect().GetCenter().x == Catch::Approx(center.x).margin(1.0f));
+		CHECK(popup->Size.x < io.DisplaySize.x / 3.0f);
+	}
+	const auto position = popup->Pos;
+	io.AddMousePosEvent(io.DisplaySize.x - 1.0f, center.y);
+	frame();
+	CHECK(popup->Pos.x == position.x);
+	CHECK(popup->Pos.y == position.y);
 }
 
 TEST_CASE("Short progress fills follow the rounded track corners", "[imguilayout][progress]")

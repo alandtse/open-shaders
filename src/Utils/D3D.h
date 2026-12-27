@@ -107,7 +107,17 @@ namespace Util
 	winrt::com_ptr<ID3DBlob> CompileShaderBlob(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program = "main");
 
 	/**
+	 * @brief Create the shader object for compiled bytecode.
+	 * @param Profile Shader model target the bytecode was compiled for; its stage prefix selects the object type.
+	 * @param Shader Receives an owned reference, or null on failure.
+	 * @return The device's result, or E_INVALIDARG for an unknown stage.
+	 */
+	HRESULT CreateShader(ID3D11Device* Device, ID3DBlob* Bytecode, std::string_view Profile, ID3D11DeviceChild** Shader);
+
+	/**
 	 * @brief Compile an HLSL shader from file and create the appropriate D3D11 shader object.
+	 * Blocks the calling thread, which freezes the game before its first frame when used during start-up: queue
+	 * shaders with Util::AsyncShaderSet instead.
 	 * @param FilePath Path to the HLSL source file.
 	 * @param Defines Preprocessor macro name/value pairs to pass to the compiler.
 	 * @param ProgramType Shader model target (e.g. "ps_5_0", "vs_5_0", "cs_5_0").

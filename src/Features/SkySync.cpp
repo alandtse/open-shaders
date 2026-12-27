@@ -203,7 +203,7 @@ void SkySync::PostPostLoad()
 
 	gVolumetricLighting = &RE::BSVolumetricLightingRenderData::GetCurrentRenderData();
 
-	logger::info("[Sky Sync] Installed hooks");
+	logger::debug("[Sky Sync] Installed hooks");
 }
 
 void SkySync::DataLoaded()

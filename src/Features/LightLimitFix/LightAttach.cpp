@@ -240,7 +240,7 @@ namespace LightAttach
 		plainLightVtable = RE::VTABLE_BSLight[0].address();
 		stl::write_thunk_call<DynamicLightEnable>(callSite);
 		installed = true;
-		logger::info("[LLF] Installed light attach gate{}", hooked ? ", chained onto another plugin's hook" : "");
+		logger::debug("[LLF] Installed light attach gate{}", hooked ? ", chained onto another plugin's hook" : "");
 	}
 
 	void ResetTracking()

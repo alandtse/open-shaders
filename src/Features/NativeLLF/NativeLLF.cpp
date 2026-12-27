@@ -1692,7 +1692,7 @@ namespace NativeLLF
 		const Observation* previous;
 		const Frame* visual;
 		uint32_t frame;
-		bool reuseOwner, reuse, compatibleVisual, interior;
+		bool reuseOwner, reuse, compatibleVisual, interior, cellHasRooms;
 		std::unordered_set<uint64_t>& seen;
 		std::unordered_set<uint32_t>& livePlaced;
 		uint32_t &skippedLights, &ownerReads, &ownerReuses;
@@ -1875,7 +1875,7 @@ namespace NativeLLF
 						observed.rooms.push_back(static_cast<RE::NiNode*>(shared));
 			}
 			value.lightFlags.set(!observed.rooms.empty(), F::PortalStrict);
-			observed.hidden = Policy::AwaitingRoom(interior, observed.carried, authoredStrict, source->portalStrict, !observed.rooms.empty());
+			observed.hidden = Policy::AwaitingRoom(context.cellHasRooms, observed.carried, authoredStrict, source->portalStrict, !observed.rooms.empty());
 			ClusteredLighting::NativeLightData scale{};
 			placedIntensity.Apply(scale, placedSettings, source, ni, strict, interior);
 			observed.input.placedScale = scale.fade;
@@ -1980,6 +1980,8 @@ namespace NativeLLF
 		std::unordered_set<uint64_t> seen;
 		std::unordered_set<uint32_t> livePlaced;
 		const auto& runtimeData = node.GetRuntimeData();
+		// An interior is without a graph only for the frames of a cell change.
+		const bool cellHasRooms = interior && ShadowCasterManager::PortalGraphHasRooms(node).value_or(true);
 		const size_t liveCapacity = size_t(runtimeData.activeShadowLights.size()) + runtimeData.activeLights.size();
 		input->live.reserve(liveCapacity);
 		const unsigned workloadStage = DX12::WorkloadBudget().Stage();
@@ -2014,7 +2016,7 @@ namespace NativeLLF
 		input->equipped.first = reinterpret_cast<uintptr_t>(held);
 		input->equipped.third = thirdPerson ? reinterpret_cast<uintptr_t>(thirdPerson->light.get()) : 0;
 		const LiveCollection liveCollection{ input.get(), previous.get(), visual.get(), frame, reuseOwner, reuse, compatibleVisual,
-			interior, seen, livePlaced, skippedLights, ownerReads, ownerReuses };
+			interior, cellHasRooms, seen, livePlaced, skippedLights, ownerReads, ownerReuses };
 		for (const auto& light : runtimeData.activeShadowLights)
 			CollectLiveLight(liveCollection, light.get());
 		for (const auto& light : runtimeData.activeLights)

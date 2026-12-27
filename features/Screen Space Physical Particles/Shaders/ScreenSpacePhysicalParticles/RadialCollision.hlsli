@@ -110,6 +110,35 @@ bool RadialPlaneSupported(uint3 pixel, float3 surface, float3 normal, uint dimen
 	return true;
 }
 
+// True only when every captured texel around the position clears its support; blocked or empty views keep it.
+bool RadialSupportMissing(float3 a_position, float3 a_normal, float a_contactOffset)
+{
+	uint3 pixel;
+	float3 surface;
+	if (!RadialSurface(a_position, pixel, surface))
+		return false;
+	uint dimension, height, faces;
+	RadialDepth.GetDimensions(dimension, height, faces);
+	float tolerance = a_contactOffset + 3.0f * distance(a_position, RadialOrigin) / dimension;
+	[loop] for (int y = -1; y <= 1; ++y)
+	{
+		[loop] for (int x = -1; x <= 1; ++x)
+		{
+			int3 neighbor = int3(pixel) + int3(x, y, 0);
+			if (any(neighbor.xy < 0) || any(neighbor.xy >= int(dimension)))
+				continue;
+			float depth = RadialDepth.Load(int4(neighbor, 0));
+			if (!(depth > 0 && depth <= RadialRange))
+				continue;
+			float3 sampled = RadialPosition(uint3(neighbor), dimension, depth);
+			bool pastPosition = depth > distance(a_position, RadialOrigin);
+			if (!pastPosition || dot(a_position - sampled, a_normal) <= tolerance)
+				return false;
+		}
+	}
+	return true;
+}
+
 bool SweepRadial(float3 startPosition, float3 endPosition, float contactOffset,
 	out float hitTime, out float3 hitPosition, out float3 hitNormal)
 {
@@ -130,7 +159,7 @@ bool SweepRadial(float3 startPosition, float3 endPosition, float contactOffset,
 	RadialDepth.GetDimensions(dimension, height, faces);
 	uint steps = clamp((uint)ceil(travel / 16.0f), 2u, 16u);
 	bool found = false;
-	uint3 evaluatedPixel = uint3(0xffffffffu, 0xffffffffu, 0xffffffffu);
+	uint3 evaluatedPixel = ~uint3(0u, 0u, 0u);
 	[loop] for (uint i = 0; i <= steps; ++i)
 	{
 		float3 probe = lerp(startPosition, endPosition, float(i) / steps);

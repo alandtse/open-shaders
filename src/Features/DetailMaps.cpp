@@ -463,7 +463,7 @@ void DetailMaps::PostPostLoad()
 	// shader for a pass, and fur passes are only excluded from this swap by FurShells overriding it.
 	stl::write_vfunc<0x6, Hooks::BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 	stl::write_vfunc<0x7, Hooks::BSLightingShader_RestoreGeometry>(RE::VTABLE_BSLightingShader[0]);
-	logger::info("[Detail Maps] Installed hooks");
+	logger::debug("[Detail Maps] Installed hooks");
 }
 
 #undef I18N_KEY_PREFIX

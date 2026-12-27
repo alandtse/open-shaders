@@ -82,7 +82,7 @@ public:
 	virtual void PostPostLoad() override;
 	virtual bool WantsGrassMeshHooks() const override { return true; }
 	/** @brief Records the loaded source mesh for grass LOD lookup. */
-	virtual void OnGrassMeshLoaded(RE::BSMultiStreamInstanceTriShape* a_shape, const char* a_modelPath) override;
+	virtual void OnGrassMeshLoaded(RE::BSMultiStreamInstanceTriShape* a_shape, const RE::GrassParam* a_param, const char* a_modelPath) override;
 	/** @brief Schedules removal of a destroyed grass shape's captured instances. */
 	virtual void OnGrassMeshDestroyed(RE::BSMultiStreamInstanceTriShape* a_shape) override;
 
@@ -193,6 +193,17 @@ private:
 				  offsetof(CullBucketCB, midLODMeshCost) == 60 && offsetof(CullBucketCB, farLODMeshCost) == 76 &&
 				  offsetof(CullBucketCB, canopyHeights) == 80 && offsetof(CullBucketCB, alphaTestRef) == 92);
 
+	/** @brief A bucket's vertex constants, matching GrassBucket in RunGrass.hlsl. */
+	struct alignas(16) DrawBucketCB
+	{
+		CullBucketCB cull;
+		// Reciprocal sway cap height per LOD tier, or 0 for no cap.
+		std::array<float, kTierCount> swayRcpHeights;
+		uint32_t outputReversed;
+	};
+	STATIC_ASSERT_ALIGNAS_16(DrawBucketCB);
+	static_assert(sizeof(DrawBucketCB) == 112 && offsetof(DrawBucketCB, swayRcpHeights) == 96 && offsetof(DrawBucketCB, outputReversed) == 108);
+
 	/** @brief One bucket's inputs to the cull dispatch, matching CullBucket in GrassCullingCS. */
 	struct alignas(16) CullBucketEntry
 	{
@@ -201,9 +212,12 @@ private:
 		float stormTimer = 0.0f;
 		float stormPrevTimer = 0.0f;
 		uint32_t dispatchStart = 0;
-		uint32_t pad1 = 0;
+		uint32_t windStill = 0;
+		uint32_t outputCount = 0;
+		uint32_t pad[3]{};
 	};
-	static_assert(sizeof(CullBucketEntry) == 112 && offsetof(CullBucketEntry, stormTimer) == 96 && offsetof(CullBucketEntry, dispatchStart) == 104);
+	static_assert(sizeof(CullBucketEntry) == 128 && offsetof(CullBucketEntry, stormTimer) == 96 && offsetof(CullBucketEntry, dispatchStart) == 104 &&
+				  offsetof(CullBucketEntry, outputCount) == 112);
 
 	/** @brief Sizes the cull dispatch over every CullBucketEntry, matching DispatchParams in GrassCullingCS. */
 	struct alignas(16) CullDispatchCB
@@ -242,14 +256,16 @@ private:
 	// The b2 window begins at material, placing geometry at the shader's c16.
 	struct CullBucketSlot
 	{
-		CullBucketCB cull;
-		std::array<std::byte, 256 - sizeof(CullBucketCB)> cullPadding;
+		DrawBucketCB draw;
+		std::array<std::byte, 256 - sizeof(DrawBucketCB)> drawPadding;
 		TruePBR::GrassPBRConstants material;
 		std::array<std::byte, 256 - sizeof(TruePBR::GrassPBRConstants)> materialPadding;
 		GrassPerGeometry geometry;
 		std::array<std::byte, 256 - sizeof(GrassPerGeometry)> geometryPadding;
 		GrassPerGeometry geometryVR;
 		std::array<std::byte, 256 - sizeof(GrassPerGeometry)> geometryVRPadding;
+		DrawBucketCB simple;
+		std::array<std::byte, 256 - sizeof(DrawBucketCB)> simplePadding;
 	};
 
 	/** @brief Stores six frustum planes in padded batches of four. */
@@ -396,7 +412,10 @@ private:
 	bool IsBucketDrawable(const GrassBucket& b) const { return HasCurrentCull() && b.sliceTableCount; }
 
 	/** @brief Binds all geometry and material resources for a ready optimized bucket. */
-	void SetupOptimizedPass(const GrassBucket& b);
+	void SetupOptimizedPass(const GrassBucket& b, bool isDepthPass, bool isSimplePass);
+
+	/** @brief Binds the bucket's specialized pixel shader in color passes. */
+	void BindSpecializedPS(const GrassBucket& b, bool isSimplePass);
 
 	/** @brief Constant buffers an optimized pass replaces, held until the draw restores them. */
 	struct EngineConstantBindings
@@ -414,8 +433,14 @@ private:
 	/** @brief Hands the remembered engine buffers to the draw's save slots, replacing the bucket window it would otherwise restore. */
 	void TakeEngineBindings(ID3D11Buffer* (&a_saved)[5], UINT (&a_first)[5], UINT (&a_count)[5]);
 
-	/** @brief Issue a bucket's indirect draw for each active tier. */
-	void DrawBucket(GrassBucket& b);
+	/** @brief Issue a bucket's indirect draws, one per eye, for one active draw group. */
+	void DrawBucketDrawGroup(GrassBucket& b, uint32_t drawGroup, uint32_t tier);
+
+	/** @brief Issue a bucket's indirect draws for each active tier. */
+	void DrawBucket(GrassBucket& b, bool isSimplePass);
+
+	/** @brief Rebinds the technique's pixel shader and invalidates cached draw state. */
+	void RestoreBasePassPS();
 
 	/** @brief Ends profiling and invalidates cached draw state. */
 	void EndDrawPass();
@@ -425,6 +450,9 @@ private:
 	// Native draws invalidate this technique's cached engine state.
 	bool leanCommitReady = false;
 	float committedAlphaTestRef = 0.0f;
+	ID3D11PixelShader* basePassPS = nullptr;
+	ID3D11PixelShader* boundOverridePS = nullptr;
+	uint32_t activeDrawGroupMask = 0;
 
 	GrassBucketStore bucketStore;
 
@@ -447,15 +475,20 @@ private:
 	Util::LazyShader<ID3D11ComputeShader> cullCS;
 	// Startup capability decision for replacing engine grass draws.
 	std::atomic<bool> ownsGrass{ false };
+	// A failed cull returns grass to the engine at Present, so one frame never mixes both renderers.
+	bool releaseGrassAtPresent = false;
 
 	std::unique_ptr<ConstantBuffer> cullParamsCB;
+	// FeatureData has no skylighting data yet when culling runs.
+	std::unique_ptr<ConstantBuffer> cullSkylightingCB;
 
 	std::unique_ptr<ConstantBuffer> cullBucketCB;
 	uint32_t cullBucketCBSlots = 0;
 	inline static constexpr uint32_t kSlotBytes = sizeof(CullBucketSlot);
 	inline static constexpr uint32_t kSlotMaterialOffset = offsetof(CullBucketSlot, material);
-	static_assert(sizeof(CullBucketSlot) == 1024 && offsetof(CullBucketSlot, cull) == 0 &&
-				  kSlotMaterialOffset == 256 && offsetof(CullBucketSlot, geometry) == 512 && offsetof(CullBucketSlot, geometryVR) == 768);
+	inline static constexpr uint32_t kSlotSimpleOffset = offsetof(CullBucketSlot, simple);
+	static_assert(sizeof(CullBucketSlot) == 1280 && offsetof(CullBucketSlot, draw) == 0 &&
+				  kSlotMaterialOffset == 256 && offsetof(CullBucketSlot, geometry) == 512 && offsetof(CullBucketSlot, geometryVR) == 768 && kSlotSimpleOffset == 1024);
 
 	std::unique_ptr<ConstantBuffer> vanillaDrawCB;
 

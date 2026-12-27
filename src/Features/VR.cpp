@@ -154,7 +154,7 @@ void VR::SetupResources()
 			if (globals::state->IsDeveloperMode()) {
 				logger::info("OpenVR not natively compatible, but developer mode is active - VR menus enabled");
 			} else {
-				logger::info("OpenVR version is incompatible. {} VR menus will be disabled for stability", Plugin::DISPLAY_NAME);
+				logger::warn("OpenVR version is incompatible. {} VR menus will be disabled for stability", Plugin::DISPLAY_NAME);
 			}
 		}
 	} else {

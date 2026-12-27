@@ -2567,6 +2567,10 @@ void NeuralRendering::DrawSettings(bool& enabled, NR::Context::Profiles& context
 		}
 		ImGui::PopID();
 	}
+	changed |= ImGui::SliderFloat(T(TKEY("overall_strength"), "NR Strength"), &tuning.overallStrength, NR::Tuning::kMinStrength, NR::Tuning::kMaxStrength, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted(T(TKEY("overall_strength_tooltip"),
+			"How strongly Neural Rendering changes the picture, at no extra GPU cost. 0 leaves the picture unchanged, 1 is the normal look, and about 1.6 to 1.8 is close to running the model twice. High values can crush shadows and exaggerate flicker. Colour Strength is never raised above its own setting."));
 	const std::array<const char*, NR::Tuning::kMaxStyle + 1> styleLabels{
 		T(TKEY("style_0"), "Style 0"),
 		T(TKEY("style_1"), "Style 1"),
@@ -3047,9 +3051,10 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 			boundedTuning.localStructureStrength = 0.0f;
 		if (diagnostic.options & NR::Diagnostics::DisableSkin)
 			boundedTuning.skinStructureStrength = NR::Tuning::kAutomaticSkinStructure;
-		work.toneLowStrength = boundedTuning.localToneStrength;
-		work.toneHighStrength = boundedTuning.localStructureStrength;
-		work.colorStrength = boundedTuning.colorStrength;
+		const auto compositeStrengths = boundedTuning.ResolveCompositeStrengths();
+		work.toneLowStrength = compositeStrengths.toneLow;
+		work.toneHighStrength = compositeStrengths.toneHigh;
+		work.colorStrength = compositeStrengths.color;
 		work.categoryToneStrength = { boundedTuning.skinToneStrength, boundedTuning.hairToneStrength,
 			boundedTuning.eyeToneStrength, boundedTuning.foliageToneStrength, boundedTuning.landscapeToneStrength };
 		work.regionOverlay = boundedTuning.regionOverlay;

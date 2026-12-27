@@ -13,6 +13,7 @@ RWTexture2D<float4> Velocity : register(u1);
 groupshared uint RelevantSourceCount;
 groupshared uint RelevantSourceIndices[WindField::TransientImpulseCapacity];
 
+static const float AmbientFlutterScale = 0.4f;
 static const float TransientFlutterSpeedScale = 0.35f;
 static const float TransientFlutterMaximum = 1.0f;
 static const float StormFlutterSmoothingSeconds = 0.25f;
@@ -153,7 +154,7 @@ float CalculateAmbientFlutterWave(float2 worldPosition, WindField::Field windFie
 		float transitionWave = CalculateAmbientFlutterWave(
 			worldPosition, SharedData::WindFieldTransition, flutterFrequency);
 		flutter = lerp(transitionWave, currentWave, saturate(SharedData::WindFieldTransitionData.x)) *
-		          flutterEnvelope * GrassWindSpring::AmbientRippleScale;
+		          flutterEnvelope * GrassWindSpring::AmbientRippleScale * AmbientFlutterScale;
 	}
 	flutter *= GrassWindSpring::EvaluateFlutterAmplitudeMultiplier(
 		horizontalSpeed * max(field.Sensitivity, 0.0f));

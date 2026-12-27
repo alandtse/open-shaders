@@ -4,9 +4,11 @@
 #include "Features/LightLimitFix/LightAttach.h"
 #include "Features/LightLimitFix/RadiusMath.h"
 #include "Features/LightLimitFix/SettingsSanitize.h"
+#include "Features/LightLimitFix/ShadowCasterInternal.h"
 #include "Features/LightLimitFix/ShadowCasterMath.h"
 #include "Features/LightLimitFix/ShadowMeshExclusions.h"
 #include "Features/PhysicalSky.h"
+#include "Features/ScreenSpaceShadows.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
@@ -85,15 +87,8 @@ namespace
 // LLFDEBUG shader permutation.
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LightLimitFix::Settings,
-	EnableContactShadows,
-	ContactShadowMaxSteps,
-	ContactShadowMaxDistance,
-	ContactShadowLength,
-	ContactShadowDepthThickness,
-	ContactShadowMinIntensity,
 	ShowShadowOverlay,
 	ShadowSettings,
-	EnableParticleContactShadows,
 	SunLitHair,
 	SoftShadowScale,
 	SunShadows,
@@ -199,6 +194,16 @@ bool LightLimitFix::MatchesPerformanceProfile(PerfProfile profile) const
 	       std::abs(settings.ShadowSettings.CasterCullAngularMin - preset.cull) <= kEpsilon;
 }
 
+std::vector<std::pair<std::string_view, std::string_view>> LightLimitFix::GetShaderDefineOptions()
+{
+	std::vector<std::pair<std::string_view, std::string_view>> result;
+	if (EnableLightsVisualisation) {
+		result.push_back({ "LLFDEBUG", "" });
+	}
+
+	return result;
+}
+
 void LightLimitFix::DrawSettings()
 {
 	ShadowCasterManager::ClearHighlight();
@@ -222,11 +227,6 @@ void LightLimitFix::DrawSettings()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("%s", T("feature.light_limit_fix.smooth_sun_shadow_edges_tooltip", "Blends neighbouring shadow map pixels so sun shadow edges are smooth instead of stepped."));
 		}
-		Util::EndPillTabItem();
-	}
-
-	if (Util::BeginPillTabItem(T("feature.light_limit_fix.contact_shadows_header", "Contact Shadows"))) {
-		DrawContactShadowSettings();
 		Util::EndPillTabItem();
 	}
 
@@ -290,64 +290,6 @@ void LightLimitFix::DrawLightStatistics()
 	ShadowCasterManager::DrawShadowLightTable(true, false);
 }
 
-void LightLimitFix::DrawContactShadowSettings()
-{
-	ImGui::Checkbox(T("feature.light_limit_fix.enable_contact_shadows", "Enable Contact Shadows"), &settings.EnableContactShadows);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T("feature.light_limit_fix.enable_contact_shadows_tooltip", "All point lights (strict and clustered, except simple lights) cast short screen-space shadows. Performance impact."));
-	}
-
-	if (settings.EnableContactShadows && ImGui::TreeNode(T("feature.light_limit_fix.contact_shadow_tuning", "Contact Shadow Tuning"))) {
-		// SliderScalar with ImGuiDataType_U32 instead of `SliderInt + (int*)cast`:
-		// the cast violates strict aliasing (UB) and would also misinterpret any
-		// transient negative value inside ImGui before clamp. SliderScalar
-		// reads/writes the uint storage directly with explicit min/max bounds.
-		constexpr uint32_t kMinSteps = 1, kMaxSteps = 16;
-		ImGui::SliderScalar(T("feature.light_limit_fix.contact_shadow_max_steps", "Max Steps"), ImGuiDataType_U32, &settings.ContactShadowMaxSteps,
-			&kMinSteps, &kMaxSteps, "%u", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T("feature.light_limit_fix.contact_shadow_max_steps_tooltip", "Raymarch steps, packed toward the shaded point. A ray spends only as many steps as its length on screen allows, and above four steps rays that never approach an occluder are rejected early."));
-		}
-
-		// AlwaysClamp on every float slider too: without it, Ctrl+Click text entry can
-		// land arbitrary out-of-range values in settings before GetCommonBufferData's
-		// boundary clamp catches them at the GPU side.
-		ImGui::SliderFloat(T("feature.light_limit_fix.contact_shadow_max_distance", "Max Distance"), &settings.ContactShadowMaxDistance, 64.0f, 4096.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T("feature.light_limit_fix.contact_shadow_max_distance_tooltip", "View-space depth by which contact shadows have faded out, over the last quarter of it. Avoids paying for shadows on distant surfaces where they don't read."));
-		}
-
-		ImGui::SliderFloat(T("feature.light_limit_fix.contact_shadow_length", "Length"), &settings.ContactShadowLength, 1.0f, 256.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T("feature.light_limit_fix.contact_shadow_length_tooltip", "Ray length toward each light near the camera. Farther away it grows with depth so the shadow keeps its size on screen. Longer = more screen-space reach with coarser detail."));
-		}
-
-		ImGui::SliderFloat(T("feature.light_limit_fix.contact_shadow_thickness", "Thickness"), &settings.ContactShadowDepthThickness, 1.0f, 128.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s", T("feature.light_limit_fix.contact_shadow_thickness_tooltip", "Assumed thickness of every surface. A ray passing further behind a surface than this goes around it instead of being shadowed. Higher values treat surfaces as thicker and shadow more behind them."));
-		}
-
-		ImGui::SliderFloat(T("feature.light_limit_fix.contact_shadow_min_intensity", "Min Light Intensity"), &settings.ContactShadowMinIntensity, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("%s",
-				T("feature.light_limit_fix.contact_shadow_min_intensity_tooltip",
-					"Contact shadows of CLUSTERED lights fade out as the normalized distance falloff "
-					"`1 - (lightDist/radius)^2` at the pixel drops to this threshold, and are skipped below it. "
-					"Strict lights are always raymarched regardless of this threshold. "
-					"Higher = larger perf win, may drop subtle shadows from weak lights at their reach edge."));
-		}
-
-		ImGui::TreePop();
-	}
-
-	ImGui::BeginDisabled(!settings.EnableContactShadows);
-	ImGui::Checkbox(T("feature.light_limit_fix.enable_particle_contact_shadows", "Enable Particle Contact Shadows"), &settings.EnableParticleContactShadows);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T("feature.light_limit_fix.enable_particle_contact_shadows_tooltip", "Also cast contact shadows from particle lights. Larger performance impact in fire/magic-heavy scenes."));
-	}
-	ImGui::EndDisabled();
-}
-
 void LightLimitFix::DrawParticleLightSettings()
 {
 	ImGui::TextWrapped("%s",
@@ -358,8 +300,8 @@ void LightLimitFix::DrawParticleLightSettings()
 	ImGui::TextWrapped("%s",
 		T("feature.light_limit_fix.particle_lights_additive_note",
 			"Particle lights are additive emitters and do NOT cast shadow-map shadows, so they never appear "
-			"in the shadow caster table. Turn on \"Enable Particle Contact Shadows\" in the Contact "
-			"Shadows tab for short screen-space contact shadows."));
+			"in the shadow caster table. Turn on \"Include Particle Lights\" in Screen Space Shadows "
+			"for short screen-space contact shadows."));
 	ImGui::Spacing();
 
 	ImGui::Checkbox(T("feature.light_limit_fix.enable_particle_lights", "Enable Particle Lights"), &settings.EnableParticleLights);
@@ -506,7 +448,6 @@ void LightLimitFix::DrawLightDebugSettings()
 
 		currentEnableLightsVisualisation = EnableLightsVisualisation;
 		if (previousEnableLightsVisualisation != currentEnableLightsVisualisation) {
-			globals::state->SetDefines(EnableLightsVisualisation ? "LLFDEBUG" : "");
 			globals::shaderCache->Clear(RE::BSShader::Type::Lighting);
 			previousEnableLightsVisualisation = currentEnableLightsVisualisation;
 		}
@@ -533,17 +474,13 @@ LightLimitFix::PerFrame LightLimitFix::GetCommonBufferData()
 	};
 
 	PerFrame perFrame{};
-	perFrame.EnableContactShadows = settings.EnableContactShadows;
-	perFrame.ContactShadowMaxSteps = std::clamp<uint32_t>(settings.ContactShadowMaxSteps, 1u, 16u);
-	perFrame.ContactShadowMaxDistance = sanitizeFloat(settings.ContactShadowMaxDistance, 64.0f, 4096.0f);
-	perFrame.ContactShadowLength = sanitizeFloat(settings.ContactShadowLength, 1.0f, 256.0f);
-	perFrame.ContactShadowDepthThickness = sanitizeFloat(settings.ContactShadowDepthThickness, 1.0f, 128.0f);
-	perFrame.ContactShadowMinIntensity = sanitizeFloat(settings.ContactShadowMinIntensity, 0.0f, 1.0f);
+	const auto& contactShadows = globals::features::screenSpaceShadows;
+	if (contactShadows.loaded && contactShadows.localContact.LocalContactEnable && contactShadows.localContact.LocalContactWater)
+		perFrame.WaterContactShadowStrength = contactShadows.localContact.LocalContactStrength;
 	perFrame.ShadowMapSlots = ShadowCasterManager::GetInstalledSlotCount();
 	perFrame.SunLitHair = settings.SunLitHair ? 1u : 0u;
 	LightLimitFixSunShadows::Apply(settings.SunShadows, perFrame);
 	perFrame.SoftShadowScale = sanitizeFloat(settings.SoftShadowScale, 0.0f, kSoftShadowScaleMax);
-	perFrame.EnableParticleContactShadows = settings.EnableContactShadows && settings.EnableParticleContactShadows;
 	std::copy(clusterSize, clusterSize + 3, perFrame.ClusterSize);
 	perFrame.EnableLightsVisualisation = EnableLightsVisualisation;
 	perFrame.LightsVisualisationMode = LightsVisualisationMode;
@@ -1043,7 +980,7 @@ LightLimitFix::LightData LightLimitFix::ProcessLight(RE::BSLight* bsLight, RE::N
 
 	LightData light{};
 	light.lightFlags = runtimeData->flags;
-	light.lightFlags.reset(LightFlags::Shadow);
+	light.lightFlags.reset(LightFlags::Shadow, LightFlags::ContactShadow);
 	light.color = float3{ runtimeData->diffuse.red, runtimeData->diffuse.green, runtimeData->diffuse.blue };
 	light.radius = runtimeData->radius;
 	light.fade = runtimeData->fade;
@@ -1148,9 +1085,50 @@ void LightLimitFix::CompileComputeShaders()
 	shadowDepthPyramidCS.Get(L"Data\\Shaders\\LightLimitFix\\ShadowDepthPyramidCS.hlsl", clusterDefines, "cs_5_0");
 }
 
+float LightLimitFix::GetFlickerRestScale(const RE::NiLight* a_niLight, float a_fade)
+{
+	static constexpr float kSeconds = 2.0f;  // Well above the period of a candle's flicker
+	auto [it, isNew] = contactLightFades.try_emplace(a_niLight, AverageFade{ a_fade, true });
+	auto& average = it->second;
+	average.seen = true;
+	// Far from the average the light was switched or replaced, not flickering.
+	if (isNew || !(a_fade > 0.5f * average.fade && a_fade < 2.0f * average.fade))
+		average.fade = a_fade;
+	else
+		average.fade += (a_fade - average.fade) * std::clamp(*globals::game::deltaTime / kSeconds, 0.0f, 1.0f);
+	return a_fade > 0.0f ? average.fade / a_fade : 1.0f;
+}
+
+static float GetContactIntensity(const LightLimitFix::LightData& a_light)
+{
+	return a_light.color.Dot({ 0.2126f, 0.7152f, 0.0722f }) * a_light.fade;
+}
+
+void LightLimitFix::AddContactLight(LightData& a_light, RE::BSLight* a_bsLight, RE::NiLight* a_niLight)
+{
+	const auto& contactShadows = globals::features::screenSpaceShadows;
+	if (a_light.lightFlags.any(LightFlags::Disabled) || !contactShadows.loaded || !contactShadows.localContact.LocalContactEnable ||
+		(!contactShadows.localContact.LocalContactCarriedLights && ShadowCasterManager::IsPlayerAttached(a_niLight)))
+		return;
+	// Intensity and radius decide which light a ray is traced to, so their flicker would shuffle the rays.
+	const auto* runtimeData = LLFCommon::RuntimeLightDataExt::Get(a_niLight);
+	const float restScale = GetFlickerRestScale(a_niLight, runtimeData->fade);
+	float radius = a_light.radius;
+	if (a_bsLight->pointLight && a_light.lightFlags.any(LightFlags::InverseSquare))
+		radius = CalculateRadius(4.0f * runtimeData->fade * restScale, ShadowCasterManager::IsShadowLightType(a_bsLight), runtimeData->cutoffOverride, runtimeData->size);
+	if (radius <= 1e-4f || radius >= CONTACT_MAX_LIGHT_RADIUS)
+		return;
+	a_light.lightFlags.set(LightFlags::ContactShadow);
+	// At a shallow angle the jitter of a flickering light would sweep its shadows across the surface.
+	const auto position = ShadowCasterManager::RestOrigin(a_niLight) - eyePositionCached[0];
+	contactLights.push_back({ { position.x, position.y, position.z }, radius, GetContactIntensity(a_light) * restScale });
+}
+
 void LightLimitFix::UpdateLights()
 {
 	ZoneScopedN("LLF::UpdateLights");
+
+	contactLights.clear();
 
 	auto context = globals::d3d::context;
 	if (!context || !lights || !lights->resource) {
@@ -1257,6 +1235,8 @@ void LightLimitFix::UpdateLights()
 						ApplyLightDebugOverrides(light, bsLight);
 
 						if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4 && light.radius > 1e-4) {
+							if (lightsData.size() < MAX_LIGHTS)
+								AddContactLight(light, bsLight, niLight);
 							lightsData.push_back(light);
 						}
 					}
@@ -1303,6 +1283,8 @@ void LightLimitFix::UpdateLights()
 					ApplyLightDebugOverrides(light, shadowLight);
 
 					if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4 && light.radius > 1e-4) {
+						if (lightsData.size() < MAX_LIGHTS)
+							AddContactLight(light, shadowLight, niLight);
 						lightsData.push_back(light);
 					}
 				}
@@ -1363,13 +1345,29 @@ void LightLimitFix::UpdateLights()
 			ShadowCasterManager::RestoreZeroedLodDimmer(light);
 			addLight(RE::NiPointer<RE::BSLight>(asBs));
 		});
+		eastl::erase_if(contactLightFades, [](auto& entry) { return !std::exchange(entry.second.seen, false); });
 	}
 
+	const auto particleBufferStart = lightsData.size();
 	{
 		CS_PROFILE_CPU_SCOPE(globals::profiler, "LightLimitFix::ParticleLightsCPU");
-		const auto particleBufferStart = lightsData.size();
-		particleLighting.Collect(lightsData, eyePositionCached, eyeCount);
+		std::function<bool(const RE::NiAVObject*)> castsContactShadow;
+		if (const auto& contactShadows = globals::features::screenSpaceShadows; contactShadows.loaded && contactShadows.localContact.LocalContactEnable && contactShadows.localContact.LocalContactParticleLights)
+			castsContactShadow = [carried = contactShadows.localContact.LocalContactCarriedLights](const RE::NiAVObject* a_node) {
+				return carried || !ShadowCasterManager::IsPlayerAttached(a_node);
+			};
+		particleLighting.Collect(lightsData, eyePositionCached, eyeCount, castsContactShadow);
 		bufferedParticleLightCount.store(static_cast<uint32_t>(lightsData.size() - particleBufferStart), std::memory_order_relaxed);
+	}
+
+	for (auto& light : std::span(lightsData).subspan(particleBufferStart)) {
+		if (!light.lightFlags.any(LightFlags::ContactShadow))
+			continue;
+		if (light.radius >= CONTACT_MAX_LIGHT_RADIUS) {
+			light.lightFlags.reset(LightFlags::ContactShadow);
+			continue;
+		}
+		contactLights.push_back({ light.positionWS[0].data, light.radius, GetContactIntensity(light) });
 	}
 
 	const auto& flash = globals::features::physicalSky.cbData;

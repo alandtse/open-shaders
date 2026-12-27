@@ -2246,7 +2246,7 @@ void EditorWindow::InstallWeatherLockHooks()
 	}
 
 	Util::EnvironmentControls::SetWeatherLockAvailable();
-	logger::info("[CSEditor] Weather lock hooked {} SetWeather and {} ForceWeather call sites", setWeatherSites.size(), forceWeatherSites.size());
+	logger::debug("[CSEditor] Weather lock hooked {} SetWeather and {} ForceWeather call sites", setWeatherSites.size(), forceWeatherSites.size());
 }
 
 bool EditorWindow::AreWeatherLockHooksInstalled()
@@ -2408,7 +2408,7 @@ bool EditorWindow::MenuOpenCloseEventHandler::Register()
 	}
 
 	ui->GetEventSource<RE::MenuOpenCloseEvent>()->AddEventSink(&singleton);
-	logger::info("[CSEditor] Registered MenuOpenCloseEventHandler");
+	logger::debug("[CSEditor] Registered MenuOpenCloseEventHandler");
 
 	return true;
 }
@@ -2942,8 +2942,13 @@ void EditorWindow::RefreshJsonAttachmentCache(const std::vector<Widget*>& widget
 		if (!widget) {
 			continue;
 		}
-		if (!jsonAttachmentCache.contains(widget)) {
-			jsonAttachmentCache.emplace(widget, widget->HasSavedFile());
+		if (jsonAttachmentCache.contains(widget)) {
+			continue;
+		}
+		// A failed check is left uncached so the next list rebuild asks again;
+		// until then the widget reads as having no saved file.
+		if (const auto saved = widget->CheckSavedFile()) {
+			jsonAttachmentCache.emplace(widget, *saved);
 		}
 	}
 }

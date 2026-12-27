@@ -10,6 +10,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <tuple>
 #include <type_traits>
 
 namespace PresetContent
@@ -35,8 +36,7 @@ namespace PresetContent
 	inline void VisitSceneTargets(std::string_view feature, std::string_view key, const json& value, auto visit)
 	{
 		using namespace BaselineCompatibility;
-		if (!value.is_number() && (IsAlias(feature, key) || (feature == kTargetFeature &&
-																std::ranges::find(kLightingAliases, key, &SettingAlias::targetKey) != std::end(kLightingAliases))))
+		if (!value.is_number() && (IsAlias(feature, key) || IsAliasTarget(feature, key)))
 			return;
 		VisitTargets(feature, key, [&](auto target, auto targetKey, bool neutral) {
 			if (!neutral)
@@ -88,10 +88,11 @@ namespace PresetContent
 	inline std::vector<SceneAssignment> ResolveSceneEntries(const nlohmann::json& entries, bool ignorePeriod, auto valid, auto preserve)
 	{
 		using namespace BaselineCompatibility;
-		const auto topLevel = [](const json& item, std::string_view feature) {
+		const auto topLevel = [](const json& item, auto matches) {
 			const auto name = item.find("feature");
-			return name != item.end() && name->is_string() && name->get_ref<const std::string&>() == feature &&
+			return name != item.end() && name->is_string() &&
 			       item.contains("setting") && item.at("setting").is_string() &&
+			       matches(name->get_ref<const std::string&>(), item.at("setting").get_ref<const std::string&>()) &&
 			       (!item.contains("path") || (item.at("path").is_array() && item.at("path").empty())) &&
 			       item.contains("value") && item.at("value").is_number() &&
 			       (!item.contains("originalValue") || item.at("originalValue").is_number());
@@ -100,21 +101,22 @@ namespace PresetContent
 			const auto found = item.find("period");
 			return !ignorePeriod && found != item.end() && found->is_string() ? found->get_ref<const std::string&>() : std::string_view{};
 		};
-		std::set<std::pair<std::string_view, std::string_view>> supplied;
+		std::set<std::tuple<std::string_view, std::string_view, std::string_view>> supplied;
 		std::set<std::string_view> neutralPeriods;
 		for (const auto& item : entries)
-			if (topLevel(item, kTargetFeature) && valid(item))
-				supplied.emplace(period(item), item.at("setting").get_ref<const std::string&>());
+			if (topLevel(item, IsAliasTarget) && valid(item))
+				supplied.emplace(period(item), item.at("feature").get_ref<const std::string&>(), item.at("setting").get_ref<const std::string&>());
 
 		std::vector<SceneAssignment> result;
 		for (const auto& item : entries) {
-			if (!topLevel(item, kSourceFeature) || !IsAlias(kSourceFeature, item.at("setting").get_ref<const std::string&>())) {
+			if (!topLevel(item, IsAlias)) {
 				result.push_back({ item });
 				continue;
 			}
 			const auto first = result.size();
 			std::string_view retained;
-			VisitSceneTargets(kSourceFeature, item.at("setting").get_ref<const std::string&>(), item.at("value"), [&](auto feature, auto key, auto neutral) {
+			const auto& sourceFeature = item.at("feature").get_ref<const std::string&>();
+			VisitSceneTargets(sourceFeature, item.at("setting").get_ref<const std::string&>(), item.at("value"), [&](auto feature, auto key, auto neutral) {
 				if (item.contains(kSceneTarget) && (!item.at(kSceneTarget).is_string() || item.at(kSceneTarget).get_ref<const std::string&>() != key))
 					return;
 				auto translated = item;
@@ -124,7 +126,7 @@ namespace PresetContent
 				const bool accepted = valid(translated);
 				if (neutral && accepted)
 					neutralPeriods.insert(period(item));
-				if (!accepted || supplied.contains({ period(item), key }))
+				if (!accepted || supplied.contains({ period(item), feature, key }))
 					retained = key;
 				else
 					result.push_back({ std::move(translated), item });
@@ -140,8 +142,7 @@ namespace PresetContent
 		}
 		if (!neutralPeriods.empty())
 			for (auto& [item, source] : result)
-				if (topLevel(item, kTargetFeature) && neutralPeriods.contains(period(item)) &&
-					NeutralSetting(kTargetFeature, item.at("setting").get_ref<const std::string&>()) && valid(item))
+				if (topLevel(item, NeutralSetting) && neutralPeriods.contains(period(item)) && valid(item))
 					item["neutralizeSource"] = true;
 		return result;
 	}
@@ -150,12 +151,13 @@ namespace PresetContent
 	inline void AppendSceneEntry(json& entries, json item, const json& original)
 	{
 		using namespace BaselineCompatibility;
-		if (original.contains("feature") && original.at("feature").get_ref<const std::string&>() == kSourceFeature &&
-			item.at("feature").get_ref<const std::string&>() == kTargetFeature) {
+		const auto* group = original.contains("feature") ? FindAliases(original.at("feature").get_ref<const std::string&>()) : nullptr;
+		if (group && item.at("feature").get_ref<const std::string&>() == group->targetFeature &&
+			IsAlias(group->sourceFeature, original.at("setting").get_ref<const std::string&>())) {
 			const auto& key = original.at("setting").get_ref<const std::string&>();
-			if (IsSplitAlias(kSourceFeature, key))
+			if (IsSplitAlias(group->sourceFeature, key))
 				item[kSceneTarget] = item.at("setting");
-			item["feature"] = kSourceFeature;
+			item["feature"] = group->sourceFeature;
 			item["setting"] = key;
 			item.erase("neutralizeSource");
 			if (item.contains(kSceneTarget) && !entries.empty() && entries.back().contains(kSceneTarget) &&
