@@ -58,7 +58,7 @@ void SceneSettingsManager::DiscoverOverwritesInDir(SceneType type, const std::fi
 	int filesFound = 0, overwritesLoaded = 0;
 	FeatureSettingsCache featureSettingsCache;
 
-	for (const auto& filePath : GetSortedFiles(dir, ".json", std::format("{} overwrite files", typeName))) {
+	for (const auto& filePath : GetSortedJsonFiles(dir, std::format("{} overwrite files", typeName))) {
 		filesFound++;
 		try {
 			std::vector<SettingEntry> parsedEntries;
@@ -120,7 +120,7 @@ std::vector<std::filesystem::path> SceneSettingsManager::FindPresetFiles(const s
 		std::error_code ec;
 		if (!std::filesystem::exists(directory, ec))
 			return;
-		for (const auto& path : GetSortedFiles(directory, ".json", "preset files"))
+		for (const auto& path : GetSortedJsonFiles(directory, "preset files"))
 			found.push_back(path);
 	};
 	const auto childDirectories = [](const std::filesystem::path& root, std::string_view context) {
@@ -657,7 +657,7 @@ void SceneSettingsManager::DiscoverLocationOverwritesForTarget(const std::filesy
 
 	FeatureSettingsCache featureSettingsCache;
 	ForEachOverwriteSetDir(targetDir, [&](const std::filesystem::path& directory, TimeOfDayPeriod period) {
-		for (const auto& filePath : GetSortedFiles(directory, ".json", "location overwrite files")) {
+		for (const auto& filePath : GetSortedJsonFiles(directory, "location overwrite files")) {
 			if (!IsPrimarySceneOverwriteFile(filePath))
 				continue;
 			try {
@@ -763,7 +763,7 @@ void SceneSettingsManager::DiscoverWeatherOverwritesForSpid(RE::FormID weatherId
 	FeatureSettingsCache featureSettingsCache;
 
 	ForEachOverwriteSetDir(weatherDir, [&](const std::filesystem::path& directory, TimeOfDayPeriod period) {
-		for (const auto& filePath : GetSortedFiles(directory, ".json", "weather overwrite files")) {
+		for (const auto& filePath : GetSortedJsonFiles(directory, "weather overwrite files")) {
 			try {
 				std::vector<SettingEntry> parsedEntries;
 				std::optional<bool> timeOfDayEnabled;
