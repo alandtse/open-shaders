@@ -172,6 +172,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		[[nodiscard]] virtual bool IsReady() const noexcept = 0;
 		/** @brief Initializes this frame's newborn particles using the runtime's bound resources. */
 		virtual void Dispatch(const NewbornInitializationContext& a_context) = 0;
+		/** @brief Called instead of Dispatch when this frame consumed requests while the initializer was not ready. */
+		virtual void DiscardRequests() {}
 	};
 
 	struct EventConsumerDesc

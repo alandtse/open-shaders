@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -21,6 +22,7 @@ namespace UserSettingsUpdates
 		const json& sources;
 		const json& customizations;
 		std::vector<std::string> manualBootFeatures{};
+		std::span<const std::string> baselinePackIds{};
 	};
 
 	/** @brief Reads the file revision, treating unmarked imports as revision zero. */
@@ -65,8 +67,36 @@ namespace UserSettingsUpdates
 			settings["Presets"][PresetState::kBaseSettingsCustomizationsKey] = std::move(custom);
 	}
 
+	/** @brief Switches off the Physical Particles menu toggle, including saved preset overrides. */
+	inline void DisablePhysicalParticles(json& settings, const Context& context)
+	{
+		const json::json_pointer path("/Screen Space Physical Particles/Enabled");
+		if (settings.contains(path))
+			settings[path] = false;
+
+		const auto key = json::json_pointer("/Presets") / PresetState::kBaseSettingsCustomizationsKey;
+		const auto& custom = settings.contains(key) ? settings.at(key) : context.customizations;
+		const auto edit = json::json_pointer("/edits") / path;
+		const auto suppliers = context.sources.find(path.to_string());
+		bool presetEnabled = false;
+		if (suppliers != context.sources.end()) {
+			for (const auto& id : context.baselinePackIds)
+				if (suppliers->contains(id))
+					presetEnabled = suppliers->at(id) == true;
+		}
+		if (!presetEnabled && !custom.contains(edit))
+			return;
+		if (!settings.contains(key))
+			settings[key] = custom;
+		if (presetEnabled) {
+			settings[key]["active"][path] = true;
+			settings[key]["sources"][path.to_string()] = *suppliers;
+		}
+		settings[key / edit] = false;
+	}
+
 	// Append only: the file revision counts completed updates.
-	inline constexpr std::array kUpdates{ &EnableAtBoot };
+	inline constexpr std::array kUpdates{ &EnableAtBoot, &DisablePhysicalParticles };
 	inline constexpr auto kCurrentRevision = kUpdates.size();
 
 	/** @brief Applies missing updates in order to the complete user document. */

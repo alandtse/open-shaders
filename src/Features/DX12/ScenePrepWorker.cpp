@@ -36,7 +36,6 @@
 #include <cmath>
 #include <condition_variable>
 #include <format>
-#include <limits>
 #include <map>
 #include <new>
 #include <ranges>
@@ -52,7 +51,6 @@ namespace DX12
 		constexpr size_t kMaxNifSources = 4096;
 		constexpr size_t kMaxMissingShapes = 4096;
 		constexpr size_t kMaxRejectionReasons = 12;
-		constexpr uint32_t kInteriorReuseLifetimeMs = 2000;
 		constexpr uint32_t kMaxSceneGraphDepth = 32;
 		constexpr uint32_t kTerrainOrdinalBase = 0x10000u;
 
@@ -523,20 +521,16 @@ namespace DX12
 			if (!base) {
 				RecordRejection(request.rejectionReasons, request.failedShapes, kRejectUnresolvedBase);
 				++request.unlocalizedRejections;
-				request.spatialBoundsKnown = false;
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
 
 			if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) {
 				RecordRejection(request.rejectionReasons, request.failedShapes, kRejectInvalidPlacement);
 				++request.unlocalizedRejections;
-				request.spatialBoundsKnown = false;
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
 
 			if (const auto* light = base->As<RE::TESObjectLIGH>()) {
-				if (request.consolidate)
-					request.spatialBounds.Include(pos.x, pos.y);
 				if (request.consolidate || InsideSubcellXY(pos.x, pos.y, a_key.x, a_key.y, a_size)) {
 					if (request.lights.size() < kMaxPreparedLights) {
 						PreparedLight prepared;
@@ -587,14 +581,6 @@ namespace DX12
 			const bool supportedStatic = base->Is(
 				RE::FormType::Static, RE::FormType::StaticCollection,
 				RE::FormType::Furniture, RE::FormType::MovableStatic);
-			if (request.consolidate && (supportedStatic || hasModelPath)) {
-				if (knownBounds) {
-					request.spatialBounds.Include(bounds.minX, bounds.minY);
-					request.spatialBounds.Include(bounds.maxX, bounds.maxY);
-				} else {
-					request.spatialBoundsKnown = false;
-				}
-			}
 			if (!supportedStatic) {
 				if (hasModelPath && (request.consolidate || (knownBounds ? bounds.MayOverlap(a_key.x, a_key.y, a_size) :
 																		   !request.worldspace || InsideSubcellXY(pos.x, pos.y, a_key.x, a_key.y, a_size)))) {
@@ -1026,10 +1012,7 @@ namespace DX12
 		std::atomic<bool> decodeFailed{ false }, decodeMemoryDeferred{ false };
 
 		std::unordered_set<uint64_t> emittedIdentities;
-		double lowX = std::numeric_limits<double>::infinity(), lowY = lowX;
-		double highX = -lowX, highY = -lowY;
 		uint64_t cacheAllowance = 0;
-		std::vector<InteriorPreparationBatch::BoundedShape> batchShapes;
 		std::unordered_map<std::string, std::shared_ptr<const CachedModelExtraction>> modelCache;
 		uint64_t modelCacheBytes = 0;
 		size_t nextPlacement = 0;
@@ -1048,17 +1031,14 @@ namespace DX12
 		void Finish() noexcept
 		{
 			result.consolidationAttempt = request.consolidate;
-			result.reusedInterior = bool(request.interiorBatch);
 			result.predictive = request.predictive;
 			result.corner = request.corner;
 			result.captureMs = request.captureMs;
 			result.preparationMs = Util::QpcElapsedUs(started, Util::GetQpcTicks(), Util::GetQpcFrequency()) / 1000.0;
 			request.attachedShapes.clear();
 			request.unattachedPlacements.clear();
-			request.interiorBatch.reset();
 			decodeInputs.clear();
 			modelCache.clear();
-			batchShapes.clear();
 			emittedIdentities.clear();
 			if (Canceled())
 				owner->scheduler->RecordCancellation(TaskLane::ScenePrepare);
@@ -1113,14 +1093,6 @@ namespace DX12
 			}
 		}
 
-		void Include(double x, double y)
-		{
-			lowX = std::min(lowX, x);
-			lowY = std::min(lowY, y);
-			highX = std::max(highX, x);
-			highY = std::max(highY, y);
-		}
-
 		void EmitShape(
 			uint64_t a_identity, const std::vector<float3>& a_positions,
 			const std::vector<uint32_t>& a_indices, const std::array<float, 12>& a_transform,
@@ -1137,15 +1109,6 @@ namespace DX12
 			}
 			if (!*overlaps && !a_request.consolidate)
 				return;
-			PreparationBounds shapeBounds;
-			if (a_request.consolidate) {
-				for (const auto& p : a_positions)
-					shapeBounds.Include(double(a_transform[0]) * p.x + double(a_transform[1]) * p.y + double(a_transform[2]) * p.z + a_transform[3],
-						double(a_transform[4]) * p.x + double(a_transform[5]) * p.y + double(a_transform[6]) * p.z + a_transform[7]);
-				Include(shapeBounds.minX, shapeBounds.minY);
-				Include(shapeBounds.maxX, shapeBounds.maxY);
-			}
-
 			++pub.eligibleShapes;
 			const uint64_t bytes = uint64_t(a_positions.size()) * sizeof(float3) +
 			                       uint64_t(a_indices.size()) * sizeof(uint32_t);
@@ -1156,7 +1119,7 @@ namespace DX12
 
 			if (bytes > UINT64_MAX - pub.geometryBytes)
 				throw std::overflow_error(std::string(kFailureGeometryBytesOverflow));
-			PreparationMemoryReservation reservation(bytes + sizeof(Shape) + sizeof(InteriorPreparationBatch::BoundedShape));
+			PreparationMemoryReservation reservation(bytes + sizeof(Shape));
 			if (!reservation)
 				throw PreparationMemoryDeferred{};
 			auto shape = std::make_shared<Shape>();
@@ -1170,8 +1133,6 @@ namespace DX12
 			shape->mesh = MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));
 			shape->transform = a_transform;
 			pub.geometryBytes += bytes;
-			if (a_request.consolidate)
-				batchShapes.push_back({ shape, shapeBounds, bytes });
 			pub.shapes.push_back(std::move(shape));
 		}
 
@@ -1192,45 +1153,11 @@ namespace DX12
 			pub.rejectedLights = a_request.rejectedLights;
 			pub.hasUnattachedCells = a_request.hasUnattachedCells;
 
-			if (a_request.interiorBatch) {
-				const auto& batch = *a_request.interiorBatch;
-				if (batch.center.scope != a_request.key.scope || batch.size != a_request.size || batch.loading != a_request.loading ||
-					a_request.worldspace || Canceled()) {
-					Finish();
-					return;
-				}
-				for (const auto& item : batch.shapes) {
-					if (Canceled()) {
-						Finish();
-						return;
-					}
-					if (!item.bounds.MayOverlap(pub.key.x, pub.key.y, a_request.size))
-						continue;
-					pub.shapes.push_back(item.shape);
-					pub.geometryBytes += item.bytes;
-				}
-				for (const auto& light : batch.lights)
-					if (InsideSubcellXY(light.position.x, light.position.y, pub.key.x, pub.key.y, a_request.size))
-						pub.lights.push_back(light);
-				pub.eligibleShapes = static_cast<uint32_t>(pub.shapes.size());
-				pub.unlocalizedRejections = batch.scopeRejections;
-				pub.rejectionReasons = batch.rejectionReasons;
-				pub.enumerationComplete = true;
-				pub.validated = true;
-				result.failure = std::format(kFailureReusedInteriorFormat,
-					pub.shapes.size(), pub.unlocalizedRejections);
-				Finish();
-				return;
-			}
-
 			if (a_request.captureBudgetExceeded) {
 				Fail(kFailureCaptureMemoryBudgetDeferred, true);
 				return;
 			}
 			cacheAllowance = AvailablePreparationMemory() / std::max<uint64_t>(1u, owner->scheduler->Capacity()) / 2u;
-			if (a_request.consolidate)
-				for (const auto& light : pub.lights)
-					Include(light.position.x, light.position.y);
 
 			std::unordered_set<const CapturedMeshSlice*> seen;
 			uint64_t reserved = 0;
@@ -1373,7 +1300,7 @@ namespace DX12
 					RecordRejection(pub.rejectionReasons, pub.failedShapes, kRejectInvalidDecodedMesh);
 					continue;
 				}
-				if (!HasAvailableSystemMemory(decoded->bytes + sizeof(Shape) + sizeof(InteriorPreparationBatch::BoundedShape))) {
+				if (!HasAvailableSystemMemory(decoded->bytes + sizeof(Shape))) {
 					rawCache.clear();
 					rawCacheBytes = 0;
 				}
@@ -1490,7 +1417,7 @@ namespace DX12
 					RecordRejection(pub.rejectionReasons, pub.failedShapes, kRejectInvalidPlacedBounds);
 					continue;
 				}
-				if (!HasAvailableSystemMemory(modelShape.mesh->bytes + sizeof(Shape) + sizeof(InteriorPreparationBatch::BoundedShape))) {
+				if (!HasAvailableSystemMemory(modelShape.mesh->bytes + sizeof(Shape))) {
 					modelCache.clear();
 					modelCacheBytes = 0;
 				}
@@ -1509,29 +1436,9 @@ namespace DX12
 			if (!a_request.alphaShapes.empty())
 				pub.alphaInputs = std::make_shared<const std::vector<AlphaBakeInput>>(std::move(a_request.alphaShapes));
 			pub.enumerationComplete = a_request.enumerationComplete;
-			pub.spatialBoundsComplete = pub.enumerationComplete && a_request.spatialBoundsKnown &&
-			                            !a_request.captureBudgetExceeded && !pub.rejectedLights;
-			if (a_request.consolidate) {
-				if (std::isfinite(lowX) && std::isfinite(lowY)) {
-					a_request.spatialBounds.Include(lowX, lowY);
-					a_request.spatialBounds.Include(highX, highY);
-				}
+			if (a_request.consolidate)
 				pub.wholeCell = CanConsolidateInterior(a_request.consolidate, pub.enumerationComplete, a_request.captureBudgetExceeded);
-			}
 			pub.failedShapes -= std::min(pub.failedShapes, pub.unlocalizedRejections);
-			if (CanReuseWholeInterior(a_request.consolidate, pub.wholeCell, pub.validated, pub.enumerationComplete,
-					false, a_request.captureBudgetExceeded, pub.rejectedLights != 0, !pub.alphaInputs && pub.eligibleShapes == pub.shapes.size())) {
-				auto batch = std::make_shared<InteriorPreparationBatch>();
-				batch->center = a_request.key;
-				batch->size = a_request.size;
-				batch->loading = a_request.loading;
-				batch->expiresQpc = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(), kInteriorReuseLifetimeMs);
-				batch->shapes = std::move(batchShapes);
-				batch->lights = pub.lights;
-				batch->rejectionReasons = pub.rejectionReasons;
-				batch->scopeRejections = pub.failedShapes + pub.unlocalizedRejections;
-				result.interiorBatch = std::move(batch);
-			}
 			if (!pub.enumerationComplete || pub.failedShapes || pub.unlocalizedRejections || pub.rejectedLights || pub.eligibleShapes != pub.shapes.size()) {
 				result.failure = std::format(
 					kFailureRequestSummaryFormat,

@@ -40,7 +40,7 @@ namespace SceneSunlight
 	/** @brief Applies height fog and sky transmittance to a directional light colour at a camera-relative position, matching the deferred lighting path. */
 	float3 ApplyAtmosphere(float3 sunColor, float3 positionWS, uint eyeIndex, SamplerState samp)
 	{
-		return sunColor * GetAtmosphereAttenuation(positionWS, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, samp);
+		return sunColor * GetAtmosphereAttenuation(positionWS, SharedData::GetWorldEyePosition(eyeIndex), samp);
 	}
 
 #if defined(SCENE_SUNLIGHT_SAMPLER)

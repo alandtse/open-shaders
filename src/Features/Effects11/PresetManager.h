@@ -127,6 +127,9 @@ public:
 	/** @brief Reloads settings and weather and recompiles ENB FX for the active preset. */
 	void ReloadActive();
 
+	/** @brief Loads the discovered location at this root and stores the choice. Drops unsaved preset edits. */
+	void SwitchLocation(const std::filesystem::path& root);
+
 	/** @brief Library id for a unified pack's effects11 folder. */
 	static std::string MakeUnifiedPackPresetId(const std::string& packId);
 

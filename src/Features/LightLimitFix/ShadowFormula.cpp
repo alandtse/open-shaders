@@ -301,16 +301,16 @@ namespace ShadowCasterManager
 		return false;
 	}
 
-	bool IsPlayerAttachedLight(const RE::NiLight* ni)
+	bool IsPlayerAttached(const RE::NiAVObject* node)
 	{
-		if (!ni)
+		if (!node)
 			return false;
 		auto* plr = globals::game::player;
 		if (!plr)
 			return false;
 		// Both 3D roots: a held torch parents under the active person's
 		// skeleton (the first-person one while in first person).
-		return HangsUnder(ni, plr->Get3D(false), plr->Get3D(true));
+		return HangsUnder(node, plr->Get3D(false), plr->Get3D(true));
 	}
 
 	void SetupSceneFormula(const RE::NiCamera* camera)
@@ -399,7 +399,7 @@ namespace ShadowCasterManager
 		}
 		FormulaHelper::SetParam(kFormulaParam_LightIsSpot, isSpot ? 1.0 : 0.0);
 		FormulaHelper::SetParam(kFormulaParam_LightSpotVisible, spotVisible);
-		FormulaHelper::SetParam(kFormulaParam_LightPlayerAttached, IsPlayerAttachedLight(light->light.get()) ? 1.0 : 0.0);
+		FormulaHelper::SetParam(kFormulaParam_LightPlayerAttached, IsPlayerAttached(light->light.get()) ? 1.0 : 0.0);
 
 		float x, y, z;
 

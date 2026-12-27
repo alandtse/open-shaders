@@ -110,6 +110,12 @@ struct CSUtility : Feature
 		float omnidirectionalBulbMult = 1.0f;
 		float linearOmnidirectionalBulbMult = 1.0f;
 		float sceneBrightness = 1.0f;
+		float fireEffectMult = 1.0f;
+		float fireEffectCurve = 1.0f;
+		float fireColorPreservation = 0.0f;
+		float fireBrightness = 1.0f;
+		float fireSaturation = 1.0f;
+		float3 fireTint{ 1.0f, 1.0f, 1.0f };
 		float emitColorMult = 1.0f;
 		float glowmapMult = 1.0f;
 		float effectLightingMult = 1.0f;
@@ -224,12 +230,20 @@ struct CSUtility : Feature
 		float waterSaturation;
 		float waterShallowStrength;
 		ColorAdjustment sceneColor;
+		float fireEffectMult;
+		float fireEffectCurve;
+		float fireColorPreservation;
+		float fireBrightness;
+		float3 fireTint;
+		float fireSaturation;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrameData);
-	static_assert(sizeof(PerFrameData) == 304);
+	static_assert(sizeof(PerFrameData) == 336);
 	static_assert(offsetof(PerFrameData, ambientLightColor) == 176);
 	static_assert(offsetof(PerFrameData, waterSaturation) == 288);
 	static_assert(offsetof(PerFrameData, sceneColor) == 296);
+	static_assert(offsetof(PerFrameData, fireEffectMult) == 304);
+	static_assert(offsetof(PerFrameData, fireTint) == 320);
 
 	struct alignas(16) VanillaPointLightData
 	{

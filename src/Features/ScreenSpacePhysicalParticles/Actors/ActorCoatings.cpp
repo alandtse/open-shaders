@@ -18,14 +18,15 @@ namespace ScreenSpacePhysicalParticles
 		// ActorCoatings.hlsl washes above the same height; a mismatch skips passes that still have paint to wash.
 		constexpr float kMinimumWaterHeight = -1e20F;
 
+		// True between setup and restore of geometry holding a coating surface; every indexed draw reads it.
+		bool coatedDraw = false;
+
 		struct BSLightingShader_SetupGeometry
 		{
 			static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t flags)
 			{
 				func(shader, pass, flags);
-				auto& coatings = ActorCoatings::GetSingleton();
-				coatings.SetDrawGeometry(pass->geometry);
-				coatings.BindMaterial(pass->geometry);
+				coatedDraw = ActorCoatings::GetSingleton().BeginDraw(pass->geometry);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};
@@ -34,7 +35,7 @@ namespace ScreenSpacePhysicalParticles
 		{
 			static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t flags)
 			{
-				ActorCoatings::GetSingleton().SetDrawGeometry(nullptr);
+				coatedDraw = false;
 				func(shader, pass, flags);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -44,7 +45,8 @@ namespace ScreenSpacePhysicalParticles
 		{
 			static void thunk(ID3D11DeviceContext* context, UINT count, UINT start, INT base)
 			{
-				ActorCoatings::GetSingleton().PrepareDraw(context, count, start, base);
+				if (coatedDraw) [[unlikely]]
+					ActorCoatings::GetSingleton().PrepareDraw(context, count, start, base);
 				func(context, count, start, base);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -54,7 +56,8 @@ namespace ScreenSpacePhysicalParticles
 		{
 			static void thunk(ID3D11DeviceContext* context, UINT count, UINT instances, UINT start, INT base, UINT firstInstance)
 			{
-				ActorCoatings::GetSingleton().PrepareDraw(context, count, start, base);
+				if (coatedDraw) [[unlikely]]
+					ActorCoatings::GetSingleton().PrepareDraw(context, count, start, base);
 				func(context, count, instances, start, base, firstInstance);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -676,11 +679,6 @@ namespace ScreenSpacePhysicalParticles
 		context->CSSetShaderResources(18, 2, nullViews);
 	}
 
-	void ActorCoatings::SetDrawGeometry(RE::BSGeometry* geometry)
-	{
-		drawGeometry = geometry;
-	}
-
 	void ActorCoatings::WriteDrawData(const MaterialParameters& material, const std::array<UINT, 4>& coordinates)
 	{
 		auto& perDraw = globals::state->permutationData.PerDrawFeatureData;
@@ -688,15 +686,25 @@ namespace ScreenSpacePhysicalParticles
 		std::memcpy(&perDraw[kDrawDataSlot + kMaterialDrawDataCount], coordinates.data(), sizeof(coordinates));
 	}
 
-	void ActorCoatings::BindMaterial(RE::BSGeometry* geometry)
+	bool ActorCoatings::BeginDraw(RE::BSGeometry* geometry)
 	{
-		if (!coatingSRV)
-			return;
-		MaterialParameters parameters{};
-		if (globals::features::screenSpacePhysicalParticles.IsEnabled() && IsReady()) {
-			if (auto found = surfaceSlots.find(geometry); found != surfaceSlots.end())
-				parameters.slot = found->second;
+		const auto found = surfaceSlots.empty() ? surfaceSlots.end() : surfaceSlots.find(geometry);
+		if (!coatingSRV || found == surfaceSlots.end()) {
+			drawGeometry = nullptr;
+			if (std::exchange(drawDataEnabled, false))
+				WriteDrawData({}, {});
+			return false;
 		}
+		drawGeometry = geometry;
+		BindMaterial(found->second);
+		return true;
+	}
+
+	void ActorCoatings::BindMaterial(std::uint32_t slot)
+	{
+		MaterialParameters parameters{};
+		if (globals::features::screenSpacePhysicalParticles.IsEnabled() && IsReady())
+			parameters.slot = slot;
 		const auto bloodState = ChannelState(CoatingChannel::kBlood);
 		const auto snowState = ChannelState(CoatingChannel::kSnow);
 		parameters.blood = bloodState.enabled;
@@ -708,7 +716,7 @@ namespace ScreenSpacePhysicalParticles
 			parameters.bloodScale = decayScales[parameters.slot].x;
 			parameters.snowScale = decayScales[parameters.slot].y;
 			const auto size = meshes[surfaces[parameters.slot].mesh].unitsPerUV;
-			const float worldScale = std::abs(geometry->world.scale);
+			const float worldScale = std::abs(drawGeometry->world.scale);
 			parameters.grainScale = float4{ size.x * worldScale / 32, size.y * worldScale / 32, 0, 0 };
 		}
 		drawMaterial = parameters;

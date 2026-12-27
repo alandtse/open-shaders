@@ -66,6 +66,7 @@ struct ColorGrading : public PostProcessFeature
 		std::string error;
 		std::filesystem::path resolvedPath;
 		std::filesystem::file_time_type lastWriteTime{};
+		int64_t nextSourceCheckQpc = 0;
 		std::string attemptedPackId;
 		std::vector<std::string> attemptedScenePackIds;
 		uint64_t resourceVersion = 0;

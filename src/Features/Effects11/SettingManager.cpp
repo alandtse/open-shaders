@@ -1,6 +1,7 @@
 #include "SettingManager.h"
 #include "SettingValueParser.h"
 
+#include "Editor/Effects11Editor.h"
 #include "IniSerialization.h"
 #include "Overlays/PresetOverlays.h"
 #include "PresetManager.h"
@@ -1232,6 +1233,7 @@ void SettingManager::Load()
 	Overlays::Manager::GetSingleton().RestoreBeforeReload();
 	LoadFromFile(PresetManager::GetSingleton().GetENBSeriesIniPath().string());
 	ReloadAllWeatherSettings();
+	Effects11Editor::GetSingleton().OnPresetSynced();
 }
 
 bool SettingManager::Save()

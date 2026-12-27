@@ -1256,6 +1256,9 @@ void SceneWidgetBinding::Guard::EnableOverride()
 
 bool SceneWidgetBinding::Guard::TryEnableOverrideFromGesture()
 {
+	// The hover test below accepts disabled controls, so a panel locked to defaults must refuse here.
+	if (Util::AreSettingsShowingDefaults())
+		return false;
 	if (state != State::Absent && state != State::Deleted)
 		return false;
 	if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))

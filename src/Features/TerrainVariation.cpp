@@ -27,7 +27,7 @@ void TerrainVariation::DrawSettings()
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_mesh_support_tooltip"),
-							  "Applies terrain variation to meshes whose diffuse texture is referenced by a landscape texture record.\nCopies in landscape folders also qualify when their filenames match a referenced texture.\nOther textures, alpha-tested meshes, decals and materials without texture wrapping are excluded."));
+							  "Applies terrain variation to meshes whose diffuse texture is referenced by a landscape texture record.\nIn landscape folders, cliff faces, mountain slabs and copies whose filenames match a referenced texture also qualify.\nOther textures, alpha-tested meshes, decals and materials without texture wrapping are excluded."));
 	}
 }
 
@@ -54,6 +54,14 @@ namespace
 		const auto separator = a_canonical.rfind('/');
 		return separator == std::string_view::npos ? a_canonical : a_canonical.substr(separator + 1);
 	}
+
+	// Cliff faces and mountain slabs tile like the ground, but no land texture record paints them.
+	// Cliff root cards do not tile.
+	bool IsCliffOrSlab(std::string_view a_fileName)
+	{
+		return a_fileName.starts_with("mountainslab") ||
+		       (a_fileName.find("cliff") != std::string_view::npos && a_fileName.find("root") == std::string_view::npos);
+	}
 }
 
 void TerrainVariation::DataLoaded()
@@ -70,35 +78,65 @@ void TerrainVariation::DataLoaded()
 
 	landscapeDiffusePaths.clear();
 	landscapeDiffuseFileNames.clear();
-	meshTextureCache.clear();
-	meshTextureKeepAlive.clear();
-	meshTextureGeneration.fetch_add(1, std::memory_order_release);
-
-	auto addTextureSet = [this](RE::BGSTextureSet* textureSet) {
-		if (textureSet == nullptr) {
-			return;
-		}
-
-		const auto path = textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse);
-		if (path == nullptr || *path == '\0') {
-			return;
-		}
-
-		auto canonical = CanonicaliseTexturePath(path);
-		landscapeDiffuseFileNames.emplace(GetFileName(canonical));
-		landscapeDiffusePaths.insert(std::move(canonical));
-	};
+	ClearMeshTextureCache();
 
 	for (auto landTexture : landTextures) {
 		if (landTexture == nullptr) {
 			continue;
 		}
 
-		addTextureSet(landTexture->textureSet);
-		addTextureSet(Util::GetSeasonalSwap(landTexture->textureSet));
+		AddLandscapeDiffusePath(landTexture->textureSet);
 	}
 
 	logger::info("TerrainVariation: Collected {} landscape diffuse texture paths ({} file names) from {} land texture records", landscapeDiffusePaths.size(), landscapeDiffuseFileNames.size(), landTextures.size());
+}
+
+void TerrainVariation::TESObjectLAND_SetupMaterial(const RE::TESObjectLAND* a_land)
+{
+	if (a_land == nullptr || a_land->loadedData == nullptr) {
+		return;
+	}
+
+	const std::unique_lock lock(meshTextureMutex);
+	bool added = false;
+	const auto addSwap = [&](const RE::TESLandTexture* a_texture) {
+		if (a_texture != nullptr && AddLandscapeDiffusePath(Util::GetSeasonalSwap(a_texture->textureSet))) {
+			added = true;
+		}
+	};
+
+	addSwap(RE::TESLandTexture::GetDefaultLandTexture());
+	for (const auto* texture : a_land->loadedData->defQuadTextures) {
+		addSwap(texture);
+	}
+	for (const auto& quadTextures : a_land->loadedData->quadTextures) {
+		for (const auto* texture : quadTextures) {
+			addSwap(texture);
+		}
+	}
+
+	if (added) {
+		ClearMeshTextureCache();
+	}
+}
+
+bool TerrainVariation::AddLandscapeDiffusePath(RE::BGSTextureSet* a_textureSet)
+{
+	const auto path = a_textureSet ? a_textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse) : nullptr;
+	if (path == nullptr || *path == '\0') {
+		return false;
+	}
+
+	auto canonical = CanonicaliseTexturePath(path);
+	landscapeDiffuseFileNames.emplace(GetFileName(canonical));
+	return landscapeDiffusePaths.insert(std::move(canonical)).second;
+}
+
+void TerrainVariation::ClearMeshTextureCache()
+{
+	meshTextureCache.clear();
+	meshTextureKeepAlive.clear();
+	meshTextureGeneration.fetch_add(1, std::memory_order_release);
 }
 
 bool TerrainVariation::IsLandscapeDiffuseTexture(const RE::BSFixedString& a_name)
@@ -118,12 +156,13 @@ bool TerrainVariation::IsLandscapeDiffuseTexture(const RE::BSFixedString& a_name
 	const std::unique_lock lock(meshTextureMutex);
 	auto [it, inserted] = meshTextureCache.try_emplace(key, false);
 	if (inserted) {
-		// Only textures painted on the landscape surface qualify, wherever they live, so branches and roots
-		// sharing a landscape/ subfolder with a ground texture are left alone. A mesh copy of a ground texture
-		// in another landscape/ subfolder (landscape/mountains/mountainslab01.dds) still matches by file name.
+		// Only cliff faces, mountain slabs and textures painted on the landscape surface qualify, so branches and
+		// roots sharing a landscape/ subfolder with a ground texture are left alone. A mesh copy of a ground
+		// texture in another landscape/ subfolder still matches by file name.
 		const auto canonical = CanonicaliseTexturePath(key);
+		const auto fileName = GetFileName(canonical);
 		it->second = landscapeDiffusePaths.contains(canonical) ||
-		             (IsInLandscapeDirectory(canonical) && landscapeDiffuseFileNames.contains(std::string(GetFileName(canonical))));
+		             (IsInLandscapeDirectory(canonical) && (IsCliffOrSlab(fileName) || landscapeDiffuseFileNames.contains(std::string(fileName))));
 		meshTextureKeepAlive.push_back(a_name);
 		if (it->second) {
 			logger::debug("TerrainVariation: Mesh variation enabled for texture {}", key);
@@ -196,10 +235,28 @@ struct TerrainVariation::Hooks
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	struct TESObjectLAND_SetupMaterial
+	{
+		static bool thunk(RE::TESObjectLAND* a_land)
+		{
+			const bool result = func(a_land);
+			if (result && globals::features::terrainVariation.loaded) {
+				globals::features::terrainVariation.TESObjectLAND_SetupMaterial(a_land);
+			}
+			return result;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
 	static void Install()
 	{
 		stl::write_vfunc<0x6, BSLightingShader_SetupGeometry>(RE::VTABLE_BSLightingShader[0]);
 		logger::debug("TerrainVariation: Installed hooks - BSLightingShader_SetupGeometry");
+
+		if (Util::IsSeasonsOfSkyrimLoaded()) {
+			stl::detour_thunk<TESObjectLAND_SetupMaterial>(REL::RelocationID(18368, 18791));
+			logger::debug("TerrainVariation: Installed hooks - TESObjectLAND_SetupMaterial");
+		}
 	}
 };
 
