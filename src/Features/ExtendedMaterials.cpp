@@ -279,6 +279,7 @@ void ExtendedMaterials::PrepareHeightPyramids(ID3D11DeviceContext* context)
 {
 	auto* state = globals::state;
 	auto* shader = state->currentShader;
+	const bool resourcesBound = std::exchange(objectResourcesBound, false);
 	if (shader && shader->shaderType.get() == RE::BSShader::Type::Utility) {
 		// LOD land's depth pass snaps its vertices as the Lighting pass does (Utility.hlsl). Bound whenever the
 		// Lighting pass binds it, so a snapping variant compiled while the RVT was active reads the same heights.
@@ -319,7 +320,18 @@ void ExtendedMaterials::PrepareHeightPyramids(ID3D11DeviceContext* context)
 	for (uint32_t i = 0; i < 4; ++i)
 		permutation.HeightPyramidSlices[i] = static_cast<uint32_t>(slices[i * 2]) | (static_cast<uint32_t>(slices[i * 2 + 1]) << 16);
 
-	// Bound for every Lighting draw so no permutation can read an unbound t24.
+	const bool isTerrain = technique == Technique::MTLand || technique == Technique::MTLandLODBlend ||
+	                       technique == Technique::LODLand || technique == Technique::LODLandNoise;
+	const bool isObject = !isTerrain && globals::features::terrainBlending.useTerrainVT && !globals::features::furShells.IsDrawing();
+	if (isObject && resourcesBound && !state->updateShader) {
+		// Material setup can replace s7 between draws of one technique; nothing replaces the other slots.
+		terrainVT.BindSampler(context);
+		objectResourcesBound = true;
+		return;
+	}
+	objectResourcesBound = isObject;
+
+	// Bound for every Lighting technique so no permutation can read an unbound t24.
 	heightPyramids.Bind(context);
 	if (technique == Technique::MTLand || technique == Technique::MTLandLODBlend) {
 		terrainVT.Bind(context);

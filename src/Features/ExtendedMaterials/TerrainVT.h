@@ -148,6 +148,9 @@ public:
 	/** @brief Binds the page table, pool and sampler to the pixel shader; nulls when disabled. */
 	void Bind(ID3D11DeviceContext* context);
 
+	/** @brief Binds only the sampler to the pixel shader; null when disabled. */
+	void BindSampler(ID3D11DeviceContext* context) const;
+
 	/// Residency counters, summed over a window of a few seconds; the Debug section shows the last window.
 	struct Counters
 	{

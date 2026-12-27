@@ -114,6 +114,9 @@ struct ExtendedMaterials : Feature
 
 	TerrainVTBake terrainVTBake;
 
+	/// The last draw was an object of the current technique, so the terrain and height resources are still bound.
+	bool objectResourcesBound = false;
+
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
