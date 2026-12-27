@@ -51,6 +51,7 @@ public:
 	/** @brief Flags the window pipeline for a rebuild on the next shadow pass after a watched shader edit. */
 	void OnShaderSourceChanged(const std::filesystem::path& path) override;
 	void OnSceneTransitionReset(bool opening) override;
+	void OnRuntimeDisabled() override { OnSceneTransitionReset(true); }
 	void RegisterUxActions() override;
 
 	/** @brief Registers the menu open/close event handler and loads the window texture mappings. */
