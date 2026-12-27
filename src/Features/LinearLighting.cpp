@@ -119,6 +119,7 @@ void LinearLighting::RestoreDefaultSettings()
 void LinearLighting::SetupResources()
 {
 	PerGeometryCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PerGeometryData>(), "LinearLighting::PerGeometryCB");
+	lastPerGeometryData.Reset();
 	CompileSceneGammaDecodeShader();
 	sceneGammaActive = false;
 	weatherLightingColorsInitialized = false;
@@ -490,7 +491,10 @@ void LinearLighting::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 				perGeometryData.projectedMaterialColorScale = lodProjectedMaterialColorScales[technique == LODObjectHD ? 1 : 0];
 		}
 	}
-	PerGeometryCB->Update(perGeometryData);
+	if (lastPerGeometryData.Differs(perGeometryData)) {
+		PerGeometryCB->Update(perGeometryData);
+		lastPerGeometryData.Record(perGeometryData);
+	}
 
 	ID3D11Buffer* buffer = PerGeometryCB->CB();
 	globals::d3d::context->PSSetConstantBuffers(8, 1, &buffer);

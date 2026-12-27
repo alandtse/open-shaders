@@ -212,6 +212,7 @@ private:
 	uint64_t characterRevision = 0;
 	Util::RevisionCache<std::array<SkinData, 2>> defaultData;
 	bool texturesDirty = false;
+	bool texturesBound = false;
 	uint32_t lastPrune = 0;
 
 	void Invalidate(bool a_resources = false);
