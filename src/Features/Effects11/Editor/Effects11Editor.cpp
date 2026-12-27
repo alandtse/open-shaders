@@ -398,6 +398,7 @@ void Effects11Editor::Close(bool a_restoreMenu)
 	if (!open.exchange(false, std::memory_order_relaxed))
 		return;
 	pendingAction = PendingAction::None;
+	pendingSaveFailed = false;
 	if (a_restoreMenu && returnToMenu)
 		globals::menu->Open();
 	returnToMenu = false;
