@@ -81,8 +81,9 @@ namespace SceneSettingsInternal
 	/** @brief A directory's subdirectories or regular files in stable path order; errors are logged. */
 	using Util::FileHelpers::GetSortedDirectoryPaths;
 
-	/** @brief A directory's regular files with one extension in stable path order. */
-	using Util::FileHelpers::GetSortedFiles;
+	/** @brief A directory's .json files in stable path order. */
+	std::vector<std::filesystem::path> GetSortedJsonFiles(
+		const std::filesystem::path& directory, std::string_view context);
 
 	/** @brief Comparison form of a SPID: hex form ID plus lowercased plugin; unparsable keys pass through. */
 	std::string NormalizeLocationFormKey(std::string_view formKey);
