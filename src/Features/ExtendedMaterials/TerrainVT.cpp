@@ -555,8 +555,13 @@ void TerrainVT::Bind(ID3D11DeviceContext* context)
 		UploadPageTable();
 	ID3D11ShaderResourceView* table = pageTable->srv.get();
 	ID3D11ShaderResourceView* poolSRV = pool->srv.get();
-	ID3D11SamplerState* samplerState = sampler.get();
 	context->PSSetShaderResources(kPageTableSlot, 1, &table);
 	context->PSSetShaderResources(kPoolSlot, 1, &poolSRV);
+	BindSampler(context);
+}
+
+void TerrainVT::BindSampler(ID3D11DeviceContext* context) const
+{
+	ID3D11SamplerState* samplerState = Enabled() ? sampler.get() : nullptr;
 	context->PSSetSamplers(kSamplerSlot, 1, &samplerState);
 }
