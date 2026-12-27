@@ -32,6 +32,9 @@ namespace
 	constexpr float kMultiplierMin = 0.0f;
 	constexpr float kMultiplierMax = 5.0f;
 	constexpr float kLightingMultiplierMax = 10.0f;
+	constexpr float kFireCurveMin = 0.1f;
+	constexpr float kFireCurveMax = 8.0f;
+	constexpr float kFireBrightnessMax = 4.0f;
 	constexpr float kSceneBrightnessMin = 0.25f;
 	constexpr float kSceneBrightnessMax = 2.0f;
 	constexpr float kGammaOffsetMin = -1.0f;
@@ -87,6 +90,14 @@ namespace
 		a_settings.omnidirectionalBulbMult = Util::ClampFiniteOrDefault(a_settings.omnidirectionalBulbMult, kMultiplierMin, kMultiplierMax, defaults.omnidirectionalBulbMult);
 		a_settings.linearOmnidirectionalBulbMult = Util::ClampFiniteOrDefault(a_settings.linearOmnidirectionalBulbMult, kMultiplierMin, kMultiplierMax, defaults.linearOmnidirectionalBulbMult);
 		a_settings.sceneBrightness = Util::ClampFiniteOrDefault(a_settings.sceneBrightness, kSceneBrightnessMin, kSceneBrightnessMax, defaults.sceneBrightness);
+		a_settings.fireEffectMult = Util::ClampFiniteOrDefault(a_settings.fireEffectMult, kMultiplierMin, kLightingMultiplierMax, defaults.fireEffectMult);
+		a_settings.fireEffectCurve = Util::ClampFiniteOrDefault(a_settings.fireEffectCurve, kFireCurveMin, kFireCurveMax, defaults.fireEffectCurve);
+		a_settings.fireColorPreservation = Util::ClampFiniteOrDefault(a_settings.fireColorPreservation, 0.0f, 1.0f, defaults.fireColorPreservation);
+		a_settings.fireBrightness = Util::ClampFiniteOrDefault(a_settings.fireBrightness, kMultiplierMin, kFireBrightnessMax, defaults.fireBrightness);
+		a_settings.fireSaturation = Util::ClampFiniteOrDefault(a_settings.fireSaturation, kSaturationMin, kSaturationMax, defaults.fireSaturation);
+		a_settings.fireTint.x = Util::ClampFiniteOrDefault(a_settings.fireTint.x, 0.0f, 1.0f, defaults.fireTint.x);
+		a_settings.fireTint.y = Util::ClampFiniteOrDefault(a_settings.fireTint.y, 0.0f, 1.0f, defaults.fireTint.y);
+		a_settings.fireTint.z = Util::ClampFiniteOrDefault(a_settings.fireTint.z, 0.0f, 1.0f, defaults.fireTint.z);
 		a_settings.emitColorMult = Util::ClampFiniteOrDefault(a_settings.emitColorMult, kMultiplierMin, kMultiplierMax, defaults.emitColorMult);
 		a_settings.glowmapMult = Util::ClampFiniteOrDefault(a_settings.glowmapMult, kMultiplierMin, kMultiplierMax, defaults.glowmapMult);
 		a_settings.effectLightingMult = Util::ClampFiniteOrDefault(a_settings.effectLightingMult, kMultiplierMin, kMultiplierMax, defaults.effectLightingMult);
@@ -255,6 +266,12 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	omnidirectionalBulbMult,
 	linearOmnidirectionalBulbMult,
 	sceneBrightness,
+	fireEffectMult,
+	fireEffectCurve,
+	fireColorPreservation,
+	fireBrightness,
+	fireSaturation,
+	fireTint,
 	emitColorMult,
 	glowmapMult,
 	effectLightingMult,
@@ -396,6 +413,24 @@ void CSUtility::DrawMaterialSettings()
 	if (!Util::BeginPillTabItem(T(TKEY("materials"), "Materials")))
 		return;
 	activeSettingsPage = SettingsPage::Materials;
+	if (ImGui::TreeNodeEx(T(TKEY("fire"), "Fire"), ImGuiTreeNodeFlags_DefaultOpen)) {
+		const bool effects11 = PostProcessingMode::IsEffects11Rendering();
+		ImGui::BeginDisabled(effects11);
+		DrawMultiplierSlider(T(TKEY("fire_effects_multiplier"), "Fire Multiplier"), settings.fireEffectMult, kLightingMultiplierMax);
+		ImGui::EndDisabled();
+		DrawMultiplierSlider(T(TKEY("fire_brightness"), "Fire Brightness"), settings.fireBrightness, kFireBrightnessMax);
+		ImGui::SliderFloat(T(TKEY("fire_saturation"), "Fire Saturation"), &settings.fireSaturation, kSaturationMin, kSaturationMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::BeginDisabled(effects11);
+		ImGui::SliderFloat(T(TKEY("fire_effects_curve"), "Fire Curve"), &settings.fireEffectCurve, kFireCurveMin, kFireCurveMax, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		ImGui::EndDisabled();
+		Util::ColorEdit3(T(TKEY("fire_tint"), "Fire Tint"), &settings.fireTint.x);
+		ImGui::SliderFloat(T(TKEY("fire_color_preservation"), "Fire Color Preservation"), &settings.fireColorPreservation, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextWrapped("%s", T(TKEY("fire_color_preservation_tooltip"), "Restores the original flame color while keeping the adjusted brightness."));
+		if (effects11)
+			ImGui::TextDisabled("%s", T(TKEY("fire_effects11"), "Effects 11 controls the fire multiplier and curve."));
+		ImGui::TreePop();
+	}
 	DrawLightGroup(T(TKEY("glowmap_multiplier"), "Glowmaps"), settings.glowmapMult, settings.glowmapColor, ImGuiTreeNodeFlags_DefaultOpen);
 	DrawLightGroup(T(TKEY("emissive_multiplier"), "Emissive"), settings.emitColorMult, settings.emitColor, ImGuiTreeNodeFlags_DefaultOpen);
 	Util::EndPillTabItem();
@@ -496,6 +531,12 @@ void CSUtility::DrawVanillaBloomSettings()
 void CSUtility::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	// The JSON macro reads rejected vectors as zero, which is also a valid black tint.
+	if (const auto tint = o_json.find("fireTint"); tint != o_json.end() && (tint->size() != 3 || settings.fireTint == float3::Zero)) {
+		settings.fireTint = Settings{}.fireTint;
+		if (tint->size() == 3)
+			tint->get_to(settings.fireTint);
+	}
 	SanitizeSettings(settings);
 }
 
@@ -564,6 +605,12 @@ void CSUtility::RestoreCurrentPageDefaultSettings()
 		settings.linearOmnidirectionalBulbColor = defaults.linearOmnidirectionalBulbColor;
 		break;
 	case SettingsPage::Materials:
+		settings.fireEffectMult = defaults.fireEffectMult;
+		settings.fireBrightness = defaults.fireBrightness;
+		settings.fireSaturation = defaults.fireSaturation;
+		settings.fireEffectCurve = defaults.fireEffectCurve;
+		settings.fireTint = defaults.fireTint;
+		settings.fireColorPreservation = defaults.fireColorPreservation;
 		settings.emitColor = defaults.emitColor;
 		settings.glowmapColor = defaults.glowmapColor;
 		settings.emitColorMult = defaults.emitColorMult;
@@ -584,7 +631,7 @@ std::vector<std::string> CSUtility::GetCurrentPageSettingKeys() const
 	static constexpr std::array<std::string_view, 23> atmosphereKeys{ "useAmbientEffectLighting", "skyBrightness", "cloudBrightness", "skySaturation", "cloudSaturation", "skyGammaOffset", "cloudGammaOffset", "effectBrightness", "effectLightingColor", "effectLightingMult", "skyStaticBrightness", "skyStaticTransparency", "fogGammaOffset", "fogAlphaGammaOffset", "fogIntensity", "vlGammaOffset", "vlIntensity", "sunGlareIntensity", "effectColor", "skyStaticColor", "sunGlareColor", "fogSaturation", "vlSaturation" };
 	static constexpr std::array<std::string_view, 2> waterKeys{ "water", "waterGammaOffset" };
 	static constexpr std::array<std::string_view, 18> lightKeys{ "ambientLightMult", "directionalLightMult", "pointLightMult", "linearPointLightMult", "spotlightMult", "linearSpotlightMult", "omnidirectionalBulbMult", "linearOmnidirectionalBulbMult", "sceneBrightness", "sceneColor", "ambientLightColor", "directionalLightColor", "pointLightColor", "linearPointLightColor", "spotlightColor", "linearSpotlightColor", "omnidirectionalBulbColor", "linearOmnidirectionalBulbColor" };
-	static constexpr std::array<std::string_view, 4> materialKeys{ "glowmapMult", "glowmapColor", "emitColorMult", "emitColor" };
+	static constexpr std::array<std::string_view, 10> materialKeys{ "fireEffectMult", "fireBrightness", "fireSaturation", "fireEffectCurve", "fireTint", "fireColorPreservation", "glowmapMult", "glowmapColor", "emitColorMult", "emitColor" };
 	static constexpr std::array<std::string_view, 2> depthOfFieldKeys{ "sceneDof", "underwaterDof" };
 	static constexpr std::array<std::string_view, 1> bloomKeys{ "bloomEnhancement" };
 
@@ -699,6 +746,12 @@ CSUtility::PerFrameData CSUtility::GetCommonBufferData() const
 	data.waterSaturation = sanitizedSettings.sceneColor.saturation;
 	data.waterShallowStrength = sanitizedSettings.water.shallowWaterStrength;
 	data.sceneColor = sanitizedSettings.sceneColor;
+	data.fireEffectMult = loaded ? sanitizedSettings.fireEffectMult : 1.0f;
+	data.fireEffectCurve = loaded ? sanitizedSettings.fireEffectCurve : 1.0f;
+	data.fireColorPreservation = loaded ? sanitizedSettings.fireColorPreservation : 0.0f;
+	data.fireBrightness = loaded ? sanitizedSettings.fireBrightness : 1.0f;
+	data.fireSaturation = loaded ? sanitizedSettings.fireSaturation : 1.0f;
+	data.fireTint = loaded ? sanitizedSettings.fireTint : float3{ 1.0f, 1.0f, 1.0f };
 	return data;
 }
 
