@@ -600,6 +600,12 @@ namespace
 		return &(*windows.vrWorkingEntries)[index][target == Target::kSHADOWMAPS_ESRAM2];
 	}
 
+	Cascade* VRCopiedEntry(UINT index, const RE::BSShadowLight::ShadowmapDescriptorVR& descriptor)
+	{
+		// After the native swap, slot 1 is the source copied into the final cascade.
+		return VRWorkingEntry(index, descriptor.vrRenderTarget[1]);
+	}
+
 	bool PrepareOpenings(Cascade& cascade, UINT target, UINT slice, const RE::BSGraphics::ViewData& eye, const RE::NiPoint3& adjust)
 	{
 		const auto& settings = globals::features::interiorSun.settings;
@@ -620,8 +626,7 @@ namespace
 		if (slice >= desc.ArraySize)
 			return false;
 
-		// After the native swap, slot 1 is the source copied into the final cascade.
-		panes = windows.panes.empty() ? nullptr : VRWorkingEntry(index, descriptor.vrRenderTarget[1]);
+		panes = windows.panes.empty() ? nullptr : VRCopiedEntry(index, descriptor);
 		if (panes && (!panes->written || panes->width != desc.Width || panes->height != desc.Height))
 			panes = nullptr;
 
@@ -719,8 +724,7 @@ namespace
 					view.viewProjMat = DirectX::XMMatrixIdentity();
 					DrawCascade(i, state.depthStencil, state.depthStencilSlice, view, {}, working);
 				} else {
-					// After the native swap, slot 1 is the source copied into the final cascade.
-					auto copied = VRWorkingEntry(i, descriptors[i].vrRenderTarget[1]);
+					auto copied = VRCopiedEntry(i, descriptors[i]);
 					DrawCascade(i, state.depthStencil, state.depthStencilSlice, view, Util::GetEyePosition(0), nullptr, copied);
 				}
 				return;
