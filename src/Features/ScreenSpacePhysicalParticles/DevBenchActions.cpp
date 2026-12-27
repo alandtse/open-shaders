@@ -2,6 +2,7 @@
 #include "Features/ScreenSpacePhysicalParticles/Collision/ActorCollisionProvider.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
 #include "Features/ScreenSpacePhysicalParticles/Fields/ParticleWind.h"
+#include "Features/ScreenSpacePhysicalParticles/Flames/FlameCards.h"
 #include "Features/ScreenSpacePhysicalParticles/NativeParticles/NativeParticles.h"
 #include "Features/ScreenSpacePhysicalParticles/RadialDepthCubemap.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
@@ -132,6 +133,12 @@ void ScreenSpacePhysicalParticlesFeature::RegisterUxActions()
 	FEATURE_QUERY("smokeVolumes",
 		"Volumetric campfire smoke state: tracked fires with their live puff counts, world bounds and voxel sizes, volumes drawn last frame, shader failure and tuning.",
 		[](const Feature*, const json&) -> json { return ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().Inspect(); });
+	FEATURE_COMMAND("tuneFlameCards",
+		"Controls of flames drawn as standing cards. Args: enabled (bool); session-only nearFadeDistance (0-500 units from the eye).",
+		[](Feature*, const json& args) { ScreenSpacePhysicalParticles::FlameCards::GetSingleton().Tune(args); });
+	FEATURE_QUERY("flameCards",
+		"State of flames drawn as standing cards: tracked particle systems with their flame count, first flame, material and distance fade, systems and flames drawn last frame, shader failure and tuning.",
+		[](const Feature*, const json&) -> json { return ScreenSpacePhysicalParticles::FlameCards::GetSingleton().Inspect(); });
 #ifdef DEVBENCH_BRIDGE_ENABLED
 	FEATURE_COMMAND("windExperiment",
 		"Session-only native particle wind diagnostics; read the samples with the windSamples query. Args: enabled (bool) starts or stops bounded modifier sampling, reset (bool) clears samples, directionalForce (bool) toggles the player-heading debug emitter that uses the field's DebugStrength, DebugRadius and DebugPitch settings. Never saves settings.",
