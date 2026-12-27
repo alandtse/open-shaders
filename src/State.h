@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <d3d11_1.h>
 #include <format>
 #include <iterator>
@@ -704,7 +705,8 @@ public:
 			       TreeWindProbeTop.y == other.TreeWindProbeTop.y &&
 			       TreeWindProbeTop.z == other.TreeWindProbeTop.z &&
 			       GrassCanopyHeight == other.GrassCanopyHeight &&
-			       std::ranges::equal(PerDrawFeatureData, other.PerDrawFeatureData) &&
+			       // Features store integers here; as floats some are NaN, which never compares equal.
+			       std::memcmp(PerDrawFeatureData, other.PerDrawFeatureData, sizeof(PerDrawFeatureData)) == 0 &&
 			       std::ranges::equal(HeightPyramidSlices, other.HeightPyramidSlices);
 		}
 	};
