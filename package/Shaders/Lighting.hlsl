@@ -2770,7 +2770,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			else
 		float2 wetUV = uv * skinData.skinDetailParams.y;
 #			endif
-		float2 dynamicWet = Skin::GetWetness(input.WorldPosition.z + FrameBuffer::CameraPosAdjust[eyeIndex].z, worldNormal.xyz);
+		float2 dynamicWet = Skin::GetWetness(input.WorldPosition.z + SharedData::GetWorldEyePosition(eyeIndex).z, worldNormal.xyz);
 		skinWetness = Skin::PerlinNoise(wetUV, skinData.wetParams.x, skinData.wetParams.y, skinData.wetParams.z, clamp(dynamicWet.x + dynamicWet.y + skinData.skinParams2.y, 0.f, 2.f)) * skinWetMask * skinData.physicalParams.w;
 		float3 heightWetNormal = CalculateNormalFromHeight(skinWetness, skinData.wetParams.w * 0.0005, uv);
 #		endif
@@ -2943,7 +2943,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		const float3 absolutePosition = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 		float groundZ;
 		float3 groundNormal;
-		[branch] if (LodTerrainElevation(absolutePosition.xy, groundZ, groundNormal))
+		[branch] if (!LodTerrainHidden(absolutePosition.xy) && LodTerrainElevation(absolutePosition.xy, groundZ, groundNormal))
 		{
 			// A face parallel to the ground meets it along its edges, not across its area: measured by height, a full
 			// band would cover a flat rock lying on the ground, so faces within ~8 degrees of the ground get a quarter of
@@ -3659,7 +3659,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 #		if defined(CS_SKIN) && !defined(SKIN)
 	if (skinEnabled) {
-		float2 dynamicWetness = Skin::GetWetness(input.WorldPosition.z + FrameBuffer::CameraPosAdjust[eyeIndex].z, worldNormal.xyz);
+		float2 dynamicWetness = Skin::GetWetness(input.WorldPosition.z + SharedData::GetWorldEyePosition(eyeIndex).z, worldNormal.xyz);
 #			if defined(TRUE_PBR)
 		dynamicWetness.x = lerp(dynamicWetness.x, 0.0f, material.Metallic);
 #			endif
@@ -3821,7 +3821,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	// world eye carried in the strict-light CB instead.
 	float3 worldPositionOffset = LightLimitFix::FirstPerson ? LightLimitFix::WorldEyePosition.xyz : FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 #	else
-	float3 worldPositionOffset = FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+	float3 worldPositionOffset = SharedData::GetWorldEyePosition(eyeIndex);
 #	endif
 
 	// Apply world shadow (terrain shadows, cloud shadows) directly to light color
@@ -5080,7 +5080,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		float3 vanillaFogColor = fogColor;
 		float vanillaFogFactor = fogFactor;
 		if (SharedData::exponentialHeightFogSettings.enabled) {
-			float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFogInternal(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, fogColor, true, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1), !inReflection);
+			float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFogInternal(input.WorldPosition.xyz, SharedData::GetWorldEyePosition(eyeIndex), fogColor, true, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1), !inReflection);
 			fogColor = exponentialHeightFog.xyz;
 			fogFactor = exponentialHeightFog.w;
 		}

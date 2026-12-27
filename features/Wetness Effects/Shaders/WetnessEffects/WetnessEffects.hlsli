@@ -679,9 +679,9 @@ namespace WetnessEffects
 		float shoreFactor = saturate(1.0 - (wetnessDistToWater / SharedData::wetnessEffectsSettings.ShoreRange));
 		float shoreFactorAlbedo = (worldPosition.z < waterHeight) ? 1.0 : shoreFactor;
 		// LOD land is never wet, so shores dry out over the last SHORE_EDGE_FADE units of the loaded cells.
-		float2 loadedOffset = abs(puddlePosition.xy - SharedData::wetnessEffectsSettings.LoadedArea.xy);
+		float2 loadedOffset = abs(worldPosition.xy + SharedData::GetWorldEyePosition().xy - SharedData::wetnessEffectsSettings.LoadedArea.xy);
 		float loadedEdge = SharedData::wetnessEffectsSettings.LoadedArea.z - max(loadedOffset.x, loadedOffset.y);
-		float loadedEdgeFade = Permutation::IsFirstPersonView() ? 1.0 : smoothstep(0.0, SHORE_EDGE_FADE, loadedEdge);
+		float loadedEdgeFade = smoothstep(0.0, SHORE_EDGE_FADE, loadedEdge);
 		float maxShoreWetness = SharedData::wetnessEffectsSettings.MaxShoreWetness * loadedEdgeFade;
 
 		float minWetnessValue = SharedData::wetnessEffectsSettings.MinRainWetness;

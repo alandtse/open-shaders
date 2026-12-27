@@ -315,7 +315,7 @@ GrassOptimizations::GrassPassSetup GrassOptimizations::SetupGrassPass(RE::BSShad
 			return GrassPassSetup::kCovered;
 
 		CaptureEngineBindings();
-		SetupOptimizedPass(**first, IsGrassDepthTechnique(), false);
+		SetupOptimizedPass(**first, IsGrassDepthTechnique());
 
 		return GrassPassSetup::kOptimized;
 	}
@@ -331,7 +331,7 @@ GrassOptimizations::GrassPassSetup GrassOptimizations::SetupGrassPass(RE::BSShad
 	return GrassPassSetup::kNative;
 }
 
-void GrassOptimizations::SetupOptimizedPass(const GrassBucket& b, bool isDepthPass, bool isSimplePass)
+void GrassOptimizations::SetupOptimizedPass(const GrassBucket& b, bool isDepthPass)
 {
 	ID3D11Buffer* bucketCB = cullBucketCB->CB();
 	UINT windowFirst = (b.cullSlot * kSlotBytes + kSlotMaterialOffset) / 16;
@@ -340,14 +340,10 @@ void GrassOptimizations::SetupOptimizedPass(const GrassBucket& b, bool isDepthPa
 	ctx1->VSSetConstantBuffers1(2, 1, &bucketCB, &windowFirst, &geometryNum);
 	ctx1->PSSetConstantBuffers1(2, 1, &bucketCB, &windowFirst, &geometryNum);
 
-	// SetupGeometry applies sampler modes after the hook chain returns.
-	globals::game::shadowState->SetPSTexture(0, b.drawResources.diffuseTexture->rendererTexture);
-
 	// Canopy heights use bucket constants, while shader flags stay shared.
 	globals::state->SetGrassFlags(b.drawResources.key.draw.sphereNormal, b.drawResources.key.draw.pbrMaterial);
 
 	if (b.drawResources.key.draw.pbrMaterial && !isDepthPass) {
-		TruePBR::SetGrassPBRTextures(static_cast<const BSLightingShaderMaterialPBR*>(b.drawResources.material.get()), isSimplePass);
 		UINT materialNum = 16;
 		ctx1->PSSetConstantBuffers1(1, 1, &bucketCB, &windowFirst, &materialNum);
 	}
@@ -378,12 +374,12 @@ void GrassOptimizations::TakeEngineBindings(ID3D11Buffer* (&a_saved)[5], UINT (&
 	engineBindings.valid = false;
 }
 
-void GrassOptimizations::BindSpecializedPS(const GrassBucket& b, bool isSimplePass)
+bool GrassOptimizations::BindSpecializedPS(const GrassBucket& b, bool isSimplePass)
 {
 	auto* state = globals::state;
 	auto* shaderCache = globals::shaderCache;
 	if (!shaderCache->IsEnabled() || !state->currentShader || !state->customPixelShader)
-		return;
+		return false;
 
 	if (!basePassPS)
 		basePassPS = Util::AsReal(state->customPixelShader->shader);
@@ -411,9 +407,11 @@ void GrassOptimizations::BindSpecializedPS(const GrassBucket& b, bool isSimplePa
 		globals::d3d::context->PSSetShader(pixelShader, nullptr, 0);
 		boundOverridePS = pixelShader;
 	}
+
+	return isSimplePass && specialized;
 }
 
-void GrassOptimizations::DrawBucketDrawGroup(GrassBucket& b, uint32_t drawGroup, uint32_t tier)
+void GrassOptimizations::DrawBucketDrawGroup(GrassBucket& b, uint32_t drawGroup, uint32_t tier, bool simplePS)
 {
 	const auto& records = bucketStore.cullOutput.tiers[tier];
 	if (!((activeDrawGroupMask >> drawGroup) & 1u) || !records)
@@ -474,6 +472,17 @@ void GrassOptimizations::DrawBucketDrawGroup(GrassBucket& b, uint32_t drawGroup,
 		b.alphaTestRefKnown = true;
 	}
 
+	const auto& textures = b.tierTextures[tier];
+	const bool pbr = b.drawResources.key.draw.pbrMaterial;
+	globals::game::shadowState->SetPSTexture(0, textures.diffuse->rendererTexture);
+
+	if (pbr && !IsGrassDepthTechnique()) {
+		// The full shader stands in while the simple one compiles, so it needs the source grass's maps.
+		TruePBR::SetGrassPBRTextures(textures.pbrMaterial ? textures.pbrMaterial : b.tierTextures[0].pbrMaterial, simplePS);
+		if (!textures.pbrMaterial)
+			globals::game::shadowState->SetPSTexture(6, globals::game::graphicsState->GetRuntimeData().defaultTextureBlack->rendererTexture);
+	}
+
 	// Bind material textures together instead of committing each slot separately.
 	constexpr uint32_t kMaterialTextureBits = 0xFF;
 	const uint32_t materialTextures = PSResourceModifiedBits & kMaterialTextureBits;
@@ -515,8 +524,8 @@ void GrassOptimizations::DrawBucketDrawGroup(GrassBucket& b, uint32_t drawGroup,
 		ID3D11ShaderResourceView* lightingSRV = lighting ? lighting->srv.get() : nullptr;
 		ctx->VSSetShaderResources(6, 1, &lightingSRV);
 	}
-	if (!b.drawResources.key.draw.pbrMaterial)
-		ctx->VSSetShaderResources(5, 1, &b.complexSRV);
+	if (!pbr)
+		ctx->VSSetShaderResources(5, 1, &textures.complexSRV);
 
 	const uint32_t eyeCount = Util::EyeCount();
 	ID3D11Buffer* eyeBuffer = eyeIndexCB->CB();
@@ -530,9 +539,18 @@ void GrassOptimizations::DrawBucketDrawGroup(GrassBucket& b, uint32_t drawGroup,
 
 void GrassOptimizations::DrawBucket(GrassBucket& b, bool isSimplePass)
 {
-	const uint32_t firstDrawGroup = isSimplePass ? kTierCount : 0u;
-	for (uint32_t tier = 0; tier < kTierCount; ++tier)
-		DrawBucketDrawGroup(b, firstDrawGroup + tier, tier);
+	const uint32_t baseDrawGroup = isSimplePass ? kTierCount : 0u;
+	bool simpleShading = isSimplePass;
+	bool simplePS = BindSpecializedPS(b, simpleShading);
+
+	for (uint32_t tier = 0; tier < kTierCount; ++tier) {
+		// Simple shading samples no PBR maps except emissive.
+		const bool tierSimpleShading = isSimplePass || (b.drawResources.key.draw.pbrMaterial && !b.tierTextures[tier].pbrMaterial);
+		if (tierSimpleShading != simpleShading)
+			simplePS = BindSpecializedPS(b, simpleShading = tierSimpleShading);
+
+		DrawBucketDrawGroup(b, baseDrawGroup + tier, tier, simplePS);
+	}
 }
 
 void GrassOptimizations::RestoreBasePassPS()
@@ -824,7 +842,7 @@ void GrassOptimizations::Hooks::DrawInstanceTriShape::thunk(RE::BSRenderPass*, R
 				if (!self.IsBucketDrawable(*bucket) || (tier && !bucket->lodMeshes[tier - 1]))
 					continue;
 
-				self.SetupOptimizedPass(*bucket, true, false);
+				self.SetupOptimizedPass(*bucket, true);
 				self.DrawBucketDrawGroup(*bucket, tier, tier);
 				self.DrawBucketDrawGroup(*bucket, tier + kTierCount, tier);
 			}
@@ -840,8 +858,7 @@ void GrassOptimizations::Hooks::DrawInstanceTriShape::thunk(RE::BSRenderPass*, R
 			if (!self.IsBucketDrawable(*bucket))
 				continue;
 
-			self.SetupOptimizedPass(*bucket, false, isSimplePass);
-			self.BindSpecializedPS(*bucket, isSimplePass);
+			self.SetupOptimizedPass(*bucket, false);
 			self.DrawBucket(*bucket, isSimplePass);
 		}
 	}

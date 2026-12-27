@@ -66,8 +66,8 @@ namespace VolumetricShadows
 		float shadowMapDepth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(midPosition, eyeIndex));
 
 		// Cascade projections are world-space; positions come in camera-relative.
-		startPosition += FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
-		endPosition += FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+		startPosition += SharedData::GetWorldEyePosition(eyeIndex);
+		endPosition += SharedData::GetWorldEyePosition(eyeIndex);
 
 		// Early out beyond cascade range
 		if (shadowMapDepth >= directionalShadowLightData.EndSplitDistances.y) {

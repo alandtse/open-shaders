@@ -467,6 +467,22 @@ jobs:
                     python tools/validate_changed_shaders.py --changed-list-file changed_files.txt -- \
                       hlslkit-compile --fxc "$FXC" --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCacheFull --config "$PLAIN_CONFIG" $SKIP_OPTIMIZATION_ARGS --max-warnings 0 --suppress-warnings X1519 --dedupe
                     echo "::endgroup::"
+                    # The runtime configs carry no EM_TERRAIN_VT variant. This pass is for errors such as
+                    # register clashes, so X4000 is not baselined.
+                    TERRAIN_VT_SOURCE=.github/configs/shader-validation-terrain-vt.yaml
+                    # Pull requests can still check out a tree that predates this config.
+                    if [ -f "$TERRAIN_VT_SOURCE" ]; then
+                      echo "::group::Terrain virtual texture validation"
+                      TERRAIN_VT_CONFIG="terrain-vt-config-${{ matrix.config.runtime }}.yaml"
+                      if [ "${{ matrix.config.runtime }}" = "VR" ]; then
+                        sed 's/^    - EM_TERRAIN_VT$/&\n    - VR/' "$TERRAIN_VT_SOURCE" > "$TERRAIN_VT_CONFIG"
+                      else
+                        cp "$TERRAIN_VT_SOURCE" "$TERRAIN_VT_CONFIG"
+                      fi
+                      python tools/validate_changed_shaders.py --changed-list-file changed_files.txt -- \
+                        hlslkit-compile --fxc "$FXC" --shader-dir build/ALL/aio/Shaders --output-dir build/ShaderCacheFull/TerrainVT --config "$TERRAIN_VT_CONFIG" $SKIP_OPTIMIZATION_ARGS --max-warnings 0 --suppress-warnings X1519,X4000 --dedupe
+                      echo "::endgroup::"
+                    fi
                   elif [ "${{ matrix.pass }}" = "skipped-stages-o3" ]; then
                     mkdir -p build/ShaderCacheO3
                     echo "::group::/O3 check of the stages the runtime builds unoptimized"
@@ -545,6 +561,7 @@ jobs:
                       build/ShaderCache/*.log
                       build/ShaderCacheFull/new_issues.log
                       build/ShaderCacheFull/*.log
+                      build/ShaderCacheFull/TerrainVT/*.log
                       build/ShaderCacheO3/*.log
                   retention-days: 7
                   if-no-files-found: ignore

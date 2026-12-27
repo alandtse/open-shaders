@@ -760,7 +760,7 @@ float3 GetLightingColor(
 	float sunlightFogAttenuation = 1.0;
 #		if defined(EXP_HEIGHT_FOG)
 	if (SharedData::exponentialHeightFogSettings.enabled)
-		sunlightFogAttenuation = ExponentialHeightFog::GetSunlightFogAttenuation(worldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+		sunlightFogAttenuation = ExponentialHeightFog::GetSunlightFogAttenuation(worldPosition.xyz, SharedData::GetWorldEyePosition(eyeIndex));
 #		endif
 	dirColor *= dirShadow * sunlightFogAttenuation;
 	if (applyWeatherInfluenceToShadows)
@@ -769,7 +769,7 @@ float3 GetLightingColor(
 #		if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {
 		const float3 sunTransmittance = PhysSky::SampleDirLightTr(SampDepthSampler) *
-		                                PhysSky::GetDirlightTransmittance(worldPosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, SampDepthSampler, true);
+		                                PhysSky::GetDirlightTransmittance(worldPosition + SharedData::GetWorldEyePosition(eyeIndex), SampDepthSampler, true);
 		dirColor *= sunTransmittance;
 		influencedDirColor *= sunTransmittance;
 	}
@@ -861,15 +861,15 @@ float GetViewRayShadow(float3 worldPosition, float depth, uint eyeIndex, float n
 			float3 samplePositionWS = lerp(startPosition, endPosition, t);
 			float sampleShadow = 0.0;
 #		if defined(LOD_SHADOWS)
-			float visibility = LODShadows::SampleRay(lodRay, t, samplePositionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, LinearSampler);
+			float visibility = LODShadows::SampleRay(lodRay, t, samplePositionWS + SharedData::GetWorldEyePosition(eyeIndex), LinearSampler);
 			[branch] if (visibility > 0.0)
-				sampleShadow = ShadowSampling::GetTerrainCloudShadow(samplePositionWS, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, sampleDistantShadow) * visibility;
+				sampleShadow = ShadowSampling::GetTerrainCloudShadow(samplePositionWS, SharedData::GetWorldEyePosition(eyeIndex), eyeIndex, sampleDistantShadow) * visibility;
 #		else
-			sampleShadow = ShadowSampling::GetWorldShadow(samplePositionWS, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, false, sampleDistantShadow);
+			sampleShadow = ShadowSampling::GetWorldShadow(samplePositionWS, SharedData::GetWorldEyePosition(eyeIndex), eyeIndex, false, sampleDistantShadow);
 #		endif
 #		if defined(PHYSICAL_SKY)
 			if (SharedData::physSkyData.enabled)
-				sampleShadow *= dot(PhysSky::GetDirlightTransmittance(samplePositionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, SampDepthSampler, true), 1.0f.xxx / 3.0f);
+				sampleShadow *= dot(PhysSky::GetDirlightTransmittance(samplePositionWS + SharedData::GetWorldEyePosition(eyeIndex), SampDepthSampler, true), 1.0f.xxx / 3.0f);
 #		endif
 			shadow += sampleShadow;
 		}
@@ -916,7 +916,7 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 #		if defined(EXP_HEIGHT_FOG)
 	[branch] if (SharedData::exponentialHeightFogSettings.enabled)
 	{
-		shadow *= ExponentialHeightFog::GetSunlightFogAttenuation(worldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+		shadow *= ExponentialHeightFog::GetSunlightFogAttenuation(worldPosition.xyz, SharedData::GetWorldEyePosition(eyeIndex));
 	}
 #		endif
 
@@ -1457,7 +1457,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 			float expFogFactor = 0;
 			bool disableVanillaFog = false;
 			if (SharedData::exponentialHeightFogSettings.enabled) {
-				float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFog(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, fogColor, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1));
+				float4 exponentialHeightFog = ExponentialHeightFog::GetExponentialHeightFog(input.WorldPosition.xyz, SharedData::GetWorldEyePosition(eyeIndex), fogColor, float4(input.Position.xy * FrameBuffer::DynamicResolutionParams2.xy, input.Position.z, 1));
 				expFogFactor = exponentialHeightFog.w;
 				fogColor = exponentialHeightFog.xyz;
 #			if !defined(ADDBLEND) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
