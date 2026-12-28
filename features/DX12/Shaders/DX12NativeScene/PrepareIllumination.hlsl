@@ -56,18 +56,26 @@ void RememberRadiance(float3 world, float3 radiance)
 	RadianceCache[uint3(cell, 3)] = f32tof16(radiance.z);
 }
 
-float4 WaterReceiver(float3 position, float3 eye)
+float4 WaterReceiver(float3 eye, float3 direction, float opaqueDistance, out float3 plane)
 {
-	const float height = SharedData::GetWaterData(position).w;
-	if (height <= WATER_HEIGHT_NO_TILE_SENTINEL || eye.z <= height || position.z >= height)
+	plane = 0;
+	if (direction.z >= -EPSILON_DIVISION)
 		return 0;
-	const float3 plane = lerp(eye, position, (eye.z - height) / (eye.z - position.z));
+	const float height = SharedData::GetWaterData(eye + direction * opaqueDistance).w;
+	if (height <= WATER_HEIGHT_NO_TILE_SENTINEL || eye.z <= height)
+		return 0;
+	const float distanceToWater = (height - eye.z) / direction.z;
+	if (distanceToWater >= (opaqueDistance > 0 ? opaqueDistance : RaytracedIllumination::kMaxDistance))
+		return 0;
+	plane = eye + direction * distanceToWater;
 	if (SharedData::GetWaterData(plane).w != height)
 		return 0;
 	const float2 world = plane.xy + FrameBuffer::CameraPosAdjust[0].xy;
 	// Zero means the segment did not cross water. Preserve sea level within the half-float tolerance.
 	const float minNormalHalf = 0.00006103515625f;
-	return float4(NativeWaterNormal(world, length(plane - eye), SharedData::Timer), height == 0 ? minNormalHalf : height);
+	const float2 slope = NativeWaterNormal(world, distanceToWater, SharedData::Timer).xy;
+	const float mirror = saturate(SharedData::lightLimitFixSettings.WaterReflectionStrength);
+	return float4(slope * (1 - mirror), 0, height == 0 ? minNormalHalf : height);
 }
 
 float4 MotionDepth(float3 position)
@@ -91,8 +99,12 @@ void main(uint3 id : SV_DispatchThreadID)
 	if (any(id.xy >= uint2(width, height)))
 		return;
 
-	const uint2 pixel = id.xy * kIlluminationScale;
-	const float depth = DepthTexture[pixel];
+	const uint2 pixel = id.xy * max(1u, SharedData::lightLimitFixSettings.IlluminationScale);
+	uint primaryWidth, primaryHeight;
+	ReceiverDepth.GetDimensions(primaryWidth, primaryHeight);
+	const bool rasterAO = primaryWidth == 0;
+	const float primary = asfloat(ReceiverDepth.Load(int3(pixel, 0)));
+	const float depth = rasterAO ? DepthTexture[pixel] : 0.5f;
 	// Match the rounded world viewport used by the primary traversal and DXR ray generation.
 	const float2 extent = max(1.0f, floor(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy + 0.5f));
 	const float2 uv = (pixel + 0.5f) / extent;
@@ -100,19 +112,20 @@ void main(uint3 id : SV_DispatchThreadID)
 	const float3 eye = mul(FrameBuffer::CameraViewInverse[0], float4(0, 0, 0, 1)).xyz;
 	float4 outgoing = 0, surface = 0, water = 0;
 	float4 diffuse = 0, specular = 0, motion = 0, waterMotion = 0;
-	if (depth != FrameBuffer::FarPlaneDepth() && abs(projected.w) > EPSILON_DIVISION_FINE) {
-		float3 position = projected.xyz / projected.w;
-		float distanceToEye = length(position - eye);
-		// An unbound SRV or a missed primary ray yields zero and keeps raster depth.
-		const float primary = asfloat(ReceiverDepth.Load(int3(id.xy, 0)));
-		// Alpha holes and raster-only meshes can put the first visible surface in front of the TLAS hit.
-		const float kAgreementFloor = 2.0f;
-		const float kAgreementSlope = 0.003f;
-		const bool reuseHit = abs(primary) > 0 && distanceToEye > 0 &&
-		                    abs(abs(primary) - distanceToEye) <= max(kAgreementFloor, distanceToEye * kAgreementSlope);
-		if (reuseHit) {
-			position = eye + (position - eye) * (abs(primary) / distanceToEye);
-			distanceToEye = abs(primary);
+	const bool opaque = rasterAO ? depth != FrameBuffer::FarPlaneDepth() : primary != 0;
+	const bool traceWater = !rasterAO && SharedData::lightLimitFixSettings.WaterReflectionStrength > 0;
+	if ((opaque || traceWater) && abs(projected.w) > EPSILON_DIVISION_FINE) {
+		const float3 cameraRay = projected.xyz / projected.w - eye;
+		const float distanceToEye = rasterAO ? length(cameraRay) : abs(primary);
+		const float3 incident = normalize(cameraRay);
+		const float3 position = eye + incident * distanceToEye;
+		if (traceWater) {
+			float3 plane;
+			water = WaterReceiver(eye, incident, distanceToEye, plane);
+			if (water.w != 0 && layers >= kIlluminationRRInputLayers) {
+				waterMotion = MotionDepth(plane);
+				motion.w = waterMotion.z - f16tof32(f32tof16(waterMotion.z));
+			}
 		}
 		const float3 encoded = NormalGlossTexture[pixel];
 		const float3 normal = mul(FrameBuffer::CameraViewInverse[0], float4(GBuffer::DecodeNormal(encoded.xy), 0)).xyz;
@@ -121,8 +134,8 @@ void main(uint3 id : SV_DispatchThreadID)
 			all(isfinite(radiance)) && all(isfinite(normal)) && dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE) {
 			static const float kMaxBounceRadiance = 32.0f;
 			outgoing = float4(clamp(radiance, 0, kMaxBounceRadiance), distanceToEye);
-			surface = float4(normalize(normal), any(ReflectanceTexture[pixel] > 0) ? encoded.z : -1.0f);
-			water = WaterReceiver(position, eye);
+			const float gloss = RaytracedIllumination::ReflectionGloss(encoded.z, SharedData::lightLimitFixSettings.ReflectionGlossiness);
+			surface = float4(normalize(normal), any(ReflectanceTexture[pixel] > 0) ? gloss : -1.0f);
 			if (layers >= kIlluminationRRInputLayers) {
 				const float4 guide = MotionDepth(position);
 				const float2 mv = MotionTexture[pixel];
@@ -130,13 +143,10 @@ void main(uint3 id : SV_DispatchThreadID)
 				motion.z = guide.z - f16tof32(f32tof16(guide.z));
 				diffuse = float4(saturate(Color::IrradianceToLinear(AlbedoTexture[pixel] / Color::PBRLightingScale)), guide.z);
 				specular = float4(saturate(ReflectanceTexture[pixel]), guide.w);
-				if (water.w != 0 && position.z < eye.z)
-					waterMotion = MotionDepth(lerp(eye, position, (water.w - eye.z) / (position.z - eye.z)));
-				motion.w = waterMotion.z - f16tof32(f32tof16(waterMotion.z));
 			}
 			// Store the half-float residual in the redundant positive wave-normal Z channel.
 			water.z = distanceToEye - f16tof32(f32tof16(distanceToEye));
-			if (reuseHit && primary > 0)
+			if (primary > 0)
 				RememberRadiance(position + FrameBuffer::CameraPosAdjust[0].xyz, outgoing.rgb);
 		}
 	}

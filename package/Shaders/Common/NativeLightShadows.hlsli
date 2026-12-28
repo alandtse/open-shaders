@@ -10,6 +10,26 @@ Texture2DArray<uint> NativeLightShadowWords : register(NATIVE_LIGHT_REGISTER(NAT
 #	undef NATIVE_LIGHT_REGISTER
 #	undef NATIVE_LIGHT_REGISTER_IMPL
 
+#	if defined(RAYTRACED_ILLUMINATION)
+#		include "Common/NativeShadowSignal.hlsli"
+
+uint ReadShadowSignal(uint2 pixel, uint3 extent)
+{
+	if (!extent.z || any(pixel >= extent.xy))
+		return 0;
+	return NativeLightShadowWords.Load(int4(pixel, extent.z - 1u, 0));
+}
+
+bool NativeDirectionalShadow(uint2 pixel, out float value)
+{
+	uint3 extent;
+	NativeLightShadowWords.GetDimensions(extent.x, extent.y, extent.z);
+	const uint signal = ReadShadowSignal(pixel, extent);
+	value = VisibilityChannel(signal, 16u);
+	return (signal & kSunAvailable) != 0;
+}
+#	endif
+
 // Overdrive's current-frame DXR mask is the sole local shadow authority, so raster depth, displaced material
 // surfaces and receiver normals must not reject its visibility.
 struct NativeVisibilityContext
@@ -17,6 +37,9 @@ struct NativeVisibilityContext
 	uint2 pixel;
 	uint wordCount;
 	bool valid;
+#	if defined(RAYTRACED_ILLUMINATION)
+	float2 visibilityRange;
+#	endif
 };
 
 NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, bool enabled)
@@ -29,6 +52,17 @@ NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, bool enabled)
 		context.pixel = pixel;
 		context.wordCount = extent.z;
 		context.valid = all(pixel < extent.xy) && extent.z != 0u;
+#	if defined(RAYTRACED_ILLUMINATION)
+		const uint signal = ReadShadowSignal(pixel, extent);
+		context.valid = (signal & kShadowAvailable) != 0;
+		context.wordCount = extent.z ? extent.z - 1u : 0u;
+		context.pixel = uint2(int2(pixel) + ShadowSourceOffset(signal));
+		const float raw = VisibilityChannel(signal, 0u);
+		const float filtered = VisibilityChannel(signal, 8u);
+		const float quantum = 1.0f / kVisibilityByte;
+		context.visibilityRange = float2(saturate((filtered - raw) / max(quantum, 1 - raw)),
+		                                1 - saturate((raw - filtered) / max(quantum, raw)));
+#	endif
 	}
 	return context;
 }
@@ -44,6 +78,9 @@ bool NativeLightVisibility(uint index, NativeVisibilityContext context, out floa
 		const uint word = NativeLightShadowWords.Load(int4(context.pixel, index / kSurfaceLightsPerWord, 0));
 		const uint occlusion = (word >> ((index % kSurfaceLightsPerWord) * kSurfaceVisibilityBits)) & kSurfaceOcclusionMax;
 		value = 1.0f - float(occlusion) / float(kSurfaceOcclusionMax);
+#	if defined(RAYTRACED_ILLUMINATION)
+		value = lerp(context.visibilityRange.x, context.visibilityRange.y, value);
+#	endif
 	}
 	return valid;
 }

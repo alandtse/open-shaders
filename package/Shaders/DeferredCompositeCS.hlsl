@@ -230,8 +230,9 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	float3 color = linDiffuseColor + specularColor;
 
 #if defined(RAYTRACED_ILLUMINATION)
-	if (depth != FrameBuffer::FarPlaneDepth() && all(isfinite(positionWS.xyz))) {
-		const RaytracedIllumination::Lighting light = RaytracedIllumination::Resolve(dispatchID.xy, positionWS.xyz, normalWS, glossiness);
+	const float3 rayReflectance = ReflectanceTexture[dispatchID.xy];
+	if (any(albedo > 0) || any(rayReflectance > 0)) {
+		const RaytracedIllumination::Lighting light = RaytracedIllumination::Resolve(dispatchID.xy, normalWS, glossiness);
 		const float3 receiver = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
 		// Masks.z carries raster ambient luminance. Never occlude the direct or specular terms.
 		if (light.occlusion > 0) {
@@ -244,11 +245,10 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		}
 		color += light.diffuse * receiver;
 
-		const float3 reflectance = ReflectanceTexture[dispatchID.xy];
-		if (any(reflectance > 0)) {
+		if (any(rayReflectance > 0) && all(isfinite(positionWS.xyz))) {
 			const float3 reflected = reflect(normalize(positionWS.xyz), normalWS);
 			const float3 fallback = Color::IrradianceToLinear(Color::Ambient(max(0, SharedData::GetAmbient(reflected))) * Color::ReflectionNormalisationScale);
-			color += reflectance * (light.specular.rgb + fallback * (1.0f - saturate(light.specular.a)));
+			color += rayReflectance * (light.specular.rgb + fallback * (1.0f - saturate(light.specular.a)));
 		}
 	}
 #endif

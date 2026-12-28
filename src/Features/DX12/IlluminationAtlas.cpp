@@ -1,5 +1,7 @@
 #include "IlluminationAtlas.h"
+#include "IlluminationCapture.h"
 #include "NativeResourceUpload.h"
+#include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
 #include <directx/d3dx12.h>
@@ -24,6 +26,39 @@ namespace DX12Native
 				D3D12_RESOURCE_STATE_GENERIC_READ, name);
 		}
 		return storage.get();
+	}
+
+	ID3D12Resource* HitUpload::UpdateMoving(ID3D12Device* device)
+	{
+		TracyPlot("DX12.Illumination.MovingHitCache", int64_t(!movingDirty && !movingKeys.empty()));
+		if (!movingDirty)
+			return moving.get();
+		HitDirectory directory;
+		directory.instances.reserve(movingKeys.size());
+		directory.parts.reserve(movingKeys.size());
+		size_t uvBytes = 0;
+		for (const auto& key : movingKeys) {
+			directory.Append(key.material.get(), key.geometry, key.useUV ? uint32_t(uvBytes) : kHitNoResource);
+			if (key.useUV)
+				uvBytes += key.material->packedUVs.size() * sizeof(uint32_t);
+		}
+		auto* buffer = Reserve(moving, device, directory.Bytes() + uvBytes, L"RaytracedIllumination::MovingInstances");
+		if (uvBytes) {
+			Util::NativeUploadMapping mapping(buffer);
+			for (size_t i = 0; i < directory.instances.size(); ++i) {
+				auto& offset = directory.instances[i].offset;
+				if (offset == kHitNoResource)
+					continue;
+				offset += uint32_t(directory.Bytes());
+				const auto& packed = movingKeys[i].material->packedUVs;
+				mapping.Write(offset, packed.data(), packed.size() * sizeof(uint32_t));
+			}
+		}
+		if (directory.Bytes())
+			directory.Upload(buffer);
+		movingPaths = std::move(directory.paths);
+		movingDirty = false;
+		return buffer;
 	}
 
 	ID3D12Resource* IlluminationAtlas::Update(ID3D12Device* device, ID3D12GraphicsCommandList* list, HitUpload& slot, uint32_t scope,

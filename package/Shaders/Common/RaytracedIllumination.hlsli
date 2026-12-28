@@ -19,6 +19,8 @@ namespace DX12Native
 	RTI_CONST kIlluminationRRInputLayers = 7u;
 	RTI_CONST kIlluminationRRGI = 1u;
 	RTI_CONST kIlluminationRRSpecular = 2u;
+	RTI_CONST kIlluminationRRAO = 256u;
+	RTI_CONST kIlluminationRRShadow = 4u;
 #undef RTI_CONST
 #ifdef __cplusplus
 }
@@ -33,7 +35,7 @@ namespace RaytracedIllumination
 	static const uint kMotion = 5u;
 	static const uint kWaterMotionDepth = 6u;
 	static const float kMaxDistance = 60000.0f;
-	static const float kCacheCell = 12.0f;
+	static const float kCacheCell = 4.0f;
 
 	static const float kWaterHit = 2.0f;
 	static const float kWaterHole = 3.0f;
@@ -46,6 +48,12 @@ namespace RaytracedIllumination
 		specular = max(specular, 0.0f) * dielectric;
 		const float peak = max(specular.r, max(specular.g, specular.b));
 		return specular * (saturate(gloss) * maximum / max(maximum, peak));
+	}
+
+	float ReflectionGloss(float authored, float amount)
+	{
+		const float bias = 2.0f * amount - 1.0f;
+		return lerp(authored, bias > 0 ? 1.0f : 0.0f, abs(bias));
 	}
 
 	float ReflectionFilter(float roughness)
@@ -62,6 +70,8 @@ namespace RaytracedIllumination
 
 	float WaveRoughness(float4 plane)
 	{
+		if (!any(plane.xy))
+			return 0;
 		const float3 normal = WaveNormal(plane);
 		return NATIVE_WATER_ROUGHNESS(normal.xy / max(normal.z, EPSILON_DIVISION));
 	}

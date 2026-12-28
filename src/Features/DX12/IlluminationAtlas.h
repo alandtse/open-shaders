@@ -11,12 +11,23 @@ namespace DX12Native
 	/** @brief Scratch resources owned by one fence-protected illumination submission. */
 	struct HitUpload
 	{
+		struct MovingKey
+		{
+			std::shared_ptr<const DX12::IlluminationCapture> material;
+			uint32_t geometry = kHitNoResource;
+			bool useUV = false;
+		};
 		winrt::com_ptr<ID3D12Resource> camera, moving, lights, materials, tiles;
 		winrt::com_ptr<ID3D12DescriptorHeap> heap;
 		std::shared_ptr<const void> clusters;
+		std::vector<MovingKey> movingKeys;
+		std::vector<std::string> movingPaths;
+		bool movingDirty = true;
 
 		/** @brief Return a sufficiently large upload buffer, keeping a valid binding for empty ranges. */
 		static ID3D12Resource* Reserve(winrt::com_ptr<ID3D12Resource>& storage, ID3D12Device* device, size_t bytes, const wchar_t* name);
+		/** @brief Rebuild the retired slot's moving hit records only for material or layout changes. */
+		ID3D12Resource* UpdateMoving(ID3D12Device* device);
 	};
 
 	/** @brief Append-only texture tiles shared by all submissions on one command queue. */

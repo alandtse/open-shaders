@@ -66,16 +66,16 @@ namespace DX12Native
 			uint32_t flags, staticCount, movingCount, staticTextures;
 			float giStrength, reflectionStrength, giDistance, reflectionDistance;
 			float maxRoughness;
-			uint32_t lightCount, checkerMask, padding;
+			uint32_t lightCount, checkerMask, quarterMask;
 		};
 		static_assert(sizeof(TraceConstants) == D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		static_assert(offsetof(TraceConstants, checkerMask) == 248);
-		static_assert(kHitGI == kIlluminationRRGI && kHitReflection == kIlluminationRRSpecular);
+		static_assert(kHitGI == kIlluminationRRGI && kHitReflection == kIlluminationRRSpecular && kHitAO == kIlluminationRRAO);
 		constexpr UINT kGeometryStart = kInputCount + kOutputCount + 1;
 
 		struct Targets
 		{
-			UINT width, height;
+			UINT width, height, scale;
 			std::unique_ptr<WrappedResource> receivers, cache, diffuse, specular;
 			winrt::com_ptr<ID3D12DescriptorHeap> heap;
 			IlluminationRegeneration regeneration;
@@ -86,13 +86,13 @@ namespace DX12Native
 			uint32_t scope = 0;
 			bool requestedGuides = false;
 
-			Targets(const GraphicsBackend& backend, UINT w, UINT h, bool guides) :
-				width(w), height(h), requestedGuides(guides)
+			Targets(const GraphicsBackend& backend, UINT w, UINT h, UINT gridScale, bool guides) :
+				width(w), height(h), scale(gridScale), requestedGuides(guides)
 			{
 				auto* device = backend.d3d12Device.get();
 				D3D11_TEXTURE2D_DESC desc{};
-				desc.Width = ReceiverExtent(w);
-				desc.Height = ReceiverExtent(h);
+				desc.Width = scale == 1 ? w : ReceiverExtent(w);
+				desc.Height = scale == 1 ? h : ReceiverExtent(h);
 				desc.MipLevels = desc.SampleDesc.Count = 1;
 				desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 				desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -146,7 +146,7 @@ namespace DX12Native
 
 			UINT Groups(UINT axis) const
 			{
-				constexpr UINT extent = kIlluminationScale * kIlluminationGroup;
+				const UINT extent = scale * kIlluminationGroup;
 				return (axis + extent - 1) / extent;
 			}
 		};
@@ -258,7 +258,7 @@ namespace DX12Native
 			}
 		}
 
-		Submission* Begin(UINT width, UINT height, bool guides)
+		Submission* Begin(UINT width, UINT height, UINT scale, bool guides)
 		{
 			shaders.Update([this](Util::AsyncShaderSet& queue) {
 				Util::AsyncShaderSet::Defines defines;
@@ -276,15 +276,15 @@ namespace DX12Native
 			const auto available = std::ranges::find(submissions, 0u, &Submission::completion);
 			if (available == submissions.end())
 				return nullptr;
-			if (!current || current->width != width || current->height != height || current->requestedGuides != guides) {
+			if (!current || current->width != width || current->height != height || current->scale != scale || current->requestedGuides != guides) {
 				try {
-					current = std::make_shared<Targets>(backend, width, height, guides);
+					current = std::make_shared<Targets>(backend, width, height, scale, guides);
 				} catch (const std::exception& error) {
 					if (!guides)
 						throw;
 					logger::warn("[Raytraced Illumination] Reconstruction guides unavailable: {}. Using spatial resolve.", error.what());
-					if (!current || current->width != width || current->height != height)
-						current = std::make_shared<Targets>(backend, width, height, false);
+					if (!current || current->width != width || current->height != height || current->scale != scale)
+						current = std::make_shared<Targets>(backend, width, height, scale, false);
 					current->requestedGuides = true;
 				}
 			}
@@ -313,7 +313,8 @@ namespace DX12Native
 				context->ClearUnorderedAccessViewUint(current->cache->uav, zero);
 				current->scope = scope;
 			}
-			ID3D11ShaderResourceView* sources[]{ inputs.main, inputs.normalGloss, inputs.reflectance, inputs.depth, inputs.receiverDepth, inputs.albedo, inputs.motion };
+			ID3D11ShaderResourceView* sources[]{ inputs.main, inputs.normalGloss, inputs.reflectance, inputs.receiverDepth ? nullptr : inputs.depth,
+				inputs.receiverDepth, inputs.albedo, inputs.motion };
 			ID3D11UnorderedAccessView* outputs[]{ current->receivers->uav, current->cache->uav };
 			globals::state->BindSharedDataCS(context);
 			context->CSSetShaderResources(0, UINT(std::size(sources)), sources);
@@ -372,12 +373,13 @@ namespace DX12Native
 			const bool reflection = (plan.active & kHitReflection) != 0;
 			const bool shade = (settings.TraceGI() && settings.offscreenGI) || (reflection && settings.offscreenReflections);
 			const bool hitData = shade || (plan.active && slot.scene->inputs->illuminationCutouts);
-			constants.flags = plan.active | settings.OcclusionFlags() | (reflection && settings.waterReflections ? kHitWater : 0) |
+			constants.flags = plan.active | settings.OcclusionFlags() | (reflection && settings.TraceWater() ? kHitWater : 0) |
 			                  (settings.offscreenGI ? kHitOffscreenGI : 0) |
 			                  (settings.offscreenReflections ? kHitOffscreenReflection : 0) |
 			                  (settings.secondaryShadows ? kHitShadows : 0) |
 			                  (slot.targets->distances ? kHitRecordDistances : 0);
 			constants.checkerMask = plan.checker;
+			constants.quarterMask = plan.quarter;
 			constants.giStrength = settings.TraceGI() ? settings.giStrength : 0.f;
 			constants.reflectionStrength = settings.reflectionStrength;
 			constants.giDistance = settings.TraceGI() ? settings.giDistance : settings.aoRadius;
@@ -413,43 +415,30 @@ namespace DX12Native
 				for (const auto& page : geometry->pages)
 					bindRaw(page.get());
 			}
-			HitDirectory directory;
-			size_t uvBytes = 0;
-			if (moving) {
-				constants.movingCount = uint32_t(moving->surfaces.size());
-				directory.instances.reserve(constants.movingCount);
-				directory.parts.reserve(constants.movingCount);
-				for (const auto& surface : moving->surfaces) {
-					const auto* capture = surface.illumination.get();
-					uint32_t index = kHitNoResource, offset = kHitNoResource;
-					if (surface.renderPositions && surface.renderIndices && next + 2 <= kHitGeometrySlots) {
-						index = next;
-						bindRaw(surface.renderPositions.get());
-						bindRaw(surface.renderIndices.get());
-						if (capture && capture->packedUVs.size() == surface.vertexCount && reflection && settings.offscreenReflections) {
-							offset = uint32_t(uvBytes);
-							uvBytes += capture->packedUVs.size() * sizeof(uint32_t);
-						}
-					}
-					directory.Append(capture, index, offset);
+			constants.movingCount = moving ? uint32_t(moving->surfaces.size()) : 0;
+			if (upload.movingKeys.size() != constants.movingCount) {
+				upload.movingDirty = true;
+				upload.movingKeys.resize(constants.movingCount);
+			}
+			for (size_t i = 0; i < constants.movingCount; ++i) {
+				const auto& surface = moving->surfaces[i];
+				const auto& capture = surface.illumination;
+				uint32_t index = kHitNoResource;
+				if (surface.renderPositions && surface.renderIndices && next + 2 <= kHitGeometrySlots) {
+					index = next;
+					bindRaw(surface.renderPositions.get());
+					bindRaw(surface.renderIndices.get());
+				}
+				const bool uv = index != kHitNoResource && reflection && settings.offscreenReflections &&
+				                capture && capture->packedUVs.size() == surface.vertexCount;
+				auto& key = upload.movingKeys[i];
+				if (key.material != capture || key.geometry != index || key.useUV != uv) {
+					upload.movingDirty = true;
+					key = { capture, index, uv };
 				}
 			}
-			auto* dynamic = HitUpload::Reserve(upload.moving, device, directory.Bytes() + uvBytes, L"RaytracedIllumination::MovingInstances");
-			if (uvBytes) {
-				Util::NativeUploadMapping mapping(dynamic);
-				for (size_t i = 0; i < directory.instances.size(); ++i) {
-					auto& offset = directory.instances[i].offset;
-					if (offset == kHitNoResource)
-						continue;
-					offset += uint32_t(directory.Bytes());
-					const auto& packed = moving->surfaces[i].illumination->packedUVs;
-					mapping.Write(offset, packed.data(), packed.size() * sizeof(uint32_t));
-				}
-			}
-			if (directory.Bytes())
-				directory.Upload(dynamic);
-
-			auto* tiles = hitData ? atlas.Update(device, list, upload, slot.scene->scope, geometry, directory.paths) : dynamic;
+			auto* dynamic = upload.UpdateMoving(device);
+			auto* tiles = hitData ? atlas.Update(device, list, upload, slot.scene->scope, geometry, upload.movingPaths) : dynamic;
 			ID3D12DescriptorHeap* heaps[]{ upload.heap.get() };
 			list->SetDescriptorHeaps(1, heaps);
 			list->SetComputeRootDescriptorTable(Textures, upload.heap->GetGPUDescriptorHandleForHeapStart());
@@ -499,9 +488,9 @@ namespace DX12Native
 				IlluminationFilterInputs inputs{
 					targets.receivers->resource.get(), targets.diffuse->resource.get(), targets.specular->resource.get(),
 					targets.distances.get(), constants.stamp, targets.scope,
-					plan.regeneration, plan.checker, reset, settings.waterReflections };
+					plan.regeneration, plan.checker, reset, plan.quarter, targets.scale, &settings };
 				const auto regenerated = targets.regeneration.Record(device, list, inputs, slot.regeneration);
-				inputs.signals = plan.DenoiseOutputs(regenerated, settings.TraceAO());
+				inputs.signals = plan.DenoiseOutputs(regenerated);
 				targets.denoise.Record(backend, list, inputs, regenerated, targets.outputs, slot.filter);
 				targets.lastSettings = settings;
 				TracyPlot("DX12.Illumination.Regenerated", int64_t(regenerated));
@@ -560,7 +549,7 @@ namespace DX12Native
 	bool IlluminationPass::Submit(const GraphicsBackend& backend, const IlluminationInputs& inputs, const DX12::IlluminationSettings& settings,
 		std::shared_ptr<const TopLevel> scene, std::shared_ptr<const CharacterCasterFrame> moving)
 	{
-		if (failed || !scene || !scene->acceleration || !scene->inputs || !inputs.main || !inputs.normalGloss || !inputs.reflectance || !inputs.depth)
+		if (failed || !scene || !scene->acceleration || !scene->inputs || !inputs.main || !inputs.normalGloss || !inputs.reflectance)
 			return false;
 		if (!inputs.width || !inputs.height || inputs.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
 			inputs.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
@@ -568,12 +557,12 @@ namespace DX12Native
 		CS_GPU_PASS("RaytracedIllumination::Trace");
 		try {
 			const DX12::IlluminationPlan plan(settings);
-			if (!plan.active && !settings.OcclusionFlags())
+			if (plan.active ? !inputs.receiverDepth : (!inputs.depth || !settings.OcclusionFlags()))
 				return false;
 			if (!resources)
 				resources = std::make_shared<Resources>(backend);
 			const bool guides = (plan.regeneration || plan.denoise) && inputs.albedo && inputs.motion;
-			auto* slot = resources->Begin(inputs.width, inputs.height, guides);
+			auto* slot = resources->Begin(inputs.width, inputs.height, plan.scale, guides);
 			if (!slot)
 				return false;
 			slot->scene = std::move(scene);

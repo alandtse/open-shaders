@@ -156,6 +156,7 @@ private:
 	DX12Native::IlluminationWorld illuminationWorld;
 	DX12Native::IlluminationPass illumination;
 	DX12::IlluminationSettings frameIllumination;
+	float4 dominantLight{};
 	bool shareReceiver = false;
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;

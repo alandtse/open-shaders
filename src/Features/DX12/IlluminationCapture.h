@@ -45,6 +45,8 @@ namespace DX12
 		bool hasUV = false;
 		// Nonzero only for supplemental foliage. Existing alpha-baked shadow meshes retain their exact geometry.
 		uint32_t alphaCutoff = 0;
+
+		bool operator==(const IlluminationPart&) const = default;
 	};
 
 	/** @brief One model-space motion profile shared by all placements of the same mesh. */
@@ -67,6 +69,12 @@ namespace DX12
 		std::vector<std::array<float, 12>> extraPlacements;
 		uint64_t uvKey = 0;
 		std::shared_ptr<const VegetationMotion> motion;
+
+		/** @brief Compare immutable hit data independently of this frame's skinned positions. */
+		[[nodiscard]] bool SameMovingSurface(const IlluminationCapture& other) const
+		{
+			return parts == other.parts && packedUVs == other.packedUVs;
+		}
 
 		/** @brief Distinguishes UV variants sharing identical positions and indices. */
 		[[nodiscard]] static uint64_t UVKey(std::span<const uint32_t> values)

@@ -5,16 +5,23 @@
 #include <memory>
 #include <winrt/base.h>
 
+namespace DX12
+{
+	struct IlluminationSettings;
+}
+
 namespace DX12Native
 {
-	/** @brief Signals/checker bits: 1 GI, 2 unified reflections. Trace when (x+y+frame) is even. */
+	/** @brief Sampling and reconstruction parameters for a shared receiver grid. */
 	struct IlluminationFilterInputs
 	{
 		ID3D12Resource* receivers;  // Seven layers, NON_PIXEL_SHADER_RESOURCE.
 		ID3D12Resource *diffuse, *specular;  // UAV, with receiver class and coverage in alpha.
 		ID3D12Resource* distances;  // UAV with signed GI/reflection ray lengths in xy. A miss is -1.
 		uint32_t frame, scope, signals, checker;
-		bool reset, waterReflections;
+		bool reset;
+		uint32_t quarter, scale;
+		const DX12::IlluminationSettings* settings;
 	};
 
 	/** @brief Shared descriptor layout and shader loader for the two reconstruction passes. */

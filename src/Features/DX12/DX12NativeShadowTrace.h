@@ -4,6 +4,8 @@
 #include "DX12NativeAcceleration.h"
 #include "Globals.h"
 #include "GraphicsInterop.h"
+#include "IlluminationPipeline.h"
+#include "IlluminationSettings.h"
 #include "VideoMemoryBudget.h"
 
 #include <array>
@@ -23,7 +25,8 @@ namespace NativeLLF
 namespace DX12Native
 {
 	struct CharacterCasterFrame;
-	/** @brief Shared CPU-side limit for prepared lights submitted to the native shadow RayQuery. */
+	class IlluminationShadowFilter;
+	/** @brief Shared CPU-side limit for prepared lights submitted to native shadows. */
 	inline constexpr uint32_t kMaxShadowLights = DX12::kMaxPreparedLights;
 
 	/** @brief Controls for one native shadow visibility dispatch. */
@@ -32,6 +35,10 @@ namespace DX12Native
 		uint32_t viewportWidth = 0, viewportHeight = 0;
 		bool captureDebugLights = false;
 		bool shareReceiver = false;
+		bool illumination = false, allQuarter = false, stochastic = false;
+		float emitterRadius = 0.0f;
+		float4 dominantLight{};
+		DX12::IlluminationTrace shadowTrace;
 		uint32_t debugPreparedCount = 0;
 		float reach = 0.0f;
 		float nearExclusionRadius = kNativeNearExclusionRadius;
@@ -42,7 +49,7 @@ namespace DX12Native
 		std::shared_ptr<const CharacterCasterFrame> characters;
 
 		/** @brief Reports whether static guides participate in this dispatch. */
-		bool UsesStaticGuides() const { return staticLightGuides && diagnosticGeometryMask == 0xffu; }
+		bool UsesStaticGuides() const { return staticLightGuides && diagnosticGeometryMask == 0xffu && !(stochastic && emitterRadius > 0.0f); }
 	};
 
 	/** @brief Edge length in pixels of the shadow diagnostic capture. */
@@ -93,6 +100,11 @@ namespace DX12Native
 		bool diagnosticPending = false;
 		// Packed R32_UINT occlusion words, two bits per inventory index. The DX11 consumer retains this frame through its completion fence.
 		std::unique_ptr<WrappedResource> lightVisibility;
+		winrt::com_ptr<ID3D12Resource> rawShadow;
+		std::shared_ptr<void> filterLifetime;
+		std::weak_ptr<void> filterLayout;
+		winrt::com_ptr<ID3D12DescriptorHeap> filterViews;
+		bool dominantVisibility = false;
 		winrt::com_ptr<ID3D11Fence> lightVisibilityFence;
 		uint64_t lightVisibilityValue = 0;
 		uint32_t lightVisibilityCapacity = 0;
@@ -137,7 +149,7 @@ namespace DX12Native
 		void BeginFrame(uint32_t frame);
 		/** @brief Prepares immutable pipeline state on the native CPU executor. */
 		void Prepare(const GraphicsBackend& requested, uint32_t width = 0, uint32_t height = 0,
-			std::shared_ptr<const NativeLLF::Frame> inventory = {}, uint32_t frame = 0, bool shareReceiver = false);
+			std::shared_ptr<const NativeLLF::Frame> inventory = {}, uint32_t frame = 0, bool shareReceiver = false, bool illumination = false);
 		/** @brief Prepares static visibility guides for the current scene and inventory. */
 		void PrewarmStaticGuides(const GraphicsBackend&, std::shared_ptr<const TopLevel>, std::shared_ptr<const NativeLLF::Frame>, uint32_t frame, const ShadowTraceControls&);
 		/** @brief Reports whether a visibility offer exists for a frame. */
@@ -192,12 +204,12 @@ namespace DX12Native
 		void FinishSlotPreparation(bool wait, uint32_t width, uint32_t height, uint32_t lightCount);
 		bool IsIdle(const std::shared_ptr<ShadowMaskFrame>& slot) const;
 		uint64_t TrackedSlotBytes() const;
-		static std::shared_ptr<ShadowMaskFrame> CreateSlot(const GraphicsBackend&, ID3D12PipelineState*, uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked, bool shareReceiver);
+		static std::shared_ptr<ShadowMaskFrame> CreateSlot(const GraphicsBackend&, ID3D12PipelineState*, uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked, bool shareReceiver, bool illumination);
 		std::shared_ptr<Warmup> warmup;
 		std::shared_ptr<Pending> pending;
 		std::function<void()> pendingWork;
 		void AdoptWarmup();
-		void Initialize(const GraphicsBackend& requested);
+		void Initialize(const GraphicsBackend& requested, bool illumination);
 		/** @brief State shared by the shadow visibility recording helpers. */
 		struct RecordingParams;
 		/** @brief Records and submits one shadow visibility dispatch. */
@@ -213,6 +225,8 @@ namespace DX12Native
 		SharedFence visibilityReady;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline, softPipeline;
+		IlluminationPipeline visibilityPipeline;
+		std::shared_ptr<IlluminationShadowFilter> shadowFilter;
 		// Three queued frames, the DXGI default, the one before them, the new one and a second trace of it.
 		std::array<std::shared_ptr<ShadowMaskFrame>, 6> slots;
 		std::shared_ptr<ShadowMaskFrame> current;

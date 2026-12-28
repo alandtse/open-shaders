@@ -58,7 +58,9 @@ namespace DX12Native
 	{
 		uint32_t frame = UINT32_MAX, scope = 0, parts = 0, vertices = 0, triangles = 0;
 		uint64_t allocationBytes = 0, readyValue = 0;
-		uint32_t allowedAge = 0, rigidInstances = 0, actorRefits = 0;
+		uint32_t allowedAge = 0, rigidInstances = 0, refits = 0;
+		uint32_t combinedInstances = 0;
+		bool canRefitMovers = false;
 		std::vector<uint32_t> topologyIndices;
 		std::vector<CharacterSurface> surfaces;
 		CasterBounds bounds;
@@ -97,6 +99,7 @@ namespace DX12Native
 		}
 		static constexpr uint32_t kMaxActors = 24, kMaxParts = 128, kMaxVertices = 262144,
 								  kMaxIndices = 786432, kMaxBones = 8192, kMaxPartitions = 64;
+		static constexpr uint32_t kMaxRefits = 16;
 		struct Vertex
 		{
 			std::array<float, 3> position;
@@ -900,6 +903,7 @@ namespace DX12Native
 			if (captureIllumination && mesh.materialIdentity != material) {
 				mesh.surface.illumination = CaptureRigidSurface(runtime, mesh.surface.vertexCount);
 				mesh.materialIdentity = material;
+				++moverRevision;
 			}
 			if (observed) {
 				mesh.lastFrame = frame;
@@ -936,6 +940,8 @@ namespace DX12Native
 			}
 			const auto existing = std::ranges::find_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; });
 			if (existing != movers.end()) {
+				if (captureIllumination)
+					mesh.observedSlot = size_t(existing - movers.begin());
 				if (existing->mesh != found->second || existing->transform != transform || existing->mask != mask) {
 					*existing = { found->second, transform, mask };
 					++moverRevision;
@@ -943,6 +949,8 @@ namespace DX12Native
 				return;
 			}
 			seenMovers.push_back(&geometry);
+			if (captureIllumination)
+				mesh.observedSlot = movers.size();
 			movers.push_back({ found->second, transform, mask });
 			++moverRevision;
 		}
@@ -951,7 +959,8 @@ namespace DX12Native
 		bool SkipRepeatedMoverObservation(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope,
 			const GeometryParticipation& participation)
 		{
-			if (DX12::WorkloadBudget().Stage() < 6 || !moverPlayerValid || moverScope != scope || moverFrame != frame)
+			if (moverScope != scope || moverFrame != frame ||
+				(captureIllumination ? movers.empty() : DX12::WorkloadBudget().Stage() < 6 || !moverPlayerValid))
 				return false;
 			auto* tri = geometry.AsTriShape();
 			const auto& runtime = geometry.GetGeometryRuntimeData();
@@ -973,6 +982,8 @@ namespace DX12Native
 				mesh.ownerEpoch != DX12::WorkloadBudget().ObservationEpoch() ||
 				mesh.parentIdentity != reinterpret_cast<uintptr_t>(geometry.parent) || mesh.lastObservedTransform != Rows(geometry.world))
 				return false;
+			if (captureIllumination)
+				return !participation.illuminationOnly && mesh.observedSlot < movers.size() && movers[mesh.observedSlot].mesh == found->second;
 			const auto& position = geometry.world.translate;
 			const auto distance = DX12::LightInfluenceDistance(double(position.x) - moverPlayerPosition[0],
 				double(position.y) - moverPlayerPosition[1], double(position.z) - moverPlayerPosition[2], 0);
@@ -1006,6 +1017,7 @@ namespace DX12Native
 			movers.clear();
 			seenMovers.clear();
 			moverMeshes.clear();
+			actorMaterials = {};
 			for (auto& cache : actorInfluences)
 				cache.Trim(0);
 		}
@@ -1432,10 +1444,9 @@ namespace DX12Native
 				}
 			}
 
-			constexpr uint32_t kMaxActorRefits = 16;
 			refit = reuse && bottomInfo.UpdateScratchDataSizeInBytes && topInfo.UpdateScratchDataSizeInBytes &&
 			        (*selected)->vertices == snapshot.vertices.size() && (*selected)->topologyIndices == snapshot.indices &&
-			        (*selected)->actorRefits < kMaxActorRefits;
+			        (*selected)->refits < kMaxRefits;
 			reusedUnsubmitted = reuse;
 			next = reuse ? *selected : std::make_shared<CharacterCasterFrame>();
 			next->frame = frame;
@@ -1467,10 +1478,6 @@ namespace DX12Native
 				UpdateTable(next->palette.get(), snapshot.bones);
 				if (next->topologyIndices != snapshot.indices)
 					UpdateTable(next->indices.get(), snapshot.indices);
-			}
-			if (captureIllumination) {
-				next->surfaces.clear();
-				next->surfaces.push_back({ next->positions, next->indices, uint32_t(snapshot.vertices.size()), std::move(snapshot.illumination) });
 			}
 			D3D12_RAYTRACING_INSTANCE_DESC instance{};
 			instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
@@ -1552,12 +1559,20 @@ namespace DX12Native
 				bool reuse = false, refit = false;
 				if (!PrepareActorFrameResources(device.get(), frame, scope, input, inputs, sizing, selected, next, reuse, refit, reusedUnsubmitted))
 					return;
+				if (captureIllumination) {
+					auto previous = actorMaterials[group].lock();
+					if (!previous || !snapshot.illumination || !previous->SameMovingSurface(*snapshot.illumination))
+						previous = std::move(snapshot.illumination);
+					actorMaterials[group] = previous;
+					next->surfaces.clear();
+					next->surfaces.push_back({ next->positions, next->indices, inputs.vertexCount, std::move(previous) });
+				}
 				RecordActorCommands(next, inputs, reuse, refit);
 				next->readyValue = UINT64_MAX;
 				*selected = next;
 				if (!refit)
 					next->topologyIndices = std::move(snapshot.indices);
-				next->actorRefits = refit ? next->actorRefits + 1u : 0u;
+				next->refits = refit ? next->refits + 1u : 0u;
 				reusedUnsubmitted = false;
 				ID3D12CommandList* lists[]{ next->commands.get() };
 				backend.commandQueue->ExecuteCommandLists(1, lists);
@@ -1593,6 +1608,7 @@ namespace DX12Native
 				if (selected == moverSlots.end())
 					return;
 				auto next = *selected ? *selected : std::make_shared<CharacterCasterFrame>();
+				const auto previousCount = next->scope == scope && next->readyValue ? next->combinedInstances : 0u;
 				attempted = &*selected;
 				*attempted = next;
 				next->readyValue = 0;
@@ -1711,6 +1727,8 @@ namespace DX12Native
 				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS top{};
 				top.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
 				top.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+				if (captureIllumination)
+					top.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
 				top.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
 				top.NumDescs = kMaxMovers + 2;
 				if (!next->acceleration || !next->scratch || !next->instance) {
@@ -1719,7 +1737,9 @@ namespace DX12Native
 					if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes)
 						throw std::runtime_error("Rigid TLAS unsupported");
 					next->acceleration = makeBuffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"NativeLLF::RigidMoverTLAS");
-					next->scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON, L"NativeLLF::RigidMoverTLASScratch");
+					next->canRefitMovers = captureIllumination && info.UpdateScratchDataSizeInBytes;
+					const auto scratchBytes = next->canRefitMovers ? std::max(info.ScratchDataSizeInBytes, info.UpdateScratchDataSizeInBytes) : info.ScratchDataSizeInBytes;
+					next->scratch = makeBuffer(scratchBytes, D3D12_RESOURCE_STATE_COMMON, L"NativeLLF::RigidMoverTLASScratch");
 					next->instance = makeBuffer(uint64_t(kMaxMovers + 2) * sizeof(instances.front()), D3D12_RESOURCE_STATE_GENERIC_READ, L"NativeLLF::RigidMoverInstance", D3D12_HEAP_TYPE_UPLOAD);
 				}
 				if (!built.empty()) {
@@ -1732,6 +1752,11 @@ namespace DX12Native
 				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 				build.Inputs = top;
 				build.DestAccelerationStructureData = next->acceleration->GetGPUVirtualAddress();
+				const bool refit = next->canRefitMovers && previousCount == top.NumDescs && next->refits < kMaxRefits;
+				if (refit) {
+					build.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+					build.SourceAccelerationStructureData = build.DestAccelerationStructureData;
+				}
 				build.ScratchAccelerationStructureData = next->scratch->GetGPUVirtualAddress();
 				cmd->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
 				const auto ready = CD3DX12_RESOURCE_BARRIER::UAV(next->acceleration.get());
@@ -1744,6 +1769,10 @@ namespace DX12Native
 				const auto value = ++nextMoverFence;
 				DX::ThrowIfFailed(backend.commandQueue->Signal(moverCompletion.get(), value));
 				next->readyValue = value;
+				next->combinedInstances = top.NumDescs;
+				next->refits = refit ? next->refits + 1u : 0u;
+				if (captureIllumination)
+					TracyPlot("DX12.Characters.MoverRefit", int64_t(refit));
 				for (auto& [mesh, blas] : built) {
 					mesh->blas = std::move(blas);
 					mesh->positions.clear();
@@ -1767,6 +1796,7 @@ namespace DX12Native
 			RE::NiPointer<RE::BSGeometry> geometry;
 			CharacterSurface surface;
 			uintptr_t materialIdentity = 0;
+			size_t observedSlot = 0;
 			std::vector<std::array<float, 3>> positions;
 			CasterBounds localBounds;
 			std::vector<uint32_t> indices;
@@ -1796,6 +1826,7 @@ namespace DX12Native
 		std::array<std::shared_ptr<CharacterCasterFrame>, 2> actorFrames;
 		std::array<ActorBuildSizing, 2> actorSizing{};
 		std::array<InfluenceCache, 2> actorInfluences{};
+		std::array<std::weak_ptr<const DX12::IlluminationCapture>, 2> actorMaterials;
 		std::shared_ptr<ActorWork> pendingActors;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;

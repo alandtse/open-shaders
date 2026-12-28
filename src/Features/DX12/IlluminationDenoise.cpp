@@ -4,6 +4,7 @@
 #include "GpuPass.h"
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
+#include "IlluminationSettings.h"
 #include "NativeResourceUpload.h"
 #include "VideoMemoryBudget.h"
 #include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
@@ -22,7 +23,7 @@ namespace DX12Native
 		{
 			UINT width, height, signals, history;
 			float jitterX, jitterY;
-			UINT regenerated;
+			UINT quarter, checker;
 		};
 		constexpr UINT kWords = sizeof(Constants) / sizeof(uint32_t);
 		struct History
@@ -113,7 +114,11 @@ namespace DX12Native
 			const float x = graphics->projectionPosScaleX * float(width) * 0.5f;
 			const float y = -graphics->projectionPosScaleY * float(height) * 0.5f;
 			const bool reuse = valid && !inputs.reset && lastFrame + 1 == inputs.frame && lastScope == inputs.scope && lastRegenerated == regenerated;
-			const Constants params{ width, height, signals, reuse ? 1u : 0u, jitterX - x, jitterY - y, regenerated };
+			const UINT channels = (signals & kIlluminationRRSpecular) |
+			                      (inputs.settings->TraceGI() ? kIlluminationRRGI : 0u) |
+			                      (inputs.settings->TraceAO() ? kIlluminationRRAO : 0u);
+			const UINT quarter = inputs.scale == 1 ? inputs.quarter : 0u;
+			const Constants params{ width, height, channels & ~regenerated, reuse ? 1u : 0u, jitterX - x, jitterY - y, quarter, inputs.checker };
 
 			const auto sync = CD3DX12_RESOURCE_BARRIER::UAV(nullptr);
 			commands->ResourceBarrier(1, &sync);

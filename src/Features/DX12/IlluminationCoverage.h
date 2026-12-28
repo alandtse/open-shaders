@@ -83,7 +83,7 @@ namespace DX12Native
 		return uint32_t(std::clamp(firstAccepted, 1.f, float(kRejectAll)));
 	}
 
-	/** @brief Secondary-only instances cannot occlude primary or shadow rays. */
+	/** @brief Supplemental receivers remain outside the standalone visibility and caster masks. */
 	[[nodiscard]] constexpr uint32_t StaticGeometryMask(bool prepared, bool receiver, bool caster, bool illumination)
 	{
 		if (!receiver && !caster && illumination)

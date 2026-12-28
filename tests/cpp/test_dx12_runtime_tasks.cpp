@@ -11,6 +11,8 @@
 #include "Features/DX12/FullShadowLightConsolidation.h"
 #include "Features/DX12/GeometryEquivalencePolicy.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
+#include "Features/DX12/IlluminationCapture.h"
+#include "Features/DX12/IlluminationSettings.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/ShadowSlotPolicy.h"
@@ -89,6 +91,248 @@ TEST_CASE("Whole interiors use enumeration and memory rather than spatial or lig
 	CHECK(ConsolidationRetryDelayMs(1) == 2000);
 	CHECK(ConsolidationRetryDelayMs(3) == 8000);
 	CHECK(ConsolidationRetryDelayMs(100) == 64000);
+}
+
+TEST_CASE("Illumination borrows idle shader workers only under unthrottled demand", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	CHECK(IlluminationHelperLimit(0) == 0);
+	CHECK(IlluminationHelperLimit(4) == 0);
+	CHECK(IlluminationHelperLimit(6) == 1);
+	CHECK(IlluminationHelperLimit(16) == 4);
+	BS::thread_pool<> compiler(1);
+	auto scheduler = std::make_shared<TaskScheduler>(1, TestClock, kTestClockFrequency);
+	std::atomic<unsigned> offered = 0;
+	scheduler->EnableWorkerSharing(1, [&](TaskScheduler::Task task) {
+		++offered;
+		compiler.detach_task(std::move(task));
+		return true;
+	});
+
+	std::mutex mutex;
+	std::condition_variable cv;
+	unsigned started = 0;
+	bool release = false;
+	const auto block = [&] {
+		std::unique_lock lock(mutex);
+		++started;
+		cv.notify_all();
+		cv.wait(lock, [&] { return release; });
+	};
+	CHECK(scheduler->TrySubmit(TaskLane::CharacterPrepare, block));
+	{
+		std::unique_lock lock(mutex);
+		CHECK(cv.wait_for(lock, std::chrono::seconds(2), [&] { return started == 1; }));
+	}
+	CHECK(scheduler->TrySubmit(TaskLane::CharacterPrepare, [] {}));
+	scheduler->SetPressure(0, true);
+	CHECK(scheduler->TrySubmit(TaskLane::Grouping, block));
+	scheduler->SetPressure(1, false);
+	CHECK(scheduler->TrySubmit(TaskLane::Grouping, block));
+	scheduler->SetPressure(0, false, false, kFirstThrottleStage);
+	CHECK(scheduler->TrySubmit(TaskLane::Grouping, block));
+	CHECK(offered.load() == 0);
+	scheduler->SetPressure(0, false);
+	CHECK(scheduler->TrySubmit(TaskLane::Grouping, block));
+	{
+		std::unique_lock lock(mutex);
+		CHECK(cv.wait_for(lock, std::chrono::seconds(2), [&] { return started == 2; }));
+		CHECK(scheduler->Snapshot().helpers == 1);
+		release = true;
+	}
+	cv.notify_all();
+	scheduler->Close();
+	compiler.wait();
+	CHECK(started == 5);
+	CHECK(scheduler->Snapshot().peakActive == 2);
+	CHECK(scheduler->Snapshot().assistedTasks >= 1);
+}
+
+TEST_CASE("A delayed shader worker never holds a native task during shutdown", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	TaskScheduler::Task held;
+	auto scheduler = std::make_shared<TaskScheduler>(1, TestClock, kTestClockFrequency);
+	scheduler->EnableWorkerSharing(1, [&](TaskScheduler::Task task) {
+		held = std::move(task);
+		return true;
+	});
+	std::atomic<bool> running = false, release = false;
+	std::atomic<unsigned> completed = 0;
+	REQUIRE(scheduler->TrySubmit(TaskLane::Acceleration, [&] {
+		running.store(true);
+		running.notify_all();
+		release.wait(false);
+	}));
+	running.wait(false);
+	CHECK(scheduler->TrySubmit(TaskLane::Acceleration, [&] { ++completed; }));
+	release.store(true);
+	release.notify_all();
+	scheduler->Close();
+	CHECK(completed.load() == 1);
+	REQUIRE(held);
+	held();
+	scheduler.reset();
+	held();
+	CHECK(completed.load() == 1);
+}
+
+TEST_CASE("Moving illumination metadata follows material ranges and UV contents", "[dx12][runtime-task]")
+{
+	DX12::IlluminationCapture actor;
+	actor.parts.emplace_back().path = "armor.dds";
+	actor.packedUVs = { 1, 2, 3 };
+	auto next = actor;
+	CHECK(actor.SameMovingSurface(next));
+	SECTION("tint") { next.parts.front().tint.x = 0.1f; }
+	SECTION("texture") { next.parts.front().path = "skin.dds"; }
+	SECTION("topology") { ++next.parts.front().firstTriangle; }
+	SECTION("UV") { ++next.packedUVs.front(); }
+	SECTION("emission") { next.parts.front().emission.x = 1; }
+	SECTION("material flags") { ++next.parts.front().flags; }
+	CHECK_FALSE(actor.SameMovingSurface(next));
+}
+
+TEST_CASE("Illumination presets retain each signal's sampling and FSR overrides", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	IlluminationSettings settings;
+	settings.stochasticShadows = true;
+	settings.dominantLight = false;
+	settings.emitterRadius = 13;
+	settings.angularRadius = 1.25f;
+	settings.reflectionGlossiness = 0.8f;
+	settings.occlusion = AmbientOcclusion::RayTraced;
+	settings.shadowTrace = { true, true, true, { 15.f, 0.2f, 20.f, 3.f, 0.9f, 0.04f } };
+	settings.giTrace = { false, true, false, { 8.f, 0.7f, 10.f, 1.f, 0.f, 0.1f } };
+	settings.aoTrace = { true, true, false, { 64.f, 0.3f, 1.f, 4.f, 0.1f, 0.07f } };
+	settings.reflectionTrace = { true, false, true, { 4.f, 0.5f, 15.f, 0.f, 1.f, 0.02f } };
+	const nlohmann::json saved = settings;
+	CHECK(nlohmann::json::parse(saved.dump()).get<IlluminationSettings>() == settings);
+
+	const auto old = nlohmann::json::parse(R"({"giTrace":{"checkerboard":true},"shadowTrace":{"rayRegeneration":true}})").get<IlluminationSettings>();
+	CHECK(old.giTrace.quarter);
+	CHECK(old.giTrace.checkerboard);
+	CHECK(old.aoTrace.quarter);
+	CHECK(old.reflectionTrace.quarter);
+	CHECK_FALSE(old.shadowTrace.quarter);
+	CHECK(old.shadowTrace.rayRegeneration);
+	CHECK(old.shadowTrace.fsr == RegenerationSettings{});
+}
+
+TEST_CASE("Malformed illumination settings cannot override other signals", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	const nlohmann::json input = {
+		{ "reflectionTrace", nullptr },
+		{ "shadowTrace", { { "quarter", "yes" }, { "fsr", false } } },
+		{ "aoTrace", { { "fsr", { { "maxRadiance", 0 }, { "stabilityBias", -5 }, { "normalStrength", 999 },
+			{ "radianceClip", "invalid" }, { "kernelRelaxation", 1.5 }, { "disocclusionThreshold", std::numeric_limits<float>::infinity() } } } } },
+		{ "emitterRadius", -10 }, { "angularRadius", 100 }, { "reflectionGlossiness", 1.2 }, { "occlusion", 999 }
+	};
+	const auto settings = input.get<IlluminationSettings>();
+	CHECK(settings.shadowTrace == IlluminationSettings{}.shadowTrace);
+	CHECK(settings.reflectionTrace == IlluminationTrace{});
+	CHECK(settings.giTrace == IlluminationTrace{});
+	CHECK(settings.occlusion == AmbientOcclusion::Off);
+	CHECK(settings.emitterRadius == settings.kEmitterRadius.minimum);
+	CHECK(settings.angularRadius == settings.kAngularRadius.maximum);
+	CHECK(settings.reflectionGlossiness == 1.f);
+	const auto& fsr = settings.aoTrace.fsr;
+	CHECK(fsr.maxRadiance == fsr.kRadiance.minimum);
+	CHECK(fsr.stabilityBias == fsr.kDefault);
+	CHECK(fsr.normalStrength == fsr.kNormal.maximum);
+	CHECK(fsr.radianceClip == fsr.kDefault);
+	CHECK(fsr.kernelRelaxation == fsr.kRelaxation.maximum);
+	CHECK(fsr.disocclusionThreshold == fsr.kDefault);
+}
+
+TEST_CASE("Water strength spans one hundred steps independently of opaque reflection strength", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	using namespace DX12Native;
+	for (int step = -1; step <= 101; ++step) {
+		const nlohmann::json input = { { "waterReflectionStrength", step / 100.0 + 0.004 }, { "reflectionStrength", 0 },
+			{ "enableGI", false }, { "reflectionGlossiness", 0.75 } };
+		const auto settings = input.get<IlluminationSettings>();
+		const auto expected = std::clamp(step, 0, 100) / 100.f;
+		CHECK(Util::ApproxEqual(settings.waterReflectionStrength, expected, Util::kNormalizedRangeEpsilon));
+		CHECK(settings.TraceWater() == (expected > 0));
+		CHECK(IlluminationPlan(settings).active == (expected > 0 ? kHitReflection : 0u));
+		CHECK(settings.reflectionGlossiness == 0.75f);
+	}
+	IlluminationSettings settings;
+	settings.enableGI = false;
+	settings.waterReflectionStrength = 0;
+	CHECK_FALSE(settings.TraceWater());
+	CHECK(IlluminationPlan(settings).active == kHitReflection);
+	settings.waterReflectionStrength = 1;
+	settings.waterReflections = false;
+	CHECK_FALSE(settings.TraceWater());
+	settings.waterReflections = true;
+	settings.enableReflections = false;
+	CHECK_FALSE(settings.TraceWater());
+	CHECK(IlluminationPlan(settings).active == 0);
+}
+
+TEST_CASE("Illumination sampling, checkerboard and regeneration are independent masks", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	using namespace DX12Native;
+	IlluminationSettings settings;
+	settings.occlusion = AmbientOcclusion::RayTraced;
+	settings.shadowTrace = { true, true, false };
+	const IlluminationPlan quarter(settings);
+	CHECK(quarter.active == kHitSignals);
+	CHECK(quarter.quarter == kHitSignals);
+	CHECK(quarter.scale == 2);
+	CHECK(quarter.checker == 0);
+	CHECK(quarter.regeneration == 0);
+	CHECK(ReceiverExtent(1921) == 961);
+	CHECK(ReceiverExtent(1081) == 541);
+	settings.giTrace = { true, false, false };
+	settings.aoTrace = { false, true, true };
+	settings.reflectionTrace = { true, true, true };
+	const IlluminationPlan mixed(settings);
+	CHECK(mixed.scale == 1);
+	CHECK(mixed.quarter == (kHitAO | kHitReflection));
+	CHECK(mixed.checker == (kHitGI | kHitReflection));
+	CHECK(mixed.regeneration == (kHitAO | kHitReflection));
+	CHECK(mixed.denoise == kHitSignals);
+	CHECK(mixed.DenoiseOutputs(0) == (kHitGI | kHitReflection));
+	CHECK(mixed.DenoiseOutputs(mixed.regeneration) == kHitGI);
+	CHECK(mixed.DenoiseOutputs(kHitGI | kHitReflection) == kHitGI);
+	CHECK(mixed.DenoiseOutputs(kHitGI | kHitAO) == kHitReflection);
+	CHECK(mixed.DenoiseOutputs(kHitSignals) == 0);
+	settings.enableGI = false;
+	CHECK(IlluminationPlan(settings).scale == 2);
+}
+
+TEST_CASE("Ray AO schedules independently and screen AO requires no indirect traversal", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	using namespace DX12Native;
+	IlluminationSettings settings;
+	settings.giStrength = settings.reflectionStrength = settings.waterReflectionStrength = 0;
+	settings.aoTrace = { true, true, false };
+	settings.occlusion = AmbientOcclusion::RayTraced;
+	const IlluminationPlan ao(settings);
+	CHECK(ao.active == kHitAO);
+	CHECK(ao.regeneration == kHitAO);
+	CHECK(ao.checker == kHitAO);
+	CHECK(ao.quarter == 0);
+	CHECK(ao.DenoiseOutputs(0) == kHitGI);
+	CHECK(ao.DenoiseOutputs(kHitAO) == 0);
+	CHECK((settings.OcclusionFlags() & (kHitScreenAO | kHitRayAO)) == kHitRayAO);
+	settings.occlusion = AmbientOcclusion::ScreenSpace;
+	CHECK((settings.OcclusionFlags() & (kHitScreenAO | kHitRayAO)) == kHitScreenAO);
+	CHECK(IlluminationPlan(settings).active == 0);
+	settings.occlusion = AmbientOcclusion::RayTraced;
+	settings.aoStrength = 0;
+	CHECK(settings.OcclusionFlags() == 0);
+	const IlluminationPlan off(settings);
+	CHECK((off.active | off.denoise | off.regeneration | off.quarter | off.checker) == 0);
+	CHECK(off.DenoiseOutputs(0) == 0);
 }
 
 TEST_CASE("Runtime geometry uses the pool while queue backpressure scales with capacity", "[dx12][runtime-task]")
@@ -339,6 +583,39 @@ TEST_CASE("DX12 empty tile classification distinguishes failure from completed e
 	CHECK_FALSE(KeepsPreviousContents(TilePreparationOutcome::Retry, true, false));
 	CHECK_FALSE(KeepsPreviousContents(TilePreparationOutcome::Ready, false, true));
 	CHECK_FALSE(KeepsPreviousContents(TilePreparationOutcome::Empty, false, true));
+}
+
+TEST_CASE("DXR shadow planes visit each camera pixel once and trace only the requested parity", "[dx12][shadow]")
+{
+	using namespace DX12Native;
+	constexpr uint32_t width = 17, height = 11;
+	for (const bool quarter : { false, true }) {
+		for (const bool checker : { false, true }) {
+			for (const bool reducedCamera : { false, true }) {
+				const ShadowTraceLayout grid(width, height, quarter, checker, reducedCamera);
+				const uint32_t flags = (quarter ? kQuarterShadow : 0u) | (checker ? kCheckerShadow : 0u);
+				const auto scale = quarter ? kIlluminationScale : 1u;
+				for (uint32_t frame = 0; frame < kCheckerPhases; ++frame) {
+					std::array<uint32_t, width * height> visits{};
+					for (uint32_t plane = 0; plane < grid.planes; ++plane) {
+						for (uint32_t y = 0; y < grid.rows; ++y) {
+							for (uint32_t x = 0; x < grid.columns; ++x) {
+								const auto px = ShadowPixelX(x, y, plane, frame, flags);
+								const auto py = ShadowPixelY(y, plane, flags);
+								if (px >= width || py >= height)
+									continue;
+								const bool sample = !(px % scale || py % scale) && (!checker || !((px / scale + py / scale + frame) & 1u));
+								CHECK(sample == (plane == 0));
+								CHECK(++visits[py * width + px] == 1u);
+							}
+						}
+					}
+					const auto expected = quarter && reducedCamera ? ReceiverExtent(width) * ReceiverExtent(height) : width * height;
+					CHECK(std::ranges::count(visits, 1u) == expected);
+				}
+			}
+		}
+	}
 }
 
 TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")

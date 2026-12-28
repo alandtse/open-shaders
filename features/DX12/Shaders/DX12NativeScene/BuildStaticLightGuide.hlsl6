@@ -1,3 +1,6 @@
+#if defined(RTI_PIPELINE)
+#	include "IlluminationVisibility.hlsli"
+#endif
 #include "Common/NativeRayVisibility.hlsli"
 
 RaytracingAccelerationStructure Scene : register(t0);
@@ -47,13 +50,22 @@ float StaticBlockerDistance(float3 position, float3 direction, float nearDistanc
 	ray.Direction = direction;
 	ray.TMin = nearDistance;
 	ray.TMax = farDistance;
+#if defined(RTI_PIPELINE)
+	return ClosestVisibility(Scene, ray, mask).distance;
+#else
 	RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
 	query.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
 	while (query.Proceed()) {}
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? query.CommittedRayT() : kGuideMiss;
+#endif
 }
 
+#if defined(RTI_PIPELINE)
+[shader("raygeneration")] void IlluminationRayGen() {
+	const uint3 id = DispatchRaysIndex();
+#else
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {
+#endif
 	uint width, height, layers;
 	Guide.GetDimensions(width, height, layers);
 	if (id.x >= width || id.y >= height || id.z >= layers || id.z >= LightCount)

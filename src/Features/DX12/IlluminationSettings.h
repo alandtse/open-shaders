@@ -2,28 +2,62 @@
 
 #include "Utils/MathUtils.h"
 #include "../../../package/Shaders/Common/IlluminationHit.hlsli"
+#include "../../../package/Shaders/Common/NativeReceiverGrid.hlsli"
 
 #include <nlohmann/json.hpp>
 
 namespace DX12
 {
+	/** @brief Live FidelityFX overrides. A negative value selects the provider default. */
+	struct RegenerationSettings
+	{
+		static constexpr float kDefault = -1.f;
+		static constexpr Util::Range kNormal{ 0.f, 256.f }, kStability{ 0.f, 1.f }, kRadiance{ 0.01f, 65504.f };
+		static constexpr Util::Range kClip{ 0.f, 10.f }, kRelaxation{ 0.f, 1.f }, kDisocclusion{ 0.f, 1.f };
+		float normalStrength = kDefault, stabilityBias = kDefault, maxRadiance = kDefault;
+		float radianceClip = kDefault, kernelRelaxation = kDefault, disocclusionThreshold = kDefault;
+		bool operator==(const RegenerationSettings&) const = default;
+	};
+
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(RegenerationSettings,
+		normalStrength, stabilityBias, maxRadiance, radianceClip, kernelRelaxation, disocclusionThreshold)
+
+	inline void from_json(const nlohmann::json& input, RegenerationSettings& values)
+	{
+		values = {};
+		const auto read = [&](const char* key, float& value, Util::Range range) {
+			if (const auto it = input.find(key); it != input.end() && it->is_number() && *it >= 0)
+				value = Util::ClampFinite(it->get<float>(), range.minimum, range.maximum, values.kDefault);
+		};
+		read("normalStrength", values.normalStrength, values.kNormal);
+		read("stabilityBias", values.stabilityBias, values.kStability);
+		read("maxRadiance", values.maxRadiance, values.kRadiance);
+		read("radianceClip", values.radianceClip, values.kClip);
+		read("kernelRelaxation", values.kernelRelaxation, values.kRelaxation);
+		read("disocclusionThreshold", values.disocclusionThreshold, values.kDisocclusion);
+	}
+
 	/** @brief Independent sampling and reconstruction choices for a lighting signal. */
 	struct IlluminationTrace
 	{
 		bool checkerboard = false;
 		bool rayRegeneration = false;
+		bool quarter = true;
+		RegenerationSettings fsr;
 		bool operator==(const IlluminationTrace&) const = default;
 	};
 
-	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(IlluminationTrace, checkerboard, rayRegeneration)
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(IlluminationTrace, checkerboard, rayRegeneration, quarter, fsr)
 
 	inline void from_json(const nlohmann::json& input, IlluminationTrace& values)
 	{
-		const auto enabled = [&](const char* key) {
+		const auto enabled = [&](const char* key, bool fallback = false) {
 			const auto entry = input.find(key);
-			return entry != input.end() && entry->is_boolean() && entry->get<bool>();
+			return entry != input.end() && entry->is_boolean() ? entry->get<bool>() : fallback;
 		};
-		values = { enabled("checkerboard"), enabled("rayRegeneration") };
+		values = { enabled("checkerboard"), enabled("rayRegeneration"), enabled("quarter", values.quarter) };
+		if (input.is_object())
+			values.fsr = input.value("fsr", RegenerationSettings{});
 	}
 
 	enum class AmbientOcclusion : uint32_t
@@ -41,6 +75,9 @@ namespace DX12
 		static constexpr Util::Range kRoughness{ 0.0f, 1.0f };
 		static constexpr Util::Range kAORadius{ 4.0f, kDistance.minimum };
 		static constexpr Util::Range kAOStrength{ 0.0f, 1.0f };
+		static constexpr Util::Range kEmitterRadius{ 0.f, 64.f };
+		static constexpr Util::Range kAngularRadius{ 0.f, 5.f };
+		static constexpr float kReflectionStep = 0.01f;
 		static constexpr float kDefaultDistance = 8192.0f;
 
 		bool enableGI = true;
@@ -57,10 +94,18 @@ namespace DX12
 		AmbientOcclusion occlusion = AmbientOcclusion::Off;
 		float aoRadius = 64.0f;
 		float aoStrength = 0.75f;
-		IlluminationTrace giTrace, reflectionTrace;
+		float waterReflectionStrength = 0.35f;
+		float reflectionGlossiness = 0.50f;
+		bool stochasticShadows = false;
+		bool dominantLight = true;
+		float emitterRadius = 4.f;
+		float angularRadius = 0.27f;
+		IlluminationTrace giTrace, reflectionTrace, aoTrace;
+		IlluminationTrace shadowTrace{ .quarter = false };
 		bool operator==(const IlluminationSettings&) const = default;
 
 		bool TraceGI() const { return enableGI && giStrength > 0; }
+		bool TraceWater() const { return enableReflections && waterReflections && waterReflectionStrength > 0; }
 		bool TraceAO() const { return occlusion == AmbientOcclusion::RayTraced && aoStrength > 0; }
 
 		/** @brief Keep the shared trace constants within one 256-byte CBV. */
@@ -79,7 +124,8 @@ namespace DX12
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(
 		IlluminationSettings, enableGI, enableReflections, waterReflections, offscreenGI, offscreenReflections,
 		secondaryShadows, giStrength, reflectionStrength, giDistance, reflectionDistance, maxRoughness, giTrace, reflectionTrace,
-		occlusion, aoRadius, aoStrength)
+		occlusion, aoRadius, aoStrength, waterReflectionStrength, reflectionGlossiness, stochasticShadows, dominantLight,
+		emitterRadius, angularRadius, shadowTrace, aoTrace)
 
 	/** @brief Load valid overrides individually, falling back to defaults for missing or malformed values. */
 	inline void from_json(const nlohmann::json& input, IlluminationSettings& values)
@@ -87,6 +133,9 @@ namespace DX12
 		values = {};
 		if (!input.is_object())
 			return;
+		if (const auto it = input.find("shadowTrace"); it != input.end())
+			from_json(*it, values.shadowTrace);
+		values.aoTrace = input.value("aoTrace", IlluminationTrace{});
 		values.giTrace = input.value("giTrace", IlluminationTrace{});
 		values.reflectionTrace = input.value("reflectionTrace", IlluminationTrace{});
 		const auto toggle = [&](const char* key, bool& value) {
@@ -97,6 +146,13 @@ namespace DX12
 			if (const auto it = input.find(key); it != input.end() && it->is_number())
 				value = Util::ClampFinite(it->get<float>(), range.minimum, range.maximum, value);
 		};
+		toggle("stochasticShadows", values.stochasticShadows);
+		toggle("dominantLight", values.dominantLight);
+		slider("emitterRadius", values.emitterRadius, values.kEmitterRadius);
+		slider("angularRadius", values.angularRadius, values.kAngularRadius);
+		slider("waterReflectionStrength", values.waterReflectionStrength, values.kRoughness);
+		slider("reflectionGlossiness", values.reflectionGlossiness, values.kRoughness);
+		values.waterReflectionStrength = Util::QuantizeFloat(values.waterReflectionStrength, values.kReflectionStep);
 		toggle("enableGI", values.enableGI);
 		toggle("enableReflections", values.enableReflections);
 		toggle("waterReflections", values.waterReflections);
@@ -118,31 +174,38 @@ namespace DX12
 	/** @brief Choose signals and reconstruction for one DXR dispatch. */
 	struct IlluminationPlan
 	{
-		uint32_t active = 0, checker = 0, regeneration = 0, denoise = 0;
+		uint32_t active = 0, checker = 0, regeneration = 0, denoise = 0, quarter = 0;
+		uint32_t scale = DX12Native::kIlluminationScale;
 
 		explicit IlluminationPlan(const IlluminationSettings& settings)
 		{
 			using namespace DX12Native;
 			const auto add = [&](uint32_t signal, const IlluminationTrace& options) {
 				active |= signal;
+				if (options.quarter)
+					quarter |= signal;
+				else
+					scale = 1;
 				if (options.checkerboard)
 					checker |= signal;
 				if (options.rayRegeneration)
 					regeneration |= signal;
 				denoise |= signal;
 			};
-			if (settings.TraceGI() || settings.TraceAO())
+			if (settings.TraceGI())
 				add(kHitGI, settings.giTrace);
-			if (!settings.TraceGI())
-				regeneration &= ~kHitGI;
-			if (settings.enableReflections && settings.reflectionStrength > 0)
+			if (settings.TraceAO())
+				add(kHitAO, settings.aoTrace);
+			if (settings.enableReflections && (settings.reflectionStrength > 0 || settings.TraceWater()))
 				add(kHitReflection, settings.reflectionTrace);
 		}
 
-		/** @brief FSR handles radiance only. Occlusion still needs the diffuse history. */
-		uint32_t DenoiseOutputs(uint32_t regenerated, bool traceAO) const
+		/** @brief GI and AO occupy separate channels of a common history. */
+		uint32_t DenoiseOutputs(uint32_t regenerated) const
 		{
-			return denoise & (~regenerated | (traceAO ? DX12Native::kHitGI : 0u));
+			using namespace DX12Native;
+			const auto native = denoise & ~regenerated;
+			return (native & kHitReflection) | ((native & (kHitGI | kHitAO)) ? kHitGI : 0u);
 		}
 	};
 }

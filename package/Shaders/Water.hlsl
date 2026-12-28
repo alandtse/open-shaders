@@ -832,8 +832,8 @@ float4 ResolveWaterRadiance(uint2 pixel, float waterHeight)
 	const float halfRelativePrecision = 1.0f / 1024.0f;
 	const float minimumPlaneTolerance = 1.0f;
 	const float tolerance = max(minimumPlaneTolerance, abs(waterHeight) * halfRelativePrecision);
-	const float2 origin = float2(pixel) / kIlluminationScale;
-	const uint2 center = pixel / kIlluminationScale;
+	const float2 origin = float2(pixel) / max(1u, SharedData::lightLimitFixSettings.IlluminationScale);
+	const uint2 center = uint2(origin);
 	const float2 blend = frac(origin);
 	float4 radiance = 0.0f;
 	bool missingCenter = false;
@@ -1054,15 +1054,27 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 	return result;
 }
 
+#			if defined(RAYTRACED_ILLUMINATION) && !defined(DYNAMIC_CUBEMAPS) && !defined(UNDERWATER)
+#				define NATIVE_WATER_WEIGHT
+bool UseNativeWaterWeight()
+{
+	const uint worldMask = Permutation::ExtraFlags::InWorld | Permutation::ExtraFlags::InReflection;
+	return SharedData::lightLimitFixSettings.IlluminationScale != 0 && SharedData::lightLimitFixSettings.WaterReflectionStrength >= 0 &&
+	       (Permutation::ExtraShaderDescriptor & worldMask) == Permutation::ExtraFlags::InWorld;
+}
+#			endif
+
 float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection, float distanceFactor, float skylightingSpecular)
 {
-#			if defined(RAYTRACED_ILLUMINATION) && !defined(DYNAMIC_CUBEMAPS) && !defined(UNDERWATER)
-	const uint worldMask = Permutation::ExtraFlags::InWorld | Permutation::ExtraFlags::InReflection;
-	if ((Permutation::ExtraShaderDescriptor & worldMask) == Permutation::ExtraFlags::InWorld) {
+#			if defined(NATIVE_WATER_WEIGHT)
+	if (UseNativeWaterWeight() && SharedData::lightLimitFixSettings.WaterReflectionStrength == 0)
+		return 0.0.xxx;
+	if (UseNativeWaterWeight()) {
 		const float4 reflected = ResolveWaterRadiance(uint2(input.HPosition.xy), input.WPosition.z);
 		if (reflected.w > 0.0f)
-			return Color::IrradianceToGamma(max(0.0f, reflected.rgb / reflected.w)) * SharedData::csUtilitySettings.waterReflectionAmount;
+			return Color::IrradianceToGamma(max(0.0f, reflected.rgb / reflected.w));
 	}
+	normal = lerp(normal, float3(0, 0, 1), UseNativeWaterWeight() ? SharedData::lightLimitFixSettings.WaterReflectionStrength : 0);
 #			endif
 #			if !defined(DYNAMIC_CUBEMAPS)
 	if (!(Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections))
@@ -1509,6 +1521,9 @@ PS_OUTPUT main(PS_INPUT input)
 	depthControl = DepthControl * (distanceMul - 1) + 1;
 
 	float3 specularLighting = 0;
+#				if defined(NATIVE_WATER_WEIGHT)
+	float3 localGlints = 0;
+#				endif
 
 #				if defined(LIGHT_LIMIT_FIX)
 	uint lightCount = 0;
@@ -1586,7 +1601,14 @@ PS_OUTPUT main(PS_INPUT input)
 #					endif
 		}
 	}
-	specularColor += specularLighting * 3;
+#					define WATER_LOCAL_SPECULAR_SCALE 3
+#					if defined(NATIVE_WATER_WEIGHT)
+	if (UseNativeWaterWeight())
+		localGlints = specularLighting * WATER_LOCAL_SPECULAR_SCALE;
+	else
+#					endif
+		specularColor += specularLighting * WATER_LOCAL_SPECULAR_SCALE;
+#					undef WATER_LOCAL_SPECULAR_SCALE
 #				endif
 
 #				if defined(UNDERWATER)
@@ -1625,7 +1647,12 @@ PS_OUTPUT main(PS_INPUT input)
 
 #					if defined(VC)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
+#						if defined(NATIVE_WATER_WEIGHT)
+	const float reflectionWeight = UseNativeWaterWeight() ? SharedData::lightLimitFixSettings.WaterReflectionStrength : specularFraction;
+	float3 finalColorPreFog = lerp(diffuseColor, specularColor, reflectionWeight) + localGlints * specularFraction + sunColor * sunMul;
+#						else
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
+#						endif
 #						if defined(PHYSICAL_BLOOD)
 	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
 #						endif
@@ -1689,6 +1716,14 @@ PS_OUTPUT main(PS_INPUT input)
 	float specularFraction = lerp(1, fresnel, distanceBlendFactor);
 	float waterOpacity = diffuseOutput.refractionMul;
 	float3 finalColorPreFog;
+#						if defined(NATIVE_WATER_WEIGHT)
+	if (UseNativeWaterWeight()) {
+		sunColor = sunColor * (sunMul * surfaceMul) + localGlints * (specularFraction * surfaceMul);
+		sunMul = surfaceMul = 1;
+		specularFraction = SharedData::lightLimitFixSettings.WaterReflectionStrength;
+		shoreFadedSurface = true;
+	}
+#						endif
 	if (shoreFadedSurface) {
 		// Divided by the opacity because the composite below lerps from the refraction by it
 		float reflectionWeight = specularFraction * surfaceMul;

@@ -40,6 +40,30 @@ if(NATIVE_SHADOW_DXC)
                 ${_shadow_contracts}
                 "${_native_source_dir}/ShadowRT.hlsl6"
             )
+        elseif(_name MATCHES "^Illumination(Shadow|StaticGuide)$")
+            set(_profile lib_6_5)
+            set(_entry -D RTI_PIPELINE=1)
+            set(_contracts
+                ${_shadow_contracts}
+                "${_native_source_dir}/IlluminationVisibility.hlsli"
+            )
+            if(_name STREQUAL "IlluminationShadow")
+                set(_source_name "ShadowRT")
+                list(APPEND _contracts
+                    "${_native_common_dir}/Math.hlsli"
+                    "${_native_common_dir}/Random.hlsli"
+                )
+            else()
+                set(_source_name "BuildStaticLightGuide")
+            endif()
+        elseif(_name STREQUAL "IlluminationShadowFilter")
+            set(_profile cs_6_5)
+            set(_contracts
+                ${_shadow_contracts}
+                "${_native_common_dir}/NativeShadowSignal.hlsli"
+                "${_native_common_dir}/Math.hlsli"
+                "${_native_common_dir}/NativeRayRegeneration.hlsli"
+            )
         elseif(_name MATCHES "^(IlluminationPipeline|IlluminationRegeneration|IlluminationDenoise)$")
             set(_contracts
                 "${_native_common_dir}/NativeWaterWaves.hlsli"

@@ -42,10 +42,13 @@ namespace
 			if (!std::filesystem::is_regular_file(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / name, ec))
 				throw std::runtime_error(std::format("missing native shader {}", name));
 		};
-		for (const auto* name : { "BuildLightClusters.dxil", "BuildStaticLightGuide.dxil", "CharacterSkinning.dxil", "ShadowRTRawSlices.dxil", "ShadowRTSoftSlices.dxil" })
+		for (const auto* name : { "BuildLightClusters.dxil", "CharacterSkinning.dxil" })
 			requireShader(name);
 		if (illumination)
-			for (const auto* name : { "IlluminationPipeline.dxil", "IlluminationDenoise.dxil", "IlluminationRegeneration.dxil", "PrepareIllumination.hlsl", "DeformIllumination.hlsl" })
+			for (const auto* name : { "IlluminationPipeline.dxil", "IlluminationShadow.dxil", "IlluminationStaticGuide.dxil", "IlluminationShadowFilter.dxil", "IlluminationDenoise.dxil", "IlluminationRegeneration.dxil", "PrepareIllumination.hlsl", "DeformIllumination.hlsl" })
+				requireShader(name);
+		else
+			for (const auto* name : { "BuildStaticLightGuide.dxil", "ShadowRTRawSlices.dxil", "ShadowRTSoftSlices.dxil" })
 				requireShader(name);
 		GraphicsBackend::AdoptSharedDevice(std::move(device));
 		return desc.AdapterLuid;
@@ -198,37 +201,78 @@ void DX12Control::DrawIlluminationSettings()
 		return true;
 	};
 
-	const auto trace = [](const char* id, DX12::IlluminationTrace& signal, bool radiance) {
+	const auto trace = [&](const char* id, DX12::IlluminationTrace& signal) {
 		ImGui::PushID(id);
 		bool edited = false;
+		edited |= Util::CheckboxTip(T("menu.dx12.illumination.quarter", "Quarter trace"), &signal.quarter,
+			T("menu.dx12.illumination.quarter_tip", "Trace one sample per 2 by 2 block, then upsample. Checkerboard can halve the remaining samples."));
 		edited |= Util::CheckboxTip(T("menu.dx12.illumination.checker", "Checkerboard"), &signal.checkerboard,
-			T("menu.dx12.illumination.checker_tip", "Trace alternating pixels on the half-resolution grid. The pattern swaps each frame."));
+			T("menu.dx12.illumination.checker_tip", "Trace alternating pixels on the selected trace grid. The pattern swaps each frame."));
 		const char* choices[]{
 			T("menu.dx12.illumination.native", "Native universal"),
 			T("menu.dx12.illumination.regenerate", "FSR Ray Regeneration")
 		};
-		int selection = signal.rayRegeneration && radiance ? 1 : 0;
-		ImGui::BeginDisabled(!radiance);
+		int selection = signal.rayRegeneration ? 1 : 0;
 		if (ImGui::Combo(T("menu.dx12.illumination.denoiser", "Denoiser"), &selection, choices, IM_ARRAYSIZE(choices))) {
 			signal.rayRegeneration = selection != 0;
 			edited = true;
 		}
-		Util::HoverTip(T("menu.dx12.illumination.denoiser_tip", "Native filters this signal using surface motion and nearby samples. FSR uses its own history and falls back to Native when unavailable. Ray-traced occlusion always uses Native."));
-		ImGui::EndDisabled();
+		Util::HoverTip(T("menu.dx12.illumination.denoiser_tip", "Native filters this signal using surface motion and nearby samples. FSR uses its own history and falls back to Native when unavailable."));
+		if (signal.rayRegeneration && ImGui::TreeNode(T("menu.dx12.illumination.fsr_settings", "FSR Ray Regeneration settings"))) {
+			auto& fsr = signal.fsr;
+			const auto overrideValue = [&](const char* name, float& value, Util::Range range, float initial, const char* format) {
+				ImGui::PushID(name);
+				bool custom = value != fsr.kDefault;
+				if (ImGui::Checkbox("##override", &custom)) {
+					value = custom ? initial : fsr.kDefault;
+					edited = true;
+				}
+				ImGui::SameLine();
+				if (custom)
+					edited |= slider(name, value, range, format);
+				else
+					ImGui::TextDisabled("%s", name);
+				ImGui::PopID();
+			};
+			ImGui::TextWrapped("%s", T("menu.dx12.illumination.fsr_help", "Unchecked settings use the provider defaults. Enable an override to tune this signal."));
+			overrideValue(T("menu.dx12.illumination.fsr_normal", "Cross-bilateral normal strength"), fsr.normalStrength, fsr.kNormal, 32.f, "%.2f");
+			overrideValue(T("menu.dx12.illumination.fsr_stability", "Stability bias"), fsr.stabilityBias, fsr.kStability, 0.5f, "%.3f");
+			overrideValue(T("menu.dx12.illumination.fsr_radiance", "Maximum radiance"), fsr.maxRadiance, fsr.kRadiance, 32.f, "%.2f");
+			overrideValue(T("menu.dx12.illumination.fsr_clip", "Radiance clipping (standard deviations)"), fsr.radianceClip, fsr.kClip, 2.f, "%.2f");
+			overrideValue(T("menu.dx12.illumination.fsr_relaxation", "Gaussian kernel relaxation"), fsr.kernelRelaxation, fsr.kRelaxation, 0.5f, "%.3f");
+			overrideValue(T("menu.dx12.illumination.fsr_disocclusion", "Disocclusion threshold"), fsr.disocclusionThreshold, fsr.kDisocclusion, 0.01f, "%.4f");
+			if (ImGui::Button(T("menu.dx12.illumination.fsr_reset", "Reset signal to FSR defaults"))) {
+				fsr = {};
+				edited = true;
+			}
+			ImGui::TreePop();
+		}
 		ImGui::PopID();
 		return edited;
 	};
 
+	ImGui::SeparatorText(T("menu.dx12.illumination.shadows", "Direct shadows"));
+	bool changed = ImGui::Checkbox(T("menu.dx12.illumination.sun", "Trace dominant light"), &values.dominantLight);
+	changed |= Util::CheckboxTip(T("menu.dx12.illumination.stochastic", "Stochastic emitter sampling"), &values.stochasticShadows,
+		T("menu.dx12.illumination.stochastic_tip", "Sample the area of each light each frame. Local and directional shadows share one reconstruction pass."));
+	ImGui::BeginDisabled(!values.stochasticShadows);
+	changed |= slider(T("menu.dx12.illumination.emitter", "Local emitter radius (game units)"), values.emitterRadius, values.kEmitterRadius, "%.2f");
+	ImGui::BeginDisabled(!values.dominantLight);
+	changed |= slider(T("menu.dx12.illumination.angular", "Dominant light angular radius (degrees)"), values.angularRadius, values.kAngularRadius, "%.2f");
+	ImGui::EndDisabled();
+	ImGui::EndDisabled();
+	changed |= trace("Shadows", values.shadowTrace);
+
 	ImGui::SeparatorText(T("menu.dx12.illumination.gi", "Global illumination"));
-	bool changed = ImGui::Checkbox(T("menu.dx12.illumination.enable_gi", "Enable diffuse GI"), &values.enableGI);
+	changed |= ImGui::Checkbox(T("menu.dx12.illumination.enable_gi", "Enable diffuse GI"), &values.enableGI);
 	ImGui::BeginDisabled(!values.enableGI);
 	changed |= slider(T("menu.dx12.illumination.gi_strength", "GI strength"), values.giStrength, values.kStrength, "%.2f");
 	changed |= slider(T("menu.dx12.illumination.gi_distance", "GI distance (game units)"), values.giDistance, values.kDistance, "%.0f");
 	changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_gi", "Offscreen GI"), &values.offscreenGI,
 		T("menu.dx12.illumination.offscreen_gi_tip", "Use each material's average color for indirect light when a surface has no recent screen sample."));
 	ImGui::EndDisabled();
-	ImGui::BeginDisabled(!values.TraceGI() && !values.TraceAO());
-	changed |= trace("GI", values.giTrace, values.TraceGI());
+	ImGui::BeginDisabled(!values.TraceGI());
+	changed |= trace("GI", values.giTrace);
 	ImGui::EndDisabled();
 
 	ImGui::SeparatorText(T("menu.dx12.illumination.ao", "Ambient occlusion"));
@@ -246,18 +290,30 @@ void DX12Control::DrawIlluminationSettings()
 	changed |= slider(T("menu.dx12.illumination.ao_strength", "AO strength"), values.aoStrength, values.kAOStrength, "%.2f");
 	ImGui::EndDisabled();
 
+	if (values.occlusion == DX12::AmbientOcclusion::RayTraced)
+		changed |= trace("Occlusion", values.aoTrace);
+
 	ImGui::SeparatorText(T("menu.dx12.illumination.reflections", "Reflections"));
 	changed |= ImGui::Checkbox(T("menu.dx12.illumination.enable_reflections", "Enable reflections"), &values.enableReflections);
 	ImGui::BeginDisabled(!values.enableReflections);
 	changed |= slider(T("menu.dx12.illumination.reflection_strength", "Reflection strength"), values.reflectionStrength, values.kStrength, "%.2f");
+	changed |= slider(T("menu.dx12.illumination.glossiness", "Reflection glossiness"), values.reflectionGlossiness, values.kRoughness, "%.2f");
+	Util::HoverTip(T("menu.dx12.illumination.glossiness_tip", "Adjust opaque reflections from rough to polished. 0.50 keeps the material gloss."));
 	changed |= slider(T("menu.dx12.illumination.reflection_distance", "Reflection distance (game units)"), values.reflectionDistance, values.kDistance, "%.0f");
 	changed |= slider(T("menu.dx12.illumination.max_roughness", "Maximum surface roughness"), values.maxRoughness, values.kRoughness, "%.2f");
 	Util::HoverTip(T("menu.dx12.illumination.max_roughness_tip", "Lower this to trace reflections only on smoother opaque surfaces."));
 	changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_reflections", "Offscreen reflections"), &values.offscreenReflections,
 		T("menu.dx12.illumination.offscreen_reflections_tip", "Use low-resolution diffuse textures for reflected surfaces with no recent screen sample."));
-	changed |= trace("Reflections", values.reflectionTrace, true);
+	changed |= trace("Reflections", values.reflectionTrace);
 	changed |= ImGui::Checkbox(T("menu.dx12.illumination.water", "Trace water reflections"), &values.waterReflections);
 	Util::HoverTip(T("menu.dx12.illumination.water_tip", "Water uses the same ray, checkerboard pattern and regeneration settings as other reflections. A water surface takes priority over the surface beneath it."));
+	ImGui::BeginDisabled(!values.waterReflections);
+	if (slider(T("menu.dx12.illumination.water_strength", "Water reflection strength"), values.waterReflectionStrength, values.kRoughness, "%.2f")) {
+		values.waterReflectionStrength = Util::QuantizeFloat(values.waterReflectionStrength, values.kReflectionStep);
+		changed = true;
+	}
+	Util::HoverTip(T("menu.dx12.illumination.water_strength_tip", "0.00 disables reflections. 1.00 makes water a mirror."));
+	ImGui::EndDisabled();
 	ImGui::EndDisabled();
 
 	ImGui::SeparatorText(T("menu.dx12.illumination.shared", "Offscreen lighting"));
@@ -414,7 +470,7 @@ void DX12Control::RegisterUxActions()
 		return;
 	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12NativeScene().GetStatus(); });
-	FEATURE_QUERY("illumination", "Current indirect lighting and occlusion settings.",
+	FEATURE_QUERY("illumination", "Current DXR shadow, GI, reflection, occlusion and per-signal FSR settings.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12Control.GetIlluminationSettings(); });
 	FEATURE_QUERY("inventory", "Returns the current native light inventory counts and frame. Params: none.",
 		([](const Feature*, const json&) {

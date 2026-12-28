@@ -3984,6 +3984,13 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif
 	)
 	{
+#	if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
+		float tracedDirectional;
+		[branch] if (!LightLimitFix::FirstPerson && NativeDirectionalShadow(uint2(input.Position.xy), tracedDirectional)) {
+			dirDetailedShadow = dirSoftShadow = tracedDirectional;
+			nativeContactWeight = 0;
+		} else {
+#	endif
 #	if !defined(LOD)
 		// On non-deferred passes, use the cheaper VSM shadows if available
 #		if defined(LIGHT_LIMIT_FIX) && (defined(DEFERRED) || !defined(VOLUMETRIC_SHADOWS))
@@ -4028,6 +4035,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		dirSoftShadow = dirDetailedShadow;
 		softWindowWeight = detailedWindowWeight;
 #		endif  // VOLUMETRIC_SHADOWS
+#	endif
+#	if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
+		}
 #	endif
 	}
 #	if !defined(DEFERRED)
