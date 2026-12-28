@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Utils/LastUpload.h"
+
 struct LinearLighting : Feature
 {
 	static LinearLighting* GetSingleton()
@@ -66,6 +68,7 @@ struct LinearLighting : Feature
 	std::array<std::array<float, 3>, 2> lodProjectedMaterialColorScales{ kNoProjectedMaterialColorScale, kNoProjectedMaterialColorScale };
 
 	std::unique_ptr<ConstantBuffer> PerGeometryCB;
+	Util::LastUpload<PerGeometryData> lastPerGeometryData;
 	winrt::com_ptr<ID3D11ComputeShader> sceneGammaDecodeCS;
 	bool sceneGammaActive = false;
 

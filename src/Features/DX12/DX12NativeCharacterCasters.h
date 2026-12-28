@@ -1503,7 +1503,9 @@ namespace DX12Native
 				input.slot = size_t(selected - slots.data());
 				input.admitted = true;
 			} catch (const std::exception& e) {
-				input.failure = e.what();
+				try {
+					input.failure = e.what();
+				} catch (...) {}
 			}
 		}
 

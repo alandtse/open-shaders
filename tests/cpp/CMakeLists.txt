@@ -105,6 +105,7 @@ add_executable(
     test_local_contact_settings.cpp
     test_litregion.cpp
     test_interior_sun_intensity.cpp
+    test_interior_sun_windows.cpp
     test_litcap.cpp
     test_passchainguard.cpp
     test_shadowdrawgate.cpp

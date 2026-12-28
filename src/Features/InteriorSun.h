@@ -158,7 +158,7 @@ private:
 		static void thunk(RE::BSShaderAccumulator* accumulator, RE::NiCamera* camera);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
-	/** @brief Reads Data/SKSE/Plugins/CommunityShaders/InteriorSun/InteriorSunWindows.json. */
+	/** @brief Loads window rules from JSON files in Data/SKSE/Plugins/CommunityShaders/InteriorSun/. */
 	void LoadWindowTextures();
 	/** @brief Deepens the sun cascades so physical openings behind the player stay inside the shadow depth range. */
 	void ExtendOpeningDepth(RE::TESObjectCELL* cell, RE::BSShadowDirectionalLight& light);

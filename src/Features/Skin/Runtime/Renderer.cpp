@@ -394,13 +394,13 @@ Skin::SkinData Skin::GetCommonBufferData()
 
 void Skin::RestoreSampler()
 {
+	if (!samplerBound)
+		return;
 	std::lock_guard lock(mutex);
-	if (samplerBound) {
-		auto* sampler = savedSampler.get();
-		globals::d3d::context->PSSetSamplers(15, 1, &sampler);
-		savedSampler = nullptr;
-		samplerBound = false;
-	}
+	auto* sampler = savedSampler.get();
+	globals::d3d::context->PSSetSamplers(15, 1, &sampler);
+	savedSampler = nullptr;
+	samplerBound = false;
 }
 
 void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
@@ -457,8 +457,12 @@ void Skin::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 
 void Skin::SetShaderResources(ID3D11DeviceContext* a_context)
 {
-	std::lock_guard lock(mutex);
 	if (!texturesDirty)
+		return;
+	std::lock_guard lock(mutex);
+	texturesDirty = false;
+	const bool hasTextures = std::ranges::any_of(pendingViews, [](const auto& view) { return view != nullptr; });
+	if (!hasTextures && !texturesBound)
 		return;
 	constexpr std::array<UINT, 3> slots{ 71, 74, 72 };
 	for (size_t i = 0; i < slots.size(); ++i) {
@@ -471,7 +475,7 @@ void Skin::SetShaderResources(ID3D11DeviceContext* a_context)
 		a_context->PSSetSamplers(15, 1, &sampler);
 		samplerBound = true;
 	}
-	texturesDirty = false;
+	texturesBound = hasTextures;
 }
 
 void Skin::Hooks::SetupGeometry::thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, uint32_t a_flags)
