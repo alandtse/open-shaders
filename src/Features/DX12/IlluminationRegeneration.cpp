@@ -110,16 +110,23 @@ namespace DX12Native
 
 		struct Provider
 		{
-			Module loader, provider;
 			ffxFunctions api{};
 
 			void Open()
 			{
-				loader = LoadProvider("amd_fidelityfx_loader_dx12.dll");
-				ffxLoadFunctions(&api, loader.get());
-				if (!api.CreateContext || !api.DestroyContext || !api.Dispatch || !api.Configure)
-					throw std::runtime_error("incomplete FidelityFX loader");
-				provider = LoadProvider("amd_fidelityfx_denoiser_dx12.dll");
+				static const auto functions = [] {
+					auto loader = LoadProvider("amd_fidelityfx_loader_dx12.dll");
+					ffxFunctions result{};
+					ffxLoadFunctions(&result, loader.get());
+					if (!result.CreateContext || !result.DestroyContext || !result.Dispatch || !result.Configure)
+						throw std::runtime_error("incomplete FidelityFX loader");
+					auto denoiser = LoadProvider("amd_fidelityfx_denoiser_dx12.dll");
+					// The loader caches provider entry points beyond context destruction, so both DLLs must stay resident until exit.
+					(void)loader.release();
+					(void)denoiser.release();
+					return result;
+				}();
+				api = functions;
 			}
 		};
 
