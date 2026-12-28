@@ -235,7 +235,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	const float rasterDistance = depth == FrameBuffer::FarPlaneDepth() ? 0 : length(positionWS.xyz - eye);
 	const float3 rayReflectance = ReflectanceTexture[dispatchID.xy];
 	if (any(albedo > 0) || any(rayReflectance > 0)) {
-		const RaytracedIllumination::Lighting light = RaytracedIllumination::Resolve(dispatchID.xy, normalWS, glossiness, rayReflectance, rasterDistance);
+		const RaytracedIllumination::Lighting light = RaytracedIllumination::Resolve(dispatchID.xy, normalWS, glossiness, rasterDistance);
 		const float3 receiver = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
 		// Masks.z carries raster ambient luminance. Never occlude the direct or specular terms.
 		if (light.occlusion > 0) {
@@ -440,8 +440,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #if defined(RAYTRACED_ILLUMINATION)
 	uint2 coverageSize;
 	CoverageDepth.GetDimensions(coverageSize.x, coverageSize.y);
-	[branch] if (all(dispatchID.xy < coverageSize))
-	{
+	[branch] if (all(dispatchID.xy < coverageSize)) {
 		const float primary = abs(asfloat(CoverageDepth[dispatchID.xy]));
 		if (!primary)
 			color = rasterDistance ? float3(1, 0, 1) : 0;

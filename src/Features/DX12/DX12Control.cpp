@@ -205,27 +205,24 @@ void DX12Control::DrawIlluminationSettings()
 		return true;
 	};
 
-	const auto trace = [&](const char* id, DX12::IlluminationTrace& signal, DX12::NativeFilterSettings* native = nullptr, bool supportsFSR = true) {
+	const auto trace = [&](const char* id, DX12::IlluminationTrace& signal, DX12::NativeFilterSettings* native = nullptr) {
 		ImGui::PushID(id);
 		bool edited = false;
 		edited |= Util::CheckboxTip(T("menu.dx12.illumination.quarter", "Quarter trace"), &signal.quarter,
 			T("menu.dx12.illumination.quarter_tip", "Trace one sample per 2 by 2 block, then upsample. Checkerboard can halve the remaining samples."));
 		edited |= Util::CheckboxTip(T("menu.dx12.illumination.checker", "Checkerboard"), &signal.checkerboard,
 			T("menu.dx12.illumination.checker_tip", "Trace alternating pixels on the selected trace grid. The pattern swaps each frame."));
-		if (supportsFSR) {
-			const char* choices[]{
-				T("menu.dx12.illumination.native", "Native universal"),
-				T("menu.dx12.illumination.regenerate", "FSR Ray Regeneration")
-			};
-			int selection = signal.rayRegeneration ? 1 : 0;
-			if (ImGui::Combo(T("menu.dx12.illumination.denoiser", "Denoiser"), &selection, choices, IM_ARRAYSIZE(choices))) {
-				signal.rayRegeneration = selection != 0;
-				edited = true;
-			}
-			Util::HoverTip(T("menu.dx12.illumination.denoiser_tip", "Native filters this signal using surface motion and nearby samples. FSR uses its own history and falls back to Native when unavailable."));
+		const char* choices[]{
+			T("menu.dx12.illumination.native", "Native universal"),
+			T("menu.dx12.illumination.regenerate", "FSR Ray Regeneration")
+		};
+		int selection = signal.rayRegeneration ? 1 : 0;
+		if (ImGui::Combo(T("menu.dx12.illumination.denoiser", "Denoiser"), &selection, choices, IM_ARRAYSIZE(choices))) {
+			signal.rayRegeneration = selection != 0;
+			edited = true;
 		}
-		const bool regenerate = supportsFSR && signal.rayRegeneration;
-		if (!regenerate && native && ImGui::TreeNode(T("menu.dx12.illumination.native_settings", "Native universal settings"))) {
+		Util::HoverTip(T("menu.dx12.illumination.denoiser_tip", "Native filters this signal using surface motion and nearby samples. FSR uses its own history and falls back to Native when unavailable."));
+		if (!signal.rayRegeneration && native && ImGui::TreeNode(T("menu.dx12.illumination.native_settings", "Native universal settings"))) {
 			ImGui::TextWrapped("%s", T("menu.dx12.illumination.native_help", "Blend nearby samples with one previous frame. Higher normal agreement and lower depth tolerance protect edges."));
 			edited |= slider(T("menu.dx12.illumination.native_spatial", "Spatial strength"), native->spatialStrength, native->kSpatial, "%.2f");
 			edited |= slider(T("menu.dx12.illumination.native_history", "Previous frame weight"), native->historyWeight, native->kTemporal, "%.2f");
@@ -237,7 +234,7 @@ void DX12Control::DrawIlluminationSettings()
 			}
 			ImGui::TreePop();
 		}
-		if (regenerate && ImGui::TreeNode(T("menu.dx12.illumination.fsr_settings", "FSR Ray Regeneration settings"))) {
+		if (signal.rayRegeneration && ImGui::TreeNode(T("menu.dx12.illumination.fsr_settings", "FSR Ray Regeneration settings"))) {
 			auto& fsr = signal.fsr;
 			const auto overrideValue = [&](const char* name, float& value, Util::Range range, float initial, const char* format) {
 				ImGui::PushID(name);
@@ -286,7 +283,7 @@ void DX12Control::DrawIlluminationSettings()
 		changed |= trace("Shadows", values.shadowTrace);
 
 		ImGui::SeparatorText(T("menu.dx12.illumination.shared", "Offscreen lighting"));
-		ImGui::BeginDisabled(!((values.enableGI || values.enableSpecularGI) && values.offscreenGI) && !(values.enableReflections && values.offscreenReflections));
+		ImGui::BeginDisabled(!(values.enableGI && values.offscreenGI) && !(values.enableReflections && values.offscreenReflections));
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.secondary_shadows", "Trace shadows at secondary hits"), &values.secondaryShadows,
 			T("menu.dx12.illumination.secondary_shadows_tip", "Trace additional visibility rays to reduce light leaking through walls in offscreen GI and reflections."));
 		ImGui::EndDisabled();
@@ -295,27 +292,13 @@ void DX12Control::DrawIlluminationSettings()
 	if (Util::BeginPillTabItem(T("menu.dx12.illumination.gi", "Global illumination"))) {
 		changed |= ImGui::Checkbox(T("menu.dx12.illumination.enable_gi", "Enable diffuse GI"), &values.enableGI);
 		ImGui::BeginDisabled(!values.enableGI);
-		changed |= slider(T("menu.dx12.illumination.gi_strength", "Diffuse GI strength"), values.giStrength, values.kStrength, "%.2f");
-		ImGui::EndDisabled();
-		ImGui::BeginDisabled(!values.TraceGI());
-		changed |= trace("GI", values.giTrace);
-		ImGui::EndDisabled();
-
-		ImGui::Separator();
-		changed |= Util::CheckboxTip(T("menu.dx12.illumination.enable_specular_gi", "Enable specular GI"), &values.enableSpecularGI,
-			T("menu.dx12.illumination.specular_gi_tip", "Trace broad specular highlights on rough surfaces. Glossy and highly reflective surfaces stay on the native Reflections path."));
-		ImGui::BeginDisabled(!values.enableSpecularGI);
-		changed |= slider(T("menu.dx12.illumination.specular_gi_strength", "Specular GI strength"), values.specularGIStrength, values.kStrength, "%.2f");
-		ImGui::EndDisabled();
-		ImGui::BeginDisabled(!values.TraceSpecularGI());
-		changed |= trace("SpecularGI", values.specularGITrace, &values.specularGINative);
-		ImGui::EndDisabled();
-
-		ImGui::SeparatorText(T("menu.dx12.illumination.shared_gi", "Shared GI settings"));
-		ImGui::BeginDisabled(!values.enableGI && !values.enableSpecularGI);
+		changed |= slider(T("menu.dx12.illumination.gi_strength", "GI strength"), values.giStrength, values.kStrength, "%.2f");
 		changed |= slider(T("menu.dx12.illumination.gi_distance", "GI distance (game units)"), values.giDistance, values.kDistance, "%.0f");
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_gi", "Offscreen GI"), &values.offscreenGI,
 			T("menu.dx12.illumination.offscreen_gi_tip", "Use each material's average color for indirect light when a surface has no recent screen sample."));
+		ImGui::EndDisabled();
+		ImGui::BeginDisabled(!values.TraceGI());
+		changed |= trace("GI", values.giTrace);
 		ImGui::EndDisabled();
 		Util::EndPillTabItem();
 	}
@@ -328,7 +311,7 @@ void DX12Control::DrawIlluminationSettings()
 		int mode = int(values.occlusion);
 		changed |= ImGui::Combo(T("menu.dx12.illumination.ao_method", "Occlusion method"), &mode, modes, IM_ARRAYSIZE(modes));
 		values.occlusion = DX12::AmbientOcclusion(mode);
-		Util::HoverTip(T("menu.dx12.illumination.ao_tip", "Screen space samples nearby depth. Ray traced reuses the diffuse GI ray or traces a short ray when diffuse GI is off. Both affect only ambient lighting."));
+		Util::HoverTip(T("menu.dx12.illumination.ao_tip", "Screen space samples nearby depth. Ray traced reuses the GI ray or traces a short ray when GI is off. Both affect only ambient lighting."));
 		ImGui::BeginDisabled(values.occlusion == DX12::AmbientOcclusion::Off);
 		changed |= slider(T("menu.dx12.illumination.ao_radius", "AO radius (game units)"), values.aoRadius, values.kAORadius, "%.0f");
 		changed |= slider(T("menu.dx12.illumination.ao_strength", "AO strength"), values.aoStrength, values.kAOStrength, "%.2f");
@@ -339,8 +322,7 @@ void DX12Control::DrawIlluminationSettings()
 		Util::EndPillTabItem();
 	}
 	if (Util::BeginPillTabItem(T("menu.dx12.illumination.reflections", "Reflections"))) {
-		changed |= Util::CheckboxTip(T("menu.dx12.illumination.enable_reflections", "Enable reflections"), &values.enableReflections,
-			T("menu.dx12.illumination.reflections_tip", "Use native filtering for glossy surfaces, polished metal and water. Moving equipment qualifies at lower gloss. FSR Ray Regeneration never processes these reflections."));
+		changed |= ImGui::Checkbox(T("menu.dx12.illumination.enable_reflections", "Enable reflections"), &values.enableReflections);
 		ImGui::BeginDisabled(!values.enableReflections);
 		changed |= slider(T("menu.dx12.illumination.reflection_strength", "Reflection strength"), values.reflectionStrength, values.kStrength, "%.2f");
 		changed |= slider(T("menu.dx12.illumination.glossiness", "Reflection glossiness"), values.reflectionGlossiness, values.kRoughness, "%.2f");
@@ -350,9 +332,9 @@ void DX12Control::DrawIlluminationSettings()
 		Util::HoverTip(T("menu.dx12.illumination.max_roughness_tip", "Lower this to trace reflections only on smoother opaque surfaces."));
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_reflections", "Offscreen reflections"), &values.offscreenReflections,
 			T("menu.dx12.illumination.offscreen_reflections_tip", "Use low-resolution diffuse textures for reflected surfaces with no recent screen sample."));
-		changed |= trace("Reflections", values.reflectionTrace, &values.reflectionNative, false);
+		changed |= trace("Reflections", values.reflectionTrace, &values.reflectionNative);
 		changed |= ImGui::Checkbox(T("menu.dx12.illumination.water", "Trace water reflections"), &values.waterReflections);
-		Util::HoverTip(T("menu.dx12.illumination.water_tip", "Water shares the reflection trace grid and native denoiser. A water surface takes priority over the surface beneath it."));
+		Util::HoverTip(T("menu.dx12.illumination.water_tip", "Water uses the same ray, checkerboard pattern and regeneration settings as other reflections. A water surface takes priority over the surface beneath it."));
 		ImGui::BeginDisabled(!values.waterReflections);
 		if (slider(T("menu.dx12.illumination.water_strength", "Water reflection strength"), values.waterReflectionStrength, values.kRoughness, "%.2f")) {
 			values.waterReflectionStrength = Util::QuantizeFloat(values.waterReflectionStrength, values.kReflectionStep);

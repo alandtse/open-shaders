@@ -1,10 +1,10 @@
 #include "Common/Color.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "Common/IlluminationHit.hlsli"
-#include "Common/IlluminationSpecular.hlsli"
 #include "Common/MotionBlur.hlsli"
 #include "Common/NativeWaterWaves.hlsli"
 #include "Common/PreExposure.hlsli"
+#include "Common/RaytracedIllumination.hlsli"
 
 Texture2D<float3> MainTexture : register(t0);
 Texture2D<unorm float3> NormalGlossTexture : register(t1);
@@ -180,16 +180,15 @@ float4 MotionDepth(float3 position)
 			all(isfinite(radiance)) && all(isfinite(normal)) && dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE) {
 			static const float kMaxBounceRadiance = 32.0f;
 			outgoing = float4(clamp(radiance, 0, kMaxBounceRadiance), distanceToEye);
-			const float3 reflectance = ReflectanceTexture[pixel];
-			const float gloss = RaytracedIllumination::EncodeSurfaceGloss(encoded.z, reflectance, primary < 0, SharedData::lightLimitFixSettings.ReflectionGlossiness);
-			surface = float4(normalize(normal), gloss);
+			const float gloss = RaytracedIllumination::ReflectionGloss(encoded.z, SharedData::lightLimitFixSettings.ReflectionGlossiness);
+			surface = float4(normalize(normal), any(ReflectanceTexture[pixel] > 0) ? gloss : -1.0f);
 			if (layers >= kIlluminationRRInputLayers) {
 				const float4 guide = MotionDepth(position);
 				const float2 mv = MotionTexture[pixel];
 				motion.xy = all(isfinite(mv)) && all(abs(mv) <= 1) ? mv : guide.xy;
 				motion.z = guide.z - f16tof32(f32tof16(guide.z));
 				diffuse = float4(saturate(Color::IrradianceToLinear(AlbedoTexture[pixel] / Color::PBRLightingScale)), guide.z);
-				specular = float4(saturate(reflectance), guide.w);
+				specular = float4(saturate(ReflectanceTexture[pixel]), guide.w);
 			}
 			// Store the half-float residual in the redundant positive wave-normal Z channel.
 			water.z = distanceToEye - f16tof32(f32tof16(distanceToEye));

@@ -206,10 +206,6 @@ TEST_CASE("Illumination presets retain each signal's sampling and FSR overrides"
 	settings.occlusion = AmbientOcclusion::RayTraced;
 	settings.shadowTrace = { true, true, true, { 15.f, 0.2f, 20.f, 3.f, 0.9f, 0.04f } };
 	settings.giTrace = { false, true, false, { 8.f, 0.7f, 10.f, 1.f, 0.f, 0.1f } };
-	settings.enableSpecularGI = true;
-	settings.specularGIStrength = 0.75f;
-	settings.specularGITrace = { true, false, false, { 12.f, 0.2f, 8.f, 2.f, 0.3f, 0.05f } };
-	settings.specularGINative = { 0.4f, 0.2f, 0.82f, 0.025f };
 	settings.aoTrace = { true, true, false, { 64.f, 0.3f, 1.f, 4.f, 0.1f, 0.07f } };
 	settings.reflectionTrace = { true, false, true, { 4.f, 0.5f, 15.f, 0.f, 1.f, 0.02f } };
 	const nlohmann::json saved = settings;
@@ -224,34 +220,6 @@ TEST_CASE("Illumination presets retain each signal's sampling and FSR overrides"
 	CHECK(old.shadowTrace.rayRegeneration);
 	CHECK(old.shadowTrace.fsr == IlluminationSettings{}.shadowTrace.fsr);
 	CHECK(old.giTrace.fsr == IlluminationSettings{}.giTrace.fsr);
-	CHECK_FALSE(old.TraceSpecularGI());
-	CHECK(old.specularGITrace.rayRegeneration);
-	CHECK(old.specularGIStrength == 1.f);
-}
-
-TEST_CASE("Old reflection presets keep native sampling and migrate FSR overrides without enabling specular GI", "[dx12][runtime-task]")
-{
-	using namespace DX12;
-	using namespace DX12Native;
-	nlohmann::json input = {
-		{ "reflectionTrace", { { "checkerboard", true }, { "quarter", false }, { "rayRegeneration", true },
-								 { "fsr", { { "normalStrength", 51.f } } } } },
-		{ "reflectionStrength", 0 }, { "enableGI", false }, { "occlusion", AmbientOcclusion::Off }
-	};
-	const auto legacy = input.get<IlluminationSettings>();
-	CHECK(legacy.reflectionTrace.checkerboard);
-	CHECK_FALSE(legacy.reflectionTrace.quarter);
-	CHECK_FALSE(legacy.reflectionTrace.rayRegeneration);
-	CHECK_FALSE(legacy.TraceSpecularGI());
-	CHECK(legacy.specularGITrace.fsr.normalStrength == 51.f);
-	CHECK(legacy.TraceWater());
-	const IlluminationPlan water(legacy);
-	CHECK(water.active == kHitReflection);
-	CHECK(water.regeneration == 0);
-	CHECK(water.DenoiseOutputs(kHitSignals) == kHitReflection);
-
-	input["specularGITrace"] = { { "fsr", { { "normalStrength", 17.f } } } };
-	CHECK(input.get<IlluminationSettings>().specularGITrace.fsr.normalStrength == 17.f);
 }
 
 TEST_CASE("Malformed illumination settings cannot override other signals", "[dx12][runtime-task]")
@@ -259,20 +227,14 @@ TEST_CASE("Malformed illumination settings cannot override other signals", "[dx1
 	using namespace DX12;
 	const nlohmann::json input = {
 		{ "reflectionTrace", nullptr },
-		{ "enableSpecularGI", "yes" }, { "specularGIStrength", 99 },
-		{ "specularGITrace", { { "rayRegeneration", "no" } } }, { "specularGINative", { { "historyWeight", -1.f } } },
 		{ "shadowTrace", { { "quarter", "yes" }, { "fsr", false } } },
 		{ "aoTrace", { { "fsr", { { "maxRadiance", 0 }, { "stabilityBias", -5 }, { "normalStrength", 999 },
-									{ "radianceClip", "invalid" }, { "kernelRelaxation", 1.5 }, { "disocclusionThreshold", std::numeric_limits<float>::infinity() } } } } },
+			{ "radianceClip", "invalid" }, { "kernelRelaxation", 1.5 }, { "disocclusionThreshold", std::numeric_limits<float>::infinity() } } } } },
 		{ "emitterRadius", -10 }, { "angularRadius", 100 }, { "reflectionGlossiness", 1.2 }, { "occlusion", 999 }
 	};
 	const auto settings = input.get<IlluminationSettings>();
 	CHECK(settings.shadowTrace == IlluminationSettings{}.shadowTrace);
 	CHECK(settings.reflectionTrace == IlluminationTrace{});
-	CHECK_FALSE(settings.TraceSpecularGI());
-	CHECK(settings.specularGIStrength == settings.kStrength.maximum);
-	CHECK(settings.specularGITrace.rayRegeneration);
-	CHECK(settings.specularGINative.historyWeight == NativeFilterSettings::kTemporal.minimum);
 	CHECK(settings.giTrace == IlluminationSettings{}.giTrace);
 	CHECK(settings.occlusion == AmbientOcclusion::RayTraced);
 	CHECK(settings.emitterRadius == settings.kEmitterRadius.minimum);
@@ -324,8 +286,8 @@ TEST_CASE("Illumination sampling, checkerboard and regeneration are independent 
 	settings.occlusion = AmbientOcclusion::RayTraced;
 	settings.shadowTrace = { true, true, false };
 	const IlluminationPlan quarter(settings);
-	CHECK(quarter.active == (kHitGI | kHitAO | kHitReflection));
-	CHECK(quarter.quarter == quarter.active);
+	CHECK(quarter.active == kHitSignals);
+	CHECK(quarter.quarter == kHitSignals);
 	CHECK(quarter.scale == 2);
 	CHECK(quarter.checker == 0);
 	CHECK(quarter.regeneration == kHitGI);
@@ -334,80 +296,19 @@ TEST_CASE("Illumination sampling, checkerboard and regeneration are independent 
 	settings.giTrace = { true, false, false };
 	settings.aoTrace = { false, true, true };
 	settings.reflectionTrace = { true, true, true };
-	settings.enableSpecularGI = true;
 	const IlluminationPlan mixed(settings);
-	CHECK(mixed.active == kHitSignals);
 	CHECK(mixed.scale == 1);
-	CHECK(mixed.quarter == (kHitAO | kHitReflection | kHitSpecularGI));
+	CHECK(mixed.quarter == (kHitAO | kHitReflection));
 	CHECK(mixed.checker == (kHitGI | kHitReflection));
-	CHECK(mixed.regeneration == (kHitAO | kHitSpecularGI));
+	CHECK(mixed.regeneration == (kHitAO | kHitReflection));
 	CHECK(mixed.denoise == kHitSignals);
-	CHECK(mixed.DenoiseOutputs(0) == (kHitGI | kHitReflection | kHitSpecularGI));
-	CHECK(mixed.DenoiseOutputs(mixed.regeneration) == (kHitGI | kHitReflection));
-	CHECK(mixed.DenoiseOutputs(kHitGI | kHitReflection) == (kHitGI | kHitReflection | kHitSpecularGI));
-	CHECK(mixed.DenoiseOutputs(kHitGI | kHitAO) == (kHitReflection | kHitSpecularGI));
-	CHECK(mixed.DenoiseOutputs(kHitSignals) == kHitReflection);
+	CHECK(mixed.DenoiseOutputs(0) == (kHitGI | kHitReflection));
+	CHECK(mixed.DenoiseOutputs(mixed.regeneration) == kHitGI);
+	CHECK(mixed.DenoiseOutputs(kHitGI | kHitReflection) == kHitGI);
+	CHECK(mixed.DenoiseOutputs(kHitGI | kHitAO) == kHitReflection);
+	CHECK(mixed.DenoiseOutputs(kHitSignals) == 0);
 	settings.enableGI = false;
 	CHECK(IlluminationPlan(settings).scale == 2);
-}
-
-TEST_CASE("Specular GI can run alone with independent sampling and native fallback", "[dx12][runtime-task]")
-{
-	using namespace DX12;
-	using namespace DX12Native;
-	IlluminationSettings settings;
-	settings.enableGI = settings.enableReflections = false;
-	settings.occlusion = AmbientOcclusion::Off;
-	settings.enableSpecularGI = true;
-	settings.specularGITrace = { true, true, false };
-	const IlluminationPlan plan(settings);
-	CHECK(plan.active == kHitSpecularGI);
-	CHECK(plan.regeneration == kHitSpecularGI);
-	CHECK(plan.checker == kHitSpecularGI);
-	CHECK(plan.quarter == 0);
-	CHECK(plan.scale == 1);
-	CHECK(plan.DenoiseOutputs(kHitSpecularGI) == 0);
-	CHECK(plan.DenoiseOutputs(0) == kHitSpecularGI);
-	settings.specularGITrace.rayRegeneration = false;
-	CHECK(IlluminationPlan(settings).regeneration == 0);
-	settings.specularGIStrength = 0;
-	CHECK(IlluminationPlan(settings).active == 0);
-}
-
-TEST_CASE("Indirect history resets follow the separate GI and reflection controls", "[dx12][runtime-task]")
-{
-	using namespace DX12;
-	using namespace DX12Native;
-	IlluminationSettings initial;
-	initial.enableSpecularGI = true;
-	auto next = initial;
-	CHECK(next.HistoryResetMask(initial) == 0);
-	next.enableGI = false;
-	CHECK(next.HistoryResetMask(initial) == kHitGI);
-	next = initial;
-	next.specularGITrace.checkerboard = true;
-	CHECK(next.HistoryResetMask(initial) == kHitSpecularGI);
-	next = initial;
-	next.specularGINative.historyWeight = 0;
-	CHECK(next.HistoryResetMask(initial) == kHitSpecularGI);
-	next = initial;
-	next.specularGIStrength = 0.5f;
-	CHECK(next.HistoryResetMask(initial) == kHitSpecularGI);
-	next = initial;
-	next.giDistance *= 0.5f;
-	CHECK(next.HistoryResetMask(initial) == (kHitGI | kHitSpecularGI));
-	next = initial;
-	next.offscreenGI = false;
-	CHECK(next.HistoryResetMask(initial) == (kHitGI | kHitSpecularGI));
-	next = initial;
-	next.secondaryShadows = false;
-	CHECK(next.HistoryResetMask(initial) == (kHitGI | kHitSpecularGI | kHitReflection));
-	next = initial;
-	next.reflectionGlossiness = 1.f;
-	next.maxRoughness = 0.25f;
-	CHECK(next.HistoryResetMask(initial) == kHitReflection);
-	next.waterReflections = false;
-	CHECK(next.HistoryResetMask(initial) == (kHitReflection | kHitSpecularGI));
 }
 
 TEST_CASE("Ray AO schedules independently and screen AO requires no indirect traversal", "[dx12][runtime-task]")

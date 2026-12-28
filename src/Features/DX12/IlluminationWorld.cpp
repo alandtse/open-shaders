@@ -380,7 +380,7 @@ namespace DX12Native
 		if (globals::state->isMapMenuOpen || (manager && manager->mapMode))
 			return;
 		const auto active = DX12::IlluminationPlan(settings).active;
-		const float distance = std::max({ float(grid->size), (active & (kHitGI | kHitSpecularGI)) ? settings.giDistance : 0.f,
+		const float distance = std::max({ float(grid->size), (active & kHitGI) ? settings.giDistance : 0.f,
 			(active & kHitAO) ? settings.aoRadius : 0.f, (active & kHitReflection) ? settings.reflectionDistance : 0.f });
 		if (!std::isfinite(distance) || distance <= 0.f) {
 			Reset();

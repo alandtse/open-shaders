@@ -24,11 +24,10 @@ namespace DX12Native
 	HIT_CONST kHitAO = 256u;
 	HIT_CONST kHitScreenAO = 512u;
 	HIT_CONST kHitRayAO = 1024u;
-	HIT_CONST kHitSpecularGI = 2048u;
 	HIT_CONST kHitAORadiusShift = 16u;
 	HIT_CONST kHitAOStrengthShift = 24u;
 	HIT_CONST kHitAOQuantization = 255u;
-	HIT_CONST kHitSignals = kHitGI | kHitReflection | kHitAO | kHitSpecularGI;
+	HIT_CONST kHitSignals = kHitGI | kHitReflection | kHitAO;
 	HIT_CONST kHitAmbientAxes = 6;
 	HIT_CONST kHitLightVectors = kHitAmbientAxes + 2;
 

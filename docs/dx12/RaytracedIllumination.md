@@ -4,31 +4,22 @@ Select **Raytraced Illumination** in **DX12 Mode** and restart the game. Existin
 
 ## Illumination controls
 
-The **Illumination** tab has four sections. All signals start with quarter tracing on and checkerboarding off. Existing saved settings take precedence. Missing settings inherit the defaults below.
+The **Illumination** tab has four sections. All four signals start with quarter tracing on and checkerboarding off. Existing saved settings take precedence. Missing settings inherit the defaults below.
 
 | Section | Denoiser | Initial settings |
 | --- | --- | --- |
 | Shadows | FSR Ray Regeneration | Dominant light and stochastic sampling on, local radius 1.00 game unit, angular radius 0.27°. Normal strength 128, stability bias 0.100, Gaussian kernel relaxation 0.705 |
-| Global illumination, diffuse | FSR Ray Regeneration | Diffuse GI and offscreen GI on, strength 1.20, distance 8192 game units. Normal strength 16, radiance clipping 4 standard deviations |
-| Global illumination, specular | FSR Ray Regeneration | Off by default, strength 1.00. Shares distance and offscreen lighting with diffuse GI |
+| Global illumination | FSR Ray Regeneration | Diffuse GI and offscreen GI on, strength 1.20, distance 8192 game units. Normal strength 16, radiance clipping 4 standard deviations |
 | Ambient occlusion | Native universal | Ray traced, radius 32 game units, strength 1.00. The screen-space alternative uses raster depth and has no ray settings |
-| Reflections | Native universal only | Glossy, highly reflective and water surfaces on, glossiness 0.50, water strength 0.35 |
+| Reflections | Native universal | Opaque and water reflections on, glossiness 0.50, water strength 0.35 |
 
 **Quarter trace** takes one sample per 2 by 2 block, rounding each dimension up at odd edges. **Checkerboard** traces alternating pixels of that signal's grid each frame. Both can run together for approximately one sample per eight viewport pixels. Reconstruction fills the viewport, including the last row and column. The camera traversal uses the finest grid needed by the active signals. A full-resolution signal can therefore increase shared work even if the remaining signals use quarter tracing.
 
-**Native universal** filters ray-traced AO, specular GI and reflections independently. Each uses nearby samples and one reprojected frame. The history contains the previous spatial result before temporal blending, so older frames cannot feed back. Smooth mirrors preserve sharp traced samples. Each section exposes spatial strength (1.00), previous frame weight (0.50), minimum normal agreement (0.900) and relative depth tolerance (0.015). Zero temporal weight disables history reuse for that signal. A camera cut, scene change or frame gap invalidates history.
+**Native universal** filters ray-traced AO and reflections independently. Each uses nearby samples and one reprojected frame. The history contains the previous spatial result before temporal blending, so older frames cannot feed back. Smooth mirrors preserve sharp traced samples. Each section exposes spatial strength (1.00), previous frame weight (0.50), minimum normal agreement (0.900) and relative depth tolerance (0.015). Zero temporal weight disables history reuse for that signal. A camera cut, scene change or frame gap invalidates history.
 
 **FSR Ray Regeneration** gives each selected signal its own context and history. Expand its settings to override cross-bilateral normal strength, stability bias, maximum radiance, radiance clipping, Gaussian kernel relaxation or disocclusion threshold. Unchecked controls use the provider defaults. **Reset signal to FSR defaults** clears just that group's overrides. Separate contexts cost GPU memory. If the provider is unavailable, rejects a setting or cannot process the signal, that signal falls back to Native. Grids below 64 pixels on either axis use Native.
 
 FSR uses its scalar ambient occlusion provider for AO. This provider can produce duplicate resource barrier warnings in the D3D12 debug layer. Native remains the AO default.
-
-### Specular GI and reflections
-
-**Global illumination** includes an optional **Enable specular GI** checkbox for rough surfaces. It works independently of diffuse GI and has its own strength, trace grid, checkerboard and denoiser controls. The GI distance and offscreen GI controls apply to both GI signals. Older profiles keep specular GI off. The new signal inherits saved FSR reflection tuning if it has no settings of its own.
-
-**Reflections** covers glossy or highly reflective materials and water. These surfaces always use native reconstruction. On an opaque surface the renderer uses the strongest RGB specular weight as a proxy for metal reflectance. A weight of at least 0.16 or material gloss of at least 0.70 selects native reflections. On moving surfaces the gloss threshold drops to 0.45 to retain highlights on characters, weapons and armor. The thresholds apply to the original material before the reflection glossiness slider. A matte part of the same mesh can therefore receive specular GI.
-
-Each receiver can request at most one specular ray. Disabling one path leaves its surfaces on ambient fallback. Native reflection radiance is excluded from FSR inputs and its pixels are protected from FSR writes. Native reconstruction checks the receiver type before reusing a nearby sample or a history value.
 
 ### Water and opaque reflections
 
@@ -48,7 +39,7 @@ Local and directional visibility share one reconstruction pass and one history. 
 
 1. The shadow queue uploads changed light data and traces primary visibility. Static light guides are used where the sampling pattern permits them. The camera traversal supplies a signed distance to the shadow and indirect passes. Negative distances identify moving surfaces and zero marks a miss. Surface lighting rejects samples whose camera distance disagrees with the visible raster surface. Raster depth never supplies a missing ray hit.
 2. DX12 reconstructs the shadow mask before lighting consumes it. When directional visibility is unavailable the existing raster directional shadow remains in effect. Standalone **RT Shadows** retains its inline-query path.
-3. The first visibility consumer waits on the shared shadow fence. With no direct shadows the wait moves to the deferred handoff. The deferred pass captures material, radiance and motion guides. A shared DXR dispatch traces diffuse GI, specular GI, reflections and ray-traced AO. AO uses the diffuse GI ray at coincident samples and a short ray elsewhere.
+3. The first visibility consumer waits on the shared shadow fence. With no direct shadows the wait moves to the deferred handoff. The deferred pass captures material, radiance and motion guides. A shared DXR dispatch traces GI, reflections and ray-traced AO. AO uses the GI ray at coincident samples and a short ray elsewhere.
 4. DX12 reconstructs the indirect signals. The deferred composite applies the material response and AO. Forward water reads the same specular result.
 
 Outside coverage diagnostics the shadow pass skips exporting receivers when no indirect rays are active. With no shadow lights, only the grid needed by active indirect rays is traversed. The diagnostic overlay requests the full viewport.
