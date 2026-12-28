@@ -41,7 +41,7 @@ namespace DX12Native
 		bool illumination = false, allQuarter = false, stochastic = false;
 		float emitterRadius = 0.0f;
 		float4 dominantLight{};
-		DX12::IlluminationTrace shadowTrace;
+		DX12::IlluminationSampling shadowTrace;
 		uint32_t debugPreparedCount = 0;
 		float reach = 0.0f;
 		float nearExclusionRadius = kNativeNearExclusionRadius;

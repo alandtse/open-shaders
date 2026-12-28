@@ -42,7 +42,7 @@ namespace DX12
 			value = it->get<bool>();
 	}
 
-	/** @brief Ray-traced AO and reflections always use their native filters. */
+	/** @brief Native sampling for shadows, ray-traced AO and reflections. */
 	struct IlluminationSampling
 	{
 		bool checkerboard = false;
@@ -58,7 +58,7 @@ namespace DX12
 		ReadTraceToggle(input, "quarter", values.quarter);
 	}
 
-	/** @brief Shadows and diffuse GI can also select FSR Ray Regeneration. */
+	/** @brief Only diffuse GI can select FSR Ray Regeneration. */
 	struct IlluminationTrace
 	{
 		bool checkerboard = false;
@@ -132,10 +132,8 @@ namespace DX12
 		float emitterRadius = 1.f;
 		float angularRadius = 0.27f;
 		IlluminationTrace giTrace{ .rayRegeneration = true, .fsr = { .normalStrength = 16.f, .radianceClip = 4.f } };
-		IlluminationSampling reflectionTrace, aoTrace;
+		IlluminationSampling reflectionTrace, aoTrace, shadowTrace;
 		NativeFilterSettings reflectionNative, aoNative;
-		IlluminationTrace shadowTrace{ .rayRegeneration = true,
-			.fsr = { .normalStrength = 128.f, .stabilityBias = 0.100f, .kernelRelaxation = 0.705f } };
 		bool operator==(const IlluminationSettings&) const = default;
 
 		bool TraceGI() const { return enableGI && giStrength > 0; }

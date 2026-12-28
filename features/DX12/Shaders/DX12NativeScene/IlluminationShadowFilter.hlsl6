@@ -1,18 +1,10 @@
 #include "Common/IlluminationReceiver.hlsli"
 #include "Common/Math.hlsli"
-#include "Common/NativeRayRegeneration.hlsli"
 #include "Common/NativeShadowSignal.hlsli"
 
 Texture2D<float4> Raw : register(t0);
 RWTexture2DArray<uint> Mask : register(u0);
 RWTexture2D<float4> History[2] : register(u1);
-RWTexture2D<float> LinearDepth : register(u3);
-RWTexture2D<float4> Motion : register(u4);
-RWTexture2D<float4> Normals : register(u5);
-RWTexture2D<float4> SpecularAlbedo : register(u6);
-RWTexture2D<float4> DiffuseAlbedo : register(u7);
-RWTexture2D<float4> ShadowInput : register(u8);
-RWTexture2D<float4> ShadowOutput : register(u9);
 
 cbuffer Parameters : register(b0)
 {
@@ -20,19 +12,20 @@ cbuffer Parameters : register(b0)
 	row_major float4x4 PreviousViewProjection;
 	float4 Eye;
 	float4 PreviousAdjust;
-	float4 ViewDepth;
+	float3 PreviousEye;
+	uint CameraScale;
 	uint2 Size;
-	uint Scale, Frame;
-	uint Layer, Phase, Checker, Reuse;
-	uint Previous, CameraScale;
-	float2 Jitter;
+	uint Scale, Layer;
+	uint Phase, Checker, Reuse, Previous;
 };
 
-static const uint kNative = 0, kPack = 1, kPublishNative = 2, kPublishFSR = 3, kPublishRaw = 4;
+static const uint kNative = 0, kPublishNative = 1;
 static const float kMaxFrames = 12.0f;
 static const float kCenterWeight = 4.0f;
 static const uint kGroup = 8;
-static const int2 kTaps[] = { int2(0, 0), int2(-1, 0), int2(0, -1), int2(1, 0), int2(0, 1) };
+static const uint kNeighborCount = 4;
+static const int2 kCross[kNeighborCount] = { int2(-1, 0), int2(0, -1), int2(1, 0), int2(0, 1) };
+static const int2 kDiagonal[kNeighborCount] = { int2(-1, -1), int2(1, -1), int2(1, 1), int2(-1, 1) };
 
 float2 UV(uint2 pixel)
 {
@@ -46,73 +39,47 @@ float3 Position(uint2 pixel, float distanceToEye)
 	return Eye.xyz + normalize(mid.xyz / mid.w - Eye.xyz) * abs(distanceToEye);
 }
 
-float4 Reproject(uint2 pixel, float3 position)
-{
-	const float4 previous = mul(PreviousViewProjection, float4(position + PreviousAdjust.xyz, 1));
-	const float2 uv = previous.xy / max(previous.w, EPSILON_PROJECTION_DIVISION) * float2(0.5f, -0.5f) + 0.5f;
-	const float depth = dot(ViewDepth, float4(position, 1));
-	return float4(uv - (UV(pixel) - Jitter), previous.w - depth, depth);
-}
-
 float Agreement(float a, float b)
 {
 	const float width = IlluminationReceiver::Window(abs(a), IlluminationReceiver::kSpatialTolerance);
 	return a * b > 0 ? saturate(1 - abs(a - b) / width) : 0;
 }
 
-void Pack(uint2 p, uint2 extent)
-{
-	const uint2 pixel = min(p, extent - 1) * Scale;
-	const float4 raw = Raw[pixel];
-	const bool valid = all(p < extent) && raw.z != 0;
-	const float3 position = Position(pixel, raw.z);
-	const float4 motion = Reproject(pixel, position);
-	const int2 step = int2(Scale, 0);
-	const int2 dx = pixel.x + Scale < Size.x ? step : -step;
-	const int2 dy = pixel.y + Scale < Size.y ? step.yx : -step.yx;
-	const float3 tangent = Position(pixel + dx, Raw[pixel + dx].z) - position;
-	const float3 bitangent = Position(pixel + dy, Raw[pixel + dy].z) - position;
-	float3 normal = cross(tangent, bitangent);
-	if (dot(normal, position - Eye.xyz) > 0)
-		normal = -normal;
-	LinearDepth[p] = valid ? motion.w : 0;
-	Motion[p] = valid ? float4(motion.xyz, 0) : 0;
-	Normals[p] = float4(RROctNormal(normal), 1, raw.z < 0 ? 1.0f / 3.0f : 0);
-	SpecularAlbedo[p] = 0;
-	DiffuseAlbedo[p] = 1;
-	if (!Checker || !((p.x + p.y + Frame) & 1u))
-		ShadowInput[uint2(Checker ? p.x >> 1 : p.x, p.y)] = valid ? float4(saturate(raw.xy), saturate(raw.x), 1) : 1;
-}
-
 void Filter(uint2 p, uint2 extent)
 {
 	const uint2 pixel = p * Scale;
 	const float4 center = Raw[pixel];
-	float2 sum = 0;
-	float total = 0;
-	[unroll] for (uint i = 0; i < 5; ++i)
+	if (!center.z) {
+		History[1u - Previous][p] = 0;
+		return;
+	}
+	const bool sampled = center.x >= 0;
+	const bool diagonal = Checker && sampled;
+	float total = sampled ? kCenterWeight : 0;
+	float2 sum = center.xy * total;
+	[unroll] for (uint i = 0; i < kNeighborCount; ++i)
 	{
-		const int2 q = int2(p) + kTaps[i];
+		const int2 q = int2(p) + (diagonal ? kDiagonal[i] : kCross[i]);
 		if (any(q < 0) || any(q >= int2(extent)))
 			continue;
-		const float4 tap = Raw[q * Scale];
-		const float w = tap.x < 0 ? 0 : Agreement(center.z, tap.z) * (i == 0 ? kCenterWeight : 1);
+		const float4 tap = Raw[uint2(q) * Scale];
+		const float w = tap.x < 0 ? 0 : Agreement(center.z, tap.z);
 		sum += tap.xy * w;
 		total += w;
 	}
 	float2 value = total > 0 ? sum / total : 1;
 	float age = total > 0 ? 1 : 0;
 	if (Reuse && center.z > 0) {
-		const float3 position = Position(pixel, center.z);
-		const float4 motion = Reproject(pixel, position);
-		const int2 q = int2(round(float2(p) + motion.xy * Size / Scale));
-		if (all(q >= 0) && all(q < int2(extent))) {
+		const float3 position = Position(pixel, center.z) + PreviousAdjust.xyz;
+		const float4 previous = mul(PreviousViewProjection, float4(position, 1));
+		const float2 uv = previous.xy / max(previous.w, EPSILON_PROJECTION_DIVISION) * float2(0.5f, -0.5f) + 0.5f;
+		const int2 q = int2(round((uv * Size - 0.5f) / Scale));
+		if (previous.w > EPSILON_PROJECTION_DIVISION && all(q >= 0) && all(q < int2(extent))) {
 			const float4 old = History[Previous][q];
-			const float previousDistance = length(position + PreviousAdjust.xyz - Eye.xyz);
-			const float w = Agreement(previousDistance, old.z) * old.w;
+			const float w = Agreement(length(position - PreviousEye), old.z) * old.w;
 			if (w > 0) {
 				value = lerp(value, old.xy, w / (age + w));
-				age = min(age + old.w, kMaxFrames);
+				age = min(old.w + float(sampled), kMaxFrames);
 			}
 		}
 	}
@@ -123,11 +90,6 @@ float2 ReadVisibility(uint2 q, float2 raw)
 {
 	if (Phase == kPublishNative)
 		return History[1u - Previous][q].xy;
-	if (Phase == kPublishFSR) {
-		const float2 value = ShadowOutput[q].xy;
-		if (all(isfinite(value)))
-			return saturate(value);
-	}
 	return raw;
 }
 
@@ -140,7 +102,7 @@ void Publish(uint2 pixel, uint2 extent)
 		Mask[dst] = 0;
 		return;
 	}
-	if (!Checker && all(pixel == origin * Scale)) {
+	if (guide.x >= 0 && all(pixel == origin * Scale)) {
 		Mask[dst] = PackShadowSignal(guide.z, guide.x, ReadVisibility(origin, guide.xy), 0, guide.w > 0);
 		return;
 	}
@@ -149,8 +111,8 @@ void Publish(uint2 pixel, uint2 extent)
 	float total = 0, best = 0, local = 1;
 	int2 offset = 0;
 	const float2 subpixel = float2(pixel) / Scale;
-	// Without checker holes a shared coarse guide always has its nearest sample at the cell origin.
-	const bool sparse = Checker || CameraScale != Scale;
+	// A traced shared guide already identifies the nearest source, even on checkerboard frames.
+	const bool sparse = guide.x < 0 || CameraScale != Scale;
 	const int2 first = sparse ? -1 : 0;
 	const int2 last = sparse ? int2(1, 1) : int2(pixel % Scale);
 	[loop] for (int y = first.y; y <= last.y; ++y)
@@ -185,10 +147,7 @@ void Publish(uint2 pixel, uint2 extent)
 
 [numthreads(kGroup, kGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	const uint2 extent = (Size + Scale - 1u) / Scale;
-	if (Phase == kPack) {
-		if (id.x < extent.x + (Checker ? extent.x & 1u : 0u) && id.y < extent.y)
-			Pack(id.xy, extent);
-	} else if (Phase == kNative) {
+	if (Phase == kNative) {
 		if (all(id.xy < extent))
 			Filter(id.xy, extent);
 	} else if (all(id.xy < Size))

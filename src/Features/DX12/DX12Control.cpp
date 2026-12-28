@@ -234,8 +234,8 @@ void DX12Control::DrawIlluminationSettings()
 		return edited;
 	};
 
-	const auto trace = [&](const char* id, DX12::IlluminationTrace& signal) {
-		ImGui::PushID(id);
+	const auto diffuseTrace = [&](DX12::IlluminationTrace& signal) {
+		ImGui::PushID("GI");
 		bool edited = sampling(signal);
 		const char* choices[]{
 			T("menu.dx12.illumination.native", "Native universal"),
@@ -293,7 +293,7 @@ void DX12Control::DrawIlluminationSettings()
 		changed |= slider(T("menu.dx12.illumination.angular", "Dominant light angular radius (degrees)"), values.angularRadius, values.kAngularRadius, "%.2f");
 		ImGui::EndDisabled();
 		ImGui::EndDisabled();
-		changed |= trace("Shadows", values.shadowTrace);
+		changed |= sampling(values.shadowTrace);
 
 		ImGui::SeparatorText(T("menu.dx12.illumination.shared", "Offscreen lighting"));
 		ImGui::BeginDisabled(!(values.enableGI && values.offscreenGI) && !(values.enableReflections && values.offscreenReflections));
@@ -311,7 +311,7 @@ void DX12Control::DrawIlluminationSettings()
 			T("menu.dx12.illumination.offscreen_gi_tip", "Use each material's average color for indirect light when a surface has no recent screen sample."));
 		ImGui::EndDisabled();
 		ImGui::BeginDisabled(!values.TraceGI());
-		changed |= trace("GI", values.giTrace);
+		changed |= diffuseTrace(values.giTrace);
 		ImGui::EndDisabled();
 		Util::EndPillTabItem();
 	}
@@ -510,7 +510,7 @@ void DX12Control::RegisterUxActions()
 		return;
 	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12NativeScene().GetStatus(); });
-	FEATURE_QUERY("illumination", "Current DXR shadow, GI, reflection, occlusion and per-signal FSR settings.",
+	FEATURE_QUERY("illumination", "Current DXR shadow, GI, reflection, occlusion and diffuse GI ray regeneration settings.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12Control.GetIlluminationSettings(); });
 	FEATURE_QUERY("inventory", "Returns the current native light inventory counts and frame. Params: none.",
 		([](const Feature*, const json&) {

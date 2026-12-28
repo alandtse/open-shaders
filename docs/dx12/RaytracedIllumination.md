@@ -12,7 +12,7 @@ The **Illumination** tab has four sections. All four signals start with quarter 
 
 | Section | Denoiser | Initial settings |
 | --- | --- | --- |
-| Shadows | FSR Ray Regeneration | Dominant light and stochastic sampling on, local radius 1.00 game unit, angular radius 0.27°. Normal strength 128, stability bias 0.100, Gaussian kernel relaxation 0.705 |
+| Shadows | Native visibility filter | Dominant light and stochastic sampling on, local radius 1.00 game unit, angular radius 0.27° |
 | Global illumination | FSR Ray Regeneration | Diffuse GI and offscreen GI on, strength 1.20, distance 8192 game units. Normal strength 16, radiance clipping 4 standard deviations |
 | Ambient occlusion | Native universal | Ray traced, radius 32 game units, strength 1.00. The screen-space alternative uses raster depth and has no ray settings |
 | Reflections | Native universal | Opaque and water reflections on, glossiness 0.50, water strength 0.35 |
@@ -21,7 +21,7 @@ The **Illumination** tab has four sections. All four signals start with quarter 
 
 Ray-traced AO and reflections always use **Native universal**. Older presets retain their sampling and native filter settings. The renderer ignores any saved FSR options for these two signals. Each filter uses nearby samples and one reprojected frame. The history contains the previous spatial result before temporal blending, so older frames cannot feed back. Smooth mirrors preserve sharp traced samples. Each section exposes spatial strength (1.00), previous frame weight (0.50), minimum normal agreement (0.900) and relative depth tolerance (0.015). Zero temporal weight disables history reuse for that signal. A camera cut, scene change or frame gap invalidates history.
 
-Shadows and diffuse GI can each use **FSR Ray Regeneration** with separate contexts and histories. Expand its settings to override cross-bilateral normal strength, stability bias, maximum radiance, radiance clipping, Gaussian kernel relaxation or disocclusion threshold. Unchecked controls use the provider defaults. **Reset signal to FSR defaults** clears just that group's overrides. Separate contexts cost GPU memory. If the provider is unavailable, rejects a setting or cannot process the signal, that signal falls back to Native. Grids below 64 pixels on either axis use Native.
+Only diffuse GI can use **FSR Ray Regeneration**. Expand its settings to override cross-bilateral normal strength, stability bias, maximum radiance, radiance clipping, Gaussian kernel relaxation or disocclusion threshold. Unchecked controls use the provider defaults. **Reset signal to FSR defaults** clears the GI overrides. GI falls back to Native if the provider is unavailable, rejects a setting, fails to process the signal or receives a grid below 64 pixels on either axis.
 
 ### Water and opaque reflections
 
@@ -35,7 +35,7 @@ The receiver checks up to eight nearby, nearly horizontal water surfaces as well
 
 **Trace dominant light** uses the exterior scene's directional light, including when there are no local lights. **Stochastic emitter sampling** samples across local emitters and the directional light's disk. The separate **Soft Shadows** controls apply only to standalone **RT Shadows**. Increasing either radius generally widens the corresponding penumbra.
 
-Local and directional visibility share one reconstruction pass and one history. FSR receives a single direct diffuse signal. It carries weighted local visibility and directional visibility in different color channels. The reconstructed mask retains the source pixel and depth for the individual light visibility bits. The filtered aggregate may dim a fully lit sample. It cannot brighten a blocked light or redistribute visibility among overlapping lights. **Trace shadows at secondary hits** separately controls visibility tests when shading offscreen surfaces.
+Local and directional visibility use separate channels of the native filter. Older presets retain the shadow sampling pattern and discard the old shadow regeneration settings. The reconstructed mask retains the source pixel and depth for the individual light visibility bits. The filtered aggregate may dim a fully lit sample. It cannot brighten a blocked light or redistribute visibility among overlapping lights. **Trace shadows at secondary hits** separately controls visibility tests when shading offscreen surfaces.
 
 ## Frame sequence
 

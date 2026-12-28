@@ -242,7 +242,7 @@ TEST_CASE("Illumination presets retain sampling, native filters and supported FS
 	settings.angularRadius = 1.25f;
 	settings.reflectionGlossiness = 0.8f;
 	settings.occlusion = AmbientOcclusion::RayTraced;
-	settings.shadowTrace = { true, true, true, { 15.f, 0.2f, 20.f, 3.f, 0.9f, 0.04f } };
+	settings.shadowTrace = { .checkerboard = true, .quarter = false };
 	settings.giTrace = { false, true, false, { 8.f, 0.7f, 10.f, 1.f, 0.f, 0.1f } };
 	settings.aoTrace = { .checkerboard = true, .quarter = false };
 	settings.reflectionTrace = { .checkerboard = true };
@@ -257,16 +257,16 @@ TEST_CASE("Illumination presets retain sampling, native filters and supported FS
 	CHECK(old.aoTrace.quarter);
 	CHECK(old.reflectionTrace.quarter);
 	CHECK(old.shadowTrace.quarter);
-	CHECK(old.shadowTrace.rayRegeneration);
-	CHECK(old.shadowTrace.fsr == IlluminationSettings{}.shadowTrace.fsr);
+	CHECK(old.shadowTrace == IlluminationSampling{});
 	CHECK(old.giTrace.fsr == IlluminationSettings{}.giTrace.fsr);
 }
 
-TEST_CASE("Legacy FSR options for AO and reflections are ignored on load and omitted on save", "[dx12][runtime-task]")
+TEST_CASE("Only diffuse GI retains FSR settings when loading legacy sampling presets", "[dx12][runtime-task]")
 {
 	using namespace DX12;
 	using namespace DX12Native;
 	const auto legacy = nlohmann::json::parse(R"({
+		"shadowTrace": {"quarter":false, "checkerboard":true, "rayRegeneration":true, "fsr":{"normalStrength":128}},
 		"aoTrace": {"quarter":false, "rayRegeneration":true, "fsr":{"normalStrength":33}},
 		"reflectionTrace": {"checkerboard":true, "rayRegeneration":true, "fsr":{"radianceClip":2}},
 		"aoNative": {"historyWeight":0.25},
@@ -276,12 +276,14 @@ TEST_CASE("Legacy FSR options for AO and reflections are ignored on load and omi
 	CHECK(settings.aoNative.historyWeight == 0.25f);
 	CHECK(settings.reflectionNative.historyWeight == 0.75f);
 	CHECK(settings.giTrace == IlluminationSettings{}.giTrace);
-	CHECK(settings.shadowTrace == IlluminationSettings{}.shadowTrace);
+	CHECK(settings.shadowTrace.checkerboard);
+	CHECK_FALSE(settings.shadowTrace.quarter);
 	const IlluminationPlan plan(settings);
 	CHECK(plan.quarter == (kHitGI | kHitReflection));
 	CHECK(plan.checker == kHitReflection);
 	CHECK(plan.regeneration == kHitGI);
 	const nlohmann::json saved = settings;
+	CHECK(saved.at("shadowTrace") == nlohmann::json::parse(R"({"quarter":false,"checkerboard":true})"));
 	CHECK(saved.at("aoTrace") == nlohmann::json::parse(R"({"quarter":false,"checkerboard":false})"));
 	CHECK(saved.at("reflectionTrace") == nlohmann::json::parse(R"({"quarter":true,"checkerboard":true})"));
 	CHECK(settings.HistoryResetMask(saved.get<IlluminationSettings>()) == 0);
@@ -353,7 +355,7 @@ TEST_CASE("Illumination sampling, checkerboard and regeneration are independent 
 	using namespace DX12Native;
 	IlluminationSettings settings;
 	settings.occlusion = AmbientOcclusion::RayTraced;
-	settings.shadowTrace = { true, true, false };
+	settings.shadowTrace = { .checkerboard = true, .quarter = false };
 	const IlluminationPlan quarter(settings);
 	CHECK(quarter.active == kHitSignals);
 	CHECK(quarter.quarter == kHitSignals);

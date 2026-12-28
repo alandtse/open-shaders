@@ -66,7 +66,6 @@ if(NATIVE_SHADOW_DXC)
                 "${_native_common_dir}/NativeShadowSignal.hlsli"
                 "${_native_common_dir}/IlluminationReceiver.hlsli"
                 "${_native_common_dir}/Math.hlsli"
-                "${_native_common_dir}/NativeRayRegeneration.hlsli"
             )
         elseif(
             _name
