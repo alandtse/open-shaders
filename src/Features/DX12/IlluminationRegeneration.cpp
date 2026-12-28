@@ -43,7 +43,7 @@ namespace DX12Native
 		enum TextureSlot : UINT
 		{
 			Depth, Motion, Normals, SpecularAlbedo, DiffuseAlbedo,
-			DiffuseIn, SpecularIn, DiffuseOut, SpecularOut, TextureCount
+			DiffuseIn, SpecularIn, DiffuseOut, SpecularOut, OcclusionIn, OcclusionOut, TextureCount
 		};
 		constexpr UINT kUavCount = 3 + TextureCount;
 
@@ -60,14 +60,17 @@ namespace DX12Native
 				flags |= FFX_DENOISER_SIGNAL_INDIRECT_DIFFUSE;
 			if (signals & kIlluminationRRSpecular)
 				flags |= FFX_DENOISER_SIGNAL_INDIRECT_SPECULAR;
-			// The scalar AO provider issues duplicate transitions. Reconstruct visibility in a dedicated direct diffuse context.
-			if (signals & (kIlluminationRRAO | kIlluminationRRShadow))
+			if (signals & kIlluminationRRAO)
+				flags |= FFX_DENOISER_SIGNAL_AMBIENT_OCCLUSION;
+			if (signals & kIlluminationRRShadow)
 				flags |= FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE;
 			return flags;
 		}
 
 		constexpr DXGI_FORMAT Format(UINT slot)
 		{
+			if (slot == OcclusionIn || slot == OcclusionOut)
+				return DXGI_FORMAT_R16_FLOAT;
 			if (slot == Depth)
 				return DXGI_FORMAT_R32_FLOAT;
 			if (slot == Motion)
@@ -224,7 +227,8 @@ namespace DX12Native
 						outputSlot = output;
 					}
 				};
-				addSignal(kIlluminationRRGI | kIlluminationRRShadow | kIlluminationRRAO, DiffuseIn, DiffuseOut);
+				addSignal(kIlluminationRRGI | kIlluminationRRShadow, DiffuseIn, DiffuseOut);
+				addSignal(kIlluminationRRAO, OcclusionIn, OcclusionOut);
 				addSignal(kIlluminationRRSpecular, SpecularIn, SpecularOut);
 				if (bytes > VideoMemoryBudget::Query(device, 0).effectiveBytes)
 					throw std::runtime_error("insufficient memory for ray regeneration");
@@ -308,7 +312,8 @@ namespace DX12Native
 				dispatch.flags = FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO;
 				if (reset || !hasHistory || lastFrame + 1 != frame || lastScope != scope)
 					dispatch.flags |= FFX_DENOISER_DISPATCH_RESET;
-				ffxDispatchDescDenoiserDirectDiffuse visibility{};
+				ffxDispatchDescDenoiserAmbientOcclusion occlusion{};
+				ffxDispatchDescDenoiserDirectDiffuse shadow{};
 				ffxDispatchDescDenoiserIndirectDiffuse diffuse{};
 				ffxDispatchDescDenoiserIndirectSpecular specular{};
 				auto* tail = &dispatch.header;
@@ -322,7 +327,8 @@ namespace DX12Native
 					tail->pNext = &item.header;
 					tail = &item.header;
 				};
-				append(visibility, FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE, kIlluminationRRShadow | kIlluminationRRAO, DiffuseIn, DiffuseOut);
+				append(occlusion, FFX_API_DISPATCH_DESC_TYPE_DENOISER_AMBIENT_OCCLUSION, kIlluminationRRAO, OcclusionIn, OcclusionOut);
+				append(shadow, FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE, kIlluminationRRShadow, DiffuseIn, DiffuseOut);
 				append(diffuse, FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_DIFFUSE, kIlluminationRRGI, DiffuseIn, DiffuseOut);
 				append(specular, FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_SPECULAR, kIlluminationRRSpecular, SpecularIn, SpecularOut);
 				// Protect the prior resolve's output read when reusing the same provider texture.

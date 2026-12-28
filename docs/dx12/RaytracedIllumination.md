@@ -19,9 +19,7 @@ The **Illumination** tab has four sections. All four signals start with quarter 
 
 **FSR Ray Regeneration** gives each selected signal its own context and history. Expand its settings to override cross-bilateral normal strength, stability bias, maximum radiance, radiance clipping, Gaussian kernel relaxation or disocclusion threshold. Unchecked controls use the provider defaults. **Reset signal to FSR defaults** clears just that group's overrides. Separate contexts cost GPU memory. If the provider is unavailable, rejects a setting or cannot process the signal, that signal falls back to Native. Grids below 64 pixels on either axis use Native.
 
-When selected for AO, FSR processes visibility as grayscale direct diffuse with white albedo in a dedicated context. The output is converted back to occlusion. This avoids resource barrier warnings observed with the scalar AO provider. The grayscale filter can smooth AO differently and costs more. Native remains the AO default.
-
-In a synthetic 1920 by 1080 receiver test on an RX 9070 XT with checkerboarding off, a 960 by 540 FSR AO context took 0.79 ms versus 0.22 ms for scalar AO. At full resolution the same pass took 2.25 ms versus 0.51 ms. Estimated memory rose from 58 to 123 MiB at the smaller size and from 169 to 401 MiB at full size. These are isolated pass timings using GPU timestamps, with 16 warmup frames and 64 measured frames per run. Values are the median of three run medians. Actual gameplay frame times depend on the scene and other active signals.
+FSR uses its scalar ambient occlusion provider for AO. This provider can produce duplicate resource barrier warnings in the D3D12 debug layer. Native remains the AO default.
 
 ### Water and opaque reflections
 
