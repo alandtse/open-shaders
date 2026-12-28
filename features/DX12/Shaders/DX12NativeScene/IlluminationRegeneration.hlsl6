@@ -62,6 +62,30 @@ void Pack(uint2 p)
 	DiffuseInput[dst] = InputSample(valid ? Diffuse[q].rgb : 0, valid ? Distances[q].x : 0);
 }
 
+float ReceiverDepth(int2 p)
+{
+	return Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a + Receivers[uint3(p, RaytracedIllumination::kMotion)].z;
+}
+
+/** @brief Reciprocal view depth, linear in screen space across a flat surface. Zero marks a miss. */
+float ReciprocalDepth(int2 p)
+{
+	const float depth = all(p >= 0) && all(p < int2(TargetWidth, TargetHeight)) ? ReceiverDepth(p) : 0;
+	return depth ? 1 / depth : 0;
+}
+
+/** @brief Per-pixel change of reciprocal depth, from the side whose two neighbours best continue the surface. */
+float DepthSlope(int2 p, int2 axis, float centre)
+{
+	const float2 next = float2(ReciprocalDepth(p + axis), ReciprocalDepth(p + 2 * axis));
+	const float2 previous = float2(ReciprocalDepth(p - axis), ReciprocalDepth(p - 2 * axis));
+	const float after = next.x - centre, before = centre - previous.x;
+	const bool hasNext = next.x && next.y, hasPrevious = previous.x && previous.y;
+	if (hasNext && (!hasPrevious || abs(next.y - next.x - after) <= abs(previous.x - previous.y - before)))
+		return after;
+	return hasPrevious ? before : 0;
+}
+
 void Apply(uint2 p)
 {
 	const uint2 offset = SourceOffset();
@@ -69,9 +93,11 @@ void Apply(uint2 p)
 	const uint2 representative = SourcePixel(cell, offset);
 	const int2 center = int2(cell) - int2(p < representative);
 	const float4 surface = Receivers[uint3(p, RaytracedIllumination::kSurface)];
-	const float depth = Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a + Receivers[uint3(p, RaytracedIllumination::kMotion)].z;
+	const float depth = ReceiverDepth(p);
 	if (!depth)
 		return;
+	const float reciprocal = 1 / depth;
+	const float2 slope = Stride > 1 ? float2(DepthSlope(p, int2(1, 0), reciprocal), DepthSlope(p, int2(0, 1), reciprocal)) : 0;
 
 	const uint2 count = 1u + uint2(p != representative);
 	float3 sum = 0;
@@ -89,7 +115,11 @@ void Apply(uint2 p)
 				const uint2 tap = SourcePixel(uint2(q), offset);
 				const float agreement = dot(surface.xyz, Receivers[uint3(tap, RaytracedIllumination::kSurface)].xyz);
 				const float window = IlluminationReceiver::Window(abs(depth), IlluminationReceiver::kSpatialTolerance);
-				w = smoothstep(kAgreement, 1, agreement) * saturate(1 - abs(depth - LinearDepth[q]) / window);
+				// Neighbouring rows of a floor seen at a shallow angle lie far apart in depth.
+				const float expected = reciprocal + dot(slope, float2(int2(tap) - int2(p)));
+				if (expected * reciprocal <= 0)
+					continue;
+				w = smoothstep(kAgreement, 1, agreement) * saturate(1 - abs(1 / expected - LinearDepth[q]) / window);
 				if (!w)
 					continue;
 			}
