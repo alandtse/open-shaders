@@ -121,47 +121,128 @@ namespace NativeShoreWave
 		return float4(tint, visibility * wave.coverage);
 	}
 
-	float4 Foam(Profile wave, float2 uv, float2 worldXY, float3 viewDir, float time)
+	static const float3 foamTint = float3(0.99, 0.995, 1.0);
+	static const float2 veinRate = float2(407, 727);
+	static const float2 eddyShear = float2(49, 32);
+
+	float Chop(float2 worldXY, float time)
 	{
-		const float3 foamTint = float3(0.99, 0.995, 1.0);
+		const float2 washFrequency = float2(0.058, 0.024);
+		const float washSpeed = 1.77;
+		return sin(dot(worldXY, washFrequency) + washSpeed * time);
+	}
+
+	float Breaking(float along, float phase, float chop, float time)
+	{
 		const float2 breakerRates = float2(37, 71);
 		const float2 breakerDrift = float2(-0.88, 1.23);
 		const float2 foamRange = float2(-0.55, 0.62);
-		const float2 veinRate = float2(407, 727);
+		const float veinContrast = 0.32;
+		const float breaker = dot(sin(breakerRates * along + breakerDrift * time + phase), 0.5.xx);
+		return smoothstep(foamRange.x, foamRange.y, breaker + veinContrast * chop);
+	}
+
+	float Veins(float along, float d, float chop, float time)
+	{
 		const float2 veinDrift = float2(1.48, -1.86);
 		const float2 shear = float2(28, -23);
 		const float2 veinWeights = float2(0.56, 0.44);
 		const float2 eddyRate = float2(153, -221);
 		const float2 eddyDrift = float2(-0.83, 1.19);
-		const float2 eddyShear = float2(49, 32);
 		const float2 eddyStrength = float2(0.92, 1.45);
+		const float2 eddy = sin(along * eddyRate + time * eddyDrift + d * eddyShear + chop);
+		const float2 strands = sin(veinRate * along + time * veinDrift + d * shear + eddy * eddyStrength);
+		return dot(strands, veinWeights);
+	}
+
+	float LaceVisibility(float alongWidth, float phaseWidth)
+	{
+		const float2 detailLimit = float2(0.45, 1.35);
+		const float footprint = max(alongWidth * veinRate.y, phaseWidth * eddyShear.x);
+		return 1 - smoothstep(detailLimit.x, detailLimit.y, footprint);
+	}
+
+	float4 Foam(Profile wave, float2 uv, float2 worldXY, float3 viewDir, float time)
+	{
 		const float2 veinWidth = float2(0.04, 0.21);
 		const float2 washLength = float2(0.03, 0.21);
 		const float2 lineWidth = float2(0.01, 0.034);
-		const float2 detailLimit = float2(0.45, 1.35);
 		const float2 crestOpacity = float2(0.72, 0.92);
-		const float2 washFrequency = float2(0.058, 0.024);
-		const float washSpeed = 1.77;
-		const float veinContrast = 0.32;
 		const float phase = wave.phase;
 		const float d = frac(phase + 0.5) - 0.5;
 		const float aa = fwidth(phase);
-		const float chop = sin(dot(worldXY, washFrequency) + washSpeed * time);
-		const float breaker = dot(sin(breakerRates * uv.x + breakerDrift * time + phase), 0.5.xx);
-		const float breaking = smoothstep(foamRange.x, foamRange.y, breaker + veinContrast * chop);
+		const float chop = Chop(worldXY, time);
+		const float breaking = Breaking(uv.x, phase, chop, time);
 		const float ribbon = 1 - smoothstep(lineWidth.x, lineWidth.y + aa, abs(d));
-		const float2 eddy = sin(uv.x * eddyRate + time * eddyDrift + d * eddyShear + chop);
-		const float2 strands = sin(veinRate * uv.x + time * veinDrift + d * shear + eddy * eddyStrength);
-		const float veins = dot(strands, veinWeights);
+		const float veins = Veins(uv.x, d, chop, time);
 		const float width = veinWidth.y + 0.5 * fwidth(veins);
 		const float lace = (1 - smoothstep(veinWidth.x, width, abs(veins))) * veinWidth.y / width;
-		const float footprint = max(fwidth(uv.x) * veinRate.y, aa * eddyShear.x);
-		const float resolved = 1 - smoothstep(detailLimit.x, detailLimit.y, footprint);
+		const float resolved = LaceVisibility(fwidth(uv.x), aa);
 		const float wash = (1 - smoothstep(washLength.x, washLength.y, abs(d))) * smoothstep(-washLength.x, 0, d);
 		const float rim = ribbon * lineWidth.y / (lineWidth.y + aa);
 		const float visibility = lerp(crestOpacity.x, crestOpacity.y, saturate(abs(viewDir.z)));
 		return float4(foamTint, wave.coverage * breaking * visibility * saturate(rim + wash * lace * resolved));
 	}
+
+#	if defined(NATIVE_SHORE_WASH)
+	struct Wash
+	{
+		float exposed;
+		float foam;
+	};
+
+	Wash GetWash(float3 bed, float2 eyeXY, float relativeDepth, float time)
+	{
+		const float2 bankFacing = float2(0.45, 0.8);
+		const float2 bankSlope = float2(0.025, 0.09);
+		const float2 depthFade = float2(1.05, 1.5);
+		const float2 resolutionFade = float2(0.06, 0.24);
+		const float2 contactFade = float2(0.0, 0.055);
+		const float2 frontRange = float2(0.06, 0.92);
+		const float2 alongShore = float2(0.8, -0.6);
+		const float2 swellFrequency = float2(0.009, 0.016);
+		const float alongDrift = 0.004;
+		const float swellPeriod = 4.8;
+		const float bend = 0.85;
+		const float chopDepth = 0.043;
+		const float2 filmEdge = float2(-0.15, 0.06);
+		const float2 laceWidth = float2(0.055, 0.26);
+		const float2 foamStrength = float2(0.22, 0.83);
+		const float2 crestStrength = float2(0.28, 0.86);
+		const float laceStrength = 0.65;
+
+		Wash wash = (Wash)0;
+		// Sample gradients across the full quad so depth discontinuities fade out at silhouettes.
+		const float3 bedX = ddx(bed);
+		const float3 bedY = ddy(bed);
+		const float footprint = fwidth(relativeDepth);
+		[branch] if (relativeDepth > 0 && relativeDepth < depthFade.y && footprint < resolutionFade.y) {
+			const float3 face = cross(bedX, bedY);
+			const float3 bank = face * rsqrt(max(dot(face, face), EPSILON_LENGTH_SQ_DEGENERATE));
+			const float slope = smoothstep(bankSlope.x, bankSlope.y, length(bank.xy)) * smoothstep(bankFacing.x, bankFacing.y, abs(bank.z));
+			const float resolved = 1 - smoothstep(resolutionFade.x, resolutionFade.y, footprint);
+			const float coverage = slope * resolved * (1 - smoothstep(depthFade.x, depthFade.y, relativeDepth));
+			const float2 xy = bed.xy + eyeXY;
+			const float along = dot(xy, alongShore);
+			const float chop = Chop(xy, time);
+			const float cycle = Math::TAU * time / swellPeriod + alongDrift * along + bend * sin(dot(xy, swellFrequency));
+			const float front = lerp(frontRange.x, frontRange.y, 0.5 + 0.5 * cos(cycle)) + chopDepth * chop;
+			const float d = relativeDepth - front;
+			const float sheet = smoothstep(filmEdge.x, filmEdge.y, d);
+			const float stripU = along / stripSize.x;
+			const float breaking = Breaking(stripU, d, chop, time);
+			const float alongWidth = abs(dot(bedX.xy, alongShore)) + abs(dot(bedY.xy, alongShore));
+			const float detail = LaceVisibility(alongWidth / stripSize.x, footprint);
+			const float lace = 1 - smoothstep(laceWidth.x, laceWidth.y, abs(Veins(stripU, d, chop, time)));
+			const float crest = lerp(crestStrength.x, crestStrength.y, 0.5 + 0.5 * sin(cycle));
+			const float strength = lerp(foamStrength.x, foamStrength.y, breaking);
+			wash.exposed = coverage * (1 - sheet);
+			wash.foam = coverage * smoothstep(contactFade.x, contactFade.y, relativeDepth) * strength *
+			            Ridge(-clamp(d, -0.5, 0.5)) * saturate(crest + sheet * laceStrength * lace * detail);
+		}
+		return wash;
+	}
+#	endif
 
 	float4 Composite(float4 water, float4 foam)
 	{

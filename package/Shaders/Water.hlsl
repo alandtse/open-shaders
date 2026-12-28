@@ -1041,11 +1041,20 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 
 #			if defined(RAYTRACED_ILLUMINATION) && !defined(DYNAMIC_CUBEMAPS) && !defined(UNDERWATER)
 #				define NATIVE_WATER_WEIGHT
-bool UseNativeWaterWeight()
+#				if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH) && !defined(LOD) && !defined(VR) && (!defined(SPECULAR) || NUM_SPECULAR_LIGHTS == 0)
+#					define NATIVE_SHORE_WASH
+#					include "Common/NativeShoreWave.hlsli"
+#				endif
+bool IsNativeWaterView()
 {
 	const uint worldMask = Permutation::ExtraFlags::InWorld | Permutation::ExtraFlags::InReflection;
-	return SharedData::lightLimitFixSettings.IlluminationScale != 0 && SharedData::lightLimitFixSettings.WaterReflectionStrength >= 0 &&
+	return SharedData::lightLimitFixSettings.IlluminationScale != 0 &&
 	       (Permutation::ExtraShaderDescriptor & worldMask) == Permutation::ExtraFlags::InWorld;
+}
+
+bool UseNativeWaterWeight()
+{
+	return IsNativeWaterView() && SharedData::lightLimitFixSettings.WaterReflectionStrength >= 0;
 }
 #			endif
 
@@ -1387,6 +1396,19 @@ PS_OUTPUT main(PS_INPUT input)
 #			else
 	float4 depthControl = DepthControl * (distanceMul - 1) + 1;
 #			endif
+#			if defined(NATIVE_SHORE_WASH)
+	NativeShoreWave::Wash wash = (NativeShoreWave::Wash)0;
+	const bool exterior = !SharedData::InInterior && !(Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior);
+	if (IsNativeWaterView() && exterior && !SharedData::InMapMenu) {
+		// Refraction uses a displaced ray, which would drag the shoreline with the normals.
+		const float column = planeMul * abs(viewSurfaceAngle);
+		const float2 eyeXY = SharedData::GetWorldEyePosition(eyeIndex).xy;
+		wash = NativeShoreWave::GetWash(-depthAdjustedViewDirection, eyeXY, column / ShoreFadeDepth, SharedData::Timer);
+		if (!FrameBuffer::IsNearerDepth(nativeDepth, FrameBuffer::FarPlaneDepth()) || distanceMul.w >= 1)
+			wash = (NativeShoreWave::Wash)0;
+		depthControl.y *= 1 - wash.exposed;
+	}
+#			endif
 	float3 viewPosition = mul(FrameBuffer::CameraView[eyeIndex], float4(input.WPosition.xyz, 1)).xyz;
 	float2 screenUV = FrameBuffer::ViewToUV(viewPosition, true, eyeIndex);
 	const bool inWorld = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld);
@@ -1630,6 +1652,14 @@ PS_OUTPUT main(PS_INPUT input)
 #					endif
 	}
 
+#					if defined(NATIVE_SHORE_WASH)
+	float4 shoreFoam = 0;
+	[branch] if (wash.foam > 0) {
+		const float3 sky = Color::Ambient(ShadowSampling::GetRawAmbientLighting()) * skylightingDiffuse;
+		const float3 sun = ShadowSampling::GetDirectionalLighting() * GetLdotN(normal) * surfaceShadow;
+		shoreFoam = float4(Color::Diffuse(NativeShoreWave::foamTint) * (sky + sun), wash.foam);
+	}
+#					endif
 #					if defined(VC)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
 #						if defined(NATIVE_WATER_WEIGHT)
@@ -1637,6 +1667,12 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, reflectionWeight) + localGlints * specularFraction + sunColor * sunMul;
 #						else
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
+#						endif
+#						if defined(NATIVE_SHORE_WASH)
+#							if defined(REFRACTIONS)
+	finalColorPreFog = lerp(finalColorPreFog, diffuseOutput.refractionColor, wash.exposed);
+#							endif
+	finalColorPreFog = lerp(finalColorPreFog, shoreFoam.rgb, shoreFoam.a);
 #						endif
 #						if defined(PHYSICAL_BLOOD)
 	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
@@ -1717,6 +1753,16 @@ PS_OUTPUT main(PS_INPUT input)
 	} else {
 		finalColorPreFog = lerp(diffuseOutput.refractionDiffuseColor, specularColor, specularFraction) + sunColor * depthControl.w;
 	}
+#						if defined(NATIVE_SHORE_WASH)
+#							if defined(REFRACTIONS)
+	waterOpacity *= 1 - wash.exposed;
+#							endif
+	[branch] if (shoreFoam.a > 0) {
+		const float4 surface = NativeShoreWave::Composite(float4(finalColorPreFog, waterOpacity), shoreFoam);
+		finalColorPreFog = surface.rgb;
+		waterOpacity = surface.a;
+	}
+#						endif
 #						if defined(PHYSICAL_BLOOD)
 	float3 unfoggedSurfaceColor = finalColorPreFog;
 	float surfaceTransmission = 1.0f;
