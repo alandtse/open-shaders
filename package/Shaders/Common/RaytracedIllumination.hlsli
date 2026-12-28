@@ -20,7 +20,7 @@ namespace DX12Native
 	RTI_CONST kIlluminationRRInputLayers = 7u;
 	RTI_CONST kIlluminationWaterAreas = 8u;
 	RTI_CONST kIlluminationRRGI = 1u;
-	RTI_CONST kIlluminationRRSpecular = 2u;
+	RTI_CONST kIlluminationReflection = 2u;
 	RTI_CONST kIlluminationRRAO = 256u;
 	RTI_CONST kIlluminationRRShadow = 4u;
 #undef RTI_CONST

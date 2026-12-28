@@ -1,5 +1,6 @@
+#include "Common/IlluminationHit.hlsli"
+#include "Common/IlluminationSpecular.hlsli"
 #include "Common/Math.hlsli"
-#include "Common/RaytracedIllumination.hlsli"
 
 Texture2DArray<float4> Receivers : register(t0);
 Texture2D<uint4> PreviousGuide : register(t1);
@@ -31,6 +32,7 @@ cbuffer Parameters : register(b0)
 	uint Checker;
 	FilterSettings AO;
 	FilterSettings Reflection;
+	FilterSettings SpecularGI;
 };
 
 // Guide.w packs GI age (4 bits), spatial AO + 1 (10), reflection class (2) and FP16 hit distance (16).
@@ -39,10 +41,14 @@ static const uint kAOLevels = 511u;
 static const uint kAOCodeMask = 1023u;
 static const uint kReflectionShift = 14u;
 static const uint kReflectionMask = 3u;
+static const uint kOpaqueHistory = 1u;
+static const uint kWaterHistory = 2u;
+static const uint kSpecularGIHistory = 3u;
 static const uint kMaxGIHistory = 12;
 static const uint kHistoryBits = 4;
 static const uint kHistoryMask = (1u << kHistoryBits) - 1u;
 static const uint kDiffuseChannels = kIlluminationRRGI | kIlluminationRRAO;
+static const uint kSpecularChannels = kIlluminationReflection | kHitSpecularGI;
 static const FilterSettings kGI = { 1.0f, 1.0f, 0.9f, 0.015f };
 static const float kGlossTolerance = 0.15f;
 
@@ -87,7 +93,13 @@ struct Receiver
 	float depth;
 	float3 motion;
 	bool water;
+	bool specularGI;
 };
+
+uint ReflectionKind(Receiver r)
+{
+	return r.water ? kWaterHistory : (r.specularGI ? kSpecularGIHistory : kOpaqueHistory);
+}
 
 Receiver GetReceiver(uint2 p, bool water)
 {
@@ -95,6 +107,7 @@ Receiver GetReceiver(uint2 p, bool water)
 	r.water = water;
 	const float4 motion = Receivers[uint3(p, RaytracedIllumination::kMotion)];
 	if (water) {
+		r.specularGI = false;
 		const float4 plane = Receivers[uint3(p, RaytracedIllumination::kWater)];
 		const float4 guide = Receivers[uint3(p, RaytracedIllumination::kWaterMotionDepth)];
 		r.normal = RaytracedIllumination::WaveNormal(plane);
@@ -104,7 +117,8 @@ Receiver GetReceiver(uint2 p, bool water)
 	} else {
 		const float4 surface = Receivers[uint3(p, RaytracedIllumination::kSurface)];
 		r.normal = surface.xyz;
-		r.gloss = surface.w;
+		r.gloss = RaytracedIllumination::SurfaceGloss(surface.w);
+		r.specularGI = RaytracedIllumination::IsSpecularGI(surface.w);
 		r.depth = Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a + motion.z;
 		r.motion = float3(motion.xy, Receivers[uint3(p, RaytracedIllumination::kSpecularDepthDelta)].a);
 	}
@@ -115,18 +129,20 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 {
 	age = 0;
 	spatial = float4(0, 0, 0, -1);
-	const bool reflection = signal == kIlluminationRRSpecular;
+	const bool reflection = (signal & kSpecularChannels) != 0;
 	const bool gi = (signal & kIlluminationRRGI) != 0;
 	const bool ao = (signal & kIlluminationRRAO) != 0;
 	const bool sampled = !Hole(signal, center);
 	if (!r.depth || (reflection && (r.gloss < 0 || center.a == 0 || center.a == RaytracedIllumination::kWaterMiss)))
 		return center;
 	FilterSettings settings = kGI;
-	if (reflection)
+	if (signal == kHitSpecularGI)
+		settings = SpecularGI;
+	else if (reflection)
 		settings = Reflection;
 	else if (ao)
 		settings = AO;
-	const float lobe = reflection ? RaytracedIllumination::ReflectionFilter(1 - r.gloss) : 1;
+	const float lobe = signal == kIlluminationReflection ? RaytracedIllumination::ReflectionFilter(1 - r.gloss) : 1;
 	const float filter = lobe * settings.spatialStrength;
 	if (sampled && lobe == 0) {
 		spatial = center;
@@ -150,8 +166,8 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 			if (reflection) {
 				const uint kind = (guide.w >> kReflectionShift) & kReflectionMask;
 				const float oldHit = f16tof32(guide.w >> 16);
-				if (kind == (r.water ? 2u : 1u) && (!sampled || SameHit(hit, oldHit))) {
-					old = float4(PreviousReflection[q], float(kind));
+				if (kind == ReflectionKind(r) && (!sampled || SameHit(hit, oldHit))) {
+					old = float4(PreviousReflection[q], r.water ? RaytracedIllumination::kWaterHit : 1);
 					oldAge = 1;
 				}
 			} else {
@@ -198,6 +214,8 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 						   Receivers[uint3(tap, RaytracedIllumination::kWater)].w))
 			continue;
 		const Receiver s = GetReceiver(tap, r.water);
+		if (reflection && s.specularGI != r.specularGI)
+			continue;
 		if (!SameDepth(r.depth, s.depth, settings.depthTolerance) || dot(r.normal, s.normal) < settings.normalAgreement ||
 			(reflection && (abs(r.gloss - s.gloss) > kGlossTolerance || (sampled && !SameHit(hit, Distances[tap].y)))))
 			continue;
@@ -221,7 +239,7 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 		const float4 margin = (upper - lower) * 0.5f + 0.01f;
 		const float4 clipped = clamp(old, lower - margin, upper + margin);
 		if (oldAge) {
-			const float historyWeight = reflection ? Reflection.historyWeight * (sampled ? lobe : 1) : float(oldAge) / (oldAge + 1);
+			const float historyWeight = reflection ? settings.historyWeight * (sampled ? lobe : 1) : float(oldAge) / (oldAge + 1);
 			result.rgb = lerp(spatial.rgb, clipped.rgb, historyWeight);
 		}
 		if (oldAO)
@@ -272,18 +290,25 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 		}
 		NextGI[p] = value;
 	}
-	[branch] if (Signals & kIlluminationRRSpecular)
+	[branch] if (Signals & kSpecularChannels)
 	{
 		const float4 specular = Specular[p];
 		if (Water(specular.a))
 			surface = GetReceiver(p, true);
-		hit = Distances[p].y;
-		uint valid;
-		float4 spatial;
-		ReflectionOutput[p] = Filter(p, surface, kIlluminationRRSpecular, specular, hit, valid, spatial);
+		const uint signal = surface.specularGI ? kHitSpecularGI : kIlluminationReflection;
+		// Pass regenerated pixels through without putting them into native history.
+		float4 value = specular;
+		float4 spatial = 0;
+		[branch] if (Signals & signal)
+		{
+			hit = Distances[p].y;
+			uint valid;
+			value = Filter(p, surface, signal, specular, hit, valid, spatial);
+			if (valid)
+				metadata |= ReflectionKind(surface) << kReflectionShift;
+		}
+		ReflectionOutput[p] = value;
 		NextSpatialReflection[p] = spatial.rgb;
-		if (valid)
-			metadata |= (surface.water ? 2u : 1u) << kReflectionShift;
 	}
 	NextGuide[p] = uint4(PackNormal(opaque.normal, opaque.gloss), PackNormal(surface.normal, surface.gloss),
 		f32tof16(opaque.depth) | (f32tof16(surface.depth) << 16), metadata | (f32tof16(hit) << 16));

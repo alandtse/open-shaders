@@ -21,15 +21,23 @@ namespace DX12Native
 		constexpr UINT kInputViews = 4, kOutputViews = 7;
 		constexpr auto kRadianceFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		constexpr auto kSpatialFormat = DXGI_FORMAT_R11G11B10_FLOAT;
+		constexpr UINT kSpecularChannels = kIlluminationReflection | kHitSpecularGI;
+
+		// Native reflections and specular GI occupy disjoint pixels of one history.
+		constexpr UINT HistoryPlanes(UINT signals)
+		{
+			return (signals & kIlluminationRRGI) | ((signals & kSpecularChannels) ? kIlluminationReflection : 0u);
+		}
+
 		struct Constants
 		{
 			UINT width, height, signals, history;
 			float jitterX, jitterY;
 			UINT quarter, checker;
-			DX12::NativeFilterSettings ao, reflection;
+			DX12::NativeFilterSettings ao, reflection, specularGI;
 		};
 		constexpr UINT kWords = sizeof(Constants) / sizeof(uint32_t);
-		static_assert(kWords == 16);
+		static_assert(kWords == 20);
 		struct History
 		{
 			winrt::com_ptr<ID3D12Resource> guide, spatialReflection;
@@ -94,15 +102,15 @@ namespace DX12Native
 	{
 		std::array<History, 2> history;
 		std::unique_ptr<WrappedResource> reflectionOutput;
-		UINT width, height, signals, index = 0, lastFrame = 0, lastScope = 0, lastRegenerated = 0;
+		UINT width, height, planes, index = 0, lastFrame = 0, lastScope = 0, lastRegenerated = 0;
 		float jitterX = 0, jitterY = 0;
 		bool valid = false;
 
 		State(const GraphicsBackend& backend, const IlluminationFilterInputs& inputs) :
-			width(UINT(inputs.diffuse->GetDesc().Width)), height(inputs.diffuse->GetDesc().Height), signals(inputs.signals)
+			width(UINT(inputs.diffuse->GetDesc().Width)), height(inputs.diffuse->GetDesc().Height), planes(HistoryPlanes(inputs.signals))
 		{
 			auto* device = backend.d3d12Device.get();
-			const uint64_t bytes = sizeof(uint32_t) * 4 + std::popcount(signals) * sizeof(uint16_t) * 4;
+			const uint64_t bytes = sizeof(uint32_t) * 4 + std::popcount(planes) * sizeof(uint16_t) * 4;
 			if (bytes * width * height * history.size() > VideoMemoryBudget::Query(device, 0).effectiveBytes)
 				throw std::runtime_error("insufficient memory for illumination history");
 			Load(device, kInputViews, kOutputViews, kWords, "IlluminationDenoise.dxil", L"RaytracedIllumination::Denoise");
@@ -116,12 +124,12 @@ namespace DX12Native
 			desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
 			desc.Format = kRadianceFormat;
 			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-			if (signals & kIlluminationRRSpecular)
+			if (planes & kIlluminationReflection)
 				reflectionOutput = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), device, "RaytracedIllumination::ReflectionOutput");
 			for (auto& side : history) {
 				side.guide = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, guide, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
 					L"RaytracedIllumination::HistoryGuide");
-				if (signals & kIlluminationRRGI)
+				if (planes & kIlluminationRRGI)
 					side.diffuse = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), device, "RaytracedIllumination::DiffuseHistory");
 				if (reflectionOutput)
 					side.spatialReflection = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, spatial, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -142,15 +150,15 @@ namespace DX12Native
 			const float y = -graphics->projectionPosScaleY * float(height) * 0.5f;
 			const bool contiguous = valid && lastFrame + 1 == inputs.frame && lastScope == inputs.scope;
 			const UINT reset = inputs.resetSignals | (lastRegenerated ^ regenerated);
-			const UINT channels = (signals & kIlluminationRRSpecular) |
+			const UINT channels = (inputs.signals & kSpecularChannels) |
 			                      (inputs.settings->TraceGI() ? kIlluminationRRGI : 0u) |
 			                      (inputs.settings->TraceAO() ? kIlluminationRRAO : 0u);
 			const UINT quarter = inputs.scale == 1 ? inputs.quarter : 0u;
 			const UINT native = channels & ~regenerated;
 			const Constants params{ width, height, native, contiguous ? native & ~reset : 0u, jitterX - x, jitterY - y,
-				quarter, inputs.checker, inputs.settings->aoNative, inputs.settings->reflectionNative };
+				quarter, inputs.checker, inputs.settings->aoNative, inputs.settings->reflectionNative, inputs.settings->specularGINative };
 
-			std::array<D3D12_RESOURCE_BARRIER, 6> barriers;
+			std::array<D3D12_RESOURCE_BARRIER, 7> barriers;
 			UINT count = 0;
 			const auto transition = [&](ID3D12Resource* texture, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
 				if (texture)
@@ -168,6 +176,8 @@ namespace DX12Native
 			constexpr UINT kDiffuseChannels = kIlluminationRRGI | kIlluminationRRAO;
 			if ((native & kDiffuseChannels) && (regenerated & kDiffuseChannels))
 				barriers[count++] = CD3DX12_RESOURCE_BARRIER::UAV(inputs.diffuse);
+			if (reflectionOutput && (regenerated & kHitSpecularGI))
+				barriers[count++] = CD3DX12_RESOURCE_BARRIER::UAV(inputs.specular);
 			commands->ResourceBarrier(count, barriers.data());
 			ID3D12DescriptorHeap* heaps[]{ next.heap.get() };
 			commands->SetDescriptorHeaps(1, heaps);
@@ -202,7 +212,7 @@ namespace DX12Native
 			return;
 		}
 		CS_GPU_PASS("RaytracedIllumination::Denoise");
-		if (!active || active->signals != inputs.signals) {
+		if (!active || active->planes != HistoryPlanes(inputs.signals)) {
 			try {
 				active = std::make_shared<State>(backend, inputs);
 				failedMask = 0;

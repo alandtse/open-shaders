@@ -64,7 +64,9 @@ namespace DX12Native
 		struct TraceConstants
 		{
 			Matrix viewProjection, inverseViewProjection;
-			float4 adjust, eye;
+			float4 adjust;
+			float3 eye;
+			float specularGIStrength;
 			DX12Native::CasterBounds::Packed bounds;
 			uint32_t width, height, stamp, moving;
 			uint32_t flags, staticCount, movingCount, staticTextures;
@@ -74,7 +76,8 @@ namespace DX12Native
 		};
 		static_assert(sizeof(TraceConstants) == D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		static_assert(offsetof(TraceConstants, checkerMask) == 248);
-		static_assert(kHitGI == kIlluminationRRGI && kHitReflection == kIlluminationRRSpecular && kHitAO == kIlluminationRRAO);
+		static_assert(kHitGI == kIlluminationRRGI && kHitReflection == kIlluminationReflection && kHitAO == kIlluminationRRAO);
+		static_assert(kHitSpecularGI < (1u << kHitAORadiusShift));
 		constexpr UINT kGeometryStart = kInputCount + kOutputCount + 1;
 
 		struct Targets
@@ -381,7 +384,8 @@ namespace DX12Native
 			auto* list = slot.list.get();
 			auto& upload = slot.upload;
 			const bool reflection = (plan.active & kHitReflection) != 0;
-			const bool shade = (settings.TraceGI() && settings.offscreenGI) || (reflection && settings.offscreenReflections);
+			const bool gi = (plan.active & (kHitGI | kHitSpecularGI)) != 0;
+			const bool shade = (gi && settings.offscreenGI) || (reflection && settings.offscreenReflections);
 			const bool hitData = shade || (plan.active && slot.scene->inputs->illuminationCutouts);
 			constants.flags = plan.active | settings.OcclusionFlags() | (reflection && settings.TraceWater() ? kHitWater : 0) |
 			                  (settings.offscreenGI ? kHitOffscreenGI : 0) |
@@ -392,7 +396,7 @@ namespace DX12Native
 			constants.quarterMask = plan.quarter;
 			constants.giStrength = settings.TraceGI() ? settings.giStrength : 0.f;
 			constants.reflectionStrength = settings.reflectionStrength;
-			constants.giDistance = settings.TraceGI() ? settings.giDistance : settings.aoRadius;
+			constants.giDistance = gi ? settings.giDistance : settings.aoRadius;
 			constants.reflectionDistance = settings.reflectionDistance;
 			constants.maxRoughness = settings.maxRoughness;
 			const auto geometry = hitData ? slot.scene->illumination : nullptr;
@@ -436,7 +440,7 @@ namespace DX12Native
 			const auto& view = frame.CameraViewInverse;
 			TraceConstants constants{
 				frame.CameraViewProj, frame.CameraViewProjInverse, frame.CameraPosAdjust,
-				{ view.m[0][3], view.m[1][3], view.m[2][3], 1.0f },
+				{ view.m[0][3], view.m[1][3], view.m[2][3] }, settings.specularGIStrength,
 				slot.moving ? slot.moving->bounds.Pack() : CasterBounds::Packed{},
 				targets.width, targets.height, globals::state->frameCount + 1u, slot.moving ? 1u : 0u
 			};

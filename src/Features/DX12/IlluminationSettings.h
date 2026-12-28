@@ -94,12 +94,14 @@ namespace DX12
 		static constexpr float kDefaultDistance = 8192.0f;
 
 		bool enableGI = true;
+		bool enableSpecularGI = false;
 		bool enableReflections = true;
 		bool waterReflections = true;
 		bool offscreenGI = true;
 		bool offscreenReflections = true;
 		bool secondaryShadows = true;
 		float giStrength = 1.20f;
+		float specularGIStrength = 1.f;
 		float reflectionStrength = 1.0f;
 		float giDistance = kDefaultDistance;
 		float reflectionDistance = kDefaultDistance;
@@ -114,13 +116,15 @@ namespace DX12
 		float emitterRadius = 1.f;
 		float angularRadius = 0.27f;
 		IlluminationTrace giTrace{ .rayRegeneration = true, .fsr = { .normalStrength = 16.f, .radianceClip = 4.f } };
+		IlluminationTrace specularGITrace{ .rayRegeneration = true };
 		IlluminationTrace reflectionTrace, aoTrace;
-		NativeFilterSettings reflectionNative, aoNative;
+		NativeFilterSettings specularGINative, reflectionNative, aoNative;
 		IlluminationTrace shadowTrace{ .rayRegeneration = true,
 			.fsr = { .normalStrength = 128.f, .stabilityBias = 0.100f, .kernelRelaxation = 0.705f } };
 		bool operator==(const IlluminationSettings&) const = default;
 
 		bool TraceGI() const { return enableGI && giStrength > 0; }
+		bool TraceSpecularGI() const { return enableSpecularGI && specularGIStrength > 0; }
 		bool TraceWater() const { return enableReflections && waterReflections && waterReflectionStrength > 0; }
 		bool TraceAO() const { return occlusion == AmbientOcclusion::RayTraced && aoStrength > 0; }
 
@@ -129,9 +133,13 @@ namespace DX12
 		{
 			using namespace DX12Native;
 			uint32_t mask = 0;
-			if (TraceGI() != old.TraceGI() || giTrace != old.giTrace || giStrength != old.giStrength ||
-				giDistance != old.giDistance || offscreenGI != old.offscreenGI || secondaryShadows != old.secondaryShadows)
+			if (giDistance != old.giDistance || offscreenGI != old.offscreenGI || secondaryShadows != old.secondaryShadows)
+				mask |= kHitGI | kHitSpecularGI;
+			if (TraceGI() != old.TraceGI() || giTrace != old.giTrace || giStrength != old.giStrength)
 				mask |= kHitGI;
+			if (TraceSpecularGI() != old.TraceSpecularGI() || specularGITrace != old.specularGITrace ||
+				specularGINative != old.specularGINative || specularGIStrength != old.specularGIStrength || TraceWater() != old.TraceWater())
+				mask |= kHitSpecularGI;
 			if (occlusion != old.occlusion || aoTrace != old.aoTrace || aoNative != old.aoNative ||
 				aoRadius != old.aoRadius || aoStrength != old.aoStrength)
 				mask |= kHitAO;
@@ -162,7 +170,8 @@ namespace DX12
 		IlluminationSettings, enableGI, enableReflections, waterReflections, offscreenGI, offscreenReflections,
 		secondaryShadows, giStrength, reflectionStrength, giDistance, reflectionDistance, maxRoughness, giTrace, reflectionTrace,
 		occlusion, aoRadius, aoStrength, waterReflectionStrength, reflectionGlossiness, stochasticShadows, dominantLight,
-		emitterRadius, angularRadius, shadowTrace, aoTrace, reflectionNative, aoNative)
+		emitterRadius, angularRadius, shadowTrace, aoTrace, reflectionNative, aoNative,
+		enableSpecularGI, specularGIStrength, specularGITrace, specularGINative)
 
 	/** @brief Load valid overrides individually, falling back to defaults for missing or malformed values. */
 	inline void from_json(const nlohmann::json& input, IlluminationSettings& values)
@@ -178,6 +187,10 @@ namespace DX12
 		trace("aoTrace", values.aoTrace);
 		trace("giTrace", values.giTrace);
 		trace("reflectionTrace", values.reflectionTrace);
+		trace("specularGITrace", values.specularGITrace);
+		if (!input.contains("specularGITrace"))
+			values.specularGITrace.fsr = values.reflectionTrace.fsr;
+		values.reflectionTrace.rayRegeneration = false;
 		const auto toggle = [&](const char* key, bool& value) {
 			if (const auto it = input.find(key); it != input.end() && it->is_boolean())
 				value = it->get<bool>();
@@ -197,6 +210,7 @@ namespace DX12
 		};
 		native("aoNative", values.aoNative);
 		native("reflectionNative", values.reflectionNative);
+		native("specularGINative", values.specularGINative);
 		const auto slider = [&](const char* key, float& value, Util::Range range) {
 			readFloat(input, key, value, range);
 		};
@@ -208,12 +222,14 @@ namespace DX12
 		slider("reflectionGlossiness", values.reflectionGlossiness, values.kRoughness);
 		values.waterReflectionStrength = Util::QuantizeFloat(values.waterReflectionStrength, values.kReflectionStep);
 		toggle("enableGI", values.enableGI);
+		toggle("enableSpecularGI", values.enableSpecularGI);
 		toggle("enableReflections", values.enableReflections);
 		toggle("waterReflections", values.waterReflections);
 		toggle("offscreenGI", values.offscreenGI);
 		toggle("offscreenReflections", values.offscreenReflections);
 		toggle("secondaryShadows", values.secondaryShadows);
 		slider("giStrength", values.giStrength, values.kStrength);
+		slider("specularGIStrength", values.specularGIStrength, values.kStrength);
 		slider("reflectionStrength", values.reflectionStrength, values.kStrength);
 		slider("giDistance", values.giDistance, values.kDistance);
 		slider("reflectionDistance", values.reflectionDistance, values.kDistance);
@@ -242,12 +258,14 @@ namespace DX12
 					scale = 1;
 				if (options.checkerboard)
 					checker |= signal;
-				if (options.rayRegeneration)
+				if (signal != kHitReflection && options.rayRegeneration)
 					regeneration |= signal;
 				denoise |= signal;
 			};
 			if (settings.TraceGI())
 				add(kHitGI, settings.giTrace);
+			if (settings.TraceSpecularGI())
+				add(kHitSpecularGI, settings.specularGITrace);
 			if (settings.TraceAO())
 				add(kHitAO, settings.aoTrace);
 			if (settings.enableReflections && (settings.reflectionStrength > 0 || settings.TraceWater()))
@@ -258,8 +276,8 @@ namespace DX12
 		uint32_t DenoiseOutputs(uint32_t regenerated) const
 		{
 			using namespace DX12Native;
-			const auto native = denoise & ~regenerated;
-			return (native & kHitReflection) | ((native & (kHitGI | kHitAO)) ? kHitGI : 0u);
+			const auto native = denoise & (~regenerated | kHitReflection);
+			return (native & (kHitReflection | kHitSpecularGI)) | ((native & (kHitGI | kHitAO)) ? kHitGI : 0u);
 		}
 	};
 }

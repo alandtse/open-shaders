@@ -1,6 +1,6 @@
 #ifndef RESOLVE_ILLUMINATION_HLSLI
 #define RESOLVE_ILLUMINATION_HLSLI
-#include "Common/RaytracedIllumination.hlsli"
+#include "Common/IlluminationSpecular.hlsli"
 
 namespace RaytracedIllumination
 {
@@ -15,14 +15,17 @@ namespace RaytracedIllumination
 		float4 specular;
 	};
 
-	Lighting Resolve(uint2 pixel, float3 normal, float gloss, float distanceToEye)
+	Lighting Resolve(uint2 pixel, float3 normal, float authoredGloss, float3 reflectance, float distanceToEye)
 	{
 		Lighting result = (Lighting)0;
 		const float2 origin = float2(pixel) / max(1u, SharedData::lightLimitFixSettings.IlluminationScale);
 		const int2 center = int2(origin);
 		if (!(distanceToEye > 0 && distanceToEye < kMaxDistance))
 			return result;
-		gloss = ReflectionGloss(gloss, SharedData::lightLimitFixSettings.ReflectionGlossiness);
+		const bool moving = MovingSurface(Receivers.Load(int4(center, kSurface, 0)).w);
+		const float tagged = EncodeSurfaceGloss(authoredGloss, reflectance, moving, SharedData::lightLimitFixSettings.ReflectionGlossiness);
+		const float gloss = SurfaceGloss(tagged);
+		const bool indirect = IsSpecularGI(tagged);
 		static const float kNormalPower = 12.0f;
 		static const float kSpecularNormalLimit = 0.85f;
 		static const float kSpecularGlossLimit = 0.15f;
@@ -55,8 +58,9 @@ namespace RaytracedIllumination
 				const float2 support = float2(bounce.r < 0 ? 0 : w, bounce.a < 0 ? 0 : w);
 				diffuse += support.xxxy * bounce;
 				diffuseWeights += support;
-				const float glossDelta = abs(gloss - surface.w);
-				const bool compatible = reflection.a >= 0 && reflection.a <= 1 &&
+				const float glossDelta = abs(gloss - SurfaceGloss(surface.w));
+				const bool compatible = tagged >= 0 && surface.w >= 0 && indirect == IsSpecularGI(surface.w) &&
+				                        reflection.a >= 0 && reflection.a <= 1 &&
 				                        alignment > kSpecularNormalLimit && glossDelta < kSpecularGlossLimit;
 				const float2 footprint = saturate(1.0f - abs(delta));
 				const float spatial = lerp(footprint.x * footprint.y, 1.0f, filter);

@@ -1,8 +1,8 @@
 #define RTI_PIPELINE 1
 bool IlluminationOccluder(RaytracingAccelerationStructure scene, RayDesc ray, uint mask);
+#include "Common/IlluminationSpecular.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/NativeRayVisibility.hlsli"
-#include "Common/RaytracedIllumination.hlsli"
 
 RaytracingAccelerationStructure Scene : register(t0);
 RaytracingAccelerationStructure MovingScene : register(t1);
@@ -17,7 +17,8 @@ cbuffer IlluminationInputs : register(b0)
 	row_major float4x4 ViewProjection;
 	row_major float4x4 InverseViewProjection;
 	float4 CameraAdjust;
-	float4 Eye;
+	float3 Eye;
+	float SpecularGIStrength;
 	float4 MovingMin;
 	float4 MovingMax;
 	uint2 Size;
@@ -178,23 +179,26 @@ float ScreenOcclusion(int2 center, float3 position, float3 normal, float radius)
 				diffuse.a = strength * saturate(1.0f - distances.x / radius);
 		}
 
-		const float roughness = water ? RaytracedIllumination::WaveRoughness(plane) : 1.0f - surface.a;
-		const bool reflective = water ? incident.z < -EPSILON_DIVISION : ReflectionStrength > 0 && surface.a >= 0 && roughness <= MaxRoughness;
-		if (reflective && (skipped & kHitReflection))
+		const bool indirect = !water && RaytracedIllumination::IsSpecularGI(surface.w);
+		const uint signal = indirect ? kHitSpecularGI : kHitReflection;
+		const float roughness = water ? RaytracedIllumination::WaveRoughness(plane) : 1.0f - RaytracedIllumination::SurfaceGloss(surface.w);
+		const bool reflective = water ? incident.z < -EPSILON_DIVISION :
+		                                surface.w >= 0 && (indirect || (ReflectionStrength > 0 && roughness <= MaxRoughness));
+		if (reflective && (skipped & signal))
 			specular.a = water ? RaytracedIllumination::kWaterHole : -1;
-		if (reflective && (trace & kHitReflection)) {
+		if (reflective && (trace & signal)) {
 			const float3 origin = water ? Eye.xyz + incident * ((plane.w - Eye.z) / incident.z) : position;
 			const float3 n = water ? RaytracedIllumination::WaveNormal(plane) : normal;
 			const float3 mirror = reflect(incident, n);
-			const float3 ray = lerp(mirror, DiffuseDirection(n, seed, kHitReflection), roughness * roughness);
+			const float3 ray = lerp(mirror, DiffuseDirection(n, seed, signal), roughness * roughness);
 			if (dot(n, ray) > EPSILON_DOT_CLAMP && (!water || ray.z > 0)) {
-				specular = TraceBounce(origin, n, normalize(ray), true, false, water, hit);
-				distances.y = hit < ReflectionDistance ? hit : -1;
+				specular = TraceBounce(origin, n, normalize(ray), !indirect, false, water, hit);
+				distances.y = hit < (indirect ? GiDistance : ReflectionDistance) ? hit : -1;
 			}
 			if (water)
 				specular.a = specular.a > 0 ? RaytracedIllumination::kWaterHit : RaytracedIllumination::kWaterMiss;
 			else
-				specular.rgb *= ReflectionStrength;
+				specular.rgb *= indirect ? SpecularGIStrength : ReflectionStrength;
 		}
 	}
 	if (skipped & kHitGI)

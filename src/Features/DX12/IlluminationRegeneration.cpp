@@ -4,6 +4,7 @@
 #include "DX12NativeShadowTrace.h"
 #include "Globals.h"
 #include "GpuPass.h"
+#include "IlluminationSettings.h"
 #include "IlluminationShadowFilter.h"
 #include "NativeResourceUpload.h"
 #include "Utils/FileSystem.h"
@@ -51,7 +52,7 @@ namespace DX12Native
 {
 	namespace
 	{
-		constexpr uint32_t kAll = kIlluminationRRGI | kIlluminationRRSpecular | kIlluminationRRAO;
+		constexpr uint32_t kAll = kIlluminationRRGI | kHitSpecularGI | kIlluminationRRAO;
 		enum TextureSlot : UINT
 		{
 			Depth,
@@ -80,7 +81,7 @@ namespace DX12Native
 			uint32_t flags = 0;
 			if (signals & kIlluminationRRGI)
 				flags |= FFX_DENOISER_SIGNAL_INDIRECT_DIFFUSE;
-			if (signals & kIlluminationRRSpecular)
+			if (signals & kHitSpecularGI)
 				flags |= FFX_DENOISER_SIGNAL_INDIRECT_SPECULAR;
 			if (signals & kIlluminationRRAO)
 				flags |= FFX_DENOISER_SIGNAL_AMBIENT_OCCLUSION;
@@ -251,7 +252,7 @@ namespace DX12Native
 				};
 				addSignal(kIlluminationRRGI | kIlluminationRRShadow, DiffuseIn, DiffuseOut);
 				addSignal(kIlluminationRRAO, OcclusionIn, OcclusionOut);
-				addSignal(kIlluminationRRSpecular, SpecularIn, SpecularOut);
+				addSignal(kHitSpecularGI, SpecularIn, SpecularOut);
 				if (bytes > VideoMemoryBudget::Query(device, 0).effectiveBytes)
 					throw std::runtime_error("insufficient memory for ray regeneration");
 
@@ -352,7 +353,7 @@ namespace DX12Native
 				append(occlusion, FFX_API_DISPATCH_DESC_TYPE_DENOISER_AMBIENT_OCCLUSION, kIlluminationRRAO, OcclusionIn, OcclusionOut);
 				append(shadow, FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE, kIlluminationRRShadow, DiffuseIn, DiffuseOut);
 				append(diffuse, FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_DIFFUSE, kIlluminationRRGI, DiffuseIn, DiffuseOut);
-				append(specular, FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_SPECULAR, kIlluminationRRSpecular, SpecularIn, SpecularOut);
+				append(specular, FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_SPECULAR, kHitSpecularGI, SpecularIn, SpecularOut);
 				// Protect the prior resolve's output read when reusing the same provider texture.
 				commands->ResourceBarrier(packedCount + UINT(hasHistory), packed.data());
 				const auto status = api.Dispatch(&context, &dispatch.header);
@@ -420,7 +421,7 @@ namespace DX12Native
 				}
 			};
 			prepare(0, kIlluminationRRGI);
-			prepare(1, kIlluminationRRSpecular);
+			prepare(1, kHitSpecularGI);
 			prepare(2, kIlluminationRRAO);
 		}
 
@@ -435,9 +436,9 @@ namespace DX12Native
 					continue;
 				auto& context = *entry;
 				const auto& settings = *inputs.settings;
-				const auto& trace = context.signals == kIlluminationRRGI       ? settings.giTrace :
-				                    context.signals == kIlluminationRRSpecular ? settings.reflectionTrace :
-				                                                                 settings.aoTrace;
+				const auto& trace = context.signals == kIlluminationRRGI ? settings.giTrace :
+				                    context.signals == kHitSpecularGI    ? settings.specularGITrace :
+				                                                           settings.aoTrace;
 				if (!context.Configure(program->api, trace.fsr))
 					continue;
 				const uint32_t stride = trace.quarter && inputs.scale == 1 ? kIlluminationScale : 1;
