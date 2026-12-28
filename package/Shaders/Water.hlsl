@@ -829,33 +829,16 @@ bool MatchesWaterReceiver(int2 tap, float4 reflected, float height)
 
 float4 ResolveWaterRadiance(uint2 pixel, float waterHeight)
 {
-	const float2 origin = float2(pixel) / max(1u, SharedData::lightLimitFixSettings.IlluminationScale);
-	const uint2 center = uint2(origin);
-	const float2 blend = frac(origin);
+	const float4 sampleValue = ReflectionRadiance.Load(int3(pixel, 0));
+	if (MatchesWaterReceiver(int2(pixel), sampleValue, waterHeight))
+		return float4(sampleValue.rgb, 1.0f);
 	float4 radiance = 0.0f;
-	bool allowNeighbor = false;
-	[unroll] for (uint y = 0; y < 2; ++y)
-	{
-		[unroll] for (uint x = 0; x < 2; ++x)
-		{
-			const uint2 offset = uint2(x, y);
-			const float2 weight = lerp(1.0f - blend, blend, float2(offset));
-			if (any(weight == 0))
-				continue;
-			const float4 reflected = ReflectionRadiance.Load(int3(center + offset, 0));
-			if (x == 0 && y == 0)
-				allowNeighbor = reflected.a != RaytracedIllumination::kWaterMiss;
-			if (MatchesWaterReceiver(int2(center + offset), reflected, waterHeight))
-				radiance += float4(reflected.rgb, 1.0f) * weight.x * weight.y;
-		}
-	}
-	// A quarter-grid tap can land on the bank or an actor while the forward pixel still covers water.
-	[branch] if (allowNeighbor && radiance.w == 0)
+	[branch] if (sampleValue.a != RaytracedIllumination::kWaterMiss)
 	{
 		static const int2 neighbors[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
 		[unroll] for (uint i = 0; i < 4; ++i)
 		{
-			const int2 tap = int2(center) + neighbors[i];
+			const int2 tap = int2(pixel) + neighbors[i];
 			const float4 reflected = ReflectionRadiance.Load(int3(tap, 0));
 			if (MatchesWaterReceiver(tap, reflected, waterHeight))
 				radiance += float4(reflected.rgb, 1.0f);

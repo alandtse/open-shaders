@@ -39,7 +39,7 @@ float3 AmbientCube(float3 n)
 
 bool Visible(float3 world, float3 direction, float distance)
 {
-	return !(Flags & kHitShadows) || !NativeEmitterOccludedBounded(Scene, MovingScene, HasMoving != 0, world,
+	return !(Flags & kHitShadows) || !NativeEmitterOccludedBounded(Scene, MovingScene, (Flags & kHitMoving) != 0, world,
 										 direction, distance, 0, MovingMin, MovingMax);
 }
 

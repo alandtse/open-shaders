@@ -1367,7 +1367,7 @@ namespace DX12Native
 				*slot->scene, slot->characters.get(), *slot->hitUpload, slot->cutouts, params.cutoutCache.get());
 			constexpr auto tileThreads = kShadowTileAxis * kShadowTileAxis;
 			const auto& trace = params.controls.shadowTrace;
-			const ShadowTraceLayout grid(params.width, params.height, trace.quarter, trace.checkerboard, params.controls.allQuarter && !slot->diagnosticStride);
+			const ShadowTraceLayout grid(params.width, params.height, trace.quarter, trace.checkerboard);
 			// A 2D launch can interleave neighboring tile rows within a wave and disable every static visibility probe.
 			params.visibilityPipeline.Dispatch(command, groups(grid.columns) * groups(grid.rows) * tileThreads, 1, grid.planes);
 			// The filter transitions RawShadow and writes a separate mask layer from the per-light words.

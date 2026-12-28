@@ -361,10 +361,9 @@ namespace DX12Native
 				program = std::move(loaded);
 			}
 
-			const bool reduced = quarter && inputs.scale == 1;
 			auto prepared = std::make_unique<Context>();
 			prepared->Prepare(program->api, device, checker != 0,
-				reduced ? ReceiverExtent(width) : width, reduced ? ReceiverExtent(height) : height);
+				quarter ? ReceiverExtent(width) : width, quarter ? ReceiverExtent(height) : height);
 			prepared->Bind(device, inputs);
 			context = std::move(prepared);
 		}
@@ -375,12 +374,16 @@ namespace DX12Native
 			if (!context || context->failed || !context->Configure(program->api, trace.fsr))
 				return 0;
 			const auto* graphics = globals::game::graphicsState;
-			const uint32_t stride = trace.quarter && inputs.scale == 1 ? kIlluminationScale : 1;
+			const uint32_t stride = trace.quarter ? kIlluminationScale : 1;
 			const auto columns = stride == 1 ? width : ReceiverExtent(width);
 			const auto rows = context->size.height;
-			const float offset = trace.quarter ? 0.5f * (kIlluminationScale - 1) / kIlluminationScale : 0.f;
-			const float jitterX = graphics->projectionPosScaleX * float(columns) * 0.5f + offset;
-			const float jitterY = -graphics->projectionPosScaleY * float(rows) * 0.5f + offset;
+			const auto lane = QuarterLane(inputs.frame, trace.checkerboard, kDiffuseLane);
+			const auto jitter = [stride](float projection, UINT extent, UINT offset) {
+				const float shift = stride == 1 ? 0.f : (0.5f - float(offset)) / float(stride);
+				return projection * float(extent) * 0.5f + shift;
+			};
+			const float jitterX = jitter(graphics->projectionPosScaleX, columns, lane % kIlluminationScale);
+			const float jitterY = jitter(-graphics->projectionPosScaleY, rows, lane / kIlluminationScale);
 			const auto run = [&](uint32_t resolve) {
 				const Constants params{ columns, rows, checker, inputs.frame, resolve, stride, width, height };
 				ID3D12DescriptorHeap* heaps[]{ context->heap.get() };

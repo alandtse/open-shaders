@@ -27,8 +27,9 @@ bool NativeDirectionalShadow(uint2 pixel, float distanceToEye, out float value)
 	uint3 extent;
 	NativeLightShadowWords.GetDimensions(extent.x, extent.y, extent.z);
 	const uint signal = ReadShadowSignal(pixel, extent, distanceToEye);
-	value = VisibilityChannel(signal, kSunShift);
-	return (signal & kSunAvailable) != 0;
+	const uint sun = (signal >> kSunShift) & kSunMask;
+	value = sun ? float(sun - 1u) / kShadowLevels : 1;
+	return sun != 0;
 }
 #	endif
 
@@ -38,7 +39,8 @@ struct NativeVisibilityContext
 	uint wordCount;
 	bool valid;
 #	if defined(RAYTRACED_ILLUMINATION)
-	float attenuation;
+	uint2 edgePixel;
+	float edgeWeight;
 #	endif
 };
 
@@ -57,7 +59,10 @@ NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, bool enabled, 
 		context.valid = signal != 0;
 		context.wordCount = extent.z ? extent.z - 1u : 0u;
 		context.pixel = context.valid ? uint2(int2(pixel) + ShadowSourceOffset(signal)) : pixel;
-		context.attenuation = VisibilityChannel(signal, kLocalShift);
+		const uint edge = (signal >> kLocalShift) & kLocalMask;
+		const int stride = (signal & kDoubleStride) ? 2 : 1;
+		context.edgePixel = uint2(int2(context.pixel) + kShadowDirections[edge & kDirectionMask] * stride);
+		context.edgeWeight = ShadowBlend(edge);
 #	endif
 	}
 	return context;
@@ -73,10 +78,14 @@ bool NativeLightVisibility(uint index, NativeVisibilityContext context, out floa
 	{
 		const uint word = NativeLightShadowWords.Load(int4(context.pixel, index / kSurfaceLightsPerWord, 0));
 		const uint occlusion = (word >> ((index % kSurfaceLightsPerWord) * kSurfaceVisibilityBits)) & kSurfaceOcclusionMax;
-#	if defined(RAYTRACED_ILLUMINATION)
-		value = float(kSurfaceOcclusionMax - occlusion) * (context.attenuation / float(kSurfaceOcclusionMax));
-#	else
 		value = 1.0f - float(occlusion) / float(kSurfaceOcclusionMax);
+#	if defined(RAYTRACED_ILLUMINATION)
+		[branch] if (context.edgeWeight > 0)
+		{
+			const uint neighbor = NativeLightShadowWords.Load(int4(context.edgePixel, index / kSurfaceLightsPerWord, 0));
+			const uint other = (neighbor >> ((index % kSurfaceLightsPerWord) * kSurfaceVisibilityBits)) & kSurfaceOcclusionMax;
+			value = lerp(value, 1.0f - float(other) / float(kSurfaceOcclusionMax), context.edgeWeight);
+		}
 #	endif
 	}
 	return valid;

@@ -195,11 +195,14 @@ void DX12Control::DrawSimpleSettings()
 void DX12Control::DrawIlluminationSettings()
 {
 	auto values = GetIlluminationSettings();
-	const auto slider = [](const char* label, float& value, Util::Range range, const char* format) {
-		const float previous = value;
+	const auto fitSlider = [](const char* label) {
 		const float available = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(label, nullptr, true).x - ImGui::GetStyle().ItemInnerSpacing.x;
 		if (available > 0 && available < ImGui::CalcItemWidth())
 			ImGui::SetNextItemWidth(available);
+	};
+	const auto slider = [&](const char* label, float& value, Util::Range range, const char* format) {
+		const float previous = value;
+		fitSlider(label);
 		if (!ImGui::SliderFloat(label, &value, range.minimum, range.maximum, format, ImGuiSliderFlags_AlwaysClamp))
 			return false;
 		value = Util::ClampFinite(value, range.minimum, range.maximum, previous);
@@ -215,21 +218,38 @@ void DX12Control::DrawIlluminationSettings()
 		return edited;
 	};
 
-	const auto nativeTrace = [&](const char* id, DX12::IlluminationSampling& signal, DX12::NativeFilterSettings& native) {
-		ImGui::PushID(id);
-		bool edited = sampling(signal);
-		if (ImGui::TreeNode(T("menu.dx12.illumination.native_settings", "Native universal settings"))) {
-			ImGui::TextWrapped("%s", T("menu.dx12.illumination.native_help", "Blend nearby samples with one previous frame. Higher normal agreement and lower depth tolerance protect edges."));
+	const auto nativeFilter = [&](DX12::NativeFilterSettings& native, const DX12::NativeFilterSettings& defaults = {}, bool useNormals = true) {
+		bool edited = false;
+		if (ImGui::TreeNode(T("menu.dx12.illumination.native_settings", "Native reconstruction"))) {
+			ImGui::TextWrapped("%s", T("menu.dx12.illumination.native_help", "Raise edge protection to reduce blending across surfaces. More history smooths noise but can leave trails. Set history length or weight to zero to use only this frame."));
 			edited |= slider(T("menu.dx12.illumination.native_spatial", "Spatial strength"), native.spatialStrength, native.kSpatial, "%.2f");
-			edited |= slider(T("menu.dx12.illumination.native_history", "Previous frame weight"), native.historyWeight, native.kTemporal, "%.2f");
-			edited |= slider(T("menu.dx12.illumination.native_normal", "Minimum normal agreement"), native.normalAgreement, native.kNormal, "%.3f");
+			const char* framesLabel = T("menu.dx12.illumination.native_frames", "Effective history (frames)");
+			fitSlider(framesLabel);
+			int frames = static_cast<int>(native.historyFrames);
+			if (ImGui::SliderInt(framesLabel, &frames, native.kFrames.minimum, native.kFrames.maximum, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+				native.historyFrames = static_cast<uint32_t>(frames);
+				edited = true;
+			}
+			ImGui::BeginDisabled(!native.historyFrames);
+			edited |= slider(T("menu.dx12.illumination.native_history", "History weight"), native.historyWeight, native.kTemporal, "%.2f");
+			ImGui::EndDisabled();
+			edited |= slider(T("menu.dx12.illumination.native_edge", "Edge protection"), native.edgeStrength, native.kEdge, "%.2f");
+			if (useNormals)
+				edited |= slider(T("menu.dx12.illumination.native_normal", "Minimum normal agreement"), native.normalAgreement, native.kNormal, "%.3f");
 			edited |= slider(T("menu.dx12.illumination.native_depth", "Relative depth tolerance"), native.depthTolerance, native.kDepth, "%.3f");
 			if (ImGui::Button(T("menu.dx12.illumination.native_reset", "Reset signal to Native defaults"))) {
-				native = {};
+				native = defaults;
 				edited = true;
 			}
 			ImGui::TreePop();
 		}
+		return edited;
+	};
+
+	const auto nativeTrace = [&](const char* id, DX12::IlluminationSampling& signal, DX12::NativeFilterSettings& native) {
+		ImGui::PushID(id);
+		bool edited = sampling(signal);
+		edited |= nativeFilter(native);
 		ImGui::PopID();
 		return edited;
 	};
@@ -247,6 +267,8 @@ void DX12Control::DrawIlluminationSettings()
 			edited = true;
 		}
 		Util::HoverTip(T("menu.dx12.illumination.denoiser_tip", "Native filters this signal using surface motion and nearby samples. FSR uses its own history and falls back to Native when unavailable."));
+		if (!signal.rayRegeneration)
+			edited |= nativeFilter(values.giNative, values.kGINative);
 		if (signal.rayRegeneration && ImGui::TreeNode(T("menu.dx12.illumination.fsr_settings", "FSR Ray Regeneration settings"))) {
 			auto& fsr = signal.fsr;
 			const auto overrideValue = [&](const char* name, float& value, Util::Range range, float initial, const char* format) {
@@ -294,6 +316,7 @@ void DX12Control::DrawIlluminationSettings()
 		ImGui::EndDisabled();
 		ImGui::EndDisabled();
 		changed |= sampling(values.shadowTrace);
+		changed |= nativeFilter(values.shadowNative, values.kShadowNative, false);
 
 		ImGui::SeparatorText(T("menu.dx12.illumination.shared", "Offscreen lighting"));
 		ImGui::BeginDisabled(!(values.enableGI && values.offscreenGI) && !(values.enableReflections && values.offscreenReflections));
@@ -349,7 +372,7 @@ void DX12Control::DrawIlluminationSettings()
 			T("menu.dx12.illumination.offscreen_reflections_tip", "Use low-resolution diffuse textures for reflected surfaces with no recent screen sample."));
 		changed |= nativeTrace("Reflections", values.reflectionTrace, values.reflectionNative);
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.edge_glow", "Soften isolated highlights into a glow"), &values.reflectionEdgeGlow,
-			T("menu.dx12.illumination.edge_glow_tip", "Use nearby reflection samples to soften stray bright points. Adds filtering work on rougher opaque surfaces. Mirrors and water stay sharp."));
+			T("menu.dx12.illumination.edge_glow_tip", "Native filtering already limits isolated bright points. Enable glow to soften them further while retaining their color. Mirrors and water stay sharp."));
 		changed |= ImGui::Checkbox(T("menu.dx12.illumination.water", "Trace water reflections"), &values.waterReflections);
 		Util::HoverTip(T("menu.dx12.illumination.water_tip", "Water shares the sampling pattern and native filter with opaque reflections. It takes priority over the surface beneath it."));
 		ImGui::BeginDisabled(!values.waterReflections);
@@ -519,7 +542,7 @@ void DX12Control::RegisterUxActions()
 		return;
 	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12NativeScene().GetStatus(); });
-	FEATURE_QUERY("illumination", "Current DXR shadow, GI, reflection, occlusion and diffuse GI ray regeneration settings.",
+	FEATURE_QUERY("illumination", "Current DXR sampling and native reconstruction settings for shadows, GI, reflections and AO, plus diffuse GI ray regeneration settings.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12Control.GetIlluminationSettings(); });
 	FEATURE_QUERY("inventory", "Returns the current native light inventory counts and frame. Params: none.",
 		([](const Feature*, const json&) {

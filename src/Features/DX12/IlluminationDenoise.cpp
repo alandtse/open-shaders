@@ -22,16 +22,22 @@ namespace DX12Native
 		constexpr UINT kInputViews = 4, kOutputViews = 7;
 		constexpr auto kRadianceFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		constexpr auto kSpatialFormat = DXGI_FORMAT_R11G11B10_FLOAT;
+		struct FilterConstants
+		{
+			DX12::NativeFilterSettings settings;
+			UINT padding[2]{};
+		};
+		static_assert(sizeof(FilterConstants) == 32);
 		struct Constants
 		{
 			UINT width, height, signals, history;
 			float jitterX, jitterY;
 			UINT quarter, checker;
-			DX12::NativeFilterSettings ao, reflection;
-			UINT edgeGlow;
+			FilterConstants gi, ao, reflection;
+			UINT edgeGlow, frame;
 		};
 		constexpr UINT kWords = sizeof(Constants) / sizeof(uint32_t);
-		static_assert(kWords == 17);
+		static_assert(kWords == 34);
 		struct History
 		{
 			winrt::com_ptr<ID3D12Resource> guide, spatialReflection;
@@ -157,11 +163,18 @@ namespace DX12Native
 			const UINT channels = (signals & kHitReflection) |
 			                      (inputs.settings->TraceGI() ? kHitGI : 0u) |
 			                      (inputs.settings->TraceAO() ? kHitAO : 0u);
-			const UINT quarter = inputs.scale == 1 ? inputs.quarter : 0u;
 			const UINT native = channels & ~regenerated;
-			const Constants params{ width, height, native, contiguous ? native & ~reset : 0u, jitterX - x, jitterY - y,
-				quarter, inputs.checker, inputs.settings->aoNative, inputs.settings->reflectionNative,
-				UINT(inputs.settings->reflectionEdgeGlow) };
+			UINT reuse = contiguous ? native & ~reset : 0u;
+			const auto& settings = *inputs.settings;
+			const auto checkHistory = [&](const DX12::NativeFilterSettings& filter, UINT channel) {
+				if (!filter.historyFrames || filter.historyWeight <= 0.f)
+					reuse &= ~channel;
+			};
+			checkHistory(settings.giNative, kHitGI);
+			checkHistory(settings.aoNative, kHitAO);
+			checkHistory(settings.reflectionNative, kHitReflection);
+			const Constants params{ width, height, native, reuse, jitterX - x, jitterY - y, inputs.quarter, inputs.checker,
+				{ settings.giNative }, { settings.aoNative }, { settings.reflectionNative }, UINT(settings.reflectionEdgeGlow), inputs.frame };
 
 			std::array<D3D12_RESOURCE_BARRIER, 6> barriers;
 			UINT count = 0;

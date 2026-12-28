@@ -20,7 +20,7 @@ namespace NativeLLF
 	inline void SetIllumination(ClusteredLighting::PerFrame& frame, const DX12::IlluminationSettings& settings)
 	{
 		constexpr float kUseRasterWater = -1.0f;
-		frame.IlluminationScale = DX12::IlluminationPlan(settings).scale;
+		frame.IlluminationScale = 1;
 		frame.WaterReflectionStrength = settings.enableReflections && settings.waterReflections ? settings.waterReflectionStrength : kUseRasterWater;
 		const float minimumGloss = settings.MinimumReflectionGloss(DX12::WorkloadBudget().AppliedPressure());
 		frame.ReflectionControls = DirectX::PackedVector::XMHALF2(settings.reflectionGlossiness, minimumGloss).v;

@@ -142,7 +142,7 @@ float4 MotionDepth(float3 position)
 	if (any(id.xy >= uint2(width, height)))
 		return;
 
-	const uint2 pixel = id.xy * max(1u, SharedData::lightLimitFixSettings.IlluminationScale);
+	const uint2 pixel = id.xy;
 	uint primaryWidth, primaryHeight;
 	ReceiverDepth.GetDimensions(primaryWidth, primaryHeight);
 	const bool rasterAO = primaryWidth == 0;

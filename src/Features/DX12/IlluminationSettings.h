@@ -80,17 +80,20 @@ namespace DX12
 			from_json(*it, values.fsr);
 	}
 
-	/** @brief Edge-aware spatial reconstruction and one previous frame of unblended samples. */
+	/** @brief Edge-aware spatial reconstruction and bounded temporal accumulation per signal. */
 	struct NativeFilterSettings
 	{
 		static constexpr Util::Range kSpatial{ 0.f, 2.f }, kTemporal{ 0.f, 1.f };
-		static constexpr Util::Range kNormal{ 0.f, 0.999f }, kDepth{ 0.f, 0.1f };
+		static constexpr Util::Range kNormal{ 0.f, 0.999f }, kDepth{ 0.f, 0.1f }, kEdge{ 0.f, 1.f };
+		static constexpr Util::IntegerRange kFrames{ 0, 8 };
 		float spatialStrength = 1.f, historyWeight = 0.5f, normalAgreement = 0.9f, depthTolerance = 0.015f;
+		uint32_t historyFrames = 1;
+		float edgeStrength = 1.f;
 		bool operator==(const NativeFilterSettings&) const = default;
 	};
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(NativeFilterSettings,
-		spatialStrength, historyWeight, normalAgreement, depthTolerance)
+		spatialStrength, historyWeight, normalAgreement, depthTolerance, historyFrames, edgeStrength)
 
 	enum class AmbientOcclusion : uint32_t
 	{
@@ -111,6 +114,8 @@ namespace DX12
 		static constexpr Util::Range kAngularRadius{ 0.f, 5.f };
 		static constexpr float kReflectionStep = 0.01f;
 		static constexpr float kDefaultDistance = 8192.0f;
+		static constexpr NativeFilterSettings kShadowNative{ .spatialStrength = 1.5f, .historyWeight = 0.15f, .depthTolerance = 0.006f };
+		static constexpr NativeFilterSettings kGINative{ .historyFrames = 3 };
 
 		bool enableGI = true;
 		bool enableReflections = true;
@@ -136,7 +141,7 @@ namespace DX12
 		float angularRadius = 0.27f;
 		IlluminationTrace giTrace{ .rayRegeneration = true, .fsr = { .normalStrength = 16.f, .radianceClip = 4.f } };
 		IlluminationSampling reflectionTrace, aoTrace, shadowTrace;
-		NativeFilterSettings reflectionNative, aoNative;
+		NativeFilterSettings shadowNative = kShadowNative, giNative = kGINative, reflectionNative, aoNative;
 		bool operator==(const IlluminationSettings&) const = default;
 
 		bool TraceGI() const { return enableGI && giStrength > 0; }
@@ -161,7 +166,7 @@ namespace DX12
 		{
 			using namespace DX12Native;
 			uint32_t mask = 0;
-			if (TraceGI() != old.TraceGI() || giTrace != old.giTrace || giStrength != old.giStrength ||
+			if (TraceGI() != old.TraceGI() || giTrace != old.giTrace || giNative != old.giNative || giStrength != old.giStrength ||
 				giDistance != old.giDistance || offscreenGI != old.offscreenGI || secondaryShadows != old.secondaryShadows)
 				mask |= kHitGI;
 			if (occlusion != old.occlusion || aoTrace != old.aoTrace || aoNative != old.aoNative ||
@@ -196,7 +201,7 @@ namespace DX12
 		secondaryShadows, glossyReflectionsOnly, reflectionEdgeGlow, giStrength, reflectionStrength, giDistance, reflectionDistance,
 		maxRoughness, giTrace, reflectionTrace,
 		occlusion, aoRadius, aoStrength, waterReflectionStrength, reflectionGlossiness, stochasticShadows, dominantLight,
-		emitterRadius, angularRadius, shadowTrace, aoTrace, reflectionNative, aoNative)
+		emitterRadius, angularRadius, shadowTrace, aoTrace, shadowNative, giNative, reflectionNative, aoNative)
 
 	/** @brief Load valid overrides individually, falling back to defaults for missing or malformed values. */
 	inline void from_json(const nlohmann::json& input, IlluminationSettings& values)
@@ -228,7 +233,12 @@ namespace DX12
 			readFloat(*it, "historyWeight", filter.historyWeight, filter.kTemporal);
 			readFloat(*it, "normalAgreement", filter.normalAgreement, filter.kNormal);
 			readFloat(*it, "depthTolerance", filter.depthTolerance, filter.kDepth);
+			readFloat(*it, "edgeStrength", filter.edgeStrength, filter.kEdge);
+			if (const auto frames = it->find("historyFrames"); frames != it->end() && frames->is_number_integer())
+				filter.historyFrames = static_cast<uint32_t>(std::clamp<double>(frames->get<double>(), filter.kFrames.minimum, filter.kFrames.maximum));
 		};
+		native("shadowNative", values.shadowNative);
+		native("giNative", values.giNative);
 		native("aoNative", values.aoNative);
 		native("reflectionNative", values.reflectionNative);
 		const auto slider = [&](const char* key, float& value, Util::Range range) {
@@ -265,7 +275,6 @@ namespace DX12
 	struct IlluminationPlan
 	{
 		uint32_t active = 0, checker = 0, regeneration = 0, denoise = 0, quarter = 0;
-		uint32_t scale = DX12Native::kIlluminationScale;
 
 		explicit IlluminationPlan(const IlluminationSettings& settings)
 		{
@@ -274,8 +283,6 @@ namespace DX12
 				active |= signal;
 				if (options.quarter)
 					quarter |= signal;
-				else
-					scale = 1;
 				if (options.checkerboard)
 					checker |= signal;
 				denoise |= signal;

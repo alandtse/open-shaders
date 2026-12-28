@@ -20,7 +20,7 @@ namespace DX12Native
 		ID3D12Resource* distances;           // UAV with signed GI/reflection ray lengths in xy. A miss is -1.
 		uint32_t frame, scope, signals, checker;
 		uint32_t resetSignals;
-		uint32_t quarter, scale;
+		uint32_t quarter;
 		const DX12::IlluminationSettings* settings;
 	};
 

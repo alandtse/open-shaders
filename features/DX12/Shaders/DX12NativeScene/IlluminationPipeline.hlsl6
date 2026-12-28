@@ -22,7 +22,7 @@ cbuffer IlluminationInputs : register(b0)
 	float4 MovingMax;
 	uint2 Size;
 	uint Stamp;
-	uint HasMoving;
+	uint Frame;
 	uint Flags, StaticCount, MovingCount, StaticTextures;
 	float GiStrength, ReflectionStrength, GiDistance, ReflectionDistance;
 	float MaxRoughness;
@@ -33,11 +33,6 @@ cbuffer IlluminationInputs : register(b0)
 
 #include "IlluminationShading.hlsli"
 static const uint kCacheLifetime = 12u;
-uint GridScale()
-{
-	return (Flags & kHitSignals & ~QuarterMask) != 0 ? 1u : kIlluminationScale;
-}
-
 #include "IlluminationTraceRay.hlsli"
 
 float4 HitRadiance(float3 world, float3 incident, bool moving)
@@ -48,9 +43,9 @@ float4 HitRadiance(float3 world, float3 incident, bool moving)
 	if (clip.w > EPSILON_PROJECTION_DIVISION) {
 		const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
 		if (all(uv >= 0) && all(uv < 1)) {
-			const uint2 pixel = uint2(uv * Size) / GridScale();
+			const uint2 pixel = uint2(uv * Size);
 			const float4 sampleValue = Receivers[uint3(pixel, RaytracedIllumination::kRadiance)];
-			const float2 sampleUV = (float2(pixel * GridScale()) + 0.5f) / Size;
+			const float2 sampleUV = (float2(pixel) + 0.5f) / Size;
 			const float4 mid = mul(InverseViewProjection, float4(sampleUV * float2(2, -2) + float2(-1, 1), 0.5f, 1));
 			const float radial = sampleValue.a + Receivers[uint3(pixel, RaytracedIllumination::kWater)].z;
 			const float3 receiver = CameraAdjust.xyz + Eye.xyz + normalize(mid.xyz / mid.w - Eye.xyz) * radial;
@@ -90,7 +85,7 @@ float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflec
 	hit.distance = ray.TMax = reach;
 	Closest(Scene, ray, kIlluminationGeometry, false, hit);
 	ray.TMax = hit.distance;
-	if (HasMoving && NativeRayMayIntersectBounds(ray, MovingMin, MovingMax))
+	if ((Flags & kHitMoving) && NativeRayMayIntersectBounds(ray, MovingMin, MovingMax))
 		Closest(MovingScene, ray, kMovingGeometry, true, hit);
 	distanceToHit = hit.distance;
 	if (hit.distance >= reach || occlusionOnly)
@@ -142,7 +137,7 @@ float ScreenOcclusion(int2 center, float3 position, float3 normal, float radius)
 	const float inverseRadiusSq = rcp(radius * radius);
 	const float3 receiver = position - Eye.xyz;
 	// Offset the homogeneous receiver once per axis to avoid a full unprojection for every tap.
-	const float2 clipStep = float2(2, -2) * GridScale() * dot(ViewProjection[3], float4(position, 1)) / Size;
+	const float2 clipStep = float2(2, -2) * dot(ViewProjection[3], float4(position, 1)) / Size;
 	const float3 dx = clipStep.x * (InverseViewProjection._m00_m10_m20 - Eye.xyz * InverseViewProjection._m30);
 	const float3 dy = clipStep.y * (InverseViewProjection._m01_m11_m21 - Eye.xyz * InverseViewProjection._m31);
 	const float pixelSq = max(dot(dx, dx), dot(dy, dy));
@@ -169,17 +164,21 @@ float ScreenOcclusion(int2 center, float3 position, float3 normal, float radius)
 	return saturate(base);
 }
 
+uint Skipped(uint2 pixel, uint signal, uint lane)
+{
+	const bool quarter = (QuarterMask & signal) != 0;
+	const bool checker = (CheckerMask & signal) != 0;
+	return TraceSample(pixel.x, pixel.y, Size.x, Size.y, Frame, quarter, checker, lane) ? 0u : (Flags & signal);
+}
+
 [shader("raygeneration")] void IlluminationRayGen() {
 	const uint3 id = DispatchRaysIndex();
-	const uint2 pixel = id.xy * GridScale();
+	const uint2 pixel = id.xy;
 	if (any(pixel >= Size))
 		return;
 
-	const uint2 coarse = pixel / kIlluminationScale;
-	const bool coarseHole = any(pixel % kIlluminationScale) || ((coarse.x + coarse.y + Stamp) & 1u) != 0;
-	const uint skipped = (any(pixel % kIlluminationScale) ? QuarterMask : 0u) |
-	                     (coarseHole ? CheckerMask & QuarterMask : 0u) |
-	                     (((pixel.x + pixel.y + Stamp) & 1u) ? CheckerMask & ~QuarterMask : 0u);
+	const uint skipped = Skipped(pixel, kHitGI, kDiffuseLane) | Skipped(pixel, kHitAO, kDiffuseLane) |
+	                     Skipped(pixel, kHitReflection, kReflectionLane);
 	const uint trace = Flags & kHitSignals & ~skipped;
 	float4 distances = -1;
 	float4 diffuse = 0, specular = 0;
@@ -217,7 +216,8 @@ float ScreenOcclusion(int2 center, float3 position, float3 normal, float radius)
 			const float3 origin = water ? Eye.xyz + incident * ((plane.w - Eye.z) / incident.z) : position;
 			const float3 n = water ? RaytracedIllumination::WaveNormal(plane) : normal;
 			const float3 mirror = reflect(incident, n);
-			const float3 ray = lerp(mirror, DiffuseDirection(n, seed, kHitReflection), roughness * roughness);
+			const float spread = roughness * roughness * (water ? 1.0f : RaytracedIllumination::ReflectionFilter(roughness));
+			const float3 ray = lerp(mirror, DiffuseDirection(n, seed, kHitReflection), spread);
 			if (dot(n, ray) > EPSILON_DOT_CLAMP && (!water || ray.z > 0)) {
 				specular = TraceBounce(origin, n, normalize(ray), true, false, water, hit);
 				distances.y = hit < ReflectionDistance ? hit : -1;

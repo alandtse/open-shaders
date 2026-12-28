@@ -10,10 +10,10 @@ namespace DX12Native
 	{
 		uint32_t columns, rows, planes;
 
-		constexpr ShadowTraceLayout(uint32_t width, uint32_t height, bool quarter, bool checker, bool quarterCamera) :
+		constexpr ShadowTraceLayout(uint32_t width, uint32_t height, bool quarter, bool checker) :
 			columns(quarter ? ReceiverExtent(width) : width),
 			rows(quarter ? ReceiverExtent(height) : height),
-			planes(quarter && !quarterCamera ? kIlluminationScale * kIlluminationScale : 1u)
+			planes(quarter ? kQuarterPhases : 1u)
 		{
 			if (checker) {
 				columns = (columns + kCheckerPhases - 1u) / kCheckerPhases;
