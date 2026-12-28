@@ -1,4 +1,5 @@
 #pragma once
+#include "IlluminationCoverage.h"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -7,6 +8,39 @@
 
 namespace DX12Native
 {
+	/** @brief Shared limits for the rigid list plus the NPC and player instances. */
+	inline constexpr uint32_t kMaxMovers = 512;
+	inline constexpr uint32_t kMoverGroups = 2;
+
+	/** @brief Share all admitted moving solids between illumination rays while preserving standalone roles. */
+	[[nodiscard]] constexpr uint32_t DynamicGeometryMask(GeometryParticipation roles, bool illumination)
+	{
+		if (illumination && roles)
+			return kDynamicReceiver | kDynamicCaster;
+		return (roles.receiver ? kDynamicReceiver : 0u) | (roles.caster ? kDynamicCaster : 0u);
+	}
+
+	/** @brief Resume placed object discovery across active tiles without restarting at the first interior object. */
+	template <class Tiles, class Visit>
+	void VisitPlacedMovers(const Tiles& tiles, size_t& cursor, size_t budget, Visit visit)
+	{
+		size_t base = 0;
+		for (const auto& tile : tiles) {
+			if (!tile || !tile->placedMovers)
+				continue;
+			const auto& handles = *tile->placedMovers;
+			while (cursor - base < handles.size()) {
+				if (!budget)
+					return;
+				--budget;
+				if (!visit(handles[cursor++ - base]))
+					return;
+			}
+			base += handles.size();
+		}
+		cursor = 0;
+	}
+
 	/** @brief Sorts entries by distance and drops those beyond the limit; an entry without a usable distance comes last. */
 	template <class Entry>
 	void KeepNearest(std::vector<Entry>& entries, size_t limit)

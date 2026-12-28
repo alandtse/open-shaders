@@ -513,7 +513,7 @@ void Deferred::DeferredPasses()
 			Util::AsReal(masks2.SRV),                                                                                     // t9  Masks2Texture (vertexAO in .x, category in .y)
 			raytraced ? indirect.diffuse : ssgi_ao,                                                                       // t10 SsgiAoTexture or diffuse bounce and occlusion
 			raytraced ? indirect.receivers : ssgi_y,                                                                      // t11 SsgiYTexture or receiver guides
-			ssgi_cocg,                                                                                                    // t12 SsgiCoCgTexture
+			raytraced ? globals::features::dx12NativeScene().CoverageDepth() : ssgi_cocg,                                 // t12 CoverageDepth or SsgiCoCgTexture
 			ssgi_gi_spec,                                                                                                 // t13 SsgiSpecularTexture
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                                          // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                                          // t15 SkyIBLTexture

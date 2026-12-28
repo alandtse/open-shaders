@@ -15,32 +15,34 @@ namespace RaytracedIllumination
 		float4 specular;
 	};
 
-	Lighting Resolve(uint2 pixel, float3 position, float3 normal, float gloss)
+	Lighting Resolve(uint2 pixel, float3 normal, float gloss, float distanceToEye)
 	{
 		Lighting result = (Lighting)0;
-		const float3 eye = mul(FrameBuffer::CameraViewInverse[0], float4(0, 0, 0, 1)).xyz;
-		const float distanceToEye = length(position - eye);
-		const float2 origin = float2(pixel) / kIlluminationScale;
-		const int2 center = int2(pixel / kIlluminationScale);
-		static const float kRelativeDepth = 0.015f;
-		static const float kMinDepthWidth = 1.0f;
+		const float2 origin = float2(pixel) / max(1u, SharedData::lightLimitFixSettings.IlluminationScale);
+		const int2 center = int2(origin);
+		if (!(distanceToEye > 0 && distanceToEye < kMaxDistance))
+			return result;
+		gloss = ReflectionGloss(gloss, SharedData::lightLimitFixSettings.ReflectionGlossiness);
 		static const float kNormalPower = 12.0f;
 		static const float kSpecularNormalLimit = 0.85f;
 		static const float kSpecularGlossLimit = 0.15f;
 		static const float kMirrorFalloff = 3.0f;
 		static const float kGlossFalloff = 10.0f;
-		const float depthWidth = max(kMinDepthWidth, distanceToEye * kRelativeDepth);
+		const float depthWidth = IlluminationReceiver::Window(distanceToEye, IlluminationReceiver::kSpatialTolerance);
 		const bool missingCenter = all(origin == float2(center)) && Reflected.Load(int3(center, 0)).a < 0;
 		const float filter = missingCenter ? 1.0f : ReflectionFilter(1.0f - gloss);
 		float4 diffuse = 0;
 		float4 specular = 0;
-		float weightSum = 0, specularSum = 0;
+		float2 diffuseWeights = 0;
+		float specularSum = 0;
 		[loop] for (int y = -1; y <= 1; ++y)
 		{
 			[unroll] for (int x = -1; x <= 1; ++x)
 			{
 				const int2 tap = center + int2(x, y);
-				const float distanceToTap = Receivers.Load(int4(tap, kRadiance, 0)).a;
+				const float distanceToTap = Receivers.Load(int4(tap, kRadiance, 0)).a + Receivers.Load(int4(tap, kWater, 0)).z;
+				if (distanceToTap <= 0 || abs(distanceToEye - distanceToTap) >= depthWidth)
+					continue;
 				const float4 surface = Receivers.Load(int4(tap, kSurface, 0));
 				const float2 delta = origin - tap;
 				const float r2 = dot(delta, delta);
@@ -49,10 +51,10 @@ namespace RaytracedIllumination
 				                pow(alignment, kNormalPower) * exp2(-r2);
 				const float4 bounce = Bounced.Load(int3(tap, 0));
 				const float4 reflection = Reflected.Load(int3(tap, 0));
-				// Checkerboard holes carry negative alpha. Zero is a valid traced miss.
-				const float d = bounce.a < 0 ? 0 : w;
-				diffuse += d * bounce;
-				weightSum += d;
+				// Missing GI and AO samples can differ even when they share the same texture.
+				const float2 support = float2(bounce.r < 0 ? 0 : w, bounce.a < 0 ? 0 : w);
+				diffuse += support.xxxy * bounce;
+				diffuseWeights += support;
 				const float glossDelta = abs(gloss - surface.w);
 				const bool compatible = reflection.a >= 0 && reflection.a <= 1 &&
 				                        alignment > kSpecularNormalLimit && glossDelta < kSpecularGlossLimit;
@@ -64,7 +66,7 @@ namespace RaytracedIllumination
 			}
 		}
 		static const float kMinSupport = 0.25f;
-		diffuse /= max(kMinSupport, weightSum);
+		diffuse /= max(kMinSupport, diffuseWeights.xxxy);
 		result.diffuse = diffuse.rgb;
 		result.occlusion = saturate(diffuse.a);
 		result.specular = specular / max(EPSILON_WEIGHT_SUM, specularSum);

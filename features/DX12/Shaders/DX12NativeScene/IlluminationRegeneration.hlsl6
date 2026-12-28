@@ -4,40 +4,27 @@
 
 Texture2DArray<float4> Receivers : register(t0);
 RWTexture2D<float4> Diffuse : register(u0);
-RWTexture2D<float4> Specular : register(u1);
-RWTexture2D<float4> Distances : register(u2);
-RWTexture2D<float> LinearDepth : register(u3);
-RWTexture2D<float4> Motion : register(u4);
-RWTexture2D<float4> Normals : register(u5);
-RWTexture2D<float4> SpecularAlbedo : register(u6);
-RWTexture2D<float4> DiffuseAlbedo : register(u7);
-RWTexture2D<float4> DiffuseInput : register(u8);
-RWTexture2D<float4> SpecularInput : register(u9);
-RWTexture2D<float4> DiffuseOutput : register(u10);
-RWTexture2D<float4> SpecularOutput : register(u11);
+RWTexture2D<float4> Distances : register(u1);
+RWTexture2D<float> LinearDepth : register(u2);
+RWTexture2D<float4> Motion : register(u3);
+RWTexture2D<float4> Normals : register(u4);
+RWTexture2D<float4> SpecularAlbedo : register(u5);
+RWTexture2D<float4> DiffuseAlbedo : register(u6);
+RWTexture2D<float4> DiffuseInput : register(u7);
+RWTexture2D<float4> DiffuseOutput : register(u8);
 
 cbuffer Parameters : register(b0)
 {
 	uint2 Size;
-	uint Signals;
 	uint Checker;
 	uint Frame;
 	uint Resolve;
+	uint Stride;
+	uint TargetWidth, TargetHeight;
 }
 
 static const float kMaxSignal = 65504.0f;
 static const float kAlbedoFloor = 0.02f;
-static const float kWaterF0 = 0.0204f;
-
-bool Traced(uint2 p, uint signal)
-{
-	return !(Checker & signal) || ((p.x + p.y + Frame) & 1u) == 0;
-}
-
-uint2 InputPixel(uint2 p, uint signal)
-{
-	return uint2((Checker & signal) ? p.x >> 1u : p.x, p.y);
-}
 
 float4 InputSample(float3 radiance, float distance)
 {
@@ -48,115 +35,61 @@ float4 InputSample(float3 radiance, float distance)
 void Pack(uint2 p)
 {
 	const bool valid = all(p < Size);
-	const uint2 q = min(p, Size - 1);
+	const uint2 q = min(p, Size - 1) * Stride;
 	const float4 surface = Receivers[uint3(q, RaytracedIllumination::kSurface)];
-	const float4 plane = Receivers[uint3(q, RaytracedIllumination::kWater)];
 	const float4 diffuse = Receivers[uint3(q, RaytracedIllumination::kDiffuseDepth)];
 	const float4 specular = Receivers[uint3(q, RaytracedIllumination::kSpecularDepthDelta)];
 	const float4 motion = Receivers[uint3(q, RaytracedIllumination::kMotion)];
-	const float4 waterMotion = Receivers[uint3(q, RaytracedIllumination::kWaterMotionDepth)];
-	const float4 reflected = valid ? Specular[q] : 0;
-	const bool water = (Signals & kIlluminationRRSpecular) && reflected.a >= RaytracedIllumination::kWaterHit;
-	const float3 n = water ? RaytracedIllumination::WaveNormal(plane) : surface.xyz;
-	const float roughness = water ? RaytracedIllumination::WaveRoughness(plane) : saturate(1 - surface.w);
-	const float3 diffAlbedo = water ? kAlbedoFloor : max(diffuse.rgb, kAlbedoFloor);
-	const float3 specAlbedo = water ? kWaterF0 : max(specular.rgb, kAlbedoFloor);
-	const float4 bounced = valid ? Diffuse[q] : 0;
-	const float2 hit = valid ? Distances[q].xy : 0;
-	const float depth = water ? waterMotion.z + motion.w : diffuse.w + motion.z;
-	LinearDepth[p] = valid ? depth : 0;
-	Motion[p] = water ? float4(waterMotion.xy, waterMotion.w, 0) : float4(motion.xy, specular.w, 0);
-	Normals[p] = float4(RROctNormal(n), roughness, water ? 1.0f / 3.0f : 0);
-	// The SDK reads RGB only. Keep the traced coverage here, independent of regenerated RGB.
-	DiffuseAlbedo[p] = float4(diffAlbedo, bounced.a);
-	SpecularAlbedo[p] = float4(specAlbedo, reflected.a);
-	if ((Signals & kIlluminationRRGI) && Traced(p, kIlluminationRRGI))
-		DiffuseInput[InputPixel(p, kIlluminationRRGI)] = InputSample(bounced.rgb, hit.x);
-	if ((Signals & kIlluminationRRSpecular) && Traced(p, kIlluminationRRSpecular))
-		SpecularInput[InputPixel(p, kIlluminationRRSpecular)] = InputSample(reflected.rgb, hit.y);
-}
-
-float ReflectionCoverage(uint2 p)
-{
-	const float center = SpecularAlbedo[p].a;
-	const bool water = center == RaytracedIllumination::kWaterHole;
-	if (!water && center >= 0)
-		return center;
-
-	const float plane = Receivers[uint3(p, RaytracedIllumination::kWater)].w;
-	const float4 surface = Receivers[uint3(p, RaytracedIllumination::kSurface)];
-	const float depth = LinearDepth[p];
-	static const float kDepthTolerance = 0.015f;
-	static const float kMinDepth = 1.0f;
-	static const float kMinAgreement = 0.8f;
-	static const int2 kAdjacent[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
-	[unroll] for (uint i = 0; i < 4; ++i)
-	{
-		const int2 q = int2(p) + kAdjacent[i];
-		if (any(q < 0) || any(q >= int2(Size)))
-			continue;
-		const float sampleAlpha = SpecularAlbedo[q].a;
-		if (water) {
-			if (sampleAlpha == RaytracedIllumination::kWaterHit && Receivers[uint3(q, RaytracedIllumination::kWater)].w == plane)
-				return sampleAlpha;
-			continue;
-		}
-		const float4 other = Receivers[uint3(q, RaytracedIllumination::kSurface)];
-		if (sampleAlpha == 1 && dot(surface.xyz, other.xyz) >= kMinAgreement &&
-			abs(LinearDepth[q] - depth) <= max(kMinDepth, abs(depth) * kDepthTolerance))
-			return 1;
-	}
-	return center;
-}
-
-float DiffuseOcclusion(uint2 p)
-{
-	const float center = DiffuseAlbedo[p].a;
-	if (center >= 0)
-		return center;
-	static const int2 kAdjacent[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
-	const float3 normal = Receivers[uint3(p, RaytracedIllumination::kSurface)].xyz;
-	const float depth = LinearDepth[p];
-	float total = 0, count = 0;
-	[unroll] for (uint i = 0; i < 4; ++i)
-	{
-		const int2 q = int2(p) + kAdjacent[i];
-		if (any(q < 0) || any(q >= int2(Size)))
-			continue;
-		const float a = DiffuseAlbedo[q].a;
-		const float3 other = Receivers[uint3(q, RaytracedIllumination::kSurface)].xyz;
-		if (a >= 0 && dot(other, normal) >= 0.8f && abs(LinearDepth[q] - depth) <= max(1.0f, abs(depth) * 0.015f)) {
-			total += a;
-			count++;
-		}
-	}
-	return total / max(1.0f, count);
+	LinearDepth[p] = valid ? diffuse.w + motion.z : 0;
+	Motion[p] = float4(motion.xy, specular.w, 0);
+	Normals[p] = float4(RROctNormal(surface.xyz), saturate(1 - surface.w), 0);
+	DiffuseAlbedo[p] = float4(max(diffuse.rgb, kAlbedoFloor), 1);
+	SpecularAlbedo[p] = float4(max(specular.rgb, kAlbedoFloor), 0);
+	if (Checker && ((p.x + p.y + Frame) & 1u))
+		return;
+	const uint2 dst = uint2(Checker ? p.x >> 1u : p.x, p.y);
+	DiffuseInput[dst] = InputSample(valid ? Diffuse[q].rgb : 0, valid ? Distances[q].x : 0);
 }
 
 void Apply(uint2 p)
 {
-	if (LinearDepth[p] == 0)
+	const uint2 center = p / Stride;
+	const float4 surface = Receivers[uint3(p, RaytracedIllumination::kSurface)];
+	const float depth = Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a;
+	if (!depth)
 		return;
-	// Both radiance inputs exclude the receiver material. Raster composition applies it once.
-	if (Signals & kIlluminationRRGI) {
-		const float3 value = DiffuseOutput[p].rgb;
-		if (all(isfinite(value)) && all(value >= 0))
-			Diffuse[p] = float4(min(value, kMaxSignal), DiffuseOcclusion(p));
+
+	const uint2 count = 1 + p % Stride;
+	float3 sum = 0;
+	float weight = 0;
+	[loop] for (uint y = 0; y < count.y; ++y)
+	{
+		[loop] for (uint x = 0; x < count.x; ++x)
+		{
+			const uint2 q = center + uint2(x, y);
+			if (any(q >= Size) || LinearDepth[q] == 0)
+				continue;
+			if (Stride > 1) {
+				const float kAgreement = 0.8f;
+				if (dot(surface.xyz, Receivers[uint3(q * Stride, RaytracedIllumination::kSurface)].xyz) < kAgreement ||
+					abs(depth - LinearDepth[q]) > IlluminationReceiver::Window(abs(depth), IlluminationReceiver::kSpatialTolerance))
+					continue;
+			}
+			const float3 value = DiffuseOutput[q].rgb;
+			if (all(isfinite(value))) {
+				sum += clamp(value, 0, kMaxSignal);
+				weight++;
+			}
+		}
 	}
-	if (Signals & kIlluminationRRSpecular) {
-		const float alpha = ReflectionCoverage(p);
-		const float3 value = SpecularOutput[p].rgb;
-		if ((alpha == 1 || alpha == RaytracedIllumination::kWaterHit) && all(isfinite(value)) && all(value >= 0))
-			Specular[p] = float4(min(value, kMaxSignal), alpha);
-	}
+	if (weight)
+		Diffuse[p] = float4(sum / weight, Diffuse[p].a);
 }
 
 [numthreads(kIlluminationGroup, kIlluminationGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
-	const uint width = Size.x + (Checker ? Size.x & 1u : 0);
-	if (id.x >= width || id.y >= Size.y)
-		return;
-	if (!Resolve)
+	if (Resolve) {
+		if (all(id.xy < uint2(TargetWidth, TargetHeight)))
+			Apply(id.xy);
+	} else if (id.x < Size.x + (Checker ? Size.x & 1u : 0) && id.y < Size.y)
 		Pack(id.xy);
-	else if (id.x < Size.x)
-		Apply(id.xy);
 }

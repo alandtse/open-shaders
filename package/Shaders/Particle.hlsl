@@ -394,6 +394,7 @@ cbuffer PerGeometry : register(b2)
 };
 
 #	define LinearSampler SampSourceTexture
+#	define SampColorSampler SampSourceTexture
 
 #	include "Common/ShadowSampling.hlsli"
 #	if defined(PHYSICAL_SKY)
@@ -411,7 +412,6 @@ cbuffer PerGeometry : register(b2)
 #	endif
 
 #	if defined(DYNAMIC_CUBEMAPS)
-#		define SampColorSampler SampSourceTexture
 #		include "DynamicCubemaps/DynamicCubemaps.hlsli"
 #	endif
 

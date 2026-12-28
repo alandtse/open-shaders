@@ -7,6 +7,12 @@
 
 namespace DX12
 {
+	/** @brief Use the GPU buffer as an opaque identity when the engine discarded a CPU stream. */
+	[[nodiscard]] inline uintptr_t CasterStreamIdentity(const void* cpu, const void* gpu) noexcept
+	{
+		return reinterpret_cast<uintptr_t>(cpu ? cpu : gpu);
+	}
+
 	/** @brief Opaque identity of the geometry buffers a caster was captured from. */
 	struct CasterSource
 	{

@@ -8,6 +8,7 @@
 #include "RE/N/NiAlphaProperty.h"
 #include "RE/N/NiNode.h"
 #include "RE/N/NiRTTI.h"
+#include "RE/T/TESBoundObject.h"
 #include "Utils/Game.h"
 
 #include <array>
@@ -18,6 +19,14 @@ namespace DX12Native
 {
 	/** @brief Entries in the per-thread lighting-material participation cache. */
 	inline constexpr size_t kMaterialCacheSize = 2048;
+
+	/** @brief Placed objects whose world transforms can change without creating a dynamic form. */
+	[[nodiscard]] inline bool IsPlacedMover(const RE::TESBoundObject* base)
+	{
+		return base && (base->Is(RE::FormType::Door, RE::FormType::MovableStatic, RE::FormType::Container,
+							RE::FormType::Activator, RE::FormType::TalkingActivator) ||
+						   (base->IsInventoryObject() && !base->Is(RE::FormType::Light)));
+	}
 
 	/** @brief Rigid triangle formats supported by the scene preparation decoder. */
 	inline bool IsSupportedRigidGeometryType(RE::BSGeometry::Type a_type) noexcept

@@ -23,6 +23,7 @@
 #include "../../Buffer.h"
 #include "../../State.h"
 #include "DX12SwapChain.h"
+#include "FidelityFX/RuntimeExposure.h"
 #include "Utils/Logging.h"
 
 /** @brief Manages FidelityFX upscaling and frame generation with host FSR3 fallback and runtime provider discovery. */
@@ -158,6 +159,7 @@ private:
 	uint32_t runtimeUpscalerMaxDisplayWidth = 0;
 	uint32_t runtimeUpscalerMaxDisplayHeight = 0;
 	uint32_t runtimeUpscalerRequestedVersion = 0;
+	bool runtimeUpscalerAutoExposure = true;
 	D3D11_TEXTURE2D_DESC runtimeColorSharedDesc{};
 	D3D11_TEXTURE2D_DESC runtimeDepthSharedDesc{};
 	D3D11_TEXTURE2D_DESC runtimeMotionSharedDesc{};
@@ -176,6 +178,7 @@ private:
 	{
 		winrt::com_ptr<ID3D12CommandAllocator> commandAllocator;
 		winrt::com_ptr<ID3D12GraphicsCommandList4> commandList;
+		RuntimeFsrExposure exposure;
 		uint64_t fenceValue = 0;
 	};
 	std::array<RuntimeCommandContext, kRuntimeCommandContextCount> runtimeCommandContexts;

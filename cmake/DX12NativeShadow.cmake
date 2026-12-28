@@ -15,6 +15,7 @@ if(NATIVE_SHADOW_DXC)
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeRayVisibility.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeGeometryMasks.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowRT.hlsli"
+        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeReceiverGrid.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowVisibilityABI.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
     )
@@ -39,6 +40,34 @@ if(NATIVE_SHADOW_DXC)
                 ${_shadow_contracts}
                 "${_native_source_dir}/ShadowRT.hlsl6"
             )
+        elseif(_name MATCHES "^Illumination(Shadow|StaticGuide)$")
+            set(_profile lib_6_5)
+            set(_entry -D RTI_PIPELINE=1)
+            set(_contracts
+                ${_shadow_contracts}
+                "${_native_source_dir}/IlluminationVisibility.hlsli"
+                "${_native_source_dir}/IlluminationCutout.hlsli"
+                "${_native_common_dir}/IlluminationHit.hlsli"
+            )
+            if(_name STREQUAL "IlluminationShadow")
+                set(_source_name "ShadowRT")
+                list(
+                    APPEND _contracts
+                    "${_native_common_dir}/Math.hlsli"
+                    "${_native_common_dir}/Random.hlsli"
+                )
+            else()
+                set(_source_name "BuildStaticLightGuide")
+            endif()
+        elseif(_name STREQUAL "IlluminationShadowFilter")
+            set(_profile cs_6_5)
+            set(_contracts
+                ${_shadow_contracts}
+                "${_native_common_dir}/NativeShadowSignal.hlsli"
+                "${_native_common_dir}/IlluminationReceiver.hlsli"
+                "${_native_common_dir}/Math.hlsli"
+                "${_native_common_dir}/NativeRayRegeneration.hlsli"
+            )
         elseif(
             _name
                 MATCHES
@@ -49,6 +78,8 @@ if(NATIVE_SHADOW_DXC)
                 "${_native_common_dir}/Math.hlsli"
                 "${_native_common_dir}/Random.hlsli"
                 "${_native_common_dir}/RaytracedIllumination.hlsli"
+                "${_native_common_dir}/IlluminationReceiver.hlsli"
+                "${_native_common_dir}/NativeReceiverGrid.hlsli"
             )
             if(_name STREQUAL "IlluminationPipeline")
                 set(_profile lib_6_5)
@@ -57,6 +88,7 @@ if(NATIVE_SHADOW_DXC)
                     APPEND _contracts
                     "${_native_source_dir}/IlluminationShading.hlsli"
                     "${_native_source_dir}/IlluminationTraceRay.hlsli"
+                    "${_native_source_dir}/IlluminationCutout.hlsli"
                     "${_native_source_dir}/NativeIce.hlsli"
                     "${_native_source_dir}/NativeSnowMaterial.hlsli"
                     "${_native_source_dir}/NativeLightFalloff.hlsli"

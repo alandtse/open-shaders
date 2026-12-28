@@ -1,5 +1,6 @@
 #include "IlluminationGeometry.h"
 
+#include "CharacterCaptureOrder.h"
 #include "DX12NativeSceneInputs.h"
 #include "IlluminationCapture.h"
 #include "IlluminationCrop.h"
@@ -14,6 +15,9 @@ namespace DX12Native
 {
 	namespace
 	{
+		constexpr size_t kMovingDescriptors = 2 * (kMaxMovers + kMoverGroups);
+		static_assert(kMovingDescriptors < kHitGeometrySlots);
+		constexpr size_t kStaticPages = kHitGeometrySlots - kMovingDescriptors;
 		constexpr size_t kPageBytes = 8 * VideoMemoryBudget::kMiB;
 		constexpr size_t kMaxGeometryBytes = 512 * VideoMemoryBudget::kMiB;
 		struct Triangle
@@ -32,8 +36,9 @@ namespace DX12Native
 					return {};
 				const auto& v = shape.positions[vertex];
 				p[j] = DirectX::XMVectorSet(v.x, v.y, v.z, 0);
-				if (shape.illumination && vertex < shape.illumination->packedUVs.size())
-					triangle.uv[j] = shape.illumination->packedUVs[vertex];
+				const auto uv = shape.alphaBaked ? index + j : vertex;
+				if (shape.illumination && uv < shape.illumination->packedUVs.size())
+					triangle.uv[j] = shape.illumination->packedUVs[uv];
 			}
 			const auto n = DirectX::XMVector3Normalize(DirectX::XMVector3Cross(
 				DirectX::XMVectorSubtract(p[1], p[0]), DirectX::XMVectorSubtract(p[2], p[0])));
@@ -94,10 +99,21 @@ namespace DX12Native
 		uint32_t page = kHitNoResource;
 		size_t resident = 0;
 		uint64_t budget = VideoMemoryBudget::Query(device, 0).effectiveBytes;
-		const auto directoryReserve = inputs.geometry.size() * (sizeof(HitInstance) + sizeof(HitPart));
-		if (directoryReserve > budget)
+		std::vector<uint32_t> cutouts, opaque;
+		cutouts.reserve(std::min(inputs.illuminationCutouts, inputs.geometry.size()));
+		opaque.reserve(inputs.geometry.size());
+		for (uint32_t i = 0; i < inputs.geometry.size(); ++i) {
+			const auto& shape = *inputs.geometry[i];
+			const auto* capture = shape.illumination.get();
+			records.Append(capture, kHitNoResource, 0);
+			if (shape.alphaBaked || !capture || !capture->HasCutout())
+				opaque.push_back(i);
+			else
+				cutouts.push_back(i);
+		}
+		if (records.Bytes() > budget || records.Bytes() > UINT32_MAX)
 			return {};
-		budget -= directoryReserve;
+		budget -= records.Bytes();
 		const auto flush = [&]() {
 			if (triangles.empty())
 				return;
@@ -113,18 +129,19 @@ namespace DX12Native
 			triangles.clear();
 			page = kHitNoResource;
 		};
-		for (const auto& shape : inputs.geometry) {
+		const auto pack = [&](uint32_t i) {
+			const auto& shape = inputs.geometry[i];
 			const auto* capture = shape->illumination.get();
 			auto key = shape->mesh;
 			if (capture && capture->uvKey)
-				key = Util::ContentHash::CombineHashes(key, { 0, capture->uvKey });
+				key = Util::ContentHash::CombineHashes(key, { uint64_t(shape->alphaBaked), capture->uvKey });
 			const auto [entry, added] = result->meshes.try_emplace(key, Slice{ kHitNoResource, 0 });
 			auto& slice = entry->second;
 			if (added && previous) {
 				const auto old = previous->meshes.find(key);
 				if (old != previous->meshes.end() && old->second.page < remap.size()) {
 					auto& next = remap[old->second.page];
-					if (next == kHitNoResource && result->pages.size() < kHitGeometrySlots) {
+					if (next == kHitNoResource && result->pages.size() < kStaticPages) {
 						const auto& buffer = previous->pages[old->second.page];
 						if (resident + buffer->GetDesc().Width <= kMaxGeometryBytes) {
 							next = uint32_t(result->pages.size());
@@ -140,23 +157,28 @@ namespace DX12Native
 				if (bytes + triangles.size() * sizeof(Triangle) > kPageBytes)
 					flush();
 				if (bytes && bytes * 2 <= budget && resident + bytes <= kMaxGeometryBytes &&
-					(page != kHitNoResource || result->pages.size() < kHitGeometrySlots)) {
+					(page != kHitNoResource || result->pages.size() < kStaticPages)) {
 					if (page == kHitNoResource) {
 						page = uint32_t(result->pages.size());
 						result->pages.emplace_back();
 					}
 					slice = { page, uint32_t(triangles.size()) };
-					for (size_t i = 0; i + 2 < shape->indices.size(); i += 3)
-						triangles.push_back(PackTriangle(*shape, i));
+					for (size_t index = 0; index + 2 < shape->indices.size(); index += 3)
+						triangles.push_back(PackTriangle(*shape, index));
 					budget -= bytes * 2;
 					resident += bytes;
 				}
 			}
-			records.Append(capture, slice.page, slice.offset);
-		}
+			records.instances[i].geometry = slice.page;
+			records.instances[i].offset = slice.offset;
+		};
+		// Visibility needs these UVs even when there is no budget left for opaque shading.
+		for (auto i : cutouts)
+			pack(i);
 		flush();
-		if (records.Bytes() > budget + directoryReserve || records.Bytes() > UINT32_MAX)
-			return {};
+		for (auto i : opaque)
+			pack(i);
+		flush();
 		result->directory = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_UPLOAD, CD3DX12_RESOURCE_DESC::Buffer(records.Bytes()),
 			D3D12_RESOURCE_STATE_GENERIC_READ, L"RaytracedIllumination::StaticInstances");
 		records.Upload(result->directory.get());

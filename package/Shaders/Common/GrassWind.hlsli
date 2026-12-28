@@ -59,7 +59,7 @@ namespace GrassWind
 		float2 instanceCoordinates, float tipWeight, float3 windVector, float windTimer, float windIntensityScale)
 	{
 		float windPower = windVector.z * windIntensityScale *
-		                  (CalculateFlutterWave(instanceCoordinates, windTimer) * (0.5 * (flutterWeight * flutterWeight)));
+		                  (CalculateFlutterWave(instanceCoordinates, windTimer) * (0.5 * (tipWeight * tipWeight)));
 
 		return float3(windVector.xy, 0) * windPower;
 	}

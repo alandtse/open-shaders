@@ -1,5 +1,8 @@
 #include "IlluminationAtlas.h"
+#include "DX12NativeCharacterCasters.h"
+#include "IlluminationCapture.h"
 #include "NativeResourceUpload.h"
+#include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
 #include <directx/d3dx12.h>
@@ -10,10 +13,161 @@ namespace DX12Native
 	{
 		constexpr size_t kTileBytes = sizeof(DX12::IlluminationTexture::pixels);
 		constexpr uint32_t kMaxTiles = 8192;
+		constexpr size_t kAlphaWords = kHitTextureSide * kHitTextureSide / sizeof(uint32_t);
 		constexpr size_t kMaxRequestsPerFrame = 128;
 		constexpr float kNeutral = 0.18f;
 		constexpr HitTexture kUnresolved{ { kNeutral, kNeutral, kNeutral }, kHitNoResource };
 		static_assert(DX12::IlluminationTexture::kSide == kHitTextureSide);
+	}
+
+	void CutoutSet::Bind(ID3D12GraphicsCommandList* list, UINT root, D3D12_GPU_VIRTUAL_ADDRESS unused) const
+	{
+		list->SetComputeRootShaderResourceView(root, stationary ? stationary->GetGPUVirtualAddress() : unused);
+		list->SetComputeRootShaderResourceView(root + 1, moving ? moving->GetGPUVirtualAddress() : unused);
+	}
+
+	void CutoutCache::Table::Reset(const std::vector<std::string>& paths)
+	{
+		Table next;
+		for (uint32_t i = 0; i < paths.size(); ++i) {
+			const auto& path = paths[i];
+			if (!path.contains('|'))
+				continue;
+			if (next.words.empty())
+				next.words.resize(paths.size(), kHitNoResource);
+			const auto found = offsets.find(path);
+			if (found == offsets.end()) {
+				next.pending.push_back(i);
+				continue;
+			}
+			// A new TLAS can reorder material rows faster than the decode queue can refill them.
+			if (found->second != kHitNoResource) {
+				const auto first = words.begin() + found->second;
+				const auto offset = uint32_t(next.words.size());
+				next.words[i] = uint32_t(offset * sizeof(uint32_t));
+				next.words.insert(next.words.end(), first, first + kAlphaWords);
+				next.offsets.emplace(path, offset);
+			} else {
+				next.offsets.emplace(path, kHitNoResource);
+			}
+		}
+		*this = std::move(next);
+	}
+
+	void CutoutCache::Table::Update(ID3D12Device* device, DX12::IlluminationTextures& textures, const std::vector<std::string>& paths)
+	{
+		if (words.empty() || (pending.empty() && buffer))
+			return;
+		const auto before = words.size();
+		const auto attempts = std::min(pending.size(), kMaxRequestsPerFrame);
+		for (size_t i = 0; i < attempts; ++i) {
+			const auto id = pending.front();
+			pending.pop_front();
+			const auto texture = textures.Request(paths[id]);
+			if (!texture) {
+				pending.push_back(id);
+				continue;
+			}
+			if (!texture->valid) {
+				offsets.emplace(paths[id], kHitNoResource);
+				continue;
+			}
+			if ((words.size() - paths.size()) / kAlphaWords >= kMaxTiles)
+				continue;
+			const auto offset = words.size();
+			words.resize(offset + kAlphaWords);
+			words[id] = uint32_t(offset * sizeof(uint32_t));
+			offsets.emplace(paths[id], uint32_t(offset));
+			for (size_t j = 0; j < kAlphaWords; ++j)
+				words[offset + j] = texture->AlphaWord(j);
+		}
+		if (before == words.size() && buffer)
+			return;
+		const auto bytes = words.size() * sizeof(uint32_t);
+		auto next = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_UPLOAD, CD3DX12_RESOURCE_DESC::Buffer(bytes),
+			D3D12_RESOURCE_STATE_GENERIC_READ, L"RaytracedIllumination::CutoutAlpha");
+		Util::WriteNativeUpload(next.get(), words.data(), bytes);
+		buffer = std::move(next);
+	}
+
+	std::shared_ptr<const CutoutSet> CutoutCache::Update(ID3D12Device* device, const std::shared_ptr<const IlluminationGeometry>& geometry,
+		const std::vector<std::string>& movingPaths)
+	{
+		ZoneScopedN("DX12::Illumination::CutoutAlpha");
+		auto textures = published ? published->textures : std::make_shared<DX12::IlluminationTextures>();
+		const bool changed = !published || published->geometry.owner_before(geometry) || geometry.owner_before(published->geometry);
+		if (changed) {
+			if (geometry)
+				stationary.Reset(geometry->paths);
+			else
+				stationary = {};
+		}
+		if (paths != movingPaths) {
+			paths = movingPaths;
+			moving.Reset(paths);
+		}
+		if (geometry)
+			stationary.Update(device, *textures, geometry->paths);
+		moving.Update(device, *textures, paths);
+		const bool ready = stationary.pending.empty();
+		TracyPlot("DX12.Illumination.PendingCutouts", int64_t(stationary.pending.size() + moving.pending.size()));
+		if (changed || published->stationary != stationary.buffer || published->moving != moving.buffer || published->staticReady != ready) {
+			auto revision = published ? published->staticRevision : 0;
+			if (!published || published->stationary != stationary.buffer)
+				++revision;
+			published = std::make_shared<CutoutSet>(geometry, stationary.buffer, moving.buffer, textures, ready, revision);
+		}
+		return published;
+	}
+
+	ID3D12Resource* HitUpload::BindGeometry(ID3D12Device* device, D3D12_CPU_DESCRIPTOR_HANDLE base,
+		const std::shared_ptr<const IlluminationGeometry>& geometry, std::span<const CharacterSurface> surfaces, bool reflection, bool cutoutsOnly)
+	{
+		const auto step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+		uint32_t next = 0;
+		const auto bindRaw = [&](ID3D12Resource* resource) {
+			D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+			view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+			view.Format = DXGI_FORMAT_R32_TYPELESS;
+			view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+			view.Buffer.NumElements = UINT(resource->GetDesc().Width / sizeof(uint32_t));
+			device->CreateShaderResourceView(resource, &view, CD3DX12_CPU_DESCRIPTOR_HANDLE(base, next++, step));
+		};
+		if (geometry) {
+			if (boundGeometry.lock() == geometry) {
+				next = uint32_t(geometry->pages.size());
+			} else {
+				for (const auto& page : geometry->pages)
+					bindRaw(page.get());
+				boundGeometry = geometry;
+			}
+		} else {
+			boundGeometry.reset();
+		}
+		if (movingKeys.size() != surfaces.size()) {
+			movingDirty = true;
+			movingKeys.resize(surfaces.size());
+		}
+		for (size_t i = 0; i < surfaces.size(); ++i) {
+			const auto& surface = surfaces[i];
+			const auto& capture = surface.illumination;
+			uint32_t index = kHitNoResource;
+			const bool cutout = capture && capture->HasCutout();
+			if ((!cutoutsOnly || cutout) && surface.renderPositions && surface.renderIndices && next + 2 <= kHitGeometrySlots) {
+				index = next;
+				bindRaw(surface.renderPositions.get());
+				bindRaw(surface.renderIndices.get());
+			}
+			const bool uv = index != kHitNoResource && (reflection || cutout) &&
+			                capture && capture->packedUVs.size() == surface.vertexCount;
+			auto& key = movingKeys[i];
+			if (key.material != capture || key.geometry != index || key.useUV != uv) {
+				movingDirty = true;
+				key = { capture, index, uv };
+			}
+		}
+		return UpdateMoving(device);
 	}
 
 	ID3D12Resource* HitUpload::Reserve(winrt::com_ptr<ID3D12Resource>& storage, ID3D12Device* device, size_t bytes, const wchar_t* name)
@@ -26,8 +180,44 @@ namespace DX12Native
 		return storage.get();
 	}
 
+	ID3D12Resource* HitUpload::UpdateMoving(ID3D12Device* device)
+	{
+		TracyPlot("DX12.Illumination.MovingHitCache", int64_t(!movingDirty && !movingKeys.empty()));
+		if (!movingDirty)
+			return moving.get();
+		HitDirectory directory;
+		directory.instances.reserve(movingKeys.size());
+		directory.parts.reserve(movingKeys.size());
+		size_t uvBytes = 0;
+		for (const auto& key : movingKeys) {
+			directory.Append(key.material.get(), key.geometry, key.useUV ? uint32_t(uvBytes) : kHitNoResource);
+			if (key.useUV)
+				uvBytes += key.material->packedUVs.size() * sizeof(uint32_t);
+		}
+		auto* buffer = Reserve(moving, device, directory.Bytes() + uvBytes, L"RaytracedIllumination::MovingInstances");
+		if (uvBytes) {
+			Util::NativeUploadMapping mapping(buffer);
+			for (size_t i = 0; i < directory.instances.size(); ++i) {
+				auto& offset = directory.instances[i].offset;
+				if (offset == kHitNoResource)
+					continue;
+				offset += uint32_t(directory.Bytes());
+				const auto& packed = movingKeys[i].material->packedUVs;
+				mapping.Write(offset, packed.data(), packed.size() * sizeof(uint32_t));
+			}
+		}
+		if (directory.Bytes())
+			directory.Upload(buffer);
+		if (movingPaths != directory.paths) {
+			movingPaths = std::move(directory.paths);
+			materialsRevision = 0;
+		}
+		movingDirty = false;
+		return buffer;
+	}
+
 	ID3D12Resource* IlluminationAtlas::Update(ID3D12Device* device, ID3D12GraphicsCommandList* list, HitUpload& slot, uint32_t scope,
-		const std::shared_ptr<const IlluminationGeometry>& geometry, std::span<const std::string> moving)
+		const std::shared_ptr<const IlluminationGeometry>& geometry, std::span<const std::string> moving, DX12::IlluminationTextures& textures)
 	{
 		if (!buffer) {
 			const auto budget = VideoMemoryBudget::Query(device, 0).effectiveBytes;
@@ -37,9 +227,9 @@ namespace DX12Native
 					D3D12_RESOURCE_STATE_COMMON, L"RaytracedIllumination::DiffuseTiles");
 		}
 
-		const auto previous = published.lock();
 		const auto count = geometry ? geometry->paths.size() : 0;
-		if (currentScope != scope || previous != geometry || (!geometry && !pending.empty())) {
+		if (currentScope != scope || published.owner_before(geometry) || geometry.owner_before(published)) {
+			++revision;
 			// Full atlases retain existing tiles across TLAS rebuilds. New materials still publish their average.
 			if (currentScope != scope) {
 				resident.clear();
@@ -57,6 +247,9 @@ namespace DX12Native
 					pending.push_back(i);
 			}
 		}
+
+		if (slot.materialsRevision && slot.materialsRevision == revision)
+			return buffer ? buffer.get() : slot.materials.get();
 
 		const uint32_t start = used;
 		std::vector<std::shared_ptr<const DX12::IlluminationTexture>> uploads;
@@ -84,8 +277,9 @@ namespace DX12Native
 			return true;
 		};
 		records.resize(count);
+		bool movingReady = true;
 		for (const auto& path : moving)
-			resolve(path, records.emplace_back(kUnresolved));
+			movingReady &= resolve(path, records.emplace_back(kUnresolved));
 		const size_t attempts = std::min(pending.size(), kMaxRequestsPerFrame - requests);
 		for (size_t i = 0; i < attempts; ++i) {
 			const auto id = pending.front();
@@ -98,6 +292,7 @@ namespace DX12Native
 		auto* materials = HitUpload::Reserve(slot.materials, device, bytes, L"RaytracedIllumination::Materials");
 		if (bytes)
 			Util::WriteNativeUpload(materials, records.data(), bytes);
+		slot.materialsRevision = movingReady && pending.empty() ? revision : 0;
 		if (!uploads.empty()) {
 			const auto tileBytes = uploads.size() * kTileBytes;
 			auto* upload = HitUpload::Reserve(slot.tiles, device, tileBytes, L"RaytracedIllumination::TileUpload");

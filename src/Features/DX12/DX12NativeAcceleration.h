@@ -41,7 +41,7 @@ namespace DX12Native
 		uint64_t geometryRevision = 0;
 		uint32_t scope = 0;
 
-		/** @brief Supplemental LOD and vegetation leave static shadow guides valid. */
+		/** @brief Grid revision before the streamed world snapshot was attached. */
 		[[nodiscard]] uint64_t ShadowRevision() const
 		{
 			const auto base = inputs && inputs->residency ? inputs->residency->illuminationBaseRevision : 0;
@@ -77,6 +77,7 @@ namespace DX12Native
 		bool BudgetDeferred() const { return budgetDeferred; }
 
 	private:
+		bool CanRetryCore(const SceneInputs& inputs) const;
 		void Advance(std::shared_ptr<const SceneInputs> a_inputs);
 		struct Build
 		{

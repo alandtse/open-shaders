@@ -43,8 +43,10 @@ namespace DX12
 		float3 tint{ 1, 1, 1 }, emission{};
 		uint32_t flags = 0;
 		bool hasUV = false;
-		// Nonzero only for supplemental foliage. Existing alpha-baked shadow meshes retain their exact geometry.
+		// Baked meshes already encode the silhouette in their triangles.
 		uint32_t alphaCutoff = 0;
+
+		bool operator==(const IlluminationPart&) const = default;
 	};
 
 	/** @brief One model-space motion profile shared by all placements of the same mesh. */
@@ -64,7 +66,7 @@ namespace DX12
 	};
 	static_assert(sizeof(VegetationMotion) == 48);
 
-	/** @brief One material range per hit surface and packed UVs in BLAS vertex order. */
+	/** @brief Packed UVs follow BLAS vertex order except on alpha-baked shapes, which retain one UV per triangle corner. */
 	struct IlluminationCapture
 	{
 		std::vector<uint32_t> packedUVs;
@@ -73,13 +75,19 @@ namespace DX12
 		uint64_t uvKey = 0;
 		std::shared_ptr<const VegetationMotion> motion;
 
+		/** @brief Compare immutable hit data independently of this frame's skinned positions. */
+		[[nodiscard]] bool SameMovingSurface(const IlluminationCapture& other) const
+		{
+			return parts == other.parts && packedUVs == other.packedUVs;
+		}
+
 		/** @brief Distinguishes UV variants sharing identical positions and indices. */
 		[[nodiscard]] static uint64_t UVKey(std::span<const uint32_t> values)
 		{
 			return values.empty() ? 0 : std::max<uint64_t>(1, Util::ContentHash::HashBytes(values.data(), values.size_bytes()).low);
 		}
 
-		/** @brief Only unbaked secondary cutouts need candidate alpha checks during traversal. */
+		/** @brief Detect material ranges that need a texture alpha test. */
 		[[nodiscard]] bool HasCutout() const
 		{
 			return std::ranges::any_of(parts, [](const auto& part) { return part.alphaCutoff != 0; });

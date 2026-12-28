@@ -20,6 +20,8 @@ namespace DX12Native
 		constexpr size_t kRecordStride = D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT;
 		constexpr UINT kIdentifierBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES;
 		constexpr UINT kBouncePayloadBytes = sizeof(float) * (1 + 2 + 9) + sizeof(uint32_t) * 2;
+		constexpr UINT kVisibilityPayloadBytes = sizeof(float) + sizeof(uint32_t) * 2;
+		constexpr std::array kPrograms{ "IlluminationPipeline.dxil", "IlluminationShadow.dxil", "IlluminationStaticGuide.dxil" };
 		constexpr UINT kTriangleAttributeBytes = sizeof(float) * 2;
 		constexpr UINT kRayDepth = 1;
 		enum Record : size_t
@@ -38,26 +40,27 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12StateObject> state;
 		winrt::com_ptr<ID3D12Resource> table;
 
-		void Initialize(ID3D12Device* device, ID3D12RootSignature* root);
+		void Initialize(ID3D12Device* device, ID3D12RootSignature* root, Program program);
 	};
 
-	void IlluminationPipeline::State::Initialize(ID3D12Device* device, ID3D12RootSignature* root)
+	void IlluminationPipeline::State::Initialize(ID3D12Device* device, ID3D12RootSignature* root, Program program)
 	{
 		ZoneScopedN("DX12::Illumination::CreateDXRState");
 		winrt::com_ptr<ID3D12Device5> dxr;
 		DX::ThrowIfFailed(device->QueryInterface(IID_PPV_ARGS(dxr.put())));
 		const auto code = Util::FileHelpers::ReadBoundedBinary(
-			Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "IlluminationPipeline.dxil", kMaxProgramBytes);
+			Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / kPrograms.at(size_t(program)), kMaxProgramBytes);
 		const D3D12_SHADER_BYTECODE bytecode{ code.data(), code.size() };
 		CD3DX12_STATE_OBJECT_DESC description(D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE);
 		description.CreateSubobject<CD3DX12_DXIL_LIBRARY_SUBOBJECT>()->SetDXILLibrary(&bytecode);
 		auto* group = description.CreateSubobject<CD3DX12_HIT_GROUP_SUBOBJECT>();
 		group->SetHitGroupExport(kNames[HitGroup]);
 		group->SetHitGroupType(D3D12_HIT_GROUP_TYPE_TRIANGLES);
+		const bool indirect = program == Program::Indirect;
 		group->SetAnyHitShaderImport(L"IlluminationAnyHit");
 		group->SetClosestHitShaderImport(L"IlluminationClosestHit");
 		description.CreateSubobject<CD3DX12_GLOBAL_ROOT_SIGNATURE_SUBOBJECT>()->SetRootSignature(root);
-		description.CreateSubobject<CD3DX12_RAYTRACING_SHADER_CONFIG_SUBOBJECT>()->Config(kBouncePayloadBytes, kTriangleAttributeBytes);
+		description.CreateSubobject<CD3DX12_RAYTRACING_SHADER_CONFIG_SUBOBJECT>()->Config(indirect ? kBouncePayloadBytes : kVisibilityPayloadBytes, kTriangleAttributeBytes);
 		description.CreateSubobject<CD3DX12_RAYTRACING_PIPELINE_CONFIG_SUBOBJECT>()->Config(kRayDepth);
 		DX::ThrowIfFailed(dxr->CreateStateObject(description, IID_PPV_ARGS(state.put())));
 		state->SetName(L"RaytracedIllumination::Pipeline");
@@ -74,6 +77,14 @@ namespace DX12Native
 		table = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_UPLOAD, CD3DX12_RESOURCE_DESC::Buffer(records.size()),
 			D3D12_RESOURCE_STATE_GENERIC_READ, L"RaytracedIllumination::ShaderTable");
 		Util::WriteNativeUpload(table.get(), records.data(), records.size());
+		ready.store(true, std::memory_order_release);
+	}
+
+	void IlluminationPipeline::Create(ID3D12Device* device, ID3D12RootSignature* root, Program program)
+	{
+		auto created = std::make_shared<State>();
+		created->Initialize(device, root, program);
+		active = std::move(created);
 	}
 
 	bool IlluminationPipeline::Ready(const winrt::com_ptr<ID3D12Device>& device, const winrt::com_ptr<ID3D12RootSignature>& root)
@@ -88,8 +99,7 @@ namespace DX12Native
 				if (!pipeline)
 					return;
 				try {
-					pipeline->Initialize(device.get(), root.get());
-					pipeline->ready.store(true, std::memory_order_release);
+					pipeline->Initialize(device.get(), root.get(), Program::Indirect);
 				} catch (const std::exception& error) {
 					logger::error("[Raytraced Illumination] DXR pipeline unavailable: {}. Retaining raster lighting until reset.", error.what());
 				} catch (...) {
@@ -103,7 +113,7 @@ namespace DX12Native
 		return active->ready.load(std::memory_order_acquire);
 	}
 
-	void IlluminationPipeline::Dispatch(ID3D12GraphicsCommandList4* commands, uint32_t width, uint32_t height) const
+	void IlluminationPipeline::Dispatch(ID3D12GraphicsCommandList4* commands, uint32_t width, uint32_t height, uint32_t planes) const
 	{
 		ZoneScopedN("DX12::Illumination::DispatchRays");
 		const auto address = active->table->GetGPUVirtualAddress();
@@ -113,7 +123,7 @@ namespace DX12Native
 		rays.HitGroupTable = { address + HitGroup * kRecordStride, kIdentifierBytes, kIdentifierBytes };
 		rays.Width = width;
 		rays.Height = height;
-		rays.Depth = 1;
+		rays.Depth = planes;
 		commands->SetPipelineState1(active->state.get());
 		commands->DispatchRays(&rays);
 	}

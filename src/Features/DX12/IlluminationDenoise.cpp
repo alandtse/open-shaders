@@ -5,6 +5,8 @@
 #include "GpuPass.h"
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
+#include "IlluminationSettings.h"
+#include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
 #include "VideoMemoryBudget.h"
 
@@ -17,61 +19,89 @@ namespace DX12Native
 {
 	namespace
 	{
-		constexpr UINT kInputViews = 4, kOutputViews = 6;
+		constexpr UINT kInputViews = 4, kOutputViews = 7;
+		constexpr auto kRadianceFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+		constexpr auto kSpatialFormat = DXGI_FORMAT_R11G11B10_FLOAT;
 		struct Constants
 		{
 			UINT width, height, signals, history;
 			float jitterX, jitterY;
-			UINT regenerated;
+			UINT quarter, checker;
+			DX12::NativeFilterSettings ao, reflection;
 		};
 		constexpr UINT kWords = sizeof(Constants) / sizeof(uint32_t);
+		static_assert(kWords == 16);
 		struct History
 		{
-			winrt::com_ptr<ID3D12Resource> guide;
-			std::unique_ptr<WrappedResource> diffuse, specular;
+			winrt::com_ptr<ID3D12Resource> guide, spatialReflection;
+			std::unique_ptr<WrappedResource> diffuse;
 			winrt::com_ptr<ID3D12DescriptorHeap> heap;
+			D3D12_GPU_DESCRIPTOR_HANDLE withoutPreviousGI{};
 
-			std::array<ID3D12Resource*, 3> Surfaces() const
+			ID3D12Resource* Diffuse() const
 			{
-				return { guide.get(), diffuse ? diffuse->resource.get() : nullptr, specular ? specular->resource.get() : nullptr };
+				return diffuse ? diffuse->resource.get() : nullptr;
 			}
 
-			void Bind(ID3D12Device* device, const IlluminationFilterInputs& inputs, const History& previous)
+			void Bind(ID3D12Device* device, const IlluminationFilterInputs& inputs, const History& previous, ID3D12Resource* reflectionOutput)
 			{
 				constexpr auto type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-				const D3D12_DESCRIPTOR_HEAP_DESC desc{ type, kInputViews + kOutputViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
+				constexpr UINT kTableSize = kInputViews + kOutputViews;
+				const D3D12_DESCRIPTOR_HEAP_DESC desc{ type, previous.diffuse ? 2 * kTableSize : kTableSize, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
 				DX::ThrowIfFailed(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(heap.put())));
 				heap->SetName(L"RaytracedIllumination::DenoiseDescriptors");
 				const auto step = device->GetDescriptorHandleIncrementSize(type);
 				auto handle = heap->GetCPUDescriptorHandleForHeapStart();
-				device->CreateShaderResourceView(inputs.receivers, nullptr, handle);
 				D3D12_SHADER_RESOURCE_VIEW_DESC empty{};
-				empty.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 				empty.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 				empty.Texture2D.MipLevels = 1;
 				empty.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-				for (auto* resource : previous.Surfaces()) {
-					handle.ptr += step;
+				const auto srv = [&](ID3D12Resource* resource, DXGI_FORMAT format) {
+					empty.Format = format;
 					device->CreateShaderResourceView(resource, resource ? nullptr : &empty, handle);
-				}
-				const auto uav = [&](ID3D12Resource* resource) {
-					D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
-					view.Format = empty.Format;
-					view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 					handle.ptr += step;
-					device->CreateUnorderedAccessView(resource, nullptr, resource ? nullptr : &view, handle);
 				};
-				for (auto* resource : { inputs.diffuse, inputs.specular, inputs.distances })
-					uav(resource);
-				for (auto* resource : Surfaces())
-					uav(resource);
+				const auto uav = [&](ID3D12Resource* resource, DXGI_FORMAT format = kRadianceFormat) {
+					D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+					view.Format = format;
+					view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+					device->CreateUnorderedAccessView(resource, nullptr, resource ? nullptr : &view, handle);
+					handle.ptr += step;
+				};
+				const auto table = [&](ID3D12Resource* previousGI) {
+					srv(inputs.receivers, kRadianceFormat);
+					srv(previous.guide.get(), DXGI_FORMAT_R32G32B32A32_UINT);
+					srv(previousGI, kRadianceFormat);
+					srv(previous.spatialReflection.get(), kSpatialFormat);
+					for (auto* resource : { inputs.diffuse, inputs.specular, inputs.distances })
+						uav(resource);
+					uav(guide.get(), DXGI_FORMAT_R32G32B32A32_UINT);
+					uav(Diffuse());
+					uav(spatialReflection.get(), kSpatialFormat);
+					uav(reflectionOutput);
+				};
+				table(previous.Diffuse());
+				withoutPreviousGI = heap->GetGPUDescriptorHandleForHeapStart();
+				if (previous.diffuse) {
+					// AO can use the packed guide while the previous shared diffuse texture stays in COMMON.
+					withoutPreviousGI.ptr += UINT64(kTableSize) * step;
+					table(nullptr);
+				}
 			}
 		};
+	}
+
+	Startup::Program Startup::BuildDenoise(ID3D12Device* device, bool)
+	{
+		IlluminationFilter result;
+		result.Load(device, kInputViews, kOutputViews, kWords, "IlluminationDenoise.dxil", L"RaytracedIllumination::Denoise");
+		return { std::move(result.root), std::move(result.pipeline) };
 	}
 
 	struct IlluminationDenoise::State : IlluminationFilter
 	{
 		std::array<History, 2> history;
+		std::unique_ptr<WrappedResource> reflectionOutput;
 		UINT width, height, signals, index = 0, lastFrame = 0, lastScope = 0, lastRegenerated = 0;
 		float jitterX = 0, jitterY = 0;
 		bool valid = false;
@@ -83,25 +113,33 @@ namespace DX12Native
 			const uint64_t bytes = sizeof(uint32_t) * 4 + std::popcount(signals) * sizeof(uint16_t) * 4;
 			if (bytes * width * height * history.size() > VideoMemoryBudget::Query(device, 0).effectiveBytes)
 				throw std::runtime_error("insufficient memory for illumination history");
-			Load(device, kInputViews, kOutputViews, kWords, "IlluminationDenoise.dxil", L"RaytracedIllumination::Denoise");
+			auto program = Startup::AcquireOrBuild(device, Startup::Stage::Denoise, Startup::BuildDenoise);
+			root = std::move(program.root);
+			pipeline = std::move(program.pipeline);
 			const auto guide = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32G32B32A32_UINT, width, height, 1, 1, 1, 0,
+				D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+			const auto spatial = CD3DX12_RESOURCE_DESC::Tex2D(kSpatialFormat, width, height, 1, 1, 1, 0,
 				D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
 			D3D11_TEXTURE2D_DESC desc{};
 			desc.Width = width;
 			desc.Height = height;
 			desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
-			desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			desc.Format = kRadianceFormat;
 			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			if (signals & kHitReflection)
+				reflectionOutput = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), device, "RaytracedIllumination::ReflectionOutput");
 			for (auto& side : history) {
-				side.guide = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, guide, D3D12_RESOURCE_STATE_COMMON,
+				side.guide = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, guide, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
 					L"RaytracedIllumination::HistoryGuide");
-				if (signals & kIlluminationRRGI)
+				if (signals & kHitGI)
 					side.diffuse = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), device, "RaytracedIllumination::DiffuseHistory");
-				if (signals & kIlluminationRRSpecular)
-					side.specular = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), device, "RaytracedIllumination::ReflectionHistory");
+				if (reflectionOutput)
+					side.spatialReflection = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, spatial, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+						L"RaytracedIllumination::SpatialReflection");
 			}
-			history[0].Bind(device, inputs, history[1]);
-			history[1].Bind(device, inputs, history[0]);
+			auto* published = reflectionOutput ? reflectionOutput->resource.get() : nullptr;
+			history[0].Bind(device, inputs, history[1], published);
+			history[1].Bind(device, inputs, history[0], published);
 		}
 
 		void Dispatch(ID3D12GraphicsCommandList* commands, const IlluminationFilterInputs& inputs, uint32_t regenerated, IlluminationOutputs& outputs)
@@ -112,31 +150,45 @@ namespace DX12Native
 			const auto* graphics = globals::game::graphicsState;
 			const float x = graphics->projectionPosScaleX * float(width) * 0.5f;
 			const float y = -graphics->projectionPosScaleY * float(height) * 0.5f;
-			const bool reuse = valid && !inputs.reset && lastFrame + 1 == inputs.frame && lastScope == inputs.scope && lastRegenerated == regenerated;
-			const Constants params{ width, height, signals, reuse ? 1u : 0u, jitterX - x, jitterY - y, regenerated };
+			const bool contiguous = valid && lastFrame + 1 == inputs.frame && lastScope == inputs.scope;
+			regenerated &= kHitGI;
+			const UINT reset = inputs.resetSignals | (lastRegenerated ^ regenerated);
+			const UINT channels = (signals & kHitReflection) |
+			                      (inputs.settings->TraceGI() ? kHitGI : 0u) |
+			                      (inputs.settings->TraceAO() ? kHitAO : 0u);
+			const UINT quarter = inputs.scale == 1 ? inputs.quarter : 0u;
+			const UINT native = channels & ~regenerated;
+			const Constants params{ width, height, native, contiguous ? native & ~reset : 0u, jitterX - x, jitterY - y,
+				quarter, inputs.checker, inputs.settings->aoNative, inputs.settings->reflectionNative };
 
-			const auto sync = CD3DX12_RESOURCE_BARRIER::UAV(nullptr);
-			commands->ResourceBarrier(1, &sync);
 			std::array<D3D12_RESOURCE_BARRIER, 6> barriers;
 			UINT count = 0;
-			const auto transition = [&](const History& side, D3D12_RESOURCE_STATES state) {
-				for (auto* texture : side.Surfaces())
-					if (texture)
-						barriers[count++] = CD3DX12_RESOURCE_BARRIER::Transition(texture, D3D12_RESOURCE_STATE_COMMON, state);
+			const auto transition = [&](ID3D12Resource* texture, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+				if (texture)
+					barriers[count++] = CD3DX12_RESOURCE_BARRIER::Transition(texture, before, after);
 			};
-			transition(previous, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			transition(next, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			const bool readGI = (params.history & kHitGI) != 0;
+			if (readGI)
+				transition(previous.Diffuse(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			transition(next.Diffuse(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			transition(next.guide.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			transition(next.spatialReflection.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			if (reflectionOutput)
+				transition(reflectionOutput->resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			const UINT transitions = count;
+			if ((native & kHitAO) && regenerated)
+				barriers[count++] = CD3DX12_RESOURCE_BARRIER::UAV(inputs.diffuse);
 			commands->ResourceBarrier(count, barriers.data());
 			ID3D12DescriptorHeap* heaps[]{ next.heap.get() };
 			commands->SetDescriptorHeaps(1, heaps);
 			commands->SetComputeRootSignature(root.get());
 			commands->SetPipelineState(pipeline.get());
-			commands->SetComputeRootDescriptorTable(0, next.heap->GetGPUDescriptorHandleForHeapStart());
+			commands->SetComputeRootDescriptorTable(0, readGI ? next.heap->GetGPUDescriptorHandleForHeapStart() : next.withoutPreviousGI);
 			commands->SetComputeRoot32BitConstants(1, kWords, &params, 0);
 			commands->Dispatch((width + kIlluminationGroup - 1) / kIlluminationGroup, (height + kIlluminationGroup - 1) / kIlluminationGroup, 1);
-			for (UINT i = 0; i < count; ++i)
+			for (UINT i = 0; i < transitions; ++i)
 				std::swap(barriers[i].Transition.StateBefore, barriers[i].Transition.StateAfter);
-			commands->ResourceBarrier(count, barriers.data());
+			commands->ResourceBarrier(transitions, barriers.data());
 
 			valid = true;
 			lastFrame = inputs.frame;
@@ -146,8 +198,8 @@ namespace DX12Native
 			jitterY = y;
 			if (next.diffuse)
 				outputs.diffuse = next.diffuse->srv;
-			if (next.specular)
-				outputs.specular = next.specular->srv;
+			if (reflectionOutput)
+				outputs.specular = reflectionOutput->srv;
 		}
 	};
 

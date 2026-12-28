@@ -5,6 +5,23 @@
 
 namespace DX12Native
 {
+	/** @brief Split camera-only pixels from the active shadow grid in one DispatchRays. */
+	struct ShadowTraceLayout
+	{
+		uint32_t columns, rows, planes;
+
+		constexpr ShadowTraceLayout(uint32_t width, uint32_t height, bool quarter, bool checker, bool quarterCamera) :
+			columns(quarter ? ReceiverExtent(width) : width),
+			rows(quarter ? ReceiverExtent(height) : height),
+			planes(quarter && !quarterCamera ? kIlluminationScale * kIlluminationScale : 1u)
+		{
+			if (checker) {
+				columns = (columns + kCheckerPhases - 1u) / kCheckerPhases;
+				planes *= kCheckerPhases;
+			}
+		}
+	};
+
 	/** @brief Returns the capacity for a new visibility array, with room for half a word of new lights. */
 	constexpr uint32_t ShadowVisibilityTarget(uint32_t count)
 	{

@@ -17,7 +17,7 @@ namespace DX12Native
 	public:
 		/** @brief Record before the receiver handoff and retain resources until the trace fence retires. */
 		D3D12_GPU_VIRTUAL_ADDRESS Record(const GraphicsBackend& backend, const std::shared_ptr<const TopLevel>& scene,
-			ID3D12GraphicsCommandList* commands, std::shared_ptr<void>& retention);
+			ID3D12GraphicsCommandList4* commands, std::shared_ptr<void>& retention);
 
 	private:
 		struct Resources;

@@ -49,6 +49,19 @@ namespace DX12
 			logger::error("[DX12] {} task failed", kTaskLaneNames[static_cast<size_t>(lane)]);
 		}
 
+		bool OfferShaderWorker(TaskScheduler::Task task)
+		{
+			auto* cache = globals::shaderCache;
+			if (!cache || globals::game::quitGame || cache->GetDispatchedCompilationCount())
+				return false;
+			auto& pool = cache->compilationPool;
+			constexpr size_t kCompilerReserve = 1;
+			if (pool.get_tasks_total() + kCompilerReserve >= pool.get_thread_count())
+				return false;
+			pool.detach_task(std::move(task));
+			return true;
+		}
+
 		void ReportSample(TaskLane lane, [[maybe_unused]] double queueUs, [[maybe_unused]] double executionUs, [[maybe_unused]] unsigned concurrent)
 		{
 			[[maybe_unused]] const auto& policy = kTaskLanePolicies[static_cast<size_t>(lane)];
@@ -71,6 +84,8 @@ namespace DX12
 				const auto logical = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
 				service.scheduler = std::make_shared<TaskScheduler>(TaskWorkerCount(logical),
 					Util::GetQpcTicks, Util::GetQpcFrequency(), ConfigureWorker, ReportError, ReportSample);
+				if (globals::features::dx12Control.ExecutesRaytracedIllumination())
+					service.scheduler->EnableWorkerSharing(IlluminationHelperLimit(logical), OfferShaderWorker);
 				service.scheduler->SetPressure(0.0, false, globals::features::dx12NativeScene().RTShadowsOverdrive());
 				logger::info("[DX12] Independent task pool initialized with {} workers", service.scheduler->Capacity());
 			} catch (const std::exception& error) {

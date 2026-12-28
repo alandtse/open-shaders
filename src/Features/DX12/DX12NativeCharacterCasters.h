@@ -6,17 +6,23 @@
 #include "CharacterCaptureOrder.h"
 #include "CharacterTopologyPolicy.h"
 #include "DX12GpuRetirement.h"
+#include "DX12Resources.h"
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
 #include "IlluminationMaterialCapture.h"
+#include "IlluminationReadback.h"
 #include "NativeCasterBounds.h"
+#include "NativeCasterSource.h"
 #include "NativeGeometryPolicy.h"
+#include "NativePipelineStartup.h"
 #include "RE/B/BSAtomic.h"
 #include "RE/B/BSDynamicTriShape.h"
 #include "RE/B/BSLightingShaderProperty.h"
+#include "RE/N/NiSwitchNode.h"
+#include "RE/P/PlayerCamera.h"
 #include "RE/T/TESObjectCELL.h"
 #include "RE/T/TESObjectREFR.h"
 #include "RE/T/TESWorldSpace.h"
@@ -53,14 +59,17 @@ namespace DX12Native
 		std::shared_ptr<const DX12::IlluminationCapture> illumination;
 	};
 
-	/** @brief Frame-local world-space caster scene with no primary receivers. */
+	/** @brief Frame-local world-space actors and rigid movers. */
 	struct CharacterCasterFrame
 	{
 		uint32_t frame = UINT32_MAX, scope = 0, parts = 0, vertices = 0, triangles = 0;
 		uint64_t allocationBytes = 0, readyValue = 0;
-		uint32_t allowedAge = 0, rigidInstances = 0, actorRefits = 0;
+		uint32_t allowedAge = 0, rigidInstances = 0, refits = 0;
+		uint32_t combinedInstances = 0;
+		bool canRefitMovers = false, hasCutout = false;
 		std::vector<uint32_t> topologyIndices;
 		std::vector<CharacterSurface> surfaces;
+		std::vector<std::pair<DX12::CasterSource, std::array<float, 12>>> auditedMovers;
 		CasterBounds bounds;
 		std::shared_ptr<const CharacterCasterFrame> actorSource, playerSource;
 		std::vector<winrt::com_ptr<ID3D12Resource>> rigidResources;
@@ -70,6 +79,9 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12GraphicsCommandList4> commands;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
+
+		/** @brief Whether any instance needs material-aware visibility. */
+		[[nodiscard]] bool HasCutout() const { return hasCutout; }
 
 		/** @brief Reports whether this frame was submitted for the given frame and scope. */
 		bool Submitted(uint32_t expectedFrame, uint32_t expectedScope) const
@@ -97,6 +109,7 @@ namespace DX12Native
 		}
 		static constexpr uint32_t kMaxActors = 24, kMaxParts = 128, kMaxVertices = 262144,
 								  kMaxIndices = 786432, kMaxBones = 8192, kMaxPartitions = 64;
+		static constexpr uint32_t kMaxRefits = 16;
 		struct Vertex
 		{
 			std::array<float, 3> position;
@@ -339,7 +352,7 @@ namespace DX12Native
 			NativeActorBackend backend;
 			std::weak_ptr<DX12::TaskScheduler> scheduler;
 			uint32_t frame = 0, scope = 0;
-			std::array<ActorInput, 2> inputs;
+			std::array<ActorInput, kMoverGroups> inputs;
 			std::atomic<uint32_t> readyGroups{ 0 };
 			uint32_t harvestedGroups = 0;
 			std::atomic<bool> started{ false }, done{ false };
@@ -378,12 +391,127 @@ namespace DX12Native
 			return std::isfinite(tolerance) && x * x + y * y + z * z <= tolerance * tolerance;
 		}
 
-		bool CaptureRigid(RE::BSGeometry& geometry, Snapshot& out, bool captureBounds)
+		struct RigidMaterialKey
+		{
+			uintptr_t material = 0;
+			uint16_t flags = 0;
+			uint8_t threshold = 0;
+			float opacity = 1.0f;
+			bool operator==(const RigidMaterialKey&) const = default;
+		};
+
+		static RigidMaterialKey MaterialKey(const auto& runtime)
+		{
+			const auto* material = runtime.shaderProperty ? runtime.shaderProperty->material : nullptr;
+			RigidMaterialKey key{ reinterpret_cast<uintptr_t>(material) };
+			if (runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting()) {
+				key.flags = runtime.alphaProperty->alphaFlags;
+				key.threshold = runtime.alphaProperty->alphaThreshold;
+				if (material && material->GetType() == RE::BSShaderMaterial::Type::kLighting)
+					key.opacity = static_cast<const RE::BSLightingShaderMaterialBase*>(material)->materialAlpha;
+			}
+			return key;
+		}
+
+		static bool ActivePath(RE::BSGeometry& geometry, const RE::NiAVObject* root, bool checkSwitches)
+		{
+			constexpr size_t kMaxAncestorDepth = 128;
+			size_t depth = 0;
+			RE::NiAVObject* child = &geometry;
+			while (child != root) {
+				auto* node = child->parent;
+				if (!node)
+					return !root;
+				if (node->GetAppCulled())
+					return false;
+				if (checkSwitches) {
+					if (++depth > kMaxAncestorDepth)
+						return false;
+					if (auto* selector = node->AsSwitchNode()) {
+						const auto active = selector->GetSwitchRuntimeData().index;
+						const auto& children = node->GetChildren();
+						if (active < 0 || size_t(active) >= children.free_idx() || children[uint16_t(active)].get() != child)
+							return false;
+					}
+				}
+				child = node;
+			}
+			return true;
+		}
+
+		using MeshKey = std::array<uintptr_t, 6>;
+		static MeshKey RigidKey(RE::BSGeometry& geometry, const auto& mesh, const auto& counts, uint32_t stride)
+		{
+			return { reinterpret_cast<uintptr_t>(&geometry),
+				DX12::CasterStreamIdentity(mesh.rawVertexData, mesh.vertexBuffer),
+				DX12::CasterStreamIdentity(mesh.rawIndexData, mesh.indexBuffer),
+				uintptr_t(counts.vertexCount), uintptr_t(counts.triangleCount), uintptr_t(stride) };
+		}
+
+		struct RigidStreams
+		{
+			RE::NiPointer<RE::BSGeometry> geometry;
+			RE::ObjectRefHandle reference;
+			MeshKey key;
+			bool visible = false;
+			std::vector<uint8_t> vertices;
+			std::vector<uint16_t> indices;
+		};
+
+		static constexpr uint32_t kMaxNewMovers = 8, kMaxCachedMeshes = kMaxMovers, kMoverRetentionFrames = 300;
+		static constexpr uint32_t kDiscoveryMeshes = kMaxNewMovers / 2;
+		struct MoverReadbacks
+		{
+			static constexpr size_t kStreamsPerMesh = 2;
+			static constexpr size_t kBatchBytes = 4ull << 20;
+			IlluminationReadback readback{ kStreamsPerMesh * kDiscoveryMeshes };
+			std::vector<RigidStreams> meshes;
+			size_t bytes = 0;
+
+			void Queue(RE::BSGeometry& geometry, RE::ObjectRefHandle handle, const MeshKey& key, bool visible,
+				const auto& mesh, const auto& counts, RE::BSGraphics::VertexDesc desc)
+			{
+				const auto stride = desc.GetSize();
+				if (meshes.size() >= kDiscoveryMeshes || !desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX) ||
+					stride < 16 || stride > 256 || !counts.vertexCount || !counts.triangleCount ||
+					counts.vertexCount > UINT16_MAX || counts.triangleCount > UINT16_MAX ||
+					std::ranges::contains(meshes, key, &RigidStreams::key))
+					return;
+				const size_t vertexBytes = size_t(stride) * counts.vertexCount;
+				const size_t indexCount = size_t(counts.triangleCount) * 3;
+				const size_t cost = vertexBytes + indexCount * sizeof(uint16_t);
+				if (cost > kBatchBytes - bytes)
+					return;
+				auto& item = meshes.emplace_back();
+				item.geometry = RE::NiPointer<RE::BSGeometry>(&geometry);
+				item.reference = handle;
+				item.key = key;
+				item.visible = visible;
+				item.vertices.resize(vertexBytes);
+				item.indices.resize(indexCount);
+				const auto mark = readback.Size();
+				if (!readback.Snapshot(Util::AsReal(mesh.vertexBuffer), mesh.rawVertexData, item.vertices.data(), vertexBytes) ||
+					!readback.Snapshot(Util::AsReal(mesh.indexBuffer), mesh.rawIndexData, item.indices.data(), indexCount * sizeof(uint16_t))) {
+					readback.Rollback(mark);
+					meshes.pop_back();
+					return;
+				}
+				bytes += cost;
+			}
+		};
+
+		static auto CaptureRigidSurface(const auto& runtime, size_t count, const RigidStreams* capture = nullptr)
+		{
+			auto desc = runtime.vertexDesc;
+			const auto stride = desc.GetSize();
+			return DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), desc, runtime.alphaProperty.get()).Decode({ capture ? capture->vertices.data() : runtime.rendererData->rawVertexData, count * stride }, stride, true);
+		}
+
+		bool CaptureRigid(RE::BSGeometry& geometry, Snapshot& out, bool captureBounds, const RigidStreams* capture = nullptr)
 		{
 			auto* tri = geometry.AsTriShape();
 			const auto& runtime = geometry.GetGeometryRuntimeData();
-			if (!tri || !runtime.rendererData || !runtime.rendererData->rawVertexData ||
-				!runtime.rendererData->rawIndexData || out.bones.size() >= kMaxBones)
+			if (!tri || !runtime.rendererData || out.bones.size() >= kMaxBones)
 				return false;
 			auto desc = runtime.vertexDesc;
 			const auto stride = desc.GetSize();
@@ -393,6 +521,10 @@ namespace DX12Native
 				!count || !indexCount || count > 65535 || out.vertices.size() + count > kMaxVertices ||
 				out.indices.size() + indexCount > kMaxIndices)
 				return false;
+			const auto* sourceVertices = capture ? capture->vertices.data() : runtime.rendererData->rawVertexData;
+			const auto* sourceIndices = capture ? capture->indices.data() : runtime.rendererData->rawIndexData;
+			if (!sourceVertices || !sourceIndices || (capture && (capture->vertices.size() != count * stride || capture->indices.size() != indexCount)))
+				return false;
 			const auto transform = Rows(geometry.world);
 			if (!Finite(transform))
 				return false;
@@ -401,7 +533,7 @@ namespace DX12Native
 			const uint32_t bone = uint32_t(out.bones.size()), base = uint32_t(out.vertices.size());
 			for (size_t i = 0; i < count; ++i) {
 				Vertex v{ {}, { bone, bone, bone, bone }, { 1, 0, 0, 0 } };
-				std::memcpy(v.position.data(), runtime.rendererData->rawVertexData + i * stride, sizeof(v.position));
+				std::memcpy(v.position.data(), sourceVertices + i * stride, sizeof(v.position));
 				if (!Finite(v.position))
 					return false;
 				vertices.push_back(v);
@@ -418,7 +550,7 @@ namespace DX12Native
 			std::vector<uint32_t> indices;
 			indices.reserve(indexCount);
 			for (size_t i = 0; i < indexCount; ++i) {
-				const auto index = runtime.rendererData->rawIndexData[i];
+				const auto index = sourceIndices[i];
 				if (index >= count)
 					return false;
 				indices.push_back(base + index);
@@ -429,7 +561,7 @@ namespace DX12Native
 				out.boundParts.push_back({ base, uint32_t(count), bone, 1u, {}, {} });
 			out.indices.insert(out.indices.end(), indices.begin(), indices.end());
 			if (captureIllumination)
-				out.illumination = DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), desc).Decode({ runtime.rendererData->rawVertexData, size_t(count) * stride }, stride, true);
+				out.illumination = CaptureRigidSurface(runtime, count, capture);
 			++out.parts;
 			return true;
 		}
@@ -439,8 +571,10 @@ namespace DX12Native
 			if (!geometry)
 				return false;
 			const auto& runtime = geometry->GetGeometryRuntimeData();
-			const auto participation = ClassifyGeometryWithRuntime(*geometry, runtime, false, !mover, UINT32_MAX);
-			if (!participation || (!mover && (!participation.receiver || !participation.caster)))
+			auto participation = ClassifyGeometryWithRuntime(*geometry, runtime, false, !mover, UINT32_MAX);
+			if (captureIllumination && participation.rejection != GeometryRejection::Blended)
+				participation = ExtendIlluminationCoverage(*geometry, participation, UINT32_MAX);
+			if (!participation || (!captureIllumination && !mover && (!participation.receiver || !participation.caster)))
 				return false;
 			const auto* property = runtime.shaderProperty.get();
 			if (property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim))
@@ -515,7 +649,7 @@ namespace DX12Native
 				captured.positions = std::move(dynamicPositions);
 			captured.influences.resize(count);
 			if (captureIllumination) {
-				captured.illumination = std::make_unique<DX12::IlluminationSource>(DX12::CaptureIlluminationSource(property, desc));
+				captured.illumination = std::make_unique<DX12::IlluminationSource>(DX12::CaptureIlluminationSource(property, desc, runtime.alphaProperty.get()));
 				if (captured.illumination->uvOffset <= stride - sizeof(uint32_t))
 					captured.packedUVs.resize(count * sizeof(uint32_t));
 			}
@@ -708,15 +842,18 @@ namespace DX12Native
 			const auto captureActor = [&](RE::Actor* actor) {
 				if (!actor || actors >= kMaxActors || !needsMore() || !actor->Is3DLoaded())
 					return;
-				RE::NiPointer<RE::NiAVObject> root{ actor->Get3D(false) };
-				if (!root)
+				const auto* camera = globals::game::playerCamera;
+				const bool firstPerson = captureIllumination && playerOnly && camera && camera->IsInFirstPerson();
+				auto* visual = actor->Get3D(firstPerson);
+				if (firstPerson && !visual)
+					visual = actor->Get3D(false);
+				RE::NiPointer<RE::NiAVObject> actorRoot{ visual };
+				if (!actorRoot)
 					return;
 				++actors;
-				Util::ForEachGeometryWhile(root.get(), [&](RE::BSGeometry* geometry) {
-					for (auto* node = geometry->parent; node; node = node->parent) {
-						if (node->GetAppCulled())
-							return true;
-					}
+				Util::ForEachGeometryWhile(actorRoot.get(), [&](RE::BSGeometry* geometry) {
+					if (!ActivePath(*geometry, nullptr, captureIllumination))
+						return true;
 					if (input.pendingParts.size() >= kMaxParts) {
 						DecodeActorParts(input, cache);
 						stagedBytes = 0;
@@ -778,32 +915,15 @@ namespace DX12Native
 				return;
 			}
 			auto* device = backend.d3d12Device.get();
-			const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "CharacterSkinning.dxil", 16 * VideoMemoryBudget::kMiB);
-			CD3DX12_ROOT_PARAMETER params[4];
-			params[0].InitAsShaderResourceView(0);
-			params[1].InitAsShaderResourceView(1);
-			params[2].InitAsUnorderedAccessView(0);
-			params[3].InitAsConstants(1, 0);
-			const CD3DX12_ROOT_SIGNATURE_DESC desc(4, params);
-			winrt::com_ptr<ID3DBlob> blob, errors;
-			winrt::com_ptr<ID3D12RootSignature> newRoot;
-			winrt::com_ptr<ID3D12PipelineState> newPipeline;
+			auto program = Startup::AcquireOrBuild(device, Startup::Stage::Skinning, Startup::BuildSkinning);
 			winrt::com_ptr<ID3D12Fence> newFence, newMoverFence;
-			DX::ThrowIfFailed(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, blob.put(), errors.put()));
-			DX::ThrowIfFailed(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
-			newRoot->SetName(L"NativeLLF::CharacterRoot");
-			D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
-			pso.pRootSignature = newRoot.get();
-			pso.CS = { shader.data(), shader.size() };
-			DX::ThrowIfFailed(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(newPipeline.put())));
-			newPipeline->SetName(L"NativeLLF::CharacterPipeline");
 			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newFence.put())));
 			newFence->SetName(L"NativeLLF::CharacterFence");
 			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newMoverFence.put())));
 			newMoverFence->SetName(L"NativeLLF::RigidMoverFence");
 			owner = backend;
-			root = std::move(newRoot);
-			pipeline = std::move(newPipeline);
+			root = std::move(program.root);
+			pipeline = std::move(program.pipeline);
 			completion = std::move(newFence);
 			moverCompletion = std::move(newMoverFence);
 		}
@@ -835,41 +955,61 @@ namespace DX12Native
 
 		/** @brief Captures or updates one observed rigid mover for the current frame. */
 		void ObserveRigidMover(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope, bool observed = true,
-			const GeometryParticipation* observedParticipation = nullptr)
+			const GeometryParticipation* observedParticipation = nullptr, RE::ObjectRefHandle reference = {}, const RigidStreams* capture = nullptr)
 		{
 			BeginMoverFrame(frame, scope);
-			const auto participation = observedParticipation ? *observedParticipation : ClassifyGeometry(geometry, false);
-			if (!participation || participation.illuminationOnly) {
+			auto participation = observedParticipation ? *observedParticipation : ClassifyGeometry(geometry, false);
+			if (captureIllumination && !observedParticipation)
+				participation = ExtendIlluminationCoverage(geometry, participation, frame);
+			const auto mask = DynamicGeometryMask(participation, captureIllumination);
+			if (!mask) {
 				if (std::erase_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; }))
 					++moverRevision;
 				std::erase(seenMovers, &geometry);
 				return;
 			}
-			const uint32_t mask = (participation.receiver ? kDynamicReceiver : 0u) | (participation.caster ? kDynamicCaster : 0u);
-			if (movers.size() >= kMaxMovers && std::ranges::find(seenMovers, &geometry) == seenMovers.end())
+			if (!captureIllumination && movers.size() >= kMaxMovers && std::ranges::find(seenMovers, &geometry) == seenMovers.end())
 				return;
 			auto* tri = geometry.AsTriShape();
 			const auto& runtime = geometry.GetGeometryRuntimeData();
-			if (!tri || geometry.AsDynamicTriShape() || runtime.skinInstance || runtime.alphaProperty ||
-				!runtime.rendererData || !runtime.rendererData->rawVertexData || !runtime.rendererData->rawIndexData)
+			const auto* data = runtime.rendererData;
+			if (!tri || geometry.AsDynamicTriShape() || runtime.skinInstance || (!captureIllumination && runtime.alphaProperty) || !data)
+				return;
+			const bool needsReadback = !data->rawVertexData || !data->rawIndexData;
+			if (needsReadback && (!captureIllumination || !NeedsWorldReadback(data->rawVertexData, data->rawIndexData, data->vertexBuffer, data->indexBuffer)))
 				return;
 			const auto counts = tri->GetTrishapeRuntimeData();
 			auto desc = runtime.vertexDesc;
-			const MeshKey key{ reinterpret_cast<uintptr_t>(&geometry), reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData),
-				reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData),
-				uintptr_t(counts.vertexCount), uintptr_t(counts.triangleCount), uintptr_t(desc.GetSize()),
-				captureIllumination && runtime.shaderProperty ? reinterpret_cast<uintptr_t>(runtime.shaderProperty->material) : 0 };
+			const auto key = RigidKey(geometry, *data, counts, desc.GetSize());
+			if (capture && capture->key != key)
+				return;
+			const auto material = captureIllumination ? MaterialKey(runtime) : RigidMaterialKey{};
 			auto transform = Rows(geometry.world);
 			if (!Finite(transform))
 				return;
 			auto found = moverMeshes.find(key);
+			const bool visible = observedParticipation || (capture && capture->visible);
+			if (needsReadback && !capture && (found == moverMeshes.end() || found->second->materialIdentity != material)) {
+				if (observed && reference) {
+					const auto pending = std::ranges::find(moverReadbacks.meshes, key, &RigidStreams::key);
+					if (pending != moverReadbacks.meshes.end())
+						pending->visible |= visible;
+					else
+						queuedReadbacks.Queue(geometry, reference, key, visible, *data, counts, desc);
+				}
+				return;
+			}
 			if (found == moverMeshes.end()) {
-				if (!observed || moverMeshes.size() >= kMaxCachedMeshes || newMoverMeshes >= kMaxNewMovers)
+				if (!observed || newMoverMeshes >= kMaxNewMovers)
+					return;
+				if (moverMeshes.size() >= kMaxCachedMeshes && (!captureIllumination || !visible))
 					return;
 				Snapshot snapshot;
 				const auto* property = runtime.shaderProperty.get();
 				if (!property || property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim) ||
-					!CaptureRigid(geometry, snapshot, false) || snapshot.parts != 1)
+					!CaptureRigid(geometry, snapshot, false, capture) || snapshot.parts != 1)
+					return;
+				if (moverMeshes.size() >= kMaxCachedMeshes && !EvictUnseenMover(frame))
 					return;
 				auto mesh = std::make_shared<RigidMesh>();
 				mesh->geometry = RE::NiPointer<RE::BSGeometry>(&geometry);
@@ -880,6 +1020,8 @@ namespace DX12Native
 				}
 				mesh->indices = std::move(snapshot.indices);
 				if (captureIllumination) {
+					mesh->source = { key[0], key[1], key[2], counts.vertexCount, uint32_t(mesh->indices.size()), desc.GetSize(), 0 };
+					mesh->materialIdentity = material;
 					mesh->surface.vertexCount = uint32_t(mesh->positions.size());
 					mesh->surface.illumination = std::move(snapshot.illumination);
 				}
@@ -887,7 +1029,18 @@ namespace DX12Native
 				++newMoverMeshes;
 			}
 			auto& mesh = *found->second;
-			if (observed) {
+			// Material changes only affect future hit records. Keep the mover's BLAS and transform history.
+			if (captureIllumination && mesh.materialIdentity != material) {
+				mesh.surface.illumination = CaptureRigidSurface(runtime, mesh.surface.vertexCount, capture);
+				mesh.materialIdentity = material;
+				++moverRevision;
+			}
+			if (captureIllumination && observed)
+				mesh.reference = reference;
+			if (captureIllumination && visible)
+				mesh.lastDraw = frame;
+			const bool alreadyListed = mesh.lastFrame == frame;
+			if (observed || captureIllumination) {
 				mesh.lastFrame = frame;
 				mesh.lastOwnerValidation = frame;
 				mesh.ownerEpoch = DX12::WorkloadBudget().ObservationEpoch();
@@ -898,7 +1051,7 @@ namespace DX12Native
 			const auto& position = geometry.world.translate;
 			const float dx = position.x - moverPlayerPosition[0], dy = position.y - moverPlayerPosition[1], dz = position.z - moverPlayerPosition[2];
 			const auto interval = moverPlayerValid ? DX12::MoverUpdateInterval(DX12::WorkloadBudget().Stage(), dx * dx + dy * dy + dz * dz) : 1u;
-			bool significant = !mesh.hasTransform || mesh.lastMask != mask;
+			bool significant = !mesh.hasTransform || mesh.lastMask != mask || (captureIllumination && transform != mesh.lastTransform);
 			float displacement = 0.0f;
 			for (size_t i = 0; i < transform.size(); ++i) {
 				const float delta = transform[i] - mesh.lastTransform[i];
@@ -920,15 +1073,23 @@ namespace DX12Native
 				mesh.lastTransformFrame = frame;
 				mesh.hasTransform = true;
 			}
-			const auto existing = std::ranges::find_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; });
+			const auto existing = captureIllumination && !alreadyListed && !observed ? movers.end() :
+			                                                                           std::ranges::find_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; });
 			if (existing != movers.end()) {
+				if (captureIllumination)
+					mesh.observedSlot = size_t(existing - movers.begin());
 				if (existing->mesh != found->second || existing->transform != transform || existing->mask != mask) {
 					*existing = { found->second, transform, mask };
 					++moverRevision;
 				}
 				return;
 			}
-			seenMovers.push_back(&geometry);
+			if (movers.size() >= kMaxMovers)
+				return;
+			if (!captureIllumination)
+				seenMovers.push_back(&geometry);
+			if (captureIllumination)
+				mesh.observedSlot = movers.size();
 			movers.push_back({ found->second, transform, mask });
 			++moverRevision;
 		}
@@ -937,27 +1098,31 @@ namespace DX12Native
 		bool SkipRepeatedMoverObservation(RE::BSGeometry& geometry, uint32_t frame, uint32_t scope,
 			const GeometryParticipation& participation)
 		{
-			if (DX12::WorkloadBudget().Stage() < 6 || !moverPlayerValid || moverScope != scope || moverFrame != frame)
+			if (moverScope != scope || moverFrame != frame ||
+				(captureIllumination ? movers.empty() : DX12::WorkloadBudget().Stage() < 6 || !moverPlayerValid))
 				return false;
 			auto* tri = geometry.AsTriShape();
 			const auto& runtime = geometry.GetGeometryRuntimeData();
-			if (!tri || !runtime.rendererData || runtime.skinInstance || runtime.alphaProperty || geometry.AsDynamicTriShape())
+			if (!tri || !runtime.rendererData || runtime.skinInstance || (!captureIllumination && runtime.alphaProperty) || geometry.AsDynamicTriShape())
 				return false;
 			const auto counts = tri->GetTrishapeRuntimeData();
 			auto desc = runtime.vertexDesc;
-			const MeshKey key{ reinterpret_cast<uintptr_t>(&geometry), reinterpret_cast<uintptr_t>(runtime.rendererData->rawVertexData),
-				reinterpret_cast<uintptr_t>(runtime.rendererData->rawIndexData), uintptr_t(counts.vertexCount),
-				uintptr_t(counts.triangleCount), uintptr_t(desc.GetSize()),
-				captureIllumination && runtime.shaderProperty ? reinterpret_cast<uintptr_t>(runtime.shaderProperty->material) : 0 };
+			const auto key = RigidKey(geometry, *runtime.rendererData, counts, desc.GetSize());
 			const auto found = moverMeshes.find(key);
 			if (found == moverMeshes.end())
 				return false;
-			const auto& mesh = *found->second;
-			const uint32_t mask = (participation.receiver ? kDynamicReceiver : 0u) | (participation.caster ? kDynamicCaster : 0u);
+			auto& mesh = *found->second;
+			if (captureIllumination && mesh.materialIdentity != MaterialKey(runtime))
+				return false;
+			const auto mask = DynamicGeometryMask(participation, captureIllumination);
 			if (mesh.lastFrame != frame || mesh.lastOwnerValidation != frame || mesh.lastObservedMask != mask ||
 				mesh.ownerEpoch != DX12::WorkloadBudget().ObservationEpoch() ||
 				mesh.parentIdentity != reinterpret_cast<uintptr_t>(geometry.parent) || mesh.lastObservedTransform != Rows(geometry.world))
 				return false;
+			if (captureIllumination) {
+				mesh.lastDraw = frame;
+				return mesh.observedSlot < movers.size() && movers[mesh.observedSlot].mesh == found->second;
+			}
 			const auto& position = geometry.world.translate;
 			const auto distance = DX12::LightInfluenceDistance(double(position.x) - moverPlayerPosition[0],
 				double(position.y) - moverPlayerPosition[1], double(position.z) - moverPlayerPosition[2], 0);
@@ -968,11 +1133,32 @@ namespace DX12Native
 		uint64_t MoverRevision() const { return moverRevision; }
 		/** @brief Returns the revision counter for actor frame changes. */
 		uint64_t ActorRevision() const { return actorRevision; }
-		/** @brief Reports whether completed actor work awaits harvesting for a scope. */
-		bool HasCompletedActorWork(uint32_t scope) const
+		/** @brief Publishes completed actor groups without waiting for unfinished work. */
+		void HarvestActorWork(uint32_t scope)
 		{
-			return pendingActors && pendingActors->scope == scope &&
-			       (pendingActors->readyGroups.load(std::memory_order_acquire) & ~pendingActors->harvestedGroups) != 0;
+			if (!pendingActors)
+				return;
+			const auto work = pendingActors;
+			const bool done = work->done.load(std::memory_order_acquire);
+			const uint32_t ready = work->readyGroups.load(std::memory_order_acquire) & ~work->harvestedGroups;
+			if (work->scope == scope) {
+				for (uint32_t group = 0; group < work->inputs.size(); ++group) {
+					if (!(ready & (1u << group)))
+						continue;
+					auto& input = work->inputs[group];
+					if (!input.attempted)
+						continue;
+					rejectedParts += input.rejected;
+					failure = std::move(input.failure);
+					if (input.result || (input.empty && actorFrames[group])) {
+						actorFrames[group] = std::move(input.result);
+						++actorRevision;
+					}
+				}
+			}
+			work->harvestedGroups |= ready;
+			if (done)
+				pendingActors.reset();
 		}
 
 		/** @brief Resets mover and actor observations. */
@@ -991,6 +1177,9 @@ namespace DX12Native
 			movers.clear();
 			seenMovers.clear();
 			moverMeshes.clear();
+			moverReadbacks = {};
+			queuedReadbacks = {};
+			actorMaterials = {};
 			for (auto& cache : actorInfluences)
 				cache.Trim(0);
 		}
@@ -1026,7 +1215,7 @@ namespace DX12Native
 					slot->playerSource.reset();
 					slot->rigidResources.clear();
 				}
-			std::array<bool, 2> capture{};
+			std::array<bool, kMoverGroups> capture{};
 			for (uint32_t group = 0; group < actorFrames.size(); ++group) {
 				const uint32_t interval = group == 0 ? npcInterval : playerInterval;
 				const auto& actor = actorFrames[group];
@@ -1071,16 +1260,20 @@ namespace DX12Native
 		}
 
 		/** @brief Captures rigid movers and prepares actor casters for a frame. */
-		void Prepare(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
+		void Prepare(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval,
+			const DX12::Grid* placed = nullptr)
 		{
 			if (!scope)
 				return;
 			RefreshKnownMovers(frame, scope);
 			PrepareActors(backend, frame, scope, npcInterval, playerInterval);
+			if (captureIllumination && placed)
+				DiscoverPlacedMovers(*placed, frame, scope);
 		}
 
 		/** @brief Publishes rigid mover casters for the current frame. */
-		void Publish(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
+		void Publish(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval,
+			bool auditMovers = false)
 		{
 			if (!scope)
 				return;
@@ -1098,15 +1291,93 @@ namespace DX12Native
 			TracyPlot("DX12.Characters.PendingPreparation", int64_t(pendingActors != nullptr));
 			TracyPlot("DX12.Characters.NPCPoseAge", actorFrames[0] && actorFrames[0]->Submitted(frame, scope) ? int64_t(frame - actorFrames[0]->frame) : int64_t(-1));
 			TracyPlot("DX12.Characters.PlayerPoseAge", actorFrames[1] && actorFrames[1]->Submitted(frame, scope) ? int64_t(frame - actorFrames[1]->frame) : int64_t(-1));
-			PublishMovers(backend, frame, scope);
+			PublishMovers(backend, frame, scope, auditMovers);
 			std::erase_if(moverMeshes, [&](const auto& entry) { return frame - entry.second->lastFrame > kMoverRetentionFrames; });
 		}
 
 	private:
+		bool EvictUnseenMover(uint32_t frame)
+		{
+			const auto age = [frame](const auto& entry) {
+				const auto& mesh = *entry.second;
+				return mesh.lastDraw == UINT32_MAX ? UINT32_MAX : frame - mesh.lastDraw;
+			};
+			auto victim = std::ranges::max_element(moverMeshes, {}, age);
+			if (victim == moverMeshes.end() || age(*victim) <= 1u)
+				return false;
+			if (std::erase_if(movers, [&](const auto& mover) { return mover.mesh == victim->second; }))
+				++moverRevision;
+			moverMeshes.erase(victim);
+			return true;
+		}
+
+		static RE::NiAVObject* MoverRoot(RE::TESObjectREFR& reference, uint32_t scope)
+		{
+			if (reference.IsDeleted() || reference.IsDisabled() || reference.IsActor() || !reference.Is3DLoaded() ||
+				(!reference.IsDynamicForm() && !IsPlacedMover(reference.GetBaseObject())))
+				return nullptr;
+			const auto* cell = reference.GetParentCell();
+			if (!cell || !cell->IsAttached())
+				return nullptr;
+			const auto* world = cell->IsExteriorCell() ? reference.GetWorldspace() : nullptr;
+			if ((cell->IsExteriorCell() && !world) || scope != (world ? world->GetFormID() : cell->GetFormID()))
+				return nullptr;
+			return reference.Get3D(false);
+		}
+
+		void DiscoverPlacedMovers(const DX12::Grid& grid, uint32_t frame, uint32_t scope)
+		{
+			ZoneScopedN("DX12::Characters::PlacedMovers");
+			constexpr size_t kOwnersPerFrame = 24;
+			constexpr size_t kShapesPerFrame = 128;
+			if (!moverReadbacks.meshes.empty()) {
+				if (!globals::d3d::context || !moverReadbacks.readback.Ready(globals::d3d::context, moverReadbacks.meshes))
+					return;
+				for (const auto& item : moverReadbacks.meshes) {
+					auto ref = item.reference.get();
+					auto* moverRoot = ref ? MoverRoot(*ref, scope) : nullptr;
+					if (moverRoot && ActivePath(*item.geometry, moverRoot, true))
+						ObserveRigidMover(*item.geometry, frame, scope, true, nullptr, item.reference, &item);
+				}
+				moverReadbacks = {};
+			}
+			size_t shapes = 0;
+			const auto more = [&] {
+				return newMoverMeshes < kDiscoveryMeshes && shapes < kShapesPerFrame && moverMeshes.size() < kMaxCachedMeshes;
+			};
+			const auto discover = [&](const RE::ObjectRefHandle& handle) {
+				auto ref = handle.get();
+				RE::NiPointer<RE::NiAVObject> moverRoot{ ref ? MoverRoot(*ref, scope) : nullptr };
+				if (moverRoot && !moverRoot->GetAppCulled()) {
+					Util::ForEachGeometryWhile(moverRoot.get(), [&](RE::BSGeometry* geometry) {
+						++shapes;
+						if (geometry && !geometry->GetAppCulled() && ActivePath(*geometry, moverRoot.get(), true))
+							ObserveRigidMover(*geometry, frame, scope, true, nullptr, handle);
+						return more();
+					});
+				}
+				return more();
+			};
+			if (more())
+				VisitPlacedMovers(grid.resident, placedCursor, kOwnersPerFrame, discover);
+			if (!queuedReadbacks.meshes.empty()) {
+				CS_GPU_PASS("DX12::Characters::MoverReadback");
+				if (globals::d3d::device && globals::d3d::context &&
+					queuedReadbacks.readback.Stage(globals::d3d::device, globals::d3d::context, "RaytracedIllumination::MoverReadback"))
+					moverReadbacks = std::move(queuedReadbacks);
+				queuedReadbacks = {};
+			}
+			TracyPlot("DX12.Characters.MoverReadbacks", int64_t(moverReadbacks.meshes.size()));
+			TracyPlot("DX12.Characters.PlacedMeshes", int64_t(newMoverMeshes));
+		}
+
 		void BeginMoverFrame(uint32_t frame, uint32_t scope)
 		{
 			if (moverScope != scope) {
 				moverMeshes.clear();
+				moverReadbacks = {};
+				queuedReadbacks = {};
+				placedCursor = 0;
 				moverScope = scope;
 				moverFrame = refreshedMoverFrame = UINT32_MAX;
 			}
@@ -1138,6 +1409,13 @@ namespace DX12Native
 					!observed.insert(mesh->geometry.get()).second || mesh->geometry->GetAppCulled())
 					continue;
 				auto& geometry = *mesh->geometry.get();
+				if (captureIllumination) {
+					auto ref = mesh->reference.get();
+					auto* moverRoot = ref ? MoverRoot(*ref, scope) : nullptr;
+					if (moverRoot && ActivePath(geometry, moverRoot, true))
+						ObserveRigidMover(geometry, frame, scope, false);
+					continue;
+				}
 				if (DX12::WorkloadBudget().Stage() >= 6 && moverPlayerValid && mesh->hasTransform &&
 					mesh->ownerEpoch == DX12::WorkloadBudget().ObservationEpoch() && mesh->parentIdentity &&
 					mesh->parentIdentity == reinterpret_cast<uintptr_t>(geometry.parent)) {
@@ -1259,33 +1537,6 @@ namespace DX12Native
 			}
 			work->done.store(true, std::memory_order_release);
 			work->done.notify_all();
-		}
-
-		void HarvestActorWork(uint32_t scope)
-		{
-			if (!pendingActors)
-				return;
-			const auto work = pendingActors;
-			const bool done = work->done.load(std::memory_order_acquire);
-			const uint32_t ready = work->readyGroups.load(std::memory_order_acquire) & ~work->harvestedGroups;
-			if (work->scope == scope) {
-				for (uint32_t group = 0; group < work->inputs.size(); ++group) {
-					if (!(ready & (1u << group)))
-						continue;
-					auto& input = work->inputs[group];
-					if (!input.attempted)
-						continue;
-					rejectedParts += input.rejected;
-					failure = std::move(input.failure);
-					if (input.result || input.empty) {
-						actorFrames[group] = std::move(input.result);
-						++actorRevision;
-					}
-				}
-			}
-			work->harvestedGroups |= ready;
-			if (done)
-				pendingActors.reset();
 		}
 
 		void CancelActorWork()
@@ -1417,10 +1668,9 @@ namespace DX12Native
 				}
 			}
 
-			constexpr uint32_t kMaxActorRefits = 16;
 			refit = reuse && bottomInfo.UpdateScratchDataSizeInBytes && topInfo.UpdateScratchDataSizeInBytes &&
 			        (*selected)->vertices == snapshot.vertices.size() && (*selected)->topologyIndices == snapshot.indices &&
-			        (*selected)->actorRefits < kMaxActorRefits;
+			        (*selected)->refits < kMaxRefits;
 			reusedUnsubmitted = reuse;
 			next = reuse ? *selected : std::make_shared<CharacterCasterFrame>();
 			next->frame = frame;
@@ -1453,15 +1703,16 @@ namespace DX12Native
 				if (next->topologyIndices != snapshot.indices)
 					UpdateTable(next->indices.get(), snapshot.indices);
 			}
-			if (captureIllumination) {
-				next->surfaces.clear();
-				next->surfaces.push_back({ next->positions, next->indices, uint32_t(snapshot.vertices.size()), std::move(snapshot.illumination) });
-			}
 			D3D12_RAYTRACING_INSTANCE_DESC instance{};
 			instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
 			instance.InstanceMask = kDynamicReceiver | kDynamicCaster;
+			const bool cutout = snapshot.illumination && snapshot.illumination->HasCutout();
+			if (cutout)
+				instance.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;
 			instance.AccelerationStructure = next->bottom->GetGPUVirtualAddress();
 			if (reuse) {
+				if (cutout != next->hasCutout)
+					Util::WriteNativeUpload(next->instance.get(), &instance, sizeof(instance));
 				DX::ThrowIfFailed(next->allocator->Reset());
 				DX::ThrowIfFailed(next->commands->Reset(next->allocator.get(), pipeline.get()));
 			} else {
@@ -1471,6 +1722,7 @@ namespace DX12Native
 				DX::ThrowIfFailed(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, next->allocator.get(), pipeline.get(), IID_PPV_ARGS(next->commands.put())));
 				next->commands->SetName(L"NativeLLF::CharacterCommands");
 			}
+			next->hasCutout = cutout;
 			return true;
 		}
 
@@ -1537,12 +1789,20 @@ namespace DX12Native
 				bool reuse = false, refit = false;
 				if (!PrepareActorFrameResources(device.get(), frame, scope, input, inputs, sizing, selected, next, reuse, refit, reusedUnsubmitted))
 					return;
+				if (captureIllumination) {
+					auto previous = actorMaterials[group].lock();
+					if (!previous || !snapshot.illumination || !previous->SameMovingSurface(*snapshot.illumination))
+						previous = std::move(snapshot.illumination);
+					actorMaterials[group] = previous;
+					next->surfaces.clear();
+					next->surfaces.push_back({ next->positions, next->indices, inputs.vertexCount, std::move(previous) });
+				}
 				RecordActorCommands(next, inputs, reuse, refit);
 				next->readyValue = UINT64_MAX;
 				*selected = next;
 				if (!refit)
 					next->topologyIndices = std::move(snapshot.indices);
-				next->actorRefits = refit ? next->actorRefits + 1u : 0u;
+				next->refits = refit ? next->refits + 1u : 0u;
 				reusedUnsubmitted = false;
 				ID3D12CommandList* lists[]{ next->commands.get() };
 				backend.commandQueue->ExecuteCommandLists(1, lists);
@@ -1558,7 +1818,7 @@ namespace DX12Native
 			}
 		}
 
-		void PublishMovers(const GraphicsBackend& backend, uint32_t frame, uint32_t scope)
+		void PublishMovers(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, bool auditMovers)
 		{
 			const bool hasMovers = moverFrame == frame && moverScope == scope && !movers.empty();
 			const auto npc = actorFrames[0] && actorFrames[0]->Submitted(frame, scope) ? actorFrames[0] : nullptr;
@@ -1578,6 +1838,7 @@ namespace DX12Native
 				if (selected == moverSlots.end())
 					return;
 				auto next = *selected ? *selected : std::make_shared<CharacterCasterFrame>();
+				const auto previousCount = next->scope == scope && next->readyValue ? next->combinedInstances : 0u;
 				attempted = &*selected;
 				*attempted = next;
 				next->readyValue = 0;
@@ -1591,7 +1852,9 @@ namespace DX12Native
 				next->triangles = (npc ? npc->triangles : 0u) + (player ? player->triangles : 0u);
 				next->rigidResources.clear();
 				next->surfaces.clear();
+				next->auditedMovers.clear();
 				next->rigidInstances = 0;
+				next->hasCutout = false;
 				next->bounds = {};
 				constexpr auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 				const auto makeBuffer = [&](uint64_t bytes, D3D12_RESOURCE_STATES state, const wchar_t* name, D3D12_HEAP_TYPE heap = D3D12_HEAP_TYPE_DEFAULT) {
@@ -1613,7 +1876,7 @@ namespace DX12Native
 				}
 				auto* cmd = next->commands.get();
 				std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
-				instances.reserve((hasMovers ? movers.size() : 0u) + 2u);
+				instances.reserve((hasMovers ? movers.size() : 0u) + kMoverGroups);
 				for (const auto& actor : { npc, player }) {
 					if (!actor)
 						continue;
@@ -1621,6 +1884,10 @@ namespace DX12Native
 					instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
 					instance.InstanceID = UINT(instances.size());
 					instance.InstanceMask = kDynamicReceiver | kDynamicCaster;
+					if (actor->HasCutout()) {
+						instance.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;
+						next->hasCutout = true;
+					}
 					instance.AccelerationStructure = actor->bottom->GetGPUVirtualAddress();
 					instances.push_back(instance);
 					if (captureIllumination)
@@ -1682,10 +1949,16 @@ namespace DX12Native
 					instance.InstanceID = UINT(instances.size());
 					instance.InstanceMask = mover.mask;
 					instance.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
+					if (mesh.surface.illumination && mesh.surface.illumination->HasCutout()) {
+						instance.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;
+						next->hasCutout = true;
+					}
 					instance.AccelerationStructure = blas->GetGPUVirtualAddress();
 					instances.push_back(instance);
 					if (captureIllumination)
 						next->surfaces.push_back(mesh.surface);
+					if (auditMovers)
+						next->auditedMovers.emplace_back(mesh.source, mover.transform);
 					next->bounds.Include(CasterBounds::Transform(mesh.localBounds, mover.transform));
 					++next->rigidInstances;
 				}
@@ -1696,16 +1969,20 @@ namespace DX12Native
 				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS top{};
 				top.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
 				top.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
+				if (captureIllumination)
+					top.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_UPDATE;
 				top.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
-				top.NumDescs = kMaxMovers + 2;
+				top.NumDescs = kMaxMovers + kMoverGroups;
 				if (!next->acceleration || !next->scratch || !next->instance) {
 					D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info{};
 					device->GetRaytracingAccelerationStructurePrebuildInfo(&top, &info);
 					if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes)
 						throw std::runtime_error("Rigid TLAS unsupported");
 					next->acceleration = makeBuffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"NativeLLF::RigidMoverTLAS");
-					next->scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON, L"NativeLLF::RigidMoverTLASScratch");
-					next->instance = makeBuffer(uint64_t(kMaxMovers + 2) * sizeof(instances.front()), D3D12_RESOURCE_STATE_GENERIC_READ, L"NativeLLF::RigidMoverInstance", D3D12_HEAP_TYPE_UPLOAD);
+					next->canRefitMovers = captureIllumination && info.UpdateScratchDataSizeInBytes;
+					const auto scratchBytes = next->canRefitMovers ? std::max(info.ScratchDataSizeInBytes, info.UpdateScratchDataSizeInBytes) : info.ScratchDataSizeInBytes;
+					next->scratch = makeBuffer(scratchBytes, D3D12_RESOURCE_STATE_COMMON, L"NativeLLF::RigidMoverTLASScratch");
+					next->instance = makeBuffer(uint64_t(kMaxMovers + kMoverGroups) * sizeof(instances.front()), D3D12_RESOURCE_STATE_GENERIC_READ, L"NativeLLF::RigidMoverInstance", D3D12_HEAP_TYPE_UPLOAD);
 				}
 				if (!built.empty()) {
 					const auto barrier = CD3DX12_RESOURCE_BARRIER::UAV(nullptr);
@@ -1717,6 +1994,11 @@ namespace DX12Native
 				D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 				build.Inputs = top;
 				build.DestAccelerationStructureData = next->acceleration->GetGPUVirtualAddress();
+				const bool refit = next->canRefitMovers && previousCount == top.NumDescs && next->refits < kMaxRefits;
+				if (refit) {
+					build.Inputs.Flags |= D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PERFORM_UPDATE;
+					build.SourceAccelerationStructureData = build.DestAccelerationStructureData;
+				}
 				build.ScratchAccelerationStructureData = next->scratch->GetGPUVirtualAddress();
 				cmd->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
 				const auto ready = CD3DX12_RESOURCE_BARRIER::UAV(next->acceleration.get());
@@ -1729,6 +2011,10 @@ namespace DX12Native
 				const auto value = ++nextMoverFence;
 				DX::ThrowIfFailed(backend.commandQueue->Signal(moverCompletion.get(), value));
 				next->readyValue = value;
+				next->combinedInstances = top.NumDescs;
+				next->refits = refit ? next->refits + 1u : 0u;
+				if (captureIllumination)
+					TracyPlot("DX12.Characters.MoverRefit", int64_t(refit));
 				for (auto& [mesh, blas] : built) {
 					mesh->blas = std::move(blas);
 					mesh->positions.clear();
@@ -1745,12 +2031,15 @@ namespace DX12Native
 			}
 		}
 
-		static constexpr uint32_t kMaxMovers = 512, kMaxNewMovers = 8, kMaxCachedMeshes = 512, kMoverRetentionFrames = 300;
-		using MeshKey = std::array<uintptr_t, 7>;
 		struct RigidMesh
 		{
 			RE::NiPointer<RE::BSGeometry> geometry;
 			CharacterSurface surface;
+			DX12::CasterSource source;
+			RigidMaterialKey materialIdentity{};
+			RE::ObjectRefHandle reference;
+			uint32_t lastDraw = UINT32_MAX;
+			size_t observedSlot = 0;
 			std::vector<std::array<float, 3>> positions;
 			CasterBounds localBounds;
 			std::vector<uint32_t> indices;
@@ -1773,13 +2062,16 @@ namespace DX12Native
 		std::array<std::shared_ptr<CharacterCasterFrame>, 8> moverSlots;
 		std::shared_ptr<CharacterCasterFrame> combined;
 		uint32_t moverScope = 0, newMoverMeshes = 0;
+		size_t placedCursor = 0;
+		MoverReadbacks moverReadbacks, queuedReadbacks;
 		std::array<float, 3> moverPlayerPosition{};
 		bool moverPlayerValid = false;
 		GraphicsBackend owner;
-		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 5>, 2> actorSlots;
-		std::array<std::shared_ptr<CharacterCasterFrame>, 2> actorFrames;
-		std::array<ActorBuildSizing, 2> actorSizing{};
-		std::array<InfluenceCache, 2> actorInfluences{};
+		std::array<std::array<std::shared_ptr<CharacterCasterFrame>, 5>, kMoverGroups> actorSlots;
+		std::array<std::shared_ptr<CharacterCasterFrame>, kMoverGroups> actorFrames;
+		std::array<ActorBuildSizing, kMoverGroups> actorSizing{};
+		std::array<InfluenceCache, kMoverGroups> actorInfluences{};
+		std::array<std::weak_ptr<const DX12::IlluminationCapture>, kMoverGroups> actorMaterials;
 		std::shared_ptr<ActorWork> pendingActors;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;

@@ -5,6 +5,7 @@
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12NativeShadowTrace.h"
 #include "Feature.h"
+#include "IlluminationSettings.h"
 #include "IlluminationWorld.h"
 #include "NativeLightPublication.h"
 #include "RaytracedIllumination.h"
@@ -82,6 +83,7 @@ struct DX12NativeScene final
 		runtime->geometryCapture.Reset();
 		illuminationWorld.Reset();
 		illumination.Reset();
+		shareReceiver = false;
 		shadowLightScope.store(0, std::memory_order_release);
 		return true;
 	}
@@ -97,10 +99,13 @@ struct DX12NativeScene final
 	static void SaveSettings(json& output, const DX12NativeScene* instance);
 	/** @brief Dispatches visibility after opaque rendering. */
 	void OnOpaqueRasterReady();
+	/** @brief Expose full-resolution primary depth only for the developer coverage view. */
+	[[nodiscard]] ID3D11ShaderResourceView* CoverageDepth() const;
 	/** @brief Consume the signed primary distance from this frame's published RT shadow mask. */
 	DX12Native::IlluminationPass* SubmitIllumination(DX12Native::IlluminationInputs inputs);
 	/** @brief Retire reconstruction histories and the secondary pipeline after a shader change. */
-	void ResetIllumination() { illumination.Reset(); }
+	void ResetIllumination() { illumination.ClearShader(); }
+	void PrepareIlluminationShader() { illumination.PrepareShader(); }
 	/** @brief Installs post-load camera hooks. */
 	void PostPostLoad();
 	/** @brief Prewarms native resources when frame jitter is ready. */
@@ -153,6 +158,9 @@ private:
 	std::optional<Runtime> runtime;
 	DX12Native::IlluminationWorld illuminationWorld;
 	DX12Native::IlluminationPass illumination;
+	DX12::IlluminationSettings frameIllumination;
+	float4 dominantLight{};
+	bool shareReceiver = false;
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
@@ -174,7 +182,9 @@ private:
 	std::atomic<uint32_t> nativeReadyFrame{ UINT32_MAX };
 	std::atomic<bool> debugRTLights{ SettingsDefaults::debugRTLights };
 	bool WantsLightPreview() const;
+	static constexpr uint32_t kCoverageView = 4;
 	bool WantsShadowDiagnostic() const;
+	bool WantsCoverage() const;
 	void DrawShadowDiagnostic();
 	std::atomic<uint32_t> shadowDiagnosticMode{ 0 }, shadowDiagnosticLight{ 0 }, shadowDiagnosticGeometry{ 0 };
 	std::atomic<bool> shadowDiagnosticReceiverOnly{ false };
