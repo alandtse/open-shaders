@@ -1040,8 +1040,26 @@ namespace DX12Native
 
 	void ShadowMaskTrace::Discard(uint32_t frame)
 	{
-		if (pending && pending->slot->frame == frame)
-			FinishPending(true);
+		if (pending && pending->slot->frame == frame) {
+			// Joining an unstarted offer would dispatch the entire discarded camera and shadow pass.
+			if (pending->slot->rawShadow && !pending->started.exchange(true, std::memory_order_acq_rel)) {
+				auto slot = std::move(pending->slot);
+				pendingWork = {};
+				pending.reset();
+				slot->readyValue = 0;
+				slot->scene.reset();
+				slot->characters.reset();
+				if (FAILED(slot->commands->Close())) {
+					for (auto& entry : slots)
+						if (entry == slot)
+							entry.reset();
+				}
+				if (const auto scheduler = DX12::GetTaskScheduler())
+					scheduler->RecordCancellation(DX12::TaskLane::SurfaceVisibility);
+			} else {
+				FinishPending(true);
+			}
+		}
 		if (current && current->frame == frame)
 			current.reset();
 	}

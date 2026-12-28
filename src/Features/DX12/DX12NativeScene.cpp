@@ -1290,7 +1290,9 @@ void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)
 		return;
 	if (worldConsumer)
 		RecordPublishedWorldCamera();
-	DispatchNativeVisibility(worldConsumer);
+	// A receiver-only offer has no raster shadow consumer. Fold mover revisions into the final opaque handoff.
+	const bool receiverOnly = worldConsumer && shareReceiver && runtime->shadows.ReceiverOnly(frame);
+	DispatchNativeVisibility(worldConsumer && !receiverOnly);
 #ifdef TRACY_ENABLE
 	if (worldConsumer && consumerTimingFrame != frame) {
 		consumerTimingFrame = frame;
