@@ -16,9 +16,6 @@ RWTexture2D<float4> SpecularInput : register(u9);
 RWTexture2D<float4> DiffuseOutput : register(u10);
 RWTexture2D<float4> SpecularOutput : register(u11);
 
-RWTexture2D<float> OcclusionInput : register(u12);
-RWTexture2D<float> OcclusionOutput : register(u13);
-
 cbuffer Parameters : register(b0)
 {
 	uint2 Size;
@@ -76,14 +73,16 @@ void Pack(uint2 p)
 	Motion[p] = water ? float4(waterMotion.xy, waterMotion.w, 0) : float4(motion.xy, specular.w, 0);
 	Normals[p] = float4(RROctNormal(n), roughness, water ? 1.0f / 3.0f : 0);
 	// The SDK reads RGB only. Keep the traced coverage here, independent of regenerated RGB.
-	DiffuseAlbedo[p] = float4(diffAlbedo, 1);
-	SpecularAlbedo[p] = float4(specAlbedo, reflected.a);
+	const bool ao = (Signals & kIlluminationRRAO) != 0;
+	DiffuseAlbedo[p] = ao ? 1 : float4(diffAlbedo, 1);
+	SpecularAlbedo[p] = ao ? 0 : float4(specAlbedo, reflected.a);
 	if (!Traced(p, Signals))
 		return;
 	const uint2 dst = InputPixel(p, Signals);
-	[branch] if (Signals & kIlluminationRRAO)
-		OcclusionInput[dst] = valid ? 1 - saturate(Diffuse[q].a) : 1;
-	else if (reflection)
+	[branch] if (ao) {
+		const float visibility = valid ? 1 - saturate(Diffuse[q].a) : 1;
+		DiffuseInput[dst] = float4(visibility.xxx, 1);
+	} else if (reflection)
 		SpecularInput[dst] = InputSample(reflected.rgb, valid ? Distances[q].y : 0);
 	else
 		DiffuseInput[dst] = InputSample(valid ? Diffuse[q].rgb : 0, valid ? Distances[q].x : 0);
@@ -99,8 +98,6 @@ float ReflectionCoverage(uint2 p)
 	const float plane = Receivers[uint3(p * Stride, RaytracedIllumination::kWater)].w;
 	const float4 surface = Receivers[uint3(p * Stride, RaytracedIllumination::kSurface)];
 	const float depth = LinearDepth[p];
-	static const float kDepthTolerance = 0.015f;
-	static const float kMinDepth = 1.0f;
 	static const float kMinAgreement = 0.8f;
 	static const int2 kAdjacent[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
 	[unroll] for (uint i = 0; i < 4; ++i)
@@ -117,7 +114,7 @@ float ReflectionCoverage(uint2 p)
 		}
 		const float4 other = Receivers[uint3(q * Stride, RaytracedIllumination::kSurface)];
 		if (sampleAlpha == 1 && dot(surface.xyz, other.xyz) >= kMinAgreement &&
-			abs(LinearDepth[q] - depth) <= max(kMinDepth, abs(depth) * kDepthTolerance))
+			abs(LinearDepth[q] - depth) <= IlluminationReceiver::Window(abs(depth), IlluminationReceiver::kSpatialTolerance))
 			return 1;
 	}
 	return center;
@@ -151,17 +148,16 @@ void Apply(uint2 p)
 				continue;
 			if (Stride > 1) {
 				const float kAgreement = 0.8f;
-				const float kRelativeDepth = 0.015f;
 				if (water) {
 					if (!RaytracedIllumination::SameWaterPlane(plane.w, Receivers[uint3(q * Stride, RaytracedIllumination::kWater)].w))
 						continue;
 				} else if (dot(surface.xyz, Receivers[uint3(q * Stride, RaytracedIllumination::kSurface)].xyz) < kAgreement ||
-				           abs(depth - LinearDepth[q]) > max(1.0f, abs(depth) * kRelativeDepth))
+				           abs(depth - LinearDepth[q]) > IlluminationReceiver::Window(abs(depth), IlluminationReceiver::kSpatialTolerance))
 					continue;
 			}
 			float3 value;
 			if (ao)
-				value = 1 - OcclusionOutput[q];
+				value = 1 - DiffuseOutput[q].r;
 			else
 				value = specular ? SpecularOutput[q].rgb : DiffuseOutput[q].rgb;
 			if (all(isfinite(value))) {

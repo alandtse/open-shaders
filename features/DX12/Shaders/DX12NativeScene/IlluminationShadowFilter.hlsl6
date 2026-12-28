@@ -1,6 +1,7 @@
 #include "Common/Math.hlsli"
 #include "Common/NativeRayRegeneration.hlsli"
 #include "Common/NativeShadowSignal.hlsli"
+#include "Common/IlluminationReceiver.hlsli"
 
 Texture2D<float4> Raw : register(t0);
 RWTexture2DArray<uint> Mask : register(u0);
@@ -28,8 +29,6 @@ cbuffer Parameters : register(b0)
 };
 
 static const uint kNative = 0, kPack = 1, kPublishNative = 2, kPublishFSR = 3, kPublishRaw = 4;
-static const float kDepthSlope = 0.02f;
-static const float kMinWidth = 2.0f;
 static const float kMaxFrames = 12.0f;
 static const float kCenterWeight = 4.0f;
 static const uint kGroup = 8;
@@ -57,7 +56,7 @@ float4 Reproject(uint2 pixel, float3 position)
 
 float Agreement(float a, float b)
 {
-	const float width = max(kMinWidth, abs(a) * kDepthSlope);
+	const float width = IlluminationReceiver::Window(abs(a), IlluminationReceiver::kSpatialTolerance);
 	return a * b > 0 ? saturate(1 - abs(a - b) / width) : 0;
 }
 
@@ -141,7 +140,7 @@ void Publish(uint2 pixel, uint2 extent)
 		return;
 	}
 	if (!Checker && all(pixel == origin * Scale)) {
-		Mask[dst] = PackShadowSignal(guide.x, ReadVisibility(origin, guide.xy), 0, guide.w > 0);
+		Mask[dst] = PackShadowSignal(guide.z, guide.x, ReadVisibility(origin, guide.xy), 0, guide.w > 0);
 		return;
 	}
 
@@ -178,7 +177,7 @@ void Publish(uint2 pixel, uint2 extent)
 			}
 		}
 	}
-	Mask[dst] = best && total ? PackShadowSignal(local, sum / total, offset, guide.w > 0) : 0;
+	Mask[dst] = best && total ? PackShadowSignal(guide.z, local, sum / total, offset, guide.w > 0) : 0;
 }
 
 [numthreads(kGroup, kGroup, 1)]

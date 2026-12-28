@@ -53,7 +53,7 @@ uint StaticReceiverMask()
 	const uint filter = GeometryFilter();
 #if defined(RTI_PIPELINE)
 	if (filter == 0xffu)
-		return kStaticReceivers | kIlluminationReceiver;
+		return kIlluminationGeometry;
 #endif
 	return filter == 1u ? kPreparedReceiver : filter == 2u ? kRuntimeReceiver :
 	                                      filter == 3u     ? 0u :
@@ -62,6 +62,10 @@ uint StaticReceiverMask()
 uint StaticCasterMask()
 {
 	const uint filter = GeometryFilter();
+#if defined(RTI_PIPELINE)
+	if (filter == 0xffu || ReceiverOnlyIsolation())
+		return kIlluminationGeometry;
+#endif
 	return ReceiverOnlyIsolation() ? kStaticCasters : filter == 1u ? kPreparedCaster :
 	                                              filter == 2u     ? kRuntimeCaster :
 	                                              filter == 3u     ? 0u :
@@ -166,7 +170,12 @@ bool TraceReceiver(uint2 packed, out float3 world, out float3 relativePosition, 
 			ray.TMax = min(ray.TMax, hit);
 		if (NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax)) {
 			uint2 movingSurface;
-			const float moving = ClosestReceiverDistance(CharacterScene, ray, kDynamicReceiver, movingSurface);
+#if defined(RTI_PIPELINE)
+			const uint movingMask = kMovingGeometry;
+#else
+			const uint movingMask = kDynamicReceiver;
+#endif
+			const float moving = ClosestReceiverDistance(CharacterScene, ray, movingMask, movingSurface);
 			if (moving >= 0.0f && (hit < 0.0f || moving < hit)) {
 				hit = moving;
 				surface = movingSurface;
@@ -496,7 +505,7 @@ bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 
 	ray.TMax = min(distance - kNativeRayMinDistance, kNativeRayMaxDistance);
 	return dynamicEligible && DynamicCasterEnabled() && ray.TMax > ray.TMin &&
 	       NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax) &&
-	       IntersectsNativeScene(CharacterScene, ray);
+	       IntersectsNativeScene(CharacterScene, ray, true);
 }
 
 void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicReceiver, uint state)
@@ -589,7 +598,7 @@ float DominantVisibility(float3 world, uint seed)
 	if (StaticOccluded(ray))
 		return 0.0f;
 	return DynamicCasterEnabled() && NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax) &&
-	               IntersectsNativeScene(CharacterScene, ray) ?
+	               IntersectsNativeScene(CharacterScene, ray, true) ?
 	           0.0f :
 	           1.0f;
 }
@@ -745,12 +754,14 @@ float DominantVisibility(float3 world, uint seed)
 			continue;
 
 		const float exclusionRadius = NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x);
-		const bool dynamicEligible = emission.z > 0.0f;
 #if defined(RTI_PIPELINE)
+		const bool dynamicEligible = true;
 		if (ShareReceiver & kStochasticShadow) {
 			delta += SampleEmitter(delta / d, EmitterRadius, Random::lowbias32(seed + lightIndex));
 			d = length(delta);
 		}
+#else
+		const bool dynamicEligible = emission.z > 0.0f;
 #endif
 		const bool hit = AdaptiveEmitterOccluded(lane, lightIndex, world, surface, dynamicReceiver,
 			delta / d, d, exclusionRadius, dynamicEligible);

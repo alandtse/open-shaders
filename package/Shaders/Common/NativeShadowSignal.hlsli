@@ -1,27 +1,33 @@
 #ifndef NATIVE_SHADOW_SIGNAL_HLSLI
 #define NATIVE_SHADOW_SIGNAL_HLSLI
 
-static const uint kVisibilityByte = 255u;
+static const uint kDepthMask = 0x7fffu;
+static const uint kShadowLevels = 31u;
+static const uint kLocalShift = 15u;
+static const uint kSunShift = 20u;
+static const uint kOffsetXShift = 25u;
+static const uint kOffsetYShift = 28u;
 static const uint kVisibilityOffset = 3u;
 static const uint kOffsetMask = 7u;
-static const uint kShadowAvailable = 1u << 30;
 static const uint kSunAvailable = 1u << 31;
 
-uint PackShadowSignal(float local, float2 filtered, int2 delta, bool dominant)
+uint PackShadowSignal(float distanceToEye, float local, float2 filtered, int2 delta, bool dominant)
 {
-	const uint3 channels = uint3(round(saturate(float3(local, filtered)) * kVisibilityByte));
+	// An aggregate cannot identify which emitter is blocked. Never brighten an occluded bit or redistribute mixed visibility.
+	const float attenuation = local == 1 ? filtered.x : 1;
+	const uint2 channels = uint2(round(saturate(float2(attenuation, filtered.y)) * kShadowLevels));
 	const uint2 offset = uint2(delta + int(kVisibilityOffset));
-	return channels.x | (channels.y << 8) | (channels.z << 16) | (offset.x << 24) | (offset.y << 27) |
-	       kShadowAvailable | (dominant ? kSunAvailable : 0u);
+	return f32tof16(abs(distanceToEye)) | (channels.x << kLocalShift) | (channels.y << kSunShift) |
+	       (offset.x << kOffsetXShift) | (offset.y << kOffsetYShift) | (dominant ? kSunAvailable : 0u);
 }
 
 float VisibilityChannel(uint signal, uint shift)
 {
-	return float((signal >> shift) & kVisibilityByte) / kVisibilityByte;
+	return float((signal >> shift) & kShadowLevels) / kShadowLevels;
 }
 
 int2 ShadowSourceOffset(uint signal)
 {
-	return int2((signal >> 24) & kOffsetMask, (signal >> 27) & kOffsetMask) - int(kVisibilityOffset);
+	return int2((signal >> kOffsetXShift) & kOffsetMask, (signal >> kOffsetYShift) & kOffsetMask) - int(kVisibilityOffset);
 }
 #endif

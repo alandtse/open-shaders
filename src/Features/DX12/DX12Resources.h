@@ -7,6 +7,7 @@
 #include "NativeCasterSource.h"
 #include "RE/B/BSPointerHandle.h"
 #include "RE/B/BSTEvent.h"
+#include "RE/N/NiBound.h"
 #include "RE/P/PositionPlayerEvent.h"
 #include "RE/T/TESFormDeleteEvent.h"
 #include "RE/T/TESObjectLoadedEvent.h"
@@ -68,6 +69,13 @@ namespace DX12
 		ReferencePlacement source;
 	};
 
+	/** @brief Prioritize nearby missing streams without resolving every reference on the render thread. */
+	struct WorldReadbackOwner
+	{
+		RE::ObjectRefHandle handle;
+		RE::NiBound bound;
+	};
+
 	/** @brief Preparation state and contents of one runtime subcell. */
 	struct Tile
 	{
@@ -101,8 +109,9 @@ namespace DX12
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
 		uint32_t nifSources = 0, missingShapes = 0;
 		bool memoryDeferred = false;
+		std::shared_ptr<const std::vector<RE::ObjectRefHandle>> placedMovers;
 		std::shared_ptr<const std::vector<AlphaBakeInput>> alphaInputs;
-		std::shared_ptr<const std::vector<RE::ObjectRefHandle>> foliageReadbacks;
+		std::shared_ptr<const std::vector<WorldReadbackOwner>> worldReadbacks;
 		size_t alphaCursor = 0;
 		AlphaBakeStats alphaStats;
 	};
@@ -126,8 +135,9 @@ namespace DX12
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
 		uint32_t nifSources = 0, missingShapes = 0;
 		bool memoryDeferred = false;
+		std::shared_ptr<const std::vector<RE::ObjectRefHandle>> placedMovers;
 		std::shared_ptr<const std::vector<AlphaBakeInput>> alphaInputs;
-		std::shared_ptr<const std::vector<RE::ObjectRefHandle>> foliageReadbacks;
+		std::shared_ptr<const std::vector<WorldReadbackOwner>> worldReadbacks;
 	};
 
 	/** @brief Renderer-observed static geometry that does not prove full shadow coverage. */

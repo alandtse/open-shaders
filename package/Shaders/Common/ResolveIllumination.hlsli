@@ -15,21 +15,20 @@ namespace RaytracedIllumination
 		float4 specular;
 	};
 
-	Lighting Resolve(uint2 pixel, float3 normal, float gloss)
+	Lighting Resolve(uint2 pixel, float3 normal, float gloss, float distanceToEye)
 	{
 		Lighting result = (Lighting)0;
 		const float2 origin = float2(pixel) / max(1u, SharedData::lightLimitFixSettings.IlluminationScale);
 		const int2 center = int2(origin);
-		const float distanceToEye = Receivers.Load(int4(center, kRadiance, 0)).a;
+		if (!(distanceToEye > 0 && distanceToEye < kMaxDistance))
+			return result;
 		gloss = ReflectionGloss(gloss, SharedData::lightLimitFixSettings.ReflectionGlossiness);
-		static const float kRelativeDepth = 0.015f;
-		static const float kMinDepthWidth = 1.0f;
 		static const float kNormalPower = 12.0f;
 		static const float kSpecularNormalLimit = 0.85f;
 		static const float kSpecularGlossLimit = 0.15f;
 		static const float kMirrorFalloff = 3.0f;
 		static const float kGlossFalloff = 10.0f;
-		const float depthWidth = max(kMinDepthWidth, distanceToEye * kRelativeDepth);
+		const float depthWidth = IlluminationReceiver::Window(distanceToEye, IlluminationReceiver::kSpatialTolerance);
 		const bool missingCenter = all(origin == float2(center)) && Reflected.Load(int3(center, 0)).a < 0;
 		const float filter = missingCenter ? 1.0f : ReflectionFilter(1.0f - gloss);
 		float4 diffuse = 0;
@@ -39,7 +38,9 @@ namespace RaytracedIllumination
 		[loop] for (int y = -1; y <= 1; ++y) {
 			[unroll] for (int x = -1; x <= 1; ++x) {
 				const int2 tap = center + int2(x, y);
-				const float distanceToTap = Receivers.Load(int4(tap, kRadiance, 0)).a;
+				const float distanceToTap = Receivers.Load(int4(tap, kRadiance, 0)).a + Receivers.Load(int4(tap, kWater, 0)).z;
+				if (distanceToTap <= 0 || abs(distanceToEye - distanceToTap) >= depthWidth)
+					continue;
 				const float4 surface = Receivers.Load(int4(tap, kSurface, 0));
 				const float2 delta = origin - tap;
 				const float r2 = dot(delta, delta);

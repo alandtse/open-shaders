@@ -25,6 +25,9 @@ namespace NativeLLF
 namespace DX12Native
 {
 	struct CharacterCasterFrame;
+	struct HitUpload;
+	struct CutoutSet;
+	class CutoutCache;
 	class IlluminationShadowFilter;
 	/** @brief Shared CPU-side limit for prepared lights submitted to native shadows. */
 	inline constexpr uint32_t kMaxShadowLights = DX12::kMaxPreparedLights;
@@ -47,6 +50,9 @@ namespace DX12Native
 		uint32_t diagnosticLight = 0, diagnosticGeometryMask = 0xff;
 		bool diagnosticOverlay = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;
+
+		/** @brief Illumination keeps the entire segment to the sampled emitter. */
+		float EmitterExclusion() const { return illumination ? 0.0f : nearExclusionRadius; }
 
 		/** @brief Reports whether static guides participate in this dispatch. */
 		bool UsesStaticGuides() const { return staticLightGuides && diagnosticGeometryMask == 0xffu && !(stochastic && emitterRadius > 0.0f); }
@@ -78,6 +84,8 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Resource> cameraUpload;
 		std::shared_ptr<const void> inputOwner;
 		std::shared_ptr<const void> guideOwner;
+		std::shared_ptr<HitUpload> hitUpload;
+		std::shared_ptr<const CutoutSet> cutouts;
 		winrt::com_ptr<ID3D12Resource> guideMapping;
 		uint32_t boundGuideDescriptors = 0;
 		winrt::com_ptr<ID3D12DescriptorHeap> descriptors;
@@ -185,6 +193,7 @@ namespace DX12Native
 			slotPreparation.reset();
 			oversizedChecks = 0;
 			staticGuides.reset();
+			guideCutouts.reset();
 			ReportSkipped(Outcome::None);
 			initializationFailed = false;
 			failureLogged = false;
@@ -197,6 +206,8 @@ namespace DX12Native
 		struct SlotPreparation;
 		struct StaticGuideCache;
 		std::shared_ptr<StaticGuideCache> staticGuides;
+		std::shared_ptr<CutoutCache> cutoutCache;
+		std::shared_ptr<const CutoutSet> guideCutouts;
 		std::shared_ptr<InputPreparation> inputPreparation;
 		std::shared_ptr<SlotPreparation> slotPreparation;
 		std::shared_ptr<InputPreparation> SelectInputs(std::shared_ptr<const NativeLLF::Frame>, const GraphicsBackend* prewarm = nullptr);

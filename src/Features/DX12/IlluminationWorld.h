@@ -11,7 +11,7 @@ namespace DX12
 
 namespace DX12Native
 {
-	/** @brief Augments the shared static TLAS with streamed world geometry for secondary rays only. */
+	/** @brief Augments the shared static TLAS with streamed and GPU-only geometry for illumination. */
 	class IlluminationWorld
 	{
 	public:

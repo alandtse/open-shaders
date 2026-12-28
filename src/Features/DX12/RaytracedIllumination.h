@@ -13,6 +13,7 @@ namespace DX12Native
 {
 	struct TopLevel;
 	struct CharacterCasterFrame;
+	struct CutoutSet;
 
 	/** @brief World G-buffer and its active render extent at the deferred handoff. */
 	struct IlluminationInputs
@@ -25,6 +26,7 @@ namespace DX12Native
 		ID3D11ShaderResourceView* motion;
 		ID3D11ShaderResourceView* receiverDepth = nullptr;
 		UINT width = 0, height = 0;
+		std::shared_ptr<const CutoutSet> cutouts;
 	};
 
 	/** @brief Reconstructed lighting for the deferred and water composites. */

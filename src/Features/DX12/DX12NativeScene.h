@@ -99,6 +99,8 @@ struct DX12NativeScene final
 	static void SaveSettings(json& output, const DX12NativeScene* instance);
 	/** @brief Dispatches visibility after opaque rendering. */
 	void OnOpaqueRasterReady();
+	/** @brief Expose full-resolution primary depth only for the developer coverage view. */
+	[[nodiscard]] ID3D11ShaderResourceView* CoverageDepth() const;
 	/** @brief Consume the signed primary distance from this frame's published RT shadow mask. */
 	DX12Native::IlluminationPass* SubmitIllumination(DX12Native::IlluminationInputs inputs);
 	/** @brief Retire reconstruction histories and the secondary pipeline after a shader change. */
@@ -179,7 +181,9 @@ private:
 	std::atomic<uint32_t> nativeReadyFrame{ UINT32_MAX };
 	std::atomic<bool> debugRTLights{ SettingsDefaults::debugRTLights };
 	bool WantsLightPreview() const;
+	static constexpr uint32_t kCoverageView = 4;
 	bool WantsShadowDiagnostic() const;
+	bool WantsCoverage() const;
 	void DrawShadowDiagnostic();
 	std::atomic<uint32_t> shadowDiagnosticMode{ 0 }, shadowDiagnosticLight{ 0 }, shadowDiagnosticGeometry{ 0 };
 	std::atomic<bool> shadowDiagnosticReceiverOnly{ false };

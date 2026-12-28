@@ -31,8 +31,20 @@ namespace DX12Native
 		constexpr explicit operator bool() const { return receiver || caster || illuminationOnly; }
 	};
 
-	/** @brief Cap GPU-only foliage lookups per tile and per render-thread world scan. */
-	inline constexpr size_t kMaxFoliageReadbacks = 512;
+	/** @brief Bound the number of GPU-only reference handles retained per tile. */
+	inline constexpr size_t kMaxWorldReadbackOwners = 2048;
+
+	/** @brief A missing stream can be recovered independently of the other stream. */
+	[[nodiscard]] constexpr bool NeedsWorldReadback(bool cpuVertices, bool cpuIndices, bool gpuVertices, bool gpuIndices)
+	{
+		return (!cpuVertices || !cpuIndices) && (cpuVertices || gpuVertices) && (cpuIndices || gpuIndices);
+	}
+
+	/** @brief Validate a byte range before narrowing it to a D3D11 buffer copy box. */
+	[[nodiscard]] constexpr bool ValidReadbackRange(uint64_t first, uint64_t bytes, uint32_t capacity)
+	{
+		return bytes && first < capacity && bytes <= capacity - first;
+	}
 
 	/** @brief One active range of an engine LOD mesh, in index units. */
 	struct IlluminationSlice
@@ -83,7 +95,7 @@ namespace DX12Native
 		return uint32_t(std::clamp(firstAccepted, 1.f, float(kRejectAll)));
 	}
 
-	/** @brief Supplemental receivers remain outside the standalone visibility and caster masks. */
+	/** @brief The illumination passes include supplements via a dedicated instance bit. */
 	[[nodiscard]] constexpr uint32_t StaticGeometryMask(bool prepared, bool receiver, bool caster, bool illumination)
 	{
 		if (!receiver && !caster && illumination)

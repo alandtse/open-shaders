@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string_view>
@@ -14,6 +15,14 @@ namespace DX12
 		std::array<uint32_t, kSide * kSide> pixels{};
 		float3 average{};
 		bool valid = false;
+
+		/** @brief Pack four RGBA8 alpha values in the byte order consumed by DXR any-hit. */
+		[[nodiscard]] uint32_t AlphaWord(size_t word) const
+		{
+			const auto i = word * sizeof(uint32_t);
+			return (pixels[i] >> 24u) | ((pixels[i + 1] >> 24u) << 8u) |
+			       ((pixels[i + 2] >> 24u) << 16u) | (pixels[i + 3] & 0xff000000u);
+		}
 	};
 
 	/** @brief Bounded asynchronous diffuse source cache for Raytraced Illumination. */

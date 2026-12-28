@@ -233,8 +233,10 @@ namespace DX12Native
 				completed = acceleration.GetScene();
 				if (acceleration.BudgetDeferred() && a_state->inputs && a_state->inputs->residency && a_state->inputs->residency->wholeCell &&
 					acceleration.target && acceleration.target->residency == a_state->inputs->residency &&
-					!(completed && completed->inputs->residency == a_state->inputs->residency && a_state->inputs->illuminationOnly))
-					deferredRevision = a_state->inputs->geometryRevision;
+					!(completed && completed->inputs->residency == a_state->inputs->residency && a_state->inputs->illuminationOnly) &&
+					!acceleration.CanRetryCore(*a_state->inputs))
+					deferredRevision = a_state->inputs->residency->illuminationBaseRevision ?
+					                       a_state->inputs->residency->illuminationBaseRevision : a_state->inputs->geometryRevision;
 				failure = acceleration.Failure();
 				needsAdvance = (a_state->inputs && !a_state->inputs->geometry.empty() && (!completed || completed->geometryRevision != a_state->inputs->geometryRevision)) ||
 				               acceleration.HasPendingBuilds();

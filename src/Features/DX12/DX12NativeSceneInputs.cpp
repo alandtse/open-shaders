@@ -36,14 +36,14 @@ namespace DX12Native
 				placements += shape->illumination->extraPlacements.size();
 				inputs->extraPlacements += placements - 1;
 				inputs->illuminationOnly += placements;
-				if (shape->illumination->HasCutout())
-					inputs->illuminationCutouts += placements;
 			}
+			if (!shape->alphaBaked && shape->illumination && shape->illumination->HasCutout())
+				inputs->illuminationCutouts += placements;
 			if (shape->illumination && shape->illumination->motion)
 				inputs->movingVegetation += placements;
 			if (shape->illumination && shape->casterSource.geometry)
 				represented.insert(shape->casterSource.geometry);
-			if ((shape->primaryReceiver || shape->shadowCaster) && shape->casterSource.Valid())
+			if ((shape->primaryReceiver || shape->shadowCaster || shape->illumination) && shape->casterSource.Valid())
 				inputs->casterSources.emplace(shape->casterSource.geometry, inputs->geometry.size());
 			inputs->triangles += placements * (shape->indices.size() / 3);
 			inputs->geometry.push_back(shape);

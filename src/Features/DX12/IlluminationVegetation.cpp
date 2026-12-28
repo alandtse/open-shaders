@@ -7,6 +7,7 @@
 #include "DX12Resources.h"
 #include "DX12TaskScheduler.h"
 #include "IlluminationMaterialCapture.h"
+#include "IlluminationReadback.h"
 #include "IlluminationVegetationPolicy.h"
 #include "ScenePrepEngineBridge.h"
 #include "SystemMemoryBudget.h"
@@ -120,89 +121,14 @@ namespace DX12Native
 			}
 		};
 
-		struct Copy
-		{
-			winrt::com_ptr<ID3D11Buffer> buffer;
-			void* destination;
-			UINT bytes;
-		};
-
 		struct Batch
 		{
 			static_assert(std::is_nothrow_move_constructible_v<Source>);
 			std::vector<Source> sources;
-			std::vector<Copy> copies;
-			winrt::com_ptr<ID3D11Buffer> staging;
+			IlluminationReadback readback{ kMaxCopies };
 			Snapshots results;
 			std::atomic<bool> complete = false;
 			bool submitted = false;
-
-			bool Snapshot(ID3D11Buffer* buffer, const void* data, void* destination, size_t bytes)
-			{
-				if (data) {
-					std::memcpy(destination, data, bytes);
-					return true;
-				}
-				if (!buffer || copies.size() >= kMaxCopies)
-					return false;
-				auto& copy = copies.emplace_back();
-				copy.buffer.copy_from(buffer);
-				copy.destination = destination;
-				copy.bytes = UINT(bytes);
-				return true;
-			}
-
-			// A single staging buffer keeps discarded GPU-only meshes out of synchronous Map calls.
-			bool Stage()
-			{
-				if (copies.empty())
-					return true;
-				D3D11_BUFFER_DESC desc{};
-				for (const auto& copy : copies) {
-					D3D11_BUFFER_DESC original{};
-					copy.buffer->GetDesc(&original);
-					if (copy.bytes > original.ByteWidth)
-						return false;
-					desc.ByteWidth += copy.bytes;
-				}
-				desc.Usage = D3D11_USAGE_STAGING;
-				desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-				if (FAILED(globals::d3d::device->CreateBuffer(&desc, nullptr, staging.put())))
-					return false;
-				Util::SetResourceName(staging.get(), "RaytracedIllumination::VegetationReadback");
-				UINT offset = 0;
-				for (auto& copy : copies) {
-					const D3D11_BOX box{ 0, 0, 0, copy.bytes, 1, 1 };
-					globals::d3d::context->CopySubresourceRegion(staging.get(), 0, offset, 0, 0, copy.buffer.get(), 0, &box);
-					offset += copy.bytes;
-					copy.buffer = nullptr;
-				}
-				return true;
-			}
-
-			bool Ready()
-			{
-				if (!staging)
-					return true;
-				D3D11_MAPPED_SUBRESOURCE mapped{};
-				auto* context = globals::d3d::context;
-				const auto status = context->Map(staging.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-				if (status == DXGI_ERROR_WAS_STILL_DRAWING)
-					return false;
-				if (SUCCEEDED(status)) {
-					auto* data = static_cast<const uint8_t*>(mapped.pData);
-					for (const auto& copy : copies) {
-						std::memcpy(copy.destination, data, copy.bytes);
-						data += copy.bytes;
-					}
-					context->Unmap(staging.get(), 0);
-				} else {
-					sources.clear();
-				}
-				copies.clear();
-				staging = nullptr;
-				return true;
-			}
 
 			void Decode() noexcept
 			{
@@ -356,7 +282,7 @@ namespace DX12Native
 					for (const auto& entry : model.groups) {
 						const auto* stream = groups[entry.index]->vertexBuffer;
 						const size_t bytes = size_t(entry.count) * instanceStride;
-						if (!batch->Snapshot(Util::AsReal(stream->buffer), stream->m_data, source.records.data() + offset, bytes))
+						if (!batch->readback.Snapshot(Util::AsReal(stream->buffer), stream->m_data, source.records.data() + offset, bytes))
 							return false;
 						offset += bytes;
 					}
@@ -397,8 +323,8 @@ namespace DX12Native
 					part.path = DX12::IlluminationGrassKey(part.path, threshold);
 				source.vertices.resize(size_t(counts.vertexCount) * stride);
 				source.indices.resize(size_t(counts.triangleCount) * kIndicesPerTriangle);
-				if (!batch->Snapshot(Util::AsReal(mesh->vertexBuffer), mesh->rawVertexData, source.vertices.data(), source.vertices.size()) ||
-					!batch->Snapshot(Util::AsReal(mesh->indexBuffer), mesh->rawIndexData, source.indices.data(), source.indices.size() * sizeof(uint16_t)))
+				if (!batch->readback.Snapshot(Util::AsReal(mesh->vertexBuffer), mesh->rawVertexData, source.vertices.data(), source.vertices.size()) ||
+					!batch->readback.Snapshot(Util::AsReal(mesh->indexBuffer), mesh->rawIndexData, source.indices.data(), source.indices.size() * sizeof(uint16_t)))
 					return false;
 				batch->sources.push_back(std::move(source));
 				return true;
@@ -423,9 +349,9 @@ namespace DX12Native
 					remaining -= cost;
 					// Crossing a cell boundary may reorder distances without changing the selected groups.
 					std::ranges::sort(model.groups, {}, &Group::index);
-					const auto before = batch->copies.size();
+					const auto before = batch->readback.Size();
 					if (!Capture(model, cached))
-						batch->copies.resize(before);
+						batch->readback.Rollback(before);
 				}
 			}
 		};
@@ -439,7 +365,7 @@ namespace DX12Native
 
 		void Submit()
 		{
-			if (pending && !pending->submitted && pending->Ready()) {
+			if (pending && !pending->submitted && pending->readback.Ready(globals::d3d::context, pending->sources)) {
 				auto scheduler = DX12::GetTaskScheduler();
 				pending->submitted = scheduler &&
 					scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = pending] { batch->Decode(); });
@@ -468,7 +394,8 @@ namespace DX12Native
 		if (scan.busy)
 			return false;
 		data.pending.reset();
-		if (!scan.batch->sources.empty() && scan.batch->Stage()) {
+		if (!scan.batch->sources.empty() &&
+			scan.batch->readback.Stage(globals::d3d::device, globals::d3d::context, "RaytracedIllumination::VegetationReadback")) {
 			data.pending = std::move(scan.batch);
 			data.Submit();
 		}

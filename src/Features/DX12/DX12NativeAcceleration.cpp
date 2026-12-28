@@ -29,29 +29,32 @@ namespace DX12Native
 		struct AllocationDeferred
 		{};
 
-		bool SameShadowPrefix(const SceneInputs& previous, const SceneInputs& next)
+		std::shared_ptr<const SceneInputs> InitialShadowScene(const std::shared_ptr<const SceneInputs>& source, bool coreOnly)
 		{
-			if ((!previous.illuminationOnly && !next.illuminationOnly) || previous.preparedInstanceCount != next.preparedInstanceCount)
-				return false;
-			// Immutable shape identity covers transform, mesh and participation.
-			return std::ranges::equal(previous.ShadowShapes(), next.ShadowShapes());
-		}
-
-		std::shared_ptr<const SceneInputs> InitialShadowScene(const SceneInputs& source)
-		{
-			const auto shapes = source.ShadowShapes();
+			const auto base = source->ShadowShapes().size();
 			auto initial = std::make_shared<SceneInputs>();
-			initial->residency = source.residency;
-			initial->geometry.assign(shapes.begin(), shapes.end());
-			initial->casterSources = source.casterSources;
-			initial->preparedInstanceCount = initial->preparedShapes = source.preparedInstanceCount;
-			initial->observedShapes = shapes.size() - initial->preparedShapes;
-			for (const auto& shape : shapes) {
+			initial->residency = source->residency;
+			initial->preparedInstanceCount = initial->preparedShapes = source->preparedInstanceCount;
+			initial->observedShapes = base - initial->preparedShapes;
+			for (size_t index = 0; index < source->geometry.size(); ++index) {
+				const auto& shape = source->geometry[index];
+				const auto* material = shape->illumination.get();
+				const bool cutout = !shape->alphaBaked && material && material->HasCutout();
+				if (index >= base) {
+					if (coreOnly || cutout || material->motion || !material->extraPlacements.empty())
+						continue;
+					++initial->illuminationOnly;
+				}
+				if (shape->casterSource.Valid())
+					initial->casterSources.emplace(shape->casterSource.geometry, initial->geometry.size());
+				initial->geometry.push_back(shape);
 				initial->triangles += shape->indices.size() / 3;
-				if (shape->illumination && shape->illumination->motion)
-					++initial->movingVegetation;
+				initial->movingVegetation += material && material->motion;
+				initial->illuminationCutouts += cutout;
 			}
-			// An interim publication must not satisfy the worker's request for the complete grid.
+			initial->pendingInstances = source->InstanceCount() - initial->InstanceCount();
+			if (!initial->pendingInstances || initial->geometry.empty())
+				return source;
 			initial->geometryRevision = DX12::NextGeometryRevision();
 			return initial;
 		}
@@ -373,8 +376,6 @@ namespace DX12Native
 		top->scope = targetScope;
 		top->producerFence = completion;
 		const auto* previous = published && published->scope == targetScope ? published.get() : nullptr;
-		if (previous && (previous->ShadowRevision() == top->ShadowRevision() || SameShadowPrefix(*previous->inputs, *target)))
-			top->retainedGuideRevision = previous->StaticGuideRevision();
 		instances.reserve(target->InstanceCount());
 		top->bottoms.reserve(target->geometry.size());
 
@@ -398,7 +399,7 @@ namespace DX12Native
 			desc.InstanceID = geometryIndex++;
 			desc.InstanceMask = StaticGeometryMask(prepared, input->primaryReceiver, input->shadowCaster, bool(input->illumination));
 			desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
-			if (desc.InstanceMask == kIlluminationReceiver && input->illumination->HasCutout())
+			if (!input->alphaBaked && input->illumination && input->illumination->HasCutout())
 				desc.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;
 			desc.AccelerationStructure = found->second->acceleration->GetGPUVirtualAddress() + found->second->offset;
 			const size_t first = instances.size();
@@ -513,6 +514,12 @@ namespace DX12Native
 		stalled = false;
 	}
 
+	bool AccelerationScene::CanRetryCore(const SceneInputs& inputs) const
+	{
+		return stalled && !published && target && target->residency == inputs.residency &&
+		       target->illuminationOnly && !inputs.ShadowShapes().empty();
+	}
+
 	void AccelerationScene::Advance(std::shared_ptr<const SceneInputs> a_inputs)
 	{
 		budgetDeferred = false;
@@ -526,14 +533,11 @@ namespace DX12Native
 		const uint32_t scope = a_inputs->residency->requested.front().scope;
 		const auto isCurrent = [&] { return published && published->geometryRevision == targetRevision && published->scope == targetScope; };
 		// A scene that changes faster than it builds would otherwise never be shown.
-		const bool retryInitial = stalled && !published && target && target->residency == a_inputs->residency &&
-		                          targetRevision != a_inputs->geometryRevision;
-		const bool unfinished = target && targetScope == scope && (!stalled || retryInitial) && !a_inputs->geometry.empty() && !isCurrent();
-		if (!unfinished && (!target || targetRevision != a_inputs->geometryRevision || targetScope != scope)) {
-			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
-			for (const auto& input : a_inputs->geometry)
-				if (input)
-					wanted.insert(input->mesh);
+		const bool retryCore = CanRetryCore(*a_inputs);
+		const bool retainCore = stalled && !published && target && target->residency == a_inputs->residency &&
+		                        target->pendingInstances && !target->illuminationOnly;
+		const bool unfinished = target && targetScope == scope && !stalled && !a_inputs->geometry.empty() && !isCurrent();
+		if (!unfinished && !retainCore && (retryCore || !target || targetRevision != a_inputs->geometryRevision || targetScope != scope)) {
 			if (targetScope && targetScope != scope)
 				Reset();
 			else {
@@ -542,13 +546,14 @@ namespace DX12Native
 					published.reset();
 			}
 			stalled = false;
-			// On a cold start, publish the original RT Shadows set before building extra terrain and foliage.
-			if (!published && a_inputs->illuminationOnly && !a_inputs->ShadowShapes().empty())
-				target = InitialShadowScene(*a_inputs);
-			else
-				target = std::move(a_inputs);
+			// Publish solid blockers before vegetation. A budget stall can still fall back to the original shadow set.
+			target = !published && a_inputs->illuminationOnly ? InitialShadowScene(a_inputs, retryCore) : std::move(a_inputs);
 			targetRevision = target->geometryRevision;
 			targetScope = scope;
+			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
+			for (const auto& input : target->geometry)
+				if (input)
+					wanted.insert(input->mesh);
 			std::erase_if(bottoms, [&](const auto& pair) {
 				return !wanted.contains(pair.first);
 			});

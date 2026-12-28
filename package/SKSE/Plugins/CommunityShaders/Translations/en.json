@@ -7873,6 +7873,8 @@
     "menu.dx12.scene.character_update_stats": "Character updates: NPC every %u frame(s) | Player every %u frame(s)",
     "menu.dx12.scene.debug_native_lights": "Preview native lights",
     "menu.dx12.scene.diag_all": "All geometry",
+    "menu.dx12.scene.diag_coverage": "Raster and DXR coverage",
+    "menu.dx12.scene.diag_coverage_legend": "Green matches. Magenta means a missing DXR surface. Red means a hit behind the visible surface. Blue means an extra or closer DXR surface.",
     "menu.dx12.scene.diag_distance": "Primary hit distance",
     "menu.dx12.scene.diag_dynamic": "Dynamic casters only",
     "menu.dx12.scene.diag_geometry": "Diagnostic geometry isolation",

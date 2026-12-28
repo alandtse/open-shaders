@@ -9,6 +9,7 @@
 #include "DX12NativeCharacterCasters.h"
 #include "DX12TaskScheduler.h"
 #include "GpuPass.h"
+#include "IlluminationAtlas.h"
 #include "IlluminationShadowFilter.h"
 #include "NativeLightPublication.h"
 #include "NativeResourceUpload.h"
@@ -43,6 +44,54 @@ namespace DX12Native
 		constexpr UINT kShadowAuxiliaryUAVs = 3u;
 		constexpr auto kRawShadowFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		constexpr uint32_t kReceiverRetryUses = 60;
+		constexpr UINT kGuideRoots = 4;
+		constexpr UINT kShadowRoots = 10;
+		constexpr UINT kShadowGeometry = kFirstGuideDescriptor + kMaxLightVisibilitySlots;
+		enum CutoutRoot : UINT
+		{
+			StaticDirectory,
+			MovingDirectory,
+			StaticAlpha,
+			MovingAlpha,
+			DirectorySize,
+			GeometryPages,
+			CutoutRoots
+		};
+
+		void AddCutoutRoots(D3D12_ROOT_PARAMETER* roots, D3D12_DESCRIPTOR_RANGE& range)
+		{
+			constexpr UINT kCutoutSpace = 2, kGeometrySpace = 1;
+			for (UINT i = StaticDirectory; i <= MovingAlpha; ++i) {
+				roots[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+				roots[i].Descriptor = { i, kCutoutSpace };
+			}
+			roots[DirectorySize].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+			roots[DirectorySize].Constants = { 0, kCutoutSpace, 2 };
+			roots[GeometryPages].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+			range = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kHitGeometrySlots, 0, kGeometrySpace, 0 };
+			roots[GeometryPages].DescriptorTable = { 1, &range };
+		}
+
+		void BindCutouts(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12DescriptorHeap* heap, UINT firstDescriptor, UINT firstRoot,
+			const TopLevel& scene, const CharacterCasterFrame* moving, HitUpload& upload,
+			std::shared_ptr<const CutoutSet>& cutouts, CutoutCache* cache)
+		{
+			const auto step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+			const CD3DX12_CPU_DESCRIPTOR_HANDLE cpu(heap->GetCPUDescriptorHandleForHeapStart(), firstDescriptor, step);
+			const CD3DX12_GPU_DESCRIPTOR_HANDLE gpu(heap->GetGPUDescriptorHandleForHeapStart(), firstDescriptor, step);
+			const auto geometry = scene.inputs->illuminationCutouts ? scene.illumination : nullptr;
+			const auto surfaces = moving && moving->HasCutout() ? std::span(moving->surfaces) : std::span<const CharacterSurface>{};
+			auto* dynamic = upload.BindGeometry(device, cpu, geometry, surfaces, false, true);
+			if (cache)
+				cutouts = cache->Update(device, scene.illumination, upload.movingPaths);
+			const auto fallback = dynamic->GetGPUVirtualAddress();
+			const uint32_t counts[]{ geometry ? uint32_t(scene.inputs->geometry.size()) : 0u, uint32_t(surfaces.size()) };
+			list->SetComputeRootShaderResourceView(firstRoot + StaticDirectory, geometry ? geometry->directory->GetGPUVirtualAddress() : fallback);
+			list->SetComputeRootShaderResourceView(firstRoot + MovingDirectory, fallback);
+			cutouts->Bind(list, firstRoot + StaticAlpha, fallback);
+			list->SetComputeRoot32BitConstants(firstRoot + DirectorySize, UINT(std::size(counts)), counts, 0);
+			list->SetComputeRootDescriptorTable(firstRoot + GeometryPages, gpu);
+		}
 
 		// An optional receiver allocation must never displace or suppress the direct visibility mask.
 		void ConfigureReceiver(ShadowMaskFrame& slot, const GraphicsBackend& backend, bool enabled, uint64_t tracked)
@@ -134,7 +183,7 @@ namespace DX12Native
 			std::array<float, 4> light, cone;
 			float exclusion, reach;
 			uint32_t scope, mask;
-			uint64_t revision;
+			uint64_t revision, alphaRevision;
 			bool operator==(const Key&) const = default;
 		};
 		struct KeyHash
@@ -151,6 +200,7 @@ namespace DX12Native
 				add(std::hash<float>{}(key.reach));
 				add(std::hash<uint32_t>{}(key.scope));
 				add(std::hash<uint32_t>{}(key.mask));
+				add(std::hash<uint64_t>{}(key.alphaRevision));
 				return value;
 			}
 		};
@@ -165,7 +215,7 @@ namespace DX12Native
 				if (root)
 					return;
 				D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
-				D3D12_ROOT_PARAMETER params[4]{};
+				D3D12_ROOT_PARAMETER params[kGuideRoots + CutoutRoots]{};
 				params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 				params[0].Descriptor.ShaderRegister = 0;
 				params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -174,7 +224,10 @@ namespace DX12Native
 				params[2].Constants = { 0, 0, 6 };
 				params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 				params[3].DescriptorTable = { 1, &range };
-				const D3D12_ROOT_SIGNATURE_DESC signature{ UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+				D3D12_DESCRIPTOR_RANGE geometry{};
+				if (illumination)
+					AddCutoutRoots(params + kGuideRoots, geometry);
+				const D3D12_ROOT_SIGNATURE_DESC signature{ illumination ? UINT(std::size(params)) : kGuideRoots, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
 				winrt::com_ptr<ID3DBlob> serialized, errors;
 				DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put()));
 				winrt::com_ptr<ID3D12RootSignature> newRoot;
@@ -212,6 +265,8 @@ namespace DX12Native
 			std::shared_ptr<Entry> entry = std::make_shared<Entry>();
 			std::shared_ptr<const TopLevel> scene;
 			std::shared_ptr<Pipeline> pipeline;
+			std::shared_ptr<const CutoutSet> cutouts;
+			std::shared_ptr<HitUpload> hitUpload;
 			winrt::com_ptr<ID3D12Resource> lights;
 			winrt::com_ptr<ID3D12DescriptorHeap> heap;
 			winrt::com_ptr<ID3D12CommandAllocator> allocator;
@@ -258,7 +313,7 @@ namespace DX12Native
 					D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
 					heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 					heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-					heapDesc.NumDescriptors = 1;
+					heapDesc.NumDescriptors = 1 + (illumination ? kHitGeometrySlots : 0u);
 					DX::ThrowIfFailed(nativeDevice->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(heap.put())));
 					heap->SetName(L"NativeLLF::StaticGuideDescriptors");
 					D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
@@ -280,6 +335,10 @@ namespace DX12Native
 					commands->SetComputeRootShaderResourceView(1, lights->GetGPUVirtualAddress());
 					commands->SetComputeRoot32BitConstants(2, UINT(std::size(constants)), constants, 0);
 					commands->SetComputeRootDescriptorTable(3, heap->GetGPUDescriptorHandleForHeapStart());
+					if (illumination) {
+						hitUpload = std::make_shared<HitUpload>();
+						BindCutouts(nativeDevice, commands.get(), heap.get(), 1, kGuideRoots, *scene, nullptr, *hitUpload, cutouts, nullptr);
+					}
 #ifdef TRACY_ENABLE
 					D3D12_QUERY_HEAP_DESC queryDesc{};
 					queryDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
@@ -351,11 +410,13 @@ namespace DX12Native
 		}
 		winrt::com_ptr<ID3D12Device> device;
 		std::shared_ptr<Selection> Select(const GraphicsBackend& backend, const std::shared_ptr<const TopLevel>& scene,
-			const NativeLLF::Frame& inventory, uint32_t frame, const ShadowTraceControls& controls, uint32_t count)
+			const NativeLLF::Frame& inventory, uint32_t frame, const ShadowTraceControls& controls, uint32_t count,
+			const std::shared_ptr<const CutoutSet>& cutouts)
 		{
 			auto selection = std::make_shared<Selection>();
 			selection->mapping.resize(count, UINT32_MAX);
-			if (!controls.UsesStaticGuides())
+			if (!controls.UsesStaticGuides() || (controls.illumination &&
+				(!cutouts || !cutouts->staticReady || cutouts->geometry.lock() != scene->illumination)))
 				return selection;
 			device = backend.d3d12Device;
 			if (pending && pending->done.load(std::memory_order_acquire)) {
@@ -384,9 +445,11 @@ namespace DX12Native
 				}
 			}
 			const float reach = controls.reach > 0.0f ? controls.reach : kNativeSurfaceShadowReach;
-			const auto shadowRevision = scene->StaticGuideRevision();
+			const auto shadowRevision = scene->geometryRevision;
+			const uint64_t alphaRevision = controls.illumination ? cutouts->staticRevision : 0;
 			const auto keyFor = [&](const PackedNativeLight& r) {
-				return Key{ r[0], r[2], controls.nearExclusionRadius * std::max(1.0f, r[3][0]), reach, scene->scope, kStaticCasters, shadowRevision };
+				return Key{ r[0], r[2], controls.EmitterExclusion() * std::max(1.0f, r[3][0]), reach,
+					scene->scope, controls.illumination ? kIlluminationGeometry : kStaticCasters, shadowRevision, alphaRevision };
 			};
 			std::vector<std::optional<Key>> keys(count);
 			std::unordered_set<Key, KeyHash> wanted;
@@ -404,7 +467,7 @@ namespace DX12Native
 				wanted.insert(key);
 			}
 			std::erase_if(entries, [&](const auto& item) {
-				return item.first.scope != scene->scope || item.first.revision != shadowRevision;
+				return item.first.scope != scene->scope || item.first.revision != shadowRevision || item.first.alphaRevision != alphaRevision;
 			});
 			for (const auto& key : wanted)
 				if (const auto found = entries.find(key); found != entries.end())
@@ -474,10 +537,11 @@ namespace DX12Native
 				job->scene = scene;
 				job->pipeline = pipeline;
 				job->illumination = controls.illumination;
+				job->cutouts = cutouts;
 				job->mayYield = !lastYielded;
 				if (auto scheduler = DX12::GetTaskScheduler()) {
 					const auto record = inventory.shadowEmitters[next];
-					const float nearRadius = controls.nearExclusionRadius;
+					const float nearRadius = controls.EmitterExclusion();
 					if (scheduler->TrySubmit(DX12::TaskLane::StaticGuide, [job, backend, record, nearRadius] {
 							job->Run(backend, record, nearRadius);
 							if (job->submitted)
@@ -625,7 +689,7 @@ namespace DX12Native
 		D3D12_DESCRIPTOR_HEAP_DESC descriptors{};
 		descriptors.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 		descriptors.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-		descriptors.NumDescriptors = kFirstGuideDescriptor + StaticGuideCache::kGuideDescriptors;
+		descriptors.NumDescriptors = kShadowGeometry + (illumination ? kHitGeometrySlots : 0u);
 		DX::ThrowIfFailed(requested.d3d12Device->CreateDescriptorHeap(
 			&descriptors, IID_PPV_ARGS(replacement->descriptors.put())));
 		replacement->descriptors->SetName(L"DX12NativeScene::LightVisibilityDescriptors");
@@ -844,7 +908,7 @@ namespace DX12Native
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
 		ranges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kShadowAuxiliaryUAVs, 1, 0, 0 };
 		ranges[3] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, StaticGuideCache::kGuideDescriptors, 7, 0, 0 };
-		D3D12_ROOT_PARAMETER params[10]{};
+		D3D12_ROOT_PARAMETER params[kShadowRoots + CutoutRoots]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -865,8 +929,11 @@ namespace DX12Native
 		params[8].Descriptor.ShaderRegister = 6;
 		params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 		params[9].DescriptorTable = { 1, &ranges[3] };
+		D3D12_DESCRIPTOR_RANGE geometry{};
+		if (illumination)
+			AddCutoutRoots(params + kShadowRoots, geometry);
 		const D3D12_ROOT_SIGNATURE_DESC signature{
-			UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
+			illumination ? UINT(std::size(params)) : kShadowRoots, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
 		winrt::com_ptr<ID3DBlob> serialized, errors;
 		DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1,
@@ -936,6 +1003,7 @@ namespace DX12Native
 		}
 		if (job->success) {
 			current = slot;
+			guideCutouts = slot->cutouts;
 			slot->diagnosticPending = slot->diagnosticStride != 0;
 			lastLightCount.store(slot->visibilityLightCount, std::memory_order_relaxed);
 			TracyPlot("NativeLLF.visibilityWords", int64_t(ShadowVisibilityCapacity(slot->visibilityLightCount)));
@@ -1068,7 +1136,7 @@ namespace DX12Native
 		try {
 			if (!staticGuides)
 				staticGuides = std::make_shared<StaticGuideCache>();
-			staticGuides->Select(requested, scene, *inventory, frame, controls, lightCount);
+			staticGuides->Select(requested, scene, *inventory, frame, controls, lightCount, guideCutouts);
 		} catch (...) {
 		}
 	}
@@ -1087,6 +1155,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12PipelineState> pipelineState;
 		IlluminationPipeline visibilityPipeline;
 		std::shared_ptr<IlluminationShadowFilter> shadowFilter;
+		std::shared_ptr<CutoutCache> cutoutCache;
 		winrt::com_ptr<ID3D12Fence> visibilityFence;
 		uint64_t visibilityValue = 0;
 		UINT width = 0, height = 0;
@@ -1145,7 +1214,7 @@ namespace DX12Native
 			params.worldCamera.CameraViewInverse,
 			params.worldCamera.CameraPosAdjust,
 			params.width, params.height, params.lightCount, ProjectionMode(params.worldCamera.CameraProjInverse),
-			params.controls.reach, params.controls.nearExclusionRadius, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
+			params.controls.reach, params.controls.EmitterExclusion(), slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
 			{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
 			{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
 			params.frame, controls.illumination ? flags : 0u,
@@ -1258,6 +1327,10 @@ namespace DX12Native
 			return (pixels + kShadowTileAxis - 1u) / kShadowTileAxis;
 		};
 		if (params.controls.illumination) {
+			if (!slot->hitUpload)
+				slot->hitUpload = std::make_shared<HitUpload>();
+			BindCutouts(requested.d3d12Device.get(), command, slot->descriptors.get(), kShadowGeometry, kShadowRoots,
+				*slot->scene, slot->characters.get(), *slot->hitUpload, slot->cutouts, params.cutoutCache.get());
 			constexpr auto tileThreads = kShadowTileAxis * kShadowTileAxis;
 			const auto& trace = params.controls.shadowTrace;
 			const ShadowTraceLayout grid(params.width, params.height, trace.quarter, trace.checkerboard, params.controls.allQuarter && !slot->diagnosticStride);
@@ -1384,7 +1457,7 @@ namespace DX12Native
 				if (lightCount && controls.UsesStaticGuides()) {
 					if (!staticGuides)
 						staticGuides = std::make_shared<StaticGuideCache>();
-					guides = staticGuides->Select(requested, scene, inventory, frame, controls, lightCount);
+					guides = staticGuides->Select(requested, scene, inventory, frame, controls, lightCount, guideCutouts);
 				}
 			} catch (...) {}
 			FinishSlotPreparation(false, width, height, slotCount);
@@ -1474,9 +1547,11 @@ namespace DX12Native
 			job->slot = slot;
 			const auto visibilityValue = visibilityReady.Next();
 			slot->lightVisibilityFence = visibilityReady.fence11;
+			if (controls.illumination && !cutoutCache)
+				cutoutCache = std::make_shared<CutoutCache>();
 			auto work = [job, requested, inventoryOwner, inputs, worldCamera, controls, guides, cluster = std::move(cluster),
 							rootSignature = root, pipelineState = controls.softness > 0.0f && softPipeline ? softPipeline : pipeline,
-							visibilityPipeline = visibilityPipeline, shadowFilter = shadowFilter,
+							visibilityPipeline = visibilityPipeline, shadowFilter = shadowFilter, cutoutCache = cutoutCache,
 							visibilityFence = visibilityReady.fence12, visibilityValue,
 							width, height, lightCount, frame] {
 				if (job->started.exchange(true, std::memory_order_acq_rel))
@@ -1491,7 +1566,7 @@ namespace DX12Native
 					}
 				} notify{ *job };
 				RecordShadowCommands(RecordingParams{ job, requested, inventoryOwner, inputs, worldCamera, controls, guides, cluster, rootSignature,
-					pipelineState, visibilityPipeline, shadowFilter, visibilityFence, visibilityValue, width, height, lightCount, frame });
+					pipelineState, visibilityPipeline, shadowFilter, cutoutCache, visibilityFence, visibilityValue, width, height, lightCount, frame });
 			};
 			pendingWork = work;
 			pending = job;

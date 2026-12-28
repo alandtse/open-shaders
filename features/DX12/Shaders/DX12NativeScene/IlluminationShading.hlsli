@@ -12,7 +12,7 @@ ByteAddressBuffer MovingDirectory : register(t6);
 StructuredBuffer<HitTexture> Textures : register(t7);
 StructuredBuffer<HitLight> Lights : register(t8);
 Texture2D<uint> Clusters : register(t9);
-ByteAddressBuffer Geometry[kHitGeometrySlots] : register(t0, space1);
+#include "IlluminationCutout.hlsli"
 
 struct BounceHit
 {
@@ -88,11 +88,6 @@ float3 Irradiance(float3 world, float3 n)
 	return value;
 }
 
-float2 UnpackUV(uint bits)
-{
-	return float2(f16tof32(bits), f16tof32(bits >> 16));
-}
-
 uint PackedTexel(uint tile, uint2 coord)
 {
 	const uint2 p = coord & (kHitTextureSide - 1);
@@ -113,55 +108,6 @@ float3 SampleTile(uint tile, float2 uv)
 	const uint2 p = uint2(int2(floor(xy)));
 	return lerp(lerp(Texel(tile, p), Texel(tile, p + uint2(1, 0)), w.x),
 		lerp(Texel(tile, p + uint2(0, 1)), Texel(tile, p + 1), w.x), w.y);
-}
-
-HitPart FindPart(ByteAddressBuffer directory, HitInstance instance, uint count, uint primitive)
-{
-	HitPart part = (HitPart)0;
-	part.tint = 1;
-	part.textureIndex = kHitNoResource;
-	uint lo = instance.firstPart;
-	uint hi = lo + instance.partCount;
-	[loop] while (lo < hi) {
-		const uint mid = lo + (hi - lo) / 2;
-		const HitPart candidate = directory.Load<HitPart>(count * sizeof(HitInstance) + mid * sizeof(HitPart));
-		if (candidate.firstTriangle <= primitive) {
-			part = candidate;
-			lo = mid + 1;
-		} else {
-			hi = mid;
-		}
-	}
-	return part;
-}
-
-float2 InterpolateUV(uint3 packedUV, float2 b)
-{
-	return (1 - b.x - b.y) * UnpackUV(packedUV.x) + b.x * UnpackUV(packedUV.y) + b.y * UnpackUV(packedUV.z);
-}
-
-bool AcceptFoliage(uint index, uint primitive, float2 barycentrics)
-{
-	if (index >= StaticCount)
-		return false;
-	const HitInstance instance = StaticDirectory.Load<HitInstance>(index * sizeof(HitInstance));
-	if (instance.geometry == kHitNoResource)
-		return false;
-	const HitPart part = FindPart(StaticDirectory, instance, StaticCount, primitive);
-	if (!part.alphaCutoff)
-		return true;
-	if (!part.hasUV || part.textureIndex >= StaticTextures)
-		return false;
-	const uint tile = Textures[part.textureIndex].tile;
-	if (tile == kHitNoResource)
-		return false;
-	const uint4 record = Geometry[NonUniformResourceIndex(instance.geometry)].Load4(16 * (instance.offset + primitive));
-	const float2 xy = frac(InterpolateUV(record.yzw, barycentrics)) * kHitTextureSide - 0.5f;
-	const float2 w = frac(xy);
-	const uint2 p = uint2(int2(floor(xy)));
-	const float alpha = lerp(lerp(float(PackedTexel(tile, p) >> 24), float(PackedTexel(tile, p + uint2(1, 0)) >> 24), w.x),
-		lerp(float(PackedTexel(tile, p + uint2(0, 1)) >> 24), float(PackedTexel(tile, p + 1) >> 24), w.x), w.y);
-	return alpha >= part.alphaCutoff;
 }
 
 float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection)

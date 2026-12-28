@@ -56,6 +56,8 @@ namespace DX12Native
 			Materials,
 			Lights,
 			Camera,
+			StaticAlpha,
+			MovingAlpha,
 			RootCount
 		};
 
@@ -86,6 +88,8 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12Resource> distances;
 			DX12::IlluminationSettings lastSettings;
 			uint32_t scope = 0;
+			uint64_t geometryRevision = 0, alphaRevision = 0;
+			bool resetHistory = false;
 			bool requestedGuides = false;
 
 			Targets(const GraphicsBackend& backend, UINT w, UINT h, UINT gridScale, bool guides) :
@@ -161,6 +165,7 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12CommandAllocator> allocator;
 			winrt::com_ptr<ID3D12GraphicsCommandList4> list;
 			HitUpload upload;
+			std::shared_ptr<const CutoutSet> cutouts;
 			std::shared_ptr<void> regeneration, filter;
 			std::shared_ptr<void> vegetation;
 			D3D12_GPU_VIRTUAL_ADDRESS secondaryScene = 0;
@@ -223,6 +228,8 @@ namespace DX12Native
 			for (UINT index = Atlas; index <= Lights; ++index)
 				params[index].InitAsShaderResourceView(4 + index - Atlas);
 			params[Camera].InitAsConstantBufferView(0);
+			params[StaticAlpha].InitAsShaderResourceView(2, 2);
+			params[MovingAlpha].InitAsShaderResourceView(3, 2);
 			const CD3DX12_ROOT_SIGNATURE_DESC signature(RootCount, params);
 			winrt::com_ptr<ID3DBlob> serialized, errors;
 			DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put()));
@@ -246,6 +253,7 @@ namespace DX12Native
 				slot.filter.reset();
 				slot.targets.reset();
 				slot.upload.clusters.reset();
+				slot.cutouts.reset();
 				slot.completion = 0;
 			}
 		}
@@ -296,17 +304,23 @@ namespace DX12Native
 			return &slot;
 		}
 
-		void Capture(const IlluminationInputs& inputs, uint32_t scope, bool traceWater)
+		void Capture(const IlluminationInputs& inputs, const TopLevel& scene, bool traceWater)
 		{
 			CS_GPU_PASS("RaytracedIllumination::Prepare");
 			auto* context = backend.d3d11Context.get();
-			const bool reset = current->scope != scope || globals::state->ShouldResetHistory();
+			const auto scope = scene.scope;
+			const auto alphaRevision = inputs.cutouts ? inputs.cutouts->staticRevision : 0;
+			const bool reset = current->scope != scope || current->geometryRevision != scene.geometryRevision ||
+			                   current->alphaRevision != alphaRevision || globals::state->ShouldResetHistory();
+			current->resetHistory = reset;
 			if (reset) {
 				const UINT zero[4]{};
 				context->ClearUnorderedAccessViewUint(current->cache->uav, zero);
 				current->scope = scope;
+				current->geometryRevision = scene.geometryRevision;
+				current->alphaRevision = alphaRevision;
 			}
-			ID3D11ShaderResourceView* sources[]{ inputs.main, inputs.normalGloss, inputs.reflectance, inputs.receiverDepth ? nullptr : inputs.depth,
+			ID3D11ShaderResourceView* sources[]{ inputs.main, inputs.normalGloss, inputs.reflectance, inputs.depth,
 				inputs.receiverDepth, inputs.albedo, inputs.motion };
 			ID3D11UnorderedAccessView* outputs[]{ current->receivers->uav, current->cache->uav };
 			globals::state->BindSharedDataCS(context);
@@ -383,7 +397,7 @@ namespace DX12Native
 			constants.reflectionDistance = settings.reflectionDistance;
 			constants.maxRoughness = settings.maxRoughness;
 			const auto geometry = hitData ? slot.scene->illumination : nullptr;
-			const auto* moving = shade ? slot.moving.get() : nullptr;
+			const auto* moving = shade || (slot.moving && slot.moving->HasCutout()) ? slot.moving.get() : nullptr;
 
 			constexpr auto type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 			if (!upload.heap) {
@@ -396,61 +410,23 @@ namespace DX12Native
 			device->CopyDescriptorsSimple(kInputCount + kOutputCount, begin, slot.targets->heap->GetCPUDescriptorHandleForHeapStart(), type);
 			BindLights(slot, constants, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart - 1, step), shade);
 
-			uint32_t next = 0;
-			const auto bindRaw = [&](ID3D12Resource* resource) {
-				D3D12_SHADER_RESOURCE_VIEW_DESC view{};
-				view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-				view.Format = DXGI_FORMAT_R32_TYPELESS;
-				view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-				view.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
-				view.Buffer.NumElements = UINT(resource->GetDesc().Width / sizeof(uint32_t));
-				device->CreateShaderResourceView(resource, &view, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart + next++, step));
-			};
-			if (geometry) {
-				constants.staticCount = uint32_t(slot.scene->inputs->geometry.size());
-				constants.staticTextures = uint32_t(geometry->paths.size());
-				if (upload.boundGeometry.lock() == geometry) {
-					next = uint32_t(geometry->pages.size());
-				} else {
-					for (const auto& page : geometry->pages)
-						bindRaw(page.get());
-					upload.boundGeometry = geometry;
-				}
-			} else {
-				upload.boundGeometry.reset();
-			}
+			constants.staticCount = geometry ? uint32_t(slot.scene->inputs->geometry.size()) : 0;
+			constants.staticTextures = geometry ? uint32_t(geometry->paths.size()) : 0;
 			constants.movingCount = moving ? uint32_t(moving->surfaces.size()) : 0;
-			if (upload.movingKeys.size() != constants.movingCount) {
-				upload.movingDirty = true;
-				upload.movingKeys.resize(constants.movingCount);
-			}
-			for (size_t i = 0; i < constants.movingCount; ++i) {
-				const auto& surface = moving->surfaces[i];
-				const auto& capture = surface.illumination;
-				uint32_t index = kHitNoResource;
-				if (surface.renderPositions && surface.renderIndices && next + 2 <= kHitGeometrySlots) {
-					index = next;
-					bindRaw(surface.renderPositions.get());
-					bindRaw(surface.renderIndices.get());
-				}
-				const bool uv = index != kHitNoResource && reflection && settings.offscreenReflections &&
-				                capture && capture->packedUVs.size() == surface.vertexCount;
-				auto& key = upload.movingKeys[i];
-				if (key.material != capture || key.geometry != index || key.useUV != uv) {
-					upload.movingDirty = true;
-					key = { capture, index, uv };
-				}
-			}
-			auto* dynamic = upload.UpdateMoving(device);
-			auto* tiles = hitData ? atlas.Update(device, list, upload, slot.scene->scope, geometry, upload.movingPaths) : dynamic;
+			const auto surfaces = moving ? std::span(moving->surfaces) : std::span<const CharacterSurface>{};
+			auto* dynamic = upload.BindGeometry(device, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart, step),
+				geometry, surfaces, reflection && settings.offscreenReflections, !shade);
+			auto* tiles = shade ? atlas.Update(device, list, upload, slot.scene->scope, geometry, upload.movingPaths, *slot.cutouts->textures) : dynamic;
 			ID3D12DescriptorHeap* heaps[]{ upload.heap.get() };
 			list->SetDescriptorHeaps(1, heaps);
 			list->SetComputeRootDescriptorTable(Textures, upload.heap->GetGPUDescriptorHandleForHeapStart());
 			list->SetComputeRootShaderResourceView(Atlas, tiles->GetGPUVirtualAddress());
 			list->SetComputeRootShaderResourceView(StaticHits, geometry ? geometry->directory->GetGPUVirtualAddress() : dynamic->GetGPUVirtualAddress());
 			list->SetComputeRootShaderResourceView(MovingHits, dynamic->GetGPUVirtualAddress());
-			list->SetComputeRootShaderResourceView(Materials, hitData ? upload.materials->GetGPUVirtualAddress() : dynamic->GetGPUVirtualAddress());
+			list->SetComputeRootShaderResourceView(Materials, shade ? upload.materials->GetGPUVirtualAddress() : dynamic->GetGPUVirtualAddress());
 			list->SetComputeRootShaderResourceView(Lights, upload.lights->GetGPUVirtualAddress());
+			const CutoutSet empty{};
+			(slot.cutouts ? *slot.cutouts : empty).Bind(list, StaticAlpha, dynamic->GetGPUVirtualAddress());
 		}
 
 		void Record(Submission& slot, const DX12::IlluminationSettings& settings, const DX12::IlluminationPlan& plan)
@@ -493,7 +469,7 @@ namespace DX12Native
 					CD3DX12_RESOURCE_BARRIER::UAV(targets.distances.get())
 				};
 				list->ResourceBarrier(UINT(std::size(ready)), ready);
-				const auto reset = globals::state->ShouldResetHistory() ? kHitSignals : settings.HistoryResetMask(targets.lastSettings);
+				const auto reset = targets.resetHistory ? kHitSignals : settings.HistoryResetMask(targets.lastSettings);
 				IlluminationFilterInputs inputs{
 					targets.receivers->resource.get(), targets.diffuse->resource.get(), targets.specular->resource.get(),
 					targets.distances.get(), constants.stamp, targets.scope,
@@ -568,7 +544,7 @@ namespace DX12Native
 		CS_GPU_PASS("RaytracedIllumination::Trace");
 		try {
 			const DX12::IlluminationPlan plan(settings);
-			if (plan.active ? !inputs.receiverDepth : (!inputs.depth || !settings.OcclusionFlags()))
+			if (!inputs.depth || (plan.active ? !inputs.receiverDepth || !inputs.cutouts : !settings.OcclusionFlags()))
 				return false;
 			if (!resources)
 				resources = std::make_shared<Resources>(backend);
@@ -580,9 +556,10 @@ namespace DX12Native
 			slot->secondaryScene = slot->scene->acceleration->GetGPUVirtualAddress();
 			if (plan.active) {
 				slot->moving = std::move(moving);
+				slot->cutouts = inputs.cutouts;
 				slot->secondaryScene = resources->motion.Record(backend, slot->scene, slot->list.get(), slot->vegetation);
 			}
-			resources->Capture(inputs, slot->scene->scope, settings.TraceWater());
+			resources->Capture(inputs, *slot->scene, settings.TraceWater());
 			resources->Record(*slot, settings, plan);
 			resources->Execute(*slot);
 			return true;

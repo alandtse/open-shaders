@@ -43,7 +43,7 @@ namespace DX12
 		float3 tint{ 1, 1, 1 }, emission{};
 		uint32_t flags = 0;
 		bool hasUV = false;
-		// Nonzero only for supplemental foliage. Existing alpha-baked shadow meshes retain their exact geometry.
+		// Baked meshes already encode the silhouette in their triangles.
 		uint32_t alphaCutoff = 0;
 
 		bool operator==(const IlluminationPart&) const = default;
@@ -82,7 +82,7 @@ namespace DX12
 			return values.empty() ? 0 : std::max<uint64_t>(1, Util::ContentHash::HashBytes(values.data(), values.size_bytes()).low);
 		}
 
-		/** @brief Only unbaked secondary cutouts need candidate alpha checks during traversal. */
+		/** @brief Detect material ranges that need a texture alpha test. */
 		[[nodiscard]] bool HasCutout() const
 		{
 			return std::ranges::any_of(parts, [](const auto& part) { return part.alphaCutoff != 0; });

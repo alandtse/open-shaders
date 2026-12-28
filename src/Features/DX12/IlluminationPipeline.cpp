@@ -57,8 +57,7 @@ namespace DX12Native
 		group->SetHitGroupExport(kNames[HitGroup]);
 		group->SetHitGroupType(D3D12_HIT_GROUP_TYPE_TRIANGLES);
 		const bool indirect = program == Program::Indirect;
-		if (indirect)
-			group->SetAnyHitShaderImport(L"IlluminationAnyHit");
+		group->SetAnyHitShaderImport(L"IlluminationAnyHit");
 		group->SetClosestHitShaderImport(L"IlluminationClosestHit");
 		description.CreateSubobject<CD3DX12_GLOBAL_ROOT_SIGNATURE_SUBOBJECT>()->SetRootSignature(root);
 		description.CreateSubobject<CD3DX12_RAYTRACING_SHADER_CONFIG_SUBOBJECT>()->Config(indirect ? kBouncePayloadBytes : kVisibilityPayloadBytes, kTriangleAttributeBytes);

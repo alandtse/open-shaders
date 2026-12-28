@@ -440,8 +440,9 @@ namespace DX12
 		tile->nifSources = publication.nifSources;
 		tile->missingShapes = publication.missingShapes;
 		tile->shapes = std::move(publication.shapes);
+		tile->placedMovers = std::move(publication.placedMovers);
 		tile->alphaInputs = std::move(publication.alphaInputs);
-		tile->foliageReadbacks = std::move(publication.foliageReadbacks);
+		tile->worldReadbacks = std::move(publication.worldReadbacks);
 		tile->alphaStats.discovered = tile->alphaInputs ? tile->alphaInputs->size() : 0;
 		tile->bytes = publication.geometryBytes;
 		tile->lights = std::move(publication.lights);
@@ -460,8 +461,9 @@ namespace DX12
 			tile->bytes = kept.bytes;
 			tile->lights = kept.lights;
 			tile->eligibleShapes = kept.eligibleShapes;
+			tile->placedMovers = kept.placedMovers;
 			tile->alphaInputs = kept.alphaInputs;
-			tile->foliageReadbacks = kept.foliageReadbacks;
+			tile->worldReadbacks = kept.worldReadbacks;
 			tile->alphaCursor = kept.alphaCursor;
 			tile->alphaStats = kept.alphaStats;
 			tile->hasUnattachedCells |= kept.hasUnattachedCells;

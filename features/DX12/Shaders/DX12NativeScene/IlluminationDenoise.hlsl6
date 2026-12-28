@@ -60,7 +60,7 @@ bool Compatible(uint packed, float3 normal, float gloss, bool reflection, float 
 
 bool SameDepth(float a, float b, float tolerance)
 {
-	return a != 0 && b != 0 && abs(a - b) <= max(1.0f, abs(a) * tolerance);
+	return a != 0 && b != 0 && abs(a - b) <= IlluminationReceiver::Window(abs(a), tolerance);
 }
 
 bool SameHit(float a, float b)

@@ -8,6 +8,7 @@ namespace DX12Native
 #	define RTI_CONST inline constexpr unsigned
 #else
 #	include "Common/Math.hlsli"
+#	include "Common/IlluminationReceiver.hlsli"
 #	include "Common/NativeWaterWaves.hlsli"
 #	include "Common/Random.hlsli"
 #	define RTI_CONST static const uint
@@ -36,7 +37,20 @@ namespace RaytracedIllumination
 	static const uint kMotion = 5u;
 	static const uint kWaterMotionDepth = 6u;
 	static const float kMaxDistance = 60000.0f;
-	static const float kCacheCell = 4.0f;
+	static const float kCacheCell = 1.0f;
+	static const uint kNormalMask = 31u;
+	static const uint3 kNormalShift = uint3(16, 21, 26);
+
+	uint PackCacheNormal(float3 normal)
+	{
+		const uint3 channels = uint3(round(saturate(normal * 0.5f + 0.5f) * kNormalMask)) << kNormalShift;
+		return channels.x | channels.y | channels.z;
+	}
+
+	float3 CacheNormal(uint bits)
+	{
+		return float3((bits >> kNormalShift) & kNormalMask) * (2.0f / kNormalMask) - 1;
+	}
 
 	static const float kWaterHit = 2.0f;
 	static const float kWaterHole = 3.0f;

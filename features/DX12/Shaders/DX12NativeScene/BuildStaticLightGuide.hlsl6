@@ -72,7 +72,11 @@ float StaticBlockerDistance(float3 position, float3 direction, float nearDistanc
 		return;
 
 	const uint lightIndex = FirstLight + id.z;
+#if defined(RTI_PIPELINE)
+	const uint mask = StaticCasterMask & kIlluminationGeometry;
+#else
 	const uint mask = StaticCasterMask & kStaticCasters;
+#endif
 	float result = kGuideInvalid;
 	if (Resolution != 0u && width == Resolution && height == Resolution &&
 		lightIndex >= FirstLight && mask != 0u) {

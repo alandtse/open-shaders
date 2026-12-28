@@ -55,7 +55,7 @@ void CaptureLighting(uint column)
 		RadianceCache[uint3(column, kIlluminationCacheSide, channel)] = asuint(value[channel]);
 }
 
-void RememberRadiance(float3 world, float3 radiance)
+void RememberRadiance(float3 world, float3 radiance, float3 normal)
 {
 	const uint key = RaytracedIllumination::CacheKey(world);
 	const uint2 cell = RaytracedIllumination::CachePixel(key);
@@ -66,7 +66,7 @@ void RememberRadiance(float3 world, float3 radiance)
 		return;
 	RadianceCache[uint3(cell, 1)] = key;
 	RadianceCache[uint3(cell, 2)] = f32tof16(radiance.x) | (f32tof16(radiance.y) << 16);
-	RadianceCache[uint3(cell, 3)] = f32tof16(radiance.z);
+	RadianceCache[uint3(cell, 3)] = f32tof16(radiance.z) | RaytracedIllumination::PackCacheNormal(normal);
 }
 
 void IntersectWaterTile(float3 eye, float3 direction, float height, inout float nearest)
@@ -146,24 +146,27 @@ void main(uint3 id : SV_DispatchThreadID)
 	ReceiverDepth.GetDimensions(primaryWidth, primaryHeight);
 	const bool rasterAO = primaryWidth == 0;
 	const float primary = asfloat(ReceiverDepth.Load(int3(pixel, 0)));
-	const float depth = rasterAO ? DepthTexture[pixel] : 0.5f;
+	const float depth = DepthTexture[pixel];
+	const bool rasterHit = depth != FrameBuffer::FarPlaneDepth() && depth >= 0 && depth <= 1;
 	// Match the rounded world viewport used by the primary traversal and DXR ray generation.
 	const float2 extent = max(1.0f, floor(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy + 0.5f));
 	const float2 uv = (pixel + 0.5f) / extent;
-	const float4 projected = mul(FrameBuffer::CameraViewProjInverse[0], float4(uv * float2(2, -2) + float2(-1, 1), depth, 1));
+	const float4 projected = mul(FrameBuffer::CameraViewProjInverse[0], float4(uv * float2(2, -2) + float2(-1, 1), rasterHit ? depth : 0.5f, 1));
 	const float3 eye = mul(FrameBuffer::CameraViewInverse[0], float4(0, 0, 0, 1)).xyz;
 	float4 outgoing = 0, surface = 0, water = 0;
 	float4 diffuse = 0, specular = 0, motion = 0, waterMotion = 0;
-	const bool opaque = rasterAO ? depth != FrameBuffer::FarPlaneDepth() : primary != 0;
 	const bool traceWater = WaterEnabled && !rasterAO && SharedData::lightLimitFixSettings.WaterReflectionStrength > 0;
-	if ((opaque || traceWater) && abs(projected.w) > EPSILON_DIVISION_FINE) {
+	if ((rasterHit || traceWater) && abs(projected.w) > EPSILON_DIVISION_FINE) {
 		const float3 cameraRay = projected.xyz / projected.w - eye;
-		const float distanceToEye = rasterAO ? length(cameraRay) : abs(primary);
+		const float rasterDistance = rasterHit ? length(cameraRay) : 0;
+		const float distanceToEye = rasterAO ? rasterDistance : abs(primary);
+		const bool opaque = rasterHit && IlluminationReceiver::Matches(rasterDistance, distanceToEye);
 		const float3 incident = normalize(cameraRay);
 		const float3 position = eye + incident * distanceToEye;
 		if (traceWater) {
 			float3 plane;
-			water = WaterReceiver(eye, incident, distanceToEye, plane);
+			const float limit = rasterHit && distanceToEye > 0 ? min(rasterDistance, distanceToEye) : max(rasterDistance, distanceToEye);
+			water = WaterReceiver(eye, incident, limit, plane);
 			if (water.w != 0 && layers >= kIlluminationRRInputLayers) {
 				waterMotion = MotionDepth(plane);
 				motion.w = waterMotion.z - f16tof32(f32tof16(waterMotion.z));
@@ -172,7 +175,7 @@ void main(uint3 id : SV_DispatchThreadID)
 		const float3 encoded = NormalGlossTexture[pixel];
 		const float3 normal = mul(FrameBuffer::CameraViewInverse[0], float4(GBuffer::DecodeNormal(encoded.xy), 0)).xyz;
 		const float3 radiance = Color::SceneGammaToLinear(PreExposure::Decode(MainTexture[pixel]));
-		if (distanceToEye > 0 && distanceToEye < RaytracedIllumination::kMaxDistance &&
+		if (opaque && distanceToEye < RaytracedIllumination::kMaxDistance &&
 			all(isfinite(radiance)) && all(isfinite(normal)) && dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE) {
 			static const float kMaxBounceRadiance = 32.0f;
 			outgoing = float4(clamp(radiance, 0, kMaxBounceRadiance), distanceToEye);
@@ -189,7 +192,7 @@ void main(uint3 id : SV_DispatchThreadID)
 			// Store the half-float residual in the redundant positive wave-normal Z channel.
 			water.z = distanceToEye - f16tof32(f32tof16(distanceToEye));
 			if (primary > 0)
-				RememberRadiance(position + FrameBuffer::CameraPosAdjust[0].xyz, outgoing.rgb);
+				RememberRadiance(position + FrameBuffer::CameraPosAdjust[0].xyz, outgoing.rgb, surface.xyz);
 		}
 	}
 	Receivers[uint3(id.xy, RaytracedIllumination::kRadiance)] = outgoing;

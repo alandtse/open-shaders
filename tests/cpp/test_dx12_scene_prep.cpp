@@ -1,4 +1,5 @@
 #include "Features/DX12/DX12MeshKey.h"
+#include "Features/DX12/IlluminationCoverage.h"
 #include "Features/DX12/MemoryHeadroomPolicy.h"
 #include "Features/DX12/NativeCasterSource.h"
 #include "Features/DX12/ReferencePlacement.h"
@@ -58,6 +59,45 @@ TEST_CASE("ResolveMeshLODSlice handles progressive and single-level LOD counts",
 	CHECK_FALSE(ResolveMeshLODSlice(0x83u, missingLod0, 4u));
 	CHECK_FALSE(ResolveMeshLODSlice(0x82u, std::array<uint32_t, 3>{ 0u, 2u, 5u }, 4u));
 	CHECK_FALSE(ResolveMeshLODSlice(0x00u, std::array<uint32_t, 3>{ 0u, 0u, 0u }, 0u));
+}
+
+TEST_CASE("World readback fills only discarded mesh streams", "[dx12][scene-prep]")
+{
+	using DX12Native::NeedsWorldReadback;
+
+	CHECK(NeedsWorldReadback(false, false, true, true));
+	CHECK(NeedsWorldReadback(true, false, false, true));
+	CHECK(NeedsWorldReadback(false, true, true, false));
+	CHECK_FALSE(NeedsWorldReadback(true, true, true, true));
+	CHECK_FALSE(NeedsWorldReadback(false, true, false, true));
+	CHECK_FALSE(NeedsWorldReadback(true, false, true, false));
+	CHECK_FALSE(NeedsWorldReadback(false, false, false, false));
+
+	const uint32_t cpu = 1, gpu = 2;
+	CHECK(DX12::CasterStreamIdentity(&cpu, &gpu) == reinterpret_cast<uintptr_t>(&cpu));
+	CHECK(DX12::CasterStreamIdentity(nullptr, &gpu) == reinterpret_cast<uintptr_t>(&gpu));
+	CHECK(DX12::CasterStreamIdentity(nullptr, nullptr) == 0);
+}
+
+TEST_CASE("GPU world capture copies active index ranges in bytes without overflow", "[dx12][scene-prep]")
+{
+	using namespace DX12Native;
+	std::vector<IlluminationSlice> slices;
+	REQUIRE(AddIlluminationSegment(slices, 5, true, false, 0, 1));
+	REQUIRE(AddIlluminationSegment(slices, 5, false, false, 3, 2));
+	REQUIRE(AddIlluminationSegment(slices, 5, true, false, 9, 1));
+	REQUIRE(AddIlluminationSegment(slices, 5, true, false, 12, 1));
+	REQUIRE(slices.size() == 2);
+	CHECK(slices.back().first == 9);
+	CHECK(slices.back().count == 6);
+	const auto first = slices.back().first * sizeof(uint16_t);
+	const auto bytes = slices.back().count * sizeof(uint16_t);
+	CHECK(ValidReadbackRange(first, bytes, 30));
+	CHECK_FALSE(ValidReadbackRange(first, bytes, 29));
+	CHECK_FALSE(ValidReadbackRange(0, 0, 30));
+	CHECK_FALSE(ValidReadbackRange(UINT64_MAX, 2, UINT32_MAX));
+	CHECK_FALSE(ValidReadbackRange(1, UINT64_MAX, UINT32_MAX));
+	CHECK_FALSE(AddIlluminationSegment(slices, 5, true, false, 12, 2));
 }
 
 TEST_CASE("DecodeRawMeshBuffers unpacks strided vertices and validates indices", "[dx12][scene-prep]")

@@ -3986,7 +3986,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	{
 #	if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
 		float tracedDirectional;
-		[branch] if (!LightLimitFix::FirstPerson && NativeDirectionalShadow(uint2(input.Position.xy), tracedDirectional)) {
+		[branch] if (!LightLimitFix::FirstPerson && NativeDirectionalShadow(uint2(input.Position.xy), length(viewPosition), tracedDirectional)) {
 			dirDetailedShadow = dirSoftShadow = tracedDirectional;
 			nativeContactWeight = 0;
 		} else {
@@ -4440,7 +4440,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			endif
 
 #			if defined(NATIVE_LLF)
-	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), totalLightCount > 0 && inWorld && !inReflection && !LightLimitFix::FirstPerson);
+	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), totalLightCount > 0 && inWorld && !inReflection && !LightLimitFix::FirstPerson, length(viewPosition));
 #			else
 	const float3 shadowPositionWS = worldPositionWS + (localShadowPosition - input.WorldPosition.xyz);
 #			endif

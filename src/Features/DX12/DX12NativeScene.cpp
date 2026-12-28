@@ -255,10 +255,14 @@ void DX12NativeScene::DrawDevSettings()
 		enabled.store(value, std::memory_order_relaxed);
 	if (control.UsesNativeLLF()) {
 		const char* views[]{ T("menu.dx12.scene.diag_off", "Off"), T("menu.dx12.scene.diag_distance", "Primary hit distance"),
-			T("menu.dx12.scene.diag_identity", "Primary geometry identity"), T("menu.dx12.scene.diag_visibility", "Selected light raw visibility") };
+			T("menu.dx12.scene.diag_identity", "Primary geometry identity"), T("menu.dx12.scene.diag_visibility", "Selected light raw visibility"),
+			T("menu.dx12.scene.diag_coverage", "Raster and DXR coverage") };
 		int mode = int(shadowDiagnosticMode.load(std::memory_order_relaxed));
-		if (ImGui::Combo(T("menu.dx12.scene.diag_view", "Shadow diagnostic overlay"), &mode, views, IM_ARRAYSIZE(views)))
+		const int viewCount = IM_ARRAYSIZE(views) - int(!control.ExecutesRaytracedIllumination());
+		if (ImGui::Combo(T("menu.dx12.scene.diag_view", "Shadow diagnostic overlay"), &mode, views, viewCount))
 			shadowDiagnosticMode.store(uint32_t(mode), std::memory_order_relaxed);
+		if (mode == kCoverageView)
+			ImGui::TextWrapped("%s", T("menu.dx12.scene.diag_coverage_legend", "Green matches. Magenta means a missing DXR surface. Red means a hit behind the visible surface. Blue means an extra or closer DXR surface."));
 		int light = int(shadowDiagnosticLight.load(std::memory_order_relaxed));
 		if (ImGui::InputInt(T("menu.dx12.scene.diag_light", "Diagnostic shadow slot"), &light))
 			shadowDiagnosticLight.store(uint32_t(std::clamp(light, 0, int(DX12Native::kMaxLightVisibilitySlots - 1))), std::memory_order_relaxed);
@@ -292,6 +296,21 @@ bool DX12NativeScene::WantsShadowDiagnostic() const
 	       shadowDiagnosticMode.load(std::memory_order_relaxed) != 0;
 }
 
+bool DX12NativeScene::WantsCoverage() const
+{
+	return shadowDiagnosticMode.load(std::memory_order_relaxed) == kCoverageView &&
+	       globals::features::dx12Control.ExecutesRaytracedIllumination() && WantsShadowDiagnostic();
+}
+
+ID3D11ShaderResourceView* DX12NativeScene::CoverageDepth() const
+{
+	if (!WantsCoverage() || !boundCurrent || !boundCurrent->receiverDepth || !globals::game::graphicsState ||
+		boundCurrent->frame != globals::game::graphicsState->GetFrameCount() ||
+		!boundCurrent->scene || boundCurrent->scene->scope != shadowLightScope.load(std::memory_order_acquire))
+		return nullptr;
+	return boundCurrent->receiverDepth->srv;
+}
+
 bool DX12NativeScene::IsOverlayVisible() const
 {
 	return WantsLightPreview() || WantsShadowDiagnostic();
@@ -301,7 +320,7 @@ void DX12NativeScene::DrawOverlay()
 {
 	if (!IsOverlayVisible() || globals::state->isMapMenuOpen)
 		return;
-	if (WantsShadowDiagnostic())
+	if (WantsShadowDiagnostic() && !WantsCoverage())
 		DrawShadowDiagnostic();
 	if (!WantsLightPreview())
 		return;
@@ -710,7 +729,7 @@ void DX12NativeScene::PrepareNativeFrame()
 	if (indirect) {
 		// The early shadow offer and deferred lighting must agree on which signals need a receiver.
 		frameIllumination = globals::features::dx12Control.GetIlluminationSettings();
-		shareReceiver = DX12::IlluminationPlan(frameIllumination).active != 0;
+		shareReceiver = DX12::IlluminationPlan(frameIllumination).active != 0 || WantsCoverage();
 		dominantLight = {};
 		if (frameIllumination.dominantLight && location->worldspace && globals::game::smState) {
 			auto* node = globals::game::smState->shadowSceneNode[0];
@@ -730,11 +749,10 @@ void DX12NativeScene::PrepareNativeFrame()
 			illumination.RetireCompleted();
 	}
 	runtime->geometryCapture.Flush();
+	const auto moverGrid = indirect ? grid : nullptr;
 	if (runtime->acceleration.Start(globals::d3d::device, globals::d3d::context)) {
-		if (shareReceiver && location->worldspace)
+		if (indirect)
 			grid = illuminationWorld.Attach(std::move(grid));
-		else if (indirect)
-			illuminationWorld.Reset();
 		runtime->acceleration.Request(std::move(grid));
 	}
 	if (globals::features::dx12Control.UsesNativeLLF() && EnsureShadowBackend()) {
@@ -742,7 +760,7 @@ void DX12NativeScene::PrepareNativeFrame()
 		if (!characterCasters)
 			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>(globals::features::dx12Control.ExecutesRaytracedIllumination());
 		characterCasters->Prepare(*backend, frame, scope,
-			DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval);
+			DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval, moverGrid.get());
 	}
 }
 
@@ -750,7 +768,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 {
 	if (!runtime)
 		return;
-	DispatchNativeVisibility();
+	DispatchNativeVisibility(globals::features::dx12Control.ExecutesRaytracedIllumination() && !boundCurrent);
 	if (IsNativeFrameReady())
 		runtime->geometryCapture.Flush();
 	if (globals::game::graphicsState && globals::features::dx12Control.UsesNativeLLF()) {
@@ -758,7 +776,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		BindNativeVisibility(frame);
 		if (IsNativeFrameReady()) {
 			PrewarmShadowResources(frame + 1u, shadowLightScope.load(std::memory_order_acquire));
-			if (shareReceiver)
+			if (globals::features::dx12Control.ExecutesRaytracedIllumination())
 				illuminationWorld.Capture(frame, frameIllumination);
 		}
 	}
@@ -779,8 +797,9 @@ DX12Native::IlluminationPass* DX12NativeScene::SubmitIllumination(DX12Native::Il
 	if (!scene || !scene->acceleration || !scope || scene->scope != scope)
 		return nullptr;
 	std::shared_ptr<const DX12Native::CharacterCasterFrame> moving;
-	if (shareReceiver && sharedFrame && boundCurrent->receiverDepth) {
+	if (shareReceiver && sharedFrame && boundCurrent->receiverDepth && DX12::IlluminationPlan(frameIllumination).active) {
 		inputs.receiverDepth = boundCurrent->receiverDepth->srv;
+		inputs.cutouts = boundCurrent->cutouts;
 		moving = boundCurrent->characters;
 	}
 	TracyPlot("DX12.Illumination.SharedReceiver", int64_t(inputs.receiverDepth != nullptr));
@@ -844,10 +863,12 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 
 	if (!characterCasters)
 		characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>(globals::features::dx12Control.ExecutesRaytracedIllumination());
-	characterCasters->Publish(*backend, frame, built->scope,
-		DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval);
-	auto characters = characterCasters->Get(frame, built->scope);
 	const bool developer = globals::state && globals::state->IsDeveloperMode();
+	const bool auditMovers = developer && globals::features::dx12Control.ExecutesRaytracedIllumination() &&
+							 coverageAudit.load(std::memory_order_relaxed);
+	characterCasters->Publish(*backend, frame, built->scope,
+		DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval, auditMovers);
+	auto characters = characterCasters->Get(frame, built->scope);
 	const uint32_t filter = developer ? shadowDiagnosticGeometry.load(std::memory_order_relaxed) : 0;
 	auto controls = ShadowControls(nativeFrame->rtShadowsOverdrive);
 	if (controls.illumination && nativeFrame->shadowEmitters.empty() && dominantLight == float4{}) {
@@ -861,7 +882,9 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	controls.debugPreparedCount = nativeFrame->preparedShadowCount;
 	controls.diagnosticLight = shadowDiagnosticLight.load(std::memory_order_relaxed);
 	controls.diagnosticGeometryMask = (filter == 0 ? 0xffu : filter) | (developer && shadowDiagnosticReceiverOnly.load(std::memory_order_relaxed) ? 0x100u : 0u);
-	controls.diagnosticOverlay = WantsShadowDiagnostic();
+	if (WantsCoverage())
+		controls.allQuarter = false;
+	controls.diagnosticOverlay = WantsShadowDiagnostic() && !WantsCoverage();
 	controls.characters = std::move(characters);
 	runtime->shadows.Dispatch(*shadowBackend, *camera, built, nativeFrame, frame, controls);
 	const bool offered = runtime->shadows.Matches(frame, *camera, viewportWidth, viewportHeight);
@@ -909,12 +932,18 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 		return;
 	}
 	const auto& geometryRuntime = geometry.GetGeometryRuntimeData();
-	if (geometryRuntime.skinInstance || !geometryRuntime.rendererData ||
-		!geometryRuntime.rendererData->rawVertexData || !geometryRuntime.rendererData->rawIndexData) {
+	const auto* data = geometryRuntime.rendererData;
+	if (geometryRuntime.skinInstance || !data) {
 		runtime->geometryCapture.Reject(reinterpret_cast<uintptr_t>(&geometry));
 		return;
 	}
 	const bool indirect = globals::features::dx12Control.ExecutesRaytracedIllumination();
+	const bool gpuOnly = !data->rawVertexData || !data->rawIndexData;
+	if (gpuOnly) {
+		runtime->geometryCapture.Reject(reinterpret_cast<uintptr_t>(&geometry));
+		if (!indirect || !DX12Native::NeedsWorldReadback(data->rawVertexData, data->rawIndexData, data->vertexBuffer, data->indexBuffer))
+			return;
+	}
 	auto participation = DX12Native::ClassifyGeometryWithRuntime(geometry, geometryRuntime, false, false, frame,
 		verifiedProperty && geometryRuntime.shaderProperty.get() == verifiedProperty);
 	// Only the streamed snapshot knows which LOD segments are active.
@@ -945,13 +974,13 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 			reinterpret_cast<uintptr_t>(geometry.parent), reinterpret_cast<uintptr_t>(geometryRuntime.shaderProperty.get()) },
 		stride);
 	const auto grid = globals::features::dx12Resources().GetGrid();
-	if (grid && runtime->geometryCapture.Holds(heldKey, *grid))
+	if (!gpuOnly && grid && runtime->geometryCapture.Holds(heldKey, *grid))
 		return;
 	if (characterCasters && characterCasters->SkipRepeatedMoverObservation(geometry, frame,
 								shadowLightScope.load(std::memory_order_acquire), participation))
 		return;
 	bool ancestryRead = false;
-	const auto* reference = Util::FindSceneOwner(&geometry, false, &ancestryRead);
+	auto* reference = Util::FindSceneOwner(&geometry, false, &ancestryRead);
 	if (!ancestryRead)
 		return;
 	if (grid && grid->wholeCell && reference) {
@@ -960,18 +989,19 @@ void DX12NativeScene::ObserveRigidCasterReady(RE::BSGeometry& geometry, uint32_t
 			return;
 	}
 	const bool actorOwned = reference && reference->IsActor();
-	if (reference && (actorOwned || reference->IsDynamicForm())) {
+	if (reference && (actorOwned || reference->IsDynamicForm() || (indirect && DX12Native::IsPlacedMover(reference->GetBaseObject())))) {
 		if (!actorOwned && globals::features::dx12Control.UsesNativeLLF() && globals::game::graphicsState) {
 			const uint32_t scope = shadowLightScope.load(std::memory_order_acquire);
 			if (scope) {
 				if (!characterCasters)
 					characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>(globals::features::dx12Control.ExecutesRaytracedIllumination());
-				characterCasters->ObserveRigidMover(geometry, frame, scope, true, &participation);
+				characterCasters->ObserveRigidMover(geometry, frame, scope, true, &participation,
+					indirect ? reference->GetHandle() : RE::ObjectRefHandle{});
 			}
 		}
 		return;
 	}
-	if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX))
+	if (gpuOnly || !desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX))
 		return;
 	if (stride < 16 || stride > 256 || !counts.vertexCount || !counts.triangleCount ||
 		counts.vertexCount > 65535 || counts.triangleCount > 65535)
@@ -1083,12 +1113,14 @@ bool DX12NativeScene::CasterInTlas(RE::BSGeometry& geometry) const
 		return false;
 	const auto* tri = geometry.AsTriShape();
 	const auto& rt = geometry.GetGeometryRuntimeData();
-	if (!tri || !rt.rendererData || rt.skinInstance || rt.alphaProperty || geometry.AsDynamicTriShape())
+	const bool illuminationMode = globals::features::dx12Control.ExecutesRaytracedIllumination();
+	if (!tri || !rt.rendererData || rt.skinInstance || (rt.alphaProperty && !illuminationMode) || geometry.AsDynamicTriShape())
 		return false;
 	const auto counts = tri->GetTrishapeRuntimeData();
 	auto desc = rt.vertexDesc;
 	const DX12::CasterSource live{ reinterpret_cast<uintptr_t>(&geometry),
-		reinterpret_cast<uintptr_t>(rt.rendererData->rawVertexData), reinterpret_cast<uintptr_t>(rt.rendererData->rawIndexData),
+		DX12::CasterStreamIdentity(rt.rendererData->rawVertexData, rt.rendererData->vertexBuffer),
+		DX12::CasterStreamIdentity(rt.rendererData->rawIndexData, rt.rendererData->indexBuffer),
 		counts.vertexCount, uint32_t(counts.triangleCount) * 3u, desc.GetSize(), 0 };
 	std::array<float, 12> transform{};
 	for (uint32_t row = 0; row < 3; ++row)
@@ -1100,8 +1132,18 @@ bool DX12NativeScene::CasterInTlas(RE::BSGeometry& geometry) const
 	const auto [begin, end] = scene->inputs->casterSources.equal_range(live.geometry);
 	for (auto it = begin; it != end; ++it) {
 		const auto& shape = scene->inputs->geometry[it->second];
-		if (shape->shadowCaster && DX12::SameCasterSource(shape->casterSource, live, shape->transform, transform))
+		if ((shape->shadowCaster || (shape->illumination && illuminationMode)) &&
+			DX12::SameCasterSource(shape->casterSource, live, shape->transform, transform))
 			return true;
+	}
+	if (illuminationMode && characterCasters && globals::game::graphicsState) {
+		const auto frame = globals::game::graphicsState->GetFrameCount();
+		const auto moving = boundCurrent && boundCurrent->frame == frame ? boundCurrent->characters : characterCasters->Get(frame, scene->scope);
+		if (moving && moving->scope == scene->scope) {
+			for (const auto& [source, pose] : moving->auditedMovers)
+				if (DX12::SameCasterSource(source, live, pose, transform))
+					return true;
+		}
 	}
 	return false;
 }
@@ -1158,6 +1200,7 @@ json DX12NativeScene::GetStatus() const
 			for (const auto& [reason, count] : tile->rejectionReasons)
 				rejections.push_back({ { "reason", reason }, { "count", count } });
 			active.push_back({ { "x", tile->key.x }, { "y", tile->key.y }, { "state", magic_enum::enum_name(tile->state) },
+				{ "placedMovers", tile->placedMovers ? tile->placedMovers->size() : 0u },
 				{ "shapes", tile->shapes.size() }, { "lights", tile->lights.size() }, { "bytes", tile->bytes },
 				{ "failure", tile->failureReason }, { "rejections", std::move(rejections) } });
 		}
@@ -1174,7 +1217,10 @@ json DX12NativeScene::GetStatus() const
 			{ "instances", scene->inputs->InstanceCount() }, { "preparedShapes", scene->inputs->preparedShapes },
 			{ "illuminationOnly", scene->inputs->illuminationOnly }, { "illuminationCutouts", scene->inputs->illuminationCutouts },
 			{ "observedShapes", scene->inputs->observedShapes }, { "duplicateShapes", scene->inputs->duplicateShapes },
-			{ "triangles", scene->inputs->triangles } };
+			{ "triangles", scene->inputs->triangles }, { "coverageView", WantsCoverage() },
+			{ "movingVegetation", scene->inputs->movingVegetation }, { "uniqueBlas", scene->bottoms.size() },
+			{ "blasBytes", scene->blasBytes }, { "tlasBytes", scene->tlasBytes },
+			{ "pendingInstances", scene->inputs->pendingInstances } };
 	} else {
 		status["tlas"] = { { "published", false } };
 	}
@@ -1194,7 +1240,7 @@ json DX12NativeScene::GetStatus() const
 		const auto casters = characterCasters->Get(frame, shadowLightScope.load(std::memory_order_acquire));
 		status["characterCasters"] = { { "submitted", bool(casters) }, { "parts", casters ? casters->parts : 0u },
 			{ "triangles", casters ? casters->triangles : 0u }, { "rigidInstances", casters ? casters->rigidInstances : 0u },
-			{ "updateInterval", 1u },
+			{ "updateInterval", DX12::kCharacterUpdateInterval }, { "hasCutout", casters && casters->HasCutout() },
 			{ "rejectedParts", characterCasters->RejectedParts() }, { "failure", characterCasters->Failure() } };
 	}
 	if (globals::features::dx12Control.UsesNativeLLF()) {

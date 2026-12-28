@@ -1,21 +1,24 @@
 #include "IlluminationWorld.h"
 
+#include "AdaptiveWorkloadBudget.h"
 #include "DX12Resources.h"
 #include "DX12TaskScheduler.h"
 #include "IlluminationMaterialCapture.h"
+#include "IlluminationReadback.h"
 #include "IlluminationSettings.h"
 #include "IlluminationVegetation.h"
 #include "NativeGeometryPolicy.h"
 #include "ScenePrepEngineBridge.h"
 #include "SystemMemoryBudget.h"
 #include "State.h"
-#include "Utils/D3D.h"
+#include "Utils/Game.h"
 #include "Utils/Hash.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -24,98 +27,45 @@ namespace DX12Native
 	namespace
 	{
 		constexpr uint32_t kScanIntervalFrames = 12;
+		constexpr uint32_t kBacklogIntervalFrames = 3;
 		constexpr uint32_t kWorldDepth = 32;
 		constexpr size_t kWorldShapeLimit = 2048;
 		constexpr uint64_t kCaptureBytes = 4ull << 20;
 		constexpr uint64_t kDecodedBytes = 64ull << 20;
-		constexpr size_t kReadbacksPerBatch = 16;
+		constexpr size_t kReadbacksPerBatch = 64;
+		constexpr size_t kReadbackRegions = 4096;
 
 		using ShapePtr = std::shared_ptr<const DX12::Shape>;
 		using Snapshots = std::unordered_map<uintptr_t, ShapePtr>;
 
 		struct Capture
 		{
-			uintptr_t object;
+			DX12::CasterSource caster;
 			uint64_t identity;
 			std::array<float, 12> transform;
-			uint32_t stride;
 			DX12::IlluminationSource material;
 			std::vector<uint8_t> vertices;
 			std::vector<uint16_t> indices;
 		};
 
-		struct Readback
-		{
-			size_t capture;
-			winrt::com_ptr<ID3D11Buffer> buffer;
-		};
-
-		// Workers never traverse the game scene or retain pointers into streamed resources.
 		struct Batch
 		{
+			static_assert(std::is_nothrow_move_constructible_v<Capture>);
 			std::vector<Capture> captures;
-			std::vector<Readback> staged;
+			IlluminationReadback readback{ kReadbackRegions };
 			bool submitted = false;
 
-			// Some LOD blocks discard the CPU mesh after upload. Copy only their active
-			// index ranges. All immediate-context operations stay on the render thread.
-			bool Stage(const RE::BSGraphics::TriShape& mesh, std::span<const IlluminationSlice> slices)
+			bool Snapshot(const RE::BSGraphics::TriShape& mesh, std::span<const IlluminationSlice> slices)
 			{
-				auto* vertices = Util::AsReal(mesh.vertexBuffer);
-				auto* indices = Util::AsReal(mesh.indexBuffer);
-				if (!vertices || !indices || staged.size() >= kReadbacksPerBatch)
+				auto& capture = captures.back();
+				if (!readback.Snapshot(Util::AsReal(mesh.vertexBuffer), mesh.rawVertexData, capture.vertices.data(), capture.vertices.size()))
 					return false;
-				const auto& capture = captures.back();
-				const auto vertexBytes = UINT(capture.vertices.size());
-				D3D11_BUFFER_DESC desc{};
-				vertices->GetDesc(&desc);
-				if (vertexBytes > desc.ByteWidth)
-					return false;
-				indices->GetDesc(&desc);
-				for (const auto slice : slices)
-					if ((uint64_t(slice.first) + slice.count) * sizeof(uint16_t) > desc.ByteWidth)
-						return false;
-				D3D11_BUFFER_DESC staging{};
-				staging.ByteWidth = vertexBytes + UINT(capture.indices.size() * sizeof(uint16_t));
-				staging.Usage = D3D11_USAGE_STAGING;
-				staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-				winrt::com_ptr<ID3D11Buffer> buffer;
-				if (FAILED(globals::d3d::device->CreateBuffer(&staging, nullptr, buffer.put())))
-					return false;
-				Util::SetResourceName(buffer.get(), "RaytracedIllumination::WorldReadback");
-				auto* context = globals::d3d::context;
-				D3D11_BOX box{ 0, 0, 0, vertexBytes, 1, 1 };
-				context->CopySubresourceRegion(buffer.get(), 0, 0, 0, 0, vertices, 0, &box);
-				UINT offset = vertexBytes;
+				size_t offset = 0;
 				for (const auto slice : slices) {
-					box.left = slice.first * UINT(sizeof(uint16_t));
-					box.right = box.left + slice.count * UINT(sizeof(uint16_t));
-					context->CopySubresourceRegion(buffer.get(), 0, offset, 0, 0, indices, 0, &box);
-					offset += box.right - box.left;
-				}
-				staged.push_back({ captures.size() - 1, std::move(buffer) });
-				return true;
-			}
-
-			bool Ready()
-			{
-				auto* context = globals::d3d::context;
-				while (!staged.empty()) {
-					const auto& readback = staged.back();
-					auto& capture = captures[readback.capture];
-					D3D11_MAPPED_SUBRESOURCE mapped{};
-					const auto status = context->Map(readback.buffer.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-					if (status == DXGI_ERROR_WAS_STILL_DRAWING)
+					if (!readback.Snapshot(Util::AsReal(mesh.indexBuffer), mesh.rawIndexData, capture.indices.data() + offset,
+							size_t(slice.count) * sizeof(uint16_t), size_t(slice.first) * sizeof(uint16_t)))
 						return false;
-					if (SUCCEEDED(status)) {
-						std::memcpy(capture.vertices.data(), mapped.pData, capture.vertices.size());
-						std::memcpy(capture.indices.data(), static_cast<const uint8_t*>(mapped.pData) + capture.vertices.size(),
-							capture.indices.size() * sizeof(uint16_t));
-						context->Unmap(readback.buffer.get(), 0);
-					} else {
-						capture.vertices.clear();
-					}
-					staged.pop_back();
+					offset += slice.count;
 				}
 				return true;
 			}
@@ -127,25 +77,27 @@ namespace DX12Native
 			{
 				try {
 					for (const auto& source : captures) {
-						const auto count = uint32_t(source.vertices.size() / source.stride);
+						const auto count = source.caster.vertexCount;
 						DX12::PreparationMemoryReservation reservation(sizeof(DX12::Shape) + count * sizeof(float3) + source.material.DecodedBytes(count) +
 							source.indices.size() * sizeof(uint32_t));
 						if (!reservation)
-							break;
+							continue;
 						auto shape = std::make_shared<DX12::Shape>();
-						if (!DX12::DecodeRawMeshBuffers(source.vertices.data(), count, source.stride, source.indices.data(), 0,
+						if (!DX12::DecodeRawMeshBuffers(source.vertices.data(), count, source.caster.stride, source.indices.data(), 0,
 								uint32_t(source.indices.size()), shape->positions, shape->indices))
 							continue;
 						shape->identity = source.identity;
-						shape->casterSource.geometry = source.object;
+						shape->casterSource = source.caster;
 						shape->primaryReceiver = shape->shadowCaster = false;
 						shape->transform = source.transform;
 						shape->mesh = DX12::MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));
-						shape->illumination = source.material.Decode(source.vertices, source.stride);
-						results.emplace(source.object, std::move(shape));
+						shape->illumination = source.material.Decode(source.vertices, source.caster.stride);
+						results.emplace(source.caster.geometry, std::move(shape));
 					}
 				} catch (...) {
-					results.clear();
+					static Util::OnceFlag reported;
+					if (reported.First())
+						logger::warn("DX12 world geometry decode interrupted, retrying missing meshes on the next scan");
 				}
 				complete.store(true, std::memory_order_release);
 			}
@@ -182,7 +134,9 @@ namespace DX12Native
 			const Snapshots& cached;
 			uint32_t frame;
 			float distance;
+			uint32_t ownerHandle = 0;
 			uint64_t decoded = 0, copied = 0;
+			size_t readbacks = 0, deferred = 0, rejected = 0;
 			std::vector<IlluminationSlice> slices;
 			std::unordered_set<uintptr_t> seen;
 			Snapshots live;
@@ -214,8 +168,8 @@ namespace DX12Native
 				const auto& center = grid.requested.front();
 				const auto reach = distance + bound.radius + double(grid.size) * 1.5;
 				if (!std::isfinite(reach) || bound.radius < 0 ||
-					std::abs(bound.center.x - (double(center.x) + 0.5) * grid.size) > reach ||
-					std::abs(bound.center.y - (double(center.y) + 0.5) * grid.size) > reach)
+					(!grid.wholeCell && (std::abs(bound.center.x - (double(center.x) + 0.5) * grid.size) > reach ||
+						std::abs(bound.center.y - (double(center.y) + 0.5) * grid.size) > reach)))
 					return;
 				auto* tri = geometry.AsTriShape();
 				if (!tri || geometry.AsDynamicTriShape() || !IsSupportedRigidGeometryType(geometry.GetType().get()))
@@ -225,8 +179,8 @@ namespace DX12Native
 				const auto* property = runtime.shaderProperty.get();
 				if (!mesh || runtime.skinInstance || !IsLightingProperty(property))
 					return;
-				const bool readback = !mesh->rawVertexData || !mesh->rawIndexData;
-				if ((readbackOnly && !readback) || (readback && (!mesh->vertexBuffer || !mesh->indexBuffer)))
+				const bool readback = NeedsWorldReadback(mesh->rawVertexData, mesh->rawIndexData, mesh->vertexBuffer, mesh->indexBuffer);
+				if (!readback && (readbackOnly || !mesh->rawVertexData || !mesh->rawIndexData))
 					return;
 				using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 				if (property->flags.any(Flag::kCloudLOD, Flag::kMenuScreen))
@@ -246,6 +200,7 @@ namespace DX12Native
 				const auto key = reinterpret_cast<uintptr_t>(&geometry);
 				uint64_t signature = Util::Fnv1a64("illumination-world");
 				Util::AppendFnv1a64LittleEndian(signature, key);
+				Util::AppendFnv1a64LittleEndian(signature, ownerHandle);
 				Util::AppendFnv1a64LittleEndian(signature, reinterpret_cast<uintptr_t>(mesh->rawVertexData));
 				Util::AppendFnv1a64LittleEndian(signature, reinterpret_cast<uintptr_t>(mesh->rawIndexData));
 				if (readback) {
@@ -267,46 +222,96 @@ namespace DX12Native
 					Util::AppendFnv1a64LittleEndian(signature, slice.first);
 					Util::AppendFnv1a64LittleEndian(signature, slice.count);
 				}
-				const auto bytes = sizeof(DX12::Shape) + counts.vertexCount * (sizeof(float3) + sizeof(uint32_t)) + indices * sizeof(uint32_t);
-				if (indices > uint64_t(counts.triangleCount) * 3u || decoded + bytes > kDecodedBytes || !seen.insert(key).second)
+				const auto geometryBytes = sizeof(DX12::Shape) + counts.vertexCount * sizeof(float3) + indices * sizeof(uint32_t);
+				if (indices > uint64_t(counts.triangleCount) * 3u || !seen.insert(key).second)
 					return;
-				decoded += bytes;
 				if (const auto found = cached.find(key); found != cached.end() && found->second->identity == signature) {
-					live.emplace(key, found->second);
+					const auto bytes = geometryBytes + found->second->ShadingBytes();
+					if (decoded + bytes <= kDecodedBytes) {
+						live.emplace(key, found->second);
+						decoded += bytes;
+					} else {
+						++deferred;
+					}
 					return;
 				}
 				const size_t vertexBytes = size_t(stride) * counts.vertexCount;
 				const auto cost = vertexBytes + indices * sizeof(uint16_t);
-				if ((copied && copied + cost > kCaptureBytes) || (readback && batch->staged.size() >= kReadbacksPerBatch))
+				if ((copied && copied + cost > kCaptureBytes) || (readback && readbacks >= kReadbacksPerBatch)) {
+					++deferred;
 					return;
-				DX12::PreparationMemoryReservation memory(cost);
-				if (!memory)
+				}
+				auto material = DX12::CaptureIlluminationSource(property, desc, runtime.alphaProperty.get(), &geometry);
+				const auto bytes = geometryBytes + material.DecodedBytes(counts.vertexCount);
+				const auto staging = (mesh->rawVertexData ? 0 : vertexBytes) + (mesh->rawIndexData ? 0 : indices * sizeof(uint16_t));
+				DX12::PreparationMemoryReservation memory(cost + staging);
+				if (!memory || decoded + bytes > kDecodedBytes) {
+					++deferred;
 					return;
+				}
 				auto& capture = batch->captures.emplace_back();
-				capture.object = key;
+				capture.caster = { key, DX12::CasterStreamIdentity(mesh->rawVertexData, mesh->vertexBuffer),
+					DX12::CasterStreamIdentity(mesh->rawIndexData, mesh->indexBuffer), counts.vertexCount, uint32_t(indices),
+					stride, slices.size() == 1 ? slices.front().first : UINT32_MAX };
 				capture.identity = signature;
 				capture.transform = transform;
-				capture.stride = stride;
-				capture.material = DX12::CaptureIlluminationSource(property, desc, runtime.alphaProperty.get(), &geometry);
-				if (readback) {
-					capture.vertices.resize(vertexBytes);
-					capture.indices.resize(indices);
-					if (!batch->Stage(*mesh, slices)) {
-						batch->captures.pop_back();
-						return;
-					}
-				} else {
-					capture.vertices.assign(mesh->rawVertexData, mesh->rawVertexData + vertexBytes);
-					capture.indices.reserve(indices);
-					for (const auto slice : slices) {
-						const auto* first = mesh->rawIndexData + slice.first;
-						capture.indices.insert(capture.indices.end(), first, first + slice.count);
-					}
+				capture.material = std::move(material);
+				capture.vertices.resize(vertexBytes);
+				capture.indices.resize(indices);
+				const auto checkpoint = batch->readback.Size();
+				if (!batch->Snapshot(*mesh, slices)) {
+					batch->readback.Rollback(checkpoint);
+					batch->captures.pop_back();
+					++rejected;
+					return;
 				}
+				readbacks += readback;
 				copied += cost;
+				decoded += bytes;
 			}
 
-			void Gather()
+			void GatherOwners(const Util::PlayerSpatialLocation& location)
+			{
+				struct Candidate
+				{
+					double distance;
+					RE::ObjectRefHandle handle;
+				};
+				std::vector<Candidate> owners;
+				std::unordered_set<uint32_t> resolved;
+				for (const auto& tile : grid.resident) {
+					if (!tile || !tile->worldReadbacks)
+						continue;
+					for (const auto& [handle, bound] : *tile->worldReadbacks) {
+						if (!resolved.insert(handle.native_handle()).second)
+							continue;
+						const auto delta = bound.center - location.position;
+						owners.push_back({ DX12::LightInfluenceDistance(delta.x, delta.y, delta.z, bound.radius), handle });
+					}
+				}
+				TracyPlot("DX12.Illumination.WorldOwners", int64_t(owners.size()));
+				const auto limit = std::min(owners.size(), kMaxWorldReadbackOwners);
+				TracyPlot("DX12.Illumination.WorldOwnersOverLimit", int64_t(owners.size() - limit));
+				std::ranges::partial_sort(owners, owners.begin() + limit, {}, &Candidate::distance);
+				for (const auto& owner : std::span(owners).first(limit)) {
+					if (seen.size() >= kWorldShapeLimit)
+						break;
+					const auto ref = owner.handle.get();
+					if (!ref || ref->IsDisabled() || ref->IsDeleted() || ref->IsDynamicForm() || !ref->Is3DLoaded() ||
+						!ref->GetBaseObject() || IsPlacedMover(ref->GetBaseObject()))
+						continue;
+					const auto* cell = ref->GetParentCell();
+					if (!cell || !cell->IsAttached() || (location.worldspace ?
+							!cell->IsExteriorCell() || ref->GetWorldspace() != location.worldspace : cell != location.cell))
+						continue;
+					const RE::NiPointer<RE::NiAVObject> root(ref->Get3D());
+					ownerHandle = owner.handle.native_handle();
+					Visit(root.get(), 0, true);
+				}
+				ownerHandle = 0;
+			}
+
+			void GatherExterior()
 			{
 				if (const auto exterior = Util::GetExteriorGrid()) {
 					for (uint32_t x = 0; x < exterior->width; ++x) {
@@ -324,28 +329,6 @@ namespace DX12Native
 				}
 				Visit(RE::BGSTerrainManager::GetLODLandRoot().get());
 				Visit(RE::BGSTerrainManager::GetLODObjectRoot().get());
-
-				// Scene preparation has already enumerated references. Revisit only
-				// exterior foliage whose CPU buffers were discarded by the engine.
-				std::unordered_set<uint32_t> resolved;
-				for (const auto& tile : grid.resident) {
-					if (!tile || !tile->foliageReadbacks)
-						continue;
-					for (const auto& handle : *tile->foliageReadbacks) {
-						if (resolved.size() >= kMaxFoliageReadbacks || seen.size() >= kWorldShapeLimit)
-							return;
-						if (!resolved.insert(handle.native_handle()).second)
-							continue;
-						const auto ref = handle.get();
-						if (!ref || ref->IsDisabled() || ref->IsDeleted() || ref->IsDynamicForm())
-							continue;
-						const auto* cell = ref->GetParentCell();
-						if (!cell || !cell->IsAttached() || !cell->IsExteriorCell())
-							continue;
-						const RE::NiPointer<RE::NiAVObject> root(ref->Get3D());
-						Visit(root.get(), 0, true);
-					}
-				}
 			}
 		};
 	}
@@ -353,7 +336,8 @@ namespace DX12Native
 	struct IlluminationWorld::State
 	{
 		DX12::SubcellKey center;
-		uint32_t lastScan = 0;
+		uint32_t lastScan = 0, lastVegetationScan = 0;
+		std::array<std::shared_ptr<const std::vector<DX12::WorldReadbackOwner>>, DX12::kGridCapacity> owners;
 		uint64_t baseRevision = 0;
 		Snapshots cached;
 		IlluminationVegetation vegetation;
@@ -364,7 +348,7 @@ namespace DX12Native
 	std::shared_ptr<const DX12::Grid> IlluminationWorld::Attach(std::shared_ptr<const DX12::Grid> grid)
 	{
 		pendingGrid = grid;
-		if (!state || !grid || grid->wholeCell || state->center.scope != grid->requested.front().scope)
+		if (!state || !grid || state->center.scope != grid->requested.front().scope)
 			return grid;
 		auto& world = *state;
 		if (world.cached.empty() && world.vegetation.Empty())
@@ -388,7 +372,7 @@ namespace DX12Native
 		const auto grid = std::move(pendingGrid);
 		if (!grid)
 			return;
-		if (!grid->size || !grid->requested.front().scope || grid->wholeCell ||
+		if (!grid->size || !grid->requested.front().scope ||
 			!globals::state || !globals::d3d::device || !globals::d3d::context) {
 			Reset();
 			return;
@@ -397,7 +381,7 @@ namespace DX12Native
 		if (globals::state->isMapMenuOpen || (manager && manager->mapMode))
 			return;
 		const auto active = DX12::IlluminationPlan(settings).active;
-		const float distance = std::max({ (active & kHitGI) ? settings.giDistance : 0.f,
+		const float distance = std::max({ float(grid->size), (active & kHitGI) ? settings.giDistance : 0.f,
 			(active & kHitAO) ? settings.aoRadius : 0.f, (active & kHitReflection) ? settings.reflectionDistance : 0.f });
 		if (!std::isfinite(distance) || distance <= 0.f) {
 			Reset();
@@ -407,9 +391,19 @@ namespace DX12Native
 		if (!state || state->center.scope != center.scope)
 			state = std::make_shared<State>();
 		auto& world = *state;
-		if ((center != world.center || frame - world.lastScan >= kScanIntervalFrames) &&
+		const auto changedOwners = !std::ranges::equal(grid->resident, world.owners, {}, [](const auto& tile) {
+			return tile ? tile->worldReadbacks.get() : nullptr;
+		}, [](const auto& owners) { return owners.get(); });
+		const auto interval = world.pending || changedOwners ? kBacklogIntervalFrames : kScanIntervalFrames;
+		if ((center != world.center || frame - world.lastScan >= interval) &&
 			(!world.pending || world.pending->complete.load(std::memory_order_acquire))) {
 			ZoneScopedN("DX12.Illumination.GatherWorld");
+			const auto location = Util::GetPlayerSpatialLocation();
+			if (!location || !location->cell->IsAttached() || (location->cell->IsExteriorCell() && !location->worldspace) ||
+				center.scope != (location->worldspace ? location->worldspace->GetFormID() : location->cell->GetFormID())) {
+				Reset();
+				return;
+			}
 			if (world.pending) {
 				if (!world.pending->results.empty()) {
 					world.cached.merge(world.pending->results);
@@ -418,18 +412,31 @@ namespace DX12Native
 				world.pending.reset();
 			}
 			Scan scan{ *grid, world.cached, frame, distance };
-			scan.Gather();
-			if (world.vegetation.Update(*grid, distance) || world.cached.size() != scan.live.size())
+			scan.GatherOwners(*location);
+			if (location->worldspace)
+				scan.GatherExterior();
+			if (location->worldspace && (center != world.center || frame - world.lastVegetationScan >= kScanIntervalFrames)) {
+				if (world.vegetation.Update(*grid, distance))
+					world.augmented.reset();
+				world.lastVegetationScan = frame;
+			}
+			if (world.cached.size() != scan.live.size())
 				world.augmented.reset();
+			for (size_t i = 0; i < grid->resident.size(); ++i)
+				world.owners[i] = grid->resident[i] ? grid->resident[i]->worldReadbacks : nullptr;
 			world.cached = std::move(scan.live);
 			world.center = center;
 			world.lastScan = frame;
-			TracyPlot("DX12.Illumination.WorldReadbacks", int64_t(scan.batch->staged.size()));
+			TracyPlot("DX12.Illumination.WorldReadbacks", int64_t(scan.readbacks));
 			TracyPlot("DX12.Illumination.WorldInstances", int64_t(world.cached.size()));
-			if (!scan.batch->captures.empty())
+			TracyPlot("DX12.Illumination.WorldDeferred", int64_t(scan.deferred));
+			TracyPlot("DX12.Illumination.WorldRejected", int64_t(scan.rejected));
+			TracyPlot("DX12.Illumination.WorldBytes", int64_t(scan.copied));
+			if (!scan.batch->captures.empty() &&
+				scan.batch->readback.Stage(globals::d3d::device, globals::d3d::context, "RaytracedIllumination::WorldReadback"))
 				world.pending = std::move(scan.batch);
 		}
-		if (world.pending && !world.pending->submitted && world.pending->Ready()) {
+		if (world.pending && !world.pending->submitted && world.pending->readback.Ready(globals::d3d::context, world.pending->captures)) {
 			auto scheduler = DX12::GetTaskScheduler();
 			world.pending->submitted = scheduler &&
 				scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = world.pending] { batch->Decode(); });

@@ -40,7 +40,7 @@ uint GridScale()
 
 #include "IlluminationTraceRay.hlsli"
 
-float4 HitRadiance(float3 world, bool moving)
+float4 HitRadiance(float3 world, float3 incident, bool moving)
 {
 	const uint key = RaytracedIllumination::CacheKey(world);
 	const float3 position = world - CameraAdjust.xyz;
@@ -54,7 +54,12 @@ float4 HitRadiance(float3 world, bool moving)
 			const float4 mid = mul(InverseViewProjection, float4(sampleUV * float2(2, -2) + float2(-1, 1), 0.5f, 1));
 			const float radial = sampleValue.a + Receivers[uint3(pixel, RaytracedIllumination::kWater)].z;
 			const float3 receiver = CameraAdjust.xyz + Eye.xyz + normalize(mid.xyz / mid.w - Eye.xyz) * radial;
-			if (radial > 0 && RaytracedIllumination::CacheKey(receiver) == key)
+			const float3 normal = Receivers[uint3(pixel, RaytracedIllumination::kSurface)].xyz;
+			const float3 delta = receiver - world;
+			static const float kPlaneTolerance = 0.5f;
+			static const float kFootprint = 4.0f;
+			if (radial > 0 && dot(incident, normal) < 0 && abs(dot(delta, normal)) <= kPlaneTolerance &&
+				dot(delta, delta) <= kFootprint * kFootprint)
 				return float4(sampleValue.rgb, 1);
 		}
 	}
@@ -64,7 +69,8 @@ float4 HitRadiance(float3 world, bool moving)
 		if (last && Stamp - last <= kCacheLifetime && RadianceCache[uint3(pixel, 1)] == key) {
 			const uint rg = RadianceCache[uint3(pixel, 2)];
 			const uint b = RadianceCache[uint3(pixel, 3)];
-			return float4(f16tof32(rg), f16tof32(rg >> 16), f16tof32(b), 1);
+			if (dot(incident, RaytracedIllumination::CacheNormal(b)) < 0)
+				return float4(f16tof32(rg), f16tof32(rg >> 16), f16tof32(b), 1);
 		}
 	}
 	return 0;
@@ -85,12 +91,12 @@ float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflec
 	Closest(Scene, ray, kIlluminationGeometry, false, hit);
 	ray.TMax = hit.distance;
 	if (HasMoving && NativeRayMayIntersectBounds(ray, MovingMin, MovingMax))
-		Closest(MovingScene, ray, kDynamicReceiver | kDynamicCaster, true, hit);
+		Closest(MovingScene, ray, kMovingGeometry, true, hit);
 	distanceToHit = hit.distance;
 	if (hit.distance >= reach || occlusionOnly)
 		return 0;
 	const float3 world = ray.Origin + direction * hit.distance;
-	const float4 lit = HitRadiance(world, hit.moving);
+	const float4 lit = HitRadiance(world, direction, hit.moving);
 	if (lit.a > 0 || !(Flags & (reflection ? kHitOffscreenReflection : kHitOffscreenGI)))
 		return lit;
 	return ShadeHit(hit, world, direction, reflection);

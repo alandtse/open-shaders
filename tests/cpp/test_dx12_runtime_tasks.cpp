@@ -13,6 +13,7 @@
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/IlluminationCapture.h"
 #include "Features/DX12/IlluminationSettings.h"
+#include "Features/DX12/IlluminationTextures.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/ShadowSlotPolicy.h"
@@ -1380,6 +1381,47 @@ TEST_CASE("Alpha baking decodes no more texture than it resolves", "[dx12][resou
 	CHECK(AlphaBakeMip(4096, 4096, 2) == 1);
 }
 
+TEST_CASE("Illumination shares moving receivers and casters without admitting rejected parts", "[dx12][runtime-task]")
+{
+	using namespace DX12Native;
+	constexpr uint32_t solid = kDynamicReceiver | kDynamicCaster;
+	CHECK(DynamicGeometryMask({ true, false }, true) == solid);
+	CHECK(DynamicGeometryMask({ false, true }, true) == solid);
+	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::None, true }, true) == solid);
+	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::Blended }, true) == 0u);
+	CHECK(DynamicGeometryMask({ true, false }, false) == kDynamicReceiver);
+	CHECK(DynamicGeometryMask({ false, true }, false) == kDynamicCaster);
+	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::None, true }, false) == 0u);
+}
+
+TEST_CASE("Placed mover discovery resumes after staging limits and tile replacement", "[dx12][runtime-task]")
+{
+	struct Tile
+	{
+		const std::vector<int>* placedMovers;
+	};
+	const std::vector<int> a{ 1, 2 }, b{ 3, 4, 5 };
+	const Tile first{ &a }, empty{}, second{ &b };
+	std::array<const Tile*, 4> tiles{ &first, nullptr, &empty, &second };
+	std::vector<int> seen;
+	size_t cursor = 0;
+	auto collect = [&](int id) {
+		seen.push_back(id);
+		return id != 3;
+	};
+	DX12Native::VisitPlacedMovers(tiles, cursor, 2, collect);
+	CHECK(seen == std::vector{ 1, 2 });
+	DX12Native::VisitPlacedMovers(tiles, cursor, 4, collect);
+	CHECK(seen == std::vector{ 1, 2, 3 });
+	DX12Native::VisitPlacedMovers(tiles, cursor, 4, collect);
+	CHECK(seen == std::vector{ 1, 2, 3, 4, 5 });
+	CHECK(cursor == 0);
+	DX12Native::VisitPlacedMovers(tiles, cursor, 4, collect);
+	tiles.back() = nullptr;
+	DX12Native::VisitPlacedMovers(tiles, cursor, 4, collect);
+	CHECK(cursor == 0);
+}
+
 TEST_CASE("Characters are captured from the nearest one on", "[dx12][runtime-task]")
 {
 	struct Entry
@@ -1404,10 +1446,24 @@ TEST_CASE("Characters are captured from the nearest one on", "[dx12][runtime-tas
 	CHECK(none.empty());
 }
 
+TEST_CASE("Illumination alpha tiles preserve the four cutoff bytes per word", "[dx12][runtime-task]")
+{
+	DX12::IlluminationTexture tile;
+	tile.pixels = { 0x00ffffffu, 0x7fffffffu, 0x80abcdefu, 0xffabcdefu, 0xf0000012u };
+	tile.pixels.back() = 0x12345678u;
+	CHECK(tile.AlphaWord(0) == 0xff807f00u);
+	CHECK(tile.AlphaWord(1) == 0x000000f0u);
+	CHECK(tile.AlphaWord(tile.pixels.size() / sizeof(uint32_t) - 1) == 0x12000000u);
+}
+
 TEST_CASE("Native geometry source and ray purpose masks are disjoint", "[dx12][runtime-task]")
 {
 	using namespace DX12Native;
 	CHECK((kStaticReceivers & kAllCasters) == 0u);
+	CHECK(kIlluminationGeometry == (kStaticReceivers | kStaticCasters | kIlluminationReceiver));
+	CHECK(kMovingGeometry == (kDynamicReceiver | kDynamicCaster));
+	CHECK((kIlluminationGeometry & kMovingGeometry) == 0u);
+	CHECK((kIlluminationReceiver & kAllCasters) == 0u);
 	CHECK((kPreparedReceiver & kRuntimeReceiver) == 0u);
 	CHECK((kPreparedCaster & kRuntimeCaster) == 0u);
 	CHECK((kDynamicReceiver & (kStaticReceivers | kAllCasters)) == 0u);
