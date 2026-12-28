@@ -1,0 +1,360 @@
+#include "Features/DX12/DirectLightingPolicy.h"
+#include "Features/DX12/GlowingSurfacePolicy.h"
+#include "Features/DX12/IlluminationCapture.h"
+#include "Features/DX12/IlluminationCoverage.h"
+#include "Features/DX12/IlluminationMaterialPolicy.h"
+#include "Features/DX12/IlluminationMip.h"
+#include "Features/LightLimitFix/RadiusMath.h"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+using Catch::Approx;
+using namespace DX12Native;
+
+namespace
+{
+	HitLight Lamp(float reach = 512.0f)
+	{
+		HitLight lamp{};
+		lamp.positionRadius.w = reach;
+		lamp.colorClearance = { 2.0f, 1.0f, 0.5f, 0.0f };
+		return lamp;
+	}
+}
+
+TEST_CASE("Direct lighting settings survive old and damaged profiles", "[dx12][direct]")
+{
+	using DX12::IlluminationSettings;
+	using nlohmann::json;
+	CHECK(json::object().get<IlluminationSettings>().direct == DX12::DirectLightingSettings{});
+	IlluminationSettings values;
+	values.direct = { .enabled = false, .allLampsCastShadows = false, .denoise = false, .sizeByReach = false, .contactShadows = false, .colouredShadows = false, .glowLamps = false, .samples = 4.0f, .lampSize = 3.0f, .contactLength = 2.0f, .microShadows = 0.25f, .glowStrength = 2.0f, .sunSoftness = 1.0f, .fixtureClearance = 12.0f };
+	CHECK(json(values).get<IlluminationSettings>() == values);
+
+	const json damaged{ { "direct", { { "enabled", "yes" }, { "samples", 900 }, { "lampSize", -4 }, { "sunSoftness", nullptr } } } };
+	const auto direct = damaged.get<IlluminationSettings>().direct;
+	CHECK(direct.enabled);
+	CHECK(direct.samples == float(kDirectMaxSamples));
+	CHECK(direct.lampSize == 0.0f);
+	CHECK(direct.sunSoftness == DX12::DirectLightingSettings{}.sunSoftness);
+	CHECK(json{ { "direct", 3 } }.get<IlluminationSettings>().direct == DX12::DirectLightingSettings{});
+}
+
+TEST_CASE("Shadow maps return whenever traced visibility stops arriving", "[dx12][direct]")
+{
+	ShadowMapReplacement replacement;
+	CHECK_FALSE(replacement.Active(0));
+	CHECK_FALSE(replacement.Skip(7));
+	replacement.Deliver(10);
+	CHECK(replacement.Active(10));
+	CHECK(replacement.Skip(10 + replacement.kGraceFrames));
+	CHECK_FALSE(replacement.Skip(11 + replacement.kGraceFrames));
+	replacement.Deliver(20);
+	replacement.Stop();
+	CHECK_FALSE(replacement.Active(20));
+	CHECK(replacement.Skipped() == 1);
+	CHECK(replacement.Drawn() == 2);
+	CHECK(replacement.LastDrawnFrame() == 11 + replacement.kGraceFrames);
+	replacement.Deliver(UINT32_MAX);
+	CHECK(replacement.Active(1));
+}
+
+TEST_CASE("Direct light records keep energy and shadow choices", "[dx12][direct]")
+{
+	const auto lamp = Lamp();
+	DX12::DirectLightingSettings settings;
+	const LampSource plain{}, caster{ .authoredShadowCaster = true }, untraceable{ .authoredShadowCaster = true, .traceable = false };
+	const auto packed = PackDirectLight(lamp, plain, settings).colorClearance;
+	CHECK(packed.x == lamp.colorClearance.x);
+	CHECK(packed.z == lamp.colorClearance.z);
+	CHECK(packed.w == settings.fixtureClearance);
+	CHECK(PackDirectLight(lamp, untraceable, settings).colorClearance.w < 0.0f);
+	settings.allLampsCastShadows = false;
+	CHECK(PackDirectLight(lamp, caster, settings).colorClearance.w == settings.fixtureClearance);
+	CHECK(PackDirectLight(lamp, plain, settings).colorClearance.w < 0.0f);
+	CHECK(PackDirectLight({}, caster, settings).colorClearance.w == 0.0f);
+}
+
+TEST_CASE("Only light fixtures let a lamp shine through them", "[dx12][direct]")
+{
+	constexpr float kCandlePlate = 30.0f, kShelf = 150.0f, kChandelier = 200.0f, kWall = 512.0f;
+	CHECK(IsLampFixture(kCandlePlate, false));
+	CHECK(IsLampFixture(kChandelier, true));
+	CHECK_FALSE(IsLampFixture(kShelf, false));
+	CHECK_FALSE(IsLampFixture(kWall, true));
+}
+
+TEST_CASE("Traced lamps name the object that holds them", "[dx12][direct]")
+{
+	const DX12::DirectLightingSettings settings;
+	const LampSource candle{ .reference = 0x000C8FF9 };
+	auto lamp = Lamp();
+	CHECK(PackDirectLight(lamp, candle, settings).reference == candle.reference);
+	lamp.spot = { 0, 0, 0, kDirectGlowCone };
+	CHECK(PackDirectLight(lamp, candle, settings).reference == kHitAnyFixture);
+}
+
+TEST_CASE("Sun softness is the full width of the sun", "[dx12][direct]")
+{
+	CHECK(SunSpread(0.0f) == 0.0f);
+	CHECK(SunSpread(90.0f) == Approx(1.0f));
+}
+
+TEST_CASE("Traced lamps carry a physical size", "[dx12][direct]")
+{
+	DX12::DirectLightingSettings settings;
+	auto lamp = Lamp();
+	const auto pack = [&](float reach) {
+		lamp.positionRadius.w = reach;
+		return PackDirectLight(lamp, {}, settings).attenuation;
+	};
+	CHECK(pack(512.0f).y == settings.lampSize);
+	CHECK(pack(200.0f).y < pack(400.0f).y);
+	CHECK(pack(1.0f).y > 0.0f);
+	CHECK(pack(1.0e6f).y == 2.0f * settings.lampSize);
+	settings.sizeByReach = false;
+	CHECK(pack(200.0f).y == settings.lampSize);
+
+	// An inverse-square falloff reads the second channel, so its size must not land there.
+	for (const float sizeBias : { 0.0f, 25.0f }) {
+		lamp.attenuation = { 1.0f, sizeBias, ISLMath::ScaledUnitsSq, 1.0f };
+		CHECK(pack(200.0f).y == sizeBias);
+		CHECK(pack(200.0f).w == settings.lampSize);
+	}
+}
+
+TEST_CASE("Authored inverse-square sizes do not enlarge the traced emitter", "[dx12][direct]")
+{
+	const DX12::DirectLightingSettings settings;
+	auto candle = Lamp(250.0f);
+	const float plain = PackDirectLight(candle, {}, settings).attenuation.y;
+	for (const float size : { 1.0f, 2.0f, 5.0f }) {
+		candle.attenuation = { 1.0f, ISLMath::ScaledUnitsSq * size * size * 0.5f, ISLMath::ScaledUnitsSq, 1.0f };
+		CHECK(PackDirectLight(candle, { .emitterRadius = std::sqrt(candle.attenuation.y) }, settings).attenuation.w == plain);
+	}
+}
+
+TEST_CASE("Only carried lamps ignore nearby characters", "[dx12][direct]")
+{
+	DX12::DirectLightingSettings settings;
+	const auto pack = [&](bool carried) { return PackDirectLight(Lamp(), { .carried = carried }, settings).colorClearance.w; };
+	CHECK(pack(false) == settings.fixtureClearance);
+	CHECK(pack(true) == settings.fixtureClearance + kDirectCarriedLamp);
+	CHECK(settings.kFixtureClearance.maximum < kDirectCarriedLamp);
+	settings.allLampsCastShadows = false;
+	CHECK(pack(true) < 0.0f);
+}
+
+TEST_CASE("Glowing surfaces become lamps of matching size and strength", "[dx12][direct]")
+{
+	const float3 white{ 1, 1, 1 }, up{ 0, 0, 1 };
+	const auto sheet = [&](float side, bool closed) {
+		std::vector<GlowSample> samples;
+		constexpr int kCells = 16;
+		const float cell = side / kCells;
+		for (int x = 0; x < kCells; ++x)
+			for (int y = 0; y < kCells; ++y)
+				samples.push_back({ { (x + 0.5f) * cell, (y + 0.5f) * cell, 0 }, closed && (x + y) % 2 ? -up : up, white, cell * cell });
+		return samples;
+	};
+	std::vector<GlowEmitter> emitters;
+	auto panel = sheet(100, false);
+	AppendGlowEmitters(panel, emitters);
+	REQUIRE(emitters.size() == 1);
+	CHECK(emitters[0].normal.z == Approx(1));
+	CHECK(emitters[0].position.x == Approx(50));
+	CHECK(emitters[0].position.z > 0);
+	CHECK(emitters[0].radius == Approx(100 / std::sqrt(std::numbers::pi)));
+	const float panelPower = emitters[0].intensity.x;
+	CHECK(panelPower == Approx(0.5 * 100 * 100 / std::numbers::pi));
+
+	emitters.clear();
+	auto body = sheet(100, true);
+	AppendGlowEmitters(body, emitters);
+	REQUIRE(emitters.size() == 1);
+	CHECK(emitters[0].normal == float3{});
+	CHECK(emitters[0].intensity.x == Approx(panelPower / 2));
+
+	// Splitting a long window must keep its light.
+	emitters.clear();
+	auto wide = sheet(600, false);
+	AppendGlowEmitters(wide, emitters);
+	CHECK(emitters.size() > 1);
+	float total = 0;
+	for (const auto& emitter : emitters)
+		total += emitter.intensity.x;
+	CHECK(total == Approx(0.5 * 600 * 600 / std::numbers::pi));
+
+	emitters.clear();
+	AppendGlowEmitters({}, emitters);
+	CHECK(emitters.empty());
+	std::vector<GlowSample> dark{ { {}, up, {}, 100 } };
+	AppendGlowEmitters(dark, emitters);
+	CHECK(emitters.empty());
+}
+
+TEST_CASE("A fire that already has a lamp is not lit twice", "[dx12][direct]")
+{
+	std::vector<GlowEmitter> emitters(3);
+	for (size_t i = 0; i < emitters.size(); ++i) {
+		emitters[i].position = { 1000.0f * i, 0, 0 };
+		emitters[i].extent = 20;
+		emitters[i].intensity = { 2000, 1000, 500 };
+	}
+	emitters[2].intensity = { 0.01f, 0, 0 };
+	const std::vector<float3> lamps{ { 1000, 0, 70 } };
+	CHECK(SelectGlowEmitters(emitters, {}, {}, 1.0f) == std::vector<uint32_t>{ 0, 1 });
+	CHECK(SelectGlowEmitters(emitters, lamps, {}, 1.0f) == std::vector<uint32_t>{ 0 });
+	CHECK(SelectGlowEmitters(emitters, {}, { 1000, 0, 0 }, 1.0f, 1) == std::vector<uint32_t>{ 1 });
+	CHECK(SelectGlowEmitters(emitters, {}, {}, 0.0f).empty());
+	CHECK(GlowReach(GlowFade(emitters[0], 4.0f)) == Approx(2 * GlowReach(GlowFade(emitters[0], 1.0f))));
+	CHECK(GlowReach(1.0e9f) == 2048.0f);
+}
+
+TEST_CASE("Glowing surfaces keep their shadows when other lamps lose them", "[dx12][direct]")
+{
+	DX12::DirectLightingSettings settings;
+	settings.allLampsCastShadows = false;
+	const LampSource source{ .emitterRadius = 20.0f, .authoredShadowCaster = true };
+	auto lamp = Lamp(300.0f);
+	lamp.attenuation = { 1.0f, 400.0f, ISLMath::ScaledUnitsSq, 1.0f };
+	lamp.spot = { 0, 0, 1, kDirectGlowCone };
+	CHECK(PackDirectLight(lamp, source, settings).colorClearance.w == 1.0f);
+	lamp.spot.z = 0;
+	const auto body = PackDirectLight(lamp, source, settings);
+	CHECK(body.colorClearance.w == source.emitterRadius + kDirectGlowClearance);
+	CHECK(body.attenuation.w == source.emitterRadius);
+}
+
+TEST_CASE("Direct lighting rays reproduce camera projection", "[dx12][direct]")
+{
+	const float width = 1920.0f, height = 1080.0f;
+	const auto projection = DirectX::XMMatrixPerspectiveFovLH(1.1f, width / height, 5.0f, 5000.0f);
+	const auto world = DirectX::XMMatrixRotationRollPitchYaw(0.3f, 0.8f, 0.1f);
+	// The engine stores column-vector matrices, so DirectXMath's row-vector results are transposed.
+	DirectX::XMFLOAT4X4 inverseProjection, inverseView;
+	DirectX::XMStoreFloat4x4(&inverseProjection, DirectX::XMMatrixTranspose(DirectX::XMMatrixInverse(nullptr, projection)));
+	DirectX::XMStoreFloat4x4(&inverseView, DirectX::XMMatrixTranspose(world));
+	const auto rays = BuildViewRays(inverseProjection, inverseView, uint32_t(width), uint32_t(height));
+
+	const float px = 1500.0f, py = 200.0f, distance = 640.0f;
+	const auto ray = DirectX::XMVectorSet(rays.corner.x + rays.column.x * px + rays.row.x * py,
+		rays.corner.y + rays.column.y * px + rays.row.y * py, rays.corner.z + rays.column.z * px + rays.row.z * py, 0);
+	const auto point = DirectX::XMVectorSetW(DirectX::XMVectorScale(DirectX::XMVector3Normalize(ray), distance), 1);
+	DirectX::XMFLOAT4 clip;
+	DirectX::XMStoreFloat4(&clip, DirectX::XMVector4Transform(point, DirectX::XMMatrixInverse(nullptr, world) * projection));
+	CHECK(clip.w > 0);
+	CHECK(std::abs((clip.x / clip.w * 0.5f + 0.5f) * width - px) < 0.05f);
+	CHECK(std::abs((0.5f - clip.y / clip.w * 0.5f) * height - py) < 0.05f);
+}
+
+TEST_CASE("The direct lighting volume stays centred across negative cells", "[dx12][direct]")
+{
+	const float4 eye{ -1.0f, 25.0f, -20000.0f, 0.0f };
+	for (uint32_t cascade = 0; cascade < kDirectVolumeCascades; ++cascade) {
+		const auto origin = DirectVolumeOrigin(eye, cascade);
+		const float cell = cascade ? kDirectVolumeCellFar : kDirectVolumeCellNear;
+		for (const auto [first, position] : { std::pair{ origin[0], eye.x }, std::pair{ origin[1], eye.y }, std::pair{ origin[2], eye.z } }) {
+			const float centre = (float(first) + kDirectVolumeSide / 2) * cell;
+			CHECK(centre <= position);
+			CHECK(position < centre + cell);
+		}
+	}
+}
+
+TEST_CASE("Glowing surfaces hand their hue to lamps in gamma space", "[dx12][direct]")
+{
+	constexpr float kGamma = 2.2f, kGreen = 0.6f;
+	GlowEmitter emitter;
+	emitter.intensity = { 4.0f, 4.0f * std::pow(kGreen, kGamma), 0.0f };
+	const auto color = GlowLampColor(emitter);
+	CHECK(color.x == Approx(1.0f));
+	CHECK(color.y == Approx(kGreen));
+	CHECK(color.z == 0.0f);
+}
+
+TEST_CASE("Traced interiors drop the game's ambient light unless asked to keep it", "[dx12][direct]")
+{
+	CHECK(DX12::DirectLightingSettings{}.authoredFill == 0.0f);
+	CHECK(nlohmann::json{ { "authoredFill", 0.25f } }.get<DX12::DirectLightingSettings>().authoredFill == 0.25f);
+	CHECK(nlohmann::json{ { "authoredFill", 7.0f } }.get<DX12::DirectLightingSettings>().authoredFill == 1.0f);
+}
+
+TEST_CASE("Window masks keep narrow bars sharp and average them for coarse readers", "[dx12][scene-prep]")
+{
+	using namespace DirectX;
+	using DX12::IlluminationTexture;
+	constexpr size_t side = IlluminationTexture::kMaskSide, coarse = IlluminationTexture::kMaskCoarseSide;
+	constexpr size_t period = 8, bar = 2;
+	ScratchImage image;
+	REQUIRE(SUCCEEDED(image.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, side, side * 4, 1, 1)));
+	const auto* first = image.GetImage(0, 0, 0);
+	REQUIRE(first);
+	for (size_t y = 0; y < first->height; ++y)
+		for (size_t x = 0; x < side; ++x) {
+			const uint32_t texel = x % period < bar ? 0xff000000 : 0;
+			std::memcpy(first->pixels + y * first->rowPitch + x * sizeof(texel), &texel, sizeof(texel));
+		}
+	Blob dds;
+	REQUIRE(SUCCEEDED(SaveToDDSMemory(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DDS_FLAGS_NONE, dds)));
+	const auto key = DX12::IlluminationMaskKey("window_mask.dds|0000000080008000");
+	DX12::IlluminationCrop crop;
+	std::string_view path = key;
+	REQUIRE(crop.Parse(path));
+	CHECK(path == "window_mask.dds");
+	CHECK(crop.mask);
+	IlluminationTexture tile;
+	const auto read = [&](size_t offset, std::span<uint8_t> bytes) {
+		if (offset > dds.GetBufferSize() || bytes.size() > dds.GetBufferSize() - offset)
+			return false;
+		std::memcpy(bytes.data(), static_cast<const uint8_t*>(dds.GetBufferPointer()) + offset, bytes.size());
+		return true;
+	};
+	REQUIRE(DX12::ReadIlluminationMip(dds.GetBufferSize(), read, tile, crop));
+	const auto& mask = tile.mask;
+	REQUIRE(mask.size() == side * side + coarse * coarse);
+	CHECK(mask[0] == 0);
+	CHECK(mask[bar] == UINT8_MAX);
+	CHECK(mask[side * (side - 1) + period] == 0);
+	constexpr float open = 1.0f - float(bar) / float(period);
+	CHECK(mask[side * side] == Approx(open * UINT8_MAX).margin(1));
+	CHECK(mask.back() == Approx(open * UINT8_MAX).margin(1));
+	CHECK(tile.average.x == Approx(open));
+	REQUIRE(DX12::ReadIlluminationMip(dds.GetBufferSize(), read, tile));
+	CHECK(tile.mask.empty());
+}
+
+TEST_CASE("Blended glass tints light without blocking shadow, camera or bounce rays", "[dx12][scene-prep][direct]")
+{
+	using enum GeometryRejection;
+	const auto glass = WithIlluminationCoverage({ false, false, Blended }, false, false, true);
+	CHECK(glass.illuminationOnly);
+	CHECK(glass.translucent);
+	CHECK_FALSE(glass.receiver);
+	CHECK_FALSE(glass.caster);
+	const auto mask = StaticGeometryMask(true, glass.receiver, glass.caster, true, glass.translucent);
+	CHECK(mask == kTranslucentCaster);
+	CHECK((mask & (kAllCasters | kStaticCasters | kStaticReceivers | kIlluminationGeometry)) == 0);
+	for (auto reason : { Hidden, NonLighting, VisualEffect, Billboard, UnbakedAlpha })
+		CHECK_FALSE(WithIlluminationCoverage({ false, false, reason }, false, false, true).translucent);
+	CHECK_FALSE(WithIlluminationCoverage({ false, false, Blended }, true, false, true).translucent);
+	const auto solid = WithIlluminationCoverage({ true, true, None }, false, false, true);
+	CHECK(solid.caster);
+	CHECK_FALSE(solid.translucent);
+
+	CHECK(DX12::TranslucentOpacity(0.0f) == 0);
+	CHECK(DX12::TranslucentOpacity(1.0f) == DX12::kIlluminationOpacityScale);
+	CHECK(DX12::TranslucentOpacity(7.0f) == DX12::kIlluminationOpacityScale);
+	CHECK(DX12::TranslucentOpacity(std::numeric_limits<float>::quiet_NaN()) == DX12::kIlluminationOpacityScale);
+	CHECK((DX12::TranslucentSurface(true) & DX12::kIlluminationGlass) != 0);
+	CHECK((DX12::TranslucentSurface(false) & DX12::kIlluminationGlass) == 0);
+
+	DX12::IlluminationCapture capture;
+	capture.parts.push_back({ .flags = DX12::TranslucentSurface(true), .alphaCutoff = DX12::TranslucentOpacity(0.5f) });
+	CHECK(capture.HasTranslucent());
+	CHECK_FALSE(capture.HasCutout());
+	capture.parts.front().flags = 0;
+	CHECK_FALSE(capture.HasTranslucent());
+	CHECK(capture.HasCutout());
+}

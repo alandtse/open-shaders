@@ -871,6 +871,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 		float directionalCoverage;
 		dirDetailedShadow = DirectionalShadow::GetSceneDirectionalShadow(input.WorldPosition.xyz, worldPositionWS, eyeIndex, screenNoise, shadowColor.x, directionalCoverage, nativeContactWeight);
+		dirLightColor *= DirectLighting::SunTint(worldPositionWS);
 	}
 
 	float dirSoftShadow = dirDetailedShadow;
@@ -973,6 +974,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #					if defined(SCREEN_SPACE_SHADOWS)
 			const float localContactVisibility = ScreenSpaceShadows::GetLocalContactShadow(input.HPosition.xy, viewPosition.z, eyeIndex);
 #					endif
+			const float3 lampVisibility = DirectLighting::LampVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 			[loop] for (uint i = 0; i < lightCount; ++i)
 			{
 				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(LightLimitFix::GetLightIndex(lightOffset + i), eyeIndex);
@@ -987,7 +989,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				if (attenuation < 1e-5)
 					continue;
 				const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
-				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * attenuation * light.fade;
+				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * attenuation * light.fade * lampVisibility;
 				float lightShadow = 1.0;
 #					if !defined(NATIVE_LLF)
 				if (light.lightFlags & LightLimitFix::LightFlags::Shadow) {
@@ -1316,6 +1318,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 		float directionalCoverage;
 		dirDetailedShadow *= DirectionalShadow::GetSceneDirectionalShadow(input.WorldPosition.xyz, worldPositionWS, eyeIndex, screenNoise, shadowColor.x, directionalCoverage, nativeContactWeight);
+		dirLightColor *= DirectLighting::SunTint(worldPositionWS);
 #				if defined(LIGHT_LIMIT_FIX)
 		grassDirectionalShadowScale = Foliage::GetDirectionalShadowScale(dirDetailedShadow, directionalCoverage);
 #				endif
@@ -1428,6 +1431,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
 #					endif
 
+			const float3 lampVisibility = DirectLighting::LampVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
@@ -1446,7 +1450,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 					continue;
 
 				const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
-				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * light.fade;
+				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * light.fade * lampVisibility;
 				float lightShadow = 1.0;
 
 #					if !defined(NATIVE_LLF)
@@ -1671,6 +1675,7 @@ PS_OUTPUT main(PS_INPUT input)
 		float3 worldPositionWS = input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 		float directionalCoverage;
 		dirDetailedShadow = DirectionalShadow::GetSceneDirectionalShadow(input.WorldPosition.xyz, worldPositionWS, eyeIndex, screenNoise, shadowColor.x, directionalCoverage, nativeContactWeight);
+		dirLightColor *= DirectLighting::SunTint(worldPositionWS);
 	}
 
 #			if defined(SCREEN_SPACE_SHADOWS)
@@ -1698,6 +1703,7 @@ PS_OUTPUT main(PS_INPUT input)
 			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
 #				endif
 
+			const float3 lampVisibility = DirectLighting::LampVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
@@ -1716,7 +1722,7 @@ PS_OUTPUT main(PS_INPUT input)
 					continue;
 
 				const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
-				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * light.fade;
+				float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * light.fade * lampVisibility;
 
 				float lightShadow = 1.0;
 

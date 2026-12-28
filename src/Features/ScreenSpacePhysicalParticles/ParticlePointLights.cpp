@@ -93,6 +93,7 @@ namespace ScreenSpacePhysicalParticles
 			a_context->CSSetConstantBuffers(12, 1, &a_gamePerFrameConstants);
 		const auto clusters = ClusteredLighting::GetActiveClusterViews();
 		a_context->CSSetShaderResources(35, static_cast<UINT>(clusters.size()), clusters.data());
+		ClusteredLighting::BindTracedVisibilityCompute(a_context);
 		ID3D11SamplerState* sampler = globals::deferred->linearSampler;
 		a_context->CSSetSamplers(0, 1, &sampler);
 		if (!globals::state)

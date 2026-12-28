@@ -27,6 +27,8 @@ namespace DX12Native
 		bool receiver = false, caster = false;
 		GeometryRejection rejection = GeometryRejection::None;
 		bool illuminationOnly = false;
+		// Blended glass is seen only by rays that carry its tint.
+		bool translucent = false;
 		/** @brief Reports whether the geometry participates in any role. */
 		constexpr explicit operator bool() const { return receiver || caster || illuminationOnly; }
 	};
@@ -75,8 +77,11 @@ namespace DX12Native
 	}
 
 	/** @brief Keep the shadow masks of existing surfaces. Additional cutouts require a sampled alpha test. */
-	[[nodiscard]] constexpr GeometryParticipation WithIlluminationCoverage(GeometryParticipation roles, bool terrain, bool cutout = false)
+	[[nodiscard]] constexpr GeometryParticipation WithIlluminationCoverage(GeometryParticipation roles, bool terrain, bool cutout = false,
+		bool translucent = false)
 	{
+		if (!roles && !terrain && translucent && roles.rejection == GeometryRejection::Blended)
+			return { false, false, GeometryRejection::None, true, true };
 		if (!roles && (roles.rejection == GeometryRejection::NonSolid ||
 						  (terrain && roles.rejection == GeometryRejection::Blended) ||
 						  ((terrain || cutout) && roles.rejection == GeometryRejection::UnbakedAlpha)))
@@ -96,10 +101,10 @@ namespace DX12Native
 	}
 
 	/** @brief The illumination passes include supplements via a dedicated instance bit. */
-	[[nodiscard]] constexpr uint32_t StaticGeometryMask(bool prepared, bool receiver, bool caster, bool illumination)
+	[[nodiscard]] constexpr uint32_t StaticGeometryMask(bool prepared, bool receiver, bool caster, bool illumination, bool translucent = false)
 	{
 		if (!receiver && !caster && illumination)
-			return kIlluminationReceiver;
+			return translucent ? kTranslucentCaster : kIlluminationReceiver;
 		return (receiver ? (prepared ? kPreparedReceiver : kRuntimeReceiver) : 0u) |
 		       (caster ? (prepared ? kPreparedCaster : kRuntimeCaster) : 0u);
 	}

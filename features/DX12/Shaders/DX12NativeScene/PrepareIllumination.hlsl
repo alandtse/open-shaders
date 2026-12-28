@@ -1,4 +1,6 @@
+#define DIRECT_LIGHTING_CONSUMER
 #include "Common/Color.hlsli"
+#include "Common/DirectLighting.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "Common/IlluminationHit.hlsli"
 #include "Common/MotionBlur.hlsli"
@@ -50,6 +52,7 @@ void CaptureLighting(uint column)
 		value = Color::IrradianceToLinear(Color::DirectionalLight(max(0, SharedData::DirLightColor.rgb) / max(scale, EPSILON_DIVISION),
 											  SharedData::linearLightingSettings.isDirLightLinear) *
 										  scale);
+		value *= SharedData::HasDirectionalShadows ? 1.0f : DirectLighting::AuthoredFill();
 	}
 	if (!all(isfinite(value)))
 		value = 0;

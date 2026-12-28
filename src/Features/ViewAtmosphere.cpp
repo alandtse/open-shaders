@@ -365,6 +365,7 @@ void ViewAtmosphere::Render()
 	bind(35, localLights ? localLightViews[0] : nullptr);
 	bind(36, localLights ? localLightViews[1] : nullptr);
 	bind(37, localLights ? localLightViews[2] : nullptr);
+	ClusteredLighting::BindTracedVisibilityCompute(context);
 	bind(50, skylighting.GetProbeArraySRV());
 	bind(60, terrainReady ? terrain.texShadowHeight->srv.get() : nullptr);
 	bind(61, sky.texTrLut->srv.get());

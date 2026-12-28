@@ -221,6 +221,16 @@ namespace NativeLLF
 			light.positionWS[1].data = position;
 		}
 
+		void ReadRaster(DX12::PreparedLight& light, const ClusteredLighting::NativeLightData& raster)
+		{
+			light.color = raster.color;
+			light.fade = raster.fade;
+			light.radius = raster.radius;
+			light.emitterRadius = std::sqrt(std::max(raster.sizeBias, 0.0f));
+			light.flags = raster.lightFlags.underlying();
+			light.nativeSpot = raster.nativeSpot;
+		}
+
 		std::atomic<uint64_t> publicationSerial{ 0 }, rasterSerial{ 0 };
 
 		float ConeFalloff(const Source& source, const float3& direction, float distanceSquared)
@@ -571,7 +581,7 @@ namespace NativeLLF
 		};
 		uint32_t frame = 0, scope = 0, interval = 1, workloadStage = 0;
 		double workloadPressure = 0;
-		bool rtShadowsOverdrive = false;
+		bool rtShadowsOverdrive = false, tracedVisibility = false;
 		std::optional<RE::NiPoint3> playerPosition;
 		uintptr_t sceneIdentity = 0;
 		uint64_t preparedRevision = 0, settingsRevision = 0, engineEpoch = 0;
@@ -584,6 +594,8 @@ namespace NativeLLF
 		std::vector<Prepared> prepared;
 		std::shared_ptr<const DX12::Grid> residency;
 		ParticleLighting::Pipeline::NativeSnapshot particles;
+		std::shared_ptr<const std::vector<DX12Native::GlowEmitter>> glowing;
+		float glowStrength = 0;
 	};
 
 	struct Producer::AsyncState : std::enable_shared_from_this<AsyncState>
@@ -880,12 +892,7 @@ namespace NativeLLF
 				result.source.dimmer = raw.input.lodDimmer * raw.input.placedScale;
 				result.raster = EvaluateLight(raw.input);
 				auto& light = result.source.light;
-				light.color = result.raster.color;
-				light.fade = result.raster.fade;
-				light.radius = result.raster.radius;
-				light.emitterRadius = std::sqrt(std::max(result.raster.sizeBias, 0.0f));
-				light.flags = result.raster.lightFlags.underlying();
-				light.nativeSpot = result.raster.nativeSpot;
+				ReadRaster(light, result.raster);
 				result.source.spot = result.raster.lightFlags.any(F::Spot);
 				result.source.projectionValid = light.nativeSpot.w > 0.0f;
 				result.valid = Valid(result.raster) && (!result.source.spot || result.source.projectionValid);
@@ -1264,6 +1271,40 @@ namespace NativeLLF
 			frame->adaptiveExcluded = uint32_t(count);
 		}
 
+		// Glowing surfaces come last so that they never displace a placed lamp.
+		void AppendGlowingSurfaces(std::vector<Source>& sources, std::vector<ClusteredLighting::NativeLightData>& outputRaster)
+		{
+			if (!observation->glowing || !observation->playerPosition)
+				return;
+			std::vector<float3> lamps;
+			lamps.reserve(sources.size());
+			for (const auto& source : sources)
+				if (!source.carried && source.particleSources.empty())
+					lamps.push_back(source.flickers ? source.restPosition : source.light.position);
+			const auto& emitters = *observation->glowing;
+			const auto& player = *observation->playerPosition;
+			for (const auto index : DX12Native::SelectGlowEmitters(emitters, lamps, { player.x, player.y, player.z }, observation->glowStrength)) {
+				if (sources.size() >= ClusteredLighting::kMaxLights)
+					break;
+				const auto& emitter = emitters[index];
+				auto& value = outputRaster.emplace_back();
+				value.color = DX12Native::GlowLampColor(emitter);
+				value.fade = DX12Native::GlowFade(emitter, observation->glowStrength);
+				value.radius = DX12Native::GlowReach(value.fade);
+				value.invRadius = 1.0f / value.radius;
+				value.fadeZone = 1.0f / std::min(value.radius, ISLMath::FadeZoneBase);
+				value.lightFlags.set(F::OmniDirectional, F::InverseSquare);
+				value.sizeBias = emitter.radius * emitter.radius;
+				value.nativeSpot = { emitter.normal.x, emitter.normal.y, emitter.normal.z, DX12Native::kDirectGlowCone };
+				Source source{};
+				source.light.position = source.restPosition = emitter.position;
+				source.authoredShadowCaster = true;
+				ReadRaster(source.light, value);
+				SetWorldPosition(value, emitter.position);
+				sources.push_back(std::move(source));
+			}
+		}
+
 		void Finalize()
 		{
 			ZoneScopedN("NativeLLF::PackPublication");
@@ -1350,6 +1391,7 @@ namespace NativeLLF
 			append(prepared);
 			frame->preparedCount = uint32_t(sources.size());
 			append(runtime);
+			AppendGlowingSurfaces(sources, outputRaster);
 			for (size_t i = 0; i < representative.size(); ++i)
 				if (originalIdentities[i] && representative[i] != SIZE_MAX)
 					frame->sourceIndices.insert_or_assign(originalIdentities[i], outputIndex[representative[i]]);
@@ -1394,7 +1436,7 @@ namespace NativeLLF
 							const double dz = double(player->z) - light.position.z;
 							source.proximityShadowCaster = DX12Native::ProximityShadowEligible(dx * dx + dy * dy + dz * dz, light.radius, policy);
 						}
-						light.nativeShadowEligible = policy.Admit(source.authoredShadowCaster, source.activeGridShadowCaster, source.proximityShadowCaster);
+						light.nativeShadowEligible = !job.observation->tracedVisibility && policy.Admit(source.authoredShadowCaster, source.activeGridShadowCaster, source.proximityShadowCaster);
 						SetWorldPosition(raster, light.position);
 						} }, [](Work& job) { job.PublishPackedInventory(); });
 		}
@@ -1751,6 +1793,11 @@ namespace NativeLLF
 		input->interval = scene.NativeLLFObservationInterval();
 		TracyPlot("DX12.Workload.LightObservationInterval", int64_t(input->interval));
 		input->rtShadowsOverdrive = scene.RTShadowsOverdrive();
+		input->tracedVisibility = globals::features::dx12Control.ReplacesShadowMaps();
+		if (const auto& direct = globals::features::dx12Control.GetIlluminationSettings().direct; input->tracedVisibility && direct.glowLamps) {
+			input->glowing = scene.GlowingLamps();
+			input->glowStrength = direct.glowStrength;
+		}
 		if (const auto* player = globals::game::player) {
 			const auto position = player->GetPosition();
 			if (std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z))

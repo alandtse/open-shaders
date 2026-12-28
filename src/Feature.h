@@ -270,6 +270,10 @@ public:
 	virtual bool HasRequestedFeatureReplacements() const { return false; }
 	const FeatureReplacement* FindDeclaredReplacement(std::string_view featureShortName, ReplacementState state = ReplacementState::Effective) const;
 	static bool IsFeatureReplaced(std::string_view featureShortName, ReplacementState state);
+	/** @brief Explains which part of another loaded feature this one currently does instead, or returns nullptr. */
+	virtual const char* GetPartialReplacementNote([[maybe_unused]] std::string_view featureShortName) const { return nullptr; }
+	/** @brief Finds the first partial replacement note for a loaded feature. */
+	static const char* FindPartialReplacementNote(std::string_view featureShortName);
 	/** @brief Returns a localized reason while this feature owns another feature's settings. */
 	virtual const char* GetSettingsLockReason(std::string_view featureShortName) const;
 	/** @brief A loaded feature's hold on another feature's settings; empty when nothing owns them. */
@@ -525,6 +529,9 @@ public:
 
 	/** @brief Called after the sky's weather colors update and before Effects11 grades them; for features that rewrite colors the grading reads. */
 	virtual void OnBeforeWeatherColorGrading(RE::Sky* /*a_sky*/) {}
+
+	/** @brief Adjusts the six directional ambient colors of the current sky or interior before the engine publishes them. */
+	virtual void OnSkyAmbientColors(std::span<RE::NiColor> /*a_colors*/) {}
 
 	/** @brief Opts into point-light color processing before opacity and brightness scaling. */
 	virtual bool WantsPointLightColorOverride() const { return false; }

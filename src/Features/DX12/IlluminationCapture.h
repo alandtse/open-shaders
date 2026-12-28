@@ -39,12 +39,19 @@ namespace DX12
 	struct IlluminationPart
 	{
 		uint32_t firstTriangle = 0;
-		std::string path;
+		std::string path, glowPath;
 		float3 tint{ 1, 1, 1 }, emission{};
 		uint32_t flags = 0;
 		bool hasUV = false;
-		// Baked meshes already encode the silhouette in their triangles.
+		// Baked meshes already encode the silhouette in their triangles. Translucent parts store their opacity here.
 		uint32_t alphaCutoff = 0;
+
+		/** @brief Reports a surface bright enough to light its surroundings. */
+		[[nodiscard]] bool Glows() const
+		{
+			constexpr float kMinEmission = 0.1f;
+			return std::max({ emission.x, emission.y, emission.z }) > kMinEmission;
+		}
 
 		bool operator==(const IlluminationPart&) const = default;
 	};
@@ -90,7 +97,13 @@ namespace DX12
 		/** @brief Detect material ranges that need a texture alpha test. */
 		[[nodiscard]] bool HasCutout() const
 		{
-			return std::ranges::any_of(parts, [](const auto& part) { return part.alphaCutoff != 0; });
+			return std::ranges::any_of(parts, [](const auto& part) { return part.alphaCutoff != 0 && !(part.flags & kIlluminationTranslucent); });
+		}
+
+		/** @brief Blended glass takes part in light tint only. */
+		[[nodiscard]] bool HasTranslucent() const
+		{
+			return std::ranges::any_of(parts, [](const auto& part) { return (part.flags & kIlluminationTranslucent) != 0; });
 		}
 
 		/** @brief Returns the size of the retained CPU snapshot. */
@@ -99,7 +112,7 @@ namespace DX12
 			uint64_t bytes = sizeof(*this) + packedUVs.size() * sizeof(uint32_t) + parts.size() * sizeof(IlluminationPart) +
 			                 extraPlacements.size() * sizeof(extraPlacements.front());
 			for (const auto& part : parts)
-				bytes += part.path.size();
+				bytes += part.path.size() + part.glowPath.size();
 			return bytes + (motion ? sizeof(VegetationMotion) : 0);
 		}
 

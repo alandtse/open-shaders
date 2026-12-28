@@ -7,6 +7,7 @@
 #include "IlluminationTerrain.h"
 #include "RE/B/BSLightingShaderMaterialBase.h"
 #include "RE/B/BSLightingShaderMaterialFacegenTint.h"
+#include "RE/B/BSLightingShaderMaterialGlowmap.h"
 #include "RE/B/BSLightingShaderMaterialHairTint.h"
 #include "RE/B/BSLightingShaderMaterialLODLandscape.h"
 #include "RE/B/BSLightingShaderMaterialLandscape.h"
@@ -14,6 +15,7 @@
 #include "RE/B/BSTextureSet.h"
 #include "RE/N/NiAlphaProperty.h"
 #include "RE/N/NiSourceTexture.h"
+#include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "TruePBR/BSLightingShaderMaterialPBRLandscape.h"
 
 namespace DX12
@@ -54,6 +56,32 @@ namespace DX12
 	/** @brief Retains tree probes from the live model so all trunk and leaf pieces bend together. */
 	[[nodiscard]] std::shared_ptr<const VegetationMotion> CaptureTreeMotion(const RE::BSGeometry* geometry);
 
+	/** @brief Finds the texture that limits emission to the glowing parts of a surface. */
+	inline void CaptureGlowMap(IlluminationPart& part, const RE::BSLightingShaderMaterialBase& lighting)
+	{
+		constexpr auto kGlowTexture = static_cast<RE::BSTextureSet::Texture>(2);
+		const auto read = [&](const char* path) {
+			part.glowPath = path ? Util::NormalizeTexturePath(path) : std::string{};
+			if (!Util::IsValidTexturePath(part.glowPath))
+				part.glowPath.clear();
+		};
+		if (globals::features::truePBR.loaded && IsMaterialOfType<BSLightingShaderMaterialPBR>(&lighting)) {
+			const auto& glow = static_cast<const BSLightingShaderMaterialPBR&>(lighting).emissiveTexture;
+			part.flags |= kIlluminationSelfLit;
+			read(glow ? glow->name.c_str() : nullptr);
+			// TruePBR shows no emission without its map.
+			if (part.glowPath.empty())
+				part.emission = {};
+			return;
+		}
+		if (*reinterpret_cast<const uintptr_t*>(&lighting) != RE::VTABLE_BSLightingShaderMaterialGlowmap[0].address())
+			return;
+		const auto& glow = static_cast<const RE::BSLightingShaderMaterialGlowmap&>(lighting).glowTexture;
+		read(glow ? glow->name.c_str() : nullptr);
+		if (const auto textures = part.glowPath.empty() ? lighting.GetTextureSet() : nullptr)
+			read(textures->GetTexturePath(kGlowTexture));
+	}
+
 	/** @brief Copies diffuse parameters once from a live lighting surface, without retaining game resources. */
 	[[nodiscard]] inline IlluminationSource CaptureIlluminationSource(const RE::BSShaderProperty* property, RE::BSGraphics::VertexDesc desc,
 		const RE::NiAlphaProperty* cutout = nullptr, const RE::BSGeometry* geometry = nullptr)
@@ -61,10 +89,13 @@ namespace DX12
 		IlluminationSource source;
 		if (geometry)
 			source.motion = CaptureTreeMotion(geometry);
+		const bool translucent = cutout && cutout->GetAlphaBlending() && !cutout->GetAlphaTesting() && !IlluminationTerrain::IsTerrain(property);
 		if (cutout && (!cutout->GetAlphaTesting() || IlluminationTerrain::IsTerrain(property)))
 			cutout = nullptr;
 		if (cutout)
 			source.material.alphaCutoff = 1;  // A missing material or UV must still reject the card.
+		if (translucent)
+			source.material.flags = TranslucentSurface(false);
 		const auto layout = IlluminationTerrain::CaptureLayout(desc);
 		source.uvOffset = layout.uv;
 		if (!property || !property->material || property->material->GetType() != RE::BSShaderMaterial::Type::kLighting)
@@ -108,6 +139,11 @@ namespace DX12
 			if (IlluminationProjectedSnow(uint64_t(property->flags.underlying()), property->flags.any(Flag::kProjectedUV)))
 				part.flags |= kIlluminationProjectedSnow;
 		}
+		if (translucent) {
+			const bool pbrGlass = globals::features::truePBR.loaded && IsMaterialOfType<BSLightingShaderMaterialPBR>(&lighting);
+			part.flags |= TranslucentSurface(pbrGlass || feature == Feature::kEnvironmentMap || property->flags.any(Flag::kEnvMap));
+			part.alphaCutoff = TranslucentOpacity(lighting.materialAlpha);
+		}
 		if (property->flags.any(Flag::kOwnEmit) && !IlluminationTerrain::IsTerrain(property) && *reinterpret_cast<const uintptr_t*>(property) == RE::VTABLE_BSLightingShaderProperty[0].address()) {
 			const auto* shader = static_cast<const RE::BSLightingShaderProperty*>(property);
 			if (const auto* color = shader->emissiveColor) {
@@ -117,6 +153,7 @@ namespace DX12
 					return std::isfinite(radiance) ? std::clamp(radiance, 0.f, kMaxHalf) : 0.f;
 				};
 				part.emission = float3{ channel(color->red), channel(color->green), channel(color->blue) };
+				CaptureGlowMap(part, lighting);
 			}
 		}
 		return source;

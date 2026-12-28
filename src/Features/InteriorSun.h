@@ -67,6 +67,9 @@ public:
 
 	std::atomic<bool> isInteriorWithSun = false;
 
+	/** @brief Mask texture for the window bars of a diffuse texture. Empty when its rule is limited to named meshes. */
+	static std::string WindowMask(const std::string& path);
+
 	/** @brief Hook that intercepts world space queries to enable/disable interior sun based on cell flags. */
 	struct GetWorldSpace
 	{

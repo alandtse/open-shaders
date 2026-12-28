@@ -1,6 +1,7 @@
 #include "IlluminationAtlas.h"
 #include "DX12NativeCharacterCasters.h"
 #include "IlluminationCapture.h"
+#include "IlluminationCrop.h"
 #include "NativeResourceUpload.h"
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
@@ -12,12 +13,23 @@ namespace DX12Native
 	namespace
 	{
 		constexpr size_t kTileBytes = sizeof(DX12::IlluminationTexture::pixels);
-		constexpr uint32_t kMaxTiles = 8192;
+		constexpr uint32_t kMaxTiles = 8192, kMaxPaneTiles = 1024;
 		constexpr size_t kAlphaWords = kHitTextureSide * kHitTextureSide / sizeof(uint32_t);
 		constexpr size_t kMaxRequestsPerFrame = 128;
 		constexpr float kNeutral = 0.18f;
 		constexpr HitTexture kUnresolved{ { kNeutral, kNeutral, kNeutral }, kHitNoResource };
 		static_assert(DX12::IlluminationTexture::kSide == kHitTextureSide);
+		static_assert(DX12::IlluminationTexture::kMaskSide == kHitMaskSide && DX12::IlluminationTexture::kMaskCoarseSide == kHitMaskCoarseSide);
+
+		std::span<const std::byte> TileContent(const DX12::IlluminationTexture& texture)
+		{
+			return texture.mask.empty() ? std::as_bytes(std::span(texture.pixels)) : std::as_bytes(std::span(texture.mask));
+		}
+
+		uint32_t TileCount(const DX12::IlluminationTexture& texture)
+		{
+			return uint32_t((TileContent(texture).size() + kTileBytes - 1) / kTileBytes);
+		}
 	}
 
 	void CutoutSet::Bind(ID3D12GraphicsCommandList* list, UINT root, D3D12_GPU_VIRTUAL_ADDRESS unused) const
@@ -31,7 +43,7 @@ namespace DX12Native
 		Table next;
 		for (uint32_t i = 0; i < paths.size(); ++i) {
 			const auto& path = paths[i];
-			if (!path.contains('|'))
+			if (!path.contains('|') || path.ends_with(DX12::IlluminationCrop::kMaskSuffix))
 				continue;
 			if (next.words.empty())
 				next.words.resize(paths.size(), kHitNoResource);
@@ -221,7 +233,7 @@ namespace DX12Native
 	{
 		if (!buffer) {
 			const auto budget = VideoMemoryBudget::Query(device, 0).effectiveBytes;
-			capacity = uint32_t(std::min<uint64_t>(kMaxTiles, budget / kTileBytes));
+			capacity = uint32_t(std::min<uint64_t>(content == Content::Panes ? kMaxPaneTiles : kMaxTiles, budget / kTileBytes));
 			if (capacity)
 				buffer = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, CD3DX12_RESOURCE_DESC::Buffer(capacity * kTileBytes),
 					D3D12_RESOURCE_STATE_COMMON, L"RaytracedIllumination::DiffuseTiles");
@@ -243,7 +255,7 @@ namespace DX12Native
 				const auto found = resident.find(geometry->paths[i]);
 				if (found != resident.end())
 					records[i] = found->second;
-				else
+				else if (content == Content::Everything || geometry->panes[i])
 					pending.push_back(i);
 			}
 		}
@@ -267,8 +279,9 @@ namespace DX12Native
 				return false;
 			if (texture->valid) {
 				record.average = texture->average;
-				if (used < capacity) {
-					record.tile = used++;
+				if (const auto tiles = TileCount(*texture); tiles <= capacity - used) {
+					record.tile = used;
+					used += tiles;
 					uploads.push_back(std::move(texture));
 				}
 			}
@@ -294,12 +307,16 @@ namespace DX12Native
 			Util::WriteNativeUpload(materials, records.data(), bytes);
 		slot.materialsRevision = movingReady && pending.empty() ? revision : 0;
 		if (!uploads.empty()) {
-			const auto tileBytes = uploads.size() * kTileBytes;
+			const auto tileBytes = (used - start) * kTileBytes;
 			auto* upload = HitUpload::Reserve(slot.tiles, device, tileBytes, L"RaytracedIllumination::TileUpload");
 			{
 				Util::NativeUploadMapping mapping(upload);
-				for (size_t i = 0; i < uploads.size(); ++i)
-					mapping.Write(i * kTileBytes, uploads[i]->pixels.data(), kTileBytes);
+				size_t offset = 0;
+				for (const auto& texture : uploads) {
+					const auto tile = TileContent(*texture);
+					mapping.Write(offset, tile.data(), tile.size());
+					offset += TileCount(*texture) * kTileBytes;
+				}
 			}
 			list->CopyBufferRegion(buffer.get(), start * kTileBytes, upload, 0, tileBytes);
 			const auto readable = CD3DX12_RESOURCE_BARRIER::Transition(buffer.get(),

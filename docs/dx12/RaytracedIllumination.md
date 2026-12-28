@@ -8,7 +8,7 @@ With the DX12 runtime FSR upscaler active, **Upscaling** offers **FSR automatic 
 
 ## Illumination controls
 
-The **Illumination** tab has four sections. All four signals start with quarter tracing on and checkerboarding off. Existing saved settings take precedence. Missing settings inherit the defaults below.
+The **Illumination** tab has five sections. The four signals below start with quarter tracing on and checkerboarding off. Existing saved settings take precedence. Missing settings inherit the defaults below.
 
 | Section             | Denoiser                 | Initial settings                                                                                                                                                                                                    |
 | ------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -58,6 +58,30 @@ Raytraced Illumination also reshapes placed straight and curved ocean waves. Eac
 Dynamic workload budgeting uses pre-frame-generation timing to raise the minimum gloss for weak reflectors from 0.60 to at most 0.72 under load. The Dev tab shows the current threshold. This adjustment preserves saved settings, water and the trace grids. Native filters use diagonal neighbors at traced checkerboard positions and axial neighbors at holes, including on quarter-resolution grids.
 
 The native filter limits isolated bright points on opaque surfaces automatically. Nearby misses and hits at a different distance can help identify a stray highlight without contributing color across a reflected edge. Strong reflectors have a higher brightness threshold. Narrow glossy lobes use less random spread. **Soften isolated highlights into a glow** starts off and applies stronger compression with a small colored glow when enabled. Both treatments leave mirrors and water alone.
+
+### Direct light in interiors
+
+**Trace direct light** traces lamps, incoming sunlight and glowing surfaces in interior cells. Shadow maps are not drawn there while a traced result is available, and return within four frames if tracing stops or fails. Outdoor cells keep shadow maps and the shadow mask.
+
+The pass samples lamps in proportion to their unshadowed contribution and stores the share of lamp light (RGB) and sunlight (A) that arrives. Materials evaluate their own BRDF and multiply by it. Fog, particles, water, grass and the first-person view read the same ratio from two camera-centered 96³ grids with 24 and 80 unit cells, so their shadows are coarser.
+
+| Control                                   | Default | Notes                                                                                                  |
+| ----------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------ |
+| Lamp rays per pixel                       | 2       | 1 to 4                                                                                                 |
+| Lamp size, Size lamps by reach            | 8, on   | Emitter radius in game units. Inverse-square size affects only falloff                                 |
+| Coloured shadows                          | On      | Glass tints light and other blended surfaces dim it                                                    |
+| Glowing surfaces light the room, strength | On, 1   | Up to 64 emissive patches act as lamps. Patches beside a placed lamp are skipped                       |
+| Contact shadows, length                   | On, 6   | Screen-space march for the first few units                                                             |
+| Surface detail shadows                    | 1       | Normal-map self-shadowing. Height maps and TruePBR use their own                                       |
+| Sun softness                              | 0.5°    | Angular diameter                                                                                       |
+| Lamp fixture clearance                    | 32      | Upper limit for ignoring the mesh that holds a lamp. The amount used is measured per lamp              |
+| All lamps cast shadows                    | On      | Off keeps shadows only for authored shadow casters                                                     |
+| Game ambient light                        | 0       | Share of the authored ambient and unshadowed directional light that remains. Requires diffuse GI       |
+| Smooth shadows                            | On      | Temporal and spatial filtering                                                                         |
+
+Window masks from Interior Sun supply the window bars. Rules limited to named meshes do not apply because the ray scene stores no mesh name. Animated glass casts no colored shadow, and moving emissive objects do not act as lamps. A lamp placed inside solid geometry goes dark while all lamps cast shadows.
+
+The `status` query reports `directLighting.replacesShadowMaps`, `shadowMapDrawsSkipped` and `shadowMapDrawsExecuted`. The executed count stops rising in a settled interior.
 
 ### Direct shadows
 

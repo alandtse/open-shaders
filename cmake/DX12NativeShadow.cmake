@@ -88,9 +88,11 @@ if(NATIVE_SHADOW_DXC)
                     "${_native_source_dir}/IlluminationShading.hlsli"
                     "${_native_source_dir}/IlluminationTraceRay.hlsli"
                     "${_native_source_dir}/IlluminationCutout.hlsli"
+                    "${_native_source_dir}/IlluminationTransmission.hlsli"
                     "${_native_source_dir}/NativeIce.hlsli"
                     "${_native_source_dir}/NativeSnowMaterial.hlsli"
                     "${_native_source_dir}/NativeLightFalloff.hlsli"
+                    "${_native_common_dir}/DirectLightingABI.hlsli"
                     "${_native_common_dir}/IlluminationHit.hlsli"
                     "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
                     "${_native_common_dir}/NativeClusterLayout.hlsli"
@@ -103,6 +105,26 @@ if(NATIVE_SHADOW_DXC)
                     "${_native_common_dir}/NativeRayRegeneration.hlsli"
                 )
             endif()
+        elseif(
+            _name
+                MATCHES
+                "^(MeasureLamps|TraceDirectLighting|AccumulateDirectLighting|FilterDirectLighting|UpdateDirectVolume)$"
+        )
+            set(_source_name "DirectLighting")
+            set(_entry -E ${_name})
+            set(_contracts
+                "${_native_common_dir}/DirectLightingABI.hlsli"
+                "${_native_common_dir}/IlluminationHit.hlsli"
+                "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
+                "${_native_common_dir}/NativeClusterLayout.hlsli"
+                "${_native_common_dir}/NativeRayVisibility.hlsli"
+                "${_native_common_dir}/NativeGeometryMasks.hlsli"
+                "${_native_common_dir}/Random.hlsli"
+                "${_native_common_dir}/Math.hlsli"
+                "${_native_source_dir}/IlluminationCutout.hlsli"
+                "${_native_source_dir}/IlluminationTransmission.hlsli"
+                "${_native_source_dir}/NativeLightFalloff.hlsli"
+            )
         elseif(_name STREQUAL "BuildStaticLightGuide")
             set(_contracts
                 "${_native_common_dir}/NativeRayVisibility.hlsli"

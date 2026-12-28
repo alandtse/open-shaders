@@ -4,6 +4,7 @@
 #include "InteriorSunOpenings.h"
 
 #include "Buffer.h"
+#include "DX12/DX12Control.h"
 #include "EngineFixes/ShadowCascadeCacheFix.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
@@ -49,6 +50,7 @@ namespace
 	struct WindowTextureRule
 	{
 		RE::NiSourceTexturePtr mask;
+		std::string maskPath;
 		bool useDiffuseMask{};
 		bool transmitOnly{};
 		std::optional<std::vector<std::string>> whitelist;
@@ -842,6 +844,7 @@ static void LoadWindowTextureRules(const json& config, std::string_view fileName
 			logger::warn("[Interior Sun] Could not load window shadow texture {} for {} in {}", replacement, source, fileName);
 		} else {
 			rule.mask.reset(static_cast<RE::NiSourceTexture*>(texture.get()));
+			rule.maskPath = std::move(replacement);
 		}
 		windows.masks.emplace(key, std::move(rule));
 	}
@@ -911,6 +914,15 @@ void InteriorSun::SetupResources()
 		windows.pipeline.NativeCameraPaneReady();
 }
 
+std::string InteriorSun::WindowMask(const std::string& path)
+{
+	auto source = path.substr(0, path.find('|'));
+	const auto* rule = FindTextureRule(source.c_str());
+	if (!rule || rule->whitelist)
+		return {};
+	return rule->useDiffuseMask ? std::move(source) : rule->maskPath;
+}
+
 void InteriorSun::PreShadowMaps()
 {
 	if (windowShadersChanged.load(std::memory_order_relaxed) && windowShadersChanged.exchange(false, std::memory_order_acquire))
@@ -924,6 +936,10 @@ void InteriorSun::PreShadowMaps()
 	auto cell = globals::game::tes ? globals::game::tes->interiorCell : nullptr;
 	if (IsInteriorWithSun(cell))
 		ApplyInteriorShadowDistance();
+	if (globals::features::dx12Control.ReplacesShadowMaps()) {
+		suppressedCell.store(nullptr, std::memory_order_relaxed);
+		return;
+	}
 	if (!IsInteriorWithSun(cell) || !globals::shaderCache->IsEnabled() || !globals::state->ShaderEnabled(RE::BSShader::Type::Utility)) {
 		if (windows.cell)
 			OnSceneTransitionReset(true);

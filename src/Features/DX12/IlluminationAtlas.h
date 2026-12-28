@@ -78,11 +78,20 @@ namespace DX12Native
 	class IlluminationAtlas
 	{
 	public:
+		/** @brief Panes limits the tiles to surfaces that tint light, for passes that shade nothing else. */
+		enum class Content
+		{
+			Everything,
+			Panes
+		};
+		explicit IlluminationAtlas(Content requested = Content::Everything) :
+			content(requested) {}
 		/** @brief Publish available material averages and upload newly available texture tiles. */
 		ID3D12Resource* Update(ID3D12Device* device, ID3D12GraphicsCommandList* list, HitUpload& slot, uint32_t scope,
 			const std::shared_ptr<const IlluminationGeometry>& geometry, std::span<const std::string> moving, DX12::IlluminationTextures& textures);
 
 	private:
+		Content content;
 		winrt::com_ptr<ID3D12Resource> buffer;
 		std::weak_ptr<const IlluminationGeometry> published;
 		std::vector<HitTexture> records;

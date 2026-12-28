@@ -1,9 +1,9 @@
 #include "RaytracedIllumination.h"
 
 #include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
-#include "../LightLimitFix/RadiusMath.h"
 #include "../NativeLLF/NativeLLF.h"
 #include "../NativeLLF/NativeLightRenderer.h"
+#include "DX12Control.h"
 #include "DX12GpuRetirement.h"
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
@@ -16,6 +16,7 @@
 #include "IlluminationCapture.h"
 #include "IlluminationDenoise.h"
 #include "IlluminationGeometry.h"
+#include "IlluminationLights.h"
 #include "IlluminationMotion.h"
 #include "IlluminationPipeline.h"
 #include "IlluminationRegeneration.h"
@@ -24,9 +25,9 @@
 #include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
 #include "State.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/AsyncShaderSet.h"
 #include "Utils/D3D.h"
-#include "Utils/PointLightFlags.h"
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
@@ -171,27 +172,6 @@ namespace DX12Native
 			uint64_t completion = 0;
 		};
 
-		// NativeLLF publishes world-space emitters and raster attenuation in the same index order.
-		// Keep empty records for rejected emitters so cluster indices remain valid.
-		HitLight PackSecondaryLight(const NativeLLF::Source& source, const ClusteredLighting::NativeLightData& raster)
-		{
-			using Flag = PointLightFlags::Flags;
-			const auto& light = source.light;
-			const auto& position = light.position;
-			const auto& color = light.color;
-			const WorldClusters::Sphere sphere{ { position.x, position.y, position.z }, light.radius };
-			if ((source.spot && !source.projectionValid) || raster.lightFlags.any(Flag::Disabled) ||
-				!WorldClusters::Valid(sphere) || !std::isfinite(light.fade) || light.fade <= 0 ||
-				!std::isfinite(color.x) || !std::isfinite(color.y) || !std::isfinite(color.z))
-				return {};
-			const bool particle = raster.lightFlags.any(Flag::Particle);
-			const bool inverse = !particle && raster.lightFlags.any(Flag::InverseSquare);
-			constexpr float kParticleExponent = 4.0f;
-			return { { position.x, position.y, position.z, light.radius },
-				{ std::max(color.x, 0.f), std::max(color.y, 0.f), std::max(color.z, 0.f), light.fade },
-				light.nativeSpot, { raster.fadeZone, raster.sizeBias, inverse ? ISLMath::ScaledUnitsSq : 0.f, particle ? kParticleExponent : std::max(light.falloffExponent, 1.f) } };
-		}
-
 		winrt::com_ptr<ID3D12RootSignature> CreateIndirectRoot(ID3D12Device* device)
 		{
 			winrt::com_ptr<ID3D12RootSignature> root;
@@ -335,6 +315,7 @@ namespace DX12Native
 			ID3D11Buffer* areas = water.Get(scope, globals::state->frameCount, reset, traceWater);
 			context->CSSetConstantBuffers(kWaterAreaSlot, 1, &areas);
 			context->CSSetShaderResources(0, UINT(std::size(sources)), sources);
+			ClusteredLighting::BindTracedVisibilityCompute(context);
 			context->CSSetUnorderedAccessViews(0, UINT(std::size(outputs)), outputs, nullptr);
 			context->CSSetShader(prepare.get(), nullptr, 0);
 			context->Dispatch(current->Groups(current->width), current->Groups(current->height), 1);
@@ -349,7 +330,7 @@ namespace DX12Native
 			context->Flush();
 		}
 
-		void BindLights(Submission& slot, TraceConstants& constants, D3D12_CPU_DESCRIPTOR_HANDLE handle, bool shade)
+		void BindLights(Submission& slot, TraceConstants& constants, D3D12_CPU_DESCRIPTOR_HANDLE handle, bool shade, const DX12::DirectLightingSettings& direct)
 		{
 			auto* device = backend.d3d12Device.get();
 			const auto inventory = shade ? NativeLLF::Get().Get(globals::game::graphicsState->GetFrameCount()) : nullptr;
@@ -365,8 +346,14 @@ namespace DX12Native
 				const size_t limit = cluster.resource ? kClusterLightLimit : kClusterDirectIndices;
 				const auto count = std::min({ inventory->sources.size(), inventory->raster.size(), limit });
 				lights.reserve(count);
-				for (size_t i = 0; i < count; ++i)
-					lights.push_back(PackSecondaryLight(inventory->sources[i], inventory->raster[i]));
+				for (size_t i = 0; i < count; ++i) {
+					const auto& source = inventory->sources[i];
+					// Keep empty records for rejected emitters so cluster indices remain valid.
+					if (source.spot && !source.projectionValid)
+						lights.emplace_back();
+					else
+						lights.push_back(constants.flags & kHitTracedLamps ? PackDirectLight(source, inventory->raster[i], direct) : PackHitLight(source, inventory->raster[i]));
+				}
 			}
 			constants.lightCount = uint32_t(lights.size());
 			const auto bytes = lights.size() * sizeof(HitLight);
@@ -392,11 +379,15 @@ namespace DX12Native
 			const bool reflection = (plan.active & kHitReflection) != 0;
 			const bool shade = (settings.TraceGI() && settings.offscreenGI) || (reflection && settings.offscreenReflections);
 			const bool hitData = shade || (plan.active && slot.scene->inputs->illuminationCutouts);
+			const bool tracedLamps = globals::features::dx12Control.ReplacesShadowMaps();
 			constants.flags = plan.active | settings.OcclusionFlags() | (reflection && settings.TraceWater() ? kHitWater : 0) |
 			                  (settings.offscreenGI ? kHitOffscreenGI : 0) |
 			                  (settings.offscreenReflections ? kHitOffscreenReflection : 0) |
 			                  (settings.secondaryShadows ? kHitShadows : 0) |
 			                  (slot.moving ? kHitMoving : 0) |
+			                  (tracedLamps ? kHitTracedLamps : 0) |
+			                  (tracedLamps && settings.direct.colouredShadows && slot.scene->inputs->translucent ? kHitTranslucent : 0) |
+			                  (tracedLamps && settings.direct.glowLamps ? kHitGlowLamps : 0) |
 			                  (slot.targets->distances ? kHitRecordDistances : 0);
 			constants.checkerMask = plan.checker;
 			constants.quarterMask = plan.quarter;
@@ -417,7 +408,7 @@ namespace DX12Native
 			const auto step = device->GetDescriptorHandleIncrementSize(type);
 			const auto begin = upload.heap->GetCPUDescriptorHandleForHeapStart();
 			device->CopyDescriptorsSimple(kInputCount + kOutputCount, begin, slot.targets->heap->GetCPUDescriptorHandleForHeapStart(), type);
-			BindLights(slot, constants, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart - 1, step), shade);
+			BindLights(slot, constants, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart - 1, step), shade, settings.direct);
 
 			constants.staticCount = geometry ? uint32_t(slot.scene->inputs->geometry.size()) : 0;
 			constants.staticTextures = geometry ? uint32_t(geometry->paths.size()) : 0;

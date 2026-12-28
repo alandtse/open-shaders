@@ -16,6 +16,7 @@ HitPart FindPart(ByteAddressBuffer directory, HitInstance instance, uint count, 
 	HitPart part = (HitPart)0;
 	part.tint = 1;
 	part.textureIndex = kHitNoResource;
+	part.maskTexture = kHitNoResource;
 	uint lo = instance.firstPart;
 	uint hi = lo + instance.partCount;
 	[loop] while (lo < hi)
@@ -58,9 +59,8 @@ bool CutoutSample(ByteAddressBuffer tiles, HitPart part, float2 uv)
 	return alpha >= part.alphaCutoff;
 }
 
-bool AcceptCutout(bool moving, uint primitive, float2 barycentrics)
+bool AcceptCutout(bool moving, uint index, uint primitive, float2 barycentrics)
 {
-	const uint index = moving ? InstanceIndex() : InstanceID();
 	if (index >= (moving ? MovingCount : StaticCount))
 		return false;
 	const uint address = index * sizeof(HitInstance);
@@ -90,4 +90,11 @@ bool AcceptCutout(bool moving, uint primitive, float2 barycentrics)
 	const uint4 record = Geometry[NonUniformResourceIndex(instance.geometry)].Load4(16 * (instance.offset + primitive));
 	return CutoutSample(StaticAlpha, part, InterpolateUV(record.yzw, barycentrics));
 }
+
+#if defined(RTI_PIPELINE)
+bool AcceptCutout(bool moving, uint primitive, float2 barycentrics)
+{
+	return AcceptCutout(moving, moving ? InstanceIndex() : InstanceID(), primitive, barycentrics);
+}
+#endif
 #endif

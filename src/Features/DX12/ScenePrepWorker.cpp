@@ -119,7 +119,7 @@ namespace DX12
 		};
 
 		GeometryInspectResult InspectGeometry(
-			RE::BSGeometry& a_geom, ExtractedShapeDesc& a_out, std::string_view& a_outReason, bool illumination, bool vegetation = false)
+			RE::BSGeometry& a_geom, ExtractedShapeDesc& a_out, std::string_view& a_outReason, bool illumination, bool interior, bool vegetation = false)
 		{
 			auto* tri = a_geom.AsTriShape();
 			if (a_geom.AsDynamicTriShape()) {
@@ -139,7 +139,7 @@ namespace DX12
 			const bool needsReadback = illumination && rendererData && DX12Native::NeedsWorldReadback(rendererData->rawVertexData, rendererData->rawIndexData, rendererData->vertexBuffer, rendererData->indexBuffer);
 			auto participation = DX12Native::ClassifyGeometry(a_geom, !vegetation && !needsReadback);
 			if (illumination)
-				participation = DX12Native::ExtendIlluminationCoverage(a_geom, participation, UINT32_MAX);
+				participation = DX12Native::ExtendIlluminationCoverage(a_geom, participation, UINT32_MAX, interior);
 			if (!participation)
 				return GeometryInspectResult::SkippedNonShadow;
 			if (needsReadback) {
@@ -163,7 +163,7 @@ namespace DX12
 					a_outReason = kRejectUnsupportedAlphaMaterial;
 					return GeometryInspectResult::Rejected;
 				}
-			} else if (!terrain && runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending() && !runtime.alphaProperty->GetAlphaTesting()) {
+			} else if (!terrain && !participation.translucent && runtime.alphaProperty && runtime.alphaProperty->GetAlphaBlending() && !runtime.alphaProperty->GetAlphaTesting()) {
 				a_outReason = kRejectAlphaBlendedGeometry;
 				return GeometryInspectResult::Rejected;
 			}
@@ -296,7 +296,7 @@ namespace DX12
 			const uint32_t ordinal = a_shapeOrdinal++;
 			ExtractedShapeDesc extracted{};
 			std::string_view rejectReason;
-			const auto status = InspectGeometry(*geom, extracted, rejectReason, a_request.illumination, attached.vegetation);
+			const auto status = InspectGeometry(*geom, extracted, rejectReason, a_request.illumination, !a_request.worldspace, attached.vegetation);
 			if (status == GeometryInspectResult::SkippedNonShadow)
 				return;
 			if (status == GeometryInspectResult::Rejected) {
@@ -414,7 +414,7 @@ namespace DX12
 
 		void WalkDemandModelSubtree(
 			RE::NiAVObject* a_obj, const AffineTransform& a_parentTransform, uint32_t& a_shapeOrdinal,
-			uint32_t a_depth, CachedModelExtraction& a_out, bool illumination, const SwitchPath& a_path = {})
+			uint32_t a_depth, CachedModelExtraction& a_out, bool illumination, bool interior, const SwitchPath& a_path = {})
 		{
 			if (!a_obj || a_obj->GetAppCulled())
 				return;
@@ -433,7 +433,7 @@ namespace DX12
 			const auto currentTransform = ComposeAffine(a_parentTransform, FromNiTransform(a_obj->local));
 			if (auto* node = a_obj->AsNode()) {
 				VisitChildPaths(*node, a_depth, a_path, [&](RE::NiAVObject* a_child, const SwitchPath& path) {
-					WalkDemandModelSubtree(a_child, currentTransform, a_shapeOrdinal, a_depth + 1, a_out, illumination, path);
+					WalkDemandModelSubtree(a_child, currentTransform, a_shapeOrdinal, a_depth + 1, a_out, illumination, interior, path);
 				});
 				return;
 			}
@@ -444,7 +444,7 @@ namespace DX12
 			const uint32_t ordinal = a_shapeOrdinal++;
 			ExtractedShapeDesc extracted{};
 			std::string_view rejectReason;
-			const auto status = InspectGeometry(*geom, extracted, rejectReason, illumination);
+			const auto status = InspectGeometry(*geom, extracted, rejectReason, illumination, interior);
 			if (status == GeometryInspectResult::SkippedNonShadow)
 				return;
 			if (status == GeometryInspectResult::Rejected) {
@@ -1406,7 +1406,7 @@ namespace DX12
 					++fresh->missing;
 				} else {
 					uint32_t ordinal = 0;
-					WalkDemandModelSubtree(modelRoot.get(), AffineTransform{}, ordinal, 0, *fresh, request.illumination);
+					WalkDemandModelSubtree(modelRoot.get(), AffineTransform{}, ordinal, 0, *fresh, request.illumination, !request.worldspace);
 					if (fresh->shapes.empty() && fresh->alphaShapes.empty() && !fresh->missing) {
 						uint32_t ignored = 0;
 						RecordRejection(fresh->rejections, ignored, kRejectNoOpaqueTriangles);

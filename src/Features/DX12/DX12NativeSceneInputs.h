@@ -17,7 +17,7 @@ namespace DX12Native
 		std::unordered_multimap<uintptr_t, size_t> casterSources;
 		uint64_t geometryRevision = 0;
 		size_t preparedShapes = 0, observedShapes = 0, duplicateShapes = 0;
-		size_t preparedInstanceCount = 0, illuminationOnly = 0, illuminationCutouts = 0;
+		size_t preparedInstanceCount = 0, illuminationOnly = 0, illuminationCutouts = 0, translucent = 0;
 		size_t extraPlacements = 0, movingVegetation = 0, pendingInstances = 0;
 		uint64_t triangles = 0;
 
