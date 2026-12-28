@@ -7751,6 +7751,8 @@
     "menu.dx12.illumination.checker_tip": "Trace alternating pixels on the selected trace grid. The pattern swaps each frame.",
     "menu.dx12.illumination.denoiser": "Denoiser",
     "menu.dx12.illumination.denoiser_tip": "Native filters this signal using surface motion and nearby samples. FSR uses its own history and falls back to Native when unavailable.",
+    "menu.dx12.illumination.edge_glow": "Soften isolated highlights into a glow",
+    "menu.dx12.illumination.edge_glow_tip": "Use nearby reflection samples to soften stray bright points. Adds filtering work on rougher opaque surfaces. Mirrors and water stay sharp.",
     "menu.dx12.illumination.emitter": "Local emitter radius (game units)",
     "menu.dx12.illumination.enable_gi": "Enable diffuse GI",
     "menu.dx12.illumination.enable_reflections": "Enable reflections",

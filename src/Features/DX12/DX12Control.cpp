@@ -348,6 +348,8 @@ void DX12Control::DrawIlluminationSettings()
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_reflections", "Offscreen reflections"), &values.offscreenReflections,
 			T("menu.dx12.illumination.offscreen_reflections_tip", "Use low-resolution diffuse textures for reflected surfaces with no recent screen sample."));
 		changed |= nativeTrace("Reflections", values.reflectionTrace, values.reflectionNative);
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.edge_glow", "Soften isolated highlights into a glow"), &values.reflectionEdgeGlow,
+			T("menu.dx12.illumination.edge_glow_tip", "Use nearby reflection samples to soften stray bright points. Adds filtering work on rougher opaque surfaces. Mirrors and water stay sharp."));
 		changed |= ImGui::Checkbox(T("menu.dx12.illumination.water", "Trace water reflections"), &values.waterReflections);
 		Util::HoverTip(T("menu.dx12.illumination.water_tip", "Water shares the sampling pattern and native filter with opaque reflections. It takes priority over the surface beneath it."));
 		ImGui::BeginDisabled(!values.waterReflections);

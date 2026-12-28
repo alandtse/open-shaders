@@ -119,6 +119,7 @@ namespace DX12
 		bool offscreenReflections = true;
 		bool secondaryShadows = true;
 		bool glossyReflectionsOnly = true;
+		bool reflectionEdgeGlow = false;
 		float giStrength = 1.20f;
 		float reflectionStrength = 1.0f;
 		float giDistance = kDefaultDistance;
@@ -167,7 +168,7 @@ namespace DX12
 				aoRadius != old.aoRadius || aoStrength != old.aoStrength)
 				mask |= kHitAO;
 			if (enableReflections != old.enableReflections || reflectionTrace != old.reflectionTrace ||
-				glossyReflectionsOnly != old.glossyReflectionsOnly ||
+				glossyReflectionsOnly != old.glossyReflectionsOnly || reflectionEdgeGlow != old.reflectionEdgeGlow ||
 				reflectionNative != old.reflectionNative || reflectionStrength != old.reflectionStrength ||
 				reflectionDistance != old.reflectionDistance ||
 				offscreenReflections != old.offscreenReflections || secondaryShadows != old.secondaryShadows ||
@@ -192,7 +193,7 @@ namespace DX12
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(
 		IlluminationSettings, enableGI, enableReflections, waterReflections, offscreenGI, offscreenReflections,
-		secondaryShadows, glossyReflectionsOnly, giStrength, reflectionStrength, giDistance, reflectionDistance,
+		secondaryShadows, glossyReflectionsOnly, reflectionEdgeGlow, giStrength, reflectionStrength, giDistance, reflectionDistance,
 		maxRoughness, giTrace, reflectionTrace,
 		occlusion, aoRadius, aoStrength, waterReflectionStrength, reflectionGlossiness, stochasticShadows, dominantLight,
 		emitterRadius, angularRadius, shadowTrace, aoTrace, reflectionNative, aoNative)
@@ -243,6 +244,7 @@ namespace DX12
 		toggle("enableGI", values.enableGI);
 		toggle("enableReflections", values.enableReflections);
 		toggle("glossyReflectionsOnly", values.glossyReflectionsOnly);
+		toggle("reflectionEdgeGlow", values.reflectionEdgeGlow);
 		toggle("waterReflections", values.waterReflections);
 		toggle("offscreenGI", values.offscreenGI);
 		toggle("offscreenReflections", values.offscreenReflections);

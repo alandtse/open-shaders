@@ -28,9 +28,10 @@ namespace DX12Native
 			float jitterX, jitterY;
 			UINT quarter, checker;
 			DX12::NativeFilterSettings ao, reflection;
+			UINT edgeGlow;
 		};
 		constexpr UINT kWords = sizeof(Constants) / sizeof(uint32_t);
-		static_assert(kWords == 16);
+		static_assert(kWords == 17);
 		struct History
 		{
 			winrt::com_ptr<ID3D12Resource> guide, spatialReflection;
@@ -159,7 +160,8 @@ namespace DX12Native
 			const UINT quarter = inputs.scale == 1 ? inputs.quarter : 0u;
 			const UINT native = channels & ~regenerated;
 			const Constants params{ width, height, native, contiguous ? native & ~reset : 0u, jitterX - x, jitterY - y,
-				quarter, inputs.checker, inputs.settings->aoNative, inputs.settings->reflectionNative };
+				quarter, inputs.checker, inputs.settings->aoNative, inputs.settings->reflectionNative,
+				UINT(inputs.settings->reflectionEdgeGlow) };
 
 			std::array<D3D12_RESOURCE_BARRIER, 6> barriers;
 			UINT count = 0;

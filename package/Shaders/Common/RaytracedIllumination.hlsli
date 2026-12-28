@@ -59,12 +59,17 @@ namespace RaytracedIllumination
 		return abs(height - sampleHeight) <= max(minimumPlaneTolerance, abs(height) * halfRelativePrecision);
 	}
 
+	float PeakChannel(float3 color)
+	{
+		return max(color.r, max(color.g, color.b));
+	}
+
 	float3 LegacyF0(float3 specular, float gloss)
 	{
 		const float dielectric = 0.04f;
 		const float maximum = 0.95f;
 		specular = max(specular, 0.0f) * dielectric;
-		const float peak = max(specular.r, max(specular.g, specular.b));
+		const float peak = PeakChannel(specular);
 		return specular * (saturate(gloss) * maximum / max(maximum, peak));
 	}
 
@@ -79,7 +84,7 @@ namespace RaytracedIllumination
 	float OpaqueReflectionWeight(float3 reflectance, float gloss, uint controls)
 	{
 		const float minimumGloss = f16tof32(controls >> 16);
-		const float peak = max(reflectance.r, max(reflectance.g, reflectance.b));
+		const float peak = PeakChannel(reflectance);
 		if (minimumGloss < 0 || !(peak > 0))
 			return 0;
 		if (minimumGloss == 0)

@@ -242,6 +242,7 @@ TEST_CASE("Illumination presets retain sampling, native filters and supported FS
 	settings.angularRadius = 1.25f;
 	settings.reflectionGlossiness = 0.8f;
 	settings.glossyReflectionsOnly = false;
+	settings.reflectionEdgeGlow = true;
 	settings.occlusion = AmbientOcclusion::RayTraced;
 	settings.shadowTrace = { .checkerboard = true, .quarter = false };
 	settings.giTrace = { false, true, false, { 8.f, 0.7f, 10.f, 1.f, 0.f, 0.1f } };
@@ -261,6 +262,10 @@ TEST_CASE("Illumination presets retain sampling, native filters and supported FS
 	CHECK(old.shadowTrace == IlluminationSampling{});
 	CHECK(old.giTrace.fsr == IlluminationSettings{}.giTrace.fsr);
 	CHECK(old.glossyReflectionsOnly);
+	CHECK_FALSE(old.reflectionEdgeGlow);
+	settings = old;
+	settings.reflectionEdgeGlow = true;
+	CHECK(settings.HistoryResetMask(old) == DX12Native::kHitReflection);
 }
 
 TEST_CASE("Budget pressure trims weak reflections without changing the trace grid", "[dx12][runtime-task]")

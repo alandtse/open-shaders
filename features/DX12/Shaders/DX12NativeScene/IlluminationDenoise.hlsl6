@@ -32,6 +32,7 @@ cbuffer Parameters : register(b0)
 	uint Checker;
 	FilterSettings AO;
 	FilterSettings Reflection;
+	uint EdgeGlow;
 };
 
 // Guide.w packs GI age (4 bits), spatial AO + 1 (10), reflection class (2) and FP16 hit distance (16).
@@ -112,6 +113,37 @@ Receiver GetReceiver(uint2 p, bool water)
 	return r;
 }
 
+struct Highlight
+{
+	float3 weighted;
+	float peak;
+	float support;
+	uint count;
+};
+
+void TrackHighlight(inout Highlight best, float3 color, float weight)
+{
+	const float peak = RaytracedIllumination::PeakChannel(color);
+	best.support = max(best.support, min(best.peak, peak));
+	if (peak > best.peak) {
+		best.peak = peak;
+		best.weighted = color * weight;
+	}
+	++best.count;
+}
+
+// Scaling the brightest tap in place preserves its hue and spatial footprint.
+float3 SoftenHighlight(Highlight best, float3 history, float3 sum)
+{
+	static const float kMinimumPeak = 0.25f;
+	static const float kContrast = 4.0f;
+	static const float kGlow = 0.125f;
+	const float limit = max(kMinimumPeak, kContrast * max(best.support, RaytracedIllumination::PeakChannel(history)));
+	const float excess = max(0, best.peak - limit);
+	const float glow = kGlow * excess / (kGlow + excess);
+	return max(0, sum - best.weighted * ((excess - glow) / max(kMinimumPeak, best.peak)));
+}
+
 float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, out uint age, out float4 spatial)
 {
 	age = 0;
@@ -176,6 +208,10 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 	float weight = sampled ? 1 : 0;
 	float4 lower = sampled ? center : 65504;
 	float4 upper = max(0, sum);
+	const bool soften = reflection && EdgeGlow != 0 && !r.water && lobe > 0;
+	Highlight best = (Highlight)0;
+	[branch] if (soften && sampled)
+		TrackHighlight(best, center.rgb, 1);
 	static const int2 kCross[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
 	static const int2 kDiagonal[] = { int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1) };
 	static const int2 kCorners[] = { int2(0, 0), int2(1, 0), int2(0, 1), int2(1, 1) };
@@ -208,6 +244,8 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 		if (reflection && !sampled && weight == 0)
 			hit = Distances[tap].y;
 		const float w = sampled ? filter / kTapCount : 1;
+		[branch] if (soften)
+			TrackHighlight(best, value.rgb, w);
 		sum += w * value;
 		weight += w;
 		lower = min(lower, value);
@@ -219,6 +257,10 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 			fallback.a = oldAO ? old.a : center.a;
 		return fallback;
 	}
+	// Require two other observations so a lone edge sample cannot dim itself.
+	static const uint kMinimumObservations = 3;
+	[branch] if (soften && best.count + oldAge >= kMinimumObservations)
+		sum.rgb = SoftenHighlight(best, old.rgb, sum.rgb);
 	spatial = sum / weight;
 	float4 result = spatial;
 	if (oldAge || oldAO) {
