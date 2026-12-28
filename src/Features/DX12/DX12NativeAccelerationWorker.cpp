@@ -237,7 +237,8 @@ namespace DX12Native
 					!(completed && completed->inputs->residency == a_state->inputs->residency && a_state->inputs->illuminationOnly) &&
 					!acceleration.CanRetryCore(*a_state->inputs))
 					deferredRevision = a_state->inputs->residency->illuminationBaseRevision ?
-					                       a_state->inputs->residency->illuminationBaseRevision : a_state->inputs->geometryRevision;
+					                       a_state->inputs->residency->illuminationBaseRevision :
+					                       a_state->inputs->geometryRevision;
 				failure = acceleration.Failure();
 				needsAdvance = (a_state->inputs && !a_state->inputs->geometry.empty() && (!completed || completed->geometryRevision != a_state->inputs->geometryRevision)) ||
 				               acceleration.HasPendingBuilds();

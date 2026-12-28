@@ -21,16 +21,13 @@ struct VisibilityPayload
 	hit.distance = -1.0f;
 }
 
-[shader("anyhit")]
-void IlluminationAnyHit(inout VisibilityPayload hit, BuiltInTriangleIntersectionAttributes attributes)
+	[shader("anyhit")] void IlluminationAnyHit(inout VisibilityPayload hit, BuiltInTriangleIntersectionAttributes attributes)
 {
 	if (!AcceptCutout(hit.surface.x != 0u, PrimitiveIndex(), attributes.barycentrics))
 		IgnoreHit();
 }
 
-[shader("closesthit")]
-void IlluminationClosestHit(inout VisibilityPayload hit, BuiltInTriangleIntersectionAttributes attributes)
-{
+[shader("closesthit")] void IlluminationClosestHit(inout VisibilityPayload hit, BuiltInTriangleIntersectionAttributes attributes) {
 	hit.distance = RayTCurrent();
 	hit.surface = uint2(InstanceIndex(), GeometryIndex());
 }

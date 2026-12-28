@@ -1654,7 +1654,8 @@ PS_OUTPUT main(PS_INPUT input)
 
 #					if defined(NATIVE_SHORE_WASH)
 	float4 shoreFoam = 0;
-	[branch] if (wash.foam > 0) {
+	[branch] if (wash.foam > 0)
+	{
 		const float3 sky = Color::Ambient(ShadowSampling::GetRawAmbientLighting()) * skylightingDiffuse;
 		const float3 sun = ShadowSampling::GetDirectionalLighting() * GetLdotN(normal) * surfaceShadow;
 		shoreFoam = float4(Color::Diffuse(NativeShoreWave::foamTint) * (sky + sun), wash.foam);
@@ -1757,7 +1758,8 @@ PS_OUTPUT main(PS_INPUT input)
 #							if defined(REFRACTIONS)
 	waterOpacity *= 1 - wash.exposed;
 #							endif
-	[branch] if (shoreFoam.a > 0) {
+	[branch] if (shoreFoam.a > 0)
+	{
 		const float4 surface = NativeShoreWave::Composite(float4(finalColorPreFog, waterOpacity), shoreFoam);
 		finalColorPreFog = surface.rgb;
 		waterOpacity = surface.a;

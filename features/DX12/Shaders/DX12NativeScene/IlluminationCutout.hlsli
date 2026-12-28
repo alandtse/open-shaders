@@ -18,7 +18,8 @@ HitPart FindPart(ByteAddressBuffer directory, HitInstance instance, uint count, 
 	part.textureIndex = kHitNoResource;
 	uint lo = instance.firstPart;
 	uint hi = lo + instance.partCount;
-	[loop] while (lo < hi) {
+	[loop] while (lo < hi)
+	{
 		const uint mid = lo + (hi - lo) / 2;
 		const HitPart candidate = directory.Load<HitPart>(count * sizeof(HitInstance) + mid * sizeof(HitPart));
 		if (candidate.firstTriangle <= primitive) {

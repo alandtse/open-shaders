@@ -865,7 +865,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>(globals::features::dx12Control.ExecutesRaytracedIllumination());
 	const bool developer = globals::state && globals::state->IsDeveloperMode();
 	const bool auditMovers = developer && globals::features::dx12Control.ExecutesRaytracedIllumination() &&
-							 coverageAudit.load(std::memory_order_relaxed);
+	                         coverageAudit.load(std::memory_order_relaxed);
 	characterCasters->Publish(*backend, frame, built->scope,
 		DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval, auditMovers);
 	auto characters = characterCasters->Get(frame, built->scope);

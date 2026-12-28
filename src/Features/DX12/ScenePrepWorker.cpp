@@ -136,8 +136,7 @@ namespace DX12
 				return GeometryInspectResult::Rejected;
 			}
 			const auto* rendererData = runtime.rendererData;
-			const bool needsReadback = illumination && rendererData && DX12Native::NeedsWorldReadback(
-				rendererData->rawVertexData, rendererData->rawIndexData, rendererData->vertexBuffer, rendererData->indexBuffer);
+			const bool needsReadback = illumination && rendererData && DX12Native::NeedsWorldReadback(rendererData->rawVertexData, rendererData->rawIndexData, rendererData->vertexBuffer, rendererData->indexBuffer);
 			auto participation = DX12Native::ClassifyGeometry(a_geom, !vegetation && !needsReadback);
 			if (illumination)
 				participation = DX12Native::ExtendIlluminationCoverage(a_geom, participation, UINT32_MAX);

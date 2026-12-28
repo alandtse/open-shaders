@@ -13,8 +13,8 @@
 #include "IlluminationShadowFilter.h"
 #include "NativeLightPublication.h"
 #include "NativePipelineStartup.h"
-#include "NativeShaders.h"
 #include "NativeResourceUpload.h"
+#include "NativeShaders.h"
 #include "ShadowSlotPolicy.h"
 #include "SurfaceVisibilityDeadline.h"
 #include "Utils/D3D.h"
@@ -426,7 +426,7 @@ namespace DX12Native
 			auto selection = std::make_shared<Selection>();
 			selection->mapping.resize(count, UINT32_MAX);
 			if (!controls.UsesStaticGuides() || (controls.illumination &&
-				(!cutouts || !cutouts->staticReady || cutouts->geometry.lock() != scene->illumination)))
+													(!cutouts || !cutouts->staticReady || cutouts->geometry.lock() != scene->illumination)))
 				return selection;
 			device = backend.d3d12Device;
 			if (pending && pending->done.load(std::memory_order_acquire)) {
@@ -571,7 +571,7 @@ namespace DX12Native
 		static constexpr UINT64 kRecordsOffset = sizeof(NativeLLF::Frame::shadowSourceWords);
 		static_assert(kRecordsOffset % D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT == 0);
 		winrt::com_ptr<ID3D12Resource> upload, local;
-		bool resident = false;  // Only the serialized visibility submissions read or update this flag.
+		bool resident = false;         // Only the serialized visibility submissions read or update this flag.
 		ClusterResource earlyCluster;  // Render-owner lease; recording receives its own copy.
 
 		static uint32_t Count(const NativeLLF::Frame& inventory)

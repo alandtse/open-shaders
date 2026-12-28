@@ -1,10 +1,10 @@
 #pragma once
 
-#include "Globals.h"
+#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 #include "Buffer.h"
+#include "Globals.h"
 #include "Utils/GameConstants.h"
 #include "Utils/MathUtils.h"
-#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 
 #include <algorithm>
 #include <array>

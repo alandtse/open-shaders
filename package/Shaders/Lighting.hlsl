@@ -4049,54 +4049,57 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	{
 #	if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
 		float tracedDirectional;
-		[branch] if (!LightLimitFix::FirstPerson && NativeDirectionalShadow(uint2(input.Position.xy), length(viewPosition), tracedDirectional)) {
+		[branch] if (!LightLimitFix::FirstPerson && NativeDirectionalShadow(uint2(input.Position.xy), length(viewPosition), tracedDirectional))
+		{
 			dirDetailedShadow = dirSoftShadow = tracedDirectional;
 			nativeContactWeight = 0;
-		} else {
+		}
+		else
+		{
 #	endif
 #	if !defined(LOD)
-		// On non-deferred passes, use the cheaper VSM shadows if available
+			// On non-deferred passes, use the cheaper VSM shadows if available
 #		if defined(LIGHT_LIMIT_FIX) && (defined(DEFERRED) || !defined(VOLUMETRIC_SHADOWS))
 #			if defined(DEFERRED) && (defined(VOLUMETRIC_SHADOWS) || defined(TREE_ANIM))
-		float llfDirectionalCoverage = 0.0;
-		dirDetailedShadow = LightLimitFix::GetDirectionalShadowWithNormal(input.WorldPosition.xyz, worldPositionWS, sunShadowNormal, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
+			float llfDirectionalCoverage = 0.0;
+			dirDetailedShadow = LightLimitFix::GetDirectionalShadowWithNormal(input.WorldPosition.xyz, worldPositionWS, sunShadowNormal, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
 #				if defined(TREE_ANIM)
-		foliageDirectionalShadowScale = Foliage::GetDirectionalShadowScale(dirDetailedShadow, llfDirectionalCoverage);
+			foliageDirectionalShadowScale = Foliage::GetDirectionalShadowScale(dirDetailedShadow, llfDirectionalCoverage);
 #				endif
 #			else
-		float llfDirectionalCoverage;
-		dirDetailedShadow = LightLimitFix::GetDirectionalShadowWithNormal(input.WorldPosition.xyz, worldPositionWS, sunShadowNormal, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
+			float llfDirectionalCoverage;
+			dirDetailedShadow = LightLimitFix::GetDirectionalShadowWithNormal(input.WorldPosition.xyz, worldPositionWS, sunShadowNormal, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
 #			endif
 #		elif !defined(LIGHT_LIMIT_FIX)
-		if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) {
-			dirDetailedShadow = shadowColor.x;
-			if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow)
-				detailedWindowWeight = 1.0;
-		}
+			if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) {
+				dirDetailedShadow = shadowColor.x;
+				if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow)
+					detailedWindowWeight = 1.0;
+			}
 #		endif  // LIGHT_LIMIT_FIX
 
 #		if defined(VOLUMETRIC_SHADOWS)
-		float vsmDetailedShadow = 1.0;
-		dirSoftShadow = VolumetricShadows::GetVSMShadow2D(input.WorldPosition.xyz, worldPositionWS, eyeIndex, vsmDetailedShadow);
+			float vsmDetailedShadow = 1.0;
+			dirSoftShadow = VolumetricShadows::GetVSMShadow2D(input.WorldPosition.xyz, worldPositionWS, eyeIndex, vsmDetailedShadow);
 #			if defined(LIGHT_LIMIT_FIX) && defined(DEFERRED)
-		dirSoftShadow = lerp(dirSoftShadow, max(dirSoftShadow, dirDetailedShadow), llfDirectionalCoverage);
+			dirSoftShadow = lerp(dirSoftShadow, max(dirSoftShadow, dirDetailedShadow), llfDirectionalCoverage);
 #			elif !defined(LIGHT_LIMIT_FIX)
-		dirSoftShadow = max(dirSoftShadow * windowVisibility, dirDetailedShadow * detailedWindowWeight);
-		softWindowWeight = 1.0;
+			dirSoftShadow = max(dirSoftShadow * windowVisibility, dirDetailedShadow * detailedWindowWeight);
+			softWindowWeight = 1.0;
 #			else
-		dirSoftShadow = max(dirSoftShadow, dirDetailedShadow);
+			dirSoftShadow = max(dirSoftShadow, dirDetailedShadow);
 #			endif
 
 #			if !defined(LIGHT_LIMIT_FIX)
-		if (!(Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir))
-			dirDetailedShadow = vsmDetailedShadow;
+			if (!(Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir))
+				dirDetailedShadow = vsmDetailedShadow;
 #			elif !(defined(DEFERRED))
-		dirDetailedShadow = vsmDetailedShadow;
+			dirDetailedShadow = vsmDetailedShadow;
 #			endif
 
 #		elif !defined(VOLUMETRIC_SHADOWS)
-		dirSoftShadow = dirDetailedShadow;
-		softWindowWeight = detailedWindowWeight;
+			dirSoftShadow = dirDetailedShadow;
+			softWindowWeight = detailedWindowWeight;
 #		endif  // VOLUMETRIC_SHADOWS
 #	endif
 #	if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)

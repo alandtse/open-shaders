@@ -444,7 +444,8 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #if defined(RAYTRACED_ILLUMINATION)
 	uint2 coverageSize;
 	CoverageDepth.GetDimensions(coverageSize.x, coverageSize.y);
-	[branch] if (all(dispatchID.xy < coverageSize)) {
+	[branch] if (all(dispatchID.xy < coverageSize))
+	{
 		const float primary = abs(asfloat(CoverageDepth[dispatchID.xy]));
 		if (!primary)
 			color = rasterDistance ? float3(1, 0, 1) : 0;

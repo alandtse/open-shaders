@@ -10,34 +10,34 @@ With the DX12 runtime FSR upscaler active, **Upscaling** offers **FSR automatic 
 
 The **Illumination** tab has four sections. All four signals start with quarter tracing on and checkerboarding off. Existing saved settings take precedence. Missing settings inherit the defaults below.
 
-| Section | Denoiser | Initial settings |
-| --- | --- | --- |
-| Shadows | Native visibility filter | Dominant light and stochastic sampling on, local radius 1.00 game unit, angular radius 0.27° |
-| Global illumination | FSR Ray Regeneration | Diffuse GI and offscreen GI on, strength 1.20, distance 8192 game units. Normal strength 16, radiance clipping 4 standard deviations |
-| Ambient occlusion | Native universal | Ray traced, radius 32 game units, strength 1.00. Screen-space AO uses four depth samples and adds four diagonal samples where it detects occlusion. The sampling radius follows the projected size of the AO radius |
-| Reflections | Native universal | Opaque and water reflections on, glossiness 0.50, water strength 0.35 |
+| Section             | Denoiser                 | Initial settings                                                                                                                                                                                                    |
+| ------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shadows             | Native visibility filter | Dominant light and stochastic sampling on, local radius 1.00 game unit, angular radius 0.27°                                                                                                                        |
+| Global illumination | FSR Ray Regeneration     | Diffuse GI and offscreen GI on, strength 1.20, distance 8192 game units. Normal strength 16, radiance clipping 4 standard deviations                                                                                |
+| Ambient occlusion   | Native universal         | Ray traced, radius 32 game units, strength 1.00. Screen-space AO uses four depth samples and adds four diagonal samples where it detects occlusion. The sampling radius follows the projected size of the AO radius |
+| Reflections         | Native universal         | Opaque and water reflections on, glossiness 0.50, water strength 0.35                                                                                                                                               |
 
 ### Sampling and reconstruction
 
 The shared camera pass traces one primary ray per internal render pixel before upscaling. The receiver depth, material guides and reconstructed lighting cover that same grid. Changing an individual trace setting changes only the secondary work. Compared with older all-quarter presets, this increases primary traversal and memory use. A quarter-resolution GI provider still processes its smaller input grid.
 
-| Quarter trace | Checkerboard | Scheduled positions per signal |
-| --- | --- | --- |
-| Off | Off | Every pixel |
-| Off | On | Alternate pixels, exchanging parity each frame |
-| On | Off | One rotating position in each 2×2 block |
-| On | On | One rotating position in alternating 2×2 blocks |
+| Quarter trace | Checkerboard | Scheduled positions per signal                  |
+| ------------- | ------------ | ----------------------------------------------- |
+| Off           | Off          | Every pixel                                     |
+| Off           | On           | Alternate pixels, exchanging parity each frame  |
+| On            | Off          | One rotating position in each 2×2 block         |
+| On            | On           | One rotating position in alternating 2×2 blocks |
 
 For checkerboard reflections with quarter shadows and quarter GI, each complete 2×2 block reserves two positions for reflections and one each for shadows and GI. The positions rotate over four frames. With both switches on for one signal, it takes eight frames to visit all positions. Partial blocks at odd edges use the last valid row or column. A scheduled position can still skip work on a camera miss, a nonreflective material or a receiver with no relevant lights. Ray-traced AO shares the diffuse ray wherever the masks overlap.
 
 Each signal has **Native reconstruction** settings. For GI select **Native universal** to edit them. AO uses them in **Ray traced** mode. **Spatial strength** controls how much nearby samples influence a traced pixel. Empty positions still need compatible neighbors. **Edge protection** reduces the contribution of samples that approach the depth or normal limits. The shadow pass uses depth and the sign of the receiver distance because material normals arrive later.
 
 | Native signal | Spatial strength | Effective history (frames) | History weight | Relative depth tolerance | Minimum normal agreement |
-| --- | --- | --- | --- | --- | --- |
-| Shadows | 1.50 | 1 | 0.15 | 0.006 | — |
-| GI | 1.00 | 3 | 0.50 | 0.015 | 0.900 |
-| AO | 1.00 | 1 | 0.50 | 0.015 | 0.900 |
-| Reflections | 1.00 | 1 | 0.50 | 0.015 | 0.900 |
+| ------------- | ---------------- | -------------------------- | -------------- | ------------------------ | ------------------------ |
+| Shadows       | 1.50             | 1                          | 0.15           | 0.006                    | —                        |
+| GI            | 1.00             | 3                          | 0.50           | 0.015                    | 0.900                    |
+| AO            | 1.00             | 1                          | 0.50           | 0.015                    | 0.900                    |
+| Reflections   | 1.00             | 1                          | 0.50           | 0.015                    | 0.900                    |
 
 Edge protection starts at 1.00. Setting the history weight or frame count to zero disables temporal reuse for that signal. At one frame, shadows, AO and reflections store the previous spatial result before blending. GI and longer histories use a running blend with the sample age capped at the selected count, up to eight frames. Camera cuts, scene changes and frame gaps invalidate history. Older presets retain their existing fields.
 

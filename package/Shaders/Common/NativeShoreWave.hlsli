@@ -216,7 +216,8 @@ namespace NativeShoreWave
 		const float3 bedX = ddx(bed);
 		const float3 bedY = ddy(bed);
 		const float footprint = fwidth(relativeDepth);
-		[branch] if (relativeDepth > 0 && relativeDepth < depthFade.y && footprint < resolutionFade.y) {
+		[branch] if (relativeDepth > 0 && relativeDepth < depthFade.y && footprint < resolutionFade.y)
+		{
 			const float3 face = cross(bedX, bedY);
 			const float3 bank = face * rsqrt(max(dot(face, face), EPSILON_LENGTH_SQ_DEGENERATE));
 			const float slope = smoothstep(bankSlope.x, bankSlope.y, length(bank.xy)) * smoothstep(bankFacing.x, bankFacing.y, abs(bank.z));
