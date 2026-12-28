@@ -103,7 +103,8 @@ void DX12Control::LoadBootPreferences(const json& general)
 {
 	const auto mode = general.find("DX12 Mode");
 	SetPreferredMode(mode != general.end() && mode->is_string() ?
-		DX12Native::PreferredRendererMode(mode->get_ref<const std::string&>()) : DX12Native::RendererMode::RTShadows);
+						 DX12Native::PreferredRendererMode(mode->get_ref<const std::string&>()) :
+						 DX12Native::RendererMode::RTShadows);
 }
 
 DX12Native::RendererMode DX12Control::GetSelectedMode() const

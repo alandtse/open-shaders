@@ -469,9 +469,9 @@ void Deferred::DeferredPasses()
 
 	auto& ssgi = globals::features::screenSpaceGI;
 	const bool raytraced = globals::features::dx12Control.ExecutesRaytracedIllumination();
-	auto* illumination = raytraced ? globals::features::dx12NativeScene().SubmitIllumination({
-		Util::AsReal(main.SRV), Util::AsReal(normalRoughness.SRV), Util::AsReal(reflectance.SRV), Util::GetCurrentSceneDepthSRV(false),
-		Util::AsReal(albedo.SRV), Util::AsReal(motionVectors.SRV) }) : nullptr;
+	auto* illumination = raytraced ? globals::features::dx12NativeScene().SubmitIllumination({ Util::AsReal(main.SRV), Util::AsReal(normalRoughness.SRV), Util::AsReal(reflectance.SRV), Util::GetCurrentSceneDepthSRV(false),
+										 Util::AsReal(albedo.SRV), Util::AsReal(motionVectors.SRV) }) :
+	                                 nullptr;
 	if (ssgi.loaded)
 		ssgi.DrawSSGI();
 	auto [ssgi_ao, ssgi_y, ssgi_cocg, ssgi_gi_spec] = ssgi.GetOutputTextures();
@@ -501,22 +501,22 @@ void Deferred::DeferredPasses()
 		const bool skylightingReady = skylighting.loaded && skylighting.texProbeArray;
 		ID3D11ShaderResourceView* skylightingProbes = skylighting.GetProbeArraySRV();
 		ID3D11ShaderResourceView* srvs[]{
-			Util::AsReal(specular.SRV),                                                                      // t0  SpecularTexture
-			Util::AsReal(albedo.SRV),                                                                        // t1  AlbedoTexture
-			Util::AsReal(normalRoughness.SRV),                                                               // t2  NormalRoughnessTexture
-			Util::AsReal(masks.SRV),                                                                         // t3  MasksTexture
+			Util::AsReal(specular.SRV),                                                                                   // t0  SpecularTexture
+			Util::AsReal(albedo.SRV),                                                                                     // t1  AlbedoTexture
+			Util::AsReal(normalRoughness.SRV),                                                                            // t2  NormalRoughnessTexture
+			Util::AsReal(masks.SRV),                                                                                      // t3  MasksTexture
 			dynamicCubemaps.loaded || raytraced || globals::game::isVR ? Util::GetCurrentSceneDepthSRV(false) : nullptr,  // t4  DepthTexture
-			dynamicCubemaps.loaded || raytraced ? Util::AsReal(reflectance.SRV) : nullptr,                  // t5  ReflectanceTexture
-			dynamicCubemaps.loaded ? dynamicCubemaps.envTexture->srv.get() : indirect.specular,             // t6  EnvTexture or reflected radiance
-			dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr,             // t7  EnvReflectionsTexture
-			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                            // t8  SkylightingProbeArray
-			Util::AsReal(masks2.SRV),                                                                        // t9  Masks2Texture (vertexAO in .x, category in .y)
-			raytraced ? indirect.diffuse : ssgi_ao,                                                         // t10 SsgiAoTexture or diffuse bounce and occlusion
-			raytraced ? indirect.receivers : ssgi_y,                                                        // t11 SsgiYTexture or receiver guides
-			raytraced ? globals::features::dx12NativeScene().CoverageDepth() : ssgi_cocg,                         // t12 CoverageDepth or SsgiCoCgTexture
-			ssgi_gi_spec,                                                                                    // t13 SsgiSpecularTexture
-			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                             // t14 EnvIBLTexture
-			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                             // t15 SkyIBLTexture
+			dynamicCubemaps.loaded || raytraced ? Util::AsReal(reflectance.SRV) : nullptr,                                // t5  ReflectanceTexture
+			dynamicCubemaps.loaded ? dynamicCubemaps.envTexture->srv.get() : indirect.specular,                           // t6  EnvTexture or reflected radiance
+			dynamicCubemaps.loaded ? dynamicCubemaps.envReflectionsTexture->srv.get() : nullptr,                          // t7  EnvReflectionsTexture
+			dynamicCubemaps.loaded ? skylightingProbes : nullptr,                                                         // t8  SkylightingProbeArray
+			Util::AsReal(masks2.SRV),                                                                                     // t9  Masks2Texture (vertexAO in .x, category in .y)
+			raytraced ? indirect.diffuse : ssgi_ao,                                                                       // t10 SsgiAoTexture or diffuse bounce and occlusion
+			raytraced ? indirect.receivers : ssgi_y,                                                                      // t11 SsgiYTexture or receiver guides
+			raytraced ? globals::features::dx12NativeScene().CoverageDepth() : ssgi_cocg,                                 // t12 CoverageDepth or SsgiCoCgTexture
+			ssgi_gi_spec,                                                                                                 // t13 SsgiSpecularTexture
+			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                                          // t14 EnvIBLTexture
+			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                                          // t15 SkyIBLTexture
 			physSky.loaded ? physSky.texApLut->srv.get() : nullptr,
 			physSky.loaded ? physSky.texApShadow->srv.get() : nullptr,
 			physSky.loaded && physSky.texVolTr ? physSky.texVolTr->srv.get() : nullptr,

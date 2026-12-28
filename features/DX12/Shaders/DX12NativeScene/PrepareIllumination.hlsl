@@ -1,9 +1,9 @@
 #include "Common/Color.hlsli"
-#include "Common/IlluminationHit.hlsli"
 #include "Common/GBuffer.hlsli"
+#include "Common/IlluminationHit.hlsli"
+#include "Common/MotionBlur.hlsli"
 #include "Common/NativeWaterWaves.hlsli"
 #include "Common/PreExposure.hlsli"
-#include "Common/MotionBlur.hlsli"
 #include "Common/RaytracedIllumination.hlsli"
 
 Texture2D<float3> MainTexture : register(t0);
@@ -45,9 +45,11 @@ void CaptureLighting(uint column)
 		value = SharedData::DirLightDirection.xyz;
 	} else {
 		const float scale = SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear ?
-		                        SharedData::linearLightingSettings.dirLightMult : 1.0f;
+		                        SharedData::linearLightingSettings.dirLightMult :
+		                        1.0f;
 		value = Color::IrradianceToLinear(Color::DirectionalLight(max(0, SharedData::DirLightColor.rgb) / max(scale, EPSILON_DIVISION),
-			SharedData::linearLightingSettings.isDirLightLinear) * scale);
+											  SharedData::linearLightingSettings.isDirLightLinear) *
+										  scale);
 	}
 	if (!all(isfinite(value)))
 		value = 0;
@@ -87,7 +89,8 @@ float4 WaterReceiver(float3 eye, float3 direction, float opaqueDistance, out flo
 	float distanceToWater = limit;
 	const float3 camera = eye + FrameBuffer::CameraPosAdjust[0].xyz;
 	const uint areaCount = camera.z > WaterLower && camera.z + direction.z * limit < WaterUpper ? WaterAreaCount : 0;
-	[loop] for (uint i = 0; i < areaCount; ++i) {
+	[loop] for (uint i = 0; i < areaCount; ++i)
+	{
 		const WaterArea area = WaterAreas[i];
 		const float denominator = dot(direction, area.plane.xyz);
 		if (abs(denominator) < EPSILON_DIVISION)
@@ -131,9 +134,7 @@ float4 MotionDepth(float3 position)
 	return all(isfinite(value)) && all(abs(value) < RaytracedIllumination::kMaxDistance) ? value : 0;
 }
 
-[numthreads(kIlluminationGroup, kIlluminationGroup, 1)]
-void main(uint3 id : SV_DispatchThreadID)
-{
+[numthreads(kIlluminationGroup, kIlluminationGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (id.y == 0 && id.x < kHitLightVectors)
 		CaptureLighting(id.x);
 	uint width, height, layers;

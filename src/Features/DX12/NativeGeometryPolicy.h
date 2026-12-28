@@ -153,7 +153,7 @@ namespace DX12Native
 	inline GeometryParticipation ExtendIlluminationCoverage(RE::BSGeometry& geometry, GeometryParticipation roles, uint32_t frame)
 	{
 		if (roles || (roles.rejection != GeometryRejection::NonSolid && roles.rejection != GeometryRejection::Blended &&
-			roles.rejection != GeometryRejection::UnbakedAlpha))
+						 roles.rejection != GeometryRejection::UnbakedAlpha))
 			return roles;
 		const auto& runtime = geometry.GetGeometryRuntimeData();
 		const auto* property = runtime.shaderProperty.get();
@@ -162,7 +162,7 @@ namespace DX12Native
 			return roles;
 		// Blend-only sheets and visual effects keep their original rejection.
 		const bool cutout = runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting() &&
-			!runtime.alphaProperty->GetControllers() && !property->GetControllers();
+		                    !runtime.alphaProperty->GetControllers() && !property->GetControllers();
 		return WithIlluminationCoverage(roles, DX12::IlluminationTerrain::IsTerrain(property), cutout);
 	}
 

@@ -1,8 +1,8 @@
 #pragma once
 
-#include "Utils/MathUtils.h"
 #include "../../../package/Shaders/Common/IlluminationHit.hlsli"
 #include "../../../package/Shaders/Common/NativeReceiverGrid.hlsli"
+#include "Utils/MathUtils.h"
 
 #include <nlohmann/json.hpp>
 
@@ -219,7 +219,7 @@ namespace DX12
 		slider("reflectionDistance", values.reflectionDistance, values.kDistance);
 		slider("maxRoughness", values.maxRoughness, values.kRoughness);
 		if (const auto mode = input.find("occlusion"); mode != input.end() && mode->is_number_integer() &&
-			*mode >= 0 && *mode <= uint32_t(AmbientOcclusion::RayTraced))
+													   *mode >= 0 && *mode <= uint32_t(AmbientOcclusion::RayTraced))
 			values.occlusion = mode->get<AmbientOcclusion>();
 		slider("aoRadius", values.aoRadius, values.kAORadius);
 		slider("aoStrength", values.aoStrength, values.kAOStrength);

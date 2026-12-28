@@ -51,7 +51,8 @@ if(NATIVE_SHADOW_DXC)
             )
             if(_name STREQUAL "IlluminationShadow")
                 set(_source_name "ShadowRT")
-                list(APPEND _contracts
+                list(
+                    APPEND _contracts
                     "${_native_common_dir}/Math.hlsli"
                     "${_native_common_dir}/Random.hlsli"
                 )
@@ -67,7 +68,11 @@ if(NATIVE_SHADOW_DXC)
                 "${_native_common_dir}/Math.hlsli"
                 "${_native_common_dir}/NativeRayRegeneration.hlsli"
             )
-        elseif(_name MATCHES "^(IlluminationPipeline|IlluminationRegeneration|IlluminationDenoise)$")
+        elseif(
+            _name
+                MATCHES
+                "^(IlluminationPipeline|IlluminationRegeneration|IlluminationDenoise)$"
+        )
             set(_contracts
                 "${_native_common_dir}/NativeWaterWaves.hlsli"
                 "${_native_common_dir}/Math.hlsli"
@@ -79,7 +84,8 @@ if(NATIVE_SHADOW_DXC)
             if(_name STREQUAL "IlluminationPipeline")
                 set(_profile lib_6_5)
                 set(_entry)
-                list(APPEND _contracts
+                list(
+                    APPEND _contracts
                     "${_native_source_dir}/IlluminationShading.hlsli"
                     "${_native_source_dir}/IlluminationTraceRay.hlsli"
                     "${_native_source_dir}/IlluminationCutout.hlsli"
@@ -93,7 +99,10 @@ if(NATIVE_SHADOW_DXC)
                     "${_native_common_dir}/NativeGeometryMasks.hlsli"
                 )
             elseif(_name STREQUAL "IlluminationRegeneration")
-                list(APPEND _contracts "${_native_common_dir}/NativeRayRegeneration.hlsli")
+                list(
+                    APPEND _contracts
+                    "${_native_common_dir}/NativeRayRegeneration.hlsli"
+                )
             endif()
         elseif(_name STREQUAL "BuildStaticLightGuide")
             set(_contracts
@@ -111,10 +120,9 @@ if(NATIVE_SHADOW_DXC)
             COMMAND
                 "${NATIVE_SHADOW_DXC}" -T ${_profile} ${_entry} -HV 2021 -O3
                 ${NATIVE_SHADER_VALIDATION_FLAGS} -I
-                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders"
-                -I "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12/Shaders"
-                -Fo "${_dxil}"
-                "${_source}"
+                "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -I
+                "${NATIVE_SHADER_SOURCE_ROOT}/features/DX12/Shaders" -Fo
+                "${_dxil}" "${_source}"
             DEPENDS "${_source}" ${_contracts}
             VERBATIM
         )

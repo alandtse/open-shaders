@@ -487,7 +487,7 @@ namespace DX12
 						}
 					}
 					const uint64_t bytes = uint64_t(mesh->positions.size()) * sizeof(float3) + uint64_t(mesh->indices.size()) * sizeof(uint32_t) +
-						(input.illumination ? input.illumination->DecodedBytes(mesh->packedUVs.size()) : 0);
+					                       (input.illumination ? input.illumination->DecodedBytes(mesh->packedUVs.size()) : 0);
 					PreparationMemoryReservation memory(bytes + sizeof(Shape) + sizeof(std::shared_ptr<const Shape>));
 					if (!memory)
 						throw PreparationMemoryDeferred{};

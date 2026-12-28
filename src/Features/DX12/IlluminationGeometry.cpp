@@ -5,8 +5,8 @@
 #include "IlluminationCapture.h"
 #include "IlluminationCrop.h"
 #include "NativeResourceUpload.h"
-#include "VideoMemoryBudget.h"
 #include "Utils/TracyZones.h"
+#include "VideoMemoryBudget.h"
 
 #include <DirectXPackedVector.h>
 #include <directx/d3dx12.h>
@@ -44,7 +44,7 @@ namespace DX12Native
 				DirectX::XMVectorSubtract(p[1], p[0]), DirectX::XMVectorSubtract(p[2], p[0])));
 			DirectX::PackedVector::XMUDECN4 packed;
 			DirectX::PackedVector::XMStoreUDecN4(&packed, DirectX::XMVectorMultiplyAdd(n,
-				DirectX::XMVectorReplicate(0.5f), DirectX::XMVectorReplicate(0.5f)));
+															  DirectX::XMVectorReplicate(0.5f), DirectX::XMVectorReplicate(0.5f)));
 			triangle.normal = packed.v;
 			return triangle;
 		}

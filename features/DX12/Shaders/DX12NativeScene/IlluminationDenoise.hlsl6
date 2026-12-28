@@ -179,7 +179,8 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 	static const int2 kCorners[] = { int2(0, 0), int2(1, 0), int2(0, 1), int2(1, 1) };
 	static const uint kTapCount = 4;
 	const uint count = sampled && filter == 0 ? 0u : (upsample ? kTapCount * 2u : kTapCount);
-	[loop] for (uint i = 0; i < count; ++i) {
+	[loop] for (uint i = 0; i < count; ++i)
+	{
 		const bool corner = upsample && i < kTapCount;
 		if (upsample && i == kTapCount && weight > 0)
 			break;
@@ -194,7 +195,7 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 		if (Hole(signal, value) || (reflection && value.a != (r.water ? RaytracedIllumination::kWaterHit : 1)))
 			continue;
 		if (r.water && !RaytracedIllumination::SameWaterPlane(Receivers[uint3(p, RaytracedIllumination::kWater)].w,
-			Receivers[uint3(tap, RaytracedIllumination::kWater)].w))
+						   Receivers[uint3(tap, RaytracedIllumination::kWater)].w))
 			continue;
 		const Receiver s = GetReceiver(tap, r.water);
 		if (!SameDepth(r.depth, s.depth, settings.depthTolerance) || dot(r.normal, s.normal) < settings.normalAgreement ||
@@ -234,9 +235,7 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 	return result;
 }
 
-[numthreads(kIlluminationGroup, kIlluminationGroup, 1)]
-void main(uint3 id : SV_DispatchThreadID)
-{
+[numthreads(kIlluminationGroup, kIlluminationGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	const uint2 p = id.xy;
 	if (any(p >= Size))
 		return;
@@ -244,7 +243,8 @@ void main(uint3 id : SV_DispatchThreadID)
 	Receiver surface = opaque;
 	uint metadata = 0;
 	float hit = -1;
-	[branch] if (Signals & kDiffuseChannels) {
+	[branch] if (Signals & kDiffuseChannels)
+	{
 		float unused = 0;
 		const float4 raw = Diffuse[p];
 		float4 value = raw;
@@ -272,7 +272,8 @@ void main(uint3 id : SV_DispatchThreadID)
 		}
 		NextGI[p] = value;
 	}
-	[branch] if (Signals & kIlluminationRRSpecular) {
+	[branch] if (Signals & kIlluminationRRSpecular)
+	{
 		const float4 specular = Specular[p];
 		if (Water(specular.a))
 			surface = GetReceiver(p, true);

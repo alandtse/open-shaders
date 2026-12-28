@@ -3,12 +3,12 @@
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
 #include "DX12NativeRuntimeCapture.h"
-#include "IlluminationSettings.h"
-#include "IlluminationWorld.h"
-#include "RaytracedIllumination.h"
 #include "DX12NativeShadowTrace.h"
 #include "Feature.h"
+#include "IlluminationSettings.h"
+#include "IlluminationWorld.h"
 #include "NativeLightPublication.h"
+#include "RaytracedIllumination.h"
 
 #include <array>
 #include <atomic>

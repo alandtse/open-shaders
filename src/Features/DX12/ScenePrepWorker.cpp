@@ -484,7 +484,7 @@ namespace DX12
 				return;
 			}
 			PreparationMemoryReservation reservation(uint64_t(extracted.vertexCount) * sizeof(float3) +
-				(extracted.illumination ? extracted.illumination->DecodedBytes(extracted.vertexCount) : 0) +
+													 (extracted.illumination ? extracted.illumination->DecodedBytes(extracted.vertexCount) : 0) +
 													 uint64_t(extracted.indexCount) * sizeof(uint32_t) + sizeof(CachedDecodedMesh) + sizeof(ExtractedModelShape));
 			if (!reservation)
 				throw PreparationMemoryDeferred{};
@@ -500,7 +500,8 @@ namespace DX12
 			mesh->bytes = uint64_t(mesh->positions.size()) * sizeof(float3) +
 			              uint64_t(mesh->indices.size()) * sizeof(uint32_t);
 			auto capture = extracted.illumination ? extracted.illumination->Decode(
-				{ extracted.rawVertices, size_t(extracted.vertexCount) * extracted.stride }, extracted.stride) : nullptr;
+														{ extracted.rawVertices, size_t(extracted.vertexCount) * extracted.stride }, extracted.stride) :
+			                                        nullptr;
 			a_out.bytes += 128ull + mesh->bytes + (capture ? capture->Bytes() : 0);
 			a_out.shapes.push_back({ ordinal, std::move(mesh), currentTransform, extracted.primaryReceiver, extracted.shadowCaster, a_path, std::move(capture) });
 		}
@@ -616,8 +617,8 @@ namespace DX12
 			if (vegetation && !root)
 				return RE::BSContainer::ForEachResult::kContinue;
 			const bool supportedStatic = vegetation || base->Is(
-				RE::FormType::Static, RE::FormType::StaticCollection,
-				RE::FormType::Furniture, RE::FormType::MovableStatic);
+														   RE::FormType::Static, RE::FormType::StaticCollection,
+														   RE::FormType::Furniture, RE::FormType::MovableStatic);
 			if (!supportedStatic) {
 				if (hasModelPath && (request.consolidate || (knownBounds ? bounds.MayOverlap(a_key.x, a_key.y, a_size) :
 																		   !request.worldspace || InsideSubcellXY(pos.x, pos.y, a_key.x, a_key.y, a_size)))) {
@@ -1171,7 +1172,8 @@ namespace DX12
 			shape->shadowCaster = shadowCaster;
 			shape->source = a_placement;
 			shape->illumination = attached && attached->illumination ?
-				attached->illumination->Decode(attached->mesh->vertices, attached->mesh->stride) : std::move(illumination);
+			                          attached->illumination->Decode(attached->mesh->vertices, attached->mesh->stride) :
+			                          std::move(illumination);
 			shape->positions = a_positions;
 			shape->indices = a_indices;
 			shape->mesh = MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));

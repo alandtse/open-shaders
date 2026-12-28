@@ -1,5 +1,6 @@
 #include "IlluminationDenoise.h"
 
+#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "GraphicsBackend.h"
@@ -7,7 +8,6 @@
 #include "IlluminationSettings.h"
 #include "NativeResourceUpload.h"
 #include "VideoMemoryBudget.h"
-#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 
 #include <array>
 #include <bit>

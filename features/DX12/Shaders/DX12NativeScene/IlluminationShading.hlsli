@@ -40,7 +40,7 @@ float3 AmbientCube(float3 n)
 bool Visible(float3 world, float3 direction, float distance)
 {
 	return !(Flags & kHitShadows) || !NativeEmitterOccludedBounded(Scene, MovingScene, HasMoving != 0, world,
-		direction, distance, 0, MovingMin, MovingMax);
+										 direction, distance, 0, MovingMin, MovingMax);
 }
 
 float3 Irradiance(float3 world, float3 n)
@@ -62,7 +62,8 @@ float3 Irradiance(float3 world, float3 n)
 	}
 	float3 best = 0, bestDirection = 0;
 	float bestScore = 0, bestDistance = 0;
-	[loop] for (uint i = 0; i < count; ++i) {
+	[loop] for (uint i = 0; i < count; ++i)
+	{
 		const uint index = clustered ? NativeClusterLightIndex(Clusters, cluster, i) : i;
 		if (index >= LightCount)
 			continue;
@@ -125,7 +126,8 @@ float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection)
 		if (instance.geometry != kHitNoResource) {
 			const uint3 indices = Geometry[NonUniformResourceIndex(instance.geometry + 1)].Load3(12 * hit.primitive);
 			float3 p[3];
-			[unroll] for (uint i = 0; i < 3; ++i) {
+			[unroll] for (uint i = 0; i < 3; ++i)
+			{
 				p[i] = asfloat(Geometry[NonUniformResourceIndex(instance.geometry)].Load3(12 * indices[i]));
 				if (reflection && instance.offset != kHitNoResource)
 					packedUV[i] = MovingDirectory.Load(instance.offset + 4 * indices[i]);
@@ -153,14 +155,16 @@ float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection)
 	if (part.textureIndex != kHitNoResource) {
 		const HitTexture material = Textures[part.textureIndex + (hit.moving ? StaticTextures : 0)];
 		albedo = material.average;
-		[branch] if (reflection && hasNormal && part.hasUV && material.tile != kHitNoResource) {
+		[branch] if (reflection && hasNormal && part.hasUV && material.tile != kHitNoResource)
+		{
 			albedo = SampleTile(material.tile, InterpolateUV(packedUV, hit.barycentrics));
 		}
 	}
 	albedo *= part.tint;
 	static const float kMaxRadiance = 32.0f;
 	// A resident BLAS can outlive its triangle shading page. Keep the hit instead of reflecting sky through it.
-	[branch] if (!hasNormal) {
+	[branch] if (!hasNormal)
+	{
 		float3 ambient = 0;
 		[unroll] for (uint axis = 0; axis < kHitAmbientAxes; ++axis)
 			ambient += LightingVector(axis);

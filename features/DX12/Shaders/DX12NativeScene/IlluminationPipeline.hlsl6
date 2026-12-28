@@ -85,7 +85,7 @@ float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflec
 	ray.Direction = direction;
 	ray.TMin = water ? kWaterRayMinDistance : kNativeRayMinDistance;
 	const float reach = occlusionOnly ? float((Flags >> kHitAORadiusShift) & kHitAOQuantization) :
-	                    (reflection ? ReflectionDistance : GiDistance);
+	                                    (reflection ? ReflectionDistance : GiDistance);
 	BounceHit hit = (BounceHit)0;
 	hit.distance = ray.TMax = reach;
 	Closest(Scene, ray, kIlluminationGeometry, false, hit);
@@ -108,7 +108,8 @@ float3 DiffuseDirection(float3 normal, uint seed, uint signal)
 	const uint key = seed + signal * 2u;
 	static const uint kRandomBits = 24u;
 	const float2 samplePoint = float2(Random::lowbias32(key) >> (32u - kRandomBits),
-		Random::lowbias32(key + 1u) >> (32u - kRandomBits)) / (1u << kRandomBits);
+								   Random::lowbias32(key + 1u) >> (32u - kRandomBits)) /
+	                           (1u << kRandomBits);
 	const float z = 2.0f * samplePoint.x - 1.0f;
 	const float phi = Math::TAU * samplePoint.y;
 	const float3 sphere = float3(float2(cos(phi), sin(phi)) * sqrt(saturate(1.0f - z * z)), z);
@@ -122,7 +123,8 @@ float ScreenOcclusion(int2 center, float3 position, float3 normal, float radius)
 		int2(-3, -3), int2(3, -3), int2(-3, 3), int2(3, 3) };
 	static const float kHorizonBias = 0.075f;
 	float occlusion = 0;
-	[unroll] for (uint i = 0; i < 8; ++i) {
+	[unroll] for (uint i = 0; i < 8; ++i)
+	{
 		const int2 p = center + kTaps[i];
 		const float depth = Receivers.Load(int4(p, RaytracedIllumination::kRadiance, 0)).a;
 		const float2 uv = (float2(p) * GridScale() + 0.5f) / Size;
@@ -136,9 +138,7 @@ float ScreenOcclusion(int2 center, float3 position, float3 normal, float radius)
 	return saturate(occlusion * (2.0f / 8.0f));
 }
 
-[shader("raygeneration")]
-void IlluminationRayGen()
-{
+[shader("raygeneration")] void IlluminationRayGen() {
 	const uint3 id = DispatchRaysIndex();
 	const uint2 pixel = id.xy * GridScale();
 	if (any(pixel >= Size))

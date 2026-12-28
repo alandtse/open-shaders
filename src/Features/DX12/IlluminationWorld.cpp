@@ -9,8 +9,8 @@
 #include "IlluminationVegetation.h"
 #include "NativeGeometryPolicy.h"
 #include "ScenePrepEngineBridge.h"
-#include "SystemMemoryBudget.h"
 #include "State.h"
+#include "SystemMemoryBudget.h"
 #include "Utils/Game.h"
 #include "Utils/Hash.h"
 #include "Utils/TracyZones.h"
@@ -79,7 +79,7 @@ namespace DX12Native
 					for (const auto& source : captures) {
 						const auto count = source.caster.vertexCount;
 						DX12::PreparationMemoryReservation reservation(sizeof(DX12::Shape) + count * sizeof(float3) + source.material.DecodedBytes(count) +
-							source.indices.size() * sizeof(uint32_t));
+																	   source.indices.size() * sizeof(uint32_t));
 						if (!reservation)
 							continue;
 						auto shape = std::make_shared<DX12::Shape>();
@@ -169,7 +169,7 @@ namespace DX12Native
 				const auto reach = distance + bound.radius + double(grid.size) * 1.5;
 				if (!std::isfinite(reach) || bound.radius < 0 ||
 					(!grid.wholeCell && (std::abs(bound.center.x - (double(center.x) + 0.5) * grid.size) > reach ||
-						std::abs(bound.center.y - (double(center.y) + 0.5) * grid.size) > reach)))
+											std::abs(bound.center.y - (double(center.y) + 0.5) * grid.size) > reach)))
 					return;
 				auto* tri = geometry.AsTriShape();
 				if (!tri || geometry.AsDynamicTriShape() || !IsSupportedRigidGeometryType(geometry.GetType().get()))
@@ -301,8 +301,7 @@ namespace DX12Native
 						!ref->GetBaseObject() || IsPlacedMover(ref->GetBaseObject()))
 						continue;
 					const auto* cell = ref->GetParentCell();
-					if (!cell || !cell->IsAttached() || (location.worldspace ?
-							!cell->IsExteriorCell() || ref->GetWorldspace() != location.worldspace : cell != location.cell))
+					if (!cell || !cell->IsAttached() || (location.worldspace ? !cell->IsExteriorCell() || ref->GetWorldspace() != location.worldspace : cell != location.cell))
 						continue;
 					const RE::NiPointer<RE::NiAVObject> root(ref->Get3D());
 					ownerHandle = owner.handle.native_handle();
@@ -391,9 +390,7 @@ namespace DX12Native
 		if (!state || state->center.scope != center.scope)
 			state = std::make_shared<State>();
 		auto& world = *state;
-		const auto changedOwners = !std::ranges::equal(grid->resident, world.owners, {}, [](const auto& tile) {
-			return tile ? tile->worldReadbacks.get() : nullptr;
-		}, [](const auto& owners) { return owners.get(); });
+		const auto changedOwners = !std::ranges::equal(grid->resident, world.owners, {}, [](const auto& tile) { return tile ? tile->worldReadbacks.get() : nullptr; }, [](const auto& owners) { return owners.get(); });
 		const auto interval = world.pending || changedOwners ? kBacklogIntervalFrames : kScanIntervalFrames;
 		if ((center != world.center || frame - world.lastScan >= interval) &&
 			(!world.pending || world.pending->complete.load(std::memory_order_acquire))) {
@@ -439,7 +436,7 @@ namespace DX12Native
 		if (world.pending && !world.pending->submitted && world.pending->readback.Ready(globals::d3d::context, world.pending->captures)) {
 			auto scheduler = DX12::GetTaskScheduler();
 			world.pending->submitted = scheduler &&
-				scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = world.pending] { batch->Decode(); });
+			                           scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = world.pending] { batch->Decode(); });
 		}
 	}
 }

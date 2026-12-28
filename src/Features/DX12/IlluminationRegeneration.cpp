@@ -1,24 +1,36 @@
 #include "IlluminationRegeneration.h"
 
+#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 #include "DX12NativeShadowTrace.h"
-#include "IlluminationShadowFilter.h"
 #include "Globals.h"
 #include "GpuPass.h"
+#include "IlluminationShadowFilter.h"
 #include "NativeResourceUpload.h"
 #include "Utils/FileSystem.h"
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
-#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 
-#include <FidelityFX/api/include/ffx_api_loader.h>
 #include <FidelityFX/api/include/dx12/ffx_api_dx12.h>
+#include <FidelityFX/api/include/ffx_api_loader.h>
 // The existing upscaler uses an earlier API header without the denoiser types.
 #ifndef FFX_API_EFFECT_ID_DENOISER
 #	define FFX_API_EFFECT_ID_DENOISER 0x00050000u
-struct FfxApiFloatCoords3D { float x, y, z; };
-struct FfxApiFloat4 { float x, y, z, w; };
-struct FfxApiMatrix4x4 { FfxApiFloat4 rows[4]; };
-struct FfxApiFloatBounds { float min, max; };
+struct FfxApiFloatCoords3D
+{
+	float x, y, z;
+};
+struct FfxApiFloat4
+{
+	float x, y, z, w;
+};
+struct FfxApiMatrix4x4
+{
+	FfxApiFloat4 rows[4];
+};
+struct FfxApiFloatBounds
+{
+	float min, max;
+};
 #endif
 #ifndef FFX_API_MAKE_EFFECT_SUB_ID
 #	define FFX_API_MAKE_EFFECT_SUB_ID(effectId, subversion) ((effectId) | (subversion))
@@ -42,8 +54,18 @@ namespace DX12Native
 		constexpr uint32_t kAll = kIlluminationRRGI | kIlluminationRRSpecular | kIlluminationRRAO;
 		enum TextureSlot : UINT
 		{
-			Depth, Motion, Normals, SpecularAlbedo, DiffuseAlbedo,
-			DiffuseIn, SpecularIn, DiffuseOut, SpecularOut, OcclusionIn, OcclusionOut, TextureCount
+			Depth,
+			Motion,
+			Normals,
+			SpecularAlbedo,
+			DiffuseAlbedo,
+			DiffuseIn,
+			SpecularIn,
+			DiffuseOut,
+			SpecularOut,
+			OcclusionIn,
+			OcclusionOut,
+			TextureCount
 		};
 		constexpr UINT kUavCount = 3 + TextureCount;
 
@@ -350,7 +372,8 @@ namespace DX12Native
 
 	struct IlluminationRegeneration::State
 	{
-		struct Program : IlluminationFilter, Provider {};
+		struct Program : IlluminationFilter, Provider
+		{};
 		std::shared_ptr<Program> program;
 		std::array<std::shared_ptr<Context>, 3> contexts;
 		uint32_t signals = 0, checker = 0, quarter = 0, width = 0, height = 0;
@@ -412,8 +435,9 @@ namespace DX12Native
 					continue;
 				auto& context = *entry;
 				const auto& settings = *inputs.settings;
-				const auto& trace = context.signals == kIlluminationRRGI ? settings.giTrace :
-				                    context.signals == kIlluminationRRSpecular ? settings.reflectionTrace : settings.aoTrace;
+				const auto& trace = context.signals == kIlluminationRRGI       ? settings.giTrace :
+				                    context.signals == kIlluminationRRSpecular ? settings.reflectionTrace :
+				                                                                 settings.aoTrace;
 				if (!context.Configure(program->api, trace.fsr))
 					continue;
 				const uint32_t stride = trace.quarter && inputs.scale == 1 ? kIlluminationScale : 1;
@@ -495,7 +519,11 @@ namespace DX12Native
 		constexpr UINT kShadowUavs = 1 + kHistoryCount + UINT(std::size(kShadowViews));
 		enum ShadowPhase : UINT
 		{
-			NativeFilter, PackRegeneration, PublishNative, PublishRegeneration, PublishRaw
+			NativeFilter,
+			PackRegeneration,
+			PublishNative,
+			PublishRegeneration,
+			PublishRaw
 		};
 	}
 
@@ -634,7 +662,9 @@ namespace DX12Native
 			commands->ResourceBarrier(UINT(std::size(history)), history);
 			state.previous ^= 1u;
 		}
-		run(regenerated ? PublishRegeneration : state.history[0] ? PublishNative : PublishRaw, slot.width, slot.height);
+		run(regenerated ? PublishRegeneration : state.history[0] ? PublishNative :
+																   PublishRaw,
+			slot.width, slot.height);
 		std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
 		commands->ResourceBarrier(1, &barrier);
 		state.valid = true;

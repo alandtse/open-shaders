@@ -834,8 +834,10 @@ float4 ResolveWaterRadiance(uint2 pixel, float waterHeight)
 	const float2 blend = frac(origin);
 	float4 radiance = 0.0f;
 	bool allowNeighbor = false;
-	[unroll] for (uint y = 0; y < 2; ++y) {
-		[unroll] for (uint x = 0; x < 2; ++x) {
+	[unroll] for (uint y = 0; y < 2; ++y)
+	{
+		[unroll] for (uint x = 0; x < 2; ++x)
+		{
 			const uint2 offset = uint2(x, y);
 			const float2 weight = lerp(1.0f - blend, blend, float2(offset));
 			if (any(weight == 0))
@@ -848,9 +850,11 @@ float4 ResolveWaterRadiance(uint2 pixel, float waterHeight)
 		}
 	}
 	// A quarter-grid tap can land on the bank or an actor while the forward pixel still covers water.
-	[branch] if (allowNeighbor && radiance.w == 0) {
+	[branch] if (allowNeighbor && radiance.w == 0)
+	{
 		static const int2 neighbors[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
-		[unroll] for (uint i = 0; i < 4; ++i) {
+		[unroll] for (uint i = 0; i < 4; ++i)
+		{
 			const int2 tap = int2(center) + neighbors[i];
 			const float4 reflected = ReflectionRadiance.Load(int3(tap, 0));
 			if (MatchesWaterReceiver(tap, reflected, waterHeight))

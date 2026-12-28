@@ -63,7 +63,8 @@ void Pack(uint2 p)
 	[branch] if (reflection && valid)
 		reflected = Specular[q];
 	const bool water = reflected.a >= RaytracedIllumination::kWaterHit;
-	[branch] if (water) {
+	[branch] if (water)
+	{
 		plane = Receivers[uint3(q, RaytracedIllumination::kWater)];
 		waterMotion = Receivers[uint3(q, RaytracedIllumination::kWaterMotionDepth)];
 	}
@@ -85,8 +86,7 @@ void Pack(uint2 p)
 		OcclusionInput[dst] = valid ? 1 - saturate(Diffuse[q].a) : 1;
 	else if (reflection)
 		SpecularInput[dst] = InputSample(reflected.rgb, valid ? Distances[q].y : 0);
-	else
-		DiffuseInput[dst] = InputSample(valid ? Diffuse[q].rgb : 0, valid ? Distances[q].x : 0);
+	else DiffuseInput[dst] = InputSample(valid ? Diffuse[q].rgb : 0, valid ? Distances[q].x : 0);
 }
 
 float ReflectionCoverage(uint2 p)
@@ -140,8 +140,10 @@ void Apply(uint2 p)
 	const uint2 count = 1 + p % Stride;
 	float3 sum = 0;
 	float weight = 0;
-	[loop] for (uint y = 0; y < count.y; ++y) {
-		[loop] for (uint x = 0; x < count.x; ++x) {
+	[loop] for (uint y = 0; y < count.y; ++y)
+	{
+		[loop] for (uint x = 0; x < count.x; ++x)
+		{
 			const uint2 q = center + uint2(x, y);
 			if (any(q >= Size) || LinearDepth[q] == 0)
 				continue;
@@ -153,7 +155,7 @@ void Apply(uint2 p)
 					if (!RaytracedIllumination::SameWaterPlane(plane.w, Receivers[uint3(q * Stride, RaytracedIllumination::kWater)].w))
 						continue;
 				} else if (dot(surface.xyz, Receivers[uint3(q * Stride, RaytracedIllumination::kSurface)].xyz) < kAgreement ||
-				           abs(depth - LinearDepth[q]) > IlluminationReceiver::Window(abs(depth), IlluminationReceiver::kSpatialTolerance))
+						   abs(depth - LinearDepth[q]) > IlluminationReceiver::Window(abs(depth), IlluminationReceiver::kSpatialTolerance))
 					continue;
 			}
 			float3 value;
@@ -172,15 +174,14 @@ void Apply(uint2 p)
 	const float3 filtered = sum / weight;
 	[branch] if (specular)
 		Specular[p] = float4(filtered, water ? RaytracedIllumination::kWaterHit : 1);
-	else {
+	else
+	{
 		const float4 old = Diffuse[p];
 		Diffuse[p] = ao ? float4(old.rgb, saturate(filtered.x)) : float4(filtered, old.a);
 	}
 }
 
-[numthreads(kIlluminationGroup, kIlluminationGroup, 1)]
-void main(uint3 id : SV_DispatchThreadID)
-{
+[numthreads(kIlluminationGroup, kIlluminationGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (Resolve) {
 		if (all(id.xy < uint2(TargetWidth, TargetHeight)))
 			Apply(id.xy);

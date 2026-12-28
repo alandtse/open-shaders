@@ -78,8 +78,8 @@ namespace DX12Native
 	[[nodiscard]] constexpr GeometryParticipation WithIlluminationCoverage(GeometryParticipation roles, bool terrain, bool cutout = false)
 	{
 		if (!roles && (roles.rejection == GeometryRejection::NonSolid ||
-				(terrain && roles.rejection == GeometryRejection::Blended) ||
-				((terrain || cutout) && roles.rejection == GeometryRejection::UnbakedAlpha)))
+						  (terrain && roles.rejection == GeometryRejection::Blended) ||
+						  ((terrain || cutout) && roles.rejection == GeometryRejection::UnbakedAlpha)))
 			return { false, false, GeometryRejection::None, true };
 		return roles;
 	}

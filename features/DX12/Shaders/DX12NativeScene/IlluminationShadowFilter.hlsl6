@@ -1,7 +1,7 @@
+#include "Common/IlluminationReceiver.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/NativeRayRegeneration.hlsli"
 #include "Common/NativeShadowSignal.hlsli"
-#include "Common/IlluminationReceiver.hlsli"
 
 Texture2D<float4> Raw : register(t0);
 RWTexture2DArray<uint> Mask : register(u0);
@@ -90,7 +90,8 @@ void Filter(uint2 p, uint2 extent)
 	const float4 center = Raw[pixel];
 	float2 sum = 0;
 	float total = 0;
-	[unroll] for (uint i = 0; i < 5; ++i) {
+	[unroll] for (uint i = 0; i < 5; ++i)
+	{
 		const int2 q = int2(p) + kTaps[i];
 		if (any(q < 0) || any(q >= int2(extent)))
 			continue;
@@ -152,8 +153,10 @@ void Publish(uint2 pixel, uint2 extent)
 	const bool sparse = Checker || CameraScale != Scale;
 	const int2 first = sparse ? -1 : 0;
 	const int2 last = sparse ? int2(1, 1) : int2(pixel % Scale);
-	[loop] for (int y = first.y; y <= last.y; ++y) {
-		[loop] for (int x = first.x; x <= last.x; ++x) {
+	[loop] for (int y = first.y; y <= last.y; ++y)
+	{
+		[loop] for (int x = first.x; x <= last.x; ++x)
+		{
 			const int2 q = int2(origin) + int2(x, y);
 			if (any(q < 0) || any(q >= int2(extent)))
 				continue;
@@ -180,9 +183,7 @@ void Publish(uint2 pixel, uint2 extent)
 	Mask[dst] = best && total ? PackShadowSignal(guide.z, local, sum / total, offset, guide.w > 0) : 0;
 }
 
-[numthreads(kGroup, kGroup, 1)]
-void main(uint3 id : SV_DispatchThreadID)
-{
+[numthreads(kGroup, kGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	const uint2 extent = (Size + Scale - 1u) / Scale;
 	if (Phase == kPack) {
 		if (id.x < extent.x + (Checker ? extent.x & 1u : 0u) && id.y < extent.y)

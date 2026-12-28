@@ -503,8 +503,7 @@ namespace DX12Native
 		{
 			auto desc = runtime.vertexDesc;
 			const auto stride = desc.GetSize();
-			return DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), desc, runtime.alphaProperty.get()).Decode(
-				{ capture ? capture->vertices.data() : runtime.rendererData->rawVertexData, count * stride }, stride, true);
+			return DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), desc, runtime.alphaProperty.get()).Decode({ capture ? capture->vertices.data() : runtime.rendererData->rawVertexData, count * stride }, stride, true);
 		}
 
 		bool CaptureRigid(RE::BSGeometry& geometry, Snapshot& out, bool captureBounds, const RigidStreams* capture = nullptr)
@@ -1091,7 +1090,7 @@ namespace DX12Native
 				mesh.hasTransform = true;
 			}
 			const auto existing = captureIllumination && !alreadyListed && !observed ? movers.end() :
-				std::ranges::find_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; });
+			                                                                           std::ranges::find_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; });
 			if (existing != movers.end()) {
 				if (captureIllumination)
 					mesh.observedSlot = size_t(existing - movers.begin());
