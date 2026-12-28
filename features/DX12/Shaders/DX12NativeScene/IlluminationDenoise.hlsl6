@@ -177,8 +177,11 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 	float4 lower = sampled ? center : 65504;
 	float4 upper = max(0, sum);
 	static const int2 kCross[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+	static const int2 kDiagonal[] = { int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1) };
 	static const int2 kCorners[] = { int2(0, 0), int2(1, 0), int2(0, 1), int2(1, 1) };
 	static const uint kTapCount = 4;
+	// Axial neighbors of a traced checkerboard sample are all holes on the signal's own grid.
+	const bool diagonal = sampled && (Checker & signal) != 0;
 	const uint count = sampled && filter == 0 ? 0u : (upsample ? kTapCount * 2u : kTapCount);
 	[loop] for (uint i = 0; i < count; ++i)
 	{
@@ -186,7 +189,7 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 		if (upsample && i == kTapCount && weight > 0)
 			break;
 		const uint index = i % kTapCount;
-		const int2 offset = corner ? kCorners[index] : kCross[index];
+		const int2 offset = corner ? kCorners[index] : (diagonal ? kDiagonal[index] : kCross[index]);
 		const int2 tap = origin + offset * stride;
 		if (any(tap < 0) || any(tap >= int2(Size)))
 			continue;
