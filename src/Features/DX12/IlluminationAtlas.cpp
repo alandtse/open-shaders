@@ -56,7 +56,10 @@ namespace DX12Native
 		}
 		if (directory.Bytes())
 			directory.Upload(buffer);
-		movingPaths = std::move(directory.paths);
+		if (movingPaths != directory.paths) {
+			movingPaths = std::move(directory.paths);
+			materialsRevision = 0;
+		}
 		movingDirty = false;
 		return buffer;
 	}
@@ -72,9 +75,9 @@ namespace DX12Native
 					D3D12_RESOURCE_STATE_COMMON, L"RaytracedIllumination::DiffuseTiles");
 		}
 
-		const auto previous = published.lock();
 		const auto count = geometry ? geometry->paths.size() : 0;
-		if (currentScope != scope || previous != geometry || (!geometry && !pending.empty())) {
+		if (currentScope != scope || published.owner_before(geometry) || geometry.owner_before(published)) {
+			++revision;
 			// Full atlases retain existing tiles across TLAS rebuilds. New materials still publish their average.
 			if (currentScope != scope) {
 				resident.clear();
@@ -92,6 +95,9 @@ namespace DX12Native
 					pending.push_back(i);
 			}
 		}
+
+		if (slot.materialsRevision && slot.materialsRevision == revision)
+			return buffer ? buffer.get() : slot.materials.get();
 
 		const uint32_t start = used;
 		std::vector<std::shared_ptr<const DX12::IlluminationTexture>> uploads;
@@ -119,8 +125,9 @@ namespace DX12Native
 			return true;
 		};
 		records.resize(count);
+		bool movingReady = true;
 		for (const auto& path : moving)
-			resolve(path, records.emplace_back(kUnresolved));
+			movingReady &= resolve(path, records.emplace_back(kUnresolved));
 		const size_t attempts = std::min(pending.size(), kMaxRequestsPerFrame - requests);
 		for (size_t i = 0; i < attempts; ++i) {
 			const auto id = pending.front();
@@ -133,6 +140,7 @@ namespace DX12Native
 		auto* materials = HitUpload::Reserve(slot.materials, device, bytes, L"RaytracedIllumination::Materials");
 		if (bytes)
 			Util::WriteNativeUpload(materials, records.data(), bytes);
+		slot.materialsRevision = movingReady && pending.empty() ? revision : 0;
 		if (!uploads.empty()) {
 			const auto tileBytes = uploads.size() * kTileBytes;
 			auto* upload = HitUpload::Reserve(slot.tiles, device, tileBytes, L"RaytracedIllumination::TileUpload");

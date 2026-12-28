@@ -26,6 +26,7 @@ struct FfxApiFloatBounds { float min, max; };
 #include <FidelityFX/denoisers/include/ffx_denoiser.h>
 
 #include <array>
+#include <bit>
 #include <cstring>
 #include <directx/d3dx12.h>
 #include <format>
@@ -115,10 +116,14 @@ namespace DX12Native
 			ffxContext context = nullptr;
 			PfnFfxDestroyContext destroy = nullptr;
 			std::array<winrt::com_ptr<ID3D12Resource>, TextureCount> textures;
+			std::array<FfxApiResource, TextureCount> resources{};
+			std::array<D3D12_RESOURCE_BARRIER, TextureCount> packed{};
+			UINT packedCount = 0;
 			winrt::com_ptr<ID3D12DescriptorHeap> heap;
 			FfxApiDimensions2D size{};
 			uint32_t signals = 0, checker = 0;
-			bool failed = false;
+			bool failed = false, hasHistory = false;
+			uint32_t lastFrame = 0, lastScope = 0;
 			DX12::RegenerationSettings applied;
 			std::optional<DX12::RegenerationSettings> rejected;
 
@@ -197,6 +202,8 @@ namespace DX12Native
 				constexpr UINT kMinimumProviderExtent = 64;
 				if (width < kMinimumProviderExtent || height < kMinimumProviderExtent)
 					throw std::runtime_error("trace grid too small for FidelityFX");
+				if (!std::has_single_bit(mask) || !(mask & (kAll | kIlluminationRRShadow)))
+					throw std::invalid_argument("expected one ray regeneration signal");
 				signals = mask;
 				checker = mask & checkerMask;
 				size = { width + (checker ? width & 1u : 0u), height };
@@ -212,10 +219,12 @@ namespace DX12Native
 				};
 				for (UINT slot = Depth; slot <= DiffuseAlbedo; ++slot)
 					add(slot, size.width);
+				UINT outputSlot = TextureCount;
 				const auto addSignal = [&](uint32_t bit, UINT input, UINT output) {
 					if (signals & bit) {
 						add(input, checker & bit ? size.width / 2 : size.width);
 						add(output, size.width);
+						outputSlot = output;
 					}
 				};
 				addSignal(kIlluminationRRGI | kIlluminationRRShadow, DiffuseIn, DiffuseOut);
@@ -239,10 +248,17 @@ namespace DX12Native
 				if (status != FFX_API_RETURN_OK || !context)
 					throw std::runtime_error(std::format("FidelityFX context creation failed ({})", uint32_t(status)));
 
-				for (UINT i = 0; i < TextureCount; ++i)
-					if (descs[i].Width)
-						textures[i] = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, descs[i],
-							D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"RaytracedIllumination::RayRegeneration");
+				for (UINT i = 0; i < TextureCount; ++i) {
+					if (!descs[i].Width)
+						continue;
+					textures[i] = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, descs[i],
+						D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"RaytracedIllumination::RayRegeneration");
+					auto* texture = textures[i].get();
+					resources[i] = ffxApiGetResourceDX12(texture, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+					if (i != outputSlot)
+						packed[packedCount++] = CD3DX12_RESOURCE_BARRIER::UAV(texture);
+				}
+				packed[packedCount] = CD3DX12_RESOURCE_BARRIER::UAV(textures[outputSlot].get());
 				logger::info("[Raytraced Illumination] FSR RR signals {} at {}x{}, checker mask {}, estimated {} MiB.",
 					signals, width, height, checker, bytes / VideoMemoryBudget::kMiB);
 			}
@@ -270,19 +286,16 @@ namespace DX12Native
 			}
 
 			bool Dispatch(const ffxFunctions& api, ID3D12GraphicsCommandList* commands,
-				uint32_t frame, bool reset, float jitterX, float jitterY, const globals::FrameBuffer& camera)
+				uint32_t frame, uint32_t scope, bool reset, float jitterX, float jitterY, const globals::FrameBuffer& camera)
 			{
-				const auto resource = [&](UINT slot) {
-					return ffxApiGetResourceDX12(textures[slot].get(), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
-				};
 				ffxDispatchDescDenoiser dispatch{};
 				dispatch.header.type = FFX_API_DISPATCH_DESC_TYPE_DENOISER;
 				dispatch.commandList = commands;
-				dispatch.linearDepth = resource(Depth);
-				dispatch.motionVectors = resource(Motion);
-				dispatch.normals = resource(Normals);
-				dispatch.specularAlbedo = resource(SpecularAlbedo);
-				dispatch.diffuseAlbedo = resource(DiffuseAlbedo);
+				dispatch.linearDepth = resources[Depth];
+				dispatch.motionVectors = resources[Motion];
+				dispatch.normals = resources[Normals];
+				dispatch.specularAlbedo = resources[SpecularAlbedo];
+				dispatch.diffuseAlbedo = resources[DiffuseAlbedo];
 				dispatch.motionVectorScale = { 1.f, 1.f, 1.f };
 				dispatch.jitterOffsets = { jitterX, jitterY };
 				const auto view = camera.CameraView.Transpose();
@@ -297,7 +310,7 @@ namespace DX12Native
 				dispatch.renderSize = size;
 				dispatch.frameIndex = frame;
 				dispatch.flags = FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO;
-				if (reset)
+				if (reset || !hasHistory || lastFrame + 1 != frame || lastScope != scope)
 					dispatch.flags |= FFX_DENOISER_DISPATCH_RESET;
 				ffxDispatchDescDenoiserAmbientOcclusion occlusion{};
 				ffxDispatchDescDenoiserDirectDiffuse shadow{};
@@ -308,8 +321,8 @@ namespace DX12Native
 					if (!(signals & bit))
 						return;
 					item.header.type = type;
-					item.signal.input = resource(input);
-					item.signal.output = resource(output);
+					item.signal.input = resources[input];
+					item.signal.output = resources[output];
 					item.signal.checkerboardOrigin = (checker & bit) ? frame & 1u : 0u;
 					tail->pNext = &item.header;
 					tail = &item.header;
@@ -318,25 +331,32 @@ namespace DX12Native
 				append(shadow, FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE, kIlluminationRRShadow, DiffuseIn, DiffuseOut);
 				append(diffuse, FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_DIFFUSE, kIlluminationRRGI, DiffuseIn, DiffuseOut);
 				append(specular, FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_SPECULAR, kIlluminationRRSpecular, SpecularIn, SpecularOut);
+				// Protect the prior resolve's output read when reusing the same provider texture.
+				commands->ResourceBarrier(packedCount + UINT(hasHistory), packed.data());
 				const auto status = api.Dispatch(&context, &dispatch.header);
 				if (status != FFX_API_RETURN_OK) {
 					failed = true;
 					logger::warn("[Raytraced Illumination] FSR RR dispatch failed for mask {} (FFX {}). Using native denoising.", signals, uint32_t(status));
+					return false;
 				}
-				return !failed;
+				commands->ResourceBarrier(1, &packed[packedCount]);
+				hasHistory = true;
+				lastFrame = frame;
+				lastScope = scope;
+				return true;
 			}
 		};
 	}
 
-	struct IlluminationRegeneration::State : IlluminationFilter, Provider
+	struct IlluminationRegeneration::State
 	{
-		std::array<std::optional<Context>, 3> contexts;
-		bool valid = false;
-		uint32_t signals = 0, checker = 0, quarter = 0, width = 0, height = 0, lastFrame = 0, lastScope = 0;
+		struct Program : IlluminationFilter, Provider {};
+		std::shared_ptr<Program> program;
+		std::array<std::shared_ptr<Context>, 3> contexts;
+		uint32_t signals = 0, checker = 0, quarter = 0, width = 0, height = 0;
 
-		void Initialize(ID3D12Device* device, const IlluminationFilterInputs& inputs)
+		void Initialize(ID3D12Device* device, const IlluminationFilterInputs& inputs, const State* previous)
 		{
-			Open();
 			const auto desc = inputs.diffuse->GetDesc();
 			width = UINT(desc.Width);
 			height = desc.Height;
@@ -347,14 +367,28 @@ namespace DX12Native
 				if (d.Width != width || d.Height != height || d.Format != DXGI_FORMAT_R16G16B16A16_FLOAT)
 					throw std::runtime_error("incompatible regeneration surfaces");
 			}
-			Load(device, 1, kUavCount, kWords, "IlluminationRegeneration.dxil", L"RaytracedIllumination::Regeneration");
+			if (previous)
+				program = previous->program;
+			if (!program) {
+				auto loaded = std::make_shared<Program>();
+				loaded->Open();
+				loaded->Load(device, 1, kUavCount, kWords, "IlluminationRegeneration.dxil", L"RaytracedIllumination::Regeneration");
+				program = std::move(loaded);
+			}
 
-			const auto prepare = [&](std::optional<Context>& context, uint32_t requested) {
+			const auto prepare = [&](size_t index, uint32_t requested) {
 				if (!(requested & signals))
 					return;
+				auto& context = contexts[index];
+				if (previous && previous->contexts[index] && !previous->contexts[index]->failed &&
+					!(((previous->checker ^ checker) | (previous->quarter ^ quarter)) & requested)) {
+					context = previous->contexts[index];
+					return;
+				}
 				const bool reduced = (requested & quarter) && inputs.scale == 1;
 				try {
-					context.emplace().Prepare(api, device, checker, requested,
+					context = std::make_shared<Context>();
+					context->Prepare(program->api, device, checker, requested,
 						reduced ? ReceiverExtent(width) : width, reduced ? ReceiverExtent(height) : height);
 					context->Bind(device, inputs);
 				} catch (const std::exception& e) {
@@ -362,19 +396,16 @@ namespace DX12Native
 					logger::warn("[Raytraced Illumination] FSR RR setup failed for mask {}: {}. Using native denoising.", requested, e.what());
 				}
 			};
-			prepare(contexts[0], kIlluminationRRGI);
-			prepare(contexts[1], kIlluminationRRSpecular);
-			prepare(contexts[2], kIlluminationRRAO);
+			prepare(0, kIlluminationRRGI);
+			prepare(1, kIlluminationRRSpecular);
+			prepare(2, kIlluminationRRAO);
 		}
 
 		uint32_t Dispatch(ID3D12GraphicsCommandList* commands, const IlluminationFilterInputs& inputs)
 		{
-			const bool reset = !valid || inputs.reset || lastFrame + 1 != inputs.frame || lastScope != inputs.scope;
-			valid = true;
-			lastFrame = inputs.frame;
-			lastScope = inputs.scope;
+			if (!program)
+				return 0;
 			const auto* graphics = globals::game::graphicsState;
-			const auto barrier = CD3DX12_RESOURCE_BARRIER::UAV(nullptr);
 			uint32_t success = 0;
 			for (auto& entry : contexts) {
 				if (!entry || entry->failed)
@@ -383,7 +414,7 @@ namespace DX12Native
 				const auto& settings = *inputs.settings;
 				const auto& trace = context.signals == kIlluminationRRGI ? settings.giTrace :
 				                    context.signals == kIlluminationRRSpecular ? settings.reflectionTrace : settings.aoTrace;
-				if (!context.Configure(api, trace.fsr))
+				if (!context.Configure(program->api, trace.fsr))
 					continue;
 				const uint32_t stride = trace.quarter && inputs.scale == 1 ? kIlluminationScale : 1;
 				const auto columns = stride == 1 ? width : ReceiverExtent(width);
@@ -395,21 +426,22 @@ namespace DX12Native
 					const Constants params{ columns, rows, context.signals, context.checker, inputs.frame, resolve, stride, width, height };
 					ID3D12DescriptorHeap* heaps[]{ context.heap.get() };
 					commands->SetDescriptorHeaps(1, heaps);
-					commands->SetComputeRootSignature(root.get());
-					commands->SetPipelineState(pipeline.get());
+					commands->SetComputeRootSignature(program->root.get());
+					commands->SetPipelineState(program->pipeline.get());
 					commands->SetComputeRootDescriptorTable(0, context.heap->GetGPUDescriptorHandleForHeapStart());
 					commands->SetComputeRoot32BitConstants(1, kWords, &params, 0);
 					commands->Dispatch(((resolve ? width : context.size.width) + kIlluminationGroup - 1) / kIlluminationGroup,
 						((resolve ? height : rows) + kIlluminationGroup - 1) / kIlluminationGroup, 1);
 				};
-				commands->ResourceBarrier(1, &barrier);
+				// AO preserves the RGB written by GI when both resolve into the same UAV.
+				if (context.signals == kIlluminationRRAO && (success & kIlluminationRRGI)) {
+					const auto ready = CD3DX12_RESOURCE_BARRIER::UAV(inputs.diffuse);
+					commands->ResourceBarrier(1, &ready);
+				}
 				run(0);
-				commands->ResourceBarrier(1, &barrier);
-				const bool ok = context.Dispatch(api, commands, inputs.frame, reset, jitterX, jitterY, globals::game::frameBufferCached.nonVR);
-				commands->ResourceBarrier(1, &barrier);
-				if (ok) {
+				const bool reset = (inputs.resetSignals & context.signals) != 0;
+				if (context.Dispatch(program->api, commands, inputs.frame, inputs.scope, reset, jitterX, jitterY, globals::game::frameBufferCached.nonVR)) {
 					run(1);
-					commands->ResourceBarrier(1, &barrier);
 					success |= context.signals;
 				}
 			}
@@ -431,11 +463,12 @@ namespace DX12Native
 		try {
 			const auto quarter = inputs.quarter & signals;
 			if (!active || active->signals != signals || active->checker != checker || active->quarter != quarter) {
+				auto previous = std::move(active);
 				active = std::make_shared<State>();
 				active->signals = signals;
 				active->checker = checker;
 				active->quarter = quarter;
-				active->Initialize(device, inputs);
+				active->Initialize(device, inputs, previous.get());
 			}
 			retain = active;
 			return active->Dispatch(commands, inputs);
@@ -568,30 +601,36 @@ namespace DX12Native
 		D3D12_RESOURCE_BARRIER barrier = CD3DX12_RESOURCE_BARRIER::Transition(slot.rawShadow.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
 			D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		commands->ResourceBarrier(1, &barrier);
-		const auto sync = CD3DX12_RESOURCE_BARRIER::UAV(nullptr);
-		const auto run = [&](ShadowPhase phase, UINT columns, UINT rows) {
-			constants.phase = phase;
+		const auto bind = [&] {
 			commands->SetDescriptorHeaps(1, &heap);
 			commands->SetComputeRootSignature(root.get());
 			commands->SetPipelineState(pipeline.get());
 			commands->SetComputeRootDescriptorTable(0, heap->GetGPUDescriptorHandleForHeapStart());
+		};
+		bind();
+		const auto run = [&](ShadowPhase phase, UINT columns, UINT rows) {
+			constants.phase = phase;
 			commands->SetComputeRoot32BitConstants(1, kShadowWords, &constants, 0);
 			commands->Dispatch((columns + kIlluminationGroup - 1) / kIlluminationGroup, (rows + kIlluminationGroup - 1) / kIlluminationGroup, 1);
-			commands->ResourceBarrier(1, &sync);
 		};
 
 		bool regenerated = false;
 		if (state.rr && !state.rr->failed && state.rr->Configure(state.api, trace.fsr)) {
 			run(PackRegeneration, state.rr->size.width, height);
 			const float offset = 0.5f * (scale - 1) / scale;
-			regenerated = state.rr->Dispatch(state.api, commands, slot.frame, reset, jx * width + offset, jy * height + offset, camera);
-			commands->ResourceBarrier(1, &sync);
+			regenerated = state.rr->Dispatch(state.api, commands, slot.frame, slot.scene->scope, reset, jx * width + offset, jy * height + offset, camera);
+			bind();
 		}
 		if (regenerated != state.lastRegenerated)
 			constants.reuse = 0;
 		state.lastRegenerated = regenerated;
 		if (!regenerated && state.history[0]) {
 			run(NativeFilter, width, height);
+			const D3D12_RESOURCE_BARRIER history[]{
+				CD3DX12_RESOURCE_BARRIER::UAV(state.history[0].get()),
+				CD3DX12_RESOURCE_BARRIER::UAV(state.history[1].get())
+			};
+			commands->ResourceBarrier(UINT(std::size(history)), history);
 			state.previous ^= 1u;
 		}
 		run(regenerated ? PublishRegeneration : state.history[0] ? PublishNative : PublishRaw, slot.width, slot.height);

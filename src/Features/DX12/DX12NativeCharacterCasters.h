@@ -994,11 +994,32 @@ namespace DX12Native
 		uint64_t MoverRevision() const { return moverRevision; }
 		/** @brief Returns the revision counter for actor frame changes. */
 		uint64_t ActorRevision() const { return actorRevision; }
-		/** @brief Reports whether completed actor work awaits harvesting for a scope. */
-		bool HasCompletedActorWork(uint32_t scope) const
+		/** @brief Publishes completed actor groups without waiting for unfinished work. */
+		void HarvestActorWork(uint32_t scope)
 		{
-			return pendingActors && pendingActors->scope == scope &&
-			       (pendingActors->readyGroups.load(std::memory_order_acquire) & ~pendingActors->harvestedGroups) != 0;
+			if (!pendingActors)
+				return;
+			const auto work = pendingActors;
+			const bool done = work->done.load(std::memory_order_acquire);
+			const uint32_t ready = work->readyGroups.load(std::memory_order_acquire) & ~work->harvestedGroups;
+			if (work->scope == scope) {
+				for (uint32_t group = 0; group < work->inputs.size(); ++group) {
+					if (!(ready & (1u << group)))
+						continue;
+					auto& input = work->inputs[group];
+					if (!input.attempted)
+						continue;
+					rejectedParts += input.rejected;
+					failure = std::move(input.failure);
+					if (input.result || (input.empty && actorFrames[group])) {
+						actorFrames[group] = std::move(input.result);
+						++actorRevision;
+					}
+				}
+			}
+			work->harvestedGroups |= ready;
+			if (done)
+				pendingActors.reset();
 		}
 
 		/** @brief Resets mover and actor observations. */
@@ -1286,33 +1307,6 @@ namespace DX12Native
 			}
 			work->done.store(true, std::memory_order_release);
 			work->done.notify_all();
-		}
-
-		void HarvestActorWork(uint32_t scope)
-		{
-			if (!pendingActors)
-				return;
-			const auto work = pendingActors;
-			const bool done = work->done.load(std::memory_order_acquire);
-			const uint32_t ready = work->readyGroups.load(std::memory_order_acquire) & ~work->harvestedGroups;
-			if (work->scope == scope) {
-				for (uint32_t group = 0; group < work->inputs.size(); ++group) {
-					if (!(ready & (1u << group)))
-						continue;
-					auto& input = work->inputs[group];
-					if (!input.attempted)
-						continue;
-					rejectedParts += input.rejected;
-					failure = std::move(input.failure);
-					if (input.result || input.empty) {
-						actorFrames[group] = std::move(input.result);
-						++actorRevision;
-					}
-				}
-			}
-			work->harvestedGroups |= ready;
-			if (done)
-				pendingActors.reset();
 		}
 
 		void CancelActorWork()

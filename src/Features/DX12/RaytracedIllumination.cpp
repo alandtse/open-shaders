@@ -6,6 +6,7 @@
 #include "IlluminationAtlas.h"
 #include "IlluminationPipeline.h"
 #include "IlluminationMotion.h"
+#include "IlluminationWater.h"
 #include "IlluminationRegeneration.h"
 #include "IlluminationDenoise.h"
 #include "IlluminationSettings.h"
@@ -41,6 +42,7 @@ namespace DX12Native
 	namespace
 	{
 		constexpr UINT kWaterReflectionSlot = 30;
+		constexpr UINT kWaterAreaSlot = 0;
 		constexpr UINT kCommandSlots = 4;
 		constexpr UINT kInputCount = 2, kOutputCount = 3;
 		enum RootSlot : UINT
@@ -75,7 +77,7 @@ namespace DX12Native
 
 		struct Targets
 		{
-			UINT width, height, scale;
+			UINT width, height, scale, columns, rows;
 			std::unique_ptr<WrappedResource> receivers, cache, diffuse, specular;
 			winrt::com_ptr<ID3D12DescriptorHeap> heap;
 			IlluminationRegeneration regeneration;
@@ -91,8 +93,8 @@ namespace DX12Native
 			{
 				auto* device = backend.d3d12Device.get();
 				D3D11_TEXTURE2D_DESC desc{};
-				desc.Width = scale == 1 ? w : ReceiverExtent(w);
-				desc.Height = scale == 1 ? h : ReceiverExtent(h);
+				columns = desc.Width = scale == 1 ? w : ReceiverExtent(w);
+				rows = desc.Height = scale == 1 ? h : ReceiverExtent(h);
 				desc.MipLevels = desc.SampleDesc.Count = 1;
 				desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 				desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -186,17 +188,6 @@ namespace DX12Native
 				light.nativeSpot, { raster.fadeZone, raster.sizeBias, inverse ? ISLMath::ScaledUnitsSq : 0.f,
 					particle ? kParticleExponent : std::max(light.falloffExponent, 1.f) } };
 		}
-
-		void WaitForProducer(ID3D12CommandQueue* queue, ID3D12Fence* fence, uint64_t value)
-		{
-			if (!fence || !value || value == UINT64_MAX)
-				throw std::runtime_error("unpublished acceleration structure");
-			const auto done = fence->GetCompletedValue();
-			if (done == UINT64_MAX)
-				throw std::runtime_error("acceleration device removed");
-			if (done < value)
-				DX::ThrowIfFailed(queue->Wait(fence, value));
-		}
 	}
 
 	struct IlluminationPass::Resources
@@ -209,6 +200,7 @@ namespace DX12Native
 		IlluminationAtlas atlas;
 		IlluminationPipeline rayPipeline;
 		IlluminationMotion motion;
+		IlluminationWater water;
 		std::array<Submission, kCommandSlots> submissions{};
 		std::vector<HitLight> lights;
 		std::shared_ptr<Targets> current;
@@ -304,11 +296,12 @@ namespace DX12Native
 			return &slot;
 		}
 
-		void Capture(const IlluminationInputs& inputs, uint32_t scope)
+		void Capture(const IlluminationInputs& inputs, uint32_t scope, bool traceWater)
 		{
 			CS_GPU_PASS("RaytracedIllumination::Prepare");
 			auto* context = backend.d3d11Context.get();
-			if (current->scope != scope || globals::state->ShouldResetHistory()) {
+			const bool reset = current->scope != scope || globals::state->ShouldResetHistory();
+			if (reset) {
 				const UINT zero[4]{};
 				context->ClearUnorderedAccessViewUint(current->cache->uav, zero);
 				current->scope = scope;
@@ -317,10 +310,14 @@ namespace DX12Native
 				inputs.receiverDepth, inputs.albedo, inputs.motion };
 			ID3D11UnorderedAccessView* outputs[]{ current->receivers->uav, current->cache->uav };
 			globals::state->BindSharedDataCS(context);
+			ID3D11Buffer* areas = water.Get(scope, globals::state->frameCount, reset, traceWater);
+			context->CSSetConstantBuffers(kWaterAreaSlot, 1, &areas);
 			context->CSSetShaderResources(0, UINT(std::size(sources)), sources);
 			context->CSSetUnorderedAccessViews(0, UINT(std::size(outputs)), outputs, nullptr);
 			context->CSSetShader(prepare.get(), nullptr, 0);
 			context->Dispatch(current->Groups(current->width), current->Groups(current->height), 1);
+			areas = nullptr;
+			context->CSSetConstantBuffers(kWaterAreaSlot, 1, &areas);
 			std::ranges::fill(sources, nullptr);
 			std::ranges::fill(outputs, nullptr);
 			context->CSSetShaderResources(0, UINT(std::size(sources)), sources);
@@ -412,8 +409,15 @@ namespace DX12Native
 			if (geometry) {
 				constants.staticCount = uint32_t(slot.scene->inputs->geometry.size());
 				constants.staticTextures = uint32_t(geometry->paths.size());
-				for (const auto& page : geometry->pages)
-					bindRaw(page.get());
+				if (upload.boundGeometry.lock() == geometry) {
+					next = uint32_t(geometry->pages.size());
+				} else {
+					for (const auto& page : geometry->pages)
+						bindRaw(page.get());
+					upload.boundGeometry = geometry;
+				}
+			} else {
+				upload.boundGeometry.reset();
 			}
 			constants.movingCount = moving ? uint32_t(moving->surfaces.size()) : 0;
 			if (upload.movingKeys.size() != constants.movingCount) {
@@ -480,11 +484,16 @@ namespace DX12Native
 			list->ResourceBarrier(UINT(std::size(barriers)), barriers);
 			auto* device = backend.d3d12Device.get();
 			list->SetComputeRootConstantBufferView(Camera, camera->GetGPUVirtualAddress());
-			const auto extent = targets.receivers->resource->GetDesc();
-			rayPipeline.Dispatch(list, UINT(extent.Width), extent.Height);
+			rayPipeline.Dispatch(list, targets.columns, targets.rows);
 			targets.outputs = { targets.diffuse->srv, targets.specular->srv, targets.receivers->srv };
 			if (targets.distances) {
-				const bool reset = globals::state->ShouldResetHistory() || targets.lastSettings != settings;
+				const D3D12_RESOURCE_BARRIER ready[]{
+					CD3DX12_RESOURCE_BARRIER::UAV(targets.diffuse->resource.get()),
+					CD3DX12_RESOURCE_BARRIER::UAV(targets.specular->resource.get()),
+					CD3DX12_RESOURCE_BARRIER::UAV(targets.distances.get())
+				};
+				list->ResourceBarrier(UINT(std::size(ready)), ready);
+				const auto reset = globals::state->ShouldResetHistory() ? kHitSignals : settings.HistoryResetMask(targets.lastSettings);
 				IlluminationFilterInputs inputs{
 					targets.receivers->resource.get(), targets.diffuse->resource.get(), targets.specular->resource.get(),
 					targets.distances.get(), constants.stamp, targets.scope,
@@ -504,10 +513,12 @@ namespace DX12Native
 		void Execute(Submission& slot)
 		{
 			auto* queue = backend.commandQueue.get();
-			WaitForProducer(queue, slot.scene->producerFence.get(), slot.scene->producerValue);
-			if (slot.moving)
-				WaitForProducer(queue, slot.moving->readyFence.get(), slot.moving->readyValue);
-			WaitForProducer(queue, captured.fence12.get(), captured.value);
+			// Capturing the shared receiver follows the DX11 visibility wait, which covers both acceleration structures.
+			const auto completed = captured.fence12->GetCompletedValue();
+			if (completed == UINT64_MAX)
+				throw std::runtime_error("illumination capture device removed");
+			if (completed < captured.value)
+				DX::ThrowIfFailed(queue->Wait(captured.fence12.get(), captured.value));
 			ID3D12CommandList* lists[]{ slot.list.get() };
 			queue->ExecuteCommandLists(1, lists);
 			lastSubmission = kUntrackedFenceValue;
@@ -571,7 +582,7 @@ namespace DX12Native
 				slot->moving = std::move(moving);
 				slot->secondaryScene = resources->motion.Record(backend, slot->scene, slot->list.get(), slot->vegetation);
 			}
-			resources->Capture(inputs, slot->scene->scope);
+			resources->Capture(inputs, slot->scene->scope, settings.TraceWater());
 			resources->Record(*slot, settings, plan);
 			resources->Execute(*slot);
 			return true;

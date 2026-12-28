@@ -219,7 +219,7 @@ namespace DX12Native
 	};
 
 	D3D12_GPU_VIRTUAL_ADDRESS IlluminationMotion::Record(const GraphicsBackend& backend,
-		const std::shared_ptr<const TopLevel>& scene, ID3D12GraphicsCommandList* commands, std::shared_ptr<void>& retention)
+		const std::shared_ptr<const TopLevel>& scene, ID3D12GraphicsCommandList4* commands, std::shared_ptr<void>& retention)
 	{
 		ZoneScopedN("DX12.Illumination.Motion");
 		const auto& source = scene->vegetation;
@@ -250,11 +250,9 @@ namespace DX12Native
 				current = std::make_shared<Resources>(backend, *source);
 			}
 			if (current) {
-				winrt::com_ptr<ID3D12GraphicsCommandList4> list;
-				DX::ThrowIfFailed(commands->QueryInterface(IID_PPV_ARGS(list.put())));
 				current->Sample(*source, grass.get(), trees.get(), trunk);
 				retention = current;
-				return current->Refit(list.get());
+				return current->Refit(commands);
 			}
 		} catch (const std::exception& error) {
 			current.reset();

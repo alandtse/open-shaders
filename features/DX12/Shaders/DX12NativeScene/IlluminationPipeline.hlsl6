@@ -70,12 +70,14 @@ float4 HitRadiance(float3 world, bool moving)
 	return 0;
 }
 
-float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflection, bool occlusionOnly, out float distanceToHit)
+float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflection, bool occlusionOnly, bool water, out float distanceToHit)
 {
+	// Analytical water has no self triangle. A shadow-sized normal offset skips contact geometry.
+	static const float kWaterRayMinDistance = 0.01f;
 	RayDesc ray;
-	ray.Origin = CameraAdjust.xyz + position + normal * kNativeRayMinDistance;
+	ray.Origin = CameraAdjust.xyz + position + normal * (water ? 0 : kNativeRayMinDistance);
 	ray.Direction = direction;
-	ray.TMin = kNativeRayMinDistance;
+	ray.TMin = water ? kWaterRayMinDistance : kNativeRayMinDistance;
 	const float reach = occlusionOnly ? float((Flags >> kHitAORadiusShift) & kHitAOQuantization) :
 	                    (reflection ? ReflectionDistance : GiDistance);
 	BounceHit hit = (BounceHit)0;
@@ -158,7 +160,7 @@ void IlluminationRayGen()
 		const uint seed = Random::murmur3(uint3(id.xy, Stamp));
 		float hit;
 		if (opaque && (trace & (kHitGI | kHitAO))) {
-			diffuse.rgb = GiStrength * TraceBounce(position, normal, DiffuseDirection(normal, seed, kHitGI), false, !(trace & kHitGI), hit).rgb;
+			diffuse.rgb = GiStrength * TraceBounce(position, normal, DiffuseDirection(normal, seed, kHitGI), false, !(trace & kHitGI), false, hit).rgb;
 			distances.x = hit < GiDistance ? hit : -1;
 		}
 		if (opaque && ((trace & kHitAO) || (Flags & kHitScreenAO))) {
@@ -180,7 +182,7 @@ void IlluminationRayGen()
 			const float3 mirror = reflect(incident, n);
 			const float3 ray = lerp(mirror, DiffuseDirection(n, seed, kHitReflection), roughness * roughness);
 			if (dot(n, ray) > EPSILON_DOT_CLAMP && (!water || ray.z > 0)) {
-				specular = TraceBounce(origin, n, normalize(ray), true, false, hit);
+				specular = TraceBounce(origin, n, normalize(ray), true, false, water, hit);
 				distances.y = hit < ReflectionDistance ? hit : -1;
 			}
 			if (water)

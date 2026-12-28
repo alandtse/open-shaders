@@ -4,13 +4,22 @@
 Texture2DArray<float4> Receivers : register(t0);
 Texture2D<uint4> PreviousGuide : register(t1);
 Texture2D<float4> PreviousGI : register(t2);
-Texture2D<float4> PreviousReflection : register(t3);
+Texture2D<float3> PreviousReflection : register(t3);
 RWTexture2D<float4> Diffuse : register(u0);
 RWTexture2D<float4> Specular : register(u1);
 RWTexture2D<float4> Distances : register(u2);
 RWTexture2D<uint4> NextGuide : register(u3);
 RWTexture2D<float4> NextGI : register(u4);
-RWTexture2D<float4> NextReflection : register(u5);
+RWTexture2D<float3> NextSpatialReflection : register(u5);
+RWTexture2D<float4> ReflectionOutput : register(u6);
+
+struct FilterSettings
+{
+	float spatialStrength;
+	float historyWeight;
+	float normalAgreement;
+	float depthTolerance;
+};
 
 cbuffer Parameters : register(b0)
 {
@@ -20,14 +29,21 @@ cbuffer Parameters : register(b0)
 	float2 JitterDelta;
 	uint Quarter;
 	uint Checker;
+	FilterSettings AO;
+	FilterSettings Reflection;
 };
 
-static const uint kMaxHistory = 12;
+// Guide.w packs GI age (4 bits), spatial AO + 1 (10), reflection class (2) and FP16 hit distance (16).
+// Zero AO and reflection codes denote missing samples. The unblended values expire after one frame.
+static const uint kAOLevels = 511u;
+static const uint kAOCodeMask = 1023u;
+static const uint kReflectionShift = 14u;
+static const uint kReflectionMask = 3u;
+static const uint kMaxGIHistory = 12;
 static const uint kHistoryBits = 4;
 static const uint kHistoryMask = (1u << kHistoryBits) - 1u;
 static const uint kDiffuseChannels = kIlluminationRRGI | kIlluminationRRAO;
-static const float kNormalAgreement = 0.9f;
-static const float kDepthTolerance = 0.015f;
+static const FilterSettings kGI = { 1.0f, 1.0f, 0.9f, 0.015f };
 static const float kGlossTolerance = 0.15f;
 
 uint PackNormal(float3 normal, float gloss)
@@ -36,15 +52,15 @@ uint PackNormal(float3 normal, float gloss)
 	return q.x | (q.y << 8) | (q.z << 16) | (q.w << 24);
 }
 
-bool Compatible(uint packed, float3 normal, float gloss, bool reflection)
+bool Compatible(uint packed, float3 normal, float gloss, bool reflection, float agreement)
 {
 	const float3 other = float3(packed & 255, (packed >> 8) & 255, (packed >> 16) & 255) * (2.0f / 255) - 1;
-	return dot(normal, other) > kNormalAgreement && (!reflection || abs(gloss - (packed >> 24) / 255.0f) < kGlossTolerance);
+	return dot(normal, other) >= agreement && (!reflection || abs(gloss - (packed >> 24) / 255.0f) < kGlossTolerance);
 }
 
-bool SameDepth(float a, float b)
+bool SameDepth(float a, float b, float tolerance)
 {
-	return a != 0 && b != 0 && abs(a - b) <= max(1.0f, abs(a) * kDepthTolerance);
+	return a != 0 && b != 0 && abs(a - b) <= max(1.0f, abs(a) * tolerance);
 }
 
 bool SameHit(float a, float b)
@@ -95,43 +111,65 @@ Receiver GetReceiver(uint2 p, bool water)
 	return r;
 }
 
-float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, out uint age)
+float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, out uint age, out float4 spatial)
 {
 	age = 0;
+	spatial = float4(0, 0, 0, -1);
 	const bool reflection = signal == kIlluminationRRSpecular;
+	const bool gi = (signal & kIlluminationRRGI) != 0;
+	const bool ao = (signal & kIlluminationRRAO) != 0;
 	const bool sampled = !Hole(signal, center);
 	if (!r.depth || (reflection && (r.gloss < 0 || center.a == 0 || center.a == RaytracedIllumination::kWaterMiss)))
 		return center;
-	const float filter = reflection ? RaytracedIllumination::ReflectionFilter(1 - r.gloss) : 1;
-	age = sampled ? 1 : 0;
-	if (sampled && filter == 0)
+	FilterSettings settings = kGI;
+	if (reflection)
+		settings = Reflection;
+	else if (ao)
+		settings = AO;
+	const float lobe = reflection ? RaytracedIllumination::ReflectionFilter(1 - r.gloss) : 1;
+	const float filter = lobe * settings.spatialStrength;
+	if (sampled && lobe == 0) {
+		spatial = center;
+		age = 1;
 		return center;
+	}
 
 	const int stride = (Quarter & signal) ? int(kIlluminationScale) : 1;
 	const int2 origin = int2(p) & ~(stride - 1);
 	const bool upsample = any(origin != int2(p));
 	float4 old = 0;
 	uint oldAge = 0;
+	bool oldAO = false;
 	const float2 previous = float2(p) + r.motion.xy * Size + JitterDelta;
 	const int2 q = int2(round(previous));
-	if (History && (!upsample || filter > 0) && all(q >= 0) && all(q < int2(Size))) {
+	if ((History & signal) && (gi || settings.historyWeight > 0) && (!upsample || lobe > 0) && all(q >= 0) && all(q < int2(Size))) {
 		const uint4 guide = PreviousGuide[q];
 		const float depth = f16tof32(r.water ? guide.z >> 16 : guide.z & 65535);
-		const float oldHit = f16tof32(guide.w >> 16);
-		old = reflection ? PreviousReflection[q] : PreviousGI[q];
-		if (SameDepth(r.depth + r.motion.z, depth) && Compatible(r.water ? guide.y : guide.x, r.normal, r.gloss, reflection) &&
-			(!reflection || (Water(old.a) == r.water && (!sampled || SameHit(hit, oldHit))))) {
-			const uint channel = reflection ? 2u : uint(signal == kIlluminationRRAO);
-			oldAge = (guide.w >> (channel * kHistoryBits)) & kHistoryMask;
-			if (reflection && !sampled && oldAge)
-				hit = oldHit;
+		if (SameDepth(r.depth + r.motion.z, depth, settings.depthTolerance) &&
+			Compatible(r.water ? guide.y : guide.x, r.normal, r.gloss, reflection, settings.normalAgreement)) {
+			if (reflection) {
+				const uint kind = (guide.w >> kReflectionShift) & kReflectionMask;
+				const float oldHit = f16tof32(guide.w >> 16);
+				if (kind == (r.water ? 2u : 1u) && (!sampled || SameHit(hit, oldHit))) {
+					old = float4(PreviousReflection[q], float(kind));
+					oldAge = 1;
+				}
+			} else {
+				if (gi && (History & kIlluminationRRGI)) {
+					oldAge = guide.w & kHistoryMask;
+					if (oldAge)
+						old.rgb = PreviousGI[q].rgb;
+				}
+				const uint code = (guide.w >> kHistoryBits) & kAOCodeMask;
+				oldAO = ao && (History & kIlluminationRRAO) && code != 0 && AO.historyWeight > 0;
+				if (oldAO)
+					old.a = float(code - 1u) / kAOLevels;
+			}
 		}
 	}
-	// A smooth mirror may reuse a matching checkerboard sample without blurring its neighbours.
-	if (oldAge && !sampled && filter == 0) {
-		age = 1;
+	// A checkerboard hole can display the previous mirror sample, but must never store it again.
+	if (oldAge && !sampled && lobe == 0)
 		return old;
-	}
 
 	float4 sum = sampled ? center : 0;
 	float weight = sampled ? 1 : 0;
@@ -140,7 +178,7 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 	static const int2 kCross[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
 	static const int2 kCorners[] = { int2(0, 0), int2(1, 0), int2(0, 1), int2(1, 1) };
 	static const uint kTapCount = 4;
-	const uint count = upsample ? kTapCount * 2u : kTapCount;
+	const uint count = sampled && filter == 0 ? 0u : (upsample ? kTapCount * 2u : kTapCount);
 	[loop] for (uint i = 0; i < count; ++i) {
 		const bool corner = upsample && i < kTapCount;
 		if (upsample && i == kTapCount && weight > 0)
@@ -155,31 +193,44 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 		const float4 value = reflection ? Specular[tap] : Diffuse[tap];
 		if (Hole(signal, value) || (reflection && value.a != (r.water ? RaytracedIllumination::kWaterHit : 1)))
 			continue;
-		if (r.water && Receivers[uint3(tap, RaytracedIllumination::kWater)].w != Receivers[uint3(p, RaytracedIllumination::kWater)].w)
+		if (r.water && !RaytracedIllumination::SameWaterPlane(Receivers[uint3(p, RaytracedIllumination::kWater)].w,
+			Receivers[uint3(tap, RaytracedIllumination::kWater)].w))
 			continue;
 		const Receiver s = GetReceiver(tap, r.water);
-		if (!SameDepth(r.depth, s.depth) || dot(r.normal, s.normal) < kNormalAgreement ||
+		if (!SameDepth(r.depth, s.depth, settings.depthTolerance) || dot(r.normal, s.normal) < settings.normalAgreement ||
 			(reflection && (abs(r.gloss - s.gloss) > kGlossTolerance || (sampled && !SameHit(hit, Distances[tap].y)))))
 			continue;
+		if (reflection && !sampled && weight == 0)
+			hit = Distances[tap].y;
 		const float w = sampled ? filter / kTapCount : 1;
 		sum += w * value;
 		weight += w;
 		lower = min(lower, value);
 		upper = max(upper, value);
 	}
-	if (!weight)
-		return oldAge ? old : center;
-	float4 result = sum / weight;
-	if (oldAge) {
+	if (!weight) {
+		float4 fallback = oldAge ? old : center;
+		if (ao)
+			fallback.a = oldAO ? old.a : center.a;
+		return fallback;
+	}
+	spatial = sum / weight;
+	float4 result = spatial;
+	if (oldAge || oldAO) {
 		const float4 margin = (upper - lower) * 0.5f + 0.01f;
-		const float historyWeight = float(oldAge) / (oldAge + 1);
-		result = lerp(result, clamp(old, lower - margin, upper + margin), historyWeight * (sampled ? filter : 1));
+		const float4 clipped = clamp(old, lower - margin, upper + margin);
+		if (oldAge) {
+			const float historyWeight = reflection ? Reflection.historyWeight * (sampled ? lobe : 1) : float(oldAge) / (oldAge + 1);
+			result.rgb = lerp(spatial.rgb, clipped.rgb, historyWeight);
+		}
+		if (oldAO)
+			result.a = lerp(spatial.a, clipped.a, AO.historyWeight);
 	}
 	if (reflection)
 		result.a = r.water ? RaytracedIllumination::kWaterHit : 1;
 	else
 		result.a = saturate(result.a);
-	age = min(oldAge + uint(sampled || upsample), kMaxHistory);
+	age = gi ? min(oldAge + uint(sampled || upsample), kMaxGIHistory) : 1u;
 	return result;
 }
 
@@ -190,33 +241,49 @@ void main(uint3 id : SV_DispatchThreadID)
 	if (any(p >= Size))
 		return;
 	const Receiver opaque = GetReceiver(p, false);
-	const float4 specular = Specular[p];
-	const Receiver surface = GetReceiver(p, Water(specular.a));
-	uint diffuseAge = 0, aoAge = 0, specularAge = 0;
-	float hit = Distances[p].y;
-	if (Signals & kDiffuseChannels) {
+	Receiver surface = opaque;
+	uint metadata = 0;
+	float hit = -1;
+	[branch] if (Signals & kDiffuseChannels) {
 		float unused = 0;
 		const float4 raw = Diffuse[p];
 		float4 value = raw;
 		const uint quarter = Quarter & kDiffuseChannels;
 		const uint checker = Checker & kDiffuseChannels;
+		// Share the neighborhood for identical spatial kernels, keeping the temporal decisions independent.
 		const bool paired = (Signals & kDiffuseChannels) == kDiffuseChannels &&
-		                    (!quarter || quarter == kDiffuseChannels) && (!checker || checker == kDiffuseChannels);
+		                    (!quarter || quarter == kDiffuseChannels) && (!checker || checker == kDiffuseChannels) &&
+		                    AO.spatialStrength == kGI.spatialStrength && AO.normalAgreement == kGI.normalAgreement &&
+		                    AO.depthTolerance == kGI.depthTolerance;
+		uint age = 0;
+		float4 spatial = 0;
 		if (Signals & kIlluminationRRGI) {
-			const float4 filtered = Filter(p, opaque, paired ? kDiffuseChannels : kIlluminationRRGI, raw, unused, diffuseAge);
+			const float4 filtered = Filter(p, opaque, paired ? kDiffuseChannels : kIlluminationRRGI, raw, unused, age, spatial);
 			value.rgb = filtered.rgb;
-			if (paired) {
+			metadata = age;
+			if (paired)
 				value.a = filtered.a;
-				aoAge = diffuseAge;
-			}
 		}
-		if ((Signals & kIlluminationRRAO) && !paired)
-			value.a = Filter(p, opaque, kIlluminationRRAO, raw, unused, aoAge).a;
+		if (Signals & kIlluminationRRAO) {
+			if (!paired)
+				value.a = Filter(p, opaque, kIlluminationRRAO, raw, unused, age, spatial).a;
+			if (spatial.a >= 0)
+				metadata |= (1u + uint(round(saturate(spatial.a) * kAOLevels))) << kHistoryBits;
+		}
 		NextGI[p] = value;
 	}
-	if (Signals & kIlluminationRRSpecular)
-		NextReflection[p] = Filter(p, surface, kIlluminationRRSpecular, specular, hit, specularAge);
-	const uint ages = diffuseAge | (aoAge << kHistoryBits) | (specularAge << (2u * kHistoryBits));
+	[branch] if (Signals & kIlluminationRRSpecular) {
+		const float4 specular = Specular[p];
+		if (Water(specular.a))
+			surface = GetReceiver(p, true);
+		hit = Distances[p].y;
+		uint valid;
+		float4 spatial;
+		ReflectionOutput[p] = Filter(p, surface, kIlluminationRRSpecular, specular, hit, valid, spatial);
+		NextSpatialReflection[p] = spatial.rgb;
+		if (valid)
+			metadata |= (surface.water ? 2u : 1u) << kReflectionShift;
+	}
 	NextGuide[p] = uint4(PackNormal(opaque.normal, opaque.gloss), PackNormal(surface.normal, surface.gloss),
-		f32tof16(opaque.depth) | (f32tof16(surface.depth) << 16), ages | (f32tof16(hit) << 16));
+		f32tof16(opaque.depth) | (f32tof16(surface.depth) << 16), metadata | (f32tof16(hit) << 16));
 }

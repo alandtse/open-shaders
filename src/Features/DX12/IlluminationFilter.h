@@ -19,7 +19,7 @@ namespace DX12Native
 		ID3D12Resource *diffuse, *specular;  // UAV, with receiver class and coverage in alpha.
 		ID3D12Resource* distances;  // UAV with signed GI/reflection ray lengths in xy. A miss is -1.
 		uint32_t frame, scope, signals, checker;
-		bool reset;
+		uint32_t resetSignals;
 		uint32_t quarter, scale;
 		const DX12::IlluminationSettings* settings;
 	};

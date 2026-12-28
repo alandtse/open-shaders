@@ -24,10 +24,9 @@ namespace DX12
 
 	inline void from_json(const nlohmann::json& input, RegenerationSettings& values)
 	{
-		values = {};
 		const auto read = [&](const char* key, float& value, Util::Range range) {
-			if (const auto it = input.find(key); it != input.end() && it->is_number() && *it >= 0)
-				value = Util::ClampFinite(it->get<float>(), range.minimum, range.maximum, values.kDefault);
+			if (const auto it = input.find(key); it != input.end() && it->is_number())
+				value = *it < 0 ? values.kDefault : Util::ClampFinite(it->get<float>(), range.minimum, range.maximum, value);
 		};
 		read("normalStrength", values.normalStrength, values.kNormal);
 		read("stabilityBias", values.stabilityBias, values.kStability);
@@ -51,14 +50,28 @@ namespace DX12
 
 	inline void from_json(const nlohmann::json& input, IlluminationTrace& values)
 	{
-		const auto enabled = [&](const char* key, bool fallback = false) {
-			const auto entry = input.find(key);
-			return entry != input.end() && entry->is_boolean() ? entry->get<bool>() : fallback;
+		const auto toggle = [&](const char* key, bool& value) {
+			if (const auto entry = input.find(key); entry != input.end() && entry->is_boolean())
+				value = entry->get<bool>();
 		};
-		values = { enabled("checkerboard"), enabled("rayRegeneration"), enabled("quarter", values.quarter) };
-		if (input.is_object())
-			values.fsr = input.value("fsr", RegenerationSettings{});
+		toggle("checkerboard", values.checkerboard);
+		toggle("rayRegeneration", values.rayRegeneration);
+		toggle("quarter", values.quarter);
+		if (const auto it = input.find("fsr"); it != input.end() && it->is_object())
+			from_json(*it, values.fsr);
 	}
+
+	/** @brief Edge-aware spatial reconstruction and one previous frame of unblended samples. */
+	struct NativeFilterSettings
+	{
+		static constexpr Util::Range kSpatial{ 0.f, 2.f }, kTemporal{ 0.f, 1.f };
+		static constexpr Util::Range kNormal{ 0.f, 0.999f }, kDepth{ 0.f, 0.1f };
+		float spatialStrength = 1.f, historyWeight = 0.5f, normalAgreement = 0.9f, depthTolerance = 0.015f;
+		bool operator==(const NativeFilterSettings&) const = default;
+	};
+
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(NativeFilterSettings,
+		spatialStrength, historyWeight, normalAgreement, depthTolerance)
 
 	enum class AmbientOcclusion : uint32_t
 	{
@@ -86,27 +99,51 @@ namespace DX12
 		bool offscreenGI = true;
 		bool offscreenReflections = true;
 		bool secondaryShadows = true;
-		float giStrength = 1.0f;
+		float giStrength = 1.20f;
 		float reflectionStrength = 1.0f;
 		float giDistance = kDefaultDistance;
 		float reflectionDistance = kDefaultDistance;
 		float maxRoughness = kRoughness.maximum;
-		AmbientOcclusion occlusion = AmbientOcclusion::Off;
-		float aoRadius = 64.0f;
-		float aoStrength = 0.75f;
+		AmbientOcclusion occlusion = AmbientOcclusion::RayTraced;
+		float aoRadius = 32.0f;
+		float aoStrength = 1.0f;
 		float waterReflectionStrength = 0.35f;
 		float reflectionGlossiness = 0.50f;
-		bool stochasticShadows = false;
+		bool stochasticShadows = true;
 		bool dominantLight = true;
-		float emitterRadius = 4.f;
+		float emitterRadius = 1.f;
 		float angularRadius = 0.27f;
-		IlluminationTrace giTrace, reflectionTrace, aoTrace;
-		IlluminationTrace shadowTrace{ .quarter = false };
+		IlluminationTrace giTrace{ .rayRegeneration = true, .fsr = { .normalStrength = 16.f, .radianceClip = 4.f } };
+		IlluminationTrace reflectionTrace, aoTrace;
+		NativeFilterSettings reflectionNative, aoNative;
+		IlluminationTrace shadowTrace{ .rayRegeneration = true,
+			.fsr = { .normalStrength = 128.f, .stabilityBias = 0.100f, .kernelRelaxation = 0.705f } };
 		bool operator==(const IlluminationSettings&) const = default;
 
 		bool TraceGI() const { return enableGI && giStrength > 0; }
 		bool TraceWater() const { return enableReflections && waterReflections && waterReflectionStrength > 0; }
 		bool TraceAO() const { return occlusion == AmbientOcclusion::RayTraced && aoStrength > 0; }
+
+		/** @brief Invalidate only the indirect histories whose sampling or lighting changed. */
+		uint32_t HistoryResetMask(const IlluminationSettings& old) const
+		{
+			using namespace DX12Native;
+			uint32_t mask = 0;
+			if (TraceGI() != old.TraceGI() || giTrace != old.giTrace || giStrength != old.giStrength ||
+				giDistance != old.giDistance || offscreenGI != old.offscreenGI || secondaryShadows != old.secondaryShadows)
+				mask |= kHitGI;
+			if (occlusion != old.occlusion || aoTrace != old.aoTrace || aoNative != old.aoNative ||
+				aoRadius != old.aoRadius || aoStrength != old.aoStrength)
+				mask |= kHitAO;
+			if (enableReflections != old.enableReflections || reflectionTrace != old.reflectionTrace ||
+				reflectionNative != old.reflectionNative || reflectionStrength != old.reflectionStrength ||
+				reflectionDistance != old.reflectionDistance ||
+				offscreenReflections != old.offscreenReflections || secondaryShadows != old.secondaryShadows ||
+				maxRoughness != old.maxRoughness || reflectionGlossiness != old.reflectionGlossiness ||
+				waterReflections != old.waterReflections || waterReflectionStrength != old.waterReflectionStrength)
+				mask |= kHitReflection;
+			return mask;
+		}
 
 		/** @brief Keep the shared trace constants within one 256-byte CBV. */
 		uint32_t OcclusionFlags() const
@@ -125,7 +162,7 @@ namespace DX12
 		IlluminationSettings, enableGI, enableReflections, waterReflections, offscreenGI, offscreenReflections,
 		secondaryShadows, giStrength, reflectionStrength, giDistance, reflectionDistance, maxRoughness, giTrace, reflectionTrace,
 		occlusion, aoRadius, aoStrength, waterReflectionStrength, reflectionGlossiness, stochasticShadows, dominantLight,
-		emitterRadius, angularRadius, shadowTrace, aoTrace)
+		emitterRadius, angularRadius, shadowTrace, aoTrace, reflectionNative, aoNative)
 
 	/** @brief Load valid overrides individually, falling back to defaults for missing or malformed values. */
 	inline void from_json(const nlohmann::json& input, IlluminationSettings& values)
@@ -133,18 +170,35 @@ namespace DX12
 		values = {};
 		if (!input.is_object())
 			return;
-		if (const auto it = input.find("shadowTrace"); it != input.end())
-			from_json(*it, values.shadowTrace);
-		values.aoTrace = input.value("aoTrace", IlluminationTrace{});
-		values.giTrace = input.value("giTrace", IlluminationTrace{});
-		values.reflectionTrace = input.value("reflectionTrace", IlluminationTrace{});
+		const auto trace = [&](const char* key, IlluminationTrace& value) {
+			if (const auto it = input.find(key); it != input.end() && it->is_object())
+				from_json(*it, value);
+		};
+		trace("shadowTrace", values.shadowTrace);
+		trace("aoTrace", values.aoTrace);
+		trace("giTrace", values.giTrace);
+		trace("reflectionTrace", values.reflectionTrace);
 		const auto toggle = [&](const char* key, bool& value) {
 			if (const auto it = input.find(key); it != input.end() && it->is_boolean())
 				value = it->get<bool>();
 		};
-		const auto slider = [&](const char* key, float& value, Util::Range range) {
-			if (const auto it = input.find(key); it != input.end() && it->is_number())
+		const auto readFloat = [](const nlohmann::json& object, const char* key, float& value, Util::Range range) {
+			if (const auto it = object.find(key); it != object.end() && it->is_number())
 				value = Util::ClampFinite(it->get<float>(), range.minimum, range.maximum, value);
+		};
+		const auto native = [&](const char* key, NativeFilterSettings& filter) {
+			const auto it = input.find(key);
+			if (it == input.end() || !it->is_object())
+				return;
+			readFloat(*it, "spatialStrength", filter.spatialStrength, filter.kSpatial);
+			readFloat(*it, "historyWeight", filter.historyWeight, filter.kTemporal);
+			readFloat(*it, "normalAgreement", filter.normalAgreement, filter.kNormal);
+			readFloat(*it, "depthTolerance", filter.depthTolerance, filter.kDepth);
+		};
+		native("aoNative", values.aoNative);
+		native("reflectionNative", values.reflectionNative);
+		const auto slider = [&](const char* key, float& value, Util::Range range) {
+			readFloat(input, key, value, range);
 		};
 		toggle("stochasticShadows", values.stochasticShadows);
 		toggle("dominantLight", values.dominantLight);

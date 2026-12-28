@@ -627,8 +627,12 @@ float DominantVisibility(float3 world, uint seed)
 	const float signedDepth = dynamicReceiver ? -distanceToEye : distanceToEye;
 	if (ShareReceiver & kShareReceiver)
 		ReceiverDepth[packed] = asuint(signedDepth);
-	const float guide = clamp(signedDepth, -kNativeRayMaxDistance, kNativeRayMaxDistance);
 	const bool dominant = any(DominantLight.xyz != 0.0f);
+	if (!LightCount && !dominant) {
+		WriteDiagnostic(packed, receiverDistance, surface, dynamicReceiver, valid ? 1u : 0u);
+		return;
+	}
+	const float guide = clamp(signedDepth, -kNativeRayMaxDistance, kNativeRayMaxDistance);
 	if (id.z != 0u) {
 		RawShadow[packed] = float4(-1, -1, guide, dominant);
 		WriteDiagnostic(packed, receiverDistance, surface, dynamicReceiver, 0u);

@@ -20,6 +20,19 @@ Texture2D<float2> MotionTexture : register(t6);
 RWTexture2DArray<float4> Receivers : register(u0);
 RWTexture2DArray<uint> RadianceCache : register(u1);
 
+struct WaterArea
+{
+	float4 bounds;
+	float4 plane;
+};
+
+cbuffer LocalWater : register(b0)
+{
+	uint WaterAreaCount, WaterEnabled;
+	float WaterLower, WaterUpper;
+	WaterArea WaterAreas[kIlluminationWaterAreas];
+};
+
 // The extra row is outside the hashed cache and travels over the same DX11 capture fence.
 void CaptureLighting(uint column)
 {
@@ -56,26 +69,55 @@ void RememberRadiance(float3 world, float3 radiance)
 	RadianceCache[uint3(cell, 3)] = f32tof16(radiance.z);
 }
 
+void IntersectWaterTile(float3 eye, float3 direction, float height, inout float nearest)
+{
+	if (height <= WATER_HEIGHT_NO_TILE_SENTINEL || eye.z <= height)
+		return;
+	const float t = (height - eye.z) / direction.z;
+	if (t < nearest && SharedData::GetWaterData(eye + direction * t).w == height)
+		nearest = t;
+}
+
 float4 WaterReceiver(float3 eye, float3 direction, float opaqueDistance, out float3 plane)
 {
 	plane = 0;
 	if (direction.z >= -EPSILON_DIVISION)
 		return 0;
-	const float height = SharedData::GetWaterData(eye + direction * opaqueDistance).w;
-	if (height <= WATER_HEIGHT_NO_TILE_SENTINEL || eye.z <= height)
-		return 0;
-	const float distanceToWater = (height - eye.z) / direction.z;
-	if (distanceToWater >= (opaqueDistance > 0 ? opaqueDistance : RaytracedIllumination::kMaxDistance))
+	const float limit = opaqueDistance > 0 ? min(opaqueDistance, RaytracedIllumination::kMaxDistance) : RaytracedIllumination::kMaxDistance;
+	float distanceToWater = limit;
+	const float3 camera = eye + FrameBuffer::CameraPosAdjust[0].xyz;
+	const uint areaCount = camera.z > WaterLower && camera.z + direction.z * limit < WaterUpper ? WaterAreaCount : 0;
+	[loop] for (uint i = 0; i < areaCount; ++i) {
+		const WaterArea area = WaterAreas[i];
+		const float denominator = dot(direction, area.plane.xyz);
+		if (abs(denominator) < EPSILON_DIVISION)
+			continue;
+		const float t = (area.plane.w - dot(camera, area.plane.xyz)) / denominator;
+		if (t <= 0 || t >= distanceToWater)
+			continue;
+		const float2 delta = camera.xy - area.bounds.xy + direction.xy * t;
+		const bool inside = area.bounds.w < 0 ? dot(delta, delta) <= area.bounds.z * area.bounds.z : all(abs(delta) <= area.bounds.zw);
+		if (inside)
+			distanceToWater = t;
+	}
+	// A shore or cliff behind the water may belong to a dry cell.
+	const float localHeight = SharedData::GetWaterData(eye).w;
+	IntersectWaterTile(eye, direction, localHeight, distanceToWater);
+	if (opaqueDistance > 0) {
+		const float farHeight = SharedData::GetWaterData(eye + direction * opaqueDistance).w;
+		if (farHeight != localHeight)
+			IntersectWaterTile(eye, direction, farHeight, distanceToWater);
+	}
+	if (distanceToWater >= limit)
 		return 0;
 	plane = eye + direction * distanceToWater;
-	if (SharedData::GetWaterData(plane).w != height)
-		return 0;
+	const float height = plane.z;
 	const float2 world = plane.xy + FrameBuffer::CameraPosAdjust[0].xy;
 	// Zero means the segment did not cross water. Preserve sea level within the half-float tolerance.
 	const float minNormalHalf = 0.00006103515625f;
-	const float2 slope = NativeWaterNormal(world, distanceToWater, SharedData::Timer).xy;
 	const float mirror = saturate(SharedData::lightLimitFixSettings.WaterReflectionStrength);
-	return float4(slope * (1 - mirror), 0, height == 0 ? minNormalHalf : height);
+	const float2 slope = mirror == 1 ? 0 : NativeWaterNormal(world, distanceToWater, SharedData::Timer).xy;
+	return float4(slope * (1 - mirror), 0, abs(height) < minNormalHalf ? minNormalHalf : height);
 }
 
 float4 MotionDepth(float3 position)
@@ -113,7 +155,7 @@ void main(uint3 id : SV_DispatchThreadID)
 	float4 outgoing = 0, surface = 0, water = 0;
 	float4 diffuse = 0, specular = 0, motion = 0, waterMotion = 0;
 	const bool opaque = rasterAO ? depth != FrameBuffer::FarPlaneDepth() : primary != 0;
-	const bool traceWater = !rasterAO && SharedData::lightLimitFixSettings.WaterReflectionStrength > 0;
+	const bool traceWater = WaterEnabled && !rasterAO && SharedData::lightLimitFixSettings.WaterReflectionStrength > 0;
 	if ((opaque || traceWater) && abs(projected.w) > EPSILON_DIVISION_FINE) {
 		const float3 cameraRay = projected.xyz / projected.w - eye;
 		const float distanceToEye = rasterAO ? length(cameraRay) : abs(primary);

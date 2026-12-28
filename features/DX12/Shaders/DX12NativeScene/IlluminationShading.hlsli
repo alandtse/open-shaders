@@ -168,52 +168,62 @@ float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection)
 {
 	if (hit.instance >= (hit.moving ? MovingCount : StaticCount))
 		return 0;
+	const uint address = hit.instance * sizeof(HitInstance);
 	HitInstance instance;
 	HitPart part;
-	float3 normal;
+	float3 normal = 0;
 	uint3 packedUV = 0;
-	const uint address = hit.instance * sizeof(HitInstance);
 	if (hit.moving) {
 		instance = MovingDirectory.Load<HitInstance>(address);
-		if (instance.geometry == kHitNoResource)
-			return 0;
-		const uint3 indices = Geometry[NonUniformResourceIndex(instance.geometry + 1)].Load3(12 * hit.primitive);
-		float3 p[3];
-		[unroll] for (uint i = 0; i < 3; ++i) {
-			p[i] = asfloat(Geometry[NonUniformResourceIndex(instance.geometry)].Load3(12 * indices[i]));
-			if (reflection && instance.offset != kHitNoResource)
-				packedUV[i] = MovingDirectory.Load(instance.offset + 4 * indices[i]);
-		}
-		normal = cross(p[1] - p[0], p[2] - p[0]);
 		part = FindPart(MovingDirectory, instance, MovingCount, hit.primitive);
+		if (instance.geometry != kHitNoResource) {
+			const uint3 indices = Geometry[NonUniformResourceIndex(instance.geometry + 1)].Load3(12 * hit.primitive);
+			float3 p[3];
+			[unroll] for (uint i = 0; i < 3; ++i) {
+				p[i] = asfloat(Geometry[NonUniformResourceIndex(instance.geometry)].Load3(12 * indices[i]));
+				if (reflection && instance.offset != kHitNoResource)
+					packedUV[i] = MovingDirectory.Load(instance.offset + 4 * indices[i]);
+			}
+			normal = cross(p[1] - p[0], p[2] - p[0]);
+		}
 		if (instance.offset == kHitNoResource)
 			part.hasUV = 0;
 	} else {
 		instance = StaticDirectory.Load<HitInstance>(address);
-		if (instance.geometry == kHitNoResource)
-			return 0;
-		const uint4 record = Geometry[NonUniformResourceIndex(instance.geometry)].Load4(16 * (instance.offset + hit.primitive));
-		normal = float3((record.x >> uint3(0, 10, 20)) & 1023) * (2.0f / 1023.0f) - 1;
-		packedUV = record.yzw;
 		part = FindPart(StaticDirectory, instance, StaticCount, hit.primitive);
+		if (instance.geometry != kHitNoResource) {
+			const uint4 record = Geometry[NonUniformResourceIndex(instance.geometry)].Load4(16 * (instance.offset + hit.primitive));
+			normal = float3((record.x >> uint3(0, 10, 20)) & 1023) * (2.0f / 1023.0f) - 1;
+			packedUV = record.yzw;
+		}
 	}
 	normal = mul(normal, hit.worldToObject);
-	if (dot(normal, normal) <= EPSILON_LENGTH_SQ_DEGENERATE || !all(isfinite(normal)))
+	const bool hasNormal = dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE && all(isfinite(normal));
+	if (!hasNormal && !reflection)
 		return 0;
-	normal = normalize(normal);
-	if (dot(normal, incident) > 0)
-		normal = -normal;
 
 	static const float kNeutral = 0.18f;
 	float3 albedo = kNeutral;
 	if (part.textureIndex != kHitNoResource) {
 		const HitTexture material = Textures[part.textureIndex + (hit.moving ? StaticTextures : 0)];
 		albedo = material.average;
-		[branch] if (reflection && part.hasUV && material.tile != kHitNoResource) {
+		[branch] if (reflection && hasNormal && part.hasUV && material.tile != kHitNoResource) {
 			albedo = SampleTile(material.tile, InterpolateUV(packedUV, hit.barycentrics));
 		}
 	}
 	albedo *= part.tint;
+	static const float kMaxRadiance = 32.0f;
+	// A resident BLAS can outlive its triangle shading page. Keep the hit instead of reflecting sky through it.
+	[branch] if (!hasNormal) {
+		float3 ambient = 0;
+		[unroll] for (uint axis = 0; axis < kHitAmbientAxes; ++axis)
+			ambient += LightingVector(axis);
+		const float3 fallback = part.emission + saturate(albedo) * (ambient / kHitAmbientAxes);
+		return all(isfinite(fallback)) ? float4(clamp(fallback, 0, kMaxRadiance), 1) : 0;
+	}
+	normal = normalize(normal);
+	if (dot(normal, incident) > 0)
+		normal = -normal;
 	if (part.flags & kIlluminationIce) {
 		float noise;
 		const float3 ice = NativeIceReflectance(normal, world, hit.distance, 1, noise);
@@ -228,7 +238,6 @@ float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection)
 			normal = normalize(lerp(normal, snow.normal, coverage));
 		}
 	}
-	static const float kMaxRadiance = 32.0f;
 	const float3 value = part.emission + saturate(albedo) * Irradiance(world + normal * kNativeRayMinDistance, normal);
 	return all(isfinite(value)) ? float4(clamp(value, 0, kMaxRadiance), 1) : 0;
 }

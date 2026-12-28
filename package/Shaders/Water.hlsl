@@ -821,41 +821,39 @@ FlowmapData GetFlowmapDataWorldSpace(FlowmapData textureSpaceData)
 Texture2D<float4> ReflectionRadiance : register(t30);
 Texture2DArray<float4> ReflectionReceivers : register(t31);
 
-bool MatchesWaterReceiver(int2 tap, float4 reflected, float height, float tolerance)
+bool MatchesWaterReceiver(int2 tap, float4 reflected, float height)
 {
 	return reflected.a == RaytracedIllumination::kWaterHit && all(isfinite(reflected.rgb)) &&
-	       abs(height - ReflectionReceivers.Load(int4(tap, RaytracedIllumination::kWater, 0)).w) <= tolerance;
+	       RaytracedIllumination::SameWaterPlane(height, ReflectionReceivers.Load(int4(tap, RaytracedIllumination::kWater, 0)).w);
 }
 
 float4 ResolveWaterRadiance(uint2 pixel, float waterHeight)
 {
-	const float halfRelativePrecision = 1.0f / 1024.0f;
-	const float minimumPlaneTolerance = 1.0f;
-	const float tolerance = max(minimumPlaneTolerance, abs(waterHeight) * halfRelativePrecision);
 	const float2 origin = float2(pixel) / max(1u, SharedData::lightLimitFixSettings.IlluminationScale);
 	const uint2 center = uint2(origin);
 	const float2 blend = frac(origin);
 	float4 radiance = 0.0f;
-	bool missingCenter = false;
+	bool allowNeighbor = false;
 	[unroll] for (uint y = 0; y < 2; ++y) {
 		[unroll] for (uint x = 0; x < 2; ++x) {
 			const uint2 offset = uint2(x, y);
+			const float2 weight = lerp(1.0f - blend, blend, float2(offset));
+			if (any(weight == 0))
+				continue;
 			const float4 reflected = ReflectionRadiance.Load(int3(center + offset, 0));
 			if (x == 0 && y == 0)
-				missingCenter = reflected.a == RaytracedIllumination::kWaterHole;
-			if (MatchesWaterReceiver(int2(center + offset), reflected, waterHeight, tolerance)) {
-				const float2 weight = lerp(1.0f - blend, blend, float2(offset));
+				allowNeighbor = reflected.a != RaytracedIllumination::kWaterMiss;
+			if (MatchesWaterReceiver(int2(center + offset), reflected, waterHeight))
 				radiance += float4(reflected.rgb, 1.0f) * weight.x * weight.y;
-			}
 		}
 	}
-	// At an exact texel center, bilinear filtering gives no weight to the traced neighbors.
-	[branch] if (missingCenter && radiance.w == 0) {
+	// A quarter-grid tap can land on the bank or an actor while the forward pixel still covers water.
+	[branch] if (allowNeighbor && radiance.w == 0) {
 		static const int2 neighbors[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
 		[unroll] for (uint i = 0; i < 4; ++i) {
 			const int2 tap = int2(center) + neighbors[i];
 			const float4 reflected = ReflectionRadiance.Load(int3(tap, 0));
-			if (MatchesWaterReceiver(tap, reflected, waterHeight, tolerance))
+			if (MatchesWaterReceiver(tap, reflected, waterHeight))
 				radiance += float4(reflected.rgb, 1.0f);
 		}
 	}

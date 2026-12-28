@@ -20,6 +20,8 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Resource> camera, moving, lights, materials, tiles;
 		winrt::com_ptr<ID3D12DescriptorHeap> heap;
 		std::shared_ptr<const void> clusters;
+		std::weak_ptr<const IlluminationGeometry> boundGeometry;
+		uint64_t materialsRevision = 0;
 		std::vector<MovingKey> movingKeys;
 		std::vector<std::string> movingPaths;
 		bool movingDirty = true;
@@ -46,5 +48,6 @@ namespace DX12Native
 		std::deque<uint32_t> pending;
 		std::unordered_map<std::string, HitTexture> resident;
 		uint32_t currentScope = 0, capacity = 0, used = 0;
+		uint64_t revision = 0;
 	};
 }

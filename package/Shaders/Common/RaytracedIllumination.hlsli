@@ -17,6 +17,7 @@ namespace DX12Native
 	RTI_CONST kIlluminationCacheLayers = 4u;
 	RTI_CONST kIlluminationInputLayers = 3u;
 	RTI_CONST kIlluminationRRInputLayers = 7u;
+	RTI_CONST kIlluminationWaterAreas = 8u;
 	RTI_CONST kIlluminationRRGI = 1u;
 	RTI_CONST kIlluminationRRSpecular = 2u;
 	RTI_CONST kIlluminationRRAO = 256u;
@@ -40,6 +41,13 @@ namespace RaytracedIllumination
 	static const float kWaterHit = 2.0f;
 	static const float kWaterHole = 3.0f;
 	static const float kWaterMiss = 4.0f;
+
+	bool SameWaterPlane(float height, float sampleHeight)
+	{
+		const float halfRelativePrecision = 1.0f / 1024.0f;
+		const float minimumPlaneTolerance = 1.0f;
+		return abs(height - sampleHeight) <= max(minimumPlaneTolerance, abs(height) * halfRelativePrecision);
+	}
 
 	float3 LegacyF0(float3 specular, float gloss)
 	{

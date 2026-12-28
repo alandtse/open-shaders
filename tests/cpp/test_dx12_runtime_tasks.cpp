@@ -215,9 +215,10 @@ TEST_CASE("Illumination presets retain each signal's sampling and FSR overrides"
 	CHECK(old.giTrace.checkerboard);
 	CHECK(old.aoTrace.quarter);
 	CHECK(old.reflectionTrace.quarter);
-	CHECK_FALSE(old.shadowTrace.quarter);
+	CHECK(old.shadowTrace.quarter);
 	CHECK(old.shadowTrace.rayRegeneration);
-	CHECK(old.shadowTrace.fsr == RegenerationSettings{});
+	CHECK(old.shadowTrace.fsr == IlluminationSettings{}.shadowTrace.fsr);
+	CHECK(old.giTrace.fsr == IlluminationSettings{}.giTrace.fsr);
 }
 
 TEST_CASE("Malformed illumination settings cannot override other signals", "[dx12][runtime-task]")
@@ -233,8 +234,8 @@ TEST_CASE("Malformed illumination settings cannot override other signals", "[dx1
 	const auto settings = input.get<IlluminationSettings>();
 	CHECK(settings.shadowTrace == IlluminationSettings{}.shadowTrace);
 	CHECK(settings.reflectionTrace == IlluminationTrace{});
-	CHECK(settings.giTrace == IlluminationTrace{});
-	CHECK(settings.occlusion == AmbientOcclusion::Off);
+	CHECK(settings.giTrace == IlluminationSettings{}.giTrace);
+	CHECK(settings.occlusion == AmbientOcclusion::RayTraced);
 	CHECK(settings.emitterRadius == settings.kEmitterRadius.minimum);
 	CHECK(settings.angularRadius == settings.kAngularRadius.maximum);
 	CHECK(settings.reflectionGlossiness == 1.f);
@@ -253,7 +254,7 @@ TEST_CASE("Water strength spans one hundred steps independently of opaque reflec
 	using namespace DX12Native;
 	for (int step = -1; step <= 101; ++step) {
 		const nlohmann::json input = { { "waterReflectionStrength", step / 100.0 + 0.004 }, { "reflectionStrength", 0 },
-			{ "enableGI", false }, { "reflectionGlossiness", 0.75 } };
+			{ "enableGI", false }, { "occlusion", AmbientOcclusion::Off }, { "reflectionGlossiness", 0.75 } };
 		const auto settings = input.get<IlluminationSettings>();
 		const auto expected = std::clamp(step, 0, 100) / 100.f;
 		CHECK(Util::ApproxEqual(settings.waterReflectionStrength, expected, Util::kNormalizedRangeEpsilon));
@@ -263,6 +264,7 @@ TEST_CASE("Water strength spans one hundred steps independently of opaque reflec
 	}
 	IlluminationSettings settings;
 	settings.enableGI = false;
+	settings.occlusion = AmbientOcclusion::Off;
 	settings.waterReflectionStrength = 0;
 	CHECK_FALSE(settings.TraceWater());
 	CHECK(IlluminationPlan(settings).active == kHitReflection);
@@ -287,7 +289,7 @@ TEST_CASE("Illumination sampling, checkerboard and regeneration are independent 
 	CHECK(quarter.quarter == kHitSignals);
 	CHECK(quarter.scale == 2);
 	CHECK(quarter.checker == 0);
-	CHECK(quarter.regeneration == 0);
+	CHECK(quarter.regeneration == kHitGI);
 	CHECK(ReceiverExtent(1921) == 961);
 	CHECK(ReceiverExtent(1081) == 541);
 	settings.giTrace = { true, false, false };

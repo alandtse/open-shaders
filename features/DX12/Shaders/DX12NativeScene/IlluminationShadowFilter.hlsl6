@@ -140,7 +140,7 @@ void Publish(uint2 pixel, uint2 extent)
 		Mask[dst] = 0;
 		return;
 	}
-	if (Scale == 1 && !Checker) {
+	if (!Checker && all(pixel == origin * Scale)) {
 		Mask[dst] = PackShadowSignal(guide.x, ReadVisibility(origin, guide.xy), 0, guide.w > 0);
 		return;
 	}
@@ -149,8 +149,12 @@ void Publish(uint2 pixel, uint2 extent)
 	float total = 0, best = 0, local = 1;
 	int2 offset = 0;
 	const float2 subpixel = float2(pixel) / Scale;
-	[unroll] for (int y = -1; y <= 1; ++y) {
-		[unroll] for (int x = -1; x <= 1; ++x) {
+	// Without checker holes a shared coarse guide always has its nearest sample at the cell origin.
+	const bool sparse = Checker || CameraScale != Scale;
+	const int2 first = sparse ? -1 : 0;
+	const int2 last = sparse ? int2(1, 1) : int2(pixel % Scale);
+	[loop] for (int y = first.y; y <= last.y; ++y) {
+		[loop] for (int x = first.x; x <= last.x; ++x) {
 			const int2 q = int2(origin) + int2(x, y);
 			if (any(q < 0) || any(q >= int2(extent)))
 				continue;
