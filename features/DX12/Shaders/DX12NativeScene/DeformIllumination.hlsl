@@ -91,7 +91,8 @@ float3 Displacement(Placement mesh, float3 root, float3 tip)
 				TreeWind::Detail::SampleCurrentTransientAt((root + tip) * 0.5),
 				TreeWind::Detail::SampleCurrentTransientAt(tip));
 			velocity += TreeWind::Detail::LimitTrunkTransientVelocity(
-				impulse.velocity * max(mesh.response.z, 0.0), mesh.weight, mesh.response.w).xy;
+				impulse.velocity * max(mesh.response.z, 0.0), mesh.weight, mesh.response.w)
+			                .xy;
 		}
 		float3x3 normals;
 		offset = TreeWind::BendDisplacement(tip, tip, velocity, root, tip - root, length(tip - root),
@@ -105,9 +106,7 @@ static const uint kRow = 64;
 static const uint kDescriptorWords = 4;
 static const float kMinimumRelativeVolume = 0.01;
 
-[numthreads(kRow, 1, 1)]
-void main(uint id : SV_DispatchThreadID)
-{
+[numthreads(kRow, 1, 1)] void main(uint id : SV_DispatchThreadID) {
 	if (id >= Count)
 		return;
 	Placement mesh = Rest[id];

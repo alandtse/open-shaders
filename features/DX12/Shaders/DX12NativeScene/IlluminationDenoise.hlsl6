@@ -127,7 +127,8 @@ float4 Filter(uint2 p, Receiver r, bool reflection, float4 center, inout float h
 	float4 lower = sampled ? center : 65504;
 	float4 upper = max(0, sum);
 	static const int2 kTaps[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
-	[unroll] for (uint i = 0; i < 4; ++i) {
+	[unroll] for (uint i = 0; i < 4; ++i)
+	{
 		const int2 tap = int2(p) + kTaps[i];
 		if (any(tap < 0) || any(tap >= int2(Size)))
 			continue;
@@ -162,9 +163,7 @@ float4 Filter(uint2 p, Receiver r, bool reflection, float4 center, inout float h
 	return result;
 }
 
-[numthreads(kIlluminationGroup, kIlluminationGroup, 1)]
-void main(uint3 id : SV_DispatchThreadID)
-{
+[numthreads(kIlluminationGroup, kIlluminationGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	const uint2 p = id.xy;
 	if (any(p >= Size))
 		return;

@@ -1,21 +1,33 @@
 #include "IlluminationRegeneration.h"
 
+#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "NativeResourceUpload.h"
 #include "Utils/FileSystem.h"
 #include "VideoMemoryBudget.h"
-#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 
-#include <FidelityFX/api/include/ffx_api_loader.h>
 #include <FidelityFX/api/include/dx12/ffx_api_dx12.h>
+#include <FidelityFX/api/include/ffx_api_loader.h>
 // The existing upscaler uses an earlier API header without the denoiser types.
 #ifndef FFX_API_EFFECT_ID_DENOISER
 #	define FFX_API_EFFECT_ID_DENOISER 0x00050000u
-struct FfxApiFloatCoords3D { float x, y, z; };
-struct FfxApiFloat4 { float x, y, z, w; };
-struct FfxApiMatrix4x4 { FfxApiFloat4 rows[4]; };
-struct FfxApiFloatBounds { float min, max; };
+struct FfxApiFloatCoords3D
+{
+	float x, y, z;
+};
+struct FfxApiFloat4
+{
+	float x, y, z, w;
+};
+struct FfxApiMatrix4x4
+{
+	FfxApiFloat4 rows[4];
+};
+struct FfxApiFloatBounds
+{
+	float min, max;
+};
 #endif
 #ifndef FFX_API_MAKE_EFFECT_SUB_ID
 #	define FFX_API_MAKE_EFFECT_SUB_ID(effectId, subversion) ((effectId) | (subversion))
@@ -38,8 +50,16 @@ namespace DX12Native
 		constexpr uint32_t kAll = kIlluminationRRGI | kIlluminationRRSpecular;
 		enum TextureSlot : UINT
 		{
-			Depth, Motion, Normals, SpecularAlbedo, DiffuseAlbedo,
-			DiffuseIn, SpecularIn, DiffuseOut, SpecularOut, TextureCount
+			Depth,
+			Motion,
+			Normals,
+			SpecularAlbedo,
+			DiffuseAlbedo,
+			DiffuseIn,
+			SpecularIn,
+			DiffuseOut,
+			SpecularOut,
+			TextureCount
 		};
 		constexpr UINT kUavCount = 3 + TextureCount;
 

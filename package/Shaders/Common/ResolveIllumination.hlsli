@@ -35,8 +35,10 @@ namespace RaytracedIllumination
 		float4 diffuse = 0;
 		float4 specular = 0;
 		float weightSum = 0, specularSum = 0;
-		[loop] for (int y = -1; y <= 1; ++y) {
-			[unroll] for (int x = -1; x <= 1; ++x) {
+		[loop] for (int y = -1; y <= 1; ++y)
+		{
+			[unroll] for (int x = -1; x <= 1; ++x)
+			{
 				const int2 tap = center + int2(x, y);
 				const float distanceToTap = Receivers.Load(int4(tap, kRadiance, 0)).a;
 				const float4 surface = Receivers.Load(int4(tap, kSurface, 0));

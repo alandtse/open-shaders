@@ -118,7 +118,8 @@ float DiffuseOcclusion(uint2 p)
 	const float3 normal = Receivers[uint3(p, RaytracedIllumination::kSurface)].xyz;
 	const float depth = LinearDepth[p];
 	float total = 0, count = 0;
-	[unroll] for (uint i = 0; i < 4; ++i) {
+	[unroll] for (uint i = 0; i < 4; ++i)
+	{
 		const int2 q = int2(p) + kAdjacent[i];
 		if (any(q < 0) || any(q >= int2(Size)))
 			continue;

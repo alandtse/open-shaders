@@ -1,21 +1,11 @@
 #include "RaytracedIllumination.h"
 
-#include "DX12GpuRetirement.h"
-#include "DX12Control.h"
-#include "IlluminationCapture.h"
-#include "IlluminationGeometry.h"
-#include "IlluminationAtlas.h"
-#include "IlluminationPipeline.h"
-#include "IlluminationMotion.h"
-#include "IlluminationRegeneration.h"
-#include "IlluminationDenoise.h"
-#include "IlluminationSettings.h"
+#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 #include "../LightLimitFix/RadiusMath.h"
-#include "Utils/PointLightFlags.h"
-#include "Utils/TracyZones.h"
-#include "NativeResourceUpload.h"
-#include "../NativeLLF/NativeLightRenderer.h"
 #include "../NativeLLF/NativeLLF.h"
+#include "../NativeLLF/NativeLightRenderer.h"
+#include "DX12Control.h"
+#include "DX12GpuRetirement.h"
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
 #include "Features/TerrainBlending.h"
@@ -23,11 +13,21 @@
 #include "GpuPass.h"
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
+#include "IlluminationAtlas.h"
+#include "IlluminationCapture.h"
+#include "IlluminationDenoise.h"
+#include "IlluminationGeometry.h"
+#include "IlluminationMotion.h"
+#include "IlluminationPipeline.h"
+#include "IlluminationRegeneration.h"
+#include "IlluminationSettings.h"
+#include "NativeResourceUpload.h"
 #include "State.h"
-#include "Utils/D3D.h"
 #include "Utils/AsyncShaderSet.h"
+#include "Utils/D3D.h"
+#include "Utils/PointLightFlags.h"
+#include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
-#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 
 #include <algorithm>
 #include <array>
@@ -184,8 +184,7 @@ namespace DX12Native
 			constexpr float kParticleExponent = 4.0f;
 			return { { position.x, position.y, position.z, light.radius },
 				{ std::max(color.x, 0.f), std::max(color.y, 0.f), std::max(color.z, 0.f), light.fade },
-				light.nativeSpot, { raster.fadeZone, raster.sizeBias, inverse ? ISLMath::ScaledUnitsSq : 0.f,
-					particle ? kParticleExponent : std::max(light.falloffExponent, 1.f) } };
+				light.nativeSpot, { raster.fadeZone, raster.sizeBias, inverse ? ISLMath::ScaledUnitsSq : 0.f, particle ? kParticleExponent : std::max(light.falloffExponent, 1.f) } };
 		}
 
 		void WaitForProducer(ID3D12CommandQueue* queue, ID3D12Fence* fence, uint64_t value)
@@ -496,7 +495,8 @@ namespace DX12Native
 				IlluminationFilterInputs inputs{
 					targets.receivers->resource.get(), targets.diffuse->resource.get(), targets.specular->resource.get(),
 					targets.distances.get(), constants.stamp, targets.scope,
-					plan.regeneration, plan.checker, reset, settings.waterReflections };
+					plan.regeneration, plan.checker, reset, settings.waterReflections
+				};
 				const auto regenerated = targets.regeneration.Record(device, list, inputs, slot.regeneration);
 				inputs.signals = plan.DenoiseOutputs(regenerated, settings.TraceAO());
 				targets.denoise.Record(backend, list, inputs, regenerated, targets.outputs, slot.filter);
@@ -589,7 +589,7 @@ namespace DX12Native
 		const auto& gpu = *resources;
 		const auto done = gpu.traced.fence11->GetCompletedValue();
 		if (done == UINT64_MAX || (done < gpu.lastSubmission &&
-			FAILED(gpu.backend.d3d11Context->Wait(gpu.traced.fence11.get(), gpu.lastSubmission)))) {
+									  FAILED(gpu.backend.d3d11Context->Wait(gpu.traced.fence11.get(), gpu.lastSubmission)))) {
 			logger::error("[Raytraced Illumination] GPU handoff failed. Retaining raster lighting until reset.");
 			failed = true;
 			return {};

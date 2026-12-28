@@ -28,8 +28,7 @@ namespace DX12Native
 		const auto& y = world.rotate[1];
 		return std::make_shared<const DX12::VegetationMotion>(DX12::VegetationMotion{
 			world.translate, tree ? DX12::VegetationMotion::Billboard : DX12::VegetationMotion::Grass,
-			{ 0, 0, tip->z }, weight, { period, y[0], y[1], world.scale }
-		});
+			{ 0, 0, tip->z }, weight, { period, y[0], y[1], world.scale } });
 	}
 
 	/** @brief Match DistantTree and RunGrass rest-pose transforms before vertex wind and collision. */

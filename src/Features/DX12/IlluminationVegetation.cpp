@@ -3,11 +3,11 @@
 #include "../GrassLighting.h"
 #include "../Wind/Trees/TreeWindPatcher.h"
 #include "../Wind/Wind.h"
-#include "RE/B/BSGrassShaderProperty.h"
 #include "DX12Resources.h"
 #include "DX12TaskScheduler.h"
 #include "IlluminationMaterialCapture.h"
 #include "IlluminationVegetationPolicy.h"
+#include "RE/B/BSGrassShaderProperty.h"
 #include "ScenePrepEngineBridge.h"
 #include "SystemMemoryBudget.h"
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
@@ -34,8 +34,7 @@ namespace DX12
 			return {};
 		return std::make_shared<const VegetationMotion>(VegetationMotion{
 			model.probeBase, VegetationMotion::Trunk, model.probeTop, model.bend,
-			{ model.maximumDisplacementPercent, model.upperBendRange, model.transientWindInfluence, model.transientMaximumBendMultiplier }
-		});
+			{ model.maximumDisplacementPercent, model.upperBendRange, model.transientWindInfluence, model.transientMaximumBendMultiplier } });
 	}
 }
 
@@ -86,7 +85,7 @@ namespace DX12Native
 			{
 				const auto vertexCount = uint32_t(vertices.size() / vertexStride);
 				DX12::PreparationMemoryReservation memory(sizeof(DX12::Shape) + vertexCount * (sizeof(float3) + sizeof(uint32_t)) +
-					indices.size() * sizeof(uint32_t) + records.size() / instanceStride * sizeof(VegetationTransform));
+														  indices.size() * sizeof(uint32_t) + records.size() / instanceStride * sizeof(VegetationTransform));
 				if (!memory)
 					return {};
 				auto shape = std::make_shared<DX12::Shape>();
@@ -300,10 +299,11 @@ namespace DX12Native
 					return false;
 				auto* property = runtime.shaderProperty.get();
 				const bool pbr = !model.tree && property->material && globals::features::truePBR.loaded &&
-					property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMenuScreen) &&
-					IsMaterialOfType<BSLightingShaderMaterialPBR>(property->material);
+				                 property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMenuScreen) &&
+				                 IsMaterialOfType<BSLightingShaderMaterialPBR>(property->material);
 				const float threshold = !model.tree && !pbr && globals::features::grassLighting.loaded ?
-				                            globals::features::grassLighting.settings.ComplexGrassThreshold : 0.f;
+				                            globals::features::grassLighting.settings.ComplexGrassThreshold :
+				                            0.f;
 				const auto period = model.tree ? 0.f : static_cast<RE::BSGrassShaderProperty*>(property)->GetGrassRuntimeData().wavePeriod;
 				uint64_t signature = Util::Fnv1a64(model.tree ? "illumination-tree" : "illumination-grass");
 				const auto add = [&](auto value) { Util::AppendFnv1a64LittleEndian(signature, value); };
@@ -417,7 +417,7 @@ namespace DX12Native
 						return;
 					const auto counts = model.mesh->GetTrishapeRuntimeData();
 					const size_t cost = sizeof(DX12::Shape) + counts.vertexCount * (sizeof(float3) + sizeof(uint32_t)) +
-						counts.triangleCount * kIndicesPerTriangle * sizeof(uint32_t);
+					                    counts.triangleCount * kIndicesPerTriangle * sizeof(uint32_t);
 					if (cost > remaining)
 						continue;
 					remaining -= cost;
@@ -442,7 +442,7 @@ namespace DX12Native
 			if (pending && !pending->submitted && pending->Ready()) {
 				auto scheduler = DX12::GetTaskScheduler();
 				pending->submitted = scheduler &&
-					scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = pending] { batch->Decode(); });
+				                     scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = pending] { batch->Decode(); });
 			}
 		}
 	};

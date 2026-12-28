@@ -7,8 +7,8 @@
 #include "IlluminationVegetation.h"
 #include "NativeGeometryPolicy.h"
 #include "ScenePrepEngineBridge.h"
-#include "SystemMemoryBudget.h"
 #include "State.h"
+#include "SystemMemoryBudget.h"
 #include "Utils/D3D.h"
 #include "Utils/Hash.h"
 #include "Utils/TracyZones.h"
@@ -129,7 +129,7 @@ namespace DX12Native
 					for (const auto& source : captures) {
 						const auto count = uint32_t(source.vertices.size() / source.stride);
 						DX12::PreparationMemoryReservation reservation(sizeof(DX12::Shape) + count * sizeof(float3) + source.material.DecodedBytes(count) +
-							source.indices.size() * sizeof(uint32_t));
+																	   source.indices.size() * sizeof(uint32_t));
 						if (!reservation)
 							break;
 						auto shape = std::make_shared<DX12::Shape>();
@@ -408,7 +408,7 @@ namespace DX12Native
 		if (world.pending && !world.pending->submitted && world.pending->Ready()) {
 			auto scheduler = DX12::GetTaskScheduler();
 			world.pending->submitted = scheduler &&
-				scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = world.pending] { batch->Decode(); });
+			                           scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = world.pending] { batch->Decode(); });
 		}
 		if (world.cached.empty() && world.vegetation.Empty())
 			return grid;

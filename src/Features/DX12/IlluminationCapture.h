@@ -1,7 +1,7 @@
 #pragma once
 
-#include "Utils/ContentHash.h"
 #include "IlluminationMaterialPolicy.h"
+#include "Utils/ContentHash.h"
 #include <DirectXPackedVector.h>
 #include <algorithm>
 #include <array>
@@ -19,7 +19,7 @@ namespace DX12
 	constexpr bool ValidPackedLandscapeWeights(const std::array<uint32_t, 2>& w)
 	{
 		const auto sum = (w[0] & 255u) + ((w[0] >> 8u) & 255u) + ((w[0] >> 16u) & 255u) +
-			(w[0] >> 24u) + (w[1] & 255u) + ((w[1] >> 8u) & 255u);
+		                 (w[0] >> 24u) + (w[1] & 255u) + ((w[1] >> 8u) & 255u);
 		constexpr uint32_t kUnormOne = 255, kWeightTolerance = 15;
 		return sum >= kUnormOne - kWeightTolerance && sum <= kUnormOne + kWeightTolerance;
 	}
@@ -50,7 +50,12 @@ namespace DX12
 	/** @brief One model-space motion profile shared by all placements of the same mesh. */
 	struct VegetationMotion
 	{
-		enum Kind : uint32_t { Grass, Billboard, Trunk };
+		enum Kind : uint32_t
+		{
+			Grass,
+			Billboard,
+			Trunk
+		};
 		float3 root{};
 		Kind kind = Grass;
 		float3 tip{};

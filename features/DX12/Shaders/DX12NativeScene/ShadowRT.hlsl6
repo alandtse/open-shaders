@@ -485,7 +485,8 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 	if (any(packed >= Size))
 		return;
 	const uint outputWords = ShadowVisibilityCapacity(LightCount);
-	[branch] if (ReceiverLayer != 0u) {
+	[branch] if (ReceiverLayer != 0u)
+	{
 		// Share the eye-relative distance. Its sign identifies a moving receiver.
 		const float3 eye = mul(InverseView, float4(0, 0, 0, 1)).xyz;
 		const float radialDepth = valid ? length(world - PositionAdjust.xyz - eye) : 0.0f;

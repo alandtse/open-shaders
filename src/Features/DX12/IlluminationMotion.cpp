@@ -176,8 +176,7 @@ namespace DX12Native
 				const float time = Util::GrassWindPhase();
 				const auto& optimized = globals::features::grassOptimizations;
 				const bool storm = weather.loaded && optimized.loaded && optimized.settings.Enabled;
-				dispatch(grassCS, grass.get(), { scene.First(), UINT(scene.grass.size()), 0, UINT(storm),
-					time, storm ? weather.GrassStormPhase(time) : time, Util::GrassWindIntensity(), float(WindStorm::kStormTimerWrap) });
+				dispatch(grassCS, grass.get(), { scene.First(), UINT(scene.grass.size()), 0, UINT(storm), time, storm ? weather.GrassStormPhase(time) : time, Util::GrassWindIntensity(), float(WindStorm::kStormTimerWrap) });
 			}
 			if (trees) {
 				if (trunk)

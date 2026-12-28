@@ -1,7 +1,7 @@
 #pragma once
 
-#include "DX12MeshKey.h"
 #include "../../../package/Shaders/Common/IlluminationHit.hlsli"
+#include "DX12MeshKey.h"
 
 #include <d3d12.h>
 #include <memory>

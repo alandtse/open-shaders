@@ -12,22 +12,17 @@ struct IlluminationPayload
 	float3 row0, row1, row2;
 };
 
-[shader("miss")]
-void IlluminationMiss(inout IlluminationPayload hit)
-{
+[shader("miss")] void IlluminationMiss(inout IlluminationPayload hit) {
 	hit.distance = kIlluminationMiss;
 }
 
-[shader("anyhit")]
-void IlluminationAnyHit(inout IlluminationPayload hit, BuiltInTriangleIntersectionAttributes attributes)
+	[shader("anyhit")] void IlluminationAnyHit(inout IlluminationPayload hit, BuiltInTriangleIntersectionAttributes attributes)
 {
 	if (!AcceptFoliage(InstanceID(), PrimitiveIndex(), attributes.barycentrics))
 		IgnoreHit();
 }
 
-[shader("closesthit")]
-void IlluminationClosestHit(inout IlluminationPayload hit, BuiltInTriangleIntersectionAttributes attributes)
-{
+[shader("closesthit")] void IlluminationClosestHit(inout IlluminationPayload hit, BuiltInTriangleIntersectionAttributes attributes) {
 	hit.distance = RayTCurrent();
 	hit.instance = hit.instance ? InstanceIndex() : InstanceID();
 	hit.primitive = PrimitiveIndex();

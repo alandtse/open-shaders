@@ -1,9 +1,9 @@
 #include "Common/Color.hlsli"
-#include "Common/IlluminationHit.hlsli"
 #include "Common/GBuffer.hlsli"
+#include "Common/IlluminationHit.hlsli"
+#include "Common/MotionBlur.hlsli"
 #include "Common/NativeWaterWaves.hlsli"
 #include "Common/PreExposure.hlsli"
-#include "Common/MotionBlur.hlsli"
 #include "Common/RaytracedIllumination.hlsli"
 
 Texture2D<float3> MainTexture : register(t0);
@@ -32,9 +32,11 @@ void CaptureLighting(uint column)
 		value = SharedData::DirLightDirection.xyz;
 	} else {
 		const float scale = SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear ?
-		                        SharedData::linearLightingSettings.dirLightMult : 1.0f;
+		                        SharedData::linearLightingSettings.dirLightMult :
+		                        1.0f;
 		value = Color::IrradianceToLinear(Color::DirectionalLight(max(0, SharedData::DirLightColor.rgb) / max(scale, EPSILON_DIVISION),
-			SharedData::linearLightingSettings.isDirLightLinear) * scale);
+											  SharedData::linearLightingSettings.isDirLightLinear) *
+										  scale);
 	}
 	if (!all(isfinite(value)))
 		value = 0;
@@ -81,9 +83,7 @@ float4 MotionDepth(float3 position)
 	return all(isfinite(value)) && all(abs(value) < RaytracedIllumination::kMaxDistance) ? value : 0;
 }
 
-[numthreads(kIlluminationGroup, kIlluminationGroup, 1)]
-void main(uint3 id : SV_DispatchThreadID)
-{
+[numthreads(kIlluminationGroup, kIlluminationGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (id.y == 0 && id.x < kHitLightVectors)
 		CaptureLighting(id.x);
 	uint width, height, layers;
@@ -110,7 +110,7 @@ void main(uint3 id : SV_DispatchThreadID)
 		const float kAgreementFloor = 2.0f;
 		const float kAgreementSlope = 0.003f;
 		const bool reuseHit = abs(primary) > 0 && distanceToEye > 0 &&
-		                    abs(abs(primary) - distanceToEye) <= max(kAgreementFloor, distanceToEye * kAgreementSlope);
+		                      abs(abs(primary) - distanceToEye) <= max(kAgreementFloor, distanceToEye * kAgreementSlope);
 		if (reuseHit) {
 			position = eye + (position - eye) * (abs(primary) / distanceToEye);
 			distanceToEye = abs(primary);

@@ -3617,7 +3617,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	if defined(ILLUMINATION_WINTER)
 #		if defined(LANDSCAPE)
 	const float paintedSnow = saturate(dot(input.LandBlendWeights1, LandscapeTexture1to4IsSnow) +
-	                                   dot(input.LandBlendWeights2.xy, LandscapeTexture5to6IsSnow.xy));
+									   dot(input.LandBlendWeights2.xy, LandscapeTexture5to6IsSnow.xy));
 #		else
 	const bool baseSnow = (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::BaseObjectIsSnow) ||
 	                      (Permutation::ExtraFeatureDescriptor & kIlluminationSnow);

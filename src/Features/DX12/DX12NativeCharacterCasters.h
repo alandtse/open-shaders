@@ -429,8 +429,7 @@ namespace DX12Native
 				out.boundParts.push_back({ base, uint32_t(count), bone, 1u, {}, {} });
 			out.indices.insert(out.indices.end(), indices.begin(), indices.end());
 			if (captureIllumination)
-				out.illumination = DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), desc).Decode(
-					{ runtime.rendererData->rawVertexData, size_t(count) * stride }, stride, true);
+				out.illumination = DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), desc).Decode({ runtime.rendererData->rawVertexData, size_t(count) * stride }, stride, true);
 			++out.parts;
 			return true;
 		}

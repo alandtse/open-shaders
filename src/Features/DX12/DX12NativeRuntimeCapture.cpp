@@ -398,7 +398,7 @@ namespace DX12Native
 			return { true, grid->preparedGeometryRevision, covering };
 		}
 		DX12::PreparationMemoryReservation allocation(uint64_t(packet.vertexCount) * sizeof(float3) +
-			(packet.illumination ? packet.illumination->DecodedBytes(packet.vertexCount) : 0) +
+													  (packet.illumination ? packet.illumination->DecodedBytes(packet.vertexCount) : 0) +
 													  uint64_t(packet.indices.size()) * sizeof(uint32_t) + sizeof(DX12::Shape));
 		if (!allocation)
 			return {};

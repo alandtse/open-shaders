@@ -1,18 +1,18 @@
 #pragma once
 
+#include "Globals.h"
 #include "IlluminationCapture.h"
 #include "IlluminationCoverage.h"
-#include "RE/N/NiAlphaProperty.h"
 #include "IlluminationMaterialPolicy.h"
 #include "IlluminationTerrain.h"
-#include "Globals.h"
 #include "RE/B/BSLightingShaderMaterialBase.h"
 #include "RE/B/BSLightingShaderMaterialFacegenTint.h"
 #include "RE/B/BSLightingShaderMaterialHairTint.h"
-#include "RE/B/BSLightingShaderMaterialLandscape.h"
 #include "RE/B/BSLightingShaderMaterialLODLandscape.h"
+#include "RE/B/BSLightingShaderMaterialLandscape.h"
 #include "RE/B/BSLightingShaderProperty.h"
 #include "RE/B/BSTextureSet.h"
+#include "RE/N/NiAlphaProperty.h"
 #include "RE/N/NiSourceTexture.h"
 #include "TruePBR/BSLightingShaderMaterialPBRLandscape.h"
 
