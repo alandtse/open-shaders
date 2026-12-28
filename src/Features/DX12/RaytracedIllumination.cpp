@@ -298,9 +298,10 @@ namespace DX12Native
 			auto* context = backend.d3d11Context.get();
 			const auto scope = scene.scope;
 			const auto alphaRevision = inputs.cutouts ? inputs.cutouts->staticRevision : 0;
-			const bool reset = current->scope != scope || current->geometryRevision != scene.geometryRevision ||
-			                   current->alphaRevision != alphaRevision || globals::state->ShouldResetHistory();
-			current->resetHistory = reset;
+			// Objects stream in while the camera turns, so discarding history on a revision would flash noise across the screen.
+			current->resetHistory = current->scope != scope || globals::state->ShouldResetHistory();
+			const bool reset = current->resetHistory || current->geometryRevision != scene.geometryRevision ||
+			                   current->alphaRevision != alphaRevision;
 			if (reset) {
 				const UINT zero[4]{};
 				context->ClearUnorderedAccessViewUint(current->cache->uav, zero);
