@@ -613,8 +613,8 @@ float DominantVisibility(float3 world, uint seed)
 	const uint tileIndex = id.x / kTileThreads;
 	const uint2 tile = uint2(tileIndex % columns, tileIndex / columns);
 	const uint2 coord = tile * kShadowTileAxis + uint2(lane % kShadowTileAxis, lane / kShadowTileAxis);
-	const uint2 packed = uint2(ShadowPixelX(coord.x, coord.y, id.z, StaticValidationPhase, ShareReceiver),
-		ShadowPixelY(coord.y, id.z, ShareReceiver));
+	const uint2 packed = uint2(ShadowPixelX(coord.x, coord.y, id.z, StaticValidationPhase, ShareReceiver, Size.x),
+		ShadowPixelY(coord.y, id.z, StaticValidationPhase, ShareReceiver, Size.y));
 	if (any(packed >= Size))
 		return;
 #else

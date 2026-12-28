@@ -17,6 +17,11 @@
 #include "Common/Skinned.hlsli"
 #include "Common/VR.hlsli"
 
+#if defined(RAYTRACED_ILLUMINATION) && defined(PSHADER) && defined(TEXTURE) && defined(VC)
+#	include "Common/IlluminationMaterialFlags.hlsli"
+#	define SHORE_FOAM_PIXEL
+#endif
+
 #if defined(SOFT) && defined(NORMALS) && defined(TEXTURE) && defined(FALLOFF) && defined(VC) && \
 	!defined(LIGHTING) && !defined(PARTICLES) && !defined(STRIP_PARTICLES) &&                   \
 	!defined(BLOOD) && !defined(MEMBRANE) && !defined(ADDBLEND) && !defined(MULTBLEND) &&       \
@@ -1000,6 +1005,12 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 {
 	PS_OUTPUT psout = (PS_OUTPUT)0;
+
+#	if defined(SHORE_FOAM_PIXEL)
+	// Foam now shades on the rolling water mesh. The original, taller sheet would still cover its crests.
+	if (Permutation::ExtraFeatureDescriptor & kIlluminationShoreWave)
+		discard;
+#	endif
 
 #	if !defined(VR)
 	uint eyeIndex = 0;

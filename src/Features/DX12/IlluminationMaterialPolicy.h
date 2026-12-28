@@ -3,8 +3,65 @@
 #include "../../../package/Shaders/Common/IlluminationMaterialFlags.hlsli"
 #include "Utils/StringUtils.h"
 
+#include <algorithm>
+#include <array>
+
 namespace DX12
 {
+	/** @brief Test the current draw. The frame-wide activeReflections latch stays set after cubemap capture. */
+	template <class DrawState>
+	[[nodiscard]] constexpr bool IsIlluminationWorldDraw(const DrawState& state)
+	{
+		constexpr auto reflection = static_cast<uint32_t>(DrawState::ExtraShaderDescriptors::IsReflections);
+		return state.inWorld && !state.isMapMenuOpen && !(state.permutationData.ExtraShaderDescriptor & reflection);
+	}
+
+	/** @brief Identifies a placed ocean wave by its animation rig. */
+	[[nodiscard]] inline uint32_t IlluminationWaveRig(std::string_view root)
+	{
+		struct Rig
+		{
+			std::string_view name;
+			uint32_t flags;
+		};
+		static constexpr std::array rigs{
+			Rig{ "OceanWavesStraight", kIlluminationShoreWave },
+			Rig{ "OceanWaveCurveOuter", kIlluminationShoreWave | kIlluminationCurvedShore }
+		};
+		for (const auto& rig : rigs)
+			if (Util::IEquals(root, rig.name))
+				return rig.flags;
+		return 0;
+	}
+
+	/** @brief Matches the paired draws without claiming shared whitewater textures. */
+	[[nodiscard]] inline uint32_t IlluminationShoreWave(std::string_view shape, std::string_view parent, std::string_view root, bool foam)
+	{
+		if (!Util::IEquals(shape, foam ? "WaterFoam" : "WATER") || !Util::IEquals(parent, "OceanWavesShaderIdle"))
+			return 0;
+		return IlluminationWaveRig(root);
+	}
+
+	/** @brief Return the spray's wave rig. Standalone churn effects share the same emitters. */
+	template <class Node>
+	[[nodiscard]] const Node* IlluminationShoreSplash(std::string_view shape, const Node* parent)
+	{
+		static constexpr std::array<std::string_view, 5> spray{ "pWaterSplashMid", "pWaterSplashFront", "pWaterSmall03", "PCloudSmoke07", "boundPush" };
+		if (std::ranges::none_of(spray, [shape](auto name) { return Util::IEquals(shape, name); }))
+			return nullptr;
+
+		// The bounds mesh sits directly under the churn node. Emitters add two more levels.
+		constexpr unsigned kMaxSplashParents = 4;
+		for (unsigned depth = 0; parent && depth < kMaxSplashParents; ++depth, parent = parent->parent) {
+			if (!Util::IEquals(parent->name, "WaveSplashAnim"))
+				continue;
+			const auto* base = parent->parent;
+			const auto* rig = base && Util::IEquals(base->name, "OceanWavesBaseAnim") ? base->parent : nullptr;
+			return rig && IlluminationWaveRig(rig->name) ? rig : nullptr;
+		}
+		return nullptr;
+	}
+
 	/** @brief The NIF snow flag also requires projected UVs on legacy materials. */
 	constexpr bool IlluminationProjectedSnow(uint64_t flags, bool projected)
 	{

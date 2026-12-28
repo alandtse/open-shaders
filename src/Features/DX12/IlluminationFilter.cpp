@@ -1,13 +1,43 @@
 #include "IlluminationFilter.h"
 
-#include "Utils/FileSystem.h"
-#include "VideoMemoryBudget.h"
+#include "NativeResourceUpload.h"
+#include "NativeShaders.h"
+#include "TilePreparationPolicy.h"
+#include "Utils/D3D.h"
+#include "Utils/PerfUtils.h"
 
 #include <directx/d3dx12.h>
 
 namespace DX12Native
 {
-	void IlluminationFilter::Load(ID3D12Device* device, UINT srvs, UINT uavs, UINT words, const char* program, const wchar_t* name)
+	bool FilterRetry::Blocked(Variant requested)
+	{
+		if (!failed.signals)
+			return false;
+		if (requested != failed) {
+			*this = {};
+			return false;
+		}
+		return !memoryFailures || Util::QpcDeadlinePending(Util::GetQpcTicks(), retryAfter);
+	}
+
+	void FilterRetry::Fail(Variant requested, const char* fallback) noexcept
+	{
+		failed = requested;
+		if (Util::CaughtOutOfMemory()) {
+			retryAfter = Util::QpcDeadlineAfterMs(Util::GetQpcTicks(), Util::GetQpcFrequency(),
+				DX12::ConsolidationRetryDelayMs(++memoryFailures));
+			if (memoryFailures > 1)
+				return;
+		} else {
+			memoryFailures = 0;
+		}
+		try {
+			logger::warn("[Raytraced Illumination] {} ({})", fallback, Util::DescribeCurrentD3DException());
+		} catch (...) {}
+	}
+
+	void IlluminationFilter::Load(ID3D12Device* device, UINT srvs, UINT uavs, UINT words, const Shaders::Bytecode& program, const wchar_t* name)
 	{
 		CD3DX12_DESCRIPTOR_RANGE ranges[2]{};
 		ranges[0].Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, srvs, 0);
@@ -21,8 +51,7 @@ namespace DX12Native
 		DX::ThrowIfFailed(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(root.put())));
 		root->SetName(name);
 
-		constexpr uint64_t kMaxProgramBytes = 4 * VideoMemoryBudget::kMiB;
-		const auto code = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / program, kMaxProgramBytes);
+		const auto code = program.Read();
 		D3D12_COMPUTE_PIPELINE_STATE_DESC description{};
 		description.pRootSignature = root.get();
 		description.CS = { code.data(), code.size() };

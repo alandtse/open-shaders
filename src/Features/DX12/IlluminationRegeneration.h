@@ -15,5 +15,6 @@ namespace DX12Native
 	private:
 		struct State;
 		std::shared_ptr<State> active;
+		FilterRetry retry;
 	};
 }

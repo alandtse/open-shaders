@@ -67,7 +67,7 @@ namespace DX12Native
 			Matrix viewProjection, inverseViewProjection;
 			float4 adjust, eye;
 			DX12Native::CasterBounds::Packed bounds;
-			uint32_t width, height, stamp, moving;
+			uint32_t width, height, stamp, frame;
 			uint32_t flags, staticCount, movingCount, staticTextures;
 			float giStrength, reflectionStrength, giDistance, reflectionDistance;
 			float maxRoughness;
@@ -79,7 +79,7 @@ namespace DX12Native
 
 		struct Targets
 		{
-			UINT width, height, scale, columns, rows;
+			UINT width, height;
 			std::unique_ptr<WrappedResource> receivers, cache, diffuse, specular;
 			winrt::com_ptr<ID3D12DescriptorHeap> heap;
 			IlluminationRegeneration regeneration;
@@ -92,13 +92,13 @@ namespace DX12Native
 			bool resetHistory = false;
 			bool requestedGuides = false;
 
-			Targets(const GraphicsBackend& backend, UINT w, UINT h, UINT gridScale, bool guides) :
-				width(w), height(h), scale(gridScale), requestedGuides(guides)
+			Targets(const GraphicsBackend& backend, UINT w, UINT h, bool guides) :
+				width(w), height(h), requestedGuides(guides)
 			{
 				auto* device = backend.d3d12Device.get();
 				D3D11_TEXTURE2D_DESC desc{};
-				columns = desc.Width = scale == 1 ? w : ReceiverExtent(w);
-				rows = desc.Height = scale == 1 ? h : ReceiverExtent(h);
+				desc.Width = w;
+				desc.Height = h;
 				desc.MipLevels = desc.SampleDesc.Count = 1;
 				desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 				desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -152,8 +152,7 @@ namespace DX12Native
 
 			UINT Groups(UINT axis) const
 			{
-				const UINT extent = scale * kIlluminationGroup;
-				return (axis + extent - 1) / extent;
+				return (axis + kIlluminationGroup - 1) / kIlluminationGroup;
 			}
 		};
 
@@ -273,7 +272,7 @@ namespace DX12Native
 			}
 		}
 
-		Submission* Begin(UINT width, UINT height, UINT scale, bool guides)
+		Submission* Begin(UINT width, UINT height, bool guides)
 		{
 			if (!rayPipeline.Ready(backend.d3d12Device, root) || !prepare)
 				return nullptr;
@@ -285,15 +284,15 @@ namespace DX12Native
 			const auto available = std::ranges::find(submissions, 0u, &Submission::completion);
 			if (available == submissions.end())
 				return nullptr;
-			if (!current || current->width != width || current->height != height || current->scale != scale || current->requestedGuides != guides) {
+			if (!current || current->width != width || current->height != height || current->requestedGuides != guides) {
 				try {
-					current = std::make_shared<Targets>(backend, width, height, scale, guides);
+					current = std::make_shared<Targets>(backend, width, height, guides);
 				} catch (const std::exception& error) {
 					if (!guides)
 						throw;
 					logger::warn("[Raytraced Illumination] Reconstruction guides unavailable: {}. Using spatial resolve.", error.what());
-					if (!current || current->width != width || current->height != height || current->scale != scale)
-						current = std::make_shared<Targets>(backend, width, height, scale, false);
+					if (!current || current->width != width || current->height != height)
+						current = std::make_shared<Targets>(backend, width, height, false);
 					current->requestedGuides = true;
 				}
 			}
@@ -397,6 +396,7 @@ namespace DX12Native
 			                  (settings.offscreenGI ? kHitOffscreenGI : 0) |
 			                  (settings.offscreenReflections ? kHitOffscreenReflection : 0) |
 			                  (settings.secondaryShadows ? kHitShadows : 0) |
+			                  (slot.moving ? kHitMoving : 0) |
 			                  (slot.targets->distances ? kHitRecordDistances : 0);
 			constants.checkerMask = plan.checker;
 			constants.quarterMask = plan.quarter;
@@ -448,7 +448,7 @@ namespace DX12Native
 				frame.CameraViewProj, frame.CameraViewProjInverse, frame.CameraPosAdjust,
 				{ view.m[0][3], view.m[1][3], view.m[2][3], 1.0f },
 				slot.moving ? slot.moving->bounds.Pack() : CasterBounds::Packed{},
-				targets.width, targets.height, globals::state->frameCount + 1u, slot.moving ? 1u : 0u
+				targets.width, targets.height, globals::state->frameCount + 1u, globals::game::graphicsState->GetFrameCount()
 			};
 			const auto scene = slot.secondaryScene;
 			list->SetComputeRootSignature(root.get());
@@ -469,7 +469,7 @@ namespace DX12Native
 			list->ResourceBarrier(UINT(std::size(barriers)), barriers);
 			auto* device = backend.d3d12Device.get();
 			list->SetComputeRootConstantBufferView(Camera, camera->GetGPUVirtualAddress());
-			rayPipeline.Dispatch(list, targets.columns, targets.rows);
+			rayPipeline.Dispatch(list, targets.width, targets.height);
 			targets.outputs = { targets.diffuse->srv, targets.specular->srv, targets.receivers->srv };
 			if (targets.distances) {
 				const D3D12_RESOURCE_BARRIER ready[]{
@@ -481,8 +481,8 @@ namespace DX12Native
 				const auto reset = targets.resetHistory ? kHitSignals : settings.HistoryResetMask(targets.lastSettings);
 				IlluminationFilterInputs inputs{
 					targets.receivers->resource.get(), targets.diffuse->resource.get(), targets.specular->resource.get(),
-					targets.distances.get(), constants.stamp, targets.scope,
-					plan.regeneration, plan.checker, reset, plan.quarter, targets.scale, &settings
+					targets.distances.get(), constants.frame, targets.scope,
+					plan.regeneration, plan.checker, reset, plan.quarter, &settings
 				};
 				const auto regenerated = targets.regeneration.Record(device, list, inputs, slot.regeneration);
 				inputs.signals = plan.DenoiseOutputs(regenerated);
@@ -577,8 +577,8 @@ namespace DX12Native
 			if (!resources)
 				resources = std::make_shared<Resources>(backend);
 			resources->prepare = prepare;
-			const bool guides = (plan.regeneration || plan.denoise) && inputs.albedo && inputs.motion;
-			auto* slot = resources->Begin(inputs.width, inputs.height, plan.scale, guides);
+			const bool guides = plan.active && inputs.albedo && inputs.motion;
+			auto* slot = resources->Begin(inputs.width, inputs.height, guides);
 			if (!slot)
 				return false;
 			slot->scene = std::move(scene);

@@ -2,9 +2,8 @@
 
 #include "DX12TaskScheduler.h"
 #include "NativeResourceUpload.h"
-#include "Utils/FileSystem.h"
+#include "NativeShaders.h"
 #include "Utils/TracyZones.h"
-#include "VideoMemoryBudget.h"
 
 #include <array>
 #include <atomic>
@@ -16,12 +15,10 @@ namespace DX12Native
 {
 	namespace
 	{
-		constexpr size_t kMaxProgramBytes = 4 * VideoMemoryBudget::kMiB;
 		constexpr size_t kRecordStride = D3D12_RAYTRACING_SHADER_TABLE_BYTE_ALIGNMENT;
 		constexpr UINT kIdentifierBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES;
 		constexpr UINT kBouncePayloadBytes = sizeof(float) * (1 + 2 + 9) + sizeof(uint32_t) * 2;
 		constexpr UINT kVisibilityPayloadBytes = sizeof(float) + sizeof(uint32_t) * 2;
-		constexpr std::array kPrograms{ "IlluminationPipeline.dxil", "IlluminationShadow.dxil", "IlluminationStaticGuide.dxil" };
 		constexpr UINT kTriangleAttributeBytes = sizeof(float) * 2;
 		constexpr UINT kRayDepth = 1;
 		enum Record : size_t
@@ -48,8 +45,7 @@ namespace DX12Native
 		ZoneScopedN("DX12::Illumination::CreateDXRState");
 		winrt::com_ptr<ID3D12Device5> dxr;
 		DX::ThrowIfFailed(device->QueryInterface(IID_PPV_ARGS(dxr.put())));
-		const auto code = Util::FileHelpers::ReadBoundedBinary(
-			Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / kPrograms.at(size_t(program)), kMaxProgramBytes);
+		const auto code = Shaders::kRays.at(size_t(program)).Read();
 		const D3D12_SHADER_BYTECODE bytecode{ code.data(), code.size() };
 		CD3DX12_STATE_OBJECT_DESC description(D3D12_STATE_OBJECT_TYPE_RAYTRACING_PIPELINE);
 		description.CreateSubobject<CD3DX12_DXIL_LIBRARY_SUBOBJECT>()->SetDXILLibrary(&bytecode);

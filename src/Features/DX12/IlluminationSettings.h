@@ -2,6 +2,7 @@
 
 #include "../../../package/Shaders/Common/IlluminationHit.hlsli"
 #include "../../../package/Shaders/Common/NativeReceiverGrid.hlsli"
+#include "AdaptiveWorkloadBudget.h"
 #include "Utils/MathUtils.h"
 
 #include <nlohmann/json.hpp>
@@ -42,7 +43,7 @@ namespace DX12
 			value = it->get<bool>();
 	}
 
-	/** @brief Ray-traced AO and reflections always use their native filters. */
+	/** @brief Native sampling for shadows, ray-traced AO and reflections. */
 	struct IlluminationSampling
 	{
 		bool checkerboard = false;
@@ -58,7 +59,7 @@ namespace DX12
 		ReadTraceToggle(input, "quarter", values.quarter);
 	}
 
-	/** @brief Shadows and diffuse GI can also select FSR Ray Regeneration. */
+	/** @brief Only diffuse GI can select FSR Ray Regeneration. */
 	struct IlluminationTrace
 	{
 		bool checkerboard = false;
@@ -79,17 +80,20 @@ namespace DX12
 			from_json(*it, values.fsr);
 	}
 
-	/** @brief Edge-aware spatial reconstruction and one previous frame of unblended samples. */
+	/** @brief Edge-aware spatial reconstruction and bounded temporal accumulation per signal. */
 	struct NativeFilterSettings
 	{
 		static constexpr Util::Range kSpatial{ 0.f, 2.f }, kTemporal{ 0.f, 1.f };
-		static constexpr Util::Range kNormal{ 0.f, 0.999f }, kDepth{ 0.f, 0.1f };
+		static constexpr Util::Range kNormal{ 0.f, 0.999f }, kDepth{ 0.f, 0.1f }, kEdge{ 0.f, 1.f };
+		static constexpr Util::IntegerRange kFrames{ 0, 8 };
 		float spatialStrength = 1.f, historyWeight = 0.5f, normalAgreement = 0.9f, depthTolerance = 0.015f;
+		uint32_t historyFrames = 1;
+		float edgeStrength = 1.f;
 		bool operator==(const NativeFilterSettings&) const = default;
 	};
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(NativeFilterSettings,
-		spatialStrength, historyWeight, normalAgreement, depthTolerance)
+		spatialStrength, historyWeight, normalAgreement, depthTolerance, historyFrames, edgeStrength)
 
 	enum class AmbientOcclusion : uint32_t
 	{
@@ -110,6 +114,8 @@ namespace DX12
 		static constexpr Util::Range kAngularRadius{ 0.f, 5.f };
 		static constexpr float kReflectionStep = 0.01f;
 		static constexpr float kDefaultDistance = 8192.0f;
+		static constexpr NativeFilterSettings kShadowNative{ .spatialStrength = 1.5f, .historyWeight = 0.15f, .depthTolerance = 0.006f };
+		static constexpr NativeFilterSettings kGINative{ .historyFrames = 3 };
 
 		bool enableGI = true;
 		bool enableReflections = true;
@@ -117,6 +123,8 @@ namespace DX12
 		bool offscreenGI = true;
 		bool offscreenReflections = true;
 		bool secondaryShadows = true;
+		bool glossyReflectionsOnly = true;
+		bool reflectionEdgeGlow = false;
 		float giStrength = 1.20f;
 		float reflectionStrength = 1.0f;
 		float giDistance = kDefaultDistance;
@@ -132,28 +140,40 @@ namespace DX12
 		float emitterRadius = 1.f;
 		float angularRadius = 0.27f;
 		IlluminationTrace giTrace{ .rayRegeneration = true, .fsr = { .normalStrength = 16.f, .radianceClip = 4.f } };
-		IlluminationSampling reflectionTrace, aoTrace;
-		NativeFilterSettings reflectionNative, aoNative;
-		IlluminationTrace shadowTrace{ .rayRegeneration = true,
-			.fsr = { .normalStrength = 128.f, .stabilityBias = 0.100f, .kernelRelaxation = 0.705f } };
+		IlluminationSampling reflectionTrace, aoTrace, shadowTrace;
+		NativeFilterSettings shadowNative = kShadowNative, giNative = kGINative, reflectionNative, aoNative;
 		bool operator==(const IlluminationSettings&) const = default;
 
 		bool TraceGI() const { return enableGI && giStrength > 0; }
 		bool TraceWater() const { return enableReflections && waterReflections && waterReflectionStrength > 0; }
 		bool TraceAO() const { return occlusion == AmbientOcclusion::RayTraced && aoStrength > 0; }
 
+		/** @brief Raise the gloss threshold for weak opaque reflectors as frame time grows. */
+		float MinimumReflectionGloss(double pressure) const
+		{
+			constexpr float kDisabled = -1.f;
+			constexpr float kBaseGloss = 0.60f, kBudgetGloss = 0.72f;
+			if (!enableReflections || reflectionStrength <= 0)
+				return kDisabled;
+			if (!glossyReflectionsOnly)
+				return 0.f;
+			const auto load = std::clamp(pressure / kMaximumWorkloadStage, 0.0, 1.0);
+			return std::lerp(kBaseGloss, kBudgetGloss, static_cast<float>(load));
+		}
+
 		/** @brief Invalidate only the indirect histories whose sampling or lighting changed. */
 		uint32_t HistoryResetMask(const IlluminationSettings& old) const
 		{
 			using namespace DX12Native;
 			uint32_t mask = 0;
-			if (TraceGI() != old.TraceGI() || giTrace != old.giTrace || giStrength != old.giStrength ||
+			if (TraceGI() != old.TraceGI() || giTrace != old.giTrace || giNative != old.giNative || giStrength != old.giStrength ||
 				giDistance != old.giDistance || offscreenGI != old.offscreenGI || secondaryShadows != old.secondaryShadows)
 				mask |= kHitGI;
 			if (occlusion != old.occlusion || aoTrace != old.aoTrace || aoNative != old.aoNative ||
 				aoRadius != old.aoRadius || aoStrength != old.aoStrength)
 				mask |= kHitAO;
 			if (enableReflections != old.enableReflections || reflectionTrace != old.reflectionTrace ||
+				glossyReflectionsOnly != old.glossyReflectionsOnly || reflectionEdgeGlow != old.reflectionEdgeGlow ||
 				reflectionNative != old.reflectionNative || reflectionStrength != old.reflectionStrength ||
 				reflectionDistance != old.reflectionDistance ||
 				offscreenReflections != old.offscreenReflections || secondaryShadows != old.secondaryShadows ||
@@ -178,9 +198,10 @@ namespace DX12
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(
 		IlluminationSettings, enableGI, enableReflections, waterReflections, offscreenGI, offscreenReflections,
-		secondaryShadows, giStrength, reflectionStrength, giDistance, reflectionDistance, maxRoughness, giTrace, reflectionTrace,
+		secondaryShadows, glossyReflectionsOnly, reflectionEdgeGlow, giStrength, reflectionStrength, giDistance, reflectionDistance,
+		maxRoughness, giTrace, reflectionTrace,
 		occlusion, aoRadius, aoStrength, waterReflectionStrength, reflectionGlossiness, stochasticShadows, dominantLight,
-		emitterRadius, angularRadius, shadowTrace, aoTrace, reflectionNative, aoNative)
+		emitterRadius, angularRadius, shadowTrace, aoTrace, shadowNative, giNative, reflectionNative, aoNative)
 
 	/** @brief Load valid overrides individually, falling back to defaults for missing or malformed values. */
 	inline void from_json(const nlohmann::json& input, IlluminationSettings& values)
@@ -196,10 +217,6 @@ namespace DX12
 		trace("aoTrace", values.aoTrace);
 		trace("giTrace", values.giTrace);
 		trace("reflectionTrace", values.reflectionTrace);
-		const auto toggle = [&](const char* key, bool& value) {
-			if (const auto it = input.find(key); it != input.end() && it->is_boolean())
-				value = it->get<bool>();
-		};
 		const auto readFloat = [](const nlohmann::json& object, const char* key, float& value, Util::Range range) {
 			if (const auto it = object.find(key); it != object.end() && it->is_number())
 				value = Util::ClampFinite(it->get<float>(), range.minimum, range.maximum, value);
@@ -212,25 +229,32 @@ namespace DX12
 			readFloat(*it, "historyWeight", filter.historyWeight, filter.kTemporal);
 			readFloat(*it, "normalAgreement", filter.normalAgreement, filter.kNormal);
 			readFloat(*it, "depthTolerance", filter.depthTolerance, filter.kDepth);
+			readFloat(*it, "edgeStrength", filter.edgeStrength, filter.kEdge);
+			if (const auto frames = it->find("historyFrames"); frames != it->end() && frames->is_number_integer())
+				filter.historyFrames = static_cast<uint32_t>(std::clamp<double>(frames->get<double>(), filter.kFrames.minimum, filter.kFrames.maximum));
 		};
+		native("shadowNative", values.shadowNative);
+		native("giNative", values.giNative);
 		native("aoNative", values.aoNative);
 		native("reflectionNative", values.reflectionNative);
 		const auto slider = [&](const char* key, float& value, Util::Range range) {
 			readFloat(input, key, value, range);
 		};
-		toggle("stochasticShadows", values.stochasticShadows);
-		toggle("dominantLight", values.dominantLight);
+		ReadTraceToggle(input, "stochasticShadows", values.stochasticShadows);
+		ReadTraceToggle(input, "dominantLight", values.dominantLight);
 		slider("emitterRadius", values.emitterRadius, values.kEmitterRadius);
 		slider("angularRadius", values.angularRadius, values.kAngularRadius);
 		slider("waterReflectionStrength", values.waterReflectionStrength, values.kRoughness);
 		slider("reflectionGlossiness", values.reflectionGlossiness, values.kRoughness);
 		values.waterReflectionStrength = Util::QuantizeFloat(values.waterReflectionStrength, values.kReflectionStep);
-		toggle("enableGI", values.enableGI);
-		toggle("enableReflections", values.enableReflections);
-		toggle("waterReflections", values.waterReflections);
-		toggle("offscreenGI", values.offscreenGI);
-		toggle("offscreenReflections", values.offscreenReflections);
-		toggle("secondaryShadows", values.secondaryShadows);
+		ReadTraceToggle(input, "enableGI", values.enableGI);
+		ReadTraceToggle(input, "enableReflections", values.enableReflections);
+		ReadTraceToggle(input, "glossyReflectionsOnly", values.glossyReflectionsOnly);
+		ReadTraceToggle(input, "reflectionEdgeGlow", values.reflectionEdgeGlow);
+		ReadTraceToggle(input, "waterReflections", values.waterReflections);
+		ReadTraceToggle(input, "offscreenGI", values.offscreenGI);
+		ReadTraceToggle(input, "offscreenReflections", values.offscreenReflections);
+		ReadTraceToggle(input, "secondaryShadows", values.secondaryShadows);
 		slider("giStrength", values.giStrength, values.kStrength);
 		slider("reflectionStrength", values.reflectionStrength, values.kStrength);
 		slider("giDistance", values.giDistance, values.kDistance);
@@ -246,8 +270,7 @@ namespace DX12
 	/** @brief Choose signals and reconstruction for one DXR dispatch. */
 	struct IlluminationPlan
 	{
-		uint32_t active = 0, checker = 0, regeneration = 0, denoise = 0, quarter = 0;
-		uint32_t scale = DX12Native::kIlluminationScale;
+		uint32_t active = 0, checker = 0, regeneration = 0, quarter = 0;
 
 		explicit IlluminationPlan(const IlluminationSettings& settings)
 		{
@@ -256,11 +279,8 @@ namespace DX12
 				active |= signal;
 				if (options.quarter)
 					quarter |= signal;
-				else
-					scale = 1;
 				if (options.checkerboard)
 					checker |= signal;
-				denoise |= signal;
 			};
 			if (settings.TraceGI()) {
 				add(kHitGI, settings.giTrace);
@@ -277,7 +297,7 @@ namespace DX12
 		uint32_t DenoiseOutputs(uint32_t regenerated) const
 		{
 			using namespace DX12Native;
-			const auto native = denoise & ~(regeneration & regenerated);
+			const auto native = active & ~(regeneration & regenerated);
 			return (native & kHitReflection) | ((native & (kHitGI | kHitAO)) ? kHitGI : 0u);
 		}
 	};

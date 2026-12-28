@@ -13,6 +13,8 @@ namespace DX12
 	MATERIAL_FLAG kIlluminationIce = 1u << 12;
 	MATERIAL_FLAG kIlluminationSnow = 1u << 13;
 	MATERIAL_FLAG kIlluminationProjectedSnow = 1u << 14;
+	MATERIAL_FLAG kIlluminationShoreWave = 1u << 15;
+	MATERIAL_FLAG kIlluminationCurvedShore = 1u << 16;
 
 #ifdef __cplusplus
 }

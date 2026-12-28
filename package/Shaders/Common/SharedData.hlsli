@@ -137,7 +137,7 @@ namespace SharedData
 		uint TexelSizedSunShadows;
 		uint SmoothSunShadowEdges;
 		float WaterReflectionStrength;
-		float ReflectionGlossiness;
+		uint ReflectionControls;  // FP16 gloss adjustment and minimum gloss for opaque reflections
 	};
 
 	struct WetnessEffectsSettings

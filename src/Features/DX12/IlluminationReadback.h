@@ -9,6 +9,17 @@
 
 namespace DX12Native
 {
+	/** @brief Preserve completed meshes even when logging the interrupted batch runs out of memory. */
+	inline void ReportDecodeFailure(const char* source) noexcept
+	{
+		static Util::OnceFlag reported;
+		if (reported.First()) {
+			try {
+				logger::warn("DX12 {} geometry decode interrupted, retrying missing meshes on the next scan", source);
+			} catch (...) {}
+		}
+	}
+
 	/** @brief Gather missing geometry streams into one nonblocking staging buffer per batch. */
 	class IlluminationReadback
 	{

@@ -233,9 +233,13 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #if defined(RAYTRACED_ILLUMINATION)
 	const float3 eye = mul(FrameBuffer::CameraViewInverse[eyeIndex], float4(0, 0, 0, 1)).xyz;
 	const float rasterDistance = depth == FrameBuffer::FarPlaneDepth() ? 0 : length(positionWS.xyz - eye);
-	const float3 rayReflectance = ReflectanceTexture[dispatchID.xy];
+	const uint reflectionControls = SharedData::lightLimitFixSettings.ReflectionControls;
+	const float rayGloss = RaytracedIllumination::ReflectionGloss(glossiness, reflectionControls);
+	const float3 materialReflectance = ReflectanceTexture[dispatchID.xy];
+	const float reflectionWeight = RaytracedIllumination::OpaqueReflectionWeight(materialReflectance, rayGloss, reflectionControls);
+	const float3 rayReflectance = materialReflectance * reflectionWeight;
 	if (any(albedo > 0) || any(rayReflectance > 0)) {
-		const RaytracedIllumination::Lighting light = RaytracedIllumination::Resolve(dispatchID.xy, normalWS, glossiness, rasterDistance);
+		const RaytracedIllumination::Lighting light = RaytracedIllumination::Resolve(dispatchID.xy, normalWS, rayGloss, rasterDistance, reflectionWeight > 0);
 		const float3 receiver = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
 		// Masks.z carries raster ambient luminance. Never occlude the direct or specular terms.
 		if (light.occlusion > 0) {
@@ -248,7 +252,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		}
 		color += light.diffuse * receiver;
 
-		if (any(rayReflectance > 0) && all(isfinite(positionWS.xyz))) {
+		if (reflectionWeight > 0 && all(isfinite(positionWS.xyz))) {
 			const float3 reflected = reflect(normalize(positionWS.xyz), normalWS);
 			const float3 fallback = Color::IrradianceToLinear(Color::Ambient(max(0, SharedData::GetAmbient(reflected))) * Color::ReflectionNormalisationScale);
 			color += rayReflectance * (light.specular.rgb + fallback * (1.0f - saturate(light.specular.a)));

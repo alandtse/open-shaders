@@ -106,19 +106,21 @@ namespace DX12
 
 	void UpdateTaskWorkload(TaskScheduler& scheduler, bool loading)
 	{
+		constexpr double kPressureSampleIntervalUs = 100'000.0;
+		constexpr double kFileTimeTicksPerUs = 10.0;
 		scheduler.SetLoading(loading);
 		thread_local int64_t previousTick = 0;
 		thread_local uint64_t previousCpu = 0;
 		const auto now = Util::GetQpcTicks();
 		const auto elapsed = Util::QpcElapsedUs(previousTick, now, Util::GetQpcFrequency());
-		if (previousTick && elapsed < 100'000.0)
+		if (previousTick && elapsed < kPressureSampleIntervalUs)
 			return;
 		FILETIME creation{}, exit{}, kernel{}, user{};
 		if (!GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user))
 			return;
 		const auto value = [](const FILETIME& time) { return (uint64_t(time.dwHighDateTime) << 32) | time.dwLowDateTime; };
 		const auto cpu = value(kernel) + value(user);
-		const double pressure = previousTick && elapsed > 0 && cpu >= previousCpu ? std::clamp(double(cpu - previousCpu) / (10.0 * elapsed), 0.0, 1.0) : 0.0;
+		const double pressure = previousTick && elapsed > 0 && cpu >= previousCpu ? std::clamp(double(cpu - previousCpu) / (kFileTimeTicksPerUs * elapsed), 0.0, 1.0) : 0.0;
 		previousTick = now;
 		previousCpu = cpu;
 		const bool compiling = globals::shaderCache && globals::shaderCache->GetDispatchedCompilationCount() != 0;

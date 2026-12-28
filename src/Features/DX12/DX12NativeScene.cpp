@@ -648,12 +648,12 @@ DX12Native::ShadowTraceControls DX12NativeScene::ShadowControls(bool overdrive) 
 	return {
 		.shareReceiver = shareReceiver,
 		.illumination = illuminationMode,
-		.allQuarter = illuminationMode && frameIllumination.shadowTrace.quarter &&
-		              DX12::IlluminationPlan(frameIllumination).scale == DX12Native::kIlluminationScale,
 		.stochastic = illuminationMode && frameIllumination.stochasticShadows,
 		.emitterRadius = frameIllumination.emitterRadius,
 		.dominantLight = illuminationMode ? dominantLight : float4{},
 		.shadowTrace = frameIllumination.shadowTrace,
+		.shadowNative = frameIllumination.shadowNative,
+		.resetHistory = illuminationMode && globals::state->ShouldResetHistory(),
 		.reach = DX12Native::StaticShadowReach(overdrive),
 		.staticLightGuides = staticLightGuides.load(std::memory_order_relaxed),
 		.softness = !illuminationMode && softShadows.load(std::memory_order_relaxed) ? shadowSoftness.load(std::memory_order_relaxed) : 0.0f
@@ -872,8 +872,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	const uint32_t filter = developer ? shadowDiagnosticGeometry.load(std::memory_order_relaxed) : 0;
 	auto controls = ShadowControls(nativeFrame->rtShadowsOverdrive);
 	if (controls.illumination && nativeFrame->shadowEmitters.empty() && dominantLight == float4{}) {
-		controls.allQuarter = DX12::IlluminationPlan(frameIllumination).scale == DX12Native::kIlluminationScale;
-		controls.shadowTrace.quarter = controls.allQuarter;
+		controls.shadowTrace.quarter = false;
 		controls.shadowTrace.checkerboard = false;
 	}
 	controls.viewportWidth = viewportWidth;
@@ -882,8 +881,6 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	controls.debugPreparedCount = nativeFrame->preparedShadowCount;
 	controls.diagnosticLight = shadowDiagnosticLight.load(std::memory_order_relaxed);
 	controls.diagnosticGeometryMask = (filter == 0 ? 0xffu : filter) | (developer && shadowDiagnosticReceiverOnly.load(std::memory_order_relaxed) ? 0x100u : 0u);
-	if (WantsCoverage())
-		controls.allQuarter = false;
 	controls.diagnosticOverlay = WantsShadowDiagnostic() && !WantsCoverage();
 	controls.characters = std::move(characters);
 	runtime->shadows.Dispatch(*shadowBackend, *camera, built, nativeFrame, frame, controls);

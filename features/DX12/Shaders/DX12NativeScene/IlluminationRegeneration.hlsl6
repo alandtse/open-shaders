@@ -32,17 +32,28 @@ float4 InputSample(float3 radiance, float distance)
 	return float4(value, distance > 0 ? min(distance, kMaxSignal) : kMaxSignal);
 }
 
+uint2 SourceOffset()
+{
+	return Stride > 1 ? QuarterOffset(Frame, Checker != 0, kDiffuseLane) : uint2(0, 0);
+}
+
+uint2 SourcePixel(uint2 cell, uint2 offset)
+{
+	return min(cell * Stride + offset, uint2(TargetWidth, TargetHeight) - 1u);
+}
+
 void Pack(uint2 p)
 {
 	const bool valid = all(p < Size);
-	const uint2 q = min(p, Size - 1) * Stride;
+	const uint2 q = SourcePixel(min(p, Size - 1u), SourceOffset());
 	const float4 surface = Receivers[uint3(q, RaytracedIllumination::kSurface)];
 	const float4 diffuse = Receivers[uint3(q, RaytracedIllumination::kDiffuseDepth)];
 	const float4 specular = Receivers[uint3(q, RaytracedIllumination::kSpecularDepthDelta)];
 	const float4 motion = Receivers[uint3(q, RaytracedIllumination::kMotion)];
 	LinearDepth[p] = valid ? diffuse.w + motion.z : 0;
 	Motion[p] = float4(motion.xy, specular.w, 0);
-	Normals[p] = float4(RROctNormal(surface.xyz), saturate(1 - surface.w), 0);
+	const float gloss = surface.w < 0 ? -1.0f - surface.w : surface.w;
+	Normals[p] = float4(RROctNormal(surface.xyz), saturate(1 - gloss), 0);
 	DiffuseAlbedo[p] = float4(max(diffuse.rgb, kAlbedoFloor), 1);
 	SpecularAlbedo[p] = float4(max(specular.rgb, kAlbedoFloor), 0);
 	if (Checker && ((p.x + p.y + Frame) & 1u))
@@ -53,32 +64,39 @@ void Pack(uint2 p)
 
 void Apply(uint2 p)
 {
-	const uint2 center = p / Stride;
+	const uint2 offset = SourceOffset();
+	const uint2 cell = p / Stride;
+	const uint2 representative = SourcePixel(cell, offset);
+	const int2 center = int2(cell) - int2(p < representative);
 	const float4 surface = Receivers[uint3(p, RaytracedIllumination::kSurface)];
-	const float depth = Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a;
+	const float depth = Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a + Receivers[uint3(p, RaytracedIllumination::kMotion)].z;
 	if (!depth)
 		return;
 
-	const uint2 count = 1 + p % Stride;
+	const uint2 count = 1u + uint2(p != representative);
 	float3 sum = 0;
 	float weight = 0;
 	[loop] for (uint y = 0; y < count.y; ++y)
 	{
 		[loop] for (uint x = 0; x < count.x; ++x)
 		{
-			const uint2 q = center + uint2(x, y);
-			if (any(q >= Size) || LinearDepth[q] == 0)
+			const int2 q = center + int2(x, y);
+			if (any(q < 0) || any(q >= int2(Size)) || LinearDepth[q] == 0)
 				continue;
+			float w = 1;
 			if (Stride > 1) {
-				const float kAgreement = 0.8f;
-				if (dot(surface.xyz, Receivers[uint3(q * Stride, RaytracedIllumination::kSurface)].xyz) < kAgreement ||
-					abs(depth - LinearDepth[q]) > IlluminationReceiver::Window(abs(depth), IlluminationReceiver::kSpatialTolerance))
+				static const float kAgreement = 0.8f;
+				const uint2 tap = SourcePixel(uint2(q), offset);
+				const float agreement = dot(surface.xyz, Receivers[uint3(tap, RaytracedIllumination::kSurface)].xyz);
+				const float window = IlluminationReceiver::Window(abs(depth), IlluminationReceiver::kSpatialTolerance);
+				w = smoothstep(kAgreement, 1, agreement) * saturate(1 - abs(depth - LinearDepth[q]) / window);
+				if (!w)
 					continue;
 			}
 			const float3 value = DiffuseOutput[q].rgb;
 			if (all(isfinite(value))) {
-				sum += clamp(value, 0, kMaxSignal);
-				weight++;
+				sum += w * clamp(value, 0, kMaxSignal);
+				weight += w;
 			}
 		}
 	}

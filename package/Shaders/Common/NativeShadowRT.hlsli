@@ -21,22 +21,24 @@ namespace DX12Native
 	NATIVE_POLICY_CONST uint kQuarterShadow = 1u << 1;
 	NATIVE_POLICY_CONST uint kCheckerShadow = 1u << 2;
 	NATIVE_POLICY_CONST uint kStochasticShadow = 1u << 3;
-	NATIVE_POLICY_CONST uint kCheckerPhases = 2u;
 	NATIVE_POLICY_CONST uint kShadowTileAxis = 8u;
 
 	// Plane zero owns the shadow rays. Other planes supply full-rate camera guides without splitting the shadow waves.
-	NATIVE_POLICY_FUNC uint ShadowPixelX(uint x, uint y, uint plane, uint frame, uint flags)
+	NATIVE_POLICY_FUNC uint ShadowPixelX(uint x, uint y, uint plane, uint frame, uint flags, uint width)
 	{
 		const bool checker = (flags & kCheckerShadow) != 0u;
 		const uint column = checker ? x * kCheckerPhases + (y + frame + plane) % kCheckerPhases : x;
 		const uint offset = checker ? plane / kCheckerPhases : plane;
-		return (flags & kQuarterShadow) ? column * kIlluminationScale + offset % kIlluminationScale : column;
+		const uint rotation = QuarterCoordinate(column, QuarterLane(frame, checker, kShadowLane) % kIlluminationScale, width);
+		return (flags & kQuarterShadow) ? rotation ^ (offset % kIlluminationScale) : column;
 	}
 
-	NATIVE_POLICY_FUNC uint ShadowPixelY(uint y, uint plane, uint flags)
+	NATIVE_POLICY_FUNC uint ShadowPixelY(uint y, uint plane, uint frame, uint flags, uint height)
 	{
-		const uint offset = (flags & kCheckerShadow) ? plane / kCheckerPhases : plane;
-		return (flags & kQuarterShadow) ? y * kIlluminationScale + offset / kIlluminationScale : y;
+		const bool checker = (flags & kCheckerShadow) != 0u;
+		const uint offset = checker ? plane / kCheckerPhases : plane;
+		const uint rotation = QuarterCoordinate(y, QuarterLane(frame, checker, kShadowLane) / kIlluminationScale, height);
+		return (flags & kQuarterShadow) ? rotation ^ (offset / kIlluminationScale) : y;
 	}
 #endif
 

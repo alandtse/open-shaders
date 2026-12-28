@@ -17,7 +17,6 @@
 #include "Feature.h"
 #include "FeatureIssues.h"
 #include "Features/DX12/DX12Control.h"
-#include "Features/DX12/NativePipelineStartup.h"
 #include "Features/Effects11/Editor/Effects11Editor.h"
 #include "Features/Effects11/EffectManager.h"
 #include "Features/HDRDisplay.h"
@@ -357,7 +356,7 @@ bool OverlayRenderer::ShouldSkipRendering()
 
 	uint32_t effectFailed = EffectManager::GetSingleton().IsInitialized() ? EffectManager::GetSingleton().GetFailedEffectCount() : 0;
 
-	const auto native = DX12Native::Startup::GetProgress();
+	const auto native = SIE::ShaderCache::GetPipelineProgress();
 	return !(shaderCache->IsCompiling() || native.compiling || (native.failed && !hide) ||
 			 s_featureShadersPending ||
 			 Menu::GetSingleton()->IsOpen() ||
@@ -453,7 +452,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 	const float scale = Util::GetUIScale();
 	const float pos = ThemeManager::Constants::OVERLAY_WINDOW_POSITION * scale;
 
-	const auto native = DX12Native::Startup::GetProgress();
+	const auto native = SIE::ShaderCache::GetPipelineProgress();
 	const auto progress = shaderCache->GetTaskProgress();
 	const uint64_t totalShaders = progress.total;
 	const uint64_t compiledShaders = progress.successful;

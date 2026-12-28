@@ -8,6 +8,7 @@
 #include "Utils/Game.h"
 #include "Utils/LastUpload.h"
 
+#include <DirectXPackedVector.h>
 #include <array>
 #include <memory>
 
@@ -19,9 +20,10 @@ namespace NativeLLF
 	inline void SetIllumination(ClusteredLighting::PerFrame& frame, const DX12::IlluminationSettings& settings)
 	{
 		constexpr float kUseRasterWater = -1.0f;
-		frame.IlluminationScale = DX12::IlluminationPlan(settings).scale;
+		frame.IlluminationScale = 1;
 		frame.WaterReflectionStrength = settings.enableReflections && settings.waterReflections ? settings.waterReflectionStrength : kUseRasterWater;
-		frame.ReflectionGlossiness = settings.reflectionGlossiness;
+		const float minimumGloss = settings.MinimumReflectionGloss(DX12::WorkloadBudget().AppliedPressure());
+		frame.ReflectionControls = DirectX::PackedVector::XMHALF2(settings.reflectionGlossiness, minimumGloss).v;
 	}
 
 	/** @brief Owns native clustered-light delivery and per-geometry scene lighting. */

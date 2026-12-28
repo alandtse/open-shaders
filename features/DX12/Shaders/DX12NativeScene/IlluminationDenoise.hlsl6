@@ -11,16 +11,8 @@ RWTexture2D<float4> Specular : register(u1);
 RWTexture2D<float4> Distances : register(u2);
 RWTexture2D<uint4> NextGuide : register(u3);
 RWTexture2D<float4> NextGI : register(u4);
-RWTexture2D<float3> NextSpatialReflection : register(u5);
+RWTexture2D<float3> NextReflection : register(u5);
 RWTexture2D<float4> ReflectionOutput : register(u6);
-
-struct FilterSettings
-{
-	float spatialStrength;
-	float historyWeight;
-	float normalAgreement;
-	float depthTolerance;
-};
 
 cbuffer Parameters : register(b0)
 {
@@ -30,21 +22,23 @@ cbuffer Parameters : register(b0)
 	float2 JitterDelta;
 	uint Quarter;
 	uint Checker;
-	FilterSettings AO;
-	FilterSettings Reflection;
+	IlluminationReceiver::FilterSettings GI;
+	IlluminationReceiver::FilterSettings AO;
+	IlluminationReceiver::FilterSettings Reflection;
+	uint EdgeGlow;
+	uint Frame;
 };
 
-// Guide.w packs GI age (4 bits), spatial AO + 1 (10), reflection class (2) and FP16 hit distance (16).
-// Zero AO and reflection codes denote missing samples. The unblended values expire after one frame.
+// Water normals always face up, so their redundant Z byte in Guide.y can store AO and reflection ages.
+static const uint kAOAgeShift = 16u;
+static const uint kReflectionAgeShift = 20u;
 static const uint kAOLevels = 511u;
 static const uint kAOCodeMask = 1023u;
 static const uint kReflectionShift = 14u;
 static const uint kReflectionMask = 3u;
-static const uint kMaxGIHistory = 12;
 static const uint kHistoryBits = 4;
 static const uint kHistoryMask = (1u << kHistoryBits) - 1u;
 static const uint kDiffuseChannels = kHitGI | kHitAO;
-static const FilterSettings kGI = { 1.0f, 1.0f, 0.9f, 0.015f };
 static const float kGlossTolerance = 0.15f;
 
 uint PackNormal(float3 normal, float gloss)
@@ -53,9 +47,11 @@ uint PackNormal(float3 normal, float gloss)
 	return q.x | (q.y << 8) | (q.z << 16) | (q.w << 24);
 }
 
-bool Compatible(uint packed, float3 normal, float gloss, bool reflection, float agreement)
+bool Compatible(uint packed, float3 normal, float gloss, bool reflection, bool water, float agreement)
 {
-	const float3 other = float3(packed & 255, (packed >> 8) & 255, (packed >> 16) & 255) * (2.0f / 255) - 1;
+	float3 other = float3(packed & 255, (packed >> 8) & 255, (packed >> 16) & 255) * (2.0f / 255) - 1;
+	if (water)
+		other = RaytracedIllumination::WaveNormal(float4(other.xy, 0, 0));
 	return dot(normal, other) >= agreement && (!reflection || abs(gloss - (packed >> 24) / 255.0f) < kGlossTolerance);
 }
 
@@ -67,6 +63,14 @@ bool SameDepth(float a, float b, float tolerance)
 bool SameHit(float a, float b)
 {
 	return (a > 0) == (b > 0) && abs(a - b) <= max(4.0f, a * 0.15f);
+}
+
+float3 LimitColor(float3 history, float3 current, float3 lower, float3 upper)
+{
+	const float3 delta = history - current;
+	const float3 limit = max(0, select(delta < 0, current - lower, upper - current));
+	const float3 scale = (limit + EPSILON_DIVISION) / (abs(delta) + EPSILON_DIVISION);
+	return current + delta * saturate(min(scale.x, min(scale.y, scale.z)));
 }
 
 bool Water(float alpha)
@@ -112,9 +116,46 @@ Receiver GetReceiver(uint2 p, bool water)
 	return r;
 }
 
-float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, out uint age, out float4 spatial)
+struct Highlight
+{
+	float3 weighted;
+	float peak;
+	float support;
+	uint count;
+};
+
+void TrackHighlight(inout Highlight best, float3 color, float weight)
+{
+	const float peak = RaytracedIllumination::PeakChannel(color);
+	best.support = max(best.support, min(best.peak, peak));
+	if (peak > best.peak) {
+		best.peak = peak;
+		best.weighted = color * weight;
+	}
+	++best.count;
+}
+
+// Scaling the brightest tap in place preserves its hue and spatial footprint.
+float3 SoftenHighlight(Highlight best, float3 history, float3 sum, float reflectance)
+{
+	static const float kGlowFloor = 0.25f;
+	static const float kDielectricFloor = 0.5f;
+	static const float kMetalFloor = 2.0f;
+	static const float kGlowContrast = 4.0f;
+	static const float kNativeContrast = 6.0f;
+	static const float kGlow = 0.125f;
+	const float floorValue = EdgeGlow ? kGlowFloor : lerp(kDielectricFloor, kMetalFloor, saturate(reflectance));
+	const float contrast = EdgeGlow ? kGlowContrast : kNativeContrast;
+	const float limit = max(floorValue, contrast * max(best.support, RaytracedIllumination::PeakChannel(history)));
+	const float excess = max(0, best.peak - limit);
+	const float glow = EdgeGlow ? kGlow * excess / (kGlow + excess) : 0;
+	return max(0, sum - best.weighted * ((excess - glow) / max(floorValue, best.peak)));
+}
+
+float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, out uint age, out uint aoAge, out float4 spatial)
 {
 	age = 0;
+	aoAge = 0;
 	spatial = float4(0, 0, 0, -1);
 	const bool reflection = signal == kHitReflection;
 	const bool gi = (signal & kHitGI) != 0;
@@ -122,38 +163,43 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 	const bool sampled = !Hole(signal, center);
 	if (!r.depth || (reflection && (r.gloss < 0 || center.a == 0 || center.a == RaytracedIllumination::kWaterMiss)))
 		return center;
-	FilterSettings settings = kGI;
+	IlluminationReceiver::FilterSettings settings = GI;
 	if (reflection)
 		settings = Reflection;
-	else if (ao)
+	else if (!gi)
 		settings = AO;
 	const float lobe = reflection ? RaytracedIllumination::ReflectionFilter(1 - r.gloss) : 1;
 	const float filter = lobe * settings.spatialStrength;
 	if (sampled && lobe == 0) {
 		spatial = center;
-		age = 1;
+		age = min(1u, settings.historyFrames);
 		return center;
 	}
 
-	const int stride = (Quarter & signal) ? int(kIlluminationScale) : 1;
-	const int2 origin = int2(p) & ~(stride - 1);
-	const bool upsample = any(origin != int2(p));
+	const bool checker = (Checker & signal) != 0;
+	const bool quarter = (Quarter & signal) != 0;
+	const uint stride = quarter ? kIlluminationScale : 1;
+	const uint lane = reflection ? kReflectionLane : kDiffuseLane;
+	const uint2 shift = quarter ? QuarterOffset(Frame, checker, lane) : 0;
+	const uint2 origin = p / stride;
+	const uint2 representative = min(origin * stride + shift, Size - 1u);
+	const bool upsample = any(representative != p);
 	float4 old = 0;
 	uint oldAge = 0;
-	bool oldAO = false;
+	uint oldAO = 0;
 	const float2 previous = float2(p) + r.motion.xy * Size + JitterDelta;
 	const int2 q = int2(round(previous));
-	if ((History & signal) && (gi || settings.historyWeight > 0) && (!upsample || lobe > 0) && all(q >= 0) && all(q < int2(Size))) {
+	if ((History & signal) && (!upsample || lobe > 0) && all(q >= 0) && all(q < int2(Size))) {
 		const uint4 guide = PreviousGuide[q];
 		const float depth = f16tof32(r.water ? guide.z >> 16 : guide.z & 65535);
 		if (SameDepth(r.depth + r.motion.z, depth, settings.depthTolerance) &&
-			Compatible(r.water ? guide.y : guide.x, r.normal, r.gloss, reflection, settings.normalAgreement)) {
+			Compatible(r.water ? guide.y : guide.x, r.normal, r.gloss, reflection, r.water, settings.normalAgreement)) {
 			if (reflection) {
 				const uint kind = (guide.w >> kReflectionShift) & kReflectionMask;
 				const float oldHit = f16tof32(guide.w >> 16);
 				if (kind == (r.water ? 2u : 1u) && (!sampled || SameHit(hit, oldHit))) {
 					old = float4(PreviousReflection[q], float(kind));
-					oldAge = 1;
+					oldAge = (guide.y >> kReflectionAgeShift) & kHistoryMask;
 				}
 			} else {
 				if (gi && (History & kHitGI)) {
@@ -162,7 +208,8 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 						old.rgb = PreviousGI[q].rgb;
 				}
 				const uint code = (guide.w >> kHistoryBits) & kAOCodeMask;
-				oldAO = ao && (History & kHitAO) && code != 0 && AO.historyWeight > 0;
+				if (ao && (History & kHitAO) && code)
+					oldAO = (guide.y >> kAOAgeShift) & kHistoryMask;
 				if (oldAO)
 					old.a = float(code - 1u) / kAOLevels;
 			}
@@ -176,35 +223,64 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 	float weight = sampled ? 1 : 0;
 	float4 lower = sampled ? center : 65504;
 	float4 upper = max(0, sum);
+	const bool soften = reflection && !r.water && lobe > 0;
+	Highlight best = (Highlight)0;
+	[branch] if (soften && sampled)
+		TrackHighlight(best, center.rgb, 1);
 	static const int2 kCross[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+	static const int2 kDiagonal[] = { int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1) };
 	static const int2 kCorners[] = { int2(0, 0), int2(1, 0), int2(0, 1), int2(1, 1) };
 	static const uint kTapCount = 4;
+	static const uint kMinimumObservations = 2;
+	const int2 lowerCell = int2(origin) - int2(p < origin * stride + shift);
+	const int2 extent = int2((Size + stride - 1u) / stride);
+	const bool diagonal = checker && TraceSample(representative.x, representative.y, Size.x, Size.y, Frame, quarter, checker, lane);
 	const uint count = sampled && filter == 0 ? 0u : (upsample ? kTapCount * 2u : kTapCount);
+	bool supportOnly = false;
 	[loop] for (uint i = 0; i < count; ++i)
 	{
 		const bool corner = upsample && i < kTapCount;
-		if (upsample && i == kTapCount && weight > 0)
-			break;
+		if (upsample && i == kTapCount && weight > 0) {
+			if (!soften || best.count + uint(oldAge != 0) >= kMinimumObservations)
+				break;
+			supportOnly = true;
+		}
 		const uint index = i % kTapCount;
-		const int2 offset = corner ? kCorners[index] : kCross[index];
-		const int2 tap = origin + offset * stride;
-		if (any(tap < 0) || any(tap >= int2(Size)))
+		const int2 cell = corner ? lowerCell + kCorners[index] : int2(origin) + (diagonal ? kDiagonal[index] : kCross[index]);
+		if (any(cell < 0) || any(cell >= extent))
 			continue;
-		if (corner && any(abs(tap - int2(p)) >= stride))
+		const uint2 tap = min(uint2(cell) * stride + shift, Size - 1u);
+		const int2 delta = abs(int2(tap) - int2(p));
+		if (upsample && corner != all(delta < int(stride)))
 			continue;
 		const float4 value = reflection ? Specular[tap] : Diffuse[tap];
-		if (Hole(signal, value) || (reflection && value.a != (r.water ? RaytracedIllumination::kWaterHit : 1)))
+		const bool miss = soften && value.a == 0;
+		if (Hole(signal, value) || (reflection && !miss && value.a != (r.water ? RaytracedIllumination::kWaterHit : 1)))
 			continue;
 		if (r.water && !RaytracedIllumination::SameWaterPlane(Receivers[uint3(p, RaytracedIllumination::kWater)].w,
 						   Receivers[uint3(tap, RaytracedIllumination::kWater)].w))
 			continue;
 		const Receiver s = GetReceiver(tap, r.water);
-		if (!SameDepth(r.depth, s.depth, settings.depthTolerance) || dot(r.normal, s.normal) < settings.normalAgreement ||
-			(reflection && (abs(r.gloss - s.gloss) > kGlossTolerance || (sampled && !SameHit(hit, Distances[tap].y)))))
+		const float alignment = dot(r.normal, s.normal);
+		if (!SameDepth(r.depth, s.depth, settings.depthTolerance) || alignment < settings.normalAgreement ||
+			(reflection && (s.gloss < 0 || abs(r.gloss - s.gloss) > kGlossTolerance)))
 			continue;
+		// Different secondary hits can disprove an isolated peak without blending across a reflected edge.
+		if (supportOnly || miss || (reflection && sampled && !SameHit(hit, Distances[tap].y))) {
+			if (soften)
+				TrackHighlight(best, value.rgb, 0);
+			continue;
+		}
 		if (reflection && !sampled && weight == 0)
 			hit = Distances[tap].y;
-		const float w = sampled ? filter / kTapCount : 1;
+		const float depthEdge = abs(r.depth - s.depth) / IlluminationReceiver::Window(abs(r.depth), settings.depthTolerance);
+		const float normalEdge = (1 - alignment) / max(EPSILON_DIVISION, 1 - settings.normalAgreement);
+		const float edge = 1 - settings.edgeStrength * saturate(max(depthEdge, normalEdge));
+		const float w = edge * (sampled ? filter / kTapCount : 1);
+		if (!w)
+			continue;
+		[branch] if (soften)
+			TrackHighlight(best, value.rgb, w);
 		sum += w * value;
 		weight += w;
 		lower = min(lower, value);
@@ -216,23 +292,32 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 			fallback.a = oldAO ? old.a : center.a;
 		return fallback;
 	}
+	[branch] if (soften && best.count + uint(oldAge != 0) >= kMinimumObservations)
+	{
+		const float3 reflectance = Receivers[uint3(p, RaytracedIllumination::kSpecularDepthDelta)].rgb;
+		sum.rgb = SoftenHighlight(best, old.rgb, sum.rgb, RaytracedIllumination::PeakChannel(reflectance));
+	}
 	spatial = sum / weight;
 	float4 result = spatial;
 	if (oldAge || oldAO) {
-		const float4 margin = (upper - lower) * 0.5f + 0.01f;
-		const float4 clipped = clamp(old, lower - margin, upper + margin);
+		static const float kMarginFactor = 0.5f;
+		static const float kMarginFloor = 0.01f;
+		lower = min(lower, spatial);
+		const float4 margin = (upper - lower) * kMarginFactor + kMarginFloor;
 		if (oldAge) {
-			const float historyWeight = reflection ? Reflection.historyWeight * (sampled ? lobe : 1) : float(oldAge) / (oldAge + 1);
-			result.rgb = lerp(spatial.rgb, clipped.rgb, historyWeight);
+			const float historyWeight = IlluminationReceiver::HistoryBlend(settings, oldAge) * (sampled ? lobe : 1);
+			const float3 clipped = LimitColor(old.rgb, spatial.rgb, lower.rgb - margin.rgb, upper.rgb + margin.rgb);
+			result.rgb = lerp(spatial.rgb, clipped, historyWeight);
 		}
 		if (oldAO)
-			result.a = lerp(spatial.a, clipped.a, AO.historyWeight);
+			result.a = lerp(spatial.a, clamp(old.a, lower.a - margin.a, upper.a + margin.a), IlluminationReceiver::HistoryBlend(AO, oldAO));
 	}
 	if (reflection)
 		result.a = r.water ? RaytracedIllumination::kWaterHit : 1;
 	else
 		result.a = saturate(result.a);
-	age = gi ? min(oldAge + uint(sampled || upsample), kMaxGIHistory) : 1u;
+	age = min(oldAge + 1u, settings.historyFrames);
+	aoAge = ao ? min(oldAO + 1u, AO.historyFrames) : 0;
 	return result;
 }
 
@@ -242,7 +327,7 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 		return;
 	const Receiver opaque = GetReceiver(p, false);
 	Receiver surface = opaque;
-	uint metadata = 0;
+	uint metadata = 0, aoAge = 0, reflectionAge = 0;
 	float hit = -1;
 	[branch] if (Signals & kDiffuseChannels)
 	{
@@ -254,12 +339,12 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 		// Share the neighborhood for identical spatial kernels, keeping the temporal decisions independent.
 		const bool paired = (Signals & kDiffuseChannels) == kDiffuseChannels &&
 		                    (!quarter || quarter == kDiffuseChannels) && (!checker || checker == kDiffuseChannels) &&
-		                    AO.spatialStrength == kGI.spatialStrength && AO.normalAgreement == kGI.normalAgreement &&
-		                    AO.depthTolerance == kGI.depthTolerance;
+		                    AO.spatialStrength == GI.spatialStrength && AO.normalAgreement == GI.normalAgreement &&
+		                    AO.depthTolerance == GI.depthTolerance && AO.edgeStrength == GI.edgeStrength;
 		uint age = 0;
 		float4 spatial = 0;
 		if (Signals & kHitGI) {
-			const float4 filtered = Filter(p, opaque, paired ? kDiffuseChannels : kHitGI, raw, unused, age, spatial);
+			const float4 filtered = Filter(p, opaque, paired ? kDiffuseChannels : kHitGI, raw, unused, age, aoAge, spatial);
 			value.rgb = filtered.rgb;
 			metadata = age;
 			if (paired)
@@ -267,9 +352,10 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 		}
 		if (Signals & kHitAO) {
 			if (!paired)
-				value.a = Filter(p, opaque, kHitAO, raw, unused, age, spatial).a;
-			if (spatial.a >= 0)
-				metadata |= (1u + uint(round(saturate(spatial.a) * kAOLevels))) << kHistoryBits;
+				value.a = Filter(p, opaque, kHitAO, raw, unused, age, aoAge, spatial).a;
+			const float historyAO = AO.historyFrames > 1u ? value.a : spatial.a;
+			if (aoAge)
+				metadata |= (1u + uint(round(saturate(historyAO) * kAOLevels))) << kHistoryBits;
 		}
 		NextGI[p] = value;
 	}
@@ -279,13 +365,16 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 		if (Water(specular.a))
 			surface = GetReceiver(p, true);
 		hit = Distances[p].y;
-		uint valid;
+		uint unusedAge;
 		float4 spatial;
-		ReflectionOutput[p] = Filter(p, surface, kHitReflection, specular, hit, valid, spatial);
-		NextSpatialReflection[p] = spatial.rgb;
-		if (valid)
+		const float4 filtered = Filter(p, surface, kHitReflection, specular, hit, reflectionAge, unusedAge, spatial);
+		ReflectionOutput[p] = filtered;
+		NextReflection[p] = Reflection.historyFrames > 1u ? filtered.rgb : spatial.rgb;
+		if (reflectionAge)
 			metadata |= (surface.water ? 2u : 1u) << kReflectionShift;
 	}
-	NextGuide[p] = uint4(PackNormal(opaque.normal, opaque.gloss), PackNormal(surface.normal, surface.gloss),
+	const uint ages = (aoAge << kAOAgeShift) | (reflectionAge << kReflectionAgeShift);
+	const uint water = PackNormal(float3(surface.normal.xy, -1), surface.gloss);
+	NextGuide[p] = uint4(PackNormal(opaque.normal, opaque.gloss), water | ages,
 		f32tof16(opaque.depth) | (f32tof16(surface.depth) << 16), metadata | (f32tof16(hit) << 16));
 }

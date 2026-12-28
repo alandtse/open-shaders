@@ -1,18 +1,10 @@
 #include "Common/IlluminationReceiver.hlsli"
-#include "Common/Math.hlsli"
-#include "Common/NativeRayRegeneration.hlsli"
+#include "Common/NativeReceiverGrid.hlsli"
 #include "Common/NativeShadowSignal.hlsli"
 
 Texture2D<float4> Raw : register(t0);
 RWTexture2DArray<uint> Mask : register(u0);
 RWTexture2D<float4> History[2] : register(u1);
-RWTexture2D<float> LinearDepth : register(u3);
-RWTexture2D<float4> Motion : register(u4);
-RWTexture2D<float4> Normals : register(u5);
-RWTexture2D<float4> SpecularAlbedo : register(u6);
-RWTexture2D<float4> DiffuseAlbedo : register(u7);
-RWTexture2D<float4> ShadowInput : register(u8);
-RWTexture2D<float4> ShadowOutput : register(u9);
 
 cbuffer Parameters : register(b0)
 {
@@ -20,175 +12,208 @@ cbuffer Parameters : register(b0)
 	row_major float4x4 PreviousViewProjection;
 	float4 Eye;
 	float4 PreviousAdjust;
-	float4 ViewDepth;
+	float3 PreviousEye;
+	uint Frame;
 	uint2 Size;
-	uint Scale, Frame;
-	uint Layer, Phase, Checker, Reuse;
-	uint Previous, CameraScale;
-	float2 Jitter;
+	uint Scale, Layer;
+	uint Phase, Checker, Reuse, Previous;
+	IlluminationReceiver::FilterSettings Settings;
 };
 
-static const uint kNative = 0, kPack = 1, kPublishNative = 2, kPublishFSR = 3, kPublishRaw = 4;
-static const float kMaxFrames = 12.0f;
+static const uint kNative = 0, kPublishNative = 1;
 static const float kCenterWeight = 4.0f;
+static const float kMinVisibilityChange = 0.05f;
 static const uint kGroup = 8;
-static const int2 kTaps[] = { int2(0, 0), int2(-1, 0), int2(0, -1), int2(1, 0), int2(0, 1) };
 
-float2 UV(uint2 pixel)
+uint2 SampleOffset(uint frame)
 {
-	return (float2(pixel) + 0.5f) / Size;
+	return Scale == kIlluminationScale ? QuarterOffset(frame, Checker != 0, kShadowLane) : 0;
+}
+
+uint2 SourcePixel(uint2 p)
+{
+	return min(p * Scale + SampleOffset(Frame), Size - 1u);
 }
 
 float3 Position(uint2 pixel, float distanceToEye)
 {
-	const float4 clip = float4(UV(pixel) * float2(2, -2) + float2(-1, 1), 0.5f, 1);
+	const float2 uv = (float2(pixel) + 0.5f) / Size;
+	const float4 clip = float4(uv * float2(2, -2) + float2(-1, 1), 0.5f, 1);
 	const float4 mid = mul(InverseViewProjection, clip);
 	return Eye.xyz + normalize(mid.xyz / mid.w - Eye.xyz) * abs(distanceToEye);
 }
 
-float4 Reproject(uint2 pixel, float3 position)
-{
-	const float4 previous = mul(PreviousViewProjection, float4(position + PreviousAdjust.xyz, 1));
-	const float2 uv = previous.xy / max(previous.w, EPSILON_PROJECTION_DIVISION) * float2(0.5f, -0.5f) + 0.5f;
-	const float depth = dot(ViewDepth, float4(position, 1));
-	return float4(uv - (UV(pixel) - Jitter), previous.w - depth, depth);
-}
-
 float Agreement(float a, float b)
 {
-	const float width = IlluminationReceiver::Window(abs(a), IlluminationReceiver::kSpatialTolerance);
-	return a * b > 0 ? saturate(1 - abs(a - b) / width) : 0;
+	const float width = IlluminationReceiver::Window(abs(a), Settings.depthTolerance);
+	const float separation = abs(a - b) / width;
+	return a * b > 0 && separation < 1 ? 1 - Settings.edgeStrength * smoothstep(0, 1, separation) : 0;
 }
 
-void Pack(uint2 p, uint2 extent)
+float2 Reproject(uint2 pixel, float depth, uint2 extent, float2 spatial, float2 lower, float2 upper, inout uint age)
 {
-	const uint2 pixel = min(p, extent - 1) * Scale;
-	const float4 raw = Raw[pixel];
-	const bool valid = all(p < extent) && raw.z != 0;
-	const float3 position = Position(pixel, raw.z);
-	const float4 motion = Reproject(pixel, position);
-	const int2 step = int2(Scale, 0);
-	const int2 dx = pixel.x + Scale < Size.x ? step : -step;
-	const int2 dy = pixel.y + Scale < Size.y ? step.yx : -step.yx;
-	const float3 tangent = Position(pixel + dx, Raw[pixel + dx].z) - position;
-	const float3 bitangent = Position(pixel + dy, Raw[pixel + dy].z) - position;
-	float3 normal = cross(tangent, bitangent);
-	if (dot(normal, position - Eye.xyz) > 0)
-		normal = -normal;
-	LinearDepth[p] = valid ? motion.w : 0;
-	Motion[p] = valid ? float4(motion.xyz, 0) : 0;
-	Normals[p] = float4(RROctNormal(normal), 1, raw.z < 0 ? 1.0f / 3.0f : 0);
-	SpecularAlbedo[p] = 0;
-	DiffuseAlbedo[p] = 1;
-	if (!Checker || !((p.x + p.y + Frame) & 1u))
-		ShadowInput[uint2(Checker ? p.x >> 1 : p.x, p.y)] = valid ? float4(saturate(raw.xy), saturate(raw.x), 1) : 1;
+	const float3 position = Position(pixel, depth) + PreviousAdjust.xyz;
+	const float4 previous = mul(PreviousViewProjection, float4(position, 1));
+	const float2 uv = previous.xy / max(previous.w, EPSILON_PROJECTION_DIVISION) * float2(0.5f, -0.5f) + 0.5f;
+	if (previous.w <= EPSILON_PROJECTION_DIVISION || any(uv < 0) || any(uv >= 1))
+		return spatial;
+	const float2 grid = (uv * Size - 0.5f - SampleOffset(Frame - 1u)) / Scale;
+	const uint2 q = min(uint2(max(0, floor(grid + 0.5f))), extent - 1u);
+	const float4 old = History[Previous][q];
+	const float confidence = Agreement(length(position - PreviousEye), old.z);
+	if (!confidence)
+		return spatial;
+	const uint oldAge = Settings.historyFrames == 1u ? 1u : uint(old.w) >> kLocalBits;
+	age = min(oldAge + 1u, Settings.historyFrames);
+	const float blend = confidence * IlluminationReceiver::HistoryBlend(Settings, oldAge);
+	return lerp(spatial, clamp(old.xy, lower, upper), blend);
 }
 
 void Filter(uint2 p, uint2 extent)
 {
-	const uint2 pixel = p * Scale;
+	const uint2 pixel = SourcePixel(p);
 	const float4 center = Raw[pixel];
-	float2 sum = 0;
-	float total = 0;
-	[unroll] for (uint i = 0; i < 5; ++i)
+	if (!center.z) {
+		History[1u - Previous][p] = 0;
+		return;
+	}
+	const bool sampled = center.x >= 0;
+	const uint first = Checker && sampled ? kAxialCount : 0u;
+	float total = sampled ? kCenterWeight : 0;
+	float2 sum = center.xy * total;
+	float2 lower = sampled ? center.xy : 1, upper = sampled ? center.xy : 0;
+	float best = 0, change = 0;
+	uint direction = 0;
+	[unroll] for (uint i = 0; i < kAxialCount; ++i)
 	{
-		const int2 q = int2(p) + kTaps[i];
+		const int2 step = kShadowDirections[first + i];
+		const int2 q = int2(p) + step;
 		if (any(q < 0) || any(q >= int2(extent)))
 			continue;
-		const float4 tap = Raw[q * Scale];
-		const float w = tap.x < 0 ? 0 : Agreement(center.z, tap.z) * (i == 0 ? kCenterWeight : 1);
+		const uint2 source = SourcePixel(q);
+		const float4 tap = Raw[source];
+		const float w = tap.x < 0 ? 0 : Agreement(center.z, tap.z) * (sampled ? Settings.spatialStrength : 1);
+		if (!w)
+			continue;
 		sum += tap.xy * w;
 		total += w;
-	}
-	float2 value = total > 0 ? sum / total : 1;
-	float age = total > 0 ? 1 : 0;
-	if (Reuse && center.z > 0) {
-		const float3 position = Position(pixel, center.z);
-		const float4 motion = Reproject(pixel, position);
-		const int2 q = int2(round(float2(p) + motion.xy * Size / Scale));
-		if (all(q >= 0) && all(q < int2(extent))) {
-			const float4 old = History[Previous][q];
-			const float previousDistance = length(position + PreviousAdjust.xyz - Eye.xyz);
-			const float w = Agreement(previousDistance, old.z) * old.w;
-			if (w > 0) {
-				value = lerp(value, old.xy, w / (age + w));
-				age = min(age + old.w, kMaxFrames);
-			}
+		lower = min(lower, tap.xy);
+		upper = max(upper, tap.xy);
+		const float delta = tap.x - center.x;
+		const float score = abs(delta) * w;
+		// A partial last cell can shorten one axis. Never encode a direction that would read an untraced light word.
+		if (sampled && score > best && all(int2(source) - int2(pixel) == step * int(Scale))) {
+			best = score;
+			change = delta;
+			direction = first + i;
 		}
 	}
-	History[1u - Previous][p] = float4(value, center.z, age);
+	if (!total) {
+		History[1u - Previous][p] = 0;
+		return;
+	}
+	const float2 spatial = sum / total;
+	uint age = 1u;
+	float2 value = spatial;
+	if (Reuse && center.z > 0)
+		value = Reproject(pixel, center.z, extent, spatial, lower, upper, age);
+	const float amount = (value.x - center.x) * sign(change) / max(abs(change), kMinVisibilityChange);
+	const uint edge = ShadowEdge(direction, amount);
+	// A one-frame window stores unblended visibility. Pack the displayed sun alongside the edge in an exact FP16 integer.
+	const bool single = Settings.historyFrames == 1u;
+	const uint data = single ? uint(round(saturate(value.y) * kShadowLevels)) : age;
+	History[1u - Previous][p] = float4(single ? spatial : value, center.z, float((data << kLocalBits) | edge));
 }
 
-float2 ReadVisibility(uint2 q, float2 raw)
+float ReadSun(uint2 q, float raw)
 {
-	if (Phase == kPublishNative)
-		return History[1u - Previous][q].xy;
-	if (Phase == kPublishFSR) {
-		const float2 value = ShadowOutput[q].xy;
-		if (all(isfinite(value)))
-			return saturate(value);
+	if (Phase != kPublishNative)
+		return raw;
+	const float4 filtered = History[1u - Previous][q];
+	if (!filtered.z)
+		return -1;
+	return Settings.historyFrames == 1u ? float(uint(filtered.w) >> kLocalBits) / kShadowLevels : filtered.y;
+}
+
+uint LocalEdge(uint2 source, int2 offset, float depth)
+{
+	if (Phase != kPublishNative)
+		return 0;
+	const uint edge = uint(History[1u - Previous][source / Scale].w) & kLocalMask;
+	[branch] if (!edge)
+	{
+		return 0;
 	}
-	return raw;
+	const uint direction = edge & kDirectionMask;
+	const int2 step = kShadowDirections[direction];
+	const int2 other = int2(source) + step * int(Scale);
+	const float confidence = Agreement(depth, Raw[other].z);
+	if (Scale == kIlluminationScale && !Agreement(depth, Raw[int2(source) + step].z))
+		return 0;
+	const float t = -dot(float2(offset), float2(step)) / (Scale * dot(float2(step), float2(step)));
+	const float blend = lerp(ShadowBlend(edge), kMaxShadowBlend, saturate(t / kMaxShadowBlend));
+	return ShadowEdge(direction, blend * confidence);
 }
 
 void Publish(uint2 pixel, uint2 extent)
 {
 	const uint2 origin = pixel / Scale;
-	const float4 guide = Raw[pixel / CameraScale * CameraScale];
+	const float4 guide = Raw[pixel];
 	const uint3 dst = uint3(pixel, Layer);
 	if (!guide.z) {
 		Mask[dst] = 0;
 		return;
 	}
-	if (!Checker && all(pixel == origin * Scale)) {
-		Mask[dst] = PackShadowSignal(guide.z, guide.x, ReadVisibility(origin, guide.xy), 0, guide.w > 0);
+	if (guide.x >= 0) {
+		const uint edge = LocalEdge(pixel, 0, guide.z);
+		Mask[dst] = PackShadowSignal(guide.z, edge, ReadSun(origin, guide.y), 0, Scale, guide.w > 0);
 		return;
 	}
 
-	float2 sum = 0;
-	float total = 0, best = 0, local = 1;
-	int2 offset = 0;
-	const float2 subpixel = float2(pixel) / Scale;
-	// Without checker holes a shared coarse guide always has its nearest sample at the cell origin.
-	const bool sparse = Checker || CameraScale != Scale;
-	const int2 first = sparse ? -1 : 0;
-	const int2 last = sparse ? int2(1, 1) : int2(pixel % Scale);
-	[loop] for (int y = first.y; y <= last.y; ++y)
+	float sum = 0, total = 0, best = 0;
+	uint2 nearest = 0;
+	[loop] for (int y = -1; y <= 1; ++y)
 	{
-		[loop] for (int x = first.x; x <= last.x; ++x)
+		[loop] for (int x = -1; x <= 1; ++x)
 		{
 			const int2 q = int2(origin) + int2(x, y);
 			if (any(q < 0) || any(q >= int2(extent)))
 				continue;
-			const uint2 source = uint2(q) * Scale;
+			const uint2 source = SourcePixel(q);
 			const float4 raw = Raw[source];
-			const float2 delta = abs(subpixel - q);
 			const float weight = Agreement(guide.z, raw.z);
 			if (!weight)
 				continue;
+			const float2 delta = abs(float2(pixel) - source) / Scale;
 			const float score = weight / (1 + dot(delta, delta));
 			if (raw.x >= 0 && score > best) {
-				offset = int2(source) - int2(pixel);
-				local = raw.x;
+				nearest = source;
 				best = score;
 			}
 			const float2 footprint = saturate(1 - delta);
 			const float w = footprint.x * footprint.y * weight;
 			if (w > 0) {
-				sum += w * ReadVisibility(q, raw.xy);
-				total += w;
+				const float sun = ReadSun(q, raw.y);
+				if (sun >= 0) {
+					sum += w * sun;
+					total += w;
+				}
 			}
 		}
 	}
-	Mask[dst] = best && total ? PackShadowSignal(guide.z, local, sum / total, offset, guide.w > 0) : 0;
+	if (!best) {
+		Mask[dst] = 0;
+		return;
+	}
+	const int2 offset = int2(nearest) - int2(pixel);
+	const uint edge = LocalEdge(nearest, offset, guide.z);
+	const float sun = total > 0 ? sum / total : ReadSun(nearest / Scale, Raw[nearest].y);
+	Mask[dst] = PackShadowSignal(guide.z, edge, sun, offset, Scale, guide.w > 0);
 }
 
 [numthreads(kGroup, kGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	const uint2 extent = (Size + Scale - 1u) / Scale;
-	if (Phase == kPack) {
-		if (id.x < extent.x + (Checker ? extent.x & 1u : 0u) && id.y < extent.y)
-			Pack(id.xy, extent);
-	} else if (Phase == kNative) {
+	if (Phase == kNative) {
 		if (all(id.xy < extent))
 			Filter(id.xy, extent);
 	} else if (all(id.xy < Size))

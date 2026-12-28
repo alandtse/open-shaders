@@ -65,7 +65,7 @@ namespace ClusteredLighting
 		uint TexelSizedSunShadows;
 		uint SmoothSunShadowEdges;
 		float WaterReflectionStrength;
-		float ReflectionGlossiness;
+		uint32_t ReflectionControls;  // FP16 gloss adjustment and minimum gloss for opaque reflections
 
 		bool operator==(const PerFrame&) const = default;
 	};

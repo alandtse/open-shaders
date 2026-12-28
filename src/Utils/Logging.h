@@ -7,10 +7,21 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <unordered_set>
 
 namespace Util
 {
+	/** @brief Record an error without letting a second allocation failure escape the handler. */
+	inline void StoreFailure(std::string& destination, const char* message) noexcept
+	{
+		try {
+			destination = message;
+		} catch (...) {
+			destination.clear();
+		}
+	}
+
 	/** @brief Thread-safe first-use flag that can be re-armed. */
 	class OnceFlag
 	{

@@ -12,6 +12,7 @@
 #include "Features/DX12/GeometryEquivalencePolicy.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/IlluminationCapture.h"
+#include "Features/DX12/IlluminationMaterialPolicy.h"
 #include "Features/DX12/IlluminationSettings.h"
 #include "Features/DX12/IlluminationTextures.h"
 #include "Features/DX12/NativeLightPublication.h"
@@ -132,6 +133,87 @@ TEST_CASE("Whole interiors use enumeration and memory rather than spatial or lig
 	CHECK(ConsolidationRetryDelayMs(100) == 64000);
 }
 
+TEST_CASE("A reflection capture does not disable subsequent world materials", "[dx12][material]")
+{
+	struct DrawState
+	{
+		enum class ExtraShaderDescriptors : uint32_t
+		{
+			IsReflections = 1u << 1
+		};
+		struct
+		{
+			uint32_t ExtraShaderDescriptor = 1;
+		} permutationData;
+		bool inWorld = true;
+		bool isMapMenuOpen = false;
+		bool activeReflections = false;
+	} state;
+	constexpr auto reflection = static_cast<uint32_t>(DrawState::ExtraShaderDescriptors::IsReflections);
+
+	CHECK(DX12::IsIlluminationWorldDraw(state));
+	state.activeReflections = true;
+	state.permutationData.ExtraShaderDescriptor |= reflection;
+	CHECK_FALSE(DX12::IsIlluminationWorldDraw(state));
+	state.permutationData.ExtraShaderDescriptor &= ~reflection;
+	CHECK(DX12::IsIlluminationWorldDraw(state));
+	state.isMapMenuOpen = true;
+	CHECK_FALSE(DX12::IsIlluminationWorldDraw(state));
+	state.isMapMenuOpen = false;
+	state.inWorld = false;
+	CHECK_FALSE(DX12::IsIlluminationWorldDraw(state));
+}
+
+TEST_CASE("Illumination replaces only paired ocean wave draws", "[dx12][material]")
+{
+	using namespace DX12;
+	constexpr auto idle = "OceanWavesShaderIdle";
+	constexpr auto straight = "OceanWavesStraight";
+	constexpr auto curved = "OceanWaveCurveOuter";
+	constexpr auto curvedFlags = kIlluminationShoreWave | kIlluminationCurvedShore;
+
+	CHECK(IlluminationShoreWave("WATER", idle, straight, false) == kIlluminationShoreWave);
+	CHECK(IlluminationShoreWave("WaterFoam", idle, straight, true) == kIlluminationShoreWave);
+	CHECK(IlluminationShoreWave("water", "oceanwavesshaderidle", "oceanwavecurveouter", false) == curvedFlags);
+	CHECK(IlluminationShoreWave("WaterFoam", idle, curved, true) == curvedFlags);
+	CHECK(IlluminationShoreWave("WaterFoam", idle, curved, false) == 0);
+	CHECK(IlluminationShoreWave("WATER", idle, straight, true) == 0);
+	CHECK(IlluminationShoreWave("WATER", "River", straight, false) == 0);
+	CHECK(IlluminationShoreWave("WaterFoam", idle, "Waterfall", true) == 0);
+	CHECK(IlluminationShoreWave("Spray", idle, curved, true) == 0);
+	CHECK(IlluminationShoreWave({}, {}, {}, false) == 0);
+}
+
+TEST_CASE("Shore waves suppress their original spray without hiding standalone churn", "[dx12][material]")
+{
+	struct Node
+	{
+		std::string_view name;
+		const Node* parent = nullptr;
+	};
+	using DX12::IlluminationShoreSplash;
+	Node rig{ "OceanWavesStraight" };
+	const Node base{ "OceanWavesBaseAnim", &rig };
+	const Node splash{ "WaveSplashAnim", &base };
+	Node churn{ "FXSplashLargeChurnNoRapids", &splash };
+	const Node ordered{ "OrderedRenderingNode", &churn };
+	const Node emitter{ "pWaterSPlashMid-Emitter", &ordered };
+
+	CHECK(IlluminationShoreSplash("pWaterSPlashMid", &emitter) == &rig);
+	CHECK(IlluminationShoreSplash("pWaterSPlashFront", &emitter));
+	CHECK(IlluminationShoreSplash("pWaterSmall03", &emitter));
+	CHECK(IlluminationShoreSplash("PCloudSmoke07", &emitter));
+	CHECK(IlluminationShoreSplash("boundPush", &churn));
+	CHECK_FALSE(IlluminationShoreSplash("WATER", &churn));
+	rig.name = "OceanWaveCurveOuter";
+	CHECK(IlluminationShoreSplash("pWaterSmall03", &emitter));
+	rig.name = "Waterfall";
+	CHECK_FALSE(IlluminationShoreSplash("PCloudSmoke07", &emitter));
+	churn.parent = nullptr;
+	CHECK_FALSE(IlluminationShoreSplash("pWaterSPlashMid", &emitter));
+	CHECK_FALSE(IlluminationShoreSplash("boundPush", &churn));
+}
+
 TEST_CASE("Illumination borrows idle shader workers only under unthrottled demand", "[dx12][runtime-task]")
 {
 	using namespace DX12;
@@ -241,13 +323,17 @@ TEST_CASE("Illumination presets retain sampling, native filters and supported FS
 	settings.emitterRadius = 13;
 	settings.angularRadius = 1.25f;
 	settings.reflectionGlossiness = 0.8f;
+	settings.glossyReflectionsOnly = false;
+	settings.reflectionEdgeGlow = true;
 	settings.occlusion = AmbientOcclusion::RayTraced;
-	settings.shadowTrace = { true, true, true, { 15.f, 0.2f, 20.f, 3.f, 0.9f, 0.04f } };
+	settings.shadowTrace = { .checkerboard = true, .quarter = false };
 	settings.giTrace = { false, true, false, { 8.f, 0.7f, 10.f, 1.f, 0.f, 0.1f } };
 	settings.aoTrace = { .checkerboard = true, .quarter = false };
 	settings.reflectionTrace = { .checkerboard = true };
-	settings.aoNative = { 0.5f, 0.25f, 0.8f, 0.02f };
-	settings.reflectionNative = { 1.5f, 0.75f, 0.95f, 0.05f };
+	settings.shadowNative = { .spatialStrength = 1.75f, .historyWeight = 0.125f, .depthTolerance = 0.01f, .historyFrames = 0, .edgeStrength = 0.25f };
+	settings.giNative = { 1.25f, 0.625f, 0.85f, 0.03f, 8, 0.5f };
+	settings.aoNative = { 0.5f, 0.25f, 0.8f, 0.02f, 2, 0.75f };
+	settings.reflectionNative = { 1.5f, 0.75f, 0.95f, 0.05f, 4, 0.9f };
 	const nlohmann::json saved = settings;
 	CHECK(nlohmann::json::parse(saved.dump()).get<IlluminationSettings>() == settings);
 
@@ -257,16 +343,67 @@ TEST_CASE("Illumination presets retain sampling, native filters and supported FS
 	CHECK(old.aoTrace.quarter);
 	CHECK(old.reflectionTrace.quarter);
 	CHECK(old.shadowTrace.quarter);
-	CHECK(old.shadowTrace.rayRegeneration);
-	CHECK(old.shadowTrace.fsr == IlluminationSettings{}.shadowTrace.fsr);
+	CHECK(old.shadowTrace == IlluminationSampling{});
 	CHECK(old.giTrace.fsr == IlluminationSettings{}.giTrace.fsr);
+	CHECK(old.shadowNative == IlluminationSettings::kShadowNative);
+	CHECK(old.giNative == IlluminationSettings::kGINative);
+	CHECK(old.aoNative.historyFrames == 1);
+	CHECK(old.reflectionNative.historyFrames == 1);
+	CHECK(old.glossyReflectionsOnly);
+	CHECK_FALSE(old.reflectionEdgeGlow);
+	settings = old;
+	settings.reflectionEdgeGlow = true;
+	CHECK(settings.HistoryResetMask(old) == DX12Native::kHitReflection);
 }
 
-TEST_CASE("Legacy FSR options for AO and reflections are ignored on load and omitted on save", "[dx12][runtime-task]")
+TEST_CASE("Native reconstruction changes reset only the affected indirect signal", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	using namespace DX12Native;
+	IlluminationSettings original;
+	original.giTrace.rayRegeneration = false;
+	auto edited = original;
+	edited.shadowNative.historyFrames = 0;
+	CHECK(edited.HistoryResetMask(original) == 0);
+	edited.giNative.historyFrames = 0;
+	CHECK(edited.HistoryResetMask(original) == kHitGI);
+	edited = original;
+	edited.aoNative.edgeStrength = 0.25f;
+	CHECK(edited.HistoryResetMask(original) == kHitAO);
+	edited.reflectionNative.historyFrames = 5;
+	CHECK(edited.HistoryResetMask(original) == (kHitAO | kHitReflection));
+}
+
+TEST_CASE("Budget pressure trims weak reflections without changing the trace grid", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	using namespace DX12Native;
+	IlluminationSettings settings;
+	settings.reflectionTrace.checkerboard = true;
+	const auto base = settings.MinimumReflectionGloss(0);
+	const auto mid = settings.MinimumReflectionGloss(kMaximumWorkloadStage / 2.0);
+	const auto peak = settings.MinimumReflectionGloss(kMaximumWorkloadStage);
+	CHECK(base > 0);
+	CHECK(mid > base);
+	CHECK(peak > mid);
+	CHECK(settings.MinimumReflectionGloss(kMaximumWorkloadStage + 1) == peak);
+	const auto original = settings;
+	settings.glossyReflectionsOnly = false;
+	CHECK(settings.MinimumReflectionGloss(kMaximumWorkloadStage) == 0);
+	CHECK(settings.HistoryResetMask(original) == kHitReflection);
+	CHECK(IlluminationPlan(settings).checker == kHitReflection);
+	CHECK(IlluminationPlan(settings).quarter == kHitSignals);
+	settings.reflectionStrength = 0;
+	CHECK(settings.MinimumReflectionGloss(0) < 0);
+	CHECK(settings.TraceWater());
+}
+
+TEST_CASE("Only diffuse GI retains FSR settings when loading legacy sampling presets", "[dx12][runtime-task]")
 {
 	using namespace DX12;
 	using namespace DX12Native;
 	const auto legacy = nlohmann::json::parse(R"({
+		"shadowTrace": {"quarter":false, "checkerboard":true, "rayRegeneration":true, "fsr":{"normalStrength":128}},
 		"aoTrace": {"quarter":false, "rayRegeneration":true, "fsr":{"normalStrength":33}},
 		"reflectionTrace": {"checkerboard":true, "rayRegeneration":true, "fsr":{"radianceClip":2}},
 		"aoNative": {"historyWeight":0.25},
@@ -276,12 +413,14 @@ TEST_CASE("Legacy FSR options for AO and reflections are ignored on load and omi
 	CHECK(settings.aoNative.historyWeight == 0.25f);
 	CHECK(settings.reflectionNative.historyWeight == 0.75f);
 	CHECK(settings.giTrace == IlluminationSettings{}.giTrace);
-	CHECK(settings.shadowTrace == IlluminationSettings{}.shadowTrace);
+	CHECK(settings.shadowTrace.checkerboard);
+	CHECK_FALSE(settings.shadowTrace.quarter);
 	const IlluminationPlan plan(settings);
 	CHECK(plan.quarter == (kHitGI | kHitReflection));
 	CHECK(plan.checker == kHitReflection);
 	CHECK(plan.regeneration == kHitGI);
 	const nlohmann::json saved = settings;
+	CHECK(saved.at("shadowTrace") == nlohmann::json::parse(R"({"quarter":false,"checkerboard":true})"));
 	CHECK(saved.at("aoTrace") == nlohmann::json::parse(R"({"quarter":false,"checkerboard":false})"));
 	CHECK(saved.at("reflectionTrace") == nlohmann::json::parse(R"({"quarter":true,"checkerboard":true})"));
 	CHECK(settings.HistoryResetMask(saved.get<IlluminationSettings>()) == 0);
@@ -294,6 +433,10 @@ TEST_CASE("Malformed illumination settings cannot override other signals", "[dx1
 		{ "reflectionTrace", nullptr },
 		{ "shadowTrace", { { "quarter", "yes" }, { "fsr", false } } },
 		{ "aoTrace", { { "quarter", 0 }, { "checkerboard", "true" } } },
+		{ "aoNative", { { "historyFrames", -1 }, { "edgeStrength", 1.5 } } },
+		{ "shadowNative", { { "historyFrames", std::numeric_limits<uint64_t>::max() }, { "edgeStrength", -0.5 } } },
+		{ "giNative", { { "historyFrames", 2.5 }, { "edgeStrength", "medium" } } },
+		{ "reflectionNative", { { "historyFrames", false }, { "edgeStrength", std::numeric_limits<float>::infinity() } } },
 		{ "giTrace", { { "fsr", { { "maxRadiance", 0 }, { "stabilityBias", -5 }, { "normalStrength", 999 },
 									{ "radianceClip", "invalid" }, { "kernelRelaxation", 1.5 }, { "disocclusionThreshold", std::numeric_limits<float>::infinity() } } } } },
 		{ "emitterRadius", -10 }, { "angularRadius", 100 }, { "reflectionGlossiness", 1.2 }, { "occlusion", 999 }
@@ -302,6 +445,12 @@ TEST_CASE("Malformed illumination settings cannot override other signals", "[dx1
 	CHECK(settings.shadowTrace == IlluminationSettings{}.shadowTrace);
 	CHECK(settings.reflectionTrace == IlluminationSampling{});
 	CHECK(settings.aoTrace == IlluminationSampling{});
+	CHECK(settings.aoNative.historyFrames == 0);
+	CHECK(settings.aoNative.edgeStrength == NativeFilterSettings::kEdge.maximum);
+	CHECK(settings.shadowNative.historyFrames == NativeFilterSettings::kFrames.maximum);
+	CHECK(settings.shadowNative.edgeStrength == NativeFilterSettings::kEdge.minimum);
+	CHECK(settings.giNative == IlluminationSettings::kGINative);
+	CHECK(settings.reflectionNative == NativeFilterSettings{});
 	CHECK(settings.occlusion == AmbientOcclusion::RayTraced);
 	CHECK(settings.emitterRadius == settings.kEmitterRadius.minimum);
 	CHECK(settings.angularRadius == settings.kAngularRadius.maximum);
@@ -353,11 +502,10 @@ TEST_CASE("Illumination sampling, checkerboard and regeneration are independent 
 	using namespace DX12Native;
 	IlluminationSettings settings;
 	settings.occlusion = AmbientOcclusion::RayTraced;
-	settings.shadowTrace = { true, true, false };
+	settings.shadowTrace = { .checkerboard = true, .quarter = false };
 	const IlluminationPlan quarter(settings);
 	CHECK(quarter.active == kHitSignals);
 	CHECK(quarter.quarter == kHitSignals);
-	CHECK(quarter.scale == 2);
 	CHECK(quarter.checker == 0);
 	CHECK(quarter.regeneration == kHitGI);
 	CHECK(ReceiverExtent(1921) == 961);
@@ -365,11 +513,10 @@ TEST_CASE("Illumination sampling, checkerboard and regeneration are independent 
 	settings.giTrace = { true, true, false };
 	settings.reflectionTrace.checkerboard = true;
 	const IlluminationPlan mixed(settings);
-	CHECK(mixed.scale == 1);
 	CHECK(mixed.quarter == (kHitAO | kHitReflection));
 	CHECK(mixed.checker == (kHitGI | kHitReflection));
 	CHECK(mixed.regeneration == kHitGI);
-	CHECK(mixed.denoise == kHitSignals);
+	CHECK(mixed.active == kHitSignals);
 	CHECK(mixed.DenoiseOutputs(0) == (kHitGI | kHitReflection));
 	CHECK(mixed.DenoiseOutputs(kHitGI) == (kHitGI | kHitReflection));
 	CHECK(mixed.DenoiseOutputs(kHitSignals) == (kHitGI | kHitReflection));
@@ -384,7 +531,7 @@ TEST_CASE("Illumination sampling, checkerboard and regeneration are independent 
 	CHECK(native.regeneration == 0);
 	CHECK(native.DenoiseOutputs(kHitSignals) == (kHitGI | kHitReflection));
 	settings.enableGI = false;
-	CHECK(IlluminationPlan(settings).scale == 2);
+	CHECK(IlluminationPlan(settings).quarter == kHitReflection);
 }
 
 TEST_CASE("Ray AO schedules independently and screen AO requires no indirect traversal", "[dx12][runtime-task]")
@@ -410,7 +557,7 @@ TEST_CASE("Ray AO schedules independently and screen AO requires no indirect tra
 	settings.aoStrength = 0;
 	CHECK(settings.OcclusionFlags() == 0);
 	const IlluminationPlan off(settings);
-	CHECK((off.active | off.denoise | off.regeneration | off.quarter | off.checker) == 0);
+	CHECK((off.active | off.regeneration | off.quarter | off.checker) == 0);
 	CHECK(off.DenoiseOutputs(0) == 0);
 }
 
@@ -670,28 +817,66 @@ TEST_CASE("DXR shadow planes visit each camera pixel once and trace only the req
 	constexpr uint32_t width = 17, height = 11;
 	for (const bool quarter : { false, true }) {
 		for (const bool checker : { false, true }) {
-			for (const bool reducedCamera : { false, true }) {
-				const ShadowTraceLayout grid(width, height, quarter, checker, reducedCamera);
-				const uint32_t flags = (quarter ? kQuarterShadow : 0u) | (checker ? kCheckerShadow : 0u);
-				const auto scale = quarter ? kIlluminationScale : 1u;
-				for (uint32_t frame = 0; frame < kCheckerPhases; ++frame) {
-					std::array<uint32_t, width * height> visits{};
-					for (uint32_t plane = 0; plane < grid.planes; ++plane) {
-						for (uint32_t y = 0; y < grid.rows; ++y) {
-							for (uint32_t x = 0; x < grid.columns; ++x) {
-								const auto px = ShadowPixelX(x, y, plane, frame, flags);
-								const auto py = ShadowPixelY(y, plane, flags);
-								if (px >= width || py >= height)
-									continue;
-								const bool sample = !(px % scale || py % scale) && (!checker || !((px / scale + py / scale + frame) & 1u));
-								CHECK(sample == (plane == 0));
-								CHECK(++visits[py * width + px] == 1u);
-							}
+			const ShadowTraceLayout grid(width, height, quarter, checker);
+			const uint32_t flags = (quarter ? kQuarterShadow : 0u) | (checker ? kCheckerShadow : 0u);
+			for (uint32_t frame = 0; frame < kQuarterPhases * kCheckerPhases; ++frame) {
+				std::array<uint32_t, width * height> visits{};
+				for (uint32_t plane = 0; plane < grid.planes; ++plane) {
+					for (uint32_t y = 0; y < grid.rows; ++y) {
+						for (uint32_t x = 0; x < grid.columns; ++x) {
+							const auto px = ShadowPixelX(x, y, plane, frame, flags, width);
+							const auto py = ShadowPixelY(y, plane, frame, flags, height);
+							if (px >= width || py >= height)
+								continue;
+							CHECK(TraceSample(px, py, width, height, frame, quarter, checker, kShadowLane) == (plane == 0));
+							CHECK(++visits[py * width + px] == 1u);
 						}
 					}
-					const auto expected = quarter && reducedCamera ? ReceiverExtent(width) * ReceiverExtent(height) : width * height;
-					CHECK(std::ranges::count(visits, 1u) == expected);
 				}
+				CHECK(std::ranges::count(visits, 1u) == width * height);
+			}
+		}
+	}
+}
+
+TEST_CASE("DXR checker reflections and quarter GI and shadows partition every complete block", "[dx12][illumination]")
+{
+	using namespace DX12Native;
+	constexpr unsigned width = 8, height = 6;
+	for (unsigned frame = 0; frame < kQuarterPhases; ++frame) {
+		for (unsigned y = 0; y < height; ++y) {
+			for (unsigned x = 0; x < width; ++x) {
+				const bool shadow = TraceSample(x, y, width, height, frame, true, false, kShadowLane);
+				const bool gi = TraceSample(x, y, width, height, frame, true, false, kDiffuseLane);
+				const bool reflection = TraceSample(x, y, width, height, frame, false, true, kReflectionLane);
+				CHECK(unsigned(shadow) + unsigned(gi) + unsigned(reflection) == 1u);
+			}
+		}
+	}
+}
+
+TEST_CASE("DXR sampling visits each pixel at the selected density over a full rotation", "[dx12][illumination]")
+{
+	using namespace DX12Native;
+	constexpr unsigned side = 4;
+	for (const auto lane : { kShadowLane, kDiffuseLane, kReflectionLane }) {
+		for (const bool quarter : { false, true }) {
+			for (const bool checker : { false, true }) {
+				const auto period = (quarter ? kQuarterPhases : 1u) * (checker ? kCheckerPhases : 1u);
+				std::array<unsigned, side * side> visits{};
+				for (unsigned frame = 0; frame < period; ++frame) {
+					unsigned count = 0;
+					for (unsigned y = 0; y < side; ++y) {
+						for (unsigned x = 0; x < side; ++x) {
+							if (!TraceSample(x, y, side, side, frame, quarter, checker, lane))
+								continue;
+							++visits[y * side + x];
+							++count;
+						}
+					}
+					CHECK(count == visits.size() / period);
+				}
+				CHECK(std::ranges::count(visits, 1u) == visits.size());
 			}
 		}
 	}

@@ -12,16 +12,36 @@ The **Illumination** tab has four sections. All four signals start with quarter 
 
 | Section | Denoiser | Initial settings |
 | --- | --- | --- |
-| Shadows | FSR Ray Regeneration | Dominant light and stochastic sampling on, local radius 1.00 game unit, angular radius 0.27°. Normal strength 128, stability bias 0.100, Gaussian kernel relaxation 0.705 |
+| Shadows | Native visibility filter | Dominant light and stochastic sampling on, local radius 1.00 game unit, angular radius 0.27° |
 | Global illumination | FSR Ray Regeneration | Diffuse GI and offscreen GI on, strength 1.20, distance 8192 game units. Normal strength 16, radiance clipping 4 standard deviations |
-| Ambient occlusion | Native universal | Ray traced, radius 32 game units, strength 1.00. The screen-space alternative uses raster depth and has no ray settings |
+| Ambient occlusion | Native universal | Ray traced, radius 32 game units, strength 1.00. Screen-space AO uses four depth samples and adds four diagonal samples where it detects occlusion. The sampling radius follows the projected size of the AO radius |
 | Reflections | Native universal | Opaque and water reflections on, glossiness 0.50, water strength 0.35 |
 
-**Quarter trace** takes one sample per 2 by 2 block, rounding each dimension up at odd edges. **Checkerboard** traces alternating pixels of that signal's grid each frame. Both can run together for approximately one sample per eight viewport pixels. Reconstruction fills the viewport, including the last row and column. The camera traversal uses the finest grid needed by the active signals. A full-resolution signal can therefore increase shared work even if the remaining signals use quarter tracing.
+### Sampling and reconstruction
 
-Ray-traced AO and reflections always use **Native universal**. Older presets retain their sampling and native filter settings. The renderer ignores any saved FSR options for these two signals. Each filter uses nearby samples and one reprojected frame. The history contains the previous spatial result before temporal blending, so older frames cannot feed back. Smooth mirrors preserve sharp traced samples. Each section exposes spatial strength (1.00), previous frame weight (0.50), minimum normal agreement (0.900) and relative depth tolerance (0.015). Zero temporal weight disables history reuse for that signal. A camera cut, scene change or frame gap invalidates history.
+The shared camera pass traces one primary ray per internal render pixel before upscaling. The receiver depth, material guides and reconstructed lighting cover that same grid. Changing an individual trace setting changes only the secondary work. Compared with older all-quarter presets, this increases primary traversal and memory use. A quarter-resolution GI provider still processes its smaller input grid.
 
-Shadows and diffuse GI can each use **FSR Ray Regeneration** with separate contexts and histories. Expand its settings to override cross-bilateral normal strength, stability bias, maximum radiance, radiance clipping, Gaussian kernel relaxation or disocclusion threshold. Unchecked controls use the provider defaults. **Reset signal to FSR defaults** clears just that group's overrides. Separate contexts cost GPU memory. If the provider is unavailable, rejects a setting or cannot process the signal, that signal falls back to Native. Grids below 64 pixels on either axis use Native.
+| Quarter trace | Checkerboard | Scheduled positions per signal |
+| --- | --- | --- |
+| Off | Off | Every pixel |
+| Off | On | Alternate pixels, exchanging parity each frame |
+| On | Off | One rotating position in each 2×2 block |
+| On | On | One rotating position in alternating 2×2 blocks |
+
+For checkerboard reflections with quarter shadows and quarter GI, each complete 2×2 block reserves two positions for reflections and one each for shadows and GI. The positions rotate over four frames. With both switches on for one signal, it takes eight frames to visit all positions. Partial blocks at odd edges use the last valid row or column. A scheduled position can still skip work on a camera miss, a nonreflective material or a receiver with no relevant lights. Ray-traced AO shares the diffuse ray wherever the masks overlap.
+
+Each signal has **Native reconstruction** settings. For GI select **Native universal** to edit them. AO uses them in **Ray traced** mode. **Spatial strength** controls how much nearby samples influence a traced pixel. Empty positions still need compatible neighbors. **Edge protection** reduces the contribution of samples that approach the depth or normal limits. The shadow pass uses depth and the sign of the receiver distance because material normals arrive later.
+
+| Native signal | Spatial strength | Effective history (frames) | History weight | Relative depth tolerance | Minimum normal agreement |
+| --- | --- | --- | --- | --- | --- |
+| Shadows | 1.50 | 1 | 0.15 | 0.006 | — |
+| GI | 1.00 | 3 | 0.50 | 0.015 | 0.900 |
+| AO | 1.00 | 1 | 0.50 | 0.015 | 0.900 |
+| Reflections | 1.00 | 1 | 0.50 | 0.015 | 0.900 |
+
+Edge protection starts at 1.00. Setting the history weight or frame count to zero disables temporal reuse for that signal. At one frame, shadows, AO and reflections store the previous spatial result before blending. GI and longer histories use a running blend with the sample age capped at the selected count, up to eight frames. Camera cuts, scene changes and frame gaps invalidate history. Older presets retain their existing fields.
+
+Only diffuse GI can use **FSR Ray Regeneration**. Expand its settings to override cross-bilateral normal strength, stability bias, maximum radiance, radiance clipping, Gaussian kernel relaxation or disocclusion threshold. Unchecked controls use the provider defaults. **Reset signal to FSR defaults** clears the GI overrides. GI falls back to Native if the provider is unavailable, rejects a setting, fails to process the signal or receives a grid below 64 pixels on either axis.
 
 ### Water and opaque reflections
 
@@ -29,22 +49,30 @@ Shadows and diffuse GI can each use **FSR Ray Regeneration** with separate conte
 
 The receiver checks up to eight nearby, nearly horizontal water surfaces as well as cell water levels. This covers raised pools and banks in dry cells. The local bounds refresh every 16 frames and on scene resets. Approximate bounds, unregistered surfaces and steep water can still give incorrect coverage. At shorelines, reconstruction can use nearby samples on the same plane when a coarse grid sample lands on an actor or a bank.
 
+Raytraced Illumination also reshapes placed straight and curved ocean waves. Each wave keeps its placement, scale and animation. Low translucent crests and broken foam share the water mesh so the original foam sheet does not cover the reflections. This applies to meshes that retain the Dragonborn wave hierarchy, including custom objects. Mods that hide or move those objects underwater also hide the replacement.
+
 **Reflection glossiness** affects opaque reflections. The default 0.50 preserves the material's gloss. Lower values widen the reflection lobe and higher values sharpen it. Opaque reflection strength is independent of water weight.
+
+**Focus on glossy reflections** starts on. Weak, rough surfaces skip the reflection ray. The compositor checks the full-resolution material again so a neighboring polished surface cannot light a rejected pixel. Strong reflectors keep a wider range of gloss. Turning this option off restores the full material range. **Maximum surface roughness** still limits trace eligibility.
+
+Dynamic workload budgeting uses pre-frame-generation timing to raise the minimum gloss for weak reflectors from 0.60 to at most 0.72 under load. The Dev tab shows the current threshold. This adjustment preserves saved settings, water and the trace grids. Native filters use diagonal neighbors at traced checkerboard positions and axial neighbors at holes, including on quarter-resolution grids.
+
+The native filter limits isolated bright points on opaque surfaces automatically. Nearby misses and hits at a different distance can help identify a stray highlight without contributing color across a reflected edge. Strong reflectors have a higher brightness threshold. Narrow glossy lobes use less random spread. **Soften isolated highlights into a glow** starts off and applies stronger compression with a small colored glow when enabled. Both treatments leave mirrors and water alone.
 
 ### Direct shadows
 
 **Trace dominant light** uses the exterior scene's directional light, including when there are no local lights. **Stochastic emitter sampling** samples across local emitters and the directional light's disk. The separate **Soft Shadows** controls apply only to standalone **RT Shadows**. Increasing either radius generally widens the corresponding penumbra.
 
-Local and directional visibility share one reconstruction pass and one history. FSR receives a single direct diffuse signal. It carries weighted local visibility and directional visibility in different color channels. The reconstructed mask retains the source pixel and depth for the individual light visibility bits. The filtered aggregate may dim a fully lit sample. It cannot brighten a blocked light or redistribute visibility among overlapping lights. **Trace shadows at secondary hits** separately controls visibility tests when shading offscreen surfaces.
+The filter reconstructs local and directional visibility separately. Where local visibility changes across compatible receivers, it blends the same light's visibility at two traced positions. The second sample can contribute up to half the result. Moving receivers skip temporal reprojection. **Trace shadows at secondary hits** separately controls visibility tests when shading offscreen surfaces.
 
 ## Frame sequence
 
 1. The shadow queue uploads changed light data and traces primary visibility. Static light guides are used where the sampling pattern permits them. The camera traversal supplies a signed distance to the shadow and indirect passes. Negative distances identify moving surfaces and zero marks a miss. Surface lighting rejects samples whose camera distance disagrees with the visible raster surface. Raster depth never supplies a missing ray hit.
 2. DX12 reconstructs the shadow mask before lighting consumes it. When directional visibility is unavailable the existing raster directional shadow remains in effect. Standalone **RT Shadows** retains its inline-query path.
 3. The first visibility consumer waits on the shared shadow fence. With no direct shadows the wait moves to the deferred handoff. The deferred pass captures material, radiance and motion guides. A shared DXR dispatch traces GI, reflections and ray-traced AO. AO uses the GI ray at coincident samples and a short ray elsewhere.
-4. DX12 reconstructs the indirect signals. The deferred composite applies the material response and AO. Forward water reads the same specular result.
+4. DX12 reconstructs indirect lighting at render resolution. The composite reads resolved channels directly and gathers nearby samples only for missing channels. GI keeps its linear RGB color and multiplies by the receiving material. AO attenuates the ambient contribution while visibility masks handle direct lights. Forward water reads the specular result for its plane.
 
-Outside coverage diagnostics the shadow pass skips exporting receivers when no indirect rays are active. With no shadow lights, only the grid needed by active indirect rays is traversed. The diagnostic overlay requests the full viewport.
+Without shadow lights, active indirect rays still use the full camera grid. When only shadows need camera hits, the pass can skip exporting the receiver texture unless coverage diagnostics request it. Screen-space AO alone uses raster depth.
 
 ## Scene coverage and limits
 

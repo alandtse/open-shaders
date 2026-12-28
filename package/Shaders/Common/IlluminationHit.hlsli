@@ -24,6 +24,7 @@ namespace DX12Native
 	HIT_CONST kHitAO = 256u;
 	HIT_CONST kHitScreenAO = 512u;
 	HIT_CONST kHitRayAO = 1024u;
+	HIT_CONST kHitMoving = 1u << 11u;
 	HIT_CONST kHitAORadiusShift = 16u;
 	HIT_CONST kHitAOStrengthShift = 24u;
 	HIT_CONST kHitAOQuantization = 255u;

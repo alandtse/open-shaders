@@ -8,12 +8,12 @@
 #include "IlluminationSettings.h"
 #include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
+#include "NativeShaders.h"
 #include "VideoMemoryBudget.h"
 
 #include <array>
 #include <bit>
 #include <directx/d3dx12.h>
-#include <stdexcept>
 
 namespace DX12Native
 {
@@ -22,15 +22,22 @@ namespace DX12Native
 		constexpr UINT kInputViews = 4, kOutputViews = 7;
 		constexpr auto kRadianceFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		constexpr auto kSpatialFormat = DXGI_FORMAT_R11G11B10_FLOAT;
+		struct FilterConstants
+		{
+			DX12::NativeFilterSettings settings;
+			UINT padding[2]{};
+		};
+		static_assert(sizeof(FilterConstants) == 32);
 		struct Constants
 		{
 			UINT width, height, signals, history;
 			float jitterX, jitterY;
 			UINT quarter, checker;
-			DX12::NativeFilterSettings ao, reflection;
+			FilterConstants gi, ao, reflection;
+			UINT edgeGlow, frame;
 		};
 		constexpr UINT kWords = sizeof(Constants) / sizeof(uint32_t);
-		static_assert(kWords == 16);
+		static_assert(kWords == 34);
 		struct History
 		{
 			winrt::com_ptr<ID3D12Resource> guide, spatialReflection;
@@ -94,7 +101,7 @@ namespace DX12Native
 	Startup::Program Startup::BuildDenoise(ID3D12Device* device, bool)
 	{
 		IlluminationFilter result;
-		result.Load(device, kInputViews, kOutputViews, kWords, "IlluminationDenoise.dxil", L"RaytracedIllumination::Denoise");
+		result.Load(device, kInputViews, kOutputViews, kWords, Shaders::kDenoise, L"RaytracedIllumination::Denoise");
 		return { std::move(result.root), std::move(result.pipeline) };
 	}
 
@@ -112,7 +119,7 @@ namespace DX12Native
 			auto* device = backend.d3d12Device.get();
 			const uint64_t bytes = sizeof(uint32_t) * 4 + std::popcount(signals) * sizeof(uint16_t) * 4;
 			if (bytes * width * height * history.size() > VideoMemoryBudget::Query(device, 0).effectiveBytes)
-				throw std::runtime_error("insufficient memory for illumination history");
+				DX::ThrowIfFailed(E_OUTOFMEMORY);
 			auto program = Startup::AcquireOrBuild(device, Startup::Stage::Denoise, Startup::BuildDenoise);
 			root = std::move(program.root);
 			pipeline = std::move(program.pipeline);
@@ -156,10 +163,18 @@ namespace DX12Native
 			const UINT channels = (signals & kHitReflection) |
 			                      (inputs.settings->TraceGI() ? kHitGI : 0u) |
 			                      (inputs.settings->TraceAO() ? kHitAO : 0u);
-			const UINT quarter = inputs.scale == 1 ? inputs.quarter : 0u;
 			const UINT native = channels & ~regenerated;
-			const Constants params{ width, height, native, contiguous ? native & ~reset : 0u, jitterX - x, jitterY - y,
-				quarter, inputs.checker, inputs.settings->aoNative, inputs.settings->reflectionNative };
+			UINT reuse = contiguous ? native & ~reset : 0u;
+			const auto& settings = *inputs.settings;
+			const auto checkHistory = [&](const DX12::NativeFilterSettings& filter, UINT channel) {
+				if (!filter.historyFrames || filter.historyWeight <= 0.f)
+					reuse &= ~channel;
+			};
+			checkHistory(settings.giNative, kHitGI);
+			checkHistory(settings.aoNative, kHitAO);
+			checkHistory(settings.reflectionNative, kHitReflection);
+			const Constants params{ width, height, native, reuse, jitterX - x, jitterY - y, inputs.quarter, inputs.checker,
+				{ settings.giNative }, { settings.aoNative }, { settings.reflectionNative }, UINT(settings.reflectionEdgeGlow), inputs.frame };
 
 			std::array<D3D12_RESOURCE_BARRIER, 6> barriers;
 			UINT count = 0;
@@ -206,19 +221,22 @@ namespace DX12Native
 	void IlluminationDenoise::Record(const GraphicsBackend& backend, ID3D12GraphicsCommandList* commands,
 		const IlluminationFilterInputs& inputs, uint32_t regenerated, IlluminationOutputs& outputs, std::shared_ptr<void>& retain)
 	{
-		if (!inputs.signals || failedMask == inputs.signals) {
+		if (!inputs.signals) {
 			active.reset();
-			failedMask = inputs.signals;
+			retry = {};
 			return;
 		}
+		const FilterRetry::Variant variant{ inputs.signals };
+		if (retry.Blocked(variant))
+			return;
 		CS_GPU_PASS("RaytracedIllumination::Denoise");
 		if (!active || active->signals != inputs.signals) {
 			try {
 				active = std::make_shared<State>(backend, inputs);
-				failedMask = 0;
-			} catch (const std::exception& error) {
-				failedMask = inputs.signals;
-				logger::warn("[Raytraced Illumination] Temporal filter unavailable: {}. Using spatial resolve.", error.what());
+				retry = {};
+			} catch (...) {
+				active.reset();
+				retry.Fail(variant, "Temporal filter unavailable. Using spatial resolve.");
 				return;
 			}
 		}
