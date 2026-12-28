@@ -42,7 +42,8 @@ void Pack(uint2 p)
 	const float4 motion = Receivers[uint3(q, RaytracedIllumination::kMotion)];
 	LinearDepth[p] = valid ? diffuse.w + motion.z : 0;
 	Motion[p] = float4(motion.xy, specular.w, 0);
-	Normals[p] = float4(RROctNormal(surface.xyz), saturate(1 - surface.w), 0);
+	const float gloss = surface.w < 0 ? -1.0f - surface.w : surface.w;
+	Normals[p] = float4(RROctNormal(surface.xyz), saturate(1 - gloss), 0);
 	DiffuseAlbedo[p] = float4(max(diffuse.rgb, kAlbedoFloor), 1);
 	SpecularAlbedo[p] = float4(max(specular.rgb, kAlbedoFloor), 0);
 	if (Checker && ((p.x + p.y + Frame) & 1u))

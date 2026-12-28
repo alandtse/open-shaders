@@ -68,10 +68,29 @@ namespace RaytracedIllumination
 		return specular * (saturate(gloss) * maximum / max(maximum, peak));
 	}
 
-	float ReflectionGloss(float authored, float amount)
+	float ReflectionGloss(float authored, uint controls)
 	{
+		const float amount = f16tof32(controls);
 		const float bias = 2.0f * amount - 1.0f;
 		return lerp(authored, bias > 0 ? 1.0f : 0.0f, abs(bias));
+	}
+
+	// Use the same material response at the trace grid and the final raster pixel.
+	float OpaqueReflectionWeight(float3 reflectance, float gloss, uint controls)
+	{
+		const float minimumGloss = f16tof32(controls >> 16);
+		const float peak = max(reflectance.r, max(reflectance.g, reflectance.b));
+		if (minimumGloss < 0 || !(peak > 0))
+			return 0;
+		if (minimumGloss == 0)
+			return 1;
+		static const float2 kWeakResponse = float2(0.012f, 0.035f);
+		static const float2 kStrongResponse = float2(0.04f, 0.22f);
+		static const float kStrongGloss = 0.48f;
+		static const float kTransition = 0.10f;
+		const float strength = smoothstep(kStrongResponse.x, kStrongResponse.y, peak);
+		const float cutoff = lerp(minimumGloss, kStrongGloss, strength);
+		return smoothstep(kWeakResponse.x, kWeakResponse.y, peak) * smoothstep(cutoff, cutoff + kTransition, gloss);
 	}
 
 	float ReflectionFilter(float roughness)

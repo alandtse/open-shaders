@@ -180,15 +180,19 @@ float4 MotionDepth(float3 position)
 			all(isfinite(radiance)) && all(isfinite(normal)) && dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE) {
 			static const float kMaxBounceRadiance = 32.0f;
 			outgoing = float4(clamp(radiance, 0, kMaxBounceRadiance), distanceToEye);
-			const float gloss = RaytracedIllumination::ReflectionGloss(encoded.z, SharedData::lightLimitFixSettings.ReflectionGlossiness);
-			surface = float4(normalize(normal), any(ReflectanceTexture[pixel] > 0) ? gloss : -1.0f);
+			const uint controls = SharedData::lightLimitFixSettings.ReflectionControls;
+			const float3 reflectance = ReflectanceTexture[pixel];
+			const float gloss = any(reflectance > 0) ? RaytracedIllumination::ReflectionGloss(encoded.z, controls) : 0;
+			const float weight = RaytracedIllumination::OpaqueReflectionWeight(reflectance, gloss, controls);
+			// A negative value skips the reflection ray while retaining the roughness guide for diffuse GI.
+			surface = float4(normalize(normal), weight > 0 ? gloss : -1.0f - gloss);
 			if (layers >= kIlluminationRRInputLayers) {
 				const float4 guide = MotionDepth(position);
 				const float2 mv = MotionTexture[pixel];
 				motion.xy = all(isfinite(mv)) && all(abs(mv) <= 1) ? mv : guide.xy;
 				motion.z = guide.z - f16tof32(f32tof16(guide.z));
 				diffuse = float4(saturate(Color::IrradianceToLinear(AlbedoTexture[pixel] / Color::PBRLightingScale)), guide.z);
-				specular = float4(saturate(ReflectanceTexture[pixel]), guide.w);
+				specular = float4(saturate(reflectance), guide.w);
 			}
 			// Store the half-float residual in the redundant positive wave-normal Z channel.
 			water.z = distanceToEye - f16tof32(f32tof16(distanceToEye));

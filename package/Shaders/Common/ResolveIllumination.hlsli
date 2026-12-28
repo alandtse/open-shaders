@@ -15,22 +15,22 @@ namespace RaytracedIllumination
 		float4 specular;
 	};
 
-	Lighting Resolve(uint2 pixel, float3 normal, float gloss, float distanceToEye)
+	Lighting Resolve(uint2 pixel, float3 normal, float gloss, float distanceToEye, bool gatherSpecular)
 	{
 		Lighting result = (Lighting)0;
 		const float2 origin = float2(pixel) / max(1u, SharedData::lightLimitFixSettings.IlluminationScale);
 		const int2 center = int2(origin);
 		if (!(distanceToEye > 0 && distanceToEye < kMaxDistance))
 			return result;
-		gloss = ReflectionGloss(gloss, SharedData::lightLimitFixSettings.ReflectionGlossiness);
 		static const float kNormalPower = 12.0f;
 		static const float kSpecularNormalLimit = 0.85f;
 		static const float kSpecularGlossLimit = 0.15f;
 		static const float kMirrorFalloff = 3.0f;
 		static const float kGlossFalloff = 10.0f;
 		const float depthWidth = IlluminationReceiver::Window(distanceToEye, IlluminationReceiver::kSpatialTolerance);
-		const bool missingCenter = all(origin == float2(center)) && Reflected.Load(int3(center, 0)).a < 0;
-		const float filter = missingCenter ? 1.0f : ReflectionFilter(1.0f - gloss);
+		float filter = ReflectionFilter(1.0f - gloss);
+		[branch] if (gatherSpecular && all(origin == float2(center)))
+			filter = Reflected.Load(int3(center, 0)).a < 0 ? 1.0f : filter;
 		float4 diffuse = 0;
 		float4 specular = 0;
 		float2 diffuseWeights = 0;
@@ -50,11 +50,13 @@ namespace RaytracedIllumination
 				const float w = saturate(1.0f - abs(distanceToEye - distanceToTap) / depthWidth) *
 				                pow(alignment, kNormalPower) * exp2(-r2);
 				const float4 bounce = Bounced.Load(int3(tap, 0));
-				const float4 reflection = Reflected.Load(int3(tap, 0));
 				// Missing GI and AO samples can differ even when they share the same texture.
 				const float2 support = float2(bounce.r < 0 ? 0 : w, bounce.a < 0 ? 0 : w);
 				diffuse += support.xxxy * bounce;
 				diffuseWeights += support;
+				[branch] if (!gatherSpecular || surface.w < 0)
+					continue;
+				const float4 reflection = Reflected.Load(int3(tap, 0));
 				const float glossDelta = abs(gloss - surface.w);
 				const bool compatible = reflection.a >= 0 && reflection.a <= 1 &&
 				                        alignment > kSpecularNormalLimit && glossDelta < kSpecularGlossLimit;

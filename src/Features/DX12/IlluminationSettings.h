@@ -2,6 +2,7 @@
 
 #include "../../../package/Shaders/Common/IlluminationHit.hlsli"
 #include "../../../package/Shaders/Common/NativeReceiverGrid.hlsli"
+#include "AdaptiveWorkloadBudget.h"
 #include "Utils/MathUtils.h"
 
 #include <nlohmann/json.hpp>
@@ -117,6 +118,7 @@ namespace DX12
 		bool offscreenGI = true;
 		bool offscreenReflections = true;
 		bool secondaryShadows = true;
+		bool glossyReflectionsOnly = true;
 		float giStrength = 1.20f;
 		float reflectionStrength = 1.0f;
 		float giDistance = kDefaultDistance;
@@ -140,6 +142,19 @@ namespace DX12
 		bool TraceWater() const { return enableReflections && waterReflections && waterReflectionStrength > 0; }
 		bool TraceAO() const { return occlusion == AmbientOcclusion::RayTraced && aoStrength > 0; }
 
+		/** @brief Raise the gloss threshold for weak opaque reflectors as frame time grows. */
+		float MinimumReflectionGloss(double pressure) const
+		{
+			constexpr float kDisabled = -1.f;
+			constexpr float kBaseGloss = 0.60f, kBudgetGloss = 0.72f;
+			if (!enableReflections || reflectionStrength <= 0)
+				return kDisabled;
+			if (!glossyReflectionsOnly)
+				return 0.f;
+			const auto load = std::clamp(pressure / kMaximumWorkloadStage, 0.0, 1.0);
+			return std::lerp(kBaseGloss, kBudgetGloss, static_cast<float>(load));
+		}
+
 		/** @brief Invalidate only the indirect histories whose sampling or lighting changed. */
 		uint32_t HistoryResetMask(const IlluminationSettings& old) const
 		{
@@ -152,6 +167,7 @@ namespace DX12
 				aoRadius != old.aoRadius || aoStrength != old.aoStrength)
 				mask |= kHitAO;
 			if (enableReflections != old.enableReflections || reflectionTrace != old.reflectionTrace ||
+				glossyReflectionsOnly != old.glossyReflectionsOnly ||
 				reflectionNative != old.reflectionNative || reflectionStrength != old.reflectionStrength ||
 				reflectionDistance != old.reflectionDistance ||
 				offscreenReflections != old.offscreenReflections || secondaryShadows != old.secondaryShadows ||
@@ -176,7 +192,8 @@ namespace DX12
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(
 		IlluminationSettings, enableGI, enableReflections, waterReflections, offscreenGI, offscreenReflections,
-		secondaryShadows, giStrength, reflectionStrength, giDistance, reflectionDistance, maxRoughness, giTrace, reflectionTrace,
+		secondaryShadows, glossyReflectionsOnly, giStrength, reflectionStrength, giDistance, reflectionDistance,
+		maxRoughness, giTrace, reflectionTrace,
 		occlusion, aoRadius, aoStrength, waterReflectionStrength, reflectionGlossiness, stochasticShadows, dominantLight,
 		emitterRadius, angularRadius, shadowTrace, aoTrace, reflectionNative, aoNative)
 
@@ -225,6 +242,7 @@ namespace DX12
 		values.waterReflectionStrength = Util::QuantizeFloat(values.waterReflectionStrength, values.kReflectionStep);
 		toggle("enableGI", values.enableGI);
 		toggle("enableReflections", values.enableReflections);
+		toggle("glossyReflectionsOnly", values.glossyReflectionsOnly);
 		toggle("waterReflections", values.waterReflections);
 		toggle("offscreenGI", values.offscreenGI);
 		toggle("offscreenReflections", values.offscreenReflections);

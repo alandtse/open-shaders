@@ -338,6 +338,8 @@ void DX12Control::DrawIlluminationSettings()
 		changed |= ImGui::Checkbox(T("menu.dx12.illumination.enable_reflections", "Enable reflections"), &values.enableReflections);
 		ImGui::BeginDisabled(!values.enableReflections);
 		changed |= slider(T("menu.dx12.illumination.reflection_strength", "Reflection strength"), values.reflectionStrength, values.kStrength, "%.2f");
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.glossy_only", "Focus on glossy reflections"), &values.glossyReflectionsOnly,
+			T("menu.dx12.illumination.glossy_only_tip", "Skip weak, rough reflections. Dynamic budgeting raises the gloss threshold for weaker materials under load. Water is unaffected."));
 		changed |= slider(T("menu.dx12.illumination.glossiness", "Reflection glossiness"), values.reflectionGlossiness, values.kRoughness, "%.2f");
 		Util::HoverTip(T("menu.dx12.illumination.glossiness_tip", "Adjust opaque reflections from rough to polished. 0.50 keeps the material gloss."));
 		changed |= slider(T("menu.dx12.illumination.reflection_distance", "Reflection distance (game units)"), values.reflectionDistance, values.kDistance, "%.0f");
@@ -390,6 +392,11 @@ void DX12Control::DrawSettings()
 		ImGui::Text(T("menu.dx12.budget.fps_stats", "Pre-FG FPS %.1f / %d"), budget.fps, budget.settings.targetFps);
 		ImGui::Text(T("menu.dx12.budget.stage_stats", "Workload stage %u / %u"), budget.stage, DX12::kMaximumWorkloadStage);
 		ImGui::Text(T("menu.dx12.budget.pressure_stats", "Requested: %u | Applied pressure: %.2f"), budget.requestedStage, budget.appliedPressure);
+		if (ExecutesRaytracedIllumination()) {
+			const auto gloss = GetIlluminationSettings().MinimumReflectionGloss(budget.appliedPressure);
+			if (gloss > 0)
+				ImGui::Text(T("menu.dx12.budget.gloss_stats", "Minimum gloss for weak reflections %.3f"), gloss);
+		}
 		ImGui::Text(T("menu.dx12.budget.frame_time_stats", "Fast / slow frame time: %.2f / %.2f ms"), budget.fastMs, budget.slowMs);
 		ImGui::Text(T("menu.dx12.budget.skip_stats", "Skipped light updates %llu / rigid updates %llu"),
 			static_cast<unsigned long long>(budget.skippedLights), static_cast<unsigned long long>(budget.skippedMovers));

@@ -241,6 +241,7 @@ TEST_CASE("Illumination presets retain sampling, native filters and supported FS
 	settings.emitterRadius = 13;
 	settings.angularRadius = 1.25f;
 	settings.reflectionGlossiness = 0.8f;
+	settings.glossyReflectionsOnly = false;
 	settings.occlusion = AmbientOcclusion::RayTraced;
 	settings.shadowTrace = { .checkerboard = true, .quarter = false };
 	settings.giTrace = { false, true, false, { 8.f, 0.7f, 10.f, 1.f, 0.f, 0.1f } };
@@ -259,6 +260,31 @@ TEST_CASE("Illumination presets retain sampling, native filters and supported FS
 	CHECK(old.shadowTrace.quarter);
 	CHECK(old.shadowTrace == IlluminationSampling{});
 	CHECK(old.giTrace.fsr == IlluminationSettings{}.giTrace.fsr);
+	CHECK(old.glossyReflectionsOnly);
+}
+
+TEST_CASE("Budget pressure trims weak reflections without changing the trace grid", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	using namespace DX12Native;
+	IlluminationSettings settings;
+	settings.reflectionTrace.checkerboard = true;
+	const auto base = settings.MinimumReflectionGloss(0);
+	const auto mid = settings.MinimumReflectionGloss(kMaximumWorkloadStage / 2.0);
+	const auto peak = settings.MinimumReflectionGloss(kMaximumWorkloadStage);
+	CHECK(base > 0);
+	CHECK(mid > base);
+	CHECK(peak > mid);
+	CHECK(settings.MinimumReflectionGloss(kMaximumWorkloadStage + 1) == peak);
+	const auto original = settings;
+	settings.glossyReflectionsOnly = false;
+	CHECK(settings.MinimumReflectionGloss(kMaximumWorkloadStage) == 0);
+	CHECK(settings.HistoryResetMask(original) == kHitReflection);
+	CHECK(IlluminationPlan(settings).checker == kHitReflection);
+	CHECK(IlluminationPlan(settings).quarter == kHitSignals);
+	settings.reflectionStrength = 0;
+	CHECK(settings.MinimumReflectionGloss(0) < 0);
+	CHECK(settings.TraceWater());
 }
 
 TEST_CASE("Only diffuse GI retains FSR settings when loading legacy sampling presets", "[dx12][runtime-task]")
