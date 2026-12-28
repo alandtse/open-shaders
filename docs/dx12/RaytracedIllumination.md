@@ -14,7 +14,7 @@ The **Illumination** tab has four sections. All four signals start with quarter 
 | --- | --- | --- |
 | Shadows | Native visibility filter | Dominant light and stochastic sampling on, local radius 1.00 game unit, angular radius 0.27° |
 | Global illumination | FSR Ray Regeneration | Diffuse GI and offscreen GI on, strength 1.20, distance 8192 game units. Normal strength 16, radiance clipping 4 standard deviations |
-| Ambient occlusion | Native universal | Ray traced, radius 32 game units, strength 1.00. The screen-space alternative uses raster depth and has no ray settings |
+| Ambient occlusion | Native universal | Ray traced, radius 32 game units, strength 1.00. Screen-space AO uses four depth samples and adds four diagonal samples where it detects occlusion. The sampling radius follows the projected size of the AO radius |
 | Reflections | Native universal | Opaque and water reflections on, glossiness 0.50, water strength 0.35 |
 
 **Quarter trace** takes one sample per 2 by 2 block, rounding each dimension up at odd edges. **Checkerboard** traces alternating pixels of that signal's grid each frame. Both can run together for approximately one sample per eight viewport pixels. Reconstruction fills the viewport, including the last row and column. The camera traversal uses the finest grid needed by the active signals. A full-resolution signal can therefore increase shared work even if the remaining signals use quarter tracing.
