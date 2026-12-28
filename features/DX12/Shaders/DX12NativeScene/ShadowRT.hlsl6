@@ -7,7 +7,6 @@ RWTexture2D<float4> RawShadow : register(u3);
 #endif
 #include "Common/NativeClusterLayout.hlsli"
 #include "Common/NativeRayVisibility.hlsli"
-#include "Common/NativeReceiverGrid.hlsli"
 #include "Common/NativeShadowRT.hlsli"
 RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<float4> Lights : register(t2);
@@ -18,7 +17,9 @@ StructuredBuffer<uint> StaticGuideSlots : register(t6);
 Texture2DArray<float> StaticGuides[kMaxLightVisibilitySlots] : register(t7);
 RWTexture2DArray<uint> LightMask : register(u0);
 RWByteAddressBuffer DiagnosticSamples : register(u1);
+#if defined(RTI_PIPELINE)
 RWTexture2D<uint> ReceiverDepth : register(u2);
+#endif
 cbuffer ShadowInputs : register(b0)
 {
 	row_major float4x4 InverseProjection;
@@ -34,7 +35,11 @@ cbuffer ShadowInputs : register(b0)
 	float4 DynamicBoundsMin;
 	float4 DynamicBoundsMax;
 	uint StaticValidationPhase;
+#if defined(RTI_PIPELINE)
 	uint ShareReceiver;
+#else
+	uint ReservedShadowPolicy;
+#endif
 	uint DiagnosticStride;
 	uint DiagnosticLight;
 	uint StaticGeometryMask;
@@ -74,7 +79,6 @@ uint StaticCasterMask()
 bool DynamicReceiverEnabled() { return CharacterCastersEnabled != 0u && (GeometryFilter() == 3u || GeometryFilter() == 0xffu); }
 bool DynamicCasterEnabled() { return CharacterCastersEnabled != 0u && (ReceiverOnlyIsolation() || GeometryFilter() == 3u || GeometryFilter() == 0xffu); }
 #include "Common/NativeLightCone.hlsli"
-#include "Common/NativeShadowRT.hlsli"
 static const float FadeRange = kRayTracedFade;
 float GetReach() { return ShadowReach > 0.0f ? ShadowReach : kNativeSurfaceShadowReach; }
 static const uint kTileThreads = 64u;
@@ -619,9 +623,7 @@ float DominantVisibility(float3 world, uint seed)
 		return;
 #else
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
-	// With no lights, only the indirect grid needs camera hits. Diagnostics retain full resolution.
-	const bool receiversOnly = LightCount == 0u && DiagnosticStride == 0u;
-	const uint2 packed = receiversOnly ? id.xy * kIlluminationScale : id.xy;
+	const uint2 packed = id.xy;
 #endif
 	float3 world, relativePosition;
 	uint2 surface;
@@ -656,14 +658,7 @@ float DominantVisibility(float3 world, uint seed)
 		BuildTileLightMask(lane, valid, world);
 	if (any(packed >= Size))
 		return;
-	const uint outputWords = ShadowVisibilityCapacity(LightCount);
-	[branch] if (ShareReceiver != 0u && all(packed % kIlluminationScale == 0u))
-	{
-		// Share the eye-relative distance. Its sign identifies a moving receiver.
-		const float3 eye = mul(InverseView, float4(0, 0, 0, 1)).xyz;
-		const float radialDepth = valid ? length(relativePosition - eye) : 0.0f;
-		ReceiverDepth[packed / kIlluminationScale] = asuint(dynamicReceiver ? -radialDepth : radialDepth);
-	}
+	const uint outputWords = max(kMinVisibilityWords, ShadowVisibilityWords(LightCount));
 #endif
 	if (!valid) {
 #if defined(RTI_PIPELINE)

@@ -47,10 +47,17 @@ namespace DX12Native
 		return lightCount < kMaxLightVisibilitySlots ? lightCount : kMaxLightVisibilitySlots;
 	}
 
+	NATIVE_POLICY_CONST uint kMinVisibilityWords = 2u;
+
+	NATIVE_POLICY_FUNC uint ShadowVisibilityWords(uint count)
+	{
+		return (count + kSurfaceLightsPerWord - 1u) / kSurfaceLightsPerWord;
+	}
+
 	NATIVE_POLICY_FUNC uint ShadowVisibilityCapacity(uint count)
 	{
-		const uint words = (count + kSurfaceLightsPerWord - 1u) / kSurfaceLightsPerWord;
-		return words == 1u ? 2u : words;
+		const uint words = ShadowVisibilityWords(count);
+		return words == 1u ? kMinVisibilityWords : words;
 	}
 #ifdef __cplusplus
 }
