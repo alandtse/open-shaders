@@ -74,7 +74,7 @@ float4 CachedRadiance(float3 world, float3 incident)
 	return 0;
 }
 
-float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflection, bool occlusionOnly, bool water, out float distanceToHit)
+float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflection, bool occlusionOnly, bool water, bool untraced, out float distanceToHit)
 {
 	// Analytical water has no self triangle. A shadow-sized normal offset skips contact geometry.
 	static const float kWaterRayMinDistance = 0.01f;
@@ -88,6 +88,10 @@ float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflec
 	hit.distance = ray.TMax = reach;
 	Closest(Scene, ray, kIlluminationGeometry, false, hit);
 	ray.TMax = hit.distance;
+	// An untraced surface can lie inside its own body from the previous pose, which would block every ray.
+	static const float kPoseClearance = 24.0f;
+	if (untraced)
+		ray.TMin = min(kPoseClearance, ray.TMax);
 	if ((Flags & kHitMoving) && NativeRayMayIntersectBounds(ray, MovingMin, MovingMax))
 		Closest(MovingScene, ray, kMovingGeometry, true, hit);
 	distanceToHit = hit.distance;
@@ -231,6 +235,7 @@ uint Skipped(uint2 pixel, uint signal, uint lane)
 	const float4 mid = mul(InverseViewProjection, float4(clip, 0.5f, 1));
 	const bool opaque = distanceToEye > 0;
 	const bool water = (Flags & kHitWater) && plane.w != 0;
+	const bool untraced = plane.w == 0 && plane.x != 0;
 	if ((opaque || water) && abs(mid.w) > EPSILON_DIVISION_FINE) {
 		const float3 incident = normalize(mid.xyz / mid.w - Eye.xyz);
 		const float3 position = Eye.xyz + incident * distanceToEye;
@@ -245,7 +250,7 @@ uint Skipped(uint2 pixel, uint signal, uint lane)
 				offset = GeometricNormal(int2(id.xy), position, normal);
 				bounce -= 2.0f * min(dot(bounce, offset), 0.0f) * offset;
 			}
-			diffuse.rgb = TraceBounce(position, offset, bounce, false, !(trace & kHitGI), false, hit).rgb;
+			diffuse.rgb = TraceBounce(position, offset, bounce, false, !(trace & kHitGI), false, untraced, hit).rgb;
 			// One ray stands for a whole hemisphere, so a rare very bright hit would flicker through the filters.
 			static const float kMaxTracedLampBounce = 8.0f;
 			if (Flags & kHitTracedLamps)
@@ -273,7 +278,7 @@ uint Skipped(uint2 pixel, uint signal, uint lane)
 			const float spread = roughness * roughness * (water ? 1.0f : RaytracedIllumination::ReflectionFilter(roughness));
 			const float3 ray = lerp(mirror, DiffuseDirection(n, seed, kHitReflection), spread);
 			if (dot(n, ray) > EPSILON_DOT_CLAMP && (!water || ray.z > 0)) {
-				specular = TraceBounce(origin, n, normalize(ray), true, false, water, hit);
+				specular = TraceBounce(origin, n, normalize(ray), true, false, water, untraced, hit);
 				distances.y = hit < ReflectionDistance ? hit : -1;
 			}
 			if (water)

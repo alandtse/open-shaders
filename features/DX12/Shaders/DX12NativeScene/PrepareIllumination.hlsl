@@ -163,7 +163,9 @@ float4 MotionDepth(float3 position)
 	if ((rasterHit || traceWater) && abs(projected.w) > EPSILON_DIVISION_FINE) {
 		const float3 cameraRay = projected.xyz / projected.w - eye;
 		const float rasterDistance = rasterHit ? length(cameraRay) : 0;
-		const float distanceToEye = rasterAO ? rasterDistance : abs(primary);
+		// Traced characters trail the drawn pose, so a mismatched pixel is lit from the surface that was drawn.
+		const bool untraced = !rasterAO && rasterHit && !IlluminationReceiver::Matches(rasterDistance, abs(primary));
+		const float distanceToEye = rasterAO || untraced ? rasterDistance : abs(primary);
 		const bool opaque = rasterHit && IlluminationReceiver::Matches(rasterDistance, distanceToEye);
 		const float3 incident = normalize(cameraRay);
 		const float3 position = eye + incident * distanceToEye;
@@ -199,7 +201,9 @@ float4 MotionDepth(float3 position)
 			}
 			// Store the half-float residual in the redundant positive wave-normal Z channel.
 			water.z = distanceToEye - f16tof32(f32tof16(distanceToEye));
-			if (primary > 0)
+			if (water.w == 0)
+				water.x = untraced ? 1 : 0;
+			if (primary > 0 && !untraced)
 				RememberRadiance(position + FrameBuffer::CameraPosAdjust[0].xyz, outgoing.rgb, surface.xyz);
 		}
 	}
