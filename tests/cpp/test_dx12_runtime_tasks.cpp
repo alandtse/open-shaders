@@ -199,7 +199,7 @@ TEST_CASE("Shore waves suppress their original spray without hiding standalone c
 	const Node ordered{ "OrderedRenderingNode", &churn };
 	const Node emitter{ "pWaterSPlashMid-Emitter", &ordered };
 
-	CHECK(IlluminationShoreSplash("pWaterSPlashMid", &emitter));
+	CHECK(IlluminationShoreSplash("pWaterSPlashMid", &emitter) == &rig);
 	CHECK(IlluminationShoreSplash("pWaterSPlashFront", &emitter));
 	CHECK(IlluminationShoreSplash("pWaterSmall03", &emitter));
 	CHECK(IlluminationShoreSplash("PCloudSmoke07", &emitter));
@@ -516,7 +516,7 @@ TEST_CASE("Illumination sampling, checkerboard and regeneration are independent 
 	CHECK(mixed.quarter == (kHitAO | kHitReflection));
 	CHECK(mixed.checker == (kHitGI | kHitReflection));
 	CHECK(mixed.regeneration == kHitGI);
-	CHECK(mixed.denoise == kHitSignals);
+	CHECK(mixed.active == kHitSignals);
 	CHECK(mixed.DenoiseOutputs(0) == (kHitGI | kHitReflection));
 	CHECK(mixed.DenoiseOutputs(kHitGI) == (kHitGI | kHitReflection));
 	CHECK(mixed.DenoiseOutputs(kHitSignals) == (kHitGI | kHitReflection));
@@ -557,7 +557,7 @@ TEST_CASE("Ray AO schedules independently and screen AO requires no indirect tra
 	settings.aoStrength = 0;
 	CHECK(settings.OcclusionFlags() == 0);
 	const IlluminationPlan off(settings);
-	CHECK((off.active | off.denoise | off.regeneration | off.quarter | off.checker) == 0);
+	CHECK((off.active | off.regeneration | off.quarter | off.checker) == 0);
 	CHECK(off.DenoiseOutputs(0) == 0);
 }
 

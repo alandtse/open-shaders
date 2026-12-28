@@ -54,7 +54,6 @@ namespace DX12
 		constexpr size_t kMaxMissingShapes = 4096;
 		constexpr size_t kMaxPlacedMoversPerTile = 2048;
 		constexpr size_t kMaxRejectionReasons = 12;
-		constexpr uint32_t kMaxSceneGraphDepth = 32;
 		constexpr uint32_t kTerrainOrdinalBase = 0x10000u;
 
 		void RecordRejection(
@@ -253,19 +252,14 @@ namespace DX12
 		}
 
 		template <class Visit>
-		void ForEachDrawnChild(RE::NiNode& a_node, uint32_t depth, const SwitchPath& path, Visit&& a_visit)
+		void VisitChildPaths(RE::NiNode& a_node, uint32_t depth, const SwitchPath& path, Visit&& a_visit)
 		{
-			const auto& children = a_node.GetChildren();
-			if (auto* switchNode = a_node.AsSwitchNode()) {
-				const auto active = switchNode->GetSwitchRuntimeData().index;
-				if (active >= 0 && static_cast<size_t>(active) < children.free_idx()) {
-					auto* child = children[static_cast<uint16_t>(active)].get();
+			DX12::ForEachDrawnChild(a_node, [&](RE::NiAVObject* child, bool selected) {
+				if (selected)
 					a_visit(child, CaptureSwitchPath(child, nullptr, depth + 1));
-				}
-				return;
-			}
-			for (const auto& child : children)
-				a_visit(child.get(), path);
+				else
+					a_visit(child, path);
+			});
 		}
 
 		struct AttachedSource
@@ -291,7 +285,7 @@ namespace DX12
 				return;
 			}
 			if (auto* node = a_obj->AsNode()) {
-				ForEachDrawnChild(*node, a_depth, a_source.switchPath, [&](RE::NiAVObject* a_child, const SwitchPath& path) {
+				VisitChildPaths(*node, a_depth, a_source.switchPath, [&](RE::NiAVObject* a_child, const SwitchPath& path) {
 					CaptureAttachedSubtree(a_child, a_ownerFormID, a_nifPath, a_shapeOrdinal, a_depth + 1, a_request, a_cache, a_source.WithSwitchPath(path), attached);
 				});
 				return;
@@ -439,7 +433,7 @@ namespace DX12
 			}
 			const auto currentTransform = ComposeAffine(a_parentTransform, FromNiTransform(a_obj->local));
 			if (auto* node = a_obj->AsNode()) {
-				ForEachDrawnChild(*node, a_depth, a_path, [&](RE::NiAVObject* a_child, const SwitchPath& path) {
+				VisitChildPaths(*node, a_depth, a_path, [&](RE::NiAVObject* a_child, const SwitchPath& path) {
 					WalkDemandModelSubtree(a_child, currentTransform, a_shapeOrdinal, a_depth + 1, a_out, illumination, path);
 				});
 				return;

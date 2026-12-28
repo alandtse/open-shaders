@@ -8,12 +8,12 @@
 #include "IlluminationSettings.h"
 #include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
+#include "NativeShaders.h"
 #include "VideoMemoryBudget.h"
 
 #include <array>
 #include <bit>
 #include <directx/d3dx12.h>
-#include <stdexcept>
 
 namespace DX12Native
 {
@@ -101,7 +101,7 @@ namespace DX12Native
 	Startup::Program Startup::BuildDenoise(ID3D12Device* device, bool)
 	{
 		IlluminationFilter result;
-		result.Load(device, kInputViews, kOutputViews, kWords, "IlluminationDenoise.dxil", L"RaytracedIllumination::Denoise");
+		result.Load(device, kInputViews, kOutputViews, kWords, Shaders::kDenoise, L"RaytracedIllumination::Denoise");
 		return { std::move(result.root), std::move(result.pipeline) };
 	}
 
@@ -119,7 +119,7 @@ namespace DX12Native
 			auto* device = backend.d3d12Device.get();
 			const uint64_t bytes = sizeof(uint32_t) * 4 + std::popcount(signals) * sizeof(uint16_t) * 4;
 			if (bytes * width * height * history.size() > VideoMemoryBudget::Query(device, 0).effectiveBytes)
-				throw std::runtime_error("insufficient memory for illumination history");
+				DX::ThrowIfFailed(E_OUTOFMEMORY);
 			auto program = Startup::AcquireOrBuild(device, Startup::Stage::Denoise, Startup::BuildDenoise);
 			root = std::move(program.root);
 			pipeline = std::move(program.pipeline);
@@ -221,19 +221,22 @@ namespace DX12Native
 	void IlluminationDenoise::Record(const GraphicsBackend& backend, ID3D12GraphicsCommandList* commands,
 		const IlluminationFilterInputs& inputs, uint32_t regenerated, IlluminationOutputs& outputs, std::shared_ptr<void>& retain)
 	{
-		if (!inputs.signals || failedMask == inputs.signals) {
+		if (!inputs.signals) {
 			active.reset();
-			failedMask = inputs.signals;
+			retry = {};
 			return;
 		}
+		const FilterRetry::Variant variant{ inputs.signals };
+		if (retry.Blocked(variant))
+			return;
 		CS_GPU_PASS("RaytracedIllumination::Denoise");
 		if (!active || active->signals != inputs.signals) {
 			try {
 				active = std::make_shared<State>(backend, inputs);
-				failedMask = 0;
-			} catch (const std::exception& error) {
-				failedMask = inputs.signals;
-				logger::warn("[Raytraced Illumination] Temporal filter unavailable: {}. Using spatial resolve.", error.what());
+				retry = {};
+			} catch (...) {
+				active.reset();
+				retry.Fail(variant, "Temporal filter unavailable. Using spatial resolve.");
 				return;
 			}
 		}

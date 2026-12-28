@@ -42,13 +42,13 @@ namespace DX12
 		return IlluminationWaveRig(root);
 	}
 
-	/** @brief Only the rig's own spray is replaced. Standalone churn effects share the same emitters. */
+	/** @brief Return the spray's wave rig. Standalone churn effects share the same emitters. */
 	template <class Node>
-	[[nodiscard]] bool IlluminationShoreSplash(std::string_view shape, const Node* parent)
+	[[nodiscard]] const Node* IlluminationShoreSplash(std::string_view shape, const Node* parent)
 	{
 		static constexpr std::array<std::string_view, 5> spray{ "pWaterSplashMid", "pWaterSplashFront", "pWaterSmall03", "PCloudSmoke07", "boundPush" };
 		if (std::ranges::none_of(spray, [shape](auto name) { return Util::IEquals(shape, name); }))
-			return false;
+			return nullptr;
 
 		// The bounds mesh sits directly under the churn node. Emitters add two more levels.
 		constexpr unsigned kMaxSplashParents = 4;
@@ -56,9 +56,10 @@ namespace DX12
 			if (!Util::IEquals(parent->name, "WaveSplashAnim"))
 				continue;
 			const auto* base = parent->parent;
-			return base && base->parent && Util::IEquals(base->name, "OceanWavesBaseAnim") && IlluminationWaveRig(base->parent->name);
+			const auto* rig = base && Util::IEquals(base->name, "OceanWavesBaseAnim") ? base->parent : nullptr;
+			return rig && IlluminationWaveRig(rig->name) ? rig : nullptr;
 		}
-		return false;
+		return nullptr;
 	}
 
 	/** @brief The NIF snow flag also requires projected UVs on legacy materials. */

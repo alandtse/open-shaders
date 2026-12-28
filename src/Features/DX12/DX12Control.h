@@ -65,10 +65,12 @@ struct DX12Control final : OverlayFeature
 	std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
 	/** @brief Returns the selectable shader define options. */
 	std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
-	/** @brief Restricts the native define to pixel shaders. */
+	/** @brief Keeps native defines out of shared vertex permutations. */
 	std::vector<std::string_view> GetPixelOnlyShaderDefines() override;
 	/** @brief Keeps native pixel permutations in separate cache entries. */
 	std::string_view GetPixelShaderCacheSuffix(RE::BSShader::Type type) override;
+	/** @brief Isolates shore wave deformation from baseline and shadow-only lighting. */
+	VertexShaderVariant GetVertexShaderVariant(RE::BSShader::Type type, uint32_t descriptor) const override;
 	/** @brief Reports whether a shader type uses the replaced feature define. */
 	bool HasShaderDefine(RE::BSShader::Type type) override
 	{
@@ -107,6 +109,11 @@ struct DX12Control final : OverlayFeature
 	void PostPostLoad() override;
 	/** @brief Initializes data after the game loads. */
 	void DataLoaded() override;
+	/** @brief Rebuild native pipelines on a full shader clear and reuse them across cells. */
+	void ClearShaderCache() override;
+	void ClearShaderCacheScoped() override {}
+	/** @brief Queue watched native bytecode updates for the render thread. */
+	void OnShaderSourceChanged(const std::filesystem::path& path) override;
 	/** @brief Sets up shared resources and feature lighting. */
 	void SetupResources() override;
 	/** @brief Runs the native lighting prepass. */

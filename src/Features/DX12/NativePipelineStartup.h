@@ -4,13 +4,8 @@
 
 #include <array>
 #include <atomic>
+#include <d3d11.h>
 #include <memory>
-
-struct ID3D11Device;
-namespace SIE
-{
-	class CompilationSet;
-}
 
 namespace DX12Native::Startup
 {
@@ -49,7 +44,7 @@ namespace DX12Native::Startup
 		const bool illumination;
 		std::atomic<Phase> phase{ Phase::Waiting };
 		std::atomic<bool> failed{};
-		ID3D11Device* raster = nullptr;
+		winrt::com_ptr<ID3D11Device> raster;
 		winrt::com_ptr<ID3D12Device> device;
 		std::array<Program, size_t(Stage::Count)> stages;
 		std::atomic<uint32_t> completed{};
@@ -68,6 +63,13 @@ namespace DX12Native::Startup
 			       phase.load(std::memory_order_acquire) != Phase::Cancelled;
 		}
 
+		/** @brief End a batch without reviving a cancelled one. */
+		void Finish() noexcept
+		{
+			auto compiling = Phase::Compiling;
+			phase.compare_exchange_strong(compiling, Phase::Finished);
+		}
+
 		/** @brief One continuation owns the batch. Publish its immutable prefix, then yield to pending FXC work. */
 		bool Complete(uint32_t index)
 		{
@@ -76,8 +78,7 @@ namespace DX12Native::Startup
 			completed.store(index + 1, std::memory_order_release);
 			if (index + 1 < Count())
 				return true;
-			auto compiling = Phase::Compiling;
-			phase.compare_exchange_strong(compiling, Phase::Finished);
+			Finish();
 			return false;
 		}
 
@@ -117,17 +118,12 @@ namespace DX12Native::Startup
 	Program BuildDenoise(ID3D12Device* device, bool illumination);
 	Program BuildRegeneration(ID3D12Device* device, bool illumination);
 
-	struct Progress
-	{
-		uint32_t completed = 0, total = 0;
-		bool compiling = false, failed = false;
-	};
-
+	/** @brief Publish the active renderer's pipeline work to the shader cache. */
 	void Begin(bool illumination);
+	/** @brief Detach the renderer and discard pending work. */
 	void Stop();
-	void Cancel();
+	/** @brief Coalesce watcher notifications until the render thread processes them. */
+	void RequestReload();
+	/** @brief Start a new batch for the current renderer mode. */
 	void Reload();
-	bool Waiting(ID3D11Device* device);
-	void Schedule(ID3D11Device* device, SIE::CompilationSet& pool);
-	Progress GetProgress();
 }

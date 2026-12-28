@@ -9,10 +9,10 @@
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
 #include "NativePipelineStartup.h"
+#include "NativeShaders.h"
 #include "NativeWorldClusterPolicy.h"
 #include "SurfaceVisibilityDeadline.h"
 #include "Utils/D3D.h"
-#include "Utils/FileSystem.h"
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
@@ -50,8 +50,7 @@ namespace DX12Native
 
 	Startup::Program Startup::BuildClusters(ID3D12Device* native, bool)
 	{
-		const auto shader = Util::FileHelpers::ReadBoundedBinary(
-			Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "BuildLightClusters.dxil", VideoMemoryBudget::kMiB);
+		const auto shader = Shaders::kClusters.Read();
 		const D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
 		D3D12_ROOT_PARAMETER params[5]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;

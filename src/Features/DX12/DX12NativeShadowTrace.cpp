@@ -13,11 +13,11 @@
 #include "IlluminationShadowFilter.h"
 #include "NativeLightPublication.h"
 #include "NativePipelineStartup.h"
+#include "NativeShaders.h"
 #include "NativeResourceUpload.h"
 #include "ShadowSlotPolicy.h"
 #include "SurfaceVisibilityDeadline.h"
 #include "Utils/D3D.h"
-#include "Utils/FileSystem.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
@@ -38,7 +38,6 @@ namespace DX12Native
 {
 	namespace
 	{
-		constexpr uint64_t kMaxShadowBytecodeBytes = 4 * VideoMemoryBudget::kMiB;
 		constexpr UINT kReceiverDescriptor = 3u;
 		constexpr UINT kRawShadowDescriptor = kReceiverDescriptor + 1u;
 		constexpr UINT kFirstGuideDescriptor = kRawShadowDescriptor + 1u;
@@ -198,7 +197,7 @@ namespace DX12Native
 		if (illumination) {
 			program.rays.Create(device, newRoot.get(), IlluminationPipeline::Program::StaticGuide);
 		} else {
-			const auto bytes = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "BuildStaticLightGuide.dxil", kMaxShadowBytecodeBytes);
+			const auto bytes = Shaders::kStaticGuide.Read();
 			D3D12_COMPUTE_PIPELINE_STATE_DESC description{};
 			description.pRootSignature = newRoot.get();
 			description.CS = { bytes.data(), bytes.size() };
@@ -950,14 +949,14 @@ namespace DX12Native
 		if (illumination) {
 			program.rays.Create(device, newRoot.get(), IlluminationPipeline::Program::Shadow);
 		} else {
-			const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTRawSlices.dxil", kMaxShadowBytecodeBytes);
+			const auto shader = Shaders::kRawShadows.Read();
 			D3D12_COMPUTE_PIPELINE_STATE_DESC pipelineDesc{};
 			pipelineDesc.pRootSignature = newRoot.get();
 			pipelineDesc.CS = { shader.data(), shader.size() };
 			DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(program.pipeline.put())));
 			program.pipeline->SetName(L"NativeLLF::HardShadowPipeline");
 			try {
-				const auto softShader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTSoftSlices.dxil", kMaxShadowBytecodeBytes);
+				const auto softShader = Shaders::kSoftShadows.Read();
 				pipelineDesc.CS = { softShader.data(), softShader.size() };
 				DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(program.soft.put())));
 				program.soft->SetName(L"NativeLLF::SoftShadowPipeline");

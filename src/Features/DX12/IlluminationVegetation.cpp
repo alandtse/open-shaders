@@ -50,7 +50,6 @@ namespace DX12Native
 		constexpr size_t kMaxModels = 512, kMaxGroups = 16384, kMaxCopies = 256;
 		constexpr size_t kMeshBudget = 8u << 20;
 		constexpr size_t kResidentMeshBytesPerKind = 32u << 20;
-		constexpr uint32_t kMaxDepth = 32;
 		constexpr uint32_t kDefaultCutoff = 128;
 		constexpr uint32_t kIndicesPerTriangle = 3;
 
@@ -82,13 +81,16 @@ namespace DX12Native
 			std::vector<uint8_t> vertices, records;
 			std::vector<uint16_t> indices;
 
+			uint64_t DecodedBytes() const
+			{
+				const auto count = vertices.size() / vertexStride;
+				return sizeof(DX12::Shape) + count * sizeof(float3) + material.DecodedBytes(count) +
+				       indices.size() * sizeof(uint32_t) + records.size() / instanceStride * sizeof(VegetationTransform);
+			}
+
 			ShapePtr Decode() const
 			{
 				const auto vertexCount = uint32_t(vertices.size() / vertexStride);
-				DX12::PreparationMemoryReservation memory(sizeof(DX12::Shape) + vertexCount * (sizeof(float3) + sizeof(uint32_t)) +
-														  indices.size() * sizeof(uint32_t) + records.size() / instanceStride * sizeof(VegetationTransform));
-				if (!memory)
-					return {};
 				auto shape = std::make_shared<DX12::Shape>();
 				if (!DX12::DecodeRawMeshBuffers(vertices.data(), vertexCount, vertexStride, indices.data(), 0, uint32_t(indices.size()),
 						shape->positions, shape->indices))
@@ -132,10 +134,13 @@ namespace DX12Native
 			void Decode() noexcept
 			{
 				try {
-					for (const auto& source : sources)
-						results.emplace(source.identity, source.Decode());
+					for (const auto& source : sources) {
+						DX12::PreparationMemoryReservation memory(source.DecodedBytes());
+						if (memory)
+							results.emplace(source.identity, source.Decode());
+					}
 				} catch (...) {
-					results.clear();
+					ReportDecodeFailure("vegetation");
 				}
 				complete.store(true, std::memory_order_release);
 			}
@@ -148,16 +153,21 @@ namespace DX12Native
 			std::vector<Group> candidates;
 			std::shared_ptr<Batch> batch = std::make_shared<Batch>();
 			Snapshots live;
-			size_t meshBytes = 0;
+			size_t meshBytes = 0, depthRejected = 0;
 			bool busy = false;
 
 			void Visit(RE::NiAVObject* object, bool tree, uint32_t depth = 0)
 			{
-				if (busy || !object || depth >= kMaxDepth || object->GetAppCulled() || models.size() >= kMaxModels || candidates.size() >= kMaxGroups)
+				if (busy || !object || object->GetAppCulled() || models.size() >= kMaxModels || candidates.size() >= kMaxGroups)
 					return;
+				if (depth > DX12::kMaxSceneGraphDepth) {
+					++depthRejected;
+					return;
+				}
 				if (auto* node = object->AsNode()) {
-					for (const auto& child : node->GetChildren())
-						Visit(child.get(), tree, depth + 1);
+					DX12::ForEachDrawnChild(*node, [&](RE::NiAVObject* child, bool) {
+						Visit(child, tree, depth + 1);
+					});
 					return;
 				}
 				auto* geometry = object->AsGeometry();
@@ -391,6 +401,7 @@ namespace DX12Native
 		scan.Gather(RE::BGSTerrainManager::GetTreeNode().get(), true, candidates);
 		if (auto* manager = RE::BGSGrassManager::GetSingleton(); manager && manager->enableGrass)
 			scan.Gather(manager->grassNode.get(), false, candidates);
+		TracyPlot("DX12.Illumination.VegetationDepthRejected", int64_t(scan.depthRejected));
 		if (scan.busy)
 			return false;
 		data.pending.reset();

@@ -28,7 +28,6 @@ namespace DX12Native
 	{
 		constexpr uint32_t kScanIntervalFrames = 12;
 		constexpr uint32_t kBacklogIntervalFrames = 3;
-		constexpr uint32_t kWorldDepth = 32;
 		constexpr size_t kWorldShapeLimit = 2048;
 		constexpr uint64_t kCaptureBytes = 4ull << 20;
 		constexpr uint64_t kDecodedBytes = 64ull << 20;
@@ -95,9 +94,7 @@ namespace DX12Native
 						results.emplace(source.caster.geometry, std::move(shape));
 					}
 				} catch (...) {
-					static Util::OnceFlag reported;
-					if (reported.First())
-						logger::warn("DX12 world geometry decode interrupted, retrying missing meshes on the next scan");
+					ReportDecodeFailure("world");
 				}
 				complete.store(true, std::memory_order_release);
 			}
@@ -144,19 +141,18 @@ namespace DX12Native
 
 			void Visit(RE::NiAVObject* object, uint32_t depth = 0, bool readbackOnly = false)
 			{
-				if (!object || depth >= kWorldDepth || object->GetAppCulled() || seen.size() >= kWorldShapeLimit)
+				if (!object || object->GetAppCulled() || seen.size() >= kWorldShapeLimit)
 					return;
+				if (depth > DX12::kMaxSceneGraphDepth) {
+					++rejected;
+					return;
+				}
 				if (readbackOnly && object->GetControllers())
 					return;
 				if (auto* node = object->AsNode()) {
-					if (auto* selector = node->AsSwitchNode()) {
-						const auto active = selector->GetSwitchRuntimeData().index;
-						if (active >= 0 && size_t(active) < node->GetChildren().free_idx())
-							Visit(node->GetChildren()[uint16_t(active)].get(), depth + 1, readbackOnly);
-						return;
-					}
-					for (const auto& child : node->GetChildren())
-						Visit(child.get(), depth + 1, readbackOnly);
+					DX12::ForEachDrawnChild(*node, [&](RE::NiAVObject* child, bool) {
+						Visit(child, depth + 1, readbackOnly);
+					});
 				} else if (auto* geometry = object->AsGeometry()) {
 					Inspect(*geometry, readbackOnly);
 				}

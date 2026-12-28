@@ -42,7 +42,6 @@
 #include "Utils/StandaloneShaderCacheKey.h"
 #include "Utils/StringUtils.h"
 
-#include "Features/DX12/NativePipelineStartup.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/RenderDoc.h"
@@ -54,6 +53,19 @@
 
 namespace SIE
 {
+	static std::atomic<const PipelineCompiler*> pipelineCompiler{};
+
+	void ShaderCache::SetPipelineCompiler(const PipelineCompiler* compiler)
+	{
+		pipelineCompiler.store(compiler, std::memory_order_release);
+	}
+
+	PipelineProgress ShaderCache::GetPipelineProgress()
+	{
+		const auto* compiler = pipelineCompiler.load(std::memory_order_acquire);
+		return compiler ? compiler->progress() : PipelineProgress{};
+	}
+
 	// Chrono-free snapshot of compile counters for consumers that can't include
 	// ShaderCache.h (see ShaderCompileStatus.h). Thread-safe: atomics + the
 	// shader-map lock inside GetCurrentFailedCount.
@@ -70,7 +82,7 @@ namespace SIE
 		const uint64_t total = cache->GetTotalTasks();
 		ShaderCompileStatus status{};
 		status.valid = true;
-		const auto native = DX12Native::Startup::GetProgress();
+		const auto native = ShaderCache::GetPipelineProgress();
 		status.compiling = completed + failed < total || native.compiling;
 		status.completedTasks = completed;
 		status.totalTasks = total;
@@ -2078,14 +2090,19 @@ namespace SIE
 			return variants;
 		}
 
-		static void RestrictShaderDefines(ShaderClass shaderClass, std::span<D3D_SHADER_MACRO> defines)
+		static void RestrictShaderDefines(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, std::span<D3D_SHADER_MACRO> defines)
 		{
 			if (shaderClass == ShaderClass::Pixel)
 				return;
 			for (const auto& variant : PixelVariants()) {
 				if (!variant.feature->loaded)
 					continue;
+				const auto retained = shaderClass == ShaderClass::Vertex ?
+				                          variant.feature->GetVertexShaderVariant(shader.shaderType.get(), descriptor).define :
+				                          std::string_view{};
 				for (const auto name : variant.defines) {
+					if (name == retained)
+						continue;
 					const auto end = std::remove_if(defines.begin(), defines.end(), [name](const auto& macro) {
 						return macro.Name && std::string_view(macro.Name) == name;
 					});
@@ -2105,11 +2122,13 @@ namespace SIE
 
 			const auto suffixNarrow = Util::GetShaderDefinesSuffix(globals::state->GetDefinesString());
 			std::wstring suffix(suffixNarrow.begin(), suffixNarrow.end());
-			if (shaderClass == ShaderClass::Pixel) {
+			if (shaderClass == ShaderClass::Pixel || shaderClass == ShaderClass::Vertex) {
 				for (const auto& variant : PixelVariants()) {
 					if (!variant.feature->loaded)
 						continue;
-					const auto featureSuffix = variant.feature->GetPixelShaderCacheSuffix(shader.shaderType.get());
+					const auto featureSuffix = shaderClass == ShaderClass::Pixel ?
+					                               variant.feature->GetPixelShaderCacheSuffix(shader.shaderType.get()) :
+					                               variant.feature->GetVertexShaderVariant(shader.shaderType.get(), descriptor).cacheSuffix;
 					if (!featureSuffix.empty())
 						suffix += std::wstring(featureSuffix.begin(), featureSuffix.end());
 				}
@@ -2140,7 +2159,7 @@ namespace SIE
 			auto sourceShaderFile = shader.fxpFilename;
 			std::array<D3D_SHADER_MACRO, kMaxShaderDefines> defines{};
 			SIE::SShaderCache::GetShaderDefines(shader, descriptor, std::span{ defines });
-			RestrictShaderDefines(shaderClass, defines);
+			RestrictShaderDefines(shaderClass, shader, descriptor, defines);
 			if (exclude) {
 				for (auto& define : defines)
 					if (define.Name && exclude->contains(define.Name))
@@ -2273,7 +2292,7 @@ namespace SIE
 			// One define snapshot for the key and the manifest digest: feature defines can change at runtime.
 			std::array<D3D_SHADER_MACRO, kMaxShaderDefines> keyDefines{};
 			GetShaderDefines(shader, descriptor, std::span{ keyDefines });
-			RestrictShaderDefines(shaderClass, keyDefines);
+			RestrictShaderDefines(shaderClass, shader, descriptor, keyDefines);
 			auto key = MakeShaderKey(shaderClass, shader, keyDefines);
 			if (a_key)
 				*a_key = key;
@@ -2451,7 +2470,7 @@ namespace SIE
 			}
 			defines[lastIndex] = { nullptr, nullptr };  // do final entry
 			GetShaderDefines(shader, descriptor, std::span{ defines }.subspan(lastIndex));
-			RestrictShaderDefines(shaderClass, std::span{ defines }.subspan(lastIndex));
+			RestrictShaderDefines(shaderClass, shader, descriptor, std::span{ defines }.subspan(lastIndex));
 			// Feature defines can change at runtime (a feature's gate closing): a compile whose defines no longer
 			// match its claimed key fails that key rather than storing bytecode under it. The define change clears
 			// the cache, so the shader recompiles under its new key.
@@ -3221,7 +3240,8 @@ namespace SIE
 
 	ShaderCache::~ShaderCache()
 	{
-		DX12Native::Startup::Stop();
+		if (const auto* compiler = pipelineCompiler.load(std::memory_order_acquire))
+			compiler->stop();
 		Clear();
 		StopFileWatcher();
 		// Signal management thread to stop dispatching; pool workers observe the same
@@ -3300,7 +3320,6 @@ namespace SIE
 		}
 		ResetActiveShaderTracking();
 		compilationSet.Clear(true);
-		DX12Native::Startup::Reload();
 		Util::ClearShaderCompileFailures();
 		globals::deferred->ClearShaderCache();
 		globals::hiZPyramid->ClearShaderCache();
@@ -3329,20 +3348,15 @@ namespace SIE
 		pendingClear.store(true, std::memory_order_relaxed);
 	}
 
-	static std::atomic<bool> pendingNativeReload{};
-
 	void ShaderCache::ProcessPendingClear()
 	{
-		if (pendingClear.exchange(false, std::memory_order_relaxed)) {
-			pendingNativeReload.store(false, std::memory_order_release);
+		if (pendingClear.exchange(false, std::memory_order_relaxed))
 			Clear();
-		} else if (pendingNativeReload.load(std::memory_order_acquire) && pendingNativeReload.exchange(false)) {
-			DX12Native::Startup::Reload();
-		}
-		if (DX12Native::Startup::Waiting(globals::d3d::device) && !globals::game::quitGame &&
+		const auto* compiler = pipelineCompiler.load(std::memory_order_acquire);
+		if (compiler && !globals::game::quitGame && compiler->waiting(globals::d3d::device) &&
 			globals::state->startupMenuInitializationComplete.load(std::memory_order_acquire) &&
 			!GetDispatchedCompilationCount() && !IsCompiling())
-			DX12Native::Startup::Schedule(globals::d3d::device, compilationSet);
+			compiler->schedule(globals::d3d::device, compilationSet);
 	}
 
 	bool ShaderCache::Clear(const std::string& a_path)
@@ -3675,7 +3689,8 @@ namespace SIE
 
 	void ShaderCache::StopCompilation()
 	{
-		DX12Native::Startup::Stop();
+		if (const auto* compiler = pipelineCompiler.load(std::memory_order_acquire))
+			compiler->stop();
 		if (IsCompiling()) {
 			logger::info("Stopping {} remaining shader compilation tasks", compilationSet.totalTasks - compilationSet.completedTasks - compilationSet.failedTasks);
 		}
@@ -3686,7 +3701,8 @@ namespace SIE
 
 	void ShaderCache::CancelCompilation()
 	{
-		DX12Native::Startup::Cancel();
+		if (const auto* compiler = pipelineCompiler.load(std::memory_order_acquire))
+			compiler->cancel();
 		const auto remaining = compilationSet.totalTasks - compilationSet.completedTasks - compilationSet.failedTasks;
 		logger::info("Cancelling {} remaining shader compilation tasks (user-requested restore)", remaining);
 		// Let dispatched jobs release their slots; standalone jobs must still deliver their results.
@@ -6608,9 +6624,7 @@ namespace SIE
 
 		// Ensure the file is not a directory and is a valid shader file (.hlsl)
 		const std::string lowerExtension = Util::ToLowerAscii(extension);
-		if (lowerExtension == ".dxil" && Util::ToLowerAscii(filePath.parent_path().filename().string()) == "dx12nativescene")
-			pendingNativeReload.store(true, std::memory_order_release);
-		if (lowerExtension == ".hlsl" || lowerExtension == ".hlsli") {
+		if (lowerExtension == ".hlsl" || lowerExtension == ".hlsli" || lowerExtension == ".dxil") {
 			for (auto* feature : Feature::GetFeatureList())
 				if (feature->loaded)
 					feature->OnShaderSourceChanged(filePath);

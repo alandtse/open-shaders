@@ -6,6 +6,7 @@
 #include "IlluminationSettings.h"
 #include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
+#include "NativeShaders.h"
 #include "Utils/FileSystem.h"
 #include "VideoMemoryBudget.h"
 
@@ -225,7 +226,7 @@ namespace DX12Native
 				add(DiffuseIn, checker ? size.width / 2 : size.width);
 				add(DiffuseOut, size.width);
 				if (bytes > VideoMemoryBudget::Query(device, 0).effectiveBytes)
-					throw std::runtime_error("insufficient memory for ray regeneration");
+					DX::ThrowIfFailed(E_OUTOFMEMORY);
 
 				ffxCreateBackendDX12Desc backend{};
 				backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
@@ -239,6 +240,8 @@ namespace DX12Native
 				create.checkerboardSignalFlags = checker ? kIndirectDiffuse : 0u;
 				destroy = api.DestroyContext;
 				const auto status = api.CreateContext(&context, &create.header, nullptr);
+				if (status == FFX_API_RETURN_ERROR_MEMORY)
+					DX::ThrowIfFailed(E_OUTOFMEMORY);
 				if (status != FFX_API_RETURN_OK || !context)
 					throw std::runtime_error(std::format("FidelityFX context creation failed ({})", uint32_t(status)));
 
@@ -328,7 +331,7 @@ namespace DX12Native
 	Startup::Program Startup::BuildRegeneration(ID3D12Device* device, bool)
 	{
 		IlluminationFilter result;
-		result.Load(device, 1, kUavCount, kWords, "IlluminationRegeneration.dxil", L"RaytracedIllumination::Regeneration");
+		result.Load(device, 1, kUavCount, kWords, Shaders::kRegeneration, L"RaytracedIllumination::Regeneration");
 		return { std::move(result.root), std::move(result.pipeline) };
 	}
 
@@ -412,22 +415,28 @@ namespace DX12Native
 		const uint32_t checker = inputs.checker & signals;
 		if (!signals || !inputs.receivers || !inputs.diffuse || !inputs.distances) {
 			active.reset();
+			retry = {};
 			return 0;
 		}
+		const auto quarter = inputs.quarter & signals;
+		const FilterRetry::Variant variant{ signals, checker, quarter };
+		if (retry.Blocked(variant))
+			return 0;
 		CS_GPU_PASS("RaytracedIllumination::RayRegeneration");
 		try {
-			const auto quarter = inputs.quarter & signals;
 			if (!active || active->checker != checker || active->quarter != quarter) {
-				auto previous = std::move(active);
-				active = std::make_shared<State>();
-				active->checker = checker;
-				active->quarter = quarter;
-				active->Initialize(device, inputs, previous.get());
+				auto next = std::make_shared<State>();
+				next->checker = checker;
+				next->quarter = quarter;
+				next->Initialize(device, inputs, active.get());
+				active = std::move(next);
+				retry = {};
 			}
 			retain = active;
 			return active->Dispatch(commands, inputs);
-		} catch (const std::exception& e) {
-			logger::warn("[Raytraced Illumination] FSR RR unavailable for GI: {}. Using native denoising.", e.what());
+		} catch (...) {
+			active.reset();
+			retry.Fail(variant, "FSR RR unavailable for GI. Using native denoising.");
 			return 0;
 		}
 	}

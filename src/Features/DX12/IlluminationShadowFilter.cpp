@@ -5,6 +5,7 @@
 #include "IlluminationAtlas.h"
 #include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
+#include "NativeShaders.h"
 #include "Utils/TracyZones.h"
 
 #include <array>
@@ -95,7 +96,7 @@ namespace DX12Native
 	Startup::Program Startup::BuildShadowFilter(ID3D12Device* device, bool)
 	{
 		IlluminationFilter result;
-		result.Load(device, 1, kShadowUavs, kShadowWords, "IlluminationShadowFilter.dxil", L"RaytracedIllumination::ShadowFilter");
+		result.Load(device, 1, kShadowUavs, kShadowWords, Shaders::kShadowFilter, L"RaytracedIllumination::ShadowFilter");
 		return { std::move(result.root), std::move(result.pipeline) };
 	}
 

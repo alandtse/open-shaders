@@ -8,6 +8,7 @@
 #include "IlluminationMotionData.h"
 #include "NativeResourceUpload.h"
 #include "SurfaceVisibilityDeadline.h"
+#include "Utils/Logging.h"
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
@@ -128,7 +129,7 @@ namespace DX12Native
 		} catch (const std::exception& error) {
 			if (Util::CaughtOutOfMemory())
 				throw;
-			failure = error.what();
+			Util::StoreFailure(failure, error.what());
 			return false;
 		}
 	}
@@ -634,7 +635,7 @@ namespace DX12Native
 			if (Util::CaughtOutOfMemory())
 				budgetDeferred = !current;
 			else
-				failure = error.what();
+				Util::StoreFailure(failure, error.what());
 			if (!available->fence)
 				*available = {};
 		}

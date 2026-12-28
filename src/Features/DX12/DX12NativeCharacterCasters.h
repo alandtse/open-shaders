@@ -30,6 +30,7 @@
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Game.h"
+#include "Utils/Logging.h"
 #include "Utils/SkinnedMesh.h"
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
@@ -1230,7 +1231,7 @@ namespace DX12Native
 				work->frame = frame;
 				work->scope = scope;
 			} catch (...) {
-				failure = "Character work allocation failed";
+				Util::StoreFailure(failure, "Character work allocation failed");
 				return;
 			}
 			bool admitted = false;
@@ -1503,9 +1504,7 @@ namespace DX12Native
 				input.slot = size_t(selected - slots.data());
 				input.admitted = true;
 			} catch (const std::exception& e) {
-				try {
-					input.failure = e.what();
-				} catch (...) {}
+				Util::StoreFailure(input.failure, e.what());
 			}
 		}
 
@@ -1528,9 +1527,7 @@ namespace DX12Native
 							input.failure = "No admitted character parts";
 						}
 					} catch (...) {
-						try {
-							input.failure = "Character native preparation failed";
-						} catch (...) {}
+						Util::StoreFailure(input.failure, "Character native preparation failed");
 					}
 				}
 				input.pendingParts.clear();
@@ -1816,7 +1813,7 @@ namespace DX12Native
 			} catch (const std::exception& e) {
 				if (reusedUnsubmitted && selected)
 					selected->reset();
-				input.failure = e.what();
+				Util::StoreFailure(input.failure, e.what());
 			}
 		}
 
@@ -2027,9 +2024,7 @@ namespace DX12Native
 				// Only the attempted unsubmitted slot is invalidated; submitted work retains its fence ownership.
 				if (attempted && *attempted && !(*attempted)->readyValue)
 					attempted->reset();
-				try {
-					failure = error.what();
-				} catch (...) {}
+				Util::StoreFailure(failure, error.what());
 			}
 		}
 

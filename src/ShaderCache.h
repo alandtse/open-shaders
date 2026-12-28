@@ -19,6 +19,7 @@
 #include "Utils/WinApi.h"
 
 struct ID3D11ComputeShader;
+struct ID3D11Device;
 struct ID3D11DeviceChild;
 
 using namespace std::chrono;
@@ -582,9 +583,30 @@ namespace SIE
 
 	class UpdateListener;
 
+	struct PipelineProgress
+	{
+		uint32_t completed = 0, total = 0;
+		bool compiling = false, failed = false;
+	};
+
+	/** @brief Optional renderer work scheduled on the compiler pool after shader compilation drains. */
+	struct PipelineCompiler
+	{
+		bool (*waiting)(ID3D11Device*);
+		void (*schedule)(ID3D11Device*, CompilationSet&);
+		void (*cancel)();
+		void (*stop)();
+		PipelineProgress (*progress)();
+	};
+
 	class ShaderCache
 	{
 	public:
+		/** @brief Attach the active renderer's static callbacks or detach them at shutdown. */
+		static void SetPipelineCompiler(const PipelineCompiler* compiler);
+		/** @brief Read renderer progress without requiring a graphics device on the calling thread. */
+		static PipelineProgress GetPipelineProgress();
+
 		static ShaderCache& Instance()
 		{
 			static ShaderCache instance;

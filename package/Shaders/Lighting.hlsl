@@ -31,11 +31,11 @@
 #include "Common/VR.hlsli"
 #include "Common/VegetationMotion.hlsli"
 
-#if defined(ENVMAP) && !defined(VR) && !defined(TRUE_PBR)
+#if defined(RAYTRACED_ILLUMINATION) && defined(ENVMAP) && !defined(VR) && !defined(TRUE_PBR)
 #	if defined(VSHADER) && defined(SKINNED) && defined(VC)
 #		define SHORE_WAVE_VERTEX
 #		include "Common/NativeShoreWave.hlsli"
-#	elif defined(PSHADER) && defined(RAYTRACED_ILLUMINATION) && !defined(MODELSPACENORMALS)
+#	elif defined(PSHADER) && !defined(MODELSPACENORMALS)
 #		define SHORE_WAVE_PIXEL
 #		include "Common/NativeShoreWave.hlsli"
 #		include "Common/NativeWaterWaves.hlsli"

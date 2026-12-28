@@ -2,12 +2,11 @@
 
 #include "Globals.h"
 #include "GraphicsBackend.h"
+#include "NativeShaders.h"
 #include "ShaderCache.h"
 #include "Utils/D3D.h"
-#include "Utils/FileSystem.h"
 #include "Utils/PerfUtils.h"
 #include "Utils/TracyZones.h"
-#include "VideoMemoryBudget.h"
 
 #include <directx/d3dx12.h>
 
@@ -28,7 +27,7 @@ namespace DX12Native::Startup
 			Task{ "Native denoise", BuildDenoise }, Task{ "GI regeneration", BuildRegeneration }
 		};
 		static_assert(tasks.size() == size_t(Stage::Count));
-		std::atomic<bool> enabled{};
+		std::atomic<bool> pendingReload{};
 
 		bool Current(const std::shared_ptr<Programs>& set)
 		{
@@ -36,7 +35,15 @@ namespace DX12Native::Startup
 			       set->phase.load(std::memory_order_acquire) == Phase::Compiling;
 		}
 
-		std::optional<int> Compile(const std::shared_ptr<Programs>& set, ID3D11Device* raster)
+		void ReportFailure(Programs& set, const char* operation) noexcept
+		{
+			set.failed.store(true, std::memory_order_release);
+			try {
+				logger::error("[DX12] Native pipeline preparation failed ({}): {}", operation, Util::DescribeCurrentD3DException());
+			} catch (...) {}
+		}
+
+		std::optional<int> Compile(const std::shared_ptr<Programs>& set)
 		{
 			ZoneScopedN("DX12::CompileNativePipeline");
 			if (!Current(set))
@@ -48,29 +55,27 @@ namespace DX12Native::Startup
 				if (index == 0) {
 					winrt::com_ptr<IDXGIDevice> dxgi;
 					winrt::com_ptr<IDXGIAdapter> adapter;
-					DX::ThrowIfFailed(raster->QueryInterface(IID_PPV_ARGS(dxgi.put())));
+					DX::ThrowIfFailed(set->raster->QueryInterface(IID_PPV_ARGS(dxgi.put())));
 					DX::ThrowIfFailed(dxgi->GetAdapter(adapter.put()));
 					DX::ThrowIfFailed(GraphicsBackend::GetSharedDevice(adapter.get(), set->device.put()));
 				}
 				DX::ThrowIfFailed(set->device->GetDeviceRemovedReason());
 				set->stages[index] = task.build(set->device.get(), set->illumination);
+				if (!Current(set))
+					return {};
+				const auto ms = Util::QpcElapsedUs(start, Util::GetQpcTicks(), Util::GetQpcFrequency()) / 1000.0;
+				TracyPlot("DX12.Compilation.TaskMs", ms);
+				logger::debug("[DX12] Pipeline {}/{} ({}) took {:.1f} ms", index + 1, set->Count(), task.name, ms);
 			} catch (...) {
 				if (!Current(set))
 					return {};
-				set->failed.store(true, std::memory_order_release);
-				logger::error("[DX12] {} pipeline preparation failed: {}", task.name, Util::DescribeCurrentD3DException());
+				ReportFailure(*set, task.name);
 				if (!set->device || FAILED(set->device->GetDeviceRemovedReason())) {
-					auto compiling = Phase::Compiling;
-					set->phase.compare_exchange_strong(compiling, Phase::Finished);
+					set->Finish();
 					return {};
 				}
 			}
-			if (!Current(set))
-				return {};
-			const auto ms = Util::QpcElapsedUs(start, Util::GetQpcTicks(), Util::GetQpcFrequency()) / 1000.0;
-			TracyPlot("DX12.Compilation.TaskMs", ms);
-			logger::info("[DX12] Pipeline {}/{} ({}) took {:.1f} ms", index + 1, set->Count(), task.name, ms);
-			if (set->Complete(index))
+			if (Current(set) && set->Complete(index))
 				return INT_MIN;
 			return {};
 		}
@@ -78,8 +83,7 @@ namespace DX12Native::Startup
 
 	Program BuildSkinning(ID3D12Device* device, bool)
 	{
-		constexpr auto kMaxSkinningBytes = 16 * VideoMemoryBudget::kMiB;
-		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "CharacterSkinning.dxil", kMaxSkinningBytes);
+		const auto shader = Shaders::kSkinning.Read();
 		CD3DX12_ROOT_PARAMETER params[4];
 		params[0].InitAsShaderResourceView(0);
 		params[1].InitAsShaderResourceView(1);
@@ -100,74 +104,87 @@ namespace DX12Native::Startup
 		return { std::move(newRoot), std::move(newPipeline) };
 	}
 
-	void Begin(bool illumination)
-	{
-		published.store(std::make_shared<Programs>(illumination), std::memory_order_release);
-		enabled.store(true, std::memory_order_release);
-	}
-
 	void Stop()
 	{
-		if (enabled.exchange(false, std::memory_order_acq_rel))
-			published.store({}, std::memory_order_release);
+		SIE::ShaderCache::SetPipelineCompiler(nullptr);
+		published.store({}, std::memory_order_release);
 	}
 
-	void Cancel()
+	static void Cancel()
 	{
 		if (auto set = published.load(std::memory_order_acquire))
 			set->Cancel();
 	}
 
+	void RequestReload()
+	{
+		pendingReload.store(true, std::memory_order_release);
+	}
+
 	void Reload()
 	{
+		pendingReload.store(false, std::memory_order_release);
 		auto set = published.load(std::memory_order_acquire);
-		if (set)
-			published.compare_exchange_strong(set, std::make_shared<Programs>(set->illumination));
-	}
-
-	bool Waiting(ID3D11Device* device)
-	{
-		if (!enabled.load(std::memory_order_acquire) || !device)
-			return false;
-		const auto set = published.load(std::memory_order_acquire);
-		if (!set || set->phase.load(std::memory_order_acquire) == Phase::Cancelled)
-			return false;
-		if (set->raster && set->raster != device)
-			Reload();
-		return set->phase.load(std::memory_order_acquire) == Phase::Waiting;
-	}
-
-	void Schedule(ID3D11Device* device, SIE::CompilationSet& pool)
-	{
-		const auto set = published.load(std::memory_order_acquire);
-		if (!set || !set->Start())
+		if (!set)
 			return;
-		set->raster = device;
 		try {
-			winrt::com_ptr<ID3D11Device> raster;
-			raster.copy_from(device);
-			// A continuation goes behind all pending FXC work and reuses the shared dispatch budget.
-			pool.EnqueueAux(INT_MIN, [weak = std::weak_ptr(set), raster]() -> std::optional<int> {
-				if (const auto current = weak.lock())
-					return Compile(current, raster.get());
-				return {};
-			});
-			logger::info("[DX12] FXC drained. Preparing {} native pipelines", set->Count());
+			auto next = std::make_shared<Programs>(set->illumination);
+			published.compare_exchange_strong(set, std::move(next));
 		} catch (...) {
-			set->failed.store(true, std::memory_order_release);
-			set->phase.store(Phase::Finished, std::memory_order_release);
-			logger::error("[DX12] Unable to schedule native pipeline preparation");
+			ReportFailure(*set, "reload");
+			set->phase.store(Phase::Cancelled, std::memory_order_release);
 		}
 	}
 
-	Progress GetProgress()
+	static bool Waiting(ID3D11Device* device)
 	{
-		if (!enabled.load(std::memory_order_acquire))
-			return {};
+		if (!device)
+			return false;
+		if (pendingReload.load(std::memory_order_acquire))
+			Reload();
+		const auto set = published.load(std::memory_order_acquire);
+		if (!set || set->phase.load(std::memory_order_acquire) == Phase::Cancelled)
+			return false;
+		if (set->raster && set->raster.get() != device) {
+			Reload();
+			return false;
+		}
+		return set->phase.load(std::memory_order_acquire) == Phase::Waiting;
+	}
+
+	static void Schedule(ID3D11Device* device, SIE::CompilationSet& pool)
+	{
+		const auto set = published.load(std::memory_order_acquire);
+		if (!device || !set || !set->Start())
+			return;
+		set->raster.copy_from(device);
+		try {
+			logger::info("[DX12] FXC drained. Preparing {} native pipelines", set->Count());
+			// A continuation goes behind all pending FXC work and reuses the shared dispatch budget.
+			pool.EnqueueAux(INT_MIN, [weak = std::weak_ptr(set)]() -> std::optional<int> {
+				if (const auto current = weak.lock())
+					return Compile(current);
+				return {};
+			});
+		} catch (...) {
+			ReportFailure(*set, "scheduling");
+			set->Finish();
+		}
+	}
+
+	static SIE::PipelineProgress GetProgress()
+	{
 		const auto set = published.load(std::memory_order_acquire);
 		if (!set)
 			return {};
 		return { set->completed.load(std::memory_order_acquire), set->Count(),
 			set->phase.load(std::memory_order_acquire) == Phase::Compiling, set->failed.load(std::memory_order_acquire) };
+	}
+
+	void Begin(bool illumination)
+	{
+		static constexpr SIE::PipelineCompiler compiler{ Waiting, Schedule, Cancel, Stop, GetProgress };
+		published.store(std::make_shared<Programs>(illumination), std::memory_order_release);
+		SIE::ShaderCache::SetPipelineCompiler(&compiler);
 	}
 }

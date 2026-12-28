@@ -9,11 +9,13 @@
 #include "GraphicsBackend.h"
 #include "IlluminationMaterials.h"
 #include "NativePipelineStartup.h"
+#include "NativeShaders.h"
+#include "ShaderCache.h"
 #include "State.h"
 #include "Utils/ActiveClusteredLighting.h"
 #include "Utils/DevBenchUx.h"
-#include "Utils/FileSystem.h"
 #include "Utils/Game.h"
+#include "Utils/StringUtils.h"
 #include "Utils/UI.h"
 
 #include <array>
@@ -24,6 +26,8 @@
 
 namespace
 {
+	constexpr std::string_view kIlluminationCacheSuffix = "-NativeLLF-RTGI";
+
 	LUID ProbeEngineAdapter(bool illumination)
 	{
 		winrt::com_ptr<IDXGIFactory1> factory;
@@ -38,19 +42,25 @@ namespace
 		DX::ThrowIfFailed(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options)));
 		if (options.RaytracingTier < D3D12_RAYTRACING_TIER_1_1)
 			throw std::runtime_error("the game's adapter has no DXR tier 1.1");
+		using namespace DX12Native::Shaders;
 		const auto requireShader = [](const char* name) {
 			std::error_code ec;
-			if (!std::filesystem::is_regular_file(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / name, ec))
+			if (!std::filesystem::is_regular_file(Path(name), ec))
 				throw std::runtime_error(std::format("missing native shader {}", name));
 		};
-		for (const auto* name : { "BuildLightClusters.dxil", "CharacterSkinning.dxil" })
-			requireShader(name);
-		if (illumination)
-			for (const auto* name : { "IlluminationPipeline.dxil", "IlluminationShadow.dxil", "IlluminationStaticGuide.dxil", "IlluminationShadowFilter.dxil", "IlluminationDenoise.dxil", "IlluminationRegeneration.dxil", "PrepareIllumination.hlsl", "DeformIllumination.hlsl" })
-				requireShader(name);
-		else
-			for (const auto* name : { "BuildStaticLightGuide.dxil", "ShadowRTRawSlices.dxil", "ShadowRTSoftSlices.dxil" })
-				requireShader(name);
+		requireShader(kClusters.name);
+		requireShader(kSkinning.name);
+		if (illumination) {
+			for (const auto& program : kRays)
+				requireShader(program.name);
+			for (const auto& program : { kShadowFilter, kDenoise, kRegeneration })
+				requireShader(program.name);
+			requireShader("PrepareIllumination.hlsl");
+			requireShader("DeformIllumination.hlsl");
+		} else {
+			for (const auto& program : { kStaticGuide, kRawShadows, kSoftShadows })
+				requireShader(program.name);
+		}
 		GraphicsBackend::AdoptSharedDevice(std::move(device));
 		return desc.AdapterLuid;
 	}
@@ -461,8 +471,20 @@ std::string_view DX12Control::GetPixelShaderCacheSuffix(RE::BSShader::Type a_typ
 	if (!loaded || !HasShaderDefine(a_type))
 		return {};
 	if (ExecutesRaytracedIllumination())
-		return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-RTGI-Od" : "-NativeLLF-RTGI";
+		return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-RTGI-Od" : kIlluminationCacheSuffix;
 	return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-Od" : "-NativeLLF";
+}
+
+Feature::VertexShaderVariant DX12Control::GetVertexShaderVariant(RE::BSShader::Type type, uint32_t descriptor) const
+{
+	using Cache = SIE::ShaderCache;
+	using Flag = Cache::LightingShaderFlags;
+	constexpr auto kRequired = uint32_t(Flag::Skinned) | uint32_t(Flag::VC);
+	constexpr auto kWaveMask = kRequired | uint32_t(Flag::TruePbr);
+	if (type != RE::BSShader::Type::Lighting || (descriptor & kWaveMask) != kRequired ||
+		Cache::GetLightingTechnique(descriptor) != Cache::LightingShaderTechniques::Envmap || !ExecutesRaytracedIllumination())
+		return {};
+	return { DX12Native::kIlluminationDefine, kIlluminationCacheSuffix };
 }
 
 void DX12Control::LoadSettings(json& input)
@@ -573,6 +595,18 @@ void DX12Control::DataLoaded()
 	Lighting().DataLoaded();
 	Resources().DataLoaded();
 	DX12Native::Startup::Begin(ExecutesRaytracedIllumination());
+}
+
+void DX12Control::ClearShaderCache()
+{
+	DX12Native::Startup::Reload();
+}
+
+void DX12Control::OnShaderSourceChanged(const std::filesystem::path& path)
+{
+	if (Util::IEquals(Util::PathToUtf8(path.extension()), ".dxil") &&
+		Util::IEquals(Util::PathToUtf8(path.parent_path().filename()), DX12Native::Shaders::kDirectory))
+		DX12Native::Startup::RequestReload();
 }
 
 void DX12Control::SetupResources()

@@ -115,10 +115,18 @@ struct Feature
 
 	/** @brief Gets additional shader define key-value pairs for this feature. */
 	virtual std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() { return {}; }
-	/** @brief Declares stable pixel-only define names for the session, independent of load state. */
+	/** @brief Declares defines restricted to pixel shaders by default, independent of load state. */
 	virtual std::vector<std::string_view> GetPixelOnlyShaderDefines() { return {}; }
 	/** @brief Returns the cache suffix for a variant declared by GetPixelOnlyShaderDefines, or empty. */
 	virtual std::string_view GetPixelShaderCacheSuffix(RE::BSShader::Type) { return {}; }
+	/** @brief A pixel define retained for a specific vertex permutation and its separate disk entry. */
+	struct VertexShaderVariant
+	{
+		std::string_view define;
+		std::string_view cacheSuffix;
+	};
+	/** @brief Selects a vertex permutation that also consumes one of the feature's pixel defines. */
+	virtual VertexShaderVariant GetVertexShaderVariant(RE::BSShader::Type, uint32_t) const { return {}; }
 
 	/**
 	 * @brief Descriptor bit that selects this feature's compiled Lighting variant, or 0 when it has none.

@@ -1,8 +1,11 @@
 #pragma once
 
+#include <Windows.h>
+
 #include "AdaptiveWorkloadBudget.h"
 #include "DX12EngineRequests.h"
 #include "SceneCapturePolicy.h"
+#include "Utils/PerfUtils.h"
 
 #include <BS_thread_pool.hpp>
 #include <algorithm>
@@ -33,6 +36,7 @@ namespace DX12
 	}
 
 	inline constexpr double kBusyEngineFraction = 0.75;
+	inline constexpr double kSaturatedEngineFraction = 0.9;
 	inline constexpr unsigned kFirstThrottleStage = 2;
 
 	/** @brief Task queues with independent limits and urgency. */
@@ -115,24 +119,20 @@ namespace DX12
 	/** @brief Computes the background concurrency limit from capacity and pressure. */
 	constexpr unsigned BackgroundTaskLimit(unsigned capacity, bool loading, double engineCpu, bool compiling, bool overdrive, unsigned requestedStage = 0)
 	{
+		constexpr unsigned kSmallPoolCapacity = 4;
+		constexpr unsigned kOverdriveStageRelief = 2;
+		constexpr unsigned kHalfCapacityStage = 4, kQuarterCapacityStage = 6;
 		capacity = std::max(1u, capacity);
-		const unsigned reserve = loading ? 0u : (overdrive || capacity > 4u ? 1u : std::max(1u, capacity / 2u));
-		unsigned limit = capacity > reserve ? capacity - reserve : 1u;
-		if (compiling)
+		const unsigned reserve = loading ? 0u : (overdrive || capacity > kSmallPoolCapacity ? 1u : std::max(1u, capacity / 2u));
+		const unsigned limit = capacity > reserve ? capacity - reserve : 1u;
+		const unsigned relief = overdrive ? kOverdriveStageRelief : 0u;
+		const unsigned pressure = !loading && requestedStage > relief ? requestedStage - relief : 0u;
+		if (compiling || pressure >= kQuarterCapacityStage)
 			return std::min(limit, std::max(1u, capacity / 4u));
-		if (engineCpu >= 0.9)
-			limit = std::min(limit, std::max(1u, capacity / 2u));
-		else if (engineCpu >= kBusyEngineFraction)
-			limit = std::min(limit, std::max(1u, capacity * 3u / 4u));
-		if (!loading) {
-			const unsigned pressure = overdrive ? (requestedStage > 2u ? requestedStage - 2u : 0u) : requestedStage;
-			if (pressure >= 6u)
-				limit = std::min(limit, std::max(1u, capacity / 4u));
-			else if (pressure >= 4u)
-				limit = std::min(limit, std::max(1u, capacity / 2u));
-			else if (pressure >= kFirstThrottleStage)
-				limit = std::min(limit, std::max(1u, capacity * 3u / 4u));
-		}
+		if (engineCpu >= kSaturatedEngineFraction || pressure >= kHalfCapacityStage)
+			return std::min(limit, std::max(1u, capacity / 2u));
+		if (engineCpu >= kBusyEngineFraction || pressure >= kFirstThrottleStage)
+			return std::min(limit, std::max(1u, capacity * 3u / 4u));
 		return limit;
 	}
 
@@ -154,7 +154,8 @@ namespace DX12
 				recoverySince = now;
 				return;
 			}
-			if (frequency > 0 && double(now - recoverySince) / double(frequency) >= 0.5) {
+			constexpr double kRecoveryIntervalUs = 500'000.0;
+			if (Util::QpcElapsedUs(recoverySince, now, frequency) >= kRecoveryIntervalUs) {
 				++limit;
 				recoverySince = now;
 			}
@@ -403,9 +404,7 @@ namespace DX12
 
 		double Elapsed(int64_t start, int64_t end) const
 		{
-			return start > 0 && end >= start && ticksPerSecond > 0 ?
-			           double(end - start) * 1'000'000.0 / double(ticksPerSecond) :
-			           0.0;
+			return Util::QpcElapsedUs(start, end, ticksPerSecond);
 		}
 
 		unsigned BackgroundLimitLocked() const
@@ -475,11 +474,10 @@ namespace DX12
 			return false;
 		}
 
-		TaskLane SelectLocked(bool helper)
+		TaskLane SelectLocked(bool helper, bool loadingPriority)
 		{
 			using L = TaskLane;
-			const bool interactive = !loading || engineCpuFraction >= 0.9 || shaderCompiling;
-			if (interactive) {
+			if (!loadingPriority) {
 				const auto now = tick();
 				L best = L::Count;
 				double bestSlack = 0.0;
@@ -520,7 +518,8 @@ namespace DX12
 						if (!NeedsHelperLocked())
 							return;
 					}
-					lane = SelectLocked(helper);
+					isLoading = loading && engineCpuFraction < kSaturatedEngineFraction && !shaderCompiling;
+					lane = SelectLocked(helper, isLoading);
 					if (lane == TaskLane::Count) {
 						if (!helper)
 							--runners;
@@ -538,7 +537,6 @@ namespace DX12
 						backgroundHelpers += IsBackgroundTask(lane);
 					}
 					peakActive = std::max(peakActive, concurrent);
-					isLoading = loading && engineCpuFraction < 0.9 && !shaderCompiling;
 					RequestHelperLocked();
 				}
 				const auto started = tick();

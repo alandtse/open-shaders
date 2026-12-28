@@ -839,19 +839,42 @@ class ShaderCacheManifestTests(unittest.TestCase):
         with patch.object(builder, "extra_shader_requests", return_value=supplementary), \
                 patch.object(builder.subprocess, "run", side_effect=fxc):
             builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1, self.config)
-        # --compile-extra writes blobs CompileConfig.yaml never lists; they need a NativeLLF twin and a check too.
+        # Both captured and configured pixel permutations need shadow-only and illumination variants.
         self.assertEqual(sorted(path.name for path in (self.cache / "Lighting").iterdir()),
-                         ["1-NativeLLF-Od.pso", "1.pso",
-                          "40000001-NativeLLF-Od.pso", "40000001.pso", "41000001.vso"])
-        self.assertEqual(len(fxc.commands), 4)
+                         ["1-NativeLLF-Od.pso", "1-NativeLLF-RTGI-Od.pso", "1.pso",
+                          "40000001-NativeLLF-Od.pso", "40000001-NativeLLF-RTGI-Od.pso", "40000001.pso", "41000001.vso"])
+        self.assertEqual(len(fxc.commands), 6)
         for command in fxc.commands:
             destination = Path(command[command.index("/Fo") + 1])
             self.assertIn("/Od", command)
-            if destination.stem.endswith("-NativeLLF-Od"):
+            self.assertEqual("/DRAYTRACED_ILLUMINATION=1" in command, destination.stem.endswith("-NativeLLF-RTGI-Od"))
+            if destination.stem.endswith(("-NativeLLF-Od", "-NativeLLF-RTGI-Od")):
                 self.assertIn("/DNATIVE_LLF=1", command)
                 self.assertIn("/DLIGHT_LIMIT_FIX", command)
             else:
                 self.assertNotIn("/DNATIVE_LLF=1", command)
+
+    def test_shore_wave_vertex_has_an_optimized_illumination_only_cache_entry(self):
+        self.write_config(stage="VSHADER", common=["VSHADER", "DYNAMIC_CUBEMAPS", "LIGHT_LIMIT_FIX"], entries=[
+            {"entry": "Lighting:Vertex:1000003", "defines": ["ENVMAP", "SKINNED", "VC"]},
+            {"entry": "Lighting:Vertex:100000B", "defines": ["ENVMAP", "SKINNED", "VC", "TRUE_PBR"]},
+            {"entry": "Lighting:Vertex:1000002", "defines": ["ENVMAP", "SKINNED"]},
+            {"entry": "Lighting:Vertex:3", "defines": ["SKINNED", "VC"]}])
+        target = "Lighting/1000003-NativeLLF-RTGI.vso"
+        fxc = FakeFxc()
+        with patch.object(builder, "extra_shader_requests", return_value={}), \
+                patch.object(builder.subprocess, "run", side_effect=fxc):
+            flat = builder.release_shader_permutations(self.config, "SE", ROOT)
+            vr = builder.release_shader_permutations(self.config, "VR", ROOT)
+            builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1, config=self.config)
+        self.assertEqual(flat.keys() - vr.keys(), {target})
+        self.assertNotIn("RAYTRACED_ILLUMINATION", flat["Lighting/1000003.vso"][1])
+        self.assertEqual(flat[target][1], "Lighting:Vertex:ENVMAP LIGHT_LIMIT_FIX RAYTRACED_ILLUMINATION=1 SKINNED VC ")
+        self.assertEqual(fxc.compiled, [self.cache / target])
+        self.assertIn("/O3", fxc.commands[0])
+        self.assertIn("/DRAYTRACED_ILLUMINATION=1", fxc.commands[0])
+        self.assertNotIn("/DNATIVE_LLF=1", fxc.commands[0])
+        self.assertNotIn("/DDYNAMIC_CUBEMAPS", fxc.commands[0])
 
     def test_unoptimized_command_drops_release_stripped_defines(self):
         command = builder._fxc_command("fxc.exe", "PSHADER", {"source": "Effect.hlsl", "defines": [

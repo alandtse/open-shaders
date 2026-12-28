@@ -577,7 +577,7 @@ namespace DX12Native
 			if (!resources)
 				resources = std::make_shared<Resources>(backend);
 			resources->prepare = prepare;
-			const bool guides = (plan.regeneration || plan.denoise) && inputs.albedo && inputs.motion;
+			const bool guides = plan.active && inputs.albedo && inputs.motion;
 			auto* slot = resources->Begin(inputs.width, inputs.height, guides);
 			if (!slot)
 				return false;

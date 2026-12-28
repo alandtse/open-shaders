@@ -4,6 +4,7 @@
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
 #include "NativeResourceUpload.h"
+#include "Utils/Logging.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
@@ -250,9 +251,9 @@ namespace DX12Native
 		} catch (const std::exception& error) {
 			retry = Util::CaughtOutOfMemory();
 			if (!retry)
-				failure = error.what();
+				Util::StoreFailure(failure, error.what());
 		} catch (...) {
-			failure = "Unknown native acceleration task failure";
+			Util::StoreFailure(failure, "Unknown native acceleration task failure");
 		}
 
 		std::unique_lock lock(a_state->mutex);

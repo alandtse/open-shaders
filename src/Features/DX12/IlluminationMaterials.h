@@ -7,16 +7,17 @@
 #include "RE/N/NiSourceTexture.h"
 #include "ShaderCache.h"
 #include "State.h"
-
-#include <mutex>
+#include "Utils/Logging.h"
+#include "Utils/MathUtils.h"
 
 namespace DX12
 {
-	/** @brief Keep the stock surface and its overlays together if shader replacement is disabled. */
-	[[nodiscard]] inline bool ShoreWaveShadersEnabled(State& state)
+	/** @brief Keep stock water, foam and spray together if placement or shader replacement is unavailable. */
+	[[nodiscard]] inline bool CanReplaceShoreWave(State& state, const RE::NiAVObject& rig)
 	{
 		using enum RE::BSShader::Type;
-		return state.enableVShaders && state.enablePShaders && state.ShaderEnabled(Lighting) && state.ShaderEnabled(Effect) &&
+		return rig.world.scale > 0 && Util::AreFinite(rig.world.scale, rig.world.translate.z) &&
+		       state.enableVShaders && state.enablePShaders && state.ShaderEnabled(Lighting) && state.ShaderEnabled(Effect) &&
 		       globals::shaderCache && globals::shaderCache->IsEnabled();
 	}
 
@@ -25,10 +26,14 @@ namespace DX12
 	{
 		auto* state = globals::state;
 		const auto* shape = pass.geometry;
-		if (!shape || !state || !IsIlluminationWorldDraw(*state) || !IlluminationShoreSplash(shape->name, shape->parent) || !ShoreWaveShadersEnabled(*state))
+		if (!shape || !state || !IsIlluminationWorldDraw(*state))
 			return false;
-		static std::once_flag reported;
-		std::call_once(reported, [] { logger::info("[Raytraced Illumination] Shore wave spray suppressed"); });
+		const auto* rig = IlluminationShoreSplash(shape->name, shape->parent);
+		if (!rig || !CanReplaceShoreWave(*state, *rig))
+			return false;
+		static Util::OnceFlag reported;
+		if (reported.First())
+			logger::info("[Raytraced Illumination] Shore wave spray suppressed");
 		return true;
 	}
 
@@ -55,16 +60,15 @@ namespace DX12
 				return;
 			const auto* root = parent->parent;
 			const auto wave = IlluminationShoreWave(pass->geometry->name, parent->name, root->name, foam);
-			if (wave && ShoreWaveShadersEnabled(*state)) {
-				flags |= wave;
-				state->permutationData.ShoreWaveWorldZ = root->world.translate.z;
-				state->permutationData.ShoreWaveScale = root->world.scale;
-				static std::once_flag waterSeen, foamSeen;
-				std::call_once(foam ? foamSeen : waterSeen, [&] {
-					logger::info("[Raytraced Illumination] Shore wave {} on {} (scale {}, Z {})",
-						foam ? "foam replaced" : "surface selected", root->name.c_str(), root->world.scale, root->world.translate.z);
-				});
-			}
+			if (!wave || !CanReplaceShoreWave(*state, *root))
+				return;
+			flags |= wave;
+			state->permutationData.ShoreWaveWorldZ = root->world.translate.z;
+			state->permutationData.ShoreWaveScale = root->world.scale;
+			static Util::OnceFlag waterSeen, foamSeen;
+			if ((foam ? foamSeen : waterSeen).First())
+				logger::info("[Raytraced Illumination] Shore wave {} on {} (scale {}, Z {})",
+					foam ? "foam replaced" : "surface selected", root->name.c_str(), root->world.scale, root->world.translate.z);
 			return;
 		}
 		if (foam || runtime.shaderProperty.get() != property || !DX12Native::IsLightingProperty(property, true) ||

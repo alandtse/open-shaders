@@ -217,10 +217,6 @@ namespace DX12
 		trace("aoTrace", values.aoTrace);
 		trace("giTrace", values.giTrace);
 		trace("reflectionTrace", values.reflectionTrace);
-		const auto toggle = [&](const char* key, bool& value) {
-			if (const auto it = input.find(key); it != input.end() && it->is_boolean())
-				value = it->get<bool>();
-		};
 		const auto readFloat = [](const nlohmann::json& object, const char* key, float& value, Util::Range range) {
 			if (const auto it = object.find(key); it != object.end() && it->is_number())
 				value = Util::ClampFinite(it->get<float>(), range.minimum, range.maximum, value);
@@ -244,21 +240,21 @@ namespace DX12
 		const auto slider = [&](const char* key, float& value, Util::Range range) {
 			readFloat(input, key, value, range);
 		};
-		toggle("stochasticShadows", values.stochasticShadows);
-		toggle("dominantLight", values.dominantLight);
+		ReadTraceToggle(input, "stochasticShadows", values.stochasticShadows);
+		ReadTraceToggle(input, "dominantLight", values.dominantLight);
 		slider("emitterRadius", values.emitterRadius, values.kEmitterRadius);
 		slider("angularRadius", values.angularRadius, values.kAngularRadius);
 		slider("waterReflectionStrength", values.waterReflectionStrength, values.kRoughness);
 		slider("reflectionGlossiness", values.reflectionGlossiness, values.kRoughness);
 		values.waterReflectionStrength = Util::QuantizeFloat(values.waterReflectionStrength, values.kReflectionStep);
-		toggle("enableGI", values.enableGI);
-		toggle("enableReflections", values.enableReflections);
-		toggle("glossyReflectionsOnly", values.glossyReflectionsOnly);
-		toggle("reflectionEdgeGlow", values.reflectionEdgeGlow);
-		toggle("waterReflections", values.waterReflections);
-		toggle("offscreenGI", values.offscreenGI);
-		toggle("offscreenReflections", values.offscreenReflections);
-		toggle("secondaryShadows", values.secondaryShadows);
+		ReadTraceToggle(input, "enableGI", values.enableGI);
+		ReadTraceToggle(input, "enableReflections", values.enableReflections);
+		ReadTraceToggle(input, "glossyReflectionsOnly", values.glossyReflectionsOnly);
+		ReadTraceToggle(input, "reflectionEdgeGlow", values.reflectionEdgeGlow);
+		ReadTraceToggle(input, "waterReflections", values.waterReflections);
+		ReadTraceToggle(input, "offscreenGI", values.offscreenGI);
+		ReadTraceToggle(input, "offscreenReflections", values.offscreenReflections);
+		ReadTraceToggle(input, "secondaryShadows", values.secondaryShadows);
 		slider("giStrength", values.giStrength, values.kStrength);
 		slider("reflectionStrength", values.reflectionStrength, values.kStrength);
 		slider("giDistance", values.giDistance, values.kDistance);
@@ -274,7 +270,7 @@ namespace DX12
 	/** @brief Choose signals and reconstruction for one DXR dispatch. */
 	struct IlluminationPlan
 	{
-		uint32_t active = 0, checker = 0, regeneration = 0, denoise = 0, quarter = 0;
+		uint32_t active = 0, checker = 0, regeneration = 0, quarter = 0;
 
 		explicit IlluminationPlan(const IlluminationSettings& settings)
 		{
@@ -285,7 +281,6 @@ namespace DX12
 					quarter |= signal;
 				if (options.checkerboard)
 					checker |= signal;
-				denoise |= signal;
 			};
 			if (settings.TraceGI()) {
 				add(kHitGI, settings.giTrace);
@@ -302,7 +297,7 @@ namespace DX12
 		uint32_t DenoiseOutputs(uint32_t regenerated) const
 		{
 			using namespace DX12Native;
-			const auto native = denoise & ~(regeneration & regenerated);
+			const auto native = active & ~(regeneration & regenerated);
 			return (native & kHitReflection) | ((native & (kHitGI | kHitAO)) ? kHitGI : 0u);
 		}
 	};
