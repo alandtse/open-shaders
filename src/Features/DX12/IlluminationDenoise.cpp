@@ -6,6 +6,7 @@
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
 #include "IlluminationSettings.h"
+#include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
 #include "VideoMemoryBudget.h"
 
@@ -90,6 +91,13 @@ namespace DX12Native
 		};
 	}
 
+	Startup::Program Startup::BuildDenoise(ID3D12Device* device, bool)
+	{
+		IlluminationFilter result;
+		result.Load(device, kInputViews, kOutputViews, kWords, "IlluminationDenoise.dxil", L"RaytracedIllumination::Denoise");
+		return { std::move(result.root), std::move(result.pipeline) };
+	}
+
 	struct IlluminationDenoise::State : IlluminationFilter
 	{
 		std::array<History, 2> history;
@@ -105,7 +113,9 @@ namespace DX12Native
 			const uint64_t bytes = sizeof(uint32_t) * 4 + std::popcount(signals) * sizeof(uint16_t) * 4;
 			if (bytes * width * height * history.size() > VideoMemoryBudget::Query(device, 0).effectiveBytes)
 				throw std::runtime_error("insufficient memory for illumination history");
-			Load(device, kInputViews, kOutputViews, kWords, "IlluminationDenoise.dxil", L"RaytracedIllumination::Denoise");
+			auto program = Startup::AcquireOrBuild(device, Startup::Stage::Denoise, Startup::BuildDenoise);
+			root = std::move(program.root);
+			pipeline = std::move(program.pipeline);
 			const auto guide = CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32G32B32A32_UINT, width, height, 1, 1, 1, 0,
 				D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
 			const auto spatial = CD3DX12_RESOURCE_DESC::Tex2D(kSpatialFormat, width, height, 1, 1, 1, 0,

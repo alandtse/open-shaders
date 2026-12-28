@@ -8,6 +8,7 @@
 #include "Globals.h"
 #include "GraphicsBackend.h"
 #include "IlluminationMaterials.h"
+#include "NativePipelineStartup.h"
 #include "State.h"
 #include "Utils/ActiveClusteredLighting.h"
 #include "Utils/DevBenchUx.h"
@@ -490,6 +491,7 @@ void DX12Control::OnRuntimeDisabled()
 	auto expected = SessionState::Active;
 	if (!session.compare_exchange_strong(expected, SessionState::Stopped, std::memory_order_acq_rel))
 		return;
+	DX12Native::Startup::Stop();
 	NativeLLF::Get().Reset();
 	Scene().OnRuntimeDisabled();
 	Resources().OnRuntimeDisabled();
@@ -498,6 +500,7 @@ void DX12Control::OnRuntimeDisabled()
 
 void DX12Control::OnGameWindowClose()
 {
+	DX12Native::Startup::Stop();
 	DX12::ShutdownTaskScheduler();
 }
 
@@ -537,6 +540,7 @@ void DX12Control::DataLoaded()
 		return;
 	Lighting().DataLoaded();
 	Resources().DataLoaded();
+	DX12Native::Startup::Begin(ExecutesRaytracedIllumination());
 }
 
 void DX12Control::SetupResources()
@@ -551,6 +555,8 @@ void DX12Control::SetupResources()
 	}
 	if (UsesNativeLLF())
 		Lighting().SetupResources();
+	if (ExecutesRaytracedIllumination())
+		Scene().PrepareIlluminationShader();
 }
 
 void DX12Control::OnPreShadowMapsComplete()

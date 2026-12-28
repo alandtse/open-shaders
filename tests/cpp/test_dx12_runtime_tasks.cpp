@@ -15,6 +15,7 @@
 #include "Features/DX12/IlluminationSettings.h"
 #include "Features/DX12/IlluminationTextures.h"
 #include "Features/DX12/NativeLightPublication.h"
+#include "Features/DX12/NativePipelineStartup.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/ShadowSlotPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
@@ -51,6 +52,43 @@ namespace
 			std::chrono::steady_clock::now().time_since_epoch())
 		    .count();
 	}
+}
+
+TEST_CASE("Menu preparation publishes a mode-specific program prefix and stops on cancellation", "[dx12][runtime-task]")
+{
+	using namespace DX12Native::Startup;
+	Programs shadows(false);
+	REQUIRE(shadows.Count() == uint32_t(Stage::Indirect));
+	CHECK_FALSE(shadows.HasStage(Stage::Visibility));
+	REQUIRE(shadows.Start());
+	CHECK_FALSE(shadows.Start());
+	for (uint32_t index = 0; index < shadows.Count(); ++index) {
+		CHECK_FALSE(shadows.HasStage(Stage(index)));
+		CHECK(shadows.Complete(index) == (index + 1 < shadows.Count()));
+		CHECK(shadows.HasStage(Stage(index)));
+	}
+	shadows.Cancel();
+	CHECK(shadows.HasStage(Stage::Guides));
+	CHECK_FALSE(shadows.HasStage(Stage::Indirect));
+	CHECK_FALSE(shadows.Start());
+
+	Programs interrupted(true);
+	REQUIRE(interrupted.Count() == uint32_t(Stage::Count));
+	REQUIRE(interrupted.Start());
+	REQUIRE(interrupted.Complete(0));
+	interrupted.Cancel();
+	CHECK_FALSE(interrupted.Complete(1));
+	CHECK_FALSE(interrupted.HasStage(Stage::Visibility));
+	CHECK_FALSE(interrupted.HasStage(Stage::Clusters));
+	CHECK_FALSE(interrupted.Start());
+
+	Programs reloaded(true);
+	CHECK_FALSE(reloaded.HasStage(Stage::Visibility));
+	REQUIRE(reloaded.Start());
+	for (uint32_t index = 0; index < reloaded.Count(); ++index)
+		CHECK(reloaded.Complete(index) == (index + 1 < reloaded.Count()));
+	CHECK(reloaded.HasStage(Stage::Regeneration));
+	CHECK_FALSE(reloaded.HasStage(Stage::Count));
 }
 
 TEST_CASE("Native worker capacity rounds fifty percent upward", "[dx12][runtime-task]")

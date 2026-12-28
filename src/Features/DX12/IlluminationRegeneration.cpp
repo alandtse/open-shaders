@@ -6,6 +6,7 @@
 #include "GpuPass.h"
 #include "IlluminationSettings.h"
 #include "IlluminationShadowFilter.h"
+#include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
 #include "Utils/FileSystem.h"
 #include "Utils/TracyZones.h"
@@ -347,6 +348,13 @@ namespace DX12Native
 		};
 	}
 
+	Startup::Program Startup::BuildRegeneration(ID3D12Device* device, bool)
+	{
+		IlluminationFilter result;
+		result.Load(device, 1, kUavCount, kWords, "IlluminationRegeneration.dxil", L"RaytracedIllumination::Regeneration");
+		return { std::move(result.root), std::move(result.pipeline) };
+	}
+
 	struct IlluminationRegeneration::State
 	{
 		struct Program : IlluminationFilter, Provider
@@ -372,7 +380,9 @@ namespace DX12Native
 			if (!program) {
 				auto loaded = std::make_shared<Program>();
 				loaded->Open();
-				loaded->Load(device, 1, kUavCount, kWords, "IlluminationRegeneration.dxil", L"RaytracedIllumination::Regeneration");
+				auto prepared = Startup::AcquireOrBuild(device, Startup::Stage::Regeneration, Startup::BuildRegeneration);
+				loaded->root = std::move(prepared.root);
+				loaded->pipeline = std::move(prepared.pipeline);
 				program = std::move(loaded);
 			}
 
@@ -530,10 +540,19 @@ namespace DX12Native
 		}
 	};
 
+	Startup::Program Startup::BuildShadowFilter(ID3D12Device* device, bool)
+	{
+		IlluminationFilter result;
+		result.Load(device, 1, kShadowUavs, kShadowWords, "IlluminationShadowFilter.dxil", L"RaytracedIllumination::ShadowFilter");
+		return { std::move(result.root), std::move(result.pipeline) };
+	}
+
 	IlluminationShadowFilter::IlluminationShadowFilter(ID3D12Device* adapter)
 	{
 		device.copy_from(adapter);
-		Load(adapter, 1, kShadowUavs, kShadowWords, "IlluminationShadowFilter.dxil", L"RaytracedIllumination::ShadowFilter");
+		auto program = Startup::AcquireOrBuild(adapter, Startup::Stage::ShadowFilter, Startup::BuildShadowFilter);
+		root = std::move(program.root);
+		pipeline = std::move(program.pipeline);
 	}
 
 	void IlluminationShadowFilter::Record(ID3D12GraphicsCommandList4* commands, ShadowMaskFrame& slot, const ShadowTraceControls& controls)

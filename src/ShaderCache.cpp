@@ -42,6 +42,7 @@
 #include "Utils/StandaloneShaderCacheKey.h"
 #include "Utils/StringUtils.h"
 
+#include "Features/DX12/NativePipelineStartup.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/RenderDoc.h"
@@ -69,11 +70,16 @@ namespace SIE
 		const uint64_t total = cache->GetTotalTasks();
 		ShaderCompileStatus status{};
 		status.valid = true;
-		status.compiling = completed + failed < total;
+		const auto native = DX12Native::Startup::GetProgress();
+		status.compiling = completed + failed < total || native.compiling;
 		status.completedTasks = completed;
 		status.totalTasks = total;
 		status.failedTasks = failed;
-		status.currentFailedCount = cache->GetCurrentFailedCount();
+		status.currentFailedCount = cache->GetCurrentFailedCount() + uint32_t(native.failed);
+		if (native.compiling) {
+			status.completedTasks += native.completed;
+			status.totalTasks += native.total;
+		}
 		return status;
 	}
 
@@ -3215,6 +3221,7 @@ namespace SIE
 
 	ShaderCache::~ShaderCache()
 	{
+		DX12Native::Startup::Stop();
 		Clear();
 		StopFileWatcher();
 		// Signal management thread to stop dispatching; pool workers observe the same
@@ -3293,6 +3300,7 @@ namespace SIE
 		}
 		ResetActiveShaderTracking();
 		compilationSet.Clear(true);
+		DX12Native::Startup::Reload();
 		Util::ClearShaderCompileFailures();
 		globals::deferred->ClearShaderCache();
 		globals::hiZPyramid->ClearShaderCache();
@@ -3321,11 +3329,20 @@ namespace SIE
 		pendingClear.store(true, std::memory_order_relaxed);
 	}
 
+	static std::atomic<bool> pendingNativeReload{};
+
 	void ShaderCache::ProcessPendingClear()
 	{
 		if (pendingClear.exchange(false, std::memory_order_relaxed)) {
+			pendingNativeReload.store(false, std::memory_order_release);
 			Clear();
+		} else if (pendingNativeReload.load(std::memory_order_acquire) && pendingNativeReload.exchange(false)) {
+			DX12Native::Startup::Reload();
 		}
+		if (DX12Native::Startup::Waiting(globals::d3d::device) && !globals::game::quitGame &&
+			globals::state->startupMenuInitializationComplete.load(std::memory_order_acquire) &&
+			!GetDispatchedCompilationCount() && !IsCompiling())
+			DX12Native::Startup::Schedule(globals::d3d::device, compilationSet);
 	}
 
 	bool ShaderCache::Clear(const std::string& a_path)
@@ -3658,6 +3675,7 @@ namespace SIE
 
 	void ShaderCache::StopCompilation()
 	{
+		DX12Native::Startup::Stop();
 		if (IsCompiling()) {
 			logger::info("Stopping {} remaining shader compilation tasks", compilationSet.totalTasks - compilationSet.completedTasks - compilationSet.failedTasks);
 		}
@@ -3668,6 +3686,7 @@ namespace SIE
 
 	void ShaderCache::CancelCompilation()
 	{
+		DX12Native::Startup::Cancel();
 		const auto remaining = compilationSet.totalTasks - compilationSet.completedTasks - compilationSet.failedTasks;
 		logger::info("Cancelling {} remaining shader compilation tasks (user-requested restore)", remaining);
 		// Let dispatched jobs release their slots; standalone jobs must still deliver their results.
@@ -6589,6 +6608,8 @@ namespace SIE
 
 		// Ensure the file is not a directory and is a valid shader file (.hlsl)
 		const std::string lowerExtension = Util::ToLowerAscii(extension);
+		if (lowerExtension == ".dxil" && Util::ToLowerAscii(filePath.parent_path().filename().string()) == "dx12nativescene")
+			pendingNativeReload.store(true, std::memory_order_release);
 		if (lowerExtension == ".hlsl" || lowerExtension == ".hlsli") {
 			for (auto* feature : Feature::GetFeatureList())
 				if (feature->loaded)
@@ -6676,7 +6697,7 @@ namespace SIE
 							break;
 						case efsw::Actions::Moved:
 							logger::debug("Detected Moved path {}", pathText);
-							if (addsInclude(fAction) || Util::IEndsWith(fAction.filename, ".hlsl"))
+							if (addsInclude(fAction) || Util::IEndsWith(fAction.filename, ".hlsl") || Util::IEndsWith(fAction.filename, ".dxil"))
 								UpdateCache(filePath, cache, clearCache, fileDone);
 							break;
 						default:

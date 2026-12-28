@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Utils/AsyncShaderSet.h"
+
 #include <d3d11_4.h>
 #include <memory>
 
@@ -45,6 +47,9 @@ namespace DX12Native
 	{
 	public:
 		~IlluminationPass();
+		/** @brief Queue the raster receiver shader with the startup FXC batch. */
+		void PrepareShader();
+		void ClearShader();
 		/** @brief Release the cache and retire in-flight work after a scene or shader reset. */
 		void Reset();
 		/** @brief Release finished submissions before the shadow caster pool picks its next slot. */
@@ -57,6 +62,8 @@ namespace DX12Native
 
 	private:
 		struct Resources;
+		winrt::com_ptr<ID3D11ComputeShader> prepare;
+		Util::AsyncShaderSet shaders;
 		std::shared_ptr<Resources> resources;
 		bool failed = false;
 	};

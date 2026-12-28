@@ -104,7 +104,8 @@ struct DX12NativeScene final
 	/** @brief Consume the signed primary distance from this frame's published RT shadow mask. */
 	DX12Native::IlluminationPass* SubmitIllumination(DX12Native::IlluminationInputs inputs);
 	/** @brief Retire reconstruction histories and the secondary pipeline after a shader change. */
-	void ResetIllumination() { illumination.Reset(); }
+	void ResetIllumination() { illumination.ClearShader(); }
+	void PrepareIlluminationShader() { illumination.PrepareShader(); }
 	/** @brief Installs post-load camera hooks. */
 	void PostPostLoad();
 	/** @brief Prewarms native resources when frame jitter is ready. */

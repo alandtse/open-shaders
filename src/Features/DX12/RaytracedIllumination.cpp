@@ -21,6 +21,7 @@
 #include "IlluminationRegeneration.h"
 #include "IlluminationSettings.h"
 #include "IlluminationWater.h"
+#include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
 #include "State.h"
 #include "Utils/AsyncShaderSet.h"
@@ -191,29 +192,10 @@ namespace DX12Native
 				{ std::max(color.x, 0.f), std::max(color.y, 0.f), std::max(color.z, 0.f), light.fade },
 				light.nativeSpot, { raster.fadeZone, raster.sizeBias, inverse ? ISLMath::ScaledUnitsSq : 0.f, particle ? kParticleExponent : std::max(light.falloffExponent, 1.f) } };
 		}
-	}
 
-	struct IlluminationPass::Resources
-	{
-		GraphicsBackend backend;
-		winrt::com_ptr<ID3D11ComputeShader> prepare;
-		Util::AsyncShaderSet shaders;
-		winrt::com_ptr<ID3D12RootSignature> root;
-		SharedFence captured, traced;
-		IlluminationAtlas atlas;
-		IlluminationPipeline rayPipeline;
-		IlluminationMotion motion;
-		IlluminationWater water;
-		std::array<Submission, kCommandSlots> submissions{};
-		std::vector<HitLight> lights;
-		std::shared_ptr<Targets> current;
-		uint64_t lastSubmission = 0;
-
-		explicit Resources(const GraphicsBackend& requested) :
-			backend(requested)
+		winrt::com_ptr<ID3D12RootSignature> CreateIndirectRoot(ID3D12Device* device)
 		{
-			auto* device = backend.d3d12Device.get();
-			auto* raster = backend.d3d11Device.get();
+			winrt::com_ptr<ID3D12RootSignature> root;
 			CD3DX12_DESCRIPTOR_RANGE ranges[4]{};
 			ranges[0].Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kInputCount, 2);
 			ranges[1].Init(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kOutputCount, 0);
@@ -235,6 +217,41 @@ namespace DX12Native
 			const auto bytes = serialized->GetBufferSize();
 			DX::ThrowIfFailed(device->CreateRootSignature(0, data, bytes, IID_PPV_ARGS(root.put())));
 			root->SetName(L"RaytracedIllumination::Root");
+			return root;
+		}
+	}
+
+	Startup::Program Startup::BuildIndirect(ID3D12Device* device, bool)
+	{
+		Program program;
+		program.root = CreateIndirectRoot(device);
+		program.rays.Create(device, program.root.get(), IlluminationPipeline::Program::Indirect);
+		return program;
+	}
+
+	struct IlluminationPass::Resources
+	{
+		GraphicsBackend backend;
+		winrt::com_ptr<ID3D11ComputeShader> prepare;
+		winrt::com_ptr<ID3D12RootSignature> root;
+		SharedFence captured, traced;
+		IlluminationAtlas atlas;
+		IlluminationPipeline rayPipeline;
+		IlluminationMotion motion;
+		IlluminationWater water;
+		std::array<Submission, kCommandSlots> submissions{};
+		std::vector<HitLight> lights;
+		std::shared_ptr<Targets> current;
+		uint64_t lastSubmission = 0;
+
+		explicit Resources(const GraphicsBackend& requested) :
+			backend(requested)
+		{
+			auto* device = backend.d3d12Device.get();
+			auto* raster = backend.d3d11Device.get();
+			auto program = Startup::Acquire(device, Startup::Stage::Indirect);
+			root = program.root ? std::move(program.root) : CreateIndirectRoot(device);
+			rayPipeline = std::move(program.rays);
 			captured.Create(device, raster, "RaytracedIllumination::Captured");
 			traced.Create(device, raster, "RaytracedIllumination::Traced");
 		}
@@ -258,12 +275,6 @@ namespace DX12Native
 
 		Submission* Begin(UINT width, UINT height, UINT scale, bool guides)
 		{
-			shaders.Update([this](Util::AsyncShaderSet& queue) {
-				Util::AsyncShaderSet::Defines defines;
-				if (globals::features::terrainBlending.loaded)
-					defines.emplace_back("TERRAIN_BLENDING", nullptr);
-				queue.Add<ID3D11ComputeShader>(prepare, L"Data\\Shaders\\DX12NativeScene\\PrepareIllumination.hlsl", std::move(defines));
-			});
 			if (!rayPipeline.Ready(backend.d3d12Device, root) || !prepare)
 				return nullptr;
 
@@ -508,6 +519,23 @@ namespace DX12Native
 		globals::d3d::context->PSSetShaderResources(kWaterReflectionSlot, UINT(std::size(surfaces)), surfaces);
 	}
 
+	void IlluminationPass::PrepareShader()
+	{
+		shaders.Update([this](Util::AsyncShaderSet& queue) {
+			Util::AsyncShaderSet::Defines defines;
+			if (globals::features::terrainBlending.loaded)
+				defines.emplace_back("TERRAIN_BLENDING", nullptr);
+			queue.Add<ID3D11ComputeShader>(prepare, L"Data\\Shaders\\DX12NativeScene\\PrepareIllumination.hlsl", std::move(defines));
+		});
+	}
+
+	void IlluminationPass::ClearShader()
+	{
+		shaders.Cancel();
+		prepare = nullptr;
+		Reset();
+	}
+
 	IlluminationPass::~IlluminationPass()
 	{
 		Reset();
@@ -545,8 +573,10 @@ namespace DX12Native
 			const DX12::IlluminationPlan plan(settings);
 			if (!inputs.depth || (plan.active ? !inputs.receiverDepth || !inputs.cutouts : !settings.OcclusionFlags()))
 				return false;
+			PrepareShader();
 			if (!resources)
 				resources = std::make_shared<Resources>(backend);
+			resources->prepare = prepare;
 			const bool guides = (plan.regeneration || plan.denoise) && inputs.albedo && inputs.motion;
 			auto* slot = resources->Begin(inputs.width, inputs.height, plan.scale, guides);
 			if (!slot)

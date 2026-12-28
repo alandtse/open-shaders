@@ -17,6 +17,7 @@
 #include "NativeCasterBounds.h"
 #include "NativeCasterSource.h"
 #include "NativeGeometryPolicy.h"
+#include "NativePipelineStartup.h"
 #include "RE/B/BSAtomic.h"
 #include "RE/B/BSDynamicTriShape.h"
 #include "RE/B/BSLightingShaderProperty.h"
@@ -914,32 +915,15 @@ namespace DX12Native
 				return;
 			}
 			auto* device = backend.d3d12Device.get();
-			const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "CharacterSkinning.dxil", 16 * VideoMemoryBudget::kMiB);
-			CD3DX12_ROOT_PARAMETER params[4];
-			params[0].InitAsShaderResourceView(0);
-			params[1].InitAsShaderResourceView(1);
-			params[2].InitAsUnorderedAccessView(0);
-			params[3].InitAsConstants(1, 0);
-			const CD3DX12_ROOT_SIGNATURE_DESC desc(4, params);
-			winrt::com_ptr<ID3DBlob> blob, errors;
-			winrt::com_ptr<ID3D12RootSignature> newRoot;
-			winrt::com_ptr<ID3D12PipelineState> newPipeline;
+			auto program = Startup::AcquireOrBuild(device, Startup::Stage::Skinning, Startup::BuildSkinning);
 			winrt::com_ptr<ID3D12Fence> newFence, newMoverFence;
-			DX::ThrowIfFailed(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, blob.put(), errors.put()));
-			DX::ThrowIfFailed(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
-			newRoot->SetName(L"NativeLLF::CharacterRoot");
-			D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
-			pso.pRootSignature = newRoot.get();
-			pso.CS = { shader.data(), shader.size() };
-			DX::ThrowIfFailed(device->CreateComputePipelineState(&pso, IID_PPV_ARGS(newPipeline.put())));
-			newPipeline->SetName(L"NativeLLF::CharacterPipeline");
 			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newFence.put())));
 			newFence->SetName(L"NativeLLF::CharacterFence");
 			DX::ThrowIfFailed(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(newMoverFence.put())));
 			newMoverFence->SetName(L"NativeLLF::RigidMoverFence");
 			owner = backend;
-			root = std::move(newRoot);
-			pipeline = std::move(newPipeline);
+			root = std::move(program.root);
+			pipeline = std::move(program.pipeline);
 			completion = std::move(newFence);
 			moverCompletion = std::move(newMoverFence);
 		}

@@ -12,6 +12,7 @@
 #include "IlluminationAtlas.h"
 #include "IlluminationShadowFilter.h"
 #include "NativeLightPublication.h"
+#include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
 #include "ShadowSlotPolicy.h"
 #include "SurfaceVisibilityDeadline.h"
@@ -172,6 +173,44 @@ namespace DX12Native
 		}
 	}
 
+	Startup::Program Startup::BuildGuides(ID3D12Device* device, bool illumination)
+	{
+		Program program;
+		D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
+		D3D12_ROOT_PARAMETER params[kGuideRoots + CutoutRoots]{};
+		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		params[0].Descriptor.ShaderRegister = 0;
+		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		params[1].Descriptor.ShaderRegister = 2;
+		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+		params[2].Constants = { 0, 0, 6 };
+		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		params[3].DescriptorTable = { 1, &range };
+		D3D12_DESCRIPTOR_RANGE geometry{};
+		if (illumination)
+			AddCutoutRoots(params + kGuideRoots, geometry);
+		const D3D12_ROOT_SIGNATURE_DESC signature{ illumination ? UINT(std::size(params)) : kGuideRoots, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+		winrt::com_ptr<ID3DBlob> serialized, errors;
+		DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put()));
+		winrt::com_ptr<ID3D12RootSignature> newRoot;
+		DX::ThrowIfFailed(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
+		winrt::com_ptr<ID3D12PipelineState> newState;
+		if (illumination) {
+			program.rays.Create(device, newRoot.get(), IlluminationPipeline::Program::StaticGuide);
+		} else {
+			const auto bytes = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "BuildStaticLightGuide.dxil", kMaxShadowBytecodeBytes);
+			D3D12_COMPUTE_PIPELINE_STATE_DESC description{};
+			description.pRootSignature = newRoot.get();
+			description.CS = { bytes.data(), bytes.size() };
+			DX::ThrowIfFailed(device->CreateComputePipelineState(&description, IID_PPV_ARGS(newState.put())));
+			newState->SetName(L"NativeLLF::StaticGuidePipeline");
+		}
+		newRoot->SetName(L"NativeLLF::StaticGuideRoot");
+		program.root = std::move(newRoot);
+		program.pipeline = std::move(newState);
+		return program;
+	}
+
 	// Each immutable guide owns its GPU production resources until the producer fence retires.
 	struct ShadowMaskTrace::StaticGuideCache
 	{
@@ -214,44 +253,16 @@ namespace DX12Native
 			{
 				if (root)
 					return;
-				D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
-				D3D12_ROOT_PARAMETER params[kGuideRoots + CutoutRoots]{};
-				params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-				params[0].Descriptor.ShaderRegister = 0;
-				params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-				params[1].Descriptor.ShaderRegister = 2;
-				params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-				params[2].Constants = { 0, 0, 6 };
-				params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-				params[3].DescriptorTable = { 1, &range };
-				D3D12_DESCRIPTOR_RANGE geometry{};
-				if (illumination)
-					AddCutoutRoots(params + kGuideRoots, geometry);
-				const D3D12_ROOT_SIGNATURE_DESC signature{ illumination ? UINT(std::size(params)) : kGuideRoots, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
-				winrt::com_ptr<ID3DBlob> serialized, errors;
-				DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put()));
-				winrt::com_ptr<ID3D12RootSignature> newRoot;
-				DX::ThrowIfFailed(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
-				winrt::com_ptr<ID3D12PipelineState> newState;
-				if (illumination) {
-					guidePipeline.Create(device, newRoot.get(), IlluminationPipeline::Program::StaticGuide);
-				} else {
-					const auto bytes = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "BuildStaticLightGuide.dxil", kMaxShadowBytecodeBytes);
-					D3D12_COMPUTE_PIPELINE_STATE_DESC description{};
-					description.pRootSignature = newRoot.get();
-					description.CS = { bytes.data(), bytes.size() };
-					DX::ThrowIfFailed(device->CreateComputePipelineState(&description, IID_PPV_ARGS(newState.put())));
-					newState->SetName(L"NativeLLF::StaticGuidePipeline");
-				}
+				auto program = Startup::AcquireOrBuild(device, Startup::Stage::Guides, Startup::BuildGuides, illumination);
 				D3D12_COMMAND_QUEUE_DESC queueDesc{};
 				queueDesc.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
 				winrt::com_ptr<ID3D12CommandQueue> newQueue;
 				DX::ThrowIfFailed(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(newQueue.put())));
 				newQueue->SetName(L"NativeLLF::StaticGuideQueue");
-				newRoot->SetName(L"NativeLLF::StaticGuideRoot");
 				queue = std::move(newQueue);
-				root = std::move(newRoot);
-				state = std::move(newState);
+				root = std::move(program.root);
+				state = std::move(program.pipeline);
+				guidePipeline = std::move(program.rays);
 			}
 		};
 		struct Entry
@@ -894,20 +905,13 @@ namespace DX12Native
 		}
 	}
 
-	void ShadowMaskTrace::Initialize(const GraphicsBackend& requested, bool illumination)
+	Startup::Program Startup::BuildVisibility(ID3D12Device* device, bool illumination)
 	{
-		if (visibilityReady.fence12)
-			return;
-		backend = requested;
-		auto* device = backend.d3d12Device.get();
-		if (!device || !backend.commandQueue)
-			throw std::runtime_error("DX12 Native Scene queue unavailable");
-
 		D3D12_DESCRIPTOR_RANGE ranges[4]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
 		ranges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kShadowAuxiliaryUAVs, 1, 0, 0 };
-		ranges[3] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, StaticGuideCache::kGuideDescriptors, 7, 0, 0 };
+		ranges[3] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kMaxLightVisibilitySlots, 7, 0, 0 };
 		D3D12_ROOT_PARAMETER params[kShadowRoots + CutoutRoots]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;
@@ -938,37 +942,49 @@ namespace DX12Native
 		winrt::com_ptr<ID3DBlob> serialized, errors;
 		DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1,
 			serialized.put(), errors.put()));
-		auto newRoot = root;
-		if (!newRoot) {
-			DX::ThrowIfFailed(device->CreateRootSignature(0, serialized->GetBufferPointer(),
-				serialized->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
-			newRoot->SetName(L"NativeLLF::ShadowRoot");
-		}
-		winrt::com_ptr<ID3D12PipelineState> newPipeline;
-		winrt::com_ptr<ID3D12PipelineState> newSoftPipeline;
+		Program program;
+		auto& newRoot = program.root;
+		DX::ThrowIfFailed(device->CreateRootSignature(0, serialized->GetBufferPointer(),
+			serialized->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
+		newRoot->SetName(L"NativeLLF::ShadowRoot");
 		if (illumination) {
-			visibilityPipeline.Create(device, newRoot.get(), IlluminationPipeline::Program::Shadow);
-			shadowFilter = std::make_shared<IlluminationShadowFilter>(device);
+			program.rays.Create(device, newRoot.get(), IlluminationPipeline::Program::Shadow);
 		} else {
 			const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTRawSlices.dxil", kMaxShadowBytecodeBytes);
 			D3D12_COMPUTE_PIPELINE_STATE_DESC pipelineDesc{};
 			pipelineDesc.pRootSignature = newRoot.get();
 			pipelineDesc.CS = { shader.data(), shader.size() };
-			DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(newPipeline.put())));
-			newPipeline->SetName(L"NativeLLF::HardShadowPipeline");
+			DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(program.pipeline.put())));
+			program.pipeline->SetName(L"NativeLLF::HardShadowPipeline");
 			try {
 				const auto softShader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTSoftSlices.dxil", kMaxShadowBytecodeBytes);
 				pipelineDesc.CS = { softShader.data(), softShader.size() };
-				DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(newSoftPipeline.put())));
-				newSoftPipeline->SetName(L"NativeLLF::SoftShadowPipeline");
+				DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(program.soft.put())));
+				program.soft->SetName(L"NativeLLF::SoftShadowPipeline");
 			} catch (...) {
 				logger::warn("[DX12NativeScene] Soft shadow pipeline unavailable; retaining hard shadows");
 			}
 		}
+		return program;
+	}
+
+	void ShadowMaskTrace::Initialize(const GraphicsBackend& requested, bool illumination)
+	{
+		if (visibilityReady.fence12)
+			return;
+		backend = requested;
+		auto* device = backend.d3d12Device.get();
+		if (!device || !backend.commandQueue)
+			throw std::runtime_error("DX12 Native Scene queue unavailable");
+
+		auto program = Startup::AcquireOrBuild(device, Startup::Stage::Visibility, Startup::BuildVisibility, illumination);
+		if (illumination)
+			shadowFilter = std::make_shared<IlluminationShadowFilter>(device);
 		visibilityReady.Create(device, backend.d3d11Device.get(), "DX12NativeScene::LightVisibilityReady");
-		root = std::move(newRoot);
-		pipeline = std::move(newPipeline);
-		softPipeline = std::move(newSoftPipeline);
+		root = std::move(program.root);
+		pipeline = std::move(program.pipeline);
+		softPipeline = std::move(program.soft);
+		visibilityPipeline = std::move(program.rays);
 	}
 
 	struct ShadowMaskTrace::Pending

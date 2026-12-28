@@ -8,6 +8,7 @@
 #include "Globals.h"
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
+#include "NativePipelineStartup.h"
 #include "NativeWorldClusterPolicy.h"
 #include "SurfaceVisibilityDeadline.h"
 #include "Utils/D3D.h"
@@ -45,6 +46,35 @@ namespace DX12Native
 		static_assert(sizeof(Constants) <= kSphereOffset);
 		static_assert(ClusteredLighting::kMaxLights == kClusterLightLimit);
 
+	}
+
+	Startup::Program Startup::BuildClusters(ID3D12Device* native, bool)
+	{
+		const auto shader = Util::FileHelpers::ReadBoundedBinary(
+			Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "BuildLightClusters.dxil", VideoMemoryBudget::kMiB);
+		const D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
+		D3D12_ROOT_PARAMETER params[5]{};
+		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+		params[2].DescriptorTable = { 1, &range };
+		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+		params[3].Descriptor.ShaderRegister = 1;
+		params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+		params[4].Descriptor.ShaderRegister = 1;
+		const D3D12_ROOT_SIGNATURE_DESC signature{ UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
+		winrt::com_ptr<ID3DBlob> serialized, errors;
+		DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put()));
+		winrt::com_ptr<ID3D12RootSignature> newRoot;
+		DX::ThrowIfFailed(native->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
+		newRoot->SetName(L"NativeLLF::WorldClusterRoot");
+		D3D12_COMPUTE_PIPELINE_STATE_DESC description{};
+		description.pRootSignature = newRoot.get();
+		description.CS = { shader.data(), shader.size() };
+		winrt::com_ptr<ID3D12PipelineState> newPipeline;
+		DX::ThrowIfFailed(native->CreateComputePipelineState(&description, IID_PPV_ARGS(newPipeline.put())));
+		newPipeline->SetName(L"NativeLLF::WorldClusterPipeline");
+		return { std::move(newRoot), std::move(newPipeline) };
 	}
 
 	struct NativeClusters::Slot
@@ -107,37 +137,13 @@ namespace DX12Native
 			if (!nativeBackend)
 				throw std::runtime_error(reason);
 			auto* native = nativeBackend->d3d12Device.get();
-			const auto shader = Util::FileHelpers::ReadBoundedBinary(
-				Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "BuildLightClusters.dxil", VideoMemoryBudget::kMiB);
-			const D3D12_DESCRIPTOR_RANGE range{ D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
-			D3D12_ROOT_PARAMETER params[5]{};
-			params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-			params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-			params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-			params[2].DescriptorTable = { 1, &range };
-			params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-			params[3].Descriptor.ShaderRegister = 1;
-			params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-			params[4].Descriptor.ShaderRegister = 1;
-			const D3D12_ROOT_SIGNATURE_DESC signature{ UINT(std::size(params)), params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE };
-			winrt::com_ptr<ID3DBlob> serialized, errors;
-			DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put()));
-			winrt::com_ptr<ID3D12RootSignature> newRoot;
-			DX::ThrowIfFailed(native->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(newRoot.put())));
-			newRoot->SetName(L"NativeLLF::WorldClusterRoot");
-			D3D12_COMPUTE_PIPELINE_STATE_DESC description{};
-			description.pRootSignature = newRoot.get();
-			description.CS = { shader.data(), shader.size() };
-			winrt::com_ptr<ID3D12PipelineState> newPipeline;
-			DX::ThrowIfFailed(native->CreateComputePipelineState(&description, IID_PPV_ARGS(newPipeline.put())));
-			newPipeline->SetName(L"NativeLLF::WorldClusterPipeline");
-
+			auto program = Startup::AcquireOrBuild(native, Startup::Stage::Clusters, Startup::BuildClusters);
 			ready.Create(native, nativeBackend->d3d11Device.get(), "NativeLLF::WorldClustersReady");
 			consumed.Create(native, nativeBackend->d3d11Device.get(), "NativeLLF::WorldClustersConsumed");
 			backend = *nativeBackend;
 			backend.commandQueue->SetName(L"NativeLLF::WorldClusterQueue");
-			root = std::move(newRoot);
-			pipeline = std::move(newPipeline);
+			root = std::move(program.root);
+			pipeline = std::move(program.pipeline);
 		}
 
 		std::shared_ptr<Slot> Allocate(uint32_t capacity, uint32_t directStride)
