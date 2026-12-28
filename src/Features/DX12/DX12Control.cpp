@@ -205,13 +205,37 @@ void DX12Control::DrawIlluminationSettings()
 		return true;
 	};
 
-	const auto trace = [&](const char* id, DX12::IlluminationTrace& signal, DX12::NativeFilterSettings* native = nullptr) {
-		ImGui::PushID(id);
+	const auto sampling = [](auto& signal) {
 		bool edited = false;
 		edited |= Util::CheckboxTip(T("menu.dx12.illumination.quarter", "Quarter trace"), &signal.quarter,
 			T("menu.dx12.illumination.quarter_tip", "Trace one sample per 2 by 2 block, then upsample. Checkerboard can halve the remaining samples."));
 		edited |= Util::CheckboxTip(T("menu.dx12.illumination.checker", "Checkerboard"), &signal.checkerboard,
 			T("menu.dx12.illumination.checker_tip", "Trace alternating pixels on the selected trace grid. The pattern swaps each frame."));
+		return edited;
+	};
+
+	const auto nativeTrace = [&](const char* id, DX12::IlluminationSampling& signal, DX12::NativeFilterSettings& native) {
+		ImGui::PushID(id);
+		bool edited = sampling(signal);
+		if (ImGui::TreeNode(T("menu.dx12.illumination.native_settings", "Native universal settings"))) {
+			ImGui::TextWrapped("%s", T("menu.dx12.illumination.native_help", "Blend nearby samples with one previous frame. Higher normal agreement and lower depth tolerance protect edges."));
+			edited |= slider(T("menu.dx12.illumination.native_spatial", "Spatial strength"), native.spatialStrength, native.kSpatial, "%.2f");
+			edited |= slider(T("menu.dx12.illumination.native_history", "Previous frame weight"), native.historyWeight, native.kTemporal, "%.2f");
+			edited |= slider(T("menu.dx12.illumination.native_normal", "Minimum normal agreement"), native.normalAgreement, native.kNormal, "%.3f");
+			edited |= slider(T("menu.dx12.illumination.native_depth", "Relative depth tolerance"), native.depthTolerance, native.kDepth, "%.3f");
+			if (ImGui::Button(T("menu.dx12.illumination.native_reset", "Reset signal to Native defaults"))) {
+				native = {};
+				edited = true;
+			}
+			ImGui::TreePop();
+		}
+		ImGui::PopID();
+		return edited;
+	};
+
+	const auto trace = [&](const char* id, DX12::IlluminationTrace& signal) {
+		ImGui::PushID(id);
+		bool edited = sampling(signal);
 		const char* choices[]{
 			T("menu.dx12.illumination.native", "Native universal"),
 			T("menu.dx12.illumination.regenerate", "FSR Ray Regeneration")
@@ -222,18 +246,6 @@ void DX12Control::DrawIlluminationSettings()
 			edited = true;
 		}
 		Util::HoverTip(T("menu.dx12.illumination.denoiser_tip", "Native filters this signal using surface motion and nearby samples. FSR uses its own history and falls back to Native when unavailable."));
-		if (!signal.rayRegeneration && native && ImGui::TreeNode(T("menu.dx12.illumination.native_settings", "Native universal settings"))) {
-			ImGui::TextWrapped("%s", T("menu.dx12.illumination.native_help", "Blend nearby samples with one previous frame. Higher normal agreement and lower depth tolerance protect edges."));
-			edited |= slider(T("menu.dx12.illumination.native_spatial", "Spatial strength"), native->spatialStrength, native->kSpatial, "%.2f");
-			edited |= slider(T("menu.dx12.illumination.native_history", "Previous frame weight"), native->historyWeight, native->kTemporal, "%.2f");
-			edited |= slider(T("menu.dx12.illumination.native_normal", "Minimum normal agreement"), native->normalAgreement, native->kNormal, "%.3f");
-			edited |= slider(T("menu.dx12.illumination.native_depth", "Relative depth tolerance"), native->depthTolerance, native->kDepth, "%.3f");
-			if (ImGui::Button(T("menu.dx12.illumination.native_reset", "Reset signal to Native defaults"))) {
-				*native = {};
-				edited = true;
-			}
-			ImGui::TreePop();
-		}
 		if (signal.rayRegeneration && ImGui::TreeNode(T("menu.dx12.illumination.fsr_settings", "FSR Ray Regeneration settings"))) {
 			auto& fsr = signal.fsr;
 			const auto overrideValue = [&](const char* name, float& value, Util::Range range, float initial, const char* format) {
@@ -318,7 +330,7 @@ void DX12Control::DrawIlluminationSettings()
 		ImGui::EndDisabled();
 
 		if (values.occlusion == DX12::AmbientOcclusion::RayTraced)
-			changed |= trace("Occlusion", values.aoTrace, &values.aoNative);
+			changed |= nativeTrace("Occlusion", values.aoTrace, values.aoNative);
 		Util::EndPillTabItem();
 	}
 	if (Util::BeginPillTabItem(T("menu.dx12.illumination.reflections", "Reflections"))) {
@@ -332,9 +344,9 @@ void DX12Control::DrawIlluminationSettings()
 		Util::HoverTip(T("menu.dx12.illumination.max_roughness_tip", "Lower this to trace reflections only on smoother opaque surfaces."));
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_reflections", "Offscreen reflections"), &values.offscreenReflections,
 			T("menu.dx12.illumination.offscreen_reflections_tip", "Use low-resolution diffuse textures for reflected surfaces with no recent screen sample."));
-		changed |= trace("Reflections", values.reflectionTrace, &values.reflectionNative);
+		changed |= nativeTrace("Reflections", values.reflectionTrace, values.reflectionNative);
 		changed |= ImGui::Checkbox(T("menu.dx12.illumination.water", "Trace water reflections"), &values.waterReflections);
-		Util::HoverTip(T("menu.dx12.illumination.water_tip", "Water uses the same ray, checkerboard pattern and regeneration settings as other reflections. A water surface takes priority over the surface beneath it."));
+		Util::HoverTip(T("menu.dx12.illumination.water_tip", "Water shares the sampling pattern and native filter with opaque reflections. It takes priority over the surface beneath it."));
 		ImGui::BeginDisabled(!values.waterReflections);
 		if (slider(T("menu.dx12.illumination.water_strength", "Water reflection strength"), values.waterReflectionStrength, values.kRoughness, "%.2f")) {
 			values.waterReflectionStrength = Util::QuantizeFloat(values.waterReflectionStrength, values.kReflectionStep);

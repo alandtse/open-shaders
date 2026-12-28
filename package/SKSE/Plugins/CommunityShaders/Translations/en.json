@@ -7795,7 +7795,7 @@
     "menu.dx12.illumination.water": "Trace water reflections",
     "menu.dx12.illumination.water_strength": "Water reflection strength",
     "menu.dx12.illumination.water_strength_tip": "0.00 disables reflections. 1.00 makes water a mirror.",
-    "menu.dx12.illumination.water_tip": "Water uses the same ray, checkerboard pattern and regeneration settings as other reflections. A water surface takes priority over the surface beneath it.",
+    "menu.dx12.illumination.water_tip": "Water shares the sampling pattern and native filter with opaque reflections. It takes priority over the surface beneath it.",
     "menu.dx12.master.active_mode": "Current session: %s",
     "menu.dx12.master.illumination_replaced": "Raytraced Illumination replaces this feature for the current session.",
     "menu.dx12.master.illumination_summary": "Keeps DX11 rendering and PBR materials. Adds ray-traced shadows and indirect lighting, plus procedural water, ice and snow. Replaces Screen Space GI and Dynamic Cubemaps.",

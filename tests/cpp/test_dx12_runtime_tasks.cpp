@@ -194,7 +194,7 @@ TEST_CASE("Moving illumination metadata follows material ranges and UV contents"
 	CHECK_FALSE(actor.SameMovingSurface(next));
 }
 
-TEST_CASE("Illumination presets retain each signal's sampling and FSR overrides", "[dx12][runtime-task]")
+TEST_CASE("Illumination presets retain sampling, native filters and supported FSR overrides", "[dx12][runtime-task]")
 {
 	using namespace DX12;
 	IlluminationSettings settings;
@@ -206,8 +206,10 @@ TEST_CASE("Illumination presets retain each signal's sampling and FSR overrides"
 	settings.occlusion = AmbientOcclusion::RayTraced;
 	settings.shadowTrace = { true, true, true, { 15.f, 0.2f, 20.f, 3.f, 0.9f, 0.04f } };
 	settings.giTrace = { false, true, false, { 8.f, 0.7f, 10.f, 1.f, 0.f, 0.1f } };
-	settings.aoTrace = { true, true, false, { 64.f, 0.3f, 1.f, 4.f, 0.1f, 0.07f } };
-	settings.reflectionTrace = { true, false, true, { 4.f, 0.5f, 15.f, 0.f, 1.f, 0.02f } };
+	settings.aoTrace = { .checkerboard = true, .quarter = false };
+	settings.reflectionTrace = { .checkerboard = true };
+	settings.aoNative = { 0.5f, 0.25f, 0.8f, 0.02f };
+	settings.reflectionNative = { 1.5f, 0.75f, 0.95f, 0.05f };
 	const nlohmann::json saved = settings;
 	CHECK(nlohmann::json::parse(saved.dump()).get<IlluminationSettings>() == settings);
 
@@ -222,29 +224,55 @@ TEST_CASE("Illumination presets retain each signal's sampling and FSR overrides"
 	CHECK(old.giTrace.fsr == IlluminationSettings{}.giTrace.fsr);
 }
 
+TEST_CASE("Legacy FSR options for AO and reflections are ignored on load and omitted on save", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	using namespace DX12Native;
+	const auto legacy = nlohmann::json::parse(R"({
+		"aoTrace": {"quarter":false, "rayRegeneration":true, "fsr":{"normalStrength":33}},
+		"reflectionTrace": {"checkerboard":true, "rayRegeneration":true, "fsr":{"radianceClip":2}},
+		"aoNative": {"historyWeight":0.25},
+		"reflectionNative": {"historyWeight":0.75}
+	})");
+	const auto settings = legacy.get<IlluminationSettings>();
+	CHECK(settings.aoNative.historyWeight == 0.25f);
+	CHECK(settings.reflectionNative.historyWeight == 0.75f);
+	CHECK(settings.giTrace == IlluminationSettings{}.giTrace);
+	CHECK(settings.shadowTrace == IlluminationSettings{}.shadowTrace);
+	const IlluminationPlan plan(settings);
+	CHECK(plan.quarter == (kHitGI | kHitReflection));
+	CHECK(plan.checker == kHitReflection);
+	CHECK(plan.regeneration == kHitGI);
+	const nlohmann::json saved = settings;
+	CHECK(saved.at("aoTrace") == nlohmann::json::parse(R"({"quarter":false,"checkerboard":false})"));
+	CHECK(saved.at("reflectionTrace") == nlohmann::json::parse(R"({"quarter":true,"checkerboard":true})"));
+	CHECK(settings.HistoryResetMask(saved.get<IlluminationSettings>()) == 0);
+}
+
 TEST_CASE("Malformed illumination settings cannot override other signals", "[dx12][runtime-task]")
 {
 	using namespace DX12;
 	const nlohmann::json input = {
 		{ "reflectionTrace", nullptr },
 		{ "shadowTrace", { { "quarter", "yes" }, { "fsr", false } } },
-		{ "aoTrace", { { "fsr", { { "maxRadiance", 0 }, { "stabilityBias", -5 }, { "normalStrength", 999 },
-			{ "radianceClip", "invalid" }, { "kernelRelaxation", 1.5 }, { "disocclusionThreshold", std::numeric_limits<float>::infinity() } } } } },
+		{ "aoTrace", { { "quarter", 0 }, { "checkerboard", "true" } } },
+		{ "giTrace", { { "fsr", { { "maxRadiance", 0 }, { "stabilityBias", -5 }, { "normalStrength", 999 },
+									{ "radianceClip", "invalid" }, { "kernelRelaxation", 1.5 }, { "disocclusionThreshold", std::numeric_limits<float>::infinity() } } } } },
 		{ "emitterRadius", -10 }, { "angularRadius", 100 }, { "reflectionGlossiness", 1.2 }, { "occlusion", 999 }
 	};
 	const auto settings = input.get<IlluminationSettings>();
 	CHECK(settings.shadowTrace == IlluminationSettings{}.shadowTrace);
-	CHECK(settings.reflectionTrace == IlluminationTrace{});
-	CHECK(settings.giTrace == IlluminationSettings{}.giTrace);
+	CHECK(settings.reflectionTrace == IlluminationSampling{});
+	CHECK(settings.aoTrace == IlluminationSampling{});
 	CHECK(settings.occlusion == AmbientOcclusion::RayTraced);
 	CHECK(settings.emitterRadius == settings.kEmitterRadius.minimum);
 	CHECK(settings.angularRadius == settings.kAngularRadius.maximum);
 	CHECK(settings.reflectionGlossiness == 1.f);
-	const auto& fsr = settings.aoTrace.fsr;
+	const auto& fsr = settings.giTrace.fsr;
 	CHECK(fsr.maxRadiance == fsr.kRadiance.minimum);
 	CHECK(fsr.stabilityBias == fsr.kDefault);
 	CHECK(fsr.normalStrength == fsr.kNormal.maximum);
-	CHECK(fsr.radianceClip == fsr.kDefault);
+	CHECK(fsr.radianceClip == IlluminationSettings{}.giTrace.fsr.radianceClip);
 	CHECK(fsr.kernelRelaxation == fsr.kRelaxation.maximum);
 	CHECK(fsr.disocclusionThreshold == fsr.kDefault);
 }
@@ -260,7 +288,10 @@ TEST_CASE("Water strength spans one hundred steps independently of opaque reflec
 		const auto expected = std::clamp(step, 0, 100) / 100.f;
 		CHECK(Util::ApproxEqual(settings.waterReflectionStrength, expected, Util::kNormalizedRangeEpsilon));
 		CHECK(settings.TraceWater() == (expected > 0));
-		CHECK(IlluminationPlan(settings).active == (expected > 0 ? kHitReflection : 0u));
+		const IlluminationPlan water(settings);
+		CHECK(water.active == (expected > 0 ? kHitReflection : 0u));
+		CHECK(water.regeneration == 0);
+		CHECK(water.DenoiseOutputs(kHitSignals) == water.active);
 		CHECK(settings.reflectionGlossiness == 0.75f);
 	}
 	IlluminationSettings settings;
@@ -293,20 +324,27 @@ TEST_CASE("Illumination sampling, checkerboard and regeneration are independent 
 	CHECK(quarter.regeneration == kHitGI);
 	CHECK(ReceiverExtent(1921) == 961);
 	CHECK(ReceiverExtent(1081) == 541);
-	settings.giTrace = { true, false, false };
-	settings.aoTrace = { false, true, true };
-	settings.reflectionTrace = { true, true, true };
+	settings.giTrace = { true, true, false };
+	settings.reflectionTrace.checkerboard = true;
 	const IlluminationPlan mixed(settings);
 	CHECK(mixed.scale == 1);
 	CHECK(mixed.quarter == (kHitAO | kHitReflection));
 	CHECK(mixed.checker == (kHitGI | kHitReflection));
-	CHECK(mixed.regeneration == (kHitAO | kHitReflection));
+	CHECK(mixed.regeneration == kHitGI);
 	CHECK(mixed.denoise == kHitSignals);
 	CHECK(mixed.DenoiseOutputs(0) == (kHitGI | kHitReflection));
-	CHECK(mixed.DenoiseOutputs(mixed.regeneration) == kHitGI);
-	CHECK(mixed.DenoiseOutputs(kHitGI | kHitReflection) == kHitGI);
-	CHECK(mixed.DenoiseOutputs(kHitGI | kHitAO) == kHitReflection);
-	CHECK(mixed.DenoiseOutputs(kHitSignals) == 0);
+	CHECK(mixed.DenoiseOutputs(kHitGI) == (kHitGI | kHitReflection));
+	CHECK(mixed.DenoiseOutputs(kHitSignals) == (kHitGI | kHitReflection));
+
+	settings.occlusion = AmbientOcclusion::Off;
+	const IlluminationPlan withoutAO(settings);
+	CHECK(withoutAO.DenoiseOutputs(0) == (kHitGI | kHitReflection));
+	CHECK(withoutAO.DenoiseOutputs(kHitGI) == kHitReflection);
+	CHECK(withoutAO.DenoiseOutputs(kHitSignals) == kHitReflection);
+	settings.giTrace.rayRegeneration = false;
+	const IlluminationPlan native(settings);
+	CHECK(native.regeneration == 0);
+	CHECK(native.DenoiseOutputs(kHitSignals) == (kHitGI | kHitReflection));
 	settings.enableGI = false;
 	CHECK(IlluminationPlan(settings).scale == 2);
 }
@@ -317,15 +355,15 @@ TEST_CASE("Ray AO schedules independently and screen AO requires no indirect tra
 	using namespace DX12Native;
 	IlluminationSettings settings;
 	settings.giStrength = settings.reflectionStrength = settings.waterReflectionStrength = 0;
-	settings.aoTrace = { true, true, false };
+	settings.aoTrace = { .checkerboard = true, .quarter = false };
 	settings.occlusion = AmbientOcclusion::RayTraced;
 	const IlluminationPlan ao(settings);
 	CHECK(ao.active == kHitAO);
-	CHECK(ao.regeneration == kHitAO);
+	CHECK(ao.regeneration == 0);
 	CHECK(ao.checker == kHitAO);
 	CHECK(ao.quarter == 0);
 	CHECK(ao.DenoiseOutputs(0) == kHitGI);
-	CHECK(ao.DenoiseOutputs(kHitAO) == 0);
+	CHECK(ao.DenoiseOutputs(kHitAO) == kHitGI);
 	CHECK((settings.OcclusionFlags() & (kHitScreenAO | kHitRayAO)) == kHitRayAO);
 	settings.occlusion = AmbientOcclusion::ScreenSpace;
 	CHECK((settings.OcclusionFlags() & (kHitScreenAO | kHitRayAO)) == kHitScreenAO);

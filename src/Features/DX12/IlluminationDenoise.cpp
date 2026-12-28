@@ -116,12 +116,12 @@ namespace DX12Native
 			desc.ArraySize = desc.MipLevels = desc.SampleDesc.Count = 1;
 			desc.Format = kRadianceFormat;
 			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-			if (signals & kIlluminationRRSpecular)
+			if (signals & kHitReflection)
 				reflectionOutput = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), device, "RaytracedIllumination::ReflectionOutput");
 			for (auto& side : history) {
 				side.guide = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, guide, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
 					L"RaytracedIllumination::HistoryGuide");
-				if (signals & kIlluminationRRGI)
+				if (signals & kHitGI)
 					side.diffuse = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), device, "RaytracedIllumination::DiffuseHistory");
 				if (reflectionOutput)
 					side.spatialReflection = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, spatial, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -141,10 +141,11 @@ namespace DX12Native
 			const float x = graphics->projectionPosScaleX * float(width) * 0.5f;
 			const float y = -graphics->projectionPosScaleY * float(height) * 0.5f;
 			const bool contiguous = valid && lastFrame + 1 == inputs.frame && lastScope == inputs.scope;
+			regenerated &= kHitGI;
 			const UINT reset = inputs.resetSignals | (lastRegenerated ^ regenerated);
-			const UINT channels = (signals & kIlluminationRRSpecular) |
-			                      (inputs.settings->TraceGI() ? kIlluminationRRGI : 0u) |
-			                      (inputs.settings->TraceAO() ? kIlluminationRRAO : 0u);
+			const UINT channels = (signals & kHitReflection) |
+			                      (inputs.settings->TraceGI() ? kHitGI : 0u) |
+			                      (inputs.settings->TraceAO() ? kHitAO : 0u);
 			const UINT quarter = inputs.scale == 1 ? inputs.quarter : 0u;
 			const UINT native = channels & ~regenerated;
 			const Constants params{ width, height, native, contiguous ? native & ~reset : 0u, jitterX - x, jitterY - y,
@@ -156,7 +157,7 @@ namespace DX12Native
 				if (texture)
 					barriers[count++] = CD3DX12_RESOURCE_BARRIER::Transition(texture, before, after);
 			};
-			const bool readGI = (params.history & kIlluminationRRGI) != 0;
+			const bool readGI = (params.history & kHitGI) != 0;
 			if (readGI)
 				transition(previous.Diffuse(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			transition(next.Diffuse(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -165,8 +166,7 @@ namespace DX12Native
 			if (reflectionOutput)
 				transition(reflectionOutput->resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			const UINT transitions = count;
-			constexpr UINT kDiffuseChannels = kIlluminationRRGI | kIlluminationRRAO;
-			if ((native & kDiffuseChannels) && (regenerated & kDiffuseChannels))
+			if ((native & kHitAO) && regenerated)
 				barriers[count++] = CD3DX12_RESOURCE_BARRIER::UAV(inputs.diffuse);
 			commands->ResourceBarrier(count, barriers.data());
 			ID3D12DescriptorHeap* heaps[]{ next.heap.get() };

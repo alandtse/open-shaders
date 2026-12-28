@@ -74,7 +74,6 @@ namespace DX12Native
 		};
 		static_assert(sizeof(TraceConstants) == D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
 		static_assert(offsetof(TraceConstants, checkerMask) == 248);
-		static_assert(kHitGI == kIlluminationRRGI && kHitReflection == kIlluminationRRSpecular && kHitAO == kIlluminationRRAO);
 		constexpr UINT kGeometryStart = kInputCount + kOutputCount + 1;
 
 		struct Targets

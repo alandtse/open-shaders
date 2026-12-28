@@ -4,6 +4,7 @@
 #include "DX12NativeShadowTrace.h"
 #include "Globals.h"
 #include "GpuPass.h"
+#include "IlluminationSettings.h"
 #include "IlluminationShadowFilter.h"
 #include "NativeResourceUpload.h"
 #include "Utils/FileSystem.h"
@@ -38,7 +39,6 @@ struct FfxApiFloatBounds
 #include <FidelityFX/denoisers/include/ffx_denoiser.h>
 
 #include <array>
-#include <bit>
 #include <cstring>
 #include <directx/d3dx12.h>
 #include <format>
@@ -51,7 +51,6 @@ namespace DX12Native
 {
 	namespace
 	{
-		constexpr uint32_t kAll = kIlluminationRRGI | kIlluminationRRSpecular | kIlluminationRRAO;
 		enum TextureSlot : UINT
 		{
 			Depth,
@@ -60,30 +59,23 @@ namespace DX12Native
 			SpecularAlbedo,
 			DiffuseAlbedo,
 			DiffuseIn,
-			SpecularIn,
 			DiffuseOut,
-			SpecularOut,
-			OcclusionIn,
-			OcclusionOut,
 			TextureCount
 		};
-		constexpr UINT kUavCount = 3 + TextureCount;
+		constexpr UINT kUavCount = 2 + TextureCount;
+		static_assert(DiffuseOut + 1 == TextureCount);
 
 		struct Constants
 		{
-			uint32_t width, height, signals, checker, frame, resolve, stride, targetWidth, targetHeight;
+			uint32_t width, height, checker, frame, resolve, stride, targetWidth, targetHeight;
 		};
 		constexpr UINT kWords = sizeof(Constants) / sizeof(uint32_t);
 
 		constexpr uint32_t ToSdkSignals(uint32_t signals)
 		{
 			uint32_t flags = 0;
-			if (signals & kIlluminationRRGI)
+			if (signals & kHitGI)
 				flags |= FFX_DENOISER_SIGNAL_INDIRECT_DIFFUSE;
-			if (signals & kIlluminationRRSpecular)
-				flags |= FFX_DENOISER_SIGNAL_INDIRECT_SPECULAR;
-			if (signals & kIlluminationRRAO)
-				flags |= FFX_DENOISER_SIGNAL_AMBIENT_OCCLUSION;
 			if (signals & kIlluminationRRShadow)
 				flags |= FFX_DENOISER_SIGNAL_DIRECT_DIFFUSE;
 			return flags;
@@ -91,8 +83,6 @@ namespace DX12Native
 
 		constexpr DXGI_FORMAT Format(UINT slot)
 		{
-			if (slot == OcclusionIn || slot == OcclusionOut)
-				return DXGI_FORMAT_R16_FLOAT;
 			if (slot == Depth)
 				return DXGI_FORMAT_R32_FLOAT;
 			if (slot == Motion)
@@ -140,7 +130,6 @@ namespace DX12Native
 			std::array<winrt::com_ptr<ID3D12Resource>, TextureCount> textures;
 			std::array<FfxApiResource, TextureCount> resources{};
 			std::array<D3D12_RESOURCE_BARRIER, TextureCount> packed{};
-			UINT packedCount = 0;
 			winrt::com_ptr<ID3D12DescriptorHeap> heap;
 			FfxApiDimensions2D size{};
 			uint32_t signals = 0, checker = 0;
@@ -224,7 +213,7 @@ namespace DX12Native
 				constexpr UINT kMinimumProviderExtent = 64;
 				if (width < kMinimumProviderExtent || height < kMinimumProviderExtent)
 					throw std::runtime_error("trace grid too small for FidelityFX");
-				if (!std::has_single_bit(mask) || !(mask & (kAll | kIlluminationRRShadow)))
+				if (mask != kHitGI && mask != kIlluminationRRShadow)
 					throw std::invalid_argument("expected one ray regeneration signal");
 				signals = mask;
 				checker = mask & checkerMask;
@@ -241,17 +230,8 @@ namespace DX12Native
 				};
 				for (UINT slot = Depth; slot <= DiffuseAlbedo; ++slot)
 					add(slot, size.width);
-				UINT outputSlot = TextureCount;
-				const auto addSignal = [&](uint32_t bit, UINT input, UINT output) {
-					if (signals & bit) {
-						add(input, checker & bit ? size.width / 2 : size.width);
-						add(output, size.width);
-						outputSlot = output;
-					}
-				};
-				addSignal(kIlluminationRRGI | kIlluminationRRShadow, DiffuseIn, DiffuseOut);
-				addSignal(kIlluminationRRAO, OcclusionIn, OcclusionOut);
-				addSignal(kIlluminationRRSpecular, SpecularIn, SpecularOut);
+				add(DiffuseIn, checker ? size.width / 2 : size.width);
+				add(DiffuseOut, size.width);
 				if (bytes > VideoMemoryBudget::Query(device, 0).effectiveBytes)
 					throw std::runtime_error("insufficient memory for ray regeneration");
 
@@ -271,16 +251,12 @@ namespace DX12Native
 					throw std::runtime_error(std::format("FidelityFX context creation failed ({})", uint32_t(status)));
 
 				for (UINT i = 0; i < TextureCount; ++i) {
-					if (!descs[i].Width)
-						continue;
 					textures[i] = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, descs[i],
 						D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"RaytracedIllumination::RayRegeneration");
 					auto* texture = textures[i].get();
 					resources[i] = ffxApiGetResourceDX12(texture, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
-					if (i != outputSlot)
-						packed[packedCount++] = CD3DX12_RESOURCE_BARRIER::UAV(texture);
+					packed[i] = CD3DX12_RESOURCE_BARRIER::UAV(texture);
 				}
-				packed[packedCount] = CD3DX12_RESOURCE_BARRIER::UAV(textures[outputSlot].get());
 				logger::info("[Raytraced Illumination] FSR RR signals {} at {}x{}, checker mask {}, estimated {} MiB.",
 					signals, width, height, checker, bytes / VideoMemoryBudget::kMiB);
 			}
@@ -301,7 +277,7 @@ namespace DX12Native
 					dst.ptr += step;
 					device->CreateUnorderedAccessView(resource, nullptr, &view, dst);
 				};
-				for (auto* output : { inputs.diffuse, inputs.specular, inputs.distances })
+				for (auto* output : { inputs.diffuse, inputs.distances })
 					append(output, output->GetDesc().Format);
 				for (UINT i = 0; i < TextureCount; ++i)
 					append(textures[i].get(), Format(i));
@@ -334,34 +310,28 @@ namespace DX12Native
 				dispatch.flags = FFX_DENOISER_DISPATCH_NON_ENCODED_ALBEDO;
 				if (reset || !hasHistory || lastFrame + 1 != frame || lastScope != scope)
 					dispatch.flags |= FFX_DENOISER_DISPATCH_RESET;
-				ffxDispatchDescDenoiserAmbientOcclusion occlusion{};
 				ffxDispatchDescDenoiserDirectDiffuse shadow{};
 				ffxDispatchDescDenoiserIndirectDiffuse diffuse{};
-				ffxDispatchDescDenoiserIndirectSpecular specular{};
-				auto* tail = &dispatch.header;
-				const auto append = [&](auto& item, ffxStructType_t type, uint32_t bit, UINT input, UINT output) {
-					if (!(signals & bit))
-						return;
+				const auto bind = [&](auto& item, ffxStructType_t type) {
 					item.header.type = type;
-					item.signal.input = resources[input];
-					item.signal.output = resources[output];
-					item.signal.checkerboardOrigin = (checker & bit) ? frame & 1u : 0u;
-					tail->pNext = &item.header;
-					tail = &item.header;
+					item.signal.input = resources[DiffuseIn];
+					item.signal.output = resources[DiffuseOut];
+					item.signal.checkerboardOrigin = checker ? frame & 1u : 0u;
+					dispatch.header.pNext = &item.header;
 				};
-				append(occlusion, FFX_API_DISPATCH_DESC_TYPE_DENOISER_AMBIENT_OCCLUSION, kIlluminationRRAO, OcclusionIn, OcclusionOut);
-				append(shadow, FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE, kIlluminationRRShadow, DiffuseIn, DiffuseOut);
-				append(diffuse, FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_DIFFUSE, kIlluminationRRGI, DiffuseIn, DiffuseOut);
-				append(specular, FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_SPECULAR, kIlluminationRRSpecular, SpecularIn, SpecularOut);
+				if (signals == kIlluminationRRShadow)
+					bind(shadow, FFX_API_DISPATCH_DESC_TYPE_DENOISER_DIRECT_DIFFUSE);
+				else
+					bind(diffuse, FFX_API_DISPATCH_DESC_TYPE_DENOISER_INDIRECT_DIFFUSE);
 				// Protect the prior resolve's output read when reusing the same provider texture.
-				commands->ResourceBarrier(packedCount + UINT(hasHistory), packed.data());
+				commands->ResourceBarrier(UINT(DiffuseOut) + UINT(hasHistory), packed.data());
 				const auto status = api.Dispatch(&context, &dispatch.header);
 				if (status != FFX_API_RETURN_OK) {
 					failed = true;
 					logger::warn("[Raytraced Illumination] FSR RR dispatch failed for mask {} (FFX {}). Using native denoising.", signals, uint32_t(status));
 					return false;
 				}
-				commands->ResourceBarrier(1, &packed[packedCount]);
+				commands->ResourceBarrier(1, &packed[DiffuseOut]);
 				hasHistory = true;
 				lastFrame = frame;
 				lastScope = scope;
@@ -375,8 +345,8 @@ namespace DX12Native
 		struct Program : IlluminationFilter, Provider
 		{};
 		std::shared_ptr<Program> program;
-		std::array<std::shared_ptr<Context>, 3> contexts;
-		uint32_t signals = 0, checker = 0, quarter = 0, width = 0, height = 0;
+		std::unique_ptr<Context> context;
+		uint32_t checker = 0, quarter = 0, width = 0, height = 0;
 
 		void Initialize(ID3D12Device* device, const IlluminationFilterInputs& inputs, const State* previous)
 		{
@@ -385,7 +355,7 @@ namespace DX12Native
 			height = desc.Height;
 			if (!width || !height || inputs.receivers->GetDesc().DepthOrArraySize < kIlluminationRRInputLayers)
 				throw std::runtime_error("missing raster guides");
-			for (auto* surface : { inputs.receivers, inputs.specular, inputs.distances }) {
+			for (auto* surface : { inputs.receivers, inputs.diffuse, inputs.distances }) {
 				const auto d = surface->GetDesc();
 				if (d.Width != width || d.Height != height || d.Format != DXGI_FORMAT_R16G16B16A16_FLOAT)
 					throw std::runtime_error("incompatible regeneration surfaces");
@@ -399,77 +369,43 @@ namespace DX12Native
 				program = std::move(loaded);
 			}
 
-			const auto prepare = [&](size_t index, uint32_t requested) {
-				if (!(requested & signals))
-					return;
-				auto& context = contexts[index];
-				if (previous && previous->contexts[index] && !previous->contexts[index]->failed &&
-					!(((previous->checker ^ checker) | (previous->quarter ^ quarter)) & requested)) {
-					context = previous->contexts[index];
-					return;
-				}
-				const bool reduced = (requested & quarter) && inputs.scale == 1;
-				try {
-					context = std::make_shared<Context>();
-					context->Prepare(program->api, device, checker, requested,
-						reduced ? ReceiverExtent(width) : width, reduced ? ReceiverExtent(height) : height);
-					context->Bind(device, inputs);
-				} catch (const std::exception& e) {
-					context.reset();
-					logger::warn("[Raytraced Illumination] FSR RR setup failed for mask {}: {}. Using native denoising.", requested, e.what());
-				}
-			};
-			prepare(0, kIlluminationRRGI);
-			prepare(1, kIlluminationRRSpecular);
-			prepare(2, kIlluminationRRAO);
+			const bool reduced = quarter && inputs.scale == 1;
+			auto prepared = std::make_unique<Context>();
+			prepared->Prepare(program->api, device, checker, kHitGI,
+				reduced ? ReceiverExtent(width) : width, reduced ? ReceiverExtent(height) : height);
+			prepared->Bind(device, inputs);
+			context = std::move(prepared);
 		}
 
 		uint32_t Dispatch(ID3D12GraphicsCommandList* commands, const IlluminationFilterInputs& inputs)
 		{
-			if (!program)
+			const auto& trace = inputs.settings->giTrace;
+			if (!context || context->failed || !context->Configure(program->api, trace.fsr))
 				return 0;
 			const auto* graphics = globals::game::graphicsState;
-			uint32_t success = 0;
-			for (auto& entry : contexts) {
-				if (!entry || entry->failed)
-					continue;
-				auto& context = *entry;
-				const auto& settings = *inputs.settings;
-				const auto& trace = context.signals == kIlluminationRRGI       ? settings.giTrace :
-				                    context.signals == kIlluminationRRSpecular ? settings.reflectionTrace :
-				                                                                 settings.aoTrace;
-				if (!context.Configure(program->api, trace.fsr))
-					continue;
-				const uint32_t stride = trace.quarter && inputs.scale == 1 ? kIlluminationScale : 1;
-				const auto columns = stride == 1 ? width : ReceiverExtent(width);
-				const auto rows = context.size.height;
-				const float offset = trace.quarter ? 0.5f * (kIlluminationScale - 1) / kIlluminationScale : 0.f;
-				const float jitterX = graphics->projectionPosScaleX * float(columns) * 0.5f + offset;
-				const float jitterY = -graphics->projectionPosScaleY * float(rows) * 0.5f + offset;
-				const auto run = [&](uint32_t resolve) {
-					const Constants params{ columns, rows, context.signals, context.checker, inputs.frame, resolve, stride, width, height };
-					ID3D12DescriptorHeap* heaps[]{ context.heap.get() };
-					commands->SetDescriptorHeaps(1, heaps);
-					commands->SetComputeRootSignature(program->root.get());
-					commands->SetPipelineState(program->pipeline.get());
-					commands->SetComputeRootDescriptorTable(0, context.heap->GetGPUDescriptorHandleForHeapStart());
-					commands->SetComputeRoot32BitConstants(1, kWords, &params, 0);
-					commands->Dispatch(((resolve ? width : context.size.width) + kIlluminationGroup - 1) / kIlluminationGroup,
-						((resolve ? height : rows) + kIlluminationGroup - 1) / kIlluminationGroup, 1);
-				};
-				// AO preserves the RGB written by GI when both resolve into the same UAV.
-				if (context.signals == kIlluminationRRAO && (success & kIlluminationRRGI)) {
-					const auto ready = CD3DX12_RESOURCE_BARRIER::UAV(inputs.diffuse);
-					commands->ResourceBarrier(1, &ready);
-				}
-				run(0);
-				const bool reset = (inputs.resetSignals & context.signals) != 0;
-				if (context.Dispatch(program->api, commands, inputs.frame, inputs.scope, reset, jitterX, jitterY, globals::game::frameBufferCached.nonVR)) {
-					run(1);
-					success |= context.signals;
-				}
-			}
-			return success;
+			const uint32_t stride = trace.quarter && inputs.scale == 1 ? kIlluminationScale : 1;
+			const auto columns = stride == 1 ? width : ReceiverExtent(width);
+			const auto rows = context->size.height;
+			const float offset = trace.quarter ? 0.5f * (kIlluminationScale - 1) / kIlluminationScale : 0.f;
+			const float jitterX = graphics->projectionPosScaleX * float(columns) * 0.5f + offset;
+			const float jitterY = -graphics->projectionPosScaleY * float(rows) * 0.5f + offset;
+			const auto run = [&](uint32_t resolve) {
+				const Constants params{ columns, rows, checker, inputs.frame, resolve, stride, width, height };
+				ID3D12DescriptorHeap* heaps[]{ context->heap.get() };
+				commands->SetDescriptorHeaps(1, heaps);
+				commands->SetComputeRootSignature(program->root.get());
+				commands->SetPipelineState(program->pipeline.get());
+				commands->SetComputeRootDescriptorTable(0, context->heap->GetGPUDescriptorHandleForHeapStart());
+				commands->SetComputeRoot32BitConstants(1, kWords, &params, 0);
+				commands->Dispatch(((resolve ? width : context->size.width) + kIlluminationGroup - 1) / kIlluminationGroup,
+					((resolve ? height : rows) + kIlluminationGroup - 1) / kIlluminationGroup, 1);
+			};
+			run(0);
+			const bool reset = (inputs.resetSignals & kHitGI) != 0;
+			if (!context->Dispatch(program->api, commands, inputs.frame, inputs.scope, reset, jitterX, jitterY, globals::game::frameBufferCached.nonVR))
+				return 0;
+			run(1);
+			return kHitGI;
 		}
 	};
 
@@ -477,19 +413,18 @@ namespace DX12Native
 		const IlluminationFilterInputs& inputs, std::shared_ptr<void>& retain) noexcept
 	{
 		retain.reset();
-		const uint32_t signals = inputs.signals & kAll;
+		const uint32_t signals = inputs.signals & kHitGI;
 		const uint32_t checker = inputs.checker & signals;
-		if (!signals || !inputs.receivers || !inputs.diffuse || !inputs.specular || !inputs.distances) {
+		if (!signals || !inputs.receivers || !inputs.diffuse || !inputs.distances) {
 			active.reset();
 			return 0;
 		}
 		CS_GPU_PASS("RaytracedIllumination::RayRegeneration");
 		try {
 			const auto quarter = inputs.quarter & signals;
-			if (!active || active->signals != signals || active->checker != checker || active->quarter != quarter) {
+			if (!active || active->checker != checker || active->quarter != quarter) {
 				auto previous = std::move(active);
 				active = std::make_shared<State>();
-				active->signals = signals;
 				active->checker = checker;
 				active->quarter = quarter;
 				active->Initialize(device, inputs, previous.get());
@@ -515,8 +450,7 @@ namespace DX12Native
 		};
 		constexpr UINT kShadowWords = sizeof(ShadowConstants) / sizeof(uint32_t);
 		constexpr UINT kHistoryCount = 2;
-		constexpr TextureSlot kShadowViews[]{ Depth, Motion, Normals, SpecularAlbedo, DiffuseAlbedo, DiffuseIn, DiffuseOut };
-		constexpr UINT kShadowUavs = 1 + kHistoryCount + UINT(std::size(kShadowViews));
+		constexpr UINT kShadowUavs = 1 + kHistoryCount + TextureCount;
 		enum ShadowPhase : UINT
 		{
 			NativeFilter,
@@ -581,7 +515,7 @@ namespace DX12Native
 			append(slot.lightVisibility->resource.get(), DXGI_FORMAT_R32_UINT);
 			for (auto& side : history)
 				append(side.get(), DXGI_FORMAT_R16G16B16A16_FLOAT);
-			for (const auto view : kShadowViews)
+			for (UINT view = 0; view < TextureCount; ++view)
 				append(rr ? rr->textures[view].get() : nullptr, Format(view));
 			slot.filterLayout = self;
 			slot.filterViews = std::move(views);

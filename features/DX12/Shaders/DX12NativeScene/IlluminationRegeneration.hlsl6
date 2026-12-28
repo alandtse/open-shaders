@@ -4,25 +4,18 @@
 
 Texture2DArray<float4> Receivers : register(t0);
 RWTexture2D<float4> Diffuse : register(u0);
-RWTexture2D<float4> Specular : register(u1);
-RWTexture2D<float4> Distances : register(u2);
-RWTexture2D<float> LinearDepth : register(u3);
-RWTexture2D<float4> Motion : register(u4);
-RWTexture2D<float4> Normals : register(u5);
-RWTexture2D<float4> SpecularAlbedo : register(u6);
-RWTexture2D<float4> DiffuseAlbedo : register(u7);
-RWTexture2D<float4> DiffuseInput : register(u8);
-RWTexture2D<float4> SpecularInput : register(u9);
-RWTexture2D<float4> DiffuseOutput : register(u10);
-RWTexture2D<float4> SpecularOutput : register(u11);
-
-RWTexture2D<float> OcclusionInput : register(u12);
-RWTexture2D<float> OcclusionOutput : register(u13);
+RWTexture2D<float4> Distances : register(u1);
+RWTexture2D<float> LinearDepth : register(u2);
+RWTexture2D<float4> Motion : register(u3);
+RWTexture2D<float4> Normals : register(u4);
+RWTexture2D<float4> SpecularAlbedo : register(u5);
+RWTexture2D<float4> DiffuseAlbedo : register(u6);
+RWTexture2D<float4> DiffuseInput : register(u7);
+RWTexture2D<float4> DiffuseOutput : register(u8);
 
 cbuffer Parameters : register(b0)
 {
 	uint2 Size;
-	uint Signals;
 	uint Checker;
 	uint Frame;
 	uint Resolve;
@@ -32,17 +25,6 @@ cbuffer Parameters : register(b0)
 
 static const float kMaxSignal = 65504.0f;
 static const float kAlbedoFloor = 0.02f;
-static const float kWaterF0 = 0.0204f;
-
-bool Traced(uint2 p, uint signal)
-{
-	return !(Checker & signal) || ((p.x + p.y + Frame) & 1u) == 0;
-}
-
-uint2 InputPixel(uint2 p, uint signal)
-{
-	return uint2((Checker & signal) ? p.x >> 1u : p.x, p.y);
-}
 
 float4 InputSample(float3 radiance, float distance)
 {
@@ -55,86 +37,26 @@ void Pack(uint2 p)
 	const bool valid = all(p < Size);
 	const uint2 q = min(p, Size - 1) * Stride;
 	const float4 surface = Receivers[uint3(q, RaytracedIllumination::kSurface)];
-	const bool reflection = (Signals & kIlluminationRRSpecular) != 0;
 	const float4 diffuse = Receivers[uint3(q, RaytracedIllumination::kDiffuseDepth)];
 	const float4 specular = Receivers[uint3(q, RaytracedIllumination::kSpecularDepthDelta)];
 	const float4 motion = Receivers[uint3(q, RaytracedIllumination::kMotion)];
-	float4 reflected = 0, plane = 0, waterMotion = 0;
-	[branch] if (reflection && valid)
-		reflected = Specular[q];
-	const bool water = reflected.a >= RaytracedIllumination::kWaterHit;
-	[branch] if (water)
-	{
-		plane = Receivers[uint3(q, RaytracedIllumination::kWater)];
-		waterMotion = Receivers[uint3(q, RaytracedIllumination::kWaterMotionDepth)];
-	}
-	const float3 n = water ? RaytracedIllumination::WaveNormal(plane) : surface.xyz;
-	const float roughness = water ? RaytracedIllumination::WaveRoughness(plane) : saturate(1 - surface.w);
-	const float3 diffAlbedo = water ? kAlbedoFloor : max(diffuse.rgb, kAlbedoFloor);
-	const float3 specAlbedo = water ? kWaterF0 : max(specular.rgb, kAlbedoFloor);
-	const float depth = water ? waterMotion.z + motion.w : diffuse.w + motion.z;
-	LinearDepth[p] = valid ? depth : 0;
-	Motion[p] = water ? float4(waterMotion.xy, waterMotion.w, 0) : float4(motion.xy, specular.w, 0);
-	Normals[p] = float4(RROctNormal(n), roughness, water ? 1.0f / 3.0f : 0);
-	// The SDK reads RGB only. Keep the traced coverage here, independent of regenerated RGB.
-	DiffuseAlbedo[p] = float4(diffAlbedo, 1);
-	SpecularAlbedo[p] = float4(specAlbedo, reflected.a);
-	if (!Traced(p, Signals))
+	LinearDepth[p] = valid ? diffuse.w + motion.z : 0;
+	Motion[p] = float4(motion.xy, specular.w, 0);
+	Normals[p] = float4(RROctNormal(surface.xyz), saturate(1 - surface.w), 0);
+	DiffuseAlbedo[p] = float4(max(diffuse.rgb, kAlbedoFloor), 1);
+	SpecularAlbedo[p] = float4(max(specular.rgb, kAlbedoFloor), 0);
+	if (Checker && ((p.x + p.y + Frame) & 1u))
 		return;
-	const uint2 dst = InputPixel(p, Signals);
-	[branch] if (Signals & kIlluminationRRAO)
-		OcclusionInput[dst] = valid ? 1 - saturate(Diffuse[q].a) : 1;
-	else if (reflection)
-		SpecularInput[dst] = InputSample(reflected.rgb, valid ? Distances[q].y : 0);
-	else DiffuseInput[dst] = InputSample(valid ? Diffuse[q].rgb : 0, valid ? Distances[q].x : 0);
-}
-
-float ReflectionCoverage(uint2 p)
-{
-	const float center = SpecularAlbedo[p].a;
-	const bool water = center == RaytracedIllumination::kWaterHole;
-	if (!water && center >= 0)
-		return center;
-
-	const float plane = Receivers[uint3(p * Stride, RaytracedIllumination::kWater)].w;
-	const float4 surface = Receivers[uint3(p * Stride, RaytracedIllumination::kSurface)];
-	const float depth = LinearDepth[p];
-	static const float kMinAgreement = 0.8f;
-	static const int2 kAdjacent[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
-	[unroll] for (uint i = 0; i < 4; ++i)
-	{
-		const int2 q = int2(p) + kAdjacent[i];
-		if (any(q < 0) || any(q >= int2(Size)))
-			continue;
-		const float sampleAlpha = SpecularAlbedo[q].a;
-		if (water) {
-			if (sampleAlpha == RaytracedIllumination::kWaterHit &&
-				RaytracedIllumination::SameWaterPlane(plane, Receivers[uint3(q * Stride, RaytracedIllumination::kWater)].w))
-				return sampleAlpha;
-			continue;
-		}
-		const float4 other = Receivers[uint3(q * Stride, RaytracedIllumination::kSurface)];
-		if (sampleAlpha == 1 && dot(surface.xyz, other.xyz) >= kMinAgreement &&
-			abs(LinearDepth[q] - depth) <= IlluminationReceiver::Window(abs(depth), IlluminationReceiver::kSpatialTolerance))
-			return 1;
-	}
-	return center;
+	const uint2 dst = uint2(Checker ? p.x >> 1u : p.x, p.y);
+	DiffuseInput[dst] = InputSample(valid ? Diffuse[q].rgb : 0, valid ? Distances[q].x : 0);
 }
 
 void Apply(uint2 p)
 {
 	const uint2 center = p / Stride;
-	const bool specular = Signals & kIlluminationRRSpecular;
-	const bool ao = Signals & kIlluminationRRAO;
-	float alpha = 0;
-	[branch] if (specular)
-		alpha = Specular[p].a;
-	const bool water = alpha >= RaytracedIllumination::kWaterHit;
 	const float4 surface = Receivers[uint3(p, RaytracedIllumination::kSurface)];
-	const float4 plane = Receivers[uint3(p, RaytracedIllumination::kWater)];
-	const float depth = water ? Receivers[uint3(p, RaytracedIllumination::kWaterMotionDepth)].z :
-	                            Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a;
-	if (!depth || (specular && (alpha == 0 || alpha == RaytracedIllumination::kWaterMiss)))
+	const float depth = Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a;
+	if (!depth)
 		return;
 
 	const uint2 count = 1 + p % Stride;
@@ -147,38 +69,21 @@ void Apply(uint2 p)
 			const uint2 q = center + uint2(x, y);
 			if (any(q >= Size) || LinearDepth[q] == 0)
 				continue;
-			if (specular && ReflectionCoverage(q) != (water ? RaytracedIllumination::kWaterHit : 1))
-				continue;
 			if (Stride > 1) {
 				const float kAgreement = 0.8f;
-				if (water) {
-					if (!RaytracedIllumination::SameWaterPlane(plane.w, Receivers[uint3(q * Stride, RaytracedIllumination::kWater)].w))
-						continue;
-				} else if (dot(surface.xyz, Receivers[uint3(q * Stride, RaytracedIllumination::kSurface)].xyz) < kAgreement ||
-						   abs(depth - LinearDepth[q]) > IlluminationReceiver::Window(abs(depth), IlluminationReceiver::kSpatialTolerance))
+				if (dot(surface.xyz, Receivers[uint3(q * Stride, RaytracedIllumination::kSurface)].xyz) < kAgreement ||
+					abs(depth - LinearDepth[q]) > IlluminationReceiver::Window(abs(depth), IlluminationReceiver::kSpatialTolerance))
 					continue;
 			}
-			float3 value;
-			if (ao)
-				value = 1 - OcclusionOutput[q];
-			else
-				value = specular ? SpecularOutput[q].rgb : DiffuseOutput[q].rgb;
+			const float3 value = DiffuseOutput[q].rgb;
 			if (all(isfinite(value))) {
 				sum += clamp(value, 0, kMaxSignal);
 				weight++;
 			}
 		}
 	}
-	if (!weight)
-		return;
-	const float3 filtered = sum / weight;
-	[branch] if (specular)
-		Specular[p] = float4(filtered, water ? RaytracedIllumination::kWaterHit : 1);
-	else
-	{
-		const float4 old = Diffuse[p];
-		Diffuse[p] = ao ? float4(old.rgb, saturate(filtered.x)) : float4(filtered, old.a);
-	}
+	if (weight)
+		Diffuse[p] = float4(sum / weight, Diffuse[p].a);
 }
 
 [numthreads(kIlluminationGroup, kIlluminationGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {

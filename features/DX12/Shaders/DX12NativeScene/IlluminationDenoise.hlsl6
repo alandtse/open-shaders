@@ -1,3 +1,4 @@
+#include "Common/IlluminationHit.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/RaytracedIllumination.hlsli"
 
@@ -42,7 +43,7 @@ static const uint kReflectionMask = 3u;
 static const uint kMaxGIHistory = 12;
 static const uint kHistoryBits = 4;
 static const uint kHistoryMask = (1u << kHistoryBits) - 1u;
-static const uint kDiffuseChannels = kIlluminationRRGI | kIlluminationRRAO;
+static const uint kDiffuseChannels = kHitGI | kHitAO;
 static const FilterSettings kGI = { 1.0f, 1.0f, 0.9f, 0.015f };
 static const float kGlossTolerance = 0.15f;
 
@@ -75,7 +76,7 @@ bool Water(float alpha)
 
 bool Hole(uint signal, float4 value)
 {
-	if (signal == kIlluminationRRGI)
+	if (signal == kHitGI)
 		return value.r < 0;
 	return value.a < 0 || value.a == RaytracedIllumination::kWaterHole;
 }
@@ -115,9 +116,9 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 {
 	age = 0;
 	spatial = float4(0, 0, 0, -1);
-	const bool reflection = signal == kIlluminationRRSpecular;
-	const bool gi = (signal & kIlluminationRRGI) != 0;
-	const bool ao = (signal & kIlluminationRRAO) != 0;
+	const bool reflection = signal == kHitReflection;
+	const bool gi = (signal & kHitGI) != 0;
+	const bool ao = (signal & kHitAO) != 0;
 	const bool sampled = !Hole(signal, center);
 	if (!r.depth || (reflection && (r.gloss < 0 || center.a == 0 || center.a == RaytracedIllumination::kWaterMiss)))
 		return center;
@@ -155,13 +156,13 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 					oldAge = 1;
 				}
 			} else {
-				if (gi && (History & kIlluminationRRGI)) {
+				if (gi && (History & kHitGI)) {
 					oldAge = guide.w & kHistoryMask;
 					if (oldAge)
 						old.rgb = PreviousGI[q].rgb;
 				}
 				const uint code = (guide.w >> kHistoryBits) & kAOCodeMask;
-				oldAO = ao && (History & kIlluminationRRAO) && code != 0 && AO.historyWeight > 0;
+				oldAO = ao && (History & kHitAO) && code != 0 && AO.historyWeight > 0;
 				if (oldAO)
 					old.a = float(code - 1u) / kAOLevels;
 			}
@@ -257,22 +258,22 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 		                    AO.depthTolerance == kGI.depthTolerance;
 		uint age = 0;
 		float4 spatial = 0;
-		if (Signals & kIlluminationRRGI) {
-			const float4 filtered = Filter(p, opaque, paired ? kDiffuseChannels : kIlluminationRRGI, raw, unused, age, spatial);
+		if (Signals & kHitGI) {
+			const float4 filtered = Filter(p, opaque, paired ? kDiffuseChannels : kHitGI, raw, unused, age, spatial);
 			value.rgb = filtered.rgb;
 			metadata = age;
 			if (paired)
 				value.a = filtered.a;
 		}
-		if (Signals & kIlluminationRRAO) {
+		if (Signals & kHitAO) {
 			if (!paired)
-				value.a = Filter(p, opaque, kIlluminationRRAO, raw, unused, age, spatial).a;
+				value.a = Filter(p, opaque, kHitAO, raw, unused, age, spatial).a;
 			if (spatial.a >= 0)
 				metadata |= (1u + uint(round(saturate(spatial.a) * kAOLevels))) << kHistoryBits;
 		}
 		NextGI[p] = value;
 	}
-	[branch] if (Signals & kIlluminationRRSpecular)
+	[branch] if (Signals & kHitReflection)
 	{
 		const float4 specular = Specular[p];
 		if (Water(specular.a))
@@ -280,7 +281,7 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 		hit = Distances[p].y;
 		uint valid;
 		float4 spatial;
-		ReflectionOutput[p] = Filter(p, surface, kIlluminationRRSpecular, specular, hit, valid, spatial);
+		ReflectionOutput[p] = Filter(p, surface, kHitReflection, specular, hit, valid, spatial);
 		NextSpatialReflection[p] = spatial.rgb;
 		if (valid)
 			metadata |= (surface.water ? 2u : 1u) << kReflectionShift;

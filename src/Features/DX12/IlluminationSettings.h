@@ -36,7 +36,29 @@ namespace DX12
 		read("disocclusionThreshold", values.disocclusionThreshold, values.kDisocclusion);
 	}
 
-	/** @brief Independent sampling and reconstruction choices for a lighting signal. */
+	inline void ReadTraceToggle(const nlohmann::json& input, const char* key, bool& value)
+	{
+		if (const auto it = input.find(key); it != input.end() && it->is_boolean())
+			value = it->get<bool>();
+	}
+
+	/** @brief Ray-traced AO and reflections always use their native filters. */
+	struct IlluminationSampling
+	{
+		bool checkerboard = false;
+		bool quarter = true;
+		bool operator==(const IlluminationSampling&) const = default;
+	};
+
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(IlluminationSampling, checkerboard, quarter)
+
+	inline void from_json(const nlohmann::json& input, IlluminationSampling& values)
+	{
+		ReadTraceToggle(input, "checkerboard", values.checkerboard);
+		ReadTraceToggle(input, "quarter", values.quarter);
+	}
+
+	/** @brief Shadows and diffuse GI can also select FSR Ray Regeneration. */
 	struct IlluminationTrace
 	{
 		bool checkerboard = false;
@@ -50,13 +72,9 @@ namespace DX12
 
 	inline void from_json(const nlohmann::json& input, IlluminationTrace& values)
 	{
-		const auto toggle = [&](const char* key, bool& value) {
-			if (const auto entry = input.find(key); entry != input.end() && entry->is_boolean())
-				value = entry->get<bool>();
-		};
-		toggle("checkerboard", values.checkerboard);
-		toggle("rayRegeneration", values.rayRegeneration);
-		toggle("quarter", values.quarter);
+		ReadTraceToggle(input, "checkerboard", values.checkerboard);
+		ReadTraceToggle(input, "rayRegeneration", values.rayRegeneration);
+		ReadTraceToggle(input, "quarter", values.quarter);
 		if (const auto it = input.find("fsr"); it != input.end() && it->is_object())
 			from_json(*it, values.fsr);
 	}
@@ -114,7 +132,7 @@ namespace DX12
 		float emitterRadius = 1.f;
 		float angularRadius = 0.27f;
 		IlluminationTrace giTrace{ .rayRegeneration = true, .fsr = { .normalStrength = 16.f, .radianceClip = 4.f } };
-		IlluminationTrace reflectionTrace, aoTrace;
+		IlluminationSampling reflectionTrace, aoTrace;
 		NativeFilterSettings reflectionNative, aoNative;
 		IlluminationTrace shadowTrace{ .rayRegeneration = true,
 			.fsr = { .normalStrength = 128.f, .stabilityBias = 0.100f, .kernelRelaxation = 0.705f } };
@@ -170,7 +188,7 @@ namespace DX12
 		values = {};
 		if (!input.is_object())
 			return;
-		const auto trace = [&](const char* key, IlluminationTrace& value) {
+		const auto trace = [&](const char* key, auto& value) {
 			if (const auto it = input.find(key); it != input.end() && it->is_object())
 				from_json(*it, value);
 		};
@@ -234,7 +252,7 @@ namespace DX12
 		explicit IlluminationPlan(const IlluminationSettings& settings)
 		{
 			using namespace DX12Native;
-			const auto add = [&](uint32_t signal, const IlluminationTrace& options) {
+			const auto add = [&](uint32_t signal, const auto& options) {
 				active |= signal;
 				if (options.quarter)
 					quarter |= signal;
@@ -242,12 +260,13 @@ namespace DX12
 					scale = 1;
 				if (options.checkerboard)
 					checker |= signal;
-				if (options.rayRegeneration)
-					regeneration |= signal;
 				denoise |= signal;
 			};
-			if (settings.TraceGI())
+			if (settings.TraceGI()) {
 				add(kHitGI, settings.giTrace);
+				if (settings.giTrace.rayRegeneration)
+					regeneration = kHitGI;
+			}
 			if (settings.TraceAO())
 				add(kHitAO, settings.aoTrace);
 			if (settings.enableReflections && (settings.reflectionStrength > 0 || settings.TraceWater()))
@@ -258,7 +277,7 @@ namespace DX12
 		uint32_t DenoiseOutputs(uint32_t regenerated) const
 		{
 			using namespace DX12Native;
-			const auto native = denoise & ~regenerated;
+			const auto native = denoise & ~(regeneration & regenerated);
 			return (native & kHitReflection) | ((native & (kHitGI | kHitAO)) ? kHitGI : 0u);
 		}
 	};
