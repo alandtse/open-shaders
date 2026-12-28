@@ -471,13 +471,13 @@ VS_OUTPUT main(VS_INPUT input)
 	[branch] if (shoreWave)
 	{
 		const bool curved = (Permutation::ExtraFeatureDescriptor & kIlluminationCurvedShore) != 0;
-		const float2 strip = NativeShoreWave::StripUV(input.Position.xy, curved);
+		const NativeShoreWave::Strip strip = NativeShoreWave::GetStrip(input.Position.xy, curved);
 		// The root stays at the shoreline while the skinned vertices rise and fall.
 		const float scale = max(Permutation::ShoreWaveScale, EPSILON_DIVISION);
 		const float plane = Permutation::ShoreWaveWorldZ - BonesPivot[eyeIndex].z;
 		const float previousPlane = Permutation::ShoreWaveWorldZ - PreviousBonesPivot[eyeIndex].z;
-		waveUV = NativeShoreWave::Roll(worldPosition.z, plane, scale, strip);
-		NativeShoreWave::Roll(previousWorldPosition.z, previousPlane, scale, strip);
+		waveUV = NativeShoreWave::Roll(worldPosition.xyz, plane, scale, strip, worldMatrix);
+		NativeShoreWave::Roll(previousWorldPosition.xyz, previousPlane, scale, strip, previousWorldMatrix);
 	}
 #	endif
 

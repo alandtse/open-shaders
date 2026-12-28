@@ -11,18 +11,32 @@ namespace NativeShoreWave
 	static const float curveRise = 250;
 	static const float curveRadius = 2700;
 	static const float waveCount = 3.2;
-	static const float crestHeight = 24;
+	static const float crestHeight = 60;
 	static const float leadingCrest = 0.81;
 	static const float2 swellBend = float2(0.048, 0.019);
 	static const float2 bendFrequency = float2(13, 31);
 	static const float2 bendAcross = float2(2.7, -5.3);
 
-	float2 StripUV(float2 model, bool curved)
+#if defined(VSHADER)
+	struct Strip
 	{
-		if (curved)
-			model.y += curveRadius - sqrt(max(0, curveRadius * curveRadius - model.x * model.x)) - curveRise;
-		return model / stripSize + stripOrigin;
+		float2 uv;
+		float2 direction;
+	};
+
+	Strip GetStrip(float2 model, bool curved)
+	{
+		Strip strip;
+		strip.direction = float2(0, 1);
+		if (curved) {
+			const float arc = sqrt(max(0, curveRadius * curveRadius - model.x * model.x));
+			model.y += curveRadius - arc - curveRise;
+			strip.direction = float2(model.x, arc) / curveRadius;
+		}
+		strip.uv = model / stripSize + stripOrigin;
+		return strip;
 	}
+#endif
 
 	float Phase(float2 uv)
 	{
@@ -39,8 +53,8 @@ namespace NativeShoreWave
 
 	float Ridge(float phase)
 	{
-		const float back = 0.19;
-		const float face = 0.076;
+		const float back = 0.23;
+		const float face = 0.12;
 		const float tailStart = 0.38;
 		const float d = frac(phase + 0.5) - 0.5;
 		const float distance = d / (d < 0 ? back : face);
@@ -48,15 +62,24 @@ namespace NativeShoreWave
 	}
 
 #if defined(VSHADER)
-	float2 Roll(inout float z, float plane, float scale, float2 uv)
+	float2 Roll(inout float3 position, float plane, float scale, Strip strip, float3x4 worldMatrix)
 	{
 		const float liftRange = 128;
 		const float runup = 0.105;
 		const float baseLift = 1.5;
-		const float lift = saturate((z - plane) / (scale * liftRange));
-		const float coverage = Envelope(uv);
+		const float crestLean = 0.28;
+		const float orbitRadius = 0.22;
+		const float lift = saturate((position.z - plane) / (scale * liftRange));
+		const float coverage = Envelope(strip.uv);
+		float2 uv = strip.uv;
 		uv.y -= (lift - 0.5) * runup * coverage;
-		z = plane + scale * coverage * (baseLift + crestHeight * Ridge(Phase(uv)) * lerp(0.45, 1.0, lift));
+		const float phase = Phase(uv);
+		const float ridge = Ridge(phase);
+		const float2 direction = mul((float2x2)worldMatrix, strip.direction);
+		const float2 shoreward = direction * rsqrt(max(dot(direction, direction), EPSILON_LENGTH_SQ_DEGENERATE));
+		const float surge = crestLean * lift * ridge - orbitRadius * sin(Math::TAU * phase);
+		position.xy += shoreward * (scale * coverage * crestHeight * surge);
+		position.z = plane + scale * coverage * (baseLift + crestHeight * ridge);
 		return uv;
 	}
 #else
@@ -81,25 +104,26 @@ namespace NativeShoreWave
 		Profile wave;
 		wave.coverage = Envelope(uv);
 		wave.phase = Phase(uv) + dot(sin(uv.x * rippleFrequency + time * rippleSpeed), rippleStrength);
-		wave.ridge = Ridge(wave.phase + distortion * sin(dot(float3(worldXY, time), causticRates)));
+		wave.phase += distortion * sin(dot(float3(worldXY, time), causticRates));
+		wave.ridge = Ridge(wave.phase);
 		return wave;
 	}
 
 	float4 Surface(Profile wave, float3 viewDir)
 	{
-		const float3 troughTint = float3(0.075, 0.21, 0.245);
-		const float3 crestTint = float3(0.31, 0.62, 0.64);
-		const float3 glancingTint = float3(0.48, 0.69, 0.76);
-		const float2 opacity = float2(0.05, 0.28);
+		const float3 troughTint = float3(0.48, 0.51, 0.54);
+		const float3 crestTint = float3(0.95, 0.965, 0.98);
+		const float3 glancingTint = float3(0.91, 0.925, 0.94);
+		const float2 opacity = float2(0.025, 0.72);
 		const float grazing = pow(1 - saturate(abs(viewDir.z)), 5);
 		const float3 tint = lerp(lerp(troughTint, crestTint, wave.ridge), glancingTint, grazing);
-		const float visibility = lerp(opacity.x, opacity.y, wave.ridge) + grazing * opacity.x;
+		const float visibility = lerp(opacity.x, opacity.y, wave.ridge * wave.ridge) + grazing * opacity.x;
 		return float4(tint, visibility * wave.coverage);
 	}
 
 	float4 Foam(Profile wave, float2 uv, float2 worldXY, float3 viewDir, float time)
 	{
-		const float3 foamTint = float3(0.83, 0.94, 0.95);
+		const float3 foamTint = float3(0.99, 0.995, 1.0);
 		const float2 breakerRates = float2(37, 71);
 		const float2 breakerDrift = float2(-0.88, 1.23);
 		const float2 foamRange = float2(-0.55, 0.62);
@@ -113,9 +137,9 @@ namespace NativeShoreWave
 		const float2 eddyStrength = float2(0.92, 1.45);
 		const float2 veinWidth = float2(0.04, 0.21);
 		const float2 washLength = float2(0.03, 0.21);
-		const float2 lineWidth = float2(0.005, 0.019);
+		const float2 lineWidth = float2(0.01, 0.034);
 		const float2 detailLimit = float2(0.45, 1.35);
-		const float2 crestOpacity = float2(0.27, 0.44);
+		const float2 crestOpacity = float2(0.72, 0.92);
 		const float2 washFrequency = float2(0.058, 0.024);
 		const float washSpeed = 1.77;
 		const float veinContrast = 0.32;
