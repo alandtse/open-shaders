@@ -5,10 +5,33 @@
 #include "RE/B/BSLightingShaderMaterialBase.h"
 #include "RE/B/BSRenderPass.h"
 #include "RE/N/NiSourceTexture.h"
+#include "ShaderCache.h"
 #include "State.h"
+
+#include <mutex>
 
 namespace DX12
 {
+	/** @brief Keep the stock surface and its overlays together if shader replacement is disabled. */
+	[[nodiscard]] inline bool ShoreWaveShadersEnabled(State& state)
+	{
+		using enum RE::BSShader::Type;
+		return state.enableVShaders && state.enablePShaders && state.ShaderEnabled(Lighting) && state.ShaderEnabled(Effect) &&
+		       globals::shaderCache && globals::shaderCache->IsEnabled();
+	}
+
+	/** @brief Cull the old airborne spray separately from the skinned water and foam. */
+	[[nodiscard]] inline bool SkipShoreSplash(const RE::BSRenderPass& pass)
+	{
+		auto* state = globals::state;
+		const auto* shape = pass.geometry;
+		if (!shape || !state || !IsIlluminationWorldDraw(*state) || !IlluminationShoreSplash(shape->name, shape->parent) || !ShoreWaveShadersEnabled(*state))
+			return false;
+		static std::once_flag reported;
+		std::call_once(reported, [] { logger::info("[Raytraced Illumination] Shore wave spray suppressed"); });
+		return true;
+	}
+
 	/** @brief Publishes the current world draw's material through the existing permutation buffer. */
 	inline void UpdateIlluminationMaterial(const RE::BSRenderPass* pass)
 	{
@@ -17,8 +40,7 @@ namespace DX12
 			return;
 		auto& flags = state->permutationData.ExtraFeatureDescriptor;
 		flags &= ~(kIlluminationIce | kIlluminationSnow | kIlluminationProjectedSnow | kIlluminationShoreWave | kIlluminationCurvedShore);
-		if (!state->inWorld || state->isMapMenuOpen || state->activeReflections ||
-			!pass || !pass->shader || !pass->geometry || !pass->shaderProperty)
+		if (!IsIlluminationWorldDraw(*state) || !pass || !pass->shader || !pass->geometry || !pass->shaderProperty)
 			return;
 		const auto type = pass->shader->shaderType.get();
 		const bool foam = type == RE::BSShader::Type::Effect;
@@ -27,23 +49,25 @@ namespace DX12
 		const auto* property = pass->shaderProperty;
 		const auto& runtime = pass->geometry->GetGeometryRuntimeData();
 		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-		if (runtime.shaderProperty.get() != property)
-			return;
 		if (runtime.skinInstance) {
 			const auto* parent = pass->geometry->parent;
-			if (!state->enableVShaders || !state->enablePShaders || !runtime.alphaProperty || !runtime.alphaProperty->GetAlphaBlending() ||
-				!parent || !parent->parent || !property->flags.any(Flag::kSkinned))
+			if (!parent || !parent->parent)
 				return;
 			const auto* root = parent->parent;
 			const auto wave = IlluminationShoreWave(pass->geometry->name, parent->name, root->name, foam);
-			if (wave && state->ShaderEnabled(RE::BSShader::Type::Lighting) && state->ShaderEnabled(RE::BSShader::Type::Effect)) {
+			if (wave && ShoreWaveShadersEnabled(*state)) {
 				flags |= wave;
 				state->permutationData.ShoreWaveWorldZ = root->world.translate.z;
 				state->permutationData.ShoreWaveScale = root->world.scale;
+				static std::once_flag waterSeen, foamSeen;
+				std::call_once(foam ? foamSeen : waterSeen, [&] {
+					logger::info("[Raytraced Illumination] Shore wave {} on {} (scale {}, Z {})",
+						foam ? "foam replaced" : "surface selected", root->name.c_str(), root->world.scale, root->world.translate.z);
+				});
 			}
 			return;
 		}
-		if (foam || !DX12Native::IsLightingProperty(property, true) ||
+		if (foam || runtime.shaderProperty.get() != property || !DX12Native::IsLightingProperty(property, true) ||
 			property->flags.any(Flag::kMultiTextureLandscape, Flag::kLODLandscape, Flag::kDecal, Flag::kDynamicDecal, Flag::kSkinned, Flag::kFace, Flag::kFaceGenRGBTint))
 			return;
 		if (IlluminationProjectedSnow(uint64_t(property->flags.underlying()), property->flags.any(Flag::kProjectedUV)))

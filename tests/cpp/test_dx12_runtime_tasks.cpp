@@ -133,6 +133,37 @@ TEST_CASE("Whole interiors use enumeration and memory rather than spatial or lig
 	CHECK(ConsolidationRetryDelayMs(100) == 64000);
 }
 
+TEST_CASE("A reflection capture does not disable subsequent world materials", "[dx12][material]")
+{
+	struct DrawState
+	{
+		enum class ExtraShaderDescriptors : uint32_t
+		{
+			IsReflections = 1u << 1
+		};
+		struct
+		{
+			uint32_t ExtraShaderDescriptor = 1;
+		} permutationData;
+		bool inWorld = true;
+		bool isMapMenuOpen = false;
+		bool activeReflections = false;
+	} state;
+	constexpr auto reflection = static_cast<uint32_t>(DrawState::ExtraShaderDescriptors::IsReflections);
+
+	CHECK(DX12::IsIlluminationWorldDraw(state));
+	state.activeReflections = true;
+	state.permutationData.ExtraShaderDescriptor |= reflection;
+	CHECK_FALSE(DX12::IsIlluminationWorldDraw(state));
+	state.permutationData.ExtraShaderDescriptor &= ~reflection;
+	CHECK(DX12::IsIlluminationWorldDraw(state));
+	state.isMapMenuOpen = true;
+	CHECK_FALSE(DX12::IsIlluminationWorldDraw(state));
+	state.isMapMenuOpen = false;
+	state.inWorld = false;
+	CHECK_FALSE(DX12::IsIlluminationWorldDraw(state));
+}
+
 TEST_CASE("Illumination replaces only paired ocean wave draws", "[dx12][material]")
 {
 	using namespace DX12;
@@ -151,6 +182,36 @@ TEST_CASE("Illumination replaces only paired ocean wave draws", "[dx12][material
 	CHECK(IlluminationShoreWave("WaterFoam", idle, "Waterfall", true) == 0);
 	CHECK(IlluminationShoreWave("Spray", idle, curved, true) == 0);
 	CHECK(IlluminationShoreWave({}, {}, {}, false) == 0);
+}
+
+TEST_CASE("Shore waves suppress their original spray without hiding standalone churn", "[dx12][material]")
+{
+	struct Node
+	{
+		std::string_view name;
+		const Node* parent = nullptr;
+	};
+	using DX12::IlluminationShoreSplash;
+	Node rig{ "OceanWavesStraight" };
+	const Node base{ "OceanWavesBaseAnim", &rig };
+	const Node splash{ "WaveSplashAnim", &base };
+	Node churn{ "FXSplashLargeChurnNoRapids", &splash };
+	const Node ordered{ "OrderedRenderingNode", &churn };
+	const Node emitter{ "pWaterSPlashMid-Emitter", &ordered };
+
+	CHECK(IlluminationShoreSplash("pWaterSPlashMid", &emitter));
+	CHECK(IlluminationShoreSplash("pWaterSPlashFront", &emitter));
+	CHECK(IlluminationShoreSplash("pWaterSmall03", &emitter));
+	CHECK(IlluminationShoreSplash("PCloudSmoke07", &emitter));
+	CHECK(IlluminationShoreSplash("boundPush", &churn));
+	CHECK_FALSE(IlluminationShoreSplash("WATER", &churn));
+	rig.name = "OceanWaveCurveOuter";
+	CHECK(IlluminationShoreSplash("pWaterSmall03", &emitter));
+	rig.name = "Waterfall";
+	CHECK_FALSE(IlluminationShoreSplash("PCloudSmoke07", &emitter));
+	churn.parent = nullptr;
+	CHECK_FALSE(IlluminationShoreSplash("pWaterSPlashMid", &emitter));
+	CHECK_FALSE(IlluminationShoreSplash("boundPush", &churn));
 }
 
 TEST_CASE("Illumination borrows idle shader workers only under unthrottled demand", "[dx12][runtime-task]")

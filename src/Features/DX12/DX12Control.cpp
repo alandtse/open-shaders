@@ -645,8 +645,13 @@ void DX12Control::PreShadowMaps()
 
 bool DX12Control::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 {
-	if (!pass || !Util::IsShadowMapPass())
+	if (!pass)
 		return false;
+	if (!Util::IsShadowMapPass()) {
+		using enum RE::BSShader::Type;
+		return pass->shader && (pass->shader->shaderType == Effect || pass->shader->shaderType == Particle) &&
+		       ExecutesRaytracedIllumination() && DX12::SkipShoreSplash(*pass);
+	}
 	if (ShadowCasterManager::RejectCyclicPassChain(pass) || ShadowCasterManager::EngineShadowResetPending())
 		return true;
 	const bool freed = Util::IsRenderPassFreed(pass, Util::PassCheck::AttachedGeometry);
@@ -660,8 +665,6 @@ bool DX12Control::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 
 std::function<void()> DX12Control::OnRenderPassBegin(const RE::BSRenderPass* pass)
 {
-	if (ExecutesRaytracedIllumination())
-		DX12::UpdateIlluminationMaterial(pass);
 	return IsActive() ? Scene().OnRenderPassBegin(pass) : nullptr;
 }
 
