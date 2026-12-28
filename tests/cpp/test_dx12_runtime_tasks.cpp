@@ -12,6 +12,7 @@
 #include "Features/DX12/GeometryEquivalencePolicy.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/IlluminationCapture.h"
+#include "Features/DX12/IlluminationMaterialPolicy.h"
 #include "Features/DX12/IlluminationSettings.h"
 #include "Features/DX12/IlluminationTextures.h"
 #include "Features/DX12/NativeLightPublication.h"
@@ -130,6 +131,26 @@ TEST_CASE("Whole interiors use enumeration and memory rather than spatial or lig
 	CHECK(ConsolidationRetryDelayMs(1) == 2000);
 	CHECK(ConsolidationRetryDelayMs(3) == 8000);
 	CHECK(ConsolidationRetryDelayMs(100) == 64000);
+}
+
+TEST_CASE("Illumination replaces only paired ocean wave draws", "[dx12][material]")
+{
+	using namespace DX12;
+	constexpr auto idle = "OceanWavesShaderIdle";
+	constexpr auto straight = "OceanWavesStraight";
+	constexpr auto curved = "OceanWaveCurveOuter";
+	constexpr auto curvedFlags = kIlluminationShoreWave | kIlluminationCurvedShore;
+
+	CHECK(IlluminationShoreWave("WATER", idle, straight, false) == kIlluminationShoreWave);
+	CHECK(IlluminationShoreWave("WaterFoam", idle, straight, true) == kIlluminationShoreWave);
+	CHECK(IlluminationShoreWave("water", "oceanwavesshaderidle", "oceanwavecurveouter", false) == curvedFlags);
+	CHECK(IlluminationShoreWave("WaterFoam", idle, curved, true) == curvedFlags);
+	CHECK(IlluminationShoreWave("WaterFoam", idle, curved, false) == 0);
+	CHECK(IlluminationShoreWave("WATER", idle, straight, true) == 0);
+	CHECK(IlluminationShoreWave("WATER", "River", straight, false) == 0);
+	CHECK(IlluminationShoreWave("WaterFoam", idle, "Waterfall", true) == 0);
+	CHECK(IlluminationShoreWave("Spray", idle, curved, true) == 0);
+	CHECK(IlluminationShoreWave({}, {}, {}, false) == 0);
 }
 
 TEST_CASE("Illumination borrows idle shader workers only under unthrottled demand", "[dx12][runtime-task]")

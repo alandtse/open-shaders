@@ -3,8 +3,30 @@
 #include "../../../package/Shaders/Common/IlluminationMaterialFlags.hlsli"
 #include "Utils/StringUtils.h"
 
+#include <array>
+
 namespace DX12
 {
+	/** @brief Matches the paired draws of an animated ocean wave without claiming shared whitewater textures. */
+	[[nodiscard]] inline uint32_t IlluminationShoreWave(std::string_view shape, std::string_view parent, std::string_view root, bool foam)
+	{
+		struct Rig
+		{
+			std::string_view name;
+			uint32_t flags;
+		};
+		static constexpr std::array rigs{
+			Rig{ "OceanWavesStraight", kIlluminationShoreWave },
+			Rig{ "OceanWaveCurveOuter", kIlluminationShoreWave | kIlluminationCurvedShore }
+		};
+		if (!Util::IEquals(shape, foam ? "WaterFoam" : "WATER") || !Util::IEquals(parent, "OceanWavesShaderIdle"))
+			return 0;
+		for (const auto& rig : rigs)
+			if (Util::IEquals(root, rig.name))
+				return rig.flags;
+		return 0;
+	}
+
 	/** @brief The NIF snow flag also requires projected UVs on legacy materials. */
 	constexpr bool IlluminationProjectedSnow(uint64_t flags, bool projected)
 	{

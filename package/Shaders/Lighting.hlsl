@@ -31,6 +31,17 @@
 #include "Common/VR.hlsli"
 #include "Common/VegetationMotion.hlsli"
 
+#if defined(ENVMAP) && !defined(VR) && !defined(TRUE_PBR)
+#	if defined(VSHADER) && defined(SKINNED) && defined(VC)
+#		define SHORE_WAVE_VERTEX
+#		include "Common/NativeShoreWave.hlsli"
+#	elif defined(PSHADER) && defined(RAYTRACED_ILLUMINATION) && !defined(MODELSPACENORMALS)
+#		define SHORE_WAVE_PIXEL
+#		include "Common/NativeShoreWave.hlsli"
+#		include "Common/NativeWaterWaves.hlsli"
+#	endif
+#endif
+
 #if defined(VSHADER)
 #	include "Common/TreeWind.hlsli"
 #endif
@@ -454,6 +465,22 @@ VS_OUTPUT main(VS_INPUT input)
 			previousTreeWindSample.trunkVelocity.xy, previousTreeBendNormalTransform);
 	}
 
+#	if defined(SHORE_WAVE_VERTEX)
+	const bool shoreWave = (Permutation::ExtraFeatureDescriptor & kIlluminationShoreWave) != 0;
+	float2 waveUV = 0;
+	[branch] if (shoreWave)
+	{
+		const bool curved = (Permutation::ExtraFeatureDescriptor & kIlluminationCurvedShore) != 0;
+		const float2 strip = NativeShoreWave::StripUV(input.Position.xy, curved);
+		// The root stays at the shoreline while the skinned vertices rise and fall.
+		const float scale = max(Permutation::ShoreWaveScale, EPSILON_DIVISION);
+		const float plane = Permutation::ShoreWaveWorldZ - BonesPivot[eyeIndex].z;
+		const float previousPlane = Permutation::ShoreWaveWorldZ - PreviousBonesPivot[eyeIndex].z;
+		waveUV = NativeShoreWave::Roll(worldPosition.z, plane, scale, strip);
+		NativeShoreWave::Roll(previousWorldPosition.z, previousPlane, scale, strip);
+	}
+#	endif
+
 	float4 viewPos;
 #	if defined(SKINNED)
 	viewPos = mul(ViewProj[eyeIndex], worldPosition);
@@ -479,6 +506,10 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif
 
 	float2 uv = input.TexCoord0.xy * TexcoordOffset.zw + TexcoordOffset.xy;
+#	if defined(SHORE_WAVE_VERTEX)
+	if (shoreWave)
+		uv = waveUV;
+#	endif
 #	if defined(LANDSCAPE)
 	vsout.TexCoord0.zw = (uv * 0.010416667.xx + LandBlendParams.xy) * float2(1, -1) + float2(0, 1);
 #	elif defined(PROJECTED_UV) && !defined(SKINNED)
@@ -1812,6 +1843,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 	float3 viewPosition = mul(FrameBuffer::CameraView[eyeIndex], float4(input.WorldPosition.xyz, 1)).xyz;
 	float3 viewDirection = -normalize(input.WorldPosition.xyz);
+#	if defined(SHORE_WAVE_PIXEL)
+	const bool shoreWave = (Permutation::ExtraFeatureDescriptor & kIlluminationShoreWave) != 0;
+	float3 waveNormal = 0;
+#	endif
 #	if defined(TRUE_PBR)
 	const bool isFoliage = PBR::IsFoliageMaterial(PBRFlags);
 	const bool isThinSurface = PBR::IsThinSurfaceMaterial(PBRFlags);
@@ -2125,6 +2160,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		                                  mipSample.w < (1.0 - kMaskEpsilon);
 		if (grayscaleMask && !solidBlackHeightMask)
 			complexMaterial = false;
+#			if defined(SHORE_WAVE_PIXEL)
+		if (shoreWave)
+			complexMaterial = false;
+#			endif
 
 		if (complexMaterial) {
 			if (envMaskSample.w > kMaskEpsilon && envMaskSample.w < (1.0 - kMaskEpsilon)) {
@@ -2435,6 +2474,22 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	}
 #		endif
 	normal = normalColor;
+#		if defined(SHORE_WAVE_PIXEL)
+	[branch] if (shoreWave)
+	{
+		const float2 xy = input.WorldPosition.xy + SharedData::GetWorldEyePosition(eyeIndex).xy;
+		const NativeShoreWave::Profile profile = NativeShoreWave::Evaluate(input.TexCoord0.xy, xy, SharedData::Timer);
+		const float4 water = NativeShoreWave::Surface(profile, viewDirection);
+		const float4 foam = NativeShoreWave::Foam(profile, input.TexCoord0.xy, xy, viewDirection, SharedData::Timer);
+		const float4 wave = NativeShoreWave::Composite(water, foam);
+		const float3 ripple = NativeWaterNormal(xy, length(input.WorldPosition.xyz), SharedData::Timer);
+		waveNormal = NativeShoreWave::Normal(profile, input.WorldPosition.xy, Permutation::ShoreWaveScale, ripple);
+		baseColor = float4(Color::Diffuse(wave.rgb), wave.a);
+		input.Color.rgb = 1;
+		normal = float4(0.5, 0.5, 1, NativeShoreWave::gloss);
+		shininess = NativeShoreWave::shininess;
+	}
+#		endif
 #		if defined(TRUE_PBR)
 	MESH_TV_SAMPLE_BIAS(rawRMAOS, TexRMAOSSampler, SampRMAOSSampler, diffuseUv, false);
 	rawRMAOS *= float4(PBRParams1.x, 1, 1, PBRParams1.z);
@@ -2747,6 +2802,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float3x3 tbnTr = ReconstructTBN(input.WorldPosition.xyz, worldNormal, screenUV);
 #	else
 	float3 worldNormal = normalize(mul(tbn, normal.xyz));
+#		if defined(SHORE_WAVE_PIXEL)
+	if (shoreWave)
+		worldNormal = waveNormal;
+#		endif
 #		if defined(TREE_ANIM) && !defined(TRUE_PBR) && !defined(VR)
 #			if defined(SNOW_COVER)
 #				define TREE_SNOW_COVERAGE_NORMAL
@@ -3291,6 +3350,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 #	if defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)
 	float envMask = EnvmapData.x * MaterialData.x;
+#		if defined(SHORE_WAVE_PIXEL)
+	if (shoreWave)
+		envMask = 0;
+#		endif
 
 #		if defined(PBR_MATO)
 	float3 envNormal = baseWorldNormal;
@@ -4624,6 +4687,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 	// sRGB by default, linear if LL on
 	float3 emitColor = Color::EmitColor(EmitColor, Permutation::MaterialEmissiveMultiplier);
+#	if defined(SHORE_WAVE_PIXEL)
+	if (shoreWave)
+		emitColor = 0;
+#	endif
 #	if !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 	bool hasGlowmap = (0x3F & (Permutation::PixelShaderDescriptor >> 24)) == Permutation::LightingTechnique::Glowmap;
 #		if defined(TRUE_PBR)
@@ -4810,6 +4877,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED) && !defined(TRUE_PBR)
 	// Static cubemap replacement already folded the mask into F0.
 	envMask = dynamicCubemap ? envMask : 1.0f;
+#			if defined(SHORE_WAVE_PIXEL)
+	if (shoreWave)
+		envMask = 0;
+#			endif
 #		endif
 #		if defined(VANILLA_FRESNEL)
 	if (!enableVanillaFresnel
@@ -5317,6 +5388,15 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		}
 #		endif  // ANISOTROPIC_ALPHA
 
+#		if defined(SHORE_WAVE_PIXEL)
+		if (shoreWave) {
+			alpha = saturate(baseColor.w * MaterialData.z * input.Color.w);
+			clip(alpha - NativeShoreWave::minimumAlpha);
+#			if defined(DEFERRED) && defined(TERRAIN_BLENDING)
+			blendFactorTerrain = alpha;
+#			endif
+		}
+#		endif
 		psout.Diffuse.w = alpha;
 	}
 #	endif

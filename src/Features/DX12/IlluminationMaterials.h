@@ -9,22 +9,41 @@
 
 namespace DX12
 {
-	/** @brief Publishes only the current world draw's winter material through the existing permutation buffer. */
+	/** @brief Publishes the current world draw's material through the existing permutation buffer. */
 	inline void UpdateIlluminationMaterial(const RE::BSRenderPass* pass)
 	{
 		auto* state = globals::state;
 		if (!state)
 			return;
 		auto& flags = state->permutationData.ExtraFeatureDescriptor;
-		flags &= ~(kIlluminationIce | kIlluminationSnow | kIlluminationProjectedSnow);
+		flags &= ~(kIlluminationIce | kIlluminationSnow | kIlluminationProjectedSnow | kIlluminationShoreWave | kIlluminationCurvedShore);
 		if (!state->inWorld || state->isMapMenuOpen || state->activeReflections ||
-			!pass || !pass->shader || pass->shader->shaderType.get() != RE::BSShader::Type::Lighting ||
-			!pass->geometry || !pass->shaderProperty || Util::IsShadowMapPass())
+			!pass || !pass->shader || !pass->geometry || !pass->shaderProperty)
+			return;
+		const auto type = pass->shader->shaderType.get();
+		const bool foam = type == RE::BSShader::Type::Effect;
+		if ((!foam && type != RE::BSShader::Type::Lighting) || Util::IsShadowMapPass())
 			return;
 		const auto* property = pass->shaderProperty;
 		const auto& runtime = pass->geometry->GetGeometryRuntimeData();
 		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
-		if (runtime.shaderProperty.get() != property || runtime.skinInstance || !DX12Native::IsLightingProperty(property, true) ||
+		if (runtime.shaderProperty.get() != property)
+			return;
+		if (runtime.skinInstance) {
+			const auto* parent = pass->geometry->parent;
+			if (!state->enableVShaders || !state->enablePShaders || !runtime.alphaProperty || !runtime.alphaProperty->GetAlphaBlending() ||
+				!parent || !parent->parent || !property->flags.any(Flag::kSkinned))
+				return;
+			const auto* root = parent->parent;
+			const auto wave = IlluminationShoreWave(pass->geometry->name, parent->name, root->name, foam);
+			if (wave && state->ShaderEnabled(RE::BSShader::Type::Lighting) && state->ShaderEnabled(RE::BSShader::Type::Effect)) {
+				flags |= wave;
+				state->permutationData.ShoreWaveWorldZ = root->world.translate.z;
+				state->permutationData.ShoreWaveScale = root->world.scale;
+			}
+			return;
+		}
+		if (foam || !DX12Native::IsLightingProperty(property, true) ||
 			property->flags.any(Flag::kMultiTextureLandscape, Flag::kLODLandscape, Flag::kDecal, Flag::kDynamicDecal, Flag::kSkinned, Flag::kFace, Flag::kFaceGenRGBTint))
 			return;
 		if (IlluminationProjectedSnow(uint64_t(property->flags.underlying()), property->flags.any(Flag::kProjectedUV)))

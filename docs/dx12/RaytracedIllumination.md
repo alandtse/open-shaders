@@ -49,6 +49,8 @@ Only diffuse GI can use **FSR Ray Regeneration**. Expand its settings to overrid
 
 The receiver checks up to eight nearby, nearly horizontal water surfaces as well as cell water levels. This covers raised pools and banks in dry cells. The local bounds refresh every 16 frames and on scene resets. Approximate bounds, unregistered surfaces and steep water can still give incorrect coverage. At shorelines, reconstruction can use nearby samples on the same plane when a coarse grid sample lands on an actor or a bank.
 
+Raytraced Illumination also reshapes placed straight and curved ocean waves. Each wave keeps its placement, scale and animation. Low translucent crests and broken foam share the water mesh so the original foam sheet does not cover the reflections. This applies to meshes that retain the Dragonborn wave hierarchy, including custom objects. Mods that hide or move those objects underwater also hide the replacement.
+
 **Reflection glossiness** affects opaque reflections. The default 0.50 preserves the material's gloss. Lower values widen the reflection lobe and higher values sharpen it. Opaque reflection strength is independent of water weight.
 
 **Focus on glossy reflections** starts on. Weak, rough surfaces skip the reflection ray. The compositor checks the full-resolution material again so a neighboring polished surface cannot light a rejected pixel. Strong reflectors keep a wider range of gloss. Turning this option off restores the full material range. **Maximum surface roughness** still limits trace eligibility.
