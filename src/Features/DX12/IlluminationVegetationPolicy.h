@@ -42,7 +42,7 @@ namespace DX12Native
 		std::memcpy(packed.data(), record.data(), size);
 		const auto value = [&](size_t i) { return DirectX::PackedVector::XMConvertHalfToFloat(packed[i]); };
 		DX12::AffineTransform instance;
-		instance.translate = { value(0), value(1), value(2) };
+		instance.translate = float3{ value(0), value(1), value(2) };
 		if (tree) {
 			instance.scale = value(3);
 			if (!(instance.scale > 0) || !(value(6) > 0))

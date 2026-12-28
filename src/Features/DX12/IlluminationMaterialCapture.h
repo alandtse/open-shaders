@@ -88,8 +88,8 @@ namespace DX12
 				}
 			}
 		}
-		source.scale = { lighting.texCoordScale[0].x, lighting.texCoordScale[0].y };
-		source.offset = { lighting.texCoordOffset[0].x, lighting.texCoordOffset[0].y };
+		source.scale = float2{ lighting.texCoordScale[0].x, lighting.texCoordScale[0].y };
+		source.offset = float2{ lighting.texCoordOffset[0].x, lighting.texCoordOffset[0].y };
 		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 		using Feature = RE::BSShaderMaterial::Feature;
 		const auto feature = lighting.GetFeature();
@@ -116,7 +116,7 @@ namespace DX12
 					const float radiance = value * shader->emissiveMult;
 					return std::isfinite(radiance) ? std::clamp(radiance, 0.f, kMaxHalf) : 0.f;
 				};
-				part.emission = { channel(color->red), channel(color->green), channel(color->blue) };
+				part.emission = float3{ channel(color->red), channel(color->green), channel(color->blue) };
 			}
 		}
 		return source;

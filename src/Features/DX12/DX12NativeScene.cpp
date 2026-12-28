@@ -730,7 +730,7 @@ void DX12NativeScene::PrepareNativeFrame()
 		// The early shadow offer and deferred lighting must agree on which signals need a receiver.
 		frameIllumination = globals::features::dx12Control.GetIlluminationSettings();
 		shareReceiver = DX12::IlluminationPlan(frameIllumination).active != 0 || WantsCoverage();
-		dominantLight = {};
+		dominantLight = float4{};
 		if (frameIllumination.dominantLight && location->worldspace && globals::game::smState) {
 			auto* node = globals::game::smState->shadowSceneNode[0];
 			const auto* sun = node ? node->GetRuntimeData().sunLight : nullptr;
@@ -1075,7 +1075,7 @@ void DX12NativeScene::ResetNativeFrameState()
 	illuminationWorld.Reset();
 	illumination.Reset();
 	shareReceiver = false;
-	dominantLight = {};
+	dominantLight = float4{};
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	shadowLightScope.store(0, std::memory_order_release);
 	NativeLLF::GetRenderer().ResetClusterPublication();

@@ -1215,6 +1215,7 @@ namespace DX12Native
 					slot->actorSource.reset();
 					slot->playerSource.reset();
 					slot->rigidResources.clear();
+					slot->surfaces.clear();
 				}
 			std::array<bool, kMoverGroups> capture{};
 			for (uint32_t group = 0; group < actorFrames.size(); ++group) {
@@ -2012,8 +2013,9 @@ namespace DX12Native
 				next->readyValue = value;
 				next->combinedInstances = top.NumDescs;
 				next->refits = refit ? next->refits + 1u : 0u;
-				if (captureIllumination)
+				if (captureIllumination) {
 					TracyPlot("DX12.Characters.MoverRefit", int64_t(refit));
+				}
 				for (auto& [mesh, blas] : built) {
 					mesh->blas = std::move(blas);
 					mesh->positions.clear();
