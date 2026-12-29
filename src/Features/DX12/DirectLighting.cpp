@@ -213,11 +213,8 @@ namespace DX12Native
 			traced.Create(device, backend.d3d11Device.get(), "DirectLighting::Traced");
 		}
 
-		Submission* Begin(UINT width, UINT height)
+		Submission* RetireCompleted(uint64_t completed)
 		{
-			const auto completed = traced.fence12->GetCompletedValue();
-			if (completed == UINT64_MAX)
-				throw std::runtime_error("direct lighting device removed");
 			Submission* available = nullptr;
 			for (auto& slot : submissions) {
 				if (slot.completion > completed)
@@ -228,6 +225,15 @@ namespace DX12Native
 				if (!available)
 					available = &slot;
 			}
+			return available;
+		}
+
+		Submission* Begin(UINT width, UINT height)
+		{
+			const auto completed = traced.fence12->GetCompletedValue();
+			if (completed == UINT64_MAX)
+				throw std::runtime_error("direct lighting device removed");
+			auto* available = RetireCompleted(completed);
 			if (!available)
 				return nullptr;
 			if (!current || current->width != width || current->height != height) {
@@ -485,6 +491,14 @@ namespace DX12Native
 			auto dependency = FencePoint(held->traced.fence12.get(), held->lastSubmission);
 			RetireAfterFences(std::move(held), std::move(device), { std::move(dependency) });
 		}
+	}
+
+	void DirectLightingPass::RetireCompleted()
+	{
+		if (!resources)
+			return;
+		if (const auto completed = resources->traced.fence12->GetCompletedValue(); completed != UINT64_MAX)
+			resources->RetireCompleted(completed);
 	}
 
 	bool DirectLightingPass::Submit(const GraphicsBackend& backend, const std::shared_ptr<const ShadowMaskFrame>& receiver)

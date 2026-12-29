@@ -756,6 +756,7 @@ void DX12NativeScene::PrepareNativeFrame()
 			illumination.Reset();
 		else
 			illumination.RetireCompleted();
+		directLighting.RetireCompleted();
 	}
 	runtime->geometryCapture.Flush();
 	const auto moverGrid = indirect ? grid : nullptr;
@@ -1320,8 +1321,9 @@ void DX12NativeScene::TraceDirectLighting(uint32_t frame)
 {
 	if (!globals::features::dx12Control.ExecutesRaytracedIllumination())
 		return;
-	if (globals::features::dx12Control.WantsDirectLighting() && shadowBackend && boundCurrent && directReceiver.lock() != boundCurrent &&
-		directLighting.Submit(*shadowBackend, boundCurrent))
+	// This trace waits for D3D11, so on the compute queue it would stall later shadow traces until their slots run out.
+	if (globals::features::dx12Control.WantsDirectLighting() && backend && boundCurrent && directReceiver.lock() != boundCurrent &&
+		directLighting.Submit(*backend, boundCurrent))
 		directReceiver = boundCurrent;
 	if (boundCurrent && boundCurrent->scene && ReplacesShadowMaps())
 		glowingSurfaces.Update(boundCurrent->scene->inputs, boundCurrent->scene->scope, frame);

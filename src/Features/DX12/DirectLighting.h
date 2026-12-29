@@ -18,6 +18,8 @@ namespace DX12Native
 		~DirectLightingPass();
 		/** @brief Drops history and retires in-flight work after a scene, setting or shader change. */
 		void Reset();
+		/** @brief Releases the shadow frames of finished traces so the next shadow trace can reuse them. */
+		void RetireCompleted();
 		/** @brief Traces visibility for the receiver of one shadow frame and orders later D3D11 work after it. */
 		bool Submit(const GraphicsBackend& backend, const std::shared_ptr<const ShadowMaskFrame>& receiver);
 		/** @brief Binds the visibility for pixel and compute shaders, or unbinds it while shadow maps are in use. */
