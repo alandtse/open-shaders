@@ -43,7 +43,7 @@ Presets/MyPack/
   logo.png / cover.png / gallery/
 ```
 
-Scene files of every enabled pack load, stacked in the order they were enabled. Applying a pack whose scene files cover the same settings as an enabled one asks before disabling the conflicting pack; a pack without scene files adds no layer. Your own Scene Manager edits stay in `SceneSettings/SceneManager.json` and always apply on top.
+Scene files of every enabled pack load, stacked in the [load order](#load-order). A pack without scene files adds no layer. Your own Scene Manager edits stay in `SceneSettings/SceneManager.json` and always apply on top.
 
 Export writes `version` (`MAJOR.MINOR.PATCH`), `type` (`CS` or `E11`, the pipeline the preset targets) and the transition controls `periodTransitionHours`, `locationTransitionSeconds`, `weatherTransitionScale` and `transitionEase` into the metadata alongside the display fields below. Each applies while the pack is active, unless the user has set their own on the Scene Manager page. Choosing **E11 Preset** also saves the active Effects 11 layout into `effects11/` (`enbseries.ini` + `enbseries/`) and records `effects11.path` in the manifest.
 
@@ -58,16 +58,28 @@ Presets/MyModpack/
   logo.png / cover.png / gallery/
 ```
 
-- Baseline sits **beneath** the Scene Manager and is independent of the active pack: applying a Baseline-only pack never replaces the active Effects 11 / CS pack, and several Baseline packs can be enabled at once (the one applied last wins conflicts).
+- Baseline sits **beneath** the Scene Manager and is independent of the active pack: applying a Baseline-only pack never replaces the active Effects 11 / CS pack, and several Baseline packs can be enabled at once (the one higher in the [load order](#load-order) wins conflicts).
 - It is not limited by the Scene Manager black/whitelists. Any setting a feature saves to `SettingsUser.json` can be set. Only per-feature files are read, so Menu, Advanced (compiler threads, log level, ...) and other global keys cannot be shipped this way; files that name an unknown feature, an unknown setting key or a value of the wrong type are skipped and reported under Feature Issues.
 - Enabled Baseline packs are remembered in the `Presets` section of `SettingsUser.json` and re-applied every launch, so the values win over saved settings until the user changes a setting themselves (their change is kept as a delta; a change back to the pack's own value is not, so removing the pack later takes that setting with it). **Remove Baseline** stops applying the pack right away: the settings it set fall back to the layers beneath, and the user's own changes stay.
 - Per-file `_metadata` holds `version` and `description`; `"enabled": false` keeps the file from loading.
 - Open Shaders also reads existing `CommunityShaders/Overrides/` files; new preset packs use `Baseline/`.
 - Author one from **Feature Overrides > Export Settings**, or **Export to Preset** on a feature's right-side action rail. Choose the pack name and settings to write to `Presets/<Pack Name>/Baseline/<Feature>.json` with a starter manifest. Full scene presets export from the standalone Scene Manager page.
+- **Create Preset** with the type **Base Settings Preset** can also carry a scene layer: tick scene files or record files under _Contents_. Only your own saved edits are offered, not values from other presets, and never Post Processing scene settings or their LUTs: include Post Processing in the Base Settings instead. The Post Processing scene files of a pack declared `"type": "Baseline"` without Effects 11 are ignored when it loads. Exporting into an existing Baseline pack merges into the files it already has; deleting a value the pack supplied removes it from the pack, or records the deletion when another installed preset also sets it. The transition controls are never written.
+
+## Load order
+
+The Presets page lists packs by priority, highest first, and the arrows on a row move it.
+
+- When two enabled packs set the same thing differently, the higher one wins, for Base Settings, scene settings and form edits alike. A pack's details list the scene settings and forms it overrides, or has overridden.
+- The order only settles values set in the same place: a location's value still wins over an interior one, whichever pack it is from. The user's own edits win over every pack.
+- Scene settings are settled one by one, so set linked ones together (Override Sky North and its angle). A form edit is settled whole. A weather or location uses either its flat or its per-period values, and the highest pack that writes `timeOfDayEnabled` there decides for all of them.
+- Applying a pack with scene settings, form edits or Effects 11 files puts it at the top. One with only Base Settings keeps its place, and so do disabled packs.
+- Only one Effects 11 payload is enabled at a time, and packs that need the Effects 11 pipeline are never enabled together with packs that set Post Processing. Applying one asks before it disables the others. At startup only a newly installed pack takes over, and a notice names the pack it turned off.
+- The enabled packs are kept as `loadOrder` in the `Presets` section of `SettingsUser.json`, lowest priority first.
 
 ## Automatic presets
 
-With **Automatically Apply Presets at Startup** on, a newly installed pack is applied at startup unless a feature in its `requiredFeatures` is not installed or its `csVersion` is a major version ahead. Newer scene packs win over older ones; a pack left off because of that conflict is named in a toast. Base Settings packs all apply, in their priority order. A pack duplicated in game stays off until the user applies it, and so does an exported one whose conflict prompt was declined.
+With **Automatically Apply Presets at Startup** on, a newly installed pack is applied at startup unless a feature in its `requiredFeatures` is not installed or its `csVersion` is a major version ahead. It goes to the top of the load order, above the packs already installed. A pack duplicated in game stays off until the user applies it, and so does an exported one whose conflict prompt was declined.
 
 ## Discovery
 

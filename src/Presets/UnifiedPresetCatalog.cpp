@@ -1808,9 +1808,9 @@ bool UnifiedPresetCatalog::RemoveBaseline(const std::string& id)
 	});
 }
 
-bool UnifiedPresetCatalog::MovePack(const std::string& id, bool raise)
+bool UnifiedPresetCatalog::MovePack(const std::string& id, bool raise, bool baselinesOnly)
 {
-	const auto target = FindMoveTarget(id, raise);
+	const auto target = FindMoveTarget(id, raise, baselinesOnly);
 	if (!target)
 		return false;
 	return ApplyChange([&] {
@@ -1822,22 +1822,16 @@ bool UnifiedPresetCatalog::MovePack(const std::string& id, bool raise)
 	});
 }
 
-std::optional<size_t> UnifiedPresetCatalog::FindMoveTarget(const std::string& id, bool raise) const
+std::optional<size_t> UnifiedPresetCatalog::FindMoveTarget(const std::string& id, bool raise, bool baselinesOnly) const
 {
-	const auto found = std::ranges::find(loadOrder, id);
-	if (found == loadOrder.end())
-		return std::nullopt;
 	// Plain Effects 11 presets hold a slot but share nothing with the packs around them.
-	const auto hasLayers = [&](const std::string& other) {
+	const auto canPass = [&](const std::string& other) {
 		const auto* pack = FindPack(other);
-		return pack && pack->HasLayers();
+		return pack && (baselinesOnly ? pack->hasBaseline : pack->HasLayers());
 	};
-	if (raise) {
-		const auto target = std::find_if(std::next(found), loadOrder.end(), hasLayers);
-		return target == loadOrder.end() ? std::nullopt : std::optional<size_t>(target - loadOrder.begin());
-	}
-	const auto target = std::find_if(std::make_reverse_iterator(found), loadOrder.rend(), hasLayers);
-	return target == loadOrder.rend() ? std::nullopt : std::optional<size_t>(loadOrder.rend() - target - 1);
+	if (baselinesOnly && !canPass(id))
+		return std::nullopt;
+	return PresetActivation::FindMoveTarget(loadOrder, id, raise, canPass);
 }
 
 bool UnifiedPresetCatalog::EnsureBaselineManifest(const std::filesystem::path& packRoot, const std::string& displayName)

@@ -67,6 +67,20 @@ namespace PresetActivation
 		return PresetState::OrderEnabledPacks(loadOrder, enabled);
 	}
 
+	/** @brief The slot of the nearest pack in that direction that canPass accepts, or null when there is none. */
+	inline std::optional<size_t> FindMoveTarget(std::span<const std::string> loadOrder, const std::string& id, bool raise, auto canPass)
+	{
+		const auto found = std::ranges::find(loadOrder, id);
+		if (found == loadOrder.end())
+			return std::nullopt;
+		if (raise) {
+			const auto target = std::find_if(std::next(found), loadOrder.end(), canPass);
+			return target == loadOrder.end() ? std::nullopt : std::optional<size_t>(target - loadOrder.begin());
+		}
+		const auto target = std::find_if(std::make_reverse_iterator(found), loadOrder.rend(), canPass);
+		return target == loadOrder.rend() ? std::nullopt : std::optional<size_t>(loadOrder.rend() - target - 1);
+	}
+
 	/** @brief Claims a pipeline only for packs that supply it. */
 	inline void MarkPipeline(Footprint& footprint, bool usesEffects11, bool hasPostProcessing)
 	{

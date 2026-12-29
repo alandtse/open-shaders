@@ -250,16 +250,16 @@ public:
 		T value{};
 	};
 
-	/// Ids of the preset packs supplying overwrite entries anywhere, in discovery order, deduplicated. Loads weather
-	/// and location data first if not already loaded; returns whatever it has if either fails to load.
-	std::vector<std::string> GetOverwritePackIds();
+	/** @brief Whether any preset supplies scene entries, loading weather and location data first when needed. */
+	bool HasOverwriteEntries();
 
 	/// Every scene file the pack of this name currently owns, across every scene directory in Presets/<Name>/.
 	static std::vector<std::filesystem::path> FindPresetFiles(const std::string& packId);
 	/// same, under any pack root
 	static std::vector<std::filesystem::path> FindPresetFiles(const std::filesystem::path& packRoot, const std::string& packId);
-	/** @brief The pack's existing scene files that a Baseline export of the user's entries would change or delete. */
-	std::vector<std::filesystem::path> FindUserEntryFiles(const std::string& packId) const;
+	/** @brief The pack's existing scene files that a Baseline export of the user's entries would change or delete.
+	 *  @param selected Export keys to limit the entries to; null covers all of them. */
+	std::vector<std::filesystem::path> FindUserEntryFiles(const std::string& packId, const std::optional<std::set<std::string>>& selected = std::nullopt) const;
 
 	using PresetType = UnifiedPresetCatalog::PresetType;
 

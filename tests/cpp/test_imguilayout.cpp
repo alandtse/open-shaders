@@ -1,4 +1,3 @@
-#include "Menu/Presets/ConflictPrompt.h"
 #include "Menu/Presets/MissingSettings.h"
 #include "Utils/ImGuiLayout.h"
 #include "Utils/MenuItem.h"
@@ -51,21 +50,6 @@ TEST_CASE("Float reset restores the exact default only on an enabled click", "[i
 	io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
 	CHECK(frame() == enabled);
 	CHECK(value == (enabled ? initial : edited));
-}
-
-TEST_CASE("Preset confirmations match the number of conflicts", "[presets][menu]")
-{
-	const auto none = PresetCompatibility::GetConflictPrompt(0);
-	CHECK(std::string(none.message).empty());
-	CHECK(std::string(none.confirmLabel) == "Enable Preset");
-
-	const auto single = PresetCompatibility::GetConflictPrompt(1);
-	CHECK(std::string(single.message) == "Enabling this preset will disable the following conflicting preset:");
-	CHECK(std::string(single.confirmLabel) == "Disable Preset");
-
-	const auto multiple = PresetCompatibility::GetConflictPrompt(2);
-	CHECK(std::string(multiple.message) == "Enabling this preset will disable the following conflicting presets:");
-	CHECK(std::string(multiple.confirmLabel) == "Disable Presets");
 }
 
 TEST_CASE("The preset warning opens a compact scrollable list below the icon", "[imguilayout][presets]")

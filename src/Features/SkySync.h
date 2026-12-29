@@ -83,7 +83,11 @@ public:
 	void ApplyMoonlightColors(RE::Sky* sky);
 
 	/** @brief Rebuilds night sunlight and moon colours ahead of Effects11's grading, whose colour filter lifts zero. */
-	virtual void OnBeforeWeatherColorGrading(RE::Sky* sky) override { ApplyMoonlightColors(sky); }
+	virtual void OnBeforeWeatherColorGrading(RE::Sky* sky) override
+	{
+		ApplyMoonlightColors(sky);
+		AddFlashAmbient(sky);
+	}
 
 	/** @brief How far this frame's moon glare was moved to the night colour, 0 to 1, so moon grading can follow it. */
 	float GetMoonNightWeight() const { return moonNightWeight; }

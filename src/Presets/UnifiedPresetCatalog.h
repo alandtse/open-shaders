@@ -266,10 +266,11 @@ public:
 	 *  @return False when the pack was not enabled. */
 	bool RemoveBaseline(const std::string& id);
 
-	/** @brief Moves an installed pack, enabled or not, one step in the load order and reapplies enabled layers.
+	/** @brief Moves an installed pack, enabled or not, past the next one with settings or records and reapplies enabled layers.
 	 *  @param raise True moves it later, so it wins over the pack it passes; false moves it earlier.
-	 *  @return False when the pack is absent, is already at that end, or the new order could not be saved. */
-	bool MovePack(const std::string& id, bool raise);
+	 *  @param baselinesOnly Moves a pack that has Base Settings past the next such pack.
+	 *  @return False when the pack is absent or lacks required Base Settings, is already at that end, or the new order could not be saved. */
+	bool MovePack(const std::string& id, bool raise, bool baselinesOnly = false);
 	/** @brief Whether MovePack has another pack with settings or records to pass in that direction. */
 	bool CanMovePack(const std::string& id, bool raise) const { return FindMoveTarget(id, raise).has_value(); }
 
@@ -317,7 +318,7 @@ private:
 	/** @brief Adds newly enabled packs to the load order and sorts both id lists by it. */
 	void SyncLoadOrder();
 	/** @brief The load order slot MovePack swaps a pack with, or null at that end. */
-	std::optional<size_t> FindMoveTarget(const std::string& id, bool raise) const;
+	std::optional<size_t> FindMoveTarget(const std::string& id, bool raise, bool baselinesOnly = false) const;
 	/** @brief Enables a pack's Baseline overwrites at its place in the load order; the caller reapplies the layers. */
 	void EnableBaseline(const PackInfo& pack);
 	/** @brief Applies selection changes and persists only after every runtime layer accepts them. */
