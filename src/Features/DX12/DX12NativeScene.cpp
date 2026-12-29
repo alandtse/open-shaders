@@ -636,8 +636,11 @@ void DX12NativeScene::PreShadowMaps()
 {
 	if (!runtime)
 		return;
-	if (globals::features::dx12Control.ExecutesRaytracedIllumination())
-		DX12Native::IlluminationOutputs{}.BindWater();
+	if (globals::features::dx12Control.ExecutesRaytracedIllumination()) {
+		const DX12Native::IlluminationOutputs none;
+		none.BindWater();
+		none.BindForward();
+	}
 	if (!globals::features::dx12Control.WantsDirectLighting()) {
 		directLighting.Replacement().Stop();
 		glowingSurfaces.Reset();
