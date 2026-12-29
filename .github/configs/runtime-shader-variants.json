@@ -82,6 +82,14 @@
             { "profile": "cs_5_0", "defines": [] },
             { "profile": "cs_5_0", "defines": ["TERRAIN_BLENDING"] }
         ],
+        "DX12NativeScene/RenderFire.hlsl": [
+            { "profile": "vs_5_0", "defines": [] },
+            { "profile": "vs_5_0", "defines": ["WETNESS_EFFECTS", "EFFECTS11"] },
+            { "profile": "ps_5_0", "defines": [] },
+            { "profile": "ps_5_0", "defines": ["WETNESS_EFFECTS"] },
+            { "profile": "ps_5_0", "defines": ["EFFECTS11"] },
+            { "profile": "ps_5_0", "defines": ["WETNESS_EFFECTS", "EFFECTS11"] }
+        ],
         "DeferredCompositeCS.hlsl": [
             { "defines": [] },
             { "defines": ["RAYTRACED_ILLUMINATION=1"] },

@@ -162,7 +162,7 @@ namespace Permutation
 		float GrassCanopyHeight;
 		float ShoreWaveWorldZ;
 		float ShoreWaveScale;
-		float EffectCenterZ;
+		float canopyPadding;
 
 		float4 PerDrawFeatureData[6];
 

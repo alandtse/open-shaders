@@ -376,6 +376,15 @@ class ShaderCacheManifestTests(unittest.TestCase):
         depth = [dict(r["defines"]) for r in requests.values() if r["source"] == "TerrainBlending/DepthBlend.hlsl"]
         self.assertEqual({"MERGE" in d for d in depth}, {False, True})
 
+    def test_fire_volume_stages_use_the_loaded_weather_and_color_features(self):
+        requests = builder.extra_shader_requests(ROOT, "SE")
+        fire = [r for r in requests.values() if r["source"] == "DX12NativeScene/RenderFire.hlsl"]
+        self.assertCountEqual([r["profile"] for r in fire], ["vs_5_0", "ps_5_0"])
+        for request in fire:
+            defines = dict(request["defines"])
+            self.assertEqual(defines["EFFECTS11"], "")
+            self.assertEqual(defines["WETNESS_EFFECTS"], "")
+
     def test_particle_shaders_are_cached_with_the_defines_the_game_uses(self):
         lighting = {"IBL", "SKYLIGHTING", "EXP_HEIGHT_FOG", "PHYSICAL_SKY", "VOLUMETRIC_SHADOWS", "TERRAIN_SHADOWS", "CLOUD_SHADOWS"}
         airborne, ribbon, splat = {"AIRBORNE_PASS"}, {"AIRBORNE_PASS", "RIBBON_PASS"}, {"SPLAT_PASS", "OWNED_SPLAT_STORAGE"}
@@ -875,42 +884,6 @@ class ShaderCacheManifestTests(unittest.TestCase):
         self.assertIn("/DRAYTRACED_ILLUMINATION=1", fxc.commands[0])
         self.assertNotIn("/DNATIVE_LLF=1", fxc.commands[0])
         self.assertNotIn("/DDYNAMIC_CUBEMAPS", fxc.commands[0])
-
-    def test_effect_flame_vertices_have_optimized_illumination_entries_on_flat_only(self):
-        source = "Effect.hlsl"
-        vertices = {
-            "Effect/43.vso": (source, "Effect:Vertex:TEXCOORD TEXTURE VC "),
-            "Effect/14C7.vso": (source, "Effect:Vertex:ADDBLEND INDEXED_TEXTURE PARTICLES TEXCOORD TEXCOORD_INDEX TEXTURE VC "),
-            "Effect/42.vso": (source, "Effect:Vertex:TEXCOORD TEXTURE "),
-            "Effect/3.vso": (source, "Effect:Vertex:TEXCOORD VC "),
-        }
-        targets = {"Effect/43-NativeLLF-RTGI.vso", "Effect/14C7-NativeLLF-RTGI.vso"}
-        self.config.touch()
-        fxc = FakeFxc()
-        with patch.object(builder, "cache_shader_permutations", side_effect=lambda *_: vertices.copy()), \
-                patch.object(builder, "extra_shader_requests", return_value={}), \
-                patch.object(builder.subprocess, "run", side_effect=fxc):
-            flat = builder.release_shader_permutations(self.config, "SE", ROOT)
-            vr = builder.release_shader_permutations(self.config, "VR", ROOT)
-            builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1, config=self.config)
-        self.assertEqual(vr, vertices)
-        self.assertEqual(flat.keys() - vr.keys(), targets)
-        self.assertEqual(flat["Effect/43.vso"], vertices["Effect/43.vso"])
-        self.assertEqual(flat["Effect/43-NativeLLF-RTGI.vso"],
-                         (source, "Effect:Vertex:LIGHT_LIMIT_FIX RAYTRACED_ILLUMINATION=1 TEXCOORD TEXTURE VC "))
-        self.assertEqual(set(fxc.compiled), {self.cache / target for target in targets})
-        for command in fxc.commands:
-            self.assertIn("/O3", command)
-            self.assertIn("/DVSHADER", command)
-            self.assertIn("/DRAYTRACED_ILLUMINATION=1", command)
-            self.assertNotIn("/DNATIVE_LLF=1", command)
-
-    def test_incompatible_effect_vertices_keep_their_shared_cache_entry(self):
-        for define in ("SKINNED", "MSN_SPU_SKINNED", "STRIP_PARTICLES", "MEMBRANE", "BLOOD", "LIGHTING",
-                       "PROJECTED_UV", "MULTBLEND", "MULTBLEND_DECAL", "SKY_OBJECT", "MOTIONVECTORS_NORMALS"):
-            with self.subTest(define=define):
-                vertex = ("Effect.hlsl", f"Effect:Vertex:TEXCOORD TEXTURE VC {define} ")
-                self.assertEqual(builder.illumination_vertex_requests({"Effect/43.vso": vertex}), {})
 
     def test_unoptimized_command_drops_release_stripped_defines(self):
         command = builder._fxc_command("fxc.exe", "PSHADER", {"source": "Effect.hlsl", "defines": [

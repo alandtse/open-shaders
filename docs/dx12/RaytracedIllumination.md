@@ -61,11 +61,13 @@ The native filter limits isolated bright points on opaque surfaces automatically
 
 ### Fire
 
-Raytraced Illumination animates supported campfires, braziers, torches and candles automatically. The base stays close to the fuel while the upper flame bends with the wind. Rain shortens and cools outdoor flames when **Wetness Effects** supplies a rain signal. This uses the exterior weather for the whole cell, so a roof in an exterior cell can still allow a rain response. Candles move less than larger fires. Interior flames ignore weather.
+Raytraced Illumination renders supported campfires, braziers, torches and candles as world-space volumes. Each flame stays anchored to its fuel source as the camera moves. You can pause time and orbit a brazier to see the gaps between curls change and the logs hide parts of the flame.
 
-The forward effect pass keeps the original animation, depth test and soft intersections. It samples a moving 3D field along the view direction to form bright cores and thinner red-orange edges. Distant flames skip the fine detail. The effect uses existing lights for illumination and shadows. The translucent flame itself does not become a DXR hit or a new light source.
+A single instanced pass runs at the end of world rendering. Each camera ray enters the volume, accumulates light and opacity through a procedural 3D temperature field and stops at the nearer of the volume exit and the opaque scene surface. Nearby plumes use up to 56 samples per ray and candles use up to 20. Distant flames use fewer samples. Existing lights still drive illumination and shadows. The volume does not enter the DXR acceleration structure, affect secondary rays or simulate fluid collisions. Translucent objects that write no depth cannot block the fire.
 
-The shader identifies flame layers by their texture and, where needed, their palette, mesh name and parent nodes. It supports selected stock and EmbersHD materials. Replacement assets with different names or blend modes can keep their original appearance. Smoke, sparks and spell effects retain their own materials.
+Wind bends the plume above the fuel. Rain shortens and cools it when **Wetness Effects** supplies a rain signal. Exterior weather applies across the cell, including under roofs. Interior flames ignore weather. Candles have a narrower, steadier profile. Fire brightness, tint and saturation controls still apply.
+
+The renderer identifies supported stock and EmbersHD layers by texture, palette and mesh names. It groups nearby emitters and draws up to 128 distinct volumes per world pass. It keeps the original effect when a shader or depth buffer is unavailable, the source is unsupported or the batch is full. Smoke, sparks and spell effects keep their own materials.
 
 ### Direct shadows
 

@@ -12,6 +12,7 @@
 #include "Features/DX12/GeometryEquivalencePolicy.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/IlluminationCapture.h"
+#include "Features/DX12/IlluminationFirePolicy.h"
 #include "Features/DX12/IlluminationMaterialPolicy.h"
 #include "Features/DX12/IlluminationSettings.h"
 #include "Features/DX12/IlluminationTextures.h"
@@ -162,6 +163,79 @@ TEST_CASE("A reflection capture does not disable subsequent world materials", "[
 	state.isMapMenuOpen = false;
 	state.inWorld = false;
 	CHECK_FALSE(DX12::IsIlluminationWorldDraw(state));
+}
+
+TEST_CASE("Flame volume stays at the emitter as particles rise, shrink and fade", "[dx12][material]")
+{
+	const float3 bed(10, -20, 33);
+	DX12::FireParticles particles(bed);
+	CHECK(particles.Resolve(false).height == 0);
+	particles.Sample({ 10, -20, 34 }, 20, 0.9f, 0.5f, 0.2f, 0.7f);
+	const auto first = particles.Resolve(false);
+	CHECK(first.base == bed);
+	CHECK(first.height == 44);
+	CHECK(first.opacity == 0.5f);
+	particles.Sample({ 14, -15, 54 }, 20, 0.2f, 0.8f, 0.6f, 0.7f);
+	const auto full = particles.Resolve(false);
+	CHECK(full.base == first.base);
+	CHECK(full.height == first.height);
+	CHECK(full.opacity == 1);
+	DX12::FireParticles candle(bed);
+	candle.Sample({ 10, -20, 35 }, 1.25f, 0.9f, 0.75f, 0.2f, 0.33f);
+	CHECK(candle.Resolve(true).height == 3.5f);
+}
+
+TEST_CASE("Expired, invalid and dispersed particles leave the original draw intact", "[dx12][material]")
+{
+	using DX12::FireParticles;
+	CHECK(FireParticles::ActiveCount(2, 2, 396, 0, 0) == 2);
+	CHECK(FireParticles::ActiveCount(16, 16, 18, 2, 14) == 14);
+	CHECK(FireParticles::ActiveCount(12, 14, 18, 2, 14) == 12);
+	CHECK(FireParticles::ActiveCount(16, 16, 18, 3, 16) == 0);
+	CHECK(FireParticles::ActiveCount(32, 16, 18, 0, 0) == 0);
+	CHECK(FireParticles::ActiveCount(200, 200, 396, 0, 0) == 0);
+	constexpr float invalid = std::numeric_limits<float>::quiet_NaN();
+	FireParticles particles({ 0, 0, 0 });
+	particles.Sample({}, 10, 1, 1, 1, 1);
+	particles.Sample({}, 10, 0, 1, 0, 1);
+	particles.Sample({}, 10, 1, invalid, 0, 1);
+	particles.Sample({ invalid, 0, 0 }, 10, 1, 1, 0, 1);
+	CHECK(particles.Resolve(false).height == 0);
+	particles.Sample({}, 10, 1, 1, 0, 1);
+	particles.Sample({ 200, 0, 0 }, 10, 1, 0.05f, 0.98f, 1);
+	CHECK(particles.Resolve(false).height == 22);
+	particles.Sample({ 200, 0, 0 }, 10, 1, 1, 0, 1);
+	CHECK(particles.Resolve(false).height == 0);
+	CHECK(DX12::StaticFireVolume({}, 112, 1, true).height == 0);
+	CHECK(DX12::StaticFireVolume({}, 267, 1.2f, false).height == 0);
+	const auto flame = DX12::StaticFireVolume({ 0, 0, 8 }, 10, 2, true);
+	CHECK(flame.base.z == 0);
+	CHECK(flame.height == 16);
+}
+
+TEST_CASE("Fire batch merges hearth layers and preserves adjacent candles even at capacity", "[dx12][material]")
+{
+	DX12::FireBatch<3> batch;
+	const float3 white(1, 1, 1);
+	CHECK_FALSE(batch.Add(1, {}, white, false));
+	CHECK_FALSE(batch.Add(1, { {}, 10, 0 }, white, false));
+	CHECK_FALSE(batch.Add(1, { {}, 10, 1 }, {}, false));
+	REQUIRE(batch.Add(1, { { 2, -8, 4 }, 42, 1 }, white, false));
+	REQUIRE(batch.Add(2, { {}, 53, 1 }, white, false));
+	REQUIRE(batch.Get().size() == 1);
+	CHECK(batch.Get()[0].baseHeight.w == 53);
+	CHECK(batch.Get()[0].tintCandle.w == 1);
+	REQUIRE(batch.Add(3, { {}, 3.5f, 0.5f }, white, true));
+	REQUIRE(batch.Add(4, { { 1, 0, 0 }, 3.5f, 1 }, white, true));
+	REQUIRE(batch.Get().size() == 3);
+	CHECK(batch.Get()[1].tintCandle == float4(1, 1, 1, -0.5f));
+	CHECK(batch.Add(4, { { 1, 0, 0 }, 3.5f, 1 }, white, true));
+	CHECK(batch.Add(5, { { 1.01f, 0, 0 }, 3.5f, 1 }, white, true));
+	CHECK_FALSE(batch.Add(6, { { 2, 0, 0 }, 3.5f, 1 }, white, true));
+	batch.Clear();
+	CHECK(batch.Get().empty());
+	CHECK(batch.Add(4, { { 2, 0, 0 }, 3.5f, 1 }, white, true));
+	CHECK(batch.Get().size() == 1);
 }
 
 TEST_CASE("Illumination separates physical flames from their companion layers and magic", "[dx12][material]")

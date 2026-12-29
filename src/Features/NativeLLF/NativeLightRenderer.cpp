@@ -2,7 +2,6 @@
 
 #include "Features/DX12/DX12Control.h"
 #include "Features/DX12/DX12NativeScene.h"
-#include "Features/DX12/IlluminationMaterials.h"
 #include "Features/DX12/NativeGeometryPolicy.h"
 #include "Globals.h"
 #include "GpuPass.h"
@@ -173,8 +172,7 @@ namespace NativeLLF
 
 	void LightingRenderer::BeginGeometry(RE::BSRenderPass* pass)
 	{
-		if (globals::features::dx12Control.ExecutesRaytracedIllumination())
-			DX12::UpdateIlluminationMaterial(pass);
+		globals::features::dx12Control.UpdateIlluminationMaterial(pass);
 		ClusteredLighting::ClearStrictLightData(geometry, true);
 		geometryInventory.reset();
 		if (!globals::shaderCache->IsEnabled() || !pass || !pass->geometry)

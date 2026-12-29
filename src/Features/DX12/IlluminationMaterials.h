@@ -1,5 +1,6 @@
 #pragma once
 
+#include "IlluminationFire.h"
 #include "IlluminationMaterialPolicy.h"
 #include "NativeGeometryPolicy.h"
 #include "RE/B/BSEffectShaderMaterial.h"
@@ -58,13 +59,12 @@ namespace DX12
 	}
 
 	/** @brief Publishes the current world draw's material through the existing permutation buffer. */
-	inline void UpdateIlluminationMaterial(const RE::BSRenderPass* pass)
+	inline void UpdateIlluminationMaterial(const RE::BSRenderPass* pass, IlluminationFire& fire)
 	{
 		auto* state = globals::state;
 		if (!state)
 			return;
 		auto& flags = state->permutationData.ExtraFeatureDescriptor;
-		state->permutationData.EffectCenterZ = 0.0f;
 		flags &= ~(kIlluminationIce | kIlluminationSnow | kIlluminationProjectedSnow | kIlluminationShoreWave | kIlluminationCurvedShore |
 				   kIlluminationFire | kIlluminationCandle);
 		if (!IsIlluminationWorldDraw(*state) || !pass || !pass->shader || !pass->geometry || !pass->shaderProperty)
@@ -99,14 +99,17 @@ namespace DX12
 		if (effect) {
 			// The core effect setup publishes SourceAlphaBlend before this callback, excluding premultiplied layers.
 			constexpr auto sourceAlphaBlend = static_cast<uint32_t>(State::ExtraShaderDescriptors::SourceAlphaBlend);
-			if (!(state->permutationData.ExtraShaderDescriptor & sourceAlphaBlend))
+			using enum SIE::ShaderCache::EffectShaderFlags;
+			constexpr auto required = uint32_t(Vc) | uint32_t(Texture);
+			constexpr auto excluded = uint32_t(Skinned) | uint32_t(MsnSpuSkinned) | uint32_t(StripParticles) | uint32_t(Blood) |
+			                          uint32_t(Membrane) | uint32_t(Lighting) | uint32_t(ProjectedUv) | uint32_t(MultBlend) |
+			                          uint32_t(MultBlendDecal) | uint32_t(SkyObject) | uint32_t(MotionVectorsNormals);
+			if (!(state->permutationData.ExtraShaderDescriptor & sourceAlphaBlend) || !state->customPixelShader ||
+				(state->modifiedPixelDescriptor & (required | excluded)) != required)
 				return;
 			const auto flame = IlluminationFlameMaterial(*pass->geometry, *property);
-			const auto& bounds = pass->geometry->worldBound;
-			if (flame && bounds.radius > Util::kMinimumBoundRadius && Util::AreFinite(bounds.center.z, bounds.radius)) {
+			if (flame && fire.Capture(*pass, flame))
 				flags |= flame;
-				state->permutationData.EffectCenterZ = bounds.center.z;
-			}
 			return;
 		}
 		if (!DX12Native::IsLightingProperty(property, true) ||
