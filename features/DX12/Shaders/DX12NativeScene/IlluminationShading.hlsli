@@ -85,7 +85,7 @@ float3 Irradiance(float3 world, float3 n)
 
 	uint cluster = 0;
 	const bool clustered = (Flags & kHitClusters) != 0;
-	uint count = min(LightCount, kClusterDirectIndices);
+	uint count = LightCount;
 	if (clustered) {
 		if (!NativeClusterWorldIndex(Clusters, world, cluster))
 			return value;

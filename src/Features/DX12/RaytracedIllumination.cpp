@@ -345,8 +345,7 @@ namespace DX12Native
 					cluster = {};
 				if (cluster.resource)
 					constants.flags |= kHitClusters;
-				const size_t limit = cluster.resource ? kClusterLightLimit : kClusterDirectIndices;
-				const auto count = std::min({ inventory->sources.size(), inventory->raster.size(), limit });
+				const auto count = TracedLampCount(inventory->sources.size(), inventory->raster.size());
 				lights.reserve(count);
 				for (size_t i = 0; i < count; ++i) {
 					const auto& source = inventory->sources[i];

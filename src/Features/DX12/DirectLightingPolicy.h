@@ -2,6 +2,7 @@
 
 #include "../../../package/Shaders/Common/DirectLightingABI.hlsli"
 #include "../../../package/Shaders/Common/IlluminationHit.hlsli"
+#include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "IlluminationSettings.h"
 
 #include <DirectXMath.h>
@@ -98,6 +99,12 @@ namespace DX12Native
 			glowing ? source.emitterRadius : LampRadius(light.positionRadius.w, settings);
 		light.reference = glowing ? kHitAnyFixture : source.reference;
 		return light;
+	}
+
+	/** @brief Lamps handed to tracing. A shorter list while clusters rebuild would drop or black out shadows for a frame. */
+	constexpr size_t TracedLampCount(size_t sources, size_t raster)
+	{
+		return std::min({ sources, raster, size_t(kClusterLightLimit) });
 	}
 
 	/** @brief Tangent of the sun's angular radius. */

@@ -358,3 +358,13 @@ TEST_CASE("Blended glass tints light without blocking shadow, camera or bounce r
 	CHECK_FALSE(capture.HasTranslucent());
 	CHECK(capture.HasCutout());
 }
+
+TEST_CASE("Tracing receives every lamp the raster lights with", "[dx12][direct]")
+{
+	constexpr size_t busyRoom = 69;
+	STATIC_REQUIRE(busyRoom > kClusterDirectIndices);
+	CHECK(TracedLampCount(busyRoom, busyRoom) == busyRoom);
+	CHECK(TracedLampCount(busyRoom, busyRoom - 1) == busyRoom - 1);
+	CHECK(TracedLampCount(0, 0) == 0);
+	CHECK(TracedLampCount(kClusterLightLimit + 1, kClusterLightLimit + 1) == kClusterLightLimit);
+}

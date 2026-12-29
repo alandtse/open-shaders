@@ -269,8 +269,7 @@ namespace DX12Native
 				if (!cluster.owner || !cluster.resource || !cluster.size[0] ||
 					!(cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS))
 					cluster = {};
-				const size_t limit = cluster.resource ? kClusterLightLimit : kClusterDirectIndices;
-				const auto count = std::min({ inventory->sources.size(), inventory->raster.size(), limit });
+				const auto count = TracedLampCount(inventory->sources.size(), inventory->raster.size());
 				lights.reserve(count);
 				for (size_t i = 0; i < count; ++i)
 					lights.push_back(PackDirectLight(inventory->sources[i], inventory->raster[i], settings));
