@@ -37,9 +37,9 @@ Each signal has **Native reconstruction** settings. For GI select **Native unive
 | Shadows       | 1.50             | 1                          | 0.15           | 0.006                    | —                        |
 | GI            | 1.00             | 3                          | 0.50           | 0.015                    | 0.900                    |
 | AO            | 1.00             | 1                          | 0.50           | 0.015                    | 0.900                    |
-| Reflections   | 1.00             | 1                          | 0.50           | 0.015                    | 0.900                    |
+| Reflections   | 1.00             | 8                          | 0.80           | 0.015                    | 0.900                    |
 
-Edge protection starts at 1.00. Setting the history weight or frame count to zero disables temporal reuse for that signal. At one frame, shadows, AO and reflections store the previous spatial result before blending. GI and longer histories use a running blend with the sample age capped at the selected count, up to eight frames. Camera cuts, scene changes and frame gaps invalidate history. Older presets retain their existing fields.
+Edge protection starts at 1.00. Setting the history weight or frame count to zero disables temporal reuse for that signal. At one frame, shadows, AO and reflections store the previous spatial result before blending. GI and longer histories use a running blend with the sample age capped at the selected count, up to eight frames. Camera cuts, scene changes and frame gaps invalidate history. Surfaces that move on their own, such as swinging arms, accept a depth change of up to 5% between frames. Rough reflections also blend samples with different hit distances. Older presets retain their existing fields.
 
 Only diffuse GI can use **FSR Ray Regeneration**. Expand its settings to override cross-bilateral normal strength, stability bias, maximum radiance, radiance clipping, Gaussian kernel relaxation or disocclusion threshold. Unchecked controls use the provider defaults. **Reset signal to FSR defaults** clears the GI overrides. GI falls back to Native if the provider is unavailable, rejects a setting, fails to process the signal or receives a grid below 64 pixels on either axis.
 

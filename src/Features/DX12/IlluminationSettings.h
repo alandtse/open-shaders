@@ -182,6 +182,7 @@ namespace DX12
 		static constexpr float kDefaultDistance = 8192.0f;
 		static constexpr NativeFilterSettings kShadowNative{ .spatialStrength = 1.5f, .historyWeight = 0.15f, .depthTolerance = 0.006f };
 		static constexpr NativeFilterSettings kGINative{ .historyFrames = 3 };
+		static constexpr NativeFilterSettings kReflectionNative{ .historyWeight = 0.8f, .historyFrames = 8 };
 
 		bool enableGI = true;
 		bool enableReflections = true;
@@ -207,7 +208,7 @@ namespace DX12
 		float angularRadius = 0.27f;
 		IlluminationTrace giTrace{ .rayRegeneration = true, .fsr = { .normalStrength = 16.f, .radianceClip = 4.f } };
 		IlluminationSampling reflectionTrace, aoTrace, shadowTrace;
-		NativeFilterSettings shadowNative = kShadowNative, giNative = kGINative, reflectionNative, aoNative;
+		NativeFilterSettings shadowNative = kShadowNative, giNative = kGINative, reflectionNative = kReflectionNative, aoNative;
 		DirectLightingSettings direct;
 		bool operator==(const IlluminationSettings&) const = default;
 

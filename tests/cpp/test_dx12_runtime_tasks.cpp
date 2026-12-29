@@ -348,7 +348,7 @@ TEST_CASE("Illumination presets retain sampling, native filters and supported FS
 	CHECK(old.shadowNative == IlluminationSettings::kShadowNative);
 	CHECK(old.giNative == IlluminationSettings::kGINative);
 	CHECK(old.aoNative.historyFrames == 1);
-	CHECK(old.reflectionNative.historyFrames == 1);
+	CHECK(old.reflectionNative == IlluminationSettings::kReflectionNative);
 	CHECK(old.glossyReflectionsOnly);
 	CHECK_FALSE(old.reflectionEdgeGlow);
 	settings = old;
@@ -450,7 +450,7 @@ TEST_CASE("Malformed illumination settings cannot override other signals", "[dx1
 	CHECK(settings.shadowNative.historyFrames == NativeFilterSettings::kFrames.maximum);
 	CHECK(settings.shadowNative.edgeStrength == NativeFilterSettings::kEdge.minimum);
 	CHECK(settings.giNative == IlluminationSettings::kGINative);
-	CHECK(settings.reflectionNative == NativeFilterSettings{});
+	CHECK(settings.reflectionNative == IlluminationSettings::kReflectionNative);
 	CHECK(settings.occlusion == AmbientOcclusion::RayTraced);
 	CHECK(settings.emitterRadius == settings.kEmitterRadius.minimum);
 	CHECK(settings.angularRadius == settings.kAngularRadius.maximum);
