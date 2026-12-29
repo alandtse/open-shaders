@@ -278,17 +278,23 @@ uint CullInstance(float3 world, float sizeVariance, float3 up, float fadeStart, 
 	const float halfBand = MeshLODBandPx * 0.5;
 	const float bandRcp = 1.0 / max(MeshLODBandPx, 1e-4);
 
-	uint tier = 0;
-	if (Bucket.MidLODEnabled > 0.5 && h < saturate((MidLODPixelSize + halfBand - projPx) * bandRcp))
-		tier = 1;
-	if (Bucket.FarLODEnabled > 0.5 && h < saturate((FarLODPixelSize + halfBand - projPx) * bandRcp))
-		tier = 2;
+	const bool hasMidLOD = Bucket.MidLODEnabled > 0.5;
+	const float midWeight = hasMidLOD ? saturate((MidLODPixelSize + halfBand - projPx) * bandRcp) : 0.0;
 
-	const float meshCost = tier == 1 ? Bucket.MidLODMeshCost : (tier == 2 ? Bucket.FarLODMeshCost : Bucket.MinPixelScale);
+	// Without a middle mesh, spread the swap from full to far down to half its starting size to hide the larger change.
+	const float farStartPx = FarLODPixelSize + halfBand;
+	const float farBandRcp = hasMidLOD ? bandRcp : min(bandRcp, 2.0 / max(farStartPx, 1e-4));
+	const float farWeight = Bucket.FarLODEnabled > 0.5 ? saturate((farStartPx - projPx) * farBandRcp) : 0.0;
+
+	const uint tier = h < farWeight ? 2 : (h < midWeight ? 1 : 0);
+
+	// Blend mesh cost by swap progress so density does not jump when an instance changes tier.
+	const float meshCost = lerp(lerp(Bucket.MinPixelScale, Bucket.MidLODMeshCost, midWeight), Bucket.FarLODMeshCost, farWeight);
+	const float distScale = lerp(lerp(Bucket.DistScale, rcp(Bucket.MidLODMeshCost), midWeight), rcp(Bucket.FarLODMeshCost), farWeight);
 	const float costRamp = saturate((dist - CostBiasStartDist) / max(CostBiasStartDist, 1e-4));
 
 	const float effCostBias = MeshCostBias * costRamp;
-	const float dScale = lerp(1.0, tier == 0 ? Bucket.DistScale : rcp(meshCost), effCostBias);
+	const float dScale = lerp(1.0, distScale, effCostBias);
 	const float effMaxDistSq = MaxDistSq * dScale * dScale;
 
 	if (distSq > effMaxDistSq)

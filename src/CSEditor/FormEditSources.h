@@ -36,10 +36,13 @@ namespace FormEditSources
 	void InvalidatePersonalEdits();
 	/** @brief Whether cached personal files or active-preset form keys supply any form document. */
 	bool HasEffectiveFormEdits();
+	/** @brief The user's own form edit keys, without any pack's. */
+	FormKeySet GetUserKeys();
 	/** @brief Returns personal and active-preset form identities. */
 	FormKeySet GetEffectiveKeys();
-	/** @brief Reads effective form edits, rejecting unreadable sources. */
-	bool ReadEffectiveFormEdits(std::vector<FormEdit>& out);
+	/** @brief Parses the form edit of each key through ResolveFile.
+	 *  @return False when any source could not be read; the readable ones are still appended to @p out. */
+	bool ReadFormEdits(const FormKeySet& keys, std::vector<FormEdit>& out);
 	/** @brief Copies selected preset record values to personal files, rolling back failed writes or loads. */
 	std::optional<Util::Settings::SettingsCopy> CopyPresetSettings(const std::string& packId, const PresetContent::Selection& selection, bool replaceExisting);
 
@@ -66,8 +69,8 @@ namespace FormEditSources
 	FormKeySet ScanKeys(const std::filesystem::path& root);
 	/** @brief Uses the personal document first, then the active pack's document. */
 	std::filesystem::path ResolveFile(const FormKey& key);
-	/** @brief Resolves a record from enabled presets without personal-file precedence. */
-	std::filesystem::path ResolvePackFile(const FormKey& key);
+	/** @brief The file of the highest-priority enabled pack that ships the form edit, else an empty path. */
+	std::filesystem::path FindPackFile(const FormKey& key);
 	/** @brief Returns the active pack's cached form keys. */
 	const FormKeySet& GetPackFormKeys();
 	/** @brief Rescans the active pack and returns both previous and current form keys. */

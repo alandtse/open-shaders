@@ -192,12 +192,19 @@ namespace SceneSettingsLocationTargets
 		for (auto* location : dataHandler->GetFormArray<RE::BGSLocation>())
 			if (location)
 				targets.push_back(MakeLocationTarget(location, {}));
-		// Unnamed cells cannot be told apart in a list, so only cells with an editor ID or a name are offered.
-		for (auto* cell : Util::GetLoadedCells()) {
+		// The data handler holds cells outside the per-type form arrays, and only interiors are all resident;
+		// exterior cells stream in with their worldspace. Cells with no editor ID or name cannot be told apart.
+		const auto addCell = [&](RE::TESObjectCELL* cell) {
 			const char* fullName = cell->GetFullName();
 			if (!Util::GetFormEditorID(cell).empty() || (fullName && fullName[0] != '\0'))
 				targets.push_back(MakeCellTarget(cell));
-		}
+		};
+		for (auto* cell : dataHandler->interiorCells)
+			if (cell)
+				addCell(cell);
+		for (auto* cell : Util::GetLoadedCells())
+			if (!cell->IsInteriorCell())
+				addCell(cell);
 
 		std::erase_if(targets, [](const auto& target) { return target.formKey.empty(); });
 		std::ranges::sort(targets, [](const auto& lhs, const auto& rhs) {

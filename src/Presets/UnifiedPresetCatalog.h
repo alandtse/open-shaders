@@ -3,6 +3,7 @@
 #include <d3d11.h>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -108,6 +109,12 @@ public:
 				return IsCS();
 			}
 		}
+		/** @brief Ships an Effects 11, scene or form payload, not only Base Settings. */
+		bool HasReplaceablePayload() const { return hasEffects11 || hasCSPresets || hasFormEdits; }
+		/** @brief Ships settings or records the load order can layer, unlike a plain Effects 11 preset. */
+		bool HasLayers() const { return hasBaseline || hasCSPresets || hasFormEdits; }
+		/** @brief A declared Baseline pack without Effects 11: its scene layer never carries Post Processing settings. */
+		bool IsPipelineNeutral() const { return type && *type == PresetType::Baseline && !hasEffects11; }
 		/** @brief Whether a CS or E11 export may write into the pack: false when it is grouped only under the other one. */
 		bool AcceptsExport(PresetType exportType) const
 		{
@@ -117,6 +124,8 @@ public:
 			const auto otherType = exportType == PresetType::E11 ? PresetType::CS : PresetType::E11;
 			return IsType(exportType) || !IsType(otherType);
 		}
+		/** @brief Whether a Baseline export may merge scene settings or form edits into the pack; a CS or E11 pack keeps its own. */
+		bool AcceptsBaselineLayers() const { return IsPipelineNeutral() || (!type && !HasReplaceablePayload()); }
 	};
 
 	static UnifiedPresetCatalog& GetSingleton();
@@ -146,7 +155,7 @@ public:
 
 	/** @brief The applied pack's id, empty when none. */
 	const std::string& GetActivePackId() const { return activePackId; }
-	/** @brief The id of every enabled scene pack, in resolution order. */
+	/** @brief The id of every enabled scene pack, in load order (a later pack wins). */
 	const std::vector<std::string>& GetEnabledScenePackIds() const { return enabledScenePackIds; }
 	/** @brief Sets and persists the active pack id. */
 	void SetActivePackId(const std::string& id);
@@ -159,9 +168,9 @@ public:
 
 	/** @brief Folder of the active unified pack; empty when none is active or the active preset is an orphan. */
 	std::filesystem::path GetActivePackRoot() const;
-	/** @brief Returns active payload roots in VFS-before-physical precedence. */
+	/** @brief Roots of every enabled scene pack, highest priority first: scene and form lookups keep the first match. */
 	std::vector<std::filesystem::path> GetActivePackRoots() const;
-	/** @brief Returns enabled record-bearing roots in their resolution order. */
+	/** @brief Returns enabled record-bearing roots, highest priority first. */
 	std::vector<std::filesystem::path> GetActiveFormPackRoots() const;
 
 	/** @brief Whether the scene payload of a pack is enabled. */
@@ -170,23 +179,39 @@ public:
 	std::vector<std::filesystem::path> GetPackRoots(const std::string& id) const;
 	/** @brief Whether this file is selected and primary within its supplying pack. */
 	bool IsSceneFileEnabled(const std::filesystem::path& path) const;
-	/** @brief Whether installed presets apply automatically, layering Base Settings and checking scene conflicts. */
+	/** @brief Whether installed presets apply automatically, layered by the load order. */
 	bool GetAutomaticPresets() const;
 	/** @brief Persists the automatic-preset preference. */
 	bool SetAutomaticPresets(bool enabled);
-	/** @brief Enabled presets whose settings conflict with the requested pack. */
+	/** @brief Orders legacy scene files, which share one folder, by the priority of the enabled packs that own them. */
+	void SortLegacySceneFiles(std::vector<std::filesystem::path>& files) const;
+	/** @brief Enabled scene packs that set an address this pack sets differently, highest priority first. Leaves out
+	 *  packs that applying this one would replace. */
 	std::vector<std::string> GetConflictingPacks(const std::string& id) const;
+	/** @brief Enabled scene packs that applying this one turns off, because they need another pipeline or payload. */
+	std::vector<std::string> GetReplacedPacks(const std::string& id) const;
+	/** @brief Whether a pack's values win over an enabled pack's: by load order, or because applying it puts it on top. */
+	bool WinsOver(const std::string& id, const std::string& otherId) const;
+	/** @brief Readable names of the scene settings and forms two packs set differently, cached until the next Discover. */
+	const std::vector<std::string>& GetConflictingSettings(const std::string& id, const std::string& otherId) const;
 
 	/** @brief Resolves a UTF-8 settings path against the game directory first, then the active pack's roots, then the
-	 *  other enabled scene packs' roots in resolution order.
+	 *  other enabled scene packs' roots, highest priority first.
 	 *  @return The first existing candidate, or the path unchanged when none exists. */
 	std::filesystem::path ResolveActivePackPath(std::string_view utf8Path) const;
 
 	/** @brief The pack with this id, or null. */
 	PackInfo* FindPack(const std::string& id);
 	const PackInfo* FindPack(const std::string& id) const;
+	/** @brief The id of the pack an export under this name writes to: the sanitized name, in the spelling of the
+	 *  installed pack it matches, since Windows folder names ignore case. */
+	std::string GetExportPackId(const std::string& name) const;
+	/** @brief Ids of the installed packs, enabled or not, that set a value rather than a deletion at an address of a
+	 *  scene document.
+	 *  @param relative The document's path inside a pack, which gives its scene context. */
+	std::vector<std::string> GetPacksSettingValue(const std::filesystem::path& relative, const nlohmann::json& document) const;
 
-	/** @brief Matching pack indices in library order, including Base Settings priority. */
+	/** @brief Matching pack indices in load order, highest priority first. */
 	std::vector<size_t> Query(std::optional<PresetType> typeFilter, const std::string& search) const;
 
 	/** @brief Loads a pack's logo, cover and screenshots once; the cover stands in for a missing logo. */
@@ -194,9 +219,10 @@ public:
 	/** @brief Drops every pack's artwork textures. */
 	void ReleaseAllArtwork();
 
-	/** @brief Applies Effects11, swaps the Scene Manager overwrite layer to this pack's CS Presets files, and
-	 *  enables its Baseline overwrites. A Baseline-only pack leaves the active pack and scene layer untouched. */
-	bool ApplyPack(const std::string& id, bool saveEffects11Current = true, bool replaceConflicts = false, bool reloadFormEdits = false);
+	/** @brief Applies Effects11, enables this pack's scene and form payload, and enables its Baseline overwrites. A pack
+	 *  that needs another pipeline or payload replaces the enabled one, the rest stack. The pack goes to the top of the
+	 *  load order, except that one with only Base Settings keeps its saved place. */
+	bool ApplyPack(const std::string& id, bool saveEffects11Current = true, bool reloadFormEdits = false);
 
 	/** @brief Turns the active pack off: an Effects 11 pack switches the pipeline to Vanilla,
 	 *  and the scene layer and form edits fall back to the user's own. */
@@ -207,29 +233,29 @@ public:
 	PresetContent::SettingEditResult EditPackSetting(const std::string& id, const std::filesystem::path& relative,
 		const std::string& path, const nlohmann::json& expected, const nlohmann::json& value);
 	/** @brief Atomically edits grouped preset values and restores every source file on failure. */
-	PresetContent::SettingEditResult EditPackSettings(std::span<const PresetContent::SettingEdit> edits,
-		std::span<const std::string> confirmedConflicts = {}, std::vector<std::string>* foundConflicts = nullptr, bool previewOnly = false);
+	PresetContent::SettingEditResult EditPackSettings(std::span<const PresetContent::SettingEdit> edits);
 	/** @brief Deletes selected settings or one exact backing file, restoring it if reapplication fails. */
 	bool DeletePackSettings(const std::string& id, const std::filesystem::path& relative, std::span<const std::string> paths, bool entireFile);
 	/** @brief Deletes settings across files as one rollback-capable preset transaction. */
 	bool DeletePackSettings(const std::string& id, const PresetContent::Selection& selection);
 	/** @brief Keeps a pack made in game off, across restarts too, until the user applies it. */
 	void RequireManualApply(const std::string& id);
-	/** @brief Toasts the packs automatic activation left off because they conflict; call once ImGui is initialised. */
+	/** @brief Toasts the packs a newly installed one turned off at startup; call once ImGui is initialised. */
 	void ShowStartupConflicts() const;
 	/** @brief Whether a pack has its own deletable library folder. */
 	bool CanDeletePack(const std::string& id) const;
 	/** @brief Disables a pack and moves its folder to the library's hidden deleted-presets folder. */
 	bool DeletePack(const std::string& id);
 
-	/** @brief Ids of packs whose Baseline overwrites are enabled, in layering order (a later pack wins conflicts). */
+	/** @brief Every installed pack's id, lowest priority first: a later pack wins any setting it shares with an earlier one.
+	 *  Disabled packs are included, so enabling one again restores its place. */
+	const std::vector<std::string>& GetLoadOrder() const { return loadOrder; }
+	/** @brief Ids of packs whose Baseline overwrites are enabled, in load order (a later pack wins). */
 	const std::vector<std::string>& GetBaselinePackIds() const { return baselinePackIds; }
-	/** @brief Installed Base Settings priority, including disabled packs, in application order. */
-	const std::vector<std::string>& GetBaselinePackOrder() const { return baselinePackOrder; }
 	/** @brief Whether a pack's Baseline overwrites are enabled. */
 	bool IsBaselineEnabled(const std::string& id) const;
 	/** @brief Reloads the layers a pack that is active or has its Baseline enabled supplies, so freshly exported
-	 *  files take effect. The pipeline and the Baseline order stay as they are. */
+	 *  files take effect. The pipeline and the load order stay as they are. */
 	void ReapplyIfInUse(const std::string& id);
 	/** @brief Asks, once for every pack enabled since the last answer, whether Baseline packs that set settings
 	 *  the user changed should replace those edits. Call every frame the menu or the CS editor is open. */
@@ -240,10 +266,12 @@ public:
 	 *  @return False when the pack was not enabled. */
 	bool RemoveBaseline(const std::string& id);
 
-	/** @brief Moves an installed Baseline pack one step in priority and reapplies enabled layers.
-	 *  @param raise True moves it later, so it wins conflicts against the pack it passes; false moves it earlier.
+	/** @brief Moves an installed pack, enabled or not, one step in the load order and reapplies enabled layers.
+	 *  @param raise True moves it later, so it wins over the pack it passes; false moves it earlier.
 	 *  @return False when the pack is absent, is already at that end, or the new order could not be saved. */
-	bool MoveBaseline(const std::string& id, bool raise);
+	bool MovePack(const std::string& id, bool raise);
+	/** @brief Whether MovePack has another pack with settings or records to pass in that direction. */
+	bool CanMovePack(const std::string& id, bool raise) const { return FindMoveTarget(id, raise).has_value(); }
 
 	/** @brief Applies enabled packs' handoff defaults with the user's active pack choices on top. */
 	void LoadSceneControl() const;
@@ -276,15 +304,26 @@ public:
 	 *  @return The manifest object, or an empty object when absent or invalid. */
 	static nlohmann::json ReadPackManifest(const std::filesystem::path& packRoot, std::string* outError = nullptr);
 
+	/** @brief PackInfo::IsPipelineNeutral read from the pack's own files, for callers that can run before Discover. */
+	static bool IsPipelineNeutralPack(const std::filesystem::path& packRoot);
+
 private:
 	UnifiedPresetCatalog() { LoadActiveState(); }
 
 	/** @brief Reads the persisted active pack state from SettingsUser.json, clearing it when missing or bad. */
 	void LoadActiveState();
-	/** @brief Enables a pack's Baseline overwrites as the last layer and reapplies them to the loaded features. */
+	/** @brief The highest enabled scene pack, passing over Base Settings packs while another one is enabled. */
+	std::string FindTopScenePackId() const;
+	/** @brief Adds newly enabled packs to the load order and sorts both id lists by it. */
+	void SyncLoadOrder();
+	/** @brief The load order slot MovePack swaps a pack with, or null at that end. */
+	std::optional<size_t> FindMoveTarget(const std::string& id, bool raise) const;
+	/** @brief Enables a pack's Baseline overwrites at its place in the load order; the caller reapplies the layers. */
 	void EnableBaseline(const PackInfo& pack);
 	/** @brief Applies selection changes and persists only after every runtime layer accepts them. */
 	bool ApplyChange(const std::function<bool()>& change, const std::function<bool()>& rollback = {}, bool forceFormReload = false);
+	/** @brief Whether the two packs need different pipelines or payloads, so only one can be enabled. */
+	bool ExcludesPack(const std::string& id, const std::string& otherId) const;
 	/** @brief Removes a pack's selected layers inside an active selection transaction. */
 	bool DeactivatePack(const std::string& id);
 	/** @brief Records that the user turned every layer of a pack off; the caller persists. */
@@ -300,8 +339,8 @@ private:
 	void DiscoverLegacyScenes();
 	/** @brief Rebuilds the catalog and its selection in memory. */
 	void ScanInstalledPacks(bool automatic, bool startup = false);
-	/** @brief Discovers setting conflicts and selects new scene presets. */
-	void DiscoverSceneActivation(bool automatic, std::span<const std::string> returning);
+	/** @brief Reads what each scene pack sets and selects the enabled ones. */
+	void DiscoverSceneActivation(bool automatic, std::span<const std::string> previousOrder, std::span<const std::string> returning);
 	/** @brief Reconciles the pipeline with all enabled scene and baseline layers. */
 	void UpdatePackPipeline();
 	/** @brief Adds provider-owned library and legacy payloads not covered by unified packs. */
@@ -316,12 +355,14 @@ private:
 	std::vector<PackInfo> packs;
 	bool startupDiscoveryPending = true;
 	std::string activePackId;
-	std::vector<std::string> baselinePackIds;
-	std::vector<std::string> baselinePackOrder;
+	/// Every installed pack, enabled or not, lowest priority first. The two lists below say which of its layers are on, in this order.
+	std::vector<std::string> loadOrder;
 	std::vector<std::string> enabledScenePackIds;
 	std::vector<std::string> startupConflictIds;
+	/// GetConflictingSettings answers for the last Discover, by pack id pair.
+	mutable std::map<std::pair<std::string, std::string>, std::vector<std::string>> conflictingSettings;
+	std::vector<std::string> baselinePackIds;
 	std::map<std::string, PresetActivation::Footprint> sceneFootprints;
-	mutable std::map<std::string, std::pair<std::uint64_t, std::vector<std::string>>> conflictCache;
 	std::optional<PostProcessingMode::Mode> activePipeline;
 	uint32_t pipelineRevision = 0;
 	/// Pack id → the user's Effects 11 handoff choices for it, over the pack's own sceneControl.

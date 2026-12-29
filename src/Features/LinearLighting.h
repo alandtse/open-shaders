@@ -128,6 +128,8 @@ struct LinearLighting : Feature
 	void SetSunlightColor(RE::NiLight* a_light, RE::NiColor a_color);
 	/** @brief Whether a_light still holds the color written by SetSunlightColor. */
 	bool IsSunlightOverridden(const RE::NiLight* a_light) const;
+	/** @brief The HDR image space's sunlight scale. */
+	static float GetSunlightScale();
 
 	/** @brief Caches linear copies of the interpolated weather colors used by effect meshes. */
 	virtual void OnWeatherColorsUpdated(RE::Sky* a_sky) override;

@@ -1518,9 +1518,6 @@ namespace
 		Util::DeferredModal choosePreset;
 		std::vector<PresetChoice> presetChoices;
 		std::optional<size_t> selectedPreset;
-		Util::ConfirmationPopup confirmPresetSave;
-		std::vector<PresetContent::SettingEdit> pendingPresetEdits;
-		std::vector<std::string> conflictingPacks;
 		Util::ConfirmationPopup removeSource;
 	};
 	std::map<Context, ViewState> viewStates;
@@ -1539,7 +1536,6 @@ namespace
 	std::map<std::pair<std::string, Context>, FeaturePresetDraft> parkedPresetDrafts;
 	ViewState pagePresetView;
 	std::vector<std::pair<Entry, json>> pagePresetEdits;
-	ImGuiID pagePresetHost = 0;
 	int pagePresetFrame = -1;
 
 	bool IsSamePresetEntry(const Entry& a, const Entry& b)
@@ -1663,9 +1659,8 @@ namespace
 		return true;
 	}
 
-	bool SavePresetEdits(ViewState& state, const auto& drafts, bool allowConflictPrompt = true)
+	bool SavePresetEdits(const auto& drafts)
 	{
-		auto& catalog = UnifiedPresetCatalog::GetSingleton();
 		PresetEntryFiles files;
 		std::vector<PresetContent::SettingEdit> edits;
 		for (const auto& [entry, value] : drafts) {
@@ -1678,48 +1673,11 @@ namespace
 		}
 		if (edits.empty())
 			return true;
-		std::vector<std::string> conflicts;
-		const auto result = catalog.EditPackSettings(edits, {}, &conflicts);
-		if (allowConflictPrompt && result == PresetContent::SettingEditResult::Conflict && !conflicts.empty()) {
-			auto& confirm = state.confirmPresetSave;
-			confirm.title = T("feature.scene_manager.disable_conflicting_preset", "Save Preset Changes?");
-			confirm.message = T("feature.scene_manager.choose_edit_preset", "Saving these changes will disable the following conflicting presets.");
-			confirm.confirmLabel = T("feature.scene_manager.action.save", "Save");
-			confirm.focus = Util::ConfirmationPopup::Focus::Cancel;
-			confirm.bulletItems.clear();
-			for (const auto& id : conflicts) {
-				const auto* pack = catalog.FindPack(id);
-				confirm.bulletItems.push_back(pack ? pack->name : id);
-			}
-			state.pendingPresetEdits = std::move(edits);
-			state.conflictingPacks = std::move(conflicts);
-			confirm.Request();
-			return true;
-		}
+		const auto result = UnifiedPresetCatalog::GetSingleton().EditPackSettings(edits);
 		const bool saved = result == PresetContent::SettingEditResult::Changed || result == PresetContent::SettingEditResult::Unchanged;
 		if (!saved)
 			logger::warn("[SceneSettings] Preset edit was rejected ({})", static_cast<int>(result));
 		return saved;
-	}
-
-	Util::ConfirmationPopup::Choice DrawPresetSaveConfirmation(ViewState& state)
-	{
-		using Choice = Util::ConfirmationPopup::Choice;
-		const auto choice = state.confirmPresetSave.DrawChoice();
-		if (choice == Choice::None)
-			return choice;
-		if (choice == Choice::Confirm) {
-			auto& catalog = UnifiedPresetCatalog::GetSingleton();
-			const bool active = std::ranges::all_of(state.pendingPresetEdits, [&](const auto& edit) {
-				return catalog.IsScenePackEnabled(edit.packId);
-			});
-			const auto result = active ? catalog.EditPackSettings(state.pendingPresetEdits, state.conflictingPacks) :
-			                             PresetContent::SettingEditResult::Blocked;
-			state.presetEditFailed = result != PresetContent::SettingEditResult::Changed && result != PresetContent::SettingEditResult::Unchanged;
-		}
-		state.pendingPresetEdits.clear();
-		state.conflictingPacks.clear();
-		return choice;
 	}
 
 	void FinishPresetPreview(const Context& context, ViewState& state, bool visible)
@@ -1743,7 +1701,7 @@ namespace
 			for (const auto& [entry, value] : state.presetEdits | std::views::values)
 				StagePresetValue(pagePresetEdits, entry, value);
 		} else {
-			state.presetEditFailed = !SavePresetEdits(state, state.presetEdits | std::views::values, false);
+			state.presetEditFailed = !SavePresetEdits(state.presetEdits | std::views::values);
 		}
 		state.presetEdits.clear();
 	}
@@ -2336,16 +2294,11 @@ void SceneEntryTable::RestoreSettings(const Manager::EntryLayerScope& scope, Sou
 
 void SceneEntryTable::FinishPagePresetFrame()
 {
-	const auto host = ImGui::GetCurrentWindow()->ID;
-	if (pagePresetHost != 0 && pagePresetHost != host)
-		return;
 	pagePresetFrame = ImGui::GetFrameCount();
-	if (!pagePresetEdits.empty() && !ImGui::IsAnyItemActive() && !pagePresetView.confirmPresetSave.IsOpen()) {
-		pagePresetView.presetEditFailed = !SavePresetEdits(pagePresetView, pagePresetEdits);
+	if (!pagePresetEdits.empty() && !ImGui::IsAnyItemActive()) {
+		pagePresetView.presetEditFailed = !SavePresetEdits(pagePresetEdits);
 		pagePresetEdits.clear();
 	}
-	DrawPresetSaveConfirmation(pagePresetView);
-	pagePresetHost = pagePresetView.confirmPresetSave.IsOpen() ? host : 0;
 	if (pagePresetView.presetEditFailed)
 		Util::Text::WrappedWarning("%s", T("feature.scene_manager.preset_edit_failed", "Could not save preset settings. Check the log and try again."));
 }
@@ -2354,7 +2307,7 @@ void SceneEntryTable::BeginFeaturePresetFrame(const Context& context, const std:
 {
 	auto& draft = featurePresetDraft;
 	if (draft.context != context || draft.feature != feature) {
-		if (!draft.edits.empty() || !draft.userEdits.empty() || draft.view.choosePreset.IsActive() || draft.view.confirmPresetSave.IsOpen())
+		if (!draft.edits.empty() || !draft.userEdits.empty() || draft.view.choosePreset.IsActive())
 			parkedPresetDrafts.insert_or_assign(std::pair{ draft.feature, draft.context }, std::move(draft));
 		auto retained = parkedPresetDrafts.extract({ feature, context });
 		draft = retained.empty() ? FeaturePresetDraft{} : std::move(retained.mapped());
@@ -2374,7 +2327,7 @@ const nlohmann::json* SceneEntryTable::GetFeaturePresetDraft(const Entry& entry)
 void SceneEntryTable::StageFeaturePresetEdit(const Entry& entry, nlohmann::json value)
 {
 	auto& draft = featurePresetDraft;
-	if (draft.lastFrame != ImGui::GetFrameCount() || draft.view.choosePreset.IsActive() || draft.view.confirmPresetSave.IsOpen())
+	if (draft.lastFrame != ImGui::GetFrameCount() || draft.view.choosePreset.IsActive())
 		return;
 	StagePresetValue(draft.edits, entry, std::move(value));
 }
@@ -2382,7 +2335,7 @@ void SceneEntryTable::StageFeaturePresetEdit(const Entry& entry, nlohmann::json 
 void SceneEntryTable::StageFeatureUserEdit(const Manager::SettingIdentity& setting, nlohmann::json value)
 {
 	auto& draft = featurePresetDraft;
-	if (draft.lastFrame == ImGui::GetFrameCount() && !draft.view.choosePreset.IsActive() && !draft.view.confirmPresetSave.IsOpen())
+	if (draft.lastFrame == ImGui::GetFrameCount() && !draft.view.choosePreset.IsActive())
 		draft.userEdits.insert_or_assign(setting, std::move(value));
 }
 
@@ -2414,7 +2367,6 @@ void SceneEntryTable::DrawFeatureTransition(const Context& context, std::span<co
 
 void SceneEntryTable::FinishFeaturePresetFrame()
 {
-	using Choice = Util::ConfirmationPopup::Choice;
 	auto& draft = featurePresetDraft;
 	auto* manager = Manager::GetSingleton();
 	const auto applyUserEdits = [&] {
@@ -2422,25 +2374,19 @@ void SceneEntryTable::FinishFeaturePresetFrame()
 			draft.view.presetEditFailed = !manager->BeginContextEdit(draft.feature, draft.context) ||
 			                              !manager->ApplyContextUserValues(draft.context, draft.userEdits);
 	};
-	if ((!draft.edits.empty() || !draft.userEdits.empty()) && !ImGui::IsAnyItemActive() && !draft.view.confirmPresetSave.IsOpen()) {
+	if ((!draft.edits.empty() || !draft.userEdits.empty()) && !ImGui::IsAnyItemActive()) {
 		if (!draft.edits.empty() && manager->HasPendingContextEdit()) {
 			SceneSettingsUI::WarnPendingContextEdit();
 		} else {
 			draft.view.presetEditFailed = (!draft.edits.empty() && !manager->ApplyContextUserValues(draft.context, draft.userEdits, true)) ||
-			                              !SavePresetEdits(draft.view, draft.edits);
-			if (!draft.view.presetEditFailed && !draft.view.confirmPresetSave.IsOpen())
+			                              !SavePresetEdits(draft.edits);
+			if (!draft.view.presetEditFailed)
 				applyUserEdits();
 		}
 		draft.edits.clear();
-		if (!draft.view.confirmPresetSave.IsOpen())
-			draft.userEdits.clear();
-	}
-	DrawPresetChoice(draft.view);
-	if (const auto choice = DrawPresetSaveConfirmation(draft.view); choice != Choice::None) {
-		if (choice == Choice::Confirm && !draft.view.presetEditFailed)
-			applyUserEdits();
 		draft.userEdits.clear();
 	}
+	DrawPresetChoice(draft.view);
 	if (draft.view.presetEditFailed)
 		Util::Text::WrappedWarning("%s", T("feature.scene_manager.preset_edit_failed", "Could not save preset settings. Check the log and try again."));
 }
@@ -2511,7 +2457,7 @@ void SceneEntryTable::Draw(const Context& context)
 	std::vector<size_t> presetRemovals;
 	std::vector<std::pair<size_t, RestoreSource>> restores;
 	std::function<void(std::span<const Manager::EntryValueUpdate>)> onPresetEdit;
-	if (!manager->HasPendingContextEdit() && !state.choosePreset.IsActive() && !pagePresetView.confirmPresetSave.IsOpen())
+	if (!manager->HasPendingContextEdit() && !state.choosePreset.IsActive())
 		onPresetEdit = [&](std::span<const Manager::EntryValueUpdate> updates) {
 			presetEditContext = context;
 			state.presetEditFailed = false;
@@ -2637,7 +2583,6 @@ void SceneEntryTable::EndPresetEditingIfHidden()
 	if (pagePresetFrame != ImGui::GetFrameCount()) {
 		pagePresetView = {};
 		pagePresetEdits.clear();
-		pagePresetHost = 0;
 	}
 	if (presetEditContext && lastPresetTableFrame != ImGui::GetFrameCount())
 		EndPresetEditing();
@@ -2645,7 +2590,7 @@ void SceneEntryTable::EndPresetEditingIfHidden()
 
 bool SceneEntryTable::HasActiveDialog()
 {
-	return pagePresetView.confirmPresetSave.IsOpen() || std::ranges::any_of(viewStates, [](const auto& pair) {
+	return std::ranges::any_of(viewStates, [](const auto& pair) {
 		return pair.second.addOpen || pair.second.removeSource.IsOpen() || pair.second.choosePreset.IsActive();
 	});
 }

@@ -652,7 +652,8 @@ void ScreenSpaceShadows::DrawShadows()
 
 			{
 				CS_GPU_PASS("SSS::RayMarch::DispatchEyeSweep");
-				context->Dispatch(dispatchData.WaveCount[0], dispatchData.WaveCount[1], dispatchData.WaveCount[2]);
+				// Each group shades the texels of two neighbouring rays
+				context->Dispatch(dispatchData.WaveCount[0] / 2, dispatchData.WaveCount[1], dispatchData.WaveCount[2]);
 			}
 		}
 	};

@@ -425,6 +425,12 @@ bool LinearLighting::IsSunlightOverridden(const RE::NiLight* a_light) const
 	return a_light && a_light == workingSunlight && a_light->GetLightRuntimeData().diffuse == workingSunlightColor;
 }
 
+float LinearLighting::GetSunlightScale()
+{
+	auto* imageSpaceManager = globals::game::imageSpaceManager;
+	return imageSpaceManager ? imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale : 1.0f;
+}
+
 void LinearLighting::OnWeatherColorsUpdated(RE::Sky* a_sky)
 {
 	if (!a_sky || !IsLinearLightingActive()) {

@@ -3,7 +3,8 @@
 #include "PresetState.h"
 
 #include <map>
-#include <set>
+#include <ranges>
+#include <string>
 
 namespace PresetActivation
 {
@@ -17,12 +18,6 @@ namespace PresetActivation
 		Footprint settings;
 		/// Automatic activation leaves the pack off unless it is already enabled.
 		bool automaticAllowed = true;
-	};
-
-	struct Selection
-	{
-		std::vector<std::string> enabled;
-		std::map<std::string, std::vector<std::string>> blocked;
 	};
 
 	/** @brief Whether a pack id names one of the shipped default packs. */
@@ -42,13 +37,34 @@ namespace PresetActivation
 				baselines.push_back(id);
 	}
 
-	/** @brief Whether scene, record or exclusive payloads conflict, independent of Base Settings priority. */
-	inline bool Conflicts(const Footprint& first, const Footprint& second)
+	/** @brief Whether two packs cannot be enabled together: both replace the same payload, or they need different pipelines. */
+	inline bool ExcludesEachOther(const Footprint& first, const Footprint& second)
 	{
-		for (const auto& [key, value] : first)
-			if (const auto other = second.find(key); !key.starts_with("base/") && other != second.end() && (key.starts_with("exclusive/") || value != other->second))
+		constexpr std::string_view exclusive = "exclusive/";
+		for (auto it = first.lower_bound(std::string(exclusive)); it != first.end() && it->first.starts_with(exclusive); ++it)
+			if (second.contains(it->first))
 				return true;
-		return false;
+		const auto own = first.find(kPipelineKey);
+		const auto other = second.find(kPipelineKey);
+		return own != first.end() && other != second.end() && own->second != other->second;
+	}
+
+	/** @brief The scene and record addresses both set to different values; Base Settings and exclusive payloads are left out. */
+	inline auto ConflictingAddresses(const Footprint& first, const Footprint& second)
+	{
+		return first | std::views::filter([&second](const auto& entry) {
+			const auto other = second.find(entry.first);
+			return !entry.first.starts_with("base/") && !entry.first.starts_with("exclusive/") && entry.first != kPipelineKey &&
+			       other != second.end() && entry.second != other->second;
+		}) | std::views::keys;
+	}
+
+	/** @brief The packs with an enabled layer, in load order. */
+	inline std::vector<std::string> EnabledOrder(std::span<const std::string> loadOrder, std::span<const std::string> baselines, std::span<const std::string> scenes)
+	{
+		std::vector<std::string> enabled(baselines.begin(), baselines.end());
+		enabled.insert(enabled.end(), scenes.begin(), scenes.end());
+		return PresetState::OrderEnabledPacks(loadOrder, enabled);
 	}
 
 	/** @brief Claims a pipeline only for packs that supply it. */
@@ -79,14 +95,14 @@ namespace PresetActivation
 		const auto prioritize = [&](auto& group) {
 			if (group.size() > 1) {
 				std::ranges::stable_partition(group, [&](const auto& id) { return !hasPipeline(id); });
-				PresetState::ApplyBaselineSubsetOrder(order, group);
+				PresetState::ApplySubsetOrder(order, group);
 			}
 		};
 		prioritize(legacy);
 		prioritize(added);
 	}
 
-	/** @brief Combines enabled pack defaults before applying the active pack's saved handoffs. */
+	/** @brief Combines enabled pack defaults, in load order so a later pack wins, before applying the active pack's saved handoffs. */
 	inline nlohmann::json ResolveSceneControl(std::span<const std::string> enabled, const std::string& activePackId,
 		const nlohmann::json& sceneControlOverrides, auto readDefaults)
 	{
@@ -106,14 +122,24 @@ namespace PresetActivation
 		footprint[kDefaultAlternative] = id;
 	}
 
-	/** @brief Gives the most recently confirmed conflict winner first choice on subsequent startups. */
-	inline void RecordConflictChoice(nlohmann::json& state, const std::string& id)
+	/** @brief Keeps packs off that builds without one load order left out because they conflicted with an enabled pack. */
+	inline void RetainBlockedChoices(nlohmann::json& state, const std::map<std::string, Footprint>& installed, std::span<const std::string> enabled)
 	{
-		const auto key = state.contains(PresetState::kScenePackOrderKey) ? PresetState::kScenePackOrderKey : PresetState::kPreferredScenePacksKey;
-		auto preferred = PresetState::ReadIds(state, key);
-		std::erase(preferred, id);
-		preferred.insert(preferred.begin(), id);
-		state[key] = std::move(preferred);
+		// Without either order there is no record of which packs had been left out.
+		const bool unranked = !state.contains(PresetState::kLoadOrderKey) && !state.contains(PresetState::kScenePackOrderKey);
+		const auto ranked = PresetState::ReadIds(state, PresetState::kScenePackOrderKey);
+		const auto preferred = PresetState::ReadIds(state, PresetState::kPreferredScenePacksKey);
+		for (const auto& [id, footprint] : installed) {
+			if (std::ranges::contains(enabled, id) || !(unranked || std::ranges::contains(ranked, id) || std::ranges::contains(preferred, id)))
+				continue;
+			if (std::ranges::any_of(enabled, [&](const auto& other) {
+					const auto found = installed.find(other);
+					return found != installed.end() && (ExcludesEachOther(footprint, found->second) || !ConflictingAddresses(footprint, found->second).empty());
+				}))
+				PresetState::SetDisabled(state, "disabledScenePackIds", id, true);
+		}
+		state.erase(PresetState::kScenePackOrderKey);
+		state.erase(PresetState::kPreferredScenePacksKey);
 	}
 
 	/** @brief Drops manual enable and disable choices when their pack is uninstalled. */
@@ -126,29 +152,6 @@ namespace PresetActivation
 				*stored = std::move(ids);
 			}
 		}
-	}
-
-	/** @brief Places newly installed scenes ahead of prior choices, preserving the current selection on upgrade. */
-	inline std::vector<std::string> UpdateScenePackOrder(nlohmann::json& state, const std::map<std::string, Footprint>& installed,
-		std::span<const std::string> enabled, bool automatic)
-	{
-		const auto stored = state.find(PresetState::kScenePackOrderKey);
-		const bool migrating = stored == state.end() || !stored->is_array();
-		auto order = PresetState::ReadIds(state, migrating ? PresetState::kPreferredScenePacksKey : PresetState::kScenePackOrderKey);
-		if (migrating)
-			for (const auto& id : enabled)
-				if (installed.contains(id) && !std::ranges::contains(order, id))
-					order.push_back(id);
-		std::vector<std::string> added;
-		for (const auto& [id, _] : installed)
-			if (!std::ranges::contains(order, id))
-				added.push_back(id);
-		if (automatic && added.size() > 1)
-			std::ranges::stable_partition(added, [&](const auto& id) { return installed.at(id).contains(kPipelineKey); });
-		order.insert(migrating ? order.end() : order.begin(), added.begin(), added.end());
-		state[PresetState::kScenePackOrderKey] = order;
-		state.erase(PresetState::kPreferredScenePacksKey);
-		return order;
 	}
 
 	/** @brief Restores returning choices to their slots and holds absent choices until the next startup. */
@@ -170,59 +173,38 @@ namespace PresetActivation
 		std::erase_if(choices, isMissing);
 	}
 
-	/** @brief Resolves installed presets using confirmed conflict choices and stable automatic defaults. */
-	inline Selection Select(std::vector<Candidate> candidates, std::span<const std::string> enabled,
-		std::span<const std::string> disabled, bool automatic, std::span<const std::string> preferred = {},
-		std::span<const std::string> returning = {})
+	/** @brief The packs to enable, highest priority first: only one of several that cannot be enabled together, the rest stack.
+	 *  @param known Packs installed before this discovery, which never replace an enabled one by themselves. */
+	inline std::vector<std::string> Select(std::span<const Candidate> candidates, std::span<const std::string> enabled,
+		std::span<const std::string> disabled, bool automatic, std::span<const std::string> loadOrder, std::span<const std::string> returning = {},
+		std::span<const std::string> known = {})
 	{
-		Selection result;
+		std::vector<std::string> order(loadOrder.rbegin(), loadOrder.rend());
+		if (!automatic)
+			std::ranges::stable_partition(order, [&](const auto& id) { return !std::ranges::contains(returning, id); });
 		std::vector<const Candidate*> accepted;
-		const auto consider = [&](const Candidate& candidate) {
-			if (std::ranges::find(disabled, candidate.id) != disabled.end())
-				return;
-			if (automatic && (!candidate.automaticAllowed || candidate.settings.contains(kDefaultAlternative)) && !std::ranges::contains(enabled, candidate.id))
-				return;
-			std::vector<std::string> conflicts;
-			for (const auto* other : accepted)
-				if (Conflicts(candidate.settings, other->settings))
-					conflicts.push_back(other->id);
-			if (conflicts.empty()) {
-				accepted.push_back(&candidate);
-				result.enabled.push_back(candidate.id);
-			} else {
-				result.blocked.emplace(candidate.id, std::move(conflicts));
-			}
+		const auto excludesAccepted = [&](const Candidate& candidate) {
+			return std::ranges::any_of(accepted, [&](const auto* other) { return ExcludesEachOther(candidate.settings, other->settings); });
 		};
-		if (automatic)
-			std::ranges::sort(candidates, {}, &Candidate::id);
-		auto order = automatic ? preferred : enabled;
-		std::vector<std::string> manualOrder;
-		if (!automatic && !returning.empty()) {
-			manualOrder.assign(enabled.begin(), enabled.end());
-			std::ranges::stable_partition(manualOrder, [&](const auto& id) { return !std::ranges::contains(returning, id); });
-			order = manualOrder;
-		}
-		for (const auto& id : order)
-			if (const auto it = std::ranges::find(candidates, id, &Candidate::id); it != candidates.end())
-				consider(*it);
-		if (automatic) {
-			for (const auto& candidate : candidates)
-				if (std::ranges::find(preferred, candidate.id) == preferred.end())
-					consider(candidate);
-		} else if (!manualOrder.empty()) {
-			std::ranges::sort(result.enabled, {}, [&](const auto& id) { return std::ranges::find(enabled, id); });
-		}
-		return result;
-	}
-
-	/** @brief Blocked packs that were enabled until now or are newly installed, so a standing conflict is reported once. */
-	inline std::vector<std::string> FindNewlyBlocked(const Selection& selection, std::span<const std::string> previouslyEnabled,
-		std::span<const std::string> previousOrder)
-	{
+		const auto isReplaced = [&](const Candidate& candidate) {
+			return !std::ranges::contains(enabled, candidate.id) && std::ranges::contains(known, candidate.id) &&
+			       std::ranges::any_of(candidates, [&](const auto& other) {
+					   return std::ranges::contains(enabled, other.id) && !std::ranges::contains(disabled, other.id) &&
+					          ExcludesEachOther(candidate.settings, other.settings) && !excludesAccepted(other);
+				   });
+		};
 		std::vector<std::string> result;
-		for (const auto& [id, _] : selection.blocked)
-			if (std::ranges::contains(previouslyEnabled, id) || !std::ranges::contains(previousOrder, id))
-				result.push_back(id);
+		for (const auto& id : order) {
+			const auto candidate = std::ranges::find(candidates, id, &Candidate::id);
+			if (candidate == candidates.end() || std::ranges::contains(disabled, id))
+				continue;
+			if (!std::ranges::contains(enabled, id) && (!automatic || !candidate->automaticAllowed || candidate->settings.contains(kDefaultAlternative)))
+				continue;
+			if (isReplaced(*candidate) || excludesAccepted(*candidate))
+				continue;
+			accepted.push_back(&*candidate);
+			result.push_back(id);
+		}
 		return result;
 	}
 }
