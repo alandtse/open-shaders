@@ -690,8 +690,6 @@ namespace TreeWindPatcher
 			const auto modelPath = NormalizeModelPath(a_modelName);
 			const auto ruleIt = ruleIds.find(modelPath);
 			const bool hasRule = ruleIt != ruleIds.end();
-			if (!hasRule && modelPath.find("/trees/") == std::string::npos)
-				return;
 
 			std::size_t patchedParentCount = 0;
 			RE::BSVisit::TraverseScenegraphObjects(a_root, [&](RE::NiAVObject* a_object) {
