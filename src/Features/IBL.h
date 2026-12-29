@@ -101,9 +101,7 @@ public:
 		uint EnableReflectionFallback;
 		float ReflectionFallbackDistance;
 		uint ENBSkyFalloff;
-		float pad0;
-		float pad1;
-		float pad2;
+		float3 FlashAmbient;
 	};
 	STATIC_ASSERT_ALIGNAS_16(PerFrame);
 
