@@ -31,13 +31,13 @@ cbuffer DirectInputs : register(b0)
 	uint Stamp, LightCount;
 	uint StaticCount, HasMoving, UseClusters, SunEnabled;
 	uint SignalCurrent, SignalPrevious, GuideCurrent, GuidePrevious;
-	int4 VolumeOrigin[2];
-	int4 PreviousOrigin[2];
+	int4 VolumeOrigin[kDirectVolumeCascades];
+	int4 PreviousOrigin[kDirectVolumeCascades];
 	uint SampleCount;
 	uint HistoryValid;
 	float ContactLength;
 	float MicroShadows;
-	uint StaticTextures, HasGlass, ColouredSun;
+	uint StaticTextures, GlassScenes, ColouredSun;
 	float AuthoredFill;
 	uint MovingCount;
 	uint WindowSun;
@@ -299,9 +299,20 @@ bool ContactOccluded(ContactReceiver receiver, float3 direction, float reach)
 	return false;
 }
 
+uint PackClearances(float2 clearances)
+{
+	const uint2 steps = uint2(ceil(max(clearances, 0) * kDirectClearanceSteps));
+	return steps.x | (steps.y << 16);
+}
+
+float2 UnpackClearances(uint packed)
+{
+	return float2(packed & 0xffff, packed >> 16) / kDirectClearanceSteps;
+}
+
 float3 LampTransmittance(HitLight light, float3 origin, ContactReceiver receiver, float2 xi, float choice, bool useMoving)
 {
-	const float4 clearances = float4(asfloat(uint3(light.clearance0, light.clearance1, light.clearance2)), light.colorClearance.w);
+	const float4 clearances = float4(UnpackClearances(light.clearances0), UnpackClearances(light.clearances1));
 	const float clearance = clearances[min(uint(choice * 4), 3u)];
 	const float3 delta = light.positionRadius.xyz - origin;
 	const float distance = length(delta);
@@ -321,7 +332,7 @@ float3 LampTransmittance(HitLight light, float3 origin, ContactReceiver receiver
 	ray.TMax = min(distance * stretch, kNativeRayMaxDistance) - kNativeRayMinDistance;
 	if (ContactOccluded(receiver, ray.Direction, ray.TMax - FixtureClearance(clearance)))
 		return 0;
-	return LampRayTransmittance(Scene, MovingScene, useMoving, ray, clearance, light.reference, MovingMin, MovingMax, HasGlass != 0);
+	return LampRayTransmittance(Scene, MovingScene, useMoving, ray, clearance, light.reference, MovingMin, MovingMax, GlassScenes);
 }
 
 float3 LampVisibility(float3 world, float3 origin, ContactReceiver receiver, bool surface, uint budget, bool useMoving, float2 noise, inout uint random, out float unshadowed)
@@ -352,7 +363,7 @@ float3 SunVisibility(float3 origin, ContactReceiver receiver, bool useMoving, fl
 	const float3 direction = normalize(DirectionThroughDisk(Sun.xyz, Sun.w, xi));
 	if (ContactOccluded(receiver, direction, kNativeRayMaxDistance))
 		return 0;
-	return SunTransmittance(Scene, MovingScene, useMoving, origin, direction, MovingMin, MovingMax, ColouredSun != 0, sharp, WindowSun != 0);
+	return SunTransmittance(Scene, MovingScene, useMoving, origin, direction, MovingMin, MovingMax, ColouredSun != 0, GlassScenes, sharp, WindowSun != 0);
 }
 
 float PeakChannel(float3 color)
@@ -404,6 +415,61 @@ float LastFixtureSurface(HitLight light, RayDesc ray)
 	return last;
 }
 
+static const float kProbeReach = 1024.0f;
+// Deepest burial that still lets light out. The object around the lamp is the only one ignored.
+static const float kMaxBurial = 128.0f;
+static const float kNoExit = 1e30f;
+
+/** @brief Where a probe ray leaves the object around a lamp. */
+struct ProbeExit
+{
+	float distance;
+	uint reference;
+};
+
+/** @brief Traces to the first surface that the lamp's normal clearance does not cover. Only its back is an exit from solid geometry. */
+ProbeExit FirstSurface(HitLight light, RayDesc ray, inout int inside)
+{
+	ProbeExit result;
+	result.distance = kNoExit;
+	result.reference = 0;
+	ray.TMax = kProbeReach;
+	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
+	query.TraceRayInline(Scene, RAY_FLAG_NONE, kStaticCasters, ray);
+	while (query.Proceed()) {
+		const uint index = query.CandidateInstanceID();
+		const bool cleared = query.CandidateTriangleRayT() <= light.colorClearance.w;
+		if (index < StaticCount && !(cleared && IsOwnFixture(StaticDirectory.Load<HitInstance>(index * sizeof(HitInstance)), light.reference)))
+			query.CommitNonOpaqueTriangleHit();
+	}
+	if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+		return result;
+	inside += query.CommittedTriangleFrontFace() ? -1 : 1;
+	if (!query.CommittedTriangleFrontFace() && query.CommittedRayT() <= kMaxBurial) {
+		result.distance = query.CommittedRayT();
+		result.reference = StaticDirectory.Load<HitInstance>(query.CommittedInstanceID() * sizeof(HitInstance)).reference;
+	}
+	return result;
+}
+
+/** @brief Finds the object that hides most of a buried lamp. Returns zero for a lamp in open space. */
+uint EnclosingObject(ProbeExit exits[kProbeRays], int inside)
+{
+	uint best = 0, bestCount = kProbeOpenRays.x - 1;
+	if (inside <= 0)
+		return best;
+	[loop] for (uint i = 0; i < kProbeRays; ++i) {
+		uint count = 0;
+		[loop] for (uint j = 0; j < kProbeRays; ++j)
+			count += exits[j].reference == exits[i].reference;
+		if (exits[i].reference && count > bestCount) {
+			best = exits[i].reference;
+			bestCount = count;
+		}
+	}
+	return best;
+}
+
 /** @brief Reduces each lamp's clearance to the least that lets enough light out. */
 [numthreads(1, 1, 1)] void MeasureLamps(uint3 id : SV_DispatchThreadID) {
 	HitLight light = Lights[id.x];
@@ -412,6 +478,8 @@ float LastFixtureSurface(HitLight light, RayDesc ray)
 	if (StaticCount && limit > 0 && limit < kDirectCarriedLamp && light.reference != kHitAnyFixture) {
 		const float radius = light.attenuation.z > 0 ? light.attenuation.w : light.attenuation.y;
 		float last[kProbeRays];
+		ProbeExit exits[kProbeRays];
+		int inside = 0;
 		[loop] for (uint i = 0; i < kProbeRays; ++i) {
 			const float2 xi = Random::R2Sequence(float(i), 0);
 			const float z = 1 - 2 * (i + 0.5f) / kProbeRays;
@@ -424,6 +492,16 @@ float LastFixtureSurface(HitLight light, RayDesc ray)
 			ray.TMin = 0;
 			ray.TMax = limit;
 			last[i] = LastFixtureSurface(light, ray);
+			ray.Origin = light.positionRadius.xyz;
+			exits[i] = FirstSurface(light, ray, inside);
+		}
+		const uint enclosure = EnclosingObject(exits, inside);
+		if (enclosure) {
+			light.reference = enclosure;
+			light.colorClearance.w = kMaxBurial;
+			clearance = kMaxBurial;
+			[loop] for (uint i = 0; i < kProbeRays; ++i)
+				last[i] = exits[i].reference == enclosure ? exits[i].distance : kNoExit;
 		}
 		[loop] for (uint j = 0; j < kProbeRays; ++j) {
 			uint open = 0;
@@ -432,10 +510,8 @@ float LastFixtureSurface(HitLight light, RayDesc ray)
 			clearance = select(open >= kProbeOpenRays, min(clearance, last[j] + kProbeMargin), clearance);
 		}
 	}
-	light.clearance0 = asuint(clearance.x);
-	light.clearance1 = asuint(clearance.y);
-	light.clearance2 = asuint(clearance.z);
-	light.colorClearance.w = clearance.w;
+	light.clearances0 = PackClearances(clearance.xy);
+	light.clearances1 = PackClearances(clearance.zw);
 	MeasuredLights[id.x] = light;
 }
 
@@ -641,7 +717,7 @@ bool InsideVolume(int3 cell, int3 origin)
 [numthreads(4, 4, 4)] void UpdateDirectVolume(uint3 id : SV_DispatchThreadID) {
 	const uint half_ = kDirectVolumeSide / 2;
 	const uint cascade = id.z / half_;
-	const float cellSize = cascade ? kDirectVolumeCellFar : kDirectVolumeCellNear;
+	const float cellSize = DirectVolumeCell(cascade);
 	const int side = int(kDirectVolumeSide);
 	const int3 origin = VolumeOrigin[cascade].xyz;
 	if (all(id == 0)) {

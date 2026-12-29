@@ -1299,6 +1299,7 @@ namespace NativeLLF
 				Source source{};
 				source.light.position = source.restPosition = emitter.position;
 				source.authoredShadowCaster = true;
+				source.carried = emitter.moving;
 				ReadRaster(source.light, value);
 				SetWorldPosition(value, emitter.position);
 				sources.push_back(std::move(source));

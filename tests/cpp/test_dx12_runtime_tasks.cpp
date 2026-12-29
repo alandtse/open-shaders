@@ -1651,6 +1651,8 @@ TEST_CASE("Illumination shares moving receivers and casters without admitting re
 	CHECK(DynamicGeometryMask({ false, true }, true) == solid);
 	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::None, true }, true) == solid);
 	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::Blended }, true) == 0u);
+	// Moving glass as a solid would replace its tint with a black shadow.
+	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::None, true, true }, true) == kTranslucentCaster);
 	CHECK(DynamicGeometryMask({ true, false }, false) == kDynamicReceiver);
 	CHECK(DynamicGeometryMask({ false, true }, false) == kDynamicCaster);
 	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::None, true }, false) == 0u);

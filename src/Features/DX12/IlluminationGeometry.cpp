@@ -74,7 +74,7 @@ namespace DX12Native
 		}
 	}
 
-	void HitDirectory::Append(const DX12::IlluminationCapture* capture, uint32_t geometry, uint32_t offset)
+	void HitDirectory::Append(const DX12::IlluminationCapture* capture, uint32_t geometry, uint32_t offset, bool lamp)
 	{
 		HitInstance instance{ geometry, offset, uint32_t(parts.size()), 0 };
 		if (capture) {
@@ -108,7 +108,7 @@ namespace DX12Native
 					panes.resize(paths.size());
 					panes[texture] |= uint8_t(window || (source.flags & DX12::kIlluminationTranslucent));
 				}
-				parts.push_back({ source.firstTriangle, texture, source.flags | (window ? DX12::kIlluminationWindow : 0u) | (source.Glows() ? DX12::kIlluminationGlowing : 0u), uint32_t(source.hasUV),
+				parts.push_back({ source.firstTriangle, texture, source.flags | (window ? DX12::kIlluminationWindow : 0u) | (lamp && source.Glows() ? DX12::kIlluminationGlowing : 0u), uint32_t(source.hasUV),
 					source.tint, source.alphaCutoff, source.emission, glow, mask });
 				++instance.partCount;
 			}

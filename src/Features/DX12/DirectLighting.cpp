@@ -203,6 +203,7 @@ namespace DX12Native
 		std::shared_ptr<Targets> current;
 		std::optional<History> history;
 		uint64_t lastSubmission = 0;
+		LampClearances clearances;
 
 		explicit Resources(const GraphicsBackend& requested) :
 			backend(requested)
@@ -281,6 +282,7 @@ namespace DX12Native
 			if (bytes)
 				Util::WriteNativeUpload(data, lights.data(), bytes);
 			slot.clusters = std::move(cluster.owner);
+			clearances = { inventory, nullptr };
 			return cluster.resource;
 		}
 
@@ -367,14 +369,15 @@ namespace DX12Native
 				constants.staticCount = uint32_t(scene.inputs->geometry.size());
 				constants.staticTextures = uint32_t(geometry->paths.size());
 			}
-			constants.glass = settings.colouredShadows && geometry && scene.inputs->translucent;
-			const auto surfaces = moving && moving->HasCutout() ? std::span(moving->surfaces) : std::span<const CharacterSurface>{};
+			if (settings.colouredShadows)
+				constants.glass = (geometry && scene.inputs->translucent ? kDirectStaticGlass : 0u) | (moving && moving->HasTranslucent() ? kDirectMovingGlass : 0u);
+			const auto surfaces = moving && (moving->HasCutout() || moving->HasTranslucent()) ? std::span(moving->surfaces) : std::span<const CharacterSurface>{};
 			constants.movingCount = uint32_t(surfaces.size());
 			const CD3DX12_CPU_DESCRIPTOR_HANDLE pages(slot.heap->GetCPUDescriptorHandleForHeapStart(), kViews,
 				device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV));
 			const auto dynamic = slot.hits.BindGeometry(device, pages, geometry, surfaces, false, true)->GetGPUVirtualAddress();
 			const auto& cutouts = *slot.receiver->cutouts;
-			auto* tiles = atlas.Update(device, list, slot.hits, scene.scope, geometry, {}, *cutouts.textures);
+			auto* tiles = atlas.Update(device, list, slot.hits, scene.scope, geometry, *cutouts.textures);
 			list->SetComputeRootShaderResourceView(StaticHits, geometry ? geometry->directory->GetGPUVirtualAddress() : dynamic);
 			list->SetComputeRootShaderResourceView(MovingHits, dynamic);
 			cutouts.Bind(list, StaticAlpha, dynamic);
@@ -400,6 +403,7 @@ namespace DX12Native
 			barrier = CD3DX12_RESOURCE_BARRIER::Transition(slot.measured.get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			list->ResourceBarrier(1, &barrier);
 			list->SetComputeRootShaderResourceView(Lamps, slot.measured->GetGPUVirtualAddress());
+			clearances.lamps = slot.measured;
 		}
 
 		void Record(Submission& slot, const DX12::DirectLightingSettings& settings)
@@ -525,6 +529,11 @@ namespace DX12Native
 			replacement.Stop();
 			return false;
 		}
+	}
+
+	LampClearances DirectLightingPass::Clearances(uint32_t frame) const
+	{
+		return resources && tracedFrame == frame ? resources->clearances : LampClearances{};
 	}
 
 	ID3D11ShaderResourceView* DirectLightingPass::VolumeView(uint32_t frame) const

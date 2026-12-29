@@ -811,6 +811,7 @@ DX12Native::IlluminationPass* DX12NativeScene::SubmitIllumination(DX12Native::Il
 		inputs.receiverDepth = boundCurrent->receiverDepth->srv;
 		inputs.cutouts = boundCurrent->cutouts;
 		moving = boundCurrent->characters;
+		inputs.clearances = directLighting.Clearances(frame);
 	}
 	TracyPlot("DX12.Illumination.SharedReceiver", int64_t(inputs.receiverDepth != nullptr));
 	// The DX11 capture fence already follows visibility. Reserve the priority compute queue for shadows.
@@ -1241,7 +1242,7 @@ json DX12NativeScene::GetStatus() const
 		{ "shadowMapDrawsSkipped", replacement.Skipped() }, { "shadowMapDrawsExecuted", replacement.Drawn() },
 		{ "lastShadowMapDrawFrame", replacement.LastDrawnFrame() } };
 	if (const auto lamps = glowingSurfaces.Get())
-		status["directLighting"]["glowingSurfaces"] = lamps->size();
+		status["directLighting"].update({ { "glowingSurfaces", lamps->size() }, { "movingGlowingSurfaces", std::ranges::count(*lamps, true, &DX12Native::GlowEmitter::moving) } });
 	status["trace"] = { { "lastOutcome", magic_enum::enum_name(runtime->shadows.LastOutcome()) }, { "lights", runtime->shadows.LastLightCount() },
 		{ "producedVisibilitySlices", runtime->shadows.LastLightCount() },
 		{ "preset", "Raw" } };
@@ -1256,7 +1257,7 @@ json DX12NativeScene::GetStatus() const
 		const auto casters = characterCasters->Get(frame, shadowLightScope.load(std::memory_order_acquire));
 		status["characterCasters"] = { { "submitted", bool(casters) }, { "parts", casters ? casters->parts : 0u },
 			{ "triangles", casters ? casters->triangles : 0u }, { "rigidInstances", casters ? casters->rigidInstances : 0u },
-			{ "updateInterval", DX12::kCharacterUpdateInterval }, { "hasCutout", casters && casters->HasCutout() },
+			{ "updateInterval", DX12::kCharacterUpdateInterval }, { "hasCutout", casters && casters->HasCutout() }, { "hasTranslucent", casters && casters->HasTranslucent() },
 			{ "rejectedParts", characterCasters->RejectedParts() }, { "failure", characterCasters->Failure() } };
 	}
 	if (globals::features::dx12Control.UsesNativeLLF()) {
@@ -1326,7 +1327,8 @@ void DX12NativeScene::TraceDirectLighting(uint32_t frame)
 		directLighting.Submit(*backend, boundCurrent))
 		directReceiverValue = boundCurrent->readyValue;
 	if (boundCurrent && boundCurrent->scene && ReplacesShadowMaps())
-		glowingSurfaces.Update(boundCurrent->scene->inputs, boundCurrent->scene->scope, frame);
+		glowingSurfaces.Update(boundCurrent->scene->inputs, characterCasters ? characterCasters->GlowingMovers(frame, boundCurrent->scene->scope) : std::vector<DX12Native::GlowingMover>{},
+			boundCurrent->scene->scope, frame);
 	directLighting.Bind(frame);
 }
 

@@ -35,20 +35,17 @@ float SampleTileAlpha(uint tile, float2 uv)
 		lerp(float(PackedTexel(tile, p + uint2(0, 1)) >> 24), float(PackedTexel(tile, p + 1) >> 24), w.x), w.y);
 }
 
-/** @brief Colour and coverage of a static surface where a ray crosses it. A surface whose texture is loading stays clear. */
-float4 SurfaceTexel(HitInstance instance, HitPart part, uint primitive, float2 barycentrics, out float3 average)
+/** @brief Colour and coverage of a surface where a ray crosses it. A surface whose texture is loading stays clear. */
+float4 SurfaceTexel(bool moving, HitInstance instance, HitPart part, uint primitive, float2 barycentrics)
 {
-	average = 1;
-	if (part.textureIndex >= StaticTextures)
+	if (part.textureIndex == kHitNoResource || (!moving && part.textureIndex >= StaticTextures))
 		return 1;
-	const HitTexture material = Textures[part.textureIndex];
+	const HitTexture material = Textures[part.textureIndex + (moving ? StaticTextures : 0)];
 	if (material.tile == kHitNoResource)
 		return float4(1, 1, 1, 0);
-	average = material.average;
-	if (!part.hasUV || instance.geometry == kHitNoResource)
+	float2 uv;
+	if (!SurfaceUV(moving, instance, part, primitive, barycentrics, uv))
 		return float4(material.average, 1);
-	const uint4 record = Geometry[NonUniformResourceIndex(instance.geometry)].Load4(16 * (instance.offset + primitive));
-	const float2 uv = InterpolateUV(record.yzw, barycentrics);
 	return float4(SampleTile(material.tile, uv), SampleTileAlpha(material.tile, uv) / 255.0f);
 }
 
@@ -84,11 +81,10 @@ float PaneOpening(HitInstance instance, HitPart part, uint primitive, float2 bar
 		lerp(MaskTexel(base, side, p + uint2(0, 1)), MaskTexel(base, side, p + 1), w.x), w.y);
 }
 
-float3 BlendTransmittance(HitInstance instance, HitPart part, uint primitive, float2 barycentrics, bool sharp)
+float3 BlendTransmittance(bool moving, HitInstance instance, HitPart part, uint primitive, float2 barycentrics, bool sharp)
 {
-	float3 average;
-	const float4 texel = SurfaceTexel(instance, part, primitive, barycentrics, average);
-	if (part.flags & kIlluminationWindow)
+	const float4 texel = SurfaceTexel(moving, instance, part, primitive, barycentrics);
+	if (!moving && (part.flags & kIlluminationWindow))
 		return PaneTint(texel.rgb) * PaneOpening(instance, part, primitive, barycentrics, sharp);
 	const float coverage = saturate(texel.a * float(part.alphaCutoff) / kIlluminationOpacityScale);
 	// Diffuse color represents two crossings of the pane, so one crossing takes the root.
@@ -99,8 +95,9 @@ float3 BlendTransmittance(HitInstance instance, HitPart part, uint primitive, fl
 static const float kOpaqueTransmittance = 0.01f;
 
 /** @brief Tint of the blended surfaces between two points that no solid surface separates. */
-float3 GlassTransmittance(RaytracingAccelerationStructure scene, RayDesc ray, bool sharp)
+float3 GlassTransmittance(RaytracingAccelerationStructure scene, bool moving, RayDesc ray, bool sharp)
 {
+	const uint count = moving ? MovingCount : StaticCount;
 	float3 transmittance = 1;
 	if (ray.TMax <= ray.TMin)
 		return transmittance;
@@ -109,18 +106,37 @@ float3 GlassTransmittance(RaytracingAccelerationStructure scene, RayDesc ray, bo
 	query.TraceRayInline(scene, RAY_FLAG_NONE, kTranslucentCaster, ray);
 	while (query.Proceed()) {
 		const uint2 key = uint2(query.CandidateInstanceIndex(), query.CandidatePrimitiveIndex());
-		if (query.CandidateInstanceID() >= StaticCount || all(key == last))
+		if (query.CandidateInstanceID() >= count || all(key == last))
 			continue;
 		last = key;
-		const HitInstance instance = StaticDirectory.Load<HitInstance>(query.CandidateInstanceID() * sizeof(HitInstance));
-		const HitPart part = FindPart(StaticDirectory, instance, StaticCount, key.y);
+		const uint address = query.CandidateInstanceID() * sizeof(HitInstance);
+		HitInstance instance;
+		HitPart part;
+		if (moving) {
+			instance = MovingDirectory.Load<HitInstance>(address);
+			part = FindPart(MovingDirectory, instance, MovingCount, key.y);
+		} else {
+			instance = StaticDirectory.Load<HitInstance>(address);
+			part = FindPart(StaticDirectory, instance, StaticCount, key.y);
+		}
 		if (!(part.flags & kIlluminationTranslucent))
 			continue;
-		transmittance *= BlendTransmittance(instance, part, key.y, query.CandidateTriangleBarycentrics(), sharp);
+		transmittance *= BlendTransmittance(moving, instance, part, key.y, query.CandidateTriangleBarycentrics(), sharp);
 		if (all(transmittance < kOpaqueTransmittance))
 			return 0;
 	}
 	return transmittance;
+}
+
+/** @brief Tint of all glass on a ray that no solid surface blocks. */
+float3 SceneTint(RaytracingAccelerationStructure scene, RaytracingAccelerationStructure movingScene, bool crossesMoving, RayDesc ray, uint glass, bool sharp)
+{
+	float3 tint = 1;
+	[branch] if (glass & kDirectStaticGlass)
+		tint = GlassTransmittance(scene, false, ray, sharp);
+	[branch] if ((glass & kDirectMovingGlass) && crossesMoving)
+		tint *= GlassTransmittance(movingScene, true, ray, sharp);
+	return tint;
 }
 
 /** @brief Finds a moving object on a ray, testing its cutouts. */
@@ -172,14 +188,14 @@ bool SurroundingsOccluded(RaytracingAccelerationStructure scene, RayDesc ray, ui
 
 /** @brief Lamp light that arrives along a ray. Only the lamp's own fixture is ignored within the clearance. */
 float3 LampRayTransmittance(RaytracingAccelerationStructure scene, RaytracingAccelerationStructure movingScene, bool hasMoving,
-	RayDesc ray, float packedClearance, uint reference, float4 movingMin, float4 movingMax, bool coloured)
+	RayDesc ray, float packedClearance, uint reference, float4 movingMin, float4 movingMax, uint glass)
 {
 	const float reach = ray.TMax;
 	const float clearance = FixtureClearance(packedClearance);
 	ray.TMax = reach - clearance;
 	if (ray.TMax > ray.TMin && IntersectsNativeScene(scene, ray))
 		return 0;
-	const RayDesc glass = ray;
+	const RayDesc open = ray;
 	[branch] if (StaticCount && reference != kHitAnyFixture && clearance > kLampCore) {
 		RayDesc near = ray;
 		near.TMin = max(ray.TMin, ray.TMax);
@@ -187,16 +203,18 @@ float3 LampRayTransmittance(RaytracingAccelerationStructure scene, RaytracingAcc
 		if (near.TMax > near.TMin && SurroundingsOccluded(scene, near, reference))
 			return 0;
 	}
-	// A carried torch sits inside its own mesh and the hand.
-	ray.TMax = reach - (packedClearance >= kDirectCarriedLamp ? min(clearance, kCarriedLampClearance) : 0.0f);
-	if (hasMoving && ray.TMax > ray.TMin && NativeRayMayIntersectBounds(ray, movingMin, movingMax) && MovingOccluded(movingScene, ray))
+	// A carried torch sits inside its own mesh and the hand. A moving object that glows sits inside its own light.
+	const float ownMesh = reference == kHitAnyFixture ? clearance : min(clearance, kCarriedLampClearance);
+	ray.TMax = reach - (packedClearance >= kDirectCarriedLamp ? ownMesh : 0.0f);
+	const bool crossesMoving = hasMoving && ray.TMax > ray.TMin && NativeRayMayIntersectBounds(ray, movingMin, movingMax);
+	if (crossesMoving && MovingOccluded(movingScene, ray))
 		return 0;
-	return coloured ? GlassTransmittance(scene, glass, true) : 1.0f;
+	return SceneTint(scene, movingScene, crossesMoving, open, glass, true);
 }
 
 /** @brief Sunlight that arrives through Interior Sun windows, tinted by glass. Gaps in the walls admit it only if no window is needed. */
 float3 SunTransmittance(RaytracingAccelerationStructure scene, RaytracingAccelerationStructure movingScene, bool hasMoving,
-	float3 receiver, float3 direction, float4 movingMin, float4 movingMax, bool coloured, bool sharp, bool needsWindow)
+	float3 receiver, float3 direction, float4 movingMin, float4 movingMax, bool coloured, uint glass, bool sharp, bool needsWindow)
 {
 	RayDesc ray;
 	ray.Origin = receiver + direction * kNativeRayMinDistance;
@@ -222,15 +240,17 @@ float3 SunTransmittance(RaytracingAccelerationStructure scene, RaytracingAcceler
 		}
 		[branch] if (coloured) {
 			// Panes often have two sheets, so the darkest one counts instead of the product.
-			float3 average;
-			const float3 colour = SurfaceTexel(instance, part, primitive, query.CandidateTriangleBarycentrics(), average).rgb;
+			const float3 colour = SurfaceTexel(false, instance, part, primitive, query.CandidateTriangleBarycentrics()).rgb;
 			pane = min(pane, PaneTint(colour));
 		}
 	}
-	if (opening <= 0 || (needsWindow && nearest == kNativeRayMaxDistance) || (hasMoving && NativeRayMayIntersectBounds(ray, movingMin, movingMax) && MovingOccluded(movingScene, ray)))
+	if (opening <= 0 || (needsWindow && nearest == kNativeRayMaxDistance))
+		return 0;
+	const bool crossesMoving = hasMoving && NativeRayMayIntersectBounds(ray, movingMin, movingMax);
+	if (crossesMoving && MovingOccluded(movingScene, ray))
 		return 0;
 	[branch] if (coloured)
-		pane *= GlassTransmittance(scene, ray, sharp);
+		pane *= SceneTint(scene, movingScene, crossesMoving, ray, glass, sharp);
 	return pane * opening;
 }
 #endif

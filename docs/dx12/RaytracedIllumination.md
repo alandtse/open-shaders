@@ -63,7 +63,7 @@ The native filter limits isolated bright points on opaque surfaces automatically
 
 **Trace direct light** traces lamps, incoming sunlight and glowing surfaces in interior cells. Shadow maps are not drawn there while a traced result is available, and return within four frames if tracing stops or fails. Outdoor cells keep shadow maps and the shadow mask.
 
-The pass samples lamps in proportion to their unshadowed contribution and stores the share of lamp light (RGB) and sunlight (A) that arrives. Materials evaluate their own BRDF and multiply by it. Fog, particles, water, grass and the first-person view read the same ratio from two camera-centered 96³ grids with 24 and 80 unit cells, so their shadows are coarser.
+The pass samples lamps in proportion to their unshadowed contribution and stores the share of lamp light (RGB) and sunlight (A) that arrives. Materials evaluate their own BRDF and multiply by it. Fog, particles, water, grass and the first-person view read the same ratio from three camera-centered 96³ grids with 8, 24 and 80 unit cells. Shadows on them are therefore coarser away from the camera.
 
 | Control                                   | Default | Notes                                                                                                  |
 | ----------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------ |
@@ -79,7 +79,7 @@ The pass samples lamps in proportion to their unshadowed contribution and stores
 | Game ambient light                        | 0       | Share of the authored ambient and unshadowed directional light that remains. Requires diffuse GI       |
 | Smooth shadows                            | On      | Temporal and spatial filtering                                                                         |
 
-Sunlight enters a room only through the windows Interior Sun knows, unless **Detect Physical Openings** is on. Then gaps in the walls admit it as well. Window masks from Interior Sun supply the window bars. Rules limited to named meshes do not apply because the ray scene stores no mesh name. Animated glass casts no colored shadow, and moving emissive objects do not act as lamps. A lamp placed inside solid geometry goes dark while all lamps cast shadows.
+Sunlight enters a room only through the windows Interior Sun knows, unless **Detect Physical Openings** is on. Then gaps in the walls admit it as well. Window masks from Interior Sun supply the window bars. Rules limited to named meshes do not apply because the ray scene stores no mesh name. Moving glass tints light like fixed glass, unless its material is animated or an actor wears it. Rigid moving objects that glow act as lamps. Glowing parts of actors light the room only through GI. A lamp placed inside solid geometry shines out through that one object if its surface is within 128 units.
 
 The `status` query reports `directLighting.replacesShadowMaps`, `shadowMapDrawsSkipped` and `shadowMapDrawsExecuted`. The executed count stops rising in a settled interior.
 

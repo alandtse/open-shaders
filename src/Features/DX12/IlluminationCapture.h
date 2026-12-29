@@ -106,6 +106,12 @@ namespace DX12
 			return std::ranges::any_of(parts, [](const auto& part) { return (part.flags & kIlluminationTranslucent) != 0; });
 		}
 
+		/** @brief Reports a surface that may act as a lamp. */
+		[[nodiscard]] bool Glows() const
+		{
+			return std::ranges::any_of(parts, [](const auto& part) { return part.Glows(); });
+		}
+
 		/** @brief Returns the size of the retained CPU snapshot. */
 		[[nodiscard]] uint64_t Bytes() const
 		{

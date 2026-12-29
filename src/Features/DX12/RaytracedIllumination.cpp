@@ -167,6 +167,7 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12GraphicsCommandList4> list;
 			HitUpload upload;
 			std::shared_ptr<const CutoutSet> cutouts;
+			LampClearances clearances;
 			std::shared_ptr<void> regeneration, filter;
 			std::shared_ptr<void> vegetation;
 			D3D12_GPU_VIRTUAL_ADDRESS secondaryScene = 0;
@@ -361,6 +362,8 @@ namespace DX12Native
 			auto* data = HitUpload::Reserve(slot.upload.lights, device, bytes, L"RaytracedIllumination::Lights");
 			if (bytes)
 				Util::WriteNativeUpload(data, lights.data(), bytes);
+			if (!(constants.flags & kHitTracedLamps) || !inventory || slot.clearances.inventory != inventory)
+				slot.clearances = {};
 
 			D3D12_SHADER_RESOURCE_VIEW_DESC view{};
 			view.Format = DXGI_FORMAT_R32_UINT;
@@ -387,7 +390,7 @@ namespace DX12Native
 			                  (settings.secondaryShadows ? kHitShadows : 0) |
 			                  (slot.moving ? kHitMoving : 0) |
 			                  (tracedLamps ? kHitTracedLamps : 0) |
-			                  (tracedLamps && settings.direct.colouredShadows && slot.scene->inputs->translucent ? kHitTranslucent : 0) |
+			                  (tracedLamps && settings.direct.colouredShadows && (slot.scene->inputs->translucent || (slot.moving && slot.moving->HasTranslucent())) ? kHitTranslucent : 0) |
 			                  (tracedLamps && settings.direct.glowLamps ? kHitGlowLamps : 0) |
 			                  (tracedLamps && globals::features::interiorSun.SunNeedsWindow() ? kHitWindowSun : 0) |
 			                  (slot.targets->distances ? kHitRecordDistances : 0);
@@ -418,7 +421,7 @@ namespace DX12Native
 			const auto surfaces = moving ? std::span(moving->surfaces) : std::span<const CharacterSurface>{};
 			auto* dynamic = upload.BindGeometry(device, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart, step),
 				geometry, surfaces, reflection && settings.offscreenReflections, !shade);
-			auto* tiles = shade ? atlas.Update(device, list, upload, slot.scene->scope, geometry, upload.movingPaths, *slot.cutouts->textures) : dynamic;
+			auto* tiles = shade ? atlas.Update(device, list, upload, slot.scene->scope, geometry, *slot.cutouts->textures) : dynamic;
 			ID3D12DescriptorHeap* heaps[]{ upload.heap.get() };
 			list->SetDescriptorHeaps(1, heaps);
 			list->SetComputeRootDescriptorTable(Textures, upload.heap->GetGPUDescriptorHandleForHeapStart());
@@ -426,7 +429,7 @@ namespace DX12Native
 			list->SetComputeRootShaderResourceView(StaticHits, geometry ? geometry->directory->GetGPUVirtualAddress() : dynamic->GetGPUVirtualAddress());
 			list->SetComputeRootShaderResourceView(MovingHits, dynamic->GetGPUVirtualAddress());
 			list->SetComputeRootShaderResourceView(Materials, shade ? upload.materials->GetGPUVirtualAddress() : dynamic->GetGPUVirtualAddress());
-			list->SetComputeRootShaderResourceView(Lights, upload.lights->GetGPUVirtualAddress());
+			list->SetComputeRootShaderResourceView(Lights, (slot.clearances.lamps ? slot.clearances.lamps : upload.lights)->GetGPUVirtualAddress());
 			const CutoutSet empty{};
 			(slot.cutouts ? *slot.cutouts : empty).Bind(list, StaticAlpha, dynamic->GetGPUVirtualAddress());
 		}
@@ -579,6 +582,7 @@ namespace DX12Native
 			if (plan.active) {
 				slot->moving = std::move(moving);
 				slot->cutouts = inputs.cutouts;
+				slot->clearances = inputs.clearances;
 				slot->secondaryScene = resources->motion.Record(backend, slot->scene, slot->list.get(), slot->vegetation);
 			}
 			resources->Capture(inputs, *slot->scene, settings.TraceWater());

@@ -9,6 +9,7 @@
 #include "DX12Resources.h"
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
+#include "GlowingSurfaces.h"
 #include "GpuPass.h"
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
@@ -59,6 +60,8 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Resource> renderPositions, renderIndices;
 		uint32_t vertexCount = 0;
 		std::shared_ptr<const DX12::IlluminationCapture> illumination;
+		/** @brief Its glow lights the scene as a lamp. */
+		bool lamp = false;
 	};
 
 	/** @brief Frame-local world-space actors and rigid movers. */
@@ -68,7 +71,7 @@ namespace DX12Native
 		uint64_t allocationBytes = 0, readyValue = 0;
 		uint32_t allowedAge = 0, rigidInstances = 0, refits = 0;
 		uint32_t combinedInstances = 0;
-		bool canRefitMovers = false, hasCutout = false;
+		bool canRefitMovers = false, hasCutout = false, hasTranslucent = false;
 		std::vector<uint32_t> topologyIndices;
 		std::vector<CharacterSurface> surfaces;
 		std::vector<std::pair<DX12::CasterSource, std::array<float, 12>>> auditedMovers;
@@ -84,6 +87,8 @@ namespace DX12Native
 
 		/** @brief Whether any instance needs material-aware visibility. */
 		[[nodiscard]] bool HasCutout() const { return hasCutout; }
+		/** @brief Whether any instance is glass that tints light. */
+		[[nodiscard]] bool HasTranslucent() const { return hasTranslucent; }
 
 		/** @brief Reports whether this frame was submitted for the given frame and scope. */
 		bool Submitted(uint32_t expectedFrame, uint32_t expectedScope) const
@@ -519,6 +524,21 @@ namespace DX12Native
 			auto desc = runtime.vertexDesc;
 			const auto stride = desc.GetSize();
 			return DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), desc, runtime.alphaProperty.get()).Decode({ capture ? capture->vertices.data() : runtime.rendererData->rawVertexData, count * stride }, stride, true);
+		}
+
+		/** @brief Keeps the mesh of a glowing object in model space for the search that turns it into lamps. */
+		static std::shared_ptr<const DX12::Shape> CaptureGlow(const Snapshot& snapshot)
+		{
+			if (!snapshot.illumination || !snapshot.illumination->Glows())
+				return nullptr;
+			auto shape = std::make_shared<DX12::Shape>();
+			shape->positions.reserve(snapshot.vertices.size());
+			for (const auto& vertex : snapshot.vertices)
+				shape->positions.push_back({ vertex.position[0], vertex.position[1], vertex.position[2] });
+			shape->indices = snapshot.indices;
+			shape->transform = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+			shape->illumination = snapshot.illumination;
+			return shape;
 		}
 
 		bool CaptureRigid(RE::BSGeometry& geometry, Snapshot& out, bool captureBounds, const RigidStreams* capture = nullptr)
@@ -971,7 +991,7 @@ namespace DX12Native
 			BeginMoverFrame(frame, scope);
 			auto participation = observedParticipation ? *observedParticipation : ClassifyGeometry(geometry, false);
 			if (captureIllumination && !observedParticipation)
-				participation = ExtendIlluminationCoverage(geometry, participation, frame);
+				participation = ExtendIlluminationCoverage(geometry, participation, frame, Util::IsInterior());
 			const auto mask = DynamicGeometryMask(participation, captureIllumination);
 			if (!mask) {
 				if (std::erase_if(movers, [&](const auto& mover) { return mover.mesh->geometry.get() == &geometry; }))
@@ -1029,6 +1049,8 @@ namespace DX12Native
 					mesh->positions.push_back(vertex.position);
 					mesh->localBounds.IncludePoint(vertex.position);
 				}
+				if (captureIllumination)
+					mesh->SetGlow(CaptureGlow(snapshot));
 				mesh->indices = std::move(snapshot.indices);
 				if (captureIllumination) {
 					mesh->source = { key[0], key[1], key[2], counts.vertexCount, uint32_t(mesh->indices.size()), desc.GetSize(), 0 };
@@ -1043,6 +1065,8 @@ namespace DX12Native
 			// Material changes only affect future hit records. Keep the mover's BLAS and transform history.
 			if (captureIllumination && mesh.materialIdentity != material) {
 				mesh.surface.illumination = CaptureRigidSurface(runtime, mesh.surface.vertexCount, capture);
+				Snapshot snapshot;
+				mesh.SetGlow(mesh.surface.illumination->Glows() && CaptureRigid(geometry, snapshot, false, capture) ? CaptureGlow(snapshot) : nullptr);
 				mesh.materialIdentity = material;
 				++moverRevision;
 			}
@@ -1203,6 +1227,16 @@ namespace DX12Native
 				if (actor && actor->Submitted(frame, scope))
 					return actor;
 			return nullptr;
+		}
+		/** @brief Lists the glowing rigid objects of a frame with their current placement. */
+		std::vector<GlowingMover> GlowingMovers(uint32_t frame, uint32_t scope) const
+		{
+			std::vector<GlowingMover> result;
+			if (moverFrame == frame && moverScope == scope)
+				for (const auto& mover : movers)
+					if (mover.mesh->glow)
+						result.push_back({ mover.mesh->glow, mover.transform });
+			return result;
 		}
 		/** @brief Returns the last character preparation failure. */
 		const std::string& Failure() const { return failure; }
@@ -1877,7 +1911,7 @@ namespace DX12Native
 				next->surfaces.clear();
 				next->auditedMovers.clear();
 				next->rigidInstances = 0;
-				next->hasCutout = false;
+				next->hasCutout = next->hasTranslucent = false;
 				next->bounds = {};
 				constexpr auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 				const auto makeBuffer = [&](uint64_t bytes, D3D12_RESOURCE_STATES state, const wchar_t* name, D3D12_HEAP_TYPE heap = D3D12_HEAP_TYPE_DEFAULT) {
@@ -1976,6 +2010,7 @@ namespace DX12Native
 						instance.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;
 						next->hasCutout = true;
 					}
+					next->hasTranslucent |= mesh.surface.illumination && mesh.surface.illumination->HasTranslucent();
 					instance.AccelerationStructure = blas->GetGPUVirtualAddress();
 					instances.push_back(instance);
 					if (captureIllumination)
@@ -2057,6 +2092,7 @@ namespace DX12Native
 		{
 			RE::NiPointer<RE::BSGeometry> geometry;
 			CharacterSurface surface;
+			std::shared_ptr<const DX12::Shape> glow;
 			DX12::CasterSource source;
 			RigidMaterialKey materialIdentity{};
 			RE::ObjectRefHandle reference;
@@ -2072,6 +2108,12 @@ namespace DX12Native
 			uint64_t ownerEpoch = 0;
 			uintptr_t parentIdentity = 0;
 			bool hasTransform = false;
+
+			void SetGlow(std::shared_ptr<const DX12::Shape> shape)
+			{
+				glow = std::move(shape);
+				surface.lamp = glow != nullptr;
+			}
 		};
 		struct RigidInstance
 		{

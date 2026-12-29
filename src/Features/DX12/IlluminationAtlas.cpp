@@ -133,7 +133,7 @@ namespace DX12Native
 	}
 
 	ID3D12Resource* HitUpload::BindGeometry(ID3D12Device* device, D3D12_CPU_DESCRIPTOR_HANDLE base,
-		const std::shared_ptr<const IlluminationGeometry>& geometry, std::span<const CharacterSurface> surfaces, bool reflection, bool cutoutsOnly)
+		const std::shared_ptr<const IlluminationGeometry>& geometry, std::span<const CharacterSurface> surfaces, bool reflection, bool lightOnly)
 	{
 		const auto step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		uint32_t next = 0;
@@ -165,18 +165,18 @@ namespace DX12Native
 			const auto& surface = surfaces[i];
 			const auto& capture = surface.illumination;
 			uint32_t index = kHitNoResource;
-			const bool cutout = capture && capture->HasCutout();
-			if ((!cutoutsOnly || cutout) && surface.renderPositions && surface.renderIndices && next + 2 <= kHitGeometrySlots) {
+			const bool textured = capture && (capture->HasCutout() || capture->HasTranslucent());
+			if ((!lightOnly || textured) && surface.renderPositions && surface.renderIndices && next + 2 <= kHitGeometrySlots) {
 				index = next;
 				bindRaw(surface.renderPositions.get());
 				bindRaw(surface.renderIndices.get());
 			}
-			const bool uv = index != kHitNoResource && (reflection || cutout) &&
+			const bool uv = index != kHitNoResource && (reflection || textured) &&
 			                capture && capture->packedUVs.size() == surface.vertexCount;
 			auto& key = movingKeys[i];
-			if (key.material != capture || key.geometry != index || key.useUV != uv) {
+			if (key.material != capture || key.geometry != index || key.useUV != uv || key.lamp != surface.lamp) {
 				movingDirty = true;
-				key = { capture, index, uv };
+				key = { capture, index, uv, surface.lamp };
 			}
 		}
 		return UpdateMoving(device);
@@ -202,7 +202,7 @@ namespace DX12Native
 		directory.parts.reserve(movingKeys.size());
 		size_t uvBytes = 0;
 		for (const auto& key : movingKeys) {
-			directory.Append(key.material.get(), key.geometry, key.useUV ? uint32_t(uvBytes) : kHitNoResource);
+			directory.Append(key.material.get(), key.geometry, key.useUV ? uint32_t(uvBytes) : kHitNoResource, key.lamp);
 			if (key.useUV)
 				uvBytes += key.material->packedUVs.size() * sizeof(uint32_t);
 		}
@@ -220,8 +220,9 @@ namespace DX12Native
 		}
 		if (directory.Bytes())
 			directory.Upload(buffer);
-		if (movingPaths != directory.paths) {
+		if (movingPaths != directory.paths || movingPanes != directory.panes) {
 			movingPaths = std::move(directory.paths);
+			movingPanes = std::move(directory.panes);
 			materialsRevision = 0;
 		}
 		movingDirty = false;
@@ -229,7 +230,7 @@ namespace DX12Native
 	}
 
 	ID3D12Resource* IlluminationAtlas::Update(ID3D12Device* device, ID3D12GraphicsCommandList* list, HitUpload& slot, uint32_t scope,
-		const std::shared_ptr<const IlluminationGeometry>& geometry, std::span<const std::string> moving, DX12::IlluminationTextures& textures)
+		const std::shared_ptr<const IlluminationGeometry>& geometry, DX12::IlluminationTextures& textures)
 	{
 		if (!buffer) {
 			const auto budget = VideoMemoryBudget::Query(device, 0).effectiveBytes;
@@ -291,8 +292,11 @@ namespace DX12Native
 		};
 		records.resize(count);
 		bool movingReady = true;
-		for (const auto& path : moving)
-			movingReady &= resolve(path, records.emplace_back(kUnresolved));
+		for (size_t i = 0; i < slot.movingPaths.size(); ++i) {
+			auto& record = records.emplace_back(kUnresolved);
+			if (content == Content::Everything || slot.movingPanes[i])
+				movingReady &= resolve(slot.movingPaths[i], record);
+		}
 		const size_t attempts = std::min(pending.size(), kMaxRequestsPerFrame - requests);
 		for (size_t i = 0; i < attempts; ++i) {
 			const auto id = pending.front();

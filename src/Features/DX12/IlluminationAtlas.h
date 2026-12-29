@@ -54,7 +54,7 @@ namespace DX12Native
 		{
 			std::shared_ptr<const DX12::IlluminationCapture> material;
 			uint32_t geometry = kHitNoResource;
-			bool useUV = false;
+			bool useUV = false, lamp = false;
 		};
 		winrt::com_ptr<ID3D12Resource> camera, moving, lights, materials, tiles;
 		winrt::com_ptr<ID3D12DescriptorHeap> heap;
@@ -63,13 +63,14 @@ namespace DX12Native
 		uint64_t materialsRevision = 0;
 		std::vector<MovingKey> movingKeys;
 		std::vector<std::string> movingPaths;
+		std::vector<uint8_t> movingPanes;
 		bool movingDirty = true;
 
 		/** @brief Return a sufficiently large upload buffer, keeping a valid binding for empty ranges. */
 		static ID3D12Resource* Reserve(winrt::com_ptr<ID3D12Resource>& storage, ID3D12Device* device, size_t bytes, const wchar_t* name);
-		/** @brief Bind identical static pages and per-instance moving indices for every DXR hit program. */
+		/** @brief Bind identical static pages and per-instance moving indices. LightOnly skips surfaces without cutouts or glass. */
 		ID3D12Resource* BindGeometry(ID3D12Device* device, D3D12_CPU_DESCRIPTOR_HANDLE base, const std::shared_ptr<const IlluminationGeometry>& geometry,
-			std::span<const CharacterSurface> surfaces, bool reflection, bool cutoutsOnly);
+			std::span<const CharacterSurface> surfaces, bool reflection, bool lightOnly);
 		/** @brief Rebuild the retired slot's moving hit records only for material or layout changes. */
 		ID3D12Resource* UpdateMoving(ID3D12Device* device);
 	};
@@ -88,7 +89,7 @@ namespace DX12Native
 			content(requested) {}
 		/** @brief Publish available material averages and upload newly available texture tiles. */
 		ID3D12Resource* Update(ID3D12Device* device, ID3D12GraphicsCommandList* list, HitUpload& slot, uint32_t scope,
-			const std::shared_ptr<const IlluminationGeometry>& geometry, std::span<const std::string> moving, DX12::IlluminationTextures& textures);
+			const std::shared_ptr<const IlluminationGeometry>& geometry, DX12::IlluminationTextures& textures);
 
 	private:
 		Content content;

@@ -3,13 +3,22 @@
 #include "DirectLightingPolicy.h"
 
 #include <d3d11_4.h>
+#include <d3d12.h>
 #include <memory>
+#include <winrt/base.h>
 
 struct GraphicsBackend;
 
 namespace DX12Native
 {
 	struct ShadowMaskFrame;
+
+	/** @brief Lamps of one light inventory with the clearance their surroundings need. */
+	struct LampClearances
+	{
+		std::shared_ptr<const void> inventory;
+		winrt::com_ptr<ID3D12Resource> lamps;
+	};
 
 	/** @brief Traces lamp and sun visibility for the raster renderer in place of shadow maps. */
 	class DirectLightingPass
@@ -28,6 +37,8 @@ namespace DX12Native
 		void BindCompute(ID3D11DeviceContext* context, uint32_t frame) const;
 		/** @brief Binds the world visibility volume for a pixel consumer with isolated state. */
 		void BindPixel(ID3D11DeviceContext* context, uint32_t frame) const;
+		/** @brief Returns the lamps measured in a frame. Later work on the same queue may read them until the next trace. */
+		LampClearances Clearances(uint32_t frame) const;
 		/** @brief Shadow-map replacement state, readable from worker threads. */
 		ShadowMapReplacement& Replacement() { return replacement; }
 		const ShadowMapReplacement& Replacement() const { return replacement; }

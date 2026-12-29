@@ -73,19 +73,26 @@ namespace DirectLighting
 		return saturate(gain * saturate(dot(surfaceNormal, lightDirection)) / max(dot(shadingNormal, lightDirection), minimumFacing));
 	}
 
+	/** @brief Finds the cells around a position. Returns false outside the cascade. */
+	bool LocateCell(uint cascade, float3 worldPosition, out int3 base, out float3 fraction)
+	{
+		const float3 low = VolumeVisibility.Load(int4(cascade * 2, 0, kDirectVolumeOriginSlice, 0)).xyz;
+		const float3 high = VolumeVisibility.Load(int4(cascade * 2 + 1, 0, kDirectVolumeOriginSlice, 0)).xyz;
+		const int3 origin = int3(round(high)) * int(kDirectOriginRadix) + int3(round(low));
+		const float3 cell = worldPosition / DirectVolumeCell(cascade) - 0.5;
+		base = int3(floor(cell));
+		fraction = cell - float3(base);
+		return all(base >= origin) && all(base + 1 < origin + int(kDirectVolumeSide));
+	}
+
 	bool SampleCascade(uint cascade, uint firstSlice, float3 worldPosition, out float4 visibility)
 	{
 		visibility = 0.0;
-		const float cellSize = cascade == 0 ? kDirectVolumeCellNear : kDirectVolumeCellFar;
-		const float3 low = VolumeVisibility.Load(int4(cascade * 2, 0, kDirectVolumeOriginSlice, 0)).xyz;
-		const float3 high = VolumeVisibility.Load(int4(cascade * 2 + 1, 0, kDirectVolumeOriginSlice, 0)).xyz;
 		const int side = int(kDirectVolumeSide);
-		const int3 origin = int3(round(high)) * int(kDirectOriginRadix) + int3(round(low));
-		const float3 cell = worldPosition / cellSize - 0.5;
-		const int3 base = int3(floor(cell));
-		if (any(base < origin) || any(base + 1 >= origin + side))
+		int3 base;
+		float3 fraction;
+		if (!LocateCell(cascade, worldPosition, base, fraction))
 			return false;
-		const float3 fraction = cell - float3(base);
 		[unroll] for (uint corner = 0; corner < 8; ++corner)
 		{
 			const int3 offset = int3(corner & 1, (corner >> 1) & 1, corner >> 2);
@@ -97,13 +104,33 @@ namespace DirectLighting
 		return true;
 	}
 
+	/** @brief Samples the finest cascade that holds a position. */
+	float4 SampleFinest(uint firstSlice, float3 worldPosition, float4 outside)
+	{
+		float4 value;
+		[branch] if (SampleCascade(0, firstSlice, worldPosition, value)) return value;
+		[branch] if (SampleCascade(1, firstSlice, worldPosition, value)) return value;
+		[branch] if (SampleCascade(2, firstSlice, worldPosition, value)) return value;
+		return outside;
+	}
+
 	/** @brief Visibility at an absolute world position, for particles, fog, water and the viewmodel. */
 	float4 SampleVolume(float3 worldPosition)
 	{
-		float4 visibility;
-		[branch] if (SampleCascade(0, 0, worldPosition, visibility)) return visibility;
-		[branch] if (SampleCascade(1, 0, worldPosition, visibility)) return visibility;
-		return OutsideVolume;
+		return SampleFinest(0, worldPosition, OutsideVolume);
+	}
+
+	/** @brief Distance to step off a surface so that the cells around it lie in front of it. */
+	float SurfaceOffset(float3 worldPosition)
+	{
+		int3 base;
+		float3 fraction;
+		const uint coarsest = kDirectVolumeCascades - 1;
+		[unroll] for (uint cascade = 0; cascade < coarsest; ++cascade)
+		{
+			[branch] if (LocateCell(cascade, worldPosition, base, fraction)) return 0.5 * DirectVolumeCell(cascade);
+		}
+		return 0.5 * DirectVolumeCell(coarsest);
 	}
 
 	/** @brief Hue of the sun after glass at an absolute world position. */
@@ -113,12 +140,7 @@ namespace DirectLighting
 		float3 tint = 1.0;
 		[branch] if (IsActive() && VolumeVisibility.Load(int4(kDirectOptionsTexel, 0, kDirectVolumeOriginSlice, 0)).y > 0.0)
 		{
-			float4 sun;
-			[branch] if (!SampleCascade(0, kDirectVolumeSunSlice, worldPosition, sun))
-			{
-				if (!SampleCascade(1, kDirectVolumeSunSlice, worldPosition, sun))
-					sun = 0.0;
-			}
+			const float4 sun = SampleFinest(kDirectVolumeSunSlice, worldPosition, 0.0);
 			const float peak = max(sun.r, max(sun.g, sun.b));
 			if (peak > darkSun)
 				tint = sun.rgb / peak;
@@ -167,7 +189,7 @@ namespace DirectLighting
 				return ScreenVisibility.Load(int4(pixel, kDirectScreenVisibilitySlice, 0));
 		}
 		const float3 towardCamera = -cameraRelativePosition / max(viewDistance, 1e-3);
-		const float3 position = worldPosition + towardCamera * min(kDirectVolumeCellNear * 0.5, viewDistance);
+		const float3 position = worldPosition + towardCamera * min(SurfaceOffset(worldPosition), viewDistance);
 		sunTint = SunTint(position);
 		return SampleVolume(position);
 	}

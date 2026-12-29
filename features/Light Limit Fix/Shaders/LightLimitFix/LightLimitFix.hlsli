@@ -242,7 +242,7 @@ namespace LightLimitFix
 		[branch] if (DirectLighting::IsActive())
 		{
 			llfCoverage = 1.0;
-			return DirectLighting::SampleVolume(worldPositionWS + surfaceNormal * (0.5 * kDirectVolumeCellNear)).a;
+			return DirectLighting::SampleVolume(worldPositionWS + surfaceNormal * DirectLighting::SurfaceOffset(worldPositionWS)).a;
 		}
 		const float2 endSplitDistances = DirectionalShadowLights[0].EndSplitDistances;
 

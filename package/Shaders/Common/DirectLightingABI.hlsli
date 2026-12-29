@@ -10,12 +10,16 @@ namespace DX12Native
 {
 #	define DIRECT_UINT inline constexpr uint32_t
 #	define DIRECT_FLOAT inline constexpr float
+#	define DIRECT_FUNCTION constexpr
+#	define DIRECT_INDEX uint32_t
 #else
 #	define DIRECT_UINT static const uint
 #	define DIRECT_FLOAT static const float
+#	define DIRECT_FUNCTION
+#	define DIRECT_INDEX uint
 #endif
 	DIRECT_UINT kDirectVolumeSide = 96u;
-	DIRECT_UINT kDirectVolumeCascades = 2u;
+	DIRECT_UINT kDirectVolumeCascades = 3u;
 	// The lit fraction comes first, then the colour of the sun that arrives.
 	DIRECT_UINT kDirectVolumeSunSlice = kDirectVolumeSide * kDirectVolumeCascades;
 	DIRECT_UINT kDirectVolumeOriginSlice = kDirectVolumeSunSlice * 2u;
@@ -24,8 +28,12 @@ namespace DX12Native
 	DIRECT_UINT kDirectOriginRadix = 1024u;
 	// Options texel of the origin slice: X micro-shadow strength, Y sun tint enabled, Z unshadowed fill.
 	DIRECT_UINT kDirectOptionsTexel = kDirectVolumeCascades * 2u;
-	DIRECT_FLOAT kDirectVolumeCellNear = 24.0f;
-	DIRECT_FLOAT kDirectVolumeCellFar = 80.0f;
+	/** @brief Cell size of a volume cascade in game units, finest first. */
+	DIRECT_FUNCTION float DirectVolumeCell(DIRECT_INDEX cascade)
+	{
+		return cascade == 0u ? 8.0f : cascade == 1u ? 24.0f :
+		                                              80.0f;
+	}
 	DIRECT_UINT kDirectScreenVisibilitySlice = 0u;
 	// X holds the receiver distance and YZW the tint of the sun.
 	DIRECT_UINT kDirectScreenDistanceSlice = 1u;
@@ -42,6 +50,14 @@ namespace DX12Native
 	DIRECT_FLOAT kDirectGlowCone = -2.0f;
 	// Keeps a glowing body from shadowing its own light.
 	DIRECT_FLOAT kDirectGlowClearance = 8.0f;
+	// Caster clearance of a lamp without shadows, and of a spotlight whose cone is unknown.
+	DIRECT_FLOAT kDirectNoShadow = -1.0f;
+	DIRECT_FLOAT kDirectUntraceable = -2.0f;
+	// Lamp clearances are stored as 16-bit multiples of this fraction of a game unit.
+	DIRECT_FLOAT kDirectClearanceSteps = 8.0f;
+	// Which acceleration structures hold glass that tints light.
+	DIRECT_UINT kDirectStaticGlass = 1u;
+	DIRECT_UINT kDirectMovingGlass = 2u;
 	// Marks a carried lamp. Must exceed every caster clearance.
 	DIRECT_FLOAT kDirectCarriedLamp = 4096.0f;
 	// The sun colour follows the scratch and signal layers.
@@ -50,6 +66,8 @@ namespace DX12Native
 	DIRECT_UINT kDirectVolumeGroups = 12u;
 #undef DIRECT_UINT
 #undef DIRECT_FLOAT
+#undef DIRECT_FUNCTION
+#undef DIRECT_INDEX
 #ifdef __cplusplus
 }
 #endif

@@ -54,7 +54,7 @@ namespace DX12Native
 	/** @brief First cell of the camera-centred visibility volume. */
 	inline std::array<int32_t, 4> DirectVolumeOrigin(const float4& eye, uint32_t cascade)
 	{
-		const float cell = cascade ? kDirectVolumeCellFar : kDirectVolumeCellNear;
+		const float cell = DirectVolumeCell(cascade);
 		const auto axis = [&](float value) { return int32_t(std::floor(value / cell)) - int32_t(kDirectVolumeSide / 2); };
 		return { axis(eye.x), axis(eye.y), axis(eye.z), 0 };
 	}
@@ -87,14 +87,16 @@ namespace DX12Native
 	 */
 	inline HitLight PackDirectLight(HitLight light, const LampSource& source, const DX12::DirectLightingSettings& settings)
 	{
-		constexpr float kNoShadow = -1.0f, kPanelClearance = 1.0f;
+		constexpr float kPanelClearance = 1.0f;
 		if (light.positionRadius.w <= 0)
 			return light;
 		const bool glowing = light.spot.w == kDirectGlowCone;
 		const bool panel = glowing && (light.spot.x != 0 || light.spot.y != 0 || light.spot.z != 0);
 		const float clearance = glowing ? (panel ? kPanelClearance : source.emitterRadius + kDirectGlowClearance) : settings.fixtureClearance;
-		const bool casts = source.traceable && (source.authoredShadowCaster || settings.allLampsCastShadows);
-		light.colorClearance.w = casts ? clearance + (source.carried ? kDirectCarriedLamp : 0.0f) : kNoShadow;
+		const bool casts = source.authoredShadowCaster || settings.allLampsCastShadows;
+		light.colorClearance.w = !source.traceable ? kDirectUntraceable :
+		                         casts             ? clearance + (source.carried ? kDirectCarriedLamp : 0.0f) :
+		                                             kDirectNoShadow;
 		(light.attenuation.z > 0 ? light.attenuation.w : light.attenuation.y) =
 			glowing ? source.emitterRadius : LampRadius(light.positionRadius.w, settings);
 		light.reference = glowing ? kHitAnyFixture : source.reference;

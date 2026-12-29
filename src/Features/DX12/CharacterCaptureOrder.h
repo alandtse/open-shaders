@@ -12,11 +12,11 @@ namespace DX12Native
 	inline constexpr uint32_t kMaxMovers = 1536;
 	inline constexpr uint32_t kMoverGroups = 2;
 
-	/** @brief Share all admitted moving solids between illumination rays while preserving standalone roles. */
+	/** @brief Share all admitted moving solids between illumination rays while preserving standalone roles. Glass only tints light. */
 	[[nodiscard]] constexpr uint32_t DynamicGeometryMask(GeometryParticipation roles, bool illumination)
 	{
 		if (illumination && roles)
-			return kDynamicReceiver | kDynamicCaster;
+			return roles.translucent ? kTranslucentCaster : kDynamicReceiver | kDynamicCaster;
 		return (roles.receiver ? kDynamicReceiver : 0u) | (roles.caster ? kDynamicCaster : 0u);
 	}
 

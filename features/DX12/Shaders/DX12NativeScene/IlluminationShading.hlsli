@@ -51,13 +51,18 @@ bool Visible(float3 world, float3 direction, float distance)
 	return !NativeEmitterOccludedBounded(Scene, MovingScene, (Flags & kHitMoving) != 0, world, direction, distance, 0, MovingMin, MovingMax);
 }
 
+uint GlassScenes()
+{
+	return (Flags & kHitTranslucent) ? kDirectStaticGlass | kDirectMovingGlass : 0;
+}
+
 float3 SunArrival(float3 world, float3 direction)
 {
 	if (!(Flags & kHitShadows))
 		return 1;
 	if (!(Flags & kHitTracedLamps))
 		return Visible(world, direction, kNativeRayMaxDistance);
-	return SunTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, world, direction, MovingMin, MovingMax, (Flags & kHitTranslucent) != 0, false, (Flags & kHitWindowSun) != 0);
+	return SunTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, world, direction, MovingMin, MovingMax, (Flags & kHitTranslucent) != 0, GlassScenes(), false, (Flags & kHitWindowSun) != 0);
 }
 
 float3 LampArrival(float3 world, float3 direction, float distance, float clearance, uint reference)
@@ -71,7 +76,7 @@ float3 LampArrival(float3 world, float3 direction, float distance, float clearan
 	ray.Direction = direction;
 	ray.TMin = kNativeRayMinDistance;
 	ray.TMax = min(distance, kNativeRayMaxDistance) - kNativeRayMinDistance;
-	return LampRayTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, ray, clearance, reference, MovingMin, MovingMax, (Flags & kHitTranslucent) != 0);
+	return LampRayTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, ray, clearance, reference, MovingMin, MovingMax, GlassScenes());
 }
 
 float3 Irradiance(float3 world, float3 n)
@@ -102,6 +107,8 @@ float3 Irradiance(float3 world, float3 n)
 		if (index >= LightCount)
 			continue;
 		const HitLight light = Lights[index];
+		if (light.colorClearance.w <= kDirectUntraceable)
+			continue;
 		const float3 delta = light.positionRadius.xyz - world;
 		const float d2 = dot(delta, delta);
 		if (d2 <= EPSILON_LENGTH_SQ_DEGENERATE || d2 >= light.positionRadius.w * light.positionRadius.w)
@@ -130,9 +137,14 @@ float3 Irradiance(float3 world, float3 n)
 /** @brief Reports a surface whose glow already reaches the scene as a lamp. */
 bool GlowsAsLamp(BounceHit hit)
 {
-	if (!(Flags & kHitGlowLamps) || hit.moving || hit.instance >= StaticCount)
+	if (!(Flags & kHitGlowLamps) || hit.instance >= (hit.moving ? MovingCount : StaticCount))
 		return false;
-	const HitInstance instance = StaticDirectory.Load<HitInstance>(hit.instance * sizeof(HitInstance));
+	const uint address = hit.instance * sizeof(HitInstance);
+	if (hit.moving) {
+		const HitInstance mover = MovingDirectory.Load<HitInstance>(address);
+		return (FindPart(MovingDirectory, mover, MovingCount, hit.primitive).flags & kIlluminationGlowing) != 0;
+	}
+	const HitInstance instance = StaticDirectory.Load<HitInstance>(address);
 	return (FindPart(StaticDirectory, instance, StaticCount, hit.primitive).flags & kIlluminationGlowing) != 0;
 }
 
@@ -197,7 +209,7 @@ float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection)
 		}
 		if (!(part.flags & kIlluminationSelfLit))
 			emission *= saturate(albedo);
-		if (!reflection && !hit.moving && (Flags & kHitGlowLamps) && (part.flags & kIlluminationGlowing))
+		if (!reflection && (Flags & kHitGlowLamps) && (part.flags & kIlluminationGlowing))
 			emission = 0;
 	}
 	static const float kMaxRadiance = 32.0f;

@@ -40,12 +40,6 @@ namespace DX12Native
 			return { XMConvertHalfToFloat(uint16_t(packed)), XMConvertHalfToFloat(uint16_t(packed >> 16)) };
 		}
 
-		float3 ToWorld(const std::array<float, 12>& m, const float3& p)
-		{
-			return { m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3], m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7],
-				m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11] };
-		}
-
 		std::vector<float2> SpreadPoints(uint32_t divisions)
 		{
 			std::vector<float2> points;
@@ -97,6 +91,12 @@ namespace DX12Native
 		}
 	}
 
+	struct GlowingSurfaces::MovingGlow
+	{
+		std::shared_ptr<const DX12::Shape> shape;
+		std::atomic<std::shared_ptr<const Emitters>> emitters;
+	};
+
 	struct GlowingSurfaces::State
 	{
 		DX12::IlluminationTextures textures;
@@ -118,36 +118,48 @@ namespace DX12Native
 			return true;
 		}
 
+		/** @brief Adds the lamps of one shape. Returns false while a texture is loading. */
+		bool SearchShape(const DX12::Shape& shape, Emitters& emitters)
+		{
+			constexpr float kNeutral = 0.18f;
+			const auto& parts = shape.illumination->parts;
+			const size_t triangles = shape.indices.size() / 3;
+			std::vector<GlowSample> samples;
+			bool loaded = true;
+			for (size_t i = 0; i < parts.size(); ++i) {
+				const auto& part = parts[i];
+				if (!part.Glows())
+					continue;
+				TileColor glow, base;
+				const bool plain = (part.flags & DX12::kIlluminationSelfLit) != 0;
+				const bool ready = Load(part.glowPath, {}, glow);
+				if (!(plain || Load(part.path, { kNeutral, kNeutral, kNeutral }, base)) || !ready) {
+					loaded = false;
+					continue;
+				}
+				const size_t last = i + 1 < parts.size() ? parts[i + 1].firstTriangle : triangles;
+				SamplePart(shape, part.firstTriangle, std::min(last, triangles), plain ? part.emission : part.emission * part.tint,
+					glow, base, part.hasUV, samples);
+			}
+			AppendGlowEmitters(samples, emitters);
+			return loaded;
+		}
+
+		void SearchMover(MovingGlow& mover)
+		{
+			auto emitters = std::make_shared<Emitters>();
+			if (SearchShape(*mover.shape, *emitters))
+				mover.emitters.store(std::move(emitters), std::memory_order_release);
+		}
+
 		void Search(const SceneInputs& inputs)
 		{
 			ZoneScopedN("DirectLighting::FindGlowingSurfaces");
-			constexpr float kNeutral = 0.18f;
 			auto emitters = std::make_shared<Emitters>();
-			std::vector<GlowSample> samples;
 			bool loaded = true;
-			for (const auto& shape : inputs.geometry) {
-				if (!shape || !shape->illumination || emitters->size() >= kMaxEmitters)
-					continue;
-				const auto& parts = shape->illumination->parts;
-				const size_t triangles = shape->indices.size() / 3;
-				samples.clear();
-				for (size_t i = 0; i < parts.size(); ++i) {
-					const auto& part = parts[i];
-					if (!part.Glows())
-						continue;
-					TileColor glow, base;
-					const bool plain = (part.flags & DX12::kIlluminationSelfLit) != 0;
-					const bool ready = Load(part.glowPath, {}, glow);
-					if (!(plain || Load(part.path, { kNeutral, kNeutral, kNeutral }, base)) || !ready) {
-						loaded = false;
-						continue;
-					}
-					const size_t last = i + 1 < parts.size() ? parts[i + 1].firstTriangle : triangles;
-					SamplePart(*shape, part.firstTriangle, std::min(last, triangles), plain ? part.emission : part.emission * part.tint,
-						glow, base, part.hasUV, samples);
-				}
-				AppendGlowEmitters(samples, *emitters);
-			}
+			for (const auto& shape : inputs.geometry)
+				if (shape && shape->illumination && emitters->size() < kMaxEmitters)
+					loaded &= SearchShape(*shape, *emitters);
 			if (emitters->size() > kMaxEmitters)
 				emitters->resize(kMaxEmitters);
 			result.store(std::move(emitters), std::memory_order_release);
@@ -163,16 +175,35 @@ namespace DX12Native
 		if (!observedScope)
 			return;
 		state = std::make_shared<State>();
+		moving.clear();
+		published.store(nullptr, std::memory_order_release);
 		observed.reset();
 		observedScope = 0;
 	}
 
 	std::shared_ptr<const GlowingSurfaces::Emitters> GlowingSurfaces::Get() const
 	{
-		return state->result.load(std::memory_order_acquire);
+		return published.load(std::memory_order_acquire);
 	}
 
-	void GlowingSurfaces::Update(const std::shared_ptr<const SceneInputs>& inputs, uint32_t scope, uint32_t frame)
+	void GlowingSurfaces::Publish(const std::vector<GlowingMover>& movers)
+	{
+		auto fixed = state->result.load(std::memory_order_acquire);
+		std::shared_ptr<Emitters> combined;
+		for (const auto& mover : movers) {
+			const auto found = moving.find(mover.shape.get());
+			const auto emitters = found != moving.end() ? found->second->emitters.load(std::memory_order_acquire) : nullptr;
+			if (!emitters || emitters->empty())
+				continue;
+			if (!combined)
+				combined = fixed ? std::make_shared<Emitters>(*fixed) : std::make_shared<Emitters>();
+			for (const auto& emitter : *emitters)
+				combined->push_back(PlaceGlowEmitter(emitter, mover.transform));
+		}
+		published.store(combined ? std::move(combined) : std::move(fixed), std::memory_order_release);
+	}
+
+	void GlowingSurfaces::Update(const std::shared_ptr<const SceneInputs>& inputs, const std::vector<GlowingMover>& movers, uint32_t scope, uint32_t frame)
 	{
 		if (!inputs)
 			return;
@@ -180,18 +211,34 @@ namespace DX12Native
 			Reset();
 			observedScope = scope;
 		}
-		const bool changed = observed.lock() != inputs;
-		if (state->running.load(std::memory_order_acquire) || state->failed.load(std::memory_order_relaxed) ||
-			(!changed && state->complete.load(std::memory_order_acquire)) || frame - lastAttempt < kRetryFrames)
+		Publish(movers);
+		if (state->running.load(std::memory_order_acquire) || state->failed.load(std::memory_order_relaxed) || frame - lastAttempt < kRetryFrames)
+			return;
+		const bool search = observed.lock() != inputs || !state->complete.load(std::memory_order_acquire);
+		std::erase_if(moving, [](const auto& entry) { return entry.second->shape.use_count() == 1; });
+		std::vector<std::shared_ptr<MovingGlow>> pending;
+		for (const auto& mover : movers) {
+			const auto [entry, added] = moving.try_emplace(mover.shape.get());
+			if (added) {
+				entry->second = std::make_shared<MovingGlow>();
+				entry->second->shape = mover.shape;
+			}
+			if (!entry->second->emitters.load(std::memory_order_acquire))
+				pending.push_back(entry->second);
+		}
+		if (!search && pending.empty())
 			return;
 		const auto scheduler = DX12::GetTaskScheduler();
 		if (!scheduler)
 			return;
 		lastAttempt = frame;
 		state->running.store(true, std::memory_order_release);
-		const bool accepted = scheduler->TrySubmit(DX12::TaskLane::StaticGuide, [held = state, inputs] {
+		const bool accepted = scheduler->TrySubmit(DX12::TaskLane::StaticGuide, [held = state, inputs, search, pending = std::move(pending)] {
 			try {
-				held->Search(*inputs);
+				if (search)
+					held->Search(*inputs);
+				for (const auto& mover : pending)
+					held->SearchMover(*mover);
 			} catch (const std::exception& error) {
 				held->failed.store(true, std::memory_order_relaxed);
 				logger::error("[Direct Lighting] Glowing surfaces are unavailable until the next reset: {}", error.what());

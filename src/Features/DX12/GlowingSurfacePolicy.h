@@ -30,7 +30,16 @@ namespace DX12Native
 		float extent = 0;
 		/** @brief Radiant intensity divided by pi, like engine lamp colors. */
 		float3 intensity{};
+		/** @brief Belongs to an object that can move, whose mesh is traced apart from the room. */
+		bool moving = false;
 	};
+
+	/** @brief Transforms a point by a row-major 3x4 matrix. */
+	inline float3 ToWorld(const std::array<float, 12>& m, const float3& p)
+	{
+		return { m[0] * p.x + m[1] * p.y + m[2] * p.z + m[3], m[4] * p.x + m[5] * p.y + m[6] * p.z + m[7],
+			m[8] * p.x + m[9] * p.y + m[10] * p.z + m[11] };
+	}
 
 	/** @brief Brightest channel below which a surface is too dim to light a room. */
 	inline constexpr float kMinGlowRadiance = 0.05f;
@@ -87,6 +96,21 @@ namespace DX12Native
 		emitter.radius = std::min(std::sqrt(area * std::lerp(kBodyVisible, 1.0f, coherence) * std::numbers::inv_pi_v<float>), kPatchExtent * 0.5f);
 		emitter.intensity = power * (std::lerp(kBodyShare, kFlatShare, coherence) * std::numbers::inv_pi_v<float>);
 		output.push_back(emitter);
+	}
+
+	/** @brief Places a patch found in model space with the current transform of its object. */
+	inline GlowEmitter PlaceGlowEmitter(GlowEmitter emitter, const std::array<float, 12>& transform)
+	{
+		const auto origin = ToWorld(transform, {});
+		const float scale = (ToWorld(transform, { 1, 0, 0 }) - origin).Length();
+		if (emitter.normal != float3{} && scale > 0)
+			emitter.normal = (ToWorld(transform, emitter.normal) - origin) / scale;
+		emitter.position = ToWorld(transform, emitter.position);
+		emitter.radius *= scale;
+		emitter.extent *= scale;
+		emitter.intensity *= scale * scale;
+		emitter.moving = true;
+		return emitter;
 	}
 
 	/** @brief Hue of the patch in the gamma-encoded form used by lamp colors. */

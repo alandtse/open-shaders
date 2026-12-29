@@ -144,6 +144,10 @@ TEST_CASE("Only carried lamps ignore nearby characters", "[dx12][direct]")
 	CHECK(settings.kFixtureClearance.maximum < kDirectCarriedLamp);
 	settings.allLampsCastShadows = false;
 	CHECK(pack(true) < 0.0f);
+	// Bounced light skips a spotlight without a cone. Any other value would let it shine in all directions.
+	CHECK(PackDirectLight(Lamp(), { .traceable = false }, settings).colorClearance.w == kDirectUntraceable);
+	settings.allLampsCastShadows = true;
+	CHECK(PackDirectLight(Lamp(), { .traceable = false }, settings).colorClearance.w == kDirectUntraceable);
 }
 
 TEST_CASE("Glowing surfaces become lamps of matching size and strength", "[dx12][direct]")
@@ -212,6 +216,27 @@ TEST_CASE("A fire that already has a lamp is not lit twice", "[dx12][direct]")
 	CHECK(GlowReach(1.0e9f) == 2048.0f);
 }
 
+TEST_CASE("A glowing object that moves carries its lamp along", "[dx12][direct]")
+{
+	GlowEmitter panel;
+	panel.position = { 10, 0, 3 };
+	panel.normal = { 0, 0, 1 };
+	panel.radius = 5;
+	panel.extent = 8;
+	panel.intensity = { 4, 2, 1 };
+	// Twice the size, turned so that its up side faces +X, and moved.
+	const std::array<float, 12> transform{ 0, 0, 2, 100, 0, 2, 0, 200, -2, 0, 0, 300 };
+	const auto placed = PlaceGlowEmitter(panel, transform);
+	CHECK(placed.moving);
+	CHECK(placed.position == float3{ 106, 200, 280 });
+	CHECK(placed.normal == float3{ 1, 0, 0 });
+	CHECK(placed.radius == 10.0f);
+	CHECK(placed.extent == 16.0f);
+	CHECK(placed.intensity == float3{ 16, 8, 4 });
+	panel.normal = {};
+	CHECK(PlaceGlowEmitter(panel, transform).normal == float3{});
+}
+
 TEST_CASE("Glowing surfaces keep their shadows when other lamps lose them", "[dx12][direct]")
 {
 	DX12::DirectLightingSettings settings;
@@ -254,7 +279,8 @@ TEST_CASE("The direct lighting volume stays centred across negative cells", "[dx
 	const float4 eye{ -1.0f, 25.0f, -20000.0f, 0.0f };
 	for (uint32_t cascade = 0; cascade < kDirectVolumeCascades; ++cascade) {
 		const auto origin = DirectVolumeOrigin(eye, cascade);
-		const float cell = cascade ? kDirectVolumeCellFar : kDirectVolumeCellNear;
+		const float cell = DirectVolumeCell(cascade);
+		CHECK((cascade == 0 || cell > DirectVolumeCell(cascade - 1)));
 		for (const auto [first, position] : { std::pair{ origin[0], eye.x }, std::pair{ origin[1], eye.y }, std::pair{ origin[2], eye.z } }) {
 			const float centre = (float(first) + kDirectVolumeSide / 2) * cell;
 			CHECK(centre <= position);

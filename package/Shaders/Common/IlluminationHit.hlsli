@@ -65,9 +65,9 @@ namespace DX12Native
 
 	struct HitLight
 	{
-		// W of the colour is the caster clearance. MeasureLamps adds the other three as float bits.
+		// W of the colour is the widest caster clearance. MeasureLamps adds four tighter ones, two in each field.
 		float4 positionRadius, colorClearance, spot, attenuation;
-		HIT_UINT reference, clearance0, clearance1, clearance2;
+		HIT_UINT reference, clearances0, clearances1, reserved;
 	};
 
 #ifdef __cplusplus
