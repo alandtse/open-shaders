@@ -40,7 +40,8 @@ cbuffer DirectInputs : register(b0)
 	uint StaticTextures, HasGlass, ColouredSun;
 	float AuthoredFill;
 	uint MovingCount;
-	uint3 Reserved;
+	uint WindowSun;
+	uint2 Reserved;
 };
 
 cbuffer FilterInputs : register(b1)
@@ -351,7 +352,7 @@ float3 SunVisibility(float3 origin, ContactReceiver receiver, bool useMoving, fl
 	const float3 direction = normalize(DirectionThroughDisk(Sun.xyz, Sun.w, xi));
 	if (ContactOccluded(receiver, direction, kNativeRayMaxDistance))
 		return 0;
-	return SunTransmittance(Scene, MovingScene, useMoving, origin, direction, MovingMin, MovingMax, ColouredSun != 0, sharp);
+	return SunTransmittance(Scene, MovingScene, useMoving, origin, direction, MovingMin, MovingMax, ColouredSun != 0, sharp, WindowSun != 0);
 }
 
 float PeakChannel(float3 color)

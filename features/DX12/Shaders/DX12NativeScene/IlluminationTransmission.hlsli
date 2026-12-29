@@ -194,9 +194,9 @@ float3 LampRayTransmittance(RaytracingAccelerationStructure scene, RaytracingAcc
 	return coloured ? GlassTransmittance(scene, glass, true) : 1.0f;
 }
 
-/** @brief Sunlight that arrives through Interior Sun windows and openings, tinted by glass. */
+/** @brief Sunlight that arrives through Interior Sun windows, tinted by glass. Gaps in the walls admit it only if no window is needed. */
 float3 SunTransmittance(RaytracingAccelerationStructure scene, RaytracingAccelerationStructure movingScene, bool hasMoving,
-	float3 receiver, float3 direction, float4 movingMin, float4 movingMax, bool coloured, bool sharp)
+	float3 receiver, float3 direction, float4 movingMin, float4 movingMax, bool coloured, bool sharp, bool needsWindow)
 {
 	RayDesc ray;
 	ray.Origin = receiver + direction * kNativeRayMinDistance;
@@ -227,7 +227,7 @@ float3 SunTransmittance(RaytracingAccelerationStructure scene, RaytracingAcceler
 			pane = min(pane, PaneTint(colour));
 		}
 	}
-	if (opening <= 0 || (hasMoving && NativeRayMayIntersectBounds(ray, movingMin, movingMax) && MovingOccluded(movingScene, ray)))
+	if (opening <= 0 || (needsWindow && nearest == kNativeRayMaxDistance) || (hasMoving && NativeRayMayIntersectBounds(ray, movingMin, movingMax) && MovingOccluded(movingScene, ray)))
 		return 0;
 	[branch] if (coloured)
 		pane *= GlassTransmittance(scene, ray, sharp);

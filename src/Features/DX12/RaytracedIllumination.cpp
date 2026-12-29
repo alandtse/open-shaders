@@ -1,6 +1,7 @@
 #include "RaytracedIllumination.h"
 
 #include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
+#include "../InteriorSun.h"
 #include "../NativeLLF/NativeLLF.h"
 #include "../NativeLLF/NativeLightRenderer.h"
 #include "DX12Control.h"
@@ -389,6 +390,7 @@ namespace DX12Native
 			                  (tracedLamps ? kHitTracedLamps : 0) |
 			                  (tracedLamps && settings.direct.colouredShadows && slot.scene->inputs->translucent ? kHitTranslucent : 0) |
 			                  (tracedLamps && settings.direct.glowLamps ? kHitGlowLamps : 0) |
+			                  (tracedLamps && globals::features::interiorSun.SunNeedsWindow() ? kHitWindowSun : 0) |
 			                  (slot.targets->distances ? kHitRecordDistances : 0);
 			constants.checkerMask = plan.checker;
 			constants.quarterMask = plan.quarter;

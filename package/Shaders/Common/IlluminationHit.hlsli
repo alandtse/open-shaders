@@ -33,6 +33,7 @@ namespace DX12Native
 	HIT_CONST kHitTracedLamps = 1u << 12u;
 	HIT_CONST kHitTranslucent = 1u << 13u;
 	HIT_CONST kHitGlowLamps = 1u << 14u;
+	HIT_CONST kHitWindowSun = 1u << 15u;
 	HIT_CONST kHitAORadiusShift = 16u;
 	HIT_CONST kHitAOStrengthShift = 24u;
 	HIT_CONST kHitAOQuantization = 255u;

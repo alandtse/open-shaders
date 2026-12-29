@@ -144,6 +144,8 @@ public:
 	bool SunCastsShadows(const RE::TESObjectCELL* cell) const { return IsInteriorWithSun(cell) && !IsSunSuppressed(cell); }
 	/** @brief Returns whether this feature is loaded and the current cell has interior sun enabled. */
 	bool IsActiveInteriorSun() const { return loaded && isInteriorWithSun.load(); }
+	/** @brief Returns whether sunlight may enter the current cell only through mapped windows. */
+	bool SunNeedsWindow() const { return IsActiveInteriorSun() && !settings.DetectOpenings; }
 	/** @brief Surface directional-light multiplier for the current cell. */
 	float GetDirectionalIntensity() const { return IsCurrentSunSuppressed() ? 0.0f : settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
 	/** @brief Directional scattering multiplier for the current cell. */

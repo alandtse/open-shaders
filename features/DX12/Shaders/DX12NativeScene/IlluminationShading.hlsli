@@ -57,7 +57,7 @@ float3 SunArrival(float3 world, float3 direction)
 		return 1;
 	if (!(Flags & kHitTracedLamps))
 		return Visible(world, direction, kNativeRayMaxDistance);
-	return SunTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, world, direction, MovingMin, MovingMax, (Flags & kHitTranslucent) != 0, false);
+	return SunTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, world, direction, MovingMin, MovingMax, (Flags & kHitTranslucent) != 0, false, (Flags & kHitWindowSun) != 0);
 }
 
 float3 LampArrival(float3 world, float3 direction, float distance, float clearance, uint reference)

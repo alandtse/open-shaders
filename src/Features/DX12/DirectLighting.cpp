@@ -86,7 +86,8 @@ namespace DX12Native
 			uint32_t staticTextures, glass, colouredSun;
 			float authoredFill;
 			uint32_t movingCount;
-			std::array<uint32_t, 3> reserved;
+			uint32_t windowSun;
+			std::array<uint32_t, 2> reserved;
 		};
 		static_assert(sizeof(Constants) % 16 == 0);
 
@@ -321,6 +322,7 @@ namespace DX12Native
 				if (toSun.Unitize() > FLT_EPSILON) {
 					constants.sun = { toSun.x, toSun.y, toSun.z, SunSpread(settings.sunSoftness) };
 					constants.sunEnabled = 1;
+					constants.windowSun = globals::features::interiorSun.SunNeedsWindow();
 				}
 			}
 			constants.colouredSun = settings.colouredShadows && receiver.scene->illumination && constants.sunEnabled;

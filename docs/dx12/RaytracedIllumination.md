@@ -79,7 +79,7 @@ The pass samples lamps in proportion to their unshadowed contribution and stores
 | Game ambient light                        | 0       | Share of the authored ambient and unshadowed directional light that remains. Requires diffuse GI       |
 | Smooth shadows                            | On      | Temporal and spatial filtering                                                                         |
 
-Window masks from Interior Sun supply the window bars. Rules limited to named meshes do not apply because the ray scene stores no mesh name. Animated glass casts no colored shadow, and moving emissive objects do not act as lamps. A lamp placed inside solid geometry goes dark while all lamps cast shadows.
+Sunlight enters a room only through the windows Interior Sun knows, unless **Detect Physical Openings** is on. Then gaps in the walls admit it as well. Window masks from Interior Sun supply the window bars. Rules limited to named meshes do not apply because the ray scene stores no mesh name. Animated glass casts no colored shadow, and moving emissive objects do not act as lamps. A lamp placed inside solid geometry goes dark while all lamps cast shadows.
 
 The `status` query reports `directLighting.replacesShadowMaps`, `shadowMapDrawsSkipped` and `shadowMapDrawsExecuted`. The executed count stops rising in a settled interior.
 
