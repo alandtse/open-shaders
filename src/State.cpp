@@ -244,6 +244,7 @@ void State::BindVertexPermutationData(const RE::BSShader* a_shader)
 {
 	constexpr UINT kPermutationVertexRegister = 4;
 
+	const bool explicitShader = a_shader != nullptr;
 	if (!a_shader)
 		a_shader = currentShader;
 	if (!a_shader || !globals::shaderCache || !globals::shaderCache->IsEnabled() || !globals::d3d::context)
@@ -251,7 +252,8 @@ void State::BindVertexPermutationData(const RE::BSShader* a_shader)
 
 	const auto shaderType = a_shader->shaderType.get();
 	if (shaderType != RE::BSShader::Type::Lighting && shaderType != RE::BSShader::Type::Utility &&
-		shaderType != RE::BSShader::Type::Grass && shaderType != RE::BSShader::Type::Sky && shaderType != RE::BSShader::Type::Water)
+		shaderType != RE::BSShader::Type::Grass && shaderType != RE::BSShader::Type::Sky && shaderType != RE::BSShader::Type::Water &&
+		!(explicitShader && shaderType == RE::BSShader::Type::Effect))
 		return;
 
 	ID3D11Buffer* buffers[] = {

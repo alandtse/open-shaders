@@ -608,7 +608,7 @@ public:
 	/**
 	 * @brief Binds permutationCB/sharedDataCB/featureDataCB at the vertex stage, since vertex
 	 * shaders (grass/tree bend) now read permutation fields in addition to pixel shaders.
-	 * @param a_shader Shader to bind for; defaults to the currently bound shader.
+	 * @param a_shader Defaults to the current shader. Effect variants must request the binding explicitly.
 	 */
 	void BindVertexPermutationData(const RE::BSShader* a_shader = nullptr);
 	/** @brief Binds sharedDataCB to the compute stage, plus featureDataCB when a_withFeatureData. */
@@ -664,7 +664,7 @@ public:
 		float GrassCanopyHeight;
 		float ShoreWaveWorldZ = 0.0f;
 		float ShoreWaveScale = 1.0f;
-		float canopyPadding;
+		float EffectCenterZ = 0.0f;
 
 		float4 PerDrawFeatureData[kPerDrawFeatureDataCount];
 
@@ -709,6 +709,7 @@ public:
 			       GrassCanopyHeight == other.GrassCanopyHeight &&
 			       ShoreWaveWorldZ == other.ShoreWaveWorldZ &&
 			       ShoreWaveScale == other.ShoreWaveScale &&
+			       EffectCenterZ == other.EffectCenterZ &&
 			       // Features store integers here; as floats some are NaN, which never compares equal.
 			       std::memcmp(PerDrawFeatureData, other.PerDrawFeatureData, sizeof(PerDrawFeatureData)) == 0 &&
 			       std::ranges::equal(HeightPyramidSlices, other.HeightPyramidSlices);
@@ -724,6 +725,7 @@ public:
 	static_assert(offsetof(PermutationCB, GrassCanopyHeight) == 144);
 	static_assert(offsetof(PermutationCB, ShoreWaveWorldZ) == 148);
 	static_assert(offsetof(PermutationCB, ShoreWaveScale) == 152);
+	static_assert(offsetof(PermutationCB, EffectCenterZ) == 156);
 	static_assert(offsetof(PermutationCB, PerDrawFeatureData) == 160);
 	static_assert(offsetof(PermutationCB, HeightPyramidSlices) == 256);
 	static_assert(sizeof(PermutationCB) == 272);

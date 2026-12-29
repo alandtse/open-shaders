@@ -69,7 +69,7 @@ struct DX12Control final : OverlayFeature
 	std::vector<std::string_view> GetPixelOnlyShaderDefines() override;
 	/** @brief Keeps native pixel permutations in separate cache entries. */
 	std::string_view GetPixelShaderCacheSuffix(RE::BSShader::Type type) override;
-	/** @brief Isolates shore wave deformation from baseline and shadow-only lighting. */
+	/** @brief Isolates shore wave and flame deformation from baseline and shadow-only lighting. */
 	VertexShaderVariant GetVertexShaderVariant(RE::BSShader::Type type, uint32_t descriptor) const override;
 	/** @brief Reports whether a shader type uses the replaced feature define. */
 	bool HasShaderDefine(RE::BSShader::Type type) override
@@ -116,6 +116,10 @@ struct DX12Control final : OverlayFeature
 	void OnShaderSourceChanged(const std::filesystem::path& path) override;
 	/** @brief Sets up shared resources and feature lighting. */
 	void SetupResources() override;
+	/** @brief Request vertex bindings only for the illumination session. */
+	bool WantsDrawHook() const override { return ExecutesRaytracedIllumination(); }
+	/** @brief Bind shared constants after the engine sets effect draw state. */
+	void OnDraw() override;
 	/** @brief Runs the native lighting prepass. */
 	void Prepass() override;
 	/** @brief Resets native lighting and scene resources. */

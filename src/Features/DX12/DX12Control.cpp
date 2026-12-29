@@ -478,13 +478,35 @@ std::string_view DX12Control::GetPixelShaderCacheSuffix(RE::BSShader::Type a_typ
 Feature::VertexShaderVariant DX12Control::GetVertexShaderVariant(RE::BSShader::Type type, uint32_t descriptor) const
 {
 	using Cache = SIE::ShaderCache;
-	using Flag = Cache::LightingShaderFlags;
-	constexpr auto kRequired = uint32_t(Flag::Skinned) | uint32_t(Flag::VC);
-	constexpr auto kWaveMask = kRequired | uint32_t(Flag::TruePbr);
-	if (type != RE::BSShader::Type::Lighting || (descriptor & kWaveMask) != kRequired ||
-		Cache::GetLightingTechnique(descriptor) != Cache::LightingShaderTechniques::Envmap || !ExecutesRaytracedIllumination())
+	if (type == RE::BSShader::Type::Effect) {
+		using Flag = Cache::EffectShaderFlags;
+		constexpr auto kRequired = uint32_t(Flag::Vc) | uint32_t(Flag::Texture);
+		constexpr auto kFlameMask = kRequired | uint32_t(Flag::Skinned) | uint32_t(Flag::MsnSpuSkinned) |
+		                            uint32_t(Flag::StripParticles) | uint32_t(Flag::Membrane) | uint32_t(Flag::Blood) |
+		                            uint32_t(Flag::Lighting) | uint32_t(Flag::ProjectedUv) | uint32_t(Flag::MultBlend) |
+		                            uint32_t(Flag::MultBlendDecal) | uint32_t(Flag::SkyObject) | uint32_t(Flag::MotionVectorsNormals);
+		if ((descriptor & kFlameMask) != kRequired)
+			return {};
+	} else {
+		using Flag = Cache::LightingShaderFlags;
+		constexpr auto kRequired = uint32_t(Flag::Skinned) | uint32_t(Flag::VC);
+		constexpr auto kWaveMask = kRequired | uint32_t(Flag::TruePbr);
+		if (type != RE::BSShader::Type::Lighting || (descriptor & kWaveMask) != kRequired ||
+			Cache::GetLightingTechnique(descriptor) != Cache::LightingShaderTechniques::Envmap)
+			return {};
+	}
+	if (!ExecutesRaytracedIllumination())
 		return {};
 	return { DX12Native::kIlluminationDefine, kIlluminationCacheSuffix };
+}
+
+void DX12Control::OnDraw()
+{
+	auto* state = globals::state;
+	const auto* shader = state->currentShader;
+	if (shader->shaderType.get() == RE::BSShader::Type::Effect && state->customVertexShader &&
+		!GetVertexShaderVariant(RE::BSShader::Type::Effect, state->modifiedVertexDescriptor).define.empty())
+		state->BindVertexPermutationData(shader);
 }
 
 void DX12Control::LoadSettings(json& input)

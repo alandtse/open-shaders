@@ -2,6 +2,7 @@
 
 #include "IlluminationMaterialPolicy.h"
 #include "NativeGeometryPolicy.h"
+#include "RE/B/BSEffectShaderMaterial.h"
 #include "RE/B/BSLightingShaderMaterialBase.h"
 #include "RE/B/BSRenderPass.h"
 #include "RE/N/NiSourceTexture.h"
@@ -37,6 +38,25 @@ namespace DX12
 		return true;
 	}
 
+	/** @brief Select depth-tested flame emitters and translucent flame meshes for the effect shader. */
+	[[nodiscard]] inline uint32_t IlluminationFlameMaterial(const RE::BSGeometry& geometry, const RE::BSShaderProperty& property)
+	{
+		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+		if (!property.flags.any(Flag::kZBufferTest) ||
+			property.flags.any(Flag::kDecal, Flag::kDynamicDecal, Flag::kRimLighting, Flag::kRefraction, Flag::kTempRefraction, Flag::kProjectedUV))
+			return 0;
+		const auto* material = property.material;
+		if (!material || material->GetType() != RE::BSShaderMaterial::Type::kEffect)
+			return 0;
+		const auto* effect = static_cast<const RE::BSEffectShaderMaterial*>(material);
+		const bool usesPalette = property.flags.any(Flag::kGrayscaleToPaletteColor, Flag::kGrayscaleToPaletteAlpha);
+		if (effect->sourceTexturePath.empty() || (usesPalette && effect->greyscaleTexturePath.empty()))
+			return 0;
+		const auto* rig = geometry.parent ? geometry.parent->parent : nullptr;
+		return IlluminationFlame(effect->sourceTexturePath, usesPalette ? std::string_view(effect->greyscaleTexturePath) : std::string_view{},
+			geometry.name, rig ? std::string_view(rig->name) : std::string_view{});
+	}
+
 	/** @brief Publishes the current world draw's material through the existing permutation buffer. */
 	inline void UpdateIlluminationMaterial(const RE::BSRenderPass* pass)
 	{
@@ -44,17 +64,20 @@ namespace DX12
 		if (!state)
 			return;
 		auto& flags = state->permutationData.ExtraFeatureDescriptor;
-		flags &= ~(kIlluminationIce | kIlluminationSnow | kIlluminationProjectedSnow | kIlluminationShoreWave | kIlluminationCurvedShore);
+		state->permutationData.EffectCenterZ = 0.0f;
+		flags &= ~(kIlluminationIce | kIlluminationSnow | kIlluminationProjectedSnow | kIlluminationShoreWave | kIlluminationCurvedShore |
+				   kIlluminationFire | kIlluminationCandle);
 		if (!IsIlluminationWorldDraw(*state) || !pass || !pass->shader || !pass->geometry || !pass->shaderProperty)
 			return;
 		const auto type = pass->shader->shaderType.get();
-		const bool foam = type == RE::BSShader::Type::Effect;
-		if ((!foam && type != RE::BSShader::Type::Lighting) || Util::IsShadowMapPass())
+		const bool effect = type == RE::BSShader::Type::Effect;
+		if ((!effect && type != RE::BSShader::Type::Lighting) || Util::IsShadowMapPass())
 			return;
 		const auto* property = pass->shaderProperty;
 		const auto& runtime = pass->geometry->GetGeometryRuntimeData();
 		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 		if (runtime.skinInstance) {
+			const bool foam = effect;
 			const auto* parent = pass->geometry->parent;
 			if (!parent || !parent->parent)
 				return;
@@ -71,7 +94,22 @@ namespace DX12
 					foam ? "foam replaced" : "surface selected", root->name.c_str(), root->world.scale, root->world.translate.z);
 			return;
 		}
-		if (foam || runtime.shaderProperty.get() != property || !DX12Native::IsLightingProperty(property, true) ||
+		if (runtime.shaderProperty.get() != property)
+			return;
+		if (effect) {
+			// The core effect setup publishes SourceAlphaBlend before this callback, excluding premultiplied layers.
+			constexpr auto sourceAlphaBlend = static_cast<uint32_t>(State::ExtraShaderDescriptors::SourceAlphaBlend);
+			if (!(state->permutationData.ExtraShaderDescriptor & sourceAlphaBlend))
+				return;
+			const auto flame = IlluminationFlameMaterial(*pass->geometry, *property);
+			const auto& bounds = pass->geometry->worldBound;
+			if (flame && bounds.radius > Util::kMinimumBoundRadius && Util::AreFinite(bounds.center.z, bounds.radius)) {
+				flags |= flame;
+				state->permutationData.EffectCenterZ = bounds.center.z;
+			}
+			return;
+		}
+		if (!DX12Native::IsLightingProperty(property, true) ||
 			property->flags.any(Flag::kMultiTextureLandscape, Flag::kLODLandscape, Flag::kDecal, Flag::kDynamicDecal, Flag::kSkinned, Flag::kFace, Flag::kFaceGenRGBTint))
 			return;
 		if (IlluminationProjectedSnow(uint64_t(property->flags.underlying()), property->flags.any(Flag::kProjectedUV)))

@@ -17,9 +17,33 @@
 #include "Common/Skinned.hlsli"
 #include "Common/VR.hlsli"
 
-#if defined(RAYTRACED_ILLUMINATION) && defined(PSHADER) && defined(TEXTURE) && defined(VC)
+#if defined(RAYTRACED_ILLUMINATION) && defined(TEXTURE) && defined(VC)
 #	include "Common/IlluminationMaterialFlags.hlsli"
-#	define SHORE_FOAM_PIXEL
+#	if defined(PSHADER)
+#		define SHORE_FOAM_PIXEL
+#	endif
+#	if !defined(SKINNED) && !defined(MSN_SPU_SKINNED) && !defined(STRIP_PARTICLES) && !defined(MEMBRANE) && \
+		!defined(BLOOD) && !defined(LIGHTING) && !defined(PROJECTED_UV) && !defined(MULTBLEND) &&            \
+		!defined(MULTBLEND_DECAL) && !defined(SKY_OBJECT) && !defined(MOTIONVECTORS_NORMALS)
+#		define ILLUMINATION_FIRE
+#		include "Common/IlluminationFire.hlsli"
+
+float2 FireWind()
+{
+	return SharedData::InInterior ? 0.0f : clamp(SharedData::WindFieldAmbient.xy, -1.0f, 1.0f);
+}
+
+float FireRain()
+{
+#		if defined(WETNESS_EFFECTS)
+	return !SharedData::InInterior && SharedData::wetnessEffectsSettings.EnableWetnessEffects ?
+	           saturate(SharedData::wetnessEffectsSettings.Raining) :
+	           0.0f;
+#		else
+	return 0.0f;
+#		endif
+}
+#	endif
 #endif
 
 #if defined(SOFT) && defined(NORMALS) && defined(TEXTURE) && defined(FALLOFF) && defined(VC) && \
@@ -260,6 +284,15 @@ VS_OUTPUT main(VS_INPUT input)
 	precise float4 previousWorldPosition = float4(mul(PreviousWorld[eyeIndex], inputPosition), 1);
 	precise row_major float4x4 modelView = mul(viewProj, world4x4);
 	float4 viewPos = mul(modelView, inputPosition);
+#		if defined(ILLUMINATION_FIRE)
+	[branch] if (Permutation::ExtraFeatureDescriptor & kIlluminationFire)
+	{
+		const float3 position = worldPosition.xyz + SharedData::WorldEyePosition;
+		worldPosition.xyz += IlluminationFire::Displacement(position, Permutation::EffectCenterZ, Permutation::EffectRadius,
+			SharedData::Timer, FireWind(), FireRain(), (Permutation::ExtraFeatureDescriptor & kIlluminationCandle) != 0);
+		viewPos = mul(viewProj, worldPosition);
+	}
+#		endif
 #	endif
 
 	vsout.Position = viewPos;
@@ -1012,6 +1045,10 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 		discard;
 #	endif
 
+#	if defined(ILLUMINATION_FIRE)
+	const bool physicalFlame = (Permutation::ExtraFeatureDescriptor & kIlluminationFire) != 0;
+#	endif
+
 #	if !defined(VR)
 	uint eyeIndex = 0;
 #	else
@@ -1137,6 +1174,9 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	// ENB's classes: a palette-mapped additive effect (a spell bolt, a flame) is fire; a light sprite is a sky glow or a soft
 	// plain-textured glow. Everything else keeps its own brightness.
 	isFire = grayscaleToColor && grayscaleToAlpha;
+#				if defined(ILLUMINATION_FIRE)
+	isFire = isFire || physicalFlame;
+#				endif
 #				if defined(SOFT)
 	isLightSprite = !isFire && (skyObject || plainTexture);
 #				else
@@ -1195,6 +1235,17 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 #	endif
 		baseColor.xyz = baseColorScale * TexGrayscaleSampler.Sample(SampGrayscaleSampler, grayscaleToColorUv).xyz;
 	}
+
+#	if defined(ILLUMINATION_FIRE)
+	[branch] if (physicalFlame)
+	{
+		const float3 position = input.WorldPosition.xyz + SharedData::WorldEyePosition;
+		const float3 view = input.WorldPosition.xyz * rsqrt(max(dot(input.WorldPosition.xyz, input.WorldPosition.xyz), EPSILON_LENGTH_SQ));
+		const float height = IlluminationFire::Height(position.z, Permutation::EffectCenterZ, Permutation::EffectRadius);
+		IlluminationFire::Apply(baseColor.xyz, alpha, position, view, SharedData::Timer, FireWind(), FireRain(),
+			(Permutation::ExtraFeatureDescriptor & kIlluminationCandle) != 0, height);
+	}
+#	endif
 
 #	if defined(EFFECTS11) && defined(IS_VOLUMETRIC_FOG)
 	[branch] if (isEnbVolumetricFog)

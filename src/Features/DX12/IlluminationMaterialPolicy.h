@@ -16,6 +16,51 @@ namespace DX12
 		return state.inWorld && !state.isMapMenuOpen && !(state.permutationData.ExtraShaderDescriptor & reflection);
 	}
 
+	/** @brief Match physical flame layers, including torch emitters that share their atlas and palette with spells. */
+	[[nodiscard]] inline uint32_t IlluminationFlame(std::string_view source, std::string_view palette, std::string_view shape, std::string_view rig)
+	{
+		struct Flame
+		{
+			std::string_view source;
+			std::string_view palette{};
+			std::string_view shapePrefix{};
+			std::string_view rig{};
+			uint32_t flags = kIlluminationFire;
+		};
+		constexpr auto candle = kIlluminationFire | kIlluminationCandle;
+		static constexpr std::array flames{
+			Flame{ "mx_fireatlas02.dds" },
+			Flame{ "mx_fireatlas02sm.dds" },
+			Flame{ "mx_fireatlas02.dds", "mx_fire01.dds" },
+			Flame{ "mx_carriedflame.dds" },
+			Flame{ "candleflame01.dds", {}, {}, {}, candle },
+			Flame{ "candleflame01.dds", "gradfirecloak01.dds", {}, {}, candle },
+			Flame{ "fxfireanim04loop.dds" },
+			Flame{ "fxfireanim04loop.dds", "gradflame01.dds", "pBigWallFlames" },
+			Flame{ "fxfireanim04loop.dds", "gradflame01.dds", "FlamesTall" },
+			Flame{ "fxfireatlas02.dds", "gradfireexplosion.dds", "FlamesSmall" },
+			Flame{ "fxfirecolumnanimloop.dds", "gradfireexplosion.dds", "Firearticles" },
+			Flame{ "fxfireatlas04.dds", "gradfireexplosion.dds", "Flames:" },
+			Flame{ "fxfireatlas04.dds", "gradfireexplosion.dds", "m_Flames:" },
+			Flame{ "fxfireatlas04.dds", "gradfireexplosion.dds", "pFireballCore04", "TorchFire" },
+			Flame{ "fxfireatlas04.dds", "gradflame01.dds", "pFireballCore04", "BillBoardNode" },
+			Flame{ "fxfireatlas04.dds", "gradflame01.dds", "pFireballCore05", "MPSTorchFire01" },
+			Flame{ "fxfireatlas04.dds", "gradflame01.dds", "Flames" },
+			Flame{ "fxfireatlas04.dds", "gradflame01.dds", "L2_Flames" },
+			Flame{ "vaportile01.dds", "gradflame01.dds", "Flames" },
+			Flame{ "vaportile01.dds", "gradflame01.dds", "L2_Flames" },
+			Flame{ "fxfirescrolltile02.dds", "gradfirecloak01.dds", "Flames" }
+		};
+		source = source.substr(source.find_last_of("\\/") + 1);
+		palette = palette.substr(palette.find_last_of("\\/") + 1);
+		for (const auto& flame : flames) {
+			if (Util::IEquals(source, flame.source) && Util::IEquals(palette, flame.palette) &&
+				Util::IStartsWith(shape, flame.shapePrefix) && (flame.rig.empty() || Util::IEquals(rig, flame.rig)))
+				return flame.flags;
+		}
+		return 0;
+	}
+
 	/** @brief Identifies a placed ocean wave by its animation rig. */
 	[[nodiscard]] inline uint32_t IlluminationWaveRig(std::string_view root)
 	{

@@ -1213,23 +1213,34 @@ def native_llf_key(key: str, illumination: bool = False) -> str:
     return engine_shader_key(key.split(":", 1)[0], "Pixel", names)
 
 
-def shore_wave_requests(permutations: dict) -> dict:
-    """Keep the optimized Lighting vertex variants selected by DX12Control separate from the shared cache."""
+ILLUMINATION_VERTEX_RULES = {
+    "Lighting": ({"ENVMAP", "SKINNED", "VC"}, {"MULTI_LAYER_PARALLAX", "TRUE_PBR"}),
+    "Effect": ({"TEXTURE", "VC"}, {"SKINNED", "MSN_SPU_SKINNED", "STRIP_PARTICLES", "MEMBRANE", "BLOOD", "LIGHTING",
+                                  "PROJECTED_UV", "MULTBLEND", "MULTBLEND_DECAL", "SKY_OBJECT", "MOTIONVECTORS_NORMALS"}),
+}
+
+
+def illumination_vertex_requests(permutations: dict) -> dict:
+    """Keep the optimized vertex variants selected by DX12Control separate from the shared cache."""
     requests = {}
     for relative, (source, key) in permutations.items():
-        if source != "Lighting.hlsl" or not key.startswith("Lighting:Vertex:") or not relative.endswith(".vso"):
+        if not relative.endswith(".vso"):
             continue
+        shader = key.partition(":")[0]
+        if shader not in ILLUMINATION_VERTEX_RULES or source != f"{shader}.hlsl" or not key.startswith(f"{shader}:Vertex:"):
+            continue
+        required, excluded = ILLUMINATION_VERTEX_RULES[shader]
         names = engine_macros(key)
-        if not {"ENVMAP", "SKINNED", "VC"} <= names.keys() or {"MULTI_LAYER_PARALLAX", "TRUE_PBR"} & names.keys():
+        if not required <= names.keys() or excluded & names.keys():
             continue
         names = illumination_defines(names | {"LIGHT_LIMIT_FIX": None})
         path = Path(relative)
         if path.stem.endswith(ILLUMINATION_VERTEX_SUFFIX):
             continue
         target = path.with_stem(path.stem + ILLUMINATION_VERTEX_SUFFIX).as_posix()
-        requests[target] = {"kind": "engine", "type": "Lighting", "stage": "Vertex", "source": source,
+        requests[target] = {"kind": "engine", "type": shader, "stage": "Vertex", "source": source,
                             "entryPoint": "main", "profile": _PROFILE_BY_STAGE["VSHADER"],
-                            "key": engine_shader_key("Lighting", "Vertex", names),
+                            "key": engine_shader_key(shader, "Vertex", names),
                             "defines": sorted(names.items()) + [("VSHADER", None)]}
     return requests
 
@@ -1248,7 +1259,7 @@ def native_llf_modes(source_root: Path, runtime: str) -> tuple:
 def add_native_lighting(permutations: dict, source_root: Path, runtime: str) -> None:
     modes = native_llf_modes(source_root, runtime)
     if True in modes:
-        for path, request in shore_wave_requests(permutations).items():
+        for path, request in illumination_vertex_requests(permutations).items():
             permutations[path] = (request["source"], request["key"])
     for relative, (source, key) in list(permutations.items()):
         if native_llf_candidate(relative, source):
@@ -1438,7 +1449,7 @@ def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jo
     config = config or cache / "CompileConfig.yaml"
     if config.is_file() and True in native_llf_modes(REPO, runtime):
         vertices = {path: req for path, req in requests.items() if path.endswith(".vso") and req.get("key")}
-        requests |= shore_wave_requests(profile_shader_permutations(config, runtime, vertices))
+        requests |= illumination_vertex_requests(profile_shader_permutations(config, runtime, vertices))
     if changed_list:
         total = len(requests)
         requests = affected_extra_requests(requests, shaders, changed_list)

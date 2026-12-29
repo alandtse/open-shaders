@@ -59,6 +59,14 @@ Dynamic workload budgeting uses pre-frame-generation timing to raise the minimum
 
 The native filter limits isolated bright points on opaque surfaces automatically. Nearby misses and hits at a different distance can help identify a stray highlight without contributing color across a reflected edge. Strong reflectors have a higher brightness threshold. Narrow glossy lobes use less random spread. **Soften isolated highlights into a glow** starts off and applies stronger compression with a small colored glow when enabled. Both treatments leave mirrors and water alone.
 
+### Fire
+
+Raytraced Illumination animates supported campfires, braziers, torches and candles automatically. The base stays close to the fuel while the upper flame bends with the wind. Rain shortens and cools outdoor flames when **Wetness Effects** supplies a rain signal. This uses the exterior weather for the whole cell, so a roof in an exterior cell can still allow a rain response. Candles move less than larger fires. Interior flames ignore weather.
+
+The forward effect pass keeps the original animation, depth test and soft intersections. It samples a moving 3D field along the view direction to form bright cores and thinner red-orange edges. Distant flames skip the fine detail. The effect uses existing lights for illumination and shadows. The translucent flame itself does not become a DXR hit or a new light source.
+
+The shader identifies flame layers by their texture and, where needed, their palette, mesh name and parent nodes. It supports selected stock and EmbersHD materials. Replacement assets with different names or blend modes can keep their original appearance. Smoke, sparks and spell effects retain their own materials.
+
 ### Direct shadows
 
 **Trace dominant light** uses the exterior scene's directional light, including when there are no local lights. **Stochastic emitter sampling** samples across local emitters and the directional light's disk. The separate **Soft Shadows** controls apply only to standalone **RT Shadows**. Increasing either radius generally widens the corresponding penumbra.

@@ -164,6 +164,49 @@ TEST_CASE("A reflection capture does not disable subsequent world materials", "[
 	CHECK_FALSE(DX12::IsIlluminationWorldDraw(state));
 }
 
+TEST_CASE("Illumination separates physical flames from their companion layers and magic", "[dx12][material]")
+{
+	using namespace DX12;
+	constexpr auto candle = kIlluminationFire | kIlluminationCandle;
+	CHECK(IlluminationFlame(R"(textures\EmbersHD\MX_FireAtlas02.dds)", {}, "pFXfireWithEmbers:1", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("mx_fireatlas02sm.dds", {}, "pFXfireWithEmbersSmall:1", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("mx_fireatlas02.dds", "gradients/mx_fire01.dds", "FlamesSmall03", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("textures/torchng/mx_carriedflame.dds", {}, "TorchFire01", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("candleflame01.dds", {}, "CandleFlame01", {}) == candle);
+	CHECK(IlluminationFlame("candleflame01.dds", "gradfirecloak01.dds", "flickerDwLighttest_interior46:0", {}) == candle);
+	CHECK(IlluminationFlame("fxfireatlas02.dds", "gradfireexplosion.dds", "FlamesSmall03", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("fxfireatlas04.dds", "gradfireexplosion.dds", "Flames:0", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("fxfireatlas04.dds", "GradFlame01.dds", "l2_flames02grant:0", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("vaportile01.dds", "gradflame01.dds", "Flames02grant01:0", {}) == kIlluminationFire);
+
+	CHECK(IlluminationFlame({}, {}, {}, {}) == 0);
+	CHECK(IlluminationFlame("mx_fireatlas02blue.dds", {}, "pFXfireWithEmbers:1", {}) == 0);
+	CHECK(IlluminationFlame("mx_fireatlas02.dds", "gradpurpleflame01.dds", "pFXfireWithEmbers:1", {}) == 0);
+	CHECK(IlluminationFlame("mx_smoke02.dds", {}, "smoke", {}) == 0);
+	CHECK(IlluminationFlame("mx_lightglow05.dds", {}, "Glow01:0", {}) == 0);
+	CHECK(IlluminationFlame("candleflame01green.dds", {}, "CandleFlame01", {}) == 0);
+	CHECK(IlluminationFlame("candleglow01.dds", {}, "CandleGlow01", {}) == 0);
+	CHECK(IlluminationFlame("fxglowysparksmoving.dds", "gradflame01.dds", "pFireSparks", {}) == 0);
+	CHECK(IlluminationFlame("vaportile01.dds", "gradflame01.dds", "lightRays01:0", {}) == 0);
+	CHECK(IlluminationFlame("fxfireanim04loop.dds", "gradflame01.dds", "pFlameSpellBase", {}) == 0);
+	CHECK(IlluminationFlame("fxfireatlas02.dds", "gradfireexplosion.dds", "SuperSprayFire", {}) == 0);
+}
+
+TEST_CASE("Illumination requires a torch rig for emitters shared with spell projectiles", "[dx12][material]")
+{
+	using namespace DX12;
+	constexpr auto atlas = "fxfireatlas04.dds";
+	constexpr auto explosion = "gradfireexplosion.dds";
+	constexpr auto flame = "gradflame01.dds";
+	CHECK(IlluminationFlame(atlas, explosion, "pFireballCore04", "TorchFire") == kIlluminationFire);
+	CHECK(IlluminationFlame(atlas, flame, "pFireballCore04", "BillBoardNode") == kIlluminationFire);
+	CHECK(IlluminationFlame(atlas, flame, "pFireballCore05", "MPSTorchFire01") == kIlluminationFire);
+	CHECK(IlluminationFlame(atlas, explosion, "pFireballCore04", "Fireball01HandEffects") == 0);
+	CHECK(IlluminationFlame(atlas, explosion, "pFireballCore09", {}) == 0);
+	CHECK(IlluminationFlame(atlas, flame, "pFireballCore05", {}) == 0);
+	CHECK(IlluminationFlame(atlas, "gradbluefirestream04.dds", "pFireballCore04", "TorchFire") == 0);
+}
+
 TEST_CASE("Illumination replaces only paired ocean wave draws", "[dx12][material]")
 {
 	using namespace DX12;
