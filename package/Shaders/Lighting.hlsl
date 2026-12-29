@@ -4506,13 +4506,16 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		else
 
 	uint numClusteredLights = 0;
-	uint totalLightCount = LightLimitFix::NumStrictLights;
+	// Traced visibility covers every lamp around the viewmodel, not only the few the engine assigns to it.
+	const bool tracedViewmodel = tracedDirectLight && LightLimitFix::FirstPerson;
+	const uint strictLightCount = tracedViewmodel ? 0 : LightLimitFix::NumStrictLights;
+	uint totalLightCount = strictLightCount;
 	uint clusterIndex = 0;
 	uint lightOffset = 0;
-	// The viewmodel has no meaningful cluster cell, so it takes StrictLights
-	// exclusively -- mixing in the grid would re-add unrelated distant lights.
+	// Without traced visibility the viewmodel takes StrictLights exclusively --
+	// mixing in the grid would re-add lights that walls should block.
 #			if defined(NATIVE_LLF)
-	[branch] if (inWorld && !LightLimitFix::FirstPerson && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
+	[branch] if (inWorld && (!LightLimitFix::FirstPerson || tracedViewmodel) && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
 	{
 		LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 #			else
@@ -4554,14 +4557,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	{
 		LightLimitFix::Light light;
 		float lightShadow = 1.0;
-		if (lightIndex < LightLimitFix::NumStrictLights) {
+		if (lightIndex < strictLightCount) {
 			light = LightLimitFix::StrictLights[lightIndex];
 		} else {
 #			if defined(NATIVE_LLF)
-			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (lightIndex - LightLimitFix::NumStrictLights));
+			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (lightIndex - strictLightCount));
 			light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 #			else
-			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (lightIndex - LightLimitFix::NumStrictLights)];
+			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (lightIndex - strictLightCount)];
 			light = LightLimitFix::lights[clusteredLightIndex];
 #			endif
 
@@ -4674,7 +4677,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		// Transmission and other soft light keep pointLightShadow: they are lit from behind.
 		float pointLightDetailedShadow = pointLightShadow;
 #			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-		if (lightIndex >= LightLimitFix::NumStrictLights && (light.lightFlags & localContactMask))
+		if (lightIndex >= strictLightCount && (light.lightFlags & localContactMask))
 			pointLightDetailedShadow *= ScreenSpaceShadows::GetLocalContactFaceShadow(contactFaceNormal, normalizedLightDirection);
 #			endif
 #			if defined(NATIVE_LLF) && !defined(MODELSPACENORMALS) && !defined(HAIR) && !defined(TREE_ANIM) && !defined(SOFT_LIGHTING) && !defined(RIM_LIGHTING) && !defined(BACK_LIGHTING)
