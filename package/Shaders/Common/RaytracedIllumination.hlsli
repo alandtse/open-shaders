@@ -59,6 +59,15 @@ namespace RaytracedIllumination
 		return abs(height - sampleHeight) <= max(minimumPlaneTolerance, abs(height) * halfRelativePrecision);
 	}
 
+	// Swinging limbs change depth faster than their screen motion can tell.
+	static const float kMovingTolerance = 0.05f;
+
+	/** @brief Whether a dry receiver moves on its own. Its spare wave normal channels carry the untraced and moving flags. */
+	bool MovingSurface(float4 plane)
+	{
+		return plane.w == 0 && plane.y > 0;
+	}
+
 	float PeakChannel(float3 color)
 	{
 		return max(color.r, max(color.g, color.b));

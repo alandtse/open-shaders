@@ -137,6 +137,15 @@ float4 MotionDepth(float3 position)
 	return all(isfinite(value)) && all(abs(value) < RaytracedIllumination::kMaxDistance) ? value : 0;
 }
 
+/** @brief How much a moving surface shifts on screen like the still room does. Zero when it travels with the camera. */
+float RoomShare(float2 motion, float2 roomMotion, float2 extent)
+{
+	static const float kMinRoomPixels = 0.5f;
+	const float2 room = roomMotion * extent;
+	const float lengthSquared = dot(room, room);
+	return lengthSquared < kMinRoomPixels * kMinRoomPixels ? 0 : saturate(dot(motion * extent, room) / lengthSquared);
+}
+
 [numthreads(kIlluminationGroup, kIlluminationGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	if (id.y == 0 && id.x < kHitLightVectors)
 		CaptureLighting(id.x);
@@ -166,6 +175,7 @@ float4 MotionDepth(float3 position)
 		// Traced characters trail the drawn pose, so a mismatched pixel is lit from the surface that was drawn.
 		const bool untraced = !rasterAO && rasterHit && !IlluminationReceiver::Matches(rasterDistance, abs(primary));
 		const float distanceToEye = rasterAO || untraced ? rasterDistance : abs(primary);
+		const bool moving = primary < 0 || untraced;
 		const bool opaque = rasterHit && IlluminationReceiver::Matches(rasterDistance, distanceToEye);
 		const float3 incident = normalize(cameraRay);
 		const float3 position = eye + incident * distanceToEye;
@@ -192,9 +202,12 @@ float4 MotionDepth(float3 position)
 			// A negative value skips the reflection ray while retaining the roughness guide for diffuse GI.
 			surface = float4(normalize(normal), weight > 0 ? gloss : -1.0f - gloss);
 			if (layers >= kIlluminationRRInputLayers) {
-				const float4 guide = MotionDepth(position);
+				float4 guide = MotionDepth(position);
 				const float2 mv = MotionTexture[pixel];
 				motion.xy = all(isfinite(mv)) && all(abs(mv) <= 1) ? mv : guide.xy;
+				// The room's depth change would reject the history of a character running along with the camera.
+				if (moving)
+					guide.w *= RoomShare(motion.xy, guide.xy, extent);
 				motion.z = guide.z - f16tof32(f32tof16(guide.z));
 				diffuse = float4(saturate(Color::IrradianceToLinear(AlbedoTexture[pixel] / Color::PBRLightingScale)), guide.z);
 				specular = float4(saturate(reflectance), guide.w);
@@ -202,7 +215,7 @@ float4 MotionDepth(float3 position)
 			// Store the half-float residual in the redundant positive wave-normal Z channel.
 			water.z = distanceToEye - f16tof32(f32tof16(distanceToEye));
 			if (water.w == 0)
-				water.x = untraced ? 1 : 0;
+				water.xy = float2(untraced, moving);
 			if (primary > 0 && !untraced)
 				RememberRadiance(position + FrameBuffer::CameraPosAdjust[0].xyz, outgoing.rgb, surface.xyz);
 		}

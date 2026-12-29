@@ -25,6 +25,12 @@ cbuffer Parameters : register(b0)
 
 static const float kMaxSignal = 65504.0f;
 static const float kAlbedoFloor = 0.02f;
+static const uint kApply = 1u, kTrackDepth = 2u;
+
+float ReceiverDepth(int2 p)
+{
+	return Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a + Receivers[uint3(p, RaytracedIllumination::kMotion)].z;
+}
 
 float4 InputSample(float3 radiance, float distance)
 {
@@ -42,6 +48,39 @@ uint2 SourcePixel(uint2 cell, uint2 offset)
 	return min(cell * Stride + offset, uint2(TargetWidth, TargetHeight) - 1u);
 }
 
+/** @brief Change of view depth since the last frame. Must run before Pack replaces that frame's depth. */
+float DepthDelta(uint2 q, float2 motion, float predicted)
+{
+	const float4 plane = Receivers[uint3(q, RaytracedIllumination::kWater)];
+	if (!RaytracedIllumination::MovingSurface(plane))
+		return predicted;
+	const float depth = ReceiverDepth(q);
+	const float2 previous = (float2(q) + 0.5f + motion * float2(TargetWidth, TargetHeight)) / Stride - 0.5f;
+	const int2 corner = int2(floor(previous));
+	float nearest = IlluminationReceiver::Window(depth, RaytracedIllumination::kMovingTolerance);
+	float result = predicted;
+	[unroll] for (uint i = 0; i < 4; ++i)
+	{
+		const int2 tap = corner + int2(i & 1u, i >> 1u);
+		if (any(tap < 0) || any(tap >= int2(Size)))
+			continue;
+		const float old = LinearDepth[tap];
+		const float error = abs(old - depth - predicted);
+		if (old && error < nearest) {
+			nearest = error;
+			result = old - depth;
+		}
+	}
+	return result;
+}
+
+void Track(uint2 p)
+{
+	const uint2 q = SourcePixel(min(p, Size - 1u), SourceOffset());
+	const float2 motion = Receivers[uint3(q, RaytracedIllumination::kMotion)].xy;
+	Motion[p] = float4(motion, DepthDelta(q, motion, Receivers[uint3(q, RaytracedIllumination::kSpecularDepthDelta)].w), 0);
+}
+
 void Pack(uint2 p)
 {
 	const bool valid = all(p < Size);
@@ -51,7 +90,6 @@ void Pack(uint2 p)
 	const float4 specular = Receivers[uint3(q, RaytracedIllumination::kSpecularDepthDelta)];
 	const float4 motion = Receivers[uint3(q, RaytracedIllumination::kMotion)];
 	LinearDepth[p] = valid ? diffuse.w + motion.z : 0;
-	Motion[p] = float4(motion.xy, specular.w, 0);
 	const float gloss = surface.w < 0 ? -1.0f - surface.w : surface.w;
 	Normals[p] = float4(RROctNormal(surface.xyz), saturate(1 - gloss), 0);
 	DiffuseAlbedo[p] = float4(max(diffuse.rgb, kAlbedoFloor), 1);
@@ -60,11 +98,6 @@ void Pack(uint2 p)
 		return;
 	const uint2 dst = uint2(Checker ? p.x >> 1u : p.x, p.y);
 	DiffuseInput[dst] = InputSample(valid ? Diffuse[q].rgb : 0, valid ? Distances[q].x : 0);
-}
-
-float ReceiverDepth(int2 p)
-{
-	return Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a + Receivers[uint3(p, RaytracedIllumination::kMotion)].z;
 }
 
 /** @brief Reciprocal view depth, linear in screen space across a flat surface. Zero marks a miss. */
@@ -135,9 +168,13 @@ void Apply(uint2 p)
 }
 
 [numthreads(kIlluminationGroup, kIlluminationGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
-	if (Resolve) {
+	if (Resolve == kApply) {
 		if (all(id.xy < uint2(TargetWidth, TargetHeight)))
 			Apply(id.xy);
-	} else if (id.x < Size.x + (Checker ? Size.x & 1u : 0) && id.y < Size.y)
-		Pack(id.xy);
+	} else if (id.x < Size.x + (Checker ? Size.x & 1u : 0) && id.y < Size.y) {
+		if (Resolve == kTrackDepth)
+			Track(id.xy);
+		else
+			Pack(id.xy);
+	}
 }
