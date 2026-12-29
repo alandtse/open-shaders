@@ -997,9 +997,9 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 }
 #	endif
 
-PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
+void ShadeEffect(PS_INPUT input, bool sampleDistantShadow, out PS_OUTPUT psout)
 {
-	PS_OUTPUT psout = (PS_OUTPUT)0;
+	psout = (PS_OUTPUT)0;
 
 #	if !defined(VR)
 	uint eyeIndex = 0;
@@ -1199,7 +1199,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	// Blends to nothing, so skip the lighting. Returning instead of discarding keeps any depth write.
 	[branch] if (alpha == 0.0 && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::SourceAlphaBlend))
 	{
-		return psout;
+		return;
 	}
 #		endif
 #	endif
@@ -1669,15 +1669,19 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	psout.Color2.rgb = PreExposure::EncodeScene(psout.Color2.rgb);
 #		endif
 #	endif
-	return psout;
 }
 PS_OUTPUT main(PS_INPUT input)
 {
-	PS_OUTPUT output = ShadeEffect(input, true);
+	PS_OUTPUT output;
+	ShadeEffect(input, true, output);
 #	if defined(IBL) && !defined(DEFERRED)
 	output.ReflectionRadiance = output.Diffuse;
 	[branch] if (Permutation::IsReflectionRadianceCapture() && ShadowSampling::HasDistantShadows())
-		output.ReflectionRadiance = ShadeEffect(input, false).Diffuse;
+	{
+		PS_OUTPUT reflection;
+		ShadeEffect(input, false, reflection);
+		output.ReflectionRadiance = reflection.Diffuse;
+	}
 #	endif
 	return output;
 }
