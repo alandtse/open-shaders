@@ -61,6 +61,8 @@ namespace NativeLLF
 		view.Buffer.NumElements = 3;
 		clusterMetadataBuffer->CreateSRV(view);
 		uploadedClusterMetadata = {};
+		fire = {};
+		gains.clear();
 		uploadedRasterRevision = publishedInventoryRevision = 0;
 		publishedFrame = UINT32_MAX;
 		geometryBuffer = std::make_unique<ConstantBuffer>(
@@ -89,6 +91,16 @@ namespace NativeLLF
 		clusters.Request(Get().AcquireFrame(frame, false));
 	}
 
+	void LightingRenderer::RecordFire(std::span<const DX12::FireSource> sources)
+	{
+		auto* graphics = globals::game::graphicsState;
+		if (!graphics || graphics->GetFrameCount() != publishedFrame)
+			return;
+		const auto inventory = Get().Get(publishedFrame);
+		if (inventory && inventory->revision == publishedInventoryRevision)
+			fire.Record(sources, publishedFrame, inventory->scope, inventory->sceneIdentity);
+	}
+
 	bool LightingRenderer::PublishLights(uint32_t frame)
 	{
 		const auto inventory = Get().AcquireFrame(frame);
@@ -106,20 +118,41 @@ namespace NativeLLF
 			}
 		}
 
-		if (uploadedRasterRevision != inventory->rasterRevision) {
-			const auto upload = DeliveryPolicy::UploadRange(uploadedRasterRevision, inventory->previousRasterRevision, count,
+		DeliveryPolicy::DirtyRange upload{ 0, 0, true };
+		if (uploadedRasterRevision != inventory->rasterRevision)
+			upload = DeliveryPolicy::UploadRange(uploadedRasterRevision, inventory->previousRasterRevision, count,
 				{ inventory->dirtyBegin, inventory->dirtyEnd, false });
-			const uint32_t first = upload.first, uploadEnd = upload.last;
-			if (uploadEnd > count || first > uploadEnd)
-				return false;
-			if (first < uploadEnd) {
-				constexpr UINT stride = sizeof(ClusteredLighting::NativeLightData);
-				const D3D11_BOX range{ first * stride, 0, 0, uploadEnd * stride, 1, 1 };
-				globals::d3d::context->UpdateSubresource(lightBuffer->resource.get(), 0, &range,
-					inventory->raster.data() + first, 0, 0);
-			}
-			uploadedRasterRevision = inventory->rasterRevision;
+		if (upload.last > count || upload.first > upload.last)
+			return false;
+
+		const bool flicker = globals::features::dx12Control.ExecutesRaytracedIllumination() &&
+		                     fire.Begin(frame, inventory->scope, inventory->sceneIdentity, globals::state->timer);
+		if (flicker || !gains.empty()) {
+			gains.resize(count, 1.0f);
+			upload = DeliveryPolicy::UpdateGains(upload, gains, [&](uint32_t index) {
+				if (!flicker)
+					return 1.0f;
+				const auto& source = inventory->sources[index];
+				return fire.Gain(source.light.position, source.light.color, source.spot,
+					source.flickers || source.carried || !source.particleSources.empty(),
+					source.light.runtimeIdentity ? source.light.runtimeIdentity : source.light.referenceID);
+			});
+			if (!flicker)
+				gains.clear();
 		}
+		if (upload.first < upload.last) {
+			const auto* data = inventory->raster.data() + upload.first;
+			if (flicker) {
+				litRecords.assign(data, data + (upload.last - upload.first));
+				for (uint32_t i = upload.first; i < upload.last; ++i)
+					litRecords[i - upload.first].fade *= gains[i];
+				data = litRecords.data();
+			}
+			constexpr UINT stride = sizeof(ClusteredLighting::NativeLightData);
+			const D3D11_BOX range{ upload.first * stride, 0, 0, upload.last * stride, 1, 1 };
+			globals::d3d::context->UpdateSubresource(lightBuffer->resource.get(), 0, &range, data, 0, 0);
+		}
+		uploadedRasterRevision = inventory->rasterRevision;
 		publishedInventoryRevision = inventory->revision;
 
 		common.ClusteredLightCount = count;
@@ -239,6 +272,7 @@ namespace NativeLLF
 							continue;
 						collected[collectedCount++] = index;
 						auto value = geometryInventory->raster[index];
+						value.fade *= EmissionGain(frame, geometryInventory->revision, index);
 						for (uint32_t eyeIndex = 0; eyeIndex < Util::EyeCount(); ++eyeIndex) {
 							const auto eye = eyeFor(eyeIndex);
 							value.positionWS[eyeIndex].data -= float3{ eye.x, eye.y, eye.z };

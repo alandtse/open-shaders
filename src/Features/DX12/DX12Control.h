@@ -69,8 +69,6 @@ struct DX12Control final : OverlayFeature
 	std::vector<std::string_view> GetPixelOnlyShaderDefines() override;
 	/** @brief Keeps native pixel permutations in separate cache entries. */
 	std::string_view GetPixelShaderCacheSuffix(RE::BSShader::Type type) override;
-	/** @brief Isolates shore wave deformation from baseline and shadow-only lighting. */
-	VertexShaderVariant GetVertexShaderVariant(RE::BSShader::Type type, uint32_t descriptor) const override;
 	/** @brief Reports whether a shader type uses the replaced feature define. */
 	bool HasShaderDefine(RE::BSShader::Type type) override
 	{
@@ -117,12 +115,19 @@ struct DX12Control final : OverlayFeature
 	void OnShaderSourceChanged(const std::filesystem::path& path) override;
 	/** @brief Sets up shared resources and feature lighting. */
 	void SetupResources() override;
-	/** @brief Begin collecting world-space flame emitters. */
+	/** @brief Publish shoreline placements and collect world-space flame emitters. */
 	void OnWorldRenderBegin() override;
 	/** @brief Composite the visible flame volumes against world depth. */
 	void PostWorld() override;
 	/** @brief Select replacements for the current illumination draw. */
 	void UpdateIlluminationMaterial(const RE::BSRenderPass* pass);
+	/** @brief Bind water tessellation after shader cache setup. */
+	bool WantsDrawHook() const override { return ExecutesRaytracedIllumination(); }
+	void OnDraw() override;
+	/** @brief Restore engine state following a water geometry draw. */
+	void EndWater();
+	/** @brief Expose shoreline placements to the reflection receiver pass. */
+	ID3D11Buffer* ShorePlacements() const;
 	/** @brief Runs the native lighting prepass. */
 	void Prepass() override;
 	/** @brief Resets native lighting and scene resources. */
@@ -186,6 +191,7 @@ private:
 	DX12Native::RendererModeSettings modeSettings;
 	Util::Settings::BootSnapshot<DX12Native::RendererModeSettings> modeBootSnapshot{ DX12Native::kRendererRestartFields };
 	Settings settings;
+	bool shoreDraw{};
 	struct Services;
 	std::unique_ptr<Services> services;
 };

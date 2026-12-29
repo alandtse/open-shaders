@@ -106,6 +106,7 @@ namespace NativeLLF
 
 	void LightingFeature::OnSceneTransitionReset(bool opening)
 	{
+		GetRenderer().ClearFire();
 		if (opening)
 			Get().Reset();
 	}

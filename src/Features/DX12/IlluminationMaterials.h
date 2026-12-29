@@ -2,6 +2,7 @@
 
 #include "IlluminationFire.h"
 #include "IlluminationMaterialPolicy.h"
+#include "IlluminationShore.h"
 #include "NativeGeometryPolicy.h"
 #include "RE/B/BSEffectShaderMaterial.h"
 #include "RE/B/BSLightingShaderMaterialBase.h"
@@ -19,19 +20,19 @@ namespace DX12
 	{
 		using enum RE::BSShader::Type;
 		return rig.world.scale > 0 && Util::AreFinite(rig.world.scale, rig.world.translate.z) &&
-		       state.enableVShaders && state.enablePShaders && state.ShaderEnabled(Lighting) && state.ShaderEnabled(Effect) &&
+		       state.enableVShaders && state.enablePShaders && state.ShaderEnabled(Lighting) && state.ShaderEnabled(Effect) && state.ShaderEnabled(Water) &&
 		       globals::shaderCache && globals::shaderCache->IsEnabled();
 	}
 
 	/** @brief Cull the old airborne spray separately from the skinned water and foam. */
-	[[nodiscard]] inline bool SkipShoreSplash(const RE::BSRenderPass& pass)
+	[[nodiscard]] inline bool SkipShoreSplash(const RE::BSRenderPass& pass, IlluminationShore& shore)
 	{
 		auto* state = globals::state;
 		const auto* shape = pass.geometry;
 		if (!shape || !state || !IsIlluminationWorldDraw(*state))
 			return false;
 		const auto* rig = IlluminationShoreSplash(shape->name, shape->parent);
-		if (!rig || !CanReplaceShoreWave(*state, *rig))
+		if (!rig || !CanReplaceShoreWave(*state, *rig) || !shore.Capture(*rig, IlluminationWaveRig(rig->name)))
 			return false;
 		static Util::OnceFlag reported;
 		if (reported.First())
@@ -59,7 +60,7 @@ namespace DX12
 	}
 
 	/** @brief Publishes the current world draw's material through the existing permutation buffer. */
-	inline void UpdateIlluminationMaterial(const RE::BSRenderPass* pass, IlluminationFire& fire)
+	inline void UpdateIlluminationMaterial(const RE::BSRenderPass* pass, IlluminationFire& fire, IlluminationShore& shore)
 	{
 		auto* state = globals::state;
 		if (!state)
@@ -83,15 +84,9 @@ namespace DX12
 				return;
 			const auto* root = parent->parent;
 			const auto wave = IlluminationShoreWave(pass->geometry->name, parent->name, root->name, foam);
-			if (!wave || !CanReplaceShoreWave(*state, *root))
+			if (!wave || !CanReplaceShoreWave(*state, *root) || !shore.Capture(*root, wave))
 				return;
 			flags |= wave;
-			state->permutationData.ShoreWaveWorldZ = root->world.translate.z;
-			state->permutationData.ShoreWaveScale = root->world.scale;
-			static Util::OnceFlag waterSeen, foamSeen;
-			if ((foam ? foamSeen : waterSeen).First())
-				logger::info("[Raytraced Illumination] Shore wave {} on {} (scale {}, Z {})",
-					foam ? "foam replaced" : "surface selected", root->name.c_str(), root->world.scale, root->world.translate.z);
 			return;
 		}
 		if (runtime.shaderProperty.get() != property)

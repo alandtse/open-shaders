@@ -12,9 +12,11 @@
 #include "Features/DX12/GeometryEquivalencePolicy.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/IlluminationCapture.h"
+#include "Features/DX12/IlluminationFireLighting.h"
 #include "Features/DX12/IlluminationFirePolicy.h"
 #include "Features/DX12/IlluminationMaterialPolicy.h"
 #include "Features/DX12/IlluminationSettings.h"
+#include "Features/DX12/IlluminationShorePolicy.h"
 #include "Features/DX12/IlluminationTextures.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/DX12/NativePipelineStartup.h"
@@ -238,6 +240,87 @@ TEST_CASE("Fire batch merges hearth layers and preserves adjacent candles even a
 	CHECK(batch.Get().size() == 1);
 }
 
+TEST_CASE("A flame and its consolidated lights share one bounded pulse in game time", "[dx12][material]")
+{
+	const float3 base(15, 23, 8);
+	const float phase = FirePulse::Phase(base);
+	const float t = 0.17f;
+	const float gain = FirePulse::Gain(t, phase, false);
+	REQUIRE(std::abs(gain - 1.0f) > 0.01f);
+	for (int i = 0; i < 600; ++i) {
+		const float time = float(i) / 60.0f;
+		CHECK(std::abs(FirePulse::Gain(time, phase, false) - 1.0f) <= 0.281f);
+		CHECK(std::abs(FirePulse::Gain(time, phase, true) - 1.0f) <= 0.124f);
+	}
+	const float3 amber(1.0f, 0.62f, 0.3f);
+	const float3 centerOfFire(15, 23, 26);
+	DX12::FireLighting fire;
+	DX12::FireBatch<3> batch;
+	REQUIRE(batch.Add(1, { base, 40, 1 }, amber, false));
+	REQUIRE(batch.Add(2, { { 200, 0, 0 }, 4, 0.5f }, amber, true));
+	fire.Record(batch.Get(), 10, 4, 12);
+	REQUIRE(fire.Begin(11, 4, 12, t));
+	CHECK(fire.Gain(centerOfFire, amber, false, false) == gain);
+	CHECK(fire.Gain(centerOfFire, amber, false, true) == gain);
+	CHECK(fire.Gain(centerOfFire, amber, true, true) == 1.0f);
+	CHECK(fire.Gain(centerOfFire, { 0.5f, 0.6f, 1.0f }, false, true) == 1.0f);
+	CHECK(fire.Gain(centerOfFire, { 1, 1, 1 }, false, false) == 1.0f);
+	CHECK(fire.Gain({ 60, 23, 26 }, amber, false, true) == 1.0f);
+	const float candle = FirePulse::Gain(t, FirePulse::Phase({ 200, 0, 0 }), true);
+	CHECK(fire.Gain({ 200, 0, 2 }, amber, false, true) == 1.0f + (candle - 1.0f) * 0.5f);
+	REQUIRE(fire.Begin(11, 4, 12, t));
+	CHECK(fire.Gain(centerOfFire, amber, false, true) == gain);
+	CHECK_FALSE(fire.Begin(12, 4, 12, t));
+	CHECK(fire.Gain(centerOfFire, amber, false, true) == 1.0f);
+	fire.Record(batch.Get(), 12, 4, 12);
+	CHECK_FALSE(fire.Begin(13, 4, 13, t));
+	fire.Record(batch.Get(), 13, 4, 12);
+	CHECK_FALSE(fire.Begin(14, 5, 12, t));
+}
+
+TEST_CASE("Firelight persists outside the view only for the same stationary light", "[dx12][material]")
+{
+	const float3 amber(1.0f, 0.6f, 0.2f);
+	const float3 position(0, 0, 18);
+	DX12::FireLighting fire;
+	DX12::FireBatch<1> batch;
+	REQUIRE(batch.Add(1, { { 0, 0, 0 }, 40, 1 }, amber, false));
+	fire.Record(batch.Get(), 7, 42, 3);
+	REQUIRE(fire.Begin(8, 42, 3, 0.1f));
+	CHECK(fire.Gain(position, amber, false, true, 47) == FirePulse::Gain(0.1f, 0, false));
+	REQUIRE(fire.Begin(9, 42, 3, 0.2f));
+	CHECK(fire.Gain(position, amber, false, true, 48) == 1.0f);
+	CHECK(fire.Gain(position, amber, false, true, 47) == FirePulse::Gain(0.2f, 0, false));
+	REQUIRE(fire.Begin(10, 42, 3, 0.3f));
+	CHECK(fire.Gain({ 10, 0, 18 }, amber, false, true, 47) == 1.0f);
+	CHECK_FALSE(fire.Begin(11, 42, 3, 0.4f));
+	fire.Record(batch.Get(), 11, 42, 3);
+	REQUIRE(fire.Begin(12, 42, 3, 0.5f));
+	CHECK(fire.Gain(position, amber, false, true, 47) == FirePulse::Gain(0.5f, 0, false));
+	CHECK_FALSE(fire.Begin(13, 43, 3, 0.6f));
+}
+
+TEST_CASE("Fire updates only changed light records and restores disappearing emitters", "[dx12][material]")
+{
+	using namespace NativeLLF::DeliveryPolicy;
+	std::array<float, 5> gain{ 1, 1, 1, 1, 1 };
+	const auto pulse = [](uint32_t i) { return i == 2 ? 1.15f : 1.0f; };
+	constexpr DirtyRange clean{ 5, 5, true };
+	const auto first = UpdateGains(clean, gain, pulse);
+	CHECK(first.first == 2);
+	CHECK(first.last == 3);
+	CHECK_FALSE(first.identical);
+	CHECK(UpdateGains(clean, gain, pulse).identical);
+	const auto next = UpdateGains({ 1, 2, false }, gain, [](uint32_t i) { return i == 3 ? 0.94f : 1.0f; });
+	CHECK(next.first == 1);
+	CHECK(next.last == 4);
+	CHECK(gain[2] == 1.0f);
+	const auto clear = UpdateGains(clean, gain, [](uint32_t) { return 1.0f; });
+	CHECK(clear.first == 3);
+	CHECK(clear.last == 4);
+	CHECK(gain[3] == 1.0f);
+}
+
 TEST_CASE("Illumination separates physical flames from their companion layers and magic", "[dx12][material]")
 {
 	using namespace DX12;
@@ -279,6 +362,32 @@ TEST_CASE("Illumination requires a torch rig for emitters shared with spell proj
 	CHECK(IlluminationFlame(atlas, explosion, "pFireballCore09", {}) == 0);
 	CHECK(IlluminationFlame(atlas, flame, "pFireballCore05", {}) == 0);
 	CHECK(IlluminationFlame(atlas, "gradbluefirestream04.dds", "pFireballCore04", "TorchFire") == 0);
+}
+
+TEST_CASE("Shore motion shares one world transform per rig and keeps the nearest placements", "[dx12][material]")
+{
+	using namespace DX12;
+	ShoreBatch batch;
+	constexpr float invalid = std::numeric_limits<float>::quiet_NaN();
+	CHECK_FALSE(batch.Add({}, 0, { 1, 0 }, false, {}));
+	CHECK_FALSE(batch.Add({}, 1, {}, false, {}));
+	CHECK_FALSE(batch.Add({ 0, 0, invalid }, 1, { 1, 0 }, false, {}));
+	CHECK_FALSE(batch.Add({}, 1, { invalid, 0 }, false, {}));
+	CHECK(batch.controls.x == 0);
+
+	const float3 eye{ 100, 0, 0 };
+	REQUIRE(batch.Add({ 90, 0, 0 }, 2, { 0, -2 }, true, eye));
+	REQUIRE(batch.Add({ 90, 0, 0 }, 2, { 0, -1 }, true, eye));
+	CHECK(batch.controls.x == 1);
+	CHECK(batch.sources[0].rotation == float4(0, -1, 1, 0));
+	for (uint32_t i = 1; i < kShoreCount; ++i)
+		REQUIRE(batch.Add({ 100.f - i, 0, 0 }, 1, { 1, 0 }, false, eye));
+	CHECK(batch.controls.x == float(kShoreCount));
+	batch.Add({ 10, 0, 0 }, 1, { 1, 0 }, false, eye);
+	CHECK(batch.sources[0].baseScale.x == 90);
+	batch.Add(eye, 1, { 1, 0 }, false, eye);
+	CHECK(batch.controls.x == float(kShoreCount));
+	CHECK(batch.sources[0].baseScale.x == 100);
 }
 
 TEST_CASE("Illumination replaces only paired ocean wave draws", "[dx12][material]")

@@ -78,6 +78,22 @@
             { "profile": "cs_5_0", "defines": ["ILLUMINATION_GRASS"] },
             { "profile": "cs_5_0", "defines": ["ILLUMINATION_GRASS", "GRASS_COLLISION"] }
         ],
+        "DX12NativeScene/LiftWater.hlsl": [
+            { "profile": "hs_5_0", "defines": [] },
+            { "profile": "hs_5_0", "defines": ["FLOWMAP"] },
+            { "profile": "hs_5_0", "defines": ["LOCAL_SPECULAR"] },
+            { "profile": "hs_5_0", "defines": ["FLOWMAP", "LOCAL_SPECULAR"] },
+            { "profile": "hs_5_0", "defines": ["SIMPLE"] },
+            { "profile": "hs_5_0", "defines": ["STENCIL"] },
+            { "profile": "hs_5_0", "defines": ["LOD"] },
+            { "profile": "ds_5_0", "defines": [] },
+            { "profile": "ds_5_0", "defines": ["FLOWMAP"] },
+            { "profile": "ds_5_0", "defines": ["LOCAL_SPECULAR"] },
+            { "profile": "ds_5_0", "defines": ["FLOWMAP", "LOCAL_SPECULAR"] },
+            { "profile": "ds_5_0", "defines": ["SIMPLE"] },
+            { "profile": "ds_5_0", "defines": ["STENCIL"] },
+            { "profile": "ds_5_0", "defines": ["LOD"] }
+        ],
         "DX12NativeScene/PrepareIllumination.hlsl": [
             { "profile": "cs_5_0", "defines": [] },
             { "profile": "cs_5_0", "defines": ["TERRAIN_BLENDING"] }

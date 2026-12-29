@@ -1,6 +1,7 @@
 #ifndef ILLUMINATION_FIRE_HLSLI
 #define ILLUMINATION_FIRE_HLSLI
 
+#include "Common/IlluminationFirePulse.hlsli"
 #include "Common/Math.hlsli"
 
 namespace IlluminationFire
@@ -124,10 +125,14 @@ namespace IlluminationFire
 		const float3 farT = max(a, b);
 		const float first = max(0.0f, max(nearT.x, max(nearT.y, nearT.z)));
 		const float last = min(farDistance / max(height, EPSILON_DIVISION), min(farT.x, min(farT.y, farT.z)));
-		const float phase = dot(base, float3(0.0031f, 0.0047f, 0.0068f));
+		const float phase = FirePulse::Phase(base);
+		const float riseRate = candle ? 1.35f : 1.85f;
 		float4 fire = 0.0f;
 		[branch] if (last > first)
-			fire = Integrate(eye, direction, first, last, time + phase, quench * rain, candle);
+		{
+			fire = Integrate(eye, direction, first, last, time * riseRate + phase, quench * rain, candle);
+			fire.rgb *= sqrt(FirePulse::Gain(time, phase, candle));
+		}
 		return fire;
 	}
 #endif

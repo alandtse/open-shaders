@@ -9,6 +9,7 @@
 #include "GraphicsBackend.h"
 #include "IlluminationFire.h"
 #include "IlluminationMaterials.h"
+#include "IlluminationShore.h"
 #include "NativePipelineStartup.h"
 #include "NativeShaders.h"
 #include "ShaderCache.h"
@@ -28,6 +29,16 @@
 namespace
 {
 	constexpr std::string_view kIlluminationCacheSuffix = "-NativeLLF-RTGI";
+
+	struct RestoreWater
+	{
+		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t flags)
+		{
+			globals::features::dx12Control.EndWater();
+			func(shader, pass, flags);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
 
 	LUID ProbeEngineAdapter(bool illumination)
 	{
@@ -73,6 +84,7 @@ struct DX12Control::Services
 	DX12Resources resources;
 	DX12NativeScene scene;
 	DX12::IlluminationFire fire;
+	DX12::IlluminationShore shore;
 };
 
 DX12Control::DX12Control() = default;
@@ -477,18 +489,6 @@ std::string_view DX12Control::GetPixelShaderCacheSuffix(RE::BSShader::Type a_typ
 	return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-Od" : "-NativeLLF";
 }
 
-Feature::VertexShaderVariant DX12Control::GetVertexShaderVariant(RE::BSShader::Type type, uint32_t descriptor) const
-{
-	using Cache = SIE::ShaderCache;
-	using Flag = Cache::LightingShaderFlags;
-	constexpr auto kRequired = uint32_t(Flag::Skinned) | uint32_t(Flag::VC);
-	constexpr auto kWaveMask = kRequired | uint32_t(Flag::TruePbr);
-	if (type != RE::BSShader::Type::Lighting || (descriptor & kWaveMask) != kRequired ||
-		Cache::GetLightingTechnique(descriptor) != Cache::LightingShaderTechniques::Envmap || !ExecutesRaytracedIllumination())
-		return {};
-	return { DX12Native::kIlluminationDefine, kIlluminationCacheSuffix };
-}
-
 void DX12Control::LoadSettings(json& input)
 {
 	const Settings defaults{};
@@ -588,6 +588,8 @@ void DX12Control::PostPostLoad()
 	ShadowCasterManager::InstallEngineShadowGuards();
 	Lighting().PostPostLoad();
 	Scene().PostPostLoad();
+	if (ExecutesRaytracedIllumination())
+		stl::write_vfunc<0x7, RestoreWater>(RE::VTABLE_BSWaterShader[0]);
 }
 
 void DX12Control::DataLoaded()
@@ -607,8 +609,10 @@ void DX12Control::ClearShaderCache()
 
 void DX12Control::ClearShaderCacheScoped()
 {
-	if (ExecutesRaytracedIllumination())
+	if (ExecutesRaytracedIllumination()) {
+		services->shore.ClearShaderCache();
 		services->fire.ClearShaderCache();
+	}
 }
 
 void DX12Control::OnShaderSourceChanged(const std::filesystem::path& path)
@@ -632,14 +636,17 @@ void DX12Control::SetupResources()
 		Lighting().SetupResources();
 	if (ExecutesRaytracedIllumination()) {
 		Scene().PrepareIlluminationShader();
+		services->shore.SetupResources();
 		services->fire.SetupResources();
 	}
 }
 
 void DX12Control::OnWorldRenderBegin()
 {
-	if (ExecutesRaytracedIllumination())
+	if (ExecutesRaytracedIllumination()) {
+		services->shore.BeginWorld();
 		services->fire.BeginWorld();
+	}
 }
 
 void DX12Control::PostWorld()
@@ -650,8 +657,32 @@ void DX12Control::PostWorld()
 
 void DX12Control::UpdateIlluminationMaterial(const RE::BSRenderPass* pass)
 {
-	if (ExecutesRaytracedIllumination())
-		DX12::UpdateIlluminationMaterial(pass, services->fire);
+	if (!ExecutesRaytracedIllumination())
+		return;
+	DX12::UpdateIlluminationMaterial(pass, services->fire, services->shore);
+	if (pass && pass->shader && pass->shader->shaderType == RE::BSShader::Type::Water) {
+		EndWater();
+		shoreDraw = services->shore.Begin(*pass);
+	}
+}
+
+void DX12Control::OnDraw()
+{
+	if (shoreDraw)
+		services->shore.Bind();
+}
+
+void DX12Control::EndWater()
+{
+	if (shoreDraw) {
+		services->shore.End();
+		shoreDraw = false;
+	}
+}
+
+ID3D11Buffer* DX12Control::ShorePlacements() const
+{
+	return ExecutesRaytracedIllumination() ? services->shore.Placements() : nullptr;
 }
 
 void DX12Control::OnPreShadowMapsComplete()
@@ -713,7 +744,7 @@ bool DX12Control::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 	if (!Util::IsShadowMapPass()) {
 		using enum RE::BSShader::Type;
 		return pass->shader && (pass->shader->shaderType == Effect || pass->shader->shaderType == Particle) &&
-		       ExecutesRaytracedIllumination() && DX12::SkipShoreSplash(*pass);
+		       ExecutesRaytracedIllumination() && DX12::SkipShoreSplash(*pass, services->shore);
 	}
 	if (ShadowCasterManager::RejectCyclicPassChain(pass) || ShadowCasterManager::EngineShadowResetPending())
 		return true;
@@ -752,6 +783,8 @@ void DX12Control::OnSceneTransitionReset(bool opening)
 	if (opening)
 		ShadowCasterManager::InvalidateEngineShadowBatches();
 	Lighting().OnSceneTransitionReset(opening);
+	if (ExecutesRaytracedIllumination())
+		services->shore.Reset();
 	if (IsActive()) {
 		Resources().OnSceneTransitionReset(opening);
 		Scene().OnSceneTransitionReset(opening);

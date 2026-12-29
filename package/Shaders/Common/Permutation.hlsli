@@ -160,9 +160,7 @@ namespace Permutation
 		float4 TreeWindProbeBase;
 		float4 TreeWindProbeTop;
 		float GrassCanopyHeight;
-		float ShoreWaveWorldZ;
-		float ShoreWaveScale;
-		float canopyPadding;
+		float3 canopyPadding;
 
 		float4 PerDrawFeatureData[6];
 

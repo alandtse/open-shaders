@@ -4,6 +4,7 @@
 #include "../LightLimitFix/RadiusMath.h"
 #include "../NativeLLF/NativeLLF.h"
 #include "../NativeLLF/NativeLightRenderer.h"
+#include "DX12Control.h"
 #include "DX12GpuRetirement.h"
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
@@ -20,6 +21,7 @@
 #include "IlluminationPipeline.h"
 #include "IlluminationRegeneration.h"
 #include "IlluminationSettings.h"
+#include "IlluminationShorePolicy.h"
 #include "IlluminationWater.h"
 #include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
@@ -332,14 +334,18 @@ namespace DX12Native
 				inputs.receiverDepth, inputs.albedo, inputs.motion };
 			ID3D11UnorderedAccessView* outputs[]{ current->receivers->uav, current->cache->uav };
 			globals::state->BindSharedDataCS(context);
+			ID3D11Buffer* shores = globals::features::dx12Control.ShorePlacements();
 			ID3D11Buffer* areas = water.Get(scope, globals::state->frameCount, reset, traceWater);
 			context->CSSetConstantBuffers(kWaterAreaSlot, 1, &areas);
+			context->CSSetConstantBuffers(DX12::kShoreSlot, 1, &shores);
 			context->CSSetShaderResources(0, UINT(std::size(sources)), sources);
 			context->CSSetUnorderedAccessViews(0, UINT(std::size(outputs)), outputs, nullptr);
 			context->CSSetShader(prepare.get(), nullptr, 0);
 			context->Dispatch(current->Groups(current->width), current->Groups(current->height), 1);
 			areas = nullptr;
+			shores = nullptr;
 			context->CSSetConstantBuffers(kWaterAreaSlot, 1, &areas);
+			context->CSSetConstantBuffers(DX12::kShoreSlot, 1, &shores);
 			std::ranges::fill(sources, nullptr);
 			std::ranges::fill(outputs, nullptr);
 			context->CSSetShaderResources(0, UINT(std::size(sources)), sources);
@@ -365,8 +371,12 @@ namespace DX12Native
 				const size_t limit = cluster.resource ? kClusterLightLimit : kClusterDirectIndices;
 				const auto count = std::min({ inventory->sources.size(), inventory->raster.size(), limit });
 				lights.reserve(count);
-				for (size_t i = 0; i < count; ++i)
+				const auto frame = globals::game::graphicsState->GetFrameCount();
+				const auto& renderer = NativeLLF::GetRenderer();
+				for (size_t i = 0; i < count; ++i) {
 					lights.push_back(PackSecondaryLight(inventory->sources[i], inventory->raster[i]));
+					lights.back().colorFade.w *= renderer.EmissionGain(frame, inventory->revision, i);
+				}
 			}
 			constants.lightCount = uint32_t(lights.size());
 			const auto bytes = lights.size() * sizeof(HitLight);

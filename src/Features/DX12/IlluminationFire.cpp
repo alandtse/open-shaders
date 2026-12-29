@@ -2,6 +2,7 @@
 
 #include "Deferred.h"
 #include "Features/Effects11.h"
+#include "Features/NativeLLF/NativeLightRenderer.h"
 #include "Features/WetnessEffects.h"
 #include "Globals.h"
 #include "GpuPass.h"
@@ -85,6 +86,7 @@ namespace DX12
 
 	void IlluminationFire::ClearShaderCache()
 	{
+		NativeLLF::GetRenderer().ClearFire();
 		collecting = false;
 		sources.Clear();
 		target = nullptr;
@@ -197,5 +199,6 @@ namespace DX12
 		context->PSSetConstantBuffers(kCameraSlot, 1, &frame);
 		context->PSSetShaderResources(kSceneDepthSlot, 1, &input);
 		context->DrawInstanced(kQuadVertices, static_cast<UINT>(sorted.size()), 0, 0);
+		NativeLLF::GetRenderer().RecordFire(sources.Get());
 	}
 }

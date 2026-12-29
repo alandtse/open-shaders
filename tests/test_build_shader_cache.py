@@ -863,27 +863,21 @@ class ShaderCacheManifestTests(unittest.TestCase):
             else:
                 self.assertNotIn("/DNATIVE_LLF=1", command)
 
-    def test_shore_wave_vertex_has_an_optimized_illumination_only_cache_entry(self):
+    def test_shore_lift_uses_the_shared_lighting_vertex_and_cached_water_stages(self):
         self.write_config(stage="VSHADER", common=["VSHADER", "DYNAMIC_CUBEMAPS", "LIGHT_LIMIT_FIX"], entries=[
-            {"entry": "Lighting:Vertex:1000003", "defines": ["ENVMAP", "SKINNED", "VC"]},
-            {"entry": "Lighting:Vertex:100000B", "defines": ["ENVMAP", "SKINNED", "VC", "TRUE_PBR"]},
-            {"entry": "Lighting:Vertex:1000002", "defines": ["ENVMAP", "SKINNED"]},
-            {"entry": "Lighting:Vertex:3", "defines": ["SKINNED", "VC"]}])
-        target = "Lighting/1000003-NativeLLF-RTGI.vso"
-        fxc = FakeFxc()
-        with patch.object(builder, "extra_shader_requests", return_value={}), \
-                patch.object(builder.subprocess, "run", side_effect=fxc):
+            {"entry": "Lighting:Vertex:1000003", "defines": ["ENVMAP", "SKINNED", "VC"]}])
+        with patch.object(builder, "extra_shader_requests", return_value={}):
             flat = builder.release_shader_permutations(self.config, "SE", ROOT)
-            vr = builder.release_shader_permutations(self.config, "VR", ROOT)
-            builder.compile_extra_shaders(self.cache, self.shaders, "SE", "fxc.exe", 1, config=self.config)
-        self.assertEqual(flat.keys() - vr.keys(), {target})
+        self.assertEqual(list(flat), ["Lighting/1000003.vso"])
         self.assertNotIn("RAYTRACED_ILLUMINATION", flat["Lighting/1000003.vso"][1])
-        self.assertEqual(flat[target][1], "Lighting:Vertex:ENVMAP LIGHT_LIMIT_FIX RAYTRACED_ILLUMINATION=1 SKINNED VC ")
-        self.assertEqual(fxc.compiled, [self.cache / target])
-        self.assertIn("/O3", fxc.commands[0])
-        self.assertIn("/DRAYTRACED_ILLUMINATION=1", fxc.commands[0])
-        self.assertNotIn("/DNATIVE_LLF=1", fxc.commands[0])
-        self.assertNotIn("/DDYNAMIC_CUBEMAPS", fxc.commands[0])
+        requests = builder.extra_shader_requests(ROOT, "SE")
+        for stage, macro in (("hs_5_0", "HULLSHADER"), ("ds_5_0", "DOMAINSHADER")):
+            variants = [dict(r["defines"]) for r in requests.values()
+                        if r["source"] == "DX12NativeScene/LiftWater.hlsl" and r["profile"] == stage]
+            common = {"WINPC", "DX11", "REVERSE_Z", macro}
+            self.assertCountEqual([set(v) - common for v in variants], [
+                set(), {"FLOWMAP"}, {"LOCAL_SPECULAR"}, {"FLOWMAP", "LOCAL_SPECULAR"}, {"SIMPLE"}, {"STENCIL"}, {"LOD"}])
+            self.assertTrue(all(v.get(macro) == "" for v in variants))
 
     def test_unoptimized_command_drops_release_stripped_defines(self):
         command = builder._fxc_command("fxc.exe", "PSHADER", {"source": "Effect.hlsl", "defines": [

@@ -2,6 +2,7 @@
 #include "Common/GBuffer.hlsli"
 #include "Common/IlluminationHit.hlsli"
 #include "Common/MotionBlur.hlsli"
+#include "Common/NativeShoreWave.hlsli"
 #include "Common/NativeWaterWaves.hlsli"
 #include "Common/PreExposure.hlsli"
 #include "Common/RaytracedIllumination.hlsli"
@@ -121,7 +122,16 @@ float4 WaterReceiver(float3 eye, float3 direction, float opaqueDistance, out flo
 	const float mirror = saturate(SharedData::lightLimitFixSettings.WaterReflectionStrength);
 	const float amplitude = SharedData::csUtilitySettings.waterWaveAmplitude;
 	const float2 slope = mirror == 1 || amplitude == 0 ? 0 : NativeWaterNormal(world, distanceToWater, SharedData::Timer, amplitude).xy;
-	return float4(slope * (1 - mirror), 0, abs(height) < minNormalHalf ? minNormalHalf : height);
+	float2 normal = slope * (1 - mirror);
+	// Keep the base height as a stable plane identifier while steering the ray along the raised surface.
+	[branch] if (ShoreControls.x > 0)
+	{
+		float2 gradient;
+		const float lift = NativeShoreWave::Lift(plane + FrameBuffer::CameraPosAdjust[0].xyz, SharedData::Timer, gradient);
+		if (lift > 0)
+			normal = normalize(float3(normal - gradient, 1)).xy;
+	}
+	return float4(normal, 0, abs(height) < minNormalHalf ? minNormalHalf : height);
 }
 
 float4 MotionDepth(float3 position)

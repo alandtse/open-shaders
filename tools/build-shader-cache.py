@@ -1179,8 +1179,7 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
 
 
 NATIVE_LLF_CACHE_SUFFIX = "-NativeLLF-Od"
-ILLUMINATION_VERTEX_SUFFIX = "-NativeLLF-RTGI"
-ILLUMINATION_CACHE_SUFFIX = ILLUMINATION_VERTEX_SUFFIX + "-Od"
+ILLUMINATION_CACHE_SUFFIX = "-NativeLLF-RTGI-Od"
 
 
 def native_llf_cache_path(relative: str, illumination: bool = False) -> str:
@@ -1216,27 +1215,6 @@ def native_llf_key(key: str, illumination: bool = False) -> str:
     return engine_shader_key(key.split(":", 1)[0], "Pixel", names)
 
 
-def shore_wave_requests(permutations: dict) -> dict:
-    """Keep the optimized Lighting vertex variants selected by DX12Control separate from the shared cache."""
-    requests = {}
-    for relative, (source, key) in permutations.items():
-        if source != "Lighting.hlsl" or not key.startswith("Lighting:Vertex:") or not relative.endswith(".vso"):
-            continue
-        names = engine_macros(key)
-        if not {"ENVMAP", "SKINNED", "VC"} <= names.keys() or {"MULTI_LAYER_PARALLAX", "TRUE_PBR"} & names.keys():
-            continue
-        names = illumination_defines(names | {"LIGHT_LIMIT_FIX": None})
-        path = Path(relative)
-        if path.stem.endswith(ILLUMINATION_VERTEX_SUFFIX):
-            continue
-        target = path.with_stem(path.stem + ILLUMINATION_VERTEX_SUFFIX).as_posix()
-        requests[target] = {"kind": "engine", "type": "Lighting", "stage": "Vertex", "source": source,
-                            "entryPoint": "main", "profile": _PROFILE_BY_STAGE["VSHADER"],
-                            "key": engine_shader_key("Lighting", "Vertex", names),
-                            "defines": sorted(names.items()) + [("VSHADER", None)]}
-    return requests
-
-
 def native_llf_candidate(relative: str, source: str) -> bool:
     path = Path(relative)
     return source == "Lighting.hlsl" and path.parent.as_posix() == "Lighting" and path.suffix == ".pso" and not native_llf_blob(path)
@@ -1250,9 +1228,6 @@ def native_llf_modes(source_root: Path, runtime: str) -> tuple:
 
 def add_native_lighting(permutations: dict, source_root: Path, runtime: str) -> None:
     modes = native_llf_modes(source_root, runtime)
-    if True in modes:
-        for path, request in shore_wave_requests(permutations).items():
-            permutations[path] = (request["source"], request["key"])
     for relative, (source, key) in list(permutations.items()):
         if native_llf_candidate(relative, source):
             for illumination in modes:
@@ -1435,13 +1410,9 @@ def compile_distinct(commands: list, destinations: list, compile_one, jobs: int)
 
 
 def compile_extra_shaders(cache: Path, shaders: Path, runtime: str, fxc: str, jobs: int,
-        changed_list: Path = None, extra_timings: Path = None, config: Path = None) -> None:
+        changed_list: Path = None, extra_timings: Path = None) -> None:
     """Compile the missing engine permutations and standalone feature shaders with release flags."""
     requests = extra_shader_requests(REPO, runtime)
-    config = config or cache / "CompileConfig.yaml"
-    if config.is_file() and True in native_llf_modes(REPO, runtime):
-        vertices = {path: req for path, req in requests.items() if path.endswith(".vso") and req.get("key")}
-        requests |= shore_wave_requests(profile_shader_permutations(config, runtime, vertices))
     if changed_list:
         total = len(requests)
         requests = affected_extra_requests(requests, shaders, changed_list)
@@ -1918,7 +1889,7 @@ def main() -> int:
             if extra_shader_requests(REPO, rt):
                 if not compiler:
                     raise ValueError("Supplementary release cache compilation requires --fxc")
-                compile_extra_shaders(cache_dir, stage, rt, compiler, args.jobs, config=config)
+                compile_extra_shaders(cache_dir, stage, rt, compiler, args.jobs)
             prune_non_cache_files(cache_dir)
             remap_imagespace_dirs(cache_dir, rt)
             if skipped_permutation_present(cache_dir, config, rt):
