@@ -65,19 +65,19 @@ The native filter limits isolated bright points on opaque surfaces automatically
 
 The pass samples lamps in proportion to their unshadowed contribution and stores the share of lamp light (RGB) and sunlight (A) that arrives. Materials evaluate their own BRDF and multiply by it. Fog, particles, water, grass and the first-person view read the same ratio from three camera-centered 96³ grids with 8, 24 and 80 unit cells. Shadows on them are therefore coarser away from the camera.
 
-| Control                                   | Default | Notes                                                                                                  |
-| ----------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------ |
-| Lamp rays per pixel                       | 2       | 1 to 4                                                                                                 |
-| Lamp size, Size lamps by reach            | 8, on   | Emitter radius in game units. Inverse-square size affects only falloff                                 |
-| Coloured shadows                          | On      | Glass tints light and other blended surfaces dim it                                                    |
-| Glowing surfaces light the room, strength | On, 1   | Up to 64 emissive patches act as lamps. Patches beside a placed lamp are skipped                       |
-| Contact shadows, length                   | On, 6   | Screen-space march for the first few units                                                             |
-| Surface detail shadows                    | 1       | Normal-map self-shadowing. Height maps and TruePBR use their own                                       |
-| Sun softness                              | 0.5°    | Angular diameter                                                                                       |
-| Lamp fixture clearance                    | 32      | Upper limit for ignoring the mesh that holds a lamp. The amount used is measured per lamp              |
-| All lamps cast shadows                    | On      | Off keeps shadows only for authored shadow casters                                                     |
-| Game ambient light                        | 0       | Share of the authored ambient and unshadowed directional light that remains. Requires diffuse GI       |
-| Smooth shadows                            | On      | Temporal and spatial filtering                                                                         |
+| Control                                   | Default | Notes                                                                                            |
+| ----------------------------------------- | ------- | ------------------------------------------------------------------------------------------------ |
+| Lamp rays per pixel                       | 2       | 1 to 4                                                                                           |
+| Lamp size, Size lamps by reach            | 8, on   | Emitter radius in game units. Inverse-square size affects only falloff                           |
+| Coloured shadows                          | On      | Glass tints light and other blended surfaces dim it                                              |
+| Glowing surfaces light the room, strength | On, 1   | Up to 64 emissive patches act as lamps. Patches beside a placed lamp are skipped                 |
+| Contact shadows, length                   | On, 6   | Screen-space march for the first few units                                                       |
+| Surface detail shadows                    | 1       | Normal-map self-shadowing. Height maps and TruePBR use their own                                 |
+| Sun softness                              | 0.5°    | Angular diameter                                                                                 |
+| Lamp fixture clearance                    | 32      | Upper limit for ignoring the mesh that holds a lamp. The amount used is measured per lamp        |
+| All lamps cast shadows                    | On      | Off keeps shadows only for authored shadow casters                                               |
+| Game ambient light                        | 0       | Share of the authored ambient and unshadowed directional light that remains. Requires diffuse GI |
+| Smooth shadows                            | On      | Temporal and spatial filtering                                                                   |
 
 Sunlight enters a room only through the windows Interior Sun knows, unless **Detect Physical Openings** is on. Then gaps in the walls admit it as well. Window masks from Interior Sun supply the window bars. Rules limited to named meshes do not apply because the ray scene stores no mesh name. Moving glass tints light like fixed glass, unless its material is animated or an actor wears it. Rigid moving objects that glow act as lamps. Glowing parts of actors light the room only through GI. A lamp placed inside solid geometry shines out through that one object if its surface is within 128 units.
 

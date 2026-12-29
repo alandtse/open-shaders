@@ -196,7 +196,8 @@ float3 LampRayTransmittance(RaytracingAccelerationStructure scene, RaytracingAcc
 	if (ray.TMax > ray.TMin && IntersectsNativeScene(scene, ray))
 		return 0;
 	const RayDesc open = ray;
-	[branch] if (StaticCount && reference != kHitAnyFixture && clearance > kLampCore) {
+	[branch] if (StaticCount && reference != kHitAnyFixture && clearance > kLampCore)
+	{
 		RayDesc near = ray;
 		near.TMin = max(ray.TMin, ray.TMax);
 		near.TMax = reach - kLampCore;
@@ -234,11 +235,13 @@ float3 SunTransmittance(RaytracingAccelerationStructure scene, RaytracingAcceler
 		if (!instance.partCount || !(part.flags & kIlluminationWindow))
 			return 0;
 		// Sheets of one window repeat the bars slightly apart, so only the nearest one draws them.
-		[branch] if (query.CandidateTriangleRayT() < nearest) {
+		[branch] if (query.CandidateTriangleRayT() < nearest)
+		{
 			nearest = query.CandidateTriangleRayT();
 			opening = PaneOpening(instance, part, primitive, query.CandidateTriangleBarycentrics(), sharp);
 		}
-		[branch] if (coloured) {
+		[branch] if (coloured)
+		{
 			// Panes often have two sheets, so the darkest one counts instead of the product.
 			const float3 colour = SurfaceTexel(false, instance, part, primitive, query.CandidateTriangleBarycentrics()).rgb;
 			pane = min(pane, PaneTint(colour));

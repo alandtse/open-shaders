@@ -588,8 +588,7 @@ float3 GetDirLightColor(float3 positionWS, float2 screenPosition, uint eyeIndex,
 			dirDetailedShadow = DirectLighting::SampleVolume(worldPositionWS).a;
 			dirLightColor *= DirectLighting::SunTint(worldPositionWS);
 		}
-		else
-			dirSoftShadow = VolumetricShadows::GetVSMShadow2D(positionWS, worldPositionWS, eyeIndex, dirDetailedShadow);
+		else dirSoftShadow = VolumetricShadows::GetVSMShadow2D(positionWS, worldPositionWS, eyeIndex, dirDetailedShadow);
 #	else
 		dirDetailedShadow = DirectionalShadow::GetSceneDirectionalShadow(positionWS, worldPositionWS, eyeIndex, screenNoise, 1.0);
 #	endif

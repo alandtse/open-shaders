@@ -31,8 +31,7 @@ float SampleDirectionalShadowPCF(float3 positionLS, uint cascadeIndex)
 
 float SampleDirectionalShadow(float3 positionWS, uint eyeIndex)
 {
-	[branch] if (ShadowSampling::HasDirectionalShadows() && DirectLighting::IsActive())
-		return DirectLighting::SampleVolume(positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz).a;
+	[branch] if (ShadowSampling::HasDirectionalShadows() && DirectLighting::IsActive()) return DirectLighting::SampleVolume(positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz).a;
 	if (SharedData::InInterior || SharedData::HideSky || SharedData::InMapMenu)
 		return 1.0f;
 	if (!VolumetricFogHasDirectionalShadowMap)
