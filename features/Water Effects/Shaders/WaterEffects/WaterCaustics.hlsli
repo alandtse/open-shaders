@@ -26,6 +26,17 @@ namespace WaterEffects
 		return lerp(center.xxx, dispersed, 0.5);
 	}
 
+	/** @brief One caustics layer, or 1 at zero weight. Keep the branch: ?: would run its six texture reads every time. */
+	float3 SampleCausticsLayer(float weight, float2 uv1, float2 uv2, float2 dispersionOffset, float2 uvDdx, float2 uvDdy, float2 dispersionDdx, float2 dispersionDdy)
+	{
+		float3 layer = 1.0.xxx;
+		[branch] if (weight > 0.0)
+		{
+			layer = min(SampleCausticsDispersion(uv1, dispersionOffset, uvDdx, uvDdy, dispersionDdx, dispersionDdy), SampleCausticsDispersion(uv2, dispersionOffset, uvDdx * -0.5, uvDdy * -0.5, dispersionDdx, dispersionDdy)) * 4.0;
+		}
+		return layer;
+	}
+
 	float3 ComputeCaustics(float4 waterData, float3 worldPosition, uint eyeIndex)
 	{
 		float3 result = 1.0.xxx;
@@ -50,8 +61,7 @@ namespace WaterEffects
 			float2 causticsUV1 = PanCausticsUV(causticsUV, 0.5 * 0.2, 1.0);
 			float2 causticsUV2 = PanCausticsUV(causticsUV, 1.0 * 0.2, -0.5);
 
-			const float3 causticsHigh =
-				(causticsFade > 0.0) ? (min(SampleCausticsDispersion(causticsUV1, dispersionOffset, causticsUVDdx, causticsUVDdy, dispersionDdx, dispersionDdy), SampleCausticsDispersion(causticsUV2, dispersionOffset, causticsUVDdx * -0.5, causticsUVDdy * -0.5, dispersionDdx, dispersionDdy)) * 4.0) : 1.0.xxx;
+			const float3 causticsHigh = SampleCausticsLayer(causticsFade, causticsUV1, causticsUV2, dispersionOffset, causticsUVDdx, causticsUVDdy, dispersionDdx, dispersionDdy);
 
 			causticsUV *= 0.5;
 			dispersionOffset *= 0.5;
@@ -63,8 +73,7 @@ namespace WaterEffects
 			causticsUV1 = PanCausticsUV(causticsUV, 0.5 * 0.1, 1.0);
 			causticsUV2 = PanCausticsUV(causticsUV, 1.0 * 0.1, -0.5);
 
-			const float3 causticsLow =
-				(causticsFade < 1.0) ? (min(SampleCausticsDispersion(causticsUV1, dispersionOffset, causticsUVDdx, causticsUVDdy, dispersionDdx, dispersionDdy), SampleCausticsDispersion(causticsUV2, dispersionOffset, causticsUVDdx * -0.5, causticsUVDdy * -0.5, dispersionDdx, dispersionDdy)) * 4.0) : 1.0.xxx;
+			const float3 causticsLow = SampleCausticsLayer(1.0 - causticsFade, causticsUV1, causticsUV2, dispersionOffset, causticsUVDdx, causticsUVDdy, dispersionDdx, dispersionDdy);
 
 			const float3 caustics = lerp(causticsLow, causticsHigh, causticsFade);
 			result = max(0.0, lerp(1.0.xxx, caustics, shoreFactorCaustics * SharedData::csUtilitySettings.waterCausticsStrength));
