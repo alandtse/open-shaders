@@ -308,9 +308,9 @@ namespace NativeLLF
 			return location.worldspace ? location.worldspace->GetFormID() : location.cell->GetFormID();
 		}
 
-		float LitLodDimmer(RE::BSLight* source)
+		float LitLodDimmer(RE::BSLight* source, bool tracedVisibility)
 		{
-			return Policy::LitLodDimmer(source->lodDimmer, [source] { return ShadowCasterManager::IsShadowLightType(source); });
+			return Policy::LitLodDimmer(source->lodDimmer, tracedVisibility, [source] { return ShadowCasterManager::IsShadowLightType(source); });
 		}
 	}
 
@@ -489,7 +489,7 @@ namespace NativeLLF
 	ClusteredLighting::NativeLightData Producer::BuildGeometryLight(RE::BSLight* source, RE::NiLight* light, bool inWorld, bool interior)
 	{
 		auto value = BuildLight(source, light);
-		value.fade *= LitLodDimmer(source);
+		value.fade *= LitLodDimmer(source, globals::features::dx12Control.ReplacesShadowMaps());
 		const bool strict = source->portalStrict || !source->portalGraph;
 		placedIntensity.Refresh();
 		placedIntensity.Apply(value, placedSettings, source, light, strict, interior);
@@ -1928,7 +1928,7 @@ namespace NativeLLF
 			observed.input = ObserveLight(source, ni, authored);
 			auto& value = observed.input.value;
 			Feature::ApplyPointLightColorOverrides(value.color);
-			observed.input.lodDimmer = LitLodDimmer(source);
+			observed.input.lodDimmer = LitLodDimmer(source, input->tracedVisibility);
 			const bool authoredStrict = authored && authored->portalStrict;
 			const bool strict = authoredStrict || source->portalStrict || !source->portalGraph;
 			if (strict) {

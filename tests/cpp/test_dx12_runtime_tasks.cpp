@@ -2265,18 +2265,26 @@ TEST_CASE("LitLodDimmer lights a zeroed shadow light and keeps every fade", "[dx
 {
 	const auto shadow = [] { return true; };
 	const auto plain = [] { return false; };
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, shadow) == 1.0f);
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(1.0f, shadow) == 1.0f);
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, shadow) == 0.25f);
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, plain) == 0.0f);
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, plain) == 0.25f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, false, shadow) == 1.0f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(1.0f, false, shadow) == 1.0f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, false, shadow) == 0.25f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, false, plain) == 0.0f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, false, plain) == 0.25f);
 
 	int asked = 0;
 	const auto counted = [&asked] { return ++asked > 0; };
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, counted) == 0.25f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, false, counted) == 0.25f);
 	REQUIRE(asked == 0);
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, counted) == 1.0f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, false, counted) == 1.0f);
 	REQUIRE(asked == 1);
+}
+
+TEST_CASE("Traced lamps shine before their first time in view and keep every distance fade", "[dx12]")
+{
+	const auto plain = [] { return false; };
+	CHECK(NativeLLF::Policy::LitLodDimmer(0.0f, true, plain) == 1.0f);
+	CHECK(NativeLLF::Policy::LitLodDimmer(0.25f, true, plain) == 0.25f);
+	CHECK(NativeLLF::Policy::LitLodDimmer(1.0f, true, plain) == 1.0f);
 }
 
 TEST_CASE("Static flicker holds emission and reach but leaves the current position and eligibility alone", "[dx12][shadow]")
