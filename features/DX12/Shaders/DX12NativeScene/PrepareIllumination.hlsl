@@ -119,7 +119,8 @@ float4 WaterReceiver(float3 eye, float3 direction, float opaqueDistance, out flo
 	// Zero means the segment did not cross water. Preserve sea level within the half-float tolerance.
 	const float minNormalHalf = 0.00006103515625f;
 	const float mirror = saturate(SharedData::lightLimitFixSettings.WaterReflectionStrength);
-	const float2 slope = mirror == 1 ? 0 : NativeWaterNormal(world, distanceToWater, SharedData::Timer).xy;
+	const float amplitude = SharedData::csUtilitySettings.waterWaveAmplitude;
+	const float2 slope = mirror == 1 || amplitude == 0 ? 0 : NativeWaterNormal(world, distanceToWater, SharedData::Timer, amplitude).xy;
 	return float4(slope * (1 - mirror), 0, abs(height) < minNormalHalf ? minNormalHalf : height);
 }
 

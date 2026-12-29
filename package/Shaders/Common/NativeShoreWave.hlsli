@@ -11,9 +11,9 @@ namespace NativeShoreWave
 	static const float curveRise = 250;
 	static const float curveRadius = 2700;
 	static const float waveCount = 3.2;
-	static const float crestHeight = 60;
+	static const float crestHeight = 88;
 	static const float leadingCrest = 0.81;
-	static const float2 swellBend = float2(0.048, 0.019);
+	static const float2 swellBend = float2(0.058, 0.024);
 	static const float2 bendFrequency = float2(13, 31);
 	static const float2 bendAcross = float2(2.7, -5.3);
 
@@ -65,10 +65,10 @@ namespace NativeShoreWave
 	float2 Roll(inout float3 position, float plane, float scale, Strip strip, float3x4 worldMatrix)
 	{
 		const float liftRange = 128;
-		const float runup = 0.105;
+		const float runup = 0.14;
 		const float baseLift = 1.5;
-		const float crestLean = 0.28;
-		const float orbitRadius = 0.22;
+		const float crestLean = 0.34;
+		const float orbitRadius = 0.25;
 		const float lift = saturate((position.z - plane) / (scale * liftRange));
 		const float coverage = Envelope(strip.uv);
 		float2 uv = strip.uv;
@@ -114,7 +114,7 @@ namespace NativeShoreWave
 		const float3 troughTint = float3(0.48, 0.51, 0.54);
 		const float3 crestTint = float3(0.95, 0.965, 0.98);
 		const float3 glancingTint = float3(0.91, 0.925, 0.94);
-		const float2 opacity = float2(0.025, 0.72);
+		const float2 opacity = float2(0.025, 0.81);
 		const float grazing = pow(1 - saturate(abs(viewDir.z)), 5);
 		const float3 tint = lerp(lerp(troughTint, crestTint, wave.ridge), glancingTint, grazing);
 		const float visibility = lerp(opacity.x, opacity.y, wave.ridge * wave.ridge) + grazing * opacity.x;
@@ -128,15 +128,15 @@ namespace NativeShoreWave
 	float Chop(float2 worldXY, float time)
 	{
 		const float2 washFrequency = float2(0.058, 0.024);
-		const float washSpeed = 1.77;
+		const float washSpeed = 2.2;
 		return sin(dot(worldXY, washFrequency) + washSpeed * time);
 	}
 
 	float Breaking(float along, float phase, float chop, float time)
 	{
 		const float2 breakerRates = float2(37, 71);
-		const float2 breakerDrift = float2(-0.88, 1.23);
-		const float2 foamRange = float2(-0.55, 0.62);
+		const float2 breakerDrift = float2(-1.12, 1.52);
+		const float2 foamRange = float2(-0.68, 0.48);
 		const float veinContrast = 0.32;
 		const float breaker = dot(sin(breakerRates * along + breakerDrift * time + phase), 0.5.xx);
 		return smoothstep(foamRange.x, foamRange.y, breaker + veinContrast * chop);
@@ -164,10 +164,11 @@ namespace NativeShoreWave
 
 	float4 Foam(Profile wave, float2 uv, float2 worldXY, float3 viewDir, float time)
 	{
-		const float2 veinWidth = float2(0.04, 0.21);
-		const float2 washLength = float2(0.03, 0.21);
-		const float2 lineWidth = float2(0.01, 0.034);
-		const float2 crestOpacity = float2(0.72, 0.92);
+		const float2 veinWidth = float2(0.06, 0.28);
+		const float2 washLength = float2(0.05, 0.29);
+		const float2 lineWidth = float2(0.016, 0.049);
+		const float2 crestOpacity = float2(0.82, 0.98);
+		const float foamSheet = 0.32;
 		const float phase = wave.phase;
 		const float d = frac(phase + 0.5) - 0.5;
 		const float aa = fwidth(phase);
@@ -179,9 +180,10 @@ namespace NativeShoreWave
 		const float lace = (1 - smoothstep(veinWidth.x, width, abs(veins))) * veinWidth.y / width;
 		const float resolved = LaceVisibility(fwidth(uv.x), aa);
 		const float wash = (1 - smoothstep(washLength.x, washLength.y, abs(d))) * smoothstep(-washLength.x, 0, d);
+		const float whitewater = wash * lerp(foamSheet * breaking, 1, lace * resolved);
 		const float rim = ribbon * lineWidth.y / (lineWidth.y + aa);
 		const float visibility = lerp(crestOpacity.x, crestOpacity.y, saturate(abs(viewDir.z)));
-		return float4(foamTint, wave.coverage * breaking * visibility * saturate(rim + wash * lace * resolved));
+		return float4(foamTint, wave.coverage * breaking * visibility * saturate(rim + whitewater));
 	}
 
 #	if defined(NATIVE_SHORE_WASH)
@@ -195,21 +197,21 @@ namespace NativeShoreWave
 	{
 		const float2 bankFacing = float2(0.45, 0.8);
 		const float2 bankSlope = float2(0.025, 0.09);
-		const float2 depthFade = float2(1.05, 1.5);
+		const float2 depthFade = float2(1.42, 1.9);
 		const float2 resolutionFade = float2(0.06, 0.24);
 		const float2 contactFade = float2(0.0, 0.055);
-		const float2 frontRange = float2(0.06, 0.92);
+		const float2 frontRange = float2(0.04, 1.28);
 		const float2 alongShore = float2(0.8, -0.6);
 		const float2 swellFrequency = float2(0.009, 0.016);
 		const float alongDrift = 0.004;
-		const float swellPeriod = 4.8;
+		const float swellPeriod = 3.75;
 		const float bend = 0.85;
-		const float chopDepth = 0.043;
+		const float chopDepth = 0.062;
 		const float2 filmEdge = float2(-0.15, 0.06);
 		const float2 laceWidth = float2(0.055, 0.26);
-		const float2 foamStrength = float2(0.22, 0.83);
-		const float2 crestStrength = float2(0.28, 0.86);
-		const float laceStrength = 0.65;
+		const float2 foamStrength = float2(0.32, 0.98);
+		const float2 crestStrength = float2(0.34, 0.96);
+		const float laceStrength = 0.8;
 
 		Wash wash = (Wash)0;
 		// Sample gradients across the full quad so depth discontinuities fade out at silhouettes.
