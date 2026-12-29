@@ -60,8 +60,9 @@ namespace DX12Native
 	DIRECT_UINT kDirectMovingGlass = 2u;
 	// Marks a carried lamp. Must exceed every caster clearance.
 	DIRECT_FLOAT kDirectCarriedLamp = 4096.0f;
-	// The sun colour follows the scratch and signal layers.
-	DIRECT_UINT kDirectSunLayers = kDirectGuideLayer;
+	// The sun colour follows the scratch and signal layers. The light that moving objects block repeats them.
+	DIRECT_UINT kDirectBlockedLayer = kDirectGuideLayer;
+	DIRECT_UINT kDirectPackedLayers = kDirectBlockedLayer * 2u;
 	DIRECT_UINT kDirectMaxSamples = 4u;
 	DIRECT_UINT kDirectVolumeGroups = 12u;
 #undef DIRECT_UINT

@@ -186,9 +186,8 @@ bool SurroundingsOccluded(RaytracingAccelerationStructure scene, RayDesc ray, ui
 	return false;
 }
 
-/** @brief Lamp light that arrives along a ray. Only the lamp's own fixture is ignored within the clearance. */
-float3 LampRayTransmittance(RaytracingAccelerationStructure scene, RaytracingAccelerationStructure movingScene, bool hasMoving,
-	RayDesc ray, float packedClearance, uint reference, float4 movingMin, float4 movingMax, uint glass)
+/** @brief Lamp light that static geometry lets through. Only the lamp's own fixture is ignored within the clearance. */
+float3 StaticLampTransmittance(RaytracingAccelerationStructure scene, RayDesc ray, float packedClearance, uint reference, uint glass)
 {
 	const float reach = ray.TMax;
 	const float clearance = FixtureClearance(packedClearance);
@@ -204,19 +203,45 @@ float3 LampRayTransmittance(RaytracingAccelerationStructure scene, RaytracingAcc
 		if (near.TMax > near.TMin && SurroundingsOccluded(scene, near, reference))
 			return 0;
 	}
+	[branch] if (glass & kDirectStaticGlass) return GlassTransmittance(scene, false, open, true);
+	return 1;
+}
+
+/** @brief Lamp light that moving objects let through. */
+float3 MovingLampTransmittance(RaytracingAccelerationStructure movingScene, RayDesc ray, float packedClearance, uint reference,
+	float4 movingMin, float4 movingMax, uint glass)
+{
+	const float reach = ray.TMax;
+	const float clearance = FixtureClearance(packedClearance);
+	RayDesc open = ray;
+	open.TMax = reach - clearance;
 	// A carried torch sits inside its own mesh and the hand. A moving object that glows sits inside its own light.
 	const float ownMesh = reference == kHitAnyFixture ? clearance : min(clearance, kCarriedLampClearance);
 	ray.TMax = reach - (packedClearance >= kDirectCarriedLamp ? ownMesh : 0.0f);
-	const bool crossesMoving = hasMoving && ray.TMax > ray.TMin && NativeRayMayIntersectBounds(ray, movingMin, movingMax);
-	if (crossesMoving && MovingOccluded(movingScene, ray))
+	if (ray.TMax <= ray.TMin || !NativeRayMayIntersectBounds(ray, movingMin, movingMax))
+		return 1;
+	if (MovingOccluded(movingScene, ray))
 		return 0;
-	return SceneTint(scene, movingScene, crossesMoving, open, glass, true);
+	[branch] if (glass & kDirectMovingGlass) return GlassTransmittance(movingScene, true, open, true);
+	return 1;
 }
 
-/** @brief Sunlight that arrives through Interior Sun windows, tinted by glass. Gaps in the walls admit it only if no window is needed. */
-float3 SunTransmittance(RaytracingAccelerationStructure scene, RaytracingAccelerationStructure movingScene, bool hasMoving,
-	float3 receiver, float3 direction, float4 movingMin, float4 movingMax, bool coloured, uint glass, bool sharp, bool needsWindow)
+/** @brief Lamp light that arrives along a ray. */
+float3 LampRayTransmittance(RaytracingAccelerationStructure scene, RaytracingAccelerationStructure movingScene, bool hasMoving,
+	RayDesc ray, float packedClearance, uint reference, float4 movingMin, float4 movingMax, uint glass)
 {
+	float3 light = StaticLampTransmittance(scene, ray, packedClearance, reference, glass);
+	if (hasMoving && any(light > 0))
+		light *= MovingLampTransmittance(movingScene, ray, packedClearance, reference, movingMin, movingMax, glass);
+	return light;
+}
+
+/** @brief Sunlight that arrives through Interior Sun windows, tinted by glass. Gaps in the walls admit it only if no window is needed.
+ * A solid moving object on the ray is only reported, so callers can keep its shadow apart. */
+float3 SunTransmittance(RaytracingAccelerationStructure scene, RaytracingAccelerationStructure movingScene, bool hasMoving,
+	float3 receiver, float3 direction, float4 movingMin, float4 movingMax, bool coloured, uint glass, bool sharp, bool needsWindow, out bool moverBlocks)
+{
+	moverBlocks = false;
 	RayDesc ray;
 	ray.Origin = receiver + direction * kNativeRayMinDistance;
 	ray.Direction = direction;
@@ -250,8 +275,7 @@ float3 SunTransmittance(RaytracingAccelerationStructure scene, RaytracingAcceler
 	if (opening <= 0 || (needsWindow && nearest == kNativeRayMaxDistance))
 		return 0;
 	const bool crossesMoving = hasMoving && NativeRayMayIntersectBounds(ray, movingMin, movingMax);
-	if (crossesMoving && MovingOccluded(movingScene, ray))
-		return 0;
+	moverBlocks = crossesMoving && MovingOccluded(movingScene, ray);
 	[branch] if (coloured)
 		pane *= SceneTint(scene, movingScene, crossesMoving, ray, glass, sharp);
 	return pane * opening;

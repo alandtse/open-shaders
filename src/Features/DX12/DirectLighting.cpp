@@ -33,7 +33,7 @@ namespace DX12Native
 		constexpr UINT kInputViews = 2, kOutputViews = 4, kViews = kInputViews + kOutputViews;
 		constexpr uint32_t kFilterToScreen = UINT32_MAX;
 		constexpr DXGI_FORMAT kFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
-		constexpr uint64_t kTexelBytes = 8, kSunTexelBytes = 4;
+		constexpr uint64_t kTexelBytes = 8, kPackedTexelBytes = 4;
 
 		enum RootSlot : UINT
 		{
@@ -95,7 +95,7 @@ namespace DX12Native
 		{
 			UINT width, height;
 			std::unique_ptr<WrappedResource> screen, volume;
-			winrt::com_ptr<ID3D12Resource> work, sun;
+			winrt::com_ptr<ID3D12Resource> work, packed;
 
 			Targets(const GraphicsBackend& backend, UINT w, UINT h) :
 				width(w), height(h)
@@ -105,8 +105,8 @@ namespace DX12Native
 				DX::ThrowIfFailed(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support)));
 				if (!(support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD))
 					throw std::runtime_error("RGBA16F UAV loads are unavailable");
-				const uint64_t bytes = kSunTexelBytes * uint64_t(w) * h * kDirectSunLayers + kTexelBytes * (uint64_t(w) * h * (kDirectWorkLayers + kDirectScreenSlices) +
-																											   uint64_t(kDirectVolumeSide) * kDirectVolumeSide * kDirectVolumeSlices);
+				const uint64_t bytes = kPackedTexelBytes * uint64_t(w) * h * kDirectPackedLayers + kTexelBytes * (uint64_t(w) * h * (kDirectWorkLayers + kDirectScreenSlices) +
+																													 uint64_t(kDirectVolumeSide) * kDirectVolumeSide * kDirectVolumeSlices);
 				if (bytes > VideoMemoryBudget::Query(device, 0).effectiveBytes)
 					throw std::runtime_error("insufficient local memory for direct lighting");
 				const auto wrap = [&](UINT x, UINT y, UINT layers, const char* name) {
@@ -124,9 +124,9 @@ namespace DX12Native
 				work = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT,
 					CD3DX12_RESOURCE_DESC::Tex2D(kFormat, w, h, UINT16(kDirectWorkLayers), 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
 					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"DirectLighting::Work");
-				sun = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT,
-					CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, w, h, UINT16(kDirectSunLayers), 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
-					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"DirectLighting::SunColour");
+				packed = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT,
+					CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, w, h, UINT16(kDirectPackedLayers), 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"DirectLighting::PackedLight");
 			}
 		};
 
@@ -299,7 +299,7 @@ namespace DX12Native
 			view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 			view.Texture2D.MipLevels = 1;
 			device->CreateShaderResourceView(clusters, &view, handle);
-			for (auto* output : { slot.targets->work.get(), slot.targets->screen->resource.get(), slot.targets->volume->resource.get(), slot.targets->sun.get() }) {
+			for (auto* output : { slot.targets->work.get(), slot.targets->screen->resource.get(), slot.targets->volume->resource.get(), slot.targets->packed.get() }) {
 				handle.Offset(1, step);
 				device->CreateUnorderedAccessView(output, nullptr, nullptr, handle);
 			}
