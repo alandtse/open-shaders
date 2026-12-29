@@ -20,6 +20,7 @@
 #include "PhysicalSky/MoonTexture.h"
 #include "SkySync.h"
 #include "TerrainShadows.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/ColorSpace.h"
 
 #include "I18n/I18n.h"
@@ -2664,6 +2665,7 @@ void PhysicalSky::AccumShadow()
 		context->CSSetSamplers(0, 1, &sampler);
 		context->CSSetShaderResources(0, (int)srvs.size(), srvs.data());
 		context->CSSetShaderResources(98, 1, &directionalShadowLights);
+		ClusteredLighting::BindTracedVisibilityCompute(context);
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShader(settings.halfResApShadow ? csShadowAccumHalfRes.get() : csShadowAccum.get(), nullptr, 0);
 		context->Dispatch((resolution[0] + 7u) >> 3, (resolution[1] + 7u) >> 3, 1);

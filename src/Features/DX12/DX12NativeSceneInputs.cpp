@@ -36,6 +36,8 @@ namespace DX12Native
 				placements += shape->illumination->extraPlacements.size();
 				inputs->extraPlacements += placements - 1;
 				inputs->illuminationOnly += placements;
+				if (shape->illumination->HasTranslucent())
+					inputs->translucent += placements;
 			}
 			if (!shape->alphaBaked && shape->illumination && shape->illumination->HasCutout())
 				inputs->illuminationCutouts += placements;

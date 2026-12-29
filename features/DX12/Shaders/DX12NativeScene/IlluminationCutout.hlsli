@@ -16,6 +16,7 @@ HitPart FindPart(ByteAddressBuffer directory, HitInstance instance, uint count, 
 	HitPart part = (HitPart)0;
 	part.tint = 1;
 	part.textureIndex = kHitNoResource;
+	part.maskTexture = kHitNoResource;
 	uint lo = instance.firstPart;
 	uint hi = lo + instance.partCount;
 	[loop] while (lo < hi)
@@ -35,6 +36,26 @@ HitPart FindPart(ByteAddressBuffer directory, HitInstance instance, uint count, 
 float2 InterpolateUV(uint3 packedUV, float2 b)
 {
 	return (1 - b.x - b.y) * UnpackUV(packedUV.x) + b.x * UnpackUV(packedUV.y) + b.y * UnpackUV(packedUV.z);
+}
+
+/** @brief Interpolates the texture coordinates of a static or moving hit. Returns false when the surface has none. */
+bool SurfaceUV(bool moving, HitInstance instance, HitPart part, uint primitive, float2 barycentrics, out float2 uv)
+{
+	uv = 0;
+	if (instance.geometry == kHitNoResource || !part.hasUV)
+		return false;
+	uint3 packed;
+	if (moving) {
+		if (instance.offset == kHitNoResource)
+			return false;
+		const uint3 indices = Geometry[NonUniformResourceIndex(instance.geometry + 1)].Load3(12 * primitive);
+		[unroll] for (uint i = 0; i < 3; ++i)
+			packed[i] = MovingDirectory.Load(instance.offset + 4 * indices[i]);
+	} else {
+		packed = Geometry[NonUniformResourceIndex(instance.geometry)].Load4(16 * (instance.offset + primitive)).yzw;
+	}
+	uv = InterpolateUV(packed, barycentrics);
+	return true;
 }
 
 float CutoutTexel(ByteAddressBuffer tiles, uint offset, uint2 coord)
@@ -58,9 +79,8 @@ bool CutoutSample(ByteAddressBuffer tiles, HitPart part, float2 uv)
 	return alpha >= part.alphaCutoff;
 }
 
-bool AcceptCutout(bool moving, uint primitive, float2 barycentrics)
+bool AcceptCutout(bool moving, uint index, uint primitive, float2 barycentrics)
 {
-	const uint index = moving ? InstanceIndex() : InstanceID();
 	if (index >= (moving ? MovingCount : StaticCount))
 		return false;
 	const uint address = index * sizeof(HitInstance);
@@ -76,18 +96,18 @@ bool AcceptCutout(bool moving, uint primitive, float2 barycentrics)
 	// A single actor BLAS may contain both solid equipment and cutout hair.
 	if (!part.alphaCutoff)
 		return true;
-	if (instance.geometry == kHitNoResource || !part.hasUV || part.textureIndex == kHitNoResource)
+	float2 uv;
+	if (part.textureIndex == kHitNoResource || !SurfaceUV(moving, instance, part, primitive, barycentrics, uv))
 		return false;
-	if (moving) {
-		if (instance.offset == kHitNoResource)
-			return false;
-		const uint3 indices = Geometry[NonUniformResourceIndex(instance.geometry + 1)].Load3(12 * primitive);
-		uint3 packed;
-		[unroll] for (uint i = 0; i < 3; ++i)
-			packed[i] = MovingDirectory.Load(instance.offset + 4 * indices[i]);
-		return CutoutSample(MovingAlpha, part, InterpolateUV(packed, barycentrics));
-	}
-	const uint4 record = Geometry[NonUniformResourceIndex(instance.geometry)].Load4(16 * (instance.offset + primitive));
-	return CutoutSample(StaticAlpha, part, InterpolateUV(record.yzw, barycentrics));
+	if (moving)
+		return CutoutSample(MovingAlpha, part, uv);
+	return CutoutSample(StaticAlpha, part, uv);
 }
+
+#if defined(RTI_PIPELINE)
+bool AcceptCutout(bool moving, uint primitive, float2 barycentrics)
+{
+	return AcceptCutout(moving, moving ? InstanceIndex() : InstanceID(), primitive, barycentrics);
+}
+#endif
 #endif

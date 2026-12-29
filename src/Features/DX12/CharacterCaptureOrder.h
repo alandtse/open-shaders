@@ -9,15 +9,23 @@
 namespace DX12Native
 {
 	/** @brief Shared limits for the rigid list plus the NPC and player instances. */
-	inline constexpr uint32_t kMaxMovers = 512;
+	inline constexpr uint32_t kMaxMovers = 1536;
 	inline constexpr uint32_t kMoverGroups = 2;
 
-	/** @brief Share all admitted moving solids between illumination rays while preserving standalone roles. */
+	/** @brief Share all admitted moving solids between illumination rays while preserving standalone roles. Glass only tints light. */
 	[[nodiscard]] constexpr uint32_t DynamicGeometryMask(GeometryParticipation roles, bool illumination)
 	{
 		if (illumination && roles)
-			return kDynamicReceiver | kDynamicCaster;
+			return roles.translucent ? kTranslucentCaster : kDynamicReceiver | kDynamicCaster;
 		return (roles.receiver ? kDynamicReceiver : 0u) | (roles.caster ? kDynamicCaster : 0u);
+	}
+
+	/** @brief Moves an observation past frames where nothing was captured, so an open menu cannot expire what it hid. */
+	[[nodiscard]] constexpr uint32_t ResumeObservation(uint32_t observed, uint32_t captured, uint32_t frame)
+	{
+		if (observed == UINT32_MAX || captured == UINT32_MAX || frame <= captured)
+			return observed;
+		return observed + (frame - captured - 1);
 	}
 
 	/** @brief Resume placed object discovery across active tiles without restarting at the first interior object. */

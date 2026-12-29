@@ -10,6 +10,7 @@
 #include "Features/DX12/DX12TaskScheduler.h"
 #include "Features/DX12/FullShadowLightConsolidation.h"
 #include "Features/DX12/GeometryEquivalencePolicy.h"
+#include "Features/DX12/HeapPageCursor.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/IlluminationCapture.h"
 #include "Features/DX12/IlluminationFireLighting.h"
@@ -574,7 +575,7 @@ TEST_CASE("Illumination presets retain sampling, native filters and supported FS
 	CHECK(old.shadowNative == IlluminationSettings::kShadowNative);
 	CHECK(old.giNative == IlluminationSettings::kGINative);
 	CHECK(old.aoNative.historyFrames == 1);
-	CHECK(old.reflectionNative.historyFrames == 1);
+	CHECK(old.reflectionNative == IlluminationSettings::kReflectionNative);
 	CHECK(old.glossyReflectionsOnly);
 	CHECK_FALSE(old.reflectionEdgeGlow);
 	settings = old;
@@ -676,7 +677,7 @@ TEST_CASE("Malformed illumination settings cannot override other signals", "[dx1
 	CHECK(settings.shadowNative.historyFrames == NativeFilterSettings::kFrames.maximum);
 	CHECK(settings.shadowNative.edgeStrength == NativeFilterSettings::kEdge.minimum);
 	CHECK(settings.giNative == IlluminationSettings::kGINative);
-	CHECK(settings.reflectionNative == NativeFilterSettings{});
+	CHECK(settings.reflectionNative == IlluminationSettings::kReflectionNative);
 	CHECK(settings.occlusion == AmbientOcclusion::RayTraced);
 	CHECK(settings.emitterRadius == settings.kEmitterRadius.minimum);
 	CHECK(settings.angularRadius == settings.kAngularRadius.maximum);
@@ -1876,6 +1877,8 @@ TEST_CASE("Illumination shares moving receivers and casters without admitting re
 	CHECK(DynamicGeometryMask({ false, true }, true) == solid);
 	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::None, true }, true) == solid);
 	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::Blended }, true) == 0u);
+	// Moving glass as a solid would replace its tint with a black shadow.
+	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::None, true, true }, true) == kTranslucentCaster);
 	CHECK(DynamicGeometryMask({ true, false }, false) == kDynamicReceiver);
 	CHECK(DynamicGeometryMask({ false, true }, false) == kDynamicCaster);
 	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::None, true }, false) == 0u);
@@ -1907,6 +1910,69 @@ TEST_CASE("Placed mover discovery resumes after staging limits and tile replacem
 	tiles.back() = nullptr;
 	DX12Native::VisitPlacedMovers(tiles, cursor, 4, collect);
 	CHECK(cursor == 0);
+}
+
+TEST_CASE("Character vertices move in place unless their validity could change", "[dx12][runtime-task]")
+{
+	using Positions = std::vector<std::array<float, 3>>;
+	struct Vertex
+	{
+		std::array<float, 3> position;
+		uint32_t bone;
+	};
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	const Positions rest{ { 1, 2, 3 }, { 4, 5, 6 } }, moved{ { 1, 2, 4 }, { 7, 5, 6 } };
+	const std::vector<Vertex> decoded{ { rest[0], 8 }, { rest[1], 9 } };
+	auto current = rest, next = moved;
+	auto vertices = decoded;
+	CHECK(DX12Native::MoveCharacterVertices(current, next, vertices));
+	CHECK(current == moved);
+	CHECK(vertices[0].position == moved[0]);
+	CHECK(vertices[1].position == moved[1]);
+	CHECK(vertices[1].bone == 9);
+
+	const auto refuses = [&](Positions before, Positions after) {
+		auto kept = decoded;
+		const bool accepted = DX12Native::MoveCharacterVertices(before, after, kept);
+		return !accepted && kept[0].position == decoded[0].position && kept[1].position == decoded[1].position;
+	};
+	CHECK(refuses(rest, { { 1, 2, 4 }, { nan, 5, 6 } }));
+	CHECK(refuses({ { nan, 2, 3 }, { 4, 5, 6 } }, moved));
+	CHECK(refuses(rest, { { 1, 2, 4 } }));
+}
+
+TEST_CASE("Small buffers share heap pages and large ones get their own", "[dx12][runtime-task]")
+{
+	using Cursor = DX12Native::HeapPageCursor;
+	Cursor cursor;
+	const auto first = cursor.Place(1);
+	CHECK(first.offset == 0);
+	CHECK(first.bytes == Cursor::kAlignment);
+	CHECK(first.newPageBytes == Cursor::kPageBytes);
+	CHECK(cursor.Commit(first));
+
+	const auto second = cursor.Place(Cursor::kAlignment + 1);
+	CHECK(second.offset == Cursor::kAlignment);
+	CHECK(second.bytes == 2 * Cursor::kAlignment);
+	CHECK(second.newPageBytes == 0);
+	CHECK(cursor.Place(1).offset == second.offset);
+	CHECK_FALSE(cursor.Commit(second));
+
+	const auto large = cursor.Place(Cursor::kPageBytes + 1);
+	CHECK(large.offset == 0);
+	CHECK(large.newPageBytes == Cursor::kPageBytes + Cursor::kAlignment);
+	CHECK_FALSE(cursor.Commit(large));
+	CHECK(cursor.Place(1).offset == 3 * Cursor::kAlignment);
+
+	const auto rest = cursor.Place(Cursor::kPageBytes - 3 * Cursor::kAlignment);
+	CHECK(rest.newPageBytes == 0);
+	CHECK_FALSE(cursor.Commit(rest));
+	const auto next = cursor.Place(1);
+	CHECK(next.offset == 0);
+	CHECK(next.newPageBytes == Cursor::kPageBytes);
+	CHECK(cursor.Commit(next));
+	CHECK(cursor.Place(1).offset == Cursor::kAlignment);
+	CHECK(cursor.Place(std::numeric_limits<uint64_t>::max()).newPageBytes > Cursor::kPageBytes);
 }
 
 TEST_CASE("Characters are captured from the nearest one on", "[dx12][runtime-task]")
@@ -2101,7 +2167,7 @@ TEST_CASE("Pre-FG governor degrades light work before non-character rigid update
 	CHECK(AppliedLightExclusionCount(2, 1) == 1);
 	CHECK(AppliedLightExclusionCount(5, 0) == 0);
 	CHECK(kCharacterUpdateInterval == 1u);
-	CHECK(kMaximumCharacterPoseAge == 1);
+	STATIC_REQUIRE(kMaximumCharacterPoseAge > kCharacterUpdateInterval);
 	CHECK(MoverUpdateInterval(5, 4096.0f * 4096.0f) == 1);
 	CHECK(MoverUpdateInterval(6, 4096.0f * 4096.0f) == 2);
 	CHECK(MoverUpdateInterval(8, 4096.0f * 4096.0f) == 8);
@@ -2425,18 +2491,26 @@ TEST_CASE("LitLodDimmer lights a zeroed shadow light and keeps every fade", "[dx
 {
 	const auto shadow = [] { return true; };
 	const auto plain = [] { return false; };
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, shadow) == 1.0f);
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(1.0f, shadow) == 1.0f);
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, shadow) == 0.25f);
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, plain) == 0.0f);
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, plain) == 0.25f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, false, shadow) == 1.0f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(1.0f, false, shadow) == 1.0f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, false, shadow) == 0.25f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, false, plain) == 0.0f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, false, plain) == 0.25f);
 
 	int asked = 0;
 	const auto counted = [&asked] { return ++asked > 0; };
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, counted) == 0.25f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.25f, false, counted) == 0.25f);
 	REQUIRE(asked == 0);
-	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, counted) == 1.0f);
+	REQUIRE(NativeLLF::Policy::LitLodDimmer(0.0f, false, counted) == 1.0f);
 	REQUIRE(asked == 1);
+}
+
+TEST_CASE("Traced lamps shine before their first time in view and keep every distance fade", "[dx12]")
+{
+	const auto plain = [] { return false; };
+	CHECK(NativeLLF::Policy::LitLodDimmer(0.0f, true, plain) == 1.0f);
+	CHECK(NativeLLF::Policy::LitLodDimmer(0.25f, true, plain) == 0.25f);
+	CHECK(NativeLLF::Policy::LitLodDimmer(1.0f, true, plain) == 1.0f);
 }
 
 TEST_CASE("Static flicker holds emission and reach but leaves the current position and eligibility alone", "[dx12][shadow]")
@@ -2500,4 +2574,16 @@ TEST_CASE("A fire first seen far away reaches its full brightness and then stops
 	CHECK(changes < 12);
 	CHECK(CoversFlicker(steady, 0.1f, strength(observe(1.0f, 0.1f))));
 	CHECK_FALSE(CoversFlicker(steady, 0.1f, strength(observe(1.0f, 0.2f))));
+}
+
+TEST_CASE("An open menu does not age out the objects it hides", "[dx12][geometry]")
+{
+	using DX12Native::ResumeObservation;
+	constexpr uint32_t captured = 10846, resumed = 12111;
+	CHECK(resumed - ResumeObservation(captured, captured, resumed) == 1);
+	CHECK(resumed - ResumeObservation(captured - 40, captured, resumed) == 41);
+	CHECK(ResumeObservation(captured, captured, captured + 1) == captured);
+	CHECK(ResumeObservation(captured, captured, captured) == captured);
+	CHECK(ResumeObservation(UINT32_MAX, captured, resumed) == UINT32_MAX);
+	CHECK(ResumeObservation(0, UINT32_MAX, resumed) == 0);
 }

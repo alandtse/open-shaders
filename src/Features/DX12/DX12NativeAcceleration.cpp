@@ -398,7 +398,8 @@ namespace DX12Native
 			std::memcpy(desc.Transform, input->transform.data(), sizeof(desc.Transform));
 			const bool prepared = geometryIndex < target->preparedInstanceCount;
 			desc.InstanceID = geometryIndex++;
-			desc.InstanceMask = StaticGeometryMask(prepared, input->primaryReceiver, input->shadowCaster, bool(input->illumination));
+			desc.InstanceMask = StaticGeometryMask(prepared, input->primaryReceiver, input->shadowCaster, bool(input->illumination),
+				input->illumination && input->illumination->HasTranslucent());
 			desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 			if (!input->alphaBaked && input->illumination && input->illumination->HasCutout())
 				desc.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;

@@ -74,9 +74,10 @@ namespace NativeLLF::Policy
 	};
 
 	/// The lodDimmer a light is lit with: a shadow light's zero marks it outside the engine's shadow maps, not a fade.
+	/// Traced lamps light from off screen, where the engine leaves zero in a light until its first time in view.
 	template <class IsShadowLight>
-	inline constexpr float LitLodDimmer(float a_lodDimmer, IsShadowLight&& a_isShadowLight)
+	inline constexpr float LitLodDimmer(float a_lodDimmer, bool a_tracedVisibility, IsShadowLight&& a_isShadowLight)
 	{
-		return a_lodDimmer == 0.0f && a_isShadowLight() ? 1.0f : a_lodDimmer;
+		return a_lodDimmer == 0.0f && (a_tracedVisibility || a_isShadowLight()) ? 1.0f : a_lodDimmer;
 	}
 }

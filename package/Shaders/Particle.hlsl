@@ -583,7 +583,12 @@ float3 GetDirLightColor(float3 positionWS, float2 screenPosition, uint eyeIndex,
 		// Use the cheaper VSM shadows if available; otherwise route through the
 		// shared SLF-vs-vanilla helper (LLF cascades under SLF, else lit).
 #	if defined(VOLUMETRIC_SHADOWS)
-		dirSoftShadow = VolumetricShadows::GetVSMShadow2D(positionWS, worldPositionWS, eyeIndex, dirDetailedShadow);
+		[branch] if (DirectLighting::IsActive())
+		{
+			dirDetailedShadow = DirectLighting::SampleVolume(worldPositionWS).a;
+			dirLightColor *= DirectLighting::SunTint(worldPositionWS);
+		}
+		else dirSoftShadow = VolumetricShadows::GetVSMShadow2D(positionWS, worldPositionWS, eyeIndex, dirDetailedShadow);
 #	else
 		dirDetailedShadow = DirectionalShadow::GetSceneDirectionalShadow(positionWS, worldPositionWS, eyeIndex, screenNoise, 1.0);
 #	endif
@@ -623,7 +628,7 @@ void AddPointLighting(float3 positionWS, uint eyeIndex, ParticleSurface surface,
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 			pointLighting += ShadeLight(surface, Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags), intensity, lightDirection);
 		}
-		lighting += pointLighting * scale;
+		lighting += pointLighting * scale * DirectLighting::LampVisibility(positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 	}
 #	endif
 }

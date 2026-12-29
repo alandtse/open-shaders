@@ -20,6 +20,10 @@ namespace ClusteredLighting
 	std::array<ID3D11ShaderResourceView*, 3> GetActiveClusterViews();
 	/** @brief Accepts records alone only when the native shader uses direct indexing. */
 	bool HasActiveLightData(const std::array<ID3D11ShaderResourceView*, 3>& views);
+	/** @brief Binds traced visibility for a compute pass that shades clustered lights, or clears its slots. */
+	void BindTracedVisibilityCompute(ID3D11DeviceContext* context);
+	/** @brief Binds traced visibility for a pixel pass with isolated state, or clears its slots. */
+	void BindTracedVisibilityPixel(ID3D11DeviceContext* context);
 	/** @brief Defines that compile a standalone shader against the active owner's light layout. */
 	void AppendShaderDefines(std::vector<std::pair<const char*, const char*>>& defines);
 }

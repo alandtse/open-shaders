@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DirectLighting.h"
 #include "Utils/AsyncShaderSet.h"
 
 #include <d3d11_4.h>
@@ -29,6 +30,7 @@ namespace DX12Native
 		ID3D11ShaderResourceView* receiverDepth = nullptr;
 		UINT width = 0, height = 0;
 		std::shared_ptr<const CutoutSet> cutouts;
+		LampClearances clearances;
 	};
 
 	/** @brief Reconstructed lighting for the deferred and water composites. */

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 
 namespace DX12
 {
@@ -105,6 +106,19 @@ namespace DX12
 			return rig && IlluminationWaveRig(rig->name) ? rig : nullptr;
 		}
 		return nullptr;
+	}
+
+	/** @brief Flags of a blended surface. Panes and bottles tint light, other blended surfaces only dim it. */
+	[[nodiscard]] constexpr uint32_t TranslucentSurface(bool reflective)
+	{
+		return kIlluminationTranslucent | (reflective ? kIlluminationGlass : 0u);
+	}
+
+	/** @brief Stores the opacity of a blended surface as texture alpha would be. */
+	[[nodiscard]] inline uint32_t TranslucentOpacity(float materialAlpha)
+	{
+		return std::isfinite(materialAlpha) ? uint32_t(std::clamp(materialAlpha, 0.f, 1.f) * float(kIlluminationOpacityScale) + 0.5f) :
+		                                      kIlluminationOpacityScale;
 	}
 
 	/** @brief The NIF snow flag also requires projected UVs on legacy materials. */

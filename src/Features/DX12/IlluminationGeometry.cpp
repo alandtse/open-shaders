@@ -1,7 +1,10 @@
 #include "IlluminationGeometry.h"
 
+#include "../InteriorSun.h"
 #include "CharacterCaptureOrder.h"
 #include "DX12NativeSceneInputs.h"
+#include "DirectLightingPolicy.h"
+#include "Globals.h"
 #include "IlluminationCapture.h"
 #include "IlluminationCrop.h"
 #include "NativeResourceUpload.h"
@@ -48,14 +51,51 @@ namespace DX12Native
 			triangle.normal = packed.v;
 			return triangle;
 		}
+
+		/** @brief World bounds and glow of one placed object, which can hold several shapes. */
+		struct PlacedObject
+		{
+			DirectX::BoundingBox bounds;
+			bool glows = false;
+
+			bool IsFixture() const
+			{
+				return IsLampFixture(2.0f * std::max({ bounds.Extents.x, bounds.Extents.y, bounds.Extents.z }), glows);
+			}
+		};
+
+		PlacedObject Place(const DX12::Shape& shape, const DirectX::BoundingBox& bounds)
+		{
+			PlacedObject object;
+			const DirectX::XMFLOAT3X4 transform(shape.transform.data());
+			bounds.Transform(object.bounds, DirectX::XMLoadFloat3x4(&transform));
+			object.glows = shape.illumination && std::ranges::any_of(shape.illumination->parts, &DX12::IlluminationPart::Glows);
+			return object;
+		}
 	}
 
-	void HitDirectory::Append(const DX12::IlluminationCapture* capture, uint32_t geometry, uint32_t offset)
+	void HitDirectory::Append(const DX12::IlluminationCapture* capture, uint32_t geometry, uint32_t offset, bool lamp)
 	{
 		HitInstance instance{ geometry, offset, uint32_t(parts.size()), 0 };
 		if (capture) {
 			for (const auto& source : capture->parts) {
-				uint32_t texture = kHitNoResource;
+				const auto windowMask = globals::features::interiorSun.loaded ? InteriorSun::WindowMask(source.path) : std::string{};
+				const bool window = !windowMask.empty();
+				uint32_t texture = kHitNoResource, glow = kHitNoResource, mask = kHitNoResource;
+				if (window) {
+					const auto [it, inserted] = indices.try_emplace(DX12::IlluminationMaskKey(windowMask), uint32_t(paths.size()));
+					if (inserted)
+						paths.push_back(it->first);
+					mask = it->second;
+					panes.resize(paths.size());
+					panes[mask] = 1;
+				}
+				if (!source.glowPath.empty()) {
+					const auto [it, inserted] = indices.try_emplace(source.glowPath, uint32_t(paths.size()));
+					if (inserted)
+						paths.push_back(it->first);
+					glow = it->second;
+				}
 				if (!source.path.empty()) {
 					// Cutouts average visible color only. Grass and tree atlas paths already carry a region key.
 					const auto row = uint32_t(paths.size());
@@ -65,13 +105,16 @@ namespace DX12Native
 					if (inserted)
 						paths.push_back(it->first);
 					texture = it->second;
+					panes.resize(paths.size());
+					panes[texture] |= uint8_t(window || (source.flags & DX12::kIlluminationTranslucent));
 				}
-				parts.push_back({ source.firstTriangle, texture, source.flags, uint32_t(source.hasUV),
-					source.tint, source.alphaCutoff, source.emission, 0 });
+				parts.push_back({ source.firstTriangle, texture, source.flags | (window ? DX12::kIlluminationWindow : 0u) | (lamp && source.Glows() ? DX12::kIlluminationGlowing : 0u), uint32_t(source.hasUV),
+					source.tint, source.alphaCutoff, source.emission, glow, mask });
 				++instance.partCount;
 			}
 		}
 		instances.push_back(instance);
+		panes.resize(paths.size());
 	}
 
 	void HitDirectory::Upload(ID3D12Resource* buffer) const
@@ -129,14 +172,17 @@ namespace DX12Native
 			triangles.clear();
 			page = kHitNoResource;
 		};
+		std::unordered_map<uint32_t, PlacedObject> objects;
 		const auto pack = [&](uint32_t i) {
 			const auto& shape = inputs.geometry[i];
 			const auto* capture = shape->illumination.get();
 			auto key = shape->mesh;
 			if (capture && capture->uvKey)
 				key = Util::ContentHash::CombineHashes(key, { uint64_t(shape->alphaBaked), capture->uvKey });
-			const auto [entry, added] = result->meshes.try_emplace(key, Slice{ kHitNoResource, 0 });
+			const auto [entry, added] = result->meshes.try_emplace(key, Slice{ kHitNoResource, 0, {} });
 			auto& slice = entry->second;
+			if (added && !shape->positions.empty())
+				DirectX::BoundingBox::CreateFromPoints(slice.bounds, shape->positions.size(), shape->positions.data(), sizeof(float3));
 			if (added && previous) {
 				const auto old = previous->meshes.find(key);
 				if (old != previous->meshes.end() && old->second.page < remap.size()) {
@@ -149,7 +195,8 @@ namespace DX12Native
 							resident += buffer->GetDesc().Width;
 						}
 					}
-					slice = { next, old->second.offset };
+					slice.page = next;
+					slice.offset = old->second.offset;
 				}
 			}
 			if (added && slice.page == kHitNoResource) {
@@ -162,15 +209,27 @@ namespace DX12Native
 						page = uint32_t(result->pages.size());
 						result->pages.emplace_back();
 					}
-					slice = { page, uint32_t(triangles.size()) };
+					slice.page = page;
+					slice.offset = uint32_t(triangles.size());
 					for (size_t index = 0; index + 2 < shape->indices.size(); index += 3)
 						triangles.push_back(PackTriangle(*shape, index));
 					budget -= bytes * 2;
 					resident += bytes;
 				}
 			}
-			records.instances[i].geometry = slice.page;
-			records.instances[i].offset = slice.offset;
+			auto& record = records.instances[i];
+			record.geometry = slice.page;
+			record.offset = slice.offset;
+			record.reference = shape->source.formID;
+			const auto object = Place(*shape, slice.bounds);
+			record.lampFixture = object.IsFixture();
+			if (!record.reference)
+				return;
+			const auto [placed, first] = objects.try_emplace(record.reference, object);
+			if (!first) {
+				DirectX::BoundingBox::CreateMerged(placed->second.bounds, placed->second.bounds, object.bounds);
+				placed->second.glows |= object.glows;
+			}
 		};
 		// Visibility needs these UVs even when there is no budget left for opaque shading.
 		for (auto i : cutouts)
@@ -179,10 +238,14 @@ namespace DX12Native
 		for (auto i : opaque)
 			pack(i);
 		flush();
+		for (auto& record : records.instances)
+			if (record.reference)
+				record.lampFixture = objects.at(record.reference).IsFixture();
 		result->directory = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_UPLOAD, CD3DX12_RESOURCE_DESC::Buffer(records.Bytes()),
 			D3D12_RESOURCE_STATE_GENERIC_READ, L"RaytracedIllumination::StaticInstances");
 		records.Upload(result->directory.get());
 		result->paths = std::move(records.paths);
+		result->panes = std::move(records.panes);
 		for (size_t i = 0; i < copies.size(); ++i)
 			commands->CopyResource(result->pages[copies[i]].get(), staging[stagingBase + i].get());
 		TracyPlot("DX12.Illumination.TriangleBytes", int64_t(resident));

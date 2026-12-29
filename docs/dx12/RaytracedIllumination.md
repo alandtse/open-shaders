@@ -8,7 +8,7 @@ With the DX12 runtime FSR upscaler active, **Upscaling** offers **FSR automatic 
 
 ## Illumination controls
 
-The **Illumination** tab has four sections. All four signals start with quarter tracing on and checkerboarding off. Existing saved settings take precedence. Missing settings inherit the defaults below.
+The **Illumination** tab has five sections. The four signals below start with quarter tracing on and checkerboarding off. Existing saved settings take precedence. Missing settings inherit the defaults below.
 
 | Section             | Denoiser                 | Initial settings                                                                                                                                                                                                    |
 | ------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -37,9 +37,9 @@ Each signal has **Native reconstruction** settings. For GI select **Native unive
 | Shadows       | 1.50             | 1                          | 0.15           | 0.006                    | —                        |
 | GI            | 1.00             | 3                          | 0.50           | 0.015                    | 0.900                    |
 | AO            | 1.00             | 1                          | 0.50           | 0.015                    | 0.900                    |
-| Reflections   | 1.00             | 1                          | 0.50           | 0.015                    | 0.900                    |
+| Reflections   | 1.00             | 8                          | 0.80           | 0.015                    | 0.900                    |
 
-Edge protection starts at 1.00. Setting the history weight or frame count to zero disables temporal reuse for that signal. At one frame, shadows, AO and reflections store the previous spatial result before blending. GI and longer histories use a running blend with the sample age capped at the selected count, up to eight frames. Camera cuts, scene changes and frame gaps invalidate history. Older presets retain their existing fields.
+Edge protection starts at 1.00. Setting the history weight or frame count to zero disables temporal reuse for that signal. At one frame, shadows, AO and reflections store the previous spatial result before blending. GI and longer histories use a running blend with the sample age capped at the selected count, up to eight frames. Camera cuts, scene changes and frame gaps invalidate history. Surfaces that move on their own, such as swinging arms, accept a depth change of up to 5% between frames. Rough reflections also blend samples with different hit distances. Older presets retain their existing fields.
 
 Only diffuse GI can use **FSR Ray Regeneration**. Expand its settings to override cross-bilateral normal strength, stability bias, maximum radiance, radiance clipping, Gaussian kernel relaxation or disocclusion threshold. Unchecked controls use the provider defaults. **Reset signal to FSR defaults** clears the GI overrides. GI falls back to Native if the provider is unavailable, rejects a setting, fails to process the signal or receives a grid below 64 pixels on either axis.
 
@@ -71,6 +71,30 @@ Wind bends the plume above the fuel. Rain shortens and cools it when **Wetness E
 
 The renderer identifies supported stock and EmbersHD layers by texture, palette and mesh names. It groups nearby emitters and draws up to 128 distinct volumes per world pass. It keeps the original effect when a shader or depth buffer is unavailable, the source is unsupported or the batch is full. Smoke, sparks and spell effects keep their own materials.
 
+### Direct light in interiors
+
+**Trace direct light** traces lamps, incoming sunlight and glowing surfaces in interior cells. Shadow maps are not drawn there while a traced result is available, and return within four frames if tracing stops or fails. Outdoor cells keep shadow maps and the shadow mask.
+
+The pass samples lamps in proportion to their unshadowed contribution and stores the share of lamp light (RGB) and sunlight (A) that arrives. Materials evaluate their own BRDF and multiply by it. Fog, particles, water, grass and the first-person view read the same ratio from three camera-centered 96³ grids with 8, 24 and 80 unit cells. Shadows on them are therefore coarser away from the camera.
+
+| Control                                   | Default | Notes                                                                                            |
+| ----------------------------------------- | ------- | ------------------------------------------------------------------------------------------------ |
+| Lamp rays per pixel                       | 2       | 1 to 4                                                                                           |
+| Lamp size, Size lamps by reach            | 8, on   | Emitter radius in game units. Inverse-square size affects only falloff                           |
+| Coloured shadows                          | On      | Glass tints light and other blended surfaces dim it                                              |
+| Glowing surfaces light the room, strength | On, 1   | Up to 64 emissive patches act as lamps. Patches beside a placed lamp are skipped                 |
+| Contact shadows, length                   | On, 6   | Screen-space march for the first few units                                                       |
+| Surface detail shadows                    | 1       | Normal-map self-shadowing. Height maps and TruePBR use their own                                 |
+| Sun softness                              | 0.5°    | Angular diameter                                                                                 |
+| Lamp fixture clearance                    | 32      | Upper limit for ignoring the mesh that holds a lamp. The amount used is measured per lamp        |
+| All lamps cast shadows                    | On      | Off keeps shadows only for authored shadow casters                                               |
+| Game ambient light                        | 0       | Share of the authored ambient and unshadowed directional light that remains. Requires diffuse GI |
+| Smooth shadows                            | On      | Temporal and spatial filtering                                                                   |
+
+Sunlight enters a room only through the windows Interior Sun knows, unless **Detect Physical Openings** is on. Then gaps in the walls admit it as well. Window masks from Interior Sun supply the window bars. Rules limited to named meshes do not apply because the ray scene stores no mesh name. Moving glass tints light like fixed glass, unless its material is animated or an actor wears it. Rigid moving objects that glow act as lamps. Glowing parts of actors light the room only through GI. A lamp placed inside solid geometry shines out through that one object if its surface is within 128 units.
+
+The `status` query reports `directLighting.replacesShadowMaps`, `shadowMapDrawsSkipped` and `shadowMapDrawsExecuted`. The executed count stops rising in a settled interior.
+
 ### Direct shadows
 
 **Trace dominant light** uses the exterior scene's directional light, including when there are no local lights. **Stochastic emitter sampling** samples across local emitters and the directional light's disk. The separate **Soft Shadows** controls apply only to standalone **RT Shadows**. Increasing either radius generally widens the corresponding penumbra.
@@ -79,7 +103,7 @@ The filter reconstructs local and directional visibility separately. Where local
 
 ## Frame sequence
 
-1. The shadow queue uploads changed light data and traces primary visibility. Static light guides are used where the sampling pattern permits them. The camera traversal supplies a signed distance to the shadow and indirect passes. Negative distances identify moving surfaces and zero marks a miss. Surface lighting rejects samples whose camera distance disagrees with the visible raster surface. Raster depth never supplies a missing ray hit.
+1. The shadow queue uploads changed light data and traces primary visibility. Static light guides are used where the sampling pattern permits them. The camera traversal supplies a signed distance to the shadow and indirect passes. Negative distances identify moving surfaces and zero marks a miss. Surface lighting rejects samples whose camera distance disagrees with the visible raster surface. Indirect light and reflections instead start from the drawn surface there, because traced characters can trail the drawn pose by a frame.
 2. DX12 reconstructs the shadow mask before lighting consumes it. When directional visibility is unavailable the existing raster directional shadow remains in effect. Standalone **RT Shadows** retains its inline-query path.
 3. The first visibility consumer waits on the shared shadow fence. With no direct shadows the wait moves to the deferred handoff. The deferred pass captures material, radiance and motion guides. A shared DXR dispatch traces GI, reflections and ray-traced AO. AO uses the GI ray at coincident samples and a short ray elsewhere.
 4. DX12 reconstructs indirect lighting at render resolution. The composite reads resolved channels directly and gathers nearby samples only for missing channels. GI keeps its linear RGB color and multiplies by the receiving material. AO attenuates the ambient contribution while visibility masks handle direct lights. Forward water reads the specular result for its plane.
@@ -88,7 +112,7 @@ Without shadow lights, active indirect rays still use the full camera grid. When
 
 ## Scene coverage and limits
 
-When a reflected object has a geometry hit but no triangle shading data, the renderer uses its average material, emission and ambient lighting. Current-frame reuse checks the distance and plane of the visible surface. Only static receivers populate the persistent cache. Entries expire after 12 frames and require a matching one-unit cell and a compatible normal. Changes to static geometry or its alpha coverage invalidate the cache and reconstruction history. Offscreen GI uses material averages. Reflections use 32 by 32 texture tiles, with averages for missing UVs or unavailable tile space. Fine details can disappear. Unsupported or unloaded geometry cannot contribute.
+When a reflected object has a geometry hit but no triangle shading data, the renderer uses its average material, emission and ambient lighting. Current-frame reuse checks the distance and plane of the visible surface. Only static receivers populate the persistent cache. Entries expire after 12 frames and require a matching one-unit cell and a compatible normal. Changes to static geometry or its alpha coverage invalidate the cache. Reconstruction history survives them and rejects mismatched depth and normals per pixel. Offscreen GI uses material averages. Reflections use 32 by 32 texture tiles, with averages for missing UVs or unavailable tile space. Fine details can disappear. Unsupported or unloaded geometry cannot contribute.
 
 Camera, shadow, GI, AO and reflection rays include the same admitted solids. Terrain, streamed object and tree LOD, grass, actors and movable objects can all block light. Local shadow rays test the segment up to the sampled emitter. Interior and exterior observation can stage missing vertex or index streams from GPU buffers. Readback and publication are asynchronous, so new geometry can take several frames to appear. On a cold start the renderer prioritizes solid blockers ahead of supplemental cutouts and animated vegetation. If memory runs short it can publish the original shadow set first.
 

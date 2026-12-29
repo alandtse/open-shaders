@@ -1448,7 +1448,8 @@ PS_OUTPUT main(PS_INPUT input)
 	ShadowSampling::ExtractLighting(diffuseOutput.refractionDiffuseColor, input.WPosition.xyz, dirColor, ambientColor);
 #				endif
 
-	dirColor *= dirShadow;
+	const float3 sunTint = DirectLighting::SunTint(input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+	dirColor *= dirShadow * sunTint;
 
 #				if defined(SKYLIGHTING)
 #					if defined(IBL) && !defined(INTERIOR)
@@ -1468,7 +1469,7 @@ PS_OUTPUT main(PS_INPUT input)
 		const float2 lightDisk = LightDisk::DirectionalSource();
 		const float normalScatter = LightDisk::WrappedCosine(dot(normal.xyz, SharedData::DirLightDirection.xyz), 1.0, 0.5, lightDisk);
 		const float viewScatter = LightDisk::WrappedCosine(dot(viewDirection.xyz, SharedData::DirLightDirection.xyz), 1.0, 0.5, lightDisk);
-		float3 dirScatter = normalScatter * viewScatter * ShadowSampling::GetDirectionalLighting();
+		float3 dirScatter = normalScatter * viewScatter * ShadowSampling::GetDirectionalLighting() * sunTint;
 		diffuseOutput.refractionDiffuseColor += DeepColor.xyz * dirScatter * surfaceShadow * SharedData::enbSettings.WaterSunLightingMultiplier;
 	}
 #				endif
@@ -1558,6 +1559,8 @@ PS_OUTPUT main(PS_INPUT input)
 #					endif
 		}
 	}
+	specularLighting *= DirectLighting::LampVisibility(input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz,
+		inWorld && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 #					define WATER_LOCAL_SPECULAR_SCALE 3
 #					if defined(NATIVE_WATER_WEIGHT)
 	if (UseNativeWaterWeight())
@@ -1584,7 +1587,7 @@ PS_OUTPUT main(PS_INPUT input)
 #					endif
 #				else
 
-	float3 sunColor = GetSunColor(normal, viewDirection, input.WPosition.xyz, eyeIndex) * surfaceShadow;
+	float3 sunColor = GetSunColor(normal, viewDirection, input.WPosition.xyz, eyeIndex) * surfaceShadow * sunTint;
 
 	// Reflection and sun weights. On refracting water vanilla fades both with refractionMul, which only
 	// reaches 1 once the water is deep enough to fog, so shallow water lost its reflections.

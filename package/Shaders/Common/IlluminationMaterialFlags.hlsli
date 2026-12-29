@@ -15,8 +15,15 @@ namespace DX12
 	MATERIAL_FLAG kIlluminationProjectedSnow = 1u << 14;
 	MATERIAL_FLAG kIlluminationShoreWave = 1u << 15;
 	MATERIAL_FLAG kIlluminationCurvedShore = 1u << 16;
-	MATERIAL_FLAG kIlluminationFire = 1u << 17;
-	MATERIAL_FLAG kIlluminationCandle = 1u << 18;
+	MATERIAL_FLAG kIlluminationWindow = 1u << 17;
+	// A blended part keeps its opacity in alphaCutoff.
+	MATERIAL_FLAG kIlluminationTranslucent = 1u << 18;
+	MATERIAL_FLAG kIlluminationGlass = 1u << 19;
+	MATERIAL_FLAG kIlluminationSelfLit = 1u << 20;
+	MATERIAL_FLAG kIlluminationGlowing = 1u << 21;
+	MATERIAL_FLAG kIlluminationFire = 1u << 22;
+	MATERIAL_FLAG kIlluminationCandle = 1u << 23;
+	MATERIAL_FLAG kIlluminationOpacityScale = 255u;
 
 #ifdef __cplusplus
 }

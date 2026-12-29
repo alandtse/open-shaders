@@ -7,6 +7,7 @@
 #include <d3d12.h>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 #include <winrt/base.h>
@@ -23,6 +24,18 @@ namespace DX12Native
 	inline bool GpuDeviceRemoved(ID3D12Device* device)
 	{
 		return device && FAILED(device->GetDeviceRemovedReason());
+	}
+
+	/** @brief Orders a queue after a published producer fence; throws when it was never signalled or the device is gone. */
+	inline void WaitForProducer(ID3D12CommandQueue* queue, ID3D12Fence* fence, uint64_t value)
+	{
+		if (!fence || !value || value == UINT64_MAX)
+			throw std::runtime_error("unpublished acceleration structure");
+		const auto done = fence->GetCompletedValue();
+		if (done == UINT64_MAX)
+			throw std::runtime_error("acceleration device removed");
+		if (done < value)
+			DX::ThrowIfFailed(queue->Wait(fence, value));
 	}
 
 	/** @brief Fence and value that must retire before owned GPU resources release. */

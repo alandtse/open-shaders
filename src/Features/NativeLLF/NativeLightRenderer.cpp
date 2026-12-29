@@ -1,5 +1,6 @@
 #include "NativeLightRenderer.h"
 
+#include "../../../package/Shaders/Common/DirectLightingABI.hlsli"
 #include "Features/DX12/DX12Control.h"
 #include "Features/DX12/DX12NativeScene.h"
 #include "Features/DX12/NativeGeometryPolicy.h"
@@ -130,7 +131,7 @@ namespace NativeLLF
 		if (flicker || !gains.empty()) {
 			gains.resize(count, 1.0f);
 			upload = DeliveryPolicy::UpdateGains(upload, gains, [&](uint32_t index) {
-				if (!flicker)
+				if (!flicker || inventory->sources[index].light.nativeSpot.w == DX12Native::kDirectGlowCone)
 					return 1.0f;
 				const auto& source = inventory->sources[index];
 				return fire.Gain(source.light.position, source.light.color, source.spot,

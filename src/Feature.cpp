@@ -608,6 +608,14 @@ bool Feature::IsFeatureReplaced(std::string_view featureShortName, ReplacementSt
 	return false;
 }
 
+const char* Feature::FindPartialReplacementNote(std::string_view featureShortName)
+{
+	for (const auto* feature : GetFeatureList())
+		if (const auto* note = feature->loaded ? feature->GetPartialReplacementNote(featureShortName) : nullptr)
+			return note;
+	return nullptr;
+}
+
 const char* Feature::GetSettingsLockReason(std::string_view featureShortName) const
 {
 	const auto* replacement = FindDeclaredReplacement(featureShortName);

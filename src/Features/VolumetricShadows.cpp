@@ -1,5 +1,6 @@
 #include "VolumetricShadows.h"
 
+#include "DX12/DX12Control.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
@@ -61,7 +62,7 @@ void VolumetricShadows::CopyShadowLightData()
 	auto context = globals::d3d::context;
 
 	{
-		if (!globals::state->HasDirectionalShadows()) {
+		if (!globals::state->HasDirectionalShadows() || globals::features::dx12Control.ReplacesShadowMaps()) {
 			SetSharedShadowMapSRV(context, nullptr);
 			return;
 		}
@@ -342,7 +343,7 @@ void VolumetricShadows::SetShaderResources(ID3D11DeviceContext* a_context)
 {
 	const auto frame = globals::state->frameCountAtomic.load(std::memory_order_relaxed);
 	if (directionalShadowsFrame != frame) {
-		directionalShadowsLatched = globals::state->HasDirectionalShadows();
+		directionalShadowsLatched = globals::state->HasDirectionalShadows() && !globals::features::dx12Control.ReplacesShadowMaps();
 		directionalShadowsFrame = frame;
 	}
 	ID3D11ShaderResourceView* srv = directionalShadowsLatched ? shadowCopySRV : nullptr;

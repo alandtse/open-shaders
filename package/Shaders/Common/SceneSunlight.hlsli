@@ -44,10 +44,11 @@ namespace SceneSunlight
 	}
 
 #if defined(SCENE_SUNLIGHT_SAMPLER)
-	/** @brief Sun colour at a camera-relative position after height fog and sky transmittance, matching the deferred lighting path. */
+	/** @brief Sun colour at a camera-relative position after height fog and sky transmittance, tinted by traced glass and matching the deferred lighting path. */
 	float3 GetDirectionalLighting(float3 positionWS, uint eyeIndex)
 	{
-		return ApplyAtmosphere(ShadowSampling::GetDirectionalLighting(), positionWS, eyeIndex, SCENE_SUNLIGHT_SAMPLER);
+		return ApplyAtmosphere(ShadowSampling::GetDirectionalLighting(), positionWS, eyeIndex, SCENE_SUNLIGHT_SAMPLER) *
+		       DirectLighting::SunTint(positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 	}
 #endif
 }

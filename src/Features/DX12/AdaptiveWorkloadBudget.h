@@ -43,8 +43,8 @@ namespace DX12
 	/** @brief Frame interval for character updates at every workload stage. */
 	inline constexpr unsigned kCharacterUpdateInterval = 1u;
 
-	/** @brief Largest accepted character pose age in frames. */
-	inline constexpr uint32_t kMaximumCharacterPoseAge = 1u;
+	/** @brief Largest accepted character pose age in frames; a late update must not remove every character from tracing. */
+	inline constexpr uint32_t kMaximumCharacterPoseAge = 4u;
 
 	/** @brief Returns the update interval for a mover at the given stage and distance. */
 	inline unsigned MoverUpdateInterval(unsigned stage, float distanceSquared)

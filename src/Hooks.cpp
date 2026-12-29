@@ -491,9 +491,20 @@ namespace WeatherExtensions
 
 	struct Sky_SetDirectionalAmbientColors
 	{
+		/** @brief Lets features adjust a copy of the scene's cube. Menus light their own models with other cubes. */
+		static void Publish(Effects11::DirectionalAmbientColors colors, bool scene, RE::NiColor* specularTint, float specularFresnel)
+		{
+			if (scene) {
+				const std::span cube(&colors.directionalAmbientColors[0][0], sizeof(colors) / sizeof(RE::NiColor));
+				Feature::ForEachLoadedFeature("OnSkyAmbientColors", [cube](Feature* feature) { feature->OnSkyAmbientColors(cube); });
+			}
+			func(colors, specularTint, specularFresnel);
+		}
 		static void thunk(Effects11::DirectionalAmbientColors& DirectionalAmbientColors, RE::NiColor* AmbientSpecularTint, float AmbientSpecularFresnel)
 		{
 			auto& effects11 = globals::features::effects11;
+			auto* sky = globals::game::sky;
+			const bool scene = sky && &DirectionalAmbientColors.directionalAmbientColors[0][0] == &sky->directionalAmbientColors[0][0];
 			if (effects11.loaded) {
 				effects11.CheckCommonData();
 				if (effects11.enableEffect) {
@@ -501,7 +512,7 @@ namespace WeatherExtensions
 					// compound on every call Sky has not recomputed colors for.
 					Effects11::DirectionalAmbientColors overridden = DirectionalAmbientColors;
 					effects11.OverrideAmbientLighting(overridden);
-					if (auto* sky = globals::game::sky; sky && &DirectionalAmbientColors.directionalAmbientColors[0][0] == &sky->directionalAmbientColors[0][0])
+					if (scene)
 						effects11.BlendGradedAmbient(sky, overridden);
 					effects11.vanillaAmbientCache = DirectionalAmbientColors;
 					effects11.gradedAmbientCache = overridden;
@@ -510,12 +521,12 @@ namespace WeatherExtensions
 						effects11.ambientSpecularTintCache = *AmbientSpecularTint;
 					effects11.ambientSpecularFresnelCache = AmbientSpecularFresnel;
 					effects11.ambientGradeCacheValid = true;
-					func(overridden, AmbientSpecularTint, AmbientSpecularFresnel);
+					Publish(overridden, scene, AmbientSpecularTint, AmbientSpecularFresnel);
 					return;
 				}
 				effects11.ambientGradeCacheValid = false;
 			}
-			func(DirectionalAmbientColors, AmbientSpecularTint, AmbientSpecularFresnel);
+			Publish(DirectionalAmbientColors, scene, AmbientSpecularTint, AmbientSpecularFresnel);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

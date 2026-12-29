@@ -1,7 +1,7 @@
 #include "RaytracedIllumination.h"
 
 #include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
-#include "../LightLimitFix/RadiusMath.h"
+#include "../InteriorSun.h"
 #include "../NativeLLF/NativeLLF.h"
 #include "../NativeLLF/NativeLightRenderer.h"
 #include "DX12Control.h"
@@ -17,6 +17,7 @@
 #include "IlluminationCapture.h"
 #include "IlluminationDenoise.h"
 #include "IlluminationGeometry.h"
+#include "IlluminationLights.h"
 #include "IlluminationMotion.h"
 #include "IlluminationPipeline.h"
 #include "IlluminationRegeneration.h"
@@ -26,9 +27,9 @@
 #include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
 #include "State.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/AsyncShaderSet.h"
 #include "Utils/D3D.h"
-#include "Utils/PointLightFlags.h"
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
@@ -167,32 +168,12 @@ namespace DX12Native
 			winrt::com_ptr<ID3D12GraphicsCommandList4> list;
 			HitUpload upload;
 			std::shared_ptr<const CutoutSet> cutouts;
+			LampClearances clearances;
 			std::shared_ptr<void> regeneration, filter;
 			std::shared_ptr<void> vegetation;
 			D3D12_GPU_VIRTUAL_ADDRESS secondaryScene = 0;
 			uint64_t completion = 0;
 		};
-
-		// NativeLLF publishes world-space emitters and raster attenuation in the same index order.
-		// Keep empty records for rejected emitters so cluster indices remain valid.
-		HitLight PackSecondaryLight(const NativeLLF::Source& source, const ClusteredLighting::NativeLightData& raster)
-		{
-			using Flag = PointLightFlags::Flags;
-			const auto& light = source.light;
-			const auto& position = light.position;
-			const auto& color = light.color;
-			const WorldClusters::Sphere sphere{ { position.x, position.y, position.z }, light.radius };
-			if ((source.spot && !source.projectionValid) || raster.lightFlags.any(Flag::Disabled) ||
-				!WorldClusters::Valid(sphere) || !std::isfinite(light.fade) || light.fade <= 0 ||
-				!std::isfinite(color.x) || !std::isfinite(color.y) || !std::isfinite(color.z))
-				return {};
-			const bool particle = raster.lightFlags.any(Flag::Particle);
-			const bool inverse = !particle && raster.lightFlags.any(Flag::InverseSquare);
-			constexpr float kParticleExponent = 4.0f;
-			return { { position.x, position.y, position.z, light.radius },
-				{ std::max(color.x, 0.f), std::max(color.y, 0.f), std::max(color.z, 0.f), light.fade },
-				light.nativeSpot, { raster.fadeZone, raster.sizeBias, inverse ? ISLMath::ScaledUnitsSq : 0.f, particle ? kParticleExponent : std::max(light.falloffExponent, 1.f) } };
-		}
 
 		winrt::com_ptr<ID3D12RootSignature> CreateIndirectRoot(ID3D12Device* device)
 		{
@@ -320,9 +301,10 @@ namespace DX12Native
 			auto* context = backend.d3d11Context.get();
 			const auto scope = scene.scope;
 			const auto alphaRevision = inputs.cutouts ? inputs.cutouts->staticRevision : 0;
-			const bool reset = current->scope != scope || current->geometryRevision != scene.geometryRevision ||
-			                   current->alphaRevision != alphaRevision || globals::state->ShouldResetHistory();
-			current->resetHistory = reset;
+			// Objects stream in while the camera turns, so discarding history on a revision would flash noise across the screen.
+			current->resetHistory = current->scope != scope || globals::state->ShouldResetHistory();
+			const bool reset = current->resetHistory || current->geometryRevision != scene.geometryRevision ||
+			                   current->alphaRevision != alphaRevision;
 			if (reset) {
 				const UINT zero[4]{};
 				context->ClearUnorderedAccessViewUint(current->cache->uav, zero);
@@ -339,6 +321,7 @@ namespace DX12Native
 			context->CSSetConstantBuffers(kWaterAreaSlot, 1, &areas);
 			context->CSSetConstantBuffers(DX12::kShoreSlot, 1, &shores);
 			context->CSSetShaderResources(0, UINT(std::size(sources)), sources);
+			ClusteredLighting::BindTracedVisibilityCompute(context);
 			context->CSSetUnorderedAccessViews(0, UINT(std::size(outputs)), outputs, nullptr);
 			context->CSSetShader(prepare.get(), nullptr, 0);
 			context->Dispatch(current->Groups(current->width), current->Groups(current->height), 1);
@@ -355,27 +338,31 @@ namespace DX12Native
 			context->Flush();
 		}
 
-		void BindLights(Submission& slot, TraceConstants& constants, D3D12_CPU_DESCRIPTOR_HANDLE handle, bool shade)
+		void BindLights(Submission& slot, TraceConstants& constants, D3D12_CPU_DESCRIPTOR_HANDLE handle, bool shade, const DX12::DirectLightingSettings& direct)
 		{
 			auto* device = backend.d3d12Device.get();
-			const auto inventory = shade ? NativeLLF::Get().Get(globals::game::graphicsState->GetFrameCount()) : nullptr;
+			const auto frame = shade ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
+			const auto inventory = shade ? NativeLLF::Get().Get(frame) : nullptr;
 			lights.clear();
 			ClusterResource cluster;
 			if (inventory && inventory->scope == slot.scene->scope && !inventory->sources.empty()) {
-				cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(*inventory);
+				const auto& renderer = NativeLLF::GetRenderer();
+				cluster = renderer.GetCompletedClusterResource(*inventory);
 				if (!cluster.owner || !cluster.resource || !cluster.size[0] ||
 					!(cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS))
 					cluster = {};
 				if (cluster.resource)
 					constants.flags |= kHitClusters;
-				const size_t limit = cluster.resource ? kClusterLightLimit : kClusterDirectIndices;
-				const auto count = std::min({ inventory->sources.size(), inventory->raster.size(), limit });
+				const auto count = TracedLampCount(inventory->sources.size(), inventory->raster.size());
 				lights.reserve(count);
-				const auto frame = globals::game::graphicsState->GetFrameCount();
-				const auto& renderer = NativeLLF::GetRenderer();
 				for (size_t i = 0; i < count; ++i) {
-					lights.push_back(PackSecondaryLight(inventory->sources[i], inventory->raster[i]));
-					lights.back().colorFade.w *= renderer.EmissionGain(frame, inventory->revision, i);
+					const auto& source = inventory->sources[i];
+					const float gain = renderer.EmissionGain(frame, inventory->revision, i);
+					// Keep empty records for rejected emitters so cluster indices remain valid.
+					if (source.spot && !source.projectionValid)
+						lights.emplace_back();
+					else
+						lights.push_back(constants.flags & kHitTracedLamps ? PackDirectLight(source, inventory->raster[i], direct, gain) : PackHitLight(source, inventory->raster[i], gain));
 				}
 			}
 			constants.lightCount = uint32_t(lights.size());
@@ -383,6 +370,8 @@ namespace DX12Native
 			auto* data = HitUpload::Reserve(slot.upload.lights, device, bytes, L"RaytracedIllumination::Lights");
 			if (bytes)
 				Util::WriteNativeUpload(data, lights.data(), bytes);
+			if (!(constants.flags & kHitTracedLamps) || !inventory || slot.clearances.inventory != inventory)
+				slot.clearances = {};
 
 			D3D12_SHADER_RESOURCE_VIEW_DESC view{};
 			view.Format = DXGI_FORMAT_R32_UINT;
@@ -402,11 +391,16 @@ namespace DX12Native
 			const bool reflection = (plan.active & kHitReflection) != 0;
 			const bool shade = (settings.TraceGI() && settings.offscreenGI) || (reflection && settings.offscreenReflections);
 			const bool hitData = shade || (plan.active && slot.scene->inputs->illuminationCutouts);
+			const bool tracedLamps = globals::features::dx12Control.ReplacesShadowMaps();
 			constants.flags = plan.active | settings.OcclusionFlags() | (reflection && settings.TraceWater() ? kHitWater : 0) |
 			                  (settings.offscreenGI ? kHitOffscreenGI : 0) |
 			                  (settings.offscreenReflections ? kHitOffscreenReflection : 0) |
 			                  (settings.secondaryShadows ? kHitShadows : 0) |
 			                  (slot.moving ? kHitMoving : 0) |
+			                  (tracedLamps ? kHitTracedLamps : 0) |
+			                  (tracedLamps && settings.direct.colouredShadows && (slot.scene->inputs->translucent || (slot.moving && slot.moving->HasTranslucent())) ? kHitTranslucent : 0) |
+			                  (tracedLamps && settings.direct.glowLamps ? kHitGlowLamps : 0) |
+			                  (tracedLamps && globals::features::interiorSun.SunNeedsWindow() ? kHitWindowSun : 0) |
 			                  (slot.targets->distances ? kHitRecordDistances : 0);
 			constants.checkerMask = plan.checker;
 			constants.quarterMask = plan.quarter;
@@ -427,7 +421,7 @@ namespace DX12Native
 			const auto step = device->GetDescriptorHandleIncrementSize(type);
 			const auto begin = upload.heap->GetCPUDescriptorHandleForHeapStart();
 			device->CopyDescriptorsSimple(kInputCount + kOutputCount, begin, slot.targets->heap->GetCPUDescriptorHandleForHeapStart(), type);
-			BindLights(slot, constants, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart - 1, step), shade);
+			BindLights(slot, constants, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart - 1, step), shade, settings.direct);
 
 			constants.staticCount = geometry ? uint32_t(slot.scene->inputs->geometry.size()) : 0;
 			constants.staticTextures = geometry ? uint32_t(geometry->paths.size()) : 0;
@@ -435,7 +429,7 @@ namespace DX12Native
 			const auto surfaces = moving ? std::span(moving->surfaces) : std::span<const CharacterSurface>{};
 			auto* dynamic = upload.BindGeometry(device, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart, step),
 				geometry, surfaces, reflection && settings.offscreenReflections, !shade);
-			auto* tiles = shade ? atlas.Update(device, list, upload, slot.scene->scope, geometry, upload.movingPaths, *slot.cutouts->textures) : dynamic;
+			auto* tiles = shade ? atlas.Update(device, list, upload, slot.scene->scope, geometry, *slot.cutouts->textures) : dynamic;
 			ID3D12DescriptorHeap* heaps[]{ upload.heap.get() };
 			list->SetDescriptorHeaps(1, heaps);
 			list->SetComputeRootDescriptorTable(Textures, upload.heap->GetGPUDescriptorHandleForHeapStart());
@@ -443,7 +437,7 @@ namespace DX12Native
 			list->SetComputeRootShaderResourceView(StaticHits, geometry ? geometry->directory->GetGPUVirtualAddress() : dynamic->GetGPUVirtualAddress());
 			list->SetComputeRootShaderResourceView(MovingHits, dynamic->GetGPUVirtualAddress());
 			list->SetComputeRootShaderResourceView(Materials, shade ? upload.materials->GetGPUVirtualAddress() : dynamic->GetGPUVirtualAddress());
-			list->SetComputeRootShaderResourceView(Lights, upload.lights->GetGPUVirtualAddress());
+			list->SetComputeRootShaderResourceView(Lights, (slot.clearances.lamps ? slot.clearances.lamps : upload.lights)->GetGPUVirtualAddress());
 			const CutoutSet empty{};
 			(slot.cutouts ? *slot.cutouts : empty).Bind(list, StaticAlpha, dynamic->GetGPUVirtualAddress());
 		}
@@ -596,6 +590,7 @@ namespace DX12Native
 			if (plan.active) {
 				slot->moving = std::move(moving);
 				slot->cutouts = inputs.cutouts;
+				slot->clearances = inputs.clearances;
 				slot->secondaryScene = resources->motion.Record(backend, slot->scene, slot->list.get(), slot->vegetation);
 			}
 			resources->Capture(inputs, *slot->scene, settings.TraceWater());

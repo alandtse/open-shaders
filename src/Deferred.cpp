@@ -845,7 +845,7 @@ void Deferred::CaptureDirectionalShadowMap()
 ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
 {
 	const auto frame = globals::state->frameCount;
-	if (directionalShadowDataFrame != frame || !globals::state->HasDirectionalShadows())
+	if (globals::features::dx12Control.ReplacesShadowMaps() || directionalShadowDataFrame != frame || !globals::state->HasDirectionalShadows())
 		return nullptr;
 	if (directionalShadowMapFrame == frame)
 		return directionalShadowMap.get();
