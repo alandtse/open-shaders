@@ -1,8 +1,11 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace DX12Native
@@ -20,6 +23,22 @@ namespace DX12Native
 			result.insert(result.end(), { a, b, c });
 		}
 		return result;
+	}
+
+	/** @brief Takes new positions into decoded vertices; refuses when a non-finite one could change which vertices are valid. */
+	template <class Vertex>
+	bool MoveCharacterVertices(std::vector<std::array<float, 3>>& current, std::vector<std::array<float, 3>>& next, std::vector<Vertex>& vertices)
+	{
+		const auto finite = [](const auto& position) {
+			return std::ranges::all_of(position, [](float value) { return std::isfinite(value); });
+		};
+		if (current.size() != next.size() || vertices.size() != next.size() || !std::ranges::all_of(current, finite) ||
+			!std::ranges::all_of(next, finite))
+			return false;
+		for (size_t i = 0; i < next.size(); ++i)
+			vertices[i].position = next[i];
+		current = std::move(next);
+		return true;
 	}
 
 	/** @brief Caches the source and validated triangle partitions of one character mesh. */

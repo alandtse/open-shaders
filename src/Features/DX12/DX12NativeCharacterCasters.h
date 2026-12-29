@@ -14,6 +14,7 @@
 #include "GraphicsInterop.h"
 #include "IlluminationMaterialCapture.h"
 #include "IlluminationReadback.h"
+#include "NativeBufferPool.h"
 #include "NativeCasterBounds.h"
 #include "NativeCasterSource.h"
 #include "NativeGeometryPolicy.h"
@@ -108,8 +109,8 @@ namespace DX12Native
 			UpdateTable(result.get(), values);
 			return result;
 		}
-		static constexpr uint32_t kMaxActors = 24, kMaxParts = 128, kMaxVertices = 262144,
-								  kMaxIndices = 786432, kMaxBones = 8192, kMaxPartitions = 64;
+		static constexpr uint32_t kMaxActors = 24, kMaxParts = 512, kMaxVertices = 524288,
+								  kMaxIndices = 1572864, kMaxBones = 16384, kMaxPartitions = 64;
 		static constexpr uint32_t kMaxRefits = 16;
 		struct Vertex
 		{
@@ -144,6 +145,19 @@ namespace DX12Native
 				CasterBounds decodedBounds;
 				uint32_t decodedVertexBase = 0, decodedBoneBase = 0;
 				size_t decodedIndexBase = 0, indexCount = 0;
+
+				bool MoveDecoded(std::vector<std::array<float, 3>>& positions)
+				{
+					if (decodedPositions == positions)
+						return true;
+					if (!MoveCharacterVertices(decodedPositions, positions, decodedVertices))
+						return false;
+					decodedBounds = {};
+					for (size_t i = 0; i < decodedPositions.size(); ++i)
+						if (validVertices[i])
+							decodedBounds.IncludePoint(decodedPositions[i]);
+					return true;
+				}
 
 				void ClearDecoded()
 				{
@@ -322,7 +336,6 @@ namespace DX12Native
 		{
 			SkinPartInput skin;
 			Snapshot rigid;
-			bool valid = false;
 
 			size_t Bytes() const
 			{
@@ -699,7 +712,7 @@ namespace DX12Native
 			};
 			if (cached && !cached->decodedIndices.empty() && cached->decodedVertexBase == vertexBase &&
 				cached->decodedBoneBase == boneBase && cached->decodedIndexBase == indexBase &&
-				cached->decodedPositions == input.positions && cached->decodedInfluences == input.influences && samePartitions()) {
+				cached->decodedInfluences == input.influences && samePartitions() && cached->MoveDecoded(input.positions)) {
 				out.vertices.insert(out.vertices.end(), cached->decodedVertices.begin(), cached->decodedVertices.end());
 				out.bones.insert(out.bones.end(), input.bones.begin(), input.bones.end());
 				out.indices.insert(out.indices.end(), cached->decodedIndices.begin(), cached->decodedIndices.end());
@@ -804,9 +817,9 @@ namespace DX12Native
 			if (out.parts >= kMaxParts || out.vertices.size() >= kMaxVertices)
 				return;
 			const uint32_t firstTriangle = uint32_t(out.indices.size() / 3), firstVertex = uint32_t(out.vertices.size());
-			if (!part.valid || (!part.skin.positions.empty() ?
-									   !DecodeSkinPart(part.skin, out, false, &cache) :
-									   !AppendRigidPart(part.rigid, out))) {
+			if (!part.skin.positions.empty() ?
+					!DecodeSkinPart(part.skin, out, false, &cache) :
+					!AppendRigidPart(part.rigid, out)) {
 				++out.rejected;
 				return;
 			}
@@ -825,12 +838,23 @@ namespace DX12Native
 		static void DecodeActorParts(ActorInput& input, InfluenceCache& cache)
 		{
 			ZoneScopedN("DX12::Characters::DecodeParts");
+			size_t vertices = 0, bones = 0, indices = 0;
+			for (const auto& part : input.pendingParts) {
+				vertices += part.skin.positions.size() + part.rigid.vertices.size();
+				bones += part.skin.bones.size() + part.rigid.bones.size();
+				indices += part.rigid.indices.size();
+				for (const auto& partition : part.skin.partitions)
+					indices += partition.size();
+			}
+			input.snapshot.vertices.reserve(std::min<size_t>(vertices, kMaxVertices));
+			input.snapshot.bones.reserve(std::min<size_t>(bones, kMaxBones));
+			input.snapshot.indices.reserve(std::min<size_t>(indices, kMaxIndices));
 			for (auto& part : input.pendingParts)
 				DecodeActorPart(part, input.snapshot, cache);
 			input.pendingParts.clear();
 		}
 
-		void Capture(bool playerOnly, InfluenceCache& cache, ActorInput& input)
+		void Capture(bool playerOnly, ActorInput& input)
 		{
 			ZoneScopedN("DX12::Characters::EngineCapture");
 			auto& result = input.snapshot;
@@ -839,7 +863,7 @@ namespace DX12Native
 			size_t stagedBytes = 0;
 			uint32_t actors = 0;
 			auto* player = globals::game::player;
-			const auto needsMore = [&] { return result.parts < kMaxParts && result.vertices.size() < kMaxVertices; };
+			const auto needsMore = [&] { return input.pendingParts.size() < kMaxParts && stagedBytes < kStagingBytes; };
 			const auto captureActor = [&](RE::Actor* actor) {
 				if (!actor || actors >= kMaxActors || !needsMore() || !actor->Is3DLoaded())
 					return;
@@ -855,27 +879,13 @@ namespace DX12Native
 				Util::ForEachGeometryWhile(actorRoot.get(), [&](RE::BSGeometry* geometry) {
 					if (!ActivePath(*geometry, nullptr, captureIllumination))
 						return true;
-					if (input.pendingParts.size() >= kMaxParts) {
-						DecodeActorParts(input, cache);
-						stagedBytes = 0;
-					}
-					if (!needsMore())
-						return false;
 					ActorPartInput part;
-					part.valid = CapturePart(geometry, part.rigid, false, &part.skin);
-					const auto bytes = part.Bytes();
-					if (bytes > kStagingBytes - stagedBytes) {
-						DecodeActorParts(input, cache);
-						stagedBytes = 0;
+					if (!CapturePart(geometry, part.rigid, false, &part.skin)) {
+						++result.rejected;
+						return true;
 					}
-					if (bytes > kStagingBytes) {
-						DecodeActorPart(part, result, cache);
-						return needsMore();
-					}
-					if (needsMore()) {
-						stagedBytes += bytes;
-						input.pendingParts.push_back(std::move(part));
-					}
+					stagedBytes += part.Bytes();
+					input.pendingParts.push_back(std::move(part));
 					return needsMore();
 				});
 			};
@@ -1494,7 +1504,7 @@ namespace DX12Native
 					input.failure = "Character caster frame pool busy";
 					return;
 				}
-				Capture(group == 1u, actorInfluences[group], input);
+				Capture(group == 1u, input);
 				input.rejected = input.snapshot.rejected;
 				if (input.pendingParts.empty() && (input.snapshot.vertices.empty() || input.snapshot.indices.empty())) {
 					actorInfluences[group].Trim(input.snapshot.parts);
@@ -1818,6 +1828,15 @@ namespace DX12Native
 			}
 		}
 
+		template <class T>
+		winrt::com_ptr<ID3D12Resource> PooledTable(ID3D12Device* device, const std::vector<T>& values, const wchar_t* name)
+		{
+			auto result = moverUploadPool.Create(device, values.size() * sizeof(T), D3D12_RESOURCE_STATE_GENERIC_READ,
+				D3D12_RESOURCE_FLAG_NONE, name);
+			UpdateTable(result.get(), values);
+			return result;
+		}
+
 		void PublishMovers(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, bool auditMovers)
 		{
 			const bool hasMovers = moverFrame == frame && moverScope == scope && !movers.empty();
@@ -1907,8 +1926,8 @@ namespace DX12Native
 						else {
 							if (built.size() >= kMaxNewMovers || mesh.positions.empty() || mesh.indices.empty())
 								continue;
-							auto positions = Table(device.get(), mesh.positions, L"NativeLLF::RigidMoverPositions");
-							auto indices = Table(device.get(), mesh.indices, L"NativeLLF::RigidMoverIndices");
+							auto positions = PooledTable(device.get(), mesh.positions, L"NativeLLF::RigidMoverPositions");
+							auto indices = PooledTable(device.get(), mesh.indices, L"NativeLLF::RigidMoverIndices");
 							D3D12_RAYTRACING_GEOMETRY_DESC geometry{};
 							geometry.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
 							geometry.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
@@ -1928,8 +1947,8 @@ namespace DX12Native
 							device->GetRaytracingAccelerationStructurePrebuildInfo(&input, &info);
 							if (!info.ResultDataMaxSizeInBytes || !info.ScratchDataSizeInBytes)
 								continue;
-							blas = makeBuffer(info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"NativeLLF::RigidMoverBLAS");
-							auto scratch = makeBuffer(info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON, L"NativeLLF::RigidMoverBLASScratch");
+							blas = moverPool.Create(device.get(), info.ResultDataMaxSizeInBytes, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, uav, L"NativeLLF::RigidMoverBLAS");
+							auto scratch = moverScratchPool.Create(device.get(), info.ScratchDataSizeInBytes, D3D12_RESOURCE_STATE_COMMON, uav, L"NativeLLF::RigidMoverBLASScratch");
 							D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 							build.Inputs = input;
 							build.DestAccelerationStructureData = blas->GetGPUVirtualAddress();
@@ -2059,6 +2078,9 @@ namespace DX12Native
 		std::map<MeshKey, std::shared_ptr<RigidMesh>> moverMeshes;
 		std::vector<RigidInstance> movers;
 		std::array<std::shared_ptr<CharacterCasterFrame>, 8> moverSlots;
+		NativeBufferPool moverPool{ D3D12_HEAP_TYPE_DEFAULT, L"NativeLLF::RigidMoverHeap" };
+		NativeBufferPool moverScratchPool{ D3D12_HEAP_TYPE_DEFAULT, L"NativeLLF::RigidMoverScratchHeap" };
+		NativeBufferPool moverUploadPool{ D3D12_HEAP_TYPE_UPLOAD, L"NativeLLF::RigidMoverUploadHeap" };
 		std::shared_ptr<CharacterCasterFrame> combined;
 		uint32_t moverScope = 0, newMoverMeshes = 0;
 		size_t placedCursor = 0;

@@ -10,6 +10,7 @@
 #include "Features/DX12/DX12TaskScheduler.h"
 #include "Features/DX12/FullShadowLightConsolidation.h"
 #include "Features/DX12/GeometryEquivalencePolicy.h"
+#include "Features/DX12/HeapPageCursor.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/IlluminationCapture.h"
 #include "Features/DX12/IlluminationMaterialPolicy.h"
@@ -1683,6 +1684,69 @@ TEST_CASE("Placed mover discovery resumes after staging limits and tile replacem
 	CHECK(cursor == 0);
 }
 
+TEST_CASE("Character vertices move in place unless their validity could change", "[dx12][runtime-task]")
+{
+	using Positions = std::vector<std::array<float, 3>>;
+	struct Vertex
+	{
+		std::array<float, 3> position;
+		uint32_t bone;
+	};
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	const Positions rest{ { 1, 2, 3 }, { 4, 5, 6 } }, moved{ { 1, 2, 4 }, { 7, 5, 6 } };
+	const std::vector<Vertex> decoded{ { rest[0], 8 }, { rest[1], 9 } };
+	auto current = rest, next = moved;
+	auto vertices = decoded;
+	CHECK(DX12Native::MoveCharacterVertices(current, next, vertices));
+	CHECK(current == moved);
+	CHECK(vertices[0].position == moved[0]);
+	CHECK(vertices[1].position == moved[1]);
+	CHECK(vertices[1].bone == 9);
+
+	const auto refuses = [&](Positions before, Positions after) {
+		auto kept = decoded;
+		const bool accepted = DX12Native::MoveCharacterVertices(before, after, kept);
+		return !accepted && kept[0].position == decoded[0].position && kept[1].position == decoded[1].position;
+	};
+	CHECK(refuses(rest, { { 1, 2, 4 }, { nan, 5, 6 } }));
+	CHECK(refuses({ { nan, 2, 3 }, { 4, 5, 6 } }, moved));
+	CHECK(refuses(rest, { { 1, 2, 4 } }));
+}
+
+TEST_CASE("Small buffers share heap pages and large ones get their own", "[dx12][runtime-task]")
+{
+	using Cursor = DX12Native::HeapPageCursor;
+	Cursor cursor;
+	const auto first = cursor.Place(1);
+	CHECK(first.offset == 0);
+	CHECK(first.bytes == Cursor::kAlignment);
+	CHECK(first.newPageBytes == Cursor::kPageBytes);
+	CHECK(cursor.Commit(first));
+
+	const auto second = cursor.Place(Cursor::kAlignment + 1);
+	CHECK(second.offset == Cursor::kAlignment);
+	CHECK(second.bytes == 2 * Cursor::kAlignment);
+	CHECK(second.newPageBytes == 0);
+	CHECK(cursor.Place(1).offset == second.offset);
+	CHECK_FALSE(cursor.Commit(second));
+
+	const auto large = cursor.Place(Cursor::kPageBytes + 1);
+	CHECK(large.offset == 0);
+	CHECK(large.newPageBytes == Cursor::kPageBytes + Cursor::kAlignment);
+	CHECK_FALSE(cursor.Commit(large));
+	CHECK(cursor.Place(1).offset == 3 * Cursor::kAlignment);
+
+	const auto rest = cursor.Place(Cursor::kPageBytes - 3 * Cursor::kAlignment);
+	CHECK(rest.newPageBytes == 0);
+	CHECK_FALSE(cursor.Commit(rest));
+	const auto next = cursor.Place(1);
+	CHECK(next.offset == 0);
+	CHECK(next.newPageBytes == Cursor::kPageBytes);
+	CHECK(cursor.Commit(next));
+	CHECK(cursor.Place(1).offset == Cursor::kAlignment);
+	CHECK(cursor.Place(std::numeric_limits<uint64_t>::max()).newPageBytes > Cursor::kPageBytes);
+}
+
 TEST_CASE("Characters are captured from the nearest one on", "[dx12][runtime-task]")
 {
 	struct Entry
@@ -1875,7 +1939,7 @@ TEST_CASE("Pre-FG governor degrades light work before non-character rigid update
 	CHECK(AppliedLightExclusionCount(2, 1) == 1);
 	CHECK(AppliedLightExclusionCount(5, 0) == 0);
 	CHECK(kCharacterUpdateInterval == 1u);
-	CHECK(kMaximumCharacterPoseAge == 1);
+	STATIC_REQUIRE(kMaximumCharacterPoseAge > kCharacterUpdateInterval);
 	CHECK(MoverUpdateInterval(5, 4096.0f * 4096.0f) == 1);
 	CHECK(MoverUpdateInterval(6, 4096.0f * 4096.0f) == 2);
 	CHECK(MoverUpdateInterval(8, 4096.0f * 4096.0f) == 8);

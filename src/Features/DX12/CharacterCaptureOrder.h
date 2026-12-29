@@ -9,7 +9,7 @@
 namespace DX12Native
 {
 	/** @brief Shared limits for the rigid list plus the NPC and player instances. */
-	inline constexpr uint32_t kMaxMovers = 512;
+	inline constexpr uint32_t kMaxMovers = 1536;
 	inline constexpr uint32_t kMoverGroups = 2;
 
 	/** @brief Share all admitted moving solids between illumination rays while preserving standalone roles. */
