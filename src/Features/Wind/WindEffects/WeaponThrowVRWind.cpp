@@ -7,6 +7,7 @@
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "ProjectileHookDispatcher.h"
+#include "Utils/Logging.h"
 #include "Utils/MathUtils.h"
 #include "Utils/UI.h"
 
@@ -26,6 +27,19 @@ namespace
 	constexpr float kMaximumDistance = 3000.0f;
 	constexpr float kProjectileRetentionTime = 0.5f;
 	constexpr std::size_t kMaximumObservedProjectiles = WindField::kTransientImpulseCapacity;
+	Util::OnceFlag limitReported;
+
+	/** @brief Queues @p a_observation for the next update, or reports once that the projectile limit dropped it. */
+	template <class Observation>
+	void QueueObservation(std::unordered_map<std::uintptr_t, Observation>& a_pending,
+		const RE::Projectile& a_projectile, const Observation& a_observation)
+	{
+		const auto identity = reinterpret_cast<std::uintptr_t>(std::addressof(a_projectile));
+		if (a_pending.size() < kMaximumObservedProjectiles || a_pending.contains(identity))
+			a_pending.insert_or_assign(identity, a_observation);
+		else if (limitReported.First())
+			logger::warn("[Wind] More than {} thrown weapons at once; the extra ones make no wind", kMaximumObservedProjectiles);
+	}
 }
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -252,10 +266,8 @@ void WeaponThrowVRWind::ObserveMotion(RE::Projectile& a_projectile)
 		!std::isfinite(velocity.x) || !std::isfinite(velocity.y) || !std::isfinite(velocity.z))
 		return;
 
-	const auto identity = reinterpret_cast<std::uintptr_t>(std::addressof(a_projectile));
 	std::lock_guard lock(pendingMutex);
-	if (pendingMotion.size() < kMaximumObservedProjectiles || pendingMotion.contains(identity))
-		pendingMotion.insert_or_assign(identity, MotionObservation{ position, velocity });
+	QueueObservation(pendingMotion, a_projectile, MotionObservation{ position, velocity });
 }
 
 void WeaponThrowVRWind::ObserveImpact(RE::Projectile& a_projectile,
@@ -264,10 +276,8 @@ void WeaponThrowVRWind::ObserveImpact(RE::Projectile& a_projectile,
 	if (!IsWeaponThrowProjectile(a_projectile) ||
 		!std::isfinite(a_position.x) || !std::isfinite(a_position.y) || !std::isfinite(a_position.z))
 		return;
-	const auto identity = reinterpret_cast<std::uintptr_t>(std::addressof(a_projectile));
 	std::lock_guard lock(pendingMutex);
-	if (pendingImpacts.size() < kMaximumObservedProjectiles || pendingImpacts.contains(identity))
-		pendingImpacts.insert_or_assign(identity, ImpactObservation{ a_position, a_velocity });
+	QueueObservation(pendingImpacts, a_projectile, ImpactObservation{ a_position, a_velocity });
 }
 
 bool WeaponThrowVRWind::IsOwnedProjectile(const RE::BGSProjectile& a_projectile)
