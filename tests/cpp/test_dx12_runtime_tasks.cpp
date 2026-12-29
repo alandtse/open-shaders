@@ -2339,3 +2339,15 @@ TEST_CASE("A fire first seen far away reaches its full brightness and then stops
 	CHECK(CoversFlicker(steady, 0.1f, strength(observe(1.0f, 0.1f))));
 	CHECK_FALSE(CoversFlicker(steady, 0.1f, strength(observe(1.0f, 0.2f))));
 }
+
+TEST_CASE("An open menu does not age out the objects it hides", "[dx12][geometry]")
+{
+	using DX12Native::ResumeObservation;
+	constexpr uint32_t captured = 10846, resumed = 12111;
+	CHECK(resumed - ResumeObservation(captured, captured, resumed) == 1);
+	CHECK(resumed - ResumeObservation(captured - 40, captured, resumed) == 41);
+	CHECK(ResumeObservation(captured, captured, captured + 1) == captured);
+	CHECK(ResumeObservation(captured, captured, captured) == captured);
+	CHECK(ResumeObservation(UINT32_MAX, captured, resumed) == UINT32_MAX);
+	CHECK(ResumeObservation(0, UINT32_MAX, resumed) == 0);
+}

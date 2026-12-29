@@ -20,6 +20,14 @@ namespace DX12Native
 		return (roles.receiver ? kDynamicReceiver : 0u) | (roles.caster ? kDynamicCaster : 0u);
 	}
 
+	/** @brief Moves an observation past frames where nothing was captured, so an open menu cannot expire what it hid. */
+	[[nodiscard]] constexpr uint32_t ResumeObservation(uint32_t observed, uint32_t captured, uint32_t frame)
+	{
+		if (observed == UINT32_MAX || captured == UINT32_MAX || frame <= captured)
+			return observed;
+		return observed + (frame - captured - 1);
+	}
+
 	/** @brief Resume placed object discovery across active tiles without restarting at the first interior object. */
 	template <class Tiles, class Visit>
 	void VisitPlacedMovers(const Tiles& tiles, size_t& cursor, size_t budget, Visit visit)

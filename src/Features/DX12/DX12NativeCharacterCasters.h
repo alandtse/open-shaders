@@ -1396,6 +1396,10 @@ namespace DX12Native
 			if (moverFrame != frame) {
 				movers.clear();
 				seenMovers.clear();
+				for (const auto& [key, mesh] : moverMeshes) {
+					mesh->lastFrame = ResumeObservation(mesh->lastFrame, moverFrame, frame);
+					mesh->lastDraw = ResumeObservation(mesh->lastDraw, moverFrame, frame);
+				}
 				moverFrame = frame;
 				moverPlayerValid = false;
 				if (const auto* player = globals::game::player) {
