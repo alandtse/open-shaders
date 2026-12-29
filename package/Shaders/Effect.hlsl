@@ -798,6 +798,9 @@ float3 GetLightingColor(
 #		else
 		dirShadow = ShadowSampling::Get3DFilteredShadow(worldPosition.xyz, viewDirection, screenPosition, eyeIndex, unusedSurfaceShadow, sampleDistantShadow);
 #		endif
+		const float3 sunTint = DirectLighting::SunTint(worldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+		dirColor *= sunTint;
+		influencedDirColor *= sunTint;
 	}
 
 	shadowVariance = 1.0 - sqrt(saturate(fwidth(dirShadow)));
@@ -965,7 +968,7 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 	}
 #		endif
 
-	float3 sunlightTransmission = shadow;
+	float3 sunlightTransmission = shadow * DirectLighting::SunTint(worldPosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 #		if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled)
 		sunlightTransmission *= PhysSky::SampleDirLightTr(SampDepthSampler);
@@ -1269,6 +1272,8 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 	float pointLightingScale = 1.0;
 #			endif
 
+	const float3 lampVisibility = DirectLighting::LampVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz,
+		totalLightCount && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 	[loop] for (uint i = 0; i < totalLightCount; i++)
 	{
 		LightLimitFix::Light light;
@@ -1301,7 +1306,7 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 
 		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 		float3 lightColor = Color::EffectPointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * 0.5 * light.fade;
-		propertyColor += lightColor * pointLightingScale;
+		propertyColor += lightColor * pointLightingScale * lampVisibility;
 	}
 
 #		endif

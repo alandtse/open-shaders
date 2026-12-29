@@ -80,6 +80,8 @@ bool DynamicReceiverEnabled() { return CharacterCastersEnabled != 0u && (Geometr
 bool DynamicCasterEnabled() { return CharacterCastersEnabled != 0u && (ReceiverOnlyIsolation() || GeometryFilter() == 3u || GeometryFilter() == 0xffu); }
 #include "Common/NativeLightCone.hlsli"
 static const float FadeRange = kRayTracedFade;
+// Raster light ends at the lamp radius. The reach beyond it only shapes the fade.
+float TraceRadius(float lightRadius) { return max(lightRadius * min(ShadowReach > 0.0f ? ShadowReach : 1.0f, 1.0f), kNativeRayMinDistance); }
 float GetReach() { return ShadowReach > 0.0f ? ShadowReach : kNativeSurfaceShadowReach; }
 static const uint kTileThreads = 64u;
 static const uint kTileLightWordCount = 128u;
@@ -264,7 +266,7 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		[loop] for (uint lightIndex = lane; lightIndex < LightCount; lightIndex += kTileThreads)
 		{
 			const float4 light = Lights[lightIndex * LightStride];
-			const float radius = max(light.w * GetReach(), kNativeRayMinDistance) * 1.00001f;
+			const float radius = TraceRadius(light.w) * 1.00001f;
 			const float3 delta = max(max(lower - light.xyz, light.xyz - upper), 0.0f);
 			const float distanceSquared = dot(delta, delta);
 			if (!isfinite(distanceSquared) || !isfinite(radius) || distanceSquared <= radius * radius)
@@ -733,10 +735,8 @@ float DominantVisibility(float3 world, uint seed)
 		if (d2 <= kNativeRayMinDistance * kNativeRayMinDistance || !isfinite(d2))
 			continue;
 		const float radius = max(light.w * GetReach(), kNativeRayMinDistance);
-		if (d2 > radius * radius)
-			continue;
 		float d = sqrt(d2);
-		if (d >= radius)
+		if (d >= TraceRadius(light.w))
 			continue;
 		const float4 emission = Lights[lightIndex * LightStride + 1u];
 		const float fraction = FadeRange;

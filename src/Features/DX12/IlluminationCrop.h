@@ -16,9 +16,11 @@ namespace DX12
 	{
 		static constexpr size_t kDigits = sizeof(uint16_t) * 2;
 		static constexpr size_t kSuffix = 1 + 4 * kDigits;
+		static constexpr std::string_view kMaskSuffix = "|m";
 		static constexpr size_t kGrassSuffix = 2 + sizeof(uint32_t) * 2;
 		float grassThreshold = 0;
 		bool alphaWeighted = false;
+		bool mask = false;
 		std::array<uint16_t, 4> bounds{ 0, 0, UINT16_MAX, UINT16_MAX };
 
 		/** @brief Split the internal cache suffix before validation and resource lookup. */
@@ -28,6 +30,11 @@ namespace DX12
 			const auto delimiter = path.find('|');
 			if (delimiter == std::string_view::npos)
 				return true;
+			if (delimiter && path.substr(delimiter) == kMaskSuffix) {
+				mask = true;
+				path = path.substr(0, delimiter);
+				return true;
+			}
 			alphaWeighted = true;
 			if (delimiter && path.size() - delimiter == kGrassSuffix && path[delimiter + 1] == 'g') {
 				const auto end = path.data() + path.size();
@@ -66,6 +73,12 @@ namespace DX12
 		if (path.empty() || path.contains('|') || !(threshold > 0 && threshold <= 1))
 			return path;
 		return std::format("{}|g{:08x}", path, std::bit_cast<uint32_t>(threshold));
+	}
+
+	/** @brief Tag the texture whose alpha marks the opaque bars of a window. */
+	[[nodiscard]] inline std::string IlluminationMaskKey(const std::string& path)
+	{
+		return path.substr(0, path.find('|')).append(IlluminationCrop::kMaskSuffix);
 	}
 
 	/** @brief Encode a validated normalized atlas rectangle alongside its diffuse texture path. */

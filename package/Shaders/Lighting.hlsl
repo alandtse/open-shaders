@@ -3953,6 +3953,24 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, worldPositionOffset, eyeIndex, true);
 	}
 
+#	if defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
+	const bool tracedDirectLight = inWorld && !inReflection && DirectLighting::IsActive();
+#	else
+	const bool tracedDirectLight = false;
+#	endif
+	float4 tracedVisibility = 1.0;
+#	if defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
+	const float3 tracedFaceNormal = DirectLighting::FaceNormal(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz), vertexNormal.xyz);
+	float tracedMicroShadows = 0.0;
+	[branch] if (tracedDirectLight)
+	{
+		float3 tracedSunTint;
+		tracedVisibility = DirectLighting::SampleSurface(uint2(input.Position.xy), input.WorldPosition.xyz, input.WorldPosition.xyz + worldPositionOffset, LightLimitFix::FirstPerson, tracedSunTint);
+		dirLightColor *= ShadowSampling::HasDirectionalShadows() ? tracedSunTint : DirectLighting::AuthoredFill();
+		tracedMicroShadows = DirectLighting::MicroShadowStrength();
+	}
+#	endif
+
 	float dirLightAngle = dot(worldNormal.xyz, DirLightDirection.xyz);
 
 	float3 refractedDirLightDirection = DirLightDirection;
@@ -3967,7 +3985,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	// Interior Sun mapped windows: the sun reaches a receiver only through an open pane
 	// rasterized into the window entry map of its cascade.
 	float windowVisibility = 1.0;
-	const bool hasWindowShadows = SharedData::InInterior && SharedData::HasDirectionalShadows && WindowShadow::AnyActive();
+	const bool hasWindowShadows = SharedData::InInterior && SharedData::HasDirectionalShadows && !tracedDirectLight && WindowShadow::AnyActive();
 	if (hasWindowShadows) {
 		DirectionalShadowLightData sun = DirectionalShadowLights[0];
 		float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(input.WorldPosition.xyz, eyeIndex));
@@ -4041,7 +4059,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	// the bare !InInterior gate, so Interior Sun cells reach the LLF cascade + engine-mask
 	// sampling path. Without this, interior scenes with active Interior Sun render with
 	// zero directional contribution and no sun shadow.
-	[branch] if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows()
+	[branch] if (inWorld && !inReflection && !tracedDirectLight && ShadowSampling::HasDirectionalShadows()
 #	if !(defined(TREE_ANIM) && defined(LIGHT_LIMIT_FIX) && defined(DEFERRED))
 	             && windowVisibility > 0
 #	endif
@@ -4112,6 +4130,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		dirDetailedShadow = dirVSMDetailedShadow;
 	}
 #	endif
+	if (tracedDirectLight && ShadowSampling::HasDirectionalShadows())
+		dirDetailedShadow = dirSoftShadow = tracedVisibility.a;
 
 #	if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
 	if (!SharedData::InInterior) {
@@ -4183,6 +4203,26 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif  // LANDSCAPE
 	}
 #	endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
+
+#	if defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX) && !defined(TRUE_PBR) && !defined(MODELSPACENORMALS) && !defined(HAIR) && !defined(TREE_ANIM)
+#		define TRACED_NORMAL_SHADOWS
+	// A height map already shades these bumps, so the normal map must not shade them again.
+	bool heightShadows = false;
+#		if defined(EMAT)
+	if (SharedData::extendedMaterialSettings.EnableShadows) {
+#			if defined(LANDSCAPE)
+		heightShadows = hasTerrainShadowBase;
+#			elif defined(PARALLAX)
+		heightShadows = SharedData::extendedMaterialSettings.EnableParallax;
+#			elif defined(EMAT_ENVMAP)
+		heightShadows = complexMaterialParallax;
+#			endif
+	}
+#		endif
+	const float tracedNormalShadows = heightShadows ? 0.0 : tracedMicroShadows;
+	if (tracedNormalShadows > 0.0)
+		dirDetailedShadow *= DirectLighting::MicroShadow(worldNormal.xyz, vertexNormal.xyz, DirLightDirection, tracedNormalShadows);
+#	endif
 
 #	if defined(CS_HAIR_SHADING)
 	if (SharedData::hairSpecularSettings.Enabled) {
@@ -4466,13 +4506,16 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		else
 
 	uint numClusteredLights = 0;
-	uint totalLightCount = LightLimitFix::NumStrictLights;
+	// Traced visibility covers every lamp around the viewmodel, not only the few the engine assigns to it.
+	const bool tracedViewmodel = tracedDirectLight && LightLimitFix::FirstPerson;
+	const uint strictLightCount = tracedViewmodel ? 0 : LightLimitFix::NumStrictLights;
+	uint totalLightCount = strictLightCount;
 	uint clusterIndex = 0;
 	uint lightOffset = 0;
-	// The viewmodel has no meaningful cluster cell, so it takes StrictLights
-	// exclusively -- mixing in the grid would re-add unrelated distant lights.
+	// Without traced visibility the viewmodel takes StrictLights exclusively --
+	// mixing in the grid would re-add lights that walls should block.
 #			if defined(NATIVE_LLF)
-	[branch] if (inWorld && !LightLimitFix::FirstPerson && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
+	[branch] if (inWorld && (!LightLimitFix::FirstPerson || tracedViewmodel) && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
 	{
 		LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 #			else
@@ -4490,7 +4533,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			endif
 
 #			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-	const uint2 localContactSize = ScreenSpaceShadows::GetLocalContactSize();
+	const uint2 localContactSize = tracedDirectLight ? 0 : ScreenSpaceShadows::GetLocalContactSize();
 	const uint localContactMask = localContactSize.x > 0 ? LightLimitFix::LightFlags::ContactShadow : 0;
 	float localContactVisibility = 1.0;
 	float3 contactFaceNormal = 0.0;
@@ -4506,7 +4549,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			endif
 
 #			if defined(NATIVE_LLF)
-	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), totalLightCount > 0 && inWorld && !inReflection && !LightLimitFix::FirstPerson, length(viewPosition));
+	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), totalLightCount > 0 && inWorld && !inReflection && !tracedDirectLight && !LightLimitFix::FirstPerson, length(viewPosition));
 #			else
 	const float3 shadowPositionWS = worldPositionWS + (localShadowPosition - input.WorldPosition.xyz);
 #			endif
@@ -4514,14 +4557,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	{
 		LightLimitFix::Light light;
 		float lightShadow = 1.0;
-		if (lightIndex < LightLimitFix::NumStrictLights) {
+		if (lightIndex < strictLightCount) {
 			light = LightLimitFix::StrictLights[lightIndex];
 		} else {
 #			if defined(NATIVE_LLF)
-			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (lightIndex - LightLimitFix::NumStrictLights));
+			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (lightIndex - strictLightCount));
 			light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 #			else
-			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (lightIndex - LightLimitFix::NumStrictLights)];
+			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (lightIndex - strictLightCount)];
 			light = LightLimitFix::lights[clusteredLightIndex];
 #			endif
 
@@ -4545,7 +4588,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			continue;
 
 		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
-		float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * light.fade;
+		float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * light.fade * tracedVisibility.rgb;
 		float3 normalizedLightDirection = normalize(lightDirection);
 
 #			if defined(SKYLIGHTING)
@@ -4596,8 +4639,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 		float parallaxShadow = 1;
 
-#			if !defined(NATIVE_LLF) && defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
+#			if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 		[branch] if (
+#				if defined(NATIVE_LLF)
+			tracedMicroShadows > 0.0 && any(tracedVisibility.rgb > 0.0) &&
+#				endif
 			SharedData::extendedMaterialSettings.EnableShadows &&
 			!(light.lightFlags & LightLimitFix::LightFlags::Simple) &&
 			lightAngle > 0.0 &&
@@ -4620,14 +4666,27 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		}
 #			endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 
+#			if defined(TRACED_NORMAL_SHADOWS)
+		if (tracedNormalShadows > 0.0)
+			parallaxShadow = DirectLighting::MicroShadow(worldNormal.xyz, vertexNormal.xyz, normalizedLightDirection, tracedNormalShadows);
+#			endif
+
 		DirectContext pointLightContext;
 		DirectLightingOutput pointLightOutput;
 		float pointLightShadow = lightShadow * parallaxShadow;
 		// Transmission and other soft light keep pointLightShadow: they are lit from behind.
 		float pointLightDetailedShadow = pointLightShadow;
 #			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-		if (lightIndex >= LightLimitFix::NumStrictLights && (light.lightFlags & localContactMask))
+		if (lightIndex >= strictLightCount && (light.lightFlags & localContactMask))
 			pointLightDetailedShadow *= ScreenSpaceShadows::GetLocalContactFaceShadow(contactFaceNormal, normalizedLightDirection);
+#			endif
+#			if defined(NATIVE_LLF) && !defined(MODELSPACENORMALS) && !defined(HAIR) && !defined(TREE_ANIM) && !defined(SOFT_LIGHTING) && !defined(RIM_LIGHTING) && !defined(BACK_LIGHTING)
+#				if defined(TRUE_PBR)
+		if (tracedDirectLight && !thinSurfaceNormals)
+#				else
+		if (tracedDirectLight)
+#				endif
+			pointLightDetailedShadow *= DirectLighting::BumpLimit(worldNormal.xyz, tracedFaceNormal, normalizedLightDirection, tracedVisibility.rgb);
 #			endif
 #			if defined(TRUE_PBR)
 		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedLightDirection, normalizedLightDirection, lightColor, pointLightDetailedShadow, pointLightShadow);

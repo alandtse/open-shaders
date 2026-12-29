@@ -53,6 +53,8 @@ namespace
 		if (illumination) {
 			for (const auto& program : kRays)
 				requireShader(program.name);
+			for (const auto& program : kDirect)
+				requireShader(program.name);
 			for (const auto& program : { kShadowFilter, kDenoise, kRegeneration })
 				requireShader(program.name);
 			requireShader("PrepareIllumination.hlsl");
@@ -154,6 +156,17 @@ bool DX12Control::HasRequestedFeatureReplacements() const
 	return !globals::game::isVR && globals::state && !globals::state->IsFeatureDisabled("DX12");
 }
 
+const char* DX12Control::GetPartialReplacementNote(std::string_view feature) const
+{
+	if (!ReplacesShadowMaps())
+		return nullptr;
+	if (feature == "VolumetricShadows")
+		return T("menu.dx12.illumination.replaces_volumetric_shadows", "Replaced in this interior by Raytraced Illumination, which traces these shadows. Active again outdoors.");
+	if (feature == "InteriorSun")
+		return T("menu.dx12.illumination.replaces_interior_sun", "Raytraced Illumination traces the sun shadows in this interior. Shadow distance, double-sided rendering and opening settings have no effect here. Light intensity and window glow still apply.");
+	return nullptr;
+}
+
 void DX12Control::DrawUnloadedUI()
 {
 	DrawSimpleSettings();
@@ -187,7 +200,7 @@ void DX12Control::DrawSimpleSettings()
 	if (HasAnyPendingRestart())
 		ImGui::TextDisabled(T("menu.dx12.master.restart_boot_state", "Restart the game to apply this mode. The current renderer stays active until then."));
 	if (GetSelectedMode() == RendererMode::RaytracedIllumination)
-		ImGui::TextWrapped("%s", T("menu.dx12.master.illumination_summary", "Keeps DX11 rendering and PBR materials. Adds ray-traced shadows and indirect lighting, plus procedural water, ice and snow. Replaces Screen Space GI and Dynamic Cubemaps."));
+		ImGui::TextWrapped("%s", T("menu.dx12.master.illumination_summary", "Keeps DX11 rendering and PBR materials. Adds ray-traced shadows, direct light in interiors and indirect lighting, plus procedural water, ice and snow. Replaces Screen Space GI and Dynamic Cubemaps."));
 	if (!IsActive())
 		return;
 
@@ -315,6 +328,48 @@ void DX12Control::DrawIlluminationSettings()
 	if (!Util::BeginPillTabBar("##IlluminationSignals"))
 		return;
 	bool changed = false;
+	if (Util::BeginPillTabItem(T("menu.dx12.illumination.direct", "Direct light (interiors)"))) {
+		auto& direct = values.direct;
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_enabled", "Trace direct light"), &direct.enabled,
+			T("menu.dx12.illumination.direct_enabled_tip", "Trace shadows from lamps and incoming sunlight in interiors. Shadow maps are not drawn there. Outdoor areas still use shadow maps."));
+		ImGui::BeginDisabled(!direct.enabled);
+		changed |= slider(T("menu.dx12.illumination.direct_samples", "Lamp rays per pixel"), direct.samples, direct.kSamples, "%.0f");
+		Util::HoverTip(T("menu.dx12.illumination.direct_samples_tip", "More rays give steadier shadows where many lamps overlap, at a higher GPU cost."));
+		changed |= slider(T("menu.dx12.illumination.direct_lamp_size", "Lamp size (game units)"), direct.lampSize, direct.kLampSize, "%.1f");
+		Util::HoverTip(T("menu.dx12.illumination.direct_lamp_size_tip", "Larger lamps cast softer shadows. Lamps that define their own size ignore this."));
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_size_by_reach", "Size lamps by reach"), &direct.sizeByReach,
+			T("menu.dx12.illumination.direct_size_by_reach_tip", "Lamps that light a small area, such as candles, get a smaller size and sharper shadows. Large fires get a bigger size and softer shadows."));
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_coloured", "Coloured shadows"), &direct.colouredShadows,
+			T("menu.dx12.illumination.direct_coloured_tip", "Let glass and other see-through surfaces dim and tint the light of lamps and the sun. Stained windows colour the sunlight they let in."));
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_glow", "Glowing surfaces light the room"), &direct.glowLamps,
+			T("menu.dx12.illumination.direct_glow_tip", "Bright windows, embers, lava and other glowing meshes cast light and soft shadows. A glowing surface is skipped where the game already placed a lamp beside it."));
+		ImGui::BeginDisabled(!direct.glowLamps);
+		changed |= slider(T("menu.dx12.illumination.direct_glow_strength", "Glowing surface strength"), direct.glowStrength, direct.kGlowStrength, "%.2f");
+		ImGui::EndDisabled();
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_contact", "Contact shadows"), &direct.contactShadows,
+			T("menu.dx12.illumination.direct_contact_tip", "Find the small shadows where objects touch, which a ray starts too far away to see. Applies to lamps and the sun."));
+		ImGui::BeginDisabled(!direct.contactShadows);
+		changed |= slider(T("menu.dx12.illumination.direct_contact_length", "Contact shadow length (game units)"), direct.contactLength, direct.kContactLength, "%.0f");
+		ImGui::EndDisabled();
+		changed |= slider(T("menu.dx12.illumination.direct_micro", "Surface detail shadows"), direct.microShadows, direct.kMicroShadows, "%.2f");
+		Util::HoverTip(T("menu.dx12.illumination.direct_micro_tip", "Let bumps in a texture shade each other. Surfaces with a height map use Extended Materials for this, so its shadow setting must be on. PBR materials without one use their own micro shadow setting."));
+		changed |= slider(T("menu.dx12.illumination.direct_sun_softness", "Sun softness (degrees)"), direct.sunSoftness, direct.kSunSoftness, "%.2f");
+		changed |= slider(T("menu.dx12.illumination.direct_clearance", "Lamp fixture clearance (game units)"), direct.fixtureClearance, direct.kFixtureClearance, "%.0f");
+		Util::HoverTip(T("menu.dx12.illumination.direct_clearance_tip", "The most of a lamp's own holder that may be ignored when it boxes the lamp in. Each lamp ignores only as much as it needs to shine, so open candles still shadow their own foot. Lower it if light passes through thin objects near lamps."));
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_all_lamps", "All lamps cast shadows"), &direct.allLampsCastShadows,
+			T("menu.dx12.illumination.direct_all_lamps_tip", "When off, only lamps set to cast shadows by the game or a mod do. Other lamps can then shine through walls."));
+		ImGui::BeginDisabled(!values.TraceGI());
+		changed |= slider(T("menu.dx12.illumination.direct_fill", "Game ambient light"), direct.authoredFill, direct.kAuthoredFill, "%.2f");
+		Util::HoverTip(T("menu.dx12.illumination.direct_fill_tip", "How much of the game's own ambient light stays in interiors. At 0 a room is lit only by lamps, sunlight, glowing surfaces and their bounced light, so places no light reaches are black. Needs diffuse GI."));
+		ImGui::EndDisabled();
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_denoise", "Smooth shadows"), &direct.denoise,
+			T("menu.dx12.illumination.direct_denoise_tip", "Combine frames and neighboring pixels to remove grain."));
+		ImGui::EndDisabled();
+		ImGui::TextDisabled("%s", Scene().DirectLightingFailed() ? T("menu.dx12.illumination.direct_failed", "Tracing failed, so shadow maps are in use. See the log.") :
+								  ReplacesShadowMaps()           ? T("menu.dx12.illumination.direct_active", "Shadow maps: not drawn here.") :
+																   T("menu.dx12.illumination.direct_inactive", "Shadow maps: in use here."));
+		Util::EndPillTabItem();
+	}
 	if (Util::BeginPillTabItem(T("menu.dx12.illumination.shadows", "Shadows"))) {
 		changed |= ImGui::Checkbox(T("menu.dx12.illumination.sun", "Trace dominant light"), &values.dominantLight);
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.stochastic", "Stochastic emitter sampling"), &values.stochasticShadows,
@@ -564,7 +619,7 @@ void DX12Control::RegisterUxActions()
 		return;
 	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12NativeScene().GetStatus(); });
-	FEATURE_QUERY("illumination", "Current DXR sampling and native reconstruction settings for shadows, GI, reflections and AO, plus diffuse GI ray regeneration settings.",
+	FEATURE_QUERY("illumination", "Current DXR sampling and native reconstruction settings for interior direct light, shadows, GI, reflections and AO, plus diffuse GI ray regeneration settings.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12Control.GetIlluminationSettings(); });
 	FEATURE_QUERY("inventory", "Returns the current native light inventory counts and frame. Params: none.",
 		([](const Feature*, const json&) {
@@ -694,7 +749,35 @@ bool DX12Control::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 		if (const auto count = skipped.fetch_add(1, std::memory_order_relaxed) + 1; count <= 3 || count % 1000 == 0)
 			logger::warn("[DX12] Skipped a shadow draw with freed geometry (total {})", count);
 	}
-	return freed;
+	if (freed || !ExecutesRaytracedIllumination() || !Scene().SkipShadowMapDraw())
+		return freed;
+	// Shadow passes also reveal casters outside the view, which the ray scene still needs.
+	if (const auto finish = OnRenderPassBegin(pass))
+		finish();
+	return true;
+}
+
+bool DX12Control::WantsDirectLighting() const
+{
+	return ExecutesRaytracedIllumination() && GetIlluminationSettings().direct.enabled && globals::game::tes && globals::game::tes->interiorCell;
+}
+
+bool DX12Control::ReplacesShadowMaps() const
+{
+	return ExecutesRaytracedIllumination() && services && services->scene.ReplacesShadowMaps();
+}
+
+float DX12Control::AuthoredFill() const
+{
+	const auto values = GetIlluminationSettings();
+	return values.TraceGI() && ReplacesShadowMaps() ? values.direct.authoredFill : 1.0f;
+}
+
+void DX12Control::OnSkyAmbientColors(std::span<RE::NiColor> a_colors)
+{
+	const float fill = AuthoredFill();
+	for (auto& color : a_colors)
+		color = { color.red * fill, color.green * fill, color.blue * fill };
 }
 
 std::function<void()> DX12Control::OnRenderPassBegin(const RE::BSRenderPass* pass)

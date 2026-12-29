@@ -1,5 +1,7 @@
 #include "ActiveClusteredLighting.h"
 
+#include "Features/DX12/DX12Control.h"
+#include "Features/DX12/DX12NativeScene.h"
 #include "Features/LightLimitFix.h"
 #include "Features/NativeLLF/NativeLightRenderer.h"
 #include "Globals.h"
@@ -37,6 +39,18 @@ bool ClusteredLighting::HasActiveLightData(const std::array<ID3D11ShaderResource
 {
 	return views[0] && ((views[1] && views[2]) ||
 						   (nativeRenderer && !nativeRenderer->GetCommonBufferData().ClusterSize[0]));
+}
+
+void ClusteredLighting::BindTracedVisibilityCompute(ID3D11DeviceContext* context)
+{
+	if (nativeRenderer)
+		globals::features::dx12NativeScene().BindTracedVisibilityCompute(context);
+}
+
+void ClusteredLighting::BindTracedVisibilityPixel(ID3D11DeviceContext* context)
+{
+	if (nativeRenderer)
+		globals::features::dx12NativeScene().BindTracedVisibilityPixel(context);
 }
 
 void ClusteredLighting::AppendShaderDefines(std::vector<std::pair<const char*, const char*>>& defines)

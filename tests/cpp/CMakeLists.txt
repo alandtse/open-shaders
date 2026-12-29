@@ -124,6 +124,7 @@ add_executable(
     test_asyncshaderset.cpp
     test_generationclaim.cpp
     test_dx12_runtime_tasks.cpp
+    test_dx12_direct_lighting.cpp
     test_dx12_scene_prep.cpp
     test_framelatch.cpp
     test_revisioncache.cpp

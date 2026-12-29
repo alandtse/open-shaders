@@ -6,6 +6,7 @@
 #include "PhysicalSky.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
 
@@ -321,6 +322,8 @@ void VolumetricLighting::SetDimensionsCB() const
 
 void VolumetricLighting::SetGenerateResources(const bool bind) const
 {
+	if (bind)
+		ClusteredLighting::BindTracedVisibilityCompute(globals::d3d::context);
 	const auto& physicalSky = globals::features::physicalSky;
 	if (!physicalSky.loaded)
 		return;

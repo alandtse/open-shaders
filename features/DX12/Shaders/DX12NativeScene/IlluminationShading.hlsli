@@ -1,8 +1,10 @@
 #ifndef ILLUMINATION_SHADING_HLSLI
 #define ILLUMINATION_SHADING_HLSLI
+#include "Common/DirectLightingABI.hlsli"
 #include "Common/IlluminationHit.hlsli"
 #include "Common/IlluminationMaterialFlags.hlsli"
 #include "Common/NativeClusterLayout.hlsli"
+#include "Common/Random.hlsli"
 #include "NativeIce.hlsli"
 #include "NativeLightFalloff.hlsli"
 
@@ -12,7 +14,7 @@ ByteAddressBuffer MovingDirectory : register(t6);
 StructuredBuffer<HitTexture> Textures : register(t7);
 StructuredBuffer<HitLight> Lights : register(t8);
 Texture2D<uint> Clusters : register(t9);
-#include "IlluminationCutout.hlsli"
+#include "IlluminationTransmission.hlsli"
 
 struct BounceHit
 {
@@ -37,10 +39,44 @@ float3 AmbientCube(float3 n)
 	       weight.z * LightingVector(n.z < 0 ? 5 : 4);
 }
 
+/** @brief Limits a radiance by its strongest channel, which keeps its hue. */
+float3 LimitRadiance(float3 radiance, float limit)
+{
+	const float peak = max(radiance.r, max(radiance.g, radiance.b));
+	return max(radiance, 0) * (peak > limit ? limit / peak : 1.0f);
+}
+
 bool Visible(float3 world, float3 direction, float distance)
 {
-	return !(Flags & kHitShadows) || !NativeEmitterOccludedBounded(Scene, MovingScene, (Flags & kHitMoving) != 0, world,
-										 direction, distance, 0, MovingMin, MovingMax);
+	return !NativeEmitterOccludedBounded(Scene, MovingScene, (Flags & kHitMoving) != 0, world, direction, distance, 0, MovingMin, MovingMax);
+}
+
+uint GlassScenes()
+{
+	return (Flags & kHitTranslucent) ? kDirectStaticGlass | kDirectMovingGlass : 0;
+}
+
+float3 SunArrival(float3 world, float3 direction)
+{
+	if (!(Flags & kHitShadows))
+		return 1;
+	if (!(Flags & kHitTracedLamps))
+		return Visible(world, direction, kNativeRayMaxDistance);
+	return SunTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, world, direction, MovingMin, MovingMax, (Flags & kHitTranslucent) != 0, GlassScenes(), false, (Flags & kHitWindowSun) != 0);
+}
+
+float3 LampArrival(float3 world, float3 direction, float distance, float clearance, uint reference)
+{
+	if (!(Flags & kHitShadows) || clearance < 0)
+		return 1;
+	if (!(Flags & kHitTracedLamps))
+		return Visible(world, direction, distance);
+	RayDesc ray;
+	ray.Origin = world + direction * kNativeRayMinDistance;
+	ray.Direction = direction;
+	ray.TMin = kNativeRayMinDistance;
+	ray.TMax = min(distance, kNativeRayMaxDistance) - kNativeRayMinDistance;
+	return LampRayTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, ray, clearance, reference, MovingMin, MovingMax, GlassScenes());
 }
 
 float3 Irradiance(float3 world, float3 n)
@@ -49,25 +85,30 @@ float3 Irradiance(float3 world, float3 n)
 	const float3 sun = LightingVector(kHitAmbientAxes);
 	const float3 directional = LightingVector(kHitAmbientAxes + 1);
 	const float cosine = saturate(dot(n, sun));
-	[branch] if (cosine > 0 && any(directional > 0) && Visible(world, sun, kNativeRayMaxDistance))
-		value += cosine * directional;
+	[branch] if (cosine > 0 && any(directional > 0))
+		value += cosine * directional * SunArrival(world, sun);
 
 	uint cluster = 0;
 	const bool clustered = (Flags & kHitClusters) != 0;
-	uint count = min(LightCount, kClusterDirectIndices);
+	uint count = LightCount;
 	if (clustered) {
 		if (!NativeClusterWorldIndex(Clusters, world, cluster))
 			return value;
 		count = min(Clusters[NativeClusterTexel(NativeClusterOffset(cluster))], kClusterDirectIndices);
 	}
-	float3 best = 0, bestDirection = 0;
-	float bestScore = 0, bestDistance = 0;
+	const bool sampled = (Flags & kHitTracedLamps) != 0;
+	uint random = Random::murmur3(asuint(world), Stamp);
+	float3 chosen = 0, chosenDirection = 0;
+	float chosenScore = 0, chosenDistance = 0, chosenClearance = 0, total = 0;
+	uint chosenReference = 0;
 	[loop] for (uint i = 0; i < count; ++i)
 	{
 		const uint index = clustered ? NativeClusterLightIndex(Clusters, cluster, i) : i;
 		if (index >= LightCount)
 			continue;
 		const HitLight light = Lights[index];
+		if (light.colorClearance.w <= kDirectUntraceable)
+			continue;
 		const float3 delta = light.positionRadius.xyz - world;
 		const float d2 = dot(delta, delta);
 		if (d2 <= EPSILON_LENGTH_SQ_DEGENERATE || d2 >= light.positionRadius.w * light.positionRadius.w)
@@ -75,40 +116,36 @@ float3 Irradiance(float3 world, float3 n)
 		const float distance = sqrt(d2);
 		const float3 l = delta / distance;
 		const float falloff = NativeLightFalloff(light.positionRadius, light.spot, light.attenuation, d2, distance, l);
-		const float3 contribution = light.colorFade.rgb * light.colorFade.w * falloff * saturate(dot(n, l));
+		const float3 contribution = light.colorClearance.rgb * falloff * saturate(dot(n, l));
 		const float score = max(contribution.r, max(contribution.g, contribution.b));
-		if (score > bestScore) {
-			best = contribution;
-			bestScore = score;
-			bestDirection = l;
-			bestDistance = distance;
+		total += score;
+		if (score > 0 && (sampled ? Random::f1(random) * total <= score : score > chosenScore)) {
+			chosen = contribution;
+			chosenScore = score;
+			chosenDirection = l;
+			chosenDistance = distance;
+			chosenClearance = light.colorClearance.w;
+			chosenReference = light.reference;
 		}
 	}
-	[branch] if (bestScore > 0 && Visible(world, bestDirection, bestDistance))
-		value += best;
+	// A sampled lamp stands for all of them, so its light is divided by the chance of picking it.
+	[branch] if (chosenScore > 0)
+		value += chosen * (sampled ? total / chosenScore : 1.0f) * LampArrival(world, chosenDirection, chosenDistance, chosenClearance, chosenReference);
 	return value;
 }
 
-uint PackedTexel(uint tile, uint2 coord)
+/** @brief Reports a surface whose glow already reaches the scene as a lamp. */
+bool GlowsAsLamp(BounceHit hit)
 {
-	const uint2 p = coord & (kHitTextureSide - 1);
-	return Atlas.Load(4 * ((tile * kHitTextureSide + p.y) * kHitTextureSide + p.x));
-}
-
-float3 Texel(uint tile, uint2 coord)
-{
-	const uint rgba = PackedTexel(tile, coord);
-	const float3 color = float3(rgba & 255, (rgba >> 8) & 255, (rgba >> 16) & 255) / 255.0f;
-	return select(color <= 0.04045f, color / 12.92f, pow((color + 0.055f) / 1.055f, 2.4f));
-}
-
-float3 SampleTile(uint tile, float2 uv)
-{
-	const float2 xy = frac(uv) * kHitTextureSide - 0.5f;
-	const float2 w = frac(xy);
-	const uint2 p = uint2(int2(floor(xy)));
-	return lerp(lerp(Texel(tile, p), Texel(tile, p + uint2(1, 0)), w.x),
-		lerp(Texel(tile, p + uint2(0, 1)), Texel(tile, p + 1), w.x), w.y);
+	if (!(Flags & kHitGlowLamps) || hit.instance >= (hit.moving ? MovingCount : StaticCount))
+		return false;
+	const uint address = hit.instance * sizeof(HitInstance);
+	if (hit.moving) {
+		const HitInstance mover = MovingDirectory.Load<HitInstance>(address);
+		return (FindPart(MovingDirectory, mover, MovingCount, hit.primitive).flags & kIlluminationGlowing) != 0;
+	}
+	const HitInstance instance = StaticDirectory.Load<HitInstance>(address);
+	return (FindPart(StaticDirectory, instance, StaticCount, hit.primitive).flags & kIlluminationGlowing) != 0;
 }
 
 float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection)
@@ -161,6 +198,20 @@ float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection)
 		}
 	}
 	albedo *= part.tint;
+	float3 emission = part.emission;
+	[branch] if (any(emission > 0))
+	{
+		if (part.glowTexture != kHitNoResource) {
+			const HitTexture glow = Textures[part.glowTexture + (hit.moving ? StaticTextures : 0)];
+			emission *= reflection && hasNormal && part.hasUV && glow.tile != kHitNoResource ?
+			                SampleTile(glow.tile, InterpolateUV(packedUV, hit.barycentrics)) :
+			                glow.average;
+		}
+		if (!(part.flags & kIlluminationSelfLit))
+			emission *= saturate(albedo);
+		if (!reflection && (Flags & kHitGlowLamps) && (part.flags & kIlluminationGlowing))
+			emission = 0;
+	}
 	static const float kMaxRadiance = 32.0f;
 	// A resident BLAS can outlive its triangle shading page. Keep the hit instead of reflecting sky through it.
 	[branch] if (!hasNormal)
@@ -168,8 +219,8 @@ float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection)
 		float3 ambient = 0;
 		[unroll] for (uint axis = 0; axis < kHitAmbientAxes; ++axis)
 			ambient += LightingVector(axis);
-		const float3 fallback = part.emission + saturate(albedo) * (ambient / kHitAmbientAxes);
-		return all(isfinite(fallback)) ? float4(clamp(fallback, 0, kMaxRadiance), 1) : 0;
+		const float3 fallback = emission + saturate(albedo) * (ambient / kHitAmbientAxes);
+		return all(isfinite(fallback)) ? float4(LimitRadiance(fallback, kMaxRadiance), 1) : 0;
 	}
 	normal = normalize(normal);
 	if (dot(normal, incident) > 0)
@@ -188,7 +239,7 @@ float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection)
 			normal = normalize(lerp(normal, snow.normal, coverage));
 		}
 	}
-	const float3 value = part.emission + saturate(albedo) * Irradiance(world + normal * kNativeRayMinDistance, normal);
-	return all(isfinite(value)) ? float4(clamp(value, 0, kMaxRadiance), 1) : 0;
+	const float3 value = emission + saturate(albedo) * Irradiance(world + normal * kNativeRayMinDistance, normal);
+	return all(isfinite(value)) ? float4(LimitRadiance(value, kMaxRadiance), 1) : 0;
 }
 #endif

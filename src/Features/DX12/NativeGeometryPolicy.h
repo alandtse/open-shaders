@@ -149,8 +149,24 @@ namespace DX12Native
 		return { depthWriting, caster, GeometryRejection::None };
 	}
 
+	/** @brief Recognizes a blended surface that filters light instead of adding its own. */
+	inline bool FiltersLight(const RE::BSShaderProperty& property, const RE::NiAlphaProperty* alpha)
+	{
+		constexpr float kMaxGlow = 0.1f;
+		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+		if (!alpha || !alpha->GetAlphaBlending() || alpha->GetAlphaTesting() || alpha->GetControllers() || property.GetControllers() ||
+			alpha->GetDestBlendMode() == RE::NiAlphaProperty::AlphaFunction::kOne || !property.flags.any(Flag::kCastShadows))
+			return false;
+		if (!property.flags.any(Flag::kOwnEmit))
+			return true;
+		const auto& shader = static_cast<const RE::BSLightingShaderProperty&>(property);
+		const auto* color = shader.emissiveColor;
+		return !color || std::max({ color->red, color->green, color->blue }) * shader.emissiveMult <= kMaxGlow;
+	}
+
 	/** @brief Admit additional rigid lighting surfaces after checking the original shadow policy. */
-	inline GeometryParticipation ExtendIlluminationCoverage(RE::BSGeometry& geometry, GeometryParticipation roles, uint32_t frame)
+	inline GeometryParticipation ExtendIlluminationCoverage(RE::BSGeometry& geometry, GeometryParticipation roles, uint32_t frame,
+		bool admitGlass = false)
 	{
 		if (roles || (roles.rejection != GeometryRejection::NonSolid && roles.rejection != GeometryRejection::Blended &&
 						 roles.rejection != GeometryRejection::UnbakedAlpha))
@@ -163,7 +179,8 @@ namespace DX12Native
 		// Blend-only sheets and visual effects keep their original rejection.
 		const bool cutout = runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting() &&
 		                    !runtime.alphaProperty->GetControllers() && !property->GetControllers();
-		return WithIlluminationCoverage(roles, DX12::IlluminationTerrain::IsTerrain(property), cutout);
+		return WithIlluminationCoverage(roles, DX12::IlluminationTerrain::IsTerrain(property), cutout,
+			admitGlass && FiltersLight(*property, runtime.alphaProperty.get()));
 	}
 
 	/** @brief Streamed LOD needs active index ranges from the world scan. */

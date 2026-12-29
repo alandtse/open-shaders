@@ -4,7 +4,9 @@
 #include "DX12NativeCharacterCasters.h"
 #include "DX12NativeRuntimeCapture.h"
 #include "DX12NativeShadowTrace.h"
+#include "DirectLighting.h"
 #include "Feature.h"
+#include "GlowingSurfaces.h"
 #include "IlluminationSettings.h"
 #include "IlluminationWorld.h"
 #include "NativeLightPublication.h"
@@ -48,8 +50,11 @@ struct DX12NativeScene final
 	void DrawDevSettings();
 	/** @brief Reports whether RT shadow overdrive is enabled. */
 	bool RTShadowsOverdrive() const { return rtShadowsOverdrive.load(std::memory_order_relaxed); }
-	/** @brief Returns the native light spatial settings. */
-	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const { return { runtimeUnificationRadius.load(), preparedExclusionRadius.load() }; }
+	/** @brief Returns the native light spatial settings. Traced direct light keeps every lamp where its author placed it. */
+	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const
+	{
+		return ReplacesShadowMaps() ? DX12Native::NativeLightSettings{ 0, 0 } : DX12Native::NativeLightSettings{ runtimeUnificationRadius.load(), preparedExclusionRadius.load() };
+	}
 	/** @brief Returns the light observation interval in frames. */
 	uint32_t NativeLLFObservationInterval() const;
 	/** @brief Returns diagnostic native scene status JSON. */
@@ -104,8 +109,24 @@ struct DX12NativeScene final
 	/** @brief Consume the signed primary distance from this frame's published RT shadow mask. */
 	DX12Native::IlluminationPass* SubmitIllumination(DX12Native::IlluminationInputs inputs);
 	/** @brief Retire reconstruction histories and the secondary pipeline after a shader change. */
-	void ResetIllumination() { illumination.ClearShader(); }
+	void ResetIllumination()
+	{
+		illumination.ClearShader();
+		directLighting.Reset();
+	}
 	void PrepareIlluminationShader() { illumination.PrepareShader(); }
+	/** @brief Whether traced visibility stands in for every shadow map this frame. */
+	bool ReplacesShadowMaps() const;
+	/** @brief Returns the glowing surfaces that act as lamps in this interior, or null. */
+	std::shared_ptr<const DX12Native::GlowingSurfaces::Emitters> GlowingLamps() const { return glowingSurfaces.Get(); }
+	/** @brief Whether direct light tracing failed and waits for a reset. */
+	bool DirectLightingFailed() const { return directLighting.Failed(); }
+	/** @brief Counts a shadow-map draw and returns whether traced visibility makes it unnecessary. */
+	bool SkipShadowMapDraw();
+	/** @brief Binds the world visibility volume for a compute pass, or clears the slots while shadow maps are in use. */
+	void BindTracedVisibilityCompute(ID3D11DeviceContext* context) const;
+	/** @brief Binds the world visibility volume for a pixel pass with isolated state. */
+	void BindTracedVisibilityPixel(ID3D11DeviceContext* context) const;
 	/** @brief Installs post-load camera hooks. */
 	void PostPostLoad();
 	/** @brief Prewarms native resources when frame jitter is ready. */
@@ -131,6 +152,8 @@ struct DX12NativeScene final
 
 private:
 	bool CanTraceNativeShadowsInCurrentCell() const;
+	void BindShadowVisibility(uint32_t frame, bool worldConsumer);
+	void TraceDirectLighting(uint32_t frame);
 	bool nativeSessionStarted = false;
 	std::atomic<bool> loadingResetPending{ false };
 	void ApplyPendingLoadingReset();
@@ -158,6 +181,10 @@ private:
 	std::optional<Runtime> runtime;
 	DX12Native::IlluminationWorld illuminationWorld;
 	DX12Native::IlluminationPass illumination;
+	DX12Native::DirectLightingPass directLighting;
+	DX12Native::GlowingSurfaces glowingSurfaces;
+	// Shadow frames are pooled, so a pointer would match a later trace in the same slot and skip it.
+	uint64_t directReceiverValue = 0;
 	DX12::IlluminationSettings frameIllumination;
 	float4 dominantLight{};
 	bool shareReceiver = false;

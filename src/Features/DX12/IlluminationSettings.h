@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../../package/Shaders/Common/DirectLightingABI.hlsli"
 #include "../../../package/Shaders/Common/IlluminationHit.hlsli"
 #include "../../../package/Shaders/Common/NativeReceiverGrid.hlsli"
 #include "AdaptiveWorkloadBudget.h"
@@ -102,6 +103,71 @@ namespace DX12
 		RayTraced
 	};
 
+	/** @brief Traced lamp and sun visibility that replaces shadow maps in interiors. */
+	struct DirectLightingSettings
+	{
+		static constexpr Util::Range kSamples{ 1.0f, float(DX12Native::kDirectMaxSamples) };
+		static constexpr Util::Range kLampSize{ 0.0f, 32.0f };
+		static constexpr Util::Range kSunSoftness{ 0.0f, 3.0f };
+		static constexpr Util::Range kFixtureClearance{ 0.0f, 64.0f };
+		static constexpr Util::Range kContactLength{ 1.0f, 24.0f };
+		static constexpr Util::Range kMicroShadows{ 0.0f, 1.0f };
+		static constexpr Util::Range kGlowStrength{ 0.0f, 4.0f };
+		static constexpr Util::Range kAuthoredFill{ 0.0f, 1.0f };
+
+		bool enabled = true;
+		bool allLampsCastShadows = true;
+		bool denoise = true;
+		bool sizeByReach = true;
+		bool contactShadows = true;
+		bool colouredShadows = true;
+		bool glowLamps = true;
+		float samples = 2.0f;
+		float lampSize = 8.0f;
+		float contactLength = 6.0f;
+		float microShadows = 1.0f;
+		float glowStrength = 1.0f;
+		float sunSoftness = 0.5f;
+		float fixtureClearance = 32.0f;
+		float authoredFill = 0.0f;
+		bool operator==(const DirectLightingSettings&) const = default;
+	};
+
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(
+		DirectLightingSettings, enabled, allLampsCastShadows, denoise, samples, lampSize, sunSoftness, fixtureClearance,
+		sizeByReach, contactShadows, colouredShadows, glowLamps, contactLength, microShadows, glowStrength, authoredFill)
+
+	/** @brief Loads valid overrides individually, falling back to defaults for missing or malformed values. */
+	inline void from_json(const nlohmann::json& input, DirectLightingSettings& values)
+	{
+		values = {};
+		if (!input.is_object())
+			return;
+		const auto toggle = [&](const char* key, bool& value) {
+			if (const auto it = input.find(key); it != input.end() && it->is_boolean())
+				value = it->get<bool>();
+		};
+		const auto slider = [&](const char* key, float& value, Util::Range range) {
+			if (const auto it = input.find(key); it != input.end() && it->is_number())
+				value = Util::ClampFinite(it->get<float>(), range.minimum, range.maximum, value);
+		};
+		toggle("enabled", values.enabled);
+		toggle("allLampsCastShadows", values.allLampsCastShadows);
+		toggle("denoise", values.denoise);
+		toggle("sizeByReach", values.sizeByReach);
+		toggle("contactShadows", values.contactShadows);
+		toggle("colouredShadows", values.colouredShadows);
+		toggle("glowLamps", values.glowLamps);
+		slider("glowStrength", values.glowStrength, values.kGlowStrength);
+		slider("contactLength", values.contactLength, values.kContactLength);
+		slider("microShadows", values.microShadows, values.kMicroShadows);
+		slider("samples", values.samples, values.kSamples);
+		slider("lampSize", values.lampSize, values.kLampSize);
+		slider("sunSoftness", values.sunSoftness, values.kSunSoftness);
+		slider("authoredFill", values.authoredFill, values.kAuthoredFill);
+		slider("fixtureClearance", values.fixtureClearance, values.kFixtureClearance);
+	}
+
 	/** @brief Live secondary ray settings for the raster renderer. */
 	struct IlluminationSettings
 	{
@@ -116,6 +182,7 @@ namespace DX12
 		static constexpr float kDefaultDistance = 8192.0f;
 		static constexpr NativeFilterSettings kShadowNative{ .spatialStrength = 1.5f, .historyWeight = 0.15f, .depthTolerance = 0.006f };
 		static constexpr NativeFilterSettings kGINative{ .historyFrames = 3 };
+		static constexpr NativeFilterSettings kReflectionNative{ .historyWeight = 0.8f, .historyFrames = 8 };
 
 		bool enableGI = true;
 		bool enableReflections = true;
@@ -141,7 +208,8 @@ namespace DX12
 		float angularRadius = 0.27f;
 		IlluminationTrace giTrace{ .rayRegeneration = true, .fsr = { .normalStrength = 16.f, .radianceClip = 4.f } };
 		IlluminationSampling reflectionTrace, aoTrace, shadowTrace;
-		NativeFilterSettings shadowNative = kShadowNative, giNative = kGINative, reflectionNative, aoNative;
+		NativeFilterSettings shadowNative = kShadowNative, giNative = kGINative, reflectionNative = kReflectionNative, aoNative;
+		DirectLightingSettings direct;
 		bool operator==(const IlluminationSettings&) const = default;
 
 		bool TraceGI() const { return enableGI && giStrength > 0; }
@@ -165,7 +233,7 @@ namespace DX12
 		uint32_t HistoryResetMask(const IlluminationSettings& old) const
 		{
 			using namespace DX12Native;
-			uint32_t mask = 0;
+			uint32_t mask = direct != old.direct ? kHitGI | kHitReflection : 0u;
 			if (TraceGI() != old.TraceGI() || giTrace != old.giTrace || giNative != old.giNative || giStrength != old.giStrength ||
 				giDistance != old.giDistance || offscreenGI != old.offscreenGI || secondaryShadows != old.secondaryShadows)
 				mask |= kHitGI;
@@ -201,7 +269,7 @@ namespace DX12
 		secondaryShadows, glossyReflectionsOnly, reflectionEdgeGlow, giStrength, reflectionStrength, giDistance, reflectionDistance,
 		maxRoughness, giTrace, reflectionTrace,
 		occlusion, aoRadius, aoStrength, waterReflectionStrength, reflectionGlossiness, stochasticShadows, dominantLight,
-		emitterRadius, angularRadius, shadowTrace, aoTrace, shadowNative, giNative, reflectionNative, aoNative)
+		emitterRadius, angularRadius, shadowTrace, aoTrace, shadowNative, giNative, reflectionNative, aoNative, direct)
 
 	/** @brief Load valid overrides individually, falling back to defaults for missing or malformed values. */
 	inline void from_json(const nlohmann::json& input, IlluminationSettings& values)
@@ -209,6 +277,7 @@ namespace DX12
 		values = {};
 		if (!input.is_object())
 			return;
+		values.direct = input.value("direct", DirectLightingSettings{});
 		const auto trace = [&](const char* key, auto& value) {
 			if (const auto it = input.find(key); it != input.end() && it->is_object())
 				from_json(*it, value);

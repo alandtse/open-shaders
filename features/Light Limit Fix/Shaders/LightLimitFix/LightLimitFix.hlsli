@@ -4,6 +4,7 @@
 #if defined(PSHADER)
 #	include "Common/PBRMath.hlsli"
 #endif
+#include "Common/DirectLighting.hlsli"
 #include "Common/ShadowCoverage.hlsli"
 #include "LightLimitFix/Attenuation.hlsli"
 
@@ -134,7 +135,8 @@ namespace LightLimitFix
 	bool IsLightIgnoredWithoutRoom(Light light)
 	{
 #if defined(NATIVE_LLF)
-		return (light.lightFlags & LightFlags::PortalStrict) != 0u;
+		// Traced rays already stop a lamp at walls, so rooms must not remove light the traced ratio counted.
+		return (light.lightFlags & LightFlags::PortalStrict) != 0u && !DirectLighting::IsActive();
 #else
 		return false;
 #endif
@@ -145,7 +147,7 @@ namespace LightLimitFix
 	bool IsLightIgnored(Light light)
 	{
 #if defined(NATIVE_LLF)
-		if (RoomIndex < 0)
+		if (RoomIndex < 0 || DirectLighting::IsActive())
 			return IsLightIgnoredWithoutRoom(light);
 #endif
 		// The unsigned compare also rejects -1, which means no room
@@ -237,6 +239,11 @@ namespace LightLimitFix
 	{
 		llfCoverage = 0.0;
 		nativeContactWeight = 1.0;
+		[branch] if (DirectLighting::IsActive())
+		{
+			llfCoverage = 1.0;
+			return DirectLighting::SampleVolume(worldPositionWS + surfaceNormal * DirectLighting::SurfaceOffset(worldPositionWS)).a;
+		}
 		const float2 endSplitDistances = DirectionalShadowLights[0].EndSplitDistances;
 
 		float shadowMapDepth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(worldPosition, eyeIndex));

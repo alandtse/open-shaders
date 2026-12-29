@@ -2,6 +2,7 @@
 #define __SHADOW_SAMPLING_DEPENDENCY_HLSL__
 
 #include "Common/Color.hlsli"
+#include "Common/DirectLighting.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
@@ -173,6 +174,13 @@ namespace ShadowSampling
 
 		worldShadow *= rcpSampleCount;
 
+		[branch] if (HasDirectionalShadows() && DirectLighting::IsActive())
+		{
+			const float3 offset = FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+			surfaceShadow *= DirectLighting::SampleVolume(startPosition + offset).a;
+			return worldShadow * DirectLighting::SunVisibility(startPosition + offset, endPosition + offset, noise);
+		}
+
 #if defined(VOLUMETRIC_SHADOWS)
 		if (HasDirectionalShadows()) {
 			float vsmSurfaceShadow;
@@ -189,6 +197,12 @@ namespace ShadowSampling
 		if (!HasDirectionalShadows()) {
 			detailedShadow = 1.0;
 			return 1.0;
+		}
+
+		[branch] if (DirectLighting::IsActive())
+		{
+			detailedShadow = DirectLighting::SampleVolume(worldPosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz).a;
+			return detailedShadow;
 		}
 
 #if defined(VOLUMETRIC_SHADOWS)
@@ -236,7 +250,7 @@ namespace ShadowSampling
 	float3 GetDirectionalLighting()
 	{
 		float llDirLightMult = (SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear && !SharedData::InInterior) ? SharedData::linearLightingSettings.dirLightMult : 1.0f;
-		return Color::DirectionalLight(SharedData::DirLightColor.xyz / max(llDirLightMult, MinDirectionalLightMultiplier), SharedData::linearLightingSettings.isDirLightLinear) * llDirLightMult;
+		return Color::DirectionalLight(SharedData::DirLightColor.xyz / max(llDirLightMult, MinDirectionalLightMultiplier), SharedData::linearLightingSettings.isDirLightLinear) * llDirLightMult * (HasDirectionalShadows() ? 1.0 : DirectLighting::AuthoredFill());
 	}
 
 	float3 GetSceneLightingColor(float3 positionMS)

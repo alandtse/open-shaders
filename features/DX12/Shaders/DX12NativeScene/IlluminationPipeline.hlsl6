@@ -35,9 +35,8 @@ cbuffer IlluminationInputs : register(b0)
 static const uint kCacheLifetime = 12u;
 #include "IlluminationTraceRay.hlsli"
 
-float4 HitRadiance(float3 world, float3 incident, bool moving)
+float4 ScreenRadiance(float3 world, float3 incident)
 {
-	const uint key = RaytracedIllumination::CacheKey(world);
 	const float3 position = world - CameraAdjust.xyz;
 	const float4 clip = mul(ViewProjection, float4(position, 1));
 	if (clip.w > EPSILON_PROJECTION_DIVISION) {
@@ -58,20 +57,24 @@ float4 HitRadiance(float3 world, float3 incident, bool moving)
 				return float4(sampleValue.rgb, 1);
 		}
 	}
-	if (!moving) {
-		const uint2 pixel = RaytracedIllumination::CachePixel(key);
-		const uint last = RadianceCache[uint3(pixel, 0)];
-		if (last && Stamp - last <= kCacheLifetime && RadianceCache[uint3(pixel, 1)] == key) {
-			const uint rg = RadianceCache[uint3(pixel, 2)];
-			const uint b = RadianceCache[uint3(pixel, 3)];
-			if (dot(incident, RaytracedIllumination::CacheNormal(b)) < 0)
-				return float4(f16tof32(rg), f16tof32(rg >> 16), f16tof32(b), 1);
-		}
+	return 0;
+}
+
+float4 CachedRadiance(float3 world, float3 incident)
+{
+	const uint key = RaytracedIllumination::CacheKey(world);
+	const uint2 pixel = RaytracedIllumination::CachePixel(key);
+	const uint last = RadianceCache[uint3(pixel, 0)];
+	if (last && Stamp - last <= kCacheLifetime && RadianceCache[uint3(pixel, 1)] == key) {
+		const uint rg = RadianceCache[uint3(pixel, 2)];
+		const uint b = RadianceCache[uint3(pixel, 3)];
+		if (dot(incident, RaytracedIllumination::CacheNormal(b)) < 0)
+			return float4(f16tof32(rg), f16tof32(rg >> 16), f16tof32(b), 1);
 	}
 	return 0;
 }
 
-float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflection, bool occlusionOnly, bool water, out float distanceToHit)
+float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflection, bool occlusionOnly, bool water, bool untraced, out float distanceToHit)
 {
 	// Analytical water has no self triangle. A shadow-sized normal offset skips contact geometry.
 	static const float kWaterRayMinDistance = 0.01f;
@@ -85,16 +88,32 @@ float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflec
 	hit.distance = ray.TMax = reach;
 	Closest(Scene, ray, kIlluminationGeometry, false, hit);
 	ray.TMax = hit.distance;
+	// An untraced surface can lie inside its own body from the previous pose, which would block every ray.
+	static const float kPoseClearance = 24.0f;
+	if (untraced)
+		ray.TMin = min(kPoseClearance, ray.TMax);
 	if ((Flags & kHitMoving) && NativeRayMayIntersectBounds(ray, MovingMin, MovingMax))
 		Closest(MovingScene, ray, kMovingGeometry, true, hit);
 	distanceToHit = hit.distance;
 	if (hit.distance >= reach || occlusionOnly)
 		return 0;
 	const float3 world = ray.Origin + direction * hit.distance;
-	const float4 lit = HitRadiance(world, direction, hit.moving);
-	if (lit.a > 0 || !(Flags & (reflection ? kHitOffscreenReflection : kHitOffscreenGI)))
-		return lit;
-	return ShadeHit(hit, world, direction, reflection);
+	const bool shade = (Flags & (reflection ? kHitOffscreenReflection : kHitOffscreenGI)) != 0;
+	// The screen and the cache hold the glow as well, which a lamp already stands for.
+	const bool reusable = reflection || !shade || !GlowsAsLamp(hit);
+	const bool cacheable = reusable && !hit.moving;
+	// A cache cell holds one random pixel per frame, so beside a bright lamp it flickers. Shading is steadier there.
+	const bool shadeFirst = shade && (Flags & kHitTracedLamps);
+	float4 lit = 0;
+	[branch] if (reusable)
+		lit = ScreenRadiance(world, direction);
+	[branch] if (lit.a <= 0 && cacheable && !shadeFirst)
+		lit = CachedRadiance(world, direction);
+	[branch] if (lit.a <= 0 && shade)
+		lit = ShadeHit(hit, world, direction, reflection);
+	[branch] if (lit.a <= 0 && cacheable && shadeFirst)
+		lit = CachedRadiance(world, direction);
+	return lit;
 }
 
 float3 DiffuseDirection(float3 normal, uint seed, uint signal)
@@ -110,6 +129,34 @@ float3 DiffuseDirection(float3 normal, uint seed, uint signal)
 	const float3 sphere = float3(float2(cos(phi), sin(phi)) * sqrt(saturate(1.0f - z * z)), z);
 	const float3 direction = normal + sphere;
 	return dot(direction, direction) > EPSILON_LENGTH_SQ_DEGENERATE ? normalize(direction) : normal;
+}
+
+float3 ReceiverOffset(int2 pixel, float3 center)
+{
+	const float distance = Receivers.Load(int4(pixel, RaytracedIllumination::kRadiance, 0)).a + Receivers.Load(int4(pixel, RaytracedIllumination::kWater, 0)).z;
+	const float2 clip = (float2(pixel) + 0.5f) / Size * float2(2, -2) + float2(-1, 1);
+	const float4 mid = mul(InverseViewProjection, float4(clip, 0.5f, 1));
+	return distance > 0 && abs(mid.w) > EPSILON_DIVISION_FINE ? Eye.xyz + normalize(mid.xyz / mid.w - Eye.xyz) * distance - center : 0;
+}
+
+float3 ReceiverEdge(int2 pixel, int2 axis, float3 center)
+{
+	const float3 after = ReceiverOffset(pixel + axis, center);
+	const float3 before = ReceiverOffset(pixel - axis, center);
+	const float a = dot(after, after), b = dot(before, before);
+	return a > 0 && (b <= 0 || a <= b) ? after : -before;
+}
+
+/** @brief Normal of the surface itself. The bumps of a normal map would aim rays into it. */
+float3 GeometricNormal(int2 pixel, float3 position, float3 normal)
+{
+	static const float kMinAgreement = 0.3f;
+	const float3 n = cross(ReceiverEdge(pixel, int2(1, 0), position), ReceiverEdge(pixel, int2(0, 1), position));
+	const float d2 = dot(n, n);
+	if (d2 <= EPSILON_LENGTH_SQ_DEGENERATE)
+		return normal;
+	const float3 unit = n * (dot(n, Eye.xyz - position) < 0 ? -rsqrt(d2) : rsqrt(d2));
+	return dot(unit, normal) > kMinAgreement ? unit : normal;
 }
 
 float ScreenObscurance(int2 pixel, float3 ray, float3 receiver, float3 normal, float inverseRadiusSq)
@@ -188,6 +235,7 @@ uint Skipped(uint2 pixel, uint signal, uint lane)
 	const float4 mid = mul(InverseViewProjection, float4(clip, 0.5f, 1));
 	const bool opaque = distanceToEye > 0;
 	const bool water = (Flags & kHitWater) && plane.w != 0;
+	const bool untraced = plane.w == 0 && plane.x != 0;
 	if ((opaque || water) && abs(mid.w) > EPSILON_DIVISION_FINE) {
 		const float3 incident = normalize(mid.xyz / mid.w - Eye.xyz);
 		const float3 position = Eye.xyz + incident * distanceToEye;
@@ -196,7 +244,18 @@ uint Skipped(uint2 pixel, uint signal, uint lane)
 		const uint seed = Random::murmur3(uint3(id.xy, Stamp));
 		float hit;
 		if (opaque && (trace & (kHitGI | kHitAO))) {
-			diffuse.rgb = GiStrength * TraceBounce(position, normal, DiffuseDirection(normal, seed, kHitGI), false, !(trace & kHitGI), false, hit).rgb;
+			float3 bounce = DiffuseDirection(normal, seed, kHitGI), offset = normal;
+			[branch] if (Flags & kHitTracedLamps)
+			{
+				offset = GeometricNormal(int2(id.xy), position, normal);
+				bounce -= 2.0f * min(dot(bounce, offset), 0.0f) * offset;
+			}
+			diffuse.rgb = TraceBounce(position, offset, bounce, false, !(trace & kHitGI), false, untraced, hit).rgb;
+			// One ray stands for a whole hemisphere, so a rare very bright hit would flicker through the filters.
+			static const float kMaxTracedLampBounce = 8.0f;
+			if (Flags & kHitTracedLamps)
+				diffuse.rgb = LimitRadiance(diffuse.rgb, kMaxTracedLampBounce);
+			diffuse.rgb *= GiStrength;
 			distances.x = hit < GiDistance ? hit : -1;
 		}
 		if (opaque && ((trace & kHitAO) || (Flags & kHitScreenAO))) {
@@ -219,7 +278,7 @@ uint Skipped(uint2 pixel, uint signal, uint lane)
 			const float spread = roughness * roughness * (water ? 1.0f : RaytracedIllumination::ReflectionFilter(roughness));
 			const float3 ray = lerp(mirror, DiffuseDirection(n, seed, kHitReflection), spread);
 			if (dot(n, ray) > EPSILON_DOT_CLAMP && (!water || ray.z > 0)) {
-				specular = TraceBounce(origin, n, normalize(ray), true, false, water, hit);
+				specular = TraceBounce(origin, n, normalize(ray), true, false, water, untraced, hit);
 				distances.y = hit < ReflectionDistance ? hit : -1;
 			}
 			if (water)

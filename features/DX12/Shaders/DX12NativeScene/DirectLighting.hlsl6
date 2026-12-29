@@ -1,0 +1,761 @@
+#include "Common/DirectLightingABI.hlsli"
+#include "Common/IlluminationHit.hlsli"
+#include "Common/Math.hlsli"
+#include "Common/NativeClusterLayout.hlsli"
+#include "Common/Random.hlsli"
+#include "NativeLightFalloff.hlsli"
+
+RaytracingAccelerationStructure Scene : register(t0);
+RaytracingAccelerationStructure MovingScene : register(t1);
+Texture2D<uint> Receivers : register(t2);
+Texture2D<uint> Clusters : register(t3);
+ByteAddressBuffer StaticDirectory : register(t4);
+StructuredBuffer<HitLight> Lights : register(t5);
+ByteAddressBuffer Atlas : register(t6);
+StructuredBuffer<HitTexture> Textures : register(t7);
+ByteAddressBuffer MovingDirectory : register(t8);
+RWTexture2DArray<float4> Work : register(u0);
+RWTexture2DArray<float4> Screen : register(u1);
+RWTexture2DArray<float4> Volume : register(u2);
+RWTexture2DArray<uint> SunWork : register(u3);
+RWStructuredBuffer<HitLight> MeasuredLights : register(u4);
+
+cbuffer DirectInputs : register(b0)
+{
+	row_major float4x4 PreviousViewProjection;
+	float4 RayCorner, RayColumn, RayRow;
+	float4 Eye, PreviousEye, PreviousAdjust;
+	float4 MovingMin, MovingMax;
+	float4 Sun;  // Direction toward the sun and the tangent of its angular radius.
+	uint2 Size;
+	uint Stamp, LightCount;
+	uint StaticCount, HasMoving, UseClusters, SunEnabled;
+	uint SignalCurrent, SignalPrevious, GuideCurrent, GuidePrevious;
+	int4 VolumeOrigin[kDirectVolumeCascades];
+	int4 PreviousOrigin[kDirectVolumeCascades];
+	uint SampleCount;
+	uint HistoryValid;
+	float ContactLength;
+	float MicroShadows;
+	uint StaticTextures, GlassScenes, ColouredSun;
+	float AuthoredFill;
+	uint MovingCount;
+	uint WindowSun;
+	uint2 Reserved;
+};
+
+cbuffer FilterInputs : register(b1)
+{
+	uint FilterSource, FilterTarget, FilterStep;
+};
+
+#include "IlluminationTransmission.hlsli"
+
+static const uint kFilterToScreen = 0xffffffffu;
+// All lamps share one ratio, so a lamp behind the surface must barely count or it darkens the others.
+static const float kBackfaceWeight = 0.005f;
+static const float kMaxLampEstimate = 4.0f;  // One estimate may exceed one. Only the averaged value is clamped.
+static const float kNegligibleLampShare = 0.01f;
+static const float kMinFacing = -0.2f;
+static const float kMaxHistory = 32.0f;
+static const float kMaxMovingHistory = 6.0f;
+static const float kHistoryTolerance = 0.02f;
+static const float kHistoryToleranceFloor = 2.0f;
+static const float kHistoryNormalMinimum = 0.5f;
+static const float kHistoryLampMinimum = 0.5f;
+static const float kLampFloor = 0.001f;
+static const float kClampDeviation = 2.0f;
+static const float kClampResponse = 4.0f;
+static const float kSunClampShare = 0.25f;
+static const float kFilterNoise = 0.6f;
+static const float kFilterPlaneTolerance = 0.01f;
+static const float kFilterNormalPower = 16.0f;
+static const float kFilterLampPower = 4.0f;
+static const float kFilterMinimumSigma = 0.02f;
+static const uint kFilterWidestSettledStep = 4u;
+static const float kFilterSettledHistory = 24.0f;
+static const float kVolumeBlend = 0.2f;
+static const float kVolumeMovingClearance = 160.0f;
+static const uint kContactSteps = 8u;
+static const float kContactThickness = 0.5f;  // Assumed depth of a screen-space blocker as a share of the search length.
+static const float kContactBias = 0.06f, kContactBiasScale = 0.0008f;
+static const uint kSequenceLength = 1024u;
+static const float3 kLuminance = float3(0.2126f, 0.7152f, 0.0722f);
+
+float LightMagnitude(float3 color)
+{
+	// A saturated lamp must stay selectable, so luminance is floored by a share of the peak channel.
+	return max(dot(color, kLuminance), 0.25f * max(color.r, max(color.g, color.b)));
+}
+
+uint LampLayer(uint guideLayer)
+{
+	return guideLayer - kDirectGuideLayer + kDirectLampLayer;
+}
+
+/** @brief Similarity of unshadowed lamp light. Reusing the share of weak lamps under strong ones leaks light. */
+float LampSimilarity(float a, float b)
+{
+	return (min(a, b) + kLampFloor) / (max(a, b) + kLampFloor);
+}
+
+float3 ViewDirection(uint2 pixel)
+{
+	return normalize(RayCorner.xyz + RayColumn.xyz * (pixel.x + 0.5f) + RayRow.xyz * (pixel.y + 0.5f));
+}
+
+float ReceiverDistance(int2 pixel)
+{
+	if (any(pixel < 0) || any(pixel >= int2(Size)))
+		return 0;
+	const float value = asfloat(Receivers.Load(int3(pixel, 0)));
+	return isfinite(value) ? value : 0;
+}
+
+float2 EncodeNormal(float3 n)
+{
+	n.xy /= abs(n.x) + abs(n.y) + abs(n.z);
+	return n.z >= 0 ? n.xy : (1 - abs(n.yx)) * select(n.xy >= 0, 1.0f, -1.0f);
+}
+
+float3 DecodeNormal(float2 e)
+{
+	float3 n = float3(e, 1 - abs(e.x) - abs(e.y));
+	const float t = saturate(-n.z);
+	n.xy += select(n.xy >= 0, -t, t);
+	return normalize(n);
+}
+
+/** @brief Reciprocal view depth, linear in screen space across a flat surface. Zero marks a miss. */
+float ReciprocalDepth(int2 pixel)
+{
+	const float distance = abs(ReceiverDistance(pixel));
+	return distance > 0 ? 1 / (distance * abs(dot(ViewDirection(pixel), normalize(cross(RayColumn.xyz, RayRow.xyz))))) : 0;
+}
+
+/** @brief How far a pixel lies off the plane that its two neighbours on one side continue. */
+float PlaneError(int2 pixel, int2 direction, float centre)
+{
+	static const float kNoNeighbour = 1e30f;
+	const float first = ReciprocalDepth(pixel + direction);
+	if (first <= 0)
+		return kNoNeighbour;
+	const float second = ReciprocalDepth(pixel + 2 * direction);
+	return abs((second > 0 ? 2 * first - second : first) - centre);
+}
+
+float3 NeighbourEdge(int2 pixel, int2 axis, float3 centre)
+{
+	// Comparing distances would step across low ledges such as carpet edges.
+	const float depth = ReciprocalDepth(pixel);
+	const bool useAfter = PlaneError(pixel, axis, depth) <= PlaneError(pixel, -axis, depth);
+	const int2 neighbour = useAfter ? pixel + axis : pixel - axis;
+	const float distance = abs(ReceiverDistance(neighbour));
+	if (distance <= 0)
+		return 0;
+	const float3 edge = ViewDirection(neighbour) * distance - centre;
+	return useAfter ? edge : -edge;
+}
+
+float3 ReceiverNormal(int2 pixel, float3 centre, float centreDistance)
+{
+	const float3 toEye = -centre / centreDistance;
+	const float3 n = cross(NeighbourEdge(pixel, int2(1, 0), centre), NeighbourEdge(pixel, int2(0, 1), centre));
+	const float d2 = dot(n, n);
+	if (d2 <= EPSILON_LENGTH_SQ_DEGENERATE)
+		return toEye;
+	const float3 unit = n * rsqrt(d2);
+	return dot(unit, toEye) < 0 ? -unit : unit;
+}
+
+float2 DiskSample(float2 xi)
+{
+	float2 circle;
+	sincos(Math::TAU * xi.y, circle.y, circle.x);
+	return circle * sqrt(xi.x);
+}
+
+float3 DirectionThroughDisk(float3 direction, float radius, float2 xi)
+{
+	const float3 up = abs(direction.z) < 0.9f ? float3(0, 0, 1) : float3(1, 0, 0);
+	const float3 tangent = normalize(cross(up, direction));
+	const float2 disk = DiskSample(xi) * radius;
+	return direction + tangent * disk.x + cross(direction, tangent) * disk.y;
+}
+
+struct LampSample
+{
+	float3 contribution;
+	float weight;
+	uint index;
+};
+
+struct LampSelection
+{
+	LampSample chosen[kDirectMaxSamples];
+	float3 total;
+	float3 untraced;
+	float weight;
+	uint candidates;
+};
+
+LampSelection SelectLamps(float3 world, float3 normal, bool surface, uint budget, inout uint random)
+{
+	LampSelection result = (LampSelection)0;
+	uint cluster = 0;
+	uint count = LightCount;
+	if (UseClusters) {
+		if (!NativeClusterWorldIndex(Clusters, world, cluster))
+			return result;
+		count = min(Clusters.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster)), 0)), kClusterLightLimit);
+	}
+	[loop] for (uint i = 0; i < count; ++i) {
+		const uint index = UseClusters ? NativeClusterLightIndex(Clusters, cluster, i) : i;
+		if (index >= LightCount)
+			continue;
+		const HitLight light = Lights[index];
+		const float3 delta = light.positionRadius.xyz - world;
+		const float d2 = dot(delta, delta);
+		if (d2 <= EPSILON_LENGTH_SQ_DEGENERATE || d2 >= light.positionRadius.w * light.positionRadius.w)
+			continue;
+		const float distance = sqrt(d2);
+		const float3 l = delta / distance;
+		const float facing = surface ? max(dot(normal, l), kBackfaceWeight) : 1.0f;
+		const float3 contribution = light.colorClearance.rgb * facing *
+			NativeLightFalloff(light.positionRadius, light.spot, light.attenuation, d2, distance, l);
+		const float weight = LightMagnitude(contribution);
+		if (!(weight > 0) || !isfinite(weight))
+			continue;
+		result.total += contribution;
+		if (light.colorClearance.w < 0) {
+			result.untraced += contribution;
+			continue;
+		}
+		result.weight += weight;
+		LampSample candidate;
+		candidate.contribution = contribution;
+		candidate.weight = weight;
+		candidate.index = index;
+		if (result.candidates < budget) {
+			result.chosen[result.candidates] = candidate;
+		} else {
+			if (result.candidates == budget) {
+				// The exact list overflowed, so each slot becomes a weighted draw over every lamp seen so far.
+				LampSample seen[kDirectMaxSamples] = result.chosen;
+				[loop] for (uint slot = 0; slot < budget; ++slot) {
+					float sum = 0;
+					[loop] for (uint j = 0; j < budget; ++j) {
+						sum += seen[j].weight;
+						if (Random::f1(random) * sum <= seen[j].weight)
+							result.chosen[slot] = seen[j];
+					}
+				}
+			}
+			[loop] for (uint k = 0; k < budget; ++k)
+				if (Random::f1(random) * result.weight <= weight)
+					result.chosen[k] = candidate;
+		}
+		++result.candidates;
+	}
+	return result;
+}
+
+/** @brief The traced surface a visibility query starts from, relative to the eye. */
+struct ContactReceiver
+{
+	float3 position, normal;
+	float distance, noise;
+	bool enabled;
+};
+
+int2 ProjectReceiver(float3 position)
+{
+	// Solves position = corner * s + column * x + row * y for the pixel (x, y) / s.
+	const float3 depth = cross(RayColumn.xyz, RayRow.xyz);
+	const float scale = dot(position, depth);
+	if (scale * dot(RayCorner.xyz, depth) <= 0)
+		return -1;
+	const float2 pixel = float2(dot(position, cross(RayRow.xyz, RayCorner.xyz)), dot(position, cross(RayCorner.xyz, RayColumn.xyz))) / scale;
+	return int2(floor(clamp(pixel, -1.0f, float2(Size))));
+}
+
+bool ContactOccluded(ContactReceiver receiver, float3 direction, float reach)
+{
+	const float span = min(ContactLength, reach);
+	if (!receiver.enabled || span <= 0 || dot(receiver.normal, direction) <= 0)
+		return false;
+	const float bias = kContactBias + receiver.distance * kContactBiasScale;
+	[loop] for (uint i = 0; i < kContactSteps; ++i) {
+		const float3 position = receiver.position + direction * (span * (i + receiver.noise) / kContactSteps);
+		const int2 pixel = ProjectReceiver(position);
+		const float surface = abs(ReceiverDistance(pixel));
+		if (surface <= 0)
+			continue;
+		const float depth = length(position) - surface;
+		if (depth > bias && depth < bias + span * kContactThickness &&
+			dot(ViewDirection(pixel) * surface - receiver.position, receiver.normal) > bias)
+			return true;
+	}
+	return false;
+}
+
+uint PackClearances(float2 clearances)
+{
+	const uint2 steps = uint2(ceil(max(clearances, 0) * kDirectClearanceSteps));
+	return steps.x | (steps.y << 16);
+}
+
+float2 UnpackClearances(uint packed)
+{
+	return float2(packed & 0xffff, packed >> 16) / kDirectClearanceSteps;
+}
+
+float3 LampTransmittance(HitLight light, float3 origin, ContactReceiver receiver, float2 xi, float choice, bool useMoving)
+{
+	const float4 clearances = float4(UnpackClearances(light.clearances0), UnpackClearances(light.clearances1));
+	const float clearance = clearances[min(uint(choice * 4), 3u)];
+	const float3 delta = light.positionRadius.xyz - origin;
+	const float distance = length(delta);
+	const float radius = min(light.attenuation.z > 0 ? light.attenuation.w : light.attenuation.y, 0.5f * distance);
+	const bool panel = light.spot.w == kDirectGlowCone && any(light.spot.xyz != 0);
+	if (panel && dot(delta, light.spot.xyz) >= 0)
+		return 0;
+	// A disc turned to the receiver would reach behind a flat glowing surface.
+	const float3 target = panel ?
+		(delta + DirectionThroughDisk(light.spot.xyz, radius, xi) - light.spot.xyz) / max(distance, EPSILON_DIVISION) :
+		DirectionThroughDisk(delta / max(distance, EPSILON_DIVISION), radius / max(distance, EPSILON_DIVISION), xi);
+	const float stretch = length(target);
+	RayDesc ray;
+	ray.Direction = target / stretch;
+	ray.Origin = origin + ray.Direction * kNativeRayMinDistance;
+	ray.TMin = kNativeRayMinDistance;
+	ray.TMax = min(distance * stretch, kNativeRayMaxDistance) - kNativeRayMinDistance;
+	if (ContactOccluded(receiver, ray.Direction, ray.TMax - FixtureClearance(clearance)))
+		return 0;
+	return LampRayTransmittance(Scene, MovingScene, useMoving, ray, clearance, light.reference, MovingMin, MovingMax, GlassScenes);
+}
+
+float3 LampVisibility(float3 world, float3 origin, ContactReceiver receiver, bool surface, uint budget, bool useMoving, float2 noise, inout uint random, out float unshadowed)
+{
+	const LampSelection lamps = SelectLamps(world, receiver.normal, surface, budget, random);
+	unshadowed = LightMagnitude(lamps.total);
+	if (!lamps.candidates || !any(lamps.total > 0))
+		return 1;
+	const uint rays = min(lamps.candidates, budget);
+	const bool exact = lamps.candidates <= budget;
+	// Summing what arrives keeps the hue of dim light. Subtracting what is blocked would leave a tint once clamped.
+	float3 arriving = lamps.untraced;
+	[loop] for (uint i = 0; i < rays; ++i) {
+		const LampSample lamp = lamps.chosen[i];
+		if (exact && lamp.weight < kNegligibleLampShare * lamps.weight) {
+			arriving += lamp.contribution;
+			continue;
+		}
+		const float2 xi = Random::R2Sequence(float((Stamp % kSequenceLength) * budget + i), noise);
+		arriving += LampTransmittance(Lights[lamp.index], origin, receiver, xi, Random::f1(random), useMoving) * lamp.contribution * (exact ? 1.0f : lamps.weight / (lamp.weight * budget));
+	}
+	return select(lamps.total > EPSILON_DIVISION, min(arriving / max(lamps.total, EPSILON_DIVISION), kMaxLampEstimate), 1.0f);
+}
+
+float3 SunVisibility(float3 origin, ContactReceiver receiver, bool useMoving, float2 noise, bool sharp)
+{
+	const float2 xi = Random::R2Sequence(float(Stamp % kSequenceLength), noise.yx);
+	const float3 direction = normalize(DirectionThroughDisk(Sun.xyz, Sun.w, xi));
+	if (ContactOccluded(receiver, direction, kNativeRayMaxDistance))
+		return 0;
+	return SunTransmittance(Scene, MovingScene, useMoving, origin, direction, MovingMin, MovingMax, ColouredSun != 0, GlassScenes, sharp, WindowSun != 0);
+}
+
+float PeakChannel(float3 color)
+{
+	return max(color.r, max(color.g, color.b));
+}
+
+static const float3 kSunLevels = float3(2047, 2047, 1023);
+static const uint2 kSunShift = uint2(11, 22);
+
+uint PackSun(float3 color)
+{
+	const uint3 bits = uint3(saturate(color) * kSunLevels + 0.5f);
+	return bits.r | (bits.g << kSunShift.x) | (bits.b << kSunShift.y);
+}
+
+float3 LoadSun(uint2 pixel, uint layer)
+{
+	if (!ColouredSun)
+		return 1;
+	const uint bits = SunWork[uint3(pixel, layer)];
+	return float3(bits & 2047, (bits >> kSunShift.x) & 2047, bits >> kSunShift.y) / kSunLevels;
+}
+
+void StoreSun(uint2 pixel, uint layer, float3 color)
+{
+	if (ColouredSun)
+		SunWork[uint3(pixel, layer)] = PackSun(color);
+}
+
+static const uint kProbeRays = 64u;
+// Share of rays that must leave a lamp. A single limit would make a swaying lamp blink.
+static const uint4 kProbeOpenRays = uint4(16, 21, 26, 32);
+static const float kProbeMargin = 0.25f;
+
+float LastFixtureSurface(HitLight light, RayDesc ray)
+{
+	float last = 0;
+	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
+	query.TraceRayInline(Scene, RAY_FLAG_NONE, kStaticCasters, ray);
+	while (query.Proceed()) {
+		const float distance = query.CandidateTriangleRayT();
+		const uint index = query.CandidateInstanceID();
+		if (distance <= last || index >= StaticCount)
+			continue;
+		if (distance <= kLampCore || IsOwnFixture(StaticDirectory.Load<HitInstance>(index * sizeof(HitInstance)), light.reference))
+			last = distance;
+	}
+	return last;
+}
+
+static const float kProbeReach = 1024.0f;
+// Deepest burial that still lets light out. The object around the lamp is the only one ignored.
+static const float kMaxBurial = 128.0f;
+static const float kNoExit = 1e30f;
+
+/** @brief Where a probe ray leaves the object around a lamp. */
+struct ProbeExit
+{
+	float distance;
+	uint reference;
+};
+
+/** @brief Traces to the first surface that the lamp's normal clearance does not cover. Only its back is an exit from solid geometry. */
+ProbeExit FirstSurface(HitLight light, RayDesc ray, inout int inside)
+{
+	ProbeExit result;
+	result.distance = kNoExit;
+	result.reference = 0;
+	ray.TMax = kProbeReach;
+	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
+	query.TraceRayInline(Scene, RAY_FLAG_NONE, kStaticCasters, ray);
+	while (query.Proceed()) {
+		const uint index = query.CandidateInstanceID();
+		const bool cleared = query.CandidateTriangleRayT() <= light.colorClearance.w;
+		if (index < StaticCount && !(cleared && IsOwnFixture(StaticDirectory.Load<HitInstance>(index * sizeof(HitInstance)), light.reference)))
+			query.CommitNonOpaqueTriangleHit();
+	}
+	if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+		return result;
+	inside += query.CommittedTriangleFrontFace() ? -1 : 1;
+	if (!query.CommittedTriangleFrontFace() && query.CommittedRayT() <= kMaxBurial) {
+		result.distance = query.CommittedRayT();
+		result.reference = StaticDirectory.Load<HitInstance>(query.CommittedInstanceID() * sizeof(HitInstance)).reference;
+	}
+	return result;
+}
+
+/** @brief Finds the object that hides most of a buried lamp. Returns zero for a lamp in open space. */
+uint EnclosingObject(ProbeExit exits[kProbeRays], int inside)
+{
+	uint best = 0, bestCount = kProbeOpenRays.x - 1;
+	if (inside <= 0)
+		return best;
+	[loop] for (uint i = 0; i < kProbeRays; ++i) {
+		uint count = 0;
+		[loop] for (uint j = 0; j < kProbeRays; ++j)
+			count += exits[j].reference == exits[i].reference;
+		if (exits[i].reference && count > bestCount) {
+			best = exits[i].reference;
+			bestCount = count;
+		}
+	}
+	return best;
+}
+
+/** @brief Reduces each lamp's clearance to the least that lets enough light out. */
+[numthreads(1, 1, 1)] void MeasureLamps(uint3 id : SV_DispatchThreadID) {
+	HitLight light = Lights[id.x];
+	const float limit = light.colorClearance.w;
+	float4 clearance = limit;
+	if (StaticCount && limit > 0 && limit < kDirectCarriedLamp && light.reference != kHitAnyFixture) {
+		const float radius = light.attenuation.z > 0 ? light.attenuation.w : light.attenuation.y;
+		float last[kProbeRays];
+		ProbeExit exits[kProbeRays];
+		int inside = 0;
+		[loop] for (uint i = 0; i < kProbeRays; ++i) {
+			const float2 xi = Random::R2Sequence(float(i), 0);
+			const float z = 1 - 2 * (i + 0.5f) / kProbeRays;
+			float2 around;
+			sincos(Math::TAU * xi.x, around.y, around.x);
+			const float3 outward = float3(around * sqrt(1 - z * z), z);
+			RayDesc ray;
+			ray.Origin = light.positionRadius.xyz + DirectionThroughDisk(outward, radius, xi.yx) - outward;
+			ray.Direction = outward;
+			ray.TMin = 0;
+			ray.TMax = limit;
+			last[i] = LastFixtureSurface(light, ray);
+			ray.Origin = light.positionRadius.xyz;
+			exits[i] = FirstSurface(light, ray, inside);
+		}
+		const uint enclosure = EnclosingObject(exits, inside);
+		if (enclosure) {
+			light.reference = enclosure;
+			light.colorClearance.w = kMaxBurial;
+			clearance = kMaxBurial;
+			[loop] for (uint i = 0; i < kProbeRays; ++i)
+				last[i] = exits[i].reference == enclosure ? exits[i].distance : kNoExit;
+		}
+		[loop] for (uint j = 0; j < kProbeRays; ++j) {
+			uint open = 0;
+			[loop] for (uint k = 0; k < kProbeRays; ++k)
+				open += last[k] <= last[j];
+			clearance = select(open >= kProbeOpenRays, min(clearance, last[j] + kProbeMargin), clearance);
+		}
+	}
+	light.clearances0 = PackClearances(clearance.xy);
+	light.clearances1 = PackClearances(clearance.zw);
+	MeasuredLights[id.x] = light;
+}
+
+[numthreads(8, 8, 1)] void TraceDirectLighting(uint3 id : SV_DispatchThreadID) {
+	if (any(id.xy >= Size))
+		return;
+	const float signedDistance = ReceiverDistance(id.xy);
+	const float distance = abs(signedDistance);
+	if (distance <= 0) {
+		Work[uint3(id.xy, kDirectScratchLayer)] = 1;
+		Work[uint3(id.xy, GuideCurrent)] = 0;
+		StoreSun(id.xy, kDirectScratchLayer, 1);
+		return;
+	}
+	const float3 relative = ViewDirection(id.xy) * distance;
+	const float3 normal = ReceiverNormal(id.xy, relative, distance);
+	const float3 world = Eye.xyz + relative;
+	static const float kOffsetFloor = 0.1f, kOffsetScale = 0.0005f;
+	const float3 origin = world + normal * (kOffsetFloor + distance * kOffsetScale);
+	uint random = Random::murmur3(uint3(id.xy, Stamp));
+	uint pixelSeed = Random::murmur3(uint3(id.xy, 0));
+	const float2 noise = Random::f2(pixelSeed);
+	ContactReceiver receiver;
+	receiver.position = relative;
+	receiver.normal = normal;
+	receiver.distance = distance;
+	receiver.noise = Random::f1(random);
+	receiver.enabled = ContactLength > 0;
+	float4 visibility = 1;
+	float unshadowed;
+	visibility.rgb = LampVisibility(world, origin, receiver, true, SampleCount, HasMoving != 0, noise, random, unshadowed);
+	Work[uint3(id.xy, LampLayer(GuideCurrent))] = unshadowed;
+	if (SunEnabled) {
+		const float3 sun = dot(normal, Sun.xyz) > kMinFacing ? SunVisibility(origin, receiver, HasMoving != 0, noise, true) : 0.0f;
+		visibility.a = PeakChannel(sun);
+		StoreSun(id.xy, kDirectScratchLayer, sun);
+	}
+	Work[uint3(id.xy, kDirectScratchLayer)] = visibility;
+	Work[uint3(id.xy, GuideCurrent)] = float4(EncodeNormal(normal), signedDistance, 0);
+}
+
+float4 LoadHistory(float3 relative, float3 normal, float unshadowed, out float length_, out float3 sun)
+{
+	length_ = 0;
+	sun = 0;
+	const float3 world = Eye.xyz + relative;
+	const float4 clip = mul(PreviousViewProjection, float4(world - PreviousAdjust.xyz, 1));
+	if (!HistoryValid || clip.w <= 0)
+		return 0;
+	const float2 position = (clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * float2(Size) - 0.5f;
+	if (!all(isfinite(position)) || any(position < -1.0f) || any(position > float2(Size)))
+		return 0;
+	const float expected = length(world - PreviousEye.xyz);
+	const int2 base = int2(floor(position));
+	const float2 fraction = position - float2(base);
+	float4 signal = 0;
+	float total = 0;
+	[unroll] for (uint i = 0; i < 4; ++i)
+	{
+		const int2 offset = int2(i & 1, i >> 1);
+		const int2 p = base + offset;
+		if (any(p < 0) || any(p >= int2(Size)))
+			continue;
+		const float4 guide = Work[uint3(p, GuidePrevious)];
+		if (abs(abs(guide.z) - expected) > kHistoryTolerance * expected + kHistoryToleranceFloor ||
+			dot(DecodeNormal(guide.xy), normal) < kHistoryNormalMinimum ||
+			LampSimilarity(Work[uint3(p, LampLayer(GuidePrevious))].x, unshadowed) < kHistoryLampMinimum)
+			continue;
+		const float2 w = lerp(1 - fraction, fraction, float2(offset));
+		signal += Work[uint3(p, SignalPrevious)] * (w.x * w.y);
+		sun += LoadSun(p, SignalPrevious) * (w.x * w.y);
+		length_ += guide.w * (w.x * w.y);
+		total += w.x * w.y;
+	}
+	static const float kMinimumCoverage = 0.01f;
+	if (total < kMinimumCoverage) {
+		length_ = 0;
+		return 0;
+	}
+	length_ /= total;
+	sun /= total;
+	return signal / total;
+}
+
+[numthreads(8, 8, 1)] void AccumulateDirectLighting(uint3 id : SV_DispatchThreadID) {
+	if (any(id.xy >= Size))
+		return;
+	const float4 current = Work[uint3(id.xy, kDirectScratchLayer)];
+	float4 guide = Work[uint3(id.xy, GuideCurrent)];
+	if (guide.z == 0) {
+		Work[uint3(id.xy, SignalCurrent)] = 1;
+		StoreSun(id.xy, SignalCurrent, 1);
+		return;
+	}
+	const float distance = abs(guide.z);
+	float historyLength;
+	float3 historySun;
+	float4 history = LoadHistory(ViewDirection(id.xy) * distance, DecodeNormal(guide.xy), Work[uint3(id.xy, LampLayer(GuideCurrent))].x, historyLength, historySun);
+	float4 result = current;
+	float3 sun = LoadSun(id.xy, kDirectScratchLayer);
+	if (historyLength > 0) {
+		float3 sunLow = 1, sunHigh = 0;
+		float4 mean = 0, square = 0;
+		float count = 0;
+		[unroll] for (int y = -2; y <= 2; ++y)
+			[unroll] for (int x = -2; x <= 2; ++x) {
+				const int2 p = int2(id.xy) + int2(x, y);
+				if (any(p < 0) || any(p >= int2(Size)))
+					continue;
+				const float neighbour = abs(Work[uint3(p, GuideCurrent)].z);
+				if (abs(neighbour - distance) > kHistoryTolerance * distance + kHistoryToleranceFloor)
+					continue;
+				const float4 value = Work[uint3(p, kDirectScratchLayer)];
+				const float3 colour = LoadSun(p, kDirectScratchLayer);
+				sunLow = min(sunLow, colour);
+				sunHigh = max(sunHigh, colour);
+				mean += value;
+				square += value * value;
+				++count;
+			}
+		mean /= count;
+		const float4 deviation = sqrt(max(square / count - mean * mean, 0));
+		const float4 clamped = clamp(history, mean - kClampDeviation * deviation, mean + kClampDeviation * deviation);
+		// A single frame often misses the blocked rays of a penumbra, so small excursions keep their history.
+		float4 response = saturate(abs(history - clamped) * kClampResponse);
+		response.rgb = min(response.r, min(response.g, response.b));  // Channels that react apart would tint the light.
+		history = lerp(history, clamped, response);
+		historyLength = min(historyLength, (guide.z < 0 ? kMaxMovingHistory : kMaxHistory) - 1);
+		result = lerp(history, current, 1 / (historyLength + 1));
+		historySun = lerp(historySun, clamp(historySun, sunLow, sunHigh), kSunClampShare);
+		sun = lerp(historySun, sun, 1 / (historyLength + 1));
+	}
+	StoreSun(id.xy, SignalCurrent, sun);
+	guide.w = historyLength + 1;
+	Work[uint3(id.xy, SignalCurrent)] = result;
+	Work[uint3(id.xy, GuideCurrent)] = guide;
+}
+
+void WriteFiltered(uint2 pixel, float4 value, float3 sun, float distance)
+{
+	if (FilterTarget != kFilterToScreen) {
+		Work[uint3(pixel, FilterTarget)] = value;
+		StoreSun(pixel, FilterTarget, sun);
+		return;
+	}
+	static const float kDarkSun = 0.004f;
+	const float peak = PeakChannel(sun);
+	Screen[uint3(pixel, kDirectScreenVisibilitySlice)] = saturate(value);
+	Screen[uint3(pixel, kDirectScreenDistanceSlice)] = float4(distance, peak > kDarkSun ? sun / peak : 1.0f);
+}
+
+[numthreads(8, 8, 1)] void FilterDirectLighting(uint3 id : SV_DispatchThreadID) {
+	if (any(id.xy >= Size))
+		return;
+	const float4 centre = Work[uint3(id.xy, FilterSource)];
+	const float3 centreSun = LoadSun(id.xy, FilterSource);
+	const float4 guide = Work[uint3(id.xy, GuideCurrent)];
+	const float distance = abs(guide.z);
+	// The widest pass would wash out contact shadows on settled pixels.
+	const bool settled = FilterStep > kFilterWidestSettledStep && guide.w >= kFilterSettledHistory;
+	if (!FilterStep || distance <= 0 || settled) {
+		WriteFiltered(id.xy, centre, centreSun, distance);
+		return;
+	}
+	const float3 normal = DecodeNormal(guide.xy);
+	const float3 position = ViewDirection(id.xy) * distance;
+	const float unshadowed = Work[uint3(id.xy, LampLayer(GuideCurrent))].x;
+	const float sigma = max(kFilterNoise / sqrt(max(guide.w, 1) * SampleCount), kFilterMinimumSigma);
+	float4 sum = centre;
+	float3 sunSum = centreSun;
+	float4 total = 1;
+	[unroll] for (int y = -1; y <= 1; ++y)
+		[unroll] for (int x = -1; x <= 1; ++x) {
+			if (!x && !y)
+				continue;
+			const int2 p = int2(id.xy) + int2(x, y) * int(FilterStep);
+			if (any(p < 0) || any(p >= int2(Size)))
+				continue;
+			const float4 other = Work[uint3(p, GuideCurrent)];
+			if (other.z == 0)
+				continue;
+			const float plane = abs(dot(ViewDirection(p) * abs(other.z) - position, normal));
+			const float4 value = Work[uint3(p, FilterSource)];
+			const float geometry = (x && y ? 0.25f : 0.5f) * exp(-plane / (kFilterPlaneTolerance * distance)) *
+				pow(saturate(dot(DecodeNormal(other.xy), normal)), kFilterNormalPower);
+			const float lamps = exp(-LightMagnitude(abs(value.rgb - centre.rgb)) / sigma) *
+				pow(LampSimilarity(Work[uint3(p, LampLayer(GuideCurrent))].x, unshadowed), kFilterLampPower);
+			const float3 colour = LoadSun(p, FilterSource);
+			const float sun = exp(-max(abs(value.a - centre.a), PeakChannel(abs(colour - centreSun))) / sigma);
+			const float4 weight = geometry * float4(lamps.xxx, sun);
+			sum += value * weight;
+			sunSum += colour * weight.a;
+			total += weight;
+		}
+	WriteFiltered(id.xy, sum / total, sunSum / total.a, distance);
+}
+
+bool InsideVolume(int3 cell, int3 origin)
+{
+	return all(cell >= origin) && all(cell < origin + int(kDirectVolumeSide));
+}
+
+[numthreads(4, 4, 4)] void UpdateDirectVolume(uint3 id : SV_DispatchThreadID) {
+	const uint half_ = kDirectVolumeSide / 2;
+	const uint cascade = id.z / half_;
+	const float cellSize = DirectVolumeCell(cascade);
+	const int side = int(kDirectVolumeSide);
+	const int3 origin = VolumeOrigin[cascade].xyz;
+	if (all(id == 0)) {
+		[unroll] for (uint c = 0; c < kDirectVolumeCascades; ++c)
+		{
+			const int3 low = VolumeOrigin[c].xyz & int(kDirectOriginRadix - 1);
+			Volume[uint3(c * 2, 0, kDirectVolumeOriginSlice)] = float4(low, 0);
+			Volume[uint3(c * 2 + 1, 0, kDirectVolumeOriginSlice)] = float4((VolumeOrigin[c].xyz - low) / int(kDirectOriginRadix), 0);
+		}
+		Volume[uint3(kDirectOptionsTexel, 0, kDirectVolumeOriginSlice)] = float4(MicroShadows, ColouredSun, AuthoredFill, 0);
+	}
+	const uint3 block = uint3(id.xy, id.z - cascade * half_) * 2;
+	[loop] for (uint corner = 0; corner < 8; ++corner) {
+		const int3 slot = int3(block + uint3(corner & 1, (corner >> 1) & 1, corner >> 2));
+		const int3 cell = origin + ((slot - origin) % side + side) % side;
+		const bool known = HistoryValid && InsideVolume(cell, PreviousOrigin[cascade].xyz);
+		if (known && corner != (Stamp & 7))
+			continue;
+		const float3 world = (float3(cell) + 0.5f) * cellSize;
+		uint random = Random::murmur3(asuint(cell), Stamp * kDirectVolumeCascades + cascade);
+		uint cellSeed = Random::murmur3(asuint(cell), cascade);
+		const float2 noise = Random::f2(cellSeed);
+		// The player's body would otherwise shade the viewmodel and the air around the camera.
+		const bool useMoving = HasMoving && length(world - Eye.xyz) > kVolumeMovingClearance;
+		static const uint kVolumeRays = 2;
+		const ContactReceiver receiver = (ContactReceiver)0;
+		float4 visibility = 1;
+		float unshadowed;
+		visibility.rgb = LampVisibility(world, world, receiver, false, kVolumeRays, useMoving, noise, random, unshadowed);
+		const uint3 address = uint3(slot.xy, slot.z + cascade * kDirectVolumeSide);
+		if (SunEnabled) {
+			const float3 sun = SunVisibility(world, receiver, useMoving, noise, false);
+			visibility.a = PeakChannel(sun);
+			if (ColouredSun) {
+				const uint3 sunAddress = address + uint3(0, 0, kDirectVolumeSunSlice);
+				Volume[sunAddress] = float4(known ? lerp(Volume[sunAddress].rgb, sun, kVolumeBlend) : sun, 0);
+			}
+		}
+		Volume[address] = known ? lerp(Volume[address], visibility, kVolumeBlend) : visibility;
+	}
+}

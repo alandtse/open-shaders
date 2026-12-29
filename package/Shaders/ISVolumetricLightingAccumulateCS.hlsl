@@ -17,6 +17,7 @@ Texture3D<float> NoiseTex : register(t3);
 RWTexture3D<float> DensityRW : register(u0);
 
 #	define LinearSampler ShadowmapSampler
+#	define DIRECT_LIGHTING_CONSUMER
 
 #	include "Common/Framebuffer.hlsli"
 #	include "Common/SharedData.hlsli"
@@ -179,6 +180,7 @@ float GetScattering(float3 positionWS, float shadowContribution, uint eyeIndex)
 	const uint sliceCount = (uint)TextureDimensions.z;
 	const float sliceSize = rcp(TextureDimensions.z);
 	const bool hasWindows = SharedData::InInterior && SharedData::HasDirectionalShadows && WindowShadow::AnyActive();
+	const bool traced = ShadowSampling::HasDirectionalShadows() && DirectLighting::IsActive();
 
 	float accumulated = 0;
 	float start = -1.5 * sliceSize;
@@ -191,6 +193,13 @@ float GetScattering(float3 positionWS, float shadowContribution, uint eyeIndex)
 		[loop] for (uint interval = 0; interval < intervalCount; interval++)
 		{
 			float end = sliceCenter + ((interval + 1.0) / intervalCount - 0.5) * sliceSize;
+			[branch] if (traced)
+			{
+				const float3 centerWS = GetPositionWS(uv, GetVolumeDepth(0.5 * (start + end)), eyeIndex);
+				litSize += (end - start) * DirectLighting::SampleVolume(centerWS + PosAdjust[eyeIndex]).a * smoothstep(0, NearFadeDistance, length(GetVectorToEye(centerWS, eyeIndex)));
+				start = end;
+				continue;
+			}
 			float endDepth = GetVolumeDepth(end);
 			bool endLit = IsSunlit(GetPositionWS(uv, endDepth, eyeIndex), endDepth, hasWindows, eyeIndex);
 			[branch] if (startLit || endLit)

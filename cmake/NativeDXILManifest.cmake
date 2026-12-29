@@ -7,6 +7,11 @@ set(NATIVE_DXIL_OUTPUT_NAMES
     IlluminationShadowFilter
     IlluminationDenoise
     IlluminationRegeneration
+    MeasureLamps
+    TraceDirectLighting
+    AccumulateDirectLighting
+    FilterDirectLighting
+    UpdateDirectVolume
     CharacterSkinning
     BuildLightClusters
     BuildStaticLightGuide

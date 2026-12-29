@@ -6,12 +6,14 @@
 #include "Features/TerrainShadows.h"
 #include "Features/VolumetricShadows.h"
 #include "Globals.h"
+#include "Utils/ActiveClusteredLighting.h"
 
 namespace ScreenSpacePhysicalParticles
 {
 	/** @brief Binds the shared directional, terrain, cloud shadow and Physical Sky sun transmittance inputs for a forward particle draw. */
 	inline void BindSceneShadowResources(ID3D11DeviceContext* a_context)
 	{
+		ClusteredLighting::BindTracedVisibilityPixel(a_context);
 		if (globals::features::volumetricShadows.loaded) {
 			// Particle draws run in an isolated context state, so VolumetricShadows' bind cache must not be used here.
 			globals::features::volumetricShadows.BindShadowMap(a_context);

@@ -743,7 +743,7 @@ namespace Util
 
 	RE::TESObjectREFR* FindSceneOwner(const RE::NiAVObject* object, bool actorOnly, bool* readSucceeded) noexcept
 	{
-		constexpr uint32_t kParentLimit = 16;
+		constexpr uint32_t kParentLimit = 64;
 		if (readSucceeded)
 			*readSucceeded = true;
 		__try {

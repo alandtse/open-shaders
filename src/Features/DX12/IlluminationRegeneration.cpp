@@ -68,6 +68,7 @@ namespace DX12Native
 		{
 			uint32_t width, height, checker, frame, resolve, stride, targetWidth, targetHeight;
 		};
+		constexpr uint32_t kPack = 0, kApply = 1, kTrackDepth = 2;
 		constexpr UINT kWords = sizeof(Constants) / sizeof(uint32_t);
 
 		constexpr uint32_t kIndirectDiffuse = FFX_DENOISER_SIGNAL_INDIRECT_DIFFUSE;
@@ -395,14 +396,17 @@ namespace DX12Native
 				commands->SetPipelineState(program->pipeline.get());
 				commands->SetComputeRootDescriptorTable(0, context->heap->GetGPUDescriptorHandleForHeapStart());
 				commands->SetComputeRoot32BitConstants(1, kWords, &params, 0);
-				commands->Dispatch(((resolve ? width : context->size.width) + kIlluminationGroup - 1) / kIlluminationGroup,
-					((resolve ? height : rows) + kIlluminationGroup - 1) / kIlluminationGroup, 1);
+				commands->Dispatch(((resolve == kApply ? width : context->size.width) + kIlluminationGroup - 1) / kIlluminationGroup,
+					((resolve == kApply ? height : rows) + kIlluminationGroup - 1) / kIlluminationGroup, 1);
 			};
-			run(0);
+			run(kTrackDepth);
+			const std::array tracked{ context->packed[Depth], context->packed[Motion] };
+			commands->ResourceBarrier(UINT(tracked.size()), tracked.data());
+			run(kPack);
 			const bool reset = (inputs.resetSignals & kHitGI) != 0;
 			if (!context->Dispatch(program->api, commands, inputs.frame, inputs.scope, reset, jitterX, jitterY, globals::game::frameBufferCached.nonVR))
 				return 0;
-			run(1);
+			run(kApply);
 			return kHitGI;
 		}
 	};

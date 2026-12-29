@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 namespace DX12
 {
@@ -12,7 +13,11 @@ namespace DX12
 	struct IlluminationTexture
 	{
 		static constexpr uint32_t kSide = 32;
+		static constexpr uint32_t kMaskSide = 256;
+		static constexpr uint32_t kMaskCoarseSide = 16;
 		std::array<uint32_t, kSide * kSide> pixels{};
+		/** @brief Openness of a window mask, sharp and then coarse. Empty for a diffuse tile, whose average holds a colour instead. */
+		std::vector<uint8_t> mask;
 		float3 average{};
 		bool valid = false;
 

@@ -19,8 +19,10 @@ namespace DX12Native::Startup
 		ShadowFilter,
 		Denoise,
 		Regeneration,
+		Direct,
 		Count
 	};
+	inline constexpr size_t kDirectKernels = 5;
 
 	/** @brief Immutable shader state shared across queues and cell transitions. */
 	struct Program
@@ -28,6 +30,7 @@ namespace DX12Native::Startup
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline, soft;
 		IlluminationPipeline rays;
+		std::array<winrt::com_ptr<ID3D12PipelineState>, kDirectKernels> direct;
 	};
 
 	enum class Phase : uint8_t
@@ -117,6 +120,7 @@ namespace DX12Native::Startup
 	Program BuildShadowFilter(ID3D12Device* device, bool illumination);
 	Program BuildDenoise(ID3D12Device* device, bool illumination);
 	Program BuildRegeneration(ID3D12Device* device, bool illumination);
+	Program BuildDirect(ID3D12Device* device, bool illumination);
 
 	/** @brief Publish the active renderer's pipeline work to the shader cache. */
 	void Begin(bool illumination);

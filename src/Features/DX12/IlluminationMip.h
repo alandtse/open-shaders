@@ -72,12 +72,28 @@ namespace DX12
 		return true;
 	}
 
+	/** @brief Appends the average of each block of a square window mask and returns the average of all of it. */
+	inline float AppendCoarseMask(std::vector<uint8_t>& mask)
+	{
+		constexpr size_t side = IlluminationTexture::kMaskSide, coarse = IlluminationTexture::kMaskCoarseSide;
+		constexpr size_t block = side / coarse;
+		std::array<uint32_t, coarse * coarse> sums{};
+		uint64_t total = 0;
+		for (size_t i = 0; i < side * side; ++i) {
+			sums[i / side / block * coarse + i % side / block] += mask[i];
+			total += mask[i];
+		}
+		for (const auto sum : sums)
+			mask.push_back(uint8_t((sum + block * block / 2) / (block * block)));
+		return float(total) / float(side * side * UINT8_MAX);
+	}
+
 	/** @brief Reads the nearest small DDS mip, sampling a bounded set of rows if the chain ends early. */
 	template <class ReadAt>
 	bool ReadIlluminationMip(size_t length, ReadAt read, IlluminationTexture& result, IlluminationCrop crop = {})
 	{
 		using namespace DirectX;
-		constexpr size_t kSide = IlluminationTexture::kSide;
+		const size_t side = crop.mask ? IlluminationTexture::kMaskSide : IlluminationTexture::kSide;
 		constexpr size_t kBlockHeight = 4;
 		constexpr auto kFlags = DDS_FLAGS_NO_LEGACY_EXPANSION;
 		result.valid = false;
@@ -109,14 +125,15 @@ namespace DX12
 				return false;
 			const auto w = crop.Edge(2, source.width) - crop.Edge(0, source.width);
 			const auto h = crop.Edge(3, source.height) - crop.Edge(1, source.height);
-			if (mip + 1 == meta.mipLevels || std::max(w, h) < kSide * 2)
+			// The bars of a narrow window need every texel, so its short edge decides.
+			if (mip + 1 == meta.mipLevels || (crop.mask ? std::min(w, h) : std::max(w, h)) < side * 2)
 				break;
 			offset += source.slicePitch;
 			source.width = std::max(size_t{ 1 }, source.width / 2);
 			source.height = std::max(size_t{ 1 }, source.height / 2);
 		}
 
-		const auto sample = [](size_t pixel, size_t extent) { return (2 * pixel + 1) * extent / (2 * kSide); };
+		const auto sample = [side](size_t pixel, size_t extent) { return (2 * pixel + 1) * extent / (2 * side); };
 		const size_t block = IsCompressed(source.format) ? kBlockHeight : 1;
 		const size_t top = crop.Edge(1, source.height), left = crop.Edge(0, source.width);
 		const size_t height = crop.Edge(3, source.height) - top;
@@ -127,14 +144,14 @@ namespace DX12
 		const size_t firstRow = top % block;
 		source.height = firstRow + height;
 		source.slicePitch = (source.height + block - 1) / block * source.rowPitch;
-		const bool sparse = height > kSide * block;
+		const bool sparse = height > side * block;
 		if (sparse) {
-			source.height = kSide * block;
-			source.slicePitch = kSide * source.rowPitch;
+			source.height = side * block;
+			source.slicePitch = side * source.rowPitch;
 		}
 		std::vector<uint8_t> data(source.slicePitch);
 		if (sparse) {
-			for (size_t y = 0; y < kSide; ++y)
+			for (size_t y = 0; y < side; ++y)
 				if (!read(offset + (firstRow + sample(y, height)) / block * source.rowPitch,
 						std::span(data).subspan(y * source.rowPitch, source.rowPitch)))
 					return false;
@@ -148,18 +165,29 @@ namespace DX12
 
 		float totalWeight = 0;
 		XMVECTOR total = XMVectorZero();
-		for (size_t y = 0; y < kSide; ++y) {
+		result.mask.clear();
+		for (size_t y = 0; y < side; ++y) {
 			const auto sy = firstRow + sample(y, height);
 			const auto* row = source.pixels + (sparse ? y * block + sy % block : sy) * source.rowPitch;
-			for (size_t x = 0; x < kSide; ++x) {
+			for (size_t x = 0; x < side; ++x) {
 				PackedVector::XMUBYTEN4 rgba;
 				std::memcpy(&rgba, row + (left + sample(x, width)) * sizeof(rgba), sizeof(rgba));
-				result.pixels[y * kSide + x] = rgba.v;
+				if (crop.mask) {
+					result.mask.push_back(uint8_t(UINT8_MAX - rgba.w));
+					continue;
+				}
+				result.pixels[y * side + x] = rgba.v;
 				const auto color = PackedVector::XMLoadUByteN4(&rgba);
 				const float weight = crop.alphaWeighted ? XMVectorGetW(color) : 1.f;
 				totalWeight += weight;
 				total = XMVectorAdd(total, XMVectorScale(XMColorSRGBToRGB(color), weight));
 			}
+		}
+		if (crop.mask) {
+			const float open = AppendCoarseMask(result.mask);
+			result.average = { open, open, open };
+			result.valid = true;
+			return true;
 		}
 		XMStoreFloat3(&result.average, totalWeight > 0 ? XMVectorScale(total, 1.f / totalWeight) : XMVectorZero());
 		result.valid = true;
