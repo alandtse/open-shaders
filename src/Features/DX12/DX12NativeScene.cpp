@@ -1086,7 +1086,7 @@ void DX12NativeScene::ResetNativeFrameState()
 	illumination.Reset();
 	directLighting.Reset();
 	glowingSurfaces.Reset();
-	directReceiver.reset();
+	directReceiverValue = 0;
 	shareReceiver = false;
 	dominantLight = float4{};
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
@@ -1322,9 +1322,9 @@ void DX12NativeScene::TraceDirectLighting(uint32_t frame)
 	if (!globals::features::dx12Control.ExecutesRaytracedIllumination())
 		return;
 	// This trace waits for D3D11, so on the compute queue it would stall later shadow traces until their slots run out.
-	if (globals::features::dx12Control.WantsDirectLighting() && backend && boundCurrent && directReceiver.lock() != boundCurrent &&
+	if (globals::features::dx12Control.WantsDirectLighting() && backend && boundCurrent && directReceiverValue != boundCurrent->readyValue &&
 		directLighting.Submit(*backend, boundCurrent))
-		directReceiver = boundCurrent;
+		directReceiverValue = boundCurrent->readyValue;
 	if (boundCurrent && boundCurrent->scene && ReplacesShadowMaps())
 		glowingSurfaces.Update(boundCurrent->scene->inputs, boundCurrent->scene->scope, frame);
 	directLighting.Bind(frame);

@@ -183,7 +183,8 @@ private:
 	DX12Native::IlluminationPass illumination;
 	DX12Native::DirectLightingPass directLighting;
 	DX12Native::GlowingSurfaces glowingSurfaces;
-	std::weak_ptr<const DX12Native::ShadowMaskFrame> directReceiver;
+	// Shadow frames are pooled, so a pointer would match a later trace in the same slot and skip it.
+	uint64_t directReceiverValue = 0;
 	DX12::IlluminationSettings frameIllumination;
 	float4 dominantLight{};
 	bool shareReceiver = false;
