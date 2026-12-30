@@ -4,12 +4,15 @@
 #include <cmath>
 
 #include "LoadWatchdog.h"
-#include "Utils/WinApi.h"
 
 namespace
 {
 	// Far beyond normal terrain heights, but below sentinel/garbage values
 	constexpr float kMaxValidCellHeight = 50000.0f;
+
+	// Skyrim opens every plugin again for each thread that reads it and never closes those files,
+	// so a second or a recreated thread would leave another full set open.
+	constexpr std::size_t kBuildThreadCount = 1;
 
 	bool IsValidCellHeight(const float height)
 	{
@@ -299,10 +302,8 @@ bool WaterCache::GenerateCaches()
 		}
 	}
 
-	// Use P-core logical count on Intel hybrid CPUs; falls back to hardware_concurrency() on non-hybrid.
-	const unsigned hw = Util::GetPerformanceCoreCount();
-	const unsigned threads = std::max(1u, hw > 4 ? hw - 4 : (hw * 3) / 4);
-	async.pool = std::make_unique<BS::thread_pool<>>(threads);
+	if (!async.pool)
+		async.pool = std::make_unique<BS::thread_pool<>>(kBuildThreadCount);
 
 	async.failed.store(false);
 	buildProgress.Start(static_cast<uint32_t>(worldSpaces.size()));
@@ -310,7 +311,7 @@ bool WaterCache::GenerateCaches()
 	// Published before the monitor starts so it cannot overwrite the monitor's own loading step
 	LoadWatchdog::SetStep("building worldspace caches", "the worldspace with a 'Building disk cache' line but no 'Cache generated' line is stuck; check the plugins that edit it");
 
-	logger::info("[Unified Water] [Cache] Starting async disk cache build for {} WorldSpaces on {} threads", buildProgress.total.load(), threads);
+	logger::info("[Unified Water] [Cache] Starting async disk cache build for {} WorldSpaces", buildProgress.total.load());
 
 	for (auto& worldSpace : worldSpaces) {
 		const char* editorID = worldSpace && worldSpace->editorID.c_str() ? worldSpace->editorID.c_str() : "";
