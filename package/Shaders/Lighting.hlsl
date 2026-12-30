@@ -3904,8 +3904,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 #	if defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
 	const bool tracedDirectLight = inWorld && !inReflection && DirectLighting::IsActive();
+	const bool unshadowedDirectLight = tracedDirectLight && DirectLighting::IsUnshadowed();
 #	else
 	const bool tracedDirectLight = false;
+	const bool unshadowedDirectLight = false;
 #	endif
 	float4 tracedVisibility = 1.0;
 #	if defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
@@ -3969,7 +3971,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float dirVSMDetailedShadow = 1.0;
 
 #	if defined(VOLUMETRIC_SHADOWS) && (!defined(DEFERRED) || defined(LOD))
-	if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows() && windowVisibility > 0)
+	if (inWorld && !inReflection && !tracedDirectLight && ShadowSampling::HasDirectionalShadows() && windowVisibility > 0)
 		dirSoftShadow = ShadowSampling::GetLightingShadow(input.WorldPosition.xyz, eyeIndex, dirVSMDetailedShadow);
 #	endif
 
@@ -4083,7 +4085,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		dirDetailedShadow = dirSoftShadow = tracedVisibility.a;
 
 #	if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-	if (!SharedData::InInterior) {
+	if (!SharedData::InInterior && !tracedDirectLight) {
 #		if defined(TRUE_PBR)
 		if (thinSurfaceNormals) {
 			float faceLightAngle = dot(thinSurfaceFaceNormal, DirLightDirection);
@@ -4107,7 +4109,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif  // SCREEN_SPACE_SHADOWS
 
 #	if defined(HAIR) && !defined(DEFERRED)
-	if (SharedData::lightLimitFixSettings.SunLitHair != 0 && inWorld && !inReflection) {
+	if (SharedData::lightLimitFixSettings.SunLitHair != 0 && inWorld && !inReflection && !tracedDirectLight) {
 		const int3 gbufferPixel = int3(input.Position.xy, 0);
 		if (NeuralRenderingCategory::Decode(TexDeferredMasks2.Load(gbufferPixel).y) == NeuralRenderingCategory::Hair) {
 			dirDetailedShadow = TexDeferredMasks.Load(gbufferPixel).y;
@@ -4134,7 +4136,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif
 
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
-	[branch] if (inWorld && SharedData::extendedMaterialSettings.EnableShadows && windowVisibility > 0)
+	[branch] if (inWorld && !unshadowedDirectLight && SharedData::extendedMaterialSettings.EnableShadows && windowVisibility > 0)
 	{
 		float3 dirLightDirectionTS = mul(refractedDirLightDirection, tbn).xyz;
 #		if defined(LANDSCAPE)
@@ -4184,7 +4186,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	// Probes are coarse and lagged, so the soft shadow caps them to keep shaded foliage from reading as lit.
 	// Volumetric Shadows gives a stable cap; the shadow mask, which flickers on soft-lit surfaces, is only the fallback.
 	// Probes never see windows, so each side takes its window weight before the min.
-	if (UseSkylightingShadowVisibility()) {
+	if (!tracedDirectLight && UseSkylightingShadowVisibility()) {
 		dirSoftShadow = min(skylightingShadowVisibility * windowVisibility, dirSoftShadow * softWindowWeight);
 		softWindowWeight = 1.0;
 	}
@@ -4210,6 +4212,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	dirDetailedShadow = min(dirDetailedShadow * detailedWindowWeight, windowVisibility);
 	// Filtered moments mix window bars with deeper casters and can leak light through both.
 	dirSoftShadow = min(dirSoftShadow * softWindowWeight, hasWindowShadows ? min(shadowMapDetailedShadow * detailedWindowWeight, windowVisibility) : windowVisibility);
+	if (unshadowedDirectLight)
+		dirDetailedShadow = dirSoftShadow = shadowMapDetailedShadow = 1.0;
 
 	float3 diffuseColor = 0.0.xxx;
 	float3 specularColor = 0.0.xxx;
@@ -4631,9 +4635,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			endif
 #			if defined(NATIVE_LLF) && !defined(MODELSPACENORMALS) && !defined(HAIR) && !defined(TREE_ANIM) && !defined(SOFT_LIGHTING) && !defined(RIM_LIGHTING) && !defined(BACK_LIGHTING)
 #				if defined(TRUE_PBR)
-		if (tracedDirectLight && !thinSurfaceNormals)
+		if (tracedDirectLight && !unshadowedDirectLight && !thinSurfaceNormals)
 #				else
-		if (tracedDirectLight)
+		if (tracedDirectLight && !unshadowedDirectLight)
 #				endif
 			pointLightDetailedShadow *= DirectLighting::BumpLimit(worldNormal.xyz, tracedFaceNormal, normalizedLightDirection, tracedVisibility.rgb);
 #			endif

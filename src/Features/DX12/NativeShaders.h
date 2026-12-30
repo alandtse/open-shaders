@@ -41,7 +41,6 @@ namespace DX12Native::Shaders
 	};
 	inline constexpr Bytecode kShadowFilter{ "IlluminationShadowFilter.dxil" };
 	inline constexpr Bytecode kDenoise{ "IlluminationDenoise.dxil" };
-	inline constexpr Bytecode kRegeneration{ "IlluminationRegeneration.dxil" };
 	inline constexpr std::array kDirect{
 		Bytecode{ "MeasureLamps.dxil" },
 		Bytecode{ "TraceDirectLighting.dxil" },

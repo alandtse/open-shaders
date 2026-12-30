@@ -38,6 +38,9 @@ namespace DX12Native
 	HIT_CONST kHitAOStrengthShift = 24u;
 	HIT_CONST kHitAOQuantization = 255u;
 	HIT_CONST kHitSignals = kHitGI | kHitReflection | kHitAO;
+	HIT_CONST kSecondarySunOff = 0u;
+	HIT_CONST kSecondarySunInterior = 1u;
+	HIT_CONST kSecondarySunExterior = 2u;
 	HIT_CONST kHitAmbientAxes = 6;
 	HIT_CONST kHitLightVectors = kHitAmbientAxes + 2;
 

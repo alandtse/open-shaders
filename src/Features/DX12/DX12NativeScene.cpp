@@ -196,7 +196,7 @@ uint32_t DX12NativeScene::NativeLLFObservationInterval() const
 void DX12NativeScene::DrawSettings()
 {
 	const auto& control = globals::features::dx12Control;
-	if (control.UsesNativeLLF()) {
+	if (control.UsesNativeLLF() && UsesPerLightVisibility()) {
 		bool overdrive = RTShadowsOverdrive();
 		if (ImGui::Checkbox(T("menu.dx12.overdrive.rt_shadows", "RT Shadows Overdrive"), &overdrive))
 			rtShadowsOverdrive.store(overdrive, std::memory_order_relaxed);
@@ -641,13 +641,20 @@ void DX12NativeScene::PreShadowMaps()
 		none.BindWater();
 		none.BindForward();
 	}
-	if (!globals::features::dx12Control.WantsDirectLighting()) {
-		directLighting.Replacement().Stop();
-		glowingSurfaces.Reset();
+	const auto& control = globals::features::dx12Control;
+	if (control.ExecutesRaytracedIllumination() && globals::game::graphicsState) {
+		const auto frame = globals::game::graphicsState->GetFrameCount();
+		const bool enabled = control.WantsDirectLighting();
+		if (enabled && !control.GetIlluminationSettings().direct.shadows)
+			directLighting.SubmitUnshadowed(frame);
+		else
+			directLighting.EndUnshadowed();
+		if (!enabled) {
+			directLighting.Replacement().Stop();
+			glowingSurfaces.Reset();
+		}
+		directLighting.Bind(frame);
 	}
-	// Leaving an interior must clear the slots before anything draws, or outdoor sunlight would read the old volume.
-	if (globals::game::graphicsState && globals::features::dx12Control.ExecutesRaytracedIllumination())
-		directLighting.Bind(globals::game::graphicsState->GetFrameCount());
 	ZoneScopedN("NativeLLF::PreShadowMapsBoundary");
 	if (!globals::game::isVR && globals::features::dx12Control.UsesNativeLLF())
 		renderOwnerThread.store(GetCurrentThreadId(), std::memory_order_release);
@@ -657,14 +664,23 @@ void DX12NativeScene::PreShadowMaps()
 DX12Native::ShadowTraceControls DX12NativeScene::ShadowControls(bool overdrive) const
 {
 	const bool illuminationMode = globals::features::dx12Control.ExecutesRaytracedIllumination();
+	const auto& direct = frameIllumination.direct;
+	const bool fallback = illuminationMode && UsesPerLightVisibility();
+	constexpr uint32_t kMaxShadowHistory = 8u;
+	auto filter = direct.filter;
+	filter.historyFrames = std::min(filter.historyFrames, kMaxShadowHistory);
+	if (direct.mode == DX12::ReconstructionMode::Off) {
+		filter.spatialStrength = filter.historyWeight = 0.f;
+		filter.historyFrames = 0;
+	}
 	return {
 		.shareReceiver = shareReceiver,
 		.illumination = illuminationMode,
-		.stochastic = illuminationMode && frameIllumination.stochasticShadows,
-		.emitterRadius = frameIllumination.emitterRadius,
-		.dominantLight = illuminationMode ? dominantLight : float4{},
-		.shadowTrace = frameIllumination.shadowTrace,
-		.shadowNative = frameIllumination.shadowNative,
+		.stochastic = fallback && direct.stochastic,
+		.emitterRadius = fallback ? direct.lampSize : 0.f,
+		.dominantLight = fallback ? dominantLight : float4{},
+		.shadowTrace = { .quarter = fallback && direct.mode == DX12::ReconstructionMode::Performance },
+		.shadowNative = filter,
 		.resetHistory = illuminationMode && globals::state->ShouldResetHistory(),
 		.reach = DX12Native::StaticShadowReach(overdrive),
 		.staticLightGuides = staticLightGuides.load(std::memory_order_relaxed),
@@ -674,10 +690,10 @@ DX12Native::ShadowTraceControls DX12NativeScene::ShadowControls(bool overdrive) 
 
 void DX12NativeScene::PrewarmShadowResources(uint32_t frame, uint32_t scope)
 {
-	if (!shadowBackend || !scope || !globals::state)
+	if (!shadowBackend || !scope || !globals::state || (!UsesPerLightVisibility() && !shareReceiver))
 		return;
 	const auto [viewportWidth, viewportHeight] = WorldRenderExtent();
-	const auto inventory = NativeLLF::Get().GetLatest();
+	const auto inventory = UsesPerLightVisibility() ? NativeLLF::Get().GetLatest() : nullptr;
 	runtime->shadows.Prepare(*shadowBackend, viewportWidth, viewportHeight,
 		inventory && inventory->scope == scope ? inventory : nullptr, frame, shareReceiver, globals::features::dx12Control.ExecutesRaytracedIllumination());
 	if (inventory && inventory->scope == scope && !inventory->shadowEmitters.empty()) {
@@ -741,9 +757,13 @@ void DX12NativeScene::PrepareNativeFrame()
 	if (indirect) {
 		// The early shadow offer and deferred lighting must agree on which signals need a receiver.
 		frameIllumination = globals::features::dx12Control.GetIlluminationSettings();
-		shareReceiver = DX12::IlluminationPlan(frameIllumination).active != 0 || WantsCoverage() || globals::features::dx12Control.WantsDirectLighting();
+		const auto& direct = frameIllumination.direct;
+		const bool available = direct.enabled && !directLighting.Failed();
+		perLightVisibility.store(direct.shadows && !available, std::memory_order_relaxed);
+		const bool indirectRays = DX12::IlluminationPlan(frameIllumination).active != 0;
+		shareReceiver = indirectRays || WantsShadowDiagnostic() || (available && direct.shadows);
 		dominantLight = float4{};
-		if (frameIllumination.dominantLight && location->worldspace && globals::game::smState) {
+		if (UsesPerLightVisibility() && direct.dominantLight && location->worldspace && globals::game::smState) {
 			auto* node = globals::game::smState->shadowSceneNode[0];
 			const auto* sun = node ? node->GetRuntimeData().sunLight : nullptr;
 			if (auto* light = sun ? skyrim_cast<RE::NiDirectionalLight*>(sun->light.get()) : nullptr) {
@@ -751,11 +771,11 @@ void DX12NativeScene::PrepareNativeFrame()
 				float3 toward{ -dir.x, -dir.y, -dir.z };
 				if (const auto length = toward.Length(); std::isfinite(length) && length > Util::kMinimumAxisLength) {
 					toward /= length;
-					dominantLight = float4(toward.x, toward.y, toward.z, std::tan(DirectX::XMConvertToRadians(frameIllumination.angularRadius)));
+					dominantLight = float4(toward.x, toward.y, toward.z, DX12Native::SunSpread(direct.sunSoftness));
 				}
 			}
 		}
-		if (!shareReceiver && !frameIllumination.OcclusionFlags())
+		if (!indirectRays && !frameIllumination.OcclusionFlags())
 			illumination.Reset();
 		else
 			illumination.RetireCompleted();
@@ -829,7 +849,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		(globals::state->permutationData.ExtraShaderDescriptor &
 			static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections)))
 		return;
-	if (!IsNativeFrameReady())
+	if (!IsNativeFrameReady() || (!UsesPerLightVisibility() && !shareReceiver))
 		return;
 
 	const uint32_t frame = globals::game::graphicsState->GetFrameCount();
@@ -862,12 +882,13 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		return runtime->shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoCamera);
 	runtime->shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::None);
 
-	const auto nativeFrame = NativeLLF::Get().AcquireFrame(frame, finalConsumer);
+	const bool mask = UsesPerLightVisibility();
+	const auto nativeFrame = mask ? NativeLLF::Get().AcquireFrame(frame, finalConsumer) : nullptr;
 	const auto built = runtime->acceleration.GetScene();
-	if (!nativeFrame || !built || !built->acceleration ||
-		built->scope != shadowLightScope.load(std::memory_order_acquire) || nativeFrame->scope != built->scope)
+	if (!built || !built->acceleration || built->scope != shadowLightScope.load(std::memory_order_acquire) ||
+		(mask && (!nativeFrame || nativeFrame->scope != built->scope)))
 		return runtime->shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoScene);
-	if (nativeFrame->sources.empty() || (globals::features::dx12Control.ExecutesRaytracedIllumination() && nativeFrame->shadowEmitters.empty())) {
+	if (nativeFrame && (nativeFrame->sources.empty() || (globals::features::dx12Control.ExecutesRaytracedIllumination() && nativeFrame->shadowEmitters.empty()))) {
 		if (!shareReceiver && dominantLight == float4{})
 			return runtime->shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoLights);
 	}
@@ -884,22 +905,22 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 		DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval, auditMovers);
 	auto characters = characterCasters->Get(frame, built->scope);
 	const uint32_t filter = developer ? shadowDiagnosticGeometry.load(std::memory_order_relaxed) : 0;
-	auto controls = ShadowControls(nativeFrame->rtShadowsOverdrive);
-	if (controls.illumination && nativeFrame->shadowEmitters.empty() && dominantLight == float4{}) {
+	auto controls = ShadowControls(nativeFrame && nativeFrame->rtShadowsOverdrive);
+	if (controls.illumination && (!nativeFrame || nativeFrame->shadowEmitters.empty()) && dominantLight == float4{}) {
 		controls.shadowTrace.quarter = false;
 		controls.shadowTrace.checkerboard = false;
 	}
 	controls.viewportWidth = viewportWidth;
 	controls.viewportHeight = viewportHeight;
-	controls.captureDebugLights = WantsLightPreview();
-	controls.debugPreparedCount = nativeFrame->preparedShadowCount;
+	controls.captureDebugLights = mask && WantsLightPreview();
+	controls.debugPreparedCount = nativeFrame ? nativeFrame->preparedShadowCount : 0u;
 	controls.diagnosticLight = shadowDiagnosticLight.load(std::memory_order_relaxed);
 	controls.diagnosticGeometryMask = (filter == 0 ? 0xffu : filter) | (developer && shadowDiagnosticReceiverOnly.load(std::memory_order_relaxed) ? 0x100u : 0u);
 	controls.diagnosticOverlay = WantsShadowDiagnostic() && !WantsCoverage();
 	controls.characters = std::move(characters);
 	runtime->shadows.Dispatch(*shadowBackend, *camera, built, nativeFrame, frame, controls);
 	const bool offered = runtime->shadows.Matches(frame, *camera, viewportWidth, viewportHeight);
-	tracedInventoryRevision = offered ? nativeFrame->revision : 0;
+	tracedInventoryRevision = offered && nativeFrame ? nativeFrame->revision : 0;
 	tracedMoverRevision = offered ? characterCasters->MoverRevision() : 0;
 	tracedActorRevision = offered ? characterCasters->ActorRevision() : 0;
 	if (offered && observation) {
@@ -1092,6 +1113,7 @@ void DX12NativeScene::ResetNativeFrameState()
 	glowingSurfaces.Reset();
 	directReceiverValue = 0;
 	shareReceiver = false;
+	perLightVisibility.store(true, std::memory_order_relaxed);
 	dominantLight = float4{};
 	nativeReadyFrame.store(UINT32_MAX, std::memory_order_release);
 	shadowLightScope.store(0, std::memory_order_release);
@@ -1179,7 +1201,7 @@ json DX12NativeScene::GetStatus() const
 		{ "mode", DX12Native::RendererModeName(globals::features::dx12Control.GetActiveMode()) },
 		{ "clusters", NativeLLF::GetRenderer().GetClusterStatus() },
 		{ "nativeFrameReady", IsNativeFrameReady() },
-		{ "perLightVisibility", globals::features::dx12Control.UsesNativeLLF() } };
+		{ "perLightVisibility", globals::features::dx12Control.UsesNativeLLF() && UsesPerLightVisibility() } };
 	if (const auto failure = shadowBackendFailure.load(std::memory_order_acquire))
 		status["backendFailure"] = *failure;
 	if (const auto scheduler = DX12::PeekTaskScheduler()) {
@@ -1240,6 +1262,8 @@ json DX12NativeScene::GetStatus() const
 	}
 	status["casterCoverage"] = { { "coveredCasterChecks", coveredCasterChecks.load(std::memory_order_relaxed) },
 		{ "missingCasterChecks", missingCasterChecks.load(std::memory_order_relaxed) } };
+	if (globals::features::dx12Control.ExecutesRaytracedIllumination())
+		status["reconstruction"] = { { "native", illumination.ReconstructionMask() }, { "fallback", illumination.FallbackMask() } };
 	const auto& replacement = directLighting.Replacement();
 	status["directLighting"] = { { "replacesShadowMaps", ReplacesShadowMaps() }, { "failed", directLighting.Failed() },
 		{ "shadowMapDrawsSkipped", replacement.Skipped() }, { "shadowMapDrawsExecuted", replacement.Drawn() },
@@ -1325,13 +1349,17 @@ void DX12NativeScene::TraceDirectLighting(uint32_t frame)
 {
 	if (!globals::features::dx12Control.ExecutesRaytracedIllumination())
 		return;
+	const auto& direct = frameIllumination.direct;
 	// This trace waits for D3D11, so on the compute queue it would stall later shadow traces until their slots run out.
-	if (globals::features::dx12Control.WantsDirectLighting() && backend && boundCurrent && directReceiverValue != boundCurrent->readyValue &&
-		directLighting.Submit(*backend, boundCurrent))
+	if (direct.enabled && direct.shadows && !UsesPerLightVisibility() && backend && boundCurrent && boundCurrent->frame == frame &&
+		directReceiverValue != boundCurrent->readyValue && directLighting.Submit(*backend, boundCurrent))
 		directReceiverValue = boundCurrent->readyValue;
-	if (boundCurrent && boundCurrent->scene && ReplacesShadowMaps())
-		glowingSurfaces.Update(boundCurrent->scene->inputs, characterCasters ? characterCasters->GlowingMovers(frame, boundCurrent->scene->scope) : std::vector<DX12Native::GlowingMover>{},
-			boundCurrent->scene->scope, frame);
+	if (direct.glowLamps && ReplacesShadowMaps()) {
+		const auto scene = boundCurrent ? boundCurrent->scene : GetPublishedScene();
+		if (scene && scene->inputs && scene->scope == shadowLightScope.load(std::memory_order_acquire))
+			glowingSurfaces.Update(scene->inputs, characterCasters ? characterCasters->GlowingMovers(frame, scene->scope) : std::vector<DX12Native::GlowingMover>{},
+				scene->scope, frame);
+	}
 	directLighting.Bind(frame);
 }
 
@@ -1353,7 +1381,7 @@ void DX12NativeScene::BindShadowVisibility(uint32_t frame, bool worldConsumer)
 	if (worldConsumer)
 		RecordPublishedWorldCamera();
 	// A receiver-only offer has no raster shadow consumer. Fold mover revisions into the final opaque handoff.
-	const bool earlyReceiver = globals::features::dx12Control.WantsDirectLighting();
+	const bool earlyReceiver = !UsesPerLightVisibility() && frameIllumination.direct.enabled && frameIllumination.direct.shadows;
 	const bool receiverOnly = worldConsumer && shareReceiver && !earlyReceiver && runtime->shadows.ReceiverOnly(frame);
 	DispatchNativeVisibility(worldConsumer && !receiverOnly);
 #ifdef TRACY_ENABLE
@@ -1377,9 +1405,10 @@ void DX12NativeScene::BindShadowVisibility(uint32_t frame, bool worldConsumer)
 	if (!backend)
 		return;
 	const auto traced = runtime->shadows.Get(frame);
-	const auto inventory = NativeLLF::Get().Get(frame);
-	if (!inventory || inventory->revision != tracedInventoryRevision || !traced ||
-		!traced->lightVisibility || !traced->lightVisibilityFence || !traced->readyValue) {
+	const bool mask = UsesPerLightVisibility();
+	const auto inventory = mask ? NativeLLF::Get().Get(frame) : nullptr;
+	if (!traced || !traced->lightVisibilityFence || !traced->readyValue ||
+		(mask ? !inventory || inventory->revision != tracedInventoryRevision || !traced->lightVisibility : !traced->receiverDepth)) {
 		RetireNativeVisibility();
 		return;
 	}
@@ -1411,7 +1440,7 @@ void DX12NativeScene::BindShadowVisibility(uint32_t frame, bool worldConsumer)
 		handOverFailureLogged = false;
 		boundCurrent = traced;
 	}
-	ID3D11ShaderResourceView* visibility = (boundCurrent->visibilityLightCount || boundCurrent->dominantVisibility) ? boundCurrent->lightVisibility->srv : nullptr;
+	ID3D11ShaderResourceView* visibility = mask && (boundCurrent->visibilityLightCount || boundCurrent->dominantVisibility) ? boundCurrent->lightVisibility->srv : nullptr;
 	backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_VISIBILITY_SLOT, 1, &visibility);
 }
 

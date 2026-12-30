@@ -173,8 +173,15 @@ namespace DX12Native
 			checkHistory(settings.giNative, kHitGI);
 			checkHistory(settings.aoNative, kHitAO);
 			checkHistory(settings.reflectionNative, kHitReflection);
+			const auto fallback = [](DX12::NativeFilterSettings filter) {
+				constexpr uint32_t kMaxPackedAge = 8;
+				constexpr float kMinimumNormal = 0.9f;
+				filter.historyFrames = std::min(filter.historyFrames, kMaxPackedAge);
+				filter.normalAgreement = std::max(filter.normalAgreement, kMinimumNormal);
+				return FilterConstants{ filter };
+			};
 			const Constants params{ width, height, native, reuse, jitterX - x, jitterY - y, inputs.quarter, inputs.checker,
-				{ settings.giNative }, { settings.aoNative }, { settings.reflectionNative }, UINT(settings.reflectionEdgeGlow), inputs.frame };
+				fallback(settings.giNative), fallback(settings.aoNative), fallback(settings.reflectionNative), UINT(settings.reflectionEdgeGlow), inputs.frame };
 
 			std::array<D3D12_RESOURCE_BARRIER, 6> barriers;
 			UINT count = 0;

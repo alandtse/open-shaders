@@ -101,12 +101,12 @@ namespace DX12Native
 		const bool glowing = light.spot.w == kDirectGlowCone;
 		const bool panel = glowing && (light.spot.x != 0 || light.spot.y != 0 || light.spot.z != 0);
 		const float clearance = glowing ? (panel ? kPanelClearance : source.emitterRadius + kDirectGlowClearance) : settings.fixtureClearance;
-		const bool casts = source.authoredShadowCaster || settings.allLampsCastShadows;
+		const bool casts = settings.shadows && (source.authoredShadowCaster || settings.allLampsCastShadows);
 		light.colorClearance.w = !source.traceable ? kDirectUntraceable :
 		                         casts             ? clearance + (source.carried ? kDirectCarriedLamp : 0.0f) :
 		                                             kDirectNoShadow;
 		(light.attenuation.z > 0 ? light.attenuation.w : light.attenuation.y) =
-			glowing ? source.emitterRadius : LampRadius(light.positionRadius.w, settings);
+			settings.stochastic ? (glowing ? source.emitterRadius : LampRadius(light.positionRadius.w, settings)) : 0.0f;
 		light.reference = glowing ? kHitAnyFixture : source.reference;
 		return light;
 	}

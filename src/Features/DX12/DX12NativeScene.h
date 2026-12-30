@@ -50,6 +50,8 @@ struct DX12NativeScene final
 	void DrawDevSettings();
 	/** @brief Reports whether RT shadow overdrive is enabled. */
 	bool RTShadowsOverdrive() const { return rtShadowsOverdrive.load(std::memory_order_relaxed); }
+	/** @brief True for standalone RT Shadows or the fallback mask when direct lighting is unavailable. */
+	bool UsesPerLightVisibility() const { return perLightVisibility.load(std::memory_order_relaxed); }
 	/** @brief Returns the native light spatial settings. Traced direct light keeps every lamp where its author placed it. */
 	DX12Native::NativeLightSettings NativeLLFSpatialSettings() const
 	{
@@ -106,7 +108,7 @@ struct DX12NativeScene final
 	void OnOpaqueRasterReady();
 	/** @brief Expose full-resolution primary depth only for the developer coverage view. */
 	[[nodiscard]] ID3D11ShaderResourceView* CoverageDepth() const;
-	/** @brief Consume the signed primary distance from this frame's published RT shadow mask. */
+	/** @brief Consume the signed primary distance from this frame's DXR receiver. */
 	DX12Native::IlluminationPass* SubmitIllumination(DX12Native::IlluminationInputs inputs);
 	/** @brief Retire reconstruction histories and the secondary pipeline after a shader change. */
 	void ResetIllumination()
@@ -117,7 +119,7 @@ struct DX12NativeScene final
 	void PrepareIlluminationShader() { illumination.PrepareShader(); }
 	/** @brief Whether traced visibility stands in for every shadow map this frame. */
 	bool ReplacesShadowMaps() const;
-	/** @brief Returns the glowing surfaces that act as lamps in this interior, or null. */
+	/** @brief Returns the glowing surfaces that act as lamps in this scene, or null. */
 	std::shared_ptr<const DX12Native::GlowingSurfaces::Emitters> GlowingLamps() const { return glowingSurfaces.Get(); }
 	/** @brief Whether direct light tracing failed and waits for a reset. */
 	bool DirectLightingFailed() const { return directLighting.Failed(); }
@@ -186,6 +188,7 @@ private:
 	// Shadow frames are pooled, so a pointer would match a later trace in the same slot and skip it.
 	uint64_t directReceiverValue = 0;
 	DX12::IlluminationSettings frameIllumination;
+	std::atomic<bool> perLightVisibility{ true };
 	float4 dominantLight{};
 	bool shareReceiver = false;
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;

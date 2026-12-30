@@ -31,6 +31,10 @@ namespace DX12Native
 		void RetireCompleted();
 		/** @brief Traces visibility for the receiver of one shadow frame and orders later D3D11 work after it. */
 		bool Submit(const GraphicsBackend& backend, const std::shared_ptr<const ShadowMaskFrame>& receiver);
+		/** @brief Delivers full lamp and sun visibility without tracing or allocating shadow grids. */
+		void SubmitUnshadowed(uint32_t frame);
+		/** @brief Returns to shadow maps until a traced frame is ready. */
+		void EndUnshadowed();
 		/** @brief Binds the visibility for pixel and compute shaders, or unbinds it while shadow maps are in use. */
 		void Bind(uint32_t frame);
 		/** @brief Binds the world visibility volume for a compute consumer. */
@@ -43,13 +47,16 @@ namespace DX12Native
 		ShadowMapReplacement& Replacement() { return replacement; }
 		const ShadowMapReplacement& Replacement() const { return replacement; }
 		/** @brief Reports a failure that keeps shadow maps in use until the next reset. */
-		bool Failed() const { return failed; }
+		bool Failed() const { return failed || unshadowedFailed; }
 
 	private:
 		struct Resources;
 		ID3D11ShaderResourceView* VolumeView(uint32_t frame) const;
 		std::shared_ptr<Resources> resources;
 		ShadowMapReplacement replacement;
+		winrt::com_ptr<ID3D11ShaderResourceView> unshadowed;
+		float unshadowedFill = 0.f;
+		bool unshadowedFailed = false;
 		uint32_t tracedFrame = UINT32_MAX;
 		bool failed = false;
 	};

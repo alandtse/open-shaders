@@ -70,7 +70,7 @@ if(NATIVE_SHADOW_DXC)
         elseif(
             _name
                 MATCHES
-                "^(IlluminationPipeline|IlluminationRegeneration|IlluminationDenoise)$"
+                "^(IlluminationPipeline|IlluminationDenoise)$"
         )
             set(_contracts
                 "${_native_common_dir}/NativeWaterWaves.hlsli"
@@ -101,11 +101,6 @@ if(NATIVE_SHADOW_DXC)
                     "${_native_common_dir}/NativeRayVisibility.hlsli"
                     "${_native_common_dir}/NativeGeometryMasks.hlsli"
                 )
-            elseif(_name STREQUAL "IlluminationRegeneration")
-                list(
-                    APPEND _contracts
-                    "${_native_common_dir}/NativeRayRegeneration.hlsli"
-                )
             endif()
         elseif(
             _name
@@ -133,6 +128,7 @@ if(NATIVE_SHADOW_DXC)
             set(_entry -E ${_name})
             set(_contracts
                 "${_native_common_dir}/DirectLightingABI.hlsli"
+                "${_native_common_dir}/IlluminationReceiver.hlsli"
                 "${_native_common_dir}/IlluminationHit.hlsli"
                 "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
                 "${_native_common_dir}/IlluminationSampling.hlsli"

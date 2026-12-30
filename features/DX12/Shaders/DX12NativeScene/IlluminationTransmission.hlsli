@@ -139,16 +139,17 @@ float3 SceneTint(RaytracingAccelerationStructure scene, RaytracingAccelerationSt
 	return tint;
 }
 
-/** @brief Finds a moving object on a ray, testing its cutouts. */
-bool MovingOccluded(RaytracingAccelerationStructure scene, RayDesc ray)
+/** @brief Tests caster opacity using the same cutout coverage as the receiver pass. */
+bool CasterOccluded(RaytracingAccelerationStructure scene, RayDesc ray, bool moving)
 {
 #if defined(RTI_PIPELINE)
-	return IntersectsNativeScene(scene, ray, true);
+	return IntersectsNativeScene(scene, ray, moving);
 #else
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-	query.TraceRayInline(scene, RAY_FLAG_NONE, kDynamicCaster, ray);
+	query.TraceRayInline(scene, RAY_FLAG_NONE, moving ? kDynamicCaster : kStaticCasters, ray);
 	while (query.Proceed()) {
-		if (AcceptCutout(true, query.CandidateInstanceIndex(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
+		const uint index = moving ? query.CandidateInstanceIndex() : query.CandidateInstanceID();
+		if (AcceptCutout(moving, index, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
 			query.CommitNonOpaqueTriangleHit();
 	}
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -192,7 +193,7 @@ float3 StaticLampTransmittance(RaytracingAccelerationStructure scene, RayDesc ra
 	const float reach = ray.TMax;
 	const float clearance = FixtureClearance(packedClearance);
 	ray.TMax = reach - clearance;
-	if (ray.TMax > ray.TMin && IntersectsNativeScene(scene, ray))
+	if (ray.TMax > ray.TMin && CasterOccluded(scene, ray, false))
 		return 0;
 	const RayDesc open = ray;
 	[branch] if (StaticCount && reference != kHitAnyFixture && clearance > kLampCore)
@@ -220,7 +221,7 @@ float3 MovingLampTransmittance(RaytracingAccelerationStructure movingScene, RayD
 	ray.TMax = reach - (packedClearance >= kDirectCarriedLamp ? ownMesh : 0.0f);
 	if (ray.TMax <= ray.TMin || !NativeRayMayIntersectBounds(ray, movingMin, movingMax))
 		return 1;
-	if (MovingOccluded(movingScene, ray))
+	if (CasterOccluded(movingScene, ray, true))
 		return 0;
 	[branch] if (glass & kDirectMovingGlass) return GlassTransmittance(movingScene, true, open, true);
 	return 1;
@@ -281,7 +282,7 @@ float3 SunTransmittance(RaytracingAccelerationStructure scene, RaytracingAcceler
 	if (opening <= 0 || (needsWindow && nearest == kNativeRayMaxDistance))
 		return 0;
 	const bool crossesMoving = hasMoving && NativeRayMayIntersectBounds(ray, movingMin, movingMax);
-	moverBlocks = crossesMoving && MovingOccluded(movingScene, ray);
+	moverBlocks = crossesMoving && CasterOccluded(movingScene, ray, true);
 	[branch] if (coloured)
 		pane *= SceneTint(scene, movingScene, crossesMoving, ray, glass, sharp);
 	return pane * opening;

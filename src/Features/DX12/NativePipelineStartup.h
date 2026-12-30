@@ -18,7 +18,6 @@ namespace DX12Native::Startup
 		Indirect,
 		ShadowFilter,
 		Denoise,
-		Regeneration,
 		Recurrent,
 		Direct,
 		Count
@@ -122,7 +121,6 @@ namespace DX12Native::Startup
 	Program BuildIndirect(ID3D12Device* device, bool illumination);
 	Program BuildShadowFilter(ID3D12Device* device, bool illumination);
 	Program BuildDenoise(ID3D12Device* device, bool illumination);
-	Program BuildRegeneration(ID3D12Device* device, bool illumination);
 	Program BuildRecurrent(ID3D12Device* device, bool illumination);
 	Program BuildDirect(ID3D12Device* device, bool illumination);
 

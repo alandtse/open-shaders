@@ -47,24 +47,41 @@ namespace DX12Native
 		};
 		static_assert(KernelCount == Shaders::kRecurrent.size() && KernelCount == Startup::kRecurrentKernels);
 
+		struct FilterConstants
+		{
+			DX12::NativeFilterSettings settings;
+			uint32_t padding[2]{};
+		};
+		static_assert(sizeof(FilterConstants) == 32);
+
 		struct Constants
 		{
 			uint32_t width, height, frame, history;
 			float jitterX, jitterY;
-			uint32_t signals, writeBack;
+			uint32_t signals, performance;
 			float4 corner, column, row;
 			Matrix previousViewProjection;
+			FilterConstants gi, ao, reflection;
 		};
 		constexpr UINT kWords = sizeof(Constants) / sizeof(uint32_t);
-		static_assert(kWords == 36);
+		static_assert(kWords == 60);
 
 		struct BlurPass
 		{
-			uint32_t index;
-			float scale;
+			uint32_t index, glow;
+			int32_t reflectionStep;
 		};
-		// The second pass covers the gaps the first one leaves, so it needs less reach.
-		constexpr std::array kBlurs{ BlurPass{ 0, 1.0f }, BlurPass{ 1, 0.6f } };
+		constexpr UINT kBlurWords = sizeof(BlurPass) / sizeof(uint32_t);
+		constexpr UINT kTableWords = 1, kMaxRootWords = 64;
+		static_assert(kWords + kBlurWords + kTableWords <= kMaxRootWords);
+
+		uint32_t PerformanceMask(const DX12::IlluminationSettings& settings)
+		{
+			using Mode = DX12::ReconstructionMode;
+			return (settings.giMode == Mode::Performance ? kHitGI : 0u) |
+			       (settings.aoMode == Mode::Performance ? kHitAO : 0u) |
+			       (settings.reflectionMode == Mode::Performance ? kHitReflection : 0u);
+		}
 
 		/** @brief A texture together with the state the command list leaves it in. */
 		struct Surface
@@ -72,15 +89,16 @@ namespace DX12Native
 			ID3D12Resource* resource = nullptr;
 			D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
 			winrt::com_ptr<ID3D12Resource> owner;
-			std::unique_ptr<WrappedResource> shared;
+			std::shared_ptr<WrappedResource> shared;
 		};
 
 		struct Step
 		{
 			Kernel kernel;
-			BlurPass blur;
+			uint32_t pass;
 			std::array<Surface*, kReadViews> reads;
 			std::array<Surface*, kWriteViews> writes;
+			bool single = false;
 		};
 
 		/** @brief Everything one signal group carries from frame to frame. */
@@ -98,7 +116,7 @@ namespace DX12Native
 		CD3DX12_ROOT_PARAMETER params[RootCount]{};
 		params[Views].InitAsDescriptorTable(UINT(std::size(ranges)), ranges);
 		params[Frame].InitAsConstants(kWords, 0);
-		params[Blur].InitAsConstants(sizeof(BlurPass) / sizeof(uint32_t), 1);
+		params[Blur].InitAsConstants(kBlurWords, 1);
 		const CD3DX12_ROOT_SIGNATURE_DESC signature(RootCount, params);
 		winrt::com_ptr<ID3DBlob> serialized, errors;
 		DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put()));
@@ -132,25 +150,56 @@ namespace DX12Native
 		float jitterX = 0, jitterY = 0;
 		bool valid = false;
 
-		State(const GraphicsBackend& backend, const IlluminationFilterInputs& inputs) :
+		State(const GraphicsBackend& backend, const IlluminationFilterInputs& inputs, const State* previous) :
 			width(UINT(inputs.diffuse->GetDesc().Width)), height(inputs.diffuse->GetDesc().Height),
 			diffuse((inputs.signals & kDiffuseSignals) != 0), reflections((inputs.signals & kHitReflection) != 0)
 		{
 			auto* device = backend.d3d12Device.get();
 			constexpr uint64_t kLightBytes = 8, kStateBytes = 4, kGuideBytes = 8;
 			constexpr uint64_t kWork = 2 * (kLightBytes + kStateBytes), kKept = kWork + 2 * kGuideBytes;
-			const uint64_t bytes = kWork + (diffuse ? kKept : 0) + (reflections ? kKept + kLightBytes : 0);
-			if (bytes * width * height > VideoMemoryBudget::Query(device, 0).effectiveBytes)
+			const bool addDiffuse = diffuse && (!previous || !previous->diffuse);
+			const bool addReflections = reflections && (!previous || !previous->reflections);
+			const uint64_t bytes = (previous ? 0 : kWork) + (addDiffuse ? kKept : 0) + (addReflections ? kKept + kLightBytes : 0);
+			const uint64_t tiles = uint64_t((width + kChangeTile - 1) / kChangeTile) * ((height + kChangeTile - 1) / kChangeTile);
+			constexpr uint64_t kTileBytes = 2 * 3 * kLightBytes;
+			if (bytes * width * height + (addDiffuse ? tiles * kTileBytes : 0) > VideoMemoryBudget::Query(device, 0).effectiveBytes)
 				DX::ThrowIfFailed(E_OUTOFMEMORY);
-			program = Startup::AcquireOrBuild(device, Startup::Stage::Recurrent, Startup::BuildRecurrent);
+			// The target set owns the input textures. Rebuild only the bindings and newly enabled groups.
+			// In-flight frames keep the old heap and their references to the same queue-ordered resources.
+			if (previous) {
+				program = previous->program;
+				light = previous->light;
+				state = previous->state;
+				index = previous->index;
+				lastFrame = previous->lastFrame;
+				lastScope = previous->lastScope;
+				lastSignals = previous->lastSignals;
+				jitterX = previous->jitterX;
+				jitterY = previous->jitterY;
+				valid = previous->valid;
+				if (diffuse && previous->diffuse) {
+					change = previous->change;
+					spread = previous->spread;
+					flow = previous->flow;
+					diffuseHistory = previous->diffuseHistory;
+				}
+				if (reflections && previous->reflections) {
+					reflectionHistory = previous->reflectionHistory;
+					published = previous->published;
+				}
+			} else {
+				program = Startup::AcquireOrBuild(device, Startup::Stage::Recurrent, Startup::BuildRecurrent);
+			}
 			Adopt(rawDiffuse, inputs.diffuse, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			Adopt(rawSpecular, inputs.specular, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			Adopt(distances, inputs.distances, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			Adopt(receivers, inputs.receivers, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			for (size_t i = 0; i < 2; ++i) {
-				Create(device, light[i], kLight, L"RaytracedIllumination::RecurrentLight");
-				Create(device, state[i], kState, L"RaytracedIllumination::RecurrentState");
-				if (diffuse) {
+				if (!previous) {
+					Create(device, light[i], kLight, L"RaytracedIllumination::RecurrentLight");
+					Create(device, state[i], kState, L"RaytracedIllumination::RecurrentState");
+				}
+				if (addDiffuse) {
 					Create(device, change[i], kChange, L"RaytracedIllumination::LightChange", kChangeTile);
 					Create(device, spread[i], kLight, L"RaytracedIllumination::SpreadLight", kChangeTile);
 					Create(device, flow[i], kLight, L"RaytracedIllumination::LightFlow", kChangeTile);
@@ -158,13 +207,13 @@ namespace DX12Native
 					Create(device, diffuseHistory[i].state, kState, L"RaytracedIllumination::RecurrentDiffuseState");
 					Share(backend, diffuseHistory[i].light, "RaytracedIllumination::RecurrentDiffuse");
 				}
-				if (reflections) {
+				if (addReflections) {
 					Create(device, reflectionHistory[i].guide, kGuide, L"RaytracedIllumination::RecurrentReflectionGuide");
 					Create(device, reflectionHistory[i].state, kState, L"RaytracedIllumination::RecurrentReflectionState");
 					Create(device, reflectionHistory[i].light, kLight, L"RaytracedIllumination::RecurrentReflection");
 				}
 			}
-			if (reflections)
+			if (addReflections)
 				Share(backend, published, "RaytracedIllumination::RecurrentReflectionOutput");
 			for (size_t i = 0; i < steps.size(); ++i)
 				Plan(steps[i], i);
@@ -193,7 +242,7 @@ namespace DX12Native
 			description.ArraySize = description.MipLevels = description.SampleDesc.Count = 1;
 			description.Format = kLight;
 			description.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-			surface.shared = std::make_unique<WrappedResource>(description, backend.d3d11Device.get(), backend.d3d12Device.get(), name);
+			surface.shared = std::make_shared<WrappedResource>(description, backend.d3d11Device.get(), backend.d3d12Device.get(), name);
 			surface.resource = surface.shared->resource.get();
 		}
 
@@ -201,8 +250,9 @@ namespace DX12Native
 		void Plan(std::vector<Step>& list, size_t next)
 		{
 			const auto chain = [&](Kernel kernel, History& target, Surface* lightFlow, Surface* extra) {
-				list.push_back({ kernel, kBlurs[0], { &target.guide, &light[0], &state[0], lightFlow }, { &light[1], &state[1], extra } });
-				list.push_back({ kernel, kBlurs[1], { &target.guide, &light[1], &state[1], lightFlow }, { &target.light, &target.state, extra } });
+				list.push_back({ kernel, 0, { &target.guide, &light[0], &state[0], lightFlow }, { &light[1], &state[1], extra } });
+				list.push_back({ kernel, 1, { &target.guide, &light[1], &state[1], lightFlow }, { &target.light, &target.state, extra } });
+				list.push_back({ kernel, 0, { &target.guide, &light[0], &state[0], lightFlow }, { &target.light, &target.state, extra }, true });
 			};
 			if (diffuse) {
 				auto& old = diffuseHistory[next ^ 1];
@@ -258,7 +308,7 @@ namespace DX12Native
 				commands->ResourceBarrier(count, barriers.data());
 		}
 
-		Constants BuildConstants(const IlluminationFilterInputs& inputs, bool writeBack)
+		Constants BuildConstants(const IlluminationFilterInputs& inputs)
 		{
 			const auto& camera = globals::game::frameBufferCached.nonVR;
 			const auto* graphics = globals::game::graphicsState;
@@ -269,9 +319,19 @@ namespace DX12Native
 			const std::array offset{ rays.eye.x + camera.CameraPosAdjust.x - camera.CameraPreviousPosAdjust.x,
 				rays.eye.y + camera.CameraPosAdjust.y - camera.CameraPreviousPosAdjust.y,
 				rays.eye.z + camera.CameraPosAdjust.z - camera.CameraPreviousPosAdjust.z };
-			const Constants constants{ width, height, inputs.frame, contiguous ? inputs.signals & lastSignals & ~inputs.resetSignals : 0u,
-				jitterX - x, jitterY - y, inputs.signals, uint32_t(writeBack), rays.corner, rays.column, rays.row,
-				Matrix(TranslateInput(camera.CameraPreviousViewProjUnjittered, offset)) };
+			const auto& settings = *inputs.settings;
+			auto history = contiguous ? inputs.signals & lastSignals & ~inputs.resetSignals : 0u;
+			const auto checkHistory = [&](const DX12::NativeFilterSettings& filter, uint32_t signal) {
+				if (!filter.historyFrames || filter.historyWeight <= 0.f)
+					history &= ~signal;
+			};
+			checkHistory(settings.giNative, kHitGI);
+			checkHistory(settings.aoNative, kHitAO);
+			checkHistory(settings.reflectionNative, kHitReflection);
+			const Constants constants{ width, height, inputs.frame, history,
+				jitterX - x, jitterY - y, inputs.signals, PerformanceMask(settings) & inputs.signals, rays.corner, rays.column, rays.row,
+				Matrix(TranslateInput(camera.CameraPreviousViewProjUnjittered, offset)),
+				{ settings.giNative }, { settings.aoNative }, { settings.reflectionNative } };
 			valid = true;
 			lastFrame = inputs.frame;
 			lastScope = inputs.scope;
@@ -281,34 +341,42 @@ namespace DX12Native
 			return constants;
 		}
 
-		void Dispatch(ID3D12GraphicsCommandList* commands, const IlluminationFilterInputs& inputs, bool writeBack, IlluminationOutputs& outputs)
+		void Dispatch(ID3D12GraphicsCommandList* commands, const IlluminationFilterInputs& inputs, IlluminationOutputs& outputs)
 		{
-			const auto constants = BuildConstants(inputs, writeBack);
+			const auto constants = BuildConstants(inputs);
 			index ^= 1;
 			ID3D12DescriptorHeap* heaps[]{ heap.get() };
 			commands->SetDescriptorHeaps(1, heaps);
 			commands->SetComputeRootSignature(program.root.get());
 			commands->SetComputeRoot32BitConstants(Frame, kWords, &constants, 0);
 			CD3DX12_GPU_DESCRIPTOR_HANDLE table(heap->GetGPUDescriptorHandleForHeapStart(), INT(index * steps[0].size() * kViews), descriptorSize);
+			const auto native = inputs.signals & ~constants.performance;
+			const int32_t stepSize = (inputs.quarter & kHitReflection) ? int32_t(kIlluminationScale) : 1;
+			const int32_t reflectionStep = (inputs.checker & kHitReflection) ? -stepSize : stepSize;
 			for (const auto& step : steps[index]) {
+				const auto views = table;
+				table.Offset(INT(kViews), descriptorSize);
+				if (step.kernel == Change && !(inputs.signals & kHitGI))
+					continue;
+				if (step.kernel == BlurDiffuse || step.kernel == BlurReflections) {
+					const auto groupMask = step.kernel == BlurDiffuse ? kDiffuseSignals : kHitReflection;
+					if (step.single != ((native & groupMask) == 0))
+						continue;
+				}
 				Move(commands, step.reads, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 				Move(commands, step.writes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 				commands->SetPipelineState(program.recurrent[step.kernel].get());
-				commands->SetComputeRootDescriptorTable(Views, table);
-				commands->SetComputeRoot32BitConstants(Blur, sizeof(step.blur) / sizeof(uint32_t), &step.blur, 0);
+				commands->SetComputeRootDescriptorTable(Views, views);
+				const BlurPass pass{ step.pass, uint32_t(inputs.settings->reflectionEdgeGlow), reflectionStep };
+				commands->SetComputeRoot32BitConstants(Blur, kBlurWords, &pass, 0);
 				const UINT group = step.kernel == Change ? kChangeTile : kIlluminationGroup;
 				commands->Dispatch((width + group - 1) / group, (height + group - 1) / group, 1);
-				table.Offset(INT(kViews), descriptorSize);
 			}
 			auto& next = diffuseHistory[index].light;
 			Surface* const raw[]{ &rawDiffuse, &rawSpecular, &distances };
 			Move(commands, raw, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			Surface* const results[]{ next.resource ? &next : nullptr, next.resource ? &diffuseHistory[index ^ 1].light : nullptr, published.resource ? &published : nullptr };
 			Move(commands, results, D3D12_RESOURCE_STATE_COMMON);
-			if (writeBack) {
-				const auto written = CD3DX12_RESOURCE_BARRIER::UAV(rawDiffuse.resource);
-				commands->ResourceBarrier(1, &written);
-			}
 			if (next.shared)
 				outputs.diffuse = next.shared->srv;
 			if (published.shared)
@@ -317,7 +385,7 @@ namespace DX12Native
 	};
 
 	uint32_t IlluminationRecurrent::Record(const GraphicsBackend& backend, ID3D12GraphicsCommandList* commands,
-		const IlluminationFilterInputs& inputs, bool writeBack, IlluminationOutputs& outputs, std::shared_ptr<void>& retain)
+		const IlluminationFilterInputs& inputs, IlluminationOutputs& outputs, std::shared_ptr<void>& retain)
 	{
 		if (!inputs.signals) {
 			active.reset();
@@ -330,16 +398,16 @@ namespace DX12Native
 		CS_GPU_PASS("RaytracedIllumination::Recurrent");
 		if (!active || active->diffuse != ((inputs.signals & kDiffuseSignals) != 0) || active->reflections != ((inputs.signals & kHitReflection) != 0)) {
 			try {
-				active = std::make_shared<State>(backend, inputs);
+				active = std::make_shared<State>(backend, inputs, active.get());
 				retry = {};
 			} catch (...) {
 				active.reset();
-				retry.Fail(variant, "Recurrent denoiser unavailable. Using the native filter.");
+				retry.Fail(variant, "Native reconstruction unavailable. Using the fallback filter.");
 				return 0;
 			}
 		}
 		retain = active;
-		active->Dispatch(commands, inputs, writeBack, outputs);
+		active->Dispatch(commands, inputs, outputs);
 		return inputs.signals;
 	}
 }

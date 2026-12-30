@@ -18,7 +18,8 @@ cbuffer IlluminationInputs : register(b0)
 	row_major float4x4 ViewProjection;
 	row_major float4x4 InverseViewProjection;
 	float4 CameraAdjust;
-	float4 Eye;
+	float3 Eye;
+	uint SunMode;
 	float4 MovingMin;
 	float4 MovingMax;
 	uint2 Size;

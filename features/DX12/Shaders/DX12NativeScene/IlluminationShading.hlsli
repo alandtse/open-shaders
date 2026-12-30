@@ -59,10 +59,13 @@ uint GlassScenes()
 
 float3 SunArrival(float3 world, float3 direction)
 {
-	if (!(Flags & kHitShadows))
+	if (SunMode == kSecondarySunOff)
 		return 1;
 	if (!(Flags & kHitTracedLamps))
 		return Visible(world, direction, kNativeRayMaxDistance);
+	// Outdoor bounces use the same cutout and glass rules as the primary directional light.
+	if (SunMode == kSecondarySunExterior)
+		return LampRayTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, SunRay(world, direction), 0, 0, MovingMin, MovingMax, GlassScenes());
 	bool moverBlocks;
 	const float3 sun = SunTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, world, direction, MovingMin, MovingMax, (Flags & kHitTranslucent) != 0, GlassScenes(), false, (Flags & kHitWindowSun) != 0, moverBlocks);
 	return moverBlocks ? 0.0f : sun;

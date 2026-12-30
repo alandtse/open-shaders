@@ -6,7 +6,6 @@ set(NATIVE_DXIL_OUTPUT_NAMES
     IlluminationStaticGuide
     IlluminationShadowFilter
     IlluminationDenoise
-    IlluminationRegeneration
     MeasureLightChange
     AccumulateDiffuse
     BlurDiffuse

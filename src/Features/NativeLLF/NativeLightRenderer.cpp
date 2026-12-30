@@ -222,8 +222,9 @@ namespace NativeLLF
 			geometry.FirstPerson = 1;
 			geometry.WorldEyePosition = float4{ worldEye[0].x, worldEye[0].y, worldEye[0].z, 0.0f };
 		}
-		if (frame != UINT32_MAX && frame == publishedFrame && visibilityAttemptFrame != frame &&
-			geometryInventory && geometryInventory->revision == publishedInventoryRevision && worldGeometry && !geometry.FirstPerson) {
+		if (frame != UINT32_MAX && visibilityAttemptFrame != frame && worldGeometry && !geometry.FirstPerson &&
+			((frame == publishedFrame && geometryInventory && geometryInventory->revision == publishedInventoryRevision) ||
+				(!common.ClusteredLightCount && globals::features::dx12Control.WantsDirectLighting()))) {
 			const bool reflection = globals::state && (globals::state->permutationData.ExtraShaderDescriptor &
 														  static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
 			if (!reflection) {

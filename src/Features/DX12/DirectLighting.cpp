@@ -19,6 +19,7 @@
 #include "NativeResourceUpload.h"
 #include "NativeShaders.h"
 #include "State.h"
+#include "Utils/D3D.h"
 #include "VideoMemoryBudget.h"
 
 #include <directx/d3dx12.h>
@@ -32,6 +33,7 @@ namespace DX12Native
 		constexpr UINT kGroupSize = 8;
 		constexpr UINT kInputViews = 2, kOutputViews = 4, kViews = kInputViews + kOutputViews;
 		constexpr uint32_t kFilterToScreen = UINT32_MAX;
+		constexpr std::array kFilterSteps{ 1u, 2u, 4u, 8u };
 		constexpr DXGI_FORMAT kFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 		constexpr uint64_t kTexelBytes = 8, kPackedTexelBytes = 4;
 
@@ -87,7 +89,8 @@ namespace DX12Native
 			uint32_t staticTextures, glass, colouredSun;
 			float authoredFill;
 			uint32_t movingCount;
-			uint32_t windowSun;
+			uint32_t windowSun, exterior, reuseScreen;
+			DX12::NativeFilterSettings filter;
 			std::array<uint32_t, 2> reserved;
 		};
 		static_assert(sizeof(Constants) % 16 == 0);
@@ -149,7 +152,8 @@ namespace DX12Native
 			Matrix viewProjection;
 			float4 eye, adjust;
 			std::array<std::array<int32_t, 4>, kDirectVolumeCascades> origin{};
-			uint32_t scope = 0, layer = 0;
+			uint32_t scope = 0, layer = 0, frame = 0;
+			uint64_t revision = 0, alphaRevision = 0;
 			bool sun = false, colouredSun = false;
 			DX12::DirectLightingSettings settings;
 		};
@@ -321,19 +325,21 @@ namespace DX12Native
 			constants.height = receiver.height;
 			constants.stamp = globals::state->frameCount + 1u;
 			constants.moving = receiver.characters ? 1u : 0u;
-			constants.samples = uint32_t(settings.samples);
+			constants.samples = uint32_t(std::round(settings.samples));
+			constants.filter = settings.filter;
 			constants.contactLength = settings.contactShadows ? settings.contactLength : 0.0f;
 			constants.microShadows = settings.microShadows;
 			constants.authoredFill = globals::features::dx12Control.AuthoredFill();
-			const auto* scene = globals::game::smState->shadowSceneNode[0];
+			constants.exterior = globals::game::tes && !globals::game::tes->interiorCell;
+			const auto* scene = globals::game::smState ? globals::game::smState->shadowSceneNode[0] : nullptr;
 			const auto* sunLight = scene ? scene->GetRuntimeData().sunLight : nullptr;
 			auto* directional = sunLight ? skyrim_cast<RE::NiDirectionalLight*>(sunLight->light.get()) : nullptr;
-			if (directional && globals::features::interiorSun.IsActiveInteriorSun()) {
+			if (settings.dominantLight && directional && (constants.exterior || globals::features::interiorSun.IsActiveInteriorSun())) {
 				auto toSun = -directional->GetWorldDirection();
 				if (toSun.Unitize() > FLT_EPSILON) {
-					constants.sun = { toSun.x, toSun.y, toSun.z, SunSpread(settings.sunSoftness) };
+					constants.sun = { toSun.x, toSun.y, toSun.z, settings.stochastic ? SunSpread(settings.sunSoftness) : 0.0f };
 					constants.sunEnabled = 1;
-					constants.windowSun = globals::features::interiorSun.SunNeedsWindow();
+					constants.windowSun = !constants.exterior && globals::features::interiorSun.SunNeedsWindow();
 				}
 			}
 			constants.colouredSun = settings.colouredShadows && receiver.scene->illumination && constants.sunEnabled;
@@ -341,6 +347,9 @@ namespace DX12Native
 			for (uint32_t cascade = 0; cascade < kDirectVolumeCascades; ++cascade)
 				next.origin[cascade] = DirectVolumeOrigin(next.eye, cascade);
 			next.scope = receiver.scene->scope;
+			next.frame = receiver.frame;
+			next.revision = receiver.scene->ShadowRevision();
+			next.alphaRevision = receiver.cutouts->staticRevision;
 			next.sun = constants.sunEnabled != 0;
 			next.colouredSun = constants.colouredSun != 0;
 			next.settings = settings;
@@ -354,6 +363,8 @@ namespace DX12Native
 			constants.origin = next.origin;
 			constants.previousOrigin = previous.origin;
 			constants.historyValid = valid;
+			constants.reuseScreen = valid && previous.frame + 1u == next.frame &&
+			                        previous.revision == next.revision && previous.alphaRevision == next.alphaRevision;
 			constants.signalCurrent = kDirectSignalLayer + next.layer;
 			constants.signalPrevious = kDirectSignalLayer + (next.layer ^ 1u);
 			constants.guideCurrent = kDirectGuideLayer + next.layer;
@@ -438,9 +449,12 @@ namespace DX12Native
 			list->ResourceBarrier(UINT(std::size(outputs)), outputs);
 			list->SetPipelineState(program.direct[World].get());
 			list->Dispatch(kDirectVolumeGroups, kDirectVolumeGroups, kDirectVolumeGroups * kDirectVolumeCascades);
-			const auto written = CD3DX12_RESOURCE_BARRIER::UAV(targets.work.get());
+			const D3D12_RESOURCE_BARRIER written[]{
+				CD3DX12_RESOURCE_BARRIER::UAV(targets.work.get()),
+				CD3DX12_RESOURCE_BARRIER::UAV(targets.packed.get())
+			};
 			const auto screen = [&](Kernel kernel) {
-				list->ResourceBarrier(1, &written);
+				list->ResourceBarrier(UINT(std::size(written)), written);
 				list->SetPipelineState(program.direct[kernel].get());
 				list->Dispatch(Groups(targets.width), Groups(targets.height), 1);
 			};
@@ -449,18 +463,23 @@ namespace DX12Native
 				screen(Denoise);
 			};
 			screen(Trace);
-			if (settings.denoise) {
-				screen(settings.recurrent ? AccumulateSparse : Accumulate);
-				filter({ constants.signalCurrent, 0, 1 });
-				filter({ 0, 1, 2 });
-				if (settings.recurrent) {
-					filter({ 1, kFilterToScreen, 4 });
-				} else {
-					filter({ 1, 0, 4 });
-					filter({ 0, kFilterToScreen, 8 });
+			const bool reconstruct = settings.mode != DX12::ReconstructionMode::Off;
+			const bool performance = settings.mode == DX12::ReconstructionMode::Performance;
+			uint32_t source = kDirectScratchLayer;
+			if (reconstruct && settings.filter.historyFrames && settings.filter.historyWeight > 0.f) {
+				screen(performance ? AccumulateSparse : Accumulate);
+				source = settings.filter.historyFrames == 1 ? kDirectSecondScratch : constants.signalCurrent;
+			}
+			if (reconstruct && settings.filter.spatialStrength > 0.f) {
+				const size_t count = kFilterSteps.size() - size_t(performance);
+				for (size_t i = 0; i < count; ++i) {
+					const auto scratch = source == kDirectScratchLayer ? kDirectSecondScratch : kDirectScratchLayer;
+					const auto target = i + 1 == count ? kFilterToScreen : scratch;
+					filter({ source, target, kFilterSteps[i] });
+					source = target;
 				}
 			} else {
-				filter({ kDirectScratchLayer, kFilterToScreen, 0 });
+				filter({ source, kFilterToScreen, 0 });
 			}
 			for (auto& barrier : outputs)
 				std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
@@ -495,6 +514,8 @@ namespace DX12Native
 	void DirectLightingPass::Reset()
 	{
 		replacement.Stop();
+		unshadowed = nullptr;
+		unshadowedFailed = false;
 		failed = false;
 		tracedFrame = UINT32_MAX;
 		if (auto held = std::move(resources)) {
@@ -517,11 +538,14 @@ namespace DX12Native
 		if (failed || !receiver || !receiver->scene || !receiver->scene->acceleration || !receiver->receiverDepth ||
 			!receiver->cutouts || !receiver->width || !receiver->height)
 			return false;
+		const auto settings = globals::features::dx12Control.GetIlluminationSettings().direct;
+		if (!settings.enabled || !settings.shadows)
+			return false;
+		EndUnshadowed();
 		CS_GPU_PASS("DirectLighting::Trace");
 		try {
 			if (!resources)
 				resources = std::make_shared<Resources>(backend);
-			const auto settings = globals::features::dx12Control.GetIlluminationSettings().direct;
 			auto* slot = resources->Begin(receiver->width, receiver->height);
 			if (!slot)
 				return false;
@@ -539,6 +563,50 @@ namespace DX12Native
 		}
 	}
 
+	void DirectLightingPass::SubmitUnshadowed(uint32_t frame)
+	{
+		if (resources || failed)
+			Reset();
+		auto* device = globals::d3d::device;
+		if (!device || unshadowedFailed) {
+			replacement.Stop();
+			return;
+		}
+		replacement.Deliver(frame);
+		const float fill = globals::features::dx12Control.AuthoredFill();
+		if (unshadowed && unshadowedFill == fill)
+			return;
+		try {
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = desc.Height = desc.MipLevels = desc.SampleDesc.Count = 1;
+			desc.ArraySize = kDirectUnshadowedSlices;
+			desc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+			desc.Usage = D3D11_USAGE_IMMUTABLE;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			const float4 options{ 0.f, 0.f, fill, 1.f };
+			std::array<D3D11_SUBRESOURCE_DATA, kDirectUnshadowedSlices> data{};
+			data.fill({ &options, sizeof(options), 0 });
+			winrt::com_ptr<ID3D11Texture2D> texture;
+			DX::ThrowIfFailed(device->CreateTexture2D(&desc, data.data(), texture.put()));
+			Util::SetResourceName(texture.get(), "DirectLighting::Unshadowed");
+			winrt::com_ptr<ID3D11ShaderResourceView> view;
+			DX::ThrowIfFailed(device->CreateShaderResourceView(texture.get(), nullptr, view.put()));
+			Util::SetResourceName(view.get(), "DirectLighting::Unshadowed SRV");
+			unshadowed = std::move(view);
+			unshadowedFill = fill;
+		} catch (const std::exception& error) {
+			logger::error("[Direct Lighting] Cannot bind unshadowed lighting: {}. Shadow maps return until the next reset.", error.what());
+			unshadowedFailed = true;
+			replacement.Stop();
+		}
+	}
+
+	void DirectLightingPass::EndUnshadowed()
+	{
+		if (unshadowed || unshadowedFailed)
+			Reset();
+	}
+
 	LampClearances DirectLightingPass::Clearances(uint32_t frame) const
 	{
 		return resources && tracedFrame == frame ? resources->clearances : LampClearances{};
@@ -546,14 +614,18 @@ namespace DX12Native
 
 	ID3D11ShaderResourceView* DirectLightingPass::VolumeView(uint32_t frame) const
 	{
-		return resources && resources->current && replacement.Active(frame) ? resources->current->volume->srv : nullptr;
+		if (!replacement.Active(frame))
+			return nullptr;
+		if (unshadowed)
+			return unshadowed.get();
+		return resources && resources->current ? resources->current->volume->srv : nullptr;
 	}
 
 	void DirectLightingPass::Bind(uint32_t frame)
 	{
 		auto* context = globals::d3d::context;
 		auto* volume = VolumeView(frame);
-		ID3D11ShaderResourceView* views[]{ volume && tracedFrame == frame ? resources->current->screen->srv : nullptr, volume };
+		ID3D11ShaderResourceView* views[]{ volume && resources && tracedFrame == frame ? resources->current->screen->srv : nullptr, volume };
 		static_assert(DIRECT_LIGHTING_VOLUME_SLOT == DIRECT_LIGHTING_SCREEN_SLOT + 1);
 		context->PSSetShaderResources(DIRECT_LIGHTING_SCREEN_SLOT, UINT(std::size(views)), views);
 		BindCompute(context, frame);

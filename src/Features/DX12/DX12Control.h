@@ -67,7 +67,7 @@ struct DX12Control final : OverlayFeature
 	std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
 	/** @brief Keeps native defines out of shared vertex permutations. */
 	std::vector<std::string_view> GetPixelOnlyShaderDefines() override;
-	/** @brief Explains which settings of another feature have no effect while interiors are traced. */
+	/** @brief Explains which settings of another feature have no effect while direct lighting replaces shadow maps. */
 	const char* GetPartialReplacementNote(std::string_view feature) const override;
 	/** @copydoc Feature::OnSkyAmbientColors */
 	void OnSkyAmbientColors(std::span<RE::NiColor> a_colors) override;
@@ -91,7 +91,7 @@ struct DX12Control final : OverlayFeature
 	DX12Native::RendererMode GetActiveMode() const;
 	bool ExecutesRaytracedIllumination() const { return IsActive() && GetActiveMode() == DX12Native::RendererMode::RaytracedIllumination; }
 	DX12::IlluminationSettings GetIlluminationSettings() const { return illumination.load(std::memory_order_relaxed); }
-	/** @brief Whether interiors should trace direct light now. Outdoor cells still use shadow maps. */
+	/** @brief Whether the current world should use unified direct lighting. */
 	bool WantsDirectLighting() const;
 	/** @brief Whether traced visibility stands in for every shadow map this frame. */
 	bool ReplacesShadowMaps() const;

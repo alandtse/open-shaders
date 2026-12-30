@@ -3,6 +3,7 @@
 #include "DirectLighting.h"
 #include "Utils/AsyncShaderSet.h"
 
+#include <atomic>
 #include <d3d11_4.h>
 #include <memory>
 
@@ -63,12 +64,17 @@ namespace DX12Native
 			std::shared_ptr<const TopLevel>, std::shared_ptr<const CharacterCasterFrame>);
 		/** @brief Order the deferred composite after the GPU writes without waiting on the CPU. */
 		IlluminationOutputs Acquire();
+		/** @brief Signals reconstructed by the main filter on the last submission. */
+		uint32_t ReconstructionMask() const { return reconstructed.load(std::memory_order_relaxed); }
+		/** @brief Requested signals that needed the compact filter or a spatial resolve. */
+		uint32_t FallbackMask() const { return fallback.load(std::memory_order_relaxed); }
 
 	private:
 		struct Resources;
 		winrt::com_ptr<ID3D11ComputeShader> prepare;
 		Util::AsyncShaderSet shaders;
 		std::shared_ptr<Resources> resources;
+		std::atomic<uint32_t> reconstructed{}, fallback{};
 		bool failed = false;
 	};
 }

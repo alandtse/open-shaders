@@ -19,6 +19,7 @@ namespace DX12Native
 #	define DIRECT_INDEX uint
 #endif
 	DIRECT_UINT kDirectVolumeSide = 96u;
+	DIRECT_UINT kDirectUnshadowedSlices = 2u;
 	DIRECT_UINT kDirectVolumeCascades = 3u;
 	// The lit fraction comes first, then the colour of the sun that arrives.
 	DIRECT_UINT kDirectVolumeSunSlice = kDirectVolumeSide * kDirectVolumeCascades;
@@ -26,7 +27,7 @@ namespace DX12Native
 	DIRECT_UINT kDirectVolumeSlices = kDirectVolumeOriginSlice + 1u;
 	// Half floats hold integers exactly only up to 2048, so a cell origin is stored in two parts.
 	DIRECT_UINT kDirectOriginRadix = 1024u;
-	// Options texel of the origin slice: X micro-shadow strength, Y sun tint enabled, Z unshadowed fill.
+	// Options texel of the origin slice: X micro-shadow strength, Y sun tint enabled, Z unshadowed fill, W distant sun visibility.
 	DIRECT_UINT kDirectOptionsTexel = kDirectVolumeCascades * 2u;
 	/** @brief Cell size of a volume cascade in game units, finest first. */
 	DIRECT_FUNCTION float DirectVolumeCell(DIRECT_INDEX cascade)
@@ -41,6 +42,7 @@ namespace DX12Native
 
 	DIRECT_UINT kDirectScratchLayer = 0u;
 	DIRECT_UINT kDirectScratchLayers = 2u;
+	DIRECT_UINT kDirectSecondScratch = kDirectScratchLayer + 1u;
 	DIRECT_UINT kDirectSignalLayer = 2u;
 	DIRECT_UINT kDirectGuideLayer = 4u;
 	// Unshadowed lamp light of each guide layer.

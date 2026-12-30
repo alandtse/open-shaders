@@ -581,7 +581,7 @@ namespace NativeLLF
 		};
 		uint32_t frame = 0, scope = 0, interval = 1, workloadStage = 0;
 		double workloadPressure = 0;
-		bool rtShadowsOverdrive = false, tracedVisibility = false;
+		bool rtShadowsOverdrive = false, tracedVisibility = false, perLightVisibility = true;
 		std::optional<RE::NiPoint3> playerPosition;
 		uintptr_t sceneIdentity = 0;
 		uint64_t preparedRevision = 0, settingsRevision = 0, engineEpoch = 0;
@@ -1407,6 +1407,15 @@ namespace NativeLLF
 			AdmitVisualLights();
 			frame->groupingPublications = owner->groupingPublications;
 			frame->backgroundGroupingPublications = owner->groupingPublications;
+			if (!observation->perLightVisibility) {
+				for (size_t i = 0; i < frame->sources.size(); ++i) {
+					auto& light = frame->sources[i].light;
+					light.nativeShadowEligible = false;
+					SetWorldPosition(frame->raster[i], light.position);
+				}
+				PublishPackedInventory();
+				return;
+			}
 			const auto policy = DX12Native::ExecutionPolicy(frame->rtShadowsOverdrive);
 			const auto& grid = observation->residency;
 			auto tiles = std::make_shared<std::vector<DX12::SubcellKey>>();
@@ -1453,8 +1462,10 @@ namespace NativeLLF
 			TracyPlot("NativeLLF.proximityShadowcasters", int64_t(proximityCount));
 #endif
 			uint32_t residentStaticCount = 0;
-			frame->shadowLights.reserve(frame->sources.size());
-			frame->shadowEmitters.reserve(frame->sources.size());
+			if (observation->perLightVisibility) {
+				frame->shadowLights.reserve(frame->sources.size());
+				frame->shadowEmitters.reserve(frame->sources.size());
+			}
 			for (uint32_t i = 0; i < frame->sources.size(); ++i) {
 				const auto& source = frame->sources[i];
 				const auto& light = source.light;
@@ -1793,7 +1804,8 @@ namespace NativeLLF
 		input->settings = scene.NativeLLFSpatialSettings();
 		input->interval = scene.NativeLLFObservationInterval();
 		TracyPlot("DX12.Workload.LightObservationInterval", int64_t(input->interval));
-		input->rtShadowsOverdrive = scene.RTShadowsOverdrive();
+		input->perLightVisibility = scene.UsesPerLightVisibility();
+		input->rtShadowsOverdrive = input->perLightVisibility && scene.RTShadowsOverdrive();
 		input->tracedVisibility = globals::features::dx12Control.ReplacesShadowMaps();
 		if (const auto& direct = globals::features::dx12Control.GetIlluminationSettings().direct; input->tracedVisibility && direct.glowLamps) {
 			input->glowing = scene.GlowingLamps();

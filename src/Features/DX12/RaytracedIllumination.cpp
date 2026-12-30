@@ -22,7 +22,6 @@
 #include "IlluminationMotion.h"
 #include "IlluminationPipeline.h"
 #include "IlluminationRecurrent.h"
-#include "IlluminationRegeneration.h"
 #include "IlluminationSettings.h"
 #include "IlluminationShorePolicy.h"
 #include "IlluminationWater.h"
@@ -70,7 +69,9 @@ namespace DX12Native
 		struct TraceConstants
 		{
 			Matrix viewProjection, inverseViewProjection;
-			float4 adjust, eye;
+			float4 adjust;
+			float3 eye;
+			uint32_t sunMode;
 			DX12Native::CasterBounds::Packed bounds;
 			uint32_t width, height, stamp, frame;
 			uint32_t flags, staticCount, movingCount, staticTextures;
@@ -87,12 +88,12 @@ namespace DX12Native
 			UINT width, height;
 			std::unique_ptr<WrappedResource> receivers, cache, diffuse, specular;
 			winrt::com_ptr<ID3D12DescriptorHeap> heap;
-			IlluminationRegeneration regeneration;
 			IlluminationRecurrent recurrent;
 			IlluminationDenoise denoise;
 			IlluminationOutputs outputs;
 			winrt::com_ptr<ID3D12Resource> distances;
 			DX12::IlluminationSettings lastSettings;
+			uint32_t reconstructed = 0;
 			uint32_t scope = 0;
 			uint64_t geometryRevision = 0, alphaRevision = 0;
 			bool resetHistory = false;
@@ -172,7 +173,7 @@ namespace DX12Native
 			HitUpload upload;
 			std::shared_ptr<const CutoutSet> cutouts;
 			LampClearances clearances;
-			std::shared_ptr<void> regeneration, recurrent, filter;
+			std::shared_ptr<void> recurrent, filter;
 			std::shared_ptr<void> vegetation;
 			D3D12_GPU_VIRTUAL_ADDRESS secondaryScene = 0;
 			uint64_t completion = 0;
@@ -249,7 +250,6 @@ namespace DX12Native
 				slot.scene.reset();
 				slot.vegetation.reset();
 				slot.moving.reset();
-				slot.regeneration.reset();
 				slot.recurrent.reset();
 				slot.filter.reset();
 				slot.targets.reset();
@@ -396,15 +396,18 @@ namespace DX12Native
 			const bool shade = (settings.TraceGI() && settings.offscreenGI) || (reflection && settings.offscreenReflections);
 			const bool hitData = shade || (plan.active && slot.scene->inputs->illuminationCutouts);
 			const bool tracedLamps = globals::features::dx12Control.ReplacesShadowMaps();
+			const bool exterior = globals::game::tes && !globals::game::tes->interiorCell;
+			if (settings.TraceSecondaryShadows() && settings.direct.dominantLight)
+				constants.sunMode = exterior ? kSecondarySunExterior : kSecondarySunInterior;
 			constants.flags = plan.active | settings.OcclusionFlags() | (reflection && settings.TraceWater() ? kHitWater : 0) |
 			                  (settings.offscreenGI ? kHitOffscreenGI : 0) |
 			                  (settings.offscreenReflections ? kHitOffscreenReflection : 0) |
-			                  (settings.secondaryShadows ? kHitShadows : 0) |
+			                  (settings.TraceSecondaryShadows() ? kHitShadows : 0) |
 			                  (slot.moving ? kHitMoving : 0) |
 			                  (tracedLamps ? kHitTracedLamps : 0) |
-			                  (tracedLamps && settings.direct.colouredShadows && (slot.scene->inputs->translucent || (slot.moving && slot.moving->HasTranslucent())) ? kHitTranslucent : 0) |
+			                  (tracedLamps && settings.TraceSecondaryShadows() && settings.direct.colouredShadows && (slot.scene->inputs->translucent || (slot.moving && slot.moving->HasTranslucent())) ? kHitTranslucent : 0) |
 			                  (tracedLamps && settings.direct.glowLamps ? kHitGlowLamps : 0) |
-			                  (tracedLamps && globals::features::interiorSun.SunNeedsWindow() ? kHitWindowSun : 0) |
+			                  (tracedLamps && constants.sunMode == kSecondarySunInterior && globals::features::interiorSun.SunNeedsWindow() ? kHitWindowSun : 0) |
 			                  (slot.targets->distances ? kHitRecordDistances : 0);
 			constants.checkerMask = plan.checker;
 			constants.quarterMask = plan.quarter;
@@ -454,7 +457,7 @@ namespace DX12Native
 			const auto& view = frame.CameraViewInverse;
 			TraceConstants constants{
 				frame.CameraViewProj, frame.CameraViewProjInverse, frame.CameraPosAdjust,
-				{ view.m[0][3], view.m[1][3], view.m[2][3], 1.0f },
+				{ view.m[0][3], view.m[1][3], view.m[2][3] }, kSecondarySunOff,
 				slot.moving ? slot.moving->bounds.Pack() : CasterBounds::Packed{},
 				targets.width, targets.height, globals::state->frameCount + 1u, globals::game::graphicsState->GetFrameCount()
 			};
@@ -475,7 +478,6 @@ namespace DX12Native
 				transition(targets.specular, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
 			};
 			list->ResourceBarrier(UINT(std::size(barriers)), barriers);
-			auto* device = backend.d3d12Device.get();
 			list->SetComputeRootConstantBufferView(Camera, camera->GetGPUVirtualAddress());
 			rayPipeline.Dispatch(list, targets.width, targets.height);
 			targets.outputs = { targets.diffuse->srv, targets.specular->srv, targets.receivers->srv };
@@ -490,16 +492,15 @@ namespace DX12Native
 				IlluminationFilterInputs inputs{
 					targets.receivers->resource.get(), targets.diffuse->resource.get(), targets.specular->resource.get(),
 					targets.distances.get(), constants.frame, targets.scope,
-					plan.regeneration, plan.checker, reset, plan.quarter, &settings
+					plan.reconstruct, plan.checker, reset, plan.quarter, &settings
 				};
-				const auto regenerated = targets.regeneration.Record(device, list, inputs, slot.regeneration);
-				inputs.signals = plan.recurrent;
-				const bool shared = (plan.DenoiseOutputs(regenerated | plan.recurrent) & kHitGI) && (plan.recurrent & (kHitGI | kHitAO));
-				const auto finished = regenerated | targets.recurrent.Record(backend, list, inputs, shared, targets.outputs, slot.recurrent);
-				inputs.signals = plan.DenoiseOutputs(finished);
-				targets.denoise.Record(backend, list, inputs, finished, targets.outputs, slot.filter);
+				const auto finished = targets.recurrent.Record(backend, list, inputs, targets.outputs, slot.recurrent);
+				inputs.signals = plan.FallbackOutputs(finished);
+				const auto bypass = plan.active & ~plan.reconstruct;
+				targets.denoise.Record(backend, list, inputs, finished | bypass, targets.outputs, slot.filter);
 				targets.lastSettings = settings;
-				TracyPlot("DX12.Illumination.Regenerated", int64_t(regenerated));
+				targets.reconstructed = finished;
+				TracyPlot("DX12.Illumination.Reconstructed", int64_t(finished));
 			}
 			for (auto& barrier : barriers)
 				std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
@@ -560,6 +561,8 @@ namespace DX12Native
 	void IlluminationPass::Reset()
 	{
 		failed = false;
+		reconstructed.store(0, std::memory_order_relaxed);
+		fallback.store(0, std::memory_order_relaxed);
 		if (auto held = std::move(resources)) {
 			auto device = held->backend.d3d12Device;
 			auto dependency = FencePoint(held->traced.fence12.get(), held->lastSubmission);
@@ -593,7 +596,7 @@ namespace DX12Native
 			if (!resources)
 				resources = std::make_shared<Resources>(backend);
 			resources->prepare = prepare;
-			const bool guides = plan.active && inputs.albedo && inputs.motion;
+			const bool guides = plan.reconstruct && inputs.albedo && inputs.motion;
 			auto* slot = resources->Begin(inputs.width, inputs.height, guides);
 			if (!slot)
 				return false;
@@ -608,6 +611,9 @@ namespace DX12Native
 			resources->Capture(inputs, *slot->scene, settings.TraceWater());
 			resources->Record(*slot, settings, plan);
 			resources->Execute(*slot);
+			const auto finished = resources->current->reconstructed;
+			reconstructed.store(finished, std::memory_order_relaxed);
+			fallback.store(plan.reconstruct & ~finished, std::memory_order_relaxed);
 			return true;
 		} catch (const std::exception& error) {
 			logger::error("[Raytraced Illumination] {}. Retaining raster lighting until reset.", error.what());

@@ -15,7 +15,27 @@ namespace DirectLighting
 
 	static const float ReceiverTolerance = 0.02;
 	static const float ReceiverToleranceFloor = 4.0;
-	static const float4 OutsideVolume = float4(1.0, 1.0, 1.0, 0.0);
+
+	bool UnshadowedExtent(uint3 extent)
+	{
+#if defined(RAYTRACED_ILLUMINATION) || defined(DIRECT_LIGHTING_CONSUMER)
+		return all(extent == uint3(1, 1, kDirectUnshadowedSlices));
+#else
+		return false;
+#endif
+	}
+
+	/** @brief Direct light without ray visibility uses a small options-only array. */
+	bool IsUnshadowed()
+	{
+#if defined(RAYTRACED_ILLUMINATION) || defined(DIRECT_LIGHTING_CONSUMER)
+		uint3 extent;
+		VolumeVisibility.GetDimensions(extent.x, extent.y, extent.z);
+		return UnshadowedExtent(extent);
+#else
+		return false;
+#endif
+	}
 
 	/** @brief True while traced visibility is bound. The extent check rejects textures left in the slot by another pass. */
 	bool IsActive()
@@ -23,16 +43,22 @@ namespace DirectLighting
 #if defined(NATIVE_LLF) || defined(DIRECT_LIGHTING_CONSUMER)
 		uint3 extent;
 		VolumeVisibility.GetDimensions(extent.x, extent.y, extent.z);
-		return extent.x == kDirectVolumeSide && extent.z == kDirectVolumeSlices;
+		return (extent.x == kDirectVolumeSide && extent.z == kDirectVolumeSlices) || UnshadowedExtent(extent);
 #else
 		return false;
 #endif
 	}
 
+	float4 Options()
+	{
+		const int4 location = IsUnshadowed() ? int4(0, 0, 0, 0) : int4(kDirectOptionsTexel, 0, kDirectVolumeOriginSlice, 0);
+		return VolumeVisibility.Load(location);
+	}
+
 	/** @brief Strength of shadows between the bumps of one surface. Valid only while traced visibility is bound. */
 	float MicroShadowStrength()
 	{
-		return VolumeVisibility.Load(int4(kDirectOptionsTexel, 0, kDirectVolumeOriginSlice, 0)).x;
+		return Options().x;
 	}
 
 	/** @brief Share of an interior's unshadowed directional fill that remains while traced light replaces it. */
@@ -40,7 +66,7 @@ namespace DirectLighting
 	{
 		float fill = 1.0;
 		[branch] if (IsActive())
-			fill = VolumeVisibility.Load(int4(kDirectOptionsTexel, 0, kDirectVolumeOriginSlice, 0)).z;
+			fill = Options().z;
 		return fill;
 	}
 
@@ -105,24 +131,28 @@ namespace DirectLighting
 	}
 
 	/** @brief Samples the finest cascade that holds a position. */
-	float4 SampleFinest(uint firstSlice, float3 worldPosition, float4 outside)
+	float4 SampleFinest(uint firstSlice, float3 worldPosition)
 	{
 		float4 value;
 		[branch] if (SampleCascade(0, firstSlice, worldPosition, value)) return value;
 		[branch] if (SampleCascade(1, firstSlice, worldPosition, value)) return value;
 		[branch] if (SampleCascade(2, firstSlice, worldPosition, value)) return value;
-		return outside;
+		return firstSlice == 0 ? float4(1.0, 1.0, 1.0, Options().w) : 0.0;
 	}
 
 	/** @brief Visibility at an absolute world position, for particles, fog, water and the viewmodel. */
 	float4 SampleVolume(float3 worldPosition)
 	{
-		return SampleFinest(0, worldPosition, OutsideVolume);
+		[branch] if (IsUnshadowed())
+			return 1.0;
+		return SampleFinest(0, worldPosition);
 	}
 
 	/** @brief Distance to step off a surface so that the cells around it lie in front of it. */
 	float SurfaceOffset(float3 worldPosition)
 	{
+		[branch] if (IsUnshadowed())
+			return 0.0;
 		int3 base;
 		float3 fraction;
 		const uint coarsest = kDirectVolumeCascades - 1;
@@ -138,9 +168,9 @@ namespace DirectLighting
 	{
 		static const float darkSun = 0.004;
 		float3 tint = 1.0;
-		[branch] if (IsActive() && VolumeVisibility.Load(int4(kDirectOptionsTexel, 0, kDirectVolumeOriginSlice, 0)).y > 0.0)
+		[branch] if (IsActive() && Options().y > 0.0)
 		{
-			const float4 sun = SampleFinest(kDirectVolumeSunSlice, worldPosition, 0.0);
+			const float4 sun = SampleFinest(kDirectVolumeSunSlice, worldPosition);
 			const float peak = max(sun.r, max(sun.g, sun.b));
 			if (peak > darkSun)
 				tint = sun.rgb / peak;
@@ -178,6 +208,11 @@ namespace DirectLighting
 	/** @brief Per-pixel visibility where the pixel is the traced receiver, otherwise the volume just in front of the surface. */
 	float4 SampleSurface(uint2 pixel, float3 cameraRelativePosition, float3 worldPosition, bool viewmodel, out float3 sunTint)
 	{
+		[branch] if (IsUnshadowed())
+		{
+			sunTint = 1.0;
+			return 1.0;
+		}
 		const float viewDistance = length(cameraRelativePosition);
 		uint3 extent;
 		ScreenVisibility.GetDimensions(extent.x, extent.y, extent.z);

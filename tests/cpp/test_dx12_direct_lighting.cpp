@@ -29,7 +29,7 @@ TEST_CASE("Direct lighting settings survive old and damaged profiles", "[dx12][d
 	using nlohmann::json;
 	CHECK(json::object().get<IlluminationSettings>().direct == DX12::DirectLightingSettings{});
 	IlluminationSettings values;
-	values.direct = { .enabled = false, .allLampsCastShadows = false, .denoise = false, .sizeByReach = false, .contactShadows = false, .colouredShadows = false, .glowLamps = false, .samples = 4.0f, .lampSize = 3.0f, .contactLength = 2.0f, .microShadows = 0.25f, .glowStrength = 2.0f, .sunSoftness = 1.0f, .fixtureClearance = 12.0f };
+	values.direct = { .enabled = false, .allLampsCastShadows = false, .shadows = false, .mode = DX12::ReconstructionMode::Off, .sizeByReach = false, .contactShadows = false, .colouredShadows = false, .glowLamps = false, .samples = 4.0f, .lampSize = 3.0f, .contactLength = 2.0f, .microShadows = 0.25f, .glowStrength = 2.0f, .sunSoftness = 1.0f, .fixtureClearance = 12.0f };
 	CHECK(json(values).get<IlluminationSettings>() == values);
 
 	const json damaged{ { "direct", { { "enabled", "yes" }, { "samples", 900 }, { "lampSize", -4 }, { "sunSoftness", nullptr } } } };
