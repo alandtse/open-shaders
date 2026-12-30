@@ -568,6 +568,8 @@ namespace Overlays
 		auto stem = Util::FileHelpers::SanitizeFileName(std::string(a_name));
 		if (stem.empty())
 			stem = kDefaultOverlayName;
+		// The list of active overlays is separated by commas, so one in a file name would split it there
+		std::ranges::replace(stem, ',', '_');
 		std::string fileName = stem + kIniExtension;
 		for (int suffix = 2; FindOverlay(fileName) || std::filesystem::exists(FolderPath() / Util::PathHelpers::FromUtf8(fileName), ec); ++suffix)
 			fileName = std::format("{}{}{}", stem, suffix, kIniExtension);
