@@ -5,6 +5,7 @@
 #include "Common/Color.hlsli"
 #include "Common/UIComposition.hlsli"
 
+Texture2D<float4> ScenePQ : register(t0);
 RWTexture2D<float4> UITex : register(u0);
 
 cbuffer PerFrame : register(b0)
@@ -36,7 +37,7 @@ cbuffer PerFrame : register(b0)
 
 		// Additive UI leaves colour above alpha, which a PQ-space blend would add to the scene and blow out.
 		const float aIn = UIComposition::EffectiveCoverage(ui);
-		if (aIn > 0.001) {
+		if (aIn > 0.0) {
 			// Pause menu only: raise coverage in the soft AA band to avoid washout.
 			float aOut = aIn;
 			if (fgTweenMenuMidAlphaBoost > 0.5) {
@@ -49,6 +50,13 @@ cbuffer PerFrame : register(b0)
 			float3 uiLinear = Color::SrgbToLinear(max(0, uiStraight));
 			float3 uiBT2020 = Color::BT709ToBT2020(uiLinear);
 			float3 uiNits = uiBT2020 * uiReferenceNits * uiBrightness;
+			if (aIn > ui.a) {
+				// Raising coverage hides part of the background. Include just that
+				// fraction in the glow, in the same gamma space as HDROutputCS.
+				float3 sceneNits = Color::pq::Decode(ScenePQ.Load(int3(dispatchID.xy, 0)).rgb, 1.0);
+				float3 background = Color::LinearToSrgb(sceneNits) * ((aIn - ui.a) / aIn);
+				uiNits = Color::SrgbToLinear(Color::LinearToSrgb(uiNits) + background);
+			}
 			ui.rgb = Color::pq::Encode(uiNits / 10000.0, 10000.0) * aOut;
 			ui.a = aOut;
 		}

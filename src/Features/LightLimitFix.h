@@ -461,4 +461,7 @@ public:
 		static float thunk(RE::BSLight* bsLight, RE::NiPoint3* targetPosition, RE::NiLight* refLight);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
+
+	/** @brief Makes the engine's minimum fade for attaching a light account for ISLMath::InverseSquareFadeScale. */
+	static void PatchMinimumFade();
 };

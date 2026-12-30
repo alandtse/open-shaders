@@ -1101,7 +1101,7 @@ namespace
 	{
 		static void WINAPI thunk(ID3D11DeviceContext* This, ID3D11BlendState* pBlendState, const FLOAT BlendFactor[4], UINT SampleMask)
 		{
-			if (pBlendState && !globals::game::isVR) {
+			if (This == globals::d3d::context && pBlendState && !globals::game::isVR) {
 				auto& hdr = globals::features::hdrDisplay;
 				const bool d3d11HdrCapture = hdr.loaded && hdr.settings.enableHDR && hdr.uiTexture;
 				const bool fgCapture = globals::features::upscaling.d3d12SwapChainActive;
@@ -1720,8 +1720,13 @@ void HDRDisplay::ScaleUIBrightnessForFG()
 
 	auto computeShader = GetUIBrightnessCS();
 	if (computeShader) {
+		// Read the same scene FidelityFX will use, including the fallback copy when HDROutputCS is missing.
+		auto* scene = upscaling.dx12SwapChain.swapChainBufferWrapped->srv;
+		context->CSSetShaderResources(0, 1, &scene);
 		context->CSSetShader(computeShader, nullptr, 0);
 		context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
+		scene = nullptr;
+		context->CSSetShaderResources(0, 1, &scene);
 	}
 
 	uavs[0] = nullptr;

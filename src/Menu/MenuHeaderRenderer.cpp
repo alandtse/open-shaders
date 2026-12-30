@@ -117,15 +117,14 @@ void MenuHeaderRenderer::RenderNavigation(Menu& menu, std::string_view selectedP
 		menu.RequestRedo();
 	ImGui::EndDisabled();
 	ImGui::SameLine();
-	const auto issueCount = IssuesPageRenderer::GetFeatureIssueCount();
+	const auto issueCount = IssuesPageRenderer::GetIndicatorCount();
 	const auto homeTooltip = issueCount == 0 ? std::string(T("menu.features.home", "Home")) :
-	                         issueCount == 1 ? std::string(T("menu.home.feature_issue_single", "1 feature issue")) :
-	                                           I18n::GetSingleton()->Format("menu.home.feature_issue_count", { { "count", std::to_string(issueCount) } }, "{count} feature issues");
-	const auto errorColor = Util::Colors::GetError();
-	ImGui::PushStyleColor(ImGuiCol_Header, issueCount > 0 ? ImVec4(errorColor.x, errorColor.y, errorColor.z, ThemeManager::Constants::SEGMENT_SELECTED_FILL_ALPHA) : ImGui::GetStyleColorVec4(ImGuiCol_Header));
+	                                           I18n::GetSingleton()->Format("menu.status.issues", { { "count", std::to_string(issueCount) } }, "Issues: {count}");
+	const auto issueColor = IssuesPageRenderer::GetIndicatorColor();
+	ImGui::PushStyleColor(ImGuiCol_Header, issueCount > 0 ? ImVec4(issueColor.x, issueColor.y, issueColor.z, ThemeManager::Constants::SEGMENT_SELECTED_FILL_ALPHA) : ImGui::GetStyleColorVec4(ImGuiCol_Header));
 	const SKSE::stl::scope_exit restoreIssueAccent([]() noexcept { ImGui::PopStyleColor(); });
 	if (BrowserUI::IconButton("##Home", Icons::TI(ICON_TI_HOME), homeTooltip.c_str(), issueCount > 0 || selectedPage == "Home",
-			issueCount > 0 ? ImGui::GetColorU32(errorColor) : 0)) {
+			issueCount > 0 ? ImGui::GetColorU32(issueColor) : 0)) {
 		menu.SelectFeatureMenu("Home");
 		if (issueCount > 0)
 			HomePageRenderer::FocusNeedsAttention();
