@@ -5,6 +5,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -118,7 +119,8 @@ namespace Util::CompileDedupe
 			maxRetainedBytes(a_maxRetainedBytes) {}
 
 		/// Returns a finished identical blob or recorded failure (waiting if in flight), else a ticket to compile with.
-		Acquired Acquire(const ContentHash::Hash128& a_key)
+		/// @param a_onWaiting Called each time before waiting on a compile in flight, with that entry locked.
+		Acquired Acquire(const ContentHash::Hash128& a_key, const std::function<void()>& a_onWaiting = nullptr)
 		{
 			for (;;) {
 				std::shared_ptr<Entry> entry;
@@ -133,6 +135,8 @@ namespace Util::CompileDedupe
 					entry = it->second;
 				}
 				std::unique_lock lock(entry->mutex);
+				if (a_onWaiting && entry->state == Entry::State::Pending)
+					a_onWaiting();
 				entry->ready.wait(lock, [&] { return entry->state != Entry::State::Pending; });
 				if (entry->state == Entry::State::Done)
 					return { entry->blob, std::nullopt, false };
