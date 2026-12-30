@@ -123,14 +123,19 @@ class ArchitectureLintTests(unittest.TestCase):
     def test_pass_and_resource_names_resolve_to_a_feature(self):
         # A name nobody owns is missing from its feature's cost chip and video memory.
         source = {path: path.read_text(encoding="utf-8", errors="replace") for path in sorted((ROOT / "src").rglob("*")) if path.suffix in {".cpp", ".h", ".inl"} and path.name != "GpuPass.h"}
-        named = r"\b(?:CS_GPU_PASS\w*|SetResourceName|Create\w*Texture\w*|(?:Buffer|ConstantBuffer|StructuredBuffer|Texture[123]D|WrappedResource)>?)\("
+        named = r"\b(?:CS_GPU_PASS\w*|SetResourceName|Create\w*Texture\w*|(?:Buffer|ConstantBuffer|StructuredBuffer|Texture[123]D|WrappedResource)>?)"
+        literal = r'"(?:[^"\\]|\\.)*"'
+        arguments = ""
+        for _ in range(4):
+            arguments = rf'(?:[^()"]|{literal}|\({arguments}\))*'
         short_names = set()
         prefixes = set()
         unprefixed = set()
         for text in source.values():
             short_names.update(re.findall(r'GetShortName\(\)[^"{]*override\s*\{\s*return\s+"(\w+)"', text))
-            prefixes.update(re.findall(named + r'[^";]*"(\w+)::', text))
-            unprefixed.update(re.findall(named + r'(?:[^"();{]|\([^()]*\))*"(\w[\w ]*)"', text))
+            for call in re.findall(rf"{named}\(({arguments})\)", text):
+                prefixes.update(re.findall(r'"(\w+)::', call))
+                unprefixed.update(re.findall(r'"(\w[\w ]*)"', call))
         aliases = dict(re.findall(r'Alias\{ "(\w+)", "(\w+)" \}', source[ROOT / "src/Utils/FeatureNames.h"]))
         self.assertEqual(set(aliases.values()) - short_names, set(), "aliases in Utils/FeatureNames.h must name a real feature")
         self.assertEqual(set(aliases) & short_names, set(), "these are features already and need no alias")
