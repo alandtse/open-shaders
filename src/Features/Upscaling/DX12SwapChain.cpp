@@ -357,6 +357,18 @@ HRESULT DX12SwapChain::GetBuffer(UINT buffer, REFIID riid, void** ppSurface)
 	return swapChainBufferWrapped->resource11->QueryInterface(riid, ppSurface);
 }
 
+void DX12SwapChain::SuspendDLSSGForResize()
+{
+	auto& upscaling = globals::features::upscaling;
+	upscaling.frameGenerationPrepared = false;
+	upscaling.streamlineDX12.ConfigureDLSSG(false);
+	upscaling.streamlineDX12.QueueWaitForDLSSGInputs(commandQueue.get());
+
+	const uint64_t idleValue = interopFence.Next();
+	if (FAILED(commandQueue->Signal(interopFence.fence12.get(), idleValue)) || !interopFence.CpuWait(idleValue, kFrameFenceTimeoutMs))
+		logger::warn("[DX12SwapChain] could not confirm that the GPU was idle before a resize");
+}
+
 HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, DXGI_FORMAT format, UINT flags)
 {
 	if (!swapChain)
@@ -388,6 +400,9 @@ HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, 
 		if (!height)
 			height = static_cast<UINT>(std::max(1L, client.bottom));
 	}
+
+	if (useDLSSG)
+		SuspendDLSSGForResize();
 
 	// These references are to FidelityFX replacement buffers. They must not keep
 	// the old generation alive across the provider's resize, and must be refreshed
@@ -525,7 +540,8 @@ HRESULT DX12SwapChain::PresentImpl(UINT SyncInterval, UINT Flags)
 				streamlineDX12.TagDX12Resources(commandLists[frameIndex].get(),
 					(*inputs)[kDLSSGDepth], (*inputs)[kDLSSGMotionVectors], (*inputs)[kDLSSGHUDLessColor], (*inputs)[kDLSSGUIColorAndAlpha],
 					swapChainDesc.Width, swapChainDesc.Height);
-				streamlineDX12.ConfigureDLSSG(upscaling.ShouldUseFrameGenerationThisFrame());
+				const bool largeEnough = std::min(swapChainDesc.Width, swapChainDesc.Height) >= streamlineDX12.dlssgMinDimension;
+				streamlineDX12.ConfigureDLSSG(largeEnough && upscaling.ShouldUseFrameGenerationThisFrame());
 			} else {
 				streamlineDX12.ConfigureDLSSG(false);
 			}
