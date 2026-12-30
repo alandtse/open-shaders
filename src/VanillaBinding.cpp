@@ -82,11 +82,11 @@ namespace VanillaBinding
 		auto& skylighting = globals::features::skylighting;
 		auto& terrainShadows = globals::features::terrainShadows;
 
-		ID3D11SamplerState* samplers[] = { globals::deferred->linearSampler, skylighting.linearWrapSampler.get() };
+		ID3D11SamplerState* samplers[] = { globals::deferred->linearSampler.get(), skylighting.linearWrapSampler.get() };
 		(context->*setSamplers)(0, static_cast<UINT>(std::size(samplers)), samplers);
 
 		// Matches CloudShadows::BindOcclusion, so grass drops stale clouds with everything else.
-		bind(25, cloudShadows.captureWindow.IsCurrent(WaterReflectionCubemapFix::GetCaptureFrame()) ? cloudShadows.texCubemapCloudOccCopy : nullptr);
+		bind(25, cloudShadows.captureWindow.IsCurrent(WaterReflectionCubemapFix::GetCaptureFrame()) ? cloudShadows.texCubemapCloudOccCopy.get() : nullptr);
 		const auto probes = skylighting.GetProbeSRVs();
 		(context->*setShaderResources)(50, static_cast<UINT>(probes.size()), probes.data());
 		bind(54, physicalSky.texDirLightTr);

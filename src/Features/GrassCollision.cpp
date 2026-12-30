@@ -401,7 +401,7 @@ void GrassCollision::PostPostLoad()
 
 void GrassCollision::SetupResources()
 {
-	perFrame = new ConstantBuffer(ConstantBufferDesc<PerFrame>());
+	perFrame = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<PerFrame>());
 
 	for (uint textureIndex = 0; textureIndex < 2; ++textureIndex) {
 		D3D11_TEXTURE2D_DESC texDesc = {
@@ -430,7 +430,7 @@ void GrassCollision::SetupResources()
 		};
 
 		const std::string deformationName = std::format("GrassCollision::Deformation{}", textureIndex);
-		deformationTextures[textureIndex] = new Texture2D(texDesc, deformationName.c_str());
+		deformationTextures[textureIndex] = eastl::make_unique<Texture2D>(texDesc, deformationName.c_str());
 		deformationTextures[textureIndex]->CreateSRV(srvDesc);
 		deformationTextures[textureIndex]->CreateUAV(uavDesc);
 
@@ -438,7 +438,7 @@ void GrassCollision::SetupResources()
 		srvDesc.Format = texDesc.Format;
 		uavDesc.Format = texDesc.Format;
 		const std::string velocityName = std::format("GrassCollision::Velocity{}", textureIndex);
-		velocityTextures[textureIndex] = new Texture2D(texDesc, velocityName.c_str());
+		velocityTextures[textureIndex] = eastl::make_unique<Texture2D>(texDesc, velocityName.c_str());
 		velocityTextures[textureIndex]->CreateSRV(srvDesc);
 		velocityTextures[textureIndex]->CreateUAV(uavDesc);
 

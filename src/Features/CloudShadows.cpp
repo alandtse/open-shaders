@@ -79,7 +79,7 @@ void CloudShadows::CheckResourcesSide(int side)
 	float black[4] = { 0, 0, 0, 0 };
 	{
 		CS_GPU_PASS("CloudShadows::ClearLayer");
-		context->ClearRenderTargetView(cloudShadowLayerRTVs[0][side], black);
+		context->ClearRenderTargetView(cloudShadowLayerRTVs[0][side].get(), black);
 	}
 	renderedLayersMask[side] = 0;
 	occlusionChanged = true;
@@ -180,13 +180,13 @@ void CloudShadows::SkyShaderHacks()
 		ID3D11ShaderResourceView* selfShadowSRV = texCubemapCloudOccCopy->srv.get();
 		context->PSSetShaderResources(26, 1, &selfShadowSRV);
 
-		ID3D11RenderTargetView* captureRTVs[4] = { rtvs[0], rtvs[1], rtvs[2], cloudShadowLayerRTVs[layer][side] };
+		ID3D11RenderTargetView* captureRTVs[4] = { rtvs[0], rtvs[1], rtvs[2], cloudShadowLayerRTVs[layer][side].get() };
 		context->OMSetRenderTargets(4, captureRTVs, nullptr);
 
 		float blendFactor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 		UINT sampleMask = 0xffffffff;
 
-		context->OMSetBlendState(cloudShadowBlendState, blendFactor, sampleMask);
+		context->OMSetBlendState(cloudShadowBlendState.get(), blendFactor, sampleMask);
 		// Make the engine re-apply its own targets and blend state on the next draw
 		globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);
 		globals::game::stateUpdateFlags->set(RE::BSGraphics::ShaderFlags::DIRTY_ALPHA_BLEND);
@@ -262,8 +262,8 @@ void CloudShadows::ReflectionsPrepass()
 		if (!clouds || clouds->numLayers == 0) {
 			if (!occlusionClearedWithoutClouds) {
 				float black[4] = { 0, 0, 0, 0 };
-				for (auto* rtv : cloudShadowLayerRTVs[kMaxCloudLayers - 1])
-					context->ClearRenderTargetView(rtv, black);
+				for (auto& rtv : cloudShadowLayerRTVs[kMaxCloudLayers - 1])
+					context->ClearRenderTargetView(rtv.get(), black);
 				occlusionClearedWithoutClouds = true;
 				occlusionChanged = true;
 			}
@@ -326,19 +326,19 @@ void CloudShadows::SetupResources()
 		for (int layer = 0; layer < kMaxCloudLayers; ++layer) {
 			char name[64];
 			snprintf(name, sizeof(name), "CloudShadows::Layer[%d]", layer);
-			texCloudShadowLayers[layer] = new Texture2D(texDesc, name);
+			texCloudShadowLayers[layer] = eastl::make_unique<Texture2D>(texDesc, name);
 			texCloudShadowLayers[layer]->CreateSRV(srvDesc);
 
 			for (int face = 0; face < 6; ++face) {
 				reflections.cubeSideRTV[face]->GetDesc(Util::AsW32(&rtvDesc));
 				rtvDesc.Format = texDesc.Format;
-				DX::ThrowIfFailed(device->CreateRenderTargetView(texCloudShadowLayers[layer]->resource.get(), &rtvDesc, &cloudShadowLayerRTVs[layer][face]));
-				Util::SetResourceName(cloudShadowLayerRTVs[layer][face], "CloudShadows::Layer[%d] RTV[%d]", layer, face);
-				context->ClearRenderTargetView(cloudShadowLayerRTVs[layer][face], transparentBlack);
+				DX::ThrowIfFailed(device->CreateRenderTargetView(texCloudShadowLayers[layer]->resource.get(), &rtvDesc, cloudShadowLayerRTVs[layer][face].put()));
+				Util::SetResourceName(cloudShadowLayerRTVs[layer][face].get(), "CloudShadows::Layer[%d] RTV[%d]", layer, face);
+				context->ClearRenderTargetView(cloudShadowLayerRTVs[layer][face].get(), transparentBlack);
 			}
 		}
 
-		texCubemapCloudOccCopy = new Texture2D(texDesc, "CloudShadows::CubemapCloudOccCopy");
+		texCubemapCloudOccCopy = eastl::make_unique<Texture2D>(texDesc, "CloudShadows::CubemapCloudOccCopy");
 		texCubemapCloudOccCopy->CreateSRV(srvDesc);
 		// Bound for self shadowing before the first reflections prepass fills it
 		context->CopyResource(texCubemapCloudOccCopy->resource.get(), texCloudShadowLayers[0]->resource.get());
@@ -357,8 +357,8 @@ void CloudShadows::SetupResources()
 		blendDesc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
 		blendDesc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
 
-		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, &cloudShadowBlendState));
-		Util::SetResourceName(cloudShadowBlendState, "CloudShadows::BlendState");
+		DX::ThrowIfFailed(device->CreateBlendState(&blendDesc, cloudShadowBlendState.put()));
+		Util::SetResourceName(cloudShadowBlendState.get(), "CloudShadows::BlendState");
 	}
 }
 

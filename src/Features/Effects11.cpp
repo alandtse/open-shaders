@@ -1602,7 +1602,7 @@ void Effects11::DrawVolumetricScattering()
 	Util::D3D11ScopedPostFxBackup stateBackup;
 	stateBackup.Save(context);
 
-	ID3D11SamplerState* sampler = globals::deferred->linearSampler;
+	ID3D11SamplerState* sampler = globals::deferred->linearSampler.get();
 	D3D11_VIEWPORT viewport{ 0, 0, resolution.x, resolution.y, 0, 1 };
 	D3D11_VIEWPORT halfViewport{ 0, 0, static_cast<float>(halfDynWidth), static_cast<float>(halfDynHeight), 0, 1 };
 
@@ -1830,7 +1830,7 @@ void Effects11::DrawSunRays()
 	Util::D3D11ScopedPostFxBackup stateBackup;
 	stateBackup.Save(context);
 
-	ID3D11SamplerState* sampler = globals::deferred->linearSampler;
+	ID3D11SamplerState* sampler = globals::deferred->linearSampler.get();
 	const D3D11_VIEWPORT viewport{ 0, 0, resolution.x, resolution.y, 0, 1 };
 	const D3D11_VIEWPORT halfViewport{ 0, 0, static_cast<float>(halfDynWidth), static_cast<float>(halfDynHeight), 0, 1 };
 

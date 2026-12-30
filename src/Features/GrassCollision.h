@@ -106,7 +106,7 @@ public:
 	float2 previousShaderPosOffset{};
 	DirectX::XMUINT2 previousShaderArrayOrigin{};
 
-	ConstantBuffer* perFrame = nullptr;
+	eastl::unique_ptr<ConstantBuffer> perFrame;
 
 	eastl::unique_ptr<Buffer> collisionBoundingBoxes = nullptr;
 	eastl::unique_ptr<Buffer> collisionInstances = nullptr;
@@ -121,8 +121,8 @@ public:
 	ID3D11ComputeShader* GetCollisionUpdateCS();
 	Util::LazyShader<ID3D11ComputeShader> collisionUpdateCS;
 
-	Texture2D* deformationTextures[2] = {};
-	Texture2D* velocityTextures[2] = {};
+	eastl::unique_ptr<Texture2D> deformationTextures[2];
+	eastl::unique_ptr<Texture2D> velocityTextures[2];
 	uint currentTextureIndex = 0;
 	winrt::com_ptr<ID3D11SamplerState> deformationSampler;
 

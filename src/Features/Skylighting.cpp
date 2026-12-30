@@ -256,11 +256,11 @@ void Skylighting::SetupResources()
 		precipitationOcclusion.depthSRV->GetDesc(Util::AsW32(&srvDesc));
 		precipitationOcclusion.views[0]->GetDesc(Util::AsW32(&dsvDesc));
 
-		texOcclusion = new Texture2D(texDesc, "Skylighting::Occlusion");
+		texOcclusion = eastl::make_unique<Texture2D>(texDesc, "Skylighting::Occlusion");
 		texOcclusion->CreateSRV(srvDesc);
 		texOcclusion->CreateDSV(dsvDesc);
 
-		texZenithOcclusion = new Texture2D(texDesc, "Skylighting::ZenithOcclusion");
+		texZenithOcclusion = eastl::make_unique<Texture2D>(texDesc, "Skylighting::ZenithOcclusion");
 		texZenithOcclusion->CreateSRV(srvDesc);
 		texZenithOcclusion->CreateDSV(dsvDesc);
 	}
@@ -1005,7 +1005,7 @@ void Skylighting::RenderOcclusion()
 		}
 	});
 
-	auto* occlusionTarget = zenithFrame ? texZenithOcclusion : texOcclusion;
+	auto& occlusionTarget = zenithFrame ? texZenithOcclusion : texOcclusion;
 	if (zenithFrame) {
 		// Bound to pixel shaders since the last Prepass and to grass vertex shaders since their last draw; unbind before writing it as depth
 		ID3D11ShaderResourceView* nullSrv = nullptr;

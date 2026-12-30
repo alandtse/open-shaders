@@ -49,9 +49,9 @@ public:
 	 */
 	void SkyShaderHacks();
 
-	Texture2D* texCloudShadowLayers[kMaxCloudLayers] = {};
-	ID3D11RenderTargetView* cloudShadowLayerRTVs[kMaxCloudLayers][6] = {};
-	Texture2D* texCubemapCloudOccCopy = nullptr;
+	eastl::unique_ptr<Texture2D> texCloudShadowLayers[kMaxCloudLayers];
+	winrt::com_ptr<ID3D11RenderTargetView> cloudShadowLayerRTVs[kMaxCloudLayers][6];
+	eastl::unique_ptr<Texture2D> texCubemapCloudOccCopy;
 
 	UINT cubemapMipLevels = 1;
 	int currentLayerForDraw = 0;
@@ -62,7 +62,7 @@ public:
 	/** @brief Set once the occlusion has been cleared for a weather without cloud layers. */
 	bool occlusionClearedWithoutClouds = false;
 
-	ID3D11BlendState* cloudShadowBlendState = nullptr;
+	winrt::com_ptr<ID3D11BlendState> cloudShadowBlendState;
 
 	/** @brief Faces the reflections camera captures per frame and frames per full cube. */
 	static constexpr uint32_t kCaptureFacesPerFrame = 1;
