@@ -14,6 +14,7 @@
 #include "I18n/I18n.h"
 #include "IconsTabler.h"
 #include "Menu.h"
+#include "MenuIcons.h"
 #include "Profiler.h"
 #include "ProfilingRenderer.h"
 #include "State.h"
@@ -362,10 +363,13 @@ namespace
 		Benchmark,
 		Overlay,
 		PassTimings,
+		VideoMemory,
 		Count
 	};
 	constexpr size_t kPanelCount = static_cast<size_t>(Panel::Count);
 	constexpr float kPanelCardMinimumFontWidth = 12.0f;
+	constexpr int kMinimumCardColumns = 2;
+	constexpr int kTwoRowCardColumns = static_cast<int>(kPanelCount + 1) / 2;
 	/** Approach speed per second of the Pass Timings card's totals (Util::Anim::Approach). */
 	constexpr float kTimingSmoothRate = 4.0f;
 
@@ -380,6 +384,7 @@ namespace
 			{ "BenchmarkTab", T(TKEY("tab_benchmark"), "Benchmark") },
 			{ T(TKEY("tab_overlay"), "Overlay"), T("menu.profiling.overlay_tab", "Performance Overlay") },
 			{ T("menu.features.profiling", "Profiling"), T("menu.profiling.timings_tab", "Pass Timings") },
+			{ T(TKEY("tab_video_memory"), "VRAM") },
 		} };
 		for (size_t i = 0; i < kPanelCount; ++i)
 			for (const char* name : names[i])
@@ -389,6 +394,24 @@ namespace
 			selectedPanel = Panel::Presets;
 		if (menu.ConsumeSectionAnchor("profiling"))
 			selectedPanel = Panel::PassTimings;
+	}
+
+	/** @brief Marks a card that needs the Performance Overlay feature, with the reason it is not loaded. */
+	void DescribeUnloadedOverlay(Util::OptionCardContent& a_card)
+	{
+		const auto& palette = globals::menu->GetTheme().StatusPalette;
+		auto& overlay = globals::features::performanceOverlay;
+		a_card.unavailable = true;
+		if (globals::state->IsFeatureDisabled(overlay.GetShortName())) {
+			a_card.status = T("menu.profiling.overlay_disabled_at_boot", "Disabled at boot");
+			a_card.statusColor = palette.Disable;
+		} else if (overlay.installed) {
+			a_card.status = T("menu.profiling.overlay_restart", "Restart to enable");
+			a_card.statusColor = palette.RestartNeeded;
+		} else {
+			a_card.status = T("menu.profiling.overlay_not_installed", "Not installed");
+			a_card.statusColor = palette.Disable;
+		}
 	}
 
 	/** @brief Draws a status card per panel and applies the clicks on them. */
@@ -431,17 +454,7 @@ namespace
 		overlayCard.description = T("menu.profiling.overlay_blurb", "FPS, frame time graphs, draw calls, VRAM and A/B testing in an in-game window.");
 		std::string overlayAction;
 		if (!overlay.loaded) {
-			overlayCard.unavailable = true;
-			if (globals::state->IsFeatureDisabled(overlay.GetShortName())) {
-				overlayCard.status = T("menu.profiling.overlay_disabled_at_boot", "Disabled at boot");
-				overlayCard.statusColor = palette.Disable;
-			} else if (overlay.installed) {
-				overlayCard.status = T("menu.profiling.overlay_restart", "Restart to enable");
-				overlayCard.statusColor = palette.RestartNeeded;
-			} else {
-				overlayCard.status = T("menu.profiling.overlay_not_installed", "Not installed");
-				overlayCard.statusColor = palette.Disable;
-			}
+			DescribeUnloadedOverlay(overlayCard);
 		} else {
 			const bool on = overlay.IsOverlayVisible();
 			const auto hotkey = Util::Input::KeyIdToString(globals::menu->GetSettings().OverlayToggleKey);
@@ -486,8 +499,23 @@ namespace
 			}
 		}
 
-		const bool wide = ImGui::GetContentRegionAvail().x >= ImGui::GetFontSize() * kPanelCardMinimumFontWidth * kPanelCount;
-		const int columns = static_cast<int>(wide ? kPanelCount : kPanelCount / 2);
+		auto& videoMemoryCard = cards[static_cast<size_t>(Panel::VideoMemory)];
+		videoMemoryCard.icon = MenuIcons::kGpu;
+		videoMemoryCard.title = T(TKEY("tab_video_memory"), "VRAM");
+		videoMemoryCard.description = T(TKEY("video_memory_blurb"), "Video memory allocated by the game, each {brand} feature and other mods.");
+		const std::string videoMemoryTotal = PerformanceOverlay::GetVideoMemoryTotal();
+		if (!overlay.loaded) {
+			DescribeUnloadedOverlay(videoMemoryCard);
+		} else if (videoMemoryTotal.empty()) {
+			videoMemoryCard.status = T(TKEY("video_memory_untracked"), "Not tracked");
+			videoMemoryCard.statusColor = palette.Disable;
+		} else {
+			videoMemoryCard.status = videoMemoryTotal.c_str();
+			videoMemoryCard.statusColor = palette.InfoColor;
+		}
+
+		const int fittingCards = static_cast<int>(ImGui::GetContentRegionAvail().x / (ImGui::GetFontSize() * kPanelCardMinimumFontWidth));
+		const int columns = fittingCards >= static_cast<int>(kPanelCount) ? static_cast<int>(kPanelCount) : std::clamp(fittingCards, kMinimumCardColumns, kTwoRowCardColumns);
 		if (!ImGui::BeginTable("##PerformancePanelCards", columns, ImGuiTableFlags_SizingStretchSame))
 			return;
 		const float cellWidth = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().CellPadding.x * 2.0f * columns) / columns;
@@ -506,6 +534,9 @@ namespace
 			if (panel == Panel::Benchmark)
 				if (auto _tt = Util::HoverTooltipWrapper())
 					ImGui::Text("%s", T(TKEY("tab_benchmark_queue_tooltip"), "A number is how many changes are queued for the next run. The queue is not saved; running it or Clear all empties it."));
+			if (panel == Panel::VideoMemory && !videoMemoryTotal.empty())
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::TextUnformatted(T(TKEY("video_memory_tooltip"), "Differs from VRAM usage: allocated memory may be unused, and the driver,\nshaders and DirectX 12 are not counted."));
 			ImGui::PopID();
 		}
 		ImGui::EndTable();
@@ -534,6 +565,11 @@ void PerformanceRenderer::Render(Feature* host)
 	case Panel::PassTimings:
 		if (ImGui::BeginChild("##PerformanceProfilingContent", ImVec2(0, 0), false))
 			ProfilingRenderer::RenderStatistics();
+		ImGui::EndChild();
+		break;
+	case Panel::VideoMemory:
+		if (ImGui::BeginChild("##PerformanceVideoMemoryContent", ImVec2(0, 0), false))
+			globals::features::performanceOverlay.DrawVideoMemoryPage();
 		ImGui::EndChild();
 		break;
 	case Panel::Presets:

@@ -132,7 +132,8 @@ namespace Util
 
 	std::string FormatMegabytes(uint64_t bytes)
 	{
-		return std::format("{:.0f} MB", static_cast<double>(bytes) / (1024 * 1024));
+		const double megabytes = static_cast<double>(bytes) / (1024 * 1024);
+		return bytes > 0 && megabytes <= 0.5 ? "<1 MB" : std::format("{:.0f} MB", megabytes);
 	}
 
 	std::string FormatTimeAgo(std::filesystem::file_time_type fileTime)

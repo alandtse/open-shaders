@@ -1,6 +1,6 @@
 /**
  * @file VideoMemoryTable.cpp
- * @brief The performance overlay's video memory table: who holds the D3D11 textures and buffers.
+ * @brief Who holds the D3D11 textures and buffers: the overlay's short table and the menu's full list.
  */
 
 #include "Features/DX12/VideoMemoryBudget.h"
@@ -10,6 +10,7 @@
 #include "Menu.h"
 #include "Menu/ProfilingRenderer.h"
 #include "Utils/Format.h"
+#include "Utils/UI.h"
 #include "Utils/VideoMemoryTracker.h"
 
 #include <array>
@@ -24,7 +25,8 @@ namespace
 
 	constexpr double kMiB = static_cast<double>(DX12Native::VideoMemoryBudget::kMiB);
 	constexpr size_t kMaxOwnersPerSection = 6;  // Keeps the whole table on a 1080p screen
-	constexpr double kMinShownShare = 0.01;     // Of the tracked total
+	constexpr float kMinPageRows = 8.0f;
+	constexpr double kMinShownShare = 0.01;  // Of the tracked total
 	constexpr size_t kLargestReported = 40;
 
 	enum class Section : size_t
@@ -183,7 +185,88 @@ void PerformanceOverlay::DrawVideoMemory(float width)
 	ImGui::EndTable();
 }
 
-json PerformanceOverlay::GetVideoMemoryDiagnostics() const
+std::string PerformanceOverlay::GetVideoMemoryTotal()
+{
+	const auto* ledger = Util::VideoMemoryTracker::GetLedger();
+	const uint64_t bytes = ledger ? ledger->TotalBytes() : 0;
+	if (bytes == 0)
+		return {};
+	return I18n::GetSingleton()->Format(TKEY("video_memory_allocated"), { { "size", std::format("{:.2f} GB", static_cast<double>(bytes) / (kMiB * 1024.0)) } }, "{size} allocated");
+}
+
+void PerformanceOverlay::DrawVideoMemoryPage()
+{
+	const auto* ledger = Util::VideoMemoryTracker::GetLedger();
+	if (!ledger) {
+		ImGui::BeginDisabled(!loaded);
+		DrawTrackVideoMemoryToggle();
+		ImGui::EndDisabled();
+		return;
+	}
+
+	struct OwnerRow
+	{
+		std::string name;
+		Section section;
+		uint64_t bytes;
+	};
+	enum Column
+	{
+		Name,
+		Group,
+		Size,
+		Share
+	};
+
+	const auto summary = ledger->Summarize();
+	static std::string search;
+	Util::SearchField("##VideoMemorySearch", search, T("ui.search", "Search..."), ImGui::GetContentRegionAvail().x, true);
+
+	std::vector<OwnerRow> rows;
+	uint64_t shownBytes = 0;
+	for (const auto& row : summary.rows) {
+		OwnerRow owner{ OwnerLabel(row), SectionOf(row.group), row.bytes };
+		if (!Util::StringMatchesSearch(owner.name, search) && !Util::StringMatchesSearch(SectionLabel(owner.section), search))
+			continue;
+		shownBytes += owner.bytes;
+		rows.push_back(std::move(owner));
+	}
+	if (rows.empty()) {
+		ImGui::TextDisabled("%s", T(TKEY("video_memory_no_match"), "Nothing matches."));
+		return;
+	}
+
+	const auto byBytes = [](const OwnerRow& a_left, const OwnerRow& a_right, bool a_ascending) { return a_ascending ? a_left.bytes < a_right.bytes : a_left.bytes > a_right.bytes; };
+	const size_t ownerCount = rows.size();
+	Util::ShowSortedStringTableCustom<OwnerRow>(
+		"##VideoMemoryOwners",
+		{ T(TKEY("video_memory_owner"), "Used By"), T(TKEY("video_memory_group"), "Group"), T(TKEY("video_memory_size"), "Size"), T(TKEY("video_memory_share"), "Share") },
+		rows, Size, false,
+		{ [](const OwnerRow& a_left, const OwnerRow& a_right, bool a_ascending) { return Util::StringSortComparator(Util::ToLowerAscii(a_left.name), Util::ToLowerAscii(a_right.name), a_ascending); },
+			[](const OwnerRow& a_left, const OwnerRow& a_right, bool a_ascending) { return Util::StringSortComparator(SectionLabel(a_left.section), SectionLabel(a_right.section), a_ascending); },
+			byBytes, byBytes },
+		[&](int, int a_column, const OwnerRow& a_row) {
+			switch (a_column) {
+			case Name:
+				ImGui::TextUnformatted(a_row.name.c_str());
+				break;
+			case Group:
+				if (a_row.section != Section::Count)
+					ImGui::TextColored(SectionColor(a_row.section), "%s", SectionLabel(a_row.section));
+				break;
+			case Size:
+				TextRightAligned(Util::FormatMegabytes(a_row.bytes));
+				break;
+			case Share:
+				TextRightAligned(Util::FormatPercent(Util::CalculatePercentage(static_cast<float>(a_row.bytes), static_cast<float>(summary.trackedBytes))));
+				break;
+			}
+		},
+		{ { I18n::GetSingleton()->Format(TKEY("video_memory_total"), { { "count", std::to_string(ownerCount) } }, "Total ({count})"), Section::Count, shownBytes } },
+		ImVec2(0.0f, std::max(ImGui::GetFrameHeightWithSpacing() * kMinPageRows, ImGui::GetContentRegionAvail().y)));
+}
+
+json PerformanceOverlay::GetVideoMemoryReport() const
 {
 	const auto* ledger = Util::VideoMemoryTracker::GetLedger();
 	if (!ledger)
@@ -195,7 +278,7 @@ json PerformanceOverlay::GetVideoMemoryDiagnostics() const
 
 	json rows = json::array();
 	for (const auto& row : summary.rows)
-		rows.push_back({ { "group", magic_enum::enum_name(row.group) }, { "owner", row.owner }, { "mib", toMiB(row.bytes) }, { "count", row.count } });
+		rows.push_back({ { "group", magic_enum::enum_name(row.group) }, { "owner", row.owner }, { "label", OwnerLabel(row) }, { "mib", toMiB(row.bytes) }, { "count", row.count } });
 	json largest = json::array();
 	for (const auto& allocation : ledger->Largest(kLargestReported))
 		largest.push_back({ { "group", magic_enum::enum_name(allocation.group) }, { "owner", allocation.owner }, { "name", allocation.name }, { "origin", allocation.origin }, { "mib", toMiB(allocation.bytes) } });
