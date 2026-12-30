@@ -280,9 +280,9 @@ namespace Util
 	 * Shows a positioned tooltip with wrapped text when the previous item is hovered.
 	 * Uses SetTooltipPositionNearMouse for viewport-aware placement.
 	 * @param a_desc Tooltip text
-	 * @param a_flags Hover flags (default: ImGuiHoveredFlags_DelayNormal)
+	 * @param a_flags Hover flags (default: kTooltipWhenDisabled)
 	 */
-	void AddTooltip(const char* a_desc, ImGuiHoveredFlags a_flags = ImGuiHoveredFlags_DelayNormal);
+	void AddTooltip(const char* a_desc, ImGuiHoveredFlags a_flags = kTooltipWhenDisabled);
 
 	/** @brief Plain-text hover tooltip (HoverTooltipWrapper styling) for the item just drawn. */
 	inline void HoverTip(const char* a_text)
