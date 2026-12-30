@@ -357,6 +357,19 @@ HRESULT DX12SwapChain::GetBuffer(UINT buffer, REFIID riid, void** ppSurface)
 	return swapChainBufferWrapped->resource11->QueryInterface(riid, ppSurface);
 }
 
+HRESULT DX12SwapChain::SuspendDLSSGForResize()
+{
+	auto& upscaling = globals::features::upscaling;
+	upscaling.frameGenerationPrepared = false;
+	upscaling.streamlineDX12.ConfigureDLSSG(false);
+	upscaling.streamlineDX12.QueueWaitForDLSSGInputs(commandQueue.get());
+
+	const uint64_t idleValue = interopFence.Next();
+	if (const HRESULT hr = commandQueue->Signal(interopFence.fence12.get(), idleValue); FAILED(hr))
+		return hr;
+	return interopFence.CpuWait(idleValue, kFrameFenceTimeoutMs) ? S_OK : DXGI_ERROR_WAS_STILL_DRAWING;
+}
+
 HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, DXGI_FORMAT format, UINT flags)
 {
 	if (!swapChain)
@@ -387,6 +400,11 @@ HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, 
 			width = static_cast<UINT>(std::max(1L, client.right));
 		if (!height)
 			height = static_cast<UINT>(std::max(1L, client.bottom));
+	}
+
+	if (useDLSSG) {
+		if (const HRESULT hr = SuspendDLSSGForResize(); FAILED(hr))
+			return hr;
 	}
 
 	// These references are to FidelityFX replacement buffers. They must not keep
@@ -525,7 +543,8 @@ HRESULT DX12SwapChain::PresentImpl(UINT SyncInterval, UINT Flags)
 				streamlineDX12.TagDX12Resources(commandLists[frameIndex].get(),
 					(*inputs)[kDLSSGDepth], (*inputs)[kDLSSGMotionVectors], (*inputs)[kDLSSGHUDLessColor], (*inputs)[kDLSSGUIColorAndAlpha],
 					swapChainDesc.Width, swapChainDesc.Height);
-				streamlineDX12.ConfigureDLSSG(upscaling.ShouldUseFrameGenerationThisFrame());
+				const bool largeEnough = std::min(swapChainDesc.Width, swapChainDesc.Height) >= streamlineDX12.dlssgMinDimension;
+				streamlineDX12.ConfigureDLSSG(largeEnough && upscaling.ShouldUseFrameGenerationThisFrame());
 			} else {
 				streamlineDX12.ConfigureDLSSG(false);
 			}
