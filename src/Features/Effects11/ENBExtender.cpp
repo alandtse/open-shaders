@@ -242,6 +242,9 @@ namespace ENBExtender
 			// The UI keeps the stored value; OnStoresLoaded applies overlays to it like any other slot
 			compiledVal = finalVal;
 			Overlays::Manager::GetSingleton().TransformDefine(iniSection, iniKey, typeName, compiledVal);
+			// A preset that writes the option without a point may ask for it in an #if, where a float does not compile
+			if (typeName == "float" && Effects11Settings::ToHlslFloatLiteral(defaultVal) == defaultVal)
+				compiledVal = Effects11Settings::ToHlslFloatLiteral(std::move(compiledVal));
 		}
 
 		if (!uiName.empty()) {

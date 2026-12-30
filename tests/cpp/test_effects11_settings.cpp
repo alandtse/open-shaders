@@ -36,6 +36,16 @@ TEST_CASE("Effects11 still rejects non-finite values with an HLSL suffix", "[eff
 	}
 }
 
+TEST_CASE("Effects11 writes whole numbers as HLSL floats", "[effects11]")
+{
+	REQUIRE(Effects11Settings::ToHlslFloatLiteral(Effects11Util::Ini::FormatFloat(2.0f)) == "2.0");
+	REQUIRE(Effects11Settings::ToHlslFloatLiteral("-3") == "-3.0");
+	for (const auto* text : { "2.0", "0.5f", "1e+20", "1e-08", "0x10", "SOME_MACRO", "", "2 * 3" }) {
+		CAPTURE(text);
+		REQUIRE(Effects11Settings::ToHlslFloatLiteral(text) == text);
+	}
+}
+
 TEST_CASE("Effects11 keeps defaults for malformed preset values", "[effects11]")
 {
 	for (const auto* text : { "", " ", "nan", "-nan", "inf", "-infinity", "1e100", "3.0junk", "2,3" }) {

@@ -39,4 +39,13 @@ namespace Effects11Settings
 			return false;
 		return TryParseFloat(a_value.substr(0, last), a_out);
 	}
+
+	/** @brief Writes a whole number such as "2" as "2.0", which HLSL would otherwise divide as an integer; other text is unchanged. */
+	inline std::string ToHlslFloatLiteral(std::string a_value)
+	{
+		float parsed;
+		if (TryParseFloat(a_value, parsed) && a_value.find_first_not_of("+-0123456789") == std::string::npos)
+			a_value += ".0";
+		return a_value;
+	}
 }
