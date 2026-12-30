@@ -659,7 +659,7 @@ bool CSUtility::ReapplyCurrentPageOverrideSettings()
 
 void CSUtility::SetupResources()
 {
-	vanillaPointLightCB = new ConstantBuffer(ConstantBufferDesc<VanillaPointLightData>(), "OSUtility::VanillaPointLightData");
+	vanillaPointLightCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<VanillaPointLightData>(), "OSUtility::VanillaPointLightData");
 }
 
 CSUtility::PerFrameData CSUtility::GetCommonBufferData() const

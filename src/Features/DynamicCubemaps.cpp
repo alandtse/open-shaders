@@ -366,10 +366,11 @@ bool DynamicCubemaps::Inferrence(bool a_reflections)
 
 	auto& cubemap = renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
 
-	ID3D11ShaderResourceView* srvs[3] = { (a_reflections ? envCaptureReflectionsTexture : envCaptureTexture)->srv.get(), Util::AsReal(cubemap.SRV), defaultCubemap };
+	ID3D11ShaderResourceView* srvs[3] = { (a_reflections ? envCaptureReflectionsTexture : envCaptureTexture)->srv.get(), Util::AsReal(cubemap.SRV), defaultCubemap.get() };
 	context->CSSetShaderResources(0, 3, srvs);
 
-	context->CSSetSamplers(0, 1, &computeSampler);
+	auto* linearSampler = computeSampler.get();
+	context->CSSetSamplers(0, 1, &linearSampler);
 
 	auto* shader = a_reflections ? (fakeReflections ? GetComputeShaderInferrenceFakeReflections() : GetComputeShaderInferrenceReflections()) : GetComputeShaderInferrence();
 	if (shader) {
@@ -428,7 +429,8 @@ bool DynamicCubemaps::Irradiance(bool a_reflections, uint32_t a_startLevel, uint
 	{
 		auto srv = envInferredTexture->srv.get();
 		context->CSSetShaderResources(0, 1, &srv);
-		context->CSSetSamplers(0, 1, &computeSampler);
+		auto* sampler = computeSampler.get();
+		context->CSSetSamplers(0, 1, &sampler);
 
 		if (shader) {
 			context->CSSetShader(shader, nullptr, 0);
@@ -455,7 +457,7 @@ bool DynamicCubemaps::Irradiance(bool a_reflections, uint32_t a_startLevel, uint
 				const SpecularMapFilterSettingsCB spmapConstants = { level * delta_roughness, {} };
 				spmapCB->Update(spmapConstants);
 
-				auto uav = uavArray[level - 1];
+				auto uav = uavArray[level - 1].get();
 
 				context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 				context->Dispatch(numGroups, numGroups, 6);
@@ -487,7 +489,7 @@ bool DynamicCubemaps::CompressToBC6H(bool a_reflections)
 		return false;
 	}
 
-	auto* srcSRV = envFilteredTextureArraySRV;
+	auto* srcSRV = envFilteredTextureArraySRV.get();
 
 	context->CSSetShader(shader, nullptr, 0);
 	context->CSSetShaderResources(0, 1, &srcSRV);
@@ -511,7 +513,8 @@ bool DynamicCubemaps::CompressToBC6H(bool a_reflections)
 			cbData.MipLevel = level;
 			bc6hEncodeCB->Update(cbData);
 
-			context->CSSetUnorderedAccessViews(0, 1, &bc6hScratchUAVs[level], nullptr);
+			auto* scratchUAV = bc6hScratchUAVs[level].get();
+			context->CSSetUnorderedAccessViews(0, 1, &scratchUAV, nullptr);
 
 			std::uint32_t dispatchX = std::max(1u, (blocksX + 7) / 8);
 			std::uint32_t dispatchY = std::max(1u, (blocksY + 7) / 8);
@@ -531,7 +534,7 @@ bool DynamicCubemaps::CompressToBC6H(bool a_reflections)
 
 	{
 		CS_GPU_PASS_SELECT(a_reflections, "DynamicCubemaps::PublishReflections", "DynamicCubemaps::Publish");
-		auto dst = a_reflections ? envReflectionsTextureBC6H : envTextureBC6H;
+		auto& dst = a_reflections ? envReflectionsTextureBC6H : envTextureBC6H;
 		for (std::uint32_t level = 0; level < bc6hMipLevels; ++level) {
 			for (std::uint32_t face = 0; face < 6; ++face) {
 				const bool tail = level >= bc6hScratchMipLevels;
@@ -657,8 +660,8 @@ void DynamicCubemaps::SetupResources()
 		samplerDesc.MaxAnisotropy = 1;
 		samplerDesc.MinLOD = 0;
 		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
-		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, &computeSampler));
-		Util::SetResourceName(computeSampler, "DynamicCubemaps::ComputeSampler");
+		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, computeSampler.put()));
+		Util::SetResourceName(computeSampler.get(), "DynamicCubemaps::ComputeSampler");
 	}
 
 	auto& cubemap = renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
@@ -688,27 +691,27 @@ void DynamicCubemaps::SetupResources()
 		uavDesc.Texture2DArray.FirstArraySlice = 0;
 		uavDesc.Texture2DArray.ArraySize = texDesc.ArraySize;
 
-		envCaptureTexture = new Texture2D(texDesc, "DynamicCubemaps::EnvCapture");
+		envCaptureTexture = eastl::make_unique<Texture2D>(texDesc, "DynamicCubemaps::EnvCapture");
 		envCaptureTexture->CreateSRV(srvDesc);
 		envCaptureTexture->CreateUAV(uavDesc);
 
-		envCaptureRawTexture = new Texture2D(texDesc, "DynamicCubemaps::EnvCaptureRaw");
+		envCaptureRawTexture = eastl::make_unique<Texture2D>(texDesc, "DynamicCubemaps::EnvCaptureRaw");
 		envCaptureRawTexture->CreateSRV(srvDesc);
 		envCaptureRawTexture->CreateUAV(uavDesc);
 
-		envCapturePositionTexture = new Texture2D(texDesc, "DynamicCubemaps::EnvCapturePosition");
+		envCapturePositionTexture = eastl::make_unique<Texture2D>(texDesc, "DynamicCubemaps::EnvCapturePosition");
 		envCapturePositionTexture->CreateSRV(srvDesc);
 		envCapturePositionTexture->CreateUAV(uavDesc);
 
-		envCaptureReflectionsTexture = new Texture2D(texDesc, "DynamicCubemaps::EnvCaptureReflections");
+		envCaptureReflectionsTexture = eastl::make_unique<Texture2D>(texDesc, "DynamicCubemaps::EnvCaptureReflections");
 		envCaptureReflectionsTexture->CreateSRV(srvDesc);
 		envCaptureReflectionsTexture->CreateUAV(uavDesc);
 
-		envCaptureRawReflectionsTexture = new Texture2D(texDesc, "DynamicCubemaps::EnvCaptureRawReflections");
+		envCaptureRawReflectionsTexture = eastl::make_unique<Texture2D>(texDesc, "DynamicCubemaps::EnvCaptureRawReflections");
 		envCaptureRawReflectionsTexture->CreateSRV(srvDesc);
 		envCaptureRawReflectionsTexture->CreateUAV(uavDesc);
 
-		envCapturePositionReflectionsTexture = new Texture2D(texDesc, "DynamicCubemaps::EnvCapturePositionReflections");
+		envCapturePositionReflectionsTexture = eastl::make_unique<Texture2D>(texDesc, "DynamicCubemaps::EnvCapturePositionReflections");
 		envCapturePositionReflectionsTexture->CreateSRV(srvDesc);
 		envCapturePositionReflectionsTexture->CreateUAV(uavDesc);
 
@@ -716,20 +719,20 @@ void DynamicCubemaps::SetupResources()
 		srvDesc.Format = texDesc.Format;
 		uavDesc.Format = texDesc.Format;
 
-		envTexture = new Texture2D(texDesc, "DynamicCubemaps::Env");
+		envTexture = eastl::make_unique<Texture2D>(texDesc, "DynamicCubemaps::Env");
 		envTexture->CreateSRV(srvDesc);
 		envTexture->CreateUAV(uavDesc);
 
-		envReflectionsTexture = new Texture2D(texDesc, "DynamicCubemaps::EnvReflections");
+		envReflectionsTexture = eastl::make_unique<Texture2D>(texDesc, "DynamicCubemaps::EnvReflections");
 		envReflectionsTexture->CreateSRV(srvDesc);
 		envReflectionsTexture->CreateUAV(uavDesc);
 
-		envFilteredTexture = new Texture2D(texDesc, "DynamicCubemaps::EnvFiltered");
+		envFilteredTexture = eastl::make_unique<Texture2D>(texDesc, "DynamicCubemaps::EnvFiltered");
 		envFilteredTexture->CreateSRV(srvDesc);
 		envFilteredTexture->CreateUAV(uavDesc);
 
 		const float clear[4]{};
-		for (auto* texture : { envTexture, envReflectionsTexture }) {
+		for (auto* texture : { envTexture.get(), envReflectionsTexture.get() }) {
 			globals::d3d::context->ClearUnorderedAccessViewFloat(texture->uav.get(), clear);
 			globals::d3d::context->GenerateMips(texture->srv.get());
 		}
@@ -743,11 +746,11 @@ void DynamicCubemaps::SetupResources()
 			arraySRVDesc.Texture2DArray.ArraySize = 6;
 			arraySRVDesc.Texture2DArray.MostDetailedMip = 0;
 			arraySRVDesc.Texture2DArray.MipLevels = MIPLEVELS;
-			DX::ThrowIfFailed(device->CreateShaderResourceView(envFilteredTexture->resource.get(), &arraySRVDesc, &envFilteredTextureArraySRV));
-			Util::SetResourceName(envFilteredTextureArraySRV, "DynamicCubemaps::EnvFiltered ArraySRV");
+			DX::ThrowIfFailed(device->CreateShaderResourceView(envFilteredTexture->resource.get(), &arraySRVDesc, envFilteredTextureArraySRV.put()));
+			Util::SetResourceName(envFilteredTextureArraySRV.get(), "DynamicCubemaps::EnvFiltered ArraySRV");
 		}
 
-		envInferredTexture = new Texture2D(texDesc, "DynamicCubemaps::EnvInferred");
+		envInferredTexture = eastl::make_unique<Texture2D>(texDesc, "DynamicCubemaps::EnvInferred");
 		envInferredTexture->CreateSRV(srvDesc);
 		envInferredTexture->CreateUAV(uavDesc);
 
@@ -772,7 +775,7 @@ void DynamicCubemaps::SetupResources()
 			scratchDesc.Usage = D3D11_USAGE_DEFAULT;
 			scratchDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
 			scratchDesc.MiscFlags = 0;
-			bc6hScratchTexture = new Texture2D(scratchDesc, "DynamicCubemaps::BC6HScratch");
+			bc6hScratchTexture = eastl::make_unique<Texture2D>(scratchDesc, "DynamicCubemaps::BC6HScratch");
 
 			D3D11_UNORDERED_ACCESS_VIEW_DESC scratchUAVDesc = {};
 			scratchUAVDesc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
@@ -781,8 +784,8 @@ void DynamicCubemaps::SetupResources()
 			scratchUAVDesc.Texture2DArray.ArraySize = 6;
 			for (std::uint32_t level = 0; level < bc6hScratchMipLevels; ++level) {
 				scratchUAVDesc.Texture2DArray.MipSlice = level;
-				DX::ThrowIfFailed(device->CreateUnorderedAccessView(bc6hScratchTexture->resource.get(), &scratchUAVDesc, &bc6hScratchUAVs[level]));
-				Util::SetResourceName(bc6hScratchUAVs[level], "DynamicCubemaps::BC6HScratch UAV mip%u", level);
+				DX::ThrowIfFailed(device->CreateUnorderedAccessView(bc6hScratchTexture->resource.get(), &scratchUAVDesc, bc6hScratchUAVs[level].put()));
+				Util::SetResourceName(bc6hScratchUAVs[level].get(), "DynamicCubemaps::BC6HScratch UAV mip%u", level);
 			}
 
 			if (bc6hMipLevels > bc6hScratchMipLevels) {
@@ -791,13 +794,13 @@ void DynamicCubemaps::SetupResources()
 				tailDesc.Height = 1;
 				tailDesc.MipLevels = 1;
 				tailDesc.ArraySize = 6 * (bc6hMipLevels - bc6hScratchMipLevels);
-				bc6hTailScratchTexture = new Texture2D(tailDesc, "DynamicCubemaps::BC6HTailScratch");
+				bc6hTailScratchTexture = eastl::make_unique<Texture2D>(tailDesc, "DynamicCubemaps::BC6HTailScratch");
 
 				scratchUAVDesc.Texture2DArray.MipSlice = 0;
 				for (std::uint32_t level = bc6hScratchMipLevels; level < bc6hMipLevels; ++level) {
 					scratchUAVDesc.Texture2DArray.FirstArraySlice = 6 * (level - bc6hScratchMipLevels);
-					DX::ThrowIfFailed(device->CreateUnorderedAccessView(bc6hTailScratchTexture->resource.get(), &scratchUAVDesc, &bc6hScratchUAVs[level]));
-					Util::SetResourceName(bc6hScratchUAVs[level], "DynamicCubemaps::BC6HTailScratch UAV mip%u", level);
+					DX::ThrowIfFailed(device->CreateUnorderedAccessView(bc6hTailScratchTexture->resource.get(), &scratchUAVDesc, bc6hScratchUAVs[level].put()));
+					Util::SetResourceName(bc6hScratchUAVs[level].get(), "DynamicCubemaps::BC6HTailScratch UAV mip%u", level);
 				}
 			}
 		}
@@ -821,14 +824,14 @@ void DynamicCubemaps::SetupResources()
 			bc6hSRVDesc.TextureCube.MostDetailedMip = 0;
 			bc6hSRVDesc.TextureCube.MipLevels = bc6hMipLevels;
 
-			envTextureBC6H = new Texture2D(bc6hDesc, "DynamicCubemaps::EnvTextureBC6H");
+			envTextureBC6H = eastl::make_unique<Texture2D>(bc6hDesc, "DynamicCubemaps::EnvTextureBC6H");
 			envTextureBC6H->CreateSRV(bc6hSRVDesc);
 
-			envReflectionsTextureBC6H = new Texture2D(bc6hDesc, "DynamicCubemaps::EnvReflectionsBC6H");
+			envReflectionsTextureBC6H = eastl::make_unique<Texture2D>(bc6hDesc, "DynamicCubemaps::EnvReflectionsBC6H");
 			envReflectionsTextureBC6H->CreateSRV(bc6hSRVDesc);
 		}
 
-		updateCubemapCB = new ConstantBuffer(ConstantBufferDesc<UpdateCubemapCB>(), "DynamicCubemaps::UpdateCubemapCB");
+		updateCubemapCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<UpdateCubemapCB>(), "DynamicCubemaps::UpdateCubemapCB");
 		captureLightingState = std::make_unique<StructuredBuffer>(StructuredBufferDesc<CaptureLightingState>(uint64_t(1), true, false), 1, "DynamicCubemaps::CaptureLightingState");
 		captureLightingState->CreateUAV();
 		const UINT clearState[4]{};
@@ -836,11 +839,11 @@ void DynamicCubemaps::SetupResources()
 	}
 
 	{
-		bc6hEncodeCB = new ConstantBuffer(ConstantBufferDesc<BC6HEncodeCB>(), "DynamicCubemaps::BC6HEncodeCB");
+		bc6hEncodeCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<BC6HEncodeCB>(), "DynamicCubemaps::BC6HEncodeCB");
 	}
 
 	{
-		spmapCB = new ConstantBuffer(ConstantBufferDesc<SpecularMapFilterSettingsCB>(), "DynamicCubemaps::SpmapCB");
+		spmapCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<SpecularMapFilterSettingsCB>(), "DynamicCubemaps::SpmapCB");
 	}
 
 	{
@@ -853,16 +856,16 @@ void DynamicCubemaps::SetupResources()
 
 		for (std::uint32_t level = 1; level < MIPLEVELS; ++level) {
 			uavDesc.Texture2DArray.MipSlice = level;
-			DX::ThrowIfFailed(device->CreateUnorderedAccessView(envFilteredTexture->resource.get(), &uavDesc, &uavArray[level - 1]));
-			Util::SetResourceName(uavArray[level - 1], "DynamicCubemaps::EnvFiltered UAV mip%u", level);
+			DX::ThrowIfFailed(device->CreateUnorderedAccessView(envFilteredTexture->resource.get(), &uavDesc, uavArray[level - 1].put()));
+			Util::SetResourceName(uavArray[level - 1].get(), "DynamicCubemaps::EnvFiltered UAV mip%u", level);
 		}
 	}
 
 	{
 		winrt::com_ptr<ID3D11Resource> defaultCubemapResource;
-		DirectX::CreateDDSTextureFromFile(device, L"Data\\Shaders\\DynamicCubemaps\\defaultcubemap.dds", defaultCubemapResource.put(), &defaultCubemap);
+		DirectX::CreateDDSTextureFromFile(device, L"Data\\Shaders\\DynamicCubemaps\\defaultcubemap.dds", defaultCubemapResource.put(), defaultCubemap.put());
 		Util::SetResourceName(defaultCubemapResource.get(), "DynamicCubemaps::DefaultCubemap");
-		Util::SetResourceName(defaultCubemap, "DynamicCubemaps::DefaultCubemap SRV");
+		Util::SetResourceName(defaultCubemap.get(), "DynamicCubemaps::DefaultCubemap SRV");
 	}
 }
 

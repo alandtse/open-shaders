@@ -574,7 +574,8 @@ void ScreenSpaceShadows::DrawShadows()
 	auto uav = screenSpaceShadowsTexture->uav.get();
 	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 
-	context->CSSetSamplers(0, 1, &pointBorderSampler);
+	auto* borderSampler = pointBorderSampler.get();
+	context->CSSetSamplers(0, 1, &borderSampler);
 
 	auto buffer = raymarchCB->CB();
 	context->CSSetConstantBuffers(1, 1, &buffer);
@@ -889,11 +890,11 @@ bool ScreenSpaceShadows::HasShaderDefine(RE::BSShader::Type)
 
 void ScreenSpaceShadows::SetupResources()
 {
-	raymarchCB = new ConstantBuffer(ConstantBufferDesc<RaymarchCB>(), "SSS::RaymarchCB");
-	localContactCB = new ConstantBuffer(ConstantBufferDesc<LocalContactCB>(), "SSS::LocalContactCB");
+	raymarchCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<RaymarchCB>(), "SSS::RaymarchCB");
+	localContactCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<LocalContactCB>(), "SSS::LocalContactCB");
 
 	if (globals::game::isVR) {
-		stereoSyncCB = new ConstantBuffer(ConstantBufferDesc<StereoSyncCB>(), "SSS::StereoSyncCB");
+		stereoSyncCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<StereoSyncCB>(), "SSS::StereoSyncCB");
 	}
 
 	{
@@ -912,8 +913,8 @@ void ScreenSpaceShadows::SetupResources()
 		samplerDesc.BorderColor[1] = farDepth;
 		samplerDesc.BorderColor[2] = farDepth;
 		samplerDesc.BorderColor[3] = farDepth;
-		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, &pointBorderSampler));
-		Util::SetResourceName(pointBorderSampler, "SSS::PointBorderSampler");
+		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, pointBorderSampler.put()));
+		Util::SetResourceName(pointBorderSampler.get(), "SSS::PointBorderSampler");
 	}
 
 	{
@@ -938,12 +939,12 @@ void ScreenSpaceShadows::SetupResources()
 			.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
 			.Texture2D = { .MipSlice = 0 }
 		};
-		screenSpaceShadowsTexture = new Texture2D(texDesc, "SSS::ShadowTexture");
+		screenSpaceShadowsTexture = eastl::make_unique<Texture2D>(texDesc, "SSS::ShadowTexture");
 		screenSpaceShadowsTexture->CreateSRV(srvDesc);
 		screenSpaceShadowsTexture->CreateUAV(uavDesc);
 
 		if (globals::game::isVR) {
-			stereoSyncCopyTex = new Texture2D(texDesc, "SSS::StereoSyncCopy");
+			stereoSyncCopyTex = eastl::make_unique<Texture2D>(texDesc, "SSS::StereoSyncCopy");
 			stereoSyncCopyTex->CreateSRV(srvDesc);
 			stereoSyncCopyTex->CreateUAV(uavDesc);
 		}

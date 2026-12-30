@@ -1659,7 +1659,7 @@ void PhysicalSky::RenderVolumetricClouds(VolumetricCloudPass a_pass)
 			context->CSSetShaderResources(15, 1, &boundarySrv);
 			auto& terrainShadows = globals::features::terrainShadows;
 			auto& cloudShadows = globals::features::cloudShadows;
-			auto* cloudShadowLayer = cloudShadows.loaded ? cloudShadows.texCloudShadowLayers[CloudShadows::kMaxCloudLayers - 1] : nullptr;
+			auto* cloudShadowLayer = cloudShadows.loaded ? cloudShadows.texCloudShadowLayers[CloudShadows::kMaxCloudLayers - 1].get() : nullptr;
 			std::array<ID3D11ShaderResourceView*, 2> apShadowSrvs = {
 				terrainShadows.IsShadowMapReady() ? terrainShadows.texShadowHeight->srv.get() : nullptr,
 				cloudShadowLayer ? cloudShadowLayer->srv.get() : nullptr

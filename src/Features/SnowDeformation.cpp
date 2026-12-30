@@ -1173,14 +1173,14 @@ void SnowDeformation::SetupResources()
 			level.tileSize = level.cellSize * static_cast<float>(kTileTexels);
 			level.fadeStart = kFadeStartTiles * level.tileSize;
 			level.fadeEnd = kFadeEndTiles * level.tileSize;
-			level.texture = new Texture2D(desc, i == 0 ? "SnowDeformation::Field" : "SnowDeformation::FieldCoarse");
+			level.texture = eastl::make_unique<Texture2D>(desc, i == 0 ? "SnowDeformation::Field" : "SnowDeformation::FieldCoarse");
 			level.texture->CreateSRV(srvDesc);
 			level.texture->CreateUAV(uavDesc);
-			level.activityTexture = new Texture2D(activityDesc, i == 0 ? "SnowDeformation::Activity" : "SnowDeformation::ActivityCoarse");
+			level.activityTexture = eastl::make_unique<Texture2D>(activityDesc, i == 0 ? "SnowDeformation::Activity" : "SnowDeformation::ActivityCoarse");
 			level.activityTexture->CreateSRV(activitySrv);
 		}
 
-		beforeTexture = new Texture2D(desc, "SnowDeformation::FieldBefore");
+		beforeTexture = eastl::make_unique<Texture2D>(desc, "SnowDeformation::FieldBefore");
 		beforeTexture->CreateSRV(srvDesc);
 		beforeTexture->CreateUAV(uavDesc);
 	}
@@ -1200,8 +1200,8 @@ void SnowDeformation::SetupResources()
 		srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 		srv.Texture2D.MipLevels = 1;
 		for (size_t i = 0; i < coverageTextures.size(); ++i) {
-			coverageTextures[i] = new Texture2D(desc, i == 0 ? "SnowDeformation::Coverage0" : i == 1 ? "SnowDeformation::Coverage1" :
-																									   "SnowDeformation::CoverageTopology");
+			coverageTextures[i] = eastl::make_unique<Texture2D>(desc, i == 0 ? "SnowDeformation::Coverage0" : i == 1 ? "SnowDeformation::Coverage1" :
+																													   "SnowDeformation::CoverageTopology");
 			coverageTextures[i]->CreateSRV(srv);
 		}
 	}
@@ -1219,7 +1219,7 @@ void SnowDeformation::SetupResources()
 		desc.SampleDesc.Count = 1;
 		desc.Usage = D3D11_USAGE_DEFAULT;
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		blanketLandTexture = new Texture2D(desc, "SnowDeformation::BlanketLand");
+		blanketLandTexture = eastl::make_unique<Texture2D>(desc, "SnowDeformation::BlanketLand");
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 		srvDesc.Format = desc.Format;
@@ -1231,7 +1231,7 @@ void SnowDeformation::SetupResources()
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 		// The land survey keeps its original footprint. Each source cell supplies sixteen depth samples.
 		desc.Width = desc.Height = kBlanketSampleScale * kBlanketTexels;
-		blanketTexture = new Texture2D(desc, "SnowDeformation::Blanket");
+		blanketTexture = eastl::make_unique<Texture2D>(desc, "SnowDeformation::Blanket");
 		srvDesc.Format = desc.Format;
 		blanketTexture->CreateSRV(srvDesc);
 

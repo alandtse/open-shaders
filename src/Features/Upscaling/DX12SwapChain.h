@@ -76,8 +76,8 @@ public:
 	WrappedResource* uiBufferWrapped;
 
 	// D3D12 interop resources for frame generation
-	WrappedResource* depthBufferShared12 = nullptr;
-	WrappedResource* motionVectorBufferShared12 = nullptr;
+	eastl::unique_ptr<WrappedResource> depthBufferShared12;
+	eastl::unique_ptr<WrappedResource> motionVectorBufferShared12;
 
 	winrt::com_ptr<ID3D11Device5> d3d11Device;
 	winrt::com_ptr<ID3D11DeviceContext4> d3d11Context;
@@ -91,6 +91,8 @@ public:
 	UINT64 frameFenceValues[kMaxBackBuffers] = {};
 	/** @brief CPU bound for the previous frame's allocator fence; a wedged GPU must not hang Present. */
 	static constexpr DWORD kFrameFenceTimeoutMs = 1000;
+	/** @brief Newest fence value signalled after a present; 0 before the first one. */
+	uint64_t LastFrameFenceValue() const;
 
 	LARGE_INTEGER qpf;
 

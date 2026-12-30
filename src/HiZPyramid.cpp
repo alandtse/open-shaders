@@ -70,7 +70,7 @@ ID3D11ShaderResourceView* HiZPyramid::GetLiveDepthSRV()
 ID3D11ShaderResourceView* HiZPyramid::GetTerrainDepthSRV()
 {
 	auto& terrainBlending = globals::features::terrainBlending;
-	return terrainBlending.BlendsDepth() && terrainBlending.renderDepth ? Util::AsReal(terrainBlending.terrainDepth.depthSRV) : nullptr;
+	return terrainBlending.BlendsDepth() && terrainBlending.renderDepth ? terrainBlending.terrainDepthSRV.get() : nullptr;
 }
 
 bool HiZPyramid::CreateTexture(ID3D11Device* device, uint32_t dstW, uint32_t dstH, uint32_t outputMipCount)

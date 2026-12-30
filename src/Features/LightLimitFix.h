@@ -132,7 +132,7 @@ public:
 	// JSON-placed light cache (rebuilt per frame); paired with the light runtime metadata.
 	Util::PlacedLightIntensity placedIntensity;
 
-	ConstantBuffer* strictLightDataCB = nullptr;
+	eastl::unique_ptr<ConstantBuffer> strictLightDataCB;
 
 	// Keep raw runtime check for ctor-time default before globals::ReInit().
 	int eyeCount = !REL::Module::IsVR() ? 1 : 2;
@@ -152,10 +152,10 @@ public:
 	Util::LazyShader<ID3D11ComputeShader> shadowDemandCS;
 	Util::LazyShader<ID3D11ComputeShader> shadowDepthPyramidCS;
 
-	ConstantBuffer* lightBuildingCB = nullptr;
-	ConstantBuffer* lightCullingCB = nullptr;
-	ConstantBuffer* shadowDemandCB = nullptr;
-	ConstantBuffer* shadowDepthPyramidCB = nullptr;
+	eastl::unique_ptr<ConstantBuffer> lightBuildingCB;
+	eastl::unique_ptr<ConstantBuffer> lightCullingCB;
+	eastl::unique_ptr<ConstantBuffer> shadowDemandCB;
+	eastl::unique_ptr<ConstantBuffer> shadowDepthPyramidCB;
 
 	eastl::unique_ptr<Buffer> lights = nullptr;
 	eastl::unique_ptr<Buffer> clusters = nullptr;

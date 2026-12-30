@@ -684,24 +684,18 @@ void TerrainBlending::SetupResources()
 
 		D3D11_TEXTURE2D_DESC texDesc;
 		mainDepth.texture->GetDesc(Util::AsW32(&texDesc));
-		ID3D11Texture2D* terrainDepthTexture = nullptr;
-		DX::ThrowIfFailed(device->CreateTexture2D(&texDesc, NULL, &terrainDepthTexture));
-		Util::SetResourceName(terrainDepthTexture, "TerrainBlending::TerrainDepth");
-		terrainDepth.texture = Util::AsW32(terrainDepthTexture);
+		DX::ThrowIfFailed(device->CreateTexture2D(&texDesc, NULL, terrainDepthTexture.put()));
+		Util::SetResourceName(terrainDepthTexture.get(), "TerrainBlending::TerrainDepth");
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
 		mainDepth.depthSRV->GetDesc(Util::AsW32(&srvDesc));
-		ID3D11ShaderResourceView* terrainDepthSRV = nullptr;
-		DX::ThrowIfFailed(device->CreateShaderResourceView(terrainDepthTexture, &srvDesc, &terrainDepthSRV));
-		Util::SetResourceName(terrainDepthSRV, "TerrainBlending::TerrainDepth SRV");
-		terrainDepth.depthSRV = Util::AsW32(terrainDepthSRV);
+		DX::ThrowIfFailed(device->CreateShaderResourceView(terrainDepthTexture.get(), &srvDesc, terrainDepthSRV.put()));
+		Util::SetResourceName(terrainDepthSRV.get(), "TerrainBlending::TerrainDepth SRV");
 
 		D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc;
 		mainDepth.views[0]->GetDesc(Util::AsW32(&dsvDesc));
-		ID3D11DepthStencilView* terrainDepthDSV = nullptr;
-		DX::ThrowIfFailed(device->CreateDepthStencilView(terrainDepthTexture, &dsvDesc, &terrainDepthDSV));
-		Util::SetResourceName(terrainDepthDSV, "TerrainBlending::TerrainDepth DSV");
-		terrainDepth.views[0] = Util::AsW32(terrainDepthDSV);
+		DX::ThrowIfFailed(device->CreateDepthStencilView(terrainDepthTexture.get(), &dsvDesc, terrainDepthDSV.put()));
+		Util::SetResourceName(terrainDepthDSV.get(), "TerrainBlending::TerrainDepth DSV");
 	}
 
 	{
@@ -712,7 +706,7 @@ void TerrainBlending::SetupResources()
 		texDesc.Format = DXGI_FORMAT_R32_FLOAT;
 		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
 
-		blendedDepthTexture = new Texture2D(texDesc, "TerrainBlending::BlendedDepth");
+		blendedDepthTexture = eastl::make_unique<Texture2D>(texDesc, "TerrainBlending::BlendedDepth");
 
 		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc = {};
 		main.SRV->GetDesc(Util::AsW32(&srvDesc));
@@ -728,7 +722,7 @@ void TerrainBlending::SetupResources()
 		srvDesc.Format = texDesc.Format;
 		uavDesc.Format = texDesc.Format;
 
-		blendedDepthTexture16 = new Texture2D(texDesc, "TerrainBlending::BlendedDepth16");
+		blendedDepthTexture16 = eastl::make_unique<Texture2D>(texDesc, "TerrainBlending::BlendedDepth16");
 		blendedDepthTexture16->CreateSRV(srvDesc);
 		blendedDepthTexture16->CreateUAV(uavDesc);
 
@@ -738,7 +732,7 @@ void TerrainBlending::SetupResources()
 		srvDesc.Format = texDesc.Format;
 		uavDesc.Format = texDesc.Format;
 
-		mainDepthCopy = new Texture2D(texDesc, "TerrainBlending::MainDepthCopy");
+		mainDepthCopy = eastl::make_unique<Texture2D>(texDesc, "TerrainBlending::MainDepthCopy");
 		mainDepthCopy->CreateSRV(srvDesc);
 		mainDepthCopy->CreateUAV(uavDesc);
 
@@ -755,8 +749,8 @@ void TerrainBlending::SetupResources()
 		depthStencilDesc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
 		depthStencilDesc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
 		depthStencilDesc.StencilEnable = false;
-		DX::ThrowIfFailed(device->CreateDepthStencilState(&depthStencilDesc, &terrainDepthStencilState));
-		Util::SetResourceName(terrainDepthStencilState, "TerrainBlending::DepthStencilState");
+		DX::ThrowIfFailed(device->CreateDepthStencilState(&depthStencilDesc, terrainDepthStencilState.put()));
+		Util::SetResourceName(terrainDepthStencilState.get(), "TerrainBlending::DepthStencilState");
 	}
 }
 
@@ -794,7 +788,7 @@ void TerrainBlending::TerrainShaderHacks()
 			auto* offsetVS = GetTerrainOffsetVertexShader();
 			context->VSSetShader(offsetVS ? offsetVS : Util::AsReal(currentVertexShader->shader), NULL, NULL);
 		} else {
-			auto dsv = Util::AsReal(terrainDepth.views[0]);
+			auto dsv = terrainDepthDSV.get();
 			context->OMSetRenderTargets(0, nullptr, dsv);
 			context->VSSetShader(Util::AsReal(currentVertexShader->shader), NULL, NULL);
 		}
@@ -807,7 +801,7 @@ void TerrainBlending::ResetDepth()
 	CS_GPU_PASS("TerrainBlending::ResetDepth");
 	auto context = globals::d3d::context;
 
-	auto dsv = Util::AsReal(terrainDepth.views[0]);
+	auto dsv = terrainDepthDSV.get();
 	context->ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, 1.0f, 0u);
 }
 
@@ -840,7 +834,7 @@ void TerrainBlending::BlendPrepassDepths()
 	{
 		CS_GPU_PASS("TerrainBlending::DepthBlend");
 
-		ID3D11ShaderResourceView* views[2] = { depthSRVBackup, Util::AsReal(terrainDepth.depthSRV) };
+		ID3D11ShaderResourceView* views[2] = { depthSRVBackup, terrainDepthSRV.get() };
 		context->CSSetShaderResources(0, ARRAYSIZE(views), views);
 
 		// u0=blendedDepth(R32), u1=blendedDepth16(R16), u2=mainDepthCopy(R32) written inline
@@ -1174,7 +1168,7 @@ void TerrainBlending::RenderTerrainBlendingPasses()
 			}
 		} else {
 			// Enable rendering for depth below the surface
-			context->OMSetDepthStencilState(terrainDepthStencilState, 0xFF);
+			context->OMSetDepthStencilState(terrainDepthStencilState.get(), 0xFF);
 
 			// Terrain that can blend over objects. Drawn first so the depth it writes rejects the far terrain behind it.
 			alphaBlendMode = 1;

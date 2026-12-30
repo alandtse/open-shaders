@@ -751,7 +751,7 @@ void DX12SwapChain::RetireDLSSGInputCopy(winrt::com_ptr<ID3D12Resource>& a_copy)
 	if (!a_copy)
 		return;
 	const auto& streamline = globals::features::upscaling.streamlineDX12;
-	retiredDLSSGInputCopies.push_back({ std::move(a_copy), *std::max_element(std::begin(frameFenceValues), std::end(frameFenceValues)),
+	retiredDLSSGInputCopies.push_back({ std::move(a_copy), LastFrameFenceValue(),
 		streamline.dlssgInputFence.GetFence(), streamline.dlssgInputFence.GetTarget(), streamline.dlssgInputTargetsTracked, streamline.dlssgInputTargetStale });
 }
 
@@ -790,7 +790,7 @@ std::optional<std::array<ID3D12Resource*, DX12SwapChain::kDLSSGInputCount>> DX12
 		L"DX12SwapChain::DLSSGHUDLessColorCopy",
 		L"DX12SwapChain::DLSSGUIColorAndAlphaCopy",
 	};
-	const WrappedResource* sources[kDLSSGInputCount] = { depthBufferShared12, motionVectorBufferShared12, swapChainBufferWrapped, uiBufferWrapped };
+	const WrappedResource* sources[kDLSSGInputCount] = { depthBufferShared12.get(), motionVectorBufferShared12.get(), swapChainBufferWrapped, uiBufferWrapped };
 
 	std::array<ID3D12Resource*, kDLSSGInputCount> copies{};
 	std::array<D3D12_RESOURCE_BARRIER, kDLSSGInputCount * 2> toCopy{};
@@ -853,19 +853,31 @@ DX12SwapChain::BlurResources DX12SwapChain::GetBlurResources() const
 	return res;
 }
 
+uint64_t DX12SwapChain::LastFrameFenceValue() const
+{
+	return *std::max_element(std::begin(frameFenceValues), std::end(frameFenceValues));
+}
+
 void DX12SwapChain::CreateSharedResources()
 {
 	auto renderer = globals::game::renderer;
+
+	// D3D12 does not keep a resource alive for submitted work, so buffers the GPU may still read are abandoned, not freed.
+	if (!interopFence.CpuWait(LastFrameFenceValue(), kFrameFenceTimeoutMs)) {
+		logger::warn("[DX12SwapChain] could not confirm that the last frame finished; abandoning its shared buffers");
+		(void)depthBufferShared12.release();
+		(void)motionVectorBufferShared12.release();
+	}
 
 	// Create depth buffer
 	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 	D3D11_TEXTURE2D_DESC texDesc{};
 	main.texture->GetDesc(Util::AsW32(&texDesc));
 	texDesc.Format = DXGI_FORMAT_R32_FLOAT;
-	depthBufferShared12 = new WrappedResource(texDesc, d3d11Device.get(), d3d12Device.get(), "DX12SwapChain::DepthBufferShared");
+	depthBufferShared12 = eastl::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get(), "DX12SwapChain::DepthBufferShared");
 
 	// Create motion vector buffer
 	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
 	motionVector.texture->GetDesc(Util::AsW32(&texDesc));
-	motionVectorBufferShared12 = new WrappedResource(texDesc, d3d11Device.get(), d3d12Device.get(), "DX12SwapChain::MotionVectorBufferShared");
+	motionVectorBufferShared12 = eastl::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get(), "DX12SwapChain::MotionVectorBufferShared");
 }

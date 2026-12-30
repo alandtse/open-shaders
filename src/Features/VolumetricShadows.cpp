@@ -23,8 +23,8 @@ void VolumetricShadows::SetupResources()
 		samplerDesc.MaxAnisotropy = 1;
 		samplerDesc.MinLOD = 0;
 		samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
-		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, &linearSampler));
-		Util::SetResourceName(linearSampler, "VolumetricShadows::LinearSampler");
+		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
+		Util::SetResourceName(linearSampler.get(), "VolumetricShadows::LinearSampler");
 	}
 
 	CompileComputeShaders();
@@ -188,7 +188,8 @@ void VolumetricShadows::CopyShadowLightData()
 						ID3D11ShaderResourceView* csSrvs[2]{ Util::AsReal(shadowView), esramSRV ? esramSRV : Util::AsReal(shadowView) };
 						context->CSSetShaderResources(0, 2, csSrvs);
 
-						context->CSSetSamplers(0, 1, &linearSampler);
+						auto* sampler = linearSampler.get();
+						context->CSSetSamplers(0, 1, &sampler);
 
 						// A group spans 16 source texels; a 32x reduction gathers twice per thread.
 						auto dispatchSize = [&](uint32_t outputSize) {
