@@ -589,10 +589,18 @@ TEST_CASE("Native reconstruction changes reset only the affected indirect signal
 	edited = original;
 	edited.direct.mode = ReconstructionMode::Off;
 	CHECK(edited.TraceSecondaryShadows());
-	CHECK(edited.HistoryResetMask(original) == (kHitGI | kHitReflection));
+	CHECK(edited.HistoryResetMask(original) == 0u);
+	edited = original;
+	edited.direct.filter.historyFrames = 0;
+	CHECK(edited.HistoryResetMask(original) == 0u);
+	edited = original;
+	edited.direct.samples = 1.0f;
+	CHECK(edited.HistoryResetMask(original) == 0u);
+	edited = original;
 	edited.direct.shadows = false;
 	CHECK(edited.direct.enabled);
 	CHECK_FALSE(edited.TraceSecondaryShadows());
+	CHECK(edited.HistoryResetMask(original) == (kHitGI | kHitReflection));
 }
 
 TEST_CASE("Budget pressure trims weak reflections without changing the trace grid", "[dx12][runtime-task]")

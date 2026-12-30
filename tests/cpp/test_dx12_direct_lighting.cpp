@@ -57,7 +57,16 @@ TEST_CASE("Shadow maps return whenever traced visibility stops arriving", "[dx12
 	CHECK(replacement.Drawn() == 2);
 	CHECK(replacement.LastDrawnFrame() == 11 + replacement.kGraceFrames);
 	replacement.Deliver(UINT32_MAX);
-	CHECK(replacement.Active(1));
+	CHECK(replacement.Active(0));
+	CHECK_FALSE(replacement.Active(1));
+
+	replacement.Deliver(30);
+	replacement.Expire(30);
+	CHECK(replacement.Active(30));
+	CHECK_FALSE(replacement.Active(31));
+	replacement.Deliver(31);
+	CHECK(replacement.Active(32));
+	CHECK_FALSE(replacement.Active(33));
 }
 
 TEST_CASE("Direct light records keep energy and shadow choices", "[dx12][direct]")

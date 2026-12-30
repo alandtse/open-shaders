@@ -620,7 +620,7 @@ namespace DX12Native
 				const auto ready = CD3DX12_RESOURCE_BARRIER::Transition(primary->materialHits.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 				list->ResourceBarrier(1, &ready);
 			}
-			auto depth = transition(primary->receiverDepth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			D3D12_RESOURCE_BARRIER depth = transition(primary->receiverDepth, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			list->ResourceBarrier(1, &depth);
 			if (materialPipeline) {
 				ZoneScopedN("DX12::Illumination::ResolveMaterials");

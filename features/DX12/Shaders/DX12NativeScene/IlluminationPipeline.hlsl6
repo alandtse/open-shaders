@@ -255,55 +255,73 @@ uint Skipped(uint2 pixel, uint signal, uint lane)
 		const float3 incident = normalize(mid.xyz / mid.w - Eye.xyz);
 		const float3 position = Eye.xyz + incident * distanceToEye;
 		const float3 normal = opaque ? normalize(surface.xyz) : float3(0, 0, 1);
-		float hit;
-		if (opaque && (trace & (kHitGI | kHitAO))) {
-			const float3 xi = IlluminationSampling::PixelSequence(pixel, Stamp, IlluminationSampling::kDiffuseStream);
-			float3 bounce = DiffuseDirection(normal, xi.xy), offset = normal;
-			[branch] if (Flags & kHitTracedLamps)
-			{
-				offset = GeometricNormal(int2(id.xy), position, normal);
-				bounce -= 2.0f * min(dot(bounce, offset), 0.0f) * offset;
+		const float roughness = water ? RaytracedIllumination::WaveRoughness(plane) : 1.0f - surface.a;
+		const bool reflective = water ? incident.z < -EPSILON_DIVISION : ReflectionStrength > 0 && surface.a >= 0 && roughness <= MaxRoughness;
+		if (reflective && (skipped & kHitReflection))
+			specular.a = water ? RaytracedIllumination::kWaterHole : -1;
+
+		// Keep a single copy of the hit shader and its nested visibility traces in raygen.
+		[loop] for (uint lane = 0; lane < 2; ++lane) {
+			const bool reflection = lane != 0;
+			float3 origin = position, offset = normal, bounce;
+			float lampChoice;
+			if (reflection) {
+				if (!reflective || !(trace & kHitReflection))
+					continue;
+				if (water) {
+					origin = Eye.xyz + incident * ((plane.w - Eye.z) / incident.z);
+					offset = RaytracedIllumination::WaveNormal(plane);
+					specular.a = RaytracedIllumination::kWaterMiss;
+				}
+				const float3 mirror = reflect(incident, offset);
+				const float spread = roughness * roughness * (water ? 1.0f : RaytracedIllumination::ReflectionFilter(roughness));
+				const float3 xi = IlluminationSampling::PixelSequence(pixel, Stamp, IlluminationSampling::kReflectionStream);
+				const float3 ray = lerp(mirror, DiffuseDirection(offset, xi.xy), spread);
+				if (!(dot(offset, ray) > EPSILON_DOT_CLAMP && (!water || ray.z > 0)))
+					continue;
+				bounce = normalize(ray);
+				lampChoice = xi.z;
+				CountTrace(kReflectionCount, uint(!water));
+				CountTrace(kWaterCount, uint(water));
+			} else {
+				if (!opaque || !(trace & (kHitGI | kHitAO)))
+					continue;
+				const float3 xi = IlluminationSampling::PixelSequence(pixel, Stamp, IlluminationSampling::kDiffuseStream);
+				bounce = DiffuseDirection(normal, xi.xy);
+				lampChoice = xi.z;
+				[branch] if (Flags & kHitTracedLamps) {
+					offset = GeometricNormal(int2(id.xy), position, normal);
+					bounce -= 2.0f * min(dot(bounce, offset), 0.0f) * offset;
+				}
+				CountTrace(kGICount, uint((trace & kHitGI) != 0));
+				CountTrace(kAOCount, uint((trace & kHitGI) == 0));
+				CountTrace(kSharedAOCount, uint((trace & (kHitGI | kHitAO)) == (kHitGI | kHitAO)));
 			}
-			CountTrace(kGICount, uint((trace & kHitGI) != 0));
-			CountTrace(kAOCount, uint((trace & kHitGI) == 0));
-			CountTrace(kSharedAOCount, uint((trace & (kHitGI | kHitAO)) == (kHitGI | kHitAO)));
-			diffuse.rgb = TraceBounce(position, offset, bounce, false, !(trace & kHitGI), false, xi.z, hit).rgb;
-			// One ray stands for a whole hemisphere, so a rare very bright hit would flicker through the filters.
-			static const float kMaxTracedLampBounce = 8.0f;
-			if (Flags & kHitTracedLamps)
-				diffuse.rgb = LimitRadiance(diffuse.rgb, kMaxTracedLampBounce);
-			diffuse.rgb *= GiStrength;
-			distances.x = hit;
-			distances.zw = OctahedralNormal::Encode(bounce);
+			float hit;
+			const float4 value = TraceBounce(origin, offset, bounce, reflection, !reflection && !(trace & kHitGI), reflection && water, lampChoice, hit);
+			if (reflection) {
+				specular = value;
+				distances.y = hit;
+				if (water)
+					specular.a = specular.a > 0 ? RaytracedIllumination::kWaterHit : RaytracedIllumination::kWaterMiss;
+				else
+					specular.rgb *= ReflectionStrength;
+			} else {
+				// One ray stands for a whole hemisphere, so a rare very bright hit would flicker through the filters.
+				static const float kMaxTracedLampBounce = 8.0f;
+				diffuse.rgb = value.rgb;
+				if (Flags & kHitTracedLamps)
+					diffuse.rgb = LimitRadiance(diffuse.rgb, kMaxTracedLampBounce);
+				diffuse.rgb *= GiStrength;
+				distances.x = hit;
+				distances.zw = OctahedralNormal::Encode(bounce);
+			}
 		}
 		if (opaque && (trace & kHitAO)) {
 			const float radius = max(1u, (Flags >> kHitAORadiusShift) & kHitAOQuantization);
 			const float strength = float(Flags >> kHitAOStrengthShift) / kHitAOQuantization;
 			if (distances.x > 0)
 				diffuse.a = strength * saturate(1.0f - distances.x / radius);
-		}
-
-		const float roughness = water ? RaytracedIllumination::WaveRoughness(plane) : 1.0f - surface.a;
-		const bool reflective = water ? incident.z < -EPSILON_DIVISION : ReflectionStrength > 0 && surface.a >= 0 && roughness <= MaxRoughness;
-		if (reflective && (skipped & kHitReflection))
-			specular.a = water ? RaytracedIllumination::kWaterHole : -1;
-		if (reflective && (trace & kHitReflection)) {
-			const float3 origin = water ? Eye.xyz + incident * ((plane.w - Eye.z) / incident.z) : position;
-			const float3 n = water ? RaytracedIllumination::WaveNormal(plane) : normal;
-			const float3 mirror = reflect(incident, n);
-			const float spread = roughness * roughness * (water ? 1.0f : RaytracedIllumination::ReflectionFilter(roughness));
-			const float3 xi = IlluminationSampling::PixelSequence(pixel, Stamp, IlluminationSampling::kReflectionStream);
-			const float3 ray = lerp(mirror, DiffuseDirection(n, xi.xy), spread);
-			if (dot(n, ray) > EPSILON_DOT_CLAMP && (!water || ray.z > 0)) {
-				CountTrace(kReflectionCount, uint(!water));
-				CountTrace(kWaterCount, uint(water));
-				specular = TraceBounce(origin, n, normalize(ray), true, false, water, xi.z, hit);
-				distances.y = hit;
-			}
-			if (water)
-				specular.a = specular.a > 0 ? RaytracedIllumination::kWaterHit : RaytracedIllumination::kWaterMiss;
-			else
-				specular.rgb *= ReflectionStrength;
 		}
 	}
 	if (skipped & kHitGI)
