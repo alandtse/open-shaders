@@ -1396,7 +1396,7 @@ void PerformanceOverlay::DrawABTestSection(const std::vector<DrawCallRow>&)
 			aggregator.Clear();
 			abTestingManager->ClearRunResults();
 			this->settingsDiff.clear();
-			this->settingsDiffLoaded = false;
+			this->settingsDiffRun.reset();
 			showSettingsDiff = false;
 			// Also clear cached snapshots so diff does not linger after user opts to clear
 			if (abTestingManager) {
@@ -1409,13 +1409,13 @@ void PerformanceOverlay::DrawABTestSection(const std::vector<DrawCallRow>&)
 		ImGui::EndGroup();
 		// --- Settings diff section (inline, toggled) ---
 		if (showSettingsDiff) {
-			if (!this->settingsDiffLoaded) {
+			if (this->settingsDiffRun != abTestingManager->GetRunCount()) {
 				// Diff the in-memory snapshots ABTestingManager keeps of both configs
 				if (abTestingManager && abTestingManager->HasCachedSnapshots())
 					this->settingsDiff = abTestingManager->GetConfigDiffEntries();
 				else
 					this->settingsDiff.clear();
-				this->settingsDiffLoaded = true;
+				this->settingsDiffRun = abTestingManager->GetRunCount();
 			}
 			ImGui::TextUnformatted(T(TKEY("diff_header"), "Differences between USER (A) and TEST (B) configs:"));
 			if (this->settingsDiff.empty()) {
