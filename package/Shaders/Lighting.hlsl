@@ -4978,6 +4978,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 #	endif
 #	if defined(TRUE_PBR)
+	float pbrAlbedoScale = Color::PBRLightingScale;
 	{
 		color.xyz *= Color::PBRLightingScale;
 		specularColor *= Color::PBRLightingScale;
@@ -5006,6 +5007,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		indirectLobeWeights.diffuse = lerp(indirectLobeWeights.diffuse, lodLandColor, lodLandFade);
 		indirectLobeWeights.specular = lerp(indirectLobeWeights.specular, 0, lodLandFade);
 		material.Roughness = lerp(material.Roughness, 1, lodLandFade);
+		pbrAlbedoScale = lerp(pbrAlbedoScale, 1, lodLandFade);
 	}
 #		endif
 #	elif defined(EM_PAGE_PBR)
@@ -5025,7 +5027,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	if defined(SKYLIGHTING)
 	float3 skylightingAlbedo = outputAlbedo;
 #		if defined(TRUE_PBR)
-	skylightingAlbedo /= Color::PBRLightingScale;
+	skylightingAlbedo /= pbrAlbedoScale;
 #		elif defined(EM_PAGE_PBR)
 	skylightingAlbedo /= pagePbrScale;
 #		endif
