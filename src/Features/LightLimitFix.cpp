@@ -206,8 +206,7 @@ std::vector<std::pair<std::string_view, std::string_view>> LightLimitFix::GetSha
 
 void LightLimitFix::DrawSettings()
 {
-	ShadowCasterManager::ClearHighlight();
-	ShadowCasterManager::SetHoveredLight(0);
+	ShadowCasterManager::BeginHighlightFrame();
 
 	if (!Util::BeginPillTabBar("##LightLimitFixTabs"))
 		return;

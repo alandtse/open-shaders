@@ -987,15 +987,17 @@ namespace ShadowCasterManager
 
 	/// Mouse-hover key for the per-frame 3D light highlight pulse.
 	uintptr_t GetHoveredLight();
-	void SetHoveredLight(uintptr_t lightKey);
 
 	/// Light key forced to bright magenta, set from devbench so a capture shows every pixel one
 	/// light reaches. 0 clears it.
 	uintptr_t GetDebugHighlightLight();
 	void SetDebugHighlightLight(uintptr_t lightKey);
 
+	/// Drops last frame's hovered light and group before this frame's first light list draws; the menu and
+	/// the overlay can both draw one, and the second must keep what the first found.
+	void BeginHighlightFrame();
+
 	/// Highlights lights selected by UI group hover.
-	void ClearHighlight();
 	void AddHighlight(uintptr_t lightKey);
 	bool IsHighlighted(uintptr_t lightKey);
 
