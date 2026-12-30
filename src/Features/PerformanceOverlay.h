@@ -218,7 +218,7 @@ struct PerformanceOverlay : OverlayFeature
 	void UpdateFrameStats();
 	void DrawRenderTargets();
 	/** @brief Draws who holds the tracked video memory (PerformanceOverlay/VideoMemoryTable.cpp). */
-	void DrawVideoMemory();
+	void DrawVideoMemory(float width);
 	/** @brief The video memory table, plus the largest allocations and the code that made them. */
 	json GetVideoMemoryDiagnostics() const;
 
@@ -405,7 +405,7 @@ struct PerformanceOverlay : OverlayFeature
 	Settings settings;
 
 	inline static constexpr Util::Settings::RestartTable<Settings, 1> kRestartFields{ {
-		UTIL_RESTART_FIELD(Settings, TrackVideoMemory, "Track Video Memory"),
+		UTIL_RESTART_FIELD(Settings, TrackVideoMemory, "Track VRAM"),
 	} };
 	Util::Settings::BootSnapshot<Settings> bootSnapshot{ kRestartFields };
 

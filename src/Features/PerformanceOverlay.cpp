@@ -224,20 +224,22 @@ void PerformanceOverlay::DrawSettings()
 		ImGui::Checkbox(T(TKEY("show_draw_calls"), "Show Draw Calls"), &this->settings.ShowDrawCalls);
 		columns.Next();
 		ImGui::Checkbox(T(TKEY("show_vram"), "Show VRAM Usage"), &this->settings.ShowVRAM);
+		ImGui::Checkbox(T(TKEY("track_video_memory"), "Track VRAM"), &this->settings.TrackVideoMemory);
+		Util::UI::RestartGatedAnnotate(bootSnapshot, settings, &Settings::TrackVideoMemory,
+			T(TKEY("track_video_memory_tooltip"), "Records what allocates video memory, for the breakdown below and each feature's\ncost label. No cost per frame."));
+		const bool tracking = Util::VideoMemoryTracker::GetLedger() != nullptr;
+		ImGui::BeginDisabled(!tracking);
+		ImGui::Checkbox(T(TKEY("show_video_memory"), "Show VRAM Breakdown"), &this->settings.ShowVideoMemory);
+		ImGui::EndDisabled();
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(tracking ? T(TKEY("show_video_memory_tooltip"), "Lists the memory allocated by the game, each {brand} feature and other mods.\nClassic style only. The total differs from VRAM usage: allocated memory may be\nunused, and the driver, shaders and DirectX 12 are not counted.") :
+											  T(TKEY("show_video_memory_untracked"), "Turn on Track VRAM and restart the game to use this."));
+		}
 		ImGui::Checkbox(T(TKEY("show_cs_passes"), "Show OS Render Passes"), &this->settings.ShowCSPasses);
 		ImGui::Checkbox(T(TKEY("show_render_targets"), "Show Render Targets"), &this->settings.ShowRenderTargets);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("show_render_targets_tooltip"), "Draw calls and GPU time per render target the game draws into, including\nshadow maps. GPU time runs from the first draw into a target to the next draw\ninto another, idle time included, so passes issued in between count toward the\nearlier target; the frame's last target ends at Present."));
 		}
-		ImGui::BeginDisabled(!Util::VideoMemoryTracker::GetLedger());
-		ImGui::Checkbox(T(TKEY("show_video_memory"), "Show Video Memory Breakdown"), &this->settings.ShowVideoMemory);
-		ImGui::EndDisabled();
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::TextUnformatted(T(TKEY("show_video_memory_tooltip"), "How much video memory the game, each {brand} feature and other mods asked for.\nWindows leaves out memory that was never used, and the table leaves out the\ndriver, shaders and DirectX 12, so the totals differ. Shown in the Classic style."));
-		}
-		ImGui::Checkbox(T(TKEY("track_video_memory"), "Track Video Memory"), &this->settings.TrackVideoMemory);
-		Util::UI::RestartGatedAnnotate(bootSnapshot, settings, &Settings::TrackVideoMemory,
-			T(TKEY("track_video_memory_tooltip"), "Records what creates each texture and buffer, for the breakdown and the memory\nshown with each feature's cost. Costs nothing per frame."));
 		columns.Next();
 		bool isFrameGenerationActive = globals::features::upscaling.IsFrameGenerationActive();
 		if (this->settings.ShowFPS && isFrameGenerationActive) {

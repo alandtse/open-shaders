@@ -188,7 +188,7 @@ private:
 	/** @brief Records this frame's passes into the graph history, if the gate allows. */
 	static void RecordFeatureTimingGraph(const FeatureTimingData& data, ImGuiUtils::ProfilerGraph& graph, Util::GraphSampleGate& gate);
 	static void DrawFeatureTimingGraph(const FeatureTimingData& data, ImGuiUtils::ProfilerGraph& graph, float graphHeight);
-	/** @brief Video memory the feature holds, or 0 when it holds none or tracking is off. */
+	/** @brief Video memory the feature holds, or 0 when it holds under 1 MB or tracking is off. */
 	static uint64_t GetFeatureVideoMemory(const std::string& featurePrefix);
 	/** @brief The timings the cost chip shows, or null when there are none. */
 	static const FeatureTimingData* FindShownFeatureTimings(const std::string& featurePrefix);

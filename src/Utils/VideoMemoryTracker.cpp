@@ -19,6 +19,10 @@ namespace Util::VideoMemoryTracker
 		/// Layers between D3D and the code that asked for the resource.
 		constexpr std::array<std::string_view, 4> kPassThroughModules = { "d3d11", "dxgi", "sl.interposer", "KERNELBASE" };
 
+		/// Streamline allocates DLSS memory itself; only our Upscaling feature loads it.
+		constexpr std::string_view kStreamlineModule = "sl.common";
+		constexpr std::string_view kStreamlineOwner = "Upscaling";
+
 		std::shared_ptr<VideoMemoryLedger> ownedLedger;
 		std::atomic<VideoMemoryLedger*> activeLedger = nullptr;
 		std::atomic<uint64_t> nextId = 1;
@@ -92,7 +96,10 @@ namespace Util::VideoMemoryTracker
 					allocation.group = GameGroup(a_dimension, a_bindFlags);
 				else if (module.base == pluginBase)
 					allocation.group = VideoMemoryGroup::OpenShaders;
-				else
+				else if (_stricmp(kStreamlineModule.data(), module.name.c_str()) == 0) {
+					allocation.group = VideoMemoryGroup::OpenShaders;
+					allocation.owner = kStreamlineOwner;
+				} else
 					allocation.owner = module.name;
 				break;
 			}

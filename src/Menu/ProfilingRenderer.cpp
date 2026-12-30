@@ -32,6 +32,7 @@
 #include "Utils/VideoMemoryTracker.h"
 
 static constexpr uint32_t kDisplayedRollingFrameCount = 60;
+static constexpr uint64_t kMinShownVideoMemory = 1024 * 1024;
 static constexpr float kMaxDisplayTimingSampleMs = 1000.0f;
 static constexpr float kGraphHeadroomScale = 1.2f;
 static constexpr float kMainGraphHeight = 180.0f;
@@ -782,7 +783,8 @@ void ProfilingRenderer::DrawFeatureTimingGraph(const FeatureTimingData& data, Im
 uint64_t ProfilingRenderer::GetFeatureVideoMemory(const std::string& featurePrefix)
 {
 	const auto* ledger = Util::VideoMemoryTracker::GetLedger();
-	return ledger ? ledger->BytesOf(Util::VideoMemoryGroup::OpenShaders, featurePrefix) : 0;
+	const uint64_t bytes = ledger ? ledger->BytesOf(Util::VideoMemoryGroup::OpenShaders, featurePrefix) : 0;
+	return bytes >= kMinShownVideoMemory ? bytes : 0;
 }
 
 const ProfilingRenderer::FeatureTimingData* ProfilingRenderer::FindShownFeatureTimings(const std::string& featurePrefix)
@@ -803,7 +805,7 @@ std::string ProfilingRenderer::FeatureCostChipLabel(const FeatureTimingData* dat
 			Util::FormatMilliseconds(data->totalAvg));
 	}
 	if (videoMemory > 0)
-		label += (label.empty() ? "" : "  ") + Util::FormatFileSize(videoMemory);
+		label += (label.empty() ? "" : "  ") + Util::FormatMegabytes(videoMemory);
 	return label;
 }
 
@@ -841,7 +843,7 @@ bool ProfilingRenderer::RenderFeatureCostChip(const std::string& featurePrefix, 
 		if (ImGui::GetCursorScreenPos().x + BrowserUI::MeasureChip(label.c_str(), true) > rightLimit)
 			return false;
 		ImGui::PushStyleColor(ImGuiCol_Text, secondary);
-		if (BrowserUI::Chip("##FeatureCost", label.c_str(), Icons::TI(MenuIcons::kProfiling), &costColor) && data)
+		if (BrowserUI::Chip("##FeatureCost", label.c_str(), Icons::TI(MenuIcons::kProfiling), &costColor, nullptr, data != nullptr))
 			ImGui::OpenPopup(kFeatureTimersPopup);
 		ImGui::PopStyleColor();
 	}
@@ -850,6 +852,7 @@ bool ProfilingRenderer::RenderFeatureCostChip(const std::string& featurePrefix, 
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			if (data) {
 				ImGui::TextUnformatted(T("menu.profiling.cost_chip_tooltip", "Average time this feature's passes take each frame. Click for the breakdown."));
+				RenderFeatureVideoMemory(featurePrefix);
 				if (ImGui::BeginTable("##FeatureCostTooltip", 2, ImGuiTableFlags_SizingFixedFit)) {
 					for (const auto& e : data->entries) {
 						ImGui::TableNextRow();
@@ -861,9 +864,8 @@ bool ProfilingRenderer::RenderFeatureCostChip(const std::string& featurePrefix, 
 					ImGui::EndTable();
 				}
 			} else {
-				ImGui::TextUnformatted(T("menu.profiling.cost_chip_untimed", "None of this feature's own render passes are being timed right now."));
+				RenderFeatureVideoMemory(featurePrefix);
 			}
-			RenderFeatureVideoMemory(featurePrefix);
 		}
 	}
 	if (!data)
@@ -889,6 +891,7 @@ void ProfilingRenderer::RenderFeatureTimersPopover(const std::string& featurePre
 	const bool cpuMode = (timingMode == TimingMode::CPU);
 	DrawFeatureTimingGraph(data, cpuMode ? state.cpuGraph : state.gpuGraph, kFeatureGraphHeight);
 	ImGui::Spacing();
+	RenderFeatureVideoMemory(featurePrefix);
 
 	if (ImGui::BeginTable("##FeatureTimers", 4, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX | ImGuiTableFlags_Sortable | ImGuiTableFlags_SortTristate)) {
 		std::vector<std::string> passLabels;
@@ -935,7 +938,6 @@ void ProfilingRenderer::RenderFeatureTimersPopover(const std::string& featurePre
 
 		ImGui::EndTable();
 	}
-	RenderFeatureVideoMemory(featurePrefix);
 
 	ImGui::Spacing();
 	RenderOverlayGroupToggle(featurePrefix);
@@ -957,7 +959,7 @@ void ProfilingRenderer::RenderFeatureVideoMemory(const std::string& featurePrefi
 	const uint64_t bytes = GetFeatureVideoMemory(featurePrefix);
 	if (bytes == 0)
 		return;
-	const auto text = I18n::GetSingleton()->Format("menu.profiling.feature_video_memory", { { "size", Util::FormatFileSize(bytes) } }, "Video memory: {size}");
+	const auto text = I18n::GetSingleton()->Format("menu.profiling.feature_video_memory", { { "size", Util::FormatMegabytes(bytes) } }, "VRAM allocated: {size}");
 	ImGui::TextUnformatted(text.c_str());
 }
 

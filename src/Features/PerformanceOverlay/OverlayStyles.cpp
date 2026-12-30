@@ -589,9 +589,11 @@ void PerformanceOverlay::DrawClassicStyle(const std::vector<DrawCallRow>& mainRo
 		}
 	}
 
-	if (settings.ShowVideoMemory && Util::VideoMemoryTracker::GetLedger()) {
-		heading(T(TKEY("video_memory"), "Video Memory"), "");
-		DrawVideoMemory();
+	if (const auto* ledger = Util::VideoMemoryTracker::GetLedger(); ledger && settings.ShowVideoMemory) {
+		constexpr double kBytesPerGB = 1024.0 * 1024.0 * 1024.0;
+		heading(T(TKEY("video_memory"), "VRAM Breakdown"),
+			I18n::GetSingleton()->Format(TKEY("video_memory_allocated"), { { "size", std::format("{:.2f} {}", static_cast<double>(ledger->TotalBytes()) / kBytesPerGB, kUnitGB) } }, "{size} allocated"));
+		DrawVideoMemory(width);
 	}
 }
 

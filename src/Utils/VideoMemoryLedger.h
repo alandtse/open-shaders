@@ -124,6 +124,16 @@ namespace Util
 			return summary;
 		}
 
+		/** @brief The live total of every owner together. */
+		uint64_t TotalBytes() const
+		{
+			const std::scoped_lock lock(mutex);
+			uint64_t bytes = 0;
+			for (const auto& [key, total] : totals)
+				bytes += total.bytes;
+			return bytes;
+		}
+
 		/** @brief One owner's live total, or 0 when it holds nothing. */
 		uint64_t BytesOf(VideoMemoryGroup a_group, const std::string& a_owner) const
 		{

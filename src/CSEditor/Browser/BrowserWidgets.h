@@ -122,10 +122,11 @@ namespace BrowserUI
 	/**
 	 * @brief Rounded label chip, optionally led by an icon and tinted.
 	 * @param tint When non-null the chip is filled and outlined in it; otherwise it uses the frame colour.
+	 * @param clickable False for a chip that only shows something: no hover highlight and no hand cursor.
 	 * @return True when clicked; check ImGui::IsMouseDoubleClicked afterwards for double clicks.
 	 */
 	bool Chip(const char* id, const char* label, Icons::GlyphRef icon = {}, const ImVec4* iconColor = nullptr,
-		const ImVec4* tint = nullptr);
+		const ImVec4* tint = nullptr, bool clickable = true);
 
 	/** @brief What a filter chip shows: its label, optionally led by a coloured glyph. */
 	struct ChipFace

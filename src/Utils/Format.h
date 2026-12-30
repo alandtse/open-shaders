@@ -49,6 +49,8 @@ namespace Util
 	 * @return Formatted string like "1.2 MB" or "512 KB"
 	 */
 	std::string FormatFileSize(uint64_t bytes);
+	/** @brief Formats a memory size in whole megabytes, like "357 MB". */
+	std::string FormatMegabytes(uint64_t bytes);
 	/**
 	 * Returns a human-readable string for the time elapsed since the given time point (e.g., '5s', '2m', '1h').
 	 */

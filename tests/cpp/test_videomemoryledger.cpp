@@ -32,6 +32,7 @@ TEST_CASE("VideoMemoryLedger totals each owner, largest first", "[videomemory]")
 
 	const auto summary = ledger.Summarize();
 	REQUIRE(summary.trackedBytes == 550);
+	REQUIRE(ledger.TotalBytes() == 550);
 	REQUIRE(summary.rows.size() == 2);
 	REQUIRE(summary.rows[0].owner == "other");
 	REQUIRE(summary.rows[1].bytes == 150);

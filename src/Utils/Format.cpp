@@ -130,6 +130,11 @@ namespace Util
 		}
 	}
 
+	std::string FormatMegabytes(uint64_t bytes)
+	{
+		return std::format("{:.0f} MB", static_cast<double>(bytes) / (1024 * 1024));
+	}
+
 	std::string FormatTimeAgo(std::filesystem::file_time_type fileTime)
 	{
 		try {

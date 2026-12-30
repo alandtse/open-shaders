@@ -208,14 +208,14 @@ namespace BrowserUI
 		return width;
 	}
 
-	bool Chip(const char* id, const char* label, Icons::GlyphRef icon, const ImVec4* iconColor, const ImVec4* tint)
+	bool Chip(const char* id, const char* label, Icons::GlyphRef icon, const ImVec4* iconColor, const ImVec4* tint, bool clickable)
 	{
 		const float scale = Util::GetUIScale();
 		const float height = ImGui::GetFrameHeight();
 		const float iconBox = ImGui::GetFontSize() * kChipIconScale;
 
-		const bool clicked = ImGui::InvisibleButton(id, ImVec2(MeasureChip(label, icon.IsValid()), height));
-		const bool hovered = ImGui::IsItemHovered();
+		const bool clicked = ImGui::InvisibleButton(id, ImVec2(MeasureChip(label, icon.IsValid()), height)) && clickable;
+		const bool hovered = clickable && ImGui::IsItemHovered();
 		const ImVec2 min = ImGui::GetItemRectMin();
 		const ImVec2 max = ImGui::GetItemRectMax();
 		ImDrawList* drawList = ImGui::GetWindowDrawList();
