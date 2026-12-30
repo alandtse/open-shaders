@@ -52,11 +52,18 @@ public:
 	/** @brief Loads the preset at this location, asking first when the current one has unsaved changes. */
 	void RequestPresetSwitch(const std::filesystem::path& a_root);
 
-	/** @brief Clears the unsaved mark; every route that writes the preset or reads it from disk calls it. */
-	void OnPresetSynced() { dirty = false; }
+	/** @brief Clears the unsaved mark and puts the reload mark back to what the files need; every route that writes the preset or reads it from disk calls it. */
+	void OnPresetSynced()
+	{
+		dirty = false;
+		shaderReloadNeeded = savedReloadNeeded;
+	}
+
+	/** @brief Notes whether the preset's files hold a compile-time option its shaders were not compiled with; every save calls it. */
+	void OnPresetWritten() { savedReloadNeeded = shaderReloadNeeded; }
 
 	/** @brief Clears the reload mark; called whenever the preset's shaders are compiled anew. */
-	void OnShadersReloaded() { shaderReloadNeeded = false; }
+	void OnShadersReloaded() { shaderReloadNeeded = savedReloadNeeded = false; }
 
 	/** @brief Moves both panels back to their default positions on the next frame. */
 	void RequestLayoutReset() { resetLayout = true; }
@@ -138,6 +145,7 @@ private:
 	bool resetLayout = false;
 	bool dirty = false;
 	bool shaderReloadNeeded = false;
+	bool savedReloadNeeded = false;  // what the files on disk need
 	bool suppressNextEscape = false;
 	bool popupOpenLastFrame = false;
 	bool focusSettingsSearch = false;
