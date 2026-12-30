@@ -357,7 +357,7 @@ HRESULT DX12SwapChain::GetBuffer(UINT buffer, REFIID riid, void** ppSurface)
 	return swapChainBufferWrapped->resource11->QueryInterface(riid, ppSurface);
 }
 
-void DX12SwapChain::SuspendDLSSGForResize()
+HRESULT DX12SwapChain::SuspendDLSSGForResize()
 {
 	auto& upscaling = globals::features::upscaling;
 	upscaling.frameGenerationPrepared = false;
@@ -365,8 +365,9 @@ void DX12SwapChain::SuspendDLSSGForResize()
 	upscaling.streamlineDX12.QueueWaitForDLSSGInputs(commandQueue.get());
 
 	const uint64_t idleValue = interopFence.Next();
-	if (FAILED(commandQueue->Signal(interopFence.fence12.get(), idleValue)) || !interopFence.CpuWait(idleValue, kFrameFenceTimeoutMs))
-		logger::warn("[DX12SwapChain] could not confirm that the GPU was idle before a resize");
+	if (const HRESULT hr = commandQueue->Signal(interopFence.fence12.get(), idleValue); FAILED(hr))
+		return hr;
+	return interopFence.CpuWait(idleValue, kFrameFenceTimeoutMs) ? S_OK : DXGI_ERROR_WAS_STILL_DRAWING;
 }
 
 HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, DXGI_FORMAT format, UINT flags)
@@ -401,8 +402,10 @@ HRESULT DX12SwapChain::ResizeBuffers(UINT bufferCount, UINT width, UINT height, 
 			height = static_cast<UINT>(std::max(1L, client.bottom));
 	}
 
-	if (useDLSSG)
-		SuspendDLSSGForResize();
+	if (useDLSSG) {
+		if (const HRESULT hr = SuspendDLSSGForResize(); FAILED(hr))
+			return hr;
+	}
 
 	// These references are to FidelityFX replacement buffers. They must not keep
 	// the old generation alive across the provider's resize, and must be refreshed

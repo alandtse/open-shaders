@@ -128,8 +128,9 @@ public:
 	HRESULT GetBuffer(UINT buffer, REFIID riid, void** ppSurface);
 	/** @brief IDXGISwapChain::ResizeBuffers equivalent; rejects any bufferCount differing from the chain's own backBufferCount. */
 	HRESULT ResizeBuffers(UINT bufferCount, UINT width, UINT height, DXGI_FORMAT format, UINT flags);
-	/** @brief Turns DLSS-G off and drains the GPU, as Streamline requires before the window or back buffers change. */
-	void SuspendDLSSGForResize();
+	/** @brief Turns DLSS-G off and drains the GPU, as Streamline requires before the window or back buffers change.
+	 *  @return A failure when the GPU could not be confirmed idle: the back buffers must then be kept. */
+	HRESULT SuspendDLSSGForResize();
 	HRESULT Present(UINT SyncInterval, UINT Flags);
 	/** @brief Presents through the session-enabled Anti-Lag path. */
 	HRESULT PresentWithAntiLag2(UINT SyncInterval, UINT Flags);
