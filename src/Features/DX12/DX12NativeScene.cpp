@@ -589,7 +589,7 @@ void DX12NativeScene::PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid
 		return;
 	if (globals::features::dx12Control.ExecutesRaytracedIllumination()) {
 		const auto settings = globals::features::dx12Control.GetIlluminationSettings();
-		if (!settings.direct.shadows && !DX12::IlluminationPlan(settings).active &&
+		if (!settings.NeedsMaterials() && !settings.TraceAO() &&
 			!shadowDiagnosticMode.load(std::memory_order_relaxed))
 			return;
 	}
@@ -697,7 +697,7 @@ DX12Native::ShadowTraceControls DX12NativeScene::ShadowControls(bool overdrive) 
 	}
 	return {
 		.shareReceiver = shareReceiver,
-		.materials = illuminationMode && (DX12::IlluminationPlan(frameIllumination).active & (DX12Native::kHitGI | DX12Native::kHitReflection)) != 0,
+		.materials = illuminationMode && frameIllumination.NeedsMaterials(),
 		.illumination = illuminationMode,
 		.stochastic = fallback && direct.stochastic,
 		.emitterRadius = fallback ? direct.lampSize : 0.f,
@@ -721,7 +721,7 @@ void DX12NativeScene::PrewarmShadowResources(uint32_t frame, uint32_t scope)
 		inventory && inventory->scope == scope && (!shareReceiver || !inventory->shadowEmitters.empty() || dominantLight != float4{}) ?
 			inventory : nullptr, frame, shareReceiver, globals::features::dx12Control.ExecutesRaytracedIllumination(),
 		globals::features::dx12Control.ExecutesRaytracedIllumination() &&
-			(DX12::IlluminationPlan(frameIllumination).active & (DX12Native::kHitGI | DX12Native::kHitReflection)) != 0);
+			frameIllumination.NeedsMaterials());
 	if (inventory && inventory->scope == scope && !inventory->shadowEmitters.empty()) {
 		const auto controls = ShadowControls(inventory->rtShadowsOverdrive);
 		if (controls.UsesStaticGuides())
@@ -798,8 +798,8 @@ void DX12NativeScene::PrepareNativeFrame()
 			directLighting.Bind(frame);
 		const auto& direct = frameIllumination.direct;
 		const bool available = direct.enabled && !directLighting.Failed();
-		const bool indirectRays = DX12::IlluminationPlan(frameIllumination).active != 0;
-		shareReceiver = indirectRays || WantsShadowDiagnostic() || (available && direct.shadows);
+		const bool resolveSurfaces = frameIllumination.NeedsMaterials() || frameIllumination.TraceAO();
+		shareReceiver = resolveSurfaces || WantsShadowDiagnostic() || (available && direct.shadows);
 		dominantLight = float4{};
 		if (UsesPerLightVisibility() && direct.dominantLight && location->worldspace && globals::game::smState) {
 			auto* node = globals::game::smState->shadowSceneNode[0];
@@ -813,7 +813,7 @@ void DX12NativeScene::PrepareNativeFrame()
 				}
 			}
 		}
-		if (!indirectRays)
+		if (!resolveSurfaces)
 			illumination.Reset();
 		else
 			illumination.RetireCompleted();
@@ -870,7 +870,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 
 DX12Native::IlluminationPass* DX12NativeScene::SubmitIllumination(DX12Native::IlluminationInputs inputs)
 {
-	if (!IsNativeFrameReady() || !IsWorldCameraContext() || !backend || !shareReceiver || !DX12::IlluminationPlan(frameIllumination).active)
+	if (!IsNativeFrameReady() || !IsWorldCameraContext() || !backend || !shareReceiver || (!frameIllumination.NeedsMaterials() && !frameIllumination.TraceAO()))
 		return nullptr;
 	const auto frame = globals::game::graphicsState->GetFrameCount();
 	const auto scope = shadowLightScope.load(std::memory_order_acquire);
@@ -891,6 +891,7 @@ DX12Native::IlluminationPass* DX12NativeScene::SubmitIllumination(DX12Native::Il
 	inputs.cutouts = boundCurrent->cutouts;
 	inputs.camera = &boundCurrent->camera;
 	inputs.clearances = directLighting.Clearances(frame);
+	inputs.visibility = &directLighting;
 	return illumination.Submit(*backend, inputs, frameIllumination, boundCurrent->scene, boundCurrent->characters) ? &illumination : nullptr;
 }
 

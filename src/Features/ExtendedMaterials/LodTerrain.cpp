@@ -4,6 +4,7 @@
 #include <bit>
 
 #include "EngineFixes/LandscapeSeamsFix.h"
+#include "Features/DX12/IlluminationMaterialLoader.h"
 #include "Features/ExtendedMaterials.h"
 #include "State.h"
 #include "TruePBR.h"
@@ -185,7 +186,7 @@ namespace
 		// An opaque texel of a legacy diffuse whose smallest mip is opaque holds no height either (TerrainColorHeight).
 		// shortcut: Terrain Helper displacement maps of legacy sets are not read; the diffuse alpha stands in.
 		pbr = float4{};
-		if (const auto* pbrData = globals::features::truePBR.loaded ? globals::features::truePBR.GetPBRTextureSetData(textureSet) : nullptr) {
+		if (const auto* pbrData = globals::features::truePBR.loaded ? globals::features::truePBR.GetPBRTextureSetData(textureSet) : DX12::IlluminationTextureSet(textureSet)) {
 			const char* heightPath = textureSet->GetTexturePath(static_cast<RE::BSTextureSet::Texture>(3));
 			const auto height = heightPath && *heightPath ? DecodeTexture(heightPath) : std::vector<uint8_t>{};
 			for (size_t i = 3; i < pixels.size(); i += 4)
@@ -423,6 +424,12 @@ bool LodTerrain::QuadHidden(int32_t quadX, int32_t quadY) const
 	return (cbData.HiddenQuads[(quadY >> 1) & (kCells - 1)][slotX / kHiddenCellsPerWord] >> bit) & 1;
 }
 
+bool LodTerrain::HasPhysicalCell(int32_t x, int32_t y) const
+{
+	const auto found = cells.find(Key(x, y));
+	return found != cells.end() && found->second.physical;
+}
+
 void LodTerrain::Update()
 {
 	if (!data)
@@ -547,6 +554,7 @@ void LodTerrain::Upload(CellJob& job)
 		return;
 	}
 	found->second.state = CellState::Loaded;
+	found->second.physical = job.physical;
 	if (!job.hasLand)
 		return;
 
@@ -812,6 +820,7 @@ LodTerrain::CellJob LodTerrain::BuildCell(const LoadRequest& request, const Land
 		job.quads[quadTexel + 4] = Key(request.x, request.y);
 	}
 	if (LandscapeSeamsFix::GetInstance().AddUnloadedCell(workerWorldSpace->GetFormID(), request.x, request.y, borders)) {
+		job.physical = DX12::IlluminationMaterialsReady();
 		// Above the last two slices: ReadQuad's `pbr`.
 		for (size_t quadTexel = 0; quadTexel < job.quads.size(); quadTexel += 8)
 			job.quads[quadTexel + 1] |= 1u << 16;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../../package/Shaders/Common/IlluminationHit.hlsli"
+#include "../../../package/Shaders/Common/IlluminationPhysical.hlsli"
 #include "IlluminationMaterialPolicy.h"
 #include "Utils/ContentHash.h"
 #include <DirectXPackedVector.h>
@@ -38,6 +39,22 @@ namespace DX12
 
 	inline constexpr uint32_t kIlluminationUnitScales = DX12Native::kHitUnitScales;
 
+	struct IlluminationPhysical
+	{
+		std::string normalPath, heightPath, featurePath, feature2Path;
+		DX12Native::HitPhysicalParams params{};
+
+		[[nodiscard]] size_t Bytes() const
+		{
+			return sizeof(*this) + normalPath.size() + heightPath.size() + featurePath.size() + feature2Path.size();
+		}
+		bool operator==(const IlluminationPhysical&) const = default;
+	};
+
+	struct IlluminationPart;
+	using IlluminationLayers = std::array<IlluminationPart, DX12Native::kPhysicalLayerCount>;
+	using IlluminationVertex = std::array<uint32_t, 2>;
+
 	/** @brief One material range in the exact primitive order of a shadow BLAS. */
 	struct IlluminationPart
 	{
@@ -57,8 +74,30 @@ namespace DX12
 			return std::max({ emission.x, emission.y, emission.z }) > kMinEmission;
 		}
 
-		bool operator==(const IlluminationPart&) const = default;
+		std::shared_ptr<const IlluminationPhysical> physical;
+		std::shared_ptr<const IlluminationLayers> layers;
+
+		[[nodiscard]] size_t ExtraBytes() const;
+		bool operator==(const IlluminationPart& other) const;
 	};
+
+	inline size_t IlluminationPart::ExtraBytes() const
+	{
+		auto bytes = path.size() + glowPath.size() + responsePath.size() + (physical ? physical->Bytes() : 0);
+		if (layers)
+			for (const auto& layer : *layers)
+				bytes += sizeof(IlluminationPart) + layer.ExtraBytes();
+		return bytes;
+	}
+
+	inline bool IlluminationPart::operator==(const IlluminationPart& other) const
+	{
+		return firstTriangle == other.firstTriangle && flags == other.flags && hasUV == other.hasUV &&
+		       alphaCutoff == other.alphaCutoff && responseScales == other.responseScales && tint == other.tint &&
+		       emission == other.emission && path == other.path && glowPath == other.glowPath && responsePath == other.responsePath &&
+		       (physical == other.physical || (physical && other.physical && *physical == *other.physical)) &&
+		       (layers == other.layers || (layers && other.layers && *layers == *other.layers));
+	}
 
 	/** @brief One model-space motion profile shared by all placements of the same mesh. */
 	struct VegetationMotion
@@ -81,6 +120,7 @@ namespace DX12
 	struct IlluminationCapture
 	{
 		std::vector<uint32_t> packedUVs;
+		std::vector<IlluminationVertex> vertexData;
 		std::vector<IlluminationPart> parts;
 		std::vector<std::array<float, 12>> extraPlacements;
 		uint64_t uvKey = 0;
@@ -89,13 +129,18 @@ namespace DX12
 		/** @brief Compare immutable hit data independently of this frame's skinned positions. */
 		[[nodiscard]] bool SameMovingSurface(const IlluminationCapture& other) const
 		{
-			return parts == other.parts && packedUVs == other.packedUVs;
+			return parts == other.parts && packedUVs == other.packedUVs && vertexData == other.vertexData;
 		}
 
 		/** @brief Distinguishes UV variants sharing identical positions and indices. */
-		[[nodiscard]] static uint64_t UVKey(std::span<const uint32_t> values)
+		[[nodiscard]] static uint64_t UVKey(std::span<const uint32_t> values, std::span<const IlluminationVertex> attributes = {})
 		{
-			return values.empty() ? 0 : std::max<uint64_t>(1, Util::ContentHash::HashBytes(values.data(), values.size_bytes()).low);
+			if (values.empty() && attributes.empty())
+				return 0;
+			auto key = values.empty() ? Util::ContentHash::Hash128{} : Util::ContentHash::HashBytes(values.data(), values.size_bytes());
+			if (!attributes.empty())
+				key = Util::ContentHash::CombineHashes(key, Util::ContentHash::HashBytes(attributes.data(), attributes.size_bytes()));
+			return std::max<uint64_t>(1, key.low);
 		}
 
 		/** @brief Detect material ranges that need a texture alpha test. */
@@ -114,7 +159,7 @@ namespace DX12
 		[[nodiscard]] bool NeedsHitUVs(bool native) const
 		{
 			return std::ranges::any_of(parts, [native](const auto& part) {
-				return part.alphaCutoff || (part.flags & kIlluminationTranslucent) || (native && !part.responsePath.empty());
+				return part.alphaCutoff || (part.flags & kIlluminationTranslucent) || (native && (!part.responsePath.empty() || part.layers || part.physical || part.Glows()));
 			});
 		}
 
@@ -128,9 +173,9 @@ namespace DX12
 		[[nodiscard]] uint64_t Bytes() const
 		{
 			uint64_t bytes = sizeof(*this) + packedUVs.size() * sizeof(uint32_t) + parts.size() * sizeof(IlluminationPart) +
-			                 extraPlacements.size() * sizeof(extraPlacements.front());
+			                 extraPlacements.size() * sizeof(extraPlacements.front()) + vertexData.size() * sizeof(IlluminationVertex);
 			for (const auto& part : parts)
-				bytes += part.path.size() + part.glowPath.size() + part.responsePath.size();
+				bytes += part.ExtraBytes();
 			return bytes + (motion ? sizeof(VegetationMotion) : 0);
 		}
 
@@ -141,6 +186,11 @@ namespace DX12
 			packedUVs.resize(size_t(firstVertex) + vertexCount);
 			if (mapped)
 				std::ranges::copy(source.packedUVs, packedUVs.begin() + firstVertex);
+			if (!vertexData.empty() || !source.vertexData.empty()) {
+				vertexData.resize(packedUVs.size(), { UINT32_MAX, 0 });
+				if (mapped && source.vertexData.size() == vertexCount)
+					std::ranges::copy(source.vertexData, vertexData.begin() + firstVertex);
+			}
 			for (auto& part : source.parts) {
 				part.firstTriangle += firstTriangle;
 				part.hasUV &= mapped;
@@ -149,28 +199,44 @@ namespace DX12
 		}
 	};
 
-	/** @brief A terrain proxy uses the most heavily painted available diffuse tile per mesh. */
+	struct IlluminationTerrainWeights;
+	[[nodiscard]] IlluminationVertex IlluminationVertexWeights(const IlluminationTerrainWeights& weights, float3 position);
+
+	/** @brief The dominant tile is retained only for consumers without vertex attributes. */
 	struct IlluminationLandscape
 	{
-		std::array<std::string, 6> paths, responsePaths;
+		std::shared_ptr<const IlluminationLayers> layers;
+		std::shared_ptr<const IlluminationTerrainWeights> weights;
+		decltype(&IlluminationVertexWeights) sampleWeights = nullptr;
 		uint32_t weightOffset = UINT32_MAX;
 
-		[[nodiscard]] size_t DominantLayer(std::span<const uint8_t> vertices, uint32_t stride) const
+		[[nodiscard]] IlluminationVertex VertexWeights(const uint8_t* vertex, uint32_t stride) const
 		{
-			std::array<uint64_t, 6> weights{};
-			using PackedWeights = std::array<uint32_t, 2>;
-			if (stride >= sizeof(PackedWeights) && weightOffset == stride - sizeof(PackedWeights) && vertices.size() % stride == 0) {
-				for (size_t i = weightOffset; i < vertices.size(); i += stride) {
-					PackedWeights packed;
-					std::memcpy(packed.data(), vertices.data() + i, sizeof(packed));
-					if (ValidPackedLandscapeWeights(packed))
-						for (size_t layer = 0; layer < weights.size(); ++layer)
-							weights[layer] += vertices[i + layer];
-				}
+			IlluminationVertex packed{};
+			if (weights && sampleWeights && stride >= sizeof(float3)) {
+				float3 position;
+				std::memcpy(&position, vertex, sizeof(position));
+				packed = sampleWeights(*weights, position);
+				if (packed[0] || packed[1])
+					return packed;
 			}
+			if (stride >= sizeof(packed) && weightOffset == stride - sizeof(packed)) {
+				std::memcpy(packed.data(), vertex + weightOffset, sizeof(packed));
+				if (ValidPackedLandscapeWeights(packed))
+					return { packed[0], packed[1] & UINT16_MAX };
+			}
+			return { UINT8_MAX, 0 };
+		}
+
+		[[nodiscard]] size_t DominantLayer(std::span<const IlluminationVertex> data) const
+		{
+			std::array<uint64_t, DX12Native::kPhysicalLayerCount> sums{};
+			for (const auto& packed : data)
+				for (size_t layer = 0; layer < sums.size(); ++layer)
+					sums[layer] += (packed[layer / 4] >> ((layer % 4) * 8)) & UINT8_MAX;
 			size_t best = 0;
-			for (size_t layer = 1; layer < paths.size(); ++layer)
-				if (!paths[layer].empty() && (paths[best].empty() || weights[layer] > weights[best]))
+			for (size_t layer = 1; layer < sums.size(); ++layer)
+				if (!(*layers)[layer].path.empty() && ((*layers)[best].path.empty() || sums[layer] > sums[best]))
 					best = layer;
 			return best;
 		}
@@ -180,7 +246,7 @@ namespace DX12
 	struct IlluminationSource
 	{
 		IlluminationPart material;
-		uint32_t uvOffset = UINT32_MAX;
+		uint32_t uvOffset = UINT32_MAX, colorOffset = UINT32_MAX;
 		float2 scale{ 1, 1 }, offset{};
 		std::shared_ptr<const IlluminationLandscape> landscape;
 		std::shared_ptr<const VegetationMotion> motion;
@@ -188,32 +254,53 @@ namespace DX12
 		/** @brief Bound the decoded CPU allocation before choosing the dominant terrain layer. */
 		[[nodiscard]] uint64_t DecodedBytes(size_t count) const
 		{
-			size_t pathLength = material.path.size() + material.responsePath.size();
-			if (landscape)
-				for (size_t i = 0; i < landscape->paths.size(); ++i)
-					pathLength = std::max(pathLength, landscape->paths[i].size() + landscape->responsePaths[i].size());
-			return sizeof(IlluminationCapture) + sizeof(IlluminationPart) + count * sizeof(uint32_t) +
-			       pathLength + material.glowPath.size() + (motion ? sizeof(VegetationMotion) : 0);
+			size_t bytes = sizeof(IlluminationCapture) + sizeof(IlluminationPart) + material.ExtraBytes() + count * sizeof(uint32_t);
+			if (landscape || colorOffset != UINT32_MAX)
+				bytes += count * sizeof(IlluminationVertex);
+			if (landscape && landscape->layers) {
+				size_t largest = 0;
+				for (const auto& layer : *landscape->layers) {
+					const auto extra = layer.ExtraBytes();
+					largest = std::max(largest, extra);
+					bytes += sizeof(IlluminationPart) + extra;
+				}
+				bytes += largest;
+			}
+			return bytes + (motion ? sizeof(VegetationMotion) : 0);
 		}
 
-		/** @brief Decodes just the diffuse coordinates from a bounded interleaved stream. */
+		/** @brief Decodes the same vertex order as the BLAS, preserving paint weights or vertex tint. */
 		[[nodiscard]] std::shared_ptr<IlluminationCapture> Decode(std::span<const uint8_t> vertices, uint32_t stride, bool moving = false) const
 		{
 			auto capture = std::make_shared<IlluminationCapture>();
 			capture->motion = motion;
 			auto& part = capture->parts.emplace_back(material);
-			if (landscape) {
-				const auto layer = landscape->DominantLayer(vertices, stride);
-				const auto& path = landscape->paths[layer];
-				if (!path.empty()) {
-					part.path = path;
-					part.responsePath = landscape->responsePaths[layer];
-					part.flags = (part.flags & kIlluminationProjectedSnow) | IlluminationSurface(path);
-				}
-			}
-			using PackedUV = std::array<uint16_t, 2>;
-			if (stride < sizeof(PackedUV) || uvOffset > stride - sizeof(PackedUV) || vertices.empty() || vertices.size() % stride)
+			if (!stride || vertices.empty() || vertices.size() % stride)
 				return capture;
+			auto& attributes = capture->vertexData;
+			if (landscape && landscape->layers) {
+				attributes.reserve(vertices.size() / stride);
+				for (size_t i = 0; i < vertices.size(); i += stride)
+					attributes.push_back(landscape->VertexWeights(vertices.data() + i, stride));
+				const auto& fallback = (*landscape->layers)[landscape->DominantLayer(attributes)];
+				if (!fallback.path.empty()) {
+					part = fallback;
+					part.flags |= material.flags & kIlluminationProjectedSnow;
+				}
+				part.layers = landscape->layers;
+			} else if (stride >= sizeof(uint32_t) && colorOffset <= stride - sizeof(uint32_t)) {
+				attributes.resize(vertices.size() / stride);
+				for (size_t i = 0; i < attributes.size(); ++i)
+					std::memcpy(&attributes[i][0], vertices.data() + i * stride + colorOffset, sizeof(uint32_t));
+			}
+			const auto finish = [&]() {
+				if (!moving)
+					capture->uvKey = IlluminationCapture::UVKey(capture->packedUVs, attributes);
+				return capture;
+			};
+			using PackedUV = std::array<uint16_t, 2>;
+			if (stride < sizeof(PackedUV) || uvOffset > stride - sizeof(PackedUV))
+				return finish();
 			const bool authored = scale.x == 1 && scale.y == 1 && offset.x == 0 && offset.y == 0;
 			capture->packedUVs.reserve(vertices.size() / stride);
 			for (size_t i = uvOffset; i < vertices.size(); i += stride) {
@@ -222,7 +309,7 @@ namespace DX12
 				constexpr uint16_t kHalfExponent = 0x7c00;
 				if ((uv[0] & kHalfExponent) == kHalfExponent || (uv[1] & kHalfExponent) == kHalfExponent) {
 					capture->packedUVs.clear();
-					return capture;
+					return finish();
 				}
 				if (authored) {
 					capture->packedUVs.push_back(std::bit_cast<uint32_t>(uv));
@@ -232,14 +319,12 @@ namespace DX12
 				const auto v = DirectX::PackedVector::XMConvertHalfToFloat(uv[1]) * scale.y + offset.y;
 				if (!std::isfinite(u) || !std::isfinite(v)) {
 					capture->packedUVs.clear();
-					return capture;
+					return finish();
 				}
 				capture->packedUVs.push_back(PackHitUV({ u, v }));
 			}
 			part.hasUV = true;
-			if (!moving)
-				capture->uvKey = IlluminationCapture::UVKey(capture->packedUVs);
-			return capture;
+			return finish();
 		}
 	};
 }

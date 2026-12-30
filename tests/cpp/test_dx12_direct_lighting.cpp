@@ -5,6 +5,7 @@
 #include "Features/DX12/IlluminationMaterialPolicy.h"
 #include "Features/DX12/IlluminationMip.h"
 #include "Features/LightLimitFix/RadiusMath.h"
+#include "Common/RaytracedIllumination.hlsli"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -49,6 +50,33 @@ TEST_CASE("Direct lighting settings survive old and damaged profiles", "[dx12][d
 	CHECK(direct.lampSize == 0.0f);
 	CHECK(direct.sunSoftness == DX12::DirectLightingSettings{}.sunSoftness);
 	CHECK(json{ { "direct", 3 } }.get<IlluminationSettings>().direct == DX12::DirectLightingSettings{});
+}
+
+TEST_CASE("Material resolution is independent of ray density and reconstruction", "[dx12][direct]")
+{
+	DX12::IlluminationSettings settings;
+	settings.enableReflections = settings.enableGI = settings.direct.shadows = false;
+	for (uint32_t view = 0; view <= settings.kLastMaterialView; ++view) {
+		const auto flags = kHitSignals | kMaterialControl | (view << kMaterialViewShift);
+		CHECK((flags >> kMaterialViewShift) == view);
+		CHECK(((view << kMaterialViewShift) & kHitSignals) == 0);
+	}
+	settings.occlusion = DX12::AmbientOcclusion::Off;
+	CHECK(settings.NeedsMaterials());
+	CHECK(DX12::IlluminationPlan(settings).active == 0);
+	settings.direct.enabled = false;
+	CHECK_FALSE(settings.NeedsMaterials());
+	settings.materialView = settings.kLastMaterialView;
+	CHECK(settings.NeedsMaterials());
+	CHECK(nlohmann::json(settings).get<DX12::IlluminationSettings>() == settings);
+	settings.materialView++;
+	CHECK(nlohmann::json(settings).get<DX12::IlluminationSettings>().materialView == 0);
+	settings.materialView = 0;
+	settings.enableGI = true;
+	settings.giMode = DX12::ReconstructionMode::Off;
+	CHECK(settings.NeedsMaterials());
+	settings.giMode = DX12::ReconstructionMode::Performance;
+	CHECK(settings.NeedsMaterials());
 }
 
 TEST_CASE("Character visibility and shadow casting select independent ray masks", "[dx12][direct]")
@@ -409,6 +437,7 @@ TEST_CASE("Illumination keeps RMAOS channels linear and specular independent of 
 	CHECK(tile.average.x == Approx(128.f / 255).margin(0.00001f));
 	CHECK(tile.average.y == Approx(64.f / 255).margin(0.00001f));
 	CHECK(tile.average.z == Approx(96.f / 255).margin(0.00001f));
+	CHECK(tile.averageAlpha == Approx(.5f));
 
 	REQUIRE(crop.Parse(path));
 	CHECK_FALSE(crop.response);
@@ -416,28 +445,156 @@ TEST_CASE("Illumination keeps RMAOS channels linear and specular independent of 
 	CHECK(tile.average.x < 0.4f);
 }
 
-TEST_CASE("Illumination pairs landscape response maps with the dominant painted layer", "[dx12][scene-prep]")
+TEST_CASE("Illumination keeps painted material weights and uses a dominant fallback", "[dx12][scene-prep]")
 {
-	auto layers = std::make_shared<DX12::IlluminationLandscape>();
-	layers->weightOffset = 0;
-	layers->paths[0] = layers->paths[1] = "rock.dds";
-	layers->responsePaths[0] = "dry_rmaos.dds";
-	layers->responsePaths[1] = "wet_rmaos.dds";
+	auto layers = std::make_shared<DX12::IlluminationLayers>();
+	(*layers)[0].path = (*layers)[1].path = "rock.dds";
+	(*layers)[0].responsePath = "dry_rmaos.dds";
+	(*layers)[1].responsePath = "wet_rmaos.dds";
+	auto landscape = std::make_shared<DX12::IlluminationLandscape>();
+	landscape->weightOffset = sizeof(uint32_t);
+	landscape->layers = layers;
 	DX12::IlluminationSource source;
-	source.landscape = layers;
-	constexpr std::array<uint8_t, 8> weights{ 0, 255 };
-	const auto wet = source.Decode(weights, uint32_t(weights.size()));
+	source.landscape = landscape;
+	source.uvOffset = 0;
+	constexpr uint32_t stride = sizeof(uint32_t) * 3;
+	constexpr std::array<uint8_t, 2 * stride> weights{ 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 12, 42,
+		0, 0, 0, 0, 128, 127 };
+	const auto wet = source.Decode(weights, stride);
 	REQUIRE(wet->parts.size() == 1);
-	CHECK(wet->parts.front().responsePath == layers->responsePaths[1]);
+	CHECK(wet->parts.front().responsePath == (*layers)[1].responsePath);
 	CHECK(wet->parts.front().responseScales == kHitUnitScales);
+	CHECK(wet->parts.front().layers == layers);
+	REQUIRE(wet->vertexData.size() == 2);
+	CHECK(wet->vertexData[0][0] == 0xff00u);
+	CHECK(wet->vertexData[0][1] == 0u);
+	CHECK(wet->vertexData[1][0] == 0x7f80u);
 	CHECK(wet->NeedsHitUVs(true));
 	CHECK_FALSE(wet->NeedsHitUVs(false));
-	CHECK(wet->Bytes() <= source.DecodedBytes(1));
-	layers->responsePaths[1].clear();
-	const auto dry = source.Decode(weights, uint32_t(weights.size()));
-	CHECK(dry->parts.front().responsePath.empty());
-	CHECK_FALSE(dry->NeedsHitUVs(true));
+	CHECK(wet->Bytes() <= source.DecodedBytes(2));
+	auto changed = weights;
+	changed[4] = 255;
+	changed[5] = 0;
+	const auto dry = source.Decode(changed, stride);
+	CHECK(dry->parts.front().responsePath == (*layers)[0].responsePath);
+	CHECK(dry->uvKey != wet->uvKey);
 	CHECK_FALSE(wet->SameMovingSurface(*dry));
+}
+
+TEST_CASE("Illumination vertex colours retain actor offsets and participate in reuse", "[dx12][scene-prep]")
+{
+	DX12::IlluminationSource source;
+	source.uvOffset = 0;
+	source.colorOffset = sizeof(uint32_t);
+	auto physical = std::make_shared<DX12::IlluminationPhysical>();
+	physical->normalPath = "shield_n.dds";
+	physical->params.flags = kPhysicalMarked | kPhysicalVertexColor;
+	source.material.physical = physical;
+	constexpr std::array<uint8_t, 8> vertex{ 0, 0, 0, 0, 1, 2, 3, 4 };
+	auto capture = source.Decode(vertex, uint32_t(vertex.size()));
+	CHECK(capture->Bytes() <= source.DecodedBytes(1));
+	auto copy = *capture;
+	copy.parts[0].physical = std::make_shared<const DX12::IlluminationPhysical>(*physical);
+	CHECK(capture->SameMovingSurface(copy));
+	physical->params.flags |= kPhysicalFuzz;
+	CHECK_FALSE(capture->SameMovingSurface(copy));
+	DX12::IlluminationCapture actor;
+	actor.Append(std::move(copy), 1, 3, 1);
+	REQUIRE(actor.vertexData.size() == 4);
+	CHECK(actor.vertexData[2][0] == UINT32_MAX);
+	CHECK(actor.vertexData[3][0] == 0x04030201u);
+}
+
+TEST_CASE("Illumination separates glow, response and coverage even on the same DDS", "[dx12][scene-prep]")
+{
+	using Crop = DX12::IlluminationCrop;
+	const std::string source = "textures/shared.dds";
+	const auto visible = DX12::IlluminationCropKey(source, 0, 0, 1, 1);
+	const auto glow = DX12::IlluminationMapKey(visible, Crop::kGlowSuffix);
+	const auto response = DX12::IlluminationResponseKey(visible);
+	CHECK(glow != source);
+	CHECK(glow != response);
+	CHECK(glow != visible);
+	CHECK(DX12::IlluminationMapKey({}, Crop::kGlowSuffix).empty());
+	std::string_view path = glow;
+	Crop crop;
+	REQUIRE(crop.Parse(path));
+	CHECK(path == source);
+	CHECK(crop.glow);
+	CHECK_FALSE(crop.Linear());
+	CHECK_FALSE(crop.alphaWeighted);
+	path = response;
+	REQUIRE(crop.Parse(path));
+	CHECK(path == source);
+	CHECK(crop.response);
+	CHECK(crop.Linear());
+	CHECK_FALSE(crop.glow);
+	path = visible;
+	REQUIRE(crop.Parse(path));
+	CHECK(crop.alphaWeighted);
+	CHECK_FALSE(crop.Linear());
+	CHECK_FALSE(crop.glow);
+	path = "textures/shared.dds|e|r";
+	CHECK_FALSE(crop.Parse(path));
+}
+
+TEST_CASE("Illumination streams the requested DDS level while retaining a separate coarse representation", "[dx12][scene-prep]")
+{
+	using namespace DirectX;
+	constexpr uint32_t base = DX12::IlluminationTexture::kSide;
+	constexpr std::array<uint8_t, 3> levels{ 17, 81, 135 };
+	ScratchImage image;
+	REQUIRE(SUCCEEDED(image.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, base * 4, base * 4, 1, levels.size())));
+	for (size_t i = 0; i < levels.size(); ++i) {
+		const auto* level = image.GetImage(i, 0, 0);
+		REQUIRE(level);
+		std::memset(level->pixels, levels[i], level->slicePitch);
+	}
+	Blob dds;
+	REQUIRE(SUCCEEDED(SaveToDDSMemory(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DDS_FLAGS_FORCE_DX10_EXT, dds)));
+	DX12::IlluminationCrop crop;
+	std::string_view path = "wall.dds|h";
+	REQUIRE(crop.Parse(path));
+	REQUIRE(crop.Linear());
+	DX12::IlluminationTexture tile;
+	REQUIRE(DX12::ReadIlluminationMip(dds.GetBufferSize(), ReadDDS(dds), tile, crop, base * 2));
+	CHECK(tile.mip == 1);
+	CHECK(tile.side == base * 2);
+	REQUIRE(tile.detail.size() == tile.side * tile.side);
+	CHECK((tile.detail.front() & UINT8_MAX) == levels[1]);
+	CHECK(tile.averageAlpha == Approx(float(levels[1]) / UINT8_MAX));
+	REQUIRE(DX12::ReadIlluminationMip(dds.GetBufferSize(), ReadDDS(dds), tile, crop));
+	CHECK(tile.mip == 2);
+	CHECK(tile.detail.empty());
+	CHECK((tile.pixels.back() & UINT8_MAX) == levels[2]);
+	REQUIRE(DX12::ReadIlluminationMip(dds.GetBufferSize(), ReadDDS(dds), tile, crop, DX12::IlluminationTexture::kMaxSide));
+	CHECK(tile.mip == 0);
+	CHECK(tile.side == base * 4);
+	CHECK_FALSE(DX12::ReadIlluminationMip(dds.GetBufferSize(), ReadDDS(dds), tile, crop, base + 1));
+	CHECK_FALSE(DX12::ReadIlluminationMip(dds.GetBufferSize(), ReadDDS(dds), tile, crop, DX12::IlluminationTexture::kMaxSide * 2));
+}
+
+TEST_CASE("Illumination reconstructs the positive hemisphere of BC5 tangent normals", "[dx12][scene-prep]")
+{
+	using namespace DirectX;
+	ScratchImage image;
+	constexpr size_t block = 4;
+	REQUIRE(SUCCEEDED(image.Initialize2D(DXGI_FORMAT_BC5_UNORM, block, block, 1, 1)));
+	constexpr std::array<uint8_t, 16> flat{ 128, 128, 0, 0, 0, 0, 0, 0, 128, 128 };
+	REQUIRE(image.GetPixelsSize() == flat.size());
+	std::memcpy(image.GetPixels(), flat.data(), flat.size());
+	Blob dds;
+	REQUIRE(SUCCEEDED(SaveToDDSMemory(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DDS_FLAGS_FORCE_DX10_EXT, dds)));
+	DX12::IlluminationCrop crop;
+	std::string_view path = "wall_n.dds|n";
+	REQUIRE(crop.Parse(path));
+	REQUIRE(crop.normal);
+	DX12::IlluminationTexture tile;
+	REQUIRE(DX12::ReadIlluminationMip(dds.GetBufferSize(), ReadDDS(dds), tile, crop));
+	CHECK(tile.average.x == Approx(.5f).margin(.005f));
+	CHECK(tile.average.y == Approx(.5f).margin(.005f));
+	CHECK(tile.average.z > .99f);
+	CHECK_FALSE(DX12::ReadIlluminationMip(dds.GetBufferSize(), ReadDDS(dds), tile));
 }
 
 TEST_CASE("Window masks keep narrow bars sharp and average them for coarse readers", "[dx12][scene-prep]")

@@ -30,7 +30,7 @@
 
 namespace
 {
-	constexpr std::string_view kIlluminationCacheSuffix = "-NativeLLF-RTGI";
+	constexpr std::string_view kIlluminationCacheSuffix = "-NativeLLF-RTGI-Materials";
 
 	struct RestoreWater
 	{
@@ -214,7 +214,7 @@ void DX12Control::DrawSimpleSettings()
 	if (HasAnyPendingRestart())
 		ImGui::TextDisabled(T("menu.dx12.master.restart_boot_state", "Restart the game to apply this mode. The current renderer stays active until then."));
 	if (GetSelectedMode() == RendererMode::RaytracedIllumination)
-		ImGui::TextWrapped("%s", T("menu.dx12.master.illumination_summary", "Keeps DX11 rendering and PBR materials. Adds direct lighting and shadows indoors and outdoors, indirect light, reflections, water, ice and snow. Replaces Screen Space GI and Dynamic Cubemaps."));
+		ImGui::TextWrapped("%s", T("menu.dx12.master.illumination_summary", "Uses native DX12 materials and lighting with DX11 rendering. Replaces TruePBR, Screen Space GI and Dynamic Cubemaps in this mode."));
 	if (!IsActive())
 		return;
 
@@ -343,7 +343,7 @@ void DX12Control::DrawIlluminationSettings()
 		changed |= slider(T("menu.dx12.illumination.direct_contact_length", "Contact shadow length (game units)"), direct.contactLength, direct.kContactLength, "%.0f");
 		ImGui::EndDisabled();
 		changed |= slider(T("menu.dx12.illumination.direct_micro", "Surface detail shadows"), direct.microShadows, direct.kMicroShadows, "%.2f");
-		Util::HoverTip(T("menu.dx12.illumination.direct_micro_tip", "Let bumps in a texture shade each other. Surfaces with a height map use Extended Materials for this, so its shadow setting must be on. PBR materials without one use their own micro shadow setting."));
+		Util::HoverTip(T("menu.dx12.illumination.direct_micro_tip", "Control how strongly surface normals, material occlusion and native height maps shade fine details."));
 		changed |= slider(T("menu.dx12.illumination.direct_sun_softness", "Sun softness (degrees)"), direct.sunSoftness, direct.kSunSoftness, "%.2f");
 		changed |= slider(T("menu.dx12.illumination.direct_clearance", "Lamp fixture clearance (game units)"), direct.fixtureClearance, direct.kFixtureClearance, "%.0f");
 		Util::HoverTip(T("menu.dx12.illumination.direct_clearance_tip", "The most of a lamp's own holder that may be ignored when it boxes the lamp in. Each lamp ignores only as much as it needs to shine, so open candles still shadow their own foot. Lower it if light passes through thin objects near lamps."));
@@ -370,7 +370,7 @@ void DX12Control::DrawIlluminationSettings()
 		changed |= slider(T("menu.dx12.illumination.gi_strength", "GI strength"), values.giStrength, values.kStrength, "%.2f");
 		changed |= slider(T("menu.dx12.illumination.gi_distance", "GI distance (game units)"), values.giDistance, values.kDistance, "%.0f");
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_gi", "Offscreen GI"), &values.offscreenGI,
-			T("menu.dx12.illumination.offscreen_gi_tip", "Use each material's average color for indirect light when a surface has no recent screen sample."));
+			T("menu.dx12.illumination.offscreen_gi_tip", "Shade offscreen surfaces with reduced texture detail, fading to average material values at distance."));
 		ImGui::EndDisabled();
 		ImGui::BeginDisabled(!values.TraceGI());
 		changed |= indirect("GI", values.giTrace, values.giMode, values.giNative, values.kDiffuseNative);
@@ -408,7 +408,7 @@ void DX12Control::DrawIlluminationSettings()
 		changed |= slider(T("menu.dx12.illumination.max_roughness", "Maximum surface roughness"), values.maxRoughness, values.kRoughness, "%.2f");
 		Util::HoverTip(T("menu.dx12.illumination.max_roughness_tip", "Lower this to trace reflections only on smoother opaque surfaces."));
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_reflections", "Offscreen reflections"), &values.offscreenReflections,
-			T("menu.dx12.illumination.offscreen_reflections_tip", "Use low-resolution diffuse textures for reflected surfaces with no recent screen sample."));
+			T("menu.dx12.illumination.offscreen_reflections_tip", "Sample offscreen materials, including normals, emission and physical highlights, at reduced detail."));
 		changed |= indirect("Reflections", values.reflectionTrace, values.reflectionMode, values.reflectionNative, values.kReflectionNative);
 		ImGui::BeginDisabled(values.reflectionMode == DX12::ReconstructionMode::Off);
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.edge_glow", "Soften isolated highlights into a glow"), &values.reflectionEdgeGlow,
@@ -459,7 +459,25 @@ void DX12Control::DrawSettings()
 		ImGui::Text(T("menu.dx12.budget.stage_stats", "Workload stage %u / %u"), budget.stage, DX12::kMaximumWorkloadStage);
 		ImGui::Text(T("menu.dx12.budget.pressure_stats", "Requested: %u | Applied pressure: %.2f"), budget.requestedStage, budget.appliedPressure);
 		if (ExecutesRaytracedIllumination()) {
-			const auto gloss = GetIlluminationSettings().MinimumReflectionGloss(budget.appliedPressure);
+			auto values = GetIlluminationSettings();
+			const char* views[]{ T("menu.dx12.illumination.material_view_off", "Rendered scene"),
+			T("menu.dx12.illumination.material_view_base", "Base color"),
+			T("menu.dx12.illumination.material_view_metallic", "Metallic"),
+			T("menu.dx12.illumination.material_view_roughness", "Roughness"),
+			T("menu.dx12.illumination.material_view_ao", "Material AO"),
+			T("menu.dx12.illumination.material_view_emission", "Emission"),
+			T("menu.dx12.illumination.material_view_resolution", "Resident texture size"),
+			T("menu.dx12.illumination.material_view_mip", "Resident mip"),
+			T("menu.dx12.illumination.material_view_fallback", "Residency and fallback"),
+			T("menu.dx12.illumination.material_view_height", "Height") };
+			static_assert(IM_ARRAYSIZE(views) == DX12::IlluminationSettings::kLastMaterialView + 1);
+			int view = static_cast<int>(values.materialView);
+			if (ImGui::Combo(T("menu.dx12.illumination.material_view", "Material view"), &view, views, IM_ARRAYSIZE(views))) {
+				values.materialView = static_cast<uint32_t>(view);
+				illumination.store(values, std::memory_order_relaxed);
+			}
+			Util::HoverTip(T("menu.dx12.illumination.material_view_tip", "Green shows detail tiles, blue shows base tiles and orange shows averages. Red means a missing map, yellow a missing marked set, cyan a feature without RMAOS and magenta an unavailable or mismatched hit."));
+			const auto gloss = values.MinimumReflectionGloss(budget.appliedPressure);
 			if (gloss > 0)
 				ImGui::Text(T("menu.dx12.budget.gloss_stats", "Minimum gloss for weak reflections %.3f"), gloss);
 		}
@@ -502,7 +520,7 @@ std::string_view DX12Control::GetPixelShaderCacheSuffix(RE::BSShader::Type a_typ
 	if (!loaded || !HasShaderDefine(a_type))
 		return {};
 	if (ExecutesRaytracedIllumination())
-		return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-RTGI-Od" : kIlluminationCacheSuffix;
+		return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-RTGI-Materials-Od" : kIlluminationCacheSuffix;
 	return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-Od" : "-NativeLLF";
 }
 
@@ -583,10 +601,10 @@ void DX12Control::RegisterUxActions()
 		return;
 	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid, published TLAS counts and last indirect reconstruction masks (GI 1, reflections 2, AO 256). Params: none.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12NativeScene().GetStatus(); });
-	FEATURE_QUERY("illumination", "Current Raytraced Illumination settings. direct.mode, giMode, aoMode and reflectionMode select 0 Off, 1 Performance or 2 Native reconstruction. direct.enabled and direct.shadows control direct light and shadow casting independently.",
+	FEATURE_QUERY("illumination", "Current Raytraced Illumination settings. direct.mode, giMode, aoMode and reflectionMode select 0 Off, 1 Performance or 2 Native reconstruction. direct.enabled and direct.shadows control direct light and shadow casting independently. materialView selects the rendered scene (0) or a physical material diagnostic (1-9).",
 		[](const Feature*, const json&) -> json { return globals::features::dx12Control.GetIlluminationSettings(); });
 	if (ExecutesRaytracedIllumination()) {
-		FEATURE_COMMAND("reconstruction", "Update Raytraced Illumination settings for comparison. Supply a partial settings object using the same fields as the illumination query. Unspecified fields are preserved.",
+		FEATURE_COMMAND("reconstruction", "Update Raytraced Illumination settings for comparison. Supply a partial settings object using the same fields as the illumination query, including materialView (0-9). Unspecified fields are preserved.",
 			[](Feature*, const json& args) {
 				auto& control = globals::features::dx12Control;
 				if (!control.ExecutesRaytracedIllumination() || !args.is_object())

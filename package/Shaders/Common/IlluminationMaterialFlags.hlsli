@@ -23,6 +23,12 @@ namespace DX12
 	MATERIAL_FLAG kIlluminationGlowing = 1u << 21;
 	MATERIAL_FLAG kIlluminationFire = 1u << 22;
 	MATERIAL_FLAG kIlluminationCandle = 1u << 23;
+	MATERIAL_FLAG kIlluminationDryMask = 4u;
+	MATERIAL_FLAG kIlluminationVegetationMask = 6u;
+	MATERIAL_FLAG kIlluminationBloodMask = 8u;
+	MATERIAL_FLAG kIlluminationPhysicalDraw = 1u << 24;
+	MATERIAL_FLAG kIlluminationPhysicalLayer = 1u << 25;
+	MATERIAL_FLAG kIlluminationPhysicalLayerMask = 63u * kIlluminationPhysicalLayer;
 	MATERIAL_FLAG kIlluminationOpacityScale = 255u;
 
 #ifdef __cplusplus

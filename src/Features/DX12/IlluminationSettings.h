@@ -191,6 +191,8 @@ namespace DX12
 		static constexpr NativeFilterSettings kDiffuseNative{ .normalAgreement = 0.3f, .depthTolerance = 0.01f, .historyFrames = NativeFilterSettings::kFrames.maximum };
 		static constexpr NativeFilterSettings kReflectionNative{ .normalAgreement = 0.3f, .depthTolerance = 0.01f, .historyFrames = NativeFilterSettings::kReflectionFrames };
 
+		static constexpr uint32_t kLastMaterialView = 9;
+		uint32_t materialView = 0;
 		bool enableGI = true;
 		bool enableReflections = true;
 		bool waterReflections = true;
@@ -215,6 +217,7 @@ namespace DX12
 		DirectLightingSettings direct;
 		bool operator==(const IlluminationSettings&) const = default;
 
+		bool NeedsMaterials() const { return direct.enabled || TraceGI() || (enableReflections && (reflectionStrength > 0 || TraceWater())) || materialView; }
 		bool TraceSecondaryShadows() const { return secondaryShadows && direct.shadows; }
 		bool TraceGI() const { return enableGI && giStrength > 0; }
 		bool TraceWater() const { return enableReflections && waterReflections && waterReflectionStrength > 0; }
@@ -275,7 +278,7 @@ namespace DX12
 	};
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(
-		IlluminationSettings, enableGI, enableReflections, waterReflections, offscreenGI, offscreenReflections,
+		IlluminationSettings, materialView, enableGI, enableReflections, waterReflections, offscreenGI, offscreenReflections,
 		secondaryShadows, glossyReflectionsOnly, reflectionEdgeGlow, giStrength, reflectionStrength, giDistance, reflectionDistance,
 		maxRoughness, giTrace, reflectionTrace, giMode, aoMode, reflectionMode,
 		occlusion, aoRadius, aoStrength, waterReflectionStrength, reflectionGlossiness, aoTrace, giNative, reflectionNative, aoNative, direct)
@@ -287,6 +290,9 @@ namespace DX12
 		if (!input.is_object())
 			return;
 		values.direct = input.value("direct", DirectLightingSettings{});
+		if (const auto view = input.find("materialView"); view != input.end() && view->is_number_integer() &&
+			*view >= 0 && *view <= IlluminationSettings::kLastMaterialView)
+			values.materialView = view->get<uint32_t>();
 		const auto trace = [&](const char* key, auto& value) {
 			if (const auto it = input.find(key); it != input.end() && it->is_object())
 				from_json(*it, value);

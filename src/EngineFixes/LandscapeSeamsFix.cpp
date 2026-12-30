@@ -1,5 +1,9 @@
 #include "LandscapeSeamsFix.h"
 
+#include "Features/DX12/DX12Control.h"
+#include "Features/DX12/IlluminationCapture.h"
+#include "Features/DX12/IlluminationMaterialLoader.h"
+#include "Features/DX12/IlluminationTerrain.h"
 #include "Features/TerrainHelper.h"
 #include "Globals.h"
 #include "ShaderCache.h"
@@ -30,6 +34,18 @@ namespace
 	constexpr auto NormalTexture = static_cast<RE::BSTextureSet::Texture>(1);
 	constexpr auto DisplacementTexture = static_cast<RE::BSTextureSet::Texture>(3);
 	constexpr auto RmaosTexture = static_cast<RE::BSTextureSet::Texture>(5);
+
+	RE::BGSTextureSet* SeasonalSet(const RE::TESLandTexture* texture)
+	{
+		return texture ? Util::ResolveSeasonalSwap(texture->textureSet) : nullptr;
+	}
+
+	bool IsPhysical(const RE::TESLandTexture* texture)
+	{
+		auto* set = SeasonalSet(texture);
+		return globals::features::truePBR.loaded ? globals::features::truePBR.IsPBRTextureSet(set) :
+		                                          DX12::IlluminationTextureSet(set) != nullptr;
+	}
 
 	constexpr int PerimeterIndex(int a_x, int a_y)
 	{
@@ -133,6 +149,89 @@ namespace
 	};
 }
 
+namespace DX12
+{
+	struct IlluminationTerrainWeights
+	{
+		RE::NiTransform transform;
+		std::shared_ptr<const LandscapeSeamsFix::Healed> healed;
+	};
+
+	std::array<RE::BGSTextureSet*, 8> IlluminationTerrainLayers(const RE::BSGeometry* geometry,
+		std::shared_ptr<const IlluminationTerrainWeights>& weights)
+	{
+		std::array<RE::BGSTextureSet*, LandscapeSeamsFix::MaxLayers> layers{};
+		weights.reset();
+		if (!geometry)
+			return layers;
+		std::shared_ptr<const LandscapeSeamsFix::Healed> healed;
+		LandscapeSeamsFix::GetInstance().VisitMaterial(geometry, [&](const LandscapeSeamsFix::Quad& quad) {
+			std::ranges::copy(quad.textureSets, layers.begin());
+			if (quad.resources)
+				healed = quad.resources->materialWeights;
+		});
+		if (healed) {
+			for (size_t i = 0; i < healed->extraCount; ++i)
+				layers[LandscapeSeamsFix::EngineLayers + i] = SeasonalSet(healed->extras[i]);
+			weights = std::make_shared<const IlluminationTerrainWeights>(IlluminationTerrainWeights{ geometry->world, std::move(healed) });
+		}
+		return layers;
+	}
+
+	std::array<uint32_t, 2> IlluminationVertexWeights(const IlluminationTerrainWeights& weights, float3 position)
+	{
+		constexpr float spacing = QuadSize / GridMax;
+		constexpr float tolerance = 0.01f;
+		const auto& healed = *weights.healed;
+		const auto world = weights.transform * RE::NiPoint3(position.x, position.y, position.z);
+		const auto x = (world.x - healed.key.x * QuadSize) / spacing;
+		const auto y = (world.y - healed.key.y * QuadSize) / spacing;
+		const auto ix = std::round(x), iy = std::round(y);
+		if (!(ix >= 0 && ix <= GridMax && iy >= 0 && iy <= GridMax && std::abs(x - ix) <= tolerance && std::abs(y - iy) <= tolerance))
+			return {};
+		const auto vertex = VertexIndex(static_cast<int>(ix), static_cast<int>(iy));
+		std::array<uint32_t, 2> packed{};
+		static_assert(LandscapeSeamsFix::MaxLayers == sizeof(packed));
+		for (size_t i = 0; i < healed.weights.size(); ++i)
+			packed[i / 4] |= uint32_t(healed.weights[i][vertex]) << (8 * (i % 4));
+		return packed;
+	}
+
+	bool IlluminationPhysicalLand(const RE::TESObjectLAND* land)
+	{
+		if (!land || !land->loadedData || !IlluminationMaterialsReady())
+			return false;
+		const auto& data = *land->loadedData;
+		constexpr uint32_t quadCount = 4;
+		for (uint32_t q = 0; q < quadCount; ++q) {
+			if (IsPhysical(data.defQuadTextures[q] ? data.defQuadTextures[q] : GetDefaultLandTexture()))
+				return true;
+			for (uint32_t i = 0; i + 1 < LandscapeSeamsFix::EngineLayers; ++i)
+				if (data.quadTextures[q][i] && IsPhysical(data.quadTextures[q][i]))
+					return true;
+		}
+		return false;
+	}
+
+	uint32_t IlluminationTerrainMask(const RE::BSGeometry* geometry)
+	{
+		uint32_t mask = 0;
+		LandscapeSeamsFix::GetInstance().VisitMaterial(geometry, [&](const LandscapeSeamsFix::Quad& quad) {
+			mask = quad.physicalMask;
+		});
+		return mask;
+	}
+
+	uint64_t IlluminationTerrainRevision(const RE::BSGeometry* geometry)
+	{
+		uint64_t revision = 0;
+		LandscapeSeamsFix::GetInstance().VisitMaterial(geometry, [&](const LandscapeSeamsFix::Quad& quad) {
+			revision = quad.generation ^ quad.blendHash;
+		});
+		return revision;
+	}
+}
+
 bool LandscapeSeamsFix::IsBlended(RE::BSGeometry* a_geometry)
 {
 	const std::shared_lock lock(mutex);
@@ -230,7 +329,7 @@ void LandscapeSeamsFix::SelectExtras(const QuadKey& a_key, Quad& a_quad) const
 		if (a_candidate.max < MinLayerWeight || a_candidate.texture->textureSet == nullptr)
 			return true;
 		// The vanilla terrain shader would read a PBR base color as an sRGB diffuse.
-		return !a_quad.pbr && globals::features::truePBR.IsPBRTextureSet(Util::ResolveSeasonalSwap(a_candidate.texture->textureSet));
+		return !a_quad.pbr && IsPhysical(a_candidate.texture);
 	});
 	std::ranges::sort(candidates, [](const Candidate& a_left, const Candidate& a_right) {
 		return a_left.sum != a_right.sum ? a_left.sum > a_right.sum : a_left.texture->GetFormID() < a_right.texture->GetFormID();
@@ -473,7 +572,7 @@ std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources
 		textureSet->SetTexture(DiffuseTexture, layer[0]);
 		textureSet->SetTexture(NormalTexture, layer[1]);
 
-		if (a_healed.pbr) {
+		if (a_healed.pbr && truePBR.loaded) {
 			if (const auto* pbrData = truePBR.GetPBRTextureSetData(textureSet)) {
 				textureSet->SetTexture(RmaosTexture, layer[2]);
 				textureSet->SetTexture(DisplacementTexture, displacement);
@@ -492,6 +591,8 @@ std::shared_ptr<LandscapeSeamsFix::Resources> LandscapeSeamsFix::CreateResources
 					layer[2] = defaults.defaultTextureWhite;
 			}
 		} else {
+			if (DX12::IlluminationTextureSet(textureSet))
+				data.Flags |= FlagPbr << extra;
 			// As Terrain Helper gives the engine's layers their height map; without one the diffuse alpha is the height.
 			if (globals::features::terrainHelper.enabled && textureSet->GetTexturePath(DisplacementTexture) != nullptr)
 				textureSet->SetTexture(DisplacementTexture, displacement);
@@ -673,7 +774,8 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 	std::vector<LoadedQuad> loadedNow;
 	loadedNow.reserve(4);
 	// Asked directly: True PBR's own SetupMaterial detour may assign the PBR property only after this hook returns.
-	const bool pbr = globals::features::truePBR.IsPBRLand(a_land);
+	const bool native = DX12::IlluminationMaterialsReady();
+	const bool pbr = native ? DX12::IlluminationPhysicalLand(a_land) : globals::features::truePBR.loaded && globals::features::truePBR.IsPBRLand(a_land);
 
 	for (uint32_t quadIndex = 0; quadIndex < 4; ++quadIndex) {
 		auto* geometry = GetQuadGeometry(a_land, quadIndex);
@@ -687,6 +789,16 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 			coordinates->cellY * 2 + static_cast<int32_t>(quadIndex >> 1)
 		};
 		ReadQuad(a_land, quadIndex, entry.quad);
+		if (native) {
+			for (uint32_t slot = 0; slot < EngineLayers; ++slot) {
+				auto* set = SeasonalSet(entry.quad.slots[slot]);
+				entry.quad.textureSets[slot] = set;
+				if (DX12::IlluminationTextureSet(set))
+					entry.quad.physicalMask |= DX12::kIlluminationPhysicalLayer << slot;
+			}
+			if (pbr)
+				entry.quad.physicalMask |= DX12::kIlluminationPhysicalDraw;
+		}
 		geometry->IncRefCount();
 		entry.quad.geometry = geometry;
 		entry.quad.pbr = pbr;
@@ -721,6 +833,8 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 			quad.grid = std::move(entry.quad.grid);
 			quad.geometry = entry.quad.geometry;
 			quad.pbr = entry.quad.pbr;
+			quad.textureSets = entry.quad.textureSets;
+			quad.physicalMask = entry.quad.physicalMask;
 			// Healed from the previous data, so they must not be bound until Rebuild replaces them,
 			// nor published by a Rebuild already running on another thread.
 			staleResources.push_back(std::move(quad.resources));
@@ -743,13 +857,13 @@ void LandscapeSeamsFix::TESObjectLAND_SetupMaterial(RE::TESObjectLAND* a_land)
 bool LandscapeSeamsFix::AddUnloadedCell(uint32_t a_worldSpace, int32_t a_cellX, int32_t a_cellY, const std::array<BorderQuad, 4>& a_quads)
 {
 	// Install leaves the fix off without it.
-	if (!globals::features::truePBR.loaded)
+	if (!globals::features::truePBR.loaded && !DX12::IlluminationMaterialsReady())
 		return false;
 
 	// As TruePBR::IsPBRLand decides for the whole cell.
 	const bool pbr = std::ranges::any_of(a_quads, [](const BorderQuad& a_quad) {
 		return std::ranges::any_of(a_quad.slots, [](const RE::TESLandTexture* a_texture) {
-			return a_texture != nullptr && globals::features::truePBR.IsPBRTextureSet(Util::ResolveSeasonalSwap(a_texture->textureSet));
+			return a_texture && IsPhysical(a_texture);
 		});
 	});
 
@@ -902,8 +1016,8 @@ LandscapeSeamsFix& LandscapeSeamsFix::GetInstance()
 
 void LandscapeSeamsFix::Install()
 {
-	if (!globals::features::truePBR.loaded) {
-		logger::warn("[Landscape Seams] True PBR is not loaded, landscape seam blending is disabled.");
+	if (!globals::features::truePBR.loaded && !globals::features::dx12Control.ExecutesRaytracedIllumination()) {
+		logger::warn("[Landscape Seams] No landscape material provider loaded, landscape seam blending is disabled.");
 		return;
 	}
 

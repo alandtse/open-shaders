@@ -1040,9 +1040,12 @@ namespace DX12Native
 		BindCompute(context, frame);
 	}
 
-	void DirectLightingPass::BindCompute(ID3D11DeviceContext* context, uint32_t frame) const
+	void DirectLightingPass::BindCompute(ID3D11DeviceContext* context, uint32_t frame, bool receivers) const
 	{
-		ID3D11ShaderResourceView* views[]{ nullptr, VolumeView(frame) };
+		auto* volume = VolumeView(frame);
+		auto* screen = receivers && volume && !unshadowed && resources && resources->current && tracedFrame == frame ?
+		                   resources->current->screen->srv : nullptr;
+		ID3D11ShaderResourceView* views[]{ screen, volume };
 		context->CSSetShaderResources(DIRECT_LIGHTING_SCREEN_SLOT, UINT(std::size(views)), views);
 	}
 

@@ -170,6 +170,46 @@ namespace PNState
 	}
 }
 
+void DX12::ReadIlluminationDefinitions(std::unordered_map<std::string, TruePBR::PBRTextureSetData>& sets,
+	std::unordered_map<std::string, TruePBR::PBRMaterialObjectData>& projections)
+{
+	const auto normalize = [](const json& input, const json& schema) {
+		auto result = input;
+		for (const auto& [key, value] : input.items()) {
+			if (key.find('_') == std::string::npos)
+				continue;
+			auto compact = key;
+			std::erase(compact, '_');
+			for (const auto& [field, _] : schema.items())
+				if (!input.contains(field) && Util::IEquals(field, compact)) {
+					result[field] = value;
+					break;
+				}
+		}
+		return result;
+	};
+	const auto read = [&](const char* path, auto& records) {
+		using Record = typename std::remove_reference_t<decltype(records)>::mapped_type;
+		const json schema = Record{};
+		PNState::ReadPBRRecordConfigs(path, [&](const std::string& id, const json& input) {
+			try {
+				if (!input.is_object())
+					return false;
+				auto config = normalize(input, schema);
+				if (auto glint = config.find("glintParameters"); glint != config.end() && glint->is_object())
+					*glint = normalize(*glint, schema.at("glintParameters"));
+				records.insert_or_assign(Util::ToLowerAscii(id), config.get<Record>());
+				return true;
+			} catch (const std::exception& e) {
+				logger::warn("[Raytraced Illumination] Rejected material {}: {}", id, e.what());
+				return false;
+			}
+		}, false);
+	};
+	read("Data\\PBRTextureSets", sets);
+	read("Data\\PBRMaterialObjects", projections);
+}
+
 void SetupPBRLandscapeTextureParameters(BSLightingShaderMaterialPBRLandscape& material, const TruePBR::PBRTextureSetData& textureSetData, uint32_t textureIndex);
 
 void TruePBR::DrawSettings()
@@ -877,14 +917,15 @@ struct BSLightingShaderProperty_LoadBinary
 		const bool isPbr = property->flags.any(kMenuScreen);
 		{
 			RE::BSLightingShaderMaterialBase* material = nullptr;
-			if (isPbr && !illumination) {
+			if (isPbr && illumination) {
+				material = DX12::MakeIlluminationMaterial(property->flags.underlying(), feature == RE::BSShaderMaterial::Feature::kMultilayerParallax);
+			} else if (isPbr) {
 				auto* pbrMaterial = BSLightingShaderMaterialPBR::Make();
 				pbrMaterial->inputFilePath = stream.inputFilePath;
 				pbrMaterial->loadedWithFeature = feature;
 				material = pbrMaterial;
 			} else {
-				// Bind only vanilla diffuse and normal resources. DXR resolves auxiliary maps from paths.
-				material = RE::BSLightingShaderMaterialBase::CreateMaterial(isPbr ? RE::BSShaderMaterial::Feature::kDefault : feature);
+				material = RE::BSLightingShaderMaterialBase::CreateMaterial(feature);
 			}
 			property->SetMaterial(nullptr, false);
 			property->material = material;
@@ -917,11 +958,6 @@ struct BSLightingShaderProperty_LoadBinary
 
 		static_cast<RE::BSLightingShaderMaterialBase*>(property->material)->LoadBinary(stream);
 
-		if (isPbr && illumination && feature == RE::BSShaderMaterial::Feature::kMultilayerParallax) {
-			constexpr auto kEnvironmentScaleVersion = 0x4A;
-			std::array<float, 5> coat;
-			stream.iStr->read(coat.data(), stream.header.version > kEnvironmentScaleVersion ? 5 : 4);
-		}
 		if (isPbr && !illumination) {
 			auto pbrMaterial = static_cast<BSLightingShaderMaterialPBR*>(property->material);
 			if (property->flags.any(kMultiLayerParallax)) {
@@ -1124,12 +1160,13 @@ struct BSLightingShaderProperty_GetRenderPasses
 	static inline REL::Relocation<decltype(thunk)> func;
 };
 
+template <bool illumination>
 struct BSLightingShaderProperty_GetRenderPasses_LocalMap
 {
 	static RE::BSShaderProperty::RenderPassArray* thunk(RE::BSLightingShaderProperty* property, RE::BSGeometry* geometry, std::uint32_t renderFlags, RE::BSShaderAccumulator* accumulator)
 	{
 		auto renderPasses = func(property, geometry, renderFlags, accumulator);
-		if (renderPasses == nullptr || !IsPBRShaderProperty(property)) {
+		if (renderPasses == nullptr || !(illumination ? DX12::IsIlluminationPhysicalDraw(geometry) : IsPBRShaderProperty(property))) {
 			return renderPasses;
 		}
 
@@ -2223,13 +2260,53 @@ static void InstallLightingEditorIDs()
 	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_TESWeather[0]);
 }
 
+namespace
+{
+	struct IlluminationSimpleDecal
+	{
+		static void thunk(RE::BSTempEffectSimpleDecal* decal, RE::BSGeometry* geometry, RE::BGSTextureSet* set, bool blended)
+		{
+			func(decal, geometry, set, blended);
+			DX12::TagIlluminationDecal(geometry, set);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	struct IlluminationGeometryDecal
+	{
+		static void thunk(RE::BSTempEffectGeometryDecal* decal)
+		{
+			func(decal);
+			DX12::TagIlluminationDecal(decal->decal.get(), decal->texSet);
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+
+	struct IlluminationStaticClone
+	{
+		static RE::NiAVObject* thunk(RE::TESBoundObject* object, RE::TESObjectREFR* ref, bool arg3)
+		{
+			auto* result = func(object, ref, arg3);
+			auto* base = ref ? ref->data.objectReference : nullptr;
+			if (result && base && base->formType == RE::FormType::Static)
+				DX12::TagIlluminationProjection(result, static_cast<RE::TESObjectSTAT*>(base)->data.materialObj);
+			return result;
+		}
+		static inline REL::Relocation<decltype(thunk)> func;
+	};
+}
+
 void DX12::InstallIlluminationMaterials()
 {
 	// Keep the shared NIF decoder, interior sun pass flags and null guards. No PBR feature hooks.
 	stl::write_vfunc<0x18, BSLightingShaderProperty_LoadBinary<true>>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::write_vfunc<0x2A, BSLightingShaderProperty_GetRenderPasses<true>>(RE::VTABLE_BSLightingShaderProperty[0]);
+	stl::write_vfunc<0x2C, BSLightingShaderProperty_GetRenderPasses_LocalMap<true>>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::write_vfunc<0x4, LightingShaderSetupMaterial<true>>(RE::VTABLE_BSLightingShader[0]);
 	InstallLightingEditorIDs();
+	stl::detour_thunk<IlluminationSimpleDecal>(REL::RelocationID(29253, 30108));
+	stl::write_vfunc<0x25, IlluminationGeometryDecal>(RE::VTABLE_BSTempEffectGeometryDecal[0]);
+	stl::write_vfunc<0x4A, IlluminationStaticClone>(RE::VTABLE_TESObjectSTAT[0]);
 	logger::info("[Raytraced Illumination] Native material loading active, TruePBR disabled");
 }
 
@@ -2242,7 +2319,7 @@ void TruePBR::PostPostLoad()
 	stl::write_vfunc<0x18, BSLightingShaderProperty_LoadBinary<false>>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::write_vfunc<0x1E, BSLightingShaderProperty_PostLinkObject>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::write_vfunc<0x2A, BSLightingShaderProperty_GetRenderPasses<false>>(RE::VTABLE_BSLightingShaderProperty[0]);
-	stl::write_vfunc<0x2C, BSLightingShaderProperty_GetRenderPasses_LocalMap>(RE::VTABLE_BSLightingShaderProperty[0]);
+	stl::write_vfunc<0x2C, BSLightingShaderProperty_GetRenderPasses_LocalMap<false>>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::detour_thunk<BSLightingShaderProperty_OnLoadTextureSet>(REL::RelocationID(99865, 106510));
 
 	logger::debug("[TruePBR] Hooking BSLightingShader");

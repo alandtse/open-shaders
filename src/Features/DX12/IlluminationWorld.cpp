@@ -215,6 +215,10 @@ namespace DX12Native
 					Util::AppendFnv1a64LittleEndian(signature, reinterpret_cast<uintptr_t>(mesh->indexBuffer));
 				}
 				Util::AppendFnv1a64LittleEndian(signature, reinterpret_cast<uintptr_t>(property->material));
+				if (DX12::IlluminationTerrain::IsTerrain(property))
+					Util::AppendFnv1a64LittleEndian(signature, DX12::IlluminationTerrainRevision(&geometry));
+				else
+					Util::AppendFnv1a64LittleEndian(signature, DX12::IlluminationMaterialRevision(property));
 				if (runtime.alphaProperty) {
 					Util::AppendFnv1a64LittleEndian(signature, uint32_t(runtime.alphaProperty->alphaFlags));
 					Util::AppendFnv1a64Byte(signature, runtime.alphaProperty->alphaThreshold);

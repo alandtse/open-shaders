@@ -80,6 +80,9 @@ public:
 	/** @brief True when the game hides the loaded land of the quad at absolute quad indices (LodTerrainHidden). Render thread. */
 	bool QuadHidden(int32_t quadX, int32_t quadY) const;
 
+	/** @brief True after a native cell's physical palette and paint data have both been published. */
+	bool HasPhysicalCell(int32_t x, int32_t y) const;
+
 	/** @brief The absolute cells whose LAND data finished uploading since the last call. */
 	std::vector<std::pair<int32_t, int32_t>> TakeUploadedCells();
 
@@ -128,6 +131,7 @@ private:
 		uint64_t id;
 		int32_t x, y;
 		bool hasLand = false;
+		bool physical = false;
 		std::vector<uint32_t> vertices;  // uint4 per texel
 		std::array<uint32_t, 32> quads{};
 	};
@@ -168,6 +172,7 @@ private:
 	{
 		uint64_t id;
 		CellState state;
+		bool physical = false;
 	};
 
 	void WorkerLoop(std::stop_token stop);

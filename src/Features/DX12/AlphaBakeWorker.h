@@ -198,12 +198,21 @@ namespace DX12
 	{
 		float3 p;
 		float u, v, alpha;
+		uint32_t tint = UINT32_MAX;
 	};
 	/** @brief Interpolates two baking vertices. */
 	inline AlphaBakeVertex AlphaLerp(const AlphaBakeVertex& a, const AlphaBakeVertex& b, float t)
 	{
+		uint32_t tint = a.tint;
+		if (a.tint != b.tint) {
+			using namespace DirectX::PackedVector;
+			const XMUBYTEN4 first(a.tint), second(b.tint);
+			XMUBYTEN4 mixed;
+			XMStoreUByteN4(&mixed, DirectX::XMVectorLerp(XMLoadUByteN4(&first), XMLoadUByteN4(&second), t));
+			tint = mixed.v;
+		}
 		return { { std::lerp(a.p.x, b.p.x, t), std::lerp(a.p.y, b.p.y, t), std::lerp(a.p.z, b.p.z, t) },
-			std::lerp(a.u, b.u, t), std::lerp(a.v, b.v, t), std::lerp(a.alpha, b.alpha, t) };
+			std::lerp(a.u, b.u, t), std::lerp(a.v, b.v, t), std::lerp(a.alpha, b.alpha, t), tint };
 	}
 
 	/** @brief Generated alpha-baked mesh positions, indices and content key. */
@@ -213,6 +222,7 @@ namespace DX12
 		std::vector<uint32_t> indices;
 		Util::ContentHash::Hash128 key{};
 		std::vector<uint32_t> packedUVs;
+		std::vector<IlluminationVertex> vertexData;
 		uint64_t uvKey = 0;
 	};
 
@@ -223,7 +233,7 @@ namespace DX12
 		const AlphaBakeMaterial& material;
 		const size_t maxTriangles;
 		const unsigned maxDepth;
-		const bool captureUV;
+		const bool captureUV, captureTint;
 		AlphaBakeMesh mesh;
 		bool overflow = false;
 
@@ -244,13 +254,15 @@ namespace DX12
 				return;
 			if (mesh.positions.capacity() - mesh.positions.size() < 3u || mesh.indices.capacity() - mesh.indices.size() < 3u) {
 				const size_t capacity = std::min(maxTriangles * 3u, std::max<size_t>(mesh.positions.size() + 3u, std::max<size_t>(192u, mesh.positions.capacity() * 2u)));
-				PreparationMemoryReservation memory(uint64_t(capacity) * (sizeof(float3) + sizeof(uint32_t) + (captureUV ? sizeof(uint32_t) : 0)));
+				PreparationMemoryReservation memory(uint64_t(capacity) * (sizeof(float3) + sizeof(uint32_t) + (captureUV ? sizeof(uint32_t) : 0) + (captureTint ? sizeof(IlluminationVertex) : 0)));
 				if (!memory)
 					throw PreparationMemoryDeferred{};
 				mesh.positions.reserve(capacity);
 				mesh.indices.reserve(capacity);
 				if (captureUV)
 					mesh.packedUVs.reserve(capacity);
+				if (captureTint)
+					mesh.vertexData.reserve(capacity);
 			}
 			const auto first = uint32_t(mesh.positions.size());
 			mesh.positions.push_back(a.p);
@@ -260,6 +272,11 @@ namespace DX12
 				mesh.packedUVs.push_back(PackHitUV({ a.u, a.v }));
 				mesh.packedUVs.push_back(PackHitUV({ b.u, b.v }));
 				mesh.packedUVs.push_back(PackHitUV({ c.u, c.v }));
+			}
+			if (captureTint) {
+				mesh.vertexData.push_back({ a.tint, 0 });
+				mesh.vertexData.push_back({ b.tint, 0 });
+				mesh.vertexData.push_back({ c.tint, 0 });
 			}
 			mesh.indices.push_back(first);
 			mesh.indices.push_back(first + 1);
@@ -335,8 +352,8 @@ namespace DX12
 
 	public:
 		/** @brief Creates a tessellator for one image, material and triangle budget. */
-		AlphaTessellator(const AlphaBakeImage& i, const AlphaBakeMaterial& m, size_t limit, unsigned depth, bool uv = false) :
-			image(i), material(m), maxTriangles(limit), maxDepth(depth), captureUV(uv) {}
+		AlphaTessellator(const AlphaBakeImage& i, const AlphaBakeMaterial& m, size_t limit, unsigned depth, bool uv = false, bool tint = false) :
+			image(i), material(m), maxTriangles(limit), maxDepth(depth), captureUV(uv), captureTint(tint) {}
 		/** @brief Tessellates the indexed triangle list into a baked mesh. */
 		std::shared_ptr<const AlphaBakeMesh> Run(std::span<const AlphaBakeVertex> vertices, std::span<const uint16_t> indices)
 		{
@@ -344,12 +361,12 @@ namespace DX12
 				Visit(vertices[indices[i]], vertices[indices[i + 1]], vertices[indices[i + 2]], 0);
 			if (overflow)
 				return {};
-			PreparationMemoryReservation memory(uint64_t(mesh.positions.size()) * (sizeof(float3) + 64u + (captureUV ? sizeof(uint32_t) : 0)));
+			PreparationMemoryReservation memory(uint64_t(mesh.positions.size()) * (sizeof(float3) + 64u + (captureUV ? sizeof(uint32_t) : 0) + (captureTint ? sizeof(IlluminationVertex) : 0)));
 			if (!memory)
 				throw PreparationMemoryDeferred{};
 			// Keep UVs in triangle corner order so texture seams never split welded shadow vertices.
 			if (captureUV)
-				mesh.uvKey = IlluminationCapture::UVKey(mesh.packedUVs);
+				mesh.uvKey = IlluminationCapture::UVKey(mesh.packedUVs, mesh.vertexData);
 			std::unordered_map<std::array<uint32_t, 3>, uint32_t, VertexKeyHash> weld;
 			std::vector<float3> unique;
 			unique.reserve(mesh.positions.size());
@@ -393,9 +410,11 @@ namespace DX12
 				(m.vertexAlpha && m.colorOffset > raw.stride - 4u) ||
 				!std::ranges::all_of(raw.indices, [&](uint16_t i) { return i < raw.vertexCount; }))
 				return {};
-			const std::array<uint32_t, 13> params{ std::bit_cast<uint32_t>(m.scaleU), std::bit_cast<uint32_t>(m.scaleV),
+			const uint32_t tint = input.illumination ? input.illumination->colorOffset : UINT32_MAX;
+			const bool captureTint = tint <= raw.stride - sizeof(uint32_t);
+			const std::array<uint32_t, 14> params{ std::bit_cast<uint32_t>(m.scaleU), std::bit_cast<uint32_t>(m.scaleV),
 				std::bit_cast<uint32_t>(m.offsetU), std::bit_cast<uint32_t>(m.offsetV), std::bit_cast<uint32_t>(m.materialAlpha),
-				std::bit_cast<uint32_t>(m.threshold), m.comparison, m.clampMode, m.uvOffset, m.colorOffset, uint32_t(m.vertexAlpha), raw.stride, uint32_t(bool(input.illumination)) };
+				std::bit_cast<uint32_t>(m.threshold), m.comparison, m.clampMode, m.uvOffset, m.colorOffset, uint32_t(m.vertexAlpha), raw.stride, uint32_t(bool(input.illumination)), tint };
 			using namespace Util::ContentHash;
 			const auto key = CombineHashes(CombineHashes(HashString(m.path), HashBytes(params.data(), sizeof(params))),
 				CombineHashes(HashBytes(raw.vertices.data(), raw.vertices.size()), HashBytes(raw.indices.data(), raw.indices.size() * sizeof(uint16_t))));
@@ -421,12 +440,14 @@ namespace DX12
 				v.u = DirectX::PackedVector::XMConvertHalfToFloat(uv[0]) * m.scaleU + m.offsetU;
 				v.v = DirectX::PackedVector::XMConvertHalfToFloat(uv[1]) * m.scaleV + m.offsetV;
 				v.alpha = m.vertexAlpha ? float(data[m.colorOffset + 3u]) / 255.0f : 1.0f;
+				if (captureTint)
+					std::memcpy(&v.tint, data + tint, sizeof(v.tint));
 				if (!std::isfinite(v.p.x) || !std::isfinite(v.p.y) || !std::isfinite(v.p.z) || !std::isfinite(v.u) || !std::isfinite(v.v))
 					return {};
 			}
 			const size_t limit = std::max<size_t>(1024u, raw.indices.size() / 3u * 32u);
 			for (unsigned depth = 7;; --depth) {
-				AlphaTessellator tess(*imageIt->second, m, limit, depth, bool(input.illumination));
+				AlphaTessellator tess(*imageIt->second, m, limit, depth, bool(input.illumination), captureTint);
 				if (auto mesh = tess.Run(vertices, raw.indices)) {
 					meshes.emplace(key, mesh);
 					return mesh;
@@ -506,6 +527,7 @@ namespace DX12
 						auto capture = std::make_shared<IlluminationCapture>();
 						capture->motion = input.illumination->motion;
 						capture->packedUVs = mesh->packedUVs;
+						capture->vertexData = mesh->vertexData;
 						capture->uvKey = mesh->uvKey;
 						capture->parts.emplace_back(input.illumination->material).hasUV = !mesh->packedUVs.empty();
 						shape->illumination = std::move(capture);

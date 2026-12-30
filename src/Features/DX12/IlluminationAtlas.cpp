@@ -6,7 +6,11 @@
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
+#include <algorithm>
+#include <array>
 #include <bit>
+#include <cmath>
+#include <stdexcept>
 #include <directx/d3dx12.h>
 
 namespace DX12Native
@@ -19,14 +23,48 @@ namespace DX12Native
 		constexpr size_t kMaxRequestsPerFrame = 128;
 		constexpr size_t kUploadBytesPerFrame = kTileBytes * kMaxRequestsPerFrame;
 		constexpr size_t kAlphaPages = 3;
+		constexpr size_t kDetailBudget = 128 * VideoMemoryBudget::kMiB;
+		constexpr uint32_t kDetailRefresh = 24, kDetailRequests = 16;
+		constexpr uint32_t kDetailHeadroomDivisor = 8;
+		constexpr uint32_t kLargestSide = DX12::IlluminationTexture::kMaxSide;
+		constexpr size_t kDetailUpload = kLargestSide * kLargestSide * sizeof(uint32_t);
+		constexpr uint32_t DetailTiles(uint32_t side) { return (side / kHitTextureSide) * (side / kHitTextureSide); }
+
+		float ProjectedSide(const DirectX::BoundingBox& bounds, const globals::FrameBuffer& view, uint32_t height)
+		{
+			const auto& adjust = view.CameraPosAdjust;
+			const auto& m = view.CameraViewProjUnjittered.m;
+			const auto& p = bounds.Center;
+			const auto& e = bounds.Extents;
+			const auto project = [&](size_t row) {
+				return m[row][0] * (p.x - adjust.x) + m[row][1] * (p.y - adjust.y) +
+				       m[row][2] * (p.z - adjust.z) + m[row][3];
+			};
+			const auto extent = [&](size_t row) {
+				return std::abs(m[row][0]) * e.x + std::abs(m[row][1]) * e.y + std::abs(m[row][2]) * e.z;
+			};
+			const float w = project(3), farDepth = w + extent(3);
+			constexpr float kNear = 0.001f;
+			if (!(farDepth > kNear))
+				return 0;
+			const float dx = extent(0), dy = extent(1);
+			const bool visible = std::abs(project(0)) <= farDepth + dx && std::abs(project(1)) <= farDepth + dy;
+			const float pixels = float(height) * std::abs(view.CameraProjUnjittered.m[1][1]) *
+			                     std::max({ e.x, e.y, e.z }) / std::max(kNear, w);
+			if (!std::isfinite(pixels))
+				return 0;
+			constexpr float kReflectionSide = 128.f, kOffscreenScale = .25f;
+			return visible ? std::min(pixels, float(kLargestSide)) : std::min(kReflectionSide, pixels * kOffscreenScale);
+		}
+
 		constexpr float kNeutral = 0.18f;
-		constexpr HitTexture kUnresolved{ { kNeutral, kNeutral, kNeutral }, kHitNoResource };
-		// All valid RMAOS channels are UNORM. A missing map leaves the original material intact.
-		constexpr HitTexture kUnresolvedResponse{ { -1, -1, -1 }, kHitNoResource };
+		constexpr HitTexture kUnresolved{ { kNeutral, kNeutral, kNeutral }, kHitNoResource, -1, kHitNoResource, 0, kHitNoResource };
+		constexpr HitTexture kUnresolvedMap{ { 0, 0, 0 }, kHitNoResource, -1, kHitNoResource, 0, kHitNoResource };
 
 		HitTexture Unresolved(std::string_view path)
 		{
-			return path.ends_with(DX12::IlluminationCrop::kResponseSuffix) ? kUnresolvedResponse : kUnresolved;
+			DX12::IlluminationCrop crop;
+			return crop.Parse(path) && (crop.Linear() || crop.glow) ? kUnresolvedMap : kUnresolved;
 		}
 
 		static_assert(DX12::IlluminationTexture::kSide == kHitTextureSide);
@@ -34,6 +72,8 @@ namespace DX12Native
 
 		std::span<const std::byte> TileContent(const DX12::IlluminationTexture& texture)
 		{
+			if (!texture.detail.empty())
+				return std::as_bytes(std::span(texture.detail));
 			return texture.mask.empty() ? std::as_bytes(std::span(texture.pixels)) : std::as_bytes(std::span(texture.mask));
 		}
 
@@ -57,7 +97,9 @@ namespace DX12Native
 			page->uploaded = 0;
 		for (uint32_t i = 0; i < paths.size(); ++i) {
 			const auto& path = paths[i];
-			if (!path.contains('|') || path.ends_with(DX12::IlluminationCrop::kMaskSuffix) || path.ends_with(DX12::IlluminationCrop::kResponseSuffix))
+			DX12::IlluminationCrop crop;
+			std::string_view key = path;
+			if (!path.contains('|') || !crop.Parse(key) || !crop.alphaWeighted)
 				continue;
 			if (next.words.empty())
 				next.words.resize(paths.size(), kHitNoResource);
@@ -232,7 +274,21 @@ namespace DX12Native
 			}
 		}
 		TracyPlot("DX12.Illumination.ReusedMoverViews", int64_t(reused));
-		return UpdateMoving(device);
+		auto* result = UpdateMoving(device);
+		if (native || reflection) {
+			for (size_t i = 0; i < surfaces.size(); ++i) {
+				const auto& box = surfaces[i].bounds;
+				if (!box.Valid() || !movingKeys[i].useUV) {
+					movingCoverage.ranges[i].bounds = DirectX::BoundingBox({ 0, 0, 0 }, { 0, 0, 0 });
+					continue;
+				}
+				const auto center = [&](size_t axis) { return float((box.lower[axis] + box.upper[axis]) * .5); };
+				const auto radius = [&](size_t axis) { return float((box.upper[axis] - box.lower[axis]) * .5); };
+				movingCoverage.ranges[i].bounds = DirectX::BoundingBox(
+					{ center(0), center(1), center(2) }, { radius(0), radius(1), radius(2) });
+			}
+		}
+		return result;
 	}
 
 	ID3D12Resource* HitUpload::Reserve(winrt::com_ptr<ID3D12Resource>& storage, ID3D12Device* device, size_t bytes, const wchar_t* name)
@@ -256,9 +312,19 @@ namespace DX12Native
 		size_t uvBytes = 0;
 		for (const auto& key : movingKeys) {
 			directory.Append(key.material.get(), key.geometry, key.useUV ? uint32_t(uvBytes) : kHitNoResource, key.lamp);
-			if (key.useUV)
+			if (key.useUV) {
 				uvBytes += key.material->packedUVs.size() * sizeof(uint32_t);
+				if (key.material->vertexData.size() == key.material->packedUVs.size() && !key.material->vertexData.empty()) {
+					auto& instance = directory.instances.back();
+					instance.attributeFlags = std::ranges::any_of(key.material->parts, [](const auto& part) { return bool(part.layers); }) ?
+					                              kHitHasWeights : kHitHasColor;
+					instance.attributes = uint32_t(uvBytes);
+					uvBytes += key.material->vertexData.size() * sizeof(DX12::IlluminationVertex);
+				}
+			}
 		}
+		if (directory.Bytes() + uvBytes > UINT32_MAX)
+			throw std::length_error("Moving material directory exceeds DXR byte addressing");
 		auto* buffer = Reserve(moving, device, directory.Bytes() + uvBytes, L"RaytracedIllumination::MovingInstances");
 		if (uvBytes) {
 			Util::NativeUploadMapping mapping(buffer);
@@ -269,6 +335,12 @@ namespace DX12Native
 				offset += uint32_t(directory.Bytes());
 				const auto& packed = movingKeys[i].material->packedUVs;
 				mapping.Write(offset, packed.data(), packed.size() * sizeof(uint32_t));
+				auto& instance = directory.instances[i];
+				if (instance.attributeFlags) {
+					const auto& attributes = movingKeys[i].material->vertexData;
+					instance.attributes += uint32_t(directory.Bytes());
+					mapping.Write(instance.attributes, attributes.data(), attributes.size() * sizeof(DX12::IlluminationVertex));
+				}
 			}
 		}
 		if (directory.Bytes())
@@ -276,21 +348,212 @@ namespace DX12Native
 		if (movingPaths != directory.paths || movingPanes != directory.panes) {
 			movingPaths = std::move(directory.paths);
 			movingPanes = std::move(directory.panes);
+			movingEpoch = 0;
 			materialsRevision = 0;
 		}
+		movingCoverage = std::move(directory.coverage);
 		movingDirty = false;
 		return buffer;
 	}
 
+	void IlluminationAtlas::Plan(const IlluminationGeometry* geometry, const HitUpload& slot, const globals::FrameBuffer& camera, uint32_t height)
+	{
+		ZoneScopedN("DX12::Illumination::PlanMips");
+		struct Candidate
+		{
+			const std::string* path;
+			float score;
+			uint32_t side;
+		};
+		std::vector<Candidate> candidates;
+		const auto gather = [&](const HitCoverage& coverage, const std::vector<std::string>& paths, float priority) {
+			std::vector<float> projected(paths.size());
+			for (const auto& range : coverage.ranges) {
+				const auto pixels = ProjectedSide(range.bounds, camera, height);
+				if (pixels <= kHitTextureSide)
+					continue;
+				for (uint32_t j = 0; j < range.count; ++j) {
+					const auto id = coverage.textures[range.first + j];
+					projected[id] = std::max(projected[id], pixels);
+				}
+			}
+			for (size_t i = 0; i < projected.size(); ++i) {
+				if (!projected[i])
+					continue;
+				const auto& path = paths[i];
+				const auto base = resident.find(path);
+				if (base != resident.end() && base->second.averageAlpha < 0)
+					continue;
+				constexpr float kResponsePriority = 1.25f, kNormalPriority = 1.125f;
+				const float weight = path.ends_with(DX12::IlluminationCrop::kResponseSuffix) ? kResponsePriority :
+				                     path.ends_with(DX12::IlluminationCrop::kNormalSuffix) ? kNormalPriority : 1.f;
+				const auto side = std::bit_ceil(uint32_t(std::ceil(projected[i])));
+				candidates.push_back({ &path, projected[i] * priority * weight, side });
+			}
+		};
+		constexpr float kMovingPriority = 1.5f;
+		if (geometry)
+			gather(geometry->coverage, geometry->paths, 1.f);
+		gather(slot.movingCoverage, slot.movingPaths, kMovingPriority);
+		std::ranges::sort(candidates, [](const auto& a, const auto& b) {
+			return a.score > b.score || (a.score == b.score && *a.path < *b.path);
+		});
+
+		// Geometric partitions preserve a pool for small background textures even when the camera is inside a large mesh.
+		struct Pool
+		{
+			uint32_t start = 0, stride = 0, available = 0, cursor = 0;
+			std::vector<uint8_t> taken;
+		};
+		constexpr size_t kPools = std::bit_width(kLargestSide / kHitTextureSide) - 1;
+		std::array<Pool, kPools> pools{};
+		uint32_t remaining = detailCapacity;
+		for (size_t i = 0; i < kPools; ++i) {
+			auto& pool = pools[i];
+			pool.start = capacity + detailCapacity - remaining;
+			pool.stride = DetailTiles(kLargestSide >> i);
+			pool.available = (i + 1 == kPools ? remaining : remaining / 2) / pool.stride;
+			pool.taken.resize(pool.available);
+			remaining -= pool.available * pool.stride;
+		}
+		decltype(details) next;
+		requested.clear();
+		for (const auto& candidate : candidates) {
+			const auto& path = *candidate.path;
+			if (next.contains(path))
+				continue;
+			auto side = candidate.side;
+			while (side > kHitTextureSide) {
+				auto& pool = pools[std::countr_zero(kLargestSide / side)];
+				if (!pool.available) {
+					side /= 2;
+					continue;
+				}
+				--pool.available;
+				auto& record = next.emplace(path, Detail{ kHitNoResource, side }).first->second;
+				const auto prior = details.find(path);
+				if (prior != details.end() && prior->second.requested == side) {
+					record = prior->second;
+					pool.taken[(record.tile - pool.start) / pool.stride] = 1;
+				}
+				if (!record.resolved)
+					requested.push_back(path);
+				break;
+			}
+		}
+		bool changed = next.size() != details.size();
+		for (auto& [path, record] : next) {
+			if (record.tile != kHitNoResource)
+				continue;
+			auto& pool = pools[std::countr_zero(kLargestSide / record.requested)];
+			while (pool.taken[pool.cursor])
+				++pool.cursor;
+			record.tile = pool.start + pool.cursor++ * pool.stride;
+			changed = true;
+		}
+		details = std::move(next);
+		if (changed)
+			++revision;
+		if (geometry)
+			std::stable_partition(pending.begin(), pending.end(), [&](uint32_t i) { return details.contains(geometry->paths[i]); });
+#ifdef TRACY_ENABLE
+		size_t bytes = 0;
+		for (const auto& entry : details)
+			bytes += DetailTiles(entry.second.side) * kTileBytes;
+		TracyPlot("DX12.Illumination.DetailResidentBytes", int64_t(bytes));
+		TracyPlot("DX12.Illumination.UnavailableMaps", int64_t(std::ranges::count_if(resident, [](const auto& entry) {
+			return entry.second.mip == kHitMissingTexture;
+		})));
+#endif
+		untilPlan = kDetailRefresh - 1;
+	}
+
+	void IlluminationAtlas::Publish(ID3D12Device* device, ID3D12GraphicsCommandList* list, HitUpload& slot, size_t count,
+		std::span<const Copy> uploads, bool complete)
+	{
+		combined = records;
+		if (!details.empty()) {
+			const auto geometry = published.lock();
+			for (size_t i = 0; i < combined.size(); ++i) {
+				const auto& path = i < count ? geometry->paths[i] : slot.movingPaths[i - count];
+				const auto it = details.find(path);
+				if (it == details.end() || !it->second.side)
+					continue;
+				auto& record = combined[i];
+				if (record.averageAlpha < 0)
+					continue;
+				record.detailTile = it->second.tile;
+				record.side = it->second.side;
+				record.mip = it->second.mip;
+			}
+		}
+		const auto bytes = combined.size() * sizeof(HitTexture);
+		const bool newData = !slot.materials || slot.materials->GetDesc().Width < bytes;
+		auto* materials = HitUpload::Reserve(slot.materials, device, bytes, L"RaytracedIllumination::Materials");
+		if (bytes) {
+			const auto identity = Util::ContentHash::HashBytes(combined.data(), bytes);
+			if (newData || identity != slot.materialIdentity) {
+				Util::WriteNativeUpload(materials, combined.data(), bytes);
+				slot.materialIdentity = identity;
+			}
+		}
+		slot.materialsRevision = complete ? revision : 0;
+		if (uploads.empty())
+			return;
+		size_t tileBytes = 0;
+		for (const auto& copy : uploads)
+			tileBytes += TileCount(*copy.image) * kTileBytes;
+		TracyPlot("DX12.Illumination.TileUploadBytes", int64_t(tileBytes));
+		auto* upload = HitUpload::Reserve(slot.tiles, device, tileBytes, L"RaytracedIllumination::TileUpload");
+		{
+			Util::NativeUploadMapping mapping(upload);
+			size_t offset = 0;
+			for (const auto& copy : uploads) {
+				const auto tile = TileContent(*copy.image);
+				mapping.Write(offset, tile.data(), tile.size());
+				offset += TileCount(*copy.image) * kTileBytes;
+			}
+		}
+		size_t offset = 0;
+		for (size_t i = 0; i < uploads.size();) {
+			const auto to = uploads[i].destination;
+			auto tiles = TileCount(*uploads[i++].image);
+			while (i < uploads.size() && uploads[i].destination == to + tiles)
+				tiles += TileCount(*uploads[i++].image);
+			list->CopyBufferRegion(buffer.get(), to * kTileBytes, upload, offset, tiles * kTileBytes);
+			offset += tiles * kTileBytes;
+		}
+		const auto readable = CD3DX12_RESOURCE_BARRIER::Transition(buffer.get(),
+			D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		list->ResourceBarrier(1, &readable);
+	}
+
 	ID3D12Resource* IlluminationAtlas::Update(ID3D12Device* device, ID3D12GraphicsCommandList* list, HitUpload& slot, uint32_t scope,
-		const std::shared_ptr<const IlluminationGeometry>& geometry, DX12::IlluminationTextures& textures)
+		const std::shared_ptr<const IlluminationGeometry>& geometry, DX12::IlluminationTextures& textures,
+		const globals::FrameBuffer* camera, uint32_t height)
 	{
 		if (!buffer) {
 			const auto budget = VideoMemoryBudget::Query(device, 0).effectiveBytes;
 			capacity = uint32_t(std::min<uint64_t>(content == Content::Panes ? kMaxPaneTiles : kMaxTiles, budget / kTileBytes));
-			if (capacity)
-				buffer = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, CD3DX12_RESOURCE_DESC::Buffer(capacity * kTileBytes),
-					D3D12_RESOURCE_STATE_COMMON, L"RaytracedIllumination::DiffuseTiles");
+			if (content == Content::Everything && camera && height)
+				detailCapacity = uint32_t(std::min<uint64_t>(kDetailBudget, (budget - capacity * kTileBytes) / kDetailHeadroomDivisor) / kTileBytes);
+			if (capacity) {
+				try {
+					buffer = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, CD3DX12_RESOURCE_DESC::Buffer((capacity + detailCapacity) * kTileBytes),
+						D3D12_RESOURCE_STATE_COMMON, L"RaytracedIllumination::MaterialTiles");
+				} catch (...) {
+					if (!detailCapacity || !Util::CaughtOutOfMemory())
+						throw;
+					detailCapacity = 0;
+					logger::warn("[Raytraced Illumination] Material detail allocation failed. Using base mips.");
+					buffer = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, CD3DX12_RESOURCE_DESC::Buffer(capacity * kTileBytes),
+						D3D12_RESOURCE_STATE_COMMON, L"RaytracedIllumination::MaterialTiles");
+				}
+				++revision;
+				++epoch;
+				published.reset();
+				resident.clear();
+			}
 		}
 
 		const auto count = geometry ? geometry->paths.size() : 0;
@@ -304,6 +567,10 @@ namespace DX12Native
 			++revision;
 			// Full atlases retain existing tiles across TLAS rebuilds. New materials still publish their average.
 			if (currentScope != scope) {
+				++epoch;
+				details.clear();
+				requested.clear();
+				untilPlan = 0;
 				resident.clear();
 				currentScope = scope;
 				used = 0;
@@ -319,18 +586,24 @@ namespace DX12Native
 					continue;
 				}
 				records[i] = Unresolved(path);
-				if (geometry->panes[i])
+				if (geometry->panes[i] || (content == Content::Everything && path.ends_with(DX12::IlluminationCrop::kResponseSuffix)))
 					pending.push_front(i);
 				else if (content == Content::Everything)
 					pending.push_back(i);
 			}
 		}
 
-		if (slot.materialsRevision && slot.materialsRevision == revision)
+		if (detailCapacity && camera && height) {
+			if (!untilPlan)
+				Plan(geometry.get(), slot, *camera, height);
+			else
+				--untilPlan;
+		}
+		if (slot.materialsRevision && slot.materialsRevision == revision && requested.empty())
 			return buffer ? buffer.get() : slot.materials.get();
 
 		const uint32_t start = used;
-		std::vector<std::shared_ptr<const DX12::IlluminationTexture>> uploads;
+		std::vector<Copy> uploads;
 		size_t requests = 0;
 		const auto resolve = [&](const std::string& path, HitTexture& record) {
 			if (const auto found = resident.find(path); found != resident.end()) {
@@ -340,29 +613,43 @@ namespace DX12Native
 			if (requests >= kMaxRequestsPerFrame)
 				return false;
 			++requests;
-			auto texture = textures.Request(path);
+			auto texture = textures.Request(path, kHitTextureSide, details.contains(path));
 			if (!texture)
 				return false;
 			if (texture->valid) {
 				record.average = texture->average;
+				record.averageAlpha = texture->averageAlpha;
+				record.mip = texture->mip;
 				if (const auto tiles = TileCount(*texture); tiles <= capacity - used) {
 					if ((used - start + tiles) * kTileBytes > kUploadBytesPerFrame)
 						return false;
 					record.tile = used;
+					record.side = texture->side;
+					uploads.push_back({ used, std::move(texture) });
 					used += tiles;
-					uploads.push_back(std::move(texture));
 				}
 			}
+			if (record.averageAlpha < 0)
+				record.mip = kHitMissingTexture;
 			if (resident.size() < kMaxTiles * 2)
 				resident.emplace(path, record);
 			return true;
 		};
 		records.resize(count);
 		bool movingReady = true;
+		if (slot.movingEpoch != epoch) {
+			slot.movingRecords.resize(slot.movingPaths.size());
+			slot.movingReady.assign(slot.movingPaths.size(), 0);
+			for (size_t i = 0; i < slot.movingPaths.size(); ++i)
+				slot.movingRecords[i] = Unresolved(slot.movingPaths[i]);
+			slot.movingEpoch = epoch;
+		}
 		for (size_t i = 0; i < slot.movingPaths.size(); ++i) {
-			auto& record = records.emplace_back(Unresolved(slot.movingPaths[i]));
-			if (content == Content::Everything || slot.movingPanes[i])
-				movingReady &= resolve(slot.movingPaths[i], record);
+			if (!slot.movingReady[i] && (content == Content::Everything || slot.movingPanes[i])) {
+				slot.movingReady[i] = uint8_t(resolve(slot.movingPaths[i], slot.movingRecords[i]));
+				movingReady &= slot.movingReady[i] != 0;
+			}
+			records.push_back(slot.movingRecords[i]);
 		}
 		const size_t attempts = std::min(pending.size(), kMaxRequestsPerFrame - requests);
 		for (size_t i = 0; i < attempts; ++i) {
@@ -372,35 +659,36 @@ namespace DX12Native
 				pending.push_back(id);
 		}
 
-		const auto bytes = records.size() * sizeof(HitTexture);
-		const bool newData = !slot.materials || slot.materials->GetDesc().Width < bytes;
-		auto* materials = HitUpload::Reserve(slot.materials, device, bytes, L"RaytracedIllumination::Materials");
-		if (bytes) {
-			const auto identity = Util::ContentHash::HashBytes(records.data(), bytes);
-			if (newData || identity != slot.materialIdentity) {
-				Util::WriteNativeUpload(materials, records.data(), bytes);
-				slot.materialIdentity = identity;
+		size_t detailBytes = 0;
+		const size_t jobs = std::min<size_t>(requested.size(), kDetailRequests);
+		for (size_t i = 0; i < jobs; ++i) {
+			auto path = std::move(requested.front());
+			requested.pop_front();
+			auto& item = details.at(path);
+			auto texture = textures.Request(path, item.requested);
+			if (!texture) {
+				requested.push_back(std::move(path));
+				continue;
 			}
-		}
-		slot.materialsRevision = movingReady && pending.empty() ? revision : 0;
-		if (!uploads.empty()) {
-			const auto tileBytes = (used - start) * kTileBytes;
-			TracyPlot("DX12.Illumination.TileUploadBytes", int64_t(tileBytes));
-			auto* upload = HitUpload::Reserve(slot.tiles, device, tileBytes, L"RaytracedIllumination::TileUpload");
-			{
-				Util::NativeUploadMapping mapping(upload);
-				size_t offset = 0;
-				for (const auto& texture : uploads) {
-					const auto tile = TileContent(*texture);
-					mapping.Write(offset, tile.data(), tile.size());
-					offset += TileCount(*texture) * kTileBytes;
-				}
+			const auto bytes = texture->detail.size() * sizeof(uint32_t);
+			if (detailBytes + bytes > kDetailUpload) {
+				requested.push_front(std::move(path));
+				break;
 			}
-			list->CopyBufferRegion(buffer.get(), start * kTileBytes, upload, 0, tileBytes);
-			const auto readable = CD3DX12_RESOURCE_BARRIER::Transition(buffer.get(),
-				D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-			list->ResourceBarrier(1, &readable);
+			item.resolved = true;
+			if (!texture->valid || !bytes)
+				continue;
+			detailBytes += bytes;
+			item.side = texture->side;
+			item.mip = texture->mip;
+			uploads.push_back({ item.tile, std::move(texture) });
+			++revision;
 		}
-		return buffer ? buffer.get() : materials;
+		Publish(device, list, slot, count, uploads, movingReady && pending.empty() && requested.empty());
+		TracyPlot("DX12.Illumination.BaseTileBytes", int64_t(used * kTileBytes));
+		TracyPlot("DX12.Illumination.DetailBudgetBytes", int64_t(detailCapacity * kTileBytes));
+		TracyPlot("DX12.Illumination.PendingDetail", int64_t(requested.size()));
+		TracyPlot("DX12.Illumination.PendingMaterials", int64_t(pending.size()));
+		return buffer ? buffer.get() : slot.materials.get();
 	}
 }

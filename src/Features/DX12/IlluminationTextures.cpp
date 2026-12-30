@@ -7,6 +7,7 @@
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
+#include <bit>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -19,6 +20,8 @@ namespace DX12
 	{
 		constexpr size_t kMaxEntries = 8192;
 		constexpr size_t kBatchSize = 16;
+		constexpr size_t kDecodedBudget = 128 * DX12Native::VideoMemoryBudget::kMiB;
+		constexpr size_t kMaxPendingDetail = kBatchSize;
 
 		bool SeekMip(RE::BSResource::Stream& stream, uint64_t cursor, uint64_t offset)
 		{
@@ -42,7 +45,7 @@ namespace DX12
 			return true;
 		}
 
-		bool ReadMaterial(std::string_view path, IlluminationTexture& output)
+		bool ReadMaterial(std::string_view path, IlluminationTexture& output, uint32_t side)
 		{
 			ZoneScopedN("RaytracedIllumination::ReadMaterial");
 			IlluminationCrop crop;
@@ -69,7 +72,7 @@ namespace DX12
 				cursor = offset + count;
 				return true;
 			};
-			return ReadIlluminationMip(file->stream->totalSize, read, output, crop);
+			return ReadIlluminationMip(file->stream->totalSize, read, output, crop, side);
 		}
 	}
 
@@ -77,13 +80,33 @@ namespace DX12
 	{
 		std::mutex mutex;
 		std::unordered_map<std::string, std::shared_ptr<const IlluminationTexture>> entries;
-		std::deque<std::string> pending, responses, completed;
+		struct Request
+		{
+			std::string key;
+			size_t length;
+			uint32_t side;
+		};
+		std::deque<Request> coverage, priority, pending, detail;
+		std::deque<std::string> completed;
+		size_t bytes = 0;
 		const std::shared_ptr<const IlluminationTexture> unavailable = std::make_shared<IlluminationTexture>();
 		bool scheduled = false, failed = false;
 
+		static size_t Size(const IlluminationTexture& image)
+		{
+			return image.valid ? sizeof(image) + image.detail.capacity() * sizeof(uint32_t) + image.mask.capacity() : 0;
+		}
+
+		void Evict()
+		{
+			bytes -= Size(*entries.at(completed.front()));
+			entries.erase(completed.front());
+			completed.pop_front();
+		}
+
 		void ScheduleLocked(const std::shared_ptr<TaskScheduler>& scheduler)
 		{
-			if ((pending.empty() && responses.empty()) || scheduled || failed)
+			if ((coverage.empty() && pending.empty() && priority.empty() && detail.empty()) || scheduled || failed)
 				return;
 			const auto work = [weak = weak_from_this(), pool = std::weak_ptr(scheduler)] {
 				if (auto self = weak.lock())
@@ -96,21 +119,27 @@ namespace DX12
 		{
 			try {
 				for (size_t i = 0; i < kBatchSize; ++i) {
-					std::string path;
+					Request request;
 					{
 						std::scoped_lock lock(mutex);
-						// Visibility and glass need coverage before optional surface detail.
-						auto& queue = pending.empty() ? responses : pending;
+						// Reserve a quarter of each batch for visible detail even during a cell load.
+						constexpr size_t kDetailInterval = 4;
+						const bool promote = !detail.empty() && ((i + 1) % kDetailInterval == 0 || (priority.empty() && pending.empty()));
+						auto& queue = !coverage.empty() ? coverage : promote ? detail : !priority.empty() ? priority : pending;
 						if (queue.empty())
 							break;
-						path = std::move(queue.front());
+						request = std::move(queue.front());
 						queue.pop_front();
 					}
 					auto image = std::make_shared<IlluminationTexture>();
-					const bool valid = ReadMaterial(path, *image);
+					const bool valid = ReadMaterial(std::string_view(request.key).substr(0, request.length), *image, request.side);
 					std::scoped_lock lock(mutex);
-					entries.at(path) = valid ? std::move(image) : unavailable;
-					completed.push_back(std::move(path));
+					if (valid)
+						bytes += Size(*image);
+					entries.at(request.key) = valid ? std::move(image) : unavailable;
+					completed.push_back(std::move(request.key));
+					while (bytes > kDecodedBudget && !completed.empty())
+						Evict();
 				}
 				std::scoped_lock lock(mutex);
 				scheduled = false;
@@ -127,16 +156,21 @@ namespace DX12
 		state(std::make_shared<State>())
 	{}
 
-	std::shared_ptr<const IlluminationTexture> IlluminationTextures::Request(std::string_view path)
+	std::shared_ptr<const IlluminationTexture> IlluminationTextures::Request(std::string_view path, uint32_t side, bool priority)
 	{
 		const auto full = path;
 		IlluminationCrop crop;
-		if (!crop.Parse(path) || path.empty() || path.size() >= MAX_PATH)
+		if (!crop.Parse(path) || path.empty() || path.size() >= MAX_PATH ||
+			!std::has_single_bit(side) || side < IlluminationTexture::kSide || side > IlluminationTexture::kMaxSide)
 			return state->unavailable;
 		auto key = Util::NormalizeTexturePath(path);
 		if (!Util::IsValidTexturePath(key))
 			return state->unavailable;
 		key.append(full.substr(path.size()));
+		const auto length = key.size();
+		const bool detailed = side > IlluminationTexture::kSide;
+		if (detailed)
+			key.append("|").append(std::to_string(side));
 		std::scoped_lock lock(state->mutex);
 		if (state->failed)
 			return state->unavailable;
@@ -145,14 +179,18 @@ namespace DX12
 				state->ScheduleLocked(GetTaskScheduler());
 			return found->second;
 		}
+		if (detailed && state->detail.size() >= kMaxPendingDetail)
+			return {};
 		if (state->entries.size() >= kMaxEntries) {
 			if (state->completed.empty())
 				return {};
-			state->entries.erase(state->completed.front());
-			state->completed.pop_front();
+			state->Evict();
 		}
 		state->entries.emplace(key, nullptr);
-		(crop.response ? state->responses : state->pending).push_back(std::move(key));
+		auto& queue = detailed ? state->detail :
+		              (crop.alphaWeighted || crop.mask) ? state->coverage :
+		              (priority || crop.response || crop.glow) ? state->priority : state->pending;
+		queue.push_back({ std::move(key), length, side });
 		if (!state->scheduled)
 			state->ScheduleLocked(GetTaskScheduler());
 		return {};

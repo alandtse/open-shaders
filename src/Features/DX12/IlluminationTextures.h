@@ -13,9 +13,13 @@ namespace DX12
 	struct IlluminationTexture
 	{
 		static constexpr uint32_t kSide = 32;
+		static constexpr uint32_t kMaxSide = 1024;
 		static constexpr uint32_t kMaskSide = 256;
 		static constexpr uint32_t kMaskCoarseSide = 16;
 		std::array<uint32_t, kSide * kSide> pixels{};
+		std::vector<uint32_t> detail;
+		uint32_t side = kSide, mip = 0;
+		float averageAlpha = 0;
 		/** @brief Openness of a window mask, sharp and then coarse. Empty for other tiles. */
 		std::vector<uint8_t> mask;
 		float3 average{};
@@ -37,7 +41,7 @@ namespace DX12
 		/** @brief Creates an empty cache. Jobs run on the DX12 scene decode lane. */
 		IlluminationTextures();
 		/** @brief Returns null while pending and an invalid tile for unavailable sources. */
-		std::shared_ptr<const IlluminationTexture> Request(std::string_view path);
+		std::shared_ptr<const IlluminationTexture> Request(std::string_view path, uint32_t side = IlluminationTexture::kSide, bool priority = false);
 
 	private:
 		struct State;

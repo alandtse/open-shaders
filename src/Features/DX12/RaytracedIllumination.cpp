@@ -32,7 +32,6 @@
 #include "NativePipelineStartup.h"
 #include "NativeResourceUpload.h"
 #include "State.h"
-#include "Utils/ActiveClusteredLighting.h"
 #include "Utils/AsyncShaderSet.h"
 #include "Utils/D3D.h"
 #include "Utils/TracyZones.h"
@@ -121,10 +120,12 @@ namespace DX12Native
 			uint32_t retryDelay = 0;
 			bool resetHistory = false;
 			bool requestedGuides = false;
+			bool physical = false;
+			bool requestedMaterials = false;
 			uint32_t channels = 0;
 
-			Targets(const GraphicsBackend& backend, UINT w, UINT h, bool guides, uint32_t active) :
-				width(w), height(h), requestedGuides(guides), channels(active)
+			Targets(const GraphicsBackend& backend, UINT w, UINT h, bool guides, uint32_t active, bool materials) :
+				width(w), height(h), requestedGuides(guides), requestedMaterials(materials), channels(active)
 			{
 				auto* device = backend.d3d12Device.get();
 				D3D11_TEXTURE2D_DESC desc{};
@@ -139,13 +140,18 @@ namespace DX12Native
 					if (!(format.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD))
 						throw std::runtime_error("RGBA16F UAV loads are unavailable");
 				}
-				const UINT layers = guides ? kIlluminationRRInputLayers : kIlluminationInputLayers;
+				UINT layers = guides ? kIlluminationRRInputLayers : kIlluminationInputLayers;
 				const bool bounce = (active & (kHitGI | kHitAO)) != 0;
 				const bool reflect = (active & kHitReflection) != 0;
-				const bool radiance = (active & (kHitGI | kHitReflection)) != 0;
+				const bool radiance = materials || (active & (kHitGI | kHitReflection)) != 0;
 				const uint64_t pixelBytes = 8 * (layers + uint32_t(bounce) + uint32_t(reflect) + uint32_t(guides));
 				constexpr uint64_t kCacheBytes = sizeof(uint32_t) * kIlluminationCacheLayers * kIlluminationCacheSide * (kIlluminationCacheSide + 1);
-				if (pixelBytes * desc.Width * desc.Height + (radiance ? kCacheBytes : 0) > VideoMemoryBudget::Query(device, 0).effectiveBytes)
+				const auto budget = VideoMemoryBudget::Query(device, 0).effectiveBytes;
+				const auto required = pixelBytes * w * h + (radiance ? kCacheBytes : 0);
+				physical = materials && required + sizeof(uint16_t) * 4ull * (kIlluminationMaterialLayers - layers) * w * h <= budget;
+				if (physical)
+					layers = kIlluminationMaterialLayers;
+				if (required > budget)
 					throw std::runtime_error("insufficient local memory for illumination surfaces");
 				// Keep a valid descriptor for inactive outputs without reserving a full image.
 				const auto wrap = [&](UINT count, const char* name, bool enabled = true) {
@@ -255,7 +261,7 @@ namespace DX12Native
 			params[CoarseLights].InitAsShaderResourceView(10);
 			params[TraceCounters].InitAsUnorderedAccessView(3);
 			params[PrimaryRecords].InitAsShaderResourceView(11);
-			params[MaterialPolicy].InitAsConstants(2, 1);
+			params[MaterialPolicy].InitAsConstants(4, 1);
 			params[MaterialCamera].InitAsConstantBufferView(2);
 			CD3DX12_DESCRIPTOR_RANGE materialRanges[2]{};
 			materialRanges[0].Init(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 4);
@@ -334,12 +340,12 @@ namespace DX12Native
 			}
 		}
 
-		Submission* Begin(UINT width, UINT height, bool guides, uint32_t active)
+		Submission* Begin(UINT width, UINT height, bool guides, uint32_t active, bool materials)
 		{
 			// GI already reserves the diffuse surface that carries AO in alpha.
 			if (active & kHitGI)
 				active &= ~kHitAO;
-			if (!rayPipeline.Ready(backend.d3d12Device, root) || !prepare)
+			if ((active && !rayPipeline.Ready(backend.d3d12Device, root)) || !prepare || (!active && !materialPipeline))
 				return nullptr;
 
 			const auto completed = traced.fence12->GetCompletedValue();
@@ -351,15 +357,15 @@ namespace DX12Native
 			if (available == submissions.end())
 				return nullptr;
 			const bool retry = guides && current && !current->distances && current->guideRetry && --current->guideRetry == 0;
-			if (!current || current->width != width || current->height != height || current->requestedGuides != guides || current->channels != active || retry) {
+			if (!current || current->width != width || current->height != height || current->requestedGuides != guides || current->channels != active || current->requestedMaterials != materials || retry) {
 				try {
-					current = std::make_shared<Targets>(backend, width, height, guides, active);
+					current = std::make_shared<Targets>(backend, width, height, guides, active, materials);
 				} catch (const std::exception& error) {
 					if (!guides)
 						throw;
 					logger::warn("[Raytraced Illumination] Reconstruction guides unavailable: {}. Using spatial resolve.", error.what());
-					if (!current || current->width != width || current->height != height || current->channels != active)
-						current = std::make_shared<Targets>(backend, width, height, false, active);
+					if (!current || current->width != width || current->height != height || current->channels != active || current->requestedMaterials != materials)
+						current = std::make_shared<Targets>(backend, width, height, false, active, materials);
 					constexpr uint32_t kGuideRetryFrames = 240;
 					constexpr uint32_t kMaxRetryFrames = 8 * kGuideRetryFrames;
 					current->requestedGuides = true;
@@ -397,7 +403,7 @@ namespace DX12Native
 				current->scope = scope;
 			}
 			ID3D11ShaderResourceView* sources[]{ inputs.main, inputs.normalGloss, inputs.reflectance, inputs.depth,
-				inputs.receiverDepth, inputs.controls, inputs.motion, inputs.albedo, inputs.masks, inputs.masks2 };
+				inputs.receiverDepth, inputs.controls, inputs.motion, inputs.albedo, inputs.masks, inputs.masks2, inputs.specular };
 			ID3D11UnorderedAccessView* outputs[]{ current->receivers->uav, current->cache->uav };
 			globals::state->BindSharedDataCS(context);
 			if (!primaryCamera)
@@ -421,7 +427,8 @@ namespace DX12Native
 			context->CSSetConstantBuffers(kWaterAreaSlot, 1, &areas);
 			context->CSSetConstantBuffers(DX12::kShoreSlot, 1, &shores);
 			context->CSSetShaderResources(0, UINT(std::size(sources)), sources);
-			ClusteredLighting::BindTracedVisibilityCompute(context);
+			const auto frame = globals::game::graphicsState->GetFrameCount();
+			inputs.visibility->BindCompute(context, frame, true);
 			context->CSSetUnorderedAccessViews(0, UINT(std::size(outputs)), outputs, nullptr);
 			context->CSSetShader(prepare.get(), nullptr, 0);
 			context->Dispatch(current->Groups(current->width), current->Groups(current->height), 1);
@@ -436,11 +443,12 @@ namespace DX12Native
 			context->CSSetShaderResources(0, UINT(std::size(sources)), sources);
 			context->CSSetUnorderedAccessViews(0, UINT(std::size(outputs)), outputs, nullptr);
 			context->CSSetShader(nullptr, nullptr, 0);
+			inputs.visibility->BindCompute(context, frame);
 			DX::ThrowIfFailed(context->Signal(captured.fence11.get(), captured.Next()));
 			context->Flush();
 		}
 
-		void BindLights(Submission& slot, TraceConstants& constants, D3D12_CPU_DESCRIPTOR_HANDLE handle, bool shade, const DX12::DirectLightingSettings& direct)
+		bool BindLights(Submission& slot, TraceConstants& constants, D3D12_CPU_DESCRIPTOR_HANDLE handle, bool shade, const DX12::DirectLightingSettings& direct)
 		{
 			auto* device = backend.d3d12Device.get();
 			const auto frame = shade ? globals::game::graphicsState->GetFrameCount() : UINT32_MAX;
@@ -499,6 +507,7 @@ namespace DX12Native
 			view.Texture2D.MipLevels = 1;
 			device->CreateShaderResourceView(cluster.resource, &view, handle);
 			slot.upload.clusters = std::move(cluster.owner);
+			return inventory && inventory->scope == slot.scene->scope && (inventory->sources.empty() || constants.lightCount);
 		}
 
 		void BindHitData(Submission& slot, TraceConstants& constants, const DX12::IlluminationSettings& settings, const DX12::IlluminationPlan& plan)
@@ -509,7 +518,7 @@ namespace DX12Native
 			auto& upload = slot.upload;
 			const bool reflection = (plan.active & kHitReflection) != 0;
 			const bool shade = (settings.TraceGI() && settings.offscreenGI) || (reflection && settings.offscreenReflections);
-			const bool native = materialPipeline && slot.primary->materialHits && (plan.active & (kHitGI | kHitReflection));
+			const bool native = materialPipeline && slot.targets->physical && slot.primary->materialHits;
 			const bool materials = native || shade;
 			const bool hitData = materials || (plan.active && slot.scene->inputs->illuminationCutouts);
 			const bool tracedLamps = globals::features::dx12Control.ReplacesShadowMaps();
@@ -545,24 +554,25 @@ namespace DX12Native
 			const auto step = device->GetDescriptorHandleIncrementSize(type);
 			const auto begin = upload.heap->GetCPUDescriptorHandleForHeapStart();
 			device->CopyDescriptorsSimple(kInputCount + kOutputCount, begin, slot.targets->heap->GetCPUDescriptorHandleForHeapStart(), type);
-			BindLights(slot, constants, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart - 1, step), shade, settings.direct);
+			const bool hasLights = BindLights(slot, constants, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart - 1, step), shade || (native && settings.direct.enabled), settings.direct);
 
 			constants.staticCount = geometry ? uint32_t(slot.scene->inputs->geometry.size()) : 0;
 			constants.staticTextures = geometry ? uint32_t(geometry->paths.size()) : 0;
 			constants.movingCount = moving ? uint32_t(moving->surfaces.size()) : 0;
 			const auto surfaces = moving ? std::span(moving->surfaces) : std::span<const CharacterSurface>{};
 			auto* dynamic = upload.BindGeometry(device, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart, step),
-				geometry, surfaces, reflection && settings.offscreenReflections, !shade, native);
-			auto* tiles = materials ? atlas.Update(device, list, upload, slot.scene->scope, geometry, *slot.cutouts->textures) : dynamic;
+				geometry, surfaces, shade, !shade, native);
+			auto* tiles = materials ? atlas.Update(device, list, upload, slot.scene->scope, geometry, *slot.cutouts->textures, &slot.camera, constants.height) : dynamic;
 			ID3D12DescriptorHeap* heaps[]{ upload.heap.get() };
 			list->SetDescriptorHeaps(1, heaps);
 			const auto gpu = upload.heap->GetGPUDescriptorHandleForHeapStart();
 			list->SetComputeRootDescriptorTable(Textures, gpu);
 			const auto* primary = slot.primary.get();
-			const uint32_t policy[]{ uint32_t(primary->materialHits != nullptr), uint32_t(native) };
+			const uint32_t policy[]{ uint32_t(primary->materialHits != nullptr), uint32_t(native), uint32_t(hasLights && settings.direct.enabled), uint32_t(slot.targets->physical) };
 			list->SetComputeRoot32BitConstants(MaterialPolicy, UINT(std::size(policy)), policy, 0);
 			list->SetComputeRootShaderResourceView(PrimaryRecords, primary->materialHits ? primary->materialHits->GetGPUVirtualAddress() : dynamic->GetGPUVirtualAddress());
 			TracyPlot("DX12.Illumination.PrimaryMaterials", int64_t(native));
+			TracyPlot("DX12.Illumination.MaterialBudgetFallback", int64_t(slot.targets->requestedMaterials && !slot.targets->physical));
 			auto cpu = CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kMaterialStart, step);
 			device->CreateUnorderedAccessView(slot.targets->receivers->resource.get(), nullptr, nullptr, cpu);
 			device->CreateUnorderedAccessView(slot.targets->cache->resource.get(), nullptr, nullptr, cpu.Offset(1, step));
@@ -635,7 +645,8 @@ namespace DX12Native
 			}
 			list->ResourceBarrier(UINT(std::size(barriers)), barriers);
 			slot.telemetry.AfterMaterials(list);
-			rayPipeline.Dispatch(list, targets.width, targets.height);
+			if (plan.active)
+				rayPipeline.Dispatch(list, targets.width, targets.height);
 			slot.telemetry.AfterRays(list);
 			std::swap(depth.Transition.StateBefore, depth.Transition.StateAfter);
 			list->ResourceBarrier(1, &depth);
@@ -711,7 +722,10 @@ namespace DX12Native
 		if (!device || !context)
 			return nullptr;
 		const DX12::IlluminationPlan plan(settings);
-		const std::array<uint32_t, 4> values{ plan.active, std::bit_cast<uint32_t>(settings.maxRoughness),
+		static_assert((kMaterialControl & kHitSignals) == 0 && (kMaterialControl | kHitSignals) < (1u << kMaterialViewShift));
+		static_assert(DX12::IlluminationSettings::kLastMaterialView == kViewHeight);
+		const auto flags = plan.active | (settings.NeedsMaterials() ? kMaterialControl : 0u) | (settings.materialView << kMaterialViewShift);
+		const std::array<uint32_t, 4> values{ flags, std::bit_cast<uint32_t>(settings.maxRoughness),
 			settings.OcclusionFlags(), plan.quarter & plan.checker };
 		if (!controlView) {
 			D3D11_TEXTURE2D_DESC desc{};
@@ -779,7 +793,7 @@ namespace DX12Native
 		std::shared_ptr<const TopLevel> scene, std::shared_ptr<const CharacterCasterFrame> moving)
 	{
 		if (failed || !scene || !scene->acceleration || !scene->inputs || !inputs.main || !inputs.normalGloss || !inputs.reflectance ||
-			!inputs.albedo || !inputs.masks || !inputs.masks2)
+			!inputs.albedo || !inputs.masks || !inputs.masks2 || !inputs.specular || !inputs.visibility)
 			return false;
 		if (!inputs.width || !inputs.height || inputs.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
 			inputs.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
@@ -787,7 +801,7 @@ namespace DX12Native
 		CS_GPU_PASS("RaytracedIllumination::Trace");
 		try {
 			const DX12::IlluminationPlan plan(settings);
-			if (!plan.active || !inputs.depth || !inputs.controls || !inputs.camera || !inputs.receiverDepth || !inputs.cutouts || !inputs.primary ||
+			if ((!plan.active && !settings.NeedsMaterials()) || !inputs.depth || !inputs.controls || !inputs.camera || !inputs.receiverDepth || !inputs.cutouts || !inputs.primary ||
 				inputs.primary->scene != scene || inputs.primary->characters != moving || !inputs.primary->sceneAddress)
 				return false;
 			PrepareShader();
@@ -797,14 +811,14 @@ namespace DX12Native
 				resources = std::make_shared<Resources>(backend);
 			resources->prepare = prepare;
 			const bool guides = plan.reconstruct && inputs.motion;
-			auto* slot = resources->Begin(inputs.width, inputs.height, guides, plan.active);
+			auto* slot = resources->Begin(inputs.width, inputs.height, guides, plan.active, settings.NeedsMaterials());
 			if (!slot)
 				return false;
 			slot->scene = std::move(scene);
 			slot->camera = *inputs.camera;
 			slot->primary = inputs.primary;
 			slot->secondaryScene = slot->primary->sceneAddress;
-			if (plan.active) {
+			if (plan.active || settings.NeedsMaterials()) {
 				slot->moving = std::move(moving);
 				slot->cutouts = inputs.cutouts;
 				slot->clearances = inputs.clearances;

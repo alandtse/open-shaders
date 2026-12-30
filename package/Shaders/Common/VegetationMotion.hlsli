@@ -1,6 +1,7 @@
 #ifndef CS_VEGETATION_MOTION_INCLUDED
 #define CS_VEGETATION_MOTION_INCLUDED
 
+#include "Common/IlluminationMaterialFlags.hlsli"
 #include "Common/MotionBlur.hlsli"
 
 namespace VegetationMotion
@@ -11,7 +12,8 @@ namespace VegetationMotion
 	bool IsVegetation(float3 masks)
 	{
 		// Other materials use a 0/1 SSS profile; HDR effects write x==y.
-		return masks.x == 0.0 && masks.y == Marker;
+		const bool physical = masks.y >= (float)kIlluminationVegetationMask && masks.y <= (float)kIlluminationVegetationMask + 1.0;
+		return masks.x == 0.0 && (masks.y == Marker || physical);
 	}
 
 	bool InMarkerRange(float3 position)

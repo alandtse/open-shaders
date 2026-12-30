@@ -278,7 +278,8 @@ namespace DX12Native
 				if (!DX12::IsInvertibleTransform3x4(rows))
 					return false;
 				auto* property = runtime.shaderProperty.get();
-				const float threshold = !model.tree && globals::features::grassLighting.loaded ?
+				const float threshold = !model.tree && !property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMenuScreen) &&
+				                            globals::features::grassLighting.loaded ?
 				                            globals::features::grassLighting.settings.ComplexGrassThreshold :
 				                            0.f;
 				const auto period = model.tree ? 0.f : static_cast<RE::BSGrassShaderProperty*>(property)->GetGrassRuntimeData().wavePeriod;
@@ -288,6 +289,8 @@ namespace DX12Native
 				add(reinterpret_cast<uintptr_t>(mesh->vertexBuffer));
 				add(reinterpret_cast<uintptr_t>(mesh->indexBuffer));
 				add(reinterpret_cast<uintptr_t>(property->material));
+				if (!model.tree)
+					add(DX12::IlluminationMaterialRevision(property));
 				add(descriptor);
 				add(std::bit_cast<uint32_t>(threshold));
 				add(std::bit_cast<uint32_t>(period));
@@ -370,7 +373,7 @@ namespace DX12Native
 				}
 				if (!part.alphaCutoff)
 					part.alphaCutoff = kDefaultCutoff;
-				if (threshold > 0)
+				if (threshold > 0 && (!part.physical || !(part.physical->params.flags & kPhysicalMarked)))
 					part.path = DX12::IlluminationGrassKey(part.path, threshold);
 				source.vertices.resize(size_t(counts.vertexCount) * stride);
 				source.indices.resize(size_t(counts.triangleCount) * kIndicesPerTriangle);

@@ -85,12 +85,23 @@ if(NATIVE_SHADOW_DXC)
                 list(
                     APPEND _contracts
                     "${_native_source_dir}/IlluminationSurface.hlsli"
+                    "${_native_source_dir}/PhysicalSurface.hlsli"
+                    "${_native_source_dir}/PhysicalLighting.hlsli"
+                    "${_native_source_dir}/NativeLightFalloff.hlsli"
+                    "${_native_common_dir}/BRDF.hlsli"
+                    "${_native_common_dir}/Shading.hlsli"
+                    "${_native_common_dir}/DirectLightingABI.hlsli"
+                    "${_native_common_dir}/NativeClusterLayout.hlsli"
+                    "${_native_common_dir}/IlluminationBins.hlsli"
                     "${_native_source_dir}/IlluminationCutout.hlsli"
                     "${_native_source_dir}/NativeIce.hlsli"
                     "${_native_source_dir}/NativeSnowMaterial.hlsli"
                     "${_native_common_dir}/NativeGeometryMasks.hlsli"
                     "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
                 )
+            endif()
+            if(_name STREQUAL "IlluminationMaterials")
+                list(APPEND _contracts "${_native_source_dir}/PrimaryMaterial.hlsli")
             endif()
             if(_name STREQUAL "IlluminationPipeline")
                 set(_profile lib_6_5)
@@ -163,6 +174,9 @@ if(NATIVE_SHADOW_DXC)
             )
         elseif(_name STREQUAL "BuildLightClusters")
             set(_contracts "${_native_common_dir}/NativeClusterLayout.hlsli")
+        endif()
+        if("${_native_common_dir}/IlluminationHit.hlsli" IN_LIST _contracts)
+            list(APPEND _contracts "${_native_common_dir}/IlluminationPhysical.hlsli")
         endif()
         set(_source "${_native_source_dir}/${_source_name}.hlsl6")
         set(_dxil "${_shadow_dir}/${_name}.dxil")

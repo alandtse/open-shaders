@@ -66,6 +66,7 @@ namespace DX12Native
 		std::shared_ptr<const DX12::IlluminationCapture> illumination;
 		/** @brief Its glow lights the scene as a lamp. */
 		bool lamp = false;
+		CasterBounds bounds;
 	};
 
 	/** @brief Frame-local world-space actors and rigid movers. */
@@ -342,6 +343,7 @@ namespace DX12Native
 			std::vector<std::array<uint8_t, 12>> influences;
 			std::vector<std::vector<uint16_t>> partitions;
 			std::vector<uint8_t> packedUVs;
+			uint32_t attributeStride = sizeof(uint32_t);
 		};
 
 		struct SkinPartInput : SkinStreams
@@ -364,7 +366,7 @@ namespace DX12Native
 				               bones.size() * sizeof(Bone) + validBones.size() + stream.partitions.size() * sizeof(stream.partitions.front());
 				for (const auto& partition : stream.partitions)
 					bytes += partition.size() * sizeof(uint16_t);
-				return bytes + stream.packedUVs.size() + (illumination ? sizeof(DX12::IlluminationSource) + illumination->material.path.size() : 0);
+				return bytes + stream.packedUVs.size() + (illumination ? sizeof(DX12::IlluminationSource) + illumination->material.ExtraBytes() : 0);
 			}
 		};
 
@@ -373,7 +375,7 @@ namespace DX12Native
 			uintptr_t material = 0;
 			uint16_t flags = 0;
 			uint8_t threshold = 0;
-			float opacity = 1.0f;
+			uint64_t revision = 0;
 			bool operator==(const RigidMaterialKey&) const = default;
 		};
 
@@ -468,9 +470,8 @@ namespace DX12Native
 			if (runtime.alphaProperty && runtime.alphaProperty->GetAlphaTesting()) {
 				key.flags = runtime.alphaProperty->alphaFlags;
 				key.threshold = runtime.alphaProperty->alphaThreshold;
-				if (material && material->GetType() == RE::BSShaderMaterial::Type::kLighting)
-					key.opacity = static_cast<const RE::BSLightingShaderMaterialBase*>(material)->materialAlpha;
 			}
+			key.revision = DX12::IlluminationMaterialRevision(runtime.shaderProperty.get());
 			return key;
 		}
 
@@ -564,11 +565,11 @@ namespace DX12Native
 			}
 		};
 
-		static auto CaptureRigidSurface(const auto& runtime, size_t count, const RigidStreams* capture = nullptr)
+		static auto CaptureRigidSurface(RE::BSGeometry& geometry, const auto& runtime, size_t count, const RigidStreams* capture = nullptr)
 		{
 			auto desc = runtime.vertexDesc;
 			const auto stride = desc.GetSize();
-			return DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), desc, runtime.alphaProperty.get()).Decode({ capture ? capture->vertices.data() : runtime.rendererData->rawVertexData, count * stride }, stride, true);
+			return DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), desc, runtime.alphaProperty.get(), &geometry).Decode({ capture ? capture->vertices.data() : runtime.rendererData->rawVertexData, count * stride }, stride, true);
 		}
 
 		/** @brief Keeps the mesh of a glowing object in model space for the search that turns it into lamps. */
@@ -640,7 +641,7 @@ namespace DX12Native
 				out.boundParts.push_back({ base, uint32_t(count), bone, 1u, {}, {} });
 			out.indices.insert(out.indices.end(), indices.begin(), indices.end());
 			if (captureIllumination)
-				out.illumination = CaptureRigidSurface(runtime, count, capture);
+				out.illumination = CaptureRigidSurface(geometry, runtime, count, capture);
 			++out.parts;
 			return true;
 		}
@@ -737,7 +738,7 @@ namespace DX12Native
 					}
 				}
 				if (!captured.illumination) {
-					captured.illumination = std::make_unique<DX12::IlluminationSource>(DX12::CaptureIlluminationSource(property, desc, runtime.alphaProperty.get()));
+					captured.illumination = std::make_unique<DX12::IlluminationSource>(DX12::CaptureIlluminationSource(property, desc, runtime.alphaProperty.get(), geometry));
 					captured.materialFrame = attemptedActorFrame;
 				}
 			}
@@ -753,7 +754,7 @@ namespace DX12Native
 				return { triangles, indexCount };
 			};
 			if (interleaved && prior && deferred && captured.illumination) {
-				const auto layout = std::array<uint64_t, 2>{ std::bit_cast<uint64_t>(desc), uint64_t(captured.illumination->uvOffset) };
+				const auto layout = std::array<uint64_t, 3>{ std::bit_cast<uint64_t>(desc), captured.illumination->uvOffset, captured.illumination->colorOffset };
 				if (interval > 1u) {
 					std::array<uintptr_t, 6> inputs{
 						reinterpret_cast<uintptr_t>(raw), reinterpret_cast<uintptr_t>(skin),
@@ -794,15 +795,22 @@ namespace DX12Native
 			else
 				captured.positions = std::move(dynamicPositions);
 			captured.influences.resize(count);
-			if (captured.illumination && captured.illumination->uvOffset <= stride - sizeof(uint32_t))
-				captured.packedUVs.resize(count * sizeof(uint32_t));
+			if (captured.illumination && captured.illumination->uvOffset <= stride - sizeof(uint32_t)) {
+				if (captured.illumination->colorOffset <= stride - sizeof(uint32_t))
+					captured.attributeStride += sizeof(uint32_t);
+				captured.packedUVs.resize(count * captured.attributeStride);
+			}
 			for (size_t i = 0; i < count; ++i) {
 				const auto* vertex = raw + i * stride;
 				if (interleaved)
 					std::memcpy(captured.positions[i].data(), vertex, sizeof(captured.positions[i]));
 				std::memcpy(captured.influences[i].data(), vertex + offset, captured.influences[i].size());
-				if (!captured.packedUVs.empty())
-					std::memcpy(captured.packedUVs.data() + i * sizeof(uint32_t), vertex + captured.illumination->uvOffset, sizeof(uint32_t));
+				if (!captured.packedUVs.empty()) {
+					auto* attributes = captured.packedUVs.data() + i * captured.attributeStride;
+					std::memcpy(attributes, vertex + captured.illumination->uvOffset, sizeof(uint32_t));
+					if (captured.attributeStride > sizeof(uint32_t))
+						std::memcpy(attributes + sizeof(uint32_t), vertex + captured.illumination->colorOffset, sizeof(uint32_t));
+				}
 			}
 			captured.partitions.resize(partitions->numPartitions);
 			for (uint32_t i = 0; i < partitions->numPartitions; ++i) {
@@ -959,8 +967,10 @@ namespace DX12Native
 			}
 			auto surface = std::move(part.rigid.illumination);
 			if (part.skin.illumination) {
+				const auto& stream = part.skin.Streams();
 				part.skin.illumination->uvOffset = 0;
-				surface = part.skin.illumination->Decode(part.skin.Streams().packedUVs, sizeof(uint32_t), true);
+				part.skin.illumination->colorOffset = stream.attributeStride > sizeof(uint32_t) ? uint32_t(sizeof(uint32_t)) : UINT32_MAX;
+				surface = part.skin.illumination->Decode(stream.packedUVs, stream.attributeStride, true);
 			}
 			if (surface) {
 				if (!out.illumination)
@@ -1215,7 +1225,7 @@ namespace DX12Native
 			auto& mesh = *found->second;
 			// Material changes only affect future hit records. Keep the mover's BLAS and transform history.
 			if (captureIllumination && mesh.materialIdentity != material) {
-				mesh.surface.illumination = CaptureRigidSurface(runtime, mesh.surface.vertexCount, capture);
+				mesh.surface.illumination = CaptureRigidSurface(geometry, runtime, mesh.surface.vertexCount, capture);
 				Snapshot snapshot;
 				mesh.SetGlow(mesh.surface.illumination->Glows() && CaptureRigid(geometry, snapshot, false, capture) ? CaptureGlow(snapshot) : nullptr);
 				mesh.materialIdentity = material;
@@ -2064,7 +2074,7 @@ namespace DX12Native
 						previous = std::move(snapshot.illumination);
 					actorMaterials[group] = previous;
 					next->surfaces.clear();
-					next->surfaces.push_back({ next->positions, next->indices, inputs.vertexCount, std::move(previous) });
+					next->surfaces.push_back({ next->positions, next->indices, inputs.vertexCount, std::move(previous), false, next->bounds });
 				}
 				if (captureIllumination)
 					TracyPlot("DX12.Characters.SamePose", int64_t(input.samePose));
@@ -2233,9 +2243,12 @@ namespace DX12Native
 					}
 					instance.AccelerationStructure = actor->bottom->GetGPUVirtualAddress();
 					instances.push_back(instance);
-					if (captureIllumination)
+					const auto bounds = rebase ? CasterBounds::Transform(actor->bounds, placement) : actor->bounds;
+					if (captureIllumination) {
 						next->surfaces.push_back(actor->surfaces.front());
-					next->bounds.Include(rebase ? CasterBounds::Transform(actor->bounds, placement) : actor->bounds);
+						next->surfaces.back().bounds = bounds;
+					}
+					next->bounds.Include(bounds);
 					if (captureIllumination)
 						next->allowedAge = std::min(next->allowedAge, actor->allowedAge - (frame - actor->frame));
 				}
@@ -2301,13 +2314,15 @@ namespace DX12Native
 					next->hasTranslucent |= mesh.surface.illumination && mesh.surface.illumination->HasTranslucent();
 					instance.AccelerationStructure = blas->GetGPUVirtualAddress();
 					instances.push_back(instance);
+					const auto bounds = CasterBounds::Transform(mesh.localBounds, mover.transform);
 					if (captureIllumination) {
 						next->surfaces.push_back(mesh.surface);
+						next->surfaces.back().bounds = bounds;
 						next->rigidPoses.push_back({ instance.AccelerationStructure, mover.transform, mover.mask });
 					}
 					if (auditMovers)
 						next->auditedMovers.emplace_back(mesh.source, mover.transform);
-					next->bounds.Include(CasterBounds::Transform(mesh.localBounds, mover.transform));
+					next->bounds.Include(bounds);
 					++next->rigidInstances;
 				}
 				if (!next->rigidInstances && !combineActors) {

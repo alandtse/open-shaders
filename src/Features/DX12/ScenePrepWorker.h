@@ -28,6 +28,8 @@ namespace DX12
 		std::shared_ptr<const IlluminationSource> illumination;
 	};
 
+	struct IlluminationPlacement;
+
 	/** @brief Placement description for an unattached model reference. */
 	struct UnattachedModelPlacement
 	{
@@ -35,6 +37,7 @@ namespace DX12
 		std::string nifPath;
 		AffineTransform transform{};
 		ReferencePlacement source;
+		std::shared_ptr<const IlluminationPlacement> materials;
 	};
 
 	/** @brief Engine-thread snapshot of a reference's current placement. */

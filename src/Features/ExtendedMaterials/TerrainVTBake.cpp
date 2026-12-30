@@ -6,6 +6,7 @@
 #include <sstream>
 
 #include "EngineFixes/LandscapeSeamsFix.h"
+#include "Features/DX12/DX12Control.h"
 #include "Features/TerrainVariation.h"
 #include "GpuPass.h"
 #include "ShaderCache.h"
@@ -75,6 +76,23 @@ void TerrainVTBake::SetupResources()
 		rasterDesc.ScissorEnable = TRUE;
 		DX::ThrowIfFailed(device->CreateRasterizerState(&rasterDesc, rasterState.put()));
 		Util::SetResourceName(rasterState.get(), "ExtendedMaterials::TerrainVTBake RasterizerState");
+
+		if (globals::features::dx12Control.ExecutesRaytracedIllumination()) {
+			// The native replay has higher-resolution albedo and normals, but only the LAND bake has physical response and relief.
+			D3D11_BLEND_DESC blend{};
+			blend.IndependentBlendEnable = TRUE;
+			for (auto& target : blend.RenderTarget) {
+				target.SrcBlend = target.SrcBlendAlpha = D3D11_BLEND_ONE;
+				target.DestBlend = target.DestBlendAlpha = D3D11_BLEND_ZERO;
+				target.BlendOp = target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+			}
+			blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+			blend.RenderTarget[1].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN;
+			if (SUCCEEDED(device->CreateBlendState(&blend, physicalReplayState.put())))
+				Util::SetResourceName(physicalReplayState.get(), "ExtendedMaterials::TerrainVTBake PhysicalReplay");
+			else
+				logger::warn("[Extended Materials] Unable to preserve native terrain material channels during page replay");
+		}
 
 		D3D11_SAMPLER_DESC samplerDesc{};
 		samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -324,8 +342,12 @@ void TerrainVTBake::Bake(TerrainVT& terrainVT, LodTerrain& lodTerrain, const std
 			bakeIncomplete = false;
 			for (size_t i = 0; i < passes.size() && !bakeIncomplete; ++i) {
 				const auto& pass = passes[i];
-				if (pass.minX < rect.maxX && pass.maxX > rect.minX && pass.minY < rect.maxY && pass.maxY > rect.minY)
+				if (pass.minX < rect.maxX && pass.maxX > rect.minX && pass.minY < rect.maxY && pass.maxY > rect.minY) {
+					physicalReplay = physicalReplayState && lodTerrain.HasPhysicalCell(
+						static_cast<int32_t>(std::floor((static_cast<double>(pass.minX) + pass.maxX) * 0.5 / kCellUnits)),
+						static_cast<int32_t>(std::floor((static_cast<double>(pass.minY) + pass.maxY) * 0.5 / kCellUnits)));
 					draw(i);
+				}
 			}
 			if (!bakeIncomplete)
 				terrainVT.FinishPage(page, covered);
@@ -352,7 +374,7 @@ void TerrainVTBake::ShaderHacks()
 	}
 
 	vt->BeginPage(currentPage);
-	context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+	context->OMSetBlendState(physicalReplay ? physicalReplayState.get() : nullptr, nullptr, 0xFFFFFFFF);
 	context->OMSetDepthStencilState(depthState.get(), 0);
 	context->RSSetState(rasterState.get());
 	// The tile the vertex shader draws into (VTBakeRect).

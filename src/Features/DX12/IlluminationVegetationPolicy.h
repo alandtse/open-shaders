@@ -93,7 +93,7 @@ namespace DX12Native
 			const auto uv = decode(packed);
 			packed = DX12::PackHitUV({ (uv.x - lo.x) / (hi.x - lo.x), (uv.y - lo.y) / (hi.y - lo.y) });
 		}
-		capture.uvKey = DX12::IlluminationCapture::UVKey(capture.packedUVs);
+		capture.uvKey = DX12::IlluminationCapture::UVKey(capture.packedUVs, capture.vertexData);
 		return true;
 	}
 }

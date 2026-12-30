@@ -37,10 +37,12 @@ namespace DX12Native
 		ID3D11ShaderResourceView* albedo;
 		ID3D11ShaderResourceView* masks;
 		ID3D11ShaderResourceView* masks2;
+		ID3D11ShaderResourceView* specular;
 		ID3D11ShaderResourceView* receiverDepth = nullptr;
 		UINT width = 0, height = 0;
 		std::shared_ptr<const CutoutSet> cutouts;
 		LampClearances clearances;
+		const DirectLightingPass* visibility = nullptr;
 		const globals::FrameBuffer* camera = nullptr;
 		std::shared_ptr<const ShadowMaskFrame> primary;
 	};

@@ -93,6 +93,7 @@ private:
 
 	winrt::com_ptr<ID3D11DepthStencilState> depthState;
 	winrt::com_ptr<ID3D11RasterizerState> rasterState;
+	winrt::com_ptr<ID3D11BlendState> physicalReplayState;
 	winrt::com_ptr<ID3D11SamplerState> lodSampler;
 
 	ShaderFuture lodVS;
@@ -112,6 +113,7 @@ private:
 	TerrainVT::Page currentPage{};
 	bool baking = false;
 	bool bakeIncomplete = false;
+	bool physicalReplay = false;
 
 	winrt::com_ptr<ID3D11DepthStencilState> savedDepthState;
 	UINT savedStencilRef = 0;

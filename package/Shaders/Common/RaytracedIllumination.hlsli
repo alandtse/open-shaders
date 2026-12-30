@@ -18,6 +18,19 @@ namespace DX12Native
 	RTI_CONST kIlluminationCacheLayers = 4u;
 	RTI_CONST kIlluminationInputLayers = 3u;
 	RTI_CONST kIlluminationRRInputLayers = 6u;
+	RTI_CONST kIlluminationMaterialLayers = 7u;
+	RTI_CONST kMaterialControl = 1u << 3u;
+	// ReceiverControls.x stores the signal mask (including AO at bit 8) below the view.
+	RTI_CONST kMaterialViewShift = 16u;
+	RTI_CONST kViewAlbedo = 1u;
+	RTI_CONST kViewMetallic = 2u;
+	RTI_CONST kViewRoughness = 3u;
+	RTI_CONST kViewAO = 4u;
+	RTI_CONST kViewEmission = 5u;
+	RTI_CONST kViewResolution = 6u;
+	RTI_CONST kViewMip = 7u;
+	RTI_CONST kViewFallback = 8u;
+	RTI_CONST kViewHeight = 9u;
 	RTI_CONST kIlluminationWaterAreas = 8u;
 RTI_CONST kWaterTileAxis = 8u;
 RTI_CONST kWaterTileCount = kWaterTileAxis * kWaterTileAxis;
@@ -33,6 +46,9 @@ namespace RaytracedIllumination
 	static const uint kSpecularDepthDelta = 3u;
 	static const uint kMotion = 4u;
 	static const uint kWaterMotionDepth = 5u;
+	static const uint kMaterialLighting = 6u;
+	static const float kPhysicalLighting = 1.0f;
+	static const float kMaterialPreview = 2.0f;
 // Dry pixels reuse the water guide for diffuse RGB and reflected blue. Motion.w and
 // SpecularDepthDelta.z hold reflected red and green. Water.y retains the mover sign.
 static const float kResolvedOpaque = 2.0f;
@@ -41,26 +57,6 @@ bool HasOpaqueResponse(float4 plane)
 {
 	return plane.w == 0 && abs(plane.y) == kResolvedOpaque;
 }
-	// Without reconstruction there are no extra guide layers. Store two 13-bit
-	// words in finite FP16 values >= 4, preserving the moving sign and depth residual.
-	static const uint kResponseBase = 0x4400u;
-	static const float kCompactResponse = 4.0f;
-
-	float2 PackResponse(float3 reflected, float diffuse, bool moving)
-	{
-		const uint3 rgb = uint3(round(sqrt(saturate(reflected)) * float3(63, 127, 63)));
-		const uint share = uint(round(saturate(diffuse) * 127));
-		const uint2 words = uint2(rgb.r | (rgb.g << 6), rgb.b | (share << 6));
-		return f16tof32(words + kResponseBase) * float2(1, moving ? 1 : -1);
-	}
-
-	float4 UnpackResponse(float2 packed)
-	{
-		const uint2 words = f32tof16(abs(packed)) - kResponseBase;
-		const float3 rgb = float3(words.x & 63, words.x >> 6, words.y & 63) / float3(63, 127, 63);
-		return float4(rgb * rgb, (words.y >> 6) / 127.0f);
-	}
-
 	static const float kMaxDistance = 60000.0f;
 	static const float kCacheCell = 1.0f;
 	static const uint kNormalMask = 31u;

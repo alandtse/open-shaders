@@ -86,6 +86,8 @@ struct LandscapeSeamsFix : EngineFix
 		std::shared_ptr<Resources> resources;
 		uint64_t generation = 0;
 		bool pbr = false;
+		uint32_t physicalMask = 0;
+		std::array<RE::BGSTextureSet*, EngineLayers> textureSets{};
 		/// Neighbours' textures this quad borrows, null past the last; valid while extrasValid.
 		std::array<RE::TESLandTexture*, MaxExtraLayers> extras{};
 		bool extrasValid = false;
@@ -117,6 +119,18 @@ struct LandscapeSeamsFix : EngineFix
 	bool IsBlended(RE::BSGeometry* a_geometry);
 	/** @brief Binds the quad's weights, quad data and borrowed textures to t117-t124. Render thread only, before the draw. */
 	void Bind(RE::BSGeometry* a_geometry);
+	/** @brief Read one loaded quad's material state under the shared lock. */
+	template <class Visitor>
+	void VisitMaterial(const RE::BSGeometry* a_geometry, Visitor&& a_visitor)
+	{
+		const std::shared_lock lock(mutex);
+		const auto loaded = loadedQuads.find(a_geometry);
+		if (loaded != loadedQuads.end()) {
+			const auto quad = quads.find(loaded->second);
+			if (quad != quads.end() && quad->second.geometry == a_geometry)
+				a_visitor(quad->second);
+		}
+	}
 	/** @brief Returns the published, rendered seam weights for a loaded quad. */
 	std::shared_ptr<const Healed> GetMaterialWeights(const QuadKey& a_key);
 	uint64_t GetMaterialRevision() const { return materialRevision.load(std::memory_order_acquire); }
@@ -167,7 +181,7 @@ private:
 	std::atomic_uint64_t materialRevision{ 0 };
 	std::shared_mutex mutex;
 	std::unordered_map<QuadKey, Quad, QuadKeyHash> quads;
-	std::unordered_map<RE::BSGeometry*, QuadKey> loadedQuads;
+	std::unordered_map<const RE::BSGeometry*, QuadKey> loadedQuads;
 	std::vector<RE::BSGeometry*> retiredGeometry;
 	std::unordered_set<QuadKey, QuadKeyHash> changedQuads;
 	std::array<ID3D11ShaderResourceView*, MaxExtraLayers> boundDisplacements{};

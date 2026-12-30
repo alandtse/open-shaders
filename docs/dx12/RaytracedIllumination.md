@@ -6,20 +6,26 @@ Select **Raytraced Illumination** in **DX12 Mode** and restart the game. Existin
 
 After a successful Illumination boot, the log reports `Native material loading active, TruePBR disabled`. The plugin skips TruePBR setup, conversion hooks, shader preloads and extra D3D11 texture bindings. Switching back to RT Shadows or disabling DX12 takes effect after a restart. Install the plugin, DXIL and shader sources together because the hit record layout changed.
 
-The NIF reader keeps the base color, normal, UV transform and emission data. Raster materials still supply direct shading and the visible surface. For GI and reflections the DX12 material pass looks up the primary instance, primitive and barycentrics in the matching static or moving scene. An incompatible raster draw cannot override the primary depth.
+The native reader retains marked NIF flags, texture slots, live texture transforms and addressing. It reads authored texture sets and projected material definitions from PBRTextureSets and PBRMaterialObjects. Patched meshes supply the NIF values. The plugin does not run patcher rules. A native slot 5 map supplies roughness, metallic, occlusion and dielectric reflectance in RGBA order. Legacy environment masks require an explicit definition or the RMAOS naming convention.
 
-A marked mesh can name its response map in slot 5. Other sets must use an `_rmaos.dds` name to avoid interpreting a legacy mask as a material. Terrain uses the dominant layer when its diffuse path identifies one response map. The texture worker reads small linear RGBA tiles inside the existing atlas budget. Coverage and glass requests have priority.
+The initial DXR hit supplies depth, instance, primitive and barycentrics. The deferred DX12 pass matches the raster surface to that hit, computes one material and uses it for physical direct light, ambient light, GI and reflections. A valid physical result replaces the raster contribution, including its separate specular term. Direct lighting also works with GI, reflections and shadow rays disabled. Disabling direct lighting retains raster direct shading. Skin keeps its raster scattering pass. Forward and unsupported draws, missing records, mismatched depth and unavailable lighting retain raster shading.
 
-| Channel | Effect |
+Height maps shift material coordinates and shade nearby relief without changing ray depth or silhouettes. Terrain interpolates vertex weights, with up to six base layers and two seam layers. A missing weight stream uses the available mesh material. Native shading approximates fabric sheen, hair highlights, thin transmission, coats, projected surfaces and glints. Weather and actor films use the raster layer and normal. These are approximations, particularly at UV seams, on animated materials and outside the camera view.
+
+Coverage uses 32 by 32 tiles. The native worker prioritizes response maps and selects larger detail tiles by projected bounds. The base atlas is capped at 32 MiB and detail at 128 MiB subject to local memory headroom. The finest requested side is 1024 pixels. Material receivers use seven RGBA16F planes when budget permits, independent of the reconstruction setting. The optional primary identity still costs 12 bytes per pixel per allocated slot. Missing detail falls back to the base tile or its RGBA mean. An unresolved glow map contributes no emission.
+
+### Inspecting materials
+
+In **DX12 → Dev → Material view**, select the rendered scene, base color, metallic, roughness, material AO, emission, resident side, source mip, residency and fallback, or height. The same order maps to values 0 through 9 of the devbench illumination setting **materialView**. Size is logarithmic from black to white at 1024. Mip zero is black. The resolution and mip views describe the response map.
+
+| Residency color | Meaning |
 | --- | --- |
-| Red | Roughness scaled by the material, then adjusted by the reflection controls |
-| Green | Metalness shifts reflection color toward the base color and reduces diffuse bounce |
-| Blue | Material occlusion attenuates diffuse bounce independently of screen-space AO |
-| Alpha | Scales dielectric reflectance. Alpha cutouts still come from the diffuse map. |
+| Green, blue, orange | Detail tile, base tile, mean only |
+| Violet, red, yellow | Pending map, missing map, marked draw without a matching set |
+| Cyan, black | Feature without a response map, ordinary raster material |
+| Magenta | No compatible primary record or material buffer |
 
-Missing and pending maps preserve the raster response. Without UVs or available tile space the renderer uses mean RGB and the material's dielectric level. Offscreen GI uses averages. Without reconstruction the renderer packs the dry surface response into two existing channels. This reduces color precision and avoids allocating extra guide layers.
-
-This path omits TruePBR-specific glints, coats, displacement, fuzz, projected material overrides and JSON tuning. Grass and direct shading use the regular raster path. The current landscape seam fix requires TruePBR and switches off with it.
+For a comparison, use the same save, camera, time and weather. Inspect armor and stone with DragonsreachTorchThirdPerson, then terrain and vegetation with GuardianStonesToWhiterun. Compare Off, Performance and Native reconstruction while keeping the reflection gloss control fixed. Toggle shadow casting separately from direct lighting. Check moving characters with the two character switches independently. Compare frame times and memory in Tracy after detail streaming settles.
 
 Once FXC compilation finishes at the main menu, **Compiling DX12 pipelines** shows progress for the selected mode. Completed pipelines are reused across cells. Loading a save early can still require preparation in the world. Scene geometry and lighting data are prepared separately.
 
@@ -132,7 +138,7 @@ In interiors, sunlight enters a room only through the windows Interior Sun knows
 ## Frame sequence
 
 1. The primary DXR traversal exports signed camera distance for active consumers. Negative distance identifies a moving surface. Zero identifies a miss. With unified direct lighting, this step skips allocating and reconstructing the legacy per-light mask.
-2. The direct pass computes lamp and sun visibility from the receiver, filters it according to the direct selector and supplies it to the raster materials. The unshadowed comparison uses a small constant visibility binding.
+2. The direct pass computes lamp and sun visibility from the receiver, filters it according to the direct selector and supplies it to raster shading and native material resolution. The unshadowed comparison uses a small constant visibility binding.
 3. The deferred pass captures materials, radiance and motion. A shared DXR dispatch traces GI, reflections and ray-traced AO. The initial traversal determines depth. A mismatched raster draw cannot supply the origin. Screen-space AO alone uses raster depth.
 4. Reconstruction operates at render resolution. A failed recurrent setup can use the compact filter, and missing guides can fall back to the spatial resolve. GI multiplies the receiving material, AO attenuates ambient light and forward water reads the specular result for its plane.
 
@@ -144,7 +150,7 @@ The `status` query reports `directLighting.replacesShadowMaps`, `directLighting.
 
 ## Scene coverage and limits
 
-When a reflected object has a geometry hit but no triangle shading data, the renderer uses its average material, emission and ambient lighting. Current-frame reuse checks the distance and plane of the visible surface. Only static receivers populate the persistent cache. Entries expire after 12 frames and require a matching one-unit cell and a compatible normal. Changes to static geometry or its alpha coverage invalidate the cache. Reconstruction history survives them and rejects mismatched depth and normals per pixel. Offscreen GI uses material averages. Reflections use 32 by 32 texture tiles, with averages for missing UVs or unavailable tile space. Fine details can disappear. Unsupported or unloaded geometry cannot contribute.
+When a reflected object has a geometry hit but no triangle shading data, the renderer uses its average material, emission and ambient lighting. Current-frame reuse checks the distance and plane of the visible surface. Only static receivers populate the persistent cache. Entries expire after 12 frames and require a matching one-unit cell and a compatible normal. Changes to static geometry or its alpha coverage invalidate the cache. Reconstruction history survives them and rejects mismatched depth and normals per pixel. Offscreen GI samples coarse tiles and fades to averages with distance. Reflections can mix resident detail with the coarse tile. Both paths use the same authored material and emission data. Fine details can disappear. Unsupported or unloaded geometry cannot contribute.
 
 Camera, shadow, GI, AO and reflection rays include the same admitted solids. Terrain, streamed object and tree LOD, grass, actors and movable objects can all block light. Local shadow rays test the segment up to the sampled emitter. Interior and exterior observation can stage missing vertex or index streams from GPU buffers. Readback and publication are asynchronous, so new geometry can take several frames to appear. On a cold start the renderer prioritizes solid blockers ahead of supplemental cutouts and animated vegetation. If memory runs short it can publish the original shadow set first.
 

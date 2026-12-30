@@ -2,6 +2,8 @@
 
 #include "Profiler.h"
 #include "SnowCoverMath.h"
+#include "Features/DX12/IlluminationMaterialLoader.h"
+#include "Features/DX12/IlluminationTerrain.h"
 #include "TruePBR.h"
 #include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "Utils/D3D.h"
@@ -104,7 +106,7 @@ RE::BSEventNotifyControl SnowCover::ProcessEvent(const RE::TESCellFullyLoadedEve
 void SnowCover::UpdateLandscapeGrid()
 {
 	auto& grid = perFrame.landscapeGrid;
-	const auto exterior = globals::features::truePBR.loaded ? Util::GetExteriorGrid() : std::nullopt;
+	const auto exterior = globals::features::truePBR.loaded || DX12::IlluminationMaterialsReady() ? Util::GetExteriorGrid() : std::nullopt;
 	if (!exterior) {
 		grid = {};
 		return;
@@ -127,7 +129,7 @@ void SnowCover::UpdateLandscapeGrid()
 	for (uint32_t y = 0; y < width; ++y) {
 		for (uint32_t x = 0; x < width; ++x) {
 			if (const auto* land = Util::GetLoadedLand(*exterior, x, y)) {
-				const uint32_t pbr = globals::features::truePBR.IsPBRLand(land);
+				const uint32_t pbr = globals::features::truePBR.loaded ? globals::features::truePBR.IsPBRLand(land) : DX12::IlluminationPhysicalLand(land);
 				samples.push_back({ static_cast<int32_t>(x), static_cast<int32_t>(y), pbr });
 				materials[y * width + x] = pbr;
 			} else {

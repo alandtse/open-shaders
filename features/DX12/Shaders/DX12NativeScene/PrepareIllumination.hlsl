@@ -1,8 +1,10 @@
 #define DIRECT_LIGHTING_CONSUMER
+#define RAYTRACED_ILLUMINATION 1
 #include "Common/Color.hlsli"
 #include "Common/DirectLighting.hlsli"
 #include "Common/GBuffer.hlsli"
 #include "Common/IlluminationHit.hlsli"
+#include "Common/IlluminationMaterialFlags.hlsli"
 #include "Common/NativeShoreWave.hlsli"
 #include "Common/NativeWaterWaves.hlsli"
 #include "Common/PreExposure.hlsli"
@@ -22,6 +24,7 @@ Texture2D<float2> MotionTexture : register(t6);
 Texture2D<unorm float3> OpaqueAlbedo : register(t7);
 Texture2D<float3> OpaqueMasks : register(t8);
 Texture2D<unorm float2> OpaqueMasks2 : register(t9);
+Texture2D<float3> OpaqueSpecular : register(t10);
 RWTexture2DArray<float4> Receivers : register(u0);
 RWTexture2DArray<uint> RadianceCache : register(u1);
 
@@ -188,11 +191,14 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 
 [numthreads(kIlluminationGroup, kIlluminationGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
 	const uint4 controls = ReceiverControls[uint2(0, 0)];
-	const bool needRadiance = (controls.x & (kHitGI | kHitReflection)) != 0;
+	const bool needRadiance = (controls.x & (kHitGI | kHitReflection | kMaterialControl)) != 0;
 	if (needRadiance && id.y == 0 && id.x < kHitLightVectors)
 		CaptureLighting(id.x);
-	if (needRadiance && !any(id.xy))
+	if (needRadiance && !any(id.xy)) {
 		RadianceCache[uint3(0, kIlluminationCacheSide, 3)] = SharedData::lightLimitFixSettings.ReflectionControls;
+		RadianceCache[uint3(1, kIlluminationCacheSide, 3)] = controls.x >> kMaterialViewShift;
+		RadianceCache[uint3(2, kIlluminationCacheSide, 3)] = asuint(DirectLighting::IsActive() ? DirectLighting::MicroShadowStrength() : 0.0f);
+	}
 	uint width, height, layers;
 	Receivers.GetDimensions(width, height, layers);
 	if (any(id.xy >= uint2(width, height)))
@@ -217,7 +223,7 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 		surface.w = RaytracedIllumination::kMismatchedMaterial;
 	// Keep the hit even if no compatible raster material can be attached.
 	outgoing.a = distanceToEye < RaytracedIllumination::kMaxDistance ? distanceToEye : 0;
-	float4 specular = 0, motion = 0, waterMotion = 0;
+	float4 specular = 0, motion = 0, waterMotion = 0, lighting = 0;
 	const bool traceWater = WaterEnabled && SharedData::lightLimitFixSettings.WaterReflectionStrength > 0;
 	if ((distanceToEye > 0 || rasterHit || traceWater) && abs(mid.w) > EPSILON_DIVISION_FINE) {
 		const float rasterDistance = rasterHit && abs(projected.w) > EPSILON_DIVISION_FINE ?
@@ -239,8 +245,8 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 		[branch] if (PrimaryEye.w > 0) {
 			if (opaque && outgoing.a > 0) {
 				const float3 encoded = NormalGlossTexture[pixel];
-				const float3 radiance = needRadiance ? Color::SceneGammaToLinear(PreExposure::Decode(MainTexture[pixel])) : 0;
-				const float3 lobe = (controls.x & kHitReflection) ? clamp(ReflectanceTexture[pixel], 0, 65504.0f) : 0;
+				const float3 radiance = needRadiance ? (Color::SceneGammaToLinear(PreExposure::Decode(MainTexture[pixel])) + PreExposure::Decode(OpaqueSpecular[pixel])) : 0;
+				const float3 lobe = (controls.x & (kHitReflection | kMaterialControl)) ? clamp(ReflectanceTexture[pixel], 0, 65504.0f) : 0;
 				const float peak = RaytracedIllumination::PeakChannel(lobe);
 				if (all(isfinite(radiance)) && all(isfinite(encoded)) && isfinite(peak)) {
 					outgoing.rgb = clamp(radiance, 0, 32.0f);
@@ -252,9 +258,21 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 							water.xy = lobe.rg;
 							surface.w = lobe.b;
 							const float skinAO = OpaqueMasks[pixel].x > 0 ? 1 - OpaqueMasks2[pixel].x : 1;
-							waterMotion = float4(OpaqueAlbedo[pixel], skinAO);
-							motion.w = ENABLE_LL ? 1.0f : Color::GameGamma;
-							specular.z = Color::PBRLightingScale;
+							const float3 inputAlbedo = OpaqueAlbedo[pixel] * skinAO;
+							float overlay = OpaqueMasks[pixel].y;
+							if (overlay >= kIlluminationVegetationMask && overlay <= kIlluminationVegetationMask + 1)
+								overlay -= kIlluminationVegetationMask - kIlluminationDryMask;
+							const bool marked = overlay >= kIlluminationDryMask && overlay <= kIlluminationBloodMask + 1;
+							waterMotion = float4(marked ? Color::PBRMaterialToLinear(inputAlbedo) : Color::IrradianceToLinear(inputAlbedo), 1);
+							if (layers >= kIlluminationMaterialLayers) {
+								specular.w = OpaqueMasks[pixel].x > 0 ? -1 : (marked ? overlay : 0);
+								[branch] if (DirectLighting::IsActive()) {
+									float3 sunTint;
+									const float4 vis = DirectLighting::SampleSurface(pixel, position - eye, position + PrimaryAdjust.xyz, false, sunTint);
+									specular.xyz = saturate(sunTint * vis.w);
+									lighting = float4(saturate(vis.rgb), -1);
+								}
+							}
 						}
 					}
 				} else {
@@ -264,7 +282,7 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 		} else {
 			const float3 encoded = NormalGlossTexture[pixel];
 			const float3 normal = mul(FrameBuffer::CameraViewInverse[0], float4(GBuffer::DecodeNormal(encoded.xy), 0)).xyz;
-			const float3 radiance = needRadiance && opaque ? Color::SceneGammaToLinear(PreExposure::Decode(MainTexture[pixel])) : 0;
+			const float3 radiance = needRadiance && opaque ? (Color::SceneGammaToLinear(PreExposure::Decode(MainTexture[pixel])) + PreExposure::Decode(OpaqueSpecular[pixel])) : 0;
 			if (opaque && distanceToEye < RaytracedIllumination::kMaxDistance &&
 				all(isfinite(radiance)) && all(isfinite(normal)) && dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE) {
 				static const float kMaxBounceRadiance = 32.0f;
@@ -294,6 +312,8 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 	}
 	// Preserve the radial residual independently of material validation.
 	water.z = outgoing.a - f16tof32(f32tof16(outgoing.a));
+	if (layers >= kIlluminationMaterialLayers)
+		Receivers[uint3(id.xy, RaytracedIllumination::kMaterialLighting)] = lighting;
 	Receivers[uint3(id.xy, RaytracedIllumination::kRadiance)] = outgoing;
 	Receivers[uint3(id.xy, RaytracedIllumination::kSurface)] = surface;
 	Receivers[uint3(id.xy, RaytracedIllumination::kWater)] = water;

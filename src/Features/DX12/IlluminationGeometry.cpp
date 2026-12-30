@@ -14,6 +14,8 @@
 #include <DirectXPackedVector.h>
 #include <directx/d3dx12.h>
 #include <bit>
+#include <cstring>
+#include <limits>
 
 namespace DX12Native
 {
@@ -30,10 +32,45 @@ namespace DX12Native
 		};
 		static_assert(sizeof(Triangle) == 16);
 
-		Triangle PackTriangle(const DX12::Shape& shape, size_t index)
+		uint32_t PackTangent(const DirectX::XMVECTOR (&p)[3], const Triangle& triangle)
+		{
+			using namespace DirectX;
+			using namespace DirectX::PackedVector;
+			const auto uv = [&](uint32_t i) {
+				const auto pair = triangle.uv[i];
+				return float2{ XMConvertHalfToFloat(uint16_t(pair)), XMConvertHalfToFloat(uint16_t(pair >> 16)) };
+			};
+			const auto a = uv(0), b = uv(1), c = uv(2);
+			const float det = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+			if (!(std::abs(det) > std::numeric_limits<float>::epsilon()))
+				return 0;
+			const auto tangent = XMVectorSubtract(XMVectorScale(XMVectorSubtract(p[1], p[0]), c.y - a.y),
+				XMVectorScale(XMVectorSubtract(p[2], p[0]), b.y - a.y));
+			if (!(XMVectorGetX(XMVector3LengthSq(tangent)) > std::numeric_limits<float>::min()))
+				return 0;
+			XMUDECN4 packed;
+			XMStoreUDecN4(&packed, XMVectorMultiplyAdd(XMVector3Normalize(tangent),
+				XMVectorReplicate(std::copysign(0.5f, det)), XMVectorReplicate(0.5f)));
+			return (packed.v & 0x3fffffffu) | ((det > 0 ? 1u : 2u) << 30);
+		}
+
+		uint32_t AttributeFlags(const DX12::IlluminationCapture* capture)
+		{
+			if (!capture)
+				return 0;
+			const bool terrain = std::ranges::any_of(capture->parts, [](const auto& part) { return bool(part.layers); });
+			const bool normal = terrain || std::ranges::any_of(capture->parts, [](const auto& part) {
+				return part.physical && (!part.physical->normalPath.empty() || !part.physical->heightPath.empty());
+			});
+			const uint32_t color = capture->vertexData.empty() ? 0u : (terrain ? kHitHasWeights : kHitHasColor);
+			return color | (normal && !capture->packedUVs.empty() ? kHitHasTangent : 0u);
+		}
+
+		Triangle PackTriangle(const DX12::Shape& shape, size_t index, uint32_t flags, std::byte* attributes)
 		{
 			Triangle triangle{};
 			DirectX::XMVECTOR p[3];
+			auto* color = attributes + ((flags & kHitHasTangent) ? sizeof(uint32_t) : 0);
 			for (size_t j = 0; j < 3; ++j) {
 				const auto vertex = shape.indices[index + j];
 				if (vertex >= shape.positions.size())
@@ -43,6 +80,14 @@ namespace DX12Native
 				const auto uv = shape.alphaBaked ? index + j : vertex;
 				if (shape.illumination && uv < shape.illumination->packedUVs.size())
 					triangle.uv[j] = shape.illumination->packedUVs[uv];
+				if (flags & (kHitHasColor | kHitHasWeights)) {
+					const auto& stream = shape.illumination->vertexData;
+					const auto value = uv < stream.size() ? stream[uv] :
+					                   DX12::IlluminationVertex{ flags & kHitHasWeights ? UINT8_MAX : UINT32_MAX, 0 };
+					const auto bytes = flags & kHitHasWeights ? sizeof(value) : sizeof(value.front());
+					std::memcpy(color, value.data(), bytes);
+					color += bytes;
+				}
 			}
 			const auto n = DirectX::XMVector3Normalize(DirectX::XMVector3Cross(
 				DirectX::XMVectorSubtract(p[1], p[0]), DirectX::XMVectorSubtract(p[2], p[0])));
@@ -50,6 +95,10 @@ namespace DX12Native
 			DirectX::PackedVector::XMStoreUDecN4(&packed, DirectX::XMVectorMultiplyAdd(n,
 															  DirectX::XMVectorReplicate(0.5f), DirectX::XMVectorReplicate(0.5f)));
 			triangle.normal = packed.v;
+			if (flags & kHitHasTangent) {
+				const auto tangent = PackTangent(p, triangle);
+				std::memcpy(attributes, &tangent, sizeof(tangent));
+			}
 			return triangle;
 		}
 
@@ -77,65 +126,115 @@ namespace DX12Native
 
 	void HitDirectory::Append(const DX12::IlluminationCapture* capture, uint32_t geometry, uint32_t offset, bool lamp)
 	{
-		const auto textureRow = [&](const std::string& path) {
+		HitInstance instance{ geometry, offset, uint32_t(parts.size()), 0 };
+		auto& range = coverage.ranges.emplace_back();
+		range.first = uint32_t(coverage.textures.size());
+		bool hasResponse = false;
+		const auto textureRow = [&](const std::string& path, bool visible) {
+			if (path.empty())
+				return kHitNoResource;
 			const auto [it, inserted] = indices.try_emplace(path, uint32_t(paths.size()));
-			if (inserted)
+			if (inserted) {
 				paths.push_back(it->first);
+				panes.push_back(0);
+			}
+			if (visible)
+				coverage.textures.push_back(it->second);
 			return it->second;
 		};
-		HitInstance instance{ geometry, offset, uint32_t(parts.size()), 0 };
-		bool hasResponse = false;
-		if (capture) {
-			for (const auto& source : capture->parts) {
-				const auto textureHash = Util::ContentHash::HashString(source.path).low;
-				const auto glowHash = Util::ContentHash::HashString(source.glowPath).low;
-				const auto appearance = Util::ContentHash::HashBytes(&source.tint, sizeof(source.tint));
-				const auto emission = Util::ContentHash::HashBytes(&source.emission, sizeof(source.emission));
-				auto key = Util::ContentHash::CombineHashes(Util::ContentHash::CombineHashes(appearance, emission),
-					{ textureHash ^ source.firstTriangle, glowHash ^ source.flags });
-				if (!source.responsePath.empty()) {
-					auto responseKey = Util::ContentHash::HashString(source.responsePath);
-					responseKey.low ^= source.responseScales;
-					key = Util::ContentHash::CombineHashes(key, responseKey);
-				}
-				instance.materialKey = std::rotl(instance.materialKey, 1) ^ uint32_t(key.high);
-				const auto windowMask = globals::features::interiorSun.loaded ? InteriorSun::WindowMask(source.path) : std::string{};
-				const bool window = !windowMask.empty();
-				uint32_t texture = kHitNoResource, mask = kHitNoResource;
-				if (window) {
-					mask = textureRow(DX12::IlluminationMaskKey(windowMask));
-					panes.resize(paths.size());
-					panes[mask] = 1;
-				}
-				const auto glow = source.glowPath.empty() ? kHitNoResource : textureRow(source.glowPath);
-				if (!source.path.empty()) {
-					// Cutouts average visible color only. Grass and tree atlas paths already carry a region key.
-					texture = source.alphaCutoff && !source.path.contains('|') ?
-					              textureRow(DX12::IlluminationCropKey(source.path, 0, 0, 1, 1)) :
-					              textureRow(source.path);
-					panes.resize(paths.size());
+		const auto pack = [&](const DX12::IlluminationPart& source, bool layer) {
+			const auto textureHash = Util::ContentHash::HashString(source.path).low;
+			const auto glowHash = Util::ContentHash::HashString(source.glowPath).low;
+			const auto appearance = Util::ContentHash::HashBytes(&source.tint, sizeof(source.tint));
+			const auto emission = Util::ContentHash::HashBytes(&source.emission, sizeof(source.emission));
+			auto key = Util::ContentHash::CombineHashes(Util::ContentHash::CombineHashes(appearance, emission),
+				{ textureHash ^ source.firstTriangle, glowHash ^ source.flags });
+			if (!source.responsePath.empty()) {
+				auto responseKey = Util::ContentHash::HashString(source.responsePath);
+				responseKey.low ^= source.responseScales;
+				key = Util::ContentHash::CombineHashes(key, responseKey);
+			}
+			const auto windowMask = !layer && globals::features::interiorSun.loaded ? InteriorSun::WindowMask(source.path) : std::string{};
+			const bool window = !windowMask.empty();
+			uint32_t texture = kHitNoResource, mask = kHitNoResource;
+			if (window) {
+				mask = textureRow(DX12::IlluminationMaskKey(windowMask), false);
+				panes[mask] = 1;
+			}
+			const bool authored = source.physical && (source.physical->params.flags & (kPhysicalMarked | kPhysicalProjected));
+			const bool visible = authored || !source.responsePath.empty() || layer || source.Glows();
+			const auto response = source.responsePath.empty() ? kHitNoResource : textureRow(DX12::IlluminationResponseKey(source.responsePath), true);
+			const auto glow = textureRow(DX12::IlluminationMapKey(source.glowPath, DX12::IlluminationCrop::kGlowSuffix), true);
+			if (!source.path.empty()) {
+				texture = source.alphaCutoff && !source.path.contains('|') ?
+				              textureRow(DX12::IlluminationCropKey(source.path, 0, 0, 1, 1), visible) :
+				              textureRow(source.path, visible);
+				if (texture != kHitNoResource)
 					panes[texture] |= uint8_t(window || (source.flags & DX12::kIlluminationTranslucent));
+			}
+			hasResponse |= authored || !source.responsePath.empty();
+			HitPart part{ source.firstTriangle, texture, source.flags | (window ? DX12::kIlluminationWindow : 0u) |
+					(lamp && source.Glows() ? DX12::kIlluminationGlowing : 0u), uint32_t(source.hasUV || layer),
+				source.tint, source.alphaCutoff, source.emission, glow, mask, response, source.responseScales,
+				kHitNoResource, kHitNoResource, 0 };
+			if (source.physical)
+				part.addressFlags = source.physical->params.flags & (kPhysicalClampU | kPhysicalClampV);
+			if (authored) {
+				const auto& surface = source.physical;
+				const auto auxiliary = [&](const std::string& path, std::string_view suffix) {
+					if (path.empty())
+						return kHitNoResource;
+					key = Util::ContentHash::CombineHashes(key, Util::ContentHash::HashString(path));
+					return textureRow(DX12::IlluminationMapKey(path, suffix), true);
+				};
+				key = Util::ContentHash::CombineHashes(key, Util::ContentHash::HashBytes(&surface->params, sizeof(surface->params)));
+				part.physicalOffset = uint32_t(physical.size());
+				physical.push_back({ surface->params,
+					auxiliary(surface->normalPath, DX12::IlluminationCrop::kNormalSuffix),
+					auxiliary(surface->heightPath, DX12::IlluminationCrop::kHeightSuffix),
+					auxiliary(surface->featurePath, DX12::IlluminationCrop::kFeatureSuffix),
+					auxiliary(surface->feature2Path, DX12::IlluminationCrop::kFeatureSuffix) });
+			}
+			instance.materialKey = std::rotl(instance.materialKey, 1) ^ uint32_t(key.high);
+			return part;
+		};
+		if (capture) {
+			instance.partCount = uint32_t(capture->parts.size());
+			instance.materialKey = uint32_t(capture->uvKey);
+			parts.resize(parts.size() + instance.partCount);
+			size_t cursor = instance.firstPart;
+			for (const auto& source : capture->parts) {
+				auto part = pack(source, false);
+				if (source.layers) {
+					part.firstLayer = uint32_t(parts.size());
+					for (const auto& layer : *source.layers)
+						parts.push_back(pack(layer, true));
 				}
-				const auto response = source.responsePath.empty() ? kHitNoResource : textureRow(DX12::IlluminationResponseKey(source.responsePath));
-				hasResponse |= response != kHitNoResource;
-				parts.push_back({ source.firstTriangle, texture, source.flags | (window ? DX12::kIlluminationWindow : 0u) | (lamp && source.Glows() ? DX12::kIlluminationGlowing : 0u), uint32_t(source.hasUV),
-					source.tint, source.alphaCutoff, source.emission, glow, mask, response, source.responseScales });
-				++instance.partCount;
+				parts[cursor++] = part;
 			}
 		}
+		range.count = uint32_t(coverage.textures.size()) - range.first;
 		instance.materialKey = (instance.materialKey & ~kHitHasResponse) | (hasResponse ? kHitHasResponse : 0u);
 		instances.push_back(instance);
-		panes.resize(paths.size());
 	}
 
-	void HitDirectory::Upload(ID3D12Resource* buffer) const
+	void HitDirectory::Upload(ID3D12Resource* buffer)
 	{
 		Util::NativeUploadMapping mapping(buffer);
 		const auto size = instances.size() * sizeof(HitInstance);
+		const auto physicalStart = size + parts.size() * sizeof(HitPart);
+		for (auto& part : parts) {
+			if (part.firstLayer != kHitNoResource)
+				part.firstLayer = uint32_t(size + part.firstLayer * sizeof(HitPart));
+			if (part.physicalOffset != kHitNoResource)
+				part.physicalOffset = uint32_t(physicalStart + part.physicalOffset * sizeof(HitPhysical));
+		}
 		if (size)
 			mapping.Write(0, instances.data(), size);
 		if (!parts.empty())
 			mapping.Write(size, parts.data(), parts.size() * sizeof(HitPart));
+		if (!physical.empty())
+			mapping.Write(physicalStart, physical.data(), physical.size() * sizeof(HitPhysical));
 	}
 
 	std::shared_ptr<const IlluminationGeometry> IlluminationGeometry::Build(ID3D12Device* device, ID3D12GraphicsCommandList* commands,
@@ -146,6 +245,7 @@ namespace DX12Native
 		HitDirectory records;
 		records.instances.reserve(inputs.geometry.size());
 		records.parts.reserve(inputs.geometry.size());
+		records.coverage.ranges.reserve(inputs.geometry.size());
 		std::vector<uint32_t> remap(previous ? previous->pages.size() : 0, kHitNoResource);
 		std::vector<Triangle> triangles;
 		const size_t stagingBase = staging.size();
@@ -188,8 +288,9 @@ namespace DX12Native
 			const auto& shape = inputs.geometry[i];
 			const auto* capture = shape->illumination.get();
 			auto key = shape->mesh;
-			if (capture && capture->uvKey)
-				key = Util::ContentHash::CombineHashes(key, { uint64_t(shape->alphaBaked), capture->uvKey });
+			const auto flags = AttributeFlags(capture);
+			if (capture && (capture->uvKey || flags))
+				key = Util::ContentHash::CombineHashes(key, { uint64_t(shape->alphaBaked) | (uint64_t(flags) << 1), capture->uvKey });
 			const auto [entry, added] = result->meshes.try_emplace(key, Slice{ kHitNoResource, 0, {} });
 			auto& slice = entry->second;
 			if (added && !shape->positions.empty())
@@ -208,10 +309,19 @@ namespace DX12Native
 					}
 					slice.page = next;
 					slice.offset = old->second.offset;
+					slice.attributes = old->second.attributes;
+					slice.attributeFlags = old->second.attributeFlags;
 				}
 			}
 			if (added && slice.page == kHitNoResource) {
-				const size_t bytes = shape->indices.size() / 3 * sizeof(Triangle);
+				const size_t count = shape->indices.size() / 3;
+				size_t stride = HitAttributeStride(flags);
+				const auto padded = (count * stride + sizeof(Triangle) - 1) / sizeof(Triangle);
+				size_t bytes = (count + padded) * sizeof(Triangle);
+				if (bytes * 2 > budget || resident + bytes > kMaxGeometryBytes) {
+					bytes = count * sizeof(Triangle);
+					stride = 0;
+				}
 				if (bytes + triangles.size() * sizeof(Triangle) > kPageBytes)
 					flush();
 				if (bytes && bytes * 2 <= budget && resident + bytes <= kMaxGeometryBytes &&
@@ -222,8 +332,12 @@ namespace DX12Native
 					}
 					slice.page = page;
 					slice.offset = uint32_t(triangles.size());
-					for (size_t index = 0; index + 2 < shape->indices.size(); index += 3)
-						triangles.push_back(PackTriangle(*shape, index));
+					slice.attributes = uint32_t((slice.offset + count) * sizeof(Triangle));
+					slice.attributeFlags = stride ? flags : 0;
+					triangles.resize(triangles.size() + bytes / sizeof(Triangle));
+					auto* attributes = reinterpret_cast<std::byte*>(triangles.data()) + slice.attributes;
+					for (size_t index = 0; index < count; ++index)
+						triangles[slice.offset + index] = PackTriangle(*shape, index * 3, slice.attributeFlags, attributes + index * stride);
 					budget -= bytes * 2;
 					resident += bytes;
 				}
@@ -231,8 +345,13 @@ namespace DX12Native
 			auto& record = records.instances[i];
 			record.geometry = slice.page;
 			record.offset = slice.offset;
+			record.attributes = slice.attributes;
+			record.attributeFlags = slice.attributeFlags;
 			record.reference = shape->source.formID;
 			const auto object = Place(*shape, slice.bounds);
+			records.coverage.ranges[i].bounds = object.bounds;
+			if (record.geometry == kHitNoResource)
+				records.coverage.ranges[i].count = 0;
 			record.lampFixture = object.IsFixture();
 			if (!record.reference)
 				return;
@@ -257,6 +376,8 @@ namespace DX12Native
 		records.Upload(result->directory.get());
 		result->paths = std::move(records.paths);
 		result->panes = std::move(records.panes);
+		std::erase_if(records.coverage.ranges, [](const auto& range) { return !range.count; });
+		result->coverage = std::move(records.coverage);
 		for (size_t i = 0; i < copies.size(); ++i)
 			commands->CopyResource(result->pages[copies[i]].get(), staging[stagingBase + i].get());
 		TracyPlot("DX12.Illumination.TriangleBytes", int64_t(resident));

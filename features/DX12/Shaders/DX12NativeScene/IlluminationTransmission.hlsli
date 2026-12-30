@@ -4,15 +4,6 @@
 #include "Common/NativeRayVisibility.hlsli"
 #include "IlluminationSurface.hlsli"
 
-float SampleTileAlpha(uint tile, float2 uv)
-{
-	const float2 xy = frac(uv) * kHitTextureSide - 0.5f;
-	const float2 w = frac(xy);
-	const uint2 p = uint2(int2(floor(xy)));
-	return lerp(lerp(float(PackedTexel(tile, p) >> 24), float(PackedTexel(tile, p + uint2(1, 0)) >> 24), w.x),
-		lerp(float(PackedTexel(tile, p + uint2(0, 1)) >> 24), float(PackedTexel(tile, p + 1) >> 24), w.x), w.y);
-}
-
 /** @brief Colour and coverage of a surface where a ray crosses it. A surface whose texture is loading stays clear. */
 float4 SurfaceTexel(bool moving, HitInstance instance, HitPart part, uint primitive, float2 barycentrics)
 {
@@ -23,8 +14,8 @@ float4 SurfaceTexel(bool moving, HitInstance instance, HitPart part, uint primit
 		return float4(1, 1, 1, 0);
 	float2 uv;
 	if (!SurfaceUV(moving, instance, part, primitive, barycentrics, uv))
-		return float4(material.average, 1);
-	return float4(SampleTile(material.tile, uv), SampleTileAlpha(material.tile, uv) / 255.0f);
+		return float4(material.average, material.averageAlpha);
+	return SampleHitTile(material.tile, kHitTextureSide, uv, true, part.addressFlags);
 }
 
 /** @brief Hue of a window pane. The authored sunlight already accounts for its transmittance. */
@@ -52,7 +43,7 @@ float PaneOpening(HitInstance instance, HitPart part, uint primitive, float2 bar
 	const uint side = sharp ? kHitMaskSide : kHitMaskCoarseSide;
 	const uint base = 4 * mask.tile * kHitTextureSide * kHitTextureSide + (sharp ? 0 : kHitMaskSide * kHitMaskSide);
 	const uint4 record = Geometry[NonUniformResourceIndex(instance.geometry)].Load4(16 * (instance.offset + primitive));
-	const float2 xy = frac(InterpolateUV(record.yzw, barycentrics)) * side - 0.5f;
+	const float2 xy = AddressHitUV(InterpolateUV(record.yzw, barycentrics), part.addressFlags, side) * side - 0.5f;
 	const float2 w = frac(xy);
 	const uint2 p = uint2(int2(floor(xy)));
 	return lerp(lerp(MaskTexel(base, side, p), MaskTexel(base, side, p + uint2(1, 0)), w.x),

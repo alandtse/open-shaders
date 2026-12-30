@@ -1,6 +1,7 @@
 #pragma once
 
 #include "IlluminationFire.h"
+#include "IlluminationMaterialLoader.h"
 #include "IlluminationMaterialPolicy.h"
 #include "IlluminationShore.h"
 #include "NativeGeometryPolicy.h"
@@ -67,8 +68,8 @@ namespace DX12
 			return;
 		auto& flags = state->permutationData.ExtraFeatureDescriptor;
 		flags &= ~(kIlluminationIce | kIlluminationSnow | kIlluminationProjectedSnow | kIlluminationShoreWave | kIlluminationCurvedShore |
-				   kIlluminationFire | kIlluminationCandle);
-		if (!IsIlluminationWorldDraw(*state) || !pass || !pass->shader || !pass->geometry || !pass->shaderProperty)
+				   kIlluminationFire | kIlluminationCandle | kIlluminationPhysicalDraw | kIlluminationPhysicalLayerMask);
+		if (!pass || !pass->shader || !pass->geometry || !pass->shaderProperty)
 			return;
 		const auto type = pass->shader->shaderType.get();
 		const bool effect = type == RE::BSShader::Type::Effect;
@@ -77,6 +78,14 @@ namespace DX12
 		const auto* property = pass->shaderProperty;
 		const auto& runtime = pass->geometry->GetGeometryRuntimeData();
 		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+		if (!effect && runtime.shaderProperty.get() == property) {
+			if (property->flags.any(Flag::kMultiTextureLandscape))
+				flags |= IlluminationTerrainMask(pass->geometry);
+			else if (IsIlluminationPhysicalDraw(pass->geometry))
+				flags |= kIlluminationPhysicalDraw;
+		}
+		if (!IsIlluminationWorldDraw(*state))
+			return;
 		if (runtime.skinInstance) {
 			const bool foam = effect;
 			const auto* parent = pass->geometry->parent;

@@ -20,6 +20,8 @@ HitPart FindPart(ByteAddressBuffer directory, HitInstance instance, uint count, 
 	part.responseTexture = kHitNoResource;
 	part.responseScales = kHitUnitScales;
 	part.maskTexture = kHitNoResource;
+	part.physicalOffset = kHitNoResource;
+	part.firstLayer = kHitNoResource;
 	uint lo = instance.firstPart;
 	uint hi = lo + instance.partCount;
 	[loop] while (lo < hi)
@@ -61,6 +63,17 @@ bool SurfaceUV(bool moving, HitInstance instance, HitPart part, uint primitive, 
 	return true;
 }
 
+float2 AddressHitUV(float2 uv, uint flags, uint side)
+{
+	const float edge = 0.5f / side;
+	float2 result = frac(uv);
+	if (flags & kPhysicalClampU)
+		result.x = clamp(uv.x, edge, 1 - edge);
+	if (flags & kPhysicalClampV)
+		result.y = clamp(uv.y, edge, 1 - edge);
+	return result;
+}
+
 float CutoutTexel(ByteAddressBuffer tiles, uint offset, uint2 coord)
 {
 	const uint2 p = coord & (kHitTextureSide - 1);
@@ -74,7 +87,7 @@ bool CutoutSample(ByteAddressBuffer tiles, HitPart part, float2 uv)
 	const uint offset = tiles.Load(4 * part.textureIndex);
 	if (offset == kHitNoResource)
 		return false;
-	const float2 xy = frac(uv) * kHitTextureSide - 0.5f;
+	const float2 xy = AddressHitUV(uv, part.addressFlags, kHitTextureSide) * kHitTextureSide - 0.5f;
 	const float2 w = frac(xy);
 	const uint2 p = uint2(int2(floor(xy)));
 	const float alpha = lerp(lerp(CutoutTexel(tiles, offset, p), CutoutTexel(tiles, offset, p + uint2(1, 0)), w.x),

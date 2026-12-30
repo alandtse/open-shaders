@@ -43,8 +43,8 @@ namespace DX12Native
 		void EndUnshadowed();
 		/** @brief Binds the visibility for pixel and compute shaders, or unbinds it while shadow maps are in use. */
 		void Bind(uint32_t frame);
-		/** @brief Binds the world visibility volume for a compute consumer. */
-		void BindCompute(ID3D11DeviceContext* context, uint32_t frame) const;
+		/** @brief Binds the volume and, for matching opaque receivers, this frame's visibility image. */
+		void BindCompute(ID3D11DeviceContext* context, uint32_t frame, bool receivers = false) const;
 		/** @brief Binds the world visibility volume for a pixel consumer with isolated state. */
 		void BindPixel(ID3D11DeviceContext* context, uint32_t frame) const;
 		/** @brief Returns the lamps measured in a frame. Later work on the same queue may read them until the next trace. */

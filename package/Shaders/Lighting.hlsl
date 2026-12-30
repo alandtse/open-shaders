@@ -1166,6 +1166,9 @@ float3 GetWorldMapBaseColor(float3 originalBaseColor, float3 rawBaseColor, float
 #	endif
 
 #	include "Common/LightingCommon.hlsli"
+#	if defined(RAYTRACED_ILLUMINATION)
+#		include "Common/IlluminationMaterialFlags.hlsli"
+#	endif
 #	if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED) && !defined(TRUE_PBR)
 #		include "Common/RaytracedIllumination.hlsli"
 #	endif
@@ -1940,6 +1943,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 #	if defined(TRUE_PBR)
 	const bool pbrTextures = true;
+#	elif defined(RAYTRACED_ILLUMINATION) && !defined(WORLD_MAP)
+	const bool pbrTextures = (Permutation::ExtraFeatureDescriptor & kIlluminationPhysicalDraw) != 0;
 #	else
 	const bool pbrTextures = false;
 #	endif
@@ -2389,6 +2394,13 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	const float2 vtNormalXY = vtNormal.xy * 2.0 - 1.0;
 	blendedNormalRGB = float3(vtNormal.xy, sqrt(saturate(1.0 - dot(vtNormalXY, vtNormalXY))) * 0.5 + 0.5);
 	blendedNormalAlpha = vtNormal.w;
+#			if defined(RAYTRACED_ILLUMINATION) && !defined(TRUE_PBR)
+	if (vt.hit && pbrTextures) {
+		float pageGloss;
+		TerrainVT::LegacySpecular(vt, shininess, pageGloss);
+		blendedNormalAlpha = saturate(pageGloss);
+	}
+#			endif
 #			if defined(TRUE_PBR)
 	blendedRMAOS = vt.hit ? vt.rmaos : float4(1.0, 0.0, 1.0, 0.04);
 #			endif
@@ -2433,11 +2445,18 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		rawBaseColor.rgb = lerp(rawBaseColor.rgb, Color::DiffuseToWorking(furSample.rgb, pbrTextures), FurShells::ShellColor);
 #			endif
 	baseColor = float4(Color::Albedo(rawBaseColor.rgb), rawBaseColor.a);
+#			if defined(RAYTRACED_ILLUMINATION) && !defined(TRUE_PBR)
+	if (pbrTextures)
+		baseColor.rgb = Color::LinearToPBRMaterial(baseColor.rgb);
+#			endif
 #		endif
 	float4 normalColor;
 	MESH_TV_SAMPLE_BIAS(normalColor, TexNormalSampler, SampNormalSampler, uv, false);
 #		if (defined(TRUE_PBR) || defined(CS_SKIN_SHADING)) && !defined(MODELSPACENORMALS)
 	normalColor.xyz = Math::ReconstructTwoChannelNormal(normalColor.xyz);
+#		elif defined(RAYTRACED_ILLUMINATION) && !defined(MODELSPACENORMALS)
+	if (pbrTextures)
+		normalColor.xyz = Math::ReconstructTwoChannelNormal(normalColor.xyz);
 #		endif
 #		if defined(CS_HAIR_SHADING)
 	if (hairNormalFlow) {
@@ -3080,6 +3099,19 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			float3 shiftedNormal = Hair::ShiftWorldNormal(hairT, worldNormal, 0, uv);
 			screenSpaceNormal = normalize(FrameBuffer::WorldToView(shiftedNormal, false, eyeIndex));
 		}
+	}
+#	endif
+
+#	if defined(RAYTRACED_ILLUMINATION) && !defined(TRUE_PBR) && !defined(HAIR) && !defined(FACEGEN) && !defined(FACEGEN_RGB_TINT) && !defined(EYE)
+	if (pbrTextures) {
+		float3 authoredVertex = input.Color.rgb;
+#		if defined(LANDSCAPE)
+		if (SharedData::lodBlendingSettings.DisableTerrainVertexColors)
+			authoredVertex = 1;
+#		endif
+		const float3 vertexTint = Color::CompensateConvertedColor(Color::SrgbToLinear(authoredVertex));
+		baseColor.rgb = ENABLE_LL ? Color::ApplyLinearSrgbTint(baseColor.rgb, vertexTint) :
+		                          Color::LinearToSrgb(Color::SrgbToLinear(baseColor.rgb) * vertexTint);
 	}
 #	endif
 
@@ -4810,6 +4842,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float vertexAO = max(max(input.Color.r, input.Color.g), input.Color.b);
 #		endif
 #	endif  // defined (HAIR)
+#	if defined(RAYTRACED_ILLUMINATION) && !defined(TRUE_PBR) && !defined(HAIR) && !defined(FACEGEN) && !defined(FACEGEN_RGB_TINT) && !defined(EYE)
+	if (pbrTextures)
+		vertexColor = 1;
+#	endif
 
 #	if defined(IBL)
 #		if defined(SKYLIGHTING)
@@ -5502,6 +5538,23 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			endif
 #		endif
 
+#		if defined(RAYTRACED_ILLUMINATION) && !defined(SKIN) && !defined(HAIR) && !defined(EYE)
+	[branch] if (Permutation::ExtraFeatureDescriptor & kIlluminationPhysicalDraw) {
+		float filmCoverage = 0;
+#			if defined(WETNESS_EFFECTS)
+		filmCoverage = saturate(wetnessState.glossinessSpecular);
+#				if defined(CHARACTER_RAIN_SURFACE)
+		filmCoverage = max(filmCoverage, CharacterRainSpots::GetCoatWeight(characterCoatMask, characterCoatIntensity));
+#				endif
+#			endif
+		psout.Masks.y = kIlluminationDryMask + filmCoverage;
+#			if defined(SSPP_ACTOR_COATINGS)
+		if (actorCoating.x > 0)
+			psout.Masks.y = kIlluminationBloodMask + saturate(actorCoating.x);
+#			endif
+	}
+#		endif
+
 	uint neuralRenderingCategory = NeuralRenderingCategory::None;
 #		if defined(FACEGEN) || defined(FACEGEN_RGB_TINT)
 	neuralRenderingCategory = NeuralRenderingCategory::Skin;
@@ -5529,7 +5582,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 #		if defined(SCREEN_SPACE_PHYSICAL_PARTICLES) && defined(TREE_ANIM)
 	if (VegetationMotion::InMarkerRange(input.WorldPosition.xyz))
+#				if defined(RAYTRACED_ILLUMINATION)
+		psout.Masks.xy = float2(0, VegetationMotion::Marker + psout.Masks.y);
+#				else
 		psout.Masks.xy = float2(0, VegetationMotion::Marker);
+#				endif
 #		endif
 	// Stored as 1 - AO so the cleared default (0) means no occlusion
 	// for pixels nothing writes (sky, water).
