@@ -1,6 +1,7 @@
 #include "TreeWindPatcher.h"
 #include "TreeWindSettings.h"
 
+#include "Features/Wind/TreeGeometryNames.h"
 #include "Features/Wind/WindMath.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
@@ -682,6 +683,17 @@ namespace TreeWindPatcher
 				a_object.AddExtraData(extraData);
 		}
 
+		bool HasTreeGeometry(RE::BSLeafAnimNode& a_leafParent)
+		{
+			bool found = false;
+			RE::BSVisit::TraverseScenegraphGeometries(&a_leafParent, [&](RE::BSGeometry* a_geometry) {
+				const char* name = a_geometry->name.c_str();
+				found = name && (TreeGeometryNames::IsTrunk(name) || TreeGeometryNames::IsLeaves(name));
+				return found ? RE::BSVisit::BSVisitControl::kStop : RE::BSVisit::BSVisitControl::kContinue;
+			});
+			return found;
+		}
+
 		void ApplyModelData(const char* a_modelName, RE::NiNode* a_root)
 		{
 			if (!a_modelName || !a_root)
@@ -697,7 +709,7 @@ namespace TreeWindPatcher
 					if (hasRule)
 						SetIntegerExtraData(*leafParent, kRuleIdName, static_cast<std::int32_t>(ruleIt->second));
 
-					const auto bounds = CalculateTreeBounds(*leafParent);
+					const auto bounds = HasTreeGeometry(*leafParent) ? CalculateTreeBounds(*leafParent) : ModelAabb{};
 					if (bounds.valid) {
 						RE::BSVisit::TraverseScenegraphObjects(leafParent, [&](RE::NiAVObject* a_child) {
 							if (auto* geometry = a_child->AsGeometry()) {
