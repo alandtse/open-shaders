@@ -224,13 +224,11 @@ namespace ShadowCasterManager
 		return false;
 	}
 
-	/// Fade at or below which a light counts as out, so its score follows the live fade at once going out and coming back on.
-	inline constexpr float kScoreFadeOutFloor = 0.05f;
-
-	/// The fade a light is ranked with, from its running average a_average and its live fade a_live.
-	inline float SteadyScoreFade(float a_average, float a_live) noexcept
+	/// The fade a light is ranked with, from its running average a_average and its live fade a_live. At or below a_floor the light
+	/// counts as out, so its score follows the live fade at once going out and coming back on.
+	inline float SteadyScoreFade(float a_average, float a_live, float a_floor) noexcept
 	{
-		return a_live <= kScoreFadeOutFloor || a_average <= kScoreFadeOutFloor ? a_live : a_average + kScoreFadeSmoothing * (a_live - a_average);
+		return a_live <= a_floor || a_average <= a_floor ? a_live : a_average + kScoreFadeSmoothing * (a_live - a_average);
 	}
 
 	/// Whether a light kept by the camera hold is seated only after every light still in view.
