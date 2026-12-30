@@ -129,7 +129,7 @@ float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflec
 		ray.TMax = hit.distance;
 		if ((Flags & kHitMoving) && NativeRayMayIntersectBounds(ray, MovingMin, MovingMax)) {
 			CountTrace(kMovingQueries, 1);
-			ClosestDistance(MovingScene, ray, kMovingGeometry, true, hit.distance);
+			ClosestDistance(MovingScene, ray, kDynamicReceiver, true, hit.distance);
 		}
 		distanceToHit = hit.distance < reach ? hit.distance : kIlluminationMiss;
 		return 0;
@@ -138,7 +138,7 @@ float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflec
 	ray.TMax = hit.distance;
 	if ((Flags & kHitMoving) && NativeRayMayIntersectBounds(ray, MovingMin, MovingMax)) {
 		CountTrace(kMovingQueries, 1);
-		Closest(MovingScene, ray, kMovingGeometry, true, hit);
+		Closest(MovingScene, ray, kDynamicReceiver, true, hit);
 	}
 	distanceToHit = hit.distance < reach ? hit.distance : kIlluminationMiss;
 	if (hit.distance >= reach)

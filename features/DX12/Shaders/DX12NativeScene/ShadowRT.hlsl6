@@ -187,13 +187,8 @@ bool TraceReceiver(uint2 packed, out float3 world, out float3 relativePosition, 
 			ray.TMax = min(ray.TMax, hit);
 		if (NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax)) {
 			uint2 movingSurface;
-#if defined(RTI_PIPELINE)
-			const uint movingMask = kMovingGeometry;
-#else
-			const uint movingMask = kDynamicReceiver;
-#endif
 			uint3 movingMaterial;
-			const float moving = ClosestReceiverDistance(CharacterScene, ray, movingMask, movingSurface, movingMaterial);
+			const float moving = ClosestReceiverDistance(CharacterScene, ray, kDynamicReceiver, movingSurface, movingMaterial);
 			if (moving >= 0.0f && (hit < 0.0f || moving < hit)) {
 				hit = moving;
 				surface = movingSurface;

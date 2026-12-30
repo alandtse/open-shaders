@@ -100,7 +100,7 @@ namespace DX12Native
 			DX12::NativeFilterSettings filter;
 			std::array<uint32_t, 2> reserved;
 			uint32_t publishRaw, warmVolume, volumeCount, exposedVolume;
-			uint32_t changedOccluders, padding[3];
+			uint32_t changedOccluders, suppressMovingContacts, padding[2];
 		};
 		static_assert(sizeof(Constants) % 16 == 0);
 
@@ -599,7 +599,8 @@ namespace DX12Native
 		{
 			constexpr int kMaxScroll = int(kDirectVolumeSide / 4u);
 			bool valid = history && history->scope == next.scope && history->sun == next.sun &&
-			             history->colouredSun == next.colouredSun && history->windowSun == next.windowSun;
+			             history->colouredSun == next.colouredSun && history->windowSun == next.windowSun &&
+			             history->settings.characterCasters == next.settings.characterCasters;
 			for (uint32_t c = 0; valid && c < kDirectVolumeCascades; ++c)
 				for (uint32_t axis = 0; axis < 3; ++axis)
 					if (std::abs(next.origin[c][axis] - history->origin[c][axis]) >= kMaxScroll)
@@ -681,6 +682,9 @@ namespace DX12Native
 			constants.height = receiver.height;
 			constants.stamp = globals::state->frameCount + 1u;
 			constants.moving = slot.moving ? 1u : 0u;
+			// Signed depth distinguishes movers from the room but cannot identify which mover cast a contact.
+			constants.suppressMovingContacts = !settings.characterCasters && slot.moving &&
+			                                   (slot.moving->actorSource || slot.moving->playerSource);
 			constants.publishRaw = !slot.work;
 			constants.samples = uint32_t(std::round(settings.samples));
 			constants.filter = settings.filter;

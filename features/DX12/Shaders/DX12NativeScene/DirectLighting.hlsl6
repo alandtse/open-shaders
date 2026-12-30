@@ -49,7 +49,7 @@ cbuffer DirectInputs : register(b0)
 	uint Exterior, ReuseScreen;
 	IlluminationReceiver::FilterSettings Filter;
 	uint PublishRaw, WarmVolume, VolumeCount, ExposedVolume;
-	uint ChangedOccluders;
+	uint ChangedOccluders, SuppressMovingContacts;
 };
 
 cbuffer FilterInputs : register(b1)
@@ -747,7 +747,7 @@ float LampIntensity(uint2 pixel, uint guide)
 	receiver.distance = distance;
 	receiver.noise = Random::f1(random);
 	receiver.enabled = ContactLength > 0;
-	receiver.nearMover = HasMoving && MoverInContactRange(id.xy, distance);
+	receiver.nearMover = HasMoving && !SuppressMovingContacts && MoverInContactRange(id.xy, distance);
 	float4 visibility = 1;
 	float4 blocked = 0;
 	float unshadowed;

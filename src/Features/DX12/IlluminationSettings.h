@@ -2,6 +2,7 @@
 
 #include "../../../package/Shaders/Common/DirectLightingABI.hlsli"
 #include "../../../package/Shaders/Common/IlluminationHit.hlsli"
+#include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "../../../package/Shaders/Common/NativeReceiverGrid.hlsli"
 #include "AdaptiveWorkloadBudget.h"
 #include "Utils/MathUtils.h"
@@ -110,6 +111,8 @@ namespace DX12
 		ReconstructionMode mode = ReconstructionMode::Native;
 		NativeFilterSettings filter = kFilter;
 		bool sizeByReach = true;
+		bool characterReceivers = true;
+		bool characterCasters = true;
 		bool contactShadows = true;
 		bool colouredShadows = true;
 		bool glowLamps = true;
@@ -122,11 +125,17 @@ namespace DX12
 		float fixtureClearance = 32.0f;
 		float authoredFill = 0.0f;
 		bool operator==(const DirectLightingSettings&) const = default;
+
+		[[nodiscard]] constexpr uint32_t CharacterMask() const
+		{
+			return (characterReceivers ? DX12Native::kDynamicReceiver : 0u) |
+			       (characterCasters ? DX12Native::kDynamicCaster : 0u);
+		}
 	};
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(
 		DirectLightingSettings, enabled, allLampsCastShadows, shadows, dominantLight, stochastic, mode, filter, samples, lampSize, sunSoftness, fixtureClearance,
-		sizeByReach, contactShadows, colouredShadows, glowLamps, contactLength, microShadows, glowStrength, authoredFill)
+		sizeByReach, characterReceivers, characterCasters, contactShadows, colouredShadows, glowLamps, contactLength, microShadows, glowStrength, authoredFill)
 
 	/** @brief Loads valid overrides individually, falling back to defaults for missing or malformed values. */
 	inline void from_json(const nlohmann::json& input, DirectLightingSettings& values)
@@ -154,6 +163,8 @@ namespace DX12
 		ReadReconstructionMode(input, "mode", values.mode);
 		ReadReconstructionFilter(input, "filter", values.filter, values.filter.kFrames.maximum);
 		toggle("sizeByReach", values.sizeByReach);
+		toggle("characterReceivers", values.characterReceivers);
+		toggle("characterCasters", values.characterCasters);
 		toggle("contactShadows", values.contactShadows);
 		toggle("colouredShadows", values.colouredShadows);
 		toggle("glowLamps", values.glowLamps);
@@ -227,10 +238,12 @@ namespace DX12
 		{
 			using namespace DX12Native;
 			auto lighting = direct;
-		lighting.mode = old.direct.mode;
-		lighting.filter = old.direct.filter;
-		lighting.samples = old.direct.samples;
-		uint32_t mask = lighting != old.direct ? kHitGI | kHitReflection : 0u;
+			lighting.mode = old.direct.mode;
+			lighting.filter = old.direct.filter;
+			lighting.samples = old.direct.samples;
+			uint32_t mask = lighting != old.direct ? kHitGI | kHitReflection : 0u;
+			if (direct.characterReceivers != old.direct.characterReceivers)
+				mask |= kHitAO;
 			if (TraceGI() != old.TraceGI() || giMode != old.giMode || giTrace != old.giTrace || giNative != old.giNative || giStrength != old.giStrength ||
 				giDistance != old.giDistance || offscreenGI != old.offscreenGI || secondaryShadows != old.secondaryShadows)
 				mask |= kHitGI;

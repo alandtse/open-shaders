@@ -78,6 +78,17 @@ The renderer identifies supported stock and EmbersHD layers by texture, palette 
 
 **Direct lighting** handles local lamps and the dominant directional light indoors and outdoors. For a comparison with the same lighting and no visibility tests, leave **Direct lighting** enabled and turn **Cast shadows** off. This binds full visibility, skips the direct shadow dispatch and disables shadow rays at secondary hits. GI, reflections and AO remain available. Selecting Off in the denoiser instead shows raw traced shadows.
 
+To isolate a dark duplicate, leave **Direct lighting** and **Cast shadows** on. The two character controls default to on and apply to the player and NPCs, including equipment. The visible models stay in the raster pass in every combination.
+
+| Character ray visibility | Character shadow casting | What the rays see |
+| --- | --- | --- |
+| On | On | Normal character hits and shadows |
+| Off | On | Camera, GI, reflection and AO rays pass through characters. Characters still block light. |
+| On | Off | Characters remain visible to rays but no longer block lamp or sun rays. |
+| Off | Off | Both tests ignore characters. Rigid objects retain their normal ray masks. |
+
+The initial traversal still supplies depth from its nearest eligible hit. With visibility on and casting off, the contact pass skips moving objects because the signed depth distinguishes movers from static surfaces but cannot identify individual actors. Static contacts stay enabled.
+
 With shadows enabled, disabling direct lighting or encountering a direct pass failure selects the older per-light visibility path. It can take time to repopulate the light inventory. Raster shadow maps return if delivery stops. Standalone **RT Shadows** retains its own controls and tracing path.
 
 The pass samples lamps in proportion to their unshadowed contribution and stores the share of lamp light (RGB) and sunlight (A) that arrives. Materials evaluate their own BRDF and multiply by it. Fog, particles, water, grass and the first-person view read the same ratio from three camera-centered 96³ grids with 8, 24 and 80 unit cells. Shadows on them are therefore coarser away from the camera.

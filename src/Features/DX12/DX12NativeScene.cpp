@@ -977,7 +977,8 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	const bool auditMovers = developer && globals::features::dx12Control.ExecutesRaytracedIllumination() &&
 	                         coverageAudit.load(std::memory_order_relaxed);
 	characterCasters->Publish(*backend, frame, built->scope,
-		DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval, auditMovers);
+		DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval, auditMovers,
+		illuminationMode ? frameIllumination.direct.CharacterMask() : DX12Native::kMovingGeometry);
 	if (illuminationMode && characterCasters->IncompleteSnapshot())
 		return runtime->shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoFreeSlot);
 	auto characters = characterCasters->Get(frame, built->scope);

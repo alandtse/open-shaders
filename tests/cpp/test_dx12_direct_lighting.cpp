@@ -41,6 +41,29 @@ TEST_CASE("Direct lighting settings survive old and damaged profiles", "[dx12][d
 	CHECK(json{ { "direct", 3 } }.get<IlluminationSettings>().direct == DX12::DirectLightingSettings{});
 }
 
+TEST_CASE("Character visibility and shadow casting select independent ray masks", "[dx12][direct]")
+{
+	using DX12::IlluminationSettings;
+	using nlohmann::json;
+	const IlluminationSettings defaults;
+	CHECK(defaults.direct.CharacterMask() == kMovingGeometry);
+	const auto legacy = json{ { "direct", { { "characterReceivers", nullptr }, { "characterCasters", "off" } } } }.get<IlluminationSettings>();
+	CHECK(legacy.direct.CharacterMask() == kMovingGeometry);
+
+	auto settings = defaults;
+	settings.direct.characterReceivers = false;
+	CHECK(settings.direct.CharacterMask() == kDynamicCaster);
+	CHECK(settings.HistoryResetMask(defaults) == (kHitGI | kHitAO | kHitReflection));
+	CHECK(json(settings).get<IlluminationSettings>() == settings);
+	settings.direct.characterCasters = false;
+	CHECK(settings.direct.CharacterMask() == 0u);
+	CHECK(json(settings).get<IlluminationSettings>() == settings);
+	settings.direct.characterReceivers = true;
+	CHECK(settings.direct.CharacterMask() == kDynamicReceiver);
+	CHECK(settings.HistoryResetMask(defaults) == (kHitGI | kHitReflection));
+	CHECK(json(settings).get<IlluminationSettings>() == settings);
+}
+
 TEST_CASE("Shadow maps return whenever traced visibility stops arriving", "[dx12][direct]")
 {
 	ShadowMapReplacement replacement;

@@ -1342,6 +1342,7 @@ namespace DX12Native
 			refreshedMoverFrame = UINT32_MAX;
 			incompleteSnapshot = false;
 			combined.reset();
+			actorMask = kMovingGeometry;
 			for (auto& actor : actorFrames)
 				actor.reset();
 			attemptedFrame = attemptedActorFrame = UINT32_MAX;
@@ -1366,6 +1367,9 @@ namespace DX12Native
 				return nullptr;
 			if (combined && combined->Submitted(frame, scope))
 				return combined;
+			// A standalone actor TLAS always exposes both roles.
+			if (actorMask != kMovingGeometry)
+				return nullptr;
 			for (const auto& actor : actorFrames)
 				if (actor && actor->Submitted(frame, scope))
 					return actor;
@@ -1475,10 +1479,15 @@ namespace DX12Native
 
 		/** @brief Publishes rigid mover casters for the current frame. */
 		void Publish(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval,
-			bool auditMovers = false)
+			bool auditMovers, uint32_t requestedActorMask)
 		{
 			if (!scope)
 				return;
+			if (actorMask != requestedActorMask) {
+				actorMask = requestedActorMask;
+				combined.reset();
+				++actorRevision;
+			}
 			RefreshKnownMovers(frame, scope);
 			HarvestActorWork(scope);
 			if (captureIllumination && !pipeline && Startup::Pending(backend.d3d12Device.get(), Startup::Stage::Skinning)) {
@@ -2069,10 +2078,11 @@ namespace DX12Native
 		void PublishMovers(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, bool auditMovers)
 		{
 			const bool hasMovers = moverFrame == frame && moverScope == scope && !movers.empty();
-			const auto npc = actorFrames[0] && actorFrames[0]->Submitted(frame, scope) ? actorFrames[0] : nullptr;
-			const auto player = actorFrames[1] && actorFrames[1]->Submitted(frame, scope) ? actorFrames[1] : nullptr;
+			const auto npc = actorMask && actorFrames[0] && actorFrames[0]->Submitted(frame, scope) ? actorFrames[0] : nullptr;
+			const auto player = actorMask && actorFrames[1] && actorFrames[1]->Submitted(frame, scope) ? actorFrames[1] : nullptr;
 			incompleteSnapshot = false;
-			if (!hasMovers && !(npc && player)) {
+			const bool combineActors = (npc && player) || (actorMask != kMovingGeometry && (npc || player));
+			if (!hasMovers && !combineActors) {
 				combined.reset();
 				return;
 			}
@@ -2163,7 +2173,7 @@ namespace DX12Native
 					D3D12_RAYTRACING_INSTANCE_DESC instance{};
 					instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
 					instance.InstanceID = UINT(instances.size());
-					instance.InstanceMask = kDynamicReceiver | kDynamicCaster;
+					instance.InstanceMask = actorMask;
 					if (actor->HasCutout()) {
 						instance.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;
 						next->hasCutout = true;
@@ -2245,7 +2255,7 @@ namespace DX12Native
 					next->bounds.Include(CasterBounds::Transform(mesh.localBounds, mover.transform));
 					++next->rigidInstances;
 				}
-				if (!next->rigidInstances && !(npc && player)) {
+				if (!next->rigidInstances && !combineActors) {
 					DX::ThrowIfFailed(cmd->Close());
 					return;
 				}
@@ -2378,6 +2388,7 @@ namespace DX12Native
 		uint32_t attemptedActorFrame = UINT32_MAX, attemptedActorScope = 0;
 		uint32_t moverFrame = UINT32_MAX, refreshedMoverFrame = UINT32_MAX;
 		uint64_t moverRevision = 0, attemptedMoverRevision = 0;
+		uint32_t actorMask = kMovingGeometry;
 		uint64_t actorRevision = 0, attemptedActorRevision = 0;
 		std::vector<const RE::BSGeometry*> seenMovers;
 		std::string failure;
