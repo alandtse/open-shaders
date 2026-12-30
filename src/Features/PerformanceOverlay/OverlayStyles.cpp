@@ -100,6 +100,8 @@ namespace
 		float budgetGB = 0.0f;
 	};
 
+	constexpr float kBytesPerGB = 1024.0f * 1024.0f * 1024.0f;
+
 	std::optional<VRAMInfo> QueryVRAM()
 	{
 		if (!globals::menu)
@@ -110,7 +112,6 @@ namespace
 		DXGI_QUERY_VIDEO_MEMORY_INFO info{};
 		if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) || info.Budget == 0)
 			return std::nullopt;
-		constexpr float kBytesPerGB = 1024.0f * 1024.0f * 1024.0f;
 		return VRAMInfo{ info.CurrentUsage / kBytesPerGB, info.Budget / kBytesPerGB };
 	}
 
@@ -590,9 +591,8 @@ void PerformanceOverlay::DrawClassicStyle(const std::vector<DrawCallRow>& mainRo
 	}
 
 	if (const auto* ledger = Util::VideoMemoryTracker::GetLedger(); ledger && settings.ShowVideoMemory) {
-		constexpr double kBytesPerGB = 1024.0 * 1024.0 * 1024.0;
 		heading(T(TKEY("video_memory"), "VRAM Breakdown"),
-			I18n::GetSingleton()->Format(TKEY("video_memory_allocated"), { { "size", std::format("{:.2f} {}", static_cast<double>(ledger->TotalBytes()) / kBytesPerGB, kUnitGB) } }, "{size} allocated"));
+			I18n::GetSingleton()->Format(TKEY("video_memory_allocated"), { { "size", std::format("{:.2f} {}", ledger->TotalBytes() / kBytesPerGB, kUnitGB) } }, "{size} allocated"));
 		DrawVideoMemory(width);
 	}
 }
