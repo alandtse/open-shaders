@@ -131,6 +131,7 @@ private:
 	struct DiskCache
 	{
 		WorldSpaceHeader header;
+		WaterCacheBuild::TerrainGrid grid;
 		std::vector<Instruction> instructions;
 	};
 
@@ -138,6 +139,7 @@ private:
 	struct RuntimeCache
 	{
 		WorldSpaceHeader header;
+		WaterCacheBuild::TerrainGrid grid;
 		// LODLevel -> LODChunk -> Instructions
 		std::vector<std::vector<std::vector<Instruction>>> instructions;
 
@@ -228,10 +230,10 @@ private:
 	static void GenerateInstructions(int32_t lodLevel, DiskCache& diskCache, const std::vector<CellData>& cellData, int32_t& instructionCount);
 	static bool TryBuildRuntimeCache(const DiskCache& diskCache, RuntimeCache& cache);
 	static std::vector<RE::TESWorldSpace*> GetValidWorldSpaces();
-	static void GetLODCoords(int32_t lodLevel, int32_t x, int32_t y, int32_t& outX, int32_t& outY);
+	static WaterCacheBuild::TerrainGrid GetTerrainGrid(const RE::TESWorldSpace* worldSpace);
 
 	static bool TryGetCellData(RE::TESWorldSpace* worldSpace, WaterCacheBuild::FileReaders<RE::TESFileArray>& files, int32_t x, int32_t y, RE::FormID& outFormID, float& outWaterHeight, float& outLandHeight, bool resolveFormID);
-	static void ReadWaterData(RE::TESFile* file, float& waterHeight, RE::FormID& formID);
+	static void ReadWaterData(RE::TESFile* file, stl::enumeration<RE::TESObjectCELL::Flag, uint16_t>& cellFlags, float& waterHeight, RE::FormID& formID);
 	static void ReadMinLandHeightData(RE::TESFile* file, float& minHeight);
 
 	template <class T>

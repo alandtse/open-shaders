@@ -118,9 +118,9 @@ std::vector<WaterCache::Instruction>* WaterCache::RuntimeCache::GetInstructions(
 
 	const auto& bounds = header.bounds;
 	int32_t lodCellX, lodCellY, lodMinX, lodMinY, lodMaxX, lodMaxY;
-	GetLODCoords(lodLevel, x, y, lodCellX, lodCellY);
-	GetLODCoords(lodLevel, bounds.minX, bounds.minY, lodMinX, lodMinY);
-	GetLODCoords(lodLevel, bounds.maxX, bounds.maxY, lodMaxX, lodMaxY);
+	grid.GetChunk(lodLevel, x, y, lodCellX, lodCellY);
+	grid.GetChunk(lodLevel, bounds.minX, bounds.minY, lodMinX, lodMinY);
+	grid.GetChunk(lodLevel, bounds.maxX, bounds.maxY, lodMaxX, lodMaxY);
 	// A column past the edge would otherwise index a chunk of the next row
 	if (lodCellX < lodMinX || lodCellX > lodMaxX || lodCellY < lodMinY || lodCellY > lodMaxY)
 		return nullptr;
@@ -236,6 +236,7 @@ bool WaterCache::LoadCaches()
 
 		logger::debug("[Unified Water] [Cache] Loaded cache for {} - Bounds {},{}  {},{} - Instructions {}", editorID, diskCache.header.bounds.minX, diskCache.header.bounds.minY, diskCache.header.bounds.maxX, diskCache.header.bounds.maxY, diskCache.header.dataCount);
 
+		diskCache.grid = GetTerrainGrid(worldSpace);
 		auto newCache = std::make_unique<RuntimeCache>();
 		if (!TryBuildRuntimeCache(diskCache, *newCache)) {
 			logger::warn("[Unified Water] [Cache] Failed to build runtime cache for {}", key);
@@ -387,6 +388,7 @@ bool WaterCache::BuildDiskCache(RE::TESWorldSpace* worldSpace, DiskCache& diskCa
 	const auto t0 = std::chrono::steady_clock::now();
 
 	diskCache.header = {};
+	diskCache.grid = GetTerrainGrid(worldSpace);
 	diskCache.instructions = {};
 	auto& hdr = diskCache.header;
 	auto& [minX, minY, maxX, maxY] = diskCache.header.bounds;
@@ -551,10 +553,11 @@ void WaterCache::GenerateInstructions(const int32_t lodLevel, DiskCache& diskCac
 {
 	instructionCount = 0;
 	const auto& hdr = diskCache.header;
+	const auto& grid = diskCache.grid;
 	const auto& [minX, minY, maxX, maxY] = hdr.bounds;
 	int32_t lodMinX, lodMinY, lodMaxX, lodMaxY;
-	GetLODCoords(lodLevel, minX, minY, lodMinX, lodMinY);
-	GetLODCoords(lodLevel, maxX, maxY, lodMaxX, lodMaxY);
+	grid.GetChunk(lodLevel, minX, minY, lodMinX, lodMinY);
+	grid.GetChunk(lodLevel, maxX, maxY, lodMaxX, lodMaxY);
 
 	auto& instructions = diskCache.instructions;
 	instructions.reserve(lodLevel == 4 ? cellData.size() : cellData.size() / 5);
@@ -564,8 +567,10 @@ void WaterCache::GenerateInstructions(const int32_t lodLevel, DiskCache& diskCac
 	for (int32_t lodY = lodMinY; lodY <= lodMaxY; ++lodY) {
 		for (int32_t lodX = lodMinX; lodX <= lodMaxX; ++lodX) {
 			// Chunk base coordinates
-			const int32_t baseX = lodX * lodLevel - minX;
-			const int32_t baseY = lodY * lodLevel - minY;
+			int32_t baseX, baseY;
+			grid.GetBaseCell(lodLevel, lodX, lodY, baseX, baseY);
+			baseX -= minX;
+			baseY -= minY;
 
 			int32_t cellsRemaining = lodLevel * lodLevel;
 			std::ranges::fill(processed, false);
@@ -694,9 +699,11 @@ bool WaterCache::TryBuildRuntimeCache(const DiskCache& diskCache, RuntimeCache& 
 	cache.instructions = std::vector<std::vector<std::vector<Instruction>>>(4);
 
 	const auto& hdr = diskCache.header;
+	const auto& grid = diskCache.grid;
 	const auto& [minX, minY, maxX, maxY] = hdr.bounds;
 
 	cache.header = hdr;
+	cache.grid = grid;
 
 	size_t diskReadIndex = 0;
 	int32_t skippedInvalidInstructionCount = 0;
@@ -707,8 +714,8 @@ bool WaterCache::TryBuildRuntimeCache(const DiskCache& diskCache, RuntimeCache& 
 
 		const int32_t lodLevel = 1 << (lodLevelIdx + 2);
 		int32_t lodMinX, lodMinY, lodMaxX, lodMaxY;
-		GetLODCoords(lodLevel, minX, minY, lodMinX, lodMinY);
-		GetLODCoords(lodLevel, maxX, maxY, lodMaxX, lodMaxY);
+		grid.GetChunk(lodLevel, minX, minY, lodMinX, lodMinY);
+		grid.GetChunk(lodLevel, maxX, maxY, lodMaxX, lodMaxY);
 		const int32_t lodWidth = lodMaxX - lodMinX + 1;
 		const int32_t lodHeight = lodMaxY - lodMinY + 1;
 
@@ -727,7 +734,7 @@ bool WaterCache::TryBuildRuntimeCache(const DiskCache& diskCache, RuntimeCache& 
 			}
 
 			int32_t lodX, lodY;
-			GetLODCoords(lodLevel, instruction.x, instruction.y, lodX, lodY);
+			grid.GetChunk(lodLevel, instruction.x, instruction.y, lodX, lodY);
 			lodX -= lodMinX;
 			lodY -= lodMinY;
 
@@ -791,10 +798,13 @@ std::vector<RE::TESWorldSpace*> WaterCache::GetValidWorldSpaces()
 	return validWorldSpaces;
 }
 
-void WaterCache::GetLODCoords(const int32_t lodLevel, const int32_t x, const int32_t y, int32_t& outX, int32_t& outY)
+WaterCacheBuild::TerrainGrid WaterCache::GetTerrainGrid(const RE::TESWorldSpace* worldSpace)
 {
-	outX = x >= 0 ? x / lodLevel : (x - (lodLevel - 1)) / lodLevel;
-	outY = y >= 0 ? y / lodLevel : (y - (lodLevel - 1)) / lodLevel;
+	const auto* terrainManager = worldSpace->GetTerrainManager();
+	if (!terrainManager)
+		return {};
+
+	return { terrainManager->minCellX, terrainManager->minCellY };
 }
 
 bool WaterCache::TryGetCellData(RE::TESWorldSpace* worldSpace, WaterCacheBuild::FileReaders<RE::TESFileArray>& files, const int32_t x, const int32_t y, RE::FormID& outFormID, float& outWaterHeight, float& outLandHeight, bool resolveFormID)
@@ -803,32 +813,37 @@ bool WaterCache::TryGetCellData(RE::TESWorldSpace* worldSpace, WaterCacheBuild::
 	outWaterHeight = FLT_MAX;
 	outLandHeight = FLT_MAX;
 
+	using CellFlag = RE::TESObjectCELL::Flag;
+	stl::enumeration<CellFlag, uint16_t> cellFlags;
 	const bool foundLandData = files.ReadCell(
 		worldSpace, x, y,
 		[&](RE::TESFile* file) {
-			ReadWaterData(file, outWaterHeight, outFormID);
+			ReadWaterData(file, cellFlags, outWaterHeight, outFormID);
 			if (resolveFormID && outFormID)
 				outFormID = file->GetRuntimeFormID(outFormID);
 		},
 		[&](RE::TESFile* file) { ReadMinLandHeightData(file, outLandHeight); });
 
-	if (!foundLandData) {
+	if (!WaterCacheBuild::CanHaveDistantWater(foundLandData, cellFlags.all(CellFlag::kHasWater), cellFlags.all(CellFlag::kNoLODWater))) {
 		outFormID = 0;
 		outWaterHeight = FLT_MIN;
 		outLandHeight = 0;
 		return false;
 	}
 
-	if (outWaterHeight == FLT_MAX)
-		outWaterHeight = worldSpace->defaultWaterHeight;
+	outWaterHeight = WaterCacheBuild::ResolveWaterHeight(outWaterHeight, worldSpace->defaultWaterHeight);
 	if (outLandHeight == FLT_MAX)
 		outLandHeight = worldSpace->defaultLandHeight;
 
 	return true;
 }
 
-void WaterCache::ReadWaterData(RE::TESFile* file, float& waterHeight, RE::FormID& formID)
+void WaterCache::ReadWaterData(RE::TESFile* file, stl::enumeration<RE::TESObjectCELL::Flag, uint16_t>& cellFlags, float& waterHeight, RE::FormID& formID)
 {
+	// ReadData zeroes the last byte when asked for less than the whole subrecord, so both flag bytes are read
+	if (file->SeekNextSubrecordType(Util::FCC("DATA")))
+		file->ReadData(&cellFlags, sizeof(cellFlags));
+
 	if (!file->SeekNextSubrecordType(Util::FCC("XCLW")))
 		return;
 

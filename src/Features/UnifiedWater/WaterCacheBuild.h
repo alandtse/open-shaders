@@ -7,6 +7,44 @@
 
 namespace WaterCacheBuild
 {
+	/** Skyrim reads a stored cell water height from here up as "use the worldspace's height". */
+	constexpr float kUseWorldWaterHeight = 2147483600.0f;
+
+	/** Returns the water height Skyrim uses for a cell. */
+	constexpr float ResolveWaterHeight(float cellHeight, float worldHeight)
+	{
+		return cellHeight < kUseWorldWaterHeight ? cellHeight : worldHeight;
+	}
+
+	/** Decides whether a cell can have distant water; without a landscape, its flags have to ask for it. */
+	constexpr bool CanHaveDistantWater(bool hasLandscape, bool hasWater, bool noDistantWater)
+	{
+		return hasLandscape || (hasWater && !noDistantWater);
+	}
+
+	/** Divides a worldspace into distant terrain chunks, counted from the corner cell in its .lod file. */
+	struct TerrainGrid
+	{
+		std::int32_t originX{};
+		std::int32_t originY{};
+
+		/** Finds the chunk that holds a cell. */
+		constexpr void GetChunk(std::int32_t lodLevel, std::int32_t x, std::int32_t y, std::int32_t& outX, std::int32_t& outY) const
+		{
+			x -= originX;
+			y -= originY;
+			outX = x >= 0 ? x / lodLevel : (x - (lodLevel - 1)) / lodLevel;
+			outY = y >= 0 ? y / lodLevel : (y - (lodLevel - 1)) / lodLevel;
+		}
+
+		/** Finds the south-west cell of a chunk. */
+		constexpr void GetBaseCell(std::int32_t lodLevel, std::int32_t chunkX, std::int32_t chunkY, std::int32_t& outX, std::int32_t& outY) const
+		{
+			outX = chunkX * lodLevel + originX;
+			outY = chunkY * lodLevel + originY;
+		}
+	};
+
 	/** Reports exactly one outcome even when a detached worldspace task throws. */
 	template <class Build, class Finish>
 	void RunTask(Build&& build, Finish&& finish)

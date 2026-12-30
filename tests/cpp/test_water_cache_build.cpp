@@ -45,6 +45,68 @@ TEST_CASE("Detached water cache tasks report each outcome once", "[water][cache]
 	CHECK(reason == expected);
 }
 
+TEST_CASE("Cells without their own water height use the worldspace's", "[water][cache]")
+{
+	constexpr float worldHeight = -14000.0f;
+	CHECK(WaterCacheBuild::ResolveWaterHeight(-9408.0f, worldHeight) == -9408.0f);
+	CHECK(WaterCacheBuild::ResolveWaterHeight(0.0f, worldHeight) == 0.0f);
+	constexpr float largestOwnHeight = 2147483520.0f;
+	constexpr float missingHeight = 3.402823466e+38f;
+	CHECK(WaterCacheBuild::ResolveWaterHeight(largestOwnHeight, worldHeight) == largestOwnHeight);
+	CHECK(WaterCacheBuild::ResolveWaterHeight(WaterCacheBuild::kUseWorldWaterHeight, worldHeight) == worldHeight);
+	CHECK(WaterCacheBuild::ResolveWaterHeight(4294953216.0f, worldHeight) == worldHeight);
+	CHECK(WaterCacheBuild::ResolveWaterHeight(missingHeight, worldHeight) == worldHeight);
+}
+
+TEST_CASE("Cells without a landscape need their flags to ask for distant water", "[water][cache]")
+{
+	using WaterCacheBuild::CanHaveDistantWater;
+	CHECK(CanHaveDistantWater(false, true, false));
+	CHECK_FALSE(CanHaveDistantWater(false, true, true));
+	CHECK_FALSE(CanHaveDistantWater(false, false, false));
+	CHECK_FALSE(CanHaveDistantWater(false, false, true));
+	for (const bool hasWater : { false, true })
+		for (const bool noDistantWater : { false, true })
+			CHECK(CanHaveDistantWater(true, hasWater, noDistantWater));
+}
+
+TEST_CASE("Distant terrain chunks are counted from the worldspace's corner cell", "[water][cache]")
+{
+	constexpr std::array grids{
+		WaterCacheBuild::TerrainGrid{ 0, 0 },
+		WaterCacheBuild::TerrainGrid{ -96, -96 },
+		WaterCacheBuild::TerrainGrid{ -50, -50 },
+		WaterCacheBuild::TerrainGrid{ 0, -21 },
+		WaterCacheBuild::TerrainGrid{ 3, 5 },
+	};
+	for (const auto& grid : grids) {
+		for (const std::int32_t lodLevel : { 4, 8, 16, 32 }) {
+			CAPTURE(grid.originX, grid.originY, lodLevel);
+			std::int32_t chunkX, chunkY;
+			grid.GetChunk(lodLevel, grid.originX, grid.originY, chunkX, chunkY);
+			CHECK((chunkX == 0 && chunkY == 0));
+
+			for (std::int32_t offset = -2 * lodLevel; offset <= 2 * lodLevel; ++offset) {
+				const std::int32_t x = grid.originX + offset, y = grid.originY - offset;
+				std::int32_t baseX, baseY;
+				grid.GetChunk(lodLevel, x, y, chunkX, chunkY);
+				grid.GetBaseCell(lodLevel, chunkX, chunkY, baseX, baseY);
+				CAPTURE(x, y);
+				CHECK((x >= baseX && x < baseX + lodLevel));
+				CHECK((y >= baseY && y < baseY + lodLevel));
+				CHECK((baseX - grid.originX) % lodLevel == 0);
+				CHECK((baseY - grid.originY) % lodLevel == 0);
+			}
+		}
+	}
+
+	std::int32_t baseX, baseY, chunkX, chunkY;
+	constexpr WaterCacheBuild::TerrainGrid apocrypha{ -50, -50 };
+	apocrypha.GetChunk(4, -47, -46, chunkX, chunkY);
+	apocrypha.GetBaseCell(4, chunkX, chunkY, baseX, baseY);
+	CHECK((baseX == -50 && baseY == -46));
+}
+
 TEST_CASE("Worldspace workers serialize native reads across plugins", "[water][cache]")
 {
 	std::atomic_flag busy{};
