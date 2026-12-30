@@ -118,19 +118,24 @@ class ArchitectureLintTests(unittest.TestCase):
         "Water",
     }
 
+    NAMES_WITHOUT_A_PREFIX = {"EditorUI", "Effects", "TexturePreview", "blur 1", "blur 2", "downsample"}
+
     def test_pass_and_resource_names_resolve_to_a_feature(self):
         # A name nobody owns is missing from its feature's cost chip and video memory.
         source = {path: path.read_text(encoding="utf-8", errors="replace") for path in sorted((ROOT / "src").rglob("*")) if path.suffix in {".cpp", ".h", ".inl"} and path.name != "GpuPass.h"}
         named = r"\b(?:CS_GPU_PASS\w*|SetResourceName|Create\w*Texture\w*|(?:Buffer|ConstantBuffer|StructuredBuffer|Texture[123]D|WrappedResource)>?)\("
         short_names = set()
         prefixes = set()
+        unprefixed = set()
         for text in source.values():
             short_names.update(re.findall(r'GetShortName\(\)[^"{]*override\s*\{\s*return\s+"(\w+)"', text))
             prefixes.update(re.findall(named + r'[^";]*"(\w+)::', text))
+            unprefixed.update(re.findall(named + r'(?:[^"();{]|\([^()]*\))*"(\w[\w ]*)"', text))
         aliases = dict(re.findall(r'Alias\{ "(\w+)", "(\w+)" \}', source[ROOT / "src/Utils/FeatureNames.h"]))
         self.assertEqual(set(aliases.values()) - short_names, set(), "aliases in Utils/FeatureNames.h must name a real feature")
         self.assertEqual(set(aliases) & short_names, set(), "these are features already and need no alias")
         self.assertEqual(prefixes - short_names - set(aliases), self.NAMES_WITHOUT_A_FEATURE, "start the name with the feature's short name, or add an alias in Utils/FeatureNames.h")
+        self.assertEqual(unprefixed, self.NAMES_WITHOUT_A_PREFIX, "name passes and resources Feature::Name")
 
     def test_eye_count_and_width_use_the_shared_helpers(self):
         # Hand-rolled eye math drifts per feature: use Util::EyeCount()/EyeWidth() (Utils/Game.h).
