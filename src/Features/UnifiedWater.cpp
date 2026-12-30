@@ -23,6 +23,7 @@ namespace
 {
 	bool WriteHashFile(const std::filesystem::path& path, uint64_t hash);
 	UnifiedWater::PostSetupGeometryObserver postSetupGeometryObserver{};
+	constexpr auto kTileName = "CS_UnifiedWater_Tile";
 
 	bool IsInteriorCellActive()
 	{
@@ -141,6 +142,20 @@ namespace
 		if (static_cast<std::uint32_t>(it - entries.begin()) < firstNew && entry->GetRefCount() != 1)
 			return;
 		EraseEntry(entries, it);
+	}
+
+	void ShowAllSegments(RE::BSSubIndexTriShape* shape)
+	{
+		static REL::Relocation<decltype(&ShowAllSegments)> func{ RELOCATION_ID(75026, 76788) };
+		func(shape);
+	}
+
+	RE::TESWaterForm* GetOriginalLODWaterForm(const RE::TESWorldSpace* worldSpace)
+	{
+		constexpr RE::FormID kDefaultWaterFormID = 0x18;
+		if (worldSpace->flags.any(RE::TESWorldSpace::Flag::kNoLODWater))
+			return nullptr;
+		return worldSpace->lodWater ? worldSpace->lodWater : RE::TESForm::LookupByID<RE::TESWaterForm>(kDefaultWaterFormID);
 	}
 
 	/** @brief The BSWaterShaderProperty on @p geometry, or nullptr when it has another shader property. */
@@ -410,6 +425,9 @@ namespace
 	constexpr int kShareRetries = 3;
 	constexpr DWORD kShareRetryDelayMs = 50;
 
+	/** Raise when the same plugins and plugin version must produce different cached tiles. */
+	constexpr std::uint32_t kCacheRevision = 1;
+
 	bool ReadHashFile(const std::filesystem::path& path, uint64_t& outHash)
 	{
 		for (int attempt = 0; attempt < kShareRetries; ++attempt) {
@@ -490,6 +508,7 @@ bool UnifiedWater::LoadOrderChanged(uint64_t& hash)
 	}
 
 	hash = Util::Fnv1a64(Plugin::VERSION.string(), hash);
+	Util::AppendFnv1a64LittleEndian(hash, kCacheRevision);
 
 	// Data/ root is subject to a persistent external lock while the game runs (reproduced:
 	// writes fail with ERROR_SHARING_VIOLATION for the whole session, unrelated to our own
@@ -658,6 +677,12 @@ void UnifiedWater::BGSTerrainNode_UpdateWaterMeshSubVisibility::thunk(const RE::
 		if (!child)
 			continue;
 
+		const bool hidesLoadedCellsBySegment = child->AsSubIndexTriShape() != nullptr;
+		if (hidesLoadedCellsBySegment) {
+			func(node, waterParent);
+			return;
+		}
+
 		int32_t x, y;
 		Util::WorldToCell(child->world.translate, x, y);
 
@@ -697,6 +722,7 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 	RE::NiPointer<RE::BSMultiBoundNode> water;
 	// Keeps the backing RuntimeCache alive for as long as `built` holds pointers into it.
 	WaterCache::InstructionResult instructionResult;
+	WaterCache::Instruction originalWater;
 
 	if (singleton.IsWaterDataReady() && block && block->doneLoading && !block->attached && block->chunk && block->waterNode) {
 		// Keep terrain water alive while moving it out of its owning node
@@ -713,62 +739,52 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 
 		instructionResult = singleton.waterCache.GetInstructions(worldSpace, lodLevel, node->baseCellX, node->baseCellY);
 		const auto instructions = instructionResult.instructions;
-		if (!instructions) {
+		if (!instructions)
 			logger::debug("[Unified Water] No instructions found for {} chunk at {}, {}", worldSpace->GetFormEditorID(), node->baseCellX, node->baseCellY);
-			// Reattach the saved node before falling back to vanilla
-			block->chunk->AttachChild(water.get(), true);
-			func(block);
-			singleton.UpdateWaterLODCull();
-			return;
-		}
 
-		bool hasInstruction = false;
-		for (const auto& instruction : *instructions) {
-			if (instruction.form.ptr) {
-				hasInstruction = true;
-				break;
+		const bool hasInstruction = instructions && std::ranges::any_of(*instructions, [](const auto& instruction) { return instruction.form.ptr != nullptr; });
+		if (hasInstruction) {
+			// Detach by index because DetachChild mutates the child list
+			auto count = water->GetChildren().size();
+			while (count > 0) {
+				const auto child = water->GetChildren()[count - 1];
+				if (child) {
+					waterSystem->RemoveWater(child.get());
+				}
+				water->DetachChildAt(--count);
 			}
-		}
 
-		if (!hasInstruction) {
-			// Empty instruction sets mean this block should stay vanilla
-			block->chunk->AttachChild(water.get(), true);
-			func(block);
-			singleton.UpdateWaterLODCull();
-			return;
-		}
+			for (auto& instruction : *instructions) {
+				if (!instruction.form.ptr)
+					continue;
 
-		// Detach by index because DetachChild mutates the child list
-		auto count = water->GetChildren().size();
-		while (count > 0) {
-			const auto child = water->GetChildren()[count - 1];
-			if (child) {
-				waterSystem->RemoveWater(child.get());
+				RE::NiCloningProcess cloningProcess;
+
+				RE::BSTriShape* shape = singleton.waterMesh->CreateClone(cloningProcess)->AsTriShape();
+
+				const auto posX = (instruction.x - node->baseCellX) * 4096.0f + instruction.size * 2048.0f;
+				const auto posY = (instruction.y - node->baseCellY) * 4096.0f + instruction.size * 2048.0f;
+				shape->local.scale = static_cast<float>(instruction.size);
+				shape->local.translate = { posX, posY, instruction.waterHeight };
+				shape->name = kTileName;
+
+				water->AttachChild(shape, true);
+				built.emplace_back(shape, &instruction);
+
+				block->waterAttached = true;
 			}
-			water->DetachChildAt(--count);
-		}
-
-		for (auto& instruction : *instructions) {
-			if (!instruction.form.ptr)
-				continue;
-
-			RE::NiCloningProcess cloningProcess;
-
-			RE::BSTriShape* shape = singleton.waterMesh->CreateClone(cloningProcess)->AsTriShape();
-
-			const auto posX = (instruction.x - node->baseCellX) * 4096.0f + instruction.size * 2048.0f;
-			const auto posY = (instruction.y - node->baseCellY) * 4096.0f + instruction.size * 2048.0f;
-			shape->local.scale = static_cast<float>(instruction.size);
-			shape->local.translate = { posX, posY, instruction.waterHeight };
-
-			water->AttachChild(shape, true);
-			built.emplace_back(shape, &instruction);
-
-			block->waterAttached = true;
+		} else if (originalWater.form.ptr = GetOriginalLODWaterForm(worldSpace); originalWater.form.ptr) {
+			originalWater.waterHeight = worldSpace->lodWaterHeight;
+			for (const auto& child : water->GetChildren()) {
+				const auto shape = child ? child->AsTriShape() : nullptr;
+				if (!shape)
+					continue;
+				built.emplace_back(shape, &originalWater);
+				block->waterAttached = true;
+			}
 		}
 
 		if (built.empty()) {
-			// If every UW tile failed to build, keep the original water visible
 			block->chunk->AttachChild(water.get(), true);
 		} else {
 			attaching = true;
@@ -789,6 +805,15 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 	}
 
 	for (auto& [shape, instruction] : built) {
+		const bool isTile = instruction != &originalWater;
+		if (!isTile) {
+			if (const auto segmented = shape->AsSubIndexTriShape())
+				ShowAllSegments(segmented);
+			// AddWater sets up reflections only with this flag, which the tile mesh always has but original water may lack
+			if (const auto waterShaderProp = GetWaterShaderProperty(shape))
+				waterShaderProp->waterFlags = RE::BSWaterShaderProperty::WaterFlag::kUseReflections;
+		}
+
 		{
 			// Held across AddWater so no other thread can reuse this tile's reflection or normals, which keep raw pointers to its material
 			RE::BSSpinLockGuard guard(waterSystem->lock);
@@ -814,9 +839,10 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 			waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kRefractions;
 			waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kUseCubemapReflections;
 			waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kUseReflections;
-			if (instruction->form.ptr->flags.any(RE::TESWaterForm::Flag::kEnableFlowmap))
+			const bool hasFlowmapCoordinates = isTile;
+			if (hasFlowmapCoordinates && instruction->form.ptr->flags.any(RE::TESWaterForm::Flag::kEnableFlowmap))
 				waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kEnableFlowmap;
-			if (instruction->form.ptr->flags.any(RE::TESWaterForm::Flag::kBlendNormals))
+			if (hasFlowmapCoordinates && instruction->form.ptr->flags.any(RE::TESWaterForm::Flag::kBlendNormals))
 				waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kBlendNormals;
 			waterShaderProp->waterFlags = waterFlags;
 		}
@@ -859,7 +885,9 @@ void UnifiedWater::BGSTerrainChunk_Detach::thunk(RE::BGSTerrainChunk* block)
 		// Drop generated child tiles before parking the reusable water node
 		auto count = water->GetChildren().size();
 		while (count > 0) {
-			water->DetachChildAt(--count);
+			const auto& child = water->GetChildren()[--count];
+			if (child && child->name == kTileName)
+				water->DetachChildAt(count);
 		}
 
 		if (auto waterLOD = globals::features::unifiedWater.gWaterLOD; waterLOD && *waterLOD)
