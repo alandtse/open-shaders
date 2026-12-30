@@ -1,5 +1,6 @@
 #include "RaytracedIllumination.h"
 
+#include "../../../package/Shaders/Common/ForwardIllumination.hlsli"
 #include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 #include "../InteriorSun.h"
 #include "../NativeLLF/NativeLLF.h"
@@ -513,6 +514,11 @@ namespace DX12Native
 	{
 		ID3D11ShaderResourceView* surfaces[]{ specular, receivers };
 		globals::d3d::context->PSSetShaderResources(kWaterReflectionSlot, UINT(std::size(surfaces)), surfaces);
+	}
+
+	void IlluminationOutputs::BindForward() const
+	{
+		globals::d3d::context->PSSetShaderResources(FORWARD_ILLUMINATION_SLOT, 1, &diffuse);
 	}
 
 	void IlluminationPass::PrepareShader()

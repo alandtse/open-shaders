@@ -42,6 +42,8 @@ namespace DX12Native
 
 		/** @brief Publish this frame's water result or explicitly unbind it. */
 		void BindWater() const;
+		/** @brief Publish this frame's diffuse GI for surfaces drawn after the composite, or explicitly unbind it. */
+		void BindForward() const;
 	};
 
 	/** @brief Trace indirect light for the raster G-buffer using the existing shadow scene. */
