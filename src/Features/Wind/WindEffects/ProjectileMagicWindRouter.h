@@ -152,6 +152,7 @@ private:
 	std::vector<PendingImpact> pendingImpacts;
 	std::vector<PendingCast> pendingCasts;
 	std::unordered_map<std::uintptr_t, PendingFlight> pendingFlights;
+	bool pendingLimitReached = false;
 	std::mutex pendingMutex;
 	bool recordsLoaded = false;
 	std::atomic<std::uint64_t> physicalImpactGusts{};

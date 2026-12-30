@@ -160,6 +160,7 @@ add_executable(
     test_sspp_wind_readback.cpp
     test_windstorm.cpp
     test_tree_geometry_names.cpp
+    test_projectile_observations.cpp
     test_swingsuppression.cpp
     test_water_cache_build.cpp
     test_water_flowmap_layout.cpp
