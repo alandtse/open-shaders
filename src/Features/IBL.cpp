@@ -5,6 +5,7 @@
 #include "LODShadows.h"
 #include "LinearLighting.h"
 #include "ShaderCache.h"
+#include "SkySync.h"
 #include "State.h"
 
 #include "Effects11.h"
@@ -229,7 +230,8 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 		.DALCMode = GetEffectiveDALCMode(source),
 		.EnableReflectionFallback = source.EnableReflectionFallback,
 		.ReflectionFallbackDistance = source.ReflectionFallbackDistance,
-		.ENBSkyFalloff = globals::features::effects11.OwnsFeature(E11Handoff::Feature::IBL)
+		.ENBSkyFalloff = globals::features::effects11.OwnsFeature(E11Handoff::Feature::IBL),
+		.FlashAmbient = Util::IsInterior() ? float3{} : globals::features::skySync.flashAmbient
 	};
 
 	if (!sceneDisabled && managedByENB) {

@@ -77,7 +77,10 @@ public:
 	void OnSkyUpdateColors(RE::Sky* sky);
 
 	/** @brief Adds the lightning flash to the directional ambient, from above; runs before colour grading. */
-	void AddFlashAmbient(const RE::Sky* sky) const;
+	void AddFlashAmbient(const RE::Sky* sky);
+
+	/** @brief The flash inside the directional ambient, per unit of (1 + normal.z). */
+	float3 flashAmbient;
 
 	/** @brief While the sun is below the horizon, rebuilds the moon glare, plus the sunlight colour and VL when they are dimmed, from the weathers' night values only; runs before colour grading. */
 	void ApplyMoonlightColors(RE::Sky* sky);

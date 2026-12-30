@@ -544,12 +544,14 @@ namespace WeatherExtensions
 				RE::NiColor* const specularTint = effects11.ambientSpecularTintCacheValid ? &effects11.ambientSpecularTintCache : nullptr;
 				effects11.enableEffect = false;
 				const auto ambientWithFlash = globals::game::smState->directionalAmbientTransform;
+				const float3 flashAmbient = std::exchange(globals::features::skySync.flashAmbient, float3{});
 				Sky_SetDirectionalAmbientColors::func(effects11.vanillaAmbientCache, specularTint, effects11.ambientSpecularFresnelCache);
 				globals::state->UpdateSharedData(false, false);
 				func(shaderAccumulator, renderFlags);
 				effects11.enableEffect = savedEnableEffect;
 				Sky_SetDirectionalAmbientColors::func(effects11.gradedAmbientCache, specularTint, effects11.ambientSpecularFresnelCache);
 				globals::game::smState->directionalAmbientTransform = ambientWithFlash;
+				globals::features::skySync.flashAmbient = flashAmbient;
 				globals::state->UpdateSharedData(false, false);
 				return;
 			}
