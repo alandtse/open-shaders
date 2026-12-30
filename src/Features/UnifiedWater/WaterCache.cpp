@@ -10,8 +10,7 @@ namespace
 	// Far beyond normal terrain heights, but below sentinel/garbage values
 	constexpr float kMaxValidCellHeight = 50000.0f;
 
-	// Skyrim opens every plugin again for each thread that reads it and never closes those files,
-	// so a second or a recreated thread would leave another full set open.
+	// Skyrim keeps every thread's plugin copies for the session, so a second or a recreated thread would add a full set.
 	constexpr std::size_t kBuildThreadCount = 1;
 
 	bool IsValidCellHeight(const float height)
