@@ -8,6 +8,7 @@
 #include "Globals.h"
 #include "GraphicsBackend.h"
 #include "IlluminationFire.h"
+#include "IlluminationMaterialLoader.h"
 #include "IlluminationMaterials.h"
 #include "IlluminationPipeline.h"
 #include "IlluminationShore.h"
@@ -151,13 +152,14 @@ bool DX12Control::HasAnyPendingRestart() const
 
 std::span<const Feature::FeatureReplacement> DX12Control::GetFeatureReplacements(ReplacementState state) const
 {
-	static constexpr auto indirect = []() -> const char* {
+	static constexpr auto illuminationReplacement = []() -> const char* {
 		return T("menu.dx12.master.illumination_replaced", "Raytraced Illumination replaces this feature for the current session.");
 	};
 	static const std::array replacements{
 		FeatureReplacement{ "LightLimitFix", []() -> const char* { return T("menu.dx12.master.llf_replaced", "NativeLLF replaces Light Limit Fix for this session."); } },
-		FeatureReplacement{ "ScreenSpaceGI", indirect },
-		FeatureReplacement{ "DynamicCubemaps", indirect }
+		FeatureReplacement{ "ScreenSpaceGI", illuminationReplacement },
+		FeatureReplacement{ "DynamicCubemaps", illuminationReplacement },
+		FeatureReplacement{ "TruePBR", illuminationReplacement }
 	};
 	const auto mode = state == ReplacementState::Effective ? GetActiveMode() : GetSelectedMode();
 	return std::span(replacements).first(mode == DX12Native::RendererMode::RaytracedIllumination ? replacements.size() : 1);
@@ -614,14 +616,18 @@ void DX12Control::PostPostLoad()
 	ShadowCasterManager::InstallEngineShadowGuards();
 	Lighting().PostPostLoad();
 	Scene().PostPostLoad();
-	if (ExecutesRaytracedIllumination())
+	if (ExecutesRaytracedIllumination()) {
+		DX12::InstallIlluminationMaterials();
 		stl::write_vfunc<0x7, RestoreWater>(RE::VTABLE_BSWaterShader[0]);
+	}
 }
 
 void DX12Control::DataLoaded()
 {
 	if (!IsActive())
 		return;
+	if (ExecutesRaytracedIllumination())
+		DX12::IndexIlluminationLandMaterials();
 	Lighting().DataLoaded();
 	Resources().DataLoaded();
 	DX12Native::Startup::Begin(ExecutesRaytracedIllumination());

@@ -102,6 +102,43 @@ bool HitUV(uint3 record, HitInstance instance, HitPart part, out float2 uv)
 	return SurfaceUV(false, instance, part, record.y, bary, uv);
 }
 
+/** @brief Resolve only the material identified by the primary traversal, in that frame's directory. */
+bool PrimaryResponse(uint3 record, bool moving, bool guided, out float4 response, out float3 tint)
+{
+	response = 0;
+	tint = 0;
+	const uint index = record.x & ~kPrimaryMoving;
+	if (record.x == kHitNoResource || ((record.x & kPrimaryMoving) != 0) != moving ||
+		index >= (moving ? MovingCount : StaticCount))
+		return false;
+	const uint address = index * sizeof(HitInstance);
+	HitInstance instance;
+	if (moving)
+		instance = MovingDirectory.Load<HitInstance>(address);
+	else
+		instance = StaticDirectory.Load<HitInstance>(address);
+	[branch] if (!(instance.materialKey & kHitHasResponse))
+		return false;
+	HitPart part;
+	if (moving)
+		part = FindPart(MovingDirectory, instance, MovingCount, record.y);
+	else
+		part = FindPart(StaticDirectory, instance, StaticCount, record.y);
+	if (part.responseTexture == kHitNoResource)
+		return false;
+	const float2 bary = float2(record.z & kPrimaryBaryMax, record.z >> 16) / kPrimaryBaryMax;
+	float2 uv;
+	const bool mapped = SurfaceUV(moving, instance, part, record.y, bary, uv);
+	if (!ReadResponse(part, moving, mapped, uv, 0, response))
+		return false;
+	if (!guided && response.g > 0) {
+		tint = part.tint;
+		if (part.textureIndex != kHitNoResource)
+			tint *= MaterialTexel(part.textureIndex, moving, mapped, uv, 0);
+	}
+	return true;
+}
+
 // The cache may use a real primary hit behind a missing raster draw. Never project its lighting onto the mismatched draw.
 void RememberUnmatched(uint2 pixel, uint3 record, float3 position, float distanceToEye)
 {
@@ -160,7 +197,7 @@ void main(uint3 id : SV_DispatchThreadID)
 		return;
 	const float3 position = Eye + ViewRay(p) * distanceToEye;
 	uint3 record = uint3(kHitNoResource, 0, 0);
-	[branch] if (HasPrimaryHits && radiance && !moving)
+	[branch] if (HasPrimaryHits && radiance && (!moving || HasNativeMaterials))
 		record = PrimaryHit(p);
 	[branch] if (raw.w < 0) {
 		if (radiance && !moving)
@@ -175,12 +212,40 @@ void main(uint3 id : SV_DispatchThreadID)
 	const float3 normal = normalize(mul(-n, (float3x3)PrimaryView));
 	float4 water = Receivers[w];
 	const bool resolveOpaque = (Flags & kHitRecordDistances) && water.w == 0;
-	const float3 lobe = resolveOpaque ? float3(water.xy, raw.w) : raw.www;
+	float3 lobe = resolveOpaque ? float3(water.xy, raw.w) : raw.www;
+	float authoredGloss = raw.z;
+	float share = 1;
+	bool authored = false;
+	float3 diffuse = 0;
+	const uint3 m = uint3(p, RaytracedIllumination::kMotion);
+	const uint3 spec = uint3(p, RaytracedIllumination::kSpecularDepthDelta);
+	const uint3 response = uint3(p, RaytracedIllumination::kWaterMotionDepth);
+	float4 motion = 0;
+	if (Flags & kHitRecordDistances) {
+		motion = Receivers[m];
+		if (resolveOpaque) {
+			const float4 base = Receivers[response];
+			const float scale = Receivers[spec].z;
+			diffuse = base.rgb * base.a / max(scale, EPSILON_DIVISION);
+			if (motion.w != 1)
+				diffuse = pow(abs(diffuse), motion.w);
+		}
+	}
+	[branch] if (HasNativeMaterials && HasPrimaryHits && radiance && water.w == 0) {
+		float4 rmaos;
+		float3 tint;
+		authored = PrimaryResponse(record, moving, resolveOpaque, rmaos, tint);
+		if (authored) {
+			authoredGloss = 1 - rmaos.r;
+			share = DiffuseShare(rmaos);
+			lobe = lerp(rmaos.aaa, saturate(resolveOpaque ? diffuse : tint), rmaos.g);
+		}
+	}
 	const float peak = RaytracedIllumination::PeakChannel(lobe);
 	float gloss = 0, weight = 0;
 	[branch] if ((Flags & kHitReflection) && peak > 0) {
 		const uint controls = RadianceCache[uint3(0, kIlluminationCacheSide, 3)];
-		gloss = RaytracedIllumination::ReflectionGloss(raw.z, controls);
+		gloss = RaytracedIllumination::ReflectionGloss(authoredGloss, controls);
 		if (1 - gloss <= MaxRoughness)
 			weight = RaytracedIllumination::OpaqueReflectionWeight(lobe, gloss, controls);
 	}
@@ -188,30 +253,23 @@ void main(uint3 id : SV_DispatchThreadID)
 	if (water.w == 0) {
 		const float marker = RaytracedIllumination::kResolvedOpaque;
 		water.xy = float2(weight, resolveOpaque ? (moving ? marker : -marker) : float(moving));
+		if (authored && !resolveOpaque)
+			water.xy = RaytracedIllumination::PackResponse(lobe * weight, share, moving);
 		Receivers[w] = water;
 	}
 	if (Flags & kHitRecordDistances) {
-		const uint3 m = uint3(p, RaytracedIllumination::kMotion);
-		float4 motion = Receivers[m];
 		float4 guide = MotionDepth(position);
 		if (any(abs(motion.xy) > 1) || !all(isfinite(motion.xy)))
 			motion.xy = guide.xy;
 		if (moving)
 			guide.w *= RoomShare(motion.xy, guide.xy, float2(Size));
 		motion.z = guide.z - f16tof32(f32tof16(guide.z));
-		const uint3 spec = uint3(p, RaytracedIllumination::kSpecularDepthDelta);
 		float4 specular = float4(saturate(peak), guide.z, 0, guide.w);
 		if (resolveOpaque) {
-			const uint3 response = uint3(p, RaytracedIllumination::kWaterMotionDepth);
-			const float4 base = Receivers[response];
-			const float scale = Receivers[spec].z;
-			float3 diffuse = base.rgb * base.a / max(scale, EPSILON_DIVISION);
-			if (motion.w != 1)
-				diffuse = pow(abs(diffuse), motion.w);
 			const float3 reflected = lobe * weight;
 			motion.w = reflected.r;
 			specular.z = reflected.g;
-			Receivers[response] = float4(diffuse, reflected.b);
+			Receivers[response] = float4(diffuse * share, reflected.b);
 		}
 		Receivers[m] = motion;
 		Receivers[spec] = specular;

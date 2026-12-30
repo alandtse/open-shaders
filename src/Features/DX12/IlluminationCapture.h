@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../../package/Shaders/Common/IlluminationHit.hlsli"
 #include "IlluminationMaterialPolicy.h"
 #include "Utils/ContentHash.h"
 #include <DirectXPackedVector.h>
@@ -35,16 +36,19 @@ namespace DX12
 		       (uint32_t(XMConvertFloatToHalf(std::clamp(uv.y, -kMaxHalf, kMaxHalf))) << 16);
 	}
 
-	/** @brief One diffuse material range in the exact primitive order of a shadow BLAS. */
+	inline constexpr uint32_t kIlluminationUnitScales = DX12Native::kHitUnitScales;
+
+	/** @brief One material range in the exact primitive order of a shadow BLAS. */
 	struct IlluminationPart
 	{
 		uint32_t firstTriangle = 0;
-		std::string path, glowPath;
+		std::string path, glowPath, responsePath;
 		float3 tint{ 1, 1, 1 }, emission{};
 		uint32_t flags = 0;
 		bool hasUV = false;
 		// Baked meshes already encode the silhouette in their triangles. Translucent parts store their opacity here.
 		uint32_t alphaCutoff = 0;
+		uint32_t responseScales = kIlluminationUnitScales;
 
 		/** @brief Reports a surface bright enough to light its surroundings. */
 		[[nodiscard]] bool Glows() const
@@ -106,6 +110,14 @@ namespace DX12
 			return std::ranges::any_of(parts, [](const auto& part) { return (part.flags & kIlluminationTranslucent) != 0; });
 		}
 
+		/** @brief Select moving geometry that needs UVs even when reflections are disabled. */
+		[[nodiscard]] bool NeedsHitUVs(bool native) const
+		{
+			return std::ranges::any_of(parts, [native](const auto& part) {
+				return part.alphaCutoff || (part.flags & kIlluminationTranslucent) || (native && !part.responsePath.empty());
+			});
+		}
+
 		/** @brief Reports a surface that may act as a lamp. */
 		[[nodiscard]] bool Glows() const
 		{
@@ -118,7 +130,7 @@ namespace DX12
 			uint64_t bytes = sizeof(*this) + packedUVs.size() * sizeof(uint32_t) + parts.size() * sizeof(IlluminationPart) +
 			                 extraPlacements.size() * sizeof(extraPlacements.front());
 			for (const auto& part : parts)
-				bytes += part.path.size() + part.glowPath.size();
+				bytes += part.path.size() + part.glowPath.size() + part.responsePath.size();
 			return bytes + (motion ? sizeof(VegetationMotion) : 0);
 		}
 
@@ -140,10 +152,10 @@ namespace DX12
 	/** @brief A terrain proxy uses the most heavily painted available diffuse tile per mesh. */
 	struct IlluminationLandscape
 	{
-		std::array<std::string, 6> paths;
+		std::array<std::string, 6> paths, responsePaths;
 		uint32_t weightOffset = UINT32_MAX;
 
-		[[nodiscard]] const std::string& Dominant(std::span<const uint8_t> vertices, uint32_t stride) const
+		[[nodiscard]] size_t DominantLayer(std::span<const uint8_t> vertices, uint32_t stride) const
 		{
 			std::array<uint64_t, 6> weights{};
 			using PackedWeights = std::array<uint32_t, 2>;
@@ -160,7 +172,7 @@ namespace DX12
 			for (size_t layer = 1; layer < paths.size(); ++layer)
 				if (!paths[layer].empty() && (paths[best].empty() || weights[layer] > weights[best]))
 					best = layer;
-			return paths[best];
+			return best;
 		}
 	};
 
@@ -176,12 +188,12 @@ namespace DX12
 		/** @brief Bound the decoded CPU allocation before choosing the dominant terrain layer. */
 		[[nodiscard]] uint64_t DecodedBytes(size_t count) const
 		{
-			size_t pathLength = material.path.size();
+			size_t pathLength = material.path.size() + material.responsePath.size();
 			if (landscape)
-				for (const auto& layer : landscape->paths)
-					pathLength = std::max(pathLength, layer.size());
+				for (size_t i = 0; i < landscape->paths.size(); ++i)
+					pathLength = std::max(pathLength, landscape->paths[i].size() + landscape->responsePaths[i].size());
 			return sizeof(IlluminationCapture) + sizeof(IlluminationPart) + count * sizeof(uint32_t) +
-			       pathLength + (motion ? sizeof(VegetationMotion) : 0);
+			       pathLength + material.glowPath.size() + (motion ? sizeof(VegetationMotion) : 0);
 		}
 
 		/** @brief Decodes just the diffuse coordinates from a bounded interleaved stream. */
@@ -191,9 +203,11 @@ namespace DX12
 			capture->motion = motion;
 			auto& part = capture->parts.emplace_back(material);
 			if (landscape) {
-				const auto& path = landscape->Dominant(vertices, stride);
+				const auto layer = landscape->DominantLayer(vertices, stride);
+				const auto& path = landscape->paths[layer];
 				if (!path.empty()) {
 					part.path = path;
+					part.responsePath = landscape->responsePaths[layer];
 					part.flags = (part.flags & kIlluminationProjectedSnow) | IlluminationSurface(path);
 				}
 			}

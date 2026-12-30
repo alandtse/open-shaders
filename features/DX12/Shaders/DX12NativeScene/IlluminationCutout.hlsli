@@ -16,6 +16,9 @@ HitPart FindPart(ByteAddressBuffer directory, HitInstance instance, uint count, 
 	HitPart part = (HitPart)0;
 	part.tint = 1;
 	part.textureIndex = kHitNoResource;
+	part.glowTexture = kHitNoResource;
+	part.responseTexture = kHitNoResource;
+	part.responseScales = kHitUnitScales;
 	part.maskTexture = kHitNoResource;
 	uint lo = instance.firstPart;
 	uint hi = lo + instance.partCount;

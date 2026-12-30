@@ -21,6 +21,14 @@ namespace DX12Native
 		constexpr size_t kAlphaPages = 3;
 		constexpr float kNeutral = 0.18f;
 		constexpr HitTexture kUnresolved{ { kNeutral, kNeutral, kNeutral }, kHitNoResource };
+		// All valid RMAOS channels are UNORM. A missing map leaves the original material intact.
+		constexpr HitTexture kUnresolvedResponse{ { -1, -1, -1 }, kHitNoResource };
+
+		HitTexture Unresolved(std::string_view path)
+		{
+			return path.ends_with(DX12::IlluminationCrop::kResponseSuffix) ? kUnresolvedResponse : kUnresolved;
+		}
+
 		static_assert(DX12::IlluminationTexture::kSide == kHitTextureSide);
 		static_assert(DX12::IlluminationTexture::kMaskSide == kHitMaskSide && DX12::IlluminationTexture::kMaskCoarseSide == kHitMaskCoarseSide);
 
@@ -49,7 +57,7 @@ namespace DX12Native
 			page->uploaded = 0;
 		for (uint32_t i = 0; i < paths.size(); ++i) {
 			const auto& path = paths[i];
-			if (!path.contains('|') || path.ends_with(DX12::IlluminationCrop::kMaskSuffix))
+			if (!path.contains('|') || path.ends_with(DX12::IlluminationCrop::kMaskSuffix) || path.ends_with(DX12::IlluminationCrop::kResponseSuffix))
 				continue;
 			if (next.words.empty())
 				next.words.resize(paths.size(), kHitNoResource);
@@ -159,7 +167,7 @@ namespace DX12Native
 	}
 
 	ID3D12Resource* HitUpload::BindGeometry(ID3D12Device* device, D3D12_CPU_DESCRIPTOR_HANDLE base,
-		const std::shared_ptr<const IlluminationGeometry>& geometry, std::span<const CharacterSurface> surfaces, bool reflection, bool lightOnly)
+		const std::shared_ptr<const IlluminationGeometry>& geometry, std::span<const CharacterSurface> surfaces, bool reflection, bool lightOnly, bool native)
 	{
 		const auto step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		uint32_t next = 0;
@@ -195,7 +203,7 @@ namespace DX12Native
 			auto& key = movingKeys[i];
 			const auto& capture = surface.illumination;
 			uint32_t index = kHitNoResource;
-			const bool textured = capture && (capture->HasCutout() || capture->HasTranslucent());
+			const bool textured = capture && capture->NeedsHitUVs(native);
 			if ((!lightOnly || textured) && surface.renderPositions && surface.renderIndices && next + 2 <= kHitGeometrySlots) {
 				index = next;
 				if (sameHeap && key.geometry == index && key.positions == surface.renderPositions && key.indices == surface.renderIndices) {
@@ -302,12 +310,18 @@ namespace DX12Native
 			}
 			published = geometry;
 			pending.clear();
-			records.assign(count, kUnresolved);
+			records.resize(count);
 			for (uint32_t i = 0; i < count; ++i) {
-				const auto found = resident.find(geometry->paths[i]);
-				if (found != resident.end())
+				const auto& path = geometry->paths[i];
+				const auto found = resident.find(path);
+				if (found != resident.end()) {
 					records[i] = found->second;
-				else if (content == Content::Everything || geometry->panes[i])
+					continue;
+				}
+				records[i] = Unresolved(path);
+				if (geometry->panes[i])
+					pending.push_front(i);
+				else if (content == Content::Everything)
 					pending.push_back(i);
 			}
 		}
@@ -346,7 +360,7 @@ namespace DX12Native
 		records.resize(count);
 		bool movingReady = true;
 		for (size_t i = 0; i < slot.movingPaths.size(); ++i) {
-			auto& record = records.emplace_back(kUnresolved);
+			auto& record = records.emplace_back(Unresolved(slot.movingPaths[i]));
 			if (content == Content::Everything || slot.movingPanes[i])
 				movingReady &= resolve(slot.movingPaths[i], record);
 		}

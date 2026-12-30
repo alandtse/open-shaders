@@ -17,10 +17,11 @@ namespace DX12
 		static constexpr size_t kDigits = sizeof(uint16_t) * 2;
 		static constexpr size_t kSuffix = 1 + 4 * kDigits;
 		static constexpr std::string_view kMaskSuffix = "|m";
+		static constexpr std::string_view kResponseSuffix = "|r";
 		static constexpr size_t kGrassSuffix = 2 + sizeof(uint32_t) * 2;
 		float grassThreshold = 0;
 		bool alphaWeighted = false;
-		bool mask = false;
+		bool mask = false, response = false;
 		std::array<uint16_t, 4> bounds{ 0, 0, UINT16_MAX, UINT16_MAX };
 
 		/** @brief Split the internal cache suffix before validation and resource lookup. */
@@ -30,8 +31,10 @@ namespace DX12
 			const auto delimiter = path.find('|');
 			if (delimiter == std::string_view::npos)
 				return true;
-			if (delimiter && path.substr(delimiter) == kMaskSuffix) {
-				mask = true;
+			const auto suffix = path.substr(delimiter);
+			if (delimiter && (suffix == kMaskSuffix || suffix == kResponseSuffix)) {
+				mask = suffix == kMaskSuffix;
+				response = suffix == kResponseSuffix;
 				path = path.substr(0, delimiter);
 				return true;
 			}
@@ -79,6 +82,12 @@ namespace DX12
 	[[nodiscard]] inline std::string IlluminationMaskKey(const std::string& path)
 	{
 		return path.substr(0, path.find('|')).append(IlluminationCrop::kMaskSuffix);
+	}
+
+	/** @brief Distinguish linear RMAOS data from sRGB colors and alpha masks in the shared DDS cache. */
+	[[nodiscard]] inline std::string IlluminationResponseKey(const std::string& path)
+	{
+		return path.substr(0, path.find('|')).append(IlluminationCrop::kResponseSuffix);
 	}
 
 	/** @brief Encode a validated normalized atlas rectangle alongside its diffuse texture path. */

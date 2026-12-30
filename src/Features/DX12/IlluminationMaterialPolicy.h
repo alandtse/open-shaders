@@ -9,6 +9,17 @@
 
 namespace DX12
 {
+	/** @brief Slot five is also a legacy environment mask. Only marked NIFs may use arbitrary names. */
+	[[nodiscard]] inline std::string IlluminationResponsePath(const char* name, bool marked)
+	{
+		if (!name || !*name)
+			return {};
+		auto path = Util::NormalizeTexturePath(name);
+		if (!Util::IsValidTexturePath(path) || (!marked && !path.ends_with("_rmaos.dds")))
+			return {};
+		return path;
+	}
+
 	/** @brief Test the current draw. The frame-wide activeReflections latch stays set after cubemap capture. */
 	template <class DrawState>
 	[[nodiscard]] constexpr bool IsIlluminationWorldDraw(const DrawState& state)

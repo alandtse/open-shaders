@@ -254,7 +254,7 @@ public:
 		Effective,
 		Requested
 	};
-	/** @brief Boot-time ownership declarations. Register providers before their targets in load order. */
+	/** @brief Boot-time ownership declarations. Requested targets load after their provider during startup. */
 	virtual std::span<const FeatureReplacement> GetFeatureReplacements(ReplacementState = ReplacementState::Effective) const { return {}; }
 	/** @brief Ownership for this session, including a latched runtime failure. */
 	virtual bool HasActiveFeatureReplacements() const { return false; }

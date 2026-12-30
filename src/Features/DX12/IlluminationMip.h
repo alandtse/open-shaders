@@ -14,7 +14,7 @@
 
 namespace DX12
 {
-	/** @brief Diffuse layouts with supported RGB and alpha channel semantics. */
+	/** @brief DDS layouts with supported RGB and alpha channel semantics. */
 	inline bool IlluminationDiffuseFormat(DXGI_FORMAT format)
 	{
 		switch (DirectX::MakeLinear(format)) {
@@ -31,7 +31,7 @@ namespace DX12
 		}
 	}
 
-	/** @brief Decode the supported DDS layouts into unorm diffuse and coverage values. */
+	/** @brief Decode the supported DDS layouts into unorm RGBA values. */
 	inline bool DecodeIlluminationRGBA(DirectX::Image& image, DirectX::ScratchImage& converted)
 	{
 		using namespace DirectX;
@@ -180,7 +180,7 @@ namespace DX12
 				const auto color = PackedVector::XMLoadUByteN4(&rgba);
 				const float weight = crop.alphaWeighted ? XMVectorGetW(color) : 1.f;
 				totalWeight += weight;
-				total = XMVectorAdd(total, XMVectorScale(XMColorSRGBToRGB(color), weight));
+				total = XMVectorAdd(total, XMVectorScale(crop.response ? color : XMColorSRGBToRGB(color), weight));
 			}
 		}
 		if (crop.mask) {

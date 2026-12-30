@@ -1,6 +1,25 @@
 # Raytraced Illumination
 
-Select **Raytraced Illumination** in **DX12 Mode** and restart the game. Existing DX12 installations default to **RT Shadows**. The mode requires DXR 1.1 and the matching DXIL and shader sources. It keeps the raster renderer, PBR materials, effects, upscaling and presentation. NativeLLF replaces Light Limit Fix. The new mode also replaces Screen Space GI and Dynamic Cubemaps for the session, preserving their saved settings.
+Select **Raytraced Illumination** in **DX12 Mode** and restart the game. Existing DX12 installations default to **RT Shadows**. The mode requires DXR 1.1 and the matching DXIL and shader sources. It keeps raster visibility, effects, upscaling and presentation. NativeLLF replaces Light Limit Fix. This mode also replaces TruePBR, Screen Space GI and Dynamic Cubemaps for the session, preserving their saved settings.
+
+## Native materials
+
+After a successful Illumination boot, the log reports `Native material loading active, TruePBR disabled`. The plugin skips TruePBR setup, conversion hooks, shader preloads and extra D3D11 texture bindings. Switching back to RT Shadows or disabling DX12 takes effect after a restart. Install the plugin, DXIL and shader sources together because the hit record layout changed.
+
+The NIF reader keeps the base color, normal, UV transform and emission data. Raster materials still supply direct shading and the visible surface. For GI and reflections the DX12 material pass looks up the primary instance, primitive and barycentrics in the matching static or moving scene. An incompatible raster draw cannot override the primary depth.
+
+A marked mesh can name its response map in slot 5. Other sets must use an `_rmaos.dds` name to avoid interpreting a legacy mask as a material. Terrain uses the dominant layer when its diffuse path identifies one response map. The texture worker reads small linear RGBA tiles inside the existing atlas budget. Coverage and glass requests have priority.
+
+| Channel | Effect |
+| --- | --- |
+| Red | Roughness scaled by the material, then adjusted by the reflection controls |
+| Green | Metalness shifts reflection color toward the base color and reduces diffuse bounce |
+| Blue | Material occlusion attenuates diffuse bounce independently of screen-space AO |
+| Alpha | Scales dielectric reflectance. Alpha cutouts still come from the diffuse map. |
+
+Missing and pending maps preserve the raster response. Without UVs or available tile space the renderer uses mean RGB and the material's dielectric level. Offscreen GI uses averages. Without reconstruction the renderer packs the dry surface response into two existing channels. This reduces color precision and avoids allocating extra guide layers.
+
+This path omits TruePBR-specific glints, coats, displacement, fuzz, projected material overrides and JSON tuning. Grass and direct shading use the regular raster path. The current landscape seam fix requires TruePBR and switches off with it.
 
 Once FXC compilation finishes at the main menu, **Compiling DX12 pipelines** shows progress for the selected mode. Completed pipelines are reused across cells. Loading a save early can still require preparation in the world. Scene geometry and lighting data are prepared separately.
 
@@ -102,7 +121,7 @@ The screen filter keeps moving occluders separate from static visibility. Moving
 | Coloured shadows                          | On      | Glass tints light and other blended surfaces dim it                                              |
 | Glowing surfaces light the room, strength | On, 1   | Up to 64 emissive patches act as lamps. Patches beside a placed lamp are skipped                 |
 | Contact shadows, length                   | On, 6   | Screen-space march for the first few units                                                       |
-| Surface detail shadows                    | 1       | Normal-map self-shadowing. Height maps and TruePBR use their own                                 |
+| Surface detail shadows                    | 1       | Normal-map self-shadowing. Height maps use their own                                              |
 | Sun softness                              | 0.5°    | Angular diameter                                                                                 |
 | Lamp fixture clearance                    | 32      | Upper limit for ignoring the mesh that holds a lamp. The amount used is measured per lamp        |
 | All lamps cast shadows                    | On      | Off keeps shadows only for authored shadow casters                                               |
@@ -114,7 +133,7 @@ In interiors, sunlight enters a room only through the windows Interior Sun knows
 
 1. The primary DXR traversal exports signed camera distance for active consumers. Negative distance identifies a moving surface. Zero identifies a miss. With unified direct lighting, this step skips allocating and reconstructing the legacy per-light mask.
 2. The direct pass computes lamp and sun visibility from the receiver, filters it according to the direct selector and supplies it to the raster materials. The unshadowed comparison uses a small constant visibility binding.
-3. The deferred pass captures materials, radiance and motion. A shared DXR dispatch traces GI, reflections and ray-traced AO. Where traced and drawn surfaces disagree, the drawn surface can supply the origin. Screen-space AO alone uses raster depth.
+3. The deferred pass captures materials, radiance and motion. A shared DXR dispatch traces GI, reflections and ray-traced AO. The initial traversal determines depth. A mismatched raster draw cannot supply the origin. Screen-space AO alone uses raster depth.
 4. Reconstruction operates at render resolution. A failed recurrent setup can use the compact filter, and missing guides can fall back to the spatial resolve. GI multiplies the receiving material, AO attenuates ambient light and forward water reads the specular result for its plane.
 
 ## DevBench
@@ -132,6 +151,8 @@ Camera, shadow, GI, AO and reflection rays include the same admitted solids. Ter
 Baked cutouts retain their triangle silhouettes. Other cutouts use the same material threshold and 32 by 32 alpha tile in every DXR pass. Opaque parts in a mixed actor mesh remain solid while textures load. Cutouts with missing UVs, unavailable triangle pages or unresolved textures are skipped. Static light guides wait for the alpha lookup to finish and rebuild when static geometry or alpha tiles change. Tracy reports outstanding texture requests in `DX12.Illumination.PendingCutouts`.
 
 Vegetation reuses the mesh BLAS. A separate secondary TLAS is refitted with per-placement transforms sampled from the raster wind and collision inputs. The transform approximates bending between the root and tip. Individual blades and branches may differ from raster animation. Unavailable motion resources fall back to the original scene.
+
+When a player pose is still being skinned, the renderer can defer early traversal until the first consumer. It never waits for the worker. A reused player pose follows the current transform of the same visual root, including its traversal bounds. Changing perspective or replacing the root invalidates that placement. A rejected capture can retain a previous pose only within the existing four-frame lifetime. Limb motion can still lag when skinning falls behind.
 
 Rigid movers can refit their acceleration structure while the instance count remains stable. The renderer reuses unchanged dynamic material records and UV uploads while refreshing geometry bindings. When DX12 work backs up, spare shader compilation workers can help with queued tasks. The scheduler reserves capacity for compilation and stops requesting assistance under load.
 

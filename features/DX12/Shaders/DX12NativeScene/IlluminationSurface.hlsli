@@ -66,6 +66,39 @@ float3 MaterialTexel(uint index, bool moving, bool mapped, float2 uv, float foot
 	return lerp(SampleTile(material.tile, uv), material.average, saturate(footprint));
 }
 
+// RMAOS is linear data. The alpha byte is the dielectric multiplier, never opacity.
+float4 ResponseTexel(uint tile, uint2 coord)
+{
+	const uint rgba = PackedTexel(tile, coord);
+	return float4(rgba & 255, (rgba >> 8) & 255, (rgba >> 16) & 255, rgba >> 24) / 255.0f;
+}
+
+bool ReadResponse(HitPart part, bool moving, bool mapped, float2 uv, float footprint, out float4 response)
+{
+	response = 0;
+	if (part.responseTexture == kHitNoResource)
+		return false;
+	const HitTexture material = Textures[part.responseTexture + (moving ? StaticTextures : 0)];
+	if (material.average.r < 0)
+		return false;
+	response = float4(material.average, 1);
+	[branch] if (mapped && material.tile != kHitNoResource && footprint < 1) {
+		const float2 xy = frac(uv) * kHitTextureSide - 0.5f;
+		const float2 w = frac(xy);
+		const uint2 p = uint2(int2(floor(xy)));
+		const float4 sampleValue = lerp(lerp(ResponseTexel(material.tile, p), ResponseTexel(material.tile, p + uint2(1, 0)), w.x),
+			lerp(ResponseTexel(material.tile, p + uint2(0, 1)), ResponseTexel(material.tile, p + 1), w.x), w.y);
+		response = lerp(sampleValue, response, saturate(footprint));
+	}
+	response.xw = saturate(response.xw * UnpackUV(part.responseScales));
+	return true;
+}
+
+float DiffuseShare(float4 response)
+{
+	return (1 - response.g) * response.b;
+}
+
 SurfaceResponse EvaluateSurface(HitPart part, bool moving, bool mapped, float2 uv, float footprint, bool diffuse)
 {
 	SurfaceResponse result;
@@ -80,6 +113,12 @@ SurfaceResponse EvaluateSurface(HitPart part, bool moving, bool mapped, float2 u
 			result.emission *= saturate(result.albedo);
 		if (diffuse && (Flags & kHitGlowLamps) && (part.flags & kIlluminationGlowing))
 			result.emission = 0;
+	}
+	float4 response;
+	if (ReadResponse(part, moving, mapped, uv, footprint, response)) {
+		// A diffuse bounce cannot carry a metal's mirror lobe. Reflection hits
+		// approximate the missing next bounce with tinted ambient light.
+		result.albedo *= diffuse ? DiffuseShare(response) : response.b;
 	}
 	return result;
 }

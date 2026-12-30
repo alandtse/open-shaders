@@ -1883,6 +1883,28 @@ TEST_CASE("Illumination shares moving receivers and casters without admitting re
 	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::None, true }, false) == 0u);
 }
 
+TEST_CASE("Character placement and ray roles survive single and combined actor publication", "[dx12][runtime-task]")
+{
+	using namespace DX12Native;
+	CHECK_FALSE(NeedsCombinedActors(false, true, kMovingGeometry, false));
+	CHECK(NeedsCombinedActors(false, true, kMovingGeometry, true));
+	CHECK(NeedsCombinedActors(true, true, kMovingGeometry, false));
+	CHECK_FALSE(NeedsCombinedActors(true, false, kMovingGeometry, false));
+	CHECK(NeedsCombinedActors(false, true, kDynamicReceiver, false));
+	CHECK(NeedsCombinedActors(true, false, kDynamicCaster, false));
+	CHECK_FALSE(NeedsCombinedActors(false, false, kDynamicReceiver, false));
+	CHECK_FALSE(NeedsCombinedActors(true, true, 0u, true));
+}
+
+TEST_CASE("Only rejected illumination captures preserve the previous character pose", "[dx12][runtime-task]")
+{
+	using DX12Native::ClearActorPose;
+	CHECK_FALSE(ClearActorPose(true, true, 1u));
+	CHECK(ClearActorPose(true, true, 0u));
+	CHECK(ClearActorPose(false, true, 1u));
+	CHECK_FALSE(ClearActorPose(true, false, 0u));
+}
+
 TEST_CASE("Placed mover discovery resumes after staging limits and tile replacement", "[dx12][runtime-task]")
 {
 	struct Tile

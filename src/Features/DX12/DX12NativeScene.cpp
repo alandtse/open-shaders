@@ -853,7 +853,8 @@ void DX12NativeScene::OnOpaqueRasterReady()
 {
 	if (!runtime)
 		return;
-	DispatchNativeVisibility(globals::features::dx12Control.ExecutesRaytracedIllumination() && !boundCurrent);
+	const bool boundThisFrame = boundCurrent && globals::game::graphicsState && boundCurrent->frame == globals::game::graphicsState->GetFrameCount();
+	DispatchNativeVisibility(globals::features::dx12Control.ExecutesRaytracedIllumination() && !boundThisFrame);
 	if (IsNativeFrameReady() && (needWorld || !globals::features::dx12Control.ExecutesRaytracedIllumination()))
 		runtime->geometryCapture.Flush();
 	if (globals::game::graphicsState && globals::features::dx12Control.UsesNativeLLF()) {
@@ -909,6 +910,10 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	const auto observation = FreshWorldCameraObservation(frame);
 	const bool illuminationMode = globals::features::dx12Control.ExecutesRaytracedIllumination();
 	if (illuminationMode && (rejectedCameraFrame == frame || !observation || !viewportWidth || !viewportHeight))
+		return;
+	// A speculative traversal would lock the old pose before this frame's moving player can be published.
+	if (illuminationMode && !finalConsumer && frameIllumination.direct.characterReceivers &&
+		characterCasters && !runtime->shadows.HasOffer(frame) && characterCasters->PendingPlayerMotion(frame))
 		return;
 	if (finalConsumer && characterCasters)
 		characterCasters->HarvestActorWork(shadowLightScope.load(std::memory_order_acquire));

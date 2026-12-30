@@ -14,6 +14,16 @@ using namespace DX12Native;
 
 namespace
 {
+	auto ReadDDS(const DirectX::Blob& dds)
+	{
+		return [&dds](size_t offset, std::span<uint8_t> bytes) {
+			if (offset > dds.GetBufferSize() || bytes.size() > dds.GetBufferSize() - offset)
+				return false;
+			std::memcpy(bytes.data(), static_cast<const uint8_t*>(dds.GetBufferPointer()) + offset, bytes.size());
+			return true;
+		};
+	}
+
 	HitLight Lamp(float reach = 512.0f)
 	{
 		HitLight lamp{};
@@ -358,6 +368,78 @@ TEST_CASE("Traced interiors drop the game's ambient light unless asked to keep i
 	CHECK(nlohmann::json{ { "authoredFill", 7.0f } }.get<DX12::DirectLightingSettings>().authoredFill == 1.0f);
 }
 
+TEST_CASE("Illumination distinguishes response maps from legacy environment masks", "[dx12][scene-prep]")
+{
+	using DX12::IlluminationResponsePath;
+	CHECK(IlluminationResponsePath("Data/Textures/PBR/Rock_RMAOS.DDS", false) == "textures\\pbr\\rock_rmaos.dds");
+	CHECK(IlluminationResponsePath("PBR/Armour/Surface.dds", true) == "textures\\pbr\\armour\\surface.dds");
+	CHECK(IlluminationResponsePath("PBR/Armour/Surface.dds", false).empty());
+	CHECK(IlluminationResponsePath("armour_m.dds", false).empty());
+	CHECK(IlluminationResponsePath("rock_rmaos.dds.old", true).empty());
+	CHECK(IlluminationResponsePath("textures/../rock_rmaos.dds", true).empty());
+	CHECK(IlluminationResponsePath("rock|mask_rmaos.dds", false).empty());
+	CHECK(IlluminationResponsePath("", true).empty());
+	CHECK(IlluminationResponsePath(nullptr, false).empty());
+}
+
+TEST_CASE("Illumination keeps RMAOS channels linear and specular independent of coverage", "[dx12][scene-prep]")
+{
+	using namespace DirectX;
+	const auto key = DX12::IlluminationResponseKey("rock_rmaos.dds");
+	std::string_view path = key;
+	DX12::IlluminationCrop crop;
+	REQUIRE(crop.Parse(path));
+	CHECK(path == "rock_rmaos.dds");
+	REQUIRE(crop.response);
+	CHECK_FALSE(crop.mask);
+	CHECK_FALSE(crop.alphaWeighted);
+
+	constexpr std::array<uint32_t, 2> texels{ 0x00402040u, 0xff8060c0u };
+	ScratchImage image;
+	REQUIRE(SUCCEEDED(image.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, texels.size(), 1, 1, 1)));
+	std::memcpy(image.GetPixels(), texels.data(), sizeof(texels));
+	Blob dds;
+	REQUIRE(SUCCEEDED(SaveToDDSMemory(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DDS_FLAGS_FORCE_DX10_EXT, dds)));
+	DX12::IlluminationTexture tile;
+	REQUIRE(DX12::ReadIlluminationMip(dds.GetBufferSize(), ReadDDS(dds), tile, crop));
+	REQUIRE(tile.valid);
+	CHECK(tile.mask.empty());
+	CHECK(tile.pixels.front() == texels.front());
+	CHECK(tile.pixels.back() == texels.back());
+	CHECK(tile.average.x == Approx(128.f / 255).margin(0.00001f));
+	CHECK(tile.average.y == Approx(64.f / 255).margin(0.00001f));
+	CHECK(tile.average.z == Approx(96.f / 255).margin(0.00001f));
+
+	REQUIRE(crop.Parse(path));
+	CHECK_FALSE(crop.response);
+	REQUIRE(DX12::ReadIlluminationMip(dds.GetBufferSize(), ReadDDS(dds), tile, crop));
+	CHECK(tile.average.x < 0.4f);
+}
+
+TEST_CASE("Illumination pairs landscape response maps with the dominant painted layer", "[dx12][scene-prep]")
+{
+	auto layers = std::make_shared<DX12::IlluminationLandscape>();
+	layers->weightOffset = 0;
+	layers->paths[0] = layers->paths[1] = "rock.dds";
+	layers->responsePaths[0] = "dry_rmaos.dds";
+	layers->responsePaths[1] = "wet_rmaos.dds";
+	DX12::IlluminationSource source;
+	source.landscape = layers;
+	constexpr std::array<uint8_t, 8> weights{ 0, 255 };
+	const auto wet = source.Decode(weights, uint32_t(weights.size()));
+	REQUIRE(wet->parts.size() == 1);
+	CHECK(wet->parts.front().responsePath == layers->responsePaths[1]);
+	CHECK(wet->parts.front().responseScales == kHitUnitScales);
+	CHECK(wet->NeedsHitUVs(true));
+	CHECK_FALSE(wet->NeedsHitUVs(false));
+	CHECK(wet->Bytes() <= source.DecodedBytes(1));
+	layers->responsePaths[1].clear();
+	const auto dry = source.Decode(weights, uint32_t(weights.size()));
+	CHECK(dry->parts.front().responsePath.empty());
+	CHECK_FALSE(dry->NeedsHitUVs(true));
+	CHECK_FALSE(wet->SameMovingSurface(*dry));
+}
+
 TEST_CASE("Window masks keep narrow bars sharp and average them for coarse readers", "[dx12][scene-prep]")
 {
 	using namespace DirectX;
@@ -382,12 +464,7 @@ TEST_CASE("Window masks keep narrow bars sharp and average them for coarse reade
 	CHECK(path == "window_mask.dds");
 	CHECK(crop.mask);
 	IlluminationTexture tile;
-	const auto read = [&](size_t offset, std::span<uint8_t> bytes) {
-		if (offset > dds.GetBufferSize() || bytes.size() > dds.GetBufferSize() - offset)
-			return false;
-		std::memcpy(bytes.data(), static_cast<const uint8_t*>(dds.GetBufferPointer()) + offset, bytes.size());
-		return true;
-	};
+	const auto read = ReadDDS(dds);
 	REQUIRE(DX12::ReadIlluminationMip(dds.GetBufferSize(), read, tile, crop));
 	const auto& mask = tile.mask;
 	REQUIRE(mask.size() == side * side + coarse * coarse);

@@ -77,50 +77,53 @@ namespace DX12Native
 
 	void HitDirectory::Append(const DX12::IlluminationCapture* capture, uint32_t geometry, uint32_t offset, bool lamp)
 	{
+		const auto textureRow = [&](const std::string& path) {
+			const auto [it, inserted] = indices.try_emplace(path, uint32_t(paths.size()));
+			if (inserted)
+				paths.push_back(it->first);
+			return it->second;
+		};
 		HitInstance instance{ geometry, offset, uint32_t(parts.size()), 0 };
+		bool hasResponse = false;
 		if (capture) {
 			for (const auto& source : capture->parts) {
 				const auto textureHash = Util::ContentHash::HashString(source.path).low;
 				const auto glowHash = Util::ContentHash::HashString(source.glowPath).low;
 				const auto appearance = Util::ContentHash::HashBytes(&source.tint, sizeof(source.tint));
 				const auto emission = Util::ContentHash::HashBytes(&source.emission, sizeof(source.emission));
-				const auto key = Util::ContentHash::CombineHashes(Util::ContentHash::CombineHashes(appearance, emission),
+				auto key = Util::ContentHash::CombineHashes(Util::ContentHash::CombineHashes(appearance, emission),
 					{ textureHash ^ source.firstTriangle, glowHash ^ source.flags });
+				if (!source.responsePath.empty()) {
+					auto responseKey = Util::ContentHash::HashString(source.responsePath);
+					responseKey.low ^= source.responseScales;
+					key = Util::ContentHash::CombineHashes(key, responseKey);
+				}
 				instance.materialKey = std::rotl(instance.materialKey, 1) ^ uint32_t(key.high);
 				const auto windowMask = globals::features::interiorSun.loaded ? InteriorSun::WindowMask(source.path) : std::string{};
 				const bool window = !windowMask.empty();
-				uint32_t texture = kHitNoResource, glow = kHitNoResource, mask = kHitNoResource;
+				uint32_t texture = kHitNoResource, mask = kHitNoResource;
 				if (window) {
-					const auto [it, inserted] = indices.try_emplace(DX12::IlluminationMaskKey(windowMask), uint32_t(paths.size()));
-					if (inserted)
-						paths.push_back(it->first);
-					mask = it->second;
+					mask = textureRow(DX12::IlluminationMaskKey(windowMask));
 					panes.resize(paths.size());
 					panes[mask] = 1;
 				}
-				if (!source.glowPath.empty()) {
-					const auto [it, inserted] = indices.try_emplace(source.glowPath, uint32_t(paths.size()));
-					if (inserted)
-						paths.push_back(it->first);
-					glow = it->second;
-				}
+				const auto glow = source.glowPath.empty() ? kHitNoResource : textureRow(source.glowPath);
 				if (!source.path.empty()) {
 					// Cutouts average visible color only. Grass and tree atlas paths already carry a region key.
-					const auto row = uint32_t(paths.size());
-					const auto [it, inserted] = source.alphaCutoff && !source.path.contains('|') ?
-					                                indices.try_emplace(DX12::IlluminationCropKey(source.path, 0, 0, 1, 1), row) :
-					                                indices.try_emplace(source.path, row);
-					if (inserted)
-						paths.push_back(it->first);
-					texture = it->second;
+					texture = source.alphaCutoff && !source.path.contains('|') ?
+					              textureRow(DX12::IlluminationCropKey(source.path, 0, 0, 1, 1)) :
+					              textureRow(source.path);
 					panes.resize(paths.size());
 					panes[texture] |= uint8_t(window || (source.flags & DX12::kIlluminationTranslucent));
 				}
+				const auto response = source.responsePath.empty() ? kHitNoResource : textureRow(DX12::IlluminationResponseKey(source.responsePath));
+				hasResponse |= response != kHitNoResource;
 				parts.push_back({ source.firstTriangle, texture, source.flags | (window ? DX12::kIlluminationWindow : 0u) | (lamp && source.Glows() ? DX12::kIlluminationGlowing : 0u), uint32_t(source.hasUV),
-					source.tint, source.alphaCutoff, source.emission, glow, mask });
+					source.tint, source.alphaCutoff, source.emission, glow, mask, response, source.responseScales });
 				++instance.partCount;
 			}
 		}
+		instance.materialKey = (instance.materialKey & ~kHitHasResponse) | (hasResponse ? kHitHasResponse : 0u);
 		instances.push_back(instance);
 		panes.resize(paths.size());
 	}

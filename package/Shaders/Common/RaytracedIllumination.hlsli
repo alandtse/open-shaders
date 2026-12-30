@@ -41,6 +41,26 @@ bool HasOpaqueResponse(float4 plane)
 {
 	return plane.w == 0 && abs(plane.y) == kResolvedOpaque;
 }
+	// Without reconstruction there are no extra guide layers. Store two 13-bit
+	// words in finite FP16 values >= 4, preserving the moving sign and depth residual.
+	static const uint kResponseBase = 0x4400u;
+	static const float kCompactResponse = 4.0f;
+
+	float2 PackResponse(float3 reflected, float diffuse, bool moving)
+	{
+		const uint3 rgb = uint3(round(sqrt(saturate(reflected)) * float3(63, 127, 63)));
+		const uint share = uint(round(saturate(diffuse) * 127));
+		const uint2 words = uint2(rgb.r | (rgb.g << 6), rgb.b | (share << 6));
+		return f16tof32(words + kResponseBase) * float2(1, moving ? 1 : -1);
+	}
+
+	float4 UnpackResponse(float2 packed)
+	{
+		const uint2 words = f32tof16(abs(packed)) - kResponseBase;
+		const float3 rgb = float3(words.x & 63, words.x >> 6, words.y & 63) / float3(63, 127, 63);
+		return float4(rgb * rgb, (words.y >> 6) / 127.0f);
+	}
+
 	static const float kMaxDistance = 60000.0f;
 	static const float kCacheCell = 1.0f;
 	static const uint kNormalMask = 31u;

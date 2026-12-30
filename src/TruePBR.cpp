@@ -1,5 +1,6 @@
 #include "TruePBR.h"
 
+#include "Features/DX12/IlluminationMaterialLoader.h"
 #include "Features/ExtendedMaterials.h"
 #include "Features/GrassOptimizations.h"
 
@@ -854,6 +855,8 @@ struct ExtendedRendererState
 	}
 } extendedRendererState;
 
+// Both readers must consume exactly the same NIF layout, including optional coat data.
+template <bool illumination>
 struct BSLightingShaderProperty_LoadBinary
 {
 	static void thunk(RE::BSLightingShaderProperty* property, RE::NiStream& stream)
@@ -871,17 +874,17 @@ struct BSLightingShaderProperty_LoadBinary
 
 		stream.iStr->read(&property->flags, 1);
 
-		bool isPbr = false;
+		const bool isPbr = property->flags.any(kMenuScreen);
 		{
 			RE::BSLightingShaderMaterialBase* material = nullptr;
-			if (property->flags.any(kMenuScreen)) {
+			if (isPbr && !illumination) {
 				auto* pbrMaterial = BSLightingShaderMaterialPBR::Make();
 				pbrMaterial->inputFilePath = stream.inputFilePath;
 				pbrMaterial->loadedWithFeature = feature;
 				material = pbrMaterial;
-				isPbr = true;
 			} else {
-				material = RE::BSLightingShaderMaterialBase::CreateMaterial(feature);
+				// Bind only vanilla diffuse and normal resources. DXR resolves auxiliary maps from paths.
+				material = RE::BSLightingShaderMaterialBase::CreateMaterial(isPbr ? RE::BSShaderMaterial::Feature::kDefault : feature);
 			}
 			property->SetMaterial(nullptr, false);
 			property->material = material;
@@ -914,7 +917,12 @@ struct BSLightingShaderProperty_LoadBinary
 
 		static_cast<RE::BSLightingShaderMaterialBase*>(property->material)->LoadBinary(stream);
 
-		if (isPbr) {
+		if (isPbr && illumination && feature == RE::BSShaderMaterial::Feature::kMultilayerParallax) {
+			constexpr auto kEnvironmentScaleVersion = 0x4A;
+			std::array<float, 5> coat;
+			stream.iStr->read(coat.data(), stream.header.version > kEnvironmentScaleVersion ? 5 : 4);
+		}
+		if (isPbr && !illumination) {
 			auto pbrMaterial = static_cast<BSLightingShaderMaterialPBR*>(property->material);
 			if (property->flags.any(kMultiLayerParallax)) {
 				pbrMaterial->pbrFlags.set(PBRFlags::TwoLayer);
@@ -948,7 +956,9 @@ struct BSLightingShaderProperty_LoadBinary
 					pbrMaterial->glintParameters.enabled = true;
 				}
 			}
+		}
 
+		if (isPbr) {
 			// It was a bad idea originally to use kMenuScreen flag to enable PBR since it's actually used for world map
 			// meshes. But it was too late to move to use different flag so internally we use kVertexLighting instead
 			// as it's not used for Lighting shader.
@@ -1051,6 +1061,7 @@ struct BSLightingShaderProperty_PostLinkObject
 	static inline REL::Relocation<decltype(thunk)> func;
 };
 
+template <bool illumination>
 struct BSLightingShaderProperty_GetRenderPasses
 {
 	static RE::BSShaderProperty::RenderPassArray* thunk(RE::BSLightingShaderProperty* property, RE::BSGeometry* geometry, std::uint32_t renderFlags, RE::BSShaderAccumulator* accumulator)
@@ -1062,9 +1073,11 @@ struct BSLightingShaderProperty_GetRenderPasses
 
 		const auto issEnabledAndInteriorWithSun = globals::features::interiorSun.loaded && globals::features::interiorSun.isInteriorWithSun;
 
-		const bool isPbr = IsPBRShaderProperty(property);
+		if (illumination && !issEnabledAndInteriorWithSun)
+			return renderPasses;
+		const bool isPbr = !illumination && IsPBRShaderProperty(property);
 		const bool isPbrLandscape = isPbr && IsMaterialOfType<BSLightingShaderMaterialPBRLandscape>(property->material);
-		const bool hybrid = !isPbr && property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kProjectedUV) &&
+		const bool hybrid = !illumination && !isPbr && property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kProjectedUV) &&
 		                    globals::features::truePBR.GetHybridMaterialBuffer(geometry);
 
 		auto currentPass = renderPasses->head;
@@ -1073,7 +1086,8 @@ struct BSLightingShaderProperty_GetRenderPasses
 				auto lightingTechnique = currentPass->passEnum - SIE::ShaderCache::LightingTechniqueStart;
 				auto lightingFlags = lightingTechnique & ~(~0u << 24);
 				auto lightingType = SIE::ShaderCache::GetLightingPassTechnique(currentPass->passEnum);
-				lightingFlags &= ~(static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::TruePbr) | TruePBR::PassPbrMato);
+				if constexpr (!illumination)
+					lightingFlags &= ~(static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::TruePbr) | TruePBR::PassPbrMato);
 				if (isPbr && PBRMaterialMatchesTechnique(lightingType, isPbrLandscape)) {
 					lightingFlags |= static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::TruePbr);
 					lightingFlags &= ~static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::Specular);
@@ -2177,7 +2191,8 @@ struct PBR_TESObjectLAND_SetupMaterial
 	static inline REL::Relocation<decltype(thunk)> func;
 };
 
-struct PBR_BSLightingShader_SetupMaterial
+template <bool illumination>
+struct LightingShaderSetupMaterial
 {
 	static void thunk(RE::BSLightingShader* shader, RE::BSLightingShaderMaterialBase const* material)
 	{
@@ -2185,7 +2200,7 @@ struct PBR_BSLightingShader_SetupMaterial
 			return;
 		}
 
-		if (globals::features::truePBR.BSLightingShader_SetupMaterial(shader, material)) {
+		if (!illumination && globals::features::truePBR.BSLightingShader_SetupMaterial(shader, material)) {
 			return;
 		}
 
@@ -2199,15 +2214,34 @@ struct PBR_BSLightingShader_SetupMaterial
 	static inline REL::Relocation<decltype(thunk)> func;
 };
 
+static void InstallLightingEditorIDs()
+{
+	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_TESLandTexture[0]);
+	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_BGSTextureSet[0]);
+	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_BGSMaterialObject[0]);
+	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_BGSLightingTemplate[0]);
+	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_TESWeather[0]);
+}
+
+void DX12::InstallIlluminationMaterials()
+{
+	// Keep the shared NIF decoder, interior sun pass flags and null guards. No PBR feature hooks.
+	stl::write_vfunc<0x18, BSLightingShaderProperty_LoadBinary<true>>(RE::VTABLE_BSLightingShaderProperty[0]);
+	stl::write_vfunc<0x2A, BSLightingShaderProperty_GetRenderPasses<true>>(RE::VTABLE_BSLightingShaderProperty[0]);
+	stl::write_vfunc<0x4, LightingShaderSetupMaterial<true>>(RE::VTABLE_BSLightingShader[0]);
+	InstallLightingEditorIDs();
+	logger::info("[Raytraced Illumination] Native material loading active, TruePBR disabled");
+}
+
 void TruePBR::PostPostLoad()
 {
 	logger::debug("[TruePBR] Hooking BGSTextureSet");
 	stl::detour_thunk<BGSTextureSet_ToShaderTextureSet>(REL::RelocationID(20905, 21361));
 
 	logger::debug("[TruePBR] Hooking BSLightingShaderProperty");
-	stl::write_vfunc<0x18, BSLightingShaderProperty_LoadBinary>(RE::VTABLE_BSLightingShaderProperty[0]);
+	stl::write_vfunc<0x18, BSLightingShaderProperty_LoadBinary<false>>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::write_vfunc<0x1E, BSLightingShaderProperty_PostLinkObject>(RE::VTABLE_BSLightingShaderProperty[0]);
-	stl::write_vfunc<0x2A, BSLightingShaderProperty_GetRenderPasses>(RE::VTABLE_BSLightingShaderProperty[0]);
+	stl::write_vfunc<0x2A, BSLightingShaderProperty_GetRenderPasses<false>>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::write_vfunc<0x2C, BSLightingShaderProperty_GetRenderPasses_LocalMap>(RE::VTABLE_BSLightingShaderProperty[0]);
 	stl::detour_thunk<BSLightingShaderProperty_OnLoadTextureSet>(REL::RelocationID(99865, 106510));
 
@@ -2216,11 +2250,7 @@ void TruePBR::PostPostLoad()
 	stl::detour_thunk_ignore_func<BSLightingShader_GetPixelTechnique>(REL::RelocationID(101633, 108700));
 
 	logger::debug("[TruePBR] Hooking TESLandTexture");
-	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_TESLandTexture[0]);
-	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_BGSTextureSet[0]);
-	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_BGSMaterialObject[0]);
-	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_BGSLightingTemplate[0]);
-	stl::write_vfunc<0x32, TESForm_GetFormEditorID>(RE::VTABLE_TESWeather[0]);
+	InstallLightingEditorIDs();
 
 	logger::debug("[TruePBR] Hooking BSTempEffectSimpleDecal");
 	stl::detour_thunk<BSTempEffectSimpleDecal_SetupGeometry>(REL::RelocationID(29253, 30108));
@@ -2242,7 +2272,7 @@ void TruePBR::PostPostLoad()
 	stl::detour_thunk<PBR_TESObjectLAND_SetupMaterial>(REL::RelocationID(18368, 18791));
 
 	logger::debug("[TruePBR] Hooking BSLightingShader::SetupMaterial");
-	stl::write_vfunc<0x4, PBR_BSLightingShader_SetupMaterial>(RE::VTABLE_BSLightingShader[0]);
+	stl::write_vfunc<0x4, LightingShaderSetupMaterial<false>>(RE::VTABLE_BSLightingShader[0]);
 }
 
 void TruePBR::DataLoaded()

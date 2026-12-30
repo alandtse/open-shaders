@@ -75,6 +75,13 @@ namespace DX12Native
 		uint64_t allocationBytes = 0, readyValue = 0;
 		uint32_t allowedAge = 0, rigidInstances = 0, refits = 0;
 		uint32_t combinedInstances = 0;
+		struct PlayerPose
+		{
+			uintptr_t root = 0;
+			RE::NiTransform world{};
+		};
+		PlayerPose playerPose;
+		std::array<float, 12> playerTransform{};
 		struct RigidPose
 		{
 			D3D12_GPU_VIRTUAL_ADDRESS address;
@@ -136,6 +143,7 @@ namespace DX12Native
 			std::array<float, 4> weights;
 		};
 		using Bone = std::array<float, 12>;
+		static constexpr Bone kIdentityPose{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
 		static_assert(sizeof(Vertex) == 44 && sizeof(Bone) == 48);
 
 		struct CachedInfluence
@@ -394,6 +402,7 @@ namespace DX12Native
 		struct ActorInput
 		{
 			Snapshot snapshot;
+			CharacterCasterFrame::PlayerPose playerPose;
 			std::vector<ActorPartInput> pendingParts;
 			size_t slot = 0;
 			uint32_t interval = 0, rejected = 0;
@@ -979,6 +988,16 @@ namespace DX12Native
 			input.pendingParts.clear();
 		}
 
+		RE::NiAVObject* ActorVisual(RE::Actor* actor, bool playerOnly) const
+		{
+			if (!actor || !actor->Is3DLoaded())
+				return nullptr;
+			const auto* camera = globals::game::playerCamera;
+			const bool firstPerson = captureIllumination && playerOnly && camera && camera->IsInFirstPerson();
+			auto* visual = actor->Get3D(firstPerson);
+			return firstPerson && !visual ? actor->Get3D(false) : visual;
+		}
+
 		void Capture(bool playerOnly, ActorInput& input)
 		{
 			ZoneScopedN("DX12::Characters::EngineCapture");
@@ -993,16 +1012,13 @@ namespace DX12Native
 			size_t reused = 0;
 			const auto needsMore = [&] { return input.pendingParts.size() < kMaxParts && stagedBytes < kStagingBytes; };
 			const auto captureActor = [&](RE::Actor* actor, float distanceSquared) {
-				if (!actor || actors >= kMaxActors || !needsMore() || !actor->Is3DLoaded())
+				if (actors >= kMaxActors || !needsMore())
 					return;
-				const auto* camera = globals::game::playerCamera;
-				const bool firstPerson = captureIllumination && playerOnly && camera && camera->IsInFirstPerson();
-				auto* visual = actor->Get3D(firstPerson);
-				if (firstPerson && !visual)
-					visual = actor->Get3D(false);
-				RE::NiPointer<RE::NiAVObject> actorRoot{ visual };
+				RE::NiPointer<RE::NiAVObject> actorRoot{ ActorVisual(actor, playerOnly) };
 				if (!actorRoot)
 					return;
+				if (captureIllumination && playerOnly)
+					input.playerPose = { reinterpret_cast<uintptr_t>(actorRoot.get()), actorRoot->world };
 				++actors;
 				const auto interval = captureIllumination && !playerOnly ?
 					std::min(DX12::kMaximumCharacterPoseAge, DX12::MoverUpdateInterval(DX12::WorkloadBudget().Stage(), distanceSquared)) : 1u;
@@ -1306,6 +1322,19 @@ namespace DX12Native
 		uint64_t MoverRevision() const { return moverRevision; }
 		/** @brief Returns the revision counter for actor frame changes. */
 		uint64_t ActorRevision() const { return actorRevision; }
+		/** @brief Whether this frame has a new player placement still being skinned. */
+		[[nodiscard]] bool PendingPlayerMotion(uint32_t frame) const
+		{
+			constexpr uint32_t kPlayerGroup = 1u;
+			if (!pendingActors || pendingActors->frame != frame ||
+			    (pendingActors->readyGroups.load(std::memory_order_acquire) & (1u << kPlayerGroup)))
+				return false;
+			const auto& input = pendingActors->inputs[kPlayerGroup];
+			const auto& previous = actorFrames[kPlayerGroup];
+			return input.admitted && (!previous || !previous->Submitted(frame, pendingActors->scope) ||
+			                          previous->playerPose.root != input.playerPose.root ||
+			                          previous->playerPose.world != input.playerPose.world);
+		}
 		/** @brief Publishes completed actor groups without waiting for unfinished work. */
 		void HarvestActorWork(uint32_t scope)
 		{
@@ -1323,7 +1352,7 @@ namespace DX12Native
 						continue;
 					rejectedParts += input.rejected;
 					failure = std::move(input.failure);
-					if (input.result || (input.empty && actorFrames[group])) {
+					if (input.result || (actorFrames[group] && ClearActorPose(captureIllumination, input.empty, input.rejected))) {
 						actorFrames[group] = std::move(input.result);
 						++actorRevision;
 					}
@@ -1367,8 +1396,8 @@ namespace DX12Native
 				return nullptr;
 			if (combined && combined->Submitted(frame, scope))
 				return combined;
-			// A standalone actor TLAS always exposes both roles.
-			if (actorMask != kMovingGeometry)
+			// Illumination publishes even a single actor only after checking its root and ray roles.
+			if (captureIllumination || actorMask != kMovingGeometry)
 				return nullptr;
 			for (const auto& actor : actorFrames)
 				if (actor && actor->Submitted(frame, scope))
@@ -1900,6 +1929,7 @@ namespace DX12Native
 			next->frame = frame;
 			next->scope = scope;
 			next->allowedAge = DX12::kMaximumCharacterPoseAge;
+			next->playerPose = input.playerPose;
 			next->parts = snapshot.parts;
 			next->vertices = uint32_t(snapshot.vertices.size());
 			next->triangles = uint32_t(snapshot.indices.size() / 3);
@@ -2075,20 +2105,40 @@ namespace DX12Native
 			return result;
 		}
 
+		bool PlayerPlacement(const CharacterCasterFrame::PlayerPose& pose, Bone& placement) const
+		{
+			RE::NiPointer<RE::NiAVObject> visual{ ActorVisual(globals::game::player, true) };
+			if (!visual || reinterpret_cast<uintptr_t>(visual.get()) != pose.root)
+				return false;
+			const auto current = visual->world;
+			if (!(current.scale > 0) || !(pose.world.scale > 0) || !Finite(Rows(current)) || !Finite(Rows(pose.world)))
+				return false;
+			// The worker skins in capture-time world space, while primary rays use the current camera.
+			if (current != pose.world)
+				placement = Rows(current * pose.world.Invert());
+			return Finite(placement);
+		}
+
 		void PublishMovers(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, bool auditMovers)
 		{
 			const bool hasMovers = moverFrame == frame && moverScope == scope && !movers.empty();
 			const auto npc = actorMask && actorFrames[0] && actorFrames[0]->Submitted(frame, scope) ? actorFrames[0] : nullptr;
-			const auto player = actorMask && actorFrames[1] && actorFrames[1]->Submitted(frame, scope) ? actorFrames[1] : nullptr;
+			auto player = actorMask && actorFrames[1] && actorFrames[1]->Submitted(frame, scope) ? actorFrames[1] : nullptr;
+			auto playerTransform = kIdentityPose;
+			if (captureIllumination && player && !PlayerPlacement(player->playerPose, playerTransform)) {
+				player.reset();
+				playerTransform = kIdentityPose;
+			}
+			const bool moved = playerTransform != kIdentityPose;
 			incompleteSnapshot = false;
-			const bool combineActors = (npc && player) || (actorMask != kMovingGeometry && (npc || player));
+			const bool combineActors = NeedsCombinedActors(bool(npc), bool(player), actorMask, moved);
 			if (!hasMovers && !combineActors) {
-				combined.reset();
+				combined = captureIllumination ? (npc ? npc : player) : nullptr;
 				return;
 			}
 			if (captureIllumination && combined && !auditMovers && combined->Submitted(frame, scope) &&
 			    combined->actorSource == npc && combined->playerSource == player &&
-			    combined->rigidPoses.size() == movers.size()) {
+			    combined->playerTransform == playerTransform && combined->rigidPoses.size() == movers.size()) {
 				const size_t offset = size_t(bool(npc)) + size_t(bool(player));
 				bool unchanged = true;
 				for (size_t i = 0; i < movers.size(); ++i) {
@@ -2137,6 +2187,7 @@ namespace DX12Native
 				next->rigidPoses.clear();
 				next->actorSource = npc;
 				next->playerSource = player;
+				next->playerTransform = playerTransform;
 				next->parts = (npc ? npc->parts : 0u) + (player ? player->parts : 0u);
 				next->vertices = (npc ? npc->vertices : 0u) + (player ? player->vertices : 0u);
 				next->triangles = (npc ? npc->triangles : 0u) + (player ? player->triangles : 0u);
@@ -2170,8 +2221,10 @@ namespace DX12Native
 				for (const auto& actor : { npc, player }) {
 					if (!actor)
 						continue;
+					const bool rebase = moved && actor == player;
+					const auto& placement = rebase ? playerTransform : kIdentityPose;
 					D3D12_RAYTRACING_INSTANCE_DESC instance{};
-					instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1;
+					std::memcpy(instance.Transform, placement.data(), sizeof(instance.Transform));
 					instance.InstanceID = UINT(instances.size());
 					instance.InstanceMask = actorMask;
 					if (actor->HasCutout()) {
@@ -2182,7 +2235,9 @@ namespace DX12Native
 					instances.push_back(instance);
 					if (captureIllumination)
 						next->surfaces.push_back(actor->surfaces.front());
-					next->bounds.Include(actor->bounds);
+					next->bounds.Include(rebase ? CasterBounds::Transform(actor->bounds, placement) : actor->bounds);
+					if (captureIllumination)
+						next->allowedAge = std::min(next->allowedAge, actor->allowedAge - (frame - actor->frame));
 				}
 				std::vector<std::pair<std::shared_ptr<RigidMesh>, winrt::com_ptr<ID3D12Resource>>> built;
 				for (const auto& mover : movers) {

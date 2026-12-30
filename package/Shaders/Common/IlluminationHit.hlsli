@@ -19,6 +19,10 @@ HIT_CONST kPrimaryBaryMax = 65535u;
 	HIT_CONST kHitMaskCoarseSide = 16;
 	HIT_CONST kHitGeometrySlots = 4096;
 	HIT_CONST kHitNoResource = 0xffffffffu;
+	// Roughness and specular multipliers packed as two half-float ones.
+	HIT_CONST kHitUnitScales = 0x3c003c00u;
+	// High bit of HitInstance.materialKey skips the part lookup on unmodified surfaces.
+	HIT_CONST kHitHasResponse = 1u << 31u;
 	// Lamp reference that skips its own fixture test, for a glowing surface.
 	HIT_CONST kHitAnyFixture = 0xffffffffu;
 	HIT_CONST kHitGI = 1u;
@@ -63,7 +67,7 @@ HIT_CONST kPrimaryBaryMax = 65535u;
 		HIT_UINT alphaCutoff;
 		float3 emission;
 		HIT_UINT glowTexture;
-		HIT_UINT maskTexture;
+		HIT_UINT maskTexture, responseTexture, responseScales;
 	};
 
 	struct HitTexture
@@ -80,7 +84,7 @@ HIT_CONST kPrimaryBaryMax = 65535u;
 	};
 
 #ifdef __cplusplus
-	static_assert(sizeof(HitInstance) == 28 && sizeof(HitPart) == 52 && sizeof(HitTexture) == 16 && sizeof(HitLight) == 80);
+	static_assert(sizeof(HitInstance) == 28 && sizeof(HitPart) == 60 && sizeof(HitTexture) == 16 && sizeof(HitLight) == 80);
 }
 #endif
 #undef HIT_CONST

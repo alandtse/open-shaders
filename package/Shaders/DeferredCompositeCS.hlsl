@@ -238,6 +238,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	float3 rayReflectance = 0;
 	float3 nativeDiffuse = 0;
 	bool nativeResponse = false;
+	float diffuseShare = 1;
 	[branch] if (receiverControls.x & kHitSignals) {
 		const float4 surface = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kSurface, 0));
 		const float4 water = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kWater, 0));
@@ -249,7 +250,15 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 				response = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kWaterMotionDepth, 0));
 				nativeDiffuse = response.rgb;
 			}
-			if ((receiverControls.x & kHitReflection) && surface.w >= 0 && water.x > 0) {
+			if (abs(water.y) >= RaytracedIllumination::kCompactResponse) {
+				const float4 packed = RaytracedIllumination::UnpackResponse(water.xy);
+				diffuseShare = packed.w;
+				if ((receiverControls.x & kHitReflection) && surface.w >= 0 && any(packed.rgb > 0)) {
+					rayGloss = surface.w;
+					reflectionWeight = 1;
+					rayReflectance = packed.rgb;
+				}
+			} else if ((receiverControls.x & kHitReflection) && surface.w >= 0 && water.x > 0) {
 				rayGloss = surface.w;
 				reflectionWeight = water.x;
 				[branch] if (nativeResponse) {
@@ -282,7 +291,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 			const float visibility = saturate((1 - light.occlusion) / max(vertexAO, EPSILON_DIVISION));
 			color -= Color::IrradianceToLinear(contribution) * (1 - MultiBounceAO(saturate(receiver), visibility));
 		}
-		color += light.diffuse * receiver;
+		color += light.diffuse * (nativeResponse ? nativeDiffuse : receiver * diffuseShare);
 
 		if (reflectionWeight > 0 && all(isfinite(positionWS.xyz))) {
 			const float3 reflected = reflect(normalize(positionWS.xyz - eye), normalWS);

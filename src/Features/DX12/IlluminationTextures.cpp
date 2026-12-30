@@ -42,9 +42,9 @@ namespace DX12
 			return true;
 		}
 
-		bool ReadDiffuse(std::string_view path, IlluminationTexture& output)
+		bool ReadMaterial(std::string_view path, IlluminationTexture& output)
 		{
-			ZoneScopedN("RaytracedIllumination::ReadDiffuse");
+			ZoneScopedN("RaytracedIllumination::ReadMaterial");
 			IlluminationCrop crop;
 			if (!crop.Parse(path))
 				return false;
@@ -77,13 +77,13 @@ namespace DX12
 	{
 		std::mutex mutex;
 		std::unordered_map<std::string, std::shared_ptr<const IlluminationTexture>> entries;
-		std::deque<std::string> pending, completed;
+		std::deque<std::string> pending, responses, completed;
 		const std::shared_ptr<const IlluminationTexture> unavailable = std::make_shared<IlluminationTexture>();
 		bool scheduled = false, failed = false;
 
 		void ScheduleLocked(const std::shared_ptr<TaskScheduler>& scheduler)
 		{
-			if (pending.empty() || scheduled || failed)
+			if ((pending.empty() && responses.empty()) || scheduled || failed)
 				return;
 			const auto work = [weak = weak_from_this(), pool = std::weak_ptr(scheduler)] {
 				if (auto self = weak.lock())
@@ -99,13 +99,15 @@ namespace DX12
 					std::string path;
 					{
 						std::scoped_lock lock(mutex);
-						if (pending.empty())
+						// Visibility and glass need coverage before optional surface detail.
+						auto& queue = pending.empty() ? responses : pending;
+						if (queue.empty())
 							break;
-						path = std::move(pending.front());
-						pending.pop_front();
+						path = std::move(queue.front());
+						queue.pop_front();
 					}
 					auto image = std::make_shared<IlluminationTexture>();
-					const bool valid = ReadDiffuse(path, *image);
+					const bool valid = ReadMaterial(path, *image);
 					std::scoped_lock lock(mutex);
 					entries.at(path) = valid ? std::move(image) : unavailable;
 					completed.push_back(std::move(path));
@@ -116,7 +118,7 @@ namespace DX12
 			} catch (...) {
 				std::scoped_lock lock(mutex);
 				failed = true;
-				logger::error("[Raytraced Illumination] Diffuse texture worker failed. Using fallback materials until reset.");
+				logger::error("[Raytraced Illumination] Material texture worker failed. Using fallback materials until reset.");
 			}
 		}
 	};
@@ -150,7 +152,7 @@ namespace DX12
 			state->completed.pop_front();
 		}
 		state->entries.emplace(key, nullptr);
-		state->pending.push_back(std::move(key));
+		(crop.response ? state->responses : state->pending).push_back(std::move(key));
 		if (!state->scheduled)
 			state->ScheduleLocked(GetTaskScheduler());
 		return {};

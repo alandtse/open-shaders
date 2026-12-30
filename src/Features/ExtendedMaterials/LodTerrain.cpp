@@ -185,7 +185,7 @@ namespace
 		// An opaque texel of a legacy diffuse whose smallest mip is opaque holds no height either (TerrainColorHeight).
 		// shortcut: Terrain Helper displacement maps of legacy sets are not read; the diffuse alpha stands in.
 		pbr = float4{};
-		if (const auto* pbrData = globals::features::truePBR.GetPBRTextureSetData(textureSet)) {
+		if (const auto* pbrData = globals::features::truePBR.loaded ? globals::features::truePBR.GetPBRTextureSetData(textureSet) : nullptr) {
 			const char* heightPath = textureSet->GetTexturePath(static_cast<RE::BSTextureSet::Texture>(3));
 			const auto height = heightPath && *heightPath ? DecodeTexture(heightPath) : std::vector<uint8_t>{};
 			for (size_t i = 3; i < pixels.size(); i += 4)

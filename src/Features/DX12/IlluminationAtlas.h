@@ -80,9 +80,9 @@ namespace DX12Native
 
 		/** @brief Return a sufficiently large upload buffer, keeping a valid binding for empty ranges. */
 		static ID3D12Resource* Reserve(winrt::com_ptr<ID3D12Resource>& storage, ID3D12Device* device, size_t bytes, const wchar_t* name);
-		/** @brief Bind identical static pages and per-instance moving indices. LightOnly skips surfaces without cutouts or glass. */
+		/** @brief Bind identical static pages and per-instance moving indices. Light-only passes need cutouts, glass and any requested native materials. */
 		ID3D12Resource* BindGeometry(ID3D12Device* device, D3D12_CPU_DESCRIPTOR_HANDLE base, const std::shared_ptr<const IlluminationGeometry>& geometry,
-			std::span<const CharacterSurface> surfaces, bool reflection, bool lightOnly);
+			std::span<const CharacterSurface> surfaces, bool reflection, bool lightOnly, bool native = false);
 		/** @brief Rebuild the retired slot's moving hit records only for material or layout changes. */
 		ID3D12Resource* UpdateMoving(ID3D12Device* device);
 	};

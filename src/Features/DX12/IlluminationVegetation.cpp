@@ -11,7 +11,6 @@
 #include "RE/B/BSGrassShaderProperty.h"
 #include "ScenePrepEngineBridge.h"
 #include "SystemMemoryBudget.h"
-#include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/Hash.h"
@@ -279,10 +278,7 @@ namespace DX12Native
 				if (!DX12::IsInvertibleTransform3x4(rows))
 					return false;
 				auto* property = runtime.shaderProperty.get();
-				const bool pbr = !model.tree && property->material && globals::features::truePBR.loaded &&
-				                 property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMenuScreen) &&
-				                 IsMaterialOfType<BSLightingShaderMaterialPBR>(property->material);
-				const float threshold = !model.tree && !pbr && globals::features::grassLighting.loaded ?
+				const float threshold = !model.tree && globals::features::grassLighting.loaded ?
 				                            globals::features::grassLighting.settings.ComplexGrassThreshold :
 				                            0.f;
 				const auto period = model.tree ? 0.f : static_cast<RE::BSGrassShaderProperty*>(property)->GetGrassRuntimeData().wavePeriod;

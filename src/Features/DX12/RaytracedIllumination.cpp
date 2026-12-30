@@ -534,7 +534,7 @@ namespace DX12Native
 			constants.reflectionDistance = settings.reflectionDistance;
 			constants.maxRoughness = settings.maxRoughness;
 			const auto geometry = hitData ? slot.scene->illumination : nullptr;
-			const auto* moving = shade || (slot.moving && slot.moving->HasCutout()) ? slot.moving.get() : nullptr;
+			const auto* moving = materials || (slot.moving && slot.moving->HasCutout()) ? slot.moving.get() : nullptr;
 
 			constexpr auto type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 			if (!upload.heap) {
@@ -552,7 +552,7 @@ namespace DX12Native
 			constants.movingCount = moving ? uint32_t(moving->surfaces.size()) : 0;
 			const auto surfaces = moving ? std::span(moving->surfaces) : std::span<const CharacterSurface>{};
 			auto* dynamic = upload.BindGeometry(device, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart, step),
-				geometry, surfaces, reflection && settings.offscreenReflections, !shade);
+				geometry, surfaces, reflection && settings.offscreenReflections, !shade, native);
 			auto* tiles = materials ? atlas.Update(device, list, upload, slot.scene->scope, geometry, *slot.cutouts->textures) : dynamic;
 			ID3D12DescriptorHeap* heaps[]{ upload.heap.get() };
 			list->SetDescriptorHeaps(1, heaps);
