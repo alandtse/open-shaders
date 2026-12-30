@@ -67,6 +67,7 @@ void PerfMode::SetupResources()
 		logger::error("[PerfMode] Failed to create test texture: {:#x}", (uint32_t)hr);
 		return;
 	}
+	Util::SetResourceName(testTexture.get(), "PerfMode::TestTexture");
 
 	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
 	srvDesc.Format = desc.Format;
@@ -159,6 +160,7 @@ void PerfMode::SetupResources()
 			if (FAILED(hr2)) {
 				logger::error("[PerfMode] Failed to create fake DS texture: {:#x}", (uint32_t)hr2);
 			} else {
+				Util::SetResourceName(fakeDS.get(), "PerfMode::FakeDS");
 				// Create DSV — format depends on typeless base format
 				D3D11_DEPTH_STENCIL_VIEW_DESC dsvDesc{};
 				dsvDesc.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;

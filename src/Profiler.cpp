@@ -74,9 +74,9 @@ void Profiler::Initialize(ID3D11Device* a_device, ID3D11DeviceContext* a_context
 	completedCpuTimers.clear();
 	activePassUsesGpu.clear();
 	requestedCaptureMode = CaptureMode::None;
-	requestedNamePrefix.clear();
+	requestedFeature.clear();
 	activeCaptureMode = CaptureMode::None;
-	activeNamePrefix.clear();
+	activeFeature.clear();
 	resolvedTotalMs = 0.0f;
 	resolvedCpuTotalMs = 0.0f;
 	capturedFrameCount = 0;
@@ -129,9 +129,9 @@ void Profiler::Release()
 	captureRequested.store(false, std::memory_order_release);
 	captureActive.store(false, std::memory_order_release);
 	requestedCaptureMode = CaptureMode::None;
-	requestedNamePrefix.clear();
+	requestedFeature.clear();
 	activeCaptureMode = CaptureMode::None;
-	activeNamePrefix.clear();
+	activeFeature.clear();
 }
 
 void Profiler::SetUserEnabled(bool a_enabled)
@@ -142,11 +142,11 @@ void Profiler::SetUserEnabled(bool a_enabled)
 		std::scoped_lock lock(captureRequestLock);
 		captureRequested.store(false, std::memory_order_release);
 		requestedCaptureMode = CaptureMode::None;
-		requestedNamePrefix.clear();
+		requestedFeature.clear();
 	}
 }
 
-void Profiler::RequestCapture(CaptureMode a_mode, std::string_view a_namePrefix)
+void Profiler::RequestCapture(CaptureMode a_mode, std::string_view a_feature)
 {
 	if (!IsUserEnabled() || a_mode == CaptureMode::None)
 		return;
@@ -154,11 +154,11 @@ void Profiler::RequestCapture(CaptureMode a_mode, std::string_view a_namePrefix)
 	std::scoped_lock lock(captureRequestLock);
 	if (!captureRequested.load(std::memory_order_relaxed)) {
 		requestedCaptureMode = a_mode;
-		requestedNamePrefix = a_namePrefix;
+		requestedFeature = a_feature;
 	} else {
 		requestedCaptureMode = static_cast<CaptureMode>(static_cast<uint8_t>(requestedCaptureMode) | static_cast<uint8_t>(a_mode));
-		if (requestedNamePrefix != a_namePrefix)
-			requestedNamePrefix.clear();
+		if (requestedFeature != a_feature)
+			requestedFeature.clear();
 	}
 	captureRequested.store(true, std::memory_order_release);
 }
@@ -169,9 +169,9 @@ void Profiler::LatchCaptureRequest()
 	std::scoped_lock lock(captureRequestLock);
 	const bool requested = captureRequested.exchange(false, std::memory_order_acq_rel) && IsUserEnabled();
 	activeCaptureMode = requested ? requestedCaptureMode : CaptureMode::None;
-	activeNamePrefix = requested ? std::move(requestedNamePrefix) : std::string{};
+	activeFeature = requested ? std::move(requestedFeature) : std::string{};
 	requestedCaptureMode = CaptureMode::None;
-	requestedNamePrefix.clear();
+	requestedFeature.clear();
 	captureActive.store(requested && activeCaptureMode != CaptureMode::None, std::memory_order_release);
 }
 
@@ -335,7 +335,7 @@ void Profiler::EndFrame(uint32_t a_frameCount)
 	const bool captureCycleActive = activeCaptureMode != CaptureMode::None && (!refused || HasCaptureMode(activeCaptureMode, CaptureMode::CPU));
 	const uint64_t captureCycle = captureCycleActive ? ++captureCycleCount : captureCycleCount;
 	if (HasCaptureMode(activeCaptureMode, CaptureMode::CPU)) {
-		PublishCpuResults(activeNamePrefix, a_frameCount, captureCycle);
+		PublishCpuResults(activeFeature, a_frameCount, captureCycle);
 	} else {
 		completedCpuTimers.clear();
 		cpuTotalTimeMs = 0.0f;
@@ -395,7 +395,7 @@ void Profiler::EndFrame(uint32_t a_frameCount)
 		peakAcquiredSlots = std::max(peakAcquiredSlots, acquiredSlotsThisFrame);
 	}
 
-	frames[writeFrame].namePrefix = activeNamePrefix;
+	frames[writeFrame].feature = activeFeature;
 	frames[writeFrame].capturedFrame = a_frameCount;
 	frames[writeFrame].capturedCycle = captureCycle;
 	writeFrame = (writeFrame + 1) % kFrameLatency;
@@ -525,7 +525,7 @@ bool Profiler::CollectResults()
 		known.activeGpu = false;
 		known.topLevelMs = 0.0f;
 		auto it = activeTimers.find(known.name);
-		const bool includedByFilter = frame.namePrefix.empty() || known.name.starts_with(frame.namePrefix);
+		const bool includedByFilter = Util::IsFeatureName(known.name, frame.feature);
 		const bool freshGpu = it != activeTimers.end() && it->second.hasGpu;
 		const auto skippedNames = std::span(frame.skipped.names).first(frame.skipped.count);
 		const bool explicitlySkipped = !freshGpu && !gpuFrameResolved && includedByFilter && known.hasGpu && !frame.overflowed &&
@@ -549,7 +549,7 @@ bool Profiler::CollectResults()
 	return true;
 }
 
-void Profiler::PublishCpuResults(std::string_view a_namePrefix, uint32_t a_frameCount, uint64_t a_captureCycle)
+void Profiler::PublishCpuResults(std::string_view a_feature, uint32_t a_frameCount, uint64_t a_captureCycle)
 {
 	struct CpuTimerData
 	{
@@ -573,7 +573,7 @@ void Profiler::PublishCpuResults(std::string_view a_namePrefix, uint32_t a_frame
 	for (auto& known : knownTimers) {
 		known.activeCpu = false;
 		const auto it = activeTimers.find(known.name);
-		const bool includedByFilter = a_namePrefix.empty() || known.name.starts_with(a_namePrefix);
+		const bool includedByFilter = Util::IsFeatureName(known.name, a_feature);
 		if (it != activeTimers.end()) {
 			known.hasCpu = true;
 			known.activeCpu = true;

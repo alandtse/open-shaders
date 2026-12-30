@@ -31,11 +31,13 @@
 #include "Menu/ProfilingRenderer.h"
 #include "State.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/FeatureNames.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
 #include "Utils/UILayout.h"
+#include "Utils/VideoMemoryTracker.h"
 
 #define I18N_KEY_PREFIX "feature.perf_overlay."
 
@@ -122,6 +124,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ShowVRAM,
 	ShowCSPasses,
 	ShowRenderTargets,
+	ShowVideoMemory,
+	TrackVideoMemory,
 	ShowFPS,
 	ShowPreFGFrameTimeGraph,
 	ShowPostFGFrameTimeGraph,
@@ -225,6 +229,15 @@ void PerformanceOverlay::DrawSettings()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted(T(TKEY("show_render_targets_tooltip"), "Draw calls and GPU time per render target the game draws into, including\nshadow maps. GPU time runs from the first draw into a target to the next draw\ninto another, idle time included, so passes issued in between count toward the\nearlier target; the frame's last target ends at Present."));
 		}
+		ImGui::BeginDisabled(!Util::VideoMemoryTracker::GetLedger());
+		ImGui::Checkbox(T(TKEY("show_video_memory"), "Show Video Memory Breakdown"), &this->settings.ShowVideoMemory);
+		ImGui::EndDisabled();
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(T(TKEY("show_video_memory_tooltip"), "How much video memory the game, each {brand} feature and other mods asked for.\nWindows leaves out memory that was never used, and the table leaves out the\ndriver, shaders and DirectX 12, so the totals differ. Shown in the Classic style."));
+		}
+		ImGui::Checkbox(T(TKEY("track_video_memory"), "Track Video Memory"), &this->settings.TrackVideoMemory);
+		Util::UI::RestartGatedAnnotate(bootSnapshot, settings, &Settings::TrackVideoMemory,
+			T(TKEY("track_video_memory_tooltip"), "Records what creates each texture and buffer, for the breakdown and the memory\nshown with each feature's cost. Costs nothing per frame."));
 		columns.Next();
 		bool isFrameGenerationActive = globals::features::upscaling.IsFrameGenerationActive();
 		if (this->settings.ShowFPS && isFrameGenerationActive) {
@@ -388,6 +401,8 @@ void PerformanceOverlay::LoadSettings(json& j)
 	// Hand-edited configs: drop empty and repeated groups
 	auto& hidden = this->settings.HiddenProfilerGroups;
 	std::erase_if(hidden, [](const std::string& group) { return group.empty(); });
+	for (auto& group : hidden)
+		group = Util::OwningFeature(group);
 	std::ranges::sort(hidden);
 	hidden.erase(std::unique(hidden.begin(), hidden.end()), hidden.end());
 	// Ensure history buffers match loaded size
@@ -422,6 +437,16 @@ void PerformanceOverlay::DataLoaded()
 	ABTestingManager::RegisterSettingActions();
 	this->state.frameTimeHistory.Resize(this->settings.FrameHistorySize);
 	this->state.postFGFrameTimeHistory.Resize(this->settings.FrameHistorySize);
+}
+
+void PerformanceOverlay::PreCreateRenderTargets()
+{
+	bootSnapshot.LatchIfNeeded(settings);
+	if (!bootSnapshot.Boot(&Settings::TrackVideoMemory))
+		return;
+	Util::VideoMemoryTracker::Install(Util::AsReal(globals::game::renderer->GetRuntimeData().forwarder));
+	if (auto* ledger = Util::VideoMemoryTracker::GetLedger())
+		ledger->BeginTargetSetup();
 }
 
 void PerformanceOverlay::DrawOverlay()
@@ -560,6 +585,7 @@ json PerformanceOverlay::GetDiagnostics()
 							   { "bindingLimitHit", this->renderTargetStats.IsBindingLimitHit() },
 							   { "rows", std::move(rows) },
 						   } },
+		{ "videoMemory", GetVideoMemoryDiagnostics() },
 	};
 }
 

@@ -42,14 +42,14 @@ public:
 	static void RenderCompactGraph(float height);
 
 	/**
-	 * @brief Draws a feature's cost chip at the cursor: its total average time, which opens a popover with the
-	 * graph, the per-pass table and the overlay toggle. Draws nothing when the feature has no timers or the chip
-	 * would cross `rightLimit`.
+	 * @brief Draws a feature's cost chip at the cursor: its total average time and its video memory. The time
+	 * opens a popover with the graph, the per-pass table and the overlay toggle. Draws nothing when the feature
+	 * has neither or the chip would cross `rightLimit`.
 	 *
 	 * Call it every frame the feature page is shown: it also records the feature's graph, so the popover opens
 	 * on a filled history.
 	 *
-	 * @param featurePrefix The profiler timer name prefix identifying the feature (e.g. "ScreenSpaceGI").
+	 * @param featurePrefix The feature's short name (e.g. "ScreenSpaceGI").
 	 * @param rightLimit Screen x the chip must end before.
 	 * @return True when the chip was drawn.
 	 */
@@ -57,8 +57,8 @@ public:
 
 	/**
 	 * @brief Width RenderFeatureCostChip would draw its chip at this frame, so a header can reserve room for it.
-	 * @param featurePrefix The profiler timer name prefix identifying the feature.
-	 * @return The chip width, or 0 when the feature has no timers and no chip would be drawn.
+	 * @param featurePrefix The feature's short name.
+	 * @return The chip width, or 0 when no chip would be drawn.
 	 */
 	static float MeasureFeatureCostChip(const std::string& featurePrefix);
 
@@ -68,7 +68,7 @@ public:
 	 * True when an executed GPU pass declared this feature prefix or a legacy
 	 * profiler timer has produced a matching result.
 	 *
-	 * @param featurePrefix The profiler timer name prefix identifying the feature.
+	 * @param featurePrefix The feature's short name.
 	 */
 	static bool IsFeatureProfilingAvailable(const std::string& featurePrefix);
 
@@ -178,9 +178,8 @@ private:
 	static void SetupTimingTableColumns(float passColumnWidth, bool includePercentColumn);
 	static bool RenderGraph(float height, bool showLegend);
 	static void UpdateStatistics(bool cpuMode);
-	static std::string GetFeatureTimerPrefix(const std::string& featurePrefix);
 	static std::string GetGroupName(std::string_view timerName);
-	static bool IsFeatureTimerResult(const Profiler::TimerResult& result, std::string_view prefix);
+	static bool IsFeatureTimerResult(const Profiler::TimerResult& result, std::string_view feature);
 
 	static FeatureTimingData CollectFeatureTimingData(const std::string& featurePrefix, bool cpuMode);
 	/** @brief The feature's timings in the current mode, collected at most once a frame; requests their capture. */
@@ -189,8 +188,14 @@ private:
 	/** @brief Records this frame's passes into the graph history, if the gate allows. */
 	static void RecordFeatureTimingGraph(const FeatureTimingData& data, ImGuiUtils::ProfilerGraph& graph, Util::GraphSampleGate& gate);
 	static void DrawFeatureTimingGraph(const FeatureTimingData& data, ImGuiUtils::ProfilerGraph& graph, float graphHeight);
-	/** @brief The cost chip's text: the timing mode and the feature's total average time. */
-	static std::string FeatureCostChipLabel(const FeatureTimingData& data);
+	/** @brief Video memory the feature holds, or 0 when it holds none or tracking is off. */
+	static uint64_t GetFeatureVideoMemory(const std::string& featurePrefix);
+	/** @brief The timings the cost chip shows, or null when there are none. */
+	static const FeatureTimingData* FindShownFeatureTimings(const std::string& featurePrefix);
+	/** @brief The cost chip's text: the total average time and the video memory, each when there is one. */
+	static std::string FeatureCostChipLabel(const FeatureTimingData* data, uint64_t videoMemory);
+	/** @brief One line with the video memory the feature holds, if any. */
+	static void RenderFeatureVideoMemory(const std::string& featurePrefix);
 	/** @brief The popover's body: mode toggle, graph, per-pass table, overlay toggle and the Profiling page link. */
 	static void RenderFeatureTimersPopover(const std::string& featurePrefix, FeatureGraphState& state, const FeatureTimingData& data);
 };

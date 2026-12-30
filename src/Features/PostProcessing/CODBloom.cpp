@@ -99,7 +99,7 @@ bool CODBloom::EnsureTextures()
 		texDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
 		texDesc.MiscFlags = 0;
 
-		texBloom = std::make_unique<Texture2D>(texDesc, "Post Processing COD Bloom");
+		texBloom = std::make_unique<Texture2D>(texDesc, "PostProcessing::COD Bloom");
 		texBloom->CreateSRV(srvDesc);
 
 		// SRV for each mip
@@ -110,7 +110,7 @@ bool CODBloom::EnsureTextures()
 				.Texture2D = { .MostDetailedMip = i, .MipLevels = 1 }
 			};
 			DX::ThrowIfFailed(device->CreateShaderResourceView(texBloom->resource.get(), &mipSrvDesc, texBloomMipSRVs[i].put()));
-			Util::SetResourceName(texBloomMipSRVs[i].get(), "Post Processing COD Bloom SRV mip%u", i);
+			Util::SetResourceName(texBloomMipSRVs[i].get(), "PostProcessing::COD Bloom SRV mip%u", i);
 		}
 
 		// RTV for each mip
@@ -152,7 +152,7 @@ void CODBloom::SetupResources()
 
 	logger::debug("Creating buffers...");
 	{
-		bloomCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BloomCB>(), "Post Processing COD Bloom CB");
+		bloomCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BloomCB>(), "PostProcessing::COD Bloom CB");
 	}
 
 	logger::debug("Creating samplers...");
@@ -168,7 +168,7 @@ void CODBloom::SetupResources()
 		};
 
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, colorSampler.put()));
-		Util::SetResourceName(colorSampler.get(), "Post Processing COD Bloom Color Sampler");
+		Util::SetResourceName(colorSampler.get(), "PostProcessing::COD Bloom Color Sampler");
 	}
 
 	logger::debug("Creating blend states...");

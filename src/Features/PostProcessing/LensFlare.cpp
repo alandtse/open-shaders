@@ -311,7 +311,7 @@ void LensFlare::SetupResources()
 
 	logger::debug("LensFlare: Creating buffers...");
 	{
-		lensFlareCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<LensFlareCB>(), "Post Processing Lens Flare CB");
+		lensFlareCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<LensFlareCB>(), "PostProcessing::Lens Flare CB");
 	}
 
 	logger::debug("LensFlare: Creating samplers...");
@@ -326,7 +326,7 @@ void LensFlare::SetupResources()
 			.MaxLOD = D3D11_FLOAT32_MAX
 		};
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, colorSampler.put()));
-		Util::SetResourceName(colorSampler.get(), "Post Processing Lens Flare Color Sampler");
+		Util::SetResourceName(colorSampler.get(), "PostProcessing::Lens Flare Color Sampler");
 
 		D3D11_SAMPLER_DESC borderDesc = {
 			.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
@@ -338,7 +338,7 @@ void LensFlare::SetupResources()
 			.MaxLOD = D3D11_FLOAT32_MAX
 		};
 		DX::ThrowIfFailed(device->CreateSamplerState(&borderDesc, borderSampler.put()));
-		Util::SetResourceName(borderSampler.get(), "Post Processing Lens Flare Border Sampler");
+		Util::SetResourceName(borderSampler.get(), "PostProcessing::Lens Flare Border Sampler");
 	}
 
 	CompileComputeShaders();
@@ -389,9 +389,9 @@ bool LensFlare::EnsureTextures()
 		uint quarterW = std::max(fullW / 4, 1u);
 		uint quarterH = std::max(fullH / 4, 1u);
 
-		createTex(texThreshold, halfW, halfH, "Post Processing Lens Flare Threshold");            // half resolution
-		createTex(texGhostHalo, halfW, halfH, "Post Processing Lens Flare Ghost Halo");           // half resolution
-		createTex(texBlurTemp, quarterW, quarterH, "Post Processing Lens Flare Blur Temporary");  // quarter resolution
+		createTex(texThreshold, halfW, halfH, "PostProcessing::Lens Flare Threshold");            // half resolution
+		createTex(texGhostHalo, halfW, halfH, "PostProcessing::Lens Flare Ghost Halo");           // half resolution
+		createTex(texBlurTemp, quarterW, quarterH, "PostProcessing::Lens Flare Blur Temporary");  // quarter resolution
 
 		logger::debug("LensFlare: textures created - full {}x{}, half {}x{}, quarter {}x{}", fullW, fullH, halfW, halfH, quarterW, quarterH);
 	} catch (const std::exception& e) {
@@ -451,7 +451,7 @@ void LensFlare::CreateFFTTextures(uint resolution)
 
 	// FFT ping-pong textures (RG32F)
 	for (int pp = 0; pp < 2; pp++) {
-		auto resourceName = std::format("Post Processing Lens Flare FFT {}", pp);
+		auto resourceName = std::format("PostProcessing::Lens Flare FFT {}", pp);
 		texFFT[pp] = eastl::make_unique<Texture2D>(texDesc, resourceName.c_str());
 		texFFT[pp]->CreateSRV(srvDesc);
 		texFFT[pp]->CreateUAV(uavDesc);
@@ -463,7 +463,7 @@ void LensFlare::CreateFFTTextures(uint resolution)
 	}
 
 	// Scene FFT cache (RG32F) — reused across kernel groups in Ultra mode
-	texSceneFFT = eastl::make_unique<Texture2D>(texDesc, "Post Processing Lens Flare Scene FFT");
+	texSceneFFT = eastl::make_unique<Texture2D>(texDesc, "PostProcessing::Lens Flare Scene FFT");
 	texSceneFFT->CreateSRV(srvDesc);
 	texSceneFFT->CreateUAV(uavDesc);
 
@@ -472,7 +472,7 @@ void LensFlare::CreateFFTTextures(uint resolution)
 	srvDesc.Format = texDesc.Format;
 	uavDesc.Format = texDesc.Format;
 
-	texFFTResult = eastl::make_unique<Texture2D>(texDesc, "Post Processing Lens Flare FFT Result");
+	texFFTResult = eastl::make_unique<Texture2D>(texDesc, "PostProcessing::Lens Flare FFT Result");
 	texFFTResult->CreateSRV(srvDesc);
 	texFFTResult->CreateUAV(uavDesc);
 

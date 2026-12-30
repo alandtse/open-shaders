@@ -2,6 +2,7 @@
 
 #include "Globals.h"
 #include "State.h"
+#include "Utils/FeatureNames.h"
 
 #include <mutex>
 #include <set>
@@ -12,7 +13,7 @@ namespace
 	struct GpuPassCapabilityRegistry
 	{
 		std::mutex mutex;
-		std::set<std::string, std::less<>> featurePrefixes;
+		std::set<std::string, std::less<>> features;
 	};
 
 	GpuPassCapabilityRegistry& GetGpuPassCapabilityRegistry()
@@ -24,29 +25,28 @@ namespace
 
 bool GpuPassCapabilities::Register(std::string_view passName)
 {
-	const auto separator = passName.find("::");
-	if (separator == std::string_view::npos || separator == 0)
+	const auto feature = Util::ParseFeatureName(passName).feature;
+	if (feature.empty())
 		return false;
 
 	// The registry is append-only, so successful registrations remain valid on every thread.
-	thread_local std::set<std::string, std::less<>> registeredPrefixes;
-	const auto prefix = passName.substr(0, separator);
-	if (registeredPrefixes.contains(prefix))
+	thread_local std::set<std::string, std::less<>> registeredFeatures;
+	if (registeredFeatures.contains(feature))
 		return true;
 
 	auto& registry = GetGpuPassCapabilityRegistry();
 	std::scoped_lock lock(registry.mutex);
-	if (!registry.featurePrefixes.contains(prefix))
-		registry.featurePrefixes.emplace(prefix);
-	registeredPrefixes.emplace(prefix);
+	if (!registry.features.contains(feature))
+		registry.features.emplace(feature);
+	registeredFeatures.emplace(feature);
 	return true;
 }
 
-bool GpuPassCapabilities::Contains(std::string_view featurePrefix)
+bool GpuPassCapabilities::Contains(std::string_view feature)
 {
 	auto& registry = GetGpuPassCapabilityRegistry();
 	std::scoped_lock lock(registry.mutex);
-	return registry.featurePrefixes.contains(featurePrefix);
+	return registry.features.contains(feature);
 }
 
 #ifdef TRACY_ENABLE

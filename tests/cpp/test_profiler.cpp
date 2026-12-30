@@ -150,11 +150,11 @@ TEST_CASE_METHOD(ProfilerFixture, "Capture modes and filters gate CPU and GPU ti
 	CHECK(FakeGpu::writes == 0);
 	CHECK(FakeGpu::beginBatchCalls == 0);
 
-	profiler.RequestCapture(Mode::CPU, "First::");
+	profiler.RequestCapture(Mode::CPU, "First");
 	profiler.EndFrame(0);
 	Pass(profiler, "Filtered::Pass");
 	Pass(profiler, "First::Pass");
-	profiler.RequestCapture(Mode::GPU, "First::");
+	profiler.RequestCapture(Mode::GPU, "First");
 	profiler.EndFrame(1);
 	CHECK(FakeGpu::writes == 0);
 	CHECK(FakeGpu::beginBatchCalls == 0);
@@ -166,8 +166,8 @@ TEST_CASE_METHOD(ProfilerFixture, "Capture modes and filters gate CPU and GPU ti
 	CHECK(FakeGpu::writes == 2);
 	CHECK(profiler.GetCapturedCpuFrameCount() == 1);
 
-	profiler.RequestCapture(Mode::GPU, "First::");
-	profiler.RequestCapture(Mode::CPU, "Second::");
+	profiler.RequestCapture(Mode::GPU, "First");
+	profiler.RequestCapture(Mode::CPU, "Second");
 	profiler.EndFrame(2);
 	FakeGpu::status = Status::NotReady;
 	for (uint32_t frame = 3; frame <= 10; ++frame) {
@@ -236,16 +236,16 @@ TEST_CASE_METHOD(ProfilerFixture, "Retirement keeps each published source", "[pr
 		profiler.Initialize(fakeDevice, fakeContext);
 		const Mode firstMode = startOnGpu ? Mode::GPU : Mode::CPU;
 		const Mode secondMode = startOnGpu ? Mode::CPU : Mode::GPU;
-		profiler.RequestCapture(firstMode, "First::");
+		profiler.RequestCapture(firstMode, "First");
 		profiler.EndFrame(0);
 		for (uint32_t frame = 1; frame <= 4; ++frame) {
 			Pass(profiler, "First::Pass");
-			profiler.RequestCapture(frame == 4 ? secondMode : firstMode, frame == 4 ? "Second::" : "First::");
+			profiler.RequestCapture(frame == 4 ? secondMode : firstMode, frame == 4 ? "Second" : "First");
 			profiler.EndFrame(frame);
 		}
 		for (uint32_t frame = 5; frame <= 75; ++frame) {
 			Pass(profiler, "Second::Pass");
-			profiler.RequestCapture(secondMode, "Second::");
+			profiler.RequestCapture(secondMode, "Second");
 			profiler.EndFrame(frame);
 		}
 		const auto* first = Find(profiler, "First::Pass");
@@ -294,7 +294,7 @@ TEST_CASE_METHOD(ProfilerFixture, "Nested, repeated, empty and over-capacity pas
 	for (uint32_t index = 0; index < Profiler::kMaxTimers; ++index)
 		Pass(profiler, "Capacity::Pass");
 	Pass(profiler, "Overflow::Pass");
-	profiler.RequestCapture(Mode::GPU, "Missing::");
+	profiler.RequestCapture(Mode::GPU, "Missing");
 	profiler.EndFrame(5);
 	CHECK(profiler.GetSlotRefusals() == 1);
 	REQUIRE(Find(profiler, "Overflow::Pass") != nullptr);
@@ -302,7 +302,7 @@ TEST_CASE_METHOD(ProfilerFixture, "Nested, repeated, empty and over-capacity pas
 
 	for (uint32_t frame = 6; frame <= 12; ++frame) {
 		Pass(profiler, "Filtered::Pass");
-		profiler.RequestCapture(Mode::GPU, "Missing::");
+		profiler.RequestCapture(Mode::GPU, "Missing");
 		profiler.EndFrame(frame);
 	}
 	CHECK(profiler.GetAcquiredSlots() == 0);

@@ -235,18 +235,18 @@ namespace FoveatedRenderImpl::Ops
 		for (int i = 0; i < 2; i++) {
 			std::string suffix = (i == 0) ? "Left" : "Right";
 
-			Core::vrIntermediateColorIn[i] = CreateTextureFromSource(colorSrc, inWidth, inHeight, false, true, true, ("FoveatedRender_ColorIn_" + suffix).c_str());
-			Core::vrIntermediateColorOut[i] = CreateTextureFromSource(colorSrc, outWidth, outHeight, false, true, false, ("FoveatedRender_ColorOut_" + suffix).c_str());
+			Core::vrIntermediateColorIn[i] = CreateTextureFromSource(colorSrc, inWidth, inHeight, false, true, true, ("FoveatedRender::ColorIn_" + suffix).c_str());
+			Core::vrIntermediateColorOut[i] = CreateTextureFromSource(colorSrc, outWidth, outHeight, false, true, false, ("FoveatedRender::ColorOut_" + suffix).c_str());
 
-			Core::vrIntermediateDepth[i] = CreateTypedDepthTexture(inWidth, inHeight, "FoveatedRender_Depth_" + suffix);
+			Core::vrIntermediateDepth[i] = CreateTypedDepthTexture(inWidth, inHeight, "FoveatedRender::Depth_" + suffix);
 
-			Core::vrIntermediateMotionVectors[i] = CreateTextureFromSource(mvecSrc, inWidth, inHeight, false, true, false, ("FoveatedRender_MVec_" + suffix).c_str());
+			Core::vrIntermediateMotionVectors[i] = CreateTextureFromSource(mvecSrc, inWidth, inHeight, false, true, false, ("FoveatedRender::MVec_" + suffix).c_str());
 			if (reactiveSrc)
-				Core::vrIntermediateReactiveMask[i] = CreateTextureFromSource(reactiveSrc, inWidth, inHeight, false, true, false, ("FoveatedRender_Reactive_" + suffix).c_str());
+				Core::vrIntermediateReactiveMask[i] = CreateTextureFromSource(reactiveSrc, inWidth, inHeight, false, true, false, ("FoveatedRender::Reactive_" + suffix).c_str());
 			else
 				Core::vrIntermediateReactiveMask[i].reset();
 			if (transparencySrc)
-				Core::vrIntermediateTransparencyMask[i] = CreateTextureFromSource(transparencySrc, inWidth, inHeight, false, true, false, ("FoveatedRender_Transparency_" + suffix).c_str());
+				Core::vrIntermediateTransparencyMask[i] = CreateTextureFromSource(transparencySrc, inWidth, inHeight, false, true, false, ("FoveatedRender::Transparency_" + suffix).c_str());
 			else
 				Core::vrIntermediateTransparencyMask[i].reset();
 		}
@@ -274,18 +274,18 @@ namespace FoveatedRenderImpl::Ops
 		if (needsRecreate) {
 			for (int i = 0; i < 2; i++) {
 				std::string suffix = (i == 0) ? "Left" : "Right";
-				Core::vrSubrectColorIn[i] = CreateTextureFromSource(colorSrc, subInW, subInH, false, true, true, ("FoveatedRender_Subrect_ColorIn_" + suffix).c_str());
-				Core::vrSubrectColorOut[i] = CreateTextureFromSource(colorSrc, subOutW, subOutH, false, true, false, ("FoveatedRender_Subrect_ColorOut_" + suffix).c_str());
+				Core::vrSubrectColorIn[i] = CreateTextureFromSource(colorSrc, subInW, subInH, false, true, true, ("FoveatedRender::Subrect_ColorIn_" + suffix).c_str());
+				Core::vrSubrectColorOut[i] = CreateTextureFromSource(colorSrc, subOutW, subOutH, false, true, false, ("FoveatedRender::Subrect_ColorOut_" + suffix).c_str());
 
-				Core::vrSubrectDepth[i] = CreateTypedDepthTexture(subInW, subInH, "FoveatedRender_Subrect_Depth_" + suffix);
+				Core::vrSubrectDepth[i] = CreateTypedDepthTexture(subInW, subInH, "FoveatedRender::Subrect_Depth_" + suffix);
 
-				Core::vrSubrectMotionVectors[i] = CreateTextureFromSource(mvecSrc, subInW, subInH, false, true, false, ("FoveatedRender_Subrect_MVec_" + suffix).c_str());
+				Core::vrSubrectMotionVectors[i] = CreateTextureFromSource(mvecSrc, subInW, subInH, false, true, false, ("FoveatedRender::Subrect_MVec_" + suffix).c_str());
 				if (reactiveSrc)
-					Core::vrSubrectReactiveMask[i] = CreateTextureFromSource(reactiveSrc, subInW, subInH, false, true, false, ("FoveatedRender_Subrect_Reactive_" + suffix).c_str());
+					Core::vrSubrectReactiveMask[i] = CreateTextureFromSource(reactiveSrc, subInW, subInH, false, true, false, ("FoveatedRender::Subrect_Reactive_" + suffix).c_str());
 				else
 					Core::vrSubrectReactiveMask[i].reset();
 				if (transparencySrc)
-					Core::vrSubrectTransparencyMask[i] = CreateTextureFromSource(transparencySrc, subInW, subInH, false, true, false, ("FoveatedRender_Subrect_Transparency_" + suffix).c_str());
+					Core::vrSubrectTransparencyMask[i] = CreateTextureFromSource(transparencySrc, subInW, subInH, false, true, false, ("FoveatedRender::Subrect_Transparency_" + suffix).c_str());
 				else
 					Core::vrSubrectTransparencyMask[i].reset();
 			}
@@ -523,7 +523,7 @@ namespace FoveatedRenderImpl::Ops
 		if (!Core::vrRenderSBS || Core::vrRenderSBSW != renderW || Core::vrRenderSBSH != renderH) {
 			// UAV is required for the Faster-mode HMD mask clear pass (ClearHMDMask
 			// writes through the UAV before DLSS reads the SBS via extent offsets).
-			Core::vrRenderSBS = CreateTextureFromSource(colorSrc, renderW, renderH, false, true, true, "FoveatedRender_RenderSBS");
+			Core::vrRenderSBS = CreateTextureFromSource(colorSrc, renderW, renderH, false, true, true, "FoveatedRender::RenderSBS");
 			Core::vrRenderSBSW = renderW;
 			Core::vrRenderSBSH = renderH;
 		}
@@ -537,7 +537,7 @@ namespace FoveatedRenderImpl::Ops
 			return;
 		for (int i = 0; i < 2; i++) {
 			std::string suffix = (i == 0) ? "Left" : "Right";
-			Core::vrFasterColorOut[i] = CreateTextureFromSource(colorSrc, subOutW, subOutH, false, true, false, ("FoveatedRender_Faster_ColorOut_" + suffix).c_str());
+			Core::vrFasterColorOut[i] = CreateTextureFromSource(colorSrc, subOutW, subOutH, false, true, false, ("FoveatedRender::Faster_ColorOut_" + suffix).c_str());
 		}
 		Core::vrFasterOutW = subOutW;
 		Core::vrFasterOutH = subOutH;

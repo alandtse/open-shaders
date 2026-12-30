@@ -48,7 +48,7 @@ void Border::SetupResources()
 {
 	logger::debug("Creating buffers...");
 	{
-		borderCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<BorderCB>(), "Post Processing Border CB");
+		borderCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<BorderCB>(), "PostProcessing::Border CB");
 	}
 
 	CompileComputeShaders();

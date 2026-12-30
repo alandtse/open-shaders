@@ -1271,7 +1271,7 @@ void ColorGrading::SetupResources()
 
 	logger::debug("Creating buffers...");
 	{
-		colorCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ColorCB>(), "Post Processing Color Grading CB");
+		colorCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ColorCB>(), "PostProcessing::Color Grading CB");
 	}
 
 	logger::debug("Creating 2D textures...");
@@ -1300,7 +1300,7 @@ void ColorGrading::SetupResources()
 			.Texture3D = { .MipSlice = 0, .FirstWSlice = 0, .WSize = lutTexDesc.Depth }
 		};
 
-		texLUT = std::make_unique<Texture3D>(lutTexDesc, "Post Processing Color Grading LUT");
+		texLUT = std::make_unique<Texture3D>(lutTexDesc, "PostProcessing::Color Grading LUT");
 		lutValid = false;
 		texLUT->CreateSRV(lutSrvDesc);
 		texLUT->CreateUAV(lutUavDesc);
@@ -1318,7 +1318,7 @@ void ColorGrading::SetupResources()
 			.MaxLOD = D3D11_FLOAT32_MAX
 		};
 		DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
-		Util::SetResourceName(linearSampler.get(), "Post Processing Color Grading Linear Sampler");
+		Util::SetResourceName(linearSampler.get(), "PostProcessing::Color Grading Linear Sampler");
 	}
 
 	// Curve preview textures: 256x1 ramp for GPU-based curve evaluation
@@ -1346,10 +1346,10 @@ void ColorGrading::SetupResources()
 			.Texture2D = { .MipSlice = 0 }
 		};
 
-		texCurveInput = eastl::make_unique<Texture2D>(curveTexDesc, "Post Processing Color Grading Curve Input");
+		texCurveInput = eastl::make_unique<Texture2D>(curveTexDesc, "PostProcessing::Color Grading Curve Input");
 		texCurveInput->CreateSRV(curveSrvDesc);
 
-		texCurveOutput = eastl::make_unique<Texture2D>(curveTexDesc, "Post Processing Color Grading Curve Output");
+		texCurveOutput = eastl::make_unique<Texture2D>(curveTexDesc, "PostProcessing::Color Grading Curve Output");
 		texCurveOutput->CreateSRV(curveSrvDesc);
 		texCurveOutput->CreateRTV(curveRtvDesc);
 
@@ -1372,7 +1372,7 @@ void ColorGrading::SetupResources()
 		stagingDesc.BindFlags = 0;
 		stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 		DX::ThrowIfFailed(device->CreateTexture2D(&stagingDesc, nullptr, curveStaging.put()));
-		Util::SetResourceName(curveStaging.get(), "Post Processing Color Grading Curve Staging");
+		Util::SetResourceName(curveStaging.get(), "PostProcessing::Color Grading Curve Staging");
 	}
 
 	CompileShaders();
