@@ -158,6 +158,27 @@ namespace
 		return worldSpace->lodWater ? worldSpace->lodWater : RE::TESForm::LookupByID<RE::TESWaterForm>(kDefaultWaterFormID);
 	}
 
+	/** @brief Whether the original water in @p waterNode can fill cells that @p tiles leave dry in a mod's worldspace, whose plugin can lack cells that its distant terrain has. */
+	bool HasModWorldGap(const RE::TESWorldSpace* worldSpace, const std::vector<WaterCache::Instruction>& tiles, const RE::NiNode& waterNode)
+	{
+		const auto plugin = worldSpace->GetFile(0);
+		if (!plugin || WaterCacheBuild::IsBaseGameWorld(plugin->GetFilename()) || !GetOriginalLODWaterForm(worldSpace))
+			return false;
+
+		std::uint32_t tileCells = 0;
+		for (const auto& tile : tiles) {
+			if (tile.form.ptr)
+				tileCells += tile.size * tile.size;
+		}
+
+		std::uint32_t originalTriangles = 0;
+		for (const auto& child : waterNode.GetChildren()) {
+			if (const auto shape = child ? child->AsTriShape() : nullptr; shape && shape->name != kTileName)
+				originalTriangles += shape->GetTrishapeRuntimeData().triangleCount;
+		}
+		return !WaterCacheBuild::CoversOriginalWater(tileCells, originalTriangles);
+	}
+
 	/** @brief The BSWaterShaderProperty on @p geometry, or nullptr when it has another shader property. */
 	RE::BSWaterShaderProperty* GetWaterShaderProperty(const RE::BSGeometry* geometry)
 	{
@@ -743,7 +764,7 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 			logger::debug("[Unified Water] No instructions found for {} chunk at {}, {}", worldSpace->GetFormEditorID(), node->baseCellX, node->baseCellY);
 
 		const bool hasInstruction = instructions && std::ranges::any_of(*instructions, [](const auto& instruction) { return instruction.form.ptr != nullptr; });
-		if (hasInstruction) {
+		if (hasInstruction && !HasModWorldGap(worldSpace, *instructions, *water)) {
 			// Detach by index because DetachChild mutates the child list
 			auto count = water->GetChildren().size();
 			while (count > 0) {

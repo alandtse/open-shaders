@@ -107,6 +107,26 @@ TEST_CASE("Distant terrain chunks are counted from the worldspace's corner cell"
 	CHECK((baseX == -50 && baseY == -46));
 }
 
+TEST_CASE("Only worldspaces defined by the game's own plugins count as base game", "[water][cache]")
+{
+	using WaterCacheBuild::IsBaseGameWorld;
+	for (const auto* plugin : { "Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm", "hearthfires.ESM" })
+		CHECK(IsBaseGameWorld(plugin));
+	for (const auto* plugin : { "", "BSHeartland.esm", "Skyrim.esp", "Skyrim.esm.esp", "SkyrimVR.esm" })
+		CHECK_FALSE(IsBaseGameWorld(plugin));
+}
+
+TEST_CASE("Tiles cover the original distant water only with a square for each cell", "[water][cache]")
+{
+	using WaterCacheBuild::CoversOriginalWater;
+	constexpr std::uint32_t fullChunk = 32 * 32;
+	CHECK(CoversOriginalWater(fullChunk, fullChunk * 2));
+	CHECK_FALSE(CoversOriginalWater(fullChunk - 1, fullChunk * 2));
+	CHECK(CoversOriginalWater(3, 4));
+	CHECK_FALSE(CoversOriginalWater(3, 7));
+	CHECK(CoversOriginalWater(0, 0));
+}
+
 TEST_CASE("Worldspace workers serialize native reads across plugins", "[water][cache]")
 {
 	std::atomic_flag busy{};
