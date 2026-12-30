@@ -1,7 +1,9 @@
 #include "Common/DirectLightingABI.hlsli"
 #include "Common/IlluminationHit.hlsli"
+#include "Common/IlluminationSampling.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/NativeClusterLayout.hlsli"
+#include "Common/OctahedralNormal.hlsli"
 #include "Common/Random.hlsli"
 #include "NativeLightFalloff.hlsli"
 
@@ -66,6 +68,7 @@ static const float kHistoryLampMinimum = 0.5f;
 static const float kLampFloor = 0.001f;
 static const float kClampDeviation = 2.0f;
 static const float kClampResponse = 4.0f;
+static const float kSparseClampResponse = 1.0f;  // Few samples describe the neighbourhood less surely, so they correct the history more gently.
 static const float kSunClampShare = 0.25f;
 static const float kFilterNoise = 0.6f;
 static const float kFilterPlaneTolerance = 0.01f;
@@ -117,20 +120,6 @@ float ReceiverDistance(int2 pixel)
 		return 0;
 	const float value = asfloat(Receivers.Load(int3(pixel, 0)));
 	return isfinite(value) ? value : 0;
-}
-
-float2 EncodeNormal(float3 n)
-{
-	n.xy /= abs(n.x) + abs(n.y) + abs(n.z);
-	return n.z >= 0 ? n.xy : (1 - abs(n.yx)) * select(n.xy >= 0, 1.0f, -1.0f);
-}
-
-float3 DecodeNormal(float2 e)
-{
-	float3 n = float3(e, 1 - abs(e.x) - abs(e.y));
-	const float t = saturate(-n.z);
-	n.xy += select(n.xy >= 0, -t, t);
-	return normalize(n);
 }
 
 /** @brief Reciprocal view depth, linear in screen space across a flat surface. Zero marks a miss. */
@@ -234,10 +223,13 @@ void KeepStrongest(inout BlockableLamps lamps, LampSample candidate, inout uint 
 		lamps.rest = candidate;
 }
 
-LampSelection SelectLamps(float3 world, float3 normal, bool surface, uint budget, inout uint random, out BlockableLamps blockable)
+LampSelection SelectLamps(float3 world, float3 normal, bool surface, uint budget, float choice, inout uint random, out BlockableLamps blockable)
 {
 	LampSelection result = (LampSelection)0;
 	blockable = (BlockableLamps)0;
+	float choices[kDirectMaxSamples] = (float[kDirectMaxSamples])0;
+	[loop] for (uint s = 0; s < budget; ++s)
+		choices[s] = frac(choice + float(s) / budget);
 	uint cluster = 0;
 	uint count = LightCount;
 	if (UseClusters) {
@@ -287,12 +279,12 @@ LampSelection SelectLamps(float3 world, float3 normal, bool surface, uint budget
 					[loop] for (uint j = 0; j < budget; ++j)
 					{
 						sum += seen[j].weight;
-						if (Random::f1(random) * sum <= seen[j].weight)
+						if (IlluminationSampling::WeightedDraw(seen[j].weight, sum, choices[slot]))
 							result.chosen[slot] = seen[j];
 					}
 				}
 			}
-			[loop] for (uint k = 0; k < budget; ++k) if (Random::f1(random) * result.weight <= weight)
+			[loop] for (uint k = 0; k < budget; ++k) if (IlluminationSampling::WeightedDraw(weight, result.weight, choices[k]))
 				result.chosen[k] = candidate;
 		}
 		++result.candidates;
@@ -449,10 +441,10 @@ float3 BlockedLampLight(BlockableLamps lamps, float3 total, float3 origin, Conta
 	return select(total > EPSILON_DIVISION, blocked / max(total, EPSILON_DIVISION), 0.0f);
 }
 
-float3 LampVisibility(float3 world, float3 origin, ContactReceiver receiver, bool surface, uint budget, bool useMoving, float2 noise, inout uint random, out float unshadowed, out float3 blocked)
+float3 LampVisibility(float3 world, float3 origin, ContactReceiver receiver, bool surface, uint budget, bool useMoving, float2 noise, float choice, inout uint random, out float unshadowed, out float3 blocked)
 {
 	BlockableLamps blockable;
-	const LampSelection lamps = SelectLamps(world, receiver.normal, surface, budget, random, blockable);
+	const LampSelection lamps = SelectLamps(world, receiver.normal, surface, budget, choice, random, blockable);
 	blocked = 0;
 	unshadowed = LightMagnitude(lamps.total);
 	if (!lamps.candidates || !any(lamps.total > 0))
@@ -682,8 +674,8 @@ uint EnclosingObject(ProbeExit exits[kProbeRays], int inside)
 	static const float kOffsetFloor = 0.1f, kOffsetScale = 0.0005f;
 	const float3 origin = world + normal * (kOffsetFloor + distance * kOffsetScale);
 	uint random = Random::murmur3(uint3(id.xy, Stamp));
-	uint pixelSeed = Random::murmur3(uint3(id.xy, 0));
-	const float2 noise = Random::f2(pixelSeed);
+	const float2 noise = IlluminationSampling::PixelSequence(id.xy, 0, IlluminationSampling::kLampStream).xy;
+	const float choice = IlluminationSampling::PixelSequence(id.xy, Stamp, IlluminationSampling::kLampStream).z;
 	ContactReceiver receiver;
 	receiver.position = relative;
 	receiver.normal = normal;
@@ -694,7 +686,7 @@ uint EnclosingObject(ProbeExit exits[kProbeRays], int inside)
 	float4 visibility = 1;
 	float4 blocked = 0;
 	float unshadowed;
-	visibility.rgb = LampVisibility(world, origin, receiver, true, SampleCount, false, noise, random, unshadowed, blocked.rgb);
+	visibility.rgb = LampVisibility(world, origin, receiver, true, SampleCount, false, noise, choice, random, unshadowed, blocked.rgb);
 	Work[uint3(id.xy, LampLayer(GuideCurrent))] = unshadowed;
 	if (SunEnabled) {
 		bool moverBlocks = false;
@@ -707,7 +699,7 @@ uint EnclosingObject(ProbeExit exits[kProbeRays], int inside)
 	}
 	StoreBlocked(id.xy, kDirectScratchLayer, blocked);
 	Work[uint3(id.xy, kDirectScratchLayer)] = visibility;
-	Work[uint3(id.xy, GuideCurrent)] = float4(EncodeNormal(normal), signedDistance, 0);
+	Work[uint3(id.xy, GuideCurrent)] = float4(OctahedralNormal::Encode(normal), signedDistance, 0);
 }
 
 float4 LoadHistory(float3 relative, float3 normal, float unshadowed, out float length_, out float3 sun, out float4 blocked)
@@ -735,7 +727,7 @@ float4 LoadHistory(float3 relative, float3 normal, float unshadowed, out float l
 			continue;
 		const float4 guide = Work[uint3(p, GuidePrevious)];
 		if (abs(abs(guide.z) - expected) > kHistoryTolerance * expected + kHistoryToleranceFloor ||
-			dot(DecodeNormal(guide.xy), normal) < kHistoryNormalMinimum ||
+			dot(OctahedralNormal::Decode(guide.xy), normal) < kHistoryNormalMinimum ||
 			LampSimilarity(Work[uint3(p, LampLayer(GuidePrevious))].x, unshadowed) < kHistoryLampMinimum)
 			continue;
 		const float2 w = lerp(1 - fraction, fraction, float2(offset));
@@ -756,7 +748,9 @@ float4 LoadHistory(float3 relative, float3 normal, float unshadowed, out float l
 	return signal / total;
 }
 
-[numthreads(8, 8, 1)] void AccumulateDirectLighting(uint3 id : SV_DispatchThreadID) {
+/** @brief Blends the new rays into the history, which may not stray far from the pixels around it. */
+void AccumulateLight(uint3 id, const int reach, const int spacing, const float response)
+{
 	if (any(id.xy >= Size))
 		return;
 	const float4 current = Work[uint3(id.xy, kDirectScratchLayer)];
@@ -771,7 +765,7 @@ float4 LoadHistory(float3 relative, float3 normal, float unshadowed, out float l
 	float historyLength;
 	float3 historySun;
 	float4 historyBlocked;
-	float4 history = LoadHistory(ViewDirection(id.xy) * distance, DecodeNormal(guide.xy), Work[uint3(id.xy, LampLayer(GuideCurrent))].x, historyLength, historySun, historyBlocked);
+	float4 history = LoadHistory(ViewDirection(id.xy) * distance, OctahedralNormal::Decode(guide.xy), Work[uint3(id.xy, LampLayer(GuideCurrent))].x, historyLength, historySun, historyBlocked);
 	float4 result = current;
 	float3 sun = LoadSun(id.xy, kDirectScratchLayer);
 	float4 blocked = LoadBlocked(id.xy, kDirectScratchLayer);
@@ -780,10 +774,10 @@ float4 LoadHistory(float3 relative, float3 normal, float unshadowed, out float l
 		float3 sunLow = 1, sunHigh = 0;
 		float4 mean = 0, square = 0;
 		float count = 0;
-		[unroll] for (int y = -2; y <= 2; ++y)
-			[unroll] for (int x = -2; x <= 2; ++x)
+		[unroll] for (int y = -reach; y <= reach; ++y)
+			[unroll] for (int x = -reach; x <= reach; ++x)
 		{
-			const int2 p = int2(id.xy) + int2(x, y);
+			const int2 p = int2(id.xy) + int2(x, y) * spacing;
 			if (any(p < 0) || any(p >= int2(Size)))
 				continue;
 			const float neighbour = abs(Work[uint3(p, GuideCurrent)].z);
@@ -804,9 +798,9 @@ float4 LoadHistory(float3 relative, float3 normal, float unshadowed, out float l
 		const float4 deviation = sqrt(max(square / count - mean * mean, 0));
 		const float4 clamped = clamp(history, mean - kClampDeviation * deviation, mean + kClampDeviation * deviation);
 		// A single frame often misses the blocked rays of a penumbra, so small excursions keep their history.
-		float4 response = saturate(abs(history - clamped) * kClampResponse);
-		response.rgb = min(response.r, min(response.g, response.b));  // Channels that react apart would tint the light.
-		history = lerp(history, clamped, response);
+		float4 correction = saturate(abs(history - clamped) * response);
+		correction.rgb = min(correction.r, min(correction.g, correction.b));  // Channels that react apart would tint the light.
+		history = lerp(history, clamped, correction);
 		historyLength = min(historyLength, (guide.z < 0 ? kMaxMovingHistory : kMaxHistory) - 1);
 		result = lerp(history, current, 1 / (historyLength + 1));
 		historySun = lerp(historySun, clamp(historySun, sunLow, sunHigh), kSunClampShare);
@@ -820,6 +814,16 @@ float4 LoadHistory(float3 relative, float3 normal, float unshadowed, out float l
 	guide.w = historyLength + 1;
 	Work[uint3(id.xy, SignalCurrent)] = result;
 	Work[uint3(id.xy, GuideCurrent)] = guide;
+}
+
+[numthreads(8, 8, 1)] void AccumulateDirectLighting(uint3 id : SV_DispatchThreadID) {
+	AccumulateLight(id, 2, 1, kClampResponse);
+}
+
+	/** @brief Covers the same neighbourhood with 9 samples instead of 25. */
+	[numthreads(8, 8, 1)] void AccumulateDirectRecurrent(uint3 id : SV_DispatchThreadID)
+{
+	AccumulateLight(id, 1, 2, kSparseClampResponse);
 }
 
 void WriteFiltered(uint2 pixel, float4 value, float3 sun, float4 blocked, float distance)
@@ -850,7 +854,7 @@ void WriteFiltered(uint2 pixel, float4 value, float3 sun, float4 blocked, float 
 		WriteFiltered(id.xy, centre, centreSun, centreBlocked, distance);
 		return;
 	}
-	const float3 normal = DecodeNormal(guide.xy);
+	const float3 normal = OctahedralNormal::Decode(guide.xy);
 	const float3 position = ViewDirection(id.xy) * distance;
 	const float unshadowed = Work[uint3(id.xy, LampLayer(GuideCurrent))].x;
 	const float sigma = max(kFilterNoise / sqrt(max(guide.w, 1) * SampleCount), kFilterMinimumSigma);
@@ -874,7 +878,7 @@ void WriteFiltered(uint2 pixel, float4 value, float3 sun, float4 blocked, float 
 		const float plane = abs(dot(ViewDirection(p) * abs(other.z) - position, normal));
 		const float4 value = Work[uint3(p, FilterSource)];
 		const float geometry = (x && y ? 0.25f : 0.5f) * exp(-plane / (kFilterPlaneTolerance * distance)) *
-		                       pow(saturate(dot(DecodeNormal(other.xy), normal)), kFilterNormalPower);
+		                       pow(saturate(dot(OctahedralNormal::Decode(other.xy), normal)), kFilterNormalPower);
 		const float similarity = pow(LampSimilarity(Work[uint3(p, LampLayer(GuideCurrent))].x, unshadowed), kFilterLampPower);
 		const float lamps = exp(-LightMagnitude(abs(value.rgb - centre.rgb)) / sigma) * similarity;
 		const float4 shade = LoadBlocked(p, FilterSource);
@@ -930,7 +934,7 @@ bool InsideVolume(int3 cell, int3 origin)
 		float4 visibility = 1;
 		float unshadowed;
 		float3 blocked;
-		visibility.rgb = LampVisibility(world, world, receiver, false, kVolumeRays, useMoving, noise, random, unshadowed, blocked);
+		visibility.rgb = LampVisibility(world, world, receiver, false, kVolumeRays, useMoving, noise, Random::f1(random), random, unshadowed, blocked);
 		const uint3 address = uint3(slot.xy, slot.z + cascade * kDirectVolumeSide);
 		if (SunEnabled) {
 			bool moverBlocks;

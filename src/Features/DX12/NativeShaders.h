@@ -47,6 +47,14 @@ namespace DX12Native::Shaders
 		Bytecode{ "TraceDirectLighting.dxil" },
 		Bytecode{ "AccumulateDirectLighting.dxil" },
 		Bytecode{ "FilterDirectLighting.dxil" },
-		Bytecode{ "UpdateDirectVolume.dxil" }
+		Bytecode{ "UpdateDirectVolume.dxil" },
+		Bytecode{ "AccumulateDirectRecurrent.dxil" }
+	};
+	inline constexpr std::array kRecurrent{
+		Bytecode{ "MeasureLightChange.dxil" },
+		Bytecode{ "AccumulateDiffuse.dxil" },
+		Bytecode{ "BlurDiffuse.dxil" },
+		Bytecode{ "AccumulateReflections.dxil" },
+		Bytecode{ "BlurReflections.dxil" }
 	};
 }

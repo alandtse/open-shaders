@@ -326,6 +326,7 @@ TEST_CASE("Illumination presets retain sampling, native filters and supported FS
 	settings.reflectionGlossiness = 0.8f;
 	settings.glossyReflectionsOnly = false;
 	settings.reflectionEdgeGlow = true;
+	settings.recurrentGI = settings.recurrentAO = settings.recurrentReflections = settings.direct.recurrent = true;
 	settings.occlusion = AmbientOcclusion::RayTraced;
 	settings.shadowTrace = { .checkerboard = true, .quarter = false };
 	settings.giTrace = { false, true, false, { 8.f, 0.7f, 10.f, 1.f, 0.f, 0.1f } };
@@ -341,6 +342,7 @@ TEST_CASE("Illumination presets retain sampling, native filters and supported FS
 	const auto old = nlohmann::json::parse(R"({"giTrace":{"checkerboard":true},"shadowTrace":{"rayRegeneration":true}})").get<IlluminationSettings>();
 	CHECK(old.giTrace.quarter);
 	CHECK(old.giTrace.checkerboard);
+	CHECK_FALSE((old.recurrentGI || old.recurrentAO || old.recurrentReflections || old.direct.recurrent));
 	CHECK(old.aoTrace.quarter);
 	CHECK(old.reflectionTrace.quarter);
 	CHECK(old.shadowTrace.quarter);
@@ -533,6 +535,48 @@ TEST_CASE("Illumination sampling, checkerboard and regeneration are independent 
 	CHECK(native.DenoiseOutputs(kHitSignals) == (kHitGI | kHitReflection));
 	settings.enableGI = false;
 	CHECK(IlluminationPlan(settings).quarter == kHitReflection);
+}
+
+TEST_CASE("Each signal picks the recurrent denoiser on its own and falls back to the native filter", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	using namespace DX12Native;
+	IlluminationSettings settings;
+	settings.occlusion = AmbientOcclusion::RayTraced;
+	CHECK(IlluminationPlan(settings).recurrent == 0);
+	const auto before = settings;
+	settings.recurrentGI = true;
+	CHECK(settings.HistoryResetMask(before) == kHitGI);
+	const IlluminationPlan gi(settings);
+	CHECK(settings.giTrace.rayRegeneration);
+	CHECK(gi.regeneration == 0);
+	CHECK(gi.recurrent == kHitGI);
+	// AO shares the diffuse output, so the native filter still has to run for it.
+	CHECK(gi.DenoiseOutputs(kHitGI) == (kHitGI | kHitReflection));
+
+	settings.recurrentAO = true;
+	CHECK(settings.HistoryResetMask(before) == (kHitGI | kHitAO));
+	const IlluminationPlan diffuse(settings);
+	CHECK(diffuse.DenoiseOutputs(kHitGI | kHitAO) == kHitReflection);
+	CHECK(diffuse.DenoiseOutputs(0) == (kHitGI | kHitReflection));
+
+	settings.recurrentReflections = true;
+	CHECK(settings.HistoryResetMask(before) == kHitSignals);
+	const IlluminationPlan all(settings);
+	CHECK(all.recurrent == kHitSignals);
+	CHECK(all.DenoiseOutputs(all.recurrent) == 0);
+	CHECK(all.DenoiseOutputs(0) == (kHitGI | kHitReflection));
+
+	settings.recurrentGI = false;
+	const IlluminationPlan regenerated(settings);
+	CHECK(regenerated.regeneration == kHitGI);
+	CHECK(regenerated.recurrent == (kHitAO | kHitReflection));
+	CHECK(regenerated.DenoiseOutputs(kHitSignals) == 0);
+	CHECK(regenerated.DenoiseOutputs(kHitAO | kHitReflection) == kHitGI);
+
+	settings.enableGI = settings.enableReflections = false;
+	settings.recurrentGI = true;
+	CHECK(IlluminationPlan(settings).recurrent == kHitAO);
 }
 
 TEST_CASE("Ray AO schedules independently and screen AO requires no indirect traversal", "[dx12][runtime-task]")

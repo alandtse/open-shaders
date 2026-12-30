@@ -21,6 +21,7 @@
 #include "IlluminationLights.h"
 #include "IlluminationMotion.h"
 #include "IlluminationPipeline.h"
+#include "IlluminationRecurrent.h"
 #include "IlluminationRegeneration.h"
 #include "IlluminationSettings.h"
 #include "IlluminationWater.h"
@@ -86,6 +87,7 @@ namespace DX12Native
 			std::unique_ptr<WrappedResource> receivers, cache, diffuse, specular;
 			winrt::com_ptr<ID3D12DescriptorHeap> heap;
 			IlluminationRegeneration regeneration;
+			IlluminationRecurrent recurrent;
 			IlluminationDenoise denoise;
 			IlluminationOutputs outputs;
 			winrt::com_ptr<ID3D12Resource> distances;
@@ -169,7 +171,7 @@ namespace DX12Native
 			HitUpload upload;
 			std::shared_ptr<const CutoutSet> cutouts;
 			LampClearances clearances;
-			std::shared_ptr<void> regeneration, filter;
+			std::shared_ptr<void> regeneration, recurrent, filter;
 			std::shared_ptr<void> vegetation;
 			D3D12_GPU_VIRTUAL_ADDRESS secondaryScene = 0;
 			uint64_t completion = 0;
@@ -247,6 +249,7 @@ namespace DX12Native
 				slot.vegetation.reset();
 				slot.moving.reset();
 				slot.regeneration.reset();
+				slot.recurrent.reset();
 				slot.filter.reset();
 				slot.targets.reset();
 				slot.upload.clusters.reset();
@@ -482,8 +485,11 @@ namespace DX12Native
 					plan.regeneration, plan.checker, reset, plan.quarter, &settings
 				};
 				const auto regenerated = targets.regeneration.Record(device, list, inputs, slot.regeneration);
-				inputs.signals = plan.DenoiseOutputs(regenerated);
-				targets.denoise.Record(backend, list, inputs, regenerated, targets.outputs, slot.filter);
+				inputs.signals = plan.recurrent;
+				const bool shared = (plan.DenoiseOutputs(regenerated | plan.recurrent) & kHitGI) && (plan.recurrent & (kHitGI | kHitAO));
+				const auto finished = regenerated | targets.recurrent.Record(backend, list, inputs, shared, targets.outputs, slot.recurrent);
+				inputs.signals = plan.DenoiseOutputs(finished);
+				targets.denoise.Record(backend, list, inputs, finished, targets.outputs, slot.filter);
 				targets.lastSettings = settings;
 				TracyPlot("DX12.Illumination.Regenerated", int64_t(regenerated));
 			}

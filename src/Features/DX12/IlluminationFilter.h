@@ -22,7 +22,7 @@ namespace DX12Native
 	{
 		ID3D12Resource* receivers;           // Seven layers, NON_PIXEL_SHADER_RESOURCE.
 		ID3D12Resource *diffuse, *specular;  // UAV, with receiver class and coverage in alpha.
-		ID3D12Resource* distances;           // UAV with signed GI/reflection ray lengths in xy. A miss is -1.
+		ID3D12Resource* distances;           // UAV with signed GI/reflection ray lengths in xy, a miss is -1, and the folded GI ray direction in zw.
 		uint32_t frame, scope, signals, checker;
 		uint32_t resetSignals;
 		uint32_t quarter;

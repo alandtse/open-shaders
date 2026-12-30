@@ -25,7 +25,7 @@ namespace DX12Native::Startup
 			Task{ "Skinning", BuildSkinning }, Task{ "Static guides", BuildGuides },
 			Task{ "Indirect", BuildIndirect }, Task{ "Shadow filter", BuildShadowFilter },
 			Task{ "Native denoise", BuildDenoise }, Task{ "GI regeneration", BuildRegeneration },
-			Task{ "Direct light", BuildDirect }
+			Task{ "Recurrent denoise", BuildRecurrent }, Task{ "Direct light", BuildDirect }
 		};
 		static_assert(tasks.size() == size_t(Stage::Count));
 		std::atomic<bool> pendingReload{};

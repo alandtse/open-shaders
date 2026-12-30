@@ -61,6 +61,7 @@ namespace DX12Native
 			Accumulate,
 			Denoise,
 			World,
+			AccumulateSparse,
 			KernelCount
 		};
 		static_assert(KernelCount == Shaders::kDirect.size() && KernelCount == Startup::kDirectKernels);
@@ -446,11 +447,15 @@ namespace DX12Native
 			};
 			screen(Trace);
 			if (settings.denoise) {
-				screen(Accumulate);
+				screen(settings.recurrent ? AccumulateSparse : Accumulate);
 				filter({ constants.signalCurrent, 0, 1 });
 				filter({ 0, 1, 2 });
-				filter({ 1, 0, 4 });
-				filter({ 0, kFilterToScreen, 8 });
+				if (settings.recurrent) {
+					filter({ 1, kFilterToScreen, 4 });
+				} else {
+					filter({ 1, 0, 4 });
+					filter({ 0, kFilterToScreen, 8 });
+				}
 			} else {
 				filter({ kDirectScratchLayer, kFilterToScreen, 0 });
 			}
