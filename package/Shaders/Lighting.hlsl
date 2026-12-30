@@ -551,8 +551,9 @@ VS_OUTPUT main(VS_INPUT input)
 
 #	if defined(LANDSCAPE)
 	vsout.LandBlendWeights1 = input.LandBlendWeights1;
-	// w carried the vanilla LOD blend ring weight; MTLandLODBlend draws as MTLand (State.cpp), so nothing reads it.
-	vsout.LandBlendWeights2 = float4(input.LandBlendWeights2.xyz, 0.0);
+	// w: weight of the LOD blend ring, 1 where loaded land has fully faded to the LOD diffuse (LOD_LAND_BLEND).
+	const float2 gridOffset = LandBlendParams.zw - input.Position.xy;
+	vsout.LandBlendWeights2 = float4(input.LandBlendWeights2.xyz, 1 - saturate(0.000375600968 * (9625.59961 - length(gridOffset))));
 #		if defined(SNOW_DEFORMATION)
 	// The domain shader writes the packed-snow amount here; zero keeps landscape it does not displace untinted.
 	vsout.LandBlendWeights2.z = 0;
@@ -760,7 +761,10 @@ SamplerState SampWorldMapOverlaySnowSampler : register(s13);
 
 #	endif
 
-#	if defined(LODLANDNOISE)
+#	if defined(LOD_LAND_BLEND)
+SamplerState SampLandLodBlend1Sampler : register(s13);
+SamplerState SampLandLodBlend2Sampler : register(s15);
+#	elif defined(LODLANDNOISE)
 SamplerState SampLandLodNoiseSampler : register(s15);
 #	endif
 
@@ -859,7 +863,10 @@ Texture2D<float4> TexWorldMapOverlaySnowSampler : register(t13);
 
 #	endif
 
-#	if defined(LODLANDNOISE)
+#	if defined(LOD_LAND_BLEND)
+Texture2D<float4> TexLandLodBlend1Sampler : register(t13);
+Texture2D<float4> TexLandLodBlend2Sampler : register(t15);
+#	elif defined(LODLANDNOISE)
 Texture2D<float4> TexLandLodNoiseSampler : register(t15);
 #	endif
 
@@ -1026,18 +1033,41 @@ float GetLodLandBlendParameter(float3 color)
 	return result;
 }
 
+// Mean of the LOD land noise texture, which bright land fades toward.
+#	define LOD_LAND_NOISE_MEAN 0.37
+
 float GetLodLandBlendMultiplier(float parameter, float mask)
 {
-	return 0.8333333 * (parameter * (0.37 - mask) + mask) + 0.37;
+	return 0.8333333 * (parameter * (LOD_LAND_NOISE_MEAN - mask) + mask) + 0.37;
 }
 
 #	if defined(LODLANDNOISE)
-/// Noise multiplier of the decoded LOD diffuse. It is calibrated for the gamma-encoded one: on linear color the same factor would darken far less.
-float3 GetLodLandNoiseMultiplier(float3 encodedColor, float2 uv)
+/// Noise multiplier calibrated for the gamma-encoded LOD diffuse.
+float GetLodLandNoiseMultiplier(float3 encodedColor, float2 uv)
 {
 	const float noise = TexLandLodNoiseSampler.Sample(SampLandLodNoiseSampler, uv * 3.0.xx).x;
-	const float multiplier = GetLodLandBlendMultiplier(GetLodLandBlendParameter(encodedColor), noise);
+	return GetLodLandBlendMultiplier(GetLodLandBlendParameter(encodedColor), noise);
+}
+
+/// Noise multiplier of the decoded LOD diffuse: on linear color the encoded one's factor would darken far less.
+float3 GetDecodedLodLandNoiseMultiplier(float3 encodedColor, float2 uv)
+{
+	const float multiplier = GetLodLandNoiseMultiplier(encodedColor, uv);
 	return ENABLE_LL ? Color::Diffuse(encodedColor * multiplier) / max(Color::Diffuse(encodedColor), EPSILON_DIVISION) : multiplier;
+}
+
+// Distances from the camera, along the farther world axis, over which the noise fades in on terrain virtual texture
+// pages. Loaded land has no noise and is square, reaching up to 3 cells along an axis at the default uGridsToLoad.
+#		define LOD_LAND_PAGE_NOISE_START 12288.0
+#		define LOD_LAND_PAGE_NOISE_END 20480.0
+
+/// Noise multiplier of a terrain virtual texture page, for its display-encoded albedo: averages 1, so distant land
+/// keeps the brightness of loaded land. `encodedColor`: the LOD diffuse, which sets the strength.
+float GetLodLandPageNoiseMultiplier(float3 encodedColor, float2 uv, float2 cameraOffset)
+{
+	const float cameraDistance = max(abs(cameraOffset.x), abs(cameraOffset.y));
+	const float noise = GetLodLandNoiseMultiplier(encodedColor, uv) / GetLodLandBlendMultiplier(0.0, LOD_LAND_NOISE_MEAN);
+	return lerp(1.0, noise, smoothstep(LOD_LAND_PAGE_NOISE_START, LOD_LAND_PAGE_NOISE_END, cameraDistance));
 }
 #	endif
 
@@ -1189,6 +1219,11 @@ float3 GetWorldMapBaseColor(float3 originalBaseColor, float3 rawBaseColor, float
 #		define EM_TERRAIN_VT_OBJECTS
 // World units above the ground over which an object fades into it.
 #		define EM_TERRAIN_OBJECT_BLEND 12.0
+#	endif
+
+// Legacy shaders taking terrain pages match TruePBR land's lighting where the page was baked from it.
+#	if (defined(EM_LOD_TERRAIN) || defined(EM_TERRAIN_VT_OBJECTS)) && !defined(TRUE_PBR)
+#		define EM_PAGE_PBR
 #	endif
 
 #	if defined(EMAT) && (defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE))
@@ -1399,7 +1434,7 @@ WetnessEffects::WallRainState EvaluateWallRain(PS_INPUT input, float3 vertexNorm
 #		define TERRAIN_VARIATION_MESH
 #	endif
 
-#	if defined(TERRAIN_VARIATION) && (defined(LANDSCAPE) || defined(TERRAIN_VARIATION_MESH))
+#	if defined(TERRAIN_VARIATION) && (defined(LANDSCAPE) || (defined(LOD_BLENDING) && defined(LODLANDSCAPE)) || defined(TERRAIN_VARIATION_MESH))
 #		include "TerrainVariation/TerrainVariation.hlsli"
 #	endif
 
@@ -2081,6 +2116,16 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float4 sampledCoatColor = PBRParams2;
 	float3 complexSpecular = 1.0;  // Declare complexSpecular at a higher scope so it's available throughout the shader (NEEDED FOR STOCH. FIX)
 
+#	if defined(TRUE_PBR) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
+	[branch] if ((PBRFlags & PBR::Flags::TwoLayer) != 0 && (PBRFlags & PBR::Flags::HasFeatureTexture0) != 0)
+	{
+		float4 sampledCoatProperties;
+		MESH_TV_SAMPLE_BIAS(sampledCoatProperties, TexRimSoftLightWorldMapOverlaySampler, SampRimSoftLightWorldMapOverlaySampler, uv, false);
+		sampledCoatColor.rgb *= Color::Diffuse(sampledCoatProperties.rgb);
+		sampledCoatColor.a *= sampledCoatProperties.a;
+	}
+#	endif
+
 #	if defined(EMAT)
 #		if defined(PARALLAX) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 	if (SharedData::extendedMaterialSettings.EnableParallax) {
@@ -2141,13 +2186,6 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 #		if defined(TRUE_PBR) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 	bool PBRParallax = false;
-	[branch] if ((PBRFlags & PBR::Flags::HasFeatureTexture0) != 0)
-	{
-		float4 sampledCoatProperties;
-		MESH_TV_SAMPLE(sampledCoatProperties, TexRimSoftLightWorldMapOverlaySampler, SampRimSoftLightWorldMapOverlaySampler, uv);
-		sampledCoatColor.rgb *= Color::Diffuse(sampledCoatProperties.rgb);
-		sampledCoatColor.a *= sampledCoatProperties.a;
-	}
 #			if !defined(FACEGEN) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 	[branch] if (SharedData::extendedMaterialSettings.EnableParallax && (PBRFlags & PBR::Flags::HasDisplacement) != 0)
 	{
@@ -2161,15 +2199,20 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			eta = lerp(1.0, (1 - sqrt(MultiLayerParallaxData.y)) / (1 + sqrt(MultiLayerParallaxData.y)), sampledCoatColor.w);
 			[branch] if ((PBRFlags & PBR::Flags::CoatNormal) != 0)
 			{
-				entryNormalTS = normalize(TransformNormal(TexBackLightSampler.Sample(SampBackLightSampler, uvOriginal).xyz));
+				float4 entryCoatProperties;
+				MESH_TV_SAMPLE_BIAS(entryCoatProperties, TexBackLightSampler, SampBackLightSampler, uvOriginal, false);
+				entryNormalTS = normalize(TransformNormal(entryCoatProperties.xyz));
 			}
 			else
 			{
-				float3 entryNormalSample = TexNormalSampler.Sample(SampNormalSampler, uvOriginal).xyz;
-#				if !defined(MODELSPACENORMALS)
-				entryNormalSample = Math::ReconstructTwoChannelNormal(entryNormalSample);
+				float4 entryNormalSample;
+				MESH_TV_SAMPLE_BIAS(entryNormalSample, TexNormalSampler, SampNormalSampler, uvOriginal, false);
+#				if defined(MODELSPACENORMALS)
+				entryNormalSample.xyz = entryNormalSample.xzy;
+#				else
+				entryNormalSample.xyz = Math::ReconstructTwoChannelNormal(entryNormalSample.xyz);
 #				endif
-				entryNormalTS = normalize(TransformNormal(entryNormalSample));
+				entryNormalTS = normalize(TransformNormal(entryNormalSample.xyz));
 			}
 			entryNormal = normalize(mul(tbn, entryNormalTS));
 			refractedViewDirection = -refract(-viewDirection, entryNormal, eta);
@@ -2394,17 +2437,26 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	rawRMAOS = blendedRMAOS;
 #		endif
 #	else  // Non-landscape code
+#		if defined(LODLANDSCAPE)
+#			if defined(WORLD_MAP)
+	const bool drawsLodTextures = false;
+#			elif defined(EM_LOD_TERRAIN)
+	const bool drawsLodTextures = !SharedData::extendedMaterialSettings.ExtendTerrainIntoLod;
+#			else
+	const bool drawsLodTextures = true;
+#			endif
+#		endif
 	float4 rawBaseColor;
 #		if defined(WORLD_MAP)
 	MESH_TV_SAMPLE_BIAS(rawBaseColor, TexColorSampler, SampColorSampler, diffuseUv, false);
 #			if defined(LODLANDNOISE)
-	const float3 encodedLodDiffuse = rawBaseColor.rgb;
+	float3 encodedLodDiffuse = rawBaseColor.rgb;
 #			endif
 	baseColor = float4(Color::Diffuse(rawBaseColor.rgb), rawBaseColor.a);
 #		else
 #			if defined(LODLANDNOISE)
 	MESH_TV_SAMPLE_BIAS(rawBaseColor, TexColorSampler, SampColorSampler, diffuseUv, false);
-	const float3 encodedLodDiffuse = rawBaseColor.rgb;
+	float3 encodedLodDiffuse = rawBaseColor.rgb;
 	rawBaseColor.rgb = Color::DiffuseToWorking(encodedLodDiffuse);
 #			else
 	MESH_TV_SAMPLE_BIAS(rawBaseColor, TexColorSampler, SampColorSampler, diffuseUv, true);
@@ -2441,6 +2493,17 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		if defined(LODOBJECTS) || defined(LODOBJECTSHD)
 	baseColor.xyz = pow(abs(baseColor.xyz), SharedData::lodBlendingSettings.LODObjectGamma) * SharedData::lodBlendingSettings.LODObjectBrightness;
 #		elif defined(LODLANDSCAPE)
+#			if defined(TERRAIN_VARIATION) && !defined(WORLD_MAP)
+	if (drawsLodTextures) {
+		float4 sampledLodColor;
+		const float4 lodStochasticColor = StochasticSampleLOD(screenNoise, TexColorSampler, SampColorSampler, uv, sampledLodColor);
+#				if defined(LODLANDNOISE)
+		encodedLodDiffuse = sampledLodColor.rgb;
+#				endif
+		rawBaseColor = lodStochasticColor;
+		baseColor.xyz = Color::Albedo(lodStochasticColor.rgb);
+	}
+#			endif
 	baseColor.xyz = pow(abs(baseColor.xyz), SharedData::lodBlendingSettings.LODTerrainGamma) * SharedData::lodBlendingSettings.LODTerrainBrightness;
 #		endif
 #	endif  // LOD_BLENDING
@@ -2493,7 +2556,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	if defined(MODELSPACENORMALS)
 #		if defined(LODLANDNOISE)
 	normal.xyz = normal.xzy - 0.5.xxx;
-	float3 lodLandNoiseMultiplier = GetLodLandNoiseMultiplier(ENABLE_LL ? encodedLodDiffuse : baseColor.xyz, uv);
+	// The LOD textures drawn instead of extended terrain take the noise after the decode, as loaded land's fade to them does (LOD_LAND_BLEND).
+	const float3 lodNoiseColor = ENABLE_LL ? encodedLodDiffuse : baseColor.xyz;
+	float3 lodLandNoiseMultiplier = drawsLodTextures ? GetLodLandNoiseMultiplier(lodNoiseColor, uv) : GetDecodedLodLandNoiseMultiplier(lodNoiseColor, uv);
 #			if defined(SNOW_COVER)
 	if (!SnowCover::IsActive())
 #			endif
@@ -2515,20 +2580,26 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	glossiness = normal.w;
 #	endif  // MODELSPACENORMALS
 
-#	if defined(EM_LOD_TERRAIN) && !defined(TRUE_PBR)
-	// LOD land never runs the TruePBR permutation; where its page was baked from TruePBR land, it shades its
-	// specular as PBR from the page's RMAOS (weight: that page's coverage) so it matches the loaded land.
-	float4 lodPbrRmaos = 0;
-	float lodPbrWeight = 0;
+#	if defined(EM_PAGE_PBR)
+	// RMAOS of a page baked from TruePBR land, and its share of this pixel. LOD land also shades its specular as PBR from it.
+	float4 pagePbrRmaos = 0;
+	float pagePbrWeight = 0;
 #	endif
 #	if defined(EM_LOD_TERRAIN)
+	[branch] if (SharedData::extendedMaterialSettings.ExtendTerrainIntoLod)
 	{
-		// Pages baked from the real landscape layers replace the LOD diffuse (and its noise) where resident.
+		// Pages baked from the real landscape layers replace the LOD diffuse where resident.
 		// The page albedo is premultiplied by its coverage, which is 0 where no layers were baked.
 		const TerrainVT::Result lodTerrain = TerrainVT::Sample(input.WorldPosition.xy + FrameBuffer::CameraPosAdjust[eyeIndex].xy, ddx(input.WorldPosition.xy), ddy(input.WorldPosition.xy));
 		const float coverage = lodTerrain.hit ? lodTerrain.albedo.a : 0.0;
+#		if defined(LODLANDNOISE)
+		// Far away the layers' own detail averages out, so the noise stands in for it.
+		const float pageNoise = SharedData::extendedMaterialSettings.EnableExtendedTerrainLodNoise ? GetLodLandPageNoiseMultiplier(encodedLodDiffuse, uv, input.WorldPosition.xy) : 1.0;
+#		else
+		const float pageNoise = 1.0;
+#		endif
 		if (coverage > 0.0) {
-			baseColor.rgb = lerp(baseColor.rgb, Color::Albedo(TerrainVT::DecodeAlbedo(lodTerrain.albedo.rgb / coverage)), coverage);
+			baseColor.rgb = lerp(baseColor.rgb, Color::Albedo(TerrainVT::DecodeAlbedo(lodTerrain.albedo.rgb / coverage * pageNoise)), coverage);
 #		if defined(LODLANDNOISE)
 			lodLandNoiseMultiplier = lerp(lodLandNoiseMultiplier, 1.0, coverage);
 #		endif
@@ -2549,8 +2620,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			shininess = lerp(shininess, pageShininess, coverage);
 			glossiness = lerp(glossiness, pageGloss, coverage);
 			// A legacy page stores its specular power in normalGloss.z; a TruePBR page leaves it 0 (TerrainVT::PbrShare).
-			lodPbrRmaos = lodTerrain.rmaos;
-			lodPbrWeight = TerrainVT::PbrShare(lodTerrain.normalGloss.z) * coverage;
+			pagePbrRmaos = lodTerrain.rmaos;
+			pagePbrWeight = TerrainVT::PbrShare(lodTerrain.normalGloss.z) * coverage;
 #		endif
 		}
 	}
@@ -2646,6 +2717,30 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		sampledHairFlow = useHairFlowMap ? sampledHairFlow * 2.0f - 1.0f : float3(0.5f, 0.5f, 0.5f);
 	}
 #	endif
+
+#	if defined(LOD_LAND_BLEND)
+	// Loaded land fades to the LOD diffuse over the outer ring, shaded as LOD terrain shades it.
+	const float2 lodLandUV = input.TexCoord0.zw;
+	float4 sampledLodLandColor;
+#		if defined(TERRAIN_VARIATION)
+	float3 lodLandColor = StochasticSampleLOD(screenNoise, TexLandLodBlend1Sampler, SampLandLodBlend1Sampler, lodLandUV, sampledLodLandColor).rgb;
+#		else
+	sampledLodLandColor = TexLandLodBlend1Sampler.Sample(SampLandLodBlend1Sampler, lodLandUV);
+	float3 lodLandColor = Color::DiffuseToWorking(sampledLodLandColor).rgb;
+#		endif
+	lodLandColor = Color::EnbColorPow(lodLandColor);
+#		if defined(LOD_BLENDING)
+	lodLandColor = pow(abs(lodLandColor), SharedData::lodBlendingSettings.LODTerrainGamma) * SharedData::lodBlendingSettings.LODTerrainBrightness;
+#		endif
+	const float lodLandParameter = GetLodLandBlendParameter(ENABLE_LL ? sampledLodLandColor.rgb : lodLandColor);
+	lodLandColor *= GetLodLandBlendMultiplier(lodLandParameter, TexLandLodBlend2Sampler.Sample(SampLandLodBlend2Sampler, lodLandUV * 3.0).x);
+	const float lodLandBlendFactor = LODTexParams.z * input.LandBlendWeights2.w;
+	normal.xyz = lerp(normal.xyz, float3(0, 0, 1), lodLandBlendFactor);
+#		if !defined(TRUE_PBR)
+	baseColor.xyz = lerp(baseColor.xyz, lodLandColor, lodLandBlendFactor);
+	glossiness = lerp(glossiness, 0, lodLandBlendFactor);
+#		endif
+#	endif  // LOD_LAND_BLEND
 
 #	if defined(DO_ALPHA_TEST) && !defined(SPARKLE) && !defined(LANDSCAPE)
 	float alpha = baseColor.w;
@@ -2858,10 +2953,6 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		elif !defined(FACEGEN) && !defined(PARALLAX) && (!defined(MULTI_LAYER_PARALLAX) || defined(PROJECTED_MLP))
 	if (ProjectedUVParams3.w > 0.5) {
 		float diffuseNormalScale = ProjectedUVParams3.x * ProjectedUVParams.z;
-		float3 projNormal = TransformNormal(Triplanar::SampleStochastic(TexProjNormalSampler, SampProjNormalSampler, projWorldPos, triWeights, diffuseNormalScale, screenNoise).xyz);
-		float detailNormalScale = ProjectedUVParams3.y * ProjectedUVParams.z;
-		float3 projDetailNormal = Triplanar::SampleStochastic(TexProjDetail, SampProjDetailSampler, projWorldPos, triWeights, detailNormalScale, screenNoise).xyz;
-		float3 finalProjNormal = normalize(TransformNormal(projDetailNormal) * float3(1, 1, projNormal.z) + float3(projNormal.xy, 0));
 		const float3 projectedTexture = Triplanar::SampleStochastic(TexProjDiffuseSampler, SampProjDiffuseSampler, projWorldPos, triWeights, diffuseNormalScale, screenNoise).xyz;
 		const bool projectedTextureIsSRGB = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::ProjectedTextureIsSRGB) != 0;
 #			if defined(PBR_MATO)
@@ -2882,14 +2973,21 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		projBaseColor.xyz = pow(abs(projBaseColor.xyz), SharedData::lodBlendingSettings.LODObjectSnowGamma) * SharedData::lodBlendingSettings.LODObjectSnowBrightness;
 #			endif  // LOD_BLENDING
 
-		float3 projectedWorldNormal = normalize(mul(transpose(tbnTr), finalProjNormal));
-#			if defined(TREE_SNOW_COVERAGE_NORMAL)
+#			if defined(TRUE_PBR) || defined(PBR_MATO)
+		// Vanilla materials are lit with the mesh normal, as in the original shader.
+		float3 projNormal = TransformNormal(Triplanar::SampleStochastic(TexProjNormalSampler, SampProjNormalSampler, projWorldPos, triWeights, diffuseNormalScale, screenNoise).xyz);
+		float detailNormalScale = ProjectedUVParams3.y * ProjectedUVParams.z;
+		float3 projDetailNormal = Triplanar::SampleStochastic(TexProjDetail, SampProjDetailSampler, projWorldPos, triWeights, detailNormalScale, screenNoise).xyz;
+		float3 finalProjNormal = normalize(TransformNormal(projDetailNormal) * float3(1, 1, projNormal.z) + float3(projNormal.xy, 0));
+		float3 projectedWorldNormal = Triplanar::StochasticNormalToWorld(finalProjNormal, tbnTr[2], triWeights, screenNoise);
+#				if defined(TREE_SNOW_COVERAGE_NORMAL)
 		treeSnowCoverageNormal = normalize(lerp(treeSnowCoverageNormal, ReorientNormal(projectedWorldNormal, treeSnowCoverageNormal, tbnTr[2]), smoothstep(0, 1, 5 * (0.1 + treeSnowProjWeight))));
-#			endif
-#			if defined(SKINNED) || !defined(MODELSPACENORMALS)
+#				endif
+#				if defined(SKINNED) || !defined(MODELSPACENORMALS)
 		projectedWorldNormal = ReorientNormal(projectedWorldNormal, worldNormal, tbnTr[2]);
-#			endif
+#				endif
 		worldNormal = normalize(lerp(worldNormal, projectedWorldNormal, projectedMaterialWeight));
+#			endif
 
 #			if defined(PBR_MATO)
 		projection.normal = projectedWorldNormal;
@@ -2990,6 +3088,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 					TerrainVT::LegacySpecular(ground, groundShininess, groundGloss);
 					shininess = lerp(shininess, groundShininess, baseBlend);
 					glossiness = lerp(glossiness, groundGloss, baseBlend);
+					pagePbrRmaos = ground.rmaos;
+					pagePbrWeight = TerrainVT::PbrShare(ground.normalGloss.z) * baseBlend;
 #		endif
 				}
 			}
@@ -3125,7 +3225,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		material.SubsurfaceBalance = LightingEffectParams.x;
 		[branch] if ((PBRFlags & PBR::Flags::HasFeatureTexture0) != 0)
 		{
-			float4 sampledSubsurfaceProperties = TexRimSoftLightWorldMapOverlaySampler.Sample(SampRimSoftLightWorldMapOverlaySampler, uv);
+			float4 sampledSubsurfaceProperties;
+			MESH_TV_SAMPLE_BIAS(sampledSubsurfaceProperties, TexRimSoftLightWorldMapOverlaySampler, SampRimSoftLightWorldMapOverlaySampler, uv, false);
 
 			// If LL is off, Diffuse returns sRGB
 			material.SubsurfaceColor *= Color::Diffuse(sampledSubsurfaceProperties.xyz);
@@ -3157,7 +3258,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		}
 		[branch] if ((PBRFlags & PBR::Flags::HasFeatureTexture1) != 0)
 		{
-			float4 sampledCoatProperties = TexBackLightSampler.Sample(SampBackLightSampler, coatUv);
+			float4 sampledCoatProperties;
+			MESH_TV_SAMPLE_BIAS(sampledCoatProperties, TexBackLightSampler, SampBackLightSampler, coatUv, false);
 			material.CoatRoughness *= sampledCoatProperties.w;
 #			if defined(SKINNED) || !defined(MODELSPACENORMALS)
 			[branch] if ((PBRFlags & PBR::Flags::CoatNormal) != 0)
@@ -3176,13 +3278,16 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		material.FuzzRoughness = MaterialObjectRGBScale.w;
 		[branch] if ((PBRFlags & PBR::Flags::HasFeatureTexture1) != 0)
 		{
-			float4 sampledFuzzProperties = TexBackLightSampler.Sample(SampBackLightSampler, uv);
+			float4 sampledFuzzProperties;
+			MESH_TV_SAMPLE_BIAS(sampledFuzzProperties, TexBackLightSampler, SampBackLightSampler, uv, false);
 			material.FuzzColor *= Color::Diffuse(sampledFuzzProperties.xyz);
 			material.FuzzWeight *= sampledFuzzProperties.w;
 		}
 		[branch] if ((PBRFlags & PBR::Flags::HasFuzzRoughnessTexture) != 0)
 		{
-			material.FuzzRoughness = TexParallaxSampler.Sample(SampParallaxSampler, uv).g;
+			float4 sampledFuzzRoughness;
+			MESH_TV_SAMPLE_BIAS(sampledFuzzRoughness, TexParallaxSampler, SampParallaxSampler, uv, false);
+			material.FuzzRoughness = sampledFuzzRoughness.g;
 		}
 		material.FuzzWeight = lerp(material.FuzzWeight, 0, projectedMaterialWeight);
 	}
@@ -3197,11 +3302,13 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	material.SpecularColor = 1.0;
 	// PBR pages: GetIndirectLobeWeights runs EnvBRDF where F0 > 0, and the G-buffer gloss is 1 - roughness, so
 	// image-based and deferred reflections follow the page like TruePBR land (min roughness: PBR::Constants).
-	const float3 lodPbrF0 = lerp(lodPbrRmaos.w, baseColor.xyz, lodPbrRmaos.y);
-	const float lodPbrRoughness = clamp(lodPbrRmaos.x, 0.04, 1.0);
-	material.AO = lerp(1.0, lodPbrRmaos.z, lodPbrWeight);
+	const float3 pagePbrF0 = lerp(pagePbrRmaos.w, baseColor.xyz, pagePbrRmaos.y);
+	const float pagePbrRoughness = clamp(pagePbrRmaos.x, 0.04, 1.0);
 #		else
 	material.SpecularColor = hasSpecular ? SpecularColor.xyz : 0;
+#		endif
+#		if defined(EM_PAGE_PBR)
+	material.AO = lerp(1.0, pagePbrRmaos.z, pagePbrWeight);
 #		endif
 	material.rimSoftLightColor = rimSoftLightColor.xyz;
 	material.backLightColor = backLightColor.xyz;
@@ -3224,8 +3331,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	const float3 baseF0 = material.F0;
 #		endif  // VANILLA_FRESNEL
 #		if defined(EM_LOD_TERRAIN)
-	material.F0 = lerp(material.F0, lodPbrF0, lodPbrWeight);
-	material.Roughness = lerp(material.Roughness, lodPbrRoughness, lodPbrWeight);
+	material.F0 = lerp(material.F0, pagePbrF0, pagePbrWeight);
+	material.Roughness = lerp(material.Roughness, pagePbrRoughness, pagePbrWeight);
 #		endif
 #	endif  // TRUE_PBR
 
@@ -3542,6 +3649,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		snowFactor = SnowCover::ApplySnow(material, snowNormal, disp, adjustedWorldPos, snowOcclusion, input.WorldPosition.z - waterHeight, length(viewPosition.xyz), uv - uvOriginal, rooftopLift, blanketBlend);
 #		endif
 		if (snowFactor > 0) {
+#		if defined(EM_PAGE_PBR)
+			// ApplySnow already scales the snow albedo by PBRLightingScale.
+			pagePbrWeight *= 1.0 - saturate(snowFactor);
+			material.AO = lerp(1.0, pagePbrRmaos.z, pagePbrWeight);
+#		endif
 #		if defined(MODELSPACENORMALS) && !defined(SKINNED)
 			float3 sd = FrameBuffer::ViewToWorld(-float3(ddx_fine(snowFactor), ddy_fine(snowFactor), 0), false, eyeIndex);
 			worldNormal = normalize(lerp(worldNormal, snowNormal, snowFactor * SnowCover::NormalBlendStrength) + sd);
@@ -4173,7 +4285,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		EvaluateLighting(dirLightContext, material,
 			tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, dirLightOutput);
 #	if defined(EM_LOD_TERRAIN) && !defined(TRUE_PBR)
-		ApplyLodTerrainLighting(dirLightOutput, dirLightContext, lodPbrF0, lodPbrRoughness, material.AO, lodPbrWeight);
+		ApplyLodTerrainLighting(dirLightOutput, dirLightContext, pagePbrF0, pagePbrRoughness, material.AO, pagePbrWeight);
 #	endif
 		dirLightOutput.transmission *= dirTransmissionContactShadow;
 #	if defined(WETNESS_EFFECTS)
@@ -4213,7 +4325,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		{
 			EvaluateLighting(radianceContext, material, tbnTr, uvOriginal, uvOriginal_ddx, uvOriginal_ddy, radianceLightOutput);
 #		if defined(EM_LOD_TERRAIN) && !defined(TRUE_PBR)
-			ApplyLodTerrainLighting(radianceLightOutput, radianceContext, lodPbrF0, lodPbrRoughness, material.AO, lodPbrWeight);
+			ApplyLodTerrainLighting(radianceLightOutput, radianceContext, pagePbrF0, pagePbrRoughness, material.AO, pagePbrWeight);
 #		endif
 			radianceLightOutput.transmission *= dirTransmissionContactShadow;
 #		if defined(WETNESS_EFFECTS)
@@ -4649,10 +4761,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 #		if defined(FACEGEN) || defined(FACEGEN_RGB_TINT) || defined(EYE)
 	float vertexAO = 1;
-#		elif defined(TRUE_PBR)
-	float vertexAO = 1;
 #		else
 	float vertexAO = max(max(input.Color.r, input.Color.g), input.Color.b);
+#		endif
+#		if defined(TRUE_PBR)
+	vertexAO = lerp(1, vertexAO, SharedData::truePBRSettings.VertexAOStrength);
 #		endif
 #	endif  // defined (HAIR)
 
@@ -4710,10 +4823,13 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		GetIndirectLobeWeights(indirectLobeWeights, indirectContext, material,
 			uvOriginal);
 
-#	if defined(EM_LOD_TERRAIN) && !defined(TRUE_PBR)
-	// Ambient occlusion as PBR::GetIndirectLobeWeights applies it; a legacy page's AO is 1, which changes nothing.
-	indirectLobeWeights.diffuse *= MultiBounceAO(material.BaseColor, material.AO);
-	indirectLobeWeights.specular *= SpecularOcclusion(saturate(dot(indirectContext.worldNormal, indirectContext.viewDir)), material.Roughness * material.Roughness, material.AO);
+#	if defined(EM_PAGE_PBR)
+	// The page's ambient occlusion as PBR::GetIndirectLobeWeights applies it. Skin's material.AO is applied elsewhere.
+	[branch] if (pagePbrWeight > 0.0)
+	{
+		indirectLobeWeights.diffuse *= MultiBounceAO(material.BaseColor, material.AO);
+		indirectLobeWeights.specular *= SpecularOcclusion(saturate(dot(indirectContext.worldNormal, indirectContext.viewDir)), material.Roughness * material.Roughness, material.AO);
+	}
 #	endif
 
 #	if defined(CS_SKIN_SHADING) && defined(SSS) && defined(DEFERRED)
@@ -4871,11 +4987,35 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		radianceSpecularColor *= Color::PBRLightingScale;
 #		endif
 	}
-#	elif defined(EM_LOD_TERRAIN)
-	// The PBR sun specular above already carries the scale.
-	const float lodPbrScale = lerp(1.0, Color::PBRLightingScale, lodPbrWeight);
-	color.xyz *= lodPbrScale;
-	indirectLobeWeights.diffuse *= lodPbrScale;
+#		if defined(LOD_LAND_BLEND)
+	{
+		// LOD terrain is not PBR: fade to its diffuse-only sun and ambient lighting.
+#			if defined(SNOW_COVER)
+		// The LOD diffuse carries no dynamic snow, so covered land keeps its own shading.
+		const float lodLandFade = lodLandBlendFactor * (1.0 - saturate(snowFactor));
+#			else
+		const float lodLandFade = lodLandBlendFactor;
+#			endif
+		const float lodLandSunVisibility = LightDisk::DiffuseCosine(dirLightAngle, dirLightContext.lightDisk) * dirDetailedShadow / Math::PI;
+		color.xyz = lerp(color.xyz, vertexColor * lodLandColor * (dirLightColor * lodLandSunVisibility + directionalAmbientColor), lodLandFade);
+		specularColor = lerp(specularColor, 0, lodLandFade);
+#			if defined(CAPTURE_REFLECTION_RADIANCE)
+		radianceColor = lerp(radianceColor, vertexColor * lodLandColor * (radianceDirLightColor * lodLandSunVisibility + directionalAmbientColor), lodLandFade);
+		radianceSpecularColor = lerp(radianceSpecularColor, 0, lodLandFade);
+#			endif
+		indirectLobeWeights.diffuse = lerp(indirectLobeWeights.diffuse, lodLandColor, lodLandFade);
+		indirectLobeWeights.specular = lerp(indirectLobeWeights.specular, 0, lodLandFade);
+		material.Roughness = lerp(material.Roughness, 1, lodLandFade);
+	}
+#		endif
+#	elif defined(EM_PAGE_PBR)
+	// LOD land's PBR sun specular already carries the scale.
+	const float pagePbrScale = lerp(1.0, Color::PBRLightingScale, pagePbrWeight);
+	color.xyz *= pagePbrScale;
+#		if defined(CAPTURE_REFLECTION_RADIANCE)
+	radianceColor *= pagePbrScale;
+#		endif
+	indirectLobeWeights.diffuse *= pagePbrScale;
 #	endif
 
 	float3 outputAlbedo = indirectLobeWeights.diffuse * vertexColor.xyz;
@@ -4886,8 +5026,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float3 skylightingAlbedo = outputAlbedo;
 #		if defined(TRUE_PBR)
 	skylightingAlbedo /= Color::PBRLightingScale;
-#		elif defined(EM_LOD_TERRAIN)
-	skylightingAlbedo /= lodPbrScale;
+#		elif defined(EM_PAGE_PBR)
+	skylightingAlbedo /= pagePbrScale;
 #		endif
 	if (SceneAmbient::SkylightingAppliesToAmbient()) {
 #		if defined(CAPTURE_REFLECTION_RADIANCE)

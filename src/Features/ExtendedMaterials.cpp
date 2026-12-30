@@ -25,7 +25,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableTerrain,
 	EnableHeightBlending,
 	EnableShadows,
-	EnableParallaxWarpingFix)
+	EnableParallaxWarpingFix,
+	ExtendTerrainIntoLod,
+	EnableExtendedTerrainLodNoise)
 
 namespace
 {
@@ -137,6 +139,21 @@ void ExtendedMaterials::DrawSettings()
 	Util::CheckboxFlag(T(TKEY("enable_height_blending"), "Enable Terrain Height Blending"), settings.EnableHeightBlending);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_height_blending_tooltip"), "Enables landscape texture blending based on parallax. "));
+	}
+	Util::CheckboxFlag(T(TKEY("extend_terrain_into_lod"), "Extend Terrain Into LOD"), settings.ExtendTerrainIntoLod);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("extend_terrain_into_lod_tooltip"),
+							  "Draws distant terrain with the same landscape textures as nearby terrain, so the two match. "
+							  "When disabled, distant terrain uses its LOD textures and nearby terrain fades to them. "));
+	}
+	{
+		auto _ = Util::DisableGuard(!settings.ExtendTerrainIntoLod);
+		Util::CheckboxFlag(T(TKEY("enable_extended_terrain_lod_noise"), "Enable Extended Terrain LOD Noise"), settings.EnableExtendedTerrainLodNoise);
+	}
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("%s", T(TKEY("enable_extended_terrain_lod_noise_tooltip"),
+							  "Adds the LOD noise texture to the extended terrain, fading in with distance. "
+							  "Gives grain to distant ground that would otherwise look flat, such as snow. "));
 	}
 	Util::CheckboxFlag(T(TKEY("enable_parallax_warping_fix"), "Enable Parallax Warping Fix"), settings.EnableParallaxWarpingFix);
 	if (auto _tt = Util::HoverTooltipWrapper()) {

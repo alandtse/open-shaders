@@ -543,11 +543,13 @@ namespace WeatherExtensions
 				const bool savedEnableEffect = effects11.enableEffect;
 				RE::NiColor* const specularTint = effects11.ambientSpecularTintCacheValid ? &effects11.ambientSpecularTintCache : nullptr;
 				effects11.enableEffect = false;
+				const auto ambientWithFlash = globals::game::smState->directionalAmbientTransform;
 				Sky_SetDirectionalAmbientColors::func(effects11.vanillaAmbientCache, specularTint, effects11.ambientSpecularFresnelCache);
 				globals::state->UpdateSharedData(false, false);
 				func(shaderAccumulator, renderFlags);
 				effects11.enableEffect = savedEnableEffect;
 				Sky_SetDirectionalAmbientColors::func(effects11.gradedAmbientCache, specularTint, effects11.ambientSpecularFresnelCache);
+				globals::game::smState->directionalAmbientTransform = ambientWithFlash;
 				globals::state->UpdateSharedData(false, false);
 				return;
 			}

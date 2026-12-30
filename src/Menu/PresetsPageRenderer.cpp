@@ -31,8 +31,8 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imgui_stdlib.h>
+#include <ranges>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -165,10 +165,47 @@ namespace
 
 	void ApplyPack(const UnifiedPresetCatalog::PackInfo& pack)
 	{
-		if (UnifiedPresetCatalog::GetSingleton().ApplyPack(pack.id, true, true))
+		if (UnifiedPresetCatalog::GetSingleton().ApplyPack(pack.id))
 			logger::info("[Presets] Applied pack '{}'", pack.id);
 		else
 			ReportPresetChangeFailure();
+	}
+
+	/// Conflicting settings listed under a warning before the rest are only counted.
+	constexpr size_t kMaxListedConflicts = 5;
+
+	/** @brief Lists the settings two packs set differently, so an author can find them. */
+	void DrawConflictingSettings(const std::string& packId, const std::string& otherId)
+	{
+		const auto& settings = UnifiedPresetCatalog::GetSingleton().GetConflictingSettings(packId, otherId);
+		ImGui::Indent();
+		for (const auto& setting : settings | std::views::take(kMaxListedConflicts))
+			Util::Text::WrappedSecondary("%s", setting.c_str());
+		if (settings.size() > kMaxListedConflicts)
+			Util::Text::WrappedSecondary("%s", I18n::GetSingleton()->Format("menu.presets.conflict_more",
+																	   { { "count", std::to_string(settings.size() - kMaxListedConflicts) } }, "and {count} more")
+												   .c_str());
+		ImGui::Unindent();
+	}
+
+	/** @brief Lists the enabled packs this one shares scene settings or forms with, by which of the two wins. */
+	void DrawConflicts(const UnifiedPresetCatalog& catalog, const UnifiedPresetCatalog::PackInfo& pack)
+	{
+		const auto conflicts = catalog.GetConflictingPacks(pack.id);
+		for (const bool wins : { true, false }) {
+			bool headingDrawn = false;
+			for (const auto& id : conflicts) {
+				const auto* other = catalog.FindPack(id);
+				if (!other || catalog.WinsOver(pack.id, id) != wins)
+					continue;
+				if (!std::exchange(headingDrawn, true))
+					Util::Text::WrappedWarning("%s", !wins                               ? T("menu.presets.conflict_overridden", "Overridden by:") :
+													 catalog.IsScenePackEnabled(pack.id) ? T("menu.presets.conflict_overrides", "Overrides:") :
+																						   T("menu.presets.conflict_would_override", "When applied, overrides:"));
+				ImGui::BulletText("%s", other->name.c_str());
+				DrawConflictingSettings(pack.id, id);
+			}
+		}
 	}
 
 	Util::ConfirmationPopup applyConfirmation;
@@ -181,18 +218,19 @@ namespace
 	/** @brief Applies the pack, first asking for confirmation when its compatibility check found problems. */
 	void RequestApplyPack(const UnifiedPresetCatalog::PackInfo& pack)
 	{
-		const auto conflicts = UnifiedPresetCatalog::GetSingleton().GetConflictingPacks(pack.id);
-		if (!pack.compat.HasIssues() && conflicts.empty()) {
+		const auto replaced = UnifiedPresetCatalog::GetSingleton().GetReplacedPacks(pack.id);
+		if (!pack.compat.HasIssues() && replaced.empty()) {
 			ApplyPack(pack);
 			return;
 		}
-		const auto prompt = PresetCompatibility::GetConflictPrompt(conflicts.size());
+		const auto prompt = PresetCompatibility::GetConflictPrompt(replaced.size());
 		std::string message;
 		for (const auto* line : { &pack.compat.versionMessage, &pack.compat.featuresMessage }) {
 			if (!line->empty())
 				message += (message.empty() ? "" : "\n\n") + *line;
 		}
-		if (!conflicts.empty()) {
+
+		if (!replaced.empty()) {
 			if (!message.empty())
 				message += "\n\n";
 			message += prompt.message;
@@ -202,7 +240,7 @@ namespace
 		applyConfirmation.title = T("menu.presets.compat_apply_title", "Compatibility warning");
 		applyConfirmation.message = std::move(message);
 		applyConfirmation.bulletItems.clear();
-		for (const auto& id : conflicts) {
+		for (const auto& id : replaced) {
 			const auto* other = UnifiedPresetCatalog::GetSingleton().FindPack(id);
 			applyConfirmation.bulletItems.push_back(other ? other->name : id);
 		}
@@ -496,29 +534,32 @@ namespace
 			Util::Text::WrappedError("%s", pack.invalidReason.c_str());
 		PresetCompatibility::DrawWarnings(pack.compat, false);
 		if (!catalog.IsScenePackEnabled(pack.id) && !catalog.IsBaselineEnabled(pack.id)) {
-			const auto conflicts = catalog.GetConflictingPacks(pack.id);
-			if (!conflicts.empty()) {
+			const auto replaced = catalog.GetReplacedPacks(pack.id);
+			if (!replaced.empty()) {
 				Util::Text::WrappedWarning("%s", T("menu.presets.conflict_disabled", "Enabling this preset will disable:"));
-				for (const auto& id : conflicts)
+				for (const auto& id : replaced)
 					if (const auto* other = catalog.FindPack(id))
 						ImGui::BulletText("%s", other->name.c_str());
 			}
 		}
+		DrawConflicts(catalog, pack);
 	}
 
-	std::optional<bool> DrawBaselinePriorityActions(const ImVec2& origin, float height, size_t priority, size_t count)
+	std::optional<bool> DrawPriorityActions(const ImVec2& origin, float height, bool canRaise, bool canLower)
 	{
+		const std::string explanation = std::string("\n") + T("menu.presets.load_order_tooltip",
+																"A preset wins any setting or form edit it shares with the presets below it. A location or weather setting still wins over a broader one, whichever preset it is from, and your own edits win over all of them.");
 		std::optional<bool> raise;
 		{
-			const Util::DisableGuard unavailable(priority >= count);
+			const Util::DisableGuard unavailable(!canRaise);
 			ImGui::SetCursorScreenPos(origin);
-			if (Util::IconButton("##Raise", Icons::TI(ICON_TI_CHEVRON_UP), T("menu.presets.raise_priority", "Increase Base Settings priority")))
+			if (Util::IconButton("##Raise", Icons::TI(ICON_TI_CHEVRON_UP), (T("menu.presets.move_up", "Raise priority") + explanation).c_str()))
 				raise = true;
 		}
 		{
-			const Util::DisableGuard unavailable(priority <= 1);
+			const Util::DisableGuard unavailable(!canLower);
 			ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + height - Util::IconButtonSize()));
-			if (Util::IconButton("##Lower", Icons::TI(ICON_TI_CHEVRON_DOWN), T("menu.presets.lower_priority", "Decrease Base Settings priority")))
+			if (Util::IconButton("##Lower", Icons::TI(ICON_TI_CHEVRON_DOWN), (T("menu.presets.move_down", "Lower priority") + explanation).c_str()))
 				raise = false;
 		}
 		return raise;
@@ -638,10 +679,6 @@ void PresetsPageRenderer::RenderList()
 	const float scale = Util::GetUIScale();
 
 	auto indices = catalog.Query(typeFilter, searchBuffer);
-	const auto& baselineOrder = catalog.GetBaselinePackOrder();
-	std::unordered_map<std::string, size_t> priority;
-	for (size_t index = 0; index < baselineOrder.size(); ++index)
-		priority[baselineOrder[index]] = index + 1;
 
 	ImGui::BeginChild("##PresetList", ImVec2(0, 0), false);
 
@@ -696,7 +733,9 @@ void PresetsPageRenderer::RenderList()
 		auto& pack = *packPtr;
 		const bool selected = selectedPackId == pack.id;
 		const bool isActive = catalog.IsScenePackEnabled(pack.id) || catalog.IsBaselineEnabled(pack.id);
-		const bool reorderable = pack.hasBaseline && priority.contains(pack.id) && baselineOrder.size() > 1;
+		const bool canRaise = pack.HasLayers() && catalog.CanMovePack(pack.id, true);
+		const bool canLower = pack.HasLayers() && catalog.CanMovePack(pack.id, false);
+		const bool reorderable = canRaise || canLower;
 		const char* stateLabel = !pack.valid ? invalidLabel : isActive ? activeLabel :
 		                                                                 inactiveLabel;
 		float stateWidth;
@@ -791,8 +830,7 @@ void PresetsPageRenderer::RenderList()
 
 		if (reorderable) {
 			const float x = rowOrigin.x + rowWidth - rowInset - buttonSize;
-			if (const auto raise = DrawBaselinePriorityActions(ImVec2(x, rowOrigin.y + rowPad), rowHeight - rowPad * 2.0f,
-					priority.at(pack.id), baselineOrder.size())) {
+			if (const auto raise = DrawPriorityActions(ImVec2(x, rowOrigin.y + rowPad), rowHeight - rowPad * 2.0f, canRaise, canLower)) {
 				moveId = pack.id;
 				moveRaise = *raise;
 			}
@@ -802,7 +840,7 @@ void PresetsPageRenderer::RenderList()
 
 		ImGui::PopID();
 	}
-	if (!moveId.empty() && !catalog.MoveBaseline(moveId, moveRaise))
+	if (!moveId.empty() && !catalog.MovePack(moveId, moveRaise))
 		ReportPresetChangeFailure();
 
 	ImGui::EndChild();
@@ -1202,7 +1240,11 @@ void PresetsPageRenderer::DrawAutoApplyCheckbox()
 void PresetsPageRenderer::Render()
 {
 	auto& catalog = UnifiedPresetCatalog::GetSingleton();
-	if (!discovered) {
+	// The menu can open while the game is still loading; that scan could not look up plugins or forms.
+	static bool scannedWithLoadOrder = false;
+	const bool loadOrderKnown = PresetCompatibility::IsLoadOrderKnown();
+	if (!discovered || (!scannedWithLoadOrder && loadOrderKnown)) {
+		scannedWithLoadOrder = loadOrderKnown;
 		catalog.Discover(false);
 		discovered = true;
 		if (selectedPackId.empty() && !catalog.GetActivePackId().empty())

@@ -189,7 +189,6 @@ namespace PresetContent
 		Stale,
 		InvalidValue,
 		Blocked,
-		Conflict,
 		Failed
 	};
 
@@ -415,6 +414,28 @@ namespace PresetContent
 		const auto stem = Util::PathToUtf8(relative.stem());
 		const auto split = stem.rfind('_');
 		return split == std::string::npos ? std::string{} : stem.substr(split + 1);
+	}
+
+	/** @brief Whether a scene document sets a top-level control under one of its old names. */
+	inline bool HasAliasOf(std::string_view documentFeature, const json& document, std::string_view feature, std::string_view key)
+	{
+		bool found = false;
+		for (const auto& [name, value] : document.items())
+			if (BaselineCompatibility::IsAlias(documentFeature, name) && (documentFeature != feature || name != key))
+				VisitSceneTargets(documentFeature, name, value, [&](auto target, auto targetKey, auto) {
+					found |= target == feature && targetKey == key;
+				});
+		return found;
+	}
+
+	/** @brief Whether two scene files belong to one pack; legacy packs share a folder and an empty id, so their file name prefix decides. */
+	inline bool IsSamePack(std::string_view packId, const std::filesystem::path& file, std::string_view otherPackId, const std::filesystem::path& otherFile)
+	{
+		const auto prefix = [](const auto& path) {
+			const auto stem = Util::PathToUtf8(path.stem());
+			return stem.substr(0, stem.rfind('_'));
+		};
+		return packId == otherPackId && (!packId.empty() || prefix(file) == prefix(otherFile));
 	}
 
 	/** @brief Identifies the feature targeted by a baseline or scene document. */

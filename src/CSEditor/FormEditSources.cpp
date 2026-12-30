@@ -55,19 +55,8 @@ namespace FormEditSources
 		return keys;
 	}
 
-	std::filesystem::path ResolveFile(const FormKey& key)
+	std::filesystem::path FindPackFile(const FormKey& key)
 	{
-		std::error_code error;
-		const auto personal = GetFilePath(Util::PathHelpers::GetCommunityShaderPath(), key);
-		if (std::filesystem::exists(personal, error))
-			return personal;
-		return ResolvePackFile(key);
-	}
-
-	std::filesystem::path ResolvePackFile(const FormKey& key)
-	{
-		if (!GetPackFormKeys().contains(key))
-			return {};
 		std::error_code error;
 		for (const auto& root : UnifiedPresetCatalog::GetSingleton().GetActivePackRoots()) {
 			const auto path = GetFilePath(root / kFormsSubdir, key);
@@ -76,6 +65,14 @@ namespace FormEditSources
 				return path;
 		}
 		return {};
+	}
+
+	std::filesystem::path ResolveFile(const FormKey& key)
+	{
+		std::error_code ec;
+		if (auto userFile = GetFilePath(Util::PathHelpers::GetCommunityShaderPath(), key); std::filesystem::exists(userFile, ec))
+			return userFile;
+		return GetPackFormKeys().contains(key) ? FindPackFile(key) : std::filesystem::path{};
 	}
 
 	const FormKeySet& GetPackFormKeys()
@@ -237,17 +234,23 @@ namespace FormEditSources
 		return pack ? pack->name : catalog.GetActivePackId();
 	}
 
+	FormKeySet GetUserKeys()
+	{
+		return ScanKeys(Util::PathHelpers::GetCommunityShaderPath());
+	}
+
 	FormKeySet GetEffectiveKeys()
 	{
-		auto keys = ScanKeys(Util::PathHelpers::GetCommunityShaderPath());
+		auto keys = GetUserKeys();
 		const auto& pack = GetPackFormKeys();
 		keys.insert(pack.begin(), pack.end());
 		return keys;
 	}
-	bool ReadEffectiveFormEdits(std::vector<FormEdit>& out)
+
+	bool ReadFormEdits(const FormKeySet& keys, std::vector<FormEdit>& out)
 	{
 		bool success = true;
-		for (const auto& key : GetEffectiveKeys()) {
+		for (const auto& key : keys) {
 			nlohmann::json document;
 			if (ReadDocument(ResolveFile(key), document))
 				out.push_back({ key, std::move(document) });
