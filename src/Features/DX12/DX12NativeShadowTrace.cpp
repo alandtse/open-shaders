@@ -724,6 +724,7 @@ namespace DX12Native
 		requested.d3d12Device->CreateUnorderedAccessView(replacement->rawShadow.get(), nullptr, &rawView, rawHandle);
 		auto guideHandle = replacement->descriptors->GetCPUDescriptorHandleForHeapStart();
 		guideHandle.ptr += SIZE_T(kFirstGuideDescriptor) * descriptorStep;
+		// The root table is shared with the fallback program. Initialize it once even on a depth-only slot.
 		for (uint32_t i = 0; i < StaticGuideCache::kGuideDescriptors; ++i) {
 			requested.d3d12Device->CreateShaderResourceView(nullptr, &nullGuide, guideHandle);
 			guideHandle.ptr += descriptorStep;
@@ -980,8 +981,6 @@ namespace DX12Native
 			throw std::runtime_error("DX12 Native Scene queue unavailable");
 
 		auto program = Startup::AcquireOrBuild(device, Startup::Stage::Visibility, Startup::BuildVisibility, illumination);
-		if (illumination)
-			shadowFilter = std::make_shared<IlluminationShadowFilter>(device);
 		visibilityReady.Create(device, backend.d3d11Device.get(), "DX12NativeScene::LightVisibilityReady");
 		root = std::move(program.root);
 		pipeline = std::move(program.pipeline);
@@ -1040,36 +1039,39 @@ namespace DX12Native
 		}
 	}
 
+	bool ShadowMaskTrace::WithdrawReceiver(uint32_t frame)
+	{
+		if (!pending || pending->slot->frame != frame || (!pending->slot->rawShadow && pending->slot->lightVisibility) ||
+			pending->started.exchange(true, std::memory_order_acq_rel))
+			return false;
+		auto slot = std::move(pending->slot);
+		pendingWork = {};
+		pending.reset();
+		slot->readyValue = 0;
+		slot->scene.reset();
+		slot->characters.reset();
+		if (FAILED(slot->commands->Close())) {
+			for (auto& entry : slots)
+				if (entry == slot)
+					entry.reset();
+		}
+		if (const auto scheduler = DX12::GetTaskScheduler())
+			scheduler->RecordCancellation(DX12::TaskLane::SurfaceVisibility);
+		return true;
+	}
+
 	void ShadowMaskTrace::Discard(uint32_t frame)
 	{
-		if (pending && pending->slot->frame == frame) {
-			// Joining an unstarted offer would dispatch the entire discarded camera and shadow pass.
-			if ((pending->slot->rawShadow || !pending->slot->lightVisibility) && !pending->started.exchange(true, std::memory_order_acq_rel)) {
-				auto slot = std::move(pending->slot);
-				pendingWork = {};
-				pending.reset();
-				slot->readyValue = 0;
-				slot->scene.reset();
-				slot->characters.reset();
-				if (FAILED(slot->commands->Close())) {
-					for (auto& entry : slots)
-						if (entry == slot)
-							entry.reset();
-				}
-				if (const auto scheduler = DX12::GetTaskScheduler())
-					scheduler->RecordCancellation(DX12::TaskLane::SurfaceVisibility);
-			} else {
-				FinishPending(true);
-			}
-		}
+		if (pending && pending->slot->frame == frame && !WithdrawReceiver(frame))
+			FinishPending(true);
 		if (current && current->frame == frame)
 			current.reset();
 	}
 
-	void ShadowMaskTrace::BeginFrame(uint32_t frame)
+	void ShadowMaskTrace::BeginFrame(uint32_t frame, bool idle)
 	{
 		if (pending)
-			FinishPending(pending->slot->frame != frame);
+			FinishPending(!idle && pending->slot->frame != frame);
 		if (current && current->frame != frame)
 			current.reset();
 		if (!visibilityReady.fence12)
@@ -1128,14 +1130,17 @@ namespace DX12Native
 					}
 				}
 			}
-			if (slot->frame != frame || !slot->receiverRequested)
+			if ((!slot->receiverFence || slot.use_count() == 1) && (slot->frame != frame || !slot->receiverRequested))
 				slot->characters.reset();
 			slot->clusterOwner.reset();
 			slot->inputOwner.reset();
 			slot->guideOwner.reset();
 			slot->filterLifetime.reset();
-			if (slot.use_count() == 1)
+			if (slot.use_count() == 1) {
 				slot->scene.reset();
+				if (idle)
+					slot.reset();
+			}
 		}
 	}
 
@@ -1458,7 +1463,8 @@ namespace DX12Native
 		const globals::FrameBuffer& worldCamera, std::shared_ptr<const TopLevel> scene,
 		std::shared_ptr<const NativeLLF::Frame> inventoryOwner, uint32_t frame, const ShadowTraceControls& controls)
 	{
-		const bool receiverOnly = controls.illumination && controls.shareReceiver && controls.dominantLight == float4{} && !inventoryOwner;
+		const bool receiverOnly = controls.illumination && controls.shareReceiver && controls.dominantLight == float4{} &&
+			(!inventoryOwner || inventoryOwner->shadowEmitters.empty());
 		if (!inventoryOwner && !receiverOnly)
 			return ReportSkipped(Outcome::NoLights);
 		FinishPending(false);
@@ -1489,6 +1495,8 @@ namespace DX12Native
 				return ReportSkipped(Outcome::ViewportMismatch);
 			const uint32_t lightCount = receiverOnly ? 0u : InputPreparation::Count(*inventoryOwner);
 			const auto slotCount = receiverOnly ? 0u : std::max(1u, lightCount);
+			if (controls.illumination && !receiverOnly && !shadowFilter)
+				shadowFilter = std::make_shared<IlluminationShadowFilter>(requested.d3d12Device.get());
 			auto inputs = lightCount ? SelectInputs(inventoryOwner) : nullptr;
 			std::shared_ptr<StaticGuideCache::Selection> guides;
 			try {
@@ -1515,6 +1523,8 @@ namespace DX12Native
 				finished = visibilityReady.fence12->GetCompletedValue();
 				it = std::ranges::find_if(slots, [&](const auto& slot) { return IsIdle(slot, finished); });
 			}
+			if (controls.illumination)
+				TracyPlot("DX12.Illumination.PrimarySlotMiss", int64_t(it == slots.end()));
 			if (it == slots.end())
 				return ReportSkipped(Outcome::NoFreeSlot);
 			auto& slot = *it;
@@ -1585,6 +1595,8 @@ namespace DX12Native
 			job->slot = slot;
 			const auto visibilityValue = visibilityReady.Next();
 			slot->lightVisibilityFence = visibilityReady.fence11;
+			if (controls.illumination)
+				slot->receiverFence = visibilityReady.fence12;
 			if (controls.illumination && !cutoutCache)
 				cutoutCache = std::make_shared<CutoutCache>();
 			auto work = [job, requested, inventoryOwner, inputs, worldCamera, controls, guides, cluster = std::move(cluster),

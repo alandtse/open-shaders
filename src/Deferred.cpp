@@ -469,8 +469,9 @@ void Deferred::DeferredPasses()
 
 	auto& ssgi = globals::features::screenSpaceGI;
 	const bool raytraced = globals::features::dx12Control.ExecutesRaytracedIllumination();
+	auto* receiverControls = raytraced ? globals::features::dx12NativeScene().IlluminationControls() : nullptr;
 	auto* illumination = raytraced ? globals::features::dx12NativeScene().SubmitIllumination({ Util::AsReal(main.SRV), Util::AsReal(normalRoughness.SRV), Util::AsReal(reflectance.SRV), Util::GetCurrentSceneDepthSRV(false),
-										 Util::AsReal(albedo.SRV), Util::AsReal(motionVectors.SRV) }) :
+										 receiverControls, Util::AsReal(motionVectors.SRV) }) :
 	                                 nullptr;
 	if (ssgi.loaded)
 		ssgi.DrawSSGI();
@@ -514,7 +515,7 @@ void Deferred::DeferredPasses()
 			raytraced ? indirect.diffuse : ssgi_ao,                                                                       // t10 SsgiAoTexture or diffuse bounce and occlusion
 			raytraced ? indirect.receivers : ssgi_y,                                                                      // t11 SsgiYTexture or receiver guides
 			raytraced ? globals::features::dx12NativeScene().CoverageDepth() : ssgi_cocg,                                 // t12 CoverageDepth or SsgiCoCgTexture
-			ssgi_gi_spec,                                                                                                 // t13 SsgiSpecularTexture
+			raytraced ? receiverControls : ssgi_gi_spec,                                                                  // t13 RTI controls or SsgiSpecularTexture
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                                          // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                                          // t15 SkyIBLTexture
 			physSky.loaded ? physSky.texApLut->srv.get() : nullptr,

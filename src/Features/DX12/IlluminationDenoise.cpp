@@ -114,7 +114,7 @@ namespace DX12Native
 		bool valid = false;
 
 		State(const GraphicsBackend& backend, const IlluminationFilterInputs& inputs) :
-			width(UINT(inputs.diffuse->GetDesc().Width)), height(inputs.diffuse->GetDesc().Height), signals(inputs.signals)
+			width(UINT(inputs.receivers->GetDesc().Width)), height(inputs.receivers->GetDesc().Height), signals(inputs.signals)
 		{
 			auto* device = backend.d3d12Device.get();
 			const uint64_t bytes = sizeof(uint32_t) * 4 + std::popcount(signals) * sizeof(uint16_t) * 4;
@@ -154,9 +154,9 @@ namespace DX12Native
 			auto& previous = history[index];
 			index ^= 1u;
 			auto& next = history[index];
-			const auto* graphics = globals::game::graphicsState;
-			const float x = graphics->projectionPosScaleX * float(width) * 0.5f;
-			const float y = -graphics->projectionPosScaleY * float(height) * 0.5f;
+			const auto [projectionX, projectionY] = inputs.Jitter();
+			const float x = projectionX * float(width) * 0.5f;
+			const float y = -projectionY * float(height) * 0.5f;
 			const bool contiguous = valid && lastFrame + 1 == inputs.frame && lastScope == inputs.scope;
 			finished &= kHitGI | kHitAO;
 			const UINT reset = inputs.resetSignals | (lastFinished ^ finished);

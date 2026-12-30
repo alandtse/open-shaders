@@ -6,6 +6,7 @@
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
+#include <bit>
 #include <directx/d3dx12.h>
 
 namespace DX12Native
@@ -16,6 +17,8 @@ namespace DX12Native
 		constexpr uint32_t kMaxTiles = 8192, kMaxPaneTiles = 1024;
 		constexpr size_t kAlphaWords = kHitTextureSide * kHitTextureSide / sizeof(uint32_t);
 		constexpr size_t kMaxRequestsPerFrame = 128;
+		constexpr size_t kUploadBytesPerFrame = kTileBytes * kMaxRequestsPerFrame;
+		constexpr size_t kAlphaPages = 3;
 		constexpr float kNeutral = 0.18f;
 		constexpr HitTexture kUnresolved{ { kNeutral, kNeutral, kNeutral }, kHitNoResource };
 		static_assert(DX12::IlluminationTexture::kSide == kHitTextureSide);
@@ -41,6 +44,9 @@ namespace DX12Native
 	void CutoutCache::Table::Reset(const std::vector<std::string>& paths)
 	{
 		Table next;
+		next.pages = std::move(pages);
+		for (const auto& page : next.pages)
+			page->uploaded = 0;
 		for (uint32_t i = 0; i < paths.size(); ++i) {
 			const auto& path = paths[i];
 			if (!path.contains('|') || path.ends_with(DX12::IlluminationCrop::kMaskSuffix))
@@ -95,11 +101,28 @@ namespace DX12Native
 		}
 		if (before == words.size() && buffer)
 			return;
+		// Every queued hit shader retains its page, so only a retired page may accept appended masks.
+		const auto retired = std::ranges::find_if(pages, [](const auto& page) { return page.use_count() == 1; });
+		auto page = retired == pages.end() ? std::make_shared<Page>() : *retired;
+		if (retired == pages.end()) {
+			if (pages.size() == kAlphaPages)
+				pages.pop_front();
+			pages.push_back(page);
+		}
 		const auto bytes = words.size() * sizeof(uint32_t);
-		auto next = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_UPLOAD, CD3DX12_RESOURCE_DESC::Buffer(bytes),
-			D3D12_RESOURCE_STATE_GENERIC_READ, L"RaytracedIllumination::CutoutAlpha");
-		Util::WriteNativeUpload(next.get(), words.data(), bytes);
-		buffer = std::move(next);
+		if (!page->buffer || bytes > page->buffer->GetDesc().Width)
+			page->uploaded = 0;
+		auto* data = HitUpload::Reserve(page->buffer, device, bytes, L"RaytracedIllumination::CutoutAlpha");
+		const auto header = paths.size() * sizeof(uint32_t);
+		const auto start = std::max(header, page->uploaded);
+		Util::NativeUploadMapping mapping(data);
+		mapping.Write(0, words.data(), header);
+		if (bytes > start)
+			mapping.Write(start, words.data() + start / sizeof(uint32_t), bytes - start);
+		TracyPlot("DX12.Illumination.AlphaUploadBytes", int64_t(header + bytes - start));
+		page->uploaded = bytes;
+		buffer = page->buffer;
+		current = std::move(page);
 	}
 
 	std::shared_ptr<const CutoutSet> CutoutCache::Update(ID3D12Device* device, const std::shared_ptr<const IlluminationGeometry>& geometry,
@@ -109,10 +132,13 @@ namespace DX12Native
 		auto textures = published ? published->textures : std::make_shared<DX12::IlluminationTextures>();
 		const bool changed = !published || published->geometry.owner_before(geometry) || geometry.owner_before(published->geometry);
 		if (changed) {
-			if (geometry)
-				stationary.Reset(geometry->paths);
-			else
+			if (geometry) {
+				const auto previous = published ? published->geometry.lock() : nullptr;
+				if (!previous || previous->paths != geometry->paths)
+					stationary.Reset(geometry->paths);
+			} else {
 				stationary = {};
+			}
 		}
 		if (paths != movingPaths) {
 			paths = movingPaths;
@@ -127,7 +153,7 @@ namespace DX12Native
 			auto revision = published ? published->staticRevision : 0;
 			if (!published || published->stationary != stationary.buffer)
 				++revision;
-			published = std::make_shared<CutoutSet>(geometry, stationary.buffer, moving.buffer, textures, ready, revision);
+			published = std::make_shared<CutoutSet>(geometry, stationary.buffer, moving.buffer, textures, ready, revision, stationary.current, moving.current);
 		}
 		return published;
 	}
@@ -146,8 +172,10 @@ namespace DX12Native
 			view.Buffer.NumElements = UINT(resource->GetDesc().Width / sizeof(uint32_t));
 			device->CreateShaderResourceView(resource, &view, CD3DX12_CPU_DESCRIPTOR_HANDLE(base, next++, step));
 		};
+		const bool sameHeap = descriptors == base.ptr;
+		descriptors = base.ptr;
 		if (geometry) {
-			if (boundGeometry.lock() == geometry) {
+			if (sameHeap && boundGeometry.lock() == geometry) {
 				next = uint32_t(geometry->pages.size());
 			} else {
 				for (const auto& page : geometry->pages)
@@ -161,31 +189,48 @@ namespace DX12Native
 			movingDirty = true;
 			movingKeys.resize(surfaces.size());
 		}
+		size_t reused = 0;
 		for (size_t i = 0; i < surfaces.size(); ++i) {
 			const auto& surface = surfaces[i];
+			auto& key = movingKeys[i];
 			const auto& capture = surface.illumination;
 			uint32_t index = kHitNoResource;
 			const bool textured = capture && (capture->HasCutout() || capture->HasTranslucent());
 			if ((!lightOnly || textured) && surface.renderPositions && surface.renderIndices && next + 2 <= kHitGeometrySlots) {
 				index = next;
-				bindRaw(surface.renderPositions.get());
-				bindRaw(surface.renderIndices.get());
+				if (sameHeap && key.geometry == index && key.positions == surface.renderPositions && key.indices == surface.renderIndices) {
+					next += 2;
+					++reused;
+				} else {
+					bindRaw(surface.renderPositions.get());
+					bindRaw(surface.renderIndices.get());
+				}
 			}
 			const bool uv = index != kHitNoResource && (reflection || textured) &&
 			                capture && capture->packedUVs.size() == surface.vertexCount;
-			auto& key = movingKeys[i];
 			if (key.material != capture || key.geometry != index || key.useUV != uv || key.lamp != surface.lamp) {
 				movingDirty = true;
-				key = { capture, index, uv, surface.lamp };
+				key.material = capture;
+				key.geometry = index;
+				key.useUV = uv;
+				key.lamp = surface.lamp;
+			}
+			if (index != kHitNoResource) {
+				key.positions = surface.renderPositions;
+				key.indices = surface.renderIndices;
+			} else {
+				key.positions = nullptr;
+				key.indices = nullptr;
 			}
 		}
+		TracyPlot("DX12.Illumination.ReusedMoverViews", int64_t(reused));
 		return UpdateMoving(device);
 	}
 
 	ID3D12Resource* HitUpload::Reserve(winrt::com_ptr<ID3D12Resource>& storage, ID3D12Device* device, size_t bytes, const wchar_t* name)
 	{
 		if (!storage || storage->GetDesc().Width < bytes) {
-			const auto allocation = std::max<size_t>(bytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+			const auto allocation = std::bit_ceil(std::max<size_t>(bytes, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT));
 			storage = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_UPLOAD, CD3DX12_RESOURCE_DESC::Buffer(allocation),
 				D3D12_RESOURCE_STATE_GENERIC_READ, name);
 		}
@@ -281,6 +326,8 @@ namespace DX12Native
 			if (texture->valid) {
 				record.average = texture->average;
 				if (const auto tiles = TileCount(*texture); tiles <= capacity - used) {
+					if ((used - start + tiles) * kTileBytes > kUploadBytesPerFrame)
+						return false;
 					record.tile = used;
 					used += tiles;
 					uploads.push_back(std::move(texture));
@@ -306,12 +353,19 @@ namespace DX12Native
 		}
 
 		const auto bytes = records.size() * sizeof(HitTexture);
+		const bool newData = !slot.materials || slot.materials->GetDesc().Width < bytes;
 		auto* materials = HitUpload::Reserve(slot.materials, device, bytes, L"RaytracedIllumination::Materials");
-		if (bytes)
-			Util::WriteNativeUpload(materials, records.data(), bytes);
+		if (bytes) {
+			const auto identity = Util::ContentHash::HashBytes(records.data(), bytes);
+			if (newData || identity != slot.materialIdentity) {
+				Util::WriteNativeUpload(materials, records.data(), bytes);
+				slot.materialIdentity = identity;
+			}
+		}
 		slot.materialsRevision = movingReady && pending.empty() ? revision : 0;
 		if (!uploads.empty()) {
 			const auto tileBytes = (used - start) * kTileBytes;
+			TracyPlot("DX12.Illumination.TileUploadBytes", int64_t(tileBytes));
 			auto* upload = HitUpload::Reserve(slot.tiles, device, tileBytes, L"RaytracedIllumination::TileUpload");
 			{
 				Util::NativeUploadMapping mapping(upload);

@@ -3,6 +3,7 @@
 
 #include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "../NativeLLF/NativeLLF.h"
+#include "DX12Control.h"
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
@@ -103,6 +104,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		std::array<std::shared_ptr<Slot>, 3> slots;
 		std::shared_ptr<Slot> building;
+		bool illumination = false;
 		struct Submission
 		{
 			std::shared_ptr<Slot> slot;
@@ -279,7 +281,10 @@ namespace DX12Native
 					deviceRemovals.fetch_add(1, std::memory_order_relaxed);
 					return {};
 				}
-				if (building && building->membership != membership) {
+				// Finish an immutable same-world build despite small inventory changes.
+				if (building && building->membership != membership &&
+					(!illumination || !membership || building->membership->scope != membership->scope ||
+						building->membership->sceneIdentity != membership->sceneIdentity)) {
 					building.reset();
 					inProgress.store(false, std::memory_order_release);
 				}
@@ -482,6 +487,7 @@ namespace DX12Native
 			if (!scheduler || !globals::d3d::device || !globals::d3d::context)
 				return;
 			worker = std::make_shared<State>();
+			worker->illumination = globals::features::dx12Control.ExecutesRaytracedIllumination();
 			worker->scheduler = scheduler;
 			worker->device.copy_from(globals::d3d::device);
 			worker->context.copy_from(globals::d3d::context);
@@ -559,9 +565,28 @@ namespace DX12Native
 	{
 		const auto worker = state.load(std::memory_order_acquire);
 		const auto published = worker ? worker->completed.load(std::memory_order_acquire) : nullptr;
-		return published && Compatible(*published, inventory) ?
-		           ClusterResource{ published->texture->resource.get(), published, published->grid.size } :
-		           ClusterResource{};
+		if (!published)
+			return {};
+		ClusterResource result{ published->texture->resource.get(), published, published->grid.size };
+		if (Compatible(*published, inventory))
+			return result;
+		const auto& old = published->membership;
+		if (!worker->illumination || !old || !inventory.shadowEmitters.empty() ||
+			old->scope != inventory.scope || old->sceneIdentity != inventory.sceneIdentity ||
+			inventory.sources.size() != inventory.raster.size() || inventory.sources.size() > kClusterLightLimit)
+			return {};
+		// The old grid stores indices only. Keep an index iff its envelope still
+		// covers today's lamp at that index. Removed indices fail the shader's bounds check.
+		for (uint32_t i = 0; i < inventory.sources.size(); ++i) {
+			const auto& p = inventory.sources[i].light.position;
+			const WorldClusters::Sphere lamp{ { p.x, p.y, p.z }, inventory.raster[i].radius };
+			if (i < old->envelopes.size() && WorldClusters::Contains(old->envelopes[i], lamp))
+				continue;
+			if (result.extraCount == result.extra.size())
+				return {};
+			result.extra[result.extraCount++] = i;
+		}
+		return result;
 	}
 
 	void NativeClusters::Reset()

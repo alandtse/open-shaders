@@ -70,7 +70,8 @@ namespace DX12Native::Startup
 			} catch (...) {
 				if (!Current(set))
 					return {};
-				if (index == uint32_t(Stage::Recurrent) || index == uint32_t(Stage::Denoise) || index == uint32_t(Stage::Direct)) {
+				if ((set->illumination && (index == uint32_t(Stage::Guides) || index == uint32_t(Stage::ShadowFilter))) ||
+					index == uint32_t(Stage::Recurrent) || index == uint32_t(Stage::Denoise) || index == uint32_t(Stage::Direct)) {
 					logger::warn("[DX12] Optional pipeline {} unavailable during warmup ({}). Will retry on use.", task.name, Util::DescribeCurrentD3DException());
 				} else {
 					ReportFailure(*set, task.name);

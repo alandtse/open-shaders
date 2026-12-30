@@ -12,12 +12,15 @@ struct GraphicsBackend;
 namespace DX12Native
 {
 	struct ShadowMaskFrame;
+	struct IlluminationBins;
 
 	/** @brief Lamps of one light inventory with the clearance their surroundings need. */
 	struct LampClearances
 	{
 		std::shared_ptr<const void> inventory;
 		winrt::com_ptr<ID3D12Resource> lamps;
+		uint32_t count = 0;
+		std::shared_ptr<const IlluminationBins> coarse;
 	};
 
 	/** @brief Traces lamp and sun visibility for the raster renderer in place of shadow maps. */
@@ -30,7 +33,8 @@ namespace DX12Native
 		/** @brief Releases the shadow frames of finished traces so the next shadow trace can reuse them. */
 		void RetireCompleted();
 		/** @brief Traces visibility for the receiver of one shadow frame and orders later D3D11 work after it. */
-		bool Submit(const GraphicsBackend& backend, const std::shared_ptr<const ShadowMaskFrame>& receiver);
+		bool Submit(const GraphicsBackend& backend, const std::shared_ptr<const ShadowMaskFrame>& receiver,
+			const DX12::DirectLightingSettings& settings);
 		/** @brief Delivers full lamp and sun visibility without tracing or allocating shadow grids. */
 		void SubmitUnshadowed(uint32_t frame);
 		/** @brief Returns to shadow maps until a traced frame is ready. */

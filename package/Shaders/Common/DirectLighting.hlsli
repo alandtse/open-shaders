@@ -2,6 +2,9 @@
 #define DIRECT_LIGHTING_HLSLI
 
 #include "Common/DirectLightingABI.hlsli"
+#if defined(RAYTRACED_ILLUMINATION)
+#	include "Common/IlluminationReceiver.hlsli"
+#endif
 
 /** @brief Traced visibility that replaces shadow maps while bound. RGB scales the summed lamps, A scales the sun. */
 namespace DirectLighting
@@ -13,8 +16,10 @@ namespace DirectLighting
 #undef DIRECT_REGISTER
 #undef DIRECT_REGISTER_IMPL
 
+#if !defined(RAYTRACED_ILLUMINATION)
 	static const float ReceiverTolerance = 0.02;
 	static const float ReceiverToleranceFloor = 4.0;
+#endif
 
 	bool UnshadowedExtent(uint3 extent)
 	{
@@ -205,7 +210,7 @@ namespace DirectLighting
 		return visibility / steps;
 	}
 
-	/** @brief Per-pixel visibility where the pixel is the traced receiver, otherwise the volume just in front of the surface. */
+	/** @brief Applies primary visibility to matching surfaces and samples the volume for the viewmodel. */
 	float4 SampleSurface(uint2 pixel, float3 cameraRelativePosition, float3 worldPosition, bool viewmodel, out float3 sunTint)
 	{
 		[branch] if (IsUnshadowed())
@@ -220,9 +225,20 @@ namespace DirectLighting
 		{
 			const float4 traced = ScreenVisibility.Load(int4(pixel, kDirectScreenDistanceSlice, 0));
 			sunTint = traced.yzw;
+#if defined(RAYTRACED_ILLUMINATION)
+			if (IlluminationReceiver::Matches(viewDistance, traced.x))
+#else
 			if (traced.x > 0.0 && abs(traced.x - viewDistance) < ReceiverTolerance * viewDistance + ReceiverToleranceFloor)
+#endif
 				return ScreenVisibility.Load(int4(pixel, kDirectScreenVisibilitySlice, 0));
 		}
+#if defined(RAYTRACED_ILLUMINATION)
+		if (!viewmodel)
+		{
+			sunTint = 1.0;
+			return 1.0;
+		}
+#endif
 		const float3 towardCamera = -cameraRelativePosition / max(viewDistance, 1e-3);
 		const float3 position = worldPosition + towardCamera * min(SurfaceOffset(worldPosition), viewDistance);
 		sunTint = SunTint(position);

@@ -110,7 +110,7 @@ Receiver GetReceiver(uint2 p, bool water)
 		const float4 surface = Receivers[uint3(p, RaytracedIllumination::kSurface)];
 		r.normal = surface.xyz;
 		r.gloss = surface.w;
-		r.depth = Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a + motion.z;
+		r.depth = Receivers[uint3(p, RaytracedIllumination::kSpecularDepthDelta)].y + motion.z;
 		r.motion = float3(motion.xy, Receivers[uint3(p, RaytracedIllumination::kSpecularDepthDelta)].a);
 	}
 	return r;
@@ -303,8 +303,8 @@ float4 Filter(uint2 p, Receiver r, uint signal, float4 center, inout float hit, 
 	}
 	[branch] if (rough && best.count + uint(oldAge != 0) >= kMinimumObservations)
 	{
-		const float3 reflectance = Receivers[uint3(p, RaytracedIllumination::kSpecularDepthDelta)].rgb;
-		sum.rgb = SoftenHighlight(best, old.rgb, sum.rgb, RaytracedIllumination::PeakChannel(reflectance), lobe);
+		const float reflectance = Receivers[uint3(p, RaytracedIllumination::kSpecularDepthDelta)].x;
+		sum.rgb = SoftenHighlight(best, old.rgb, sum.rgb, reflectance, lobe);
 	}
 	spatial = sum / weight;
 	float4 result = spatial;

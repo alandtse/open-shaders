@@ -16,7 +16,7 @@ namespace DX12Native
 	{
 	public:
 		/** @brief Returns true only when the set of ready placements changes. */
-		bool Update(const DX12::Grid& grid, float distance);
+		bool Update(const DX12::Grid& grid, float distance, bool trees);
 		/** @brief Whether any decoded groups can contribute. */
 		[[nodiscard]] bool Empty() const;
 		/** @brief Publish immutable geometry with the world snapshot. */

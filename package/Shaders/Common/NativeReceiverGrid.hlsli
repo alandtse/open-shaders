@@ -25,10 +25,10 @@ namespace DX12Native
 		return (pixels + kIlluminationScale - 1u) / kIlluminationScale;
 	}
 
-	// Gray order flips parity each frame. With checkerboarding, visit both cell parities before advancing.
+	// GI and AO must pick the same quarter pixel even when only one signal is checkerboarded.
 	GRID_FUNC GRID_UINT QuarterLane(GRID_UINT frame, bool checker, GRID_UINT lane)
 	{
-		const GRID_UINT phase = (checker ? frame / kCheckerPhases : frame) % kQuarterPhases;
+		const GRID_UINT phase = (checker && lane != kDiffuseLane ? frame / kCheckerPhases : frame) % kQuarterPhases;
 		return (phase ^ (phase >> 1u)) ^ lane;
 	}
 
@@ -44,7 +44,8 @@ namespace DX12Native
 	{
 		const GRID_UINT stride = quarter ? kIlluminationScale : 1u;
 		const GRID_UINT cx = x / stride, cy = y / stride;
-		if (checker && (cx + cy + frame + (lane == kReflectionLane ? 1u : 0u)) % kCheckerPhases != 0u)
+		const GRID_UINT parity = quarter && lane == kDiffuseLane ? frame ^ (frame / kQuarterPhases) : frame;
+		if (checker && (cx + cy + parity + (lane == kReflectionLane ? 1u : 0u)) % kCheckerPhases != 0u)
 			return false;
 		const GRID_UINT sampleLane = QuarterLane(frame, checker, lane);
 		return !quarter || (x == QuarterCoordinate(cx, sampleLane % kIlluminationScale, width) &&

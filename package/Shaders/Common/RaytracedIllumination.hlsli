@@ -17,8 +17,10 @@ namespace DX12Native
 	RTI_CONST kIlluminationCacheSide = 512u;
 	RTI_CONST kIlluminationCacheLayers = 4u;
 	RTI_CONST kIlluminationInputLayers = 3u;
-	RTI_CONST kIlluminationRRInputLayers = 7u;
+	RTI_CONST kIlluminationRRInputLayers = 6u;
 	RTI_CONST kIlluminationWaterAreas = 8u;
+RTI_CONST kWaterTileAxis = 8u;
+RTI_CONST kWaterTileCount = kWaterTileAxis * kWaterTileAxis;
 #undef RTI_CONST
 #ifdef __cplusplus
 }
@@ -28,13 +30,14 @@ namespace RaytracedIllumination
 	static const uint kRadiance = 0u;
 	static const uint kSurface = 1u;
 	static const uint kWater = 2u;
-	static const uint kDiffuseDepth = 3u;
-	static const uint kSpecularDepthDelta = 4u;
-	static const uint kMotion = 5u;
-	static const uint kWaterMotionDepth = 6u;
+	static const uint kSpecularDepthDelta = 3u;
+	static const uint kMotion = 4u;
+	static const uint kWaterMotionDepth = 5u;
 	static const float kMaxDistance = 60000.0f;
 	static const float kCacheCell = 1.0f;
 	static const uint kNormalMask = 31u;
+	static const uint kStableRadiance = 1u << 31u;
+	static const float kMismatchedMaterial = -3.0f;
 	static const uint3 kNormalShift = uint3(16, 21, 26);
 
 	uint PackCacheNormal(float3 normal)
@@ -62,7 +65,7 @@ namespace RaytracedIllumination
 	// Swinging limbs change depth faster than their screen motion can tell.
 	static const float kMovingTolerance = 0.05f;
 
-	/** @brief Whether a dry receiver moves on its own. Its spare wave normal channels carry the untraced and moving flags. */
+	/** @brief Whether a dry receiver moves on its own. Only the sign of primary depth identifies a mover. */
 	bool MovingSurface(float4 plane)
 	{
 		return plane.w == 0 && plane.y > 0;

@@ -1781,15 +1781,34 @@ void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target,
 					auto watch = std::make_shared<CaptureWatch>();
 					watch->invalidated = previous->invalidated;
 					watch->observedCount = observedCount;
-					watch->sortedReferences.reserve(observedCount);
+					const bool incremental = globals::features::dx12Control.ExecutesRaytracedIllumination();
+					auto& order = incremental ? watch->captureOrder : watch->sortedReferences;
+					order.reserve(observedCount);
 					for (const auto& reference : sceneCapture->references)
-						watch->sortedReferences.push_back(reference.formID);
+						order.push_back(reference.formID);
 					for (const auto& entry : sceneCapture->exteriorCells)
-						watch->sortedReferences.push_back(entry.formID);
+						order.push_back(entry.formID);
 					for (const auto& refs : sceneCapture->exteriorReferences)
 						for (const auto& reference : refs)
-							watch->sortedReferences.push_back(reference.formID);
-					std::ranges::sort(watch->sortedReferences);
+							order.push_back(reference.formID);
+					if (incremental && !previous->captureOrder.empty() && previous->captureOrder.size() < order.size() &&
+							std::equal(previous->captureOrder.begin(), previous->captureOrder.end(), order.begin())) {
+						auto& sorted = watch->sortedReferences;
+						sorted.reserve(observedCount);
+						sorted.insert(sorted.end(), previous->sortedReferences.begin(), previous->sortedReferences.end());
+						const auto before = sorted.size();
+						sorted.insert(sorted.end(), order.begin() + ptrdiff_t(previous->captureOrder.size()), order.end());
+						const auto middle = sorted.begin() + ptrdiff_t(before);
+						std::sort(middle, sorted.end());
+						std::inplace_merge(sorted.begin(), middle, sorted.end());
+						TracyPlot("DX12.SceneCapture.ReusedWatchEntries", int64_t(before));
+					} else {
+						if (incremental)
+							watch->sortedReferences = order;
+						std::ranges::sort(watch->sortedReferences);
+					}
+					if (incremental && task)
+						std::vector<uint32_t>{}.swap(watch->captureOrder);
 					watch->sortedReferences.erase(std::unique(watch->sortedReferences.begin(), watch->sortedReferences.end()), watch->sortedReferences.end());
 					captureWatch.store(std::move(watch), std::memory_order_release);
 				}

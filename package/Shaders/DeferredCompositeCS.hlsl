@@ -236,10 +236,19 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	const uint reflectionControls = SharedData::lightLimitFixSettings.ReflectionControls;
 	const float rayGloss = RaytracedIllumination::ReflectionGloss(glossiness, reflectionControls);
 	const float3 materialReflectance = ReflectanceTexture[dispatchID.xy];
-	const float reflectionWeight = RaytracedIllumination::OpaqueReflectionWeight(materialReflectance, rayGloss, reflectionControls);
+	const uint4 receiverControls = RaytracedIllumination::Controls[uint2(0, 0)];
+	const float reflectionWeight = 1 - rayGloss <= asfloat(receiverControls.y) ?
+	                                  RaytracedIllumination::OpaqueReflectionWeight(materialReflectance, rayGloss, reflectionControls) : 0;
 	const float3 rayReflectance = materialReflectance * reflectionWeight;
 	if (any(albedo > 0) || any(rayReflectance > 0)) {
-		const RaytracedIllumination::Lighting light = RaytracedIllumination::Resolve(dispatchID.xy, normalWS, rayGloss, rasterDistance, reflectionWeight > 0);
+		RaytracedIllumination::Lighting light = (RaytracedIllumination::Lighting)0;
+		[branch] if (receiverControls.x & kHitSignals)
+			light = RaytracedIllumination::Resolve(dispatchID.xy, normalWS, rayGloss, rasterDistance, reflectionWeight > 0);
+		[branch] if ((receiverControls.z & kHitScreenAO) && rasterDistance > 0 && rasterDistance < RaytracedIllumination::kMaxDistance) {
+			const float radius = max(1u, (receiverControls.z >> kHitAORadiusShift) & kHitAOQuantization);
+			const float strength = float(receiverControls.z >> kHitAOStrengthShift) / kHitAOQuantization;
+			light.occlusion = strength * RaytracedIllumination::ScreenOcclusion(int2(dispatchID.xy), positionWS.xyz, normalWS, radius, eye);
+		}
 		const float3 receiver = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
 		// Masks.z carries raster ambient luminance. Never occlude the direct or specular terms.
 		if (light.occlusion > 0) {

@@ -323,6 +323,7 @@ private:
 	{
 		std::shared_ptr<std::atomic<bool>> invalidated;
 		std::vector<uint32_t> sortedReferences;
+		std::vector<uint32_t> captureOrder;
 		size_t observedCount = 0;
 	};
 	std::atomic<std::shared_ptr<const CaptureWatch>> captureWatch;

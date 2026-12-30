@@ -9,6 +9,7 @@
 #include "GraphicsBackend.h"
 #include "IlluminationFire.h"
 #include "IlluminationMaterials.h"
+#include "IlluminationPipeline.h"
 #include "IlluminationShore.h"
 #include "NativePipelineStartup.h"
 #include "NativeShaders.h"
@@ -63,10 +64,9 @@ namespace
 		requireShader(kClusters.name);
 		requireShader(kSkinning.name);
 		if (illumination) {
-			for (const auto& program : kRays)
-				requireShader(program.name);
-			// Direct lighting and the reconstruction filters can each fail over at dispatch.
-			requireShader(kShadowFilter.name);
+			// Guides and per-light masks are optional when direct lighting supplies visibility.
+			requireShader(kRays[size_t(DX12Native::IlluminationPipeline::Program::Indirect)].name);
+			requireShader(kRays[size_t(DX12Native::IlluminationPipeline::Program::Shadow)].name);
 			requireShader("PrepareIllumination.hlsl");
 			requireShader("DeformIllumination.hlsl");
 		} else {
@@ -752,6 +752,8 @@ void DX12Control::PreShadowMaps()
 {
 	if (!UsesNativeLLF())
 		return;
+	if (IsActive() && ExecutesRaytracedIllumination())
+		Scene().LatchIllumination();
 	Lighting().PreShadowMaps();
 	if (IsActive()) {
 		Resources().PreShadowMaps();

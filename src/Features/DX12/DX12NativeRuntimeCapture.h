@@ -62,7 +62,12 @@ namespace DX12Native
 		void Reset();
 
 	private:
-		struct Packet
+		struct CopyStreams
+		{
+			std::vector<uint8_t> vertices;
+			std::vector<uint16_t> indices;
+		};
+		struct Packet : CopyStreams
 		{
 			uint64_t identity = 0, runtimeObjectKey = 0, generation = 0, objectKey = 0;
 			DX12::CasterSource casterSource;
@@ -70,8 +75,6 @@ namespace DX12Native
 			DX12::SubcellKey sourceCenter{};
 			std::array<float, 12> transform{};
 			uint32_t stride = 0, vertexCount = 0;
-			std::vector<uint8_t> vertices;
-			std::vector<uint16_t> indices;
 			std::shared_ptr<const DX12::IlluminationSource> illumination;
 			std::weak_ptr<const DX12::Shape> covering;
 			bool recheck = false;
@@ -84,13 +87,14 @@ namespace DX12Native
 			std::weak_ptr<const DX12::Shape> covering{};
 		};
 		CaptureResult Process(const Packet& packet);
-		void Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, CaptureResult result) noexcept;
+		void Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, CaptureResult result, Packet* recycle = nullptr) noexcept;
 		void Invalidate() noexcept;
 		void ResetCaptureLocked();
 
 		std::mutex mutex;
 		std::condition_variable finished;
 		static constexpr size_t kPacketsPerBatch = 8;
+		std::array<CopyStreams, kPacketsPerBatch> recycled;
 		std::vector<Packet> staged;
 		size_t outstanding = 0;
 		bool closing = false;
@@ -120,6 +124,9 @@ namespace DX12Native
 		};
 		std::unordered_map<uint64_t, Observation> stableObservations;
 		uint32_t lastObservationPrune = 0;
+		uint32_t copyFrame = UINT32_MAX;
+		uint64_t copyBytes = 0;
+		double copyUs = 0;
 		DX12::SubcellKey activeCenter{};
 		uint32_t activeSize = 0;
 		bool activeWholeCell = false;

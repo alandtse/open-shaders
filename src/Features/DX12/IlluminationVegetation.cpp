@@ -155,6 +155,7 @@ namespace DX12Native
 			Snapshots live;
 			size_t meshBytes = 0, depthRejected = 0;
 			bool busy = false;
+			const Snapshots* decoded = nullptr;
 
 			void Visit(RE::NiAVObject* object, bool tree, uint32_t depth = 0)
 			{
@@ -283,6 +284,12 @@ namespace DX12Native
 						live.emplace(*previous);
 						return true;
 					}
+					if (decoded) {
+						if (const auto ready = decoded->find(signature); ready != decoded->end()) {
+							live.emplace(*ready);
+							return true;
+						}
+					}
 					const size_t cost = size_t(counts.vertexCount) * stride + size_t(counts.triangleCount) * kIndicesPerTriangle * sizeof(uint16_t);
 					if (meshBytes + cost > kMeshBudget)
 						return false;
@@ -369,38 +376,41 @@ namespace DX12Native
 
 	struct IlluminationVegetation::State
 	{
-		std::shared_ptr<Batch> pending;
-		Snapshots cached;
-		size_t ready = 0;
-
-		void Submit()
+		struct GroupState
 		{
-			if (pending && !pending->submitted && pending->readback.Ready(globals::d3d::context, pending->sources)) {
-				auto scheduler = DX12::GetTaskScheduler();
-				pending->submitted = scheduler &&
-				                     scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = pending] { batch->Decode(); });
+			std::shared_ptr<Batch> pending;
+			Snapshots cached;
+			size_t ready = 0;
+
+			void Submit()
+			{
+				if (pending && !pending->submitted && pending->readback.Ready(globals::d3d::context, pending->sources)) {
+					auto scheduler = DX12::GetTaskScheduler();
+					pending->submitted = scheduler &&
+					                     scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = pending] { batch->Decode(); });
+				}
 			}
-		}
+		} trees, grass;
 	};
 
-	bool IlluminationVegetation::Update(const DX12::Grid& grid, float distance)
+	bool IlluminationVegetation::Update(const DX12::Grid& grid, float distance, bool trees)
 	{
 		ZoneScopedN("DX12.Illumination.GatherVegetation");
 		if (!state)
 			state = std::make_shared<State>();
-		auto& data = *state;
+		auto& data = trees ? state->trees : state->grass;
 		if (data.pending && !data.pending->complete.load(std::memory_order_acquire)) {
 			data.Submit();
 			return false;
 		}
 		const auto& center = grid.requested.front();
 		Scan scan{ (double(center.x) + 0.5) * grid.size, (double(center.y) + 0.5) * grid.size, distance + 1.5 * grid.size };
-		auto candidates = data.cached;
 		if (data.pending)
-			candidates.insert(data.pending->results.begin(), data.pending->results.end());
-		scan.Gather(RE::BGSTerrainManager::GetTreeNode().get(), true, candidates);
-		if (auto* manager = RE::BGSGrassManager::GetSingleton(); manager && manager->enableGrass)
-			scan.Gather(manager->grassNode.get(), false, candidates);
+			scan.decoded = &data.pending->results;
+		if (trees)
+			scan.Gather(RE::BGSTerrainManager::GetTreeNode().get(), true, data.cached);
+		else if (auto* manager = RE::BGSGrassManager::GetSingleton(); manager && manager->enableGrass)
+			scan.Gather(manager->grassNode.get(), false, data.cached);
 		TracyPlot("DX12.Illumination.VegetationDepthRejected", int64_t(scan.depthRejected));
 		if (scan.busy)
 			return false;
@@ -427,14 +437,15 @@ namespace DX12Native
 
 	bool IlluminationVegetation::Empty() const
 	{
-		return !state || !state->ready;
+		return !state || (!state->trees.ready && !state->grass.ready);
 	}
 
 	void IlluminationVegetation::Append(std::vector<ShapePtr>& shapes) const
 	{
 		if (state)
-			for (const auto& [_, shape] : state->cached)
-				if (shape)
-					shapes.push_back(shape);
+			for (const auto* group : { &state->trees, &state->grass })
+				for (const auto& [_, shape] : group->cached)
+					if (shape)
+						shapes.push_back(shape);
 	}
 }

@@ -33,6 +33,34 @@ struct IlluminationPayload
 	hit.row2 = transform[2].xyz;
 }
 
+struct OcclusionPayload
+{
+	float distance;
+};
+
+[shader("miss")] void DistanceMiss(inout OcclusionPayload hit) {
+	hit.distance = kIlluminationMiss;
+}
+
+[shader("anyhit")] void DistanceAnyHit(inout OcclusionPayload hit, BuiltInTriangleIntersectionAttributes attributes) {
+	if (!AcceptCutout(hit.distance < 0, PrimitiveIndex(), attributes.barycentrics))
+		IgnoreHit();
+}
+
+[shader("closesthit")] void DistanceClosestHit(inout OcclusionPayload hit, BuiltInTriangleIntersectionAttributes attributes) {
+	hit.distance = RayTCurrent();
+}
+
+void ClosestDistance(RaytracingAccelerationStructure scene, RayDesc ray, uint mask, bool moving, inout float distance)
+{
+	static const uint kDistanceRecord = 1u;
+	OcclusionPayload result;
+	result.distance = moving ? -1.0f : 0.0f;
+	TraceRay(scene, RAY_FLAG_NONE, mask, kDistanceRecord, 0, kDistanceRecord, ray, result);
+	if (result.distance > 0)
+		distance = min(distance, result.distance);
+}
+
 void Closest(RaytracingAccelerationStructure scene, RayDesc ray, uint mask, bool moving, inout BounceHit hit)
 {
 	IlluminationPayload candidate = (IlluminationPayload)0;

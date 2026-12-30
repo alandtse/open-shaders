@@ -4,7 +4,7 @@
 #include "Common/IlluminationHit.hlsli"
 #include "Common/IlluminationMaterialFlags.hlsli"
 #include "Common/IlluminationSampling.hlsli"
-#include "Common/NativeClusterLayout.hlsli"
+#include "Common/IlluminationBins.hlsli"
 #include "Common/Random.hlsli"
 #include "NativeIce.hlsli"
 #include "NativeLightFalloff.hlsli"
@@ -61,6 +61,7 @@ float3 SunArrival(float3 world, float3 direction)
 {
 	if (SunMode == kSecondarySunOff)
 		return 1;
+	CountTrace(kShadowQueries, 1);
 	if (!(Flags & kHitTracedLamps))
 		return Visible(world, direction, kNativeRayMaxDistance);
 	// Outdoor bounces use the same cutout and glass rules as the primary directional light.
@@ -75,6 +76,7 @@ float3 LampArrival(float3 world, float3 direction, float distance, float clearan
 {
 	if (!(Flags & kHitShadows) || clearance < 0)
 		return 1;
+	CountTrace(kShadowQueries, 1);
 	if (!(Flags & kHitTracedLamps))
 		return Visible(world, direction, distance);
 	RayDesc ray;
@@ -96,19 +98,38 @@ float3 Irradiance(float3 world, float3 n, float lampChoice)
 
 	uint cluster = 0;
 	const bool clustered = (Flags & kHitClusters) != 0;
+	const bool coarse = (Flags & kHitCoarseGrid) != 0;
+	const bool patched = clustered && coarse;
+	uint extra = 0;
+	LampBins bins = (LampBins)0;
 	uint count = LightCount;
-	if (clustered) {
-		if (!NativeClusterWorldIndex(Clusters, world, cluster))
-			return value;
-		count = min(Clusters[NativeClusterTexel(NativeClusterOffset(cluster))], kClusterDirectIndices);
+	if (coarse && !patched) {
+		bins = FindLampBins(world);
+		count = min(bins.count, kClusterLightLimit);
+	} else if (clustered) {
+		count = NativeClusterWorldIndex(Clusters, world, cluster) ?
+			min(Clusters[NativeClusterTexel(NativeClusterOffset(cluster))], kClusterLightLimit) : 0;
+		[branch] if (patched)
+			extra = ExtraLampCount();
+		count += extra;
 	}
+	CountTrace(kLightCandidates, count);
 	const bool sampled = (Flags & kHitTracedLamps) != 0;
 	float3 chosen = 0, chosenDirection = 0;
 	float chosenScore = 0, chosenDistance = 0, chosenClearance = 0, total = 0;
 	uint chosenReference = 0;
 	[loop] for (uint i = 0; i < count; ++i)
 	{
-		const uint index = clustered ? NativeClusterLightIndex(Clusters, cluster, i) : i;
+		uint index = i;
+		[branch] if (i < extra)
+			index = ExtraLamp(i);
+		else if (coarse && !patched)
+			index = NextLamp(bins);
+		else if (clustered) {
+			index = NativeClusterLightIndex(Clusters, cluster, i - extra);
+			[branch] if (patched && index < LightCount)
+				if (ReplacedLamp(index)) continue;
+		}
 		if (index >= LightCount)
 			continue;
 		const HitLight light = Lights[index];

@@ -226,7 +226,11 @@ namespace DX12
 		uint32_t HistoryResetMask(const IlluminationSettings& old) const
 		{
 			using namespace DX12Native;
-			uint32_t mask = direct != old.direct ? kHitGI | kHitReflection : 0u;
+			auto lighting = direct;
+		lighting.mode = old.direct.mode;
+		lighting.filter = old.direct.filter;
+		lighting.samples = old.direct.samples;
+		uint32_t mask = lighting != old.direct ? kHitGI | kHitReflection : 0u;
 			if (TraceGI() != old.TraceGI() || giMode != old.giMode || giTrace != old.giTrace || giNative != old.giNative || giStrength != old.giStrength ||
 				giDistance != old.giDistance || offscreenGI != old.offscreenGI || secondaryShadows != old.secondaryShadows)
 				mask |= kHitGI;

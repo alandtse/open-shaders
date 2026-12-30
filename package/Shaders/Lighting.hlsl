@@ -3916,7 +3916,12 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	[branch] if (tracedDirectLight)
 	{
 		float3 tracedSunTint;
-		tracedVisibility = DirectLighting::SampleSurface(uint2(input.Position.xy), input.WorldPosition.xyz, input.WorldPosition.xyz + worldPositionOffset, LightLimitFix::FirstPerson, tracedSunTint);
+		float3 receiverVector = input.WorldPosition.xyz;
+#		if defined(RAYTRACED_ILLUMINATION)
+		if (!LightLimitFix::FirstPerson)
+			receiverVector -= mul(FrameBuffer::CameraViewInverse[eyeIndex], float4(0, 0, 0, 1)).xyz;
+#		endif
+		tracedVisibility = DirectLighting::SampleSurface(uint2(input.Position.xy), receiverVector, input.WorldPosition.xyz + worldPositionOffset, LightLimitFix::FirstPerson, tracedSunTint);
 		dirLightColor *= ShadowSampling::HasDirectionalShadows() ? tracedSunTint : DirectLighting::AuthoredFill();
 		tracedMicroShadows = DirectLighting::MicroShadowStrength();
 	}

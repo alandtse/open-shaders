@@ -2,6 +2,7 @@
 
 #include "IlluminationGeometry.h"
 #include "IlluminationTextures.h"
+#include "Utils/ContentHash.h"
 
 #include <deque>
 #include <span>
@@ -18,6 +19,7 @@ namespace DX12Native
 		std::shared_ptr<DX12::IlluminationTextures> textures;
 		bool staticReady = false;
 		uint64_t staticRevision = 0;
+		std::shared_ptr<const void> stationaryPage, movingPage;
 
 		/** @brief Bind the two immutable tables, using a valid address for unused roots. */
 		void Bind(ID3D12GraphicsCommandList* list, UINT root, D3D12_GPU_VIRTUAL_ADDRESS unused) const;
@@ -34,6 +36,13 @@ namespace DX12Native
 	private:
 		struct Table
 		{
+			struct Page
+			{
+				winrt::com_ptr<ID3D12Resource> buffer;
+				size_t uploaded = 0;
+			};
+			std::deque<std::shared_ptr<Page>> pages;
+			std::shared_ptr<Page> current;
 			std::deque<uint32_t> pending;
 			std::vector<uint32_t> words;
 			std::unordered_map<std::string, uint32_t> offsets;
@@ -55,12 +64,15 @@ namespace DX12Native
 			std::shared_ptr<const DX12::IlluminationCapture> material;
 			uint32_t geometry = kHitNoResource;
 			bool useUV = false, lamp = false;
+			winrt::com_ptr<ID3D12Resource> positions, indices;
 		};
 		winrt::com_ptr<ID3D12Resource> camera, moving, lights, materials, tiles;
 		winrt::com_ptr<ID3D12DescriptorHeap> heap;
 		std::shared_ptr<const void> clusters;
 		std::weak_ptr<const IlluminationGeometry> boundGeometry;
 		uint64_t materialsRevision = 0;
+		Util::ContentHash::Hash128 materialIdentity{};
+		SIZE_T descriptors = 0;
 		std::vector<MovingKey> movingKeys;
 		std::vector<std::string> movingPaths;
 		std::vector<uint8_t> movingPanes;

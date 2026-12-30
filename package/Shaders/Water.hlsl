@@ -789,9 +789,14 @@ float4 ResolveWaterRadiance(uint2 pixel, float waterHeight)
 	float4 radiance = 0.0f;
 	[branch] if (sampleValue.a != RaytracedIllumination::kWaterMiss)
 	{
-		static const int2 neighbors[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
-		[unroll] for (uint i = 0; i < 4; ++i)
+		static const int2 neighbors[] = {
+			int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1),
+			int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1),
+			int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2)
+		};
+		[loop] for (uint i = 0; i < 12; ++i)
 		{
+			if ((i == 4 || i == 8) && radiance.w > 0) break;
 			const int2 tap = int2(pixel) + neighbors[i];
 			const float4 reflected = ReflectionRadiance.Load(int3(tap, 0));
 			if (MatchesWaterReceiver(tap, reflected, waterHeight))

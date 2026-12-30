@@ -192,7 +192,8 @@ namespace NativeLLF
 		publishedInventoryRevision = 0;
 		if (graphics)
 			PublishLights(graphics->GetFrameCount());
-		auto* focusMaps = Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS].depthSRV);
+		auto* focusMaps = control.ExecutesRaytracedIllumination() && control.ReplacesShadowMaps() ? nullptr :
+			Util::AsReal(globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGET_DEPTHSTENCIL::kSHADOWMAPS].depthSRV);
 		D3D11_SHADER_RESOURCE_VIEW_DESC focusDesc{};
 		if (focusMaps)
 			focusMaps->GetDesc(&focusDesc);

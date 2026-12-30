@@ -89,6 +89,10 @@ namespace ShadowSampling
 	{
 		float shadow = 1.0;
 #if defined(LOD_SHADOWS)
+#	if defined(RAYTRACED_ILLUMINATION)
+		[branch] if (DirectLighting::IsUnshadowed())
+			return 1.0;
+#	endif
 		[branch] if (HasDistantShadows())
 		{
 			float coverage = 0.0;

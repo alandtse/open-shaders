@@ -7,6 +7,7 @@
 
 #include "Globals.h"
 #include "Utils/Hash.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
@@ -22,6 +23,8 @@ namespace DX12Native
 		constexpr uint32_t kObservationPruneIntervalFrames = 120;
 		constexpr uint32_t kStableObservationMaxGapFrames = 4;
 		constexpr uint32_t kStableObservationCount = 3;
+		constexpr uint64_t kIlluminationCopyBytes = 2ull << 20;
+		constexpr double kIlluminationCopyUs = 450.0;
 
 		uint64_t ObjectHash(const RuntimeGeometryCandidate& source)
 		{
@@ -104,6 +107,8 @@ namespace DX12Native
 		for (auto& bits : trackedFilter) bits.store(0, std::memory_order_relaxed);
 		stableObservations.clear();
 		lastObservationPrune = 0;
+		copyFrame = UINT32_MAX;
+		recycled = {};
 	}
 
 	void RuntimeGeometryCapture::MarkTracked(uintptr_t object) noexcept
@@ -193,11 +198,18 @@ namespace DX12Native
 		const uint64_t objectKey = stableKey ? stableKey : id;
 		uint64_t admittedGeneration = 0;
 		std::weak_ptr<const DX12::Shape> covering;
+		int64_t copyStart = 0;
+		CopyStreams streams;
 		{
 			std::scoped_lock lock(mutex);
 			if (closing)
 				return;
 			if (activeCenter != center || activeSize != grid->size || activeWholeCell != grid->wholeCell) {
+				const bool moved = candidate.illuminationGeometry && activeCenter.scope == center.scope &&
+				                   activeSize == grid->size && activeWholeCell == grid->wholeCell;
+				decltype(captured) previous;
+				if (moved)
+					previous.swap(captured);
 				ResetCaptureLocked();
 				activeCenter = center;
 				activeSize = grid->size;
@@ -209,7 +221,14 @@ namespace DX12Native
 					const auto object = shape.casterSource.geometry;
 					trackedObjects[object] = { shape.runtimeObjectKey, uint8_t(uint8_t(shape.primaryReceiver) | (uint8_t(shape.shadowCaster) << 1)), shape.source };
 					MarkTracked(object);
+					if (moved) {
+						const auto held = previous.find(shape.runtimeObjectKey);
+						if (held != previous.end() && !held->second.preparedRevision && held->second.identity == shape.identity)
+							captured.emplace(held->first, held->second);
+					}
 				}
+				if (moved)
+					TracyPlot("DX12.RuntimeGeometry.Retained", int64_t(captured.size()));
 			}
 			const uint8_t participation = uint8_t(candidate.primaryReceiver) | (uint8_t(candidate.shadowCaster) << 1);
 			if (const auto tracked = trackedObjects.find(uintptr_t(candidate.objectIdentity)); tracked != trackedObjects.end() &&
@@ -251,8 +270,27 @@ namespace DX12Native
 			if (!scheduler || outstanding >= DX12::TaskLaneQueueLimit(DX12::TaskLane::RuntimeGeometry, scheduler->Capacity()) + scheduler->Capacity())
 				return;
 			try {
-				if (const auto& record = captured.try_emplace(objectKey).first->second; record.identity == id && record.preparedRevision)
-					covering = record.covering;
+				if (const auto record = captured.find(objectKey); record != captured.end() && record->second.identity == id && record->second.preparedRevision)
+					covering = record->second.covering;
+				if (candidate.illuminationGeometry && covering.expired()) {
+					if (copyFrame != frame) {
+						copyFrame = frame;
+						copyBytes = 0;
+						copyUs = 0;
+					}
+					if (copyBytes && (copyUs >= kIlluminationCopyUs || copyBytes + bytes > kIlluminationCopyBytes))
+						return;
+					copyBytes += bytes;
+					copyStart = Util::GetQpcTicks();
+					for (auto& slot : recycled) {
+						if (slot.vertices.capacity() >= vertexBytes && slot.indices.capacity() >= indexCount) {
+							streams.vertices.swap(slot.vertices);
+							streams.indices.swap(slot.indices);
+							break;
+						}
+					}
+				}
+				captured.try_emplace(objectKey);
 				trackedObjects[uintptr_t(candidate.objectIdentity)] = { objectKey, participation, candidate.source };
 				MarkTracked(uintptr_t(candidate.objectIdentity));
 				pending.insert(objectKey);
@@ -298,6 +336,8 @@ namespace DX12Native
 						DX12::CaptureIlluminationSource(runtime.shaderProperty.get(), runtime.vertexDesc,
 							!candidate.primaryReceiver && !candidate.shadowCaster ? runtime.alphaProperty.get() : nullptr, candidate.illuminationGeometry));
 				}
+				packet.vertices.swap(streams.vertices);
+				packet.indices.swap(streams.indices);
 				packet.vertices.resize(static_cast<size_t>(vertexBytes));
 				std::memcpy(packet.vertices.data(), candidate.vertices, packet.vertices.size());
 				packet.indices.assign(candidate.indices, candidate.indices + indexCount);
@@ -309,6 +349,11 @@ namespace DX12Native
 				std::scoped_lock lock(mutex);
 				if (closing || generation != admittedGeneration || activeCenter != center || activeSize != grid->size)
 					return;
+				if (copyStart && copyFrame == frame) {
+					copyUs += Util::QpcElapsedUs(copyStart, Util::GetQpcTicks(), Util::GetQpcFrequency());
+					TracyPlot("DX12.RuntimeGeometry.CopyUs", copyUs);
+					TracyPlot("DX12.RuntimeGeometry.CopyBytes", int64_t(copyBytes));
+				}
 				staged.push_back(std::move(packet));
 				transferred = true;
 				flush = staged.size() >= kPacketsPerBatch;
@@ -337,10 +382,10 @@ namespace DX12Native
 			if (scheduler)
 				accepted = scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [this, scheduler, batch] {
 					TracyPlot("DX12.RuntimeGeometry.BatchSize", int64_t(batch->size()));
-					for (const auto& packet : *batch) {
+					for (auto& packet : *batch) {
 						CaptureResult result;
 						const SKSE::stl::scope_exit completion([&]() noexcept {
-							Complete(packet.generation, packet.objectKey, packet.identity, result);
+							Complete(packet.generation, packet.objectKey, packet.identity, result, &packet);
 						});
 						try {
 							if (globals::game::quitGame) {
@@ -359,10 +404,22 @@ namespace DX12Native
 				Complete(packet.generation, packet.objectKey, packet.identity, {});
 	}
 
-	void RuntimeGeometryCapture::Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, CaptureResult result) noexcept
+	void RuntimeGeometryCapture::Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, CaptureResult result, Packet* recycle) noexcept
 	{
 		std::scoped_lock lock(mutex);
 		if (generation == epoch) {
+			// Only recycle CPU snapshots after the worker has finished decoding them.
+			if (recycle && recycle->illumination && recycle->vertices.capacity() +
+				    recycle->indices.capacity() * sizeof(uint16_t) <= kIlluminationCopyBytes / recycled.size()) {
+				for (auto& slot : recycled) {
+					if (slot.vertices.capacity() < recycle->vertices.capacity() &&
+					    slot.indices.capacity() < recycle->indices.capacity()) {
+						slot.vertices.swap(recycle->vertices);
+						slot.indices.swap(recycle->indices);
+						break;
+					}
+				}
+			}
 			pending.erase(objectKey);
 			if (canceled.erase(objectKey))
 				result.keep = false;

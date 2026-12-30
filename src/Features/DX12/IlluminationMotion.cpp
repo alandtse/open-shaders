@@ -12,6 +12,7 @@
 #include "IlluminationMotionData.h"
 #include "NativeResourceUpload.h"
 #include "State.h"
+#include "Utils/ContentHash.h"
 #include "Utils/GrassWindInput.h"
 #include "Utils/TracyZones.h"
 
@@ -60,14 +61,16 @@ namespace DX12Native
 
 	struct IlluminationMotion::Resources
 	{
-		std::unique_ptr<WrappedResource> deformed;
+		std::shared_ptr<WrappedResource> deformed;
+		Util::ContentHash::Hash128 grassKey{}, treeKey{}, fixedKey{};
+		bool treesAnimated = false;
 		std::unique_ptr<ConstantBuffer> constants;
 		winrt::com_ptr<ID3D11ShaderResourceView> grass, trees;
 		winrt::com_ptr<ID3D12Resource> fixed, instances, acceleration, scratch;
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 		D3D12_PLACED_SUBRESOURCE_FOOTPRINT layout{};
 
-		Resources(const GraphicsBackend& backend, const VegetationInstances& scene)
+		Resources(const GraphicsBackend& backend, const VegetationInstances& scene, const Resources* previous)
 		{
 			auto* raster = backend.d3d11Device.get();
 			auto device = backend.d3d12Device.as<ID3D12Device5>();
@@ -83,7 +86,25 @@ namespace DX12Native
 			const auto scratchSize = std::max(info.ScratchDataSizeInBytes, info.UpdateScratchDataSizeInBytes);
 			const uint64_t movingBytes = uint64_t(scene.Rows()) * kPitch;
 			const uint64_t fixedBytes = scene.fixed.size() * sizeof(Instance);
-			const uint64_t bytes = resultSize + scratchSize + movingBytes * 2 + fixedBytes + scene.MovingCount() * sizeof(PlacementRecord);
+			const auto hash = [](const auto& values) {
+				return values.empty() ? Util::ContentHash::Hash128{} :
+				                        Util::ContentHash::HashBytes(values.data(), values.size() * sizeof(values.front()));
+			};
+			grassKey = hash(scene.grass);
+			treeKey = hash(scene.trees);
+			fixedKey = hash(scene.fixed);
+			const bool reuseTexture = previous && previous->layout.Footprint.Height == scene.Rows();
+			const bool reuseGrass = previous && previous->grassKey == grassKey;
+			const bool reuseTrees = previous && previous->treeKey == treeKey;
+			const bool reuseFixed = previous && previous->fixedKey == fixedKey;
+			const bool reuseInstances = previous && previous->instances->GetDesc().Width >= movingBytes + fixedBytes;
+			const bool reuseTLAS = previous && previous->acceleration->GetDesc().Width >= resultSize && previous->scratch->GetDesc().Width >= scratchSize;
+			const uint64_t bytes = (reuseTLAS ? 0 : resultSize + scratchSize) +
+			                       (reuseInstances ? 0 : movingBytes + fixedBytes) + (reuseTexture ? 0 : movingBytes) +
+			                       (reuseFixed ? 0 : fixedBytes) + (reuseGrass ? 0 : scene.grass.size() * sizeof(PlacementRecord)) +
+			                       (reuseTrees ? 0 : scene.trees.size() * sizeof(PlacementRecord));
+			TracyPlot("DX12.Illumination.MotionAllocationBytes", int64_t(bytes));
+			TracyPlot("DX12.Illumination.MotionTLASReuse", int64_t(reuseTLAS));
 			if (!resultSize || !scratchSize || scene.Rows() > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
 				bytes > VideoMemoryBudget::Query(device.get(), 0).effectiveBytes)
 				throw std::runtime_error("insufficient memory for vegetation refit");
@@ -94,29 +115,31 @@ namespace DX12Native
 			desc.Format = DXGI_FORMAT_R32G32B32A32_UINT;
 			desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
 			desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
-			deformed = std::make_unique<WrappedResource>(desc, raster, device.get(), "RaytracedIllumination::DeformedInstances");
+			deformed = reuseTexture ? previous->deformed : std::make_shared<WrappedResource>(desc, raster, device.get(), "RaytracedIllumination::DeformedInstances");
 			layout.Footprint = { desc.Format, desc.Width, desc.Height, 1, kPitch };
-			grass = RestPose(raster, scene.grass, "RaytracedIllumination::Grass");
-			trees = RestPose(raster, scene.trees, "RaytracedIllumination::Trees");
+			grass = reuseGrass ? previous->grass : RestPose(raster, scene.grass, "RaytracedIllumination::Grass");
+			trees = reuseTrees ? previous->trees : RestPose(raster, scene.trees, "RaytracedIllumination::Trees");
 			constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Parameters>(), "RaytracedIllumination::Motion");
-			if (fixedBytes) {
+			if (reuseFixed) {
+				fixed = previous->fixed;
+			} else if (fixedBytes) {
 				fixed = Util::CreateNativeResource(device.get(), D3D12_HEAP_TYPE_UPLOAD, CD3DX12_RESOURCE_DESC::Buffer(fixedBytes),
 					D3D12_RESOURCE_STATE_GENERIC_READ, L"RaytracedIllumination::StaticPlacements");
 				Util::WriteNativeUpload(fixed.get(), scene.fixed.data(), fixedBytes);
 			}
-			instances = Util::CreateNativeResource(device.get(), D3D12_HEAP_TYPE_DEFAULT, CD3DX12_RESOURCE_DESC::Buffer(movingBytes + fixedBytes),
+			instances = reuseInstances ? previous->instances : Util::CreateNativeResource(device.get(), D3D12_HEAP_TYPE_DEFAULT, CD3DX12_RESOURCE_DESC::Buffer(movingBytes + fixedBytes),
 				D3D12_RESOURCE_STATE_COMMON, L"RaytracedIllumination::SecondaryInstances");
 			constexpr auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-			acceleration = Util::CreateNativeResource(device.get(), D3D12_HEAP_TYPE_DEFAULT, CD3DX12_RESOURCE_DESC::Buffer(resultSize, uav),
+			acceleration = reuseTLAS ? previous->acceleration : Util::CreateNativeResource(device.get(), D3D12_HEAP_TYPE_DEFAULT, CD3DX12_RESOURCE_DESC::Buffer(resultSize, uav),
 				D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"RaytracedIllumination::SecondaryTLAS");
-			scratch = Util::CreateNativeResource(device.get(), D3D12_HEAP_TYPE_DEFAULT, CD3DX12_RESOURCE_DESC::Buffer(scratchSize, uav),
+			scratch = reuseTLAS ? previous->scratch : Util::CreateNativeResource(device.get(), D3D12_HEAP_TYPE_DEFAULT, CD3DX12_RESOURCE_DESC::Buffer(scratchSize, uav),
 				D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"RaytracedIllumination::SecondaryScratch");
 			inputs.InstanceDescs = instances->GetGPUVirtualAddress() + scene.First() * sizeof(Instance);
 			build.ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress();
 			build.DestAccelerationStructureData = acceleration->GetGPUVirtualAddress();
 		}
 
-		void Sample(const VegetationInstances& scene, ID3D11ComputeShader* grassCS, ID3D11ComputeShader* treeCS, bool trunk)
+		void Sample(const VegetationInstances& scene, ID3D11ComputeShader* grassCS, ID3D11ComputeShader* treeCS, bool trunk, bool billboard)
 		{
 			CS_GPU_PASS("RaytracedIllumination::Vegetation");
 			auto* context = globals::d3d::context;
@@ -178,7 +201,9 @@ namespace DX12Native
 				const bool storm = weather.loaded && optimized.loaded && optimized.settings.Enabled;
 				dispatch(grassCS, grass.get(), { scene.First(), UINT(scene.grass.size()), 0, UINT(storm), time, storm ? weather.GrassStormPhase(time) : time, Util::GrassWindIntensity(), float(WindStorm::kStormTimerWrap) });
 			}
-			if (trees) {
+			const bool animate = trunk || billboard;
+			if (trees && (animate || treesAnimated || !build.SourceAccelerationStructureData)) {
+				treesAnimated = animate;
 				if (trunk)
 					weather.UpdateTreeWindSpring(true);
 				if (globals::features::treeWind.loaded)
@@ -192,6 +217,8 @@ namespace DX12Native
 			using Barrier = CD3DX12_RESOURCE_BARRIER;
 			auto* texture = deformed->resource.get();
 			const D3D12_RESOURCE_BARRIER start[]{
+				Barrier::UAV(acceleration.get()),
+				Barrier::UAV(scratch.get()),
 				Barrier::Transition(texture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE),
 				Barrier::Transition(instances.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST)
 			};
@@ -244,12 +271,11 @@ namespace DX12Native
 			if ((!source->grass.empty() && !grass) || (!source->trees.empty() && !trees))
 				return unmodified;
 			if (last.lock() != scene) {
-				current.reset();
 				last = scene;
-				current = std::make_shared<Resources>(backend, *source);
+				current = std::make_shared<Resources>(backend, *source, current.get());
 			}
 			if (current) {
-				current->Sample(*source, grass.get(), trees.get(), trunk);
+				current->Sample(*source, grass.get(), trees.get(), trunk, billboard);
 				retention = current;
 				return current->Refit(commands);
 			}

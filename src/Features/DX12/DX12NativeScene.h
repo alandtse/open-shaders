@@ -75,6 +75,8 @@ struct DX12NativeScene final
 	bool IsOverlayVisible() const;
 	/** @brief Returns a render-pass observer for rigid caster observation. */
 	std::function<void()> OnRenderPassBegin(const RE::BSRenderPass* pass);
+	/** @brief Select the frame's RTI consumers before light inventory observation. */
+	void LatchIllumination();
 	/** @brief Prepares native scene work before shadow maps. */
 	void PreShadowMaps();
 	/** @brief Prepares a loading destination through the acceleration worker. */
@@ -110,6 +112,8 @@ struct DX12NativeScene final
 	[[nodiscard]] ID3D11ShaderResourceView* CoverageDepth() const;
 	/** @brief Consume the signed primary distance from this frame's DXR receiver. */
 	DX12Native::IlluminationPass* SubmitIllumination(DX12Native::IlluminationInputs inputs);
+	/** @brief Bind RT-only settings even when screen AO is the sole deferred signal. */
+	ID3D11ShaderResourceView* IlluminationControls() { return illumination.Controls(frameIllumination); }
 	/** @brief Retire reconstruction histories and the secondary pipeline after a shader change. */
 	void ResetIllumination()
 	{
@@ -186,7 +190,10 @@ private:
 	DX12Native::DirectLightingPass directLighting;
 	DX12Native::GlowingSurfaces glowingSurfaces;
 	// Shadow frames are pooled, so a pointer would match a later trace in the same slot and skip it.
-	uint64_t directReceiverValue = 0;
+	uint64_t directReceiverValue = 0, attemptedReceiverValue = 0;
+	uint32_t settingsFrame = UINT32_MAX, rejectedCameraFrame = UINT32_MAX, glowFrame = UINT32_MAX;
+	uint64_t glowRevision = 0;
+	std::atomic<bool> needWorld{ false };
 	DX12::IlluminationSettings frameIllumination;
 	std::atomic<bool> perLightVisibility{ true };
 	float4 dominantLight{};
@@ -196,6 +203,13 @@ private:
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
 	bool handOverFailureLogged = false;
 	uint64_t tracedInventoryRevision = 0;
+	struct RetiringVisibility
+	{
+		std::shared_ptr<const DX12Native::ShadowMaskFrame> frame;
+		uint64_t consumed = 0;
+	};
+	std::array<RetiringVisibility, 6> retiringVisibility;
+	void CollectVisibility(bool drain);
 	void RetireNativeVisibility();
 	struct SettingsDefaults
 	{

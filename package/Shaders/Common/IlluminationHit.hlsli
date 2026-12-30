@@ -29,6 +29,9 @@ namespace DX12Native
 	HIT_CONST kHitAO = 256u;
 	HIT_CONST kHitScreenAO = 512u;
 	HIT_CONST kHitRayAO = 1024u;
+	// These two AO mode bits are consumed by DX11. The secondary dispatch carries only kHitAO.
+	HIT_CONST kHitCoarseGrid = kHitScreenAO;
+	HIT_CONST kHitCounters = kHitRayAO;
 	HIT_CONST kHitMoving = 1u << 11u;
 	HIT_CONST kHitTracedLamps = 1u << 12u;
 	HIT_CONST kHitTranslucent = 1u << 13u;

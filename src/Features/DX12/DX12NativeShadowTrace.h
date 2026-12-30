@@ -84,6 +84,7 @@ namespace DX12Native
 		globals::FrameBuffer camera{};
 		std::shared_ptr<const void> clusterOwner;
 		winrt::com_ptr<ID3D12Resource> cameraUpload;
+		winrt::com_ptr<ID3D12Fence> receiverFence;
 		std::shared_ptr<const void> inputOwner;
 		std::shared_ptr<const void> guideOwner;
 		std::shared_ptr<HitUpload> hitUpload;
@@ -154,7 +155,7 @@ namespace DX12Native
 		/** @brief Stops asynchronous work and releases slots. */
 		~ShadowMaskTrace();
 		/** @brief Releases completed, unborrowed inputs before the next primary trace. */
-		void BeginFrame(uint32_t frame);
+		void BeginFrame(uint32_t frame, bool idle = false);
 		/** @brief Prepares immutable pipeline state on the native CPU executor. */
 		void Prepare(const GraphicsBackend& requested, uint32_t width = 0, uint32_t height = 0,
 			std::shared_ptr<const NativeLLF::Frame> inventory = {}, uint32_t frame = 0, bool shareReceiver = false, bool illumination = false);
@@ -166,6 +167,8 @@ namespace DX12Native
 		bool ReceiverOnly(uint32_t frame) const;
 		/** @brief Reports whether the given camera and viewport match the prepared offer. */
 		bool Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const;
+		/** @brief Withdraw an obsolete receiver only while its recording job is still queued. */
+		bool WithdrawReceiver(uint32_t frame);
 		/** @brief Discards the prepared visibility slot for a frame. */
 		void Discard(uint32_t frame);
 		/** @brief Polls or joins pending command submission at consumption or reset. */

@@ -45,9 +45,7 @@ namespace DX12Native
 	DIRECT_UINT kDirectSecondScratch = kDirectScratchLayer + 1u;
 	DIRECT_UINT kDirectSignalLayer = 2u;
 	DIRECT_UINT kDirectGuideLayer = 4u;
-	// Unshadowed lamp light of each guide layer.
-	DIRECT_UINT kDirectLampLayer = 6u;
-	DIRECT_UINT kDirectWorkLayers = 8u;
+	DIRECT_UINT kDirectWorkLayers = kDirectGuideLayer + 2u;
 	// Cone scale that marks a glowing surface. Its axis is the side a flat one faces.
 	DIRECT_FLOAT kDirectGlowCone = -2.0f;
 	// Keeps a glowing body from shadowing its own light.
@@ -64,9 +62,11 @@ namespace DX12Native
 	DIRECT_FLOAT kDirectCarriedLamp = 4096.0f;
 	// The sun colour follows the scratch and signal layers. The light that moving objects block repeats them.
 	DIRECT_UINT kDirectBlockedLayer = kDirectGuideLayer;
-	DIRECT_UINT kDirectPackedLayers = kDirectBlockedLayer * 2u;
+	DIRECT_UINT kDirectLampLayer = kDirectBlockedLayer * 2u;
+	DIRECT_UINT kDirectPackedLayers = kDirectLampLayer + 2u;
 	DIRECT_UINT kDirectMaxSamples = 4u;
 	DIRECT_UINT kDirectVolumeGroups = 12u;
+	DIRECT_UINT kDirectVolumePhases = 8u;
 #undef DIRECT_UINT
 #undef DIRECT_FLOAT
 #undef DIRECT_FUNCTION

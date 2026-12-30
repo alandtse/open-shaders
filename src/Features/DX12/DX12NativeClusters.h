@@ -19,6 +19,9 @@ namespace DX12Native
 		ID3D12Resource* resource = nullptr;
 		std::shared_ptr<const void> owner;
 		std::array<uint32_t, 3> size{};
+		// RT Illumination can reuse a completed grid with a bounded list of changed indices.
+		std::array<uint32_t, 8> extra{};
+		uint32_t extraCount = 0;
 	};
 
 	/** @brief Prepares world-space light clusters and exposes only completed compatible grids. */
