@@ -142,7 +142,7 @@ namespace
 	bool DrawToggleIconButton(const char* id, Icons::GlyphRef glyph, bool isActive, const ImVec4& activeColor,
 		const ImVec2& size, ImU32 glyphColor)
 	{
-		const bool clicked = ImGui::InvisibleButton(id, size);
+		const bool clicked = ImGui::InvisibleButton(id, size, ImGuiButtonFlags_EnableNav);
 		const ImRect bb(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 		ImDrawList* drawList = ImGui::GetWindowDrawList();
 		// The active state keeps its colour; hover and press are the bar's shared highlight
@@ -1423,7 +1423,7 @@ void EditorWindow::RenderUI()
 			ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
 			{
 				auto _style = Util::TransparentIconButtonStyle();
-				const bool closeClicked = ImGui::InvisibleButton("##ActionBarClose", iconButtonSize);
+				const bool closeClicked = ImGui::InvisibleButton("##ActionBarClose", iconButtonSize, ImGuiButtonFlags_EnableNav);
 				const ImRect closeBb(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
 				if (ImGui::IsItemHovered())
 					Util::DrawRoundedButtonHighlight(closeBb, true, ImGui::IsItemActive(), ImGui::GetWindowDrawList());

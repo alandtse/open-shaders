@@ -193,7 +193,10 @@ namespace Util
 
 	bool CloseButton(const char* id, float size)
 	{
-		const bool pressed = ImGui::InvisibleButton(id, ImVec2(size, size));
+		// A dialog that opened with its close button marked would close on the first Enter.
+		ImGui::PushItemFlag(ImGuiItemFlags_NoNavDefaultFocus, true);
+		const bool pressed = ImGui::InvisibleButton(id, ImVec2(size, size), ImGuiButtonFlags_EnableNav);
+		ImGui::PopItemFlag();
 		const auto minimum = ImGui::GetItemRectMin();
 		const auto maximum = ImGui::GetItemRectMax();
 		const bool held = ImGui::IsItemActive() || pressed;
