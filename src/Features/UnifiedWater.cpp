@@ -425,6 +425,9 @@ namespace
 	constexpr int kShareRetries = 3;
 	constexpr DWORD kShareRetryDelayMs = 50;
 
+	/** Raise when the same plugins and plugin version must produce different cached tiles. */
+	constexpr std::uint32_t kCacheRevision = 1;
+
 	bool ReadHashFile(const std::filesystem::path& path, uint64_t& outHash)
 	{
 		for (int attempt = 0; attempt < kShareRetries; ++attempt) {
@@ -505,6 +508,7 @@ bool UnifiedWater::LoadOrderChanged(uint64_t& hash)
 	}
 
 	hash = Util::Fnv1a64(Plugin::VERSION.string(), hash);
+	Util::AppendFnv1a64LittleEndian(hash, kCacheRevision);
 
 	// Data/ root is subject to a persistent external lock while the game runs (reproduced:
 	// writes fail with ERROR_SHARING_VIOLATION for the whole session, unrelated to our own
