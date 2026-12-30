@@ -476,14 +476,20 @@ float3 LampVisibility(float3 world, float3 origin, ContactReceiver receiver, boo
 	return select(lamps.total > EPSILON_DIVISION, min(arriving / max(lamps.total, EPSILON_DIVISION), kMaxLampEstimate), 1.0f);
 }
 
-float3 SunVisibility(float3 origin, ContactReceiver receiver, bool useMoving, float2 noise, bool sharp, out bool moverBlocks)
+float3 SunVisibility(float3 origin, ContactReceiver receiver, bool useMoving, float2 noise, bool surface, out bool moverBlocks)
 {
 	moverBlocks = false;
 	const float2 xi = Random::R2Sequence(float(Stamp % kSequenceLength), noise.yx);
 	const float3 direction = normalize(DirectionThroughDisk(Sun.xyz, Sun.w, xi));
-	if (ContactOccluded(receiver, direction, kNativeRayMaxDistance, false))
-		return 0;
-	const float3 sun = SunTransmittance(Scene, MovingScene, useMoving, origin, direction, MovingMin, MovingMax, ColouredSun != 0, GlassScenes, sharp, WindowSun != 0, moverBlocks);
+	float3 sun = 0;
+	if (!ContactOccluded(receiver, direction, kNativeRayMaxDistance, false))
+		sun = SunTransmittance(Scene, MovingScene, useMoving, origin, direction, MovingMin, MovingMax, ColouredSun != 0, GlassScenes, surface, WindowSun != 0, moverBlocks);
+	// Movers count behind window bars as well, or the bars would show as bright lines in their shadows.
+	[branch] if (surface && useMoving && !any(sun > 0))
+	{
+		const RayDesc ray = SunRay(origin, direction);
+		moverBlocks = NativeRayMayIntersectBounds(ray, MovingMin, MovingMax) && MovingOccluded(MovingScene, ray);
+	}
 	moverBlocks = moverBlocks || (useMoving && ContactOccluded(receiver, direction, kNativeRayMaxDistance, true));
 	return sun;
 }
@@ -518,7 +524,7 @@ void StoreSun(uint2 pixel, uint layer, float3 color)
 
 static const float kBlockedLevels = 255.0f;
 
-/** @brief Share of the lamps (RGB) and the sun (A) that moving objects block. */
+/** @brief Share of all lamp light that moving objects block (RGB) and how much of the sun they cover, lit or not (A). */
 float4 LoadBlocked(uint2 pixel, uint layer)
 {
 	const uint bits = PackedWork[uint3(pixel, layer + kDirectBlockedLayer)];
@@ -696,7 +702,7 @@ uint EnclosingObject(ProbeExit exits[kProbeRays], int inside)
 		if (dot(normal, Sun.xyz) > kMinFacing)
 			sun = SunVisibility(origin, receiver, HasMoving != 0, noise, true, moverBlocks);
 		visibility.a = PeakChannel(sun);
-		blocked.a = moverBlocks ? visibility.a : 0.0f;
+		blocked.a = float(moverBlocks);
 		StoreSun(id.xy, kDirectScratchLayer, sun);
 	}
 	StoreBlocked(id.xy, kDirectScratchLayer, blocked);
@@ -826,7 +832,7 @@ void WriteFiltered(uint2 pixel, float4 value, float3 sun, float4 blocked, float 
 	}
 	static const float kDarkSun = 0.004f;
 	const float peak = PeakChannel(sun);
-	Screen[uint3(pixel, kDirectScreenVisibilitySlice)] = saturate(value - blocked);
+	Screen[uint3(pixel, kDirectScreenVisibilitySlice)] = saturate(float4(value.rgb - blocked.rgb, value.a * (1 - blocked.a)));
 	Screen[uint3(pixel, kDirectScreenDistanceSlice)] = float4(distance, peak > kDarkSun ? sun / peak : 1.0f);
 }
 

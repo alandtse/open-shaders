@@ -236,17 +236,23 @@ float3 LampRayTransmittance(RaytracingAccelerationStructure scene, RaytracingAcc
 	return light;
 }
 
+RayDesc SunRay(float3 receiver, float3 direction)
+{
+	RayDesc ray;
+	ray.Origin = receiver + direction * kNativeRayMinDistance;
+	ray.Direction = direction;
+	ray.TMin = kNativeRayMinDistance;
+	ray.TMax = kNativeRayMaxDistance;
+	return ray;
+}
+
 /** @brief Sunlight that arrives through Interior Sun windows, tinted by glass. Gaps in the walls admit it only if no window is needed.
  * A solid moving object on the ray is only reported, so callers can keep its shadow apart. */
 float3 SunTransmittance(RaytracingAccelerationStructure scene, RaytracingAccelerationStructure movingScene, bool hasMoving,
 	float3 receiver, float3 direction, float4 movingMin, float4 movingMax, bool coloured, uint glass, bool sharp, bool needsWindow, out bool moverBlocks)
 {
 	moverBlocks = false;
-	RayDesc ray;
-	ray.Origin = receiver + direction * kNativeRayMinDistance;
-	ray.Direction = direction;
-	ray.TMin = kNativeRayMinDistance;
-	ray.TMax = kNativeRayMaxDistance;
+	const RayDesc ray = SunRay(receiver, direction);
 	float3 pane = 1;
 	float nearest = kNativeRayMaxDistance, opening = 1;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;

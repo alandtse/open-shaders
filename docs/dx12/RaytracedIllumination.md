@@ -65,7 +65,7 @@ The native filter limits isolated bright points on opaque surfaces automatically
 
 The pass samples lamps in proportion to their unshadowed contribution and stores the share of lamp light (RGB) and sunlight (A) that arrives. Materials evaluate their own BRDF and multiply by it. Fog, particles, water, grass and the first-person view read the same ratio from three camera-centered 96³ grids with 8, 24 and 80 unit cells. Shadows on them are therefore coarser away from the camera.
 
-Light that characters and other moving objects block is kept apart from the light of the still room. Every pixel tests its six strongest lamps, and one weighted draw from the others, against moving objects in each frame. The still room keeps up to 32 frames of history and the blocked light eight, so moving shadows leave no trail. The grids still blend both.
+Light that characters and other moving objects block is kept apart from the light of the still room. Every pixel tests its six strongest lamps, and one weighted draw from the others, against moving objects in each frame. The still room keeps up to 32 frames of history and the blocked light eight, so moving shadows leave no trail. For the sun, the share that moving objects cover is stored without the window bars, so the bars do not show inside their shadows. The grids still blend both.
 
 | Control                                   | Default | Notes                                                                                            |
 | ----------------------------------------- | ------- | ------------------------------------------------------------------------------------------------ |
