@@ -179,6 +179,8 @@ add_executable(
     test_nr_roi.cpp
     test_abcompositorstats.cpp
     test_abcomparison.cpp
+    test_featurenames.cpp
+    test_videomemoryledger.cpp
     test_prerequisitechain.cpp
     test_desktop_mirror.cpp
     test_furshellassetscan.cpp

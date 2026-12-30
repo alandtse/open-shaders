@@ -1582,6 +1582,7 @@ void HDRDisplay::UpgradeLDRRenderTargets()
 		ID3D11Texture2D* newTexture = nullptr;
 		if (FAILED(device->CreateTexture2D(&newDesc, nullptr, &newTexture)))
 			continue;
+		Util::SetResourceName(newTexture, "HDR::UpgradedTarget%d", static_cast<int>(targetId));
 
 		ID3D11RenderTargetView* newRTV = nullptr;
 		D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};

@@ -12,6 +12,7 @@
 #include <vector>
 #include <winrt/base.h>
 
+#include "Utils/FeatureNames.h"
 #include "Utils/GpuTimestamps.h"
 #include "Utils/Macros.h"
 
@@ -164,9 +165,9 @@ public:
 	/**
 	 * @brief Requests a timing capture for the next frame; consumers must re-request every frame.
 	 * @param a_mode Timing sources to acquire.
-	 * @param a_namePrefix Optional pass-name prefix applied before timer acquisition.
+	 * @param a_feature Optional short name of the only feature whose passes are timed.
 	 */
-	void RequestCapture(CaptureMode a_mode = CaptureMode::Both, std::string_view a_namePrefix = {});
+	void RequestCapture(CaptureMode a_mode = CaptureMode::Both, std::string_view a_feature = {});
 
 	/** @brief True while a capture is active; gates all query issuance and CPU timing. */
 	bool IsEnabled() const { return IsUserEnabled() && captureActive.load(std::memory_order_acquire); }
@@ -291,21 +292,20 @@ public:
 	}
 
 	/**
-	 * @brief Removes all timers whose names start with the given feature prefix.
-	 * @param featureName Feature name; timers matching "featureName::*" are removed.
+	 * @brief Removes all timers that belong to the given feature.
+	 * @param featureName The feature's short name.
 	 */
 	void ClearTimersForFeature(const std::string& featureName)
 	{
-		std::string prefix = featureName + "::";
-		std::erase_if(knownTimers, [&prefix](const KnownTimer& kt) {
-			return kt.name.starts_with(prefix);
+		std::erase_if(knownTimers, [&featureName](const KnownTimer& kt) {
+			return Util::IsFeatureName(kt.name, featureName);
 		});
 		RebuildTimerIndex();
-		std::erase_if(activeCpuTimers, [&prefix](const CpuTimer& ct) {
-			return ct.name.starts_with(prefix);
+		std::erase_if(activeCpuTimers, [&featureName](const CpuTimer& ct) {
+			return Util::IsFeatureName(ct.name, featureName);
 		});
-		std::erase_if(completedCpuTimers, [&prefix](const CompletedCpuTimer& ct) {
-			return ct.name.starts_with(prefix);
+		std::erase_if(completedCpuTimers, [&featureName](const CompletedCpuTimer& ct) {
+			return Util::IsFeatureName(ct.name, featureName);
 		});
 		// Discard queued GPU results so removed timers cannot be republished.
 		ResetPendingFrames();
@@ -361,7 +361,7 @@ private:
 		bool inFlight = false;
 		uint32_t capturedFrame = 0;
 		uint64_t capturedCycle = 0;
-		std::string namePrefix;
+		std::string feature;
 		SkipMarks skipped;
 		bool overflowed = false;
 	};
@@ -384,9 +384,9 @@ private:
 	std::atomic_bool captureActive{ false };
 	std::mutex captureRequestLock;
 	CaptureMode requestedCaptureMode = CaptureMode::None;
-	std::string requestedNamePrefix;
+	std::string requestedFeature;
 	CaptureMode activeCaptureMode = CaptureMode::None;
-	std::string activeNamePrefix;
+	std::string activeFeature;
 	std::vector<bool> activePassUsesGpu;
 	static double QpcTicksToMs();
 
@@ -434,7 +434,7 @@ private:
 	/// only when GPU data is still pending (retry next frame), never when
 	/// there's simply nothing to collect.
 	bool CollectResults();
-	void PublishCpuResults(std::string_view a_namePrefix, uint32_t a_frameCount, uint64_t a_captureCycle);
+	void PublishCpuResults(std::string_view a_feature, uint32_t a_frameCount, uint64_t a_captureCycle);
 	void RebuildResults();
 
 	static bool HasCaptureMode(CaptureMode a_value, CaptureMode a_mode)
@@ -444,7 +444,7 @@ private:
 
 	bool MatchesActiveFilter(std::string_view a_name) const
 	{
-		return activeNamePrefix.empty() || a_name.starts_with(activeNamePrefix);
+		return Util::IsFeatureName(a_name, activeFeature);
 	}
 
 	void LatchCaptureRequest();
@@ -467,7 +467,7 @@ private:
 		frame.acquiredTimerCount = 0;
 		frame.inFlight = false;
 		frame.capturedCycle = 0;
-		frame.namePrefix.clear();
+		frame.feature.clear();
 		frame.skipped.count = 0;
 		frame.overflowed = false;
 	}

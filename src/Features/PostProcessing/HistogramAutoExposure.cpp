@@ -268,12 +268,12 @@ void HistogramAutoExposure::SetupResources()
 	adaptationReadbackFrame = -1;
 	logger::debug("Creating buffers...");
 	{
-		autoExposureCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AutoExposureCB>(), "Post Processing Auto Exposure CB");
+		autoExposureCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AutoExposureCB>(), "PostProcessing::Auto Exposure CB");
 
-		histogramSB = std::make_unique<StructuredBuffer>(StructuredBufferDesc<uint>(256u, false), 256, "Post Processing Auto Exposure Histogram");
+		histogramSB = std::make_unique<StructuredBuffer>(StructuredBufferDesc<uint>(256u, false), 256, "PostProcessing::Auto Exposure Histogram");
 		histogramSB->CreateUAV();
 
-		adaptationSB = std::make_unique<StructuredBuffer>(StructuredBufferDesc<float>(1u, false), 1, "Post Processing Auto Exposure Adaptation");
+		adaptationSB = std::make_unique<StructuredBuffer>(StructuredBufferDesc<float>(1u, false), 1, "PostProcessing::Auto Exposure Adaptation");
 		adaptationSB->CreateSRV();
 		adaptationSB->CreateUAV();
 	}
@@ -289,7 +289,7 @@ void HistogramAutoExposure::SetupResources()
 		stagingDesc.StructureByteStride = sizeof(uint32_t);
 		stagingDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 		DX::ThrowIfFailed(device->CreateBuffer(&stagingDesc, nullptr, histogramStagingBuffer.put()));
-		Util::SetResourceName(histogramStagingBuffer.get(), "Post Processing Auto Exposure Histogram Staging");
+		Util::SetResourceName(histogramStagingBuffer.get(), "PostProcessing::Auto Exposure Histogram Staging");
 
 		D3D11_BUFFER_DESC adaptDesc{};
 		adaptDesc.ByteWidth = sizeof(float);
@@ -298,7 +298,7 @@ void HistogramAutoExposure::SetupResources()
 		adaptDesc.StructureByteStride = sizeof(float);
 		adaptDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
 		DX::ThrowIfFailed(device->CreateBuffer(&adaptDesc, nullptr, adaptationStagingBuffer.put()));
-		Util::SetResourceName(adaptationStagingBuffer.get(), "Post Processing Auto Exposure Adaptation Staging");
+		Util::SetResourceName(adaptationStagingBuffer.get(), "PostProcessing::Auto Exposure Adaptation Staging");
 		preExposureReadback.Create(device, adaptDesc, "PostProcessing::PreExposureReadback%zu");
 	}
 

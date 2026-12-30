@@ -1501,9 +1501,13 @@ namespace Util
 			for (size_t i = 0; i < headers.size(); ++i) {
 				if (options.trailingFixedColumn && i + 1 == headers.size())
 					ImGui::TableSetupColumn(headers[i].c_str(), ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoSort | ImGuiTableColumnFlags_NoResize | ImGuiTableColumnFlags_NoHeaderLabel, ImGui::GetFrameHeight());
+				else if (i == sortColumn)
+					ImGui::TableSetupColumn(headers[i].c_str(), ImGuiTableColumnFlags_DefaultSort | (ascending ? ImGuiTableColumnFlags_PreferSortAscending : ImGuiTableColumnFlags_PreferSortDescending));
 				else
 					ImGui::TableSetupColumn(headers[i].c_str());
 			}
+			if (scrollable)
+				ImGui::TableSetupScrollFreeze(0, 1);
 			ImGui::TableHeadersRow();
 
 			SortTableRows(rows, ReadTableSortSpec(static_cast<int>(sortColumn), ascending), customSorts);

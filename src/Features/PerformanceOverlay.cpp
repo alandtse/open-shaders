@@ -31,11 +31,13 @@
 #include "Menu/ProfilingRenderer.h"
 #include "State.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/FeatureNames.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #include "Utils/Game.h"
 #include "Utils/UI.h"
 #include "Utils/UILayout.h"
+#include "Utils/VideoMemoryTracker.h"
 
 #define I18N_KEY_PREFIX "feature.perf_overlay."
 
@@ -122,6 +124,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ShowVRAM,
 	ShowCSPasses,
 	ShowRenderTargets,
+	ShowVideoMemory,
+	TrackVideoMemory,
 	ShowFPS,
 	ShowPreFGFrameTimeGraph,
 	ShowPostFGFrameTimeGraph,
@@ -220,6 +224,15 @@ void PerformanceOverlay::DrawSettings()
 		ImGui::Checkbox(T(TKEY("show_draw_calls"), "Show Draw Calls"), &this->settings.ShowDrawCalls);
 		columns.Next();
 		ImGui::Checkbox(T(TKEY("show_vram"), "Show VRAM Usage"), &this->settings.ShowVRAM);
+		DrawTrackVideoMemoryToggle();
+		const bool tracking = Util::VideoMemoryTracker::GetLedger() != nullptr;
+		ImGui::BeginDisabled(!tracking);
+		ImGui::Checkbox(T(TKEY("show_video_memory"), "Show VRAM Breakdown"), &this->settings.ShowVideoMemory);
+		ImGui::EndDisabled();
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(tracking ? T(TKEY("show_video_memory_tooltip"), "The largest users of video memory, in the Classic style.\nThe VRAM card on the Performance page lists them all.") :
+											  T(TKEY("show_video_memory_untracked"), "Turn on Track VRAM and restart the game to use this."));
+		}
 		ImGui::Checkbox(T(TKEY("show_cs_passes"), "Show OS Render Passes"), &this->settings.ShowCSPasses);
 		ImGui::Checkbox(T(TKEY("show_render_targets"), "Show Render Targets"), &this->settings.ShowRenderTargets);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -277,6 +290,13 @@ void PerformanceOverlay::DrawSettings()
 			ImGui::TextUnformatted(T(TKEY("restore_defaults_tooltip"), "Restores Performance Overlay settings to defaults, including graphs, appearance, and update intervals."));
 		}
 	}
+}
+
+void PerformanceOverlay::DrawTrackVideoMemoryToggle()
+{
+	ImGui::Checkbox(T(TKEY("track_video_memory"), "Track VRAM"), &this->settings.TrackVideoMemory);
+	Util::UI::RestartGatedAnnotate(bootSnapshot, settings, &Settings::TrackVideoMemory,
+		T(TKEY("track_video_memory_tooltip"), "Records what allocates video memory, for the VRAM card and overlay and each\nfeature's cost label. No cost per frame."));
 }
 
 bool PerformanceOverlay::IsProfilerGroupShown(std::string_view group) const
@@ -388,6 +408,8 @@ void PerformanceOverlay::LoadSettings(json& j)
 	// Hand-edited configs: drop empty and repeated groups
 	auto& hidden = this->settings.HiddenProfilerGroups;
 	std::erase_if(hidden, [](const std::string& group) { return group.empty(); });
+	for (auto& group : hidden)
+		group = Util::OwningFeature(group);
 	std::ranges::sort(hidden);
 	hidden.erase(std::unique(hidden.begin(), hidden.end()), hidden.end());
 	// Ensure history buffers match loaded size
@@ -422,6 +444,16 @@ void PerformanceOverlay::DataLoaded()
 	ABTestingManager::RegisterSettingActions();
 	this->state.frameTimeHistory.Resize(this->settings.FrameHistorySize);
 	this->state.postFGFrameTimeHistory.Resize(this->settings.FrameHistorySize);
+}
+
+void PerformanceOverlay::PreCreateRenderTargets()
+{
+	bootSnapshot.LatchIfNeeded(settings);
+	if (!bootSnapshot.Boot(&Settings::TrackVideoMemory))
+		return;
+	Util::VideoMemoryTracker::Install(Util::AsReal(globals::game::renderer->GetRuntimeData().forwarder));
+	if (auto* ledger = Util::VideoMemoryTracker::GetLedger())
+		ledger->BeginTargetSetup();
 }
 
 void PerformanceOverlay::DrawOverlay()
@@ -2388,9 +2420,13 @@ namespace
 	}
 }
 
-/** @brief Registers A/B test start, stop and status for devbench. */
+/** @brief Registers the video memory report and A/B test start, stop and status for devbench. */
 void PerformanceOverlay::RegisterUxActions()
 {
+	FEATURE_QUERY("videoMemory", "Return who holds the tracked D3D11 video memory in MiB: every owner (label as in the menu), the largest allocations with the code that made them, usage according to Windows, and game targets left over from an earlier setup. enabled is false while Track VRAM was off at boot. Params: none.", [](const Feature* a_self, const json&) -> json {
+		return static_cast<const PerformanceOverlay*>(a_self)->GetVideoMemoryReport();
+	});
+
 	FEATURE_COMMAND("startABTest",
 		"Start the live in-game comparison, the same as the Start live comparison button in Performance > Benchmark > Live comparison. Variant B (TEST) is the settings active right now (set them first with openshaders.feature set, unsaved); variant A (USER) is the saved settings. It refuses when nothing has changed since the last save, because there would be nothing to compare. Variants swap every intervalSeconds (1-10, default 3); the first B interval is an unmeasured warm-up. Calling it while a comparison runs only changes the interval. Params: intervalSeconds (integer). Read results with the abTestStatus query; stop with stopABTest.",
 		[](Feature*, const json& args) {

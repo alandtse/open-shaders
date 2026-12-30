@@ -40,11 +40,11 @@ void MotionBlur::SetupResources()
 	};
 
 	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
-	Util::SetResourceName(linearSampler.get(), "Post Processing Motion Blur Linear Sampler");
+	Util::SetResourceName(linearSampler.get(), "PostProcessing::Motion Blur Linear Sampler");
 
 	samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
 	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, pointSampler.put()));
-	Util::SetResourceName(pointSampler.get(), "Post Processing Motion Blur Point Sampler");
+	Util::SetResourceName(pointSampler.get(), "PostProcessing::Motion Blur Point Sampler");
 
 	// Compile shaders
 	CompileComputeShaders();
@@ -62,8 +62,8 @@ void MotionBlur::SetupResources()
 	// Create the actual D3D constant buffers
 	try {
 		// Create constant buffers using the ConstantBuffer helper class
-		blurConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<MotionBlurConstantBuffer>(), "Post Processing Motion Blur CB");
-		reductionPassConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<ReductionPassConstantBuffer>(), "Post Processing Motion Blur Reduction CB");
+		blurConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<MotionBlurConstantBuffer>(), "PostProcessing::Motion Blur CB");
+		reductionPassConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<ReductionPassConstantBuffer>(), "PostProcessing::Motion Blur Reduction CB");
 
 		// Initial update
 		blurConstantBufferObj->Update(motionBlurCB);
@@ -319,15 +319,15 @@ bool MotionBlur::CheckAndResizeResources(const TextureInfo& inout_tex)
 				.Texture2D = { .MipSlice = 0 }
 			};
 
-			horizontalPassTexture = eastl::make_unique<Texture2D>(horizontalDesc, "Post Processing Motion Blur Horizontal Pass");
+			horizontalPassTexture = eastl::make_unique<Texture2D>(horizontalDesc, "PostProcessing::Motion Blur Horizontal Pass");
 			horizontalPassTexture->CreateSRV(gridSrvDesc);
 			horizontalPassTexture->CreateUAV(gridUavDesc);
 
-			verticalPassTexture = eastl::make_unique<Texture2D>(gridDesc, "Post Processing Motion Blur Vertical Pass");
+			verticalPassTexture = eastl::make_unique<Texture2D>(gridDesc, "PostProcessing::Motion Blur Vertical Pass");
 			verticalPassTexture->CreateSRV(gridSrvDesc);
 			verticalPassTexture->CreateUAV(gridUavDesc);
 
-			neighborMaxTexture = eastl::make_unique<Texture2D>(gridDesc, "Post Processing Motion Blur Neighbor Maximum");
+			neighborMaxTexture = eastl::make_unique<Texture2D>(gridDesc, "PostProcessing::Motion Blur Neighbor Maximum");
 			neighborMaxTexture->CreateSRV(gridSrvDesc);
 			neighborMaxTexture->CreateUAV(gridUavDesc);
 
@@ -348,7 +348,7 @@ bool MotionBlur::CheckAndResizeResources(const TextureInfo& inout_tex)
 				.Texture2D = { .MipSlice = 0 }
 			};
 
-			blurOutputTexture = eastl::make_unique<Texture2D>(blurDesc, "Post Processing Motion Blur Output");
+			blurOutputTexture = eastl::make_unique<Texture2D>(blurDesc, "PostProcessing::Motion Blur Output");
 			blurOutputTexture->CreateSRV(blurSrvDesc);
 			blurOutputTexture->CreateUAV(blurUavDesc);
 		} catch (const std::exception& e) {

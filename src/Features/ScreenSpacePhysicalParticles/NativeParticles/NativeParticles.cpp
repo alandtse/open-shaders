@@ -71,9 +71,9 @@ namespace ScreenSpacePhysicalParticles
 	void NativeParticles::SetupGraphics()
 	{
 		if (!constants)
-			constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc(64), "SSPP.NativeFrame");
+			constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc(64), "SSPP::NativeFrame");
 		if (!importBuffer) {
-			auto buffer = std::make_unique<Buffer>(StructuredBufferDesc<Particle>(Native::kPendingLimit, false, true), nullptr, "SSPP.NativeImports");
+			auto buffer = std::make_unique<Buffer>(StructuredBufferDesc<Particle>(Native::kPendingLimit, false, true), nullptr, "SSPP::NativeImports");
 			D3D11_SHADER_RESOURCE_VIEW_DESC view{};
 			view.Format = DXGI_FORMAT_UNKNOWN;
 			view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
@@ -94,7 +94,7 @@ namespace ScreenSpacePhysicalParticles
 				target.BlendOpAlpha = D3D11_BLEND_OP_ADD;
 				target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
 				DX::ThrowIfFailed(globals::d3d::device->CreateBlendState(&desc, blend[i].put()));
-				Util::SetResourceName(blend[i].get(), std::format("SSPP.NativeBlend{}", i).c_str());
+				Util::SetResourceName(blend[i].get(), std::format("SSPP::NativeBlend{}", i).c_str());
 			}
 		if (!depth) {
 			D3D11_DEPTH_STENCIL_DESC desc{};
@@ -102,7 +102,7 @@ namespace ScreenSpacePhysicalParticles
 			desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
 			desc.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
 			DX::ThrowIfFailed(globals::d3d::device->CreateDepthStencilState(&desc, depth.put()));
-			Util::SetResourceName(depth.get(), "SSPP.NativeDepth");
+			Util::SetResourceName(depth.get(), "SSPP::NativeDepth");
 		}
 		if (!rasterizer) {
 			D3D11_RASTERIZER_DESC desc{};
@@ -110,7 +110,7 @@ namespace ScreenSpacePhysicalParticles
 			desc.CullMode = D3D11_CULL_NONE;
 			desc.DepthClipEnable = true;
 			DX::ThrowIfFailed(globals::d3d::device->CreateRasterizerState(&desc, rasterizer.put()));
-			Util::SetResourceName(rasterizer.get(), "SSPP.NativeRasterizer");
+			Util::SetResourceName(rasterizer.get(), "SSPP::NativeRasterizer");
 		}
 		for (unsigned mode = 0; mode < samplers.size(); ++mode) {
 			if (samplers[mode])
@@ -122,7 +122,7 @@ namespace ScreenSpacePhysicalParticles
 			desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 			desc.MaxLOD = D3D11_FLOAT32_MAX;
 			DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&desc, samplers[mode].put()));
-			Util::SetResourceName(samplers[mode].get(), std::format("SSPP.NativeSampler{}", mode).c_str());
+			Util::SetResourceName(samplers[mode].get(), std::format("SSPP::NativeSampler{}", mode).c_str());
 		}
 	}
 
@@ -161,7 +161,7 @@ namespace ScreenSpacePhysicalParticles
 			Material material;
 		};
 		if (!slot.constants)
-			slot.constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc(sizeof(MaterialConstants)), "SSPP.NativeMaterial");
+			slot.constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc(sizeof(MaterialConstants)), "SSPP::NativeMaterial");
 		slot.constants->Update(MaterialConstants{ { index, 0, 0, material.alphaBlend }, material });
 		const float minimumAspect = (material.billboardFlags & 2U) ?
 		                                std::min(material.aspectRatio, material.speedAspect) :
@@ -455,11 +455,11 @@ namespace ScreenSpacePhysicalParticles
 			return buffer;
 		};
 		if (!materialVisibleIDs || materialVisibleIDs->desc.ByteWidth != context.particleCapacity * sizeof(unsigned))
-			materialVisibleIDs = create(context.particleCapacity, false, "SSPP.NativeVisibleIDs");
+			materialVisibleIDs = create(context.particleCapacity, false, "SSPP::NativeVisibleIDs");
 		if (!materialBins)
-			materialBins = create(Native::kMaterialLimit * 2, false, "SSPP.NativeBins");
+			materialBins = create(Native::kMaterialLimit * 2, false, "SSPP::NativeBins");
 		if (!materialDrawArgs)
-			materialDrawArgs = create(Native::kMaterialLimit * 4, true, "SSPP.NativeDrawArgs");
+			materialDrawArgs = create(Native::kMaterialLimit * 4, true, "SSPP::NativeDrawArgs");
 		const unsigned zero[4]{};
 		dc->ClearUnorderedAccessViewUint(materialBins->uav.get(), zero);
 		constants->Update(std::array<unsigned, 4>{ context.visibleSegmentBase, context.particleCapacity, context.renderClass, Native::kMaterialLimit });

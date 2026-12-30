@@ -25,11 +25,14 @@
 #include "Menu/MenuIcons.h"
 #include "Menu/ThemeManager.h"
 #include "State.h"
+#include "Utils/FeatureNames.h"
 #include "Utils/Format.h"
 #include "Utils/MathUtils.h"
 #include "Utils/UI.h"
+#include "Utils/VideoMemoryTracker.h"
 
 static constexpr uint32_t kDisplayedRollingFrameCount = 60;
+static constexpr uint64_t kMinShownVideoMemory = 1024 * 1024;
 static constexpr float kMaxDisplayTimingSampleMs = 1000.0f;
 static constexpr float kGraphHeadroomScale = 1.2f;
 static constexpr float kMainGraphHeight = 180.0f;
@@ -672,13 +675,12 @@ void ProfilingRenderer::UpdateStatistics(bool cpuMode)
 
 		std::array<float, Profiler::kHistorySize> samples{};
 		const uint32_t sampleCount = CollectDisplayTimingSamples(result, cpuMode, samples);
-		const auto separator = result.name.find("::");
-		const auto groupName = result.name.substr(0, separator);
+		const std::string groupName = GetGroupName(result.name);
 		const auto [it, inserted] = groupIndex.try_emplace(groupName, cachedGroups.size());
 		if (inserted)
 			cachedGroups.push_back({ groupName, 0.0f, 0.0f, 0.0f, {} });
-		if (separator != std::string::npos) {
-			cachedGroups[it->second].passes.push_back({ result.name.substr(separator + 2),
+		if (const auto scoped = Util::ParseFeatureName(result.name); !scoped.feature.empty()) {
+			cachedGroups[it->second].passes.push_back({ std::string(scoped.label),
 				cpuMode ? result.cpuAvgMs : result.avgMs,
 				cpuMode ? result.cpuP95Ms : result.p95Ms,
 				cpuMode ? result.cpuP99Ms : result.p99Ms });
@@ -702,9 +704,8 @@ ProfilingRenderer::FeatureTimingData ProfilingRenderer::CollectFeatureTimingData
 {
 	FeatureTimingData data;
 	DisplayTimingSampleAccumulator<kDisplayedRollingFrameCount> totalSamples;
-	const auto prefix = GetFeatureTimerPrefix(featurePrefix);
 	for (const auto& r : globals::profiler->GetResults()) {
-		if (!IsFeatureTimerResult(r, prefix) || !HasLiveTimingMode(r, cpuMode))
+		if (!IsFeatureTimerResult(r, featurePrefix) || !HasLiveTimingMode(r, cpuMode))
 			continue;
 
 		std::array<float, kDisplayedRollingFrameCount> samples{};
@@ -713,7 +714,7 @@ ProfilingRenderer::FeatureTimingData ProfilingRenderer::CollectFeatureTimingData
 			continue;
 
 		const auto stats = ComputeDisplayTimingStats(samples, sampleCount);
-		std::string label = r.name.substr(prefix.size());
+		std::string label(Util::ParseFeatureName(r.name).label);
 		float timeMs = cpuMode ? r.cpuTimeMs : r.gpuTimeMs;
 		data.entries.push_back({ label, r.name, timeMs, stats.avgMs, stats.p95Ms, stats.p99Ms });
 		data.maxAvg = std::max(data.maxAvg, stats.avgMs);
@@ -739,7 +740,7 @@ const ProfilingRenderer::FeatureTimingData& ProfilingRenderer::GetFeatureTimings
 	const int frame = ImGui::GetFrameCount();
 	if (state.dataFrame != frame) {
 		const bool cpuMode = (timingMode == TimingMode::CPU);
-		globals::profiler->RequestCapture(cpuMode ? Profiler::CaptureMode::CPU : Profiler::CaptureMode::GPU, GetFeatureTimerPrefix(featurePrefix));
+		globals::profiler->RequestCapture(cpuMode ? Profiler::CaptureMode::CPU : Profiler::CaptureMode::GPU, featurePrefix);
 		state.data = CollectFeatureTimingData(featurePrefix, cpuMode);
 		state.dataFrame = frame;
 	}
@@ -779,79 +780,103 @@ void ProfilingRenderer::DrawFeatureTimingGraph(const FeatureTimingData& data, Im
 	graph.RenderTimings(static_cast<float>(graphWidth), static_cast<float>(legendWidth), graphHeight * uiScale, 0, maxFrameTimeSec, uiScale);
 }
 
-std::string ProfilingRenderer::FeatureCostChipLabel(const FeatureTimingData& data)
+uint64_t ProfilingRenderer::GetFeatureVideoMemory(const std::string& featurePrefix)
 {
-	const bool cpuMode = (timingMode == TimingMode::CPU);
-	return std::format("{} {}", cpuMode ? T("menu.profiling.cpu", "CPU") : T("menu.profiling.gpu", "GPU"),
-		Util::FormatMilliseconds(data.totalAvg));
+	const auto* ledger = Util::VideoMemoryTracker::GetLedger();
+	const uint64_t bytes = ledger ? ledger->BytesOf(Util::VideoMemoryGroup::OpenShaders, featurePrefix) : 0;
+	return bytes >= kMinShownVideoMemory ? bytes : 0;
+}
+
+const ProfilingRenderer::FeatureTimingData* ProfilingRenderer::FindShownFeatureTimings(const std::string& featurePrefix)
+{
+	const bool popupOpen = ImGui::IsPopupOpen(kFeatureTimersPopup);
+	if (!globals::profiler || !globals::profiler->IsUserEnabled() || (!popupOpen && !IsFeatureProfilingAvailable(featurePrefix)))
+		return nullptr;
+	const auto& data = GetFeatureTimings(featurePrefix);
+	return data.entries.empty() && !popupOpen ? nullptr : &data;
+}
+
+std::string ProfilingRenderer::FeatureCostChipLabel(const FeatureTimingData* data, uint64_t videoMemory)
+{
+	std::string label;
+	if (data) {
+		const bool cpuMode = (timingMode == TimingMode::CPU);
+		label = std::format("{} {}", cpuMode ? T("menu.profiling.cpu", "CPU") : T("menu.profiling.gpu", "GPU"),
+			Util::FormatMilliseconds(data->totalAvg));
+	}
+	if (videoMemory > 0)
+		label += (label.empty() ? "" : "  ") + Util::FormatMegabytes(videoMemory);
+	return label;
 }
 
 float ProfilingRenderer::MeasureFeatureCostChip(const std::string& featurePrefix)
 {
-	const bool popupOpen = ImGui::IsPopupOpen(kFeatureTimersPopup);
-	if (!globals::profiler || !globals::profiler->IsUserEnabled() || (!popupOpen && !IsFeatureProfilingAvailable(featurePrefix)))
-		return 0.0f;
-
-	const auto& data = GetFeatureTimings(featurePrefix);
-	if (data.entries.empty() && !popupOpen)
+	const std::string label = FeatureCostChipLabel(FindShownFeatureTimings(featurePrefix), GetFeatureVideoMemory(featurePrefix));
+	if (label.empty())
 		return 0.0f;
 
 	MenuFonts::FontRoleGuard subtext(Menu::FontRole::Subtext);
-	return BrowserUI::MeasureChip(FeatureCostChipLabel(data).c_str(), true);
+	return BrowserUI::MeasureChip(label.c_str(), true);
 }
 
 bool ProfilingRenderer::RenderFeatureCostChip(const std::string& featurePrefix, float rightLimit)
 {
-	const bool popupOpen = ImGui::IsPopupOpen(kFeatureTimersPopup);
-	if (!globals::profiler || !globals::profiler->IsUserEnabled() || (!popupOpen && !IsFeatureProfilingAvailable(featurePrefix)))
+	const auto* data = FindShownFeatureTimings(featurePrefix);
+	const std::string label = FeatureCostChipLabel(data, GetFeatureVideoMemory(featurePrefix));
+	if (label.empty())
 		return false;
 
 	auto& state = featureGraphs[featurePrefix];
-	const auto& data = GetFeatureTimings(featurePrefix);
-	if (data.entries.empty() && !popupOpen)
-		return false;
-	// Recorded whether or not the popover is open, so it opens on a filled history.
-	const bool cpuMode = (timingMode == TimingMode::CPU);
-	RecordFeatureTimingGraph(data, cpuMode ? state.cpuGraph : state.gpuGraph, cpuMode ? state.cpuGate : state.gpuGate);
-
-	const auto& theme = globals::menu->GetTheme();
-	const std::string label = FeatureCostChipLabel(data);
-	const ImVec4 costColor = Util::GetThresholdColor(data.totalAvg, ThemeManager::Constants::FEATURE_COST_GOOD_MS,
-		ThemeManager::Constants::FEATURE_COST_WARNING_MS, theme.StatusPalette.SuccessColor, theme.StatusPalette.Warning, theme.StatusPalette.Error);
+	const ImVec4 secondary = Util::Colors::GetSecondary();
+	ImVec4 costColor = secondary;
+	if (data) {
+		// Recorded whether or not the popover is open, so it opens on a filled history.
+		const bool cpuMode = (timingMode == TimingMode::CPU);
+		RecordFeatureTimingGraph(*data, cpuMode ? state.cpuGraph : state.gpuGraph, cpuMode ? state.cpuGate : state.gpuGate);
+		const auto& theme = globals::menu->GetTheme();
+		costColor = Util::GetThresholdColor(data->totalAvg, ThemeManager::Constants::FEATURE_COST_GOOD_MS,
+			ThemeManager::Constants::FEATURE_COST_WARNING_MS, theme.StatusPalette.SuccessColor, theme.StatusPalette.Warning, theme.StatusPalette.Error);
+	}
 
 	{
 		MenuFonts::FontRoleGuard subtext(Menu::FontRole::Subtext);
 		if (ImGui::GetCursorScreenPos().x + BrowserUI::MeasureChip(label.c_str(), true) > rightLimit)
 			return false;
-		const ImVec4 secondary = Util::Colors::GetSecondary();
 		ImGui::PushStyleColor(ImGuiCol_Text, secondary);
-		if (BrowserUI::Chip("##FeatureCost", label.c_str(), Icons::TI(MenuIcons::kProfiling), &costColor))
+		if (BrowserUI::Chip("##FeatureCost", label.c_str(), Icons::TI(MenuIcons::kProfiling), &costColor, nullptr, data != nullptr))
 			ImGui::OpenPopup(kFeatureTimersPopup);
 		ImGui::PopStyleColor();
 	}
 	// The popover already shows everything the tooltip would.
 	if (!ImGui::IsPopupOpen(kFeatureTimersPopup)) {
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::TextUnformatted(T("menu.profiling.cost_chip_tooltip", "Average time this feature's passes take each frame. Click for the breakdown."));
-			if (ImGui::BeginTable("##FeatureCostTooltip", 2, ImGuiTableFlags_SizingFixedFit)) {
-				for (const auto& e : data.entries) {
-					ImGui::TableNextRow();
-					ImGui::TableNextColumn();
-					ImGui::TextUnformatted(e.label.c_str());
-					ImGui::TableNextColumn();
-					ImGui::TextUnformatted(Util::FormatMilliseconds(e.avgMs).c_str());
+			if (data) {
+				ImGui::TextUnformatted(T("menu.profiling.cost_chip_tooltip", "Average time this feature's passes take each frame. Click for the breakdown."));
+				RenderFeatureVideoMemory(featurePrefix);
+				if (ImGui::BeginTable("##FeatureCostTooltip", 2, ImGuiTableFlags_SizingFixedFit)) {
+					for (const auto& e : data->entries) {
+						ImGui::TableNextRow();
+						ImGui::TableNextColumn();
+						ImGui::TextUnformatted(e.label.c_str());
+						ImGui::TableNextColumn();
+						ImGui::TextUnformatted(Util::FormatMilliseconds(e.avgMs).c_str());
+					}
+					ImGui::EndTable();
 				}
-				ImGui::EndTable();
+			} else {
+				RenderFeatureVideoMemory(featurePrefix);
 			}
 		}
 	}
+	if (!data)
+		return true;
 
 	const float popoverWidth = ThemeManager::Constants::FEATURE_PROFILING_POPOVER_WIDTH * Util::GetUIScale();
 	ImGui::SetNextWindowSizeConstraints(ImVec2(popoverWidth, 0.0f), ImVec2(popoverWidth, FLT_MAX));
 	if (ImGui::BeginPopup(kFeatureTimersPopup)) {
 		{
 			MenuFonts::FontRoleGuard body(Menu::FontRole::Body);
-			RenderFeatureTimersPopover(featurePrefix, state, data);
+			RenderFeatureTimersPopover(featurePrefix, state, *data);
 		}
 		ImGui::EndPopup();
 	}
@@ -866,6 +891,7 @@ void ProfilingRenderer::RenderFeatureTimersPopover(const std::string& featurePre
 	const bool cpuMode = (timingMode == TimingMode::CPU);
 	DrawFeatureTimingGraph(data, cpuMode ? state.cpuGraph : state.gpuGraph, kFeatureGraphHeight);
 	ImGui::Spacing();
+	RenderFeatureVideoMemory(featurePrefix);
 
 	if (ImGui::BeginTable("##FeatureTimers", 4, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_PadOuterX | ImGuiTableFlags_Sortable | ImGuiTableFlags_SortTristate)) {
 		std::vector<std::string> passLabels;
@@ -926,6 +952,15 @@ void ProfilingRenderer::RenderFeatureTimersPopover(const std::string& featurePre
 		ImGui::CloseCurrentPopup();
 	}
 	Util::HoverTip(T("menu.profiling.open_page_tooltip", "Every feature's passes side by side, with this feature expanded"));
+}
+
+void ProfilingRenderer::RenderFeatureVideoMemory(const std::string& featurePrefix)
+{
+	const uint64_t bytes = GetFeatureVideoMemory(featurePrefix);
+	if (bytes == 0)
+		return;
+	const auto text = I18n::GetSingleton()->Format("menu.profiling.feature_video_memory", { { "size", Util::FormatMegabytes(bytes) } }, "VRAM allocated: {size}");
+	ImGui::TextUnformatted(text.c_str());
 }
 
 void ProfilingRenderer::RenderOverlayGroupToggle(const std::string& group)
@@ -1020,8 +1055,8 @@ std::string ProfilingRenderer::GetGroupDisplayName(const std::string& group)
 
 std::string ProfilingRenderer::GetGroupName(std::string_view timerName)
 {
-	const auto pos = timerName.find("::");
-	return std::string(pos != std::string_view::npos ? timerName.substr(0, pos) : timerName);
+	const auto feature = Util::ParseFeatureName(timerName).feature;
+	return std::string(feature.empty() ? timerName : feature);
 }
 
 bool ProfilingRenderer::IsFeatureProfilingAvailable(const std::string& featurePrefix)
@@ -1031,19 +1066,13 @@ bool ProfilingRenderer::IsFeatureProfilingAvailable(const std::string& featurePr
 	if (GpuPassCapabilities::Contains(featurePrefix))
 		return true;
 
-	const auto prefix = GetFeatureTimerPrefix(featurePrefix);
 	const auto& results = globals::profiler->GetResults();
 	return std::any_of(results.begin(), results.end(), [&](const auto& result) {
-		return IsFeatureTimerResult(result, prefix);
+		return IsFeatureTimerResult(result, featurePrefix);
 	});
 }
 
-std::string ProfilingRenderer::GetFeatureTimerPrefix(const std::string& featurePrefix)
+bool ProfilingRenderer::IsFeatureTimerResult(const Profiler::TimerResult& result, std::string_view feature)
 {
-	return featurePrefix + "::";
-}
-
-bool ProfilingRenderer::IsFeatureTimerResult(const Profiler::TimerResult& result, std::string_view prefix)
-{
-	return result.valid && result.name.starts_with(prefix);
+	return result.valid && Util::IsFeatureName(result.name, feature);
 }

@@ -421,7 +421,7 @@ void SubsurfaceScattering::DrawSSS()
 void SubsurfaceScattering::SetupResources()
 {
 	{
-		blurCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<BlurCB>(), "SSS::BlurCB");
+		blurCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<BlurCB>(), "SubsurfaceScattering::BlurCB");
 	}
 
 	auto renderer = globals::game::renderer;
@@ -440,11 +440,11 @@ void SubsurfaceScattering::SetupResources()
 		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc = {};
 		main.UAV->GetDesc(Util::AsW32(&uavDesc));
 
-		blurHorizontalTemp = eastl::make_unique<Texture2D>(texDesc, "SSS::BlurHorizontalTemp");
+		blurHorizontalTemp = eastl::make_unique<Texture2D>(texDesc, "SubsurfaceScattering::BlurHorizontalTemp");
 		blurHorizontalTemp->CreateSRV(srvDesc);
 		blurHorizontalTemp->CreateUAV(uavDesc);
 
-		diffuseNoAlbedoTex = eastl::make_unique<Texture2D>(texDesc, "SSS::DiffuseNoAlbedo");
+		diffuseNoAlbedoTex = eastl::make_unique<Texture2D>(texDesc, "SubsurfaceScattering::DiffuseNoAlbedo");
 		diffuseNoAlbedoTex->CreateSRV(srvDesc);
 		diffuseNoAlbedoTex->CreateUAV(uavDesc);
 	}

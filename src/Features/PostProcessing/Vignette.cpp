@@ -71,7 +71,7 @@ void Vignette::SetupResources()
 {
 	logger::debug("Creating buffers...");
 	{
-		vignetteCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<VignetteCB>(), "Post Processing Vignette CB");
+		vignetteCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<VignetteCB>(), "PostProcessing::Vignette CB");
 	}
 
 	CompileRasterShaders();

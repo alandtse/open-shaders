@@ -12,6 +12,7 @@
 #include "Utils/Format.h"
 #include "Utils/HeightMap.h"
 #include "Utils/Logging.h"
+#include "Utils/VideoMemoryTracker.h"
 #include <DDSTextureLoader.h>
 #include <DirectXTex.h>
 #include <cassert>
@@ -159,6 +160,7 @@ namespace Util
 		if (len < 0)
 			len = static_cast<int>(strnlen(buffer, sizeof(buffer)));
 		Resource->SetPrivateData(WKPDID_D3DDebugObjectNameT, static_cast<UINT>(len), buffer);
+		VideoMemoryTracker::OnResourceNamed(Resource, std::string_view(buffer, static_cast<size_t>(len)));
 	}
 
 	bool GetTexture2DDesc(ID3D11View* View, D3D11_TEXTURE2D_DESC& OutDesc)

@@ -14,11 +14,11 @@
 
 namespace GpuPassCapabilities
 {
-	/** @brief Registers the feature prefix owned by a named GPU pass. */
+	/** @brief Registers the feature that owns a named GPU pass. */
 	bool Register(std::string_view passName);
 
-	/** @brief Checks whether an executed GPU pass declared this feature prefix. */
-	bool Contains(std::string_view featurePrefix);
+	/** @brief Checks whether an executed GPU pass belongs to this feature. */
+	bool Contains(std::string_view feature);
 }
 
 /// Tracy CPU zones must nest strictly LIFO per thread. `Scoped` (default) is a

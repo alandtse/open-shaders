@@ -97,6 +97,51 @@ class ArchitectureLintTests(unittest.TestCase):
         self.assertEqual(added, {}, "queue these shaders with Util::AsyncShaderSet: a blocking compile looks like a hung game")
         self.assertEqual(found, self.BLOCKING_COMPILES, "fewer blocking compiles than listed: lower the counts here")
 
+    # Shared or engine code: its passes and resources belong to no feature.
+    NAMES_WITHOUT_A_FEATURE = {
+        "BackgroundBlur",
+        "Deferred",
+        "Engine",
+        "HiZPyramid",
+        "IconLoader",
+        "LandscapeSeamsFix",
+        "OverlayRenderer",
+        "ShaderCompiler",
+        "ShadowmapCascadeRasterizerFix",
+        "State",
+        "Subrect",
+        "TerrainHeightMap",
+        "TexturePreview",
+        "UI",
+        "UnifiedPresetCatalog",
+        "Utility",
+        "Water",
+    }
+
+    NAMES_WITHOUT_A_PREFIX = {"EditorUI", "Effects", "TexturePreview", "blur 1", "blur 2", "downsample"}
+
+    def test_pass_and_resource_names_resolve_to_a_feature(self):
+        # A name nobody owns is missing from its feature's cost chip and video memory.
+        source = {path: path.read_text(encoding="utf-8", errors="replace") for path in sorted((ROOT / "src").rglob("*")) if path.suffix in {".cpp", ".h", ".inl"} and path.name != "GpuPass.h"}
+        named = r"\b(?:CS_GPU_PASS\w*|SetResourceName|Create\w*Texture\w*|(?:Buffer|ConstantBuffer|StructuredBuffer|Texture[123]D|WrappedResource)>?)"
+        literal = r'"(?:[^"\\]|\\.)*"'
+        arguments = ""
+        for _ in range(4):
+            arguments = rf'(?:[^()"]|{literal}|\({arguments}\))*'
+        short_names = set()
+        prefixes = set()
+        unprefixed = set()
+        for text in source.values():
+            short_names.update(re.findall(r'GetShortName\(\)[^"{]*override\s*\{\s*return\s+"(\w+)"', text))
+            for call in re.findall(rf"{named}\(({arguments})\)", text):
+                prefixes.update(re.findall(r'"(\w+)::', call))
+                unprefixed.update(re.findall(r'"(\w[\w ]*)"', call))
+        aliases = dict(re.findall(r'Alias\{ "(\w+)", "(\w+)" \}', source[ROOT / "src/Utils/FeatureNames.h"]))
+        self.assertEqual(set(aliases.values()) - short_names, set(), "aliases in Utils/FeatureNames.h must name a real feature")
+        self.assertEqual(set(aliases) & short_names, set(), "these are features already and need no alias")
+        self.assertEqual(prefixes - short_names - set(aliases), self.NAMES_WITHOUT_A_FEATURE, "start the name with the feature's short name, or add an alias in Utils/FeatureNames.h")
+        self.assertEqual(unprefixed, self.NAMES_WITHOUT_A_PREFIX, "name passes and resources Feature::Name")
+
     def test_eye_count_and_width_use_the_shared_helpers(self):
         # Hand-rolled eye math drifts per feature: use Util::EyeCount()/EyeWidth() (Utils/Game.h).
         eyes = r"(?:2u?|2\.0f|0\.5f|k\w*EyeCount)"

@@ -2,9 +2,9 @@
 
 /**
  * @brief Renders the "Performance" page: a status card per panel (Presets, Benchmark, Performance
- * Overlay, Pass Timings) over the selected one. Presets aggregates feature performance controls,
+ * Overlay, Pass Timings, VRAM) over the selected one. Presets aggregates feature performance controls,
  * Benchmark queues A/B measurements, Performance Overlay embeds that feature's settings behind the
- * card's power button, and Pass Timings shows CPU and GPU statistics.
+ * card's power button, Pass Timings shows CPU and GPU statistics, and VRAM lists who holds video memory.
  *
  * The page owns no settings state. Controls bind directly to their owning feature,
  * and VR-specific preset sections are included only when running in VR mode.

@@ -17,6 +17,7 @@
 #include "Profiler.h"
 #include "State.h"
 #include "Utils/UI.h"
+#include "Utils/VideoMemoryTracker.h"
 
 #include <imgui.h>
 
@@ -586,6 +587,11 @@ void PerformanceOverlay::DrawClassicStyle(const std::vector<DrawCallRow>& mainRo
 			heading(T(TKEY("classic_vram"), "VRAM"), "");
 			ImGui::TextDisabled("%s", T(TKEY("vram_not_available"), "VRAM Usage: Not available"));
 		}
+	}
+
+	if (settings.ShowVideoMemory && Util::VideoMemoryTracker::GetLedger()) {
+		heading(T(TKEY("video_memory"), "VRAM Breakdown"), GetVideoMemoryTotal());
+		DrawVideoMemory(width);
 	}
 }
 

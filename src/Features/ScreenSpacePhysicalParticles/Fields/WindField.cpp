@@ -49,15 +49,15 @@ namespace ScreenSpacePhysicalParticles
 		sampleDesc.MaxLOD = D3D11_FLOAT32_MAX;
 		DX::ThrowIfFailed(device->CreateSamplerState(&sampleDesc, sampler.put()));
 		Util::SetResourceName(sampler.get(), "SSPP::WindSampler");
-		solverCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SolverConstants>(), "SSPP Force Solver");
-		pressureFilterCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PressureFilter>(), "SSPP Pressure Filter");
-		disabledCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SamplingConstants>(), "SSPP Disabled Force");
+		solverCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SolverConstants>(), "SSPP::Force Solver");
+		pressureFilterCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PressureFilter>(), "SSPP::Pressure Filter");
+		disabledCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SamplingConstants>(), "SSPP::Disabled Force");
 		disabledCB->Update(SamplingConstants{});
 		sourceBuffer = std::make_unique<StructuredBuffer>(
 			StructuredBufferDesc<Source>(kMaximumSources, false, true),
-			kMaximumSources, "SSPP Force Sources");
+			kMaximumSources, "SSPP::Force Sources");
 		sourceBuffer->CreateSRV();
-		samplingCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SamplingConstants>(), "SSPP Force Mapping");
+		samplingCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SamplingConstants>(), "SSPP::Force Mapping");
 		PublishMapping();
 		std::ignore = EnsureShaders();
 	}

@@ -4,6 +4,7 @@
 #include "OverlayFeature.h"
 #include "PerformanceOverlay/ABTesting/ABTestAggregator.h"
 #include "PerformanceOverlay/RenderTargetStats.h"
+#include "Utils/BootSnapshot.h"
 #include "Utils/PerfUtils.h"
 #include <deque>
 #include <nlohmann/json.hpp>
@@ -169,7 +170,13 @@ struct PerformanceOverlay : OverlayFeature
 				T("feature.performance_overlay.key_feature_7", "Movable overlay window with persistent positioning") } };
 	}
 	virtual void DrawSettings() override;
+	/** @brief Draws every video memory owner in a sortable, searchable table, or the tracking switch while tracking is off. */
+	void DrawVideoMemoryPage();
+	/** @brief The tracked video memory total as display text, or empty while nothing is tracked. */
+	static std::string GetVideoMemoryTotal();
 	virtual void DataLoaded() override;
+	/** @brief Starts video memory tracking when it was on at boot, and marks the start of a new target setup. */
+	virtual void PreCreateRenderTargets() override;
 	void DrawOverlay() override;
 	virtual json GetDiagnostics() override;
 	void RegisterUxActions() override;
@@ -214,6 +221,11 @@ struct PerformanceOverlay : OverlayFeature
 	/** @brief Recomputes Avg and 1% low FPS from the rolling window. */
 	void UpdateFrameStats();
 	void DrawRenderTargets();
+	/** @brief Draws who holds the tracked video memory (PerformanceOverlay/VideoMemoryTable.cpp). */
+	void DrawVideoMemory(float width);
+	void DrawTrackVideoMemoryToggle();
+	/** @brief The video memory table, plus the largest allocations and the code that made them. */
+	json GetVideoMemoryReport() const;
 
 	// ============================================================================
 	// STYLED LAYOUTS (PerformanceOverlay/OverlayStyles.cpp)
@@ -370,6 +382,8 @@ struct PerformanceOverlay : OverlayFeature
 		bool ShowDrawCalls = true;
 		bool ShowCSPasses = true;
 		bool ShowRenderTargets = false;
+		bool ShowVideoMemory = false;
+		bool TrackVideoMemory = true;  // Takes effect at boot: tracking has to start before the first texture
 		bool ShowVRAM = true;
 		bool ShowFPS = true;
 		bool ShowPreFGFrameTimeGraph = true;
@@ -394,6 +408,16 @@ struct PerformanceOverlay : OverlayFeature
 		std::vector<std::string> HiddenProfilerGroups;
 	};
 	Settings settings;
+
+	inline static constexpr Util::Settings::RestartTable<Settings, 1> kRestartFields{ {
+		UTIL_RESTART_FIELD(Settings, TrackVideoMemory, "Track VRAM"),
+	} };
+	Util::Settings::BootSnapshot<Settings> bootSnapshot{ kRestartFields };
+
+	std::span<const Util::Settings::RestartFieldInfo> GetRestartRequiredFields() const override { return kRestartFields; }
+	const void* GetBootValue(std::string_view jsonKey) const override { return bootSnapshot.RawBoot(jsonKey); }
+	const void* GetSettingsBlob() const override { return &settings; }
+	size_t GetSettingsBlobSize() const override { return sizeof(settings); }
 
 	RenderTargetStats renderTargetStats;
 
