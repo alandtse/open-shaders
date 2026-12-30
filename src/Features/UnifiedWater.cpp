@@ -144,15 +144,13 @@ namespace
 		EraseEntry(entries, it);
 	}
 
-	/** @brief Draws all of @p shape instead of single segments, as BGSTerrainChunk::Attach does before showing original water. */
-	void FinalizeSegments(RE::BSSubIndexTriShape* shape)
+	void ShowAllSegments(RE::BSSubIndexTriShape* shape)
 	{
-		static REL::Relocation<decltype(&FinalizeSegments)> func{ RELOCATION_ID(75026, 76788) };
+		static REL::Relocation<decltype(&ShowAllSegments)> func{ RELOCATION_ID(75026, 76788) };
 		func(shape);
 	}
 
-	/** @brief The water type Skyrim gives @p worldSpace's original LOD water, or nullptr when it shows none. */
-	RE::TESWaterForm* GetLODWaterForm(const RE::TESWorldSpace* worldSpace)
+	RE::TESWaterForm* GetOriginalLODWaterForm(const RE::TESWorldSpace* worldSpace)
 	{
 		constexpr RE::FormID kDefaultWaterFormID = 0x18;
 		if (worldSpace->flags.any(RE::TESWorldSpace::Flag::kNoLODWater))
@@ -675,8 +673,8 @@ void UnifiedWater::BGSTerrainNode_UpdateWaterMeshSubVisibility::thunk(const RE::
 		if (!child)
 			continue;
 
-		// Original water spans the whole chunk, so Skyrim hides its loaded cells by segment
-		if (child->AsSubIndexTriShape()) {
+		const bool hidesLoadedCellsBySegment = child->AsSubIndexTriShape() != nullptr;
+		if (hidesLoadedCellsBySegment) {
 			func(node, waterParent);
 			return;
 		}
@@ -771,8 +769,7 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 
 				block->waterAttached = true;
 			}
-		} else if (originalWater.form.ptr = GetLODWaterForm(worldSpace); originalWater.form.ptr) {
-			// Skyrim's own loop that shows original water is patched out, so it has to be added with the tiles below
+		} else if (originalWater.form.ptr = GetOriginalLODWaterForm(worldSpace); originalWater.form.ptr) {
 			originalWater.waterHeight = worldSpace->lodWaterHeight;
 			for (const auto& child : water->GetChildren()) {
 				const auto shape = child ? child->AsTriShape() : nullptr;
@@ -804,9 +801,10 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 	}
 
 	for (auto& [shape, instruction] : built) {
-		if (instruction == &originalWater) {
+		const bool isTile = instruction != &originalWater;
+		if (!isTile) {
 			if (const auto segmented = shape->AsSubIndexTriShape())
-				FinalizeSegments(segmented);
+				ShowAllSegments(segmented);
 			// AddWater sets up reflections only with this flag, which the tile mesh always has but original water may lack
 			if (const auto waterShaderProp = GetWaterShaderProperty(shape))
 				waterShaderProp->waterFlags = RE::BSWaterShaderProperty::WaterFlag::kUseReflections;
@@ -837,10 +835,10 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 			waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kRefractions;
 			waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kUseCubemapReflections;
 			waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kUseReflections;
-			// Original water has no per-cell coordinates to look up the flowmap with
-			if (instruction != &originalWater && instruction->form.ptr->flags.any(RE::TESWaterForm::Flag::kEnableFlowmap))
+			const bool hasFlowmapCoordinates = isTile;
+			if (hasFlowmapCoordinates && instruction->form.ptr->flags.any(RE::TESWaterForm::Flag::kEnableFlowmap))
 				waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kEnableFlowmap;
-			if (instruction->form.ptr->flags.any(RE::TESWaterForm::Flag::kBlendNormals))
+			if (hasFlowmapCoordinates && instruction->form.ptr->flags.any(RE::TESWaterForm::Flag::kBlendNormals))
 				waterFlags |= RE::BSWaterShaderProperty::WaterFlag::kBlendNormals;
 			waterShaderProp->waterFlags = waterFlags;
 		}
@@ -880,10 +878,12 @@ void UnifiedWater::BGSTerrainChunk_Detach::thunk(RE::BGSTerrainChunk* block)
 	func(block);
 
 	if (wasWaterAttached) {
-		// Drop generated child tiles before parking the reusable water node, but keep original water for the next attach
-		for (auto index = water->GetChildren().size(); index-- > 0;) {
-			if (const auto& child = water->GetChildren()[index]; !child || child->name == kTileName)
-				water->DetachChildAt(index);
+		// Drop generated child tiles before parking the reusable water node
+		auto count = water->GetChildren().size();
+		while (count > 0) {
+			const auto& child = water->GetChildren()[--count];
+			if (child && child->name == kTileName)
+				water->DetachChildAt(count);
 		}
 
 		if (auto waterLOD = globals::features::unifiedWater.gWaterLOD; waterLOD && *waterLOD)
