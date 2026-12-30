@@ -3881,7 +3881,7 @@
     "feature.procedural_aurora.ray_strength": "Intensité des rayons",
     "feature.procedural_aurora.softness": "Douceur",
     "feature.procedural_aurora.speed": "Vitesse",
-    "feature.procedural_aurora.tonight": "Ce soir : {strength}, {preset}",
+    "feature.procedural_aurora.tonight_heading": "Ce soir",
     "feature.procedural_sun.angular_radius": "Rayon angulaire",
     "feature.procedural_sun.angular_radius_tooltip": "Le rayon angulaire réel du Soleil est d’environ 0,27 degré. La valeur par défaut de 0,53 degré conserve l’échelle du soleil procédural établie par Jiaye.",
     "feature.procedural_sun.cloud_occlusion_strength": "Intensité de l'occlusion par les nuages",
