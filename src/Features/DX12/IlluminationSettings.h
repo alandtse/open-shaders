@@ -191,7 +191,7 @@ namespace DX12
 		static constexpr NativeFilterSettings kDiffuseNative{ .normalAgreement = 0.3f, .depthTolerance = 0.01f, .historyFrames = NativeFilterSettings::kFrames.maximum };
 		static constexpr NativeFilterSettings kReflectionNative{ .normalAgreement = 0.3f, .depthTolerance = 0.01f, .historyFrames = NativeFilterSettings::kReflectionFrames };
 
-		static constexpr uint32_t kLastMaterialView = 9;
+		static constexpr uint32_t kLastMaterialView = 10;
 		uint32_t materialView = 0;
 		bool enableGI = true;
 		bool enableReflections = true;
@@ -222,6 +222,13 @@ namespace DX12
 		bool TraceGI() const { return enableGI && giStrength > 0; }
 		bool TraceWater() const { return enableReflections && waterReflections && waterReflectionStrength > 0; }
 		bool TraceAO() const { return occlusion == AmbientOcclusion::RayTraced && aoStrength > 0; }
+
+		/** @brief Screen AO needs the composite alone. Traced AO also needs the completed diffuse and receiver images. */
+		bool ReplacesVanillaAO(bool compositeReady, bool tracedAOReady) const
+		{
+			return compositeReady && aoStrength > 0 &&
+			       (occlusion == AmbientOcclusion::ScreenSpace || (TraceAO() && tracedAOReady));
+		}
 
 		/** @brief Raise the gloss threshold for weak opaque reflectors as frame time grows. */
 		float MinimumReflectionGloss(double pressure) const

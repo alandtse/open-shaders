@@ -3,6 +3,8 @@
 
 #define FORWARD_RECEIVER_SLOT 28
 #define FORWARD_ILLUMINATION_SLOT 29
+// Native LLF replaces the raster shadow directory in RT Illumination.
+#define FORWARD_OPACITY_SLOT 102
 
 #ifndef __cplusplus
 #	include "Common/FrameBuffer.hlsli"
@@ -17,6 +19,37 @@ namespace ForwardIllumination
 #	define FORWARD_REGISTER(slot) FORWARD_REGISTER_IMPL(slot)
 	Texture2DArray<float4> Receivers : register(FORWARD_REGISTER(FORWARD_RECEIVER_SLOT));
 	Texture2D<float4> Bounced : register(FORWARD_REGISTER(FORWARD_ILLUMINATION_SLOT));
+#	if defined(NATIVE_LLF) && defined(EXTENDED_TRANSLUCENCY)
+	Texture2DArray<uint> Opacity : register(FORWARD_REGISTER(FORWARD_OPACITY_SLOT));
+
+	float OpacityAt(uint2 cell, uint layer)
+	{
+		return asfloat(Opacity.Load(int4(RaytracedIllumination::OpacityTexel(cell), layer, 0)));
+	}
+
+	float OpacityResponse(float alpha, uint layer, uint model, float3 view, float3 n, float3 t, float3 b)
+	{
+		uint3 extent = 0;
+		Opacity.GetDimensions(extent.x, extent.y, extent.z);
+		float result = -1;
+		[branch] if (layer < kIlluminationCacheLayers && all(extent == uint3(kIlluminationCacheSide, kMaterialCacheHeight, kIlluminationCacheLayers))) {
+			const float nv = dot(view, n);
+			float coordinate = saturate(0.5 * nv + 0.5);
+			if (model == 2)
+				coordinate = sqrt(saturate(abs(nv) + 0.001));
+			else if (model == 3) {
+				const float strands = length(cross(view, t)) + length(cross(view, b));
+				coordinate = sqrt(saturate(2 * (abs(nv) + 0.001) / max(strands, EPSILON_DIVISION)));
+			}
+			const float2 grid = float2(alpha, coordinate) * (kOpacitySide - 1);
+			const uint2 cell = min(uint2(grid), kOpacitySide - 2);
+			const float2 w = grid - cell;
+			result = lerp(lerp(OpacityAt(cell, layer), OpacityAt(cell + uint2(1, 0), layer), w.x),
+				lerp(OpacityAt(cell + uint2(0, 1), layer), OpacityAt(cell + 1, layer), w.x), w.y);
+		}
+		return result;
+	}
+#	endif
 #	undef FORWARD_REGISTER
 #	undef FORWARD_REGISTER_IMPL
 

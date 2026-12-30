@@ -54,6 +54,7 @@ namespace DX12Native
 		ID3D11ShaderResourceView* specular = nullptr;
 		ID3D11ShaderResourceView* receivers = nullptr;
 		bool forwardGI = false;
+		ID3D11ShaderResourceView* opacity = nullptr;
 
 		/** @brief Publish this frame's water result or explicitly unbind it. */
 		void BindWater() const;

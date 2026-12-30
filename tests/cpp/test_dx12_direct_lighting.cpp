@@ -1,3 +1,4 @@
+#include "Features/DX12/CharacterTopologyPolicy.h"
 #include "Features/DX12/DirectLightingPolicy.h"
 #include "Features/DX12/GlowingSurfacePolicy.h"
 #include "Features/DX12/IlluminationCapture.h"
@@ -50,6 +51,24 @@ TEST_CASE("Direct lighting settings survive old and damaged profiles", "[dx12][d
 	CHECK(direct.lampSize == 0.0f);
 	CHECK(direct.sunSoftness == DX12::DirectLightingSettings{}.sunSoftness);
 	CHECK(json{ { "direct", 3 } }.get<IlluminationSettings>().direct == DX12::DirectLightingSettings{});
+}
+
+TEST_CASE("Vanilla occlusion yields only to a delivered replacement", "[dx12][direct]")
+{
+	DX12::IlluminationSettings settings;
+	settings.aoStrength = 1.0f;
+	settings.occlusion = DX12::AmbientOcclusion::RayTraced;
+	CHECK_FALSE(settings.ReplacesVanillaAO(false, true));
+	CHECK_FALSE(settings.ReplacesVanillaAO(true, false));
+	CHECK(settings.ReplacesVanillaAO(true, true));
+	settings.occlusion = DX12::AmbientOcclusion::ScreenSpace;
+	CHECK(settings.ReplacesVanillaAO(true, false));
+	CHECK_FALSE(settings.ReplacesVanillaAO(false, false));
+	settings.aoStrength = 0.0f;
+	CHECK_FALSE(settings.ReplacesVanillaAO(true, true));
+	settings.aoStrength = 1.0f;
+	settings.occlusion = DX12::AmbientOcclusion::Off;
+	CHECK_FALSE(settings.ReplacesVanillaAO(true, true));
 }
 
 TEST_CASE("Material resolution is independent of ray density and reconstruction", "[dx12][direct]")
@@ -634,6 +653,41 @@ TEST_CASE("Window masks keep narrow bars sharp and average them for coarse reade
 	CHECK(tile.average.x == Approx(open));
 	REQUIRE(DX12::ReadIlluminationMip(dds.GetBufferSize(), read, tile));
 	CHECK(tile.mask.empty());
+}
+
+TEST_CASE("Actor capture honors live body partition visibility and keeps missing tables compatible", "[dx12][character]")
+{
+	struct Partition
+	{
+		bool visible = false;
+	};
+	std::array<Partition, 64> parts{};
+	CHECK(VisibleSkinPartitions(3, 3, parts.data()) == 0u);
+	parts[0].visible = parts[2].visible = true;
+	CHECK(VisibleSkinPartitions(3, 3, parts.data()) == 5u);
+	parts.back().visible = true;
+	CHECK(VisibleSkinPartitions(64, 64, parts.data()) == (uint64_t{ 1 } << 63 | 5u));
+	CHECK(VisibleSkinPartitions(3, 2, parts.data()) == UINT64_MAX);
+	CHECK(VisibleSkinPartitions(3, -1, parts.data()) == UINT64_MAX);
+	CHECK(VisibleSkinPartitions(3, 3, static_cast<const Partition*>(nullptr)) == UINT64_MAX);
+}
+
+TEST_CASE("Caster-only actor shells force per-part visibility without requesting alpha textures", "[dx12][character]")
+{
+	STATIC_REQUIRE((DX12::kIlluminationCasterOnly & DX12::kIlluminationPhysicalLayerMask) == 0);
+	DX12::IlluminationCapture actor;
+	actor.parts.emplace_back();
+	actor.parts.push_back({ .firstTriangle = 12 });
+	const auto opaque = actor;
+	CHECK_FALSE(actor.HasCutout());
+	actor.parts.back().flags = DX12::kIlluminationCasterOnly;
+	CHECK(actor.HasCutout());
+	CHECK_FALSE(actor.HasTranslucent());
+	CHECK_FALSE(actor.NeedsHitUVs(false));
+	CHECK_FALSE(actor.SameMovingSurface(opaque));
+	actor.parts.front().alphaCutoff = 128;
+	CHECK(actor.HasCutout());
+	CHECK(actor.NeedsHitUVs(false));
 }
 
 TEST_CASE("Blended glass tints light without blocking shadow, camera or bounce rays", "[dx12][scene-prep][direct]")

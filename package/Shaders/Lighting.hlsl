@@ -1579,9 +1579,14 @@ float3 BlendMultilayerParallax(float4 surface, float2 uv, float3 normalColor, fl
 #		if defined(TRUE_PBR)
 #			define LANDSCAPE_PARALLAX_ENABLED (SharedData::extendedMaterialSettings.EnableParallax)
 #		else
-#			define LANDSCAPE_PARALLAX_ENABLED                                 \
-				(SharedData::extendedMaterialSettings.EnableTerrainParallax || \
-					(SharedData::extendedMaterialSettings.EnableParallax && ((Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0)))
+#			if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX) && defined(DEFERRED) && !defined(EM_VT_BAKE) && !defined(WORLD_MAP)
+#				define NATIVE_LAND_RELIEF ((Permutation::ExtraFeatureDescriptor & kIlluminationPhysicalDraw) && DirectLighting::IsActive())
+#			else
+#				define NATIVE_LAND_RELIEF false
+#			endif
+#			define LANDSCAPE_PARALLAX_ENABLED                                                        \
+				(!NATIVE_LAND_RELIEF && (SharedData::extendedMaterialSettings.EnableTerrainParallax || \
+					(SharedData::extendedMaterialSettings.EnableParallax && ((Permutation::ExtraFeatureDescriptor & Permutation::ExtraFeatureFlags::THLandHasDisplacement) != 0))))
 #		endif
 #	endif
 
@@ -2010,6 +2015,12 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		define MESH_TV_HEIGHT(DEST, TEX, SAMP, UV, MIP, CHANNEL) DEST = TEX.SampleLevel(SAMP, UV, MIP)[CHANNEL]
 #	endif
 
+#	if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX) && defined(DEFERRED) && defined(EMAT) && !defined(LANDSCAPE) && !defined(TRUE_PBR) && !defined(WORLD_MAP)
+	const bool nativeExtended = (Permutation::ExtraFeatureDescriptor & kIlluminationExtendedDraw) && DirectLighting::IsActive();
+#	else
+	const bool nativeExtended = false;
+#	endif
+
 #	if defined(EMAT)
 	// Over the last quarter of ParallaxCheapDistance the shadow trace steps down to far quality one iteration at a time,
 	// and terrain point-light parallax shadows (hasTerrainParallaxShadow, cut at that distance) fade out.
@@ -2107,7 +2118,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 #	if defined(EMAT)
 #		if defined(PARALLAX) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
-	if (SharedData::extendedMaterialSettings.EnableParallax) {
+	if (!nativeExtended && SharedData::extendedMaterialSettings.EnableParallax) {
 		mipLevel = ExtendedMaterials::GetMipLevel(uv, TexParallaxSampler);
 		uv = ExtendedMaterials::GetParallaxCoords(viewPosition.z, uv, mipLevel, viewDirection, tbnTr, screenNoise, TexParallaxSampler, SampParallaxSampler, 0, ExtendedMaterials::HeightSourceMeshParallax, displacementParams, applyMeshTV, meshOffset, parallaxSurfaceHeight);
 		if (SharedData::extendedMaterialSettings.EnableShadows && parallaxShadowQuality > 0.0) {
@@ -2127,7 +2138,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float4 envMaskSample;
 	MESH_TV_SAMPLE(envMaskSample, TexEnvMaskSampler, SampEnvMaskSampler, uv);
 	float envMaskBase = envMaskSample.x;
-	if (SharedData::extendedMaterialSettings.EnableComplexMaterial) {
+	if (!nativeExtended && SharedData::extendedMaterialSettings.EnableComplexMaterial) {
 		const float kMaskEpsilon = (4.0 / 255.0);
 
 		const float4 mipSample = TexEnvMaskSampler.SampleLevel(SampEnvMaskSampler, uv, 15);
@@ -3959,6 +3970,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	}
 #	endif
 
+#	if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF)
+	// Every lamp is scaled by the same RGB visibility. Preserve partial and tinted light.
+	const bool lampsVisible = !tracedDirectLight || any(tracedVisibility.rgb != 0);
+	const bool sunVisible = !tracedDirectLight || any(dirLightColor != 0);
+#	else
+	const bool lampsVisible = true;
+	const bool sunVisible = true;
+#	endif
 	float dirLightAngle = dot(worldNormal.xyz, DirLightDirection.xyz);
 
 	float3 refractedDirLightDirection = DirLightDirection;
@@ -4165,15 +4184,15 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	// visibility is known: back-facing, already shadowed and reflection pixels skip the directional march.
 	bool hasTerrainShadowBase = false;
 	// No distance fade: the height mip follows the pixel footprint, so distant shadows coarsen with the resolution.
-	const bool needsTerrainDirectionalShadow = inWorld && LANDSCAPE_PARALLAX_ENABLED && dirLightAngle > 0.0 && dirDetailedShadow > 0.0 && windowVisibility > 0;
-	[branch] if (LANDSCAPE_PARALLAX_ENABLED && SharedData::extendedMaterialSettings.EnableShadows && terrainDirectionalShadowQuality > 0.0 && (needsTerrainDirectionalShadow || hasTerrainParallaxShadow))
+	const bool needsTerrainDirectionalShadow = sunVisible && inWorld && LANDSCAPE_PARALLAX_ENABLED && dirLightAngle > 0.0 && dirDetailedShadow > 0.0 && windowVisibility > 0;
+	[branch] if (LANDSCAPE_PARALLAX_ENABLED && SharedData::extendedMaterialSettings.EnableShadows && terrainDirectionalShadowQuality > 0.0 && (needsTerrainDirectionalShadow || (lampsVisible && hasTerrainParallaxShadow)))
 	{
 		hasTerrainShadowBase = COMPUTE_TERRAIN_SHADOW_BASE(sh0);
 	}
 #	endif
 
 #	if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
-	[branch] if (inWorld && !unshadowedDirectLight && SharedData::extendedMaterialSettings.EnableShadows && windowVisibility > 0)
+	[branch] if (sunVisible && !nativeExtended && inWorld && !unshadowedDirectLight && SharedData::extendedMaterialSettings.EnableShadows && windowVisibility > 0)
 	{
 		float3 dirLightDirectionTS = mul(refractedDirLightDirection, tbn).xyz;
 #		if defined(LANDSCAPE)
@@ -4201,7 +4220,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			if defined(LANDSCAPE)
 		heightShadows = hasTerrainShadowBase;
 #			elif defined(PARALLAX)
-		heightShadows = SharedData::extendedMaterialSettings.EnableParallax;
+		heightShadows = !nativeExtended && SharedData::extendedMaterialSettings.EnableParallax;
 #			elif defined(EMAT_ENVMAP)
 		heightShadows = complexMaterialParallax;
 #			endif
@@ -4272,7 +4291,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	// Directional Lighting
 	DirectContext dirLightContext;
 	DirectLightingOutput dirLightOutput;
-	const bool dirLightVisible = dirDetailedShadow != 0 || dirSoftShadow != 0;
+	const bool dirLightVisible = sunVisible && (dirDetailedShadow != 0 || dirSoftShadow != 0);
 #	if defined(TRUE_PBR)
 	dirLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedDirLightDirection, DirLightDirection, dirLightColor, dirDetailedShadow, dirSoftShadow);
 	dirLightContext.frontTransmissionVisibility = dirFrontContactShadow;
@@ -4300,6 +4319,13 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		dirLightContext.hairShadow = hairShadow;
 	}
 #		endif
+#	endif
+#	if defined(SHARED_VANILLA_GGX)
+	// The lamp loop and the sun use the same normalized view, normal and roughness.
+	if (enableVanillaFresnel && SharedData::vanillaFresnelSettings.EnableGGX) {
+		const float2 envBRDF = BRDF::EnvBRDF(material.Roughness, saturate(dot(dirLightContext.worldNormal, dirLightContext.viewDir)));
+		material.DirectSpecularEnergyCompensation = 1 + material.F0 * (1 / (envBRDF.x + envBRDF.y) - 1);
+	}
 #	endif
 	dirLightContext.lightDisk = LightDisk::DirectionalSource();
 	dirLightOutput = (DirectLightingOutput)0;
@@ -4498,14 +4524,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	uint numClusteredLights = 0;
 	// Traced visibility covers every lamp around the viewmodel, not only the few the engine assigns to it.
 	const bool tracedViewmodel = tracedDirectLight && LightLimitFix::FirstPerson;
-	const uint strictLightCount = tracedViewmodel ? 0 : LightLimitFix::NumStrictLights;
+	const uint strictLightCount = !lampsVisible || tracedViewmodel ? 0 : LightLimitFix::NumStrictLights;
 	uint totalLightCount = strictLightCount;
 	uint clusterIndex = 0;
 	uint lightOffset = 0;
 	// Without traced visibility the viewmodel takes StrictLights exclusively --
 	// mixing in the grid would re-add lights that walls should block.
 #			if defined(NATIVE_LLF)
-	[branch] if (inWorld && (!LightLimitFix::FirstPerson || tracedViewmodel) && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
+	[branch] if (lampsVisible && inWorld && (!LightLimitFix::FirstPerson || tracedViewmodel) && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
 	{
 		LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 #			else
@@ -4539,6 +4565,21 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			endif
 
 #			if defined(NATIVE_LLF)
+#				if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED) && !defined(TRUE_PBR) && !defined(PBR_MATO) && !defined(TREE_ANIM) && !defined(CS_SKIN_SHADING) && !defined(CS_HAIR_SHADING)
+#					define SIMPLE_LAMP_DIFFUSE
+	// A zero gloss term removes vanilla specular, but GGX and surface films have their own lobes.
+	bool diffuseOnly = material.Glossiness == 0 &&
+		!HasLightingFlag(Permutation::LightingFlags::SoftLighting | Permutation::LightingFlags::RimLighting | Permutation::LightingFlags::BackLighting);
+#					if defined(VANILLA_FRESNEL)
+	diffuseOnly = diffuseOnly && !(enableVanillaFresnel && SharedData::vanillaFresnelSettings.EnableGGX);
+#					endif
+#					if defined(WETNESS_EFFECTS)
+	diffuseOnly = diffuseOnly && waterRoughnessSpecular >= 1;
+#					endif
+#					if defined(CHARACTER_RAIN_SURFACE)
+	diffuseOnly = diffuseOnly && characterCoatMask <= 0;
+#					endif
+#				endif
 	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), totalLightCount > 0 && inWorld && !inReflection && !tracedDirectLight && !LightLimitFix::FirstPerson, length(viewPosition));
 #			else
 	const float3 shadowPositionWS = worldPositionWS + (localShadowPosition - input.WorldPosition.xyz);
@@ -4566,6 +4607,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			endif
 		}
 
+#			if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF)
+		if (light.fade == 0 || !any(light.color.xyz))
+			continue;
+#			endif
 		float3 lightDirection = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
 		float lightDist = length(lightDirection);
 
@@ -4588,7 +4633,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 		float shadowComponent = 1.0;
 		bool shadowCoverage = false;
-		if (inWorld && !inReflection) {
+		[branch] if (inWorld && !inReflection && !tracedDirectLight) {
 #			if defined(NATIVE_LLF)
 			float nativeVisibility;
 			if (NativeLightVisibility(light.nativeShadow, nativeReceiver, nativeVisibility)) {
@@ -4634,7 +4679,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #				if defined(NATIVE_LLF)
 			tracedMicroShadows > 0.0 && any(tracedVisibility.rgb > 0.0) &&
 #				endif
-			SharedData::extendedMaterialSettings.EnableShadows &&
+			!nativeExtended && SharedData::extendedMaterialSettings.EnableShadows &&
 			!(light.lightFlags & LightLimitFix::LightFlags::Simple) &&
 			lightAngle > 0.0 &&
 			shadowComponent != 0.0)
@@ -4677,6 +4722,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		if (tracedDirectLight && !unshadowedDirectLight)
 #				endif
 			pointLightDetailedShadow *= DirectLighting::BumpLimit(worldNormal.xyz, tracedFaceNormal, normalizedLightDirection, tracedVisibility.rgb);
+#			endif
+#			if defined(SIMPLE_LAMP_DIFFUSE)
+		// Local lights have a zero angular disk. Keep the full diffuse fallback without a half vector.
+		[branch] if (diffuseOnly) {
+			const float cosine = saturate(dot(dirLightContext.worldNormal, normalizedLightDirection));
+			lightsDiffuseColor += cosine * (lightColor * pointLightDetailedShadow) * Color::VanillaNormalization();
+			continue;
+		}
 #			endif
 #			if defined(TRUE_PBR)
 		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedLightDirection, normalizedLightDirection, lightColor, pointLightDetailedShadow, pointLightShadow);
@@ -5416,26 +5469,41 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		[branch] if (ExtendedTranslucency::IsValidMaterial(AlphaMaterialModel))
 		{
 			if (alpha >= 0.0156862754 && alpha < 1.0) {
-				float originalAlpha = alpha;
-				alpha = alpha * (1.0 - AlphaMaterialReduction);
-				[branch] if (AlphaMaterialModel == ExtendedTranslucency::MaterialModel::AnisotropicFabric)
-				{
-#			if defined(SKINNED) || !defined(MODELSPACENORMALS)
-					alpha = ExtendedTranslucency::GetViewDependentAlphaFabric2D(alpha, viewDirection, tbnTr);
-#			else
-					alpha = ExtendedTranslucency::GetViewDependentAlphaFabric1D(alpha, viewDirection, worldNormal.xyz);
+				float resolvedOpacity = -1;
+#			if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF) && !defined(DEFERRED)
+				const uint layer = ExtendedTranslucency::GetMaterialModelFromDescriptor(Permutation::ExtraFeatureDescriptor);
+#				if defined(SKINNED) || !defined(MODELSPACENORMALS)
+				const float3 alphaNormal = AlphaMaterialModel == ExtendedTranslucency::MaterialModel::AnisotropicFabric ? tbnTr[2] : worldNormal.xyz;
+				resolvedOpacity = ForwardIllumination::OpacityResponse(alpha, layer, AlphaMaterialModel, viewDirection, alphaNormal, tbnTr[0], tbnTr[1]);
+#				else
+				if (AlphaMaterialModel != ExtendedTranslucency::MaterialModel::AnisotropicFabric)
+					resolvedOpacity = ForwardIllumination::OpacityResponse(alpha, layer, AlphaMaterialModel, viewDirection, worldNormal.xyz, 0, 0);
+#				endif
 #			endif
+				[branch] if (resolvedOpacity >= 0) {
+					alpha = resolvedOpacity;
+				} else {
+					float originalAlpha = alpha;
+					alpha = alpha * (1.0 - AlphaMaterialReduction);
+					[branch] if (AlphaMaterialModel == ExtendedTranslucency::MaterialModel::AnisotropicFabric)
+					{
+#			if defined(SKINNED) || !defined(MODELSPACENORMALS)
+						alpha = ExtendedTranslucency::GetViewDependentAlphaFabric2D(alpha, viewDirection, tbnTr);
+#			else
+						alpha = ExtendedTranslucency::GetViewDependentAlphaFabric1D(alpha, viewDirection, worldNormal.xyz);
+#			endif
+					}
+					else if (AlphaMaterialModel == ExtendedTranslucency::MaterialModel::IsotropicFabric)
+					{
+						alpha = ExtendedTranslucency::GetViewDependentAlphaFabric1D(alpha, viewDirection, worldNormal.xyz);
+					}
+					else
+					{
+						alpha = ExtendedTranslucency::GetViewDependentAlphaNaive(alpha, viewDirection, worldNormal.xyz);
+					}
+					alpha = saturate(ExtendedTranslucency::SoftClamp(alpha, 2.0f - AlphaMaterialSoftness));
+					alpha = lerp(alpha, originalAlpha, AlphaMaterialStrength);
 				}
-				else if (AlphaMaterialModel == ExtendedTranslucency::MaterialModel::IsotropicFabric)
-				{
-					alpha = ExtendedTranslucency::GetViewDependentAlphaFabric1D(alpha, viewDirection, worldNormal.xyz);
-				}
-				else
-				{
-					alpha = ExtendedTranslucency::GetViewDependentAlphaNaive(alpha, viewDirection, worldNormal.xyz);
-				}
-				alpha = saturate(ExtendedTranslucency::SoftClamp(alpha, 2.0f - AlphaMaterialSoftness));
-				alpha = lerp(alpha, originalAlpha, AlphaMaterialStrength);
 			}
 		}
 #		endif  // ANISOTROPIC_ALPHA
@@ -5539,7 +5607,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 
 #		if defined(RAYTRACED_ILLUMINATION) && !defined(SKIN) && !defined(HAIR) && !defined(EYE)
-	[branch] if (Permutation::ExtraFeatureDescriptor & kIlluminationPhysicalDraw) {
+	[branch] if (nativeExtended || (Permutation::ExtraFeatureDescriptor & kIlluminationPhysicalDraw)) {
 		float filmCoverage = 0;
 #			if defined(WETNESS_EFFECTS)
 		filmCoverage = saturate(wetnessState.glossinessSpecular);
@@ -5547,10 +5615,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		filmCoverage = max(filmCoverage, CharacterRainSpots::GetCoatWeight(characterCoatMask, characterCoatIntensity));
 #				endif
 #			endif
-		psout.Masks.y = kIlluminationDryMask + filmCoverage;
+		psout.Masks.y = (nativeExtended ? kIlluminationExtendedMask : kIlluminationDryMask) + filmCoverage;
 #			if defined(SSPP_ACTOR_COATINGS)
 		if (actorCoating.x > 0)
-			psout.Masks.y = kIlluminationBloodMask + saturate(actorCoating.x);
+			psout.Masks.y = (nativeExtended ? kIlluminationExtendedBloodMask : kIlluminationBloodMask) + saturate(actorCoating.x);
 #			endif
 	}
 #		endif

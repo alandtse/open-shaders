@@ -15,6 +15,7 @@
 #include "Features/CSEditor.h"
 #include "Features/CSUtility.h"
 #include "Features/CloudShadows.h"
+#include "Features/DX12/DX12Control.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/Effects11/EffectManager.h"
@@ -328,7 +329,8 @@ void State::Draw(bool a_isCompute)
 			globals::features::treeWind.SetShaderResources(context);
 		}
 
-		if (globals::features::extendedMaterials.loaded) {
+		// A dispatch retains the previous graphics technique. RT illumination compute passes never read its pixel height pyramids.
+		if (globals::features::extendedMaterials.loaded && (!a_isCompute || !globals::features::dx12Control.ExecutesRaytracedIllumination())) {
 			CS_DRAW_ZONE("ExtendedMaterials::PrepareHeightPyramids");
 			globals::features::extendedMaterials.PrepareHeightPyramids(context);
 		}

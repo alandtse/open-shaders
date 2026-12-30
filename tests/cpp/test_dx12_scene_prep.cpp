@@ -1,5 +1,6 @@
 #include "Features/DX12/DX12MeshKey.h"
 #include "Features/DX12/IlluminationCoverage.h"
+#include "Features/DX12/IlluminationMaterialPolicy.h"
 #include "Features/DX12/MemoryHeadroomPolicy.h"
 #include "Features/DX12/NativeCasterSource.h"
 #include "Features/DX12/ReferencePlacement.h"
@@ -21,6 +22,26 @@
 #include <vector>
 
 using Catch::Approx;
+
+TEST_CASE("Legacy displacement and complex masks retain their own response", "[dx12][scene-prep]")
+{
+	using namespace DX12;
+	CHECK(IlluminationLegacyMap(R"(textures\stone\height.DDS)"));
+	CHECK(IlluminationLegacyMap("stone_m.dds"));
+	CHECK_FALSE(IlluminationLegacyMap("stone_RmAOS.dds"));
+	CHECK_FALSE(IlluminationLegacyMap("stone_m.dds|m"));
+	CHECK_FALSE(IlluminationLegacyMap(""));
+	CHECK(IlluminationResponsePath("stone_m.dds", false).empty());
+
+	const auto stone = IlluminationLegacyResponse(true, 30.f, 1.f);
+	CHECK(stone[0] == Approx(0.5f));
+	CHECK(stone[1] == Approx(0.04f));
+	const auto matte = IlluminationLegacyResponse(false, 30.f, 1.f);
+	CHECK(matte[0] == 1.f);
+	CHECK(matte[1] == 0.f);
+	CHECK(IlluminationLegacyResponse(true, -10.f, 50.f)[1] == Approx(0.95f));
+	CHECK(IlluminationLegacyResponse(true, std::numeric_limits<float>::quiet_NaN(), 1.f)[1] == 0.f);
+}
 
 TEST_CASE("Preparation bounds retain unknown coverage and honor tile edges", "[dx12][scene-prep]")
 {

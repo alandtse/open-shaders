@@ -7802,6 +7802,7 @@
     "menu.dx12.illumination.material_view_emission": "Emission",
     "menu.dx12.illumination.material_view_fallback": "Residency and fallback",
     "menu.dx12.illumination.material_view_height": "Height",
+    "menu.dx12.illumination.material_view_match": "Primary depth agreement",
     "menu.dx12.illumination.material_view_metallic": "Metallic",
     "menu.dx12.illumination.material_view_mip": "Resident mip",
     "menu.dx12.illumination.material_view_off": "Rendered scene",

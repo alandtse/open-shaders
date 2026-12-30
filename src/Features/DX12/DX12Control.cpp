@@ -30,7 +30,7 @@
 
 namespace
 {
-	constexpr std::string_view kIlluminationCacheSuffix = "-NativeLLF-RTGI-Materials";
+	constexpr std::string_view kIlluminationCacheSuffix = "-NativeLLF-RTGI-Relief";
 
 	struct RestoreWater
 	{
@@ -174,7 +174,7 @@ const char* DX12Control::GetPartialReplacementNote(std::string_view feature) con
 {
 	if (!ReplacesShadowMaps())
 		return nullptr;
-	if (feature == "VolumetricShadows")
+	if (feature == "VolumetricShadows" || feature == "ScreenSpaceShadows")
 		return T("menu.dx12.illumination.replaces_volumetric_shadows", "Raytraced Illumination controls direct light and shadows here.");
 	if (feature == "InteriorSun" && globals::game::tes && globals::game::tes->interiorCell)
 		return T("menu.dx12.illumination.replaces_interior_sun", "Raytraced Illumination controls direct sunlight here. Shadow distance and double-sided rendering have no effect. Light intensity and window glow still apply.");
@@ -469,7 +469,8 @@ void DX12Control::DrawSettings()
 			T("menu.dx12.illumination.material_view_resolution", "Resident texture size"),
 			T("menu.dx12.illumination.material_view_mip", "Resident mip"),
 			T("menu.dx12.illumination.material_view_fallback", "Residency and fallback"),
-			T("menu.dx12.illumination.material_view_height", "Height") };
+			T("menu.dx12.illumination.material_view_height", "Height"),
+			T("menu.dx12.illumination.material_view_match", "Primary depth agreement") };
 			static_assert(IM_ARRAYSIZE(views) == DX12::IlluminationSettings::kLastMaterialView + 1);
 			int view = static_cast<int>(values.materialView);
 			if (ImGui::Combo(T("menu.dx12.illumination.material_view", "Material view"), &view, views, IM_ARRAYSIZE(views))) {
@@ -520,7 +521,7 @@ std::string_view DX12Control::GetPixelShaderCacheSuffix(RE::BSShader::Type a_typ
 	if (!loaded || !HasShaderDefine(a_type))
 		return {};
 	if (ExecutesRaytracedIllumination())
-		return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-RTGI-Materials-Od" : kIlluminationCacheSuffix;
+		return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-RTGI-Relief-Od" : kIlluminationCacheSuffix;
 	return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-Od" : "-NativeLLF";
 }
 
@@ -601,10 +602,10 @@ void DX12Control::RegisterUxActions()
 		return;
 	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid, published TLAS counts and last indirect reconstruction masks (GI 1, reflections 2, AO 256). Params: none.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12NativeScene().GetStatus(); });
-	FEATURE_QUERY("illumination", "Current Raytraced Illumination settings. direct.mode, giMode, aoMode and reflectionMode select 0 Off, 1 Performance or 2 Native reconstruction. direct.enabled and direct.shadows control direct light and shadow casting independently. materialView selects the rendered scene (0) or a physical material diagnostic (1-9).",
+	FEATURE_QUERY("illumination", "Current Raytraced Illumination settings. direct.mode, giMode, aoMode and reflectionMode select 0 Off, 1 Performance or 2 Native reconstruction. direct.enabled and direct.shadows control direct light and shadow casting independently. materialView selects the rendered scene (0) or a physical material diagnostic (1-10).",
 		[](const Feature*, const json&) -> json { return globals::features::dx12Control.GetIlluminationSettings(); });
 	if (ExecutesRaytracedIllumination()) {
-		FEATURE_COMMAND("reconstruction", "Update Raytraced Illumination settings for comparison. Supply a partial settings object using the same fields as the illumination query, including materialView (0-9). Unspecified fields are preserved.",
+		FEATURE_COMMAND("reconstruction", "Update Raytraced Illumination settings for comparison. Supply a partial settings object using the same fields as the illumination query, including materialView (0-10). Unspecified fields are preserved.",
 			[](Feature*, const json& args) {
 				auto& control = globals::features::dx12Control;
 				if (!control.ExecutesRaytracedIllumination() || !args.is_object())
@@ -769,6 +770,8 @@ void DX12Control::Prepass()
 
 void DX12Control::Reset()
 {
+	if (services && GetActiveMode() == DX12Native::RendererMode::RaytracedIllumination)
+		services->scene.UpdateRasterAO(false, false);
 	if (!UsesNativeLLF())
 		return;
 	Lighting().Reset();

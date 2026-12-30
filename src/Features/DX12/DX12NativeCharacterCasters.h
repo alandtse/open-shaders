@@ -21,6 +21,7 @@
 #include "NativeGeometryPolicy.h"
 #include "NativePipelineStartup.h"
 #include "RE/B/BSAtomic.h"
+#include "RE/B/BSDismemberSkinInstance.h"
 #include "RE/B/BSDynamicTriShape.h"
 #include "RE/B/BSLightingShaderProperty.h"
 #include "RE/N/NiSwitchNode.h"
@@ -91,7 +92,7 @@ namespace DX12Native
 		};
 		std::vector<RigidPose> rigidPoses;
 		Util::ContentHash::Hash128 bindIdentity{}, paletteIdentity{};
-		bool canRefitMovers = false, hasCutout = false, hasTranslucent = false;
+		bool canRefitMovers = false, hasCutout = false, hasTranslucent = false, hasThinSheet = false;
 		std::vector<uint32_t> topologyIndices;
 		std::vector<CharacterSurface> surfaces;
 		std::vector<std::pair<DX12::CasterSource, std::array<float, 12>>> auditedMovers;
@@ -109,6 +110,7 @@ namespace DX12Native
 		[[nodiscard]] bool HasCutout() const { return hasCutout; }
 		/** @brief Whether any instance is glass that tints light. */
 		[[nodiscard]] bool HasTranslucent() const { return hasTranslucent; }
+		[[nodiscard]] bool HasThinSheet() const { return hasThinSheet; }
 
 		/** @brief Reports whether this frame was submitted for the given frame and scope. */
 		bool Submitted(uint32_t expectedFrame, uint32_t expectedScope) const
@@ -393,6 +395,7 @@ namespace DX12Native
 		{
 			SkinPartInput skin;
 			Snapshot rigid;
+			bool casterOnly = false;
 
 			size_t Bytes() const
 			{
@@ -649,7 +652,7 @@ namespace DX12Native
 		using BindCache = std::unordered_map<uintptr_t, BindStreams>;
 
 		bool CapturePart(RE::BSGeometry* geometry, Snapshot& out, bool mover = false, SkinPartInput* deferred = nullptr,
-			const BindCache* prior = nullptr, uint32_t actorID = 0, unsigned interval = 1u)
+			const BindCache* prior = nullptr, uint32_t actorID = 0, unsigned interval = 1u, uint64_t visible = UINT64_MAX)
 		{
 			if (!geometry)
 				return false;
@@ -743,6 +746,10 @@ namespace DX12Native
 				}
 			}
 			const auto trianglesFor = [&](uint32_t i) -> std::span<const uint16_t> {
+				// Apply the same visibility to cache keys and copied index streams.
+				static_assert(kMaxPartitions <= 64);
+				if (!(visible & (uint64_t{ 1 } << i)))
+					return {};
 				const auto& part = partitions->partitions[i];
 				if (!part.triangles || part.strips)
 					return {};
@@ -973,6 +980,9 @@ namespace DX12Native
 				surface = part.skin.illumination->Decode(stream.packedUVs, stream.attributeStride, true);
 			}
 			if (surface) {
+				if (part.casterOnly)
+					for (auto& material : surface->parts)
+						material.flags |= DX12::kIlluminationCasterOnly;
 				if (!out.illumination)
 					out.illumination = std::make_shared<DX12::IlluminationCapture>();
 				out.illumination->Append(std::move(*surface), firstTriangle, firstVertex, uint32_t(out.vertices.size()) - firstVertex);
@@ -1036,8 +1046,20 @@ namespace DX12Native
 					if (!ActivePath(*geometry, nullptr, captureIllumination))
 						return true;
 					ActorPartInput part;
+					uint64_t visible = UINT64_MAX;
+					if (captureIllumination) {
+						const auto& runtime = geometry->GetGeometryRuntimeData();
+						const auto* skin = netimmerse_cast<const RE::BSDismemberSkinInstance*>(runtime.skinInstance.get());
+						if (skin && skin->skinPartition) {
+							const auto& data = skin->GetRuntimeData();
+							visible = VisibleSkinPartitions(skin->skinPartition->numPartitions, data.numPartitions, data.partitions);
+							if (!visible)
+								return true;
+						}
+						part.casterOnly = runtime.shaderProperty && !runtime.shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kZBufferWrite);
+					}
 					if (!CapturePart(geometry, part.rigid, false, &part.skin, captureIllumination ? &previous : nullptr,
-							interval > 1u ? actor->GetFormID() : 0u, interval)) {
+							interval > 1u ? actor->GetFormID() : 0u, interval, visible)) {
 						++result.rejected;
 						return true;
 					}
@@ -2073,6 +2095,7 @@ namespace DX12Native
 					if (!previous || !snapshot.illumination || !previous->SameMovingSurface(*snapshot.illumination))
 						previous = std::move(snapshot.illumination);
 					actorMaterials[group] = previous;
+					next->hasThinSheet = previous && previous->HasThinSheet();
 					next->surfaces.clear();
 					next->surfaces.push_back({ next->positions, next->indices, inputs.vertexCount, std::move(previous), false, next->bounds });
 				}
@@ -2205,7 +2228,7 @@ namespace DX12Native
 				next->surfaces.clear();
 				next->auditedMovers.clear();
 				next->rigidInstances = 0;
-				next->hasCutout = next->hasTranslucent = false;
+				next->hasCutout = next->hasTranslucent = next->hasThinSheet = false;
 				next->bounds = {};
 				constexpr auto uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 				const auto makeBuffer = [&](uint64_t bytes, D3D12_RESOURCE_STATES state, const wchar_t* name, D3D12_HEAP_TYPE heap = D3D12_HEAP_TYPE_DEFAULT) {
@@ -2245,6 +2268,7 @@ namespace DX12Native
 					instances.push_back(instance);
 					const auto bounds = rebase ? CasterBounds::Transform(actor->bounds, placement) : actor->bounds;
 					if (captureIllumination) {
+						next->hasThinSheet |= actor->HasThinSheet();
 						next->surfaces.push_back(actor->surfaces.front());
 						next->surfaces.back().bounds = bounds;
 					}
@@ -2312,6 +2336,7 @@ namespace DX12Native
 						next->hasCutout = true;
 					}
 					next->hasTranslucent |= mesh.surface.illumination && mesh.surface.illumination->HasTranslucent();
+					next->hasThinSheet |= mesh.surface.illumination && mesh.surface.illumination->HasThinSheet();
 					instance.AccelerationStructure = blas->GetGPUVirtualAddress();
 					instances.push_back(instance);
 					const auto bounds = CasterBounds::Transform(mesh.localBounds, mover.transform);

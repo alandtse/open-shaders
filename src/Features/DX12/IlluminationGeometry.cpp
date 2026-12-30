@@ -129,7 +129,7 @@ namespace DX12Native
 		HitInstance instance{ geometry, offset, uint32_t(parts.size()), 0 };
 		auto& range = coverage.ranges.emplace_back();
 		range.first = uint32_t(coverage.textures.size());
-		bool hasResponse = false;
+		bool hasResponse = false, hasThinSheet = false;
 		const auto textureRow = [&](const std::string& path, bool visible) {
 			if (path.empty())
 				return kHitNoResource;
@@ -161,7 +161,10 @@ namespace DX12Native
 				mask = textureRow(DX12::IlluminationMaskKey(windowMask), false);
 				panes[mask] = 1;
 			}
-			const bool authored = source.physical && (source.physical->params.flags & (kPhysicalMarked | kPhysicalProjected));
+			const bool legacy = source.physical && (source.physical->params.flags & (kPhysicalParallax | kPhysicalComplex));
+			if (legacy)
+				key = Util::ContentHash::CombineHashes(key, { source.responseScales, source.physical->params.flags });
+			const bool authored = legacy || (source.physical && (source.physical->params.flags & (kPhysicalMarked | kPhysicalProjected)));
 			const bool visible = authored || !source.responsePath.empty() || layer || source.Glows();
 			const auto response = source.responsePath.empty() ? kHitNoResource : textureRow(DX12::IlluminationResponseKey(source.responsePath), true);
 			const auto glow = textureRow(DX12::IlluminationMapKey(source.glowPath, DX12::IlluminationCrop::kGlowSuffix), true);
@@ -181,6 +184,7 @@ namespace DX12Native
 				part.addressFlags = source.physical->params.flags & (kPhysicalClampU | kPhysicalClampV);
 			if (authored) {
 				const auto& surface = source.physical;
+				hasThinSheet |= !layer && source.ThinSheet();
 				const auto auxiliary = [&](const std::string& path, std::string_view suffix) {
 					if (path.empty())
 						return kHitNoResource;
@@ -214,7 +218,9 @@ namespace DX12Native
 			}
 		}
 		range.count = uint32_t(coverage.textures.size()) - range.first;
-		instance.materialKey = (instance.materialKey & ~kHitHasResponse) | (hasResponse ? kHitHasResponse : 0u);
+		coverage.hasThinSheet |= hasThinSheet;
+		instance.materialKey = (instance.materialKey & ~(kHitHasResponse | kHitHasThinSheet)) |
+		                       (hasResponse ? kHitHasResponse : 0u) | (hasThinSheet ? kHitHasThinSheet : 0u);
 		instances.push_back(instance);
 	}
 

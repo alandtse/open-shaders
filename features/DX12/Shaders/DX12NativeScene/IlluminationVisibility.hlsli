@@ -26,7 +26,7 @@ struct VisibilityPayload
 
 	[shader("anyhit")] void IlluminationAnyHit(inout VisibilityPayload hit, BuiltInTriangleIntersectionAttributes attributes)
 {
-	if (!AcceptCutout(hit.surface.x != 0u, PrimitiveIndex(), attributes.barycentrics))
+	if (!AcceptCutout(hit.surface.x, PrimitiveIndex(), attributes.barycentrics))
 		IgnoreHit();
 }
 

@@ -637,6 +637,16 @@ bool IsFullShading(PS_INPUT input)
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
+
+// Keep the full cluster count for LLFDEBUG, even where no lamp light reaches the grass.
+uint GrassLampCount(uint count, float3 visibility)
+{
+#		if defined(RAYTRACED_ILLUMINATION)
+	return any(visibility) ? count : 0u;
+#		else
+	return count;
+#		endif
+}
 #	endif
 
 #	include "Common/DirectionalShadow.hlsli"
@@ -975,7 +985,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			const float localContactVisibility = ScreenSpaceShadows::GetLocalContactShadow(input.HPosition.xy, viewPosition.z, eyeIndex);
 #					endif
 			const float3 lampVisibility = DirectLighting::LampVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
-			[loop] for (uint i = 0; i < lightCount; ++i)
+			const uint lampCount = GrassLampCount(lightCount, lampVisibility);
+			[loop] for (uint i = 0; i < lampCount; ++i)
 			{
 				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(LightLimitFix::GetLightIndex(lightOffset + i), eyeIndex);
 				if (LightLimitFix::IsLightIgnoredWithoutRoom(light))
@@ -1440,7 +1451,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #					endif
 
 			const float3 lampVisibility = DirectLighting::LampVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
-			[loop] for (uint i = 0; i < lightCount; i++)
+			const uint lampCount = GrassLampCount(lightCount, lampVisibility);
+			[loop] for (uint i = 0; i < lampCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
 				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
@@ -1730,7 +1742,8 @@ PS_OUTPUT main(PS_INPUT input)
 #				endif
 
 			const float3 lampVisibility = DirectLighting::LampVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
-			[loop] for (uint i = 0; i < lightCount; i++)
+			const uint lampCount = GrassLampCount(lightCount, lampVisibility);
+			[loop] for (uint i = 0; i < lampCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
 				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);

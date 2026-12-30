@@ -1,5 +1,6 @@
 #ifndef ILLUMINATION_CUTOUT_HLSLI
 #define ILLUMINATION_CUTOUT_HLSLI
+#include "Common/IlluminationMaterialFlags.hlsli"
 #include "Common/NativeGeometryMasks.hlsli"
 
 ByteAddressBuffer StaticAlpha : register(t2, space2);
@@ -95,7 +96,7 @@ bool CutoutSample(ByteAddressBuffer tiles, HitPart part, float2 uv)
 	return alpha >= part.alphaCutoff;
 }
 
-bool AcceptCutout(bool moving, uint index, uint primitive, float2 barycentrics)
+bool AcceptCutout(bool moving, uint index, uint primitive, float2 barycentrics, bool caster = true)
 {
 	if (index >= (moving ? MovingCount : StaticCount))
 		return false;
@@ -109,6 +110,8 @@ bool AcceptCutout(bool moving, uint index, uint primitive, float2 barycentrics)
 		instance = StaticDirectory.Load<HitInstance>(address);
 		part = FindPart(StaticDirectory, instance, StaticCount, primitive);
 	}
+	if (!caster && (part.flags & kIlluminationCasterOnly))
+		return false;
 	// A single actor BLAS may contain both solid equipment and cutout hair.
 	if (!part.alphaCutoff)
 		return true;
@@ -121,9 +124,10 @@ bool AcceptCutout(bool moving, uint index, uint primitive, float2 barycentrics)
 }
 
 #if defined(RTI_PIPELINE)
-bool AcceptCutout(bool moving, uint primitive, float2 barycentrics)
+bool AcceptCutout(uint movingMask, uint primitive, float2 barycentrics)
 {
-	return AcceptCutout(moving, moving ? InstanceIndex() : InstanceID(), primitive, barycentrics);
+	const bool moving = movingMask != 0;
+	return AcceptCutout(moving, moving ? InstanceIndex() : InstanceID(), primitive, barycentrics, (movingMask & kDynamicCaster) != 0);
 }
 #endif
 #endif

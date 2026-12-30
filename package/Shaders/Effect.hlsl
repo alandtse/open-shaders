@@ -1225,6 +1225,10 @@ PS_OUTPUT ShadeEffect(PS_INPUT input, bool sampleDistantShadow)
 
 	const float3 lampVisibility = DirectLighting::LampVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz,
 		totalLightCount && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
+#			if defined(RAYTRACED_ILLUMINATION)
+	if (!any(lampVisibility))
+		totalLightCount = 0;
+#			endif
 	[loop] for (uint i = 0; i < totalLightCount; i++)
 	{
 		LightLimitFix::Light light;

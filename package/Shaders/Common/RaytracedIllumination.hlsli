@@ -16,12 +16,21 @@ namespace DX12Native
 	RTI_CONST kIlluminationGroup = 8u;
 	RTI_CONST kIlluminationCacheSide = 512u;
 	RTI_CONST kIlluminationCacheLayers = 4u;
+	RTI_CONST kOpacitySide = 128u;
+	RTI_CONST kOpacityFirstRow = kIlluminationCacheSide + 1u;
+	RTI_CONST kMaterialCacheHeight = kOpacityFirstRow + kOpacitySide * kOpacitySide / kIlluminationCacheSide;
 	RTI_CONST kIlluminationInputLayers = 3u;
 	RTI_CONST kIlluminationRRInputLayers = 6u;
 	RTI_CONST kIlluminationMaterialLayers = 7u;
 	RTI_CONST kMaterialControl = 1u << 3u;
 	// ReceiverControls.x stores the signal mask (including AO at bit 8) below the view.
 	RTI_CONST kMaterialViewShift = 16u;
+	RTI_CONST kMaterialParallax = 1u;
+	RTI_CONST kMaterialComplex = 2u;
+	RTI_CONST kMaterialHeightBlend = 4u;
+	RTI_CONST kMaterialHeightShadows = 8u;
+	RTI_CONST kMaterialWarpingFix = 16u;
+	RTI_CONST kMaterialTerrainParallax = 32u;
 	RTI_CONST kViewAlbedo = 1u;
 	RTI_CONST kViewMetallic = 2u;
 	RTI_CONST kViewRoughness = 3u;
@@ -31,6 +40,7 @@ namespace DX12Native
 	RTI_CONST kViewMip = 7u;
 	RTI_CONST kViewFallback = 8u;
 	RTI_CONST kViewHeight = 9u;
+	RTI_CONST kViewPrimaryMatch = 10u;
 	RTI_CONST kIlluminationWaterAreas = 8u;
 RTI_CONST kWaterTileAxis = 8u;
 RTI_CONST kWaterTileCount = kWaterTileAxis * kWaterTileAxis;
@@ -40,6 +50,12 @@ RTI_CONST kWaterTileCount = kWaterTileAxis * kWaterTileAxis;
 #else
 namespace RaytracedIllumination
 {
+	uint2 OpacityTexel(uint2 p)
+	{
+		const uint index = p.y * kOpacitySide + p.x;
+		return uint2(index % kIlluminationCacheSide, kOpacityFirstRow + index / kIlluminationCacheSide);
+	}
+
 	static const uint kRadiance = 0u;
 	static const uint kSurface = 1u;
 	static const uint kWater = 2u;

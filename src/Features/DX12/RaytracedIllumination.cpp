@@ -145,7 +145,7 @@ namespace DX12Native
 				const bool reflect = (active & kHitReflection) != 0;
 				const bool radiance = materials || (active & (kHitGI | kHitReflection)) != 0;
 				const uint64_t pixelBytes = 8 * (layers + uint32_t(bounce) + uint32_t(reflect) + uint32_t(guides));
-				constexpr uint64_t kCacheBytes = sizeof(uint32_t) * kIlluminationCacheLayers * kIlluminationCacheSide * (kIlluminationCacheSide + 1);
+				constexpr uint64_t kCacheBytes = sizeof(uint32_t) * kIlluminationCacheLayers * kIlluminationCacheSide * kMaterialCacheHeight;
 				const auto budget = VideoMemoryBudget::Query(device, 0).effectiveBytes;
 				const auto required = pixelBytes * w * h + (radiance ? kCacheBytes : 0);
 				physical = materials && required + sizeof(uint16_t) * 4ull * (kIlluminationMaterialLayers - layers) * w * h <= budget;
@@ -171,7 +171,7 @@ namespace DX12Native
 						D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"RaytracedIllumination::HitDistances");
 				}
 				desc.Width = kIlluminationCacheSide;
-				desc.Height = kIlluminationCacheSide + 1;
+				desc.Height = kMaterialCacheHeight;
 				desc.Format = DXGI_FORMAT_R32_UINT;
 				cache = wrap(kIlluminationCacheLayers, "RaytracedIllumination::RadianceCache", radiance);
 
@@ -657,6 +657,8 @@ namespace DX12Native
 			barriers[0].Transition.StateBefore = barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
 			targets.outputs = { (plan.active & (kHitGI | kHitAO)) ? targets.diffuse->srv : nullptr,
 				(plan.active & kHitReflection) ? targets.specular->srv : nullptr, targets.receivers->srv, settings.TraceGI() };
+			if (materialPipeline && targets.physical && targets.width >= kOpacitySide && targets.height >= kOpacitySide)
+				targets.outputs.opacity = targets.cache->srv;
 			if (targets.distances) {
 				const D3D12_RESOURCE_BARRIER ready[]{
 					CD3DX12_RESOURCE_BARRIER::UAV(targets.diffuse->resource.get()),
@@ -713,6 +715,7 @@ namespace DX12Native
 		static_assert(FORWARD_RECEIVER_SLOT + 1 == FORWARD_ILLUMINATION_SLOT);
 		ID3D11ShaderResourceView* surfaces[]{ forwardGI ? receivers : nullptr, forwardGI ? diffuse : nullptr };
 		globals::d3d::context->PSSetShaderResources(FORWARD_RECEIVER_SLOT, UINT(std::size(surfaces)), surfaces);
+		globals::d3d::context->PSSetShaderResources(FORWARD_OPACITY_SLOT, 1, &opacity);
 	}
 
 	ID3D11ShaderResourceView* IlluminationPass::Controls(const DX12::IlluminationSettings& settings)
@@ -723,7 +726,7 @@ namespace DX12Native
 			return nullptr;
 		const DX12::IlluminationPlan plan(settings);
 		static_assert((kMaterialControl & kHitSignals) == 0 && (kMaterialControl | kHitSignals) < (1u << kMaterialViewShift));
-		static_assert(DX12::IlluminationSettings::kLastMaterialView == kViewHeight);
+		static_assert(DX12::IlluminationSettings::kLastMaterialView == kViewPrimaryMatch);
 		const auto flags = plan.active | (settings.NeedsMaterials() ? kMaterialControl : 0u) | (settings.materialView << kMaterialViewShift);
 		const std::array<uint32_t, 4> values{ flags, std::bit_cast<uint32_t>(settings.maxRoughness),
 			settings.OcclusionFlags(), plan.quarter & plan.checker };

@@ -146,7 +146,8 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	float3 specularColor = PreExposure::Decode(SpecularTexture[dispatchID.xy]);
 	float3 albedo = AlbedoTexture[dispatchID.xy];
 #if defined(SSGI) || defined(RAYTRACED_ILLUMINATION) || defined(DEBUG)
-	const bool subsurfaceSkin = MasksTexture[dispatchID.xy].x > 0.0;
+	const float3 rasterMasks = MasksTexture[dispatchID.xy];
+	const bool subsurfaceSkin = rasterMasks.x > 0.0;
 	const float masks2AO = 1.0 - Masks2Texture[dispatchID.xy].x;
 	if (subsurfaceSkin)
 		albedo *= masks2AO;
@@ -239,13 +240,18 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	float3 nativeDiffuse = 0;
 	bool nativeResponse = false;
 	bool physicalLighting = false;
+	float receiverDepth = 0;
+	bool validReceiver = false;
 	float3 physicalAmbient = 0;
 	float4 materialPreview = 0;
-	[branch] if (receiverControls.x & (kHitSignals | kMaterialControl)) {
+	[branch] if (rasterDistance > 0 && (receiverControls.x & (kHitSignals | kMaterialControl))) {
 		const float4 surface = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kSurface, 0));
 		const float4 water = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kWater, 0));
-		const float distanceToEye = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kRadiance, 0)).a + water.z;
-		if (water.w == 0 && IlluminationReceiver::Matches(rasterDistance, distanceToEye)) {
+		const float4 radiance = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kRadiance, 0));
+		receiverDepth = radiance.a + water.z;
+		const bool depthMatches = IlluminationReceiver::Matches(rasterDistance, receiverDepth);
+		validReceiver = depthMatches && any(surface.xyz != 0);
+		if (water.w == 0 && depthMatches) {
 			nativeResponse = RaytracedIllumination::HasOpaqueResponse(water);
 			float4 response = 0;
 			[branch] if (nativeResponse) {
@@ -259,7 +265,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 					const float4 resolved = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kMaterialLighting, 0));
 					physicalLighting = resolved.w == RaytracedIllumination::kPhysicalLighting;
 					if (physicalLighting) {
-						color = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kRadiance, 0)).rgb;
+						color = radiance.rgb;
 						physicalAmbient = resolved.rgb;
 						normalWS = surface.xyz;
 					}
@@ -277,12 +283,23 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 					rayReflectance = ReflectanceTexture[dispatchID.xy] * reflectionWeight;
 				}
 			}
+		} else if (water.w == 0 && (receiverControls.x & kHitReflection)) {
+			// A stale pose must not erase the visible material's environment response.
+			// Never import a reflected sample, AO or GI belonging to the other depth.
+			const uint controls = SharedData::lightLimitFixSettings.ReflectionControls;
+			const float3 lobe = ReflectanceTexture[dispatchID.xy];
+			rayGloss = RaytracedIllumination::ReflectionGloss(glossiness, controls);
+			if (all(isfinite(lobe)) && 1 - rayGloss <= asfloat(receiverControls.y)) {
+				reflectionWeight = RaytracedIllumination::OpaqueReflectionWeight(lobe, rayGloss, controls);
+				rayReflectance = lobe * reflectionWeight;
+			}
 		}
 	}
 	if (physicalLighting || any(albedo > 0) || any(rayReflectance > 0)) {
 		RaytracedIllumination::Lighting light = (RaytracedIllumination::Lighting)0;
-		[branch] if (receiverControls.x & kHitSignals)
-			light = RaytracedIllumination::Resolve(dispatchID.xy, normalWS, rayGloss, rasterDistance, reflectionWeight > 0);
+		const uint signals = (receiverControls.x & (kHitGI | kHitAO)) | (reflectionWeight > 0 ? kHitReflection : 0u);
+		[branch] if (validReceiver && signals)
+			light = RaytracedIllumination::Resolve(dispatchID.xy, normalWS, rayGloss, receiverDepth, signals, receiverControls.w);
 		[branch] if ((receiverControls.z & kHitScreenAO) && rasterDistance > 0 && rasterDistance < RaytracedIllumination::kMaxDistance) {
 			const float radius = max(1u, (receiverControls.z >> kHitAORadiusShift) & kHitAOQuantization);
 			const float strength = float(receiverControls.z >> kHitAOStrengthShift) / kHitAOQuantization;
@@ -291,14 +308,18 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		float3 receiver = nativeDiffuse;
 		[branch] if (!nativeResponse)
 			receiver = Color::IrradianceToLinear(albedo);
-		// Masks.z carries raster ambient luminance. Never occlude the direct or specular terms.
 		if (light.occlusion > 0) {
-			const float3 ambient = Color::Ambient(max(0, SharedData::GetAmbient(normalWS))) * albedo;
-			const float luminance = Color::RGBToYCoCg(ambient).x;
-			const float3 contribution = min(max(0, diffuseColor), ambient * saturate(MasksTexture[dispatchID.xy].z / max(luminance, EPSILON_DIVISION)));
+			float3 ambientContribution = physicalAmbient;
+			[branch] if (!physicalLighting) {
+				// Masks.z carries raster ambient luminance. Never occlude the direct or specular terms.
+				const float3 ambient = Color::Ambient(max(0, SharedData::GetAmbient(normalWS))) * albedo;
+				const float luminance = Color::RGBToYCoCg(ambient).x;
+				const float3 contribution = min(max(0, diffuseColor), ambient * saturate(rasterMasks.z / max(luminance, EPSILON_DIVISION)));
+				ambientContribution = Color::IrradianceToLinear(contribution);
+			}
 			const float vertexAO = subsurfaceSkin ? 1 : masks2AO;
 			const float visibility = saturate((1 - light.occlusion) / max(vertexAO, EPSILON_DIVISION));
-			color -= (physicalLighting ? physicalAmbient : Color::IrradianceToLinear(contribution)) * (1 - MultiBounceAO(saturate(receiver), visibility));
+			color -= ambientContribution * (1 - MultiBounceAO(saturate(receiver), visibility));
 		}
 		color += light.diffuse * receiver;
 
@@ -492,7 +513,18 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	}
 
 #if defined(RAYTRACED_ILLUMINATION)
-	if ((receiverControls.x >> kMaterialViewShift) && rasterDistance > 0)
+	const uint materialView = receiverControls.x >> kMaterialViewShift;
+	[branch] if (materialView == kViewPrimaryMatch) {
+		// Unmatched pixels still need the diagnostic even when they could not carry lighting.
+		[branch] if (!nativeResponse || !(receiverControls.x & kMaterialControl)) {
+			uint width, height, layers;
+			RaytracedIllumination::Receivers.GetDimensions(width, height, layers);
+			if (layers >= kIlluminationMaterialLayers)
+				materialPreview = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kMaterialLighting, 0));
+		}
+		if (materialPreview.w == RaytracedIllumination::kMaterialPreview || rasterDistance > 0)
+			color = materialPreview.w == RaytracedIllumination::kMaterialPreview ? materialPreview.rgb : float3(1, 0, 1);
+	} else if (materialView && rasterDistance > 0)
 		color = materialPreview.w > 0 ? materialPreview.rgb : float3(1, 0, 1);
 	uint2 coverageSize;
 	CoverageDepth.GetDimensions(coverageSize.x, coverageSize.y);

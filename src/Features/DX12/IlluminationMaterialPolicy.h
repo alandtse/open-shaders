@@ -20,6 +20,23 @@ namespace DX12
 		return path;
 	}
 
+	/** @brief Keep legacy slot 5 separate from RMAOS, including when a swap has released its texture set. */
+	[[nodiscard]] inline bool IlluminationLegacyMap(std::string_view name)
+	{
+		constexpr std::string_view extension = ".dds", response = "_rmaos.dds";
+		return name.size() > extension.size() && Util::IEquals(name.substr(name.size() - extension.size()), extension) &&
+		       (name.size() < response.size() || !Util::IEquals(name.substr(name.size() - response.size()), response));
+	}
+
+	/** @brief Match ShininessToRoughness and the unit-gloss peak of LegacyF0 on unmarked materials. */
+	[[nodiscard]] inline std::array<float, 2> IlluminationLegacyResponse(bool specular, float power, float strength)
+	{
+		constexpr float kDielectric = 0.04f, kMaximum = 0.95f;
+		if (!specular || !std::isfinite(power) || !std::isfinite(strength))
+			return { 1.f, 0.f };
+		return { std::sqrt(std::sqrt(2.f / (std::max(power, 0.f) + 2.f))), std::clamp(strength * kDielectric, 0.f, kMaximum) };
+	}
+
 	/** @brief Test the current draw. The frame-wide activeReflections latch stays set after cubemap capture. */
 	template <class DrawState>
 	[[nodiscard]] constexpr bool IsIlluminationWorldDraw(const DrawState& state)

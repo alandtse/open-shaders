@@ -81,7 +81,10 @@ struct MaterialProperties
 #ifdef SSPP_ACTOR_COATINGS
 	float ActorCoatingCoverage;
 #endif
-#if defined(TRUE_PBR) || defined(PBR_MATO) || defined(CS_SKIN_SHADING)
+#if defined(RAYTRACED_ILLUMINATION) && defined(LIGHTING) && defined(NATIVE_LLF) && defined(DEFERRED) && defined(VANILLA_FRESNEL) && !defined(TRUE_PBR) && !defined(PBR_MATO) && !defined(CS_SKIN_SHADING) && !defined(CS_HAIR_SHADING) && !defined(LOD)
+#	define SHARED_VANILLA_GGX
+#endif
+#if defined(TRUE_PBR) || defined(PBR_MATO) || defined(CS_SKIN_SHADING) || defined(SHARED_VANILLA_GGX)
 	float3 DirectSpecularEnergyCompensation;
 #endif
 #if !defined(TRUE_PBR)

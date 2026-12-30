@@ -6,6 +6,8 @@
 #include "../Utils/UI.h"
 
 #include "EngineFixes/LandscapeSeamsFix.h"
+#include "Features/DX12/DX12Control.h"
+#include "Features/DX12/IlluminationMaterialPolicy.h"
 #include "Features/FurShells.h"
 #include "Features/LODBlending.h"
 #include "Features/LinearLighting.h"
@@ -297,13 +299,20 @@ void ExtendedMaterials::PrepareHeightPyramids(ID3D11DeviceContext* context)
 	const Technique technique = SIE::ShaderCache::GetLightingTechnique(descriptor);
 	const bool truePbr = (descriptor & static_cast<uint32_t>(Flag::TruePbr)) != 0;
 	auto& permutation = state->permutationData;
+	// Match Lighting.hlsl's nativeExtended path. The marker aliases the first landscape layer,
+	// and direct visibility can be unavailable even in a raytraced illumination session.
+	const bool nativeExtended = (permutation.ExtraFeatureDescriptor & DX12::kIlluminationExtendedDraw) &&
+	                            (technique == Technique::Parallax || technique == Technique::ParallaxOcc || technique == Technique::Envmap) &&
+	                            !truePbr && !(descriptor & static_cast<uint32_t>(Flag::WorldMap)) && state->customPixelShader &&
+	                            (state->modifiedPixelDescriptor & static_cast<uint32_t>(Flag::Deferred)) &&
+	                            DX12::IsIlluminationWorldDraw(*state) && globals::features::dx12Control.ReplacesShadowMaps();
 	GET_INSTANCE_MEMBER(PSTexture, globals::game::shadowState)
 	auto boundSRV = [&](uint32_t slot) { return Util::AsReal(PSTexture[slot]); };
 
 	// Sources this draw does not resolve stay on slice 0 (full range).
 	uint16_t slices[8]{};
 	// Landscape parallax traces the terrain virtual texture's height layer, so landscape draws resolve no pyramids.
-	if (technique != Technique::MTLand && technique != Technique::MTLandLODBlend) {
+	if (!nativeExtended && technique != Technique::MTLand && technique != Technique::MTLandLODBlend) {
 		if (settings.EnableParallax) {
 			if (truePbr) {
 				slices[0] = heightPyramids.Acquire(boundSRV(4), 0);

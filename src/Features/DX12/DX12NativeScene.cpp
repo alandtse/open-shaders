@@ -868,6 +868,26 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	}
 }
 
+void DX12NativeScene::UpdateRasterAO(bool compositeReady, bool tracedAOReady)
+{
+	const bool replace = frameIllumination.ReplacesVanillaAO(compositeReady, tracedAOReady) &&
+	                     IsWorldCameraContext() && !globals::state->IsFlatWorldMapOpen();
+	if (!replace && !suppressedAO)
+		return;
+	// Match ScreenSpaceGI's live switch without touching the INI or the fog/depth shaders.
+	auto* manager = RE::ImageSpaceManager::GetSingleton();
+	auto* sao = manager ? manager->GetRuntimeData().BSImagespaceShaderISSAOBlurH : nullptr;
+	if (sao != suppressedAO)
+		suppressedAO = nullptr;
+	if (replace && sao && sao->enableSAO) {
+		suppressedAO = sao;
+		sao->enableSAO = false;
+	} else if (!replace && suppressedAO) {
+		sao->enableSAO = true;
+		suppressedAO = nullptr;
+	}
+}
+
 DX12Native::IlluminationPass* DX12NativeScene::SubmitIllumination(DX12Native::IlluminationInputs inputs)
 {
 	if (!IsNativeFrameReady() || !IsWorldCameraContext() || !backend || !shareReceiver || (!frameIllumination.NeedsMaterials() && !frameIllumination.TraceAO()))

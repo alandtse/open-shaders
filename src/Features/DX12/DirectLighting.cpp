@@ -59,6 +59,7 @@ namespace DX12Native
 			MovingAlpha,
 			PreviousLamps,
 			CoarseLights,
+			PrimaryRecords,
 			RootCount
 		};
 
@@ -100,7 +101,7 @@ namespace DX12Native
 			DX12::NativeFilterSettings filter;
 			std::array<uint32_t, 2> reserved;
 			uint32_t publishRaw, warmVolume, volumeCount, exposedVolume;
-			uint32_t changedOccluders, suppressMovingContacts, padding[2];
+			uint32_t changedOccluders, suppressMovingContacts, hasThinSheets, padding;
 		};
 		static_assert(sizeof(Constants) % 16 == 0);
 
@@ -364,6 +365,7 @@ namespace DX12Native
 		params[MovingAlpha].InitAsShaderResourceView(3, 2);
 		params[PreviousLamps].InitAsShaderResourceView(9);
 		params[CoarseLights].InitAsShaderResourceView(10);
+		params[PrimaryRecords].InitAsShaderResourceView(11);
 		const CD3DX12_ROOT_SIGNATURE_DESC signature(RootCount, params);
 		winrt::com_ptr<ID3DBlob> serialized, errors;
 		DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put()));
@@ -748,13 +750,18 @@ namespace DX12Native
 			}
 			if (settings.colouredShadows)
 				constants.glass = (geometry && scene.inputs->translucent ? kDirectStaticGlass : 0u) | (moving && moving->HasTranslucent() ? kDirectMovingGlass : 0u);
-			const auto surfaces = moving && (moving->HasCutout() || moving->HasTranslucent()) ? std::span(moving->surfaces) : std::span<const CharacterSurface>{};
+			auto* primary = slot.receiver->materialHits.get();
+			const bool needMoving = moving && (moving->HasCutout() || moving->HasTranslucent() || (primary && moving->HasThinSheet()));
+			const auto surfaces = needMoving ? std::span(moving->surfaces) : std::span<const CharacterSurface>{};
 			constants.movingCount = uint32_t(surfaces.size());
 			const CD3DX12_CPU_DESCRIPTOR_HANDLE pages(slot.heap->GetCPUDescriptorHandleForHeapStart(), kViews,
 				device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV));
 			const auto dynamic = slot.hits.BindGeometry(device, pages, geometry, surfaces, false, true)->GetGPUVirtualAddress();
 			const auto& cutouts = *slot.receiver->cutouts;
 			auto* tiles = atlas.Update(device, list, slot.hits, scene.scope, geometry, *cutouts.textures);
+			constants.hasThinSheets = primary && ((geometry && geometry->coverage.hasThinSheet) ||
+			                                     (constants.movingCount && slot.hits.movingCoverage.hasThinSheet));
+			list->SetComputeRootShaderResourceView(PrimaryRecords, constants.hasThinSheets ? primary->GetGPUVirtualAddress() : dynamic);
 			list->SetComputeRootShaderResourceView(StaticHits, geometry ? geometry->directory->GetGPUVirtualAddress() : dynamic);
 			list->SetComputeRootShaderResourceView(MovingHits, dynamic);
 			cutouts.Bind(list, StaticAlpha, dynamic);
@@ -846,7 +853,15 @@ namespace DX12Native
 				list->SetComputeRoot32BitConstants(Filter, sizeof(pass) / sizeof(uint32_t), &pass, 0);
 				screen(Denoise);
 			};
+			if (constants.hasThinSheets) {
+				const auto ready = CD3DX12_RESOURCE_BARRIER::Transition(receiver.materialHits.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				list->ResourceBarrier(1, &ready);
+			}
 			screen(Trace);
+			if (constants.hasThinSheets) {
+				const auto release = CD3DX12_RESOURCE_BARRIER::Transition(receiver.materialHits.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+				list->ResourceBarrier(1, &release);
+			}
 #ifdef TRACY_ENABLE
 			slot.timing.Mark(list, DirectTiming::VisibilityReady);
 #endif

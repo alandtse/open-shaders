@@ -1,7 +1,7 @@
 #include "IlluminationMaterialLoader.h"
 
 #include "Globals.h"
-#include "IlluminationCapture.h"
+#include "IlluminationMaterialCapture.h"
 #include "RE/B/BGSTextureSet.h"
 #include "RE/T/TESDataHandler.h"
 #include "RE/T/TESLandTexture.h"
@@ -141,6 +141,32 @@ namespace DX12
 		{
 			const auto* raw = set ? set->GetTexturePath(slot) : nullptr;
 			auto path = raw ? Util::NormalizeTexturePath(raw) : std::string{};
+			return Util::IsValidTexturePath(path) ? path : std::string{};
+		}
+
+		IlluminationLegacyInput ExtendedInput(const RE::BSShaderProperty& property, const RE::BSLightingShaderMaterialBase& lighting,
+			const RE::BSGeometry* geometry)
+		{
+			const auto input = IlluminationLegacySlot(lighting);
+			constexpr float kOpaqueAlpha = 0.999f;
+			if (!input.flag || lighting.materialAlpha < kOpaqueAlpha || property.alpha < kOpaqueAlpha ||
+				property.flags.any(Flag::kVertexLighting, Flag::kFace, Flag::kFaceGenRGBTint, Flag::kModelSpaceNormals, Flag::kTreeAnim,
+					Flag::kEyeReflect, Flag::kHairTint, Flag::kDecal, Flag::kDynamicDecal, Flag::kMultiLayerParallax, Flag::kRefraction,
+					Flag::kTempRefraction, Flag::kLODObjects, Flag::kHDLODObjects))
+				return {};
+			if (geometry) {
+				const auto& alpha = geometry->GetGeometryRuntimeData().alphaProperty;
+				const auto* name = geometry->name.c_str();
+				if ((alpha && alpha->GetAlphaBlending()) || (input.flag == kPhysicalComplex && name && Util::IContains(name, "eye")))
+					return {};
+			}
+			return input;
+		}
+
+		std::string LivePath(const RE::NiSourceTexture* texture)
+		{
+			const auto* name = texture ? texture->name.c_str() : nullptr;
+			auto path = name ? Util::NormalizeTexturePath(name) : std::string{};
 			return Util::IsValidTexturePath(path) ? path : std::string{};
 		}
 
@@ -488,6 +514,23 @@ namespace DX12
 		return IlluminationTextureSet(skyrim_cast<RE::BGSTextureSet*>(textures)) != nullptr;
 	}
 
+	bool IsIlluminationExtendedDraw(const RE::BSGeometry* geometry)
+	{
+		const auto* property = geometry ? geometry->GetGeometryRuntimeData().shaderProperty.get() : nullptr;
+		if (!property || !property->material || property->material->GetType() != RE::BSShaderMaterial::Type::kLighting)
+			return false;
+		const auto& lighting = *static_cast<const RE::BSLightingShaderMaterialBase*>(property->material);
+		const auto input = ExtendedInput(*property, lighting, geometry);
+		if (!input.flag)
+			return false;
+		if (const auto* name = input.texture ? input.texture->name.c_str() : nullptr; name && *name)
+			return IlluminationLegacyMap(name);
+		const auto linked = lighting.GetTextureSet();
+		auto* textures = linked ? netimmerse_cast<RE::BSTextureSet*>(static_cast<RE::NiObject*>(linked.get())) : nullptr;
+		const auto* name = textures ? textures->GetTexturePath(input.flag == kPhysicalComplex ? kResponse : kHeight) : nullptr;
+		return name && IlluminationLegacyMap(name);
+	}
+
 	void CaptureIlluminationLayer(IlluminationPart& part, RE::BGSTextureSet* set)
 	{
 		if (!set && indexed.load() && !part.path.empty()) {
@@ -557,7 +600,22 @@ namespace DX12
 		}
 		const auto projection = placement ? placement->projection : FormTag(geometry, ProjectionTag());
 		const bool authored = nif || config || !part.responsePath.empty();
-		uint32_t flags = authored ? kPhysicalMarked : 0u;
+		const auto legacy = !authored && !decal && !(part.flags & kIlluminationTranslucent) ?
+		                        ExtendedInput(property, lighting, geometry) : IlluminationLegacyInput{};
+		std::string height;
+		if (legacy.flag) {
+			const bool complex = legacy.flag == kPhysicalComplex;
+			if (swap) {
+				height = complex ? swap->response : swap->auxiliary.heightPath;
+			} else {
+				height = LivePath(legacy.texture);
+				if (height.empty())
+					height = SlotPath(textures, complex ? kResponse : kHeight);
+			}
+			if (!IlluminationLegacyMap(height))
+				height.clear();
+		}
+		uint32_t flags = authored ? kPhysicalMarked : (!height.empty() ? legacy.flag : 0u);
 		if (!(lighting.textureClampMode & kWrapU))
 			flags |= kPhysicalClampU;
 		if (!(lighting.textureClampMode & kWrapV))
@@ -604,7 +662,19 @@ namespace DX12
 		if (decal || property.flags.any(Flag::kDecal, Flag::kDynamicDecal))
 			flags |= kPhysicalDecal;
 		physical->params.flags = flags;
-		PackSurface(part, *physical, data);
+		if (!height.empty()) {
+			const auto& rgb = lighting.specularColor;
+			const auto response = IlluminationLegacyResponse(property.flags.any(Flag::kSpecular), lighting.specularPower,
+				lighting.specularColorScale * std::max({ rgb.red, rgb.green, rgb.blue }));
+			part.responseScales = PackHitUV({ response[0], response[1] });
+			physical->params.heightOffset = PackHitUV({ 1.f, Bounded(legacy.environmentScale, kMaxColorScale) });
+			physical->heightPath = std::move(height);
+			physical->normalPath = swap ? swap->auxiliary.normalPath : LivePath(lighting.normalTexture.get());
+			if (!swap && physical->normalPath.empty())
+				physical->normalPath = SlotPath(textures, kNormal);
+		} else {
+			PackSurface(part, *physical, data);
+		}
 		if (projection && indexed.load()) {
 			if (const auto it = registry.projections.find(projection); it != registry.projections.end())
 				PackProjection(physical->params, it->second);

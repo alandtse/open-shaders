@@ -76,15 +76,21 @@ float3 LampArrival(float3 world, float3 direction, float distance, float clearan
 	return LampRayTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, ray, clearance, reference, MovingMin, MovingMax, GlassScenes());
 }
 
+float3 VisibilityOrigin(float3 front, SurfaceFrame f, bool sheet, float3 direction)
+{
+	return sheet && dot(f.n, direction) < 0 ? f.world - f.n * kNativeRayMinDistance : front;
+}
+
 float3 ShadeBounceLights(float3 world, float3 n, float lampChoice, SurfaceFrame f, PhysicalSurface m, bool physical, bool reflection)
 {
 	const SurfaceEnergy energy = ResolveEnergy(m, f.v);
+	const bool sheet = physical && ThinSheet(m);
 	float3 value = physical ? MaterialAmbient(m, energy, f.v, reflection ? 1 : 0) : m.base * AmbientCube(n);
 	const float3 sun = LightingVector(kHitAmbientAxes);
 	const float3 directional = LightingVector(kHitAmbientAxes + 1);
 	const float3 sunResponse = physical ? PhysicalDirect(m, energy, f, sun, 0, 1, reflection) : m.base * saturate(dot(n, sun));
 	[branch] if (any(sunResponse > 0) && any(directional > 0))
-		value += sunResponse * directional * SunArrival(world, sun);
+		value += sunResponse * directional * SunArrival(VisibilityOrigin(world, f, sheet, sun), sun);
 
 	PhysicalLamps lamps = GatherSurfaceLights(world);
 	const uint count = lamps.count;
@@ -123,7 +129,8 @@ float3 ShadeBounceLights(float3 world, float3 n, float lampChoice, SurfaceFrame 
 	}
 	// A sampled lamp stands for all of them, so its light is divided by the chance of picking it.
 	[branch] if (chosenScore > 0)
-		value += chosen * (sampled ? total / chosenScore : 1.0f) * LampArrival(world, chosenDirection, chosenDistance, chosenClearance, chosenReference);
+		value += chosen * (sampled ? total / chosenScore : 1.0f) *
+			LampArrival(VisibilityOrigin(world, f, sheet, chosenDirection), chosenDirection, chosenDistance, chosenClearance, chosenReference);
 	return value;
 }
 

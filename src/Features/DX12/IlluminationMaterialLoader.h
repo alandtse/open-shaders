@@ -37,6 +37,8 @@ namespace DX12
 	[[nodiscard]] bool IlluminationMaterialsReady();
 	[[nodiscard]] const TruePBR::PBRTextureSetData* IlluminationTextureSet(const RE::BGSTextureSet* set);
 	[[nodiscard]] bool IsIlluminationPhysicalDraw(const RE::BSGeometry* geometry);
+	/** @brief True for opaque legacy draws with a height or environment mask available to native shading. */
+	[[nodiscard]] bool IsIlluminationExtendedDraw(const RE::BSGeometry* geometry);
 
 	/** @brief Capture one resolved land layer, falling back only when the diffuse lookup is unambiguous. */
 	void CaptureIlluminationLayer(IlluminationPart& part, RE::BGSTextureSet* set);

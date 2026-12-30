@@ -18,7 +18,7 @@ struct IlluminationPayload
 
 	[shader("anyhit")] void IlluminationAnyHit(inout IlluminationPayload hit, BuiltInTriangleIntersectionAttributes attributes)
 {
-	if (!AcceptCutout(hit.instance != 0u, PrimitiveIndex(), attributes.barycentrics))
+	if (!AcceptCutout(hit.instance, PrimitiveIndex(), attributes.barycentrics))
 		IgnoreHit();
 }
 
@@ -43,7 +43,7 @@ struct OcclusionPayload
 }
 
 [shader("anyhit")] void DistanceAnyHit(inout OcclusionPayload hit, BuiltInTriangleIntersectionAttributes attributes) {
-	if (!AcceptCutout(hit.distance < 0, PrimitiveIndex(), attributes.barycentrics))
+	if (!AcceptCutout(hit.distance < 0 ? kDynamicReceiver : 0u, PrimitiveIndex(), attributes.barycentrics))
 		IgnoreHit();
 }
 
@@ -65,7 +65,7 @@ void Closest(RaytracingAccelerationStructure scene, RayDesc ray, uint mask, bool
 {
 	IlluminationPayload candidate = (IlluminationPayload)0;
 	// This field selects the hit directory until the closest hit writes its row.
-	candidate.instance = moving ? 1u : 0u;
+	candidate.instance = mask & kMovingGeometry;
 	TraceRay(scene, RAY_FLAG_NONE, mask, 0, 0, 0, ray, candidate);
 	if (candidate.distance != kIlluminationMiss && candidate.distance < hit.distance) {
 		hit.distance = candidate.distance;

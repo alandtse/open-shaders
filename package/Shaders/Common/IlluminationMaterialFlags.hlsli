@@ -26,9 +26,15 @@ namespace DX12
 	MATERIAL_FLAG kIlluminationDryMask = 4u;
 	MATERIAL_FLAG kIlluminationVegetationMask = 6u;
 	MATERIAL_FLAG kIlluminationBloodMask = 8u;
+	MATERIAL_FLAG kIlluminationExtendedMask = 10u;
+	MATERIAL_FLAG kIlluminationExtendedBloodMask = 12u;
 	MATERIAL_FLAG kIlluminationPhysicalDraw = 1u << 24;
 	MATERIAL_FLAG kIlluminationPhysicalLayer = 1u << 25;
+	// Only non-landscape permutations read this bit as an extended material.
+	MATERIAL_FLAG kIlluminationExtendedDraw = kIlluminationPhysicalLayer;
 	MATERIAL_FLAG kIlluminationPhysicalLayerMask = 63u * kIlluminationPhysicalLayer;
+	// A non-depth-writing actor part can block light, but cannot own a camera or bounce hit.
+	MATERIAL_FLAG kIlluminationCasterOnly = 1u << 31;
 	MATERIAL_FLAG kIlluminationOpacityScale = 255u;
 
 #ifdef __cplusplus

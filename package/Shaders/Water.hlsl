@@ -1490,11 +1490,18 @@ PS_OUTPUT main(PS_INPUT input)
 
 #				if defined(LIGHT_LIMIT_FIX)
 	uint lightCount = 0;
+	float3 lampVisibility = 1.0;
 
 	uint clusterIndex = 0;
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WPosition.xyz, eyeIndex, clusterIndex)) {
 		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 		lightCount = clusterGrid.lightCount;
+		lampVisibility = DirectLighting::LampVisibility(input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz,
+			lightCount && inWorld && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
+#					if defined(RAYTRACED_ILLUMINATION)
+		if (!any(lampVisibility))
+			lightCount = 0;
+#					endif
 		uint lightOffset = clusterGrid.offset;
 #					if !defined(NATIVE_LLF)
 		// Shadow-sampling setup shared by every light this pixel considers below, matching
@@ -1564,8 +1571,7 @@ PS_OUTPUT main(PS_INPUT input)
 #					endif
 		}
 	}
-	specularLighting *= DirectLighting::LampVisibility(input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz,
-		inWorld && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
+	specularLighting *= lampVisibility;
 #					define WATER_LOCAL_SPECULAR_SCALE 3
 #					if defined(NATIVE_WATER_WEIGHT)
 	if (UseNativeWaterWeight())

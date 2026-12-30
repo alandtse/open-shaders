@@ -46,6 +46,7 @@ if(NATIVE_SHADOW_DXC)
             set(_contracts
                 ${_shadow_contracts}
                 "${_native_source_dir}/IlluminationVisibility.hlsli"
+                "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
                 "${_native_source_dir}/IlluminationCutout.hlsli"
                 "${_native_common_dir}/IlluminationHit.hlsli"
             )

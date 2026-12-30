@@ -198,6 +198,17 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 		RadianceCache[uint3(0, kIlluminationCacheSide, 3)] = SharedData::lightLimitFixSettings.ReflectionControls;
 		RadianceCache[uint3(1, kIlluminationCacheSide, 3)] = controls.x >> kMaterialViewShift;
 		RadianceCache[uint3(2, kIlluminationCacheSide, 3)] = asuint(DirectLighting::IsActive() ? DirectLighting::MicroShadowStrength() : 0.0f);
+		RadianceCache[uint3(4, kIlluminationCacheSide, 3)] = SharedData::extendedTranslucencySettings.MaterialModel;
+		RadianceCache[uint3(5, kIlluminationCacheSide, 3)] = asuint(SharedData::extendedTranslucencySettings.Reduction);
+		RadianceCache[uint3(6, kIlluminationCacheSide, 3)] = asuint(SharedData::extendedTranslucencySettings.Softness);
+		RadianceCache[uint3(7, kIlluminationCacheSide, 3)] = asuint(SharedData::extendedTranslucencySettings.Strength);
+		RadianceCache[uint3(3, kIlluminationCacheSide, 3)] =
+			(SharedData::extendedMaterialSettings.EnableParallax ? kMaterialParallax : 0u) |
+			(SharedData::extendedMaterialSettings.EnableComplexMaterial ? kMaterialComplex : 0u) |
+			(SharedData::extendedMaterialSettings.EnableHeightBlending ? kMaterialHeightBlend : 0u) |
+			(SharedData::extendedMaterialSettings.EnableShadows ? kMaterialHeightShadows : 0u) |
+			(SharedData::extendedMaterialSettings.EnableParallaxWarpingFix ? kMaterialWarpingFix : 0u) |
+			(SharedData::extendedMaterialSettings.EnableTerrainParallax ? kMaterialTerrainParallax : 0u);
 	}
 	uint width, height, layers;
 	Receivers.GetDimensions(width, height, layers);
@@ -265,7 +276,8 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 							const bool marked = overlay >= kIlluminationDryMask && overlay <= kIlluminationBloodMask + 1;
 							waterMotion = float4(marked ? Color::PBRMaterialToLinear(inputAlbedo) : Color::IrradianceToLinear(inputAlbedo), 1);
 							if (layers >= kIlluminationMaterialLayers) {
-								specular.w = OpaqueMasks[pixel].x > 0 ? -1 : (marked ? overlay : 0);
+								const bool extended = overlay >= kIlluminationExtendedMask && overlay <= kIlluminationExtendedBloodMask + 1;
+								specular.w = OpaqueMasks[pixel].x > 0 ? -1 : (marked || extended ? overlay : 0);
 								[branch] if (DirectLighting::IsActive()) {
 									float3 sunTint;
 									const float4 vis = DirectLighting::SampleSurface(pixel, position - eye, position + PrimaryAdjust.xyz, false, sunTint);
@@ -312,6 +324,8 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 	}
 	// Preserve the radial residual independently of material validation.
 	water.z = outgoing.a - f16tof32(f32tof16(outgoing.a));
+	if ((controls.x >> kMaterialViewShift) == kViewPrimaryMatch && surface.w == RaytracedIllumination::kMismatchedMaterial)
+		lighting = float4(moving ? float3(1, 0, 0) : float3(1, 0.5f, 0), RaytracedIllumination::kMaterialPreview);
 	if (layers >= kIlluminationMaterialLayers)
 		Receivers[uint3(id.xy, RaytracedIllumination::kMaterialLighting)] = lighting;
 	Receivers[uint3(id.xy, RaytracedIllumination::kRadiance)] = outgoing;

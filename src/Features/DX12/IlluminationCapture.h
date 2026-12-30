@@ -77,6 +77,13 @@ namespace DX12
 		std::shared_ptr<const IlluminationPhysical> physical;
 		std::shared_ptr<const IlluminationLayers> layers;
 
+		/** @brief Fabric and foliage may receive direct light through the reverse face. */
+		[[nodiscard]] bool ThinSheet() const
+		{
+			return physical && !layers && !(flags & (kIlluminationTranslucent | kIlluminationGlass | kIlluminationCasterOnly)) &&
+			       (physical->params.flags & (DX12Native::kPhysicalThin | DX12Native::kPhysicalFoliage)) != 0;
+		}
+
 		[[nodiscard]] size_t ExtraBytes() const;
 		bool operator==(const IlluminationPart& other) const;
 	};
@@ -143,10 +150,12 @@ namespace DX12
 			return std::max<uint64_t>(1, key.low);
 		}
 
-		/** @brief Detect material ranges that need a texture alpha test. */
+		/** @brief A mixed actor instance needs any-hit filtering even when all of its textures are opaque. */
 		[[nodiscard]] bool HasCutout() const
 		{
-			return std::ranges::any_of(parts, [](const auto& part) { return part.alphaCutoff != 0 && !(part.flags & kIlluminationTranslucent); });
+			return std::ranges::any_of(parts, [](const auto& part) {
+				return (part.flags & kIlluminationCasterOnly) || (part.alphaCutoff && !(part.flags & kIlluminationTranslucent));
+			});
 		}
 
 		/** @brief Blended glass takes part in light tint only. */
@@ -154,6 +163,9 @@ namespace DX12
 		{
 			return std::ranges::any_of(parts, [](const auto& part) { return (part.flags & kIlluminationTranslucent) != 0; });
 		}
+
+		/** @brief A mixed actor instance may contain both armor and thin cloth. */
+		[[nodiscard]] bool HasThinSheet() const { return std::ranges::any_of(parts, &IlluminationPart::ThinSheet); }
 
 		/** @brief Select moving geometry that needs UVs even when reflections are disabled. */
 		[[nodiscard]] bool NeedsHitUVs(bool native) const

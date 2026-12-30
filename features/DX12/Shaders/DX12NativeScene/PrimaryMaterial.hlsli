@@ -34,16 +34,33 @@ void BuildFrame(uint2 p, uint3 record, HitInstance instance, HitPart part, inout
 {
 	float2 u, v;
 	float3 x, y;
-	if (!Differential(p, uint2(1, 0), record, instance, part, f, u, x) ||
-		!Differential(p, uint2(0, 1), record, instance, part, f, v, y))
-		return;
+	const bool horizontal = Differential(p, uint2(1, 0), record, instance, part, f, u, x);
+	const bool vertical = Differential(p, uint2(0, 1), record, instance, part, f, v, y);
+	[branch] if (!horizontal || !vertical) {
+		float2 diagonalUV;
+		float3 diagonalPosition;
+		if (horizontal == vertical || !Differential(p, uint2(1, 1), record, instance, part, f, diagonalUV, diagonalPosition))
+			return;
+		if (!horizontal) {
+			u = diagonalUV - v;
+			x = diagonalPosition - y;
+		} else {
+			v = diagonalUV - u;
+			y = diagonalPosition - x;
+		}
+	}
+	// The absolute UV area shrinks quadratically as the camera approaches a face.
+	// Reject collinear derivatives using the squared sine of their angle instead.
 	const float determinantUV = u.x * v.y - u.y * v.x;
-	if (!(abs(determinantUV) > EPSILON_LENGTH_SQ_DEGENERATE))
+	const float areaScale = dot(u, u) * dot(v, v);
+	if (!(determinantUV * determinantUV > EPSILON_LENGTH_SQ_DEGENERATE * areaScale))
 		return;
-	const float3 n = SafeDirection(cross(x, y), f.n);
+	const float3 n = SafeDirection(cross(SafeDirection(x, 0), SafeDirection(y, 0)), f.n);
 	f.n = dot(n, f.v) < 0 ? -n : n;
-	f.t = SafeDirection((x * v.y - y * u.y) * sign(determinantUV), 0);
-	f.b = cross(f.n, f.t) * sign(dot(cross(f.n, f.t), y * u.x - x * v.x) * determinantUV);
+	const float3 tangent = (x * v.y - y * u.y) / determinantUV;
+	const float3 bitangent = (y * u.x - x * v.x) / determinantUV;
+	f.t = SafeDirection(tangent - f.n * dot(tangent, f.n), 0);
+	f.b = cross(f.n, f.t) * sign(dot(cross(f.n, f.t), bitangent));
 	f.span = max(length(u), length(v));
 	f.footprint = kHitSecondaryFootprint * saturate(f.span * kHitTextureSide);
 }
@@ -51,26 +68,25 @@ void BuildFrame(uint2 p, uint3 record, HitInstance instance, HitPart part, inout
 void ComposeReceiver(SurfaceFrame f, HitPart part, float3 rasterNormal, float3 rasterBase, float gloss, float3 lobe, float overlay, inout PhysicalSurface m)
 {
 	const float3 atlasBase = m.base;
-	const bool marked = overlay >= kIlluminationDryMask;
-	if (marked || (m.flags & (kPhysicalSkin | kPhysicalHair | kPhysicalDecal)) || part.firstLayer != kHitNoResource) {
+	const bool extended = overlay >= kIlluminationExtendedMask;
+	const bool marked = overlay >= kIlluminationDryMask && !extended;
+	if (marked || (m.flags & (kPhysicalSkin | kPhysicalHair | kPhysicalDecal | kPhysicalParallax | kPhysicalComplex)) || part.firstLayer != kHitNoResource) {
 		m.base = m.shifted ? rasterBase * m.reliefTint : rasterBase;
 	}
-	const float3 shiftedNormal = m.normal;
-	m.normal = rasterNormal;
-	if (any(f.t) && m.shifted) {
-		const HitPhysical data = LoadPhysical(f.moving, part);
-		if (data.normalTexture != kHitNoResource && !(m.flags & kPhysicalModelNormal)) {
-			const float3 original = TangentNormal(f, MapAt(f, data.normalTexture, part.addressFlags, f.uv, float4(0.5f, 0.5f, 1, 1)).xyz);
-			m.normal = SafeDirection(ReorientNormal(rasterNormal, original, shiftedNormal), rasterNormal);
-		}
-	}
+	// Rotate from the original atlas normal toward the displaced one, preserving fine raster detail.
+	m.normal = m.shifted && any(f.t) ? SafeDirection(ReorientNormal(rasterNormal, m.normal, m.referenceNormal), rasterNormal) : rasterNormal;
+	if (!(m.flags & kPhysicalCoatNormal))
+		m.coatNormal = m.normal;
 	ApplyClimate(f, part.flags, m);
-	const bool blood = overlay >= kIlluminationBloodMask;
-	const float coverage = saturate(overlay - (blood ? kIlluminationBloodMask : kIlluminationDryMask));
+	const uint bloodMask = extended ? kIlluminationExtendedBloodMask : kIlluminationBloodMask;
+	const uint dryMask = extended ? kIlluminationExtendedMask : kIlluminationDryMask;
+	const bool blood = overlay >= bloodMask;
+	const float coverage = saturate(overlay - (blood ? bloodMask : dryMask));
 	if (blood) {
 		m.rmaos.rga = lerp(m.rmaos.rga, float3(1 - gloss, 0, kNeutralF0), coverage);
 		m.coat *= 1 - coverage;
 		m.fuzz *= 1 - coverage;
+		m.thickness = lerp(m.thickness, 1, coverage);
 		m.emission *= 1 - coverage;
 	} else if (coverage > 0) {
 		const float resistant = max(m.coat, m.rmaos.g);
@@ -148,6 +164,9 @@ bool PrimaryMaterial(uint2 p, uint3 record, float3 position, float3 rasterNormal
 		}
 		return false;
 	}
+	// Do not displace a raster surface twice or attach an underlying material to a blended draw.
+	if (((m.flags & (kPhysicalParallax | kPhysicalComplex)) != 0) != (overlay >= kIlluminationExtendedMask))
+		return false;
 	ComposeReceiver(f, part, rasterNormal, rasterBase, gloss, lobe, overlay, m);
 	return all(isfinite(m.base)) && all(isfinite(m.normal)) && all(isfinite(m.rmaos));
 }

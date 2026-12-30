@@ -70,8 +70,8 @@ float LampAngle(HitLight light, float distance)
 float3 MaterialAmbient(PhysicalSurface m, SurfaceEnergy e, float3 view, float specular)
 {
 	float3 value = e.ambient * AmbientCube(m.normal);
-	if (any(m.transmission > 0))
-		value += (1 - m.thickness) * m.transmission * AmbientCube(-m.normal) * e.filter * m.rmaos.b;
+	if (any(e.backAmbient > 0))
+		value += e.backAmbient * AmbientCube(-m.normal);
 	if (specular > 0)
 		value += specular * e.reflected * AmbientCube(reflect(-view, m.normal));
 	return value;

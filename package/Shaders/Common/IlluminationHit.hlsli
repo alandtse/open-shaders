@@ -26,8 +26,9 @@ HIT_CONST kPrimaryBaryMax = 65535u;
 	HIT_CONST kHitMissingTexture = kHitNoResource - 1u;
 	// Roughness and specular multipliers packed as two half-float ones.
 	HIT_CONST kHitUnitScales = 0x3c003c00u;
-	// High bit of HitInstance.materialKey skips the part lookup on unmodified surfaces.
+	// High bits of HitInstance.materialKey skip part lookups on unmodified or opaque surfaces.
 	HIT_CONST kHitHasResponse = 1u << 31u;
+	HIT_CONST kHitHasThinSheet = 1u << 30u;
 	// Lamp reference that skips its own fixture test, for a glowing surface.
 	HIT_CONST kHitAnyFixture = 0xffffffffu;
 	HIT_CONST kHitGI = 1u;

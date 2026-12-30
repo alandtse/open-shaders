@@ -145,10 +145,37 @@ void RememberUnmatched(uint2 pixel, uint3 record, float3 position, float distanc
 		RememberRadiance(world, clamp(value, 0, 32.0f), normal, record.x, true);
 }
 
+// Build the forward opacity response alongside the material resolve. Layer zero is the
+// user's model. The other layers preserve explicit per-mesh overrides without user tuning.
+void ResolveOpacity(uint2 p)
+{
+	const float2 uv = float2(p) / float(kOpacitySide - 1);
+	const uint2 texel = RaytracedIllumination::OpacityTexel(p);
+	const uint model = RadianceCache[uint3(4, kIlluminationCacheSide, 3)];
+	const float reduction = asfloat(RadianceCache[uint3(5, kIlluminationCacheSide, 3)]);
+	const float softness = asfloat(RadianceCache[uint3(6, kIlluminationCacheSide, 3)]);
+	const float strength = asfloat(RadianceCache[uint3(7, kIlluminationCacheSide, 3)]);
+	[unroll] for (uint layer = 0; layer < kIlluminationCacheLayers; ++layer) {
+		const uint mode = layer ? layer : model;
+		const float a = layer ? uv.x : uv.x * (1 - reduction);
+		const float limit = layer ? 2 : 2 - softness;
+		const float thread = 1 - sqrt(saturate(1 - a));
+		// Give fabric more samples at grazing angles. Rim lighting uses a signed cosine.
+		const float angle = max(uv.y * uv.y, 0.001f);
+		float opacity = mode == 3 ? thread * (2 / angle - thread) : mode == 2 ? a / angle : 1 - (1 - a) * (2 * uv.y - 1);
+		opacity = saturate(min(opacity, limit / (1 + exp(-4 * (opacity - limit * 0.5f) / limit))));
+		if (!layer)
+			opacity = mode >= 1 && mode <= 3 ? lerp(opacity, uv.x, strength) : uv.x;
+		RadianceCache[uint3(texel, layer)] = asuint(opacity);
+	}
+}
+
 [numthreads(kIlluminationGroup, kIlluminationGroup, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
 	const uint2 p = id.xy;
+	[branch] if (PhysicalPlanes && all(p < kOpacitySide) && all(Size >= kOpacitySide))
+		ResolveOpacity(p);
 	if (any(p >= Size))
 		return;
 	const uint3 s = uint3(p, RaytracedIllumination::kSurface);
@@ -237,8 +264,11 @@ void main(uint3 id : SV_DispatchThreadID)
 			}
 		}
 		const uint preview = RadianceCache[uint3(1, kIlluminationCacheSide, 3)];
-		[branch] if (preview)
-			Receivers[lighting] = float4(authored ? PreviewMaterial(preview, material, moving) : reason, RaytracedIllumination::kMaterialPreview);
+		[branch] if (preview) {
+			const float3 match = moving ? float3(0, 1, 0) : float3(0.1f, 0.15f, 0.25f);
+			const float3 view = preview == kViewPrimaryMatch ? match : (authored ? PreviewMaterial(preview, material, moving) : reason);
+			Receivers[lighting] = float4(view, RaytracedIllumination::kMaterialPreview);
+		}
 	}
 	if (guides) {
 		float4 guide = MotionDepth(position);

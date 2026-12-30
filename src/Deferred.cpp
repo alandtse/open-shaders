@@ -546,10 +546,14 @@ void Deferred::DeferredPasses()
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
 		globals::state->BindSharedDataCS(context);
 
-		if (auto* shader = interior ? GetComputeMainCompositeInterior() : GetComputeMainComposite()) {
+		auto* shader = interior ? GetComputeMainCompositeInterior() : GetComputeMainComposite();
+		if (shader) {
 			context->CSSetShader(shader, nullptr, 0);
 			context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
 		}
+		if (raytraced)
+			globals::features::dx12NativeScene().UpdateRasterAO(shader && receiverControls && dispatchCount.x && dispatchCount.y,
+				indirect.diffuse && indirect.receivers);
 
 		ID3D11ShaderResourceView* nullSRV = nullptr;
 		context->CSSetShaderResources(27, 1, &nullSRV);

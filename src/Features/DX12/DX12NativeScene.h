@@ -114,6 +114,8 @@ struct DX12NativeScene final
 	DX12Native::IlluminationPass* SubmitIllumination(DX12Native::IlluminationInputs inputs);
 	/** @brief Bind RT-only settings even when screen AO is the sole deferred signal. */
 	ID3D11ShaderResourceView* IlluminationControls() { return illumination.Controls(frameIllumination); }
+	/** @brief Suppress engine SSAO only until present and only after the replacement is submitted. */
+	void UpdateRasterAO(bool compositeReady, bool tracedAOReady);
 	/** @brief Retire reconstruction histories and the secondary pipeline after a shader change. */
 	void ResetIllumination()
 	{
@@ -199,6 +201,7 @@ private:
 	uint32_t illuminationScope = 0;
 	std::atomic<bool> needWorld{ false };
 	DX12::IlluminationSettings frameIllumination;
+	const RE::ImageSpaceManager::SAOEffectParams* suppressedAO = nullptr;  // Identity only. Never dereference a saved engine pointer.
 	std::atomic<bool> perLightVisibility{ true };
 	float4 dominantLight{};
 	bool shareReceiver = false;

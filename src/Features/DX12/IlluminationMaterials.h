@@ -83,6 +83,8 @@ namespace DX12
 				flags |= IlluminationTerrainMask(pass->geometry);
 			else if (IsIlluminationPhysicalDraw(pass->geometry))
 				flags |= kIlluminationPhysicalDraw;
+			else if (IsIlluminationWorldDraw(*state) && IsIlluminationExtendedDraw(pass->geometry))
+				flags |= kIlluminationExtendedDraw;
 		}
 		if (!IsIlluminationWorldDraw(*state))
 			return;

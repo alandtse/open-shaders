@@ -86,18 +86,17 @@ namespace RaytracedIllumination
 		float4 specular;
 	};
 
-	Lighting Resolve(uint2 pixel, float3 normal, float gloss, float rasterDistance, bool gatherSpecular)
+	// The composite has already validated the center depth and surface against the raster pixel.
+	Lighting Resolve(uint2 pixel, float3 normal, float gloss, float distanceToEye, uint signals, uint wideSignals)
 	{
 		Lighting result = (Lighting)0;
 		const int2 center = int2(pixel);
-		const float depth = Receivers.Load(int4(center, kRadiance, 0)).a + Receivers.Load(int4(center, kWater, 0)).z;
-		if (!IlluminationReceiver::Matches(rasterDistance, depth) || !any(Receivers.Load(int4(center, kSurface, 0)).xyz != 0))
-			return result;
-
-		const float distanceToEye = depth;
 		// Respect each filter's kernel. Only unresolved channels need the spatial fallback.
-		const float4 indirect = Bounced.Load(int3(center, 0));
-		const float4 reflected = gatherSpecular ? Reflected.Load(int3(center, 0)) : 0;
+		float4 indirect = 0, reflected = 0;
+		[branch] if (signals & (kHitGI | kHitAO))
+			indirect = Bounced.Load(int3(center, 0));
+		[branch] if (signals & kHitReflection)
+			reflected = Reflected.Load(int3(center, 0));
 		const bool missingSpecular = reflected.a < 0;
 		if (indirect.r >= 0)
 			result.diffuse = indirect.rgb;
@@ -128,7 +127,7 @@ namespace RaytracedIllumination
 			int2(-1, -2), int2(1, -2), int2(-1, 2), int2(1, 2),
 			int2(-2, -2), int2(2, -2), int2(-2, 2), int2(2, 2)
 		};
-		const uint wide = Controls[uint2(0, 0)].w & missing;
+		const uint wide = wideSignals & missing;
 		const uint count = wide ? kWideTaps : kInnerTaps;
 		uint search = missing;
 		[loop] for (uint i = 0; i < count; ++i)

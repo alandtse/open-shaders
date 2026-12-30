@@ -15,18 +15,20 @@ struct SurfaceFrame
 	float2 uv;
 	float span, distanceToEye, footprint;
 	bool moving, mapped, primary;
+	uint options;
 };
 
 struct PhysicalSurface
 {
 	float3 base, normal, emission;
-	float3 reliefTint;
+	float3 reliefTint, referenceNormal, referenceBase;
 	float2 climate;
 	bool shifted, layered;
 	float4 rmaos;
 	float3 coatNormal, coatColor, fuzz, transmission;
 	float coat, coatRoughness, coatF0, fuzzRoughness;
 	float front, back, backRoughness, thickness;
+	float subsurfaceBalance;
 	float height, glint, glintRoughness;
 	float4 horizon;
 	uint flags, map;
@@ -52,21 +54,36 @@ float4 MapAt(SurfaceFrame f, uint textureIndex, uint address, float2 uv, float4 
 
 float HeightAt(SurfaceFrame f, HitPhysical data, float2 uv)
 {
-	return MapAt(f, data.heightTexture, data.params.flags, uv, 0.5f).r;
+	const float4 packed = MapAt(f, data.heightTexture, data.params.flags, uv, 0.5f);
+	return (data.params.flags & kPhysicalComplex) ? packed.a : packed.r;
+}
+
+static const float kMaskEpsilon = 4.0f / 255.0f;
+
+bool ComplexMask(HitTexture map)
+{
+	const float3 rgb = map.average;
+	const float spread = max(rgb.x, max(rgb.y, rgb.z)) - min(rgb.x, min(rgb.y, rgb.z));
+	const bool heightOnly = all(rgb < kMaskEpsilon) && map.averageAlpha > kMaskEpsilon;
+	return map.averageAlpha >= 0 && map.averageAlpha < 1 - kMaskEpsilon && (spread >= kMaskEpsilon || heightOnly);
 }
 
 float2 DisplaceSurface(SurfaceFrame f, HitPhysical data, bool landscape, inout PhysicalSurface surface)
 {
 	const float2 parameters = UnpackUV(data.params.heightOffset);
 	const float2 fadePixels = float2(0.5f, 4.0f);
-	const float kMaxOffset = 0.08f;
-	const float kHeightScale = 0.04f;
+	const float kMaxOffset = 0.16f;
+	const float kHeightScale = 0.1f;
 	const float kGrazingFloor = 0.20f;
-	const float2 steps = float2(4, 12);
+	const float2 steps = landscape ? float2(2, 5) : float2(4, 12);
 	const float kHorizonRadius = 0.25f;
 	const float nv = saturate(dot(f.n, f.v));
 	const float scale = clamp(parameters.x * kHeightScale, 0, kMaxOffset);
-	const float fade = smoothstep(fadePixels.x, fadePixels.y, scale / max(f.span, EPSILON_DIVISION));
+	const bool enabled = (f.options & kMaterialParallax) || (landscape && (f.options & kMaterialTerrainParallax));
+	if (!enabled && !(landscape && (f.options & kMaterialHeightBlend)))
+		return f.uv;
+	const float warp = (f.options & kMaterialWarpingFix) ? smoothstep(0.0f, kGrazingFloor, nv) : 1;
+	const float fade = enabled ? warp * smoothstep(fadePixels.x, fadePixels.y, scale / max(f.span, EPSILON_DIVISION)) : 0;
 	const float2 direction = float2(dot(f.t, f.v), dot(f.b, f.v)) / max(nv, kGrazingFloor);
 	float2 uv = f.uv;
 	if (data.params.flags & kPhysicalInterlayer)
@@ -74,10 +91,12 @@ float2 DisplaceSurface(SurfaceFrame f, HitPhysical data, bool landscape, inout P
 	if (!f.mapped || data.heightTexture == kHitNoResource || !(scale > 0))
 		return uv;
 	surface.height = HeightAt(f, data, uv);
+	if ((data.params.flags & kPhysicalComplex) && (surface.height <= kMaskEpsilon || surface.height >= 1 - kMaskEpsilon))
+		return uv;
 	if (!(fade > 0) || !any(f.t))
 		return uv;
 	const float amount = scale * fade;
-	const uint count = f.primary && !landscape ? uint(lerp(steps.y, steps.x, nv)) : 1u;
+	const uint count = f.primary ? uint(lerp(steps.y, steps.x, nv)) : 1u;
 	const float2 stepUV = direction * (amount / count);
 	float2 sampleUV = uv + direction * (0.5f * amount);
 	float gap = 1 - HeightAt(f, data, sampleUV);
@@ -89,7 +108,7 @@ float2 DisplaceSurface(SurfaceFrame f, HitPhysical data, bool landscape, inout P
 			sampleUV += stepUV * saturate(-gap / max(prior - gap, EPSILON_DIVISION));
 	}
 	surface.height = HeightAt(f, data, sampleUV);
-	[branch] if (f.primary && !landscape) {
+	[branch] if (f.primary && (f.options & kMaterialHeightShadows)) {
 		const float2 offset = float2(amount * kHorizonRadius, 0);
 		const float4 heights = float4(HeightAt(f, data, sampleUV + offset.xy), HeightAt(f, data, sampleUV - offset.xy),
 			HeightAt(f, data, sampleUV + offset.yx), HeightAt(f, data, sampleUV - offset.yx));
@@ -135,7 +154,7 @@ float3 EmissiveSample(SurfaceFrame f, HitPart part, float2 uv, float4 vertex, ui
 	return emission;
 }
 
-void ReadFeatures(SurfaceFrame f, HitPhysical data, float2 uv, inout PhysicalSurface m)
+void ReadFeatures(SurfaceFrame f, HitPhysical data, float2 uv, float3 vertexTint, inout PhysicalSurface m)
 {
 	const HitPhysicalParams a = data.params;
 	const float2 back = UnpackUV(a.backRoughness);
@@ -147,7 +166,7 @@ void ReadFeatures(SurfaceFrame f, HitPhysical data, float2 uv, inout PhysicalSur
 		m.backRoughness = max(back.y, kMinimumRoughness);
 	}
 	const float2 outerUV = (a.flags & kPhysicalInterlayer) ? f.uv : uv;
-	[branch] if (a.flags & (kPhysicalSubsurface | kPhysicalCoat | kPhysicalThin | kPhysicalFoliage)) {
+	[branch] if (a.flags & (kPhysicalSubsurface | kPhysicalCoat)) {
 		const float4 feature = MapAt(f, data.featureTexture, a.flags, outerUV, 1);
 		const float3 color = layer.rgb * PhysicalTint(feature.rgb);
 		const float mask = saturate(feature.a * layer.a);
@@ -162,7 +181,9 @@ void ReadFeatures(SurfaceFrame f, HitPhysical data, float2 uv, inout PhysicalSur
 				m.coatNormal = TangentNormal(f, properties.xyz);
 		} else {
 			m.thickness = mask;
-			m.transmission = color * (data.featureTexture == kHitNoResource ? m.base : 1) * saturate(balance.x);
+			m.subsurfaceBalance = saturate(balance.x);
+			const bool sheet = (a.flags & (kPhysicalThin | kPhysicalFoliage)) != 0;
+			m.transmission = saturate(color * (data.featureTexture != kHitNoResource ? vertexTint : (sheet ? m.base : 1)));
 		}
 	}
 	[branch] if (a.flags & kPhysicalFuzz) {
@@ -194,7 +215,7 @@ void ProjectMaterial(SurfaceFrame f, HitPhysicalParams a, float alpha, inout Phy
 	m.rmaos = lerp(m.rmaos, float4(layer.w, 0, m.rmaos.b, spec.x), weight);
 	m.coat *= 1 - weight;
 	m.fuzz *= 1 - weight;
-	m.transmission *= 1 - weight;
+	m.thickness = lerp(m.thickness, 1, weight);
 	if (a.flags & kPhysicalProjectedGlint) {
 		const float2 gr = UnpackUV(a.projectedGlintRoughnessRandom);
 		m.glint = lerp(m.glint, SurfaceGlint(uv, f.span, UnpackUV(a.projectedGlintScaleDensity), gr.y), weight);
@@ -213,36 +234,70 @@ bool ReadPhysicalLayer(SurfaceFrame f, HitPart part, float4 vertex, bool landsca
 	m.height = 0.5f;
 	const HitPhysical data = LoadPhysical(f.moving, part);
 	m.flags = data.params.flags;
+	const bool legacy = (m.flags & (kPhysicalParallax | kPhysicalComplex)) != 0;
+	[branch] if (legacy) {
+		m.map = data.heightTexture;
+		if (m.map == kHitNoResource || !f.mapped)
+			return false;
+		const HitTexture map = Textures[m.map + (f.moving ? StaticTextures : 0)];
+		if (map.tile == kHitNoResource && map.detailTile == kHitNoResource)
+			return false;
+		if (m.flags & kPhysicalComplex) {
+			if (!(f.options & kMaterialComplex) || !ComplexMask(map))
+				return false;
+		} else if (!(f.options & kMaterialParallax))
+			return false;
+	}
 	const float2 uv = DisplaceSurface(f, data, landscape, m);
 	const bool hasMap = ReadResponse(part, f.moving, f.mapped, uv, f.footprint, m.rmaos);
 	if (!hasMap)
 		m.rmaos = float4(1, 0, 1, kNeutralF0);
+	[branch] if (legacy) {
+		const float2 spec = saturate(UnpackUV(part.responseScales));
+		const float glossMask = MapAt(f, data.normalTexture, part.addressFlags, uv, 1).a;
+		m.rmaos = float4(spec.x, 0, 1, spec.y * glossMask);
+		if (m.flags & kPhysicalComplex) {
+			const float4 mask = MapAt(f, data.heightTexture, part.addressFlags, uv, 0);
+			const float env = saturate(mask.r * UnpackUV(data.params.heightOffset).y);
+			m.rmaos.a = max(m.rmaos.a, kNeutralF0 * env);
+			if (mask.g > kMaskEpsilon) {
+				m.rmaos.r = 1 - mask.g;
+				m.rmaos.g = saturate(mask.b);
+			}
+		}
+	}
 	m.rmaos.x = max(m.rmaos.x, kMinimumRoughness);
 	const float3 vertexTint = (m.flags & kPhysicalVertexColor) && !landscape ? PhysicalTint(saturate(vertex.rgb)) : 1;
 	const float3 base = BaseSample(f, part, uv);
 	m.base = saturate(base * part.tint * vertexTint);
-	m.shifted = f.primary && !landscape && any(uv != f.uv);
+	m.shifted = f.primary && any(uv != f.uv);
 	m.reliefTint = 1;
+	m.referenceBase = base;
 	[branch] if (m.shifted && part.textureIndex != kHitNoResource) {
 		const float kMinModulation = 0.02f;
 		const float kMaxModulation = 3.0f;
-		m.reliefTint = min(kMaxModulation, (base + kMinModulation) / (BaseSample(f, part, f.uv) + kMinModulation));
+		m.referenceBase = BaseSample(f, part, f.uv);
+		m.reliefTint = min(kMaxModulation, (base + kMinModulation) / (m.referenceBase + kMinModulation));
 	}
 	m.emission = EmissiveSample(f, part, uv, vertex, m.flags);
 	[branch] if (f.mapped && any(f.t) && data.normalTexture != kHitNoResource && !(m.flags & kPhysicalModelNormal)) {
 		const float3 raw = MapAt(f, data.normalTexture, part.addressFlags, uv, float4(0.5f, 0.5f, 1, 1)).xyz;
 		m.normal = TangentNormal(f, raw);
+		m.referenceNormal = m.shifted ? TangentNormal(f, MapAt(f, data.normalTexture, part.addressFlags, f.uv, float4(0.5f, 0.5f, 1, 1)).xyz) : m.normal;
+	} else {
+		m.referenceNormal = m.normal;
 	}
 	m.coatNormal = m.normal;
-	ReadFeatures(f, data, uv, m);
+	ReadFeatures(f, data, uv, vertexTint, m);
 	if (m.flags & kPhysicalProjected)
 		ProjectMaterial(f, data.params, (m.flags & kPhysicalVertexAlpha) ? vertex.a : 1, m);
-	return hasMap || (m.flags & (kPhysicalProjected | kPhysicalCoat | kPhysicalFuzz | kPhysicalThin | kPhysicalFoliage | kPhysicalSubsurface | kPhysicalHair | kPhysicalGlint)) ||
+	return legacy || hasMap || (m.flags & (kPhysicalProjected | kPhysicalCoat | kPhysicalFuzz | kPhysicalThin | kPhysicalFoliage | kPhysicalSubsurface | kPhysicalHair | kPhysicalGlint)) ||
 		((m.flags & kPhysicalMarked) && any(m.emission > 0));
 }
 
 bool ReadPhysicalSurface(SurfaceFrame f, HitInstance instance, HitPart part, uint primitive, float2 bary, out PhysicalSurface m)
 {
+	f.options = RadianceCache[uint3(3, kIlluminationCacheSide, 3)];
 	float4 high;
 	const float4 low = SurfaceVertex(f.moving, instance, primitive, bary, high);
 	if (part.firstLayer == kHitNoResource || !(instance.attributeFlags & kHitHasWeights))
@@ -251,7 +306,7 @@ bool ReadPhysicalSurface(SurfaceFrame f, HitInstance instance, HitPart part, uin
 	m = (PhysicalSurface)0;
 	m.map = kHitNoResource;
 	m.layered = true;
-	float total = 0, best = 0;
+	float total = 0, best = 0, painted = 0;
 	bool authored = false;
 	const float kBlendSharpness = 4;
 	const float kMinimumWeight = 1.0f / 255.0f;
@@ -263,7 +318,12 @@ bool ReadPhysicalSurface(SurfaceFrame f, HitInstance instance, HitPart part, uin
 		PhysicalSurface sampleLayer;
 		const bool physical = ReadPhysicalLayer(f, tile, 1, true, sampleLayer);
 		authored = authored || physical;
-		const float contribution = weight * exp2((sampleLayer.height - 0.5f) * kBlendSharpness);
+		const float contribution = (f.options & kMaterialHeightBlend) ? weight * exp2((sampleLayer.height - 0.5f) * kBlendSharpness) : weight;
+		m.shifted = m.shifted || sampleLayer.shifted || contribution != weight;
+		painted += weight;
+		m.referenceBase += sampleLayer.referenceBase * tile.tint * weight;
+		m.referenceNormal += sampleLayer.referenceNormal * weight;
+		m.horizon += sampleLayer.horizon * contribution;
 		total += contribution;
 		m.climate += float2((tile.flags & kIlluminationIce) != 0, (tile.flags & kIlluminationSnow) != 0) * contribution;
 		m.base += sampleLayer.base * contribution;
@@ -280,6 +340,11 @@ bool ReadPhysicalSurface(SurfaceFrame f, HitInstance instance, HitPart part, uin
 		}
 	}
 	const float inverse = rcp(max(total, EPSILON_DIVISION));
+	const float kMinModulation = 0.02f;
+	const float kMaxModulation = 3.0f;
+	m.reliefTint = min(kMaxModulation, (m.base * inverse + kMinModulation) / (m.referenceBase / max(painted, EPSILON_DIVISION) + kMinModulation));
+	m.horizon *= inverse;
+	m.referenceNormal = SafeDirection(m.referenceNormal, f.n);
 	m.climate *= inverse;
 	m.base *= inverse;
 	m.rmaos *= inverse;
@@ -314,6 +379,7 @@ void ApplyClimate(SurfaceFrame f, uint flags, inout PhysicalSurface m)
 			m.rmaos = lerp(m.rmaos, float4(snow.roughness, 0, 1, snow.dielectricF0), coverage);
 			m.coat *= 1 - coverage;
 			m.fuzz *= 1 - coverage;
+			m.thickness = lerp(m.thickness, 1, coverage);
 			m.emission *= 1 - coverage;
 		}
 	}
@@ -322,8 +388,14 @@ void ApplyClimate(SurfaceFrame f, uint flags, inout PhysicalSurface m)
 struct SurfaceEnergy
 {
 	float3 f0, diffuse, ambient, reflected, compensation, filter;
+	float3 transmitted, backAmbient;
 	float nv;
 };
+
+bool ThinSheet(PhysicalSurface m)
+{
+	return !m.layered && (m.flags & (kPhysicalThin | kPhysicalFoliage)) != 0;
+}
 
 SurfaceEnergy ResolveEnergy(PhysicalSurface m, float3 view)
 {
@@ -337,8 +409,28 @@ SurfaceEnergy ResolveEnergy(PhysicalSurface m, float3 view)
 	const float3 coatF = BRDF::F_Schlick(m.coatF0.xxx, saturate(dot(m.coatNormal, view))) * m.coat;
 	const float sheen = pow(1 - e.nv, 3.0f);
 	e.filter = (1 - coatF) * lerp(1, m.coatColor, m.coat) * (1 - sheen * m.fuzz);
-	e.diffuse = m.base * (1 - m.rmaos.g) * (1 - specular) * e.filter;
-	e.ambient = (e.diffuse + sheen * m.fuzz) * MultiBounceAO(m.base, m.rmaos.b);
+	const float3 throughput = (1 - m.rmaos.g) * (1 - specular) * e.filter;
+	float3 diffuseAO = MultiBounceAO(m.base, m.rmaos.b);
+	if (ThinSheet(m))
+		diffuseAO = saturate(diffuseAO);
+	e.diffuse = m.base * throughput;
+	e.transmitted = 0;
+	e.backAmbient = 0;
+	float3 scatterAmbient = 0;
+	[branch] if (!m.layered && (m.flags & kPhysicalSubsurface)) {
+		const float3 scatter = (1 - m.thickness) * m.transmission;
+		if (ThinSheet(m)) {
+			// The lit face shares energy between reflection and forward scattering.
+			const float3 back = scatter * m.subsurfaceBalance;
+			e.diffuse = (m.base * m.thickness + scatter - back) * throughput;
+			e.transmitted = saturate(m.base * (1 - m.thickness) + back) * throughput;
+			e.backAmbient = back * throughput * diffuseAO;
+		} else {
+			e.transmitted = scatter * throughput;
+			scatterAmbient = e.transmitted / Math::PI;
+		}
+	}
+	e.ambient = (e.diffuse + scatterAmbient + sheen * m.fuzz) * diffuseAO;
 	e.reflected = saturate(coatF + specular * e.filter) * SpecularOcclusion(e.nv, m.rmaos.r * m.rmaos.r, m.rmaos.b);
 	return e;
 }
@@ -358,9 +450,20 @@ float3 PhysicalDirect(PhysicalSurface m, SurfaceEnergy e, SurfaceFrame f, float3
 	const float3 halfVector = SafeDirection(f.v + light, m.normal);
 	const float vh = saturate(dot(f.v, halfVector));
 	const float nh = saturate(dot(m.normal, halfVector));
-	const float3 transmittance = (1 - m.thickness) * m.transmission * e.filter;
+	float3 transmission = 0;
+	[branch] if (any(e.transmitted > 0)) {
+		if (ThinSheet(m)) {
+			const float backVisibility = 1 - saturate(4 * dot(f.n, light));
+			transmission = e.transmitted * saturate(-nl) * backVisibility;
+		} else {
+			const float kSubsurfacePower = 12.234f;
+			const float forward = exp2((saturate(-dot(f.v, light)) - 1) * kSubsurfacePower);
+			const float backScatter = 0.5f * lerp(1, saturate(nl), m.thickness);
+			transmission = e.transmitted * lerp(backScatter, 1, forward);
+		}
+	}
 	[branch] if (nl <= 0) {
-		float3 back = transmittance * (-nl);
+		float3 back = transmission;
 		if (specular && m.back > 0) {
 			const float rough = clamp(m.rmaos.r * m.backRoughness, kMinimumRoughness, 1);
 			const float3 backH = SafeDirection(f.v - light, m.normal);
@@ -369,12 +472,11 @@ float3 PhysicalDirect(PhysicalSurface m, SurfaceEnergy e, SurfaceFrame f, float3
 		}
 		return back;
 	}
-	const float visibility = lerp(1, ApproximateDirectOcculusion(m.rmaos.b, nl) * HeightVisibility(m, f, light), micro);
-	float3 value = e.diffuse * nl;
-	if (m.flags & (kPhysicalThin | kPhysicalFoliage | kPhysicalSubsurface)) {
-		const float kWrap = 0.5f;
-		value += transmittance * (saturate((nl + kWrap) / (1 + kWrap)) - nl);
-	}
+	const float openness = saturate(dot(m.normal, f.n));
+	const float bump = saturate(dot(f.n, light) + 2 * openness * openness - 1);
+	const float relief = any(m.horizon > 0) ? HeightVisibility(m, f, light) : lerp(1, bump, micro);
+	const float visibility = relief * lerp(1, ApproximateDirectOcculusion(m.rmaos.b, nl), micro);
+	float3 value = e.diffuse * nl + transmission;
 	[branch] if (specular) {
 		const float rough = min(1.0f, sqrt(m.rmaos.r * m.rmaos.r + angularRadius));
 		const float3 fresnel = BRDF::F_Schlick(e.f0, vh);

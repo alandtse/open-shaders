@@ -30,6 +30,7 @@ namespace DX12Native
 		};
 		std::vector<Range> ranges;
 		std::vector<uint32_t> textures;
+		bool hasThinSheet = false;
 	};
 
 	/** @brief Byte offsets in this directory are local to one exact TLAS publication. */

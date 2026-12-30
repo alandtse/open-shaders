@@ -19,6 +19,7 @@ ByteAddressBuffer Atlas : register(t6);
 StructuredBuffer<HitTexture> Textures : register(t7);
 ByteAddressBuffer MovingDirectory : register(t8);
 StructuredBuffer<HitLight> PriorLamps : register(t9);
+ByteAddressBuffer PrimaryRecords : register(t11);
 RWTexture2DArray<float4> Work : register(u0);
 RWTexture2DArray<float4> Screen : register(u1);
 RWTexture2DArray<float4> Volume : register(u2);
@@ -49,7 +50,7 @@ cbuffer DirectInputs : register(b0)
 	uint Exterior, ReuseScreen;
 	IlluminationReceiver::FilterSettings Filter;
 	uint PublishRaw, WarmVolume, VolumeCount, ExposedVolume;
-	uint ChangedOccluders, SuppressMovingContacts;
+	uint ChangedOccluders, SuppressMovingContacts, HasThinSheets;
 };
 
 cbuffer FilterInputs : register(b1)
@@ -124,6 +125,36 @@ float ReceiverDistance(int2 pixel)
 		return 0;
 	const float value = asfloat(Receivers.Load(int3(pixel, 0)));
 	return isfinite(value) && abs(value) < kNativeRayMaxDistance ? value : 0;
+}
+
+bool ThinPart(ByteAddressBuffer directory, uint count, uint index, uint primitive)
+{
+	const HitInstance instance = directory.Load<HitInstance>(index * sizeof(HitInstance));
+	[branch] if (!(instance.materialKey & kHitHasThinSheet) || !instance.partCount)
+		return false;
+	if (instance.partCount == 1)
+		return true;
+	// Combined actors can have skin, clothing and hair in the same instance.
+	const HitPart part = FindPart(directory, instance, count, primitive);
+	if (part.physicalOffset == kHitNoResource || part.firstLayer != kHitNoResource ||
+		(part.flags & (kIlluminationTranslucent | kIlluminationGlass | kIlluminationCasterOnly)))
+		return false;
+	const HitPhysical material = directory.Load<HitPhysical>(part.physicalOffset);
+	return (material.params.flags & (kPhysicalThin | kPhysicalFoliage)) != 0;
+}
+
+bool ThinReceiver(uint2 pixel, bool moving)
+{
+	[branch] if (!HasThinSheets || !(moving ? MovingCount : StaticCount))
+		return false;
+	const uint2 record = PrimaryRecords.Load2((pixel.x + pixel.y * Size.x) * kPrimaryRecordBytes);
+	const uint index = record.x & ~kPrimaryMoving;
+	if (record.x == kHitNoResource || ((record.x & kPrimaryMoving) != 0) != moving ||
+		index >= (moving ? MovingCount : StaticCount))
+		return false;
+	if (moving)
+		return ThinPart(MovingDirectory, MovingCount, index, record.y);
+	return ThinPart(StaticDirectory, StaticCount, index, record.y);
 }
 
 /** @brief Reciprocal view depth, linear in screen space across a flat surface. Zero marks a miss. */
@@ -227,7 +258,7 @@ void KeepStrongest(inout BlockableLamps lamps, LampSample candidate, inout uint 
 		lamps.rest = candidate;
 }
 
-LampSelection SelectLamps(float3 world, float3 normal, bool surface, uint budget, float choice, inout uint random, out BlockableLamps blockable)
+LampSelection SelectLamps(float3 world, float3 normal, bool surface, bool sheet, uint budget, float choice, inout uint random, out BlockableLamps blockable)
 {
 	LampSelection result = (LampSelection)0;
 	blockable = (BlockableLamps)0;
@@ -270,7 +301,8 @@ LampSelection SelectLamps(float3 world, float3 normal, bool surface, uint budget
 			continue;
 		const float distance = sqrt(d2);
 		const float3 l = delta / distance;
-		const float facing = surface ? max(dot(normal, l), kBackfaceWeight) : 1.0f;
+		const float cosine = dot(normal, l);
+		const float facing = surface ? max(sheet ? abs(cosine) : cosine, kBackfaceWeight) : 1.0f;
 		const float3 contribution = light.colorClearance.rgb * facing *
 		                            NativeLightFalloff(light.positionRadius, light.spot, light.attenuation, d2, distance, l);
 		const float weight = LightMagnitude(contribution);
@@ -318,6 +350,7 @@ struct ContactReceiver
 {
 	float3 position, normal;
 	float distance, noise;
+	float sheetOffset;  // Distance between the two shadow ray origins of a thin sheet.
 	bool enabled, nearMover;
 };
 
@@ -393,12 +426,17 @@ struct LampRay
 	bool lit;
 };
 
-LampRay AimAtLamp(HitLight light, float3 origin, float2 xi, float choice)
+LampRay AimAtLamp(HitLight light, float3 origin, ContactReceiver receiver, float2 xi, float choice)
 {
 	LampRay result = (LampRay)0;
 	const float4 clearances = float4(UnpackClearances(light.clearances0), UnpackClearances(light.clearances1));
 	result.clearance = clearances[min(uint(choice * 4), 3u)];
-	const float3 delta = light.positionRadius.xyz - origin;
+	float3 delta = light.positionRadius.xyz - origin;
+	if (receiver.sheetOffset > 0 && dot(receiver.normal, delta) < -0.5f * receiver.sheetOffset) {
+		const float3 offset = receiver.sheetOffset * receiver.normal;
+		origin -= offset;
+		delta += offset;
+	}
 	const float distance = length(delta);
 	const float radius = min(light.attenuation.z > 0 ? light.attenuation.w : light.attenuation.y, 0.5f * distance);
 	const bool panel = light.spot.w == kDirectGlowCone && any(light.spot.xyz != 0);
@@ -419,7 +457,7 @@ LampRay AimAtLamp(HitLight light, float3 origin, float2 xi, float choice)
 
 float3 LampTransmittance(HitLight light, float3 origin, ContactReceiver receiver, float2 xi, float choice, bool useMoving)
 {
-	const LampRay aim = AimAtLamp(light, origin, xi, choice);
+	const LampRay aim = AimAtLamp(light, origin, receiver, xi, choice);
 	if (!aim.lit || ContactOccluded(receiver, aim.ray.Direction, aim.ray.TMax - FixtureClearance(aim.clearance), false))
 		return 0;
 	return LampRayTransmittance(Scene, MovingScene, useMoving, aim.ray, aim.clearance, light.reference, MovingMin, MovingMax, GlassScenes);
@@ -428,7 +466,7 @@ float3 LampTransmittance(HitLight light, float3 origin, ContactReceiver receiver
 /** @brief Share of a lamp's light that would reach a point if moving objects were not in the way. */
 float3 BlockedByMovers(HitLight light, float3 origin, ContactReceiver receiver, float2 xi, float choice)
 {
-	const LampRay aim = AimAtLamp(light, origin, xi, choice);
+	const LampRay aim = AimAtLamp(light, origin, receiver, xi, choice);
 	if (!aim.lit)
 		return 0;
 	const float contactReach = aim.ray.TMax - FixtureClearance(aim.clearance);
@@ -465,7 +503,7 @@ float3 BlockedLampLight(BlockableLamps lamps, float3 total, float3 origin, Conta
 float3 LampVisibility(float3 world, float3 origin, ContactReceiver receiver, bool surface, uint budget, bool useMoving, float2 noise, float choice, inout uint random, out float unshadowed, out float3 blocked)
 {
 	BlockableLamps blockable;
-	const LampSelection lamps = SelectLamps(world, receiver.normal, surface, budget, choice, random, blockable);
+	const LampSelection lamps = SelectLamps(world, receiver.normal, surface, receiver.sheetOffset > 0, budget, choice, random, blockable);
 	blocked = 0;
 	unshadowed = LightMagnitude(lamps.total);
 	if (!lamps.candidates || !any(lamps.total > 0))
@@ -494,6 +532,8 @@ float3 SunVisibility(float3 origin, ContactReceiver receiver, bool useMoving, fl
 	moverBlocks = false;
 	const float2 xi = Random::R2Sequence(float(Stamp % kSequenceLength), noise.yx);
 	const float3 direction = normalize(DirectionThroughDisk(Sun.xyz, Sun.w, xi));
+	if (receiver.sheetOffset > 0 && dot(receiver.normal, direction) < 0)
+		origin -= receiver.sheetOffset * receiver.normal;
 	float3 sun = 0;
 	if (!ContactOccluded(receiver, direction, kNativeRayMaxDistance, false)) {
 		if (Exterior) {
@@ -737,7 +777,8 @@ float LampIntensity(uint2 pixel, uint guide)
 	const float3 normal = ReceiverNormal(id.xy, relative, distance);
 	const float3 world = Eye.xyz + relative;
 	static const float kOffsetFloor = 0.1f, kOffsetScale = 0.0005f;
-	const float3 origin = world + normal * (kOffsetFloor + distance * kOffsetScale);
+	const float offset = kOffsetFloor + distance * kOffsetScale;
+	const float3 origin = world + normal * offset;
 	uint random = Random::murmur3(uint3(id.xy, Stamp));
 	const float2 noise = IlluminationSampling::PixelSequence(id.xy, 0, IlluminationSampling::kLampStream).xy;
 	const float choice = IlluminationSampling::PixelSequence(id.xy, Stamp, IlluminationSampling::kLampStream).z;
@@ -745,6 +786,7 @@ float LampIntensity(uint2 pixel, uint guide)
 	receiver.position = relative;
 	receiver.normal = normal;
 	receiver.distance = distance;
+	receiver.sheetOffset = ThinReceiver(id.xy, signedDistance < 0) ? 2 * offset : 0;
 	receiver.noise = Random::f1(random);
 	receiver.enabled = ContactLength > 0;
 	receiver.nearMover = HasMoving && !SuppressMovingContacts && MoverInContactRange(id.xy, distance);
@@ -756,7 +798,7 @@ float LampIntensity(uint2 pixel, uint guide)
 	if (SunEnabled) {
 		bool moverBlocks = false;
 		sun = 0;
-		if (dot(normal, Sun.xyz) > kMinFacing)
+		if (receiver.sheetOffset > 0 || dot(normal, Sun.xyz) > kMinFacing)
 			sun = SunVisibility(origin, receiver, HasMoving != 0, noise, true, moverBlocks);
 		visibility.a = PeakChannel(sun);
 		blocked.a = float(moverBlocks);

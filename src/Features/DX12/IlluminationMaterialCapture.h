@@ -7,11 +7,14 @@
 #include "IlluminationMaterialPolicy.h"
 #include "IlluminationTerrain.h"
 #include "RE/B/BSLightingShaderMaterialBase.h"
+#include "RE/B/BSLightingShaderMaterialEnvmap.h"
 #include "RE/B/BSLightingShaderMaterialFacegenTint.h"
 #include "RE/B/BSLightingShaderMaterialGlowmap.h"
 #include "RE/B/BSLightingShaderMaterialHairTint.h"
 #include "RE/B/BSLightingShaderMaterialLODLandscape.h"
 #include "RE/B/BSLightingShaderMaterialLandscape.h"
+#include "RE/B/BSLightingShaderMaterialParallax.h"
+#include "RE/B/BSLightingShaderMaterialParallaxOcc.h"
 #include "RE/B/BSLightingShaderProperty.h"
 #include "RE/B/BSTextureSet.h"
 #include "RE/N/NiAlphaProperty.h"
@@ -36,6 +39,30 @@ namespace DX12
 		return nullptr;
 	}
 
+	struct IlluminationLegacyInput
+	{
+		uint32_t flag = 0;
+		const RE::NiSourceTexture* texture = nullptr;
+		float environmentScale = 0.f;
+	};
+
+	/** @brief Snapshot the live slot when vanilla has released its texture set. */
+	[[nodiscard]] inline IlluminationLegacyInput IlluminationLegacySlot(const RE::BSLightingShaderMaterialBase& lighting)
+	{
+		using Feature = RE::BSShaderMaterial::Feature;
+		const auto feature = lighting.GetFeature();
+		const auto vtable = *reinterpret_cast<const uintptr_t*>(&lighting);
+		if (feature == Feature::kEnvironmentMap && vtable == RE::VTABLE_BSLightingShaderMaterialEnvmap[0].address()) {
+			const auto& env = static_cast<const RE::BSLightingShaderMaterialEnvmap&>(lighting);
+			return { DX12Native::kPhysicalComplex, env.envMaskTexture.get(), env.envMapScale };
+		}
+		if (feature == Feature::kParallax && vtable == RE::VTABLE_BSLightingShaderMaterialParallax[0].address())
+			return { DX12Native::kPhysicalParallax, static_cast<const RE::BSLightingShaderMaterialParallax&>(lighting).heightTexture.get() };
+		if (feature == Feature::kParallaxOcc && vtable == RE::VTABLE_BSLightingShaderMaterialParallaxOcc[0].address())
+			return { DX12Native::kPhysicalParallax, static_cast<const RE::BSLightingShaderMaterialParallaxOcc&>(lighting).heightTexture.get() };
+		return {};
+	}
+
 	/** @brief Detect animated transforms and in-place material edits without retaining any scene objects. */
 	[[nodiscard]] inline uint64_t IlluminationMaterialRevision(const RE::BSShaderProperty* property)
 	{
@@ -46,7 +73,9 @@ namespace DX12
 		const auto pair = [](float x, float y) { return std::bit_cast<uint64_t>(std::array{ x, y }); };
 		const auto* emissive = IlluminationEmitter(property);
 		const auto* color = emissive ? emissive->emissiveColor : nullptr;
-		const std::array<uint64_t, 12> fields{
+		const auto legacy = IlluminationLegacySlot(lighting);
+		const std::array<uint64_t, 14> fields{
+			reinterpret_cast<uintptr_t>(legacy.texture), uint64_t(legacy.flag) << 32 | std::bit_cast<uint32_t>(legacy.environmentScale),
 			reinterpret_cast<uintptr_t>(lighting.textureSet.get()), reinterpret_cast<uintptr_t>(lighting.diffuseTexture.get()),
 			reinterpret_cast<uintptr_t>(lighting.normalTexture.get()), uint64_t(property->flags.underlying()),
 			pair(lighting.texCoordOffset[buffer].x, lighting.texCoordOffset[buffer].y),
