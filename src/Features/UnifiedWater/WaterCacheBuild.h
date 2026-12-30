@@ -1,11 +1,16 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <exception>
 #include <format>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
+
+#include "Utils/StringUtils.h"
 
 namespace WaterCacheBuild
 {
@@ -22,6 +27,20 @@ namespace WaterCacheBuild
 	constexpr bool CanHaveDistantWater(bool hasLandscape, bool hasWater, bool noDistantWater)
 	{
 		return hasLandscape || (hasWater && !noDistantWater);
+	}
+
+	/** Decides whether a worldspace is the game's own, from the name of the plugin that defines it. */
+	inline bool IsBaseGameWorld(std::string_view pluginName)
+	{
+		constexpr std::array<std::string_view, 5> kBaseGamePlugins{ "Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm" };
+		return std::ranges::any_of(kBaseGamePlugins, [&](std::string_view baseGamePlugin) { return Util::IEquals(baseGamePlugin, pluginName); });
+	}
+
+	/** Decides whether tiles cover at least as many cells as the original distant water, a mesh with one square per cell. */
+	constexpr bool CoversOriginalWater(std::uint32_t tileCells, std::uint32_t originalTriangles)
+	{
+		constexpr std::uint32_t kTrianglesPerSquare = 2;
+		return tileCells * kTrianglesPerSquare >= originalTriangles;
 	}
 
 	/** Divides a worldspace into distant terrain chunks, counted from the corner cell in its .lod file. */
