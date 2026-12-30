@@ -1318,19 +1318,21 @@ void PresetExportPanel::Draw()
 	if (exportConfirmation.Draw()) {
 		auto sanitizedName = GetTargetPackId();
 		auto info = BuildExportInfo(sanitizedName);
+		auto& catalog = UnifiedPresetCatalog::GetSingleton();
+		const bool wasEnabled = catalog.IsScenePackEnabled(sanitizedName);
 		const bool exported = CaptureBaselines(info) && manager->ExportPreset(info);
 		if (exported) {
-			auto& catalog = UnifiedPresetCatalog::GetSingleton();
 			// Automatic activation would disable conflicting packs before the prompt below can ask.
 			const bool needsApply = info.type != PresetType::Baseline || info.includeUserScene || info.includeUserForms;
-			bool applied = catalog.Refresh(!needsApply, false);
+			const bool mayReplace = needsApply || wasEnabled;
+			bool applied = catalog.Refresh(!mayReplace, false, sanitizedName);
 			const bool recordsChanged = info.recordFiles && !info.recordFiles->empty();
-			if (applied && needsApply) {
+			if (applied && mayReplace) {
 				if (const auto replaced = catalog.GetReplacedPacks(sanitizedName); !replaced.empty()) {
 					if (!catalog.IsScenePackEnabled(sanitizedName))
 						catalog.RequireManualApply(sanitizedName);
 					RequestApplyExportedPack(sanitizedName, recordsChanged, replaced);
-				} else {
+				} else if (needsApply) {
 					applied = catalog.ApplyPack(sanitizedName, true, recordsChanged);
 				}
 			}

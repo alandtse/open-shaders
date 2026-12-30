@@ -972,7 +972,7 @@ void UnifiedPresetCatalog::Discover(bool allowAutomaticActivation)
 	}
 }
 
-void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
+void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup, const std::string& yieldingPackId)
 {
 	ReleaseAllArtwork();
 	packs.clear();
@@ -1025,7 +1025,9 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 	activePackId = activeChoice.empty() ? std::string{} : activeChoice.front();
 	PresetActivation::ReconcileUnavailableChoices(unavailable, PresetState::kInstalledOrderKey, loadOrder, isMissing, startup);
 	PresetActivation::ReconcileUnavailableChoices(unavailable, kBaselinePackIdsKey, baselinePackIds, isMissing, startup);
-	const auto returning = PresetState::ReadIds(unavailable, kEnabledScenePackIdsKey);
+	auto yielding = PresetState::ReadIds(unavailable, kEnabledScenePackIdsKey);
+	if (!yieldingPackId.empty())
+		yielding.push_back(yieldingPackId);
 	PresetActivation::ReconcileUnavailableChoices(unavailable, kEnabledScenePackIdsKey, enabledScenePackIds, isMissing, startup);
 	std::vector<std::string> automaticBaselines;
 	for (const auto& id : discovered)
@@ -1043,7 +1045,7 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 	loadOrder = PresetState::RetainLoadOrder(previousOrder, {}, discovered);
 	const auto automaticState = PresetState::DiscoverBaselines(SerializeActiveState(), automaticBaselines, automatic);
 	baselinePackIds = PresetState::ReadIds(automaticState, kBaselinePackIdsKey);
-	DiscoverSceneActivation(automatic, previousOrder, returning);
+	DiscoverSceneActivation(automatic, previousOrder, yielding);
 	if (unavailable.contains("activePackId"))
 		unavailable["fallbackActivePackId"] = activePackId;
 	else
@@ -1059,12 +1061,12 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 	logger::info("[Presets] Discovered {} pack(s); active='{}'", packs.size(), activePackId.empty() ? "(none)" : activePackId);
 }
 
-bool UnifiedPresetCatalog::Refresh(bool allowAutomaticActivation, bool reloadFormEdits)
+bool UnifiedPresetCatalog::Refresh(bool allowAutomaticActivation, bool reloadFormEdits, const std::string& yieldingPackId)
 {
 	return ApplyChange([&] {
 		const auto previousActive = activePackId;
 		LoadActiveState();
-		ScanInstalledPacks(allowAutomaticActivation && GetAutomaticPresets());
+		ScanInstalledPacks(allowAutomaticActivation && GetAutomaticPresets(), false, yieldingPackId);
 		const auto* pack = FindPack(activePackId);
 		if (!pack || !pack->hasEffects11 || activePackId == previousActive)
 			return true;

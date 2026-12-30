@@ -148,8 +148,9 @@ public:
 
 	/** @brief Rescans every pack and orphan, sorted by name, releasing loaded artwork and reloading the active id. */
 	void Discover(bool allowAutomaticActivation = true);
-	/** @brief Rescans and reapplies selected payloads, optionally admitting new presets. */
-	bool Refresh(bool allowAutomaticActivation = true, bool reloadFormEdits = true);
+	/** @brief Rescans and reapplies selected payloads, optionally admitting new presets.
+	 *  @param yieldingPackId Without automatic activation, this pack is turned off if it conflicts with another enabled one. */
+	bool Refresh(bool allowAutomaticActivation = true, bool reloadFormEdits = true, const std::string& yieldingPackId = {});
 	/** @brief Packs from the last Discover. */
 	const std::vector<PackInfo>& GetPacks() const { return packs; }
 
@@ -339,7 +340,7 @@ private:
 	/** @brief Exposes loose legacy scenes without copying or rewriting their files. */
 	void DiscoverLegacyScenes();
 	/** @brief Rebuilds the catalog and its selection in memory. */
-	void ScanInstalledPacks(bool automatic, bool startup = false);
+	void ScanInstalledPacks(bool automatic, bool startup = false, const std::string& yieldingPackId = {});
 	/** @brief Reads what each scene pack sets and selects the enabled ones. */
 	void DiscoverSceneActivation(bool automatic, std::span<const std::string> previousOrder, std::span<const std::string> returning);
 	/** @brief Reconciles the pipeline with all enabled scene and baseline layers. */
