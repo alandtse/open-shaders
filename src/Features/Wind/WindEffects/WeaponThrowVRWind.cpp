@@ -7,6 +7,7 @@
 #include "Globals.h"
 #include "I18n/I18n.h"
 #include "ProjectileHookDispatcher.h"
+#include "ProjectileObservations.h"
 #include "Utils/Logging.h"
 #include "Utils/MathUtils.h"
 #include "Utils/UI.h"
@@ -26,20 +27,6 @@ namespace
 	constexpr float kMinimumDistance = 32.0f;
 	constexpr float kMaximumDistance = 3000.0f;
 	constexpr float kProjectileRetentionTime = 0.5f;
-	constexpr std::size_t kMaximumObservedProjectiles = WindField::kTransientImpulseCapacity;
-	Util::OnceFlag limitReported;
-
-	/** @brief Queues @p a_observation for the next update, or reports once that the projectile limit dropped it. */
-	template <class Observation>
-	void QueueObservation(std::unordered_map<std::uintptr_t, Observation>& a_pending,
-		const RE::Projectile& a_projectile, const Observation& a_observation)
-	{
-		const auto identity = reinterpret_cast<std::uintptr_t>(std::addressof(a_projectile));
-		if (a_pending.size() < kMaximumObservedProjectiles || a_pending.contains(identity))
-			a_pending.insert_or_assign(identity, a_observation);
-		else if (limitReported.First())
-			logger::warn("[Wind] More than {} thrown weapons at once; the extra ones make no wind", kMaximumObservedProjectiles);
-	}
 }
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -166,10 +153,12 @@ void WeaponThrowVRWind::Update(float a_frameTime)
 {
 	std::unordered_map<std::uintptr_t, MotionObservation> motion;
 	std::unordered_map<std::uintptr_t, ImpactObservation> impacts;
+	bool limitReached = false;
 	{
 		std::lock_guard lock(pendingMutex);
 		motion.swap(pendingMotion);
 		impacts.swap(pendingImpacts);
+		std::swap(limitReached, pendingLimitReached);
 	}
 
 	const float frameTime = std::isfinite(a_frameTime) ? std::max(a_frameTime, 0.0f) : 0.0f;
@@ -189,6 +178,10 @@ void WeaponThrowVRWind::Update(float a_frameTime)
 			Wind::TransientWindSourceOwner::WeaponThrowVR, {});
 		return;
 	}
+
+	static Util::OnceFlag limitReported;
+	if (limitReached && limitReported.First())
+		logger::warn("[Wind] More than {} thrown weapons moved or landed at once; the extra ones make no wind", WindEffects::kMaximumPendingProjectiles);
 
 	const WindEffects::FlightWakeShape wakeShape{ settings.radius, settings.bowLength, settings.wakeLength };
 	std::vector<Wind::TransientWindSourceSubmission> attachedSources;
@@ -245,6 +238,7 @@ void WeaponThrowVRWind::Reset()
 		std::lock_guard lock(pendingMutex);
 		pendingMotion.clear();
 		pendingImpacts.clear();
+		pendingLimitReached = false;
 	}
 	projectileAges.clear();
 	impactAges.clear();
@@ -266,8 +260,9 @@ void WeaponThrowVRWind::ObserveMotion(RE::Projectile& a_projectile)
 		!std::isfinite(velocity.x) || !std::isfinite(velocity.y) || !std::isfinite(velocity.z))
 		return;
 
+	const auto identity = reinterpret_cast<std::uintptr_t>(std::addressof(a_projectile));
 	std::lock_guard lock(pendingMutex);
-	QueueObservation(pendingMotion, a_projectile, MotionObservation{ position, velocity });
+	WindEffects::StoreObservation(pendingMotion, pendingLimitReached, identity, MotionObservation{ position, velocity });
 }
 
 void WeaponThrowVRWind::ObserveImpact(RE::Projectile& a_projectile,
@@ -276,8 +271,9 @@ void WeaponThrowVRWind::ObserveImpact(RE::Projectile& a_projectile,
 	if (!IsWeaponThrowProjectile(a_projectile) ||
 		!std::isfinite(a_position.x) || !std::isfinite(a_position.y) || !std::isfinite(a_position.z))
 		return;
+	const auto identity = reinterpret_cast<std::uintptr_t>(std::addressof(a_projectile));
 	std::lock_guard lock(pendingMutex);
-	QueueObservation(pendingImpacts, a_projectile, ImpactObservation{ a_position, a_velocity });
+	WindEffects::StoreObservation(pendingImpacts, pendingLimitReached, identity, ImpactObservation{ a_position, a_velocity });
 }
 
 bool WeaponThrowVRWind::IsOwnedProjectile(const RE::BGSProjectile& a_projectile)

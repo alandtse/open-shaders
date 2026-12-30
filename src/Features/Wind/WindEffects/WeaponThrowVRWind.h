@@ -83,6 +83,7 @@ private:
 	inline static std::unordered_set<RE::FormID> projectileForms;
 	std::unordered_map<std::uintptr_t, MotionObservation> pendingMotion;
 	std::unordered_map<std::uintptr_t, ImpactObservation> pendingImpacts;
+	bool pendingLimitReached = false;
 	std::unordered_map<std::uintptr_t, float> projectileAges;
 	std::unordered_map<std::uintptr_t, float> impactAges;
 	std::mutex pendingMutex;

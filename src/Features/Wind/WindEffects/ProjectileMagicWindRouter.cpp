@@ -8,9 +8,11 @@
 #include "FusRoDahWind.h"
 #include "I18n/I18n.h"
 #include "ProjectileHookDispatcher.h"
+#include "ProjectileObservations.h"
 #include "SpellShoutWindRouter.h"
 #include "StormCallRecords.h"
 #include "Utils/ActorUtils.h"
+#include "Utils/Logging.h"
 #include "Utils/UI.h"
 #include "WeaponThrowVRWind.h"
 
@@ -35,7 +37,6 @@ namespace
 	constexpr std::size_t kMaximumSourcesPerBurst = 16;
 	constexpr std::size_t kMaximumRecentImpacts = 96;
 	constexpr std::size_t kMaximumPendingCasts = 96;
-	constexpr std::size_t kMaximumTrackedFlights = WindField::kTransientImpulseCapacity;
 	constexpr float kPhysicalProjectileStrength = 0.35f;
 	constexpr float kMinimumFlightWakeSpeed = 400.0f;
 	constexpr float kFullStrengthFlightWakeSpeed = 2500.0f;
@@ -248,11 +249,13 @@ void ProjectileMagicWindRouter::Update(float)
 	std::vector<PendingImpact> impacts;
 	std::vector<PendingCast> casts;
 	std::unordered_map<std::uintptr_t, PendingFlight> flights;
+	bool limitReached = false;
 	{
 		std::lock_guard lock(pendingMutex);
 		impacts.swap(pendingImpacts);
 		casts.swap(pendingCasts);
 		flights.swap(pendingFlights);
+		std::swap(limitReached, pendingLimitReached);
 	}
 	if (!settings.enabled) {
 		activeFlightWakes.store(0, std::memory_order_relaxed);
@@ -263,6 +266,10 @@ void ProjectileMagicWindRouter::Update(float)
 
 	std::vector<Wind::TransientWindSourceSubmission> attachedSources;
 	if (settings.flightWakes && settings.flightWakeStrength > 0.0f) {
+		static Util::OnceFlag limitReported;
+		if (limitReached && limitReported.First())
+			logger::warn("[Wind] More than {} projectiles in flight at once; the extra ones leave no wake", WindEffects::kMaximumPendingProjectiles);
+
 		attachedSources.reserve(flights.size());
 		for (const auto& entry : flights) {
 			const auto& flight = entry.second;
@@ -301,6 +308,7 @@ void ProjectileMagicWindRouter::Reset()
 		pendingImpacts.clear();
 		pendingCasts.clear();
 		pendingFlights.clear();
+		pendingLimitReached = false;
 	}
 	activeFlightWakes.store(0, std::memory_order_relaxed);
 	globals::features::wind.ClearTransientWindSources(Wind::TransientWindSourceOwner::ProjectileMagic);
@@ -353,8 +361,7 @@ void ProjectileMagicWindRouter::ObserveMotion(RE::Projectile& a_projectile)
 
 	const auto identity = reinterpret_cast<std::uintptr_t>(std::addressof(a_projectile));
 	std::lock_guard lock(pendingMutex);
-	if (pendingFlights.size() < kMaximumTrackedFlights || pendingFlights.contains(identity))
-		pendingFlights.insert_or_assign(identity, PendingFlight{ position, velocity, *profile });
+	WindEffects::StoreObservation(pendingFlights, pendingLimitReached, identity, PendingFlight{ position, velocity, *profile });
 }
 
 bool ProjectileMagicWindRouter::IsAffectedProjectile(RE::Projectile& a_projectile) const
