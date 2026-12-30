@@ -414,20 +414,24 @@ void SceneManager::RegisterUxActions()
 			manager.SetEntryLayerPaused(ParseEntryLayerSource(args), args.at("paused").get<bool>(), ParseEntryLayerScope(args));
 		}));
 	FEATURE_QUERY("presets",
-		"List unified preset packs and current selection. Args: none. Returns activePack, enabled baselinePacks in precedence order, baselineOrder including disabled packs, and packs with id/name/version, valid/error, missingSettings grouped by feature, scene/form/Baseline payload flags, enabled scene state, automatic startup activation and conflict blockers. This reads the current catalog; refresh through managePreset action=refresh.",
+		"List unified preset packs and current selection. Args: none. Returns activePack, loadOrder with every installed pack, lowest priority first (a later pack wins), baselineOrder with only those that have Base Settings, enabled baselinePacks in that order, and packs with id/name/version, valid/error, missingSettings grouped by feature, scene/form/Baseline payload flags, enabled scene state, automatic startup activation, and conflicts: the enabled packs that set a shared scene setting or form differently. This reads the current catalog; refresh through managePreset action=refresh.",
 		([](const Feature*, const json&) -> json {
 			auto& catalog = UnifiedPresetCatalog::GetSingleton();
 			json packs = json::array();
+			json baselineOrder = json::array();
+			for (const auto& id : catalog.GetLoadOrder())
+				if (const auto* pack = catalog.FindPack(id); pack && pack->hasBaseline)
+					baselineOrder.push_back(id);
 			for (const auto& pack : catalog.GetPacks())
 				packs.push_back({ { "id", pack.id }, { "name", pack.name }, { "version", pack.version },
 					{ "valid", pack.valid }, { "error", pack.invalidReason }, { "hasScenes", pack.hasCSPresets },
 					{ "missingSettings", BaselineManager::GetSingleton()->GetMissingSettings(pack.id) },
 					{ "hasForms", pack.hasFormEdits }, { "hasBaseline", pack.hasBaseline },
 					{ "baselineEnabled", catalog.IsBaselineEnabled(pack.id) }, { "sceneEnabled", catalog.IsScenePackEnabled(pack.id) }, { "conflicts", catalog.GetConflictingPacks(pack.id) } });
-			return { { "activePack", catalog.GetActivePackId() }, { "baselinePacks", catalog.GetBaselinePackIds() }, { "baselineOrder", catalog.GetBaselinePackOrder() }, { "packs", packs }, { "automatic", catalog.GetAutomaticPresets() } };
+			return { { "activePack", catalog.GetActivePackId() }, { "baselinePacks", catalog.GetBaselinePackIds() }, { "loadOrder", catalog.GetLoadOrder() }, { "baselineOrder", baselineOrder }, { "packs", packs }, { "automatic", catalog.GetAutomaticPresets() } };
 		}));
 	FEATURE_COMMAND("managePreset",
-		"Use the Presets page production paths. Args: action=refresh|apply|disable|delete|removeBaseline|raiseBaseline|lowerBaseline|automatic, id for pack actions; disable with id disables all of that pack's layers, without id disables the active scene pack. Manual enable and disable choices expire when startup finds the pack uninstalled. delete disables a library pack and moves its folder into the hidden deleted-presets library; the legacy game/Data install cannot be deleted. saveCurrent=boolean for apply (true default), replaceConflicts=true gives the chosen scene preset priority over currently installed conflicts. raiseBaseline/lowerBaseline also retain priority for disabled packs. automatic requires enabled=boolean and controls startup discovery for both scene and Base Settings presets. New installs take priority. When Auto Apply discovers multiple new presets together, those supplying a rendering pipeline take priority within that group. Shipped default presets require manual activation. Requires a loaded player cell except for automatic. Selection changes refuse an unsaved retained scene draft. Verify with presets and live feature queries.",
+		"Use the Presets page production paths. Args: action=refresh|apply|disable|delete|removeBaseline|raise|lower|automatic, id for pack actions; disable with id disables all of that pack's layers, without id disables the active scene pack. Manual enable and disable choices expire when startup finds the pack uninstalled. delete disables a library pack and moves its folder into the hidden deleted-presets library; the legacy game/Data install cannot be deleted. saveCurrent=boolean for apply (true default), which puts the pack on top of the load order when it shares settings with an enabled pack and replaceConflicts=true, which it requires when it would disable a pack that cannot run beside it. raise/lower move a pack one step in the load order; disabled packs keep their place. raiseBaseline/lowerBaseline move a pack that has Base Settings past the next such pack. automatic requires enabled=boolean and controls startup discovery for both scene and Base Settings presets. New installs take priority. When Auto Apply discovers multiple new presets together, those supplying a rendering pipeline take priority within that group. Shipped default presets require manual activation. Requires a loaded player cell except for automatic. Selection changes refuse an unsaved retained scene draft. Verify with presets and live feature queries.",
 		[](Feature*, const json& args) {
 			auto& catalog = UnifiedPresetCatalog::GetSingleton();
 			const auto action = args.at("action").get<std::string>();
@@ -445,14 +449,17 @@ void SceneManager::RegisterUxActions()
 					applied = catalog.DisablePack(args.at("id").get<std::string>());
 				else
 					applied = catalog.DisableActivePack();
-			} else if (action == "apply")
-				applied = catalog.ApplyPack(args.at("id").get<std::string>(), args.value("saveCurrent", true), args.value("replaceConflicts", false));
-			else if (action == "delete")
+			} else if (action == "apply") {
+				const auto id = args.at("id").get<std::string>();
+				if (!args.value("replaceConflicts", false) && !catalog.GetReplacedPacks(id).empty())
+					throw std::invalid_argument("Applying this preset disables another one; pass replaceConflicts=true");
+				applied = catalog.ApplyPack(id, args.value("saveCurrent", true));
+			} else if (action == "delete")
 				applied = catalog.DeletePack(args.at("id").get<std::string>());
 			else if (action == "removeBaseline")
 				applied = catalog.RemoveBaseline(args.at("id").get<std::string>());
-			else if (action == "raiseBaseline" || action == "lowerBaseline")
-				applied = catalog.MoveBaseline(args.at("id").get<std::string>(), action == "raiseBaseline");
+			else if (action == "raise" || action == "lower" || action == "raiseBaseline" || action == "lowerBaseline")
+				applied = catalog.MovePack(args.at("id").get<std::string>(), action.starts_with("raise"), action.ends_with("Baseline"));
 			else
 				throw std::invalid_argument("Unknown preset action");
 			if (!applied)

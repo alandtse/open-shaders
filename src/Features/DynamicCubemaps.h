@@ -38,7 +38,7 @@ public:
 
 	// Specular irradiance
 
-	ID3D11SamplerState* computeSampler = nullptr;
+	winrt::com_ptr<ID3D11SamplerState> computeSampler;
 
 	struct alignas(16) SpecularMapFilterSettingsCB
 	{
@@ -48,11 +48,11 @@ public:
 	STATIC_ASSERT_ALIGNAS_16(SpecularMapFilterSettingsCB);
 
 	Util::LazyShader<ID3D11ComputeShader> specularIrradianceCS;
-	ConstantBuffer* spmapCB = nullptr;
-	Texture2D* envTexture = nullptr;
-	Texture2D* envReflectionsTexture = nullptr;
-	Texture2D* envFilteredTexture = nullptr;
-	ID3D11UnorderedAccessView* uavArray[8];
+	eastl::unique_ptr<ConstantBuffer> spmapCB;
+	eastl::unique_ptr<Texture2D> envTexture;
+	eastl::unique_ptr<Texture2D> envReflectionsTexture;
+	eastl::unique_ptr<Texture2D> envFilteredTexture;
+	winrt::com_ptr<ID3D11UnorderedAccessView> uavArray[8];
 
 	// Reflection capture
 
@@ -84,23 +84,23 @@ public:
 	Util::LazyShader<ID3D11ComputeShader> updateCubemapReflectionsCS;
 	Util::LazyShader<ID3D11ComputeShader> updateCubemapFakeReflectionsCS;
 
-	ConstantBuffer* updateCubemapCB = nullptr;
+	eastl::unique_ptr<ConstantBuffer> updateCubemapCB;
 
 	Util::LazyShader<ID3D11ComputeShader> inferCubemapCS;
 	Util::LazyShader<ID3D11ComputeShader> inferCubemapReflectionsCS;
 	Util::LazyShader<ID3D11ComputeShader> inferCubemapFakeReflectionsCS;
 
-	Texture2D* envCaptureTexture = nullptr;
-	Texture2D* envCaptureRawTexture = nullptr;
-	Texture2D* envCapturePositionTexture = nullptr;
+	eastl::unique_ptr<Texture2D> envCaptureTexture;
+	eastl::unique_ptr<Texture2D> envCaptureRawTexture;
+	eastl::unique_ptr<Texture2D> envCapturePositionTexture;
 
-	Texture2D* envCaptureReflectionsTexture = nullptr;
-	Texture2D* envCaptureRawReflectionsTexture = nullptr;
-	Texture2D* envCapturePositionReflectionsTexture = nullptr;
+	eastl::unique_ptr<Texture2D> envCaptureReflectionsTexture;
+	eastl::unique_ptr<Texture2D> envCaptureRawReflectionsTexture;
+	eastl::unique_ptr<Texture2D> envCapturePositionReflectionsTexture;
 
-	Texture2D* envInferredTexture = nullptr;
+	eastl::unique_ptr<Texture2D> envInferredTexture;
 
-	ID3D11ShaderResourceView* defaultCubemap = nullptr;
+	winrt::com_ptr<ID3D11ShaderResourceView> defaultCubemap;
 
 	bool activeReflections = false;
 	bool fakeReflections = false;
@@ -133,19 +133,19 @@ public:
 	STATIC_ASSERT_ALIGNAS_16(BC6HEncodeCB);
 
 	Util::LazyShader<ID3D11ComputeShader> bc6hEncodeCS;
-	ConstantBuffer* bc6hEncodeCB = nullptr;
+	eastl::unique_ptr<ConstantBuffer> bc6hEncodeCB;
 
-	ID3D11ShaderResourceView* envFilteredTextureArraySRV = nullptr;
+	winrt::com_ptr<ID3D11ShaderResourceView> envFilteredTextureArraySRV;
 
-	Texture2D* envTextureBC6H = nullptr;
-	Texture2D* envReflectionsTextureBC6H = nullptr;
-	Texture2D* bc6hScratchTexture = nullptr;
-	Texture2D* bc6hTailScratchTexture = nullptr;
+	eastl::unique_ptr<Texture2D> envTextureBC6H;
+	eastl::unique_ptr<Texture2D> envReflectionsTextureBC6H;
+	eastl::unique_ptr<Texture2D> bc6hScratchTexture;
+	eastl::unique_ptr<Texture2D> bc6hTailScratchTexture;
 
 	uint32_t bc6hMipLevels = 0;
 	uint32_t bc6hScratchMipLevels = 0;
 
-	ID3D11UnorderedAccessView* bc6hScratchUAVs[9] = {};
+	winrt::com_ptr<ID3D11UnorderedAccessView> bc6hScratchUAVs[9];
 
 	// Editor window
 

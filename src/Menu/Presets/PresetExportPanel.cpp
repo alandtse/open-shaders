@@ -84,11 +84,6 @@ namespace
 	std::array<char, kSearchBufferSize> sceneSearch{};
 	std::array<char, kSearchBufferSize> recordSearch{};
 
-	SceneSettingsManager::EntrySource SelectedSceneSource()
-	{
-		return sceneSource == ExportSource::User ? SceneSettingsManager::EntrySource::User : SceneSettingsManager::EntrySource::Overwrite;
-	}
-
 	/// The name is kept as typed; tags and plugins stay unparsed until export. Its artwork paths are the ones
 	/// a prior export of this name wrote, shown when nothing new is picked.
 	PresetExportInfo form;
@@ -112,10 +107,68 @@ namespace
 	std::optional<ExportRequest> requestedExport;
 	bool initialized = false;
 	Util::ConfirmationPopup exportConfirmation;
-	/// Asks before applying the export would disable the enabled presets it conflicts with.
+	/// Asks before applying the export would disable the enabled presets it cannot run beside.
 	Util::ConfirmationPopup applyConfirmation;
 	std::string pendingApplyName;
 	bool pendingApplyRecords = false;
+
+	std::string GetTargetPackId()
+	{
+		return UnifiedPresetCatalog::GetSingleton().GetExportPackId(form.name);
+	}
+
+	const UnifiedPresetCatalog::PackInfo* FindTargetPack()
+	{
+		return UnifiedPresetCatalog::GetSingleton().FindPack(GetTargetPackId());
+	}
+
+	/** @brief Whether the export is a Base Settings one that may carry scene settings and records into its target. */
+	bool CanIncludeUserLayers()
+	{
+		if (form.type != PresetType::Baseline)
+			return false;
+		const auto* pack = FindTargetPack();
+		return !pack || pack->AcceptsBaselineLayers();
+	}
+
+	/** @brief Values from other presets stay in those presets, which stack beside a Base Settings one. */
+	SceneFilesPanel::ExportScope SelectedSceneScope()
+	{
+		using Scope = SceneFilesPanel::ExportScope;
+		if (form.type == PresetType::Baseline)
+			return Scope::BaseSettings;
+		return sceneSource == ExportSource::Preset ? Scope::Preset : Scope::User;
+	}
+
+	SceneSettingsManager::EntrySource SelectedSceneSource()
+	{
+		return SelectedSceneScope() == SceneFilesPanel::ExportScope::Preset ? SceneSettingsManager::EntrySource::Overwrite : SceneSettingsManager::EntrySource::User;
+	}
+
+	std::optional<std::set<std::string>>& SelectedScenes()
+	{
+		return selectedScenes[SelectedSceneScope() == SceneFilesPanel::ExportScope::Preset ? 1 : 0];
+	}
+
+	ExportSource SelectedRecordSource()
+	{
+		return form.type == PresetType::Baseline ? ExportSource::User : recordSource;
+	}
+
+	FormEditSources::FormKeySet& SelectedRecords()
+	{
+		return selectedRecords[static_cast<size_t>(SelectedRecordSource())];
+	}
+
+	bool IncludesUserScene()
+	{
+		return CanIncludeUserLayers() && SceneFilesPanel::HasExportSelection(SelectedScenes(), SelectedSceneScope());
+	}
+
+	bool IncludesUserForms()
+	{
+		return CanIncludeUserLayers() && !SelectedRecords().empty();
+	}
 
 	ExportSource SelectedBaselineSource()
 	{
@@ -141,7 +194,8 @@ namespace
 		return T("menu.presets.export_source_os", "OS Settings");
 	}
 
-	std::string DescribeCollision(std::string name, const std::vector<std::filesystem::path>& files)
+	/** @param merges Whether the export updates the files, as a Base Settings one does, rather than replacing them. */
+	std::string DescribeCollision(std::string name, const std::vector<std::filesystem::path>& files, bool merges)
 	{
 		std::string listed;
 		for (size_t index = 0; index < files.size() && index < kMaxListedFiles; ++index)
@@ -153,6 +207,11 @@ namespace
 		}
 
 		auto count = files.size();
+		if (merges)
+			return std::vformat(T(TKEY("scene_export_update_message"),
+									"'{}' already has {} file(s) this export updates. Your values win where both set the same "
+									"thing, and the rest of the preset is kept.{}"),
+				std::make_format_args(name, count, listed));
 		return std::vformat(T(TKEY("scene_export_replace_message"),
 								"'{}' already has {} file(s) on disk. Exporting deletes every one of "
 								"them and writes this preset in their place. If another mod owns "
@@ -217,7 +276,8 @@ namespace
 		Util::HelpMarker(T(TKEY("scene_export_guide"),
 			"CS Preset: Scene settings and OS Editor record files, plus optional Base Settings.\n\n"
 			"E11 Preset: Effects 11 ENB files, plus any settings you include.\n\n"
-			"Base Settings Preset: Feature values used across all scenes."));
+			"Base Settings Preset: Feature values used across all scenes. You can add your own scene settings and record files. "
+			"It is merged into an existing preset, and stacks beside the active CS or E11 preset."));
 	}
 
 	bool IsFeatureRequired(const std::string& shortName)
@@ -366,7 +426,7 @@ namespace
 	/** @brief Prefills from the pack the typed name targets, when one exists on disk. */
 	void PrefillFromName()
 	{
-		const auto packId = Util::FileHelpers::SanitizeFileName(form.name);
+		const auto packId = GetTargetPackId();
 		// Re-exporting a pack keeps the base settings it already carries unless the user unticks them.
 		if (const auto* pack = UnifiedPresetCatalog::GetSingleton().FindPack(packId)) {
 			for (const auto& shortName : pack->baselineFeatures) {
@@ -437,7 +497,7 @@ namespace
 		ImGui::InputTextWithHint("##ScenePresetExportPickerSearch", T("menu.presets.search", "Search presets..."), &pickerSearch);
 
 		auto& catalog = UnifiedPresetCatalog::GetSingleton();
-		const auto currentId = Util::FileHelpers::SanitizeFileName(form.name);
+		const auto currentId = GetTargetPackId();
 		const UnifiedPresetCatalog::PackInfo* picked = nullptr;
 		if (ImGui::BeginChild("##ScenePresetExportPickerList", ImVec2(0.0f, kPickerListHeight * scale), ImGuiChildFlags_None)) {
 			bool anyShown = false;
@@ -635,24 +695,26 @@ namespace
 		return provider && feature && feature->loaded && provider->CanExportBaseline(UnifiedPresetCatalog::GetPresetTypeName(form.type));
 	}
 
-	std::optional<bool> DrawSelectionControls(const char* id, std::array<char, kSearchBufferSize>& search, ExportSource& source, bool basePreset = false)
+	std::optional<bool> DrawSelectionControls(const char* id, std::array<char, kSearchBufferSize>& search, ExportSource& source, bool basePreset = false, bool chooseSource = true)
 	{
 		ImGui::PushID(id);
 		const char* labels[] = { basePreset ? T("menu.presets.export_source_os", "OS Settings") : T("menu.presets.export_source_user", "Saved User Edits"),
 			T("menu.presets.export_source_preset", "Enabled Presets") };
 		const auto firstSource = basePreset ? ExportSource::All : ExportSource::User;
 		int tab = source == firstSource ? 0 : 1;
-		if (Util::SegmentedControl("##Source", labels, 2, tab))
+		if (chooseSource && Util::SegmentedControl("##Source", labels, 2, tab))
 			source = tab == 0 ? firstSource : ExportSource::Preset;
 		const auto* selectLabel = T("ui.select_all", "Select All");
 		const auto* clearLabel = T("ui.clear_selection", "Clear Selection");
 		const auto& style = ImGui::GetStyle();
-		const ImVec2 sourceMin = ImGui::GetItemRectMin();
-		const ImVec2 sourceMax = ImGui::GetItemRectMax();
-		BrowserUI::SameLineIfFits(ImGui::CalcTextSize(selectLabel).x + ImGui::CalcTextSize(clearLabel).x +
-								  style.FramePadding.x * 4.0f + style.ItemSpacing.x);
-		if (ImGui::GetCursorScreenPos().y < sourceMax.y)
-			ImGui::SetCursorScreenPos({ ImGui::GetCursorScreenPos().x, sourceMin.y + (sourceMax.y - sourceMin.y - ImGui::GetTextLineHeight()) * 0.5f });
+		if (chooseSource) {
+			const ImVec2 sourceMin = ImGui::GetItemRectMin();
+			const ImVec2 sourceMax = ImGui::GetItemRectMax();
+			BrowserUI::SameLineIfFits(ImGui::CalcTextSize(selectLabel).x + ImGui::CalcTextSize(clearLabel).x +
+									  style.FramePadding.x * 4.0f + style.ItemSpacing.x);
+			if (ImGui::GetCursorScreenPos().y < sourceMax.y)
+				ImGui::SetCursorScreenPos({ ImGui::GetCursorScreenPos().x, sourceMin.y + (sourceMax.y - sourceMin.y - ImGui::GetTextLineHeight()) * 0.5f });
+		}
 		ImGui::BeginGroup();
 		std::optional<bool> action;
 		{
@@ -820,11 +882,17 @@ namespace
 		for (const auto& shortName : SelectedBaselines().features)
 			if (shortName != GetDedicatedBaselineShortName() || CanIncludeDedicatedBaseline())
 				require(shortName);
+		// A merge keeps the pack's other files, which still need their features.
+		if (const auto* pack = form.type == PresetType::Baseline ? FindTargetPack() : nullptr)
+			std::ranges::for_each(pack->requiredFeatures, require);
 		info.sceneSource = SelectedSceneSource();
-		info.selectedSceneSettings = selectedScenes[static_cast<size_t>(sceneSource)];
-		if (form.type != PresetType::Baseline)
+		info.selectedSceneSettings = SelectedScenes();
+		info.includeUserScene = IncludesUserScene();
+		info.includeUserForms = IncludesUserForms();
+		if (form.type != PresetType::Baseline || info.includeUserScene)
 			for (const auto& setting : SceneSettingsManager::GetSingleton()->GetSceneExportSettings(info.sceneSource))
-				if (!info.selectedSceneSettings || info.selectedSceneSettings->contains(setting.key))
+				if ((!info.selectedSceneSettings || info.selectedSceneSettings->contains(setting.key)) &&
+					(form.type != PresetType::Baseline || SceneSettingsManager::IsUserEntry(setting.entry, SceneSettingsManager::UserEntryFilter::BaselineExport)))
 					require(setting.entry.featureShortName);
 		std::erase_if(info.requiredFeatures, IsCoreFeature);
 		return info;
@@ -844,12 +912,12 @@ namespace
 				if (const auto boot = SelectedBaselines().disableAtBoot.find(shortName); boot != SelectedBaselines().disableAtBoot.end())
 					info.disableAtBoot[shortName] = boot->second;
 			}
-			if (info.type != PresetType::Baseline) {
+			if (info.type != PresetType::Baseline || info.includeUserForms) {
 				info.recordFiles.emplace();
-				for (const auto& key : selectedRecords[static_cast<size_t>(recordSource)]) {
-					const auto path = recordSource == ExportSource::User ?
+				for (const auto& key : SelectedRecords()) {
+					const auto path = SelectedRecordSource() == ExportSource::User ?
 					                      FormEditSources::GetFilePath(Util::PathHelpers::GetCommunityShaderPath(), key) :
-					                      FormEditSources::ResolvePackFile(key);
+					                      FormEditSources::FindPackFile(key);
 					json document;
 					if (!FormEditSources::ReadDocument(path, document))
 						return false;
@@ -882,7 +950,7 @@ namespace
 						   T(TKEY("scene_export_type_e11_unavailable"), "Load Effects 11 with a valid ENB preset (enbseries.ini + enbseries/) to export as E11."));
 			ImGui::EndDisabled();
 			DrawPresetTypeOption(T(TKEY("scene_export_type_baseline"), "Base Settings Preset"), PresetType::Baseline,
-				T(TKEY("scene_export_type_baseline_tooltip"), "Base settings only: the features you tick, without scene layers or Effects 11 files."));
+				T(TKEY("scene_export_type_baseline_tooltip"), "The base settings you tick, plus your own scene settings and record files if you include them. It stacks beside the active CS or E11 preset."));
 			Util::EndPillTabBar();
 			selectTypeTab = false;
 		}
@@ -893,8 +961,8 @@ namespace
 
 	void DrawRecordSelection(float listHeight)
 	{
-		const auto action = DrawSelectionControls("##RecordControls", recordSearch, recordSource);
-		const auto index = static_cast<size_t>(recordSource);
+		const auto action = DrawSelectionControls("##RecordControls", recordSearch, recordSource, false, form.type != PresetType::Baseline);
+		const auto index = static_cast<size_t>(SelectedRecordSource());
 		if (action)
 			selectedRecords[index] = *action ? recordFiles[index] : FormEditSources::FormKeySet{};
 		if (ImGui::BeginChild("##ExportRecords", ImVec2(0, listHeight), ImGuiChildFlags_Borders)) {
@@ -921,6 +989,25 @@ namespace
 																 T("menu.presets.export_records_none", "No saved record files are available from this source."));
 		}
 		ImGui::EndChild();
+	}
+
+	/** @brief The existing files of a pack that a Base Settings export updates. */
+	std::vector<std::filesystem::path> FindUpdatedFiles(const SceneSettingsManager& manager, const std::string& packId)
+	{
+		std::vector<std::filesystem::path> files;
+		if (IncludesUserScene())
+			files = manager.FindUserEntryFiles(packId, SelectedScenes());
+		const auto addExisting = [&](std::filesystem::path path) {
+			if (std::error_code ec; std::filesystem::exists(path, ec))
+				files.push_back(std::move(path));
+		};
+		if (IncludesUserForms())
+			for (const auto& key : SelectedRecords())
+				addExisting(FormEditSources::GetFilePath(FormEditSources::GetPackFormsRoot(Util::PathHelpers::GetUnifiedPackPath(packId)), key));
+		for (const auto& shortName : SelectedBaselines().features)
+			if (CanSelectBaseline(shortName))
+				addExisting(BaselineManager::GetSingleton()->GetExportDestination(packId, shortName));
+		return files;
 	}
 
 	/** @brief Name, version, author, description and tags. */
@@ -978,22 +1065,22 @@ namespace
 	void DrawExportButton(SceneSettingsManager* manager)
 	{
 		const ImGuiStyle& style = ImGui::GetStyle();
-		auto sanitizedName = Util::FileHelpers::SanitizeFileName(form.name);
+		auto sanitizedName = GetTargetPackId();
 		const bool reservedName = SceneSettingsManager::IsReservedPresetName(sanitizedName);
 		const bool validVersion = SceneSettingsManager::IsValidPresetVersion(form.version);
 		const auto* existingPack = UnifiedPresetCatalog::GetSingleton().FindPack(sanitizedName);
 		const bool typeMismatch = existingPack && !existingPack->AcceptsExport(form.type);
 		const bool legacyTarget = existingPack && existingPack->source != UnifiedPresetCatalog::SourceKind::UnifiedPack;
 		// A CS export with no scene settings, base settings or form edits would write an empty pack.
-		const auto& selected = selectedScenes[static_cast<size_t>(sceneSource)];
-		const bool hasScenes = SceneFilesPanel::HasExportSelection(selected, sceneSource == ExportSource::Preset);
-		const bool nothingToExport = form.type == PresetType::Baseline ? !HasBaselinePayload() :
-		                                                                 form.type == PresetType::CS && !hasScenes && !HasBaselinePayload() && selectedRecords[static_cast<size_t>(recordSource)].empty();
-		const bool pendingSceneEdit = form.type != PresetType::Baseline && manager->HasUnsavedChanges();
+		const bool hasScenes = SceneFilesPanel::HasExportSelection(SelectedScenes(), SelectedSceneScope());
+		const bool nothingToExport = form.type == PresetType::Baseline ? !HasBaselinePayload() && !IncludesUserScene() && !IncludesUserForms() :
+		                                                                 form.type == PresetType::CS && !hasScenes && !HasBaselinePayload() && SelectedRecords().empty();
+		const bool pendingSceneEdit = (form.type != PresetType::Baseline || IncludesUserScene()) && manager->HasUnsavedChanges();
 		ImGui::BeginDisabled(sanitizedName.empty() || reservedName || !validVersion || typeMismatch || legacyTarget || nothingToExport || pendingSceneEdit || sourceReadFailed);
 		if (Util::Button(T(TKEY("scene_export_confirm"), "Export"))) {
-			collidingFiles = SceneSettingsManager::FindPresetFiles(sanitizedName);
-			if (form.type != PresetType::Baseline)
+			const bool merges = form.type == PresetType::Baseline;
+			collidingFiles = merges ? FindUpdatedFiles(*manager, sanitizedName) : SceneSettingsManager::FindPresetFiles(sanitizedName);
+			if (!merges)
 				std::ranges::copy(FormEditSources::ListPackFormFiles(Util::PathHelpers::GetUnifiedPackPath(sanitizedName)),
 					std::back_inserter(collidingFiles));
 			exportConfirmation.title = T(TKEY("scene_export_title"), "Export preset");
@@ -1001,9 +1088,11 @@ namespace
 			                                 std::vformat(T(TKEY("scene_export_create_message"),
 															  "Write your settings out as the preset '{}'?"),
 												 std::make_format_args(sanitizedName)) :
-			                                 DescribeCollision(sanitizedName, collidingFiles);
+			                                 DescribeCollision(sanitizedName, collidingFiles, merges);
 			exportConfirmation.confirmLabel = collidingFiles.empty() ?
 			                                      T(TKEY("scene_export_confirm"), "Export") :
+			                                  merges ?
+			                                      T(TKEY("scene_export_update_confirm"), "Update") :
 			                                      T(TKEY("scene_export_replace_confirm"), "Delete and replace");
 			exportConfirmation.cancelLabel = T(TKEY("cancel"), "Cancel");
 			exportConfirmation.Request();
@@ -1049,26 +1138,30 @@ namespace
 					static_cast<size_t>(selectedBaselines), static_cast<size_t>(availableBaselines)))
 				DrawBaselineFeatureList(listHeight);
 			ImGui::EndChild();
-			if (form.type != PresetType::Baseline) {
-				const auto* sceneLabel = sceneSource == ExportSource::User ?
+			if (form.type != PresetType::Baseline || CanIncludeUserLayers()) {
+				const bool chooseSource = form.type != PresetType::Baseline;
+				const auto* sceneLabel = SelectedSceneScope() != SceneFilesPanel::ExportScope::Preset ?
 				                             T("menu.presets.scene_selection", "Scene files to include (your saved Scene Manager edits):") :
 				                             T("menu.presets.export_scene_preset", "Scene files to include (enabled preset values):");
-				const auto sceneCounts = SceneFilesPanel::GetExportFileCounts(selectedScenes[static_cast<size_t>(sceneSource)], sceneSource == ExportSource::Preset);
+				const auto sceneCounts = SceneFilesPanel::GetExportFileCounts(SelectedScenes(), SelectedSceneScope());
 				if (BeginContentSection(T("menu.presets.export_scene_title", "Scene Files"), "ExportScenePanel", sceneLabel,
 						sceneCounts.selected, sceneCounts.total)) {
-					const auto action = DrawSelectionControls("##SceneControls", sceneSearch, sceneSource);
-					SceneFilesPanel::DrawExportSelection(selectedScenes[static_cast<size_t>(sceneSource)], sceneSource == ExportSource::Preset,
+					const auto action = DrawSelectionControls("##SceneControls", sceneSearch, sceneSource, false, chooseSource);
+					SceneFilesPanel::DrawExportSelection(SelectedScenes(), SelectedSceneScope(),
 						sceneSearch.data(), action, listHeight, exportRowState);
 				}
 				ImGui::EndChild();
-				const auto* recordLabel = recordSource == ExportSource::User ?
+				const auto* recordLabel = SelectedRecordSource() == ExportSource::User ?
 				                              T("menu.presets.record_selection", "Record files to include (your saved OS Editor edits):") :
 				                              T("menu.presets.export_record_preset", "Record files to include (enabled preset files):");
-				const auto recordIndex = static_cast<size_t>(recordSource);
+				const auto recordIndex = static_cast<size_t>(SelectedRecordSource());
 				if (BeginContentSection(T("menu.presets.export_record_title", "Record Files"), "ExportRecordPanel", recordLabel,
 						selectedRecords[recordIndex].size(), recordFiles[recordIndex].size()))
 					DrawRecordSelection(listHeight);
 				ImGui::EndChild();
+			} else {
+				Util::Text::WrappedDisabled("%s", T(TKEY("scene_export_user_layers_unavailable"),
+													  "This is a CS or E11 preset, which keeps its own scene settings and records. Pick a Base Settings preset or a new name to include yours."));
 			}
 			ImGui::Unindent();
 		}
@@ -1086,7 +1179,7 @@ bool PresetExportPanel::CanExport()
 	auto* manager = SceneSettingsManager::GetSingleton();
 	if (!manager)
 		return false;
-	if (manager->HasAnyUserEntries() || !manager->GetOverwriteModNames().empty())
+	if (manager->HasAnyUserEntries() || manager->HasOverwriteEntries())
 		return true;
 	// E11-only export: no scene layer yet, but the live Effects 11 preset can still be written out.
 	// Post Processing alone is enough: its base settings can always go out as a preset.
@@ -1152,7 +1245,7 @@ void PresetExportPanel::DrawPage()
 				};
 				for (auto source : { ExportSource::User, ExportSource::Preset }) {
 					auto& selected = selectedScenes[static_cast<size_t>(source)];
-					selected = SceneFilesPanel::GetExportSelection(scope, source == ExportSource::Preset);
+					selected = SceneFilesPanel::GetExportSelection(scope, source == ExportSource::Preset ? SceneFilesPanel::ExportScope::Preset : SceneFilesPanel::ExportScope::User);
 					if (source == ExportSource::Preset && !selected->empty() && selectedScenes[static_cast<size_t>(ExportSource::User)]->empty())
 						sceneSource = source;
 				}
@@ -1223,20 +1316,24 @@ void PresetExportPanel::Draw()
 		return;
 
 	if (exportConfirmation.Draw()) {
-		auto sanitizedName = Util::FileHelpers::SanitizeFileName(form.name);
+		auto sanitizedName = GetTargetPackId();
 		auto info = BuildExportInfo(sanitizedName);
+		auto& catalog = UnifiedPresetCatalog::GetSingleton();
+		const bool wasEnabled = catalog.IsScenePackEnabled(sanitizedName);
 		const bool exported = CaptureBaselines(info) && manager->ExportPreset(info);
 		if (exported) {
-			auto& catalog = UnifiedPresetCatalog::GetSingleton();
-			bool applied = catalog.Refresh(info.type == PresetType::Baseline, false);
+			// Automatic activation would disable conflicting packs before the prompt below can ask.
+			const bool needsApply = info.type != PresetType::Baseline || info.includeUserScene || info.includeUserForms;
+			const bool mayReplace = needsApply || wasEnabled;
+			bool applied = catalog.Refresh(!mayReplace, false, sanitizedName);
 			const bool recordsChanged = info.recordFiles && !info.recordFiles->empty();
-			if (applied && info.type != PresetType::Baseline) {
-				if (const auto conflicts = catalog.GetConflictingPacks(sanitizedName); !conflicts.empty()) {
+			if (applied && mayReplace) {
+				if (const auto replaced = catalog.GetReplacedPacks(sanitizedName); !replaced.empty()) {
 					if (!catalog.IsScenePackEnabled(sanitizedName))
 						catalog.RequireManualApply(sanitizedName);
-					RequestApplyExportedPack(sanitizedName, recordsChanged, conflicts);
-				} else {
-					applied = catalog.ApplyPack(sanitizedName, true, true, recordsChanged);
+					RequestApplyExportedPack(sanitizedName, recordsChanged, replaced);
+				} else if (needsApply) {
+					applied = catalog.ApplyPack(sanitizedName, true, recordsChanged);
 				}
 			}
 			if (applied)
@@ -1247,7 +1344,7 @@ void PresetExportPanel::Draw()
 		} else
 			ReportExportResult(sanitizedName, false);
 	}
-	if (applyConfirmation.Draw() && !UnifiedPresetCatalog::GetSingleton().ApplyPack(pendingApplyName, true, true, pendingApplyRecords))
+	if (applyConfirmation.Draw() && !UnifiedPresetCatalog::GetSingleton().ApplyPack(pendingApplyName, true, pendingApplyRecords))
 		ReportApplyFailure();
 	BaseSettingsEditor::DrawExport();
 }

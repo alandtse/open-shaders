@@ -1,3 +1,16 @@
+namespace RE
+{
+	struct NiFile
+	{
+		enum class OpenMode
+		{
+			kReadOnly
+		};
+		bool isGood = true;
+		bool good() const { return isGood; }
+	};
+}
+
 #include "Features/UnifiedWater/WaterCacheBuild.h"
 
 #include <BS_thread_pool.hpp>
@@ -5,9 +18,16 @@
 #include <atomic>
 #include <barrier>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <stdexcept>
 #include <string>
 #include <thread>
+
+namespace
+{
+	RE::NiFile openStream;
+	RE::NiFile failedStream{ false };
+}
 
 TEST_CASE("Detached water cache tasks report each outcome once", "[water][cache]")
 {
@@ -135,6 +155,9 @@ TEST_CASE("Worldspace workers serialize native reads across plugins", "[water][c
 	{
 		std::atomic_flag& busy;
 		std::atomic_bool& overlap;
+		Source* threadSafeParent{};
+		const char* fileName{};
+		RE::NiFile* file = &openStream;
 		unsigned calls{};
 
 		void Begin()
@@ -149,10 +172,16 @@ TEST_CASE("Worldspace workers serialize native reads across plugins", "[water][c
 			Begin();
 			++calls;
 			busy.clear();
-			thread_local Source reader{ busy, overlap };
+			thread_local Source reader{ busy, overlap, this };
 			return &reader;
 		}
 
+		bool OpenTES(RE::NiFile::OpenMode, bool) { return true; }
+		void CloseTES(bool)
+		{
+			Begin();
+			busy.clear();
+		}
 		bool SeekCell(int*, int, int)
 		{
 			Begin();
@@ -192,12 +221,17 @@ TEST_CASE("Water overrides and landscapes follow reverse load order", "[water][c
 	{
 		bool cell, land;
 		int opens{}, seeks{};
+		Source* threadSafeParent{};
+		const char* fileName{};
+		RE::NiFile* file = &openStream;
 
 		Source* Duplicate()
 		{
 			++opens;
 			return this;
 		}
+		bool OpenTES(RE::NiFile::OpenMode, bool) { return true; }
+		void CloseTES(bool) {}
 		bool SeekCell(int*, int, int)
 		{
 			++seeks;
@@ -239,4 +273,58 @@ TEST_CASE("Water overrides and landscapes follow reverse load order", "[water][c
 	}
 	CHECK(patch.seeks == 1);
 	CHECK(missing.seeks == 1);
+}
+
+TEST_CASE("Plugin copies stay open for one worldspace only", "[water][cache]")
+{
+	struct Source
+	{
+		Source* threadSafeParent{};
+		Source* copy{};
+		const char* fileName = "Test.esp";
+		bool readable = true;
+		RE::NiFile* file = &openStream;
+
+		Source* Duplicate() { return copy ? copy : this; }
+		bool OpenTES(RE::NiFile::OpenMode, bool)
+		{
+			if (file)
+				return true;
+			file = readable ? &openStream : &failedStream;
+			return readable;
+		}
+		void CloseTES(bool force) { file = force ? nullptr : file; }
+		bool SeekCell(int*, int, int) { return true; }
+		bool SeekLandscapeForCurrentCell() { return true; }
+	};
+	Source engineFile, copy{ &engineFile };
+	engineFile.copy = &copy;
+	const std::array sources{ &engineFile };
+	const auto build = [&] {
+		WaterCacheBuild::FileReaders files(&sources);
+		int world{};
+		const auto checkOpen = [](Source* source) { CHECK(source->file == &openStream); };
+		const bool found = files.ReadCell(&world, 0, 0, checkOpen, checkOpen);
+		CHECK(found);
+	};
+	SECTION("The next worldspace reopens the closed copy")
+	{
+		build();
+		CHECK_FALSE(copy.file);
+		build();
+		CHECK_FALSE(copy.file);
+	}
+	SECTION("A copy that cannot be opened stops the build")
+	{
+		copy.file = GENERATE(static_cast<RE::NiFile*>(nullptr), &failedStream);
+		copy.readable = false;
+		CHECK_THROWS(build());
+		CHECK_FALSE(copy.file);
+	}
+	SECTION("The engine's own file stays open")
+	{
+		engineFile.copy = nullptr;
+		build();
+	}
+	CHECK(engineFile.file == &openStream);
 }

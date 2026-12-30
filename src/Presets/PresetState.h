@@ -30,6 +30,10 @@ namespace PresetState
 	inline constexpr const char* kImportingKey = "importing";
 	inline constexpr const char* kBaselineOrderVersionKey = "baselineOrderVersion";
 	inline constexpr int kBaselineOrderVersion = 1;
+	/// Enabled packs only, lowest priority first, as upstream reads it.
+	inline constexpr const char* kLoadOrderKey = "loadOrder";
+	/// Every installed pack, so a disabled one keeps its slot. Older builds list only packs with Base Settings here.
+	inline constexpr const char* kInstalledOrderKey = "baselinePackOrder";
 	inline constexpr const char* kPreferredScenePacksKey = "preferredScenePackIds";
 	inline constexpr const char* kScenePackOrderKey = "scenePackOrder";
 	inline constexpr const char* kUnavailableChoicesKey = "unavailablePresetChoices";
@@ -214,6 +218,21 @@ namespace PresetState
 		state[key] = std::move(ids);
 	}
 
+	/** @brief Imports the scene packs Community Shaders enabled; it does not know the disabled list, so they may still be on it. */
+	inline std::vector<std::string> ReconcileSharedScenes(nlohmann::json& state)
+	{
+		const auto active = state.at("activePackId").get<std::string>();
+		auto enabled = ReadIds(state, "enabledScenePackIds");
+		if (!state.contains("enabledScenePackIds") || state.value("lastSharedActivePackId", nlohmann::json(active)) != active) {
+			// Builds that write a load order also list every pack they stack beside the active one.
+			if (!state.contains(kLoadOrderKey) || !std::ranges::contains(enabled, active))
+				enabled = active.empty() ? std::vector<std::string>{} : std::vector{ active };
+		}
+		for (const auto& id : enabled)
+			SetDisabled(state, "disabledScenePackIds", id, false);
+		return enabled;
+	}
+
 	/** @brief Imports Base Settings changes saved by Community Shaders. */
 	inline void ReconcileSharedBaselines(nlohmann::json& state, std::span<const std::string> previous, std::span<const std::string> current)
 	{
@@ -251,8 +270,8 @@ namespace PresetState
 		return result;
 	}
 
-	/** @brief Orders enabled Base Settings without discarding selections whose files are temporarily absent. */
-	inline std::vector<std::string> OrderEnabledBaselines(std::span<const std::string> order, std::span<const std::string> enabled)
+	/** @brief Orders enabled presets without discarding selections whose files are temporarily absent. */
+	inline std::vector<std::string> OrderEnabledPacks(std::span<const std::string> order, std::span<const std::string> enabled)
 	{
 		std::vector<std::string> result;
 		for (const auto& id : order)
@@ -264,8 +283,8 @@ namespace PresetState
 		return result;
 	}
 
-	/** @brief Reorders a subset of installed Base Settings within its existing priority slots. */
-	inline void ApplyBaselineSubsetOrder(std::span<std::string> installed, std::span<const std::string> subset)
+	/** @brief Reorders a subset of installed presets within its existing priority slots. */
+	inline void ApplySubsetOrder(std::span<std::string> installed, std::span<const std::string> subset)
 	{
 		auto next = subset.begin();
 		for (auto& id : installed)
@@ -274,7 +293,7 @@ namespace PresetState
 	}
 
 	/** @brief Keeps disabled presets in their priority slots while accepting upstream changes to enabled order. */
-	inline std::vector<std::string> RetainBaselineOrder(std::span<const std::string> previous, std::span<const std::string> enabled,
+	inline std::vector<std::string> RetainLoadOrder(std::span<const std::string> previous, std::span<const std::string> enabled,
 		std::span<const std::string> discovered)
 	{
 		std::vector<std::string> result;
@@ -286,8 +305,33 @@ namespace PresetState
 		for (const auto& id : enabled)
 			if (std::ranges::find(result, id) != result.end())
 				active.push_back(id);
-		ApplyBaselineSubsetOrder(result, active);
+		ApplySubsetOrder(result, active);
 		return result;
+	}
+
+	/** @brief Reads the load order, lowest priority first, converting states saved before scene packs shared it. */
+	inline std::vector<std::string> ReadLoadOrder(const nlohmann::json& state)
+	{
+		const bool shared = state.contains(kLoadOrderKey) && state.at(kLoadOrderKey).is_array();
+		const auto enabled = ReadIds(state, shared ? kLoadOrderKey : "baselinePackIds");
+		const auto installed = ReadIds(state, kInstalledOrderKey);
+		auto known = installed;
+		known.insert(known.end(), enabled.begin(), enabled.end());
+		auto order = RetainLoadOrder(installed, enabled, known);
+		if (shared)
+			return order;
+		// Older states list Base Settings last-wins but scene packs first-wins, so a scene-only pack goes below every scene pack listed before it.
+		std::vector<std::string> scenes;
+		for (const auto key : { kScenePackOrderKey, kPreferredScenePacksKey, "enabledScenePackIds" })
+			for (const auto& id : ReadIds(state, key))
+				if (std::ranges::find(scenes, id) == scenes.end())
+					scenes.push_back(id);
+		auto lowest = order.end();
+		for (const auto& id : scenes) {
+			const auto found = std::ranges::find(order, id);
+			lowest = found == order.end() ? order.insert(lowest, id) : std::min(lowest, found);
+		}
+		return order;
 	}
 
 	/** @brief Blends linear progress toward the upstream smootherstep transition. */

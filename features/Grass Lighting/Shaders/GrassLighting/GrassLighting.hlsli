@@ -140,8 +140,7 @@ namespace GrassLighting
 		float NdotL = dot(N, L);
 		float VdotL = dot(V, L);
 
-		float satNdotL = clamp(NdotL, EPSILON_DOT_CLAMP, 1);
-		float specularNdotL = satNdotL;
+		float specularNdotL = 0;
 
 		float3 F = 0;
 		float3 Fr = 0;
@@ -149,11 +148,11 @@ namespace GrassLighting
 		{
 			const float3 specularLight = LightDisk::SpecularDirection(N, V, L, context.lightDisk);
 			const float3 H = normalize(V + specularLight);
-			specularNdotL = clamp(dot(N, specularLight), EPSILON_DOT_CLAMP, 1);
+			specularNdotL = saturate(dot(N, specularLight));
 			float satNdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
 			float satNdotH = saturate(dot(N, H));
 			float satVdotH = saturate(dot(V, H));
-			Fr = PBR::SpecularMicrofacet(material.Roughness, material.F0, specularNdotL, satNdotV, satNdotH, satVdotH, F);
+			Fr = PBR::SpecularMicrofacet(material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), satNdotV, satNdotH, satVdotH, F);
 			Fr *= LightDisk::GGXNormalization(material.Roughness, context.lightDisk);
 		}
 		float3 kD = 1 - F;

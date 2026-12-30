@@ -184,8 +184,8 @@ public:
 	/// Util::GetCurrentSceneDepthSRV returns that final depth while set.
 	bool sceneDepthFinal = false;
 
-	ID3D11SamplerState* linearSampler = nullptr;
-	ID3D11SamplerState* pointSampler = nullptr;
+	winrt::com_ptr<ID3D11SamplerState> linearSampler;
+	winrt::com_ptr<ID3D11SamplerState> pointSampler;
 
 private:
 	winrt::com_ptr<ID3D11ShaderResourceView> directionalShadowMap;

@@ -23,6 +23,11 @@
 #include "Utils/RenderTaskQueue.h"
 #include "Utils/SettingsPatch.h"
 
+static bool Conflicts(const PresetActivation::Footprint& first, const PresetActivation::Footprint& second)
+{
+	return !PresetActivation::ConflictingAddresses(first, second).empty();
+}
+
 TEST_CASE("Wetness presets import the old multiplier only when the pack omits hair wetness", "[presets][baseline-compatibility]")
 {
 	using File = BaselineManager::BaselineFile;
@@ -398,13 +403,13 @@ TEST_CASE("Pack conflicts use valid effective assignments across edited siblings
 			std::ranges::reverse(files);
 		auto& source = *files[first ? 1 : 0].document;
 		auto& native = *files[first ? 0 : 1].document;
-		CHECK_FALSE(PresetActivation::Conflicts(DescribePack(files), other));
+		CHECK_FALSE(Conflicts(DescribePack(files), other));
 		source["pointLightMult"] = 0.6;
-		CHECK_FALSE(PresetActivation::Conflicts(DescribePack(files), other));
+		CHECK_FALSE(Conflicts(DescribePack(files), other));
 		native.erase("linearPointLightMult");
-		CHECK(PresetActivation::Conflicts(DescribePack(files), other));
+		CHECK(Conflicts(DescribePack(files), other));
 		source["pointLightMult"] = "bad";
-		CHECK_FALSE(PresetActivation::Conflicts(DescribePack(files), other));
+		CHECK_FALSE(Conflicts(DescribePack(files), other));
 		CHECK_FALSE(DescribePack(files).contains("scene/interioronly/CSUtility/linearPointLightMult"));
 	}
 }
@@ -589,7 +594,7 @@ TEST_CASE("Fresh Base Settings preserve legacy overwrite order within the legacy
 	const auto second = LegacyPreset::BuildPackId("DOSP", false);
 	const std::array legacy{ global, first, second };
 	std::vector<std::string> installed{ global, "Dynamic Window Shadows", second, "Alpha", first };
-	PresetState::ApplyBaselineSubsetOrder(installed, legacy);
+	PresetState::ApplySubsetOrder(installed, legacy);
 	const auto fresh = PresetState::DiscoverBaselines(nlohmann::json::object(), installed);
 	REQUIRE(fresh.at("baselinePackIds") == nlohmann::json({ global, "Dynamic Window Shadows", first, "Alpha", second }));
 }
@@ -694,7 +699,7 @@ TEST_CASE("Community Shaders saves distinguish hidden presets from removed Base 
 		CHECK(disabled == std::vector<std::string>{ "Off" });
 		auto bases = current;
 		PresetActivation::EnableSceneBaselines(bases, previous, disabled, [](const auto&) { return true; });
-		CHECK(PresetState::OrderEnabledBaselines(previous, bases) == previous);
+		CHECK(PresetState::OrderEnabledPacks(previous, bases) == previous);
 		CHECK(PresetState::DiscoverBaselines(state, previous, false).at("baselinePackIds") == current);
 	}
 
@@ -725,23 +730,23 @@ TEST_CASE("Disabled Base Settings retain priority across startup and reactivatio
 {
 	const std::vector<std::string> installed{ "Z Pack", "Alpha", "!Priority" };
 	const std::vector<std::string> enabled{ "Z Pack", "!Priority" };
-	const auto order = PresetState::RetainBaselineOrder(installed, enabled, installed);
+	const auto order = PresetState::RetainLoadOrder(installed, enabled, installed);
 	REQUIRE(order == installed);
-	REQUIRE(PresetState::OrderEnabledBaselines(order, enabled) == enabled);
+	REQUIRE(PresetState::OrderEnabledPacks(order, enabled) == enabled);
 	auto reenabled = enabled;
 	reenabled.push_back("Alpha");
-	REQUIRE(PresetState::OrderEnabledBaselines(order, reenabled) == installed);
+	REQUIRE(PresetState::OrderEnabledPacks(order, reenabled) == installed);
 	const std::vector<std::string> custom{ "!Priority", "Alpha", "Z Pack" };
 	const std::vector<std::string> customEnabled{ "!Priority", "Z Pack" };
-	REQUIRE(PresetState::RetainBaselineOrder(custom, customEnabled, installed) == custom);
+	REQUIRE(PresetState::RetainLoadOrder(custom, customEnabled, installed) == custom);
 	const auto restored = PresetState::RestorePrivateState({ { "baselinePackIds", customEnabled } }, { { "baselinePackOrder", custom } });
 	REQUIRE(PresetState::ReadIds(restored, "baselinePackOrder") == custom);
-	REQUIRE(PresetState::RetainBaselineOrder(custom, enabled, installed) == installed);
+	REQUIRE(PresetState::RetainLoadOrder(custom, enabled, installed) == installed);
 	const std::vector<std::string> removed{ "Z Pack", "!Priority" };
-	REQUIRE(PresetState::RetainBaselineOrder(custom, customEnabled, removed) == customEnabled);
+	REQUIRE(PresetState::RetainLoadOrder(custom, customEnabled, removed) == customEnabled);
 	auto missing = enabled;
 	missing.push_back("Missing");
-	REQUIRE(PresetState::OrderEnabledBaselines(order, missing) == missing);
+	REQUIRE(PresetState::OrderEnabledPacks(order, missing) == missing);
 }
 
 TEST_CASE("A new Base Settings preset wins on upgrade with independent CS default choices", "[presets]")
@@ -760,16 +765,16 @@ TEST_CASE("A new Base Settings preset wins on upgrade with independent CS defaul
 			const auto& savedScenes = sceneOn ? withDefault : empty;
 			const auto& savedBases = baseOn ? withDefault : empty;
 			const nlohmann::json csState{ { "activePackId", sceneOn ? shipped : "" }, { "baselinePackIds", savedBases } };
-			const auto priority = PresetState::RetainBaselineOrder(savedBases, savedBases, installed);
+			const auto priority = PresetState::RetainLoadOrder(savedBases, savedBases, installed);
 			auto eligible = savedBases;
 			eligible.push_back(addon);
 			const auto discovered = PresetState::DiscoverBaselines(csState, eligible);
 			auto bases = PresetState::ReadIds(discovered, "baselinePackIds");
-			const auto scenes = PresetActivation::Select({ candidate }, savedScenes, {}, true);
-			PresetActivation::EnableSceneBaselines(bases, scenes.enabled, {}, [](const auto&) { return true; });
+			const auto scenes = PresetActivation::Select(std::vector{ candidate }, savedScenes, {}, true, withDefault);
+			PresetActivation::EnableSceneBaselines(bases, scenes, {}, [](const auto&) { return true; });
 
-			CHECK(scenes.enabled == savedScenes);
-			CHECK(PresetState::OrderEnabledBaselines(priority, bases) == eligible);
+			CHECK(scenes == savedScenes);
+			CHECK(PresetState::OrderEnabledPacks(priority, bases) == eligible);
 		}
 	}
 }
@@ -779,9 +784,9 @@ TEST_CASE("Auto Apply prioritizes pipeline Base Settings only within a new group
 	const std::vector<std::string> installed{ "Z Preset", "A Lighting" };
 	const auto discover = [&](const std::vector<std::string>& previous, bool automatic) {
 		nlohmann::json state{ { "baselinePackOrder", previous }, { PresetState::kBaselineOrderVersionKey, PresetState::kBaselineOrderVersion } };
-		auto order = PresetState::RetainBaselineOrder(previous, previous, installed);
+		auto order = PresetState::RetainLoadOrder(previous, previous, installed);
 		PresetActivation::PrioritizePipelineBaselines(state, order, previous, installed, automatic, [](const auto& id) { return id == "Z Preset"; });
-		return PresetState::OrderEnabledBaselines(order, installed);
+		return PresetState::OrderEnabledPacks(order, installed);
 	};
 	const std::vector<std::string> together{ "A Lighting", "Z Preset" };
 	CHECK(discover({}, true) == together);
@@ -798,7 +803,7 @@ TEST_CASE("Upgrading repairs a saved automatic Base Settings order once", "[pres
 	const std::vector<std::string> enabled{ "Z Preset", "A Lighting" };
 	const auto hasPipeline = [](const auto& id) { return id == "Z Preset" || id == "Y E11"; };
 	nlohmann::json state{ { "baselinePackOrder", previous }, { "disabledBaselinePackIds", { "Disabled" } } };
-	auto order = PresetState::RetainBaselineOrder(previous, enabled, previous);
+	auto order = PresetState::RetainLoadOrder(previous, enabled, previous);
 
 	SECTION("The upgrade keeps disabled slots and a later single install still wins after a shared settings save")
 	{
@@ -807,7 +812,7 @@ TEST_CASE("Upgrading repairs a saved automatic Base Settings order once", "[pres
 		active.push_back("Later");
 		PresetActivation::PrioritizePipelineBaselines(state, order, previous, active, true, hasPipeline);
 		CHECK(order == std::vector<std::string>{ "A Lighting", "Disabled", "Default Post Processing", "Z Preset", "Later" });
-		const auto applied = PresetState::OrderEnabledBaselines(order, active);
+		const auto applied = PresetState::OrderEnabledPacks(order, active);
 		CHECK(applied == std::vector<std::string>{ "A Lighting", "Z Preset", "Later" });
 		state["baselinePackOrder"] = order;
 		auto restored = PresetState::RestorePrivateState({ { "baselinePackIds", applied } }, state);
@@ -849,7 +854,7 @@ TEST_CASE("Upgrading repairs a saved automatic Base Settings order once", "[pres
 	}
 }
 
-TEST_CASE("Automatic scene presets resolve current conflicts in stable order", "[presets]")
+TEST_CASE("Automatic scene presets stack in load order", "[presets]")
 {
 	using namespace PresetActivation;
 	const std::vector<Candidate> candidates{
@@ -857,108 +862,207 @@ TEST_CASE("Automatic scene presets resolve current conflicts in stable order", "
 		{ "Second", { { "weather/day/Feature/Value", 2 }, { "location/Feature/Other", 3 } } },
 		{ "Third", { { "weather/night/Feature/Value", 4 } } }
 	};
-	auto selected = Select(candidates, {}, {}, true);
-	REQUIRE(selected.enabled == std::vector<std::string>{ "First", "Third" });
-	REQUIRE(selected.blocked.at("Second") == std::vector<std::string>{ "First" });
-	const std::array<std::string, 1> existing{ "Second" };
-	selected = Select(candidates, existing, {}, true);
-	REQUIRE(selected.enabled == std::vector<std::string>{ "First", "Third" });
-	REQUIRE(selected.blocked.at("Second") == std::vector<std::string>{ "First" });
-	REQUIRE(Select(candidates, {}, {}, false).enabled.empty());
-	REQUIRE(Select(candidates, {}, existing, true).enabled == std::vector<std::string>{ "First", "Third" });
+	const std::vector<std::string> order{ "First", "Second", "Third" };
+	const std::vector<std::string> second{ "Second" };
+	REQUIRE(Select(candidates, {}, {}, true, order) == std::vector<std::string>{ "Third", "Second", "First" });
+	REQUIRE(Select(candidates, {}, second, true, order) == std::vector<std::string>{ "Third", "First" });
+	REQUIRE(Select(candidates, second, {}, false, order) == second);
+	REQUIRE(Select(candidates, {}, {}, false, order).empty());
 	REQUIRE_FALSE(Conflicts({ { "same", 1 } }, { { "same", 1.0 } }));
-	REQUIRE(Conflicts({ { "exclusive/e11", true } }, { { "exclusive/e11", true } }));
+	REQUIRE_FALSE(ExcludesEachOther(candidates[0].settings, candidates[1].settings));
+	REQUIRE(ExcludesEachOther({ { "exclusive/e11", true } }, { { "exclusive/e11", true } }));
 }
 
 TEST_CASE("Auto Apply leaves incompatible presets to the user", "[presets]")
 {
 	using namespace PresetActivation;
-	const Candidate newer{ "Newer", { { "weather/day", 1 } }, false };
-	const Candidate usable{ "Usable", { { "weather/day", 2 } } };
-	const std::array priority{ newer.id, usable.id };
-
-	const auto selection = Select({ newer, usable }, {}, {}, true, priority);
-	CHECK(selection.enabled == std::vector{ usable.id });
-	CHECK(selection.blocked.empty());
-
-	const std::array chosen{ newer.id };
-	CHECK(Select({ newer, usable }, chosen, {}, true, priority).enabled == std::vector{ newer.id });
-	CHECK(Select({ newer, usable }, chosen, {}, false).enabled == std::vector{ newer.id });
+	const std::vector<Candidate> candidates{ { "Newer", { { "weather/day", 1 } }, false }, { "Usable", { { "weather/day", 2 } } } };
+	const std::vector<std::string> order{ "Usable", "Newer" };
+	const std::vector<std::string> chosen{ "Newer" };
+	CHECK(Select(candidates, {}, {}, true, order) == std::vector<std::string>{ "Usable" });
+	CHECK(Select(candidates, chosen, {}, true, order) == std::vector<std::string>{ "Newer", "Usable" });
+	CHECK(Select(candidates, chosen, {}, false, order) == chosen);
 }
 
-TEST_CASE("Startup reports each preset conflict once", "[presets]")
+TEST_CASE("Upgrading to one load order keeps packs off that an enabled pack had blocked", "[presets]")
 {
 	using namespace PresetActivation;
-	const std::vector<Candidate> candidates{ { "New", { { "weather/day", 1 } } }, { "Old", { { "weather/day", 2 } } } };
-	const std::vector<std::string> priority{ "New", "Old" };
-	const std::vector<std::string> old{ "Old" };
-	const auto replaced = Select(candidates, old, {}, true, priority);
-	CHECK(FindNewlyBlocked(replaced, old, old) == old);
-	CHECK(FindNewlyBlocked(Select(candidates, replaced.enabled, {}, true, priority), replaced.enabled, priority).empty());
-	CHECK(FindNewlyBlocked(Select(candidates, {}, {}, true, priority), {}, {}) == old);
-}
+	const std::map<std::string, Footprint> installed{ { "New", { { "weather/day", 1 } } }, { "Old", { { "weather/day", 2 } } }, { "Free", { { "weather/night", 3 } } } };
+	const std::vector<std::string> enabled{ "New" };
+	nlohmann::json state{ { PresetState::kScenePackOrderKey, { "New", "Old", "Free" } }, { PresetState::kPreferredScenePacksKey, { "New" } } };
+	RetainBlockedChoices(state, installed, enabled);
+	CHECK(PresetState::ReadIds(state, "disabledScenePackIds") == std::vector<std::string>{ "Old" });
+	CHECK_FALSE(state.contains(PresetState::kScenePackOrderKey));
+	CHECK_FALSE(state.contains(PresetState::kPreferredScenePacksKey));
 
-TEST_CASE("Auto Apply prioritizes Post Processing and E11 only among new scenes", "[presets]")
-{
-	using namespace PresetActivation;
-	const Candidate lighting{ "A Lighting", { { "scene/value", 1 } } };
-	for (const bool effects11 : { false, true }) {
-		CAPTURE(effects11);
-		Candidate pipeline{ "Z Preset", { { "scene/value", 2 } } };
-		MarkPipeline(pipeline.settings, effects11, !effects11);
-		const std::map<std::string, Footprint> installed{ { lighting.id, lighting.settings }, { pipeline.id, pipeline.settings } };
-		auto state = nlohmann::json::object();
-		const auto order = UpdateScenePackOrder(state, installed, {}, true);
-		CHECK(order == std::vector{ pipeline.id, lighting.id });
-		CHECK(Select({ lighting, pipeline }, {}, {}, true, order).enabled == std::vector{ pipeline.id });
-		CHECK(Select({ lighting, pipeline }, {}, std::array{ pipeline.id }, true, order).enabled == std::vector{ lighting.id });
+	PresetState::SetDisabled(state, "disabledScenePackIds", "Old", false);
+	state[PresetState::kLoadOrderKey] = enabled;
+	RetainBlockedChoices(state, installed, enabled);
+	CHECK(PresetState::ReadIds(state, "disabledScenePackIds").empty());
 
-		const std::vector manual{ lighting.id, pipeline.id };
-		RecordConflictChoice(state, lighting.id);
-		CHECK(UpdateScenePackOrder(state, installed, std::array{ lighting.id }, true) == manual);
-		state = { { PresetState::kPreferredScenePacksKey, { lighting.id } } };
-		CHECK(UpdateScenePackOrder(state, installed, std::array{ lighting.id }, true) == manual);
-		state = { { PresetState::kScenePackOrderKey, { pipeline.id } } };
-		CHECK(UpdateScenePackOrder(state, installed, std::array{ pipeline.id }, true) == manual);
-		state = { { PresetState::kScenePackOrderKey, { lighting.id } } };
-		CHECK(UpdateScenePackOrder(state, installed, std::array{ lighting.id }, true) == order);
-		state = nlohmann::json::object();
-		CHECK(UpdateScenePackOrder(state, installed, {}, false) == manual);
-		CHECK(UpdateScenePackOrder(state, installed, manual, true) == manual);
+	for (nlohmann::json unranked : { nlohmann::json::object(), nlohmann::json{ { PresetState::kPreferredScenePacksKey, { "New" } } } }) {
+		RetainBlockedChoices(unranked, installed, enabled);
+		CHECK(PresetState::ReadIds(unranked, "disabledScenePackIds") == std::vector<std::string>{ "Old" });
 	}
 }
 
-TEST_CASE("Scene priority survives competing installs, manual choices and one absent startup", "[presets]")
+TEST_CASE("Saved priorities from older builds become one load order", "[presets]")
+{
+	using PresetState::ReadLoadOrder;
+	using Ids = std::vector<std::string>;
+	const nlohmann::json bases{ { "baselinePackOrder", { "Low Base", "Off Base", "High Base" } }, { "baselinePackIds", { "Low Base", "High Base" } } };
+
+	SECTION("Base Settings keep their order, disabled ones included")
+	{
+		CHECK(ReadLoadOrder(bases) == Ids{ "Low Base", "Off Base", "High Base" });
+	}
+	SECTION("Scene packs were listed highest first")
+	{
+		CHECK(ReadLoadOrder({ { "enabledScenePackIds", { "High", "Low" } } }) == Ids{ "Low", "High" });
+		auto state = bases;
+		state[PresetState::kScenePackOrderKey] = { "High Scene", "Off Base", "Low Scene" };
+		CHECK(ReadLoadOrder(state) == Ids{ "Low Base", "Low Scene", "Off Base", "High Base", "High Scene" });
+	}
+	SECTION("A shared load order reorders enabled packs around the disabled slots")
+	{
+		auto state = bases;
+		state[PresetState::kLoadOrderKey] = { "High Base", "Low Base" };
+		CHECK(ReadLoadOrder(state) == Ids{ "High Base", "Off Base", "Low Base" });
+		state[PresetState::kLoadOrderKey].push_back("Added");
+		CHECK(ReadLoadOrder(state).back() == "Added");
+	}
+}
+
+TEST_CASE("Moving a pack skips the packs it may not pass", "[presets]")
+{
+	const std::vector<std::string> order{ "Base A", "Scene", "Base B", "Effects 11" };
+	const auto isBase = [](const auto& id) { return id.starts_with("Base"); };
+	const auto hasLayers = [](const auto& id) { return id != "Effects 11"; };
+	CHECK(PresetActivation::FindMoveTarget(order, "Base A", true, isBase) == 2);
+	CHECK(PresetActivation::FindMoveTarget(order, "Base A", true, hasLayers) == 1);
+	CHECK(PresetActivation::FindMoveTarget(order, "Base B", false, isBase) == 0);
+	CHECK(PresetActivation::FindMoveTarget(order, "Base B", false, hasLayers) == 1);
+	CHECK_FALSE(PresetActivation::FindMoveTarget(order, "Base B", true, hasLayers));
+	CHECK_FALSE(PresetActivation::FindMoveTarget(order, "Base A", false, hasLayers));
+	CHECK_FALSE(PresetActivation::FindMoveTarget(order, "Missing", true, hasLayers));
+}
+
+TEST_CASE("The saved load order lists each pack with an enabled layer once", "[presets]")
+{
+	const std::vector<std::string> order{ "A", "B", "C", "D" };
+	const std::vector<std::string> bases{ "A", "D" };
+	const std::vector<std::string> scenes{ "B", "D" };
+	CHECK(PresetActivation::EnabledOrder(order, bases, scenes) == std::vector<std::string>{ "A", "B", "D" });
+}
+
+TEST_CASE("Only one of two pipelines is enabled and the higher pack wins", "[presets]")
 {
 	using namespace PresetActivation;
-	const Candidate a{ "A", { { "scene/value", 1 } } };
-	const Candidate b{ "B", { { "scene/value", 2 } } };
-	const Candidate y{ "Y", { { "scene/value", 3 } } };
-	const Candidate z{ "Z", { { "scene/value", 4 } } };
-	auto state = nlohmann::json{ { PresetState::kPreferredScenePacksKey, { b.id } } };
-	std::vector<std::string> enabled{ b.id };
-	const auto startup = [&](std::vector<Candidate> candidates, bool automatic = true) {
+	Candidate effects{ "E11", { { "scene/value", 1 } } };
+	Candidate post{ "Post", { { "scene/value", 2 } } };
+	const Candidate lighting{ "Lighting", { { "scene/value", 3 } } };
+	MarkPipeline(effects.settings, true, false);
+	MarkPipeline(post.settings, false, true);
+	const std::vector candidates{ effects, post, lighting };
+	const std::vector<std::string> effectsTop{ "Post", "Lighting", "E11" };
+	const std::vector<std::string> postTop{ "E11", "Lighting", "Post" };
+	CHECK(Select(candidates, {}, {}, true, effectsTop) == std::vector<std::string>{ "E11", "Lighting" });
+	CHECK(Select(candidates, {}, {}, true, postTop) == std::vector<std::string>{ "Post", "Lighting" });
+	CHECK(Select(candidates, {}, std::vector{ effects.id }, true, effectsTop) == std::vector<std::string>{ "Lighting", "Post" });
+}
+
+TEST_CASE("Only a newly installed pack replaces an enabled one it cannot run beside", "[presets]")
+{
+	using namespace PresetActivation;
+	using Ids = std::vector<std::string>;
+	Candidate effects{ "E11", {} };
+	Candidate post{ "Post", {} };
+	MarkPipeline(effects.settings, true, false);
+	MarkPipeline(post.settings, false, true);
+	const std::vector candidates{ effects, post };
+	const Ids postTop{ "E11", "Post" };
+	const Ids enabled{ "E11" };
+	CHECK(Select(candidates, enabled, {}, true, postTop, {}, postTop) == Ids{ "E11" });
+	CHECK(Select(candidates, enabled, {}, true, postTop, {}, enabled) == Ids{ "Post" });
+	CHECK(Select(std::vector{ post }, {}, {}, true, postTop, {}, postTop) == Ids{ "Post" });
+}
+
+TEST_CASE("A pack that is itself replaced no longer keeps others off", "[presets]")
+{
+	using namespace PresetActivation;
+	using Ids = std::vector<std::string>;
+	const std::vector<Candidate> candidates{
+		{ "Added", { { "exclusive/foo", 1 } } },
+		{ "Replaced", { { "exclusive/foo", 2 }, { "exclusive/bar", 2 } } },
+		{ "Waiting", { { "exclusive/bar", 3 } } }
+	};
+	const Ids known{ "Waiting", "Replaced" };
+	const Ids order{ "Waiting", "Replaced", "Added" };
+	const Ids enabled{ "Replaced" };
+	CHECK(Select(candidates, enabled, {}, true, order, {}, known) == Ids{ "Added", "Waiting" });
+	CHECK(Select(std::vector{ candidates[1], candidates[2] }, enabled, {}, true, known, {}, known) == enabled);
+}
+
+TEST_CASE("Scene packs enabled in Community Shaders stay enabled", "[presets]")
+{
+	using Ids = std::vector<std::string>;
+	const nlohmann::json saved{ { "activePackId", "B" }, { "lastSharedActivePackId", "B" }, { "enabledScenePackIds", { "B" } }, { "disabledScenePackIds", { "A", "C" } } };
+	const auto import = [&](const nlohmann::json& shared) {
+		auto state = PresetState::RestorePrivateState(shared, saved);
+		const auto enabled = PresetState::ReconcileSharedScenes(state);
+		return std::pair{ enabled, PresetState::ReadIds(state, "disabledScenePackIds") };
+	};
+	CHECK(import({ { "activePackId", "B" }, { "enabledScenePackIds", { "A", "B" } }, { "loadOrder", { "B", "A" } } }) == std::pair{ Ids{ "A", "B" }, Ids{ "C" } });
+	CHECK(import({ { "activePackId", "A" }, { "enabledScenePackIds", { "A", "B" } }, { "loadOrder", { "B", "A" } } }) == std::pair{ Ids{ "A", "B" }, Ids{ "C" } });
+	CHECK(import({ { "activePackId", "A" } }) == std::pair{ Ids{ "A" }, Ids{ "C" } });
+	CHECK(import({ { "activePackId", "" } }).first.empty());
+}
+
+TEST_CASE("Only files of one pack merge a control's old and new names", "[presets]")
+{
+	using PresetContent::IsSamePack;
+	CHECK(IsSamePack("A", "Weather/A_CSUtility.json", "A", "Weather/Extra_LinearLighting.json"));
+	CHECK_FALSE(IsSamePack("A", "Weather/Pack_CSUtility.json", "B", "Weather/Pack_LinearLighting.json"));
+	CHECK(IsSamePack("", "Weather/Old_Pack_CSUtility.json", "", "Weather/Old_Pack_LinearLighting.json"));
+	CHECK_FALSE(IsSamePack("", "Weather/Old_CSUtility.json", "", "Weather/Other_LinearLighting.json"));
+	CHECK_FALSE(IsSamePack("", "Weather/Old_CSUtility.json", "A", "Weather/Old_LinearLighting.json"));
+}
+
+TEST_CASE("A scene file reports the controls it sets under an old name", "[presets][baseline-compatibility]")
+{
+	using PresetContent::HasAliasOf;
+	const json lighting{ { "_feature", "LinearLighting" }, { "pointLightMult", 2.0 }, { "directionalLightMult", "invalid" } };
+	CHECK(HasAliasOf("LinearLighting", lighting, "CSUtility", "pointLightMult"));
+	CHECK(HasAliasOf("LinearLighting", lighting, "CSUtility", "linearPointLightMult"));
+	CHECK_FALSE(HasAliasOf("LinearLighting", lighting, "CSUtility", "directionalLightMult"));
+	CHECK_FALSE(HasAliasOf("CSUtility", { { "pointLightMult", 2.0 } }, "CSUtility", "pointLightMult"));
+	CHECK(HasAliasOf("WetnessEffects", { { "SkinWetness", 0.5 } }, "WetnessEffects", "HairWetness"));
+	CHECK_FALSE(HasAliasOf("WetnessEffects", { { "HairWetness", 0.5 } }, "WetnessEffects", "HairWetness"));
+}
+
+TEST_CASE("New scene packs go on top and disabled ones keep their place", "[presets]")
+{
+	using namespace PresetActivation;
+	using Ids = std::vector<std::string>;
+	auto state = nlohmann::json::object();
+	Ids order{ "B" };
+	Ids enabled{ "B" };
+	const auto startup = [&](const Ids& discovered, bool automatic = true) {
+		std::vector<Candidate> candidates;
+		for (const auto& id : discovered)
+			candidates.push_back({ id, { { "scene/value", id } } });
 		state = PresetState::Normalize(PresetState::RestorePrivateState({}, nlohmann::json::parse(state.dump())));
-		std::map<std::string, Footprint> installed;
-		for (const auto& candidate : candidates)
-			installed.emplace(candidate.id, candidate.settings);
-		RetainInstalledChoices(state, [&](const auto& id) { return !installed.contains(id); });
-		const auto order = UpdateScenePackOrder(state, installed, enabled, automatic);
-		enabled = Select(std::move(candidates), enabled, PresetState::ReadIds(state, "disabledScenePackIds"), automatic, order).enabled;
+		RetainInstalledChoices(state, [&](const auto& id) { return !std::ranges::contains(discovered, id); });
+		order = PresetState::RetainLoadOrder(order, {}, discovered);
+		enabled = Select(candidates, enabled, PresetState::ReadIds(state, "disabledScenePackIds"), automatic, order);
 		return enabled;
 	};
-	REQUIRE(startup({ a, b }) == std::vector{ b.id });
-	REQUIRE(startup({ z, a, y, b }) == std::vector{ y.id });
-	REQUIRE(startup({ b, z, a, y }) == std::vector{ y.id });
-	REQUIRE(startup({ a, b }) == std::vector{ b.id });
-	REQUIRE(startup({ a, b, z }, false) == std::vector{ b.id });
-	REQUIRE(startup({ a, b, z }) == std::vector{ z.id });
-	RecordConflictChoice(state, a.id);
-	REQUIRE(startup({ a, b, z }) == std::vector{ a.id });
-	PresetState::SetDisabled(state, "disabledScenePackIds", z.id, true);
-	REQUIRE(startup({ a, b, z }) == std::vector{ a.id });
-	REQUIRE(startup({ a, b }) == std::vector{ a.id });
-	REQUIRE(startup({ a, b, z }) == std::vector{ z.id });
+	REQUIRE(startup({ "A", "B" }) == Ids{ "A", "B" });
+	PresetState::SetDisabled(state, "disabledScenePackIds", "A", true);
+	REQUIRE(startup({ "A", "B", "C" }) == Ids{ "C", "B" });
+	REQUIRE(startup({ "A", "B", "C", "D" }, false) == Ids{ "C", "B" });
+	PresetState::SetDisabled(state, "disabledScenePackIds", "A", false);
+	REQUIRE(startup({ "A", "B", "C", "D" }) == Ids{ "D", "C", "A", "B" });
 }
 
 TEST_CASE("A returning Base Settings pack takes priority above the surviving manual order", "[presets]")
@@ -966,12 +1070,12 @@ TEST_CASE("A returning Base Settings pack takes priority above the surviving man
 	const std::vector<std::string> discovered{ "Z", "M", "B", "A" };
 	const std::vector<std::string> previous{ "B", "A", "M" };
 	const std::vector<std::string> enabled{ "B", "M" };
-	const auto order = PresetState::RetainBaselineOrder(previous, enabled, discovered);
+	const auto order = PresetState::RetainLoadOrder(previous, enabled, discovered);
 	REQUIRE(order == std::vector<std::string>{ "B", "A", "M", "Z" });
-	REQUIRE(PresetState::OrderEnabledBaselines(order, std::vector<std::string>{ "Z", "M", "B" }) ==
+	REQUIRE(PresetState::OrderEnabledPacks(order, std::vector<std::string>{ "Z", "M", "B" }) ==
 			std::vector<std::string>{ "B", "M", "Z" });
-	const auto absent = PresetState::RetainBaselineOrder(order, {}, std::vector<std::string>{ "Z", "M", "A" });
-	REQUIRE(PresetState::RetainBaselineOrder(absent, {}, discovered) == std::vector<std::string>{ "A", "M", "Z", "B" });
+	const auto absent = PresetState::RetainLoadOrder(order, {}, std::vector<std::string>{ "Z", "M", "A" });
+	REQUIRE(PresetState::RetainLoadOrder(absent, {}, discovered) == std::vector<std::string>{ "A", "M", "Z", "B" });
 }
 
 TEST_CASE("Unavailable preset slots survive a live refresh and expire individually at startup", "[presets]")
@@ -997,9 +1101,9 @@ TEST_CASE("Unavailable preset slots survive a live refresh and expire individual
 TEST_CASE("A returning scene respects manual choices made during its absence", "[presets]")
 {
 	using namespace PresetActivation;
-	const Candidate a{ "A", { { "day", 1 } } };
+	const Candidate a{ "A", { { "exclusive/payload", 1 } } };
 	const Candidate b{ "B", { { "night", 1 } } };
-	const Candidate c{ "C", { { "day", 2 } } };
+	const Candidate c{ "C", { { "exclusive/payload", 2 } } };
 	auto held = nlohmann::json::object();
 	const char* key = "enabledScenePackIds";
 	std::vector<std::string> enabled{ a.id, b.id };
@@ -1007,7 +1111,7 @@ TEST_CASE("A returning scene respects manual choices made during its absence", "
 	ReconcileUnavailableChoices(held, key, enabled, missingA, false);
 	REQUIRE(enabled == std::vector{ b.id });
 
-	auto expected = std::vector{ a.id, b.id };
+	auto expected = std::vector{ b.id, a.id };
 	SECTION("The original slots return when the user makes no change")
 	{
 		REQUIRE(held.at(key) == nlohmann::json::array({ a.id }));
@@ -1018,54 +1122,17 @@ TEST_CASE("A returning scene respects manual choices made during its absence", "
 		ReconcileUnavailableChoices(held, key, enabled, missingA, false);
 		const auto restored = PresetState::RestorePrivateState({}, { { PresetState::kUnavailableChoicesKey, held } });
 		held = restored.at(PresetState::kUnavailableChoicesKey);
-		expected = { b.id, c.id };
+		expected = { c.id, b.id };
 	}
 	SECTION("A later compatible choice preserves the original slots")
 	{
 		enabled.push_back("D");
-		expected.push_back("D");
+		expected.insert(expected.begin(), "D");
 	}
 	const auto returning = PresetState::ReadIds(held, key);
 	ReconcileUnavailableChoices(held, key, enabled, [](const auto&) { return false; }, true);
-	const auto selected = Select({ a, b, c, { "D", {} } }, enabled, {}, false, {}, returning);
-	REQUIRE(selected.enabled == expected);
-}
-
-TEST_CASE("Confirmed preset conflicts survive restart and fall back to installed alternatives", "[presets]")
-{
-	using namespace PresetActivation;
-	const Candidate a{ "A", { { "weather/day", 1 } } };
-	const Candidate b{ "B", { { "weather/day", 2 } } };
-	const Candidate c{ "C", { { "weather/night", 3 } } };
-	const std::vector<std::string> both{ "B", "C" };
-	const std::vector<std::string> fallback{ "A", "C" };
-	auto state = nlohmann::json::object();
-	RecordConflictChoice(state, b.id);
-	state = PresetState::RestorePrivateState({}, nlohmann::json::parse(state.dump()));
-	RetainInstalledChoices(state, [](const auto&) { return false; });
-	const auto preferred = PresetState::ReadIds(state, PresetState::kPreferredScenePacksKey);
-	REQUIRE(Select({ a, b, c }, {}, {}, true, preferred).enabled == both);
-	REQUIRE(Select({ a, b, c }, {}, preferred, true, preferred).enabled == fallback);
-	REQUIRE(Select({ a, b, c }, fallback, {}, false, preferred).enabled == fallback);
-	REQUIRE(Select({ a, { "B", a.settings }, c }, {}, {}, true, preferred).enabled.size() == 3);
-	auto reversedState = state;
-	RecordConflictChoice(reversedState, a.id);
-	const auto reversed = PresetState::ReadIds(reversedState, PresetState::kPreferredScenePacksKey);
-	REQUIRE(Select({ a, b, c }, both, {}, true, reversed).enabled == fallback);
-
-	const auto missingB = [&](const auto& id) { return id == b.id; };
-	RetainInstalledChoices(reversedState, missingB);
-	REQUIRE(PresetState::ReadIds(reversedState, PresetState::kPreferredScenePacksKey) == std::vector<std::string>{ a.id });
-	PresetState::SetDisabled(state, "disabledScenePackIds", "Off", true);
-	RetainInstalledChoices(state, missingB);
-	const auto remaining = PresetState::ReadIds(state, PresetState::kPreferredScenePacksKey);
-	REQUIRE(remaining.empty());
-	REQUIRE(Select({ a, c }, both, {}, true, remaining).enabled == fallback);
-	const auto restored = PresetState::RestorePrivateState({}, nlohmann::json::parse(state.dump()));
-	REQUIRE(PresetState::ReadIds(restored, "disabledScenePackIds") == std::vector<std::string>{ "Off" });
-	const auto reinstalled = PresetState::ReadIds(restored, PresetState::kPreferredScenePacksKey);
-	REQUIRE(reinstalled == remaining);
-	REQUIRE(Select({ a, b, c }, fallback, {}, true, reinstalled).enabled == fallback);
+	const std::vector<std::string> order{ b.id, c.id, "D", a.id };
+	REQUIRE(Select(std::vector<Candidate>{ a, b, c, { "D", {} } }, enabled, {}, false, order, returning) == expected);
 }
 
 TEST_CASE("Reinstalling a disabled pack restores ordinary scene and baseline selection", "[presets]")
@@ -1075,29 +1142,28 @@ TEST_CASE("Reinstalling a disabled pack restores ordinary scene and baseline sel
 	const Candidate b{ "B", { { "day", 2 }, { "night", 2 } } };
 	const Candidate c{ "C", { { "night", 1 } } };
 	const std::vector<std::string> baselines{ "B", "Other" };
+	const std::vector<std::string> order{ "C", "A", "B" };
 	const std::vector<std::string> alternatives{ "A", "C" };
-	const std::vector<std::string> winner{ "B" };
+	const std::vector<std::string> returned{ "B" };
+	const std::vector candidates{ a, b, c };
 	auto state = nlohmann::json::object();
-	RecordConflictChoice(state, b.id);
-	REQUIRE(Select({ a, b, c }, {}, {}, true, winner).blocked.size() == 2);
 	for (const auto key : { "disabledScenePackIds", "disabledBaselinePackIds" })
 		for (const auto& id : baselines)
 			PresetState::SetDisabled(state, key, id, true);
 	RetainInstalledChoices(state, [](const auto&) { return false; });
-	REQUIRE(Select({ a, b, c }, {}, PresetState::ReadIds(state, "disabledScenePackIds"), true, winner).enabled == alternatives);
+	REQUIRE(Select(candidates, {}, PresetState::ReadIds(state, "disabledScenePackIds"), true, order) == alternatives);
 	REQUIRE(PresetState::DiscoverBaselines(state, baselines).at("baselinePackIds").empty());
 
 	RetainInstalledChoices(state, [&](const auto& id) { return id == b.id; });
 	state = PresetState::RestorePrivateState({}, nlohmann::json::parse(state.dump()));
-	REQUIRE(PresetState::ReadIds(state, PresetState::kPreferredScenePacksKey).empty());
 	const auto disabled = PresetState::ReadIds(state, "disabledScenePackIds");
 	REQUIRE(disabled == std::vector<std::string>{ "Other" });
 	REQUIRE(PresetState::ReadIds(state, "disabledBaselinePackIds") == disabled);
-	REQUIRE(Select({ b }, {}, disabled, false).enabled.empty());
+	REQUIRE(Select(std::vector{ b }, {}, disabled, false, order).empty());
 	REQUIRE(PresetState::DiscoverBaselines(state, baselines, false).at("baselinePackIds").empty());
-	REQUIRE(Select({ b }, {}, disabled, true).enabled == winner);
-	REQUIRE(Select({ a, b, c }, {}, disabled, true).enabled == alternatives);
-	REQUIRE(PresetState::DiscoverBaselines(state, baselines).at("baselinePackIds") == winner);
+	REQUIRE(Select(std::vector{ b }, {}, disabled, true, order) == returned);
+	REQUIRE(Select(candidates, {}, disabled, true, order) == std::vector<std::string>{ "B", "A", "C" });
+	REQUIRE(PresetState::DiscoverBaselines(state, baselines).at("baselinePackIds") == returned);
 }
 
 TEST_CASE("Returning presets follow the installed pipeline unless explicitly disabled", "[presets]")
@@ -1107,13 +1173,14 @@ TEST_CASE("Returning presets follow the installed pipeline unless explicitly dis
 	const Candidate effects{ "legacy:effects11", { { "pipeline", "E11" } } };
 	const std::vector<std::string> sceneId{ scene.id };
 	const std::vector<std::string> effectsId{ effects.id };
-	auto result = Select({ scene }, effectsId, {}, true);
-	REQUIRE(result.enabled == sceneId);
-	result = Select({ effects }, result.enabled, {}, true);
-	REQUIRE(result.enabled == effectsId);
-	REQUIRE(Select({ scene }, result.enabled, {}, true).enabled == sceneId);
-	REQUIRE(Select({ scene }, result.enabled, sceneId, true).enabled.empty());
-	REQUIRE(Select({ scene }, result.enabled, {}, false).enabled.empty());
+	const std::vector order{ scene.id, effects.id };
+	auto result = Select(std::vector{ scene }, effectsId, {}, true, order);
+	REQUIRE(result == sceneId);
+	result = Select(std::vector{ effects }, result, {}, true, order);
+	REQUIRE(result == effectsId);
+	REQUIRE(Select(std::vector{ scene }, result, {}, true, order) == sceneId);
+	REQUIRE(Select(std::vector{ scene }, result, sceneId, true, order).empty());
+	REQUIRE(Select(std::vector{ scene }, result, {}, false, order).empty());
 }
 
 TEST_CASE("Preset file filters separate payload types without admitting other files", "[presets]")
@@ -1164,18 +1231,17 @@ TEST_CASE("Scene packs without post processing can stay enabled alongside Effect
 	MarkPipeline(effects.settings, true, false);
 	Candidate scene{ "Lighting", PresetContent::Describe("InteriorOnly/Pack_Example.json", { { "Amount", 1 } }) };
 	MarkPipeline(scene.settings, false, false);
-	REQUIRE_FALSE(Conflicts(scene.settings, effects.settings));
+	REQUIRE_FALSE(ExcludesEachOther(scene.settings, effects.settings));
 
+	const std::vector candidates{ scene, effects };
+	const std::vector<std::string> order{ effects.id, scene.id };
 	const std::vector<std::string> enabled{ scene.id, effects.id };
-	REQUIRE(Select({ scene, effects }, enabled, {}, false).enabled == enabled);
-	REQUIRE(Select({ scene, effects }, {}, {}, true, enabled).enabled == enabled);
-	auto state = nlohmann::json::object();
-	const auto order = UpdateScenePackOrder(state, { { scene.id, scene.settings }, { effects.id, effects.settings } }, {}, true);
-	REQUIRE(Select({ scene, effects }, {}, {}, true, order).enabled == std::vector{ effects.id, scene.id });
+	REQUIRE(Select(candidates, enabled, {}, false, order) == enabled);
+	REQUIRE(Select(candidates, {}, {}, true, order) == enabled);
 
 	MarkPipeline(scene.settings, false, true);
-	REQUIRE(Conflicts(scene.settings, effects.settings));
-	REQUIRE(Select({ scene, effects }, {}, {}, true, enabled).blocked.at(effects.id) == std::vector{ scene.id });
+	REQUIRE(ExcludesEachOther(scene.settings, effects.settings));
+	REQUIRE(Select(std::vector{ scene, effects }, {}, {}, true, order) == std::vector{ scene.id });
 }
 
 TEST_CASE("Enabled scene handoffs respect the active Effects 11 pack's choices", "[presets]")
@@ -1204,17 +1270,17 @@ TEST_CASE("Preset conflicts use setting addresses rather than filenames", "[pres
 	using PresetContent::Describe;
 	const nlohmann::json first{ { "_feature", "Example" }, { "Group", { { "Amount", 0.5 } } } };
 	const auto footprint = Describe("Weather/0x123~example.esp/Day/One.json", first);
-	REQUIRE(PresetActivation::Conflicts(footprint, Describe("Weather/0x123~EXAMPLE.esp/Day/Other.json",
-													   { { "_feature", "Example" }, { "Group", { { "Amount", 0.8 } } } })));
-	REQUIRE_FALSE(PresetActivation::Conflicts(footprint, Describe("Weather/0x123~example.esp/Night/Other.json", first)));
-	REQUIRE_FALSE(PresetActivation::Conflicts(footprint, Describe("Weather/0x123~example.esp/Day/Other.json",
-															 { { "_feature", "Example" }, { "Group", { { "Other", 1.0 } } } })));
+	REQUIRE(Conflicts(footprint, Describe("Weather/0x123~EXAMPLE.esp/Day/Other.json",
+									 { { "_feature", "Example" }, { "Group", { { "Amount", 0.8 } } } })));
+	REQUIRE_FALSE(Conflicts(footprint, Describe("Weather/0x123~example.esp/Night/Other.json", first)));
+	REQUIRE_FALSE(Conflicts(footprint, Describe("Weather/0x123~example.esp/Day/Other.json",
+										   { { "_feature", "Example" }, { "Group", { { "Other", 1.0 } } } })));
 	REQUIRE(Describe("TimeOfDay/Day/Legacy_Example.json", { { "Group", { { "Amount", 0.5 } } } }).contains("scene/timeofday/day/Example/Group/Amount"));
 	REQUIRE(Describe("InteriorOnly/Invalid.json", { { "_feature", false } }).empty());
-	REQUIRE(PresetActivation::Conflicts(Describe("Forms/One.json", { { "value", 1 } }), Describe("Forms/One.json", { { "value", 2 } })));
+	REQUIRE(Conflicts(Describe("Forms/One.json", { { "value", 1 } }), Describe("Forms/One.json", { { "value", 2 } })));
 	const auto base = Describe("Baseline/Example.json", { { "Amount", 0.5 } });
 	REQUIRE_FALSE(base.empty());
-	REQUIRE_FALSE(PresetActivation::Conflicts(base, Describe("Baseline/Example.json", { { "Amount", 0.8 } })));
+	REQUIRE_FALSE(Conflicts(base, Describe("Baseline/Example.json", { { "Amount", 0.8 } })));
 }
 
 TEST_CASE("Scene mode, transitions and deletions participate in preset conflicts", "[presets]")
@@ -1223,13 +1289,13 @@ TEST_CASE("Scene mode, transitions and deletions participate in preset conflicts
 	auto deleted = original;
 	deleted["_metadata"]["entryDeletions"]["Amount"] = true;
 	const auto first = PresetContent::Describe("Weather/0x123~example.esp/One.json", original);
-	REQUIRE(PresetActivation::Conflicts(first, PresetContent::Describe("Weather/0x123~example.esp/Two.json", deleted)));
+	REQUIRE(Conflicts(first, PresetContent::Describe("Weather/0x123~example.esp/Two.json", deleted)));
 	auto transition = original;
 	transition["_metadata"]["entryTransitions"]["Amount"] = 2.0;
-	REQUIRE(PresetActivation::Conflicts(first, PresetContent::Describe("Weather/0x123~example.esp/Two.json", transition)));
+	REQUIRE(Conflicts(first, PresetContent::Describe("Weather/0x123~example.esp/Two.json", transition)));
 	auto periodic = original;
 	periodic["_metadata"]["timeOfDayEnabled"] = true;
-	REQUIRE(PresetActivation::Conflicts(first, PresetContent::Describe("Weather/0x123~example.esp/Day/Two.json", periodic)));
+	REQUIRE(Conflicts(first, PresetContent::Describe("Weather/0x123~example.esp/Day/Two.json", periodic)));
 	REQUIRE_FALSE(PresetContent::IsSceneFile("InteriorOnly/../Baseline/Example.json"));
 	REQUIRE(PresetContent::PathKey(std::filesystem::path(u8"Weather/0x123~日本語.esp/Day")) == "weather/0x123~日本語.esp/day");
 }
@@ -1295,14 +1361,14 @@ TEST_CASE("Scene preset edits preserve the value authored before the first save"
 	const std::string path = "/Group/Effect~1Strength";
 	REQUIRE(ReplaceSetting(document, path, 1.0, 0.75, nullptr, true) == SettingEditResult::Changed);
 	document = json::parse(document.dump());
-	REQUIRE(PresetActivation::Conflicts(Describe(file, document), competingFootprint));
+	REQUIRE(Conflicts(Describe(file, document), competingFootprint));
 	REQUIRE(ReplaceSetting(document, path, 0.75, 0.5, nullptr, true) == SettingEditResult::Changed);
 	document = json::parse(document.dump());
 	const auto original = document.at("_metadata").at(kSceneDefaultsKey).at(path);
 	REQUIRE(original == 1.0);
 	REQUIRE(ReplaceSetting(document, path, 0.5, original, nullptr, true) == SettingEditResult::Changed);
 	REQUIRE(document.at(json::json_pointer(path)) == 1.0);
-	REQUIRE_FALSE(PresetActivation::Conflicts(Describe(file, json::parse(document.dump())), competingFootprint));
+	REQUIRE_FALSE(Conflicts(Describe(file, json::parse(document.dump())), competingFootprint));
 	REQUIRE(RemoveSettings(document, std::array{ path }));
 	REQUIRE_FALSE(document.at("_metadata").contains(kSceneDefaultsKey));
 	REQUIRE(document.at("Group").at("Keep") == 2.0);
@@ -1367,13 +1433,35 @@ TEST_CASE("Preset editing honors declared numeric types in older JSON files", "[
 	REQUIRE(SceneFeatureName("InteriorOnly/Legacy_Example.json", { { "_feature", "" } }) == "Example");
 }
 
-TEST_CASE("Updated enabled scene presets cannot retain conflicting selections", "[presets]")
+TEST_CASE("Enabled scene presets that set the same value both stay enabled", "[presets]")
 {
 	const std::vector<PresetActivation::Candidate> candidates{ { "First", { { "field", 1 } } }, { "Second", { { "field", 2 } } } };
-	const std::array<std::string, 2> enabled{ "Second", "First" };
-	const auto result = PresetActivation::Select(candidates, enabled, {}, false);
-	REQUIRE(result.enabled == std::vector<std::string>{ "Second" });
-	REQUIRE(result.blocked.at("First") == std::vector<std::string>{ "Second" });
+	const std::vector<std::string> enabled{ "Second", "First" };
+	const std::vector<std::string> order{ "First", "Second" };
+	REQUIRE(PresetActivation::Select(candidates, enabled, {}, false, order) == enabled);
+}
+
+TEST_CASE("An exported pack yields to the enabled packs it now conflicts with", "[presets]")
+{
+	using namespace PresetActivation;
+	const std::vector<std::string> enabled{ "Effects", "Exported" };
+	const std::vector<std::string> order{ "Effects", "Exported" };
+	const std::vector<std::string> yielding{ "Exported" };
+	Candidate effects{ "Effects", {} };
+	Candidate exported{ "Exported", {} };
+	MarkPipeline(effects.settings, true, false);
+	SECTION("The other pack stays on when their pipelines differ")
+	{
+		MarkPipeline(exported.settings, false, true);
+		const std::vector candidates{ effects, exported };
+		CHECK(Select(candidates, enabled, {}, false, order, yielding) == std::vector{ effects.id });
+		CHECK(Select(candidates, enabled, {}, false, order) == std::vector{ exported.id });
+	}
+	SECTION("Both stay on when they do not conflict")
+	{
+		const auto selected = Select(std::vector{ effects, exported }, enabled, {}, false, order, yielding);
+		CHECK(PresetState::OrderEnabledPacks(order, selected) == enabled);
+	}
 }
 
 TEST_CASE("Deleting shared scene settings keeps other preset choices unchanged", "[presets]")
@@ -1385,21 +1473,22 @@ TEST_CASE("Deleting shared scene settings keeps other preset choices unchanged",
 	json second{ { "_feature", "Feature" }, { "Value", 1 }, { "SecondOnly", 3 } };
 	const json third{ { "_feature", "Feature" }, { "Value", 4 } };
 	const std::vector<std::string> enabled{ "First", "Second" };
+	const std::vector<std::string> order{ "Third", "Second", "First" };
 	const auto rescan = [&] {
-		return Select({ { "First", PresetContent::Describe(file, first) },
+		return Select(std::vector<Candidate>{ { "First", PresetContent::Describe(file, first) },
 						  { "Second", PresetContent::Describe(file, second) },
 						  { "Third", PresetContent::Describe(file, third) } },
-			enabled, {}, false);
+			enabled, {}, false, order);
 	};
-	REQUIRE(rescan().enabled == enabled);
+	REQUIRE(rescan() == enabled);
 	first["Value"] = 5;
 	REQUIRE(Conflicts(PresetContent::Describe(file, first), PresetContent::Describe(file, second)));
 	const std::array<std::string, 1> paths{ "/Value" };
 	REQUIRE(PresetContent::RemoveSettings(first, paths));
 	REQUIRE(second.at("Value") == 1);
-	REQUIRE(rescan().enabled == enabled);
+	REQUIRE(rescan() == enabled);
 	REQUIRE(PresetContent::RemoveSettings(second, paths));
-	REQUIRE(rescan().enabled == enabled);
+	REQUIRE(rescan() == enabled);
 }
 
 TEST_CASE("Scene drafts suspend and resume only their owned entries", "[presets][scene-draft]")
@@ -1921,14 +2010,13 @@ TEST_CASE("Shipped default presets are never composed together", "[presets]")
 	PresetActivation::Candidate post{ "Default Post Processing", { { "scene/PostProcessing", 2 } } };
 	const PresetActivation::Candidate addon{ "Addon", { { "scene/Other", 3 } } };
 	const std::vector<std::string> enabled{ sky.id, post.id, addon.id };
+	const std::vector<std::string> order{ addon.id, post.id, sky.id };
 	PresetActivation::MarkDefaultAlternative(sky.settings, sky.id);
 	PresetActivation::MarkDefaultAlternative(post.settings, post.id);
 
-	const auto selection = PresetActivation::Select({ sky, post, addon }, enabled, {}, false);
-
-	CHECK(selection.enabled == std::vector<std::string>{ sky.id, addon.id });
-	CHECK(selection.blocked.at(post.id) == std::vector<std::string>{ sky.id });
-	CHECK(PresetActivation::Select({ sky, post, addon }, {}, {}, true, enabled).enabled == std::vector{ addon.id });
+	const std::vector candidates{ sky, post, addon };
+	CHECK(PresetActivation::Select(candidates, enabled, {}, false, order) == std::vector<std::string>{ sky.id, addon.id });
+	CHECK(PresetActivation::Select(candidates, {}, {}, true, order) == std::vector{ addon.id });
 	const std::array selectedPost{ post.id };
-	CHECK(PresetActivation::Select({ sky, post, addon }, selectedPost, {}, true, enabled).enabled == std::vector{ post.id, addon.id });
+	CHECK(PresetActivation::Select(candidates, selectedPost, {}, true, order) == std::vector{ post.id, addon.id });
 }

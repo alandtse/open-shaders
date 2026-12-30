@@ -48,14 +48,16 @@ namespace
 		std::vector<Manager::PresetSceneSetting> settings;
 		std::map<std::string, std::vector<size_t>> files;
 	};
-	std::array<Manager::RevisionCache<ExportContents>, 2> exportSettings;
+	std::array<Manager::RevisionCache<ExportContents>, 3> exportSettings;
 
-	const ExportContents& GetExportContents(bool fromPreset)
+	const ExportContents& GetExportContents(SceneFilesPanel::ExportScope source)
 	{
 		auto* manager = Manager::GetSingleton();
-		return exportSettings[fromPreset ? 1 : 0].Get(manager->GetEntryPresentationRevision(), [manager, fromPreset] {
+		return exportSettings[static_cast<size_t>(source)].Get(manager->GetEntryPresentationRevision(), [manager, source] {
 			ExportContents result;
-			result.settings = manager->GetSceneExportSettings(fromPreset ? Manager::EntrySource::Overwrite : Manager::EntrySource::User);
+			result.settings = manager->GetSceneExportSettings(source == SceneFilesPanel::ExportScope::Preset ? Manager::EntrySource::Overwrite : Manager::EntrySource::User);
+			if (source == SceneFilesPanel::ExportScope::BaseSettings)
+				std::erase_if(result.settings, [](const auto& setting) { return !Manager::IsUserEntry(setting.entry, Manager::UserEntryFilter::BaselineExport); });
 			for (size_t index = 0; index < result.settings.size(); ++index) {
 				const auto& setting = result.settings[index];
 				Manager::SettingEntry identity;
@@ -194,8 +196,6 @@ namespace
 				error = T("menu.presets.edit_value_invalid", "Enter a valid value of the same type.");
 			else if (valueEdit.result == Result::Stale || valueEdit.result == Result::Missing)
 				error = T("menu.presets.edit_value_stale", "This value changed on disk. Close and reopen the editor to load it.");
-			else if (valueEdit.result == Result::Conflict)
-				error = T("menu.presets.edit_value_conflict", "This change conflicts with another enabled preset. Disable the conflicting preset before saving.");
 			else if (valueEdit.result == Result::Blocked)
 				error = SceneSettingsUI::PendingContextEditMessage();
 			else if (valueEdit.result == Result::Failed || valueEdit.result == Result::InvalidValue)
@@ -591,35 +591,35 @@ void SceneFilesPanel::Draw()
 	ImGui::EndDisabled();
 }
 
-std::set<std::string> SceneFilesPanel::GetExportSelection(const Manager::EntryLayerScope& scope, bool fromPreset)
+std::set<std::string> SceneFilesPanel::GetExportSelection(const Manager::EntryLayerScope& scope, ExportScope source)
 {
 	std::set<std::string> selectedKeys;
-	for (const auto& setting : GetExportContents(fromPreset).settings)
+	for (const auto& setting : GetExportContents(source).settings)
 		if (Manager::IsInEntryScope(setting.entry, scope))
 			selectedKeys.insert(setting.key);
 	return selectedKeys;
 }
 
-bool SceneFilesPanel::HasExportSelection(const std::optional<std::set<std::string>>& selectedSettings, bool fromPreset)
+bool SceneFilesPanel::HasExportSelection(const std::optional<std::set<std::string>>& selectedSettings, ExportScope source)
 {
-	return std::ranges::any_of(GetExportContents(fromPreset).settings, [&](const auto& setting) {
+	return std::ranges::any_of(GetExportContents(source).settings, [&](const auto& setting) {
 		return !selectedSettings || selectedSettings->contains(setting.key);
 	});
 }
 
-SceneFilesPanel::ExportFileCounts SceneFilesPanel::GetExportFileCounts(const std::optional<std::set<std::string>>& selectedSettings, bool fromPreset)
+SceneFilesPanel::ExportFileCounts SceneFilesPanel::GetExportFileCounts(const std::optional<std::set<std::string>>& selectedSettings, ExportScope source)
 {
-	const auto& contents = GetExportContents(fromPreset);
+	const auto& contents = GetExportContents(source);
 	const auto included = std::ranges::count_if(contents.files, [&](const auto& file) {
 		return std::ranges::any_of(file.second, [&](size_t index) { return !selectedSettings || selectedSettings->contains(contents.settings[index].key); });
 	});
 	return { static_cast<size_t>(included), contents.files.size() };
 }
 
-void SceneFilesPanel::DrawExportSelection(std::optional<std::set<std::string>>& selectedSettings, bool fromPreset,
+void SceneFilesPanel::DrawExportSelection(std::optional<std::set<std::string>>& selectedSettings, ExportScope source,
 	std::string_view filter, std::optional<bool> selectAll, float listHeight, ImGuiStorage& rowState)
 {
-	const auto& contents = GetExportContents(fromPreset);
+	const auto& contents = GetExportContents(source);
 	const auto& settings = contents.settings;
 	auto* manager = Manager::GetSingleton();
 	if (selectAll) {

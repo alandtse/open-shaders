@@ -67,7 +67,7 @@ public:
 	};
 	STATIC_ASSERT_ALIGNAS_16(LocalContactCB);
 
-	ConstantBuffer* localContactCB = nullptr;
+	eastl::unique_ptr<ConstantBuffer> localContactCB;
 	std::unique_ptr<Texture2D> localContactTexture;       ///< Half-resolution blurred result, read by lighting at t68.
 	std::unique_ptr<Texture2D> localContactTraceTexture;  ///< Quarter-resolution trace result, input of the blur.
 	std::unique_ptr<Texture2D> localContactSyncTexture;   ///< VR: localContactTexture reconciled between the eyes, read by lighting instead.
@@ -135,9 +135,9 @@ public:
 	};
 	STATIC_ASSERT_ALIGNAS_16(StereoSyncCB);
 
-	ID3D11SamplerState* pointBorderSampler = nullptr;
+	winrt::com_ptr<ID3D11SamplerState> pointBorderSampler;
 
-	ConstantBuffer* raymarchCB = nullptr;
+	eastl::unique_ptr<ConstantBuffer> raymarchCB;
 	std::map<uint, winrt::com_ptr<ID3D11ComputeShader>> raymarchShaders;
 	std::map<uint, winrt::com_ptr<ID3D11ComputeShader>> raymarchRightShaders;
 	std::map<uint, std::string> raymarchSampleCountText;  // never cleared: queued compiles hold its pointers
@@ -146,11 +146,11 @@ public:
 	std::atomic_bool stereoSyncInvalidateRequested{ false };  ///< Same, for stereoSyncCS.
 	std::uint64_t raymarchFailureGeneration = 0;              ///< Compile failure generation at which failed variants were last retried.
 
-	Texture2D* screenSpaceShadowsTexture = nullptr;
+	eastl::unique_ptr<Texture2D> screenSpaceShadowsTexture;
 
 	// VR stereo sync resources
-	Texture2D* stereoSyncCopyTex = nullptr;
-	ConstantBuffer* stereoSyncCB = nullptr;
+	eastl::unique_ptr<Texture2D> stereoSyncCopyTex;
+	eastl::unique_ptr<ConstantBuffer> stereoSyncCB;
 	Util::LazyShader<ID3D11ComputeShader> stereoSyncCS;
 
 	/** @brief Creates the raymarch constant buffer, point border sampler, and shadow output texture. */

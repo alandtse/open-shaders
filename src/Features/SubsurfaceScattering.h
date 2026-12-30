@@ -65,7 +65,7 @@ public:
 	};
 	STATIC_ASSERT_ALIGNAS_16(BlurCB);
 
-	ConstantBuffer* blurCB = nullptr;
+	eastl::unique_ptr<ConstantBuffer> blurCB;
 	BlurCB blurCBData{};
 
 	/** @brief Kernel offset range of the separable blur, in kernel units. */
@@ -96,8 +96,8 @@ public:
 	bool updateKernels = true;
 	SkinBounds skinBounds;
 
-	Texture2D* blurHorizontalTemp = nullptr;
-	Texture2D* diffuseNoAlbedoTex = nullptr;
+	eastl::unique_ptr<Texture2D> blurHorizontalTemp;
+	eastl::unique_ptr<Texture2D> diffuseNoAlbedoTex;
 
 	Util::LazyShader<ID3D11ComputeShader> prepassSS;
 	Util::LazyShader<ID3D11ComputeShader> prepassBurleySS;

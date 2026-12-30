@@ -240,7 +240,7 @@ private:
 	// only invalidated on an actual resolution change and not every dynamic resolution step.
 	int32_t fullScreenX = 0;
 	int32_t fullScreenY = 0;
-	ConstantBuffer* vlDataCB = nullptr;
+	eastl::unique_ptr<ConstantBuffer> vlDataCB;
 
 	static constexpr std::string_view BlurHCSFileName = "ISVolumetricLightingBlurHCS";
 	static constexpr std::string_view BlurVCSFileName = "ISVolumetricLightingBlurVCS";

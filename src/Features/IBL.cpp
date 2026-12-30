@@ -5,6 +5,7 @@
 #include "LODShadows.h"
 #include "LinearLighting.h"
 #include "ShaderCache.h"
+#include "SkySync.h"
 #include "State.h"
 
 #include "Effects11.h"
@@ -229,7 +230,8 @@ IBL::PerFrame IBL::GetCommonBufferData() const
 		.DALCMode = GetEffectiveDALCMode(source),
 		.EnableReflectionFallback = source.EnableReflectionFallback,
 		.ReflectionFallbackDistance = source.ReflectionFallbackDistance,
-		.ENBSkyFalloff = globals::features::effects11.OwnsFeature(E11Handoff::Feature::IBL)
+		.ENBSkyFalloff = globals::features::effects11.OwnsFeature(E11Handoff::Feature::IBL),
+		.FlashAmbient = Util::IsInterior() ? float3{} : globals::features::skySync.flashAmbient
 	};
 
 	if (!sceneDisabled && managedByENB) {
@@ -499,14 +501,14 @@ void IBL::Prepass()
 
 	std::array<ID3D11ShaderResourceView*, 1> srvs = { dynamicCubemaps.loaded && envTexture ? envTexture->srv.get() : nullptr };
 	std::array<ID3D11UnorderedAccessView*, 1> uavs = { envIBLTexture->uav.get() };
-	std::array<ID3D11SamplerState*, 1> samplers = { Deferred::GetSingleton()->linearSampler };
+	std::array<ID3D11SamplerState*, 1> samplers = { Deferred::GetSingleton()->linearSampler.get() };
 
 	auto* diffuseIBLShader = GetDiffuseIBLCS();
 	dynamicIBLValid = diffuseIBLShader != nullptr;
 
 	// IBL - Environment cubemap SH projection (skip for DALC-based modes that don't use EnvIBL)
 	if (GetEffectiveDALCMode(settings) < kDALCPlusSkyMode) {
-		samplers[0] = Deferred::GetSingleton()->linearSampler;
+		samplers[0] = Deferred::GetSingleton()->linearSampler.get();
 
 		context->CSSetSamplers(0, (uint)samplers.size(), samplers.data());
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
@@ -617,10 +619,10 @@ void IBL::SetupResources()
 			.Texture2D = { .MipSlice = 0 }
 		};
 
-		envIBLTexture = new Texture2D(texDesc, "IBL::EnvironmentIrradiance");
+		envIBLTexture = eastl::make_unique<Texture2D>(texDesc, "IBL::EnvironmentIrradiance");
 		envIBLTexture->CreateSRV(srvDesc);
 		envIBLTexture->CreateUAV(uavDesc);
-		skyIBLTexture = new Texture2D(texDesc, "IBL::SkyIrradiance");
+		skyIBLTexture = eastl::make_unique<Texture2D>(texDesc, "IBL::SkyIrradiance");
 		skyIBLTexture->CreateSRV(srvDesc);
 		skyIBLTexture->CreateUAV(uavDesc);
 	}

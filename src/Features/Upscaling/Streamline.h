@@ -58,6 +58,7 @@ public:
 	// The overlay and diagnostics share the state sampled once after Present.
 	sl::DLSSGStatus lastDLSSGStatus = sl::DLSSGStatus::eOk;
 	uint32_t lastDLSSGFramesPresented = 0;
+	uint32_t dlssgMinDimension = 0;  ///< Smallest back buffer width or height DLSS-G accepts; 0 until its state is known.
 	sl::DLSSGMode lastSentDLSSGMode = sl::DLSSGMode::eOff;
 	uint32_t lastSentDLSSGFrames = 0;
 	float lastSentDLSSGTargetFPS = -1.0f;

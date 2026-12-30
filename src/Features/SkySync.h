@@ -71,16 +71,26 @@ public:
 	virtual bool SupportsVR() override { return true; }
 
 	/**
-	 * @brief Dims sunlight color when the sun is below the horizon during sky color updates, leaving lightning undimmed.
+	 * @brief Dims sunlight color when the sun is below the horizon during sky color updates.
 	 * @param sky The sky object whose directional light color may be modified.
 	 */
 	void OnSkyUpdateColors(RE::Sky* sky);
+
+	/** @brief Adds the lightning flash to the directional ambient, from above; runs before colour grading. */
+	void AddFlashAmbient(const RE::Sky* sky);
+
+	/** @brief The flash inside the directional ambient, per unit of (1 + normal.z). */
+	float3 flashAmbient;
 
 	/** @brief While the sun is below the horizon, rebuilds the moon glare, plus the sunlight colour and VL when they are dimmed, from the weathers' night values only; runs before colour grading. */
 	void ApplyMoonlightColors(RE::Sky* sky);
 
 	/** @brief Rebuilds night sunlight and moon colours ahead of Effects11's grading, whose colour filter lifts zero. */
-	virtual void OnBeforeWeatherColorGrading(RE::Sky* sky) override { ApplyMoonlightColors(sky); }
+	virtual void OnBeforeWeatherColorGrading(RE::Sky* sky) override
+	{
+		ApplyMoonlightColors(sky);
+		AddFlashAmbient(sky);
+	}
 
 	/** @brief How far this frame's moon glare was moved to the night colour, 0 to 1, so moon grading can follow it. */
 	float GetMoonNightWeight() const { return moonNightWeight; }
@@ -251,7 +261,7 @@ private:
 	float twilightCap = 0.0f;
 	float moonNightWeight = 0.0f;
 	float lightNightWeight = 0.0f;
-	bool directionalFlashActive = false;  // Sky::Update advances the flash timer after applying this frame's colors.
+	float heldFlashScale = 0.0f;  // fWeatherFlashDirectional while Sky::Update runs with it zeroed
 	bool sunBelowHorizon = false;
 	ShadowFader shadowFader;
 
@@ -308,8 +318,8 @@ private:
 	/** @brief Hours at which the active sun path crosses the horizon, as { sunrise, sunset }. */
 	std::pair<float, float> GetSunHorizonHours(const RE::TESClimate::Timing& timing) const;
 
-	/** @brief The lightning flash Sky::UpdateColors adds to the directional light, 0 during weather transitions as in vanilla. */
-	static float GetDirectionalFlash(const RE::Sky* sky);
+	/** @brief Whether the weather's colours light the scene. */
+	static bool LightsFromWeather(const RE::Sky* sky);
 
 	/** @brief The engine's VL fallback for weathers without a VL form, read from the fVolumetricLighting*:Display INI settings. */
 	static RE::BSVolumetricLightingRenderData GetDefaultVolumetricLighting();

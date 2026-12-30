@@ -204,7 +204,7 @@ namespace
 	ID3D11SamplerState* GetLinearSampler()
 	{
 		if (globals::deferred && globals::deferred->linearSampler)
-			return globals::deferred->linearSampler;
+			return globals::deferred->linearSampler.get();
 
 		if (!linearSampler) {
 			D3D11_SAMPLER_DESC desc{};
@@ -222,7 +222,7 @@ namespace
 	ID3D11SamplerState* GetPointSampler()
 	{
 		if (globals::deferred && globals::deferred->pointSampler)
-			return globals::deferred->pointSampler;
+			return globals::deferred->pointSampler.get();
 
 		if (!pointSampler) {
 			D3D11_SAMPLER_DESC desc{};

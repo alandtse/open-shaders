@@ -197,10 +197,23 @@ public:
 		bool operator==(const SettingEntry&) const = default;
 	};
 
-	/** @brief Removes the user's entries, leaving the overwrites. @return How many were removed. */
-	static size_t EraseUserEntries(std::vector<SettingEntry>& entries)
+	/// Which of the user's entries an operation covers.
+	enum class UserEntryFilter
 	{
-		return std::erase_if(entries, [](const SettingEntry& entry) { return entry.source == EntrySource::User; });
+		All,
+		/// Those a CS or E11 export carries: every unpaused one.
+		PresetExport,
+		/// Those a Baseline export carries: unpaused, without Post Processing, whose settings and LUTs belong to Post Processing presets.
+		BaselineExport
+	};
+
+	/** @brief Whether the entry is the user's and the filter covers it. */
+	static bool IsUserEntry(const SettingEntry& entry, UserEntryFilter filter);
+
+	/** @brief Removes the user's entries, leaving the overwrites. @return How many were removed. */
+	static size_t EraseUserEntries(std::vector<SettingEntry>& entries, UserEntryFilter filter = UserEntryFilter::All)
+	{
+		return std::erase_if(entries, [&](const SettingEntry& entry) { return IsUserEntry(entry, filter); });
 	}
 
 	/// One indexed value in an atomic scene-setting update.
@@ -237,14 +250,16 @@ public:
 		T value{};
 	};
 
-	/// Mods supplying overwrite entries anywhere, in discovery order, deduplicated. Loads weather and
-	/// location data first if not already loaded; returns whatever it has if either fails to load.
-	std::vector<std::string> GetOverwriteModNames();
+	/** @brief Whether any preset supplies scene entries, loading weather and location data first when needed. */
+	bool HasOverwriteEntries();
 
 	/// Every scene file the pack of this name currently owns, across every scene directory in Presets/<Name>/.
 	static std::vector<std::filesystem::path> FindPresetFiles(const std::string& packId);
 	/// same, under any pack root
 	static std::vector<std::filesystem::path> FindPresetFiles(const std::filesystem::path& packRoot, const std::string& packId);
+	/** @brief The pack's existing scene files that a Baseline export of the user's entries would change or delete.
+	 *  @param selected Export keys to limit the entries to; null covers all of them. */
+	std::vector<std::filesystem::path> FindUserEntryFiles(const std::string& packId, const std::optional<std::set<std::string>>& selected = std::nullopt) const;
 
 	using PresetType = UnifiedPresetCatalog::PresetType;
 
@@ -267,10 +282,14 @@ public:
 		std::optional<EntrySource> sceneSource;
 		std::optional<std::vector<FormEditSources::FormEdit>> recordFiles;
 		std::map<std::string, bool> disableAtBoot;
+		/// Baseline only: merge the user's scene entries or form edits into the pack. CS and E11 always bake every layer.
+		bool includeUserScene = false;
+		bool includeUserForms = false;
 	};
 
 	/** @brief Bakes every context's winning values into Presets/<Name>/, replacing its scene files and merging its manifest and artwork.
 	 *  When type is E11, also saves and copies the active ENB layout into Presets/<Name>/effects11/.
+	 *  A Baseline takes only the user's own entries, merged over the scene files and forms the pack already has.
 	 *  @return Whether every file was written. */
 	bool ExportPreset(const PresetExportInfo& info);
 
@@ -955,8 +974,8 @@ public:
 	/// Readback comparison, tolerant of a feature storing a double-valued setting in a float.
 	static bool AppliedValuesEqual(const json& lhs, const json& rhs);
 
-	/// Mod name an overwrite entry came from: the filename stem up to the last underscore.
-	static std::string GetOverwriteModName(const SettingEntry& entry);
+	/** @brief Id of the preset pack an overwrite file belongs to; empty for a user entry's empty path. */
+	static std::string GetOverwritePackId(const std::filesystem::path& sourcePath);
 
 	/// What a context's user entries amount to, for the page-wide actions that act on all of them.
 	struct ContextEntrySummary
@@ -982,12 +1001,13 @@ public:
 	/// as are raw entries this session could not resolve to a loaded feature.
 	void ClearContextEntries(const SceneContextId& context, std::string_view featureShortName = {}, const SettingSelection& selection = std::nullopt);
 
-	/// Whether any user entry exists in any context, tombstones included.
-	bool HasAnyUserEntries() const;
+	/// Whether any user entry exists in any context, tombstones included. A feature name narrows it to that feature.
+	bool HasAnyUserEntries(UserEntryFilter filter = UserEntryFilter::All, std::string_view featureShortName = {}) const;
 
 	/** @brief Drops every user entry in every context, tombstones included.
-	 *  Suppressed mod values come back. Unresolved raw entries are left in the document. */
-	void ClearAllUserEntries();
+	 *  Suppressed mod values come back. Unresolved raw entries are left in the document.
+	 *  @param filter After an export, the entries it carried, so the ones left out of the preset stay. */
+	void ClearAllUserEntries(UserEntryFilter filter = UserEntryFilter::All);
 
 	/** @brief A scene category, optionally narrowed to one weather or location across all saved periods. */
 	struct EntryLayerScope

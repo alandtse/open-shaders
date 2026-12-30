@@ -4,7 +4,9 @@
 #include <array>
 #include <cstdint>
 #include <exception>
+#include <format>
 #include <mutex>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -81,13 +83,26 @@ namespace WaterCacheBuild
 		finish(success, nullptr);
 	}
 
-	/** Borrows the engine's thread-specific readers for one worldspace build. */
+	/** Borrows the engine's thread-specific readers for one worldspace build and closes the thread's copies afterwards. */
 	template <class FileArray>
 	class FileReaders
 	{
 	public:
 		explicit FileReaders(const FileArray* files) :
 			sources(files), readers(files ? files->size() : 0) {}
+
+		FileReaders(const FileReaders&) = delete;
+		FileReaders& operator=(const FileReaders&) = delete;
+
+		~FileReaders()
+		{
+			std::scoped_lock lock(readerMutex);
+			for (auto* file : readers) {
+				const bool isThreadCopy = file && file->threadSafeParent;
+				if (isThreadCopy)
+					file->CloseTES(true);
+			}
+		}
 
 		/** Reads the winning cell and its first available landscape in reverse load order. */
 		template <class World, class ReadWater, class ReadLand>
@@ -102,6 +117,9 @@ namespace WaterCacheBuild
 				if (!file) {
 					if (auto* source = sources->data()[fileIndex - 1])
 						file = source->Duplicate();
+					// OpenTES also reports success when an earlier open failed, so only good() reveals that failure
+					if (file && !(file->file ? file->file->good() : file->OpenTES(RE::NiFile::OpenMode::kReadOnly, false)))
+						throw std::runtime_error(std::format("{} cannot be opened", file->fileName));
 				}
 				if (!file || !file->SeekCell(worldSpace, x, y))
 					continue;

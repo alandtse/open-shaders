@@ -5,6 +5,7 @@
 #include "CSEditor/FormEditSources.h"
 #include "CSEditor/SceneManager/PresetExportTransaction.h"
 #include "CSEditor/SceneManager/SceneManager.h"
+#include "CSEditor/SceneManager/SceneSettingsInternal.h"
 #include "CSEditor/SceneManager/SceneSettingsManager.h"
 #include "CSEditor/SceneManager/SceneSettingsUI.h"
 #include "CSEditor/WeatherUtils.h"
@@ -13,6 +14,7 @@
 #include "I18n/I18n.h"
 #include "Menu/ThemeManager.h"
 #include "PostProcessingMode.h"
+#include "Presets/PostProcessingPresets.h"
 #include "Presets/PresetCompatibility.h"
 #include "Presets/PresetContent.h"
 #include "Presets/PresetPreferences.h"
@@ -23,6 +25,7 @@
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #include "Utils/Notifications.h"
+#include "Utils/PathKey.h"
 #include "Utils/UI.h"
 
 #include <DirectXTex.h>
@@ -32,6 +35,7 @@
 #include <fstream>
 #include <imgui.h>
 #include <nlohmann/json.hpp>
+#include <ranges>
 #include <span>
 #include <stb_image.h>
 #include <vector>
@@ -45,6 +49,7 @@ namespace
 	/// Matches State::Save, so a state write leaves the file formatted as the user config always is.
 	constexpr int kUserSettingsIndent = 1;
 	constexpr const char* kBaselinePackIdsKey = "baselinePackIds";
+	constexpr const char* kEnabledScenePackIdsKey = "enabledScenePackIds";
 	constexpr const char* kLegacyMetaFileName = "preset.json";
 	constexpr size_t kMaxDescriptionLength = 400;
 	constexpr std::string_view kTruncationSuffix = "...";
@@ -280,6 +285,45 @@ namespace
 		if (pack.screenshotPaths.size() > kMaxScreenshots)
 			pack.screenshotPaths.resize(kMaxScreenshots);
 	}
+
+	/** @brief A scene folder name from a footprint address, as the user knows it: a form, a period or a scene type. */
+	std::string DescribeSceneFolder(const std::string& folder)
+	{
+		using SSM = SceneSettingsManager;
+		if (const auto key = Util::ParseSpid(folder); key.localFormId != 0 && !key.pluginName.empty())
+			if (auto* handler = RE::TESDataHandler::GetSingleton())
+				if (const auto* form = handler->LookupForm(key.localFormId, key.pluginName))
+					return Util::GetFormDisplayName(form->GetFormID());
+		for (const auto period : SSM::kPeriods)
+			if (Util::IEquals(folder, SSM::GetPeriodName(period)))
+				return SSM::GetPeriodDisplayName(period);
+		for (const auto& [name, label] : {
+				 std::pair{ "InteriorOnly", T("cs_editor.scene_page_group_interior", "Interior") },
+				 // The switch between a scene's flat and per-period values, which decides for every pack.
+				 std::pair{ SceneSettingsInternal::kTimeOfDayEnabledKey, T("cs_editor.scene_page_group_time_of_day", "Time of Day") },
+				 std::pair{ "TimeOfDay", T("cs_editor.scene_page_group_time_of_day", "Time of Day") },
+				 std::pair{ "Weather", T("cs_editor.scene_page_group_weather", "Weather") },
+				 std::pair{ "Locations", T("cs_editor.scene_page_group_location", "Location") } })
+			if (Util::IEquals(folder, name))
+				return label;
+		return folder;
+	}
+
+	/** @brief "Location, WhiterunBreezehome (165A3): Exponential Height Fog, Fog Density" for a footprint address. */
+	std::string DescribeAddress(const std::string& address)
+	{
+		// The first segment is the footprint's own category.
+		auto segments = address | std::views::split('/') | std::views::drop(1) | std::ranges::to<std::vector<std::string>>();
+		const auto feature = std::ranges::find_if(segments, [](const std::string& segment) { return Feature::FindFeatureByShortName(segment) != nullptr; });
+		std::string context;
+		for (const auto& folder : std::ranges::subrange(segments.begin(), feature))
+			context += (context.empty() ? "" : ", ") + DescribeSceneFolder(folder);
+		if (feature == segments.end() || std::next(feature) == segments.end())
+			return context;
+		const std::vector<std::string> settingPath(std::next(feature), std::prev(segments.end()));
+		return std::format("{}: {}, {}", context, SceneSettingsManager::GetFeatureDisplayName(*feature),
+			SceneSettingsInternal::GetSceneSettingDisplayName(*feature, settingPath, segments.back()));
+	}
 }
 
 UnifiedPresetCatalog& UnifiedPresetCatalog::GetSingleton()
@@ -323,6 +367,13 @@ json UnifiedPresetCatalog::ReadPackManifest(const std::filesystem::path& packRoo
 		*outError = I18n::GetSingleton()->Format("menu.presets.invalid_manifest",
 			{ { "file", Util::PathHelpers::ToUtf8(manifestPath.filename()) }, { "error", error } }, "Invalid {file}: {error}");
 	return json::object();
+}
+
+bool UnifiedPresetCatalog::IsPipelineNeutralPack(const std::filesystem::path& packRoot)
+{
+	const auto manifest = ReadPackManifest(packRoot);
+	return ReadPresetType(manifest, Util::PathHelpers::ToUtf8(packRoot.filename())) == PresetType::Baseline &&
+	       std::ranges::all_of(GetProviders(), [&](auto* provider) { return provider->ResolvePayloadRoot(packRoot, manifest).empty(); });
 }
 
 std::vector<PresetProvider*> UnifiedPresetCatalog::GetProviders()
@@ -372,7 +423,7 @@ bool UnifiedPresetCatalog::IsScenePackEnabled(const std::string& id) const
 std::vector<std::filesystem::path> UnifiedPresetCatalog::GetActivePackRoots() const
 {
 	std::vector<std::filesystem::path> roots;
-	for (const auto& id : enabledScenePackIds)
+	for (const auto& id : enabledScenePackIds | std::views::reverse)
 		for (const auto& root : GetPackRoots(id))
 			if (std::ranges::find(roots, root) == roots.end())
 				roots.push_back(root);
@@ -405,6 +456,13 @@ bool UnifiedPresetCatalog::IsSceneFileEnabled(const std::filesystem::path& path)
 	return false;
 }
 
+void UnifiedPresetCatalog::SortLegacySceneFiles(std::vector<std::filesystem::path>& files) const
+{
+	for (const auto& id : enabledScenePackIds)
+		if (const auto* pack = FindPack(id); pack && pack->source == SourceKind::LegacyScene)
+			std::ranges::stable_partition(files, [&](const auto& path) { return std::ranges::contains(pack->legacySceneFiles, path); });
+}
+
 bool UnifiedPresetCatalog::GetAutomaticPresets() const
 {
 	return preservedState.value("automaticPresets", json(true)) != false;
@@ -422,18 +480,45 @@ bool UnifiedPresetCatalog::SetAutomaticPresets(bool enabled)
 
 std::vector<std::string> UnifiedPresetCatalog::GetConflictingPacks(const std::string& id) const
 {
-	if (const auto cached = conflictCache.find(id); cached != conflictCache.end() && cached->second.first == revision)
-		return cached->second.second;
 	std::vector<std::string> result;
 	const auto own = sceneFootprints.find(id);
 	if (own == sceneFootprints.end())
 		return result;
-	for (const auto& other : enabledScenePackIds)
+	for (const auto& other : enabledScenePackIds | std::views::reverse)
 		if (const auto found = sceneFootprints.find(other); other != id && found != sceneFootprints.end() &&
-															PresetActivation::Conflicts(own->second, found->second))
+															!PresetActivation::ExcludesEachOther(own->second, found->second) && !GetConflictingSettings(id, other).empty())
 			result.push_back(other);
-	conflictCache[id] = { revision, result };
 	return result;
+}
+
+std::vector<std::string> UnifiedPresetCatalog::GetReplacedPacks(const std::string& id) const
+{
+	std::vector<std::string> result;
+	std::ranges::copy_if(enabledScenePackIds, std::back_inserter(result), [&](const auto& other) { return ExcludesPack(id, other); });
+	return result;
+}
+
+bool UnifiedPresetCatalog::ExcludesPack(const std::string& id, const std::string& otherId) const
+{
+	const auto own = sceneFootprints.find(id);
+	const auto other = sceneFootprints.find(otherId);
+	return id != otherId && own != sceneFootprints.end() && other != sceneFootprints.end() && PresetActivation::ExcludesEachOther(own->second, other->second);
+}
+
+bool UnifiedPresetCatalog::WinsOver(const std::string& id, const std::string& otherId) const
+{
+	return !IsScenePackEnabled(id) || std::ranges::find(loadOrder, id) > std::ranges::find(loadOrder, otherId);
+}
+
+const std::vector<std::string>& UnifiedPresetCatalog::GetConflictingSettings(const std::string& id, const std::string& otherId) const
+{
+	const auto [cached, inserted] = conflictingSettings.try_emplace({ id, otherId });
+	const auto own = sceneFootprints.find(id);
+	const auto other = sceneFootprints.find(otherId);
+	if (inserted && own != sceneFootprints.end() && other != sceneFootprints.end())
+		for (const auto& address : PresetActivation::ConflictingAddresses(own->second, other->second))
+			cached->second.push_back(DescribeAddress(address));
+	return cached->second;
 }
 
 std::filesystem::path UnifiedPresetCatalog::ResolveActivePackPath(std::string_view utf8Path) const
@@ -481,13 +566,7 @@ void UnifiedPresetCatalog::LoadActiveState(const json& settings)
 				sceneControlOverrides[packId] = choices;
 	}
 	activePackId = preservedState.at("activePackId").get<std::string>();
-	enabledScenePackIds = PresetState::ReadIds(preservedState, "enabledScenePackIds");
-	const auto previousActive = preservedState.value("lastSharedActivePackId", json(activePackId));
-	if (!preservedState.contains("enabledScenePackIds") || previousActive != activePackId) {
-		enabledScenePackIds = activePackId.empty() ? std::vector<std::string>{} : std::vector{ activePackId };
-		if (!activePackId.empty())
-			PresetState::SetDisabled(preservedState, "disabledScenePackIds", activePackId, false);
-	}
+	enabledScenePackIds = PresetState::ReconcileSharedScenes(preservedState);
 	const auto previousOrder = PresetState::ReadIds(preservedState, "lastSharedBaselinePackIds");
 	auto sortedPrevious = previousOrder;
 	auto sortedCurrent = PresetState::ReadIds(preservedState, kBaselinePackIdsKey);
@@ -498,9 +577,8 @@ void UnifiedPresetCatalog::LoadActiveState(const json& settings)
 	if (previousOrder != currentOrder && sortedPrevious == sortedCurrent)
 		preservedState["baseSettingsOrderCustomized"] = true;
 	baselinePackIds = preservedState.at(kBaselinePackIdsKey).get<std::vector<std::string>>();
-	baselinePackOrder = PresetState::ReadIds(preservedState, "baselinePackOrder");
-	if (baselinePackOrder.empty())
-		baselinePackOrder = baselinePackIds;
+	loadOrder = PresetState::ReadLoadOrder(preservedState);
+	SyncLoadOrder();
 	if (const auto pipeline = preservedState.find(kPipelineKey); pipeline != preservedState.end() && pipeline->is_string())
 		activePipeline = magic_enum::enum_cast<PostProcessingMode::Mode>(pipeline->get<std::string>());
 	if (const auto storedRevision = preservedState.find(kPipelineRevisionKey);
@@ -513,9 +591,11 @@ json UnifiedPresetCatalog::SerializeActiveState() const
 {
 	json state = preservedState;
 	state["activePackId"] = activePackId;
+	state[PresetState::kLoadOrderKey] = PresetActivation::EnabledOrder(loadOrder, baselinePackIds, enabledScenePackIds);
+	// Highest priority first, the order builds without a load order read it in.
+	state[kEnabledScenePackIdsKey] = enabledScenePackIds | std::views::reverse | std::ranges::to<std::vector>();
 	state[kBaselinePackIdsKey] = baselinePackIds;
-	state["baselinePackOrder"] = baselinePackOrder;
-	state["enabledScenePackIds"] = enabledScenePackIds;
+	state[PresetState::kInstalledOrderKey] = loadOrder;
 	state["lastSharedActivePackId"] = activePackId;
 	state["lastSharedBaselinePackIds"] = baselinePackIds;
 	state.erase(kPipelineKey);
@@ -573,7 +653,26 @@ void UnifiedPresetCatalog::SetActivePackId(const std::string& id)
 {
 	activePackId = id;
 	enabledScenePackIds = id.empty() ? std::vector<std::string>{} : std::vector{ id };
+	SyncLoadOrder();
 	SaveActiveState();
+}
+
+std::string UnifiedPresetCatalog::FindTopScenePackId() const
+{
+	for (const auto& id : enabledScenePackIds | std::views::reverse)
+		if (const auto* pack = FindPack(id); pack && !pack->IsPipelineNeutral())
+			return id;
+	return enabledScenePackIds.empty() ? std::string{} : enabledScenePackIds.back();
+}
+
+void UnifiedPresetCatalog::SyncLoadOrder()
+{
+	for (const auto* ids : { &baselinePackIds, &enabledScenePackIds })
+		for (const auto& id : *ids)
+			if (!std::ranges::contains(loadOrder, id))
+				loadOrder.push_back(id);
+	baselinePackIds = PresetState::OrderEnabledPacks(loadOrder, baselinePackIds);
+	enabledScenePackIds = PresetState::OrderEnabledPacks(loadOrder, enabledScenePackIds);
 }
 
 bool UnifiedPresetCatalog::UsePackPipeline(PresetProvider& provider, bool active)
@@ -598,6 +697,27 @@ const UnifiedPresetCatalog::PackInfo* UnifiedPresetCatalog::FindPack(const std::
 			return &pack;
 	}
 	return nullptr;
+}
+
+std::string UnifiedPresetCatalog::GetExportPackId(const std::string& name) const
+{
+	auto packId = Util::FileHelpers::SanitizeFileName(name);
+	const auto toKey = [](const std::string& id) { return Util::FileSystemPathKey(Util::PathHelpers::FromUtf8(id)); };
+	const auto pack = std::ranges::find(packs, toKey(packId), [&](const PackInfo& info) { return toKey(info.id); });
+	return pack != packs.end() ? pack->id : packId;
+}
+
+std::vector<std::string> UnifiedPresetCatalog::GetPacksSettingValue(const std::filesystem::path& relative, const json& document) const
+{
+	std::vector<std::string> result;
+	const auto addresses = PresetContent::Describe(relative, document, PresetContent::CanonicalFormKey);
+	for (const auto& [id, footprint] : sceneFootprints)
+		if (std::ranges::any_of(addresses, [&](const auto& address) {
+				const auto found = footprint.find(address.first);
+				return address.first.starts_with("scene/") && found != footprint.end() && found->second.at("deleted") != json(true);
+			}))
+			result.push_back(id);
+	return result;
 }
 
 void UnifiedPresetCatalog::DiscoverUnifiedPacks()
@@ -742,9 +862,10 @@ void UnifiedPresetCatalog::DiscoverLegacyScenes()
 	}
 }
 
-void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<const std::string> returning)
+void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<const std::string> previousOrder, std::span<const std::string> returning)
 {
 	sceneFootprints.clear();
+	conflictingSettings.clear();
 	std::string_view pipelineFeature;
 	for (auto* provider : GetProviders())
 		if (provider->IsDefaultPipelineProvider())
@@ -760,7 +881,10 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 				});
 			continue;
 		}
-		const auto files = PresetContent::List(pack.id);
+		auto files = PresetContent::List(pack.id);
+		// Overwrite discovery skips these too.
+		if (pack.IsPipelineNeutral())
+			std::erase_if(files, [](const auto& file) { return PresetContent::IsSceneFile(file.relative) && PresetContent::FeatureName(file) == PostProcessingPresets::kFeatureShortName; });
 		bool readable = true;
 		for (const auto& file : files) {
 			if (!file.document) {
@@ -778,14 +902,6 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 		if (pack.hasEffects11)
 			footprint["exclusive/payload"] = pack.id;
 		PresetActivation::MarkPipeline(footprint, pack.hasEffects11 && pack.IsE11(), pack.hasScenePipelineSettings || pack.hasBaselinePipelineSettings);
-		if (pack.source == SourceKind::UnifiedPack) {
-			const auto manifest = ReadPackManifest(pack.rootPath);
-			for (const auto& spec : SceneSettingsManager::kTransitionControlSpecs)
-				if (manifest.contains(spec.key))
-					footprint[std::string("transition/") + spec.key] = manifest.at(spec.key);
-			if (manifest.contains(kSceneControlKey))
-				PresetContent::CollectValues(manifest.at(kSceneControlKey), "handoff", footprint);
-		}
 		if (!readable) {
 			pack.valid = false;
 			pack.invalidReason = T("menu.presets.file_unreadable", "This file could not be read. Check the log before editing it.");
@@ -796,20 +912,24 @@ void UnifiedPresetCatalog::DiscoverSceneActivation(bool automatic, std::span<con
 		sceneFootprints[pack.id] = footprint;
 		candidates.push_back({ pack.id, std::move(footprint), !automatic || CanApplyAutomatically(pack) });
 	}
+	PresetActivation::RetainBlockedChoices(preservedState, sceneFootprints, enabledScenePackIds);
+	PresetActivation::PrioritizePipelineBaselines(preservedState, loadOrder, previousOrder, baselinePackIds, automatic, [&](const auto& id) {
+		if (const auto scene = sceneFootprints.find(id); scene != sceneFootprints.end())
+			return scene->second.contains(kPipelineKey);
+		const auto* pack = FindPack(id);
+		return pack && pack->valid && pack->hasBaselinePipelineSettings;
+	});
 	const auto disabled = PresetState::ReadIds(preservedState, "disabledScenePackIds");
-	const auto previousOrder = PresetState::ReadIds(preservedState, PresetState::kScenePackOrderKey);
-	const auto preferred = PresetActivation::UpdateScenePackOrder(preservedState, sceneFootprints, enabledScenePackIds, automatic);
-	const auto selection = PresetActivation::Select(std::move(candidates), enabledScenePackIds, disabled, automatic, preferred, returning);
-	if (automatic)
-		for (const auto& id : PresetActivation::FindNewlyBlocked(selection, enabledScenePackIds, previousOrder))
-			if (!std::ranges::contains(startupConflictIds, id))
-				startupConflictIds.push_back(id);
+	const auto selected = PresetActivation::Select(candidates, enabledScenePackIds, disabled, automatic, loadOrder, returning, previousOrder);
 	for (const auto& id : enabledScenePackIds)
-		if (std::ranges::find(selection.enabled, id) == selection.enabled.end())
+		if (!std::ranges::contains(selected, id)) {
 			std::erase(baselinePackIds, id);
-	enabledScenePackIds = selection.enabled;
+			if (automatic && sceneFootprints.contains(id) && !std::ranges::contains(startupConflictIds, id))
+				startupConflictIds.push_back(id);
+		}
+	enabledScenePackIds = PresetState::OrderEnabledPacks(loadOrder, selected);
 	if (automatic || !IsScenePackEnabled(activePackId))
-		activePackId = enabledScenePackIds.empty() ? std::string{} : enabledScenePackIds.front();
+		activePackId = FindTopScenePackId();
 	const auto disabledBases = PresetState::ReadIds(preservedState, "disabledBaselinePackIds");
 	PresetActivation::EnableSceneBaselines(baselinePackIds, enabledScenePackIds, disabledBases, [&](const auto& id) {
 		const auto* pack = FindPack(id);
@@ -852,7 +972,7 @@ void UnifiedPresetCatalog::Discover(bool allowAutomaticActivation)
 	}
 }
 
-void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
+void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup, const std::string& yieldingPackId)
 {
 	ReleaseAllArtwork();
 	packs.clear();
@@ -865,15 +985,14 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 	DiscoverLegacyBaselines();
 	DiscoverLegacyScenes();
 	DiscoverProviderPresets();
-	std::vector<std::string> discoveredBaselines;
+	std::vector<std::string> discovered;
 	std::vector<std::string> legacyBaselines;
-	for (const auto& pack : packs)
-		if (pack.hasBaseline) {
-			discoveredBaselines.push_back(pack.id);
-			if (pack.source == SourceKind::LegacyBaseline)
-				legacyBaselines.push_back(pack.id);
-		}
-	std::ranges::sort(discoveredBaselines, [&](const auto& first, const auto& second) {
+	for (const auto& pack : packs) {
+		discovered.push_back(pack.id);
+		if (pack.source == SourceKind::LegacyBaseline)
+			legacyBaselines.push_back(pack.id);
+	}
+	std::ranges::sort(discovered, [&](const auto& first, const auto& second) {
 		const auto* a = FindPack(first);
 		const auto* b = FindPack(second);
 		const bool aGlobal = first.starts_with("Legacy (Global) - ");
@@ -884,7 +1003,7 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 		const auto bName = Util::ToLowerAscii(b ? b->name : second);
 		return aName != bName ? aName > bName : first > second;
 	});
-	PresetState::ApplyBaselineSubsetOrder(discoveredBaselines, legacyBaselines);
+	PresetState::ApplySubsetOrder(discovered, legacyBaselines);
 	const auto isMissing = [&](const std::string& id) {
 		const auto* pack = FindPack(id);
 		return !pack || (!pack->valid && pack->rootPath.empty());
@@ -904,32 +1023,36 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 		activeChoice.push_back(activePackId);
 	PresetActivation::ReconcileUnavailableChoices(unavailable, "activePackId", activeChoice, isMissing, startup);
 	activePackId = activeChoice.empty() ? std::string{} : activeChoice.front();
-	PresetActivation::ReconcileUnavailableChoices(unavailable, "baselinePackOrder", baselinePackOrder, isMissing, startup);
+	PresetActivation::ReconcileUnavailableChoices(unavailable, PresetState::kInstalledOrderKey, loadOrder, isMissing, startup);
 	PresetActivation::ReconcileUnavailableChoices(unavailable, kBaselinePackIdsKey, baselinePackIds, isMissing, startup);
-	const auto returning = PresetState::ReadIds(unavailable, "enabledScenePackIds");
-	PresetActivation::ReconcileUnavailableChoices(unavailable, "enabledScenePackIds", enabledScenePackIds, isMissing, startup);
+	auto yielding = PresetState::ReadIds(unavailable, kEnabledScenePackIdsKey);
+	if (!yieldingPackId.empty())
+		yielding.push_back(yieldingPackId);
+	PresetActivation::ReconcileUnavailableChoices(unavailable, kEnabledScenePackIdsKey, enabledScenePackIds, isMissing, startup);
 	std::vector<std::string> automaticBaselines;
-	for (const auto& id : discoveredBaselines)
-		if (const auto* pack = FindPack(id); pack && pack->valid && (IsBaselineEnabled(id) || (!IsDefaultPackId(id) && pack->IsBaseline() && !pack->IsCS() && !pack->IsE11() && CanApplyAutomatically(*pack))))
+	for (const auto& id : discovered)
+		if (const auto* pack = FindPack(id); pack && pack->valid && pack->hasBaseline && (IsBaselineEnabled(id) || (!IsDefaultPackId(id) && pack->IsBaseline() && !pack->IsCS() && !pack->IsE11() && CanApplyAutomatically(*pack))))
 			automaticBaselines.push_back(id);
-	const auto previousOrder = std::move(baselinePackOrder);
-	baselinePackOrder = PresetState::RetainBaselineOrder(previousOrder, baselinePackIds, discoveredBaselines);
+	auto previousOrder = std::move(loadOrder);
+	// A state without any scene order comes from a build that never ranked the other packs, so they must not override the enabled ones.
+	if (!enabledScenePackIds.empty() && !preservedState.contains(PresetState::kLoadOrderKey) && !preservedState.contains(PresetState::kScenePackOrderKey)) {
+		std::vector<std::string> unranked;
+		for (const auto& id : discovered)
+			if (FindPack(id)->HasReplaceablePayload() && !std::ranges::contains(previousOrder, id))
+				unranked.push_back(id);
+		previousOrder.insert(previousOrder.begin(), unranked.begin(), unranked.end());
+	}
+	loadOrder = PresetState::RetainLoadOrder(previousOrder, {}, discovered);
 	const auto automaticState = PresetState::DiscoverBaselines(SerializeActiveState(), automaticBaselines, automatic);
 	baselinePackIds = PresetState::ReadIds(automaticState, kBaselinePackIdsKey);
-	DiscoverSceneActivation(automatic, returning);
-	PresetActivation::PrioritizePipelineBaselines(preservedState, baselinePackOrder, previousOrder, baselinePackIds, automatic, [&](const auto& id) {
-		if (const auto scene = sceneFootprints.find(id); scene != sceneFootprints.end())
-			return scene->second.contains(kPipelineKey);
-		const auto* pack = FindPack(id);
-		return pack && pack->valid && pack->hasBaselinePipelineSettings;
-	});
+	DiscoverSceneActivation(automatic, previousOrder, yielding);
 	if (unavailable.contains("activePackId"))
 		unavailable["fallbackActivePackId"] = activePackId;
 	else
 		unavailable.erase("fallbackActivePackId");
 	if (unavailable.empty())
 		preservedState.erase(PresetState::kUnavailableChoicesKey);
-	baselinePackIds = PresetState::OrderEnabledBaselines(baselinePackOrder, baselinePackIds);
+	SyncLoadOrder();
 
 	std::sort(packs.begin(), packs.end(), [](const PackInfo& a, const PackInfo& b) {
 		return ToLower(a.name) < ToLower(b.name);
@@ -938,12 +1061,12 @@ void UnifiedPresetCatalog::ScanInstalledPacks(bool automatic, bool startup)
 	logger::info("[Presets] Discovered {} pack(s); active='{}'", packs.size(), activePackId.empty() ? "(none)" : activePackId);
 }
 
-bool UnifiedPresetCatalog::Refresh(bool allowAutomaticActivation, bool reloadFormEdits)
+bool UnifiedPresetCatalog::Refresh(bool allowAutomaticActivation, bool reloadFormEdits, const std::string& yieldingPackId)
 {
 	return ApplyChange([&] {
 		const auto previousActive = activePackId;
 		LoadActiveState();
-		ScanInstalledPacks(allowAutomaticActivation && GetAutomaticPresets());
+		ScanInstalledPacks(allowAutomaticActivation && GetAutomaticPresets(), false, yieldingPackId);
 		const auto* pack = FindPack(activePackId);
 		if (!pack || !pack->hasEffects11 || activePackId == previousActive)
 			return true;
@@ -974,13 +1097,13 @@ std::vector<size_t> UnifiedPresetCatalog::Query(std::optional<PresetType> typeFi
 		indices.push_back(i);
 	}
 	std::unordered_map<std::string, size_t> priority;
-	for (size_t index = 0; index < baselinePackOrder.size(); ++index)
-		priority[baselinePackOrder[index]] = index + 1;
+	for (size_t index = 0; index < loadOrder.size(); ++index)
+		priority[loadOrder[index]] = index + 1;
 	std::ranges::stable_sort(indices, [&](size_t first, size_t second) {
 		const auto& a = packs[first];
 		const auto& b = packs[second];
-		const auto group = [](const auto& pack) { return pack.hasBaseline ? 2 : pack.IsE11() ? 0 :
-			                                                                                   1; };
+		const auto group = [](const auto& pack) { return pack.HasLayers() ? 1 : pack.IsE11() ? 0 :
+			                                                                                   2; };
 		if (group(a) != group(b))
 			return group(a) < group(b);
 		const auto aPriority = priority.contains(a.id) ? priority.at(a.id) : 0;
@@ -1111,7 +1234,7 @@ void UnifiedPresetCatalog::ReleaseAllArtwork()
 std::vector<std::filesystem::path> UnifiedPresetCatalog::GetActiveFormPackRoots() const
 {
 	std::vector<std::filesystem::path> roots;
-	for (const auto& id : enabledScenePackIds)
+	for (const auto& id : enabledScenePackIds | std::views::reverse)
 		if (const auto* pack = FindPack(id); pack && pack->hasFormEdits)
 			for (const auto& root : GetPackRoots(id))
 				if (std::ranges::find(roots, root) == roots.end())
@@ -1204,20 +1327,19 @@ try {
 	return false;
 }
 
-bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Current, bool replaceConflicts, bool reloadFormEdits)
+bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Current, bool reloadFormEdits)
 {
 	auto* pack = FindPack(id);
 	if (!pack || !pack->valid)
 		return false;
-	const auto conflicts = GetConflictingPacks(id);
-	if (!conflicts.empty() && !replaceConflicts)
-		return false;
 	const bool applied = ApplyChange([&] {
-		for (const auto& conflict : conflicts)
-			if (!DeactivatePack(conflict))
+		for (const auto& other : GetReplacedPacks(id))
+			if (!DeactivatePack(other))
 				return false;
-		if (!conflicts.empty())
-			PresetActivation::RecordConflictChoice(preservedState, id);
+		if (pack->HasReplaceablePayload()) {
+			std::erase(loadOrder, id);
+			loadOrder.push_back(id);
+		}
 		bool payloadApplied = false;
 		if (pack->hasEffects11) {
 			if (!pack->provider || !pack->provider->Apply(pack->provider->GetPresetId(pack->id), saveEffects11Current))
@@ -1229,7 +1351,8 @@ bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Cu
 			if (!IsScenePackEnabled(id))
 				enabledScenePackIds.push_back(id);
 			PresetState::SetDisabled(preservedState, "disabledScenePackIds", id, false);
-			activePackId = id;
+			if (!pack->IsPipelineNeutral() || !IsScenePackEnabled(activePackId))
+				activePackId = id;
 			const bool providerOwnsPipeline = payloadApplied && (!pack->type ||
 																	Util::IEquals(pack->provider->GetManifestType(), GetPresetTypeName(*pack->type)));
 			if (providerOwnsPipeline)
@@ -1237,6 +1360,7 @@ bool UnifiedPresetCatalog::ApplyPack(const std::string& id, bool saveEffects11Cu
 		}
 		if (pack->hasBaseline)
 			EnableBaseline(*pack);
+		SyncLoadOrder();
 		if (activePipeline == PostProcessingMode::Mode::PostProcessing && (pack->hasScenePipelineSettings || pack->hasBaselinePipelineSettings))
 			++pipelineRevision;
 		return hasActivePayload || pack->hasBaseline;
@@ -1259,7 +1383,7 @@ bool UnifiedPresetCatalog::DisableActivePack()
 				return false;
 		PresetState::SetDisabled(preservedState, "disabledScenePackIds", id, true);
 		std::erase(enabledScenePackIds, id);
-		activePackId = enabledScenePackIds.empty() ? std::string{} : enabledScenePackIds.front();
+		activePackId = FindTopScenePackId();
 		return true;
 	});
 }
@@ -1308,7 +1432,7 @@ bool UnifiedPresetCatalog::DeactivatePack(const std::string& id)
 		if (const auto* pack = FindPack(id); pack && pack->provider)
 			if (!UsePackPipeline(*pack->provider, false))
 				return false;
-		activePackId = enabledScenePackIds.empty() ? std::string{} : enabledScenePackIds.front();
+		activePackId = FindTopScenePackId();
 	}
 	std::erase(baselinePackIds, id);
 	return true;
@@ -1321,8 +1445,7 @@ PresetContent::SettingEditResult UnifiedPresetCatalog::EditPackSetting(const std
 	return EditPackSettings(edits);
 }
 
-PresetContent::SettingEditResult UnifiedPresetCatalog::EditPackSettings(std::span<const PresetContent::SettingEdit> edits,
-	std::span<const std::string> confirmedConflicts, std::vector<std::string>* foundConflicts, bool previewOnly)
+PresetContent::SettingEditResult UnifiedPresetCatalog::EditPackSettings(std::span<const PresetContent::SettingEdit> edits)
 try {
 	using Result = PresetContent::SettingEditResult;
 	if (SceneSettingsManager::GetSingleton()->HasPendingContextEdit())
@@ -1335,7 +1458,6 @@ try {
 	};
 	std::map<std::filesystem::path, Document> documents;
 	std::map<std::string, std::vector<PresetContent::File>> packFiles;
-	std::set<std::string> changedPacks;
 	for (const auto& edit : edits) {
 		const auto* pack = FindPack(edit.packId);
 		if (!pack)
@@ -1379,52 +1501,17 @@ try {
 		}
 		if (result != Result::Changed && result != Result::Unchanged)
 			return result;
-		if (result == Result::Changed && IsScenePackEnabled(edit.packId) && !PresetContent::IsBaselineFile(edit.relative)) {
-			file->document = document->second.replacement;
-			changedPacks.insert(edit.packId);
-		}
 	}
-	std::vector<std::string> conflicts;
-	std::set<std::string> editedWinners;
-	std::map<std::string, PresetActivation::Footprint> pending;
-	for (const auto& id : changedPacks)
-		pending.emplace(id, PresetContent::DescribePack(packFiles.at(id), PresetContent::CanonicalFormKey));
-	for (const auto& [id, footprint] : pending) {
-		for (const auto& other : enabledScenePackIds) {
-			const auto& candidates = pending.contains(other) ? pending : sceneFootprints;
-			const auto found = candidates.find(other);
-			if (other == id || found == candidates.end() || !PresetActivation::Conflicts(footprint, found->second))
-				continue;
-			if (packFiles.contains(other))
-				return Result::Conflict;
-			editedWinners.insert(id);
-			if (std::ranges::find(conflicts, other) == conflicts.end())
-				conflicts.push_back(other);
-		}
-	}
-	if (foundConflicts)
-		*foundConflicts = conflicts;
-	if (!std::ranges::all_of(conflicts, [&](const auto& id) { return std::ranges::find(confirmedConflicts, id) != confirmedConflicts.end(); }))
-		return Result::Conflict;
-	if (previewOnly)
-		return Result::Unchanged;
 	std::erase_if(documents, [](const auto& document) { return document.second.original == document.second.replacement; });
 	if (documents.empty())
 		return Result::Unchanged;
 	const bool reloadFormEdits = std::ranges::any_of(edits, [](const auto& edit) { return PresetContent::IsRecordFile(edit.relative); });
 	const bool changed = ApplyChange([&] {
-		for (const auto& id : conflicts)
-			if (!DeactivatePack(id))
-				return false;
-		for (const auto& id : editedWinners)
-			PresetActivation::RecordConflictChoice(preservedState, id);
 		for (auto& [path, document] : documents) {
 			document.written = true;
 			if (!Util::FileHelpers::WriteJsonAtomically(path, document.replacement, kUserSettingsIndent, "preset value"))
 				return false;
 		}
-		if (!conflicts.empty() && !SaveActiveState())
-			return false;
 		Discover(false);
 		return true; }, [&] {
 		bool restored = true;
@@ -1627,11 +1714,8 @@ bool UnifiedPresetCatalog::PreparePackExport(const std::string& id) const
 void UnifiedPresetCatalog::EnableBaseline(const PackInfo& pack)
 {
 	PresetState::SetDisabled(preservedState, "disabledBaselinePackIds", pack.id, false);
-	std::erase(baselinePackIds, pack.id);
-	baselinePackIds.push_back(pack.id);
-	if (std::ranges::find(baselinePackOrder, pack.id) == baselinePackOrder.end())
-		baselinePackOrder.push_back(pack.id);
-	baselinePackIds = PresetState::OrderEnabledBaselines(baselinePackOrder, baselinePackIds);
+	if (!IsBaselineEnabled(pack.id))
+		baselinePackIds.push_back(pack.id);
 }
 
 void UnifiedPresetCatalog::LoadSceneControl() const
@@ -1726,21 +1810,30 @@ bool UnifiedPresetCatalog::RemoveBaseline(const std::string& id)
 	});
 }
 
-bool UnifiedPresetCatalog::MoveBaseline(const std::string& id, bool raise)
+bool UnifiedPresetCatalog::MovePack(const std::string& id, bool raise, bool baselinesOnly)
 {
-	const auto found = std::ranges::find(baselinePackOrder, id);
-	if (found == baselinePackOrder.end())
+	const auto target = FindMoveTarget(id, raise, baselinesOnly);
+	if (!target)
 		return false;
-	const auto index = static_cast<size_t>(found - baselinePackOrder.begin());
-	if (raise ? index + 1 >= baselinePackOrder.size() : index == 0)
-		return false;
-	const size_t target = raise ? index + 1 : index - 1;
 	return ApplyChange([&] {
-		std::swap(baselinePackOrder[index], baselinePackOrder[target]);
-		baselinePackIds = PresetState::OrderEnabledBaselines(baselinePackOrder, baselinePackIds);
+		std::erase(loadOrder, id);
+		loadOrder.insert(loadOrder.begin() + *target, id);
+		SyncLoadOrder();
 		preservedState["baseSettingsOrderCustomized"] = true;
 		return true;
 	});
+}
+
+std::optional<size_t> UnifiedPresetCatalog::FindMoveTarget(const std::string& id, bool raise, bool baselinesOnly) const
+{
+	// Plain Effects 11 presets hold a slot but share nothing with the packs around them.
+	const auto canPass = [&](const std::string& other) {
+		const auto* pack = FindPack(other);
+		return pack && (baselinesOnly ? pack->hasBaseline : pack->HasLayers());
+	};
+	if (baselinesOnly && !canPass(id))
+		return std::nullopt;
+	return PresetActivation::FindMoveTarget(loadOrder, id, raise, canPass);
 }
 
 bool UnifiedPresetCatalog::EnsureBaselineManifest(const std::filesystem::path& packRoot, const std::string& displayName)

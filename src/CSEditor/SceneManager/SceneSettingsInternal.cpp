@@ -82,6 +82,7 @@ namespace SceneSettingsInternal
 	{
 		auto paths = GetSortedDirectoryPaths(directory, false, context);
 		std::erase_if(paths, [](const auto& path) { return path.extension() != ".json"; });
+		UnifiedPresetCatalog::GetSingleton().SortLegacySceneFiles(paths);
 		return paths;
 	}
 

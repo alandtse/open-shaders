@@ -1092,6 +1092,7 @@ void Streamline::TrackDLSSGInputFence()
 	dlssgInputFence.Track(static_cast<ID3D12Fence*>(state.inputsProcessingCompletionFence), state.lastPresentInputsProcessingCompletionFenceValue);
 	dlssgInputTargetStale = false;
 	++dlssgInputTargetsTracked;
+	dlssgMinDimension = state.minWidthOrHeight;
 	if (lastSentDLSSGMode == sl::DLSSGMode::eOff)
 		return;
 

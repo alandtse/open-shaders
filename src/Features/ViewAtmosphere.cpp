@@ -335,7 +335,7 @@ void ViewAtmosphere::Render()
 	auto* shadowView = globals::deferred->GetDirectionalShadowMap();
 	auto* shadowData = globals::deferred->directionalShadowLights ? globals::deferred->directionalShadowLights->srv.get() : nullptr;
 	const bool terrainReady = terrain.IsShadowMapReady();
-	auto* cloudLayer = clouds.loaded ? clouds.texCloudShadowLayers[CloudShadows::kMaxCloudLayers - 1] : nullptr;
+	auto* cloudLayer = clouds.loaded ? clouds.texCloudShadowLayers[CloudShadows::kMaxCloudLayers - 1].get() : nullptr;
 	const auto previousShadowFlags = data.flags.z & (1u | 256u | 512u);
 	data.flags.z = (shadowView && shadowData ? 1u : 0u) | (useIBL ? 4u : 0u) |
 	               (skylighting.GetProbeArraySRV() ? 8u : 0u) | (localLights ? 32u : 0u) |
@@ -514,7 +514,7 @@ void ViewAtmosphere::RenderReflection()
 	const bool useFog = fog.IsActive();
 	const bool useIBL = useFog && ibl.loaded && ibl.settings.EnableIBL && !ibl.IsDisabledForCurrentScene() && ibl.envIBLTexture;
 	const bool terrainReady = terrain.IsShadowMapReady();
-	auto* cloudLayer = clouds.loaded ? clouds.texCloudShadowLayers[CloudShadows::kMaxCloudLayers - 1] : nullptr;
+	auto* cloudLayer = clouds.loaded ? clouds.texCloudShadowLayers[CloudShadows::kMaxCloudLayers - 1].get() : nullptr;
 	Parameters reflection{};
 	reflection.grids[0].size = { 32, 32, 32, 0 };
 	const float offset = 10.0f / Util::Units::GAME_UNIT_TO_M;

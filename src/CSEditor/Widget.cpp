@@ -149,7 +149,7 @@ void Widget::RestoreSettings(SettingsSource source)
 		editor->undoHistory.Change(editor->MakeUndoTarget(*this), [this] { RevertChanges(); });
 		return;
 	}
-	const auto path = source == SettingsSource::Preset ? FormEditSources::ResolvePackFile(GetFormKey()) : std::filesystem::path(GetSaveFilePath());
+	const auto path = source == SettingsSource::Preset ? FormEditSources::FindPackFile(GetFormKey()) : std::filesystem::path(GetSaveFilePath());
 	json document;
 	if (path.empty() || !FormEditSources::ReadDocument(path, document)) {
 		editor->ShowNotification(FormatName(T(TKEY("form_load_failed"), "Could not load settings for {}. Check the log."), GetEditorID()), Util::Colors::GetError());
