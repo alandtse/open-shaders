@@ -27,8 +27,8 @@ public:
 
 	bool HasShaderDefine(RE::BSShader::Type) override { return true; };
 
-	Texture2D* envIBLTexture = nullptr;
-	Texture2D* skyIBLTexture = nullptr;
+	eastl::unique_ptr<Texture2D> envIBLTexture;
+	eastl::unique_ptr<Texture2D> skyIBLTexture;
 	Util::LazyShader<ID3D11ComputeShader> diffuseIBLCS;
 	/**
 	 * @brief Set by Prepass() when the diffuse IBL shader dispatched this frame; read by

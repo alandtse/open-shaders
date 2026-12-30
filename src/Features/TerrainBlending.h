@@ -133,9 +133,9 @@ public:
 	/** @brief Blends the main and terrain depth buffers using a compute shader dispatch. */
 	void BlendPrepassDepths();
 
-	Texture2D* blendedDepthTexture = nullptr;
-	Texture2D* blendedDepthTexture16 = nullptr;
-	Texture2D* mainDepthCopy = nullptr;  // R32_FLOAT snapshot written inline by DepthBlend CS, replaces CopyResource
+	eastl::unique_ptr<Texture2D> blendedDepthTexture;
+	eastl::unique_ptr<Texture2D> blendedDepthTexture16;
+	eastl::unique_ptr<Texture2D> mainDepthCopy;  // R32_FLOAT snapshot written inline by DepthBlend CS, replaces CopyResource
 
 	ID3D11ShaderResourceView* GetBlendedDepthSRV() const
 	{
@@ -144,9 +144,11 @@ public:
 		return nullptr;
 	}
 
-	RE::BSGraphics::DepthStencilData terrainDepth;
+	winrt::com_ptr<ID3D11Texture2D> terrainDepthTexture;
+	winrt::com_ptr<ID3D11ShaderResourceView> terrainDepthSRV;
+	winrt::com_ptr<ID3D11DepthStencilView> terrainDepthDSV;
 
-	ID3D11DepthStencilState* terrainDepthStencilState = nullptr;
+	winrt::com_ptr<ID3D11DepthStencilState> terrainDepthStencilState;
 
 	ID3D11ShaderResourceView* depthSRVBackup = nullptr;
 	ID3D11ShaderResourceView* prepassSRVBackup = nullptr;

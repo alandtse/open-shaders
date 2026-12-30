@@ -2489,13 +2489,13 @@ void Upscaling::SetupResources()
 	Util::SetResourceName(upscaleDepthStencilState.get(), "Upscaling::DepthUpscaleDepthStencilState");
 
 	// Create jitter offset constant buffer for depth upscaling
-	jitterCB = new ConstantBuffer(ConstantBufferDesc<JitterCB>(), "Upscaling::JitterCB");
+	jitterCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<JitterCB>(), "Upscaling::JitterCB");
 
 	// Create upscaling data constant buffer for encode textures compute shader
-	upscalingDataCB = new ConstantBuffer(ConstantBufferDesc<UpscalingDataCB>(), "Upscaling::UpscalingDataCB");
+	upscalingDataCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<UpscalingDataCB>(), "Upscaling::UpscalingDataCB");
 
 	// Create camera reprojection matrices constant buffer for menu motion vectors
-	cameraMotionVectorsCB = new ConstantBuffer(ConstantBufferDesc<CameraMotionVectorsCB>(), "Upscaling::CameraMotionVectorsCB");
+	cameraMotionVectorsCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<CameraMotionVectorsCB>(), "Upscaling::CameraMotionVectorsCB");
 
 	// Create blend state for depth upscaling
 	D3D11_BLEND_DESC blendDesc = {};
@@ -3367,7 +3367,7 @@ void Upscaling::UpscaleDepth()
 	context->RSSetState(upscaleRasterizerState.get());
 	context->OMSetBlendState(upscaleBlendState.get(), nullptr, 0xffffffff);
 
-	ID3D11SamplerState* samplers[] = { deferred->linearSampler };
+	ID3D11SamplerState* samplers[] = { deferred->linearSampler.get() };
 	context->PSSetSamplers(0, ARRAYSIZE(samplers), samplers);
 
 	// Set up jitter/depth-kernel constant buffer for upscaling
@@ -3527,7 +3527,7 @@ void Upscaling::RunUnderwaterMaskRepair()
 	context->OMSetBlendState(nullptr, nullptr, 0xffffffff);
 	context->OMSetDepthStencilState(nullptr, 0x00);
 
-	ID3D11SamplerState* samplers[] = { deferred->linearSampler };
+	ID3D11SamplerState* samplers[] = { deferred->linearSampler.get() };
 	context->PSSetSamplers(0, ARRAYSIZE(samplers), samplers);
 
 	// jitterCB is shared with the depth-upscale path; the mask shader only

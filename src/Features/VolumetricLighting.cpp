@@ -163,7 +163,7 @@ void VolumetricLighting::PostPostLoad()
 
 void VolumetricLighting::SetupResources()
 {
-	vlDataCB = new ConstantBuffer(ConstantBufferDesc<VLData>(), "VolumetricLighting::VLDataCB");
+	vlDataCB = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<VLData>(), "VolumetricLighting::VLDataCB");
 }
 
 void VolumetricLighting::EarlyPrepass()

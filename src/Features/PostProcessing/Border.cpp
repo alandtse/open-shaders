@@ -86,8 +86,8 @@ void Border::ClearMotionVectorsForFrameGen()
 		return;
 
 	const auto& swapChain = Upscaling::dx12SwapChain;
-	const auto* depth = swapChain.depthBufferShared12;
-	const auto* motion = swapChain.motionVectorBufferShared12;
+	const auto* depth = swapChain.depthBufferShared12.get();
+	const auto* motion = swapChain.motionVectorBufferShared12.get();
 	if (!depth || !depth->srv || !motion || !motion->uav)
 		return;
 

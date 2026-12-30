@@ -462,8 +462,8 @@ private:
 
 	struct Level
 	{
-		Texture2D* texture = nullptr;
-		Texture2D* activityTexture = nullptr;
+		eastl::unique_ptr<Texture2D> texture;
+		eastl::unique_ptr<Texture2D> activityTexture;
 		std::array<Slot, kSlots * kSlots> slots{};
 		std::array<float, kSlots * kSlots> activity{};
 		std::array<uint16_t, (kWindowSpan + 1) * (kWindowSpan + 1)> activitySum{};
@@ -578,7 +578,7 @@ private:
 	void EndLandscapeDraw();
 
 	std::array<Level, kLevels> levels{};
-	Texture2D* beforeTexture = nullptr;
+	eastl::unique_ptr<Texture2D> beforeTexture;
 	eastl::unique_ptr<ConstantBuffer> updateConstants;
 	eastl::unique_ptr<ConstantBuffer> drawConstants;
 	eastl::unique_ptr<ConstantBuffer> heightOverlayConstants;
@@ -616,9 +616,9 @@ private:
 	int32_t gatheredGridX = 0, gatheredGridY = 0;
 	uint32_t gatheredGridWidth = 0;
 	int32_t coverageX = 0, coverageY = 0;
-	std::array<Texture2D*, 3> coverageTextures{};
-	Texture2D* blanketLandTexture = nullptr;
-	Texture2D* blanketTexture = nullptr;
+	std::array<eastl::unique_ptr<Texture2D>, 3> coverageTextures;
+	eastl::unique_ptr<Texture2D> blanketLandTexture;
+	eastl::unique_ptr<Texture2D> blanketTexture;
 	std::vector<std::array<float, 4>> blanketLand;
 	std::vector<std::array<int32_t, 2>> blanketOwner;
 	std::vector<uint64_t> blanketRetry;

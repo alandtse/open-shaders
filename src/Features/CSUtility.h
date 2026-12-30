@@ -252,7 +252,7 @@ struct CSUtility : Feature
 	STATIC_ASSERT_ALIGNAS_16(VanillaPointLightData);
 	static_assert(sizeof(VanillaPointLightData) == 32);
 
-	ConstantBuffer* vanillaPointLightCB = nullptr;
+	eastl::unique_ptr<ConstantBuffer> vanillaPointLightCB;
 
 	virtual void DrawSettings() override;
 	virtual void LoadSettings(json& o_json) override;
