@@ -48,7 +48,8 @@ cbuffer DirectInputs : register(b0)
 	uint WindowSun;
 	uint Exterior, ReuseScreen;
 	IlluminationReceiver::FilterSettings Filter;
-	uint PublishRaw, WarmVolume;
+	uint PublishRaw, WarmVolume, VolumeCount, ExposedVolume;
+	uint ChangedOccluders;
 };
 
 cbuffer FilterInputs : register(b1)
@@ -256,7 +257,7 @@ LampSelection SelectLamps(float3 world, float3 normal, bool surface, uint budget
 		else if (UseClusters == kCoarseClusters && !patched)
 			index = NextLamp(bins);
 		else if (UseClusters) {
-			index = NativeClusterLightIndex(Clusters, cluster, i - extra);
+			index = NativePackedLightIndex(Clusters, cluster, i - extra);
 			[branch] if (patched && index < LightCount)
 				if (ReplacedLamp(index)) continue;
 		}
@@ -584,7 +585,6 @@ float LastFixtureSurface(HitLight light, RayDesc ray)
 	return last;
 }
 
-static const float kProbeReach = 1024.0f;
 // Deepest burial that still lets light out. The object around the lamp is the only one ignored.
 static const float kMaxBurial = 128.0f;
 static const float kNoExit = 1e30f;
@@ -602,7 +602,7 @@ ProbeExit FirstSurface(HitLight light, RayDesc ray, inout int inside)
 	ProbeExit result;
 	result.distance = kNoExit;
 	result.reference = 0;
-	ray.TMax = kProbeReach;
+	ray.TMax = kDirectProbeReach;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE> query;
 	query.TraceRayInline(Scene, RAY_FLAG_NONE, kStaticCasters, ray);
 	while (query.Proceed()) {
@@ -643,7 +643,8 @@ uint EnclosingObject(ProbeExit exits[kProbeRays], int inside)
 /** @brief Reduces each lamp's clearance to the least that lets enough light out. */
 [numthreads(1, 1, 1)] void MeasureLamps(uint3 id : SV_DispatchThreadID) {
 	HitLight light = Lights[id.x];
-	[branch] if (light.reserved) {
+	const bool deferred = light.reserved == kDeferredFixture;
+	[branch] if (light.reserved && !deferred) {
 		const HitLight cached = PriorLamps[light.reserved - 1u];
 		light.reference = cached.reference;
 		light.colorClearance.w = cached.colorClearance.w;
@@ -653,9 +654,10 @@ uint EnclosingObject(ProbeExit exits[kProbeRays], int inside)
 		MeasuredLights[id.x] = light;
 		return;
 	}
+	light.reserved = 0;
 	const float limit = light.colorClearance.w;
 	float4 clearance = limit;
-	if (StaticCount && limit > 0 && limit < kDirectCarriedLamp && light.reference != kHitAnyFixture) {
+	if (!deferred && StaticCount && limit > 0 && limit < kDirectCarriedLamp && light.reference != kHitAnyFixture) {
 		const float radius = light.attenuation.z > 0 ? light.attenuation.w : light.attenuation.y;
 		float last[kProbeRays];
 		ProbeExit exits[kProbeRays];
@@ -702,7 +704,11 @@ uint EnclosingObject(ProbeExit exits[kProbeRays], int inside)
 	static const float kDarkSun = 0.004f;
 	const float peak = PeakChannel(sun);
 	Screen[uint3(pixel, kDirectScreenVisibilitySlice)] = saturate(float4(value.rgb - blocked.rgb, value.a * (1 - blocked.a)));
-	Screen[uint3(pixel, kDirectScreenDistanceSlice)] = float4(distance, peak > kDarkSun ? sun / peak : 1.0f);
+	const float3 tint = peak > kDarkSun ? saturate(sun / peak) : 1.0f;
+	const float2 hue = sun.r == peak || peak <= kDarkSun ? tint.gb :
+		sun.g == peak ? float2(-kDirectTintTag - tint.r, tint.b) : float2(tint.r, -kDirectTintTag - tint.g);
+	const float whole = f16tof32(f32tof16(distance));
+	Screen[uint3(pixel, kDirectScreenDistanceSlice)] = float4(whole, distance - whole, hue);
 }
 
 float LampIntensity(uint2 pixel, uint guide)
@@ -838,11 +844,12 @@ void AccumulateLight(uint3 id, const int reach, const int spacing, const float r
 		StoreSignal(id.xy, target, 1, 1, 0);
 		return;
 	}
-	const float distance = abs(guide.z);
+	const float signedDistance = ReceiverDistance(id.xy);
+	const float distance = abs(signedDistance);
 	float historyLength;
 	float3 historySun;
 	float4 historyBlocked;
-	float4 history = LoadHistory(ViewDirection(id.xy) * distance, OctahedralNormal::Decode(guide.xy), guide.z, LampIntensity(id.xy, GuideCurrent), historyLength, historySun, historyBlocked);
+	float4 history = LoadHistory(ViewDirection(id.xy) * distance, OctahedralNormal::Decode(guide.xy), signedDistance, LampIntensity(id.xy, GuideCurrent), historyLength, historySun, historyBlocked);
 	float4 result = current;
 	float3 sun = LoadSun(id.xy, kDirectScratchLayer);
 	float4 blocked = LoadBlocked(id.xy, kDirectScratchLayer);
@@ -879,12 +886,12 @@ void AccumulateLight(uint3 id, const int reach, const int spacing, const float r
 		// A single frame often misses the blocked rays of a penumbra, so small excursions keep their history.
 		float4 correction = saturate(abs(history - clamped) * response);
 		correction.rgb = min(correction.r, min(correction.g, correction.b));  // Channels that react apart would tint the light.
-		history = lerp(history, clamped, correction);
+		history = ChangedOccluders ? clamped : lerp(history, clamped, correction);
 		const float limit = min(guide.z < 0 ? kMaxMovingHistory : kMaxHistory, max(float(Filter.historyFrames), 2.0f));
 		historyLength = min(historyLength, limit - 1);
 		const float weight = single ? Filter.historyWeight : TemporalWeight(historyLength, limit);
 		result = lerp(current, history, weight);
-		historySun = lerp(historySun, clamp(historySun, sunLow, sunHigh), kSunClampShare);
+		historySun = lerp(historySun, clamp(historySun, sunLow, sunHigh), ChangedOccluders ? 1.0f : kSunClampShare);
 		sun = lerp(sun, historySun, weight);
 		blockedMean /= count;
 		const float4 blockedError = kBlockedClampErrors * sqrt(max(blockedSquare / count - blockedMean * blockedMean, 0) / count);
@@ -906,7 +913,7 @@ void AccumulateLight(uint3 id, const int reach, const int spacing, const float r
 	AccumulateLight(id, 1, 2, kSparseClampResponse);
 }
 
-void WriteFiltered(uint2 pixel, float4 value, float3 sun, float4 blocked, float distance, bool settled)
+void WriteFiltered(uint2 pixel, float4 value, float3 sun, float4 blocked, bool settled)
 {
 	if (FilterTarget != kFilterToScreen) {
 		StoreSignal(pixel, FilterTarget, value, sun, blocked);
@@ -915,7 +922,7 @@ void WriteFiltered(uint2 pixel, float4 value, float3 sun, float4 blocked, float 
 	}
 	if (FilterStep && Filter.historyFrames > 1 && Filter.historyWeight > 0)
 		StoreSignal(pixel, SignalCurrent, value, sun, blocked);
-	PublishVisibility(pixel, value, sun, blocked, distance);
+	PublishVisibility(pixel, value, sun, blocked, abs(ReceiverDistance(pixel)));
 }
 
 [numthreads(8, 8, 1)] void FilterDirectLighting(uint3 id : SV_DispatchThreadID) {
@@ -931,7 +938,7 @@ void WriteFiltered(uint2 pixel, float4 value, float3 sun, float4 blocked, float 
 	const float4 centreBlocked = LoadBlocked(id.xy, FilterSource);
 	const float distance = abs(guide.z);
 	if (!FilterStep || distance <= 0) {
-		WriteFiltered(id.xy, centre, centreSun, centreBlocked, distance, settled);
+		WriteFiltered(id.xy, centre, centreSun, centreBlocked, settled);
 		return;
 	}
 	const float3 normal = OctahedralNormal::Decode(guide.xy);
@@ -974,7 +981,7 @@ void WriteFiltered(uint2 pixel, float4 value, float3 sun, float4 blocked, float 
 		sunSum += colour * weight.a;
 		total += weight;
 	}
-	WriteFiltered(id.xy, sum / total, sunSum / total.a, blockedSum / blockedTotal, distance, settled);
+	WriteFiltered(id.xy, sum / total, sunSum / total.a, blockedSum / blockedTotal, settled);
 }
 
 bool InsideVolume(int3 cell, int3 origin)
@@ -1019,14 +1026,14 @@ bool InsideVolume(int3 cell, int3 origin)
 		if (int(corner) != phase) {
 			if (known)
 				continue;
-			if (!HistoryValid) {
+			if (!HistoryValid || !(ExposedVolume & (1u << cascade))) {
 				Volume[address] = 1;
 				if (ColouredSun)
 					Volume[address + uint3(0, 0, kDirectVolumeSunSlice)] = 1;
 				continue;
 			}
 		}
-		const bool reuse = known && WarmVolume;
+		const bool reuse = known && (WarmVolume & (1u << cascade)) != 0;
 		const float blend = min(1.0f, kVolumeBlend * float(1u << cascade));
 		const float3 world = (float3(cell) + 0.5f) * cellSize;
 		uint random = Random::murmur3(asuint(cell), Stamp * kDirectVolumeCascades + cascade);

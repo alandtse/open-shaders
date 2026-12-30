@@ -1,5 +1,6 @@
 #include "DX12NativeAcceleration.h"
 
+#include "DX12Control.h"
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
@@ -28,6 +29,7 @@ namespace DX12Native
 		uint64_t lastRevision = std::numeric_limits<uint64_t>::max();
 		uint32_t lastScope = 0;
 		bool scheduled = false;
+		bool illumination = false;
 		bool closing = false;
 		bool needsAdvance = false;
 		winrt::com_ptr<ID3D12Fence> waitFence;
@@ -59,6 +61,7 @@ namespace DX12Native
 			if (!scheduler)
 				return false;
 			auto next = std::make_shared<State>();
+			next->illumination = globals::features::dx12Control.ExecutesRaytracedIllumination();
 			next->scheduler = std::move(scheduler);
 			next->device.copy_from(a_device);
 			next->context.copy_from(a_context);
@@ -225,6 +228,7 @@ namespace DX12Native
 					if (failure.empty())
 						failure = "Native acceleration initialization unavailable";
 				} else {
+					acceleration->illumination = a_state->illumination;
 					a_state->acceleration = std::move(acceleration);
 				}
 			}

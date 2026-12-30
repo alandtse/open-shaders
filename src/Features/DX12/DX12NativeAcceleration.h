@@ -8,6 +8,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -102,7 +103,9 @@ namespace DX12Native
 		void Begin(Build& a_build);
 		void Submit(Build& a_build);
 		void Retire();
-		bool BuildBottoms(Build& a_build, const std::vector<std::shared_ptr<const DX12::Shape>>& a_shapes);
+		winrt::com_ptr<ID3D12Resource> BuildBuffer(uint64_t bytes, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, const wchar_t* name);
+		void ReleaseReserve();
+		bool BuildBottoms(Build& a_build, std::span<const std::shared_ptr<const DX12::Shape>> a_shapes);
 		bool BuildTop(Build& a_build);
 		bool BuildCompaction(Build& a_build, const Compaction& a_compaction);
 		void QueueCompaction(const Build& a_build);
@@ -114,6 +117,11 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12Fence> completion;
 		std::array<Build, 2> builds;
 		std::unordered_map<Util::ContentHash::Hash128, std::shared_ptr<const BottomLevel>, DX12::MeshKeyHash> bottoms;
+		bool illumination = false;
+		decltype(bottoms) recent;
+		winrt::com_ptr<ID3D12Resource> spareUpload, spareScratch;
+		std::vector<std::shared_ptr<const DX12::Shape>> pendingBottoms;
+		size_t nextBottom = 0;
 		std::vector<Compaction> compactions;
 		bool topStale = false;
 		std::shared_ptr<const SceneInputs> target;

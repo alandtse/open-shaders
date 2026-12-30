@@ -46,12 +46,48 @@ namespace LightLimitFix
 	Texture2D<uint> nativeClusterWords : register(t36);
 	StructuredBuffer<uint4> nativeClusterMetadata : register(t37);
 
+#	if defined(RAYTRACED_ILLUMINATION)
+	static const uint kPatchMask = (1u << NATIVE_PATCH_MASK_BITS) - 1u;
+	static const uint kPatchAddress = (1u << NATIVE_PATCH_ADDRESS_BITS) - 1u;
+	static const uint kPatchTag = 1u << (NATIVE_PATCH_ADDRESS_BITS + NATIVE_PATCH_MASK_BITS);
+	static const uint kOutsidePatchGrid = 0xfffffffeu;
+
+	uint PatchLight(uint4 packed, uint slot)
+	{
+		return (packed[slot >> 1u] >> ((slot & 1u) * 16u)) & 0xffffu;
+	}
+
+	LightGrid PatchedGrid(uint cluster, uint patchInfo)
+	{
+		const bool outside = cluster == kOutsidePatchGrid;
+		const uint offset = NativeClusterOffset(outside ? 0u : cluster);
+		const uint count = outside ? 0u : nativeClusterWords.Load(int3(NativeClusterTexel(offset), 0));
+		const uint4 packed = nativeClusterMetadata[3];
+		uint missing = 0;
+		[loop] for (uint slot = 0; slot < (patchInfo & kPatchMask); ++slot) {
+			const uint index = PatchLight(packed, slot);
+			const uint word = offset + 1u + 2u * (index >> 5u);
+			if (outside || !(nativeClusterWords.Load(int3(NativeClusterTexel(word), 0)) & (1u << (index & 31u))))
+				missing |= 1u << slot;
+		}
+		const uint bits = patchInfo >> NATIVE_PATCH_MASK_BITS;
+		const uint address = outside ? 0u : (cluster + 1u) << bits;
+		LightGrid grid = { kPatchTag | (missing << NATIVE_PATCH_ADDRESS_BITS) | address, count + countbits(missing), 0, 0 };
+		return grid;
+	}
+#	endif
+
 	LightGrid GetLightGrid(uint cluster)
 	{
 		if (cluster == kNativeUnculledCluster) {
 			LightGrid unculled = { kNativeUnculledOffset, SharedData::lightLimitFixSettings.ClusteredLightCount, 0, 0 };
 			return unculled;
 		}
+#	if defined(RAYTRACED_ILLUMINATION)
+		const uint patchInfo = nativeClusterMetadata[2].w;
+		[branch] if (patchInfo)
+			return PatchedGrid(cluster, patchInfo);
+#	endif
 		const uint offset = NativeClusterOffset(cluster);
 		const uint directOffset = nativeClusterMetadata[0].w + cluster * nativeClusterMetadata[1].w;
 		LightGrid grid = { directOffset * 2u, nativeClusterWords.Load(int3(NativeClusterTexel(offset), 0)), 0, 0 };
@@ -62,6 +98,21 @@ namespace LightLimitFix
 	{
 		if (index & kNativeUnculledOffset)
 			return index & ~kNativeUnculledOffset;
+#	if defined(RAYTRACED_ILLUMINATION)
+		[branch] if (index & kPatchTag) {
+			const uint bits = nativeClusterMetadata[2].w >> NATIVE_PATCH_MASK_BITS;
+			const uint ordinal = index & ((1u << bits) - 1u);
+			uint missing = (index >> NATIVE_PATCH_ADDRESS_BITS) & kPatchMask;
+			const uint extra = countbits(missing);
+			[branch] if (ordinal < extra) {
+				[loop] for (uint slot = 0; slot < ordinal; ++slot)
+					missing &= missing - 1u;
+				return PatchLight(nativeClusterMetadata[3], uint(firstbitlow(missing)));
+			}
+			const uint cluster = ((index & kPatchAddress) >> bits) - 1u;
+			index = (nativeClusterMetadata[0].w + cluster * nativeClusterMetadata[1].w) * 2u + ordinal - extra;
+		}
+#	endif
 		const uint pair = nativeClusterWords.Load(int3(NativeClusterTexel(index >> 1u), 0));
 		return (pair >> ((index & 1u) * 16u)) & 0xffffu;
 	}
@@ -88,8 +139,15 @@ namespace LightLimitFix
 		const float3 inverseCell = asfloat(nativeClusterMetadata[1].xyz);
 		const uint3 size = nativeClusterMetadata[2].xyz;
 		const float3 tile = floor((world - origin) * inverseCell);
-		if (!all(isfinite(tile)) || any(tile < 0.0) || any(tile >= float3(size)))
+		if (!all(isfinite(tile)) || any(tile < 0.0) || any(tile >= float3(size))) {
+#	if defined(RAYTRACED_ILLUMINATION)
+			if (nativeClusterMetadata[2].w && all(isfinite(tile))) {
+				clusterIndex = kOutsidePatchGrid;
+				return true;
+			}
+#	endif
 			return false;
+		}
 		const uint3 index = uint3(tile);
 		clusterIndex = index.x + size.x * (index.y + size.y * index.z);
 		return true;

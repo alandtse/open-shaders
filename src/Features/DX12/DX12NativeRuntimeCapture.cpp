@@ -94,7 +94,7 @@ namespace DX12Native
 		activeWholeCell = false;
 	}
 
-	void RuntimeGeometryCapture::ResetCaptureLocked()
+	void RuntimeGeometryCapture::ResetCaptureLocked(bool preserveObservations)
 	{
 		outstanding -= staged.size();
 		staged.clear();
@@ -105,10 +105,12 @@ namespace DX12Native
 		canceled.clear();
 		trackedObjects.clear();
 		for (auto& bits : trackedFilter) bits.store(0, std::memory_order_relaxed);
-		stableObservations.clear();
-		lastObservationPrune = 0;
-		copyFrame = UINT32_MAX;
-		recycled = {};
+		if (!preserveObservations) {
+			stableObservations.clear();
+			lastObservationPrune = 0;
+			copyFrame = UINT32_MAX;
+			recycled = {};
+		}
 	}
 
 	void RuntimeGeometryCapture::MarkTracked(uintptr_t object) noexcept
@@ -210,7 +212,7 @@ namespace DX12Native
 				decltype(captured) previous;
 				if (moved)
 					previous.swap(captured);
-				ResetCaptureLocked();
+				ResetCaptureLocked(moved);
 				activeCenter = center;
 				activeSize = grid->size;
 				activeWholeCell = grid->wholeCell;
@@ -326,6 +328,7 @@ namespace DX12Native
 			packet.stride = candidate.stride;
 			packet.vertexCount = candidate.vertexCount;
 			packet.recheck = recheck;
+			packet.batchPublication = candidate.illuminationGeometry != nullptr;
 			packet.source = candidate.source;
 			if (recheck) {
 				packet.covering = std::move(covering);
@@ -382,6 +385,10 @@ namespace DX12Native
 			if (scheduler)
 				accepted = scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [this, scheduler, batch] {
 					TracyPlot("DX12.RuntimeGeometry.BatchSize", int64_t(batch->size()));
+					if (std::ranges::all_of(*batch, &Packet::batchPublication)) {
+						PublishBatch(*batch);
+						return;
+					}
 					for (auto& packet : *batch) {
 						CaptureResult result;
 						const SKSE::stl::scope_exit completion([&]() noexcept {
@@ -439,11 +446,66 @@ namespace DX12Native
 		finished.notify_all();
 	}
 
-	RuntimeGeometryCapture::CaptureResult RuntimeGeometryCapture::Process(const Packet& packet)
+	void RuntimeGeometryCapture::PublishBatch(std::span<Packet> batch) noexcept
+	{
+		std::vector<CaptureResult> results;
+		bool committed = false;
+		const SKSE::stl::scope_exit completion([&]() noexcept {
+			for (size_t i = 0; i < batch.size(); ++i) {
+				auto& packet = batch[i];
+				Complete(packet.generation, packet.objectKey, packet.identity,
+					committed ? std::move(results[i]) : CaptureResult{}, &packet);
+			}
+		});
+		try {
+			if (globals::game::quitGame)
+				return;
+			results.resize(batch.size());
+			std::vector<DX12::RuntimeUpdate> updates(batch.size());
+			for (size_t i = 0; i < batch.size(); ++i)
+				results[i] = Process(batch[i], &updates[i]);
+
+			// Only workers serialize grid copies. A conflicting placement or tile change retries on observation.
+			std::scoped_lock publication(publicationMutex);
+			auto& resources = globals::features::dx12Resources();
+			const auto source = resources.GetGrid();
+			if (!source || source->requested.front().scope != batch.front().sourceCenter.scope)
+				return;
+			const auto next = DX12::StageRuntimeUpdates(*source, updates);
+			for (size_t i = 0; i < updates.size(); ++i) {
+				auto& entry = updates[i];
+				if (entry.covered)
+					results[i] = { true, source->preparedGeometryRevision, std::move(entry.covering) };
+				else if (entry.shape)
+					results[i] = { true, 0 };
+				else if (results[i].preparedRevision != source->preparedGeometryRevision)
+					results[i] = {};
+			}
+			{
+				ZoneScopedN("DX12::RuntimeGeometry::CommitBatch");
+				std::scoped_lock lock(mutex);
+				if (closing || std::ranges::any_of(batch, [&](const Packet& p) {
+						return p.generation != generation || canceled.contains(p.objectKey);
+					}))
+					return;
+				committed = resources.CommitRuntimeUpdates(source, next);
+			}
+			TracyPlot("DX12.RuntimeGeometry.BatchConflict", int64_t(!committed));
+			if (committed && next)
+				if (const auto scheduler = DX12::PeekTaskScheduler())
+					scheduler->RecordPublication(DX12::TaskLane::RuntimeGeometry);
+		} catch (...) {
+			try {
+				logger::warn("[DX12] Illumination runtime geometry batch failed");
+			} catch (...) {}
+		}
+	}
+
+	RuntimeGeometryCapture::CaptureResult RuntimeGeometryCapture::Process(const Packet& packet, DX12::RuntimeUpdate* update)
 	{
 		{
 			std::scoped_lock lock(mutex);
-			if (closing || packet.generation != generation)
+			if (closing || packet.generation != generation || (update && canceled.contains(packet.objectKey)))
 				return {};
 		}
 		if (packet.recheck) {
@@ -488,6 +550,11 @@ namespace DX12Native
 		if (packet.illumination)
 			shape->illumination = packet.illumination->Decode(packet.vertices, packet.stride);
 		shape->mesh = DX12::MeshKey(std::as_bytes(std::span(shape->positions)), std::as_bytes(std::span(shape->indices)));
+		if (update) {
+			update->shape = std::move(shape);
+			update->bounds = bounds;
+			return {};
+		}
 
 		const auto grid = globals::features::dx12Resources().GetGrid();
 		if (!grid || !grid->requested.front().scope ||

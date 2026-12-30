@@ -13,6 +13,7 @@
 
 #include <DirectXPackedVector.h>
 #include <directx/d3dx12.h>
+#include <bit>
 
 namespace DX12Native
 {
@@ -79,6 +80,13 @@ namespace DX12Native
 		HitInstance instance{ geometry, offset, uint32_t(parts.size()), 0 };
 		if (capture) {
 			for (const auto& source : capture->parts) {
+				const auto textureHash = Util::ContentHash::HashString(source.path).low;
+				const auto glowHash = Util::ContentHash::HashString(source.glowPath).low;
+				const auto appearance = Util::ContentHash::HashBytes(&source.tint, sizeof(source.tint));
+				const auto emission = Util::ContentHash::HashBytes(&source.emission, sizeof(source.emission));
+				const auto key = Util::ContentHash::CombineHashes(Util::ContentHash::CombineHashes(appearance, emission),
+					{ textureHash ^ source.firstTriangle, glowHash ^ source.flags });
+				instance.materialKey = std::rotl(instance.materialKey, 1) ^ uint32_t(key.high);
 				const auto windowMask = globals::features::interiorSun.loaded ? InteriorSun::WindowMask(source.path) : std::string{};
 				const bool window = !windowMask.empty();
 				uint32_t texture = kHitNoResource, glow = kHitNoResource, mask = kHitNoResource;

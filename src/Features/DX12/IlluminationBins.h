@@ -41,28 +41,25 @@ namespace DX12Native
 			Util::WriteNativeUpload(data, words.data(), bytes);
 		}
 
-		/** @brief Keep the original inventory indices including any empty slots for rejected lights. */
-		void Update(ID3D12Device* device, std::span<const HitLight> lights)
+		/** @brief Keep the same conservative world bins on the raster and raytracing paths. */
+		template <class SphereAt>
+		bool Build(size_t count, SphereAt sphere)
 		{
-			const auto sphere = [](const HitLight& light) {
-				const auto& p = light.positionRadius;
-				return WorldClusters::Sphere{ { p.x, p.y, p.z }, p.w };
-			};
-			if (buffer && envelopes.size() == lights.size()) {
+			if (!words.empty() && envelopes.size() == count) {
 				size_t i = 0;
-				for (; i < lights.size(); ++i) {
-					const auto observed = sphere(lights[i]);
+				for (; i < count; ++i) {
+					const auto observed = sphere(i);
 					if (WorldClusters::Valid(observed) && !WorldClusters::Contains(envelopes[i], observed))
 						break;
 				}
-				if (i == lights.size())
-					return;
+				if (i == count)
+					return false;
 			}
-			envelopes.resize(lights.size());
+			envelopes.resize(count);
 			std::array<float, 3> lower{}, upper{};
 			bool first = true;
-			for (size_t i = 0; i < lights.size(); ++i) {
-				const auto observed = sphere(lights[i]);
+			for (size_t i = 0; i < count; ++i) {
+				const auto observed = sphere(i);
 				envelopes[i] = {};
 				if (!WorldClusters::Valid(observed))
 					continue;
@@ -105,6 +102,18 @@ namespace DX12Native
 							words[cell + 2 + word] |= 1u << (i % kBinWordBits);
 						}
 			}
+			return true;
+		}
+
+		/** @brief Keep the original inventory indices including any empty slots for rejected lights. */
+		void Update(ID3D12Device* device, std::span<const HitLight> lights)
+		{
+			const auto sphere = [&](size_t i) {
+				const auto& p = lights[i].positionRadius;
+				return WorldClusters::Sphere{ { p.x, p.y, p.z }, p.w };
+			};
+			if (!Build(lights.size(), sphere) && buffer)
+				return;
 			const auto bytes = words.size() * sizeof(uint32_t);
 			auto* data = HitUpload::Reserve(buffer, device, bytes, L"RaytracedIllumination::LampBins");
 			Util::WriteNativeUpload(data, words.data(), bytes);

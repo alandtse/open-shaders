@@ -35,6 +35,8 @@ namespace DX12Native
 		/** @brief Traces visibility for the receiver of one shadow frame and orders later D3D11 work after it. */
 		bool Submit(const GraphicsBackend& backend, const std::shared_ptr<const ShadowMaskFrame>& receiver,
 			const DX12::DirectLightingSettings& settings);
+		/** @brief Discard an unusable screen and suppress further reuse of its volume. */
+		void CancelDelivery();
 		/** @brief Delivers full lamp and sun visibility without tracing or allocating shadow grids. */
 		void SubmitUnshadowed(uint32_t frame);
 		/** @brief Returns to shadow maps until a traced frame is ready. */

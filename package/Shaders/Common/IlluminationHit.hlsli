@@ -11,6 +11,9 @@ namespace DX12Native
 #	define HIT_UINT uint
 #endif
 	HIT_CONST kHitTextureSide = 32;
+HIT_CONST kPrimaryRecordBytes = 12u;
+HIT_CONST kPrimaryMoving = 1u << 31u;
+HIT_CONST kPrimaryBaryMax = 65535u;
 	// A window mask holds one byte of openness per texel, sharp first and then averaged over whole panes of glass.
 	HIT_CONST kHitMaskSide = 256;
 	HIT_CONST kHitMaskCoarseSide = 16;
@@ -50,7 +53,7 @@ namespace DX12Native
 	struct HitInstance
 	{
 		HIT_UINT geometry, offset, firstPart, partCount;
-		HIT_UINT reference, lampFixture;
+		HIT_UINT reference, lampFixture, materialKey;
 	};
 
 	struct HitPart
@@ -77,7 +80,7 @@ namespace DX12Native
 	};
 
 #ifdef __cplusplus
-	static_assert(sizeof(HitInstance) == 24 && sizeof(HitPart) == 52 && sizeof(HitTexture) == 16 && sizeof(HitLight) == 80);
+	static_assert(sizeof(HitInstance) == 28 && sizeof(HitPart) == 52 && sizeof(HitTexture) == 16 && sizeof(HitLight) == 80);
 }
 #endif
 #undef HIT_CONST

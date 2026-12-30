@@ -15,6 +15,7 @@ ByteAddressBuffer MovingDirectory : register(t6);
 StructuredBuffer<HitTexture> Textures : register(t7);
 StructuredBuffer<HitLight> Lights : register(t8);
 Texture2D<uint> Clusters : register(t9);
+#define RTI_SURFACE_MATERIALS 1
 #include "IlluminationTransmission.hlsli"
 
 struct BounceHit
@@ -126,7 +127,7 @@ float3 Irradiance(float3 world, float3 n, float lampChoice)
 		else if (coarse && !patched)
 			index = NextLamp(bins);
 		else if (clustered) {
-			index = NativeClusterLightIndex(Clusters, cluster, i - extra);
+			index = NativePackedLightIndex(Clusters, cluster, i - extra);
 			[branch] if (patched && index < LightCount)
 				if (ReplacedLamp(index)) continue;
 		}
@@ -213,31 +214,11 @@ float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection, f
 	if (!hasNormal && !reflection)
 		return 0;
 
-	static const float kNeutral = 0.18f;
-	float3 albedo = kNeutral;
-	if (part.textureIndex != kHitNoResource) {
-		const HitTexture material = Textures[part.textureIndex + (hit.moving ? StaticTextures : 0)];
-		albedo = material.average;
-		[branch] if (reflection && hasNormal && part.hasUV && material.tile != kHitNoResource)
-		{
-			albedo = SampleTile(material.tile, InterpolateUV(packedUV, hit.barycentrics));
-		}
-	}
-	albedo *= part.tint;
-	float3 emission = part.emission;
-	[branch] if (any(emission > 0))
-	{
-		if (part.glowTexture != kHitNoResource) {
-			const HitTexture glow = Textures[part.glowTexture + (hit.moving ? StaticTextures : 0)];
-			emission *= reflection && hasNormal && part.hasUV && glow.tile != kHitNoResource ?
-			                SampleTile(glow.tile, InterpolateUV(packedUV, hit.barycentrics)) :
-			                glow.average;
-		}
-		if (!(part.flags & kIlluminationSelfLit))
-			emission *= saturate(albedo);
-		if (!reflection && (Flags & kHitGlowLamps) && (part.flags & kIlluminationGlowing))
-			emission = 0;
-	}
+	const bool mapped = reflection && hasNormal && part.hasUV;
+	const float2 uv = mapped ? InterpolateUV(packedUV, hit.barycentrics) : 0;
+	const SurfaceResponse evaluated = EvaluateSurface(part, hit.moving, mapped, uv, 0, !reflection);
+	float3 albedo = evaluated.albedo;
+	const float3 emission = evaluated.emission;
 	static const float kMaxRadiance = 32.0f;
 	// A resident BLAS can outlive its triangle shading page. Keep the hit instead of reflecting sky through it.
 	[branch] if (!hasNormal)
@@ -251,20 +232,7 @@ float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection, f
 	normal = normalize(normal);
 	if (dot(normal, incident) > 0)
 		normal = -normal;
-	if (part.flags & kIlluminationIce) {
-		float noise;
-		const float3 ice = NativeIceReflectance(normal, world, hit.distance, 1, noise);
-		albedo = lerp(albedo, ice, kIceTintStrength);
-	}
-	if (part.flags & (kIlluminationSnow | kIlluminationProjectedSnow)) {
-		const float coverage = (part.flags & kIlluminationSnow) ? 1.0f : saturate(normal.z);
-		NativeSnowSurface snow;
-		const float footprint = hit.distance / max(Size.y, 1u);
-		if (coverage > 0 && NativeEvaluateSnowSurface(coverage, world, normal, footprint, false, snow)) {
-			albedo = lerp(albedo, snow.diffuseReflectance, coverage);
-			normal = normalize(lerp(normal, snow.normal, coverage));
-		}
-	}
+	ApplyCoating(part.flags, world, hit.distance, normal, albedo);
 	const float3 value = emission + saturate(albedo) * Irradiance(world + normal * kNativeRayMinDistance, normal, lampChoice);
 	return all(isfinite(value)) ? float4(LimitRadiance(value, kMaxRadiance), 1) : 0;
 }

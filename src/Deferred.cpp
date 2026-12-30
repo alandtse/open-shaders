@@ -471,7 +471,7 @@ void Deferred::DeferredPasses()
 	const bool raytraced = globals::features::dx12Control.ExecutesRaytracedIllumination();
 	auto* receiverControls = raytraced ? globals::features::dx12NativeScene().IlluminationControls() : nullptr;
 	auto* illumination = raytraced ? globals::features::dx12NativeScene().SubmitIllumination({ Util::AsReal(main.SRV), Util::AsReal(normalRoughness.SRV), Util::AsReal(reflectance.SRV), Util::GetCurrentSceneDepthSRV(false),
-										 receiverControls, Util::AsReal(motionVectors.SRV) }) :
+										 receiverControls, Util::AsReal(motionVectors.SRV), Util::AsReal(albedo.SRV), Util::AsReal(masks.SRV), Util::AsReal(masks2.SRV) }) :
 	                                 nullptr;
 	if (ssgi.loaded)
 		ssgi.DrawSSGI();

@@ -17,6 +17,8 @@ namespace DX12Native
 	public:
 		/** @brief Returns true only when the set of ready placements changes. */
 		bool Update(const DX12::Grid& grid, float distance, bool trees);
+		/** @brief Continue sliced vegetation work without delaying the next step until a periodic scan. */
+		[[nodiscard]] bool Pending(bool trees) const;
 		/** @brief Whether any decoded groups can contribute. */
 		[[nodiscard]] bool Empty() const;
 		/** @brief Publish immutable geometry with the world snapshot. */

@@ -19,6 +19,9 @@ Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t3);
 Texture2D<uint> ReceiverDepth : register(t4);
 Texture2D<uint4> ReceiverControls : register(t5);
 Texture2D<float2> MotionTexture : register(t6);
+Texture2D<unorm float3> OpaqueAlbedo : register(t7);
+Texture2D<float3> OpaqueMasks : register(t8);
+Texture2D<unorm float2> OpaqueMasks2 : register(t9);
 RWTexture2DArray<float4> Receivers : register(u0);
 RWTexture2DArray<uint> RadianceCache : register(u1);
 
@@ -188,6 +191,8 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 	const bool needRadiance = (controls.x & (kHitGI | kHitReflection)) != 0;
 	if (needRadiance && id.y == 0 && id.x < kHitLightVectors)
 		CaptureLighting(id.x);
+	if (needRadiance && !any(id.xy))
+		RadianceCache[uint3(0, kIlluminationCacheSide, 3)] = SharedData::lightLimitFixSettings.ReflectionControls;
 	uint width, height, layers;
 	Receivers.GetDimensions(width, height, layers);
 	if (any(id.xy >= uint2(width, height)))
@@ -208,6 +213,8 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 	const float3 eye = PrimaryEye.xyz;
 	const float3 rasterEye = mul(FrameBuffer::CameraViewInverse[0], float4(0, 0, 0, 1)).xyz;
 	float4 outgoing = 0, surface = 0, water = 0;
+	if (distanceToEye > 0 && PrimaryEye.w > 0)
+		surface.w = RaytracedIllumination::kMismatchedMaterial;
 	// Keep the hit even if no compatible raster material can be attached.
 	outgoing.a = distanceToEye < RaytracedIllumination::kMaxDistance ? distanceToEye : 0;
 	float4 specular = 0, motion = 0, waterMotion = 0;
@@ -229,33 +236,60 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 				motion.w = waterMotion.z - f16tof32(f32tof16(waterMotion.z));
 			}
 		}
-		const float3 encoded = NormalGlossTexture[pixel];
-		const float3 normal = mul(FrameBuffer::CameraViewInverse[0], float4(GBuffer::DecodeNormal(encoded.xy), 0)).xyz;
-		const float3 radiance = needRadiance && opaque ? Color::SceneGammaToLinear(PreExposure::Decode(MainTexture[pixel])) : 0;
-		if (opaque && distanceToEye < RaytracedIllumination::kMaxDistance &&
-			all(isfinite(radiance)) && all(isfinite(normal)) && dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE) {
-			static const float kMaxBounceRadiance = 32.0f;
-			outgoing = float4(clamp(radiance, 0, kMaxBounceRadiance), distanceToEye);
-			const uint reflectionControls = SharedData::lightLimitFixSettings.ReflectionControls;
-			const float3 reflectance = (controls.x & kHitReflection) ? ReflectanceTexture[pixel] : 0;
-			const float gloss = any(reflectance > 0) ? RaytracedIllumination::ReflectionGloss(encoded.z, reflectionControls) : 0;
-			const float weight = RaytracedIllumination::OpaqueReflectionWeight(reflectance, gloss, reflectionControls);
-			// A negative value skips the reflection ray while retaining the roughness guide for diffuse GI.
-			surface = float4(normalize(normal), weight > 0 && 1 - gloss <= asfloat(controls.y) ? gloss : -1.0f - gloss);
-			if (layers >= kIlluminationRRInputLayers) {
-				float4 guide = MotionDepth(position);
-				const float2 mv = MotionTexture[pixel];
-				motion.xy = all(isfinite(mv)) && all(abs(mv) <= 1) ? mv : guide.xy;
-				// The room's depth change would reject the history of a character running along with the camera.
-				if (moving)
-					guide.w *= RoomShare(motion.xy, guide.xy, extent);
-				motion.z = guide.z - f16tof32(f32tof16(guide.z));
-				specular = float4(saturate(RaytracedIllumination::PeakChannel(reflectance)), guide.z, 0, guide.w);
+		[branch] if (PrimaryEye.w > 0) {
+			if (opaque && outgoing.a > 0) {
+				const float3 encoded = NormalGlossTexture[pixel];
+				const float3 radiance = needRadiance ? Color::SceneGammaToLinear(PreExposure::Decode(MainTexture[pixel])) : 0;
+				const float3 lobe = (controls.x & kHitReflection) ? clamp(ReflectanceTexture[pixel], 0, 65504.0f) : 0;
+				const float peak = RaytracedIllumination::PeakChannel(lobe);
+				if (all(isfinite(radiance)) && all(isfinite(encoded)) && isfinite(peak)) {
+					outgoing.rgb = clamp(radiance, 0, 32.0f);
+					surface = float4(encoded, peak);
+					if (layers >= kIlluminationRRInputLayers) {
+						motion.xy = MotionTexture[pixel];
+						if (water.w == 0) {
+							// Preserve the authored lobe, including PBR coats, wetness, eyes and hair.
+							water.xy = lobe.rg;
+							surface.w = lobe.b;
+							const float skinAO = OpaqueMasks[pixel].x > 0 ? 1 - OpaqueMasks2[pixel].x : 1;
+							waterMotion = float4(OpaqueAlbedo[pixel], skinAO);
+							motion.w = ENABLE_LL ? 1.0f : Color::GameGamma;
+							specular.z = Color::PBRLightingScale;
+						}
+					}
+				} else {
+					surface.w = RaytracedIllumination::kMismatchedMaterial;
+				}
 			}
-			if (water.w == 0)
-				water.xy = float2(0, moving);
-			if (primary > 0 && needRadiance)
-				RememberRadiance(position + PrimaryAdjust.xyz, outgoing.rgb, surface.xyz);
+		} else {
+			const float3 encoded = NormalGlossTexture[pixel];
+			const float3 normal = mul(FrameBuffer::CameraViewInverse[0], float4(GBuffer::DecodeNormal(encoded.xy), 0)).xyz;
+			const float3 radiance = needRadiance && opaque ? Color::SceneGammaToLinear(PreExposure::Decode(MainTexture[pixel])) : 0;
+			if (opaque && distanceToEye < RaytracedIllumination::kMaxDistance &&
+				all(isfinite(radiance)) && all(isfinite(normal)) && dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE) {
+				static const float kMaxBounceRadiance = 32.0f;
+				outgoing = float4(clamp(radiance, 0, kMaxBounceRadiance), distanceToEye);
+				const uint reflectionControls = SharedData::lightLimitFixSettings.ReflectionControls;
+				const float3 reflectance = (controls.x & kHitReflection) ? ReflectanceTexture[pixel] : 0;
+				const float gloss = any(reflectance > 0) ? RaytracedIllumination::ReflectionGloss(encoded.z, reflectionControls) : 0;
+				const float weight = RaytracedIllumination::OpaqueReflectionWeight(reflectance, gloss, reflectionControls);
+				// A negative value skips the reflection ray while retaining the roughness guide for diffuse GI.
+				surface = float4(normalize(normal), weight > 0 && 1 - gloss <= asfloat(controls.y) ? gloss : -1.0f - gloss);
+				if (layers >= kIlluminationRRInputLayers) {
+					float4 guide = MotionDepth(position);
+					const float2 mv = MotionTexture[pixel];
+					motion.xy = all(isfinite(mv)) && all(abs(mv) <= 1) ? mv : guide.xy;
+					// The room's depth change would reject the history of a character running along with the camera.
+					if (moving)
+						guide.w *= RoomShare(motion.xy, guide.xy, extent);
+					motion.z = guide.z - f16tof32(f32tof16(guide.z));
+					specular = float4(saturate(RaytracedIllumination::PeakChannel(reflectance)), guide.z, 0, guide.w);
+				}
+				if (water.w == 0)
+					water.xy = float2(weight > 0 && 1 - gloss <= asfloat(controls.y) ? weight : 0, moving);
+				if (primary > 0 && needRadiance)
+					RememberRadiance(position + PrimaryAdjust.xyz, outgoing.rgb, surface.xyz);
+			}
 		}
 	}
 	// Preserve the radial residual independently of material validation.

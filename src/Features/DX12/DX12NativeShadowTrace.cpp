@@ -18,6 +18,7 @@
 #include "ShadowSlotPolicy.h"
 #include "SurfaceVisibilityDeadline.h"
 #include "Utils/D3D.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
@@ -91,6 +92,28 @@ namespace DX12Native
 			cutouts->Bind(list, firstRoot + StaticAlpha, fallback);
 			list->SetComputeRoot32BitConstants(firstRoot + DirectorySize, UINT(std::size(counts)), counts, 0);
 			list->SetComputeRootDescriptorTable(firstRoot + GeometryPages, gpu);
+		}
+
+		void ConfigureMaterials(ShadowMaskFrame& slot, const GraphicsBackend& backend, uint64_t tracked)
+		{
+			if (!slot.materialsRequested || !slot.receiverDepth || slot.materialHits)
+				return;
+			auto* device = backend.d3d12Device.get();
+			const uint64_t bytes = uint64_t(slot.width) * slot.height * kPrimaryRecordBytes;
+			const auto allowance = VideoMemoryBudget::Query(device, tracked).effectiveBytes;
+			slot.materialRetryUses = kReceiverRetryUses;
+			if (bytes > UINT32_MAX || bytes > allowance || tracked > allowance - bytes)
+				return;
+			try {
+				slot.materialHits = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT,
+					CD3DX12_RESOURCE_DESC::Buffer(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+					D3D12_RESOURCE_STATE_COMMON, L"RaytracedIllumination::PrimaryMaterials");
+				slot.allocationBytes += bytes;
+				slot.materialRetryUses = 0;
+				slot.unusedMaterialUAV = nullptr;
+			} catch (...) {
+				logger::warn("[Raytraced Illumination] Primary material records unavailable, retaining matched raster attributes");
+			}
 		}
 
 		// An optional receiver allocation must never displace or suppress the direct visibility mask.
@@ -654,7 +677,7 @@ namespace DX12Native
 	}
 
 	std::shared_ptr<ShadowMaskFrame> ShadowMaskTrace::CreateSlot(const GraphicsBackend& requested, ID3D12PipelineState* pipeline,
-		uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked, bool shareReceiver, bool illumination)
+		uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked, bool shareReceiver, bool illumination, bool materials)
 	{
 		auto replacement = std::make_shared<ShadowMaskFrame>();
 		const bool receiverOnly = illumination && !capacity;
@@ -757,6 +780,14 @@ namespace DX12Native
 		replacement->width = width;
 		replacement->height = height;
 		ConfigureReceiver(*replacement, requested, shareReceiver, tracked + allocation);
+		replacement->materialsRequested = materials;
+		if (illumination) {
+			ConfigureMaterials(*replacement, requested, tracked + replacement->allocationBytes);
+			if (!replacement->materialHits)
+				replacement->unusedMaterialUAV = Util::CreateNativeResource(requested.d3d12Device.get(), D3D12_HEAP_TYPE_DEFAULT,
+					CD3DX12_RESOURCE_DESC::Buffer(kPrimaryRecordBytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
+					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"RaytracedIllumination::UnusedMaterialUAV");
+		}
 		D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
 		view.Format = DXGI_FORMAT_R32_UINT;
 		view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
@@ -784,7 +815,7 @@ namespace DX12Native
 			const auto finished = visibilityReady.fence12->GetCompletedValue();
 			const bool keepOversized = oversizedChecks < kOversizedSlotChecks;
 			const auto outdated = [&](const auto& slot) {
-				return !slot || slot->width != width || slot->height != height || !ShadowVisibilitySuits(slot->lightVisibilityCapacity, lightCount, keepOversized);
+				return !slot || slot->width != width || slot->height != height || slot->materialsRequested != prepared->materialsRequested || !ShadowVisibilitySuits(slot->lightVisibilityCapacity, lightCount, keepOversized);
 			};
 			auto free = std::ranges::find_if(slots, [&](const auto& slot) { return slot && outdated(slot) && IsIdle(slot, finished); });
 			if (free == slots.end())
@@ -809,7 +840,7 @@ namespace DX12Native
 	};
 
 	void ShadowMaskTrace::Prepare(const GraphicsBackend& requested, uint32_t width, uint32_t height,
-		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t, bool shareReceiver, bool illumination)
+		std::shared_ptr<const NativeLLF::Frame> inventory, uint32_t, bool shareReceiver, bool illumination, bool materials)
 	{
 		try {
 			const auto scheduler = DX12::GetTaskScheduler();
@@ -817,6 +848,8 @@ namespace DX12Native
 				return;
 			if (warmup && warmup->ready.load(std::memory_order_acquire))
 				AdoptWarmup();
+			if (illumination && !visibilityReady.fence12 && Startup::Pending(requested.d3d12Device.get(), Startup::Stage::Visibility))
+				return;
 			if (!visibilityReady.fence12 && !warmup && !initializationFailed) {
 				auto job = std::make_shared<Warmup>();
 				if (scheduler->TrySubmit(DX12::TaskLane::SurfaceVisibility, [job, requested, illumination] {
@@ -849,7 +882,17 @@ namespace DX12Native
 				return slot && (slot->width != width || slot->height != height || ShadowVisibilityOversized(slot->lightVisibilityCapacity, slotCount));
 			});
 			oversizedChecks = oversized ? oversizedChecks + 1u : 0u;
-			if (oversizedChecks < kOversizedSlotChecks && std::ranges::any_of(slots, [&](const auto& slot) { return slot && IsIdle(slot, finished) && slot->width == width && slot->height == height && ShadowVisibilitySuits(slot->lightVisibilityCapacity, slotCount, true); }))
+			const auto readySlot = [&](const auto& slot) {
+				return slot && IsIdle(slot, finished) && slot->width == width && slot->height == height &&
+				       slot->materialsRequested == materials && ShadowVisibilitySuits(slot->lightVisibilityCapacity, slotCount, true);
+			};
+			constexpr int kIlluminationReserve = 2;
+			const bool extend = illumination && std::ranges::any_of(slots, [&](const auto& slot) {
+				return !slot || (IsIdle(slot, finished) && (slot->width != width || slot->height != height ||
+					slot->materialsRequested != materials || !ShadowVisibilityFits(slot->lightVisibilityCapacity, slotCount)));
+			});
+			if (oversizedChecks < kOversizedSlotChecks &&
+				(extend ? std::ranges::count_if(slots, readySlot) >= kIlluminationReserve : std::ranges::any_of(slots, readySlot)))
 				return;
 			if (std::ranges::none_of(slots, [&](const auto& slot) { return IsIdle(slot, finished); }))
 				return;
@@ -859,12 +902,12 @@ namespace DX12Native
 			job->capacity = ShadowVisibilityTarget(slotCount);
 			const auto tracked = TrackedSlotBytes();
 			const std::weak_ptr<SlotPreparation> weak = job;
-			job->work = [weak, requested, pipelineState = pipeline, tracked, shareReceiver, illumination] {
+			job->work = [weak, requested, pipelineState = pipeline, tracked, shareReceiver, illumination, materials] {
 				const auto job = weak.lock();
 				if (!job || job->started.exchange(true, std::memory_order_acq_rel))
 					return;
 				try {
-					job->slot = CreateSlot(requested, pipelineState.get(), job->width, job->height, job->capacity, tracked, shareReceiver, illumination);
+					job->slot = CreateSlot(requested, pipelineState.get(), job->width, job->height, job->capacity, tracked, shareReceiver, illumination, materials);
 				} catch (...) {}
 				job->done.store(true, std::memory_order_release);
 				job->done.notify_all();
@@ -915,7 +958,8 @@ namespace DX12Native
 		ranges[1] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 4, 0, 0 };
 		ranges[2] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kShadowAuxiliaryUAVs, 1, 0, 0 };
 		ranges[3] = { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kMaxLightVisibilitySlots, 7, 0, 0 };
-		D3D12_ROOT_PARAMETER params[kShadowRoots + CutoutRoots]{};
+		constexpr UINT materialRoot = kShadowRoots + CutoutRoots;
+		D3D12_ROOT_PARAMETER params[materialRoot + 1]{};
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
 		params[0].Descriptor.ShaderRegister = 0;
 		params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -937,8 +981,11 @@ namespace DX12Native
 		params[9].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
 		params[9].DescriptorTable = { 1, &ranges[3] };
 		D3D12_DESCRIPTOR_RANGE geometry{};
-		if (illumination)
+		if (illumination) {
 			AddCutoutRoots(params + kShadowRoots, geometry);
+			params[materialRoot].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+			params[materialRoot].Descriptor.ShaderRegister = 4;
+		}
 		const D3D12_ROOT_SIGNATURE_DESC signature{
 			illumination ? UINT(std::size(params)) : kShadowRoots, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE
 		};
@@ -1001,9 +1048,16 @@ namespace DX12Native
 			return;
 		if (wait && !pending->done.load(std::memory_order_acquire)) {
 			ZoneScopedN("NativeLLF::WaitForShadowCommandSubmission");
+#ifdef TRACY_ENABLE
+			[[maybe_unused]] const auto start = pending->slot->receiverFence ? Util::GetQpcTicks() : 0;
+#endif
 			if (pendingWork)
 				pendingWork();
 			pending->done.wait(false, std::memory_order_acquire);
+#ifdef TRACY_ENABLE
+			if (pending->slot->receiverFence)
+				TracyPlot("DX12.Illumination.PrimaryJoinUs", Util::QpcElapsedUs(start, Util::GetQpcTicks(), Util::GetQpcFrequency()));
+#endif
 		}
 		if (!pending->done.load(std::memory_order_acquire))
 			return;
@@ -1045,6 +1099,8 @@ namespace DX12Native
 			pending->started.exchange(true, std::memory_order_acq_rel))
 			return false;
 		auto slot = std::move(pending->slot);
+		if (slot->deformed)
+			slot->pose = {};
 		pendingWork = {};
 		pending.reset();
 		slot->readyValue = 0;
@@ -1070,8 +1126,12 @@ namespace DX12Native
 
 	void ShadowMaskTrace::BeginFrame(uint32_t frame, bool idle)
 	{
-		if (pending)
-			FinishPending(!idle && pending->slot->frame != frame);
+		if (pending) {
+			if (pending->slot->receiverFence && pending->slot->frame != frame)
+				WithdrawReceiver(pending->slot->frame);
+			if (pending)
+				FinishPending(!idle && !pending->slot->receiverFence && pending->slot->frame != frame);
+		}
 		if (current && current->frame != frame)
 			current.reset();
 		if (!visibilityReady.fence12)
@@ -1245,6 +1305,7 @@ namespace DX12Native
 		params.useGuides = useGuides;
 		const auto& controls = params.controls;
 		const auto flags = (slot->receiverDepth ? kShareReceiver : 0u) |
+			                   (slot->materialHits && slot->receiverDepth ? kShareMaterial : 0u) |
 		                   (controls.shadowTrace.quarter ? kQuarterShadow : 0u) |
 		                   (controls.shadowTrace.checkerboard ? kCheckerShadow : 0u) |
 		                   (controls.stochastic ? kStochasticShadow : 0u);
@@ -1319,7 +1380,9 @@ namespace DX12Native
 		command->SetComputeRootSignature(params.rootSignature.get());
 		if (params.pipelineState)
 			command->SetPipelineState(params.pipelineState.get());
-		command->SetComputeRootShaderResourceView(0, slot->scene->acceleration->GetGPUVirtualAddress());
+		command->SetComputeRootShaderResourceView(0, slot->sceneAddress);
+		if (params.controls.illumination)
+			command->SetComputeRootUnorderedAccessView(kShadowRoots + CutoutRoots, (slot->materialHits ? slot->materialHits : slot->unusedMaterialUAV)->GetGPUVirtualAddress());
 		auto gpu = slot->descriptors->GetGPUDescriptorHandleForHeapStart();
 		command->SetComputeRootDescriptorTable(1, gpu);
 		gpu.ptr += step;
@@ -1343,12 +1406,14 @@ namespace DX12Native
 		if (params.timed)
 			command->EndQuery(slot->timestamps.get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
 #endif
-		D3D12_RESOURCE_BARRIER writes[3]{};
+		D3D12_RESOURCE_BARRIER writes[4]{};
 		UINT writeCount = 0;
 		if (slot->lightVisibility)
 			writes[writeCount++] = CD3DX12_RESOURCE_BARRIER::Transition(slot->lightVisibility->resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		if (slot->receiverDepth)
 			writes[writeCount++] = CD3DX12_RESOURCE_BARRIER::Transition(slot->receiverDepth->resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		if (slot->materialHits)
+			writes[writeCount++] = CD3DX12_RESOURCE_BARRIER::Transition(slot->materialHits.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		UINT setupCount = writeCount;
 		if (prepared && !prepared->resident) {
 			auto* local = prepared->local.get();
@@ -1421,6 +1486,8 @@ namespace DX12Native
 		};
 		[[maybe_unused]] const bool sceneWait = waitIfPending(slot->scene->producerFence.get(), slot->scene->producerValue);
 		[[maybe_unused]] const bool characterWait = slot->characters && waitIfPending(slot->characters->readyFence.get(), slot->characters->readyValue);
+		if (slot->deformed)
+			waitIfPending(slot->motionReady.fence12.get(), slot->motionReady.value);
 		TracyPlot("NativeLLF.sceneProducerQueueWait", int64_t(sceneWait));
 		TracyPlot("NativeLLF.characterProducerQueueWait", int64_t(characterWait));
 		ID3D12CommandList* lists[]{ slot->commands.get() };
@@ -1470,6 +1537,8 @@ namespace DX12Native
 		FinishPending(false);
 		if (Matches(frame, worldCamera, controls.viewportWidth, controls.viewportHeight))
 			return;
+		if (controls.illumination && pending)
+			return ReportSkipped(Outcome::NoFreeSlot);
 		FinishPending(true);
 		current.reset();
 		ReportSkipped(Outcome::None);
@@ -1487,7 +1556,8 @@ namespace DX12Native
 		std::shared_ptr<ShadowMaskFrame> attempted;
 		try {
 			AdoptWarmup();
-			if (controls.illumination && !visibilityReady.fence12)
+			if (controls.illumination && !visibilityReady.fence12 &&
+				(initializationFailed || warmup || Startup::Pending(requested.d3d12Device.get(), Startup::Stage::Visibility)))
 				return ReportSkipped(initializationFailed ? Outcome::InitializationFailed : Outcome::NoFreeSlot);
 			Initialize(requested, controls.illumination);
 			const UINT width = controls.viewportWidth, height = controls.viewportHeight;
@@ -1511,9 +1581,16 @@ namespace DX12Native
 			if (finished == UINT64_MAX)
 				return ReportSkipped(Outcome::Failed);
 			const auto matching = [&](const auto& slot) {
-				return slot && IsIdle(slot, finished) && slot->width == width && slot->height == height && ShadowVisibilityFits(slot->lightVisibilityCapacity, slotCount);
+				return slot && IsIdle(slot, finished) && slot->width == width && slot->height == height && slot->materialsRequested == controls.materials &&
+					ShadowVisibilityFits(slot->lightVisibilityCapacity, slotCount);
 			};
 			auto it = std::ranges::find_if(slots, matching);
+			if (controls.illumination && it == slots.end() && slotPreparation &&
+				slotPreparation->width == width && slotPreparation->height == height &&
+				ShadowVisibilityFits(slotPreparation->capacity, slotCount)) {
+				TracyPlot("DX12.Illumination.PrimaryPreparing", int64_t(1));
+				return ReportSkipped(Outcome::NoFreeSlot);
+			}
 			if (it == slots.end() && slotPreparation && slotPreparation->width == width && slotPreparation->height == height &&
 				ShadowVisibilityFits(slotPreparation->capacity, slotCount) && std::ranges::any_of(slots, [&](const auto& slot) { return IsIdle(slot, finished); })) {
 				FinishSlotPreparation(true, width, height, slotCount);
@@ -1528,13 +1605,19 @@ namespace DX12Native
 			if (it == slots.end())
 				return ReportSkipped(Outcome::NoFreeSlot);
 			auto& slot = *it;
+			if (controls.illumination) {
+				TracyPlot("DX12.Illumination.PrimaryPreparing", int64_t(0));
+				TracyPlot("DX12.Illumination.PrimaryInlineAllocation", int64_t(!matching(slot)));
+			}
 			if (!matching(slot)) {
-				slot = CreateSlot(requested, pipeline.get(), width, height, ShadowVisibilityTarget(slotCount), TrackedSlotBytes(), controls.shareReceiver, controls.illumination);
+				slot = CreateSlot(requested, pipeline.get(), width, height, ShadowVisibilityTarget(slotCount), TrackedSlotBytes(), controls.shareReceiver, controls.illumination, controls.materials);
 			} else {
 				if (slot->receiverRetryUses)
 					--slot->receiverRetryUses;
 				if (slot->receiverRequested != controls.shareReceiver || (controls.shareReceiver && !slot->receiverDepth && !slot->receiverRetryUses))
 					ConfigureReceiver(*slot, requested, controls.shareReceiver, TrackedSlotBytes());
+				if (controls.materials && !slot->materialHits && slot->receiverDepth && (!slot->materialRetryUses || !--slot->materialRetryUses))
+					ConfigureMaterials(*slot, requested, TrackedSlotBytes());
 			}
 			if (!lightCount && controls.dominantLight == float4{} && !slot->receiverDepth && !controls.diagnosticOverlay)
 				return ReportSkipped(Outcome::NoLights);
@@ -1578,6 +1661,21 @@ namespace DX12Native
 			attempted = slot;
 			slot->camera = worldCamera;
 			slot->scene = scene;
+			slot->sceneAddress = scene->acceleration->GetGPUVirtualAddress();
+			slot->deformed = false;
+			if (controls.illumination && scene->vegetation) {
+				if (!slot->motionReady.fence12)
+					slot->motionReady.Create(requested.d3d12Device.get(), requested.d3d11Device.get(), "RaytracedIllumination::MotionReady");
+				const auto address = motion.Record(requested, scene, slot->commands.get(), slot->pose);
+				if (address != slot->sceneAddress) {
+					slot->deformed = true;
+					slot->sceneAddress = address;
+					DX::ThrowIfFailed(requested.d3d11Context->Signal(slot->motionReady.fence11.get(), slot->motionReady.Next()));
+					requested.d3d11Context->Flush();
+				}
+			} else {
+				slot->pose = {};
+			}
 			const uint32_t source = controls.diagnosticGeometryMask & 0xffu;
 			slot->characters = (source == 0xff || source == 3u || (controls.diagnosticGeometryMask & 0x100u)) &&
 			                           controls.characters && controls.characters->Submitted(frame, scene->scope) ?
@@ -1625,7 +1723,8 @@ namespace DX12Native
 				if (const auto scheduler = DX12::GetTaskScheduler())
 					queued = scheduler->TrySubmit(DX12::TaskLane::SurfaceVisibility, work);
 			} catch (...) {}
-			if (!queued)
+			// The first illumination consumer can claim unqueued work. Obsolete offers are withdrawn at frame boundaries.
+			if (!queued && !controls.illumination)
 				work();
 			FinishPending(false);
 		} catch (...) {

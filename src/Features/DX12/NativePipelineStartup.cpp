@@ -23,9 +23,9 @@ namespace DX12Native::Startup
 		constexpr std::array tasks{
 			Task{ "Visibility", BuildVisibility }, Task{ "Clusters", BuildClusters },
 			Task{ "Skinning", BuildSkinning }, Task{ "Static guides", BuildGuides },
-			Task{ "Indirect", BuildIndirect }, Task{ "Shadow filter", BuildShadowFilter },
-			Task{ "Spatial fallback", BuildDenoise }, Task{ "Native reconstruction", BuildRecurrent },
-			Task{ "Direct light", BuildDirect }
+			Task{ "Indirect", BuildIndirect }, Task{ "Direct light", BuildDirect },
+			Task{ "Native reconstruction", BuildRecurrent }, Task{ "Spatial fallback", BuildDenoise },
+			Task{ "Shadow filter", BuildShadowFilter }
 		};
 		static_assert(tasks.size() == size_t(Stage::Count));
 		std::atomic<bool> pendingReload{};

@@ -4,7 +4,9 @@
 #include "Utils/D3D.h"
 #include "Utils/Logging.h"
 
+#include <algorithm>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace DX12Native
@@ -57,7 +59,7 @@ namespace DX12Native
 		}
 
 		/** @brief Submit the batch on the immediate context while the source buffers are still retained. */
-		[[nodiscard]] bool Stage(ID3D11Device* device, ID3D11DeviceContext* context, const char* name)
+		[[nodiscard]] bool Stage(ID3D11Device* device, ID3D11DeviceContext* context, const char* name, IlluminationReadback* previous = nullptr)
 		{
 			if (copies.empty())
 				return true;
@@ -67,12 +69,19 @@ namespace DX12Native
 					return false;
 				desc.ByteWidth += copy.bytes;
 			}
+			copyIndex = 0;
+			sourceOffset = copied = capacity = 0;
 			desc.Usage = D3D11_USAGE_STAGING;
 			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-			if (const auto result = device->CreateBuffer(&desc, nullptr, staging.put()); FAILED(result)) {
+			if (previous && previous->recycled && previous->capacity >= desc.ByteWidth) {
+				staging = std::move(previous->recycled);
+				capacity = previous->capacity;
+			} else if (const auto result = device->CreateBuffer(&desc, nullptr, staging.put()); FAILED(result)) {
 				ReportFailure(result);
 				return false;
 			}
+			if (!capacity)
+				capacity = desc.ByteWidth;
 			Util::SetResourceName(staging.get(), "%s", name);
 			UINT offset = 0;
 			for (auto& copy : copies) {
@@ -95,12 +104,25 @@ namespace DX12Native
 			if (status == DXGI_ERROR_WAS_STILL_DRAWING)
 				return false;
 			if (SUCCEEDED(status)) {
+				constexpr UINT kSlice = 1u << 20;
+				UINT budget = kSlice;
 				auto* data = static_cast<const uint8_t*>(mapped.pData);
-				for (const auto& copy : copies) {
-					std::memcpy(copy.destination, data, copy.bytes);
-					data += copy.bytes;
+				while (budget && copyIndex < copies.size()) {
+					const auto& copy = copies[copyIndex];
+					const auto bytes = std::min(budget, copy.bytes - copied);
+					std::memcpy(static_cast<uint8_t*>(copy.destination) + copied, data + sourceOffset, bytes);
+					budget -= bytes;
+					copied += bytes;
+					sourceOffset += bytes;
+					if (copied == copy.bytes) {
+						copied = 0;
+						++copyIndex;
+					}
 				}
 				context->Unmap(staging.get(), 0);
+				if (copyIndex < copies.size())
+					return false;
+				recycled = std::move(staging);
 			} else {
 				ReportFailure(status);
 				meshes.clear();
@@ -127,6 +149,8 @@ namespace DX12Native
 
 		size_t maxCopies;
 		std::vector<Copy> copies;
-		winrt::com_ptr<ID3D11Buffer> staging;
+		size_t copyIndex = 0;
+		UINT capacity = 0, sourceOffset = 0, copied = 0;
+		winrt::com_ptr<ID3D11Buffer> staging, recycled;
 	};
 }

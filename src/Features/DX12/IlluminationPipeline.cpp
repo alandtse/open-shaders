@@ -19,6 +19,7 @@ namespace DX12Native
 		constexpr UINT kIdentifierBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES;
 		constexpr UINT kBouncePayloadBytes = sizeof(float) * (1 + 2 + 9) + sizeof(uint32_t) * 2;
 		constexpr UINT kVisibilityPayloadBytes = sizeof(float) + sizeof(uint32_t) * 2;
+		constexpr UINT kPrimaryPayloadBytes = kVisibilityPayloadBytes + 3 * sizeof(uint32_t);
 		constexpr UINT kTriangleAttributeBytes = sizeof(float) * 2;
 		constexpr UINT kRayDepth = 1;
 		enum Record : size_t
@@ -67,7 +68,7 @@ namespace DX12Native
 			tableBytes = 2 * kRecordStride;
 		}
 		description.CreateSubobject<CD3DX12_GLOBAL_ROOT_SIGNATURE_SUBOBJECT>()->SetRootSignature(root);
-		description.CreateSubobject<CD3DX12_RAYTRACING_SHADER_CONFIG_SUBOBJECT>()->Config(indirect ? kBouncePayloadBytes : kVisibilityPayloadBytes, kTriangleAttributeBytes);
+		description.CreateSubobject<CD3DX12_RAYTRACING_SHADER_CONFIG_SUBOBJECT>()->Config(indirect ? kBouncePayloadBytes : (program == Program::Shadow ? kPrimaryPayloadBytes : kVisibilityPayloadBytes), kTriangleAttributeBytes);
 		description.CreateSubobject<CD3DX12_RAYTRACING_PIPELINE_CONFIG_SUBOBJECT>()->Config(kRayDepth);
 		DX::ThrowIfFailed(dxr->CreateStateObject(description, IID_PPV_ARGS(state.put())));
 		state->SetName(L"RaytracedIllumination::Pipeline");

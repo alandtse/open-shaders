@@ -21,6 +21,7 @@ namespace DX12
 namespace DX12Native
 {
 	struct TopLevel;
+	struct ShadowMaskFrame;
 	struct CharacterCasterFrame;
 	struct CutoutSet;
 
@@ -33,11 +34,15 @@ namespace DX12Native
 		ID3D11ShaderResourceView* depth;
 		ID3D11ShaderResourceView* controls;
 		ID3D11ShaderResourceView* motion;
+		ID3D11ShaderResourceView* albedo;
+		ID3D11ShaderResourceView* masks;
+		ID3D11ShaderResourceView* masks2;
 		ID3D11ShaderResourceView* receiverDepth = nullptr;
 		UINT width = 0, height = 0;
 		std::shared_ptr<const CutoutSet> cutouts;
 		LampClearances clearances;
 		const globals::FrameBuffer* camera = nullptr;
+		std::shared_ptr<const ShadowMaskFrame> primary;
 	};
 
 	/** @brief Reconstructed lighting for the deferred and water composites. */

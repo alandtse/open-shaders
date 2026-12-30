@@ -60,6 +60,8 @@ namespace NativeLLF
 			return frame == publishedFrame && revision == publishedInventoryRevision && index < gains.size() ? gains[index] : 1.0f;
 		}
 
+		/** @brief Pin the raster inventory selected for the first opaque material. */
+		std::shared_ptr<const Frame> DirectInventory(uint32_t frame) const;
 		/** @brief Returns the common per-frame light buffer data. */
 		ClusteredLighting::PerFrame GetCommonBufferData() const { return common; }
 		/** @brief Returns the clustered light shader resource views for the published frame. */
@@ -77,13 +79,13 @@ namespace NativeLLF
 		DX12Native::NativeClusters clusters;
 		std::unique_ptr<Buffer> lightBuffer, clusterMetadataBuffer;
 		std::unique_ptr<ConstantBuffer> geometryBuffer;
-		std::shared_ptr<const Frame> geometryInventory;
+		std::shared_ptr<const Frame> geometryInventory, publishedLights;
 		DX12::FireLighting fire;
 		std::vector<float> gains;
 		std::vector<ClusteredLighting::NativeLightData> litRecords;
 		uint64_t uploadedRasterRevision = 0;
 		uint64_t publishedInventoryRevision = 0;
-		std::array<uint32_t, 12> uploadedClusterMetadata{};
+		DX12Native::RasterClusterMetadata uploadedClusterMetadata{};
 		std::array<RE::NiPoint3, 2> worldEye{};
 		Util::FrameChecker geometryFrame;
 		uint32_t publishedFrame = UINT32_MAX, visibilityAttemptFrame = UINT32_MAX;

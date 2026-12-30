@@ -118,6 +118,8 @@ struct DX12NativeScene final
 	void ResetIllumination()
 	{
 		illumination.ClearShader();
+		if (runtime)
+			runtime->shadows.ClearMotionShader();
 		directLighting.Reset();
 	}
 	void PrepareIlluminationShader() { illumination.PrepareShader(); }
@@ -152,14 +154,14 @@ struct DX12NativeScene final
 	/** @brief Dispatches primary native visibility for the current frame. */
 	void DispatchNativeVisibility(bool finalConsumer = false);
 	/** @brief Binds published native visibility for consumers. */
-	void BindNativeVisibility(uint32_t frame, bool worldConsumer = false);
+	bool BindNativeVisibility(uint32_t frame, bool worldConsumer = false);
 	/** @brief Returns the shadow slot index for a light in a frame. */
 	uint32_t NativeShadowSlot(uint32_t frame, uint32_t index, const NativeLLF::Frame* pinned = nullptr) const;
 
 private:
 	bool CanTraceNativeShadowsInCurrentCell() const;
 	void BindShadowVisibility(uint32_t frame, bool worldConsumer);
-	void TraceDirectLighting(uint32_t frame);
+	void TraceDirectLighting(uint32_t frame, bool worldConsumer);
 	bool nativeSessionStarted = false;
 	std::atomic<bool> loadingResetPending{ false };
 	void ApplyPendingLoadingReset();
@@ -193,6 +195,8 @@ private:
 	uint64_t directReceiverValue = 0, attemptedReceiverValue = 0;
 	uint32_t settingsFrame = UINT32_MAX, rejectedCameraFrame = UINT32_MAX, glowFrame = UINT32_MAX;
 	uint64_t glowRevision = 0;
+	uint32_t directRetryFrame = UINT32_MAX;
+	uint32_t illuminationScope = 0;
 	std::atomic<bool> needWorld{ false };
 	DX12::IlluminationSettings frameIllumination;
 	std::atomic<bool> perLightVisibility{ true };

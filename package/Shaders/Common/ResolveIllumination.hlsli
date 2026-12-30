@@ -118,38 +118,55 @@ namespace RaytracedIllumination
 		float specularSum = 0;
 		const uint missing = (indirect.r < 0 ? kHitGI : 0u) | (indirect.a < 0 ? kHitAO : 0u) |
 		                     (missingSpecular ? kHitReflection : 0u);
-		const int radius = (Controls[uint2(0, 0)].w & missing) ? 2 : 1;
-		[loop] for (int y = -radius; y <= radius; ++y)
+		static const float kMinSupport = 0.25f;
+		static const uint kInnerTaps = 8u, kWideTaps = 24u;
+		static const int2 kRecovery[kWideTaps] = {
+			int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1),
+			int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1),
+			int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2),
+			int2(-2, -1), int2(-2, 1), int2(2, -1), int2(2, 1),
+			int2(-1, -2), int2(1, -2), int2(-1, 2), int2(1, 2),
+			int2(-2, -2), int2(2, -2), int2(-2, 2), int2(2, 2)
+		};
+		const uint wide = Controls[uint2(0, 0)].w & missing;
+		const uint count = wide ? kWideTaps : kInnerTaps;
+		uint search = missing;
+		[loop] for (uint i = 0; i < count; ++i)
 		{
-			[loop] for (int x = -radius; x <= radius; ++x)
-			{
-				if (!x && !y) continue;
-				const int2 tap = center + int2(x, y);
-				const float distanceToTap = Receivers.Load(int4(tap, kRadiance, 0)).a + Receivers.Load(int4(tap, kWater, 0)).z;
-				if (distanceToTap <= 0 || abs(distanceToEye - distanceToTap) >= depthWidth)
-					continue;
-				const float4 surface = Receivers.Load(int4(tap, kSurface, 0));
-				const float2 delta = float2(center - tap);
-				const float r2 = dot(delta, delta);
-				const float alignment = saturate(dot(normal, surface.xyz));
-				const float w = saturate(1.0f - abs(distanceToEye - distanceToTap) / depthWidth) *
-				                pow(alignment, kNormalPower) * exp2(-r2 / float(radius));
+			if (i == kInnerTaps) {
+				search = wide & ((diffuseWeights.x < kMinSupport ? kHitGI : 0u) |
+					(diffuseWeights.y < kMinSupport ? kHitAO : 0u) |
+					(specularSum <= EPSILON_WEIGHT_SUM ? kHitReflection : 0u));
+				if (!search)
+					break;
+			}
+			const int2 tap = center + kRecovery[i];
+			const float distanceToTap = Receivers.Load(int4(tap, kRadiance, 0)).a + Receivers.Load(int4(tap, kWater, 0)).z;
+			if (distanceToTap <= 0 || abs(distanceToEye - distanceToTap) >= depthWidth)
+				continue;
+			const float4 surface = Receivers.Load(int4(tap, kSurface, 0));
+			if (surface.w == kMismatchedMaterial || !any(surface.xyz != 0))
+				continue;
+			const float2 delta = float2(kRecovery[i]);
+			const float r2 = dot(delta, delta);
+			const float alignment = saturate(dot(normal, surface.xyz));
+			const float w = saturate(1.0f - abs(distanceToEye - distanceToTap) / depthWidth) *
+				pow(alignment, kNormalPower) * exp2(-r2 * (wide ? 0.5f : 1.0f));
+			[branch] if (search & (kHitGI | kHitAO)) {
 				const float4 bounce = Bounced.Load(int3(tap, 0));
-				// Missing GI and AO samples can differ even when they share the same texture.
-				const float2 support = float2(bounce.r < 0 ? 0 : w, bounce.a < 0 ? 0 : w);
+				const float2 support = float2((search & kHitGI) && bounce.r >= 0 ? w : 0, (search & kHitAO) && bounce.a >= 0 ? w : 0);
 				diffuse += support.xxxy * bounce;
 				diffuseWeights += support;
-				[branch] if (!missingSpecular || surface.w < 0) continue;
-				const float4 reflection = Reflected.Load(int3(tap, 0));
-				const float glossDelta = abs(gloss - surface.w);
-				const bool compatible = reflection.a >= 0 && reflection.a <= 1 &&
-				                        alignment > kSpecularNormalLimit && glossDelta < kSpecularGlossLimit;
-				const float s = compatible ? w * exp2(-kMirrorFalloff * gloss * r2 - kGlossFalloff * glossDelta) : 0;
-				specular += s * reflection;
-				specularSum += s;
 			}
+			const float glossDelta = abs(gloss - surface.w);
+			[branch] if (!(search & kHitReflection) || surface.w < 0 || alignment <= kSpecularNormalLimit || glossDelta >= kSpecularGlossLimit)
+				continue;
+			const float4 reflection = Reflected.Load(int3(tap, 0));
+			const bool compatible = reflection.a >= 0 && reflection.a <= 1;
+			const float s = compatible ? w * exp2(-kMirrorFalloff * gloss * r2 - kGlossFalloff * glossDelta) : 0;
+			specular += s * reflection;
+			specularSum += s;
 		}
-		static const float kMinSupport = 0.25f;
 		diffuse /= max(kMinSupport, diffuseWeights.xxxy);
 		if (indirect.r < 0)
 			result.diffuse = diffuse.rgb;

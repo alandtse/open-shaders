@@ -77,7 +77,7 @@ namespace DX12Native
 			uint32_t stride = 0, vertexCount = 0;
 			std::shared_ptr<const DX12::IlluminationSource> illumination;
 			std::weak_ptr<const DX12::Shape> covering;
-			bool recheck = false;
+			bool recheck = false, batchPublication = false;
 			DX12::ReferencePlacement source;
 		};
 		struct CaptureResult
@@ -86,10 +86,12 @@ namespace DX12Native
 			uint64_t preparedRevision = 0;
 			std::weak_ptr<const DX12::Shape> covering{};
 		};
-		CaptureResult Process(const Packet& packet);
+		CaptureResult Process(const Packet& packet, DX12::RuntimeUpdate* update = nullptr);
+		void PublishBatch(std::span<Packet> batch) noexcept;
+		std::mutex publicationMutex;
 		void Complete(uint64_t epoch, uint64_t objectKey, uint64_t identity, CaptureResult result, Packet* recycle = nullptr) noexcept;
 		void Invalidate() noexcept;
-		void ResetCaptureLocked();
+		void ResetCaptureLocked(bool preserveObservations = false);
 
 		std::mutex mutex;
 		std::condition_variable finished;

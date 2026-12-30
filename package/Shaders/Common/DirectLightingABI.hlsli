@@ -36,9 +36,12 @@ namespace DX12Native
 		                                              80.0f;
 	}
 	DIRECT_UINT kDirectScreenVisibilitySlice = 0u;
-	// X holds the receiver distance and YZW the tint of the sun.
+	// XY carry distance and its rounding residual. ZW omit the normalized tint's unit channel.
 	DIRECT_UINT kDirectScreenDistanceSlice = 1u;
 	DIRECT_UINT kDirectScreenSlices = 2u;
+	DIRECT_FLOAT kDirectTintTag = 1.0f;
+	DIRECT_UINT kDeferredFixture = 0xffffffffu;
+	DIRECT_FLOAT kDirectProbeReach = 1024.0f;
 
 	DIRECT_UINT kDirectScratchLayer = 0u;
 	DIRECT_UINT kDirectScratchLayers = 2u;

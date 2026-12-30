@@ -9,6 +9,7 @@ RaytracingAccelerationStructure Scene : register(t0);
 RaytracingAccelerationStructure MovingScene : register(t1);
 Texture2DArray<float4> Receivers : register(t2);
 Texture2DArray<uint> RadianceCache : register(t3);
+Texture2D<uint> PrimaryDepth : register(t12);
 RWTexture2D<float4> Diffuse : register(u0);
 RWTexture2D<float4> Specular : register(u1);
 RWTexture2D<float4> HitDistances : register(u2);
@@ -40,6 +41,7 @@ static const uint kMismatchCount = 0u, kGICount = 1u, kAOCount = 2u, kSharedAOCo
 static const uint kReflectionCount = 4u, kWaterCount = 5u, kScreenCount = 6u, kCacheCount = 7u;
 static const uint kShadeCount = 8u, kLightCandidates = 9u, kMovingQueries = 10u, kOpaqueCount = 11u;
 static const uint kCacheFallback = 12u, kShadowQueries = 13u;
+static const uint kCacheSkipped = 14u, kCacheDeferred = 15u;
 
 void CountTrace(uint index, uint amount)
 {
@@ -56,7 +58,14 @@ void CountTrace(uint index, uint amount)
 static const uint kCacheLifetime = 12u;
 #include "IlluminationTraceRay.hlsli"
 
-float4 ScreenRadiance(float3 world, float3 incident)
+// The signed primary distance is authoritative even when raster attributes are unavailable.
+float PrimaryDistance(int2 pixel)
+{
+	const float distance = abs(asfloat(PrimaryDepth.Load(int3(pixel, 0))));
+	return isfinite(distance) && distance < RaytracedIllumination::kMaxDistance ? distance : 0;
+}
+
+float4 ScreenRadiance(float3 world, float3 incident, BounceHit hit)
 {
 	const float3 position = world - CameraAdjust.xyz;
 	const float4 clip = mul(ViewProjection, float4(position, 1));
@@ -64,10 +73,15 @@ float4 ScreenRadiance(float3 world, float3 incident)
 		const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
 		if (all(uv >= 0) && all(uv < 1)) {
 			const uint2 pixel = uint2(uv * Size);
+			[branch] if (HasPrimaryHits) {
+				const uint2 identity = PrimaryHit(pixel).xy;
+				if (identity.x != (hit.instance | (hit.moving ? kPrimaryMoving : 0u)) || identity.y != hit.primitive)
+					return 0;
+			}
 			const float4 sampleValue = Receivers[uint3(pixel, RaytracedIllumination::kRadiance)];
 			const float2 sampleUV = (float2(pixel) + 0.5f) / Size;
 			const float4 mid = mul(InverseViewProjection, float4(sampleUV * float2(2, -2) + float2(-1, 1), 0.5f, 1));
-			const float radial = sampleValue.a + Receivers[uint3(pixel, RaytracedIllumination::kWater)].z;
+			const float radial = PrimaryDistance(int2(pixel));
 			const float3 receiver = CameraAdjust.xyz + Eye.xyz + normalize(mid.xyz / mid.w - Eye.xyz) * radial;
 			const float3 normal = Receivers[uint3(pixel, RaytracedIllumination::kSurface)].xyz;
 			const float3 delta = receiver - world;
@@ -81,10 +95,10 @@ float4 ScreenRadiance(float3 world, float3 incident)
 	return 0;
 }
 
-float4 CachedRadiance(float3 world, float3 incident, out bool stable)
+float4 CachedRadiance(float3 world, float3 incident, uint instance, bool approximate, out bool stable)
 {
 	stable = false;
-	const uint key = RaytracedIllumination::CacheKey(world);
+	const uint key = SurfaceCacheKey(world, instance) ^ (approximate ? kApproximateSurface : 0u);
 	const uint2 pixel = RaytracedIllumination::CachePixel(key);
 	const uint last = RadianceCache[uint3(pixel, 0)];
 	if (last && Stamp - last <= kCacheLifetime && RadianceCache[uint3(pixel, 1)] == key) {
@@ -136,12 +150,13 @@ float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflec
 	const bool cacheable = reusable && !hit.moving;
 	float4 lit = 0;
 	[branch] if (reusable)
-		lit = ScreenRadiance(world, direction);
+		lit = ScreenRadiance(world, direction, hit);
 	CountTrace(kScreenCount, uint(lit.a > 0));
 	float4 cached = 0;
-	[branch] if (lit.a <= 0 && cacheable) {
+	const bool deferred = cacheable && reflection && shade && (Flags & kHitTracedLamps);
+	[branch] if (lit.a <= 0 && cacheable && !deferred) {
 		bool stable;
-		cached = CachedRadiance(world, direction, stable);
+		cached = CachedRadiance(world, direction, hit.instance, false, stable);
 		// Near lamps, unstable samples can flicker. Only coherent diffuse cells may replace hit shading.
 		if (!shade || !(Flags & kHitTracedLamps) || (stable && !reflection))
 			lit = cached;
@@ -150,8 +165,20 @@ float4 TraceBounce(float3 position, float3 normal, float3 direction, bool reflec
 	[branch] if (lit.a <= 0 && shade) {
 		CountTrace(kShadeCount, 1);
 		lit = ShadeHit(hit, world, direction, reflection, lampChoice);
+		[branch] if (deferred) {
+			CountTrace(kCacheDeferred, 1);
+			CountTrace(kCacheSkipped, uint(lit.a > 0));
+			[branch] if (lit.a <= 0) {
+				bool stable;
+				cached = CachedRadiance(world, direction, hit.instance, false, stable);
+			}
+		}
 		if (lit.a <= 0) {
 			lit = cached;
+			[branch] if (lit.a <= 0 && cacheable && HasNativeMaterials) {
+				bool unused;
+				lit = CachedRadiance(world, direction, hit.instance, true, unused);
+			}
 			CountTrace(kCacheFallback, uint(lit.a > 0));
 		}
 	}
@@ -169,7 +196,7 @@ float3 DiffuseDirection(float3 normal, float2 samplePoint)
 
 float3 ReceiverOffset(int2 pixel, float3 center)
 {
-	const float distance = Receivers.Load(int4(pixel, RaytracedIllumination::kRadiance, 0)).a + Receivers.Load(int4(pixel, RaytracedIllumination::kWater, 0)).z;
+	const float distance = PrimaryDistance(pixel);
 	const float2 clip = (float2(pixel) + 0.5f) / Size * float2(2, -2) + float2(-1, 1);
 	const float4 mid = mul(InverseViewProjection, float4(clip, 0.5f, 1));
 	return distance > 0 && abs(mid.w) > EPSILON_DIVISION_FINE ? Eye.xyz + normalize(mid.xyz / mid.w - Eye.xyz) * distance - center : 0;
@@ -214,7 +241,7 @@ uint Skipped(uint2 pixel, uint signal, uint lane)
 	float4 distances = -1;
 	float4 diffuse = 0, specular = 0;
 	const float4 plane = Receivers[uint3(id.xy, RaytracedIllumination::kWater)];
-	const float distanceToEye = Receivers[uint3(id.xy, RaytracedIllumination::kRadiance)].a + plane.z;
+	const float distanceToEye = PrimaryDistance(int2(pixel));
 	const float2 clip = (float2(pixel) + 0.5f) / Size * float2(2, -2) + float2(-1, 1);
 	const float4 mid = mul(InverseViewProjection, float4(clip, 0.5f, 1));
 	const float4 surface = Receivers[uint3(id.xy, RaytracedIllumination::kSurface)];

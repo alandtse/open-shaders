@@ -34,14 +34,14 @@ namespace DX12Native
 			float jitterX, jitterY;
 			UINT quarter, checker;
 			FilterConstants gi, ao, reflection;
-			UINT edgeGlow, frame;
+			UINT edgeGlow, frame, retained;
 		};
 		constexpr UINT kWords = sizeof(Constants) / sizeof(uint32_t);
-		static_assert(kWords == 34);
+		static_assert(kWords == 35);
 		struct History
 		{
 			winrt::com_ptr<ID3D12Resource> guide, spatialReflection;
-			std::unique_ptr<WrappedResource> diffuse;
+			std::shared_ptr<WrappedResource> diffuse;
 			winrt::com_ptr<ID3D12DescriptorHeap> heap;
 			D3D12_GPU_DESCRIPTOR_HANDLE withoutPreviousGI{};
 
@@ -54,7 +54,8 @@ namespace DX12Native
 			{
 				constexpr auto type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 				constexpr UINT kTableSize = kInputViews + kOutputViews;
-				const D3D12_DESCRIPTOR_HEAP_DESC desc{ type, previous.diffuse ? 2 * kTableSize : kTableSize, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
+				auto* prior = previous.Diffuse() != Diffuse() ? previous.Diffuse() : nullptr;
+				const D3D12_DESCRIPTOR_HEAP_DESC desc{ type, prior ? 2 * kTableSize : kTableSize, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
 				DX::ThrowIfFailed(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(heap.put())));
 				heap->SetName(L"RaytracedIllumination::DenoiseDescriptors");
 				const auto step = device->GetDescriptorHandleIncrementSize(type);
@@ -87,9 +88,9 @@ namespace DX12Native
 					uav(spatialReflection.get(), kSpatialFormat);
 					uav(reflectionOutput);
 				};
-				table(previous.Diffuse());
+				table(prior);
 				withoutPreviousGI = heap->GetGPUDescriptorHandleForHeapStart();
-				if (previous.diffuse) {
+				if (prior) {
 					// AO can use the packed guide while the previous shared diffuse texture stays in COMMON.
 					withoutPreviousGI.ptr += UINT64(kTableSize) * step;
 					table(nullptr);
@@ -109,16 +110,18 @@ namespace DX12Native
 	{
 		std::array<History, 2> history;
 		std::unique_ptr<WrappedResource> reflectionOutput;
-		UINT width, height, signals, index = 0, lastFrame = 0, lastScope = 0, lastFinished = 0;
+		UINT width, height, signals, retained, index = 0, lastFrame = 0, lastScope = 0, lastFinished = 0;
 		float jitterX = 0, jitterY = 0;
 		bool valid = false;
 
-		State(const GraphicsBackend& backend, const IlluminationFilterInputs& inputs) :
-			width(UINT(inputs.receivers->GetDesc().Width)), height(inputs.receivers->GetDesc().Height), signals(inputs.signals)
+		State(const GraphicsBackend& backend, const IlluminationFilterInputs& inputs, uint32_t keep) :
+			width(UINT(inputs.receivers->GetDesc().Width)), height(inputs.receivers->GetDesc().Height), signals(inputs.signals), retained(keep)
 		{
 			auto* device = backend.d3d12Device.get();
-			const uint64_t bytes = sizeof(uint32_t) * 4 + std::popcount(signals) * sizeof(uint16_t) * 4;
-			if (bytes * width * height * history.size() > VideoMemoryBudget::Query(device, 0).effectiveBytes)
+			constexpr uint64_t kGuideBytes = 4 * sizeof(uint32_t), kOutputBytes = 4 * sizeof(uint16_t);
+			const uint64_t historyBytes = (retained ? kGuideBytes : 0) + ((retained & kHitReflection) ? sizeof(uint32_t) : 0);
+			const uint64_t outputBytes = kOutputBytes * (std::popcount(signals) + uint32_t((retained & kHitGI) != 0));
+			if ((outputBytes + historyBytes * history.size()) * width * height > VideoMemoryBudget::Query(device, 0).effectiveBytes)
 				DX::ThrowIfFailed(E_OUTOFMEMORY);
 			auto program = Startup::AcquireOrBuild(device, Startup::Stage::Denoise, Startup::BuildDenoise);
 			root = std::move(program.root);
@@ -136,11 +139,16 @@ namespace DX12Native
 			if (signals & kHitReflection)
 				reflectionOutput = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), device, "RaytracedIllumination::ReflectionOutput");
 			for (auto& side : history) {
-				side.guide = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, guide, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-					L"RaytracedIllumination::HistoryGuide");
-				if (signals & kHitGI)
-					side.diffuse = std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), device, "RaytracedIllumination::DiffuseHistory");
-				if (reflectionOutput)
+				if (retained)
+					side.guide = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, guide, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+						L"RaytracedIllumination::HistoryGuide");
+				if (signals & kHitGI) {
+					if (!(retained & kHitGI) && history.front().diffuse)
+						side.diffuse = history.front().diffuse;
+					else
+						side.diffuse = std::make_shared<WrappedResource>(desc, backend.d3d11Device.get(), device, "RaytracedIllumination::DiffuseHistory");
+				}
+				if (retained & kHitReflection)
 					side.spatialReflection = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, spatial, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
 						L"RaytracedIllumination::SpatialReflection");
 			}
@@ -164,15 +172,8 @@ namespace DX12Native
 			                      (inputs.settings->TraceGI() ? kHitGI : 0u) |
 			                      (inputs.settings->TraceAO() ? kHitAO : 0u);
 			const UINT native = channels & ~finished;
-			UINT reuse = contiguous ? native & ~reset : 0u;
+			const UINT reuse = contiguous ? native & retained & ~reset : 0u;
 			const auto& settings = *inputs.settings;
-			const auto checkHistory = [&](const DX12::NativeFilterSettings& filter, UINT channel) {
-				if (!filter.historyFrames || filter.historyWeight <= 0.f)
-					reuse &= ~channel;
-			};
-			checkHistory(settings.giNative, kHitGI);
-			checkHistory(settings.aoNative, kHitAO);
-			checkHistory(settings.reflectionNative, kHitReflection);
 			const auto fallback = [](DX12::NativeFilterSettings filter) {
 				constexpr uint32_t kMaxPackedAge = 8;
 				constexpr float kMinimumNormal = 0.9f;
@@ -181,7 +182,7 @@ namespace DX12Native
 				return FilterConstants{ filter };
 			};
 			const Constants params{ width, height, native, reuse, jitterX - x, jitterY - y, inputs.quarter, inputs.checker,
-				fallback(settings.giNative), fallback(settings.aoNative), fallback(settings.reflectionNative), UINT(settings.reflectionEdgeGlow), inputs.frame };
+				fallback(settings.giNative), fallback(settings.aoNative), fallback(settings.reflectionNative), UINT(settings.reflectionEdgeGlow), inputs.frame, retained };
 
 			std::array<D3D12_RESOURCE_BARRIER, 6> barriers;
 			UINT count = 0;
@@ -233,13 +234,26 @@ namespace DX12Native
 			retry = {};
 			return;
 		}
-		const FilterRetry::Variant variant{ inputs.signals };
+		if (!active && Startup::Pending(backend.d3d12Device.get(), Startup::Stage::Denoise))
+			return;
+		const auto& settings = *inputs.settings;
+		auto retained = DX12::IlluminationPlan(settings).reconstruct & ~finished;
+		const auto checkHistory = [&](const DX12::NativeFilterSettings& filter, UINT channel) {
+			if (!filter.historyFrames || filter.historyWeight <= 0.f)
+				retained &= ~channel;
+		};
+		checkHistory(settings.giNative, kHitGI);
+		checkHistory(settings.aoNative, kHitAO);
+		checkHistory(settings.reflectionNative, kHitReflection);
+		constexpr uint32_t kRetentionShift = 16;
+		static_assert(kHitSignals < (1u << kRetentionShift));
+		const FilterRetry::Variant variant{ inputs.signals | (retained << kRetentionShift) };
 		if (retry.Blocked(variant))
 			return;
 		CS_GPU_PASS("RaytracedIllumination::Denoise");
-		if (!active || active->signals != inputs.signals) {
+		if (!active || active->signals != inputs.signals || active->retained != retained) {
 			try {
-				active = std::make_shared<State>(backend, inputs);
+				active = std::make_shared<State>(backend, inputs, retained);
 				retry = {};
 			} catch (...) {
 				active.reset();

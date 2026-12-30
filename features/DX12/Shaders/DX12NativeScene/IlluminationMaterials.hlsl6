@@ -1,0 +1,221 @@
+#include "Common/Math.hlsli"
+#include "Common/IlluminationHit.hlsli"
+#include "Common/RaytracedIllumination.hlsli"
+
+cbuffer IlluminationInputs : register(b0)
+{
+	row_major float4x4 ViewProjection;
+	row_major float4x4 InverseViewProjection;
+	float4 CameraAdjust;
+	float3 Eye;
+	uint SunMode;
+	float4 MovingMin;
+	float4 MovingMax;
+	uint2 Size;
+	uint Stamp;
+	uint Frame;
+	uint Flags, StaticCount, MovingCount, StaticTextures;
+	float GiStrength, ReflectionStrength, GiDistance, ReflectionDistance;
+	float MaxRoughness;
+	uint LightCount;
+	uint CheckerMask;
+	uint QuarterMask;
+};
+
+cbuffer ReceiverCamera : register(b2)
+{
+	row_major float4x4 PrimaryInverseViewProjection;
+	row_major float4x4 PrimaryView;
+	row_major float4x4 CurrentClip, PreviousClip, InverseProjection;
+	float4 PrimaryAdjust, PreviousAdjust, PrimaryEye;
+	uint4 WaterTiles[kWaterTileCount / 4];
+};
+
+ByteAddressBuffer Atlas : register(t4);
+ByteAddressBuffer StaticDirectory : register(t5);
+ByteAddressBuffer MovingDirectory : register(t6);
+StructuredBuffer<HitTexture> Textures : register(t7);
+Texture2D<uint> PrimaryDepth : register(t12);
+RWTexture2DArray<float4> Receivers : register(u4);
+RWTexture2DArray<uint> RadianceCache : register(u5);
+
+#define RTI_SURFACE_MATERIALS 1
+#include "IlluminationSurface.hlsli"
+
+void RememberRadiance(float3 world, float3 radiance, float3 normal, uint instance, bool approximate)
+{
+	const uint key = SurfaceCacheKey(world, instance) ^ (approximate ? kApproximateSurface : 0u);
+	const uint2 cell = RaytracedIllumination::CachePixel(key);
+	const uint stamp = Stamp;
+	uint previous;
+	InterlockedExchange(RadianceCache[uint3(cell, 0)], stamp, previous);
+	if (previous == stamp)
+		return;
+	static const float kCacheAgreement = 0.125f;
+	static const float kCacheFloor = 0.0625f;
+	bool stable = false;
+	[branch] if (previous != 0 && previous + 1u == stamp && RadianceCache[uint3(cell, 1)] == key) {
+		const uint rg = RadianceCache[uint3(cell, 2)];
+		const uint b = RadianceCache[uint3(cell, 3)];
+		const float3 prior = float3(f16tof32(rg), f16tof32(rg >> 16), f16tof32(b));
+		stable = all(abs(prior - radiance) <= kCacheAgreement * max(kCacheFloor, radiance)) &&
+		         RaytracedIllumination::PackCacheNormal(normal) == (b & ~(RaytracedIllumination::kStableRadiance | 0xffffu));
+	}
+	RadianceCache[uint3(cell, 1)] = key;
+	RadianceCache[uint3(cell, 2)] = f32tof16(radiance.x) | (f32tof16(radiance.y) << 16);
+	RadianceCache[uint3(cell, 3)] = f32tof16(radiance.z) | RaytracedIllumination::PackCacheNormal(normal) |
+		(stable ? RaytracedIllumination::kStableRadiance : 0u);
+}
+
+float4 MotionDepth(float3 position)
+{
+	const float3 previous = position + (PrimaryAdjust.xyz - PreviousAdjust.xyz);
+	const float4 previousClip = mul(PreviousClip, float4(previous, 1));
+	const float4 previousView = mul(InverseProjection, previousClip);
+	const float depth = mul(PrimaryView, float4(position, 1)).z;
+	const float4 currentClip = mul(CurrentClip, float4(position, 1));
+	const float2 stationaryMotion = float2(-0.5f, 0.5f) * (currentClip.xy / currentClip.w - previousClip.xy / previousClip.w);
+	const float4 value = float4(stationaryMotion,
+		depth, abs(previousView.w) > EPSILON_DIVISION_FINE ? previousView.z / previousView.w - depth : 0);
+	return all(isfinite(value)) && all(abs(value) < RaytracedIllumination::kMaxDistance) ? value : 0;
+}
+
+/** @brief How much a moving surface shifts on screen like the still room does. Zero when it travels with the camera. */
+float RoomShare(float2 motion, float2 roomMotion, float2 extent)
+{
+	static const float kMinRoomPixels = 0.5f;
+	const float2 room = roomMotion * extent;
+	const float lengthSquared = dot(room, room);
+	return lengthSquared < kMinRoomPixels * kMinRoomPixels ? 0 : saturate(dot(motion * extent, room) / lengthSquared);
+}
+
+float3 ViewRay(uint2 pixel)
+{
+	const float2 clip = (float2(pixel) + 0.5f) / Size * float2(2, -2) + float2(-1, 1);
+	const float4 mid = mul(InverseViewProjection, float4(clip, 0.5f, 1));
+	return normalize(mid.xyz / mid.w - Eye);
+}
+
+bool HitUV(uint3 record, HitInstance instance, HitPart part, out float2 uv)
+{
+	const float2 bary = float2(record.z & kPrimaryBaryMax, record.z >> 16) / kPrimaryBaryMax;
+	return SurfaceUV(false, instance, part, record.y, bary, uv);
+}
+
+// The cache may use a real primary hit behind a missing raster draw. Never project its lighting onto the mismatched draw.
+void RememberUnmatched(uint2 pixel, uint3 record, float3 position, float distanceToEye)
+{
+	if (!HasPrimaryHits || record.x >= StaticCount || any(pixel + 1 >= Size))
+		return;
+	const uint2 px = pixel + uint2(1, 0), py = pixel + uint2(0, 1);
+	const uint3 x = PrimaryHit(px), y = PrimaryHit(py);
+	if (any(x.xy != record.xy) || any(y.xy != record.xy))
+		return;
+	const HitInstance instance = StaticDirectory.Load<HitInstance>(record.x * sizeof(HitInstance));
+	const HitPart part = FindPart(StaticDirectory, instance, StaticCount, record.y);
+	if (!instance.partCount || (part.flags & (kIlluminationGlass | kIlluminationTranslucent)))
+		return;
+	float2 uv, u, v;
+	const bool mapped = HitUV(record, instance, part, uv);
+	float footprint = 1;
+	if (mapped && HitUV(x, instance, part, u) && HitUV(y, instance, part, v)) {
+		const float span = max(length(u - uv), length(v - uv)) * kHitTextureSide;
+		footprint = saturate(span - 1);
+	}
+	const float3 dx = Eye + ViewRay(px) * asfloat(PrimaryDepth[px]) - position;
+	const float3 dy = Eye + ViewRay(py) * asfloat(PrimaryDepth[py]) - position;
+	float3 normal = normalize(cross(dx, dy));
+	if (!all(isfinite(normal)) || dot(normal, normal) < EPSILON_LENGTH_SQ_DEGENERATE)
+		return;
+	if (dot(normal, position - Eye) > 0)
+		normal = -normal;
+	SurfaceResponse material = EvaluateSurface(part, false, mapped, uv, footprint, true);
+	const float3 world = position + CameraAdjust.xyz;
+	ApplyCoating(part.flags, world, distanceToEye, normal, material.albedo);
+	float3 ambient = 0;
+	[unroll] for (uint axis = 0; axis < 3; ++axis) {
+		const uint2 texel = uint2(axis * 2 + uint(normal[axis] < 0), kIlluminationCacheSide);
+		ambient += normal[axis] * normal[axis] * asfloat(uint3(RadianceCache[uint3(texel, 0)],
+			RadianceCache[uint3(texel, 1)], RadianceCache[uint3(texel, 2)]));
+	}
+	const float3 value = material.emission + saturate(material.albedo) * ambient;
+	if (all(isfinite(value)))
+		RememberRadiance(world, clamp(value, 0, 32.0f), normal, record.x, true);
+}
+
+[numthreads(kIlluminationGroup, kIlluminationGroup, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	const uint2 p = id.xy;
+	if (any(p >= Size))
+		return;
+	const uint3 s = uint3(p, RaytracedIllumination::kSurface);
+	const uint3 w = uint3(p, RaytracedIllumination::kWater);
+	const float4 raw = Receivers[s];
+	const float signedDepth = asfloat(PrimaryDepth[p]);
+	const float distanceToEye = abs(signedDepth);
+	const bool moving = signedDepth < 0;
+	const bool radiance = (Flags & (kHitGI | kHitReflection)) != 0;
+	if (!isfinite(distanceToEye) || distanceToEye <= 0 || distanceToEye >= RaytracedIllumination::kMaxDistance)
+		return;
+	const float3 position = Eye + ViewRay(p) * distanceToEye;
+	uint3 record = uint3(kHitNoResource, 0, 0);
+	[branch] if (HasPrimaryHits && radiance && !moving)
+		record = PrimaryHit(p);
+	[branch] if (raw.w < 0) {
+		if (radiance && !moving)
+			RememberUnmatched(p, record, position, distanceToEye);
+		return;
+	}
+
+	const float2 oct = 2 * raw.xy - 1;
+	float3 n = float3(oct, 1 - abs(oct.x) - abs(oct.y));
+	const float2 fold = saturate(-n.z);
+	n.xy += select(n.xy >= 0, -fold, fold);
+	const float3 normal = normalize(mul(-n, (float3x3)PrimaryView));
+	float4 water = Receivers[w];
+	const bool resolveOpaque = (Flags & kHitRecordDistances) && water.w == 0;
+	const float3 lobe = resolveOpaque ? float3(water.xy, raw.w) : raw.www;
+	const float peak = RaytracedIllumination::PeakChannel(lobe);
+	float gloss = 0, weight = 0;
+	[branch] if ((Flags & kHitReflection) && peak > 0) {
+		const uint controls = RadianceCache[uint3(0, kIlluminationCacheSide, 3)];
+		gloss = RaytracedIllumination::ReflectionGloss(raw.z, controls);
+		if (1 - gloss <= MaxRoughness)
+			weight = RaytracedIllumination::OpaqueReflectionWeight(lobe, gloss, controls);
+	}
+	Receivers[s] = float4(normal, weight > 0 ? gloss : -1.0f - gloss);
+	if (water.w == 0) {
+		const float marker = RaytracedIllumination::kResolvedOpaque;
+		water.xy = float2(weight, resolveOpaque ? (moving ? marker : -marker) : float(moving));
+		Receivers[w] = water;
+	}
+	if (Flags & kHitRecordDistances) {
+		const uint3 m = uint3(p, RaytracedIllumination::kMotion);
+		float4 motion = Receivers[m];
+		float4 guide = MotionDepth(position);
+		if (any(abs(motion.xy) > 1) || !all(isfinite(motion.xy)))
+			motion.xy = guide.xy;
+		if (moving)
+			guide.w *= RoomShare(motion.xy, guide.xy, float2(Size));
+		motion.z = guide.z - f16tof32(f32tof16(guide.z));
+		const uint3 spec = uint3(p, RaytracedIllumination::kSpecularDepthDelta);
+		float4 specular = float4(saturate(peak), guide.z, 0, guide.w);
+		if (resolveOpaque) {
+			const uint3 response = uint3(p, RaytracedIllumination::kWaterMotionDepth);
+			const float4 base = Receivers[response];
+			const float scale = Receivers[spec].z;
+			float3 diffuse = base.rgb * base.a / max(scale, EPSILON_DIVISION);
+			if (motion.w != 1)
+				diffuse = pow(abs(diffuse), motion.w);
+			const float3 reflected = lobe * weight;
+			motion.w = reflected.r;
+			specular.z = reflected.g;
+			Receivers[response] = float4(diffuse, reflected.b);
+		}
+		Receivers[m] = motion;
+		Receivers[spec] = specular;
+	}
+	if (radiance && !moving)
+		RememberRadiance(position + CameraAdjust.xyz, Receivers[uint3(p, RaytracedIllumination::kRadiance)].rgb, normal, record.x, false);
+}

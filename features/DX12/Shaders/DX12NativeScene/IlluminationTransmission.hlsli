@@ -2,29 +2,7 @@
 #define ILLUMINATION_TRANSMISSION_HLSLI
 #include "Common/IlluminationMaterialFlags.hlsli"
 #include "Common/NativeRayVisibility.hlsli"
-#include "IlluminationCutout.hlsli"
-
-uint PackedTexel(uint tile, uint2 coord)
-{
-	const uint2 p = coord & (kHitTextureSide - 1);
-	return Atlas.Load(4 * ((tile * kHitTextureSide + p.y) * kHitTextureSide + p.x));
-}
-
-float3 Texel(uint tile, uint2 coord)
-{
-	const uint rgba = PackedTexel(tile, coord);
-	const float3 color = float3(rgba & 255, (rgba >> 8) & 255, (rgba >> 16) & 255) / 255.0f;
-	return select(color <= 0.04045f, color / 12.92f, pow((color + 0.055f) / 1.055f, 2.4f));
-}
-
-float3 SampleTile(uint tile, float2 uv)
-{
-	const float2 xy = frac(uv) * kHitTextureSide - 0.5f;
-	const float2 w = frac(xy);
-	const uint2 p = uint2(int2(floor(xy)));
-	return lerp(lerp(Texel(tile, p), Texel(tile, p + uint2(1, 0)), w.x),
-		lerp(Texel(tile, p + uint2(0, 1)), Texel(tile, p + 1), w.x), w.y);
-}
+#include "IlluminationSurface.hlsli"
 
 float SampleTileAlpha(uint tile, float2 uv)
 {

@@ -286,6 +286,12 @@ namespace DX12Native
 		}
 
 		const auto count = geometry ? geometry->paths.size() : 0;
+		// A new TLAS, including a foliage refit, need not invalidate an identical material table.
+		if (currentScope == scope && geometry && (published.owner_before(geometry) || geometry.owner_before(published))) {
+			const auto previous = published.lock();
+			if (previous && previous->paths == geometry->paths && previous->panes == geometry->panes)
+				published = geometry;
+		}
 		if (currentScope != scope || published.owner_before(geometry) || geometry.owner_before(published)) {
 			++revision;
 			// Full atlases retain existing tiles across TLAS rebuilds. New materials still publish their average.

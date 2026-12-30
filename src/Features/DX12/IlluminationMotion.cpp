@@ -147,17 +147,32 @@ namespace DX12Native
 			ID3D11ShaderResourceView* fields[22]{};
 			ID3D11SamplerState* samplers[2]{};
 			ID3D11Buffer* wind[4]{};
-			winrt::com_ptr<ID3D11Buffer> billboard, frame;
+			winrt::com_ptr<ID3D11ComputeShader> savedShader;
+			winrt::com_ptr<ID3D11ShaderResourceView> savedInput;
+			winrt::com_ptr<ID3D11UnorderedAccessView> savedOutput;
+			winrt::com_ptr<ID3D11Buffer> savedParameters;
+			context->CSGetShader(savedShader.put(), nullptr, nullptr);
+			context->CSGetShaderResources(0, 1, savedInput.put());
+			context->CSGetUnorderedAccessViews(0, 1, savedOutput.put());
+			context->CSGetConstantBuffers(0, 1, savedParameters.put());
+			winrt::com_ptr<ID3D11Buffer> savedBillboard, frame;
 			context->CSGetShaderResources(kFieldStart, ARRAYSIZE(fields), fields);
 			context->CSGetSamplers(14, ARRAYSIZE(samplers), samplers);
 			context->CSGetConstantBuffers(3, ARRAYSIZE(wind), wind);
-			context->CSGetConstantBuffers(8, 1, billboard.put());
+			context->CSGetConstantBuffers(8, 1, savedBillboard.put());
 			context->CSGetConstantBuffers(12, 1, frame.put());
 			const SKSE::stl::scope_exit restore([&]() noexcept {
+				auto* input = savedInput.get();
+				auto* output = savedOutput.get();
+				auto* parameters = savedParameters.get();
+				context->CSSetConstantBuffers(0, 1, &parameters);
+				context->CSSetShaderResources(0, 1, &input);
+				context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+				context->CSSetShader(savedShader.get(), nullptr, 0);
 				context->CSSetShaderResources(kFieldStart, ARRAYSIZE(fields), fields);
 				context->CSSetSamplers(14, ARRAYSIZE(samplers), samplers);
 				context->CSSetConstantBuffers(3, ARRAYSIZE(wind), wind);
-				ID3D11Buffer *lod = billboard.get(), *view = frame.get();
+				ID3D11Buffer *lod = savedBillboard.get(), *view = frame.get();
 				context->CSSetConstantBuffers(8, 1, &lod);
 				context->CSSetConstantBuffers(12, 1, &view);
 				Util::SafeReleaseArray(fields);
@@ -245,9 +260,10 @@ namespace DX12Native
 	};
 
 	D3D12_GPU_VIRTUAL_ADDRESS IlluminationMotion::Record(const GraphicsBackend& backend,
-		const std::shared_ptr<const TopLevel>& scene, ID3D12GraphicsCommandList4* commands, std::shared_ptr<void>& retention)
+		const std::shared_ptr<const TopLevel>& scene, ID3D12GraphicsCommandList4* commands, Pose& pose)
 	{
 		ZoneScopedN("DX12.Illumination.Motion");
+		auto& [current, last] = pose;
 		const auto& source = scene->vegetation;
 		const auto unmodified = scene->acceleration->GetGPUVirtualAddress();
 		const bool trunk = source && source->hasTrunks && globals::features::wind.loaded && globals::features::wind.settings.enableTrunkBend;
@@ -270,14 +286,13 @@ namespace DX12Native
 			});
 			if ((!source->grass.empty() && !grass) || (!source->trees.empty() && !trees))
 				return unmodified;
-			if (last.lock() != scene) {
+			if (!current || last.lock() != scene) {
 				last = scene;
 				current = std::make_shared<Resources>(backend, *source, current.get());
 			}
 			if (current) {
 				current->Sample(*source, grass.get(), trees.get(), trunk, billboard);
-				retention = current;
-				return current->Refit(commands);
+					return current->Refit(commands);
 			}
 		} catch (const std::exception& error) {
 			current.reset();

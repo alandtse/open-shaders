@@ -2,6 +2,7 @@ set(NATIVE_DXIL_OUTPUT_NAMES
     ShadowRTRawSlices
     ShadowRTSoftSlices
     IlluminationPipeline
+    IlluminationMaterials
     IlluminationShadow
     IlluminationStaticGuide
     IlluminationShadowFilter

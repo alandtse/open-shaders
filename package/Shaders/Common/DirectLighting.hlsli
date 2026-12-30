@@ -224,16 +224,18 @@ namespace DirectLighting
 		[branch] if (!viewmodel && all(pixel < extent.xy))
 		{
 			const float4 traced = ScreenVisibility.Load(int4(pixel, kDirectScreenDistanceSlice, 0));
-			sunTint = traced.yzw;
 #if defined(RAYTRACED_ILLUMINATION)
-			if (IlluminationReceiver::Matches(viewDistance, traced.x))
+			sunTint = traced.z < 0 ? float3(-traced.z - kDirectTintTag, 1, traced.w) :
+				traced.w < 0 ? float3(traced.z, -traced.w - kDirectTintTag, 1) : float3(1, traced.zw);
+			if (IlluminationReceiver::Matches(viewDistance, traced.x + traced.y))
 #else
+			sunTint = traced.yzw;
 			if (traced.x > 0.0 && abs(traced.x - viewDistance) < ReceiverTolerance * viewDistance + ReceiverToleranceFloor)
 #endif
 				return ScreenVisibility.Load(int4(pixel, kDirectScreenVisibilitySlice, 0));
 		}
 #if defined(RAYTRACED_ILLUMINATION)
-		if (!viewmodel)
+		if (!viewmodel && extent.z != 0u)
 		{
 			sunTint = 1.0;
 			return 1.0;

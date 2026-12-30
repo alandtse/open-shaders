@@ -13,6 +13,8 @@ namespace NativeLLF
 
 namespace DX12Native
 {
+	using RasterClusterMetadata = std::array<uint32_t, 16>;
+
 	/** @brief Keeps a native cluster texture alive independently of the DX11 consumer. */
 	struct ClusterResource
 	{
@@ -38,7 +40,7 @@ namespace DX12Native
 		/** @brief Returns the cluster shader resource view for a frame. */
 		ID3D11ShaderResourceView* Get(uint32_t frame) const;
 		/** @brief Returns the cluster consumer metadata for a frame. */
-		std::array<uint32_t, 12> GetConsumerMetadata(uint32_t frame) const;
+		RasterClusterMetadata GetConsumerMetadata(uint32_t frame) const;
 		/** @brief Returns the completed cluster resource for an inventory. */
 		ClusterResource GetCompletedResource(const NativeLLF::Frame& inventory) const;
 		/** @brief Stops preparation and clears published clusters. */
@@ -49,12 +51,16 @@ namespace DX12Native
 	private:
 		struct Slot;
 		struct State;
+		struct RasterGrid;
+		static bool FindPatch(const Slot& slot, const NativeLLF::Frame& inventory, ClusterResource& result);
 		static bool Compatible(const Slot& slot, const NativeLLF::Frame& inventory);
 		void RetireCurrent(const std::shared_ptr<State>& worker);
 
 		std::atomic<std::shared_ptr<State>> state{};
 		// These references are render-thread owned. The worker cannot reuse a slot while either reference (or a fog lease) exists.
 		std::shared_ptr<Slot> current;
+		std::shared_ptr<RasterGrid> rasterGrid;
+		RasterClusterMetadata currentMetadata{};
 		uint32_t currentFrame = UINT32_MAX;
 	};
 }

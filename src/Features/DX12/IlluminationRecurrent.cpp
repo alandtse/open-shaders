@@ -23,7 +23,7 @@ namespace DX12Native
 		constexpr UINT kChangeTile = 16;
 		constexpr uint32_t kDiffuseSignals = kHitGI | kHitAO;
 		constexpr auto kLight = DXGI_FORMAT_R16G16B16A16_FLOAT;
-		constexpr auto kState = DXGI_FORMAT_R11G11B10_FLOAT;
+		constexpr auto kState = DXGI_FORMAT_R32_UINT;
 		constexpr auto kGuide = DXGI_FORMAT_R32G32_UINT;
 		constexpr auto kChange = DXGI_FORMAT_R16G16B16A16_FLOAT;
 
@@ -401,6 +401,8 @@ namespace DX12Native
 			retry = {};
 			return 0;
 		}
+		if (!active && Startup::Pending(backend.d3d12Device.get(), Startup::Stage::Recurrent))
+			return 0;
 		CS_GPU_PASS("RaytracedIllumination::Recurrent");
 		const FilterRetry::Variant variant{ inputs.signals };
 		const bool diffuse = (inputs.signals & kDiffuseSignals) != 0;

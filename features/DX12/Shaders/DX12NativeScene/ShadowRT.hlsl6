@@ -1,4 +1,5 @@
 #if defined(RTI_PIPELINE)
+#	define RTI_MATERIAL_HITS 1
 #	include "IlluminationVisibility.hlsli"
 #	include "Common/Math.hlsli"
 #	include "Common/Random.hlsli"
@@ -19,6 +20,7 @@ RWTexture2DArray<uint> LightMask : register(u0);
 RWByteAddressBuffer DiagnosticSamples : register(u1);
 #if defined(RTI_PIPELINE)
 RWTexture2D<uint> ReceiverDepth : register(u2);
+RWByteAddressBuffer MaterialHits : register(u4);
 #endif
 cbuffer ShadowInputs : register(b0)
 {
@@ -93,13 +95,15 @@ groupshared uint TileLightMask[kTileLightWordCount];
 #endif
 
 // Closest DXR hit supplies the current receiver; raster depth never gates visibility.
-float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray, uint instanceMask, out uint2 surface)
+float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray, uint instanceMask, out uint2 surface, out uint3 material)
 {
 #if defined(RTI_PIPELINE)
 	const VisibilityPayload hit = ClosestVisibility(scene, ray, instanceMask);
 	surface = hit.surface;
+	material = hit.material;
 	return hit.distance;
 #else
+	material = 0;
 	surface = uint2(0xffffffffu, 0xffffffffu);
 	RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
 	query.TraceRayInline(scene, RAY_FLAG_NONE, instanceMask, ray);
@@ -111,11 +115,12 @@ float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray
 #endif
 }
 
-bool TraceReceiver(uint2 packed, out float3 world, out float3 relativePosition, out uint2 surface, out bool dynamicReceiver, out float receiverDistance)
+bool TraceReceiver(uint2 packed, out float3 world, out float3 relativePosition, out uint2 surface, out bool dynamicReceiver, out float receiverDistance, out uint3 material)
 {
 	world = 0;
 	relativePosition = 0;
 	receiverDistance = 0.0f;
+	material = 0;
 	surface = uint2(0xffffffffu, 0xffffffffu);
 	dynamicReceiver = false;
 	if (any(packed >= Size))
@@ -170,7 +175,13 @@ bool TraceReceiver(uint2 packed, out float3 world, out float3 relativePosition, 
 		return false;
 	const float primaryMax = ray.TMax;
 	const uint receiverMask = StaticReceiverMask();
-	float hit = receiverMask != 0u ? ClosestReceiverDistance(Scene, ray, receiverMask, surface) : -1.0f;
+#if defined(RTI_PIPELINE)
+	float hit = -1.0f;
+	if (receiverMask != 0u)
+		hit = ClosestReceiverDistance(Scene, ray, receiverMask, surface, material);
+#else
+	float hit = receiverMask != 0u ? ClosestReceiverDistance(Scene, ray, receiverMask, surface, material) : -1.0f;
+#endif
 	if (DynamicReceiverEnabled()) {
 		if (hit >= 0.0f)
 			ray.TMax = min(ray.TMax, hit);
@@ -181,10 +192,12 @@ bool TraceReceiver(uint2 packed, out float3 world, out float3 relativePosition, 
 #else
 			const uint movingMask = kDynamicReceiver;
 #endif
-			const float moving = ClosestReceiverDistance(CharacterScene, ray, movingMask, movingSurface);
+			uint3 movingMaterial;
+			const float moving = ClosestReceiverDistance(CharacterScene, ray, movingMask, movingSurface, movingMaterial);
 			if (moving >= 0.0f && (hit < 0.0f || moving < hit)) {
 				hit = moving;
 				surface = movingSurface;
+				material = movingMaterial;
 				dynamicReceiver = true;
 			}
 		}
@@ -631,7 +644,8 @@ float DominantVisibility(float3 world, uint seed)
 	uint2 surface;
 	bool dynamicReceiver;
 	float receiverDistance;
-	const bool valid = TraceReceiver(packed, world, relativePosition, surface, dynamicReceiver, receiverDistance);
+	uint3 material;
+	const bool valid = TraceReceiver(packed, world, relativePosition, surface, dynamicReceiver, receiverDistance, material);
 	// Keep lanes active until receiver rejection; large inventories retain the complete ordered light loop.
 	const bool tiled = UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
 #if defined(RTI_PIPELINE)
@@ -640,9 +654,11 @@ float DominantVisibility(float3 world, uint seed)
 	const float signedDepth = dynamicReceiver ? -distanceToEye : distanceToEye;
 	if (ShareReceiver & kShareReceiver)
 		ReceiverDepth[packed] = asuint(signedDepth);
+	if (ShareReceiver & kShareMaterial)
+		MaterialHits.Store3((packed.x + packed.y * Size.x) * kPrimaryRecordBytes, valid ? material : uint3(kHitNoResource, 0, 0));
 	const bool dominant = any(DominantLight.xyz != 0.0f);
 	if (!LightCount && !dominant) {
-		WriteDiagnostic(packed, receiverDistance, surface, dynamicReceiver, valid ? 1u : 0u);
+		WriteDiagnostic(packed, receiverDistance, uint2(material.x & ~kPrimaryMoving, surface.y), dynamicReceiver, valid ? 1u : 0u);
 		return;
 	}
 	const float guide = clamp(signedDepth, -kNativeRayMaxDistance, kNativeRayMaxDistance);

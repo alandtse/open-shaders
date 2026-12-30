@@ -203,9 +203,12 @@ namespace DX12Native
 		published.store(combined ? std::move(combined) : std::move(fixed), std::memory_order_release);
 	}
 
-	void GlowingSurfaces::Update(const std::shared_ptr<const SceneInputs>& inputs, const std::vector<GlowingMover>& movers, uint32_t scope, uint32_t frame)
+	void GlowingSurfaces::Update(const std::shared_ptr<const SceneInputs>& inputs, const std::vector<GlowingMover>& movers, uint32_t scope, uint32_t frame,
+		std::shared_ptr<const DX12::Grid> grid)
 	{
-		if (!inputs)
+		if (inputs)
+			grid = inputs->residency;
+		if (!grid)
 			return;
 		if (observedScope != scope) {
 			Reset();
@@ -214,7 +217,7 @@ namespace DX12Native
 		Publish(movers);
 		if (state->running.load(std::memory_order_acquire) || state->failed.load(std::memory_order_relaxed) || frame - lastAttempt < kRetryFrames)
 			return;
-		const bool search = observed.lock() != inputs || !state->complete.load(std::memory_order_acquire);
+		const bool search = observed.lock() != grid || !state->complete.load(std::memory_order_acquire);
 		std::erase_if(moving, [](const auto& entry) { return entry.second->shape.use_count() == 1; });
 		std::vector<std::shared_ptr<MovingGlow>> pending;
 		for (const auto& mover : movers) {
@@ -233,10 +236,10 @@ namespace DX12Native
 			return;
 		lastAttempt = frame;
 		state->running.store(true, std::memory_order_release);
-		const bool accepted = scheduler->TrySubmit(DX12::TaskLane::StaticGuide, [held = state, inputs, search, pending = std::move(pending)] {
+		const bool accepted = scheduler->TrySubmit(DX12::TaskLane::StaticGuide, [held = state, inputs, grid, search, pending = std::move(pending)] {
 			try {
 				if (search)
-					held->Search(*inputs);
+					held->Search(*(inputs ? inputs : CollectSceneInputs(grid)));
 				for (const auto& mover : pending)
 					held->SearchMover(*mover);
 			} catch (const std::exception& error) {
@@ -249,7 +252,7 @@ namespace DX12Native
 			held->running.store(false, std::memory_order_release);
 		});
 		if (accepted)
-			observed = inputs;
+			observed = grid;
 		else
 			state->running.store(false, std::memory_order_release);
 	}

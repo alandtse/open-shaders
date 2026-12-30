@@ -233,13 +233,34 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #if defined(RAYTRACED_ILLUMINATION)
 	const float3 eye = mul(FrameBuffer::CameraViewInverse[eyeIndex], float4(0, 0, 0, 1)).xyz;
 	const float rasterDistance = depth == FrameBuffer::FarPlaneDepth() ? 0 : length(positionWS.xyz - eye);
-	const uint reflectionControls = SharedData::lightLimitFixSettings.ReflectionControls;
-	const float rayGloss = RaytracedIllumination::ReflectionGloss(glossiness, reflectionControls);
-	const float3 materialReflectance = ReflectanceTexture[dispatchID.xy];
 	const uint4 receiverControls = RaytracedIllumination::Controls[uint2(0, 0)];
-	const float reflectionWeight = 1 - rayGloss <= asfloat(receiverControls.y) ?
-	                                  RaytracedIllumination::OpaqueReflectionWeight(materialReflectance, rayGloss, reflectionControls) : 0;
-	const float3 rayReflectance = materialReflectance * reflectionWeight;
+	float rayGloss = 0, reflectionWeight = 0;
+	float3 rayReflectance = 0;
+	float3 nativeDiffuse = 0;
+	bool nativeResponse = false;
+	[branch] if (receiverControls.x & kHitSignals) {
+		const float4 surface = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kSurface, 0));
+		const float4 water = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kWater, 0));
+		const float distanceToEye = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kRadiance, 0)).a + water.z;
+		if (water.w == 0 && IlluminationReceiver::Matches(rasterDistance, distanceToEye)) {
+			nativeResponse = RaytracedIllumination::HasOpaqueResponse(water);
+			float4 response = 0;
+			[branch] if (nativeResponse) {
+				response = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kWaterMotionDepth, 0));
+				nativeDiffuse = response.rgb;
+			}
+			if ((receiverControls.x & kHitReflection) && surface.w >= 0 && water.x > 0) {
+				rayGloss = surface.w;
+				reflectionWeight = water.x;
+				[branch] if (nativeResponse) {
+					rayReflectance = float3(RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kMotion, 0)).w,
+						RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kSpecularDepthDelta, 0)).z, response.w);
+				} else {
+					rayReflectance = ReflectanceTexture[dispatchID.xy] * reflectionWeight;
+				}
+			}
+		}
+	}
 	if (any(albedo > 0) || any(rayReflectance > 0)) {
 		RaytracedIllumination::Lighting light = (RaytracedIllumination::Lighting)0;
 		[branch] if (receiverControls.x & kHitSignals)
@@ -249,7 +270,9 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 			const float strength = float(receiverControls.z >> kHitAOStrengthShift) / kHitAOQuantization;
 			light.occlusion = strength * RaytracedIllumination::ScreenOcclusion(int2(dispatchID.xy), positionWS.xyz, normalWS, radius, eye);
 		}
-		const float3 receiver = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
+		float3 receiver = nativeDiffuse;
+		[branch] if (!nativeResponse || (receiverControls.z & kHitScreenAO))
+			receiver = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
 		// Masks.z carries raster ambient luminance. Never occlude the direct or specular terms.
 		if (light.occlusion > 0) {
 			const float3 ambient = Color::Ambient(max(0, SharedData::GetAmbient(normalWS))) * albedo;
@@ -262,7 +285,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		color += light.diffuse * receiver;
 
 		if (reflectionWeight > 0 && all(isfinite(positionWS.xyz))) {
-			const float3 reflected = reflect(normalize(positionWS.xyz), normalWS);
+			const float3 reflected = reflect(normalize(positionWS.xyz - eye), normalWS);
 			const float3 fallback = Color::IrradianceToLinear(Color::Ambient(max(0, SharedData::GetAmbient(reflected))) * Color::ReflectionNormalisationScale);
 			color += rayReflectance * (light.specular.rgb + fallback * (1.0f - saturate(light.specular.a)));
 		}

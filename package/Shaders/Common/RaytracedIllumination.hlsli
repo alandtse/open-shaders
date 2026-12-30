@@ -33,6 +33,14 @@ namespace RaytracedIllumination
 	static const uint kSpecularDepthDelta = 3u;
 	static const uint kMotion = 4u;
 	static const uint kWaterMotionDepth = 5u;
+// Dry pixels reuse the water guide for diffuse RGB and reflected blue. Motion.w and
+// SpecularDepthDelta.z hold reflected red and green. Water.y retains the mover sign.
+static const float kResolvedOpaque = 2.0f;
+
+bool HasOpaqueResponse(float4 plane)
+{
+	return plane.w == 0 && abs(plane.y) == kResolvedOpaque;
+}
 	static const float kMaxDistance = 60000.0f;
 	static const float kCacheCell = 1.0f;
 	static const uint kNormalMask = 31u;

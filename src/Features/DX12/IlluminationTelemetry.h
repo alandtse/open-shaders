@@ -18,7 +18,7 @@ namespace DX12Native
 		static constexpr UINT kCounterBytes = 32 * sizeof(uint32_t);
 		winrt::com_ptr<ID3D12Resource> counters;
 #ifdef TRACY_ENABLE
-		enum Point : UINT { Begin, RaysDone, ReconstructionDone, Count };
+		enum Point : UINT { Begin, MaterialsDone, RaysDone, ReconstructionDone, Count };
 		winrt::com_ptr<ID3D12Resource> readback, zero;
 		winrt::com_ptr<ID3D12QueryHeap> queries;
 		uint64_t frequency = 0;
@@ -69,6 +69,14 @@ namespace DX12Native
 			return false;
 		}
 
+		void AfterMaterials([[maybe_unused]] ID3D12GraphicsCommandList* list) const
+		{
+#ifdef TRACY_ENABLE
+			if (readback)
+				list->EndQuery(queries.get(), D3D12_QUERY_TYPE_TIMESTAMP, MaterialsDone);
+#endif
+		}
+
 		void AfterRays([[maybe_unused]] ID3D12GraphicsCommandList* list) const
 		{
 #ifdef TRACY_ENABLE
@@ -102,8 +110,9 @@ namespace DX12Native
 			const auto* counts = static_cast<const uint32_t*>(data);
 			const auto* ticks = reinterpret_cast<const uint64_t*>(static_cast<const std::byte*>(data) + kCounterBytes);
 			const double scale = 1000.0 / double(frequency);
-			if (ticks[Begin] <= ticks[RaysDone] && ticks[RaysDone] <= ticks[ReconstructionDone]) {
-				TracyPlot("DX12.Illumination.TraceGpuMs", double(ticks[RaysDone] - ticks[Begin]) * scale);
+			if (ticks[Begin] <= ticks[MaterialsDone] && ticks[MaterialsDone] <= ticks[RaysDone] && ticks[RaysDone] <= ticks[ReconstructionDone]) {
+				TracyPlot("DX12.Illumination.MaterialsGpuMs", double(ticks[MaterialsDone] - ticks[Begin]) * scale);
+				TracyPlot("DX12.Illumination.TraceGpuMs", double(ticks[RaysDone] - ticks[MaterialsDone]) * scale);
 				TracyPlot("DX12.Illumination.ReconstructionGpuMs", double(ticks[ReconstructionDone] - ticks[RaysDone]) * scale);
 			}
 			TracyPlot("DX12.Illumination.MaterialMismatch", int64_t(counts[0]));
@@ -120,6 +129,9 @@ namespace DX12Native
 			TracyPlot("DX12.Illumination.OpaqueReceivers", int64_t(counts[11]));
 			TracyPlot("DX12.Illumination.CacheFallback", int64_t(counts[12]));
 			TracyPlot("DX12.Illumination.SecondaryShadowQueries", int64_t(counts[13]));
+			TracyPlot("DX12.Reflections.CacheProbesSkipped", int64_t(counts[14]));
+			TracyPlot("DX12.Reflections.CacheProbesDeferred", int64_t(counts[15]));
+			TracyPlot("DX12.Reflections.GlowConverted", int64_t(counts[31]));
 			TracyPlot("DX12.Illumination.FreshGI", int64_t(counts[16]));
 			TracyPlot("DX12.Illumination.FreshAO", int64_t(counts[17]));
 			TracyPlot("DX12.Illumination.FreshReflections", int64_t(counts[18]));

@@ -70,7 +70,7 @@ if(NATIVE_SHADOW_DXC)
         elseif(
             _name
                 MATCHES
-                "^(IlluminationPipeline|IlluminationDenoise)$"
+                "^(IlluminationPipeline|IlluminationDenoise|IlluminationMaterials)$"
         )
             set(_contracts
                 "${_native_common_dir}/NativeWaterWaves.hlsli"
@@ -81,6 +81,17 @@ if(NATIVE_SHADOW_DXC)
                 "${_native_common_dir}/IlluminationReceiver.hlsli"
                 "${_native_common_dir}/NativeReceiverGrid.hlsli"
             )
+            if(_name STREQUAL "IlluminationMaterials" OR _name STREQUAL "IlluminationPipeline")
+                list(
+                    APPEND _contracts
+                    "${_native_source_dir}/IlluminationSurface.hlsli"
+                    "${_native_source_dir}/IlluminationCutout.hlsli"
+                    "${_native_source_dir}/NativeIce.hlsli"
+                    "${_native_source_dir}/NativeSnowMaterial.hlsli"
+                    "${_native_common_dir}/NativeGeometryMasks.hlsli"
+                    "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
+                )
+            endif()
             if(_name STREQUAL "IlluminationPipeline")
                 set(_profile lib_6_5)
                 set(_entry)
@@ -142,6 +153,7 @@ if(NATIVE_SHADOW_DXC)
                 "${_native_common_dir}/Math.hlsli"
                 "${_native_source_dir}/IlluminationCutout.hlsli"
                 "${_native_source_dir}/IlluminationTransmission.hlsli"
+                "${_native_source_dir}/IlluminationSurface.hlsli"
                 "${_native_source_dir}/NativeLightFalloff.hlsli"
             )
         elseif(_name STREQUAL "BuildStaticLightGuide")

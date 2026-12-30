@@ -25,6 +25,7 @@
 #include "VideoMemoryBudget.h"
 
 #include <directx/d3dx12.h>
+#include <span>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -98,7 +99,8 @@ namespace DX12Native
 			uint32_t windowSun, exterior, reuseScreen;
 			DX12::NativeFilterSettings filter;
 			std::array<uint32_t, 2> reserved;
-			uint32_t publishRaw, warmVolume, volumeCount, padding;
+			uint32_t publishRaw, warmVolume, volumeCount, exposedVolume;
+			uint32_t changedOccluders, padding[3];
 		};
 		static_assert(sizeof(Constants) % 16 == 0);
 
@@ -177,6 +179,67 @@ namespace DX12Native
 				packed = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT,
 					CD3DX12_RESOURCE_DESC::Tex2D(DXGI_FORMAT_R32_UINT, w, h, UINT16(kDirectPackedLayers), 1, 1, 0, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
 					D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"DirectLighting::PackedLight");
+			}
+		};
+
+		constexpr uint32_t kFixtureProbeBudget = 16;
+
+		struct FixtureChanges
+		{
+			static constexpr size_t kMaxRegions = 32;
+			std::array<DX12::PreparationBounds, kMaxRegions> regions{};
+			size_t count = 0;
+			bool all = false;
+
+			void Add(const DX12::RuntimeShape& item)
+			{
+				if (!item.shape || !item.shape->shadowCaster)
+					return;
+				if (!item.bounds.Valid()) {
+					all = true;
+					return;
+				}
+				if (count < regions.size()) {
+					regions[count++] = item.bounds;
+					return;
+				}
+				regions.back().Include(item.bounds.minX, item.bounds.minY);
+				regions.back().Include(item.bounds.maxX, item.bounds.maxY);
+			}
+
+			void Compare(const DX12::Grid& before, const DX12::Grid& after)
+			{
+				if (before.preparedGeometryRevision != after.preparedGeometryRevision) {
+					all = true;
+					return;
+				}
+				auto old = std::span(before.runtimeShapes);
+				auto now = std::span(after.runtimeShapes);
+				while (!old.empty() && !now.empty() && old.front().shape == now.front().shape) {
+					old = old.subspan(1);
+					now = now.subspan(1);
+				}
+				while (!old.empty() && !now.empty() && old.back().shape == now.back().shape) {
+					old = old.first(old.size() - 1);
+					now = now.first(now.size() - 1);
+				}
+				for (const auto& item : old)
+					Add(item);
+				for (const auto& item : now)
+					Add(item);
+			}
+
+			bool Affects(const float4& p, float radius, float limit) const
+			{
+				constexpr double kOriginBias = 1.0;
+				const double reach = std::max<double>(kDirectProbeReach, limit + radius + kOriginBias);
+				for (size_t i = 0; i < count; ++i) {
+					const auto& box = regions[i];
+					if (p.x + reach >= box.minX && p.x - reach <= box.maxX &&
+						p.y + reach >= box.minY && p.y - reach <= box.maxY)
+						return true;
+				}
+				return all;
 			}
 		};
 
@@ -272,7 +335,7 @@ namespace DX12Native
 			uint64_t revision = 0, alphaRevision = 0;
 			bool sun = false, colouredSun = false, windowSun = false, filtered = false;
 			uint32_t volumeStep = 0, priorityFrames = 0;
-			std::array<uint32_t, kDirectVolumeCascades> phases{};
+			std::array<uint32_t, kDirectVolumeCascades> phases{}, refill{};
 			DX12::DirectLightingSettings settings;
 		};
 
@@ -332,9 +395,10 @@ namespace DX12Native
 		std::vector<HitLight> packedLights;
 		std::vector<Fixture> previousFixtures, fixtures;
 		std::array<winrt::com_ptr<ID3D12Resource>, 2> measuredLights;
-		uint32_t measuredIndex = 0, fixtureScope = 0;
-		bool fixturesChanged = false;
-		uint64_t fixtureRevision = 0, fixtureAlpha = 0;
+		uint32_t measuredIndex = 0, fixtureScope = 0, firstProbe = 0;
+		bool fixturesChanged = false, resetVisibility = false;
+		uint64_t fixtureRevision = 0;
+		std::shared_ptr<const DX12::Grid> fixtureGrid;
 
 		explicit Resources(const GraphicsBackend& requested) :
 			backend(requested)
@@ -409,15 +473,25 @@ namespace DX12Native
 		void MatchFixtures(const ShadowMaskFrame& receiver, std::vector<HitLight>& lights)
 		{
 			const auto& scene = *receiver.scene;
-			if (scene.scope != fixtureScope || scene.ShadowRevision() != fixtureRevision || receiver.cutouts->staticRevision != fixtureAlpha)
+			const auto& grid = scene.inputs->residency;
+			FixtureChanges changed;
+			if (scene.scope != fixtureScope || !fixtureGrid || !grid)
+				changed.all = true;
+			else if (scene.ShadowRevision() != fixtureRevision)
+				changed.Compare(*fixtureGrid, *grid);
+			resetVisibility = changed.all;
+			if (changed.all)
 				previousFixtures.clear();
 			fixtureScope = scene.scope;
 			fixtureRevision = scene.ShadowRevision();
-			fixtureAlpha = receiver.cutouts->staticRevision;
+			fixtureGrid = grid;
 			fixtures.clear();
 			fixtures.reserve(lights.size());
-			size_t hits = 0;
-			for (uint32_t i = 0; i < lights.size(); ++i) {
+			uint32_t hits = 0, probes = 0, deferred = 0;
+			const auto count = uint32_t(lights.size());
+			const auto first = firstProbe < count ? firstProbe : 0u;
+			for (uint32_t offset = 0; offset < count; ++offset) {
+				const uint32_t i = (first + offset) % count;
 				auto& lamp = lights[i];
 				lamp.reserved = 0;
 				const float limit = lamp.colorClearance.w;
@@ -428,22 +502,30 @@ namespace DX12Native
 				const std::array key{ lamp.reference, std::bit_cast<uint32_t>(position.x), std::bit_cast<uint32_t>(position.y),
 					std::bit_cast<uint32_t>(position.z), std::bit_cast<uint32_t>(radius), std::bit_cast<uint32_t>(limit) };
 				const auto found = std::ranges::lower_bound(previousFixtures, key, {}, &Fixture::key);
-				if (found != previousFixtures.end() && found->key == key) {
+				if (found != previousFixtures.end() && found->key == key && !changed.Affects(position, radius, limit)) {
 					lamp.reserved = found->index + 1u;
 					++hits;
+				} else if (probes < kFixtureProbeBudget) {
+					++probes;
+					firstProbe = i + 1;
+				} else {
+					lamp.reserved = kDeferredFixture;
+					++deferred;
+					continue;
 				}
 				fixtures.push_back({ key, i });
 			}
 			std::ranges::sort(fixtures, {}, &Fixture::key);
 			TracyPlot("DX12.Direct.FixtureCacheHits", int64_t(hits));
-			TracyPlot("DX12.Direct.FixtureProbes", int64_t(fixtures.size() - hits));
-			fixturesChanged = hits != fixtures.size() || fixtures.size() != previousFixtures.size();
+			TracyPlot("DX12.Direct.FixtureProbes", int64_t(probes));
+			TracyPlot("DX12.Direct.FixtureDeferred", int64_t(deferred));
+			fixturesChanged = deferred || hits != fixtures.size() || fixtures.size() != previousFixtures.size();
 			previousFixtures.swap(fixtures);
 		}
 
-		ID3D12Resource* PackLights(Submission& slot, Constants& constants, const DX12::DirectLightingSettings& settings)
+		ID3D12Resource* PackLights(Submission& slot, Constants& constants, const DX12::DirectLightingSettings& settings,
+			const std::shared_ptr<const NativeLLF::Frame>& inventory)
 		{
-			const auto inventory = NativeLLF::Get().Get(slot.receiver->frame);
 			ClusterResource cluster;
 			auto& lights = packedLights;
 			lights.clear();
@@ -530,6 +612,7 @@ namespace DX12Native
 			if (valid) {
 				next.volumeStep = previous.volumeStep + 1;
 				next.phases = previous.phases;
+				next.refill = previous.refill;
 				next.priorityFrames = previous.priorityFrames ? previous.priorityFrames - 1 : 0;
 			}
 			const auto& a = previous.settings;
@@ -539,37 +622,53 @@ namespace DX12Native
 			                     a.glowLamps != b.glowLamps || a.colouredShadows != b.colouredShadows ||
 			                     a.lampSize != b.lampSize || a.sizeByReach != b.sizeByReach || a.stochastic != b.stochastic ||
 			                     a.sunSoftness != b.sunSoftness || a.glowStrength != b.glowStrength;
-			if (changed)
-				next.priorityFrames = kDirectVolumePhases;
-			constants.warmVolume = next.volumeStep >= kDirectVolumePhases;
-			const bool urgent = !constants.warmVolume || next.priorityFrames != 0;
-#ifdef TRACY_ENABLE
-			int64_t updates = 0;
-#endif
+			constexpr uint32_t kOuterCascades = kDirectVolumeCascades - 1;
+			constexpr uint32_t kPriorityFrames = kOuterCascades * kDirectVolumePhases;
+			constexpr int kCells = kDirectVolumeSide * kDirectVolumeSide * kDirectVolumeSide;
+			constexpr int kPhaseCells = kCells / kDirectVolumePhases;
+			constexpr int kScrollBudget = kPhaseCells / 2;
+			if (!valid || changed)
+				next.priorityFrames = kPriorityFrames;
+			if (!valid)
+				next.refill.fill(kDirectVolumePhases);
+			const bool urgent = next.priorityFrames != 0;
+			int remaining = kScrollBudget;
+			[[maybe_unused]] int updates = 0;
 			for (uint32_t c = 0; c < kDirectVolumeCascades; ++c) {
 				const uint32_t interval = 1u << c;
-				const bool refresh = urgent || (next.volumeStep + 1u) % interval == interval / 2u;
-				if (!refresh && next.origin[c] == previous.origin[c])
+				const bool refresh = urgent ? (c == 0 || c == 1 + next.volumeStep % kOuterCascades) :
+				                              (next.volumeStep + 1u) % interval == interval / 2u;
+				if (valid && !refresh && next.origin[c] == previous.origin[c])
 					continue;
-				// W maps dispatch to cascade. A negative phase visits only the cells exposed by scrolling.
 				constants.origin[constants.volumeCount++][3] = int32_t(c);
 				const int phase = refresh ? int(next.phases[c]++ % kDirectVolumePhases) : -1;
 				constants.previousOrigin[c][3] = phase;
-#ifdef TRACY_ENABLE
-				int64_t overlap = 1, refreshed = 1;
+				int overlap = 1, refreshed = 1;
 				for (uint32_t axis = 0; axis < 3; ++axis) {
 					const int begin = std::max(next.origin[c][axis], previous.origin[c][axis]);
 					const int count = int(kDirectVolumeSide) - std::abs(next.origin[c][axis] - previous.origin[c][axis]);
 					overlap *= count;
-					refreshed *= (count + ((begin & 1) == ((phase >> axis) & 1))) / 2;
+					if (refresh)
+						refreshed *= (count + ((begin & 1) == ((phase >> axis) & 1))) / 2;
 				}
-				constexpr int64_t kCells = kDirectVolumeSide * kDirectVolumeSide * kDirectVolumeSide;
-				updates += kCells - overlap + (refresh ? refreshed : 0);
-#endif
+				const int entering = kCells - overlap - (refresh ? kPhaseCells - refreshed : 0);
+				if (valid && entering <= remaining) {
+					constants.exposedVolume |= 1u << c;
+					remaining -= entering;
+					updates += entering;
+				} else if (entering) {
+					next.refill[c] = kDirectVolumePhases;
+					next.priorityFrames = kPriorityFrames;
+				}
+				if (!next.refill[c])
+					constants.warmVolume |= 1u << c;
+				else if (refresh)
+					--next.refill[c];
+				if (refresh)
+					updates += kPhaseCells;
 			}
-#ifdef TRACY_ENABLE
-			TracyPlot("DX12.Direct.VolumeCells", updates);
-#endif
+			TracyPlot("DX12.Direct.VolumeCells", int64_t(updates));
+			TracyPlot("DX12.Direct.ScrollCells", int64_t(kScrollBudget - remaining));
 			TracyPlot("DX12.Direct.VolumeCold", int64_t(!valid));
 		}
 
@@ -621,7 +720,8 @@ namespace DX12Native
 			constants.previousEye = previous.eye;
 			constants.previousAdjust = previous.adjust;
 			constants.reuseScreen = valid && next.filtered && previous.filtered && previous.frame + 1u == next.frame &&
-			                        previous.revision == next.revision && previous.alphaRevision == next.alphaRevision;
+			                        !resetVisibility;
+			constants.changedOccluders = previous.revision != next.revision || previous.alphaRevision != next.alphaRevision;
 			constants.signalCurrent = kDirectSignalLayer + next.layer;
 			constants.signalPrevious = kDirectSignalLayer + (next.layer ^ 1u);
 			constants.guideCurrent = kDirectGuideLayer + next.layer;
@@ -684,7 +784,8 @@ namespace DX12Native
 			clearances.lamps = measured;
 		}
 
-		void Record(Submission& slot, const DX12::DirectLightingSettings& settings)
+		void Record(Submission& slot, const DX12::DirectLightingSettings& settings,
+			const std::shared_ptr<const NativeLLF::Frame>& inventory)
 		{
 			auto* device = backend.d3d12Device.get();
 			auto* list = slot.list.get();
@@ -693,7 +794,7 @@ namespace DX12Native
 			const auto& camera = receiver.camera;
 			constants.rays = BuildViewRays(camera.CameraProjInverse, camera.CameraViewInverse, receiver.width, receiver.height);
 			constants.rays.eye += camera.CameraPosAdjust;
-			WriteViews(slot, PackLights(slot, constants, settings));
+			WriteViews(slot, PackLights(slot, constants, settings, inventory));
 			BuildConstants(slot, constants, settings);
 			ID3D12DescriptorHeap* heaps[]{ slot.heap.get() };
 			list->SetDescriptorHeaps(1, heaps);
@@ -701,7 +802,7 @@ namespace DX12Native
 			BindHits(slot, constants, settings);
 			auto* inputs = HitUpload::Reserve(slot.constants, device, sizeof(constants), L"DirectLighting::Constants");
 			Util::WriteNativeUpload(inputs, &constants, sizeof(constants));
-			const auto scene = receiver.scene->acceleration->GetGPUVirtualAddress();
+			const auto scene = receiver.sceneAddress;
 			list->SetComputeRootShaderResourceView(StaticScene, scene);
 			list->SetComputeRootShaderResourceView(MovingScene, slot.moving ? slot.moving->acceleration->GetGPUVirtualAddress() : scene);
 			list->SetComputeRootDescriptorTable(Views, slot.heap->GetGPUDescriptorHandleForHeapStart());
@@ -820,22 +921,30 @@ namespace DX12Native
 	bool DirectLightingPass::Submit(const GraphicsBackend& backend, const std::shared_ptr<const ShadowMaskFrame>& receiver,
 		const DX12::DirectLightingSettings& settings)
 	{
-		if (failed || !receiver || !receiver->receiverFence || !receiver->readyValue || !receiver->scene || !receiver->scene->acceleration || !receiver->receiverDepth ||
-			!receiver->cutouts || !receiver->width || !receiver->height)
+		if (failed || !receiver || !receiver->receiverFence || !receiver->readyValue || !receiver->scene || !receiver->scene->inputs ||
+			!receiver->sceneAddress || !receiver->receiverDepth || !receiver->cutouts || !receiver->width || !receiver->height)
 			return false;
 		if (!settings.enabled || !settings.shadows)
 			return false;
 		EndUnshadowed();
+		if (!resources && Startup::Pending(backend.d3d12Device.get(), Startup::Stage::Direct))
+			return false;
+		const auto& renderer = NativeLLF::GetRenderer();
+		const auto inventory = renderer.DirectInventory(receiver->frame);
+		if (!inventory || inventory->scope != receiver->scene->scope || inventory->raster.size() != renderer.GetCommonBufferData().ClusteredLightCount)
+			return false;
 		CS_GPU_PASS("DirectLighting::Trace");
 		try {
 			if (!resources)
 				resources = std::make_shared<Resources>(backend);
 			auto* slot = resources->Begin(receiver->width, receiver->height, Reconstruct(settings));
-			if (!slot)
+			if (!slot) {
+				CancelDelivery();
 				return false;
+			}
 			slot->receiver = receiver;
 			slot->moving = receiver->characters;
-			resources->Record(*slot, settings);
+			resources->Record(*slot, settings, inventory);
 			resources->Execute(*slot);
 			tracedFrame = receiver->frame;
 			replacement.Deliver(receiver->frame);
@@ -846,6 +955,17 @@ namespace DX12Native
 			replacement.Stop();
 			return false;
 		}
+	}
+
+	void DirectLightingPass::CancelDelivery()
+	{
+		if (unshadowed)
+			return;
+		if (globals::game::graphicsState)
+			replacement.Expire(globals::game::graphicsState->GetFrameCount());
+		else
+			replacement.Stop();
+		tracedFrame = UINT32_MAX;
 	}
 
 	void DirectLightingPass::SubmitUnshadowed(uint32_t frame)

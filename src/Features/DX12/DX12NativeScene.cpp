@@ -587,6 +587,12 @@ void DX12NativeScene::PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid
 		!globals::d3d::device || !globals::d3d::context ||
 		!std::ranges::any_of(grid->resident, [](const auto& tile) { return tile && !tile->shapes.empty(); }))
 		return;
+	if (globals::features::dx12Control.ExecutesRaytracedIllumination()) {
+		const auto settings = globals::features::dx12Control.GetIlluminationSettings();
+		if (!settings.direct.shadows && !DX12::IlluminationPlan(settings).active &&
+			!shadowDiagnosticMode.load(std::memory_order_relaxed))
+			return;
+	}
 	nativeSessionStarted = true;
 	if (runtime->acceleration.Start(globals::d3d::device, globals::d3d::context))
 		runtime->acceleration.RequestStaged(std::move(grid));
@@ -691,6 +697,7 @@ DX12Native::ShadowTraceControls DX12NativeScene::ShadowControls(bool overdrive) 
 	}
 	return {
 		.shareReceiver = shareReceiver,
+		.materials = illuminationMode && (DX12::IlluminationPlan(frameIllumination).active & (DX12Native::kHitGI | DX12Native::kHitReflection)) != 0,
 		.illumination = illuminationMode,
 		.stochastic = fallback && direct.stochastic,
 		.emitterRadius = fallback ? direct.lampSize : 0.f,
@@ -712,7 +719,9 @@ void DX12NativeScene::PrewarmShadowResources(uint32_t frame, uint32_t scope)
 	const auto inventory = UsesPerLightVisibility() ? NativeLLF::Get().GetLatest() : nullptr;
 	runtime->shadows.Prepare(*shadowBackend, viewportWidth, viewportHeight,
 		inventory && inventory->scope == scope && (!shareReceiver || !inventory->shadowEmitters.empty() || dominantLight != float4{}) ?
-			inventory : nullptr, frame, shareReceiver, globals::features::dx12Control.ExecutesRaytracedIllumination());
+			inventory : nullptr, frame, shareReceiver, globals::features::dx12Control.ExecutesRaytracedIllumination(),
+		globals::features::dx12Control.ExecutesRaytracedIllumination() &&
+			(DX12::IlluminationPlan(frameIllumination).active & (DX12Native::kHitGI | DX12Native::kHitReflection)) != 0);
 	if (inventory && inventory->scope == scope && !inventory->shadowEmitters.empty()) {
 		const auto controls = ShadowControls(inventory->rtShadowsOverdrive);
 		if (controls.UsesStaticGuides())
@@ -774,7 +783,19 @@ void DX12NativeScene::PrepareNativeFrame()
 	preparedNativeScope = scope;
 	const bool indirect = globals::features::dx12Control.ExecutesRaytracedIllumination();
 	if (indirect) {
+		const bool scopeChanged = illuminationScope && illuminationScope != scope;
+		if (scopeChanged) {
+			RetireNativeVisibility();
+			directLighting.Reset();
+			illumination.Reset();
+			glowingSurfaces.Reset();
+			settingsFrame = directRetryFrame = UINT32_MAX;
+			directReceiverValue = attemptedReceiverValue = 0;
+		}
+		illuminationScope = scope;
 		LatchIllumination();
+		if (scopeChanged)
+			directLighting.Bind(frame);
 		const auto& direct = frameIllumination.direct;
 		const bool available = direct.enabled && !directLighting.Failed();
 		const bool indirectRays = DX12::IlluminationPlan(frameIllumination).active != 0;
@@ -802,8 +823,14 @@ void DX12NativeScene::PrepareNativeFrame()
 		if (!primary) {
 			RetireNativeVisibility();
 			runtime->shadows.BeginFrame(frame, true);
-			if (!needWorld)
-				return;
+			if (needWorld) {
+				runtime->geometryCapture.Flush();
+				if (!characterCasters)
+					characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>(true);
+				characterCasters->PrepareEmitters(frame, scope, *grid);
+				glowingSurfaces.Update(nullptr, characterCasters->GlowingMovers(frame, scope), scope, frame, grid);
+			}
+			return;
 		}
 	}
 	runtime->geometryCapture.Flush();
@@ -834,7 +861,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		BindNativeVisibility(frame);
 		if (IsNativeFrameReady()) {
 			PrewarmShadowResources(frame + 1u, shadowLightScope.load(std::memory_order_acquire));
-			if (needWorld && globals::features::dx12Control.ExecutesRaytracedIllumination())
+			if ((shareReceiver || UsesPerLightVisibility()) && globals::features::dx12Control.ExecutesRaytracedIllumination())
 				illuminationWorld.Capture(frame, frameIllumination);
 		}
 	}
@@ -858,6 +885,7 @@ DX12Native::IlluminationPass* DX12NativeScene::SubmitIllumination(DX12Native::Il
 	TracyPlot("DX12.Illumination.SharedReceiver", int64_t(valid));
 	if (!valid)
 		return nullptr;
+	inputs.primary = boundCurrent;
 	inputs.receiverDepth = boundCurrent->receiverDepth->srv;
 	inputs.cutouts = boundCurrent->cutouts;
 	inputs.camera = &boundCurrent->camera;
@@ -950,6 +978,8 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	                         coverageAudit.load(std::memory_order_relaxed);
 	characterCasters->Publish(*backend, frame, built->scope,
 		DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval, auditMovers);
+	if (illuminationMode && characterCasters->IncompleteSnapshot())
+		return runtime->shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoFreeSlot);
 	auto characters = characterCasters->Get(frame, built->scope);
 	const uint32_t filter = developer ? shadowDiagnosticGeometry.load(std::memory_order_relaxed) : 0;
 	auto controls = ShadowControls(nativeFrame && nativeFrame->rtShadowsOverdrive);
@@ -1192,7 +1222,8 @@ void DX12NativeScene::ResetNativeFrameState()
 	directLighting.Reset();
 	glowingSurfaces.Reset();
 	directReceiverValue = attemptedReceiverValue = 0;
-	settingsFrame = rejectedCameraFrame = glowFrame = UINT32_MAX;
+	settingsFrame = rejectedCameraFrame = glowFrame = directRetryFrame = UINT32_MAX;
+	illuminationScope = 0;
 	glowRevision = 0;
 	needWorld = false;
 	shareReceiver = false;
@@ -1456,27 +1487,34 @@ void DX12NativeScene::BindTracedVisibilityPixel(ID3D11DeviceContext* context) co
 		directLighting.BindPixel(context, globals::game::graphicsState->GetFrameCount());
 }
 
-void DX12NativeScene::TraceDirectLighting(uint32_t frame)
+void DX12NativeScene::TraceDirectLighting(uint32_t frame, bool worldConsumer)
 {
 	if (!globals::features::dx12Control.ExecutesRaytracedIllumination())
 		return;
-	if (rejectedCameraFrame == frame) {
+	if (rejectedCameraFrame == frame && frameIllumination.direct.shadows) {
+		directLighting.CancelDelivery();
 		directLighting.BindPixel(globals::d3d::context, frame);
 		directLighting.BindCompute(globals::d3d::context, frame);
 		return;
 	}
 	const auto& direct = frameIllumination.direct;
-	if (direct.enabled && direct.shadows && !UsesPerLightVisibility() && backend && boundCurrent && boundCurrent->frame == frame &&
+	const bool early = direct.enabled && direct.shadows && !UsesPerLightVisibility();
+	if (early && !worldConsumer && (!boundCurrent || boundCurrent->frame != frame || directReceiverValue != boundCurrent->readyValue)) {
+		directLighting.CancelDelivery();
+		TracyPlot("DX12.Illumination.LateDirect", int64_t(1));
+	}
+	if (early && worldConsumer && backend && boundCurrent && boundCurrent->frame == frame &&
 		attemptedReceiverValue != boundCurrent->readyValue) {
 		attemptedReceiverValue = boundCurrent->readyValue;
 		if (directLighting.Submit(*backend, boundCurrent, direct)) {
 			directReceiverValue = attemptedReceiverValue;
+			TracyPlot("DX12.Illumination.LateDirect", int64_t(0));
 		} else if (FAILED(backend->d3d11Context->Wait(boundCurrent->lightVisibilityFence.get(), boundCurrent->readyValue))) {
 			RetireNativeVisibility();
 		}
 		TracyPlot("DX12.Illumination.DirectDelivered", int64_t(directReceiverValue == attemptedReceiverValue));
 	}
-	if (direct.glowLamps && ReplacesShadowMaps()) {
+	if (shareReceiver && direct.glowLamps && ReplacesShadowMaps()) {
 		const auto scene = boundCurrent ? boundCurrent->scene : GetPublishedScene();
 		const auto revision = characterCasters ? characterCasters->MoverRevision() : 0;
 		if (scene && scene->inputs && scene->scope == shadowLightScope.load(std::memory_order_acquire) &&
@@ -1490,10 +1528,18 @@ void DX12NativeScene::TraceDirectLighting(uint32_t frame)
 	directLighting.Bind(frame);
 }
 
-void DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)
+bool DX12NativeScene::BindNativeVisibility(uint32_t frame, bool worldConsumer)
 {
 	BindShadowVisibility(frame, worldConsumer);
-	TraceDirectLighting(frame);
+	TraceDirectLighting(frame, worldConsumer);
+	if (!worldConsumer || !globals::features::dx12Control.ExecutesRaytracedIllumination() ||
+		!frameIllumination.direct.enabled || !frameIllumination.direct.shadows || UsesPerLightVisibility())
+		return true;
+	if (rejectedCameraFrame == frame || directRetryFrame == frame || !runtime ||
+		(boundCurrent && boundCurrent->frame == frame) || FreshWorldCameraObservation(frame))
+		return true;
+	directRetryFrame = frame;
+	return false;
 }
 
 void DX12NativeScene::BindShadowVisibility(uint32_t frame, bool worldConsumer)
@@ -1551,7 +1597,8 @@ void DX12NativeScene::BindShadowVisibility(uint32_t frame, bool worldConsumer)
 		backend->d3d11Context->PSSetShaderResources(NATIVE_LIGHT_VISIBILITY_SLOT, 1, &empty);
 		return;
 	}
-	runtime->shadows.FinishPending(true);
+	const bool illuminationMode = globals::features::dx12Control.ExecutesRaytracedIllumination();
+	runtime->shadows.FinishPending(!illuminationMode || runtime->shadows.HasOffer(frame));
 	if (!backend)
 		return;
 	const auto traced = runtime->shadows.Get(frame);
@@ -1571,10 +1618,11 @@ void DX12NativeScene::BindShadowVisibility(uint32_t frame, bool worldConsumer)
 			if (!nativeVisibilityConsumed.fence11)
 				nativeVisibilityConsumed.Create(backend->d3d12Device.get(), backend->d3d11Device.get(), "NativeLLF::VisibilityConsumed");
 			const uint64_t completed = traced->lightVisibilityFence->GetCompletedValue();
-			TracyPlot("NativeLLF.visibilityQueueWait", int64_t(completed < traced->readyValue));
+			const bool directWait = worldConsumer && earlyReceiver && traced->receiverFence;
+			TracyPlot("NativeLLF.visibilityQueueWait", int64_t(completed < traced->readyValue && !directWait));
 			if (completed == UINT64_MAX)
 				failure = "the D3D12 device was removed";
-			else if (completed < traced->readyValue && !(earlyReceiver && traced->receiverFence)) {
+			else if (completed < traced->readyValue && !directWait) {
 				if (const HRESULT hr = backend->d3d11Context->Wait(traced->lightVisibilityFence.get(), traced->readyValue); FAILED(hr))
 					failure = std::format("fence wait returned 0x{:08X}", static_cast<uint32_t>(hr));
 			}

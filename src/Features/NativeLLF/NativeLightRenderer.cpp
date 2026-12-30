@@ -56,10 +56,13 @@ namespace NativeLLF
 		view.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		view.Buffer.NumElements = ClusteredLighting::kMaxLights;
 		lightBuffer->CreateSRV(view);
-		const D3D11_BUFFER_DESC metadataDesc{ sizeof(uint32_t) * 12u, D3D11_USAGE_DEFAULT,
+		constexpr UINT kClusterHeaderVectors = 3;
+		const UINT metadataVectors = globals::features::dx12Control.ExecutesRaytracedIllumination() ?
+			UINT(uploadedClusterMetadata.size() / 4u) : kClusterHeaderVectors;
+		const D3D11_BUFFER_DESC metadataDesc{ UINT(sizeof(uint32_t) * 4u * metadataVectors), D3D11_USAGE_DEFAULT,
 			D3D11_BIND_SHADER_RESOURCE, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(uint32_t) * 4u };
 		clusterMetadataBuffer = std::make_unique<Buffer>(metadataDesc, nullptr, "NativeLLF::ClusterConsumerMetadata");
-		view.Buffer.NumElements = 3;
+		view.Buffer.NumElements = metadataVectors;
 		clusterMetadataBuffer->CreateSRV(view);
 		uploadedClusterMetadata = {};
 		fire = {};
@@ -76,6 +79,7 @@ namespace NativeLLF
 	{
 		ClusteredLighting::ResetGeometryValidation();
 		geometryInventory.reset();
+		publishedLights.reset();
 		uploadedGeometry.Reset();
 		geometryFrame = {};
 		visibilityAttemptFrame = UINT32_MAX;
@@ -97,9 +101,16 @@ namespace NativeLLF
 		auto* graphics = globals::game::graphicsState;
 		if (!graphics || graphics->GetFrameCount() != publishedFrame)
 			return;
-		const auto inventory = Get().Get(publishedFrame);
+		const auto inventory = publishedLights ? DirectInventory(publishedFrame) : Get().Get(publishedFrame);
 		if (inventory && inventory->revision == publishedInventoryRevision)
 			fire.Record(sources, publishedFrame, inventory->scope, inventory->sceneIdentity);
+	}
+
+	std::shared_ptr<const Frame> LightingRenderer::DirectInventory(uint32_t frame) const
+	{
+		if (publishedFrame != frame || !publishedLights || publishedLights->revision != publishedInventoryRevision)
+			return {};
+		return publishedLights;
 	}
 
 	bool LightingRenderer::PublishLights(uint32_t frame)
@@ -108,8 +119,14 @@ namespace NativeLLF
 		if (!inventory || !lightBuffer || !clusterMetadataBuffer || inventory->raster.size() != inventory->sources.size())
 			return false;
 		const auto count = static_cast<uint32_t>(inventory->raster.size());
-		if (!count)
+		if (!count) {
+			if (globals::features::dx12Control.ExecutesRaytracedIllumination()) {
+				publishedLights = inventory;
+				publishedFrame = frame;
+				publishedInventoryRevision = inventory->revision;
+			}
 			return false;
+		}
 
 		if (clusters.Acquire(frame, *inventory, common.ClusterSize)) {
 			const auto metadata = clusters.GetConsumerMetadata(frame);
@@ -155,6 +172,8 @@ namespace NativeLLF
 		}
 		uploadedRasterRevision = inventory->rasterRevision;
 		publishedInventoryRevision = inventory->revision;
+		if (globals::features::dx12Control.ExecutesRaytracedIllumination())
+			publishedLights = inventory;
 
 		common.ClusteredLightCount = count;
 		publishedFrame = frame;
@@ -166,7 +185,7 @@ namespace NativeLLF
 		auto* graphics = globals::game::graphicsState;
 		if (!graphics || !lightBuffer || !common.ClusteredLightCount || graphics->GetFrameCount() != publishedFrame)
 			return {};
-		const auto inventory = Get().Get(publishedFrame);
+		const auto inventory = publishedLights ? DirectInventory(publishedFrame) : Get().Get(publishedFrame);
 		if (!inventory || inventory->revision != publishedInventoryRevision)
 			return {};
 		auto* clusterView = clusters.Get(publishedFrame);
@@ -190,6 +209,8 @@ namespace NativeLLF
 		common.ClusteredLightCount = 0;
 		std::fill_n(common.ClusterSize, 4, 0u);
 		publishedInventoryRevision = 0;
+		if (control.ExecutesRaytracedIllumination())
+			publishedLights.reset();
 		if (graphics)
 			PublishLights(graphics->GetFrameCount());
 		auto* focusMaps = control.ExecutesRaytracedIllumination() && control.ReplacesShadowMaps() ? nullptr :
@@ -215,7 +236,8 @@ namespace NativeLLF
 
 		auto* graphics = globals::game::graphicsState;
 		const auto frame = graphics ? graphics->GetFrameCount() : UINT32_MAX;
-		geometryInventory = graphics ? Get().Get(frame) : nullptr;
+		if (graphics)
+			geometryInventory = publishedLights && frame == publishedFrame ? publishedLights : Get().Get(frame);
 		if (geometryInventory)
 			geometry.RoomIndex = ClusteredLighting::ResolveRoomIndex(pass->geometry, geometryInventory->roomIndices);
 		const bool worldGeometry = ClusteredLighting::IsWorldGeometry();
@@ -231,8 +253,10 @@ namespace NativeLLF
 			if (!reflection) {
 				const auto* property = pass->geometry->GetGeometryRuntimeData().shaderProperty.get();
 				if (DX12Native::IsLightingProperty(property, true)) {
-					visibilityAttemptFrame = frame;
-					globals::features::dx12NativeScene().BindNativeVisibility(frame, true);
+					if (!globals::features::dx12Control.ExecutesRaytracedIllumination())
+						visibilityAttemptFrame = frame;
+					if (globals::features::dx12NativeScene().BindNativeVisibility(frame, true))
+						visibilityAttemptFrame = frame;
 				}
 			}
 		}

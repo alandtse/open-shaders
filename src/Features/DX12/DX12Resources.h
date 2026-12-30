@@ -172,6 +172,17 @@ namespace DX12
 		[[nodiscard]] bool NeedsWholeCellRefresh() const;
 	};
 
+	struct RuntimeUpdate
+	{
+		std::shared_ptr<const Shape> shape;
+		PreparationBounds bounds;
+		bool covered = false, outside = false;
+		std::weak_ptr<const Shape> covering;
+	};
+
+	/** @brief Applies one illumination worker batch to a private copy of the active snapshot. */
+	[[nodiscard]] std::shared_ptr<Grid> StageRuntimeUpdates(const Grid& source, std::span<RuntimeUpdate> updates);
+
 	/** @brief Reports whether a drawn shape's world bound can fall in any requested tile. */
 	[[nodiscard]] bool MayTakeRuntimeShape(const Grid& grid, const RE::NiBound& worldBound);
 
@@ -216,6 +227,7 @@ namespace DX12
 		void MergePrepared(const Grid& source);
 		/** @brief Accepts an observed static shape within the active grid without caching it on disk. */
 		RuntimeShapePublication PublishRuntimeShape(std::shared_ptr<const Shape> shape, const PreparationBounds& bounds, uint32_t expectedScope);
+		bool CommitRuntimeUpdates(const std::shared_ptr<const Grid>& source, const std::shared_ptr<Grid>& next);
 		/** @brief Releases every in-memory tile at scene transition. */
 		void Clear();
 		/** @brief Retires cached tiles from DRAM according to the caller's transition policy. */
@@ -287,6 +299,11 @@ struct DX12Resources final : private RE::BSTEventSink<RE::PositionPlayerEvent>, 
 		return runtimePublicationEnabled.load(std::memory_order_acquire) && grid ?
 		           grid->PublishRuntimeShape(std::move(shape), bounds, expectedScope) :
 		           DX12::RuntimeShapePublication::Refused;
+	}
+	bool CommitRuntimeUpdates(const std::shared_ptr<const DX12::Grid>& source, const std::shared_ptr<DX12::Grid>& next)
+	{
+		return runtimePublicationEnabled.load(std::memory_order_acquire) && grid &&
+		       grid->CommitRuntimeUpdates(source, next);
 	}
 	/** @brief Removes an observed runtime shape from the active grid. */
 	bool RemoveRuntimeShape(uintptr_t object, uint32_t scope, uint64_t expectedPreparedRevision = 0)
