@@ -768,6 +768,8 @@ namespace ScreenSpacePhysicalParticles::Core
 		configurationDirty = true;
 		UploadDirtyConfiguration();
 		UploadRouteDescriptors();
+		for (auto* observer : observers)
+			observer->OnRuntimeReset();
 		ready = CoreResourcesReady() && ShadersReady();
 		logger::info(
 			"[SSPP 2.0] Shared stable-slot runtime initialized: capacity={}, ready={}",
