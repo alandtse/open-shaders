@@ -43,7 +43,7 @@ struct PackManifest
 	std::vector<std::string> screenshots;
 
 	/**
-	 * @brief Reads the fields from a manifest object; absent or mistyped fields stay empty.
+	 * @brief Reads the fields from a manifest object; absent or mistyped fields and a nexusUrl that is no web address stay empty.
 	 * @param fallbackName Name used when the manifest has none, normally the pack folder name.
 	 */
 	static PackManifest Read(const nlohmann::json& manifest, std::string_view fallbackName);
