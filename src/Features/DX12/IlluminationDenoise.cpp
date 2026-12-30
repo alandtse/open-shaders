@@ -109,7 +109,7 @@ namespace DX12Native
 	{
 		std::array<History, 2> history;
 		std::unique_ptr<WrappedResource> reflectionOutput;
-		UINT width, height, signals, index = 0, lastFrame = 0, lastScope = 0, lastRegenerated = 0;
+		UINT width, height, signals, index = 0, lastFrame = 0, lastScope = 0, lastFinished = 0;
 		float jitterX = 0, jitterY = 0;
 		bool valid = false;
 
@@ -149,7 +149,7 @@ namespace DX12Native
 			history[1].Bind(device, inputs, history[0], published);
 		}
 
-		void Dispatch(ID3D12GraphicsCommandList* commands, const IlluminationFilterInputs& inputs, uint32_t regenerated, IlluminationOutputs& outputs)
+		void Dispatch(ID3D12GraphicsCommandList* commands, const IlluminationFilterInputs& inputs, uint32_t finished, IlluminationOutputs& outputs)
 		{
 			auto& previous = history[index];
 			index ^= 1u;
@@ -158,12 +158,12 @@ namespace DX12Native
 			const float x = graphics->projectionPosScaleX * float(width) * 0.5f;
 			const float y = -graphics->projectionPosScaleY * float(height) * 0.5f;
 			const bool contiguous = valid && lastFrame + 1 == inputs.frame && lastScope == inputs.scope;
-			regenerated &= kHitGI;
-			const UINT reset = inputs.resetSignals | (lastRegenerated ^ regenerated);
+			finished &= kHitGI | kHitAO;
+			const UINT reset = inputs.resetSignals | (lastFinished ^ finished);
 			const UINT channels = (signals & kHitReflection) |
 			                      (inputs.settings->TraceGI() ? kHitGI : 0u) |
 			                      (inputs.settings->TraceAO() ? kHitAO : 0u);
-			const UINT native = channels & ~regenerated;
+			const UINT native = channels & ~finished;
 			UINT reuse = contiguous ? native & ~reset : 0u;
 			const auto& settings = *inputs.settings;
 			const auto checkHistory = [&](const DX12::NativeFilterSettings& filter, UINT channel) {
@@ -191,7 +191,7 @@ namespace DX12Native
 			if (reflectionOutput)
 				transition(reflectionOutput->resource.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			const UINT transitions = count;
-			if ((native & kHitAO) && regenerated)
+			if ((native & (kHitGI | kHitAO)) && finished)
 				barriers[count++] = CD3DX12_RESOURCE_BARRIER::UAV(inputs.diffuse);
 			commands->ResourceBarrier(count, barriers.data());
 			ID3D12DescriptorHeap* heaps[]{ next.heap.get() };
@@ -208,7 +208,7 @@ namespace DX12Native
 			valid = true;
 			lastFrame = inputs.frame;
 			lastScope = inputs.scope;
-			lastRegenerated = regenerated;
+			lastFinished = finished;
 			jitterX = x;
 			jitterY = y;
 			if (next.diffuse)
@@ -219,7 +219,7 @@ namespace DX12Native
 	};
 
 	void IlluminationDenoise::Record(const GraphicsBackend& backend, ID3D12GraphicsCommandList* commands,
-		const IlluminationFilterInputs& inputs, uint32_t regenerated, IlluminationOutputs& outputs, std::shared_ptr<void>& retain)
+		const IlluminationFilterInputs& inputs, uint32_t finished, IlluminationOutputs& outputs, std::shared_ptr<void>& retain)
 	{
 		if (!inputs.signals) {
 			active.reset();
@@ -241,6 +241,6 @@ namespace DX12Native
 			}
 		}
 		retain = active;
-		active->Dispatch(commands, inputs, regenerated, outputs);
+		active->Dispatch(commands, inputs, finished, outputs);
 	}
 }

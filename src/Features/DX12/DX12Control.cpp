@@ -55,6 +55,8 @@ namespace
 				requireShader(program.name);
 			for (const auto& program : kDirect)
 				requireShader(program.name);
+			for (const auto& program : kRecurrent)
+				requireShader(program.name);
 			for (const auto& program : { kShadowFilter, kDenoise, kRegeneration })
 				requireShader(program.name);
 			requireShader("PrepareIllumination.hlsl");
@@ -269,10 +271,26 @@ void DX12Control::DrawIlluminationSettings()
 		return edited;
 	};
 
-	const auto nativeTrace = [&](const char* id, DX12::IlluminationSampling& signal, DX12::NativeFilterSettings& native) {
+	const char* denoiserLabel = T("menu.dx12.illumination.denoiser", "Denoiser");
+	const char* denoisers[]{
+		T("menu.dx12.illumination.native", "Native universal"),
+		T("menu.dx12.illumination.recurrent", "Recurrent"),
+		T("menu.dx12.illumination.regenerate", "FSR Ray Regeneration")
+	};
+	const auto denoiser = [&](bool& recurrent) {
+		int selection = recurrent ? 1 : 0;
+		const bool edited = ImGui::Combo(denoiserLabel, &selection, denoisers, IM_ARRAYSIZE(denoisers) - 1);
+		recurrent = selection != 0;
+		Util::HoverTip(T("menu.dx12.illumination.recurrent_tip", "Recurrent builds each frame on the last cleaned one, which removes more grain than Native. Native uses only this signal's nearby samples and a short history."));
+		return edited;
+	};
+
+	const auto nativeTrace = [&](const char* id, DX12::IlluminationSampling& signal, bool& recurrent, DX12::NativeFilterSettings& native) {
 		ImGui::PushID(id);
 		bool edited = sampling(signal);
-		edited |= nativeFilter(native);
+		edited |= denoiser(recurrent);
+		if (!recurrent)
+			edited |= nativeFilter(native);
 		ImGui::PopID();
 		return edited;
 	};
@@ -280,19 +298,16 @@ void DX12Control::DrawIlluminationSettings()
 	const auto diffuseTrace = [&](DX12::IlluminationTrace& signal) {
 		ImGui::PushID("GI");
 		bool edited = sampling(signal);
-		const char* choices[]{
-			T("menu.dx12.illumination.native", "Native universal"),
-			T("menu.dx12.illumination.regenerate", "FSR Ray Regeneration")
-		};
-		int selection = signal.rayRegeneration ? 1 : 0;
-		if (ImGui::Combo(T("menu.dx12.illumination.denoiser", "Denoiser"), &selection, choices, IM_ARRAYSIZE(choices))) {
-			signal.rayRegeneration = selection != 0;
+		int selection = values.recurrentGI ? 1 : (signal.rayRegeneration ? 2 : 0);
+		if (ImGui::Combo(denoiserLabel, &selection, denoisers, IM_ARRAYSIZE(denoisers))) {
+			values.recurrentGI = selection == 1;
+			signal.rayRegeneration = selection == 2;
 			edited = true;
 		}
-		Util::HoverTip(T("menu.dx12.illumination.denoiser_tip", "Native filters this signal using surface motion and nearby samples. FSR uses its own history and falls back to Native when unavailable."));
-		if (!signal.rayRegeneration)
+		Util::HoverTip(T("menu.dx12.illumination.denoiser_tip", "Native filters this signal using surface motion and nearby samples. Recurrent builds each frame on the last cleaned one, which removes more grain. FSR uses its own history. Recurrent and FSR fall back to Native when unavailable."));
+		if (selection == 0)
 			edited |= nativeFilter(values.giNative, values.kGINative);
-		if (signal.rayRegeneration && ImGui::TreeNode(T("menu.dx12.illumination.fsr_settings", "FSR Ray Regeneration settings"))) {
+		if (selection == 2 && ImGui::TreeNode(T("menu.dx12.illumination.fsr_settings", "FSR Ray Regeneration settings"))) {
 			auto& fsr = signal.fsr;
 			const auto overrideValue = [&](const char* name, float& value, Util::Range range, float initial, const char* format) {
 				ImGui::PushID(name);
@@ -364,6 +379,9 @@ void DX12Control::DrawIlluminationSettings()
 		ImGui::EndDisabled();
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_denoise", "Smooth shadows"), &direct.denoise,
 			T("menu.dx12.illumination.direct_denoise_tip", "Combine frames and neighboring pixels to remove grain."));
+		ImGui::BeginDisabled(!direct.denoise);
+		changed |= denoiser(direct.recurrent);
+		ImGui::EndDisabled();
 		ImGui::EndDisabled();
 		ImGui::TextDisabled("%s", Scene().DirectLightingFailed() ? T("menu.dx12.illumination.direct_failed", "Tracing failed, so shadow maps are in use. See the log.") :
 								  ReplacesShadowMaps()           ? T("menu.dx12.illumination.direct_active", "Shadow maps: not drawn here.") :
@@ -419,7 +437,7 @@ void DX12Control::DrawIlluminationSettings()
 		ImGui::EndDisabled();
 
 		if (values.occlusion == DX12::AmbientOcclusion::RayTraced)
-			changed |= nativeTrace("Occlusion", values.aoTrace, values.aoNative);
+			changed |= nativeTrace("Occlusion", values.aoTrace, values.recurrentAO, values.aoNative);
 		Util::EndPillTabItem();
 	}
 	if (Util::BeginPillTabItem(T("menu.dx12.illumination.reflections", "Reflections"))) {
@@ -435,9 +453,11 @@ void DX12Control::DrawIlluminationSettings()
 		Util::HoverTip(T("menu.dx12.illumination.max_roughness_tip", "Lower this to trace reflections only on smoother opaque surfaces."));
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_reflections", "Offscreen reflections"), &values.offscreenReflections,
 			T("menu.dx12.illumination.offscreen_reflections_tip", "Use low-resolution diffuse textures for reflected surfaces with no recent screen sample."));
-		changed |= nativeTrace("Reflections", values.reflectionTrace, values.reflectionNative);
+		changed |= nativeTrace("Reflections", values.reflectionTrace, values.recurrentReflections, values.reflectionNative);
+		ImGui::BeginDisabled(values.recurrentReflections);
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.edge_glow", "Soften isolated highlights into a glow"), &values.reflectionEdgeGlow,
 			T("menu.dx12.illumination.edge_glow_tip", "Native filtering already limits isolated bright points. Enable glow to soften them further while retaining their color. Mirrors and water stay sharp."));
+		ImGui::EndDisabled();
 		changed |= ImGui::Checkbox(T("menu.dx12.illumination.water", "Trace water reflections"), &values.waterReflections);
 		Util::HoverTip(T("menu.dx12.illumination.water_tip", "Water shares the sampling pattern and native filter with opaque reflections. It takes priority over the surface beneath it."));
 		ImGui::BeginDisabled(!values.waterReflections);
@@ -619,7 +639,7 @@ void DX12Control::RegisterUxActions()
 		return;
 	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12NativeScene().GetStatus(); });
-	FEATURE_QUERY("illumination", "Current DXR sampling and native reconstruction settings for interior direct light, shadows, GI, reflections and AO, plus diffuse GI ray regeneration settings.",
+	FEATURE_QUERY("illumination", "Current DXR sampling and native reconstruction settings for interior direct light, shadows, GI, reflections and AO, plus diffuse GI ray regeneration settings. recurrentGI, recurrentAO, recurrentReflections and direct.recurrent select the recurrent denoiser per signal.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12Control.GetIlluminationSettings(); });
 	FEATURE_QUERY("inventory", "Returns the current native light inventory counts and frame. Params: none.",
 		([](const Feature*, const json&) {

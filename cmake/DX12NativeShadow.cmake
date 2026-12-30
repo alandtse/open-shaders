@@ -92,6 +92,8 @@ if(NATIVE_SHADOW_DXC)
                     "${_native_source_dir}/NativeIce.hlsli"
                     "${_native_source_dir}/NativeSnowMaterial.hlsli"
                     "${_native_source_dir}/NativeLightFalloff.hlsli"
+                    "${_native_common_dir}/IlluminationSampling.hlsli"
+                    "${_native_common_dir}/OctahedralNormal.hlsli"
                     "${_native_common_dir}/DirectLightingABI.hlsli"
                     "${_native_common_dir}/IlluminationHit.hlsli"
                     "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
@@ -108,7 +110,24 @@ if(NATIVE_SHADOW_DXC)
         elseif(
             _name
                 MATCHES
-                "^(MeasureLamps|TraceDirectLighting|AccumulateDirectLighting|FilterDirectLighting|UpdateDirectVolume)$"
+                "^(MeasureLightChange|AccumulateDiffuse|BlurDiffuse|AccumulateReflections|BlurReflections)$"
+        )
+            set(_source_name "IlluminationRecurrent")
+            set(_entry -E ${_name})
+            set(_contracts
+                "${_native_common_dir}/IlluminationHit.hlsli"
+                "${_native_common_dir}/IlluminationReceiver.hlsli"
+                "${_native_common_dir}/Math.hlsli"
+                "${_native_common_dir}/NativeReceiverGrid.hlsli"
+                "${_native_common_dir}/NativeWaterWaves.hlsli"
+                "${_native_common_dir}/OctahedralNormal.hlsli"
+                "${_native_common_dir}/Random.hlsli"
+                "${_native_common_dir}/RaytracedIllumination.hlsli"
+            )
+        elseif(
+            _name
+                MATCHES
+                "^(MeasureLamps|TraceDirectLighting|AccumulateDirectLighting|AccumulateDirectRecurrent|FilterDirectLighting|UpdateDirectVolume)$"
         )
             set(_source_name "DirectLighting")
             set(_entry -E ${_name})
@@ -116,9 +135,11 @@ if(NATIVE_SHADOW_DXC)
                 "${_native_common_dir}/DirectLightingABI.hlsli"
                 "${_native_common_dir}/IlluminationHit.hlsli"
                 "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
+                "${_native_common_dir}/IlluminationSampling.hlsli"
                 "${_native_common_dir}/NativeClusterLayout.hlsli"
                 "${_native_common_dir}/NativeRayVisibility.hlsli"
                 "${_native_common_dir}/NativeGeometryMasks.hlsli"
+                "${_native_common_dir}/OctahedralNormal.hlsli"
                 "${_native_common_dir}/Random.hlsli"
                 "${_native_common_dir}/Math.hlsli"
                 "${_native_source_dir}/IlluminationCutout.hlsli"

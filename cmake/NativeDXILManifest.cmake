@@ -7,9 +7,15 @@ set(NATIVE_DXIL_OUTPUT_NAMES
     IlluminationShadowFilter
     IlluminationDenoise
     IlluminationRegeneration
+    MeasureLightChange
+    AccumulateDiffuse
+    BlurDiffuse
+    AccumulateReflections
+    BlurReflections
     MeasureLamps
     TraceDirectLighting
     AccumulateDirectLighting
+    AccumulateDirectRecurrent
     FilterDirectLighting
     UpdateDirectVolume
     CharacterSkinning
