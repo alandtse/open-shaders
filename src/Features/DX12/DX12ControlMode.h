@@ -3,10 +3,54 @@
 #include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <string_view>
+
+#include "Utils/BootSnapshot.h"
 
 namespace DX12Native
 {
+	enum class RendererMode
+	{
+		Off,
+		RTShadows,
+		RaytracedIllumination,
+	};
+
+	inline constexpr char kIlluminationDefine[] = "RAYTRACED_ILLUMINATION";
+
+	constexpr std::string_view RendererModeName(RendererMode mode)
+	{
+		switch (mode) {
+		case RendererMode::Off:
+			return "off";
+		case RendererMode::RaytracedIllumination:
+			return "raytraced_illumination";
+		default:
+			return "rt_shadows";
+		}
+	}
+
+	constexpr RendererMode PreferredRendererMode(std::string_view name)
+	{
+		return name == RendererModeName(RendererMode::RaytracedIllumination) ? RendererMode::RaytracedIllumination : RendererMode::RTShadows;
+	}
+
+	constexpr RendererMode ResolveRendererMode(bool enabled, RendererMode preference)
+	{
+		return enabled ? preference : RendererMode::Off;
+	}
+
+	struct RendererModeSettings
+	{
+		RendererMode mode = RendererMode::RTShadows;
+	};
+
+	inline constexpr Util::Settings::RestartTable<RendererModeSettings, 1> kRendererRestartFields{ {
+		UTIL_RESTART_FIELD(RendererModeSettings, mode, "DX12 Mode"),
+	} };
+
 	/** @brief Controls which shadow sources the selected execution mode admits and its reach. */
 	struct ShadowExecutionPolicy
 	{

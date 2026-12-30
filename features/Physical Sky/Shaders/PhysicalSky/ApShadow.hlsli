@@ -9,6 +9,10 @@
 #endif
 #include "CloudShadows/CloudShadows.hlsli"
 #include "TerrainShadows/TerrainShadows.hlsli"
+// The cloud pass keeps its own textures in the traced-visibility slots.
+#if defined(DIRECT_LIGHTING_CONSUMER)
+#	include "Common/DirectLighting.hlsli"
+#endif
 
 namespace AtmosphereShadow
 {
@@ -122,6 +126,10 @@ namespace AtmosphereShadow
 		}
 		// terrain shadow
 		float3 posWorldAbs = posWorldRel + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
+#if defined(DIRECT_LIGHTING_CONSUMER)
+		[branch] if (DirectLighting::IsActive())
+			shadow = DirectLighting::SampleVolume(posWorldAbs).a;
+#endif
 		[branch] if (shadow >= 1e-8 && ray.terrainReady)
 			shadow *= TerrainShadows::GetTerrainShadow(posWorldAbs, SampTr);
 		[branch] if (shadow >= 1e-8)

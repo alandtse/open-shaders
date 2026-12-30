@@ -3,8 +3,11 @@
 #include "AlphaBakeData.h"
 #include "DX12MeshKey.h"
 #include "Feature.h"
+#include "IlluminationCapture.h"
 #include "NativeCasterSource.h"
+#include "RE/B/BSPointerHandle.h"
 #include "RE/B/BSTEvent.h"
+#include "RE/N/NiBound.h"
 #include "RE/P/PositionPlayerEvent.h"
 #include "RE/T/TESFormDeleteEvent.h"
 #include "RE/T/TESObjectLoadedEvent.h"
@@ -49,7 +52,7 @@ namespace DX12
 		float4 nativeSpot{};
 	};
 
-	/** @brief Prepared triangle geometry without textures or materials. */
+	/** @brief Prepared triangle geometry with optional indirect hit data. */
 	struct Shape
 	{
 		uint64_t identity = 0;
@@ -59,9 +62,18 @@ namespace DX12
 		std::vector<uint32_t> indices;
 		Util::ContentHash::Hash128 mesh;
 		std::array<float, 12> transform{};
+		std::shared_ptr<const IlluminationCapture> illumination;
+		[[nodiscard]] uint64_t ShadingBytes() const { return illumination ? illumination->Bytes() : 0; }
 		bool alphaBaked = false;
 		bool primaryReceiver = true, shadowCaster = true;
 		ReferencePlacement source;
+	};
+
+	/** @brief Prioritize nearby missing streams without resolving every reference on the render thread. */
+	struct WorldReadbackOwner
+	{
+		RE::ObjectRefHandle handle;
+		RE::NiBound bound;
 	};
 
 	/** @brief Preparation state and contents of one runtime subcell. */
@@ -97,7 +109,9 @@ namespace DX12
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
 		uint32_t nifSources = 0, missingShapes = 0;
 		bool memoryDeferred = false;
+		std::shared_ptr<const std::vector<RE::ObjectRefHandle>> placedMovers;
 		std::shared_ptr<const std::vector<AlphaBakeInput>> alphaInputs;
+		std::shared_ptr<const std::vector<WorldReadbackOwner>> worldReadbacks;
 		size_t alphaCursor = 0;
 		AlphaBakeStats alphaStats;
 	};
@@ -121,7 +135,9 @@ namespace DX12
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
 		uint32_t nifSources = 0, missingShapes = 0;
 		bool memoryDeferred = false;
+		std::shared_ptr<const std::vector<RE::ObjectRefHandle>> placedMovers;
 		std::shared_ptr<const std::vector<AlphaBakeInput>> alphaInputs;
+		std::shared_ptr<const std::vector<WorldReadbackOwner>> worldReadbacks;
 	};
 
 	/** @brief Renderer-observed static geometry that does not prove full shadow coverage. */
@@ -132,6 +148,9 @@ namespace DX12
 		uint64_t bytes = 0;
 		PreparationBounds bounds;
 	};
+
+	/** @brief Allocates a unique scene serial for a changed instance list. */
+	[[nodiscard]] uint64_t NextGeometryRevision();
 
 	/** @brief Immutable view of the active and predictive runtime cells. */
 	struct Grid
@@ -144,6 +163,8 @@ namespace DX12
 		std::array<SubcellKey, kPredictiveCapacity> predictive{};
 		std::array<std::shared_ptr<const Tile>, kPredictiveCapacity> predictiveResident{};
 		std::vector<RuntimeShape> runtimeShapes;
+		std::vector<std::shared_ptr<const Shape>> illuminationWorld;
+		uint64_t illuminationBaseRevision = 0;
 		uint64_t runtimeBytes = 0;
 		std::shared_ptr<const PreparedGeometryIndex> preparedGeometry;
 

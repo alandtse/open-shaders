@@ -2,6 +2,8 @@
 
 #include "../OverlayFeature.h"
 #include "AdaptiveWorkloadBudget.h"
+#include "DX12ControlMode.h"
+#include "IlluminationSettings.h"
 
 #include <atomic>
 #include <memory>
@@ -47,10 +49,12 @@ struct DX12Control final : OverlayFeature
 	bool AllowsPresetBootPreference() const override { return false; }
 	/** @brief Reports that the feature draws a custom boot UI. */
 	bool HasCustomBootUI() const override { return true; }
+	void SaveBootPreferences(json& general) const override;
+	void LoadBootPreferences(const json& general) override;
 	/** @brief Reports whether any setting change needs a restart. */
 	bool HasAnyPendingRestart() const override;
 	/** @brief Returns the features this controller replaces while active. */
-	std::span<const FeatureReplacement> GetFeatureReplacements() const override;
+	std::span<const FeatureReplacement> GetFeatureReplacements(ReplacementState state = ReplacementState::Effective) const override;
 	/** @brief Reports whether replacement features are active. */
 	bool HasActiveFeatureReplacements() const override { return UsesNativeLLF(); }
 	/** @brief Reports whether replacement features were requested at boot. */
@@ -61,10 +65,16 @@ struct DX12Control final : OverlayFeature
 	std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
 	/** @brief Returns the selectable shader define options. */
 	std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
-	/** @brief Restricts the native define to pixel shaders. */
+	/** @brief Keeps native defines out of shared vertex permutations. */
 	std::vector<std::string_view> GetPixelOnlyShaderDefines() override;
+	/** @brief Explains which settings of another feature have no effect while interiors are traced. */
+	const char* GetPartialReplacementNote(std::string_view feature) const override;
+	/** @copydoc Feature::OnSkyAmbientColors */
+	void OnSkyAmbientColors(std::span<RE::NiColor> a_colors) override;
 	/** @brief Keeps native pixel permutations in separate cache entries. */
 	std::string_view GetPixelShaderCacheSuffix(RE::BSShader::Type type) override;
+	/** @brief Isolates shore wave deformation from baseline and shadow-only lighting. */
+	VertexShaderVariant GetVertexShaderVariant(RE::BSShader::Type type, uint32_t descriptor) const override;
 	/** @brief Reports whether a shader type uses the replaced feature define. */
 	bool HasShaderDefine(RE::BSShader::Type type) override
 	{
@@ -75,6 +85,20 @@ struct DX12Control final : OverlayFeature
 	bool IsActive() const { return loaded && session.load(std::memory_order_acquire) == SessionState::Active; }
 	/** @brief Reports whether native LLF owns light production for this session. */
 	bool UsesNativeLLF() const { return session.load(std::memory_order_acquire) != SessionState::Inactive; }
+	/** @brief Renderer requested at the next boot. Disabled DX12 retains the last choice. */
+	DX12Native::RendererMode GetPreferredMode() const { return modeSettings.mode; }
+	void SetPreferredMode(DX12Native::RendererMode mode) { modeSettings.mode = mode; }
+	DX12Native::RendererMode GetSelectedMode() const;
+	/** @brief Session mode latched before any replacement features load. */
+	DX12Native::RendererMode GetActiveMode() const;
+	bool ExecutesRaytracedIllumination() const { return IsActive() && GetActiveMode() == DX12Native::RendererMode::RaytracedIllumination; }
+	DX12::IlluminationSettings GetIlluminationSettings() const { return illumination.load(std::memory_order_relaxed); }
+	/** @brief Whether interiors should trace direct light now. Outdoor cells still use shadow maps. */
+	bool WantsDirectLighting() const;
+	/** @brief Whether traced visibility stands in for every shadow map this frame. */
+	bool ReplacesShadowMaps() const;
+	/** @brief Share of the game's ambient and unshadowed directional light that remains while traced light replaces it. */
+	float AuthoredFill() const;
 	/** @brief Draws the feature settings. */
 	void DrawSettings() override;
 	/** @brief Draws the custom boot UI when the feature is unloaded. */
@@ -95,6 +119,11 @@ struct DX12Control final : OverlayFeature
 	void PostPostLoad() override;
 	/** @brief Initializes data after the game loads. */
 	void DataLoaded() override;
+	/** @brief Rebuild native pipelines on a full shader clear and reuse them across cells. */
+	void ClearShaderCache() override;
+	void ClearShaderCacheScoped() override {}
+	/** @brief Queue watched native bytecode updates for the render thread. */
+	void OnShaderSourceChanged(const std::filesystem::path& path) override;
 	/** @brief Sets up shared resources and feature lighting. */
 	void SetupResources() override;
 	/** @brief Runs the native lighting prepass. */
@@ -113,7 +142,7 @@ struct DX12Control final : OverlayFeature
 	bool WantsRenderPassSkipHook() const override { return UsesNativeLLF(); }
 	/** @brief Reject stale shadow passes before particle collection reads their geometry. */
 	bool RequiresEarlyRenderPassValidation() const override { return UsesNativeLLF(); }
-	/** @brief Skips a shadow-map draw on a cyclic pass chain, or whose geometry or shader property was freed after it was queued. */
+	/** @brief Rejects invalid shadow draws and the original spray on replaced shoreline waves. */
 	bool ShouldSkipRenderPass(const RE::BSRenderPass* pass) override;
 	/** @brief Reports whether the opaque raster ready hook is needed. */
 	bool WantsOpaqueRasterReadyHook() const override { return IsActive(); }
@@ -155,6 +184,10 @@ private:
 	LUID probedAdapter{};
 	NativeLLF::LightingFeature& Lighting();
 	void DrawSimpleSettings();
+	void DrawIlluminationSettings();
+	std::atomic<DX12::IlluminationSettings> illumination{ DX12::IlluminationSettings{} };
+	DX12Native::RendererModeSettings modeSettings;
+	Util::Settings::BootSnapshot<DX12Native::RendererModeSettings> modeBootSnapshot{ DX12Native::kRendererRestartFields };
 	Settings settings;
 	struct Services;
 	std::unique_ptr<Services> services;

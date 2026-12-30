@@ -1,3 +1,4 @@
+#define DIRECT_LIGHTING_CONSUMER
 #include "Common/FrameBuffer.hlsli"
 #include "ScreenSpacePhysicalParticles/ColorCompat.hlsli"
 #include "ScreenSpacePhysicalParticles/Core/DeferredPixelOutput.hlsli"

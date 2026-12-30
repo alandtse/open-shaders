@@ -50,7 +50,7 @@ namespace ClusteredLighting
 	struct alignas(16) PerFrame
 	{
 		float WaterContactShadowStrength;  // 0: water does not trace local contact shadows
-		uint padContact;
+		uint IlluminationScale;
 		uint32_t ShadowMapSlots;  // total shadow map texture-array capacity
 		// Removing this shifts ClusterSize off its required 16-byte boundary and the GPU reads
 		// the cluster config from the wrong offsets. SharedData::LightLimitFixSettings mirrors it.
@@ -64,7 +64,10 @@ namespace ClusteredLighting
 		float SoftShadowScale;
 		uint TexelSizedSunShadows;
 		uint SmoothSunShadowEdges;
-		uint pad0[2];
+		float WaterReflectionStrength;
+		uint32_t ReflectionControls;  // FP16 gloss adjustment and minimum gloss for opaque reflections
+
+		bool operator==(const PerFrame&) const = default;
 	};
 	static_assert(alignof(PerFrame) == 16 && sizeof(PerFrame) % 16 == 0);
 	// Compile-time size lock catches CPU/GPU cbuffer layout drift. STATIC_ASSERT_ALIGNAS_16

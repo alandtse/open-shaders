@@ -3,16 +3,28 @@
 #include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Buffer.h"
 #include "Features/DX12/DX12NativeClusters.h"
+#include "Features/DX12/IlluminationSettings.h"
 #include "Utils/ClusteredLightData.h"
 #include "Utils/Game.h"
 #include "Utils/LastUpload.h"
 
+#include <DirectXPackedVector.h>
 #include <array>
 #include <memory>
 
 namespace NativeLLF
 {
 	struct Frame;
+
+	/** @brief Publish the receiver grid and material controls independently of local light availability. */
+	inline void SetIllumination(ClusteredLighting::PerFrame& frame, const DX12::IlluminationSettings& settings)
+	{
+		constexpr float kUseRasterWater = -1.0f;
+		frame.IlluminationScale = 1;
+		frame.WaterReflectionStrength = settings.enableReflections && settings.waterReflections ? settings.waterReflectionStrength : kUseRasterWater;
+		const float minimumGloss = settings.MinimumReflectionGloss(DX12::WorkloadBudget().AppliedPressure());
+		frame.ReflectionControls = DirectX::PackedVector::XMHALF2(settings.reflectionGlossiness, minimumGloss).v;
+	}
 
 	/** @brief Owns native clustered-light delivery and per-geometry scene lighting. */
 	class LightingRenderer

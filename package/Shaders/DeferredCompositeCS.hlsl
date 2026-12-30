@@ -31,8 +31,16 @@ Texture2D<float> DepthTexture : register(t4);
 Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t4);
 #endif
 
-#if defined(DYNAMIC_CUBEMAPS)
+#if defined(DYNAMIC_CUBEMAPS) || defined(RAYTRACED_ILLUMINATION)
 Texture2D<float3> ReflectanceTexture : register(t5);
+#endif
+
+#if defined(RAYTRACED_ILLUMINATION)
+#	include "Common/ResolveIllumination.hlsli"
+Texture2D<uint> CoverageDepth : register(t12);
+#endif
+
+#if defined(DYNAMIC_CUBEMAPS)
 TextureCube<float3> EnvTexture : register(t6);
 TextureCube<float3> EnvReflectionsTexture : register(t7);
 
@@ -137,7 +145,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		diffuseColor = Color::SceneGammaToLinear(diffuseColor);
 	float3 specularColor = PreExposure::Decode(SpecularTexture[dispatchID.xy]);
 	float3 albedo = AlbedoTexture[dispatchID.xy];
-#if defined(SSGI) || defined(DEBUG)
+#if defined(SSGI) || defined(RAYTRACED_ILLUMINATION) || defined(DEBUG)
 	const bool subsurfaceSkin = MasksTexture[dispatchID.xy].x > 0.0;
 	const float masks2AO = 1.0 - Masks2Texture[dispatchID.xy].x;
 	if (subsurfaceSkin)
@@ -221,6 +229,36 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #endif
 
 	float3 color = linDiffuseColor + specularColor;
+
+#if defined(RAYTRACED_ILLUMINATION)
+	const float3 eye = mul(FrameBuffer::CameraViewInverse[eyeIndex], float4(0, 0, 0, 1)).xyz;
+	const float rasterDistance = depth == FrameBuffer::FarPlaneDepth() ? 0 : length(positionWS.xyz - eye);
+	const uint reflectionControls = SharedData::lightLimitFixSettings.ReflectionControls;
+	const float rayGloss = RaytracedIllumination::ReflectionGloss(glossiness, reflectionControls);
+	const float3 materialReflectance = ReflectanceTexture[dispatchID.xy];
+	const float reflectionWeight = RaytracedIllumination::OpaqueReflectionWeight(materialReflectance, rayGloss, reflectionControls);
+	const float3 rayReflectance = materialReflectance * reflectionWeight;
+	if (any(albedo > 0) || any(rayReflectance > 0)) {
+		const RaytracedIllumination::Lighting light = RaytracedIllumination::Resolve(dispatchID.xy, normalWS, rayGloss, rasterDistance, reflectionWeight > 0);
+		const float3 receiver = Color::IrradianceToLinear(albedo / Color::PBRLightingScale);
+		// Masks.z carries raster ambient luminance. Never occlude the direct or specular terms.
+		if (light.occlusion > 0) {
+			const float3 ambient = Color::Ambient(max(0, SharedData::GetAmbient(normalWS))) * albedo;
+			const float luminance = Color::RGBToYCoCg(ambient).x;
+			const float3 contribution = min(max(0, diffuseColor), ambient * saturate(MasksTexture[dispatchID.xy].z / max(luminance, EPSILON_DIVISION)));
+			const float vertexAO = subsurfaceSkin ? 1 : masks2AO;
+			const float visibility = saturate((1 - light.occlusion) / max(vertexAO, EPSILON_DIVISION));
+			color -= Color::IrradianceToLinear(contribution) * (1 - MultiBounceAO(saturate(receiver), visibility));
+		}
+		color += light.diffuse * receiver;
+
+		if (reflectionWeight > 0 && all(isfinite(positionWS.xyz))) {
+			const float3 reflected = reflect(normalize(positionWS.xyz), normalWS);
+			const float3 fallback = Color::IrradianceToLinear(Color::Ambient(max(0, SharedData::GetAmbient(reflected))) * Color::ReflectionNormalisationScale);
+			color += rayReflectance * (light.specular.rgb + fallback * (1.0f - saturate(light.specular.a)));
+		}
+	}
+#endif
 
 #if defined(DYNAMIC_CUBEMAPS)
 
@@ -403,6 +441,20 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		}
 	}
 
+#if defined(RAYTRACED_ILLUMINATION)
+	uint2 coverageSize;
+	CoverageDepth.GetDimensions(coverageSize.x, coverageSize.y);
+	[branch] if (all(dispatchID.xy < coverageSize))
+	{
+		const float primary = abs(asfloat(CoverageDepth[dispatchID.xy]));
+		if (!primary)
+			color = rasterDistance ? float3(1, 0, 1) : 0;
+		else if (IlluminationReceiver::Matches(rasterDistance, primary))
+			color = float3(0, 0.7f, 0.2f);
+		else
+			color = rasterDistance && primary > rasterDistance ? float3(1, 0.15f, 0) : float3(0, 0.5f, 1);
+	}
+#endif
 	MainRW[dispatchID.xy] = float4(PreExposure::Encode(color), 1.0);
 	NormalTAAMaskSpecularMaskRW[dispatchID.xy] = float4(GBuffer::EncodeNormalVanilla(normalVS), 0.0, 0.0);
 }

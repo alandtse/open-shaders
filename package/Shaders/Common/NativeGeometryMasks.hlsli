@@ -14,8 +14,12 @@ namespace DX12Native
 	NATIVE_MASK_CONST kRuntimeCaster = 0x08u;
 	NATIVE_MASK_CONST kDynamicReceiver = 0x10u;
 	NATIVE_MASK_CONST kDynamicCaster = 0x20u;
+	NATIVE_MASK_CONST kIlluminationReceiver = 0x40u;
+	NATIVE_MASK_CONST kTranslucentCaster = 0x80u;
 	NATIVE_MASK_CONST kStaticReceivers = kPreparedReceiver | kRuntimeReceiver;
 	NATIVE_MASK_CONST kStaticCasters = kPreparedCaster | kRuntimeCaster;
+	NATIVE_MASK_CONST kIlluminationGeometry = kStaticReceivers | kStaticCasters | kIlluminationReceiver;
+	NATIVE_MASK_CONST kMovingGeometry = kDynamicReceiver | kDynamicCaster;
 	NATIVE_MASK_CONST kAllCasters = kStaticCasters | kDynamicCaster;
 #undef NATIVE_MASK_CONST
 #ifdef __cplusplus

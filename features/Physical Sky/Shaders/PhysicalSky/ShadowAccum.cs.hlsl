@@ -9,6 +9,7 @@
 #define PS_ENABLE_DIRLIGHT_TRANSMITTANCE
 #define PS_LINEAR_SHADOW_SAMPLER
 #define CLOUD_SHADOW_REGISTER t4
+#define DIRECT_LIGHTING_CONSUMER
 #include "Common/FrameBuffer.hlsli"
 #include "Common/Random.hlsli"
 Texture3D<float> TexShadowVolume : register(t5);

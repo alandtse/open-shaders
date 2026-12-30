@@ -1157,6 +1157,7 @@ void ExponentialHeightFog::Prepass()
 			context->CSSetShaderResources(0, 5, srvs);
 			context->CSSetShaderResources(35, uint32_t(localLightSrvs.size()), localLightSrvs.data());
 			context->CSSetShaderResources(98, 1, &directionalShadowLightData);
+			ClusteredLighting::BindTracedVisibilityCompute(context);
 			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 			if (p.lightScatteringCS) {
 				context->CSSetShader(p.lightScatteringCS, nullptr, 0);

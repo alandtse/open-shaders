@@ -31,6 +31,17 @@
 #include "Common/VR.hlsli"
 #include "Common/VegetationMotion.hlsli"
 
+#if defined(RAYTRACED_ILLUMINATION) && defined(ENVMAP) && !defined(VR) && !defined(TRUE_PBR)
+#	if defined(VSHADER) && defined(SKINNED) && defined(VC)
+#		define SHORE_WAVE_VERTEX
+#		include "Common/NativeShoreWave.hlsli"
+#	elif defined(PSHADER) && !defined(MODELSPACENORMALS)
+#		define SHORE_WAVE_PIXEL
+#		include "Common/NativeShoreWave.hlsli"
+#		include "Common/NativeWaterWaves.hlsli"
+#	endif
+#endif
+
 #if defined(VSHADER)
 #	include "Common/TreeWind.hlsli"
 #endif
@@ -454,6 +465,22 @@ VS_OUTPUT main(VS_INPUT input)
 			previousTreeWindSample.trunkVelocity.xy, previousTreeBendNormalTransform);
 	}
 
+#	if defined(SHORE_WAVE_VERTEX)
+	const bool shoreWave = (Permutation::ExtraFeatureDescriptor & kIlluminationShoreWave) != 0;
+	float2 waveUV = 0;
+	[branch] if (shoreWave)
+	{
+		const bool curved = (Permutation::ExtraFeatureDescriptor & kIlluminationCurvedShore) != 0;
+		const NativeShoreWave::Strip strip = NativeShoreWave::GetStrip(input.Position.xy, curved);
+		// The root stays at the shoreline while the skinned vertices rise and fall.
+		const float scale = max(Permutation::ShoreWaveScale, EPSILON_DIVISION);
+		const float plane = Permutation::ShoreWaveWorldZ - BonesPivot[eyeIndex].z;
+		const float previousPlane = Permutation::ShoreWaveWorldZ - PreviousBonesPivot[eyeIndex].z;
+		waveUV = NativeShoreWave::Roll(worldPosition.xyz, plane, scale, strip, worldMatrix);
+		NativeShoreWave::Roll(previousWorldPosition.xyz, previousPlane, scale, strip, previousWorldMatrix);
+	}
+#	endif
+
 	float4 viewPos;
 #	if defined(SKINNED)
 	viewPos = mul(ViewProj[eyeIndex], worldPosition);
@@ -479,6 +506,10 @@ VS_OUTPUT main(VS_INPUT input)
 #	endif
 
 	float2 uv = input.TexCoord0.xy * TexcoordOffset.zw + TexcoordOffset.xy;
+#	if defined(SHORE_WAVE_VERTEX)
+	if (shoreWave)
+		uv = waveUV;
+#	endif
 #	if defined(LANDSCAPE)
 	vsout.TexCoord0.zw = (uv * 0.010416667.xx + LandBlendParams.xy) * float2(1, -1) + float2(0, 1);
 #	elif defined(PROJECTED_UV) && !defined(SKINNED)
@@ -1191,6 +1222,16 @@ float3 GetWorldMapBaseColor(float3 originalBaseColor, float3 rawBaseColor, float
 #	endif
 
 #	include "Common/LightingCommon.hlsli"
+#	if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED) && !defined(TRUE_PBR)
+#		include "Common/RaytracedIllumination.hlsli"
+#	endif
+#	if defined(RAYTRACED_ILLUMINATION) && !defined(DEFERRED)
+#		include "Common/ForwardIllumination.hlsli"
+#	endif
+#	if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED) && !defined(TRUE_PBR) && !defined(SKINNED) && !defined(SKIN) && !defined(EYE) && !defined(HAIR) && !defined(WORLD_MAP)
+#		define ILLUMINATION_WINTER
+#		include "Common/IlluminationWinter.hlsli"
+#	endif
 #	ifdef SSPP_ACTOR_COATINGS
 #		include "ScreenSpacePhysicalParticles/Actors/ActorCoatingMaterial.hlsli"
 #	endif
@@ -1840,6 +1881,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 	float3 viewPosition = mul(FrameBuffer::CameraView[eyeIndex], float4(input.WorldPosition.xyz, 1)).xyz;
 	float3 viewDirection = -normalize(input.WorldPosition.xyz);
+#	if defined(SHORE_WAVE_PIXEL)
+	const bool shoreWave = (Permutation::ExtraFeatureDescriptor & kIlluminationShoreWave) != 0;
+	float3 waveNormal = 0;
+#	endif
 #	if defined(TRUE_PBR)
 	const bool isFoliage = PBR::IsFoliageMaterial(PBRFlags);
 	const bool isThinSurface = PBR::IsThinSurfaceMaterial(PBRFlags);
@@ -2163,6 +2208,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		                                  mipSample.w < (1.0 - kMaskEpsilon);
 		if (grayscaleMask && !solidBlackHeightMask)
 			complexMaterial = false;
+#			if defined(SHORE_WAVE_PIXEL)
+		if (shoreWave)
+			complexMaterial = false;
+#			endif
 
 		if (complexMaterial) {
 			if (envMaskSample.w > kMaskEpsilon && envMaskSample.w < (1.0 - kMaskEpsilon)) {
@@ -2480,6 +2529,22 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	}
 #		endif
 	normal = normalColor;
+#		if defined(SHORE_WAVE_PIXEL)
+	[branch] if (shoreWave)
+	{
+		const float2 xy = input.WorldPosition.xy + SharedData::GetWorldEyePosition(eyeIndex).xy;
+		const NativeShoreWave::Profile profile = NativeShoreWave::Evaluate(input.TexCoord0.xy, xy, SharedData::Timer);
+		const float4 water = NativeShoreWave::Surface(profile, viewDirection);
+		const float4 foam = NativeShoreWave::Foam(profile, input.TexCoord0.xy, xy, viewDirection, SharedData::Timer);
+		const float4 wave = NativeShoreWave::Composite(water, foam);
+		const float3 ripple = NativeWaterNormal(xy, length(input.WorldPosition.xyz), SharedData::Timer);
+		waveNormal = NativeShoreWave::Normal(profile, input.WorldPosition.xy, Permutation::ShoreWaveScale, ripple);
+		baseColor = float4(Color::Diffuse(wave.rgb), wave.a);
+		input.Color.rgb = 1;
+		normal = float4(0.5, 0.5, 1, NativeShoreWave::gloss);
+		shininess = NativeShoreWave::shininess;
+	}
+#		endif
 #		if defined(TRUE_PBR)
 	MESH_TV_SAMPLE_BIAS(rawRMAOS, TexRMAOSSampler, SampRMAOSSampler, diffuseUv, false);
 	rawRMAOS *= float4(PBRParams1.x, 1, 1, PBRParams1.z);
@@ -2835,6 +2900,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float3x3 tbnTr = ReconstructTBN(input.WorldPosition.xyz, worldNormal, screenUV);
 #	else
 	float3 worldNormal = normalize(mul(tbn, normal.xyz));
+#		if defined(SHORE_WAVE_PIXEL)
+	if (shoreWave)
+		worldNormal = waveNormal;
+#		endif
 #		if defined(TREE_ANIM) && !defined(TRUE_PBR) && !defined(VR)
 #			if defined(SNOW_COVER)
 #				define TREE_SNOW_COVERAGE_NORMAL
@@ -3002,6 +3071,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			projectedMaterialWeight = 1;
 			projection.material.BaseColor = Color::AuthoredColor(ProjectedUVParams2.xyz * max(0, ProjectedColorScale));
 #			else
+#				if defined(ILLUMINATION_WINTER)
+			projectedMaterialWeight = 1.0f;
+#				endif
 			baseColor.xyz = Color::AuthoredColor(ProjectedUVParams2.xyz);
 #				if !defined(TRUE_PBR)
 			baseColor.xyz = Color::EnbColorPow(baseColor.xyz);
@@ -3330,6 +3402,16 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	material.F0 = max((enableVanillaFresnel ? SharedData::vanillaFresnelSettings.MinF0 : 0.0), material.F0 * SharedData::vanillaFresnelSettings.BaseF0Multiplier);
 	const float3 baseF0 = material.F0;
 #		endif  // VANILLA_FRESNEL
+#		if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED)
+#			if defined(VANILLA_FRESNEL)
+	if (!enableVanillaFresnel)
+#			endif
+	{
+		const float minimumRoughness = 0.045f;
+		material.F0 = RaytracedIllumination::LegacyF0(material.SpecularColor, material.Glossiness);
+		material.Roughness = clamp(ShininessToRoughness(material.Shininess), minimumRoughness, 1.0f);
+	}
+#		endif
 #		if defined(EM_LOD_TERRAIN)
 	material.F0 = lerp(material.F0, pagePbrF0, pagePbrWeight);
 	material.Roughness = lerp(material.Roughness, pagePbrRoughness, pagePbrWeight);
@@ -3378,6 +3460,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 #	if defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)
 	float envMask = EnvmapData.x * MaterialData.x;
+#		if defined(SHORE_WAVE_PIXEL)
+	if (shoreWave)
+		envMask = 0;
+#		endif
 
 #		if defined(PBR_MATO)
 	float3 envNormal = baseWorldNormal;
@@ -3398,7 +3484,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float3 envColor = 0.0;
 
 	if (envMask > 0.0) {
-#		if defined(DYNAMIC_CUBEMAPS)
+#		if defined(DYNAMIC_CUBEMAPS) || (defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED))
 		uint2 envSize;
 		TexEnvSampler.GetDimensions(envSize.x, envSize.y);
 
@@ -3503,8 +3589,32 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 
 		if (!dynamicCubemap) {
+#		if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED)
+#			if !defined(TRUE_PBR)
+#				if defined(EYE)
+			const float eyeF0 = 0.08f;
+			const float eyeRoughness = 0.1f;
+#					if defined(VANILLA_FRESNEL)
+			if (!enableVanillaFresnel || !SharedData::vanillaFresnelSettings.EnableEyeSpecialHandling)
+#					endif
+				material.F0 = saturate(eyeF0 * envMask);
+			material.Roughness = eyeRoughness;
+#				else
+			float environmentF0 = 1.0f;
+#					if defined(VANILLA_FRESNEL)
+			if (enableVanillaFresnel)
+				environmentF0 = saturate(SharedData::vanillaFresnelSettings.CubemapToF0Multiplier);
+#					endif
+			material.F0 = lerp(material.F0, environmentF0, saturate(envMask));
+			const float defaultEnvironmentRoughness = 1.0f / 8.0f;
+			if (!hasSpecular)
+				material.Roughness = defaultEnvironmentRoughness;
+#				endif
+#			endif
+#		else
 			float3 envColorBase = Color::CompensateConvertedColor(Color::SkyrimGammaToLinear(TexEnvSampler.Sample(SampEnvSampler, envSamplingPoint).xyz));
 			envColor = envColorBase.xyz * envMask;
+#		endif
 		}
 	}
 
@@ -3681,6 +3791,24 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		material.BaseColor *= snowFactor + (1 - snowFactor) * lodLandNoiseMultiplier;
 #		endif
 #	endif  // SNOW_COVER
+
+#	if defined(ILLUMINATION_WINTER)
+#		if defined(LANDSCAPE)
+	const float paintedSnow = saturate(dot(input.LandBlendWeights1, LandscapeTexture1to4IsSnow) +
+									   dot(input.LandBlendWeights2.xy, LandscapeTexture5to6IsSnow.xy));
+#		else
+	const bool baseSnow = (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::BaseObjectIsSnow) ||
+	                      (Permutation::ExtraFeatureDescriptor & kIlluminationSnow);
+	const float paintedSnow = baseSnow ? 1.0f : ((Permutation::ExtraFeatureDescriptor & kIlluminationProjectedSnow) ? projectedMaterialWeight : 0.0f);
+#		endif
+#		if defined(SNOW_COVER)
+	const float weatherSnow = saturate(snowFactor);
+#		else
+	const float weatherSnow = 0.0f;
+#		endif
+	IlluminationWinter::Apply(material, worldNormal, input.WorldPosition.xyz, eyeIndex, paintedSnow, weatherSnow);
+	screenSpaceNormal = normalize(FrameBuffer::WorldToView(worldNormal, false, eyeIndex));
+#	endif
 
 #	if defined(LANDSCAPE) && defined(SNOW_DEFORMATION)
 	[branch] if (input.LandBlendWeights2.z > 0.0 || authoredSnowCompaction > 0.0)
@@ -3940,6 +4068,24 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, worldPositionOffset, eyeIndex, true);
 	}
 
+#	if defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
+	const bool tracedDirectLight = inWorld && !inReflection && DirectLighting::IsActive();
+#	else
+	const bool tracedDirectLight = false;
+#	endif
+	float4 tracedVisibility = 1.0;
+#	if defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
+	const float3 tracedFaceNormal = DirectLighting::FaceNormal(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz), vertexNormal.xyz);
+	float tracedMicroShadows = 0.0;
+	[branch] if (tracedDirectLight)
+	{
+		float3 tracedSunTint;
+		tracedVisibility = DirectLighting::SampleSurface(uint2(input.Position.xy), input.WorldPosition.xyz, input.WorldPosition.xyz + worldPositionOffset, LightLimitFix::FirstPerson, tracedSunTint);
+		dirLightColor *= ShadowSampling::HasDirectionalShadows() ? tracedSunTint : DirectLighting::AuthoredFill();
+		tracedMicroShadows = DirectLighting::MicroShadowStrength();
+	}
+#	endif
+
 	float dirLightAngle = dot(worldNormal.xyz, DirLightDirection.xyz);
 
 	float3 refractedDirLightDirection = DirLightDirection;
@@ -3954,7 +4100,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	// Interior Sun mapped windows: the sun reaches a receiver only through an open pane
 	// rasterized into the window entry map of its cascade.
 	float windowVisibility = 1.0;
-	const bool hasWindowShadows = SharedData::InInterior && SharedData::HasDirectionalShadows && WindowShadow::AnyActive();
+	const bool hasWindowShadows = SharedData::InInterior && SharedData::HasDirectionalShadows && !tracedDirectLight && WindowShadow::AnyActive();
 	if (hasWindowShadows) {
 		DirectionalShadowLightData sun = DirectionalShadowLights[0];
 		float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(input.WorldPosition.xyz, eyeIndex));
@@ -4028,56 +4174,69 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	// the bare !InInterior gate, so Interior Sun cells reach the LLF cascade + engine-mask
 	// sampling path. Without this, interior scenes with active Interior Sun render with
 	// zero directional contribution and no sun shadow.
-	[branch] if (inWorld && !inReflection && ShadowSampling::HasDirectionalShadows()
+	[branch] if (inWorld && !inReflection && !tracedDirectLight && ShadowSampling::HasDirectionalShadows()
 #	if !(defined(TREE_ANIM) && defined(LIGHT_LIMIT_FIX) && defined(DEFERRED))
 	             && windowVisibility > 0
 #	endif
 	)
 	{
+#	if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
+		float tracedDirectional;
+		[branch] if (!LightLimitFix::FirstPerson && NativeDirectionalShadow(uint2(input.Position.xy), length(viewPosition), tracedDirectional))
+		{
+			dirDetailedShadow = dirSoftShadow = tracedDirectional;
+			nativeContactWeight = 0;
+		}
+		else
+		{
+#	endif
 #	if !defined(LOD)
-		// On non-deferred passes, use the cheaper VSM shadows if available
+			// On non-deferred passes, use the cheaper VSM shadows if available
 #		if defined(LIGHT_LIMIT_FIX) && (defined(DEFERRED) || !defined(VOLUMETRIC_SHADOWS))
 #			if defined(DEFERRED) && (defined(VOLUMETRIC_SHADOWS) || defined(TREE_ANIM))
-		float llfDirectionalCoverage = 0.0;
-		dirDetailedShadow = LightLimitFix::GetDirectionalShadowWithNormal(input.WorldPosition.xyz, worldPositionWS, sunShadowNormal, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
+			float llfDirectionalCoverage = 0.0;
+			dirDetailedShadow = LightLimitFix::GetDirectionalShadowWithNormal(input.WorldPosition.xyz, worldPositionWS, sunShadowNormal, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
 #				if defined(TREE_ANIM)
-		foliageDirectionalShadowScale = Foliage::GetDirectionalShadowScale(dirDetailedShadow, llfDirectionalCoverage);
+			foliageDirectionalShadowScale = Foliage::GetDirectionalShadowScale(dirDetailedShadow, llfDirectionalCoverage);
 #				endif
 #			else
-		float llfDirectionalCoverage;
-		dirDetailedShadow = LightLimitFix::GetDirectionalShadowWithNormal(input.WorldPosition.xyz, worldPositionWS, sunShadowNormal, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
+			float llfDirectionalCoverage;
+			dirDetailedShadow = LightLimitFix::GetDirectionalShadowWithNormal(input.WorldPosition.xyz, worldPositionWS, sunShadowNormal, rotationMatrix, eyeIndex, llfDirectionalCoverage, nativeContactWeight);
 #			endif
 #		elif !defined(LIGHT_LIMIT_FIX)
-		if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) {
-			dirDetailedShadow = shadowColor.x;
-			if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow)
-				detailedWindowWeight = 1.0;
-		}
+			if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) {
+				dirDetailedShadow = shadowColor.x;
+				if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow)
+					detailedWindowWeight = 1.0;
+			}
 #		endif  // LIGHT_LIMIT_FIX
 
 #		if defined(VOLUMETRIC_SHADOWS)
-		float vsmDetailedShadow = 1.0;
-		dirSoftShadow = VolumetricShadows::GetVSMShadow2D(input.WorldPosition.xyz, worldPositionWS, eyeIndex, vsmDetailedShadow);
+			float vsmDetailedShadow = 1.0;
+			dirSoftShadow = VolumetricShadows::GetVSMShadow2D(input.WorldPosition.xyz, worldPositionWS, eyeIndex, vsmDetailedShadow);
 #			if defined(LIGHT_LIMIT_FIX) && defined(DEFERRED)
-		dirSoftShadow = lerp(dirSoftShadow, max(dirSoftShadow, dirDetailedShadow), llfDirectionalCoverage);
+			dirSoftShadow = lerp(dirSoftShadow, max(dirSoftShadow, dirDetailedShadow), llfDirectionalCoverage);
 #			elif !defined(LIGHT_LIMIT_FIX)
-		dirSoftShadow = max(dirSoftShadow * windowVisibility, dirDetailedShadow * detailedWindowWeight);
-		softWindowWeight = 1.0;
+			dirSoftShadow = max(dirSoftShadow * windowVisibility, dirDetailedShadow * detailedWindowWeight);
+			softWindowWeight = 1.0;
 #			else
-		dirSoftShadow = max(dirSoftShadow, dirDetailedShadow);
+			dirSoftShadow = max(dirSoftShadow, dirDetailedShadow);
 #			endif
 
 #			if !defined(LIGHT_LIMIT_FIX)
-		if (!(Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir))
-			dirDetailedShadow = vsmDetailedShadow;
+			if (!(Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir))
+				dirDetailedShadow = vsmDetailedShadow;
 #			elif !(defined(DEFERRED))
-		dirDetailedShadow = vsmDetailedShadow;
+			dirDetailedShadow = vsmDetailedShadow;
 #			endif
 
 #		elif !defined(VOLUMETRIC_SHADOWS)
-		dirSoftShadow = dirDetailedShadow;
-		softWindowWeight = detailedWindowWeight;
+			dirSoftShadow = dirDetailedShadow;
+			softWindowWeight = detailedWindowWeight;
 #		endif  // VOLUMETRIC_SHADOWS
+#	endif
+#	if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
+		}
 #	endif
 	}
 #	if !defined(DEFERRED)
@@ -4086,6 +4245,8 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		dirDetailedShadow = dirVSMDetailedShadow;
 	}
 #	endif
+	if (tracedDirectLight && ShadowSampling::HasDirectionalShadows())
+		dirDetailedShadow = dirSoftShadow = tracedVisibility.a;
 
 #	if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
 	if (!SharedData::InInterior) {
@@ -4157,6 +4318,26 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif  // LANDSCAPE
 	}
 #	endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
+
+#	if defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX) && !defined(TRUE_PBR) && !defined(MODELSPACENORMALS) && !defined(HAIR) && !defined(TREE_ANIM)
+#		define TRACED_NORMAL_SHADOWS
+	// A height map already shades these bumps, so the normal map must not shade them again.
+	bool heightShadows = false;
+#		if defined(EMAT)
+	if (SharedData::extendedMaterialSettings.EnableShadows) {
+#			if defined(LANDSCAPE)
+		heightShadows = hasTerrainShadowBase;
+#			elif defined(PARALLAX)
+		heightShadows = SharedData::extendedMaterialSettings.EnableParallax;
+#			elif defined(EMAT_ENVMAP)
+		heightShadows = complexMaterialParallax;
+#			endif
+	}
+#		endif
+	const float tracedNormalShadows = heightShadows ? 0.0 : tracedMicroShadows;
+	if (tracedNormalShadows > 0.0)
+		dirDetailedShadow *= DirectLighting::MicroShadow(worldNormal.xyz, vertexNormal.xyz, DirLightDirection, tracedNormalShadows);
+#	endif
 
 #	if defined(CS_HAIR_SHADING)
 	if (SharedData::hairSpecularSettings.Enabled) {
@@ -4440,13 +4621,16 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		else
 
 	uint numClusteredLights = 0;
-	uint totalLightCount = LightLimitFix::NumStrictLights;
+	// Traced visibility covers every lamp around the viewmodel, not only the few the engine assigns to it.
+	const bool tracedViewmodel = tracedDirectLight && LightLimitFix::FirstPerson;
+	const uint strictLightCount = tracedViewmodel ? 0 : LightLimitFix::NumStrictLights;
+	uint totalLightCount = strictLightCount;
 	uint clusterIndex = 0;
 	uint lightOffset = 0;
-	// The viewmodel has no meaningful cluster cell, so it takes StrictLights
-	// exclusively -- mixing in the grid would re-add unrelated distant lights.
+	// Without traced visibility the viewmodel takes StrictLights exclusively --
+	// mixing in the grid would re-add lights that walls should block.
 #			if defined(NATIVE_LLF)
-	[branch] if (inWorld && !LightLimitFix::FirstPerson && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
+	[branch] if (inWorld && (!LightLimitFix::FirstPerson || tracedViewmodel) && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
 	{
 		LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 #			else
@@ -4464,7 +4648,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			endif
 
 #			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-	const uint2 localContactSize = ScreenSpaceShadows::GetLocalContactSize();
+	const uint2 localContactSize = tracedDirectLight ? 0 : ScreenSpaceShadows::GetLocalContactSize();
 	const uint localContactMask = localContactSize.x > 0 ? LightLimitFix::LightFlags::ContactShadow : 0;
 	float localContactVisibility = 1.0;
 	float3 contactFaceNormal = 0.0;
@@ -4480,7 +4664,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			endif
 
 #			if defined(NATIVE_LLF)
-	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), totalLightCount > 0 && inWorld && !inReflection && !LightLimitFix::FirstPerson);
+	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), totalLightCount > 0 && inWorld && !inReflection && !tracedDirectLight && !LightLimitFix::FirstPerson, length(viewPosition));
 #			else
 	const float3 shadowPositionWS = worldPositionWS + (localShadowPosition - input.WorldPosition.xyz);
 #			endif
@@ -4488,14 +4672,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	{
 		LightLimitFix::Light light;
 		float lightShadow = 1.0;
-		if (lightIndex < LightLimitFix::NumStrictLights) {
+		if (lightIndex < strictLightCount) {
 			light = LightLimitFix::StrictLights[lightIndex];
 		} else {
 #			if defined(NATIVE_LLF)
-			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (lightIndex - LightLimitFix::NumStrictLights));
+			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (lightIndex - strictLightCount));
 			light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
 #			else
-			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (lightIndex - LightLimitFix::NumStrictLights)];
+			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (lightIndex - strictLightCount)];
 			light = LightLimitFix::lights[clusteredLightIndex];
 #			endif
 
@@ -4519,7 +4703,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			continue;
 
 		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
-		float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * light.fade;
+		float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * light.fade * tracedVisibility.rgb;
 		float3 normalizedLightDirection = normalize(lightDirection);
 
 #			if defined(SKYLIGHTING)
@@ -4570,8 +4754,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 		float parallaxShadow = 1;
 
-#			if !defined(NATIVE_LLF) && defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
+#			if defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 		[branch] if (
+#				if defined(NATIVE_LLF)
+			tracedMicroShadows > 0.0 && any(tracedVisibility.rgb > 0.0) &&
+#				endif
 			SharedData::extendedMaterialSettings.EnableShadows &&
 			!(light.lightFlags & LightLimitFix::LightFlags::Simple) &&
 			lightAngle > 0.0 &&
@@ -4594,14 +4781,27 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		}
 #			endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 
+#			if defined(TRACED_NORMAL_SHADOWS)
+		if (tracedNormalShadows > 0.0)
+			parallaxShadow = DirectLighting::MicroShadow(worldNormal.xyz, vertexNormal.xyz, normalizedLightDirection, tracedNormalShadows);
+#			endif
+
 		DirectContext pointLightContext;
 		DirectLightingOutput pointLightOutput;
 		float pointLightShadow = lightShadow * parallaxShadow;
 		// Transmission and other soft light keep pointLightShadow: they are lit from behind.
 		float pointLightDetailedShadow = pointLightShadow;
 #			if defined(SCREEN_SPACE_SHADOWS) && defined(DEFERRED)
-		if (lightIndex >= LightLimitFix::NumStrictLights && (light.lightFlags & localContactMask))
+		if (lightIndex >= strictLightCount && (light.lightFlags & localContactMask))
 			pointLightDetailedShadow *= ScreenSpaceShadows::GetLocalContactFaceShadow(contactFaceNormal, normalizedLightDirection);
+#			endif
+#			if defined(NATIVE_LLF) && !defined(MODELSPACENORMALS) && !defined(HAIR) && !defined(TREE_ANIM) && !defined(SOFT_LIGHTING) && !defined(RIM_LIGHTING) && !defined(BACK_LIGHTING)
+#				if defined(TRUE_PBR)
+		if (tracedDirectLight && !thinSurfaceNormals)
+#				else
+		if (tracedDirectLight)
+#				endif
+			pointLightDetailedShadow *= DirectLighting::BumpLimit(worldNormal.xyz, tracedFaceNormal, normalizedLightDirection, tracedVisibility.rgb);
 #			endif
 #			if defined(TRUE_PBR)
 		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, coatWorldNormal, vertexNormal.xyz, refractedViewDirection, viewDirection, refractedLightDirection, normalizedLightDirection, lightColor, pointLightDetailedShadow, pointLightShadow);
@@ -4664,6 +4864,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 	// sRGB by default, linear if LL on
 	float3 emitColor = Color::EmitColor(EmitColor, Permutation::MaterialEmissiveMultiplier);
+#	if defined(SHORE_WAVE_PIXEL)
+	if (shoreWave)
+		emitColor = 0;
+#	endif
 #	if !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 	bool hasGlowmap = (0x3F & (Permutation::PixelShaderDescriptor >> 24)) == Permutation::LightingTechnique::Glowmap;
 #		if defined(TRUE_PBR)
@@ -4838,7 +5042,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 #	if defined(WETNESS_EFFECTS)
 	float3 wetnessReflectance = 0.0;
-#		if defined(DYNAMIC_CUBEMAPS)
+#		if defined(DYNAMIC_CUBEMAPS) || (defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED))
 	if (waterRoughnessSpecular < 1.0)
 		wetnessReflectance = GetWetnessIndirectLobeWeights(indirectLobeWeights, wetnessNormal, waterRoughnessSpecular, indirectContext);
 #		endif
@@ -4851,6 +5055,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 #	endif
 #	if defined(ENVMAP) || defined(MULTI_LAYER_PARALLAX) || defined(EYE)
+#		if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED) && !defined(TRUE_PBR)
+	// Static cubemap replacement already folded the mask into F0.
+	envMask = dynamicCubemap ? envMask : 1.0f;
+#			if defined(SHORE_WAVE_PIXEL)
+	if (shoreWave)
+		envMask = 0;
+#			endif
+#		endif
 #		if defined(VANILLA_FRESNEL)
 	if (!enableVanillaFresnel
 #			if defined(MULTI_LAYER_PARALLAX)
@@ -5057,6 +5269,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		if defined(CAPTURE_REFLECTION_RADIANCE)
 	float3 radianceLinearColor = Color::IrradianceToLinear(radianceColor) + radianceSpecularColor;
 	float3 directLinearColor = color.xyz;
+#		endif
+#		if defined(RAYTRACED_ILLUMINATION) && defined(LIGHT_LIMIT_FIX)
+	[branch] if (inWorld && !inReflection && !LightLimitFix::FirstPerson)
+		color.xyz += ForwardIllumination::Gather(uint2(input.Position.xy), SharedData::GetScreenDepth(input.Position.z)) * Color::IrradianceToLinear(outputAlbedo / Color::PBRLightingScale);
 #		endif
 	float3 specularNormal = worldNormal;
 #		if defined(TRUE_PBR)
@@ -5383,6 +5599,15 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		}
 #		endif  // ANISOTROPIC_ALPHA
 
+#		if defined(SHORE_WAVE_PIXEL)
+		if (shoreWave) {
+			alpha = saturate(baseColor.w * MaterialData.z * input.Color.w);
+			clip(alpha - NativeShoreWave::minimumAlpha);
+#			if defined(DEFERRED) && defined(TERRAIN_BLENDING)
+			blendFactorTerrain = alpha;
+#			endif
+		}
+#		endif
 		psout.Diffuse.w = alpha;
 	}
 #	endif

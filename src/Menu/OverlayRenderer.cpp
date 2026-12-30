@@ -356,7 +356,8 @@ bool OverlayRenderer::ShouldSkipRendering()
 
 	uint32_t effectFailed = EffectManager::GetSingleton().IsInitialized() ? EffectManager::GetSingleton().GetFailedEffectCount() : 0;
 
-	return !(shaderCache->IsCompiling() ||
+	const auto native = SIE::ShaderCache::GetPipelineProgress();
+	return !(shaderCache->IsCompiling() || native.compiling || (native.failed && !hide) ||
 			 s_featureShadersPending ||
 			 Menu::GetSingleton()->IsOpen() ||
 			 Menu::GetSingleton()->openFade > 0.0f ||
@@ -451,6 +452,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 	const float scale = Util::GetUIScale();
 	const float pos = ThemeManager::Constants::OVERLAY_WINDOW_POSITION * scale;
 
+	const auto native = SIE::ShaderCache::GetPipelineProgress();
 	const auto progress = shaderCache->GetTaskProgress();
 	const uint64_t totalShaders = progress.total;
 	const uint64_t compiledShaders = progress.successful;
@@ -460,13 +462,13 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 
 	uint32_t effectFailed = EffectManager::GetSingleton().IsInitialized() ? EffectManager::GetSingleton().GetFailedEffectCount() : 0;
 
-	const ImVec4 accent = (failed && !hide) || effectFailed ? themeSettings.StatusPalette.Error : themeSettings.StatusPalette.InfoColor;
+	const ImVec4 accent = ((failed || native.failed) && !hide) || effectFailed ? themeSettings.StatusPalette.Error : themeSettings.StatusPalette.InfoColor;
 
 	// Feature compiles are routine readout, so they follow the same VR immersion setting.
 	const bool showFeatureProgress = s_featureShadersPending && !(globals::game::isVR && shaderCache->backgroundCompilation &&
 																	Menu::GetSingleton()->GetSettings().HideCompilationHUDInVR);
 
-	if (progress.Pending()) {
+	if (progress.Pending() || native.compiling) {
 		// VR immersion: suppress only the routine background-compile readout; the
 		// blocking-compile path and anything exceptional still show below.
 		const bool hideRoutineHud = globals::game::isVR && shaderCache->backgroundCompilation &&
@@ -481,7 +483,12 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			return;
 		}
 		const float barWidth = ImGui::CalcItemWidth();
-		if (!hideRoutineHud) {
+		if (native.compiling && !progress.Pending()) {
+			const auto ratio = static_cast<float>(native.completed) / static_cast<float>(native.total);
+			const auto count = fmt::format("{}/{}", native.completed, native.total);
+			ImGui::TextUnformatted(T("overlay.compiling_dx12", "Compiling DX12 pipelines"));
+			DrawShaderProgressBar(ratio, barWidth, count.c_str());
+		} else if (!hideRoutineHud) {
 			std::string compilePrefix = shaderCache->backgroundCompilation ? T("overlay.background_prefix", "Background ") : "";
 			std::string shaderStats = shaderCache->GetShaderStatsString(!state->IsDeveloperMode());
 			const auto* title = progress.batch.compiling ?
@@ -545,7 +552,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 				ImGui::Text(T("overlay.slow_shaders", "Slow shaders: %llu (very slow: %llu)"), slow, verySlow);
 			}
 		}
-		if (!shaderCache->backgroundCompilation && shaderCache->menuLoaded) {
+		if (progress.Pending() && !shaderCache->backgroundCompilation && shaderCache->menuLoaded) {
 			const char* skipKeyName = keyIdToString(Menu::GetSingleton()->GetSettings().SkipCompilationKey);
 			auto skipShadersText = std::vformat(
 				T("overlay.skip_compilation", "Press {} to proceed without completing shader compilation. "),
@@ -561,7 +568,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 		return;
 	}
 
-	if ((failed && !hide) || effectFailed) {
+	if (((failed || native.failed) && !hide) || effectFailed) {
 		if (!BeginShaderStatusCard(ImVec2(pos, pos))) {
 			EndShaderStatusCard(accent);
 			return;
@@ -569,6 +576,8 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 
 		if (showFeatureProgress)
 			DrawFeatureShaderProgress(progress.batch.standaloneCompiling);
+		if (native.failed && !hide)
+			ImGui::TextColored(themeSettings.StatusPalette.Error, "%s", T("overlay.dx12_pipeline_failed", "DX12 pipeline preparation failed. Check OpenShaders.log."));
 		DrawShaderCompilationFailures(failed, themeSettings);
 		DrawEffects11Errors(themeSettings);
 

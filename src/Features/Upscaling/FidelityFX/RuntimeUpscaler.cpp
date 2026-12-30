@@ -21,6 +21,7 @@
 #include "../../Upscaling.h"
 #include "../DX12SwapChain.h"
 #include "../RuntimeUpscalerPolicy.h"
+#include "Features/DX12/DX12Control.h"
 #include "Utils/SehGuard.h"
 
 extern ffxFunctions ffxModule;
@@ -692,11 +693,8 @@ FidelityFX::RuntimeCommandContext* FidelityFX::AcquireRuntimeCommandContext()
 
 void FidelityFX::ResetRuntimeCommandContexts()
 {
-	for (auto& commandContext : runtimeCommandContexts) {
-		commandContext.commandList = nullptr;
-		commandContext.commandAllocator = nullptr;
-		commandContext.fenceValue = 0;
-	}
+	for (auto& commandContext : runtimeCommandContexts)
+		commandContext = {};
 	runtimeCommandContextCursor = 0;
 }
 
@@ -917,6 +915,8 @@ bool FidelityFX::EnsureRuntimeUpscalerContexts(uint32_t a_fullRenderWidth, uint3
 		}
 	}
 
+	const bool autoExposure = RuntimeUpscalerPolicy::UseAutoExposure(
+		globals::features::dx12Control.IsActive(), globals::features::upscaling.settings.nativeFsrAutoExposure);
 	const bool needsRecreate =
 		!allContextsValid ||
 		runtimeUpscalerContextCount != a_contextCount ||
@@ -924,7 +924,8 @@ bool FidelityFX::EnsureRuntimeUpscalerContexts(uint32_t a_fullRenderWidth, uint3
 		runtimeUpscalerMaxRenderHeight != a_fullRenderHeight ||
 		runtimeUpscalerMaxDisplayWidth != a_fullDisplayWidth ||
 		runtimeUpscalerMaxDisplayHeight != a_fullDisplayHeight ||
-		runtimeUpscalerRequestedVersion != a_requestedVersion;
+		runtimeUpscalerRequestedVersion != a_requestedVersion ||
+		runtimeUpscalerAutoExposure != autoExposure;
 
 	if (!needsRecreate && runtimeUpscalerContextCount == a_contextCount)
 		return true;
@@ -938,7 +939,9 @@ bool FidelityFX::EnsureRuntimeUpscalerContexts(uint32_t a_fullRenderWidth, uint3
 
 	for (uint32_t i = 0; i < a_contextCount; ++i) {
 		ffx::CreateContextDescUpscale createDesc{};
-		createDesc.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+		createDesc.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
+		if (autoExposure)
+			createDesc.flags |= FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
 		if (globals::features::reverseZ.IsActive())
 			createDesc.flags |= FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
 		createDesc.maxRenderSize = { a_fullRenderWidth, a_fullRenderHeight };
@@ -959,6 +962,7 @@ bool FidelityFX::EnsureRuntimeUpscalerContexts(uint32_t a_fullRenderWidth, uint3
 	runtimeUpscalerMaxDisplayWidth = a_fullDisplayWidth;
 	runtimeUpscalerMaxDisplayHeight = a_fullDisplayHeight;
 	runtimeUpscalerRequestedVersion = a_requestedVersion;
+	runtimeUpscalerAutoExposure = autoExposure;
 
 	uint64_t selectedProviderVersionId = 0;
 	std::string selectedProviderVersionName;
@@ -1245,12 +1249,15 @@ bool FidelityFX::DispatchRuntimeUpscalerSingle(uint32_t a_contextIndex, ID3D11Re
 			};
 			commandList->ResourceBarrier(static_cast<UINT>(beginBarriers.size()), beginBarriers.data());
 
+			auto* exposure = runtimeUpscalerAutoExposure ? nullptr :
+			                                               commandContext->exposure.Prepare(swapChain.d3d12Device.get(), commandList, upscaling.settings.nativeFsrExposure);
+
 			ffx::DispatchDescUpscale dispatchParameters{};
 			dispatchParameters.commandList = commandList;
 			dispatchParameters.color = ffxApiGetResourceDX12(runtimeColorShared[a_contextIndex]->resource.get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
 			dispatchParameters.depth = ffxApiGetResourceDX12(runtimeDepthShared[a_contextIndex]->resource.get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
 			dispatchParameters.motionVectors = ffxApiGetResourceDX12(runtimeMotionShared[a_contextIndex]->resource.get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
-			dispatchParameters.exposure = FfxApiResource({});
+			dispatchParameters.exposure = exposure ? ffxApiGetResourceDX12(exposure, FFX_API_RESOURCE_STATE_COMPUTE_READ) : FfxApiResource{};
 			dispatchParameters.reactive = ffxApiGetResourceDX12(runtimeReactiveShared[a_contextIndex]->resource.get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
 			dispatchParameters.transparencyAndComposition = ffxApiGetResourceDX12(runtimeTransparencyShared[a_contextIndex]->resource.get(), FFX_API_RESOURCE_STATE_COMPUTE_READ);
 			dispatchParameters.output = ffxApiGetResourceDX12(runtimeOutputShared[a_contextIndex]->resource.get(), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_UAV);

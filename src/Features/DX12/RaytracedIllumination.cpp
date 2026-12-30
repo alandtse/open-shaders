@@ -1,0 +1,625 @@
+#include "RaytracedIllumination.h"
+
+#include "../../../package/Shaders/Common/ForwardIllumination.hlsli"
+#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
+#include "../InteriorSun.h"
+#include "../NativeLLF/NativeLLF.h"
+#include "../NativeLLF/NativeLightRenderer.h"
+#include "DX12Control.h"
+#include "DX12GpuRetirement.h"
+#include "DX12NativeAcceleration.h"
+#include "DX12NativeCharacterCasters.h"
+#include "Features/TerrainBlending.h"
+#include "Globals.h"
+#include "GpuPass.h"
+#include "GraphicsBackend.h"
+#include "GraphicsInterop.h"
+#include "IlluminationAtlas.h"
+#include "IlluminationCapture.h"
+#include "IlluminationDenoise.h"
+#include "IlluminationGeometry.h"
+#include "IlluminationLights.h"
+#include "IlluminationMotion.h"
+#include "IlluminationPipeline.h"
+#include "IlluminationRecurrent.h"
+#include "IlluminationRegeneration.h"
+#include "IlluminationSettings.h"
+#include "IlluminationWater.h"
+#include "NativePipelineStartup.h"
+#include "NativeResourceUpload.h"
+#include "State.h"
+#include "Utils/ActiveClusteredLighting.h"
+#include "Utils/AsyncShaderSet.h"
+#include "Utils/D3D.h"
+#include "Utils/TracyZones.h"
+#include "VideoMemoryBudget.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <directx/d3dx12.h>
+#include <stdexcept>
+#include <vector>
+
+namespace DX12Native
+{
+	namespace
+	{
+		constexpr UINT kWaterReflectionSlot = 30;
+		constexpr UINT kWaterAreaSlot = 0;
+		constexpr UINT kCommandSlots = 4;
+		constexpr UINT kInputCount = 2, kOutputCount = 3;
+		enum RootSlot : UINT
+		{
+			StaticScene,
+			MovingScene,
+			Textures,
+			Atlas,
+			StaticHits,
+			MovingHits,
+			Materials,
+			Lights,
+			Camera,
+			StaticAlpha,
+			MovingAlpha,
+			RootCount
+		};
+
+		struct TraceConstants
+		{
+			Matrix viewProjection, inverseViewProjection;
+			float4 adjust, eye;
+			DX12Native::CasterBounds::Packed bounds;
+			uint32_t width, height, stamp, frame;
+			uint32_t flags, staticCount, movingCount, staticTextures;
+			float giStrength, reflectionStrength, giDistance, reflectionDistance;
+			float maxRoughness;
+			uint32_t lightCount, checkerMask, quarterMask;
+		};
+		static_assert(sizeof(TraceConstants) == D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+		static_assert(offsetof(TraceConstants, checkerMask) == 248);
+		constexpr UINT kGeometryStart = kInputCount + kOutputCount + 1;
+
+		struct Targets
+		{
+			UINT width, height;
+			std::unique_ptr<WrappedResource> receivers, cache, diffuse, specular;
+			winrt::com_ptr<ID3D12DescriptorHeap> heap;
+			IlluminationRegeneration regeneration;
+			IlluminationRecurrent recurrent;
+			IlluminationDenoise denoise;
+			IlluminationOutputs outputs;
+			winrt::com_ptr<ID3D12Resource> distances;
+			DX12::IlluminationSettings lastSettings;
+			uint32_t scope = 0;
+			uint64_t geometryRevision = 0, alphaRevision = 0;
+			bool resetHistory = false;
+			bool requestedGuides = false;
+
+			Targets(const GraphicsBackend& backend, UINT w, UINT h, bool guides) :
+				width(w), height(h), requestedGuides(guides)
+			{
+				auto* device = backend.d3d12Device.get();
+				D3D11_TEXTURE2D_DESC desc{};
+				desc.Width = w;
+				desc.Height = h;
+				desc.MipLevels = desc.SampleDesc.Count = 1;
+				desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+				desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+				if (guides) {
+					D3D12_FEATURE_DATA_FORMAT_SUPPORT format{ desc.Format };
+					DX::ThrowIfFailed(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &format, sizeof(format)));
+					if (!(format.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD))
+						throw std::runtime_error("RGBA16F UAV loads are unavailable");
+				}
+				const UINT layers = guides ? kIlluminationRRInputLayers : kIlluminationInputLayers;
+				const uint64_t pixelBytes = 8 * (layers + kOutputCount - (guides ? 0u : 1u));
+				constexpr uint64_t kCacheBytes = sizeof(uint32_t) * kIlluminationCacheLayers * kIlluminationCacheSide * (kIlluminationCacheSide + 1);
+				if (pixelBytes * desc.Width * desc.Height + kCacheBytes > VideoMemoryBudget::Query(device, 0).effectiveBytes)
+					throw std::runtime_error("insufficient local memory for illumination surfaces");
+				const auto wrap = [&](UINT count, const char* name) {
+					desc.ArraySize = count;
+					return std::make_unique<WrappedResource>(desc, backend.d3d11Device.get(), device, name);
+				};
+				receivers = wrap(layers, "RaytracedIllumination::Receivers");
+				diffuse = wrap(1, "RaytracedIllumination::Diffuse");
+				specular = wrap(1, "RaytracedIllumination::Specular");
+				if (guides) {
+					const auto distanceDesc = CD3DX12_RESOURCE_DESC::Tex2D(desc.Format, desc.Width, desc.Height, 1, 1, 1, 0,
+						D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+					distances = Util::CreateNativeResource(device, D3D12_HEAP_TYPE_DEFAULT, distanceDesc,
+						D3D12_RESOURCE_STATE_UNORDERED_ACCESS, L"RaytracedIllumination::HitDistances");
+				}
+				desc.Width = kIlluminationCacheSide;
+				desc.Height = kIlluminationCacheSide + 1;
+				desc.Format = DXGI_FORMAT_R32_UINT;
+				cache = wrap(kIlluminationCacheLayers, "RaytracedIllumination::RadianceCache");
+
+				const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{ D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kInputCount + kOutputCount, D3D12_DESCRIPTOR_HEAP_FLAG_NONE };
+				DX::ThrowIfFailed(device->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(heap.put())));
+				heap->SetName(L"RaytracedIllumination::Descriptors");
+				auto handle = heap->GetCPUDescriptorHandleForHeapStart();
+				const auto step = device->GetDescriptorHandleIncrementSize(heapDesc.Type);
+				for (auto* input : { receivers.get(), cache.get() }) {
+					device->CreateShaderResourceView(input->resource.get(), nullptr, handle);
+					handle.ptr += step;
+				}
+				for (auto* output : { diffuse.get(), specular.get() }) {
+					device->CreateUnorderedAccessView(output->resource.get(), nullptr, nullptr, handle);
+					handle.ptr += step;
+				}
+				D3D12_UNORDERED_ACCESS_VIEW_DESC view{};
+				view.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+				view.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+				device->CreateUnorderedAccessView(distances.get(), nullptr, &view, handle);
+			}
+
+			UINT Groups(UINT axis) const
+			{
+				return (axis + kIlluminationGroup - 1) / kIlluminationGroup;
+			}
+		};
+
+		struct Submission
+		{
+			std::shared_ptr<const TopLevel> scene;
+			std::shared_ptr<const CharacterCasterFrame> moving;
+			std::shared_ptr<Targets> targets;
+			winrt::com_ptr<ID3D12CommandAllocator> allocator;
+			winrt::com_ptr<ID3D12GraphicsCommandList4> list;
+			HitUpload upload;
+			std::shared_ptr<const CutoutSet> cutouts;
+			LampClearances clearances;
+			std::shared_ptr<void> regeneration, recurrent, filter;
+			std::shared_ptr<void> vegetation;
+			D3D12_GPU_VIRTUAL_ADDRESS secondaryScene = 0;
+			uint64_t completion = 0;
+		};
+
+		winrt::com_ptr<ID3D12RootSignature> CreateIndirectRoot(ID3D12Device* device)
+		{
+			winrt::com_ptr<ID3D12RootSignature> root;
+			CD3DX12_DESCRIPTOR_RANGE ranges[4]{};
+			ranges[0].Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kInputCount, 2);
+			ranges[1].Init(D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kOutputCount, 0);
+			ranges[2].Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 9);
+			ranges[3].Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, kHitGeometrySlots, 0, 1);
+			CD3DX12_ROOT_PARAMETER params[RootCount]{};
+			params[StaticScene].InitAsShaderResourceView(0);
+			params[MovingScene].InitAsShaderResourceView(1);
+			params[Textures].InitAsDescriptorTable(UINT(std::size(ranges)), ranges);
+			for (UINT index = Atlas; index <= Lights; ++index)
+				params[index].InitAsShaderResourceView(4 + index - Atlas);
+			params[Camera].InitAsConstantBufferView(0);
+			params[StaticAlpha].InitAsShaderResourceView(2, 2);
+			params[MovingAlpha].InitAsShaderResourceView(3, 2);
+			const CD3DX12_ROOT_SIGNATURE_DESC signature(RootCount, params);
+			winrt::com_ptr<ID3DBlob> serialized, errors;
+			DX::ThrowIfFailed(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, serialized.put(), errors.put()));
+			const auto* data = serialized->GetBufferPointer();
+			const auto bytes = serialized->GetBufferSize();
+			DX::ThrowIfFailed(device->CreateRootSignature(0, data, bytes, IID_PPV_ARGS(root.put())));
+			root->SetName(L"RaytracedIllumination::Root");
+			return root;
+		}
+	}
+
+	Startup::Program Startup::BuildIndirect(ID3D12Device* device, bool)
+	{
+		Program program;
+		program.root = CreateIndirectRoot(device);
+		program.rays.Create(device, program.root.get(), IlluminationPipeline::Program::Indirect);
+		return program;
+	}
+
+	struct IlluminationPass::Resources
+	{
+		GraphicsBackend backend;
+		winrt::com_ptr<ID3D11ComputeShader> prepare;
+		winrt::com_ptr<ID3D12RootSignature> root;
+		SharedFence captured, traced;
+		IlluminationAtlas atlas;
+		IlluminationPipeline rayPipeline;
+		IlluminationMotion motion;
+		IlluminationWater water;
+		std::array<Submission, kCommandSlots> submissions{};
+		std::vector<HitLight> lights;
+		std::shared_ptr<Targets> current;
+		uint64_t lastSubmission = 0;
+
+		explicit Resources(const GraphicsBackend& requested) :
+			backend(requested)
+		{
+			auto* device = backend.d3d12Device.get();
+			auto* raster = backend.d3d11Device.get();
+			auto program = Startup::Acquire(device, Startup::Stage::Indirect);
+			root = program.root ? std::move(program.root) : CreateIndirectRoot(device);
+			rayPipeline = std::move(program.rays);
+			captured.Create(device, raster, "RaytracedIllumination::Captured");
+			traced.Create(device, raster, "RaytracedIllumination::Traced");
+		}
+
+		void RetireCompleted(uint64_t completed)
+		{
+			for (auto& slot : submissions) {
+				if (!slot.completion || slot.completion > completed)
+					continue;
+				slot.scene.reset();
+				slot.vegetation.reset();
+				slot.moving.reset();
+				slot.regeneration.reset();
+				slot.recurrent.reset();
+				slot.filter.reset();
+				slot.targets.reset();
+				slot.upload.clusters.reset();
+				slot.cutouts.reset();
+				slot.completion = 0;
+			}
+		}
+
+		Submission* Begin(UINT width, UINT height, bool guides)
+		{
+			if (!rayPipeline.Ready(backend.d3d12Device, root) || !prepare)
+				return nullptr;
+
+			const auto completed = traced.fence12->GetCompletedValue();
+			if (completed == UINT64_MAX)
+				throw std::runtime_error("illumination device removed");
+			RetireCompleted(completed);
+			const auto available = std::ranges::find(submissions, 0u, &Submission::completion);
+			if (available == submissions.end())
+				return nullptr;
+			if (!current || current->width != width || current->height != height || current->requestedGuides != guides) {
+				try {
+					current = std::make_shared<Targets>(backend, width, height, guides);
+				} catch (const std::exception& error) {
+					if (!guides)
+						throw;
+					logger::warn("[Raytraced Illumination] Reconstruction guides unavailable: {}. Using spatial resolve.", error.what());
+					if (!current || current->width != width || current->height != height)
+						current = std::make_shared<Targets>(backend, width, height, false);
+					current->requestedGuides = true;
+				}
+			}
+			auto& slot = *available;
+			slot.targets = current;
+			if (slot.list) {
+				DX::ThrowIfFailed(slot.allocator->Reset());
+				DX::ThrowIfFailed(slot.list->Reset(slot.allocator.get(), nullptr));
+			} else {
+				const auto type = backend.commandQueue->GetDesc().Type;
+				auto* device = backend.d3d12Device.get();
+				DX::ThrowIfFailed(device->CreateCommandAllocator(type, IID_PPV_ARGS(slot.allocator.put())));
+				slot.allocator->SetName(L"RaytracedIllumination::Allocator");
+				DX::ThrowIfFailed(device->CreateCommandList(0, type, slot.allocator.get(), nullptr, IID_PPV_ARGS(slot.list.put())));
+				slot.list->SetName(L"RaytracedIllumination::Commands");
+			}
+			return &slot;
+		}
+
+		void Capture(const IlluminationInputs& inputs, const TopLevel& scene, bool traceWater)
+		{
+			CS_GPU_PASS("RaytracedIllumination::Prepare");
+			auto* context = backend.d3d11Context.get();
+			const auto scope = scene.scope;
+			const auto alphaRevision = inputs.cutouts ? inputs.cutouts->staticRevision : 0;
+			// Objects stream in while the camera turns, so discarding history on a revision would flash noise across the screen.
+			current->resetHistory = current->scope != scope || globals::state->ShouldResetHistory();
+			const bool reset = current->resetHistory || current->geometryRevision != scene.geometryRevision ||
+			                   current->alphaRevision != alphaRevision;
+			if (reset) {
+				const UINT zero[4]{};
+				context->ClearUnorderedAccessViewUint(current->cache->uav, zero);
+				current->scope = scope;
+				current->geometryRevision = scene.geometryRevision;
+				current->alphaRevision = alphaRevision;
+			}
+			ID3D11ShaderResourceView* sources[]{ inputs.main, inputs.normalGloss, inputs.reflectance, inputs.depth,
+				inputs.receiverDepth, inputs.albedo, inputs.motion };
+			ID3D11UnorderedAccessView* outputs[]{ current->receivers->uav, current->cache->uav };
+			globals::state->BindSharedDataCS(context);
+			ID3D11Buffer* areas = water.Get(scope, globals::state->frameCount, reset, traceWater);
+			context->CSSetConstantBuffers(kWaterAreaSlot, 1, &areas);
+			context->CSSetShaderResources(0, UINT(std::size(sources)), sources);
+			ClusteredLighting::BindTracedVisibilityCompute(context);
+			context->CSSetUnorderedAccessViews(0, UINT(std::size(outputs)), outputs, nullptr);
+			context->CSSetShader(prepare.get(), nullptr, 0);
+			context->Dispatch(current->Groups(current->width), current->Groups(current->height), 1);
+			areas = nullptr;
+			context->CSSetConstantBuffers(kWaterAreaSlot, 1, &areas);
+			std::ranges::fill(sources, nullptr);
+			std::ranges::fill(outputs, nullptr);
+			context->CSSetShaderResources(0, UINT(std::size(sources)), sources);
+			context->CSSetUnorderedAccessViews(0, UINT(std::size(outputs)), outputs, nullptr);
+			context->CSSetShader(nullptr, nullptr, 0);
+			DX::ThrowIfFailed(context->Signal(captured.fence11.get(), captured.Next()));
+			context->Flush();
+		}
+
+		void BindLights(Submission& slot, TraceConstants& constants, D3D12_CPU_DESCRIPTOR_HANDLE handle, bool shade, const DX12::DirectLightingSettings& direct)
+		{
+			auto* device = backend.d3d12Device.get();
+			const auto inventory = shade ? NativeLLF::Get().Get(globals::game::graphicsState->GetFrameCount()) : nullptr;
+			lights.clear();
+			ClusterResource cluster;
+			if (inventory && inventory->scope == slot.scene->scope && !inventory->sources.empty()) {
+				cluster = NativeLLF::GetRenderer().GetCompletedClusterResource(*inventory);
+				if (!cluster.owner || !cluster.resource || !cluster.size[0] ||
+					!(cluster.resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS))
+					cluster = {};
+				if (cluster.resource)
+					constants.flags |= kHitClusters;
+				const auto count = TracedLampCount(inventory->sources.size(), inventory->raster.size());
+				lights.reserve(count);
+				for (size_t i = 0; i < count; ++i) {
+					const auto& source = inventory->sources[i];
+					// Keep empty records for rejected emitters so cluster indices remain valid.
+					if (source.spot && !source.projectionValid)
+						lights.emplace_back();
+					else
+						lights.push_back(constants.flags & kHitTracedLamps ? PackDirectLight(source, inventory->raster[i], direct) : PackHitLight(source, inventory->raster[i]));
+				}
+			}
+			constants.lightCount = uint32_t(lights.size());
+			const auto bytes = lights.size() * sizeof(HitLight);
+			auto* data = HitUpload::Reserve(slot.upload.lights, device, bytes, L"RaytracedIllumination::Lights");
+			if (bytes)
+				Util::WriteNativeUpload(data, lights.data(), bytes);
+			if (!(constants.flags & kHitTracedLamps) || !inventory || slot.clearances.inventory != inventory)
+				slot.clearances = {};
+
+			D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+			view.Format = DXGI_FORMAT_R32_UINT;
+			view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			view.Texture2D.MipLevels = 1;
+			device->CreateShaderResourceView(cluster.resource, &view, handle);
+			slot.upload.clusters = std::move(cluster.owner);
+		}
+
+		void BindHitData(Submission& slot, TraceConstants& constants, const DX12::IlluminationSettings& settings, const DX12::IlluminationPlan& plan)
+		{
+			ZoneScopedN("DX12::Illumination::HitData");
+			auto* device = backend.d3d12Device.get();
+			auto* list = slot.list.get();
+			auto& upload = slot.upload;
+			const bool reflection = (plan.active & kHitReflection) != 0;
+			const bool shade = (settings.TraceGI() && settings.offscreenGI) || (reflection && settings.offscreenReflections);
+			const bool hitData = shade || (plan.active && slot.scene->inputs->illuminationCutouts);
+			const bool tracedLamps = globals::features::dx12Control.ReplacesShadowMaps();
+			constants.flags = plan.active | settings.OcclusionFlags() | (reflection && settings.TraceWater() ? kHitWater : 0) |
+			                  (settings.offscreenGI ? kHitOffscreenGI : 0) |
+			                  (settings.offscreenReflections ? kHitOffscreenReflection : 0) |
+			                  (settings.secondaryShadows ? kHitShadows : 0) |
+			                  (slot.moving ? kHitMoving : 0) |
+			                  (tracedLamps ? kHitTracedLamps : 0) |
+			                  (tracedLamps && settings.direct.colouredShadows && (slot.scene->inputs->translucent || (slot.moving && slot.moving->HasTranslucent())) ? kHitTranslucent : 0) |
+			                  (tracedLamps && settings.direct.glowLamps ? kHitGlowLamps : 0) |
+			                  (tracedLamps && globals::features::interiorSun.SunNeedsWindow() ? kHitWindowSun : 0) |
+			                  (slot.targets->distances ? kHitRecordDistances : 0);
+			constants.checkerMask = plan.checker;
+			constants.quarterMask = plan.quarter;
+			constants.giStrength = settings.TraceGI() ? settings.giStrength : 0.f;
+			constants.reflectionStrength = settings.reflectionStrength;
+			constants.giDistance = settings.TraceGI() ? settings.giDistance : settings.aoRadius;
+			constants.reflectionDistance = settings.reflectionDistance;
+			constants.maxRoughness = settings.maxRoughness;
+			const auto geometry = hitData ? slot.scene->illumination : nullptr;
+			const auto* moving = shade || (slot.moving && slot.moving->HasCutout()) ? slot.moving.get() : nullptr;
+
+			constexpr auto type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+			if (!upload.heap) {
+				const D3D12_DESCRIPTOR_HEAP_DESC desc{ type, kGeometryStart + kHitGeometrySlots, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE };
+				DX::ThrowIfFailed(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(upload.heap.put())));
+				upload.heap->SetName(L"RaytracedIllumination::SubmissionDescriptors");
+			}
+			const auto step = device->GetDescriptorHandleIncrementSize(type);
+			const auto begin = upload.heap->GetCPUDescriptorHandleForHeapStart();
+			device->CopyDescriptorsSimple(kInputCount + kOutputCount, begin, slot.targets->heap->GetCPUDescriptorHandleForHeapStart(), type);
+			BindLights(slot, constants, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart - 1, step), shade, settings.direct);
+
+			constants.staticCount = geometry ? uint32_t(slot.scene->inputs->geometry.size()) : 0;
+			constants.staticTextures = geometry ? uint32_t(geometry->paths.size()) : 0;
+			constants.movingCount = moving ? uint32_t(moving->surfaces.size()) : 0;
+			const auto surfaces = moving ? std::span(moving->surfaces) : std::span<const CharacterSurface>{};
+			auto* dynamic = upload.BindGeometry(device, CD3DX12_CPU_DESCRIPTOR_HANDLE(begin, kGeometryStart, step),
+				geometry, surfaces, reflection && settings.offscreenReflections, !shade);
+			auto* tiles = shade ? atlas.Update(device, list, upload, slot.scene->scope, geometry, *slot.cutouts->textures) : dynamic;
+			ID3D12DescriptorHeap* heaps[]{ upload.heap.get() };
+			list->SetDescriptorHeaps(1, heaps);
+			list->SetComputeRootDescriptorTable(Textures, upload.heap->GetGPUDescriptorHandleForHeapStart());
+			list->SetComputeRootShaderResourceView(Atlas, tiles->GetGPUVirtualAddress());
+			list->SetComputeRootShaderResourceView(StaticHits, geometry ? geometry->directory->GetGPUVirtualAddress() : dynamic->GetGPUVirtualAddress());
+			list->SetComputeRootShaderResourceView(MovingHits, dynamic->GetGPUVirtualAddress());
+			list->SetComputeRootShaderResourceView(Materials, shade ? upload.materials->GetGPUVirtualAddress() : dynamic->GetGPUVirtualAddress());
+			list->SetComputeRootShaderResourceView(Lights, (slot.clearances.lamps ? slot.clearances.lamps : upload.lights)->GetGPUVirtualAddress());
+			const CutoutSet empty{};
+			(slot.cutouts ? *slot.cutouts : empty).Bind(list, StaticAlpha, dynamic->GetGPUVirtualAddress());
+		}
+
+		void Record(Submission& slot, const DX12::IlluminationSettings& settings, const DX12::IlluminationPlan& plan)
+		{
+			auto* list = slot.list.get();
+			auto& targets = *slot.targets;
+			const auto& frame = globals::game::frameBufferCached.nonVR;
+			const auto& view = frame.CameraViewInverse;
+			TraceConstants constants{
+				frame.CameraViewProj, frame.CameraViewProjInverse, frame.CameraPosAdjust,
+				{ view.m[0][3], view.m[1][3], view.m[2][3], 1.0f },
+				slot.moving ? slot.moving->bounds.Pack() : CasterBounds::Packed{},
+				targets.width, targets.height, globals::state->frameCount + 1u, globals::game::graphicsState->GetFrameCount()
+			};
+			const auto scene = slot.secondaryScene;
+			list->SetComputeRootSignature(root.get());
+			list->SetComputeRootShaderResourceView(StaticScene, scene);
+			list->SetComputeRootShaderResourceView(MovingScene, slot.moving ? slot.moving->acceleration->GetGPUVirtualAddress() : scene);
+			BindHitData(slot, constants, settings, plan);
+			auto* camera = HitUpload::Reserve(slot.upload.camera, backend.d3d12Device.get(), sizeof(constants), L"RaytracedIllumination::Camera");
+			Util::WriteNativeUpload(camera, &constants, sizeof(constants));
+			const auto transition = [](const auto& texture, D3D12_RESOURCE_STATES state) {
+				return CD3DX12_RESOURCE_BARRIER::Transition(texture->resource.get(), D3D12_RESOURCE_STATE_COMMON, state);
+			};
+			D3D12_RESOURCE_BARRIER barriers[]{
+				transition(targets.receivers, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+				transition(targets.cache, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+				transition(targets.diffuse, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+				transition(targets.specular, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+			};
+			list->ResourceBarrier(UINT(std::size(barriers)), barriers);
+			auto* device = backend.d3d12Device.get();
+			list->SetComputeRootConstantBufferView(Camera, camera->GetGPUVirtualAddress());
+			rayPipeline.Dispatch(list, targets.width, targets.height);
+			targets.outputs = { targets.diffuse->srv, targets.specular->srv, targets.receivers->srv };
+			if (targets.distances) {
+				const D3D12_RESOURCE_BARRIER ready[]{
+					CD3DX12_RESOURCE_BARRIER::UAV(targets.diffuse->resource.get()),
+					CD3DX12_RESOURCE_BARRIER::UAV(targets.specular->resource.get()),
+					CD3DX12_RESOURCE_BARRIER::UAV(targets.distances.get())
+				};
+				list->ResourceBarrier(UINT(std::size(ready)), ready);
+				const auto reset = targets.resetHistory ? kHitSignals : settings.HistoryResetMask(targets.lastSettings);
+				IlluminationFilterInputs inputs{
+					targets.receivers->resource.get(), targets.diffuse->resource.get(), targets.specular->resource.get(),
+					targets.distances.get(), constants.frame, targets.scope,
+					plan.regeneration, plan.checker, reset, plan.quarter, &settings
+				};
+				const auto regenerated = targets.regeneration.Record(device, list, inputs, slot.regeneration);
+				inputs.signals = plan.recurrent;
+				const bool shared = (plan.DenoiseOutputs(regenerated | plan.recurrent) & kHitGI) && (plan.recurrent & (kHitGI | kHitAO));
+				const auto finished = regenerated | targets.recurrent.Record(backend, list, inputs, shared, targets.outputs, slot.recurrent);
+				inputs.signals = plan.DenoiseOutputs(finished);
+				targets.denoise.Record(backend, list, inputs, finished, targets.outputs, slot.filter);
+				targets.lastSettings = settings;
+				TracyPlot("DX12.Illumination.Regenerated", int64_t(regenerated));
+			}
+			for (auto& barrier : barriers)
+				std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+			list->ResourceBarrier(UINT(std::size(barriers)), barriers);
+			DX::ThrowIfFailed(list->Close());
+		}
+
+		void Execute(Submission& slot)
+		{
+			auto* queue = backend.commandQueue.get();
+			// Capturing the shared receiver follows the DX11 visibility wait, which covers both acceleration structures.
+			const auto completed = captured.fence12->GetCompletedValue();
+			if (completed == UINT64_MAX)
+				throw std::runtime_error("illumination capture device removed");
+			if (completed < captured.value)
+				DX::ThrowIfFailed(queue->Wait(captured.fence12.get(), captured.value));
+			ID3D12CommandList* lists[]{ slot.list.get() };
+			queue->ExecuteCommandLists(1, lists);
+			lastSubmission = kUntrackedFenceValue;
+			DX::ThrowIfFailed(queue->Signal(traced.fence12.get(), traced.Next()));
+			lastSubmission = slot.completion = traced.value;
+		}
+	};
+
+	void IlluminationOutputs::BindWater() const
+	{
+		ID3D11ShaderResourceView* surfaces[]{ specular, receivers };
+		globals::d3d::context->PSSetShaderResources(kWaterReflectionSlot, UINT(std::size(surfaces)), surfaces);
+	}
+
+	void IlluminationOutputs::BindForward() const
+	{
+		globals::d3d::context->PSSetShaderResources(FORWARD_ILLUMINATION_SLOT, 1, &diffuse);
+	}
+
+	void IlluminationPass::PrepareShader()
+	{
+		shaders.Update([this](Util::AsyncShaderSet& queue) {
+			Util::AsyncShaderSet::Defines defines;
+			if (globals::features::terrainBlending.loaded)
+				defines.emplace_back("TERRAIN_BLENDING", nullptr);
+			queue.Add<ID3D11ComputeShader>(prepare, L"Data\\Shaders\\DX12NativeScene\\PrepareIllumination.hlsl", std::move(defines));
+		});
+	}
+
+	void IlluminationPass::ClearShader()
+	{
+		shaders.Cancel();
+		prepare = nullptr;
+		Reset();
+	}
+
+	IlluminationPass::~IlluminationPass()
+	{
+		Reset();
+	}
+
+	void IlluminationPass::Reset()
+	{
+		failed = false;
+		if (auto held = std::move(resources)) {
+			auto device = held->backend.d3d12Device;
+			auto dependency = FencePoint(held->traced.fence12.get(), held->lastSubmission);
+			RetireAfterFences(std::move(held), std::move(device), { std::move(dependency) });
+		}
+	}
+
+	void IlluminationPass::RetireCompleted()
+	{
+		if (!resources || failed)
+			return;
+		const auto completed = resources->traced.fence12->GetCompletedValue();
+		if (completed != UINT64_MAX)
+			resources->RetireCompleted(completed);
+	}
+
+	bool IlluminationPass::Submit(const GraphicsBackend& backend, const IlluminationInputs& inputs, const DX12::IlluminationSettings& settings,
+		std::shared_ptr<const TopLevel> scene, std::shared_ptr<const CharacterCasterFrame> moving)
+	{
+		if (failed || !scene || !scene->acceleration || !scene->inputs || !inputs.main || !inputs.normalGloss || !inputs.reflectance)
+			return false;
+		if (!inputs.width || !inputs.height || inputs.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+			inputs.height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+			return false;
+		CS_GPU_PASS("RaytracedIllumination::Trace");
+		try {
+			const DX12::IlluminationPlan plan(settings);
+			if (!inputs.depth || (plan.active ? !inputs.receiverDepth || !inputs.cutouts : !settings.OcclusionFlags()))
+				return false;
+			PrepareShader();
+			if (!resources)
+				resources = std::make_shared<Resources>(backend);
+			resources->prepare = prepare;
+			const bool guides = plan.active && inputs.albedo && inputs.motion;
+			auto* slot = resources->Begin(inputs.width, inputs.height, guides);
+			if (!slot)
+				return false;
+			slot->scene = std::move(scene);
+			slot->secondaryScene = slot->scene->acceleration->GetGPUVirtualAddress();
+			if (plan.active) {
+				slot->moving = std::move(moving);
+				slot->cutouts = inputs.cutouts;
+				slot->clearances = inputs.clearances;
+				slot->secondaryScene = resources->motion.Record(backend, slot->scene, slot->list.get(), slot->vegetation);
+			}
+			resources->Capture(inputs, *slot->scene, settings.TraceWater());
+			resources->Record(*slot, settings, plan);
+			resources->Execute(*slot);
+			return true;
+		} catch (const std::exception& error) {
+			logger::error("[Raytraced Illumination] {}. Retaining raster lighting until reset.", error.what());
+			failed = true;
+			return false;
+		}
+	}
+
+	IlluminationOutputs IlluminationPass::Acquire()
+	{
+		if (!resources || failed || !resources->lastSubmission)
+			return {};
+		const auto& gpu = *resources;
+		const auto done = gpu.traced.fence11->GetCompletedValue();
+		if (done == UINT64_MAX || (done < gpu.lastSubmission &&
+									  FAILED(gpu.backend.d3d11Context->Wait(gpu.traced.fence11.get(), gpu.lastSubmission)))) {
+			logger::error("[Raytraced Illumination] GPU handoff failed. Retaining raster lighting until reset.");
+			failed = true;
+			return {};
+		}
+		return gpu.current->outputs;
+	}
+}

@@ -1,0 +1,180 @@
+#include "Common/Math.hlsli"
+#include "Common/NativeRayRegeneration.hlsli"
+#include "Common/RaytracedIllumination.hlsli"
+
+Texture2DArray<float4> Receivers : register(t0);
+RWTexture2D<float4> Diffuse : register(u0);
+RWTexture2D<float4> Distances : register(u1);
+RWTexture2D<float> LinearDepth : register(u2);
+RWTexture2D<float4> Motion : register(u3);
+RWTexture2D<float4> Normals : register(u4);
+RWTexture2D<float4> SpecularAlbedo : register(u5);
+RWTexture2D<float4> DiffuseAlbedo : register(u6);
+RWTexture2D<float4> DiffuseInput : register(u7);
+RWTexture2D<float4> DiffuseOutput : register(u8);
+
+cbuffer Parameters : register(b0)
+{
+	uint2 Size;
+	uint Checker;
+	uint Frame;
+	uint Resolve;
+	uint Stride;
+	uint TargetWidth, TargetHeight;
+}
+
+static const float kMaxSignal = 65504.0f;
+static const float kAlbedoFloor = 0.02f;
+static const uint kApply = 1u, kTrackDepth = 2u;
+
+float ReceiverDepth(int2 p)
+{
+	return Receivers[uint3(p, RaytracedIllumination::kDiffuseDepth)].a + Receivers[uint3(p, RaytracedIllumination::kMotion)].z;
+}
+
+float4 InputSample(float3 radiance, float distance)
+{
+	const float3 value = all(isfinite(radiance)) ? clamp(radiance, 0, kMaxSignal) : 0;
+	return float4(value, distance > 0 ? min(distance, kMaxSignal) : kMaxSignal);
+}
+
+uint2 SourceOffset()
+{
+	return Stride > 1 ? QuarterOffset(Frame, Checker != 0, kDiffuseLane) : uint2(0, 0);
+}
+
+uint2 SourcePixel(uint2 cell, uint2 offset)
+{
+	return min(cell * Stride + offset, uint2(TargetWidth, TargetHeight) - 1u);
+}
+
+/** @brief Change of view depth since the last frame. Must run before Pack replaces that frame's depth. */
+float DepthDelta(uint2 q, float2 motion, float predicted)
+{
+	const float4 plane = Receivers[uint3(q, RaytracedIllumination::kWater)];
+	if (!RaytracedIllumination::MovingSurface(plane))
+		return predicted;
+	const float depth = ReceiverDepth(q);
+	const float2 previous = (float2(q) + 0.5f + motion * float2(TargetWidth, TargetHeight)) / Stride - 0.5f;
+	const int2 corner = int2(floor(previous));
+	float nearest = IlluminationReceiver::Window(depth, RaytracedIllumination::kMovingTolerance);
+	float result = predicted;
+	[unroll] for (uint i = 0; i < 4; ++i)
+	{
+		const int2 tap = corner + int2(i & 1u, i >> 1u);
+		if (any(tap < 0) || any(tap >= int2(Size)))
+			continue;
+		const float old = LinearDepth[tap];
+		const float error = abs(old - depth - predicted);
+		if (old && error < nearest) {
+			nearest = error;
+			result = old - depth;
+		}
+	}
+	return result;
+}
+
+void Track(uint2 p)
+{
+	const uint2 q = SourcePixel(min(p, Size - 1u), SourceOffset());
+	const float2 motion = Receivers[uint3(q, RaytracedIllumination::kMotion)].xy;
+	Motion[p] = float4(motion, DepthDelta(q, motion, Receivers[uint3(q, RaytracedIllumination::kSpecularDepthDelta)].w), 0);
+}
+
+void Pack(uint2 p)
+{
+	const bool valid = all(p < Size);
+	const uint2 q = SourcePixel(min(p, Size - 1u), SourceOffset());
+	const float4 surface = Receivers[uint3(q, RaytracedIllumination::kSurface)];
+	const float4 diffuse = Receivers[uint3(q, RaytracedIllumination::kDiffuseDepth)];
+	const float4 specular = Receivers[uint3(q, RaytracedIllumination::kSpecularDepthDelta)];
+	const float4 motion = Receivers[uint3(q, RaytracedIllumination::kMotion)];
+	LinearDepth[p] = valid ? diffuse.w + motion.z : 0;
+	const float gloss = surface.w < 0 ? -1.0f - surface.w : surface.w;
+	Normals[p] = float4(RROctNormal(surface.xyz), saturate(1 - gloss), 0);
+	DiffuseAlbedo[p] = float4(max(diffuse.rgb, kAlbedoFloor), 1);
+	SpecularAlbedo[p] = float4(max(specular.rgb, kAlbedoFloor), 0);
+	if (Checker && ((p.x + p.y + Frame) & 1u))
+		return;
+	const uint2 dst = uint2(Checker ? p.x >> 1u : p.x, p.y);
+	DiffuseInput[dst] = InputSample(valid ? Diffuse[q].rgb : 0, valid ? Distances[q].x : 0);
+}
+
+/** @brief Reciprocal view depth, linear in screen space across a flat surface. Zero marks a miss. */
+float ReciprocalDepth(int2 p)
+{
+	const float depth = all(p >= 0) && all(p < int2(TargetWidth, TargetHeight)) ? ReceiverDepth(p) : 0;
+	return depth ? 1 / depth : 0;
+}
+
+/** @brief Per-pixel change of reciprocal depth, from the side whose two neighbours best continue the surface. */
+float DepthSlope(int2 p, int2 axis, float centre)
+{
+	const float2 next = float2(ReciprocalDepth(p + axis), ReciprocalDepth(p + 2 * axis));
+	const float2 previous = float2(ReciprocalDepth(p - axis), ReciprocalDepth(p - 2 * axis));
+	const float after = next.x - centre, before = centre - previous.x;
+	const bool hasNext = next.x && next.y, hasPrevious = previous.x && previous.y;
+	if (hasNext && (!hasPrevious || abs(next.y - next.x - after) <= abs(previous.x - previous.y - before)))
+		return after;
+	return hasPrevious ? before : 0;
+}
+
+void Apply(uint2 p)
+{
+	const uint2 offset = SourceOffset();
+	const uint2 cell = p / Stride;
+	const uint2 representative = SourcePixel(cell, offset);
+	const int2 center = int2(cell) - int2(p < representative);
+	const float4 surface = Receivers[uint3(p, RaytracedIllumination::kSurface)];
+	const float depth = ReceiverDepth(p);
+	if (!depth)
+		return;
+	const float reciprocal = 1 / depth;
+	const float2 slope = Stride > 1 ? float2(DepthSlope(p, int2(1, 0), reciprocal), DepthSlope(p, int2(0, 1), reciprocal)) : 0;
+
+	const uint2 count = 1u + uint2(p != representative);
+	float3 sum = 0;
+	float weight = 0;
+	[loop] for (uint y = 0; y < count.y; ++y)
+	{
+		[loop] for (uint x = 0; x < count.x; ++x)
+		{
+			const int2 q = center + int2(x, y);
+			if (any(q < 0) || any(q >= int2(Size)) || LinearDepth[q] == 0)
+				continue;
+			float w = 1;
+			if (Stride > 1) {
+				static const float kAgreement = 0.8f;
+				const uint2 tap = SourcePixel(uint2(q), offset);
+				const float agreement = dot(surface.xyz, Receivers[uint3(tap, RaytracedIllumination::kSurface)].xyz);
+				const float window = IlluminationReceiver::Window(abs(depth), IlluminationReceiver::kSpatialTolerance);
+				// Neighbouring rows of a floor seen at a shallow angle lie far apart in depth.
+				const float expected = reciprocal + dot(slope, float2(int2(tap) - int2(p)));
+				if (expected * reciprocal <= 0)
+					continue;
+				w = smoothstep(kAgreement, 1, agreement) * saturate(1 - abs(1 / expected - LinearDepth[q]) / window);
+				if (!w)
+					continue;
+			}
+			const float3 value = DiffuseOutput[q].rgb;
+			if (all(isfinite(value))) {
+				sum += w * clamp(value, 0, kMaxSignal);
+				weight += w;
+			}
+		}
+	}
+	if (weight)
+		Diffuse[p] = float4(sum / weight, Diffuse[p].a);
+}
+
+[numthreads(kIlluminationGroup, kIlluminationGroup, 1)] void main(uint3 id : SV_DispatchThreadID) {
+	if (Resolve == kApply) {
+		if (all(id.xy < uint2(TargetWidth, TargetHeight)))
+			Apply(id.xy);
+	} else if (id.x < Size.x + (Checker ? Size.x & 1u : 0) && id.y < Size.y) {
+		if (Resolve == kTrackDepth)
+			Track(id.xy);
+		else
+			Pack(id.xy);
+	}
+}

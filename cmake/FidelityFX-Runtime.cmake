@@ -60,6 +60,10 @@ download_ffx_runtime(
     amd_fidelityfx_upscaler_dx12.dll
     AAD4FCCCCB29084A655F9A4F9F613BD22C8C03FB4A0F8840148CC6543B4CCACE
 )
+download_ffx_runtime(
+    amd_fidelityfx_denoiser_dx12.dll
+    4CA5182D5C8A855441E0C82673716E4776F9AFCFADFDB4225D2FC6113B0F853C
+)
 
 split_runtime_payload(FFX_RUNTIME)
 

@@ -67,6 +67,9 @@ public:
 
 	std::atomic<bool> isInteriorWithSun = false;
 
+	/** @brief Mask texture for the window bars of a diffuse texture. Empty when its rule is limited to named meshes. */
+	static std::string WindowMask(const std::string& path);
+
 	/** @brief Hook that intercepts world space queries to enable/disable interior sun based on cell flags. */
 	struct GetWorldSpace
 	{
@@ -141,6 +144,8 @@ public:
 	bool SunCastsShadows(const RE::TESObjectCELL* cell) const { return IsInteriorWithSun(cell) && !IsSunSuppressed(cell); }
 	/** @brief Returns whether this feature is loaded and the current cell has interior sun enabled. */
 	bool IsActiveInteriorSun() const { return loaded && isInteriorWithSun.load(); }
+	/** @brief Returns whether sunlight may enter the current cell only through mapped windows. */
+	bool SunNeedsWindow() const { return IsActiveInteriorSun() && !settings.DetectOpenings; }
 	/** @brief Surface directional-light multiplier for the current cell. */
 	float GetDirectionalIntensity() const { return IsCurrentSunSuppressed() ? 0.0f : settings.GetDirectionalIntensity(IsActiveInteriorSun()); }
 	/** @brief Directional scattering multiplier for the current cell. */

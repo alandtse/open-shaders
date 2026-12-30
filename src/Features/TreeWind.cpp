@@ -366,6 +366,12 @@ void TreeWind::Reset()
 	}
 }
 
+void TreeWind::BindBillboardCS(ID3D11DeviceContext* context) const
+{
+	auto* buffer = swayActive && windOnCB ? windOnCB->CB() : nullptr;
+	context->CSSetConstantBuffers(kWindVertexSlot, 1, &buffer);
+}
+
 void TreeWind::SetShaderResources(ID3D11DeviceContext* a_context)
 {
 	if (!swayActive)

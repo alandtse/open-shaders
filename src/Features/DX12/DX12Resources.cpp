@@ -404,7 +404,7 @@ namespace DX12
 			uint64_t bytes = 0;
 			for (const auto& shape : shapes)
 				if (shape && shape->alphaBaked)
-					bytes += uint64_t(shape->positions.size()) * sizeof(float3) + uint64_t(shape->indices.size()) * sizeof(uint32_t);
+					bytes += uint64_t(shape->positions.size()) * sizeof(float3) + uint64_t(shape->indices.size()) * sizeof(uint32_t) + shape->ShadingBytes();
 			return bytes;
 		}
 	}
@@ -440,7 +440,9 @@ namespace DX12
 		tile->nifSources = publication.nifSources;
 		tile->missingShapes = publication.missingShapes;
 		tile->shapes = std::move(publication.shapes);
+		tile->placedMovers = std::move(publication.placedMovers);
 		tile->alphaInputs = std::move(publication.alphaInputs);
+		tile->worldReadbacks = std::move(publication.worldReadbacks);
 		tile->alphaStats.discovered = tile->alphaInputs ? tile->alphaInputs->size() : 0;
 		tile->bytes = publication.geometryBytes;
 		tile->lights = std::move(publication.lights);
@@ -459,7 +461,9 @@ namespace DX12
 			tile->bytes = kept.bytes;
 			tile->lights = kept.lights;
 			tile->eligibleShapes = kept.eligibleShapes;
+			tile->placedMovers = kept.placedMovers;
 			tile->alphaInputs = kept.alphaInputs;
+			tile->worldReadbacks = kept.worldReadbacks;
 			tile->alphaCursor = kept.alphaCursor;
 			tile->alphaStats = kept.alphaStats;
 			tile->hasUnattachedCells |= kept.hasUnattachedCells;
@@ -581,7 +585,7 @@ namespace DX12
 			shape->indices.size() % 3)
 			return RuntimeShapePublication::Refused;
 		const uint64_t shapeBytes = uint64_t(shape->positions.size()) * sizeof(float3) +
-		                            uint64_t(shape->indices.size()) * sizeof(uint32_t);
+		                            uint64_t(shape->indices.size()) * sizeof(uint32_t) + shape->ShadingBytes();
 		if (!shapeBytes || !IsInvertibleTransform3x4(shape->transform))
 			return RuntimeShapePublication::Refused;
 		std::scoped_lock lock(mutex);
@@ -786,7 +790,7 @@ namespace DX12
 						return false;
 					refresh |= shape->alphaBaked || bool(shape->source.switchPath);
 					kept->bytes -= std::min(kept->bytes, uint64_t(shape->positions.size()) * sizeof(float3) +
-															 uint64_t(shape->indices.size()) * sizeof(uint32_t));
+															 uint64_t(shape->indices.size()) * sizeof(uint32_t) + shape->ShadingBytes());
 					kept->eligibleShapes -= std::min(kept->eligibleShapes, 1u);
 					return true;
 				});
@@ -1447,7 +1451,7 @@ void DX12Resources::DrawDevResourceStatus()
 				scene->bottoms.size(), inputs.geometry.size());
 			ImGui::Text(T("menu.dx12.resources.as_bytes", "AS allocation bytes: BLAS %llu | TLAS %llu"),
 				static_cast<unsigned long long>(scene->blasBytes), static_cast<unsigned long long>(scene->tlasBytes));
-			ImGui::TextUnformatted(scene->geometryRevision == snapshot->geometryRevision ?
+			ImGui::TextUnformatted(scene->ShadowRevision() == snapshot->geometryRevision ?
 									   T("menu.dx12.resources.tlas_current", "TLAS: current") :
 									   T("menu.dx12.resources.tlas_previous", "TLAS: previous revision retained"));
 		} else {

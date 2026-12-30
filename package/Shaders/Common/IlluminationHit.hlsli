@@ -1,0 +1,79 @@
+#ifndef ILLUMINATION_HIT_HLSLI
+#define ILLUMINATION_HIT_HLSLI
+
+#ifdef __cplusplus
+namespace DX12Native
+{
+#	define HIT_CONST inline constexpr uint32_t
+#	define HIT_UINT uint32_t
+#else
+#	define HIT_CONST static const uint
+#	define HIT_UINT uint
+#endif
+	HIT_CONST kHitTextureSide = 32;
+	// A window mask holds one byte of openness per texel, sharp first and then averaged over whole panes of glass.
+	HIT_CONST kHitMaskSide = 256;
+	HIT_CONST kHitMaskCoarseSide = 16;
+	HIT_CONST kHitGeometrySlots = 4096;
+	HIT_CONST kHitNoResource = 0xffffffffu;
+	// Lamp reference that skips its own fixture test, for a glowing surface.
+	HIT_CONST kHitAnyFixture = 0xffffffffu;
+	HIT_CONST kHitGI = 1u;
+	HIT_CONST kHitReflection = 2u;
+	HIT_CONST kHitWater = 4u;
+	HIT_CONST kHitOffscreenGI = 8u;
+	HIT_CONST kHitOffscreenReflection = 16u;
+	HIT_CONST kHitShadows = 32u;
+	HIT_CONST kHitClusters = 64u;
+	HIT_CONST kHitRecordDistances = 128u;
+	HIT_CONST kHitAO = 256u;
+	HIT_CONST kHitScreenAO = 512u;
+	HIT_CONST kHitRayAO = 1024u;
+	HIT_CONST kHitMoving = 1u << 11u;
+	HIT_CONST kHitTracedLamps = 1u << 12u;
+	HIT_CONST kHitTranslucent = 1u << 13u;
+	HIT_CONST kHitGlowLamps = 1u << 14u;
+	HIT_CONST kHitWindowSun = 1u << 15u;
+	HIT_CONST kHitAORadiusShift = 16u;
+	HIT_CONST kHitAOStrengthShift = 24u;
+	HIT_CONST kHitAOQuantization = 255u;
+	HIT_CONST kHitSignals = kHitGI | kHitReflection | kHitAO;
+	HIT_CONST kHitAmbientAxes = 6;
+	HIT_CONST kHitLightVectors = kHitAmbientAxes + 2;
+
+	struct HitInstance
+	{
+		HIT_UINT geometry, offset, firstPart, partCount;
+		HIT_UINT reference, lampFixture;
+	};
+
+	struct HitPart
+	{
+		HIT_UINT firstTriangle, textureIndex, flags, hasUV;
+		float3 tint;
+		HIT_UINT alphaCutoff;
+		float3 emission;
+		HIT_UINT glowTexture;
+		HIT_UINT maskTexture;
+	};
+
+	struct HitTexture
+	{
+		float3 average;
+		HIT_UINT tile;
+	};
+
+	struct HitLight
+	{
+		// W of the colour is the widest caster clearance. MeasureLamps adds four tighter ones, two in each field.
+		float4 positionRadius, colorClearance, spot, attenuation;
+		HIT_UINT reference, clearances0, clearances1, reserved;
+	};
+
+#ifdef __cplusplus
+	static_assert(sizeof(HitInstance) == 24 && sizeof(HitPart) == 52 && sizeof(HitTexture) == 16 && sizeof(HitLight) == 80);
+}
+#endif
+#undef HIT_CONST
+#undef HIT_UINT
+#endif

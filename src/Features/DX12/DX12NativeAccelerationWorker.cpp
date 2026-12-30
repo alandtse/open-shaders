@@ -4,6 +4,7 @@
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
 #include "NativeResourceUpload.h"
+#include "Utils/Logging.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
@@ -230,9 +231,14 @@ namespace DX12Native
 			if (a_state->acceleration && failure.empty()) {
 				auto& acceleration = *a_state->acceleration;
 				acceleration.Advance(a_state->inputs);
-				if (acceleration.BudgetDeferred() && acceleration.target == a_state->inputs && a_state->inputs && a_state->inputs->residency && a_state->inputs->residency->wholeCell)
-					deferredRevision = a_state->inputs->geometryRevision;
 				completed = acceleration.GetScene();
+				if (acceleration.BudgetDeferred() && a_state->inputs && a_state->inputs->residency && a_state->inputs->residency->wholeCell &&
+					acceleration.target && acceleration.target->residency == a_state->inputs->residency &&
+					!(completed && completed->inputs->residency == a_state->inputs->residency && a_state->inputs->illuminationOnly) &&
+					!acceleration.CanRetryCore(*a_state->inputs))
+					deferredRevision = a_state->inputs->residency->illuminationBaseRevision ?
+					                       a_state->inputs->residency->illuminationBaseRevision :
+					                       a_state->inputs->geometryRevision;
 				failure = acceleration.Failure();
 				needsAdvance = (a_state->inputs && !a_state->inputs->geometry.empty() && (!completed || completed->geometryRevision != a_state->inputs->geometryRevision)) ||
 				               acceleration.HasPendingBuilds();
@@ -246,9 +252,9 @@ namespace DX12Native
 		} catch (const std::exception& error) {
 			retry = Util::CaughtOutOfMemory();
 			if (!retry)
-				failure = error.what();
+				Util::StoreFailure(failure, error.what());
 		} catch (...) {
-			failure = "Unknown native acceleration task failure";
+			Util::StoreFailure(failure, "Unknown native acceleration task failure");
 		}
 
 		std::unique_lock lock(a_state->mutex);

@@ -5,12 +5,16 @@
 static const float kNativeRayMinDistance = 0.5;
 static const float kNativeRayMaxDistance = 60000.0;
 
-bool IntersectsNativeScene(RaytracingAccelerationStructure scene, RayDesc ray)
+bool IntersectsNativeScene(RaytracingAccelerationStructure scene, RayDesc ray, bool moving = false)
 {
+#if defined(RTI_PIPELINE)
+	return IlluminationOccluder(scene, ray, moving ? kMovingGeometry : kIlluminationGeometry);
+#else
 	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
 	query.TraceRayInline(scene, RAY_FLAG_NONE, kAllCasters, ray);
 	while (query.Proceed()) {}
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+#endif
 }
 
 bool NativeRayMayIntersectBounds(RayDesc ray, float4 lower, float4 upper)
@@ -55,7 +59,7 @@ bool NativeEmitterOccludedBounded(RaytracingAccelerationStructure scene, Raytrac
 		return true;
 
 	ray.TMax = fullTMax;
-	return hasCharacters && ray.TMax > ray.TMin && NativeRayMayIntersectBounds(ray, dynamicMin, dynamicMax) && IntersectsNativeScene(characterScene, ray);
+	return hasCharacters && ray.TMax > ray.TMin && NativeRayMayIntersectBounds(ray, dynamicMin, dynamicMax) && IntersectsNativeScene(characterScene, ray, true);
 }
 
 bool NativeEmitterOccluded(RaytracingAccelerationStructure scene, RaytracingAccelerationStructure characterScene,

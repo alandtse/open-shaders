@@ -115,10 +115,18 @@ struct Feature
 
 	/** @brief Gets additional shader define key-value pairs for this feature. */
 	virtual std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() { return {}; }
-	/** @brief Declares stable pixel-only define names for the session, independent of load state. */
+	/** @brief Declares defines restricted to pixel shaders by default, independent of load state. */
 	virtual std::vector<std::string_view> GetPixelOnlyShaderDefines() { return {}; }
 	/** @brief Returns the cache suffix for a variant declared by GetPixelOnlyShaderDefines, or empty. */
 	virtual std::string_view GetPixelShaderCacheSuffix(RE::BSShader::Type) { return {}; }
+	/** @brief A pixel define retained for a specific vertex permutation and its separate disk entry. */
+	struct VertexShaderVariant
+	{
+		std::string_view define;
+		std::string_view cacheSuffix;
+	};
+	/** @brief Selects a vertex permutation that also consumes one of the feature's pixel defines. */
+	virtual VertexShaderVariant GetVertexShaderVariant(RE::BSShader::Type, uint32_t) const { return {}; }
 
 	/**
 	 * @brief Descriptor bit that selects this feature's compiled Lighting variant, or 0 when it has none.
@@ -228,6 +236,9 @@ public:
 	virtual bool AllowsPresetBootPreference() const { return true; }
 	/** @brief The feature presents its own restart-gated boot control. */
 	virtual bool HasCustomBootUI() const { return false; }
+	/** @brief Keep boot preferences accessible even when the feature itself is disabled. */
+	virtual void SaveBootPreferences(json&) const {}
+	virtual void LoadBootPreferences(const json&) {}
 	virtual bool UsesMainSettings() const { return true; }
 	/** @brief Whether personal settings are persisted independently of portable settings eligibility. */
 	virtual bool HasPersonalSettings() const { return UsesMainSettings(); }
@@ -252,13 +263,17 @@ public:
 		Requested
 	};
 	/** @brief Boot-time ownership declarations. Register providers before their targets in load order. */
-	virtual std::span<const FeatureReplacement> GetFeatureReplacements() const { return {}; }
+	virtual std::span<const FeatureReplacement> GetFeatureReplacements(ReplacementState = ReplacementState::Effective) const { return {}; }
 	/** @brief Ownership for this session, including a latched runtime failure. */
 	virtual bool HasActiveFeatureReplacements() const { return false; }
 	/** @brief Expected ownership after restart, independent of current initialization. */
 	virtual bool HasRequestedFeatureReplacements() const { return false; }
-	const FeatureReplacement* FindDeclaredReplacement(std::string_view featureShortName) const;
+	const FeatureReplacement* FindDeclaredReplacement(std::string_view featureShortName, ReplacementState state = ReplacementState::Effective) const;
 	static bool IsFeatureReplaced(std::string_view featureShortName, ReplacementState state);
+	/** @brief Explains which part of another loaded feature this one currently does instead, or returns nullptr. */
+	virtual const char* GetPartialReplacementNote([[maybe_unused]] std::string_view featureShortName) const { return nullptr; }
+	/** @brief Finds the first partial replacement note for a loaded feature. */
+	static const char* FindPartialReplacementNote(std::string_view featureShortName);
 	/** @brief Returns a localized reason while this feature owns another feature's settings. */
 	virtual const char* GetSettingsLockReason(std::string_view featureShortName) const;
 	/** @brief A loaded feature's hold on another feature's settings; empty when nothing owns them. */
@@ -514,6 +529,9 @@ public:
 
 	/** @brief Called after the sky's weather colors update and before Effects11 grades them; for features that rewrite colors the grading reads. */
 	virtual void OnBeforeWeatherColorGrading(RE::Sky* /*a_sky*/) {}
+
+	/** @brief Adjusts the six directional ambient colors of the current sky or interior before the engine publishes them. */
+	virtual void OnSkyAmbientColors(std::span<RE::NiColor> /*a_colors*/) {}
 
 	/** @brief Opts into point-light color processing before opacity and brightness scaling. */
 	virtual bool WantsPointLightColorOverride() const { return false; }

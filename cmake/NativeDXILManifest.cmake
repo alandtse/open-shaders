@@ -1,6 +1,23 @@
 set(NATIVE_DXIL_OUTPUT_NAMES
     ShadowRTRawSlices
     ShadowRTSoftSlices
+    IlluminationPipeline
+    IlluminationShadow
+    IlluminationStaticGuide
+    IlluminationShadowFilter
+    IlluminationDenoise
+    IlluminationRegeneration
+    MeasureLightChange
+    AccumulateDiffuse
+    BlurDiffuse
+    AccumulateReflections
+    BlurReflections
+    MeasureLamps
+    TraceDirectLighting
+    AccumulateDirectLighting
+    AccumulateDirectRecurrent
+    FilterDirectLighting
+    UpdateDirectVolume
     CharacterSkinning
     BuildLightClusters
     BuildStaticLightGuide

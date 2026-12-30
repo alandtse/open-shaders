@@ -17,6 +17,11 @@
 #include "Common/Skinned.hlsli"
 #include "Common/VR.hlsli"
 
+#if defined(RAYTRACED_ILLUMINATION) && defined(PSHADER) && defined(TEXTURE) && defined(VC)
+#	include "Common/IlluminationMaterialFlags.hlsli"
+#	define SHORE_FOAM_PIXEL
+#endif
+
 #if defined(SOFT) && defined(NORMALS) && defined(TEXTURE) && defined(FALLOFF) && defined(VC) && \
 	!defined(LIGHTING) && !defined(PARTICLES) && !defined(STRIP_PARTICLES) &&                   \
 	!defined(BLOOD) && !defined(MEMBRANE) && !defined(ADDBLEND) && !defined(MULTBLEND) &&       \
@@ -793,6 +798,9 @@ float3 GetLightingColor(
 #		else
 		dirShadow = ShadowSampling::Get3DFilteredShadow(worldPosition.xyz, viewDirection, screenPosition, eyeIndex, unusedSurfaceShadow, sampleDistantShadow);
 #		endif
+		const float3 sunTint = DirectLighting::SunTint(worldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+		dirColor *= sunTint;
+		influencedDirColor *= sunTint;
 	}
 
 	shadowVariance = 1.0 - sqrt(saturate(fwidth(dirShadow)));
@@ -960,7 +968,7 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 	}
 #		endif
 
-	float3 sunlightTransmission = shadow;
+	float3 sunlightTransmission = shadow * DirectLighting::SunTint(worldPosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 #		if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled)
 		sunlightTransmission *= PhysSky::SampleDirLightTr(SampDepthSampler);
@@ -1000,6 +1008,12 @@ float3 GetLightingShadow(float3 color, float3 materialColor, float3 worldPositio
 void ShadeEffect(PS_INPUT input, bool sampleDistantShadow, out PS_OUTPUT psout)
 {
 	psout = (PS_OUTPUT)0;
+
+#	if defined(SHORE_FOAM_PIXEL)
+	// Foam now shades on the rolling water mesh. The original, taller sheet would still cover its crests.
+	if (Permutation::ExtraFeatureDescriptor & kIlluminationShoreWave)
+		discard;
+#	endif
 
 #	if !defined(VR)
 	uint eyeIndex = 0;
@@ -1258,6 +1272,8 @@ void ShadeEffect(PS_INPUT input, bool sampleDistantShadow, out PS_OUTPUT psout)
 	float pointLightingScale = 1.0;
 #			endif
 
+	const float3 lampVisibility = DirectLighting::LampVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz,
+		totalLightCount && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
 	[loop] for (uint i = 0; i < totalLightCount; i++)
 	{
 		LightLimitFix::Light light;
@@ -1290,7 +1306,7 @@ void ShadeEffect(PS_INPUT input, bool sampleDistantShadow, out PS_OUTPUT psout)
 
 		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 		float3 lightColor = Color::EffectPointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * 0.5 * light.fade;
-		propertyColor += lightColor * pointLightingScale;
+		propertyColor += lightColor * pointLightingScale * lampVisibility;
 	}
 
 #		endif

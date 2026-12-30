@@ -66,7 +66,7 @@ namespace ParticlePointLights
 			lighting *= SharedData::enbSettings.ParticlePointLightingInfluence;
 #	endif
 
-		return lighting;
+		return lighting * DirectLighting::LampVisibility(cameraRelativePosition + FrameBuffer::CameraPosAdjust[0].xyz);
 	}
 }
 

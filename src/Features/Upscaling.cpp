@@ -4,6 +4,7 @@
 
 #include "../I18n/I18n.h"
 #include "Deferred.h"
+#include "Features/DX12/DX12Control.h"
 #include "HDRDisplay.h"
 #include "Hooks.h"
 #include "Menu.h"
@@ -85,7 +86,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	renderAtUpscaleRes,
 	vrRenderScale,
 	fsr4RuntimeEnable,
-	fsr4RuntimeSelectionSchemaVersion);
+	fsr4RuntimeSelectionSchemaVersion,
+	nativeFsrAutoExposure,
+	nativeFsrExposure);
 
 decltype(&D3D11CreateDeviceAndSwapChain) ptrD3D11CreateDeviceAndSwapChainUpscaling;
 
@@ -948,6 +951,14 @@ void Upscaling::DrawUpscalingSettings()
 
 		if (upscaleMethod == UpscaleMethod::kFSR) {
 			ImGui::SliderFloat(T(TKEY("sharpness"), "Sharpness"), &settings.sharpnessFSR, 0.0f, 1.0f, "%.1f");
+			if (globals::features::dx12Control.IsActive() && fidelityFX.ShouldUseRuntimeUpscalerForFSR()) {
+				ImGui::Checkbox(T(TKEY("fsr_auto_exposure"), "FSR automatic exposure"), &settings.nativeFsrAutoExposure);
+				ImGui::BeginDisabled(settings.nativeFsrAutoExposure);
+				constexpr auto range = RuntimeUpscalerPolicy::kExposure;
+				ImGui::SliderFloat(T(TKEY("fsr_manual_exposure"), "FSR manual exposure"), &settings.nativeFsrExposure,
+					range.minimum, range.maximum, "%.3f", ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp);
+				ImGui::EndDisabled();
+			}
 			if (fidelityFX.IsRuntimeUpgradeAvailable()) {
 				ImGui::Checkbox(T(TKEY("runtime_upgrade_enable"), "Use runtime upscaler upgrade"), &settings.fsr4RuntimeEnable);
 				Util::UI::RestartGatedAnnotate(bootSnapshot, settings, &Settings::fsr4RuntimeEnable);
@@ -1357,6 +1368,7 @@ void Upscaling::LoadSettings(json& o_json)
 	const uint previousDLSSGPreset = settings.dlssgPreset;
 	const auto previousTuning = settings.neuralRenderingTuning;
 	settings = o_json;
+	settings.nativeFsrExposure = RuntimeUpscalerPolicy::ManualExposure(settings.nativeFsrExposure);
 	settings.neuralRenderingTuning.Sanitize();
 	settings.neuralRenderingContexts.Sanitize();
 	neuralRendering.OnTuningReplaced(previousTuning, settings.neuralRenderingTuning);

@@ -23,7 +23,12 @@ cbuffer MediumDispatch : register(b0)
 float MediumVisibility(float3 position, uint eyeIndex, out float atmosphereVisibility, out float3 diffuseVisibility)
 {
 	float visibility = 1.0;
-	if (ViewAtmosphere::Data[0].flags.z & 1u) {
+	[branch] if (ShadowSampling::HasDirectionalShadows() && DirectLighting::IsActive())
+	{
+		visibility = DirectLighting::SampleVolume(position + FrameBuffer::CameraPosAdjust[eyeIndex].xyz).a;
+	}
+	else if (ViewAtmosphere::Data[0].flags.z & 1u)
+	{
 		const DirectionalShadowLightData light = DirectionalShadowLights[0];
 		const float depth = SharedData::GetScreenDepth(FrameBuffer::GetShadowDepth(position, eyeIndex));
 		if (light.EndSplitDistances.y > 0.0 && depth < light.EndSplitDistances.y) {

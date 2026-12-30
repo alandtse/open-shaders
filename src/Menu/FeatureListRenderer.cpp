@@ -1602,6 +1602,9 @@ void FeatureListRenderer::DrawFeatureBody(Feature* feat)
 {
 	assert(feat && feat->loaded);
 
+	if (const auto* note = Feature::FindPartialReplacementNote(feat->GetShortName()))
+		ImGui::TextWrapped("%s", note);
+
 	const ImVec2 cursorPosBefore = ImGui::GetCursorPos();
 	{
 		SceneWidgetInterceptor::Scope baselineScope({ .feature = feat, .baseline = true });

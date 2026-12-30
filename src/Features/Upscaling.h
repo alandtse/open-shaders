@@ -8,6 +8,7 @@
 #include "Upscaling/PerfMode.h"
 #include "Upscaling/RCAS/RCAS.h"
 #include "Upscaling/RainLayer.h"
+#include "Upscaling/RuntimeUpscalerPolicy.h"
 #include "Upscaling/Streamline.h"
 #include "Utils/BootSnapshot.h"
 #include "Utils/LazyShader.h"
@@ -124,6 +125,8 @@ public:
 
 		bool fsr4RuntimeEnable = true;
 		uint32_t fsr4RuntimeSelectionSchemaVersion = kFsr4RuntimeSelectionSchemaVersion;
+		bool nativeFsrAutoExposure = true;
+		float nativeFsrExposure = RuntimeUpscalerPolicy::kNeutralExposure;
 	};
 
 	static constexpr float kVRRenderScaleMin = 0.33f;

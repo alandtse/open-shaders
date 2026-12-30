@@ -1,3 +1,10 @@
+#if defined(RTI_PIPELINE)
+#	include "IlluminationVisibility.hlsli"
+#	include "Common/Math.hlsli"
+#	include "Common/Random.hlsli"
+#	define NATIVE_SOFT_SHADOWS 1
+RWTexture2D<float4> RawShadow : register(u3);
+#endif
 #include "Common/NativeClusterLayout.hlsli"
 #include "Common/NativeRayVisibility.hlsli"
 #include "Common/NativeShadowRT.hlsli"
@@ -10,6 +17,9 @@ StructuredBuffer<uint> StaticGuideSlots : register(t6);
 Texture2DArray<float> StaticGuides[kMaxLightVisibilitySlots] : register(t7);
 RWTexture2DArray<uint> LightMask : register(u0);
 RWByteAddressBuffer DiagnosticSamples : register(u1);
+#if defined(RTI_PIPELINE)
+RWTexture2D<uint> ReceiverDepth : register(u2);
+#endif
 cbuffer ShadowInputs : register(b0)
 {
 	row_major float4x4 InverseProjection;
@@ -25,12 +35,20 @@ cbuffer ShadowInputs : register(b0)
 	float4 DynamicBoundsMin;
 	float4 DynamicBoundsMax;
 	uint StaticValidationPhase;
+#if defined(RTI_PIPELINE)
+	uint ShareReceiver;
+#else
 	uint ReservedShadowPolicy;
+#endif
 	uint DiagnosticStride;
 	uint DiagnosticLight;
 	uint StaticGeometryMask;
 	uint StaticGuideEnabled;
 	float ShadowSoftness;
+#if defined(RTI_PIPELINE)
+	float EmitterRadius;
+	float4 DominantLight;
+#endif
 };
 static const uint LightStride = 4u;
 uint GeometryFilter() { return StaticGeometryMask & 0xffu; }
@@ -38,6 +56,10 @@ bool ReceiverOnlyIsolation() { return (StaticGeometryMask & 0x100u) != 0u; }
 uint StaticReceiverMask()
 {
 	const uint filter = GeometryFilter();
+#if defined(RTI_PIPELINE)
+	if (filter == 0xffu)
+		return kIlluminationGeometry;
+#endif
 	return filter == 1u ? kPreparedReceiver : filter == 2u ? kRuntimeReceiver :
 	                                      filter == 3u     ? 0u :
 	                                                         kStaticReceivers;
@@ -45,6 +67,10 @@ uint StaticReceiverMask()
 uint StaticCasterMask()
 {
 	const uint filter = GeometryFilter();
+#if defined(RTI_PIPELINE)
+	if (filter == 0xffu || ReceiverOnlyIsolation())
+		return kIlluminationGeometry;
+#endif
 	return ReceiverOnlyIsolation() ? kStaticCasters : filter == 1u ? kPreparedCaster :
 	                                              filter == 2u     ? kRuntimeCaster :
 	                                              filter == 3u     ? 0u :
@@ -53,19 +79,27 @@ uint StaticCasterMask()
 bool DynamicReceiverEnabled() { return CharacterCastersEnabled != 0u && (GeometryFilter() == 3u || GeometryFilter() == 0xffu); }
 bool DynamicCasterEnabled() { return CharacterCastersEnabled != 0u && (ReceiverOnlyIsolation() || GeometryFilter() == 3u || GeometryFilter() == 0xffu); }
 #include "Common/NativeLightCone.hlsli"
-#include "Common/NativeShadowRT.hlsli"
 static const float FadeRange = kRayTracedFade;
+// Raster light ends at the lamp radius. The reach beyond it only shapes the fade.
+float TraceRadius(float lightRadius) { return max(lightRadius * min(ShadowReach > 0.0f ? ShadowReach : 1.0f, 1.0f), kNativeRayMinDistance); }
 float GetReach() { return ShadowReach > 0.0f ? ShadowReach : kNativeSurfaceShadowReach; }
 static const uint kTileThreads = 64u;
 static const uint kTileLightWordCount = 128u;
 static const uint kTileCullThreshold = 32u;
+#if !defined(RTI_PIPELINE)
 groupshared uint TileMinimumOrdered[3];
 groupshared uint TileMaximumOrdered[3];
 groupshared uint TileLightMask[kTileLightWordCount];
+#endif
 
 // Closest DXR hit supplies the current receiver; raster depth never gates visibility.
 float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray, uint instanceMask, out uint2 surface)
 {
+#if defined(RTI_PIPELINE)
+	const VisibilityPayload hit = ClosestVisibility(scene, ray, instanceMask);
+	surface = hit.surface;
+	return hit.distance;
+#else
 	surface = uint2(0xffffffffu, 0xffffffffu);
 	RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
 	query.TraceRayInline(scene, RAY_FLAG_NONE, instanceMask, ray);
@@ -74,11 +108,13 @@ float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray
 		return -1.0f;
 	surface = uint2(query.CommittedInstanceIndex(), query.CommittedGeometryIndex());
 	return query.CommittedRayT();
+#endif
 }
 
-bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool dynamicReceiver, out float receiverDistance)
+bool TraceReceiver(uint2 packed, out float3 world, out float3 relativePosition, out uint2 surface, out bool dynamicReceiver, out float receiverDistance)
 {
 	world = 0;
+	relativePosition = 0;
 	receiverDistance = 0.0f;
 	surface = uint2(0xffffffffu, 0xffffffffu);
 	dynamicReceiver = false;
@@ -140,7 +176,12 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 			ray.TMax = min(ray.TMax, hit);
 		if (NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax)) {
 			uint2 movingSurface;
-			const float moving = ClosestReceiverDistance(CharacterScene, ray, kDynamicReceiver, movingSurface);
+#if defined(RTI_PIPELINE)
+			const uint movingMask = kMovingGeometry;
+#else
+			const uint movingMask = kDynamicReceiver;
+#endif
+			const float moving = ClosestReceiverDistance(CharacterScene, ray, movingMask, movingSurface);
 			if (moving >= 0.0f && (hit < 0.0f || moving < hit)) {
 				hit = moving;
 				surface = movingSurface;
@@ -151,10 +192,39 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	if (!isfinite(hit) || hit <= 0.0f || hit >= primaryMax)
 		return false;
 	receiverDistance = hit;
-	world = (origin + ray.Direction * hit) + PositionAdjust.xyz;
+	relativePosition = origin + ray.Direction * hit;
+	world = relativePosition + PositionAdjust.xyz;
 	return all(isfinite(world));
 }
 
+#if defined(RTI_PIPELINE)
+// A TraceRay call can redistribute lanes, so only share probes from the same complete tile and emitter.
+bool SameShadowWave(uint lane, uint lightIndex, uint base)
+{
+	const uint3 id = DispatchRaysIndex();
+	const uint width = WaveGetLaneCount();
+	const bool complete = WaveActiveCountBits(true) == width;
+	const bool sameTile = all(WaveActiveAllEqual(uint3(id.x / kTileThreads, id.y, lightIndex)));
+	const bool ordered = WaveActiveAllTrue(lane == base + WaveGetLaneIndex());
+	return complete && sameTile && ordered && WaveActiveAllEqual(base);
+}
+
+uint WaveLightCandidates(uint word, float3 world)
+{
+	static const uint kWordBits = 32u;
+	const uint width = WaveGetLaneCount();
+	if (width < kWordBits || WaveActiveCountBits(true) != width || !WaveActiveAllEqual(word))
+		return 0xffffffffu;
+	const uint index = word * kWordBits + WaveGetLaneIndex();
+	const float4 light = Lights[min(index, LightCount - 1u) * LightStride];
+	const float3 lower = WaveActiveMin(world);
+	const float3 upper = WaveActiveMax(world);
+	const float3 delta = max(max(lower - light.xyz, light.xyz - upper), 0.0f);
+	const float radius = max(light.w * GetReach(), kNativeRayMinDistance);
+	const bool candidate = index < LightCount && dot(delta, delta) <= radius * radius;
+	return WaveActiveBallot(candidate).x;
+}
+#else
 uint OrderedFloat(float value)
 {
 	const uint bits = asuint(value);
@@ -196,7 +266,7 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 		[loop] for (uint lightIndex = lane; lightIndex < LightCount; lightIndex += kTileThreads)
 		{
 			const float4 light = Lights[lightIndex * LightStride];
-			const float radius = max(light.w * GetReach(), kNativeRayMinDistance) * 1.00001f;
+			const float radius = TraceRadius(light.w) * 1.00001f;
 			const float3 delta = max(max(lower - light.xyz, light.xyz - upper), 0.0f);
 			const float distanceSquared = dot(delta, delta);
 			if (!isfinite(distanceSquared) || !isfinite(radius) || distanceSquared <= radius * radius)
@@ -205,6 +275,7 @@ void BuildTileLightMask(uint lane, bool valid, float3 world)
 	}
 	GroupMemoryBarrierWithGroupSync();
 }
+#endif
 
 RayDesc StaticReceiverRay(float3 receiver, float3 direction, float distance, float exclusionRadius)
 {
@@ -221,10 +292,14 @@ bool StaticOccluded(RayDesc ray)
 {
 	if (!(ray.TMax > ray.TMin) || StaticCasterMask() == 0u)
 		return false;
+#if defined(RTI_PIPELINE)
+	return IlluminationOccluder(Scene, ray, StaticCasterMask());
+#else
 	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
 	query.TraceRayInline(Scene, RAY_FLAG_NONE, StaticCasterMask(), ray);
 	while (query.Proceed()) {}
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+#endif
 }
 
 static const uint kStaticGuideResolution = 128u;
@@ -283,9 +358,23 @@ int GuidePrediction(uint lightIndex, float3 receiver)
 	return -1;
 }
 
-bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 world,
+// Converge direct DXR tests on one TraceRay call site to avoid duplicating shader continuations.
+#if defined(RTI_PIPELINE)
+typedef int StaticDecision;
+static const int kTraceVisibility = -1;
+#	define STATIC_FALLBACK(ray) kTraceVisibility
+#else
+typedef bool StaticDecision;
+#	define STATIC_FALLBACK(ray) StaticOccluded(ray)
+#endif
+
+StaticDecision AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 world,
 	uint2 surface, bool dynamicReceiver)
 {
+#if defined(RTI_PIPELINE)
+	if ((ShareReceiver & kStochasticShadow) && EmitterRadius > 0.0f)
+		return STATIC_FALLBACK(ray);
+#endif
 	const uint width = WaveGetLaneCount();
 	const uint waveLane = WaveGetLaneIndex();
 	const uint base = WaveReadLaneFirst(lane);
@@ -295,7 +384,11 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	const bool complete = WaveActiveCountBits(true) == width;
 	const bool coherent = WaveActiveAllTrue(lane == base + waveLane &&
 											lightIndex == firstLight && !dynamicReceiver && ray.TMax > ray.TMin);
-	[branch] if (!layout || !complete || !coherent) return StaticOccluded(ray);
+#if defined(RTI_PIPELINE)
+	if (!SameShadowWave(lane, lightIndex, base))
+		return STATIC_FALLBACK(ray);
+#endif
+	[branch] if (!layout || !complete || !coherent) return STATIC_FALLBACK(ray);
 
 	const uint2 local = uint2(lane & 7u, lane >> 3u);
 	const uint2 tile = local & ~3u;
@@ -318,13 +411,13 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	                              normal2 > 1e-8f && isfinite(span) &&
 	                              abs(dot(world - a, normal)) <= tolerance * sqrt(normal2) &&
 	                              dot(error, error) <= (1.05f * 1.05f) * max(0.25f, span * span * 0.04f);
-	[branch] if (!WaveActiveAllTrue(receiverCoherent)) return StaticOccluded(ray);
+	[branch] if (!WaveActiveAllTrue(receiverCoherent)) return STATIC_FALLBACK(ray);
 
 	const bool guided = StaticGuideEnabled != 0u && StaticGuideSlots[lightIndex] < kMaxLightVisibilitySlots;
 	const int prediction = guided ? GuidePrediction(lightIndex, world) : -1;
 	const int tilePrediction = WaveReadLaneAt(prediction, start);
 	const bool guideStable = guided && prediction >= 0 && prediction == tilePrediction;
-	[branch] if (guided && !WaveActiveAllTrue(guideStable)) return StaticOccluded(ray);
+	[branch] if (guided && !WaveActiveAllTrue(guideStable)) return STATIC_FALLBACK(ray);
 	const uint phase = StaticValidationPhase & 15u;
 	const bool validate = (phase & 3u) == 0u;
 
@@ -353,6 +446,10 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 			bool wholeHit = false;
 			[branch] if (wholeProbe)
 				wholeHit = StaticOccluded(ray);
+#if defined(RTI_PIPELINE)
+			if (!SameShadowWave(lane, lightIndex, base))
+				return wholeProbe ? wholeHit : STATIC_FALLBACK(ray);
+#endif
 			const uint wholeValue = wholeHit ? 1u : 0u;
 			const uint p0 = WaveReadLaneAt(wholeValue, 0u);
 			const uint p1 = WaveReadLaneAt(wholeValue, 7u);
@@ -360,7 +457,7 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 			const uint p3 = WaveReadLaneAt(wholeValue, 63u);
 			if (p0 == p1 && p0 == p2 && p0 == p3 && p0 == uint(wholePrediction))
 				return p0 != 0u;
-			return wholeProbe ? wholeHit : StaticOccluded(ray);
+			return wholeProbe ? wholeHit : STATIC_FALLBACK(ray);
 		}
 	}
 
@@ -376,6 +473,10 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	bool hit = false;
 	[branch] if (probe)
 		hit = StaticOccluded(ray);
+#if defined(RTI_PIPELINE)
+	if (!SameShadowWave(lane, lightIndex, base))
+		return probe ? hit : STATIC_FALLBACK(ray);
+#endif
 
 	const uint value = hit ? 1u : 0u;
 	const uint first = WaveReadLaneAt(value, start);
@@ -389,21 +490,28 @@ bool AdaptiveStaticOccluded(RayDesc ray, uint lane, uint lightIndex, float3 worl
 	                                      (bottomLeft == first || (!validate && omitted == 2u)) &&
 	                                      (bottomRight == first || (!validate && omitted == 3u)) &&
 	                                      (!validate || interior == first) && (!guided || first == uint(tilePrediction));
-	[branch] if (!WaveActiveAllTrue(consistent)) return probe ? hit : StaticOccluded(ray);
+	[branch] if (!WaveActiveAllTrue(consistent)) return probe ? hit : STATIC_FALLBACK(ray);
 	return first != 0u;
 }
+
+#undef STATIC_FALLBACK
 
 bool AdaptiveEmitterOccluded(uint lane, uint lightIndex, float3 receiver, uint2 surface,
 	bool dynamicReceiver, float3 direction, float distance, float exclusionRadius, bool dynamicEligible)
 {
 	RayDesc ray = StaticReceiverRay(receiver, direction, distance, exclusionRadius);
+#if defined(RTI_PIPELINE)
+	const int result = AdaptiveStaticOccluded(ray, lane, lightIndex, receiver, surface, dynamicReceiver);
+	if (result == kTraceVisibility ? StaticOccluded(ray) : result != 0)
+#else
 	if (AdaptiveStaticOccluded(ray, lane, lightIndex, receiver, surface, dynamicReceiver))
+#endif
 		return true;
 
 	ray.TMax = min(distance - kNativeRayMinDistance, kNativeRayMaxDistance);
 	return dynamicEligible && DynamicCasterEnabled() && ray.TMax > ray.TMin &&
 	       NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax) &&
-	       IntersectsNativeScene(CharacterScene, ray);
+	       IntersectsNativeScene(CharacterScene, ray, true);
 }
 
 void WriteDiagnostic(uint2 pixel, float distance, uint2 surface, bool dynamicReceiver, uint state)
@@ -424,6 +532,12 @@ static const int2 kSoftNeighborOffsets[4] = { int2(-1, 0), int2(1, 0), int2(0, -
 uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, bool dynamicReceiver, float3 world, float receiverDistance)
 {
 	const uint hard = occluded ? kSurfaceOcclusionMax : 0u;
+#	if defined(RTI_PIPELINE)
+	const uint3 id = DispatchRaysIndex();
+	if (ShadowSoftness <= 0.0f || (ShareReceiver & kStochasticShadow) ||
+		!all(WaveActiveAllEqual(uint2(id.x / kTileThreads, id.y))))
+		return hard;
+#	endif
 	if (WaveActiveAllTrue(occluded) || !WaveActiveAnyTrue(occluded))
 		return hard;
 
@@ -471,21 +585,87 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 }
 #endif
 
+#if defined(RTI_PIPELINE)
+float3 SampleEmitter(float3 direction, float radius, uint seed)
+{
+	const float2 samplePoint = Random::f2(seed);
+	const float angle = Math::TAU * samplePoint.y;
+	const float3 axis = abs(direction.z) > abs(direction.x) ? float3(1, 0, 0) : float3(0, 0, 1);
+	const float3 tangent = normalize(cross(axis, direction));
+	return radius * sqrt(samplePoint.x) * (tangent * cos(angle) + cross(direction, tangent) * sin(angle));
+}
+
+float DominantVisibility(float3 world, uint seed)
+{
+	float3 direction = DominantLight.xyz;
+	if (ShareReceiver & kStochasticShadow)
+		direction = normalize(direction + SampleEmitter(direction, DominantLight.w, seed));
+	const RayDesc ray = StaticReceiverRay(world, direction, kNativeRayMaxDistance, 0.0f);
+	if (StaticOccluded(ray))
+		return 0.0f;
+	return DynamicCasterEnabled() && NativeRayMayIntersectBounds(ray, DynamicBoundsMin, DynamicBoundsMax) &&
+	               IntersectsNativeScene(CharacterScene, ray, true) ?
+	           0.0f :
+	           1.0f;
+}
+
+[shader("raygeneration")] void IlluminationRayGen() {
+	const uint3 id = DispatchRaysIndex();
+	const uint lane = id.x % kTileThreads;
+	const uint stepX = ((ShareReceiver & kQuarterShadow) ? kIlluminationScale : 1u) *
+	                   ((ShareReceiver & kCheckerShadow) ? kCheckerPhases : 1u);
+	const uint tileWidth = stepX * kShadowTileAxis;
+	const uint columns = (Size.x + tileWidth - 1u) / tileWidth;
+	const uint tileIndex = id.x / kTileThreads;
+	const uint2 tile = uint2(tileIndex % columns, tileIndex / columns);
+	const uint2 coord = tile * kShadowTileAxis + uint2(lane % kShadowTileAxis, lane / kShadowTileAxis);
+	const uint2 packed = uint2(ShadowPixelX(coord.x, coord.y, id.z, StaticValidationPhase, ShareReceiver, Size.x),
+		ShadowPixelY(coord.y, id.z, StaticValidationPhase, ShareReceiver, Size.y));
+	if (any(packed >= Size))
+		return;
+#else
 [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
 	const uint2 packed = id.xy;
-	float3 world;
+#endif
+	float3 world, relativePosition;
 	uint2 surface;
 	bool dynamicReceiver;
 	float receiverDistance;
-	const bool valid = TraceReceiver(packed, world, surface, dynamicReceiver, receiverDistance);
+	const bool valid = TraceReceiver(packed, world, relativePosition, surface, dynamicReceiver, receiverDistance);
 	// Keep lanes active until receiver rejection; large inventories retain the complete ordered light loop.
 	const bool tiled = UseWorldClusters == 0u && LightCount >= kTileCullThreshold && LightCount <= kTileLightWordCount * 32u;
+#if defined(RTI_PIPELINE)
+	const float3 eye = mul(InverseView, float4(0, 0, 0, 1)).xyz;
+	const float distanceToEye = valid ? length(relativePosition - eye) : 0.0f;
+	const float signedDepth = dynamicReceiver ? -distanceToEye : distanceToEye;
+	if (ShareReceiver & kShareReceiver)
+		ReceiverDepth[packed] = asuint(signedDepth);
+	const bool dominant = any(DominantLight.xyz != 0.0f);
+	if (!LightCount && !dominant) {
+		WriteDiagnostic(packed, receiverDistance, surface, dynamicReceiver, valid ? 1u : 0u);
+		return;
+	}
+	const float guide = clamp(signedDepth, -kNativeRayMaxDistance, kNativeRayMaxDistance);
+	if (id.z != 0u) {
+		RawShadow[packed] = float4(-1, -1, guide, dominant);
+		WriteDiagnostic(packed, receiverDistance, surface, dynamicReceiver, 0u);
+		return;
+	}
+	const uint outputWords = ShadowVisibilityCapacity(LightCount);
+	const uint seed = Random::murmur3(uint3(packed, StaticValidationPhase));
+	float totalWeight = 0.0f, visibleWeight = 0.0f;
+	uint tileWord = 0xffffffffu, tileMask = 0u;
+#else
 	if (tiled)
 		BuildTileLightMask(lane, valid, world);
 	if (any(packed >= Size))
 		return;
-	const uint outputWords = max(2u, (LightCount + kSurfaceLightsPerWord - 1u) / kSurfaceLightsPerWord);
+	const uint outputWords = max(kMinVisibilityWords, ShadowVisibilityWords(LightCount));
+#endif
 	if (!valid) {
+#if defined(RTI_PIPELINE)
+		RawShadow[packed] = float4(1, 1, 0, dominant);
+#endif
 		[loop] for (uint word = 0u; word < outputWords; ++word)
 			LightMask[uint3(packed, word)] = 0u;
 		WriteDiagnostic(packed, 0.0f, uint2(0xffffffffu, 0xffffffffu), false, 0u);
@@ -524,7 +704,15 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 		{
 			if (tiled) {
 				const uint word = i / 32u;
+#if defined(RTI_PIPELINE)
+				if (word != tileWord) {
+					tileWord = word;
+					tileMask = WaveLightCandidates(word, world);
+				}
+				const uint candidates = tileMask;
+#else
 				const uint candidates = TileLightMask[word];
+#endif
 				const uint remaining = candidates & (0xffffffffu << (i & 31u));
 				if (remaining == 0u) {
 					i = (word + 1u) * 32u;
@@ -547,10 +735,8 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 		if (d2 <= kNativeRayMinDistance * kNativeRayMinDistance || !isfinite(d2))
 			continue;
 		const float radius = max(light.w * GetReach(), kNativeRayMinDistance);
-		if (d2 > radius * radius)
-			continue;
 		float d = sqrt(d2);
-		if (d >= radius)
+		if (d >= TraceRadius(light.w))
 			continue;
 		const float4 emission = Lights[lightIndex * LightStride + 1u];
 		const float fraction = FadeRange;
@@ -563,7 +749,15 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 			continue;
 
 		const float exclusionRadius = NearExclusionRadius * max(1.0f, Lights[lightIndex * LightStride + 3u].x);
+#if defined(RTI_PIPELINE)
+		const bool dynamicEligible = true;
+		if (ShareReceiver & kStochasticShadow) {
+			delta += SampleEmitter(delta / d, EmitterRadius, Random::lowbias32(seed + lightIndex));
+			d = length(delta);
+		}
+#else
 		const bool dynamicEligible = emission.z > 0.0f;
+#endif
 		const bool hit = AdaptiveEmitterOccluded(lane, lightIndex, world, surface, dynamicReceiver,
 			delta / d, d, exclusionRadius, dynamicEligible);
 		const float visibility = hit ? 1.0f - gradualFalloff : 1.0f;
@@ -573,6 +767,10 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 		occlusion = SoftOcclusion(occluded, lane, lightIndex, surface, dynamicReceiver, world, receiverDistance);
 #endif
 		occludedBits |= occlusion << ((lightIndex % kSurfaceLightsPerWord) * kSurfaceVisibilityBits);
+#if defined(RTI_PIPELINE)
+		totalWeight += weight;
+		visibleWeight += weight * (1.0f - float(occlusion) / kSurfaceOcclusionMax);
+#endif
 		if (DiagnosticStride != 0u && lightIndex == DiagnosticLight)
 			diagnosticState = occluded ? 3u : 2u;
 	}
@@ -583,4 +781,9 @@ uint SoftOcclusion(bool occluded, uint lane, uint lightIndex, uint2 surface, boo
 		occludedBits = 0u;
 	}
 	WriteDiagnostic(packed, receiverDistance, surface, dynamicReceiver, diagnosticState);
+#if defined(RTI_PIPELINE)
+	const float local = visibleWeight < totalWeight ? saturate(visibleWeight / totalWeight) : 1.0f;
+	const float sun = dominant ? DominantVisibility(world, seed) : 1.0f;
+	RawShadow[packed] = float4(local, sun, guide, dominant);
+#endif
 }

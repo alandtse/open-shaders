@@ -98,7 +98,7 @@ float4 GetPhysicalBloodWaterTint(float3 cameraRelativePosition, float3 normal, f
 			ambient = SceneAmbient::ApplyIBL(ambient, normal, skylightingDiffuse, cameraRelativePosition, true, false);
 			float cosine = saturate(dot(normal, SharedData::DirLightDirection.xyz));
 			float3 direct = SceneSunlight::ApplyAtmosphere(ShadowSampling::GetDirectionalLighting(), cameraRelativePosition, eyeIndex, PhysicalBloodLinearClampSampler) * cosine * shadow;
-			direct *= SSPPColor::BRDFScale;
+			direct *= SSPPColor::BRDFScale * DirectLighting::SunTint(cameraRelativePosition + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
 			float3 albedo = pigment * Color::PBRLightingScale;
 			float3 ambientPart = albedo * ambient;
 			float3 bloodColor = ambientPart + albedo * direct;

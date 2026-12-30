@@ -7,11 +7,15 @@
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
 #include "GraphicsBackend.h"
+#include "IlluminationMaterials.h"
+#include "NativePipelineStartup.h"
+#include "NativeShaders.h"
+#include "ShaderCache.h"
 #include "State.h"
 #include "Utils/ActiveClusteredLighting.h"
 #include "Utils/DevBenchUx.h"
-#include "Utils/FileSystem.h"
 #include "Utils/Game.h"
+#include "Utils/StringUtils.h"
 #include "Utils/UI.h"
 
 #include <array>
@@ -22,7 +26,9 @@
 
 namespace
 {
-	LUID ProbeEngineAdapter()
+	constexpr std::string_view kIlluminationCacheSuffix = "-NativeLLF-RTGI";
+
+	LUID ProbeEngineAdapter(bool illumination)
 	{
 		winrt::com_ptr<IDXGIFactory1> factory;
 		DX::ThrowIfFailed(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
@@ -36,10 +42,28 @@ namespace
 		DX::ThrowIfFailed(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options)));
 		if (options.RaytracingTier < D3D12_RAYTRACING_TIER_1_1)
 			throw std::runtime_error("the game's adapter has no DXR tier 1.1");
-		for (const auto* name : { "BuildLightClusters.dxil", "BuildStaticLightGuide.dxil", "CharacterSkinning.dxil", "ShadowRTRawSlices.dxil", "ShadowRTSoftSlices.dxil" }) {
+		using namespace DX12Native::Shaders;
+		const auto requireShader = [](const char* name) {
 			std::error_code ec;
-			if (!std::filesystem::is_regular_file(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / name, ec))
+			if (!std::filesystem::is_regular_file(Path(name), ec))
 				throw std::runtime_error(std::format("missing native shader {}", name));
+		};
+		requireShader(kClusters.name);
+		requireShader(kSkinning.name);
+		if (illumination) {
+			for (const auto& program : kRays)
+				requireShader(program.name);
+			for (const auto& program : kDirect)
+				requireShader(program.name);
+			for (const auto& program : kRecurrent)
+				requireShader(program.name);
+			for (const auto& program : { kShadowFilter, kDenoise, kRegeneration })
+				requireShader(program.name);
+			requireShader("PrepareIllumination.hlsl");
+			requireShader("DeformIllumination.hlsl");
+		} else {
+			for (const auto& program : { kStaticGuide, kRawShadows, kSoftShadows })
+				requireShader(program.name);
 		}
 		GraphicsBackend::AdoptSharedDevice(std::move(device));
 		return desc.AdapterLuid;
@@ -85,22 +109,64 @@ namespace globals::features
 	DX12NativeScene& dx12NativeScene() { return dx12Control.Scene(); }
 }
 
-bool DX12Control::HasAnyPendingRestart() const
+void DX12Control::SaveBootPreferences(json& general) const
 {
-	return globals::state && (!globals::state->IsFeatureDisabled("DX12") != UsesNativeLLF());
+	general["DX12 Mode"] = std::string(DX12Native::RendererModeName(GetPreferredMode()));
 }
 
-std::span<const Feature::FeatureReplacement> DX12Control::GetFeatureReplacements() const
+void DX12Control::LoadBootPreferences(const json& general)
 {
-	static const std::array replacements{
-		FeatureReplacement{ "LightLimitFix", []() -> const char* { return T("menu.dx12.master.llf_replaced", "NativeLLF replaces Light Limit Fix for this session."); } }
+	const auto mode = general.find("DX12 Mode");
+	SetPreferredMode(mode != general.end() && mode->is_string() ?
+						 DX12Native::PreferredRendererMode(mode->get_ref<const std::string&>()) :
+						 DX12Native::RendererMode::RTShadows);
+}
+
+DX12Native::RendererMode DX12Control::GetSelectedMode() const
+{
+	return DX12Native::ResolveRendererMode(globals::state && !globals::state->IsFeatureDisabled("DX12"), GetPreferredMode());
+}
+
+DX12Native::RendererMode DX12Control::GetActiveMode() const
+{
+	if (!UsesNativeLLF())
+		return DX12Native::RendererMode::Off;
+	return modeBootSnapshot.Boot(&DX12Native::RendererModeSettings::mode);
+}
+
+bool DX12Control::HasAnyPendingRestart() const
+{
+	return globals::state && GetSelectedMode() != GetActiveMode();
+}
+
+std::span<const Feature::FeatureReplacement> DX12Control::GetFeatureReplacements(ReplacementState state) const
+{
+	static constexpr auto indirect = []() -> const char* {
+		return T("menu.dx12.master.illumination_replaced", "Raytraced Illumination replaces this feature for the current session.");
 	};
-	return replacements;
+	static const std::array replacements{
+		FeatureReplacement{ "LightLimitFix", []() -> const char* { return T("menu.dx12.master.llf_replaced", "NativeLLF replaces Light Limit Fix for this session."); } },
+		FeatureReplacement{ "ScreenSpaceGI", indirect },
+		FeatureReplacement{ "DynamicCubemaps", indirect }
+	};
+	const auto mode = state == ReplacementState::Effective ? GetActiveMode() : GetSelectedMode();
+	return std::span(replacements).first(mode == DX12Native::RendererMode::RaytracedIllumination ? replacements.size() : 1);
 }
 
 bool DX12Control::HasRequestedFeatureReplacements() const
 {
 	return !globals::game::isVR && globals::state && !globals::state->IsFeatureDisabled("DX12");
+}
+
+const char* DX12Control::GetPartialReplacementNote(std::string_view feature) const
+{
+	if (!ReplacesShadowMaps())
+		return nullptr;
+	if (feature == "VolumetricShadows")
+		return T("menu.dx12.illumination.replaces_volumetric_shadows", "Replaced in this interior by Raytraced Illumination, which traces these shadows. Active again outdoors.");
+	if (feature == "InteriorSun")
+		return T("menu.dx12.illumination.replaces_interior_sun", "Raytraced Illumination traces the sun shadows in this interior. Shadow distance, double-sided rendering and opening settings have no effect here. Light intensity and window glow still apply.");
+	return nullptr;
 }
 
 void DX12Control::DrawUnloadedUI()
@@ -112,11 +178,31 @@ void DX12Control::DrawUnloadedUI()
 
 void DX12Control::DrawSimpleSettings()
 {
-	bool enabled = !globals::state->IsFeatureDisabled(GetShortName());
-	if (ImGui::Checkbox(T("menu.dx12.master.enable", "Enable native DX12 features (restart required)"), &enabled))
-		globals::state->SetFeatureBootEnabled(GetShortName(), enabled);
+	using DX12Native::RendererMode;
+	const char* modes[] = {
+		T("menu.dx12.master.mode_off", "Off"),
+		T("menu.dx12.master.mode_rt_shadows", "RT Shadows"),
+		T("menu.dx12.master.mode_raytraced_illumination", "Raytraced Illumination")
+	};
+	int selected = static_cast<int>(GetSelectedMode());
+	if (ImGui::Combo(T("menu.dx12.master.mode", "DX12 Mode"), &selected, modes, IM_ARRAYSIZE(modes))) {
+		const auto requested = static_cast<RendererMode>(selected);
+		const auto previous = GetPreferredMode();
+		const auto preferred = requested == RendererMode::Off ? previous : requested;
+		// SetFeatureBootEnabled records the next shader cache's expected feature replacements.
+		SetPreferredMode(preferred);
+		json preferences;
+		SaveBootPreferences(preferences["General"]);
+		if (globals::state->SetFeatureBootEnabled(GetShortName(), requested != RendererMode::Off, preferences)) {
+			globals::state->CheckSettingsChanged({ { "General", { { "DX12 Mode", true } } }, { "Disable at Boot", { { GetShortName(), true } } } });
+		} else
+			SetPreferredMode(previous);
+	}
+	ImGui::TextDisabled(T("menu.dx12.master.active_mode", "Current session: %s"), modes[static_cast<int>(GetActiveMode())]);
 	if (HasAnyPendingRestart())
-		ImGui::TextDisabled(T("menu.dx12.master.restart_boot_state", "A game restart is required; DX12 Resources retains its boot state until then."));
+		ImGui::TextDisabled(T("menu.dx12.master.restart_boot_state", "Restart the game to apply this mode. The current renderer stays active until then."));
+	if (GetSelectedMode() == RendererMode::RaytracedIllumination)
+		ImGui::TextWrapped("%s", T("menu.dx12.master.illumination_summary", "Keeps DX11 rendering and PBR materials. Adds ray-traced shadows, direct light in interiors and indirect lighting, plus procedural water, ice and snow. Replaces Screen Space GI and Dynamic Cubemaps."));
 	if (!IsActive())
 		return;
 
@@ -129,6 +215,264 @@ void DX12Control::DrawSimpleSettings()
 		DX12::WorkloadBudget().Configure(settings.Budget);
 	ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
 	Scene().DrawSettings();
+}
+
+void DX12Control::DrawIlluminationSettings()
+{
+	auto values = GetIlluminationSettings();
+	const auto fitSlider = [](const char* label) {
+		const float available = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(label, nullptr, true).x - ImGui::GetStyle().ItemInnerSpacing.x;
+		if (available > 0 && available < ImGui::CalcItemWidth())
+			ImGui::SetNextItemWidth(available);
+	};
+	const auto slider = [&](const char* label, float& value, Util::Range range, const char* format) {
+		const float previous = value;
+		fitSlider(label);
+		if (!ImGui::SliderFloat(label, &value, range.minimum, range.maximum, format, ImGuiSliderFlags_AlwaysClamp))
+			return false;
+		value = Util::ClampFinite(value, range.minimum, range.maximum, previous);
+		return true;
+	};
+
+	const auto sampling = [](auto& signal) {
+		bool edited = false;
+		edited |= Util::CheckboxTip(T("menu.dx12.illumination.quarter", "Quarter trace"), &signal.quarter,
+			T("menu.dx12.illumination.quarter_tip", "Trace one sample per 2 by 2 block, then upsample. Checkerboard can halve the remaining samples."));
+		edited |= Util::CheckboxTip(T("menu.dx12.illumination.checker", "Checkerboard"), &signal.checkerboard,
+			T("menu.dx12.illumination.checker_tip", "Trace alternating pixels on the selected trace grid. The pattern swaps each frame."));
+		return edited;
+	};
+
+	const auto nativeFilter = [&](DX12::NativeFilterSettings& native, const DX12::NativeFilterSettings& defaults = {}, bool useNormals = true) {
+		bool edited = false;
+		if (ImGui::TreeNode(T("menu.dx12.illumination.native_settings", "Native reconstruction"))) {
+			ImGui::TextWrapped("%s", T("menu.dx12.illumination.native_help", "Raise edge protection to reduce blending across surfaces. More history smooths noise but can leave trails. Set history length or weight to zero to use only this frame."));
+			edited |= slider(T("menu.dx12.illumination.native_spatial", "Spatial strength"), native.spatialStrength, native.kSpatial, "%.2f");
+			const char* framesLabel = T("menu.dx12.illumination.native_frames", "Effective history (frames)");
+			fitSlider(framesLabel);
+			int frames = static_cast<int>(native.historyFrames);
+			if (ImGui::SliderInt(framesLabel, &frames, native.kFrames.minimum, native.kFrames.maximum, "%d", ImGuiSliderFlags_AlwaysClamp)) {
+				native.historyFrames = static_cast<uint32_t>(frames);
+				edited = true;
+			}
+			ImGui::BeginDisabled(!native.historyFrames);
+			edited |= slider(T("menu.dx12.illumination.native_history", "History weight"), native.historyWeight, native.kTemporal, "%.2f");
+			ImGui::EndDisabled();
+			edited |= slider(T("menu.dx12.illumination.native_edge", "Edge protection"), native.edgeStrength, native.kEdge, "%.2f");
+			if (useNormals)
+				edited |= slider(T("menu.dx12.illumination.native_normal", "Minimum normal agreement"), native.normalAgreement, native.kNormal, "%.3f");
+			edited |= slider(T("menu.dx12.illumination.native_depth", "Relative depth tolerance"), native.depthTolerance, native.kDepth, "%.3f");
+			if (ImGui::Button(T("menu.dx12.illumination.native_reset", "Reset signal to Native defaults"))) {
+				native = defaults;
+				edited = true;
+			}
+			ImGui::TreePop();
+		}
+		return edited;
+	};
+
+	const char* denoiserLabel = T("menu.dx12.illumination.denoiser", "Denoiser");
+	const char* denoisers[]{
+		T("menu.dx12.illumination.native", "Native universal"),
+		T("menu.dx12.illumination.recurrent", "Recurrent"),
+		T("menu.dx12.illumination.regenerate", "FSR Ray Regeneration")
+	};
+	const auto denoiser = [&](bool& recurrent) {
+		int selection = recurrent ? 1 : 0;
+		const bool edited = ImGui::Combo(denoiserLabel, &selection, denoisers, IM_ARRAYSIZE(denoisers) - 1);
+		recurrent = selection != 0;
+		Util::HoverTip(T("menu.dx12.illumination.recurrent_tip", "Recurrent builds each frame on the last cleaned one, which removes more grain than Native. Native uses only this signal's nearby samples and a short history."));
+		return edited;
+	};
+
+	const auto nativeTrace = [&](const char* id, DX12::IlluminationSampling& signal, bool& recurrent, DX12::NativeFilterSettings& native) {
+		ImGui::PushID(id);
+		bool edited = sampling(signal);
+		edited |= denoiser(recurrent);
+		if (!recurrent)
+			edited |= nativeFilter(native);
+		ImGui::PopID();
+		return edited;
+	};
+
+	const auto diffuseTrace = [&](DX12::IlluminationTrace& signal) {
+		ImGui::PushID("GI");
+		bool edited = sampling(signal);
+		int selection = values.recurrentGI ? 1 : (signal.rayRegeneration ? 2 : 0);
+		if (ImGui::Combo(denoiserLabel, &selection, denoisers, IM_ARRAYSIZE(denoisers))) {
+			values.recurrentGI = selection == 1;
+			signal.rayRegeneration = selection == 2;
+			edited = true;
+		}
+		Util::HoverTip(T("menu.dx12.illumination.denoiser_tip", "Native filters this signal using surface motion and nearby samples. Recurrent builds each frame on the last cleaned one, which removes more grain. FSR uses its own history. Recurrent and FSR fall back to Native when unavailable."));
+		if (selection == 0)
+			edited |= nativeFilter(values.giNative, values.kGINative);
+		if (selection == 2 && ImGui::TreeNode(T("menu.dx12.illumination.fsr_settings", "FSR Ray Regeneration settings"))) {
+			auto& fsr = signal.fsr;
+			const auto overrideValue = [&](const char* name, float& value, Util::Range range, float initial, const char* format) {
+				ImGui::PushID(name);
+				bool custom = value != fsr.kDefault;
+				if (ImGui::Checkbox("##override", &custom)) {
+					value = custom ? initial : fsr.kDefault;
+					edited = true;
+				}
+				ImGui::SameLine();
+				if (custom)
+					edited |= slider(name, value, range, format);
+				else
+					ImGui::TextDisabled("%s", name);
+				ImGui::PopID();
+			};
+			ImGui::TextWrapped("%s", T("menu.dx12.illumination.fsr_help", "Unchecked settings use the provider defaults. Enable an override to tune this signal."));
+			overrideValue(T("menu.dx12.illumination.fsr_normal", "Cross-bilateral normal strength"), fsr.normalStrength, fsr.kNormal, 32.f, "%.2f");
+			overrideValue(T("menu.dx12.illumination.fsr_stability", "Stability bias"), fsr.stabilityBias, fsr.kStability, 0.5f, "%.3f");
+			overrideValue(T("menu.dx12.illumination.fsr_radiance", "Maximum radiance"), fsr.maxRadiance, fsr.kRadiance, 32.f, "%.2f");
+			overrideValue(T("menu.dx12.illumination.fsr_clip", "Radiance clipping (standard deviations)"), fsr.radianceClip, fsr.kClip, 2.f, "%.2f");
+			overrideValue(T("menu.dx12.illumination.fsr_relaxation", "Gaussian kernel relaxation"), fsr.kernelRelaxation, fsr.kRelaxation, 0.5f, "%.3f");
+			overrideValue(T("menu.dx12.illumination.fsr_disocclusion", "Disocclusion threshold"), fsr.disocclusionThreshold, fsr.kDisocclusion, 0.01f, "%.4f");
+			if (ImGui::Button(T("menu.dx12.illumination.fsr_reset", "Reset signal to FSR defaults"))) {
+				fsr = {};
+				edited = true;
+			}
+			ImGui::TreePop();
+		}
+		ImGui::PopID();
+		return edited;
+	};
+
+	if (!Util::BeginPillTabBar("##IlluminationSignals"))
+		return;
+	bool changed = false;
+	if (Util::BeginPillTabItem(T("menu.dx12.illumination.direct", "Direct light (interiors)"))) {
+		auto& direct = values.direct;
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_enabled", "Trace direct light"), &direct.enabled,
+			T("menu.dx12.illumination.direct_enabled_tip", "Trace shadows from lamps and incoming sunlight in interiors. Shadow maps are not drawn there. Outdoor areas still use shadow maps."));
+		ImGui::BeginDisabled(!direct.enabled);
+		changed |= slider(T("menu.dx12.illumination.direct_samples", "Lamp rays per pixel"), direct.samples, direct.kSamples, "%.0f");
+		Util::HoverTip(T("menu.dx12.illumination.direct_samples_tip", "More rays give steadier shadows where many lamps overlap, at a higher GPU cost."));
+		changed |= slider(T("menu.dx12.illumination.direct_lamp_size", "Lamp size (game units)"), direct.lampSize, direct.kLampSize, "%.1f");
+		Util::HoverTip(T("menu.dx12.illumination.direct_lamp_size_tip", "Larger lamps cast softer shadows. Lamps that define their own size ignore this."));
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_size_by_reach", "Size lamps by reach"), &direct.sizeByReach,
+			T("menu.dx12.illumination.direct_size_by_reach_tip", "Lamps that light a small area, such as candles, get a smaller size and sharper shadows. Large fires get a bigger size and softer shadows."));
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_coloured", "Coloured shadows"), &direct.colouredShadows,
+			T("menu.dx12.illumination.direct_coloured_tip", "Let glass and other see-through surfaces dim and tint the light of lamps and the sun. Stained windows colour the sunlight they let in."));
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_glow", "Glowing surfaces light the room"), &direct.glowLamps,
+			T("menu.dx12.illumination.direct_glow_tip", "Bright windows, embers, lava and other glowing meshes cast light and soft shadows. A glowing surface is skipped where the game already placed a lamp beside it."));
+		ImGui::BeginDisabled(!direct.glowLamps);
+		changed |= slider(T("menu.dx12.illumination.direct_glow_strength", "Glowing surface strength"), direct.glowStrength, direct.kGlowStrength, "%.2f");
+		ImGui::EndDisabled();
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_contact", "Contact shadows"), &direct.contactShadows,
+			T("menu.dx12.illumination.direct_contact_tip", "Find the small shadows where objects touch, which a ray starts too far away to see. Applies to lamps and the sun."));
+		ImGui::BeginDisabled(!direct.contactShadows);
+		changed |= slider(T("menu.dx12.illumination.direct_contact_length", "Contact shadow length (game units)"), direct.contactLength, direct.kContactLength, "%.0f");
+		ImGui::EndDisabled();
+		changed |= slider(T("menu.dx12.illumination.direct_micro", "Surface detail shadows"), direct.microShadows, direct.kMicroShadows, "%.2f");
+		Util::HoverTip(T("menu.dx12.illumination.direct_micro_tip", "Let bumps in a texture shade each other. Surfaces with a height map use Extended Materials for this, so its shadow setting must be on. PBR materials without one use their own micro shadow setting."));
+		changed |= slider(T("menu.dx12.illumination.direct_sun_softness", "Sun softness (degrees)"), direct.sunSoftness, direct.kSunSoftness, "%.2f");
+		changed |= slider(T("menu.dx12.illumination.direct_clearance", "Lamp fixture clearance (game units)"), direct.fixtureClearance, direct.kFixtureClearance, "%.0f");
+		Util::HoverTip(T("menu.dx12.illumination.direct_clearance_tip", "The most of a lamp's own holder that may be ignored when it boxes the lamp in. Each lamp ignores only as much as it needs to shine, so open candles still shadow their own foot. Lower it if light passes through thin objects near lamps."));
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_all_lamps", "All lamps cast shadows"), &direct.allLampsCastShadows,
+			T("menu.dx12.illumination.direct_all_lamps_tip", "When off, only lamps set to cast shadows by the game or a mod do. Other lamps can then shine through walls."));
+		ImGui::BeginDisabled(!values.TraceGI());
+		changed |= slider(T("menu.dx12.illumination.direct_fill", "Game ambient light"), direct.authoredFill, direct.kAuthoredFill, "%.2f");
+		Util::HoverTip(T("menu.dx12.illumination.direct_fill_tip", "How much of the game's own ambient light stays in interiors. At 0 a room is lit only by lamps, sunlight, glowing surfaces and their bounced light, so places no light reaches are black. Needs diffuse GI."));
+		ImGui::EndDisabled();
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.direct_denoise", "Smooth shadows"), &direct.denoise,
+			T("menu.dx12.illumination.direct_denoise_tip", "Combine frames and neighboring pixels to remove grain."));
+		ImGui::BeginDisabled(!direct.denoise);
+		changed |= denoiser(direct.recurrent);
+		ImGui::EndDisabled();
+		ImGui::EndDisabled();
+		ImGui::TextDisabled("%s", Scene().DirectLightingFailed() ? T("menu.dx12.illumination.direct_failed", "Tracing failed, so shadow maps are in use. See the log.") :
+								  ReplacesShadowMaps()           ? T("menu.dx12.illumination.direct_active", "Shadow maps: not drawn here.") :
+																   T("menu.dx12.illumination.direct_inactive", "Shadow maps: in use here."));
+		Util::EndPillTabItem();
+	}
+	if (Util::BeginPillTabItem(T("menu.dx12.illumination.shadows", "Shadows"))) {
+		changed |= ImGui::Checkbox(T("menu.dx12.illumination.sun", "Trace dominant light"), &values.dominantLight);
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.stochastic", "Stochastic emitter sampling"), &values.stochasticShadows,
+			T("menu.dx12.illumination.stochastic_tip", "Sample the area of each light each frame. Local and directional shadows share one reconstruction pass."));
+		ImGui::BeginDisabled(!values.stochasticShadows);
+		changed |= slider(T("menu.dx12.illumination.emitter", "Local emitter radius (game units)"), values.emitterRadius, values.kEmitterRadius, "%.2f");
+		ImGui::BeginDisabled(!values.dominantLight);
+		changed |= slider(T("menu.dx12.illumination.angular", "Dominant light angular radius (degrees)"), values.angularRadius, values.kAngularRadius, "%.2f");
+		ImGui::EndDisabled();
+		ImGui::EndDisabled();
+		changed |= sampling(values.shadowTrace);
+		changed |= nativeFilter(values.shadowNative, values.kShadowNative, false);
+
+		ImGui::SeparatorText(T("menu.dx12.illumination.shared", "Offscreen lighting"));
+		ImGui::BeginDisabled(!(values.enableGI && values.offscreenGI) && !(values.enableReflections && values.offscreenReflections));
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.secondary_shadows", "Trace shadows at secondary hits"), &values.secondaryShadows,
+			T("menu.dx12.illumination.secondary_shadows_tip", "Trace additional visibility rays to reduce light leaking through walls in offscreen GI and reflections."));
+		ImGui::EndDisabled();
+		Util::EndPillTabItem();
+	}
+	if (Util::BeginPillTabItem(T("menu.dx12.illumination.gi", "Global illumination"))) {
+		changed |= ImGui::Checkbox(T("menu.dx12.illumination.enable_gi", "Enable diffuse GI"), &values.enableGI);
+		ImGui::BeginDisabled(!values.enableGI);
+		changed |= slider(T("menu.dx12.illumination.gi_strength", "GI strength"), values.giStrength, values.kStrength, "%.2f");
+		changed |= slider(T("menu.dx12.illumination.gi_distance", "GI distance (game units)"), values.giDistance, values.kDistance, "%.0f");
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_gi", "Offscreen GI"), &values.offscreenGI,
+			T("menu.dx12.illumination.offscreen_gi_tip", "Use each material's average color for indirect light when a surface has no recent screen sample."));
+		ImGui::EndDisabled();
+		ImGui::BeginDisabled(!values.TraceGI());
+		changed |= diffuseTrace(values.giTrace);
+		ImGui::EndDisabled();
+		Util::EndPillTabItem();
+	}
+	if (Util::BeginPillTabItem(T("menu.dx12.illumination.ao", "Ambient occlusion"))) {
+		const char* modes[]{
+			T("menu.dx12.illumination.ao_off", "Off"),
+			T("menu.dx12.illumination.ao_screen", "Screen space"),
+			T("menu.dx12.illumination.ao_ray", "Ray traced")
+		};
+		int mode = int(values.occlusion);
+		changed |= ImGui::Combo(T("menu.dx12.illumination.ao_method", "Occlusion method"), &mode, modes, IM_ARRAYSIZE(modes));
+		values.occlusion = DX12::AmbientOcclusion(mode);
+		Util::HoverTip(T("menu.dx12.illumination.ao_tip", "Screen space samples nearby depth. Ray traced reuses the GI ray or traces a short ray when GI is off. Both affect only ambient lighting."));
+		ImGui::BeginDisabled(values.occlusion == DX12::AmbientOcclusion::Off);
+		changed |= slider(T("menu.dx12.illumination.ao_radius", "AO radius (game units)"), values.aoRadius, values.kAORadius, "%.0f");
+		changed |= slider(T("menu.dx12.illumination.ao_strength", "AO strength"), values.aoStrength, values.kAOStrength, "%.2f");
+		ImGui::EndDisabled();
+
+		if (values.occlusion == DX12::AmbientOcclusion::RayTraced)
+			changed |= nativeTrace("Occlusion", values.aoTrace, values.recurrentAO, values.aoNative);
+		Util::EndPillTabItem();
+	}
+	if (Util::BeginPillTabItem(T("menu.dx12.illumination.reflections", "Reflections"))) {
+		changed |= ImGui::Checkbox(T("menu.dx12.illumination.enable_reflections", "Enable reflections"), &values.enableReflections);
+		ImGui::BeginDisabled(!values.enableReflections);
+		changed |= slider(T("menu.dx12.illumination.reflection_strength", "Reflection strength"), values.reflectionStrength, values.kStrength, "%.2f");
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.glossy_only", "Focus on glossy reflections"), &values.glossyReflectionsOnly,
+			T("menu.dx12.illumination.glossy_only_tip", "Skip weak, rough reflections. Dynamic budgeting raises the gloss threshold for weaker materials under load. Water is unaffected."));
+		changed |= slider(T("menu.dx12.illumination.glossiness", "Reflection glossiness"), values.reflectionGlossiness, values.kRoughness, "%.2f");
+		Util::HoverTip(T("menu.dx12.illumination.glossiness_tip", "Adjust opaque reflections from rough to polished. 0.50 keeps the material gloss."));
+		changed |= slider(T("menu.dx12.illumination.reflection_distance", "Reflection distance (game units)"), values.reflectionDistance, values.kDistance, "%.0f");
+		changed |= slider(T("menu.dx12.illumination.max_roughness", "Maximum surface roughness"), values.maxRoughness, values.kRoughness, "%.2f");
+		Util::HoverTip(T("menu.dx12.illumination.max_roughness_tip", "Lower this to trace reflections only on smoother opaque surfaces."));
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_reflections", "Offscreen reflections"), &values.offscreenReflections,
+			T("menu.dx12.illumination.offscreen_reflections_tip", "Use low-resolution diffuse textures for reflected surfaces with no recent screen sample."));
+		changed |= nativeTrace("Reflections", values.reflectionTrace, values.recurrentReflections, values.reflectionNative);
+		ImGui::BeginDisabled(values.recurrentReflections);
+		changed |= Util::CheckboxTip(T("menu.dx12.illumination.edge_glow", "Soften isolated highlights into a glow"), &values.reflectionEdgeGlow,
+			T("menu.dx12.illumination.edge_glow_tip", "Native filtering already limits isolated bright points. Enable glow to soften them further while retaining their color. Mirrors and water stay sharp."));
+		ImGui::EndDisabled();
+		changed |= ImGui::Checkbox(T("menu.dx12.illumination.water", "Trace water reflections"), &values.waterReflections);
+		Util::HoverTip(T("menu.dx12.illumination.water_tip", "Water shares the sampling pattern and native filter with opaque reflections. It takes priority over the surface beneath it."));
+		ImGui::BeginDisabled(!values.waterReflections);
+		if (slider(T("menu.dx12.illumination.water_strength", "Water reflection strength"), values.waterReflectionStrength, values.kRoughness, "%.2f")) {
+			values.waterReflectionStrength = Util::QuantizeFloat(values.waterReflectionStrength, values.kReflectionStep);
+			changed = true;
+		}
+		Util::HoverTip(T("menu.dx12.illumination.water_strength_tip", "0.00 disables reflections. 1.00 makes water a mirror."));
+		ImGui::EndDisabled();
+		ImGui::EndDisabled();
+		Util::EndPillTabItem();
+	}
+	Util::EndPillTabBar();
+	if (changed)
+		illumination.store(values, std::memory_order_relaxed);
 }
 
 void DX12Control::DrawSettings()
@@ -148,12 +492,21 @@ void DX12Control::DrawSettings()
 		DrawSimpleSettings();
 		Util::EndPillTabItem();
 	}
+	if (ExecutesRaytracedIllumination() && Util::BeginPillTabItem(T("menu.dx12.tab.illumination", "Illumination"))) {
+		DrawIlluminationSettings();
+		Util::EndPillTabItem();
+	}
 	if (IsActive() && developerMode && Util::BeginPillTabItem(T("menu.dx12.tab.dev", "Dev"))) {
 		const auto budget = DX12::WorkloadBudget().Snapshot();
 		ImGui::SeparatorText(T("menu.dx12.budget.heading", "Dynamic workload budgeting"));
 		ImGui::Text(T("menu.dx12.budget.fps_stats", "Pre-FG FPS %.1f / %d"), budget.fps, budget.settings.targetFps);
 		ImGui::Text(T("menu.dx12.budget.stage_stats", "Workload stage %u / %u"), budget.stage, DX12::kMaximumWorkloadStage);
 		ImGui::Text(T("menu.dx12.budget.pressure_stats", "Requested: %u | Applied pressure: %.2f"), budget.requestedStage, budget.appliedPressure);
+		if (ExecutesRaytracedIllumination()) {
+			const auto gloss = GetIlluminationSettings().MinimumReflectionGloss(budget.appliedPressure);
+			if (gloss > 0)
+				ImGui::Text(T("menu.dx12.budget.gloss_stats", "Minimum gloss for weak reflections %.3f"), gloss);
+		}
 		ImGui::Text(T("menu.dx12.budget.frame_time_stats", "Fast / slow frame time: %.2f / %.2f ms"), budget.fastMs, budget.slowMs);
 		ImGui::Text(T("menu.dx12.budget.skip_stats", "Skipped light updates %llu / rigid updates %llu"),
 			static_cast<unsigned long long>(budget.skippedLights), static_cast<unsigned long long>(budget.skippedMovers));
@@ -178,24 +531,41 @@ void DX12Control::DrawSettings()
 
 std::vector<std::pair<std::string_view, std::string_view>> DX12Control::GetShaderDefineOptions()
 {
+	if (ExecutesRaytracedIllumination())
+		return { { "NATIVE_LLF", "1" }, { DX12Native::kIlluminationDefine, "1" } };
 	return { { "NATIVE_LLF", "1" } };
 }
 
 std::vector<std::string_view> DX12Control::GetPixelOnlyShaderDefines()
 {
-	return { "NATIVE_LLF" };
+	return { "NATIVE_LLF", DX12Native::kIlluminationDefine };
 }
 
 std::string_view DX12Control::GetPixelShaderCacheSuffix(RE::BSShader::Type a_type)
 {
 	if (!loaded || !HasShaderDefine(a_type))
 		return {};
+	if (ExecutesRaytracedIllumination())
+		return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-RTGI-Od" : kIlluminationCacheSuffix;
 	return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-Od" : "-NativeLLF";
+}
+
+Feature::VertexShaderVariant DX12Control::GetVertexShaderVariant(RE::BSShader::Type type, uint32_t descriptor) const
+{
+	using Cache = SIE::ShaderCache;
+	using Flag = Cache::LightingShaderFlags;
+	constexpr auto kRequired = uint32_t(Flag::Skinned) | uint32_t(Flag::VC);
+	constexpr auto kWaveMask = kRequired | uint32_t(Flag::TruePbr);
+	if (type != RE::BSShader::Type::Lighting || (descriptor & kWaveMask) != kRequired ||
+		Cache::GetLightingTechnique(descriptor) != Cache::LightingShaderTechniques::Envmap || !ExecutesRaytracedIllumination())
+		return {};
+	return { DX12Native::kIlluminationDefine, kIlluminationCacheSuffix };
 }
 
 void DX12Control::LoadSettings(json& input)
 {
 	const Settings defaults{};
+	illumination.store(input.value("RaytracedIllumination", DX12::IlluminationSettings{}), std::memory_order_relaxed);
 	settings.Budget.enabled = input.value("DynamicBudget", defaults.Budget.enabled);
 	settings.Budget.targetFps = std::clamp(input.value("TargetPreFGFPS", defaults.Budget.targetFps), DX12::kMinTargetFps, DX12::kMaxTargetFps);
 	if (globals::game::isVR) {
@@ -211,7 +581,7 @@ void DX12Control::LoadSettings(json& input)
 	if (current == SessionState::Stopped)
 		return;
 	if (current == SessionState::Inactive) {
-		probedAdapter = ProbeEngineAdapter();
+		probedAdapter = ProbeEngineAdapter(GetPreferredMode() == DX12Native::RendererMode::RaytracedIllumination);
 		auto candidate = std::make_unique<Services>();
 		candidate->resources.LoadSettings(resources);
 		candidate->scene.LoadSettings(scene);
@@ -219,6 +589,7 @@ void DX12Control::LoadSettings(json& input)
 		DX12::WorkloadBudget().Configure(settings.Budget);
 		ClusteredLighting::SelectNativeRenderer();
 		services = std::move(candidate);
+		modeBootSnapshot.LatchIfNeeded(modeSettings);
 		session.store(SessionState::Active, std::memory_order_release);
 	} else {
 		DX12::WorkloadBudget().Configure(settings.Budget);
@@ -232,6 +603,7 @@ void DX12Control::SaveSettings(json& output)
 {
 	output = { { "DynamicBudget", settings.Budget.enabled },
 		{ "TargetPreFGFPS", settings.Budget.targetFps } };
+	output["RaytracedIllumination"] = GetIlluminationSettings();
 	NativeLLF::LightingFeature::SaveSettings(output["NativeLLF"], services ? &services->lighting : nullptr);
 	DX12Resources::SaveSettings(output["Resources"], services ? &services->resources : nullptr);
 	DX12NativeScene::SaveSettings(output["NativeScene"], services ? &services->scene : nullptr);
@@ -248,6 +620,7 @@ void DX12Control::OnRuntimeDisabled()
 	auto expected = SessionState::Active;
 	if (!session.compare_exchange_strong(expected, SessionState::Stopped, std::memory_order_acq_rel))
 		return;
+	DX12Native::Startup::Stop();
 	NativeLLF::Get().Reset();
 	Scene().OnRuntimeDisabled();
 	Resources().OnRuntimeDisabled();
@@ -256,6 +629,7 @@ void DX12Control::OnRuntimeDisabled()
 
 void DX12Control::OnGameWindowClose()
 {
+	DX12Native::Startup::Stop();
 	DX12::ShutdownTaskScheduler();
 }
 
@@ -265,6 +639,8 @@ void DX12Control::RegisterUxActions()
 		return;
 	FEATURE_QUERY("status", "Native shadow pipeline readiness, grid and published TLAS counts. Params: none.",
 		[](const Feature*, const json&) -> json { return globals::features::dx12NativeScene().GetStatus(); });
+	FEATURE_QUERY("illumination", "Current DXR sampling and native reconstruction settings for interior direct light, shadows, GI, reflections and AO, plus diffuse GI ray regeneration settings. recurrentGI, recurrentAO, recurrentReflections and direct.recurrent select the recurrent denoiser per signal.",
+		[](const Feature*, const json&) -> json { return globals::features::dx12Control.GetIlluminationSettings(); });
 	FEATURE_QUERY("inventory", "Returns the current native light inventory counts and frame. Params: none.",
 		([](const Feature*, const json&) {
 			const auto snapshot = NativeLLF::Get().GetLatest();
@@ -293,6 +669,19 @@ void DX12Control::DataLoaded()
 		return;
 	Lighting().DataLoaded();
 	Resources().DataLoaded();
+	DX12Native::Startup::Begin(ExecutesRaytracedIllumination());
+}
+
+void DX12Control::ClearShaderCache()
+{
+	DX12Native::Startup::Reload();
+}
+
+void DX12Control::OnShaderSourceChanged(const std::filesystem::path& path)
+{
+	if (Util::IEquals(Util::PathToUtf8(path.extension()), ".dxil") &&
+		Util::IEquals(Util::PathToUtf8(path.parent_path().filename()), DX12Native::Shaders::kDirectory))
+		DX12Native::Startup::RequestReload();
 }
 
 void DX12Control::SetupResources()
@@ -307,6 +696,8 @@ void DX12Control::SetupResources()
 	}
 	if (UsesNativeLLF())
 		Lighting().SetupResources();
+	if (ExecutesRaytracedIllumination())
+		Scene().PrepareIlluminationShader();
 }
 
 void DX12Control::OnPreShadowMapsComplete()
@@ -363,8 +754,13 @@ void DX12Control::PreShadowMaps()
 
 bool DX12Control::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 {
-	if (!pass || !Util::IsShadowMapPass())
+	if (!pass)
 		return false;
+	if (!Util::IsShadowMapPass()) {
+		using enum RE::BSShader::Type;
+		return pass->shader && (pass->shader->shaderType == Effect || pass->shader->shaderType == Particle) &&
+		       ExecutesRaytracedIllumination() && DX12::SkipShoreSplash(*pass);
+	}
 	if (ShadowCasterManager::RejectCyclicPassChain(pass) || ShadowCasterManager::EngineShadowResetPending())
 		return true;
 	const bool freed = Util::IsRenderPassFreed(pass, Util::PassCheck::AttachedGeometry);
@@ -373,7 +769,35 @@ bool DX12Control::ShouldSkipRenderPass(const RE::BSRenderPass* pass)
 		if (const auto count = skipped.fetch_add(1, std::memory_order_relaxed) + 1; count <= 3 || count % 1000 == 0)
 			logger::warn("[DX12] Skipped a shadow draw with freed geometry (total {})", count);
 	}
-	return freed;
+	if (freed || !ExecutesRaytracedIllumination() || !Scene().SkipShadowMapDraw())
+		return freed;
+	// Shadow passes also reveal casters outside the view, which the ray scene still needs.
+	if (const auto finish = OnRenderPassBegin(pass))
+		finish();
+	return true;
+}
+
+bool DX12Control::WantsDirectLighting() const
+{
+	return ExecutesRaytracedIllumination() && GetIlluminationSettings().direct.enabled && globals::game::tes && globals::game::tes->interiorCell;
+}
+
+bool DX12Control::ReplacesShadowMaps() const
+{
+	return ExecutesRaytracedIllumination() && services && services->scene.ReplacesShadowMaps();
+}
+
+float DX12Control::AuthoredFill() const
+{
+	const auto values = GetIlluminationSettings();
+	return values.TraceGI() && ReplacesShadowMaps() ? values.direct.authoredFill : 1.0f;
+}
+
+void DX12Control::OnSkyAmbientColors(std::span<RE::NiColor> a_colors)
+{
+	const float fill = AuthoredFill();
+	for (auto& color : a_colors)
+		color = { color.red * fill, color.green * fill, color.blue * fill };
 }
 
 std::function<void()> DX12Control::OnRenderPassBegin(const RE::BSRenderPass* pass)

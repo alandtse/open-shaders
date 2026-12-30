@@ -25,6 +25,7 @@ namespace DX12
 		CasterSource casterSource;
 		bool primaryReceiver = true, shadowCaster = true;
 		ReferencePlacement source;
+		std::shared_ptr<const IlluminationSource> illumination;
 	};
 
 	/** @brief Placement description for an unattached model reference. */
@@ -52,6 +53,7 @@ namespace DX12
 		bool corner = false;
 		bool consolidate = false;
 		bool loading = false;
+		bool illumination = false;
 		bool enumerationComplete = false;
 		bool hasUnattachedCells = false;
 		bool lightCapacityExceeded = false;
@@ -60,6 +62,8 @@ namespace DX12
 		double captureMs = 0.0;
 		std::vector<CapturedAttachedShape> attachedShapes;
 		std::vector<AlphaBakeInput> alphaShapes;
+		std::vector<RE::ObjectRefHandle> placedMovers;
+		std::vector<WorldReadbackOwner> worldReadbacks;
 		std::vector<UnattachedModelPlacement> unattachedPlacements;
 		std::vector<PreparedLight> lights;
 		uint32_t nifSources = 0, missingShapes = 0;

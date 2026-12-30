@@ -1,12 +1,16 @@
 #pragma once
 
+#include <Windows.h>
+
 #include "AdaptiveWorkloadBudget.h"
 #include "DX12EngineRequests.h"
 #include "SceneCapturePolicy.h"
+#include "Utils/PerfUtils.h"
 
 #include <BS_thread_pool.hpp>
 #include <algorithm>
 #include <array>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -22,6 +26,18 @@ namespace DX12
 	{
 		return std::max(1u, unsigned((uint64_t(logicalProcessors) + 1u) / 2u));
 	}
+
+	/** @brief Leave engine headroom even when the shader pool is idle. */
+	constexpr unsigned IlluminationHelperLimit(unsigned logicalProcessors)
+	{
+		constexpr unsigned kEngineReserve = 2, kHelperDivisor = 4;
+		const auto reserved = TaskWorkerCount(logicalProcessors) + kEngineReserve;
+		return logicalProcessors > reserved ? std::min(logicalProcessors / kHelperDivisor, logicalProcessors - reserved) : 0u;
+	}
+
+	inline constexpr double kBusyEngineFraction = 0.75;
+	inline constexpr double kSaturatedEngineFraction = 0.9;
+	inline constexpr unsigned kFirstThrottleStage = 2;
 
 	/** @brief Task queues with independent limits and urgency. */
 	enum class TaskLane : size_t
@@ -103,24 +119,20 @@ namespace DX12
 	/** @brief Computes the background concurrency limit from capacity and pressure. */
 	constexpr unsigned BackgroundTaskLimit(unsigned capacity, bool loading, double engineCpu, bool compiling, bool overdrive, unsigned requestedStage = 0)
 	{
+		constexpr unsigned kSmallPoolCapacity = 4;
+		constexpr unsigned kOverdriveStageRelief = 2;
+		constexpr unsigned kHalfCapacityStage = 4, kQuarterCapacityStage = 6;
 		capacity = std::max(1u, capacity);
-		const unsigned reserve = loading ? 0u : (overdrive || capacity > 4u ? 1u : std::max(1u, capacity / 2u));
-		unsigned limit = capacity > reserve ? capacity - reserve : 1u;
-		if (compiling)
+		const unsigned reserve = loading ? 0u : (overdrive || capacity > kSmallPoolCapacity ? 1u : std::max(1u, capacity / 2u));
+		const unsigned limit = capacity > reserve ? capacity - reserve : 1u;
+		const unsigned relief = overdrive ? kOverdriveStageRelief : 0u;
+		const unsigned pressure = !loading && requestedStage > relief ? requestedStage - relief : 0u;
+		if (compiling || pressure >= kQuarterCapacityStage)
 			return std::min(limit, std::max(1u, capacity / 4u));
-		if (engineCpu >= 0.9)
-			limit = std::min(limit, std::max(1u, capacity / 2u));
-		else if (engineCpu >= 0.75)
-			limit = std::min(limit, std::max(1u, capacity * 3u / 4u));
-		if (!loading) {
-			const unsigned pressure = overdrive ? (requestedStage > 2u ? requestedStage - 2u : 0u) : requestedStage;
-			if (pressure >= 6u)
-				limit = std::min(limit, std::max(1u, capacity / 4u));
-			else if (pressure >= 4u)
-				limit = std::min(limit, std::max(1u, capacity / 2u));
-			else if (pressure >= 2u)
-				limit = std::min(limit, std::max(1u, capacity * 3u / 4u));
-		}
+		if (engineCpu >= kSaturatedEngineFraction || pressure >= kHalfCapacityStage)
+			return std::min(limit, std::max(1u, capacity / 2u));
+		if (engineCpu >= kBusyEngineFraction || pressure >= kFirstThrottleStage)
+			return std::min(limit, std::max(1u, capacity * 3u / 4u));
 		return limit;
 	}
 
@@ -142,7 +154,8 @@ namespace DX12
 				recoverySince = now;
 				return;
 			}
-			if (frequency > 0 && double(now - recoverySince) / double(frequency) >= 0.5) {
+			constexpr double kRecoveryIntervalUs = 500'000.0;
+			if (Util::QpcElapsedUs(recoverySince, now, frequency) >= kRecoveryIntervalUs) {
 				++limit;
 				recoverySince = now;
 			}
@@ -191,14 +204,18 @@ namespace DX12
 		double engineCpuFraction = 0, captureEmaUs = 0;
 		EngineRequestStats engineRequests;
 		unsigned backgroundLimit = 0, backgroundActive = 0;
+		unsigned helpers = 0;
+		uint64_t assistedTasks = 0;
 	};
 
 	/** @brief Lane-bounded task scheduler whose workers never wait on children or GPU fences. */
-	class TaskScheduler
+	class TaskScheduler : public std::enable_shared_from_this<TaskScheduler>
 	{
 	public:
 		/** @brief Callable task executed by the scheduler. */
 		using Task = std::function<void()>;
+		/** @brief Offers a single asynchronous callback to an idle external worker. */
+		using OfferTask = std::function<bool(Task)>;
 		/** @brief Clock callback returning ticks. */
 		using Clock = int64_t (*)();
 		/** @brief Callback invoked when a worker starts a task. */
@@ -227,6 +244,13 @@ namespace DX12
 
 		/** @brief Returns the configured worker capacity. */
 		unsigned Capacity() const { return capacity; }
+		/** @brief Allow spare shader workers to take one queued task each during bursts. */
+		void EnableWorkerSharing(unsigned limit, OfferTask offer)
+		{
+			std::scoped_lock lock(mutex);
+			helperLimit = limit;
+			offerTask = std::move(offer);
+		}
 		/** @brief Returns the queue of engine-phase requests. */
 		EngineRequestQueue<>& EngineRequests() { return engineRequests; }
 
@@ -262,6 +286,7 @@ namespace DX12
 				return false;
 			}
 			++stats.submitted;
+			RequestHelperLocked();
 			return true;
 		}
 
@@ -343,6 +368,8 @@ namespace DX12
 			result.engineRequests = engineRequests.Snapshot();
 			result.backgroundLimit = BackgroundLimitLocked();
 			result.backgroundActive = backgroundActive;
+			result.helpers = activeHelpers;
+			result.assistedTasks = assistedTasks;
 			const auto now = tick();
 			for (size_t i = 0; i < kTaskLaneCount; ++i) {
 				result.lanes[i].pending = pending[i].size();
@@ -356,8 +383,11 @@ namespace DX12
 		{
 			std::scoped_lock closing(closeMutex);
 			{
-				std::scoped_lock lock(mutex);
+				std::unique_lock lock(mutex);
 				accepting = false;
+				helpersDone.wait(lock, [this] { return !activeHelpers; });
+				if (pool && !runners && HasRunnableLocked())
+					StartRunnerLocked();
 			}
 			if (pool) {
 				pool->wait();
@@ -374,9 +404,7 @@ namespace DX12
 
 		double Elapsed(int64_t start, int64_t end) const
 		{
-			return start > 0 && end >= start && ticksPerSecond > 0 ?
-			           double(end - start) * 1'000'000.0 / double(ticksPerSecond) :
-			           0.0;
+			return Util::QpcElapsedUs(start, end, ticksPerSecond);
 		}
 
 		unsigned BackgroundLimitLocked() const
@@ -408,33 +436,54 @@ namespace DX12
 				StartRunnerLocked();
 		}
 
-		bool RunnableLocked(TaskLane lane) const
+		bool NeedsHelperLocked() const
 		{
-			const auto i = static_cast<size_t>(lane);
-			return !pending[i].empty() && counters[i].active < TaskLaneLimit(lane, capacity) &&
-			       (!IsBackgroundTask(lane) || (backgroundActive < BackgroundLimitLocked() &&
-												   (!accepting || loading || capacity == 1u || active < capacity - 1u)));
+			return accepting && !shaderCompiling && engineCpuFraction < kBusyEngineFraction &&
+			       (loading || requestedStage < kFirstThrottleStage) &&
+			       (active >= capacity + activeHelpers || backgroundActive >= background.limit + backgroundHelpers);
 		}
 
-		bool HasRunnableLocked() const
+		void RequestHelperLocked()
+		{
+			if (activeHelpers + queuedHelpers >= helperLimit || !NeedsHelperLocked() || !HasRunnableLocked(true))
+				return;
+			// A purged or delayed shader job must never own a DX12 task or prevent shutdown.
+			try {
+				if (offerTask([weak = weak_from_this()] {
+						if (auto owner = weak.lock())
+							owner->Run(true);
+					}))
+					++queuedHelpers;
+			} catch (...) {}
+		}
+
+		bool RunnableLocked(TaskLane lane, bool helper) const
+		{
+			const auto i = static_cast<size_t>(lane);
+			const unsigned total = capacity + activeHelpers + unsigned(helper);
+			return !pending[i].empty() && counters[i].active < TaskLaneLimit(lane, total) &&
+			       (!IsBackgroundTask(lane) || (backgroundActive < BackgroundLimitLocked() + backgroundHelpers + unsigned(helper) &&
+												   (!accepting || loading || total == 1u || active < total - 1u)));
+		}
+
+		bool HasRunnableLocked(bool helper = false) const
 		{
 			for (size_t i = 0; i < kTaskLaneCount; ++i)
-				if (RunnableLocked(static_cast<TaskLane>(i)))
+				if (RunnableLocked(static_cast<TaskLane>(i), helper))
 					return true;
 			return false;
 		}
 
-		TaskLane SelectLocked()
+		TaskLane SelectLocked(bool helper, bool loadingPriority)
 		{
 			using L = TaskLane;
-			const bool interactive = !loading || engineCpuFraction >= 0.9 || shaderCompiling;
-			if (interactive) {
+			if (!loadingPriority) {
 				const auto now = tick();
 				L best = L::Count;
 				double bestSlack = 0.0;
 				for (size_t i = 0; i < kTaskLaneCount; ++i) {
 					const auto lane = static_cast<L>(i);
-					if (!RunnableLocked(lane))
+					if (!RunnableLocked(lane, helper))
 						continue;
 					const double slack = kTaskLanePolicies[i].deadlineUs - Elapsed(pending[i].front().queued, now);
 					if (best == L::Count || slack < bestSlack) {
@@ -449,13 +498,13 @@ namespace DX12
 				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::StaticGuide, L::SurfaceVisibility, L::AlphaBake, L::CharacterPrepare };
 			for (size_t n = 0; n < order.size(); ++n) {
 				const auto lane = order[cursor++ % order.size()];
-				if (RunnableLocked(lane))
+				if (RunnableLocked(lane, helper))
 					return lane;
 			}
 			return L::Count;
 		}
 
-		void Run()
+		void Run(bool helper = false)
 		{
 			for (;;) {
 				Entry entry;
@@ -464,9 +513,16 @@ namespace DX12
 				unsigned concurrent;
 				{
 					std::scoped_lock lock(mutex);
-					lane = SelectLocked();
+					if (helper) {
+						--queuedHelpers;
+						if (!NeedsHelperLocked())
+							return;
+					}
+					isLoading = loading && engineCpuFraction < kSaturatedEngineFraction && !shaderCompiling;
+					lane = SelectLocked(helper, isLoading);
 					if (lane == TaskLane::Count) {
-						--runners;
+						if (!helper)
+							--runners;
 						return;
 					}
 					const auto i = static_cast<size_t>(lane);
@@ -476,12 +532,16 @@ namespace DX12
 					if (IsBackgroundTask(lane))
 						++backgroundActive;
 					concurrent = ++active;
+					if (helper) {
+						++activeHelpers;
+						backgroundHelpers += IsBackgroundTask(lane);
+					}
 					peakActive = std::max(peakActive, concurrent);
-					isLoading = loading && engineCpuFraction < 0.9 && !shaderCompiling;
+					RequestHelperLocked();
 				}
 				const auto started = tick();
 				bool failed = false;
-				if (onWorker) {
+				if (onWorker && !helper) {
 					try {
 						onWorker(lane, isLoading);
 					} catch (...) {}
@@ -507,6 +567,15 @@ namespace DX12
 					if (IsBackgroundTask(lane))
 						--backgroundActive;
 					--active;
+					if (helper) {
+						backgroundHelpers -= IsBackgroundTask(lane);
+						--activeHelpers;
+						++assistedTasks;
+						if (!accepting)
+							helpersDone.notify_all();
+						else
+							WakeRunnableLocked();
+					}
 					++stats.completed;
 					stats.failed += failed;
 					stats.lastQueueUs = queueUs;
@@ -518,6 +587,8 @@ namespace DX12
 						onSample(lane, queueUs, executionUs, concurrent);
 					} catch (...) {}
 				}
+				if (helper)
+					return;
 			}
 		}
 
@@ -529,6 +600,10 @@ namespace DX12
 		const SampleHook onSample;
 		mutable std::mutex mutex;
 		std::mutex closeMutex;
+		std::condition_variable helpersDone;
+		OfferTask offerTask;
+		unsigned helperLimit = 0, queuedHelpers = 0, activeHelpers = 0, backgroundHelpers = 0;
+		uint64_t assistedTasks = 0;
 		std::array<std::deque<Entry>, kTaskLaneCount> pending;
 		std::array<TaskLaneStats, kTaskLaneCount> counters{};
 		size_t cursor = 0;

@@ -1,10 +1,14 @@
 #include "DX12NativeAcceleration.h"
-#include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "AccelerationBatchPolicy.h"
 #include "DX12GpuRetirement.h"
 #include "GraphicsInterop.h"
+#include "IlluminationCapture.h"
+#include "IlluminationCoverage.h"
+#include "IlluminationGeometry.h"
+#include "IlluminationMotionData.h"
 #include "NativeResourceUpload.h"
 #include "SurfaceVisibilityDeadline.h"
+#include "Utils/Logging.h"
 #include "Utils/TracyZones.h"
 #include "VideoMemoryBudget.h"
 
@@ -13,6 +17,7 @@
 #include <directx/d3dx12.h>
 #include <limits>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <unordered_set>
 #include <utility>
@@ -25,6 +30,35 @@ namespace DX12Native
 		struct AllocationDeferred
 		{};
 
+		std::shared_ptr<const SceneInputs> InitialShadowScene(const std::shared_ptr<const SceneInputs>& source, bool coreOnly)
+		{
+			const auto base = source->ShadowShapes().size();
+			auto initial = std::make_shared<SceneInputs>();
+			initial->residency = source->residency;
+			initial->preparedInstanceCount = initial->preparedShapes = source->preparedInstanceCount;
+			initial->observedShapes = base - initial->preparedShapes;
+			for (size_t index = 0; index < source->geometry.size(); ++index) {
+				const auto& shape = source->geometry[index];
+				const auto* material = shape->illumination.get();
+				const bool cutout = !shape->alphaBaked && material && material->HasCutout();
+				if (index >= base) {
+					if (coreOnly || cutout || material->motion || !material->extraPlacements.empty())
+						continue;
+					++initial->illuminationOnly;
+				}
+				if (shape->casterSource.Valid())
+					initial->casterSources.emplace(shape->casterSource.geometry, initial->geometry.size());
+				initial->geometry.push_back(shape);
+				initial->triangles += shape->indices.size() / 3;
+				initial->movingVegetation += material && material->motion;
+				initial->illuminationCutouts += cutout;
+			}
+			initial->pendingInstances = source->InstanceCount() - initial->InstanceCount();
+			if (!initial->pendingInstances || initial->geometry.empty())
+				return source;
+			initial->geometryRevision = DX12::NextGeometryRevision();
+			return initial;
+		}
 	}
 
 	AccelerationScene::~AccelerationScene()
@@ -95,7 +129,7 @@ namespace DX12Native
 		} catch (const std::exception& error) {
 			if (Util::CaughtOutOfMemory())
 				throw;
-			failure = error.what();
+			Util::StoreFailure(failure, error.what());
 			return false;
 		}
 	}
@@ -334,7 +368,7 @@ namespace DX12Native
 	bool AccelerationScene::BuildTop(Build& a_build)
 	{
 		ZoneScopedN("DX12::Acceleration::BuildTLAS");
-		if (!target || target->geometry.empty() || target->geometry.size() > kMaximumInstances)
+		if (!target || target->geometry.empty() || target->InstanceCount() > kMaximumInstances)
 			return false;
 		std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
 		auto top = std::make_shared<TopLevel>();
@@ -342,25 +376,46 @@ namespace DX12Native
 		top->geometryRevision = targetRevision;
 		top->scope = targetScope;
 		top->producerFence = completion;
-		instances.reserve(target->geometry.size());
+		const auto* previous = published && published->scope == targetScope ? published.get() : nullptr;
+		instances.reserve(target->InstanceCount());
 		top->bottoms.reserve(target->geometry.size());
 
 		std::unordered_set<const BottomLevel*> counted;
 		std::unordered_set<const ID3D12Resource*> resident, alphaResident;
 		std::unordered_set<const BottomLevel*> alphaCounted;
+		std::shared_ptr<VegetationInstances> vegetation;
+		if (target->movingVegetation) {
+			vegetation = std::make_shared<VegetationInstances>();
+			vegetation->fixed.reserve(target->InstanceCount() - target->movingVegetation);
+		}
+		bool hasHitMaterials = false;
+		UINT geometryIndex = 0;
 		for (const auto& input : target->geometry) {
 			const auto found = bottoms.find(input->mesh);
 			if (found == bottoms.end())
 				return false;
 			D3D12_RAYTRACING_INSTANCE_DESC desc{};
 			std::memcpy(desc.Transform, input->transform.data(), sizeof(desc.Transform));
-			desc.InstanceID = UINT(instances.size());
-			const bool prepared = instances.size() < target->preparedInstanceCount;
-			desc.InstanceMask = (input->primaryReceiver ? (prepared ? kPreparedReceiver : kRuntimeReceiver) : 0u) |
-			                    (input->shadowCaster ? (prepared ? kPreparedCaster : kRuntimeCaster) : 0u);
+			const bool prepared = geometryIndex < target->preparedInstanceCount;
+			desc.InstanceID = geometryIndex++;
+			desc.InstanceMask = StaticGeometryMask(prepared, input->primaryReceiver, input->shadowCaster, bool(input->illumination),
+				input->illumination && input->illumination->HasTranslucent());
 			desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
+			if (!input->alphaBaked && input->illumination && input->illumination->HasCutout())
+				desc.Flags |= D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_NON_OPAQUE;
 			desc.AccelerationStructure = found->second->acceleration->GetGPUVirtualAddress() + found->second->offset;
+			const size_t first = instances.size();
 			instances.push_back(desc);
+			// Static hit records are indexed by InstanceID so all placements use one material and one BLAS.
+			if (desc.InstanceMask == kIlluminationReceiver) {
+				for (const auto& placement : input->illumination->extraPlacements) {
+					std::memcpy(desc.Transform, placement.data(), sizeof(desc.Transform));
+					instances.push_back(desc);
+				}
+			}
+			if (vegetation)
+				vegetation->Append(std::span(instances).subspan(first), input->illumination ? input->illumination->motion.get() : nullptr);
+			hasHitMaterials |= bool(input->illumination);
 			if (input->alphaBaked) {
 				++top->alphaInstances;
 				if (alphaCounted.insert(found->second.get()).second)
@@ -374,6 +429,7 @@ namespace DX12Native
 				top->blasBytes += found->second->acceleration->GetDesc().Width;
 		}
 
+		top->vegetation = std::move(vegetation);
 		const uint64_t bytes = uint64_t(instances.size()) * sizeof(instances.front());
 		a_build.sourceUpload = Buffer(bytes, D3D12_HEAP_TYPE_UPLOAD,
 			D3D12_RESOURCE_STATE_GENERIC_READ, L"DX12NativeScene::InstanceUpload");
@@ -397,6 +453,17 @@ namespace DX12Native
 			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::TLASScratch");
 		a_build.top = std::move(top);
 		Begin(a_build);
+		if (hasHitMaterials) {
+			try {
+				if (previous && previous->inputs == target && previous->illumination)
+					a_build.top->illumination = previous->illumination;
+				else
+					a_build.top->illumination = IlluminationGeometry::Build(device.get(), a_build.commands.get(), *target,
+						hitGeometry.get(), a_build.hitUploads);
+			} catch (const std::exception& error) {
+				logger::warn("[Raytraced Illumination] Static hit data unavailable: {}", error.what());
+			}
+		}
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build{};
 		build.Inputs = inputs;
 		build.DestAccelerationStructureData = a_build.top->acceleration->GetGPUVirtualAddress();
@@ -406,6 +473,8 @@ namespace DX12Native
 		a_build.commands->ResourceBarrier(1, &barrier);
 		Submit(a_build);
 		a_build.top->producerValue = a_build.fence;
+		// Shadow publication is cleared on placement changes. Keep immutable pages on the same producer queue.
+		hitGeometry = a_build.top->illumination;
 		return true;
 	}
 
@@ -441,9 +510,16 @@ namespace DX12Native
 		compactions.clear();
 		topStale = false;
 		published.reset();
+		hitGeometry.reset();
 		targetRevision = 0;
 		targetScope = 0;
 		stalled = false;
+	}
+
+	bool AccelerationScene::CanRetryCore(const SceneInputs& inputs) const
+	{
+		return stalled && !published && target && target->residency == inputs.residency &&
+		       target->illuminationOnly && !inputs.ShadowShapes().empty();
 	}
 
 	void AccelerationScene::Advance(std::shared_ptr<const SceneInputs> a_inputs)
@@ -459,12 +535,11 @@ namespace DX12Native
 		const uint32_t scope = a_inputs->residency->requested.front().scope;
 		const auto isCurrent = [&] { return published && published->geometryRevision == targetRevision && published->scope == targetScope; };
 		// A scene that changes faster than it builds would otherwise never be shown.
+		const bool retryCore = CanRetryCore(*a_inputs);
+		const bool retainCore = stalled && !published && target && target->residency == a_inputs->residency &&
+		                        target->pendingInstances && !target->illuminationOnly;
 		const bool unfinished = target && targetScope == scope && !stalled && !a_inputs->geometry.empty() && !isCurrent();
-		if (!unfinished && (!target || targetRevision != a_inputs->geometryRevision || targetScope != scope)) {
-			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
-			for (const auto& input : a_inputs->geometry)
-				if (input)
-					wanted.insert(input->mesh);
+		if (!unfinished && !retainCore && (retryCore || !target || targetRevision != a_inputs->geometryRevision || targetScope != scope)) {
 			if (targetScope && targetScope != scope)
 				Reset();
 			else {
@@ -473,9 +548,14 @@ namespace DX12Native
 					published.reset();
 			}
 			stalled = false;
-			target = std::move(a_inputs);
+			// Publish solid blockers before vegetation. A budget stall can still fall back to the original shadow set.
+			target = !published && a_inputs->illuminationOnly ? InitialShadowScene(a_inputs, retryCore) : std::move(a_inputs);
 			targetRevision = target->geometryRevision;
 			targetScope = scope;
+			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
+			for (const auto& input : target->geometry)
+				if (input)
+					wanted.insert(input->mesh);
 			std::erase_if(bottoms, [&](const auto& pair) {
 				return !wanted.contains(pair.first);
 			});
@@ -556,7 +636,7 @@ namespace DX12Native
 			if (Util::CaughtOutOfMemory())
 				budgetDeferred = !current;
 			else
-				failure = error.what();
+				Util::StoreFailure(failure, error.what());
 			if (!available->fence)
 				*available = {};
 		}

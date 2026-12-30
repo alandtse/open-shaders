@@ -1,5 +1,6 @@
 #include "Skylighting.h"
 
+#include "DX12/DX12Control.h"
 #include "Deferred.h"
 #include "GpuPass.h"
 #include "I18n/I18n.h"
@@ -523,6 +524,7 @@ bool Skylighting::HasShadowData() const
 	auto* deferred = globals::deferred;
 	auto* shaderManager = globals::game::smState;
 	if (!renderer || !deferred || !shaderManager || !globals::state->HasDirectionalShadows() ||
+		globals::features::dx12Control.ReplacesShadowMaps() ||
 		!deferred->directionalShadowLights || !deferred->directionalShadowLights->srv)
 		return false;
 
