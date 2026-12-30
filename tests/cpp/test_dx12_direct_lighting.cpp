@@ -274,6 +274,25 @@ TEST_CASE("Direct lighting rays reproduce camera projection", "[dx12][direct]")
 	CHECK(std::abs((0.5f - clip.y / clip.w * 0.5f) * height - py) < 0.05f);
 }
 
+TEST_CASE("A shifted matrix projects positions measured from the new origin", "[dx12][direct]")
+{
+	const auto projection = DirectX::XMMatrixPerspectiveFovRH(1.1f, 16.0f / 9.0f, 5.0f, 9000.0f);
+	const auto view = DirectX::XMMatrixLookAtRH(DirectX::XMVectorSet(40, -25, 12, 1), DirectX::XMVectorSet(300, 200, 0, 1), DirectX::XMVectorSet(0, 0, 1, 0));
+	DirectX::XMFLOAT4X4 matrix;
+	DirectX::XMStoreFloat4x4(&matrix, DirectX::XMMatrixTranspose(view * projection));
+	const std::array offset{ 70.0f, -8.0f, 3.5f };
+	const auto shifted = TranslateInput(matrix, offset);
+	const std::array point{ 210.0f, 190.0f, -6.0f };
+	for (int row = 0; row < 4; ++row) {
+		float expected = matrix.m[row][3], actual = shifted.m[row][3];
+		for (int axis = 0; axis < 3; ++axis) {
+			expected += matrix.m[row][axis] * (point[axis] + offset[axis]);
+			actual += shifted.m[row][axis] * point[axis];
+		}
+		CHECK(actual == Approx(expected).margin(0.01));
+	}
+}
+
 TEST_CASE("The direct lighting volume stays centred across negative cells", "[dx12][direct]")
 {
 	const float4 eye{ -1.0f, 25.0f, -20000.0f, 0.0f };

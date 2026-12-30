@@ -118,6 +118,7 @@ namespace DX12
 		bool enabled = true;
 		bool allLampsCastShadows = true;
 		bool denoise = true;
+		bool recurrent = false;
 		bool sizeByReach = true;
 		bool contactShadows = true;
 		bool colouredShadows = true;
@@ -134,7 +135,7 @@ namespace DX12
 	};
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(
-		DirectLightingSettings, enabled, allLampsCastShadows, denoise, samples, lampSize, sunSoftness, fixtureClearance,
+		DirectLightingSettings, enabled, allLampsCastShadows, denoise, recurrent, samples, lampSize, sunSoftness, fixtureClearance,
 		sizeByReach, contactShadows, colouredShadows, glowLamps, contactLength, microShadows, glowStrength, authoredFill)
 
 	/** @brief Loads valid overrides individually, falling back to defaults for missing or malformed values. */
@@ -154,6 +155,7 @@ namespace DX12
 		toggle("enabled", values.enabled);
 		toggle("allLampsCastShadows", values.allLampsCastShadows);
 		toggle("denoise", values.denoise);
+		toggle("recurrent", values.recurrent);
 		toggle("sizeByReach", values.sizeByReach);
 		toggle("contactShadows", values.contactShadows);
 		toggle("colouredShadows", values.colouredShadows);
@@ -208,6 +210,7 @@ namespace DX12
 		float angularRadius = 0.27f;
 		IlluminationTrace giTrace{ .rayRegeneration = true, .fsr = { .normalStrength = 16.f, .radianceClip = 4.f } };
 		IlluminationSampling reflectionTrace, aoTrace, shadowTrace;
+		bool recurrentGI = false, recurrentAO = false, recurrentReflections = false;
 		NativeFilterSettings shadowNative = kShadowNative, giNative = kGINative, reflectionNative = kReflectionNative, aoNative;
 		DirectLightingSettings direct;
 		bool operator==(const IlluminationSettings&) const = default;
@@ -234,13 +237,13 @@ namespace DX12
 		{
 			using namespace DX12Native;
 			uint32_t mask = direct != old.direct ? kHitGI | kHitReflection : 0u;
-			if (TraceGI() != old.TraceGI() || giTrace != old.giTrace || giNative != old.giNative || giStrength != old.giStrength ||
+			if (TraceGI() != old.TraceGI() || recurrentGI != old.recurrentGI || giTrace != old.giTrace || giNative != old.giNative || giStrength != old.giStrength ||
 				giDistance != old.giDistance || offscreenGI != old.offscreenGI || secondaryShadows != old.secondaryShadows)
 				mask |= kHitGI;
-			if (occlusion != old.occlusion || aoTrace != old.aoTrace || aoNative != old.aoNative ||
+			if (occlusion != old.occlusion || recurrentAO != old.recurrentAO || aoTrace != old.aoTrace || aoNative != old.aoNative ||
 				aoRadius != old.aoRadius || aoStrength != old.aoStrength)
 				mask |= kHitAO;
-			if (enableReflections != old.enableReflections || reflectionTrace != old.reflectionTrace ||
+			if (enableReflections != old.enableReflections || recurrentReflections != old.recurrentReflections || reflectionTrace != old.reflectionTrace ||
 				glossyReflectionsOnly != old.glossyReflectionsOnly || reflectionEdgeGlow != old.reflectionEdgeGlow ||
 				reflectionNative != old.reflectionNative || reflectionStrength != old.reflectionStrength ||
 				reflectionDistance != old.reflectionDistance ||
@@ -267,7 +270,7 @@ namespace DX12
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(
 		IlluminationSettings, enableGI, enableReflections, waterReflections, offscreenGI, offscreenReflections,
 		secondaryShadows, glossyReflectionsOnly, reflectionEdgeGlow, giStrength, reflectionStrength, giDistance, reflectionDistance,
-		maxRoughness, giTrace, reflectionTrace,
+		maxRoughness, giTrace, reflectionTrace, recurrentGI, recurrentAO, recurrentReflections,
 		occlusion, aoRadius, aoStrength, waterReflectionStrength, reflectionGlossiness, stochasticShadows, dominantLight,
 		emitterRadius, angularRadius, shadowTrace, aoTrace, shadowNative, giNative, reflectionNative, aoNative, direct)
 
@@ -309,6 +312,9 @@ namespace DX12
 		const auto slider = [&](const char* key, float& value, Util::Range range) {
 			readFloat(input, key, value, range);
 		};
+		ReadTraceToggle(input, "recurrentGI", values.recurrentGI);
+		ReadTraceToggle(input, "recurrentAO", values.recurrentAO);
+		ReadTraceToggle(input, "recurrentReflections", values.recurrentReflections);
 		ReadTraceToggle(input, "stochasticShadows", values.stochasticShadows);
 		ReadTraceToggle(input, "dominantLight", values.dominantLight);
 		slider("emitterRadius", values.emitterRadius, values.kEmitterRadius);
@@ -339,34 +345,36 @@ namespace DX12
 	/** @brief Choose signals and reconstruction for one DXR dispatch. */
 	struct IlluminationPlan
 	{
-		uint32_t active = 0, checker = 0, regeneration = 0, quarter = 0;
+		uint32_t active = 0, checker = 0, regeneration = 0, recurrent = 0, quarter = 0;
 
 		explicit IlluminationPlan(const IlluminationSettings& settings)
 		{
 			using namespace DX12Native;
-			const auto add = [&](uint32_t signal, const auto& options) {
+			const auto add = [&](uint32_t signal, const auto& options, bool reuse) {
 				active |= signal;
+				if (reuse)
+					recurrent |= signal;
 				if (options.quarter)
 					quarter |= signal;
 				if (options.checkerboard)
 					checker |= signal;
 			};
 			if (settings.TraceGI()) {
-				add(kHitGI, settings.giTrace);
-				if (settings.giTrace.rayRegeneration)
+				add(kHitGI, settings.giTrace, settings.recurrentGI);
+				if (settings.giTrace.rayRegeneration && !settings.recurrentGI)
 					regeneration = kHitGI;
 			}
 			if (settings.TraceAO())
-				add(kHitAO, settings.aoTrace);
+				add(kHitAO, settings.aoTrace, settings.recurrentAO);
 			if (settings.enableReflections && (settings.reflectionStrength > 0 || settings.TraceWater()))
-				add(kHitReflection, settings.reflectionTrace);
+				add(kHitReflection, settings.reflectionTrace, settings.recurrentReflections);
 		}
 
-		/** @brief GI and AO occupy separate channels of a common history. */
-		uint32_t DenoiseOutputs(uint32_t regenerated) const
+		/** @brief Outputs left for the native filter. GI and AO occupy separate channels of a common history. */
+		uint32_t DenoiseOutputs(uint32_t finished) const
 		{
 			using namespace DX12Native;
-			const auto native = active & ~(regeneration & regenerated);
+			const auto native = active & ~((regeneration | recurrent) & finished);
 			return (native & kHitReflection) | ((native & (kHitGI | kHitAO)) ? kHitGI : 0u);
 		}
 	};

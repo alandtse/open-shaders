@@ -3,6 +3,7 @@
 #include "Common/DirectLightingABI.hlsli"
 #include "Common/IlluminationHit.hlsli"
 #include "Common/IlluminationMaterialFlags.hlsli"
+#include "Common/IlluminationSampling.hlsli"
 #include "Common/NativeClusterLayout.hlsli"
 #include "Common/Random.hlsli"
 #include "NativeIce.hlsli"
@@ -62,7 +63,9 @@ float3 SunArrival(float3 world, float3 direction)
 		return 1;
 	if (!(Flags & kHitTracedLamps))
 		return Visible(world, direction, kNativeRayMaxDistance);
-	return SunTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, world, direction, MovingMin, MovingMax, (Flags & kHitTranslucent) != 0, GlassScenes(), false, (Flags & kHitWindowSun) != 0);
+	bool moverBlocks;
+	const float3 sun = SunTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, world, direction, MovingMin, MovingMax, (Flags & kHitTranslucent) != 0, GlassScenes(), false, (Flags & kHitWindowSun) != 0, moverBlocks);
+	return moverBlocks ? 0.0f : sun;
 }
 
 float3 LampArrival(float3 world, float3 direction, float distance, float clearance, uint reference)
@@ -79,7 +82,7 @@ float3 LampArrival(float3 world, float3 direction, float distance, float clearan
 	return LampRayTransmittance(Scene, MovingScene, (Flags & kHitMoving) != 0, ray, clearance, reference, MovingMin, MovingMax, GlassScenes());
 }
 
-float3 Irradiance(float3 world, float3 n)
+float3 Irradiance(float3 world, float3 n, float lampChoice)
 {
 	float3 value = AmbientCube(n);
 	const float3 sun = LightingVector(kHitAmbientAxes);
@@ -97,7 +100,6 @@ float3 Irradiance(float3 world, float3 n)
 		count = min(Clusters[NativeClusterTexel(NativeClusterOffset(cluster))], kClusterDirectIndices);
 	}
 	const bool sampled = (Flags & kHitTracedLamps) != 0;
-	uint random = Random::murmur3(asuint(world), Stamp);
 	float3 chosen = 0, chosenDirection = 0;
 	float chosenScore = 0, chosenDistance = 0, chosenClearance = 0, total = 0;
 	uint chosenReference = 0;
@@ -119,7 +121,7 @@ float3 Irradiance(float3 world, float3 n)
 		const float3 contribution = light.colorClearance.rgb * falloff * saturate(dot(n, l));
 		const float score = max(contribution.r, max(contribution.g, contribution.b));
 		total += score;
-		if (score > 0 && (sampled ? Random::f1(random) * total <= score : score > chosenScore)) {
+		if (score > 0 && (sampled ? IlluminationSampling::WeightedDraw(score, total, lampChoice) : score > chosenScore)) {
 			chosen = contribution;
 			chosenScore = score;
 			chosenDirection = l;
@@ -148,7 +150,7 @@ bool GlowsAsLamp(BounceHit hit)
 	return (FindPart(StaticDirectory, instance, StaticCount, hit.primitive).flags & kIlluminationGlowing) != 0;
 }
 
-float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection)
+float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection, float lampChoice)
 {
 	if (hit.instance >= (hit.moving ? MovingCount : StaticCount))
 		return 0;
@@ -239,7 +241,7 @@ float4 ShadeHit(BounceHit hit, float3 world, float3 incident, bool reflection)
 			normal = normalize(lerp(normal, snow.normal, coverage));
 		}
 	}
-	const float3 value = emission + saturate(albedo) * Irradiance(world + normal * kNativeRayMinDistance, normal);
+	const float3 value = emission + saturate(albedo) * Irradiance(world + normal * kNativeRayMinDistance, normal, lampChoice);
 	return all(isfinite(value)) ? float4(LimitRadiance(value, kMaxRadiance), 1) : 0;
 }
 #endif

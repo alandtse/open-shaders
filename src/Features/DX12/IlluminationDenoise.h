@@ -9,9 +9,9 @@ namespace DX12Native
 	class IlluminationDenoise
 	{
 	public:
-		/** @brief Publish filtered views for requested signals and keep the raw views on allocation failure. */
+		/** @brief Publish filtered views for requested signals and keep the raw views on allocation failure. Channels another filter finished pass through. */
 		void Record(const GraphicsBackend& backend, ID3D12GraphicsCommandList* commands,
-			const IlluminationFilterInputs& inputs, uint32_t regenerated, IlluminationOutputs& outputs, std::shared_ptr<void>& retain);
+			const IlluminationFilterInputs& inputs, uint32_t finished, IlluminationOutputs& outputs, std::shared_ptr<void>& retain);
 
 	private:
 		struct State;

@@ -51,6 +51,14 @@ namespace DX12Native
 		return rays;
 	}
 
+	/** @brief Lets a column-vector matrix take positions measured from another origin. The offset leads from its own origin to the new one. */
+	inline DirectX::XMFLOAT4X4 TranslateInput(DirectX::XMFLOAT4X4 matrix, const std::array<float, 3>& offset)
+	{
+		for (auto& row : matrix.m)
+			row[3] += row[0] * offset[0] + row[1] * offset[1] + row[2] * offset[2];
+		return matrix;
+	}
+
 	/** @brief First cell of the camera-centred visibility volume. */
 	inline std::array<int32_t, 4> DirectVolumeOrigin(const float4& eye, uint32_t cascade)
 	{

@@ -1169,6 +1169,9 @@ float3 GetWorldMapBaseColor(float3 originalBaseColor, float3 rawBaseColor, float
 #	if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED) && !defined(TRUE_PBR)
 #		include "Common/RaytracedIllumination.hlsli"
 #	endif
+#	if defined(RAYTRACED_ILLUMINATION) && !defined(DEFERRED)
+#		include "Common/ForwardIllumination.hlsli"
+#	endif
 #	if defined(RAYTRACED_ILLUMINATION) && defined(DEFERRED) && !defined(TRUE_PBR) && !defined(SKINNED) && !defined(SKIN) && !defined(EYE) && !defined(HAIR) && !defined(WORLD_MAP)
 #		define ILLUMINATION_WINTER
 #		include "Common/IlluminationWinter.hlsli"
@@ -5062,6 +5065,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		if defined(CAPTURE_REFLECTION_RADIANCE)
 	float3 radianceLinearColor = Color::IrradianceToLinear(radianceColor) + radianceSpecularColor;
 	float3 directLinearColor = color.xyz;
+#		endif
+#		if defined(RAYTRACED_ILLUMINATION) && defined(LIGHT_LIMIT_FIX)
+	[branch] if (inWorld && !inReflection && !LightLimitFix::FirstPerson)
+		color.xyz += ForwardIllumination::Gather(uint2(input.Position.xy), SharedData::GetScreenDepth(input.Position.z)) * Color::IrradianceToLinear(outputAlbedo / Color::PBRLightingScale);
 #		endif
 	float3 specularNormal = worldNormal;
 #		if defined(TRUE_PBR)

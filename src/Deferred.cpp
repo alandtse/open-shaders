@@ -583,6 +583,8 @@ void Deferred::DeferredPasses()
 		dynamicCubemaps.PostDeferred();
 	else if (raytraced)
 		indirect.BindWater();
+	if (raytraced)
+		indirect.BindForward();
 
 	if (globals::features::effects11.loaded)
 		globals::features::effects11.DrawVolumetricRays();
