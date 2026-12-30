@@ -1441,6 +1441,29 @@ TEST_CASE("Enabled scene presets that set the same value both stay enabled", "[p
 	REQUIRE(PresetActivation::Select(candidates, enabled, {}, false, order) == enabled);
 }
 
+TEST_CASE("An exported pack yields to the enabled packs it now conflicts with", "[presets]")
+{
+	using namespace PresetActivation;
+	const std::vector<std::string> enabled{ "Effects", "Exported" };
+	const std::vector<std::string> order{ "Effects", "Exported" };
+	const std::vector<std::string> yielding{ "Exported" };
+	Candidate effects{ "Effects", {} };
+	Candidate exported{ "Exported", {} };
+	MarkPipeline(effects.settings, true, false);
+	SECTION("The other pack stays on when their pipelines differ")
+	{
+		MarkPipeline(exported.settings, false, true);
+		const std::vector candidates{ effects, exported };
+		CHECK(Select(candidates, enabled, {}, false, order, yielding) == std::vector{ effects.id });
+		CHECK(Select(candidates, enabled, {}, false, order) == std::vector{ exported.id });
+	}
+	SECTION("Both stay on when they do not conflict")
+	{
+		const auto selected = Select(std::vector{ effects, exported }, enabled, {}, false, order, yielding);
+		CHECK(PresetState::OrderEnabledPacks(order, selected) == enabled);
+	}
+}
+
 TEST_CASE("Deleting shared scene settings keeps other preset choices unchanged", "[presets]")
 {
 	using namespace PresetActivation;
