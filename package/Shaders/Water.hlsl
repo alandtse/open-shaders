@@ -1070,11 +1070,12 @@ static const float MaxShallowSurfaceBlend = 0.5;
 
 float GetScreenDepthWater(float nativeDepth)
 {
-	float depth = FrameBuffer::ToStandardDepth(nativeDepth);
 #			if defined(VR)  // VR appears to use hard coded values
-	return depth * 1.01 + -0.01;
+	return FrameBuffer::ToStandardDepth(nativeDepth) * 1.01 + -0.01;
+#			elif defined(REVERSE_Z)
+	return (CameraDataWater.w / (nativeDepth * CameraDataWater.z + CameraDataWater.y));
 #			else
-	return (CameraDataWater.w / (-depth * CameraDataWater.z + CameraDataWater.x));
+	return (CameraDataWater.w / (-nativeDepth * CameraDataWater.z + CameraDataWater.x));
 #			endif
 }
 
