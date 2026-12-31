@@ -689,9 +689,12 @@ bool PhysicalBlood::QueueSharedBurst(
 		EmissionTrajectoryPolicy::kPercentileHeavyTailCoupled);
 	request.spawnShape = static_cast<std::uint32_t>(EmitterShape::kPoint);
 	request.spawnPlacement = static_cast<std::uint32_t>(SpawnPlacement::kFeatureCustom);
-	const bool queued = request.count && runtime.QueueBurst(request);
-	if (!queued)
+	if (!request.count || !runtime.QueueBurst(request))
 		return false;
+	request.count = static_cast<std::uint32_t>(std::max(a_emission.ribbonsPerHit, 0)) * kRibbonPoints;
+	request.payloadID |= kRibbonPayload;
+	if (request.count)
+		static_cast<void>(runtime.QueueBurst(request));
 	waterActivityEpoch.fetch_add(1, std::memory_order_release);
 	return true;
 }
