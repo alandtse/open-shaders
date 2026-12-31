@@ -1,6 +1,7 @@
 #include "HomePageRenderer.h"
 #include "PCH.h"
 
+#include <format>
 #include <imgui.h>
 
 #include "CSEditor/Browser/BrowserWidgets.h"
@@ -546,7 +547,7 @@ void HomePageRenderer::RenderCacheMismatchSection()
 	ImGui::Spacing();
 
 	const char* resolveText = cacheHeld ?
-	                              T("menu.home.cache_mismatch_resolve", "Review the listed feature. If CS menu > Feature Issues is available, check it for details. Fix the feature install in your mod manager and restart to reuse the saved cache, or rebuild for the current setup if the feature was removed intentionally:") :
+	                              T("menu.home.cache_mismatch_resolve", "Review the listed feature and any issue shown above. Fix the feature install in your mod manager and restart to reuse the saved cache, or rebuild for the current setup if the feature was removed intentionally:") :
 	                          featureChangeHeld ?
 	                              T("menu.home.cache_mismatch_no_rollback_desc", "Restore is unavailable because CS could not save a rollback copy. Let compilation finish to rebuild the cache for the current setup.") :
 	                              T("menu.home.cache_mismatch_restore_desc", "To go back, restore the previous cache and boot toggles, then restart:");
@@ -661,7 +662,7 @@ void HomePageRenderer::RenderCacheMismatchSection()
 			if (canMatch)
 				ImGui::Text("%s", T("menu.home.cache_mismatch_match_tooltip", "Sets your Disable-at-Boot toggles to match the saved cache, so a restart reuses it with no recompile."));
 			else
-				ImGui::Text("%s", std::vformat(T("menu.home.cache_mismatch_match_blocked", "Unavailable: '{}' could not load, so settings can't match the cache. Check Feature Issues for details, fix the install, or rebuild."), std::make_format_args(blockingFeature)).c_str());
+				ImGui::Text("%s", std::vformat(T("menu.home.cache_mismatch_match_blocked", "Unavailable: '{}' could not load, so settings can't match the cache. Check the issues shown above, fix the install, or rebuild."), std::make_format_args(blockingFeature)).c_str());
 		}
 		if (matchClicked) {
 			if (auto* state = globals::state) {
