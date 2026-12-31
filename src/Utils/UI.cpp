@@ -4823,8 +4823,6 @@ namespace Util
 
 		// Draw VR-specific color coding if applicable
 		if (globals::game::isVR && !combo.empty()) {
-			ImGui::SameLine();
-
 			// Check if we have mixed devices
 			bool hasPrimary = false;
 			bool hasSecondary = false;
@@ -4861,6 +4859,7 @@ namespace Util
 			}
 
 			if (indicatorText[0] != '\0') {
+				ImGui::SameLine();
 				ImGui::TextColored(indicatorColor, "%s", indicatorText);
 			}
 		}
