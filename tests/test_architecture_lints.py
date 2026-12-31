@@ -25,7 +25,6 @@ class ArchitectureLintTests(unittest.TestCase):
 
     # Util::CompileShader, LazyShader and D3DCompile stop the game while they compile. Only lower these counts.
     BLOCKING_COMPILES = {
-        "src/Deferred.h": 2,
         "src/Features/DynamicCubemaps.h": 9,
         "src/Features/Effects11/EffectManager.cpp": 7,
         "src/Features/Effects11/Effects/ENBAdaptation.cpp": 1,

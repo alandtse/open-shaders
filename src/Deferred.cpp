@@ -3,6 +3,7 @@
 #include "Features/ViewAtmosphere.h"
 
 #include <DDSTextureLoader.h>
+#include <utility>
 
 #include "GpuPass.h"
 #include "ShaderCache.h"
@@ -259,6 +260,8 @@ void Deferred::SetupResources()
 		directionalShadowLights = new Buffer(sbDesc, nullptr, "Deferred::DirectionalShadowLights");
 		directionalShadowLights->CreateSRV(srvDesc);
 	}
+
+	UpdateCompositeShaders();
 }
 
 void Deferred::ReflectionsPrepasses()
@@ -538,7 +541,8 @@ void Deferred::DeferredPasses()
 		context->CSSetUnorderedAccessViews(0, ARRAYSIZE(uavs), uavs, nullptr);
 		globals::state->BindSharedDataCS(context);
 
-		if (auto* shader = interior ? GetComputeMainCompositeInterior() : GetComputeMainComposite()) {
+		UpdateCompositeShaders();
+		if (auto* shader = (interior ? mainCompositeInteriorCS : mainCompositeCS).get()) {
 			context->CSSetShader(shader, nullptr, 0);
 			context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
 		}
@@ -846,8 +850,7 @@ ID3D11ShaderResourceView* Deferred::GetDirectionalShadowMap() const
 
 void Deferred::ClearShaderCache()
 {
-	mainCompositeCS.Reset();
-	mainCompositeInteriorCS.Reset();
+	compositeShaders.Cancel();
 }
 
 void Deferred::Hooks::PostWater_SetCamera::thunk(void* graphicsState, RE::NiCamera* camera, uint32_t flags)
@@ -894,81 +897,52 @@ void Deferred::Hooks::InstallPostWaterHook()
 	globals::deferred->postWaterHookInstalled = true;
 }
 
-ID3D11ComputeShader* Deferred::GetComputeMainComposite()
+void Deferred::UpdateCompositeShaders()
 {
-	const bool ssgiSpecular = globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.IsSpecularGIActive();
-	if (ssgiSpecular != mainCompositeSsgiSpecular) {
-		mainCompositeSsgiSpecular = ssgiSpecular;
-		mainCompositeCS.Reset();
-	}
+	const auto& ssgi = globals::features::screenSpaceGI;
+	const bool ssgiSpecular = ssgi.loaded && ssgi.IsSpecularGIActive();
+	if (std::exchange(compositeSsgiSpecular, ssgiSpecular) != ssgiSpecular)
+		compositeShaders.Cancel();
 
-	std::vector<std::pair<const char*, const char*>> defines;
+	compositeShaders.Update([&](Util::AsyncShaderSet& a_set) {
+		Util::AsyncShaderSet::Defines interior{ { "INTERIOR", nullptr } };
+		Util::AsyncShaderSet::Defines exterior;
+		const auto define = [&](const char* a_name) {
+			interior.push_back({ a_name, nullptr });
+			exterior.push_back({ a_name, nullptr });
+		};
 
-	if (globals::features::dynamicCubemaps.loaded)
-		defines.push_back({ "DYNAMIC_CUBEMAPS", nullptr });
+		if (globals::features::dynamicCubemaps.loaded)
+			define("DYNAMIC_CUBEMAPS");
 
-	if (globals::features::skylighting.loaded)
-		defines.push_back({ "SKYLIGHTING", nullptr });
+		if (globals::features::skylighting.loaded)
+			exterior.push_back({ "SKYLIGHTING", nullptr });
 
-	if (globals::features::screenSpaceGI.loaded) {
-		defines.push_back({ "SSGI", nullptr });
-		if (!globals::features::screenSpaceGI.HasGIResources())
-			defines.push_back({ "SSGI_AO_ONLY", nullptr });
-		else if (ssgiSpecular)
-			defines.push_back({ "SSGI_SPECULAR", nullptr });
-	}
+		if (ssgi.loaded) {
+			define("SSGI");
+			if (!ssgi.HasGIResources())
+				define("SSGI_AO_ONLY");
+			else if (ssgiSpecular)
+				define("SSGI_SPECULAR");
+		}
 
-	if (globals::features::ibl.loaded)
-		defines.push_back({ "IBL", nullptr });
+		if (globals::features::ibl.loaded)
+			define("IBL");
 
-	if (globals::features::physicalSky.loaded)
-		defines.push_back({ "PHYSICAL_SKY", nullptr });
+		if (globals::features::physicalSky.loaded)
+			exterior.push_back({ "PHYSICAL_SKY", nullptr });
 
-	if (globals::game::isVR)
-		defines.push_back({ "FRAMEBUFFER", nullptr });
+		if (globals::game::isVR)
+			define("FRAMEBUFFER");
 
-	// TERRAIN_BLENDING flips DepthTexture's HLSL type from `Texture2D<unorm float>`
-	// (R24_UNORM_X8_TYPELESS game depth) to `Texture2D<float>` (R32_FLOAT blendedDepth).
-	if (globals::features::terrainBlending.loaded)
-		defines.push_back({ "TERRAIN_BLENDING", nullptr });
+		// TERRAIN_BLENDING flips DepthTexture's HLSL type from `Texture2D<unorm float>`
+		// (R24_UNORM_X8_TYPELESS game depth) to `Texture2D<float>` (R32_FLOAT blendedDepth).
+		if (globals::features::terrainBlending.loaded)
+			define("TERRAIN_BLENDING");
 
-	return mainCompositeCS.Get(L"Data\\Shaders\\DeferredCompositeCS.hlsl", defines, "cs_5_0");
-}
-
-ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
-{
-	const bool ssgiSpecular = globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.IsSpecularGIActive();
-	if (ssgiSpecular != mainCompositeInteriorSsgiSpecular) {
-		mainCompositeInteriorSsgiSpecular = ssgiSpecular;
-		mainCompositeInteriorCS.Reset();
-	}
-
-	std::vector<std::pair<const char*, const char*>> defines;
-	defines.push_back({ "INTERIOR", nullptr });
-
-	if (globals::features::dynamicCubemaps.loaded)
-		defines.push_back({ "DYNAMIC_CUBEMAPS", nullptr });
-
-	if (globals::features::screenSpaceGI.loaded) {
-		defines.push_back({ "SSGI", nullptr });
-		if (!globals::features::screenSpaceGI.HasGIResources())
-			defines.push_back({ "SSGI_AO_ONLY", nullptr });
-		else if (ssgiSpecular)
-			defines.push_back({ "SSGI_SPECULAR", nullptr });
-	}
-
-	if (globals::features::ibl.loaded)
-		defines.push_back({ "IBL", nullptr });
-
-	if (globals::game::isVR)
-		defines.push_back({ "FRAMEBUFFER", nullptr });
-
-	// TERRAIN_BLENDING flips DepthTexture's HLSL type from `Texture2D<unorm float>`
-	// (R24_UNORM_X8_TYPELESS game depth) to `Texture2D<float>` (R32_FLOAT blendedDepth).
-	if (globals::features::terrainBlending.loaded)
-		defines.push_back({ "TERRAIN_BLENDING", nullptr });
-
-	return mainCompositeInteriorCS.Get(L"Data\\Shaders\\DeferredCompositeCS.hlsl", defines, "cs_5_0");
+		a_set.Add<ID3D11ComputeShader>(mainCompositeCS, L"Data\\Shaders\\DeferredCompositeCS.hlsl", std::move(exterior));
+		a_set.Add<ID3D11ComputeShader>(mainCompositeInteriorCS, L"Data\\Shaders\\DeferredCompositeCS.hlsl", std::move(interior));
+	});
 }
 
 void Deferred::Hooks::InstallShadowMapsHook(std::uintptr_t address)
