@@ -45,12 +45,7 @@ namespace ShadowCasterManager
 		using C = ThemeManager::Constants;
 		const float uiScale = Util::GetUIScale();
 		const ImVec2 overrideButtonSize(ImGui::GetFrameHeight(), ImGui::GetFrameHeight());
-		// Hover key is set per-row here and consumed (cleared) once per frame
-		// by UpdateLights. Do NOT clear it at function entry -- if both the
-		// settings-menu table and the overlay table render in the same frame,
-		// a top-of-function clear would let the second table clobber the
-		// hover set by the first. Only one row hovers at a time, so the two
-		// callsites can't fight.
+		BeginHighlightFrame();
 
 		struct SlotRow
 		{
@@ -204,13 +199,6 @@ namespace ShadowCasterManager
 			ImGui::SameLine();
 			ImGui::TextColored(ImVec4(1, 0.6f, 0.2f, 1), T(TKEY("suppressed_count"), "  %zu suppressed"), s_suppressedLights.size());
 		}
-
-		// Group hover repopulates the highlight set; clear it every frame so
-		// stale entries drop once a hover ends or the controls stop rendering.
-		// Row hover needs the same lifecycle so the FP strict-light draws
-		// (which run after this) still see it.
-		ClearHighlight();
-		SetHoveredLight(0);
 
 		// -- Group toggle buttons ------------------------------------------
 		// green = at least one unsuppressed; grey = all suppressed; click flips.
