@@ -93,6 +93,7 @@ std::uint32_t BSLightingShaderMaterialPBR::ComputeCRC32(uint32_t srcHash)
 		uint32_t hasNifThinSurfaceParameters = 0;
 		uint32_t hasNifFuzzParameters = 0;
 		uint32_t fuzzRoughnessTexture = 0;
+		uint32_t glintEnabled = 0;
 		float subsurfaceBalance = 0.75f;
 		std::array<float, 3> thinSurfaceParameters = { 0.5f, 0.5f, 1.f };
 		float coatRoughness = 0.f;
@@ -129,6 +130,7 @@ std::uint32_t BSLightingShaderMaterialPBR::ComputeCRC32(uint32_t srcHash)
 	}
 
 	hashes.fuzzRoughnessTexture = fuzzRoughnessTexture;
+	hashes.glintEnabled = glintParameters.enabled;
 	hashes.subsurfaceBalance = subsurfaceBalance;
 	hashes.thinSurfaceParameters = thinSurfaceParameters;
 	hashes.coatRoughness = coatRoughness * 100.f;
