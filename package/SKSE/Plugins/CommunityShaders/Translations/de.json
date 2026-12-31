@@ -3881,7 +3881,7 @@
     "feature.procedural_aurora.ray_strength": "Stärke der Strahlen",
     "feature.procedural_aurora.softness": "Weichheit",
     "feature.procedural_aurora.speed": "Geschwindigkeit",
-    "feature.procedural_aurora.tonight": "Heute Nacht: {strength}, {preset}",
+    "feature.procedural_aurora.tonight_heading": "Heute Nacht",
     "feature.procedural_sun.angular_radius": "Winkelradius",
     "feature.procedural_sun.angular_radius_tooltip": "Der Winkelradius der echten Sonne beträgt etwa 0,27 Grad. Der Standardwert von 0,53 Grad bewahrt den von Jiaye etablierten Maßstab der prozeduralen Sonne.",
     "feature.procedural_sun.cloud_occlusion_strength": "Stärke der Wolkenverdeckung",

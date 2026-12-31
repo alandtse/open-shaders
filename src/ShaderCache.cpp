@@ -4774,7 +4774,12 @@ namespace SIE
 		for (auto* feature : Feature::GetFeatureList()) {
 			const auto shortName = feature->GetShortName();
 			const bool enabledInPreviousCache = previousInfo.GetBoolValue(shortName.c_str(), "Enabled", false);
-			globals::state->SetFeatureDisabled(shortName, !enabledInPreviousCache);
+			// The cache records a feature that cannot start as off; turning its toggle off would keep it off once it can
+			const bool canStart = feature->loaded ||
+			                      (feature->installed && feature->conflictMessage.empty() && feature->failedLoadedMessage.empty() &&
+									  !Feature::IsFeatureReplaced(shortName, Feature::ReplacementState::Requested));
+			if (enabledInPreviousCache || canStart)
+				globals::state->SetFeatureDisabled(shortName, !enabledInPreviousCache);
 		}
 		globals::state->Save();
 

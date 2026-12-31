@@ -52,7 +52,7 @@ namespace Util
 		ImVec2 pos = ImGui::GetCursorScreenPos();
 
 		ImGui::PushID(id);
-		const bool clicked = ImGui::InvisibleButton("##DebugHeader", ImVec2(availableWidth, textSize.y + pad));
+		const bool clicked = ImGui::InvisibleButton("##DebugHeader", ImVec2(availableWidth, textSize.y + pad), ImGuiButtonFlags_EnableNav);
 		ImGui::PopID();
 		const bool hovered = ImGui::IsItemHovered();
 		pos.y += pad * 0.5f;

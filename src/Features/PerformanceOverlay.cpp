@@ -101,16 +101,27 @@ static float CalculatePresentTime(float unattributedTime)
 	return std::min(globals::state->smoothPresentTimeMs, std::max(0.0f, unattributedTime));
 }
 
+/** @brief GPU time of the profiled passes, without those the shader type rows already count. */
+static float GetCSPassesTime()
+{
+	const float totalTime = globals::profiler->GetTotalTimeMs();
+	for (const auto& result : globals::profiler->GetResults()) {
+		if (result.activeGpu && result.name == "Effects")
+			return std::max(0.0f, totalTime - result.gpuTimeMs);
+	}
+	return totalTime;
+}
+
 /**
   * @brief Calculates summary data (Other frame time, percentages, cost per call) from measured sum
   * @param smoothedFrameTime The total smoothed frame time
   * @param measuredSum The sum of measured frame times
-  * @return Tuple of (otherFrameTime excluding Present and clamped at zero, otherPercent, totalCostPerCall)
+  * @return Tuple of (otherFrameTime excluding the profiled passes and Present and clamped at zero, otherPercent, totalCostPerCall)
   */
 static std::tuple<float, float, float> CalculateSummaryData(float smoothedFrameTime, float measuredSum)
 {
 	float totalSmoothedDrawCalls = globals::state->GetTotalSmoothedDrawCalls();
-	float unattributedTime = Util::CalculateOtherFrameTime(smoothedFrameTime, measuredSum);
+	float unattributedTime = std::max(0.0f, Util::CalculateOtherFrameTime(smoothedFrameTime, measuredSum) - GetCSPassesTime());
 	float otherFrameTime = std::max(0.0f, unattributedTime - CalculatePresentTime(unattributedTime));
 	float otherPercent = Util::CalculatePercentage(otherFrameTime, smoothedFrameTime);
 	float totalCostPerCall = Util::CalculateCostPerCall(smoothedFrameTime, totalSmoothedDrawCalls);
@@ -1396,7 +1407,7 @@ void PerformanceOverlay::DrawABTestSection(const std::vector<DrawCallRow>&)
 			aggregator.Clear();
 			abTestingManager->ClearRunResults();
 			this->settingsDiff.clear();
-			this->settingsDiffLoaded = false;
+			this->settingsDiffRun.reset();
 			showSettingsDiff = false;
 			// Also clear cached snapshots so diff does not linger after user opts to clear
 			if (abTestingManager) {
@@ -1409,13 +1420,13 @@ void PerformanceOverlay::DrawABTestSection(const std::vector<DrawCallRow>&)
 		ImGui::EndGroup();
 		// --- Settings diff section (inline, toggled) ---
 		if (showSettingsDiff) {
-			if (!this->settingsDiffLoaded) {
+			if (this->settingsDiffRun != abTestingManager->GetRunCount()) {
 				// Diff the in-memory snapshots ABTestingManager keeps of both configs
 				if (abTestingManager && abTestingManager->HasCachedSnapshots())
 					this->settingsDiff = abTestingManager->GetConfigDiffEntries();
 				else
 					this->settingsDiff.clear();
-				this->settingsDiffLoaded = true;
+				this->settingsDiffRun = abTestingManager->GetRunCount();
 			}
 			ImGui::TextUnformatted(T(TKEY("diff_header"), "Differences between USER (A) and TEST (B) configs:"));
 			if (this->settingsDiff.empty()) {
@@ -1764,13 +1775,7 @@ std::pair<std::vector<DrawCallRow>, std::vector<DrawCallRow>> PerformanceOverlay
 	// draw calls are shown without the separate CS-passes row also visible.
 	if (this->settings.ShowDrawCalls)
 		globals::profiler->RequestCapture(Profiler::CaptureMode::GPU);
-	float csPassesTime = globals::profiler->GetTotalTimeMs();
-	for (const auto& result : globals::profiler->GetResults()) {
-		if (result.activeGpu && result.name == "Effects") {
-			csPassesTime = std::max(0.0f, csPassesTime - result.gpuTimeMs);
-			break;
-		}
-	}
+	const float csPassesTime = GetCSPassesTime();
 	float csPercent = smoothedFrameTime > 0.0f ? (csPassesTime / smoothedFrameTime) * 100.0f : 0.0f;
 	float remainingUnattributedTime = std::max(0.0f, Util::CalculateOtherFrameTime(smoothedFrameTime, measuredSum) - csPassesTime);
 	float presentTime = CalculatePresentTime(remainingUnattributedTime);

@@ -20,7 +20,7 @@ namespace PhysicalSnowWeather
 		float minimumSize{ 0.5F }, maximumSize{ 1.5F }, lifetime{ 18.0F };
 		float solidFadeLifetime{ 1.25F };
 		float meltLifetime{ 0.45F }, waterFlowSpeed{ 180.0F }, meltExpansion{ 2.5F };
-		float actorSnowSize{ 3.0F }, actorMeltDuration{ 2.1F };
+		float actorSnowSize{ 3.0F }, actorMeltDuration{ 2.1F }, skinMeltwaterDuration{ 20.0F };
 		float opacity{ 1.0F }, roughness{ 0.55F }, transmission{ 0.3F };
 		float stretch{ 1.0F }, sparkle{ 1.0F };
 		float brightness{ 1.0F }, coverage{ 2.0F }, coatingBrightness{ .75F };
@@ -82,6 +82,8 @@ namespace PhysicalSnowWeather
 			[] { return T("feature.physical_snow.actor_snow_size_tooltip", "Size of deposited snow relative to the flake. UV boundaries can limit the footprint."); } },
 		Field{ "ActorMeltDuration", &Properties::actorMeltDuration, [] { return T("feature.physical_snow.actor_melt_duration", "Character: snow melt / fade duration"); }, 0, 120, "%.2f s", 3,
 			[] { return T("feature.physical_snow.actor_melt_duration_tooltip", "Snow fades exponentially to 1/256 of its initial coverage over this duration. Zero disables melting. This is a visual timer, not a temperature model."); } },
+		Field{ "SkinMeltwaterDuration", &Properties::skinMeltwaterDuration, [] { return T("feature.physical_snow.skin_meltwater_duration", "Skin: meltwater duration"); }, 0, 30, "%.1f s", 3,
+			[] { return T("feature.physical_snow.skin_meltwater_duration_tooltip", "Snow on bare skin melts within a second and leaves water drops that dry over this duration. The drops need Wetness Effects with Character Wet Drops. Zero fades snow on skin like on other surfaces."); } },
 		Field{ "MeltExpansion", &Properties::meltExpansion, [] { return T("feature.physical_snow.melt_expansion", "Water melting size"); }, 1, 8, "%.2fx", 3,
 			[] { return T("feature.physical_snow.melt_expansion_tooltip", "Final footprint relative to the flake size while melting."); } }
 	};

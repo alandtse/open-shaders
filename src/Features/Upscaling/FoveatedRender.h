@@ -201,6 +201,8 @@ struct FoveatedRender
 	// Faster mode relies on Streamline's SBS-subrect read, which has no FSR
 	// equivalent -- forced to kDefault whenever FSR is the selected method.
 	DlssMode GetDlssMode() const;
+	/** @brief True while foveated upscaling is on or chosen for the next start; full-frame DLSS shares the preset and takes all of them. */
+	bool LimitsPresets() const { return IsRuntimeSupported() && (settings.enabled || enabledAtBoot); }
 	/** @brief Tests a preset against an explicit mode, including a prospective DLSS target. */
 	static bool IsPresetCompatibleWithMode(uint presetIndex, DlssMode mode);
 	StretchMode GetStretchMode() const { return (StretchMode)std::min(settings.stretchMode, 2u); }

@@ -5,8 +5,8 @@
 #include "Profiler.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
+#include "Utils/SkinnedMesh.h"
 #include <BS_thread_pool.hpp>
-#include <DirectXPackedVector.h>
 #include <algorithm>
 #include <cstring>
 
@@ -38,9 +38,12 @@ namespace ScreenSpacePhysicalParticles
 			const UINT indexBytes = format == DXGI_FORMAT_R16_UINT ? 2 : 4;
 			const uint64_t first = uint64_t(offset) + uint64_t(start) * indexBytes, bytes = uint64_t(count) * indexBytes;
 			auto desc = drawGeometry->GetGeometryRuntimeData().vertexDesc;
-			const UINT positionBytes = Util::VertexPositionBytes(desc, stride);
-			if (topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && positionBytes &&
-				first + bytes <= id.ByteWidth && vd.ByteWidth <= 64 * 1024 * 1024 && bytes <= 16 * 1024 * 1024) {
+			const bool capturable = topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST &&
+			                        first + bytes <= id.ByteWidth && vd.ByteWidth <= 64 * 1024 * 1024 && bytes <= 16 * 1024 * 1024;
+			auto* dynamicShape = capturable ? drawGeometry->AsDynamicTriShape() : nullptr;
+			auto dynamicPositions = dynamicShape ? Util::ReadDynamicPositions(*dynamicShape) : std::vector<std::array<float, 3>>{};
+			const UINT positionBytes = dynamicPositions.empty() && desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX) ? Util::VertexPositionBytes(desc, stride) : 0;
+			if (capturable && (positionBytes || !dynamicPositions.empty())) {
 				DrawRange draw;
 				draw.indices = indices;
 				draw.offset = offset;
@@ -50,6 +53,7 @@ namespace ScreenSpacePhysicalParticles
 				draw.base = base;
 				draw.vertexOffset = vertexOffset;
 				draw.positionBytes = positionBytes;
+				draw.dynamicPositions = std::move(dynamicPositions);
 				draw.uvOffset = desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_TEXCOORD0);
 				draw.indexFormat = format;
 				D3D11_BUFFER_DESC staging{};
@@ -123,29 +127,19 @@ namespace ScreenSpacePhysicalParticles
 				std::unordered_map<uint32_t, uint32_t> remap;
 				std::vector<uint32_t> materialUV;
 				auto& source = draw.source;
+				const CoatingUnwrap::VertexSource vertices{ { static_cast<const std::byte*>(vertexData.pData), desc.ByteWidth }, draw.vertexOffset, draw.stride, draw.positionBytes, draw.uvOffset, draw.dynamicPositions };
 				source.indices.reserve(draw.count);
 				for (UINT n = 0; n < draw.count; ++n) {
 					const auto index = draw.indexFormat == DXGI_FORMAT_R16_UINT ? static_cast<const uint16_t*>(indexData.pData)[n] : static_cast<const uint32_t*>(indexData.pData)[n];
-					const int64_t address = int64_t(draw.vertexOffset) + (int64_t(index) + draw.base) * draw.stride;
-					if (address < 0 || uint64_t(address) + std::max(draw.positionBytes, draw.uvOffset + 4) > desc.ByteWidth) {
-						draw.failed = true;
-						break;
-					}
 					auto [entry, inserted] = remap.try_emplace(index, static_cast<uint32_t>(source.positions.size()));
 					if (inserted) {
-						std::array<float, 3> position;
-						const auto* data = static_cast<const std::byte*>(vertexData.pData) + address;
-						if (draw.positionBytes == 16)
-							std::memcpy(position.data(), data, sizeof(position));
-						else {
-							uint16_t half[3];
-							std::memcpy(half, data, sizeof(half));
-							for (UINT k = 0; k < 3; ++k) position[k] = DirectX::PackedVector::XMConvertHalfToFloat(half[k]);
+						const auto vertex = CoatingUnwrap::ReadVertex(vertices, int64_t(index) + draw.base);
+						if (!vertex) {
+							draw.failed = true;
+							break;
 						}
-						source.positions.push_back(position);
-						uint32_t uv{};
-						std::memcpy(&uv, data + draw.uvOffset, sizeof(uv));
-						materialUV.push_back(uv);
+						source.positions.push_back(vertex->position);
+						materialUV.push_back(vertex->materialUV);
 					}
 					source.indices.push_back(entry->second);
 				}
@@ -153,6 +147,7 @@ namespace ScreenSpacePhysicalParticles
 				context->Unmap(draw.vertexReadback.get(), 0);
 				draw.indexReadback = nullptr;
 				draw.vertexReadback = nullptr;
+				std::vector<std::array<float, 3>>().swap(draw.dynamicPositions);
 				if (!draw.failed) {
 					uint32_t first = UINT32_MAX, last = 0;
 					for (const auto& [index, unused] : remap) {

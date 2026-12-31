@@ -4256,7 +4256,7 @@
     "feature.procedural_aurora.ray_strength": "Ray Strength",
     "feature.procedural_aurora.softness": "Mjukhet",
     "feature.procedural_aurora.speed": "Hastighet",
-    "feature.procedural_aurora.tonight": "Ikväll: {strength}, {preset}",
+    "feature.procedural_aurora.tonight_heading": "Ikväll",
     "feature.procedural_sun.angular_radius": "Vinkelradie",
     "feature.procedural_sun.angular_radius_tooltip": "Den verkliga solens vinkelradie är ungefär 0,27 grader. Standardvärdet 0,53 grader bevarar Jiayes etablerade skala för den procedurgenererade solen.",
     "feature.procedural_sun.cloud_occlusion_strength": "Styrka för molntäckning",

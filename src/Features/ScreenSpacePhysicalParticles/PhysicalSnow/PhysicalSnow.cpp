@@ -136,6 +136,7 @@ ScreenSpacePhysicalParticles::CoatingChannelState PhysicalSnow::CoatingState() c
 	return {
 		.enabled = loaded && settings.enabled,
 		.lifetime = activeSettings.actorMeltDuration,
+		.skinMeltwaterDuration = activeSettings.skinMeltwaterDuration,
 		.depositScale = activeSettings.actorSnowSize,
 		.roughness = activeSettings.roughness,
 		.brightness = activeSettings.coatingBrightness,

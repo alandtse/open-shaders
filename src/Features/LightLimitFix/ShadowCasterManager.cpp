@@ -20,6 +20,7 @@
 
 #include <Windows.h>  // SEH (__try) for the shadow-light usability backstop
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 
 #define I18N_KEY_PREFIX "feature.light_limit_fix."
@@ -109,6 +110,7 @@ namespace ShadowCasterManager
 	std::unordered_set<uintptr_t> s_pinConvert;
 	uintptr_t s_soloLight = 0;
 	uintptr_t s_hoverLightKey = 0;
+	static std::optional<uint32_t> s_highlightFrame;  ///< Frame the light lists last filled the highlight in.
 	std::atomic<uintptr_t> s_debugHighlightKey{ 0 };
 
 	// =========================================================================
@@ -563,8 +565,7 @@ namespace ShadowCasterManager
 	{
 		if (depthSlot < static_cast<uint32_t>(s_shadowSlotInfos.size()))
 			s_shadowSlotInfos[depthSlot] = info;
-		// Omni lights (type 2) occupy 2 depth-texture slices; all others use 1.
-		s_shadowSlotUsage += (info.type == 2) ? 2 : 1;
+		++s_shadowSlotUsage;
 		s_knownLights[info.lightKey] = info;
 	}
 
@@ -609,12 +610,26 @@ namespace ShadowCasterManager
 	uintptr_t GetDebugHighlightLight() { return s_debugHighlightKey.load(std::memory_order_relaxed); }
 	void SetDebugHighlightLight(uintptr_t lightKey) { s_debugHighlightKey.store(lightKey, std::memory_order_relaxed); }
 
-	uintptr_t GetHoveredLight() { return s_hoverLightKey; }
-	void SetHoveredLight(uintptr_t lightKey) { s_hoverLightKey = lightKey; }
+	void BeginHighlightFrame()
+	{
+		const uint32_t frame = globals::state->frameCount;
+		if (s_highlightFrame == frame)
+			return;
+		s_highlightFrame = frame;
+		s_hoverLightKey = 0;
+		s_highlightLights.clear();
+	}
 
-	void ClearHighlight() { s_highlightLights.clear(); }
+	/// The lists that fill the highlight stop drawing when the menu closes, so it only counts while they do.
+	static bool IsHighlightCurrent()
+	{
+		constexpr uint32_t kDrawToUseFrames = 2;
+		return s_highlightFrame && globals::state->frameCount - *s_highlightFrame <= kDrawToUseFrames;
+	}
+
+	uintptr_t GetHoveredLight() { return IsHighlightCurrent() ? s_hoverLightKey : 0; }
 	void AddHighlight(uintptr_t lightKey) { s_highlightLights.insert(lightKey); }
-	bool IsHighlighted(uintptr_t lightKey) { return s_highlightLights.count(lightKey) != 0; }
+	bool IsHighlighted(uintptr_t lightKey) { return s_highlightLights.count(lightKey) != 0 && IsHighlightCurrent(); }
 
 	void ClearBelowFloor() { s_belowFloorLights.clear(); }
 	void AddBelowFloor(uintptr_t lightKey) { s_belowFloorLights.insert(lightKey); }

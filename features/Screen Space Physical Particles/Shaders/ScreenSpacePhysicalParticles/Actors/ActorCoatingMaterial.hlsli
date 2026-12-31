@@ -9,16 +9,33 @@
 Texture2D<float2> ActorSnowGrain : register(t120);
 Texture2DArray<float2> ActorCoatings : register(t121);
 Texture2D<float4> ActorBloodPigment : register(t122);
+/** @brief Returns the share of stored snow that is still frozen. */
+float FrozenActorSnow(float amount)
+{
+	return CoatingMeltwaterExponent > 0 ? saturate((amount - SSPP_SKIN_THAW_LEVEL) / (1 - SSPP_SKIN_THAW_LEVEL)) : amount;
+}
+/** @brief Returns how wet melted snow leaves bare skin at a coating coordinate. */
+float ActorMeltwater(float2 uv, SamplerState materialSampler)
+{
+	float meltwater = 0;
+	[branch] if (CoatingMeltwaterExponent > 0 && CoatingSnow != 0 && CoatingSlot < SSPP_COATING_SURFACES && all(uv >= 0) && all(uv <= 1))
+	{
+		float amount = saturate(ActorCoatings.SampleLevel(materialSampler, float3(uv, CoatingSlot), 0).g * CoatingSnowScale);
+		meltwater = pow(saturate(amount / SSPP_SKIN_THAW_LEVEL), CoatingMeltwaterExponent) * (1 - FrozenActorSnow(amount));
+	}
+	return meltwater;
+}
 float4 ApplyActorCoating(float2 uv, SamplerState materialSampler, inout MaterialProperties material, inout float3 baseColor)
 {
 	float4 coating = 0;
-	float2 grainUV = uv * CoatingGrainScale.xy, grainDX = ddx(grainUV), grainDY = ddy(grainUV);
+	float2 grainUV = uv * CoatingGrainScale, grainDX = ddx(grainUV), grainDY = ddy(grainUV);
 	float grain = .5;
 	[branch] if (CoatingEnabled != 0 && CoatingSlot < SSPP_COATING_SURFACES && all(uv >= 0) && all(uv <= 1))
 	{
 		float2 stored = ActorCoatings.SampleLevel(materialSampler, float3(uv, CoatingSlot), 0);
 		coating.rb = saturate(float2(ActorBloodDecay(stored.r, CoatingBloodScale), stored.g * CoatingSnowScale));
 		coating.r *= CoatingBlood != 0;
+		coating.b = FrozenActorSnow(coating.b);
 		coating.ba *= CoatingSnow != 0;
 		float2 grains = ActorSnowGrain.SampleGrad(materialSampler, frac(grainUV), grainDX, grainDY);
 		grain = grains.r;

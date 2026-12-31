@@ -4316,7 +4316,7 @@
     "feature.procedural_aurora.ray_strength": "Intensywność promieni",
     "feature.procedural_aurora.softness": "Miękkość krawędzi",
     "feature.procedural_aurora.speed": "Prędkość",
-    "feature.procedural_aurora.tonight": "Dziś w nocy: {strength}, {preset}",
+    "feature.procedural_aurora.tonight_heading": "Dziś w nocy",
     "feature.procedural_sun.angular_radius": "Promień kątowy",
     "feature.procedural_sun.angular_radius_tooltip": "Rzeczywisty promień kątowy Słońca wynosi około 0,27 stopnia. Domyślna wartość 0,53 stopnia zachowuje skalę proceduralnego Słońca przyjętą przez Jiaye.",
     "feature.procedural_sun.cloud_occlusion_strength": "Intensywność przesłaniania przez chmury",

@@ -5,6 +5,7 @@
 #include "CoatingChannel.h"
 #include "CoatingUnwrap.h"
 #include "Features/ScreenSpacePhysicalParticles/Core/ParticleRuntime.h"
+#include "SkinSnowMelt.h"
 #include "State.h"
 #include "Utils/AsyncShaderSet.h"
 #include <array>
@@ -24,8 +25,14 @@ namespace ScreenSpacePhysicalParticles
 		static constexpr std::uint32_t kActivityTilesPerSurface = 16;
 		static constexpr std::uint32_t kSurfacesPerActor = 16;
 		static constexpr std::uint32_t kLookups = SSPP_ACTOR_COLLISION_ACTORS * SSPP_ACTOR_CAPSULES;
-		// ln 256: one lifetime drives the exp() decay scale to 1/256.
-		static constexpr float kDecayPerLifetime = 5.54517744448F;
+		enum : std::size_t
+		{
+			kBloodClock,
+			kSnowClock,
+			kSkinSnowClock,
+			kDecayClockCount
+		};
+		using DecayClocks = std::array<double, kDecayClockCount>;
 		struct Pose
 		{
 			RE::NiPointer<RE::BSGeometry> geometry;
@@ -40,6 +47,7 @@ namespace ScreenSpacePhysicalParticles
 			std::uint32_t actor{}, actorIndex{}, alphaFunction{};
 			float waterHeight{ -1e30F };
 			float alphaThreshold{}, alpha{ 1 };
+			bool bareSkin{};
 		};
 		static ActorCoatings& GetSingleton();
 		/// Installs the Lighting SetupGeometry/RestoreGeometry hooks that bind coating materials.
@@ -104,6 +112,7 @@ namespace ScreenSpacePhysicalParticles
 			UINT offset{}, count{}, start{}, stride{};
 			INT base{};
 			UINT vertexOffset{}, positionBytes{}, uvOffset{};
+			std::vector<std::array<float, 3>> dynamicPositions;
 			DXGI_FORMAT indexFormat{};
 			winrt::com_ptr<ID3D11Buffer> vertexReadback, indexReadback;
 			CoatingUnwrap::Mesh source;
@@ -151,10 +160,10 @@ namespace ScreenSpacePhysicalParticles
 			RE::NiPointer<RE::NiSkinInstance> skin;
 			RE::NiPointer<RE::NiSkinPartition> skinPartition;
 			std::uint32_t actor{}, actorIndex{}, generation{};
-			bool seen{};
+			bool seen{}, bareSkin{};
 			std::uint32_t mesh{ Core::kInvalidRoute }, capsules{};
 			std::shared_ptr<const ActorReferencePose> reference;
-			std::array<double, 2> decayOrigin{};
+			DecayClocks decayOrigin{};
 		};
 		struct CoatingParameters
 		{
@@ -239,7 +248,8 @@ namespace ScreenSpacePhysicalParticles
 		std::uint32_t frame{};
 		std::atomic<std::uint32_t> lookupBuilds{}, lookupReconciles{}, drawRangeDiscoveries{};
 		CoatingParameters coatingParameters{};
-		std::array<double, 2> decayTime{};
+		DecayClocks decayTime{};
+		SkinSnowMelt skinSnowMelt{};
 		float resolveDelta{};
 		std::array<float2, kSurfaces> decayScales{};
 		std::array<bool, kSurfaces> rebase{};

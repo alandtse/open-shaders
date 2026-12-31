@@ -20,6 +20,8 @@ namespace ScreenSpacePhysicalParticles
 		bool enabled{};
 		/// Seconds until the coating fades to 1/256 of its initial amount; zero disables fading.
 		float lifetime{};
+		/// Seconds meltwater stays on bare skin once the coating melts there; zero fades skin like other surfaces.
+		float skinMeltwaterDuration{};
 		/// Deposit footprint relative to the particle.
 		float depositScale{};
 		float roughness{};

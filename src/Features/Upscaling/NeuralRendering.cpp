@@ -1932,7 +1932,8 @@ NR::CombatPauseSnapshot NeuralRendering::ResolveCombatPause(bool enabled)
 void NeuralRendering::Reset(bool enabled, bool pauseInCombat, bool regionOfInterest, uint32_t cropFit, bool cropGroup, bool allowUnverified, const std::string& variant)
 {
 	ResolveCombatPause(enabled && pauseInCombat);
-	allowUnverifiedRuntime.store(allowUnverified, std::memory_order_relaxed);
+	if (allowUnverifiedRuntime.exchange(allowUnverified, std::memory_order_relaxed) != allowUnverified)
+		swapRuntime.store(true, std::memory_order_relaxed);
 	{
 		std::scoped_lock lock(variantMutex);
 		if (runtimeVariant != variant) {

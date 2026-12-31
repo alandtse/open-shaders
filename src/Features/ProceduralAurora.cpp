@@ -271,7 +271,7 @@ float ProceduralAurora::GetCoronaAmount(float storm) const
 void ProceduralAurora::DrawTonight(const Night& night)
 {
 	const char* strength = night.storm >= 0.8f ? T(TKEY("night_storm"), "Great Storm") : (night.storm >= 0.45f ? T(TKEY("night_active"), "Active") : T(TKEY("night_quiet"), "Quiet"));
-	ImGui::TextDisabled("%s", T(TKEY("tonight"), "Tonight"));
+	ImGui::TextDisabled("%s", T(TKEY("tonight_heading"), "Tonight"));
 	ImGui::SameLine();
 	Util::Badge(strength, night.storm >= 0.8f ? Util::Colors::GetWarning() : Util::Colors::GetSecondary());
 	ImGui::SameLine();

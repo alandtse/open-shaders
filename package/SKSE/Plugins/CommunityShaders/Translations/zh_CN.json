@@ -4445,7 +4445,7 @@
     "feature.procedural_aurora.ray_strength": "光柱强度",
     "feature.procedural_aurora.softness": "柔和度",
     "feature.procedural_aurora.speed": "速度",
-    "feature.procedural_aurora.tonight": "今晚：{strength}，{preset}",
+    "feature.procedural_aurora.tonight_heading": "今晚",
     "feature.procedural_sun.angular_radius": "角半径",
     "feature.procedural_sun.angular_radius_tooltip": "真实太阳的角半径约为0.27度。默认值0.53度保留了Jiaye为程序化太阳确立的尺度。",
     "feature.procedural_sun.cloud_occlusion_strength": "云层遮挡强度",

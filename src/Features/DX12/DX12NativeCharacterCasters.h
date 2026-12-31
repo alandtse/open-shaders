@@ -13,7 +13,6 @@
 #include "GraphicsInterop.h"
 #include "NativeCasterBounds.h"
 #include "NativeGeometryPolicy.h"
-#include "RE/B/BSAtomic.h"
 #include "RE/B/BSDynamicTriShape.h"
 #include "RE/B/BSLightingShaderProperty.h"
 #include "RE/T/TESObjectCELL.h"
@@ -468,14 +467,10 @@ namespace DX12Native
 			const auto* raw = stream->buffData->rawVertexData;
 			std::vector<std::array<float, 3>> dynamicPositions;
 			if (auto* dynamic = geometry->AsDynamicTriShape()) {
-				auto& data = dynamic->GetDynamicTrishapeRuntimeData();
-				RE::BSSpinLockGuard lock(data.lock);
-				if (!data.dynamicData || data.dataSize < count * 16u)
+				dynamicPositions = Util::ReadDynamicPositions(*dynamic);
+				if (dynamicPositions.size() < count)
 					return false;
 				dynamicPositions.resize(count);
-				const auto* positions = static_cast<const uint8_t*>(data.dynamicData);
-				for (size_t i = 0; i < count; ++i)
-					std::memcpy(dynamicPositions[i].data(), positions + i * 16u, sizeof(dynamicPositions[i]));
 			} else if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX) || offset < 16 || stride < 28) {
 				return false;
 			}
