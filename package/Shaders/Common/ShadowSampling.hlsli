@@ -89,6 +89,10 @@ namespace ShadowSampling
 	{
 		float shadow = 1.0;
 #if defined(LOD_SHADOWS)
+#	if defined(RAYTRACED_ILLUMINATION)
+		[branch] if (DirectLighting::IsUnshadowed())
+			return 1.0;
+#	endif
 		[branch] if (HasDistantShadows())
 		{
 			float coverage = 0.0;
@@ -100,11 +104,18 @@ namespace ShadowSampling
 
 	float GetWorldShadow(float3 positionWS, float3 offset, uint eyeIndex, bool surface = false, bool sampleDistantShadow = true)
 	{
+		[branch] if (DirectLighting::IsUnshadowed())
+			return 1.0;
 		return GetTerrainCloudShadow(positionWS, offset, eyeIndex, sampleDistantShadow) * (sampleDistantShadow ? GetDistantShadow(positionWS + offset, eyeIndex, surface) : 1.0);
 	}
 
 	float Get3DFilteredShadow(float3 positionWS, float3 viewDirection, float2 screenPosition, uint eyeIndex, out float surfaceShadow, bool sampleDistantShadow = true)
 	{
+		[branch] if (DirectLighting::IsUnshadowed())
+		{
+			surfaceShadow = 1.0;
+			return 1.0;
+		}
 #if defined(EFFECT)
 		float viewRayLength = min(Permutation::EffectRadius * 0.2, 256);
 		float3 startPosition = positionWS - viewDirection * viewRayLength;

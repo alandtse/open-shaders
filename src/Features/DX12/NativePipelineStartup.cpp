@@ -23,9 +23,9 @@ namespace DX12Native::Startup
 		constexpr std::array tasks{
 			Task{ "Visibility", BuildVisibility }, Task{ "Clusters", BuildClusters },
 			Task{ "Skinning", BuildSkinning }, Task{ "Static guides", BuildGuides },
-			Task{ "Indirect", BuildIndirect }, Task{ "Shadow filter", BuildShadowFilter },
-			Task{ "Native denoise", BuildDenoise }, Task{ "GI regeneration", BuildRegeneration },
-			Task{ "Recurrent denoise", BuildRecurrent }, Task{ "Direct light", BuildDirect }
+			Task{ "Indirect", BuildIndirect }, Task{ "Direct light", BuildDirect },
+			Task{ "Native reconstruction", BuildRecurrent }, Task{ "Spatial fallback", BuildDenoise },
+			Task{ "Shadow filter", BuildShadowFilter }
 		};
 		static_assert(tasks.size() == size_t(Stage::Count));
 		std::atomic<bool> pendingReload{};
@@ -70,7 +70,12 @@ namespace DX12Native::Startup
 			} catch (...) {
 				if (!Current(set))
 					return {};
-				ReportFailure(*set, task.name);
+				if ((set->illumination && (index == uint32_t(Stage::Guides) || index == uint32_t(Stage::ShadowFilter))) ||
+					index == uint32_t(Stage::Recurrent) || index == uint32_t(Stage::Denoise) || index == uint32_t(Stage::Direct)) {
+					logger::warn("[DX12] Optional pipeline {} unavailable during warmup ({}). Will retry on use.", task.name, Util::DescribeCurrentD3DException());
+				} else {
+					ReportFailure(*set, task.name);
+				}
 				if (!set->device || FAILED(set->device->GetDeviceRemovedReason())) {
 					set->Finish();
 					return {};

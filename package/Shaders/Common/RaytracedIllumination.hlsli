@@ -16,25 +16,80 @@ namespace DX12Native
 	RTI_CONST kIlluminationGroup = 8u;
 	RTI_CONST kIlluminationCacheSide = 512u;
 	RTI_CONST kIlluminationCacheLayers = 4u;
+	RTI_CONST kOpacitySide = 128u;
+	RTI_CONST kOpacityFirstRow = kIlluminationCacheSide + 1u;
+	RTI_CONST kMaterialCacheHeight = kOpacityFirstRow + kOpacitySide * kOpacitySide / kIlluminationCacheSide;
 	RTI_CONST kIlluminationInputLayers = 3u;
-	RTI_CONST kIlluminationRRInputLayers = 7u;
+	RTI_CONST kIlluminationRRInputLayers = 6u;
+	RTI_CONST kIlluminationMaterialLayers = 7u;
+	RTI_CONST kMaterialControl = 1u << 3u;
+	RTI_CONST kCoverageControl = 1u << 4u;
+	// ReceiverControls.x stores the signal mask (including AO at bit 8) below the view.
+	RTI_CONST kMaterialViewShift = 16u;
+	RTI_CONST kMaterialParallax = 1u;
+	RTI_CONST kMaterialComplex = 2u;
+	RTI_CONST kMaterialHeightBlend = 4u;
+	RTI_CONST kMaterialHeightShadows = 8u;
+	RTI_CONST kMaterialWarpingFix = 16u;
+	RTI_CONST kMaterialTerrainParallax = 32u;
+	RTI_CONST kViewAlbedo = 1u;
+	RTI_CONST kViewMetallic = 2u;
+	RTI_CONST kViewRoughness = 3u;
+	RTI_CONST kViewAO = 4u;
+	RTI_CONST kViewEmission = 5u;
+	RTI_CONST kViewResolution = 6u;
+	RTI_CONST kViewMip = 7u;
+	RTI_CONST kViewFallback = 8u;
+	RTI_CONST kViewHeight = 9u;
+	RTI_CONST kViewPrimaryMatch = 10u;
 	RTI_CONST kIlluminationWaterAreas = 8u;
+RTI_CONST kWaterTileAxis = 8u;
+RTI_CONST kWaterTileCount = kWaterTileAxis * kWaterTileAxis;
 #undef RTI_CONST
 #ifdef __cplusplus
 }
 #else
 namespace RaytracedIllumination
 {
+	uint2 OpacityTexel(uint2 p)
+	{
+		const uint index = p.y * kOpacitySide + p.x;
+		return uint2(index % kIlluminationCacheSide, kOpacityFirstRow + index / kIlluminationCacheSide);
+	}
+
 	static const uint kRadiance = 0u;
 	static const uint kSurface = 1u;
 	static const uint kWater = 2u;
-	static const uint kDiffuseDepth = 3u;
-	static const uint kSpecularDepthDelta = 4u;
-	static const uint kMotion = 5u;
-	static const uint kWaterMotionDepth = 6u;
+	static const uint kSpecularDepthDelta = 3u;
+	static const uint kMotion = 4u;
+	static const uint kWaterMotionDepth = 5u;
+	static const uint kMaterialLighting = 6u;
+	// Prepare writes negative values for visibility. DX12 replaces them with a composite operation.
+	static const float kDirectHandoff = -2.0f;
+	static const float kDirectVisibility = -1.0f;
+	static const float kPhysicalLighting = 1.0f;
+	static const float kMaterialPreview = 2.0f;
+	static const float kAddDirect = 3.0f;
+// Dry pixels reuse the water guide for diffuse RGB and reflected blue. Motion.w and
+// SpecularDepthDelta.z hold reflected red and green. Water.y retains the mover sign.
+static const float kResolvedOpaque = 2.0f;
+
+bool HasOpaqueResponse(float4 plane)
+{
+	return plane.w == 0 && abs(plane.y) == kResolvedOpaque;
+}
 	static const float kMaxDistance = 60000.0f;
 	static const float kCacheCell = 1.0f;
 	static const uint kNormalMask = 31u;
+	static const uint kStableRadiance = 1u << 31u;
+	static const float kMissingSurface = -3.0f;
+
+	// ReceiverDepth stores signed radial distance, with negative values for movers.
+	float PrimaryDistance(uint bits)
+	{
+		const float radial = abs(asfloat(bits));
+		return isfinite(radial) && radial < kMaxDistance ? radial : 0;
+	}
 	static const uint3 kNormalShift = uint3(16, 21, 26);
 
 	uint PackCacheNormal(float3 normal)
@@ -62,7 +117,7 @@ namespace RaytracedIllumination
 	// Swinging limbs change depth faster than their screen motion can tell.
 	static const float kMovingTolerance = 0.05f;
 
-	/** @brief Whether a dry receiver moves on its own. Its spare wave normal channels carry the untraced and moving flags. */
+	/** @brief Whether a dry receiver moves on its own. Only the sign of primary depth identifies a mover. */
 	bool MovingSurface(float4 plane)
 	{
 		return plane.w == 0 && plane.y > 0;

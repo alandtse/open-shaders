@@ -15,6 +15,9 @@ struct VisibilityPayload
 {
 	float distance;
 	uint2 surface;
+#if defined(RTI_MATERIAL_HITS)
+	uint3 material;
+#endif
 };
 
 [shader("miss")] void IlluminationMiss(inout VisibilityPayload hit) {
@@ -23,12 +26,17 @@ struct VisibilityPayload
 
 	[shader("anyhit")] void IlluminationAnyHit(inout VisibilityPayload hit, BuiltInTriangleIntersectionAttributes attributes)
 {
-	if (!AcceptCutout(hit.surface.x != 0u, PrimitiveIndex(), attributes.barycentrics))
+	if (!AcceptCutout(hit.surface.x, PrimitiveIndex(), attributes.barycentrics))
 		IgnoreHit();
 }
 
 [shader("closesthit")] void IlluminationClosestHit(inout VisibilityPayload hit, BuiltInTriangleIntersectionAttributes attributes) {
 	hit.distance = RayTCurrent();
+	#if defined(RTI_MATERIAL_HITS)
+	const uint material = hit.surface.x != 0 ? (InstanceIndex() | kPrimaryMoving) : InstanceID();
+	const uint2 b = uint2(round(saturate(attributes.barycentrics) * kPrimaryBaryMax));
+	hit.material = uint3(material, PrimitiveIndex(), b.x | (b.y << 16));
+#endif
 	hit.surface = uint2(InstanceIndex(), GeometryIndex());
 }
 

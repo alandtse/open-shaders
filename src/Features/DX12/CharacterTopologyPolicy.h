@@ -10,6 +10,18 @@
 
 namespace DX12Native
 {
+	/** @brief A missing or malformed dismember table cannot override the mesh's visible partitions. */
+	[[nodiscard]] constexpr uint64_t VisibleSkinPartitions(uint32_t count, int32_t entries, const auto* partitions)
+	{
+		if (!partitions || !count || count > 64 || entries != int32_t(count))
+			return UINT64_MAX;
+		uint64_t mask = 0;
+		for (uint32_t i = 0; i < count; ++i)
+			if (partitions[i].visible)
+				mask |= uint64_t{ 1 } << i;
+		return mask;
+	}
+
 	/** @brief Keeps triangles whose vertices are valid and distinct. */
 	inline std::vector<uint16_t> ValidateCharacterTriangles(std::span<const uint16_t> source, const std::vector<bool>& validVertices)
 	{

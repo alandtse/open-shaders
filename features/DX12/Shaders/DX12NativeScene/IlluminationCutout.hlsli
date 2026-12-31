@@ -1,5 +1,6 @@
 #ifndef ILLUMINATION_CUTOUT_HLSLI
 #define ILLUMINATION_CUTOUT_HLSLI
+#include "Common/IlluminationMaterialFlags.hlsli"
 #include "Common/NativeGeometryMasks.hlsli"
 
 ByteAddressBuffer StaticAlpha : register(t2, space2);
@@ -16,7 +17,12 @@ HitPart FindPart(ByteAddressBuffer directory, HitInstance instance, uint count, 
 	HitPart part = (HitPart)0;
 	part.tint = 1;
 	part.textureIndex = kHitNoResource;
+	part.glowTexture = kHitNoResource;
+	part.responseTexture = kHitNoResource;
+	part.responseScales = kHitUnitScales;
 	part.maskTexture = kHitNoResource;
+	part.physicalOffset = kHitNoResource;
+	part.firstLayer = kHitNoResource;
 	uint lo = instance.firstPart;
 	uint hi = lo + instance.partCount;
 	[loop] while (lo < hi)
@@ -58,6 +64,17 @@ bool SurfaceUV(bool moving, HitInstance instance, HitPart part, uint primitive, 
 	return true;
 }
 
+float2 AddressHitUV(float2 uv, uint flags, uint side)
+{
+	const float edge = 0.5f / side;
+	float2 result = frac(uv);
+	if (flags & kPhysicalClampU)
+		result.x = clamp(uv.x, edge, 1 - edge);
+	if (flags & kPhysicalClampV)
+		result.y = clamp(uv.y, edge, 1 - edge);
+	return result;
+}
+
 float CutoutTexel(ByteAddressBuffer tiles, uint offset, uint2 coord)
 {
 	const uint2 p = coord & (kHitTextureSide - 1);
@@ -71,7 +88,7 @@ bool CutoutSample(ByteAddressBuffer tiles, HitPart part, float2 uv)
 	const uint offset = tiles.Load(4 * part.textureIndex);
 	if (offset == kHitNoResource)
 		return false;
-	const float2 xy = frac(uv) * kHitTextureSide - 0.5f;
+	const float2 xy = AddressHitUV(uv, part.addressFlags, kHitTextureSide) * kHitTextureSide - 0.5f;
 	const float2 w = frac(xy);
 	const uint2 p = uint2(int2(floor(xy)));
 	const float alpha = lerp(lerp(CutoutTexel(tiles, offset, p), CutoutTexel(tiles, offset, p + uint2(1, 0)), w.x),
@@ -79,7 +96,7 @@ bool CutoutSample(ByteAddressBuffer tiles, HitPart part, float2 uv)
 	return alpha >= part.alphaCutoff;
 }
 
-bool AcceptCutout(bool moving, uint index, uint primitive, float2 barycentrics)
+bool AcceptCutout(bool moving, uint index, uint primitive, float2 barycentrics, bool caster = true)
 {
 	if (index >= (moving ? MovingCount : StaticCount))
 		return false;
@@ -93,6 +110,8 @@ bool AcceptCutout(bool moving, uint index, uint primitive, float2 barycentrics)
 		instance = StaticDirectory.Load<HitInstance>(address);
 		part = FindPart(StaticDirectory, instance, StaticCount, primitive);
 	}
+	if (!caster && (part.flags & kIlluminationCasterOnly))
+		return false;
 	// A single actor BLAS may contain both solid equipment and cutout hair.
 	if (!part.alphaCutoff)
 		return true;
@@ -105,9 +124,10 @@ bool AcceptCutout(bool moving, uint index, uint primitive, float2 barycentrics)
 }
 
 #if defined(RTI_PIPELINE)
-bool AcceptCutout(bool moving, uint primitive, float2 barycentrics)
+bool AcceptCutout(uint movingMask, uint primitive, float2 barycentrics)
 {
-	return AcceptCutout(moving, moving ? InstanceIndex() : InstanceID(), primitive, barycentrics);
+	const bool moving = movingMask != 0;
+	return AcceptCutout(moving, moving ? InstanceIndex() : InstanceID(), primitive, barycentrics, (movingMask & kDynamicCaster) != 0);
 }
 #endif
 #endif

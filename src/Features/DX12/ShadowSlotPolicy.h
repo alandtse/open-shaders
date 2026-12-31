@@ -22,10 +22,16 @@ namespace DX12Native
 		}
 	};
 
+	/** @brief A camera-only slot has a receiver and no legacy visibility UAVs. */
+	constexpr bool ShadowVisibilityFits(uint32_t capacity, uint32_t count)
+	{
+		return count ? capacity >= ShadowVisibilityCapacity(count) : capacity == 0;
+	}
+
 	/** @brief Returns the capacity for a new visibility array, with room for half a word of new lights. */
 	constexpr uint32_t ShadowVisibilityTarget(uint32_t count)
 	{
-		return ShadowVisibilityCapacity(ShadowVisibilityCount(count + kSurfaceLightsPerWord / 2u));
+		return count ? ShadowVisibilityCapacity(ShadowVisibilityCount(count + kSurfaceLightsPerWord / 2u)) : 0u;
 	}
 
 	/** @brief Consecutive checks, up to three a frame, that must find an array too large before a smaller one replaces it, so a brief drop in lights keeps it. */
@@ -40,6 +46,8 @@ namespace DX12Native
 	/** @brief Reports whether a visibility array has room for new lights, and unless keepOversized is set, wastes no more than about half of its memory. */
 	constexpr bool ShadowVisibilitySuits(uint32_t capacity, uint32_t count, bool keepOversized = false)
 	{
+		if (!count)
+			return capacity == 0;
 		return capacity >= ShadowVisibilityTarget(count) && (keepOversized || !ShadowVisibilityOversized(capacity, count));
 	}
 }

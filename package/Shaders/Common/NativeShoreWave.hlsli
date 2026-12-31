@@ -1,8 +1,32 @@
 #ifndef NATIVE_SHORE_WAVE_HLSLI
 #define NATIVE_SHORE_WAVE_HLSLI
 
-#include "Common/IlluminationMaterialFlags.hlsli"
-#include "Common/Math.hlsli"
+#ifdef __cplusplus
+namespace DX12
+{
+#	define SHORE_CONST inline constexpr unsigned
+#else
+#	include "Common/Math.hlsli"
+#	include "Common/SharedData.hlsli"
+#	define SHORE_CONST static const uint
+#endif
+	SHORE_CONST kShoreCount = 8;
+	SHORE_CONST kShoreSlot = 11;
+#undef SHORE_CONST
+
+	struct ShorePlacement
+	{
+		float4 baseScale;
+		float4 rotation;
+	};
+#ifdef __cplusplus
+}
+#else
+cbuffer Shores : register(b11)
+{
+	float4 ShoreControls;
+	ShorePlacement ShoreSources[kShoreCount];
+};
 
 namespace NativeShoreWave
 {
@@ -10,256 +34,104 @@ namespace NativeShoreWave
 	static const float2 stripOrigin = float2(0.5, 0.25);
 	static const float curveRise = 250;
 	static const float curveRadius = 2700;
-	static const float waveCount = 3.2;
-	static const float crestHeight = 60;
-	static const float leadingCrest = 0.81;
-	static const float2 swellBend = float2(0.048, 0.019);
-	static const float2 bendFrequency = float2(13, 31);
-	static const float2 bendAcross = float2(2.7, -5.3);
+	static const float radius = 2600;
+	static const float depthTolerance = 96;
+	static const float2 visibleRange = float2(3400, 5900);
 
-#if defined(VSHADER)
-	struct Strip
+	float Strength()
 	{
-		float2 uv;
-		float2 direction;
-	};
-
-	Strip GetStrip(float2 model, bool curved)
-	{
-		Strip strip;
-		strip.direction = float2(0, 1);
-		if (curved) {
-			const float arc = sqrt(max(0, curveRadius * curveRadius - model.x * model.x));
-			model.y += curveRadius - arc - curveRise;
-			strip.direction = float2(model.x, arc) / curveRadius;
-		}
-		strip.uv = model / stripSize + stripOrigin;
-		return strip;
-	}
-#endif
-
-	float Phase(float2 uv)
-	{
-		const float2 bend = sin(uv.x * bendFrequency + uv.y * bendAcross);
-		return (uv.y - leadingCrest + dot(bend, swellBend)) * waveCount;
+		const float maxAmplitude = 2.0f;
+		const float mirror = saturate(SharedData::lightLimitFixSettings.WaterReflectionStrength);
+		return min(maxAmplitude, max(0, SharedData::csUtilitySettings.waterWaveAmplitude)) * (1.0f - mirror);
 	}
 
-	float Envelope(float2 uv)
+	float2 Local(float2 p, float2 axis)
 	{
-		const float2 fade = float2(0.12, 0.16);
-		const float2 margin = smoothstep(0, fade, min(uv, 1 - uv));
-		return margin.x * margin.y;
+		return float2(dot(p, axis), dot(p, float2(-axis.y, axis.x)));
 	}
 
-	float Ridge(float phase)
+	// Derivative of smoothstep with respect to its normalized argument.
+	float2 RampSlope(float2 t)
 	{
-		const float back = 0.23;
-		const float face = 0.12;
-		const float tailStart = 0.38;
-		const float d = frac(phase + 0.5) - 0.5;
-		const float distance = d / (d < 0 ? back : face);
-		return exp2(-distance * distance) * (1 - smoothstep(tailStart, 0.5, abs(d)));
+		t = saturate(t);
+		return 6 * t * (1 - t);
 	}
 
-#if defined(VSHADER)
-	float2 Roll(inout float3 position, float plane, float scale, Strip strip, float3x4 worldMatrix)
+	float Lift(float3 world, float time, out float2 gradient)
 	{
-		const float liftRange = 128;
-		const float runup = 0.105;
-		const float baseLift = 1.5;
-		const float crestLean = 0.28;
-		const float orbitRadius = 0.22;
-		const float lift = saturate((position.z - plane) / (scale * liftRange));
-		const float coverage = Envelope(strip.uv);
-		float2 uv = strip.uv;
-		uv.y -= (lift - 0.5) * runup * coverage;
-		const float phase = Phase(uv);
-		const float ridge = Ridge(phase);
-		const float2 direction = mul((float2x2)worldMatrix, strip.direction);
-		const float2 shoreward = direction * rsqrt(max(dot(direction, direction), EPSILON_LENGTH_SQ_DEGENERATE));
-		const float surge = crestLean * lift * ridge - orbitRadius * sin(Math::TAU * phase);
-		position.xy += shoreward * (scale * coverage * crestHeight * surge);
-		position.z = plane + scale * coverage * (baseLift + crestHeight * ridge);
-		return uv;
-	}
-#else
-	static const float minimumAlpha = 1.0 / 255.0;
-	static const float gloss = 0.12;
-	static const float shininess = 36;
-
-	struct Profile
-	{
-		float phase;
-		float coverage;
-		float ridge;
-	};
-
-	Profile Evaluate(float2 uv, float2 worldXY, float time)
-	{
-		const float2 rippleFrequency = float2(79, 133);
-		const float2 rippleSpeed = float2(-1.25, 0.83);
-		const float2 rippleStrength = float2(0.013, 0.007);
-		const float3 causticRates = float3(0.035, -0.024, 1.45);
-		const float distortion = 0.009;
-		Profile wave;
-		wave.coverage = Envelope(uv);
-		wave.phase = Phase(uv) + dot(sin(uv.x * rippleFrequency + time * rippleSpeed), rippleStrength);
-		wave.phase += distortion * sin(dot(float3(worldXY, time), causticRates));
-		wave.ridge = Ridge(wave.phase);
-		return wave;
-	}
-
-	float4 Surface(Profile wave, float3 viewDir)
-	{
-		const float3 troughTint = float3(0.48, 0.51, 0.54);
-		const float3 crestTint = float3(0.95, 0.965, 0.98);
-		const float3 glancingTint = float3(0.91, 0.925, 0.94);
-		const float2 opacity = float2(0.025, 0.72);
-		const float grazing = pow(1 - saturate(abs(viewDir.z)), 5);
-		const float3 tint = lerp(lerp(troughTint, crestTint, wave.ridge), glancingTint, grazing);
-		const float visibility = lerp(opacity.x, opacity.y, wave.ridge * wave.ridge) + grazing * opacity.x;
-		return float4(tint, visibility * wave.coverage);
-	}
-
-	static const float3 foamTint = float3(0.99, 0.995, 1.0);
-	static const float2 veinRate = float2(407, 727);
-	static const float2 eddyShear = float2(49, 32);
-
-	float Chop(float2 worldXY, float time)
-	{
-		const float2 washFrequency = float2(0.058, 0.024);
-		const float washSpeed = 1.77;
-		return sin(dot(worldXY, washFrequency) + washSpeed * time);
-	}
-
-	float Breaking(float along, float phase, float chop, float time)
-	{
-		const float2 breakerRates = float2(37, 71);
-		const float2 breakerDrift = float2(-0.88, 1.23);
-		const float2 foamRange = float2(-0.55, 0.62);
-		const float veinContrast = 0.32;
-		const float breaker = dot(sin(breakerRates * along + breakerDrift * time + phase), 0.5.xx);
-		return smoothstep(foamRange.x, foamRange.y, breaker + veinContrast * chop);
-	}
-
-	float Veins(float along, float d, float chop, float time)
-	{
-		const float2 veinDrift = float2(1.48, -1.86);
-		const float2 shear = float2(28, -23);
-		const float2 veinWeights = float2(0.56, 0.44);
-		const float2 eddyRate = float2(153, -221);
-		const float2 eddyDrift = float2(-0.83, 1.19);
-		const float2 eddyStrength = float2(0.92, 1.45);
-		const float2 eddy = sin(along * eddyRate + time * eddyDrift + d * eddyShear + chop);
-		const float2 strands = sin(veinRate * along + time * veinDrift + d * shear + eddy * eddyStrength);
-		return dot(strands, veinWeights);
-	}
-
-	float LaceVisibility(float alongWidth, float phaseWidth)
-	{
-		const float2 detailLimit = float2(0.45, 1.35);
-		const float footprint = max(alongWidth * veinRate.y, phaseWidth * eddyShear.x);
-		return 1 - smoothstep(detailLimit.x, detailLimit.y, footprint);
-	}
-
-	float4 Foam(Profile wave, float2 uv, float2 worldXY, float3 viewDir, float time)
-	{
-		const float2 veinWidth = float2(0.04, 0.21);
-		const float2 washLength = float2(0.03, 0.21);
-		const float2 lineWidth = float2(0.01, 0.034);
-		const float2 crestOpacity = float2(0.72, 0.92);
-		const float phase = wave.phase;
-		const float d = frac(phase + 0.5) - 0.5;
-		const float aa = fwidth(phase);
-		const float chop = Chop(worldXY, time);
-		const float breaking = Breaking(uv.x, phase, chop, time);
-		const float ribbon = 1 - smoothstep(lineWidth.x, lineWidth.y + aa, abs(d));
-		const float veins = Veins(uv.x, d, chop, time);
-		const float width = veinWidth.y + 0.5 * fwidth(veins);
-		const float lace = (1 - smoothstep(veinWidth.x, width, abs(veins))) * veinWidth.y / width;
-		const float resolved = LaceVisibility(fwidth(uv.x), aa);
-		const float wash = (1 - smoothstep(washLength.x, washLength.y, abs(d))) * smoothstep(-washLength.x, 0, d);
-		const float rim = ribbon * lineWidth.y / (lineWidth.y + aa);
-		const float visibility = lerp(crestOpacity.x, crestOpacity.y, saturate(abs(viewDir.z)));
-		return float4(foamTint, wave.coverage * breaking * visibility * saturate(rim + wash * lace * resolved));
-	}
-
-#	if defined(NATIVE_SHORE_WASH)
-	struct Wash
-	{
-		float exposed;
-		float foam;
-	};
-
-	Wash GetWash(float3 bed, float2 eyeXY, float relativeDepth, float time)
-	{
-		const float2 bankFacing = float2(0.45, 0.8);
-		const float2 bankSlope = float2(0.025, 0.09);
-		const float2 depthFade = float2(1.05, 1.5);
-		const float2 resolutionFade = float2(0.06, 0.24);
-		const float2 contactFade = float2(0.0, 0.055);
-		const float2 frontRange = float2(0.06, 0.92);
-		const float2 alongShore = float2(0.8, -0.6);
-		const float2 swellFrequency = float2(0.009, 0.016);
-		const float alongDrift = 0.004;
-		const float swellPeriod = 4.8;
-		const float bend = 0.85;
-		const float chopDepth = 0.043;
-		const float2 filmEdge = float2(-0.15, 0.06);
-		const float2 laceWidth = float2(0.055, 0.26);
-		const float2 foamStrength = float2(0.22, 0.83);
-		const float2 crestStrength = float2(0.28, 0.86);
-		const float laceStrength = 0.65;
-
-		Wash wash = (Wash)0;
-		// Sample gradients across the full quad so depth discontinuities fade out at silhouettes.
-		const float3 bedX = ddx(bed);
-		const float3 bedY = ddy(bed);
-		const float footprint = fwidth(relativeDepth);
-		[branch] if (relativeDepth > 0 && relativeDepth < depthFade.y && footprint < resolutionFade.y)
+		gradient = 0;
+		const float2 delta = world.xy - FrameBuffer::CameraPosAdjust[0].xy;
+		const float distance = length(delta);
+		if (distance >= visibleRange.y || Strength() <= 0)
+			return 0;
+		const float2 edgeFade = float2(0.1, 0.18);
+		const float2 frequency = float2(0.0065, 0.0095);
+		const float2 stagger = float2(0.381966, 0.707107);
+		const float2 rates = float2(0.48, 0.68);
+		const float2 pulseTimes = float2(0.16, 0.63);
+		const float2 sway = float2(0.28, 0.34);
+		const float2 drift = float2(0.002, 0.0014);
+		const float2 riseRange = float2(-0.2, 1.0);
+		const float crest = 62;
+		float lift = 0;
+		[loop] for (uint i = 0; i < uint(ShoreControls.x); ++i)
 		{
-			const float3 face = cross(bedX, bedY);
-			const float3 bank = face * rsqrt(max(dot(face, face), EPSILON_LENGTH_SQ_DEGENERATE));
-			const float slope = smoothstep(bankSlope.x, bankSlope.y, length(bank.xy)) * smoothstep(bankFacing.x, bankFacing.y, abs(bank.z));
-			const float resolved = 1 - smoothstep(resolutionFade.x, resolutionFade.y, footprint);
-			const float coverage = slope * resolved * (1 - smoothstep(depthFade.x, depthFade.y, relativeDepth));
-			const float2 xy = bed.xy + eyeXY;
-			const float along = dot(xy, alongShore);
-			const float chop = Chop(xy, time);
-			const float cycle = Math::TAU * time / swellPeriod + alongDrift * along + bend * sin(dot(xy, swellFrequency));
-			const float front = lerp(frontRange.x, frontRange.y, 0.5 + 0.5 * cos(cycle)) + chopDepth * chop;
-			const float d = relativeDepth - front;
-			const float sheet = smoothstep(filmEdge.x, filmEdge.y, d);
-			const float stripU = along / stripSize.x;
-			const float breaking = Breaking(stripU, d, chop, time);
-			const float alongWidth = abs(dot(bedX.xy, alongShore)) + abs(dot(bedY.xy, alongShore));
-			const float detail = LaceVisibility(alongWidth / stripSize.x, footprint);
-			const float lace = 1 - smoothstep(laceWidth.x, laceWidth.y, abs(Veins(stripU, d, chop, time)));
-			const float crest = lerp(crestStrength.x, crestStrength.y, 0.5 + 0.5 * sin(cycle));
-			const float strength = lerp(foamStrength.x, foamStrength.y, breaking);
-			wash.exposed = coverage * (1 - sheet);
-			wash.foam = coverage * smoothstep(contactFade.x, contactFade.y, relativeDepth) * strength *
-			            Ridge(-clamp(d, -0.5, 0.5)) * saturate(crest + sheet * laceStrength * lace * detail);
+			const ShorePlacement rig = ShoreSources[i];
+			const float3 offset = (world - rig.baseScale.xyz) / rig.baseScale.w;
+			if (abs(offset.z) > depthTolerance || dot(offset.xy, offset.xy) > radius * radius)
+				continue;
+			float2 local = Local(offset.xy, rig.rotation.xy);
+			float curveSlope = 0;
+			if (rig.rotation.z != 0) {
+				const float bend = sqrt(curveRadius * curveRadius - local.x * local.x);
+				local.y += curveRadius - bend - curveRise;
+				curveSlope = local.x / bend;
+			}
+			const float2 uv = local / stripSize + stripOrigin;
+			const float2 edge = min(uv, 1 - uv);
+			if (any(edge <= 0))
+				continue;
+
+			// Each patch rises quickly in place and settles more slowly. Cell boundaries sit in the
+			// flat gaps between patches, even at maximum sway, so changing pulse clocks cannot split a peak.
+			const float2 anchor = local * frequency + world.yx * drift;
+			const float2 cell = floor((anchor + Math::HALF_PI) / Math::TAU);
+			const float seed = dot(cell, stagger);
+			const float clock = frac(time * lerp(rates.x, rates.y, frac(seed)) + dot(cell, stagger.yx));
+			const float pulse = smoothstep(0, pulseTimes.x, clock) * (1 - smoothstep(pulseTimes.x, pulseTimes.y, clock));
+			if (pulse == 0)
+				continue;
+			const float2 margin = smoothstep(0, edgeFade, edge);
+			const float2 phase = anchor + sway * sin((clock + float2(seed, -seed)) * Math::TAU);
+			const float2 peaks = smoothstep(riseRange.x, riseRange.y, sin(phase));
+			const float2 profile = margin * peaks;
+			const float height = pulse * rig.baseScale.w * profile.x * profile.y;
+			if (height <= lift)
+				continue;
+			lift = height;
+
+			// Differentiate the dominant rise so even large original water triangles shade smoothly.
+			const float span = riseRange.y - riseRange.x;
+			const float2 dPeak = RampSlope((sin(phase) - riseRange.x) / span) * cos(phase) / span;
+			const float2 dMargin = RampSlope(edge / edgeFade) * sign(0.5 - uv) / (stripSize * edgeFade);
+			const float2 dLocal = profile.yx * (peaks * dMargin + margin * dPeak * frequency);
+			const float2 dDrift = profile.yx * margin * dPeak * drift;
+			const float2 tangent = rig.rotation.xy;
+			const float2 normal = float2(-tangent.y, tangent.x) + tangent * curveSlope;
+			gradient = pulse * (dLocal.x * tangent + dLocal.y * normal + rig.baseScale.w * dDrift.yx);
 		}
-		return wash;
-	}
-#	endif
-
-	float4 Composite(float4 water, float4 foam)
-	{
-		const float transmitted = water.a * (1 - foam.a);
-		const float alpha = foam.a + transmitted;
-		return float4((foam.rgb * foam.a + water.rgb * transmitted) / max(alpha, EPSILON_DIVISION), alpha);
+		const float fade = 1 - smoothstep(visibleRange.x, visibleRange.y, distance);
+		const float fadeSpan = visibleRange.y - visibleRange.x;
+		const float dFade = -RampSlope((distance - visibleRange.x) / fadeSpan).x / fadeSpan;
+		gradient = crest * Strength() * (gradient * fade + lift * dFade * delta / max(distance, EPSILON_DIVISION));
+		return crest * lift * fade * Strength();
 	}
 
-	float3 Normal(Profile wave, float2 position, float scale, float3 ripple)
+	float Lift(float3 world, float time)
 	{
-		// Differentiate the smooth crest instead of the coarse triangles of the original rig.
-		const float3 p = float3(position, wave.ridge * wave.coverage * crestHeight * scale);
-		const float3 face = cross(ddy(p), ddx(p));
-		const float2 slope = face.xy * sign(face.z) / max(abs(face.z), EPSILON_DIVISION);
-		return normalize(float3(ripple.xy + slope, 1));
+		float2 ignored;
+		return Lift(world, time, ignored);
 	}
-#endif
 }
+#endif
 #endif

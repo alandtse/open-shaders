@@ -2,11 +2,15 @@
 #define NATIVE_CLUSTER_LAYOUT_HLSLI
 
 #define NATIVE_CLUSTER_THREADS 64
+#define NATIVE_PATCH_ADDRESS_BITS 22u
+#define NATIVE_PATCH_MASK_BITS 8u
 
 #ifdef __cplusplus
 #	include <cstdint>
 namespace DX12Native
 {
+	inline constexpr uint32_t kRasterPatchAddressBits = NATIVE_PATCH_ADDRESS_BITS;
+	inline constexpr uint32_t kRasterPatchMaskBits = NATIVE_PATCH_MASK_BITS;
 	inline constexpr uint32_t kClusterTextureWidth = 2048;
 	inline constexpr uint32_t kClusterHeaderWords = 12;
 	inline constexpr uint32_t kFroxelTextureRows = 8192;
@@ -48,6 +52,17 @@ bool NativeClusterWorldIndex(Texture2D<uint> words, float3 world, out uint clust
 	const uint3 index = uint3(tile);
 	cluster = index.x + size.x * (index.y + size.y * index.z);
 	return true;
+}
+
+static const uint kPackedClusterBase = 9u;
+static const uint kPackedClusterStride = 10u;
+
+uint NativePackedLightIndex(Texture2D<uint> words, uint cluster, uint ordinal)
+{
+	const uint base = words.Load(int3(kPackedClusterBase, 0, 0));
+	const uint stride = words.Load(int3(kPackedClusterStride, 0, 0));
+	const uint pair = words.Load(int3(NativeClusterTexel(base + cluster * stride + (ordinal >> 1u)), 0));
+	return (pair >> ((ordinal & 1u) * 16u)) & 0xffffu;
 }
 
 uint NativeClusterLightIndex(Texture2D<uint> words, uint cluster, uint ordinal)

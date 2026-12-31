@@ -203,8 +203,12 @@ void EvaluateLighting(DirectContext context, MaterialProperties material, float3
 	if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX) {
 		lightingOutput.specular = diffuseLightColor * MicrofacetSpecular(context, material.F0, material.Roughness) * Color::PBRLightingCompensation * Color::PBRLightingScale;
 
+#		if defined(SHARED_VANILLA_GGX)
+		lightingOutput.specular *= material.DirectSpecularEnergyCompensation;
+#		else
 		float2 specularBRDF = BRDF::EnvBRDF(material.Roughness, saturate(dot(context.worldNormal, context.viewDir)));
 		lightingOutput.specular *= 1 + material.F0 * (1 / (specularBRDF.x + specularBRDF.y) - 1);
+#		endif
 		return;
 	}
 #	endif

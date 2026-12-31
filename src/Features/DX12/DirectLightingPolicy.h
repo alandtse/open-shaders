@@ -101,12 +101,12 @@ namespace DX12Native
 		const bool glowing = light.spot.w == kDirectGlowCone;
 		const bool panel = glowing && (light.spot.x != 0 || light.spot.y != 0 || light.spot.z != 0);
 		const float clearance = glowing ? (panel ? kPanelClearance : source.emitterRadius + kDirectGlowClearance) : settings.fixtureClearance;
-		const bool casts = source.authoredShadowCaster || settings.allLampsCastShadows;
+		const bool casts = settings.shadows && (source.authoredShadowCaster || settings.allLampsCastShadows);
 		light.colorClearance.w = !source.traceable ? kDirectUntraceable :
 		                         casts             ? clearance + (source.carried ? kDirectCarriedLamp : 0.0f) :
 		                                             kDirectNoShadow;
 		(light.attenuation.z > 0 ? light.attenuation.w : light.attenuation.y) =
-			glowing ? source.emitterRadius : LampRadius(light.positionRadius.w, settings);
+			settings.stochastic ? (glowing ? source.emitterRadius : LampRadius(light.positionRadius.w, settings)) : 0.0f;
 		light.reference = glowing ? kHitAnyFixture : source.reference;
 		return light;
 	}
@@ -128,20 +128,28 @@ namespace DX12Native
 	{
 	public:
 		/** @brief Frames the last result may be reused before the engine's shadow maps return. */
-		static constexpr uint32_t kGraceFrames = 4;
+		static constexpr uint32_t kGraceFrames = 1;
 
 		/** @brief Records a frame whose traced visibility reached the raster consumers. */
 		void Deliver(uint32_t frame)
 		{
 			delivered.store(frame, std::memory_order_relaxed);
+			allowGrace.store(true, std::memory_order_relaxed);
 			valid.store(true, std::memory_order_release);
+		}
+		/** @brief Keep the current volume for already skipped draws, then resume shadow maps. */
+		void Expire(uint32_t frame)
+		{
+			if (frame == delivered.load(std::memory_order_acquire))
+				allowGrace.store(false, std::memory_order_release);
 		}
 		/** @brief Restores the engine's shadow maps until the next delivery. */
 		void Stop() { valid.store(false, std::memory_order_release); }
 		/** @brief Reports whether shadow maps are unused in this frame. */
 		bool Active(uint32_t frame) const
 		{
-			return valid.load(std::memory_order_acquire) && frame - delivered.load(std::memory_order_relaxed) <= kGraceFrames;
+			return valid.load(std::memory_order_acquire) && frame - delivered.load(std::memory_order_relaxed) <=
+				(allowGrace.load(std::memory_order_acquire) ? kGraceFrames : 0u);
 		}
 		/** @brief Counts one shadow-map draw and returns whether to skip it. */
 		bool Skip(uint32_t frame)
@@ -157,7 +165,7 @@ namespace DX12Native
 		uint32_t LastDrawnFrame() const { return lastDrawn.load(std::memory_order_relaxed); }
 
 	private:
-		std::atomic<bool> valid{ false };
+		std::atomic<bool> valid{ false }, allowGrace{ false };
 		std::atomic<uint32_t> delivered{ 0 }, lastDrawn{ 0 };
 		std::atomic<uint64_t> skipped{ 0 }, drawn{ 0 };
 	};

@@ -11,18 +11,21 @@
 #include "RE/B/BSGrassShaderProperty.h"
 #include "ScenePrepEngineBridge.h"
 #include "SystemMemoryBudget.h"
-#include "TruePBR/BSLightingShaderMaterialPBR.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
 #include "Utils/Hash.h"
 #include "Utils/InstanceGroupLock.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
+#include <functional>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 
 namespace DX12
 {
@@ -50,6 +53,8 @@ namespace DX12Native
 		constexpr size_t kMaxModels = 512, kMaxGroups = 16384, kMaxCopies = 256;
 		constexpr size_t kMeshBudget = 8u << 20;
 		constexpr size_t kResidentMeshBytesPerKind = 32u << 20;
+		constexpr double kScanBudgetUs = 300.0;
+		constexpr size_t kSelectionChunk = 64;
 		constexpr uint32_t kDefaultCutoff = 128;
 		constexpr uint32_t kIndicesPerTriangle = 3;
 
@@ -155,19 +160,50 @@ namespace DX12Native
 			Snapshots live;
 			size_t meshBytes = 0, depthRejected = 0;
 			bool busy = false;
+			int64_t start = 0;
+			bool paused = false, gathered = false, selected = false, done = false;
+			uintptr_t rootID = 0;
+			struct Cursor
+			{
+				uintptr_t object = 0;
+				size_t next = 0;
+			};
+			std::array<Cursor, DX12::kMaxSceneGraphDepth + 1> path{};
+			size_t nextModel = 0, remainingBytes = kResidentMeshBytesPerKind;
+			uint32_t placementsLeft = 0;
+
+			bool Spent() const
+			{
+				return Util::QpcElapsedUs(start, Util::GetQpcTicks(), Util::GetQpcFrequency()) >= kScanBudgetUs;
+			}
 
 			void Visit(RE::NiAVObject* object, bool tree, uint32_t depth = 0)
 			{
-				if (busy || !object || object->GetAppCulled() || models.size() >= kMaxModels || candidates.size() >= kMaxGroups)
+				if (paused || busy || !object || object->GetAppCulled() || models.size() >= kMaxModels || candidates.size() >= kMaxGroups)
 					return;
 				if (depth > DX12::kMaxSceneGraphDepth) {
 					++depthRejected;
 					return;
 				}
 				if (auto* node = object->AsNode()) {
+					auto& cursor = path[depth];
+					if (cursor.object && cursor.object != reinterpret_cast<uintptr_t>(node)) {
+						busy = true;
+						return;
+					}
+					cursor.object = reinterpret_cast<uintptr_t>(node);
+					size_t ordinal = 0;
 					DX12::ForEachDrawnChild(*node, [&](RE::NiAVObject* child, bool) {
+						if (busy || paused || ordinal++ < cursor.next)
+							return;
 						Visit(child, tree, depth + 1);
+						if (!busy && !paused) {
+							++cursor.next;
+							paused = Spent();
+						}
 					});
+					if (!paused && !busy)
+						cursor = {};
 					return;
 				}
 				auto* geometry = object->AsGeometry();
@@ -200,25 +236,33 @@ namespace DX12Native
 				}
 			}
 
-			void Select(uint32_t remaining)
+			void Select()
 			{
-				std::ranges::sort(candidates, {}, &Group::distance);
-				for (auto& group : candidates) {
-					if (!remaining)
-						break;
+				while (placementsLeft && !candidates.empty()) {
+					std::ranges::pop_heap(candidates, std::ranges::greater{}, &Group::distance);
+					auto group = candidates.back();
+					candidates.pop_back();
 					auto& model = models[group.model];
-					group.count = std::min(group.count, remaining);
+					group.count = std::min(group.count, placementsLeft);
 					model.placements += group.count;
 					model.groups.push_back(group);
-					remaining -= group.count;
+					placementsLeft -= group.count;
+					if (candidates.size() % kSelectionChunk == 0 && Spent())
+						return;
 				}
 				candidates.clear();
+				std::erase_if(models, [](const Model& model) { return !model.placements; });
+				std::ranges::sort(models, {}, [](const Model& model) { return model.groups.front().distance; });
+				selected = true;
 			}
 
 			bool Capture(const Model& model, const Snapshots& cached)
 			{
 				const auto& runtime = model.mesh->GetGeometryRuntimeData();
 				const auto* mesh = runtime.rendererData;
+				if (!mesh || !runtime.shaderProperty || model.mesh->GetAppCulled() ||
+				    (!model.tree && runtime.shaderProperty->GetRTTI() != globals::rtti::BSGrassShaderPropertyRTTI.get()))
+					return false;
 				const auto desc = runtime.vertexDesc;
 				const auto counts = model.mesh->GetTrishapeRuntimeData();
 				const auto descriptor = std::bit_cast<uint64_t>(desc);
@@ -234,10 +278,8 @@ namespace DX12Native
 				if (!DX12::IsInvertibleTransform3x4(rows))
 					return false;
 				auto* property = runtime.shaderProperty.get();
-				const bool pbr = !model.tree && property->material && globals::features::truePBR.loaded &&
-				                 property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMenuScreen) &&
-				                 IsMaterialOfType<BSLightingShaderMaterialPBR>(property->material);
-				const float threshold = !model.tree && !pbr && globals::features::grassLighting.loaded ?
+				const float threshold = !model.tree && !property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMenuScreen) &&
+				                            globals::features::grassLighting.loaded ?
 				                            globals::features::grassLighting.settings.ComplexGrassThreshold :
 				                            0.f;
 				const auto period = model.tree ? 0.f : static_cast<RE::BSGrassShaderProperty*>(property)->GetGrassRuntimeData().wavePeriod;
@@ -247,6 +289,8 @@ namespace DX12Native
 				add(reinterpret_cast<uintptr_t>(mesh->vertexBuffer));
 				add(reinterpret_cast<uintptr_t>(mesh->indexBuffer));
 				add(reinterpret_cast<uintptr_t>(property->material));
+				if (!model.tree)
+					add(DX12::IlluminationMaterialRevision(property));
 				add(descriptor);
 				add(std::bit_cast<uint32_t>(threshold));
 				add(std::bit_cast<uint32_t>(period));
@@ -329,7 +373,7 @@ namespace DX12Native
 				}
 				if (!part.alphaCutoff)
 					part.alphaCutoff = kDefaultCutoff;
-				if (threshold > 0)
+				if (threshold > 0 && (!part.physical || !(part.physical->params.flags & kPhysicalMarked)))
 					part.path = DX12::IlluminationGrassKey(part.path, threshold);
 				source.vertices.resize(size_t(counts.vertexCount) * stride);
 				source.indices.resize(size_t(counts.triangleCount) * kIndicesPerTriangle);
@@ -342,77 +386,124 @@ namespace DX12Native
 
 			void Gather(RE::NiAVObject* root, bool tree, const Snapshots& cached)
 			{
-				models.clear();
-				Visit(root, tree);
-				Select(tree ? kMaxTrees : kMaxGrass);
-				std::erase_if(models, [](const Model& model) { return !model.placements; });
-				std::ranges::sort(models, {}, [](const Model& model) { return model.groups.front().distance; });
-				size_t remaining = kResidentMeshBytesPerKind;
-				for (auto& model : models) {
-					if (busy)
+				start = Util::GetQpcTicks();
+				if (!gathered) {
+					paused = false;
+					Visit(root, tree);
+					if (busy || paused)
 						return;
+					std::ranges::make_heap(candidates, std::ranges::greater{}, &Group::distance);
+					gathered = true;
+					placementsLeft = tree ? kMaxTrees : kMaxGrass;
+					if (Spent())
+						return;
+				}
+				if (!selected) {
+					Select();
+					if (!selected || Spent())
+						return;
+				}
+				const auto first = nextModel;
+				while (nextModel < models.size()) {
+					if (busy || (nextModel != first && Spent()))
+						return;
+					auto& model = models[nextModel++];
 					const auto counts = model.mesh->GetTrishapeRuntimeData();
 					const size_t cost = sizeof(DX12::Shape) + counts.vertexCount * (sizeof(float3) + sizeof(uint32_t)) +
 					                    counts.triangleCount * kIndicesPerTriangle * sizeof(uint32_t);
-					if (cost > remaining)
+					if (cost > remainingBytes)
 						continue;
-					remaining -= cost;
+					remainingBytes -= cost;
 					// Crossing a cell boundary may reorder distances without changing the selected groups.
 					std::ranges::sort(model.groups, {}, &Group::index);
 					const auto before = batch->readback.Size();
 					if (!Capture(model, cached))
 						batch->readback.Rollback(before);
 				}
+				done = true;
 			}
 		};
 	}
 
 	struct IlluminationVegetation::State
 	{
-		std::shared_ptr<Batch> pending;
-		Snapshots cached;
-		size_t ready = 0;
-
-		void Submit()
+		struct GroupState
 		{
-			if (pending && !pending->submitted && pending->readback.Ready(globals::d3d::context, pending->sources)) {
-				auto scheduler = DX12::GetTaskScheduler();
-				pending->submitted = scheduler &&
-				                     scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = pending] { batch->Decode(); });
+			std::shared_ptr<Batch> pending;
+			Snapshots cached;
+			std::unique_ptr<Scan> active;
+			std::shared_ptr<Batch> previous;
+			size_t ready = 0;
+
+			void Submit()
+			{
+				if (pending && !pending->submitted && pending->readback.Ready(globals::d3d::context, pending->sources)) {
+					auto scheduler = DX12::GetTaskScheduler();
+					pending->submitted = scheduler &&
+					                     scheduler->TrySubmit(DX12::TaskLane::RuntimeGeometry, [batch = pending] { batch->Decode(); });
+				}
 			}
-		}
+		} trees, grass;
 	};
 
-	bool IlluminationVegetation::Update(const DX12::Grid& grid, float distance)
+	bool IlluminationVegetation::Update(const DX12::Grid& grid, float distance, bool trees)
 	{
 		ZoneScopedN("DX12.Illumination.GatherVegetation");
 		if (!state)
 			state = std::make_shared<State>();
-		auto& data = *state;
+		auto& data = trees ? state->trees : state->grass;
 		if (data.pending && !data.pending->complete.load(std::memory_order_acquire)) {
 			data.Submit();
 			return false;
 		}
 		const auto& center = grid.requested.front();
-		Scan scan{ (double(center.x) + 0.5) * grid.size, (double(center.y) + 0.5) * grid.size, distance + 1.5 * grid.size };
-		auto candidates = data.cached;
-		if (data.pending)
-			candidates.insert(data.pending->results.begin(), data.pending->results.end());
-		scan.Gather(RE::BGSTerrainManager::GetTreeNode().get(), true, candidates);
-		if (auto* manager = RE::BGSGrassManager::GetSingleton(); manager && manager->enableGrass)
-			scan.Gather(manager->grassNode.get(), false, candidates);
-		TracyPlot("DX12.Illumination.VegetationDepthRejected", int64_t(scan.depthRejected));
-		if (scan.busy)
-			return false;
-		data.pending.reset();
-		if (!scan.batch->sources.empty() &&
-			scan.batch->readback.Stage(globals::d3d::device, globals::d3d::context, "RaytracedIllumination::VegetationReadback")) {
-			data.pending = std::move(scan.batch);
-			data.Submit();
+		const double x = (double(center.x) + 0.5) * grid.size, y = (double(center.y) + 0.5) * grid.size;
+		const double reach = distance + 1.5 * grid.size;
+		RE::NiPointer<RE::NiAVObject> root;
+		if (trees)
+			root = RE::NiPointer<RE::NiAVObject>{ RE::BGSTerrainManager::GetTreeNode().get() };
+		else if (auto* manager = RE::BGSGrassManager::GetSingleton(); manager && manager->enableGrass)
+			root = RE::NiPointer<RE::NiAVObject>{ manager->grassNode.get() };
+		const auto id = reinterpret_cast<uintptr_t>(root.get());
+		if (data.active && (data.active->x != x || data.active->y != y || data.active->reach != reach || data.active->rootID != id)) {
+			data.active.reset();
+			data.pending.reset();
 		}
-		if (scan.live == data.cached)
+		if (!data.active) {
+			data.active = std::make_unique<Scan>(Scan{ x, y, reach });
+			data.active->rootID = id;
+		}
+		auto& scan = *data.active;
+		if (data.pending) {
+			scan.live.merge(data.pending->results);
+			data.pending->sources.clear();
+			data.previous = std::move(data.pending);
+		}
+		if (!scan.done) {
+			scan.Gather(root.get(), trees, data.cached);
+			TracyPlot("DX12.Illumination.VegetationDepthRejected", int64_t(scan.depthRejected));
+			if (scan.busy) {
+				data.active.reset();
+				return false;
+			}
+			if (!scan.batch->sources.empty()) {
+				if (!scan.batch->readback.Stage(globals::d3d::device, globals::d3d::context, "RaytracedIllumination::VegetationReadback",
+						data.previous ? &data.previous->readback : nullptr)) {
+					data.active.reset();
+					return false;
+				}
+				data.previous.reset();
+				data.pending = std::exchange(scan.batch, std::make_shared<Batch>());
+				data.Submit();
+				return false;
+			}
+		}
+		if (!scan.done)
 			return false;
-		data.cached = std::move(scan.live);
+		auto finished = std::move(data.active);
+		if (finished->live == data.cached)
+			return false;
+		data.cached = std::move(finished->live);
 		data.ready = 0;
 		size_t placements = 0;
 		for (const auto& [_, shape] : data.cached) {
@@ -425,16 +516,22 @@ namespace DX12Native
 		return true;
 	}
 
+	bool IlluminationVegetation::Pending(bool trees) const
+	{
+		return state && (trees ? state->trees : state->grass).active != nullptr;
+	}
+
 	bool IlluminationVegetation::Empty() const
 	{
-		return !state || !state->ready;
+		return !state || (!state->trees.ready && !state->grass.ready);
 	}
 
 	void IlluminationVegetation::Append(std::vector<ShapePtr>& shapes) const
 	{
 		if (state)
-			for (const auto& [_, shape] : state->cached)
-				if (shape)
-					shapes.push_back(shape);
+			for (const auto* group : { &state->trees, &state->grass })
+				for (const auto& [_, shape] : group->cached)
+					if (shape)
+						shapes.push_back(shape);
 	}
 }

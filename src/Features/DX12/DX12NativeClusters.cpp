@@ -3,11 +3,13 @@
 
 #include "../../../package/Shaders/Common/NativeClusterLayout.hlsli"
 #include "../NativeLLF/NativeLLF.h"
+#include "DX12Control.h"
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
 #include "Globals.h"
 #include "GraphicsBackend.h"
 #include "GraphicsInterop.h"
+#include "IlluminationBins.h"
 #include "NativePipelineStartup.h"
 #include "NativeShaders.h"
 #include "NativeWorldClusterPolicy.h"
@@ -34,7 +36,7 @@ namespace DX12Native
 		{
 			float4 origin, extent;
 			uint32_t size[3], lightCount;
-			uint32_t firstCluster, clusterCount, preparedCount, useDirtyIndices, rebuildStatic, directBase, directStride;
+			uint32_t firstCluster, clusterCount, preparedCount, useDirtyIndices, rebuildStatic, directBase, directStride, publishDirectLayout;
 		};
 		constexpr uint64_t kSphereOffset = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
 		constexpr uint64_t kDirtyOffset = kSphereOffset + uint64_t(kClusterLightLimit) * sizeof(WorldClusters::Sphere);
@@ -92,6 +94,70 @@ namespace DX12Native
 		std::atomic<uint64_t> read{ 0 };
 	};
 
+	struct NativeClusters::RasterGrid
+	{
+		static constexpr uint32_t kBase = kClusterHeaderWords + IlluminationBins::kCells * kClusterStorageWords;
+		static constexpr uint32_t kWidth = kClusterTextureWidth;
+		static constexpr uint32_t kCapacity = kBase + IlluminationBins::kCells * (kClusterLightLimit / 2);
+		static constexpr uint32_t kHeight = (kCapacity + kWidth - 1) / kWidth;
+
+		IlluminationBins bins;
+		std::vector<uint32_t> packed;
+		RasterClusterMetadata metadata{};
+		winrt::com_ptr<ID3D11Texture2D> texture;
+		winrt::com_ptr<ID3D11ShaderResourceView> view;
+
+		void Update(const NativeLLF::Frame& inventory)
+		{
+			ZoneScopedN("DX12::Illumination::RasterBins");
+			const auto sphere = [&](size_t i) {
+				const auto& p = inventory.sources[i].light.position;
+				return WorldClusters::Sphere{ { p.x, p.y, p.z }, inventory.raster[i].radius };
+			};
+			if (!bins.Build(inventory.sources.size(), sphere) && view)
+				return;
+			if (!view) {
+				auto* device = globals::d3d::device;
+				const D3D11_TEXTURE2D_DESC desc{ kWidth, kHeight, 1, 1, DXGI_FORMAT_R32_UINT,
+					{ 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+				DX::ThrowIfFailed(device->CreateTexture2D(&desc, nullptr, texture.put()));
+				Util::SetResourceName(texture.get(), "RaytracedIllumination::RasterBins");
+				DX::ThrowIfFailed(device->CreateShaderResourceView(texture.get(), nullptr, view.put()));
+				Util::SetResourceName(view.get(), "RaytracedIllumination::RasterBins SRV");
+			}
+			const auto& words = bins.words;
+			uint32_t peak = 0;
+			for (uint32_t i = 0; i < IlluminationBins::kCells; ++i)
+				peak = std::max(peak, words[kBinHeader + i * kBinStride]);
+			const auto stride = (peak + 1u) / 2u;
+			const auto rows = (kBase + stride * IlluminationBins::kCells + kWidth - 1u) / kWidth;
+			packed.assign(rows * kWidth, 0u);
+			for (uint32_t axis = 0; axis < 3; ++axis) {
+				metadata[axis] = packed[axis] = words[axis];
+				metadata[4 + axis] = packed[3 + axis] = words[kBinHeader / 2 + axis];
+				metadata[8 + axis] = packed[6 + axis] = kBinSide;
+			}
+			metadata[3] = kBase;
+			metadata[7] = stride;
+			for (uint32_t i = 0; i < IlluminationBins::kCells; ++i) {
+				const auto source = kBinHeader + i * kBinStride;
+				const auto offset = kClusterHeaderWords + i * kClusterStorageWords;
+				packed[offset] = words[source];
+				uint32_t ordinal = 0;
+				for (auto active = words[source + 1]; active; active &= active - 1u) {
+					const auto word = uint32_t(std::countr_zero(active));
+					for (auto mask = words[source + 2 + word]; mask; mask &= mask - 1u) {
+						const auto index = word * kBinWordBits + uint32_t(std::countr_zero(mask));
+						packed[kBase + i * stride + ordinal / 2u] |= index << ((ordinal & 1u) * 16u);
+						++ordinal;
+					}
+				}
+			}
+			const D3D11_BOX changed{ 0, 0, 0, kWidth, rows, 1 };
+			globals::d3d::context->UpdateSubresource(texture.get(), 0, &changed, packed.data(), kWidth * sizeof(uint32_t), 0);
+		}
+	};
+
 	struct NativeClusters::State : std::enable_shared_from_this<State>
 	{
 		std::shared_ptr<DX12::TaskScheduler> scheduler;
@@ -103,6 +169,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		std::array<std::shared_ptr<Slot>, 3> slots;
 		std::shared_ptr<Slot> building;
+		bool illumination = false;
 		struct Submission
 		{
 			std::shared_ptr<Slot> slot;
@@ -279,7 +346,10 @@ namespace DX12Native
 					deviceRemovals.fetch_add(1, std::memory_order_relaxed);
 					return {};
 				}
-				if (building && building->membership != membership) {
+				// Finish an immutable same-world build despite small inventory changes.
+				if (building && building->membership != membership &&
+					(!illumination || !membership || building->membership->scope != membership->scope ||
+						building->membership->sceneIdentity != membership->sceneIdentity)) {
 					building.reset();
 					inProgress.store(false, std::memory_order_release);
 				}
@@ -303,7 +373,7 @@ namespace DX12Native
 					{ grid.extent[0], grid.extent[1], grid.extent[2], 0 },
 					{ grid.size[0], grid.size[1], grid.size[2] }, lightCount, slot.nextCluster, count,
 					slot.membership->preparedCount, slot.incremental ? 1u : 0u, slot.rebuildStatic ? 1u : 0u,
-					slot.directBase, slot.directStride
+					slot.directBase, slot.directStride, illumination ? 1u : 0u
 				};
 				{
 					Util::NativeUploadMapping mapping(slot.upload.get());
@@ -482,6 +552,7 @@ namespace DX12Native
 			if (!scheduler || !globals::d3d::device || !globals::d3d::context)
 				return;
 			worker = std::make_shared<State>();
+			worker->illumination = globals::features::dx12Control.ExecutesRaytracedIllumination();
 			worker->scheduler = scheduler;
 			worker->device.copy_from(globals::d3d::device);
 			worker->context.copy_from(globals::d3d::context);
@@ -508,16 +579,75 @@ namespace DX12Native
 		current.reset();
 	}
 
+	bool NativeClusters::FindPatch(const Slot& slot, const NativeLLF::Frame& inventory, ClusterResource& result)
+	{
+		const auto& old = slot.membership;
+		if (!old || !inventory.shadowEmitters.empty() ||
+			old->scope != inventory.scope || old->sceneIdentity != inventory.sceneIdentity ||
+			inventory.sources.size() != inventory.raster.size() || inventory.sources.size() > kClusterLightLimit)
+			return false;
+		// The old grid stores indices only. Keep an index iff its envelope still
+		// covers today's lamp at that index. Removed indices fail the shader's bounds check.
+		for (uint32_t i = 0; i < inventory.sources.size(); ++i) {
+			const auto& p = inventory.sources[i].light.position;
+			const WorldClusters::Sphere lamp{ { p.x, p.y, p.z }, inventory.raster[i].radius };
+			if (i < old->envelopes.size() && WorldClusters::Contains(old->envelopes[i], lamp))
+				continue;
+			if (result.extraCount == result.extra.size())
+				return false;
+			result.extra[result.extraCount++] = i;
+		}
+		return true;
+	}
+
 	bool NativeClusters::Acquire(uint32_t frame, const NativeLLF::Frame& inventory, uint32_t* size)
 	{
 		std::fill_n(size, 3, 0u);
 		const auto worker = state.load(std::memory_order_acquire);
 		const auto published = worker ? worker->completed.load(std::memory_order_acquire) : nullptr;
-		const auto candidate = published && Compatible(*published, inventory) ? published :
-		                       current && Compatible(*current, inventory)     ? current :
-		                                                                        nullptr;
+		auto candidate = published && Compatible(*published, inventory) ? published :
+		                 current && Compatible(*current, inventory)     ? current :
+		                                                                 nullptr;
+		const bool illumination = globals::features::dx12Control.ExecutesRaytracedIllumination();
+		currentMetadata = {};
+		if (!candidate && illumination && published && worker->illumination && published->membership &&
+			!inventory.sources.empty() && inventory.sources.size() >= published->membership->envelopes.size()) {
+			ClusterResource patch;
+			if (FindPatch(*published, inventory, patch)) {
+				const auto bits = uint32_t(std::bit_width(uint32_t(inventory.sources.size() - 1)));
+				if (!patch.extraCount || published->grid.Count() < (1u << (kRasterPatchAddressBits - bits))) {
+					candidate = published;
+					if (patch.extraCount) {
+						currentMetadata[11] = (bits << kRasterPatchMaskBits) | patch.extraCount;
+						for (uint32_t i = 0; i < patch.extraCount; ++i)
+							currentMetadata[12 + i / 2u] |= patch.extra[i] << ((i & 1u) * 16u);
+					}
+				}
+			}
+		}
 		if (candidate != current)
 			RetireCurrent(worker);
+		currentFrame = UINT32_MAX;
+		if (!candidate && illumination && inventory.raster.size() > kClusterDirectIndices &&
+			inventory.sources.size() == inventory.raster.size() && inventory.sources.size() <= kClusterLightLimit) {
+			try {
+				if (!rasterGrid)
+					rasterGrid = std::make_shared<RasterGrid>();
+				rasterGrid->Update(inventory);
+				currentMetadata = rasterGrid->metadata;
+				currentFrame = frame;
+				std::fill_n(size, 3, kBinSide);
+				TracyPlot("NativeLLF.unculledCandidates", int64_t(0));
+				TracyPlot("NativeLLF.directIndexBytes", int64_t(rasterGrid->packed.size() * sizeof(uint32_t)));
+				TracyPlot("DX12.Illumination.RasterClusterMode", int64_t(kCoarseClusters));
+				return true;
+			} catch (...) {
+				rasterGrid.reset();
+			}
+		}
+		if (illumination) {
+			TracyPlot("DX12.Illumination.RasterClusterMode", int64_t(currentMetadata[11] ? kPatchedClusters : uint32_t(bool(candidate))));
+		}
 		TracyPlot("NativeLLF.unculledCandidates", int64_t(candidate ? 0 : inventory.raster.size()));
 		if (!candidate) {
 			TracyPlot("NativeLLF.directIndexBytes", int64_t(0));
@@ -529,6 +659,13 @@ namespace DX12Native
 		}
 		current = candidate;
 		currentFrame = frame;
+		for (uint32_t axis = 0; axis < 3; ++axis) {
+			currentMetadata[axis] = std::bit_cast<uint32_t>(current->grid.origin[axis]);
+			currentMetadata[4 + axis] = std::bit_cast<uint32_t>(1.0f / current->grid.extent[axis]);
+			currentMetadata[8 + axis] = current->grid.size[axis];
+		}
+		currentMetadata[3] = current->directBase;
+		currentMetadata[7] = current->directStride;
 		std::copy(current->grid.size.begin(), current->grid.size.end(), size);
 		worker->reusedFrames.fetch_add(1, std::memory_order_relaxed);
 		TracyPlot("NativeLLF.directIndexBytes", int64_t(uint64_t(current->clusterCapacity) * current->directStride * sizeof(uint32_t)));
@@ -537,31 +674,30 @@ namespace DX12Native
 
 	ID3D11ShaderResourceView* NativeClusters::Get(uint32_t frame) const
 	{
-		return current && currentFrame == frame ? current->texture->srv : nullptr;
+		if (currentFrame != frame)
+			return nullptr;
+		if (current)
+			return current->texture->srv;
+		return rasterGrid ? rasterGrid->view.get() : nullptr;
 	}
 
-	std::array<uint32_t, 12> NativeClusters::GetConsumerMetadata(uint32_t frame) const
+	RasterClusterMetadata NativeClusters::GetConsumerMetadata(uint32_t frame) const
 	{
-		std::array<uint32_t, 12> data{};
-		if (!current || currentFrame != frame)
-			return data;
-		for (uint32_t axis = 0; axis < 3; ++axis) {
-			data[axis] = std::bit_cast<uint32_t>(current->grid.origin[axis]);
-			data[4 + axis] = std::bit_cast<uint32_t>(1.0f / current->grid.extent[axis]);
-			data[8 + axis] = current->grid.size[axis];
-		}
-		data[3] = current->directBase;
-		data[7] = current->directStride;
-		return data;
+		return frame == currentFrame ? currentMetadata : RasterClusterMetadata{};
 	}
 
 	ClusterResource NativeClusters::GetCompletedResource(const NativeLLF::Frame& inventory) const
 	{
 		const auto worker = state.load(std::memory_order_acquire);
 		const auto published = worker ? worker->completed.load(std::memory_order_acquire) : nullptr;
-		return published && Compatible(*published, inventory) ?
-		           ClusterResource{ published->texture->resource.get(), published, published->grid.size } :
-		           ClusterResource{};
+		if (!published)
+			return {};
+		ClusterResource result{ published->texture->resource.get(), published, published->grid.size };
+		if (Compatible(*published, inventory))
+			return result;
+		if (!worker->illumination || !FindPatch(*published, inventory, result))
+			return {};
+		return result;
 	}
 
 	void NativeClusters::Reset()
@@ -570,6 +706,7 @@ namespace DX12Native
 		if (worker)
 			worker->closing.store(true, std::memory_order_release);
 		RetireCurrent(worker);
+		rasterGrid.reset();
 	}
 
 	json NativeClusters::GetStatus() const

@@ -342,7 +342,8 @@ void GrassOptimizations::SetupOptimizedPass(const GrassBucket& b, bool isDepthPa
 	ctx1->PSSetConstantBuffers1(2, 1, &bucketCB, &windowFirst, &geometryNum);
 
 	// Canopy heights use bucket constants, while shader flags stay shared.
-	globals::state->SetGrassFlags(b.drawResources.key.draw.sphereNormal, b.drawResources.key.draw.pbrMaterial);
+	const auto& draw = b.drawResources.key.draw;
+	globals::state->SetGrassFlags(draw.sphereNormal, draw.pbrMaterial || draw.physicalDiffuse);
 
 	if (b.drawResources.key.draw.pbrMaterial && !isDepthPass) {
 		UINT materialNum = 16;

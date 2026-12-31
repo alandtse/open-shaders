@@ -15,6 +15,7 @@
 #include "Features/CSEditor.h"
 #include "Features/CSUtility.h"
 #include "Features/CloudShadows.h"
+#include "Features/DX12/DX12Control.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/Effects11.h"
 #include "Features/Effects11/EffectManager.h"
@@ -328,7 +329,8 @@ void State::Draw(bool a_isCompute)
 			globals::features::treeWind.SetShaderResources(context);
 		}
 
-		if (globals::features::extendedMaterials.loaded) {
+		// A dispatch retains the previous graphics technique. RT illumination compute passes never read its pixel height pyramids.
+		if (globals::features::extendedMaterials.loaded && (!a_isCompute || !globals::features::dx12Control.ExecutesRaytracedIllumination())) {
 			CS_DRAW_ZONE("ExtendedMaterials::PrepareHeightPyramids");
 			globals::features::extendedMaterials.PrepareHeightPyramids(context);
 		}
@@ -591,7 +593,8 @@ void State::Reset()
 
 void State::Setup()
 {
-	globals::features::truePBR.SetupResources();
+	if (globals::features::truePBR.loaded)
+		globals::features::truePBR.SetupResources();
 	SetupResources();
 	globals::hiZPyramid->SetupResources();
 
@@ -931,7 +934,19 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 		// Load core settings (Menu, Advanced, General, Replace Original Shaders)
 		logger::debug("Loading core settings");
 		LoadFromJson(settings);
-		for (auto* feature : Feature::GetFeatureList()) {
+		// Defer earlier targets until their provider has probed the adapter. Keep global hook order intact.
+		auto loadOrder = Feature::GetFeatureList();
+		if (!restoring && !restoringDefaults) {
+			for (auto it = loadOrder.begin(); it != loadOrder.end(); ++it) {
+				const auto* provider = *it;
+				if (provider->HasRequestedFeatureReplacements()) {
+					std::stable_partition(loadOrder.begin(), std::next(it), [provider](Feature* feature) {
+						return !provider->FindDeclaredReplacement(feature->GetShortName(), Feature::ReplacementState::Requested);
+					});
+				}
+			}
+		}
+		for (auto* feature : loadOrder) {
 			try {
 				const std::string featureName = feature->GetShortName();
 				// Resolved here rather than in Feature::Load so features disabled at boot,

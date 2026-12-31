@@ -23,6 +23,7 @@
 #include "VanillaBinding.h"
 
 #include "Features/CSUtility.h"
+#include "Features/DX12/IlluminationMaterialLoader.h"
 #include "Features/Effects11.h"
 #include "Features/GrassLighting.h"
 #include "Features/HDRDisplay.h"
@@ -375,7 +376,14 @@ namespace GrassExtensions
 			auto* lightingProperty = *reinterpret_cast<RE::BSLightingShaderProperty**>(lightingPropertyAddress);
 
 			RE::BSLightingShaderProperty* grassProperty = func(property);
-			globals::features::truePBR.SetupGrassMaterial(lightingProperty, grassProperty);
+			if (!lightingProperty || !grassProperty)
+				return grassProperty;
+			if (globals::features::truePBR.loaded)
+				globals::features::truePBR.SetupGrassMaterial(lightingProperty, grassProperty);
+			else if (DX12::IlluminationMaterialsReady() && lightingProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kVertexLighting)) {
+				grassProperty->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kMenuScreen, true);
+				DX12::CopyIlluminationGrass(lightingProperty, grassProperty);
+			}
 
 			if (lightingProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kEffectLighting)) {
 				grassProperty->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kEffectLighting, true);
@@ -397,9 +405,9 @@ namespace GrassExtensions
 			auto state = globals::state;
 
 			const auto* shaderProperty = static_cast<RE::BSShaderProperty*>(pass->geometry->GetGeometryRuntimeData().shaderProperty.get());
-			// TruePBR marks converted grass properties with kMenuScreen.
 			state->SetGrassFlags(shaderProperty && shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kEffectLighting),
-				shaderProperty && shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMenuScreen));
+				shaderProperty && shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMenuScreen) &&
+					(globals::features::truePBR.loaded || DX12::IlluminationMaterialsReady()));
 
 			const auto& bound = pass->geometry->GetModelData().modelBound;
 			state->permutationData.GrassCanopyHeight = GrassLighting::GetCanopyHeight(bound.center.z, bound.radius);

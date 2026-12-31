@@ -119,7 +119,8 @@ namespace DX12
 		};
 
 		GeometryInspectResult InspectGeometry(
-			RE::BSGeometry& a_geom, ExtractedShapeDesc& a_out, std::string_view& a_outReason, bool illumination, bool interior, bool vegetation = false)
+			RE::BSGeometry& a_geom, ExtractedShapeDesc& a_out, std::string_view& a_outReason, bool illumination, bool interior,
+			bool vegetation = false, const IlluminationPlacement* materials = nullptr, uint32_t ordinal = 0)
 		{
 			auto* tri = a_geom.AsTriShape();
 			if (a_geom.AsDynamicTriShape()) {
@@ -200,9 +201,18 @@ namespace DX12
 			a_out.firstIndex = firstIndex;
 			a_out.indexCount = indexCount;
 			a_out.stride = stride;
-			if (illumination)
+			if (illumination) {
 				a_out.illumination = std::make_shared<const IlluminationSource>(CaptureIlluminationSource(property, desc,
-					supplemental ? runtime.alphaProperty.get() : nullptr, &a_geom));
+					supplemental ? runtime.alphaProperty.get() : nullptr, &a_geom, materials, ordinal));
+				if (a_out.alpha) {
+					if (materials && !a_out.illumination->material.path.empty())
+						a_out.alpha->path = a_out.illumination->material.path;
+					a_out.alpha->scaleU = a_out.illumination->scale.x;
+					a_out.alpha->scaleV = a_out.illumination->scale.y;
+					a_out.alpha->offsetU = a_out.illumination->offset.x;
+					a_out.alpha->offsetV = a_out.illumination->offset.y;
+				}
+			}
 			return GeometryInspectResult::Accepted;
 		}
 
@@ -414,7 +424,8 @@ namespace DX12
 
 		void WalkDemandModelSubtree(
 			RE::NiAVObject* a_obj, const AffineTransform& a_parentTransform, uint32_t& a_shapeOrdinal,
-			uint32_t a_depth, CachedModelExtraction& a_out, bool illumination, bool interior, const SwitchPath& a_path = {})
+			uint32_t a_depth, CachedModelExtraction& a_out, bool illumination, bool interior,
+			const IlluminationPlacement* materials, const SwitchPath& a_path = {})
 		{
 			if (!a_obj || a_obj->GetAppCulled())
 				return;
@@ -433,7 +444,7 @@ namespace DX12
 			const auto currentTransform = ComposeAffine(a_parentTransform, FromNiTransform(a_obj->local));
 			if (auto* node = a_obj->AsNode()) {
 				VisitChildPaths(*node, a_depth, a_path, [&](RE::NiAVObject* a_child, const SwitchPath& path) {
-					WalkDemandModelSubtree(a_child, currentTransform, a_shapeOrdinal, a_depth + 1, a_out, illumination, interior, path);
+					WalkDemandModelSubtree(a_child, currentTransform, a_shapeOrdinal, a_depth + 1, a_out, illumination, interior, materials, path);
 				});
 				return;
 			}
@@ -444,7 +455,7 @@ namespace DX12
 			const uint32_t ordinal = a_shapeOrdinal++;
 			ExtractedShapeDesc extracted{};
 			std::string_view rejectReason;
-			const auto status = InspectGeometry(*geom, extracted, rejectReason, illumination, interior);
+			const auto status = InspectGeometry(*geom, extracted, rejectReason, illumination, interior, false, materials, ordinal);
 			if (status == GeometryInspectResult::SkippedNonShadow)
 				return;
 			if (status == GeometryInspectResult::Rejected) {
@@ -655,7 +666,8 @@ namespace DX12
 			request.unattachedPlacements.push_back({ refID,
 				*nifPath,
 				*placement,
-				ReadPlacement(*a_ref) });
+				ReadPlacement(*a_ref),
+				request.illumination && stat ? CaptureIlluminationPlacement(*stat, *nifPath) : nullptr });
 			return RE::BSContainer::ForEachResult::kContinue;
 		}
 
@@ -1361,7 +1373,7 @@ namespace DX12
 					return;
 				}
 				const auto& placement = request.unattachedPlacements[nextPlacement];
-				const auto cached = modelCache.find(placement.nifPath);
+				const auto cached = modelCache.find(placement.materials ? IlluminationPlacementKey(*placement.materials) : placement.nifPath);
 				if (cached == modelCache.end()) {
 					if (!Schedule(TaskLane::SceneModel, [](Work& work) { work.ExtractModel(); }))
 						Fail(kFailureModelAcquisitionUnavailable);
@@ -1406,7 +1418,7 @@ namespace DX12
 					++fresh->missing;
 				} else {
 					uint32_t ordinal = 0;
-					WalkDemandModelSubtree(modelRoot.get(), AffineTransform{}, ordinal, 0, *fresh, request.illumination, !request.worldspace);
+					WalkDemandModelSubtree(modelRoot.get(), AffineTransform{}, ordinal, 0, *fresh, request.illumination, !request.worldspace, placement.materials.get());
 					if (fresh->shapes.empty() && fresh->alphaShapes.empty() && !fresh->missing) {
 						uint32_t ignored = 0;
 						RecordRejection(fresh->rejections, ignored, kRejectNoOpaqueTriangles);
@@ -1417,7 +1429,7 @@ namespace DX12
 				fresh->bytes += 256ull + placement.nifPath.size();
 				if (modelCacheBytes <= cacheAllowance && fresh->bytes <= cacheAllowance - modelCacheBytes && HasAvailableSystemMemory(fresh->bytes)) {
 					modelCacheBytes += fresh->bytes;
-					modelCache.emplace(placement.nifPath, extraction);
+					modelCache.emplace(placement.materials ? IlluminationPlacementKey(*placement.materials) : placement.nifPath, extraction);
 				}
 			}
 			// Destroy local engine references before allowing the continuation to complete and the owning thread to drain retained references.

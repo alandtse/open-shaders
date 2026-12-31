@@ -2,40 +2,30 @@
 
 #include "../../../package/Shaders/Common/DirectLightingABI.hlsli"
 #include "../../../package/Shaders/Common/IlluminationHit.hlsli"
+#include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "../../../package/Shaders/Common/NativeReceiverGrid.hlsli"
+#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 #include "AdaptiveWorkloadBudget.h"
 #include "Utils/MathUtils.h"
 
+#include <cmath>
 #include <nlohmann/json.hpp>
 
 namespace DX12
 {
-	/** @brief Live FidelityFX overrides. A negative value selects the provider default. */
-	struct RegenerationSettings
+	/** @brief A filter choice leaves ray eligibility and sampling density unchanged. */
+	enum class ReconstructionMode : uint32_t
 	{
-		static constexpr float kDefault = -1.f;
-		static constexpr Util::Range kNormal{ 0.f, 256.f }, kStability{ 0.f, 1.f }, kRadiance{ 0.01f, 65504.f };
-		static constexpr Util::Range kClip{ 0.f, 10.f }, kRelaxation{ 0.f, 1.f }, kDisocclusion{ 0.f, 1.f };
-		float normalStrength = kDefault, stabilityBias = kDefault, maxRadiance = kDefault;
-		float radianceClip = kDefault, kernelRelaxation = kDefault, disocclusionThreshold = kDefault;
-		bool operator==(const RegenerationSettings&) const = default;
+		Off,
+		Performance,
+		Native
 	};
 
-	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(RegenerationSettings,
-		normalStrength, stabilityBias, maxRadiance, radianceClip, kernelRelaxation, disocclusionThreshold)
-
-	inline void from_json(const nlohmann::json& input, RegenerationSettings& values)
+	inline void ReadReconstructionMode(const nlohmann::json& input, const char* key, ReconstructionMode& value)
 	{
-		const auto read = [&](const char* key, float& value, Util::Range range) {
-			if (const auto it = input.find(key); it != input.end() && it->is_number())
-				value = *it < 0 ? values.kDefault : Util::ClampFinite(it->get<float>(), range.minimum, range.maximum, value);
-		};
-		read("normalStrength", values.normalStrength, values.kNormal);
-		read("stabilityBias", values.stabilityBias, values.kStability);
-		read("maxRadiance", values.maxRadiance, values.kRadiance);
-		read("radianceClip", values.radianceClip, values.kClip);
-		read("kernelRelaxation", values.kernelRelaxation, values.kRelaxation);
-		read("disocclusionThreshold", values.disocclusionThreshold, values.kDisocclusion);
+		const auto it = input.find(key);
+		if (it != input.end() && it->is_number_integer() && *it >= 0 && *it <= uint32_t(ReconstructionMode::Native))
+			value = it->get<ReconstructionMode>();
 	}
 
 	inline void ReadTraceToggle(const nlohmann::json& input, const char* key, bool& value)
@@ -44,7 +34,7 @@ namespace DX12
 			value = it->get<bool>();
 	}
 
-	/** @brief Native sampling for shadows, ray-traced AO and reflections. */
+	/** @brief Sampling pattern on the shared illumination grid. */
 	struct IlluminationSampling
 	{
 		bool checkerboard = false;
@@ -60,33 +50,13 @@ namespace DX12
 		ReadTraceToggle(input, "quarter", values.quarter);
 	}
 
-	/** @brief Only diffuse GI can select FSR Ray Regeneration. */
-	struct IlluminationTrace
-	{
-		bool checkerboard = false;
-		bool rayRegeneration = false;
-		bool quarter = true;
-		RegenerationSettings fsr;
-		bool operator==(const IlluminationTrace&) const = default;
-	};
-
-	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(IlluminationTrace, checkerboard, rayRegeneration, quarter, fsr)
-
-	inline void from_json(const nlohmann::json& input, IlluminationTrace& values)
-	{
-		ReadTraceToggle(input, "checkerboard", values.checkerboard);
-		ReadTraceToggle(input, "rayRegeneration", values.rayRegeneration);
-		ReadTraceToggle(input, "quarter", values.quarter);
-		if (const auto it = input.find("fsr"); it != input.end() && it->is_object())
-			from_json(*it, values.fsr);
-	}
-
 	/** @brief Edge-aware spatial reconstruction and bounded temporal accumulation per signal. */
 	struct NativeFilterSettings
 	{
 		static constexpr Util::Range kSpatial{ 0.f, 2.f }, kTemporal{ 0.f, 1.f };
 		static constexpr Util::Range kNormal{ 0.f, 0.999f }, kDepth{ 0.f, 0.1f }, kEdge{ 0.f, 1.f };
-		static constexpr Util::IntegerRange kFrames{ 0, 8 };
+		static constexpr Util::IntegerRange kFrames{ 0, 32 };
+		static constexpr uint32_t kReflectionFrames = 16;
 		float spatialStrength = 1.f, historyWeight = 0.5f, normalAgreement = 0.9f, depthTolerance = 0.015f;
 		uint32_t historyFrames = 1;
 		float edgeStrength = 1.f;
@@ -103,7 +73,26 @@ namespace DX12
 		RayTraced
 	};
 
-	/** @brief Traced lamp and sun visibility that replaces shadow maps in interiors. */
+	/** @brief Preserve existing overrides when a preset specifies only some filter controls. */
+	inline void ReadReconstructionFilter(const nlohmann::json& input, const char* key, NativeFilterSettings& filter, uint32_t maxFrames)
+	{
+		const auto object = input.find(key);
+		if (object == input.end() || !object->is_object())
+			return;
+		const auto read = [&](const char* name, float& value, Util::Range range) {
+			if (const auto it = object->find(name); it != object->end() && it->is_number())
+				value = Util::ClampFinite(it->get<float>(), range.minimum, range.maximum, value);
+		};
+		read("spatialStrength", filter.spatialStrength, filter.kSpatial);
+		read("historyWeight", filter.historyWeight, filter.kTemporal);
+		read("normalAgreement", filter.normalAgreement, filter.kNormal);
+		read("depthTolerance", filter.depthTolerance, filter.kDepth);
+		read("edgeStrength", filter.edgeStrength, filter.kEdge);
+		if (const auto frames = object->find("historyFrames"); frames != object->end() && frames->is_number_integer())
+			filter.historyFrames = static_cast<uint32_t>(std::clamp<double>(frames->get<double>(), filter.kFrames.minimum, maxFrames));
+	}
+
+	/** @brief Shared lamp and sun visibility for Raytraced Illumination. */
 	struct DirectLightingSettings
 	{
 		static constexpr Util::Range kSamples{ 1.0f, float(DX12Native::kDirectMaxSamples) };
@@ -117,14 +106,20 @@ namespace DX12
 
 		bool enabled = true;
 		bool allLampsCastShadows = true;
-		bool denoise = true;
-		bool recurrent = false;
+		bool shadows = true;
+		bool dominantLight = true;
+		bool stochastic = true;
+		static constexpr NativeFilterSettings kFilter{ .historyWeight = 0.75f, .normalAgreement = 0.5f, .depthTolerance = 0.02f, .historyFrames = 16 };
+		ReconstructionMode mode = ReconstructionMode::Native;
+		NativeFilterSettings filter = kFilter;
 		bool sizeByReach = true;
+		bool characterReceivers = true;
+		bool characterCasters = true;
 		bool contactShadows = true;
 		bool colouredShadows = true;
 		bool glowLamps = true;
-		float samples = 2.0f;
-		float lampSize = 8.0f;
+		float samples = 1.0f;
+		float lampSize = 2.0f;
 		float contactLength = 6.0f;
 		float microShadows = 1.0f;
 		float glowStrength = 1.0f;
@@ -132,11 +127,17 @@ namespace DX12
 		float fixtureClearance = 32.0f;
 		float authoredFill = 0.0f;
 		bool operator==(const DirectLightingSettings&) const = default;
+
+		[[nodiscard]] constexpr uint32_t CharacterMask() const
+		{
+			return (characterReceivers ? DX12Native::kDynamicReceiver : 0u) |
+			       (characterCasters ? DX12Native::kDynamicCaster : 0u);
+		}
 	};
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(
-		DirectLightingSettings, enabled, allLampsCastShadows, denoise, recurrent, samples, lampSize, sunSoftness, fixtureClearance,
-		sizeByReach, contactShadows, colouredShadows, glowLamps, contactLength, microShadows, glowStrength, authoredFill)
+		DirectLightingSettings, enabled, allLampsCastShadows, shadows, dominantLight, stochastic, mode, filter, samples, lampSize, sunSoftness, fixtureClearance,
+		sizeByReach, characterReceivers, characterCasters, contactShadows, colouredShadows, glowLamps, contactLength, microShadows, glowStrength, authoredFill)
 
 	/** @brief Loads valid overrides individually, falling back to defaults for missing or malformed values. */
 	inline void from_json(const nlohmann::json& input, DirectLightingSettings& values)
@@ -154,9 +155,18 @@ namespace DX12
 		};
 		toggle("enabled", values.enabled);
 		toggle("allLampsCastShadows", values.allLampsCastShadows);
-		toggle("denoise", values.denoise);
-		toggle("recurrent", values.recurrent);
+		toggle("shadows", values.shadows);
+		toggle("dominantLight", values.dominantLight);
+		toggle("stochastic", values.stochastic);
+		bool smooth = true;
+		toggle("denoise", smooth);
+		if (!smooth)
+			values.mode = ReconstructionMode::Off;
+		ReadReconstructionMode(input, "mode", values.mode);
+		ReadReconstructionFilter(input, "filter", values.filter, values.filter.kFrames.maximum);
 		toggle("sizeByReach", values.sizeByReach);
+		toggle("characterReceivers", values.characterReceivers);
+		toggle("characterCasters", values.characterCasters);
 		toggle("contactShadows", values.contactShadows);
 		toggle("colouredShadows", values.colouredShadows);
 		toggle("glowLamps", values.glowLamps);
@@ -178,14 +188,16 @@ namespace DX12
 		static constexpr Util::Range kRoughness{ 0.0f, 1.0f };
 		static constexpr Util::Range kAORadius{ 4.0f, kDistance.minimum };
 		static constexpr Util::Range kAOStrength{ 0.0f, 1.0f };
-		static constexpr Util::Range kEmitterRadius{ 0.f, 64.f };
-		static constexpr Util::Range kAngularRadius{ 0.f, 5.f };
-		static constexpr float kReflectionStep = 0.01f;
 		static constexpr float kDefaultDistance = 8192.0f;
-		static constexpr NativeFilterSettings kShadowNative{ .spatialStrength = 1.5f, .historyWeight = 0.15f, .depthTolerance = 0.006f };
-		static constexpr NativeFilterSettings kGINative{ .historyFrames = 3 };
-		static constexpr NativeFilterSettings kReflectionNative{ .historyWeight = 0.8f, .historyFrames = 8 };
+		static constexpr NativeFilterSettings kDiffuseNative{
+			.spatialStrength = 0.75f, .historyWeight = 1.f, .normalAgreement = 0.8f, .depthTolerance = 0.01f, .historyFrames = 8 };
+		static constexpr NativeFilterSettings kAONative{
+			.spatialStrength = 2.f, .historyWeight = 0.8f, .normalAgreement = 0.5f, .depthTolerance = 0.05f, .historyFrames = 32 };
+		static constexpr NativeFilterSettings kReflectionNative{
+			.spatialStrength = 2.f, .historyWeight = 0.9f, .normalAgreement = 0.69f, .depthTolerance = 0.035f, .historyFrames = 2 };
 
+		static constexpr uint32_t kLastMaterialView = DX12Native::kViewPrimaryMatch;
+		uint32_t materialView = 0;
 		bool enableGI = true;
 		bool enableReflections = true;
 		bool waterReflections = true;
@@ -193,31 +205,49 @@ namespace DX12
 		bool offscreenReflections = true;
 		bool secondaryShadows = true;
 		bool glossyReflectionsOnly = true;
-		bool reflectionEdgeGlow = false;
-		float giStrength = 1.20f;
-		float reflectionStrength = 1.0f;
+		bool reflectionEdgeGlow = true;
+		float giStrength = 1.50f;
+		float reflectionStrength = 1.50f;
 		float giDistance = kDefaultDistance;
 		float reflectionDistance = kDefaultDistance;
-		float maxRoughness = kRoughness.maximum;
+		float maxRoughness = 0.50f;
 		AmbientOcclusion occlusion = AmbientOcclusion::RayTraced;
-		float aoRadius = 32.0f;
+		float aoRadius = 64.0f;
 		float aoStrength = 1.0f;
-		float waterReflectionStrength = 0.35f;
-		float reflectionGlossiness = 0.50f;
-		bool stochasticShadows = true;
-		bool dominantLight = true;
-		float emitterRadius = 1.f;
-		float angularRadius = 0.27f;
-		IlluminationTrace giTrace{ .rayRegeneration = true, .fsr = { .normalStrength = 16.f, .radianceClip = 4.f } };
-		IlluminationSampling reflectionTrace, aoTrace, shadowTrace;
-		bool recurrentGI = false, recurrentAO = false, recurrentReflections = false;
-		NativeFilterSettings shadowNative = kShadowNative, giNative = kGINative, reflectionNative = kReflectionNative, aoNative;
+		float waterReflectionStrength = 0.60f;
+		float reflectionGlossiness = 0.70f;
+		IlluminationSampling giTrace;
+		IlluminationSampling reflectionTrace{ .checkerboard = true, .quarter = false };
+		IlluminationSampling aoTrace{ .checkerboard = true, .quarter = true };
+		ReconstructionMode giMode = ReconstructionMode::Native, aoMode = ReconstructionMode::Performance, reflectionMode = ReconstructionMode::Performance;
+		NativeFilterSettings giNative = kDiffuseNative, reflectionNative = kReflectionNative, aoNative = kAONative;
 		DirectLightingSettings direct;
 		bool operator==(const IlluminationSettings&) const = default;
 
+		/** @brief The depth diagnostic reads the primary distance directly, without a material pass. */
+		bool NeedsMaterials() const
+		{
+			return direct.enabled || TraceGI() || (enableReflections && (reflectionStrength > 0 || TraceWater())) ||
+			       (materialView && materialView != DX12Native::kViewPrimaryMatch);
+		}
+		bool NeedsPrimaryDepth() const { return NeedsMaterials() || (occlusion != AmbientOcclusion::Off && aoStrength > 0) || materialView; }
+		bool TraceSecondaryShadows() const { return secondaryShadows && direct.shadows; }
 		bool TraceGI() const { return enableGI && giStrength > 0; }
 		bool TraceWater() const { return enableReflections && waterReflections && waterReflectionStrength > 0; }
 		bool TraceAO() const { return occlusion == AmbientOcclusion::RayTraced && aoStrength > 0; }
+
+		/** @brief Round to hundredths without changing the default when it passes through JSON. */
+		void QuantizeWaterStrength()
+		{
+			waterReflectionStrength = std::round(waterReflectionStrength * 100.f) / 100.f;
+		}
+
+		/** @brief Both AO modes require this frame's DXR distance. Only traced AO requires the secondary pass. */
+		bool ReplacesVanillaAO(bool compositeReady, bool primaryReady, bool tracedAOReady) const
+		{
+			return compositeReady && primaryReady && aoStrength > 0 &&
+			       (occlusion == AmbientOcclusion::ScreenSpace || (TraceAO() && tracedAOReady));
+		}
 
 		/** @brief Raise the gloss threshold for weak opaque reflectors as frame time grows. */
 		float MinimumReflectionGloss(double pressure) const
@@ -236,14 +266,20 @@ namespace DX12
 		uint32_t HistoryResetMask(const IlluminationSettings& old) const
 		{
 			using namespace DX12Native;
-			uint32_t mask = direct != old.direct ? kHitGI | kHitReflection : 0u;
-			if (TraceGI() != old.TraceGI() || recurrentGI != old.recurrentGI || giTrace != old.giTrace || giNative != old.giNative || giStrength != old.giStrength ||
+			auto lighting = direct;
+			lighting.mode = old.direct.mode;
+			lighting.filter = old.direct.filter;
+			lighting.samples = old.direct.samples;
+			uint32_t mask = lighting != old.direct ? kHitGI | kHitReflection : 0u;
+			if (direct.characterReceivers != old.direct.characterReceivers)
+				mask |= kHitAO;
+			if (TraceGI() != old.TraceGI() || giMode != old.giMode || giTrace != old.giTrace || giNative != old.giNative || giStrength != old.giStrength ||
 				giDistance != old.giDistance || offscreenGI != old.offscreenGI || secondaryShadows != old.secondaryShadows)
 				mask |= kHitGI;
-			if (occlusion != old.occlusion || recurrentAO != old.recurrentAO || aoTrace != old.aoTrace || aoNative != old.aoNative ||
+			if (occlusion != old.occlusion || aoMode != old.aoMode || aoTrace != old.aoTrace || aoNative != old.aoNative ||
 				aoRadius != old.aoRadius || aoStrength != old.aoStrength)
 				mask |= kHitAO;
-			if (enableReflections != old.enableReflections || recurrentReflections != old.recurrentReflections || reflectionTrace != old.reflectionTrace ||
+			if (enableReflections != old.enableReflections || reflectionMode != old.reflectionMode || reflectionTrace != old.reflectionTrace ||
 				glossyReflectionsOnly != old.glossyReflectionsOnly || reflectionEdgeGlow != old.reflectionEdgeGlow ||
 				reflectionNative != old.reflectionNative || reflectionStrength != old.reflectionStrength ||
 				reflectionDistance != old.reflectionDistance ||
@@ -268,11 +304,10 @@ namespace DX12
 	};
 
 	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_ONLY_SERIALIZE(
-		IlluminationSettings, enableGI, enableReflections, waterReflections, offscreenGI, offscreenReflections,
+		IlluminationSettings, materialView, enableGI, enableReflections, waterReflections, offscreenGI, offscreenReflections,
 		secondaryShadows, glossyReflectionsOnly, reflectionEdgeGlow, giStrength, reflectionStrength, giDistance, reflectionDistance,
-		maxRoughness, giTrace, reflectionTrace, recurrentGI, recurrentAO, recurrentReflections,
-		occlusion, aoRadius, aoStrength, waterReflectionStrength, reflectionGlossiness, stochasticShadows, dominantLight,
-		emitterRadius, angularRadius, shadowTrace, aoTrace, shadowNative, giNative, reflectionNative, aoNative, direct)
+		maxRoughness, giTrace, reflectionTrace, giMode, aoMode, reflectionMode,
+		occlusion, aoRadius, aoStrength, waterReflectionStrength, reflectionGlossiness, aoTrace, giNative, reflectionNative, aoNative, direct)
 
 	/** @brief Load valid overrides individually, falling back to defaults for missing or malformed values. */
 	inline void from_json(const nlohmann::json& input, IlluminationSettings& values)
@@ -281,11 +316,13 @@ namespace DX12
 		if (!input.is_object())
 			return;
 		values.direct = input.value("direct", DirectLightingSettings{});
+		if (const auto view = input.find("materialView"); view != input.end() && view->is_number_integer() &&
+			*view >= 0 && *view <= IlluminationSettings::kLastMaterialView)
+			values.materialView = view->get<uint32_t>();
 		const auto trace = [&](const char* key, auto& value) {
 			if (const auto it = input.find(key); it != input.end() && it->is_object())
 				from_json(*it, value);
 		};
-		trace("shadowTrace", values.shadowTrace);
 		trace("aoTrace", values.aoTrace);
 		trace("giTrace", values.giTrace);
 		trace("reflectionTrace", values.reflectionTrace);
@@ -293,35 +330,44 @@ namespace DX12
 			if (const auto it = object.find(key); it != object.end() && it->is_number())
 				value = Util::ClampFinite(it->get<float>(), range.minimum, range.maximum, value);
 		};
-		const auto native = [&](const char* key, NativeFilterSettings& filter) {
-			const auto it = input.find(key);
-			if (it == input.end() || !it->is_object())
-				return;
-			readFloat(*it, "spatialStrength", filter.spatialStrength, filter.kSpatial);
-			readFloat(*it, "historyWeight", filter.historyWeight, filter.kTemporal);
-			readFloat(*it, "normalAgreement", filter.normalAgreement, filter.kNormal);
-			readFloat(*it, "depthTolerance", filter.depthTolerance, filter.kDepth);
-			readFloat(*it, "edgeStrength", filter.edgeStrength, filter.kEdge);
-			if (const auto frames = it->find("historyFrames"); frames != it->end() && frames->is_number_integer())
-				filter.historyFrames = static_cast<uint32_t>(std::clamp<double>(frames->get<double>(), filter.kFrames.minimum, filter.kFrames.maximum));
+		const auto filter = [&](const char* modeKey, ReconstructionMode& mode, const char* filterKey, NativeFilterSettings& tuning,
+								const NativeFilterSettings& legacy, uint32_t maxFrames = NativeFilterSettings::kFrames.maximum) {
+			ReadReconstructionMode(input, modeKey, mode);
+			if (!input.contains(modeKey) && input.contains(filterKey)) {
+				// Recognize old partial presets against the defaults they were written with.
+				NativeFilterSettings previous{ .normalAgreement = 0.3f, .depthTolerance = 0.01f, .historyFrames = maxFrames };
+				ReadReconstructionFilter(input, filterKey, previous, maxFrames);
+				if (previous == legacy)
+					return;
+			}
+			ReadReconstructionFilter(input, filterKey, tuning, maxFrames);
 		};
-		native("shadowNative", values.shadowNative);
-		native("giNative", values.giNative);
-		native("aoNative", values.aoNative);
-		native("reflectionNative", values.reflectionNative);
+		constexpr NativeFilterSettings oldGI{ .historyFrames = 3 };
+		constexpr NativeFilterSettings oldReflection{ .historyWeight = 0.8f, .historyFrames = 8 };
+		filter("giMode", values.giMode, "giNative", values.giNative, oldGI);
+		filter("aoMode", values.aoMode, "aoNative", values.aoNative, {});
+		filter("reflectionMode", values.reflectionMode, "reflectionNative", values.reflectionNative, oldReflection, NativeFilterSettings::kReflectionFrames);
+		if (const auto direct = input.find("direct"); direct == input.end() || !direct->contains("mode")) {
+			if (direct == input.end() || !direct->contains("filter")) {
+				constexpr NativeFilterSettings oldShadows{ .spatialStrength = 1.5f, .historyWeight = 0.15f, .depthTolerance = 0.006f };
+				auto shadowFilter = oldShadows;
+				ReadReconstructionFilter(input, "shadowNative", shadowFilter, NativeFilterSettings::kFrames.maximum);
+				if (shadowFilter != oldShadows)
+					values.direct.filter = shadowFilter;
+			}
+			ReadTraceToggle(input, "stochasticShadows", values.direct.stochastic);
+			ReadTraceToggle(input, "dominantLight", values.direct.dominantLight);
+			if (direct == input.end() || !direct->contains("lampSize"))
+				readFloat(input, "emitterRadius", values.direct.lampSize, values.direct.kLampSize);
+			if (direct == input.end() || !direct->contains("sunSoftness"))
+				readFloat(input, "angularRadius", values.direct.sunSoftness, values.direct.kSunSoftness);
+		}
 		const auto slider = [&](const char* key, float& value, Util::Range range) {
 			readFloat(input, key, value, range);
 		};
-		ReadTraceToggle(input, "recurrentGI", values.recurrentGI);
-		ReadTraceToggle(input, "recurrentAO", values.recurrentAO);
-		ReadTraceToggle(input, "recurrentReflections", values.recurrentReflections);
-		ReadTraceToggle(input, "stochasticShadows", values.stochasticShadows);
-		ReadTraceToggle(input, "dominantLight", values.dominantLight);
-		slider("emitterRadius", values.emitterRadius, values.kEmitterRadius);
-		slider("angularRadius", values.angularRadius, values.kAngularRadius);
 		slider("waterReflectionStrength", values.waterReflectionStrength, values.kRoughness);
 		slider("reflectionGlossiness", values.reflectionGlossiness, values.kRoughness);
-		values.waterReflectionStrength = Util::QuantizeFloat(values.waterReflectionStrength, values.kReflectionStep);
+		values.QuantizeWaterStrength();
 		ReadTraceToggle(input, "enableGI", values.enableGI);
 		ReadTraceToggle(input, "enableReflections", values.enableReflections);
 		ReadTraceToggle(input, "glossyReflectionsOnly", values.glossyReflectionsOnly);
@@ -345,36 +391,33 @@ namespace DX12
 	/** @brief Choose signals and reconstruction for one DXR dispatch. */
 	struct IlluminationPlan
 	{
-		uint32_t active = 0, checker = 0, regeneration = 0, recurrent = 0, quarter = 0;
+		uint32_t active = 0, checker = 0, reconstruct = 0, quarter = 0;
 
 		explicit IlluminationPlan(const IlluminationSettings& settings)
 		{
 			using namespace DX12Native;
-			const auto add = [&](uint32_t signal, const auto& options, bool reuse) {
+			const auto add = [&](uint32_t signal, const IlluminationSampling& options, ReconstructionMode mode) {
 				active |= signal;
-				if (reuse)
-					recurrent |= signal;
+				if (mode != ReconstructionMode::Off)
+					reconstruct |= signal;
 				if (options.quarter)
 					quarter |= signal;
 				if (options.checkerboard)
 					checker |= signal;
 			};
-			if (settings.TraceGI()) {
-				add(kHitGI, settings.giTrace, settings.recurrentGI);
-				if (settings.giTrace.rayRegeneration && !settings.recurrentGI)
-					regeneration = kHitGI;
-			}
+			if (settings.TraceGI())
+				add(kHitGI, settings.giTrace, settings.giMode);
 			if (settings.TraceAO())
-				add(kHitAO, settings.aoTrace, settings.recurrentAO);
+				add(kHitAO, settings.aoTrace, settings.aoMode);
 			if (settings.enableReflections && (settings.reflectionStrength > 0 || settings.TraceWater()))
-				add(kHitReflection, settings.reflectionTrace, settings.recurrentReflections);
+				add(kHitReflection, settings.reflectionTrace, settings.reflectionMode);
 		}
 
-		/** @brief Outputs left for the native filter. GI and AO occupy separate channels of a common history. */
-		uint32_t DenoiseOutputs(uint32_t finished) const
+		/** @brief Only allocate fallback textures for requested channels the main reconstruction could not handle. */
+		uint32_t FallbackOutputs(uint32_t finished) const
 		{
 			using namespace DX12Native;
-			const auto native = active & ~((regeneration | recurrent) & finished);
+			const auto native = reconstruct & ~finished;
 			return (native & kHitReflection) | ((native & (kHitGI | kHitAO)) ? kHitGI : 0u);
 		}
 	};

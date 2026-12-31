@@ -833,17 +833,16 @@ void ScreenSpaceShadows::PostPrepass()
 {
 	auto context = globals::d3d::context;
 
-	float white[4] = { 1, 1, 1, 1 };
 	{
+		constexpr float white[4] = { 1, 1, 1, 1 };
 		CS_GPU_PASS("ScreenSpaceShadows::Clear");
 		context->ClearUnorderedAccessViewFloat(screenSpaceShadowsTexture->uav.get(), white);
 	}
 
-	if (auto sky = globals::game::sky)
-		if (bendSettings.Enable && sky->mode.get() == RE::Sky::Mode::kFull) {
-			DrawShadows();
-			DrawStereoSync();
-		}
+	if (auto sky = globals::game::sky; sky && bendSettings.Enable && sky->mode.get() == RE::Sky::Mode::kFull) {
+		DrawShadows();
+		DrawStereoSync();
+	}
 
 	auto view = screenSpaceShadowsTexture->srv.get();
 	context->PSSetShaderResources(45, 1, &view);

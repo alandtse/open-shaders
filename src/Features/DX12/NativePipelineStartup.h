@@ -16,11 +16,10 @@ namespace DX12Native::Startup
 		Skinning,
 		Guides,
 		Indirect,
-		ShadowFilter,
-		Denoise,
-		Regeneration,
-		Recurrent,
 		Direct,
+		Recurrent,
+		Denoise,
+		ShadowFilter,
 		Count
 	};
 	inline constexpr size_t kDirectKernels = 6;
@@ -97,6 +96,17 @@ namespace DX12Native::Startup
 
 	inline std::atomic<std::shared_ptr<Programs>> published;
 
+	/** @brief Defer first use while the illumination warmup owns this stage. */
+	inline bool Pending(ID3D12Device* device, Stage stage)
+	{
+		const auto set = published.load(std::memory_order_acquire);
+		if (!device || !set || !set->illumination || set->phase.load(std::memory_order_acquire) != Phase::Compiling)
+			return false;
+		const auto completed = set->completed.load(std::memory_order_acquire);
+		// The first stage publishes the device pointer with its completion count.
+		return completed <= uint32_t(stage) && (!completed || set->device.get() == device);
+	}
+
 	/** @brief Consumers retain their own references until their submission fences retire. */
 	inline Program Acquire(ID3D12Device* device, Stage stage)
 	{
@@ -122,7 +132,6 @@ namespace DX12Native::Startup
 	Program BuildIndirect(ID3D12Device* device, bool illumination);
 	Program BuildShadowFilter(ID3D12Device* device, bool illumination);
 	Program BuildDenoise(ID3D12Device* device, bool illumination);
-	Program BuildRegeneration(ID3D12Device* device, bool illumination);
 	Program BuildRecurrent(ID3D12Device* device, bool illumination);
 	Program BuildDirect(ID3D12Device* device, bool illumination);
 

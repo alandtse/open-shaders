@@ -662,9 +662,7 @@ public:
 		float4 TreeWindProbeBase;
 		float4 TreeWindProbeTop;
 		float GrassCanopyHeight;
-		float ShoreWaveWorldZ = 0.0f;
-		float ShoreWaveScale = 1.0f;
-		float canopyPadding;
+		float canopyPadding[3]{};
 
 		float4 PerDrawFeatureData[kPerDrawFeatureDataCount];
 
@@ -707,8 +705,6 @@ public:
 			       TreeWindProbeTop.y == other.TreeWindProbeTop.y &&
 			       TreeWindProbeTop.z == other.TreeWindProbeTop.z &&
 			       GrassCanopyHeight == other.GrassCanopyHeight &&
-			       ShoreWaveWorldZ == other.ShoreWaveWorldZ &&
-			       ShoreWaveScale == other.ShoreWaveScale &&
 			       // Features store integers here; as floats some are NaN, which never compares equal.
 			       std::memcmp(PerDrawFeatureData, other.PerDrawFeatureData, sizeof(PerDrawFeatureData)) == 0 &&
 			       std::ranges::equal(HeightPyramidSlices, other.HeightPyramidSlices);
@@ -722,8 +718,6 @@ public:
 	static_assert(offsetof(PermutationCB, TreeWindProbeBase) == 112);
 	static_assert(offsetof(PermutationCB, TreeWindProbeTop) == 128);
 	static_assert(offsetof(PermutationCB, GrassCanopyHeight) == 144);
-	static_assert(offsetof(PermutationCB, ShoreWaveWorldZ) == 148);
-	static_assert(offsetof(PermutationCB, ShoreWaveScale) == 152);
 	static_assert(offsetof(PermutationCB, PerDrawFeatureData) == 160);
 	static_assert(offsetof(PermutationCB, HeightPyramidSlices) == 256);
 	static_assert(sizeof(PermutationCB) == 272);

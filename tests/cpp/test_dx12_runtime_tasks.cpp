@@ -13,8 +13,11 @@
 #include "Features/DX12/HeapPageCursor.h"
 #include "Features/DX12/HeldGeometryPolicy.h"
 #include "Features/DX12/IlluminationCapture.h"
+#include "Features/DX12/IlluminationFireLighting.h"
+#include "Features/DX12/IlluminationFirePolicy.h"
 #include "Features/DX12/IlluminationMaterialPolicy.h"
 #include "Features/DX12/IlluminationSettings.h"
+#include "Features/DX12/IlluminationShorePolicy.h"
 #include "Features/DX12/IlluminationTextures.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/DX12/NativePipelineStartup.h"
@@ -89,7 +92,8 @@ TEST_CASE("Menu preparation publishes a mode-specific program prefix and stops o
 	REQUIRE(reloaded.Start());
 	for (uint32_t index = 0; index < reloaded.Count(); ++index)
 		CHECK(reloaded.Complete(index) == (index + 1 < reloaded.Count()));
-	CHECK(reloaded.HasStage(Stage::Regeneration));
+	CHECK(reloaded.HasStage(Stage::Recurrent));
+	CHECK(reloaded.HasStage(Stage::Direct));
 	CHECK_FALSE(reloaded.HasStage(Stage::Count));
 }
 
@@ -163,6 +167,229 @@ TEST_CASE("A reflection capture does not disable subsequent world materials", "[
 	state.isMapMenuOpen = false;
 	state.inWorld = false;
 	CHECK_FALSE(DX12::IsIlluminationWorldDraw(state));
+}
+
+TEST_CASE("Flame volume stays at the emitter as particles rise, shrink and fade", "[dx12][material]")
+{
+	const float3 bed(10, -20, 33);
+	DX12::FireParticles particles(bed);
+	CHECK(particles.Resolve(false).height == 0);
+	particles.Sample({ 10, -20, 34 }, 20, 0.9f, 0.5f, 0.2f, 0.7f);
+	const auto first = particles.Resolve(false);
+	CHECK(first.base == bed);
+	CHECK(first.height == 44);
+	CHECK(first.opacity == 0.5f);
+	particles.Sample({ 14, -15, 54 }, 20, 0.2f, 0.8f, 0.6f, 0.7f);
+	const auto full = particles.Resolve(false);
+	CHECK(full.base == first.base);
+	CHECK(full.height == first.height);
+	CHECK(full.opacity == 1);
+	DX12::FireParticles candle(bed);
+	candle.Sample({ 10, -20, 35 }, 1.25f, 0.9f, 0.75f, 0.2f, 0.33f);
+	CHECK(candle.Resolve(true).height == 3.5f);
+}
+
+TEST_CASE("Expired, invalid and dispersed particles leave the original draw intact", "[dx12][material]")
+{
+	using DX12::FireParticles;
+	CHECK(FireParticles::ActiveCount(2, 2, 396, 0, 0) == 2);
+	CHECK(FireParticles::ActiveCount(16, 16, 18, 2, 14) == 14);
+	CHECK(FireParticles::ActiveCount(12, 14, 18, 2, 14) == 12);
+	CHECK(FireParticles::ActiveCount(16, 16, 18, 3, 16) == 0);
+	CHECK(FireParticles::ActiveCount(32, 16, 18, 0, 0) == 0);
+	CHECK(FireParticles::ActiveCount(200, 200, 396, 0, 0) == 0);
+	constexpr float invalid = std::numeric_limits<float>::quiet_NaN();
+	FireParticles particles({ 0, 0, 0 });
+	particles.Sample({}, 10, 1, 1, 1, 1);
+	particles.Sample({}, 10, 0, 1, 0, 1);
+	particles.Sample({}, 10, 1, invalid, 0, 1);
+	particles.Sample({ invalid, 0, 0 }, 10, 1, 1, 0, 1);
+	CHECK(particles.Resolve(false).height == 0);
+	particles.Sample({}, 10, 1, 1, 0, 1);
+	particles.Sample({ 200, 0, 0 }, 10, 1, 0.05f, 0.98f, 1);
+	CHECK(particles.Resolve(false).height == 22);
+	particles.Sample({ 200, 0, 0 }, 10, 1, 1, 0, 1);
+	CHECK(particles.Resolve(false).height == 0);
+	CHECK(DX12::StaticFireVolume({}, 112, 1, true).height == 0);
+	CHECK(DX12::StaticFireVolume({}, 267, 1.2f, false).height == 0);
+	const auto flame = DX12::StaticFireVolume({ 0, 0, 8 }, 10, 2, true);
+	CHECK(flame.base.z == 0);
+	CHECK(flame.height == 16);
+}
+
+TEST_CASE("Fire batch merges hearth layers and preserves adjacent candles even at capacity", "[dx12][material]")
+{
+	DX12::FireBatch<3> batch;
+	const float3 white(1, 1, 1);
+	CHECK_FALSE(batch.Add(1, {}, white, false));
+	CHECK_FALSE(batch.Add(1, { {}, 10, 0 }, white, false));
+	CHECK_FALSE(batch.Add(1, { {}, 10, 1 }, {}, false));
+	REQUIRE(batch.Add(1, { { 2, -8, 4 }, 42, 1 }, white, false));
+	REQUIRE(batch.Add(2, { {}, 53, 1 }, white, false));
+	REQUIRE(batch.Get().size() == 1);
+	CHECK(batch.Get()[0].baseHeight.w == 53);
+	CHECK(batch.Get()[0].tintCandle.w == 1);
+	REQUIRE(batch.Add(3, { {}, 3.5f, 0.5f }, white, true));
+	REQUIRE(batch.Add(4, { { 1, 0, 0 }, 3.5f, 1 }, white, true));
+	REQUIRE(batch.Get().size() == 3);
+	CHECK(batch.Get()[1].tintCandle == float4(1, 1, 1, -0.5f));
+	CHECK(batch.Add(4, { { 1, 0, 0 }, 3.5f, 1 }, white, true));
+	CHECK(batch.Add(5, { { 1.01f, 0, 0 }, 3.5f, 1 }, white, true));
+	CHECK_FALSE(batch.Add(6, { { 2, 0, 0 }, 3.5f, 1 }, white, true));
+	batch.Clear();
+	CHECK(batch.Get().empty());
+	CHECK(batch.Add(4, { { 2, 0, 0 }, 3.5f, 1 }, white, true));
+	CHECK(batch.Get().size() == 1);
+}
+
+TEST_CASE("A flame and its consolidated lights share one bounded pulse in game time", "[dx12][material]")
+{
+	const float3 base(15, 23, 8);
+	const float phase = FirePulse::Phase(base);
+	const float t = 0.17f;
+	const float gain = FirePulse::Gain(t, phase, false);
+	REQUIRE(std::abs(gain - 1.0f) > 0.01f);
+	for (int i = 0; i < 600; ++i) {
+		const float time = float(i) / 60.0f;
+		CHECK(std::abs(FirePulse::Gain(time, phase, false) - 1.0f) <= 0.281f);
+		CHECK(std::abs(FirePulse::Gain(time, phase, true) - 1.0f) <= 0.124f);
+	}
+	const float3 amber(1.0f, 0.62f, 0.3f);
+	const float3 centerOfFire(15, 23, 26);
+	DX12::FireLighting fire;
+	DX12::FireBatch<3> batch;
+	REQUIRE(batch.Add(1, { base, 40, 1 }, amber, false));
+	REQUIRE(batch.Add(2, { { 200, 0, 0 }, 4, 0.5f }, amber, true));
+	fire.Record(batch.Get(), 10, 4, 12);
+	REQUIRE(fire.Begin(11, 4, 12, t));
+	CHECK(fire.Gain(centerOfFire, amber, false, false) == gain);
+	CHECK(fire.Gain(centerOfFire, amber, false, true) == gain);
+	CHECK(fire.Gain(centerOfFire, amber, true, true) == 1.0f);
+	CHECK(fire.Gain(centerOfFire, { 0.5f, 0.6f, 1.0f }, false, true) == 1.0f);
+	CHECK(fire.Gain(centerOfFire, { 1, 1, 1 }, false, false) == 1.0f);
+	CHECK(fire.Gain({ 60, 23, 26 }, amber, false, true) == 1.0f);
+	const float candle = FirePulse::Gain(t, FirePulse::Phase({ 200, 0, 0 }), true);
+	CHECK(fire.Gain({ 200, 0, 2 }, amber, false, true) == 1.0f + (candle - 1.0f) * 0.5f);
+	REQUIRE(fire.Begin(11, 4, 12, t));
+	CHECK(fire.Gain(centerOfFire, amber, false, true) == gain);
+	CHECK_FALSE(fire.Begin(12, 4, 12, t));
+	CHECK(fire.Gain(centerOfFire, amber, false, true) == 1.0f);
+	fire.Record(batch.Get(), 12, 4, 12);
+	CHECK_FALSE(fire.Begin(13, 4, 13, t));
+	fire.Record(batch.Get(), 13, 4, 12);
+	CHECK_FALSE(fire.Begin(14, 5, 12, t));
+}
+
+TEST_CASE("Firelight persists outside the view only for the same stationary light", "[dx12][material]")
+{
+	const float3 amber(1.0f, 0.6f, 0.2f);
+	const float3 position(0, 0, 18);
+	DX12::FireLighting fire;
+	DX12::FireBatch<1> batch;
+	REQUIRE(batch.Add(1, { { 0, 0, 0 }, 40, 1 }, amber, false));
+	fire.Record(batch.Get(), 7, 42, 3);
+	REQUIRE(fire.Begin(8, 42, 3, 0.1f));
+	CHECK(fire.Gain(position, amber, false, true, 47) == FirePulse::Gain(0.1f, 0, false));
+	REQUIRE(fire.Begin(9, 42, 3, 0.2f));
+	CHECK(fire.Gain(position, amber, false, true, 48) == 1.0f);
+	CHECK(fire.Gain(position, amber, false, true, 47) == FirePulse::Gain(0.2f, 0, false));
+	REQUIRE(fire.Begin(10, 42, 3, 0.3f));
+	CHECK(fire.Gain({ 10, 0, 18 }, amber, false, true, 47) == 1.0f);
+	CHECK_FALSE(fire.Begin(11, 42, 3, 0.4f));
+	fire.Record(batch.Get(), 11, 42, 3);
+	REQUIRE(fire.Begin(12, 42, 3, 0.5f));
+	CHECK(fire.Gain(position, amber, false, true, 47) == FirePulse::Gain(0.5f, 0, false));
+	CHECK_FALSE(fire.Begin(13, 43, 3, 0.6f));
+}
+
+TEST_CASE("Fire updates only changed light records and restores disappearing emitters", "[dx12][material]")
+{
+	using namespace NativeLLF::DeliveryPolicy;
+	std::array<float, 5> gain{ 1, 1, 1, 1, 1 };
+	const auto pulse = [](uint32_t i) { return i == 2 ? 1.15f : 1.0f; };
+	constexpr DirtyRange clean{ 5, 5, true };
+	const auto first = UpdateGains(clean, gain, pulse);
+	CHECK(first.first == 2);
+	CHECK(first.last == 3);
+	CHECK_FALSE(first.identical);
+	CHECK(UpdateGains(clean, gain, pulse).identical);
+	const auto next = UpdateGains({ 1, 2, false }, gain, [](uint32_t i) { return i == 3 ? 0.94f : 1.0f; });
+	CHECK(next.first == 1);
+	CHECK(next.last == 4);
+	CHECK(gain[2] == 1.0f);
+	const auto clear = UpdateGains(clean, gain, [](uint32_t) { return 1.0f; });
+	CHECK(clear.first == 3);
+	CHECK(clear.last == 4);
+	CHECK(gain[3] == 1.0f);
+}
+
+TEST_CASE("Illumination separates physical flames from their companion layers and magic", "[dx12][material]")
+{
+	using namespace DX12;
+	constexpr auto candle = kIlluminationFire | kIlluminationCandle;
+	CHECK(IlluminationFlame(R"(textures\EmbersHD\MX_FireAtlas02.dds)", {}, "pFXfireWithEmbers:1", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("mx_fireatlas02sm.dds", {}, "pFXfireWithEmbersSmall:1", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("mx_fireatlas02.dds", "gradients/mx_fire01.dds", "FlamesSmall03", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("textures/torchng/mx_carriedflame.dds", {}, "TorchFire01", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("candleflame01.dds", {}, "CandleFlame01", {}) == candle);
+	CHECK(IlluminationFlame("candleflame01.dds", "gradfirecloak01.dds", "flickerDwLighttest_interior46:0", {}) == candle);
+	CHECK(IlluminationFlame("fxfireatlas02.dds", "gradfireexplosion.dds", "FlamesSmall03", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("fxfireatlas04.dds", "gradfireexplosion.dds", "Flames:0", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("fxfireatlas04.dds", "GradFlame01.dds", "l2_flames02grant:0", {}) == kIlluminationFire);
+	CHECK(IlluminationFlame("vaportile01.dds", "gradflame01.dds", "Flames02grant01:0", {}) == kIlluminationFire);
+
+	CHECK(IlluminationFlame({}, {}, {}, {}) == 0);
+	CHECK(IlluminationFlame("mx_fireatlas02blue.dds", {}, "pFXfireWithEmbers:1", {}) == 0);
+	CHECK(IlluminationFlame("mx_fireatlas02.dds", "gradpurpleflame01.dds", "pFXfireWithEmbers:1", {}) == 0);
+	CHECK(IlluminationFlame("mx_smoke02.dds", {}, "smoke", {}) == 0);
+	CHECK(IlluminationFlame("mx_lightglow05.dds", {}, "Glow01:0", {}) == 0);
+	CHECK(IlluminationFlame("candleflame01green.dds", {}, "CandleFlame01", {}) == 0);
+	CHECK(IlluminationFlame("candleglow01.dds", {}, "CandleGlow01", {}) == 0);
+	CHECK(IlluminationFlame("fxglowysparksmoving.dds", "gradflame01.dds", "pFireSparks", {}) == 0);
+	CHECK(IlluminationFlame("vaportile01.dds", "gradflame01.dds", "lightRays01:0", {}) == 0);
+	CHECK(IlluminationFlame("fxfireanim04loop.dds", "gradflame01.dds", "pFlameSpellBase", {}) == 0);
+	CHECK(IlluminationFlame("fxfireatlas02.dds", "gradfireexplosion.dds", "SuperSprayFire", {}) == 0);
+}
+
+TEST_CASE("Illumination requires a torch rig for emitters shared with spell projectiles", "[dx12][material]")
+{
+	using namespace DX12;
+	constexpr auto atlas = "fxfireatlas04.dds";
+	constexpr auto explosion = "gradfireexplosion.dds";
+	constexpr auto flame = "gradflame01.dds";
+	CHECK(IlluminationFlame(atlas, explosion, "pFireballCore04", "TorchFire") == kIlluminationFire);
+	CHECK(IlluminationFlame(atlas, flame, "pFireballCore04", "BillBoardNode") == kIlluminationFire);
+	CHECK(IlluminationFlame(atlas, flame, "pFireballCore05", "MPSTorchFire01") == kIlluminationFire);
+	CHECK(IlluminationFlame(atlas, explosion, "pFireballCore04", "Fireball01HandEffects") == 0);
+	CHECK(IlluminationFlame(atlas, explosion, "pFireballCore09", {}) == 0);
+	CHECK(IlluminationFlame(atlas, flame, "pFireballCore05", {}) == 0);
+	CHECK(IlluminationFlame(atlas, "gradbluefirestream04.dds", "pFireballCore04", "TorchFire") == 0);
+}
+
+TEST_CASE("Shore motion shares one world transform per rig and keeps the nearest placements", "[dx12][material]")
+{
+	using namespace DX12;
+	ShoreBatch batch;
+	constexpr float invalid = std::numeric_limits<float>::quiet_NaN();
+	CHECK_FALSE(batch.Add({}, 0, { 1, 0 }, false, {}));
+	CHECK_FALSE(batch.Add({}, 1, {}, false, {}));
+	CHECK_FALSE(batch.Add({ 0, 0, invalid }, 1, { 1, 0 }, false, {}));
+	CHECK_FALSE(batch.Add({}, 1, { invalid, 0 }, false, {}));
+	CHECK(batch.controls.x == 0);
+
+	const float3 eye{ 100, 0, 0 };
+	REQUIRE(batch.Add({ 90, 0, 0 }, 2, { 0, -2 }, true, eye));
+	REQUIRE(batch.Add({ 90, 0, 0 }, 2, { 0, -1 }, true, eye));
+	CHECK(batch.controls.x == 1);
+	CHECK(batch.sources[0].rotation == float4(0, -1, 1, 0));
+	for (uint32_t i = 1; i < kShoreCount; ++i)
+		REQUIRE(batch.Add({ 100.f - i, 0, 0 }, 1, { 1, 0 }, false, eye));
+	CHECK(batch.controls.x == float(kShoreCount));
+	batch.Add({ 10, 0, 0 }, 1, { 1, 0 }, false, eye);
+	CHECK(batch.sources[0].baseScale.x == 90);
+	batch.Add(eye, 1, { 1, 0 }, false, eye);
+	CHECK(batch.controls.x == float(kShoreCount));
+	CHECK(batch.sources[0].baseScale.x == 100);
 }
 
 TEST_CASE("Illumination replaces only paired ocean wave draws", "[dx12][material]")
@@ -315,59 +542,68 @@ TEST_CASE("Moving illumination metadata follows material ranges and UV contents"
 	CHECK_FALSE(actor.SameMovingSurface(next));
 }
 
-TEST_CASE("Illumination presets retain sampling, native filters and supported FSR overrides", "[dx12][runtime-task]")
+TEST_CASE("Raytraced illumination starts with independent sampling and reconstruction defaults", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	using namespace DX12Native;
+	const IlluminationSettings settings;
+	CHECK(nlohmann::json::object().get<IlluminationSettings>() == settings);
+	CHECK(nlohmann::json(settings).get<IlluminationSettings>() == settings);
+	CHECK(settings.direct.samples == 1.f);
+	CHECK(settings.direct.lampSize == 2.f);
+	CHECK(settings.direct.mode == ReconstructionMode::Native);
+	CHECK(settings.giMode == ReconstructionMode::Native);
+	CHECK(settings.aoMode == ReconstructionMode::Performance);
+	CHECK(settings.reflectionMode == ReconstructionMode::Performance);
+	CHECK((settings.direct.filter == NativeFilterSettings{ 1.f, 0.75f, 0.5f, 0.02f, 16, 1.f }));
+	CHECK((settings.giNative == NativeFilterSettings{ 0.75f, 1.f, 0.8f, 0.01f, 8, 1.f }));
+	CHECK((settings.aoNative == NativeFilterSettings{ 2.f, 0.8f, 0.5f, 0.05f, 32, 1.f }));
+	CHECK((settings.reflectionNative == NativeFilterSettings{ 2.f, 0.9f, 0.69f, 0.035f, 2, 1.f }));
+	CHECK(settings.giStrength == 1.5f);
+	CHECK(settings.aoRadius == 64.f);
+	CHECK(settings.reflectionStrength == 1.5f);
+	CHECK(settings.reflectionGlossiness == 0.7f);
+	CHECK(settings.maxRoughness == 0.5f);
+	CHECK(settings.reflectionEdgeGlow);
+	CHECK(settings.waterReflectionStrength == 0.6f);
+	const IlluminationPlan plan(settings);
+	CHECK(plan.active == kHitSignals);
+	CHECK(plan.quarter == (kHitGI | kHitAO));
+	CHECK(plan.checker == (kHitReflection | kHitAO));
+}
+
+TEST_CASE("Illumination presets retain sampling, modes and recurrent controls", "[dx12][runtime-task]")
 {
 	using namespace DX12;
 	IlluminationSettings settings;
-	settings.stochasticShadows = true;
-	settings.dominantLight = false;
-	settings.emitterRadius = 13;
-	settings.angularRadius = 1.25f;
+	settings.direct.stochastic = false;
+	settings.direct.dominantLight = false;
+	settings.direct.lampSize = 13;
+	settings.direct.sunSoftness = 1.25f;
+	settings.direct.mode = ReconstructionMode::Performance;
+	settings.direct.filter = { 1.75f, 0.125f, 0.5f, 0.01f, 0, 0.25f };
 	settings.reflectionGlossiness = 0.8f;
 	settings.glossyReflectionsOnly = false;
-	settings.reflectionEdgeGlow = true;
-	settings.recurrentGI = settings.recurrentAO = settings.recurrentReflections = settings.direct.recurrent = true;
-	settings.occlusion = AmbientOcclusion::RayTraced;
-	settings.shadowTrace = { .checkerboard = true, .quarter = false };
-	settings.giTrace = { false, true, false, { 8.f, 0.7f, 10.f, 1.f, 0.f, 0.1f } };
+	settings.reflectionEdgeGlow = false;
+	settings.giMode = ReconstructionMode::Off;
+	settings.aoMode = ReconstructionMode::Native;
+	settings.reflectionMode = ReconstructionMode::Native;
+	settings.giTrace = { .quarter = false };
 	settings.aoTrace = { .checkerboard = true, .quarter = false };
 	settings.reflectionTrace = { .checkerboard = true };
-	settings.shadowNative = { .spatialStrength = 1.75f, .historyWeight = 0.125f, .depthTolerance = 0.01f, .historyFrames = 0, .edgeStrength = 0.25f };
-	settings.giNative = { 1.25f, 0.625f, 0.85f, 0.03f, 8, 0.5f };
+	settings.giNative = { 1.25f, 0.625f, 0.85f, 0.03f, 28, 0.5f };
 	settings.aoNative = { 0.5f, 0.25f, 0.8f, 0.02f, 2, 0.75f };
-	settings.reflectionNative = { 1.5f, 0.75f, 0.95f, 0.05f, 4, 0.9f };
+	settings.reflectionNative = { 1.5f, 0.75f, 0.95f, 0.05f, 14, 0.9f };
 	const nlohmann::json saved = settings;
 	CHECK(nlohmann::json::parse(saved.dump()).get<IlluminationSettings>() == settings);
-
-	const auto old = nlohmann::json::parse(R"({"giTrace":{"checkerboard":true},"shadowTrace":{"rayRegeneration":true}})").get<IlluminationSettings>();
-	CHECK(old.giTrace.quarter);
-	CHECK(old.giTrace.checkerboard);
-	CHECK_FALSE((old.recurrentGI || old.recurrentAO || old.recurrentReflections || old.direct.recurrent));
-	CHECK(old.aoTrace.quarter);
-	CHECK(old.reflectionTrace.quarter);
-	CHECK(old.shadowTrace.quarter);
-	CHECK(old.shadowTrace == IlluminationSampling{});
-	CHECK(old.giTrace.fsr == IlluminationSettings{}.giTrace.fsr);
-	CHECK(old.shadowNative == IlluminationSettings::kShadowNative);
-	CHECK(old.giNative == IlluminationSettings::kGINative);
-	CHECK(old.aoNative.historyFrames == 1);
-	CHECK(old.reflectionNative == IlluminationSettings::kReflectionNative);
-	CHECK(old.glossyReflectionsOnly);
-	CHECK_FALSE(old.reflectionEdgeGlow);
-	settings = old;
-	settings.reflectionEdgeGlow = true;
-	CHECK(settings.HistoryResetMask(old) == DX12Native::kHitReflection);
 }
 
-TEST_CASE("Native reconstruction changes reset only the affected indirect signal", "[dx12][runtime-task]")
+TEST_CASE("Native reconstruction changes reset only the affected indirect signals", "[dx12][runtime-task]")
 {
 	using namespace DX12;
 	using namespace DX12Native;
 	IlluminationSettings original;
-	original.giTrace.rayRegeneration = false;
 	auto edited = original;
-	edited.shadowNative.historyFrames = 0;
-	CHECK(edited.HistoryResetMask(original) == 0);
 	edited.giNative.historyFrames = 0;
 	CHECK(edited.HistoryResetMask(original) == kHitGI);
 	edited = original;
@@ -375,6 +611,27 @@ TEST_CASE("Native reconstruction changes reset only the affected indirect signal
 	CHECK(edited.HistoryResetMask(original) == kHitAO);
 	edited.reflectionNative.historyFrames = 5;
 	CHECK(edited.HistoryResetMask(original) == (kHitAO | kHitReflection));
+	edited = original;
+	edited.reflectionEdgeGlow = false;
+	CHECK(edited.HistoryResetMask(original) == kHitReflection);
+	edited = original;
+	edited.aoMode = ReconstructionMode::Off;
+	CHECK(edited.HistoryResetMask(original) == kHitAO);
+	edited = original;
+	edited.direct.mode = ReconstructionMode::Off;
+	CHECK(edited.TraceSecondaryShadows());
+	CHECK(edited.HistoryResetMask(original) == 0u);
+	edited = original;
+	edited.direct.filter.historyFrames = 0;
+	CHECK(edited.HistoryResetMask(original) == 0u);
+	edited = original;
+	edited.direct.samples = 2.0f;
+	CHECK(edited.HistoryResetMask(original) == 0u);
+	edited = original;
+	edited.direct.shadows = false;
+	CHECK(edited.direct.enabled);
+	CHECK_FALSE(edited.TraceSecondaryShadows());
+	CHECK(edited.HistoryResetMask(original) == (kHitGI | kHitReflection));
 }
 
 TEST_CASE("Budget pressure trims weak reflections without changing the trace grid", "[dx12][runtime-task]")
@@ -382,7 +639,7 @@ TEST_CASE("Budget pressure trims weak reflections without changing the trace gri
 	using namespace DX12;
 	using namespace DX12Native;
 	IlluminationSettings settings;
-	settings.reflectionTrace.checkerboard = true;
+	const IlluminationPlan originalPlan(settings);
 	const auto base = settings.MinimumReflectionGloss(0);
 	const auto mid = settings.MinimumReflectionGloss(kMaximumWorkloadStage / 2.0);
 	const auto peak = settings.MinimumReflectionGloss(kMaximumWorkloadStage);
@@ -394,39 +651,44 @@ TEST_CASE("Budget pressure trims weak reflections without changing the trace gri
 	settings.glossyReflectionsOnly = false;
 	CHECK(settings.MinimumReflectionGloss(kMaximumWorkloadStage) == 0);
 	CHECK(settings.HistoryResetMask(original) == kHitReflection);
-	CHECK(IlluminationPlan(settings).checker == kHitReflection);
-	CHECK(IlluminationPlan(settings).quarter == kHitSignals);
+	CHECK(IlluminationPlan(settings).checker == originalPlan.checker);
+	CHECK(IlluminationPlan(settings).quarter == originalPlan.quarter);
 	settings.reflectionStrength = 0;
 	CHECK(settings.MinimumReflectionGloss(0) < 0);
 	CHECK(settings.TraceWater());
 }
 
-TEST_CASE("Only diffuse GI retains FSR settings when loading legacy sampling presets", "[dx12][runtime-task]")
+TEST_CASE("Old illumination presets migrate sampling and custom controls", "[dx12][runtime-task]")
 {
 	using namespace DX12;
-	using namespace DX12Native;
 	const auto legacy = nlohmann::json::parse(R"({
-		"shadowTrace": {"quarter":false, "checkerboard":true, "rayRegeneration":true, "fsr":{"normalStrength":128}},
-		"aoTrace": {"quarter":false, "rayRegeneration":true, "fsr":{"normalStrength":33}},
-		"reflectionTrace": {"checkerboard":true, "rayRegeneration":true, "fsr":{"radianceClip":2}},
+		"giTrace": {"checkerboard":true, "rayRegeneration":true, "fsr":{"normalStrength":33}},
+		"giNative": {"historyFrames":3,"normalAgreement":0.9,"depthTolerance":0.015},
 		"aoNative": {"historyWeight":0.25},
-		"reflectionNative": {"historyWeight":0.75}
+		"reflectionNative": {"historyFrames":8,"historyWeight":0.8,"normalAgreement":0.9,"depthTolerance":0.015},
+		"direct": {"denoise":false, "lampSize":5},
+		"shadowNative": {"historyFrames":5, "edgeStrength":0.75},
+		"stochasticShadows":false, "emitterRadius":7, "angularRadius":1.5
 	})");
 	const auto settings = legacy.get<IlluminationSettings>();
+	CHECK(settings.giTrace.quarter);
+	CHECK(settings.giTrace.checkerboard);
+	CHECK(settings.giNative == IlluminationSettings::kDiffuseNative);
 	CHECK(settings.aoNative.historyWeight == 0.25f);
-	CHECK(settings.reflectionNative.historyWeight == 0.75f);
-	CHECK(settings.giTrace == IlluminationSettings{}.giTrace);
-	CHECK(settings.shadowTrace.checkerboard);
-	CHECK_FALSE(settings.shadowTrace.quarter);
-	const IlluminationPlan plan(settings);
-	CHECK(plan.quarter == (kHitGI | kHitReflection));
-	CHECK(plan.checker == kHitReflection);
-	CHECK(plan.regeneration == kHitGI);
+	CHECK(settings.reflectionNative == IlluminationSettings::kReflectionNative);
+	CHECK(settings.giMode == ReconstructionMode::Native);
+	CHECK(settings.aoMode == ReconstructionMode::Performance);
+	CHECK(settings.reflectionMode == ReconstructionMode::Performance);
+	CHECK(settings.direct.mode == ReconstructionMode::Off);
+	CHECK_FALSE(settings.direct.stochastic);
+	CHECK(settings.direct.filter.historyFrames == 5);
+	CHECK(settings.direct.filter.edgeStrength == 0.75f);
+	CHECK(settings.direct.lampSize == 5.f);
+	CHECK(settings.direct.sunSoftness == 1.5f);
 	const nlohmann::json saved = settings;
-	CHECK(saved.at("shadowTrace") == nlohmann::json::parse(R"({"quarter":false,"checkerboard":true})"));
-	CHECK(saved.at("aoTrace") == nlohmann::json::parse(R"({"quarter":false,"checkerboard":false})"));
-	CHECK(saved.at("reflectionTrace") == nlohmann::json::parse(R"({"quarter":true,"checkerboard":true})"));
-	CHECK(settings.HistoryResetMask(saved.get<IlluminationSettings>()) == 0);
+	CHECK_FALSE(saved.at("giTrace").contains("rayRegeneration"));
+	CHECK_FALSE(saved.at("giTrace").contains("fsr"));
+	CHECK(saved.get<IlluminationSettings>() == settings);
 }
 
 TEST_CASE("Malformed illumination settings cannot override other signals", "[dx12][runtime-task]")
@@ -434,37 +696,31 @@ TEST_CASE("Malformed illumination settings cannot override other signals", "[dx1
 	using namespace DX12;
 	const nlohmann::json input = {
 		{ "reflectionTrace", nullptr },
-		{ "shadowTrace", { { "quarter", "yes" }, { "fsr", false } } },
 		{ "aoTrace", { { "quarter", 0 }, { "checkerboard", "true" } } },
 		{ "aoNative", { { "historyFrames", -1 }, { "edgeStrength", 1.5 } } },
-		{ "shadowNative", { { "historyFrames", std::numeric_limits<uint64_t>::max() }, { "edgeStrength", -0.5 } } },
 		{ "giNative", { { "historyFrames", 2.5 }, { "edgeStrength", "medium" } } },
-		{ "reflectionNative", { { "historyFrames", false }, { "edgeStrength", std::numeric_limits<float>::infinity() } } },
-		{ "giTrace", { { "fsr", { { "maxRadiance", 0 }, { "stabilityBias", -5 }, { "normalStrength", 999 },
-									{ "radianceClip", "invalid" }, { "kernelRelaxation", 1.5 }, { "disocclusionThreshold", std::numeric_limits<float>::infinity() } } } } },
-		{ "emitterRadius", -10 }, { "angularRadius", 100 }, { "reflectionGlossiness", 1.2 }, { "occlusion", 999 }
+		{ "reflectionNative", { { "historyFrames", std::numeric_limits<uint64_t>::max() }, { "edgeStrength", std::numeric_limits<float>::infinity() } } },
+		{ "direct", { { "mode", -1 }, { "filter", { { "historyFrames", 50 }, { "edgeStrength", -0.5 } } } } },
+		{ "giMode", 9 }, { "aoMode", true }, { "reflectionMode", "fast" },
+		{ "reflectionGlossiness", 1.2 }, { "occlusion", 999 }
 	};
 	const auto settings = input.get<IlluminationSettings>();
-	CHECK(settings.shadowTrace == IlluminationSettings{}.shadowTrace);
-	CHECK(settings.reflectionTrace == IlluminationSampling{});
-	CHECK(settings.aoTrace == IlluminationSampling{});
+	CHECK(settings.reflectionTrace == IlluminationSettings{}.reflectionTrace);
+	CHECK(settings.aoTrace == IlluminationSettings{}.aoTrace);
 	CHECK(settings.aoNative.historyFrames == 0);
 	CHECK(settings.aoNative.edgeStrength == NativeFilterSettings::kEdge.maximum);
-	CHECK(settings.shadowNative.historyFrames == NativeFilterSettings::kFrames.maximum);
-	CHECK(settings.shadowNative.edgeStrength == NativeFilterSettings::kEdge.minimum);
-	CHECK(settings.giNative == IlluminationSettings::kGINative);
-	CHECK(settings.reflectionNative == IlluminationSettings::kReflectionNative);
+	CHECK(settings.direct.filter.historyFrames == NativeFilterSettings::kFrames.maximum);
+	CHECK(settings.direct.filter.edgeStrength == NativeFilterSettings::kEdge.minimum);
+	CHECK(settings.giNative == IlluminationSettings::kDiffuseNative);
+	auto capped = IlluminationSettings::kReflectionNative;
+	capped.historyFrames = NativeFilterSettings::kReflectionFrames;
+	CHECK(settings.reflectionNative == capped);
 	CHECK(settings.occlusion == AmbientOcclusion::RayTraced);
-	CHECK(settings.emitterRadius == settings.kEmitterRadius.minimum);
-	CHECK(settings.angularRadius == settings.kAngularRadius.maximum);
 	CHECK(settings.reflectionGlossiness == 1.f);
-	const auto& fsr = settings.giTrace.fsr;
-	CHECK(fsr.maxRadiance == fsr.kRadiance.minimum);
-	CHECK(fsr.stabilityBias == fsr.kDefault);
-	CHECK(fsr.normalStrength == fsr.kNormal.maximum);
-	CHECK(fsr.radianceClip == IlluminationSettings{}.giTrace.fsr.radianceClip);
-	CHECK(fsr.kernelRelaxation == fsr.kRelaxation.maximum);
-	CHECK(fsr.disocclusionThreshold == fsr.kDefault);
+	CHECK(settings.direct.mode == ReconstructionMode::Native);
+	CHECK(settings.giMode == ReconstructionMode::Native);
+	CHECK(settings.aoMode == ReconstructionMode::Performance);
+	CHECK(settings.reflectionMode == ReconstructionMode::Performance);
 }
 
 TEST_CASE("Water strength spans one hundred steps independently of opaque reflection strength", "[dx12][runtime-task]")
@@ -480,8 +736,8 @@ TEST_CASE("Water strength spans one hundred steps independently of opaque reflec
 		CHECK(settings.TraceWater() == (expected > 0));
 		const IlluminationPlan water(settings);
 		CHECK(water.active == (expected > 0 ? kHitReflection : 0u));
-		CHECK(water.regeneration == 0);
-		CHECK(water.DenoiseOutputs(kHitSignals) == water.active);
+		CHECK(water.reconstruct == water.active);
+		CHECK(water.FallbackOutputs(kHitSignals) == 0);
 		CHECK(settings.reflectionGlossiness == 0.75f);
 	}
 	IlluminationSettings settings;
@@ -499,84 +755,39 @@ TEST_CASE("Water strength spans one hundred steps independently of opaque reflec
 	CHECK(IlluminationPlan(settings).active == 0);
 }
 
-TEST_CASE("Illumination sampling, checkerboard and regeneration are independent masks", "[dx12][runtime-task]")
+TEST_CASE("Each reconstruction mode is independent of ray density and other signals", "[dx12][runtime-task]")
 {
 	using namespace DX12;
 	using namespace DX12Native;
 	IlluminationSettings settings;
-	settings.occlusion = AmbientOcclusion::RayTraced;
-	settings.shadowTrace = { .checkerboard = true, .quarter = false };
-	const IlluminationPlan quarter(settings);
-	CHECK(quarter.active == kHitSignals);
-	CHECK(quarter.quarter == kHitSignals);
-	CHECK(quarter.checker == 0);
-	CHECK(quarter.regeneration == kHitGI);
+	CHECK(IlluminationPlan(settings).reconstruct == kHitSignals);
 	CHECK(ReceiverExtent(1921) == 961);
 	CHECK(ReceiverExtent(1081) == 541);
-	settings.giTrace = { true, true, false };
-	settings.reflectionTrace.checkerboard = true;
-	const IlluminationPlan mixed(settings);
-	CHECK(mixed.quarter == (kHitAO | kHitReflection));
-	CHECK(mixed.checker == (kHitGI | kHitReflection));
-	CHECK(mixed.regeneration == kHitGI);
-	CHECK(mixed.active == kHitSignals);
-	CHECK(mixed.DenoiseOutputs(0) == (kHitGI | kHitReflection));
-	CHECK(mixed.DenoiseOutputs(kHitGI) == (kHitGI | kHitReflection));
-	CHECK(mixed.DenoiseOutputs(kHitSignals) == (kHitGI | kHitReflection));
-
-	settings.occlusion = AmbientOcclusion::Off;
-	const IlluminationPlan withoutAO(settings);
-	CHECK(withoutAO.DenoiseOutputs(0) == (kHitGI | kHitReflection));
-	CHECK(withoutAO.DenoiseOutputs(kHitGI) == kHitReflection);
-	CHECK(withoutAO.DenoiseOutputs(kHitSignals) == kHitReflection);
-	settings.giTrace.rayRegeneration = false;
-	const IlluminationPlan native(settings);
-	CHECK(native.regeneration == 0);
-	CHECK(native.DenoiseOutputs(kHitSignals) == (kHitGI | kHitReflection));
-	settings.enableGI = false;
-	CHECK(IlluminationPlan(settings).quarter == kHitReflection);
-}
-
-TEST_CASE("Each signal picks the recurrent denoiser on its own and falls back to the native filter", "[dx12][runtime-task]")
-{
-	using namespace DX12;
-	using namespace DX12Native;
-	IlluminationSettings settings;
-	settings.occlusion = AmbientOcclusion::RayTraced;
-	CHECK(IlluminationPlan(settings).recurrent == 0);
-	const auto before = settings;
-	settings.recurrentGI = true;
-	CHECK(settings.HistoryResetMask(before) == kHitGI);
-	const IlluminationPlan gi(settings);
-	CHECK(settings.giTrace.rayRegeneration);
-	CHECK(gi.regeneration == 0);
-	CHECK(gi.recurrent == kHitGI);
-	// AO shares the diffuse output, so the native filter still has to run for it.
-	CHECK(gi.DenoiseOutputs(kHitGI) == (kHitGI | kHitReflection));
-
-	settings.recurrentAO = true;
-	CHECK(settings.HistoryResetMask(before) == (kHitGI | kHitAO));
-	const IlluminationPlan diffuse(settings);
-	CHECK(diffuse.DenoiseOutputs(kHitGI | kHitAO) == kHitReflection);
-	CHECK(diffuse.DenoiseOutputs(0) == (kHitGI | kHitReflection));
-
-	settings.recurrentReflections = true;
-	CHECK(settings.HistoryResetMask(before) == kHitSignals);
-	const IlluminationPlan all(settings);
-	CHECK(all.recurrent == kHitSignals);
-	CHECK(all.DenoiseOutputs(all.recurrent) == 0);
-	CHECK(all.DenoiseOutputs(0) == (kHitGI | kHitReflection));
-
-	settings.recurrentGI = false;
-	const IlluminationPlan regenerated(settings);
-	CHECK(regenerated.regeneration == kHitGI);
-	CHECK(regenerated.recurrent == (kHitAO | kHitReflection));
-	CHECK(regenerated.DenoiseOutputs(kHitSignals) == 0);
-	CHECK(regenerated.DenoiseOutputs(kHitAO | kHitReflection) == kHitGI);
-
-	settings.enableGI = settings.enableReflections = false;
-	settings.recurrentGI = true;
-	CHECK(IlluminationPlan(settings).recurrent == kHitAO);
+	settings.giTrace = { .checkerboard = true, .quarter = false };
+	settings.aoTrace = { .checkerboard = false, .quarter = true };
+	settings.reflectionTrace = { .checkerboard = true, .quarter = true };
+	constexpr ReconstructionMode modes[]{ ReconstructionMode::Off, ReconstructionMode::Performance, ReconstructionMode::Native };
+	for (auto gi : modes) {
+		for (auto ao : modes) {
+			for (auto reflection : modes) {
+				settings.giMode = gi;
+				settings.aoMode = ao;
+				settings.reflectionMode = reflection;
+				const IlluminationPlan plan(settings);
+				CHECK(plan.active == kHitSignals);
+				CHECK(plan.quarter == (kHitAO | kHitReflection));
+				CHECK(plan.checker == (kHitGI | kHitReflection));
+				const auto diffuse = gi != ReconstructionMode::Off ? kHitGI : 0u;
+				const auto visibility = ao != ReconstructionMode::Off ? kHitAO : 0u;
+				const auto specular = reflection != ReconstructionMode::Off ? kHitReflection : 0u;
+				CHECK(plan.reconstruct == (diffuse | visibility | specular));
+				CHECK(plan.FallbackOutputs(plan.reconstruct) == 0);
+				CHECK(plan.FallbackOutputs(kHitGI) == (specular | (visibility ? kHitGI : 0u)));
+				CHECK(plan.FallbackOutputs(kHitAO) == (specular | diffuse));
+				CHECK(plan.FallbackOutputs(kHitReflection) == ((diffuse | visibility) ? kHitGI : 0u));
+			}
+		}
+	}
 }
 
 TEST_CASE("Ray AO schedules independently and screen AO requires no indirect traversal", "[dx12][runtime-task]")
@@ -589,11 +800,11 @@ TEST_CASE("Ray AO schedules independently and screen AO requires no indirect tra
 	settings.occlusion = AmbientOcclusion::RayTraced;
 	const IlluminationPlan ao(settings);
 	CHECK(ao.active == kHitAO);
-	CHECK(ao.regeneration == 0);
+	CHECK(ao.reconstruct == kHitAO);
 	CHECK(ao.checker == kHitAO);
 	CHECK(ao.quarter == 0);
-	CHECK(ao.DenoiseOutputs(0) == kHitGI);
-	CHECK(ao.DenoiseOutputs(kHitAO) == kHitGI);
+	CHECK(ao.FallbackOutputs(0) == kHitGI);
+	CHECK(ao.FallbackOutputs(kHitAO) == 0);
 	CHECK((settings.OcclusionFlags() & (kHitScreenAO | kHitRayAO)) == kHitRayAO);
 	settings.occlusion = AmbientOcclusion::ScreenSpace;
 	CHECK((settings.OcclusionFlags() & (kHitScreenAO | kHitRayAO)) == kHitScreenAO);
@@ -602,8 +813,8 @@ TEST_CASE("Ray AO schedules independently and screen AO requires no indirect tra
 	settings.aoStrength = 0;
 	CHECK(settings.OcclusionFlags() == 0);
 	const IlluminationPlan off(settings);
-	CHECK((off.active | off.regeneration | off.quarter | off.checker) == 0);
-	CHECK(off.DenoiseOutputs(0) == 0);
+	CHECK((off.active | off.reconstruct | off.quarter | off.checker) == 0);
+	CHECK(off.FallbackOutputs(0) == 0);
 }
 
 TEST_CASE("Runtime geometry uses the pool while queue backpressure scales with capacity", "[dx12][runtime-task]")
@@ -945,6 +1156,10 @@ TEST_CASE("Packed native visibility bounds array capacity", "[dx12][shadow]")
 	CHECK(ShadowVisibilityCapacity(33u) == 3u);
 	CHECK(ShadowVisibilityCapacity(kMaxLightVisibilitySlots) == kMaxLightVisibilitySlots / kSurfaceLightsPerWord);
 
+	CHECK(ShadowVisibilityTarget(0u) == 0u);
+	CHECK(ShadowVisibilityFits(0u, 0u));
+	CHECK_FALSE(ShadowVisibilityFits(0u, 1u));
+	CHECK_FALSE(ShadowVisibilityFits(2u, 0u));
 	CHECK(ShadowVisibilityTarget(40u) == 3u);
 	CHECK(ShadowVisibilityTarget(41u) == 4u);
 	CHECK_FALSE(ShadowVisibilitySuits(3u, 41u));
@@ -1700,6 +1915,28 @@ TEST_CASE("Illumination shares moving receivers and casters without admitting re
 	CHECK(DynamicGeometryMask({ true, false }, false) == kDynamicReceiver);
 	CHECK(DynamicGeometryMask({ false, true }, false) == kDynamicCaster);
 	CHECK(DynamicGeometryMask({ false, false, GeometryRejection::None, true }, false) == 0u);
+}
+
+TEST_CASE("Character placement and ray roles survive single and combined actor publication", "[dx12][runtime-task]")
+{
+	using namespace DX12Native;
+	CHECK_FALSE(NeedsCombinedActors(false, true, kMovingGeometry, false));
+	CHECK(NeedsCombinedActors(false, true, kMovingGeometry, true));
+	CHECK(NeedsCombinedActors(true, true, kMovingGeometry, false));
+	CHECK_FALSE(NeedsCombinedActors(true, false, kMovingGeometry, false));
+	CHECK(NeedsCombinedActors(false, true, kDynamicReceiver, false));
+	CHECK(NeedsCombinedActors(true, false, kDynamicCaster, false));
+	CHECK_FALSE(NeedsCombinedActors(false, false, kDynamicReceiver, false));
+	CHECK_FALSE(NeedsCombinedActors(true, true, 0u, true));
+}
+
+TEST_CASE("Only rejected illumination captures preserve the previous character pose", "[dx12][runtime-task]")
+{
+	using DX12Native::ClearActorPose;
+	CHECK_FALSE(ClearActorPose(true, true, 1u));
+	CHECK(ClearActorPose(true, true, 0u));
+	CHECK(ClearActorPose(false, true, 1u));
+	CHECK_FALSE(ClearActorPose(true, false, 0u));
 }
 
 TEST_CASE("Placed mover discovery resumes after staging limits and tile replacement", "[dx12][runtime-task]")

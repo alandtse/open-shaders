@@ -2,38 +2,7 @@
 #define ILLUMINATION_TRANSMISSION_HLSLI
 #include "Common/IlluminationMaterialFlags.hlsli"
 #include "Common/NativeRayVisibility.hlsli"
-#include "IlluminationCutout.hlsli"
-
-uint PackedTexel(uint tile, uint2 coord)
-{
-	const uint2 p = coord & (kHitTextureSide - 1);
-	return Atlas.Load(4 * ((tile * kHitTextureSide + p.y) * kHitTextureSide + p.x));
-}
-
-float3 Texel(uint tile, uint2 coord)
-{
-	const uint rgba = PackedTexel(tile, coord);
-	const float3 color = float3(rgba & 255, (rgba >> 8) & 255, (rgba >> 16) & 255) / 255.0f;
-	return select(color <= 0.04045f, color / 12.92f, pow((color + 0.055f) / 1.055f, 2.4f));
-}
-
-float3 SampleTile(uint tile, float2 uv)
-{
-	const float2 xy = frac(uv) * kHitTextureSide - 0.5f;
-	const float2 w = frac(xy);
-	const uint2 p = uint2(int2(floor(xy)));
-	return lerp(lerp(Texel(tile, p), Texel(tile, p + uint2(1, 0)), w.x),
-		lerp(Texel(tile, p + uint2(0, 1)), Texel(tile, p + 1), w.x), w.y);
-}
-
-float SampleTileAlpha(uint tile, float2 uv)
-{
-	const float2 xy = frac(uv) * kHitTextureSide - 0.5f;
-	const float2 w = frac(xy);
-	const uint2 p = uint2(int2(floor(xy)));
-	return lerp(lerp(float(PackedTexel(tile, p) >> 24), float(PackedTexel(tile, p + uint2(1, 0)) >> 24), w.x),
-		lerp(float(PackedTexel(tile, p + uint2(0, 1)) >> 24), float(PackedTexel(tile, p + 1) >> 24), w.x), w.y);
-}
+#include "IlluminationSurface.hlsli"
 
 /** @brief Colour and coverage of a surface where a ray crosses it. A surface whose texture is loading stays clear. */
 float4 SurfaceTexel(bool moving, HitInstance instance, HitPart part, uint primitive, float2 barycentrics)
@@ -45,8 +14,8 @@ float4 SurfaceTexel(bool moving, HitInstance instance, HitPart part, uint primit
 		return float4(1, 1, 1, 0);
 	float2 uv;
 	if (!SurfaceUV(moving, instance, part, primitive, barycentrics, uv))
-		return float4(material.average, 1);
-	return float4(SampleTile(material.tile, uv), SampleTileAlpha(material.tile, uv) / 255.0f);
+		return float4(material.average, material.averageAlpha);
+	return SampleHitTile(material.tile, kHitTextureSide, uv, true, part.addressFlags);
 }
 
 /** @brief Hue of a window pane. The authored sunlight already accounts for its transmittance. */
@@ -74,7 +43,7 @@ float PaneOpening(HitInstance instance, HitPart part, uint primitive, float2 bar
 	const uint side = sharp ? kHitMaskSide : kHitMaskCoarseSide;
 	const uint base = 4 * mask.tile * kHitTextureSide * kHitTextureSide + (sharp ? 0 : kHitMaskSide * kHitMaskSide);
 	const uint4 record = Geometry[NonUniformResourceIndex(instance.geometry)].Load4(16 * (instance.offset + primitive));
-	const float2 xy = frac(InterpolateUV(record.yzw, barycentrics)) * side - 0.5f;
+	const float2 xy = AddressHitUV(InterpolateUV(record.yzw, barycentrics), part.addressFlags, side) * side - 0.5f;
 	const float2 w = frac(xy);
 	const uint2 p = uint2(int2(floor(xy)));
 	return lerp(lerp(MaskTexel(base, side, p), MaskTexel(base, side, p + uint2(1, 0)), w.x),
@@ -139,16 +108,17 @@ float3 SceneTint(RaytracingAccelerationStructure scene, RaytracingAccelerationSt
 	return tint;
 }
 
-/** @brief Finds a moving object on a ray, testing its cutouts. */
-bool MovingOccluded(RaytracingAccelerationStructure scene, RayDesc ray)
+/** @brief Tests caster opacity using the same cutout coverage as the receiver pass. */
+bool CasterOccluded(RaytracingAccelerationStructure scene, RayDesc ray, bool moving)
 {
 #if defined(RTI_PIPELINE)
-	return IntersectsNativeScene(scene, ray, true);
+	return IntersectsNativeScene(scene, ray, moving);
 #else
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-	query.TraceRayInline(scene, RAY_FLAG_NONE, kDynamicCaster, ray);
+	query.TraceRayInline(scene, RAY_FLAG_NONE, moving ? kDynamicCaster : kStaticCasters, ray);
 	while (query.Proceed()) {
-		if (AcceptCutout(true, query.CandidateInstanceIndex(), query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
+		const uint index = moving ? query.CandidateInstanceIndex() : query.CandidateInstanceID();
+		if (AcceptCutout(moving, index, query.CandidatePrimitiveIndex(), query.CandidateTriangleBarycentrics()))
 			query.CommitNonOpaqueTriangleHit();
 	}
 	return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -192,7 +162,7 @@ float3 StaticLampTransmittance(RaytracingAccelerationStructure scene, RayDesc ra
 	const float reach = ray.TMax;
 	const float clearance = FixtureClearance(packedClearance);
 	ray.TMax = reach - clearance;
-	if (ray.TMax > ray.TMin && IntersectsNativeScene(scene, ray))
+	if (ray.TMax > ray.TMin && CasterOccluded(scene, ray, false))
 		return 0;
 	const RayDesc open = ray;
 	[branch] if (StaticCount && reference != kHitAnyFixture && clearance > kLampCore)
@@ -220,7 +190,7 @@ float3 MovingLampTransmittance(RaytracingAccelerationStructure movingScene, RayD
 	ray.TMax = reach - (packedClearance >= kDirectCarriedLamp ? ownMesh : 0.0f);
 	if (ray.TMax <= ray.TMin || !NativeRayMayIntersectBounds(ray, movingMin, movingMax))
 		return 1;
-	if (MovingOccluded(movingScene, ray))
+	if (CasterOccluded(movingScene, ray, true))
 		return 0;
 	[branch] if (glass & kDirectMovingGlass) return GlassTransmittance(movingScene, true, open, true);
 	return 1;
@@ -281,7 +251,7 @@ float3 SunTransmittance(RaytracingAccelerationStructure scene, RaytracingAcceler
 	if (opening <= 0 || (needsWindow && nearest == kNativeRayMaxDistance))
 		return 0;
 	const bool crossesMoving = hasMoving && NativeRayMayIntersectBounds(ray, movingMin, movingMax);
-	moverBlocks = crossesMoving && MovingOccluded(movingScene, ray);
+	moverBlocks = crossesMoving && CasterOccluded(movingScene, ray, true);
 	[branch] if (coloured)
 		pane *= SceneTint(scene, movingScene, crossesMoving, ray, glass, sharp);
 	return pane * opening;

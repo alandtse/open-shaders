@@ -8,7 +8,7 @@ static const float kNativeRayMaxDistance = 60000.0;
 bool IntersectsNativeScene(RaytracingAccelerationStructure scene, RayDesc ray, bool moving = false)
 {
 #if defined(RTI_PIPELINE)
-	return IlluminationOccluder(scene, ray, moving ? kMovingGeometry : kIlluminationGeometry);
+	return IlluminationOccluder(scene, ray, moving ? kDynamicCaster : kIlluminationGeometry);
 #else
 	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
 	query.TraceRayInline(scene, RAY_FLAG_NONE, kAllCasters, ray);

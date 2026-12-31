@@ -60,15 +60,31 @@ namespace LandscapeLayers
 				blendedNormalAlpha += landNormalAlpha * weight;                                                                                                    \
 			}
 #	else
+#		if defined(RAYTRACED_ILLUMINATION)
+namespace LandscapeLayers
+{
+	bool PhysicalLayer(uint index)
+	{
+		static const uint engineLayers = 6;
+		if (index < engineLayers)
+			return (Permutation::ExtraFeatureDescriptor & (kIlluminationPhysicalLayer << index)) != 0;
+		return LandscapeSeams::HasFlag(LandscapeSeams::FlagPbr, index - engineLayers);
+	}
+}
+#			define IS_PHYSICAL_LAND_TILE(TILE) LandscapeLayers::PhysicalLayer(TILE)
+#		else
+#			define IS_PHYSICAL_LAND_TILE(TILE) false
+#		endif
 #		define LIGHTING_LANDSCAPE_BLEND_ONE_LAYER(TILE, COLOR_TEX, COLOR_SAMP, NORM_TEX, NORM_SAMP, WEIGHT) \
 			[branch] if ((WEIGHT) > 0.01)                                                                    \
 			{                                                                                                \
 				float weight = WEIGHT;                                                                       \
-				float4 landColor = SampleTerrainColor(COLOR_TEX, COLOR_SAMP, uv, sharedOffset, false);       \
-				float3 landColorRGB = landColor.rgb;                                                         \
+				const bool physical = IS_PHYSICAL_LAND_TILE(TILE);                                          \
+				float4 landColor = SampleTerrainColor(COLOR_TEX, COLOR_SAMP, uv, sharedOffset, physical);    \
+				float3 landColorRGB = physical ? Color::LinearToPBRMaterial(landColor.rgb) : landColor.rgb;                                                         \
 				float landAlpha = landColor.a;                                                               \
 				float4 landNormal = SampleTerrain(NORM_TEX, NORM_SAMP, uv, sharedOffset);                    \
-				float3 landNormalRGB = landNormal.rgb;                                                       \
+				float3 landNormalRGB = physical ? Math::ReconstructTwoChannelNormal(landNormal.rgb) : landNormal.rgb;                                                       \
 				float landNormalAlpha = landNormal.a;                                                        \
 				blendedRGB += landColorRGB * weight;                                                         \
 				blendedAlpha += landAlpha * weight;                                                          \

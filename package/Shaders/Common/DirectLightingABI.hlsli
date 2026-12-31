@@ -19,6 +19,7 @@ namespace DX12Native
 #	define DIRECT_INDEX uint
 #endif
 	DIRECT_UINT kDirectVolumeSide = 96u;
+	DIRECT_UINT kDirectUnshadowedSlices = 2u;
 	DIRECT_UINT kDirectVolumeCascades = 3u;
 	// The lit fraction comes first, then the colour of the sun that arrives.
 	DIRECT_UINT kDirectVolumeSunSlice = kDirectVolumeSide * kDirectVolumeCascades;
@@ -26,7 +27,7 @@ namespace DX12Native
 	DIRECT_UINT kDirectVolumeSlices = kDirectVolumeOriginSlice + 1u;
 	// Half floats hold integers exactly only up to 2048, so a cell origin is stored in two parts.
 	DIRECT_UINT kDirectOriginRadix = 1024u;
-	// Options texel of the origin slice: X micro-shadow strength, Y sun tint enabled, Z unshadowed fill.
+	// Options texel of the origin slice: X micro-shadow strength, Y sun tint enabled, Z unshadowed fill, W distant sun visibility.
 	DIRECT_UINT kDirectOptionsTexel = kDirectVolumeCascades * 2u;
 	/** @brief Cell size of a volume cascade in game units, finest first. */
 	DIRECT_FUNCTION float DirectVolumeCell(DIRECT_INDEX cascade)
@@ -35,17 +36,24 @@ namespace DX12Native
 		                                              80.0f;
 	}
 	DIRECT_UINT kDirectScreenVisibilitySlice = 0u;
-	// X holds the receiver distance and YZW the tint of the sun.
+	// X indicates a hit, Y holds current primary ownership, ZW omit the tint's unit channel.
+	// ReceiverDepth retains the full radial distance independently of the visibility filter.
+	DIRECT_UINT kDirectPhysicalOwner = 1u;
+	DIRECT_UINT kDirectExtendedOwner = 2u;
+	DIRECT_UINT kDirectActorPart = 4u;
+	DIRECT_UINT kDirectKnownPart = 8u;
 	DIRECT_UINT kDirectScreenDistanceSlice = 1u;
 	DIRECT_UINT kDirectScreenSlices = 2u;
+	DIRECT_FLOAT kDirectTintTag = 1.0f;
+	DIRECT_UINT kDeferredFixture = 0xffffffffu;
+	DIRECT_FLOAT kDirectProbeReach = 1024.0f;
 
 	DIRECT_UINT kDirectScratchLayer = 0u;
 	DIRECT_UINT kDirectScratchLayers = 2u;
+	DIRECT_UINT kDirectSecondScratch = kDirectScratchLayer + 1u;
 	DIRECT_UINT kDirectSignalLayer = 2u;
 	DIRECT_UINT kDirectGuideLayer = 4u;
-	// Unshadowed lamp light of each guide layer.
-	DIRECT_UINT kDirectLampLayer = 6u;
-	DIRECT_UINT kDirectWorkLayers = 8u;
+	DIRECT_UINT kDirectWorkLayers = kDirectGuideLayer + 2u;
 	// Cone scale that marks a glowing surface. Its axis is the side a flat one faces.
 	DIRECT_FLOAT kDirectGlowCone = -2.0f;
 	// Keeps a glowing body from shadowing its own light.
@@ -62,9 +70,11 @@ namespace DX12Native
 	DIRECT_FLOAT kDirectCarriedLamp = 4096.0f;
 	// The sun colour follows the scratch and signal layers. The light that moving objects block repeats them.
 	DIRECT_UINT kDirectBlockedLayer = kDirectGuideLayer;
-	DIRECT_UINT kDirectPackedLayers = kDirectBlockedLayer * 2u;
+	DIRECT_UINT kDirectLampLayer = kDirectBlockedLayer * 2u;
+	DIRECT_UINT kDirectPackedLayers = kDirectLampLayer + 2u;
 	DIRECT_UINT kDirectMaxSamples = 4u;
 	DIRECT_UINT kDirectVolumeGroups = 12u;
+	DIRECT_UINT kDirectVolumePhases = 8u;
 #undef DIRECT_UINT
 #undef DIRECT_FLOAT
 #undef DIRECT_FUNCTION

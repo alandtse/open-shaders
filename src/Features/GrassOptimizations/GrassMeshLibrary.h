@@ -148,6 +148,7 @@ struct GrassDrawParams
 	std::array<float, 2> windDirection{};
 	bool uniformScale = false;
 	bool pbrMaterial = false;
+	bool physicalDiffuse = false;
 	bool sphereNormal = false;
 	std::array<float, 3> boundCenter{};
 	float modelRadius = 0.0f;
@@ -212,6 +213,7 @@ struct GrassBucketKeyHash
 
 		combine(k.draw.uniformScale);
 		combine(k.draw.pbrMaterial);
+		combine(k.draw.physicalDiffuse);
 		combine(k.draw.sphereNormal);
 
 		for (float value : k.draw.boundCenter)

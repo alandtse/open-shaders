@@ -3,6 +3,7 @@
 #include "../../../package/Shaders/Common/NativeShadowRT.hlsli"
 #include "Buffer.h"
 #include "Features/DX12/DX12NativeClusters.h"
+#include "Features/DX12/IlluminationFireLighting.h"
 #include "Features/DX12/IlluminationSettings.h"
 #include "Utils/ClusteredLightData.h"
 #include "Utils/Game.h"
@@ -49,6 +50,18 @@ namespace NativeLLF
 		/** @brief Reports whether sun-lit hair shading is requested. */
 		bool SunLitHairEnabled() const { return common.SunLitHair != 0; }
 
+		/** @brief Retain the completed world pass's emitters for the next opaque pass. */
+		void RecordFire(std::span<const DX12::FireSource> sources);
+		/** @brief Drop light associations when their world or shader set is discarded. */
+		void ClearFire() { fire = {}; }
+		/** @brief Retrieve the same emission multiplier as the direct light buffer for a matching inventory. */
+		[[nodiscard]] float EmissionGain(uint32_t frame, uint64_t revision, size_t index) const
+		{
+			return frame == publishedFrame && revision == publishedInventoryRevision && index < gains.size() ? gains[index] : 1.0f;
+		}
+
+		/** @brief Pin the raster inventory selected for the first opaque material. */
+		std::shared_ptr<const Frame> DirectInventory(uint32_t frame) const;
 		/** @brief Returns the common per-frame light buffer data. */
 		ClusteredLighting::PerFrame GetCommonBufferData() const { return common; }
 		/** @brief Returns the clustered light shader resource views for the published frame. */
@@ -66,10 +79,13 @@ namespace NativeLLF
 		DX12Native::NativeClusters clusters;
 		std::unique_ptr<Buffer> lightBuffer, clusterMetadataBuffer;
 		std::unique_ptr<ConstantBuffer> geometryBuffer;
-		std::shared_ptr<const Frame> geometryInventory;
+		std::shared_ptr<const Frame> geometryInventory, publishedLights;
+		DX12::FireLighting fire;
+		std::vector<float> gains;
+		std::vector<ClusteredLighting::NativeLightData> litRecords;
 		uint64_t uploadedRasterRevision = 0;
 		uint64_t publishedInventoryRevision = 0;
-		std::array<uint32_t, 12> uploadedClusterMetadata{};
+		DX12Native::RasterClusterMetadata uploadedClusterMetadata{};
 		std::array<RE::NiPoint3, 2> worldEye{};
 		Util::FrameChecker geometryFrame;
 		uint32_t publishedFrame = UINT32_MAX, visibilityAttemptFrame = UINT32_MAX;

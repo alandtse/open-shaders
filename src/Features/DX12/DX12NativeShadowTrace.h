@@ -4,6 +4,7 @@
 #include "DX12NativeAcceleration.h"
 #include "Globals.h"
 #include "GraphicsInterop.h"
+#include "IlluminationMotion.h"
 #include "IlluminationPipeline.h"
 #include "IlluminationSettings.h"
 #include "VideoMemoryBudget.h"
@@ -38,6 +39,7 @@ namespace DX12Native
 		uint32_t viewportWidth = 0, viewportHeight = 0;
 		bool captureDebugLights = false;
 		bool shareReceiver = false;
+		bool materials = false;
 		bool illumination = false, stochastic = false;
 		float emitterRadius = 0.0f;
 		float4 dominantLight{};
@@ -80,10 +82,19 @@ namespace DX12Native
 	struct ShadowMaskFrame
 	{
 		std::shared_ptr<const TopLevel> scene;
+		D3D12_GPU_VIRTUAL_ADDRESS sceneAddress = 0;
+		IlluminationMotion::Pose pose;
+		SharedFence motionReady;
+		bool deformed = false;
+		winrt::com_ptr<ID3D12Resource> materialHits;
+		winrt::com_ptr<ID3D12Resource> unusedMaterialUAV;
+		uint32_t materialRetryUses = 0;
+		bool materialsRequested = false;
 		std::shared_ptr<const CharacterCasterFrame> characters;
 		globals::FrameBuffer camera{};
 		std::shared_ptr<const void> clusterOwner;
 		winrt::com_ptr<ID3D12Resource> cameraUpload;
+		winrt::com_ptr<ID3D12Fence> receiverFence;
 		std::shared_ptr<const void> inputOwner;
 		std::shared_ptr<const void> guideOwner;
 		std::shared_ptr<HitUpload> hitUpload;
@@ -154,10 +165,10 @@ namespace DX12Native
 		/** @brief Stops asynchronous work and releases slots. */
 		~ShadowMaskTrace();
 		/** @brief Releases completed, unborrowed inputs before the next primary trace. */
-		void BeginFrame(uint32_t frame);
+		void BeginFrame(uint32_t frame, bool idle = false);
 		/** @brief Prepares immutable pipeline state on the native CPU executor. */
 		void Prepare(const GraphicsBackend& requested, uint32_t width = 0, uint32_t height = 0,
-			std::shared_ptr<const NativeLLF::Frame> inventory = {}, uint32_t frame = 0, bool shareReceiver = false, bool illumination = false);
+			std::shared_ptr<const NativeLLF::Frame> inventory = {}, uint32_t frame = 0, bool shareReceiver = false, bool illumination = false, bool materials = false);
 		/** @brief Prepares static visibility guides for the current scene and inventory. */
 		void PrewarmStaticGuides(const GraphicsBackend&, std::shared_ptr<const TopLevel>, std::shared_ptr<const NativeLLF::Frame>, uint32_t frame, const ShadowTraceControls&);
 		/** @brief Reports whether a visibility offer exists for a frame. */
@@ -166,10 +177,13 @@ namespace DX12Native
 		bool ReceiverOnly(uint32_t frame) const;
 		/** @brief Reports whether the given camera and viewport match the prepared offer. */
 		bool Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const;
+		/** @brief Withdraw an obsolete receiver only while its recording job is still queued. */
+		bool WithdrawReceiver(uint32_t frame);
 		/** @brief Discards the prepared visibility slot for a frame. */
 		void Discard(uint32_t frame);
 		/** @brief Polls or joins pending command submission at consumption or reset. */
 		void FinishPending(bool wait);
+		void ClearMotionShader() { motion.ClearShader(); }
 		/** @brief Submits the native shadow visibility dispatch for a frame. */
 		void Dispatch(const GraphicsBackend& backend, const globals::FrameBuffer& camera,
 			std::shared_ptr<const TopLevel> scene, std::shared_ptr<const NativeLLF::Frame> inventory,
@@ -217,7 +231,7 @@ namespace DX12Native
 		void FinishSlotPreparation(bool wait, uint32_t width, uint32_t height, uint32_t lightCount);
 		static bool IsIdle(const std::shared_ptr<ShadowMaskFrame>& slot, uint64_t finished);
 		uint64_t TrackedSlotBytes() const;
-		static std::shared_ptr<ShadowMaskFrame> CreateSlot(const GraphicsBackend&, ID3D12PipelineState*, uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked, bool shareReceiver, bool illumination);
+		static std::shared_ptr<ShadowMaskFrame> CreateSlot(const GraphicsBackend&, ID3D12PipelineState*, uint32_t width, uint32_t height, uint32_t capacity, uint64_t tracked, bool shareReceiver, bool illumination, bool materials);
 		std::shared_ptr<Warmup> warmup;
 		std::shared_ptr<Pending> pending;
 		std::function<void()> pendingWork;
@@ -235,6 +249,7 @@ namespace DX12Native
 		static void SubmitShadowRecording(RecordingParams& params);
 		GraphicsBackend backend;
 		SharedFence visibilityReady;
+		IlluminationMotion motion;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline, softPipeline;
 		IlluminationPipeline visibilityPipeline;

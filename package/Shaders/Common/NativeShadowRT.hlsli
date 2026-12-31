@@ -18,6 +18,7 @@ namespace DX12Native
 	NATIVE_POLICY_CONST float kNativeSurfaceShadowReach = 1.2f;
 #if defined(__cplusplus) || defined(RTI_PIPELINE)
 	NATIVE_POLICY_CONST uint kShareReceiver = 1u;
+	NATIVE_POLICY_CONST uint kShareMaterial = 1u << 4;
 	NATIVE_POLICY_CONST uint kQuarterShadow = 1u << 1;
 	NATIVE_POLICY_CONST uint kCheckerShadow = 1u << 2;
 	NATIVE_POLICY_CONST uint kStochasticShadow = 1u << 3;

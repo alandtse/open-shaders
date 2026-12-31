@@ -12,6 +12,18 @@ namespace DX12Native
 	inline constexpr uint32_t kMaxMovers = 1536;
 	inline constexpr uint32_t kMoverGroups = 2;
 
+	/** @brief A standalone actor TLAS has identity placement and both ray roles. */
+	[[nodiscard]] constexpr bool NeedsCombinedActors(bool npc, bool player, uint32_t mask, bool playerMoved)
+	{
+		return mask && ((npc && player) || (player && playerMoved) || ((npc || player) && mask != kMovingGeometry));
+	}
+
+	/** @brief An empty capture with rejected parts can still use the last unexpired illumination pose. */
+	[[nodiscard]] constexpr bool ClearActorPose(bool illumination, bool empty, uint32_t rejected)
+	{
+		return empty && (!illumination || !rejected);
+	}
+
 	/** @brief Share all admitted moving solids between illumination rays while preserving standalone roles. Glass only tints light. */
 	[[nodiscard]] constexpr uint32_t DynamicGeometryMask(GeometryParticipation roles, bool illumination)
 	{

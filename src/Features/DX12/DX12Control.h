@@ -67,14 +67,12 @@ struct DX12Control final : OverlayFeature
 	std::vector<std::pair<std::string_view, std::string_view>> GetShaderDefineOptions() override;
 	/** @brief Keeps native defines out of shared vertex permutations. */
 	std::vector<std::string_view> GetPixelOnlyShaderDefines() override;
-	/** @brief Explains which settings of another feature have no effect while interiors are traced. */
+	/** @brief Explains which settings of another feature have no effect while direct lighting replaces shadow maps. */
 	const char* GetPartialReplacementNote(std::string_view feature) const override;
 	/** @copydoc Feature::OnSkyAmbientColors */
 	void OnSkyAmbientColors(std::span<RE::NiColor> a_colors) override;
 	/** @brief Keeps native pixel permutations in separate cache entries. */
 	std::string_view GetPixelShaderCacheSuffix(RE::BSShader::Type type) override;
-	/** @brief Isolates shore wave deformation from baseline and shadow-only lighting. */
-	VertexShaderVariant GetVertexShaderVariant(RE::BSShader::Type type, uint32_t descriptor) const override;
 	/** @brief Reports whether a shader type uses the replaced feature define. */
 	bool HasShaderDefine(RE::BSShader::Type type) override
 	{
@@ -93,7 +91,7 @@ struct DX12Control final : OverlayFeature
 	DX12Native::RendererMode GetActiveMode() const;
 	bool ExecutesRaytracedIllumination() const { return IsActive() && GetActiveMode() == DX12Native::RendererMode::RaytracedIllumination; }
 	DX12::IlluminationSettings GetIlluminationSettings() const { return illumination.load(std::memory_order_relaxed); }
-	/** @brief Whether interiors should trace direct light now. Outdoor cells still use shadow maps. */
+	/** @brief Whether the current world should use unified direct lighting. */
 	bool WantsDirectLighting() const;
 	/** @brief Whether traced visibility stands in for every shadow map this frame. */
 	bool ReplacesShadowMaps() const;
@@ -121,11 +119,25 @@ struct DX12Control final : OverlayFeature
 	void DataLoaded() override;
 	/** @brief Rebuild native pipelines on a full shader clear and reuse them across cells. */
 	void ClearShaderCache() override;
-	void ClearShaderCacheScoped() override {}
+	/** @brief Refresh standalone world shaders without rebuilding the native pipeline. */
+	void ClearShaderCacheScoped() override;
 	/** @brief Queue watched native bytecode updates for the render thread. */
 	void OnShaderSourceChanged(const std::filesystem::path& path) override;
 	/** @brief Sets up shared resources and feature lighting. */
 	void SetupResources() override;
+	/** @brief Publish shoreline placements and collect world-space flame emitters. */
+	void OnWorldRenderBegin() override;
+	/** @brief Composite the visible flame volumes against world depth. */
+	void PostWorld() override;
+	/** @brief Select replacements for the current illumination draw. */
+	void UpdateIlluminationMaterial(const RE::BSRenderPass* pass);
+	/** @brief Bind water tessellation after shader cache setup. */
+	bool WantsDrawHook() const override { return ExecutesRaytracedIllumination(); }
+	void OnDraw() override;
+	/** @brief Restore engine state following a water geometry draw. */
+	void EndWater();
+	/** @brief Expose shoreline placements to the reflection receiver pass. */
+	ID3D11Buffer* ShorePlacements() const;
 	/** @brief Runs the native lighting prepass. */
 	void Prepass() override;
 	/** @brief Resets native lighting and scene resources. */
@@ -189,6 +201,7 @@ private:
 	DX12Native::RendererModeSettings modeSettings;
 	Util::Settings::BootSnapshot<DX12Native::RendererModeSettings> modeBootSnapshot{ DX12Native::kRendererRestartFields };
 	Settings settings;
+	bool shoreDraw{};
 	struct Services;
 	std::unique_ptr<Services> services;
 };

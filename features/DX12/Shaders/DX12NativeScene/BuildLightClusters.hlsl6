@@ -13,6 +13,7 @@ cbuffer ClusterFrame : register(b0)
 	uint RebuildStatic;
 	uint DirectBase;
 	uint DirectStride;
+	uint PublishDirectLayout;
 };
 
 StructuredBuffer<float4> LightSpheres : register(t0);
@@ -46,6 +47,10 @@ groupshared float4 WorldSpheres[kClusterLightLimit];
 			ClusterWords[uint2(axis, 0)] = origin[axis];
 			ClusterWords[uint2(axis + 3, 0)] = inverseCell[axis];
 			ClusterWords[uint2(axis + 6, 0)] = ClusterSize[axis];
+		}
+		if (PublishDirectLayout) {
+			ClusterWords[uint2(kPackedClusterBase, 0)] = DirectBase;
+			ClusterWords[uint2(kPackedClusterStride, 0)] = DirectStride;
 		}
 	}
 

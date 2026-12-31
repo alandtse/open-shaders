@@ -13,12 +13,15 @@
 #include "SystemMemoryBudget.h"
 #include "Utils/Game.h"
 #include "Utils/Hash.h"
+#include "Utils/PerfUtils.h"
 #include "Utils/TracyZones.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <type_traits>
+#include <utility>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -29,6 +32,8 @@ namespace DX12Native
 		constexpr uint32_t kScanIntervalFrames = 12;
 		constexpr uint32_t kBacklogIntervalFrames = 3;
 		constexpr size_t kWorldShapeLimit = 2048;
+		constexpr double kScanSliceUs = 350.0;
+		constexpr uint64_t kCopySlice = 1ull << 20;
 		constexpr uint64_t kCaptureBytes = 4ull << 20;
 		constexpr uint64_t kDecodedBytes = 64ull << 20;
 		constexpr size_t kReadbacksPerBatch = 64;
@@ -127,9 +132,15 @@ namespace DX12Native
 
 		struct Scan
 		{
+			Scan(std::shared_ptr<const DX12::Grid> snapshot, const Snapshots& kept, float reach) :
+				source(std::move(snapshot)), grid(*source), cached(kept), distance(reach) {}
+
+			std::shared_ptr<const DX12::Grid> source;
 			const DX12::Grid& grid;
 			const Snapshots& cached;
-			uint32_t frame;
+			std::shared_ptr<const Batch> decodedBatch;
+			bool changed = false;
+			uint32_t frame = 0;
 			float distance;
 			uint32_t ownerHandle = 0;
 			uint64_t decoded = 0, copied = 0;
@@ -204,6 +215,10 @@ namespace DX12Native
 					Util::AppendFnv1a64LittleEndian(signature, reinterpret_cast<uintptr_t>(mesh->indexBuffer));
 				}
 				Util::AppendFnv1a64LittleEndian(signature, reinterpret_cast<uintptr_t>(property->material));
+				if (DX12::IlluminationTerrain::IsTerrain(property))
+					Util::AppendFnv1a64LittleEndian(signature, DX12::IlluminationTerrainRevision(&geometry));
+				else
+					Util::AppendFnv1a64LittleEndian(signature, DX12::IlluminationMaterialRevision(property));
 				if (runtime.alphaProperty) {
 					Util::AppendFnv1a64LittleEndian(signature, uint32_t(runtime.alphaProperty->alphaFlags));
 					Util::AppendFnv1a64Byte(signature, runtime.alphaProperty->alphaThreshold);
@@ -221,10 +236,19 @@ namespace DX12Native
 				const auto geometryBytes = sizeof(DX12::Shape) + counts.vertexCount * sizeof(float3) + indices * sizeof(uint32_t);
 				if (indices > uint64_t(counts.triangleCount) * 3u || !seen.insert(key).second)
 					return;
-				if (const auto found = cached.find(key); found != cached.end() && found->second->identity == signature) {
-					const auto bytes = geometryBytes + found->second->ShadingBytes();
+				const auto match = [&](const Snapshots& shapes) -> ShapePtr {
+					const auto found = shapes.find(key);
+					return found != shapes.end() && found->second->identity == signature ? found->second : nullptr;
+				};
+				auto ready = match(cached);
+				if (!ready && decodedBatch) {
+					ready = match(decodedBatch->results);
+					changed |= bool(ready);
+				}
+				if (ready) {
+					const auto bytes = geometryBytes + ready->ShadingBytes();
 					if (decoded + bytes <= kDecodedBytes) {
-						live.emplace(key, found->second);
+						live.emplace(key, std::move(ready));
 						decoded += bytes;
 					} else {
 						++deferred;
@@ -266,32 +290,123 @@ namespace DX12Native
 				decoded += bytes;
 			}
 
-			void GatherOwners(const Util::PlayerSpatialLocation& location)
+			struct Candidate
 			{
-				struct Candidate
-				{
-					double distance;
-					RE::ObjectRefHandle handle;
-				};
-				std::vector<Candidate> owners;
-				std::unordered_set<uint32_t> resolved;
-				for (const auto& tile : grid.resident) {
-					if (!tile || !tile->worldReadbacks)
-						continue;
-					for (const auto& [handle, bound] : *tile->worldReadbacks) {
-						if (!resolved.insert(handle.native_handle()).second)
-							continue;
-						const auto delta = bound.center - location.position;
-						owners.push_back({ DX12::LightInfluenceDistance(delta.x, delta.y, delta.z, bound.radius), handle });
-					}
+				double distance;
+				RE::ObjectRefHandle handle;
+			};
+
+			std::vector<Candidate> owners;
+			std::unordered_set<uint32_t> resolved;
+			size_t nextTile = 0, nextReference = 0, nextOwner = 0;
+			bool sorted = false;
+			uint32_t nextLand = 0;
+			bool lodLandDone = false;
+
+			struct LodCursor
+			{
+				uintptr_t node = 0;
+				uint32_t child = 0;
+			};
+			std::array<LodCursor, DX12::kMaxSceneGraphDepth> path{};
+
+			// Reacquire every node from the live root. No engine pointer survives a slice.
+			bool VisitLod(RE::NiAVObject* root, const auto& spent, uint32_t depth = 0, bool readbackOnly = false)
+			{
+				if (!root || root->GetAppCulled() || (readbackOnly && root->GetControllers()) || seen.size() >= kWorldShapeLimit)
+					return true;
+				auto* node = root->AsNode();
+				if (!node || depth >= path.size()) {
+					if (spent())
+						return false;
+					Visit(root, depth, readbackOnly);
+					return true;
 				}
-				TracyPlot("DX12.Illumination.WorldOwners", int64_t(owners.size()));
-				const auto limit = std::min(owners.size(), kMaxWorldReadbackOwners);
-				TracyPlot("DX12.Illumination.WorldOwnersOverLimit", int64_t(owners.size() - limit));
-				std::ranges::partial_sort(owners, owners.begin() + limit, {}, &Candidate::distance);
-				for (const auto& owner : std::span(owners).first(limit)) {
+				auto& cursor = path[depth];
+				const auto id = reinterpret_cast<uintptr_t>(node);
+				if (cursor.node != id) {
+					if (spent())
+						return false;
+					if (cursor.node)
+						std::fill(path.begin() + depth, path.end(), LodCursor{});
+					cursor = { id, 0 };
+				}
+				uint32_t index = 0;
+				bool done = true;
+				DX12::ForEachDrawnChild(*node, [&](RE::NiAVObject* child, bool) {
+					if (!done || index++ < cursor.child)
+						return;
+					done = VisitLod(child, spent, depth + 1, readbackOnly);
+					if (done)
+						++cursor.child;
+				});
+				if (done)
+					cursor = {};
+				return done;
+			}
+
+			bool GatherOwners(const Util::PlayerSpatialLocation& location, int64_t start, int64_t frequency)
+			{
+				constexpr size_t kOwnersPerSliceCheck = 32;
+				size_t taken = 0;
+				while (nextTile < grid.resident.size()) {
+					const auto& tile = grid.resident[nextTile];
+					if (tile && tile->worldReadbacks) {
+						const auto& items = *tile->worldReadbacks;
+						while (nextReference < items.size()) {
+							if (taken && taken % kOwnersPerSliceCheck == 0 &&
+							    Util::QpcElapsedUs(start, Util::GetQpcTicks(), frequency) >= kScanSliceUs)
+								return false;
+							const auto& [handle, bound] = items[nextReference++];
+							++taken;
+							if (!resolved.insert(handle.native_handle()).second)
+								continue;
+							const auto delta = bound.center - location.position;
+							const Candidate candidate{ DX12::LightInfluenceDistance(delta.x, delta.y, delta.z, bound.radius), handle };
+							if (owners.size() >= kMaxWorldReadbackOwners) {
+								if (candidate.distance >= owners.front().distance)
+									continue;
+								std::ranges::pop_heap(owners, {}, &Candidate::distance);
+								owners.pop_back();
+							}
+							owners.push_back(candidate);
+							std::ranges::push_heap(owners, {}, &Candidate::distance);
+						}
+					}
+					++nextTile;
+					nextReference = 0;
+				}
+				TracyPlot("DX12.Illumination.WorldOwners", int64_t(resolved.size()));
+				TracyPlot("DX12.Illumination.WorldOwnersOverLimit", int64_t(resolved.size() - owners.size()));
+				std::ranges::sort_heap(owners, {}, &Candidate::distance);
+				sorted = true;
+				return true;
+			}
+
+			bool Advance(const Util::PlayerSpatialLocation& location, uint32_t currentFrame, int64_t start)
+			{
+				frame = currentFrame;
+				const auto initialBytes = copied;
+				const auto frequency = Util::GetQpcFrequency();
+				if (!sorted && !GatherOwners(location, start, frequency))
+					return false;
+				bool visited = false;
+				const auto spent = [&] {
+					if (!std::exchange(visited, true))
+						return false;
+					return copied - initialBytes >= kCopySlice ||
+					       Util::QpcElapsedUs(start, Util::GetQpcTicks(), frequency) >= kScanSliceUs;
+				};
+				while (nextOwner < owners.size()) {
 					if (seen.size() >= kWorldShapeLimit)
-						break;
+						return true;
+					if (spent())
+						return false;
+					const auto& owner = owners[nextOwner++];
+					if (ownerHandle != owner.handle.native_handle()) {
+						path = {};
+						ownerHandle = owner.handle.native_handle();
+					}
 					const auto ref = owner.handle.get();
 					if (!ref || ref->IsDisabled() || ref->IsDeleted() || ref->IsDynamicForm() || !ref->Is3DLoaded() ||
 						!ref->GetBaseObject() || IsPlacedMover(ref->GetBaseObject()))
@@ -300,30 +415,40 @@ namespace DX12Native
 					if (!cell || !cell->IsAttached() || (location.worldspace ? !cell->IsExteriorCell() || ref->GetWorldspace() != location.worldspace : cell != location.cell))
 						continue;
 					const RE::NiPointer<RE::NiAVObject> root(ref->Get3D());
-					ownerHandle = owner.handle.native_handle();
-					Visit(root.get(), 0, true);
+					if (!VisitLod(root.get(), spent, 0, true)) {
+						--nextOwner;
+						return false;
+					}
 				}
-				ownerHandle = 0;
-			}
-
-			void GatherExterior()
-			{
+				if (ownerHandle) {
+					ownerHandle = 0;
+					path = {};
+				}
+				if (!location.worldspace || seen.size() >= kWorldShapeLimit)
+					return true;
 				if (const auto exterior = Util::GetExteriorGrid()) {
-					for (uint32_t x = 0; x < exterior->width; ++x) {
-						for (uint32_t y = 0; y < exterior->width; ++y) {
-							if (const auto* land = Util::GetLoadedLand(*exterior, x, y)) {
-								for (uint32_t q = 0; q < std::size(land->loadedData->mesh); ++q) {
-									if (auto* node = land->loadedData->mesh[q])
-										Visit(node);
-									else
-										Visit(land->loadedData->geom[q].get());
-								}
+					const auto side = uint32_t(exterior->width);
+					while (nextLand < side * side) {
+						if (spent())
+							return false;
+						const auto cell = nextLand++;
+						if (const auto* land = Util::GetLoadedLand(*exterior, cell / side, cell % side)) {
+							for (uint32_t q = 0; q < std::size(land->loadedData->mesh); ++q) {
+								if (auto* node = land->loadedData->mesh[q])
+									Visit(node);
+								else
+									Visit(land->loadedData->geom[q].get());
 							}
 						}
 					}
 				}
-				Visit(RE::BGSTerrainManager::GetLODLandRoot().get());
-				Visit(RE::BGSTerrainManager::GetLODObjectRoot().get());
+				if (!lodLandDone) {
+					if (!VisitLod(RE::BGSTerrainManager::GetLODLandRoot().get(), spent))
+						return false;
+					lodLandDone = true;
+					path = {};
+				}
+				return VisitLod(RE::BGSTerrainManager::GetLODObjectRoot().get(), spent);
 			}
 		};
 	}
@@ -332,6 +457,9 @@ namespace DX12Native
 	{
 		DX12::SubcellKey center;
 		uint32_t lastScan = 0, lastVegetationScan = 0;
+		bool scanned = false, exterior = false, grassNext = false;
+		DX12::SubcellKey vegetationCenter;
+		std::unique_ptr<Scan> scan;
 		std::array<std::shared_ptr<const std::vector<DX12::WorldReadbackOwner>>, DX12::kGridCapacity> owners;
 		uint64_t baseRevision = 0;
 		Snapshots cached;
@@ -383,51 +511,69 @@ namespace DX12Native
 			return;
 		}
 		const auto center = grid->requested.front();
-		if (!state || state->center.scope != center.scope)
+		if (!state || state->center.scope != center.scope) {
 			state = std::make_shared<State>();
+			state->center = center;
+		}
 		auto& world = *state;
 		const auto changedOwners = !std::ranges::equal(grid->resident, world.owners, {}, [](const auto& tile) { return tile ? tile->worldReadbacks.get() : nullptr; }, [](const auto& owners) { return owners.get(); });
 		const auto interval = world.pending || changedOwners ? kBacklogIntervalFrames : kScanIntervalFrames;
-		if ((center != world.center || frame - world.lastScan >= interval) &&
+		const bool due = center != world.vegetationCenter || frame - world.lastVegetationScan >= kScanIntervalFrames / 2;
+		const bool trees = (due || world.vegetation.Pending(!world.grassNext)) ? !world.grassNext : world.grassNext;
+		if (world.exterior && (due || world.vegetation.Pending(trees))) {
+			[[maybe_unused]] const auto start = Util::GetQpcTicks();
+			if (world.vegetation.Update(*grid, distance, trees))
+				world.augmented.reset();
+			TracyPlot("DX12.Illumination.VegetationUs", Util::QpcElapsedUs(start, Util::GetQpcTicks(), Util::GetQpcFrequency()));
+			world.grassNext = trees;
+			if (due) {
+				world.vegetationCenter = center;
+				world.lastVegetationScan = frame;
+			}
+		}
+		if (world.scan && (world.scan->grid.requested.front() != center || world.scan->grid.size != grid->size ||
+			world.scan->grid.wholeCell != grid->wholeCell || world.scan->distance != distance))
+			world.scan.reset();
+		if ((!world.scanned || world.scan || center != world.center || frame - world.lastScan >= interval) &&
 			(!world.pending || world.pending->complete.load(std::memory_order_acquire))) {
 			ZoneScopedN("DX12.Illumination.GatherWorld");
+			const auto start = Util::GetQpcTicks();
 			const auto location = Util::GetPlayerSpatialLocation();
 			if (!location || !location->cell->IsAttached() || (location->cell->IsExteriorCell() && !location->worldspace) ||
 				center.scope != (location->worldspace ? location->worldspace->GetFormID() : location->cell->GetFormID())) {
 				Reset();
 				return;
 			}
-			if (world.pending) {
-				if (!world.pending->results.empty()) {
-					world.cached.merge(world.pending->results);
-					world.augmented.reset();
-				}
-				world.pending.reset();
+			world.exterior = bool(location->worldspace);
+			if (!world.scan) {
+				world.scan = std::make_unique<Scan>(grid, world.cached, distance);
+				if (world.pending)
+					world.scan->decodedBatch = world.pending;
+				world.lastScan = frame;
 			}
-			Scan scan{ *grid, world.cached, frame, distance };
-			scan.GatherOwners(*location);
-			if (location->worldspace)
-				scan.GatherExterior();
-			if (location->worldspace && (center != world.center || frame - world.lastVegetationScan >= kScanIntervalFrames)) {
-				if (world.vegetation.Update(*grid, distance))
-					world.augmented.reset();
-				world.lastVegetationScan = frame;
-			}
-			if (world.cached.size() != scan.live.size())
+			auto& scan = *world.scan;
+			const bool finished = scan.Advance(*location, frame, start);
+			TracyPlot("DX12.Illumination.WorldScanUs", Util::QpcElapsedUs(start, Util::GetQpcTicks(), Util::GetQpcFrequency()));
+			TracyPlot("DX12.Illumination.OwnersRemaining", int64_t(scan.owners.size() - scan.nextOwner));
+			if (!finished)
+				return;
+			if (scan.changed || world.cached.size() != scan.live.size())
 				world.augmented.reset();
-			for (size_t i = 0; i < grid->resident.size(); ++i)
-				world.owners[i] = grid->resident[i] ? grid->resident[i]->worldReadbacks : nullptr;
+			for (size_t i = 0; i < scan.grid.resident.size(); ++i)
+				world.owners[i] = scan.grid.resident[i] ? scan.grid.resident[i]->worldReadbacks : nullptr;
 			world.cached = std::move(scan.live);
 			world.center = center;
-			world.lastScan = frame;
+			world.scanned = true;
 			TracyPlot("DX12.Illumination.WorldReadbacks", int64_t(scan.readbacks));
 			TracyPlot("DX12.Illumination.WorldInstances", int64_t(world.cached.size()));
 			TracyPlot("DX12.Illumination.WorldDeferred", int64_t(scan.deferred));
 			TracyPlot("DX12.Illumination.WorldRejected", int64_t(scan.rejected));
 			TracyPlot("DX12.Illumination.WorldBytes", int64_t(scan.copied));
+			auto previous = std::move(world.pending);
 			if (!scan.batch->captures.empty() &&
-				scan.batch->readback.Stage(globals::d3d::device, globals::d3d::context, "RaytracedIllumination::WorldReadback"))
+				scan.batch->readback.Stage(globals::d3d::device, globals::d3d::context, "RaytracedIllumination::WorldReadback", previous ? &previous->readback : nullptr))
 				world.pending = std::move(scan.batch);
+			world.scan.reset();
 		}
 		if (world.pending && !world.pending->submitted && world.pending->readback.Ready(globals::d3d::context, world.pending->captures)) {
 			auto scheduler = DX12::GetTaskScheduler();

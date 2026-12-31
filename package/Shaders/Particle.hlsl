@@ -607,6 +607,11 @@ void AddPointLighting(float3 positionWS, uint eyeIndex, ParticleSurface surface,
 	uint lightOffset, lightCount;
 	[branch] if (scale > 0.0 && GetLightCluster(positionWS, eyeIndex, lightOffset, lightCount))
 	{
+		const float3 lampVisibility = DirectLighting::LampVisibility(positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, lightCount != 0);
+#		if defined(RAYTRACED_ILLUMINATION)
+		if (!any(lampVisibility))
+			return;
+#		endif
 		float3 pointLighting = 0.0;
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
@@ -628,7 +633,7 @@ void AddPointLighting(float3 positionWS, uint eyeIndex, ParticleSurface surface,
 			const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
 			pointLighting += ShadeLight(surface, Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags), intensity, lightDirection);
 		}
-		lighting += pointLighting * scale * DirectLighting::LampVisibility(positionWS + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
+		lighting += pointLighting * scale * lampVisibility;
 	}
 #	endif
 }

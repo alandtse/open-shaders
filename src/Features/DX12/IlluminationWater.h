@@ -5,6 +5,7 @@
 #include "Globals.h"
 #include "Utils/GameConstants.h"
 #include "Utils/MathUtils.h"
+#include "Utils/TracyZones.h"
 
 #include <algorithm>
 #include <array>
@@ -104,15 +105,67 @@ namespace DX12Native
 		std::unique_ptr<ConstantBuffer> constants;
 		Snapshot cached;
 		uint32_t lastScope = 0, lastFrame = 0;
+		float4 lastOrigin{};
 
 	public:
-		/** @brief Refresh streamed world-space footprints without retaining any scene objects. */
-		ID3D11Buffer* Get(uint32_t scope, uint32_t frame, bool reset, bool enabled)
+		/** @brief Bound local water planes in screen tiles using the same view as the primary hit.
+		 * Near-plane crossings conservatively cover the viewport. */
+		void Bin(const globals::FrameBuffer& view, std::array<uint32_t, kWaterTileCount>& tiles) const
 		{
-			constexpr uint32_t kRefreshFrames = 16;
+			if (!cached.enabled)
+				return;
+			const auto& adjust = view.CameraPosAdjust;
+			const auto& m = view.CameraViewProj.m;
+			constexpr float kNear = 0.001f, kPad = 0.001f;
+			for (uint32_t i = 0; i < cached.count; ++i) {
+				const auto& area = cached.areas[i];
+				const auto& b = area.bounds;
+				const auto& p = area.plane;
+				float left = 1.f, right = 0.f, top = 1.f, bottom = 0.f;
+				for (uint32_t corner = 0; corner < 4; ++corner) {
+					const float x = b.x + (corner & 1 ? b.z : -b.z);
+					const float y = b.y + (corner & 2 ? b.w : -b.w);
+					const float z = (p.w - p.x * x - p.y * y) / p.z;
+					const auto project = [&](size_t row) {
+						return m[row][0] * (x - adjust.x) + m[row][1] * (y - adjust.y) +
+						       m[row][2] * (z - adjust.z) + m[row][3];
+					};
+					const float w = project(3);
+					if (!(w > kNear)) {
+						left = top = 0;
+						right = bottom = 1;
+						break;
+					}
+					const float u = 0.5f + 0.5f * project(0) / w;
+					const float v = 0.5f - 0.5f * project(1) / w;
+					left = std::min(left, u - kPad);
+					right = std::max(right, u + kPad);
+					top = std::min(top, v - kPad);
+					bottom = std::max(bottom, v + kPad);
+				}
+				const auto tile = [](float uv) {
+					return std::min(uint32_t(std::clamp(uv, 0.f, 1.f) * kWaterTileAxis), kWaterTileAxis - 1);
+				};
+				for (uint32_t row = tile(top); row <= tile(bottom); ++row)
+					for (uint32_t column = tile(left); column <= tile(right); ++column)
+						tiles[row * kWaterTileAxis + column] |= 1u << i;
+			}
+		}
+
+		/** @brief Refresh streamed world-space footprints without retaining any scene objects. */
+		ID3D11Buffer* Get(uint32_t scope, uint32_t frame, bool reset, bool enabled, const float4& origin)
+		{
+			constexpr uint32_t kRefreshFrames = 16, kDryRefreshFrames = 64;
+			constexpr float kRelocate = Util::ExteriorCellSize / 8.0f;
+			const auto dx = origin.x - lastOrigin.x, dy = origin.y - lastOrigin.y;
+			const bool moved = dx * dx + dy * dy >= kRelocate * kRelocate;
+			const auto interval = cached.count ? kRefreshFrames : kDryRefreshFrames;
 			if (!constants || cached.enabled != uint32_t(enabled) ||
-				(enabled && (lastScope != scope || reset || frame - lastFrame >= kRefreshFrames))) {
-				auto snapshot = enabled ? Capture(globals::game::frameBufferCached.nonVR.CameraPosAdjust) : Snapshot{};
+				(enabled && (lastScope != scope || reset || moved || frame - lastFrame >= interval))) {
+				ZoneScopedN("DX12.Illumination.GatherWater");
+				auto snapshot = enabled ? Capture(origin) : Snapshot{};
+				TracyPlot("DX12.Illumination.WaterAreas", int64_t(snapshot.count));
+				lastOrigin = origin;
 				snapshot.enabled = uint32_t(enabled);
 				if (!constants || snapshot != cached) {
 					if (!constants)

@@ -3,26 +3,93 @@
 #include "Globals.h"
 #include "IlluminationCapture.h"
 #include "IlluminationCoverage.h"
+#include "IlluminationMaterialLoader.h"
 #include "IlluminationMaterialPolicy.h"
 #include "IlluminationTerrain.h"
 #include "RE/B/BSLightingShaderMaterialBase.h"
+#include "RE/B/BSLightingShaderMaterialEnvmap.h"
 #include "RE/B/BSLightingShaderMaterialFacegenTint.h"
 #include "RE/B/BSLightingShaderMaterialGlowmap.h"
 #include "RE/B/BSLightingShaderMaterialHairTint.h"
 #include "RE/B/BSLightingShaderMaterialLODLandscape.h"
 #include "RE/B/BSLightingShaderMaterialLandscape.h"
+#include "RE/B/BSLightingShaderMaterialParallax.h"
+#include "RE/B/BSLightingShaderMaterialParallaxOcc.h"
 #include "RE/B/BSLightingShaderProperty.h"
 #include "RE/B/BSTextureSet.h"
 #include "RE/N/NiAlphaProperty.h"
 #include "RE/N/NiSourceTexture.h"
-#include "TruePBR/BSLightingShaderMaterialPBR.h"
-#include "TruePBR/BSLightingShaderMaterialPBRLandscape.h"
 
 namespace DX12
 {
-	/** @brief Collect only terrain diffuse paths. TruePBR and vanilla report the same material feature. */
+	/** @brief Resolve the UV transform that the engine currently exposes to shaders. */
+	[[nodiscard]] inline uint32_t IlluminationUVBuffer()
+	{
+		const auto* state = globals::game::smState;
+		return state && state->textureTransformCurrentBuffer == 1 ? 1u : 0u;
+	}
+
+	[[nodiscard]] inline const RE::BSLightingShaderProperty* IlluminationEmitter(const RE::BSShaderProperty* property)
+	{
+		if (!property || property->flags.none(RE::BSShaderProperty::EShaderPropertyFlag::kOwnEmit))
+			return nullptr;
+		const auto vtable = *reinterpret_cast<const uintptr_t*>(property);
+		if (vtable == RE::VTABLE_BSLightingShaderProperty[0].address() || vtable == RE::VTABLE_BSGrassShaderProperty[0].address())
+			return static_cast<const RE::BSLightingShaderProperty*>(property);
+		return nullptr;
+	}
+
+	struct IlluminationLegacyInput
+	{
+		uint32_t flag = 0;
+		const RE::NiSourceTexture* texture = nullptr;
+		float environmentScale = 0.f;
+	};
+
+	/** @brief Snapshot the live slot when vanilla has released its texture set. */
+	[[nodiscard]] inline IlluminationLegacyInput IlluminationLegacySlot(const RE::BSLightingShaderMaterialBase& lighting)
+	{
+		using Feature = RE::BSShaderMaterial::Feature;
+		const auto feature = lighting.GetFeature();
+		const auto vtable = *reinterpret_cast<const uintptr_t*>(&lighting);
+		if (feature == Feature::kEnvironmentMap && vtable == RE::VTABLE_BSLightingShaderMaterialEnvmap[0].address()) {
+			const auto& env = static_cast<const RE::BSLightingShaderMaterialEnvmap&>(lighting);
+			return { DX12Native::kPhysicalComplex, env.envMaskTexture.get(), env.envMapScale };
+		}
+		if (feature == Feature::kParallax && vtable == RE::VTABLE_BSLightingShaderMaterialParallax[0].address())
+			return { DX12Native::kPhysicalParallax, static_cast<const RE::BSLightingShaderMaterialParallax&>(lighting).heightTexture.get() };
+		if (feature == Feature::kParallaxOcc && vtable == RE::VTABLE_BSLightingShaderMaterialParallaxOcc[0].address())
+			return { DX12Native::kPhysicalParallax, static_cast<const RE::BSLightingShaderMaterialParallaxOcc&>(lighting).heightTexture.get() };
+		return {};
+	}
+
+	/** @brief Detect animated transforms and in-place material edits without retaining any scene objects. */
+	[[nodiscard]] inline uint64_t IlluminationMaterialRevision(const RE::BSShaderProperty* property)
+	{
+		if (!property || !property->material || property->material->GetType() != RE::BSShaderMaterial::Type::kLighting)
+			return 0;
+		const auto& lighting = *static_cast<const RE::BSLightingShaderMaterialBase*>(property->material);
+		const auto buffer = IlluminationUVBuffer();
+		const auto pair = [](float x, float y) { return std::bit_cast<uint64_t>(std::array{ x, y }); };
+		const auto* emissive = IlluminationEmitter(property);
+		const auto* color = emissive ? emissive->emissiveColor : nullptr;
+		const auto legacy = IlluminationLegacySlot(lighting);
+		const std::array<uint64_t, 14> fields{
+			reinterpret_cast<uintptr_t>(legacy.texture), uint64_t(legacy.flag) << 32 | std::bit_cast<uint32_t>(legacy.environmentScale),
+			reinterpret_cast<uintptr_t>(lighting.textureSet.get()), reinterpret_cast<uintptr_t>(lighting.diffuseTexture.get()),
+			reinterpret_cast<uintptr_t>(lighting.normalTexture.get()), uint64_t(property->flags.underlying()),
+			pair(lighting.texCoordOffset[buffer].x, lighting.texCoordOffset[buffer].y),
+			pair(lighting.texCoordScale[buffer].x, lighting.texCoordScale[buffer].y),
+			pair(lighting.specularColorScale, lighting.specularPower), pair(lighting.materialAlpha, lighting.rimLightPower),
+			pair(lighting.specularColor.red, lighting.specularColor.green), pair(lighting.specularColor.blue, lighting.subSurfaceLightRolloff),
+			color ? pair(color->red, color->green) : 0, color ? pair(color->blue, emissive->emissiveMult) : 0
+		};
+		return Util::ContentHash::HashBytes(fields.data(), sizeof(fields)).low ^ uint32_t(lighting.textureClampMode);
+	}
+
+	/** @brief Match each vanilla terrain layer to an unambiguous land texture set. */
 	inline void CaptureIlluminationLandscape(IlluminationSource& source, const RE::BSLightingShaderMaterialBase& lighting,
-		uint32_t weightOffset)
+		uint32_t weightOffset, const RE::BSGeometry* geometry)
 	{
 		const auto texturePath = [](const auto& texture) {
 			const auto* name = texture ? texture->name.c_str() : nullptr;
@@ -33,22 +100,27 @@ namespace DX12
 		if (!IlluminationTerrain::IsLayeredTerrain(lighting.GetFeature())) {
 			if (source.material.path.empty() && vtable == RE::VTABLE_BSLightingShaderMaterialLODLandscape[0].address())
 				source.material.path = texturePath(static_cast<const RE::BSLightingShaderMaterialLODLandscape&>(lighting).parentDiffuseTexture);
+			CaptureIlluminationLayer(source.material, nullptr);
 			return;
 		}
+		if (vtable != RE::VTABLE_BSLightingShaderMaterialLandscape[0].address())
+			return;
 		auto landscape = std::make_shared<IlluminationLandscape>();
-		auto& paths = landscape->paths;
-		if (globals::features::truePBR.loaded && IsMaterialOfType<BSLightingShaderMaterialPBRLandscape>(&lighting)) {
-			const auto& layers = static_cast<const BSLightingShaderMaterialPBRLandscape&>(lighting).landscapeBaseColorTextures;
-			for (size_t layer = 0; layer < paths.size(); ++layer)
-				paths[layer] = texturePath(layers[layer]);
-		} else if (vtable == RE::VTABLE_BSLightingShaderMaterialLandscape[0].address()) {
-			const auto& layers = static_cast<const RE::BSLightingShaderMaterialLandscape&>(lighting).landscapeDiffuseTexture;
-			paths.front() = source.material.path;
-			for (size_t layer = 1; layer < paths.size(); ++layer)
-				paths[layer] = texturePath(layers[layer - 1]);
-		} else {
-			return;
+		const auto& diffuse = static_cast<const RE::BSLightingShaderMaterialLandscape&>(lighting).landscapeDiffuseTexture;
+		const auto sets = IlluminationTerrainLayers(geometry, landscape->weights);
+		auto layers = std::make_shared<IlluminationLayers>();
+		for (size_t layer = 0; layer < layers->size(); ++layer) {
+			auto& part = (*layers)[layer];
+			if (!layer)
+				part.path = source.material.path;
+			else if (layer <= std::size(diffuse))
+				part.path = texturePath(diffuse[layer - 1]);
+			part.responseScales = source.material.responseScales;
+			CaptureIlluminationLayer(part, sets[layer]);
 		}
+		landscape->layers = std::move(layers);
+		if (landscape->weights)
+			landscape->sampleWeights = &IlluminationVertexWeights;
 		landscape->weightOffset = weightOffset;
 		source.landscape = std::move(landscape);
 	}
@@ -57,7 +129,7 @@ namespace DX12
 	[[nodiscard]] std::shared_ptr<const VegetationMotion> CaptureTreeMotion(const RE::BSGeometry* geometry);
 
 	/** @brief Finds the texture that limits emission to the glowing parts of a surface. */
-	inline void CaptureGlowMap(IlluminationPart& part, const RE::BSLightingShaderMaterialBase& lighting)
+	inline void CaptureGlowMap(IlluminationPart& part, const RE::BSLightingShaderMaterialBase& lighting, RE::BSTextureSet* textures)
 	{
 		constexpr auto kGlowTexture = static_cast<RE::BSTextureSet::Texture>(2);
 		const auto read = [&](const char* path) {
@@ -65,26 +137,18 @@ namespace DX12
 			if (!Util::IsValidTexturePath(part.glowPath))
 				part.glowPath.clear();
 		};
-		if (globals::features::truePBR.loaded && IsMaterialOfType<BSLightingShaderMaterialPBR>(&lighting)) {
-			const auto& glow = static_cast<const BSLightingShaderMaterialPBR&>(lighting).emissiveTexture;
-			part.flags |= kIlluminationSelfLit;
-			read(glow ? glow->name.c_str() : nullptr);
-			// TruePBR shows no emission without its map.
-			if (part.glowPath.empty())
-				part.emission = {};
-			return;
-		}
 		if (*reinterpret_cast<const uintptr_t*>(&lighting) != RE::VTABLE_BSLightingShaderMaterialGlowmap[0].address())
 			return;
 		const auto& glow = static_cast<const RE::BSLightingShaderMaterialGlowmap&>(lighting).glowTexture;
 		read(glow ? glow->name.c_str() : nullptr);
-		if (const auto textures = part.glowPath.empty() ? lighting.GetTextureSet() : nullptr)
+		if (part.glowPath.empty() && textures)
 			read(textures->GetTexturePath(kGlowTexture));
 	}
 
 	/** @brief Copies diffuse parameters once from a live lighting surface, without retaining game resources. */
 	[[nodiscard]] inline IlluminationSource CaptureIlluminationSource(const RE::BSShaderProperty* property, RE::BSGraphics::VertexDesc desc,
-		const RE::NiAlphaProperty* cutout = nullptr, const RE::BSGeometry* geometry = nullptr)
+		const RE::NiAlphaProperty* cutout = nullptr, const RE::BSGeometry* geometry = nullptr,
+		const IlluminationPlacement* placement = nullptr, uint32_t ordinal = 0)
 	{
 		IlluminationSource source;
 		if (geometry)
@@ -109,9 +173,14 @@ namespace DX12
 		}
 		if (const auto* path = lighting.diffuseTexture ? lighting.diffuseTexture->name.c_str() : nullptr)
 			part.path = Util::NormalizeTexturePath(path);
+		// Hold one snapshot across all slots. A malformed NIF link can point at an unrelated NiObject.
+		const bool terrain = IlluminationTerrain::IsTerrain(property);
+		const bool needSet = !terrain || !Util::IsValidTexturePath(part.path);
+		const auto linked = needSet ? lighting.GetTextureSet() : nullptr;
+		auto* textures = linked ? netimmerse_cast<RE::BSTextureSet*>(static_cast<RE::NiObject*>(linked.get())) : nullptr;
 		if (!Util::IsValidTexturePath(part.path)) {
 			part.path.clear();
-			if (const auto textures = lighting.GetTextureSet(); textures) {
+			if (textures) {
 				if (const auto* authored = textures->GetTexturePath(static_cast<RE::BSTextureSet::Texture>(0))) {
 					auto path = Util::NormalizeTexturePath(authored);
 					if (Util::IsValidTexturePath(path))
@@ -119,13 +188,18 @@ namespace DX12
 				}
 			}
 		}
-		source.scale = float2{ lighting.texCoordScale[0].x, lighting.texCoordScale[0].y };
-		source.offset = float2{ lighting.texCoordOffset[0].x, lighting.texCoordOffset[0].y };
+		const auto buffer = IlluminationUVBuffer();
+		source.scale = float2{ lighting.texCoordScale[buffer].x, lighting.texCoordScale[buffer].y };
+		source.offset = float2{ lighting.texCoordOffset[buffer].x, lighting.texCoordOffset[buffer].y };
 		using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
 		using Feature = RE::BSShaderMaterial::Feature;
 		const auto feature = lighting.GetFeature();
-		if (IlluminationTerrain::IsTerrain(property))
-			CaptureIlluminationLandscape(source, lighting, layout.landWeights);
+		const bool marked = property->flags.any(Flag::kVertexLighting) && feature == Feature::kDefault;
+		constexpr float kDielectric = 0.04f;
+		if (terrain) {
+			part.responseScales = PackHitUV(float2{ 1.f, kDielectric });
+			CaptureIlluminationLandscape(source, lighting, layout.landWeights, geometry);
+		}
 		const auto tint = [](const auto& color) {
 			const auto channel = [](float value) { return std::isfinite(value) ? std::clamp(value, 0.f, 1.f) : 1.f; };
 			return float3{ channel(color.red), channel(color.green), channel(color.blue) };
@@ -140,12 +214,10 @@ namespace DX12
 				part.flags |= kIlluminationProjectedSnow;
 		}
 		if (translucent) {
-			const bool pbrGlass = globals::features::truePBR.loaded && IsMaterialOfType<BSLightingShaderMaterialPBR>(&lighting);
-			part.flags |= TranslucentSurface(pbrGlass || feature == Feature::kEnvironmentMap || property->flags.any(Flag::kEnvMap));
+			part.flags |= TranslucentSurface(marked || feature == Feature::kEnvironmentMap || property->flags.any(Flag::kEnvMap));
 			part.alphaCutoff = TranslucentOpacity(lighting.materialAlpha);
 		}
-		if (property->flags.any(Flag::kOwnEmit) && !IlluminationTerrain::IsTerrain(property) && *reinterpret_cast<const uintptr_t*>(property) == RE::VTABLE_BSLightingShaderProperty[0].address()) {
-			const auto* shader = static_cast<const RE::BSLightingShaderProperty*>(property);
+		if (const auto* shader = terrain ? nullptr : IlluminationEmitter(property)) {
 			if (const auto* color = shader->emissiveColor) {
 				const auto channel = [&](float value) {
 					constexpr float kMaxHalf = 65504.f;
@@ -153,8 +225,13 @@ namespace DX12
 					return std::isfinite(radiance) ? std::clamp(radiance, 0.f, kMaxHalf) : 0.f;
 				};
 				part.emission = float3{ channel(color->red), channel(color->green), channel(color->blue) };
-				CaptureGlowMap(part, lighting);
+				CaptureGlowMap(part, lighting, textures);
 			}
+		}
+		if (!terrain) {
+			CapturePhysicalMaterial(part, *property, lighting, textures, geometry, placement, ordinal);
+			if (part.physical && (part.physical->params.flags & (DX12Native::kPhysicalVertexColor | DX12Native::kPhysicalVertexAlpha)))
+				source.colorOffset = layout.color;
 		}
 		return source;
 	}

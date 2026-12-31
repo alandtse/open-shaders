@@ -8,6 +8,7 @@
 namespace DX12
 {
 	struct Shape;
+	struct Grid;
 }
 
 namespace DX12Native
@@ -28,7 +29,8 @@ namespace DX12Native
 		using Emitters = std::vector<GlowEmitter>;
 		GlowingSurfaces();
 		/** @brief Places the moving lamps, and starts a search for new surfaces or textures that were still loading. Render thread only. */
-		void Update(const std::shared_ptr<const SceneInputs>& inputs, const std::vector<GlowingMover>& movers, uint32_t scope, uint32_t frame);
+		void Update(const std::shared_ptr<const SceneInputs>& inputs, const std::vector<GlowingMover>& movers, uint32_t scope, uint32_t frame,
+			std::shared_ptr<const DX12::Grid> grid = {});
 		/** @brief Drops the lamps and any failure. */
 		void Reset();
 		/** @brief Returns the last complete result, or null. */
@@ -41,7 +43,7 @@ namespace DX12Native
 		std::shared_ptr<State> state;
 		std::unordered_map<const DX12::Shape*, std::shared_ptr<MovingGlow>> moving;
 		std::atomic<std::shared_ptr<const Emitters>> published;
-		std::weak_ptr<const SceneInputs> observed;
+		std::weak_ptr<const DX12::Grid> observed;
 		uint32_t observedScope = 0, lastAttempt = 0;
 	};
 }

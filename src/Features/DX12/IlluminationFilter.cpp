@@ -1,5 +1,6 @@
 #include "IlluminationFilter.h"
 
+#include "Globals.h"
 #include "NativeResourceUpload.h"
 #include "NativeShaders.h"
 #include "TilePreparationPolicy.h"
@@ -10,6 +11,14 @@
 
 namespace DX12Native
 {
+	std::pair<float, float> IlluminationFilterInputs::Jitter() const
+	{
+		if (!camera)
+			return {};
+		return { camera->CameraProj.m[0][2] - camera->CameraProjUnjittered.m[0][2],
+			camera->CameraProj.m[1][2] - camera->CameraProjUnjittered.m[1][2] };
+	}
+
 	bool FilterRetry::Blocked(Variant requested)
 	{
 		if (!failed.signals)

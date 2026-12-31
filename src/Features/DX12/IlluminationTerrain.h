@@ -4,6 +4,31 @@
 #include "RE/B/BSShaderProperty.h"
 #include "RE/V/VertexDesc.h"
 
+#include <array>
+#include <memory>
+
+namespace RE
+{
+	class BGSTextureSet;
+	class BSGeometry;
+	class TESObjectLAND;
+}
+
+namespace DX12
+{
+	struct IlluminationTerrainWeights;
+
+	/** @brief Snapshot the six seasonal land layers and any borrowed seam layers. */
+	[[nodiscard]] std::array<RE::BGSTextureSet*, 8> IlluminationTerrainLayers(const RE::BSGeometry* geometry,
+		std::shared_ptr<const IlluminationTerrainWeights>& weights);
+	/** @brief Classify all four land quads with the same seasonal texture sets used by capture. */
+	[[nodiscard]] bool IlluminationPhysicalLand(const RE::TESObjectLAND* land);
+	/** @brief Raster descriptor bits for the marked layers of a drawn land quad. */
+	[[nodiscard]] uint32_t IlluminationTerrainMask(const RE::BSGeometry* geometry);
+	/** @brief Change key for a quad's resolved material and edge weights. */
+	[[nodiscard]] uint64_t IlluminationTerrainRevision(const RE::BSGeometry* geometry);
+}
+
 namespace DX12::IlluminationTerrain
 {
 	inline bool IsLayeredTerrain(RE::BSShaderMaterial::Feature feature)

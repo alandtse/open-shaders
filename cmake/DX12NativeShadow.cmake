@@ -46,6 +46,7 @@ if(NATIVE_SHADOW_DXC)
             set(_contracts
                 ${_shadow_contracts}
                 "${_native_source_dir}/IlluminationVisibility.hlsli"
+                "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
                 "${_native_source_dir}/IlluminationCutout.hlsli"
                 "${_native_common_dir}/IlluminationHit.hlsli"
             )
@@ -70,16 +71,39 @@ if(NATIVE_SHADOW_DXC)
         elseif(
             _name
                 MATCHES
-                "^(IlluminationPipeline|IlluminationRegeneration|IlluminationDenoise)$"
+                "^(IlluminationPipeline|IlluminationDenoise|IlluminationMaterials)$"
         )
             set(_contracts
                 "${_native_common_dir}/NativeWaterWaves.hlsli"
                 "${_native_common_dir}/Math.hlsli"
                 "${_native_common_dir}/Random.hlsli"
                 "${_native_common_dir}/RaytracedIllumination.hlsli"
+                "${_native_common_dir}/IlluminationHit.hlsli"
                 "${_native_common_dir}/IlluminationReceiver.hlsli"
                 "${_native_common_dir}/NativeReceiverGrid.hlsli"
             )
+            if(_name STREQUAL "IlluminationMaterials" OR _name STREQUAL "IlluminationPipeline")
+                list(
+                    APPEND _contracts
+                    "${_native_source_dir}/IlluminationSurface.hlsli"
+                    "${_native_source_dir}/PhysicalSurface.hlsli"
+                    "${_native_source_dir}/PhysicalLighting.hlsli"
+                    "${_native_source_dir}/NativeLightFalloff.hlsli"
+                    "${_native_common_dir}/BRDF.hlsli"
+                    "${_native_common_dir}/Shading.hlsli"
+                    "${_native_common_dir}/DirectLightingABI.hlsli"
+                    "${_native_common_dir}/NativeClusterLayout.hlsli"
+                    "${_native_common_dir}/IlluminationBins.hlsli"
+                    "${_native_source_dir}/IlluminationCutout.hlsli"
+                    "${_native_source_dir}/NativeIce.hlsli"
+                    "${_native_source_dir}/NativeSnowMaterial.hlsli"
+                    "${_native_common_dir}/NativeGeometryMasks.hlsli"
+                    "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
+                )
+            endif()
+            if(_name STREQUAL "IlluminationMaterials")
+                list(APPEND _contracts "${_native_source_dir}/PrimaryMaterial.hlsli")
+            endif()
             if(_name STREQUAL "IlluminationPipeline")
                 set(_profile lib_6_5)
                 set(_entry)
@@ -95,16 +119,11 @@ if(NATIVE_SHADOW_DXC)
                     "${_native_common_dir}/IlluminationSampling.hlsli"
                     "${_native_common_dir}/OctahedralNormal.hlsli"
                     "${_native_common_dir}/DirectLightingABI.hlsli"
-                    "${_native_common_dir}/IlluminationHit.hlsli"
                     "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
                     "${_native_common_dir}/NativeClusterLayout.hlsli"
+                    "${_native_common_dir}/IlluminationBins.hlsli"
                     "${_native_common_dir}/NativeRayVisibility.hlsli"
                     "${_native_common_dir}/NativeGeometryMasks.hlsli"
-                )
-            elseif(_name STREQUAL "IlluminationRegeneration")
-                list(
-                    APPEND _contracts
-                    "${_native_common_dir}/NativeRayRegeneration.hlsli"
                 )
             endif()
         elseif(
@@ -133,10 +152,12 @@ if(NATIVE_SHADOW_DXC)
             set(_entry -E ${_name})
             set(_contracts
                 "${_native_common_dir}/DirectLightingABI.hlsli"
+                "${_native_common_dir}/IlluminationReceiver.hlsli"
                 "${_native_common_dir}/IlluminationHit.hlsli"
                 "${_native_common_dir}/IlluminationMaterialFlags.hlsli"
                 "${_native_common_dir}/IlluminationSampling.hlsli"
                 "${_native_common_dir}/NativeClusterLayout.hlsli"
+                "${_native_common_dir}/IlluminationBins.hlsli"
                 "${_native_common_dir}/NativeRayVisibility.hlsli"
                 "${_native_common_dir}/NativeGeometryMasks.hlsli"
                 "${_native_common_dir}/OctahedralNormal.hlsli"
@@ -144,6 +165,7 @@ if(NATIVE_SHADOW_DXC)
                 "${_native_common_dir}/Math.hlsli"
                 "${_native_source_dir}/IlluminationCutout.hlsli"
                 "${_native_source_dir}/IlluminationTransmission.hlsli"
+                "${_native_source_dir}/IlluminationSurface.hlsli"
                 "${_native_source_dir}/NativeLightFalloff.hlsli"
             )
         elseif(_name STREQUAL "BuildStaticLightGuide")
@@ -153,6 +175,9 @@ if(NATIVE_SHADOW_DXC)
             )
         elseif(_name STREQUAL "BuildLightClusters")
             set(_contracts "${_native_common_dir}/NativeClusterLayout.hlsli")
+        endif()
+        if("${_native_common_dir}/IlluminationHit.hlsli" IN_LIST _contracts)
+            list(APPEND _contracts "${_native_common_dir}/IlluminationPhysical.hlsli")
         endif()
         set(_source "${_native_source_dir}/${_source_name}.hlsl6")
         set(_dxil "${_shadow_dir}/${_name}.dxil")

@@ -121,53 +121,7 @@ struct VS_INPUT
 };
 #	endif
 
-struct VS_OUTPUT
-{
-#	if defined(SPECULAR) || defined(UNDERWATER)
-	float4 HPosition: SV_POSITION0;
-	float4 FogParam: COLOR0;
-	float4 WPosition: TEXCOORD0;
-	float4 TexCoord1: TEXCOORD1;
-	float4 TexCoord2: TEXCOORD2;
-#		if defined(WADING_RT) || defined(WADING) || (defined(FLOWMAP) && (defined(REFRACTIONS) || defined(BLEND_NORMALS))) || (defined(VERTEX_ALPHA_DEPTH) && defined(VC)) || ((defined(SPECULAR) && NUM_SPECULAR_LIGHTS == 0) && defined(FLOWMAP) /*!defined(NORMAL_TEXCOORD) && !defined(BLEND_NORMALS) && !defined(VC)*/)
-	float4 TexCoord3: TEXCOORD3;
-#		endif
-#		if defined(FLOWMAP)
-	nointerpolation float2 TexCoord4: TEXCOORD4;
-#		endif
-#		if NUM_SPECULAR_LIGHTS == 0
-	float4 MPosition: TEXCOORD5;
-#		endif
-#	endif
-
-#	if defined(SIMPLE)
-	float4 HPosition: SV_POSITION0;
-	float4 FogParam: COLOR0;
-	float4 WPosition: TEXCOORD0;
-	float4 TexCoord1: TEXCOORD1;
-	float4 TexCoord2: TEXCOORD2;
-	float4 MPosition: TEXCOORD5;
-#	endif
-
-#	if defined(LOD)
-	float4 HPosition: SV_POSITION0;
-	float4 FogParam: COLOR0;
-	float4 WPosition: TEXCOORD0;
-	float4 TexCoord1: TEXCOORD1;
-#	endif
-
-#	if defined(STENCIL)
-	float4 HPosition: SV_POSITION0;
-	float4 WorldPosition: POSITION1;
-	float4 PreviousWorldPosition: POSITION2;
-#	endif
-
-	float4 NormalsScale: TEXCOORD8;
-#	if defined(VR)
-	float ClipDistance: SV_ClipDistance0;  // o11
-	float CullDistance: SV_CullDistance0;  // p11
-#	endif  // VR
-};
+#	include "Common/WaterVertex.hlsli"
 
 #	ifdef VSHADER
 
@@ -835,9 +789,14 @@ float4 ResolveWaterRadiance(uint2 pixel, float waterHeight)
 	float4 radiance = 0.0f;
 	[branch] if (sampleValue.a != RaytracedIllumination::kWaterMiss)
 	{
-		static const int2 neighbors[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
-		[unroll] for (uint i = 0; i < 4; ++i)
+		static const int2 neighbors[] = {
+			int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1),
+			int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1),
+			int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2)
+		};
+		[loop] for (uint i = 0; i < 12; ++i)
 		{
+			if ((i == 4 || i == 8) && radiance.w > 0) break;
 			const int2 tap = int2(pixel) + neighbors[i];
 			const float4 reflected = ReflectionRadiance.Load(int3(tap, 0));
 			if (MatchesWaterReceiver(tap, reflected, waterHeight))
@@ -1036,15 +995,15 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 
 	float waveAmplitude = SharedData::csUtilitySettings.waterWaveAmplitude;
 	result.normal = waveAmplitude == 1.0 ? finalNormal : normalize(lerp(float3(0, 0, 1), finalNormal, waveAmplitude));
+#			if defined(RAYTRACED_ILLUMINATION) && !defined(DYNAMIC_CUBEMAPS) && !defined(VR)
+	if (input.WPosition.w < 0.0f)
+		result.normal = normalize(ReorientNormal(normalize(float3(-input.LiftGradient, 1)), result.normal));
+#			endif
 	return result;
 }
 
 #			if defined(RAYTRACED_ILLUMINATION) && !defined(DYNAMIC_CUBEMAPS) && !defined(UNDERWATER)
 #				define NATIVE_WATER_WEIGHT
-#				if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH) && !defined(LOD) && !defined(VR) && (!defined(SPECULAR) || NUM_SPECULAR_LIGHTS == 0)
-#					define NATIVE_SHORE_WASH
-#					include "Common/NativeShoreWave.hlsli"
-#				endif
 bool IsNativeWaterView()
 {
 	const uint worldMask = Permutation::ExtraFlags::InWorld | Permutation::ExtraFlags::InReflection;
@@ -1056,6 +1015,41 @@ bool UseNativeWaterWeight()
 {
 	return IsNativeWaterView() && SharedData::lightLimitFixSettings.WaterReflectionStrength >= 0;
 }
+
+#				if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH) && !defined(VR)
+#					define NATIVE_WATER_DEPTH
+// The receiver stores radial distance. Recover the view ray at mid-clip for either Z convention.
+bool TryWaterPrimary(PS_INPUT input, bool refracted, float2 uv, out float4 hit, out float viewDepth)
+{
+	hit = 0;
+	viewDepth = 0;
+	if (!IsNativeWaterView())
+		return false;
+	uint3 extent;
+	ReflectionReceivers.GetDimensions(extent.x, extent.y, extent.z);
+	const uint2 pixel = refracted ? uint2(uv * extent.xy) : uint2(input.HPosition.xy);
+	if (extent.z < kIlluminationInputLayers || any(pixel >= extent.xy))
+		return false;
+
+	const float4 water = ReflectionReceivers.Load(int4(pixel, RaytracedIllumination::kWater, 0));
+	const float height = input.WPosition.z + min(input.WPosition.w, 0.0f);
+	// A displaced tap may hit a dry bank in front of this plane. Let TryGetColumn reject it.
+	if (water.w != 0 && !RaytracedIllumination::SameWaterPlane(height, water.w))
+		return false;
+	const float distanceToEye = ReflectionReceivers.Load(int4(pixel, RaytracedIllumination::kRadiance, 0)).a + water.z;
+	if (!(distanceToEye > 0 && distanceToEye < RaytracedIllumination::kMaxDistance))
+		return false;
+
+	const float2 clip = (float2(pixel) + 0.5f) / extent.xy * float2(2, -2) + float2(-1, 1);
+	const float4 mid = mul(FrameBuffer::CameraProjInverse[0], float4(clip, 0.5f, 1));
+	if (!(mid.w > EPSILON_DIVISION_FINE && dot(mid.xyz, mid.xyz) > EPSILON_LENGTH_SQ))
+		return false;
+	const float3 viewHit = normalize(mid.xyz) * distanceToEye;
+	viewDepth = viewHit.z;
+	hit = float4(FrameBuffer::ViewToWorld(viewHit), 1);
+	return viewDepth > 0 && all(FloatBits::IsFinite(hit.xyz));
+}
+#				endif
 #			endif
 
 float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection, float distanceFactor, float skylightingSpecular)
@@ -1064,7 +1058,8 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 	if (UseNativeWaterWeight() && SharedData::lightLimitFixSettings.WaterReflectionStrength == 0)
 		return 0.0.xxx;
 	if (UseNativeWaterWeight()) {
-		const float4 reflected = ResolveWaterRadiance(uint2(input.HPosition.xy), input.WPosition.z);
+		const float baseHeight = input.WPosition.z + min(input.WPosition.w, 0.0f);
+		const float4 reflected = ResolveWaterRadiance(uint2(input.HPosition.xy), baseHeight);
 		if (reflected.w > 0.0f)
 			return Color::IrradianceToGamma(max(0.0f, reflected.rgb / reflected.w));
 	}
@@ -1113,7 +1108,8 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 	float3 reflectionColor = CubeMapTex.SampleLevel(CubeMapSampler, R, 0).xyz;
 #			endif
 
-#			if !defined(LOD) && NUM_SPECULAR_LIGHTS == 0
+	// RT Illumination replaces Dynamic Cubemaps, so the SSR pass produces no reflected radiance.
+#			if !defined(LOD) && NUM_SPECULAR_LIGHTS == 0 && !defined(RAYTRACED_ILLUMINATION)
 	float pointingDirection = dot(viewDirection, R) * 0.5 + 0.5;
 	float pointingAlignment = dot(reflect(viewDirection, float3(0, 0, 1)), R) * 0.5 + 0.5;
 	float ssrAmount = sqrt(min(pointingAlignment, pointingDirection));
@@ -1216,20 +1212,37 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	float2 sampleUV = WaterRefraction::ClampUV(refractionUvRaw, surfaceUV, refractionMinUV, refractionMaxUV);
 	float3 refractedViewDirection = viewDirection;
 #				if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
-	float rawDepth = DepthTex.Load(int3(sampleUV * depthRenderSize, 0)).x;
-	float sampledDepth = GetScreenDepthWater(rawDepth);
-	float2 clipXY = Stereo::ConvertFromStereoUV(sampleUV, eyeIndex) * float2(2, -2) + float2(-1, 1);
-	float4 hit = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], float4(clipXY, rawDepth, 1));
+	float4 hit;
+	float sampledDepth;
+	bool validDepth = true;
+	bool emptyDepth = false;
+#					if defined(NATIVE_WATER_DEPTH)
+	[branch] if (!TryWaterPrimary(input, true, sampleUV, hit, sampledDepth))
+#					endif
+	{
+		const float rawDepth = DepthTex.Load(int3(sampleUV * depthRenderSize, 0)).x;
+		sampledDepth = GetScreenDepthWater(rawDepth);
+		const float2 clipXY = Stereo::ConvertFromStereoUV(sampleUV, eyeIndex) * float2(2, -2) + float2(-1, 1);
+		hit = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], float4(clipXY, rawDepth, 1));
+		validDepth = rawDepth >= 0.0 && rawDepth <= 1.0;
+#					if defined(EXTENDED_HORIZON)
+		emptyDepth = ExtendedHorizon::IsEmptyDepth(rawDepth);
+#					endif
+	}
 	float muddiness = SharedData::enbSettings.EnableWater ? SharedData::enbSettings.WaterMuddiness : 1.0;
 	float3 position;
 	float4 distances;
-	bool validColumn = WaterRefraction::TryGetColumn(hit, ReflectPlane[eyeIndex], FogParam.z, muddiness, position, distances);
+	float4 plane = ReflectPlane[eyeIndex];
+#					if defined(RAYTRACED_ILLUMINATION) && !defined(DYNAMIC_CUBEMAPS)
+	plane.w += min(input.WPosition.w, 0.0f) * plane.z;
+#					endif
+	bool validColumn = WaterRefraction::TryGetColumn(hit, plane, FogParam.z, muddiness, position, distances);
 	if (validColumn && all(FloatBits::IsFinite(refractionUvRaw)) && FloatBits::IsFinite(sampledDepth) &&
-		rawDepth >= 0.0 && rawDepth <= 1.0 && sampledDepth > 0.0) {
+		validDepth && sampledDepth > 0.0) {
 		depth = sampledDepth;
 		distanceMul = distances;
 #					if defined(EXTENDED_HORIZON)
-		if (ExtendedHorizon::Enabled() && ExtendedHorizon::IsEmptyDepth(rawDepth))
+		if (ExtendedHorizon::Enabled() && emptyDepth)
 			distanceMul = 1.0.xxxx;
 #					endif
 		float3 delta = position - input.WPosition.xyz;
@@ -1363,25 +1376,41 @@ PS_OUTPUT main(PS_INPUT input)
 #				else
 	distanceMul = 0;
 
-	float nativeDepth = DepthTex.Load(int3(screenPosition, 0)).x;
-	depth = GetScreenDepthWater(nativeDepth);
-	float2 depthOffset =
-		FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;
+	float3 depthAdjustedViewDirection;
+	bool emptyDepth = false;
+#					if defined(NATIVE_WATER_DEPTH)
+	float4 primaryHit;
+	[branch] if (TryWaterPrimary(input, false, 0, primaryHit, depth))
+		depthAdjustedViewDirection = -primaryHit.xyz;
+	else
+#					endif
+	{
+		const float nativeDepth = DepthTex.Load(int3(screenPosition, 0)).x;
+		depth = GetScreenDepthWater(nativeDepth);
+		const float2 depthOffset = FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;
 #					if !defined(VR)
-	float depthMul = length(float3((depthOffset * 2 - 1) * depth / ProjData.xy, depth));
+		const float depthMul = length(float3((depthOffset * 2 - 1) * depth / ProjData.xy, depth));
 #					else
-	float depthMul = CalculateDepthMultFromUV(Stereo::ConvertFromStereoUV(depthOffset, eyeIndex, 1), FrameBuffer::ToNativeDepth(depth), eyeIndex);
+		const float depthMul = CalculateDepthMultFromUV(Stereo::ConvertFromStereoUV(depthOffset, eyeIndex, 1), FrameBuffer::ToNativeDepth(depth), eyeIndex);
 #					endif  //VR
-	float3 depthAdjustedViewDirection = -viewDirection * depthMul;
+		depthAdjustedViewDirection = -viewDirection * depthMul;
+#					if defined(EXTENDED_HORIZON)
+		emptyDepth = ExtendedHorizon::IsEmptyDepth(nativeDepth);
+#					endif
+	}
 	float viewSurfaceAngle = dot(depthAdjustedViewDirection, ReflectPlane[eyeIndex].xyz);
 
-	float planeMul = (1 - ReflectPlane[eyeIndex].w / viewSurfaceAngle);
+	float planeDistance = ReflectPlane[eyeIndex].w;
+#					if defined(RAYTRACED_ILLUMINATION) && !defined(DYNAMIC_CUBEMAPS)
+	planeDistance += min(input.WPosition.w, 0.0f) * ReflectPlane[eyeIndex].z;
+#					endif
+	float planeMul = (1 - planeDistance / viewSurfaceAngle);
 	distanceMul = saturate(
 		planeMul * float4(length(depthAdjustedViewDirection).xx, abs(viewSurfaceAngle).xx) /
 		FogParam.z);
 
 #					if defined(EXTENDED_HORIZON)
-	if (ExtendedHorizon::Enabled() && ExtendedHorizon::IsEmptyDepth(nativeDepth))
+	if (ExtendedHorizon::Enabled() && emptyDepth)
 		distanceMul = 1.0.xxxx;
 #					endif
 #				endif
@@ -1395,19 +1424,6 @@ PS_OUTPUT main(PS_INPUT input)
 	float4 depthControl = float4(0, 0, 1, 0);
 #			else
 	float4 depthControl = DepthControl * (distanceMul - 1) + 1;
-#			endif
-#			if defined(NATIVE_SHORE_WASH)
-	NativeShoreWave::Wash wash = (NativeShoreWave::Wash)0;
-	const bool exterior = !SharedData::InInterior && !(Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior);
-	if (IsNativeWaterView() && exterior && !SharedData::InMapMenu) {
-		// Refraction uses a displaced ray, which would drag the shoreline with the normals.
-		const float column = planeMul * abs(viewSurfaceAngle);
-		const float2 eyeXY = SharedData::GetWorldEyePosition(eyeIndex).xy;
-		wash = NativeShoreWave::GetWash(-depthAdjustedViewDirection, eyeXY, column / ShoreFadeDepth, SharedData::Timer);
-		if (!FrameBuffer::IsNearerDepth(nativeDepth, FrameBuffer::FarPlaneDepth()) || distanceMul.w >= 1)
-			wash = (NativeShoreWave::Wash)0;
-		depthControl.y *= 1 - wash.exposed;
-	}
 #			endif
 	float3 viewPosition = mul(FrameBuffer::CameraView[eyeIndex], float4(input.WPosition.xyz, 1)).xyz;
 	float2 screenUV = FrameBuffer::ViewToUV(viewPosition, true, eyeIndex);
@@ -1535,11 +1551,18 @@ PS_OUTPUT main(PS_INPUT input)
 
 #				if defined(LIGHT_LIMIT_FIX)
 	uint lightCount = 0;
+	float3 lampVisibility = 1.0;
 
 	uint clusterIndex = 0;
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WPosition.xyz, eyeIndex, clusterIndex)) {
 		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 		lightCount = clusterGrid.lightCount;
+		lampVisibility = DirectLighting::LampVisibility(input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz,
+			lightCount && inWorld && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
+#					if defined(RAYTRACED_ILLUMINATION)
+		if (!any(lampVisibility))
+			lightCount = 0;
+#					endif
 		uint lightOffset = clusterGrid.offset;
 #					if !defined(NATIVE_LLF)
 		// Shadow-sampling setup shared by every light this pixel considers below, matching
@@ -1609,8 +1632,7 @@ PS_OUTPUT main(PS_INPUT input)
 #					endif
 		}
 	}
-	specularLighting *= DirectLighting::LampVisibility(input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz,
-		inWorld && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InReflection));
+	specularLighting *= lampVisibility;
 #					define WATER_LOCAL_SPECULAR_SCALE 3
 #					if defined(NATIVE_WATER_WEIGHT)
 	if (UseNativeWaterWeight())
@@ -1655,15 +1677,6 @@ PS_OUTPUT main(PS_INPUT input)
 #					endif
 	}
 
-#					if defined(NATIVE_SHORE_WASH)
-	float4 shoreFoam = 0;
-	[branch] if (wash.foam > 0)
-	{
-		const float3 sky = Color::Ambient(ShadowSampling::GetRawAmbientLighting()) * skylightingDiffuse;
-		const float3 sun = ShadowSampling::GetDirectionalLighting() * GetLdotN(normal) * surfaceShadow;
-		shoreFoam = float4(Color::Diffuse(NativeShoreWave::foamTint) * (sky + sun), wash.foam);
-	}
-#					endif
 #					if defined(VC)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
 #						if defined(NATIVE_WATER_WEIGHT)
@@ -1671,12 +1684,6 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, reflectionWeight) + localGlints * specularFraction + sunColor * sunMul;
 #						else
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
-#						endif
-#						if defined(NATIVE_SHORE_WASH)
-#							if defined(REFRACTIONS)
-	finalColorPreFog = lerp(finalColorPreFog, diffuseOutput.refractionColor, wash.exposed);
-#							endif
-	finalColorPreFog = lerp(finalColorPreFog, shoreFoam.rgb, shoreFoam.a);
 #						endif
 #						if defined(PHYSICAL_BLOOD)
 	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
@@ -1757,17 +1764,6 @@ PS_OUTPUT main(PS_INPUT input)
 	} else {
 		finalColorPreFog = lerp(diffuseOutput.refractionDiffuseColor, specularColor, specularFraction) + sunColor * depthControl.w;
 	}
-#						if defined(NATIVE_SHORE_WASH)
-#							if defined(REFRACTIONS)
-	waterOpacity *= 1 - wash.exposed;
-#							endif
-	[branch] if (shoreFoam.a > 0)
-	{
-		const float4 surface = NativeShoreWave::Composite(float4(finalColorPreFog, waterOpacity), shoreFoam);
-		finalColorPreFog = surface.rgb;
-		waterOpacity = surface.a;
-	}
-#						endif
 #						if defined(PHYSICAL_BLOOD)
 	float3 unfoggedSurfaceColor = finalColorPreFog;
 	float surfaceTransmission = 1.0f;

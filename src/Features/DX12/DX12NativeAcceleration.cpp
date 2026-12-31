@@ -148,6 +148,24 @@ namespace DX12Native
 		return Util::CreateNativeResource(device.get(), a_heap, desc, a_state, a_name);
 	}
 
+	void AccelerationScene::ReleaseReserve()
+	{
+		recent.clear();
+		spareUpload = nullptr;
+		spareScratch = nullptr;
+	}
+
+	winrt::com_ptr<ID3D12Resource> AccelerationScene::BuildBuffer(uint64_t bytes, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, const wchar_t* name)
+	{
+		if (illumination) {
+			auto& spare = heap == D3D12_HEAP_TYPE_UPLOAD ? spareUpload : spareScratch;
+			if (spare && spare->GetDesc().Width >= bytes)
+				return std::move(spare);
+			spare = nullptr;
+		}
+		return Buffer(bytes, heap, state, name);
+	}
+
 	void AccelerationScene::Begin(Build& a_build)
 	{
 		a_build.generation = generation;
@@ -174,7 +192,7 @@ namespace DX12Native
 		nextFence = signalValue;
 	}
 
-	bool AccelerationScene::BuildBottoms(Build& a_build, const std::vector<std::shared_ptr<const DX12::Shape>>& a_shapes)
+	bool AccelerationScene::BuildBottoms(Build& a_build, std::span<const std::shared_ptr<const DX12::Shape>> a_shapes)
 	{
 		ZoneScopedN("DX12::Acceleration::BuildBLAS");
 		const auto allocation = [&](uint64_t a_bytes, bool a_unorderedAccess) {
@@ -234,7 +252,7 @@ namespace DX12Native
 			return false;
 		}
 
-		a_build.sourceUpload = Buffer(batch.sourceBytes, D3D12_HEAP_TYPE_UPLOAD,
+		a_build.sourceUpload = BuildBuffer(batch.sourceBytes, D3D12_HEAP_TYPE_UPLOAD,
 			D3D12_RESOURCE_STATE_GENERIC_READ, L"DX12NativeScene::RigidGeometryUpload");
 		{
 			Util::NativeUploadMapping mapping(a_build.sourceUpload.get());
@@ -249,7 +267,7 @@ namespace DX12Native
 			}
 		}
 
-		a_build.scratch = Buffer(batch.scratchBytes, D3D12_HEAP_TYPE_DEFAULT,
+		a_build.scratch = BuildBuffer(batch.scratchBytes, D3D12_HEAP_TYPE_DEFAULT,
 			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::BLASScratch");
 		const auto results = Buffer(batch.resultBytes, D3D12_HEAP_TYPE_DEFAULT,
 			D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"DX12NativeScene::BLAS");
@@ -431,7 +449,7 @@ namespace DX12Native
 
 		top->vegetation = std::move(vegetation);
 		const uint64_t bytes = uint64_t(instances.size()) * sizeof(instances.front());
-		a_build.sourceUpload = Buffer(bytes, D3D12_HEAP_TYPE_UPLOAD,
+		a_build.sourceUpload = BuildBuffer(bytes, D3D12_HEAP_TYPE_UPLOAD,
 			D3D12_RESOURCE_STATE_GENERIC_READ, L"DX12NativeScene::InstanceUpload");
 		Util::WriteNativeUpload(a_build.sourceUpload.get(), instances.data(), size_t(bytes));
 
@@ -449,7 +467,7 @@ namespace DX12Native
 		top->tlasBytes = info.ResultDataMaxSizeInBytes;
 		top->acceleration = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
 			D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, L"DX12NativeScene::TLAS");
-		a_build.scratch = Buffer(info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
+		a_build.scratch = BuildBuffer(info.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
 			D3D12_RESOURCE_STATE_COMMON, L"DX12NativeScene::TLASScratch");
 		a_build.top = std::move(top);
 		Begin(a_build);
@@ -498,6 +516,15 @@ namespace DX12Native
 					published = build.top;
 				QueueCompaction(build);
 			}
+			if (illumination && build.generation == generation) {
+				const auto retain = [](auto& spare, auto& resource) {
+					if (resource && resource->GetDesc().Width <= kBottomBatchTransientBytes &&
+					    (!spare || spare->GetDesc().Width < resource->GetDesc().Width))
+						spare = std::move(resource);
+				};
+				retain(spareUpload, build.sourceUpload);
+				retain(spareScratch, build.scratch);
+			}
 			build = {};
 		}
 	}
@@ -507,6 +534,9 @@ namespace DX12Native
 		++generation;
 		target.reset();
 		bottoms.clear();
+		ReleaseReserve();
+		pendingBottoms.clear();
+		nextBottom = 0;
 		compactions.clear();
 		topStale = false;
 		published.reset();
@@ -553,12 +583,50 @@ namespace DX12Native
 			targetRevision = target->geometryRevision;
 			targetScope = scope;
 			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> wanted;
-			for (const auto& input : target->geometry)
-				if (input)
-					wanted.insert(input->mesh);
-			std::erase_if(bottoms, [&](const auto& pair) {
-				return !wanted.contains(pair.first);
-			});
+			if (illumination) {
+				pendingBottoms.clear();
+				nextBottom = 0;
+				wanted.reserve(target->geometry.size());
+				for (const auto& input : target->geometry) {
+					if (!input || !wanted.insert(input->mesh).second || bottoms.contains(input->mesh))
+						continue;
+					if (auto cached = recent.extract(input->mesh); !cached.empty())
+						bottoms.insert(std::move(cached));
+					else
+						pendingBottoms.push_back(input);
+				}
+				// One previous generation is enough for edge oscillation. Charge whole shared BLAS allocations.
+				recent.clear();
+				const auto freeBytes = VideoMemoryBudget::Query(device.get(), 0).effectiveBytes;
+				constexpr uint64_t kRecentBytes = 64 * VideoMemoryBudget::kMiB, kReserveFactor = 8;
+				auto remaining = std::min(kRecentBytes, freeBytes / kReserveFactor);
+				std::unordered_set<ID3D12Resource*> retained;
+				for (auto it = bottoms.begin(); it != bottoms.end();) {
+					if (wanted.contains(it->first)) {
+						++it;
+						continue;
+					}
+					const auto& bottom = *it->second;
+					const auto& shape = *bottom.shape;
+					const uint64_t cost = (retained.contains(bottom.acceleration.get()) ? 0 : bottom.acceleration->GetDesc().Width) +
+					                      shape.positions.size() * sizeof(float3) + shape.indices.size() * sizeof(uint32_t) + shape.ShadingBytes();
+					if (cost <= remaining) {
+						remaining -= cost;
+						retained.insert(bottom.acceleration.get());
+						recent.insert(bottoms.extract(it++));
+					} else {
+						it = bottoms.erase(it);
+					}
+				}
+				TracyPlot("DX12.Illumination.RetainedBLAS", int64_t(recent.size()));
+			} else {
+				for (const auto& input : target->geometry)
+					if (input)
+						wanted.insert(input->mesh);
+				std::erase_if(bottoms, [&](const auto& pair) {
+					return !wanted.contains(pair.first);
+				});
+			}
 			std::erase_if(compactions, [&](const Compaction& pending) {
 				return std::ranges::none_of(pending.sources, [&](const auto& source) { return IsLive(source); });
 			});
@@ -578,30 +646,49 @@ namespace DX12Native
 		if (!available)
 			return;
 		try {
-			std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> building, queued;
-			for (const auto& build : builds)
-				if (build.generation == generation)
-					for (const auto& bottom : build.bottomLevels)
-						building.insert(bottom->shape->mesh);
-			std::vector<std::shared_ptr<const DX12::Shape>> missing;
-			bool pending = false;
-			for (const auto& input : target->geometry) {
-				if (!input || bottoms.contains(input->mesh))
-					continue;
-				if (building.contains(input->mesh))
-					pending = true;
-				else if (queued.insert(input->mesh).second)
-					missing.push_back(input);
-			}
-			if (!missing.empty()) {
-				if (!BuildBottoms(*available, missing)) {
-					*available = {};
-					stalled = true;
+			if (illumination) {
+				const auto remaining = std::span(pendingBottoms).subspan(nextBottom);
+				TracyPlot("DX12.Illumination.MissingBLAS", int64_t(remaining.size()));
+				if (!remaining.empty()) {
+					constexpr size_t kMaxPlanned = 1024;
+					if (!BuildBottoms(*available, remaining.first(std::min(kMaxPlanned, remaining.size())))) {
+						*available = {};
+						stalled = true;
+					} else {
+						nextBottom += available->bottomLevels.size();
+					}
+					return;
 				}
-				return;
+				if (std::ranges::any_of(builds, [&](const auto& build) {
+						return build.generation == generation && !build.bottomLevels.empty() && build.compacted.empty();
+					}))
+					return;
+			} else {
+				std::unordered_set<Util::ContentHash::Hash128, DX12::MeshKeyHash> building, queued;
+				for (const auto& build : builds)
+					if (build.generation == generation)
+						for (const auto& bottom : build.bottomLevels)
+							building.insert(bottom->shape->mesh);
+				std::vector<std::shared_ptr<const DX12::Shape>> missing;
+				bool pending = false;
+				for (const auto& input : target->geometry) {
+					if (!input || bottoms.contains(input->mesh))
+						continue;
+					if (building.contains(input->mesh))
+						pending = true;
+					else if (queued.insert(input->mesh).second)
+						missing.push_back(input);
+				}
+				if (!missing.empty()) {
+					if (!BuildBottoms(*available, missing)) {
+						*available = {};
+						stalled = true;
+					}
+					return;
+				}
+				if (pending)
+					return;
 			}
-			if (pending)
-				return;
 			if (current) {
 				while (!compactions.empty()) {
 					const auto compaction = std::move(compactions.back());
@@ -627,6 +714,8 @@ namespace DX12Native
 				}
 			}
 		} catch (const AllocationDeferred&) {
+			if (illumination)
+				ReleaseReserve();
 			budgetDeferred = !current;
 			stalled = true;
 			if (!available->fence)

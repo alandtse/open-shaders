@@ -637,6 +637,16 @@ bool IsFullShading(PS_INPUT input)
 
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
+
+// Keep the full cluster count for LLFDEBUG, even where no lamp light reaches the grass.
+uint GrassLampCount(uint count, float3 visibility)
+{
+#		if defined(RAYTRACED_ILLUMINATION)
+	return any(visibility) ? count : 0u;
+#		else
+	return count;
+#		endif
+}
 #	endif
 
 #	include "Common/DirectionalShadow.hlsli"
@@ -975,7 +985,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			const float localContactVisibility = ScreenSpaceShadows::GetLocalContactShadow(input.HPosition.xy, viewPosition.z, eyeIndex);
 #					endif
 			const float3 lampVisibility = DirectLighting::LampVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
-			[loop] for (uint i = 0; i < lightCount; ++i)
+			const uint lampCount = GrassLampCount(lightCount, lampVisibility);
+			[loop] for (uint i = 0; i < lampCount; ++i)
 			{
 				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(LightLimitFix::GetLightIndex(lightOffset + i), eyeIndex);
 				if (LightLimitFix::IsLightIgnoredWithoutRoom(light))
@@ -1148,7 +1159,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float skylightingShadowVisibility = 1.0;
 #			endif
 
-	// Exclude TruePBR textures from the atlas test to avoid false positives.
+	// Physical grass always uses the full texture for both alpha coverage and colour.
 	const bool pbr = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GrassPBR) != 0;
 #			ifdef GRASS_OPTIMIZATIONS
 #				if defined(RENDER_DEPTH)
@@ -1193,7 +1204,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #				endif
 
+#				if defined(RAYTRACED_ILLUMINATION)
+	baseColor.xyz = pbr ? Color::LinearToPBRMaterial(Color::Albedo(Color::DiffuseToWorking(baseColor.xyz, true))) : Color::Diffuse(baseColor.xyz);
+#				else
 	baseColor.xyz = Color::Diffuse(baseColor.xyz);
+#				endif
 
 	if (SharedData::lodBlendingSettings.DisableTerrainVertexColors)
 		input.Color.xyz = 1;
@@ -1257,8 +1272,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	baseColor.xyz *= input.GrassMeta.y;
 #				endif
 
-	float3 vertexColor = Color::AuthoredColor(input.Color.xyz);
 	float vertexAO = max(max(input.Color.r, input.Color.g), input.Color.b);
+#				if defined(RAYTRACED_ILLUMINATION)
+	float3 vertexColor = Color::AuthoredColor(pbr ? input.Color.xyz / max(vertexAO, EPSILON_DIVISION) : input.Color.xyz);
+#				else
+	float3 vertexColor = Color::AuthoredColor(input.Color.xyz);
+#				endif
 
 	const bool hasSubsurface = SharedData::grassLightingSettings.EnableNewLightingModel && SharedData::grassLightingSettings.SubsurfaceScatteringAmount > 0.0;
 	const float grassOpacity = 1.0 - 0.5 * saturate(SharedData::grassLightingSettings.SubsurfaceScatteringAmount);
@@ -1432,7 +1451,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #					endif
 
 			const float3 lampVisibility = DirectLighting::LampVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
-			[loop] for (uint i = 0; i < lightCount; i++)
+			const uint lampCount = GrassLampCount(lightCount, lampVisibility);
+			[loop] for (uint i = 0; i < lampCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
 				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
@@ -1595,7 +1615,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				else
 	psout.Reflectance = float4(reflectance, 1);
 #				endif
+#				if defined(RAYTRACED_ILLUMINATION)
+	psout.Albedo = float4(pbr ? albedo : diffuseLobeWeight, 1);
+#				else
 	psout.Albedo = float4(diffuseLobeWeight, 1);
+#				endif
 	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(normalVS), 1.0 - outputRoughness, 1);
 
 	psout.Specular = float4(specularColor, 1);
@@ -1603,6 +1627,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				if defined(SCREEN_SPACE_PHYSICAL_PARTICLES)
 	if (VegetationMotion::InMarkerRange(input.WorldPosition))
 		psout.Masks.y = VegetationMotion::Marker;
+#				endif
+#				if defined(RAYTRACED_ILLUMINATION)
+	if (pbr) {
+		float film = wetAmount;
+#					if defined(WETNESS_EFFECTS)
+		film = max(film, wetnessState.glossinessSpecular);
+#					endif
+		psout.Masks.y = (psout.Masks.y == VegetationMotion::Marker ? kIlluminationVegetationMask : kIlluminationDryMask) + saturate(film);
+	}
 #				endif
 	psout.Masks2 = float4(1.0 - vertexAO, NeuralRenderingCategory::Encode(NeuralRenderingCategory::Foliage), 0, 0);
 #			endif
@@ -1639,6 +1672,11 @@ PS_OUTPUT main(PS_INPUT input)
 	psout.PS.w = diffuseAlpha;
 #		else
 	float4 baseColor = TexBaseSampler.SampleBias(SampBaseSampler, input.TexCoord.xy, SharedData::MipBias);
+#			if defined(RAYTRACED_ILLUMINATION)
+	const bool pbr = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::GrassPBR) != 0;
+	if (pbr)
+		baseColor.xyz = Color::LinearToPBRMaterial(Color::Albedo(Color::DiffuseToWorking(baseColor.xyz, true)));
+#			endif
 #			if defined(DO_ALPHA_TEST)
 	const float diffuseAlpha = input.Color.w * baseColor.w;
 	if ((diffuseAlpha - AlphaTestRefRS) < 0)
@@ -1704,7 +1742,8 @@ PS_OUTPUT main(PS_INPUT input)
 #				endif
 
 			const float3 lampVisibility = DirectLighting::LampVisibility(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz);
-			[loop] for (uint i = 0; i < lightCount; i++)
+			const uint lampCount = GrassLampCount(lightCount, lampVisibility);
+			[loop] for (uint i = 0; i < lampCount; i++)
 			{
 				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
 				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
@@ -1825,6 +1864,10 @@ PS_OUTPUT main(PS_INPUT input)
 #			if defined(SCREEN_SPACE_PHYSICAL_PARTICLES)
 	if (VegetationMotion::InMarkerRange(input.WorldPosition))
 		psout.Masks.y = VegetationMotion::Marker;
+#			endif
+#			if defined(RAYTRACED_ILLUMINATION)
+	if (pbr)
+		psout.Masks.y = psout.Masks.y == VegetationMotion::Marker ? kIlluminationVegetationMask : kIlluminationDryMask;
 #			endif
 	psout.Masks2 = float4(0, NeuralRenderingCategory::Encode(NeuralRenderingCategory::Foliage), 0, 0);
 #		endif

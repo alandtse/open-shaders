@@ -19,16 +19,19 @@ namespace DX12Native
 		constexpr UINT kIdentifierBytes = D3D12_SHADER_IDENTIFIER_SIZE_IN_BYTES;
 		constexpr UINT kBouncePayloadBytes = sizeof(float) * (1 + 2 + 9) + sizeof(uint32_t) * 2;
 		constexpr UINT kVisibilityPayloadBytes = sizeof(float) + sizeof(uint32_t) * 2;
+		constexpr UINT kPrimaryPayloadBytes = kVisibilityPayloadBytes + 3 * sizeof(uint32_t);
 		constexpr UINT kTriangleAttributeBytes = sizeof(float) * 2;
 		constexpr UINT kRayDepth = 1;
 		enum Record : size_t
 		{
 			Generation,
 			Miss,
+			DistanceMiss,
 			HitGroup,
+			DistanceGroup,
 			RecordCount
 		};
-		constexpr std::array<const wchar_t*, RecordCount> kNames{ L"IlluminationRayGen", L"IlluminationMiss", L"IlluminationHitGroup" };
+		constexpr std::array<const wchar_t*, RecordCount> kNames{ L"IlluminationRayGen", L"IlluminationMiss", L"DistanceMiss", L"IlluminationHitGroup", L"DistanceGroup" };
 	}
 
 	struct IlluminationPipeline::State
@@ -37,6 +40,7 @@ namespace DX12Native
 		winrt::com_ptr<ID3D12StateObject> state;
 		winrt::com_ptr<ID3D12Resource> table;
 
+		UINT tableBytes = kIdentifierBytes;
 		void Initialize(ID3D12Device* device, ID3D12RootSignature* root, Program program);
 	};
 
@@ -55,8 +59,16 @@ namespace DX12Native
 		const bool indirect = program == Program::Indirect;
 		group->SetAnyHitShaderImport(L"IlluminationAnyHit");
 		group->SetClosestHitShaderImport(L"IlluminationClosestHit");
+		if (indirect) {
+			auto distance = description.CreateSubobject<CD3DX12_HIT_GROUP_SUBOBJECT>();
+			distance->SetHitGroupExport(kNames[DistanceGroup]);
+			distance->SetHitGroupType(D3D12_HIT_GROUP_TYPE_TRIANGLES);
+			distance->SetAnyHitShaderImport(L"DistanceAnyHit");
+			distance->SetClosestHitShaderImport(L"DistanceClosestHit");
+			tableBytes = 2 * kRecordStride;
+		}
 		description.CreateSubobject<CD3DX12_GLOBAL_ROOT_SIGNATURE_SUBOBJECT>()->SetRootSignature(root);
-		description.CreateSubobject<CD3DX12_RAYTRACING_SHADER_CONFIG_SUBOBJECT>()->Config(indirect ? kBouncePayloadBytes : kVisibilityPayloadBytes, kTriangleAttributeBytes);
+		description.CreateSubobject<CD3DX12_RAYTRACING_SHADER_CONFIG_SUBOBJECT>()->Config(indirect ? kBouncePayloadBytes : (program == Program::Shadow ? kPrimaryPayloadBytes : kVisibilityPayloadBytes), kTriangleAttributeBytes);
 		description.CreateSubobject<CD3DX12_RAYTRACING_PIPELINE_CONFIG_SUBOBJECT>()->Config(kRayDepth);
 		DX::ThrowIfFailed(dxr->CreateStateObject(description, IID_PPV_ARGS(state.put())));
 		state->SetName(L"RaytracedIllumination::Pipeline");
@@ -65,6 +77,8 @@ namespace DX12Native
 		DX::ThrowIfFailed(state->QueryInterface(IID_PPV_ARGS(properties.put())));
 		std::array<std::byte, RecordCount * kRecordStride> records{};
 		for (size_t i = 0; i < kNames.size(); ++i) {
+			if (!indirect && (i == DistanceMiss || i == DistanceGroup))
+				continue;
 			const auto* identifier = properties->GetShaderIdentifier(kNames[i]);
 			if (!identifier)
 				throw std::runtime_error("Missing illumination shader identifier");
@@ -115,8 +129,8 @@ namespace DX12Native
 		const auto address = active->table->GetGPUVirtualAddress();
 		D3D12_DISPATCH_RAYS_DESC rays{};
 		rays.RayGenerationShaderRecord = { address + Generation * kRecordStride, kIdentifierBytes };
-		rays.MissShaderTable = { address + Miss * kRecordStride, kIdentifierBytes, kIdentifierBytes };
-		rays.HitGroupTable = { address + HitGroup * kRecordStride, kIdentifierBytes, kIdentifierBytes };
+		rays.MissShaderTable = { address + Miss * kRecordStride, active->tableBytes, active->tableBytes == kIdentifierBytes ? kIdentifierBytes : kRecordStride };
+		rays.HitGroupTable = { address + HitGroup * kRecordStride, active->tableBytes, active->tableBytes == kIdentifierBytes ? kIdentifierBytes : kRecordStride };
 		rays.Width = width;
 		rays.Height = height;
 		rays.Depth = planes;

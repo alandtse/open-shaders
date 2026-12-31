@@ -29,6 +29,26 @@ namespace NativeLLF::DeliveryPolicy
 		return { uint32_t(first), uint32_t(rangeEnd), previous.size() == next.size() && first == next.size() };
 	}
 
+	/** @brief Include changed gains and restore records that are no longer lit by a flame. */
+	template <class Gain>
+	DirtyRange UpdateGains(DirtyRange dirty, std::span<float> resident, Gain gain)
+	{
+		for (uint32_t i = 0; i < resident.size(); ++i) {
+			const float next = gain(i);
+			if (next == resident[i])
+				continue;
+			resident[i] = next;
+			if (dirty.first == dirty.last)
+				dirty = { i, i + 1, false };
+			else {
+				dirty.first = std::min(dirty.first, i);
+				dirty.last = std::max(dirty.last, i + 1);
+				dirty.identical = false;
+			}
+		}
+		return dirty;
+	}
+
 	/** @brief Returns the dirty range when the resident buffer matches, otherwise the full range. */
 	constexpr DirtyRange UploadRange(uint64_t resident, uint64_t previous, uint32_t count, DirtyRange dirty)
 	{
