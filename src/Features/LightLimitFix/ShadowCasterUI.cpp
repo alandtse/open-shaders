@@ -1996,13 +1996,7 @@ namespace ShadowCasterManager
 				static char redrawIntervalErr[256] = {};
 				static char redrawBudgetBuf[512];
 				static char redrawBudgetErr[256] = {};
-				static bool formulaBufsInited = false;
-				if (!formulaBufsInited) {
-					snprintf(scoreBuf, sizeof(scoreBuf), "%s", settings.ScoreFormula.c_str());
-					snprintf(redrawIntervalBuf, sizeof(redrawIntervalBuf), "%s", settings.RedrawIntervalFormula.c_str());
-					snprintf(redrawBudgetBuf, sizeof(redrawBudgetBuf), "%s", settings.RedrawBudgetFormula.c_str());
-					formulaBufsInited = true;
-				}
+				static std::string shownScore, shownRedrawInterval, shownRedrawBudget;
 
 				// Shipped defaults for the per-field Reset buttons, sourced from
 				// the Settings member initializers so they can't drift.
@@ -2010,7 +2004,7 @@ namespace ShadowCasterManager
 
 				// Helper lambda: validate, apply live, revert buffer on error.
 				auto applyFormula = [](const char* label, char* buf, size_t bufSize,
-										std::string& settingStr, char* errBuf, size_t errBufSize,
+										std::string& settingStr, std::string& shown, char* errBuf, size_t errBufSize,
 										std::unique_ptr<FormulaHelper>& helper,
 										const char* tooltip, const std::string& defaultStr) {
 					auto reparse = [&]() {
@@ -2021,6 +2015,9 @@ namespace ShadowCasterManager
 							helper->Parse(settingStr);
 						}
 					};
+					auto showParseError = [&](const std::string& err) {
+						snprintf(errBuf, errBufSize, T(TKEY("parse_error"), "Parse error: %s"), err.c_str());
+					};
 					ImGui::InputText(label, buf, bufSize);
 					if (ImGui::IsItemDeactivatedAfterEdit()) {
 						std::string err;
@@ -2029,9 +2026,17 @@ namespace ShadowCasterManager
 							errBuf[0] = '\0';
 							reparse();
 						} else {
-							snprintf(errBuf, errBufSize, T(TKEY("parse_error"), "Parse error: %s"), err.c_str());
+							showParseError(err);
 							snprintf(buf, bufSize, "%s", settingStr.c_str());
 						}
+						shown = settingStr;
+					} else if (shown != settingStr && !ImGui::IsItemActive()) {
+						// Settings also change outside this editor; refilling a focused box makes ImGui commit its old text on blur.
+						shown = settingStr;
+						snprintf(buf, bufSize, "%s", settingStr.c_str());
+						errBuf[0] = '\0';
+						if (std::string err; !settingStr.empty() && !FormulaHelper::Validate(settingStr, err))
+							showParseError(err);
 					}
 					if (ImGui::IsItemHovered())
 						ImGui::SetTooltip("%s", tooltip);
@@ -2039,8 +2044,6 @@ namespace ShadowCasterManager
 					ImGui::PushID(label);
 					if (ImGui::SmallButton(T(TKEY("formula_reset"), "Reset")) && settingStr != defaultStr) {
 						settingStr = defaultStr;
-						snprintf(buf, bufSize, "%s", settingStr.c_str());
-						errBuf[0] = '\0';
 						reparse();
 					}
 					if (ImGui::IsItemHovered())
@@ -2051,16 +2054,16 @@ namespace ShadowCasterManager
 				};
 
 				applyFormula(T(TKEY("formula_score"), "Score"), scoreBuf, sizeof(scoreBuf),
-					settings.ScoreFormula, scoreErr, sizeof(scoreErr), s_formulaScore,
+					settings.ScoreFormula, shownScore, scoreErr, sizeof(scoreErr), s_formulaScore,
 					T(TKEY("formula_score_tooltip"), "Light priority scoring formula. Higher score = more likely to get a shadow slot."),
 					kFormulaDefaults.ScoreFormula);
 
 				applyFormula(T(TKEY("formula_redraw_interval"), "Redraw Interval"), redrawIntervalBuf, sizeof(redrawIntervalBuf),
-					settings.RedrawIntervalFormula, redrawIntervalErr, sizeof(redrawIntervalErr), s_formulaRedrawInterval,
+					settings.RedrawIntervalFormula, shownRedrawInterval, redrawIntervalErr, sizeof(redrawIntervalErr), s_formulaRedrawInterval,
 					T(TKEY("formula_redraw_interval_tooltip"), "Per-light redraw interval formula. Higher = less frequent shadow map updates."),
 					kFormulaDefaults.RedrawIntervalFormula);
 				applyFormula(T(TKEY("formula_redraw_budget"), "Redraw Budget"), redrawBudgetBuf, sizeof(redrawBudgetBuf),
-					settings.RedrawBudgetFormula, redrawBudgetErr, sizeof(redrawBudgetErr), s_formulaRedrawBudget,
+					settings.RedrawBudgetFormula, shownRedrawBudget, redrawBudgetErr, sizeof(redrawBudgetErr), s_formulaRedrawBudget,
 					T(TKEY("formula_redraw_budget_tooltip"), "Per-frame redraw budget formula (ms). Empty = use the Redraw Budget (ms) slider value."),
 					kFormulaDefaults.RedrawBudgetFormula);
 
