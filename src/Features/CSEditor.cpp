@@ -81,10 +81,15 @@ void CSEditor::EnsureDataLoaded()
 	EnsureWeatherListLoaded();
 }
 
+bool CSEditor::CanOpenEditorWindow()
+{
+	return globals::features::csEditor.loaded && EditorWindow::CanBeOpen();
+}
+
 void CSEditor::OpenEditorWindow()
 {
 	auto* editorWindow = EditorWindow::GetSingleton();
-	if (!editorWindow->open && EditorWindow::IsOpeningBlocked()) {
+	if (!editorWindow->open && (!globals::features::csEditor.loaded || EditorWindow::IsOpeningBlocked())) {
 		editorWindow->WarnOpeningBlocked();
 		return;
 	}
@@ -102,7 +107,7 @@ void CSEditor::ToggleEditorWindow()
 	if (!editorWindow)
 		return;
 
-	if (!editorWindow->open && EditorWindow::IsOpeningBlocked()) {
+	if (!editorWindow->open && (!globals::features::csEditor.loaded || EditorWindow::IsOpeningBlocked())) {
 		editorWindow->WarnOpeningBlocked();
 		return;
 	}
@@ -159,7 +164,7 @@ void CSEditor::DrawSettings()
 
 void CSEditor::DrawLauncherButton()
 {
-	const bool canOpen = loaded && EditorWindow::CanBeOpen();
+	const bool canOpen = CanOpenEditorWindow();
 	ImGui::BeginDisabled(!canOpen);
 	ImGui::PushStyleVar(ImGuiStyleVar_ButtonTextAlign, ImVec2(0.5f, 0.5f));
 	if (Util::Button(T(TKEY("open_editor"), "Open OS Editor"), { -1, 0 }))

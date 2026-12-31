@@ -46,6 +46,8 @@ public:
 	virtual void Prepass() override;
 	void GameReset() override;
 
+	/** @brief Whether the editor has its data and the game is in a state to show it. */
+	static bool CanOpenEditorWindow();
 	static void OpenEditorWindow();
 	static void ToggleEditorWindow();
 

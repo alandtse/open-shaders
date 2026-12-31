@@ -2666,7 +2666,9 @@ bool EditorWindow::IsOpeningBlocked()
 
 void EditorWindow::WarnOpeningBlocked()
 {
-	const std::string message = T(TKEY("open_blocked"), "Wait! You cannot open the editor in a loading screen or menu.");
+	const std::string message = globals::features::csEditor.loaded ?
+	                                T(TKEY("open_blocked"), "Wait! You cannot open the editor in a loading screen or menu.") :
+	                                T("feature.cs_editor.open_editor_not_loaded_tooltip", "OS Editor is not loaded.");
 	// A repeated hotkey press while the card is still up would only stack copies of it.
 	Util::Notifications::ShowOnce(message, Util::Colors::GetWarning());
 }
