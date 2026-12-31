@@ -38,11 +38,12 @@ namespace ScreenSpacePhysicalParticles
 			const UINT indexBytes = format == DXGI_FORMAT_R16_UINT ? 2 : 4;
 			const uint64_t first = uint64_t(offset) + uint64_t(start) * indexBytes, bytes = uint64_t(count) * indexBytes;
 			auto desc = drawGeometry->GetGeometryRuntimeData().vertexDesc;
-			auto* dynamicShape = drawGeometry->AsDynamicTriShape();
+			const bool capturable = topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST &&
+			                        first + bytes <= id.ByteWidth && vd.ByteWidth <= 64 * 1024 * 1024 && bytes <= 16 * 1024 * 1024;
+			auto* dynamicShape = capturable ? drawGeometry->AsDynamicTriShape() : nullptr;
 			auto dynamicPositions = dynamicShape ? Util::ReadDynamicPositions(*dynamicShape) : std::vector<std::array<float, 3>>{};
-			const UINT positionBytes = dynamicPositions.empty() ? Util::VertexPositionBytes(desc, stride) : 0;
-			if (topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && (positionBytes || !dynamicPositions.empty()) &&
-				first + bytes <= id.ByteWidth && vd.ByteWidth <= 64 * 1024 * 1024 && bytes <= 16 * 1024 * 1024) {
+			const UINT positionBytes = dynamicPositions.empty() && desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX) ? Util::VertexPositionBytes(desc, stride) : 0;
+			if (capturable && (positionBytes || !dynamicPositions.empty())) {
 				DrawRange draw;
 				draw.indices = indices;
 				draw.offset = offset;
