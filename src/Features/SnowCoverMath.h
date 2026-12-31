@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace SnowCoverMath
 {
@@ -32,4 +33,21 @@ namespace SnowCoverMath
 			snow = std::min(snow + hours * meltSpeed, 0.0f);
 		return std::clamp(snow, -MaxWeatherAccumulation, MaxWeatherAccumulation);
 	}
+
+	/** @brief Weather snow of one worldspace; hours in which it was not advanced count with the weather met on return. */
+	struct WeatherSnow
+	{
+		float amount = 0.0f;
+		float lastHours = -1.0f;
+		uint32_t worldspace = 0;
+
+		void Advance(uint32_t currentWorldspace, float hours, bool snowing, bool raining, float snowSpeed, float meltSpeed)
+		{
+			if (worldspace != currentWorldspace)
+				*this = { .worldspace = currentWorldspace };
+			const float elapsed = lastHours >= 0.0f ? std::max(0.0f, hours - lastHours) : 0.0f;
+			lastHours = hours;
+			amount = Accumulate(amount, elapsed, snowing, raining, snowSpeed, meltSpeed);
+		}
+	};
 }

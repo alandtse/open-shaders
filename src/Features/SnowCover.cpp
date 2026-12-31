@@ -67,7 +67,11 @@ void SnowCover::UpdateFrame()
 	bool snowing = false;
 	bool raining = false;
 	snowingDensity = 0.0f;
-	if (wsettings.EnableSnowCover && texturesLoaded && !Util::IsInterior()) {
+	const bool exterior = wsettings.EnableSnowCover && texturesLoaded && !Util::IsInterior();
+	const RE::TESWorldSpace* skyWorldspace = nullptr;
+	if (exterior) {
+		if (const auto* player = globals::game::player)
+			skyWorldspace = Util::GetSkyWorldspace(player->GetWorldspace());
 		if (auto* sky = globals::game::sky) {
 			if (auto* weather = sky->currentWeather) {
 				snowing = weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kSnow);
@@ -77,14 +81,12 @@ void SnowCover::UpdateFrame()
 		}
 	}
 	if (auto* calendar = globals::game::calendar) {
-		const float hours = calendar->GetHoursPassed();
-		const float elapsed = lastGameHours >= 0.0f ? std::max(0.0f, hours - lastGameHours) : 0.0f;
-		lastGameHours = hours;
-		timeSnowing = SnowCoverMath::Accumulate(timeSnowing, elapsed, snowing, raining, snowingSpeed, meltingSpeed);
+		if (skyWorldspace)
+			weatherSnow.Advance(skyWorldspace->GetFormID(), calendar->GetHoursPassed(), snowing, raining, snowingSpeed, meltingSpeed);
 		perFrame.Month = Util::GetFractionalGameMonth(*calendar);
 	}
 	perFrame.SeasonalAltitude = SnowCoverMath::SeasonalAltitude(perFrame.Month, MaxSummerMonth, MaxWinterMonth, SummerHeightOffset, WinterHeightOffset);
-	perFrame.TimeSnowing = timeSnowing;
+	perFrame.TimeSnowing = exterior ? weatherSnow.amount : 0.0f;
 	perFrame.SnowingDensity = snowingDensity;
 	perFrame.settings = settings;
 	perFrame.wsettings = wsettings;
@@ -188,6 +190,7 @@ void SnowCover::Reset()
 	if (active.load(std::memory_order_relaxed) == requested)
 		return;
 	active.store(requested, std::memory_order_relaxed);
+	weatherSnow = {};
 	ResetRuntimeState();
 	if (requested) {
 		LoadGeometryLists();
@@ -198,6 +201,8 @@ void SnowCover::Reset()
 
 void SnowCover::OnSceneTransitionReset(bool opening)
 {
+	if (gameReset.exchange(false, std::memory_order_relaxed))
+		weatherSnow = {};
 	if (!opening)
 		return;
 	lastWorldspace.clear();
@@ -206,8 +211,6 @@ void SnowCover::OnSceneTransitionReset(bool opening)
 
 void SnowCover::ResetRuntimeState()
 {
-	lastGameHours = -1.0f;
-	timeSnowing = 0.0f;
 	perFrame = {};
 	frame = {};
 	trackedFires.clear();
@@ -842,7 +845,7 @@ float SnowCover::SnowAmountAt(const RE::NiPoint3& a_position) const
 		return 0.0f;
 	const float map = snowMap.Sample(a_position.x * wsettings.mapScale.x + wsettings.mapOffset.x, a_position.y * wsettings.mapScale.y + wsettings.mapOffset.y);
 	const float environment = (a_position.z - settings.SnowHeightOffset + (map - 0.5f) * wsettings.mapZscale + perFrame.SeasonalAltitude) / wsettings.BlendSmoothness;
-	const float weather = timeSnowing * timeSnowing * timeSnowing * std::max(500.0f, snowingDensity) / 500.0f;
+	const float weather = perFrame.TimeSnowing * perFrame.TimeSnowing * perFrame.TimeSnowing * std::max(500.0f, snowingDensity) / 500.0f;
 	return std::clamp(std::max(environment, weather), 0.0f, 1.0f);
 }
 
