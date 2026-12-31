@@ -458,6 +458,7 @@ PixelOutput PSMain(VertexOutput input)
 	material.BaseColor = PhysicalBloodColor(diffuseSample.rgb) * reliefAmbient;
 	material.Roughness = roughness;
 	material.F0 = PhysicalBloodF0;
+	material.DirectSpecularEnergyCompensation = BRDF::GGXEnergyCompensation(roughness, PBR::GetDirectSpecularNdotV(dot(normal, viewDirection)), material.F0);
 	material.AO = 1.0f;
 
 	DirectLightingOutput directLighting = (DirectLightingOutput)0;
