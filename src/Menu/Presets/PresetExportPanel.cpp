@@ -89,7 +89,7 @@ namespace
 	PresetExportInfo form;
 	std::string presetTags;
 	std::string requiredPlugins;
-	SceneSettingsManager::PresetMetadata filledFrom;  // The pack whose texts stand in the form
+	SceneSettingsManager::PresetMetadata filledFrom;  // What the last pack filled in; a text the player had typed is not in it
 	std::vector<std::filesystem::path> collidingFiles;
 	std::string pickerSearch;
 
@@ -401,14 +401,23 @@ namespace
 	/** @brief Fills empty fields from an existing preset and adopts its artwork, dropping any pending picks. */
 	void PrefillFromExisting(const SceneSettingsManager::PresetMetadata& meta)
 	{
+		filledFrom = meta;
 		if (form.author.empty())
 			form.author = meta.author;
+		else
+			filledFrom.author.clear();
 		if (form.description.empty())
 			form.description = meta.description;
+		else
+			filledFrom.description.clear();
 		if (presetTags.empty())
 			presetTags = JoinList(meta.tags);
+		else
+			filledFrom.tags.clear();
 		if (requiredPlugins.empty())
 			requiredPlugins = JoinList(meta.requiredPlugins);
+		else
+			filledFrom.requiredPlugins.clear();
 		if (!meta.version.empty())
 			form.version = meta.version;
 		if (!meta.csVersion.empty())
@@ -428,7 +437,6 @@ namespace
 		form.logoSource.clear();
 		form.coverSource.clear();
 		form.screenshotSources.clear();
-		filledFrom = meta;
 	}
 
 	/** @brief Prefills from the pack the typed name targets, when one exists on disk. */
