@@ -191,6 +191,7 @@ namespace ShadowCasterManager
 		RE::NiMatrix3 rotate;
 		float radius{ 0.0f };
 		float fade{ 0.0f };
+		bool fadedOut{ true };
 		bool hidden{ false };
 		bool dynamic{ false };
 		bool portalStrict{ false };

@@ -275,8 +275,8 @@ namespace Color
 
 		float3 Decode(float3 color, float scaling = 10000.f)
 		{
-			float3 e_m12 = pow(color, 1.f / M2);
-			float3 out_color = pow(max(0, e_m12 - C1) / (C2 - C3 * e_m12), 1.f / M1);
+			float3 e_m12 = pow(max(0.0, color), 1.f / M2);
+			float3 out_color = pow(max(0.0, (e_m12 - C1) / (C2 - C3 * e_m12)), 1.f / M1);
 			return out_color * (10000.f / scaling);
 		}
 

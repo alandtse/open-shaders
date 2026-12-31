@@ -749,7 +749,8 @@ namespace
 				issues.push_back(FeatureIssueToJson(issue));
 			return json{
 				{ "featureIssues", issues },
-				{ "hasIssues", FeatureIssues::HasFeatureIssues() },
+				{ "presetNotices", FeatureIssues::GetPresetNoticeMessages() },
+				{ "hasIssues", !FeatureIssues::GetFeatureIssues().empty() },
 				{ "hasObsoleteShaderModifyingFeatures", FeatureIssues::HasObsoleteShaderModifyingFeatures() },
 				{ "hasPotentialShaderModifyingFeatures", FeatureIssues::HasPotentialShaderModifyingFeatures() },
 			};

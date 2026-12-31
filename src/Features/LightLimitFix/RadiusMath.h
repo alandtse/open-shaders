@@ -21,6 +21,7 @@ namespace ISLMath
 	inline constexpr float kLuminanceGreen = 0.59f;
 	inline constexpr float kLuminanceBlue = 0.11f;
 
+	inline constexpr float InverseSquareFadeScale = 4.0f;  // Rendered intensity of an inverse-square light per unit of fade
 	inline constexpr float DefaultCutoff = 0.05f;
 	inline constexpr float DefaultShadowCasterCutoff = 0.022f;
 

@@ -326,17 +326,20 @@ void HomePageRenderer::RenderHomePage()
 		ImGui::SetCursorPosX(titleX);
 
 		const auto featureIssues = IssuesPageRenderer::GetFeatureIssueCount();
+		const auto presetNotices = IssuesPageRenderer::GetPresetNoticeCount();
 		const auto constraints = IssuesPageRenderer::GetConstraintCount();
 		const auto integrityIssues = IssuesPageRenderer::GetIntegrityIssueCount();
 		auto* cache = globals::shaderCache;
-		const bool needsAttention = featureIssues > 0 || constraints > 0 || integrityIssues > 0 || cache->GetFailedTasks() > 0 || cache->IsDiskCacheHeld() || cache->HasFeatureSetChanges() ||
-		                            cache->GetWrongRuntimeCache() != Util::CacheInvalidation::CacheRuntime::Unknown;
+		const bool hasProblems = featureIssues > 0 || constraints > 0 || integrityIssues > 0 || cache->GetFailedTasks() > 0 || cache->IsDiskCacheHeld() || cache->HasFeatureSetChanges() ||
+		                         cache->GetWrongRuntimeCache() != Util::CacheInvalidation::CacheRuntime::Unknown;
+		const bool needsAttention = hasProblems || presetNotices > 0;
 		const char* status = needsAttention ? T("menu.home.needs_attention", "Needs attention") : T("menu.home.no_issues", "No issues detected");
 		{
 			const float buttonX = titleTextStart - LeadingTextInset(status) - ImGui::GetStyle().FramePadding.x + ThemeManager::Constants::HOME_STATUS_TEXT_OFFSET_PIXELS;
 			ImGui::SetCursorPosX(ImGui::GetCursorPosX() + buttonX - ImGui::GetCursorScreenPos().x);
 			auto statusStyle = Util::TransparentIconButtonStyle();
-			ImGui::PushStyleColor(ImGuiCol_Text, needsAttention ? Util::Colors::GetError() : Util::Colors::GetSuccess());
+			ImGui::PushStyleColor(ImGuiCol_Text, hasProblems ? Util::Colors::GetError() : needsAttention ? Util::Colors::GetWarning() :
+																										   Util::Colors::GetSuccess());
 			const bool clicked = Util::LabeledButton("##Attention", Icons::TI(needsAttention ? MenuIcons::kIssues : ICON_TI_CIRCLE_CHECK), status, ImVec2(0, 0), true);
 			ImGui::PopStyleColor();
 			if (clicked || attentionRequested)
@@ -412,6 +415,16 @@ void HomePageRenderer::RenderHomePage()
 			if (featureIssues > 0) {
 				BrowserUI::HelpMarkerRight(FeatureIssues::GetCleanupGuide().c_str());
 				FeatureIssues::DrawFeatureIssuesUI();
+			}
+			if (presetNotices > 0) {
+				ImGui::TextColored(Util::Colors::GetWarning(), "%s",
+					I18n::GetSingleton()->Format("menu.home.preset_notices", { { "count", std::to_string(presetNotices) } }, "Preset notices: {count}").c_str());
+				const char* dismiss = T("menu.home.preset_notices_dismiss", "Dismiss");
+				BrowserUI::RightAlign(ImGui::CalcTextSize(dismiss).x);
+				const bool dismissed = BrowserUI::Link("##DismissPresetNotices", dismiss);
+				FeatureIssues::DrawPresetNotices();
+				if (dismissed)
+					FeatureIssues::DismissPresetNotices();
 			}
 			if (cache->GetFailedTasks() > 0)
 				ImGui::TextWrapped("%s", T("menu.home.shader_failure_hint", "Some shaders failed to compile. Open Shaders & Cache for details and check the game log."));

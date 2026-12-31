@@ -89,6 +89,7 @@ namespace Permutation
 		static const uint GrassPBR = (1 << 13);
 		static const uint WaterFlowmapAtlas = (1 << 15);
 		static const uint HairNormalFlow = (1 << 16);
+		static const uint LeafCards = (1 << 17);
 		// Fork-only flags reserve the high end so upstream's next sequential flag never collides.
 		static const uint TreeBend = (1u << 28);
 		static const uint IsEye = (1u << 31);

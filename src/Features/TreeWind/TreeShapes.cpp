@@ -8,11 +8,14 @@
 #include "Globals.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/VertexView.h"
 
 namespace TreeShapes
 {
 	namespace
 	{
+		using Util::VertexView;
+
 		// A tall LOD pine in world units sways at scale 1
 		constexpr float kReferenceTreeHeight = 1600.0f;
 		// Crown vertices sit within this many model units (at LOD4 scale) of their trunk
@@ -94,37 +97,6 @@ namespace TreeShapes
 		int PairCellOf(float a_value)
 		{
 			return static_cast<int>(std::floor(a_value / kPairDistance));
-		}
-
-		struct VertexView
-		{
-			const uint8_t* raw = nullptr;
-			uint32_t stride = 0;
-			uint32_t count = 0;
-			const void* vertexBuffer = nullptr;
-
-			RE::NiPoint3 operator()(uint32_t a_index) const
-			{
-				const auto* f = reinterpret_cast<const float*>(raw + static_cast<size_t>(a_index) * stride);
-				return { f[0], f[1], f[2] };
-			}
-		};
-
-		bool GetVertices(RE::BSGeometry* a_geometry, VertexView& a_out)
-		{
-			auto rendererData = a_geometry->GetGeometryRuntimeData().rendererData;
-			auto triShape = a_geometry->AsTriShape();
-			if (!rendererData || !rendererData->rawVertexData || !rendererData->vertexBuffer || !triShape)
-				return false;
-
-			// Positions must be full-precision float4 at offset 0
-			auto& desc = rendererData->vertexDesc;
-			const uint32_t stride = desc.GetSize();
-			if (stride < 16 || desc.GetAttributeOffset(RE::BSGraphics::Vertex::Attribute::VA_TEXCOORD0) != 16)
-				return false;
-
-			a_out = { rendererData->rawVertexData, stride, triShape->GetTrishapeRuntimeData().vertexCount, rendererData->vertexBuffer };
-			return a_out.count > 0;
 		}
 
 		// The build thread works on its own copy: the engine frees its CPU copies when the shape unloads
@@ -507,7 +479,7 @@ namespace TreeShapes
 	{
 		Job job;
 		VertexView vertices;
-		if (!GetVertices(a_geometry, vertices))
+		if (!Util::GetVertices(a_geometry, vertices))
 			return job;
 
 		const bool streaming = a_source == BuildSource::Stream;
@@ -558,7 +530,7 @@ namespace TreeShapes
 	ID3D11ShaderResourceView* BendWeights::Get(RE::BSGeometry* a_geometry, Kind a_kind, bool a_treeModSupport)
 	{
 		VertexView vertices;
-		if (!a_geometry || a_kind == Kind::None || !GetVertices(a_geometry, vertices))
+		if (!a_geometry || a_kind == Kind::None || !Util::GetVertices(a_geometry, vertices))
 			return nullptr;
 
 		const auto firstVertex = vertices(0);

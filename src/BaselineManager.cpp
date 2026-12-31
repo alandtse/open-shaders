@@ -31,10 +31,17 @@ namespace
 	{
 		return Util::FileHelpers::ReadJsonObject(path, "Baseline file", MAX_BASELINE_FILE_SIZE);
 	}
+
+	/** @brief Tooltip line naming the file a preset notice is about. */
+	std::string NoticeFileLine(const std::string& filePath)
+	{
+		return I18n::GetSingleton()->Format("menu.issues.notice_file", { { "path", filePath } }, "File: {path}");
+	}
 }
 
 size_t BaselineManager::DiscoverFiles()
 {
+	FeatureIssues::ClearPresetFileNotices();
 	files.clear();
 	featureFileMap.clear();
 	++revision;
@@ -129,8 +136,13 @@ size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory
 			// Checked against the build rather than load state: discovery runs before features load at boot.
 			const auto featureName = Feature::CurrentShortName(ParseBaselineFeatureName(entry.path()));
 			if (!Feature::IsFeatureKnown(featureName)) {
-				logger::warn("Baseline file {} targets '{}', which is not a feature in this build; skipping", Util::PathHelpers::ToUtf8(entry.path()), featureName);
-				ReportFailure(packId, featureName, "Feature is not part of this Community Shaders build", entry.path());
+				const auto path = Util::PathHelpers::ToUtf8(entry.path());
+				logger::warn("Baseline file {} targets '{}', which is not a feature in this build; skipping", path, featureName);
+				const auto message = [packId, featureName] {
+					return I18n::GetSingleton()->Format("menu.issues.notice_missing_feature", { { "preset", packId }, { "feature", featureName } },
+						"{preset}: skipped {feature}, which this version doesn't have.");
+				};
+				FeatureIssues::AddPresetNotice({ .message = message, .details = [path] { return NoticeFileLine(path); } });
 				continue;
 			}
 
@@ -145,7 +157,7 @@ size_t BaselineManager::DiscoverDirectory(const std::filesystem::path& directory
 					filesLoaded++;
 					logger::debug("Loaded Baseline file: {} for {}", packId, files.back().featureName);
 				} else {
-					ReportFailure(packId, featureName, "File could not be loaded or parsed", entry.path());
+					ReportFailure(packId, featureName, "The file is damaged or not a valid preset file.", entry.path());
 				}
 			} catch (const std::exception& e) {
 				logger::warn("Error loading Baseline file {}: {}", Util::PathHelpers::ToUtf8(entry.path()), e.what());
@@ -189,7 +201,7 @@ size_t BaselineManager::ApplyBaselines(const std::string& featureName, json& fea
 				appliedCount++;
 			} catch (const std::exception& e) {
 				logger::warn("Failed to apply Baseline file from {} to {}: {}", file.packId, featureName, e.what());
-				ReportFailure(file.packId, featureName, "Failed to apply: " + std::string(e.what()), Util::PathHelpers::FromUtf8(file.filePath));
+				ReportFailure(file.packId, featureName, e.what(), Util::PathHelpers::FromUtf8(file.filePath));
 			}
 		}
 	}
@@ -622,7 +634,7 @@ void BaselineManager::PruneUnknownKeys(BaselineFile& file, const json& featureJs
 	// The merge would carry unknown keys through silently; an empty target has no shape to prune against.
 	if (!featureJson.is_object() || featureJson.empty())
 		return;
-	const auto* feature = Feature::FindRegisteredFeatureByShortName(file.featureName);
+	auto* feature = Feature::FindRegisteredFeatureByShortName(file.featureName);
 	const auto schema = Util::Settings::BuildSettingsSchema(featureJson, file.values, feature ? feature->GetSettingMapEntrySchemas() : json{});
 	const auto pruned = BaselineCompatibility::PruneSettings(file.featureName, file.values, schema, missingSettings[file.packId]);
 	if (pruned.empty())
@@ -631,11 +643,20 @@ void BaselineManager::PruneUnknownKeys(BaselineFile& file, const json& featureJs
 	for (const auto& key : pruned)
 		keys += (keys.empty() ? "" : ", ") + key;
 	logger::warn("Invalid setting values in Baseline file from {} to {}: {}", file.packId, file.featureName, keys);
-	ReportFailure(file.packId, file.featureName, keys, Util::PathHelpers::FromUtf8(file.filePath), kLoadedWithIgnoredKeys);
+	const auto message = [feature, packId = file.packId, featureName = file.featureName] {
+		return I18n::GetSingleton()->Format("menu.issues.notice_skipped_settings",
+			{ { "preset", packId }, { "feature", feature ? feature->GetDisplayName() : featureName } },
+			"{preset}: skipped some outdated {feature} settings.");
+	};
+	const auto details = [keys, path = file.filePath] {
+		return std::format("{}\n{}", NoticeFileLine(path),
+			I18n::GetSingleton()->Format("menu.issues.notice_skipped_list", { { "settings", keys } }, "Skipped: {settings}"));
+	};
+	FeatureIssues::AddPresetNotice({ .message = message, .details = details });
 }
 
 void BaselineManager::ReportFailure(const std::string& packId, const std::string& featureName, const std::string& errorMessage,
-	const std::filesystem::path& filePath, std::string_view outcome)
+	const std::filesystem::path& filePath)
 {
 	FeatureIssues::FeatureFileInfo fileInfo;
 	fileInfo.featureName = featureName;
@@ -651,17 +672,10 @@ void BaselineManager::ReportFailure(const std::string& packId, const std::string
 		fileInfo.timestampDisplay = ec ? "Unknown" : FeatureIssues::FormatFileTimestamp(fileInfo.latestTimestamp);
 	}
 
-	const auto* messageFormat = outcome == kLoadedWithIgnoredKeys ?
-	                                T("menu.issues.baseline_file_partial",
-										"Base Settings file for feature '{}' from preset pack '{}' loaded with some settings ignored: {}") :
-	                                T("menu.issues.baseline_file_failed",
-										"Base Settings file for feature '{}' from preset pack '{}' failed to load: {}");
-	const auto fullErrorMessage = std::vformat(messageFormat, std::make_format_args(featureName, packId, errorMessage));
-
 	FeatureIssues::AddFeatureIssue(
 		packId + "_" + featureName,  // Combined name as shortName
 		"unknown",                   // version
-		fullErrorMessage,
+		errorMessage,
 		FeatureIssues::FeatureIssueInfo::IssueType::BASELINE_FAILED,
 		fileInfo);
 }
