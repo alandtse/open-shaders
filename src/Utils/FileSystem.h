@@ -469,7 +469,7 @@ namespace Util
 			}
 		} catch (const std::filesystem::filesystem_error& e) {
 			// Log error but return empty vector to avoid crashing
-			logger::warn("Failed to enumerate DLL versions in {}: {}", dir.string(), e.what());
+			logger::warn("Failed to enumerate DLL versions in {}: {}", PathHelpers::ToUtf8(dir), e.what());
 		}
 		return result;
 	}

@@ -36,7 +36,7 @@ namespace Util::SettingsPatches
 				entries.push_back(std::move(entry));
 			}
 		} catch (const std::exception& e) {
-			logger::error("[SettingsPatches] Failed to parse {}: {}", path.string(), e.what());
+			logger::error("[SettingsPatches] Failed to parse {}: {}", Util::PathHelpers::ToUtf8(path), e.what());
 		}
 
 		if (!entries.empty())

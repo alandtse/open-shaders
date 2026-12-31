@@ -12,7 +12,7 @@ namespace Util::FileHelpers
 		try {
 			serialized = data.dump(indent);
 		} catch (const std::exception& e) {
-			logger::error("[Settings] Could not serialize {} '{}': {}", context, path.string(), e.what());
+			logger::error("[Settings] Could not serialize {} '{}': {}", context, Util::PathHelpers::ToUtf8(path), e.what());
 			return false;
 		}
 
@@ -21,7 +21,7 @@ namespace Util::FileHelpers
 			std::filesystem::create_directories(path.parent_path(), ec);
 			if (ec) {
 				logger::error("[Settings] Could not create directory for {} '{}': {}",
-					context, path.string(), ec.message());
+					context, Util::PathHelpers::ToUtf8(path), ec.message());
 				return false;
 			}
 		}
@@ -31,20 +31,20 @@ namespace Util::FileHelpers
 		{
 			std::ofstream file(temporaryPath, std::ios::binary | std::ios::trunc);
 			if (!file.is_open()) {
-				logger::error("[Settings] Could not open temporary {} file '{}'", context, temporaryPath.string());
+				logger::error("[Settings] Could not open temporary {} file '{}'", context, Util::PathHelpers::ToUtf8(temporaryPath));
 				return false;
 			}
 			file.write(serialized.data(), static_cast<std::streamsize>(serialized.size()));
 			file.flush();
 			if (file.fail()) {
-				logger::error("[Settings] Could not write temporary {} file '{}'", context, temporaryPath.string());
+				logger::error("[Settings] Could not write temporary {} file '{}'", context, Util::PathHelpers::ToUtf8(temporaryPath));
 				file.close();
 				std::filesystem::remove(temporaryPath, ec);
 				return false;
 			}
 			file.close();
 			if (file.fail()) {
-				logger::error("[Settings] Could not close temporary {} file '{}'", context, temporaryPath.string());
+				logger::error("[Settings] Could not close temporary {} file '{}'", context, Util::PathHelpers::ToUtf8(temporaryPath));
 				std::filesystem::remove(temporaryPath, ec);
 				return false;
 			}
@@ -54,7 +54,7 @@ namespace Util::FileHelpers
 				MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
 			const auto error = ::GetLastError();
 			logger::error("[Settings] Could not replace {} '{}' (Win32 error {})",
-				context, path.string(), error);
+				context, Util::PathHelpers::ToUtf8(path), error);
 			std::filesystem::remove(temporaryPath, ec);
 			return false;
 		}

@@ -4,6 +4,7 @@
 #include "GpuPass.h"
 #include "Profiler.h"
 #include "Utils/D3D.h"
+#include "Utils/FileSystem.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -532,7 +533,7 @@ namespace ScreenSpacePhysicalParticles
 						rows.push_back({ { "slot", i }, { "generation", surfaces[i].generation }, { "actor", surfaces[i].actor }, { "mesh", surfaces[i].geometry->name.c_str() }, { "decayScale", { decayScales[i].x, decayScales[i].y } }, { "meshTemplate", surfaces[i].mesh }, { "actorIndex", surfaces[i].actorIndex }, { "capsuleMask", surfaces[i].capsules }, { "drawRanges", meshes[surfaces[i].mesh].draws.size() } });
 				std::ofstream file(*directory / "surfaces.json");
 				file << nlohmann::json{ { "projection", "capsule-uv-lut" }, { "lookupWidth", SSPP_LOOKUP_WIDTH }, { "lookupHeight", SSPP_LOOKUP_HEIGHT }, { "lookupPacked", true }, { "capsulesPerActor", SSPP_ACTOR_CAPSULES }, { "lookupBuilds", lookupBuilds.load() }, { "frame", frame }, { "surfaces", rows }, { "brushCapacity", kBrushes } }.dump(2);
-				logger::info("[SSPP] Actor paint diagnostics: {} submitted draws, {}", drawCount, directory->string());
+				logger::info("[SSPP] Actor paint diagnostics: {} submitted draws, {}", drawCount, Util::PathHelpers::ToUtf8(*directory));
 			}
 		}
 	}

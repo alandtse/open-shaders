@@ -155,7 +155,7 @@ bool Flowmap::LoadFlowmap(const std::filesystem::path& file)
 	offsetY = layout->offsetY;
 	invWidth = 1.0f / static_cast<float>(width);
 	invHeight = 1.0f / static_cast<float>(height);
-	logger::debug("[Unified Water] [Flowmap] Flowmap loaded from {}", file.string());
+	logger::debug("[Unified Water] [Flowmap] Flowmap loaded from {}", Util::PathHelpers::ToUtf8(file));
 	return true;
 }
 
@@ -372,7 +372,7 @@ bool Flowmap::GenerateFlowmap(bool useMips, std::filesystem::path& generatedPath
 		const auto hr = Util::SaveTextureToFile(dvc, ctx, path, flowmap.get());
 
 		if (FAILED(hr)) {
-			logger::error("[Unified Water] [Flowmap] Failed to save flowmap to {}: hr={:08X}", path.string().c_str(), static_cast<uint32_t>(hr));
+			logger::error("[Unified Water] [Flowmap] Failed to save flowmap to {}: hr={:08X}", Util::PathHelpers::ToUtf8(path), static_cast<uint32_t>(hr));
 			return false;
 		}
 		generatedPath = path;

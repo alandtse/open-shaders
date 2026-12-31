@@ -13,6 +13,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/FileSystem.h"
 #include "Utils/Serialize.h"
 #include "Utils/UI.h"
 
@@ -107,10 +108,10 @@ void DynamicCubemaps::DrawSettings()
 				DynamicCubeMapSavePath /= filename;
 
 				if (std::filesystem::exists(DynamicCubeMapSavePath)) {
-					logger::info("DynamicCubeMap Creator file for {} already exists, skipping.", filename.string());
+					logger::info("DynamicCubeMap Creator file for {} already exists, skipping.", Util::PathHelpers::ToUtf8(filename));
 				} else {
 					DX::ThrowIfFailed(SaveToDDSFile(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::DDS_FLAGS::DDS_FLAGS_NONE, DynamicCubeMapSavePath.c_str()));
-					logger::info("DynamicCubeMap Creator file for {} written", filename.string());
+					logger::info("DynamicCubeMap Creator file for {} written", Util::PathHelpers::ToUtf8(filename));
 				}
 
 			} catch (const std::exception& e) {

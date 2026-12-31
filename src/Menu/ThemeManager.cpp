@@ -958,7 +958,7 @@ bool ThemeManager::SaveTheme(const std::string& themeName, const json& themeSett
 	try {
 		// Ensure themes directory exists
 		std::filesystem::create_directories(themesDir);
-		logger::debug("SaveTheme: Themes directory ensured: {}", themesDir.string());
+		logger::debug("SaveTheme: Themes directory ensured: {}", Util::PathHelpers::ToUtf8(themesDir));
 
 		// Write the theme file
 		if (!Util::FileHelpers::WriteJsonAtomically(filePath, fullTheme, 4, "theme file")) {
@@ -1012,7 +1012,7 @@ void ThemeManager::CreateDefaultThemeFiles()
 
 	try {
 		std::filesystem::create_directories(themesDir);
-		logger::debug("Ensured themes directory exists: {}", themesDir.string());
+		logger::debug("Ensured themes directory exists: {}", Util::PathHelpers::ToUtf8(themesDir));
 	} catch (const std::filesystem::filesystem_error& e) {
 		logger::warn("Failed to create themes directory: {}", e.what());
 		return;
@@ -1057,7 +1057,7 @@ void ThemeManager::CreateDefaultThemeFiles()
 })";
 
 	if (Util::FileHelpers::WriteFileAtomically(defaultThemeFile, defaultTheme, "default theme file"))
-		logger::info("Created default theme file: {}", defaultThemeFile.string());
+		logger::info("Created default theme file: {}", Util::PathHelpers::ToUtf8(defaultThemeFile));
 }
 
 std::unique_ptr<ThemeManager::ThemeInfo> ThemeManager::LoadThemeFile(const std::filesystem::path& filePath)

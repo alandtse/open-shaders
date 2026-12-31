@@ -17,6 +17,7 @@
 #include "SettingManager.h"
 #include "TextureManager.h"
 #include "Utils/D3D.h"
+#include "Utils/FileSystem.h"
 #include "Utils/Logging.h"
 #include "WeatherManager.h"
 
@@ -140,17 +141,17 @@ void EffectManager::LogPresetStatus() const
 
 	if (IsPresetLoaded()) {
 		logger::info("[EFFECTS11] Preset loaded from '{}', settings from '{}'",
-			presetManager.GetENBSeriesPath().string(),
-			presetManager.GetENBSeriesIniPath().string());
+			Util::PathHelpers::ToUtf8(presetManager.GetENBSeriesPath()),
+			Util::PathHelpers::ToUtf8(presetManager.GetENBSeriesIniPath()));
 		return;
 	}
 
 	// Effects11 stays inert without a preset, so make the reason findable
 	if (!enbEffect.IsFilePresent()) {
-		logger::info("[EFFECTS11] No preset in use: '{}' not found", enbEffect.GetFilePath().string());
+		logger::info("[EFFECTS11] No preset in use: '{}' not found", Util::PathHelpers::ToUtf8(enbEffect.GetFilePath()));
 	} else {
 		const auto& errors = enbEffect.GetErrors();
-		logger::error("[EFFECTS11] No preset in use: '{}' failed to load: {}", enbEffect.GetFilePath().string(),
+		logger::error("[EFFECTS11] No preset in use: '{}' failed to load: {}", Util::PathHelpers::ToUtf8(enbEffect.GetFilePath()),
 			errors.empty() ? "unknown error" : errors.back());
 	}
 }

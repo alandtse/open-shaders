@@ -20,6 +20,7 @@
 #include "I18n/I18n.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/FileSystem.h"
 #include "Utils/ShaderInclude.h"
 #include "Utils/StringUtils.h"
 
@@ -42,7 +43,7 @@ bool Effect::Load()
 	std::filesystem::path iniPath = PresetManager::GetSingleton().GetENBSeriesPath() / (GetName() + ".ini");
 
 	if (!std::filesystem::exists(iniPath)) {
-		logger::info("[EFFECTS11] Could not find ini file '{}' for effect '{}', using defaults", iniPath.string(), GetName());
+		logger::info("[EFFECTS11] Could not find ini file '{}' for effect '{}', using defaults", Util::PathHelpers::ToUtf8(iniPath), GetName());
 		Util::SettingsPatches::Apply(*this);
 		CaptureBaseValues();
 		CaptureSavedValues();
@@ -128,7 +129,7 @@ bool Effect::Load()
 	CaptureBaseValues();
 	CaptureSavedValues();
 
-	logger::debug("[EFFECTS11] Loaded settings from '{}' for effect '{}'", iniPath.string(), GetName());
+	logger::debug("[EFFECTS11] Loaded settings from '{}' for effect '{}'", Util::PathHelpers::ToUtf8(iniPath), GetName());
 	return true;
 }
 
@@ -293,14 +294,14 @@ bool Effect::Apply()
 		if (!filePresent) {
 			// A missing optional effect is normal, a missing required one means there is no preset
 			if (IsRequired()) {
-				logger::debug("[EFFECTS11] Required effect file not found: '{}'", GetFilePath().string());
+				logger::debug("[EFFECTS11] Required effect file not found: '{}'", Util::PathHelpers::ToUtf8(GetFilePath()));
 				return false;
 			}
-			logger::debug("[EFFECTS11] Effect file not found, skipping: '{}'", GetFilePath().string());
+			logger::debug("[EFFECTS11] Effect file not found, skipping: '{}'", Util::PathHelpers::ToUtf8(GetFilePath()));
 			return true;
 		}
 		// The file exists but could not be read or compiled; errors holds the specific reason
-		logger::error("[EFFECTS11] Failed to load '{}': {}", GetFilePath().string(), errors.empty() ? "unknown error" : errors.back());
+		logger::error("[EFFECTS11] Failed to load '{}': {}", Util::PathHelpers::ToUtf8(GetFilePath()), errors.empty() ? "unknown error" : errors.back());
 		return false;
 	}
 
@@ -387,7 +388,7 @@ bool Effect::LoadFXFile()
 		}
 		ReflectCompiledEffect();
 		ENBExtender::ResolveCompiledGroups(*this, filePath.parent_path() / (GetName() + ".ini"));
-		logger::info("[EFFECTS11] Loaded encrypted FX file through ENB Extender: {}", filePath.string());
+		logger::info("[EFFECTS11] Loaded encrypted FX file through ENB Extender: {}", Util::PathHelpers::ToUtf8(filePath));
 		return true;
 	}
 	EffectSourceCompatibility::PatchInteriorTimeOfDayMacro(sourceCode);
@@ -615,7 +616,7 @@ ID3D11ShaderResourceView* Effect::LoadTextureFromFile(const std::string& filenam
 		hr = DirectX::CreateShaderResourceView(device, image.GetImages(), image.GetImageCount(), image.GetMetadata(), srv.put());
 
 	if (FAILED(hr)) {
-		logger::error("[EFFECTS11] Failed to load texture file: {} (HRESULT: 0x{:08X})", filepath.string(), static_cast<uint32_t>(hr));
+		logger::error("[EFFECTS11] Failed to load texture file: {} (HRESULT: 0x{:08X})", Util::PathHelpers::ToUtf8(filepath), static_cast<uint32_t>(hr));
 		return nullptr;
 	}
 

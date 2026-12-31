@@ -96,18 +96,18 @@ void RenderDoc::Load()
 	// Load RenderDoc only from our expected location. Do not fall back to system PATH.
 	std::filesystem::path renderdocPath = GetRenderDocDllPath();
 	if (renderdocPath.empty() || !std::filesystem::exists(renderdocPath)) {
-		logger::warn("[RenderDoc] renderdoc.dll not found at expected path: {}", renderdocPath.string());
+		logger::warn("[RenderDoc] renderdoc.dll not found at expected path: {}", Util::PathHelpers::ToUtf8(renderdocPath));
 		EnableInjectedNvApiPassthrough();
 		return;
 	}
 
 	std::wstring widePath = renderdocPath.wstring();
 	HMODULE moduleHandle = LoadLibraryW(widePath.c_str());
-	logger::debug("[RenderDoc] Attempting to load renderdoc.dll from {}", renderdocPath.string());
+	logger::debug("[RenderDoc] Attempting to load renderdoc.dll from {}", Util::PathHelpers::ToUtf8(renderdocPath));
 
 	renderDocModule = moduleHandle;
 	if (!renderDocModule) {
-		logger::warn("[RenderDoc] Failed to load renderdoc.dll from {}", renderdocPath.string());
+		logger::warn("[RenderDoc] Failed to load renderdoc.dll from {}", Util::PathHelpers::ToUtf8(renderdocPath));
 		return;
 	}
 
@@ -563,7 +563,7 @@ void RenderDoc::ClearFrameCaptures()
 		std::error_code ec;
 		for (const auto& entry : std::filesystem::directory_iterator(path, ec)) {
 			if (ec) {
-				logger::warn("[RenderDoc] Failed to iterate captures directory '{}': {}", path.string(), ec.message());
+				logger::warn("[RenderDoc] Failed to iterate captures directory '{}': {}", Util::PathHelpers::ToUtf8(path), ec.message());
 				break;
 			}
 
@@ -571,7 +571,7 @@ void RenderDoc::ClearFrameCaptures()
 				// Use safe delete with proper error handling and logging
 				auto deleteResult = Util::FileHelpers::SafeDelete(entry.path(), "capture file");
 				if (!deleteResult.success) {
-					logger::warn("[RenderDoc] Failed to delete capture file '{}': {}", entry.path().string(), deleteResult.errorMessage);
+					logger::warn("[RenderDoc] Failed to delete capture file '{}': {}", Util::PathHelpers::ToUtf8(entry.path()), deleteResult.errorMessage);
 
 					// Track this file as failed deletion
 					failedDeletions[entry.path()] = deleteResult.errorMessage;

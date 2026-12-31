@@ -219,7 +219,7 @@ void CloudStormManager::Update(TextureManager& textures, ID3D11ShaderResourceVie
 			textures.EnsureLoaded(patternPath.string());
 			corePattern = textures.Query(patternPath.string());
 			if (!NdfManager::IsTextureNdf(corePattern, 1)) {
-				logger::error("PhysicalSky storm instance {}: invalid core pattern {}", id, patternPath.string());
+				logger::error("PhysicalSky storm instance {}: invalid core pattern {}", id, Util::PathHelpers::ToUtf8(patternPath));
 				continue;
 			}
 		}

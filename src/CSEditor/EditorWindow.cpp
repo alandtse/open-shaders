@@ -1518,7 +1518,7 @@ try {
 		json document;
 		const auto path = FormEditSources::ResolveFile(key);
 		if (!path.empty() && !FormEditSources::ReadDocument(path, document)) {
-			logger::error("Could not read preset form document '{}'", path.string());
+			logger::error("Could not read preset form document '{}'", Util::PathHelpers::ToUtf8(path));
 			if (atomic)
 				return false;
 			allLoaded = false;
@@ -2057,7 +2057,7 @@ void EditorWindow::SelectCategory(std::string_view category, bool focusBrowser)
 	std::error_code error;
 	const bool exists = std::filesystem::exists(path, error);
 	if (error) {
-		logger::warn("Could not read editor category preference from {}: {}", path.string(), error.message());
+		logger::warn("Could not read editor category preference from {}: {}", Util::PathHelpers::ToUtf8(path), error.message());
 		return;
 	}
 	auto document = exists ? Util::FileHelpers::ReadJsonObject(path, "editor settings") : std::optional{ json::object() };
@@ -2075,10 +2075,10 @@ void EditorWindow::Save()
 	SaveSettings();
 	const auto file = GetEditorSettingsPath(settingsFilename);
 
-	logger::info("Saving settings file: {}", file.string());
+	logger::info("Saving settings file: {}", Util::PathHelpers::ToUtf8(file));
 
 	if (!Util::FileHelpers::WriteJsonAtomically(file, j, 1, "editor settings"))
-		logger::warn("Failed to write settings file: {}", file.string());
+		logger::warn("Failed to write settings file: {}", Util::PathHelpers::ToUtf8(file));
 }
 
 void EditorWindow::Load()
@@ -2091,7 +2091,7 @@ void EditorWindow::Load()
 	std::string error;
 	auto loaded = Util::FileHelpers::ReadJsonFile(path, "editor settings", 0, &error);
 	if (!loaded && error.empty()) {
-		logger::warn("Failed to open settings file: {}", path.string());
+		logger::warn("Failed to open settings file: {}", Util::PathHelpers::ToUtf8(path));
 		return;
 	}
 	if (loaded)

@@ -495,7 +495,7 @@ namespace ShadowCasterManager
 				         << ", \"contentValid\": " << (slot.valid ? "true" : "false") << " }";
 			}
 			manifest << "\n  ]\n}\n";
-			logger::info("[SCM] Atlas dumped: {}", ddsPath.string());
+			logger::info("[SCM] Atlas dumped: {}", Util::PathHelpers::ToUtf8(ddsPath));
 		}
 	}
 

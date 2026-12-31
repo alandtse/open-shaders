@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "LoadWatchdog.h"
+#include "Utils/FileSystem.h"
 
 namespace
 {
@@ -198,7 +199,7 @@ bool WaterCache::RegenerateCaches()
 		std::error_code rec;
 		fs::remove(path, rec);
 		if (rec) {
-			logger::warn("[Unified Water] [Cache] Failed to remove '{}': {}", path.string(), rec.message());
+			logger::warn("[Unified Water] [Cache] Failed to remove '{}': {}", Util::PathHelpers::ToUtf8(path), rec.message());
 		}
 	}
 
@@ -902,7 +903,7 @@ bool WaterCache::TryWriteCacheToFile(const std::string& name, const WorldSpaceHe
 
 	std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
 	if (!ofs) {
-		logger::error("[Unified Water] [Cache] Failed to open '{}' for writing", path.string());
+		logger::error("[Unified Water] [Cache] Failed to open '{}' for writing", Util::PathHelpers::ToUtf8(path));
 		return false;
 	}
 
@@ -912,7 +913,7 @@ bool WaterCache::TryWriteCacheToFile(const std::string& name, const WorldSpaceHe
 	// Closing flushes the last block, which can still fail on a full disk.
 	ofs.close();
 	if (ofs.fail()) {
-		logger::error("[Unified Water] [Cache] Failed to write cache '{}'", path.string());
+		logger::error("[Unified Water] [Cache] Failed to write cache '{}'", Util::PathHelpers::ToUtf8(path));
 		return false;
 	}
 	return true;
@@ -928,20 +929,20 @@ bool WaterCache::TryReadCacheFromFile(const std::string& name, WorldSpaceHeader&
 
 	std::ifstream ifs(path, std::ios::binary);
 	if (!ifs) {
-		logger::error("[Unified Water] [Cache] Failed to open '{}' for reading", path.string());
+		logger::error("[Unified Water] [Cache] Failed to open '{}' for reading", Util::PathHelpers::ToUtf8(path));
 		return false;
 	}
 
 	ifs.read(reinterpret_cast<char*>(&header), sizeof(header));
 	if (!ifs || header.label != Util::FCC("WTCH")) {
-		logger::error("[Unified Water] [Cache] Invalid or corrupt header for '{}'", path.string());
+		logger::error("[Unified Water] [Cache] Invalid or corrupt header for '{}'", Util::PathHelpers::ToUtf8(path));
 		return false;
 	}
 
 	std::error_code ec;
 	const auto fileSize = fs::file_size(path, ec);
 	if (ec || fileSize < sizeof(header) || header.dataCount < 0 || static_cast<std::uintmax_t>(header.dataCount) > (fileSize - sizeof(header)) / sizeof(T)) {
-		logger::error("[Unified Water] [Cache] Payload size mismatch for '{}'", path.string());
+		logger::error("[Unified Water] [Cache] Payload size mismatch for '{}'", Util::PathHelpers::ToUtf8(path));
 		return false;
 	}
 
@@ -949,7 +950,7 @@ bool WaterCache::TryReadCacheFromFile(const std::string& name, WorldSpaceHeader&
 	if (!vec.empty()) {
 		ifs.read(reinterpret_cast<char*>(vec.data()), vec.size() * sizeof(T));
 		if (!ifs.good()) {
-			logger::error("[Unified Water] [Cache] Failed to read payload for '{}'", path.string());
+			logger::error("[Unified Water] [Cache] Failed to read payload for '{}'", Util::PathHelpers::ToUtf8(path));
 			return false;
 		}
 	}

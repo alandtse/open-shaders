@@ -200,14 +200,14 @@ namespace ShadowCasterManager
 		std::error_code ec;
 		std::filesystem::create_directories(dir, ec);
 		if (ec) {
-			logger::error("[SCM] Frame record directory failed: {} ({})", dir.string(), ec.message());
+			logger::error("[SCM] Frame record directory failed: {} ({})", Util::PathHelpers::ToUtf8(dir), ec.message());
 			s_recFrames.clear();
 			return;
 		}
 		const auto path = dir / std::format("scm_frames_{}.json", rec.frame);
 		std::ofstream out(path);
 		if (!out) {
-			logger::error("[SCM] Frame record open failed: {}", path.string());
+			logger::error("[SCM] Frame record open failed: {}", Util::PathHelpers::ToUtf8(path));
 			s_recFrames.clear();
 			return;
 		}
@@ -236,7 +236,7 @@ namespace ShadowCasterManager
 			out << "]}";
 		}
 		out << "\n]\n}\n";
-		logger::info("[SCM] Frame record written: {} ({} frames)", path.string(), s_recFrames.size());
+		logger::info("[SCM] Frame record written: {} ({} frames)", Util::PathHelpers::ToUtf8(path), s_recFrames.size());
 		s_recFrames.clear();
 	}
 

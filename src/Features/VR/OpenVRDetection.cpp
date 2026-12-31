@@ -1,4 +1,6 @@
 #include "OpenVRDetection.h"
+
+#include "Utils/FileSystem.h"
 #include "Utils/StringUtils.h"
 #include <algorithm>
 #include <cctype>
@@ -176,7 +178,7 @@ namespace
 			ini.SetUnicode();
 			const SI_Error rc = ini.LoadFile(path.c_str());
 			if (rc < 0) {
-				logger::warn("[VRDetection] Failed to read OpenComposite config '{}': {}", path.string(), static_cast<int>(rc));
+				logger::warn("[VRDetection] Failed to read OpenComposite config '{}': {}", Util::PathHelpers::ToUtf8(path), static_cast<int>(rc));
 				continue;
 			}
 

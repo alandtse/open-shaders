@@ -3,6 +3,7 @@
 #include "EffectManager.h"
 #include "PresetManager.h"
 #include "SettingManager.h"
+#include "Utils/FileSystem.h"
 #include "Utils/StringUtils.h"
 #include "WeatherIDParser.h"
 #include <Windows.h>
@@ -28,7 +29,7 @@ void WeatherManager::LoadWeatherList()
 	weatherIDMap.clear();
 
 	if (!std::filesystem::exists(weatherListPath)) {
-		logger::debug("[WeatherManager] _weatherlist.ini not found at {}", weatherListPath.string());
+		logger::debug("[WeatherManager] _weatherlist.ini not found at {}", Util::PathHelpers::ToUtf8(weatherListPath));
 		return;
 	}
 
@@ -101,7 +102,7 @@ void WeatherManager::LoadWeatherList()
 		if (std::filesystem::exists(weatherFilePath)) {
 			SettingManager::GetSingleton().LoadWeatherSettings(entry.weatherIDs, weatherFilePath.string());
 		} else {
-			logger::warn("[WeatherManager] Weather file not found: {}", weatherFilePath.string());
+			logger::warn("[WeatherManager] Weather file not found: {}", Util::PathHelpers::ToUtf8(weatherFilePath));
 		}
 	}
 }

@@ -1678,7 +1678,7 @@ bool UnifiedPresetCatalog::DeletePack(const std::string& id)
 		if (!error)
 			std::filesystem::rename(path, destination, error);
 		if (error) {
-			logger::error("[Presets] Could not delete '{}': {}", path.string(), error.message());
+			logger::error("[Presets] Could not delete '{}': {}", Util::PathHelpers::ToUtf8(path), error.message());
 			return false;
 		}
 		moved = true;

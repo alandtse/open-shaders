@@ -12,6 +12,7 @@
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/DebugSection.h"
+#include "Utils/FileSystem.h"
 #include "Utils/Game.h"
 #include "Utils/PointLightFlags.h"
 
@@ -46,14 +47,14 @@ namespace
 	{
 		RealRain::RaindropTexture result;
 		const auto fail = [&](std::string a_status) {
-			logger::warn("[Real Rain] {}: {}", a_path.string(), a_status);
+			logger::warn("[Real Rain] {}: {}", Util::PathHelpers::ToUtf8(a_path), a_status);
 			result.status = std::move(a_status);
 			return std::move(result);
 		};
 
 		// Most presets ship without enbraindrops.png, so a missing file is not worth a warning
 		if (!std::filesystem::exists(a_path)) {
-			logger::debug("[Real Rain] Raindrop texture not found: {}", a_path.string());
+			logger::debug("[Real Rain] Raindrop texture not found: {}", Util::PathHelpers::ToUtf8(a_path));
 			result.status = std::format("Texture not found: {}", a_path.filename().string());
 			return result;
 		}
@@ -113,7 +114,7 @@ namespace
 			return fail(std::format("Failed to create shader resource view (HRESULT 0x{:08X})", static_cast<uint32_t>(hr)));
 		Util::SetResourceName(result.srv.get(), "%s SRV", a_name);
 
-		logger::info("[Real Rain] Loaded raindrop texture: {} ({}x{}, BC7, {} mips)", a_path.string(), metadata.width, metadata.height, metadata.mipLevels);
+		logger::info("[Real Rain] Loaded raindrop texture: {} ({}x{}, BC7, {} mips)", Util::PathHelpers::ToUtf8(a_path), metadata.width, metadata.height, metadata.mipLevels);
 		return result;
 	}
 }

@@ -773,7 +773,7 @@ void SettingManager::LoadFromFile(const std::string& filePath)
 	std::filesystem::path absPath = Util::PathHelpers::SafeAbsolute(filePath);
 
 	if (!Util::PathHelpers::SafeExists(absPath)) {
-		logger::debug("[SettingManager] Settings file not found: {}, using defaults", absPath.string());
+		logger::debug("[SettingManager] Settings file not found: {}, using defaults", Util::PathHelpers::ToUtf8(absPath));
 		return;
 	}
 

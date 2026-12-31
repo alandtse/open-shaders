@@ -643,7 +643,7 @@ static bool WriteConfigAtomically(const std::filesystem::path& a_configPath, std
 	temporaryPath += std::format(".{}.{}.tmp", GetCurrentProcessId(), GetCurrentThreadId());
 
 	if (!WriteConfigFile(temporaryPath, a_contents)) {
-		logger::warn("Failed to write temporary config file: {}", temporaryPath.string());
+		logger::warn("Failed to write temporary config file: {}", Util::PathHelpers::ToUtf8(temporaryPath));
 		std::error_code cleanupError;
 		std::filesystem::remove(temporaryPath, cleanupError);
 		return false;
@@ -651,16 +651,16 @@ static bool WriteConfigAtomically(const std::filesystem::path& a_configPath, std
 
 	if (!MoveFileExW(temporaryPath.c_str(), a_configPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
 		const auto error = GetLastError();
-		logger::warn("Failed to replace config file {}: Windows error {}; retrying with a direct write", a_configPath.string(), error);
+		logger::warn("Failed to replace config file {}: Windows error {}; retrying with a direct write", Util::PathHelpers::ToUtf8(a_configPath), error);
 		std::error_code cleanupError;
 		std::filesystem::remove(temporaryPath, cleanupError);
 
 		// Virtual filesystems can reject replacement while still allowing direct writes.
 		if (!WriteConfigFile(a_configPath, a_contents)) {
-			logger::warn("Failed to write config file directly: {}", a_configPath.string());
+			logger::warn("Failed to write config file directly: {}", Util::PathHelpers::ToUtf8(a_configPath));
 			return false;
 		}
-		logger::info("Saved config directly after atomic replacement failed: {}", a_configPath.string());
+		logger::info("Saved config directly after atomic replacement failed: {}", Util::PathHelpers::ToUtf8(a_configPath));
 	}
 
 	return true;
@@ -1975,7 +1975,7 @@ void State::Save(ConfigMode a_configMode, bool a_isExplicitUserSave)
 	try {
 		std::filesystem::create_directories(Util::PathHelpers::GetCommunityShaderPath());
 	} catch (const std::filesystem::filesystem_error& e) {
-		logger::warn("Error creating directory during Save ({}) : {}\n", Util::PathHelpers::GetCommunityShaderPath().string(), e.what());
+		logger::warn("Error creating directory during Save ({}) : {}\n", Util::PathHelpers::ToUtf8(Util::PathHelpers::GetCommunityShaderPath()), e.what());
 		return;
 	}
 
