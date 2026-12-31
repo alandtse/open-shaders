@@ -1602,7 +1602,6 @@ void Effects11Editor::Revert()
 	RefreshPresetPaths();
 	SettingManager::GetSingleton().Load();
 	EffectManager::GetSingleton().Load();
-	shaderReloadNeeded = false;
 }
 
 void Effects11Editor::ReloadShaders()
