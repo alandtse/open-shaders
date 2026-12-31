@@ -1187,7 +1187,8 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 #				if defined(UNDERWATER)
 	float refractionMul = 0;
 #				else
-	float refractionMul = 1 - pow(saturate((-distanceMul.x * FogParam.z + FogParam.z) / FogParam.w), FogNearColor.w);
+	// Above 1 the slider thickens the water; scaling its opacity instead would clip it to a visible line
+	float refractionMul = 1 - pow(saturate((-distanceMul.x * FogParam.z + FogParam.z) / FogParam.w), FogNearColor.w * max(SharedData::csUtilitySettings.waterMuddiness, 1.0));
 #				endif
 
 	float3 refractionDiffuseColor;
@@ -1210,7 +1211,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.refractionColor = refractionColor;
 	output.refractionDiffuseColor = refractionDiffuseColor;
 	output.depth = depth;
-	output.refractionMul = saturate(refractionMul * SharedData::csUtilitySettings.waterMuddiness);
+	output.refractionMul = refractionMul * min(SharedData::csUtilitySettings.waterMuddiness, 1.0);
 #				if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH) && !defined(UNDERWATER)
 	[branch] if (SharedData::csUtilitySettings.waterShallowStrength > 0.0)
 	{
