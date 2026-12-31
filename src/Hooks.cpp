@@ -473,11 +473,19 @@ namespace WeatherExtensions
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
 
+	/** @brief Interior skies never write the water multiplier: pools would keep the last outdoor tint. White is the game's own value indoors. */
+	void ResetInteriorWaterTint(RE::Sky* sky)
+	{
+		if (sky->mode.get() == RE::Sky::Mode::kInterior)
+			sky->skyColor[RE::TESWeather::ColorTypes::kWaterMultiplier] = { 1.0f, 1.0f, 1.0f };
+	}
+
 	struct Sky_GetFog
 	{
 		static void thunk(RE::Sky* sky)
 		{
 			func(sky);
+			ResetInteriorWaterTint(sky);
 			// Sky::Update runs SetSkyColors before GetFog, so the colour stages ride this hook.
 			Feature::ForEachLoadedFeature("OnBeforeWeatherColorGrading", [sky](Feature* feature) { feature->OnBeforeWeatherColorGrading(sky); });
 			if (globals::features::effects11.loaded)
