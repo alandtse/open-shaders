@@ -23,6 +23,7 @@ namespace FeatureIssues
 	static std::vector<FeatureIssueInfo> s_featureIssues;
 	static std::mutex s_featureIssuesMutex;
 	static std::string s_pendingIssueRemoval;
+	static std::vector<PresetNotice> s_presetNotices;
 
 	// Cache for feature lookup to avoid repeated iterations
 	struct FeatureLookupCache
@@ -175,9 +176,45 @@ namespace FeatureIssues
 		s_featureIssues.clear();
 	}
 
-	bool HasFeatureIssues()
+	void AddPresetNotice(PresetNotice notice)
 	{
-		return !s_featureIssues.empty();
+		s_presetNotices.push_back(std::move(notice));
+	}
+
+	void ClearPresetFileNotices()
+	{
+		std::erase_if(s_presetNotices, [](const PresetNotice& notice) { return !notice.keepOnRefresh; });
+	}
+
+	size_t GetPresetNoticeCount()
+	{
+		return s_presetNotices.size();
+	}
+
+	std::vector<std::string> GetPresetNoticeMessages()
+	{
+		std::vector<std::string> messages;
+		messages.reserve(s_presetNotices.size());
+		for (const auto& notice : s_presetNotices)
+			messages.push_back(notice.message());
+		return messages;
+	}
+
+	void DismissPresetNotices()
+	{
+		s_presetNotices.clear();
+	}
+
+	void DrawPresetNotices()
+	{
+		Util::Text::WrappedSecondary("%s", T("menu.issues.preset_notices_desc", "Nothing is broken. Some outdated files or settings were skipped."));
+		for (const auto& notice : s_presetNotices) {
+			ImGui::Bullet();
+			ImGui::SameLine();
+			ImGui::TextWrapped("%s", notice.message().c_str());
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextWrapped("%s", notice.details().c_str());
+		}
 	}
 
 	size_t CountLoadFailures()
@@ -506,23 +543,16 @@ namespace FeatureIssues
 					"Deleting just the INI file will not fix compilation errors if core shaders were modified."),
 				theme.StatusPalette.Error, shaderBreakingIssues },
 			{ T("menu.issues.unknown_features_header", "Unknown Features"),
-				T("menu.issues.unknown_features_desc",
-					"The following features are not recognized and we tried to disable automatically. "
-					"They may be from development branches or newer {brand} versions. Since we cannot determine what files they may have modified, "
-					"they should be removed as a precaution to prevent potential shader compilation failures."),
+				T("menu.issues.unknown_features_desc", "This version doesn't recognize these features. Remove them, as they can stop shaders from compiling."),
 				theme.StatusPalette.Error, unknownIssues },
 			{ T("menu.issues.obsolete_features_header", "Obsolete Features"),
-				T("menu.issues.obsolete_features_desc",
-					"The following features are obsolete and disabled automatically. "
-					"These features have been removed or replaced in this {brand} version but do not modify core shaders."),
+				T("menu.issues.obsolete_features_desc", "These features are no longer needed and are turned off. You can safely remove them."),
 				theme.StatusPalette.Warning, obsoleteIssues },
-			{ T("menu.issues.wrong_version_header", "Wrong Version Features"),
-				T("menu.issues.wrong_version_desc",
-					"The following features have version compatibility issues and were disabled automatically. Please check for any updates or if the feature is considered obsolete."),
+			{ T("menu.issues.wrong_version_header", "Wrong Version"),
+				T("menu.issues.wrong_version_desc", "These features don't match this version and are turned off. Update them."),
 				theme.StatusPalette.Warning, versionIssues },
-			{ T("menu.issues.baseline_failures_header", "Base Settings Preset Failures"),
-				T("menu.issues.baseline_failures_desc",
-					"These Base Settings preset files failed to load or apply. Check the file format and content."),
+			{ T("menu.issues.baseline_failures_header", "Broken Preset Files"),
+				T("menu.issues.baseline_failures_desc", "These preset files couldn't be loaded. Update or reinstall the preset."),
 				theme.StatusPalette.Error, baselineIssues },
 			{ T("menu.issues.conflicts_header", "Conflicting Mods"),
 				T("menu.issues.conflicts_desc",
@@ -644,7 +674,7 @@ namespace FeatureIssues
 												 "This unknown feature may have modified core shader files and could be causing compilation failures. Unknown features should be removed if failures continue."));
 				} else {
 					ImGui::TextWrapped("%s", T("menu.issues.obsolete_compilation_failure",
-												 "This obsolete feature modified core shader files and is causing compilation failures. It must be uninstalled via mod manager."));
+												 "This old feature changed core shader files. Uninstall it in your mod manager."));
 				}
 				ImGui::Spacing();
 				ImGui::Separator();
@@ -851,6 +881,7 @@ namespace FeatureIssues
 		// 1. Features that don't modify shader directories (safe to delete)
 		// 2. Obsolete features with replacements (user can install replacement after deletion)
 		bool canSafelyDelete = !issue.IsConflict() && (!issue.ModifiedShaderDirectory() || (issue.IsObsolete() && !issue.replacementFeature.empty())) && !IsVersionMismatchForCoreFeature(issue);
+		// Without a file, Delete would only hide the row.
 		canSafelyDelete &= !issue.IsBaselineFailed() || issue.fileInfo.hasINI;
 		if (canSafelyDelete) {
 			SameLineOrWrap(ImGui::GetFrameHeight(), wrapX);

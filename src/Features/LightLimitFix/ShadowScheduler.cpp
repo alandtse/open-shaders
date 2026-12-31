@@ -1104,7 +1104,8 @@ namespace ShadowCasterManager
 					return false;
 		return translate.x == o.translate.x && translate.y == o.translate.y && translate.z == o.translate.z &&
 		       radius == o.radius && fade == o.fade && hidden == o.hidden && dynamic == o.dynamic &&
-		       portalStrict == o.portalStrict && portalGraph == o.portalGraph && roomCount == o.roomCount;
+		       portalStrict == o.portalStrict && portalGraph == o.portalGraph && roomCount == o.roomCount &&
+		       fadedOut == o.fadedOut;
 	}
 
 	// Flicker drift a converted light's engine enable walk absorbs. The walk
@@ -1114,7 +1115,6 @@ namespace ShadowCasterManager
 	constexpr float kConvertReEnableDriftSq = 1.0f;
 	constexpr float kConvertReEnableRadiusFraction = 0.02f;
 	constexpr std::uint32_t kConvertReEnableRefreshFrames = 8;
-	constexpr float kFadeOnThreshold = 0.05f;
 
 	constexpr float kWarpEdgeErrOnPx = 1.0f;
 	constexpr float kWarpEdgeErrOffPx = 0.5f;
@@ -1135,7 +1135,7 @@ namespace ShadowCasterManager
 	{
 		if (a.hidden != b.hidden || a.dynamic != b.dynamic || a.portalStrict != b.portalStrict ||
 			a.portalGraph != b.portalGraph || a.roomCount != b.roomCount ||
-			(a.fade > kFadeOnThreshold) != (b.fade > kFadeOnThreshold))
+			a.fadedOut != b.fadedOut)
 			return false;
 		if (a.portalStrict) {
 			for (int r = 0; r < 3; ++r)
@@ -1158,6 +1158,7 @@ namespace ShadowCasterManager
 			const auto& lightData = ni->GetLightRuntimeData();
 			in.radius = lightData.radius.x;
 			in.fade = lightData.fade;
+			in.fadedOut = in.fade <= LightLimitFix::GetMinimumFade(light);
 			in.hidden = ni->GetFlags().any(RE::NiAVObject::Flag::kHidden);
 		}
 		in.dynamic = light->dynamic;
@@ -2313,7 +2314,7 @@ namespace ShadowCasterManager
 	static void RefileRefusedLight(RE::BSShadowLight* light, RE::ShadowSceneNode* ssn)
 	{
 		const EnableInputs now = CaptureEnableInputs(light, ssn);
-		if (now.hidden || now.fade <= kFadeOnThreshold)
+		if (now.hidden || now.fadedOut)
 			return;
 		const std::uint32_t frame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
 		const auto [it, added] = s_refusedLights.try_emplace(light);

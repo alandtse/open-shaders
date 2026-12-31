@@ -51,6 +51,8 @@ struct TexNdfSettings
 {
 	std::string heightPath;
 	std::string modelingPath;
+
+	bool operator==(const TexNdfSettings&) const = default;
 };
 
 struct NdfNoiseParameters
@@ -66,6 +68,8 @@ struct NdfNoiseParameters
 	uint32_t repetitions = 1;
 	float responseExponent = 1.f;
 	float2 padding = {};
+
+	bool operator==(const NdfNoiseParameters&) const = default;
 };
 static_assert(sizeof(NdfNoiseParameters) == 48);
 
@@ -73,6 +77,8 @@ struct NdfNoiseInput
 {
 	NdfNoiseParameters parameters;
 	std::string texturePath;
+
+	bool operator==(const NdfNoiseInput&) const = default;
 };
 
 struct NdfNoiseLayer
@@ -84,6 +90,8 @@ struct NdfNoiseLayer
 	float2 offset = {};
 	float2 padding1 = {};
 	float4 range = { -1.f, 1.f, 0.f, 1.f };
+
+	bool operator==(const NdfNoiseLayer&) const = default;
 };
 static_assert(sizeof(NdfNoiseLayer) == 48);
 
@@ -109,6 +117,8 @@ struct NdfGenerationParameters
 	uint32_t imported = 0;
 	uint32_t preview = 0;
 	float3 padding = {};
+
+	bool operator==(const NdfGenerationParameters&) const = default;
 };
 static_assert(sizeof(NdfGenerationParameters) == 384);
 
@@ -121,6 +131,8 @@ struct ProceduralNdfSettings
 		{ { .type = 2, .frequency = 12, .contrast = 1.1f, .bias = -0.05f, .responseExponent = 2.f } } } };
 	TexNdfSettings local;
 	std::string localMaskPath;
+
+	bool operator==(const ProceduralNdfSettings&) const = default;
 };
 
 enum class NdfType : uint32_t
@@ -255,6 +267,8 @@ struct LowCloudSettings
 	float2 GetNdfAltitudeRangeKm() const;
 	float GetCurvatureRadiusKm() const;
 	float GetShadowBottomKm(float bottomKm, float rangeKm, uint32_t resolution) const;
+
+	bool operator==(const LowCloudSettings&) const = default;
 };
 
 struct CirrusNoiseLayer
@@ -313,6 +327,8 @@ struct CirrusSettings
 
 	float GetAltitudeKm() const;
 	float GetUvSize() const;
+
+	bool operator==(const CirrusSettings&) const = default;
 };
 
 struct CloudLightingSettings
@@ -330,6 +346,8 @@ struct CloudLightingSettings
 	float scatterDensityThreshold = 0.001f;
 	float scatterDensityPower = 1.f;
 	float cirrusLightThickness = 200.f;
+
+	bool operator==(const CloudLightingSettings&) const = default;
 };
 
 struct CloudWindSettings
@@ -350,6 +368,8 @@ struct MidCloudBands
 	float coverage = 0.f;
 	float thickness = 0.f;
 	float displacement = 0.f;
+
+	bool operator==(const MidCloudBands&) const = default;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MidCloudBands, direction, wavelength, warp, coverage, thickness, displacement)
 
@@ -373,6 +393,8 @@ struct MidCloudSettings
 	SceneBlend weather;
 	/// Conservative curved-layer support, in metres above the atmosphere base.
 	float2 GetAltitudeRange() const;
+
+	bool operator==(const MidCloudSettings&) const = default;
 };
 
 struct MidCloudMapManager
@@ -404,7 +426,8 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> shader;
 	winrt::com_ptr<ID3D11SamplerState> sampler;
 	winrt::com_ptr<ID3D11ShaderResourceView> output;
-	std::string key;
+	nlohmann::json generatedWeather;
+	float generatedHeightPower = 0.f, generatedDisplacement = 0.f;
 	uint64_t textureRevision = 0, noiseRevision = 0;
 	bool valid = false;
 };
@@ -452,7 +475,8 @@ private:
 	eastl::unique_ptr<ConstantBuffer> generationCb;
 	winrt::com_ptr<ID3D11ComputeShader> weatherProgram;
 	winrt::com_ptr<ID3D11SamplerState> sampler;
-	std::string generatedKey;
+	nlohmann::json generatedWeather;
+	float generatedUvSize = 0.f;
 	float2 generatedWind = {};
 	uint64_t generatedRevision = 0;
 	uint64_t noiseRevision = 0;

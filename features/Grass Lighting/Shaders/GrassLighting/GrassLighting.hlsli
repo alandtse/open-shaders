@@ -1,3 +1,6 @@
+#ifndef GRASS_LIGHTING_HLSLI
+#define GRASS_LIGHTING_HLSLI
+
 #include "Common/BRDF.hlsli"
 #include "Common/Color.hlsli"
 #include "Common/PBRMath.hlsli"
@@ -227,3 +230,5 @@ namespace GrassLighting
 		return float3x3(T * invmax, B * invmax, N);
 	}
 }
+
+#endif

@@ -751,6 +751,9 @@ bool MidCloudMapManager::Update(const MidCloudSettings& settings, TextureManager
 		valid = false;
 		return false;
 	}
+	if (valid && generatedHeightPower == settings.heightPower && generatedDisplacement == settings.bands.displacement && textureRevision == textures.revision &&
+		noiseRevision == ndf.GetWeatherNoiseRevision() && generatedWeather == settings.weather.states)
+		return false;
 	std::vector<std::pair<MidCloudWeatherState, float>> states;
 	for (const auto& endpoint : settings.weather.states) {
 		try {
@@ -762,9 +765,6 @@ bool MidCloudMapManager::Update(const MidCloudSettings& settings, TextureManager
 			states.emplace_back(std::move(state), weight);
 		} catch (const nlohmann::json::exception&) {}
 	}
-	const auto nextKey = nlohmann::json{ settings.weather, settings.heightPower, settings.bands.displacement }.dump();
-	if (valid && key == nextKey && textureRevision == textures.revision && noiseRevision == ndf.GetWeatherNoiseRevision())
-		return false;
 	CS_GPU_PASS("PhysicalSky::MidCloudWeatherMap");
 	auto* context = globals::d3d::context;
 	winrt::com_ptr<ID3D11SamplerState> previousSampler;
@@ -822,7 +822,9 @@ bool MidCloudMapManager::Update(const MidCloudSettings& settings, TextureManager
 	context->CSSetSamplers(0, 1, &sampling);
 	context->CSSetShader(nullptr, nullptr, 0);
 	output.copy_from(previous);
-	key = nextKey;
+	generatedWeather = settings.weather.states;
+	generatedHeightPower = settings.heightPower;
+	generatedDisplacement = settings.bands.displacement;
 	textureRevision = textures.revision;
 	noiseRevision = ndf.GetWeatherNoiseRevision();
 	valid = true;
@@ -889,11 +891,10 @@ bool CirrusMapManager::Update(const CirrusSettings& settings, TextureManager& te
 		}
 	}
 	const float uvSize = settings.GetUvSize();
-	const auto key = nlohmann::json{ { "weather", settings.weather.states }, { "uvSize", uvSize } }.dump();
 	const auto weatherWind = ndf.GetWeatherOffset();
 	const float2 wind = { weatherWind.x / uvSize, weatherWind.y / uvSize };
-	if (generatedValid && generatedKey == key && generatedRevision == textures.revision && noiseRevision == ndf.GetRevision() &&
-		generatedWind.x == wind.x && generatedWind.y == wind.y)
+	if (generatedValid && generatedUvSize == uvSize && generatedRevision == textures.revision && noiseRevision == ndf.GetRevision() &&
+		generatedWind.x == wind.x && generatedWind.y == wind.y && generatedWeather == settings.weather.states)
 		return false;
 	const bool hadOutputs = bool(outputs);
 	outputs = {};
@@ -970,7 +971,8 @@ bool CirrusMapManager::Update(const CirrusSettings& settings, TextureManager& te
 	outputs = { previous, patterns };
 	outputResources[0].copy_from(outputs.weather);
 	outputResources[1].copy_from(outputs.patterns);
-	generatedKey = key;
+	generatedWeather = settings.weather.states;
+	generatedUvSize = uvSize;
 	generatedWind = wind;
 	generatedRevision = textures.revision;
 	noiseRevision = ndf.GetRevision();

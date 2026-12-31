@@ -1679,6 +1679,27 @@ LandscapeBlend BlendLandscapeLayers(PS_INPUT input, float2 uv, bool landscapeSea
 	result.glint = glintParameters;
 	return result;
 }
+#		elif defined(TRUE_PBR) && defined(GLINT)
+/// Blends the layers' glint parameters, which terrain virtual texture pages do not hold, with the weights in `input`.
+float4 BlendLandscapeGlint(PS_INPUT input, bool landscapeSeams)
+{
+	const float layerWeights[6] = { input.LandBlendWeights1.x, input.LandBlendWeights1.y, input.LandBlendWeights1.z, input.LandBlendWeights1.w, input.LandBlendWeights2.x, input.LandBlendWeights2.y };
+	const float4 layerGlint[6] = { LandscapeTexture1GlintParameters, LandscapeTexture2GlintParameters, LandscapeTexture3GlintParameters, LandscapeTexture4GlintParameters, LandscapeTexture5GlintParameters, LandscapeTexture6GlintParameters };
+
+	float4 glintParameters = 0;
+	[unroll] for (uint layer = 0; layer < 6; layer++)
+	{
+		glintParameters += LandscapeLayers::PbrTileHasGlint(layer) ? layerWeights[layer] * layerGlint[layer] : 0.0;
+	}
+	[branch] if (landscapeSeams)
+	{
+		[unroll] for (uint extra = 0; extra < 2; extra++)
+		{
+			glintParameters += LandscapeSeams::HasFlag(LandscapeSeams::FlagGlint, extra) ? LandscapeSeams::ExtraWeights[extra] * LandscapeSeams::Data.GlintParams[extra] : 0.0;
+		}
+	}
+	return glintParameters;
+}
 #		endif  // !EM_TERRAIN_VT_LAND
 #	endif      // LANDSCAPE
 
@@ -2415,6 +2436,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	blendedNormalAlpha = vtNormal.w;
 #			if defined(TRUE_PBR)
 	blendedRMAOS = vt.hit ? vt.rmaos : float4(1.0, 0.0, 1.0, 0.04);
+#				if defined(GLINT)
+	glintParameters = BlendLandscapeGlint(input, landscapeSeams);
+#				endif
 #			endif
 #		else
 	{
@@ -4476,14 +4500,21 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	const uint localContactMask = localContactSize.x > 0 ? LightLimitFix::LightFlags::ContactShadow : 0;
 	float localContactVisibility = 1.0;
 	float3 contactFaceNormal = 0.0;
+	// Leaves and hair shade themselves in slivers thinner than the trace can resolve, which shimmers.
+#				if !defined(DO_ALPHA_TEST)
+	const bool receivesLocalContact = true;
+#				elif defined(HAIR)
+	const bool receivesLocalContact = false;
+#				elif defined(TRUE_PBR)
+	const bool receivesLocalContact = !isFoliage && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::LeafCards);
+#				else
+	const bool receivesLocalContact = !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::LeafCards);
+#				endif
 	[branch] if (localContactSize.x > 0)
 	{
 		contactFaceNormal = normalize(-cross(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz)));
-#				if !defined(DO_ALPHA_TEST)
-		// Leaves shade each other in slivers thinner than the trace can resolve, which shimmers.
-		[branch] if (numClusteredLights > 0)
+		[branch] if (receivesLocalContact && numClusteredLights > 0)
 			localContactVisibility = ScreenSpaceShadows::GetLocalContactShadow(input.Position.xy, viewPosition.z, eyeIndex, localContactSize);
-#				endif
 	}
 #			endif
 

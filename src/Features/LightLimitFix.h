@@ -362,6 +362,9 @@ public:
 	 */
 	static inline bool IsGlobalLight(RE::BSLight* a_light);
 
+	/** @brief The fade at or below which the engine detaches a light, lower for inverse-square lights once PatchMinimumFade applied. */
+	static float GetMinimumFade(const RE::BSLight* a_light);
+
 	struct Settings : ParticleLighting::Settings, Util::PlacedLightSettings
 	{
 		/// Show the shadow caster overlay (suppression / debug-override table)
@@ -461,4 +464,8 @@ public:
 		static float thunk(RE::BSLight* bsLight, RE::NiPoint3* targetPosition, RE::NiLight* refLight);
 		static inline REL::Relocation<decltype(thunk)> func;
 	};
+
+	/** @brief Makes the engine's minimum fade for attaching a light account for ISLMath::InverseSquareFadeScale. */
+	static void PatchMinimumFade();
+	static inline bool minimumFadePatched = false;
 };
