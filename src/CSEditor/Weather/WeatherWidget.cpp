@@ -1230,9 +1230,9 @@ void WeatherWidget::DrawFogRow(bool matches, const char* inheritKey, const char*
 	bool& inheritRef = settings.inheritFlags[inheritKey];
 	const bool isInherited = hasParent && inheritRef;
 	ImGui::TableSetColumnIndex(1);
-	DrawFogSlider(std::format("##Day {}", label).c_str(), settings.fogProperties[dayPropKey], min, max, fmt, inheritRef, isInherited, changed);
+	DrawFogSlider(std::format("##{}", dayPropKey).c_str(), settings.fogProperties[dayPropKey], min, max, fmt, inheritRef, isInherited, changed);
 	ImGui::TableSetColumnIndex(2);
-	DrawFogSlider(std::format("##Night {}", label).c_str(), settings.fogProperties[nightPropKey], min, max, fmt, inheritRef, isInherited, changed);
+	DrawFogSlider(std::format("##{}", nightPropKey).c_str(), settings.fogProperties[nightPropKey], min, max, fmt, inheritRef, isInherited, changed);
 
 	if (highlightId)
 		PopHighlightIfNeeded(highlightId, true);

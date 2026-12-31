@@ -355,6 +355,13 @@ static std::string BuildLocalizedControlLabel(const std::string& label)
 	return std::format("{}##{}", translated, id);
 }
 
+// The id the search and its highlight know a control by: what follows "##", else the label.
+static std::string GetControlSettingId(const std::string& label)
+{
+	const auto idPos = label.find("##");
+	return idPos == std::string::npos ? label : label.substr(idPos + 2);
+}
+
 // Per-widget-type window sizes — shared across all instances of the same widget type
 static std::unordered_map<std::string, ImVec2> s_widgetTypeSizes;
 static float s_widgetTypeSizeScale = 0.0f;
@@ -577,7 +584,7 @@ namespace WeatherUtils
 	bool DrawSliderInt8(const std::string& label, int& property)
 	{
 		const auto displayLabel = BuildLocalizedControlLabel(label);
-		const bool changed = DrawWithWidgetHighlight(g_currentWidget, label, [&]() {
+		const bool changed = DrawWithWidgetHighlight(g_currentWidget, GetControlSettingId(label), [&]() {
 			return ImGui::SliderInt(displayLabel.c_str(), &property, -127, 127);
 		});
 		return changed;
@@ -587,8 +594,7 @@ namespace WeatherUtils
 	{
 		static std::map<std::string, bool> wasPickerOpen;
 
-		// Strip leading "##" so hidden-id callers still match highlight/search ids.
-		const std::string hid = l.starts_with("##") ? l.substr(2) : l;
+		const std::string hid = GetControlSettingId(l);
 
 		Widget* effectiveWidget = widget ? widget : g_currentWidget;
 		if (effectiveWidget && !effectiveWidget->MatchesSearch(hid))
@@ -637,7 +643,7 @@ namespace WeatherUtils
 	bool DrawSliderUint8(const std::string& label, int& property)
 	{
 		const auto displayLabel = BuildLocalizedControlLabel(label);
-		bool changed = DrawWithWidgetHighlight(g_currentWidget, label, [&]() {
+		bool changed = DrawWithWidgetHighlight(g_currentWidget, GetControlSettingId(label), [&]() {
 			return ImGui::SliderInt(displayLabel.c_str(), &property, 0, 255);
 		});
 		return changed;
@@ -645,8 +651,7 @@ namespace WeatherUtils
 
 	bool DrawSliderFloat(const std::string& label, float& property, float min, float max, Widget* widget, const char* format)
 	{
-		// Strip leading "##" so hidden-label sliders still match highlight/search ids.
-		std::string hid = label.starts_with("##") ? label.substr(2) : label;
+		const std::string hid = GetControlSettingId(label);
 		const auto displayLabel = BuildLocalizedControlLabel(label);
 		Widget* w = widget ? widget : g_currentWidget;
 		if (w && !w->MatchesSearch(hid))
@@ -661,7 +666,7 @@ namespace WeatherUtils
 	bool DrawCheckbox(const std::string& label, bool& value, Widget* widget)
 	{
 		Widget* w = widget ? widget : g_currentWidget;
-		const std::string hid = label.starts_with("##") ? label.substr(2) : label;
+		const std::string hid = GetControlSettingId(label);
 		const auto displayLabel = BuildLocalizedControlLabel(label);
 		if (w && !w->MatchesSearch(hid))
 			return false;
