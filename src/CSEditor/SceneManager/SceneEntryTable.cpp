@@ -685,7 +685,7 @@ namespace
 		if (ImGui::IsItemActive())
 			Manager::GetSingleton()->HoldDeferredSceneChanges();
 		if (entry.paused)
-			Util::AddTooltip(T("feature.scene_manager.action.resume", "Resume"));
+			Util::AddTooltip(T("feature.scene_manager.status.paused", "Paused"));
 	}
 	void DrawLocationTransition(const Context& context, std::span<const Entry> entries,
 		std::span<const size_t> indices, Source source, float width, bool fromFeatureToolbar = false)

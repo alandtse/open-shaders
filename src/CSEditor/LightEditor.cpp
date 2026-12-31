@@ -3,6 +3,7 @@
 #include "../I18n/I18n.h"
 #include "../Menu.h"
 #include "../Utils/FileSystem.h"
+#include "../Utils/MathUtils.h"
 #include "../Utils/UI.h"
 #include "Browser/BrowserWidgets.h"
 #include "EditorWindow.h"
@@ -72,6 +73,14 @@ static bool HasHexPrefix(std::string_view s)
 static RE::BSShadowLight* AsShadowLight(RE::BSLight* light)
 {
 	return (light && light->IsShadowLight()) ? static_cast<RE::BSShadowLight*>(light) : nullptr;
+}
+
+/** @brief The editor ID of a reference's cell, or empty if it has none; the game answers with a placeholder then. */
+static std::string GetCellEditorId(const RE::TESObjectREFR* refr)
+{
+	const auto* cell = refr ? refr->GetParentCell() : nullptr;
+	const char* editorId = cell ? cell->GetFormEditorID() : nullptr;
+	return editorId && RE::TESForm::LookupByEditorID(editorId) == cell ? editorId : "";
 }
 
 /** @brief Schedules a console command on the task thread, optionally against a selected reference. */
@@ -191,15 +200,11 @@ static nlohmann::ordered_json MakeLightObject(const std::string& lighEdid)
 }
 
 /**
- * @brief Moves the point a bulb sits on by the distance the bulb was moved, rounding only the moved axes.
+ * @brief Moves the point a bulb sits on, or the entry's "offset" if it has no points, rounding only the moved axes.
  * @details The bulb's node stands at the point plus the entry's "offset", so its position cannot be stored as the point.
  */
-static void MovePoint(nlohmann::ordered_json& lightEntry, const RE::NiPoint3& from, const RE::NiPoint3& to)
+static void MoveBulb(nlohmann::ordered_json& lightEntry, const RE::NiPoint3& from, const RE::NiPoint3& moved)
 {
-	const auto pointsIt = lightEntry.find("points");
-	if (from == to || pointsIt == lightEntry.end() || !pointsIt->is_array())
-		return;
-
 	const auto isVector = [](const nlohmann::ordered_json& value) {
 		return value.is_array() && value.size() >= 3 && value[0].is_number() && value[1].is_number() && value[2].is_number();
 	};
@@ -212,23 +217,30 @@ static void MovePoint(nlohmann::ordered_json& lightEntry, const RE::NiPoint3& fr
 		if (const auto offsetIt = dataIt->find("offset"); offsetIt != dataIt->end() && isVector(*offsetIt))
 			offset = toVector(*offsetIt);
 
-	nlohmann::ordered_json* nearest = nullptr;
-	float nearestDistance = std::numeric_limits<float>::max();
-	for (auto& point : *pointsIt) {
-		if (!isVector(point))
-			continue;
-		if (const float distance = (toVector(point) + offset).GetSquaredDistance(from); distance < nearestDistance) {
-			nearest = &point;
-			nearestDistance = distance;
+	nlohmann::ordered_json* place = nullptr;
+	if (const auto pointsIt = lightEntry.find("points"); pointsIt != lightEntry.end() && pointsIt->is_array()) {
+		float nearestDistance = std::numeric_limits<float>::max();
+		for (auto& point : *pointsIt) {
+			if (!isVector(point))
+				continue;
+			if (const float distance = (toVector(point) + offset).GetSquaredDistance(from); distance < nearestDistance) {
+				place = &point;
+				nearestDistance = distance;
+			}
 		}
+		if (!place)
+			return;
+	} else {
+		place = &lightEntry["data"]["offset"];
+		if (!isVector(*place))
+			*place = nlohmann::ordered_json::array({ 0, 0, 0 });
 	}
-	if (!nearest)
-		return;
 
-	const RE::NiPoint3 moved = toVector(*nearest) + (to - from);
+	constexpr float kSmallestMove = 0.01f;
+	const RE::NiPoint3 target = toVector(*place) + moved;
 	for (size_t axis = 0; axis < 3; ++axis)
-		if (to[axis] != from[axis])
-			(*nearest)[axis] = static_cast<int>(std::lround(moved[axis]));
+		if (std::abs(moved[axis]) > kSmallestMove)
+			(*place)[axis] = static_cast<int>(std::lround(target[axis]));
 }
 
 /** @brief True if the entry's "lights" array already contains a light with the given EDID. */
@@ -1627,10 +1639,7 @@ void LightEditor::DrawAddLightPopup()
 			// Entry type: what string to write into the filter list.
 			{
 				auto* refr = PickedRefr();
-				std::string cellEdid;
-				if (refr)
-					if (auto* cell = refr->GetParentCell())
-						cellEdid = cell->GetFormEditorID();
+				const std::string cellEdid = GetCellEditorId(refr);
 
 				ImGui::Text("%s", T(TKEY("filter_entry_type"), "Add as:"));
 				ImGui::SameLine();
@@ -1659,11 +1668,8 @@ void LightEditor::DrawAddLightPopup()
 				auto* refr = PickedRefr();
 
 				std::string entryStr;  // built from the chosen entry type
-				if (addFilterEntryType == 1) {
-					if (refr)
-						if (auto* cell = refr->GetParentCell())
-							entryStr = cell->GetFormEditorID();
-				}
+				if (addFilterEntryType == 1)
+					entryStr = GetCellEditorId(refr);
 				if (entryStr.empty())
 					entryStr = FormatOwnerFormEntry(refr);
 
@@ -1829,7 +1835,7 @@ bool LightEditor::AddPointToConfig(const AttachedBulb& bulb)
 
 	const MatchContext ctx = MakePickedContext(bulb.lightEDID);
 
-	auto* lightEntry = FindMatchingLightEntry(configArray, ctx, false);
+	auto* lightEntry = FindMatchingLightEntry(configArray, ctx);
 	if (!lightEntry) {
 		logger::warn("[LightEditor] AddPointToConfig: no matching entry for '{}' in {}",
 			bulb.lightEDID, bulb.configPath);
@@ -1852,11 +1858,9 @@ bool LightEditor::AddPointToConfig(const AttachedBulb& bulb)
 bool LightEditor::LightAlreadyInEntry(const AttachedBulb& bulb, const std::string& lighEdid) const
 {
 	nlohmann::ordered_json configArray;
-	if (!LoadConfigArray(bulb.configPath, configArray))
-		return false;
-
-	// A matching light entry (model/formID match + same light EDID) means it is already present.
-	return FindMatchingLightEntry(configArray, MakePickedContext(lighEdid), false) != nullptr;
+	LightEntryLocation loc;
+	return LoadConfigArray(bulb.configPath, configArray) &&
+	       LocateLightEntry(configArray, MakePickedContext(bulb.lightEDID), loc) && EntryContainsLight(*loc.topEntry, lighEdid);
 }
 
 bool LightEditor::AddLightToExistingEntry(const AttachedBulb& bulb, const std::string& lighEdid)
@@ -1867,28 +1871,22 @@ bool LightEditor::AddLightToExistingEntry(const AttachedBulb& bulb, const std::s
 		return false;
 	}
 
-	const MatchContext ctx = MakePickedContext(lighEdid);
-
-	nlohmann::ordered_json* parentEntry = nullptr;
-	for (auto& entry : configArray)
-		if (EntryMatchesContext(entry, ctx)) {
-			parentEntry = &entry;
-			break;
-		}
-
-	if (!parentEntry) {
+	LightEntryLocation loc;
+	if (!LocateLightEntry(configArray, MakePickedContext(bulb.lightEDID), loc)) {
 		logger::warn("[LightEditor] AddLightToExistingEntry: no matching top-level entry in {}", bulb.configPath);
 		return false;
 	}
 
 	// Duplicate guard (should be checked by UI already, but be safe)
-	if (EntryContainsLight(*parentEntry, lighEdid))
+	if (EntryContainsLight(*loc.topEntry, lighEdid))
 		return false;
 
-	auto& lightsArr = (*parentEntry)["lights"];
-	if (!lightsArr.is_array())
-		lightsArr = nlohmann::ordered_json::array();
-	lightsArr.push_back(MakeLightObject(lighEdid));
+	auto light = MakeLightObject(lighEdid);
+	const auto& picked = (*loc.lightsArr)[loc.lightIdx];
+	for (const auto* key : { "whiteList", "blackList" })
+		if (const auto filter = picked.find(key); filter != picked.end())
+			light[key] = *filter;
+	loc.lightsArr->push_back(std::move(light));
 
 	if (!WriteLPConfig(LPConfigFilePath(bulb.configPath), configArray)) {
 		logger::warn("[LightEditor] AddLightToExistingEntry: write failed for {}", bulb.configPath);
@@ -2670,7 +2668,7 @@ bool LightEditor::SaveToLightPlacer(bool includeColor, bool dryRun)
 	auto& data = (*matchedEntry)["data"];
 	data = BuildEditedData(data, includeColor);
 
-	MovePoint(*matchedEntry, original.pos, current.pos);
+	SaveMove(*matchedEntry);
 
 	NormalizeConfig(configArray);
 
@@ -2678,9 +2676,33 @@ bool LightEditor::SaveToLightPlacer(bool includeColor, bool dryRun)
 	if (!WriteLPConfig(filePath, configArray))
 		return false;
 
-	original.pos = current.pos;
+	if (HasPlacedNode())
+		original.pos = current.pos;
 	logger::info("[LightEditor] Saved light settings to {}", Util::PathHelpers::ToUtf8(filePath));
 	return true;
+}
+
+bool LightEditor::HasPlacedNode() const
+{
+	const auto* node = activeNiLight ? activeNiLight->parent : nullptr;
+	return !node || std::string_view(node->name.c_str()).starts_with("LP_Node[");
+}
+
+void LightEditor::SaveMove(nlohmann::ordered_json& lightEntry) const
+{
+	if (current.pos == original.pos)
+		return;
+	const RE::NiPoint3 moved = current.pos - original.pos;
+	if (HasPlacedNode()) {
+		MoveBulb(lightEntry, original.pos, moved);
+		return;
+	}
+	const auto& local = activeNiLight->parent->local;
+	if (std::abs(local.scale) < Util::kNearZeroScaleEpsilon) {
+		logger::warn("[LightEditor] The light's node has no size, so its move was not saved");
+		return;
+	}
+	MoveBulb(lightEntry, {}, local.rotate.Transpose() * moved / local.scale);
 }
 
 nlohmann::ordered_json LightEditor::BuildEditedData(const nlohmann::ordered_json& existingData, bool includeColor) const
@@ -2815,7 +2837,7 @@ bool LightEditor::SaveAsSeparateEntry(bool includeColor)
 	nlohmann::ordered_json forkedEntry = sourceEntry;
 	forkedEntry["data"] = BuildEditedData(sourceEntry["data"], includeColor);
 
-	MovePoint(forkedEntry, original.pos, current.pos);
+	SaveMove(forkedEntry);
 
 	forkedEntry.erase("blackList");
 	forkedEntry["whiteList"] = nlohmann::ordered_json::array({ ownerEntry });

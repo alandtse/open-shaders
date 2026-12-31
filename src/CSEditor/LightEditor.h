@@ -294,6 +294,10 @@ private:
 	bool DeleteFromLightPlacer();
 	/** @brief Builds a fresh "data" object from editor state, carrying over unmanaged keys from existingData. */
 	nlohmann::ordered_json BuildEditedData(const nlohmann::ordered_json& existingData, bool includeColor) const;
+	/** @brief True if the bulb hangs on a node Light Placer made for it, false if on one of the mesh's own. */
+	bool HasPlacedNode() const;
+	/** @brief Stores the distance the bulb was moved in its light entry. */
+	void SaveMove(nlohmann::ordered_json& lightEntry) const;
 	/** @brief Re-orders every light's data/entry keys into the canonical layout. */
 	static void NormalizeConfig(nlohmann::ordered_json& configArray);
 

@@ -637,9 +637,12 @@ namespace Overlays
 			const bool settingsSaved = SettingManager::GetSingleton().Save();
 			baseSaved = EffectManager::GetSingleton().Save() && settingsSaved;
 		}
+		auto& editor = Effects11Editor::GetSingleton();
+		// Some files may be written even when the save as a whole fails
+		editor.OnPresetWritten();
 		if (!SaveDirtyOverlays() || !baseSaved)
 			return false;
-		Effects11Editor::GetSingleton().OnPresetSynced();
+		editor.OnPresetSynced();
 		return true;
 	}
 }

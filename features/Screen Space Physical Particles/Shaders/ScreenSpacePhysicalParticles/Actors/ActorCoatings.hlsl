@@ -95,7 +95,7 @@ RWTexture2DArray<float2> Coatings : register(u0);
 				}
 			}
 		}
-		if (rebase && value.y < .001)
+		if (rebase && value.y < Surfaces[id.z].WorldUVSize.z)
 			value.y = 0;
 		float2 stored = value * inverseScale;
 		stored.x = ActorBloodDecay(value.x, inverseScale.x);

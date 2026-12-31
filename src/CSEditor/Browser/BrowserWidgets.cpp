@@ -167,7 +167,7 @@ namespace BrowserUI
 		const float height = ImGui::GetFrameHeight();
 		const float iconBox = ImGui::GetFontSize() * kChipIconScale;
 
-		const bool clicked = ImGui::InvisibleButton(id, ImVec2(MeasureToggleChip(count), height));
+		const bool clicked = ImGui::InvisibleButton(id, ImVec2(MeasureToggleChip(count), height), ImGuiButtonFlags_EnableNav);
 		Util::HoverCursor();
 		const float hover = Util::Anim::ItemBlend(ImGui::GetItemID(), ImGui::IsItemHovered(), false, false).hover;
 		const ImVec2 min = ImGui::GetItemRectMin();
@@ -214,7 +214,8 @@ namespace BrowserUI
 		const float height = ImGui::GetFrameHeight();
 		const float iconBox = ImGui::GetFontSize() * kChipIconScale;
 
-		const bool clicked = ImGui::InvisibleButton(id, ImVec2(MeasureChip(label, icon.IsValid()), height)) && clickable;
+		const auto flags = clickable ? ImGuiButtonFlags_EnableNav : ImGuiButtonFlags_None;
+		const bool clicked = ImGui::InvisibleButton(id, ImVec2(MeasureChip(label, icon.IsValid()), height), flags) && clickable;
 		const bool hovered = clickable && ImGui::IsItemHovered();
 		const ImVec2 min = ImGui::GetItemRectMin();
 		const ImVec2 max = ImGui::GetItemRectMax();

@@ -261,6 +261,7 @@ namespace Util::IconLoader
 
 	void UIIcons::ReleaseAll()
 	{
+		sidebar.Release();
 		saveSettings.Release();
 		loadSettings.Release();
 		deleteSettings.Release();

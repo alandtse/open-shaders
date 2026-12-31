@@ -412,13 +412,14 @@ namespace ScreenSpacePhysicalParticles
 				continue;
 			const auto* pose = surface.actorIndex < active.size() ? active[surface.actorIndex] : nullptr;
 			auto& scale = decayScales[i];
-			scale = float2{ static_cast<float>(std::exp(surface.decayOrigin[0] - decayTime[0])), static_cast<float>(std::exp(surface.decayOrigin[1] - decayTime[1])) };
+			const auto snowClock = surface.bareSkin ? kSkinSnowClock : kSnowClock;
+			scale = float2{ static_cast<float>(std::exp(surface.decayOrigin[kBloodClock] - decayTime[kBloodClock])), static_cast<float>(std::exp(surface.decayOrigin[snowClock] - decayTime[snowClock])) };
 			rebase[i] = ((scale.x < .001F || scale.y < .001F) && rebases < 8) || scale.x < Util::kDegenerateScaleEpsilon || scale.y < Util::kDegenerateScaleEpsilon;
 			rebases += rebase[i];
 			surfaceRecords[i] = { { surface.generation, surface.actor, 1, surface.actorIndex }, { pose ? pose->waterHeight : -1e30F, scale.x, scale.y, rebase[i] ? 1.0F : 0.0F } };
 			const auto size = meshes[surface.mesh].unitsPerUV;
 			const float worldScale = std::abs(surface.geometry->world.scale);
-			surfaceRecords[i].worldUVSize = float4{ size.x * worldScale, size.y * worldScale, 0, 0 };
+			surfaceRecords[i].worldUVSize = float4{ size.x * worldScale, size.y * worldScale, surface.bareSkin ? skinSnowMelt.driedAmount : kFadedSnow, 0 };
 			agingDue |= rebase[i] || surfaceRecords[i].water.x > kMinimumWaterHeight;
 			if (paintedCount < painted.size() && std::find(painted.begin(), painted.begin() + paintedCount, surface.actor) == painted.begin() + paintedCount)
 				painted[paintedCount++] = surface.actor;
@@ -461,7 +462,7 @@ namespace ScreenSpacePhysicalParticles
 			if (found == surfaceSlots.end())
 				continue;
 			auto& surface = surfaces[found->second];
-			if (surface.actor != pose.actor || surface.root != pose.root || surface.skin != pose.skin || surface.skinPartition != pose.skinPartition)
+			if (surface.actor != pose.actor || surface.root != pose.root || surface.skin != pose.skin || surface.skinPartition != pose.skinPartition || surface.bareSkin != pose.bareSkin)
 				continue;
 			if (surface.reference != pose.reference) {
 				surface.reference = pose.reference;
@@ -519,6 +520,7 @@ namespace ScreenSpacePhysicalParticles
 				found->reference = pose.reference;
 				found->actor = pose.actor;
 				found->actorIndex = pose.actorIndex;
+				found->bareSkin = pose.bareSkin;
 				found->decayOrigin = decayTime;
 				found->seen = true;
 				changed(pose.actorIndex);
@@ -579,9 +581,12 @@ namespace ScreenSpacePhysicalParticles
 		coatingParameters.bloodLifetime = bloodState.lifetime;
 		coatingParameters.snowLifetime = snowState.lifetime;
 		if (coatingParameters.bloodLifetime > 0)
-			decayTime[0] += coatingParameters.delta * kDecayPerLifetime / coatingParameters.bloodLifetime;
+			decayTime[kBloodClock] += coatingParameters.delta * kDecayPerLifetime / coatingParameters.bloodLifetime;
 		if (coatingParameters.snowLifetime > 0)
-			decayTime[1] += coatingParameters.delta * kDecayPerLifetime / coatingParameters.snowLifetime;
+			decayTime[kSnowClock] += coatingParameters.delta * kDecayPerLifetime / coatingParameters.snowLifetime;
+		skinSnowMelt = MeltOnSkin(snowState.lifetime, snowState.skinMeltwaterDuration);
+		if (skinSnowMelt.lifetime > 0)
+			decayTime[kSkinSnowClock] += coatingParameters.delta * kDecayPerLifetime / skinSnowMelt.lifetime;
 		frameConstants.brushSettings = float4{ snowState.depositScale, 32, 0, 0 };
 		coatingParameters.padding = (coatingParameters.blood != 0) != blood || (coatingParameters.snow != 0) != snow ? 1.0F : 0.0F;
 		coatingParameters.blood = blood;
@@ -717,7 +722,7 @@ namespace ScreenSpacePhysicalParticles
 			parameters.snowScale = decayScales[parameters.slot].y;
 			const auto size = meshes[surfaces[parameters.slot].mesh].unitsPerUV;
 			const float worldScale = std::abs(drawGeometry->world.scale);
-			parameters.grainScale = float4{ size.x * worldScale / 32, size.y * worldScale / 32, 0, 0 };
+			parameters.grainScale = float4{ size.x * worldScale / 32, size.y * worldScale / 32, snowState.enabled && surfaces[parameters.slot].bareSkin ? skinSnowMelt.meltwaterExponent : 0, 0 };
 		}
 		drawMaterial = parameters;
 		drawDataEnabled = false;

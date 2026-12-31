@@ -280,6 +280,9 @@ public:
 	/** @brief Returns the cached TEST (variant B) configuration snapshot. */
 	const nlohmann::json& GetTestSnapshot() const { return testConfigSnapshot; }
 
+	/** @brief Number of measurements started so far; the cached snapshots are those of the last one. */
+	uint32_t GetRunCount() const { return runCount; }
+
 	/**
 	 * @brief Returns a human-readable list of setting differences between USER and TEST.
 	 * @return Vector of formatted strings in "path: oldValue -> newValue" form.
@@ -302,6 +305,7 @@ public:
 private:
 	uint32_t testInterval = 4;
 	uint32_t liveTestInterval = 4;
+	uint32_t runCount = 0;
 	bool abTestingEnabled = false;
 	bool usingTestConfig = false;
 	LARGE_INTEGER timingFrequency{};

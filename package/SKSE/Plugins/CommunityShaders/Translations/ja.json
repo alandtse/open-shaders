@@ -3881,7 +3881,7 @@
     "feature.procedural_aurora.ray_strength": "光線の強さ",
     "feature.procedural_aurora.softness": "柔らかさ",
     "feature.procedural_aurora.speed": "速度",
-    "feature.procedural_aurora.tonight": "今夜: {strength}、{preset}",
+    "feature.procedural_aurora.tonight_heading": "今夜",
     "feature.procedural_sun.angular_radius": "角半径",
     "feature.procedural_sun.angular_radius_tooltip": "実際の太陽の角半径は約0.27度です。デフォルト値の0.53度は、Jiayeが確立したプロシージャルサンのスケールを維持します。",
     "feature.procedural_sun.cloud_occlusion_strength": "雲による遮蔽の強さ",

@@ -1,6 +1,7 @@
 #include "PackManifest.h"
 
 #include "Feature.h"
+#include "Utils/Logging.h"
 #include "Utils/StringUtils.h"
 
 using json = nlohmann::json;
@@ -16,7 +17,12 @@ namespace
 	std::string ReadUrl(const json& manifest, const char* key)
 	{
 		auto url = ReadString(manifest, key);
-		return Util::IsWebUrl(url) ? url : std::string{};
+		if (url.empty() || Util::IsWebUrl(url))
+			return url;
+		static Util::OnceSet reported;
+		if (reported.First(url))
+			logger::warn("[Presets] Ignoring {} '{}': not an http(s) address", key, url);
+		return {};
 	}
 
 	std::vector<std::string> ReadStrings(const json& manifest, const char* key)

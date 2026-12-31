@@ -126,9 +126,7 @@ void FoveatedRender::ClampSettings()
 	// Preset clamping reads from Upscaling::Settings now.
 	auto& sharedPreset = globals::features::upscaling.settings.presetDLSS;
 	sharedPreset = std::min(sharedPreset, 5u);
-	if (!IsPresetCompatibleWithMode(sharedPreset)) {
-		sharedPreset = 3;  // Fall back to L
-	}
+	ClampPresetToMode();
 }
 
 // ============================================================================
@@ -284,7 +282,7 @@ bool FoveatedRender::IsPresetCompatibleWithMode(uint presetIndex, DlssMode mode)
 void FoveatedRender::ClampPresetToMode()
 {
 	auto& sharedPreset = globals::features::upscaling.settings.presetDLSS;
-	if (!IsPresetCompatibleWithMode(sharedPreset)) {
+	if (LimitsPresets() && !IsPresetCompatibleWithMode(sharedPreset)) {
 		sharedPreset = 3;  // Fall back to L
 	}
 }

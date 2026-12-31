@@ -1,7 +1,10 @@
 #include "CoatingUnwrap.h"
 #include "Utils/MathUtils.h"
 #include "xatlas.h"
+#include <DirectXPackedVector.h>
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 
 namespace ScreenSpacePhysicalParticles::CoatingUnwrap
@@ -10,6 +13,30 @@ namespace ScreenSpacePhysicalParticles::CoatingUnwrap
 	{
 		constexpr std::uint32_t kAtlasResolution = 128;
 		constexpr std::uint32_t kAtlasPadding = 2;
+		constexpr std::uint32_t kFullPrecisionPositionBytes = 16;
+	}
+
+	std::optional<Vertex> ReadVertex(const VertexSource& source, std::int64_t index)
+	{
+		Vertex vertex;
+		const std::int64_t address = source.offset + index * source.stride;
+		const std::uint64_t end = std::max<std::uint64_t>(source.positionBytes, std::uint64_t(source.uvOffset) + sizeof(vertex.materialUV));
+		if (address < 0 || std::uint64_t(address) + end > source.buffer.size())
+			return std::nullopt;
+		const auto* data = source.buffer.data() + address;
+		if (!source.positionBytes) {
+			if (index < 0 || std::uint64_t(index) >= source.dynamicPositions.size())
+				return std::nullopt;
+			vertex.position = source.dynamicPositions[static_cast<std::size_t>(index)];
+		} else if (source.positionBytes == kFullPrecisionPositionBytes) {
+			std::memcpy(vertex.position.data(), data, sizeof(vertex.position));
+		} else {
+			std::array<std::uint16_t, 3> half;
+			std::memcpy(half.data(), data, sizeof(half));
+			std::ranges::transform(half, vertex.position.begin(), DirectX::PackedVector::XMConvertHalfToFloat);
+		}
+		std::memcpy(&vertex.materialUV, data + source.uvOffset, sizeof(vertex.materialUV));
+		return vertex;
 	}
 
 	Result Generate(const std::vector<Mesh>& meshes, std::array<float, 2>* unitsPerUV)

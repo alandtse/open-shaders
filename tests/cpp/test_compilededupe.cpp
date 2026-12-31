@@ -8,6 +8,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
+#include <semaphore>
 #include <thread>
 #include <vector>
 
@@ -33,6 +35,26 @@ namespace
 			blob[i] = static_cast<char>((i * 131 + a_seed) & 0xFF);
 		return blob;
 	}
+
+	/// Lets a test go on once its waiters really wait: a thread may start late on a busy machine.
+	class Waiting
+	{
+	public:
+		std::function<void()> Signal()
+		{
+			return [this] { waiting.release(); };
+		}
+
+		bool Await(unsigned a_count = 1)
+		{
+			while (a_count && waiting.try_acquire_for(std::chrono::seconds(30)))
+				--a_count;
+			return a_count == 0;
+		}
+
+	private:
+		std::counting_semaphore<> waiting{ 0 };
+	};
 
 	template <class Fn>
 	void RunTogether(unsigned a_threads, Fn a_fn)
@@ -146,13 +168,14 @@ TEST_CASE("Waiters block until the owner publishes", "[CompileDedupe][concurrenc
 	REQUIRE(owner.ticket.has_value());
 	std::atomic<bool> published{ false };
 	std::atomic<bool> sawEarly{ false };
+	Waiting waiting;
 	std::thread waiter([&] {
-		auto acquired = registry.Acquire(KeyN(7));
+		auto acquired = registry.Acquire(KeyN(7), waiting.Signal());
 		if (!published.load(std::memory_order_acquire))
 			sawEarly = true;
 		CHECK(acquired.blob);
 	});
-	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	CHECK(waiting.Await());
 	const auto blob = Blob(10, 1);
 	published.store(true, std::memory_order_release);
 	owner.ticket->Publish(blob.data(), blob.size());
@@ -168,10 +191,11 @@ TEST_CASE("A failed owner hands the key to exactly one retry", "[CompileDedupe][
 	const auto blob = Blob(2000, 5);
 	std::atomic<unsigned> newOwners{ 0 };
 	std::atomic<unsigned> shared{ 0 };
+	Waiting waiting;
 	std::vector<std::thread> waiters;
 	for (unsigned i = 0; i < 6; ++i)
 		waiters.emplace_back([&] {
-			auto acquired = registry.Acquire(KeyN(9));
+			auto acquired = registry.Acquire(KeyN(9), waiting.Signal());
 			if (acquired.ticket) {
 				++newOwners;
 				acquired.ticket->Publish(blob.data(), blob.size());
@@ -179,7 +203,7 @@ TEST_CASE("A failed owner hands the key to exactly one retry", "[CompileDedupe][
 				++shared;
 			}
 		});
-	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	CHECK(waiting.Await(6));
 	owner.ticket.reset();  // dropped unpublished: the claim fails
 	for (auto& t : waiters)
 		t.join();
@@ -221,8 +245,9 @@ TEST_CASE("Clear while a claim is pending does not strand its owner or waiters",
 	auto owner = registry.Acquire(KeyN(4));
 	REQUIRE(owner.ticket.has_value());
 	std::atomic<bool> gotBlob{ false };
-	std::thread waiter([&] { gotBlob = registry.Acquire(KeyN(4)).blob != nullptr; });
-	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	Waiting waiting;
+	std::thread waiter([&] { gotBlob = registry.Acquire(KeyN(4), waiting.Signal()).blob != nullptr; });
+	CHECK(waiting.Await());
 	registry.Clear();
 	const auto blob = Blob(64, 8);
 	owner.ticket->Publish(blob.data(), blob.size());
@@ -236,8 +261,9 @@ TEST_CASE("A publish whose claim was cleared reaches its waiters without being c
 	auto owner = registry.Acquire(KeyN(5));
 	REQUIRE(owner.ticket.has_value());
 	std::atomic<bool> gotBlob{ false };
-	std::thread waiter([&] { gotBlob = registry.Acquire(KeyN(5)).blob != nullptr; });
-	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	Waiting waiting;
+	std::thread waiter([&] { gotBlob = registry.Acquire(KeyN(5), waiting.Signal()).blob != nullptr; });
+	CHECK(waiting.Await());
 	registry.Clear();
 	const auto blob = Blob(500, 3);
 	owner.ticket->Publish(blob.data(), blob.size());

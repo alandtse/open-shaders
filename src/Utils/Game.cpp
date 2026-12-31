@@ -1150,7 +1150,7 @@ namespace Util::EnvironmentControls
 
 		void PauseTimeInternal()
 		{
-			if (IsTimePaused() || pauseReturnFrames > 0)
+			if (IsTimePaused())
 				return;
 			if (auto* calendar = globals::game::calendar; calendar && calendar->timeScale) {
 				savedTimeScale = calendar->timeScale->value;
@@ -1214,9 +1214,15 @@ namespace Util::EnvironmentControls
 				}
 			}
 		}
-		if (!preview || !preview->hour || timeRunningForMenu || pauseReturnFrames > 0)
+		if (!preview || !preview->hour || timeRunningForMenu)
 			return;
 		if (auto* calendar = globals::game::calendar; calendar && calendar->gameHour && calendar->timeScale) {
+			if (pauseReturnFrames > 0) {
+				if (std::abs(calendar->gameHour->value - *preview->hour) > kHourLockTolerance)
+					RequestTimeJumpTransition();
+				calendar->gameHour->value = *preview->hour;
+				return;
+			}
 			calendar->timeScale->value = 0.0f;
 			timePaused = true;
 			if (std::abs(calendar->gameHour->value - *preview->hour) > kHourLockTolerance) {
@@ -1329,7 +1335,7 @@ namespace Util::EnvironmentControls
 		if (!calendar || !calendar->timeScale || !std::isfinite(timeScale) || timeScale < 0.0f)
 			return;
 		StopPreview();
-		if (IsTimePaused())
+		if (IsTimePaused() && pauseReturnFrames == 0)
 			savedTimeScale = timeScale;
 		else
 			calendar->timeScale->value = timeScale;
@@ -1340,7 +1346,7 @@ namespace Util::EnvironmentControls
 		std::scoped_lock lock(environmentMutex);
 		if (auto* calendar = globals::game::calendar; calendar && calendar->timeScale && calendar->timeScale->value > 0.0f)
 			timePaused = false;
-		return timePaused;
+		return timePaused || pauseReturnFrames > 0;
 	}
 
 	bool IsTimePausedByPreview()
@@ -1379,7 +1385,7 @@ namespace Util::EnvironmentControls
 	void ReleaseTimeForSave()
 	{
 		std::scoped_lock lock(environmentMutex);
-		if (!IsTimePaused() && !restorePauseAfterMenu && pauseReturnFrames == 0)
+		if (!IsTimePaused() && !restorePauseAfterMenu)
 			return;
 		ResumeTimeInternal();
 		if (!timePaused)
@@ -1438,7 +1444,7 @@ namespace Util::EnvironmentControls
 		auto* calendar = globals::game::calendar;
 		if (!weather && hour)
 			weather = GetWeatherForTimeChange();
-		if ((!weather && !hour) || timeRunningForMenu || (hour && pauseReturnFrames > 0) ||
+		if ((!weather && !hour) || timeRunningForMenu ||
 			(weather && !globals::game::sky) ||
 			(hour && (!std::isfinite(*hour) || *hour < 0.0f || *hour >= kHoursPerDay ||
 						 !calendar || !calendar->gameHour || !calendar->timeScale)))
@@ -1450,8 +1456,9 @@ namespace Util::EnvironmentControls
 			preview->previousWeather = GetLockedWeather();
 		if (hour && !preview->hour) {
 			preview->previousTimePaused = IsTimePaused();
-			preview->previousTimeScale = calendar->timeScale->value;
-			preview->previousSavedTimeScale = savedTimeScale;
+			const bool pauseReturning = pauseReturnFrames > 0;
+			preview->previousTimeScale = pauseReturning ? 0.0f : calendar->timeScale->value;
+			preview->previousSavedTimeScale = pauseReturning ? calendar->timeScale->value : savedTimeScale;
 		} else if (!hour && preview->hour) {
 			RestorePreviewTime(*preview);
 		}
