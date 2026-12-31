@@ -857,7 +857,7 @@ namespace ShadowCasterManager
 		const float usedMs = avgRedraws * costMs;
 		const int32_t cap = s_settings.MaxRedrawPerFrame;
 		const bool capLimited = avgCost > 0 && avgRedraws >= static_cast<float>(cap) * 0.95f;
-		const bool slotLimited = s_shadowSlotUsage >= static_cast<uint32_t>(s_settings.ShadowLightCount);
+		const bool slotLimited = s_settings.ShadowLightCount > 0 && s_shadowSlotUsage >= static_cast<uint32_t>(s_settings.ShadowLightCount);
 		const bool overBudget = avgCost > 0 && budgetMs > 0.0f && usedMs > budgetMs * 1.0f;
 		const bool headroom = avgCost > 0 && budgetMs > 0.0f && usedMs < budgetMs * 0.5f && !capLimited;
 
