@@ -2015,12 +2015,9 @@ namespace ShadowCasterManager
 							helper->Parse(settingStr);
 						}
 					};
-					// Settings are also loaded, reset and set by presets outside this editor.
-					if (shown != settingStr) {
-						shown = settingStr;
-						snprintf(buf, bufSize, "%s", settingStr.c_str());
-						errBuf[0] = '\0';
-					}
+					auto showParseError = [&](const std::string& err) {
+						snprintf(errBuf, errBufSize, T(TKEY("parse_error"), "Parse error: %s"), err.c_str());
+					};
 					ImGui::InputText(label, buf, bufSize);
 					if (ImGui::IsItemDeactivatedAfterEdit()) {
 						std::string err;
@@ -2029,9 +2026,17 @@ namespace ShadowCasterManager
 							errBuf[0] = '\0';
 							reparse();
 						} else {
-							snprintf(errBuf, errBufSize, T(TKEY("parse_error"), "Parse error: %s"), err.c_str());
+							showParseError(err);
 							snprintf(buf, bufSize, "%s", settingStr.c_str());
 						}
+						shown = settingStr;
+					} else if (shown != settingStr && !ImGui::IsItemActive()) {
+						// Settings also change outside this editor; refilling a focused box makes ImGui commit its old text on blur.
+						shown = settingStr;
+						snprintf(buf, bufSize, "%s", settingStr.c_str());
+						errBuf[0] = '\0';
+						if (std::string err; !settingStr.empty() && !FormulaHelper::Validate(settingStr, err))
+							showParseError(err);
 					}
 					if (ImGui::IsItemHovered())
 						ImGui::SetTooltip("%s", tooltip);
