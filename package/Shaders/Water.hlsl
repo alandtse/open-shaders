@@ -998,7 +998,8 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 #			endif
 
 	float waveAmplitude = SharedData::csUtilitySettings.waterWaveAmplitude;
-	result.normal = waveAmplitude == 1.0 ? finalNormal : normalize(lerp(float3(0, 0, 1), finalNormal, waveAmplitude));
+	// Only the slope grows past 1: extrapolating z as well turns steep waves under the surface
+	result.normal = waveAmplitude == 1.0 ? finalNormal : normalize(float3(finalNormal.xy * waveAmplitude, lerp(1.0, finalNormal.z, min(waveAmplitude, 1.0))));
 	return result;
 }
 
