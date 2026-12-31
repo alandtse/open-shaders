@@ -129,6 +129,7 @@ public:
 
 	struct SettingIDs
 	{
+		uint32_t useEffect = 0xFFFFFFFF;
 		uint32_t useBloom = 0xFFFFFFFF;
 		uint32_t useLens = 0xFFFFFFFF;
 		uint32_t useAdaptation = 0xFFFFFFFF;
