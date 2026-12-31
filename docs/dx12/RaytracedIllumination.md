@@ -1,6 +1,6 @@
 # Raytraced Illumination
 
-Select **Raytraced Illumination** in **DX12 Mode** and restart the game. Existing DX12 installations default to **RT Shadows**. The mode requires DXR 1.1 and the matching DXIL and shader sources. It keeps raster visibility, effects, upscaling and presentation. NativeLLF replaces Light Limit Fix. This mode also replaces TruePBR, Screen Space GI and Dynamic Cubemaps for the session, preserving their saved settings.
+Select **Raytraced Illumination** in **DX12 Mode** and restart the game. Existing DX12 installations default to **RT Shadows**. The mode requires DXR 1.1 and the matching DXIL and shader sources. It keeps raster visibility, effects, upscaling and presentation. NativeLLF replaces Light Limit Fix. This mode also replaces TruePBR, Screen Space GI, Screen Space Shadows and Dynamic Cubemaps for the session, preserving their saved settings.
 
 ## Native materials
 
@@ -8,7 +8,7 @@ After a successful Illumination boot, the log reports `Native material loading a
 
 The native reader retains marked NIF flags, texture slots, live texture transforms and addressing. It reads authored texture sets and projected material definitions from PBRTextureSets and PBRMaterialObjects. Patched meshes supply the NIF values. The plugin does not run patcher rules. A native slot 5 map supplies roughness, metallic, occlusion and dielectric reflectance in RGBA order. The loader treats ordinary environment masks separately. A conventional parallax mesh can supply red-channel height in slot 3. For eligible environment-mapped meshes, DX12 checks the average RGBA of slot 5 before using red for environment strength, green for gloss, blue for metallic and alpha for height. Grayscale and opaque masks keep their ordinary environment behavior. A black RGB mask with intermediate alpha can still provide height.
 
-The initial DXR hit supplies depth, instance, primitive and barycentrics. The deferred DX12 pass matches the raster surface to that hit, computes one material and uses it for physical direct light, ambient light, GI and reflections. A valid physical result replaces the raster contribution, including its separate specular term. Direct lighting also works with GI, reflections and shadow rays disabled. Disabling direct lighting retains raster direct shading. Skin keeps its raster scattering pass. Forward and unsupported draws, missing records, mismatched depth and unavailable lighting retain raster shading.
+The initial DXR hit supplies depth, instance, primitive and barycentrics. The deferred DX12 pass uses the hit distance directly. It combines the primary material record with the visible G-buffer attributes for physical direct light, ambient light, GI and reflections. A valid physical result replaces the raster contribution, including its separate specular term. Direct lighting also works with GI, reflections and shadow rays disabled. Disabling direct lighting retains raster direct shading. Skin keeps its raster scattering pass. Forward and unsupported draws, missing records, cleared G-buffer pixels and unavailable lighting retain raster shading.
 
 For eligible deferred draws with direct visibility bound, DX12 takes over mesh parallax, complex materials and height shadows from Extended Materials. The existing controls still apply. Height maps shift material coordinates and shade nearby relief without changing ray depth or silhouettes. Height shadows run independently of normal-map microshadows. Terrain interpolates vertex weights, with up to six base layers and two seam layers. A missing weight stream uses the available mesh material. Native shading approximates fabric sheen, hair highlights, thin transmission, coats, projected surfaces and glints. The native resolve blends displaced color and normals with the original high-resolution raster detail. Virtual texture page baking, terrain transitions and legacy land without a physical texture set still use the raster path. Weather and actor films use the raster layer and normal. These are approximations, particularly at UV seams, on animated materials and outside the camera view.
 
@@ -16,13 +16,13 @@ Coverage uses 32 by 32 tiles. The native worker prioritizes response maps and se
 
 Thin cloth and foliage support illumination from the reverse face. With the material buffer available, DX12 computes opacity responses for rim, isotropic fabric and anisotropic fabric in a 128 by 128 table. It reserves 256 KiB alongside the radiance cache. Forward draws interpolate the response using opacity and angle, retaining mesh overrides and the original draw order. A missing table falls back to the original alpha calculation. Skin scattering and final transparent blending stay in raster.
 
-Actor capture skips hidden dismember partitions. Non-depth-writing actor parts can cast shadows without appearing in the primary or indirect hits. Where raster and DXR depths disagree, the visible glossy surface can use local reflected ambient. No lighting sample from the other depth is applied.
+Actor capture skips hidden dismember partitions. Non-depth-writing actor parts can cast shadows without appearing in the primary or indirect hits. When the depths disagree, the nearest eligible DXR hit wins. If the ray misses, visible glossy surfaces can still use local reflected ambient. A stale pose or a missing mesh can now place the wrong lighting on a visible silhouette. The two depth comparison views below can reveal this situation.
 
 ### Raster work during RT Illumination
 
-When DX12 replaces the shadow maps, the renderer also skips the screen-space shadow sweep and local contact pass. Grass and distant trees receive a neutral screen-space factor, so they can lose some fine contact detail. After a successful AO composite, the renderer temporarily turns off the engine's SSAO for that frame. Ray-traced AO also requires valid output textures. The engine's setting is restored at present and the INI is unchanged.
+Screen Space Shadows stays unloaded for the session, including its directional sweep, local contact pass and textures. Hair skips its extra raster depth marches for the sun and lamps. Native contact shadows sample the signed DXR depth. Grass, distant trees and hair can lose fine self-shadowing where native visibility is unavailable. The engine's SSAO is suppressed only after an AO composite has current primary depth and, for ray-traced AO, valid output textures. Its setting is restored at present and the INI is unchanged.
 
-Native parallax draws skip D3D11 height pyramid generation. Fully blocked lamp lighting skips the raster light loop. Other pixels retain a raster fallback because the final material and depth match become available after the opaque draws. The compositor reuses its depth check and skips reconstruction for inactive signals.
+Native parallax draws skip D3D11 height pyramid generation. Fully blocked lamp lighting skips the raster light loop. The opaque draws still produce material attributes, motion and fallback shading. The composite reconstructs position from the full-resolution DXR distance and uses that same buffer for spatial recovery. Raster depth remains available for sky motion, uncovered pixels and the two depth diagnostics. Current-frame, camera, scene and viewport checks still guard access to shared textures. Temporal filters continue to compare DXR depths between frames.
 
 ### Inspecting materials
 
@@ -45,7 +45,7 @@ With the DX12 runtime FSR upscaler active, **Upscaling** offers **FSR automatic 
 
 ## Illumination controls
 
-Use the **Denoiser** selector separately under **Direct light and shadows**, **Global illumination**, ray-traced **Ambient occlusion** and **Reflections**. Water shares the reflections selector. Screen-space AO uses the existing depth-based path and has no reconstruction selector.
+Use the **Denoiser** selector separately under **Direct light and shadows**, **Global illumination**, ray-traced **Ambient occlusion** and **Reflections**. Water shares the reflections selector. Screen-space AO samples nearby primary DXR distances and has no reconstruction selector. Used alone, it requests the primary pass and skips material resolution and secondary rays.
 
 | Choice | Direct light and shadows | GI, ray-traced AO and reflections |
 | --- | --- | --- |
@@ -87,6 +87,8 @@ With both switches on for one signal, it takes eight frames to visit all positio
 
 **Trace water reflections** gives visible water priority over the submerged opaque surface for the specular ray. Water shares the reflections grid and denoiser. **Water reflection strength** starts at 0.35 and moves in 0.01 steps. At 0.00 the water reflection is disabled. At 1.00 the flat mirror replaces the diffuse water contribution. Local highlights, sunlight and fog still apply. The model uses procedural wave normals that flatten as the slider approaches 1.00.
 
+Main-view water uses the opaque DXR distance for thickness and refraction when the receiver is available. Uncovered taps, separate planes and underwater views retain their previous depth path. Water skips the two screen-space reflection texture reads in this mode and uses the environment on a ray miss.
+
 The receiver checks up to eight nearby, nearly horizontal water surfaces as well as cell water levels. This covers raised pools and banks in dry cells. The local bounds refresh every 16 frames and on scene resets. Approximate bounds, unregistered surfaces and steep water can still give incorrect coverage. At shorelines, reconstruction can use nearby samples on the same plane when a coarse grid sample lands on an actor or a bank.
 
 Raytraced Illumination uses the positions of up to eight nearby straight or curved ocean wave objects to lift the water surface. The renderer subdivides the water mesh and raises small patches inside those footprints. The displaced water keeps its usual material, reflections and refraction. The separate wave sheets, foam and spray are hidden. Wave amplitude controls the height, and setting **Water reflection strength** to 1.00 flattens the surface. The effect requires a matching water surface at the placement height.
@@ -103,7 +105,7 @@ Both filtered modes check isolated bright opaque reflections before accumulation
 
 Raytraced Illumination renders supported campfires, braziers, torches and candles as world-space volumes. Each flame stays anchored to its fuel source as the camera moves. You can pause time and orbit a brazier to see the gaps between curls change and the logs hide parts of the flame.
 
-A single instanced pass runs at the end of world rendering. Each camera ray enters the volume, accumulates light and opacity through a procedural 3D temperature field and stops at the nearer of the volume exit and the opaque scene surface. Nearby plumes use up to 56 samples per ray and candles use up to 20. Distant flames use fewer samples. The volume stays outside the DXR acceleration structure. Translucent objects that write no depth cannot block the fire.
+A single instanced pass runs at the end of world rendering. Each camera ray enters the volume, accumulates light and opacity through a procedural 3D temperature field and stops at the nearer of the volume exit and the opaque scene surface. A valid primary DXR distance clips the flame, with scene depth as a fallback for uncovered pixels. Nearby plumes use up to 56 samples per ray and candles use up to 20. Distant flames use fewer samples. The volume stays outside the DXR acceleration structure. Translucent objects that write no depth cannot block the fire.
 
 Large flames move 1.85 times as fast as before and candles move 1.35 times as fast. Each flame has its own brightness pulse, with a gentler response for candles. The renderer matches flames drawn in the preceding world pass to nearby warm point lights. Those lights flicker on surrounding surfaces, first-person objects and secondary hits in global illumination and reflections. A stationary light keeps flickering when you turn away from the flame, as long as it stays in the scene. Shadow origins and gameplay light levels stay fixed. A fire without a matching light still flickers visibly but adds no light to its surroundings.
 
@@ -138,7 +140,7 @@ The screen filter keeps moving occluders separate from static visibility. Moving
 | Lamp size, Size lamps by reach            | 8, on   | Emitter radius in game units. Inverse-square size affects only falloff                           |
 | Coloured shadows                          | On      | Glass tints light and other blended surfaces dim it                                              |
 | Glowing surfaces light the room, strength | On, 1   | Up to 64 emissive patches act as lamps. Patches beside a placed lamp are skipped                 |
-| Contact shadows, length                   | On, 6   | Screen-space march for the first few units                                                       |
+| Contact shadows, length                   | On, 6   | Short contact search in the primary DXR depth buffer                                             |
 | Surface detail shadows                    | 1       | Normal-map self-shadowing. Height maps use their own                                              |
 | Sun softness                              | 0.5°    | Angular diameter                                                                                 |
 | Lamp fixture clearance                    | 32      | Upper limit for ignoring the mesh that holds a lamp. The amount used is measured per lamp        |
@@ -151,7 +153,7 @@ In interiors, sunlight enters a room only through the windows Interior Sun knows
 
 1. The primary DXR traversal exports signed camera distance for active consumers. Negative distance identifies a moving surface. Zero identifies a miss. With unified direct lighting, this step skips allocating and reconstructing the legacy per-light mask.
 2. The direct pass computes lamp and sun visibility from the receiver, filters it according to the direct selector and supplies it to raster shading and native material resolution. The unshadowed comparison uses a small constant visibility binding.
-3. The deferred pass captures materials, radiance and motion. A shared DXR dispatch traces GI, reflections and ray-traced AO. The initial traversal determines depth. A mismatched raster draw cannot supply the origin. Screen-space AO alone uses raster depth.
+3. The deferred pass captures materials, radiance and motion. A shared DXR dispatch traces GI, reflections and ray-traced AO. The initial traversal determines every origin. Only the diagnostic views compare raster and DXR depth. Screen-space AO reads the primary buffer directly.
 4. Reconstruction operates at render resolution. A failed recurrent setup can use the compact filter, and missing guides can fall back to the spatial resolve. GI multiplies the receiving material, AO attenuates ambient light and forward water reads the specular result for its plane.
 
 ## DevBench

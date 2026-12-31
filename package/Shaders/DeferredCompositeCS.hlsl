@@ -37,7 +37,6 @@ Texture2D<float3> ReflectanceTexture : register(t5);
 
 #if defined(RAYTRACED_ILLUMINATION)
 #	include "Common/ResolveIllumination.hlsli"
-Texture2D<uint> CoverageDepth : register(t12);
 #endif
 
 #if defined(DYNAMIC_CUBEMAPS)
@@ -153,13 +152,36 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		albedo *= masks2AO;
 #endif
 
-	float depth = DepthTexture[dispatchID.xy];
-	float4 positionWS = float4(2 * float2(uv.x, -uv.y + 1) - 1, depth, 1);
-	positionWS = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], positionWS);
-	positionWS.xyz = positionWS.xyz / positionWS.w;
-
-	if (depth == FrameBuffer::FarPlaneDepth())
-		MotionVectorsRW[dispatchID.xy] = MotionBlur::GetSSMotionVector(positionWS, positionWS, eyeIndex);  // Apply sky motion vectors
+	float4 positionWS;
+	float depth = FrameBuffer::FarPlaneDepth();
+#if defined(RAYTRACED_ILLUMINATION)
+	const float3 eye = mul(FrameBuffer::CameraViewInverse[eyeIndex], float4(0, 0, 0, 1)).xyz;
+	const uint4 receiverControls = RaytracedIllumination::Controls[uint2(0, 0)];
+	const uint primaryBits = RaytracedIllumination::PrimaryDepth.Load(int3(dispatchID.xy, 0));
+	const float receiverDepth = RaytracedIllumination::PrimaryDistance(primaryBits);
+	const bool hasMaterial = any(normalGlossiness != 0) || any(albedo != 0);
+	const bool primaryHit = receiverDepth > 0 && hasMaterial;
+	uint2 primarySize;
+	RaytracedIllumination::PrimaryDepth.GetDimensions(primarySize.x, primarySize.y);
+	const float2 primaryExtent = max(float2(primarySize), 1.0f);
+	[branch] if (primaryHit) {
+		// Native distances are radial. Use the same pixel centers as the primary ray generator.
+		const float2 clip = (dispatchID.xy + 0.5f) / primaryExtent * float2(2, -2) + float2(-1, 1);
+		const float4 mid = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], float4(clip, 0.5f, 1));
+		positionWS = float4(eye + normalize(mid.xyz / mid.w - eye) * receiverDepth, 1);
+	} else
+#else
+	const bool primaryHit = false;
+#endif
+	{
+		// Sky motion and surfaces outside native coverage still need their own position.
+		depth = DepthTexture[dispatchID.xy];
+		positionWS = float4(2 * float2(uv.x, -uv.y + 1) - 1, depth, 1);
+		positionWS = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], positionWS);
+		positionWS.xyz /= positionWS.w;
+		if (depth == FrameBuffer::FarPlaneDepth())
+			MotionVectorsRW[dispatchID.xy] = MotionBlur::GetSSMotionVector(positionWS, positionWS, eyeIndex);
+	}
 
 	float glossiness = normalGlossiness.z;
 
@@ -232,26 +254,21 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	float3 color = linDiffuseColor + specularColor;
 
 #if defined(RAYTRACED_ILLUMINATION)
-	const float3 eye = mul(FrameBuffer::CameraViewInverse[eyeIndex], float4(0, 0, 0, 1)).xyz;
-	const float rasterDistance = depth == FrameBuffer::FarPlaneDepth() ? 0 : length(positionWS.xyz - eye);
-	const uint4 receiverControls = RaytracedIllumination::Controls[uint2(0, 0)];
 	float rayGloss = 0, reflectionWeight = 0;
 	float3 rayReflectance = 0;
 	float3 nativeDiffuse = 0;
 	bool nativeResponse = false;
 	bool physicalLighting = false;
-	float receiverDepth = 0;
+	bool ambientOnly = !primaryHit;
 	bool validReceiver = false;
 	float3 physicalAmbient = 0;
 	float4 materialPreview = 0;
-	[branch] if (rasterDistance > 0 && (receiverControls.x & (kHitSignals | kMaterialControl))) {
+	[branch] if (primaryHit && (receiverControls.x & (kHitSignals | kMaterialControl))) {
 		const float4 surface = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kSurface, 0));
 		const float4 water = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kWater, 0));
-		const float4 radiance = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kRadiance, 0));
-		receiverDepth = radiance.a + water.z;
-		const bool depthMatches = IlluminationReceiver::Matches(rasterDistance, receiverDepth);
-		validReceiver = depthMatches && any(surface.xyz != 0);
-		if (water.w == 0 && depthMatches) {
+		validReceiver = any(surface.xyz != 0) && surface.w != RaytracedIllumination::kMissingSurface;
+		ambientOnly = water.w == 0 && !validReceiver;
+		if (water.w == 0 && validReceiver) {
 			nativeResponse = RaytracedIllumination::HasOpaqueResponse(water);
 			float4 response = 0;
 			[branch] if (nativeResponse) {
@@ -265,7 +282,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 					const float4 resolved = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kMaterialLighting, 0));
 					physicalLighting = resolved.w == RaytracedIllumination::kPhysicalLighting;
 					if (physicalLighting) {
-						color = radiance.rgb;
+						color = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kRadiance, 0)).rgb;
 						physicalAmbient = resolved.rgb;
 						normalWS = surface.xyz;
 					}
@@ -283,16 +300,16 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 					rayReflectance = ReflectanceTexture[dispatchID.xy] * reflectionWeight;
 				}
 			}
-		} else if (water.w == 0 && (receiverControls.x & kHitReflection)) {
-			// A stale pose must not erase the visible material's environment response.
-			// Never import a reflected sample, AO or GI belonging to the other depth.
-			const uint controls = SharedData::lightLimitFixSettings.ReflectionControls;
-			const float3 lobe = ReflectanceTexture[dispatchID.xy];
-			rayGloss = RaytracedIllumination::ReflectionGloss(glossiness, controls);
-			if (all(isfinite(lobe)) && 1 - rayGloss <= asfloat(receiverControls.y)) {
-				reflectionWeight = RaytracedIllumination::OpaqueReflectionWeight(lobe, rayGloss, controls);
-				rayReflectance = lobe * reflectionWeight;
-			}
+		}
+	}
+	[branch] if (ambientOnly && hasMaterial && (receiverControls.x & kHitReflection)) {
+		// If there is no native receiver, retain the material's environment response.
+		const uint controls = SharedData::lightLimitFixSettings.ReflectionControls;
+		const float3 lobe = ReflectanceTexture[dispatchID.xy];
+		rayGloss = RaytracedIllumination::ReflectionGloss(glossiness, controls);
+		if (all(isfinite(lobe)) && 1 - rayGloss <= asfloat(receiverControls.y)) {
+			reflectionWeight = RaytracedIllumination::OpaqueReflectionWeight(lobe, rayGloss, controls);
+			rayReflectance = lobe * reflectionWeight;
 		}
 	}
 	if (physicalLighting || any(albedo > 0) || any(rayReflectance > 0)) {
@@ -300,10 +317,10 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		const uint signals = (receiverControls.x & (kHitGI | kHitAO)) | (reflectionWeight > 0 ? kHitReflection : 0u);
 		[branch] if (validReceiver && signals)
 			light = RaytracedIllumination::Resolve(dispatchID.xy, normalWS, rayGloss, receiverDepth, signals, receiverControls.w);
-		[branch] if ((receiverControls.z & kHitScreenAO) && rasterDistance > 0 && rasterDistance < RaytracedIllumination::kMaxDistance) {
+		[branch] if ((receiverControls.z & kHitScreenAO) && primaryHit) {
 			const float radius = max(1u, (receiverControls.z >> kHitAORadiusShift) & kHitAOQuantization);
 			const float strength = float(receiverControls.z >> kHitAOStrengthShift) / kHitAOQuantization;
-			light.occlusion = strength * RaytracedIllumination::ScreenOcclusion(int2(dispatchID.xy), positionWS.xyz, normalWS, radius, eye);
+			light.occlusion = strength * RaytracedIllumination::ScreenOcclusion(int2(dispatchID.xy), positionWS.xyz, normalWS, radius, eye, primaryExtent);
 		}
 		float3 receiver = nativeDiffuse;
 		[branch] if (!nativeResponse)
@@ -438,7 +455,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 #endif
 
 #if defined(PHYSICAL_SKY)
-	if (SharedData::physSkyData.enabled && FrameBuffer::ToStandardDepth(depth) < 1 - 1e-6) {
+	if (SharedData::physSkyData.enabled && (primaryHit || FrameBuffer::ToStandardDepth(depth) < 1 - 1e-6)) {
 		float3 workingColor = PhysSky::CompositeAerialPerspective(Color::IrradianceToGamma(color), normalize(positionWS.xyz), dispatchID.xy, length(positionWS.xyz), PhysSky::SampSv);
 		color = Color::IrradianceToLinear(workingColor);
 	}
@@ -464,7 +481,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 
 #endif
 
-	[branch] if (SharedData::windSettings.windFieldDebugEnabled != 0u && depth < 1.0f)
+	[branch] if (SharedData::windSettings.windFieldDebugEnabled != 0u && (primaryHit || depth < 1.0f))
 	{
 		float3 worldPosition = positionWS.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz;
 		uint debugView = SharedData::windSettings.windFieldDebugView;
@@ -514,30 +531,33 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 
 #if defined(RAYTRACED_ILLUMINATION)
 	const uint materialView = receiverControls.x >> kMaterialViewShift;
-	[branch] if (materialView == kViewPrimaryMatch) {
-		// Unmatched pixels still need the diagnostic even when they could not carry lighting.
-		[branch] if (!nativeResponse || !(receiverControls.x & kMaterialControl)) {
-			uint width, height, layers;
-			RaytracedIllumination::Receivers.GetDimensions(width, height, layers);
-			if (layers >= kIlluminationMaterialLayers)
-				materialPreview = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kMaterialLighting, 0));
+	const bool coverage = (receiverControls.x & kCoverageControl) != 0;
+	[branch] if (coverage || materialView == kViewPrimaryMatch) {
+		// Only the developer views compare raster and DXR depth. Neither feeds back into lighting.
+		const float z = DepthTexture[dispatchID.xy];
+		const float2 clip = 2 * float2(uv.x, 1 - uv.y) - 1;
+		const float4 projected = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], float4(clip, z, 1));
+		const float rasterDistance = z != FrameBuffer::FarPlaneDepth() && abs(projected.w) > EPSILON_DIVISION_FINE ?
+			length(projected.xyz / projected.w - eye) : 0;
+		const bool agrees = IlluminationReceiver::Matches(rasterDistance, receiverDepth);
+		if (coverage) {
+			if (!receiverDepth)
+				color = rasterDistance ? float3(1, 0, 1) : 0;
+			else if (agrees)
+				color = float3(0, 0.7f, 0.2f);
+			else
+				color = rasterDistance && receiverDepth > rasterDistance ? float3(1, 0.15f, 0) : float3(0, 0.5f, 1);
+		} else if (receiverDepth || rasterDistance) {
+			const bool moving = asfloat(primaryBits) < 0;
+			if (any(dispatchID.xy >= primarySize))
+				color = float3(1, 0, 1);
+			else if (agrees)
+				color = moving ? float3(0, 1, 0) : float3(0.1f, 0.15f, 0.25f);
+			else
+				color = moving ? float3(1, 0, 0) : float3(1, 0.5f, 0);
 		}
-		if (materialPreview.w == RaytracedIllumination::kMaterialPreview || rasterDistance > 0)
-			color = materialPreview.w == RaytracedIllumination::kMaterialPreview ? materialPreview.rgb : float3(1, 0, 1);
-	} else if (materialView && rasterDistance > 0)
+	} else if (materialView && hasMaterial)
 		color = materialPreview.w > 0 ? materialPreview.rgb : float3(1, 0, 1);
-	uint2 coverageSize;
-	CoverageDepth.GetDimensions(coverageSize.x, coverageSize.y);
-	[branch] if (all(dispatchID.xy < coverageSize))
-	{
-		const float primary = abs(asfloat(CoverageDepth[dispatchID.xy]));
-		if (!primary)
-			color = rasterDistance ? float3(1, 0, 1) : 0;
-		else if (IlluminationReceiver::Matches(rasterDistance, primary))
-			color = float3(0, 0.7f, 0.2f);
-		else
-			color = rasterDistance && primary > rasterDistance ? float3(1, 0.15f, 0) : float3(0, 0.5f, 1);
-	}
 #endif
 	MainRW[dispatchID.xy] = float4(PreExposure::Encode(color), 1.0);
 	NormalTAAMaskSpecularMaskRW[dispatchID.xy] = float4(GBuffer::EncodeNormalVanilla(normalVS), 0.0, 0.0);

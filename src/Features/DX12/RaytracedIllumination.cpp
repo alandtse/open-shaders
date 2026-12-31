@@ -10,7 +10,6 @@
 #include "DX12GpuRetirement.h"
 #include "DX12NativeAcceleration.h"
 #include "DX12NativeCharacterCasters.h"
-#include "Features/TerrainBlending.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "GraphicsBackend.h"
@@ -402,8 +401,8 @@ namespace DX12Native
 				context->ClearUnorderedAccessViewUint(current->cache->uav, zero);
 				current->scope = scope;
 			}
-			ID3D11ShaderResourceView* sources[]{ inputs.main, inputs.normalGloss, inputs.reflectance, inputs.depth,
-				inputs.receiverDepth, inputs.controls, inputs.motion, inputs.albedo, inputs.masks, inputs.masks2, inputs.specular };
+			ID3D11ShaderResourceView* sources[]{ inputs.main, inputs.normalGloss, inputs.reflectance, inputs.receiverDepth,
+				inputs.controls, inputs.motion, inputs.albedo, inputs.masks, inputs.masks2, inputs.specular };
 			ID3D11UnorderedAccessView* outputs[]{ current->receivers->uav, current->cache->uav };
 			globals::state->BindSharedDataCS(context);
 			if (!primaryCamera)
@@ -718,16 +717,17 @@ namespace DX12Native
 		globals::d3d::context->PSSetShaderResources(FORWARD_OPACITY_SLOT, 1, &opacity);
 	}
 
-	ID3D11ShaderResourceView* IlluminationPass::Controls(const DX12::IlluminationSettings& settings)
+	ID3D11ShaderResourceView* IlluminationPass::Controls(const DX12::IlluminationSettings& settings, bool coverage)
 	{
 		auto* device = globals::d3d::device;
 		auto* context = globals::d3d::context;
 		if (!device || !context)
 			return nullptr;
 		const DX12::IlluminationPlan plan(settings);
-		static_assert((kMaterialControl & kHitSignals) == 0 && (kMaterialControl | kHitSignals) < (1u << kMaterialViewShift));
-		static_assert(DX12::IlluminationSettings::kLastMaterialView == kViewPrimaryMatch);
-		const auto flags = plan.active | (settings.NeedsMaterials() ? kMaterialControl : 0u) | (settings.materialView << kMaterialViewShift);
+		static_assert((kCoverageControl & (kMaterialControl | kHitSignals)) == 0 && (kMaterialControl & kHitSignals) == 0);
+		static_assert((kCoverageControl | kMaterialControl | kHitSignals) < (1u << kMaterialViewShift));
+		const auto flags = plan.active | (settings.NeedsMaterials() ? kMaterialControl : 0u) |
+		                   (coverage ? kCoverageControl : 0u) | (settings.materialView << kMaterialViewShift);
 		const std::array<uint32_t, 4> values{ flags, std::bit_cast<uint32_t>(settings.maxRoughness),
 			settings.OcclusionFlags(), plan.quarter & plan.checker };
 		if (!controlView) {
@@ -752,10 +752,7 @@ namespace DX12Native
 	void IlluminationPass::PrepareShader()
 	{
 		shaders.Update([this](Util::AsyncShaderSet& queue) {
-			Util::AsyncShaderSet::Defines defines;
-			if (globals::features::terrainBlending.loaded)
-				defines.emplace_back("TERRAIN_BLENDING", nullptr);
-			queue.Add<ID3D11ComputeShader>(prepare, L"Data\\Shaders\\DX12NativeScene\\PrepareIllumination.hlsl", std::move(defines));
+			queue.Add<ID3D11ComputeShader>(prepare, L"Data\\Shaders\\DX12NativeScene\\PrepareIllumination.hlsl");
 		});
 	}
 
@@ -804,7 +801,7 @@ namespace DX12Native
 		CS_GPU_PASS("RaytracedIllumination::Trace");
 		try {
 			const DX12::IlluminationPlan plan(settings);
-			if ((!plan.active && !settings.NeedsMaterials()) || !inputs.depth || !inputs.controls || !inputs.camera || !inputs.receiverDepth || !inputs.cutouts || !inputs.primary ||
+			if ((!plan.active && !settings.NeedsMaterials()) || !inputs.controls || !inputs.camera || !inputs.receiverDepth || !inputs.cutouts || !inputs.primary ||
 				inputs.primary->scene != scene || inputs.primary->characters != moving || !inputs.primary->sceneAddress)
 				return false;
 			PrepareShader();

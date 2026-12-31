@@ -30,7 +30,7 @@
 
 namespace
 {
-	constexpr std::string_view kIlluminationCacheSuffix = "-NativeLLF-RTGI-Relief";
+	constexpr std::string_view kIlluminationCacheSuffix = "-NativeLLF-RTGI-DXRDepth";
 
 	struct RestoreWater
 	{
@@ -158,6 +158,7 @@ std::span<const Feature::FeatureReplacement> DX12Control::GetFeatureReplacements
 	static const std::array replacements{
 		FeatureReplacement{ "LightLimitFix", []() -> const char* { return T("menu.dx12.master.llf_replaced", "NativeLLF replaces Light Limit Fix for this session."); } },
 		FeatureReplacement{ "ScreenSpaceGI", illuminationReplacement },
+		FeatureReplacement{ "ScreenSpaceShadows", illuminationReplacement },
 		FeatureReplacement{ "DynamicCubemaps", illuminationReplacement },
 		FeatureReplacement{ "TruePBR", illuminationReplacement }
 	};
@@ -174,7 +175,7 @@ const char* DX12Control::GetPartialReplacementNote(std::string_view feature) con
 {
 	if (!ReplacesShadowMaps())
 		return nullptr;
-	if (feature == "VolumetricShadows" || feature == "ScreenSpaceShadows")
+	if (feature == "VolumetricShadows")
 		return T("menu.dx12.illumination.replaces_volumetric_shadows", "Raytraced Illumination controls direct light and shadows here.");
 	if (feature == "InteriorSun" && globals::game::tes && globals::game::tes->interiorCell)
 		return T("menu.dx12.illumination.replaces_interior_sun", "Raytraced Illumination controls direct sunlight here. Shadow distance and double-sided rendering have no effect. Light intensity and window glow still apply.");
@@ -521,7 +522,7 @@ std::string_view DX12Control::GetPixelShaderCacheSuffix(RE::BSShader::Type a_typ
 	if (!loaded || !HasShaderDefine(a_type))
 		return {};
 	if (ExecutesRaytracedIllumination())
-		return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-RTGI-Relief-Od" : kIlluminationCacheSuffix;
+		return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-RTGI-DXRDepth-Od" : kIlluminationCacheSuffix;
 	return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-Od" : "-NativeLLF";
 }
 
@@ -771,7 +772,7 @@ void DX12Control::Prepass()
 void DX12Control::Reset()
 {
 	if (services && GetActiveMode() == DX12Native::RendererMode::RaytracedIllumination)
-		services->scene.UpdateRasterAO(false, false);
+		services->scene.UpdateRasterAO(false, false, false);
 	if (!UsesNativeLLF())
 		return;
 	Lighting().Reset();

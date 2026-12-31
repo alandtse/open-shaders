@@ -58,17 +58,26 @@ TEST_CASE("Vanilla occlusion yields only to a delivered replacement", "[dx12][di
 	DX12::IlluminationSettings settings;
 	settings.aoStrength = 1.0f;
 	settings.occlusion = DX12::AmbientOcclusion::RayTraced;
-	CHECK_FALSE(settings.ReplacesVanillaAO(false, true));
-	CHECK_FALSE(settings.ReplacesVanillaAO(true, false));
-	CHECK(settings.ReplacesVanillaAO(true, true));
+	CHECK_FALSE(settings.ReplacesVanillaAO(false, true, true));
+	CHECK_FALSE(settings.ReplacesVanillaAO(true, false, true));
+	CHECK_FALSE(settings.ReplacesVanillaAO(true, true, false));
+	CHECK(settings.ReplacesVanillaAO(true, true, true));
+
+	settings.direct.enabled = settings.enableGI = settings.enableReflections = false;
 	settings.occlusion = DX12::AmbientOcclusion::ScreenSpace;
-	CHECK(settings.ReplacesVanillaAO(true, false));
-	CHECK_FALSE(settings.ReplacesVanillaAO(false, false));
+	CHECK(settings.NeedsPrimaryDepth());
+	CHECK_FALSE(settings.NeedsMaterials());
+	CHECK(DX12::IlluminationPlan(settings).active == 0);
+	CHECK(settings.ReplacesVanillaAO(true, true, false));
+	CHECK_FALSE(settings.ReplacesVanillaAO(false, true, false));
+	CHECK_FALSE(settings.ReplacesVanillaAO(true, false, false));
 	settings.aoStrength = 0.0f;
-	CHECK_FALSE(settings.ReplacesVanillaAO(true, true));
+	CHECK_FALSE(settings.NeedsPrimaryDepth());
+	CHECK_FALSE(settings.ReplacesVanillaAO(true, true, true));
 	settings.aoStrength = 1.0f;
 	settings.occlusion = DX12::AmbientOcclusion::Off;
-	CHECK_FALSE(settings.ReplacesVanillaAO(true, true));
+	CHECK_FALSE(settings.NeedsPrimaryDepth());
+	CHECK_FALSE(settings.ReplacesVanillaAO(true, true, true));
 }
 
 TEST_CASE("Material resolution is independent of ray density and reconstruction", "[dx12][direct]")
@@ -76,7 +85,7 @@ TEST_CASE("Material resolution is independent of ray density and reconstruction"
 	DX12::IlluminationSettings settings;
 	settings.enableReflections = settings.enableGI = settings.direct.shadows = false;
 	for (uint32_t view = 0; view <= settings.kLastMaterialView; ++view) {
-		const auto flags = kHitSignals | kMaterialControl | (view << kMaterialViewShift);
+		const auto flags = kHitSignals | kMaterialControl | kCoverageControl | (view << kMaterialViewShift);
 		CHECK((flags >> kMaterialViewShift) == view);
 		CHECK(((view << kMaterialViewShift) & kHitSignals) == 0);
 	}
@@ -85,8 +94,12 @@ TEST_CASE("Material resolution is independent of ray density and reconstruction"
 	CHECK(DX12::IlluminationPlan(settings).active == 0);
 	settings.direct.enabled = false;
 	CHECK_FALSE(settings.NeedsMaterials());
-	settings.materialView = settings.kLastMaterialView;
+	CHECK_FALSE(settings.NeedsPrimaryDepth());
+	settings.materialView = kViewHeight;
 	CHECK(settings.NeedsMaterials());
+	settings.materialView = kViewPrimaryMatch;
+	CHECK_FALSE(settings.NeedsMaterials());
+	CHECK(settings.NeedsPrimaryDepth());
 	CHECK(nlohmann::json(settings).get<DX12::IlluminationSettings>() == settings);
 	settings.materialView++;
 	CHECK(nlohmann::json(settings).get<DX12::IlluminationSettings>().materialView == 0);

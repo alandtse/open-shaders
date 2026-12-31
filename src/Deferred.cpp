@@ -470,8 +470,9 @@ void Deferred::DeferredPasses()
 	auto& ssgi = globals::features::screenSpaceGI;
 	const bool raytraced = globals::features::dx12Control.ExecutesRaytracedIllumination();
 	auto* receiverControls = raytraced ? globals::features::dx12NativeScene().IlluminationControls() : nullptr;
-	auto* illumination = raytraced ? globals::features::dx12NativeScene().SubmitIllumination({ Util::AsReal(main.SRV), Util::AsReal(normalRoughness.SRV), Util::AsReal(reflectance.SRV), Util::GetCurrentSceneDepthSRV(false),
-										 receiverControls, Util::AsReal(motionVectors.SRV), Util::AsReal(albedo.SRV), Util::AsReal(masks.SRV), Util::AsReal(masks2.SRV), Util::AsReal(specular.SRV) }) :
+	auto* illumination = raytraced ? globals::features::dx12NativeScene().SubmitIllumination({
+		Util::AsReal(main.SRV), Util::AsReal(normalRoughness.SRV), Util::AsReal(reflectance.SRV), receiverControls,
+		Util::AsReal(motionVectors.SRV), Util::AsReal(albedo.SRV), Util::AsReal(masks.SRV), Util::AsReal(masks2.SRV), Util::AsReal(specular.SRV) }) :
 	                                 nullptr;
 	if (ssgi.loaded)
 		ssgi.DrawSSGI();
@@ -487,6 +488,8 @@ void Deferred::DeferredPasses()
 	if (dynamicCubemaps.loaded)
 		dynamicCubemaps.UpdateCubemap();
 	const auto indirect = illumination ? illumination->Acquire() : DX12Native::IlluminationOutputs{};
+	// Query after Acquire so a failed DX12 handoff cannot expose the shared texture to D3D11.
+	auto* primaryDepth = raytraced ? globals::features::dx12NativeScene().IlluminationDepth() : nullptr;
 
 	auto& ibl = globals::features::ibl;
 
@@ -514,7 +517,7 @@ void Deferred::DeferredPasses()
 			Util::AsReal(masks2.SRV),                                                                                     // t9  Masks2Texture (vertexAO in .x, category in .y)
 			raytraced ? indirect.diffuse : ssgi_ao,                                                                       // t10 SsgiAoTexture or diffuse bounce and occlusion
 			raytraced ? indirect.receivers : ssgi_y,                                                                      // t11 SsgiYTexture or receiver guides
-			raytraced ? globals::features::dx12NativeScene().CoverageDepth() : ssgi_cocg,                                 // t12 CoverageDepth or SsgiCoCgTexture
+			raytraced ? primaryDepth : ssgi_cocg,                                                                        // t12 DXR primary distance or SsgiCoCgTexture
 			raytraced ? receiverControls : ssgi_gi_spec,                                                                  // t13 RTI controls or SsgiSpecularTexture
 			ibl.loaded ? ibl.envIBLTexture->srv.get() : nullptr,                                                          // t14 EnvIBLTexture
 			ibl.loaded ? ibl.skyIBLTexture->srv.get() : nullptr,                                                          // t15 SkyIBLTexture
@@ -553,7 +556,7 @@ void Deferred::DeferredPasses()
 		}
 		if (raytraced)
 			globals::features::dx12NativeScene().UpdateRasterAO(shader && receiverControls && dispatchCount.x && dispatchCount.y,
-				indirect.diffuse && indirect.receivers);
+				primaryDepth != nullptr, indirect.diffuse && indirect.receivers);
 
 		ID3D11ShaderResourceView* nullSRV = nullptr;
 		context->CSSetShaderResources(27, 1, &nullSRV);

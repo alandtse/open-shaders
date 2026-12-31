@@ -146,7 +146,6 @@ public:
 	std::atomic_bool stereoSyncInvalidateRequested{ false };  ///< Same, for stereoSyncCS.
 	std::uint64_t raymarchFailureGeneration = 0;              ///< Compile failure generation at which failed variants were last retried.
 
-	bool neutralMask = false;
 	Texture2D* screenSpaceShadowsTexture = nullptr;
 
 	// VR stereo sync resources

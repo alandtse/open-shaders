@@ -23,6 +23,7 @@ namespace DX12Native
 	RTI_CONST kIlluminationRRInputLayers = 6u;
 	RTI_CONST kIlluminationMaterialLayers = 7u;
 	RTI_CONST kMaterialControl = 1u << 3u;
+	RTI_CONST kCoverageControl = 1u << 4u;
 	// ReceiverControls.x stores the signal mask (including AO at bit 8) below the view.
 	RTI_CONST kMaterialViewShift = 16u;
 	RTI_CONST kMaterialParallax = 1u;
@@ -77,7 +78,14 @@ bool HasOpaqueResponse(float4 plane)
 	static const float kCacheCell = 1.0f;
 	static const uint kNormalMask = 31u;
 	static const uint kStableRadiance = 1u << 31u;
-	static const float kMismatchedMaterial = -3.0f;
+	static const float kMissingSurface = -3.0f;
+
+	// ReceiverDepth stores signed radial distance, with negative values for movers.
+	float PrimaryDistance(uint bits)
+	{
+		const float radial = abs(asfloat(bits));
+		return isfinite(radial) && radial < kMaxDistance ? radial : 0;
+	}
 	static const uint3 kNormalShift = uint3(16, 21, 26);
 
 	uint PackCacheNormal(float3 normal)

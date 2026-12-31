@@ -31,7 +31,6 @@ namespace DX12Native
 		ID3D11ShaderResourceView* main;
 		ID3D11ShaderResourceView* normalGloss;
 		ID3D11ShaderResourceView* reflectance;
-		ID3D11ShaderResourceView* depth;
 		ID3D11ShaderResourceView* controls;
 		ID3D11ShaderResourceView* motion;
 		ID3D11ShaderResourceView* albedo;
@@ -71,7 +70,7 @@ namespace DX12Native
 		void PrepareShader();
 		void ClearShader();
 		/** @brief Share RT receiver and screen-only AO settings with the raster composite. */
-		ID3D11ShaderResourceView* Controls(const DX12::IlluminationSettings& settings);
+		ID3D11ShaderResourceView* Controls(const DX12::IlluminationSettings& settings, bool coverage);
 		/** @brief Release the cache and retire in-flight work after a scene or shader reset. */
 		void Reset();
 		/** @brief Release finished submissions before the shadow caster pool picks its next slot. */
@@ -81,6 +80,8 @@ namespace DX12Native
 			std::shared_ptr<const TopLevel>, std::shared_ptr<const CharacterCasterFrame>);
 		/** @brief Order the deferred composite after the GPU writes without waiting on the CPU. */
 		IlluminationOutputs Acquire();
+		/** @brief A failed queue signal or wait leaves the primary texture unsafe for D3D11 until reset. */
+		bool Failed() const { return failed; }
 		/** @brief Signals reconstructed by the main filter on the last submission. */
 		uint32_t ReconstructionMask() const { return reconstructed.load(std::memory_order_relaxed); }
 		/** @brief Requested signals that needed the compact filter or a spatial resolve. */

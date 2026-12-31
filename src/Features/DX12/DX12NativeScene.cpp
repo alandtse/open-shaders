@@ -304,15 +304,6 @@ bool DX12NativeScene::WantsCoverage() const
 	       globals::features::dx12Control.ExecutesRaytracedIllumination() && WantsShadowDiagnostic();
 }
 
-ID3D11ShaderResourceView* DX12NativeScene::CoverageDepth() const
-{
-	if (!WantsCoverage() || !boundCurrent || !boundCurrent->receiverDepth || !globals::game::graphicsState ||
-		boundCurrent->frame != globals::game::graphicsState->GetFrameCount() ||
-		!boundCurrent->scene || boundCurrent->scene->scope != shadowLightScope.load(std::memory_order_acquire))
-		return nullptr;
-	return boundCurrent->receiverDepth->srv;
-}
-
 bool DX12NativeScene::IsOverlayVisible() const
 {
 	return WantsLightPreview() || WantsShadowDiagnostic();
@@ -589,7 +580,7 @@ void DX12NativeScene::PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid
 		return;
 	if (globals::features::dx12Control.ExecutesRaytracedIllumination()) {
 		const auto settings = globals::features::dx12Control.GetIlluminationSettings();
-		if (!settings.NeedsMaterials() && !settings.TraceAO() &&
+		if (!settings.NeedsPrimaryDepth() &&
 			!shadowDiagnosticMode.load(std::memory_order_relaxed))
 			return;
 	}
@@ -799,7 +790,7 @@ void DX12NativeScene::PrepareNativeFrame()
 		const auto& direct = frameIllumination.direct;
 		const bool available = direct.enabled && !directLighting.Failed();
 		const bool resolveSurfaces = frameIllumination.NeedsMaterials() || frameIllumination.TraceAO();
-		shareReceiver = resolveSurfaces || WantsShadowDiagnostic() || (available && direct.shadows);
+		shareReceiver = frameIllumination.NeedsPrimaryDepth() || WantsShadowDiagnostic() || (available && direct.shadows);
 		dominantLight = float4{};
 		if (UsesPerLightVisibility() && direct.dominantLight && location->worldspace && globals::game::smState) {
 			auto* node = globals::game::smState->shadowSceneNode[0];
@@ -868,9 +859,9 @@ void DX12NativeScene::OnOpaqueRasterReady()
 	}
 }
 
-void DX12NativeScene::UpdateRasterAO(bool compositeReady, bool tracedAOReady)
+void DX12NativeScene::UpdateRasterAO(bool compositeReady, bool primaryReady, bool tracedAOReady)
 {
-	const bool replace = frameIllumination.ReplacesVanillaAO(compositeReady, tracedAOReady) &&
+	const bool replace = frameIllumination.ReplacesVanillaAO(compositeReady, primaryReady, tracedAOReady) &&
 	                     IsWorldCameraContext() && !globals::state->IsFlatWorldMapOpen();
 	if (!replace && !suppressedAO)
 		return;
@@ -888,15 +879,13 @@ void DX12NativeScene::UpdateRasterAO(bool compositeReady, bool tracedAOReady)
 	}
 }
 
-DX12Native::IlluminationPass* DX12NativeScene::SubmitIllumination(DX12Native::IlluminationInputs inputs)
+ID3D11ShaderResourceView* DX12NativeScene::IlluminationDepth()
 {
-	if (!IsNativeFrameReady() || !IsWorldCameraContext() || !backend || !shareReceiver || (!frameIllumination.NeedsMaterials() && !frameIllumination.TraceAO()))
+	if (!IsNativeFrameReady() || !IsWorldCameraContext() || !backend || !shareReceiver || illumination.Failed())
 		return nullptr;
 	const auto frame = globals::game::graphicsState->GetFrameCount();
 	const auto scope = shadowLightScope.load(std::memory_order_acquire);
 	const auto [width, height] = WorldRenderExtent();
-	inputs.width = width;
-	inputs.height = height;
 	const auto* camera = FreshWorldCameraObservation(frame);
 	const bool sharedFrame = camera && rejectedCameraFrame != frame && boundCurrent && boundCurrent->frame == frame &&
 		(SameOfferCamera(*camera, visibilityOfferCamera) ||
@@ -904,10 +893,20 @@ DX12Native::IlluminationPass* DX12NativeScene::SubmitIllumination(DX12Native::Il
 	                         boundCurrent->scene->scope == scope && boundCurrent->width == width && boundCurrent->height == height;
 	const bool valid = sharedFrame && scope && boundCurrent->receiverDepth && boundCurrent->scene->acceleration;
 	TracyPlot("DX12.Illumination.SharedReceiver", int64_t(valid));
-	if (!valid)
+	return valid ? boundCurrent->receiverDepth->srv : nullptr;
+}
+
+DX12Native::IlluminationPass* DX12NativeScene::SubmitIllumination(DX12Native::IlluminationInputs inputs)
+{
+	if (!frameIllumination.NeedsMaterials() && !frameIllumination.TraceAO())
 		return nullptr;
+	inputs.receiverDepth = IlluminationDepth();
+	if (!inputs.receiverDepth)
+		return nullptr;
+	const auto frame = boundCurrent->frame;
+	inputs.width = boundCurrent->width;
+	inputs.height = boundCurrent->height;
 	inputs.primary = boundCurrent;
-	inputs.receiverDepth = boundCurrent->receiverDepth->srv;
 	inputs.cutouts = boundCurrent->cutouts;
 	inputs.camera = &boundCurrent->camera;
 	inputs.clearances = directLighting.Clearances(frame);

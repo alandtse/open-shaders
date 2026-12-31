@@ -104,8 +104,8 @@ bool HitUV(uint3 record, HitInstance instance, HitPart part, out float2 uv)
 
 #include "PrimaryMaterial.hlsli"
 
-// The cache may use a real primary hit behind a missing raster draw. Never project its lighting onto the mismatched draw.
-void RememberUnmatched(uint2 pixel, uint3 record, float3 position, float distanceToEye)
+// A static hit without G-buffer attributes can still supply the radiance cache.
+void RememberWithoutSurface(uint2 pixel, uint3 record, float3 position, float distanceToEye)
 {
 	if (!HasPrimaryHits || record.x >= StaticCount || any(pixel + 1 >= Size))
 		return;
@@ -181,11 +181,11 @@ void main(uint3 id : SV_DispatchThreadID)
 	const uint3 s = uint3(p, RaytracedIllumination::kSurface);
 	const uint3 w = uint3(p, RaytracedIllumination::kWater);
 	const float4 raw = Receivers[s];
-	const float signedDepth = asfloat(PrimaryDepth[p]);
-	const float distanceToEye = abs(signedDepth);
-	const bool moving = signedDepth < 0;
+	const uint primaryBits = PrimaryDepth[p];
+	const float distanceToEye = RaytracedIllumination::PrimaryDistance(primaryBits);
+	const bool moving = asfloat(primaryBits) < 0;
 	const bool radiance = (Flags & (kHitGI | kHitReflection)) != 0;
-	if (!isfinite(distanceToEye) || distanceToEye <= 0 || distanceToEye >= RaytracedIllumination::kMaxDistance)
+	if (distanceToEye <= 0)
 		return;
 	const float3 position = Eye + ViewRay(p) * distanceToEye;
 	uint3 record = uint3(kHitNoResource, 0, 0);
@@ -193,7 +193,7 @@ void main(uint3 id : SV_DispatchThreadID)
 		record = PrimaryHit(p);
 	[branch] if (raw.w < 0) {
 		if (radiance && !moving)
-			RememberUnmatched(p, record, position, distanceToEye);
+			RememberWithoutSurface(p, record, position, distanceToEye);
 		return;
 	}
 
@@ -264,9 +264,8 @@ void main(uint3 id : SV_DispatchThreadID)
 			}
 		}
 		const uint preview = RadianceCache[uint3(1, kIlluminationCacheSide, 3)];
-		[branch] if (preview) {
-			const float3 match = moving ? float3(0, 1, 0) : float3(0.1f, 0.15f, 0.25f);
-			const float3 view = preview == kViewPrimaryMatch ? match : (authored ? PreviewMaterial(preview, material, moving) : reason);
+		[branch] if (preview && preview != kViewPrimaryMatch) {
+			const float3 view = authored ? PreviewMaterial(preview, material, moving) : reason;
 			Receivers[lighting] = float4(view, RaytracedIllumination::kMaterialPreview);
 		}
 	}

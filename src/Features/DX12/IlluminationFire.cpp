@@ -1,5 +1,7 @@
 #include "IlluminationFire.h"
 
+#include "DX12Control.h"
+#include "DX12NativeScene.h"
 #include "Deferred.h"
 #include "Features/Effects11.h"
 #include "Features/NativeLLF/NativeLightRenderer.h"
@@ -25,7 +27,6 @@ namespace DX12
 		using InstanceData = std::array<FireSource, kFireCapacity>;
 		constexpr UINT kSharedSlot = 5;
 		constexpr UINT kCameraSlot = 12;
-		constexpr UINT kSceneDepthSlot = 17;
 		constexpr UINT kQuadVertices = 6;
 	}
 
@@ -179,7 +180,6 @@ namespace DX12
 			context->GSSetShader(nullptr, nullptr, 0);
 		}
 		auto* output = color.get();
-		auto* input = z.get();
 		context->OMSetRenderTargets(1, &output, nullptr);
 		context->OMSetDepthStencilState(depth.get(), 0);
 		context->OMSetBlendState(blend.get(), nullptr, D3D11_DEFAULT_SAMPLE_MASK);
@@ -197,7 +197,9 @@ namespace DX12
 		context->PSSetConstantBuffers(kSharedSlot, ARRAYSIZE(shared), shared);
 		context->VSSetConstantBuffers(kCameraSlot, 1, &frame);
 		context->PSSetConstantBuffers(kCameraSlot, 1, &frame);
-		context->PSSetShaderResources(kSceneDepthSlot, 1, &input);
+		// Borrow the validated receiver only for this draw. Both slots are restored by FullscreenPassScope.
+		ID3D11ShaderResourceView* depths[]{ globals::features::dx12NativeScene().IlluminationDepth(), z.get() };
+		context->PSSetShaderResources(0, ARRAYSIZE(depths), depths);
 		context->DrawInstanced(kQuadVertices, static_cast<UINT>(sorted.size()), 0, 0);
 		NativeLLF::GetRenderer().RecordFire(sources.Get());
 	}

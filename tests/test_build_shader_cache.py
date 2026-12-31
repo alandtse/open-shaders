@@ -850,18 +850,23 @@ class ShaderCacheManifestTests(unittest.TestCase):
             builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1, self.config)
         # Both captured and configured pixel permutations need shadow-only and illumination variants.
         self.assertEqual(sorted(path.name for path in (self.cache / "Lighting").iterdir()),
-                         ["1-NativeLLF-Od.pso", "1-NativeLLF-RTGI-Relief-Od.pso", "1.pso",
-                          "40000001-NativeLLF-Od.pso", "40000001-NativeLLF-RTGI-Relief-Od.pso", "40000001.pso", "41000001.vso"])
+                         ["1-NativeLLF-Od.pso", "1-NativeLLF-RTGI-DXRDepth-Od.pso", "1.pso",
+                          "40000001-NativeLLF-Od.pso", "40000001-NativeLLF-RTGI-DXRDepth-Od.pso", "40000001.pso", "41000001.vso"])
         self.assertEqual(len(fxc.commands), 6)
         for command in fxc.commands:
             destination = Path(command[command.index("/Fo") + 1])
             self.assertIn("/Od", command)
-            self.assertEqual("/DRAYTRACED_ILLUMINATION=1" in command, destination.stem.endswith("-NativeLLF-RTGI-Relief-Od"))
-            if destination.stem.endswith(("-NativeLLF-Od", "-NativeLLF-RTGI-Relief-Od")):
+            self.assertEqual("/DRAYTRACED_ILLUMINATION=1" in command, destination.stem.endswith("-NativeLLF-RTGI-DXRDepth-Od"))
+            if destination.stem.endswith(("-NativeLLF-Od", "-NativeLLF-RTGI-DXRDepth-Od")):
                 self.assertIn("/DNATIVE_LLF=1", command)
                 self.assertIn("/DLIGHT_LIMIT_FIX", command)
             else:
                 self.assertNotIn("/DNATIVE_LLF=1", command)
+
+    def test_illumination_replaces_screen_shadow_and_reflection_passes(self):
+        names = {"SCREEN_SPACE_SHADOWS": None, "DYNAMIC_CUBEMAPS": None, "ENABLESSR": None}
+        self.assertEqual(builder.illumination_defines(names), {"RAYTRACED_ILLUMINATION": "1"})
+        self.assertIn("SCREEN_SPACE_SHADOWS", builder.native_llf_defines(names, False))
 
     def test_shore_lift_uses_the_shared_lighting_vertex_and_cached_water_stages(self):
         self.write_config(stage="VSHADER", common=["VSHADER", "DYNAMIC_CUBEMAPS", "LIGHT_LIMIT_FIX"], entries=[

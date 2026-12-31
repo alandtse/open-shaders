@@ -12,21 +12,21 @@ Texture2DArray<uint> NativeLightShadowWords : register(NATIVE_LIGHT_REGISTER(NAT
 
 #	if defined(RAYTRACED_ILLUMINATION)
 #		include "Common/NativeShadowSignal.hlsli"
-#		include "Common/IlluminationReceiver.hlsli"
 
-uint ReadShadowSignal(uint2 pixel, uint3 extent, float distanceToEye)
+uint ReadShadowSignal(uint2 pixel, uint3 extent)
 {
 	if (!extent.z || any(pixel >= extent.xy))
 		return 0;
 	const uint signal = NativeLightShadowWords.Load(int4(pixel, extent.z - 1u, 0));
-	return IlluminationReceiver::Matches(distanceToEye, f16tof32(signal & kDepthMask)) ? signal : 0;
+	const float primary = f16tof32(signal & kDepthMask);
+	return primary > 0 && isfinite(primary) ? signal : 0;
 }
 
-bool NativeDirectionalShadow(uint2 pixel, float distanceToEye, out float value)
+bool NativeDirectionalShadow(uint2 pixel, out float value)
 {
 	uint3 extent;
 	NativeLightShadowWords.GetDimensions(extent.x, extent.y, extent.z);
-	const uint signal = ReadShadowSignal(pixel, extent, distanceToEye);
+	const uint signal = ReadShadowSignal(pixel, extent);
 	const uint sun = (signal >> kSunShift) & kSunMask;
 	value = sun ? float(sun - 1u) / kShadowLevels : 1;
 	return sun != 0;
@@ -44,7 +44,7 @@ struct NativeVisibilityContext
 #	endif
 };
 
-NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, bool enabled, float distanceToEye)
+NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, bool enabled)
 {
 	NativeVisibilityContext context = (NativeVisibilityContext)0;
 	[branch] if (enabled)
@@ -55,7 +55,7 @@ NativeVisibilityContext PrepareNativeLightVisibility(uint2 pixel, bool enabled, 
 		context.wordCount = extent.z;
 		context.valid = all(pixel < extent.xy) && extent.z != 0u;
 #	if defined(RAYTRACED_ILLUMINATION)
-		const uint signal = ReadShadowSignal(pixel, extent, distanceToEye);
+		const uint signal = ReadShadowSignal(pixel, extent);
 		context.valid = signal != 0;
 		context.wordCount = extent.z ? extent.z - 1u : 0u;
 		context.pixel = context.valid ? uint2(int2(pixel) + ShadowSourceOffset(signal)) : pixel;

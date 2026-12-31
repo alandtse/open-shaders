@@ -3946,6 +3946,12 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	}
 
 #	if defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
+#		if defined(RAYTRACED_ILLUMINATION) && !defined(DEFERRED)
+	// Forward layers can lie in front of the opaque primary hit.
+	const bool primaryReceiver = false;
+#		else
+	const bool primaryReceiver = !LightLimitFix::FirstPerson;
+#		endif
 	const bool tracedDirectLight = inWorld && !inReflection && DirectLighting::IsActive();
 	const bool unshadowedDirectLight = tracedDirectLight && DirectLighting::IsUnshadowed();
 #	else
@@ -3964,7 +3970,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		if (!LightLimitFix::FirstPerson)
 			receiverVector -= mul(FrameBuffer::CameraViewInverse[eyeIndex], float4(0, 0, 0, 1)).xyz;
 #		endif
-		tracedVisibility = DirectLighting::SampleSurface(uint2(input.Position.xy), receiverVector, input.WorldPosition.xyz + worldPositionOffset, LightLimitFix::FirstPerson, tracedSunTint);
+		tracedVisibility = DirectLighting::SampleSurface(uint2(input.Position.xy), receiverVector, input.WorldPosition.xyz + worldPositionOffset, !primaryReceiver, tracedSunTint);
 		dirLightColor *= ShadowSampling::HasDirectionalShadows() ? tracedSunTint : DirectLighting::AuthoredFill();
 		tracedMicroShadows = DirectLighting::MicroShadowStrength();
 	}
@@ -4074,7 +4080,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	{
 #	if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
 		float tracedDirectional;
-		[branch] if (!LightLimitFix::FirstPerson && NativeDirectionalShadow(uint2(input.Position.xy), length(viewPosition), tracedDirectional))
+		[branch] if (primaryReceiver && NativeDirectionalShadow(uint2(input.Position.xy), tracedDirectional))
 		{
 			dirDetailedShadow = dirSoftShadow = tracedDirectional;
 			nativeContactWeight = 0;
@@ -4314,10 +4320,15 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	}
 #		endif
 #		if defined(CS_HAIR_SHADING)
+#			if defined(RAYTRACED_ILLUMINATION)
+	// Use the ray visibility already applied to the light instead of marching the raster depth again.
+	dirLightContext.hairShadow = 1.0;
+#			else
 	if (SharedData::hairSpecularSettings.Enabled && dirLightVisible) {
 		float hairShadow = Hair::HairSelfShadow(input.WorldPosition.xyz, DirLightDirection, screenNoise, eyeIndex);
 		dirLightContext.hairShadow = hairShadow;
 	}
+#			endif
 #		endif
 #	endif
 #	if defined(SHARED_VANILLA_GGX)
@@ -4580,7 +4591,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	diffuseOnly = diffuseOnly && characterCoatMask <= 0;
 #					endif
 #				endif
-	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), totalLightCount > 0 && inWorld && !inReflection && !tracedDirectLight && !LightLimitFix::FirstPerson, length(viewPosition));
+	NativeVisibilityContext nativeReceiver = PrepareNativeLightVisibility(uint2(input.Position.xy), totalLightCount > 0 && inWorld && !inReflection && !tracedDirectLight && primaryReceiver);
 #			else
 	const float3 shadowPositionWS = worldPositionWS + (localShadowPosition - input.WorldPosition.xyz);
 #			endif
@@ -4738,10 +4749,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			else
 		pointLightContext = CreateDirectLightingContext(worldNormal.xyz, vertexNormal.xyz, viewDirection, normalizedLightDirection, lightColor, pointLightDetailedShadow, pointLightShadow);
 #				if defined(CS_HAIR_SHADING)
+#					if defined(RAYTRACED_ILLUMINATION)
+		pointLightContext.hairShadow = 1.0;
+#					else
 		if (SharedData::hairSpecularSettings.Enabled) {
 			float hairShadow = Hair::HairSelfShadow(input.WorldPosition.xyz, normalizedLightDirection, screenNoise, eyeIndex);
 			pointLightContext.hairShadow = hairShadow;
 		}
+#					endif
 #				endif
 #			endif
 

@@ -115,7 +115,7 @@ namespace DX12Native
 				TracyPlot("DX12.Illumination.TraceGpuMs", double(ticks[RaysDone] - ticks[MaterialsDone]) * scale);
 				TracyPlot("DX12.Illumination.ReconstructionGpuMs", double(ticks[ReconstructionDone] - ticks[RaysDone]) * scale);
 			}
-			TracyPlot("DX12.Illumination.MaterialMismatch", int64_t(counts[0]));
+			TracyPlot("DX12.Illumination.MissingSurface", int64_t(counts[0]));
 			TracyPlot("DX12.Illumination.GIRays", int64_t(counts[1]));
 			TracyPlot("DX12.Illumination.AOOnlyRays", int64_t(counts[2]));
 			TracyPlot("DX12.Illumination.SharedAORays", int64_t(counts[3]));
@@ -141,7 +141,7 @@ namespace DX12Native
 			const auto percent = [&](size_t i, uint32_t samples) {
 				return samples ? 100.0 * counts[i] / samples : 0.0;
 			};
-			TracyPlot("DX12.Illumination.MismatchPct", percent(0, counts[0] + counts[11]));
+			TracyPlot("DX12.Illumination.MissingSurfacePct", percent(0, counts[0] + counts[11]));
 			TracyPlot("DX12.GI.FreshPct", percent(16, counts[22]));
 			TracyPlot("DX12.AO.FreshPct", percent(17, counts[23]));
 			TracyPlot("DX12.Reflections.FreshPct", percent(18, counts[24]));

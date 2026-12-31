@@ -108,14 +108,14 @@ struct DX12NativeScene final
 	static void SaveSettings(json& output, const DX12NativeScene* instance);
 	/** @brief Dispatches visibility after opaque rendering. */
 	void OnOpaqueRasterReady();
-	/** @brief Expose full-resolution primary depth only for the developer coverage view. */
-	[[nodiscard]] ID3D11ShaderResourceView* CoverageDepth() const;
+	/** @brief Share the current world camera's signed DXR depth with the material pass and composite. */
+	[[nodiscard]] ID3D11ShaderResourceView* IlluminationDepth();
 	/** @brief Consume the signed primary distance from this frame's DXR receiver. */
 	DX12Native::IlluminationPass* SubmitIllumination(DX12Native::IlluminationInputs inputs);
 	/** @brief Bind RT-only settings even when screen AO is the sole deferred signal. */
-	ID3D11ShaderResourceView* IlluminationControls() { return illumination.Controls(frameIllumination); }
+	ID3D11ShaderResourceView* IlluminationControls() { return illumination.Controls(frameIllumination, WantsCoverage()); }
 	/** @brief Suppress engine SSAO only until present and only after the replacement is submitted. */
-	void UpdateRasterAO(bool compositeReady, bool tracedAOReady);
+	void UpdateRasterAO(bool compositeReady, bool primaryReady, bool tracedAOReady);
 	/** @brief Retire reconstruction histories and the secondary pipeline after a shader change. */
 	void ResetIllumination()
 	{

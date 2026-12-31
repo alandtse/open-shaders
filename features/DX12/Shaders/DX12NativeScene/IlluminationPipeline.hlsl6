@@ -37,7 +37,7 @@ cbuffer IlluminationInputs : register(b0)
 #include "Common/IlluminationHit.hlsli"
 
 RWByteAddressBuffer TraceStats : register(u3);
-static const uint kMismatchCount = 0u, kGICount = 1u, kAOCount = 2u, kSharedAOCount = 3u;
+static const uint kMissingSurfaceCount = 0u, kGICount = 1u, kAOCount = 2u, kSharedAOCount = 3u;
 static const uint kReflectionCount = 4u, kWaterCount = 5u, kScreenCount = 6u, kCacheCount = 7u;
 static const uint kShadeCount = 8u, kLightCandidates = 9u, kMovingQueries = 10u, kOpaqueCount = 11u;
 static const uint kCacheFallback = 12u, kShadowQueries = 13u;
@@ -61,8 +61,7 @@ static const uint kCacheLifetime = 12u;
 // The signed primary distance is authoritative even when raster attributes are unavailable.
 float PrimaryDistance(int2 pixel)
 {
-	const float distance = abs(asfloat(PrimaryDepth.Load(int3(pixel, 0))));
-	return isfinite(distance) && distance < RaytracedIllumination::kMaxDistance ? distance : 0;
+	return RaytracedIllumination::PrimaryDistance(PrimaryDepth.Load(int3(pixel, 0)));
 }
 
 float4 ScreenRadiance(float3 world, float3 incident, BounceHit hit)
@@ -247,7 +246,7 @@ uint Skipped(uint2 pixel, uint signal, uint lane)
 	const float4 surface = Receivers[uint3(id.xy, RaytracedIllumination::kSurface)];
 	const bool opaque = distanceToEye > 0 && any(surface.xyz != 0);
 	[branch] if (Flags & kHitCounters) {
-		CountTrace(kMismatchCount, uint(surface.w == RaytracedIllumination::kMismatchedMaterial));
+		CountTrace(kMissingSurfaceCount, uint(surface.w == RaytracedIllumination::kMissingSurface));
 		CountTrace(kOpaqueCount, uint(opaque));
 	}
 	const bool water = (Flags & kHitWater) && plane.w != 0;

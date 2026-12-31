@@ -4,6 +4,7 @@
 #include "../../../package/Shaders/Common/IlluminationHit.hlsli"
 #include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "../../../package/Shaders/Common/NativeReceiverGrid.hlsli"
+#include "../../../package/Shaders/Common/RaytracedIllumination.hlsli"
 #include "AdaptiveWorkloadBudget.h"
 #include "Utils/MathUtils.h"
 
@@ -191,7 +192,7 @@ namespace DX12
 		static constexpr NativeFilterSettings kDiffuseNative{ .normalAgreement = 0.3f, .depthTolerance = 0.01f, .historyFrames = NativeFilterSettings::kFrames.maximum };
 		static constexpr NativeFilterSettings kReflectionNative{ .normalAgreement = 0.3f, .depthTolerance = 0.01f, .historyFrames = NativeFilterSettings::kReflectionFrames };
 
-		static constexpr uint32_t kLastMaterialView = 10;
+		static constexpr uint32_t kLastMaterialView = DX12Native::kViewPrimaryMatch;
 		uint32_t materialView = 0;
 		bool enableGI = true;
 		bool enableReflections = true;
@@ -217,16 +218,22 @@ namespace DX12
 		DirectLightingSettings direct;
 		bool operator==(const IlluminationSettings&) const = default;
 
-		bool NeedsMaterials() const { return direct.enabled || TraceGI() || (enableReflections && (reflectionStrength > 0 || TraceWater())) || materialView; }
+		/** @brief The depth diagnostic reads the primary distance directly, without a material pass. */
+		bool NeedsMaterials() const
+		{
+			return direct.enabled || TraceGI() || (enableReflections && (reflectionStrength > 0 || TraceWater())) ||
+			       (materialView && materialView != DX12Native::kViewPrimaryMatch);
+		}
+		bool NeedsPrimaryDepth() const { return NeedsMaterials() || (occlusion != AmbientOcclusion::Off && aoStrength > 0) || materialView; }
 		bool TraceSecondaryShadows() const { return secondaryShadows && direct.shadows; }
 		bool TraceGI() const { return enableGI && giStrength > 0; }
 		bool TraceWater() const { return enableReflections && waterReflections && waterReflectionStrength > 0; }
 		bool TraceAO() const { return occlusion == AmbientOcclusion::RayTraced && aoStrength > 0; }
 
-		/** @brief Screen AO needs the composite alone. Traced AO also needs the completed diffuse and receiver images. */
-		bool ReplacesVanillaAO(bool compositeReady, bool tracedAOReady) const
+		/** @brief Both AO modes require this frame's DXR distance. Only traced AO requires the secondary pass. */
+		bool ReplacesVanillaAO(bool compositeReady, bool primaryReady, bool tracedAOReady) const
 		{
-			return compositeReady && aoStrength > 0 &&
+			return compositeReady && primaryReady && aoStrength > 0 &&
 			       (occlusion == AmbientOcclusion::ScreenSpace || (TraceAO() && tracedAOReady));
 		}
 

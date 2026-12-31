@@ -1003,7 +1003,7 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
         fire = loaded("WetnessEffects", "Effects11")
         for profile in ("vs_5_0", "ps_5_0"):
             add("DX12NativeScene/RenderFire.hlsl", profile, fire)
-        add("DX12NativeScene/PrepareIllumination.hlsl", "cs_5_0", {}, {"TERRAIN_BLENDING": None})
+        add("DX12NativeScene/PrepareIllumination.hlsl", "cs_5_0")
         grass = {"ILLUMINATION_GRASS": None}
         add("DX12NativeScene/DeformIllumination.hlsl", "cs_5_0", {}, {"TREE_WIND": None},
             grass, grass | {"GRASS_COLLISION": None})
@@ -1179,7 +1179,7 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
 
 
 NATIVE_LLF_CACHE_SUFFIX = "-NativeLLF-Od"
-ILLUMINATION_CACHE_SUFFIX = "-NativeLLF-RTGI-Relief-Od"
+ILLUMINATION_CACHE_SUFFIX = "-NativeLLF-RTGI-DXRDepth-Od"
 
 
 def native_llf_cache_path(relative: str, illumination: bool = False) -> str:
@@ -1197,7 +1197,7 @@ def raytraced_illumination_available(source_root: Path, runtime: str) -> bool:
 
 
 def illumination_defines(names: dict) -> dict:
-    replaced = {"DYNAMIC_CUBEMAPS", "ENABLESSR", "SSGI", "SSGI_AO_ONLY", "SSGI_SPECULAR"}
+    replaced = {"DYNAMIC_CUBEMAPS", "ENABLESSR", "SCREEN_SPACE_SHADOWS", "SSGI", "SSGI_AO_ONLY", "SSGI_SPECULAR"}
     return {name: value for name, value in names.items() if name not in replaced} | {"RAYTRACED_ILLUMINATION": "1"}
 
 

@@ -2,9 +2,6 @@
 #define DIRECT_LIGHTING_HLSLI
 
 #include "Common/DirectLightingABI.hlsli"
-#if defined(RAYTRACED_ILLUMINATION)
-#	include "Common/IlluminationReceiver.hlsli"
-#endif
 
 /** @brief Traced visibility that replaces shadow maps while bound. RGB scales the summed lamps, A scales the sun. */
 namespace DirectLighting
@@ -210,36 +207,46 @@ namespace DirectLighting
 		return visibility / steps;
 	}
 
-	/** @brief Applies primary visibility to matching surfaces and samples the volume for the viewmodel. */
-	float4 SampleSurface(uint2 pixel, float3 cameraRelativePosition, float3 worldPosition, bool viewmodel, out float3 sunTint)
+	/** @brief Opaque draws use the primary DXR pixel. Forward layers and the viewmodel sample the world volume. */
+	float4 SampleSurface(uint2 pixel, float3 cameraRelativePosition, float3 worldPosition, bool volumeOnly, out float3 sunTint)
 	{
 		[branch] if (IsUnshadowed())
 		{
 			sunTint = 1.0;
 			return 1.0;
 		}
+#if !defined(RAYTRACED_ILLUMINATION)
 		const float viewDistance = length(cameraRelativePosition);
-		uint3 extent;
-		ScreenVisibility.GetDimensions(extent.x, extent.y, extent.z);
-		[branch] if (!viewmodel && all(pixel < extent.xy))
-		{
-			const float4 traced = ScreenVisibility.Load(int4(pixel, kDirectScreenDistanceSlice, 0));
-#if defined(RAYTRACED_ILLUMINATION)
-			sunTint = traced.z < 0 ? float3(-traced.z - kDirectTintTag, 1, traced.w) :
-				traced.w < 0 ? float3(traced.z, -traced.w - kDirectTintTag, 1) : float3(1, traced.zw);
-			if (IlluminationReceiver::Matches(viewDistance, traced.x + traced.y))
-#else
-			sunTint = traced.yzw;
-			if (traced.x > 0.0 && abs(traced.x - viewDistance) < ReceiverTolerance * viewDistance + ReceiverToleranceFloor)
 #endif
-				return ScreenVisibility.Load(int4(pixel, kDirectScreenVisibilitySlice, 0));
+		[branch] if (!volumeOnly)
+		{
+			uint3 extent;
+			ScreenVisibility.GetDimensions(extent.x, extent.y, extent.z);
+			[branch] if (all(pixel < extent.xy) && extent.z == kDirectScreenSlices)
+			{
+				const float4 traced = ScreenVisibility.Load(int4(pixel, kDirectScreenDistanceSlice, 0));
+#if defined(RAYTRACED_ILLUMINATION)
+				const float primary = traced.x + traced.y;
+				sunTint = traced.z < 0 ? float3(-traced.z - kDirectTintTag, 1, traced.w) :
+					traced.w < 0 ? float3(traced.z, -traced.w - kDirectTintTag, 1) : float3(1, traced.zw);
+				if (primary > 0 && isfinite(primary))
+#else
+				sunTint = traced.yzw;
+				if (traced.x > 0.0 && abs(traced.x - viewDistance) < ReceiverTolerance * viewDistance + ReceiverToleranceFloor)
+#endif
+					return ScreenVisibility.Load(int4(pixel, kDirectScreenVisibilitySlice, 0));
+			}
+#if defined(RAYTRACED_ILLUMINATION)
+			// A submitted primary miss is unoccluded. Only missing screen data uses the volume.
+			if (extent.z == kDirectScreenSlices)
+			{
+				sunTint = 1.0;
+				return 1.0;
+			}
+#endif
 		}
 #if defined(RAYTRACED_ILLUMINATION)
-		if (!viewmodel && extent.z != 0u)
-		{
-			sunTint = 1.0;
-			return 1.0;
-		}
+		const float viewDistance = length(cameraRelativePosition);
 #endif
 		const float3 towardCamera = -cameraRelativePosition / max(viewDistance, 1e-3);
 		const float3 position = worldPosition + towardCamera * min(SurfaceOffset(worldPosition), viewDistance);

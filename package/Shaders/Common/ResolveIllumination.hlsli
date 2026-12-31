@@ -8,37 +8,28 @@ namespace RaytracedIllumination
 	Texture2D<float4> Reflected : register(t6);
 	Texture2D<float4> Bounced : register(t10);
 	Texture2DArray<float4> Receivers : register(t11);
-
+	Texture2D<uint> PrimaryDepth : register(t12);
 	Texture2D<uint4> Controls : register(t13);
 
-	float ScreenDepthAt(int2 pixel, float2 extent, float3 eye)
+	float DepthAt(int2 pixel)
 	{
-		if (any(pixel < 0) || any(pixel >= int2(extent)))
-			return 0;
-		const float z = DepthTexture[pixel];
-		if (z == FrameBuffer::FarPlaneDepth() || !(z >= 0 && z <= 1))
-			return 0;
-		const float2 clip = (float2(pixel) + 0.5f) / extent * float2(2, -2) + float2(-1, 1);
-		const float4 world = mul(FrameBuffer::CameraViewProjInverse[0], float4(clip, z, 1));
-		const float radial = abs(world.w) > EPSILON_DIVISION_FINE ? length(world.xyz / world.w - eye) : 0;
-		return radial < kMaxDistance ? f16tof32(f32tof16(radial)) : 0;
+		// Texture.Load returns zero outside the primary viewport.
+		return PrimaryDistance(PrimaryDepth.Load(int3(pixel, 0)));
 	}
 
-	float ScreenObscurance(int2 pixel, float3 ray, float3 receiver, float3 normal, float inverseRadiusSq, float2 extent, float3 eye)
+	float ScreenObscurance(int2 pixel, float3 ray, float3 receiver, float3 normal, float inverseRadiusSq)
 	{
 		static const float kHorizonBias = 0.075f;
-		static const float kHalfDepthRounding = 1.0f / 2048.0f;
-		const float depth = ScreenDepthAt(pixel, extent, eye);
+		const float depth = DepthAt(pixel);
 		const float3 delta = normalize(ray) * depth - receiver;
 		const float distanceSq = dot(delta, delta);
-		const float height = dot(normal, delta) - depth * kHalfDepthRounding;
+		const float height = dot(normal, delta);
 		const float horizon = saturate(height * rsqrt(max(distanceSq, EPSILON_LENGTH_SQ)) - kHorizonBias);
 		return depth > 0 ? horizon * saturate(1.0f - distanceSq * inverseRadiusSq) : 0;
 	}
 
-	float ScreenOcclusion(int2 center, float3 position, float3 normal, float radius, float3 eye)
+	float ScreenOcclusion(int2 center, float3 position, float3 normal, float radius, float3 eye, float2 extent)
 	{
-		const float2 extent = max(1.0f, floor(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy + 0.5f));
 		const float4x4 projection = FrameBuffer::CameraViewProj[0];
 		const float4x4 inverseProjection = FrameBuffer::CameraViewProjInverse[0];
 		static const int2 kCross[] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
@@ -62,7 +53,7 @@ namespace RaytracedIllumination
 		[unroll] for (uint i = 0; i < kRingSamples; ++i)
 		{
 			const int2 offset = kCross[i] * steps;
-			base += ScreenObscurance(center + offset, receiver + dx * offset.x + dy * offset.y, receiver, normal, inverseRadiusSq, extent, eye);
+			base += ScreenObscurance(center + offset, receiver + dx * offset.x + dy * offset.y, receiver, normal, inverseRadiusSq);
 		}
 		base *= kContrast / kRingSamples;
 		const float importance = smoothstep(kDetailStart, kDetailFull, base);
@@ -72,7 +63,7 @@ namespace RaytracedIllumination
 			[unroll] for (uint i = 0; i < kRingSamples; ++i)
 			{
 				const int2 offset = kDiagonals[i] * ((span + 1) >> 1);
-				detail += ScreenObscurance(center + offset, receiver + dx * offset.x + dy * offset.y, receiver, normal, inverseRadiusSq, extent, eye);
+				detail += ScreenObscurance(center + offset, receiver + dx * offset.x + dy * offset.y, receiver, normal, inverseRadiusSq);
 			}
 			base = lerp(base, detail * (kContrast / kRingSamples), 0.5f * importance);
 		}
@@ -86,7 +77,7 @@ namespace RaytracedIllumination
 		float4 specular;
 	};
 
-	// The composite has already validated the center depth and surface against the raster pixel.
+	// The center and all recovery taps use the same full-precision primary distance.
 	Lighting Resolve(uint2 pixel, float3 normal, float gloss, float distanceToEye, uint signals, uint wideSignals)
 	{
 		Lighting result = (Lighting)0;
@@ -140,11 +131,11 @@ namespace RaytracedIllumination
 					break;
 			}
 			const int2 tap = center + kRecovery[i];
-			const float distanceToTap = Receivers.Load(int4(tap, kRadiance, 0)).a + Receivers.Load(int4(tap, kWater, 0)).z;
+			const float distanceToTap = DepthAt(tap);
 			if (distanceToTap <= 0 || abs(distanceToEye - distanceToTap) >= depthWidth)
 				continue;
 			const float4 surface = Receivers.Load(int4(tap, kSurface, 0));
-			if (surface.w == kMismatchedMaterial || !any(surface.xyz != 0))
+			if (surface.w == kMissingSurface || !any(surface.xyz != 0))
 				continue;
 			const float2 delta = float2(kRecovery[i]);
 			const float r2 = dot(delta, delta);

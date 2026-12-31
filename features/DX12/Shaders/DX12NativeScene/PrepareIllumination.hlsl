@@ -13,18 +13,13 @@
 Texture2D<float3> MainTexture : register(t0);
 Texture2D<unorm float3> NormalGlossTexture : register(t1);
 Texture2D<float3> ReflectanceTexture : register(t2);
-#if defined(TERRAIN_BLENDING)
-Texture2D<float> DepthTexture : register(t3);
-#else
-Texture2D<SCENE_DEPTH_FORMAT> DepthTexture : register(t3);
-#endif
-Texture2D<uint> ReceiverDepth : register(t4);
-Texture2D<uint4> ReceiverControls : register(t5);
-Texture2D<float2> MotionTexture : register(t6);
-Texture2D<unorm float3> OpaqueAlbedo : register(t7);
-Texture2D<float3> OpaqueMasks : register(t8);
-Texture2D<unorm float2> OpaqueMasks2 : register(t9);
-Texture2D<float3> OpaqueSpecular : register(t10);
+Texture2D<uint> ReceiverDepth : register(t3);
+Texture2D<uint4> ReceiverControls : register(t4);
+Texture2D<float2> MotionTexture : register(t5);
+Texture2D<unorm float3> OpaqueAlbedo : register(t6);
+Texture2D<float3> OpaqueMasks : register(t7);
+Texture2D<unorm float2> OpaqueMasks2 : register(t8);
+Texture2D<float3> OpaqueSpecular : register(t9);
 RWTexture2DArray<float4> Receivers : register(u0);
 RWTexture2DArray<uint> RadianceCache : register(u1);
 
@@ -216,33 +211,22 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 		return;
 
 	const uint2 pixel = id.xy;
-	const float primary = asfloat(ReceiverDepth.Load(int3(pixel, 0)));
-	const float distanceToEye = isfinite(primary) ? abs(primary) : 0;
-	const bool moving = primary < 0;
-	const float depth = DepthTexture[pixel];
-	const bool rasterHit = depth != FrameBuffer::FarPlaneDepth() && depth >= 0 && depth <= 1;
+	const uint primaryBits = ReceiverDepth.Load(int3(pixel, 0));
+	const float distanceToEye = RaytracedIllumination::PrimaryDistance(primaryBits);
+	const bool moving = asfloat(primaryBits) < 0;
+	const bool opaque = distanceToEye > 0;
 	// Match the rounded world viewport used by the primary traversal and DXR ray generation.
 	const float2 extent = float2(width, height);
 	const float2 uv = (pixel + 0.5f) / extent;
 	const float2 clip = uv * float2(2, -2) + float2(-1, 1);
 	const float4 mid = mul(PrimaryInverseViewProjection, float4(clip, 0.5f, 1));
-	const float4 projected = mul(FrameBuffer::CameraViewProjInverse[0], float4(clip, depth, 1));
 	const float3 eye = PrimaryEye.xyz;
-	const float3 rasterEye = mul(FrameBuffer::CameraViewInverse[0], float4(0, 0, 0, 1)).xyz;
-	float4 outgoing = 0, surface = 0, water = 0;
-	if (distanceToEye > 0 && PrimaryEye.w > 0)
-		surface.w = RaytracedIllumination::kMismatchedMaterial;
-	// Keep the hit even if no compatible raster material can be attached.
-	outgoing.a = distanceToEye < RaytracedIllumination::kMaxDistance ? distanceToEye : 0;
+	float4 outgoing = float4(0, 0, 0, distanceToEye), surface = 0, water = 0;
+	if (opaque)
+		surface.w = RaytracedIllumination::kMissingSurface;
 	float4 specular = 0, motion = 0, waterMotion = 0, lighting = 0;
 	const bool traceWater = WaterEnabled && SharedData::lightLimitFixSettings.WaterReflectionStrength > 0;
-	if ((distanceToEye > 0 || rasterHit || traceWater) && abs(mid.w) > EPSILON_DIVISION_FINE) {
-		const float rasterDistance = rasterHit && abs(projected.w) > EPSILON_DIVISION_FINE ?
-			length(projected.xyz / projected.w - rasterEye) : 0;
-		// Raster data belongs to the material only when it describes the primary hit.
-		const bool opaque = IlluminationReceiver::Matches(rasterDistance, distanceToEye);
-		if (!opaque && (rasterHit || distanceToEye > 0))
-			surface.w = RaytracedIllumination::kMismatchedMaterial;
+	if ((opaque || traceWater) && abs(mid.w) > EPSILON_DIVISION_FINE) {
 		const float3 incident = normalize(mid.xyz / mid.w - eye);
 		const float3 position = eye + incident * distanceToEye;
 		if (traceWater) {
@@ -254,12 +238,14 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 			}
 		}
 		[branch] if (PrimaryEye.w > 0) {
-			if (opaque && outgoing.a > 0) {
+			if (opaque) {
 				const float3 encoded = NormalGlossTexture[pixel];
 				const float3 radiance = needRadiance ? (Color::SceneGammaToLinear(PreExposure::Decode(MainTexture[pixel])) + PreExposure::Decode(OpaqueSpecular[pixel])) : 0;
 				const float3 lobe = (controls.x & (kHitReflection | kMaterialControl)) ? clamp(ReflectanceTexture[pixel], 0, 65504.0f) : 0;
 				const float peak = RaytracedIllumination::PeakChannel(lobe);
-				if (all(isfinite(radiance)) && all(isfinite(encoded)) && isfinite(peak)) {
+				// Cleared G-buffer channels contain no material. Depth disagreement alone never rejects a hit.
+				if ((any(encoded != 0) || any(OpaqueAlbedo[pixel] != 0)) &&
+					all(isfinite(radiance)) && all(isfinite(encoded)) && isfinite(peak)) {
 					outgoing.rgb = clamp(radiance, 0, 32.0f);
 					surface = float4(encoded, peak);
 					if (layers >= kIlluminationRRInputLayers) {
@@ -287,15 +273,13 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 							}
 						}
 					}
-				} else {
-					surface.w = RaytracedIllumination::kMismatchedMaterial;
 				}
 			}
-		} else {
+		} else if (opaque) {
 			const float3 encoded = NormalGlossTexture[pixel];
 			const float3 normal = mul(FrameBuffer::CameraViewInverse[0], float4(GBuffer::DecodeNormal(encoded.xy), 0)).xyz;
-			const float3 radiance = needRadiance && opaque ? (Color::SceneGammaToLinear(PreExposure::Decode(MainTexture[pixel])) + PreExposure::Decode(OpaqueSpecular[pixel])) : 0;
-			if (opaque && distanceToEye < RaytracedIllumination::kMaxDistance &&
+			const float3 radiance = needRadiance ? (Color::SceneGammaToLinear(PreExposure::Decode(MainTexture[pixel])) + PreExposure::Decode(OpaqueSpecular[pixel])) : 0;
+			if ((any(encoded != 0) || any(OpaqueAlbedo[pixel] != 0)) &&
 				all(isfinite(radiance)) && all(isfinite(normal)) && dot(normal, normal) > EPSILON_LENGTH_SQ_DEGENERATE) {
 				static const float kMaxBounceRadiance = 32.0f;
 				outgoing = float4(clamp(radiance, 0, kMaxBounceRadiance), distanceToEye);
@@ -317,15 +301,13 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 				}
 				if (water.w == 0)
 					water.xy = float2(weight > 0 && 1 - gloss <= asfloat(controls.y) ? weight : 0, moving);
-				if (primary > 0 && needRadiance)
+				if (!moving && needRadiance)
 					RememberRadiance(position + PrimaryAdjust.xyz, outgoing.rgb, surface.xyz);
 			}
 		}
 	}
 	// Preserve the radial residual independently of material validation.
 	water.z = outgoing.a - f16tof32(f32tof16(outgoing.a));
-	if ((controls.x >> kMaterialViewShift) == kViewPrimaryMatch && surface.w == RaytracedIllumination::kMismatchedMaterial)
-		lighting = float4(moving ? float3(1, 0, 0) : float3(1, 0.5f, 0), RaytracedIllumination::kMaterialPreview);
 	if (layers >= kIlluminationMaterialLayers)
 		Receivers[uint3(id.xy, RaytracedIllumination::kMaterialLighting)] = lighting;
 	Receivers[uint3(id.xy, RaytracedIllumination::kRadiance)] = outgoing;

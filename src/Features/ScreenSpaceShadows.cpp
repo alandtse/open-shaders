@@ -1,5 +1,4 @@
 #include "ScreenSpaceShadows.h"
-#include "Features/DX12/DX12Control.h"
 #include "Features/LODShadows.h"
 #include "Features/ReverseZ.h"
 
@@ -834,17 +833,13 @@ void ScreenSpaceShadows::PostPrepass()
 {
 	auto context = globals::d3d::context;
 
-	// Traced visibility already includes contact shadows. Grass and distant trees still
-	// read t45, so leave a neutral factor there to avoid reusing a previous frame's shadows.
-	const bool traced = globals::features::dx12Control.ReplacesShadowMaps();
-	if (!traced || !neutralMask) {
+	{
 		constexpr float white[4] = { 1, 1, 1, 1 };
 		CS_GPU_PASS("ScreenSpaceShadows::Clear");
 		context->ClearUnorderedAccessViewFloat(screenSpaceShadowsTexture->uav.get(), white);
 	}
-	neutralMask = traced;
 
-	if (auto sky = globals::game::sky; !traced && sky && bendSettings.Enable && sky->mode.get() == RE::Sky::Mode::kFull) {
+	if (auto sky = globals::game::sky; sky && bendSettings.Enable && sky->mode.get() == RE::Sky::Mode::kFull) {
 		DrawShadows();
 		DrawStereoSync();
 	}
@@ -853,7 +848,7 @@ void ScreenSpaceShadows::PostPrepass()
 	context->PSSetShaderResources(45, 1, &view);
 
 	// Unbound while off: GetLocalContactShadow sees zero dimensions and skips its loads.
-	ID3D11ShaderResourceView* localView = !traced && localContact.LocalContactEnable ? DrawLocalContactShadows() : nullptr;
+	ID3D11ShaderResourceView* localView = localContact.LocalContactEnable ? DrawLocalContactShadows() : nullptr;
 	context->PSSetShaderResources(kLocalContactSlot, 1, &localView);
 }
 
@@ -941,7 +936,6 @@ void ScreenSpaceShadows::SetupResources()
 			.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
 			.Texture2D = { .MipSlice = 0 }
 		};
-		neutralMask = false;
 		screenSpaceShadowsTexture = new Texture2D(texDesc, "SSS::ShadowTexture");
 		screenSpaceShadowsTexture->CreateSRV(srvDesc);
 		screenSpaceShadowsTexture->CreateUAV(uavDesc);
