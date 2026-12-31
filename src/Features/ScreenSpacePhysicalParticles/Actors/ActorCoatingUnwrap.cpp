@@ -39,8 +39,9 @@ namespace ScreenSpacePhysicalParticles
 			const uint64_t first = uint64_t(offset) + uint64_t(start) * indexBytes, bytes = uint64_t(count) * indexBytes;
 			auto desc = drawGeometry->GetGeometryRuntimeData().vertexDesc;
 			auto* dynamicShape = drawGeometry->AsDynamicTriShape();
-			const UINT positionBytes = dynamicShape ? 0 : Util::VertexPositionBytes(desc, stride);
-			if (topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && (dynamicShape || positionBytes) &&
+			auto dynamicPositions = dynamicShape ? Util::ReadDynamicPositions(*dynamicShape) : std::vector<std::array<float, 3>>{};
+			const UINT positionBytes = dynamicPositions.empty() ? Util::VertexPositionBytes(desc, stride) : 0;
+			if (topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && (positionBytes || !dynamicPositions.empty()) &&
 				first + bytes <= id.ByteWidth && vd.ByteWidth <= 64 * 1024 * 1024 && bytes <= 16 * 1024 * 1024) {
 				DrawRange draw;
 				draw.indices = indices;
@@ -51,8 +52,7 @@ namespace ScreenSpacePhysicalParticles
 				draw.base = base;
 				draw.vertexOffset = vertexOffset;
 				draw.positionBytes = positionBytes;
-				if (dynamicShape)
-					draw.dynamicPositions = Util::ReadDynamicPositions(*dynamicShape);
+				draw.dynamicPositions = std::move(dynamicPositions);
 				draw.uvOffset = desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_TEXCOORD0);
 				draw.indexFormat = format;
 				D3D11_BUFFER_DESC staging{};
