@@ -893,6 +893,8 @@ install(
 )
 install(CODE "file(REMOVE \${CMAKE_INSTALL_PREFIX}/Core)" COMPONENT Shaders)
 
+include(ThirdPartyNotices)
+
 # The rest of the Licenses folder lives in package/; these two sit at the repo root for GitHub.
 set(LICENSES_DESTINATION SKSE/Plugins/CommunityShaders/Licenses)
 set(ROOT_LICENSE_FILES
@@ -941,6 +943,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     endforeach()
     list(APPEND _AIO_PACKAGE_FILES ${CS_ICON_FONT_FILES})
     list(APPEND _AIO_PACKAGE_FILES ${ROOT_LICENSE_FILES})
+    list(APPEND _AIO_PACKAGE_FILES ${THIRD_PARTY_NOTICES})
 
     # Prepare AIO by copying files only when different. This avoids updating
     # timestamps for unchanged files and prevents downstream incremental
@@ -992,6 +995,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
     list(FILTER _AIO_PACKAGE_SOURCE_FILES EXCLUDE REGEX "/Shaders/")
     append_copy_if_different(_prepare_aio_cmds _AIO_PACKAGE_SOURCE_FILES "${CMAKE_SOURCE_DIR}/package" "${AIO_DIR}")
     append_copy_if_different(_prepare_aio_cmds ROOT_LICENSE_FILES "${CMAKE_SOURCE_DIR}" "${AIO_DIR}/${LICENSES_DESTINATION}")
+    append_copy_if_different(_prepare_aio_cmds THIRD_PARTY_NOTICES "${CMAKE_BINARY_DIR}" "${AIO_DIR}")
 
     # Icon fonts are sourced from src/Menu/Icons/glyphs (CS_ICON_FONT_FILES glob).
     list(
@@ -1427,6 +1431,9 @@ if(ZIP_TO_DIST)
         COMMAND
             ${CMAKE_COMMAND} -E copy ${ROOT_LICENSE_FILES}
             "${ZIP_DIR}/${LICENSES_DESTINATION}/"
+        COMMAND
+            ${CMAKE_COMMAND} -E copy_directory "${CMAKE_BINARY_DIR}/Docs"
+            "${ZIP_DIR}/Docs"
         COMMAND
             ${CMAKE_COMMAND} -E make_directory
             "${ZIP_DIR}/${CS_ICON_FONT_DST_REL}"
