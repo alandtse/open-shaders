@@ -2917,8 +2917,11 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 			work.prepareToneData.Reset();
 			work.compositeColor.Reset();
 			work.materialMaskShader.Reset();
+			work.storeGain.Reset();
+			work.reuseGain.Reset();
 			work.downsampleLow.Reset();
 			work.expandLow.Reset();
+			work.offsetMotion.Reset();
 			for (auto& shader : work.expandRgb)
 				shader.Reset();
 			for (auto& shader : work.downsamplePeripheral)
