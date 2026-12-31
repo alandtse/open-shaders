@@ -116,6 +116,9 @@ namespace FeatureIssues
 	/** @brief Number of preset notices; these are not part of GetFeatureIssues. */
 	size_t GetPresetNoticeCount();
 
+	/** @brief The notices' one-line summaries. Render thread only. */
+	std::vector<std::string> GetPresetNoticeMessages();
+
 	/** @brief Removes every notice until it is reported again: by a preset refresh, or next session for keepOnRefresh ones. */
 	void DismissPresetNotices();
 

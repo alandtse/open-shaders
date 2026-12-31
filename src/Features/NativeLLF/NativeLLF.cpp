@@ -460,7 +460,7 @@ namespace NativeLLF
 		if (result.lightFlags.any(F::Spot))
 			result.nativeSpot = EvaluateSpot(input.spot);
 		if (result.lightFlags.any(F::InverseSquare)) {
-			result.fade *= 4.0f;
+			result.fade *= ISLMath::InverseSquareFadeScale;
 			result.radius = ISLMath::CalculateRadius(result.fade, input.castsShadow, input.cutoff, input.size);
 			result.fadeZone = 1.0f / std::min(result.radius, ISLMath::FadeZoneBase);
 			result.sizeBias = ISLMath::ScaledUnitsSq * input.size * input.size * 0.5f;

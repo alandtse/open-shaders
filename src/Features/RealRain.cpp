@@ -4,6 +4,7 @@
 
 #include "LightLimitFix.h"
 #include "LightLimitFix/Common.h"
+#include "LightLimitFix/RadiusMath.h"
 #include "Wind/Wind.h"
 
 #include "I18n/I18n.h"
@@ -626,12 +627,11 @@ void RealRain::SelectRainLights(PerFrame& a_data, const float4& a_eye)
 			const uint flags = lightLimitFix ? PointLightFlags::GetRuntimeLightFlags(niLight) : 0u;
 			if (flags & PointLightFlags::ToMask(PointLightFlags::Flags::Disabled))
 				return;
-			// Mirrors LightLimitFix::ProcessLight; 0.8 m^2 in game units mirrors LightLimitFix::ScaledUnitsSq
+			// Mirrors LightLimitFix::ProcessLight
 			if (bsLight->pointLight && (flags & PointLightFlags::ToMask(PointLightFlags::Flags::InverseSquare))) {
 				const auto* ext = LLFCommon::RuntimeLightDataExt::Get(niLight);
-				constexpr float scaledUnitsSq = 0.8f * 70.0f * 70.0f;
-				fade *= 4.0f;
-				softening = std::max(softening, scaledUnitsSq * ext->size * ext->size * 0.5f);
+				fade *= ISLMath::InverseSquareFadeScale;
+				softening = std::max(softening, ISLMath::ScaledUnitsSq * ext->size * ext->size * 0.5f);
 			}
 			const auto& diffuse = niLight->GetLightRuntimeData().diffuse;
 			float3 color{ diffuse.red, diffuse.green, diffuse.blue };

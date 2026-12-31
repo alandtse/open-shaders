@@ -157,6 +157,7 @@ namespace RainModel
 			float rank = 0.0f;          ///< Irradiance at the camera
 			DirectX::XMFLOAT4 position{};
 			DirectX::XMFLOAT4 color{};        ///< w: fade
+			std::uint32_t flags = 0;          ///< The caller's light flags, passed through
 			std::uint32_t slot = kMaxLights;  ///< Set by Update
 		};
 
@@ -167,7 +168,8 @@ namespace RainModel
 		void Update(std::vector<Candidate>& a_candidates, float a_realSeconds);
 		void Clear() { count = 0; }
 		/** @brief Writes the listed lights with their fades applied to color.w, and returns their number. */
-		std::uint32_t Write(std::span<DirectX::XMFLOAT4, kMaxLights> a_positions, std::span<DirectX::XMFLOAT4, kMaxLights> a_colors) const;
+		std::uint32_t Write(std::span<DirectX::XMFLOAT4, kMaxLights> a_positions, std::span<DirectX::XMFLOAT4, kMaxLights> a_colors,
+			std::span<std::uint32_t, kMaxLights> a_flags) const;
 
 	private:
 		/// A light in the list, kept across frames so it can fade in and out
@@ -177,6 +179,7 @@ namespace RainModel
 			float weight = 0.0f;           ///< How far it has faded in, 0-1
 			DirectX::XMFLOAT4 position{};  ///< Last seen, so a light that disappears fades out where it was
 			DirectX::XMFLOAT4 color{};     ///< Last seen
+			std::uint32_t flags = 0;       ///< Last seen
 		};
 		std::array<Slot, kMaxLights> slots{};
 		std::uint32_t count = 0;

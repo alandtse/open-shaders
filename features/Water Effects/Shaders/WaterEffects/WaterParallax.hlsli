@@ -154,9 +154,6 @@ namespace WaterEffects
 
 	float2 GetFlowmapParallaxDirection(float3 viewDirection)
 	{
-		// Taken before the early return, since it needs derivatives
-		float mipLevel = GetFlowmapMipLevel(64 * input.TexCoord3.xy) + SharedData::MipBias;
-
 		float viewDotUp = -viewDirection.z;
 
 		if (viewDotUp < FlowmapParallaxMinViewDotUp || SharedData::csUtilitySettings.waterParallaxStrength == 0.0)
@@ -171,6 +168,9 @@ namespace WaterEffects
 
 	float GetFlowmapParallaxAmount(PS_INPUT input, float2 flowmapDims, float3 viewDirection)
 	{
+		// Taken before the early return, since it needs derivatives
+		float mipLevel = GetFlowmapMipLevel(64 * input.TexCoord3.xy) + SharedData::MipBias;
+
 		float viewDotUp = -viewDirection.z;
 		if (viewDotUp < FlowmapParallaxMinViewDotUp || SharedData::csUtilitySettings.waterParallaxStrength == 0.0)
 			return 0.0;

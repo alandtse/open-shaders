@@ -1036,15 +1036,17 @@ float LightLimitFix::BSLight_GetLuminance::thunk(RE::BSLight* bsLight, RE::NiPoi
 
 void LightLimitFix::PatchMinimumFade()
 {
-	// In ShadowSceneNode::EnableLight, identical on SE, AE 1.6 and AE 1.7: movss xmm0, [0.05]; comiss xmm0, [rax + fade]; ja detach.
+	// In ShadowSceneNode::EnableLight, identical but for VR's fade offset: movss xmm0, [0.05]; comiss xmm0, [rax + fade]; ja detach.
 	// rax = NiLight, rbx = BSLight. A detached light gets no rooms, so a portal-strict one lights nothing.
 	constexpr auto fadeCheck = REL::make_pattern<"F3 0F 10 05 ?? ?? ?? ?? 0F 2F 80 34 01 00 00 0F 87">();
+	constexpr auto fadeCheckVR = REL::make_pattern<"F3 0F 10 05 ?? ?? ?? ?? 0F 2F 80 5C 01 00 00 0F 87">();
 	constexpr std::uintptr_t fadeCheckOffset = 0x44;
 	constexpr std::uintptr_t loadSize = 8;
-	constexpr std::uint32_t runtimeDataOffset = 0x134 - offsetof(LLFCommon::RuntimeLightDataExt, fade);
+	const bool isVR = globals::game::isVR;
+	const std::uint32_t runtimeDataOffset = (isVR ? 0x15C : 0x134) - static_cast<std::uint32_t>(offsetof(LLFCommon::RuntimeLightDataExt, fade));
 
 	const auto address = REL::RelocationID(99708, 106342).address() + fadeCheckOffset;
-	if (!REL::verify_code(address, fadeCheck)) {
+	if (!(isVR ? REL::verify_code(address, fadeCheckVR) : REL::verify_code(address, fadeCheck))) {
 		logger::warn("[LLF] Dim inverse square lights not fixed: unexpected code at the engine's minimum fade check (another mod or an unverified runtime)");
 		return;
 	}
@@ -1055,11 +1057,11 @@ void LightLimitFix::PatchMinimumFade()
 
 	struct LoadMinimumFade : Xbyak::CodeGenerator
 	{
-		LoadMinimumFade(float a_minimumFade, std::uintptr_t a_return)
+		LoadMinimumFade(float a_minimumFade, std::uint32_t a_runtimeDataOffset, std::uintptr_t a_return)
 		{
 			Xbyak::Label load, returnAddress;
 			mov(ecx, std::bit_cast<std::uint32_t>(a_minimumFade));
-			test(dword[rax + runtimeDataOffset + offsetof(LLFCommon::RuntimeLightDataExt, flags)], static_cast<std::uint32_t>(LightFlags::InverseSquare));
+			test(dword[rax + a_runtimeDataOffset + offsetof(LLFCommon::RuntimeLightDataExt, flags)], static_cast<std::uint32_t>(LightFlags::InverseSquare));
 			jz(load);
 			cmp(byte[rbx + offsetof(RE::BSLight, pointLight)], 0);
 			jz(load);
@@ -1071,8 +1073,18 @@ void LightLimitFix::PatchMinimumFade()
 			dq(a_return);
 		}
 	};
-	static LoadMinimumFade code(minimumFade, address + loadSize);
+	static LoadMinimumFade code(minimumFade, runtimeDataOffset, address + loadSize);
 	SKSE::GetTrampoline().write_branch<5>(address, code.getCode());
+	minimumFadePatched = true;
+}
+
+float LightLimitFix::GetMinimumFade(const RE::BSLight* a_light)
+{
+	constexpr float engineMinimumFade = 0.05f;
+	auto* niLight = a_light ? a_light->light.get() : nullptr;
+	const bool scaled = minimumFadePatched && niLight && a_light->pointLight &&
+	                    LLFCommon::RuntimeLightDataExt::Get(niLight)->flags.any(LightFlags::InverseSquare);
+	return scaled ? engineMinimumFade / ISLMath::InverseSquareFadeScale : engineMinimumFade;
 }
 
 void LightLimitFix::DataLoaded()

@@ -376,6 +376,7 @@ namespace RainModel
 				continue;
 			slots[candidate.slot].position = candidate.position;
 			slots[candidate.slot].color = candidate.color;
+			slots[candidate.slot].flags = candidate.flags;
 			keep[candidate.slot] = keep[candidate.slot] || i < wanted;
 		}
 		const float step = std::isfinite(a_realSeconds) && a_realSeconds > 0.0f ? a_realSeconds / kLightFadeTime : 0.0f;
@@ -392,11 +393,12 @@ namespace RainModel
 		for (std::size_t i = 0; i < wanted && count < kMaxLights; ++i) {
 			const auto& candidate = a_candidates[i];
 			if (candidate.slot == kMaxLights)
-				slots[count++] = { candidate.key, std::min(step, 1.0f), candidate.position, candidate.color };
+				slots[count++] = { candidate.key, std::min(step, 1.0f), candidate.position, candidate.color, candidate.flags };
 		}
 	}
 
-	std::uint32_t LightList::Write(std::span<DirectX::XMFLOAT4, kMaxLights> a_positions, std::span<DirectX::XMFLOAT4, kMaxLights> a_colors) const
+	std::uint32_t LightList::Write(std::span<DirectX::XMFLOAT4, kMaxLights> a_positions, std::span<DirectX::XMFLOAT4, kMaxLights> a_colors,
+		std::span<std::uint32_t, kMaxLights> a_flags) const
 	{
 		std::uint32_t written = 0;
 		for (std::uint32_t i = 0; i < count; ++i) {
@@ -406,6 +408,7 @@ namespace RainModel
 				continue;
 			a_positions[written] = slot.position;
 			a_colors[written] = { slot.color.x, slot.color.y, slot.color.z, slot.color.w * weight };
+			a_flags[written] = slot.flags;
 			++written;
 		}
 		return written;

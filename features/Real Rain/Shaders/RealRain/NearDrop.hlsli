@@ -10,7 +10,8 @@
 #if defined(VSHADER)
 namespace Raindrop
 {
-	static const float MinimumRadiusPixels = 1.0;  // Smaller drops widen to this and fade by the area they gained
+	static const float MinimumRadiusPixels = 1.0;   // Smaller drops widen to this and fade by the area they gained
+	static const float ResolvedRadiusPixels = 3.0;  // Drops this wide show the scene behind them rather than the mean of their view
 	// Share of the camera's velocity in the streaks, so running at the rain streaks it towards you. Below 1, because at
 	// full share drops right in front of the camera smear into long bright streaks
 	static const float CameraStreakShare = 0.33;
@@ -33,16 +34,15 @@ namespace Raindrop
 	}
 
 	/**
-	 * @brief Offset of the rain volume's contents for a drop: the engine's sideways offset with the wind drift beyond the
-	 * engine's and the gust push, and the drop's fall at its own terminal velocity in place of the engine's. The volume
-	 * wraps around its center, so the camera's position and the center are taken out to keep drops still in the world.
-	 * @param engineOffset The engine's offset, which already has both taken out, game units.
-	 * @param volumeCenter Center of the volume relative to the camera, game units.
+	 * @brief Offset of the rain volume's contents for a drop: the engine's offset with the wind drift beyond the engine's
+	 * and the gust push, and the drop's fall at its own terminal velocity in place of the engine's.
+	 * @param engineOffset The engine's offset, with the camera's position and the volume's center taken out, game units.
+	 * @param engineFall The engine's own fall in engineOffset, game units.
 	 */
-	float3 GetVolumeOffset(Variant variant, float3 engineOffset, float3 volumeCenter)
+	float3 GetVolumeOffset(Variant variant, float3 engineOffset, float engineFall)
 	{
 		const float fall = variant.speedScale * SharedData::realRainSettings.FallPhase;
-		return float3(engineOffset.xy + SharedData::realRainSettings.GustPush.xy, fall - FrameBuffer::CameraPosAdjust.z - volumeCenter.z);
+		return engineOffset + float3(SharedData::realRainSettings.GustPush.xy, fall - engineFall);
 	}
 
 	/**
@@ -50,9 +50,12 @@ namespace Raindrop
 	 * @param position Drop position in the space worldViewProj takes, w = 1.
 	 * @param corner Sign of the corner's offset; y = 1 is the leading end.
 	 * @param engineMotion Streak used until the rain's motion has been measured.
+	 * @param renderSize Size one eye is drawn at, pixels.
 	 * @param coverage Opacity after widening the drop and spreading it over its streak.
+	 * @param sceneShare How much of the scene behind it the drop is wide enough to resolve, 0-1.
 	 */
-	float4 PlaceDrop(Variant variant, float4 position, float2 corner, float4x4 worldViewProj, float3 engineMotion, out float coverage)
+	float4 PlaceDrop(Variant variant, float4 position, float2 corner, float4x4 worldViewProj, float3 engineMotion, float2 renderSize, uint eyeIndex,
+		out float coverage, out float sceneShare)
 	{
 		// Streak along the measured motion once it exists; the engine's Velocity is a fixed vector
 		const float4 dropVelocity = SharedData::realRainSettings.DropVelocity;
@@ -66,9 +69,8 @@ namespace Raindrop
 		float4 trailing = mul(worldViewProj, center - float4(motion * 0.5, 0));
 		float4 dropPosition = lerp(trailing, leading, corner.y * 0.5 + 0.5);
 
-		float2 renderSize = SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy;
 		const float dropRadius = variant.radius;
-		float2 radiusClip = dropRadius * SharedData::realRainSettings.TextureRadiusScale * abs(float2(FrameBuffer::CameraProj[0][0], FrameBuffer::CameraProj[1][1]));
+		float2 radiusClip = dropRadius * SharedData::realRainSettings.TextureRadiusScale * abs(float2(FrameBuffer::CameraProj[eyeIndex][0][0], FrameBuffer::CameraProj[eyeIndex][1][1]));
 		float2 radiusPixels = radiusClip * renderSize * 0.5 / max(abs(dropPosition.w), EPSILON_DIVISION);
 		float rasterScale = max(1.0, MinimumRadiusPixels / max(min(radiusPixels.x, radiusPixels.y), EPSILON_DIVISION));
 		float2 motionPixels = (leading.xy / max(abs(leading.w), EPSILON_DIVISION) - trailing.xy / max(abs(trailing.w), EPSILON_DIVISION)) * renderSize * 0.5;
@@ -76,10 +78,11 @@ namespace Raindrop
 		// The drop covers its own area once per exposure, spread over its streak at the width the eye resolves. Drawn at
 		// least a pixel wide with that coverage, times Rain Visibility (1 is physical)
 		float radius = sqrt(radiusPixels.x * radiusPixels.y);
-		float eyeRadius = max(radius, 0.25 * EyeAcuity * abs(FrameBuffer::CameraProj[1][1]) * renderSize.y);
+		float eyeRadius = max(radius, 0.25 * EyeAcuity * abs(FrameBuffer::CameraProj[eyeIndex][1][1]) * renderSize.y);
 		float motionLength = length(motionPixels);
 		float eyeArea = Math::PI * eyeRadius * eyeRadius + 2.0 * eyeRadius * motionLength;
 		coverage = saturate(SharedData::realRainSettings.RainVisibility * Math::PI * radius * radius / max(eyeArea, EPSILON_DIVISION));
+		sceneShare = smoothstep(MinimumRadiusPixels, ResolvedRadiusPixels, radius);
 
 		dropPosition.xy += corner * radiusClip * rasterScale;
 		return dropPosition;
@@ -97,6 +100,7 @@ namespace Raindrop
 	static const float WaterF0 = 0.02;
 	static const float Roughness = 0.3;              // Perceptual roughness of the drop's surface highlight
 	static const float TransmissionExponent = 32.0;  // Tightness of the glow of a light seen through a drop
+	static const float HalfVectorEpsilon = 1e-8;     // Keeps the half vector finite when the light is opposite the view
 	static const float IOR = 1.333;
 
 	/**
@@ -137,7 +141,7 @@ namespace Raindrop
 	 * @param raindropData xy: raindrop texture UV, z: coverage from PlaceDrop.
 	 * @param positionWS Camera-relative position.
 	 */
-	NearDrop GetNearDrop(float4 texel, float3 raindropData, float3 positionWS, bool frontFace)
+	NearDrop GetNearDrop(float4 texel, float3 raindropData, float3 positionWS, bool frontFace, uint eyeIndex)
 	{
 		NearDrop drop;
 		drop.alpha = saturate(texel.w * raindropData.z * (1.0 - SharedData::realRainSettings.MotionTransparency));
@@ -159,7 +163,7 @@ namespace Raindrop
 		float2 edgeCoverage = saturate(min(dropUV, 1.0 - dropUV) / max(fwidth(dropUV), EPSILON_DIVISION));
 		drop.alpha *= edgeCoverage.x * edgeCoverage.y;
 		// Near rain thickens in a gust and thins between them
-		drop.alpha = saturate(drop.alpha * clamp(Gust(positionWS), 0.0, DropBurst));
+		drop.alpha = saturate(drop.alpha * clamp(Gust(positionWS, eyeIndex), 0.0, DropBurst));
 		if (drop.alpha <= 0.0)
 			discard;
 
@@ -180,7 +184,7 @@ namespace Raindrop
 	float3 ShadeDrop(NearDrop drop, float3 lightColor, float3 L, float2 disk = float2(0.0, 1.0), float transmissionScale = 1.0)
 	{
 		const float3 specularLight = LightDisk::SpecularDirection(drop.normal, drop.view, L, disk);
-		float3 H = normalize(drop.view + specularLight);
+		float3 H = (drop.view + specularLight) * rsqrt(max(dot(drop.view + specularLight, drop.view + specularLight), HalfVectorEpsilon));
 		float NdotL = saturate(dot(drop.normal, specularLight));
 		float NdotV = saturate(dot(drop.normal, drop.view));
 		float NdotH = saturate(dot(drop.normal, H));
@@ -196,13 +200,13 @@ namespace Raindrop
 	}
 
 	/** @brief Lamps and fires from the rain's own light list, as the shells take them, so drops are lit without Light Limit Fix. */
-	float3 ListedLighting(NearDrop drop, float3 positionWS)
+	float3 ListedLighting(NearDrop drop, float3 positionWS, uint eyeIndex)
 	{
 		float3 lighting = 0.0;
 		const uint lightCount = min(SharedData::realRainSettings.LightCount, MaxLights);
 		[loop] for (uint lightIndex = 0; lightIndex < lightCount; ++lightIndex)
 		{
-			const DropLightSource light = GetLight(lightIndex);
+			const DropLightSource light = GetLight(lightIndex, eyeIndex);
 			const float3 toLight = light.position - positionWS;
 			const float distanceSq = dot(toLight, toLight);
 			lighting += ShadeDrop(drop, light.color * DropAttenuation(light, distanceSq), toLight * rsqrt(max(distanceSq, 1e-6)));

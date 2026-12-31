@@ -191,6 +191,15 @@ namespace FeatureIssues
 		return s_presetNotices.size();
 	}
 
+	std::vector<std::string> GetPresetNoticeMessages()
+	{
+		std::vector<std::string> messages;
+		messages.reserve(s_presetNotices.size());
+		for (const auto& notice : s_presetNotices)
+			messages.push_back(notice.message());
+		return messages;
+	}
+
 	void DismissPresetNotices()
 	{
 		s_presetNotices.clear();
