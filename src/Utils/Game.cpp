@@ -981,12 +981,11 @@ namespace Util
 		}
 	}
 
-	RE::TESWorldSpace* GetSkyWorldspace(RE::TESWorldSpace* worldSpace)
+	RE::TESClimate* GetClimate(RE::TESWorldSpace* worldSpace)
 	{
-		using enum RE::TESWorldSpace::ParentUseFlag;
-		while (worldSpace && worldSpace->parentWorld && worldSpace->parentUseFlags.any(kUseClimateData, kUseSkyCell))
+		while (worldSpace && worldSpace->parentWorld && worldSpace->parentUseFlags.any(RE::TESWorldSpace::ParentUseFlag::kUseClimateData))
 			worldSpace = worldSpace->parentWorld;
-		return worldSpace;
+		return worldSpace ? worldSpace->climate : nullptr;
 	}
 
 	void WorldToCell(const RE::NiPoint2& worldPos, int32_t& x, int32_t& y)
