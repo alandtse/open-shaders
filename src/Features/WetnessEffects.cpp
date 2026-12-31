@@ -1122,7 +1122,8 @@ WetnessEffects::PerFrame WetnessEffects::GetCommonBufferData(RainAnalysis* rainA
 	data.settings.RaindropChance *= data.Raining * data.Raining;
 	data.settings.RaindropGridSize = 1.0f / settings.RaindropGridSize;
 	data.settings.RaindropInterval = 1.0f / settings.RaindropInterval;
-	data.settings.RippleLifetime = settings.RaindropInterval / settings.RippleLifetime;
+	// Each interval restarts its ripples, so one set to live longer would vanish before it has faded out
+	data.settings.RippleLifetime = settings.RaindropInterval / std::min(settings.RippleLifetime, settings.RaindropInterval);
 	UpdateCharacterRainData(data);
 
 	// Interiors have no LOD land to match, so nothing fades there.
