@@ -1350,7 +1350,6 @@ void Upscaling::LoadSettings(json& o_json)
 	// incompatible preset slips through.
 	if (o_json.contains("foveatedRender")) {
 		foveatedRender.LoadSettings(o_json["foveatedRender"]);
-		o_json.erase("foveatedRender");
 	}
 	// Missing schema fields take the current default during deserialization, so legacy settings need an explicit migration version.
 	const bool hadFsr4SchemaVersion = o_json.contains("fsr4RuntimeSelectionSchemaVersion");

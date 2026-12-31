@@ -229,13 +229,19 @@ namespace CharacterRainSpots
 		return result;
 	}
 
+	/** @brief Returns the configured bead radius in model units. */
+	float GetBeadRadius(bool heldWeapon)
+	{
+		float configuredRadius = SharedData::wetnessEffectsSettings.CharacterSpotRadius * (heldWeapon ? WeaponRadiusScale : 1.0f);
+		return max(configuredRadius, MinimumBeadRadius) * BeadRadiusScale;
+	}
+
 	/** @brief Blends independent settled, arriving, and flowing water layers with bounded per-cell work. */
 	float3 EvaluateProjection(float2 surfacePosition, float3 surfaceMetric, float footprint, uint projectionIndex,
 		float rainDensity, float settledDensity, float flowSlope, bool stationaryOnly)
 	{
 		const SharedData::WetnessEffectsSettings settings = SharedData::wetnessEffectsSettings;
-		float configuredRadius = settings.CharacterSpotRadius * (stationaryOnly ? WeaponRadiusScale : 1.0f);
-		float baseRadius = max(configuredRadius, MinimumBeadRadius) * BeadRadiusScale;
+		float baseRadius = GetBeadRadius(stationaryOnly);
 		float3 settled = float3(0.0f, 0.0f, 0.0f);
 		float3 arriving = float3(0.0f, 0.0f, 0.0f);
 		float3 flowing = float3(0.0f, 0.0f, 0.0f);
@@ -255,9 +261,9 @@ namespace CharacterRainSpots
 		return float3(coverage, max(settled.y, max(arriving.y, flowing.y)), flowing.z);
 	}
 
-	/** @brief Returns surface-attached coverage, water height, and trail absorption shared by both eyes. */
+	/** @brief Returns surface-attached coverage, water height, and trail absorption shared by both eyes; localWetness adds settled beads regardless of rain and shelter. */
 	float3 Evaluate(float3 modelPosition, float3 relativeWorldPosition, float3 worldNormal, float skyVisibility,
-		bool heldWeapon, uint eyeIndex)
+		float localWetness, bool heldWeapon, uint eyeIndex)
 	{
 		const SharedData::WetnessEffectsSettings settings = SharedData::wetnessEffectsSettings;
 		float retainedWetness = settings.CharacterRetainedWetness;
@@ -289,13 +295,17 @@ namespace CharacterRainSpots
 			                       lerp(VerticalSurfaceCoverage, 1.0f, smoothstep(0.0f, UpwardFacingEnd, facing));
 			float visibility = distanceFade;
 			float configuredDensity = settings.CharacterSpotDensity;
-			[branch] if (visibility > 0.0f && rainExposure > 0.0f && configuredDensity > 0.0f)
+			const bool rainActive = rainExposure > 0.0f && max(settings.CharacterImpactIntensity, retainedWetness) > 0.0f;
+			[branch] if (visibility > 0.0f && (rainActive || localWetness > 0.0f) && configuredDensity > 0.0f)
 			{
 				float activity = max(settings.CharacterRainActivityMultiplier, MinimumActivityMultiplier);
 				float baseRainDensity = saturate(configuredDensity * settings.CharacterImpactIntensity * rainExposure * facingCoverage);
 				float baseSettledDensity = saturate(configuredDensity * retainedWetness * lerp(MinimumSettledFacingDensity, 1.0f, facingCoverage));
 				float rainDensity = 1.0f - pow(1.0f - baseRainDensity, activity);
 				float settledDensity = 1.0f - pow(1.0f - baseSettledDensity, activity);
+				const bool settledVisible = settings.CharacterSpotDebug != ImpactDebugMode && settings.CharacterSpotDebug != FlowDebugMode;
+				float localDensity = settledVisible ? 1.0f - pow(1.0f - saturate(configuredDensity * localWetness), activity) : 0.0f;
+				float2 localWater = 0.0f;
 				float flowSlope = smoothstep(FlowSlopeFadeStart, FlowSlopeFadeEnd, length(worldNormal.xy));
 				[unroll] for (uint projectionIndex = 0u; projectionIndex < SurfaceProjectionCount; ++projectionIndex)
 				{
@@ -309,14 +319,20 @@ namespace CharacterRainSpots
 						float3 surfaceU = (worldDx * surfaceDy.y - worldDy * surfaceDx.y) * inverseDeterminant;
 						float3 surfaceV = (worldDy * surfaceDx.x - worldDx * surfaceDy.x) * inverseDeterminant;
 						float3 surfaceMetric = abs(determinant) > EPSILON_DIVISION ? float3(dot(surfaceU, surfaceU), dot(surfaceU, surfaceV), dot(surfaceV, surfaceV)) : float3(1, 0, 1);
-						water += EvaluateProjection(surfacePosition, surfaceMetric, footprint, projectionIndex,
-									 rainDensity, settledDensity, flowSlope, heldWeapon) *
-						         projectionWeights[projectionIndex];
+						[branch] if (rainActive)
+							water += EvaluateProjection(surfacePosition, surfaceMetric, footprint, projectionIndex,
+										 rainDensity, settledDensity, flowSlope, heldWeapon) *
+							         projectionWeights[projectionIndex];
+						[branch] if (localDensity > 0.0f)
+							localWater += SettledBeads(surfacePosition, surfaceMetric, footprint, GetBeadRadius(heldWeapon), projectionIndex, localDensity).xy *
+							              projectionWeights[projectionIndex];
 					}
 				}
 				water.xz *= visibility * rainExposure * settings.CharacterSpotStrength;
+				localWater.x *= visibility * settings.CharacterSpotStrength;
+				water.xy = max(water.xy, localWater);
 			}
-			// Shelter suppresses localized water here; the broad retained sheen is applied separately in Lighting.hlsl.
+			// Shelter suppresses rain drops here; the broad retained sheen is applied separately in Lighting.hlsl.
 			// Coverage fades the coat contribution; flattening its height as well would attenuate normals twice.
 		}
 		return saturate(water);

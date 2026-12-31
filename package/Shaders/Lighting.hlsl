@@ -3730,25 +3730,33 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 	const bool actorRainSurface = IsActorRainSurface();
 #		if defined(CHARACTER_RAIN_SURFACE)
-	const bool characterRainSurface = actorRainSurface && SharedData::wetnessEffectsSettings.EnableCharacterRainSpots &&
+#			if defined(SSPP_ACTOR_COATINGS) && defined(SKIN)
+	const bool characterMeltSurface = CoatingEnabled != 0 && CoatingMeltwaterExponent > 0.0f;
+	const float characterMeltwater = characterMeltSurface ? ActorMeltwater(GeneratedCoatingUV(primitive, input.CoatingPosition), SampColorSampler) : 0.0f;
+#			else
+	static const bool characterMeltSurface = false;
+	static const float characterMeltwater = 0.0f;
+#			endif
+	const bool characterRainSurface = (actorRainSurface || characterMeltSurface) && SharedData::wetnessEffectsSettings.EnableCharacterRainSpots &&
 	                                  (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) == 0;
+	const bool characterWaterActive = characterMeltSurface || max(SharedData::wetnessEffectsSettings.CharacterImpactIntensity,
+																  SharedData::wetnessEffectsSettings.CharacterRetainedWetness) > 0.0f;
 	const bool heldWeapon =
 		(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsHeldWeapon) != 0;
 	float3 characterDrop = 0.0f;
-	float characterRainSkyVisibility = SharedData::InInterior ? 0.0f : wetnessOcclusion;
+	float characterRainSkyVisibility = SharedData::InInterior || SharedData::HideSky ? 0.0f : wetnessOcclusion;
 #			if defined(FUR_SHELLS)
 	const bool furDropLayer = input.FurShell <= 0.0 || input.FurShell >= FurShells::TipShell;
 #			else
 	const bool furDropLayer = true;
 #			endif
-	const bool evaluateCharacterDrops = characterRainSurface && furDropLayer && inWorld && !SharedData::HideSky &&
-	                                    max(SharedData::wetnessEffectsSettings.CharacterImpactIntensity,
-											SharedData::wetnessEffectsSettings.CharacterRetainedWetness) > 0.0f &&
+	const bool evaluateCharacterDrops = characterRainSurface && furDropLayer && inWorld && (!SharedData::HideSky || characterMeltSurface) &&
+	                                    characterWaterActive &&
 	                                    (!heldWeapon || SharedData::wetnessEffectsSettings.EnableWeaponRainDrops);
 	[branch] if (evaluateCharacterDrops)
 	{
 		characterDrop = CharacterRainSpots::Evaluate(input.ModelPosition.xyz,
-			input.WorldPosition.xyz, vertexNormal.xyz, characterRainSkyVisibility, heldWeapon, eyeIndex);
+			input.WorldPosition.xyz, vertexNormal.xyz, characterRainSkyVisibility, characterMeltwater, heldWeapon, eyeIndex);
 	}
 	float characterSpotMask = characterDrop.x;
 #		endif
@@ -3834,7 +3842,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float characterCoatMask = 0.0f;
 	float3 characterDropNormal = worldNormal.xyz;
 	const float characterRetainedWetness = SharedData::wetnessEffectsSettings.CharacterRetainedWetness;
-	[branch] if (characterRainSurface && max(SharedData::wetnessEffectsSettings.CharacterImpactIntensity, characterRetainedWetness) > 0.0f)
+	[branch] if (characterRainSurface && characterWaterActive)
 	{
 		// Keep derivative-based drop normals outside the per-pixel coverage branch.
 		float3 characterDropBaseNormal = normalize(lerp(worldNormal.xyz, vertexNormal.xyz,

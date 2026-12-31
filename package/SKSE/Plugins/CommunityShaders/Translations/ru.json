@@ -3881,7 +3881,7 @@
     "feature.procedural_aurora.ray_strength": "Сила лучей",
     "feature.procedural_aurora.softness": "Мягкость",
     "feature.procedural_aurora.speed": "Скорость",
-    "feature.procedural_aurora.tonight": "Сегодня ночью: {strength}, {preset}",
+    "feature.procedural_aurora.tonight_heading": "Сегодня ночью",
     "feature.procedural_sun.angular_radius": "Угловой радиус",
     "feature.procedural_sun.angular_radius_tooltip": "Угловой радиус реального Солнца составляет около 0,27 градуса. Значение по умолчанию 0,53 градуса сохраняет масштаб процедурного солнца, заданный Jiaye.",
     "feature.procedural_sun.cloud_occlusion_strength": "Сила перекрытия облаками",

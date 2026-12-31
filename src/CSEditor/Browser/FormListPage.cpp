@@ -175,7 +175,7 @@ namespace
 	void JumpTo(FormListState& state, EditorWindow& editor, const std::string& category, RE::FormID formId)
 	{
 		state.selectedByCategory[category] = formId;
-		state.scrollToSelection = true;
+		state.scrollCategory = category;
 		editor.SelectCategory(category);
 	}
 
@@ -551,7 +551,7 @@ namespace
 				continue;
 			if (widget->form) {
 				state.selectedByCategory[context.category] = widget->form->GetFormID();
-				state.scrollToSelection = true;
+				state.scrollCategory = context.category;
 			}
 			OpenWidget(*context.editor, context.category, *widget);
 			return;
@@ -857,14 +857,17 @@ namespace
 
 		const RE::FormID selectedId = GetSelectedId(state, context.category);
 		int scrollIndex = -1;
-		if (state.scrollToSelection) {
-			for (int i = 0; i < static_cast<int>(state.rows.size()); ++i) {
-				if (state.rows[i].formId == selectedId) {
-					scrollIndex = i;
-					break;
-				}
+		if (state.scrollCategory == context.category) {
+			const auto row = std::ranges::find(state.rows, selectedId, &FormRow::formId);
+			const auto isSelected = [&](const auto& widget) { return widget->form && widget->form->GetFormID() == selectedId; };
+			if (row == state.rows.end() && std::ranges::any_of(*context.widgets, isSelected)) {
+				// A filter hides the record; the next frame's full list scrolls to it.
+				state.ResetFilters();
+			} else {
+				if (row != state.rows.end())
+					scrollIndex = static_cast<int>(row - state.rows.begin());
+				state.scrollCategory.clear();
 			}
-			state.scrollToSelection = false;
 		}
 
 		ImGuiListClipper clipper;

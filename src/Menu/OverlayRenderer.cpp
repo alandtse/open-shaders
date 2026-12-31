@@ -211,7 +211,7 @@ namespace
 				static_cast<unsigned long long>(failed));
 
 			if (FeatureIssues::HasPotentialShaderModifyingFeatures()) {
-				ImGui::TextColored(themeSettings.StatusPalette.Error, "%s", T("overlay.modified_features", "Features that may have modified shaders detected. Check Feature Issues in the Menu."));
+				ImGui::TextColored(themeSettings.StatusPalette.Error, "%s", T("overlay.modified_features", "Features that may have modified shaders detected. See 'Needs attention' on the menu's Home page."));
 			}
 		}
 	}
@@ -519,12 +519,12 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 					"A required feature is missing or failed to load."));
 		}
 		// Surface bad-install feature problems during the compile itself; otherwise
-		// the user only learns from the Feature Issues tab after baking the wrong set.
+		// the user only learns from the Home page after baking the wrong set.
 		if (const size_t issueCount = FeatureIssues::CountLoadFailures()) {
 			ImGui::TextColored(themeSettings.StatusPalette.Error,
 				T("overlay.feature_issues_compiling",
 					"WARNING: %zu feature(s) failed to load (bad install or version mismatch).\n"
-					"Quit, fix them in the menu's Feature Issues tab, and restart - compiling now\n"
+					"See 'Needs attention' on the menu's Home page, fix them and restart - compiling now\n"
 					"bakes the wrong shaders and you will have to recompile after fixing."),
 				issueCount);
 		}

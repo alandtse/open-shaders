@@ -128,7 +128,12 @@ namespace ShadowSampling
 #endif
 		float rcpSampleCount = rcp(sampleCount);
 
+#if defined(EFFECT)
+		// On effects a jitter is not averaged out over time: it stays on screen as a hatch.
+		const float noise = 0.5;
+#else
 		float noise = Random::InterleavedGradientNoise(Stereo::EyeStableNoiseCoord(screenPosition, SharedData::BufferDim.xy), SharedData::FrameCount);
+#endif
 
 #if !defined(EFFECT)
 		const bool worldShadows = !(SharedData::InInterior || SharedData::HideSky || SharedData::InMapMenu);

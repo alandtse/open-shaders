@@ -45,12 +45,7 @@ namespace ShadowCasterManager
 		using C = ThemeManager::Constants;
 		const float uiScale = Util::GetUIScale();
 		const ImVec2 overrideButtonSize(ImGui::GetFrameHeight(), ImGui::GetFrameHeight());
-		// Hover key is set per-row here and consumed (cleared) once per frame
-		// by UpdateLights. Do NOT clear it at function entry -- if both the
-		// settings-menu table and the overlay table render in the same frame,
-		// a top-of-function clear would let the second table clobber the
-		// hover set by the first. Only one row hovers at a time, so the two
-		// callsites can't fight.
+		BeginHighlightFrame();
 
 		struct SlotRow
 		{
@@ -205,13 +200,6 @@ namespace ShadowCasterManager
 			ImGui::TextColored(ImVec4(1, 0.6f, 0.2f, 1), T(TKEY("suppressed_count"), "  %zu suppressed"), s_suppressedLights.size());
 		}
 
-		// Group hover repopulates the highlight set; clear it every frame so
-		// stale entries drop once a hover ends or the controls stop rendering.
-		// Row hover needs the same lifecycle so the FP strict-light draws
-		// (which run after this) still see it.
-		ClearHighlight();
-		SetHoveredLight(0);
-
 		// -- Group toggle buttons ------------------------------------------
 		// green = at least one unsuppressed; grey = all suppressed; click flips.
 		// Predicate-based so we can mix type filters (Spot/Hemi/Omni) with state
@@ -268,7 +256,7 @@ namespace ShadowCasterManager
 				if (ImGui::SmallButton(btnLabel.c_str()) && !previewOnly)
 					toggleMatching(pred);
 				ImGui::PopStyleColor(2);
-				if (ImGui::IsItemHovered()) {
+				if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
 					// Hovering a group tints its whole set magenta in-world (the group-scale
 					// analogue of hovering one row), populated here and cleared at the
 					// table draw above; click toggles suppression unless preview-only.
@@ -631,7 +619,7 @@ namespace ShadowCasterManager
 					// states; suppressed wins because the user explicitly hid it.
 					if (suppressed) {
 						ImGui::TextColored(ImVec4(0.85f, 0.35f, 0.35f, 1), "%s", T(TKEY("status_suppr"), "Suppr"));
-						if (ImGui::IsItemHovered())
+						if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 							ImGui::SetTooltip("%s", T(TKEY("status_suppr_tooltip"), "Suppressed by debug override.\nClick the Mode button to clear."));
 					} else if (row.inScene) {
 						ImGui::Text(T(TKEY("status_slot"), "Slot %u"), row.idx);
@@ -642,7 +630,7 @@ namespace ShadowCasterManager
 							const bool warped = GetFlickerMode() == 2;
 							if (GetFlickerMode() != 0)
 								ImGui::TextColored(warped ? ImVec4(0.55f, 0.95f, 0.45f, 1) : ImVec4(0.35f, 0.8f, 0.95f, 1), "%c %.1f", warped ? 'W' : 'P', pinDrift);
-							if (ImGui::IsItemHovered())
+							if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 								ImGui::SetTooltip("%s", T(TKEY("status_pin_tooltip"),
 															"P: shadow origin pinned at the cached bake pose. W: cached shadow\n"
 															"reprojected to the live origin. The light itself always flickers.\n"
@@ -651,7 +639,7 @@ namespace ShadowCasterManager
 						}
 					} else if (row.converted) {
 						ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.25f, 1), "%s", T(TKEY("status_conv"), "Conv"));
-						if (ImGui::IsItemHovered()) {
+						if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
 							// Append the per-light demotion reason (captured from the
 							// validation flags) so it's clear WHY this light has no shadow.
 							const char* reason = ConvertReasonText(row.info.lightKey);
@@ -662,7 +650,7 @@ namespace ShadowCasterManager
 						}
 					} else {
 						ImGui::TextDisabled("%s", T(TKEY("status_out"), "Out"));
-						if (ImGui::IsItemHovered())
+						if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 							ImGui::SetTooltip("%s", T(TKEY("status_out_tooltip"), "Out of range / not active in the current frame."));
 					}
 				} else if (col == addrColIdx) {
@@ -691,7 +679,7 @@ namespace ShadowCasterManager
 						ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder,
 						ImVec2(C::SHADOW_LIGHT_SWATCH_WIDTH * uiScale, C::SHADOW_LIGHT_SWATCH_HEIGHT * uiScale));
 					ImGui::PopID();
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("#%02X%02X%02X", ri, gi, bi);
 				} else if (col == typeColIdx) {
 					ImGui::TextUnformatted(kShadowTypeNames[std::min(row.info.type, 2u)]);
@@ -699,7 +687,7 @@ namespace ShadowCasterManager
 				} else if (col == radColIdx) {
 					ImGui::Text("%.0f u", row.info.range);
 					noteHover();
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("%s", Util::Units::FormatDistance(row.info.range).c_str());
 				} else if (col == resColIdx) {
 					if (!row.inScene) {
@@ -709,7 +697,7 @@ namespace ShadowCasterManager
 						const float base = s_initialShadowMapResolution > 0 ? static_cast<float>(s_initialShadowMapResolution) : 2048.0f;
 						ImGui::Text("%.0f", base * scale);
 						noteHover();
-						if (ImGui::IsItemHovered()) {
+						if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
 							AtlasTileTexels tileInfo{};
 							if (AtlasActive() && GetSlotTileTexels(static_cast<int32_t>(row.idx), tileInfo))
 								ImGui::SetTooltip(T(TKEY("res_tooltip_atlas"),
@@ -727,7 +715,7 @@ namespace ShadowCasterManager
 					float t = static_cast<float>(std::clamp(row.score / maxRowScore, 0.0, 1.0));
 					ImVec4 colour = ImVec4(1.0f - t * 0.7f, 1.0f, 1.0f - t * 0.7f, 1.0f);  // white → green
 					ImGui::TextColored(colour, "%.2f", row.score);
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("%s", T(TKEY("prio_tooltip"),
 													"Priority (the Score Formula's value for this light).\n"
 													"One number decides everything: which lights cast\n"
@@ -754,7 +742,7 @@ namespace ShadowCasterManager
 						else
 							ImGui::Text("%dm", static_cast<int>(age) / kSecPerMin);
 					}
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("%s", T(TKEY("changed_tooltip"), "Time since this light last changed role (shadow / converted / out).\nSort this column to bring just-changed lights to the top."));
 				}
 				// Hi column dropped -- highImp now tints the row background
@@ -773,7 +761,7 @@ namespace ShadowCasterManager
 		// Active Casters block and the overlay header so testers see the same
 		// numbers in the same format regardless of which view they're in.
 		const uint32_t slotUsage = s_shadowSlotUsage;
-		const uint32_t slots = GetInstalledSlotCount();
+		const uint32_t slots = static_cast<uint32_t>(s_settings.ShadowLightCount);
 		// "Wanted" = total shadow-eligible demand this frame (active + dropped).
 		// We don't track demand separately, but slotUsage + dropped is the
 		// observable proxy that matches the user-visible "X dropped" signal.
@@ -857,7 +845,7 @@ namespace ShadowCasterManager
 		const float usedMs = avgRedraws * costMs;
 		const int32_t cap = s_settings.MaxRedrawPerFrame;
 		const bool capLimited = avgCost > 0 && avgRedraws >= static_cast<float>(cap) * 0.95f;
-		const bool slotLimited = (s_shadowSlotUsage + 0u) >= GetInstalledSlotCount();
+		const bool slotLimited = s_settings.ShadowLightCount > 0 && s_shadowSlotUsage >= static_cast<uint32_t>(s_settings.ShadowLightCount);
 		const bool overBudget = avgCost > 0 && budgetMs > 0.0f && usedMs > budgetMs * 1.0f;
 		const bool headroom = avgCost > 0 && budgetMs > 0.0f && usedMs < budgetMs * 0.5f && !capLimited;
 
@@ -1055,7 +1043,7 @@ namespace ShadowCasterManager
 		}
 		if (active)
 			ImGui::PopStyleColor();
-		if (ImGui::IsItemHovered())
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 			ImGui::SetTooltip("%s", tip);
 	}
 
@@ -1081,7 +1069,7 @@ namespace ShadowCasterManager
 	{
 		ImGui::SliderFloat(T(TKEY("caster_cull_angular"), "Caster Cull Screen Size Min"),
 			&settings.CasterCullAngularMin, 0.0f, 0.1f, "%.4f");
-		if (ImGui::IsItemHovered())
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 			ImGui::SetTooltip("%s", T(TKEY("caster_cull_angular_tooltip"),
 										"Skip a shadow caster when its on-screen size from your viewpoint\n"
 										"(bound radius / distance to camera) is below this. A close caster\n"
@@ -1093,7 +1081,7 @@ namespace ShadowCasterManager
 
 		ImGui::SliderFloat(T(TKEY("shadow_impact_floor"), "Light Impact Floor"),
 			&settings.ShadowImpactFloor, 0.0f, 0.2f, "%.3f");
-		if (ImGui::IsItemHovered())
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 			ImGui::SetTooltip("%s", T(TKEY("shadow_impact_floor_tooltip"),
 										"Drop the whole shadow from a light whose on-screen relevance\n"
 										"(screen coverage, or how much it lights you/the camera) is below\n"
@@ -1119,7 +1107,7 @@ namespace ShadowCasterManager
 
 		// ---- Enable toggle (requires restart) ------------------------------
 		ImGui::Checkbox(T(TKEY("enable_shadow_limit_fix"), "Enable Shadow Limit Fix"), &settings.Enabled);
-		if (ImGui::IsItemHovered())
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 			ImGui::SetTooltip("%s", T(TKEY("enable_shadow_limit_fix_tooltip"),
 										"Extends Skyrim's hard limit of 4 simultaneous shadow-casting lights.\n"
 										"Intelligently selects which lights cast shadows each frame based on\n"
@@ -1185,7 +1173,7 @@ namespace ShadowCasterManager
 				projectedUsage = 0;
 			projectedFreeBytes = (static_cast<std::int64_t>(sliderVram.budgetBytes) > projectedUsage) ? static_cast<std::uint64_t>(sliderVram.budgetBytes - projectedUsage) : 0;
 		}
-		if (ImGui::IsItemHovered()) {
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
 			const char* kSliderBase =
 				T(TKEY("shadow_light_count_tooltip"),
 					"Maximum simultaneous shadow-casting point/spot lights (directional sun not counted).\n"
@@ -1271,7 +1259,7 @@ namespace ShadowCasterManager
 			ImGui::SameLine(0.0f, style.ItemInnerSpacing.x);
 			ImGui::TextUnformatted(T(TKEY("projected_shadow_vram_label"), "Projected Shadow VRAM"));
 			ImGui::EndGroup();
-			if (ImGui::IsItemHovered()) {
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
 				ImGui::SetTooltip(
 					T(TKEY("projected_shadow_vram_tooltip"),
 						"Stacked VRAM bar against the graphics memory budget.\n"
@@ -1333,7 +1321,7 @@ namespace ShadowCasterManager
 				ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.35f, 1),
 					T(TKEY("vram_exhausted_banner"), "VRAM exhausted: requested %u slots, GPU allocated %u."),
 					requested, installed);
-				if (ImGui::IsItemHovered())
+				if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 					ImGui::SetTooltip(
 						T(TKEY("vram_exhausted_tooltip"),
 							"The engine tried to create kSHADOWMAPS with %u slices but\n"
@@ -1346,7 +1334,7 @@ namespace ShadowCasterManager
 			} else if (installed == 0 && s_settings.Enabled && !s_externalConflict) {
 				ImGui::TextColored(ImVec4(0.95f, 0.85f, 0.25f, 1),
 					"%s", T(TKEY("shadow_array_unverified_banner"), "Shadow array not yet verified -- load a save to confirm allocation."));
-				if (ImGui::IsItemHovered())
+				if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 					ImGui::SetTooltip("%s", T(TKEY("shadow_array_unverified_tooltip"),
 												"kSHADOWMAPS isn't readable yet (main menu / loading screen).\n"
 												"Once you reach gameplay the scheduler verifies the actual\n"
@@ -1414,7 +1402,7 @@ namespace ShadowCasterManager
 					}
 					ImGui::EndCombo();
 				}
-				if (ImGui::IsItemHovered()) {
+				if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
 					ImGui::SetTooltip("%s", T(TKEY("shadow_map_resolution_tooltip"),
 												"Drives iShadowMapResolution:Display in SkyrimPrefs.ini.\n"
 												"Affects both omni/spot shadow slices and the sun cascade\n"
@@ -1443,7 +1431,7 @@ namespace ShadowCasterManager
 		const char* budgetModeNames[] = { T(TKEY("budget_mode_manual"), "Manual"), T(TKEY("budget_mode_formula"), "Formula") };
 		constexpr std::array<BudgetModeEnum, 2> budgetModes{ BudgetModeEnum::Manual, BudgetModeEnum::Formula };
 		Util::Combo(T(TKEY("budget_mode"), "Budget Mode"), &settings.BudgetMode, budgetModeNames, budgetModes);
-		if (ImGui::IsItemHovered()) {
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
 			if (settings.BudgetMode == BudgetModeEnum::Manual)
 				ImGui::SetTooltip("%s", T(TKEY("budget_mode_manual_tooltip"),
 											"Manual (default): fixed per-frame GPU time budget for shadow re-renders.\n"
@@ -1464,7 +1452,7 @@ namespace ShadowCasterManager
 		// Per-mode controls.
 		if (settings.BudgetMode == BudgetModeEnum::Manual) {
 			ImGui::SliderFloat(T(TKEY("redraw_budget_ms"), "Redraw Budget (ms)"), &settings.RedrawBudgetMs, 0.1f, 32.0f, "%.2f ms");
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("redraw_budget_ms_tooltip"),
 											"Per-frame GPU time budget for shadow re-renders (milliseconds).\n"
 											"Lights whose estimated render cost exceeds the remaining budget are deferred.\n"
@@ -1483,7 +1471,7 @@ namespace ShadowCasterManager
 											"section shows whether the current setting has headroom to spare."));
 		} else {
 			ImGui::Text(T(TKEY("budget_from_formula"), "Budget from formula: %.2f ms"), s_autoBudgetMs);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("budget_from_formula_tooltip"), "Edit the Redraw Budget formula in the Advanced section below."));
 		}
 
@@ -1517,7 +1505,7 @@ namespace ShadowCasterManager
 
 			ImGui::Text(T(TKEY("frame_diagnostic"), "Frame: %.1f FPS (%.1f ms) | frametarget: %.0f FPS (%.1f ms) | headroom: %+.1f ms | %s"),
 				currentFPS, currentFrameMs, targetFPS, targetMs, headroomMs, state);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip(
 					T(TKEY("frame_diagnostic_tooltip"),
 						"Live values of the formula variables exposed to the Redraw\n"
@@ -1538,7 +1526,7 @@ namespace ShadowCasterManager
 			int maxRedraws = std::max(settings.ShadowLightCount, Settings::kMinMaxRedrawPerFrame);
 			ImGui::SliderInt(T(TKEY("max_redraws_per_frame"), "Max Redraws Per Frame"), &settings.MaxRedrawPerFrame,
 				Settings::kMinMaxRedrawPerFrame, maxRedraws);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip(
 					T(TKEY("max_redraws_per_frame_tooltip"),
 						"Hard cap on how many shadow lights may re-render their shadow maps in one frame.\n"
@@ -1567,7 +1555,7 @@ namespace ShadowCasterManager
 		if (ImGui::TreeNode(T(TKEY("redraw_scheduling"), "Shadow Redraw Scheduling##RedrawScheduling"))) {
 			ImGui::SliderFloat(T(TKEY("redraw_interval_max_frames"), "Shadow Staleness Ceiling (frames)"),
 				&settings.RedrawIntervalMaxFrames, 4.0f, 60.0f, "%.0f", ImGuiSliderFlags_AlwaysClamp);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("redraw_interval_max_frames_tooltip"),
 											"Hard ceiling on how long any light's shadow can go stale,\n"
 											"regardless of importance/staleness score. Bounds worst-case\n"
@@ -1577,7 +1565,7 @@ namespace ShadowCasterManager
 											"Default: 20"));
 
 			ImGui::Checkbox(T(TKEY("skip_zero_demand_redraw"), "Skip Redraws for Unseen Lights"), &settings.SkipZeroDemandRedraw);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("skip_zero_demand_redraw_tooltip"),
 											"Skips redrawing a shadow map entirely while the GPU measures nothing\n"
 											"on screen lit by that light across many consecutive samples. Removes\n"
@@ -1588,7 +1576,7 @@ namespace ShadowCasterManager
 											"light redraws periodically regardless. Requires the Shadow Atlas."));
 
 			ImGui::Checkbox(T(TKEY("redraw_due_gate_enabled"), "Stop Early Once Nothing Is Due"), &settings.RedrawDueGateEnabled);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("redraw_due_gate_enabled_tooltip"),
 											"Stops spending the redraw budget once every light with an actually-\n"
 											"stale shadow (moved, changed, or never drawn) has been redrawn this\n"
@@ -1599,7 +1587,7 @@ namespace ShadowCasterManager
 											"Worst-case staleness stays bounded by Shadow Staleness Ceiling above."));
 
 			ImGui::Checkbox(T(TKEY("demand_tile_cap"), "Shrink Tiles of Blocked Lights"), &settings.DemandTileCap);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("demand_tile_cap_tooltip"),
 											"Gives a light the GPU measures as lit on screen far less than the\n"
 											"best-lit light a small shadow tile, so blocked lights stop taking large tiles."));
@@ -1610,7 +1598,7 @@ namespace ShadowCasterManager
 		// ---- Spot lights ----------------------------------------------------
 		if (ImGui::TreeNode(T(TKEY("spot_lights"), "Spot Lights##SpotLights"))) {
 			ImGui::Checkbox(T(TKEY("spot_lit_region"), "Score Spot Lights by Their Lit Area"), &settings.SpotLitRegion);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("spot_lit_region_tooltip"),
 											"Measures a spot light's distance to the camera and player from the\n"
 											"frustum it lights instead of from its emitter, which can be far from\n"
@@ -1623,7 +1611,7 @@ namespace ShadowCasterManager
 		// ---- Flicker shadows ------------------------------------------------
 		if (ImGui::TreeNode(T(TKEY("flicker_shadows"), "Flicker Shadows##FlickerShadows"))) {
 			ImGui::Checkbox(T(TKEY("tolerant_split_cache"), "Keep Cached Shadows Across Flicker"), &settings.TolerantSplitCache);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("tolerant_split_cache_tooltip"),
 											"Keeps a light's baked static shadow while the light only drifts a few\n"
 											"units or a few percent in radius (flame flicker), instead of rebaking\n"
@@ -1632,7 +1620,7 @@ namespace ShadowCasterManager
 			ImGui::BeginDisabled(!settings.TolerantSplitCache);
 			const char* modeNames[3] = { T(TKEY("flicker_live"), "Live"), T(TKEY("flicker_pinned"), "Pinned"), T(TKEY("flicker_warped"), "Warped") };
 			Util::Combo(T(TKEY("flicker_label"), "Flicker Shadow Mode"), &settings.FlickerShadowMode, modeNames);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("flicker_tooltip"),
 											"How a cached shadow follows a flickering light:\n"
 											"Live: the shadow origin follows the light and the cached depth is\n"
@@ -1644,14 +1632,14 @@ namespace ShadowCasterManager
 											"P / W in the shadow light table marks lights using Pinned / Warped."));
 
 			ImGui::Checkbox(T(TKEY("warp_visibility_gate"), "Skip Warp When Not Visible"), &settings.WarpVisibilityGate);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("warp_visibility_gate_tooltip"),
 											"Skips the Warped reprojection for a light that is off screen or whose\n"
 											"shadow edge would move by under a pixel, and copies the cached depth\n"
 											"instead."));
 
 			ImGui::Checkbox(T(TKEY("warp_zero_demand_skip"), "Skip Warp for Unseen Lights"), &settings.WarpZeroDemandSkip);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("warp_zero_demand_skip_tooltip"),
 											"Skips the Warped reprojection for a light the GPU measures as lighting\n"
 											"nothing on screen across many samples. Requires the Shadow Atlas."));
@@ -1663,7 +1651,7 @@ namespace ShadowCasterManager
 		// ---- Light conversion (requires restart for hooks) -----------------
 		if (ImGui::TreeNode(T(TKEY("light_conversion"), "Light Conversion##LightConv"))) {
 			ImGui::Checkbox(T(TKEY("convert_excess_to_normal"), "Convert Excess Lights to Normal"), &settings.ConvertExcessToNormal);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("convert_excess_to_normal_tooltip"),
 											"Shadow lights that exceed the active shadow caster limit are demoted to\n"
 											"normal (unshadowed) lights so they still contribute diffuse and specular\n"
@@ -1676,13 +1664,13 @@ namespace ShadowCasterManager
 			// max so users can pair a large shadow pool with a matching converted
 			// pool without the slider lying about the upper bound.
 			ImGui::SliderInt(T(TKEY("converted_shadow_slots"), "Converted Shadow Slots"), &settings.ConvertedShadowSlots, 0, 127);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("converted_shadow_slots_tooltip"),
 											"Extra pool slots for lights converted to normal (unshadowed) mode.\n"
 											"Increase if Convert Excess Lights drops lights you expect to see."));
 
 			ImGui::Checkbox(T(TKEY("promote_normal_to_shadow"), "Promote Normal Lights to Shadow Casters"), &settings.PromoteNormalToShadow);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("promote_normal_to_shadow_tooltip"),
 											"Experimental: elevate high-scoring unshadowed lights to shadow casters\n"
 											"when shadow slots are available.\n"
@@ -1719,7 +1707,7 @@ namespace ShadowCasterManager
 				}
 				if (indeterminate)
 					ImGui::PopStyleVar();
-				if (ImGui::IsItemHovered())
+				if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 					ImGui::SetTooltip("%s", T(TKEY("force_portal_strict_all_tooltip"),
 												"Master toggle for the three per-type rows below.\n"
 												"Checked when all three are enforced, unchecked when none are,\n"
@@ -1729,7 +1717,7 @@ namespace ShadowCasterManager
 
 			ImGui::Indent();
 			ImGui::Checkbox(T(TKEY("force_portal_strict_omni"), "Force Portal Strict on Omni Lights"), &settings.ForceEnablePortalStrictOmni);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("force_portal_strict_omni_tooltip"),
 											"Force room-visibility (portal-strict) culling on omnidirectional\n"
 											"(dual dome projection, aka dual-paraboloid) shadow casters.\n"
@@ -1738,7 +1726,7 @@ namespace ShadowCasterManager
 											"Requires a game restart to change."));
 			Util::UI::DrawSettingDiff(s_bootSnapshot, settings, &Settings::ForceEnablePortalStrictOmni);
 			ImGui::Checkbox(T(TKEY("force_portal_strict_hemi"), "Force Portal Strict on Hemisphere Lights"), &settings.ForceEnablePortalStrictHemi);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("force_portal_strict_hemi_tooltip"),
 											"Force room-visibility (portal-strict) culling on hemisphere\n"
 											"(single dome projection) shadow casters. Recommended on --\n"
@@ -1746,7 +1734,7 @@ namespace ShadowCasterManager
 											"Requires a game restart to change."));
 			Util::UI::DrawSettingDiff(s_bootSnapshot, settings, &Settings::ForceEnablePortalStrictHemi);
 			ImGui::Checkbox(T(TKEY("force_portal_strict_spot"), "Force Portal Strict on Spot Lights"), &settings.ForceEnablePortalStrictSpot);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("force_portal_strict_spot_tooltip"),
 											"Force room-visibility (portal-strict) culling on perspective\n"
 											"(frustum/spot) shadow casters. Off by default: the cone test\n"
@@ -1769,13 +1757,13 @@ namespace ShadowCasterManager
 		// ---- Advanced (dynamic) -------------------------------------------
 		if (ImGui::TreeNode(T(TKEY("advanced"), "Advanced##ShadowScheduling"))) {
 			ImGui::Checkbox(T(TKEY("allow_immediate_draw_new_lights"), "Allow Immediate Draw for New Lights"), &settings.AllowDrawNewLight);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("allow_immediate_draw_new_lights_tooltip"),
 											"Allow a light just added to the active pool to render its shadow map this frame.\n"
 											"Prevents a one-frame shadow-map gap when new lights enter view."));
 
 			ImGui::Checkbox(T(TKEY("protect_player_shadows"), "Protect Shadows on the Player"), &settings.ProtectPlayerShadows);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("protect_player_shadows_tooltip"),
 											"Ranks every light that reaches the player first and lets one with no\n"
 											"usable atlas tile (any, with the atlas off) redraw past the redraw budget.\n"
@@ -1785,14 +1773,14 @@ namespace ShadowCasterManager
 											"time when many lights surround moving bodies."));
 
 			ImGui::Checkbox(T(TKEY("skip_flame_enclosure"), "Skip a Light's Own Flame Holder"), &settings.SkipFlameEnclosure);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("skip_flame_enclosure_tooltip"),
 											"Leaves out of a light's shadow the small part of its own fixture that holds its\n"
 											"flame, such as a lantern's candle or a gem's glass, so it does not throw one big\n"
 											"hard shadow over the floor and walls. The rest of the fixture still casts."));
 
 			ImGui::Checkbox(T(TKEY("fade_shadow_swaps"), "Fade Shadows Between Lights"), &settings.FadeShadowSwaps);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("fade_shadow_swaps_tooltip"),
 											"A light that loses its shadow slot fades its shadow out before handing the\n"
 											"slot on, and a light given a slot again fades in, so shadows do not pop in\n"
@@ -1802,7 +1790,7 @@ namespace ShadowCasterManager
 			// it), so show restart state against the captured boot value.
 			ImGui::BeginDisabled(s_installedShadowLightCount <= 4);
 			ImGui::Checkbox(T(TKEY("shadow_atlas"), "Shadow Atlas (Restart Required)"), &settings.ShadowAtlas);
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("shadow_atlas_tooltip"),
 											"Store all extra shadow maps in one shared texture instead of one\n"
 											"full-size map per light. Uses far less video memory with many\n"
@@ -1826,7 +1814,7 @@ namespace ShadowCasterManager
 					}
 					ImGui::EndCombo();
 				}
-				if (ImGui::IsItemHovered())
+				if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 					ImGui::SetTooltip("%s", T(TKEY("atlas_resolution_tooltip"),
 												"Size of the shared shadow texture. Bigger sizes keep more lights\n"
 												"at full shadow detail but use more video memory. Takes effect\n"
@@ -1840,7 +1828,7 @@ namespace ShadowCasterManager
 					const uint32_t perAxis = std::max(1u, AtlasDim() / tile);
 					ImGui::Text(T(TKEY("atlas_full_capacity"), "  Fits ~%u lights at full %u px detail"),
 						perAxis * perAxis, tile);
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("%s", T(TKEY("atlas_full_capacity_tooltip"),
 													"A full-detail tile is one vanilla shadow map, sized by the game's\n"
 													"own shadow resolution setting. Lights beyond this count still cast\n"
@@ -1861,7 +1849,7 @@ namespace ShadowCasterManager
 				if (ImGui::Checkbox(T(TKEY("match_shadow_to_light_fade"), "Match Shadow Distance to Light Fade"), &settings.MatchShadowToLightFade) &&
 					wasMatching && !settings.MatchShadowToLightFade)
 					RefreshEngineShadowDistanceCache();  // toggled off: restore the manual distance now, don't wait for a reload
-				if (ImGui::IsItemHovered())
+				if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 					ImGui::SetTooltip("%s", T(TKEY("match_shadow_to_light_fade_tooltip"),
 												"Each frame, set the shadow-cull distance to the engine's light\n"
 												"LOD fade-out distance, so a shadow exists exactly as long as its\n"
@@ -1884,7 +1872,7 @@ namespace ShadowCasterManager
 						s_shadowDistanceDirty = true;
 						RefreshEngineShadowDistanceCache();  // apply live, no cell reload
 					}
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("%s", T(TKEY("interior_shadow_distance_tooltip"),
 													"Distance (game units) past which interior light shadows are culled\n"
 													"(fInteriorShadowDistance:Display, vanilla default 3000). Raise it so\n"
@@ -1899,7 +1887,7 @@ namespace ShadowCasterManager
 						s_shadowDistanceDirty = true;
 						RefreshEngineShadowDistanceCache();  // apply live, no cell reload
 					}
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("%s", T(TKEY("exterior_shadow_distance_tooltip"),
 													"Distance (game units) past which exterior shadows are culled\n"
 													"(fShadowDistance:Display). Also drives the directional sun cascade\n"
@@ -1922,7 +1910,7 @@ namespace ShadowCasterManager
 								lodMax->SetFloat(v);
 						s_shadowDistanceDirty = true;
 					}
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("%s", T(TKEY("light_fade_distance_tooltip"),
 													"Distance (game units) at which lights LOD-fade out\n"
 													"(fLightLODStartFade; also lifts the fLightLODMaxStartFade cap).\n"
@@ -1938,7 +1926,7 @@ namespace ShadowCasterManager
 			DrawImpactCullControls(settings);
 
 			ImGui::SliderFloat(T(TKEY("max_interval_scale"), "Max Interval Scale"), &settings.ImportanceMaxScale, 0.5f, 5.0f, "%.2f");
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("max_interval_scale_tooltip"),
 											"Interval multiplier for the LOWEST-priority lights.\n"
 											"Higher values defer dim or distant lights more aggressively.\n"
@@ -1947,7 +1935,7 @@ namespace ShadowCasterManager
 			settings.ImportanceMaxScale = std::max(settings.ImportanceMaxScale, settings.ImportanceMinScale);
 
 			ImGui::SliderFloat(T(TKEY("min_interval_scale"), "Min Interval Scale"), &settings.ImportanceMinScale, 0.01f, 1.0f, "%.3f");
-			if (ImGui::IsItemHovered())
+			if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 				ImGui::SetTooltip("%s", T(TKEY("min_interval_scale_tooltip"),
 											"Interval multiplier for the HIGHEST-priority lights.\n"
 											"Lower values make top-ranked lights update shadows more often.\n"
@@ -1996,13 +1984,7 @@ namespace ShadowCasterManager
 				static char redrawIntervalErr[256] = {};
 				static char redrawBudgetBuf[512];
 				static char redrawBudgetErr[256] = {};
-				static bool formulaBufsInited = false;
-				if (!formulaBufsInited) {
-					snprintf(scoreBuf, sizeof(scoreBuf), "%s", settings.ScoreFormula.c_str());
-					snprintf(redrawIntervalBuf, sizeof(redrawIntervalBuf), "%s", settings.RedrawIntervalFormula.c_str());
-					snprintf(redrawBudgetBuf, sizeof(redrawBudgetBuf), "%s", settings.RedrawBudgetFormula.c_str());
-					formulaBufsInited = true;
-				}
+				static std::string shownScore, shownRedrawInterval, shownRedrawBudget;
 
 				// Shipped defaults for the per-field Reset buttons, sourced from
 				// the Settings member initializers so they can't drift.
@@ -2010,7 +1992,7 @@ namespace ShadowCasterManager
 
 				// Helper lambda: validate, apply live, revert buffer on error.
 				auto applyFormula = [](const char* label, char* buf, size_t bufSize,
-										std::string& settingStr, char* errBuf, size_t errBufSize,
+										std::string& settingStr, std::string& shown, char* errBuf, size_t errBufSize,
 										std::unique_ptr<FormulaHelper>& helper,
 										const char* tooltip, const std::string& defaultStr) {
 					auto reparse = [&]() {
@@ -2021,6 +2003,9 @@ namespace ShadowCasterManager
 							helper->Parse(settingStr);
 						}
 					};
+					auto showParseError = [&](const std::string& err) {
+						snprintf(errBuf, errBufSize, T(TKEY("parse_error"), "Parse error: %s"), err.c_str());
+					};
 					ImGui::InputText(label, buf, bufSize);
 					if (ImGui::IsItemDeactivatedAfterEdit()) {
 						std::string err;
@@ -2029,21 +2014,27 @@ namespace ShadowCasterManager
 							errBuf[0] = '\0';
 							reparse();
 						} else {
-							snprintf(errBuf, errBufSize, T(TKEY("parse_error"), "Parse error: %s"), err.c_str());
+							showParseError(err);
 							snprintf(buf, bufSize, "%s", settingStr.c_str());
 						}
+						shown = settingStr;
+					} else if (shown != settingStr && !ImGui::IsItemActive()) {
+						// Settings also change outside this editor; refilling a focused box makes ImGui commit its old text on blur.
+						shown = settingStr;
+						snprintf(buf, bufSize, "%s", settingStr.c_str());
+						errBuf[0] = '\0';
+						if (std::string err; !settingStr.empty() && !FormulaHelper::Validate(settingStr, err))
+							showParseError(err);
 					}
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("%s", tooltip);
 					ImGui::SameLine();
 					ImGui::PushID(label);
 					if (ImGui::SmallButton(T(TKEY("formula_reset"), "Reset")) && settingStr != defaultStr) {
 						settingStr = defaultStr;
-						snprintf(buf, bufSize, "%s", settingStr.c_str());
-						errBuf[0] = '\0';
 						reparse();
 					}
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("%s", T(TKEY("formula_reset_tip"), "Restore the default expression."));
 					ImGui::PopID();
 					if (errBuf[0])
@@ -2051,16 +2042,16 @@ namespace ShadowCasterManager
 				};
 
 				applyFormula(T(TKEY("formula_score"), "Score"), scoreBuf, sizeof(scoreBuf),
-					settings.ScoreFormula, scoreErr, sizeof(scoreErr), s_formulaScore,
+					settings.ScoreFormula, shownScore, scoreErr, sizeof(scoreErr), s_formulaScore,
 					T(TKEY("formula_score_tooltip"), "Light priority scoring formula. Higher score = more likely to get a shadow slot."),
 					kFormulaDefaults.ScoreFormula);
 
 				applyFormula(T(TKEY("formula_redraw_interval"), "Redraw Interval"), redrawIntervalBuf, sizeof(redrawIntervalBuf),
-					settings.RedrawIntervalFormula, redrawIntervalErr, sizeof(redrawIntervalErr), s_formulaRedrawInterval,
+					settings.RedrawIntervalFormula, shownRedrawInterval, redrawIntervalErr, sizeof(redrawIntervalErr), s_formulaRedrawInterval,
 					T(TKEY("formula_redraw_interval_tooltip"), "Per-light redraw interval formula. Higher = less frequent shadow map updates."),
 					kFormulaDefaults.RedrawIntervalFormula);
 				applyFormula(T(TKEY("formula_redraw_budget"), "Redraw Budget"), redrawBudgetBuf, sizeof(redrawBudgetBuf),
-					settings.RedrawBudgetFormula, redrawBudgetErr, sizeof(redrawBudgetErr), s_formulaRedrawBudget,
+					settings.RedrawBudgetFormula, shownRedrawBudget, redrawBudgetErr, sizeof(redrawBudgetErr), s_formulaRedrawBudget,
 					T(TKEY("formula_redraw_budget_tooltip"), "Per-frame redraw budget formula (ms). Empty = use the Redraw Budget (ms) slider value."),
 					kFormulaDefaults.RedrawBudgetFormula);
 

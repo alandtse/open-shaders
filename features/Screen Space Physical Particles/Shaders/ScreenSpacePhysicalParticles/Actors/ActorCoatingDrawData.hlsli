@@ -12,7 +12,8 @@
 #define CoatingBloodScale Permutation::PerDrawFeatureData[3].y
 #define CoatingSnowScale Permutation::PerDrawFeatureData[3].z
 #define CoatingSnowBrightness Permutation::PerDrawFeatureData[3].w
-#define CoatingGrainScale Permutation::PerDrawFeatureData[4]
+#define CoatingGrainScale Permutation::PerDrawFeatureData[4].xy
+#define CoatingMeltwaterExponent Permutation::PerDrawFeatureData[4].z
 #define CoordinatesEnabled asuint(Permutation::PerDrawFeatureData[5].x)
 #define FirstCoatingVertex asuint(Permutation::PerDrawFeatureData[5].y)
 

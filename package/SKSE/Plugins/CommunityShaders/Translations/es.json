@@ -3881,7 +3881,7 @@
     "feature.procedural_aurora.ray_strength": "Intensidad de los rayos",
     "feature.procedural_aurora.softness": "Suavidad",
     "feature.procedural_aurora.speed": "Velocidad",
-    "feature.procedural_aurora.tonight": "Esta noche: {strength}, {preset}",
+    "feature.procedural_aurora.tonight_heading": "Esta noche",
     "feature.procedural_sun.angular_radius": "Radio angular",
     "feature.procedural_sun.angular_radius_tooltip": "El radio angular real del Sol es de unos 0,27 grados. El valor predeterminado de 0,53 grados conserva la escala establecida por Jiaye para el sol procedimental.",
     "feature.procedural_sun.cloud_occlusion_strength": "Intensidad de oclusión por nubes",

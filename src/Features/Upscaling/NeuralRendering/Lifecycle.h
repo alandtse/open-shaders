@@ -38,7 +38,7 @@ namespace NR
 		uint32_t lastFrame = UINT32_MAX;
 		/** @brief Engine frame of this call. */
 		uint32_t frameCount = 0;
-		/** @brief The selected runtime build changed since the loaded one started. */
+		/** @brief The selected runtime build, or whether an unverified one may load, changed since the loaded one started. */
 		bool swapRequested = false;
 	};
 

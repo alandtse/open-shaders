@@ -179,9 +179,10 @@ namespace CSPluginAPI
 			};
 			const auto dlssMode = static_cast<FoveatedRender::DlssMode>(
 				std::min(upscaling.foveatedRender.settings.dlssMode, static_cast<uint32_t>(FoveatedRender::DlssMode::kFaster)));
+			const bool limited = upscaling.foveatedRender.LimitsPresets();
 			for (uint32_t profile = 0; profile < snapshot.supportedDLSSProfiles.size(); ++profile) {
 				const auto preset = DLSSProfileToPresetDLSS(static_cast<DLSSProfile>(profile));
-				snapshot.supportedDLSSProfiles[profile] = preset && FoveatedRender::IsPresetCompatibleWithMode(*preset, dlssMode);
+				snapshot.supportedDLSSProfiles[profile] = preset && (!limited || FoveatedRender::IsPresetCompatibleWithMode(*preset, dlssMode));
 			}
 			return snapshot;
 		}
