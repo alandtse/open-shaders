@@ -12,8 +12,8 @@ namespace FrameBuffer
 		row_major float4x4 CameraViewProj[1] : packoffset(c8);
 		row_major float4x4 CameraViewProjUnjittered[1] : packoffset(c12);
 		row_major float4x4 CameraPreviousViewProjUnjittered[1] : packoffset(c16);
-		row_major float4x4 CameraProjUnjittered[1] : packoffset(c20);
-		row_major float4x4 CameraProjUnjitteredInverse[1] : packoffset(c24);
+		row_major float4x4 CameraProjUnjitteredInverse[1] : packoffset(c20);
+		row_major float4x4 CameraProjUnjittered[1] : packoffset(c24);
 		row_major float4x4 CameraViewInverse[1] : packoffset(c28);
 		row_major float4x4 CameraViewProjInverse[1] : packoffset(c32);
 		row_major float4x4 CameraProjInverse[1] : packoffset(c36);

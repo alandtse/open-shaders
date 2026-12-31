@@ -209,8 +209,8 @@ namespace globals
 		Matrix CameraViewProj;
 		Matrix CameraViewProjUnjittered;
 		Matrix CameraPreviousViewProjUnjittered;
-		Matrix CameraProjUnjittered;
 		Matrix CameraProjUnjitteredInverse;
+		Matrix CameraProjUnjittered;
 		Matrix CameraViewInverse;
 		Matrix CameraViewProjInverse;
 		Matrix CameraProjInverse;
