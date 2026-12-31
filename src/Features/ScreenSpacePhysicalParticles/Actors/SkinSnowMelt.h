@@ -12,6 +12,8 @@ namespace ScreenSpacePhysicalParticles
 	inline constexpr float kFadedSnow = .001F;
 	/// Longest time a full snow deposit stays frozen on bare skin.
 	inline constexpr float kMaximumSkinSnowSeconds = 1.0F;
+	/// Shorter settings count as no meltwater, which keeps the exponent finite.
+	inline constexpr float kMinimumMeltwaterDuration = 0.01F;
 	/// Lower exponents need stored amounts too small for the coating texture before the meltwater dries.
 	inline constexpr float kMinimumMeltwaterExponent = 1.0F / 12.0F;
 
@@ -28,7 +30,7 @@ namespace ScreenSpacePhysicalParticles
 	/** @brief Derives the skin fade from the snow lifetime and the seconds meltwater takes to dry to 1/256. */
 	inline SkinSnowMelt MeltOnSkin(float a_snowLifetime, float a_meltwaterDuration) noexcept
 	{
-		if (a_snowLifetime <= 0 || a_meltwaterDuration <= 0)
+		if (a_snowLifetime <= 0 || a_meltwaterDuration < kMinimumMeltwaterDuration)
 			return { .lifetime = a_snowLifetime };
 		const float frozenSeconds = std::min(a_snowLifetime, kMaximumSkinSnowSeconds);
 		const float lifetime = std::max(frozenSeconds * kDecayPerLifetime / -std::log(SSPP_SKIN_THAW_LEVEL), a_meltwaterDuration * kMinimumMeltwaterExponent);

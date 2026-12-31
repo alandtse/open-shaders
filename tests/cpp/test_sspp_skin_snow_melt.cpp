@@ -41,10 +41,13 @@ TEST_CASE("Meltwater of a brief snow deposit dries before its stored amount unde
 
 TEST_CASE("Skin keeps the plain snow fade without meltwater or melting", "[sspp][snow]")
 {
-	const auto noWater = MeltOnSkin(2.1F, 0.0F);
-	CHECK(noWater.lifetime == 2.1F);
-	CHECK(noWater.meltwaterExponent == 0.0F);
-	CHECK(noWater.driedAmount == kFadedSnow);
+	for (const float duration : { 0.0F, std::numeric_limits<float>::min() }) {
+		const auto noWater = MeltOnSkin(2.1F, duration);
+		CHECK(noWater.lifetime == 2.1F);
+		CHECK(noWater.meltwaterExponent == 0.0F);
+		CHECK(noWater.driedAmount == kFadedSnow);
+	}
+	CHECK(std::isfinite(MeltOnSkin(2.1F, kMinimumMeltwaterDuration).meltwaterExponent));
 	const auto frozen = MeltOnSkin(0.0F, 20.0F);
 	CHECK(frozen.lifetime == 0.0F);
 	CHECK(frozen.meltwaterExponent == 0.0F);

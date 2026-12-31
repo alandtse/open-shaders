@@ -68,6 +68,7 @@ namespace CharacterRainSpots
 	static const float SurfaceFacingFadeEnd = 0.1f;
 	static const float UpwardFacingEnd = 0.75f;
 	static const float MinimumSettledFacingDensity = 0.35f;
+	static const float DriedLocalWetness = 1.0f / 256.0f;
 	static const float FlowSlopeFadeStart = 0.15f;
 	static const float FlowSlopeFadeEnd = 0.75f;
 	static const float MinimumProjectionWeight = 0.001f;
@@ -283,7 +284,7 @@ namespace CharacterRainSpots
 			float distanceFade = 1.0f - smoothstep(SpotDrawDistance * DrawDistanceFadeStart,
 											SpotDrawDistance, length(headRelativePosition));
 			float rainExposure = smoothstep(SkyVisibilityFadeStart, SkyVisibilityFadeEnd, skyVisibility);
-			float waterExposure = max(rainExposure, localWetness);
+			float waterExposure = max(rainExposure, saturate(localWetness / DriedLocalWetness));
 			const float3 rainArrival = float3(0.0f, 0.0f, 1.0f);
 			float facing = dot(worldNormal, rainArrival);
 			float facingCoverage = smoothstep(SurfaceFacingFadeStart, SurfaceFacingFadeEnd, facing) *
@@ -295,12 +296,11 @@ namespace CharacterRainSpots
 			{
 				float activity = max(settings.CharacterRainActivityMultiplier, MinimumActivityMultiplier);
 				float rainShare = saturate(rainExposure / waterExposure);
-				float baseRainDensity = saturate(configuredDensity * settings.CharacterImpactIntensity * rainExposure * facingCoverage * rainShare);
+				float baseRainDensity = saturate(configuredDensity * settings.CharacterImpactIntensity * rainExposure * facingCoverage);
 				float baseFlowDensity = saturate(configuredDensity * retainedWetness * lerp(MinimumSettledFacingDensity, 1.0f, facingCoverage));
-				float baseSettledDensity = max(baseFlowDensity * rainShare, saturate(configuredDensity * localWetness));
-				float rainDensity = 1.0f - pow(1.0f - baseRainDensity, activity);
-				float settledDensity = 1.0f - pow(1.0f - baseSettledDensity, activity);
+				float rainDensity = (1.0f - pow(1.0f - baseRainDensity, activity)) * rainShare;
 				float flowDensity = 1.0f - pow(1.0f - baseFlowDensity, activity);
+				float settledDensity = max(flowDensity * rainShare, 1.0f - pow(1.0f - saturate(configuredDensity * localWetness), activity));
 				float flowSlope = smoothstep(FlowSlopeFadeStart, FlowSlopeFadeEnd, length(worldNormal.xy)) * rainShare;
 				[unroll] for (uint projectionIndex = 0u; projectionIndex < SurfaceProjectionCount; ++projectionIndex)
 				{
@@ -321,7 +321,7 @@ namespace CharacterRainSpots
 				}
 				water.xz *= visibility * waterExposure * settings.CharacterSpotStrength;
 			}
-			// Shelter suppresses localized water here; the broad retained sheen is applied separately in Lighting.hlsl.
+			// Shelter suppresses rain drops here; the broad retained sheen is applied separately in Lighting.hlsl.
 			// Coverage fades the coat contribution; flattening its height as well would attenuate normals twice.
 		}
 		return saturate(water);
