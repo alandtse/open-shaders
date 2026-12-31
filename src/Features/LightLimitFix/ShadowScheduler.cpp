@@ -4743,6 +4743,14 @@ namespace ShadowCasterManager
 
 	void RenderScheduledShadowLights()
 	{
+		// VR queues a share of the sun's casters every frame, scheduled or not. Left undrawn, they are freed at the frame's end and drawn by the next one.
+		if (globals::game::isVR) {
+			auto* ssn = GetShadowSceneNode();
+			auto* sun = ssn ? ssn->GetRuntimeData().sunShadowDirLight : nullptr;
+			if (sun && !s_shadowDraws.Waiting(sun))
+				ClearStaleAccumulatedPasses(sun);
+		}
+
 		// A teardown landing between schedule and this pass would flush a freed
 		// accumulator -> AV in BSBatchRenderer. Skip while a reset is pending; only
 		// LOAD here, never exchange, or s_lights would never reset (ScheduleShadowCasters owns the drain).
