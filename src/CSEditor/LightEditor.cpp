@@ -1829,7 +1829,7 @@ bool LightEditor::AddPointToConfig(const AttachedBulb& bulb)
 
 	const MatchContext ctx = MakePickedContext(bulb.lightEDID);
 
-	auto* lightEntry = FindMatchingLightEntry(configArray, ctx, false);
+	auto* lightEntry = FindMatchingLightEntry(configArray, ctx);
 	if (!lightEntry) {
 		logger::warn("[LightEditor] AddPointToConfig: no matching entry for '{}' in {}",
 			bulb.lightEDID, bulb.configPath);
@@ -1852,11 +1852,9 @@ bool LightEditor::AddPointToConfig(const AttachedBulb& bulb)
 bool LightEditor::LightAlreadyInEntry(const AttachedBulb& bulb, const std::string& lighEdid) const
 {
 	nlohmann::ordered_json configArray;
-	if (!LoadConfigArray(bulb.configPath, configArray))
-		return false;
-
-	// A matching light entry (model/formID match + same light EDID) means it is already present.
-	return FindMatchingLightEntry(configArray, MakePickedContext(lighEdid), false) != nullptr;
+	LightEntryLocation loc;
+	return LoadConfigArray(bulb.configPath, configArray) &&
+	       LocateLightEntry(configArray, MakePickedContext(bulb.lightEDID), loc) && EntryContainsLight(*loc.topEntry, lighEdid);
 }
 
 bool LightEditor::AddLightToExistingEntry(const AttachedBulb& bulb, const std::string& lighEdid)
@@ -1867,28 +1865,22 @@ bool LightEditor::AddLightToExistingEntry(const AttachedBulb& bulb, const std::s
 		return false;
 	}
 
-	const MatchContext ctx = MakePickedContext(lighEdid);
-
-	nlohmann::ordered_json* parentEntry = nullptr;
-	for (auto& entry : configArray)
-		if (EntryMatchesContext(entry, ctx)) {
-			parentEntry = &entry;
-			break;
-		}
-
-	if (!parentEntry) {
+	LightEntryLocation loc;
+	if (!LocateLightEntry(configArray, MakePickedContext(bulb.lightEDID), loc)) {
 		logger::warn("[LightEditor] AddLightToExistingEntry: no matching top-level entry in {}", bulb.configPath);
 		return false;
 	}
 
 	// Duplicate guard (should be checked by UI already, but be safe)
-	if (EntryContainsLight(*parentEntry, lighEdid))
+	if (EntryContainsLight(*loc.topEntry, lighEdid))
 		return false;
 
-	auto& lightsArr = (*parentEntry)["lights"];
-	if (!lightsArr.is_array())
-		lightsArr = nlohmann::ordered_json::array();
-	lightsArr.push_back(MakeLightObject(lighEdid));
+	auto light = MakeLightObject(lighEdid);
+	const auto& picked = (*loc.lightsArr)[loc.lightIdx];
+	for (const auto* key : { "whiteList", "blackList" })
+		if (const auto filter = picked.find(key); filter != picked.end())
+			light[key] = *filter;
+	loc.lightsArr->push_back(std::move(light));
 
 	if (!WriteLPConfig(LPConfigFilePath(bulb.configPath), configArray)) {
 		logger::warn("[LightEditor] AddLightToExistingEntry: write failed for {}", bulb.configPath);
