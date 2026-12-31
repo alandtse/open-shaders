@@ -34,17 +34,17 @@ namespace SnowCoverMath
 		return std::clamp(snow, -MaxWeatherAccumulation, MaxWeatherAccumulation);
 	}
 
-	/** @brief Weather snow of one climate; hours in which it was not advanced count with the weather met on return. */
+	/** @brief Weather snow of one worldspace; hours in which it was not advanced count with the weather met on return. */
 	struct WeatherSnow
 	{
 		float amount = 0.0f;
 		float lastHours = -1.0f;
-		uint32_t climate = 0;
+		uint32_t worldspace = 0;
 
-		void Advance(uint32_t currentClimate, float hours, bool snowing, bool raining, float snowSpeed, float meltSpeed)
+		void Advance(uint32_t currentWorldspace, float hours, bool snowing, bool raining, float snowSpeed, float meltSpeed)
 		{
-			if (climate != currentClimate)
-				*this = { .climate = currentClimate };
+			if (worldspace != currentWorldspace)
+				*this = { .worldspace = currentWorldspace };
 			const float elapsed = lastHours >= 0.0f ? std::max(0.0f, hours - lastHours) : 0.0f;
 			lastHours = hours;
 			amount = Accumulate(amount, elapsed, snowing, raining, snowSpeed, meltSpeed);

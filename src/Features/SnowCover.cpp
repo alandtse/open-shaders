@@ -68,10 +68,10 @@ void SnowCover::UpdateFrame()
 	bool raining = false;
 	snowingDensity = 0.0f;
 	const bool exterior = wsettings.EnableSnowCover && texturesLoaded && !Util::IsInterior();
-	const RE::TESClimate* climate = nullptr;
+	const RE::TESWorldSpace* skyWorldspace = nullptr;
 	if (exterior) {
 		if (const auto* player = globals::game::player)
-			climate = Util::GetClimate(player->GetWorldspace());
+			skyWorldspace = Util::GetSkyWorldspace(player->GetWorldspace());
 		if (auto* sky = globals::game::sky) {
 			if (auto* weather = sky->currentWeather) {
 				snowing = weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kSnow);
@@ -81,8 +81,8 @@ void SnowCover::UpdateFrame()
 		}
 	}
 	if (auto* calendar = globals::game::calendar) {
-		if (climate)
-			weatherSnow.Advance(climate->GetFormID(), calendar->GetHoursPassed(), snowing, raining, snowingSpeed, meltingSpeed);
+		if (skyWorldspace)
+			weatherSnow.Advance(skyWorldspace->GetFormID(), calendar->GetHoursPassed(), snowing, raining, snowingSpeed, meltingSpeed);
 		perFrame.Month = Util::GetFractionalGameMonth(*calendar);
 	}
 	perFrame.SeasonalAltitude = SnowCoverMath::SeasonalAltitude(perFrame.Month, MaxSummerMonth, MaxWinterMonth, SummerHeightOffset, WinterHeightOffset);

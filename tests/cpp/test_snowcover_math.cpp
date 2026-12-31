@@ -85,7 +85,7 @@ TEST_CASE("Snow accumulation handles rain and long waits", "[snow-cover]")
 	REQUIRE(Accumulate(0.5f, 0.0f, false, true, 1.0f, 1.0f) == Approx(0.5f));
 }
 
-TEST_CASE("Weather snow outlasts an absence but not a change of climate", "[snow-cover]")
+TEST_CASE("Weather snow outlasts an absence but not a change of worldspace", "[snow-cover]")
 {
 	constexpr uint32_t skyrim = 1, solstheim = 2;
 	SnowCoverMath::WeatherSnow snow;
@@ -106,7 +106,7 @@ TEST_CASE("Weather snow outlasts an absence but not a change of climate", "[snow
 		snow.Advance(skyrim, 117.0f, false, false, 1.0f, 1.0f);
 		REQUIRE(snow.amount == 0.0f);
 	}
-	SECTION("another climate starts bare, and so does the way back")
+	SECTION("another worldspace starts bare, and so does the way back")
 	{
 		snow.Advance(solstheim, 130.0f, true, false, 1.0f, 1.0f);
 		REQUIRE(snow.amount == 0.0f);

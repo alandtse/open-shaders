@@ -981,11 +981,13 @@ namespace Util
 		}
 	}
 
-	RE::TESClimate* GetClimate(RE::TESWorldSpace* worldSpace)
+	RE::TESWorldSpace* GetSkyWorldspace(RE::TESWorldSpace* worldSpace)
 	{
-		while (worldSpace && worldSpace->parentWorld && worldSpace->parentUseFlags.any(RE::TESWorldSpace::ParentUseFlag::kUseClimateData))
+		using enum RE::TESWorldSpace::ParentUseFlag;
+		// The game takes a parent's climate for kUseClimateData alone; one that shares only the sky, as Markarth, names its own.
+		while (worldSpace && worldSpace->parentWorld && (worldSpace->parentUseFlags.any(kUseClimateData) || (worldSpace->parentUseFlags.any(kUseSkyCell) && worldSpace->climate == worldSpace->parentWorld->climate)))
 			worldSpace = worldSpace->parentWorld;
-		return worldSpace ? worldSpace->climate : nullptr;
+		return worldSpace;
 	}
 
 	void WorldToCell(const RE::NiPoint2& worldPos, int32_t& x, int32_t& y)
