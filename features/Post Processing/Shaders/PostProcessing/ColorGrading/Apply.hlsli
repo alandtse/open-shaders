@@ -2,6 +2,7 @@
 #define POST_PROCESSING_COLOR_GRADING_APPLY_HLSLI
 
 #include "Common/Color.hlsli"
+#include "Common/UIComposition.hlsli"
 #include "PostProcessing/common.hlsli"
 
 // The same constants and LUT are used by the standalone and fused pixel shaders.
@@ -126,14 +127,10 @@ float3 ApplyGameCinematic(float3 linearColor)
 
 float3 ApplyGameTintFade(float3 color)
 {
-	// Game tint/fade colors are Rec.709, while HDR grading output is Rec.2020.
-	float luma = Color::RGBToLuminance(color, enableHDR ? Rec2020_2_XYZ_MAT[1] : sRGB_2_XYZ_MAT[1]);
-	float3 outputTint = enableHDR ? Color::BT709ToBT2020(tint.xyz) : tint.xyz;
-	color = lerp(color, luma * outputTint, tint.w);
-
-	// Game fade
-	float3 outputFade = enableHDR ? Color::BT709ToBT2020(fade.xyz) : fade.xyz;
-	return lerp(color, outputFade, fade.w);
+	// The game blends both over the finished picture in gamma. In linear light a pale fade over a dark picture comes out twice as bright.
+	float luma = Color::RGBToLuminance(Color::LinearToGammaSafe(color), enableHDR ? Rec2020_2_XYZ_MAT[1] : sRGB_2_XYZ_MAT[1]);
+	color = UIComposition::CompositeSDR(color, float4(luma * tint.xyz, 1.0) * tint.w, true, enableHDR, 1.0);
+	return UIComposition::CompositeSDR(color, float4(fade.xyz, 1.0) * fade.w, true, enableHDR, 1.0);
 }
 
 float4 ApplyGradeOutput(float3 color)
