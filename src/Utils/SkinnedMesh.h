@@ -35,6 +35,12 @@ namespace Util
 	 */
 	[[nodiscard]] bool ReadSkinnedVertices(RE::BSGeometry* a_geometry, std::vector<SkinnedVertex>& a_vertices);
 
+	/**
+	 * @brief Copies the current mesh-space positions of a dynamic shape such as a head, in vertex order.
+	 * @return Empty when the shape has no position data.
+	 */
+	[[nodiscard]] std::vector<std::array<float, 3>> ReadDynamicPositions(RE::BSDynamicTriShape& a_shape);
+
 	/** @brief The skin bone that carries most of a vertex, or nothing when it has no valid bone or none weighs at least MinDominantBoneWeight. */
 	[[nodiscard]] inline std::optional<uint16_t> DominantBone(const SkinnedVertex& a_vertex)
 	{
