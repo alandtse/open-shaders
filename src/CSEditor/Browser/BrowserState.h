@@ -101,8 +101,8 @@ namespace Browser
 
 		/// Selected record per category, so switching back restores it.
 		std::unordered_map<std::string, RE::FormID> selectedByCategory;
-		/// Set when a selection is made from outside the list (links, chips); the list scrolls to it once.
-		bool scrollToSelection = false;
+		/// The category whose selection was made from outside its list (links, chips); that list scrolls to it once.
+		std::string scrollCategory;
 
 		/// Reverse lookup for the inspector, recomputed when the inspected record changes.
 		RE::FormID usageFor = 0;
