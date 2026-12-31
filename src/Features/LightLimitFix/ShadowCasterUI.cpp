@@ -268,7 +268,7 @@ namespace ShadowCasterManager
 				if (ImGui::SmallButton(btnLabel.c_str()) && !previewOnly)
 					toggleMatching(pred);
 				ImGui::PopStyleColor(2);
-				if (ImGui::IsItemHovered()) {
+				if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
 					// Hovering a group tints its whole set magenta in-world (the group-scale
 					// analogue of hovering one row), populated here and cleared at the
 					// table draw above; click toggles suppression unless preview-only.
@@ -631,7 +631,7 @@ namespace ShadowCasterManager
 					// states; suppressed wins because the user explicitly hid it.
 					if (suppressed) {
 						ImGui::TextColored(ImVec4(0.85f, 0.35f, 0.35f, 1), "%s", T(TKEY("status_suppr"), "Suppr"));
-						if (ImGui::IsItemHovered())
+						if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 							ImGui::SetTooltip("%s", T(TKEY("status_suppr_tooltip"), "Suppressed by debug override.\nClick the Mode button to clear."));
 					} else if (row.inScene) {
 						ImGui::Text(T(TKEY("status_slot"), "Slot %u"), row.idx);
@@ -642,7 +642,7 @@ namespace ShadowCasterManager
 							const bool warped = GetFlickerMode() == 2;
 							if (GetFlickerMode() != 0)
 								ImGui::TextColored(warped ? ImVec4(0.55f, 0.95f, 0.45f, 1) : ImVec4(0.35f, 0.8f, 0.95f, 1), "%c %.1f", warped ? 'W' : 'P', pinDrift);
-							if (ImGui::IsItemHovered())
+							if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 								ImGui::SetTooltip("%s", T(TKEY("status_pin_tooltip"),
 															"P: shadow origin pinned at the cached bake pose. W: cached shadow\n"
 															"reprojected to the live origin. The light itself always flickers.\n"
@@ -651,7 +651,7 @@ namespace ShadowCasterManager
 						}
 					} else if (row.converted) {
 						ImGui::TextColored(ImVec4(0.95f, 0.75f, 0.25f, 1), "%s", T(TKEY("status_conv"), "Conv"));
-						if (ImGui::IsItemHovered()) {
+						if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
 							// Append the per-light demotion reason (captured from the
 							// validation flags) so it's clear WHY this light has no shadow.
 							const char* reason = ConvertReasonText(row.info.lightKey);
@@ -662,7 +662,7 @@ namespace ShadowCasterManager
 						}
 					} else {
 						ImGui::TextDisabled("%s", T(TKEY("status_out"), "Out"));
-						if (ImGui::IsItemHovered())
+						if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 							ImGui::SetTooltip("%s", T(TKEY("status_out_tooltip"), "Out of range / not active in the current frame."));
 					}
 				} else if (col == addrColIdx) {
@@ -691,7 +691,7 @@ namespace ShadowCasterManager
 						ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoBorder,
 						ImVec2(C::SHADOW_LIGHT_SWATCH_WIDTH * uiScale, C::SHADOW_LIGHT_SWATCH_HEIGHT * uiScale));
 					ImGui::PopID();
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("#%02X%02X%02X", ri, gi, bi);
 				} else if (col == typeColIdx) {
 					ImGui::TextUnformatted(kShadowTypeNames[std::min(row.info.type, 2u)]);
@@ -699,7 +699,7 @@ namespace ShadowCasterManager
 				} else if (col == radColIdx) {
 					ImGui::Text("%.0f u", row.info.range);
 					noteHover();
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("%s", Util::Units::FormatDistance(row.info.range).c_str());
 				} else if (col == resColIdx) {
 					if (!row.inScene) {
@@ -709,7 +709,7 @@ namespace ShadowCasterManager
 						const float base = s_initialShadowMapResolution > 0 ? static_cast<float>(s_initialShadowMapResolution) : 2048.0f;
 						ImGui::Text("%.0f", base * scale);
 						noteHover();
-						if (ImGui::IsItemHovered()) {
+						if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
 							AtlasTileTexels tileInfo{};
 							if (AtlasActive() && GetSlotTileTexels(static_cast<int32_t>(row.idx), tileInfo))
 								ImGui::SetTooltip(T(TKEY("res_tooltip_atlas"),
@@ -727,7 +727,7 @@ namespace ShadowCasterManager
 					float t = static_cast<float>(std::clamp(row.score / maxRowScore, 0.0, 1.0));
 					ImVec4 colour = ImVec4(1.0f - t * 0.7f, 1.0f, 1.0f - t * 0.7f, 1.0f);  // white → green
 					ImGui::TextColored(colour, "%.2f", row.score);
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("%s", T(TKEY("prio_tooltip"),
 													"Priority (the Score Formula's value for this light).\n"
 													"One number decides everything: which lights cast\n"
@@ -754,7 +754,7 @@ namespace ShadowCasterManager
 						else
 							ImGui::Text("%dm", static_cast<int>(age) / kSecPerMin);
 					}
-					if (ImGui::IsItemHovered())
+					if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 						ImGui::SetTooltip("%s", T(TKEY("changed_tooltip"), "Time since this light last changed role (shadow / converted / out).\nSort this column to bring just-changed lights to the top."));
 				}
 				// Hi column dropped -- highImp now tints the row background
@@ -1055,7 +1055,7 @@ namespace ShadowCasterManager
 		}
 		if (active)
 			ImGui::PopStyleColor();
-		if (ImGui::IsItemHovered())
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 			ImGui::SetTooltip("%s", tip);
 	}
 
@@ -1081,7 +1081,7 @@ namespace ShadowCasterManager
 	{
 		ImGui::SliderFloat(T(TKEY("caster_cull_angular"), "Caster Cull Screen Size Min"),
 			&settings.CasterCullAngularMin, 0.0f, 0.1f, "%.4f");
-		if (ImGui::IsItemHovered())
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 			ImGui::SetTooltip("%s", T(TKEY("caster_cull_angular_tooltip"),
 										"Skip a shadow caster when its on-screen size from your viewpoint\n"
 										"(bound radius / distance to camera) is below this. A close caster\n"
@@ -1093,7 +1093,7 @@ namespace ShadowCasterManager
 
 		ImGui::SliderFloat(T(TKEY("shadow_impact_floor"), "Light Impact Floor"),
 			&settings.ShadowImpactFloor, 0.0f, 0.2f, "%.3f");
-		if (ImGui::IsItemHovered())
+		if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
 			ImGui::SetTooltip("%s", T(TKEY("shadow_impact_floor_tooltip"),
 										"Drop the whole shadow from a light whose on-screen relevance\n"
 										"(screen coverage, or how much it lights you/the camera) is below\n"
