@@ -3881,7 +3881,7 @@
     "feature.procedural_aurora.ray_strength": "Sterkte stralen",
     "feature.procedural_aurora.softness": "Zachtheid",
     "feature.procedural_aurora.speed": "Snelheid",
-    "feature.procedural_aurora.tonight": "Vannacht: {strength}, {preset}",
+    "feature.procedural_aurora.tonight_heading": "Vannacht",
     "feature.procedural_sun.angular_radius": "Hoekstraal",
     "feature.procedural_sun.angular_radius_tooltip": "De werkelijke hoekstraal van de zon is ongeveer 0,27 graden. De standaardwaarde van 0,53 graden behoudt de door Jiaye vastgelegde schaal van de procedurele zon.",
     "feature.procedural_sun.cloud_occlusion_strength": "Sterkte van wolkenafdekking",
