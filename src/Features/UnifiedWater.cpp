@@ -587,8 +587,8 @@ void UnifiedWater::PostPostLoad()
 
 namespace
 {
-	// Vanilla material CRC omits normal texture names, so distinct water forms can collide and
-	// steal each other's Normals01/02/03. Fold texture-name hashes into CRC via this side channel —
+	// Vanilla material CRC omits normal texture names and wind, so distinct water forms can collide and
+	// steal each other's Normals01/02/03 or scroll. Fold both into CRC via this side channel —
 	// never stash them in normalTexture1 (that used to null the pointer and kill BLEND_NORMALS scroll).
 	// Keyed to the material the hash was computed for, so an unrelated ComputeCRC32 call for a
 	// different material on the same thread can't consume it.
@@ -611,6 +611,11 @@ void UnifiedWater::TESWaterSystem_InitializeWater_SetWaterShaderMaterialParams::
 	addStrToHash(form->noiseTextures[1].textureName.c_str());
 	addStrToHash(form->noiseTextures[2].textureName.c_str());
 	addStrToHash(form->noiseTextures[3].textureName.c_str());
+	auto addWindToHash = [&](const float (&wind)[3]) {
+		hash = Util::Fnv1a32({ reinterpret_cast<const char*>(wind), sizeof(wind) }, hash);
+	};
+	addWindToHash(form->data.noiseWindDirectionA);
+	addWindToHash(form->data.noiseWindSpeedA);
 	t_waterNormalTextureHash = hash;
 	t_pendingHashMaterial = material;
 }
