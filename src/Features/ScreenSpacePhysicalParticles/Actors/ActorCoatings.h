@@ -104,6 +104,7 @@ namespace ScreenSpacePhysicalParticles
 			UINT offset{}, count{}, start{}, stride{};
 			INT base{};
 			UINT vertexOffset{}, positionBytes{}, uvOffset{};
+			std::vector<std::array<float, 3>> dynamicPositions;
 			DXGI_FORMAT indexFormat{};
 			winrt::com_ptr<ID3D11Buffer> vertexReadback, indexReadback;
 			CoatingUnwrap::Mesh source;

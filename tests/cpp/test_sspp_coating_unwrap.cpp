@@ -1,6 +1,8 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "Features/ScreenSpacePhysicalParticles/Actors/CoatingUnwrap.h"
@@ -19,6 +21,59 @@ namespace
 			uv[1] += t.v[i] * p[i];
 		}
 		return uv;
+	}
+
+	template <class T>
+	void Write(std::vector<std::byte>& buffer, size_t offset, const T& value)
+	{
+		std::memcpy(buffer.data() + offset, &value, sizeof(value));
+	}
+}
+
+TEST_CASE("Coating vertices of a head take positions from its dynamic data", "[sspp][coating]")
+{
+	// Vanilla head layout: UV at 0, colour at 4, skinning at 8, no position.
+	constexpr std::uint32_t stride = 20;
+	const std::vector<std::array<float, 3>> positions{ { 1, 2, 3 }, { 4, 5, 6 }, { 7, 8, 9 } };
+	const std::array<std::uint32_t, 3> uvs{ 0x11112222, 0x33334444, 0x55556666 };
+	std::vector<std::byte> buffer(stride * positions.size(), std::byte{ 0xCD });
+	for (size_t i = 0; i < uvs.size(); ++i)
+		Write(buffer, i * stride, uvs[i]);
+	Coating::VertexSource source{ buffer, 0, stride, 0, 0, positions };
+	for (size_t i = 0; i < positions.size(); ++i) {
+		const auto vertex = Coating::ReadVertex(source, static_cast<std::int64_t>(i));
+		REQUIRE(vertex);
+		CHECK(vertex->position == positions[i]);
+		CHECK(vertex->materialUV == uvs[i]);
+	}
+	CHECK_FALSE(Coating::ReadVertex(source, -1));
+	CHECK_FALSE(Coating::ReadVertex(source, 3));
+	source.dynamicPositions = source.dynamicPositions.first(2);
+	CHECK_FALSE(Coating::ReadVertex(source, 2));
+	source.dynamicPositions = {};
+	CHECK_FALSE(Coating::ReadVertex(source, 0));
+}
+
+TEST_CASE("Coating vertices of a body take positions from the vertex buffer", "[sspp][coating]")
+{
+	constexpr std::uint32_t uv = 0x3C003800;
+	const std::array<float, 3> position{ 1, -2, .5f };
+	const std::array<std::uint16_t, 3> halfPosition{ 0x3C00, 0xC000, 0x3800 };
+	for (const std::uint32_t positionBytes : { 16U, 8U }) {
+		const std::uint32_t stride = positionBytes + 12, offset = 4;
+		std::vector<std::byte> buffer(offset + stride * 2);
+		if (positionBytes == 16)
+			Write(buffer, offset + stride, position);
+		else
+			Write(buffer, offset + stride, halfPosition);
+		Write(buffer, offset + stride + positionBytes, uv);
+		const Coating::VertexSource source{ buffer, offset, stride, positionBytes, positionBytes, {} };
+		const auto vertex = Coating::ReadVertex(source, 1);
+		REQUIRE(vertex);
+		CHECK(vertex->position == position);
+		CHECK(vertex->materialUV == uv);
+		CHECK_FALSE(Coating::ReadVertex(source, -1));
+		CHECK_FALSE(Coating::ReadVertex(source, 2));
 	}
 }
 
