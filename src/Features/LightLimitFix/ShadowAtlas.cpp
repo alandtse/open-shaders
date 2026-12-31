@@ -84,6 +84,7 @@ namespace ShadowCasterManager
 			DXGI_FORMAT texFormat = DXGI_FORMAT_UNKNOWN;  ///< chosen typeless depth format
 			DXGI_FORMAT dsvFormat = DXGI_FORMAT_UNKNOWN;  ///< chosen DSV format
 			AtlasAllocator allocator;
+			bool starved = false;  ///< a light found no tile and nobody has given a surplus back since
 			std::vector<SlotTile> slots;
 			uint32_t dim = 0;
 			uint32_t baseTile = 0;       ///< full-class tile size (engine slice res)
@@ -664,10 +665,16 @@ namespace ShadowCasterManager
 		// A larger tile also satisfies a demoted class: the raster fills the
 		// whole tile so content and UV mapping stay exact (the advertised
 		// filter scale reads slightly small). Down-realloc on every budget
-		// oscillation was the dominant tile churn; UpdateAtlas reclaims
-		// over-class tiles when the atlas is actually under pressure.
-		if (slot.tile.valid && slot.tile.order >= order)
-			return true;
+		// oscillation was the dominant tile churn; an over-class tile goes
+		// back only when the atlas is actually under pressure.
+		if (slot.tile.valid && slot.tile.order >= order) {
+			if (slot.tile.order == order || !s_atlas.starved)
+				return true;
+			// Eviction skips a light drawn in the same frame: without this one that is drawn every frame
+			// keeps its surplus for good, and the starved light never casts a shadow.
+			s_atlas.starved = false;
+			FreeSlotTile(poolSlot);
+		}
 		if (slot.pending.valid && slot.pending.order >= order)
 			return true;  // promotion already staged; render lands in it
 		const uint32_t currentFrame =
@@ -854,6 +861,7 @@ namespace ShadowCasterManager
 			// Exhausted even at order 0 -- distinct from "settled for smaller"
 			// below, but both count as a denial from the caller's perspective.
 			s_allocDenied.fetch_add(1, std::memory_order_relaxed);
+			s_atlas.starved |= !slot.tile.valid;
 			return slot.tile.valid;  // exhausted: keep rendering the existing class
 		}
 		if (slot.tile.valid) {
