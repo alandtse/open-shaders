@@ -8,13 +8,24 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(EmbedLicenses)
 
-# Staged under license names: their folders hold other files that must not be embedded.
+# Staged as LICENSE.txt: license names are matched case-sensitively on Linux, and some folders hold other files.
 set(_staged_notices "${CMAKE_CURRENT_BINARY_DIR}/notices")
+file(REMOVE_RECURSE "${_staged_notices}")
 file(
-    COPY "${CMAKE_SOURCE_DIR}/extern/Streamline-DX12/license.txt"
-    DESTINATION "${_staged_notices}/Streamline"
+    MAKE_DIRECTORY
+        "${_staged_notices}/Streamline"
+        "${_staged_notices}/ngx-sdk"
+        "${_staged_notices}/PeripheralCompression"
 )
-file(MAKE_DIRECTORY "${_staged_notices}/PeripheralCompression")
+file(
+    COPY_FILE "${CMAKE_SOURCE_DIR}/extern/Streamline-DX12/license.txt"
+    "${_staged_notices}/Streamline/LICENSE.txt"
+)
+file(
+    COPY_FILE
+        "${CMAKE_SOURCE_DIR}/extern/Streamline-DX12/external/ngx-sdk/license.txt"
+    "${_staged_notices}/ngx-sdk/LICENSE.txt"
+)
 file(
     COPY_FILE
         "${CMAKE_SOURCE_DIR}/package/SKSE/Plugins/CommunityShaders/Licenses/NeuralRendering/PeripheralCompression.txt"
@@ -34,7 +45,6 @@ target_embed_licenses(
         "${CMAKE_SOURCE_DIR}/extern/CommonLibSSE-NG/extern/openvr"
         "${CMAKE_SOURCE_DIR}/extern/AntiLag2-SDK"
         "${CMAKE_SOURCE_DIR}/extern/FidelityFX-SDK"
-        "${CMAKE_SOURCE_DIR}/extern/Streamline-DX12/external/ngx-sdk"
         "${imguivrhelper_SOURCE_DIR}/api"
         "${CMAKE_SOURCE_DIR}/vendor/include/TDM"
         "${CMAKE_SOURCE_DIR}/vendor/licenses/*"
