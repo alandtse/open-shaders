@@ -7,6 +7,7 @@
 #include "ScreenSpacePhysicalParticles/NativeParticles/NativeParticleBillboard.hlsli"
 #include "ScreenSpacePhysicalParticles/NativeParticles/NativeParticleLimits.hlsli"
 #include "ScreenSpacePhysicalParticles/ProceduralQuad.hlsli"
+#include "ScreenSpacePhysicalParticles/SceneFog.hlsli"
 
 cbuffer NativeMaterial : register(b4)
 {
@@ -198,8 +199,8 @@ float4 PSMain(VertexOutput input) :
 	if (ENABLE_LL && SourceOne == 0)
 		color.a = pow(saturate(color.a), Color::GameGamma);
 	float distanceToCamera = length(mul(FrameBuffer::CameraView[eye], float4(input.RelativePosition, 1)).xyz);
-	float fog = min(FogParameters.w, pow(saturate(distanceToCamera * FogParameters.y - FogParameters.x), max(FogParameters.z, EPSILON_DOT_CLAMP)));
-	float3 fogColor = lerp(ColorManagement::SRGBToWorking(FogNearColor.rgb), ColorManagement::SRGBToWorking(FogFarColor.rgb), fog);
+	float fog = SSPPSceneFog::Amount(distanceToCamera, FogParameters);
+	float3 fogColor = SSPPSceneFog::FogColor(fog, FogNearColor.rgb, FogFarColor.rgb);
 	float heightFog = 0;
 #	ifdef EXP_HEIGHT_FOG
 	if (SharedData::exponentialHeightFogSettings.enabled) {

@@ -151,6 +151,7 @@ public:
 	{
 		ID3D11ShaderResourceView* lights = directionalShadowLights ? directionalShadowLights->srv.get() : nullptr;
 		a_context->PSSetShaderResources(kDirectionalShadowLightsSlot, 1, &lights);
+		a_context->CSSetShaderResources(kDirectionalShadowLightsSlot, 1, &lights);
 	}
 
 	/** @brief Retains the engine's directional shadow array for later medium passes. */

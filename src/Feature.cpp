@@ -493,9 +493,15 @@ void Feature::ApplyPointLightColorOverrides(float3& a_color)
 	}
 }
 
+const std::vector<Feature*>& Feature::GetRenderPassValidationFeatures()
+{
+	static const std::vector<Feature*> validationFeatures = FilterFeatureList([](Feature* f) { return f->loaded && f->WantsRenderPassSkipHook() && f->RequiresEarlyRenderPassValidation(); });
+	return validationFeatures;
+}
+
 const std::vector<Feature*>& Feature::GetRenderPassSkipFeatures()
 {
-	static const std::vector<Feature*> skipFeatures = FilterFeatureList([](Feature* f) { return f->WantsRenderPassSkipHook(); });
+	static const std::vector<Feature*> skipFeatures = FilterFeatureList([](Feature* f) { return f->WantsRenderPassSkipHook() && !std::ranges::contains(GetRenderPassValidationFeatures(), f); });
 	return skipFeatures;
 }
 

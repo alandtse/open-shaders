@@ -345,6 +345,43 @@
             { "profile": "gs_5_0", "entry": "main", "defines": ["GSHADER"] },
             { "profile": "cs_5_0", "entry": "main", "defines": ["CONVERTCS"] }
         ],
+        "ScreenSpacePhysicalParticles/SmokeVolume/SmokeVolumeCS.hlsl": [
+            { "profile": "cs_5_0", "entry": "DensityMain", "defines": [] },
+            { "profile": "cs_5_0", "entry": "LightingMain", "defines": ["SMOKE_LIGHTING"] },
+            {
+                "profile": "cs_5_0",
+                "entry": "LightingMain",
+                "defines": [
+                    "SMOKE_LIGHTING",
+                    "LIGHT_LIMIT_FIX",
+                    "EFFECTS11",
+                    "SKYLIGHTING",
+                    "VOLUMETRIC_SHADOWS",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS"
+                ]
+            },
+            {
+                "profile": "cs_5_0",
+                "entry": "LightingMain",
+                "defines": [
+                    "SMOKE_LIGHTING",
+                    "LIGHT_LIMIT_FIX",
+                    "EFFECTS11",
+                    "IBL",
+                    "SKYLIGHTING",
+                    "EXP_HEIGHT_FOG",
+                    "PHYSICAL_SKY",
+                    "VOLUMETRIC_SHADOWS",
+                    "TERRAIN_SHADOWS",
+                    "CLOUD_SHADOWS"
+                ]
+            }
+        ],
+        "ScreenSpacePhysicalParticles/SmokeVolume/SmokeVolumeRender.hlsl": [
+            { "profile": "vs_5_0", "entry": "VSMain", "defines": ["VSHADER"] },
+            { "profile": "ps_5_0", "entry": "PSMain", "defines": ["PSHADER"] }
+        ],
         "ScreenSpacePhysicalParticles/ParticlePointLightCS.hlsl": [
             { "profile": "cs_5_0", "entry": "VisibleMain", "defines": [] },
             { "profile": "cs_5_0", "entry": "VisibleMain", "defines": ["LIGHT_LIMIT_FIX"] },

@@ -605,7 +605,7 @@ public:
 	 * @note AE alpha groups require the optional persistent pass list hook.
 	 */
 	virtual bool WantsRenderPassSkipHook() const { return false; }
-	/** @brief Run pass filters before particle observation when geometry may be stale. */
+	/** @brief Run this feature's pass filter before particle observation, because it rejects stale geometry. */
 	virtual bool RequiresEarlyRenderPassValidation() const { return false; }
 
 	/**
@@ -860,7 +860,10 @@ public:
 	/** @brief Runs registered post-shadow-map work before the early prepasses. */
 	static void ApplyPostShadowMapsHooks();
 
-	/** @brief The features that opted into ShouldSkipRenderPass() via WantsRenderPassSkipHook(), cached once; ForEachLoadedFeature skips unloaded ones. */
+	/** @brief The loaded features whose ShouldSkipRenderPass() has to run before anything reads the geometry, cached once. */
+	static const std::vector<Feature*>& GetRenderPassValidationFeatures();
+
+	/** @brief The other features that opted into ShouldSkipRenderPass() via WantsRenderPassSkipHook(), cached once; ForEachLoadedFeature skips unloaded ones. */
 	static const std::vector<Feature*>& GetRenderPassSkipFeatures();
 
 	/** @brief Cached features that opted into the shared grass hooks. */

@@ -5,6 +5,7 @@
 #include "Features/ScreenSpacePhysicalParticles/NativeParticles/NativeParticles.h"
 #include "Features/ScreenSpacePhysicalParticles/RadialDepthCubemap.h"
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
+#include "Features/ScreenSpacePhysicalParticles/SmokeVolume/SmokeVolume.h"
 #include "Profiler.h"
 #include "Utils/DevBenchUx.h"
 #include "Utils/Game.h"
@@ -125,6 +126,12 @@ void ScreenSpacePhysicalParticlesFeature::RegisterUxActions()
 			}
 			ParticleRuntime::GetSingleton().SetReorderInterval(static_cast<std::uint32_t>(interval));
 		});
+	FEATURE_COMMAND("tuneSmokeVolumes",
+		"Volumetric campfire smoke controls. Args: enabled (bool); session-only look values extinctionScale (0-20), noiseFrequency (0-1 per unit), erosion (0-1), churn (0-5), albedo (0-1), sunScatter (0-5), pointLightScatter (0-5), jitter (0-1 of a step), nearFadeDistance (0-500 units from the eye) and stepLimit (1-128 samples per ray).",
+		[](Feature*, const json& args) { ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().Tune(args); });
+	FEATURE_QUERY("smokeVolumes",
+		"Volumetric campfire smoke state: tracked fires with their live puff counts, world bounds and voxel sizes, volumes drawn last frame, shader failure and tuning.",
+		[](const Feature*, const json&) -> json { return ScreenSpacePhysicalParticles::SmokeVolumes::GetSingleton().Inspect(); });
 #ifdef DEVBENCH_BRIDGE_ENABLED
 	FEATURE_COMMAND("windExperiment",
 		"Session-only native particle wind diagnostics; read the samples with the windSamples query. Args: enabled (bool) starts or stops bounded modifier sampling, reset (bool) clears samples, directionalForce (bool) toggles the player-heading debug emitter that uses the field's DebugStrength, DebugRadius and DebugPitch settings. Never saves settings.",

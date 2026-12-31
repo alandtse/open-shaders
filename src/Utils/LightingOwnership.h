@@ -5,14 +5,15 @@
 
 namespace LightingOwnership
 {
-	/** @brief Keep particle observation first unless stale geometry needs validation before any reads. */
-	template <bool ValidateFirst, class Observe, class Filter>
-	bool ShouldSkipRenderPass(Observe&& observeParticles, Filter&& filterFeatures)
+	/** @brief Keep particle observation ahead of the features that hide a draw; only stale geometry is rejected before any reads. */
+	template <bool ValidateFirst, class Validate, class Observe, class Filter>
+	bool ShouldSkipRenderPass(Validate&& isStale, Observe&& observeParticles, Filter&& filterFeatures)
 	{
-		if constexpr (ValidateFirst)
-			return filterFeatures() || observeParticles();
-		else
-			return observeParticles() || filterFeatures();
+		if constexpr (ValidateFirst) {
+			if (isStale())
+				return true;
+		}
+		return observeParticles() || filterFeatures();
 	}
 
 	/// Ordinary owners expose a live load flag. Session-based owners supply a predicate.

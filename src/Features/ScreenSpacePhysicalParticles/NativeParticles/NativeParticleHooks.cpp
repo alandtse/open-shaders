@@ -1,4 +1,5 @@
 #include "Features/ScreenSpacePhysicalParticles/ScreenSpacePhysicalParticles.h"
+#include "Features/ScreenSpacePhysicalParticles/SmokeVolume/SmokeVolume.h"
 #include "Globals.h"
 #include "NativeParticles.h"
 #include "Utils/PerfUtils.h"
@@ -35,7 +36,7 @@ namespace ScreenSpacePhysicalParticles
 				               data->GetPSysRuntimeData().addedParticleCount != 0;
 			}
 			func(system, time);
-			if (!pendingBatch)
+			if (SmokeVolumes::GetSingleton().Observe(*system) || !pendingBatch)
 				return;
 			auto* data = system->GetParticlesRuntimeData().particleData.get();
 			if (data && data->GetParticlesRuntimeData().numVertices &&
