@@ -74,6 +74,14 @@ static RE::BSShadowLight* AsShadowLight(RE::BSLight* light)
 	return (light && light->IsShadowLight()) ? static_cast<RE::BSShadowLight*>(light) : nullptr;
 }
 
+/** @brief The editor ID of a reference's cell, or empty if it has none; the game answers with a placeholder then. */
+static std::string GetCellEditorId(const RE::TESObjectREFR* refr)
+{
+	const auto* cell = refr ? refr->GetParentCell() : nullptr;
+	const char* editorId = cell ? cell->GetFormEditorID() : nullptr;
+	return editorId && RE::TESForm::LookupByEditorID(editorId) == cell ? editorId : "";
+}
+
 /** @brief Schedules a console command on the task thread, optionally against a selected reference. */
 static void ScheduleConsoleCommand(std::string cmd, RE::TESObjectREFR* refr = nullptr)
 {
@@ -1627,10 +1635,7 @@ void LightEditor::DrawAddLightPopup()
 			// Entry type: what string to write into the filter list.
 			{
 				auto* refr = PickedRefr();
-				std::string cellEdid;
-				if (refr)
-					if (auto* cell = refr->GetParentCell())
-						cellEdid = cell->GetFormEditorID();
+				const std::string cellEdid = GetCellEditorId(refr);
 
 				ImGui::Text("%s", T(TKEY("filter_entry_type"), "Add as:"));
 				ImGui::SameLine();
@@ -1659,11 +1664,8 @@ void LightEditor::DrawAddLightPopup()
 				auto* refr = PickedRefr();
 
 				std::string entryStr;  // built from the chosen entry type
-				if (addFilterEntryType == 1) {
-					if (refr)
-						if (auto* cell = refr->GetParentCell())
-							entryStr = cell->GetFormEditorID();
-				}
+				if (addFilterEntryType == 1)
+					entryStr = GetCellEditorId(refr);
 				if (entryStr.empty())
 					entryStr = FormatOwnerFormEntry(refr);
 
