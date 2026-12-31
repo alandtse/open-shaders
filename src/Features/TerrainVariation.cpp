@@ -139,33 +139,32 @@ void TerrainVariation::ClearMeshTextureCache()
 	meshTextureGeneration.fetch_add(1, std::memory_order_release);
 }
 
-bool TerrainVariation::IsLandscapeDiffuseTexture(const RE::BSFixedString& a_name)
+bool TerrainVariation::IsLandscapeDiffuseTexture(const char* a_path)
 {
-	const auto key = a_name.c_str();
-	if (key == nullptr || *key == '\0') {
+	if (a_path == nullptr || *a_path == '\0') {
 		return false;
 	}
 
 	{
 		const std::shared_lock lock(meshTextureMutex);
-		if (auto it = meshTextureCache.find(key); it != meshTextureCache.end()) {
+		if (auto it = meshTextureCache.find(a_path); it != meshTextureCache.end()) {
 			return it->second;
 		}
 	}
 
 	const std::unique_lock lock(meshTextureMutex);
-	auto [it, inserted] = meshTextureCache.try_emplace(key, false);
+	auto [it, inserted] = meshTextureCache.try_emplace(a_path, false);
 	if (inserted) {
 		// Only cliff faces, mountain slabs and textures painted on the landscape surface qualify, so branches and
 		// roots sharing a landscape/ subfolder with a ground texture are left alone. A mesh copy of a ground
 		// texture in another landscape/ subfolder still matches by file name.
-		const auto canonical = CanonicaliseTexturePath(key);
+		const auto canonical = CanonicaliseTexturePath(a_path);
 		const auto fileName = GetFileName(canonical);
 		it->second = landscapeDiffusePaths.contains(canonical) ||
 		             (IsInLandscapeDirectory(canonical) && (IsCliffOrSlab(fileName) || landscapeDiffuseFileNames.contains(std::string(fileName))));
-		meshTextureKeepAlive.push_back(a_name);
+		meshTextureKeepAlive.emplace_back(a_path);
 		if (it->second) {
-			logger::debug("TerrainVariation: Mesh variation enabled for texture {}", key);
+			logger::debug("TerrainVariation: Mesh variation enabled for texture {}", a_path);
 		}
 	}
 
@@ -212,9 +211,12 @@ void TerrainVariation::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 	}
 
 	const char* key = baseTexture->name.c_str();
+	if (baseTexture->name.empty() && material->textureSet) {
+		key = material->textureSet->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse);
+	}
 	const uint32_t generation = meshTextureGeneration.load(std::memory_order_acquire);
 	if (key != lastMeshTextureKey || generation != lastMeshTextureGeneration) {
-		lastMeshTextureResult = IsLandscapeDiffuseTexture(baseTexture->name);
+		lastMeshTextureResult = IsLandscapeDiffuseTexture(key);
 		lastMeshTextureKey = key;
 		lastMeshTextureGeneration = generation;
 	}

@@ -70,7 +70,7 @@ public:
 	// Canonical diffuse paths of every land texture record, relative to textures/.
 	std::unordered_set<std::string> landscapeDiffusePaths;
 	std::unordered_set<std::string> landscapeDiffuseFileNames;
-	// Keyed on the interned BSFixedString pointer of a diffuse texture name.
+	// Keyed on the interned BSFixedString pointer of a diffuse texture path.
 	std::unordered_map<const char*, bool> meshTextureCache;
 	// Keeps every cached key interned so its pointer cannot be recycled.
 	std::vector<RE::BSFixedString> meshTextureKeepAlive;
@@ -81,10 +81,10 @@ public:
 
 	/**
 	 * @brief Matches landscape diffuse paths, landscape copies with a matching file name, cliff faces and mountain slabs, memoising the result.
-	 * @param a_name The interned diffuse texture name from the shader property.
+	 * @param a_path The interned diffuse texture path from the shader property or its texture set.
 	 * @return True if the texture qualifies for mesh stochastic variation.
 	 */
-	bool IsLandscapeDiffuseTexture(const RE::BSFixedString& a_name);
+	bool IsLandscapeDiffuseTexture(const char* a_path);
 	/** @brief Adds a texture set's diffuse path; true when it is new. Needs meshTextureMutex held exclusively. */
 	bool AddLandscapeDiffusePath(RE::BGSTextureSet* a_textureSet);
 	/** @brief Forgets every memoised match. Needs meshTextureMutex held exclusively. */
