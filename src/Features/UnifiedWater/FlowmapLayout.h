@@ -13,10 +13,10 @@ namespace WaterFlowmapLayout
 
 	/** @brief Bounds a single-cell DDS before decoding or allocating its texels. */
 	constexpr bool ValidSourceLayout(std::uint64_t width, std::uint64_t height, std::uint64_t depth,
-		std::uint64_t arraySize, std::uint64_t mipLevels, bool useMips) noexcept
+		std::uint64_t arraySize, std::uint64_t mipLevels) noexcept
 	{
 		return width == TexelsPerCell && height == TexelsPerCell && depth == 1 && arraySize == 1 &&
-		       mipLevels >= (useMips ? MipCount : 1) && mipLevels <= FullMipCount;
+		       mipLevels >= 1 && mipLevels <= FullMipCount;
 	}
 	constexpr std::int32_t MaxCells = 16384 / TexelsPerCell;
 
