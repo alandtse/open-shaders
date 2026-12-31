@@ -1631,6 +1631,7 @@ if(AIO_ZIP_TO_DIST)
         OUTPUT ${AIO_ZIP_STAMP} ${_aio_zip_cmds}
         DEPENDS
             PREPARE_AIO
+            ${CMAKE_CURRENT_BINARY_DIR}/prepare_aio.stamp
             ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
             ${_shadow_aio_outputs}
             ${CMAKE_SOURCE_DIR}/cmake/VerifyAioPayload.cmake
