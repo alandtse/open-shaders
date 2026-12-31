@@ -850,14 +850,14 @@ class ShaderCacheManifestTests(unittest.TestCase):
             builder.compile_unoptimized_permutations(self.cache, self.shaders, "SE", "fxc.exe", 1, self.config)
         # Both captured and configured pixel permutations need shadow-only and illumination variants.
         self.assertEqual(sorted(path.name for path in (self.cache / "Lighting").iterdir()),
-                         ["1-NativeLLF-Od.pso", "1-NativeLLF-RTGI-DXRDepth-Od.pso", "1.pso",
-                          "40000001-NativeLLF-Od.pso", "40000001-NativeLLF-RTGI-DXRDepth-Od.pso", "40000001.pso", "41000001.vso"])
+                         ["1-NativeLLF-Od.pso", "1-NativeLLF-RTGI-Owner-Od.pso", "1.pso",
+                          "40000001-NativeLLF-Od.pso", "40000001-NativeLLF-RTGI-Owner-Od.pso", "40000001.pso", "41000001.vso"])
         self.assertEqual(len(fxc.commands), 6)
         for command in fxc.commands:
             destination = Path(command[command.index("/Fo") + 1])
             self.assertIn("/Od", command)
-            self.assertEqual("/DRAYTRACED_ILLUMINATION=1" in command, destination.stem.endswith("-NativeLLF-RTGI-DXRDepth-Od"))
-            if destination.stem.endswith(("-NativeLLF-Od", "-NativeLLF-RTGI-DXRDepth-Od")):
+            self.assertEqual("/DRAYTRACED_ILLUMINATION=1" in command, destination.stem.endswith("-NativeLLF-RTGI-Owner-Od"))
+            if destination.stem.endswith(("-NativeLLF-Od", "-NativeLLF-RTGI-Owner-Od")):
                 self.assertIn("/DNATIVE_LLF=1", command)
                 self.assertIn("/DLIGHT_LIMIT_FIX", command)
             else:

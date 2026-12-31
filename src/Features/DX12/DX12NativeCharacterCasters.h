@@ -980,9 +980,9 @@ namespace DX12Native
 				surface = part.skin.illumination->Decode(stream.packedUVs, stream.attributeStride, true);
 			}
 			if (surface) {
-				if (part.casterOnly)
-					for (auto& material : surface->parts)
-						material.flags |= DX12::kIlluminationCasterOnly;
+				const auto flags = DX12::kIlluminationActorPart | (part.casterOnly ? DX12::kIlluminationCasterOnly : 0u);
+				for (auto& material : surface->parts)
+					material.flags |= flags;
 				if (!out.illumination)
 					out.illumination = std::make_shared<DX12::IlluminationCapture>();
 				out.illumination->Append(std::move(*surface), firstTriangle, firstVertex, uint32_t(out.vertices.size()) - firstVertex);

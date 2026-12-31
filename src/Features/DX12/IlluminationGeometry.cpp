@@ -182,6 +182,8 @@ namespace DX12Native
 				kHitNoResource, kHitNoResource, 0 };
 			if (source.physical)
 				part.addressFlags = source.physical->params.flags & (kPhysicalClampU | kPhysicalClampV);
+			if (!layer && !window)
+				part.flags |= source.DirectOwner(response != kHitNoResource);
 			if (authored) {
 				const auto& surface = source.physical;
 				hasThinSheet |= !layer && source.ThinSheet();

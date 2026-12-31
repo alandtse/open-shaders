@@ -208,8 +208,9 @@ namespace DirectLighting
 	}
 
 	/** @brief Opaque draws use the primary DXR pixel. Forward layers and the viewmodel sample the world volume. */
-	float4 SampleSurface(uint2 pixel, float3 cameraRelativePosition, float3 worldPosition, bool volumeOnly, out float3 sunTint)
+	float4 SampleSurface(uint2 pixel, float3 cameraRelativePosition, float3 worldPosition, bool volumeOnly, out float3 sunTint, out uint owner)
 	{
+		owner = 0u;
 		[branch] if (IsUnshadowed())
 		{
 			sunTint = 1.0;
@@ -226,7 +227,8 @@ namespace DirectLighting
 			{
 				const float4 traced = ScreenVisibility.Load(int4(pixel, kDirectScreenDistanceSlice, 0));
 #if defined(RAYTRACED_ILLUMINATION)
-				const float primary = traced.x + traced.y;
+				const float primary = traced.x;
+				owner = primary > 0 && isfinite(primary) ? uint(traced.y) : 0u;
 				sunTint = traced.z < 0 ? float3(-traced.z - kDirectTintTag, 1, traced.w) :
 					traced.w < 0 ? float3(traced.z, -traced.w - kDirectTintTag, 1) : float3(1, traced.zw);
 				if (primary > 0 && isfinite(primary))

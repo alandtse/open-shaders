@@ -103,6 +103,12 @@ namespace DX12Native
 		constexpr UINT kMaterialStart = kGeometryStart + kHitGeometrySlots;
 		constexpr UINT kMaterialViews = 3;
 
+		constexpr uint32_t TargetChannels(uint32_t active)
+		{
+			// GI already reserves the diffuse surface that carries AO in alpha.
+			return (active & kHitGI) ? active & ~kHitAO : active;
+		}
+
 		struct Targets
 		{
 			UINT width, height;
@@ -341,9 +347,7 @@ namespace DX12Native
 
 		Submission* Begin(UINT width, UINT height, bool guides, uint32_t active, bool materials)
 		{
-			// GI already reserves the diffuse surface that carries AO in alpha.
-			if (active & kHitGI)
-				active &= ~kHitAO;
+			active = TargetChannels(active);
 			if ((active && !rayPipeline.Ready(backend.d3d12Device, root)) || !prepare || (!active && !materialPipeline))
 				return nullptr;
 
@@ -787,6 +791,43 @@ namespace DX12Native
 		const auto completed = resources->traced.fence12->GetCompletedValue();
 		if (completed != UINT64_MAX)
 			resources->RetireCompleted(completed);
+	}
+
+	bool IlluminationPass::CanOwnDirect(const ShadowMaskFrame& primary, const DX12::IlluminationSettings& settings) const
+	{
+		if (!settings.direct.enabled || failed || !prepare || !controlView || !resources || !globals::game::graphicsState ||
+			primary.frame != globals::game::graphicsState->GetFrameCount())
+			return false;
+		const auto& scene = primary.scene;
+		if (!scene || !scene->scope || !scene->acceleration || !scene->inputs || !scene->illumination || !scene->illumination->directory ||
+			!primary.sceneAddress || !primary.receiverFence || !primary.readyValue || primary.readyValue == kUntrackedFenceValue ||
+			!primary.receiverDepth || !primary.materialHits || !primary.cutouts || !primary.cutouts->textures)
+			return false;
+
+		// A signaled submission with these targets already passed the shader checks in Begin.
+		// Calling rayPipeline.Ready here could start compilation during opaque drawing.
+		const auto& gpu = *resources;
+		if (!gpu.lastSubmission || gpu.lastSubmission == kUntrackedFenceValue || !gpu.prepare || !gpu.materialPipeline || !gpu.current)
+			return false;
+		const auto& targets = *gpu.current;
+		const DX12::IlluminationPlan plan(settings);
+		if (!targets.physical || targets.scope != scene->scope || targets.width != primary.width || targets.height != primary.height ||
+			(controlValues[0] & kHitSignals) != plan.active || targets.channels != TargetChannels(plan.active) ||
+			targets.requestedGuides != (plan.reconstruct != 0) || (targets.requestedGuides && !targets.distances))
+			return false;
+
+		// Begin can reclaim completed slots even when the frame's retirement pass ran earlier.
+		const auto completed = gpu.traced.fence12->GetCompletedValue();
+		if (completed == UINT64_MAX ||
+			std::ranges::none_of(gpu.submissions, [completed](const auto& slot) { return slot.completion <= completed; }))
+			return false;
+
+		const auto& renderer = NativeLLF::GetRenderer();
+		const auto inventory = renderer.DirectInventory(primary.frame);
+		if (!inventory || inventory->scope != scene->scope || inventory->sources.size() != inventory->raster.size())
+			return false;
+		const auto count = inventory->raster.size();
+		return count == renderer.GetCommonBufferData().ClusteredLightCount && TracedLampCount(inventory->sources.size(), count) == count;
 	}
 
 	bool IlluminationPass::Submit(const GraphicsBackend& backend, const IlluminationInputs& inputs, const DX12::IlluminationSettings& settings,

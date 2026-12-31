@@ -12,6 +12,7 @@
 #include "DX12Control.h"
 #include "DX12ControlMode.h"
 #include "DX12Resources.h"
+#include "Deferred.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "Menu/ThemeManager.h"
@@ -1532,7 +1533,13 @@ void DX12NativeScene::TraceDirectLighting(uint32_t frame, bool worldConsumer)
 	if (early && worldConsumer && backend && boundCurrent && boundCurrent->frame == frame &&
 		attemptedReceiverValue != boundCurrent->readyValue) {
 		attemptedReceiverValue = boundCurrent->readyValue;
-		if (directLighting.Submit(*backend, boundCurrent, direct)) {
+		// Do not trigger synchronous shader compilation here. Let the first successful
+		// composite warm the matching interior or exterior variant before handing off.
+		const bool compositeReady = globals::deferred &&
+		                            (Util::IsInterior() ? globals::deferred->mainCompositeInteriorCS.get() : globals::deferred->mainCompositeCS.get());
+		const bool canOwnDirect = compositeReady && IlluminationDepth() && illumination.CanOwnDirect(*boundCurrent, frameIllumination);
+		TracyPlot("DX12.Illumination.DirectHandoffReady", int64_t(canOwnDirect));
+		if (directLighting.Submit(*backend, boundCurrent, direct, canOwnDirect)) {
 			directReceiverValue = attemptedReceiverValue;
 			TracyPlot("DX12.Illumination.LateDirect", int64_t(0));
 		} else if (FAILED(backend->d3d11Context->Wait(boundCurrent->lightVisibilityFence.get(), boundCurrent->readyValue))) {

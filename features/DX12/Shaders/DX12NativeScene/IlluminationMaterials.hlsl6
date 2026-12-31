@@ -224,10 +224,15 @@ void main(uint3 id : SV_DispatchThreadID)
 	float4 visibility = 0, sun = 0;
 	float3 reason = float3(1, 0, 1);
 	bool authored = false;
-	[branch] if (PhysicalPlanes && water.w == 0) {
+	[branch] if (PhysicalPlanes)
 		visibility = Receivers[lighting];
+	const bool handedOff = visibility.w == RaytracedIllumination::kDirectHandoff;
+	const bool resolveLighting = PhysicalPlanes && (water.w == 0 || handedOff);
+	[branch] if (resolveLighting) {
 		sun = Receivers[spec];
 		Receivers[lighting] = 0;
+		if (water.w != 0)
+			diffuse = Receivers[outgoing].rgb;
 		[branch] if (HasNativeMaterials)
 			authored = PrimaryMaterial(p, record, position, normal, moving, distanceToEye, diffuse, raw.z, lobe, sun.w, frame, material, reason);
 		[branch] if (authored) {
@@ -252,15 +257,37 @@ void main(uint3 id : SV_DispatchThreadID)
 		water.xy = float2(weight, resolveOpaque ? (moving ? marker : -marker) : float(moving));
 		Receivers[w] = water;
 	}
-	[branch] if (PhysicalPlanes && water.w == 0) {
-		// Skin keeps its raster scattering pass. The material still guides secondary rays.
-		if (authored && HasDirectInventory && visibility.w < 0 && sun.w >= 0 && !(material.flags & kPhysicalSkin)) {
-			const float3 ambient = MaterialAmbient(material, energy, frame.v, 1 - weight);
+	[branch] if (resolveLighting) {
+		// Atlas residency can change after the opaque draw. Rebuild only the skipped direct
+		// term from the G-buffer in that case, preserving raster ambient and emission.
+		const bool fallback = handedOff && !authored;
+		[branch] if (fallback) {
+			frame = (SurfaceFrame)0;
+			frame.primary = true;
+			frame.moving = moving;
+			frame.world = position + CameraAdjust.xyz;
+			frame.distanceToEye = distanceToEye;
+			frame.n = normal;
+			frame.v = -ViewRay(p);
+			material = (PhysicalSurface)0;
+			material.base = saturate(diffuse);
+			material.normal = material.coatNormal = normal;
+			material.rmaos = float4(max(kMinimumRoughness, 1 - saturate(raw.z)), 0, 1, kNeutralF0);
+			material.front = 1;
+			energy = ResolveEnergy(material, frame.v);
+		}
+		// Skin keeps its raster scattering pass. Its material still guides secondary rays.
+		if ((authored || fallback) && HasDirectInventory && visibility.w < 0 && sun.w >= 0 && !(material.flags & kPhysicalSkin)) {
+			const float3 ambient = MaterialAmbient(material, energy, frame.v, water.w == 0 ? 1 - weight : 1);
 			const float3 direct = PrimaryLighting(frame, material, energy, visibility.rgb, sun.rgb);
-			const float3 value = direct + ambient + material.emission;
+			const float4 prior = Receivers[outgoing];
+			const float3 base = fallback && water.w == 0 ? prior.rgb : ambient + material.emission;
+			const float3 value = direct + base;
 			if (all(isfinite(value))) {
-				Receivers[outgoing] = float4(clamp(value, 0, 65504.0f), Receivers[outgoing].a);
-				Receivers[lighting] = float4(max(ambient, 0), RaytracedIllumination::kPhysicalLighting);
+				Receivers[outgoing] = float4(clamp(value, 0, 65504.0f), prior.a);
+				Receivers[lighting] = fallback ?
+					float4(clamp(direct, 0, 65504.0f), RaytracedIllumination::kAddDirect) :
+					float4(max(ambient, 0), RaytracedIllumination::kPhysicalLighting);
 			}
 		}
 		const uint preview = RadianceCache[uint3(1, kIlluminationCacheSide, 3)];

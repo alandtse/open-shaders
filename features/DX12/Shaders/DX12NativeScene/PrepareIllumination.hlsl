@@ -243,32 +243,42 @@ float RoomShare(float2 motion, float2 roomMotion, float2 extent)
 				const float3 radiance = needRadiance ? (Color::SceneGammaToLinear(PreExposure::Decode(MainTexture[pixel])) + PreExposure::Decode(OpaqueSpecular[pixel])) : 0;
 				const float3 lobe = (controls.x & (kHitReflection | kMaterialControl)) ? clamp(ReflectanceTexture[pixel], 0, 65504.0f) : 0;
 				const float peak = RaytracedIllumination::PeakChannel(lobe);
-				// Cleared G-buffer channels contain no material. Depth disagreement alone never rejects a hit.
-				if ((any(encoded != 0) || any(OpaqueAlbedo[pixel] != 0)) &&
+				// Keep the DXR distance but never paint a displaced actor's material onto the room or vice versa.
+				const float mask = OpaqueMasks[pixel].y;
+				const bool mismatch = IlluminationActorMismatch(mask);
+				const bool owned = IlluminationDirectOwned(mask);
+				if (!mismatch && (owned || any(encoded != 0) || any(OpaqueAlbedo[pixel] != 0)) &&
 					all(isfinite(radiance)) && all(isfinite(encoded)) && isfinite(peak)) {
 					outgoing.rgb = clamp(radiance, 0, 32.0f);
 					surface = float4(encoded, peak);
 					if (layers >= kIlluminationRRInputLayers) {
 						motion.xy = MotionTexture[pixel];
-						if (water.w == 0) {
-							// Preserve the authored lobe, including PBR coats, wetness, eyes and hair.
-							water.xy = lobe.rg;
-							surface.w = lobe.b;
+						if (water.w == 0 || owned) {
+							if (water.w == 0) {
+								water.xy = lobe.rg;
+								surface.w = lobe.b;
+							}
 							const float skinAO = OpaqueMasks[pixel].x > 0 ? 1 - OpaqueMasks2[pixel].x : 1;
 							const float3 inputAlbedo = OpaqueAlbedo[pixel] * skinAO;
-							float overlay = OpaqueMasks[pixel].y;
+							float overlay = owned ? mask - kIlluminationOwnedOffset : mask;
 							if (overlay >= kIlluminationVegetationMask && overlay <= kIlluminationVegetationMask + 1)
 								overlay -= kIlluminationVegetationMask - kIlluminationDryMask;
 							const bool marked = overlay >= kIlluminationDryMask && overlay <= kIlluminationBloodMask + 1;
-							waterMotion = float4(marked ? Color::PBRMaterialToLinear(inputAlbedo) : Color::IrradianceToLinear(inputAlbedo), 1);
+							const float3 base = marked ? Color::PBRMaterialToLinear(inputAlbedo) : Color::IrradianceToLinear(inputAlbedo);
+							// A water plane needs its own motion guide. Carry the solid's base in the pending radiance instead.
+							if (water.w == 0)
+								waterMotion = float4(base, 1);
+							else
+								outgoing.rgb = base;
 							if (layers >= kIlluminationMaterialLayers) {
 								const bool extended = overlay >= kIlluminationExtendedMask && overlay <= kIlluminationExtendedBloodMask + 1;
 								specular.w = OpaqueMasks[pixel].x > 0 ? -1 : (marked || extended ? overlay : 0);
 								[branch] if (DirectLighting::IsActive()) {
 									float3 sunTint;
-									const float4 vis = DirectLighting::SampleSurface(pixel, position - eye, position + PrimaryAdjust.xyz, false, sunTint);
+									uint owner;
+									const float4 vis = DirectLighting::SampleSurface(pixel, position - eye, position + PrimaryAdjust.xyz, false, sunTint, owner);
 									specular.xyz = saturate(sunTint * vis.w);
-									lighting = float4(saturate(vis.rgb), -1);
+									lighting = float4(saturate(vis.rgb), owned ? RaytracedIllumination::kDirectHandoff : RaytracedIllumination::kDirectVisibility);
 								}
 							}
 						}

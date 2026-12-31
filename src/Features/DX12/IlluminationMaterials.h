@@ -11,6 +11,7 @@
 #include "RE/N/NiSourceTexture.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/Game.h"
 #include "Utils/Logging.h"
 #include "Utils/MathUtils.h"
 
@@ -68,7 +69,8 @@ namespace DX12
 			return;
 		auto& flags = state->permutationData.ExtraFeatureDescriptor;
 		flags &= ~(kIlluminationIce | kIlluminationSnow | kIlluminationProjectedSnow | kIlluminationShoreWave | kIlluminationCurvedShore |
-				   kIlluminationFire | kIlluminationCandle | kIlluminationPhysicalDraw | kIlluminationPhysicalLayerMask);
+				   kIlluminationFire | kIlluminationCandle | kIlluminationPhysicalDraw | kIlluminationPhysicalLayerMask |
+				   kIlluminationActorDraw | kIlluminationOpaqueDraw);
 		if (!pass || !pass->shader || !pass->geometry || !pass->shaderProperty)
 			return;
 		const auto type = pass->shader->shaderType.get();
@@ -89,16 +91,16 @@ namespace DX12
 		if (!IsIlluminationWorldDraw(*state))
 			return;
 		if (runtime.skinInstance) {
-			const bool foam = effect;
 			const auto* parent = pass->geometry->parent;
-			if (!parent || !parent->parent)
+			const auto* root = parent ? parent->parent : nullptr;
+			const auto wave = root ? IlluminationShoreWave(pass->geometry->name, parent->name, root->name, effect) : 0u;
+			if (wave) {
+				if (CanReplaceShoreWave(*state, *root) && shore.Capture(*root, wave))
+					flags |= wave;
 				return;
-			const auto* root = parent->parent;
-			const auto wave = IlluminationShoreWave(pass->geometry->name, parent->name, root->name, foam);
-			if (!wave || !CanReplaceShoreWave(*state, *root) || !shore.Capture(*root, wave))
+			}
+			if (effect)
 				return;
-			flags |= wave;
-			return;
 		}
 		if (runtime.shaderProperty.get() != property)
 			return;
@@ -118,15 +120,31 @@ namespace DX12
 				flags |= flame;
 			return;
 		}
-		if (!DX12Native::IsLightingProperty(property, true) ||
-			property->flags.any(Flag::kMultiTextureLandscape, Flag::kLODLandscape, Flag::kDecal, Flag::kDynamicDecal, Flag::kSkinned, Flag::kFace, Flag::kFaceGenRGBTint))
+		if (!DX12Native::IsLightingProperty(property, true) || property->flags.any(Flag::kDecal, Flag::kDynamicDecal))
+			return;
+		// Only solid depth writers can hand their lighting to a matching camera hit.
+		const auto& alpha = runtime.alphaProperty;
+		const auto* lighting = static_cast<const RE::BSLightingShaderProperty*>(property);
+		const auto* material = lighting->material && lighting->material->GetType() == RE::BSShaderMaterial::Type::kLighting ?
+		                           static_cast<const RE::BSLightingShaderMaterialBase*>(lighting->material) : nullptr;
+		if (material && material->materialAlpha >= 0.999f && lighting->alpha >= 0.999f &&
+			property->flags.all(Flag::kZBufferWrite, Flag::kZBufferTest) &&
+			!property->flags.any(Flag::kRefraction, Flag::kTempRefraction, Flag::kPremultAlpha, Flag::kSoftEffect,
+				Flag::kScreendoorAlphaFade, Flag::kBillboard, Flag::kMenuScreen) &&
+			(!alpha || (!alpha->GetAlphaBlending() && !alpha->GetAlphaTesting())))
+			flags |= kIlluminationOpaqueDraw;
+		if (property->flags.any(Flag::kMultiTextureLandscape, Flag::kLODLandscape))
+			return;
+		// Attached weapons and rigid armor can share their materials with loose world objects.
+		if ((flags & kIlluminationOpaqueDraw) && (runtime.skinInstance || Util::FindSceneOwner(pass->geometry, true)))
+			flags |= kIlluminationActorDraw;
+		if (runtime.skinInstance || property->flags.any(Flag::kSkinned, Flag::kFace, Flag::kFaceGenRGBTint))
 			return;
 		if (IlluminationProjectedSnow(uint64_t(property->flags.underlying()), property->flags.any(Flag::kProjectedUV)))
 			flags |= kIlluminationProjectedSnow;
-		const auto* material = property->material;
-		if (!material || material->GetType() != RE::BSShaderMaterial::Type::kLighting)
+		if (!material)
 			return;
-		const auto& texture = static_cast<const RE::BSLightingShaderMaterialBase*>(material)->diffuseTexture;
+		const auto& texture = material->diffuseTexture;
 		if (const auto* path = texture ? texture->name.c_str() : nullptr)
 			flags |= IlluminationSurface(path);
 	}

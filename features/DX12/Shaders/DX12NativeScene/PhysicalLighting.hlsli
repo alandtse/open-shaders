@@ -85,6 +85,8 @@ float3 PrimaryLighting(SurfaceFrame f, PhysicalSurface m, SurfaceEnergy e, float
 	float3 value = 0;
 	if (any(directional > 0) && any(sunVisibility > 0))
 		value += PhysicalDirect(m, e, f, sun, 0, micro, true) * directional * sunVisibility;
+	[branch] if (!any(lampVisibility > 0) || !LightCount)
+		return value;
 	PhysicalLamps lamps = GatherSurfaceLights(f.world);
 	float3 direct = 0;
 	[loop] for (uint i = 0; i < lamps.count; ++i) {

@@ -75,6 +75,8 @@ namespace DX12Native
 		void Reset();
 		/** @brief Release finished submissions before the shadow caster pool picks its next slot. */
 		void RetireCompleted();
+		/** @brief Check whether the prepared physical pass can take direct lighting without reserving a slot or waiting. */
+		[[nodiscard]] bool CanOwnDirect(const ShadowMaskFrame& primary, const DX12::IlluminationSettings& settings) const;
 		/** @brief Queue the opaque receiver snapshot and the DXR pass. */
 		bool Submit(const GraphicsBackend&, const IlluminationInputs&, const DX12::IlluminationSettings&,
 			std::shared_ptr<const TopLevel>, std::shared_ptr<const CharacterCasterFrame>);

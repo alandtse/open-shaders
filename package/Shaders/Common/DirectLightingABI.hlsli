@@ -36,7 +36,12 @@ namespace DX12Native
 		                                              80.0f;
 	}
 	DIRECT_UINT kDirectScreenVisibilitySlice = 0u;
-	// XY carry distance and its rounding residual. ZW omit the normalized tint's unit channel.
+	// X indicates a hit, Y holds current primary ownership, ZW omit the tint's unit channel.
+	// ReceiverDepth retains the full radial distance independently of the visibility filter.
+	DIRECT_UINT kDirectPhysicalOwner = 1u;
+	DIRECT_UINT kDirectExtendedOwner = 2u;
+	DIRECT_UINT kDirectActorPart = 4u;
+	DIRECT_UINT kDirectKnownPart = 8u;
 	DIRECT_UINT kDirectScreenDistanceSlice = 1u;
 	DIRECT_UINT kDirectScreenSlices = 2u;
 	DIRECT_FLOAT kDirectTintTag = 1.0f;

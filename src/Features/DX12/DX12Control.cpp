@@ -30,7 +30,7 @@
 
 namespace
 {
-	constexpr std::string_view kIlluminationCacheSuffix = "-NativeLLF-RTGI-DXRDepth";
+	constexpr std::string_view kIlluminationCacheSuffix = "-NativeLLF-RTGI-Owner";
 
 	struct RestoreWater
 	{
@@ -256,7 +256,8 @@ void DX12Control::DrawIlluminationSettings()
 		return edited;
 	};
 
-	const auto reconstruction = [&](DX12::ReconstructionMode& mode, DX12::NativeFilterSettings& native, const DX12::NativeFilterSettings& defaults) {
+	const auto reconstruction = [&](DX12::ReconstructionMode& mode, DX12::NativeFilterSettings& native,
+									const DX12::NativeFilterSettings& defaults, uint32_t maxFrames = DX12::NativeFilterSettings::kFrames.maximum) {
 		const char* choices[]{
 			T("menu.dx12.illumination.reconstruction_off", "Off"),
 			T("menu.dx12.illumination.performance", "Performance"),
@@ -272,7 +273,7 @@ void DX12Control::DrawIlluminationSettings()
 			const char* framesLabel = T("menu.dx12.illumination.native_frames", "History limit (samples)");
 			fitSlider(framesLabel);
 			int frames = static_cast<int>(native.historyFrames);
-			if (ImGui::SliderInt(framesLabel, &frames, native.kFrames.minimum, static_cast<int>(defaults.historyFrames), "%d", ImGuiSliderFlags_AlwaysClamp)) {
+			if (ImGui::SliderInt(framesLabel, &frames, native.kFrames.minimum, static_cast<int>(maxFrames), "%d", ImGuiSliderFlags_AlwaysClamp)) {
 				native.historyFrames = static_cast<uint32_t>(frames);
 				edited = true;
 			}
@@ -292,10 +293,11 @@ void DX12Control::DrawIlluminationSettings()
 	};
 
 	const auto indirect = [&](const char* id, DX12::IlluminationSampling& signal, DX12::ReconstructionMode& mode,
-							  DX12::NativeFilterSettings& native, const DX12::NativeFilterSettings& defaults) {
+							  DX12::NativeFilterSettings& native, const DX12::NativeFilterSettings& defaults,
+							  uint32_t maxFrames = DX12::NativeFilterSettings::kFrames.maximum) {
 		ImGui::PushID(id);
 		bool edited = sampling(signal);
-		edited |= reconstruction(mode, native, defaults);
+		edited |= reconstruction(mode, native, defaults, maxFrames);
 		ImGui::PopID();
 		return edited;
 	};
@@ -394,7 +396,7 @@ void DX12Control::DrawIlluminationSettings()
 		ImGui::EndDisabled();
 
 		if (values.occlusion == DX12::AmbientOcclusion::RayTraced)
-			changed |= indirect("Occlusion", values.aoTrace, values.aoMode, values.aoNative, values.kDiffuseNative);
+			changed |= indirect("Occlusion", values.aoTrace, values.aoMode, values.aoNative, values.kAONative);
 		Util::EndPillTabItem();
 	}
 	if (Util::BeginPillTabItem(T("menu.dx12.illumination.reflections", "Reflections"))) {
@@ -410,7 +412,8 @@ void DX12Control::DrawIlluminationSettings()
 		Util::HoverTip(T("menu.dx12.illumination.max_roughness_tip", "Lower this to trace reflections only on smoother opaque surfaces."));
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.offscreen_reflections", "Offscreen reflections"), &values.offscreenReflections,
 			T("menu.dx12.illumination.offscreen_reflections_tip", "Sample offscreen materials, including normals, emission and physical highlights, at reduced detail."));
-		changed |= indirect("Reflections", values.reflectionTrace, values.reflectionMode, values.reflectionNative, values.kReflectionNative);
+		changed |= indirect("Reflections", values.reflectionTrace, values.reflectionMode, values.reflectionNative, values.kReflectionNative,
+			DX12::NativeFilterSettings::kReflectionFrames);
 		ImGui::BeginDisabled(values.reflectionMode == DX12::ReconstructionMode::Off);
 		changed |= Util::CheckboxTip(T("menu.dx12.illumination.edge_glow", "Soften isolated highlights into a glow"), &values.reflectionEdgeGlow,
 			T("menu.dx12.illumination.edge_glow_tip", "Convert isolated reflection spikes into a softer glow while keeping their color. Available with Performance and Native reconstruction."));
@@ -419,7 +422,7 @@ void DX12Control::DrawIlluminationSettings()
 		Util::HoverTip(T("menu.dx12.illumination.water_tip", "Water shares the reflection sampling and denoiser choice. Its history is limited to two samples to follow waves."));
 		ImGui::BeginDisabled(!values.waterReflections);
 		if (slider(T("menu.dx12.illumination.water_strength", "Water reflection strength"), values.waterReflectionStrength, values.kRoughness, "%.2f")) {
-			values.waterReflectionStrength = Util::QuantizeFloat(values.waterReflectionStrength, values.kReflectionStep);
+			values.QuantizeWaterStrength();
 			changed = true;
 		}
 		Util::HoverTip(T("menu.dx12.illumination.water_strength_tip", "0.00 disables reflections. 1.00 makes water a mirror."));
@@ -522,7 +525,7 @@ std::string_view DX12Control::GetPixelShaderCacheSuffix(RE::BSShader::Type a_typ
 	if (!loaded || !HasShaderDefine(a_type))
 		return {};
 	if (ExecutesRaytracedIllumination())
-		return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-RTGI-DXRDepth-Od" : kIlluminationCacheSuffix;
+		return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-RTGI-Owner-Od" : kIlluminationCacheSuffix;
 	return a_type == RE::BSShader::Type::Lighting ? "-NativeLLF-Od" : "-NativeLLF";
 }
 

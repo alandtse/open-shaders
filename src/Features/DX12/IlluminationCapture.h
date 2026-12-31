@@ -84,6 +84,22 @@ namespace DX12
 			       (physical->params.flags & (DX12Native::kPhysicalThin | DX12Native::kPhysicalFoliage)) != 0;
 		}
 
+		/** @brief Classify the opaque part once so visibility need not fetch the physical record per pixel. */
+		[[nodiscard]] uint32_t DirectOwner(bool responseAvailable) const
+		{
+			using namespace DX12Native;
+			if (layers || alphaCutoff || (flags & (kIlluminationTranslucent | kIlluminationGlass | kIlluminationCasterOnly)))
+				return 0;
+			const auto features = physical ? physical->params.flags : 0u;
+			if (features & (kPhysicalSkin | kPhysicalHair | kPhysicalDecal | kPhysicalFoliage | kPhysicalThin | kPhysicalSubsurface))
+				return 0;
+			if (features & (kPhysicalParallax | kPhysicalComplex))
+				return kIlluminationExtendedPart;
+			const bool authored = (features & (kPhysicalMarked | kPhysicalProjected)) &&
+			                      (features & (kPhysicalCoat | kPhysicalFuzz | kPhysicalGlint | kPhysicalProjected));
+			return responseAvailable || authored ? kIlluminationPhysicalPart : 0u;
+		}
+
 		[[nodiscard]] size_t ExtraBytes() const;
 		bool operator==(const IlluminationPart& other) const;
 	};

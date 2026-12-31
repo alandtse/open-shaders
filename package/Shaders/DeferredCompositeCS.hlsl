@@ -36,6 +36,7 @@ Texture2D<float3> ReflectanceTexture : register(t5);
 #endif
 
 #if defined(RAYTRACED_ILLUMINATION)
+#	include "Common/IlluminationMaterialFlags.hlsli"
 #	include "Common/ResolveIllumination.hlsli"
 #endif
 
@@ -159,7 +160,8 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	const uint4 receiverControls = RaytracedIllumination::Controls[uint2(0, 0)];
 	const uint primaryBits = RaytracedIllumination::PrimaryDepth.Load(int3(dispatchID.xy, 0));
 	const float receiverDepth = RaytracedIllumination::PrimaryDistance(primaryBits);
-	const bool hasMaterial = any(normalGlossiness != 0) || any(albedo != 0);
+	const bool hasMaterial = IlluminationDirectOwned(rasterMasks.y) || any(normalGlossiness != 0) || any(albedo != 0);
+	const bool actorMismatch = IlluminationActorMismatch(rasterMasks.y);
 	const bool primaryHit = receiverDepth > 0 && hasMaterial;
 	uint2 primarySize;
 	RaytracedIllumination::PrimaryDepth.GetDimensions(primarySize.x, primarySize.y);
@@ -259,11 +261,11 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	float3 nativeDiffuse = 0;
 	bool nativeResponse = false;
 	bool physicalLighting = false;
-	bool ambientOnly = !primaryHit;
+	bool ambientOnly = !primaryHit || actorMismatch;
 	bool validReceiver = false;
 	float3 physicalAmbient = 0;
 	float4 materialPreview = 0;
-	[branch] if (primaryHit && (receiverControls.x & (kHitSignals | kMaterialControl))) {
+	[branch] if (primaryHit && !actorMismatch && (receiverControls.x & (kHitSignals | kMaterialControl))) {
 		const float4 surface = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kSurface, 0));
 		const float4 water = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kWater, 0));
 		validReceiver = any(surface.xyz != 0) && surface.w != RaytracedIllumination::kMissingSurface;
@@ -275,21 +277,6 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 				response = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kWaterMotionDepth, 0));
 				nativeDiffuse = response.rgb;
 			}
-			[branch] if (nativeResponse && (receiverControls.x & kMaterialControl)) {
-				uint width, height, layers;
-				RaytracedIllumination::Receivers.GetDimensions(width, height, layers);
-				[branch] if (layers >= kIlluminationMaterialLayers) {
-					const float4 resolved = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kMaterialLighting, 0));
-					physicalLighting = resolved.w == RaytracedIllumination::kPhysicalLighting;
-					if (physicalLighting) {
-						color = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kRadiance, 0)).rgb;
-						physicalAmbient = resolved.rgb;
-						normalWS = surface.xyz;
-					}
-					if (resolved.w == RaytracedIllumination::kMaterialPreview)
-						materialPreview = resolved;
-				}
-			}
 			if ((receiverControls.x & kHitReflection) && surface.w >= 0 && water.x > 0) {
 				rayGloss = surface.w;
 				reflectionWeight = water.x;
@@ -299,6 +286,23 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 				} else {
 					rayReflectance = ReflectanceTexture[dispatchID.xy] * reflectionWeight;
 				}
+			}
+		}
+		[branch] if ((receiverControls.x & kMaterialControl) && (nativeResponse || water.w != 0)) {
+			uint width, height, layers;
+			RaytracedIllumination::Receivers.GetDimensions(width, height, layers);
+			[branch] if (layers >= kIlluminationMaterialLayers) {
+				const float4 resolved = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kMaterialLighting, 0));
+				physicalLighting = resolved.w == RaytracedIllumination::kPhysicalLighting;
+				if (physicalLighting) {
+					color = RaytracedIllumination::Receivers.Load(int4(dispatchID.xy, RaytracedIllumination::kRadiance, 0)).rgb;
+					physicalAmbient = resolved.rgb;
+					normalWS = surface.xyz;
+				}
+				if (resolved.w == RaytracedIllumination::kAddDirect)
+					color += resolved.rgb;
+				if (resolved.w == RaytracedIllumination::kMaterialPreview)
+					materialPreview = resolved;
 			}
 		}
 	}
@@ -317,7 +321,7 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 		const uint signals = (receiverControls.x & (kHitGI | kHitAO)) | (reflectionWeight > 0 ? kHitReflection : 0u);
 		[branch] if (validReceiver && signals)
 			light = RaytracedIllumination::Resolve(dispatchID.xy, normalWS, rayGloss, receiverDepth, signals, receiverControls.w);
-		[branch] if ((receiverControls.z & kHitScreenAO) && primaryHit) {
+		[branch] if ((receiverControls.z & kHitScreenAO) && primaryHit && !actorMismatch) {
 			const float radius = max(1u, (receiverControls.z >> kHitAORadiusShift) & kHitAOQuantization);
 			const float strength = float(receiverControls.z >> kHitAOStrengthShift) / kHitAOQuantization;
 			light.occlusion = strength * RaytracedIllumination::ScreenOcclusion(int2(dispatchID.xy), positionWS.xyz, normalWS, radius, eye, primaryExtent);

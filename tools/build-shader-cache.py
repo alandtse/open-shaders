@@ -1179,7 +1179,7 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
 
 
 NATIVE_LLF_CACHE_SUFFIX = "-NativeLLF-Od"
-ILLUMINATION_CACHE_SUFFIX = "-NativeLLF-RTGI-DXRDepth-Od"
+ILLUMINATION_CACHE_SUFFIX = "-NativeLLF-RTGI-Owner-Od"
 
 
 def native_llf_cache_path(relative: str, illumination: bool = False) -> str:

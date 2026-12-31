@@ -1179,6 +1179,15 @@ float3 GetWorldMapBaseColor(float3 originalBaseColor, float3 rawBaseColor, float
 #		define ILLUMINATION_WINTER
 #		include "Common/IlluminationWinter.hlsli"
 #	endif
+#	if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX) && defined(DEFERRED) && !defined(LOD) && !defined(EM_VT_BAKE)
+#		define ILLUMINATION_PRIMARY_RECEIVER
+// Skinned armor can still be an opaque receiver.
+#		if !defined(SKIN) && !defined(EYE) && !defined(HAIR) && !defined(FUR_SHELLS) && !defined(TREE_ANIM) && !defined(LANDSCAPE) && !defined(LODLANDSCAPE) && \
+			!defined(TRUE_PBR) && !defined(PBR_MATO) && !defined(DO_ALPHA_TEST) && !defined(DEPTH_WRITE_DECALS) && !defined(ANISO_LIGHTING) && \
+			!defined(MULTI_LAYER_PARALLAX) && !defined(PROJECTED_UV) && !defined(SPARKLE)
+#			define ILLUMINATION_DIRECT_RECEIVER
+#		endif
+#	endif
 #	ifdef SSPP_ACTOR_COATINGS
 #		include "ScreenSpacePhysicalParticles/Actors/ActorCoatingMaterial.hlsli"
 #	endif
@@ -2976,6 +2985,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif  // WORLD_MAP
 
 	float3 localShadowPosition = input.WorldPosition.xyz;
+#	if defined(ILLUMINATION_DIRECT_RECEIVER)
+	bool terrainContact = false;
+#	endif
 #	if defined(EM_TERRAIN_VT_OBJECTS)
 	// The last units above the ground (LAND heights) take the ground's material from the terrain virtual texture, so
 	// the contact shows no seam; noise makes the edge wander rather than trace a contour line.
@@ -3014,6 +3026,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 				const float blend = (1.0 - smoothstep(0.0, band, aboveGround + relief * band * 0.5)) * (ground.hit ? ground.albedo.a : 0.0);
 				[branch] if (blend > 0.0)
 				{
+#		if defined(ILLUMINATION_DIRECT_RECEIVER)
+					terrainContact = true;
+#		endif
 #		if defined(PBR_MATO)
 					// Terrain covers both layers. Normalize its share of the base before the final projection blend.
 					projection.weight *= 1.0 - blend;
@@ -3062,6 +3077,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		const float buriedDepth = max(pixelDepth - visibleDepth - depthStep, 0.0);
 		[branch] if (buriedDepth > 0.0)
 		{
+#		if defined(ILLUMINATION_DIRECT_RECEIVER)
+			terrainContact = true;
+#		endif
 			const float normalBlend = saturate(buriedDepth / TerrainBlending::ObjectNormalBlendDepth);
 			const float3 blendedNormal = lerp(worldNormal, float3(0, 0, 1), normalBlend);
 			worldNormal = dot(blendedNormal, blendedNormal) > TerrainBlending::MinimumBlendedNormalLengthSquared ? normalize(blendedNormal) : float3(0, 0, 1);
@@ -3940,11 +3958,6 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float3 worldPositionOffset = SharedData::GetWorldEyePosition(eyeIndex);
 #	endif
 
-	// Apply world shadow (terrain shadows, cloud shadows) directly to light color
-	if (inWorld || inReflection) {
-		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, worldPositionOffset, eyeIndex, true);
-	}
-
 #	if defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
 #		if defined(RAYTRACED_ILLUMINATION) && !defined(DEFERRED)
 	// Forward layers can lie in front of the opaque primary hit.
@@ -3961,25 +3974,90 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	float4 tracedVisibility = 1.0;
 #	if defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
 	const float3 tracedFaceNormal = DirectLighting::FaceNormal(ddx(input.WorldPosition.xyz), ddy(input.WorldPosition.xyz), vertexNormal.xyz);
-	float tracedMicroShadows = 0.0;
+	uint directOwner = 0;
+	float3 receiverVector = input.WorldPosition.xyz;
+	float3 tracedSunTint = 1.0;
 	[branch] if (tracedDirectLight)
 	{
-		float3 tracedSunTint;
-		float3 receiverVector = input.WorldPosition.xyz;
 #		if defined(RAYTRACED_ILLUMINATION)
 		if (!LightLimitFix::FirstPerson)
 			receiverVector -= mul(FrameBuffer::CameraViewInverse[eyeIndex], float4(0, 0, 0, 1)).xyz;
 #		endif
-		tracedVisibility = DirectLighting::SampleSurface(uint2(input.Position.xy), receiverVector, input.WorldPosition.xyz + worldPositionOffset, !primaryReceiver, tracedSunTint);
+		tracedVisibility = DirectLighting::SampleSurface(uint2(input.Position.xy), receiverVector, input.WorldPosition.xyz + worldPositionOffset, !primaryReceiver, tracedSunTint, directOwner);
+	}
+#	endif
+
+#	if defined(ILLUMINATION_PRIMARY_RECEIVER)
+	// A camera ray may intersect an actor in front of the current draw, or miss a moving actor and hit the world.
+	const bool knownOpaque = primaryReceiver && !SharedData::FirstPersonView && tracedDirectLight && !unshadowedDirectLight && (directOwner & kDirectKnownPart) != 0 &&
+	                         (Permutation::ExtraFeatureDescriptor & kIlluminationOpaqueDraw) != 0 &&
+	                         (Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::AdditiveLighting | Permutation::ExtraFlags::MenuItem)) == 0;
+	const bool actorMatch = ((directOwner & kDirectActorPart) != 0) == ((Permutation::ExtraFeatureDescriptor & kIlluminationActorDraw) != 0);
+	const bool actorMismatch = knownOpaque && !actorMatch;
+	[branch] if (actorMismatch)
+	{
+		// The screen sample belongs to the other surface. Evaluate the volume at the raster receiver instead.
+		uint volumeOwner;
+		tracedVisibility = DirectLighting::SampleSurface(uint2(input.Position.xy), receiverVector, input.WorldPosition.xyz + worldPositionOffset, true, tracedSunTint, volumeOwner);
+	}
+#	endif
+#	if defined(ILLUMINATION_DIRECT_RECEIVER)
+	// Match the MRT coverage, including the undisplaced alpha of parallax surfaces.
+#		if defined(EMAT) && defined(PARALLAX)
+	const float receiverAlpha = TexColorSampler.SampleBias(SampColorSampler, uvOriginal, SharedData::MipBias).w * MaterialData.z * input.Color.w;
+#		else
+	const float receiverAlpha = baseColor.w * MaterialData.z * input.Color.w;
+#		endif
+	const uint ownerClass = directOwner & (kDirectPhysicalOwner | kDirectExtendedOwner);
+	const bool materialMatch = nativeExtended ? ownerClass == kDirectExtendedOwner :
+	                           ownerClass == kDirectPhysicalOwner && (Permutation::ExtraFeatureDescriptor & kIlluminationPhysicalDraw) != 0;
+	bool drySurface = waterRoughnessSpecular >= 1.0 && !terrainContact &&
+	                  (Permutation::ExtraFeatureDescriptor & (kIlluminationIce | kIlluminationSnow | kIlluminationProjectedSnow | kIlluminationShoreWave)) == 0;
+#		if defined(SNOW_COVER)
+	drySurface = drySurface && snowFactor == 0;
+#		endif
+#		if defined(WATER_EFFECTS) || defined(WETNESS_EFFECTS)
+	drySurface = drySurface && input.WorldPosition.z >= waterHeight;
+#		endif
+#		if defined(WETNESS_EFFECTS)
+	drySurface = drySurface && wetnessState.glossinessAlbedo == 0 && wetnessState.glossinessSpecular == 0;
+#		endif
+#		if defined(CHARACTER_RAIN_SURFACE)
+	drySurface = drySurface && characterCoatMask == 0;
+#		endif
+#		if defined(SSPP_ACTOR_COATINGS)
+	drySurface = drySurface && actorCoating.x == 0;
+#		endif
+	const bool nativeOwnsDirect = knownOpaque && actorMatch && materialMatch && drySurface && receiverAlpha >= 1.0 &&
+	                              (Permutation::ExtraShaderDescriptor & (Permutation::ExtraFlags::IsEye | Permutation::ExtraFlags::TreeBend)) == 0 &&
+	                              ((Permutation::VertexShaderDescriptor >> 24) & 0x3F) != Permutation::LightingTechnique::TreeAnim &&
+	                              (Permutation::PixelShaderDescriptor & (Permutation::LightingFlags::BaseObjectIsSnow | Permutation::LightingFlags::AdditionalAlphaMask)) == 0 &&
+	                              !HasLightingFlag(Permutation::LightingFlags::SoftLighting | Permutation::LightingFlags::RimLighting | Permutation::LightingFlags::BackLighting);
+#	else
+	const bool nativeOwnsDirect = false;
+#	endif
+
+	// The distant shadow filter takes derivatives, so keep its call uniform across a quad.
+#	if defined(LOD_SHADOWS)
+	if (inWorld || inReflection)
+#	else
+	[branch] if (!nativeOwnsDirect && (inWorld || inReflection))
+#	endif
+		dirLightColor *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, worldPositionOffset, eyeIndex, true);
+
+#	if defined(NATIVE_LLF) && defined(LIGHT_LIMIT_FIX)
+	float tracedMicroShadows = 0.0;
+	[branch] if (tracedDirectLight && !nativeOwnsDirect)
+	{
 		dirLightColor *= ShadowSampling::HasDirectionalShadows() ? tracedSunTint : DirectLighting::AuthoredFill();
 		tracedMicroShadows = DirectLighting::MicroShadowStrength();
 	}
 #	endif
 
 #	if defined(RAYTRACED_ILLUMINATION) && defined(NATIVE_LLF)
-	// Every lamp is scaled by the same RGB visibility. Preserve partial and tinted light.
-	const bool lampsVisible = !tracedDirectLight || any(tracedVisibility.rgb != 0);
-	const bool sunVisible = !tracedDirectLight || any(dirLightColor != 0);
+	// Keep traced visibility active so skipping the direct lobes cannot re-enable raster shadows.
+	const bool lampsVisible = !nativeOwnsDirect && (!tracedDirectLight || any(tracedVisibility.rgb != 0));
+	const bool sunVisible = !nativeOwnsDirect && (!tracedDirectLight || any(dirLightColor != 0));
 #	else
 	const bool lampsVisible = true;
 	const bool sunVisible = true;
@@ -4333,7 +4411,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif
 #	if defined(SHARED_VANILLA_GGX)
 	// The lamp loop and the sun use the same normalized view, normal and roughness.
-	if (enableVanillaFresnel && SharedData::vanillaFresnelSettings.EnableGGX) {
+	[branch] if (!nativeOwnsDirect && enableVanillaFresnel && SharedData::vanillaFresnelSettings.EnableGGX) {
 		const float2 envBRDF = BRDF::EnvBRDF(material.Roughness, saturate(dot(dirLightContext.worldNormal, dirLightContext.viewDir)));
 		material.DirectSpecularEnergyCompensation = 1 + material.F0 * (1 / (envBRDF.x + envBRDF.y) - 1);
 	}
@@ -5404,7 +5482,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	psout.Diffuse.w = 0;
 #	else
 	{
-#		if !defined(DO_ALPHA_TEST) || defined(SPARKLE)
+#		if defined(ILLUMINATION_DIRECT_RECEIVER)
+		float alpha = receiverAlpha;
+#		elif !defined(DO_ALPHA_TEST) || defined(SPARKLE)
 		float alpha = baseColor.w;
 #			if defined(EMAT) && !defined(LANDSCAPE)
 #				if defined(PARALLAX)
@@ -5635,7 +5715,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		if (actorCoating.x > 0)
 			psout.Masks.y = (nativeExtended ? kIlluminationExtendedBloodMask : kIlluminationBloodMask) + saturate(actorCoating.x);
 #			endif
+		if (nativeOwnsDirect)
+			psout.Masks.y += kIlluminationOwnedOffset;
 	}
+#		endif
+#		if defined(ILLUMINATION_PRIMARY_RECEIVER) && !defined(HAIR) && !defined(TREE_ANIM) && !(defined(SSS) && defined(SKIN))
+	// Hair shadow, tree motion and skin profiles need their original Masks.y values.
+	if (actorMismatch)
+		psout.Masks.y += kIlluminationMismatchOffset;
 #		endif
 
 	uint neuralRenderingCategory = NeuralRenderingCategory::None;

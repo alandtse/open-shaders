@@ -101,7 +101,7 @@ namespace DX12Native
 			DX12::NativeFilterSettings filter;
 			std::array<uint32_t, 2> reserved;
 			uint32_t publishRaw, warmVolume, volumeCount, exposedVolume;
-			uint32_t changedOccluders, suppressMovingContacts, hasThinSheets, padding;
+			uint32_t changedOccluders, suppressMovingContacts, hasThinSheets, canOwnDirect;
 		};
 		static_assert(sizeof(Constants) % 16 == 0);
 
@@ -751,7 +751,7 @@ namespace DX12Native
 			if (settings.colouredShadows)
 				constants.glass = (geometry && scene.inputs->translucent ? kDirectStaticGlass : 0u) | (moving && moving->HasTranslucent() ? kDirectMovingGlass : 0u);
 			auto* primary = slot.receiver->materialHits.get();
-			const bool needMoving = moving && (moving->HasCutout() || moving->HasTranslucent() || (primary && moving->HasThinSheet()));
+			const bool needMoving = moving && (constants.canOwnDirect || moving->HasCutout() || moving->HasTranslucent() || (primary && moving->HasThinSheet()));
 			const auto surfaces = needMoving ? std::span(moving->surfaces) : std::span<const CharacterSurface>{};
 			constants.movingCount = uint32_t(surfaces.size());
 			const CD3DX12_CPU_DESCRIPTOR_HANDLE pages(slot.heap->GetCPUDescriptorHandleForHeapStart(), kViews,
@@ -761,7 +761,7 @@ namespace DX12Native
 			auto* tiles = atlas.Update(device, list, slot.hits, scene.scope, geometry, *cutouts.textures);
 			constants.hasThinSheets = primary && ((geometry && geometry->coverage.hasThinSheet) ||
 			                                     (constants.movingCount && slot.hits.movingCoverage.hasThinSheet));
-			list->SetComputeRootShaderResourceView(PrimaryRecords, constants.hasThinSheets ? primary->GetGPUVirtualAddress() : dynamic);
+			list->SetComputeRootShaderResourceView(PrimaryRecords, (constants.hasThinSheets || constants.canOwnDirect) ? primary->GetGPUVirtualAddress() : dynamic);
 			list->SetComputeRootShaderResourceView(StaticHits, geometry ? geometry->directory->GetGPUVirtualAddress() : dynamic);
 			list->SetComputeRootShaderResourceView(MovingHits, dynamic);
 			cutouts.Bind(list, StaticAlpha, dynamic);
@@ -796,7 +796,7 @@ namespace DX12Native
 		}
 
 		void Record(Submission& slot, const DX12::DirectLightingSettings& settings,
-			const std::shared_ptr<const NativeLLF::Frame>& inventory)
+			const std::shared_ptr<const NativeLLF::Frame>& inventory, bool canOwnDirect)
 		{
 			auto* device = backend.d3d12Device.get();
 			auto* list = slot.list.get();
@@ -807,6 +807,7 @@ namespace DX12Native
 			constants.rays.eye += camera.CameraPosAdjust;
 			WriteViews(slot, PackLights(slot, constants, settings, inventory));
 			BuildConstants(slot, constants, settings);
+			constants.canOwnDirect = canOwnDirect && receiver.materialHits;
 			ID3D12DescriptorHeap* heaps[]{ slot.heap.get() };
 			list->SetDescriptorHeaps(1, heaps);
 			list->SetComputeRootSignature(program.root.get());
@@ -853,15 +854,11 @@ namespace DX12Native
 				list->SetComputeRoot32BitConstants(Filter, sizeof(pass) / sizeof(uint32_t), &pass, 0);
 				screen(Denoise);
 			};
-			if (constants.hasThinSheets) {
+			if (constants.hasThinSheets || constants.canOwnDirect) {
 				const auto ready = CD3DX12_RESOURCE_BARRIER::Transition(receiver.materialHits.get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 				list->ResourceBarrier(1, &ready);
 			}
 			screen(Trace);
-			if (constants.hasThinSheets) {
-				const auto release = CD3DX12_RESOURCE_BARRIER::Transition(receiver.materialHits.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
-				list->ResourceBarrier(1, &release);
-			}
 #ifdef TRACY_ENABLE
 			slot.timing.Mark(list, DirectTiming::VisibilityReady);
 #endif
@@ -882,6 +879,10 @@ namespace DX12Native
 				}
 			} else if (reconstruct) {
 				filter({ source, kFilterToScreen, 0 });
+			}
+			if (constants.hasThinSheets || constants.canOwnDirect) {
+				const auto release = CD3DX12_RESOURCE_BARRIER::Transition(receiver.materialHits.get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+				list->ResourceBarrier(1, &release);
 			}
 			for (auto& barrier : outputs)
 				std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
@@ -938,7 +939,7 @@ namespace DX12Native
 	}
 
 	bool DirectLightingPass::Submit(const GraphicsBackend& backend, const std::shared_ptr<const ShadowMaskFrame>& receiver,
-		const DX12::DirectLightingSettings& settings)
+		const DX12::DirectLightingSettings& settings, bool canOwnDirect)
 	{
 		if (failed || !receiver || !receiver->receiverFence || !receiver->readyValue || !receiver->scene || !receiver->scene->inputs ||
 			!receiver->sceneAddress || !receiver->receiverDepth || !receiver->cutouts || !receiver->width || !receiver->height)
@@ -963,7 +964,7 @@ namespace DX12Native
 			}
 			slot->receiver = receiver;
 			slot->moving = receiver->characters;
-			resources->Record(*slot, settings, inventory);
+			resources->Record(*slot, settings, inventory, canOwnDirect);
 			resources->Execute(*slot);
 			tracedFrame = receiver->frame;
 			replacement.Deliver(receiver->frame);

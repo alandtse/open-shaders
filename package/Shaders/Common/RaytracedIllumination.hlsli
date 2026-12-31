@@ -64,8 +64,12 @@ namespace RaytracedIllumination
 	static const uint kMotion = 4u;
 	static const uint kWaterMotionDepth = 5u;
 	static const uint kMaterialLighting = 6u;
+	// Prepare writes negative values for visibility. DX12 replaces them with a composite operation.
+	static const float kDirectHandoff = -2.0f;
+	static const float kDirectVisibility = -1.0f;
 	static const float kPhysicalLighting = 1.0f;
 	static const float kMaterialPreview = 2.0f;
+	static const float kAddDirect = 3.0f;
 // Dry pixels reuse the water guide for diffuse RGB and reflected blue. Motion.w and
 // SpecularDepthDelta.z hold reflected red and green. Water.y retains the mover sign.
 static const float kResolvedOpaque = 2.0f;

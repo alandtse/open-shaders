@@ -685,6 +685,35 @@ TEST_CASE("Actor capture honors live body partition visibility and keeps missing
 	CHECK(VisibleSkinPartitions(3, 3, static_cast<const Partition*>(nullptr)) == UINT64_MAX);
 }
 
+TEST_CASE("Opaque direct lighting requires a compatible part and an intact draw marker", "[dx12][direct]")
+{
+	using namespace DX12;
+	IlluminationPart armor{ .flags = kIlluminationActorPart };
+	CHECK(armor.DirectOwner(false) == 0u);
+	CHECK(armor.DirectOwner(true) == kIlluminationPhysicalPart);
+	armor.flags |= kIlluminationCasterOnly;
+	CHECK(armor.DirectOwner(true) == 0u);
+	armor.flags = kIlluminationActorPart;
+	armor.alphaCutoff = 1;
+	CHECK(armor.DirectOwner(true) == 0u);
+	armor.alphaCutoff = 0;
+	auto surface = std::make_shared<IlluminationPhysical>();
+	armor.physical = surface;
+	surface->params.flags = kPhysicalParallax;
+	CHECK(armor.DirectOwner(false) == kIlluminationExtendedPart);
+	surface->params.flags = kPhysicalMarked | kPhysicalCoat;
+	CHECK(armor.DirectOwner(false) == kIlluminationPhysicalPart);
+	surface->params.flags |= kPhysicalSkin;
+	CHECK(armor.DirectOwner(true) == 0u);
+
+	STATIC_REQUIRE(IlluminationDirectOwned(kIlluminationOwnedOffset + kIlluminationDryMask));
+	STATIC_REQUIRE(IlluminationDirectOwned(kIlluminationOwnedOffset + kIlluminationExtendedMask));
+	STATIC_REQUIRE_FALSE(IlluminationDirectOwned(kIlluminationDryMask));
+	STATIC_REQUIRE_FALSE(IlluminationDirectOwned(kIlluminationOwnedOffset + kIlluminationBloodMask));
+	STATIC_REQUIRE_FALSE(IlluminationDirectOwned(kIlluminationMismatchOffset + kIlluminationDryMask));
+	STATIC_REQUIRE(IlluminationActorMismatch(kIlluminationMismatchOffset));
+}
+
 TEST_CASE("Caster-only actor shells force per-part visibility without requesting alpha textures", "[dx12][character]")
 {
 	STATIC_REQUIRE((DX12::kIlluminationCasterOnly & DX12::kIlluminationPhysicalLayerMask) == 0);

@@ -542,6 +542,36 @@ TEST_CASE("Moving illumination metadata follows material ranges and UV contents"
 	CHECK_FALSE(actor.SameMovingSurface(next));
 }
 
+TEST_CASE("Raytraced illumination starts with independent sampling and reconstruction defaults", "[dx12][runtime-task]")
+{
+	using namespace DX12;
+	using namespace DX12Native;
+	const IlluminationSettings settings;
+	CHECK(nlohmann::json::object().get<IlluminationSettings>() == settings);
+	CHECK(nlohmann::json(settings).get<IlluminationSettings>() == settings);
+	CHECK(settings.direct.samples == 1.f);
+	CHECK(settings.direct.lampSize == 2.f);
+	CHECK(settings.direct.mode == ReconstructionMode::Native);
+	CHECK(settings.giMode == ReconstructionMode::Native);
+	CHECK(settings.aoMode == ReconstructionMode::Performance);
+	CHECK(settings.reflectionMode == ReconstructionMode::Performance);
+	CHECK((settings.direct.filter == NativeFilterSettings{ 1.f, 0.75f, 0.5f, 0.02f, 16, 1.f }));
+	CHECK((settings.giNative == NativeFilterSettings{ 0.75f, 1.f, 0.8f, 0.01f, 8, 1.f }));
+	CHECK((settings.aoNative == NativeFilterSettings{ 2.f, 0.8f, 0.5f, 0.05f, 32, 1.f }));
+	CHECK((settings.reflectionNative == NativeFilterSettings{ 2.f, 0.9f, 0.69f, 0.035f, 2, 1.f }));
+	CHECK(settings.giStrength == 1.5f);
+	CHECK(settings.aoRadius == 64.f);
+	CHECK(settings.reflectionStrength == 1.5f);
+	CHECK(settings.reflectionGlossiness == 0.7f);
+	CHECK(settings.maxRoughness == 0.5f);
+	CHECK(settings.reflectionEdgeGlow);
+	CHECK(settings.waterReflectionStrength == 0.6f);
+	const IlluminationPlan plan(settings);
+	CHECK(plan.active == kHitSignals);
+	CHECK(plan.quarter == (kHitGI | kHitAO));
+	CHECK(plan.checker == (kHitReflection | kHitAO));
+}
+
 TEST_CASE("Illumination presets retain sampling, modes and recurrent controls", "[dx12][runtime-task]")
 {
 	using namespace DX12;
@@ -554,9 +584,10 @@ TEST_CASE("Illumination presets retain sampling, modes and recurrent controls", 
 	settings.direct.filter = { 1.75f, 0.125f, 0.5f, 0.01f, 0, 0.25f };
 	settings.reflectionGlossiness = 0.8f;
 	settings.glossyReflectionsOnly = false;
-	settings.reflectionEdgeGlow = true;
+	settings.reflectionEdgeGlow = false;
 	settings.giMode = ReconstructionMode::Off;
-	settings.aoMode = ReconstructionMode::Performance;
+	settings.aoMode = ReconstructionMode::Native;
+	settings.reflectionMode = ReconstructionMode::Native;
 	settings.giTrace = { .quarter = false };
 	settings.aoTrace = { .checkerboard = true, .quarter = false };
 	settings.reflectionTrace = { .checkerboard = true };
@@ -581,7 +612,7 @@ TEST_CASE("Native reconstruction changes reset only the affected indirect signal
 	edited.reflectionNative.historyFrames = 5;
 	CHECK(edited.HistoryResetMask(original) == (kHitAO | kHitReflection));
 	edited = original;
-	edited.reflectionEdgeGlow = true;
+	edited.reflectionEdgeGlow = false;
 	CHECK(edited.HistoryResetMask(original) == kHitReflection);
 	edited = original;
 	edited.aoMode = ReconstructionMode::Off;
@@ -594,7 +625,7 @@ TEST_CASE("Native reconstruction changes reset only the affected indirect signal
 	edited.direct.filter.historyFrames = 0;
 	CHECK(edited.HistoryResetMask(original) == 0u);
 	edited = original;
-	edited.direct.samples = 1.0f;
+	edited.direct.samples = 2.0f;
 	CHECK(edited.HistoryResetMask(original) == 0u);
 	edited = original;
 	edited.direct.shadows = false;
@@ -608,7 +639,7 @@ TEST_CASE("Budget pressure trims weak reflections without changing the trace gri
 	using namespace DX12;
 	using namespace DX12Native;
 	IlluminationSettings settings;
-	settings.reflectionTrace.checkerboard = true;
+	const IlluminationPlan originalPlan(settings);
 	const auto base = settings.MinimumReflectionGloss(0);
 	const auto mid = settings.MinimumReflectionGloss(kMaximumWorkloadStage / 2.0);
 	const auto peak = settings.MinimumReflectionGloss(kMaximumWorkloadStage);
@@ -620,8 +651,8 @@ TEST_CASE("Budget pressure trims weak reflections without changing the trace gri
 	settings.glossyReflectionsOnly = false;
 	CHECK(settings.MinimumReflectionGloss(kMaximumWorkloadStage) == 0);
 	CHECK(settings.HistoryResetMask(original) == kHitReflection);
-	CHECK(IlluminationPlan(settings).checker == kHitReflection);
-	CHECK(IlluminationPlan(settings).quarter == kHitSignals);
+	CHECK(IlluminationPlan(settings).checker == originalPlan.checker);
+	CHECK(IlluminationPlan(settings).quarter == originalPlan.quarter);
 	settings.reflectionStrength = 0;
 	CHECK(settings.MinimumReflectionGloss(0) < 0);
 	CHECK(settings.TraceWater());
@@ -646,8 +677,8 @@ TEST_CASE("Old illumination presets migrate sampling and custom controls", "[dx1
 	CHECK(settings.aoNative.historyWeight == 0.25f);
 	CHECK(settings.reflectionNative == IlluminationSettings::kReflectionNative);
 	CHECK(settings.giMode == ReconstructionMode::Native);
-	CHECK(settings.aoMode == ReconstructionMode::Native);
-	CHECK(settings.reflectionMode == ReconstructionMode::Native);
+	CHECK(settings.aoMode == ReconstructionMode::Performance);
+	CHECK(settings.reflectionMode == ReconstructionMode::Performance);
 	CHECK(settings.direct.mode == ReconstructionMode::Off);
 	CHECK_FALSE(settings.direct.stochastic);
 	CHECK(settings.direct.filter.historyFrames == 5);
@@ -674,20 +705,22 @@ TEST_CASE("Malformed illumination settings cannot override other signals", "[dx1
 		{ "reflectionGlossiness", 1.2 }, { "occlusion", 999 }
 	};
 	const auto settings = input.get<IlluminationSettings>();
-	CHECK(settings.reflectionTrace == IlluminationSampling{});
-	CHECK(settings.aoTrace == IlluminationSampling{});
+	CHECK(settings.reflectionTrace == IlluminationSettings{}.reflectionTrace);
+	CHECK(settings.aoTrace == IlluminationSettings{}.aoTrace);
 	CHECK(settings.aoNative.historyFrames == 0);
 	CHECK(settings.aoNative.edgeStrength == NativeFilterSettings::kEdge.maximum);
 	CHECK(settings.direct.filter.historyFrames == NativeFilterSettings::kFrames.maximum);
 	CHECK(settings.direct.filter.edgeStrength == NativeFilterSettings::kEdge.minimum);
 	CHECK(settings.giNative == IlluminationSettings::kDiffuseNative);
-	CHECK(settings.reflectionNative == IlluminationSettings::kReflectionNative);
+	auto capped = IlluminationSettings::kReflectionNative;
+	capped.historyFrames = NativeFilterSettings::kReflectionFrames;
+	CHECK(settings.reflectionNative == capped);
 	CHECK(settings.occlusion == AmbientOcclusion::RayTraced);
 	CHECK(settings.reflectionGlossiness == 1.f);
 	CHECK(settings.direct.mode == ReconstructionMode::Native);
 	CHECK(settings.giMode == ReconstructionMode::Native);
-	CHECK(settings.aoMode == ReconstructionMode::Native);
-	CHECK(settings.reflectionMode == ReconstructionMode::Native);
+	CHECK(settings.aoMode == ReconstructionMode::Performance);
+	CHECK(settings.reflectionMode == ReconstructionMode::Performance);
 }
 
 TEST_CASE("Water strength spans one hundred steps independently of opaque reflection strength", "[dx12][runtime-task]")
@@ -731,7 +764,8 @@ TEST_CASE("Each reconstruction mode is independent of ray density and other sign
 	CHECK(ReceiverExtent(1921) == 961);
 	CHECK(ReceiverExtent(1081) == 541);
 	settings.giTrace = { .checkerboard = true, .quarter = false };
-	settings.reflectionTrace.checkerboard = true;
+	settings.aoTrace = { .checkerboard = false, .quarter = true };
+	settings.reflectionTrace = { .checkerboard = true, .quarter = true };
 	constexpr ReconstructionMode modes[]{ ReconstructionMode::Off, ReconstructionMode::Performance, ReconstructionMode::Native };
 	for (auto gi : modes) {
 		for (auto ao : modes) {

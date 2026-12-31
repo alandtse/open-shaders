@@ -50,7 +50,7 @@ cbuffer DirectInputs : register(b0)
 	uint Exterior, ReuseScreen;
 	IlluminationReceiver::FilterSettings Filter;
 	uint PublishRaw, WarmVolume, VolumeCount, ExposedVolume;
-	uint ChangedOccluders, SuppressMovingContacts, HasThinSheets;
+	uint ChangedOccluders, SuppressMovingContacts, HasThinSheets, CanOwnDirect;
 };
 
 cbuffer FilterInputs : register(b1)
@@ -739,7 +739,33 @@ uint EnclosingObject(ProbeExit exits[kProbeRays], int inside)
 	MeasuredLights[id.x] = light;
 }
 
-	void PublishVisibility(uint2 pixel, float4 value, float3 sun, float4 blocked, float distance)
+uint PartOwner(ByteAddressBuffer directory, uint count, uint index, uint primitive)
+{
+	const HitInstance instance = directory.Load<HitInstance>(index * sizeof(HitInstance));
+	if (!instance.partCount)
+		return 0;
+	const uint flags = FindPart(directory, instance, count, primitive).flags;
+	return kDirectKnownPart | ((flags & kIlluminationActorPart) ? kDirectActorPart : 0u) |
+		((flags & kIlluminationPhysicalPart) ? kDirectPhysicalOwner : 0u) |
+		((flags & kIlluminationExtendedPart) ? kDirectExtendedOwner : 0u);
+}
+
+// Only visibility can use history. Always classify the current DXR primitive at full density.
+uint PrimaryOwner(uint2 pixel, float distance)
+{
+	[branch] if (!CanOwnDirect || !(distance > 0))
+		return 0;
+	const uint2 record = PrimaryRecords.Load2((pixel.x + pixel.y * Size.x) * kPrimaryRecordBytes);
+	const bool moving = (record.x & kPrimaryMoving) != 0;
+	const uint index = record.x & ~kPrimaryMoving;
+	if (record.x == kHitNoResource || index >= (moving ? MovingCount : StaticCount))
+		return 0;
+	if (moving)
+		return PartOwner(MovingDirectory, MovingCount, index, record.y);
+	return PartOwner(StaticDirectory, StaticCount, index, record.y);
+}
+
+void PublishVisibility(uint2 pixel, float4 value, float3 sun, float4 blocked, float distance)
 {
 	static const float kDarkSun = 0.004f;
 	const float peak = PeakChannel(sun);
@@ -747,8 +773,7 @@ uint EnclosingObject(ProbeExit exits[kProbeRays], int inside)
 	const float3 tint = peak > kDarkSun ? saturate(sun / peak) : 1.0f;
 	const float2 hue = sun.r == peak || peak <= kDarkSun ? tint.gb :
 		sun.g == peak ? float2(-kDirectTintTag - tint.r, tint.b) : float2(tint.r, -kDirectTintTag - tint.g);
-	const float whole = f16tof32(f32tof16(distance));
-	Screen[uint3(pixel, kDirectScreenDistanceSlice)] = float4(whole, distance - whole, hue);
+	Screen[uint3(pixel, kDirectScreenDistanceSlice)] = float4(distance, PrimaryOwner(pixel, distance), hue);
 }
 
 float LampIntensity(uint2 pixel, uint guide)

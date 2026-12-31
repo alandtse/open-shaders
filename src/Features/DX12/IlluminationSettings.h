@@ -8,6 +8,7 @@
 #include "AdaptiveWorkloadBudget.h"
 #include "Utils/MathUtils.h"
 
+#include <cmath>
 #include <nlohmann/json.hpp>
 
 namespace DX12
@@ -108,7 +109,7 @@ namespace DX12
 		bool shadows = true;
 		bool dominantLight = true;
 		bool stochastic = true;
-		static constexpr NativeFilterSettings kFilter{ .normalAgreement = 0.5f, .depthTolerance = 0.02f, .historyFrames = NativeFilterSettings::kFrames.maximum };
+		static constexpr NativeFilterSettings kFilter{ .historyWeight = 0.75f, .normalAgreement = 0.5f, .depthTolerance = 0.02f, .historyFrames = 16 };
 		ReconstructionMode mode = ReconstructionMode::Native;
 		NativeFilterSettings filter = kFilter;
 		bool sizeByReach = true;
@@ -117,8 +118,8 @@ namespace DX12
 		bool contactShadows = true;
 		bool colouredShadows = true;
 		bool glowLamps = true;
-		float samples = 2.0f;
-		float lampSize = 8.0f;
+		float samples = 1.0f;
+		float lampSize = 2.0f;
 		float contactLength = 6.0f;
 		float microShadows = 1.0f;
 		float glowStrength = 1.0f;
@@ -187,10 +188,13 @@ namespace DX12
 		static constexpr Util::Range kRoughness{ 0.0f, 1.0f };
 		static constexpr Util::Range kAORadius{ 4.0f, kDistance.minimum };
 		static constexpr Util::Range kAOStrength{ 0.0f, 1.0f };
-		static constexpr float kReflectionStep = 0.01f;
 		static constexpr float kDefaultDistance = 8192.0f;
-		static constexpr NativeFilterSettings kDiffuseNative{ .normalAgreement = 0.3f, .depthTolerance = 0.01f, .historyFrames = NativeFilterSettings::kFrames.maximum };
-		static constexpr NativeFilterSettings kReflectionNative{ .normalAgreement = 0.3f, .depthTolerance = 0.01f, .historyFrames = NativeFilterSettings::kReflectionFrames };
+		static constexpr NativeFilterSettings kDiffuseNative{
+			.spatialStrength = 0.75f, .historyWeight = 1.f, .normalAgreement = 0.8f, .depthTolerance = 0.01f, .historyFrames = 8 };
+		static constexpr NativeFilterSettings kAONative{
+			.spatialStrength = 2.f, .historyWeight = 0.8f, .normalAgreement = 0.5f, .depthTolerance = 0.05f, .historyFrames = 32 };
+		static constexpr NativeFilterSettings kReflectionNative{
+			.spatialStrength = 2.f, .historyWeight = 0.9f, .normalAgreement = 0.69f, .depthTolerance = 0.035f, .historyFrames = 2 };
 
 		static constexpr uint32_t kLastMaterialView = DX12Native::kViewPrimaryMatch;
 		uint32_t materialView = 0;
@@ -201,20 +205,22 @@ namespace DX12
 		bool offscreenReflections = true;
 		bool secondaryShadows = true;
 		bool glossyReflectionsOnly = true;
-		bool reflectionEdgeGlow = false;
-		float giStrength = 1.20f;
-		float reflectionStrength = 1.0f;
+		bool reflectionEdgeGlow = true;
+		float giStrength = 1.50f;
+		float reflectionStrength = 1.50f;
 		float giDistance = kDefaultDistance;
 		float reflectionDistance = kDefaultDistance;
-		float maxRoughness = kRoughness.maximum;
+		float maxRoughness = 0.50f;
 		AmbientOcclusion occlusion = AmbientOcclusion::RayTraced;
-		float aoRadius = 32.0f;
+		float aoRadius = 64.0f;
 		float aoStrength = 1.0f;
-		float waterReflectionStrength = 0.35f;
-		float reflectionGlossiness = 0.50f;
-		IlluminationSampling giTrace, reflectionTrace, aoTrace;
-		ReconstructionMode giMode = ReconstructionMode::Native, aoMode = ReconstructionMode::Native, reflectionMode = ReconstructionMode::Native;
-		NativeFilterSettings giNative = kDiffuseNative, reflectionNative = kReflectionNative, aoNative = kDiffuseNative;
+		float waterReflectionStrength = 0.60f;
+		float reflectionGlossiness = 0.70f;
+		IlluminationSampling giTrace;
+		IlluminationSampling reflectionTrace{ .checkerboard = true, .quarter = false };
+		IlluminationSampling aoTrace{ .checkerboard = true, .quarter = true };
+		ReconstructionMode giMode = ReconstructionMode::Native, aoMode = ReconstructionMode::Performance, reflectionMode = ReconstructionMode::Performance;
+		NativeFilterSettings giNative = kDiffuseNative, reflectionNative = kReflectionNative, aoNative = kAONative;
 		DirectLightingSettings direct;
 		bool operator==(const IlluminationSettings&) const = default;
 
@@ -229,6 +235,12 @@ namespace DX12
 		bool TraceGI() const { return enableGI && giStrength > 0; }
 		bool TraceWater() const { return enableReflections && waterReflections && waterReflectionStrength > 0; }
 		bool TraceAO() const { return occlusion == AmbientOcclusion::RayTraced && aoStrength > 0; }
+
+		/** @brief Round to hundredths without changing the default when it passes through JSON. */
+		void QuantizeWaterStrength()
+		{
+			waterReflectionStrength = std::round(waterReflectionStrength * 100.f) / 100.f;
+		}
 
 		/** @brief Both AO modes require this frame's DXR distance. Only traced AO requires the secondary pass. */
 		bool ReplacesVanillaAO(bool compositeReady, bool primaryReady, bool tracedAOReady) const
@@ -319,17 +331,22 @@ namespace DX12
 				value = Util::ClampFinite(it->get<float>(), range.minimum, range.maximum, value);
 		};
 		const auto filter = [&](const char* modeKey, ReconstructionMode& mode, const char* filterKey, NativeFilterSettings& tuning,
-								const NativeFilterSettings& legacy, const NativeFilterSettings& defaults) {
+								const NativeFilterSettings& legacy, uint32_t maxFrames = NativeFilterSettings::kFrames.maximum) {
 			ReadReconstructionMode(input, modeKey, mode);
-			ReadReconstructionFilter(input, filterKey, tuning, defaults.historyFrames);
-			if (!input.contains(modeKey) && tuning == legacy)
-				tuning = defaults;
+			if (!input.contains(modeKey) && input.contains(filterKey)) {
+				// Recognize old partial presets against the defaults they were written with.
+				NativeFilterSettings previous{ .normalAgreement = 0.3f, .depthTolerance = 0.01f, .historyFrames = maxFrames };
+				ReadReconstructionFilter(input, filterKey, previous, maxFrames);
+				if (previous == legacy)
+					return;
+			}
+			ReadReconstructionFilter(input, filterKey, tuning, maxFrames);
 		};
 		constexpr NativeFilterSettings oldGI{ .historyFrames = 3 };
 		constexpr NativeFilterSettings oldReflection{ .historyWeight = 0.8f, .historyFrames = 8 };
-		filter("giMode", values.giMode, "giNative", values.giNative, oldGI, values.kDiffuseNative);
-		filter("aoMode", values.aoMode, "aoNative", values.aoNative, {}, values.kDiffuseNative);
-		filter("reflectionMode", values.reflectionMode, "reflectionNative", values.reflectionNative, oldReflection, values.kReflectionNative);
+		filter("giMode", values.giMode, "giNative", values.giNative, oldGI);
+		filter("aoMode", values.aoMode, "aoNative", values.aoNative, {});
+		filter("reflectionMode", values.reflectionMode, "reflectionNative", values.reflectionNative, oldReflection, NativeFilterSettings::kReflectionFrames);
 		if (const auto direct = input.find("direct"); direct == input.end() || !direct->contains("mode")) {
 			if (direct == input.end() || !direct->contains("filter")) {
 				constexpr NativeFilterSettings oldShadows{ .spatialStrength = 1.5f, .historyWeight = 0.15f, .depthTolerance = 0.006f };
@@ -350,7 +367,7 @@ namespace DX12
 		};
 		slider("waterReflectionStrength", values.waterReflectionStrength, values.kRoughness);
 		slider("reflectionGlossiness", values.reflectionGlossiness, values.kRoughness);
-		values.waterReflectionStrength = Util::QuantizeFloat(values.waterReflectionStrength, values.kReflectionStep);
+		values.QuantizeWaterStrength();
 		ReadTraceToggle(input, "enableGI", values.enableGI);
 		ReadTraceToggle(input, "enableReflections", values.enableReflections);
 		ReadTraceToggle(input, "glossyReflectionsOnly", values.glossyReflectionsOnly);
