@@ -3,6 +3,7 @@
 #include "../I18n/I18n.h"
 #include "../Menu.h"
 #include "../Utils/FileSystem.h"
+#include "../Utils/MathUtils.h"
 #include "../Utils/UI.h"
 #include "Browser/BrowserWidgets.h"
 #include "EditorWindow.h"
@@ -191,15 +192,11 @@ static nlohmann::ordered_json MakeLightObject(const std::string& lighEdid)
 }
 
 /**
- * @brief Moves the point a bulb sits on by the distance the bulb was moved, rounding only the moved axes.
+ * @brief Moves the point a bulb sits on, or the entry's "offset" if it has no points, rounding only the moved axes.
  * @details The bulb's node stands at the point plus the entry's "offset", so its position cannot be stored as the point.
  */
-static void MovePoint(nlohmann::ordered_json& lightEntry, const RE::NiPoint3& from, const RE::NiPoint3& to)
+static void MoveBulb(nlohmann::ordered_json& lightEntry, const RE::NiPoint3& from, const RE::NiPoint3& moved)
 {
-	const auto pointsIt = lightEntry.find("points");
-	if (from == to || pointsIt == lightEntry.end() || !pointsIt->is_array())
-		return;
-
 	const auto isVector = [](const nlohmann::ordered_json& value) {
 		return value.is_array() && value.size() >= 3 && value[0].is_number() && value[1].is_number() && value[2].is_number();
 	};
@@ -212,23 +209,30 @@ static void MovePoint(nlohmann::ordered_json& lightEntry, const RE::NiPoint3& fr
 		if (const auto offsetIt = dataIt->find("offset"); offsetIt != dataIt->end() && isVector(*offsetIt))
 			offset = toVector(*offsetIt);
 
-	nlohmann::ordered_json* nearest = nullptr;
-	float nearestDistance = std::numeric_limits<float>::max();
-	for (auto& point : *pointsIt) {
-		if (!isVector(point))
-			continue;
-		if (const float distance = (toVector(point) + offset).GetSquaredDistance(from); distance < nearestDistance) {
-			nearest = &point;
-			nearestDistance = distance;
+	nlohmann::ordered_json* place = nullptr;
+	if (const auto pointsIt = lightEntry.find("points"); pointsIt != lightEntry.end() && pointsIt->is_array()) {
+		float nearestDistance = std::numeric_limits<float>::max();
+		for (auto& point : *pointsIt) {
+			if (!isVector(point))
+				continue;
+			if (const float distance = (toVector(point) + offset).GetSquaredDistance(from); distance < nearestDistance) {
+				place = &point;
+				nearestDistance = distance;
+			}
 		}
+		if (!place)
+			return;
+	} else {
+		place = &lightEntry["data"]["offset"];
+		if (!isVector(*place))
+			*place = nlohmann::ordered_json::array({ 0, 0, 0 });
 	}
-	if (!nearest)
-		return;
 
-	const RE::NiPoint3 moved = toVector(*nearest) + (to - from);
+	constexpr float kSmallestMove = 0.01f;
+	const RE::NiPoint3 target = toVector(*place) + moved;
 	for (size_t axis = 0; axis < 3; ++axis)
-		if (to[axis] != from[axis])
-			(*nearest)[axis] = static_cast<int>(std::lround(moved[axis]));
+		if (std::abs(moved[axis]) > kSmallestMove)
+			(*place)[axis] = static_cast<int>(std::lround(target[axis]));
 }
 
 /** @brief True if the entry's "lights" array already contains a light with the given EDID. */
@@ -2670,7 +2674,7 @@ bool LightEditor::SaveToLightPlacer(bool includeColor, bool dryRun)
 	auto& data = (*matchedEntry)["data"];
 	data = BuildEditedData(data, includeColor);
 
-	MovePoint(*matchedEntry, original.pos, current.pos);
+	SaveMove(*matchedEntry);
 
 	NormalizeConfig(configArray);
 
@@ -2678,9 +2682,33 @@ bool LightEditor::SaveToLightPlacer(bool includeColor, bool dryRun)
 	if (!WriteLPConfig(filePath, configArray))
 		return false;
 
-	original.pos = current.pos;
+	if (HasPlacedNode())
+		original.pos = current.pos;
 	logger::info("[LightEditor] Saved light settings to {}", filePath.string());
 	return true;
+}
+
+bool LightEditor::HasPlacedNode() const
+{
+	const auto* node = activeNiLight ? activeNiLight->parent : nullptr;
+	return !node || std::string_view(node->name.c_str()).starts_with("LP_Node[");
+}
+
+void LightEditor::SaveMove(nlohmann::ordered_json& lightEntry) const
+{
+	if (current.pos == original.pos)
+		return;
+	const RE::NiPoint3 moved = current.pos - original.pos;
+	if (HasPlacedNode()) {
+		MoveBulb(lightEntry, original.pos, moved);
+		return;
+	}
+	const auto& local = activeNiLight->parent->local;
+	if (std::abs(local.scale) < Util::kNearZeroScaleEpsilon) {
+		logger::warn("[LightEditor] The light's node has no size, so its move was not saved");
+		return;
+	}
+	MoveBulb(lightEntry, {}, local.rotate.Transpose() * moved / local.scale);
 }
 
 nlohmann::ordered_json LightEditor::BuildEditedData(const nlohmann::ordered_json& existingData, bool includeColor) const
@@ -2815,7 +2843,7 @@ bool LightEditor::SaveAsSeparateEntry(bool includeColor)
 	nlohmann::ordered_json forkedEntry = sourceEntry;
 	forkedEntry["data"] = BuildEditedData(sourceEntry["data"], includeColor);
 
-	MovePoint(forkedEntry, original.pos, current.pos);
+	SaveMove(forkedEntry);
 
 	forkedEntry.erase("blackList");
 	forkedEntry["whiteList"] = nlohmann::ordered_json::array({ ownerEntry });
