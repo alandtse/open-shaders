@@ -944,7 +944,7 @@ void PresetsPageRenderer::RenderDetail(const ImVec2& size)
 				if (!pack->nexusUrl.empty()) {
 					ImGui::SameLine(0.0f, style.ItemSpacing.x);
 					if (Util::LabeledButton("##NexusLink", Icons::TI(ICON_TI_EXTERNAL_LINK)))
-						Util::FileHelpers::OpenWithShell(pack->nexusUrl);
+						Util::FileHelpers::OpenWithShell(Util::PathHelpers::FromUtf8(pack->nexusUrl));
 					Util::AddTooltip(T("menu.presets.nexus_link_tooltip", "Open this preset's Nexus Mods page."));
 				}
 			}
