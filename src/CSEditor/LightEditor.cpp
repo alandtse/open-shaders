@@ -3,6 +3,7 @@
 #include "../I18n/I18n.h"
 #include "../Menu.h"
 #include "../Utils/FileSystem.h"
+#include "../Utils/MathUtils.h"
 #include "../Utils/UI.h"
 #include "Browser/BrowserWidgets.h"
 #include "EditorWindow.h"
@@ -2703,6 +2704,10 @@ void LightEditor::SaveMove(nlohmann::ordered_json& lightEntry) const
 		return;
 	}
 	const auto& local = activeNiLight->parent->local;
+	if (std::abs(local.scale) < Util::kNearZeroScaleEpsilon) {
+		logger::warn("[LightEditor] The light's node has no size, so its move was not saved");
+		return;
+	}
 	MoveBulb(lightEntry, {}, local.rotate.Transpose() * moved / local.scale);
 }
 
