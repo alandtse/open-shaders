@@ -761,7 +761,7 @@ namespace ShadowCasterManager
 		// Active Casters block and the overlay header so testers see the same
 		// numbers in the same format regardless of which view they're in.
 		const uint32_t slotUsage = s_shadowSlotUsage;
-		const uint32_t slots = GetInstalledSlotCount();
+		const uint32_t slots = static_cast<uint32_t>(s_settings.ShadowLightCount);
 		// "Wanted" = total shadow-eligible demand this frame (active + dropped).
 		// We don't track demand separately, but slotUsage + dropped is the
 		// observable proxy that matches the user-visible "X dropped" signal.
@@ -845,7 +845,7 @@ namespace ShadowCasterManager
 		const float usedMs = avgRedraws * costMs;
 		const int32_t cap = s_settings.MaxRedrawPerFrame;
 		const bool capLimited = avgCost > 0 && avgRedraws >= static_cast<float>(cap) * 0.95f;
-		const bool slotLimited = (s_shadowSlotUsage + 0u) >= GetInstalledSlotCount();
+		const bool slotLimited = s_settings.ShadowLightCount > 0 && s_shadowSlotUsage >= static_cast<uint32_t>(s_settings.ShadowLightCount);
 		const bool overBudget = avgCost > 0 && budgetMs > 0.0f && usedMs > budgetMs * 1.0f;
 		const bool headroom = avgCost > 0 && budgetMs > 0.0f && usedMs < budgetMs * 0.5f && !capLimited;
 
