@@ -1372,11 +1372,19 @@ void EditorWindow::RenderUI()
 
 			{
 				bool isActive = previewMode == PreviewMode::FreeCamera || previewMode == PreviewMode::FreeCameraLocked;
-				if (PlaceToggleIconButton("##FreeCamera", Icons::TI(ICON_TI_SCAN_EYE), isActive, freeCameraX, enabledColor))
-					EnterPreviewMode(PreviewMode::FreeCamera);
-				Util::AddTooltip(previewMode == PreviewMode::FreeCameraLocked ?
+				// Skyrim VR has no free camera state, and the command that enters it closes the game.
+				const bool isVR = globals::game::isVR;
+				{
+					const auto vrGuard = Util::DisableGuard(isVR);
+					if (PlaceToggleIconButton("##FreeCamera", Icons::TI(ICON_TI_SCAN_EYE), isActive, freeCameraX, enabledColor))
+						EnterPreviewMode(PreviewMode::FreeCamera);
+				}
+				Util::AddTooltip(isVR ?
+									 T(TKEY("free_camera_vr_unsupported"), "The free camera is not supported in VR.") :
+								 previewMode == PreviewMode::FreeCameraLocked ?
 									 I18n::GetSingleton()->Format(TKEY("exit_free_camera"), { { "key", previewHotkey } }, "Resume Free Camera ({key} to exit)").c_str() :
-									 T(TKEY("free_camera_scroll"), "Free Camera (scroll to adjust speed)"));
+									 T(TKEY("free_camera_scroll"), "Free Camera (scroll to adjust speed)"),
+					Util::kTooltipWhenDisabled);
 			}
 			{
 				bool isActive = previewMode == PreviewMode::PlayMode;

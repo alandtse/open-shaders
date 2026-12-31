@@ -205,6 +205,7 @@
     "cs_editor.form_record_references": "Form record references used by this weather.",
     "cs_editor.form_save_failed": "Could not save settings for {}. Your unsaved changes are kept.",
     "cs_editor.free_camera_scroll": "Free Camera (scroll to adjust speed)",
+    "cs_editor.free_camera_vr_unsupported": "The free camera is not supported in VR.",
     "cs_editor.game_time_tooltip": "Adjust the current game time",
     "cs_editor.general": "General",
     "cs_editor.general_settings": "General Settings",
