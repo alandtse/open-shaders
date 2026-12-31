@@ -461,7 +461,7 @@ private:
 
 	// A/B testing settings diff data
 	std::vector<SettingsDiffEntry> settingsDiff;
-	bool settingsDiffLoaded = false;
+	std::optional<uint32_t> settingsDiffRun;  ///< The run settingsDiff was read from.
 
 	/// Where the window was put while no position is saved; cleared once one is.
 	std::optional<ImVec2> defaultPlacement;

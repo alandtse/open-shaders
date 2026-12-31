@@ -73,6 +73,7 @@ void ABTestingManager::BeginRun()
 	globals::state->LoadFromJson(testConfigSnapshot);
 	usingTestConfig = true;
 	abTestingEnabled = true;
+	++runCount;
 
 	aggregator.Clear();
 	aggregator.OnABSwitch(ABVariant::B);
@@ -103,24 +104,26 @@ bool ABTestingManager::Enable()
 	bool overlayWasEnabled = menuSettings.ShowPerformanceOverlay;
 
 	// Save current settings as TEST variant (Variant B) in memory
-	testConfigSnapshot = nlohmann::json::object();
-	state->SaveToJson(testConfigSnapshot);
-	hasTestSnapshot = true;
+	auto testConfig = nlohmann::json::object();
+	state->SaveToJson(testConfig);
 
 	// Load and cache USER settings in memory (to avoid disk I/O during swaps)
-	userConfigSnapshot = nlohmann::json::object();
+	auto userConfig = nlohmann::json::object();
 	state->Load(State::ConfigMode::USER);
-	state->SaveToJson(userConfigSnapshot);
-	hasUserSnapshot = true;
+	state->SaveToJson(userConfig);
 
-	if (userConfigSnapshot == testConfigSnapshot) {
-		state->LoadFromJson(testConfigSnapshot);
+	if (userConfig == testConfig) {
+		state->LoadFromJson(testConfig);
 		menuSettings.ShowPerformanceOverlay = overlayWasEnabled;
 		liveNotice = T(TKEY("live_no_changes"), "No unsaved changes. Change a setting, or queue changes to benchmark them.");
 		logger::info("[A/B] Live test not started: {}", liveNotice);
 		return false;
 	}
 
+	userConfigSnapshot = std::move(userConfig);
+	testConfigSnapshot = std::move(testConfig);
+	hasUserSnapshot = true;
+	hasTestSnapshot = true;
 	aggregator.SetSettleFrames(runOptions.settleFrames);
 	BeginRun();
 
@@ -484,20 +487,20 @@ void ABTestingManager::BeginComparison(size_t index)
 
 	state->LoadFromJson(queueOriginal);
 	const auto restartNeeded = RestartNeededBy(ChangeClosure(request));
+	auto baseline = nlohmann::json::object();
+	auto changed = nlohmann::json::object();
 	{
 		SceneSettingsManager::SceneLayerGuard guard;
 		if (request.prepare)
 			request.prepare();
-		userConfigSnapshot = nlohmann::json::object();
-		state->SaveToJson(userConfigSnapshot);
+		state->SaveToJson(baseline);
 		request.apply();
-		testConfigSnapshot = nlohmann::json::object();
-		state->SaveToJson(testConfigSnapshot);
+		state->SaveToJson(changed);
 	}
 	state->LoadFromJson(queueOriginal);
 	menuSettings.ShowPerformanceOverlay = overlayWasShown;
 
-	const bool unchanged = testConfigSnapshot == userConfigSnapshot;
+	const bool unchanged = changed == baseline;
 	if (unchanged || !restartNeeded.empty()) {
 		runResults.push_back({ request.label, {}, FrameBudgetMs(),
 			restartNeeded.empty() ? "Changes no saved setting, so there is nothing to compare." :
@@ -512,6 +515,8 @@ void ABTestingManager::BeginComparison(size_t index)
 		return;
 	}
 
+	userConfigSnapshot = std::move(baseline);
+	testConfigSnapshot = std::move(changed);
 	hasUserSnapshot = true;
 	hasTestSnapshot = true;
 	testInterval = queueOptions.intervalSeconds;
