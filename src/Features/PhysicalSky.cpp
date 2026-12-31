@@ -2398,24 +2398,14 @@ void PhysicalSky::Prepass()
 			if (cameraDx * cameraDx + cameraDy * cameraDy > 32.f * 32.f)
 				cloudCrossSectionDirty = true;
 
-			auto historyCloudMap = nlohmann::json(settings.cloudMap);
-			historyCloudMap.erase("localCloud");
-			const auto cloudSettingsKey = nlohmann::json{
-				{ "map", historyCloudMap },
-				{ "skipShapeNoise", settings.cloudNoise.skipShapeNoise },
-				{ "useVoxelNoise", settings.cloudNoise.useVoxelNoise },
-				{ "low", settings.cloudLayer.low },
-				{ "middle", settings.cloudLayer.middle },
-				{ "cirrus", settings.cloudLayer.cirrus },
-				{ "lighting", settings.cloudLayer.lighting },
-				{ "stormRevision", cloudStormManager.Revision() },
-				{ "range", settings.rayMarchRange },
-				{ "step", settings.marchStepScale },
-				{ "froxel", globals::features::viewAtmosphere.IsPrepared() },
-				{ "planet", settings.planetRadius },
-				{ "bottom", cbData.zBottom }
-			}.dump();
-			cloudWeatherChanged = cloudSettingsKey != volCloudSettingsKey;
+			const auto stormRevision = cloudStormManager.Revision();
+			const bool froxelPrepared = globals::features::viewAtmosphere.IsPrepared();
+			const auto& cloudMap = settings.cloudMap;
+			const auto cloudSettingsKey = std::tie(cloudMap.type, cloudMap.texture, cloudMap.procedural, cloudMap.localTexelSize,
+				settings.cloudNoise.skipShapeNoise, settings.cloudNoise.useVoxelNoise, settings.cloudLayer.low, settings.cloudLayer.middle,
+				settings.cloudLayer.cirrus, settings.cloudLayer.lighting, stormRevision, settings.rayMarchRange, settings.marchStepScale,
+				froxelPrepared, settings.planetRadius, cbData.zBottom);
+			cloudWeatherChanged = volCloudSettingsKey != cloudSettingsKey;
 			if (cloudWeatherChanged) {
 				// A continuous weather blend changes values every frame. Keep the
 				// accumulated image and transport solution, but refresh weather bounds.
@@ -2434,31 +2424,17 @@ void PhysicalSky::Prepass()
 
 			// Resource/layer switches and reference-frame changes still invalidate
 			// history. Map regeneration and continuous appearance changes do not.
-			auto noiseTopology = nlohmann::json::array();
-			for (const auto& input : settings.cloudMap.procedural.noise) {
+			std::array<NoiseTopologyKey, 4> noiseTopology;
+			std::ranges::transform(cloudMap.procedural.noise, noiseTopology.begin(), [](const NdfNoiseInput& input) {
 				const auto& noise = input.parameters;
-				noiseTopology.push_back({ input.texturePath, noise.type, noise.seed,
-					noise.frequency, noise.octaves, noise.lacunarity, noise.repetitions });
-			}
-			const auto historyKey = nlohmann::json{
-				{ "ndfSource", { settings.cloudMap.type, settings.cloudMap.texture } },
-				{ "noiseTopology", noiseTopology },
-				{ "textures", ndfTexManager.revision },
-				{ "skipShapeNoise", settings.cloudNoise.skipShapeNoise },
-				{ "useVoxelNoise", settings.cloudNoise.useVoxelNoise },
-				{ "cloudAmbientSHOnly", settings.cloudAmbientSHOnly },
-				{ "cloudHalfResTrace", settings.cloudHalfResTrace },
-				{ "cloudFastReconstruction", settings.cloudFastReconstruction },
-				{ "middleEnabled", settings.cloudLayer.middle.enabled },
-				{ "middleDetailMode", settings.cloudLayer.middle.detailMode },
-				{ "cirrusEnabled", settings.cloudLayer.cirrus.enabled },
-				{ "stormRevision", cloudStormManager.Revision() },
-				{ "froxel", globals::features::viewAtmosphere.IsPrepared() },
-				{ "planet", settings.planetRadius },
-				{ "bottom", cbData.zBottom },
-				{ "worldspace", GetCurrentWorldspaceEditorID() }
-			}.dump();
-			if (historyKey != volCloudHistoryKey) {
+				return NoiseTopologyKey{ input.texturePath, noise.type, noise.seed, noise.frequency, noise.octaves, noise.lacunarity, noise.repetitions };
+			});
+			const auto worldspaceID = GetCurrentWorldspaceEditorID();
+			const auto historyKey = std::tie(cloudMap.type, cloudMap.texture, noiseTopology, ndfTexManager.revision,
+				settings.cloudNoise.skipShapeNoise, settings.cloudNoise.useVoxelNoise, settings.cloudAmbientSHOnly, settings.cloudHalfResTrace,
+				settings.cloudFastReconstruction, settings.cloudLayer.middle.enabled, settings.cloudLayer.middle.detailMode,
+				settings.cloudLayer.cirrus.enabled, stormRevision, froxelPrepared, settings.planetRadius, cbData.zBottom, worldspaceID);
+			if (volCloudHistoryKey != historyKey) {
 				volMainHistoryValid = false;
 				cloudAmbientValid = false;
 				volCloudHistoryKey = historyKey;

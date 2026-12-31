@@ -447,6 +447,7 @@ void EffectManager::RegisterSettings()
 	settingManager.SetCategoryExteriorOnly("SKYSCATTERING", true);
 
 	// Cache IDs for performance
+	ids.useEffect = settingManager.GetSettingID("UseEffect", "GLOBAL");
 	ids.useBloom = settingManager.GetSettingID("EnableBloom", "EFFECT");
 	ids.useLens = settingManager.GetSettingID("EnableLens", "EFFECT");
 	ids.useAdaptation = settingManager.GetSettingID("EnableAdaptation", "EFFECT");

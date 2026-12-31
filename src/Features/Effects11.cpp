@@ -784,7 +784,7 @@ void Effects11::RestoreDefaultSettings()
 
 bool Effects11::IsUseEffectEnabled() const
 {
-	return loaded && SettingManager::GetSingleton().GetValue<bool>("UseEffect", "GLOBAL");
+	return loaded && SettingManager::GetSingleton().GetValue<bool>(EffectManager::GetSingleton().ids.useEffect);
 }
 
 bool Effects11::IsPresetEnabled() const

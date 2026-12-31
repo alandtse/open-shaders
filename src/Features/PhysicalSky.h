@@ -649,8 +649,14 @@ struct PhysicalSky final : public Feature
 	CloudWindState volHistoryWind;
 	std::array<float4x4, 2> volHistoryViewProj = {};
 	std::array<float4, 2> volHistoryCamera = {};
-	std::string volCloudSettingsKey;
-	std::string volCloudHistoryKey;
+	using CloudSettingsKey = std::tuple<NdfType, TexNdfSettings, ProceduralNdfSettings, float, bool, bool, LowCloudSettings, MidCloudSettings,
+		CirrusSettings, CloudLightingSettings, uint64_t, float, float, bool, float, float>;
+	/// Texture path, type, seed, frequency, octaves, lacunarity and repetitions of one noise input.
+	using NoiseTopologyKey = std::tuple<std::string, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t>;
+	using CloudHistoryKey = std::tuple<NdfType, TexNdfSettings, std::array<NoiseTopologyKey, 4>, uint64_t, bool, bool, bool, bool, bool, bool,
+		uint32_t, bool, uint64_t, bool, float, float, std::string>;
+	std::optional<CloudSettingsKey> volCloudSettingsKey;
+	std::optional<CloudHistoryKey> volCloudHistoryKey;
 
 	// Static low-cloud cross-section shown on the Clouds page.
 	static constexpr uint32_t kCloudCrossSectionW = 512;

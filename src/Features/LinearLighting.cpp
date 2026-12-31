@@ -306,8 +306,8 @@ struct LinearLighting::Hooks
 			constexpr auto projectedTextureIsSRGB = static_cast<uint>(State::ExtraShaderDescriptors::ProjectedTextureIsSRGB);
 			auto& descriptor = globals::state->permutationData.ExtraShaderDescriptor;
 			descriptor &= ~projectedTextureIsSRGB;
-			if (globals::features::linearLighting.IsLinearLightingActive() &&
-				(globals::state->currentPixelDescriptor & static_cast<uint>(SIE::ShaderCache::LightingShaderFlags::ProjectedUV))) {
+			if ((globals::state->currentPixelDescriptor & static_cast<uint>(SIE::ShaderCache::LightingShaderFlags::ProjectedUV)) &&
+				globals::features::linearLighting.IsLinearLightingActive()) {
 				auto shadowState = globals::game::shadowState;
 				GET_INSTANCE_MEMBER(PSTexture, shadowState)
 				if (auto* srv = PSTexture[3]) {
