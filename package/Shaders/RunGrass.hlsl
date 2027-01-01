@@ -1074,7 +1074,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 outputAlbedo = indirectLobes.diffuse;
 	directionalAmbientColor *= outputAlbedo;
 #				if defined(SKYLIGHTING)
-	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, positionMSSkylight, normal, vertexAO, skylightingFade);
+	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, skylightingFade, normal, vertexAO);
 	[branch] if ((PBRFlags & PBR::Flags::Subsurface) != 0)
 		skylightingDiffuse = PBR::GetFoliageSkyVisibility(skylightingDiffuse, material.Thickness);
 	Skylighting::ApplySkylighting(directColor, directionalAmbientColor, outputAlbedo, skylightingDiffuse);
@@ -1306,7 +1306,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #					if defined(SKYLIGHTING_SHADOW_VIS)
 	skylightingShadowVisibility = input.DirLightAndSkyVis.w;
 #					endif
-	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, positionMSSkylight, normal, vertexAO, skylightingFade);
+	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, skylightingFade, normal, vertexAO);
 	if (complex && hasSubsurface)
 		skylightingDiffuse = PBR::GetFoliageSkyVisibility(skylightingDiffuse, grassOpacity);
 #				endif  // SKYLIGHTING
@@ -1808,7 +1808,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 positionMSSkylight = input.WorldPosition.xyz;
 #				endif
 	sh2 skylightingSH = input.SkylightingSH;
-	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, positionMSSkylight, normal);
+	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, Skylighting::GetFadeOutFactor(positionMSSkylight), normal);
 #			endif  // SKYLIGHTING
 
 	float3 directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));

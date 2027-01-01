@@ -12,7 +12,7 @@ namespace SSPPParticleLighting
 	{
 #if defined(SKYLIGHTING)
 		sh2 sky = Skylighting::Sample(positionWS, normal);
-		return Skylighting::GetSkylightingDiffuse(sky, positionWS, normal);
+		return Skylighting::GetSkylightingDiffuse(sky, Skylighting::GetFadeOutFactor(positionWS), normal);
 #else
 		return 1.0f;
 #endif
