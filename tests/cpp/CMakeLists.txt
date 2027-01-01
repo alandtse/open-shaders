@@ -26,6 +26,11 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(Catch2)
 
+# Catch2 only builds its std::string_view formatter in C++17 and later.
+if(TARGET Catch2)
+    target_compile_features(Catch2 PRIVATE cxx_std_17)
+endif()
+
 # MSVC 14.50+ (VS 2026) ICE workaround copied from tests/shaders.
 if(MSVC AND MSVC_VERSION GREATER_EQUAL 1950)
     if(TARGET Catch2)

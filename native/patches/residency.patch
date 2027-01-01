@@ -1,8 +1,8 @@
 diff --git a/adapter/HostTextures.h b/adapter/HostTextures.h
-index 9e1363d..0134f5d 100644
+index 9e1363d..f198cce 100644
 --- a/adapter/HostTextures.h
 +++ b/adapter/HostTextures.h
-@@ -1,149 +1,922 @@
+@@ -1,149 +1,928 @@
  // SPDX-License-Identifier: GPL-3.0-or-later
  // Additional permission for the Skyrim host is in HOST-PERMISSION.md.
  #pragma once
@@ -527,7 +527,13 @@ index 9e1363d..0134f5d 100644
 +inline bool localResult(const Source& out) noexcept
 +{
 +    ULONG_PTR low{},high{};
-+    GetCurrentThreadStackLimits(&low,&high);
++    // CommonLib targets Win7 headers. Require a proven stack slot before
++    // redirecting a temporary result on systems with the newer API.
++    using StackLimits = void (WINAPI*)(PULONG_PTR,PULONG_PTR);
++    static const auto limits=reinterpret_cast<StackLimits>(
++        GetProcAddress(GetModuleHandleW(L"kernel32.dll"),"GetCurrentThreadStackLimits"));
++    if (!limits) return false;
++    limits(&low,&high);
 +    const auto address=reinterpret_cast<ULONG_PTR>(std::addressof(out));
 +    return address>=low && address<high && high-address>=sizeof(out);
 +}
