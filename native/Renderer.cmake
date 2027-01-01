@@ -14,13 +14,26 @@ function(configure_native_renderer plugin)
 
     set(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
     set(signature "${pin}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${root}/IlluminationSeed.h")
+    file(SHA256 "${root}/IlluminationSeed.h" seed_hash)
+    string(APPEND signature "${seed_hash}")
     set(patches)
-    foreach(part IN ITEMS geometry materials surface host)
+    foreach(part IN ITEMS geometry materials surface host illumination reconstruction effects presentation runtime)
         set(patch "${root}/patches/${part}.patch")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
         file(SHA256 "${patch}" hash)
         string(APPEND signature "${hash}")
         list(APPEND patches "${patch}")
+    endforeach()
+    # Keep provider changes isolated from the previous viewer and sidecars.
+    set(OS_NATIVE_SDK "${PROJECT_SOURCE_DIR}/vendor/include")
+    set(OS_NATIVE_NOTICE "${PROJECT_SOURCE_DIR}/features/Upscaling/Shaders/Upscaling/FidelityFX/license.md")
+    string(APPEND signature "|${FFX_RUNTIME_SDK_COMMIT}|${SDX_FSR}|${SDX_FSR_RUNTIME_DIR}|${SDX_FSR_INCLUDE_DIR}")
+    foreach(file IN LISTS FFX_RUNTIME_PAYLOAD_FILES)
+        if(EXISTS "${file}")
+            file(SHA256 "${file}" hash)
+            string(APPEND signature "${hash}")
+        endif()
     endforeach()
     string(SHA256 signature "${signature}")
     string(SUBSTRING "${signature}" 0 16 bundle)
@@ -50,13 +63,14 @@ function(configure_native_renderer plugin)
         file(TOUCH "${src}/.ready")
     endif()
 
-    # This profile owns primary visibility. Provider integration is independent.
-    set(SDX_FSR OFF)
     set(SDX_TESTS OFF)
     set(SDX_DXR_PREVIEW OFF)
     set(SDX_TRACY ${TRACY_SUPPORT})
     add_subdirectory("${src}" "${bin}" EXCLUDE_FROM_ALL)
+    target_include_directories(SkyrimDX12 PRIVATE "${root}" "${src}/src")
+    target_link_libraries(SkyrimDX12 PRIVATE nlohmann_json::nlohmann_json)
     get_directory_property(programs DIRECTORY "${src}" DEFINITION programs)
+    get_directory_property(providers DIRECTORY "${src}" DEFINITION fsr_files)
     if(NOT programs)
         message(FATAL_ERROR "The pinned viewer did not publish its shader targets")
     endif()
@@ -79,20 +93,33 @@ function(configure_native_renderer plugin)
     add_dependencies(${plugin} SkyrimDX12)
 
     set(dest "SKSE/Plugins/CommunityShaders/Native/${bundle}")
-    set(license "${src}/LICENSE" "${src}/adapter/HOST-PERMISSION.md")
+    set(sidecars "${src}/LICENSE" "${src}/adapter/HOST-PERMISSION.md"
+        "${bin}/fsr/fsr-runtime.txt" "${root}/MaximumEdge.cmd")
+    set(provider_stage)
+    if(providers)
+        list(APPEND provider_stage
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${AIO_DIR}/${dest}/FidelityFX"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${providers} "${AIO_DIR}/${dest}/FidelityFX"
+        )
+    endif()
+    set(OS_NATIVE_PROVIDERS "${providers}" PARENT_SCOPE)
     set(OS_NATIVE_DEST "${dest}" PARENT_SCOPE)
-    set(OS_NATIVE_LICENSE "${license}" PARENT_SCOPE)
+    set(OS_NATIVE_SIDECARS "${sidecars}" PARENT_SCOPE)
     set(OS_NATIVE_PROGRAMS "${programs}" PARENT_SCOPE)
-    set(OS_NATIVE_PAYLOAD SkyrimDX12 NativeShaders "$<TARGET_FILE:SkyrimDX12>" ${programs} ${license} PARENT_SCOPE)
+    set(OS_NATIVE_PAYLOAD SkyrimDX12 NativeShaders "$<TARGET_FILE:SkyrimDX12>" ${programs} ${sidecars} ${providers} PARENT_SCOPE)
     set(OS_NATIVE_STAGE
         COMMAND ${CMAKE_COMMAND} -E make_directory "${AIO_DIR}/${dest}/shaders"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SkyrimDX12>" ${license} "${AIO_DIR}/${dest}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SkyrimDX12>" ${sidecars} "${AIO_DIR}/${dest}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${programs} "${AIO_DIR}/${dest}/shaders"
+        ${provider_stage}
         PARENT_SCOPE
     )
 endfunction()
 
 function(install_native_renderer)
-    install(FILES "$<TARGET_FILE:SkyrimDX12>" ${OS_NATIVE_LICENSE} DESTINATION "${OS_NATIVE_DEST}" COMPONENT SKSE)
+    install(FILES "$<TARGET_FILE:SkyrimDX12>" ${OS_NATIVE_SIDECARS} DESTINATION "${OS_NATIVE_DEST}" COMPONENT SKSE)
+    if(OS_NATIVE_PROVIDERS)
+        install(FILES ${OS_NATIVE_PROVIDERS} DESTINATION "${OS_NATIVE_DEST}/FidelityFX" COMPONENT SKSE)
+    endif()
     install(FILES ${OS_NATIVE_PROGRAMS} DESTINATION "${OS_NATIVE_DEST}/shaders" COMPONENT SKSE)
 endfunction()

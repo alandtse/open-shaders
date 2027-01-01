@@ -110,6 +110,15 @@ namespace OSNative
 			auto args = std::format(L"\"{}\" --game {}", viewer.native(), GetCurrentProcessId());
 			if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode))
 				args += std::format(L" --resolution {}x{}", std::clamp(mode.dmPelsWidth, 640UL, 7680UL), std::clamp(mode.dmPelsHeight, 360UL, 4320UL));
+			std::error_code ec;
+			const auto settings = std::filesystem::absolute(Util::PathHelpers::GetSettingsUserPath(), ec);
+			if (!ec && std::filesystem::is_regular_file(settings, ec))
+				args += std::format(L" --illumination-settings \"{}\"", settings.native());
+
+			wchar_t generation[2]{};
+			if (GetEnvironmentVariableW(L"OPENSHADERS_NATIVE_FG", generation, 2) == 1 && generation[0] == L'1')
+				args += L" --native-fg";
+
 			STARTUPINFOW startup{};
 			startup.cb = static_cast<DWORD>(sizeof(startup));
 			PROCESS_INFORMATION process{};

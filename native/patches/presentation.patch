@@ -1,0 +1,428 @@
+diff --git a/adapter/HostDraws.h b/adapter/HostDraws.h
+new file mode 100644
+--- /dev/null
++++ b/adapter/HostDraws.h
+@@ -0,0 +1,82 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Additional permission for the Skyrim host is in HOST-PERMISSION.md.
++#pragma once
++#include <RE/B/BSShaderAccumulator.h>
++#include <RE/B/BSShaderManager.h>
++#include <RE/B/BSShaderProperty.h>
++#include <SKSE/Trampoline.h>
++
++namespace sdx::host::draws {
++// Keep the renderer, animation, skinning, depth, UI and readback running.
++// Only elide redundant world shading once the viewer is presenting gameplay.
++inline std::atomic_bool reduced{};
++inline REL::Relocation<RE::BSShaderAccumulator**> current;
++using Draw = void (*)(RE::BSRenderPass*, uint32_t, bool, uint32_t);
++inline REL::Relocation<Draw> original;
++
++inline bool redundant(const RE::BSRenderPass& pass) noexcept
++{
++    if (!pass.geometry || !pass.shader || !pass.shaderProperty) return false;
++    using Type = RE::BSShader::Type;
++    const auto type = pass.shader->shaderType.get();
++    if (type!=Type::Lighting && type!=Type::Utility) return false;
++    using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
++    if (pass.shaderProperty->flags.any(Flag::kSkinned,Flag::kFace,Flag::kFaceGenRGBTint,
++        Flag::kCharacterLighting,Flag::kHairTint,Flag::kTreeAnim,Flag::kDynamicDecal,
++        Flag::kDecal,Flag::kRefraction,Flag::kTempRefraction)) return false;
++    const auto* accumulator = *current.get();
++    if (!accumulator) return false;
++    const auto& data = accumulator->GetRuntimeData();
++    if (!data.activeShadowSceneNode ||
++        data.activeShadowSceneNode!=RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0]) return false;
++    using Mode = RE::BSShaderAccumulator::RENDER_MODE;
++    switch (data.renderMode) {
++    case Mode::kNormal:
++        return type==Type::Lighting;
++    case Mode::kShadowMapPlain:
++    case Mode::kShadowMapClamped:
++    case Mode::kShadowMapPb:
++    case Mode::kShadowMapCube:
++        return type==Type::Utility;
++    default:
++        return false;
++    }
++}
++
++inline void submit(RE::BSRenderPass* pass, uint32_t technique, bool alpha, uint32_t flags)
++{
++    if (reduced.load(std::memory_order_relaxed) && pass && redundant(*pass)) return;
++    original(pass,technique,alpha,flags);
++}
++
++inline void install()
++{
++    wchar_t keep[2]{};
++    if (GetEnvironmentVariableW(L"SDX_HOST_DRAWS",keep,2)==1 && keep[0]==L'1') return;
++    // Same three immediate batch sites as Open Shaders. Leave persistent
++    // lists and any previously intercepted batch path untouched.
++    const auto target = REL::RelocationID(100854,107644).address();
++    const uintptr_t calls[]{
++        REL::RelocationID(100877,107673).address() + (REL::Module::IsSE() ? 0x1E5 : 0x1EE),
++        REL::RelocationID(100852,107642).address() + (REL::Module::IsSE() ? 0x29E : 0x28F),
++        REL::RelocationID(100871,107667).address() + (REL::Module::IsSE() ? 0xEE : 0xED)
++    };
++    auto& trampoline=SKSE::GetTrampoline();
++    if (trampoline.free_size()<14*std::size(calls)) return;
++    const auto code = REL::Module::get().segment(REL::Segment::textx);
++    for (const auto site : calls) {
++        if (site<code.address() || code.size()<5 || site-code.address()>code.size()-5 ||
++            *reinterpret_cast<const uint8_t*>(site)!=0xE8) return;
++        int32_t displacement{};
++        std::memcpy(&displacement,reinterpret_cast<const void*>(site+1),sizeof(displacement));
++        if (site+5+displacement!=target) {
++            SKSE::log::info("Keeping Skyrim world draws. Another plugin owns a batch site.");
++            return;
++        }
++    }
++    current = REL::RelocationID(527650,414600).address();
++    original = target;
++    for (const auto site : calls) trampoline.write_call<5>(site,submit);
++    SKSE::log::info("Native presentation can reduce world lighting and shadow draws.");
++}
++} // namespace sdx::host::draws
+diff --git a/adapter/HostScale.h b/adapter/HostScale.h
+--- a/adapter/HostScale.h
++++ b/adapter/HostScale.h
+@@ -2,6 +2,7 @@
+ // Additional permission for the Skyrim host is in HOST-PERMISSION.md.
+ #pragma once
+ #include "../shared/HostScale.h"
++#include "HostDraws.h"
+ #include <RE/S/State.h>
+ #include <SKSE/Trampoline.h>
+ #include <algorithm>
+@@ -14,6 +15,7 @@
+ inline std::atomic<ULONGLONG> playUntil{};
+ inline void allow(bool enabled) noexcept
+ {
++    if (!enabled) draws::reduced.store(false,std::memory_order_relaxed);
+     playUntil.store(enabled ? GetTickCount64() + observation::detail::playTimeoutMs : 0,
+                     std::memory_order_relaxed);
+ }
+@@ -39,6 +41,7 @@
+     static float previousX{}, previousY{};
+     const auto target = state->screenWidth && state->screenHeight &&
+         GetTickCount64() < playUntil.load(std::memory_order_relaxed) ? viewport.target() : Extent{};
++    draws::reduced.store(target.w!=0,std::memory_order_relaxed);
+     if (!target.w) {
+         // Hand the original values back before computing the next menu jitter.
+         if (owned) {
+@@ -106,5 +109,6 @@
+     }
+     updateJitter = expected;
+     trampoline.write_call<5>(site, applyScale);
++    draws::install();
+ }
+ } // namespace sdx::host
+diff --git a/cmake/FidelityFX.cmake b/cmake/FidelityFX.cmake
+--- a/cmake/FidelityFX.cmake
++++ b/cmake/FidelityFX.cmake
+@@ -122,6 +122,9 @@
+                       "${SDX_FSR_INCLUDE_DIR}/FidelityFX/docs/license.md")
+         find_fsr_pair("${SDX_FSR_INCLUDE_DIR}" "${SDX_FSR_RUNTIME_DIR}"
+                       "${SDX_FSR_INCLUDE_DIR}/../../features/Upscaling/Shaders/Upscaling/FidelityFX/license.md")
++    elseif(DEFINED OS_NATIVE_SDK)
++        # Reuse only the parent checkout's pinned providers in an integrated build.
++        find_fsr_pair("${OS_NATIVE_SDK}" "${FFX_RUNTIME_DIRECTORY}" "${OS_NATIVE_NOTICE}")
+     else()
+         # Support a normal checkout and the updater's <workspace>/source layout.
+         get_filename_component(parent_dir "${CMAKE_CURRENT_SOURCE_DIR}" DIRECTORY)
+diff --git a/shaders/Display.hlsli b/shaders/Display.hlsli
+--- a/shaders/Display.hlsli
++++ b/shaders/Display.hlsli
+@@ -235,14 +235,16 @@
+         float3 diagnostic = saturate(hdr);
+         // Normals, ray depth and packed surface properties are display
+         // codes in SDR. Decode them before writing the linear swap chain.
+-        if (mode>=2 && mode<=4)
++        if ((mode>=2 && mode<=4) || (mode>=ViewMetal && mode<=ViewMaterialAO) ||
++            mode==ViewMotion || mode>=ViewVisibility)
+             diagnostic = lerp(diagnostic/12.92,pow((diagnostic+.055)/1.055,2.4),step(.04045,diagnostic));
+         else if (mode!=1 && mode!=7) diagnostic = hdr*settings.y/(1+hdr*settings.y);
+         return float4(diagnostic*(((postCurve>>8)&1023u)/80.0),1);
+     }
+     if (mode == 1u || mode == 7u)
+         return float4(EncodeSRGB(hdr), 1.0);
+-    if (mode >= 2u && mode <= 4u)
++    if ((mode >= 2u && mode <= 4u) || (mode>=ViewMetal && mode<=ViewMaterialAO) ||
++        mode==ViewMotion || mode>=ViewVisibility)
+         return float4(saturate(hdr), 1.0);
+     float3 exposed = max(0.0, hdr * settings.y);
+     float3 mapped = mode == 0u ? GradeScene(hdr, uv) : exposed / (1.0 + exposed);
+diff --git a/shared/HostScale.h b/shared/HostScale.h
+--- a/shared/HostScale.h
++++ b/shared/HostScale.h
+@@ -12,7 +12,7 @@
+ struct Extent { uint32_t w{}, h{}; };
+ constexpr Extent decode(uint64_t word, uint64_t ms) noexcept
+ {
+-    if (uint32_t(ms) - uint32_t(word >> 32) > 400) return {};
++    if (uint32_t(ms) - uint32_t(word >> 32) > 180) return {};
+     const uint32_t w = (word >> 16) & 65535, h = word & 65535;
+     if (w < 320 || w > 7680 || h < 180 || h > 4320) return {};
+     return {w,h};
+@@ -24,7 +24,7 @@
+     observation::detail::View view_{nullptr, 0};
+     static void name(wchar_t (&out)[96], DWORD pid) noexcept
+     {
+-        std::swprintf(out, 96, L"Local\\SkyrimDX12.viewport.v2.%lu", pid);
++        std::swprintf(out, 96, L"Local\\OpenShadersNative.viewport.v3.%lu", pid);
+     }
+ public:
+     bool listen() noexcept
+diff --git a/src/FsrRuntime.cpp b/src/FsrRuntime.cpp
+--- a/src/FsrRuntime.cpp
++++ b/src/FsrRuntime.cpp
+@@ -51,6 +51,7 @@
+     bool hdr{}, scRGB{};
+     uint64_t frameId{};
+     std::string failure;
++    bool generationFailed{};
+ 
+     ~Impl()
+     {
+@@ -110,6 +111,22 @@
+ 
+ bool FsrRuntime::initialize(ID3D12Device* device, IDXGISwapChain3* swap, uint32_t width, uint32_t height,
+                             uint32_t outputWidth, uint32_t outputHeight, bool hdr, bool generation, bool scRGB)
++{
++    if (create(device,swap,width,height,outputWidth,outputHeight,hdr,generation,scRGB)) return true;
++    if (!generation || !device || FAILED(device->GetDeviceRemovedReason())) return false;
++    OutputDebugStringA(("Open Shaders Native: retrying without FG. "+error()+"\n").c_str());
++    // Creation has not submitted any frames. Release the failed pair first.
++    impl_.reset();
++    return create(device,swap,width,height,outputWidth,outputHeight,hdr,false,scRGB);
++}
++
++bool FsrRuntime::canGenerate() const noexcept
++{
++    return impl_ && impl_->interpolate && !impl_->generationFailed && impl_->failure.empty();
++}
++
++bool FsrRuntime::create(ID3D12Device* device, IDXGISwapChain3* swap, uint32_t width, uint32_t height,
++                        uint32_t outputWidth, uint32_t outputHeight, bool hdr, bool generation, bool scRGB)
+ {
+     impl_ = std::make_unique<Impl>();
+     auto& fx = *impl_;
+@@ -207,6 +224,17 @@
+ 
+ bool FsrRuntime::interpolate(const FsrFrame& frame, ID3D12Resource* presentColor, ID3D12Resource* output)
+ {
++    if (!canGenerate()) return false;
++    if (generate(frame,presentColor,output)) return true;
++    // Keep both contexts alive until the owner fences the submitted list.
++    impl_->generationFailed = true;
++    OutputDebugStringA(("Open Shaders Native: FG disabled. "+error()+"\n").c_str());
++    impl_->failure.clear();
++    return false;
++}
++
++bool FsrRuntime::generate(const FsrFrame& frame, ID3D12Resource* presentColor, ID3D12Resource* output)
++{
+     if (!impl_ || !impl_->failure.empty()) return false;
+     auto& fx = *impl_;
+     if (!fx.interpolate || !fx.frameId || !frame.list || !frame.depth || !frame.motion || !presentColor || !output)
+@@ -273,6 +301,7 @@
+ {
+     return false;
+ }
++bool FsrRuntime::canGenerate() const noexcept { return false; }
+ bool FsrRuntime::prime(const FsrFrame&, ID3D12Resource*) { return false; }
+ bool FsrRuntime::upscale(const FsrFrame&, ID3D12Resource*) { return false; }
+ bool FsrRuntime::interpolate(const FsrFrame&, ID3D12Resource*, ID3D12Resource*) { return false; }
+diff --git a/src/FsrRuntime.h b/src/FsrRuntime.h
+--- a/src/FsrRuntime.h
++++ b/src/FsrRuntime.h
+@@ -24,6 +24,8 @@
+ class FsrRuntime final {
+     struct Impl;
+     std::unique_ptr<Impl> impl_;
++    bool create(ID3D12Device*, IDXGISwapChain3*, uint32_t, uint32_t, uint32_t, uint32_t, bool, bool, bool);
++    bool generate(const FsrFrame&, ID3D12Resource*, ID3D12Resource*);
+ public:
+     FsrRuntime();
+     ~FsrRuntime();
+@@ -35,6 +37,7 @@
+     bool prime(const FsrFrame& frame, ID3D12Resource* output);
+     bool upscale(const FsrFrame& frame, ID3D12Resource* output);
+     bool interpolate(const FsrFrame& frame, ID3D12Resource* presentColor, ID3D12Resource* output);
++    bool canGenerate() const noexcept;
+     std::string error() const;
+ };
+ } // namespace sdx
+diff --git a/src/LiveWorld.cpp b/src/LiveWorld.cpp
+--- a/src/LiveWorld.cpp
++++ b/src/LiveWorld.cpp
+@@ -93,6 +93,24 @@
+ void LiveWorld::restoreViewport() noexcept
+ {
+     if (std::exchange(scaling_, false)) viewport_.publish(pid_, 0, 0);
++}
++
++// Only a visible, completed source Present can renew the compatibility pass.
++void LiveWorld::presented(Display display) noexcept
++{
++    static const bool lightweight = [] {
++        wchar_t value[2]{};
++        return !(GetEnvironmentVariableW(L"SDX_LIGHT_HOST",value,2)==1 && value[0]==L'0');
++    }();
++    if (!native_ || !lightweight || GetTickCount64()-lastNativeMs_>200) {
++        restoreViewport();
++        return;
++    }
++    const auto w = display.internal(display.width), h = display.internal(display.height);
++    const double scale = std::min(1.,std::max({320./w,180./h,std::min(640./w,360./h)}));
++    viewport_.publish(pid_,std::max(320u,uint32_t(std::round(w*scale))),
++                           std::max(180u,uint32_t(std::round(h*scale))));
++    scaling_ = true;
+ }
+ 
+ void LiveWorld::suspend() noexcept
+@@ -408,7 +426,7 @@
+     frame.upAspect = {f.up.x,f.up.z,f.up.y,float(w)/h};
+     frame.forwardNear = {f.forward.x,f.forward.z,f.forward.y,f.nearPlane / units};
+     frame.settings = {f.farPlane / units,camera.exposure,float(w),float(h)};
+-    frame.lightColor.w = float(camera.view);
++    frame.lightColor.w = float(camera.view + (camera.view>=ViewMetal-1 ? 1u : 0u));
+     scene_.fur = camera.layers && camera.textures && !camera.view;
+     live::lightScene(scene_, f, origin_, camera);
+     snowTrail_.advance(scene_.ground,f.player,origin_,f.capturedMs,
+@@ -417,7 +435,8 @@
+     stats.sun = (f.lightingFlags & native::hasSun) != 0;
+     stats.ambient = (f.lightingFlags & native::hasAmbient) != 0;
+     stats.interior = f.interior != 0;
+-    scene_.geometryLights = camera.pointLights && camera.illumination.enabled && !camera.view &&
++    scene_.geometryLights = camera.pointLights && camera.illumination.enabled &&
++        (!camera.view || frame.lightColor.w>=ViewGI) &&
+         camera.illumination.glowingSurfaces && camera.illumination.glowStrength>0;
+     scene_.direct = camera.direct;
+     scene_.indirect = camera.indirect;
+@@ -633,19 +652,7 @@
+     if (available && fresh) place(camera, display, cut, stats);
+     const bool ready = available && (fresh || native_) && !scene_.instances.empty();
+     if (ready) {
+-        // Only shrink the engine's compatibility pass while live geometry
+-        // drives the viewer. Fallback needs the entire Skyrim client.
+-        // Keep HUD/menu and native FSR resolution independent of the compatibility pass.
+-        static const bool lightweight = [] {
+-            wchar_t value[2]{};
+-            return !(GetEnvironmentVariableW(L"SDX_LIGHT_HOST",value,2)==1 && value[0]==L'0');
+-        }();
+-        const auto w = display.internal(display.width), h = display.internal(display.height);
+-        const double scale = lightweight ?
+-            std::min(1.,std::max({320./w,180./h,std::min(640./w,360./h)})) : 1.;
+-        viewport_.publish(pid_,std::max(1u,uint32_t(std::round(w*scale))),
+-                              std::max(1u,uint32_t(std::round(h*scale))));
+-        scaling_ = true;
++        if (cut || generation!=sample_->generation) restoreViewport();
+         native_ = true;
+         resumeNative_ = false;
+         if (fresh) lastNativeMs_ = sample_->capturedMs;
+diff --git a/src/LiveWorld.h b/src/LiveWorld.h
+--- a/src/LiveWorld.h
++++ b/src/LiveWorld.h
+@@ -40,6 +40,7 @@
+     unsigned gameCpus() const noexcept;
+     enum class Input { Capture, Native, Waiting };
+     Input update(const Camera& camera, Display display, bool gameplay, bool& cut, OverlayStats& stats);
++    void presented(Display display) noexcept;
+     const SourceCadence& cadence() const noexcept { return cadence_; }
+     const Scene& scene() const noexcept { return scene_; }
+ private:
+diff --git a/src/Main.cpp b/src/Main.cpp
+--- a/src/Main.cpp
++++ b/src/Main.cpp
+@@ -4,6 +4,7 @@
+ #include "Screenshot.h"
+ #include "GraphicsProfile.h"
+ #include "Scene.h"
++#include "IlluminationSeed.h"
+ #include "ObservedScene.h"
+ #include "LiveWorld.h"
+ #include "../shared/CpuPartition.h"
+@@ -189,12 +190,13 @@
+ }
+ 
+ sdx::PreviewOptions options(DWORD& observedProcess, DWORD& game, sdx::Display& display,
+-                            std::filesystem::path& bindings, bool& captureOnly, int argc, wchar_t** argv)
++                            std::filesystem::path& bindings, std::filesystem::path& seed,
++                            bool& captureOnly, int argc, wchar_t** argv)
+ {
+     sdx::PreviewOptions preview;
+     auto& maps = preview.maps;
+     bool materialRequested = false;
+-    bool explicitScale = false;
++    bool explicitScale = false, nativeGeneration = false;
+     bool glowScaleRequested = false;
+     for (int i=1;i<argc;++i) {
+         std::wstring_view key=argv[i];
+@@ -207,6 +209,15 @@
+                 explicitScale=true;
+             }
+             else display.generate=sdx::Display::number(argv[i]);
++            continue;
++        }
++        if (key==L"--native-fg") {
++            nativeGeneration=true;
++            continue;
++        }
++        if (key==L"--illumination-settings") {
++            if (++i==argc || !*argv[i]) throw std::invalid_argument("Missing illumination settings path");
++            seed=argv[i];
+             continue;
+         }
+         if (key==L"--capture-only") {
+@@ -279,6 +290,7 @@
+         display.upscale = 3u;
+ #endif
+     }
++    if (game && nativeGeneration) display.generate = display.fsr() ? 2u : 1u;
+     if (!display.valid()) throw std::invalid_argument(
+         "Use 640x360 through 7680x4320, 0 or 15-500 FPS. Pair upscale 0-3 with frame-gen 0/1 "
+         "or FSR upscale 4-7 with frame-gen 0/2.");
+@@ -329,7 +341,8 @@
+     std::filesystem::path bindings;
+     Input state;
+     bool captureOnly=false;
+-    auto preview=options(pid,game,state.display,bindings,captureOnly,argc,argv);
++    std::filesystem::path seed;
++    auto preview=options(pid,game,state.display,bindings,seed,captureOnly,argc,argv);
+     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+     WNDCLASSEXW wc{};
+     wc.cbSize=sizeof(wc);
+@@ -340,7 +353,11 @@
+     if (!RegisterClassExW(&wc)) throw std::runtime_error("Could not register the renderer window");
+     state.observer=pid!=0;
+     state.overlay=game!=0;
+-    if (game) state.camera.post = sdx::livePost;
++    if (game) {
++        state.camera.post = sdx::livePost;
++        // A saved native graphics profile, loaded by the overlay, takes precedence.
++        if (!seed.empty()) sdx::seedIllumination(state.camera,seed);
++    }
+     const DWORD extended = game ? WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW : 0;
+     HWND window=CreateWindowExW(extended,windowClass,L"SkyrimDX12  |  Preparing pipelines",
+         game ? WS_POPUP : WS_OVERLAPPEDWINDOW,0,0,640,360,nullptr,nullptr,instance,&state);
+@@ -555,6 +572,7 @@
+         }
+         if (result==Result::Ended) return 0;
+         if (result==Result::Host) {
++            if (world) world->suspend();
+             if (visible) ShowWindow(window,SW_HIDE);
+             visible=false;
+             // The input panel belongs to the viewer. An unavailable manual
+@@ -594,6 +612,9 @@
+         if (newInput) { SDX_SOURCE(); }
+         SDX_PLOT("Generated",result==Result::Generated);
+         SDX_PLOT("Native gameplay",gameplay && renderer.native());
++        if (world && visible && gameplay && result==Result::Source && renderer.native() &&
++            renderer.submission().presented && IsWindowVisible(window) && !IsIconic(window) && GetForegroundWindow()==host)
++            world->presented(display);
+         // A reset or provider fallback can produce a source without a
+         // midpoint. Give that standalone source its full frame period.
+         const bool standalone = world && gameplay && newInput && result==Result::Source;

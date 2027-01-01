@@ -1,0 +1,558 @@
+diff --git a/src/GraphicsProfile.cpp b/src/GraphicsProfile.cpp
+--- a/src/GraphicsProfile.cpp
++++ b/src/GraphicsProfile.cpp
+@@ -15,7 +15,7 @@
+ namespace {
+ namespace fs = std::filesystem;
+ constexpr DWORD maxBytes = 16 * 1024;
+-constexpr std::string_view header = "[SkyrimDX12.v1]";
++constexpr std::string_view header = "[OpenShaders.Native.v1]";
+ 
+ // The persistence boundary is deliberately narrower than Camera. Never
+ // store live transforms, source overrides, debug views or display settings.
+@@ -108,6 +108,18 @@
+     field("Directional",r.directional);
+     field("SkySynchronization",r.sky,0,2);
+     field("Stochastic",r.stochastic);
++    field("AdaptiveSampling",r.adaptiveSampling);
++    field("LampRays",r.lampRays,1,4);
++    field("SizeByReach",r.sizeByReach);
++    field("AllLampsCastShadows",r.allCast);
++    field("AllowOpenings",r.allowOpenings);
++    field("CharacterReceivers",r.characterReceivers);
++    field("CharacterCasters",r.characterCasters);
++    field("ContactShadows",r.contactShadows);
++    field("FixtureClearance",r.fixtureClearance,0,64);
++    field("ContactLength",r.contactLength,1,24);
++    field("AuthoredFill",r.authoredFill);
++    field("MicroShadows",r.microShadows);
+     field("SecondaryShadows",r.secondary);
+     field("ColoredShadows",r.coloredShadows);
+     field("GlowLights",r.glowingSurfaces);
+@@ -118,13 +130,6 @@
+     field("GI",r.giStrength,0,3);
+     field("GIDistance",r.giDistance,128,32768);
+     field("OffscreenGI",r.offscreen);
+-    field("Regeneration",r.regeneration);
+-    field("RR.NormalStrength",r.tuning.normalStrength,0,256);
+-    field("RR.StabilityBias",r.tuning.stabilityBias);
+-    field("RR.MaxRadiance",r.tuning.maxRadiance,.01f,65504);
+-    field("RR.RadianceClip",r.tuning.radianceClip,0,10);
+-    field("RR.KernelRelaxation",r.tuning.kernelRelaxation);
+-    field("RR.DisocclusionThreshold",r.tuning.disocclusionThreshold,0,.1f);
+     field("AO",r.ao,0,2);
+     field("AORadius",r.aoRadius,4,128);
+     field("AOStrength",r.aoStrength);
+@@ -192,6 +197,7 @@
+     for (size_t i=0; i<r.filter.size(); ++i) {
+         auto& f = r.filter[i];
+         const auto key = [&](std::string_view name){ return std::format("{}.{}",names[i],name); };
++        field(key("Mode"),f.mode,0,2);
+         field(key("Spatial"),f.spatial,0,2);
+         field(key("Weight"),f.weight);
+         field(key("Frames"),f.frames,0,i==3 ? 16 : 32);
+@@ -328,7 +334,7 @@
+         if (!count || count>=dir.size()) return {};
+         dir.resize(count);
+         fs::path root(dir);
+-        if (root.is_absolute() && root.root_name().native().size()==2) return root / L"SkyrimDX12";
++        if (root.is_absolute() && root.root_name().native().size()==2) return root / L"OpenShadersNative";
+     } catch (...) {}
+     return {};
+ }
+diff --git a/src/Illumination.h b/src/Illumination.h
+--- a/src/Illumination.h
++++ b/src/Illumination.h
+@@ -61,10 +61,13 @@
+     }
+ };
+ 
++enum class Reconstruction : std::uint32_t { Off, Performance, Native };
++
+ struct SignalFilter {
+     float spatial, weight, depth, normal;
+     std::uint32_t frames;
+     float edge = 1.f;
++    Reconstruction mode = Reconstruction::Native;
+     bool operator==(const SignalFilter&) const = default;
+ };
+ 
+@@ -100,7 +103,8 @@
+     std::uint32_t quarter = 6, checker = 12;
+     std::array<SignalFilter,4> filter{{
+         {1,.75f,.020f,.50f,16}, {.75f,1,.010f,.80f,8},
+-        {2,.80f,.050f,.50f,32}, {2,.90f,.035f,.69f,2}
++        {2,.80f,.050f,.50f,32,1,Reconstruction::Performance},
++        {2,.90f,.035f,.69f,2,1,Reconstruction::Performance}
+     }};
+     enum class Sky : std::uint32_t { Game, Sun, SunAndMoons };
+     Sky sky = Sky::Game;
+@@ -109,6 +113,10 @@
+     bool enabled = true, shadows = true, directional = true, stochastic = true, secondary = true;
+     bool coloredShadows = true, glowingSurfaces = true, heightShadows = true;
+     float glowStrength = 1.f;
++    bool adaptiveSampling = false, sizeByReach = true, allCast = true, allowOpenings = false;
++    bool contactShadows = true, characterReceivers = true, characterCasters = true;
++    std::uint32_t lampRays = 1;
++    float fixtureClearance = 32.f, contactLength = 6.f, authoredFill = 0.f, microShadows = 1.f;
+     bool offscreen = true, glossy = true, water = true;
+     bool regeneration = false;
+     enum class Cache : std::uint32_t { Off, Spatial, Neural };
+diff --git a/src/Overlay.cpp b/src/Overlay.cpp
+--- a/src/Overlay.cpp
++++ b/src/Overlay.cpp
+@@ -45,7 +45,10 @@
+ };
+ constexpr const wchar_t* scales[] = {L"Native  100%", L"Quality  67%", L"Balanced  59%", L"Performance  50%"};
+ constexpr const wchar_t* views[] = {L"Lit", L"Albedo", L"Normals", L"Depth", L"Roughness / metal / AO",
+-                                    L"Direct light", L"Indirect light"};
++                                    L"Direct light", L"Indirect light", L"Metallic", L"Roughness",
++                                    L"Material AO", L"Emission", L"Motion vectors", L"Reconstructed GI",
++                                    L"Reconstructed reflections", L"AO visibility",
++                                    L"Fresh GI / AO / reflections", L"History GI / AO / reflections"};
+ 
+ const wchar_t* onOff(bool enabled) noexcept { return enabled ? L"On" : L"Off"; }
+ 
+@@ -147,6 +150,18 @@
+             row(L"Shadows",r.shadows);
+             row(L"Dominant light",r.directional);
+             row(L"Emitter sampling",r.stochastic);
++            row(L"Emitter samples",r.lampRays,1u,4u);
++            row(L"Scale size by reach",r.sizeByReach);
++            row(L"All lamps cast shadows",r.allCast);
++            row(L"Characters in secondary rays",r.characterReceivers);
++            row(L"Character casters",r.characterCasters);
++            row(L"Fixture clearance",r.fixtureClearance,0.f,64.f,1.f);
++            row(L"Contact shadows",r.contactShadows);
++            row(L"Contact length",r.contactLength,1.f,24.f,1.f);
++            row(L"Micro shadows",r.microShadows,0.f,1.f,.05f);
++            row(L"Authored ambient fill",r.authoredFill,0.f,1.f,.05f);
++            row(L"Allow openings",r.allowOpenings);
++            row(L"Adaptive sampling (all signals)",r.adaptiveSampling);
+             row(L"Local radius",r.localRadius,0.f,64.f,.25f);
+             row(L"Sun radius (deg)",r.sunDegrees,0.f,5.f,.01f);
+             row(L"Secondary shadows",r.secondary);
+@@ -160,13 +175,6 @@
+             row(L"Strength",r.giStrength,0.f,3.f,.05f);
+             row(L"Range",r.giDistance,128.f,32768.f,256.f);
+             row(L"Offscreen GI",r.offscreen);
+-            row(L"AMD Ray Regeneration",r.regeneration);
+-            row(L"RR normal strength",r.tuning.normalStrength,0.f,256.f,1.f);
+-            row(L"RR stability bias",r.tuning.stabilityBias,0.f,1.f,.05f);
+-            row(L"RR max radiance",r.tuning.maxRadiance,.01f,65504.f,1.f);
+-            row(L"RR radiance clip",r.tuning.radianceClip,0.f,10.f,.1f);
+-            row(L"RR kernel relaxation",r.tuning.kernelRelaxation,0.f,1.f,.05f);
+-            row(L"RR disocclusion",r.tuning.disocclusionThreshold,0.f,1.f,.005f);
+             break;
+         case 2:
+             row(L"AO mode",r.ao);
+@@ -212,6 +220,7 @@
+             return;
+         }
+         auto& f = r.filter[channel];
++        row(L"Reconstruction",f.mode);
+         row(L"Spatial strength",f.spatial,0.f,2.f,.1f);
+         row(L"History frames",f.frames,0u,channel==3 ? 16u : 32u);
+         row(L"History weight",f.weight,0.f,1.f,.05f);
+@@ -222,6 +231,12 @@
+ 
+     void change(Illumination& r, int row, int delta)
+     {
++        if (row==2 && channel<4) {
++            const auto mode=r.filter[channel].mode;
++            r.filter[channel]=Illumination{}.filter[channel];
++            r.filter[channel].mode=mode;
++            return;
++        }
+         if (channel==4 && row==1) {
+             r.cache=Illumination::Cache((int(r.cache)+delta+3)%3);
+             return;
+@@ -483,7 +498,7 @@
+         } else {
+             welcomeEnd = welcomeStart+10000;
+             welcomeMessage = now-welcomeStart<6000 ? connecting :
+-                L"Input bridge unavailable. Check that the matching SkyrimDX12Observer plugin is loaded.";
++                L"Input bridge unavailable. Check the Open Shaders native plugin and viewer versions.";
+         }
+         if (now>=welcomeEnd) { hide(false); return; }
+         if (previous!=welcomeMessage || (animate && now>=repaint)) {
+@@ -581,6 +596,7 @@
+                 RayPanel{g}.options(camera.illumination,[&](auto&&...) {
+                     add(3,g,n++,RayPanel::names[g]);
+                 });
++                if (g<4) add(2,g,0,RayPanel::names[g]);
+             }
+             break;
+         case Tab::Scene:
+@@ -929,7 +945,7 @@
+                     c.text(item.label,29,y,145,36,13,silver,true);
+                     c.text(name,176,y,288,36,15);
+                 } else c.text(name,30,y,430,36);
+-                const bool button = tab==Tab::Profile;
++                const bool button = tab==Tab::Profile || (tab==Tab::Rays && control==2);
+                 c.fill(468,y+2,312,32,button && row==index ? active : ink);
+                 if (enabled) {
+                     c.text(L"‹",468,y-1,55,36,23,paper,true,StringAlignmentCenter);
+@@ -1003,7 +1019,10 @@
+                 const RayPanel rays{item.group,item.setting};
+                 auto& rt = camera.illumination;
+                 if (rays.channel==4) option(1,L"Provider",RayPanel::providers[unsigned(rt.cache)]);
+-                else option(1,L"Trace pattern",RayPanel::patterns[rays.pattern(rt)]);
++                else {
++                    option(1,L"Trace pattern",RayPanel::patterns[rays.pattern(rt)]);
++                    option(2,L"Restore filter tuning",L"Reset",false);
++                }
+                 int n=0;
+                 rays.options(rt,[&](const wchar_t* label, auto value, auto...) {
+                     if (n++ != rays.setting) return;
+@@ -1011,6 +1030,9 @@
+                     if constexpr (std::is_same_v<Value,bool>) option(3,label,onOff(value));
+                     else if constexpr (std::is_same_v<Value,Illumination::Sky>) {
+                         constexpr const wchar_t* modes[]{L"Game direction",L"Visible sun",L"Sun and moons"};
++                        option(3,label,modes[unsigned(value)]);
++                    } else if constexpr (std::is_same_v<Value,Reconstruction>) {
++                        constexpr const wchar_t* modes[]{L"Off",L"Performance",L"Native"};
+                         option(3,label,modes[unsigned(value)]);
+                     } else if constexpr (std::is_same_v<Value,Illumination::AO>) {
+                         constexpr const wchar_t* modes[]{L"Off",L"Ray traced",L"Screen space"};
+@@ -1026,7 +1048,7 @@
+                 });
+                 info(0,rt.enabled ? L"Scroll to a row and adjust with left or right. Distances use Skyrim units." :
+                                     L"Reference DXR is active. Enable RT illumination under Indirect.");
+-                if (rays.channel==1) info(1,stats.giStatus);
++                if (rays.channel==1) info(1,L"GI and ray-traced AO share a ray where their samples overlap.");
+                 if (rays.channel==4) info(1,stats.cacheStatus);
+                 break;
+             }
+@@ -1149,7 +1171,7 @@
+                 case Unavailable: info(0,L"Profile storage is unavailable. Session controls still work."); break;
+                 case Failed: info(0,L"Graphics profile operation failed. Your previous settings are intact."); break;
+                 }
+-                info(1,L"Save replaces the previous profile. The launcher manages display and frame generation settings.");
++                info(1,L"Save keeps native graphics settings. Display and frame generation apply to this session.");
+                 break;
+             }
+             case Tab::Eyecandy:
+@@ -1169,8 +1191,8 @@
+                     if (detailedTimings && t.valid) {
+                         info(0,std::format(L"GPU ms    Geometry {:.2f}     Particles {:.2f}     Sun volume {:.2f}     Environment {:.2f}",
+                             t.geometry,t.particles,t.sunlight,t.environment));
+-                        info(1,std::format(L"Rays {:.2f}     Neural GI {:.2f}     Ray Regeneration {:.2f}     Reconstruction {:.2f}",
+-                            t.rays,t.neural,t.regeneration,t.reconstruction));
++                        info(1,std::format(L"Rays {:.2f}     Neural GI {:.2f}     Reconstruction {:.2f}",
++                            t.rays,t.neural,t.reconstruction));
+                         info(2,std::format(L"Effects {:.2f}      Output {:.2f}      Last native source {:.2f} ms",
+                             t.effects,t.output,t.geometry+t.trace+t.effects+t.output));
+                     } else if (detailedTimings) {
+diff --git a/src/Renderer.cpp b/src/Renderer.cpp
+--- a/src/Renderer.cpp
++++ b/src/Renderer.cpp
+@@ -243,7 +243,7 @@
+ constexpr UINT kSceneViewEnd = kUnlitSrv + 1;
+ constexpr DXGI_FORMAT kMeshLightFormat = DXGI_FORMAT_R32G32_UINT;
+ constexpr UINT kVolumeX = 112, kVolumeY = 64, kVolumeZ = 16;
+-constexpr UINT kSignalStride = 40, kHistoryStride = 16;
++constexpr UINT kSignalStride = 40, kHistoryStride = 20;
+ constexpr auto kCompute = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+ constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+ constexpr auto kTarget = D3D12_RESOURCE_STATE_RENDER_TARGET;
+@@ -391,6 +391,8 @@
+     XMFLOAT4 waterResponse{}, waterFresnel{};
+     CharacterResponse characterResponse;
+     XMFLOAT4 historyOffset{};
++    XMFLOAT4 rtLamps{};
++    std::array<UINT,4> rtLightFlags{};
+ };
+ static_assert(offsetof(FramePacket,atmosphere) == 512 && offsetof(FramePacket,ground) == 848 &&
+               offsetof(FramePacket,shores)==1008 && offsetof(FramePacket,fireGrade)==1280 &&
+@@ -398,7 +400,8 @@
+               offsetof(FramePacket,materialTuning)==1456 && offsetof(FramePacket,skinMoisture)==1536 &&
+               offsetof(FramePacket,waterResponse)==1584 && offsetof(FramePacket,waterFresnel)==1600 &&
+               offsetof(FramePacket,characterResponse)==1616 && offsetof(FramePacket,historyOffset)==1664 &&
+-              sizeof(FramePacket)==1680);
++              offsetof(FramePacket,rtLamps)==1680 && offsetof(FramePacket,rtLightFlags)==1696 &&
++              sizeof(FramePacket)==1712);
+ 
+ // One work item per provider. While a worker is inside the SDK, changing
+ // quality or leaving a menu never destroys its future. A result can only
+@@ -1450,7 +1453,7 @@
+             volume.DepthOrArraySize = kVolumeZ;
+             volume.MipLevels = 1;
+             volume.SampleDesc.Count = 1;
+-            volume.Format = DXGI_FORMAT_R16_FLOAT;
++            volume.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+             volume.Flags = kUav;
+             sunlight = allocate(device.Get(),volume,kCompute);
+             device->CreateShaderResourceView(sunlight.Get(),nullptr,cpu(views,viewStep,kVolumeSrv));
+@@ -1649,7 +1652,7 @@
+         bindBuffer(base, colors, colorCount, sizeof(UINT));
+         bindBuffer(base+1, posed, 2 * skinCount, sizeof(Vertex));
+         bindBuffer(base+2, landWeights, landCount, 2 * sizeof(UINT));
+-        bindBuffer(base+3, slot.lighting, lights ? 3 * LightBins : 0, sizeof(LightGrid::Mask));
++        bindBuffer(base+3, slot.lighting, lights ? 3 * LightBins * LightWords : 0, sizeof(UINT));
+         bindBuffer(base+4, slot.lighting, lights, sizeof(LocalLight), lightOffset / sizeof(LocalLight));
+         bindBuffer(base+5, slot.blends, static_cast<UINT>(blendData.size()), sizeof(InstanceData));
+     }
+@@ -2421,7 +2424,8 @@
+                 material.features[3] &= ~surface::terrainBlend;
+             const UINT surfaceMask = !source.visible || missingCutout ? 0u :
+                 family == float(Family::Water) ? 2u : shelter ? (landscape ? 13u : 5u) : 1u;
+-            const bool caster = scene.meshes[source.mesh].castsShadows;
++            const bool character = geo.skinned() || (object && (material.features[0] & (16u|32u|64u)));
++            const bool caster = scene.meshes[source.mesh].castsShadows && (!character || rays.characterCasters);
+             const bool pane = !caster && SunPaneIndex(material.extra.x, (material.features[3] & surface::fixed)!=0,
+                                                      material.features[0], material.extra.w)!=0;
+             const bool transmission = scene.meshes[source.mesh].transmission;
+@@ -2462,7 +2466,9 @@
+             }
+             data = {geo.poseBase, geo.firstIndex, 0,
+                     geo.skinned() ? geo.firstVertex + 1 : 0, material, {},
+-                    {UINT(source.identity), UINT(source.identity >> 32), source.mesh, sourceIndex}, source.uvTransform};
++                    {UINT(source.identity), UINT(source.identity >> 32), source.mesh,
++                     sourceIndex | (UINT(shelter)<<29) | (UINT(character)<<30) |
++                     (UINT(caster && !transmission)<<31)}, source.uvTransform};
+             const auto* old = &desc;
+             if (priorIds[i] != source.identity) {
+                 const auto match = moved.find(source.identity);
+@@ -2505,6 +2511,7 @@
+             for (UINT i=0; i<patches.count; ++i) grid.insert(placed+i,patches.patch[i],constants.eyeTime);
+             write(slot.lighting,&grid,offsetof(LightGrid,lights)+total*sizeof(LocalLight));
+         }
++        SDX_PLOT("Runtime and particle lamps",placed);
+         SDX_PLOT("Emissive patches",patches.count);
+         if (priorPatches.count!=patches.count ||
+             std::memcmp(priorPatches.patch,patches.patch,patches.count*sizeof(LocalLight))) {
+@@ -2725,9 +2732,13 @@
+         list->SetComputeRootDescriptorTable(TextureTable,gpu(views,viewStep,kTextureStart+image*kTextureCount));
+         list->SetComputeRootDescriptorTable(ReceiverInput,gpu(views,viewStep,kReceiverSrv));
+         list->SetComputeRootDescriptorTable(MeshLightOutput,gpu(views,viewStep,kMeshLightUav));
++        // bindLighting chose the current output before phase advanced.
++        // Reuse that exact descriptor range after reconstruction, including
++        // when a GI provider changed the root tables earlier in this frame.
++        list->SetComputeRootDescriptorTable(LightingTable,gpu(views,viewStep,kLightingUav+image*kLightingViews));
+         list->SetPipelineState(meshLightingCS.Get());
+         dispatchRays((width+7)/8,(height+7)/8,1);
+-        transition(list.Get(),meshReceiver,kCompute,kTarget);
++        transition(list.Get(),meshReceiver,kCompute,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+         transition(list.Get(),meshLight,kWrite,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+     }
+ 
+@@ -2765,6 +2776,7 @@
+                 const bool lit = std::any_of(blendRuns.begin(),blendRuns.end(),[](const auto& run){ return run.lit; });
+                 if (lit) lightBlends(slot,image,readDepth);
+                 list->OMSetRenderTargets(1,&color,FALSE,&readDepth);
++                list->SetGraphicsRootDescriptorTable(ReceiverInput,gpu(views,viewStep,lit ? kReceiverSrv : kUnlitSrv));
+                 list->SetGraphicsRootDescriptorTable(MeshLightInput,gpu(views,viewStep,lit ? kMeshLightSrv : kUnlitSrv));
+                 UINT mode = UINT_MAX;
+                 for (const auto& run : blendRuns) {
+@@ -2776,7 +2788,10 @@
+                     ++slot.effectDraws;
+                     drawInstanced(geometry[run.mesh].indexCount,run.count);
+                 }
+-                if (lit) transition(list.Get(),meshLight,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,kWrite);
++                if (lit) {
++                    transition(list.Get(),meshLight,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,kWrite);
++                    transition(list.Get(),meshReceiver,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,kTarget);
++                }
+             } else list->OMSetRenderTargets(1,&color,FALSE,&readDepth);
+             if (drawParticles) {
+                 list->SetPipelineState(blendStates[static_cast<size_t>(Blend::Alpha)].Get());
+@@ -2891,7 +2906,8 @@
+                 startUpscale({w,h,settings.width,settings.height,true,settings.generate==2,
+                               camera.post.hdrOutput && hdrDesktop()});
+             const auto& rt = camera.illumination;
+-            if (rt.enabled && rt.regeneration && camera.indirect && camera.bounce &&
++            if (rt.enabled && rt.regeneration && rt.filter[1].mode!=Reconstruction::Off &&
++                camera.indirect && camera.bounce &&
+                 rt.giStrength>0 && camera.view==0 && !giProvider) {
+                 const bool half = (rt.quarter&2u)!=0;
+                 startDenoise({half ? (w+1)/2 : w,half ? (h+1)/2 : h,rt.tuning,(rt.checker&2u)!=0});
+@@ -2961,13 +2977,20 @@
+             }
+             if (!fx.scaled) fx.scaled = temporalTexture(device.Get(),settings.width,settings.height,kHdrFormat);
+             device->CreateShaderResourceView(fx.scaled.Get(), nullptr, cpu(views, viewStep, kScaledSrv));
+-            if (settings.generate == 2) {
+-                auto tex = fx.scaled->GetDesc();
+-                tex.Format = scRGB ? kHdrFormat : kSwapFormat;
+-                fx.intermediate = allocate(device.Get(), tex, kWrite);
+-                tex.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+-                fx.real = allocate(device.Get(), tex, kTarget);
+-                device->CreateRenderTargetView(fx.real.Get(), nullptr, cpu(rtvs, rtvStep, kFrames+1));
++            if (settings.generate == 2 && fx.runtime->canGenerate()) {
++                try {
++                    auto tex = fx.scaled->GetDesc();
++                    tex.Format = scRGB ? kHdrFormat : kSwapFormat;
++                    fx.intermediate = allocate(device.Get(), tex, kWrite);
++                    tex.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
++                    fx.real = allocate(device.Get(), tex, kTarget);
++                    device->CreateRenderTargetView(fx.real.Get(), nullptr, cpu(rtvs, rtvStep, kFrames+1));
++                } catch (const std::exception& e) {
++                    check(device->GetDeviceRemovedReason(),"FG output allocation");
++                    fx.intermediate.Reset();
++                    fx.real.Reset();
++                    OutputDebugStringA(e.what());
++                }
+             }
+         } catch (const std::exception& e) {
+             wait(signal());
+@@ -2979,7 +3002,8 @@
+     void configureGi()
+     {
+         SDX_ZONE("Configure GI regeneration");
+-        const bool requested = filtering && rays.regeneration && (lightingMask&6u)==6u && rays.giStrength>0;
++        const bool requested = filtering && rays.regeneration && rays.filter[1].mode!=Reconstruction::Off &&
++                               (lightingMask&6u)==6u && rays.giStrength>0;
+         const bool half = (rays.quarter&2u)!=0;
+         const bool checker = (rays.checker&2u)!=0;
+         const UINT w = half ? (width+1)/2 : width, h = half ? (height+1)/2 : height;
+@@ -3223,8 +3247,8 @@
+         if (!giProvider->dispatch(list.Get(),frame)) {
+             giActive=false;
+             OutputDebugStringA(("SkyrimDX12 GI: "+giProvider->error()+"\n").c_str());
+-            // This slot is fenced and the list has not been submitted. Only
+-            // ReconstructCS tests the result bit. Keep this frame's raw GI.
++            // This slot is fenced and the list has not been submitted. Keep
++            // both reconstruction and translucent receivers on native GI.
+             packet.rtControl[3]&=~2048u;
+             write(slot.frame,&packet,sizeof(packet));
+         }
+@@ -3291,10 +3315,11 @@
+                 packet.rtControl = {phase,rays.quarter,rays.checker,flags | (probe ? 65536u : 0u) |
+                     (rays.shadows && rays.heightShadows ? HeightShadows : 0u) |
+                     (rays.shadows && rays.coloredShadows ? ColoredShadows : 0u)};
+-                if (streaming && !inputs.reset && entry.ready() && !backlog) {
++                if (streaming && rays.adaptiveSampling && !inputs.reset && entry.ready() && !backlog) {
+                     unsigned allowed = 0;
+                     for (unsigned i=0;i<4;++i)
+-                        if (rays.filter[i].frames && rays.filter[i].weight>0 && rays.filter[i].spatial>0)
++                        if (rays.filter[i].mode!=Reconstruction::Off && rays.filter[i].frames &&
++                            rays.filter[i].weight>0 && rays.filter[i].spatial>0)
+                             allowed |= 1u<<i;
+                     // GI regeneration and neural training pack samples by
+                     // the configured density. Do not change their layout.
+@@ -3319,6 +3344,11 @@
+                     const UINT shift = period%2 ? 0u : (trainingStep/period)%period;
+                     packet.spatialTuning.y = float((trainingStep%period+shift)%period);
+                 }
++                packet.rtLamps = {float(rays.lampRays),rays.fixtureClearance/70.f,
++                                  rays.contactShadows ? rays.contactLength/70.f : 0.f,rays.authoredFill};
++                packet.rtLightFlags = {UINT(rays.sizeByReach),UINT(rays.allCast),
++                    UINT(rays.allowOpenings) | (UINT(rays.characterReceivers)<<1) | (UINT(rays.characterCasters)<<2),
++                    std::bit_cast<UINT>(rays.microShadows)};
+                 packet.rtParams = {rays.giStrength,rays.giDistance/70.f,rays.aoStrength,rays.aoRadius/70.f};
+                 const bool mirror = rays.water && (lightingMask&10u)==10u;
+                 // Repeated .01 increments can fall a few ulps short of
+@@ -3331,13 +3361,15 @@
+                 for (size_t i=0; i<rays.filter.size(); ++i) {
+                     const auto& f = rays.filter[i];
+                     packet.rtFilters[i] = {f.spatial,f.weight,f.depth,f.normal};
+-                    packet.rtHistory[i] = f.frames;
++                    packet.rtHistory[i] = f.frames | (UINT(f.mode)<<8);
+                     packet.rtEdges[i] = f.edge;
+                 }
+             }
+             if (streaming) {
+-                packet.rtControl[3] |= LiveRayLimits;
+-                if (backlog || !entry.ready() || reflectionBudget.stressed()) packet.rtControl[3] |= EntryRayLimits;
++                const bool warming = !entry.ready() || backlog;
++                if (warming || rays.adaptiveSampling) packet.rtControl[3] |= LiveRayLimits;
++                if (warming || (rays.adaptiveSampling && reflectionBudget.stressed()))
++                    packet.rtControl[3] |= EntryRayLimits;
+             }
+             const auto& env = scene->lighting;
+             if (env.lights.size() > LightGrid::capacity) throw std::invalid_argument("Too many scene lights");
+@@ -3348,12 +3380,14 @@
+             if (env.environment == SceneLighting::Environment::Exterior) {
+                 if (!sky.fogFar.w) packet.rtReflections.w = scene->waterElevation;
+                 packet.spatialTuning.z = float(atmosphereMode);
+-                if (atmosphereMode >= 3 && scene->direct && constants.lightColor.w == 0 &&
+-                    constants.sunDirection.w > 0 && constants.sunDirection.y > .025f &&
+-                    sky.fogNear.w && !sky.fogFar.w && sky.fogRange.w > 0 &&
+-                    (!filtering || (rays.shadows && rays.directional)))
+-                    packet.spatialTuning.w = std::min(constants.settings.x,192.f);
+-            }
++            }
++            const bool sunVolumeActive = env.environment == SceneLighting::Environment::Exterior &&
++                constants.sunDirection.w > 0 && constants.sunDirection.y > .025f &&
++                (!filtering || (rays.shadows && rays.directional));
++            if (atmosphereMode >= 3 && scene->direct && constants.lightColor.w == 0 &&
++                sky.fogNear.w && !sky.fogFar.w && sky.fogRange.w > 0 &&
++                (sunVolumeActive || (filtering && !env.lights.empty())))
++                packet.spatialTuning.w = std::min(constants.settings.x,192.f);
+             packet.ground = scene->ground;
+             packet.shores = scene->shores;
+             packet.skinDiffusion = scene->skinDiffusion;
+@@ -3365,7 +3399,7 @@
+             DirectX::XMStoreFloat4(&packet.fireGrade,DirectX::XMColorSRGBToRGB(tint));
+             packet.fireGrade.w = tuning.saturation;
+             const auto& water = tuning.water;
+-            packet.surfaceControl = {tuning.shoreAmplitude,reflectionBudget.minimumGloss(),
++            packet.surfaceControl = {tuning.shoreAmplitude,rays.adaptiveSampling ? reflectionBudget.minimumGloss() : .60f,
+                                      water.refractionAmount,water.muddiness};
+             packet.caustics = {water.causticsStrength,water.causticsTiling,
+                                water.causticsSpeed,water.causticsDispersion};
+@@ -3592,7 +3626,8 @@
+         // compute-only and cannot double as a pixel-shader history SRV.
+         const UINT historyBase = midpoint ? base+1 : kNullPost+1;
+         const auto grade = postProcess(image,scaled ? kScaledSrv : base,historyBase,params);
+-        const bool generate = scaled && settings.generate == 2 && allowGeneration;
++        const bool generate = scaled && settings.generate == 2 && allowGeneration && fx.real &&
++                              fx.runtime->canGenerate();
+         const D3D12_VIEWPORT viewport{0, 0, float(settings.width), float(settings.height), 0, 1};
+         const D3D12_RECT rect{0, 0, LONG(settings.width), LONG(settings.height)};
+         list->RSSetViewports(1, &viewport);
+@@ -3624,7 +3659,7 @@
+             // tables from the display pass are still bound on this list.
+             ID3D12DescriptorHeap* heaps[] = {views.Get()};
+             list->SetDescriptorHeaps(1, heaps);
+-            if (!ok) rejectFsr(fx.runtime->error());
++            if (!ok) check(device->GetDeviceRemovedReason(),"FG dispatch");
+             // Prime both histories on a cut but never display a midpoint across it.
+             SDX_PLOT("FG provider failed",!ok);
+             midpoint = ok && !inputs.reset;
+@@ -3772,7 +3807,7 @@
+                     !scene->gradeControls->continues(*gradeControls));
+                 gradeControls = scene->gradeControls;
+                 post = scene->post;
+-                filtering = rays.enabled && scene->frame.lightColor.w == 0;
++                filtering = (rays.enabled && scene->frame.lightColor.w == 0) || scene->frame.lightColor.w >= ViewGI;
+                 constants = scene->frame;
+                 allocateLighting(slot);
+                 configureGi();
+@@ -3857,6 +3892,8 @@
+             if (filtering && giActive) regenerateGi(slot,image);
+             mark(image,BeginReconstruction);
+             if (filtering) {
++                if (fx.active()) orderUav(list.Get(),fx.reactive.Get());
++                list->SetComputeRootDescriptorTable(TemporalOutput,gpu(views,viewStep,kTemporalUav));
+                 list->SetPipelineState(reconstruction.Get());
+                 list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+                 if (stats.active && rays.showNeuralSamples) orderUav(list.Get(),neural->buffer(5));
+@@ -3919,6 +3956,7 @@
+         watch.stage("signal graphics");
+         slot.fenceValue = signal();
+         check(result, "Present");
++        submission.presented = result==S_OK;
+         // The worker never references a swap-chain buffer. Keep the staging
+         // allocation fenced in this slot even if launching the worker fails.
+         if (copied) shot->submit(slot.screenshot.Get(),fence.Get(),slot.fenceValue);
+@@ -3975,6 +4013,8 @@
+     if (!impl_->settings.fsr()) return L"Built-in";
+     if (impl_->fx.failed) return L"FSR unavailable - built-in fallback";
+     if (!impl_->fx.active()) return L"FSR initializing";
++    if (impl_->settings.generate==2 && (!impl_->fx.real || !impl_->fx.runtime->canGenerate()))
++        return L"FSR active / FG unavailable";
+     if (!impl_->capture) return L"FSR native guides";
+     return impl_->neutral ? L"FSR neutral guides" : L"FSR screen motion";
+ }
+diff --git a/src/Renderer.h b/src/Renderer.h
+--- a/src/Renderer.h
++++ b/src/Renderer.h
+@@ -23,6 +23,7 @@
+     double completedGpuMs = -1, betweenSourcesMs = -1;
+     double fenceMs{}, paceMs{}, presentMs{};
+     uint32_t refits{}, adaptiveMask{};
++    bool presented{};
+ };
+ 
+ struct Timings {

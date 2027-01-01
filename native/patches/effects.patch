@@ -1,0 +1,568 @@
+diff --git a/shaders/Atmosphere.hlsli b/shaders/Atmosphere.hlsli
+--- a/shaders/Atmosphere.hlsli
++++ b/shaders/Atmosphere.hlsli
+@@ -246,11 +246,11 @@
+ }
+ 
+ // Sixteen nonuniform distance bands per view ray, evaluated in parallel.
+-// Store the path average of sun visibility. Trilinear sampling recovers
+-// a smooth partial integral at a receiver without blurring its actual depth.
+-Texture3D<float> SunPath : register(t25);
+-RWTexture3D<float> SunOutput : register(u26);
+-groupshared float sunSamples[16][16];
++// Interpolate the path average, then apply extinction at the exact receiver.
++float3 VolumeLighting(float3 position, float3 direction);
++Texture3D<float4> SunPath : register(t25);
++RWTexture3D<float4> SunOutput : register(u26);
++groupshared float3 sunSamples[16][16];
+ 
+ [numthreads(4,4,16)]
+ void SunVolumeCS(uint3 id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID)
+@@ -262,23 +262,14 @@
+     float nearD = z*z;
+     float farD = (z+1)*(z+1);
+     float distance = (nearD+farD)*.5*spatialTuning.w/(bands*bands);
+-    RayDesc ray;
+-    ray.Origin = eyeTime.xyz + direction*distance;
+-    ray.Direction = sunDirection.xyz;
+-    ray.TMin = .004;
+-    ray.TMax = settings.x;
+-    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
+-             RAY_FLAG_FORCE_OPAQUE> gate;
+-    gate.TraceRayInline(World,RAY_FLAG_NONE,ShadowCasterMask,ray);
+-    gate.Proceed();
+     uint column = lane.y*4+lane.x;
+     float weight = farD-nearD;
+-    sunSamples[id.z][column] = gate.CommittedStatus()==COMMITTED_TRIANGLE_HIT ? 0 : weight*CloudSun(ray.Origin);
++    sunSamples[id.z][column] = weight*VolumeLighting(eyeTime.xyz+direction*distance,direction);
+     GroupMemoryBarrierWithGroupSync();
+-    float integral = 0;
++    float3 integral = 0;
+     [unroll] for (uint i=0; i<16; ++i)
+         if (i<=id.z) integral += sunSamples[i][column];
+-    SunOutput[id] = integral/farD;
++    SunOutput[id] = float4(clamp(integral/farD,0,65504),1);
+ }
+ 
+ float3 CameraAir(float3 radiance, float distance, float3 direction, uint2 pixel)
+@@ -289,10 +280,7 @@
+     float amount = 1-Transmittance(span,direction);
+     if (amount <= 0) return result;
+     float3 uvw = float3((pixel+.5-temporal.xy)/settings.zw,sqrt(span/spatialTuning.w)-.5/16);
+-    float visibility = SunPath.SampleLevel(Screen,uvw,0);
+-    float alignment = saturate(dot(direction,sunDirection.xyz));
+-    float phase = .07+.38*pow(alignment,8)+.39*pow(alignment,48);
+-    return result + sunColor.rgb*(sunDirection.w*.318309886*visibility*amount*phase);
++    return result + SunPath.SampleLevel(Screen,uvw,0).rgb*amount;
+ }
+ 
+ // Wrap a field in world coordinates, fading at the camera-local volume
+diff --git a/shaders/Fire.hlsli b/shaders/Fire.hlsli
+--- a/shaders/Fire.hlsli
++++ b/shaders/Fire.hlsli
+@@ -35,7 +35,10 @@
+ float FlameHeat(float3 p, float t, bool candle)
+ {
+     float h = saturate(p.y);
+-    float fuel = smoothstep(-.07,.09,p.y)*(1-smoothstep(.76,1.10,p.y));
++    // The ignition envelope widens the wick. The tip taper attenuates
++    // heat separately, after folding the profile in emitter coordinates.
++    float fuel = smoothstep(-.07,.09,p.y);
++    float taper = 1-smoothstep(.76,1.10,h);
+     // Move the turbulent structures upwards without translating the wick.
+     float3 flow = p*float3(13,7.5,13)+float3(.76,-6.4,-1.08)*t;
+     float3 roll = flow+float3(-.74,.45,1.25)*t;
+@@ -44,7 +47,7 @@
+     {
+         float2 wick = p.xz + eddy.xz*(.008+.037*h);
+         float heat = 1.42-h-.23*h*h-length(wick)/(.095+.047*fuel);
+-        return fuel*saturate(heat);
++        return fuel*taper*saturate(heat);
+     }
+     // Two smaller scales fold the core and break up the outer edge.
+     float3 twist = 2.48*flow+1.86*eddy+float3(.74,-.45,-1.25)*t;
+@@ -53,7 +56,7 @@
+     float3 sheets = sin(fine.yzx)+cos(fine.zxy);
+     float2 warped = p.xz+(.023+.073*h)*eddy.xz+.037*curl.zy+.009*sheets.yx;
+     float heat = 1.31-1.27*h-3.48*length(warped)+.19*eddy.y+.18*(curl.x-curl.y)+.115*sheets.z;
+-    return fuel*saturate(heat)*(1-smoothstep(.34,.47,length(p.xz)));
++    return fuel*taper*saturate(heat)*(1-smoothstep(.34,.47,length(p.xz)));
+ }
+ 
+ // Grade unassociated, scene-linear emission. Extinction, lamp matching
+diff --git a/shaders/MeshEffects.hlsli b/shaders/MeshEffects.hlsli
+--- a/shaders/MeshEffects.hlsli
++++ b/shaders/MeshEffects.hlsli
+@@ -83,17 +83,25 @@
+     return o;
+ }
+ 
+-// Authored AnisotropicAlphaMaterial overrides for straight-alpha lighting.
+-// The geometric chart follows the posed triangle, including mirrored UVs.
++// Evaluate the explicit mesh-override layers of ResolveOpacity directly.
++// These layers have no user density reduction and a soft limit of two.
++float FabricResponse(float alpha, float angle, uint model)
++{
++    float thread = 1 - sqrt(saturate(1-alpha));
++    float opacity = model == 3u ? thread*(2/angle-thread) :
++                    model == 2u ? alpha/angle : 1-(1-alpha)*angle;
++    return saturate(min(opacity,2/(1+exp(-2*(opacity-1)))));
++}
++
++// Rim coverage uses the signed cosine. For woven fabric the geometric
++// chart follows the posed triangle, including mirrored UVs.
+ float FabricOpacity(EffectVertex v, float alpha, uint model)
+ {
+     float3 normal = SafeUnit(v.normal,float3(0,1,0));
+     float3 view = SafeUnit(-v.relative,normal);
+-    float cosine = saturate(abs(dot(normal,view)));
+-    float density = .85 * alpha;
+-    if (model == 1u)
+-        return lerp(saturate(4*density),density,cosine*cosine);
+-    float path = rcp(max(.02,cosine));
++    float cosine = dot(normal,view);
++    if (model == 1u) return FabricResponse(alpha,cosine,model);
++    float angle = saturate(abs(cosine)+.001);
+     if (model == 3u)
+     {
+         float3 x = ddx(v.relative), y = ddy(v.relative);
+@@ -103,11 +111,11 @@
+             float3 tangent = SafeUnit(x*w.y - y*u.y,0);
+             float3 bitangent = SafeUnit(y*u.x - x*w.x,0);
+             float3 geometric = SafeUnit(cross(x,y),normal);
+-            float weave = abs(dot(view,tangent)) + abs(dot(view,bitangent));
+-            path = (1 + weave) / max(.02,abs(dot(geometric,view)));
+-        }
+-    }
+-    return 1 - pow(1 - density,path);
++            float strands = length(cross(view,tangent)) + length(cross(view,bitangent));
++            angle = saturate(2*(abs(dot(geometric,view))+.001)/max(strands,1e-6));
++        }
++    }
++    return FabricResponse(alpha,max(.001,angle),model);
+ }
+ 
+ // Shade translucent lighting materials after the depth and coverage
+@@ -117,6 +125,83 @@
+ Texture2D<uint2> MeshLight : register(t36);
+ RWTexture2D<uint2> MeshLightOut : register(u28);
+ 
++// Defined by the shared reconstruction pass. The current frame's native
++// diffuse estimate is available here after its UAV barriers. Regenerated
++// GI is kept outside that history, so use the same provider blend here.
++uint4 HistoryAges(uint4 packed);
++bool FilteredGi(uint2 pixel, RawLighting raw, float viewZ, float3 normal, out float3 color);
++float GiCoverage(uint2 pixel);
++
++void ForwardTap(uint2 pixel, float viewZ, float radius, inout float3 sum, inout float total)
++{
++    uint address = LightAddress(pixel);
++    RawLighting raw = RawLight[address];
++    if (!(raw.flags & (RtGI << 4)) || (raw.flags & 0x80000000u)) return;
++    float z = f16tof32(raw.depths & 65535u);
++    if (z <= 0) return;
++    // Both ring offsets and the three-unit falloff are in game units.
++    // Reject distant backgrounds before fetching history or provider taps.
++    float2 separation = float2(radius,70*(z-viewZ))/3;
++    float closeness = rcp(1+dot(separation,separation));
++    float weight = closeness*closeness;
++    if (weight < 1e-5) return;
++
++    uint4 packed = NextLight[address].signals;
++    bool fresh = HistoryAges(packed).y != 0;
++    float3 bounce = UnpackLightColor(packed.z,6);
++    // A disabled temporal history can still supply a valid traced black.
++    if (!fresh && (raw.flags & RtGI))
++    {
++        bounce = UnpackLightColor(raw.diffuseColor,9);
++        fresh = true;
++    }
++    [branch] if (LightingOption(2048u))
++    {
++        float3 filtered;
++        if (FilteredGi(pixel,raw,z,UnpackLightNormal(raw.orientation,8),filtered))
++        {
++            bounce = lerp(bounce,filtered,fresh ? GiCoverage(pixel) : 1);
++            fresh = true;
++        }
++    }
++    if (!fresh) return;
++    sum += weight*bounce;
++    total += weight;
++}
++
++float3 ForwardFill(uint2 pixel, float3 relative, float3 normal)
++{
++    float3 ambientLight = AmbientFrom(normal);
++    if (!LightingOption(4u) || ((uint)guideSize.w & 6u)!=6u || rtParams.x<=0) return ambientLight;
++    float z = max(forwardNear.w,dot(relative,forwardNear.xyz));
++    float pixelsPerUnit = .5*settings.w/(70*rightTan.w*z);
++    float3 sum = 0;
++    float total = 0;
++    ForwardTap(pixel,z,0,sum,total);
++    // Extend diffuse light from nearby opaque receivers onto eyes, cloth
++    // and fur. Skip rings that project entirely onto the center pixel.
++    [loop] for (uint ring=1; ring<=2; ++ring)
++    {
++        float radius = 2*ring;
++        if (radius*pixelsPerUnit < .5) continue;
++        [loop] for (uint i=0; i<8; ++i)
++        {
++            float2 d;
++            sincos(i*.7853981634,d.y,d.x);
++            int2 q = int2(pixel)+int2(round(d*radius*pixelsPerUnit));
++            if (all(q==int2(pixel)) || any(q<0) || any(q>=int2(settings.zw))) continue;
++            ForwardTap(uint2(q),z,radius,sum,total);
++        }
++    }
++    if (total<=0) return ambientLight;
++    // Stored GI already includes camera extinction. Remove it here because
++    // the forward pass applies fog after evaluating its own layer material.
++    float visible = fogNearColor.w ? Transmittance(length(relative),SafeUnit(relative,forwardNear.xyz)) : 1;
++    float3 gi = sum*(rtParams.x/(total*max(.01,visible)));
++    float share = sunColor.w!=0 && ((uint)guideSize.w & 1u) ? saturate(rtLamps.w) : .61;
++    return lerp(ambientLight,share*ambientLight+gi,saturate(total*100));
++}
++
+ float SpecularGain(float3 n, float3 v, float3 l, float roughness)
+ {
+     if (roughness<=0) return 0;
+@@ -125,37 +210,27 @@
+     return (power+2)*.125*pow(nh,power);
+ }
+ 
+-float3 TranslucentLight(float3 position, float3 n, float roughness, out float3 specular)
++float3 TranslucentLight(uint2 pixel, float3 relative, float3 n, float roughness, out float3 specular)
+ {
+     specular = 0;
+-    float3 fill = AmbientFrom(n);
+-    float3 view = SafeUnit(eyeTime.xyz-position,n);
++    float3 position = eyeTime.xyz+relative;
++    float3 fill = ForwardFill(pixel,relative,n);
++    float3 view = SafeUnit(-relative,n);
+     if (!((uint)guideSize.w & 1u)) return fill;
+     bool enhanced = LightingOption(4u);
+     bool shadow = !enhanced || LightingOption(8u);
+-    float3 direct = 0;
+-    float cosine = saturate(dot(n,sunDirection.xyz));
+-    if (sunDirection.w>0 && cosine>0)
+-    {
+-        bool testSun = shadow && (!enhanced || LightingOption(1024u));
+-        bool sunlight;
+-        float3 tint = 1;
+-        if (ambientAxes[2].w) sunlight = InteriorEntry(position,sunDirection.xyz,tint);
+-        else sunlight = !testSun || Trace(position,sunDirection.xyz,.0005,settings.x,true,0,false,false,ShadowCasterMask).distance<0;
+-        if (sunlight && testSun && !ambientAxes[2].w) tint = Transmission(position,sunDirection.xyz,settings.x);
+-        if (sunlight)
+-        {
+-            direct = tint*sunColor.rgb*(sunDirection.w*cosine*CloudSun(position));
+-            specular = direct*SpecularGain(n,view,sunDirection.xyz,roughness);
+-        }
+-    }
++    Hit receiver = (Hit)0;
++    receiver.position = position;
++    receiver.geometric = n;
++    float3 direct = EffectSun(receiver,shadow);
++    specular = direct*SpecularGain(n,view,sunDirection.xyz,roughness);
+     if (ambient.w>0)
+     {
+-        uint4 mask = LocalMask(position);
++        uint3 bins = LocalBins(position);
+         uint raysLeft = LocalRayLimit(6u,3u);
+         [loop] for (uint word=0; word*32<(uint)ambient.w; ++word)
+         {
+-            uint active = mask[word];
++            uint active = LocalWord(bins,word);
+             [loop] while (active)
+             {
+                 LocalLight light = Lights[word*32+firstbitlow(active)];
+@@ -167,19 +242,15 @@
+                 float3 toward = d/distance;
+                 float cone = SpotWeight(light.spot,toward);
+                 if (cone<=0) continue;
+-                if ((uint)light.color.w & PatchLight) light.color.rgb = PatchRadiance(light);
+-                if (shadow)
++                uint flags = (uint)light.color.w;
++                if (flags & PatchLight) light.color.rgb = PatchRadiance(light);
++                if (shadow && LampCasts(flags))
+                 {
+-                    if (!raysLeft) break;
++                    if (!raysLeft) continue;
+                     --raysLeft;
+-                    if (Trace(position,toward,.0005,distance-.001,true,0,false,false,ShadowCasterMask).distance>=0)
+-                        continue;
+-                    light.color.rgb *= Transmission(position,toward,distance-.001);
++                    light.color.rgb *= EffectLampVisibility(receiver,light);
+                 }
+-                uint flags = (uint)light.color.w;
+-                float weight = saturate(1-d2/r2);
+-                if (flags & 2u) weight *= weight;
+-                float scale = weight*weight*cone*saturate(dot(toward,n));
++                float scale = LampFalloff(light,d2)*cone*saturate(dot(toward,n));
+                 float3 energy = light.color.rgb*((flags & 8u) ? -scale : scale);
+                 direct += energy;
+                 specular += energy*SpecularGain(n,view,toward,roughness);
+@@ -308,9 +379,8 @@
+     return uint2(asuint(length(v.relative)), PackLightNormal(SafeUnit(normal,float3(0,1,0)),12) | (roughness << 24));
+ }
+ 
+-// Inline DXR in the blended PS can page fault even for an unlit card.
+-// Keep traversal in compute and share one lighting sample across overlapping
+-// shells. The final blend still evaluates every layer's material and emission.
++// Keep traversal in compute. The blend pass may share a sample across
++// nearby shells, while evaluating each layer's own material and emission.
+ [numthreads(8,8,1)]
+ void MeshLightingCS(uint3 id : SV_DispatchThreadID)
+ {
+@@ -318,10 +388,10 @@
+     if (any(pixel >= uint2(settings.zw))) return;
+     uint2 receiver = MeshReceiver.Load(int3(pixel,0));
+     if (!receiver.x) return;
+-    float3 p = eyeTime.xyz + CameraRay(pixel+.5-temporal.xy)*asfloat(receiver.x);
++    float3 relative = CameraRay(pixel+.5-temporal.xy)*asfloat(receiver.x);
+     float3 n = UnpackLightNormal(receiver.y,12);
+     float3 specular;
+-    float3 light = TranslucentLight(p,n,(receiver.y >> 24)/255.0,specular);
++    float3 light = TranslucentLight(pixel,relative,n,(receiver.y >> 24)/255.0,specular);
+     MeshLightOut[pixel] = uint2(PackLightColor(light,9),PackLightColor(specular,9));
+ }
+ 
+@@ -332,8 +402,24 @@
+     float4 surface = EffectSurface(v,coverage,premultiplied,normal,spec,emission);
+     [branch] if (v.maps.w & (0x80000000u | 512u))
+     {
+-        uint2 lighting = MeshLight.Load(int3(v.position.xy,0));
+-        surface.rgb = surface.rgb*UnpackLightColor(lighting.x,9) + spec.rgb*UnpackLightColor(lighting.y,9);
++        int3 pixel = int3(v.position.xy,0);
++        uint2 receiver = MeshReceiver.Load(pixel);
++        float distance = length(v.relative);
++        float tolerance = max(.001,distance*2*rightTan.w/settings.w);
++        if (v.maps.w & 0x80000000u) tolerance = max(tolerance,1.5*v.controls.z);
++        float3 n = SafeUnit(normal,float3(0,1,0));
++        float alignment = dot(n,UnpackLightNormal(receiver.y,12));
++        // A foreground pane must not illuminate an unrelated card behind
++        // it. Keep indirect ambient and emission when no compatible sample
++        // exists. Share specular only across matching material lobes.
++        [branch] if (receiver.x && abs(asfloat(receiver.x)-distance)<=tolerance && alignment>.9)
++        {
++            uint2 lighting = MeshLight.Load(pixel);
++            surface.rgb *= UnpackLightColor(lighting.x,9);
++            if (alignment>.99 && abs((receiver.y>>24)/255.0-spec.w)<.01)
++                surface.rgb += spec.rgb*UnpackLightColor(lighting.y,9);
++        }
++        else surface.rgb *= AmbientFrom(n);
+     }
+     surface.rgb += emission;
+     // The primary guide already contains the world depth and motion.
+diff --git a/shaders/Particles.hlsli b/shaders/Particles.hlsli
+--- a/shaders/Particles.hlsli
++++ b/shaders/Particles.hlsli
+@@ -9,6 +9,106 @@
+     uint clearParticles, particlePadding;
+ };
+ 
++// Shared by the simulated particles and translucent mesh receivers. Keep
++// traversal in compute and use the same pane, cloud and fixture rules as
++// opaque lighting. These receivers have no temporal shadow history.
++float3 EffectSun(Hit receiver, bool shadows)
++{
++    float cosine = saturate(dot(receiver.geometric,sunDirection.xyz));
++    if (sunDirection.w<=0 || cosine<=0) return 0;
++    float3 tint = 1;
++    if (ambientAxes[2].w || (shadows && (!LightingOption(4u) || LightingOption(1024u))))
++    {
++        if (!SunVisible(receiver,0,false,tint)) return 0;
++        if (!ambientAxes[2].w) tint = Transmission(OffsetOrigin(receiver),sunDirection.xyz,settings.x);
++    }
++    bool authored = LightingOption(4u) && sunColor.w==2 && !ambientAxes[2].w &&
++                    (!shadows || !LightingOption(1024u)) && ((uint)guideSize.w & 6u)==6u && rtParams.x>0;
++    float share = authored ? saturate(rtLamps.w) : 1.0;
++    return tint*sunColor.rgb*(sunDirection.w*cosine*CloudSun(receiver.position)*share);
++}
++
++float3 EffectLampVisibility(Hit receiver, LocalLight light)
++{
++    LampAim aim = AimLamp(receiver,light,0);
++    if (!LocalVisible(receiver,light,aim,false)) return 0;
++    return LampTint(aim);
++}
++
++float3 DominantLocal(Hit receiver, bool shadows, bool volume)
++{
++    if (ambient.w<=0) return 0;
++
++    // At most one local visibility sample per particle. Select the most
++    // influential lamp at its current position, including animated fire.
++    uint3 bins = LocalBins(receiver.position);
++    float best = 0;
++    float3 energy = 0;
++    uint pick = 0;
++    [loop] for (uint word=0; word*32<(uint)ambient.w; ++word)
++    {
++        uint active = LocalWord(bins,word);
++        [loop] while (active)
++        {
++            uint id = word*32+firstbitlow(active);
++            active &= active-1;
++            LocalLight light = Lights[id];
++            uint flags = (uint)light.color.w;
++            float3 d = light.positionRadius.xyz-receiver.position;
++            float d2 = dot(d,d);
++            if (d2<=1e-8 || d2>=light.positionRadius.w*light.positionRadius.w) continue;
++            float3 toward = d*rsqrt(d2);
++            float response = (volume ? 1 : saturate(dot(receiver.geometric,toward)))*SpotWeight(light.spot,toward);
++            if (response<=0) continue;
++            if (flags & PatchLight) light.color.rgb = PatchRadiance(light);
++            float3 candidate = light.color.rgb*(response*LampFalloff(light,d2));
++            float power = dot(candidate,float3(.2126,.7152,.0722));
++            if (power<=best) continue;
++            pick = id;
++            best = power;
++            energy = (flags & 8u) ? -candidate : candidate;
++        }
++    }
++    if (best>0 && shadows)
++    {
++        LocalLight source = Lights[pick];
++        if (volume) receiver.geometric = SafeUnit(source.positionRadius.xyz-receiver.position,float3(0,1,0));
++        if (LampCasts((uint)source.color.w)) energy *= EffectLampVisibility(receiver,source);
++    }
++    return energy;
++}
++
++float3 VolumeLighting(float3 position, float3 direction)
++{
++    Hit receiver = (Hit)0;
++    receiver.position = position;
++    receiver.geometric = sunDirection.xyz;
++    bool shadows = !LightingOption(4u) || LightingOption(8u);
++    float3 incident = 0;
++    if (sunDirection.w>0 && (sunColor.w==1 ? sunDirection.y>.025 : ambientAxes[2].w!=0) &&
++        (!LightingOption(4u) || (shadows && LightingOption(1024u))))
++    {
++        float alignment = saturate(dot(direction,sunDirection.xyz));
++        float phase = .07+.38*pow(alignment,8)+.39*pow(alignment,48);
++        incident = EffectSun(receiver,shadows)*(.318309886*phase);
++    }
++    // A finite single-scattering contribution with isotropic phase.
++    float3 local = LightingOption(4u) ? DominantLocal(receiver,shadows,true) : 0;
++    return max(0,incident+clamp(local,-8,8)*.07957747);
++}
++
++float3 ParticleDirect(EffectData p)
++{
++    if (!((uint)guideSize.w & 1u)) return 0;
++    Hit receiver = (Hit)0;
++    receiver.position = p.positionWidth.xyz;
++    receiver.geometric = p.params.w!=0 ? p.color.xyz :
++        SafeUnit(eyeTime.xyz-receiver.position,float3(0,1,0));
++    bool shadows = LightingOption(8u);
++    float3 direct = EffectSun(receiver,shadows)*.18;
++    return max(0,direct+DominantLocal(receiver,shadows,false)/3.14159265);
++}
++
+ [numthreads(64,1,1)]
+ void ParticleCS(uint3 id : SV_DispatchThreadID)
+ {
+@@ -23,7 +123,11 @@
+         if (p.params.y==10 && Trace(p.positionWidth.xyz,float3(0,1,0),.001,96,true,1,false,true,6).distance>=0)
+             p = (EffectData)0;
+     }
+-    else if (!clearParticles) p = ParticlePool[index];
++    else if (!clearParticles)
++    {
++        p = ParticlePool[index];
++        p.params.w = (uint)p.params.w & 3u;
++    }
+ 
+     [branch] if (p.positionWidth.w>0 && source>=spawnCount && seconds>0)
+     {
+@@ -87,6 +191,11 @@
+             }
+         }
+     }
++    // Store two simulation bits and one RGB5E5 light sample as an exact
++    // 22-bit integer. The existing compute-to-vertex transition covers
++    // both. The CPU birth layout and the 48-byte GPU stride are unchanged.
++    [branch] if (p.positionWidth.w>0 && LightingOption(4u))
++        p.params.w = (uint)p.params.w | (PackLightColor(ParticleDirect(p),5)<<2);
+     ParticlePool[index] = p;
+ }
+ 
+@@ -95,6 +204,8 @@
+     Quad o = (Quad)0;
+     o.position = float4(0,0,-1,1);
+     if (p.positionWidth.w<=0) return o;
++    uint packed = (uint)p.params.w;
++    p.params.w = packed & 3u;
+     float3 delta = p.positionWidth.xyz-eyeTime.xyz;
+     if (dot(delta,forwardNear.xyz)<=forwardNear.w) return o;
+     bool leaf = p.params.y==8;
+@@ -117,7 +228,9 @@
+     o.params = p.params;
+     float3 base = leaf ? lerp(float3(.45,.095,.006),float3(1,.72,.03),p.params.z) :
+                   snow ? float3(.9,.95,1) : float3(.32,.008,.004);
+-    float3 light = AmbientFrom(n)+sunColor.rgb*(sunDirection.w*.18*saturate(dot(n,sunDirection.xyz)));
++    float3 direct = LightingOption(4u) ? UnpackLightColor(packed>>2,5) :
++        sunColor.rgb*(sunDirection.w*.18*saturate(dot(n,sunDirection.xyz)));
++    float3 light = AmbientFrom(n)+direct;
+     o.tint.rgb = base*(.035+1.6*light);
+     o.tint.a = .9*saturate((p.params.x-p.color.w)*3)*smoothstep(.15,.55,length(delta))*
+                Transmittance(length(delta),SafeUnit(delta,forwardNear.xyz));
+diff --git a/shaders/Water.hlsli b/shaders/Water.hlsli
+--- a/shaders/Water.hlsli
++++ b/shaders/Water.hlsli
+@@ -336,26 +336,41 @@
+ float3 SolarCaustics(float3 at, float depth, float footprint)
+ {
+     footprint *= caustics.y;
+-    if (depth <= .01 || depth >= 14 || footprint >= .35 || sunDirection.y <= 0) return 1;
++    float column = 70*depth;
++    if (column<=0 || column>=1024 || footprint>=.35 || sunDirection.y<=0) return 1;
+     float3 incident = refract(-sunDirection.xyz,float3(0,1,0),.7502);
+     float2 p = at.xz + groundOrigin.xz + incident.xz*depth/min(-.1,incident.y);
++    // Measure the wave footprint in the unwrapped caustic chart. The
++    // shallow focus is only resolved in the first few hundred game units.
++    float resolved = 1-smoothstep(.01,.05,footprint*(70*.005));
++    float shore = saturate(column/64);
++    float fade = 1-column/1024;
++    fade *= fade;
+     // A frozen pattern must also freeze the swell that steers it.
+     float t = eyeTime.w*caustics.z;
+     float waves = clamp(surfaceControl.x,0,2)*(1-saturate(rtSpec.y));
+-    if (waves>0)
+-    {
+-        float remaining = saturate(1-depth*(70.0/1024.0));
+-        p -= WaterSwell(p,t) * ((132.0/70.0)*waves*remaining*remaining);
+-    }
++    if (waves>0) p -= WaterSwell(p,t) * ((132.0/70.0)*waves*fade);
++    // The independent viewer synthesizes its own ridge pattern. Shift
++    // along the projected wavelength axis using the analytic gradient,
++    // keeping the green reference intact and reducing chromatic fringes.
+     float2 phase = p*(3.2*caustics.y) + float2(t*.63,-t*.47);
+     float2 warp = float2(sin(phase.y*1.27+.9*t),cos(phase.x*.86-.57*t));
+     float2 bands = phase+1.25*warp;
+-    float path = sin(bands.x)+cos(bands.y)+.4*sin(dot(phase,float2(.81,-.65))+.6*t);
+-    float dispersion = .055*saturate(depth*.35)*caustics.w;
+-    float3 dist = path + float3(-dispersion,0,dispersion);
+-    float3 focus = exp2(-38*dist*dist);
+-    float envelope = smoothstep(.01,.85,depth)*(1-smoothstep(3,14,depth))*
++    float crossPhase = dot(phase,float2(.81,-.65))+.6*t;
++    float path = sin(bands.x)+cos(bands.y)+.4*sin(crossPhase);
++    float dispersion = .025*shore*saturate(column/256)*caustics.w;
++    float2 axis = float2(.6,.8);
++    float2 slope = axis + 1.25*axis.yx*float2(1.27*cos(phase.y*1.27+.9*t),-.86*sin(phase.x*.86-.57*t));
++    float shift = dispersion*(3.2/(70*.005))*(dot(slope,float2(cos(bands.x),-sin(bands.y)))+
++                  .4*cos(crossPhase)*dot(axis,float2(.81,-.65)));
++    float3 dist = path + float3(-.75*shift,0,shift);
++    float3 ridge = exp2(-38*dist*dist);
++    ridge = lerp(ridge.ggg,ridge,.5);
++    float3 pattern = .87+.88*ridge;
++    float3 focused = min(3.4,pattern*1.28+.95*smoothstep(.48,1.18,ridge));
++    pattern = lerp(pattern,focused,fade*resolved);
++    float envelope = saturate(shore*(1+resolved))*fade*
+                      (1-smoothstep(.035,.35,footprint))*saturate(3*sunDirection.y);
+-    return 1 + caustics.x*envelope*(.88*focus-.13);
++    return max(0,lerp(1,pattern,caustics.x*envelope));
+ }
+ #endif

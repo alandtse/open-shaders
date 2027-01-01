@@ -702,10 +702,6 @@ string(TIMESTAMP UTC_NOW "%Y-%m-%dT%H-%MZ" UTC)
 # Set AIO directory path used by multiple targets below
 set(AIO_DIR "${CMAKE_CURRENT_BINARY_DIR}/aio")
 option(OS_NATIVE_RENDERER "Build the independent SE/AE DX12 gameplay renderer" ON)
-if(OS_NATIVE_RENDERER)
-    include(native/Renderer.cmake)
-    configure_native_renderer(${PROJECT_NAME})
-endif()
 
 # feature_in_aio(): TRUE if the feature ships in the AIO (CORE, or its `.ini`
 # sets autoupload/aio truthy). Shared with the standalone partition emitter and
@@ -845,9 +841,6 @@ install(
 "
 )
 install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION SKSE/Plugins COMPONENT SKSE)
-if(OS_NATIVE_RENDERER)
-    install_native_renderer()
-endif()
 install(
     FILES $<TARGET_PDB_FILE:${PROJECT_NAME}>
     DESTINATION SKSE/Plugins
@@ -862,6 +855,11 @@ install(
 include(FeaturePackaging)
 include(FidelityFX-Runtime)
 include(Streamline-Runtime)
+if(OS_NATIVE_RENDERER)
+    include(native/Renderer.cmake)
+    configure_native_renderer(${PROJECT_NAME})
+    install_native_renderer()
+endif()
 # A package install fails on a payload file a skipped download left absent, so the only
 # path left to guard is the AIO archive, which is staged from the tree rather than installed.
 if(SKIP_RUNTIME_DOWNLOADS)
