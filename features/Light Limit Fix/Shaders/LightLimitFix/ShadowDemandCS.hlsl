@@ -98,7 +98,7 @@ static const uint2 kJitterOffsets[8] = {
 	uint2(36, 12), uint2(44, 44), uint2(52, 28), uint2(60, 60)
 };
 
-// One tap of the light's own atlas tile, mirroring GetOmnidirectionalShadow: 1 lit, 0 blocked.
+// One tap of the light's own atlas tile, mirroring GetParaboloidTap: 1 lit, 0 blocked.
 // Anything it cannot measure returns lit and sets a reason that tells the consumer to ignore it.
 float SampleLitVisibility(uint slot, float3 worldPositionWS, out uint reason)
 {

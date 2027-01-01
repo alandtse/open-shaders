@@ -4,8 +4,8 @@
 // Pass 1 (COMPUTESHADER): scatter each baked texel to its new texel, keeping the nearest depth.
 // Pass 2 (PSHADER): resolve the scratch texture into the live atlas tile, filling cracks.
 //
-// Tile layout, depth encoding and matrix convention mirror GetOmnidirectionalShadow in
-// LightLimitFix.hlsli: depth = |lightSpace| / radius, paraboloid UV from the half vector,
+// Tile layout, depth encoding and matrix convention mirror GetParaboloidTap in
+// LocalRasterShadows.hlsli: depth = |lightSpace| / radius, paraboloid UV from the half vector,
 // omni tiles stack the upper (y < 0.5) and lower (y >= 0.5) paraboloid.
 
 cbuffer WarpParams : register(b0)

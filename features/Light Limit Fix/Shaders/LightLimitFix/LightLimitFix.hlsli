@@ -193,29 +193,26 @@ namespace LightLimitFix
 		DirectionalShadowCascades.GetDimensions(width, height, slices);
 		if (SharedData::lightLimitFixSettings.TexelSizedSunShadows) {
 			const float texelWorld = 1.0 / max(length(shadowProj[0].xyz) * width, EPSILON_DIVISION);
-			const float3 towardSun = -normalize(shadowProj[2].xyz);
-			const float facing = dot(surfaceNormal, towardSun);
+			const float depthScale = length(shadowProj[2].xyz);
+			const float facing = -dot(surfaceNormal, shadowProj[2].xyz) / depthScale;
 			const float sinSun = sqrt(saturate(1.0 - facing * facing));
-			positionWS += (facing < 0.0 ? -surfaceNormal : surfaceNormal) * (texelWorld * TexelNormalOffset * sinSun);
+			positionWS += surfaceNormal * ((facing < 0.0 ? -texelWorld : texelWorld) * TexelNormalOffset * sinSun);
 			radius = TexelPCFRadius / width;
-			bias = texelWorld * TexelDepthBias * length(shadowProj[2].xyz);
+			bias = texelWorld * TexelDepthBias * depthScale;
 		}
 
-		float3 positionLS = mul(shadowProj, float4(positionWS, 1)).xyz;
+		float3 positionLS = mul(shadowProj, float4(positionWS, 1.0)).xyz;
 		positionLS.z -= bias;
 
 		float shadow = 0.0;
 		[loop] for (int i = 0; i < 8; i++)
 		{
 			float2 sampleOffset = mul(Random::SpiralSampleOffsets8[i], rotationMatrix);
-			float2 sampleUV = positionLS.xy + sampleOffset * radius;
-			if (SharedData::lightLimitFixSettings.SmoothSunShadowEdges) {
-				float2 weight;
-				float2 gatherUV = BilinearGatherUV(saturate(sampleUV), float2(width, height), weight);
-				shadow += BilinearCompare(DirectionalShadowCascades.GatherRed(LinearSampler, float3(gatherUV, cascade)), positionLS.z, weight);
-			} else {
-				shadow += dot(float4(DirectionalShadowCascades.GatherRed(LinearSampler, float3(saturate(sampleUV), cascade)) > positionLS.z), 0.25);
-			}
+			float2 gatherUV = saturate(positionLS.xy + sampleOffset * radius);
+			float2 weight = 0.5;  // The four texels alike.
+			if (SharedData::lightLimitFixSettings.SmoothSunShadowEdges)
+				gatherUV = BilinearGatherUV(gatherUV, float2(width, height), weight);
+			shadow += BilinearCompare(DirectionalShadowCascades.GatherRed(LinearSampler, float3(gatherUV, cascade)), positionLS.z, weight);
 		}
 		return shadow / 8.0;
 	}
