@@ -14,6 +14,9 @@ namespace OSNative
 		const wchar_t* settings;
 		const wchar_t* dataRoot;
 		TextureAtFn textureAt;
+		void (*resident)(const char* path) noexcept;
+		TextureAtFn pluginAt;
+		bool (*readAsset)(const char* path, void* dest, std::uint32_t* length) noexcept;
 		void (*presented)(void* host, void* output) noexcept;
 		void (*retire)() noexcept;
 	};

@@ -4,10 +4,14 @@
 #	include "IlluminationMaterialPolicy.h"
 #	include "NativeSession.h"
 #	include "RE/B/BGSTextureSet.h"
+#	include "RE/B/BSResourceNiBinaryStream.h"
+#	include "RE/T/TESFile.h"
 #	include "RE/T/TESDataHandler.h"
 #	include "RE/T/TESLandTexture.h"
 
 #	include <algorithm>
+#	include <cstring>
+#	include <string_view>
 #	include <tuple>
 #	include <unordered_map>
 #	include <utility>
@@ -22,6 +26,7 @@ namespace OSNative
 		{
 			Index surfaces, landscape;
 			std::vector<const char*> texturePaths;
+			std::vector<std::string> plugins;
 			bool published{};
 
 			void publish()
@@ -43,6 +48,10 @@ namespace OSNative
 									texturePaths.push_back(path.c_str());
 					}
 				}
+				const auto before = [](const char* a, const char* b) { return std::strcmp(a, b) < 0; };
+				const auto equal = [](const char* a, const char* b) { return std::strcmp(a, b) == 0; };
+				std::sort(texturePaths.begin(), texturePaths.end(), before);
+				texturePaths.erase(std::unique(texturePaths.begin(), texturePaths.end(), equal), texturePaths.end());
 				published = true;
 			}
 		};
@@ -87,6 +96,14 @@ namespace OSNative
 			if (!data || Materials().published)
 				return;
 			Registry next;
+			// TESDataHandler::files preserves the interleaved full/light plugin order.
+			for (const auto* file : data->files) {
+				if (!file || file->GetCompileIndex() == 0xFF)
+					continue;
+				const auto name = file->GetFilename();
+				if (!name.empty() && name.find_first_of("\\/:") == std::string_view::npos)
+					next.plugins.emplace_back(name);
+			}
 			for (auto* set : data->GetFormArray<RE::BGSTextureSet>())
 				Add(next.surfaces, set);
 			for (const auto* land : data->GetFormArray<RE::TESLandTexture>())
@@ -105,6 +122,42 @@ namespace OSNative
 	{
 		const auto& paths = Materials().texturePaths;
 		return index < paths.size() ? paths[index] : nullptr;
+	}
+
+	const char* PluginAt(uint32_t index) noexcept
+	{
+		const auto& plugins = Materials().plugins;
+		return index < plugins.size() ? plugins[index].c_str() : nullptr;
+	}
+
+	// Only the virtual file stream crosses this boundary. No NiTexture,
+	// immediate context or renderer locks are involved in DDS recovery.
+	bool ReadAsset(const char* path, void* dest, uint32_t* length) noexcept
+	{
+		if (!path || !length || !RendererAvailable())
+			return false;
+		const std::string_view name(path, strnlen_s(path, 260));
+		if (name.size() >= 260 || !name.starts_with("textures\\") || !name.ends_with(".dds") ||
+		    name.find_first_of(":/?*") != name.npos || name.find("..") != name.npos ||
+		    name.find("\\\\") != name.npos || name.find("\\.\\") != name.npos ||
+		    name.starts_with("textures\\__sdx_runtime_v1\\") ||
+		    name.starts_with("textures\\communityshaders\\nativepbr\\dummy_"))
+			return false;
+		try {
+			RE::BSResourceNiBinaryStream input(path);
+			if (!input.good() || !input.stream)
+				return false;
+			const auto bytes = input.stream->totalSize;
+			if (bytes < 128 || bytes > 256u * 1024 * 1024)
+				return false;
+			if (!dest) {
+				*length = bytes;
+				return true;
+			}
+			return bytes == *length && input.read(static_cast<char*>(dest), bytes);
+		} catch (...) {
+			return false;
+		}
 	}
 
 	const AuthoredSet* FindMaterial(const char* diffuse, const char* normal, const char* response, bool terrain)

@@ -15,4 +15,5 @@ namespace OSNative
 	[[nodiscard]] bool SupplyMenu(void* swap, void* context, void* host) noexcept;
 	void StartViewer() noexcept;
 	void IndexMaterials() noexcept;
+	void RecordNativeTexture(const char* path) noexcept;
 }

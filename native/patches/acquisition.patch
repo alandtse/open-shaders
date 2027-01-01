@@ -1,0 +1,769 @@
+diff --git a/adapter/RuntimeReadback.h b/adapter/RuntimeReadback.h
+index a7fc18c..ee436d9 100644
+--- a/adapter/RuntimeReadback.h
++++ b/adapter/RuntimeReadback.h
+@@ -3,6 +3,7 @@
+ #pragma once
+ 
+ #include "FaceTintReadback.h"
++#include "HostTextures.h"
+ #include "../shared/RuntimeTexture.h"
+ #include <array>
+ #include <memory>
+@@ -34,7 +35,6 @@ class RuntimeReadback {
+         bool changed{};
+     } job_;
+     static constexpr UINT budget = 64u<<20, perTask = 512u<<10;
+-    runtimeMap::Requests missing_;
+     std::vector<std::unique_ptr<Page>> pages_;
+     std::unordered_map<uint64_t,Entry> cache_;
+     uint64_t sequence_{}, next_{};
+@@ -105,7 +105,6 @@ public:
+ 
+     void begin(const GeometryReadback& readback, uint64_t sequence)
+     {
+-        missing_.open(GetCurrentProcessId());
+         sequence_=sequence;
+         submitted_=false;
+         probes_=0;
+@@ -154,15 +153,12 @@ public:
+         job_={};
+     }
+ 
+-    bool requested(std::string_view path) { return missing_.wanted(path); }
+-
+     uint64_t sample(const GeometryReadback& readback, RE::NiTexture* map, bool force=false, bool* waiting=nullptr, bool* busy=nullptr)
+     {
+         if (!map || !sequence_) return 0;
+-        if (!force) {
+-            const auto named=texturePath(map->name.c_str());
+-            if (!named.empty() && !missing_.wanted(named)) return 0;
+-        }
++        // A missing file stays on the DDS acquisition path. Only generated
++        // images and unnamed atlases are eligible for GPU readback.
++        if (!texturePath(map->name.c_str()).empty()) return 0;
+         const auto token=reinterpret_cast<uintptr_t>(map);
+         if (const auto found=sampled_.find(token); found!=sampled_.end()) {
+             const auto id=found->second;
+@@ -170,7 +166,7 @@ public:
+             return cache_.at(id).serial;
+         }
+         auto* source=netimmerse_cast<RE::NiSourceTexture*>(map);
+-        if (!source || (!force && probes_>=256)) return 0;
++        if (!source || host::textures::dummy(source) || (!force && probes_>=256)) return 0;
+         ++probes_;
+         const auto access=readback.access();
+         if (!access.context || !access.gate || !TryEnterCriticalSection(access.gate)) {
+@@ -223,15 +219,13 @@ struct RuntimeBindings {
+         const auto& lit=static_cast<const RE::BSLightingShaderMaterialBase&>(material);
+         using F=RE::BSShaderMaterial::Feature;
+         const auto feature=lit.GetFeature();
+-        // During outfit changes a temporary unnamed resource can obscure
+-        // a valid authored alpha mask. Retain the named equipment texture
+-        // unless the viewer explicitly requested recovery for that file.
++        // An outfit's transient unnamed binding must not replace an authored mask.
+         bool useBase = true;
+         if (actor && !blend && lit.diffuseTexture && texturePath(lit.diffuseTexture->name.c_str()).empty()) {
+             const auto set = lit.GetTextureSet();
+             const auto path = set ? texturePath(set->GetTexturePath(RE::BSTextureSet::Texture::kDiffuse)) :
+                                     std::string_view{};
+-            useBase = path.empty() || reader.requested(path);
++            useBase = path.empty();
+         }
+         if (useBase) offer(0,lit.diffuseTexture);
+         if (!blend || (uint64_t(data.shaderProperty->flags.get()) & (3ull<<26)))
+diff --git a/shared/RuntimeTexture.h b/shared/RuntimeTexture.h
+index 9fd2bc4..a1515b1 100644
+--- a/shared/RuntimeTexture.h
++++ b/shared/RuntimeTexture.h
+@@ -59,69 +59,6 @@ inline void path(char (&out)[260], uint64_t serial)
+     std::snprintf(out,sizeof(out),"%s%llu.dds",prefix.data(),static_cast<unsigned long long>(serial));
+ }
+ 
+-// The viewer can miss a named file even while Skyrim has it resident.
+-// A bounded hint table stores only normalized path fingerprints. It
+-// cannot ask the host to open a file or select a resource by address.
+-class Requests {
+-    static constexpr uint32_t count=4096;
+-    static_assert(std::atomic_ref<uint64_t>::is_always_lock_free);
+-    HANDLE file_{};
+-    uint64_t* slots_{};
+-
+-    static uint64_t fingerprint(std::string_view path)
+-    {
+-        const auto fold=[](char c) {
+-            if (c=='/') return '\\';
+-            return c>='A' && c<='Z' ? char(c-'A'+'a') : c;
+-        };
+-        for (std::string_view part : {"data\\","textures\\"}) {
+-            if (path.size()<part.size()) continue;
+-            size_t i=0;
+-            while (i<part.size() && fold(path[i])==part[i]) ++i;
+-            if (i==part.size()) path.remove_prefix(i);
+-        }
+-        uint64_t hash=14695981039346656037ull;
+-        for (char c : path) hash=(hash^static_cast<uint8_t>(fold(c)))*1099511628211ull;
+-        return hash ? hash : 1;
+-    }
+-
+-public:
+-    Requests() = default;
+-    Requests(const Requests&) = delete;
+-    Requests& operator=(const Requests&) = delete;
+-    ~Requests()
+-    {
+-        if (slots_) UnmapViewOfFile(slots_);
+-        if (file_) CloseHandle(file_);
+-    }
+-
+-    void open(DWORD pid)
+-    {
+-        if (file_ || !pid) return;
+-        wchar_t name[96]{};
+-        std::swprintf(name,96,L"Local\\SkyrimDX12.texture.v1.%lu.requests",pid);
+-        constexpr DWORD bytes=(count+1)*sizeof(uint64_t);
+-        file_=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,bytes,name);
+-        if (file_) slots_=static_cast<uint64_t*>(MapViewOfFile(file_,FILE_MAP_WRITE,0,0,bytes));
+-    }
+-
+-    void miss(DWORD pid, std::string_view path)
+-    {
+-        open(pid);
+-        if (!slots_) return;
+-        const auto id=fingerprint(path);
+-        std::atomic_ref<uint64_t>(slots_[id%count]).store(id,std::memory_order_relaxed);
+-        std::atomic_ref<uint64_t>(slots_[count]).store(1,std::memory_order_release);
+-    }
+-
+-    bool wanted(std::string_view path) const
+-    {
+-        if (!slots_ || !std::atomic_ref<uint64_t>(slots_[count]).load(std::memory_order_acquire)) return false;
+-        const auto id=fingerprint(path);
+-        return std::atomic_ref<uint64_t>(slots_[id%count]).load(std::memory_order_relaxed)==id;
+-    }
+-};
+-
+ struct Mapping {
+     HANDLE handle{};
+     void* view{};
+diff --git a/src/Main.cpp b/src/Main.cpp
+index 87445bc..5fe3822 100644
+--- a/src/Main.cpp
++++ b/src/Main.cpp
+@@ -101,7 +101,8 @@ int render(const OSNative::RuntimeConfig& config)
+     if (!state.display.valid()) throw std::invalid_argument("Invalid native output settings");
+     state.camera.post = sdx::livePost;
+     if (config.settings && *config.settings) sdx::seedIllumination(state.camera,config.settings);
+-    auto priming = sdx::primeMaterialCatalog(config.dataRoot,config.textureAt);
++    auto priming = sdx::primeMaterialCatalog(config.dataRoot,config.textureAt,config.resident,
++                                             config.pluginAt,config.readAsset);
+     WNDCLASSEXW wc{};
+     wc.cbSize=sizeof(wc);
+     wc.hInstance=instance;
+diff --git a/src/MaterialTextures.cpp b/src/MaterialTextures.cpp
+index d4145e1..82c681b 100644
+--- a/src/MaterialTextures.cpp
++++ b/src/MaterialTextures.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <bit>
+ #include <cmath>
+ #include <condition_variable>
+@@ -28,6 +29,7 @@
+ 
+ namespace sdx {
+ struct MaterialCatalog {
++    inline static std::atomic<TextureResident> confirm{};
+     std::shared_ptr<dds::Catalog> catalog;
+     std::jthread worker;
+ 
+@@ -41,13 +43,23 @@ struct MaterialCatalog {
+                 OutputDebugStringW(L"Native renderer will resolve material files on demand.\n");
+             }
+         }) {}
++
++    ~MaterialCatalog()
++    {
++        if (const auto publish=confirm.exchange(nullptr)) publish(nullptr);
++    }
+ };
+ 
+ std::shared_ptr<MaterialCatalog> primeMaterialCatalog(const std::filesystem::path& dataRoot,
+-                                                   dds::Catalog::TextureAt textureAt) noexcept
++    AssetName textureAt, TextureResident resident, AssetName pluginAt, ReadAsset readAsset) noexcept
+ {
+     if (dataRoot.empty()) return {};
+-    try { return std::make_shared<MaterialCatalog>(dataRoot,textureAt); }
++    dds::Catalog::sources(pluginAt,readAsset);
++    try {
++        auto catalog=std::make_shared<MaterialCatalog>(dataRoot,textureAt);
++        MaterialCatalog::confirm.store(resident,std::memory_order_release);
++        return catalog;
++    }
+     catch (const std::exception&) { return {}; }
+ }
+ 
+@@ -127,6 +139,27 @@ DXGI_FORMAT typedFormat(uint32_t f, bool color)
+ 
+ SurfaceImage parse(Bytes bytes, bool color);
+ 
++// RGB bytes can have two sampling roles. The texture stores one copy of
++// the mip chain and each live SRV selects its own transfer function.
++DXGI_FORMAT storageFormat(DXGI_FORMAT format)
++{
++    switch (format) {
++#define SDX_SHARED_PAIR(name) \
++    case DXGI_FORMAT_##name##_UNORM: \
++    case DXGI_FORMAT_##name##_UNORM_SRGB: \
++        return DXGI_FORMAT_##name##_TYPELESS
++    SDX_SHARED_PAIR(BC1);
++    SDX_SHARED_PAIR(BC2);
++    SDX_SHARED_PAIR(BC3);
++    SDX_SHARED_PAIR(BC7);
++    SDX_SHARED_PAIR(R8G8B8A8);
++    SDX_SHARED_PAIR(B8G8R8A8);
++    SDX_SHARED_PAIR(B8G8R8X8);
++#undef SDX_SHARED_PAIR
++    default: return format;
++    }
++}
++
+ SurfaceImage load(const std::filesystem::path& file, size_t role)
+ {
+     // One finite material preview set. Keep paths local and never alter the source.
+@@ -361,7 +394,7 @@ struct ImageCopy {
+     UINT mip{}, row{}, blockHeight{};
+ 
+     void begin(ID3D12Device* device, const ImageView& s, Resource& target,
+-               uint64_t stagingLimit, uint64_t budget)
++               uint64_t stagingLimit, uint64_t budget, bool live = false)
+     {
+         D3D12_RESOURCE_DESC image{};
+         image.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+@@ -369,7 +402,7 @@ struct ImageCopy {
+         image.Height = s.height;
+         image.DepthOrArraySize = 1;
+         image.MipLevels = UINT16(s.levels);
+-        image.Format = s.format;
++        image.Format = live ? storageFormat(s.format) : s.format;
+         image.SampleDesc.Count = 1;
+         device->GetCopyableFootprints(&image,0,s.levels,0,layouts.data(),rows.data(),pitch.data(),&bytes);
+         allocation = device->GetResourceAllocationInfo(0,1,&image).SizeInBytes;
+@@ -1042,6 +1075,7 @@ struct MaterialTextures::Live {
+         uint32_t index;
+         bool lookupOnly{};
+         std::string shell;
++        std::string source;
+     };
+ 
+     ID3D12Device* device;
+@@ -1050,6 +1084,8 @@ struct MaterialTextures::Live {
+     std::unordered_map<std::string, uint32_t> indices;
+     std::vector<Set> bindings;
+     std::array<Resource, capacity> textures;
++    std::array<DXGI_FORMAT,capacity> viewFormats{};
++    std::array<UINT,capacity> alternate{};
+     std::array<uint64_t, capacity> arrival{};
+     std::array<bool, capacity> alphaHeight{}, waterHeight{};
+     enum class SkinMap : uint8_t { Invalid, RGB, NormalOnly, LegacyRGB, Height };
+@@ -1074,11 +1110,10 @@ struct MaterialTextures::Live {
+         return wide++;
+     }
+ 
+-    void publishAlias(UINT id)
++    void shareView(UINT id, UINT low, DXGI_FORMAT format)
+     {
+-        const auto low = alias[id];
+-        if (!low || !textures[id] || textures[low]) return;
+         textures[low] = textures[id];
++        viewFormats[low] = format;
+         alphaHeight[low] = alphaHeight[id];
+         waterHeight[low] = waterHeight[id];
+         skinMaps[low] = skinMaps[id];
+@@ -1087,6 +1122,22 @@ struct MaterialTextures::Live {
+         arrival[low] = arrival[id];
+         ready.push_back(low);
+     }
++
++    void publishAlias(UINT id)
++    {
++        const auto low = alias[id];
++        if (low && textures[id] && !textures[low]) shareView(id,low,viewFormats[id]);
++    }
++
++    bool reuse(UINT view, bool color)
++    {
++        const auto peer=alternate[view];
++        if (!peer || !textures[peer] || storageFormat(viewFormats[peer])==viewFormats[peer]) return false;
++        shareView(peer,view,typedFormat(viewFormats[peer],color));
++        arrival[view]=frameSerial;
++        publishAlias(view);
++        return true;
++    }
+     uint64_t frameSerial{};
+     struct FaceUpload {
+         tint::Key key{};
+@@ -1104,6 +1155,16 @@ struct MaterialTextures::Live {
+     struct Page {
+         Resource buffer;
+         uint8_t* mapped{};
++        std::array<std::string,uploadsPerFrame> uploaded;
++        size_t count{};
++        // The next stream call for this slot follows its queue fence.
++        // Recording a copy alone never authorizes release of a host texture.
++        void confirm()
++        {
++            if (const auto publish=MaterialCatalog::confirm.load(std::memory_order_acquire))
++                for (size_t i=0;i<count;++i) publish(uploaded[i].c_str());
++            count=0;
++        }
+         // Retain every destination referenced by this slot, even a partial
+         // copy replaced by a newer revision in the other slot.
+         std::shared_ptr<FaceUpload> face;
+@@ -1157,6 +1218,7 @@ struct MaterialTextures::Live {
+ 
+     ~Live()
+     {
++        if (const auto publish=MaterialCatalog::confirm.load(std::memory_order_acquire)) publish(nullptr);
+         {
+             std::lock_guard lock(gate);
+             stopping = true;
+@@ -1196,7 +1258,6 @@ struct MaterialTextures::Live {
+         std::shared_ptr<dds::Catalog> catalog;
+         std::shared_ptr<const dds::Catalog::Sizes> sizes;
+         unsigned turn = 0;
+-        runtimeMap::Requests missing;
+         for (;;) {
+             if (catalog && !sizes) sizes = catalog->transferSizes();
+             Job job;
+@@ -1215,7 +1276,7 @@ struct MaterialTextures::Live {
+                 if (search) probe = Probe::Done;
+                 else if (probe==Probe::Waiting) probe = Probe::Started;
+             }
+-            Completion result{{}, job.index, job.lookupOnly, {}};
++            Completion result{{}, job.index, job.lookupOnly, {}, {}};
+             try {
+                 if (job.name.starts_with(runtimeMap::prefix)) {
+                     if (!job.lookupOnly) result.image = runtimeImage(host,job.name,job.color);
+@@ -1225,11 +1286,11 @@ struct MaterialTextures::Live {
+                     if (search && !result.image.scalarSource) result.shell = catalog->shellName(job.name);
+                 }
+             } catch (const std::exception&) {
+-                // Hints only apply to the real file request, never a
+-                // speculative shell search or an obsolete publication.
+-                if (host && !job.lookupOnly && result.image.bytes.empty() &&
+-                    !job.name.starts_with(runtimeMap::prefix)) missing.miss(host,job.name);
++                // Missing authored files use material defaults. Only generated
++                // resources have a host texture transport.
+             }
++            if (!result.image.bytes.empty() && job.name.starts_with("textures\\") &&
++                !job.name.starts_with(runtimeMap::prefix)) result.source=std::move(job.name);
+             std::lock_guard lock(gate);
+             if (job.generation == generation) {
+                 queuedBytes += result.image.bytes.size();
+@@ -1242,7 +1303,7 @@ struct MaterialTextures::Live {
+     // this same deduplication and descriptor path only after discovery.
+     UINT request(const std::string& name, bool color, bool packed, bool allowMask, bool coverage = false)
+     {
+-        const auto id = (color ? "s:" : "l:") + name;
++        auto id = (color ? "s:" : "l:") + name;
+         const auto it = indices.find(id);
+         if (it != indices.end()) {
+             const auto original = it->second;
+@@ -1268,7 +1329,18 @@ struct MaterialTextures::Live {
+         const auto view = allocateIndex(packed);
+         if (!view) { ++counters.missing; return 0; }
+         if (allowMask) masks[view] = Mask::Requested;
+-        indices.emplace(id, view);
++        id.front()=color ? 'l' : 's';
++        const auto other=indices.find(id);
++        if (other!=indices.end()) {
++            alternate[view]=other->second;
++            alternate[other->second]=view;
++        }
++        id.front()=color ? 's' : 'l';
++        indices.emplace(std::move(id),view);
++        if (reuse(view,color)) {
++            probes[view]=Probe::Started;
++            return view;
++        }
+         jobs.push_back({name, generation, view, color, false, coverage || name.starts_with(runtimeMap::prefix)});
+         ++counters.pending;
+         return view;
+@@ -1438,6 +1510,16 @@ struct MaterialTextures::Live {
+                     next = {};
+                     continue;
+                 }
++                // When both roles were queued before the first upload,
++                // collapse them here, before allocating the second image.
++                const auto peer=alternate[next.index];
++                if (peer && storageFormat(map.format)==storageFormat(viewFormats[peer]) &&
++                    reuse(next.index,map.format!=typedFormat(map.format,false))) {
++                    --counters.pending;
++                    queueShell(next.index,next.shell);
++                    next={};
++                    continue;
++                }
+                 try {
+                     // Query the driver only when an image is actually ready.
+                     if (available==UINT64_MAX) {
+@@ -1448,7 +1530,7 @@ struct MaterialTextures::Live {
+                     const auto weight = typedFormat(map.format,false)!=map.format ? 5u : 3u;
+                     fit(map,std::min(available,share*weight/4));
+                     page.ensure(device);
+-                    active.copy.begin(device,map,active.target,maxStaging,available);
++                    active.copy.begin(device,map,active.target,maxStaging,available,true);
+                     available -= active.copy.allocation;
+                     counters.bytes += active.copy.allocation;
+                 } catch (const std::exception&) {
+@@ -1470,6 +1552,8 @@ struct MaterialTextures::Live {
+             // direct queue. Publish the binding and its aliases together.
+             const auto linear = typedFormat(next.image.format,false);
+             textures[next.index] = std::move(active.target);
++            viewFormats[next.index]=next.image.format;
++            if (!next.source.empty()) page.uploaded[page.count++]=std::move(next.source);
+             if (next.image.scalarSource) masks[next.index] = Mask::Resident;
+             alphaHeight[next.index] = linear == DXGI_FORMAT_BC2_UNORM || linear == DXGI_FORMAT_BC3_UNORM ||
+                 linear == DXGI_FORMAT_BC7_UNORM || linear == DXGI_FORMAT_R8G8B8A8_UNORM ||
+@@ -1523,6 +1607,7 @@ void MaterialTextures::stream(ID3D12Device* device, ID3D12GraphicsCommandList* l
+     if (!disk && !face && !live_) return;
+     if (!live_) live_ = std::make_unique<Live>(device, scene.dataRoot);
+     auto& cache = *live_;
++    cache.staging[slot].confirm();
+     ++cache.frameSerial;
+     cache.counters.staged = 0;
+     auto view = first_;
+@@ -1538,7 +1623,12 @@ void MaterialTextures::stream(ID3D12Device* device, ID3D12GraphicsCommandList* l
+         auto index = cache.ready[count++];
+         auto handle = first_;
+         handle.ptr += size_t(slot * capacity + index) * stride_;
+-        device->CreateShaderResourceView(cache.textures[index].Get(), nullptr, handle);
++        D3D12_SHADER_RESOURCE_VIEW_DESC viewDesc{};
++        viewDesc.Format=cache.viewFormats[index];
++        viewDesc.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
++        viewDesc.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
++        viewDesc.Texture2D.MipLevels=cache.textures[index]->GetDesc().MipLevels;
++        device->CreateShaderResourceView(cache.textures[index].Get(), &viewDesc, handle);
+     }
+ }
+ 
+@@ -1759,6 +1849,7 @@ ID3D12Resource* MaterialTextures::residentTexture(UINT index) const
+ void MaterialTextures::resetLive()
+ {
+     if (!live_) return;
++    if (const auto publish=MaterialCatalog::confirm.load(std::memory_order_acquire)) publish(nullptr);
+     auto& cache = *live_;
+     {
+         std::lock_guard lock(cache.gate);
+@@ -1770,6 +1861,7 @@ void MaterialTextures::resetLive()
+     }
+     for (UINT frame = 0; frame < frames; ++frame) {
+         auto& page = cache.staging[frame];
++        page.count=0;
+         if (page.faceBound) {
+             auto view = first_;
+             view.ptr += size_t(frame * capacity + faceTintIndex) * stride_;
+@@ -1791,6 +1883,8 @@ void MaterialTextures::resetLive()
+     cache.compact = Live::firstLive;
+     cache.wide = packedCapacity;
+     cache.alias.fill(0);
++    cache.alternate.fill(0);
++    cache.viewFormats.fill(DXGI_FORMAT_UNKNOWN);
+     cache.shells.fill(0);
+     cache.masks = {};
+     cache.skinMaps = {};
+diff --git a/src/MaterialTextures.h b/src/MaterialTextures.h
+index 6423a5e..43cd1b7 100644
+--- a/src/MaterialTextures.h
++++ b/src/MaterialTextures.h
+@@ -15,9 +15,15 @@ struct LODBlending;
+ namespace native { struct Material; }
+ 
+ struct MaterialCatalog;
++using TextureResident = void (*)(const char* path) noexcept;
++using AssetName = const char* (*)(uint32_t index) noexcept;
++using ReadAsset = bool (*)(const char* path, void* destination, uint32_t* length) noexcept;
+ // Keep this session alive until the scene and texture workers have retired.
++// Resident receives a borrowed lowercase DDS path after GPU retirement or
++// nullptr to revoke every confirmation when the generation is discarded.
+ [[nodiscard]] std::shared_ptr<MaterialCatalog> primeMaterialCatalog(
+-    const std::filesystem::path& dataRoot, const char* (*textureAt)(uint32_t) noexcept = nullptr) noexcept;
++    const std::filesystem::path& dataRoot, AssetName textureAt = nullptr,
++    TextureResident resident = nullptr, AssetName pluginAt = nullptr, ReadAsset readAsset = nullptr) noexcept;
+ 
+ // Optional, viewer-owned. Each quadrant can reference six independent TXSTs.
+ struct LandProfiles {
+diff --git a/src/TextureArchive.h b/src/TextureArchive.h
+index dbd18ce..a9132f3 100644
+--- a/src/TextureArchive.h
++++ b/src/TextureArchive.h
+@@ -19,6 +19,7 @@
+ #include <string>
+ #include <string_view>
+ #include <unordered_map>
++#include <unordered_set>
+ #include <vector>
+ 
+ namespace sdx::dds {
+@@ -63,14 +64,28 @@ inline std::string key(std::string_view source)
+ {
+     if (source.empty() || source.size() > 1024) return {};
+     auto name = lower(source);
+-    if (name.starts_with("data\\")) name.erase(0, 5);
+-    if (!name.ends_with(".dds")) return {};
+-    if (!name.starts_with("textures\\")) name.insert(0, "textures\\");
++    if (name.front()=='\\' || !name.ends_with(".dds")) return {};
++    // Collapse duplicate separators and relative markers from NIF exporters.
++    // Never collapse a parent component or reinterpret a rooted path.
+     std::string_view path(name);
++    size_t written = 0;
++    bool data = false;
+     for (int i = 0; i != 64; ++i) {
+-        auto sep = path.find('\\');
+-        if (!validPart(path.substr(0, sep))) return {};
+-        if (sep == path.npos) return name;
++        const auto sep = path.find('\\');
++        const auto part = path.substr(0,sep);
++        if (!written && !data && part=="data") data = true;
++        else if (!part.empty() && part!=".") {
++            if (!validPart(part)) return {};
++            if (written) name[written++]='\\';
++            std::memmove(name.data()+written,part.data(),part.size());
++            written += part.size();
++        }
++        if (sep==path.npos) {
++            name.resize(written);
++            if (!name.starts_with("textures\\")) name.insert(0,"textures\\");
++            if (name.size()>1024) return {};
++            return name;
++        }
+         path.remove_prefix(sep + 1);
+     }
+     return {};
+@@ -94,11 +109,13 @@ public:
+     explicit File(const Path& path, bool folder = false) :
+         handle_(CreateFileW(path.c_str(), folder ? FILE_READ_ATTRIBUTES : GENERIC_READ,
+             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+-            folder ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL, nullptr)) {}
++            folder ? FILE_FLAG_BACKUP_SEMANTICS : FILE_ATTRIBUTE_NORMAL, nullptr)),
++        error_(handle_==INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS) {}
+     ~File() { if (*this) CloseHandle(handle_); }
+     File(const File&) = delete;
+     File& operator=(const File&) = delete;
+     explicit operator bool() const { return handle_ != INVALID_HANDLE_VALUE; }
++    bool absent() const { return error_==ERROR_FILE_NOT_FOUND || error_==ERROR_PATH_NOT_FOUND; }
+ 
+     std::wstring name() const
+     {
+@@ -136,6 +153,7 @@ public:
+ 
+ private:
+     HANDLE handle_;
++    DWORD error_;
+ };
+ 
+ struct Reader {
+@@ -230,8 +248,38 @@ inline Bytes decompress(Reader input, size_t minimum = 128, size_t maximum = max
+ class Catalog {
+ public:
+     using TextureAt = const char* (*)(uint32_t) noexcept;
++    using ReadAsset = bool (*)(const char*, void*, uint32_t*) noexcept;
+     using Sizes = std::unordered_map<std::string, uint32_t>;
++    // Installed before starting any scene or texture worker. A process
++    // hosts a single game data root and immutable plugin load order.
++    static void sources(TextureAt pluginAt, ReadAsset readAsset) noexcept
++    {
++        pluginAt_.store(pluginAt,std::memory_order_release);
++        readAsset_.store(readAsset,std::memory_order_release);
++    }
+ private:
++    inline static std::atomic<TextureAt> pluginAt_{};
++    inline static std::atomic<ReadAsset> readAsset_{};
++
++    static uint32_t assetSize(const std::string& path)
++    {
++        const auto read = readAsset_.load(std::memory_order_acquire);
++        uint32_t length{};
++        if (!read || !read(path.c_str(),nullptr,&length) || length<128 || length>maxBytes) return 0;
++        return length;
++    }
++
++    // The resource stream resolves virtual loose overrides and archive
++    // formats outside the native reader. It never references a GPU object.
++    static Bytes assetBytes(const std::string& path)
++    {
++        const auto read = readAsset_.load(std::memory_order_acquire);
++        auto length=assetSize(path);
++        require(read && length);
++        Bytes bytes(length);
++        require(read(path.c_str(),bytes.data(),&length) && length==bytes.size());
++        return bytes;
++    }
+     static constexpr size_t maxSkinRecords = 16384;
+     static constexpr size_t maxPbrRecords = 16384;
+     struct Member {
+@@ -242,7 +290,8 @@ private:
+     void index(const Path& path)
+     {
+         File file(path);
+-        if (!file) return;
++        if (file.absent()) return;
++        require(bool(file));
+         const auto bytes = file.sizeUnder(prefix_);
+         auto header = file.read(0, 36);
+         Reader h{header};
+@@ -307,10 +356,12 @@ private:
+                     }
+                     continue;
+                 }
+-                if ((compressed && version != 105) || length > maxBytes) continue;
+                 auto name = key(folder + leaf);
++                // Preserve priority even for unsupported zlib members. A
++                // zero length selects the engine's read-only byte stream.
+                 if (!name.empty()) staged.emplace_back(std::move(name),
+-                    Member{archive, start, length, compressed, bool(flags & 0x100)});
++                    Member{archive, start, (compressed && version!=105) || length>maxBytes ? 0u : length,
++                           compressed, bool(flags & 0x100)});
+             }
+         }
+         require(seen == files && chunks.bytes.empty() && input.bytes.empty() &&
+@@ -338,10 +389,15 @@ private:
+     {
+         // Base archives first. An active plugin's named archives can override
+         // earlier archives. Loose resources always take precedence.
++        std::unordered_set<std::string> visited;
+         const auto add = [&](const std::string& name) {
+-            if (archives_.size() >= 512 || !validPart(name)) return;
++            if (!validPart(name) || !visited.insert(name).second) return;
++            if (archives_.size() >= 512) {
++                unresolvedAfter_=archives_.size();
++                return;
++            }
+             try { index(root_ / name); }
+-            catch (const std::exception&) {} // skip malformed or inaccessible tables as a unit
++            catch (const std::exception&) { unresolvedAfter_=archives_.size(); }
+         };
+         for (unsigned i = 0; i != 10; ++i) add("skyrim - textures" + std::to_string(i) + ".bsa");
+         for (const char* base : {"update", "dawnguard", "hearthfires", "dragonborn", "_resourcepack"})
+@@ -349,6 +405,25 @@ private:
+         // Standalone catalog readers and isolated fixtures have no active
+         // game profile. Only an installed Data root can select plugin BSAs.
+         if (!File(root_.parent_path() / L"SkyrimSE.exe")) return;
++        const auto plugin = [&](std::string_view entry) {
++            if (entry.size()<=4 || entry.size()>259) return;
++            const auto name = lower(entry);
++            if (!validPart(name) || (!name.ends_with(".esm") && !name.ends_with(".esp") &&
++                !name.ends_with(".esl"))) return;
++            const auto stem = name.substr(0, name.size() - 4);
++            add(stem + ".bsa");
++            add(stem + " - textures.bsa");
++        };
++        // A running game's plugin order includes creations and profile
++        // overlays that are absent from the default plugins.txt.
++        if (const auto active=pluginAt_.load(std::memory_order_acquire); active && active(0)) {
++            for (uint32_t i=0;i<8192;++i) {
++                const auto* name = active(i);
++                if (!name) break;
++                plugin(name);
++            }
++            return;
++        }
+         wchar_t local[MAX_PATH]{};
+         if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, local))) return;
+         std::ifstream plugins(Path(local) / L"Skyrim Special Edition" / L"plugins.txt", std::ios::ate);
+@@ -357,11 +432,7 @@ private:
+         std::string row;
+         for (unsigned i = 0; i < 8192 && std::getline(plugins, row); ++i) {
+             if (!row.starts_with('*') || row.size() > 260) continue;
+-            const auto name = lower(std::string_view(row).substr(1));
+-            if (!name.ends_with(".esm") && !name.ends_with(".esp") && !name.ends_with(".esl")) continue;
+-            const auto stem = name.substr(0, name.size() - 4);
+-            add(stem + ".bsa");
+-            add(stem + " - textures.bsa");
++            plugin(std::string_view(row).substr(1));
+         }
+     }
+ 
+@@ -370,6 +441,7 @@ private:
+     std::once_flag indexed_;
+     std::atomic<std::shared_ptr<const Sizes>> transferSizes_;
+     bool skinOverflow_{}, pbrOverflow_{};
++    size_t unresolvedAfter_{};
+     std::unordered_map<std::string, Member> entries_, skins_, pbr_;
+     std::vector<Path> archives_;
+ 
+@@ -428,8 +500,7 @@ public:
+             require(size && size<=limit);
+             return loose.read(0,static_cast<size_t>(size));
+         }
+-        const auto error = GetLastError();
+-        require(error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND);
++        require(loose.absent());
+         ensureIndex();
+         const auto found = pbr_.find(path);
+         if (found==pbr_.end()) return {};
+@@ -450,8 +521,7 @@ public:
+             return loose.read(0,static_cast<size_t>(size));
+         }
+         // An unreadable override cannot expose a lower-priority material.
+-        const auto error = GetLastError();
+-        require(error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND);
++        require(loose.absent());
+         ensureIndex();
+         const auto found = skins_.find(image);
+         if (found==skins_.end()) return {};
+@@ -511,11 +581,15 @@ public:
+         if (name.empty() || key(name)!=name) return false;
+         File loose(root_/name);
+         if (loose) {
+-            const auto bytes = loose.sizeUnder(prefix_);
+-            return bytes>=128 && bytes<=maxBytes;
++            try {
++                const auto bytes = loose.sizeUnder(prefix_);
++                return bytes>=128 && bytes<=maxBytes;
++            } catch (const std::runtime_error&) { return assetSize(name)!=0; }
+         }
++        if (!loose.absent()) return assetSize(name)!=0;
+         ensureIndex();
+-        return entries_.contains(name);
++        const auto found=entries_.find(name);
++        return (found!=entries_.end() && found->second.length) || assetSize(name)!=0;
+     }
+ 
+     // Called at most once per eligible diffuse by the texture worker.
+@@ -553,14 +627,26 @@ public:
+         require(!path.empty() && key(path) == path);
+         File loose(root_ / path);
+         if (loose) {
+-            const auto size = loose.sizeUnder(prefix_);
+-            require(size >= 128 && size <= maxBytes);
+-            return loose.read(0, static_cast<size_t>(size));
++            try {
++                const auto size = loose.sizeUnder(prefix_);
++                require(size >= 128 && size <= maxBytes);
++                return loose.read(0, static_cast<size_t>(size));
++            } catch (const std::runtime_error&) { return assetBytes(path); }
+         }
++        if (!loose.absent()) return assetBytes(path);
+         ensureIndex();
+-        auto it = entries_.find(path);
+-        require(it != entries_.end());
+-        return readMember(it->second,128,maxBytes,maxBytes);
++        const auto it = entries_.find(path);
++        if (it!=entries_.end() && it->second.length) {
++            // A later virtual pack may supersede this entry even though its
++            // physical handle lives outside Data. Respect the mounted winner.
++            if (it->second.archive<unresolvedAfter_ && readAsset_.load(std::memory_order_acquire)) {
++                try { return assetBytes(path); }
++                catch (const std::runtime_error&) {}
++            }
++            try { return readMember(it->second,128,maxBytes,maxBytes); }
++            catch (const std::runtime_error&) {}
++        }
++        return assetBytes(path);
+     }
+ };
+ } // namespace sdx::dds

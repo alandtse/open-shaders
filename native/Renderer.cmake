@@ -23,7 +23,8 @@ function(configure_native_renderer plugin)
     set(patches)
     foreach(part IN ITEMS geometry materials surface host illumination reconstruction effects presentation runtime
                           sources recurrent volume bindings direct
-                          module catalog sidecar composite menu)
+                          module catalog sidecar composite menu
+                          acquisition residency dormancy)
         set(patch "${root}/patches/${part}.patch")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
         file(SHA256 "${patch}" hash)
@@ -124,6 +125,12 @@ function(configure_native_renderer plugin)
 endfunction()
 
 function(install_native_renderer)
+    # Component-only deployments can update the native DLL without shaders.
+    set(neutrals "textures/communityshaders/nativepbr")
+    foreach(kind IN ITEMS white normal black)
+        install(FILES "${PROJECT_SOURCE_DIR}/package/${neutrals}/dummy_${kind}.dds"
+                DESTINATION "${neutrals}" COMPONENT SKSE)
+    endforeach()
     install(FILES "$<TARGET_FILE:SkyrimDX12>" ${OS_NATIVE_SIDECARS} DESTINATION "${OS_NATIVE_DEST}" COMPONENT SKSE)
     if(OS_NATIVE_PROVIDERS)
         install(FILES ${OS_NATIVE_PROVIDERS} DESTINATION "${OS_NATIVE_DEST}/FidelityFX" COMPONENT SKSE)

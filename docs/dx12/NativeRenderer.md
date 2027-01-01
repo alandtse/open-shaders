@@ -52,7 +52,8 @@ commit. Configuration exports the commit into the build directory, applies
 `native/patches` there and builds the observer with the plugin's CommonLib.
 Local edits in the dependency checkout are ignored. Updating a patch or pin
 selects a fresh build and deployment directory. Deploy the plugin, module,
-shader directory and provider payload together. The native directory also
+shader directory, provider payload and the three files under
+`textures/communityshaders/nativepbr` together. The native directory also
 includes the pinned MIT notice, source credits, adapter GPL and Skyrim
 host permission. The upstream checkout and standalone distribution are
 unchanged.
@@ -70,7 +71,7 @@ switch. Set `OS_NATIVE_RENDERER=OFF` to omit the dependency and native mode.
 | Stage | Runtime behavior |
 | --- | --- |
 | A | The early loader selects one listener before registering Open Shaders hooks. The renderer owns its device, GPU resources, window, presentation and histories. |
-| B | The plugin sends camera, cell, environment, lights, geometry, material bindings, poses, morphs, HUD and effects over a process-local v15 channel. The observer retains engine references on the game side. The renderer accepts complete copied data and invalidates history on transitions. |
+| B | The plugin sends camera, cell, environment, lights, geometry, material bindings, poses, morphs, HUD and effects over a process-local v16 channel. The observer retains engine references on the game side. The renderer accepts complete copied data and invalidates history on transitions. |
 | C | The observer prioritizes the selected player rig and equipment, reuses matching bone palettes, keys attachments by actor and shape, and pages landscape acquisition per cell. The renderer keeps stable geometry, updates writable ranges, and skins and refits posed meshes. |
 | D | Live bindings and explicit swaps take priority. Separate object and LAND indexes can recover missing TXST metadata from unambiguous diffuse names when existing maps agree. The renderer resolves loose and supported archive assets, PBR definitions, terrain layers, complex materials and character maps. Ordinary lighting UV transforms travel with the pose. |
 | E | The primary pass records hit and material data for every internal pixel before secondary sampling. Native raster effects use native depth. Reconstruction rejects cross-instance taps and reduces reflection bleed across metallic boundaries. |
@@ -82,16 +83,21 @@ switch. Set `OS_NATIVE_RENDERER=OFF` to omit the dependency and native mode.
 
 ### Game inputs and asynchronous delivery
 
-At data load the observer indexes TXST and LAND records once. A worker
+At data load the observer indexes active plugins, TXST and LAND records once. A worker
 indexes loose and archived DDS sources while DX12 initializes and warms
 pipelines. Resolved path sizes guide the texture queue. It favors coverage
 maps inside a bounded window and preserves FIFO service every fourth job.
-Actual requests still check for loose overrides. The ordinary Open Shaders
-FXC compilation queue stays idle in native sessions.
+Requests check loose files first, then the native BSA index in plugin
+order. A bounded Skyrim resource stream can supply bytes for virtual or
+unsupported entries. The renderer decodes and uploads named DDS files
+independently of DX11. A missing file uses the material default. Only
+generated images and unnamed atlases use the runtime image transport.
+Compatible linear and sRGB views share one DX12 allocation and mip chain.
+The ordinary Open Shaders FXC compilation queue stays idle in native sessions.
 
 The observer reads engine render passes before graphics API submission.
-A 16-byte record carries a generation-tagged ticket, technique, flags and
-observed color, alpha and shadow coverage. An absent, contended or expired
+A 24-byte record carries a generation-tagged ticket, separate color and
+shadow techniques and flags, alpha coverage and the shadow map mode. An absent, contended or expired
 record leaves the scene-graph acquisition path available. Recently observed
 movers get up to a quarter of the adaptive refresh quota. Scene traversal
 continues across other objects and off-camera casters.
@@ -105,7 +111,7 @@ renderer module and plugin share only plain data, callbacks and versioned
 memory mappings. The pass format is independent of the host graphics API.
 The current SE/AE projection, readback and presentation adapters use DX11.
 
-The v15 channel is private to this build. Poses are 144 bytes and contain
+The v16 channel is private to this build. Poses are 144 bytes and contain
 independent UV scale/bias and first-person projection scale. The observer
 samples both FOV values for the active first-person rig. The renderer adjusts
 its camera-plane transform, preserving depth. This is an approximation for
@@ -173,7 +179,7 @@ queries. Water uses up to two history samples.
 
 ### Direct light and shadow coverage
 
-The v15 observer scans both live light lists, the equipped light and placed
+The v16 observer scans both live light lists, the equipped light and placed
 LIGH records in its current, attached, persistent and sky reference pages.
 The fallback records can supply a source without a loaded mesh. A live
 source takes precedence over its placed record. Light and pose records
@@ -256,14 +262,37 @@ frames cannot renew it. The next host projection targets a minimum
 in 180 ms. Focus loss, loading and menu events revoke permission. The
 next projection restores Skyrim's original resolution state.
 
-World submissions are skipped only for acknowledged opaque, static draws
-or observed shadows. Color receipts must match the captured technique and
-flags. Dynamic lighting passes can temporarily bind white and flat-normal
-1×1 views when their inherited DDS resources match. The scope restores
-unchanged bindings afterwards. This preserves original allocations and
-file identity for mods and recovery. It does not eliminate all DX11 texture
-loads or world preparation. Unrecognized passes and incomplete vegetation
-pages keep their host work.
+The renderer acknowledges individual placements after native submission.
+Sharing a mesh alone cannot authorize skipping a draw. The observer checks
+the ticket, material, technique, flags, and color or shadow coverage against
+the presented frame. Skinned draws need a current pose, cutouts need their
+mask and blended layers need a DX12 raster submission. Eligible water,
+terrain, solid, animated and shadow passes can also skip DX11 submission.
+Ambiguous tickets, GPU readback, depth work, decals, refraction and
+unconfirmed vegetation or particle draws keep their host paths.
+
+### Host texture memory
+
+A named texture becomes eligible only once the upload slot's GPU fence
+has retired. During native gameplay the observer can then satisfy matching
+material requests with shared 1×1 white, flat-normal and black textures.
+It also retires large, file-backed 2D bindings from skipped lighting
+passes in bounded batches on the game thread. This covers diffuse, normal,
+glow, height, environment mask and additional LAND layer pairs. The
+observer preserves original names across material copies and requests
+the original assets again when a retained pass needs them. A retained
+depth pass can still request the original alpha mask.
+
+The first use may still allocate a full DX11 texture. Other material
+owners and engine caches can keep that allocation alive. Generated
+images, character-specific materials, render targets, cubemaps and
+unresolved assets stay outside the release path. Missing or invalid
+placeholder files disable substitution. The log reports skipped passes
+by class, current eligible DDS paths, redirected loads, released bindings
+and restorations. Event counts cover each reporting interval. A binding
+release counts a reference and does not measure freed VRAM.
+
+### Presentation fallback
 
 During ownership the primary DX11 swap chain flushes retained work and
 probes device status with a test Present. Other swap chains, special flags
@@ -281,7 +310,7 @@ private thread and resources until device removal or process exit.
 | Override | Effect |
 | --- | --- |
 | `SDX_HOST_DRAWS=1` | Keep the gameplay draw and Present paths while allowing viewport scaling. |
-| `SDX_HOST_PLACEHOLDERS=0` | Disable temporary texture substitution. |
+| `SDX_HOST_PLACEHOLDERS=0` | Keep original DX11 texture requests and material bindings. |
 | `SDX_LIGHT_HOST=0` | Keep the original gameplay viewport, draws and Present. |
 
 ## In-game checks

@@ -258,7 +258,8 @@ namespace OSNative
 					const RuntimeConfig config{
 						static_cast<std::uint32_t>(display ? std::clamp(mode.dmPelsWidth, 640UL, 7680UL) : 1280UL),
 						static_cast<std::uint32_t>(display ? std::clamp(mode.dmPelsHeight, 360UL, 4320UL) : 720UL),
-						generate ? 1u : 0u, settings.c_str(), root.c_str(), TextureAt, Presented, Retire
+						generate ? 1u : 0u, settings.c_str(), root.c_str(), TextureAt, RecordNativeTexture, PluginAt, ReadAsset,
+						Presented, Retire
 					};
 					logger::info("[Native Renderer] Starting in-process DX12 worker on thread {}", GetCurrentThreadId());
 					const int result = runtimeAPI->run(config);
