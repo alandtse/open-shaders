@@ -1576,9 +1576,15 @@ PS_OUTPUT main(PS_INPUT input)
 #					if defined(VC)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
+	// The scene behind the water was fogged before it was copied, so the air here falls on the surface's share alone.
+	static const float MaxBedShare = 0.999;  // the surface's color is divided by what is left
+	float bedShare = min((1.0 - diffuseOutput.refractionMul) * (1.0 - specularFraction), MaxBedShare);
 #						if defined(PHYSICAL_BLOOD)
-	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
+	const float4 bloodTint = GetPhysicalBloodWaterTint(input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
+	finalColorPreFog = lerp(finalColorPreFog, bloodTint.rgb, bloodTint.a);
+	bedShare *= 1.0 - bloodTint.a;
 #						endif
+	finalColorPreFog = max(finalColorPreFog - bedShare * diffuseOutput.refractionColor, 0.0) / (1.0 - bedShare);
 
 #						if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {
@@ -1625,7 +1631,7 @@ PS_OUTPUT main(PS_INPUT input)
 #						endif
 	}
 
-	float3 finalColor = finalColorPreFog;
+	float3 finalColor = lerp(finalColorPreFog, diffuseOutput.refractionColor, bedShare);
 
 #						if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override water color with debug visualization
