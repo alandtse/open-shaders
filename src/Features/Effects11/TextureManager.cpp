@@ -163,28 +163,20 @@ void TextureManager::CreateDownsampleResources()
 	DX::ThrowIfFailed(device->CreateSamplerState(&samplerDesc, linearSampler.put()));
 	Util::SetResourceName(linearSampler.get(), "TextureManager::LinearSampler");
 
-	// Create downsample vertex shader
-	downsampleVS.attach(static_cast<ID3D11VertexShader*>(
-		Util::CompileShader(L"Data\\Shaders\\Effects11\\QuadVS.hlsl", {}, "vs_5_0")));
-	if (!downsampleVS) {
-		logger::error("[TextureManager] Downsample vertex shader compilation failed");
-		return;
-	}
-
-	Util::SetResourceName(downsampleVS.get(), "TextureManager::DownsampleVS");
-
-	// Create downsample pixel shader
-	downsamplePS.attach(static_cast<ID3D11PixelShader*>(
-		Util::CompileShader(L"Data\\Shaders\\Effects11\\DownsamplePS.hlsl", {}, "ps_5_0")));
-	if (!downsamplePS) {
-		logger::error("[TextureManager] Downsample pixel shader compilation failed");
-		return;
-	}
-
-	Util::SetResourceName(downsamplePS.get(), "TextureManager::DownsamplePS");
+	UpdateDownsampleShaders();
 
 	// Create shared downsample texture
 	sharedDownsampleTexture = CreateDownsampleTexture(DXGI_FORMAT_R11G11B10_FLOAT);
+}
+
+void TextureManager::UpdateDownsampleShaders()
+{
+	shaders.Update([this](Util::AsyncShaderSet& a_set) {
+		a_set.Add<ID3D11VertexShader>(downsampleVS, L"Data\\Shaders\\Effects11\\QuadVS.hlsl");
+		a_set.Add<ID3D11PixelShader>(downsamplePS, L"Data\\Shaders\\Effects11\\DownsamplePS.hlsl");
+	});
+	if ((!downsampleVS || !downsamplePS) && !shaders.Pending() && !std::exchange(shaderFailureLogged, true))
+		logger::error("[TextureManager] Downsample shader compilation failed");
 }
 
 TextureManager::DownsampleTexture TextureManager::CreateDownsampleTexture(DXGI_FORMAT format)

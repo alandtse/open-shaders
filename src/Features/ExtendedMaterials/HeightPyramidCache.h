@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include "Buffer.h"
+#include "Utils/LazyShader.h"
 
 /**
  * @brief Conservative (min, max) height pyramids of parallax height textures for Extended
@@ -61,7 +62,7 @@ private:
 	};
 	STATIC_ASSERT_ALIGNAS_16(BuildCB);
 
-	/** @brief Compiles the three build passes once; false when any failed. */
+	/** @brief Queues the three build passes once; false while compiling or when any failed. */
 	bool EnsureShaders();
 	/** @brief Attaches the release watcher to `source`; false when D3D refused it. */
 	bool WatchRelease(ID3D11ShaderResourceView* source);
@@ -72,7 +73,7 @@ private:
 	std::unique_ptr<Texture2D> pyramids;
 	std::unique_ptr<Texture2D> scratch;
 	std::unique_ptr<ConstantBuffer> buildCB;
-	winrt::com_ptr<ID3D11ComputeShader> passCS[3];
+	Util::LazyShader<ID3D11ComputeShader> passCS[3];
 	bool shadersFailed = false;
 	std::atomic<bool> clearRequested = false;
 };

@@ -468,18 +468,19 @@ void PostProcessing::RestorePipelineDefaultEnablement()
 
 void PostProcessing::CompileCopyShaders()
 {
-	fullscreenVS = nullptr;
-	copyPS = nullptr;
-	if (auto rawPtr = reinterpret_cast<ID3D11VertexShader*>(Util::CompileShader(L"Data\\Shaders\\PostProcessing\\fullscreen.hlsli", {}, "vs_5_0", "FullscreenTriangleVS")))
-		fullscreenVS.attach(rawPtr);
-	if (auto rawPtr = reinterpret_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\PostProcessing\\copy.ps.hlsl", {}, "ps_5_0")))
-		copyPS.attach(rawPtr);
-	if (!fullscreenVS || !copyPS)
+	auto* vs = fullscreenVS.Get(L"Data\\Shaders\\PostProcessing\\fullscreen.hlsli", {}, "vs_5_0", "FullscreenTriangleVS");
+	auto* ps = copyPS.Get(L"Data\\Shaders\\PostProcessing\\copy.ps.hlsl", {}, "ps_5_0");
+	if ((!vs || !ps) && !fullscreenVS.Pending() && !copyPS.Pending() && !copyShadersFailureLogged) {
+		copyShadersFailureLogged = true;
 		logger::error("Post Processing input/output shaders unavailable; using the game pipeline");
+	}
 }
 
 void PostProcessing::ClearShaderCache()
 {
+	fullscreenVS.Reset();
+	copyPS.Reset();
+	copyShadersFailureLogged = false;
 	CompileCopyShaders();
 	for (size_t i = 0; i < pipeline.size(); ++i) {
 		if (pipeline[i])
@@ -570,8 +571,8 @@ void PostProcessing::SetupResources()
 		texOutput = nullptr;
 		copyCB = nullptr;
 		copySampler = nullptr;
-		fullscreenVS = nullptr;
-		copyPS = nullptr;
+		fullscreenVS.Reset();
+		copyPS.Reset();
 		logger::error("Post Processing resource setup failed; using the game pipeline: {}", e.what());
 	}
 }
@@ -637,6 +638,7 @@ bool PostProcessing::SelectPipelineResources(ID3D11Texture2D* texture)
 
 void PostProcessing::Reset()
 {
+	CompileCopyShaders();
 	skipVanillaDoF = false;
 	skipVanillaBloom = false;
 	postProcessingOutput = nullptr;

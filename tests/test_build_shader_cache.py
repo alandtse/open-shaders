@@ -426,14 +426,19 @@ class ShaderCacheManifestTests(unittest.TestCase):
         source.write_text("\n".join((
             f'set.Add<ID3D11GeometryShader>(slot->second, {path.format("Shape")}, {{ {{ "GSHADER", "1" }}, {{ "EXTRA", "" }} }}, "Main");',
             f'set->Add<ID3D11ComputeShader>(blurCS, {path.format("BlurCS")});',
+            f'lazyCS.Get({path.format("Lazy")}, {{ {{ "PASS", "2" }} }}, "cs_5_0", "Lazy", "Example::Lazy CS");',
+            f'set.Add<ID3D11ComputeShader>(listCS, {path.format("List")}, withCommon({{ {{ "HALF_RES", "" }} }}));',
             f'constexpr auto litPath = {path.format("Lit")};',
             'set.Add<ID3D11PixelShader>(litPS, litPath, std::move(defines), "PSMain");')), encoding="utf-8")
         calls, _ = validator.collect_calls(self.root)
         self.assertEqual(calls, {
             ("Example/Shape.hlsl", "gs_5_0", "Main"): {("GSHADER=1", "EXTRA")},
             ("Example/BlurCS.hlsl", "cs_5_0", "main"): {()},
+            ("Example/Lazy.hlsl", "cs_5_0", "Lazy"): {("PASS=2",)},
+            ("Example/List.hlsl", "cs_5_0", "main"): {()},
             ("Example/Lit.hlsl", "ps_5_0", "PSMain"): {()}})
-        self.assertEqual(validator.runtime_define_jobs(self.root), {("Example/Lit.hlsl", "ps_5_0", "PSMain")})
+        self.assertEqual(validator.runtime_define_jobs(self.root),
+                         {("Example/Lit.hlsl", "ps_5_0", "PSMain"), ("Example/List.hlsl", "cs_5_0", "main")})
         source.write_text(f'set.Add<ID3D11PixelShader>(shader, {path.format("Lit")}, {{ {{ "SIZE", size }} }}, "PSMain");', encoding="utf-8")
         self.assertEqual(validator.runtime_define_jobs(self.root), {("Example/Lit.hlsl", "ps_5_0", "PSMain")})
         for call in ("set.Add<ID3D11PixelShader>(shader, path);",

@@ -426,8 +426,10 @@ void ReverseZ::OnRenderTargetsCreated()
 
 void ReverseZ::SetupResources()
 {
-	if (activeThisBoot)
+	if (activeThisBoot) {
 		InstallRuntimeHooks();
+		QueueReplacementShaders();
+	}
 }
 
 void ReverseZ::SetupDepthTargets()
@@ -952,7 +954,18 @@ namespace
 
 	thread_local bool t_inOccluderDownscale = false;
 	Util::LazyShader<ID3D11VertexShader> g_hiddenAreaMeshVS;
+
+	ID3D11VertexShader* GetHiddenAreaMeshVS()
+	{
+		return g_hiddenAreaMeshVS.Get(L"Data/Shaders/ReverseZ/HiddenAreaMeshVS.hlsl", {}, "vs_5_0", "main", "ReverseZ::HiddenAreaMeshVS");
+	}
+
 	Util::LazyShader<ID3D11PixelShader> g_occluderDownscalePS;
+
+	ID3D11PixelShader* GetOccluderDownscalePS()
+	{
+		return g_occluderDownscalePS.Get(L"Data/Shaders/ReverseZ/OccluderDepthDownscalePS.hlsl", {}, "ps_5_0", "main", "ReverseZ::OccluderDepthDownscalePS");
+	}
 
 	/// Tracks whether a pixel shader is bound and swaps the depth-copy pixel shader during the VR occluder downscale.
 	struct ID3D11DeviceContext_PSSetShader
@@ -962,7 +975,7 @@ namespace
 			if (This == globals::d3d::context)
 				ScopedContextStateSwap::Bindings().pixelShaderBound = pPixelShader != nullptr;
 			if (t_inOccluderDownscale && pPixelShader && This == globals::d3d::context) {
-				if (auto* replacement = g_occluderDownscalePS.Get(L"Data/Shaders/ReverseZ/OccluderDepthDownscalePS.hlsl", {}, "ps_5_0", "main", "ReverseZ::OccluderDepthDownscalePS"))
+				if (auto* replacement = g_occluderDownscalePS.get())
 					pPixelShader = replacement;
 			}
 			func(This, pPixelShader, ppClassInstances, NumClassInstances);
@@ -985,6 +998,11 @@ namespace
 	std::atomic<ID3D11VertexShader*> g_occluderBoxVSOriginal{ nullptr };
 	winrt::com_ptr<ID3D11VertexShader> g_occluderBoxVSKeepAlive;
 	Util::LazyShader<ID3D11VertexShader> g_occluderBoxVS;
+
+	ID3D11VertexShader* GetOccluderBoxVS()
+	{
+		return g_occluderBoxVS.Get(L"Data/Shaders/ReverseZ/OccluderBoxVS.hlsl", {}, "vs_5_0", "main", "ReverseZ::OccluderBoxVS");
+	}
 
 	/// Records the engine's occlusion box vertex shader by its DXBC checksum so VSSetShader can swap it.
 	struct ID3D11Device_CreateVertexShader
@@ -1013,7 +1031,7 @@ namespace
 			if (This == globals::d3d::context)
 				ScopedContextStateSwap::Bindings().boundVertexShader = pVertexShader;
 			if (pVertexShader && pVertexShader == g_occluderBoxVSOriginal.load(std::memory_order_acquire) && This == globals::d3d::context) {
-				if (auto* replacement = g_occluderBoxVS.Get(L"Data/Shaders/ReverseZ/OccluderBoxVS.hlsl", {}, "vs_5_0", "main", "ReverseZ::OccluderBoxVS"))
+				if (auto* replacement = g_occluderBoxVS.get())
 					pVertexShader = replacement;
 			}
 			func(This, pVertexShader, ppClassInstances, NumClassInstances);
@@ -1030,7 +1048,7 @@ namespace
 			constexpr UINT kMaxHiddenAreaVertices = 2048;
 			if (This == globals::d3d::context && VertexCount < kMaxHiddenAreaVertices &&
 				!ScopedContextStateSwap::Bindings().pixelShaderBound && ScopedContextStateSwap::Bindings().boundVertexShader) {
-				if (auto* replacement = g_hiddenAreaMeshVS.Get(L"Data/Shaders/ReverseZ/HiddenAreaMeshVS.hlsl", {}, "vs_5_0", "main", "ReverseZ::HiddenAreaMeshVS")) {
+				if (auto* replacement = g_hiddenAreaMeshVS.get()) {
 					auto* original = ScopedContextStateSwap::Bindings().boundVertexShader;
 					ID3D11DeviceContext_VSSetShader::func(This, replacement, nullptr, 0);
 					func(This, VertexCount, StartVertexLocation);
@@ -1074,6 +1092,21 @@ void ReverseZ::InstallRuntimeHooks()
 	}
 
 	logger::debug("ReverseZ: installed depth-state, depth-clear and state read-back hooks");
+}
+
+void ReverseZ::QueueReplacementShaders()
+{
+	if (!globals::game::isVR)
+		return;
+	GetOccluderDownscalePS();
+	GetOccluderBoxVS();
+	GetHiddenAreaMeshVS();
+}
+
+void ReverseZ::Reset()
+{
+	if (activeThisBoot)
+		QueueReplacementShaders();
 }
 
 void ReverseZ::ClearShaderCache()

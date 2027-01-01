@@ -24,7 +24,7 @@ void GrassOptimizations::SetupResources()
 		ctx1 = nullptr;
 	}
 
-	ownsGrass.store(ctx1 && GetCullCS(), std::memory_order_release);
+	ownsGrass.store(ctx1 && (GetCullCS() || cullCS.Pending()), std::memory_order_release);
 }
 
 bool GrassOptimizations::EnsureCullBucketCapacity(uint32_t slots)

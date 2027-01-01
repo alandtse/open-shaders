@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/LazyShader.h"
 
 #include <array>
 #include <atomic>
@@ -46,6 +47,10 @@ public:
 	virtual void ClearShaderCache() override;
 	/** @brief Compiles the probe update compute shader from HLSL source. */
 	void CompileComputeShaders();
+	/** @brief Returns the probe update shader, queueing its compile on first use. */
+	ID3D11ComputeShader* GetProbeUpdateCS();
+	/** @brief Returns the interior occlusion-only probe update shader, queueing its compile on first use. */
+	ID3D11ComputeShader* GetOcclusionOnlyProbeUpdateCS();
 	/** @brief Binds the probe, coverage, zenith and shadow-visibility SRVs at t50-t53 for pixel shaders; binds nulls for any texture not yet created. */
 	void BindProbeResources(ID3D11DeviceContext* a_context);
 
@@ -143,8 +148,9 @@ public:
 	eastl::unique_ptr<Texture3D> texShadowBitmask;
 	eastl::unique_ptr<Texture3D> texShadowVisibility;
 
-	winrt::com_ptr<ID3D11ComputeShader> probeUpdateCompute = nullptr;
-	winrt::com_ptr<ID3D11ComputeShader> occlusionOnlyProbeUpdateCompute = nullptr;
+	Util::LazyShader<ID3D11ComputeShader> probeUpdateCompute;
+	Util::LazyShader<ID3D11ComputeShader> occlusionOnlyProbeUpdateCompute;
+	bool shaderFailureLogged = false;
 
 	// misc parameters
 	uint probeArrayDims[3] = { 256, 256, 128 };

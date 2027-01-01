@@ -10,6 +10,8 @@
 #include "Effects/ENBEffectPostPass.h"
 #include "Effects/ENBLens.h"
 #include "Profiler.h"
+#include "Utils/AsyncShaderSet.h"
+#include "Utils/LazyShader.h"
 #include <unordered_map>
 
 enum class TimeOfDay1Index : int
@@ -92,15 +94,21 @@ public:
 	winrt::com_ptr<ID3D11ComputeShader> colorCorrectionComputeShader;
 	winrt::com_ptr<ID3D11Buffer> colorCorrectionConstantBuffer;
 
-	winrt::com_ptr<ID3D11ComputeShader> standardDepthComputeShader;
+	Util::LazyShader<ID3D11ComputeShader> standardDepthComputeShader;
 	std::unique_ptr<Texture2D> standardDepthTexture;
 	uint32_t standardDepthFrame = 0xFFFFFFFF;
+	Util::AsyncShaderSet commonShaders;
+	winrt::com_ptr<ID3DBlob> quadLayoutBytecode;
+	bool commonShadersReported = false;
+	bool standardDepthFailureLogged = false;
 
 	void CreateQuadGeometry();
+	void CreateQuadInputLayout();
 	void CreateRenderStates();
 	void CreateCopyShaders();
 	void CreateColorCorrectionShader();
-	void CreateStandardDepthShader();
+	/** @brief Queues the shared shaders, takes over finished ones and reports a failure once. */
+	void UpdateShaders();
 
 	/** @brief Depth SRV for .fx files: the scene depth, or a standard-Z (1 - z) copy of it when Reverse Z is active. */
 	ID3D11ShaderResourceView* GetEffectDepthSRV();
@@ -156,7 +164,7 @@ public:
 	/** @brief The weather that dominates the current blend; weather-separated edits are written to it. */
 	uint32_t GetDominantWeatherID() const { return commonData.weather[2] > 0.5f ? currentWeatherID : previousWeatherID; }
 
-	bool IsInitialized() const { return initialized && copyVertexShader && copyPixelShader; }
+	bool IsInitialized() const { return initialized && inputLayout && copyVertexShader && copyPixelShader && colorCorrectionComputeShader && !TextureManager::GetSingleton().IsDownsamplePending(); }
 
 	/** @brief True when a usable preset is present; enbeffect.fx is required, so its absence means no preset.
 		Effects11 must stay fully inert in that case, leaving the image untouched. */
@@ -232,8 +240,8 @@ private:
 	winrt::com_ptr<ID3D11ShaderResourceView> eyeSourceSRV;
 	winrt::com_ptr<ID3D11UnorderedAccessView> eyeSourceUAV;
 	RE::BSGraphics::RenderTargetData eyeSourceData{};
-	winrt::com_ptr<ID3D11PixelShader> eyeCropCopyPS;
-	bool eyeCropCopyPSCompileAttempted = false;
+	Util::LazyShader<ID3D11PixelShader> eyeCropCopyPS;
+	bool eyeCropCopyPSFailureLogged = false;
 	winrt::com_ptr<ID3D11Buffer> eyeCropCB;
 
 	// GetEyeCroppedSRV's backing textures, one per distinct source -- same-format sources
@@ -255,12 +263,12 @@ private:
 	winrt::com_ptr<ID3D11Texture2D> depthCropTexture;
 	winrt::com_ptr<ID3D11RenderTargetView> depthCropRTV;
 	winrt::com_ptr<ID3D11ShaderResourceView> depthCropSRV;
-	winrt::com_ptr<ID3D11PixelShader> eyeCropCopyDepthPS;
-	bool eyeCropCopyDepthPSCompileAttempted = false;
+	Util::LazyShader<ID3D11PixelShader> eyeCropCopyDepthPS;
+	bool eyeCropCopyDepthPSFailureLogged = false;
 
 	// Shared draw dispatch for the crop callers; a_destRTV must be sized a_srcWidth/2 x a_srcHeight.
 	// @return false on setup failure -- caller must fall back to the uncropped source.
-	bool CropCopyEyeHalf(ID3D11ShaderResourceView* a_source, uint32_t a_srcWidth, uint32_t a_srcHeight, ID3D11RenderTargetView* a_destRTV, int a_eyeIndex, winrt::com_ptr<ID3D11PixelShader>& a_pixelShader, bool& a_pixelShaderCompileAttempted, const wchar_t* a_shaderPath);
+	bool CropCopyEyeHalf(ID3D11ShaderResourceView* a_source, uint32_t a_srcWidth, uint32_t a_srcHeight, ID3D11RenderTargetView* a_destRTV, int a_eyeIndex, ID3D11PixelShader* a_pixelShader);
 
 	// a_overrideFormat overrides a_srcDesc.Format (needed for depth sources, which can't be
 	// recreated as an RTV-bindable texture in their own format). @return false on failure.

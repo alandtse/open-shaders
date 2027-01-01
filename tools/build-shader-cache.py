@@ -959,6 +959,14 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
     config = source_root / ".github/configs" / CONFIGS[runtime].name
     if config.is_file():
         for source, key in cache_shader_permutations(config, runtime).values():
+            # TerrainVTBake::GetBakeShader recompiles the landscape shaders that the deferred pass draws with.
+            if "ExtendedMaterials" in enabled and key.startswith("Lighting:") and "LANDSCAPE" in engine_macros(key):
+                # The game passes "" for a macro without a value, which hashes differently from nullptr.
+                bake = {name: value or "" for name, value in engine_macros(key).items()} | {"EM_VT_BAKE": ""}
+                if key.startswith("Lighting:Vertex:"):
+                    add(source, "vs_5_0", bake)
+                elif "DEFERRED" in bake:
+                    add(source, "ps_5_0", bake, entry="TerrainVTBakePS")
             if key.startswith("Utility:Vertex:") and "RENDER_SHADOWMAP_PB " in key:
                 add(source, "gs_5_0", engine_macros(key) | dict.fromkeys(utility))
             if (windows and key.startswith("Utility:") and "RENDER_SHADOWMAP_PB " not in key

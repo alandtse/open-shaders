@@ -137,7 +137,7 @@ bool GrassMeshLibrary::NeedsBasePin(RE::BSTriShape* shape)
 
 void GrassMeshLibrary::ClearShaderCache()
 {
-	detectCS = nullptr;
+	detectCS.Reset();
 	detectCSFailed = false;
 }
 
@@ -202,16 +202,13 @@ ID3D11ShaderResourceView* GrassMeshLibrary::GetTextureClassification(RE::NiSourc
 
 ID3D11ComputeShader* GrassMeshLibrary::GetDetectCS()
 {
-	if (!detectCS && !detectCSFailed) {
-		detectCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\DetectComplexCS.hlsl", {}, "cs_5_0")));
-
-		if (!detectCS) {
-			detectCSFailed = true;
-			logger::error("[GRASS OPTIMIZATIONS] detect CS load failed â€” complex detection disabled");
-		}
+	auto* shader = detectCS.Get(L"Data\\Shaders\\GrassOptimizations\\DetectComplexCS.hlsl", {}, "cs_5_0");
+	if (!shader && !detectCS.Pending() && !detectCSFailed) {
+		detectCSFailed = true;
+		logger::error("[GRASS OPTIMIZATIONS] detect CS load failed â€” complex detection disabled");
 	}
 
-	return detectCS.get();
+	return shader;
 }
 
 void GrassMeshLibrary::EnsureLODMeshes(RegisteredMesh& mesh)

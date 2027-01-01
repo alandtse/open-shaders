@@ -1,16 +1,7 @@
 #include "TerrainVTCompress.h"
 
-#include <chrono>
-
 #include "State.h"
 #include "Util.h"
-
-void TerrainVTCompress::StartCompile()
-{
-	shader = std::async(std::launch::async, []() {
-		return Util::CompileShader(L"Data\\Shaders\\ExtendedMaterials\\TerrainVTCompress.cs.hlsl", {}, "cs_5_0");
-	}).share();
-}
 
 void TerrainVTCompress::SetupResources()
 {
@@ -37,36 +28,36 @@ void TerrainVTCompress::SetupResources()
 		failed = true;
 		return;
 	}
-	StartCompile();
+	shader.Get(L"Data\\Shaders\\ExtendedMaterials\\TerrainVTCompress.cs.hlsl", {}, "cs_5_0");
 }
 
 void TerrainVTCompress::ClearShaderCache()
 {
-	if (shader.valid()) {
-		if (auto* compiled = shader.get())
-			compiled->Release();
-		shader = {};
-	}
+	shader.Reset();
 	failed = !blocks;
 	if (blocks)
-		StartCompile();
+		shader.Get(L"Data\\Shaders\\ExtendedMaterials\\TerrainVTCompress.cs.hlsl", {}, "cs_5_0");
 }
 
 bool TerrainVTCompress::Poll()
 {
-	if (failed || !shader.valid() || shader.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+	if (failed)
 		return false;
-	if (!shader.get()) {
-		failed = true;
+	shader.Publish();
+	if (shader)
+		return true;
+	if (shader.Pending())
 		return false;
-	}
-	return true;
+	if (!failed.exchange(true))
+		logger::error("[Extended Materials] Terrain virtual texture compress shader failed to compile; compression is off");
+	return false;
 }
 
 bool TerrainVTCompress::Compress(ID3D11ShaderResourceView* scratch, ID3D11Texture2D* pool, uint32_t tileX, uint32_t tileY)
 {
 	if (!Poll() || !scratch || !pool)
 		return false;
+	auto* cs = shader.get();
 
 	auto* context = globals::d3d::context;
 	winrt::com_ptr<ID3D11ComputeShader> oldShader;
@@ -77,7 +68,7 @@ bool TerrainVTCompress::Compress(ID3D11ShaderResourceView* scratch, ID3D11Textur
 	context->CSGetUnorderedAccessViews(0, 1, &oldUAV);
 
 	ID3D11UnorderedAccessView* uav = blocks->uav.get();
-	context->CSSetShader(static_cast<ID3D11ComputeShader*>(shader.get()), nullptr, 0);
+	context->CSSetShader(cs, nullptr, 0);
 	context->CSSetShaderResources(0, 1, &scratch);
 	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 	context->Dispatch((kBlocks + 7) / 8, (kBlocks + 7) / 8, kSlices);

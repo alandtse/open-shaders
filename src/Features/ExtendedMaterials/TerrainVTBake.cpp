@@ -1,7 +1,6 @@
 #include "TerrainVTBake.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <sstream>
 
@@ -28,32 +27,6 @@ namespace
 				defines.emplace_back(token.substr(0, equals), token.substr(equals + 1));
 		}
 		return defines;
-	}
-
-	void ReleaseShader(std::shared_future<ID3D11DeviceChild*>& future)
-	{
-		if (future.valid()) {
-			if (auto* shader = future.get())
-				shader->Release();
-		}
-		future = {};
-	}
-
-	void ReleaseShaders(std::unordered_map<uint32_t, std::shared_future<ID3D11DeviceChild*>>& shaders)
-	{
-		for (auto& [descriptor, future] : shaders)
-			ReleaseShader(future);
-		shaders.clear();
-	}
-
-	std::shared_future<ID3D11DeviceChild*> CompileLod(const char* profile, const char* entry, bool terrainVariation)
-	{
-		return std::async(std::launch::async, [profile, entry, terrainVariation]() {
-			std::vector<std::pair<const char*, const char*>> defines;
-			if (terrainVariation)
-				defines.emplace_back("TERRAIN_VARIATION", "");
-			return Util::CompileShader(L"Data\\Shaders\\ExtendedMaterials\\TerrainVTLodBake.ps.hlsl", defines, profile, entry);
-		}).share();
 	}
 }
 
@@ -91,61 +64,81 @@ void TerrainVTBake::SetupResources()
 		lodFailed = true;
 		return;
 	}
-	lodVS = CompileLod("vs_5_0", "FullscreenVS", false);
-	lodPS = CompileLod("ps_5_0", "TerrainVTLodBakePS", globals::features::terrainVariation.loaded);
+	LodShadersReady();
 }
 
 void TerrainVTBake::ClearShaderCache()
 {
-	ReleaseShaders(vertexShaders);
-	ReleaseShaders(pixelShaders);
-	ReleaseShader(lodVS);
-	ReleaseShader(lodPS);
+	for (auto& [descriptor, entry] : vertexShaders)
+		entry.queue.Cancel();
+	for (auto& [descriptor, entry] : pixelShaders)
+		entry.queue.Cancel();
+	vertexShaders.clear();
+	pixelShaders.clear();
+	lodShaders.Cancel();
+	lodVS = nullptr;
+	lodPS = nullptr;
 	if (depthState) {
 		lodFailed = false;
-		lodVS = CompileLod("vs_5_0", "FullscreenVS", false);
-		lodPS = CompileLod("ps_5_0", "TerrainVTLodBakePS", globals::features::terrainVariation.loaded);
+		LodShadersReady();
 	}
 	loadedCells.clear();
 }
 
 bool TerrainVTBake::LodShadersReady()
 {
-	if (lodFailed || !lodVS.valid() || !lodPS.valid())
+	if (lodFailed)
 		return false;
-	for (auto* future : { &lodVS, &lodPS }) {
-		if (future->wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-			return false;
-		if (!future->get()) {
-			lodFailed = true;
-			logger::error("[Extended Materials] Terrain virtual texture LOD bake shader failed to compile; pages do not bake");
-			return false;
-		}
-	}
-	return true;
+	lodShaders.Update([this](Util::AsyncShaderSet& a_set) {
+		a_set.Add<ID3D11VertexShader>(lodVS, L"Data\\Shaders\\ExtendedMaterials\\TerrainVTLodBake.ps.hlsl", {}, "FullscreenVS");
+		Util::AsyncShaderSet::Defines defines;
+		if (globals::features::terrainVariation.loaded)
+			defines.emplace_back("TERRAIN_VARIATION", "");
+		a_set.Add<ID3D11PixelShader>(lodPS, L"Data\\Shaders\\ExtendedMaterials\\TerrainVTLodBake.ps.hlsl", defines, "TerrainVTLodBakePS");
+	});
+	if (lodVS && lodPS)
+		return true;
+	if (lodShaders.Pending())
+		return false;
+	lodFailed = true;
+	logger::error("[Extended Materials] Terrain virtual texture LOD bake shader failed to compile; pages do not bake");
+	return false;
 }
 
-ID3D11DeviceChild* TerrainVTBake::GetBakeShader(std::unordered_map<uint32_t, ShaderFuture>& shaders, uint32_t descriptor, const char* profile, const char* entry)
+template <class T>
+T* TerrainVTBake::GetBakeShader(std::unordered_map<uint32_t, BakeShader<T>>& shaders, uint32_t descriptor)
 {
-	auto it = shaders.find(descriptor);
-	if (it == shaders.end()) {
+	auto [it, inserted] = shaders.try_emplace(descriptor);
+	auto& entry = it->second;
+	if (inserted) {
 		auto* shader = globals::state->currentShader;
-		if (!shader)
+		if (!shader) {
+			shaders.erase(it);
 			return nullptr;
+		}
 		auto defines = ParseDefines(SIE::ShaderCache::GetDefinesString(*shader, descriptor));
 		defines.emplace_back("EM_VT_BAKE", "");
-		auto compile = [defines = std::move(defines), profile = std::string(profile), entry = std::string(entry)]() {
-			std::vector<std::pair<const char*, const char*>> macros;
-			macros.reserve(defines.size());
-			for (const auto& [name, value] : defines)
-				macros.emplace_back(name.c_str(), value.c_str());
-			return Util::CompileShader(L"Data\\Shaders\\Lighting.hlsl", macros, profile.c_str(), entry.c_str());
-		};
-		it = shaders.emplace(descriptor, std::async(std::launch::async, std::move(compile)).share()).first;
+		entry.storage = std::move(defines);
+		entry.defines.reserve(entry.storage.size());
+		for (const auto& [name, value] : entry.storage)
+			entry.defines.emplace_back(name.c_str(), value.c_str());
 	}
-	if (it->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-		return nullptr;
-	return it->second.get();
+	if (entry.shader)
+		return entry.shader.get();
+	auto& defines = entry.defines;
+	entry.queue.Update([&](Util::AsyncShaderSet& a_set) {
+		if constexpr (std::is_same_v<T, ID3D11VertexShader>)
+			a_set.Add<ID3D11VertexShader>(entry.shader, L"Data\\Shaders\\Lighting.hlsl", defines, "main");
+		else
+			a_set.Add<ID3D11PixelShader>(entry.shader, L"Data\\Shaders\\Lighting.hlsl", defines, "TerrainVTBakePS");
+	});
+	if (entry.shader)
+		return entry.shader.get();
+	if (!entry.queue.Pending() && !entry.failureLogged) {
+		entry.failureLogged = true;
+		logger::error("[Extended Materials] Terrain virtual texture bake shader failed to compile for descriptor {:X}; its draws are skipped", descriptor);
+	}
+	return nullptr;
 }
 
 void TerrainVTBake::TrackLoadedCells(TerrainVT& terrainVT)
@@ -271,8 +264,8 @@ void TerrainVTBake::DrawLodBackground(LodTerrain& lodTerrain, const TerrainVT::W
 	context->RSSetState(rasterState.get());
 	context->IASetInputLayout(nullptr);
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	context->VSSetShader(static_cast<ID3D11VertexShader*>(lodVS.get()), nullptr, 0);
-	context->PSSetShader(static_cast<ID3D11PixelShader*>(lodPS.get()), nullptr, 0);
+	context->VSSetShader(lodVS.get(), nullptr, 0);
+	context->PSSetShader(lodPS.get(), nullptr, 0);
 	context->Draw(3, 0);
 	context->IASetInputLayout(layout.get());
 	context->IASetPrimitiveTopology(topology);
@@ -340,8 +333,8 @@ void TerrainVTBake::ShaderHacks()
 {
 	auto* context = globals::d3d::context;
 	auto* state = globals::state;
-	auto* vertexShader = GetBakeShader(vertexShaders, state->currentVertexDescriptor, "vs_5_0", "main");
-	auto* pixelShader = GetBakeShader(pixelShaders, state->currentPixelDescriptor, "ps_5_0", "TerrainVTBakePS");
+	auto* vertexShader = GetBakeShader(vertexShaders, state->currentVertexDescriptor);
+	auto* pixelShader = GetBakeShader(pixelShaders, state->currentPixelDescriptor);
 
 	// The draw still runs: with no target and no pixel shader it writes nothing.
 	if (!vertexShader || !pixelShader) {

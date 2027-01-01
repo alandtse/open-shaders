@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "Utils/LazyShader.h"
 
 #include <DirectXMath.h>
 #include <dxgi.h>
@@ -81,6 +82,10 @@ public:
 	virtual void SetupResources() override;
 	/** @brief Releases cached compute shaders and patched blend states. */
 	virtual void ClearShaderCache() override;
+	/** @brief Updates the compute shaders between frames, so one frame never mixes the HDR and fallback paths. */
+	virtual void Reset() override { UpdateShaders(); }
+	/** @brief Queues the compute shaders and takes over finished ones. */
+	void UpdateShaders();
 	/** @brief Installs HDR pipeline hooks when the Upscaling feature is not loaded. */
 	virtual void PostPostLoad() override;
 
@@ -223,13 +228,15 @@ public:
 	uint64_t uiGeneration = 0;
 	uint movieDrawnFrame = UINT32_MAX;
 
-	ID3D11ComputeShader* hdrOutputCS = nullptr;
-	/** @brief Returns the HDR output compute shader, compiling it on first use. */
-	ID3D11ComputeShader* GetHDROutputCS();
+	Util::LazyShader<ID3D11ComputeShader> hdrOutputCS;
+	bool hdrOutputCSFailureLogged = false;
+	/** @brief Returns the HDR output compute shader, or null while it compiles or after it failed. */
+	ID3D11ComputeShader* GetHDROutputCS() const { return hdrOutputCS.get(); }
 
-	ID3D11ComputeShader* uiBrightnessCS = nullptr;
-	/** @brief Returns the UI brightness scaling compute shader, compiling it on first use. */
-	ID3D11ComputeShader* GetUIBrightnessCS();
+	Util::LazyShader<ID3D11ComputeShader> uiBrightnessCS;
+	bool uiBrightnessCSFailureLogged = false;
+	/** @brief Returns the UI brightness scaling compute shader, or null while it compiles or after it failed. */
+	ID3D11ComputeShader* GetUIBrightnessCS() const { return uiBrightnessCS.get(); }
 
 	/** @brief Detects whether Windows HDR is currently active on the swap chain's monitor. */
 	static bool DetectHDR();

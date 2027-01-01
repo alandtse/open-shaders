@@ -5,6 +5,7 @@
 #include "Buffer.h"
 #include "Globals.h"
 #include "TruePBR.h"
+#include "Utils/LazyShader.h"
 
 struct GrassDrawResources;
 struct GrassMaterialKey;
@@ -125,7 +126,7 @@ private:
 	};
 	std::unordered_map<RE::NiSourceTexture*, TextureClassification> complexCache;
 
-	winrt::com_ptr<ID3D11ComputeShader> detectCS;
+	Util::LazyShader<ID3D11ComputeShader> detectCS;
 	bool detectCSFailed = false;  // A failed compile is retried after the shader cache is cleared.
 	uint32_t lodGeneration = 0;
 };

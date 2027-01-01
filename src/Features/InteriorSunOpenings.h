@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/AsyncShaderSet.h"
+#include "Utils/LazyShader.h"
 
 struct InteriorSunSettings;
 
@@ -36,11 +38,13 @@ namespace InteriorSunOpenings
 		explicit ShadowMapPreview(size_t count) : cascades(count) {}
 		/** Renders a native depth slice and its accepted entry mask for the feature menu. */
 		void Draw(size_t index, const Projection& projection, ID3D11ShaderResourceView* entries, ID3D11VertexShader* fullscreen, ID3D11RasterizerState* raster);
+		/** @brief Drops the preview shader and any compile in flight. */
+		void ClearShaders() { shader.Reset(); }
 		std::vector<Cascade> cascades;
 		bool visibleThisFrame{};
 
 	private:
-		winrt::com_ptr<ID3D11PixelShader> shader;
+		Util::LazyShader<ID3D11PixelShader> shader;
 		std::unique_ptr<ConstantBuffer> constants;
 		bool failed{};
 	};
@@ -61,6 +65,8 @@ namespace InteriorSunOpenings
 			const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers, ShadowMapPreview* preview, size_t cascadeIndex, bool checkWholeShell);
 		/** Closes the native shadow texels the entries leave shut, keeping caster depth inside open ones. The caller restores pipeline state. */
 		void CloseShadowDepth(const Projection& projection, ID3D11ShaderResourceView* entries, ID3D11VertexShader* fullscreen, ID3D11RasterizerState* raster, ID3D11DepthStencilState* writeDepth);
+		/** @brief Cancels queued shader compiles and drops the shaders. */
+		void ClearShaders();
 
 	private:
 		struct Grid
@@ -80,6 +86,8 @@ namespace InteriorSunOpenings
 			float4x4 gridToWorld;
 		};
 		bool Initialize();
+		void QueueShaders();
+		bool ShadersReady();
 		void BuildFace(Face& face, float3 axis, ID3D11RasterizerState* raster, const std::array<winrt::com_ptr<ID3D11SamplerState>, 4>& materialSamplers);
 		void RefineRims();
 		UINT ReadCount();
@@ -104,5 +112,6 @@ namespace InteriorSunOpenings
 		winrt::com_ptr<ID3D11ComputeShader> reduceDepth, findRims, refineRims, findCenters, extendRims, makeEntries;
 		winrt::com_ptr<ID3D11ComputeShader> seedRegions, joinRegions, measureRims, classifyOpenings;
 		winrt::com_ptr<ID3D11PixelShader> merge, closeDepth;
+		Util::AsyncShaderSet shaders;
 	};
 }

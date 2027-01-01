@@ -2442,6 +2442,13 @@ void Upscaling::SetupResources()
 
 	QueryPerformanceFrequency(&qpf);
 
+	// Ready before the first frame needs them.
+	GetUpscaleVS();
+	GetEncodeTexturesCS();
+	GetCameraMotionVectorsPS();
+	GetUnderwaterMaskUpscalePS();
+	GetDepthRefractionUpscalePS();
+
 	auto renderer = globals::game::renderer;
 	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 

@@ -11,6 +11,7 @@
 #include "../I18n/I18n.h"
 #include "../State.h"
 #include "../Util.h"
+#include "../Utils/AsyncShaderSet.h"
 #include "DesktopMirrorDrawData.h"
 
 #include <algorithm>
@@ -43,6 +44,7 @@ namespace BackgroundBlur
 		bool retainedDesktopMirror = false;
 
 		// DirectX resources (RAII managed)
+		Util::AsyncShaderSet shaders;
 		winrt::com_ptr<ID3D11VertexShader> vertexShader;
 		winrt::com_ptr<ID3D11PixelShader> downsamplePixelShader;
 		winrt::com_ptr<ID3D11PixelShader> hdrDownsamplePixelShader;
@@ -419,6 +421,41 @@ namespace BackgroundBlur
 			ReleaseEditorLayer();
 	}
 
+	/** @brief Queues the blur shader set, or publishes finished shaders; caller must hold resourceMutex. */
+	void QueueShaders()
+	{
+		shaders.Update([](Util::AsyncShaderSet& a_set) {
+			a_set.Add<ID3D11VertexShader>(vertexShader, L"Data\\Shaders\\Menu\\BackgroundBlurHorizontal.hlsl", {}, "VS_Main");
+			a_set.Add<ID3D11PixelShader>(copyPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurHorizontal.hlsl", {}, "PS_Copy");
+			a_set.Add<ID3D11PixelShader>(downsamplePixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurHorizontal.hlsl", {}, "PS_Downsample");
+			a_set.Add<ID3D11PixelShader>(hdrDownsamplePixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurHorizontal.hlsl", {}, "PS_HDRDownsample");
+			a_set.Add<ID3D11PixelShader>(horizontalPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurHorizontal.hlsl", {}, "PS_Main");
+			a_set.Add<ID3D11PixelShader>(verticalPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurVertical.hlsl", {}, "PS_Main");
+			a_set.Add<ID3D11PixelShader>(compositePixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurComposite.hlsl", {}, "PS_Main");
+			a_set.Add<ID3D11PixelShader>(layerPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurComposite.hlsl", {}, "PS_Layer");
+			a_set.Add<ID3D11PixelShader>(scenePixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurComposite.hlsl", {}, "PS_Scene");
+			a_set.Add<ID3D11PixelShader>(clearPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurComposite.hlsl", {}, "PS_Clear");
+		});
+	}
+
+	bool UpdateShaders()
+	{
+		std::lock_guard<std::mutex> lock(resourceMutex);
+		if (!initialized || initializationFailed)
+			return false;
+		QueueShaders();
+		if (shaders.Pending())
+			return false;
+		if (!vertexShader || !copyPixelShader || !downsamplePixelShader || !hdrDownsamplePixelShader ||
+			!horizontalPixelShader || !verticalPixelShader || !compositePixelShader || !layerPixelShader ||
+			!scenePixelShader || !clearPixelShader) {
+			logger::error("Failed to compile background blur shaders");
+			initializationFailed = true;
+			return false;
+		}
+		return true;
+	}
+
 	bool Initialize()
 	{
 		std::lock_guard<std::mutex> lock(resourceMutex);
@@ -433,28 +470,7 @@ namespace BackgroundBlur
 			return false;
 		}
 
-		// Compile shaders
-		auto compileShader = [&](auto& shader, const wchar_t* path, const char* target, const char* entry, const char* name) -> bool {
-			shader.attach(static_cast<decltype(shader.get())>(Util::CompileShader(path, {}, target, entry)));
-			if (!shader) {
-				logger::error("Failed to compile {}", name);
-				initializationFailed = true;
-				return false;
-			}
-			return true;
-		};
-
-		if (!compileShader(vertexShader, L"Data\\Shaders\\Menu\\BackgroundBlurHorizontal.hlsl", "vs_5_0", "VS_Main", "blur vertex shader") ||
-			!compileShader(copyPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurHorizontal.hlsl", "ps_5_0", "PS_Copy", "UI composite pixel shader") ||
-			!compileShader(downsamplePixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurHorizontal.hlsl", "ps_5_0", "PS_Downsample", "blur downsample pixel shader") ||
-			!compileShader(hdrDownsamplePixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurHorizontal.hlsl", "ps_5_0", "PS_HDRDownsample", "HDR blur downsample pixel shader") ||
-			!compileShader(horizontalPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurHorizontal.hlsl", "ps_5_0", "PS_Main", "horizontal blur pixel shader") ||
-			!compileShader(verticalPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurVertical.hlsl", "ps_5_0", "PS_Main", "vertical blur pixel shader") ||
-			!compileShader(compositePixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurComposite.hlsl", "ps_5_0", "PS_Main", "composite blur pixel shader") ||
-			!compileShader(layerPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurComposite.hlsl", "ps_5_0", "PS_Layer", "UI blur pixel shader") ||
-			!compileShader(scenePixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurComposite.hlsl", "ps_5_0", "PS_Scene", "HDR viewport pixel shader") ||
-			!compileShader(clearPixelShader, L"Data\\Shaders\\Menu\\BackgroundBlurComposite.hlsl", "ps_5_0", "PS_Clear", "clear pixel shader"))
-			return false;
+		QueueShaders();
 
 		auto checkCreate = [&](HRESULT hr, const char* name) -> bool {
 			if (FAILED(hr)) {
@@ -732,6 +748,7 @@ namespace BackgroundBlur
 	{
 		std::lock_guard<std::mutex> lock(resourceMutex);
 
+		shaders.Cancel();
 		vertexShader = nullptr;
 		copyPixelShader = nullptr;
 		downsamplePixelShader = nullptr;
@@ -781,7 +798,7 @@ namespace BackgroundBlur
 	{
 		auto& hdr = globals::features::hdrDisplay;
 		if (!hdr.loaded || !hdr.settings.enableHDR || !hdr.hdrTexture || !hdr.hdrTexture->rtv ||
-			!hdr.hdrOutputCS || !hdr.IsCleanSceneCaptureFresh() || (!initialized && !Initialize()) || initializationFailed ||
+			!hdr.hdrOutputCS.get() || !hdr.IsCleanSceneCaptureFresh() || (!initialized && !Initialize()) || !UpdateShaders() ||
 			size.x <= 0.0f || size.y <= 0.0f)
 			return false;
 
@@ -867,7 +884,7 @@ namespace BackgroundBlur
 				return false;
 		}
 
-		if (!initialized || initializationFailed) {
+		if (!UpdateShaders()) {
 			return false;
 		}
 

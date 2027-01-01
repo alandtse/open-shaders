@@ -837,8 +837,7 @@ void HDRDisplay::SetupResources()
 
 	UpdateHDRData();
 
-	GetHDROutputCS();
-	GetUIBrightnessCS();
+	UpdateShaders();
 
 	UpgradeLDRRenderTargets();
 }
@@ -1042,7 +1041,7 @@ void HDRDisplay::SetUIBuffer()
 bool HDRDisplay::UsesDeferredPresentComposite() const
 {
 	return loaded && settings.enableHDR && !globals::game::isVR &&
-	       !globals::features::upscaling.d3d12SwapChainActive && uiTexture && uiTexture->rtv && hdrOutputCS;
+	       !globals::features::upscaling.d3d12SwapChainActive && uiTexture && uiTexture->rtv && hdrOutputCS.get();
 }
 
 void HDRDisplay::SyncFramebufferUIRedirect()
@@ -1657,38 +1656,19 @@ void HDRDisplay::RestoreLDRRenderTargets()
 void HDRDisplay::ClearShaderCache()
 {
 	patchedBlendStateCache.clear();
-	if (hdrOutputCS) {
-		hdrOutputCS->Release();
-		hdrOutputCS = nullptr;
-	}
-	if (uiBrightnessCS) {
-		uiBrightnessCS->Release();
-		uiBrightnessCS = nullptr;
-	}
+	hdrOutputCS.Reset();
+	hdrOutputCSFailureLogged = false;
+	uiBrightnessCS.Reset();
+	uiBrightnessCSFailureLogged = false;
+	UpdateShaders();
 }
 
-ID3D11ComputeShader* HDRDisplay::GetHDROutputCS()
+void HDRDisplay::UpdateShaders()
 {
-	if (!hdrOutputCS) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		hdrOutputCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\HDRDisplay\\HDROutputCS.hlsl", defines, "cs_5_0"));
-		if (!hdrOutputCS) {
-			logger::error("HDR: Failed to compile HDROutputCS.hlsl");
-		}
-	}
-	return hdrOutputCS;
-}
-
-ID3D11ComputeShader* HDRDisplay::GetUIBrightnessCS()
-{
-	if (!uiBrightnessCS) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		uiBrightnessCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\HDRDisplay\\UIBrightnessCS.hlsl", defines, "cs_5_0"));
-		if (!uiBrightnessCS) {
-			logger::error("HDR: Failed to compile UIBrightnessCS.hlsl");
-		}
-	}
-	return uiBrightnessCS;
+	if (!hdrOutputCS.Get(L"Data\\Shaders\\HDRDisplay\\HDROutputCS.hlsl", {}, "cs_5_0") && !hdrOutputCS.Pending() && !std::exchange(hdrOutputCSFailureLogged, true))
+		logger::error("HDR: Failed to compile HDROutputCS.hlsl");
+	if (!uiBrightnessCS.Get(L"Data\\Shaders\\HDRDisplay\\UIBrightnessCS.hlsl", {}, "cs_5_0") && !uiBrightnessCS.Pending() && !std::exchange(uiBrightnessCSFailureLogged, true))
+		logger::error("HDR: Failed to compile UIBrightnessCS.hlsl");
 }
 
 void HDRDisplay::ScaleUIBrightnessForFG()

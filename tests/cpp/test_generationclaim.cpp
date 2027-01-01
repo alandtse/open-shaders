@@ -460,3 +460,24 @@ TEST_CASE("GenerationClaim: a stale rejection on one key never touches another k
 	CHECK(k2->status == EntryStatus::Pending);
 	CHECK(k2->generation == 5);
 }
+
+TEST_CASE("GenerationClaim: a released claim can be claimed again", "[generationclaim]")
+{
+	Map map;
+	REQUIRE(Claim(map, "key", 1, 1) == ClaimOutcome::Claimed);
+	REQUIRE(Claim(map, "key", 1, 1) == ClaimOutcome::MustWait);
+	CHECK(Util::GenerationClaim::TryRelease<TestTraits>(map, "key", 1));
+	CHECK(Claim(map, "key", 1, 1) == ClaimOutcome::Claimed);
+}
+
+TEST_CASE("GenerationClaim: release leaves newer claims and finished results alone", "[generationclaim]")
+{
+	Map map;
+	CHECK_FALSE(Util::GenerationClaim::TryRelease<TestTraits>(map, "key", 1));
+	Claim(map, "key", 2, 2);
+	CHECK_FALSE(Util::GenerationClaim::TryRelease<TestTraits>(map, "key", 1));
+	CHECK(Peek(map, "key")->status == EntryStatus::Pending);
+	Publish(map, "key", 2, 2, true);
+	CHECK_FALSE(Util::GenerationClaim::TryRelease<TestTraits>(map, "key", 2));
+	CHECK(Peek(map, "key")->status == EntryStatus::Completed);
+}

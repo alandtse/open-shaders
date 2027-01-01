@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ExtendedEffect.h"
+#include "Utils/LazyShader.h"
 
 class ENBAdaptation : public EffectBase
 {
@@ -37,7 +38,7 @@ private:
 		float4 MaskParams;
 	};
 
-	/** @brief Compiles the sun mask shader and creates its constant buffer and sampler on first use. */
+	/** @brief Queues the sun mask shader and creates its constant buffer and sampler on first use. */
 	bool EnsureSunMaskResources();
 	/**
 	 * @brief Replaces the [PROCEDURALSUN] disc with the surrounding sky in the image adaptation measures.
@@ -45,8 +46,8 @@ private:
 	 */
 	ID3D11ShaderResourceView* MaskProceduralSun(ID3D11ShaderResourceView* a_source);
 
-	winrt::com_ptr<ID3D11PixelShader> sunMaskPS;
-	bool sunMaskPSFailed = false;
+	Util::LazyShader<ID3D11PixelShader> sunMaskPS;
+	bool sunMaskPSFailureLogged = false;
 	winrt::com_ptr<ID3D11Buffer> sunMaskCB;
 	winrt::com_ptr<ID3D11SamplerState> sunMaskSampler;
 
