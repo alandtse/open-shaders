@@ -69,7 +69,7 @@ namespace DX12
 		uint32_t rejectedLights = 0;
 	};
 
-	/** @brief Weak cache of captured meshes keyed by buffer identity. */
+	/** @brief Weak cache of captured meshes keyed by buffer identity, and the index buffers that shapes share. */
 	struct SceneCaptureMeshCache
 	{
 		/** @brief Cache key identifying a mesh buffer configuration. */
@@ -81,6 +81,13 @@ namespace DX12
 			uint64_t verifiedPass = 0;
 		};
 		std::map<Key, Entry> meshes;
+		/** @brief CPU copy of an index buffer that several shapes draw with, empty where the read failed. */
+		struct SharedIndices
+		{
+			winrt::com_ptr<ID3D11Buffer> buffer;
+			std::vector<uint8_t> bytes;
+		};
+		std::vector<SharedIndices> sharedIndices;
 		uint64_t pass = 0;
 		bool verifyBytes = false;
 
