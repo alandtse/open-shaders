@@ -1020,8 +1020,12 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection, float distanceFactor, float skylightingSpecular)
 {
 #			if !defined(DYNAMIC_CUBEMAPS)
-	if (!(Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections))
-		return ReflectionColor.xyz * VarAmounts.y * SharedData::csUtilitySettings.waterReflectionAmount;
+	const bool isReflective = (Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Reflections) != 0;
+	float3 formReflectionColor = 0.0;
+	[branch] if (!isReflective)
+		formReflectionColor = Color::Water(ReflectionColor.xyz);
+	if (!isReflective)
+		return formReflectionColor * VarAmounts.y * SharedData::csUtilitySettings.waterReflectionAmount;
 #			endif
 
 	float3 R = reflect(viewDirection, WaterParams.y * normal + float3(0, 0, 1 - WaterParams.y));
