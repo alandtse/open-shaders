@@ -65,6 +65,30 @@ TEST_CASE("Detached water cache tasks report each outcome once", "[water][cache]
 	CHECK(reason == expected);
 }
 
+TEST_CASE("One broken worldspace leaves the others usable", "[water][cache]")
+{
+	const std::vector<int> worlds{ 1, 2, 3, 4, 5 };
+	std::vector<int> loaded;
+	std::vector<std::string> errors;
+	const auto missing = WaterCacheBuild::CollectFailures(
+		worlds,
+		[&](int world) {
+			if (world == 2)
+				return false;
+			if (world == 3)
+				throw std::runtime_error("bad bounds");
+			if (world == 4)
+				throw 4;
+			loaded.push_back(world);
+			return true;
+		},
+		[&](int, const char* error) { errors.emplace_back(error ? error : ""); });
+
+	CHECK(loaded == std::vector{ 1, 5 });
+	CHECK(missing == std::vector{ 2, 3, 4 });
+	CHECK(errors == std::vector<std::string>{ "", "bad bounds", "unknown exception" });
+}
+
 TEST_CASE("Cells without their own water height use the worldspace's", "[water][cache]")
 {
 	constexpr float worldHeight = -14000.0f;

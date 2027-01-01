@@ -198,8 +198,8 @@ inline float4 StochasticBlendTwoSamples(float4 s1, float4 s2, float tap1Weight, 
 	return lerp(s2, s1, w1 * rcp(max(w1 + w2, 1e-8)));
 }
 
-// Stochastic sampling function for Terrain LOD & LOD Mask.
-inline float4 StochasticSampleLOD(float rnd, Texture2D tex, SamplerState samp, float2 uv, out float4 sampledColor)
+// Stochastic sampling function for Terrain LOD & LOD Mask. uvDdx and uvDdy are the derivatives of uv.
+inline float4 StochasticSampleLOD(float rnd, Texture2D tex, SamplerState samp, float2 uv, float2 uvDdx, float2 uvDdy, out float4 sampledColor)
 {
 	float2 cellID = floor(uv * 255437.0);
 	float2 offset1 = hashLOD(cellID) * 0.08;
@@ -211,8 +211,8 @@ inline float4 StochasticSampleLOD(float rnd, Texture2D tex, SamplerState samp, f
 	float2 j2 = (offset2 + float2(jitter.y, -jitter.x)) * 0.01;
 	// Gradients of the plain uv: the per-pixel jitter would otherwise pick a blurrier mip.
 	const float gradientScale = exp2(SharedData::MipBias);
-	const float2 uvDdx = ddx(uv) * gradientScale;
-	const float2 uvDdy = ddy(uv) * gradientScale;
+	uvDdx *= gradientScale;
+	uvDdy *= gradientScale;
 	float4 s1 = tex.SampleGrad(samp, uv + j1, uvDdx, uvDdy);
 	float4 s2 = tex.SampleGrad(samp, uv + j2, uvDdx, uvDdy);
 
@@ -224,12 +224,17 @@ inline float4 StochasticSampleLOD(float rnd, Texture2D tex, SamplerState samp, f
 	return lerp(s2, s1, STOCHASTIC_LOD_BLEND);
 }
 
-// Height-aware blend of two color taps: luminance for RGB data, alpha when available.
+// Blend height of an unconverted color tap: luminance for RGB data, alpha when available.
+inline float StochasticTapHeight(float4 tap)
+{
+	return lerp(dot(tap.rgb, Color::kRec709LuminanceWeights), tap.a, step(0.001, tap.a));
+}
+
+// Height-aware blend of two color taps.
 inline float4 StochasticBlendColorTaps(float4 s1, float4 s2, StochasticOffsets offsets, bool colorTexture = false, bool linearInput = false)
 {
-	// Height calculation - use luminance for RGB data, alpha when available
-	float h1 = lerp(dot(s1.rgb, Color::kRec709LuminanceWeights), s1.a, step(0.001, s1.a));
-	float h2 = lerp(dot(s2.rgb, Color::kRec709LuminanceWeights), s2.a, step(0.001, s2.a));
+	const float h1 = StochasticTapHeight(s1);
+	const float h2 = StochasticTapHeight(s2);
 	if (colorTexture) {
 		s1 = Color::DiffuseToWorking(s1, linearInput);
 		s2 = Color::DiffuseToWorking(s2, linearInput);
@@ -238,19 +243,33 @@ inline float4 StochasticBlendColorTaps(float4 s1, float4 s2, StochasticOffsets o
 	return StochasticBlendTwoSamples(s1, s2, offsets.tap1Weight, h1, h2);
 }
 
-// Main stochastic sampling function
-inline float4 StochasticEffect(Texture2D tex, SamplerState samp, float2 uv, StochasticOffsets offsets)
+// Main stochastic sampling function. Not applied, it is the plain sample: pass zero offsets then.
+// The second sample needs screen derivatives, so applied must be the same for the whole draw.
+inline float4 StochasticEffect(Texture2D tex, SamplerState samp, float2 uv, StochasticOffsets offsets, bool applied = true)
 {
-	float4 s1 = tex.Sample(samp, uv + offsets.offset1);
-	float4 s2 = tex.Sample(samp, uv + offsets.offset2);
-	return StochasticBlendColorTaps(s1, s2, offsets);
+	float4 result = tex.Sample(samp, uv + offsets.offset1);
+	[branch] if (applied)
+	{
+		result = StochasticBlendColorTaps(result, tex.Sample(samp, uv + offsets.offset2), offsets);
+	}
+	return result;
 }
 
-inline float4 StochasticEffectBias(Texture2D tex, SamplerState samp, float2 uv, StochasticOffsets offsets, float mipBias, bool colorTexture = false, bool linearInput = false)
+inline float4 StochasticEffectBias(Texture2D tex, SamplerState samp, float2 uv, StochasticOffsets offsets, float mipBias, bool colorTexture = false, bool linearInput = false, bool applied = true)
 {
-	float4 s1 = tex.SampleBias(samp, uv + offsets.offset1, mipBias);
-	float4 s2 = tex.SampleBias(samp, uv + offsets.offset2, mipBias);
-	return StochasticBlendColorTaps(s1, s2, offsets, colorTexture, linearInput);
+	const float4 s1 = tex.SampleBias(samp, uv + offsets.offset1, mipBias);
+	float4 result = s1;
+	if (colorTexture)
+		result = Color::DiffuseToWorking(s1, linearInput);
+	[branch] if (applied)
+	{
+		float4 s2 = tex.SampleBias(samp, uv + offsets.offset2, mipBias);
+		const float h2 = StochasticTapHeight(s2);
+		if (colorTexture)
+			s2 = Color::DiffuseToWorking(s2, linearInput);
+		result = StochasticBlendTwoSamples(result, s2, offsets.tap1Weight, StochasticTapHeight(s1), h2);
+	}
+	return result;
 }
 
 // Stochastic sampling for parallax/height; same offsets as albedo so height stays aligned.
@@ -262,12 +281,16 @@ inline float4 StochasticEffectParallax(Texture2D tex, SamplerState samp, float2 
 }
 
 // Height fetch for the mesh ray-march. Blends on the channel the march reads so relief tracks albedo.
-inline float StochasticHeightChannel(Texture2D<float4> tex, SamplerState samp, float2 uv, float mipLevel, uint channel, StochasticOffsets offsets)
+// Not applied, it is the plain fetch: pass zero offsets then.
+inline float StochasticHeightChannel(Texture2D<float4> tex, SamplerState samp, float2 uv, float mipLevel, uint channel, StochasticOffsets offsets, bool applied)
 {
-	float4 s1 = tex.SampleLevel(samp, uv + offsets.offset1, mipLevel);
-	float4 s2 = tex.SampleLevel(samp, uv + offsets.offset2, mipLevel);
-	float4 blended = StochasticBlendTwoSamples(s1, s2, offsets.tap1Weight, s1[channel], s2[channel]);
-	return blended[channel];
+	float height = tex.SampleLevel(samp, uv + offsets.offset1, mipLevel)[channel];
+	[branch] if (applied)
+	{
+		const float height2 = tex.SampleLevel(samp, uv + offsets.offset2, mipLevel)[channel];
+		height = StochasticBlendTwoSamples(height, height2, offsets.tap1Weight, height, height2).x;
+	}
+	return height;
 }
 
 #endif  // TERRAIN_VARIATION_HLSLI

@@ -36,6 +36,12 @@ namespace DX12
 		ReferencePlacement source;
 	};
 
+	/** @brief Identity of the indices a mesh draws with: its own CPU copy, or the buffer that terrain quads share. */
+	[[nodiscard]] inline uintptr_t IndexIdentity(const RE::BSGraphics::TriShape& mesh)
+	{
+		return mesh.rawIndexData ? reinterpret_cast<uintptr_t>(mesh.rawIndexData) : reinterpret_cast<uintptr_t>(mesh.indexBuffer);
+	}
+
 	/** @brief Engine-thread snapshot of a reference's current placement. */
 	[[nodiscard]] ReferencePlacement ReadPlacement(const RE::TESObjectREFR& reference, RE::NiAVObject* geometry = nullptr);
 
@@ -54,6 +60,7 @@ namespace DX12
 		bool loading = false;
 		bool enumerationComplete = false;
 		bool hasUnattachedCells = false;
+		uint64_t finishedCells = 0;
 		bool lightCapacityExceeded = false;
 		bool captureBudgetExceeded = false;
 		uint32_t unlocalizedRejections = 0;
@@ -68,7 +75,7 @@ namespace DX12
 		uint32_t rejectedLights = 0;
 	};
 
-	/** @brief Weak cache of captured meshes keyed by buffer identity. */
+	/** @brief Weak cache of captured meshes keyed by buffer identity, and the index buffers that shapes share. */
 	struct SceneCaptureMeshCache
 	{
 		/** @brief Cache key identifying a mesh buffer configuration. */
@@ -80,6 +87,13 @@ namespace DX12
 			uint64_t verifiedPass = 0;
 		};
 		std::map<Key, Entry> meshes;
+		/** @brief CPU copy of an index buffer that several shapes draw with, empty where the read failed. */
+		struct SharedIndices
+		{
+			winrt::com_ptr<ID3D11Buffer> buffer;
+			std::vector<uint8_t> bytes;
+		};
+		std::vector<SharedIndices> sharedIndices;
 		uint64_t pass = 0;
 		bool verifyBytes = false;
 

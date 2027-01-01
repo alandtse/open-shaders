@@ -307,7 +307,7 @@ namespace CharacterRainSpots
 				float localDensity = settledVisible ? 1.0f - pow(1.0f - saturate(configuredDensity * localWetness), activity) : 0.0f;
 				float2 localWater = 0.0f;
 				float flowSlope = smoothstep(FlowSlopeFadeStart, FlowSlopeFadeEnd, length(worldNormal.xy));
-				[unroll] for (uint projectionIndex = 0u; projectionIndex < SurfaceProjectionCount; ++projectionIndex)
+				[loop] for (uint projectionIndex = 0u; projectionIndex < SurfaceProjectionCount; ++projectionIndex)
 				{
 					[branch] if (projectionWeights[projectionIndex] > MinimumProjectionWeight)
 					{

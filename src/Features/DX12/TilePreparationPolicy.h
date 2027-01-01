@@ -58,6 +58,26 @@ namespace DX12
 		return 2000u << std::min(memoryFailures ? memoryFailures - 1u : 0u, 5u);
 	}
 
+	/** @brief Time without another finished cell before partial tiles are captured again. */
+	inline constexpr uint32_t kCellSettleDelayMs = 250;
+
+	/** @brief Reports when the count of finished cells, which load over many frames, stops changing. */
+	struct CellSettleTimer
+	{
+		uint64_t cells = 0;
+		int64_t deadline = 0;
+
+		/** @brief Restarts the wait on a change; returns whether the cells have held still until the deadline. */
+		constexpr bool Settled(uint64_t current, int64_t now, int64_t nextDeadline)
+		{
+			if (current != cells) {
+				cells = current;
+				deadline = nextDeadline;
+			}
+			return cells && now >= deadline;
+		}
+	};
+
 	/** @brief Classification of one tile preparation result. */
 	enum class TilePreparationOutcome
 	{

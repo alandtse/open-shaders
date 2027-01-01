@@ -28,7 +28,7 @@ float4 PhysicalBloodAmbient(float3 position, float3 normal)
 	float visibility = 1;
 #	if defined(SKYLIGHTING)
 	sh2 sky = Skylighting::Sample(position, normal);
-	visibility = Skylighting::GetSkylightingDiffuse(sky, position, normal);
+	visibility = Skylighting::GetSkylightingDiffuse(sky, Skylighting::GetFadeOutFactor(position), normal);
 #	endif
 	float3 ambient = Color::Ambient(max(0.0f, SharedData::GetAmbient(normal)));
 	ambient = SceneAmbient::ApplyIBL(ambient, normal, visibility, position, true, false);

@@ -99,8 +99,14 @@ namespace BRDF
 	// [Schlick 1994, "An Inexpensive BRDF Model for Physically-Based Rendering"]
 	float3 F_Schlick(float3 F0, float VdotH)
 	{
-		float Fc = pow(1 - VdotH, 5);
-		return Fc + (1 - Fc) * F0;
+		float Fc = pow(1.0 - VdotH, 5);
+		return mad(F0, 1.0 - Fc, Fc);
+	}
+
+	float F_Schlick(float F0, float VdotH)
+	{
+		float Fc = pow(1.0 - VdotH, 5);
+		return mad(F0, 1.0 - Fc, Fc);
 	}
 
 	float3 F_Schlick(float3 F0, float3 F90, float VdotH)
@@ -133,7 +139,7 @@ namespace BRDF
 		float NdotH2 = NdotH * NdotH;
 		float a = roughness * roughness;
 		float a2 = a * a;
-		float d = NdotH2 * (a2 - 1.0) + 1.0;
+		float d = mad(NdotH2, a2 - 1.0, 1.0);
 		return (a2 / (Math::PI * d * d));
 	}
 
@@ -147,7 +153,7 @@ namespace BRDF
 	// [Estevez et al. 2017, "Production Friendly Microfacet Sheen BRDF"]
 	float D_Charlie(float roughness, float NdotH)
 	{
-		float invAlpha = pow(abs(roughness), -4);
+		float invAlpha = pow(abs(roughness), -2);
 		float cos2h = NdotH * NdotH;
 		float sin2h = 1.0 - cos2h;
 		return (2.0 + invAlpha) * pow(abs(sin2h), invAlpha * 0.5) / Math::TAU;
@@ -168,10 +174,7 @@ namespace BRDF
 	// [Heitz 2014, "Understanding the Masking-Shadowing Function in Microfacet-Based BRDFs"]
 	float Vis_SmithJointApprox(float roughness, float NdotV, float NdotL)
 	{
-		float a = roughness * roughness;
-		float Vis_SmithV = NdotL * (NdotV * (1.0 - a) + a);
-		float Vis_SmithL = NdotV * (NdotL * (1.0 - a) + a);
-		return rcp(max(Vis_SmithV + Vis_SmithL, EPSILON_DIVISION)) * 0.5;
+		return rcp(max(lerp(2.0 * NdotL * NdotV, NdotL + NdotV, roughness * roughness), EPSILON_DIVISION)) * 0.5;
 	}
 
 	// Filament-style compensation using a fit to the F = 1 integral of D_GGX * Vis_SmithJointApprox.

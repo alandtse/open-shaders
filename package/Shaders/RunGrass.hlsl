@@ -1074,7 +1074,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 outputAlbedo = indirectLobes.diffuse;
 	directionalAmbientColor *= outputAlbedo;
 #				if defined(SKYLIGHTING)
-	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, positionMSSkylight, normal, vertexAO, skylightingFade);
+	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, skylightingFade, normal, vertexAO);
 	[branch] if ((PBRFlags & PBR::Flags::Subsurface) != 0)
 		skylightingDiffuse = PBR::GetFoliageSkyVisibility(skylightingDiffuse, material.Thickness);
 	Skylighting::ApplySkylighting(directColor, directionalAmbientColor, outputAlbedo, skylightingDiffuse);
@@ -1087,8 +1087,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		{
 			float3 transmissionNormal = side == 0 ? normal : -normal;
 			float3 ambientColor = Color::Ambient(max(0, SharedData::GetAmbient(transmissionNormal)));
+#				if defined(IBL)
+			ImageBasedLighting::DiffuseIBLTerms iblTerms = (ImageBasedLighting::DiffuseIBLTerms)0;
+			[branch] if (SharedData::iblSettings.EnableIBL)
+				iblTerms = ImageBasedLighting::GetDiffuseIBLTerms(ambientColor, -transmissionNormal);
+#				endif
 			float3 transmittedAmbientColor = GetThinSurfaceTransmissionLighting(ambientColor, transmissionWeight, transmissionNormal,
 				input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz - FrameBuffer::CameraPosAdjust[0].xyz, vertexAO, SharedData::grassLightingSettings.EnableNewLightingModel ? material.Thickness : 1.0f
+#				if defined(IBL)
+				,
+				iblTerms
+#				endif
 #				if defined(SKYLIGHTING)
 				,
 				skylightingSH,
@@ -1297,7 +1306,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #					if defined(SKYLIGHTING_SHADOW_VIS)
 	skylightingShadowVisibility = input.DirLightAndSkyVis.w;
 #					endif
-	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, positionMSSkylight, normal, vertexAO, skylightingFade);
+	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, skylightingFade, normal, vertexAO);
 	if (complex && hasSubsurface)
 		skylightingDiffuse = PBR::GetFoliageSkyVisibility(skylightingDiffuse, grassOpacity);
 #				endif  // SKYLIGHTING
@@ -1386,10 +1395,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float canopyVisibility = GrassLighting::GetCanopyVisibility(input.VertexNormal.w);
 	float dirClumpVisibility = canopyVisibility * (useClumpOcclusion ? GrassLighting::GetClumpLightVisibility(clumpNormal, SharedData::DirLightDirection.xyz) : 1.0);
-	dirDetailedShadow = ColorManagement::SceneColor::ScaleByLinear(dirDetailedShadow * dirFrontContactShadow, dirClumpVisibility);
-	dirTransmissionShadow.x = ColorManagement::SceneColor::ScaleByLinear(dirTransmissionShadow.x * dirFrontContactShadow, dirClumpVisibility);
-	dirTransmissionShadow.y = ColorManagement::SceneColor::ScaleByLinear(dirTransmissionShadow.y, dirClumpVisibility);
 	const float dirClumpScale = ColorManagement::SceneColor::ScaleByLinear(1.0, dirClumpVisibility);
+	dirDetailedShadow *= dirFrontContactShadow * dirClumpScale;
+	dirTransmissionShadow *= float2(dirFrontContactShadow, 1.0) * dirClumpScale;
 
 	float3 albedo = baseColor.xyz * vertexColor;
 #				if defined(SNOW_COVER)
@@ -1411,13 +1419,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// Basic grass uses its split albedo as the full scattering budget.
 	float3 shineThroughAlbedo = complex && hasSubsurface ? albedo : 0.0;
 	float3 transmissionRadiance;
-	GrassLighting::GetDirectLighting(albedo, reflectionAlbedo, frontTransmissionAlbedo, backTransmissionAlbedo, shineThroughAlbedo, grassOpacity, dirLightColor * Color::VanillaNormalization(),
+	const float3 directTransmissionAlbedo = SharedData::grassLightingSettings.EnableNewLightingModel ? PBR::GetThinSurfaceTransmissionAlbedo(backTransmissionAlbedo, shineThroughAlbedo, grassOpacity) :
+	                                                                                                   GrassLighting::GetLegacyTransmissionTint(albedo);
+	GrassLighting::GetDirectLighting(reflectionAlbedo, frontTransmissionAlbedo, directTransmissionAlbedo, dirLightColor * Color::VanillaNormalization(),
 		dirNdotL, dot(viewDirection, SharedData::DirLightDirection.xyz), SharedData::grassLightingSettings.EnableWrappedLighting ? wrapAmount : 0.0, dirDetailedShadow, materialTransmissionShadow * dirClumpScale, lightsDiffuseColor, transmissionRadiance, lightDisk);
 	[branch] if (SharedData::foliageLightingSettings.EnableGrassScattering != 0)
 	{
 		float foliageShadow = min(dirTransmissionShadow.x, dirTransmissionShadow.y) * (SharedData::grassLightingSettings.EnableNewLightingModel ? 1.0 : legacyTransmissionShadowMask);
 		foliageShadow = min(foliageShadow, dirShadow * dirClumpScale);
-		lightsDiffuseColor += albedo * dirLightColor * foliageShadow * grassDirectionalShadowScale * GetFoliageTransmission(dirNdotL, dot(viewDirection, SharedData::DirLightDirection.xyz), lightDisk) * Color::VanillaNormalization();
+		lightsDiffuseColor += albedo * dirLightColor * (foliageShadow * grassDirectionalShadowScale * GetFoliageTransmission(dirNdotL, dot(viewDirection, SharedData::DirLightDirection.xyz), lightDisk) * Color::VanillaNormalization());
 	}
 
 	float3 dirDiffuseColor = lightsDiffuseColor;
@@ -1495,10 +1505,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 				float NdotL = dot(normal, normalizedLightDirection);
 				float3 lightDiffuseColor, lightTransmissionColor;
-				GrassLighting::GetDirectLighting(albedo, reflectionAlbedo, frontTransmissionAlbedo, backTransmissionAlbedo, shineThroughAlbedo, grassOpacity, lightColor * Color::VanillaNormalization(),
+				GrassLighting::GetDirectLighting(reflectionAlbedo, frontTransmissionAlbedo, directTransmissionAlbedo, lightColor * Color::VanillaNormalization(),
 					NdotL, dot(viewDirection, normalizedLightDirection), SharedData::grassLightingSettings.EnableWrappedLighting ? wrapAmount : 0.0, 1.0, 1.0, lightDiffuseColor, lightTransmissionColor);
 				[branch] if (SharedData::foliageLightingSettings.EnableGrassScattering != 0)
-					lightDiffuseColor += albedo * lightColor * GetFoliageTransmission(NdotL, dot(viewDirection, normalizedLightDirection)) * Color::VanillaNormalization();
+					lightDiffuseColor += albedo * lightColor * (GetFoliageTransmission(NdotL, dot(viewDirection, normalizedLightDirection)) * Color::VanillaNormalization());
 				float3 lightSpecularColor = 0;
 
 				if (complexDetail)
@@ -1517,14 +1527,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	diffuseColor += lightsDiffuseColor;
 
-	float3 directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
+	const float3 frontAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
+	float3 directionalAmbientColor = frontAmbientColor;
 
 #				if defined(IBL)
+	ImageBasedLighting::DiffuseIBLTerms frontIBLTerms = (ImageBasedLighting::DiffuseIBLTerms)0;
 	if (SharedData::iblSettings.EnableIBL) {
+		frontIBLTerms = ImageBasedLighting::GetDiffuseIBLTerms(frontAmbientColor, -normal);
 #					if defined(SKYLIGHTING) && !defined(INTERIOR)
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -normal, skylightingDiffuse, input.WorldPosition.xyz);
+		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(frontIBLTerms, skylightingDiffuse, input.WorldPosition.xyz);
 #					else
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
+		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(frontIBLTerms, input.WorldPosition.xyz);
 #					endif
 	}
 #				endif
@@ -1539,7 +1552,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	backTransmissionAlbedo *= 1.0 - wetnessReflectance;
 #				endif
 
-	directionalAmbientColor = ColorManagement::SceneColor::ScaleByLinear(directionalAmbientColor * diffuseLobeWeight, canopyVisibility);
+	const float canopyScale = ColorManagement::SceneColor::ScaleByLinear(1.0, canopyVisibility);
+	directionalAmbientColor *= diffuseLobeWeight * canopyScale;
 	diffuseColor += directionalAmbientColor;
 
 #				if defined(SKYLIGHTING)
@@ -1553,13 +1567,22 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	[unroll] for (uint side = 0; side < 2; ++side)
 	{
-		float3 transmissionAlbedo = ColorManagement::SceneColor::ScaleByLinear(side == 0 ? frontTransmissionAlbedo : backTransmissionAlbedo, canopyVisibility);
+		float3 transmissionAlbedo = (side == 0 ? frontTransmissionAlbedo : backTransmissionAlbedo) * canopyScale;
 		[branch] if (any(transmissionAlbedo > 0.0))
 		{
 			float3 transmissionNormal = side == 0 ? normal : -normal;
-			float3 ambientColor = Color::Ambient(max(0, SharedData::GetAmbient(transmissionNormal)));
+			float3 ambientColor = side == 0 ? frontAmbientColor : Color::Ambient(max(0, SharedData::GetAmbient(transmissionNormal)));
+#				if defined(IBL)
+			ImageBasedLighting::DiffuseIBLTerms iblTerms = frontIBLTerms;
+			if (side == 1 && SharedData::iblSettings.EnableIBL)
+				iblTerms = ImageBasedLighting::GetDiffuseIBLTerms(ambientColor, -transmissionNormal);
+#				endif
 			float3 transmittedAmbientColor = GetThinSurfaceTransmissionLighting(ambientColor, transmissionAlbedo, transmissionNormal,
 				input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz - FrameBuffer::CameraPosAdjust[0].xyz, vertexAO, complex ? grassOpacity : 1.0
+#				if defined(IBL)
+				,
+				iblTerms
+#				endif
 #				if defined(SKYLIGHTING)
 				,
 				skylightingSH,
@@ -1785,7 +1808,7 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 positionMSSkylight = input.WorldPosition.xyz;
 #				endif
 	sh2 skylightingSH = input.SkylightingSH;
-	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, positionMSSkylight, normal);
+	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, Skylighting::GetFadeOutFactor(positionMSSkylight), normal);
 #			endif  // SKYLIGHTING
 
 	float3 directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));

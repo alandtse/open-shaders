@@ -288,19 +288,6 @@ bool ScreenSpaceShadows::LocalContactShadersReady()
 void ScreenSpaceShadows::GatherContactLights(LocalContactCB& a_data)
 {
 	const auto& llf = globals::features::lightLimitFix;
-	const uint32_t eyeCount = Util::EyeCount();
-	float frustums[2][6][4];
-	for (uint32_t eye = 0; eye < eyeCount; ++eye)
-		Util::ComputeCameraRelativeFrustumPlanes(frustums[eye], globals::game::frameBufferCached.GetCameraViewProj(eye));
-	const auto inView = [&](const float3& a_position, float a_radius) {
-		for (uint32_t eye = 0; eye < eyeCount; ++eye) {
-			const auto offset = llf.eyePositionCached[0] - llf.eyePositionCached[eye];
-			const float3 position = a_position + float3{ offset.x, offset.y, offset.z };
-			if (std::ranges::all_of(frustums[eye], [&](const auto& plane) { return position.Dot({ plane[0], plane[1], plane[2] }) - plane[3] >= -a_radius; }))
-				return true;
-		}
-		return false;
-	};
 
 	struct Candidate
 	{
@@ -327,7 +314,7 @@ void ScreenSpaceShadows::GatherContactLights(LocalContactCB& a_data)
 	});
 	for (const auto& [light, distance] : candidates) {
 		const float range = CONTACT_RANGE * light->radius;
-		if (distance - range >= CONTACT_MAX_DISTANCE || !inView(light->position, range))
+		if (distance - range >= CONTACT_MAX_DISTANCE || !llf.IsInView(light->position, range))
 			continue;
 		auto& entry = a_data.Lights[a_data.LightCount++];
 		entry.Position = light->position;

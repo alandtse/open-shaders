@@ -1177,6 +1177,17 @@ void LightLimitFix::AddContactLight(LightData& a_light, RE::BSLight* a_bsLight, 
 	contactLights.push_back({ { position.x, position.y, position.z }, radius, GetContactIntensity(a_light) * restScale });
 }
 
+bool LightLimitFix::IsInView(const float3& a_position, float a_radius) const
+{
+	for (int eyeIndex = 0; eyeIndex < eyeCount; eyeIndex++) {
+		const auto offset = eyePositionCached[0] - eyePositionCached[eyeIndex];
+		const float3 position = a_position + float3{ offset.x, offset.y, offset.z };
+		if (std::ranges::all_of(viewPlanes[eyeIndex], [&](const auto& plane) { return position.Dot({ plane[0], plane[1], plane[2] }) - plane[3] >= -a_radius; }))
+			return true;
+	}
+	return false;
+}
+
 void LightLimitFix::UpdateLights()
 {
 	ZoneScopedN("LLF::UpdateLights");
@@ -1219,6 +1230,7 @@ void LightLimitFix::UpdateLights()
 	for (int eyeIndex = 0; eyeIndex < eyeCount; eyeIndex++) {
 		auto eyePosition = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
 		eyePositionCached[eyeIndex] = { eyePosition.x, eyePosition.y, eyePosition.z };
+		Util::ComputeCameraRelativeFrustumPlanes(viewPlanes[eyeIndex], globals::game::frameBufferCached.GetCameraViewProj(eyeIndex));
 	}
 
 	static eastl::vector<LightData> lightsData;

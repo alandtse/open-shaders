@@ -83,6 +83,23 @@ namespace WaterCacheBuild
 		finish(success, nullptr);
 	}
 
+	/** Handles each item on its own and returns those that failed or threw, so one broken item cannot stop the rest. */
+	template <class Item, class Handle, class ReportFailure>
+	std::vector<Item> CollectFailures(const std::vector<Item>& items, Handle&& handle, ReportFailure&& reportFailure)
+	{
+		std::vector<Item> failures;
+		for (const auto& item : items) {
+			const auto finish = [&](bool success, const char* error) {
+				if (success)
+					return;
+				failures.push_back(item);
+				reportFailure(item, error);
+			};
+			RunTask([&] { return handle(item); }, finish);
+		}
+		return failures;
+	}
+
 	/** Borrows the engine's thread-specific readers for one worldspace build and closes the thread's copies afterwards. */
 	template <class FileArray>
 	class FileReaders

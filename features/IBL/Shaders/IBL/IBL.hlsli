@@ -41,10 +41,7 @@ namespace ImageBasedLighting
 		sh2 shR = EnvIBLTexture.Load(int3(0, 0, 0));
 		sh2 shG = EnvIBLTexture.Load(int3(1, 0, 0));
 		sh2 shB = EnvIBLTexture.Load(int3(2, 0, 0));
-		float colorR = SphericalHarmonics::SHHallucinateZH3Irradiance(shR, rayDir);
-		float colorG = SphericalHarmonics::SHHallucinateZH3Irradiance(shG, rayDir);
-		float colorB = SphericalHarmonics::SHHallucinateZH3Irradiance(shB, rayDir);
-		return float3(colorR, colorG, colorB) / Math::PI;
+		return SphericalHarmonics::SHHallucinateZH3Irradiance(shR, shG, shB, rayDir) / Math::PI;
 	}
 
 	/// Get sky IBL from the full, unshadowed reflection radiance.
@@ -53,10 +50,7 @@ namespace ImageBasedLighting
 		sh2 shR = SkyIBLTexture.Load(int3(0, 0, 0));
 		sh2 shG = SkyIBLTexture.Load(int3(1, 0, 0));
 		sh2 shB = SkyIBLTexture.Load(int3(2, 0, 0));
-		float colorR = SphericalHarmonics::SHHallucinateZH3Irradiance(shR, rayDir);
-		float colorG = SphericalHarmonics::SHHallucinateZH3Irradiance(shG, rayDir);
-		float colorB = SphericalHarmonics::SHHallucinateZH3Irradiance(shB, rayDir);
-		return max(0, float3(colorR, colorG, colorB) / Math::PI);
+		return SphericalHarmonics::SHHallucinateZH3Irradiance(shR, shG, shB, rayDir) / Math::PI;
 	}
 
 	// ============================================================================
@@ -90,7 +84,7 @@ namespace ImageBasedLighting
 	/** @brief Diffuse distance fallback, where the sky SH is already the native reflections cubemap term. */
 	float3 ApplyAmbientReflectionFallback(float3 linEnv, float3 linSky, float3 positionMS)
 	{
-		return ApplyAmbientReflectionFallback(linEnv, linSky, linSky, positionMS);
+		return mad(linEnv, SharedData::iblSettings.DALCMode >= 2 ? 1.0f : 1.0f - GetIBLReflectionFallbackFactor(positionMS), linSky);
 	}
 
 	// ============================================================================
