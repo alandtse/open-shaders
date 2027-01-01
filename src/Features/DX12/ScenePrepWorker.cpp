@@ -27,6 +27,8 @@
 #include "ScenePrepEngineBridge.h"
 #include "ScenePrepText.h"
 #include "TilePreparationPolicy.h"
+#include "Utils/D3D.h"
+#include "Utils/Game.h"
 #include "Utils/PerfUtils.h"
 #include "Utils/TracyZones.h"
 
@@ -129,8 +131,23 @@ namespace DX12
 			Rejected
 		};
 
+		const uint16_t* ReadSharedIndices(SceneCaptureMeshCache& a_cache, ID3D11Buffer& a_buffer, uint32_t a_indexCount)
+		{
+			auto shared = std::ranges::find_if(a_cache.sharedIndices, [&](const auto& known) { return known.buffer.get() == &a_buffer; });
+			if (shared == a_cache.sharedIndices.end()) {
+				a_cache.sharedIndices.emplace_back();
+				shared = std::prev(a_cache.sharedIndices.end());
+				shared->buffer.copy_from(&a_buffer);
+				shared->bytes = Util::ReadBuffer(globals::d3d::device, globals::d3d::context, &a_buffer, "DX12::Terrain Indices Staging");
+				if (shared->bytes.empty())
+					logger::warn("[DX12] Could not read the terrain's index buffer, so the terrain is left out of traced shadows");
+			}
+			return shared->bytes.size() >= a_indexCount * sizeof(uint16_t) ? reinterpret_cast<const uint16_t*>(shared->bytes.data()) : nullptr;
+		}
+
 		GeometryInspectResult InspectGeometry(
-			RE::BSGeometry& a_geom, ExtractedShapeDesc& a_out, std::string_view& a_outReason)
+			RE::BSGeometry& a_geom, ExtractedShapeDesc& a_out, std::string_view& a_outReason,
+			SceneCaptureMeshCache* a_cache = nullptr)
 		{
 			auto* tri = a_geom.AsTriShape();
 			if (a_geom.AsDynamicTriShape()) {
@@ -168,12 +185,16 @@ namespace DX12
 				return GeometryInspectResult::Rejected;
 			}
 			const auto* rendererData = runtime.rendererData;
-			if (!rendererData || !rendererData->rawVertexData || !rendererData->rawIndexData) {
+			const auto* rawIndices = rendererData ? rendererData->rawIndexData : nullptr;
+			// Terrain quads draw with one index buffer between them and keep no CPU copy of it.
+			if (rendererData && !rawIndices && rendererData->indexBuffer && a_cache && property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMultiTextureLandscape))
+				rawIndices = ReadSharedIndices(*a_cache, *Util::AsReal(rendererData->indexBuffer), uint32_t(tri->GetTrishapeRuntimeData().triangleCount) * 3u);
+			if (!rawIndices || !rendererData->rawVertexData) {
 				a_outReason = kRejectMissingCpuMesh;
 				return GeometryInspectResult::Rejected;
 			}
 			auto desc = runtime.vertexDesc;
-			const uint32_t stride = desc.GetSize();
+			const uint32_t stride = Util::VertexStrideFromDesc(std::bit_cast<uint64_t>(desc));
 			const auto counts = tri->GetTrishapeRuntimeData();
 			if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX) || stride < 16 || stride > 256 ||
 				!counts.vertexCount || !counts.triangleCount) {
@@ -196,7 +217,7 @@ namespace DX12
 			}
 			a_out.rendererData = rendererData;
 			a_out.rawVertices = rendererData->rawVertexData;
-			a_out.rawIndices = rendererData->rawIndexData;
+			a_out.rawIndices = rawIndices;
 			a_out.vertexCount = counts.vertexCount;
 			a_out.firstIndex = firstIndex;
 			a_out.indexCount = indexCount;
@@ -292,7 +313,7 @@ namespace DX12
 			const uint32_t ordinal = a_shapeOrdinal++;
 			ExtractedShapeDesc extracted{};
 			std::string_view rejectReason;
-			const auto status = InspectGeometry(*geom, extracted, rejectReason);
+			const auto status = InspectGeometry(*geom, extracted, rejectReason, &a_cache);
 			if (status == GeometryInspectResult::SkippedNonShadow)
 				return;
 			if (status == GeometryInspectResult::Rejected) {
@@ -359,7 +380,7 @@ namespace DX12
 			}
 			a_request.attachedShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows,
 				{ reinterpret_cast<uintptr_t>(geom), reinterpret_cast<uintptr_t>(extracted.rawVertices),
-					reinterpret_cast<uintptr_t>(extracted.rawIndices), extracted.vertexCount, extracted.indexCount,
+					IndexIdentity(*extracted.rendererData), extracted.vertexCount, extracted.indexCount,
 					extracted.stride, extracted.firstIndex },
 				extracted.primaryReceiver, extracted.shadowCaster, a_source });
 		}

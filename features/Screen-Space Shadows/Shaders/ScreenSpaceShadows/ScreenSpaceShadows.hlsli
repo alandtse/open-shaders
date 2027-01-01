@@ -9,8 +9,8 @@ namespace ScreenSpaceShadows
 	// Nothing is bound while the pass is off, which GetDimensions reports as 0.
 	Texture2D<float2> LocalContactShadowTexture : register(t68);
 
-	/** @brief Weight of a local-contact texel at view depth sampleZ for a receiver at centerZ: 1 at equal depth, 0 past about 5%. */
-	float LocalContactDepthWeight(float sampleZ, float centerZ)
+	/** @brief Weights of four local-contact texels at view depths sampleZ for a receiver at centerZ: 1 at equal depth, 0 past about 5%. */
+	float4 LocalContactDepthWeight(float4 sampleZ, float centerZ)
 	{
 		return saturate(1.0 - abs(sampleZ - centerZ) / (0.05 * centerZ + 1.0));
 	}
@@ -42,20 +42,21 @@ namespace ScreenSpaceShadows
 	 */
 	float2 SampleLocalContact(Texture2D<float2> contact, float2 position, float viewZ, uint eyeIndex, int2 extent)
 	{
-		float2 p = position * 0.5 - 0.5;
-		int2 base = int2(floor(p));
-		float2 f = p - float2(base);
-		float sum = 0.0;
-		float weight = 0.0;
-		[unroll] for (int i = 0; i < 4; i++)
-		{
-			int2 o = int2(i & 1, i >> 1);
-			float2 t = contact.Load(int3(ClampToEyeTexels(base + o, eyeIndex, 2u, extent), 0));
-			float w = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y) * LocalContactDepthWeight(t.y, viewZ) * (t.x >= 0.0);
-			sum += t.x * w;
-			weight += w;
-		}
-		return weight > 1e-3 ? float2(sum / weight, weight) : 0.0;
+		const float2 p = position * 0.5 - 0.5;
+		const float2 f = frac(p);
+		const int2 lower = ClampToEyeTexels(int2(floor(p)), eyeIndex, 2u, extent);
+		const int2 upper = ClampToEyeTexels(int2(floor(p)) + 1, eyeIndex, 2u, extent);
+		const float2 texels[4] = {
+			contact.Load(int3(lower, 0)),
+			contact.Load(int3(upper.x, lower.y, 0)),
+			contact.Load(int3(lower.x, upper.y, 0)),
+			contact.Load(int3(upper, 0))
+		};
+		const float4 occlusion = float4(texels[0].x, texels[1].x, texels[2].x, texels[3].x);
+		const float4 weights = float2(1.0 - f.x, f.x).xyxy * float2(1.0 - f.y, f.y).xxyy *
+		                       LocalContactDepthWeight(float4(texels[0].y, texels[1].y, texels[2].y, texels[3].y), viewZ) * (occlusion >= 0.0);
+		const float weight = dot(weights, 1.0);
+		return weight > 1e-3 ? float2(dot(occlusion, weights) / weight, weight) : 0.0;
 	}
 
 	/** @brief Bound local contact texture size, or zero when the pass is unavailable. */
