@@ -90,7 +90,7 @@ namespace ImageBasedLighting
 	/** @brief Diffuse distance fallback, where the sky SH is already the native reflections cubemap term. */
 	float3 ApplyAmbientReflectionFallback(float3 linEnv, float3 linSky, float3 positionMS)
 	{
-		return ApplyAmbientReflectionFallback(linEnv, linSky, linSky, positionMS);
+		return mad(linEnv, SharedData::iblSettings.DALCMode >= 2 ? 1.0f : 1.0f - GetIBLReflectionFallbackFactor(positionMS), linSky);
 	}
 
 	// ============================================================================
