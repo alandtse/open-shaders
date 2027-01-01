@@ -1223,7 +1223,8 @@ void LODShadows::OnDraw()
 		globals::d3d::context->PSSetConstantBuffers(kEffectMapBufferSlot, 1, &buffer);
 	}
 	if (!ready || !settings.Enabled ||
-		(shader->shaderType.get() != RE::BSShader::Type::Effect && shader->shaderType.get() != RE::BSShader::Type::Particle))
+		(shader->shaderType.get() != RE::BSShader::Type::Effect && shader->shaderType.get() != RE::BSShader::Type::Particle &&
+			shader->shaderType.get() != RE::BSShader::Type::Water))
 		return;
 	auto* sampler = comparisonSampler.get();
 	globals::d3d::context->PSSetSamplers(kComparisonSamplerSlot, 1, &sampler);
