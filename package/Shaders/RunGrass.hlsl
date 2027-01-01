@@ -1087,8 +1087,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		{
 			float3 transmissionNormal = side == 0 ? normal : -normal;
 			float3 ambientColor = Color::Ambient(max(0, SharedData::GetAmbient(transmissionNormal)));
+#				if defined(IBL)
+			ImageBasedLighting::DiffuseIBLTerms iblTerms = (ImageBasedLighting::DiffuseIBLTerms)0;
+			[branch] if (SharedData::iblSettings.EnableIBL)
+				iblTerms = ImageBasedLighting::GetDiffuseIBLTerms(ambientColor, -transmissionNormal);
+#				endif
 			float3 transmittedAmbientColor = GetThinSurfaceTransmissionLighting(ambientColor, transmissionWeight, transmissionNormal,
 				input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz - FrameBuffer::CameraPosAdjust[0].xyz, vertexAO, SharedData::grassLightingSettings.EnableNewLightingModel ? material.Thickness : 1.0f
+#				if defined(IBL)
+				,
+				iblTerms
+#				endif
 #				if defined(SKYLIGHTING)
 				,
 				skylightingSH,
@@ -1518,14 +1527,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	diffuseColor += lightsDiffuseColor;
 
-	float3 directionalAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
+	const float3 frontAmbientColor = Color::Ambient(max(0, SharedData::GetAmbient(normal)));
+	float3 directionalAmbientColor = frontAmbientColor;
 
 #				if defined(IBL)
+	ImageBasedLighting::DiffuseIBLTerms frontIBLTerms = (ImageBasedLighting::DiffuseIBLTerms)0;
 	if (SharedData::iblSettings.EnableIBL) {
+		frontIBLTerms = ImageBasedLighting::GetDiffuseIBLTerms(frontAmbientColor, -normal);
 #					if defined(SKYLIGHTING) && !defined(INTERIOR)
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(directionalAmbientColor, -normal, skylightingDiffuse, input.WorldPosition.xyz);
+		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBLOccluded(frontIBLTerms, skylightingDiffuse, input.WorldPosition.xyz);
 #					else
-		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(directionalAmbientColor, -normal, input.WorldPosition.xyz);
+		directionalAmbientColor = ImageBasedLighting::GetDiffuseIBL(frontIBLTerms, input.WorldPosition.xyz);
 #					endif
 	}
 #				endif
@@ -1559,9 +1571,18 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		[branch] if (any(transmissionAlbedo > 0.0))
 		{
 			float3 transmissionNormal = side == 0 ? normal : -normal;
-			float3 ambientColor = Color::Ambient(max(0, SharedData::GetAmbient(transmissionNormal)));
+			float3 ambientColor = side == 0 ? frontAmbientColor : Color::Ambient(max(0, SharedData::GetAmbient(transmissionNormal)));
+#				if defined(IBL)
+			ImageBasedLighting::DiffuseIBLTerms iblTerms = frontIBLTerms;
+			if (side == 1 && SharedData::iblSettings.EnableIBL)
+				iblTerms = ImageBasedLighting::GetDiffuseIBLTerms(ambientColor, -transmissionNormal);
+#				endif
 			float3 transmittedAmbientColor = GetThinSurfaceTransmissionLighting(ambientColor, transmissionAlbedo, transmissionNormal,
 				input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz - FrameBuffer::CameraPosAdjust[0].xyz, vertexAO, complex ? grassOpacity : 1.0
+#				if defined(IBL)
+				,
+				iblTerms
+#				endif
 #				if defined(SKYLIGHTING)
 				,
 				skylightingSH,

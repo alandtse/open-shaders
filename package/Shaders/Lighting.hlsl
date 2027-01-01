@@ -4945,11 +4945,16 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		{
 			float3 transmissionNormal = side == 0 ? ambientNormal : -ambientNormal;
 			float3 ambientColor = GetAmbientLighting(transmissionNormal, inWorld, inReflection);
+#		if defined(IBL)
+			ImageBasedLighting::DiffuseIBLTerms iblTerms = (ImageBasedLighting::DiffuseIBLTerms)0;
+			[branch] if (ImageBasedLighting::UseForDraw())
+				iblTerms = ImageBasedLighting::GetDiffuseIBLTerms(ambientColor, -transmissionNormal);
+#		endif
 			float3 transmittedAmbient = GetThinSurfaceTransmissionLighting(ambientColor, transmissionWeight, transmissionNormal,
 				input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz - FrameBuffer::CameraPosAdjust[0].xyz, vertexAO, isFoliage ? material.Thickness : 1.0f
 #		if defined(IBL)
 				,
-				SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection
+				iblTerms, SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection
 #		endif
 #		if defined(SKYLIGHTING)
 				,

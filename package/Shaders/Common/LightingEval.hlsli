@@ -334,6 +334,10 @@ float3 GetAmbientLighting(float3 normal, bool inWorld, bool inReflection)
 // Foliage uses its own opacity as a canopy proxy. An opacity of 1 treats occluders as opaque.
 float3 GetThinSurfaceTransmissionLighting(float3 ambientColor, float3 transmissionWeight, float3 transmissionNormal,
 	float3 worldPosition, float vertexAO, float skyOccluderOpacity
+#	if defined(IBL)
+	,
+	ImageBasedLighting::DiffuseIBLTerms iblTerms
+#	endif
 #	if defined(IBL) && defined(LIGHTING)
 	,
 	bool useStaticIBL
@@ -360,9 +364,9 @@ float3 GetThinSurfaceTransmissionLighting(float3 ambientColor, float3 transmissi
 #		endif
 	if (useWorldIBL) {
 #		if defined(SKYLIGHTING) && !defined(INTERIOR)
-		ambientColor = ImageBasedLighting::GetDiffuseIBLOccluded(ambientColor, -transmissionNormal, canopyVisibility, worldPosition);
+		ambientColor = ImageBasedLighting::GetDiffuseIBLOccluded(iblTerms, canopyVisibility, worldPosition);
 #		else
-		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, -transmissionNormal, worldPosition);
+		ambientColor = ImageBasedLighting::GetDiffuseIBL(iblTerms, worldPosition);
 #		endif
 	}
 #	endif
