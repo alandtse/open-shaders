@@ -321,7 +321,14 @@ float4 GetReflectionColor(
 
 #	if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
 	[branch] if (hitColor.a > 0.0 && SharedData::PostWaterComposite)
-		hitColor.rgb = ApplyReflectedMedium(hitColor.rgb, FrameBuffer::ViewToWorld(viewPosition, true, eyeIndex), hitPosition, hitPreviousUV, hitEye);
+	{
+		float3 surfacePosition = FrameBuffer::ViewToWorld(viewPosition, true, eyeIndex);
+#		if defined(VR)
+		// The hit is relative to the eye that saw it, which can be the other one
+		surfacePosition += FrameBuffer::CameraPosAdjust[eyeIndex].xyz - FrameBuffer::CameraPosAdjust[hitEye].xyz;
+#		endif
+		hitColor.rgb = ApplyReflectedMedium(hitColor.rgb, surfacePosition, hitPosition, hitPreviousUV, hitEye);
+	}
 #	endif
 	return float4(hitColor.rgb + hitHistory, hitColor.a);
 }

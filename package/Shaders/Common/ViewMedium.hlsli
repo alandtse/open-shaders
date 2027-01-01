@@ -2,6 +2,7 @@
 #define COMMON_VIEW_MEDIUM_HLSLI
 
 #include "Common/VR.hlsli"
+#include "Common/VRStereoEffects.hlsli"
 #include "Common/ViewAtmosphere.hlsli"
 
 #ifdef PHYSICAL_SKY
@@ -91,9 +92,12 @@ namespace ViewMedium
 #ifdef PHYSICAL_SKY
 		if (!SharedData::physSkyData.enabled || !SharedData::physSkyData.enableVolumetricClouds)
 			return medium;
-		const float2 uv = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(Stereo::ConvertToStereoUV(screenUV, eyeIndex));
+		float2 uv = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(Stereo::ConvertToStereoUV(screenUV, eyeIndex));
 		uint2 dimensions;
 		TexMediumCloudDepth.GetDimensions(dimensions.x, dimensions.y);
+#	if defined(VR)
+		uv = VRStereoEffects::ClampDynamicStereoUVToEyeTexel(uv, eyeIndex, dimensions, FrameBuffer::DynamicResolutionParams1.xy);
+#	endif
 		const float2 maximum = max(floor(float2(dimensions) * FrameBuffer::DynamicResolutionParams1.xy) - 0.5, 0.5);
 		const float2 sampleUv = clamp(uv * float2(dimensions), 0.5, maximum) / float2(dimensions);
 		const float4 metadata = TexMediumCloudDepth.SampleLevel(samplerState, sampleUv, 0);
