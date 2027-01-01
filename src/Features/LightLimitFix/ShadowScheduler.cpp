@@ -1804,6 +1804,11 @@ namespace ShadowCasterManager
 					mode = CasterPass::All;
 					st->fullThisFrame = true;
 				}
+				// Only a whole redraw keeps every caster when the light moves to a smaller tile.
+				if (mode != CasterPass::All && slotInRange && ClaimSurplusReturn(slotIndex, s_lights.Lights[slotIndex].pendingScale)) {
+					mode = CasterPass::All;
+					st->fullThisFrame = true;
+				}
 				bool staleOnlyBake = false;
 				if (mode == CasterPass::StaticOnly) {
 					const bool poseMatches = st->bakePoseValid && SplitPoseMatches(light, *st);
@@ -4890,7 +4895,7 @@ namespace ShadowCasterManager
 					// Tile before raster: (re)size for the pending class and rect-clear
 					// once per redraw -- the paraboloid halves share the tile, so
 					// clearing inside the cascade would wipe the first half.
-					if (!resizeAfterComposite && !EnsureSlotTile(i, e.pendingScale)) {
+					if (!resizeAfterComposite && !EnsureSlotTile(i, e.pendingScale, !useSplit && !e.Light->geomList.empty())) {
 						// Atlas exhausted even at the quarter class: raster must still run --
 						// EnableLight already registered this light's passes, and an unconsumed
 						// group is freed-but-not-unlinked at frame end. The viewport hook
@@ -4989,7 +4994,7 @@ namespace ShadowCasterManager
 							}
 							if (resizeAfterComposite) {
 								// Staging a larger tile invalidates the static seed this draw was queued to use.
-								EnsureSlotTile(i, e.pendingScale);
+								EnsureSlotTile(i, e.pendingScale, false);
 								e.awaitingTileResult = false;
 							}
 							continue;

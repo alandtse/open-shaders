@@ -29,6 +29,7 @@ namespace ShadowCasterManager
 			AtlasAllocator::Tile tile;     ///< SAMPLED rect (content lives here)
 			AtlasAllocator::Tile pending;  ///< promotion target; rasters land here, swapped in once rendered
 			uint32_t escalateFrame = 0;    ///< frame a short-changed slot may retry escalation
+			uint32_t surplusFrame = 0;     ///< frame ClaimSurplusReturn may pick this slot again
 			uint32_t renderFrame = 0;      ///< frame stamp of the last raster into the tile
 			bool valid = false;            ///< content rendered at least once
 			uint64_t staticHash = 0;       ///< static-caster hash baked into the static tile
@@ -84,7 +85,8 @@ namespace ShadowCasterManager
 			DXGI_FORMAT texFormat = DXGI_FORMAT_UNKNOWN;  ///< chosen typeless depth format
 			DXGI_FORMAT dsvFormat = DXGI_FORMAT_UNKNOWN;  ///< chosen DSV format
 			AtlasAllocator allocator;
-			bool starved = false;  ///< a light found no tile and nobody has given a surplus back since
+			bool starved = false;            ///< a light found no tile and nobody has given a surplus back since
+			uint32_t surplusClaimFrame = 0;  ///< frame of the last ClaimSurplusReturn that was granted
 			std::vector<SlotTile> slots;
 			uint32_t dim = 0;
 			uint32_t baseTile = 0;       ///< full-class tile size (engine slice res)
@@ -655,7 +657,34 @@ namespace ShadowCasterManager
 		return 1u << (2 * OrderForScale(scale));
 	}
 
-	bool EnsureSlotTile(int32_t poolSlot, float scale)
+	/// A starved light may have left since, or taken a tile that another one freed.
+	static bool AtlasStarved()
+	{
+		if (s_atlas.starved) {
+			const int32_t end = std::min({ static_cast<int32_t>(s_atlas.slots.size()), s_lights.Size, s_lights.PointLightEnd(s_settings.ShadowLightCount) });
+			s_atlas.starved = false;
+			for (int32_t i = s_lights.PointLightFirst(); i < end; i++)
+				s_atlas.starved |= s_lights.Lights[i].Light && !s_atlas.slots[i].tile.valid;
+		}
+		return s_atlas.starved;
+	}
+
+	bool ClaimSurplusReturn(int32_t poolSlot, float scale)
+	{
+		if (!s_atlas.ready || poolSlot < 0 || static_cast<size_t>(poolSlot) >= s_atlas.slots.size())
+			return false;
+		auto& slot = s_atlas.slots[poolSlot];
+		const uint32_t currentFrame = globals::state ? globals::state->frameCountAtomic.load(std::memory_order_relaxed) : 0u;
+		if (!slot.tile.valid || slot.tile.order <= OrderForScale(scale) || currentFrame < slot.surplusFrame ||
+			s_atlas.surplusClaimFrame == currentFrame || !AtlasStarved())
+			return false;
+		s_atlas.surplusClaimFrame = currentFrame;
+		// A light whose draw turns out empty keeps its tile, and must not take every later turn.
+		slot.surplusFrame = currentFrame + kAtlasEscalateRetryFrames;
+		return true;
+	}
+
+	bool EnsureSlotTile(int32_t poolSlot, float scale, bool a_redrawsWhole)
 	{
 		if (!s_atlas.ready || poolSlot < 0 || static_cast<size_t>(poolSlot) >= s_atlas.slots.size())
 			return false;
@@ -668,7 +697,7 @@ namespace ShadowCasterManager
 		// oscillation was the dominant tile churn; an over-class tile goes
 		// back only when the atlas is actually under pressure.
 		if (slot.tile.valid && slot.tile.order >= order) {
-			if (slot.tile.order == order || !s_atlas.starved)
+			if (slot.tile.order == order || !a_redrawsWhole || !AtlasStarved())
 				return true;
 			// Eviction skips a light drawn in the same frame: without this one that is drawn every frame
 			// keeps its surplus for good, and the starved light never casts a shadow.
@@ -1000,6 +1029,7 @@ namespace ShadowCasterManager
 		for (auto& slot : s_atlas.slots)
 			slot = {};
 		s_atlas.allocator.Reset(s_atlas.levels);
+		s_atlas.starved = false;
 	}
 
 	void DumpSlotTileRegion(int32_t poolSlot, uint32_t a_stamp)
