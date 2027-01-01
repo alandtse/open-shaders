@@ -1430,7 +1430,7 @@ WetnessEffects::WallRainState EvaluateWallRain(PS_INPUT input, float3 vertexNorm
 #		include "Common/LightingLandscape.hlsli"
 #	endif
 
-#	if defined(TERRAIN_VARIATION) && !(defined(LOD) || defined(SKIN) || defined(HAIR) || defined(EYE) || defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS) || defined(DEPTH_WRITE_DECALS))
+#	if defined(TERRAIN_VARIATION) && !(defined(LOD) || defined(LODLANDSCAPE) || defined(SKINNED) || defined(SKIN) || defined(HAIR) || defined(EYE) || defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS) || defined(DEPTH_WRITE_DECALS))
 #		define TERRAIN_VARIATION_MESH
 #	endif
 
@@ -1996,41 +1996,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif
 
 #	if defined(TERRAIN_VARIATION_MESH) && !defined(LANDSCAPE)
-#		define MESH_TV_SAMPLE(DEST, TEX, SAMP, UV)                     \
-			{                                                           \
-				[branch] if (applyMeshTV)                               \
-				{                                                       \
-					DEST = StochasticEffect(TEX, SAMP, UV, meshOffset); \
-				}                                                       \
-				else                                                    \
-				{                                                       \
-					DEST = TEX.Sample(SAMP, UV);                        \
-				}                                                       \
-			}
-#		define MESH_TV_SAMPLE_BIAS(DEST, TEX, SAMP, UV, COLOR)                                                      \
-			{                                                                                                        \
-				[branch] if (applyMeshTV)                                                                            \
-				{                                                                                                    \
-					DEST = StochasticEffectBias(TEX, SAMP, UV, meshOffset, SharedData::MipBias, COLOR, pbrTextures); \
-				}                                                                                                    \
-				else                                                                                                 \
-				{                                                                                                    \
-					DEST = TEX.SampleBias(SAMP, UV, SharedData::MipBias);                                            \
-					if (COLOR)                                                                                       \
-						DEST = Color::DiffuseToWorking(DEST, pbrTextures);                                           \
-				}                                                                                                    \
-			}
-#		define MESH_TV_HEIGHT(DEST, TEX, SAMP, UV, MIP, CHANNEL)                            \
-			{                                                                                \
-				[branch] if (applyMeshTV)                                                    \
-				{                                                                            \
-					DEST = StochasticHeightChannel(TEX, SAMP, UV, MIP, CHANNEL, meshOffset); \
-				}                                                                            \
-				else                                                                         \
-				{                                                                            \
-					DEST = TEX.SampleLevel(SAMP, UV, MIP)[CHANNEL];                          \
-				}                                                                            \
-			}
+#		define MESH_TV_SAMPLE(DEST, TEX, SAMP, UV) DEST = StochasticEffect(TEX, SAMP, UV, meshOffset, applyMeshTV)
+#		define MESH_TV_SAMPLE_BIAS(DEST, TEX, SAMP, UV, COLOR) DEST = StochasticEffectBias(TEX, SAMP, UV, meshOffset, SharedData::MipBias, COLOR, pbrTextures, applyMeshTV)
+#		define MESH_TV_HEIGHT(DEST, TEX, SAMP, UV, MIP, CHANNEL) DEST = StochasticHeightChannel(TEX, SAMP, UV, MIP, CHANNEL, meshOffset, applyMeshTV)
 #	else
 #		define MESH_TV_SAMPLE(DEST, TEX, SAMP, UV) DEST = TEX.Sample(SAMP, UV)
 #		define MESH_TV_SAMPLE_BIAS(DEST, TEX, SAMP, UV, COLOR)        \
@@ -2518,9 +2486,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	baseColor.xyz = pow(abs(baseColor.xyz), SharedData::lodBlendingSettings.LODObjectGamma) * SharedData::lodBlendingSettings.LODObjectBrightness;
 #		elif defined(LODLANDSCAPE)
 #			if defined(TERRAIN_VARIATION) && !defined(WORLD_MAP)
+	const float2 lodUvDdx = ddx(uv);
+	const float2 lodUvDdy = ddy(uv);
 	if (drawsLodTextures) {
 		float4 sampledLodColor;
-		const float4 lodStochasticColor = StochasticSampleLOD(screenNoise, TexColorSampler, SampColorSampler, uv, sampledLodColor);
+		const float4 lodStochasticColor = StochasticSampleLOD(screenNoise, TexColorSampler, SampColorSampler, uv, lodUvDdx, lodUvDdy, sampledLodColor);
 #				if defined(LODLANDNOISE)
 		encodedLodDiffuse = sampledLodColor.rgb;
 #				endif
@@ -2745,20 +2715,26 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	if defined(LOD_LAND_BLEND)
 	// Loaded land fades to the LOD diffuse over the outer ring, shaded as LOD terrain shades it.
 	const float2 lodLandUV = input.TexCoord0.zw;
-	float4 sampledLodLandColor;
-#		if defined(TERRAIN_VARIATION)
-	float3 lodLandColor = StochasticSampleLOD(screenNoise, TexLandLodBlend1Sampler, SampLandLodBlend1Sampler, lodLandUV, sampledLodLandColor).rgb;
-#		else
-	sampledLodLandColor = TexLandLodBlend1Sampler.Sample(SampLandLodBlend1Sampler, lodLandUV);
-	float3 lodLandColor = Color::DiffuseToWorking(sampledLodLandColor).rgb;
-#		endif
-	lodLandColor = Color::EnbColorPow(lodLandColor);
-#		if defined(LOD_BLENDING)
-	lodLandColor = pow(abs(lodLandColor), SharedData::lodBlendingSettings.LODTerrainGamma) * SharedData::lodBlendingSettings.LODTerrainBrightness;
-#		endif
-	const float lodLandParameter = GetLodLandBlendParameter(ENABLE_LL ? sampledLodLandColor.rgb : lodLandColor);
-	lodLandColor *= GetLodLandBlendMultiplier(lodLandParameter, TexLandLodBlend2Sampler.Sample(SampLandLodBlend2Sampler, lodLandUV * 3.0).x);
+	const float2 lodLandUvDdx = ddx(lodLandUV);
+	const float2 lodLandUvDdy = ddy(lodLandUV);
 	const float lodLandBlendFactor = LODTexParams.z * input.LandBlendWeights2.w;
+	float3 lodLandColor = 0;
+	[branch] if (lodLandBlendFactor > 0.0)
+	{
+		float4 sampledLodLandColor;
+#		if defined(TERRAIN_VARIATION)
+		lodLandColor = StochasticSampleLOD(screenNoise, TexLandLodBlend1Sampler, SampLandLodBlend1Sampler, lodLandUV, lodLandUvDdx, lodLandUvDdy, sampledLodLandColor).rgb;
+#		else
+		sampledLodLandColor = TexLandLodBlend1Sampler.SampleGrad(SampLandLodBlend1Sampler, lodLandUV, lodLandUvDdx, lodLandUvDdy);
+		lodLandColor = Color::DiffuseToWorking(sampledLodLandColor).rgb;
+#		endif
+		lodLandColor = Color::EnbColorPow(lodLandColor);
+#		if defined(LOD_BLENDING)
+		lodLandColor = pow(abs(lodLandColor), SharedData::lodBlendingSettings.LODTerrainGamma) * SharedData::lodBlendingSettings.LODTerrainBrightness;
+#		endif
+		const float lodLandParameter = GetLodLandBlendParameter(ENABLE_LL ? sampledLodLandColor.rgb : lodLandColor);
+		lodLandColor *= GetLodLandBlendMultiplier(lodLandParameter, TexLandLodBlend2Sampler.SampleGrad(SampLandLodBlend2Sampler, lodLandUV * 3.0, lodLandUvDdx * 3.0, lodLandUvDdy * 3.0).x);
+	}
 	normal.xyz = lerp(normal.xyz, float3(0, 0, 1), lodLandBlendFactor);
 #		if !defined(TRUE_PBR)
 	baseColor.xyz = lerp(baseColor.xyz, lodLandColor, lodLandBlendFactor);
