@@ -86,8 +86,14 @@ private:
 	/** @brief Restores what BeginBake saved and marks the engine's state dirty. */
 	void EndBake();
 
-	/** @brief Draws the LOD land layers over the whole tile. */
-	void DrawLodBackground(LodTerrain& lodTerrain, const TerrainVT::WorldRect& rect);
+	/** @brief The world rectangle of landscape quad (qx, qy). */
+	static TerrainVT::WorldRect QuadRect(int32_t qx, int32_t qy) { return { qx * kQuadUnits, qy * kQuadUnits, (qx + 1) * kQuadUnits, (qy + 1) * kQuadUnits }; }
+
+	/**
+	 * @brief Binds the tile's bake rectangle and draws the LOD land layers over the whole tile.
+	 * @param covered One loaded quad covers the tile, hiding the background: only bind.
+	 */
+	void DrawLodBackground(LodTerrain& lodTerrain, const TerrainVT::WorldRect& rect, bool covered);
 
 	static uint32_t CellKey(int32_t x, int32_t y) { return (static_cast<uint32_t>(x) & 0xFFFF) | (static_cast<uint32_t>(y) << 16); }
 
