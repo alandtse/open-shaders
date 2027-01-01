@@ -270,6 +270,7 @@ namespace SIE
 		compilationSet.Forget(taskIds);
 
 		if (a_clearFeatures) {
+			Util::ClearShaderCompileFailures();
 			globals::deferred->ClearShaderCache();
 			for (auto* feature : Feature::GetFeatureList()) {
 				if (feature->loaded)
