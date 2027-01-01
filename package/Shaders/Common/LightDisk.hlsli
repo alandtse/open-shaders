@@ -117,8 +117,9 @@ namespace LightDisk
 	// The mean of a cosine power over a light is one of a wider lobe: the squared widths of both add. At its peak that of a round light is (1 - exp(-2 wider)) / (2 wider).
 	float PowerMean(float cosine, float exponent, float spread)
 	{
-		const float wider = (exponent + 1.0) * 0.25 * spread;
-		return pow(max(cosine, EPSILON_DOT_CLAMP), max((exponent + 1.0) / (wider + 1.0) - 1.0, 0.0)) / (wider * wider / 3.0 + wider + 1.0);
+		const float wider = exponent * 0.25 * spread;
+		const float lobe = exponent > 0.0 ? pow(saturate(cosine), exponent / (wider + 1.0)) : 1.0;
+		return lobe / (wider * wider / 3.0 + wider + 1.0);
 	}
 
 	float PhongCosine(float3 axis, float3 light, float exponent, float2 disk)

@@ -79,7 +79,7 @@ namespace GrassLighting
 		float3 result;
 #if defined(VANILLA_FRESNEL)
 		if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGXOnGrass) {
-			float NdotL = saturate(dot(N, L));
+			float NdotL = LightDisk::DiffuseCosine(dot(N, L), disk);
 			float NdotV = saturate(dot(N, V));
 			float NdotH = saturate(dot(N, H));
 			float VdotH = saturate(dot(V, H));
@@ -138,25 +138,24 @@ namespace GrassLighting
 		float NdotL = dot(N, L);
 		float VdotL = dot(V, L);
 
-		float specularNdotL = 0;
+		const float incidentCosine = LightDisk::DiffuseCosine(NdotL, context.lightDisk);
 
 		float3 F = 0;
 		float3 Fr = 0;
 		[branch] if (doSpecular)
 		{
 			const float3 H = normalize(V + L);
-			specularNdotL = saturate(NdotL);
 			float satNdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
 			float satNdotH = saturate(dot(N, H));
 			float satVdotH = saturate(dot(V, H));
-			Fr = PBR::SpecularMicrofacet(material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), satNdotV, satNdotH, satVdotH, F);
+			Fr = PBR::SpecularMicrofacet(material.Roughness, material.F0, max(incidentCosine, EPSILON_DOT_CLAMP), satNdotV, satNdotH, satVdotH, F);
 			Fr *= LightDisk::GGXNormalization(material.Roughness, satNdotH, satVdotH, context.lightDisk);
 		}
 		float3 kD = 1 - F;
 
 		float wrappedNdotL = LightDisk::WrappedCosine(abs(NdotL), LegacyPBRDiffuseWrap, 1.0 / (1.0 + LegacyPBRDiffuseWrap), context.lightDisk);
 		lightingOutput.diffuse += material.BaseColor * detailedLightColor * wrappedNdotL * BRDF::Diffuse_Lambert() * kD;
-		lightingOutput.specular += Fr * detailedLightColor * specularNdotL;
+		lightingOutput.specular += Fr * detailedLightColor * incidentCosine;
 
 		[branch] if ((PBRFlags & PBR::Flags::Subsurface) != 0)
 		{
@@ -165,8 +164,7 @@ namespace GrassLighting
 				const float3 cosine = saturate(LightDisk::CosineSamples(-VdotL, context.lightDisk));
 				forwardScatter = dot(exp2((cosine - 1.0) * LegacyPBRSubsurfacePower), float3(0.25, 0.5, 0.25));
 			}
-			const float incidentCosine = max(LightDisk::DiffuseCosine(NdotL, context.lightDisk), EPSILON_DOT_CLAMP);
-			float backScatter = saturate(incidentCosine * material.Thickness + (1.0 - material.Thickness)) * 0.5;
+			float backScatter = saturate(max(incidentCosine, EPSILON_DOT_CLAMP) * material.Thickness + (1.0 - material.Thickness)) * 0.5;
 			float subsurface = lerp(backScatter, 1, forwardScatter) * (1.0 - material.Thickness);
 			lightingOutput.transmission += material.SubsurfaceColor * subsurface * softLightColor * BRDF::Diffuse_Lambert() * kD;
 		}

@@ -833,7 +833,7 @@ namespace WetnessEffects
 		const float3 L = lightDirection;
 		const float3 H = normalize(V + L);
 
-		float NdotL = saturate(dot(N, L));
+		float NdotL = LightDisk::DiffuseCosine(dot(N, L), lightDisk);
 		float NdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
 		float NdotH = saturate(dot(N, H));
 		float VdotH = saturate(dot(V, H));

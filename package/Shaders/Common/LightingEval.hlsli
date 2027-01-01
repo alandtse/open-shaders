@@ -117,7 +117,7 @@ float VanillaSpecular(DirectContext context, float shininess, bool specular, flo
 
 float3 MicrofacetSpecular(DirectContext context, float3 F0, float roughness)
 {
-	float NdotL = saturate(dot(context.worldNormal, context.lightDir));
+	float NdotL = LightDisk::DiffuseCosine(dot(context.worldNormal, context.lightDir), context.lightDisk);
 	float NdotV = saturate(abs(dot(context.worldNormal, context.viewDir)) + EPSILON_DOT_CLAMP);
 	float NdotH = saturate(dot(context.worldNormal, context.halfVector));
 	float VdotH = saturate(dot(context.viewDir, context.halfVector));

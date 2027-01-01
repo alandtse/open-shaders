@@ -60,6 +60,7 @@ float3 GetMiss(float sine, float gloss, float width)
 	ASSERT(IsTrue, all(GetMiss(0.05, 0.2, 0.04) < 0.15));
 	ASSERT(IsTrue, all(GetMiss(0.05, 0.6, 0.36) < 0.05));
 	ASSERT(IsTrue, all(GetMiss(0.05, -400.0, 0.07) < 0.15));
+	ASSERT(IsTrue, LightDisk::PowerMean(0.5, 0.0, LightDisk::HalfwaySpread(0.001, float2(0.05, sqrt(1.0 - 0.05 * 0.05)))) == 1.0);
 }
 
 /// @tags light, disk
@@ -72,6 +73,7 @@ float3 GetMiss(float sine, float gloss, float width)
 		isSame = isSame && LightDisk::GGXNormalization(0.3, cosine, 0.7, none) == 1.0;
 		isSame = isSame && abs(LightDisk::PowerMean(cosine, 30.0, 0.0) - pow(cosine, 30.0)) < 1e-5;
 	}
+	isSame = isSame && LightDisk::PowerMean(0.0, 0.1, 0.0) == 0.0;
 	ASSERT(IsTrue, isSame);
 }
 

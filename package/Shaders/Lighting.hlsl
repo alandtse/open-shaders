@@ -1509,10 +1509,9 @@ void ApplyLodTerrainLighting(inout DirectLightingOutput lighting, DirectContext 
 	[branch] if (pbrWeight > 0.0)
 	{
 		// TruePBR land's sun lighting (PBR::GetDirectLightInput without glints, fuzz or thin surfaces).
-		const float3 L = context.lightDir;
 		const float NdotH = saturate(dot(N, context.halfVector));
 		const float VdotH = saturate(dot(V, context.halfVector));
-		const float NdotL = saturate(dot(N, L));
+		const float NdotL = LightDisk::DiffuseCosine(dot(N, context.lightDir), context.lightDisk);
 		const float NdotV = clamp(dot(N, V), EPSILON_DOT_CLAMP, 1.0);
 		const float D = BRDF::D_GGX(pbrRoughness, NdotH) * LightDisk::GGXNormalization(pbrRoughness, NdotH, VdotH, context.lightDisk);
 		const float visibility = BRDF::Vis_SmithJoint(pbrRoughness, NdotV, max(NdotL, EPSILON_DOT_CLAMP));

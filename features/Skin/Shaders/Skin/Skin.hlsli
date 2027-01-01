@@ -135,15 +135,14 @@ namespace Skin
 		const float3 L = context.lightDir;
 		const float3 H = context.halfVector;
 		const float oNdotL = dot(N, L);
-		const float diffuseCosine = max(LightDisk::DiffuseCosine(oNdotL, context.lightDisk), 1e-5);
-		const float NdotL = clamp(oNdotL, 1e-5, 1.0);
+		const float NdotL = max(LightDisk::DiffuseCosine(oNdotL, context.lightDisk), 1e-5);
 		float NdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
 		float NdotH = saturate(dot(N, H));
 		float VdotH = saturate(dot(V, H));
 
 		float averageRoughness = lerp(material.Roughness, material.RoughnessSecondary, material.SecondarySpecIntensity);
 
-		lightingOutput.diffuse += context.lightColor * diffuseCosine * BRDF::Diffuse_Burley(averageRoughness, NdotV, diffuseCosine, saturate(dot(V, context.halfVector)));
+		lightingOutput.diffuse += context.lightColor * NdotL * BRDF::Diffuse_Burley(averageRoughness, NdotV, NdotL, saturate(dot(V, context.halfVector)));
 		float3 F;
 		float3 F0 = material.F0;
 

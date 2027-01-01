@@ -228,7 +228,7 @@ namespace PBR
 			float3 specularNormal = GetThinSurfaceNormal(N, V);
 			float NdotV = clamp(dot(specularNormal, V), EPSILON_DOT_CLAMP, 1.0f);
 			float3 H = normalize(V + L);
-			float specularNdotL = saturate(dot(specularNormal, L));
+			float specularNdotL = LightDisk::DiffuseCosine(dot(specularNormal, L), context.lightDisk);
 			float NdotH = saturate(dot(specularNormal, H));
 			float VdotH = saturate(dot(V, H));
 			float D = BRDF::D_GGX(material.Roughness, NdotH);
@@ -362,19 +362,19 @@ namespace PBR
 			const float3 H = normalize(V + L);
 			const float NdotH = saturate(dot(N, H));
 			const float VdotH = saturate(dot(V, H));
-			const float specularNdotL = saturate(NdotL);
+			const float incidentCosine = LightDisk::DiffuseCosine(NdotL, context.lightDisk);
 			float3 F;  // Fresnel reflectance at current (V,H) angle
 #if defined(GLINT)
-			float3 Fr = SpecularMicrofacetWithGlint(material.Noise, material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), specularNdotV, NdotH, VdotH, tbnTr, H,
+			float3 Fr = SpecularMicrofacetWithGlint(material.Noise, material.Roughness, material.F0, max(incidentCosine, EPSILON_DOT_CLAMP), specularNdotV, NdotH, VdotH, tbnTr, H,
 				material.GlintLogMicrofacetDensity, material.GlintMicrofacetRoughness, material.GlintDensityRandomization, material.GlintCache, F);
 #	ifdef SSPP_ACTOR_COATINGS
 			float3 coatingF;
-			float3 smoothSpecular = SpecularMicrofacet(material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), specularNdotV, NdotH, VdotH, coatingF);
+			float3 smoothSpecular = SpecularMicrofacet(material.Roughness, material.F0, max(incidentCosine, EPSILON_DOT_CLAMP), specularNdotV, NdotH, VdotH, coatingF);
 			Fr = lerp(Fr, smoothSpecular, material.ActorCoatingCoverage);
 			F = lerp(F, coatingF, material.ActorCoatingCoverage);
 #	endif
 #else
-			float3 Fr = SpecularMicrofacet(material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), specularNdotV, NdotH, VdotH, F);
+			float3 Fr = SpecularMicrofacet(material.Roughness, material.F0, max(incidentCosine, EPSILON_DOT_CLAMP), specularNdotV, NdotH, VdotH, F);
 #endif
 			Fr *= LightDisk::GGXNormalization(material.Roughness, NdotH, VdotH, context.lightDisk);
 #if defined(TREE_ANIM)
@@ -383,8 +383,8 @@ namespace PBR
 			float3 kD = 1 - F;
 #endif
 
-			lightingOutput.diffuse += detailedLightColor * max(LightDisk::DiffuseCosine(NdotL, context.lightDisk), EPSILON_DOT_CLAMP) * BRDF::Diffuse_Lambert() * kD;
-			lightingOutput.specular += Fr * material.DirectSpecularEnergyCompensation * detailedLightColor * specularNdotL;
+			lightingOutput.diffuse += detailedLightColor * max(incidentCosine, EPSILON_DOT_CLAMP) * BRDF::Diffuse_Lambert() * kD;
+			lightingOutput.specular += Fr * material.DirectSpecularEnergyCompensation * detailedLightColor * incidentCosine;
 
 #if !defined(LANDSCAPE) && !defined(LODLANDSCAPE)
 			ApplyFoliageScattering(lightingOutput, context, material, kD);
@@ -399,8 +399,7 @@ namespace PBR
 					const float3 cosine = saturate(LightDisk::CosineSamples(-VdotL, context.lightDisk));
 					forwardScatter = dot(exp2((cosine - 1.0) * subsurfacePower), float3(0.25, 0.5, 0.25));
 				}
-				const float incidentCosine = max(LightDisk::DiffuseCosine(NdotL, context.lightDisk), EPSILON_DOT_CLAMP);
-				float backScatter = saturate(incidentCosine * material.Thickness + (1.0 - material.Thickness)) * 0.5;
+				float backScatter = saturate(max(incidentCosine, EPSILON_DOT_CLAMP) * material.Thickness + (1.0 - material.Thickness)) * 0.5;
 				float subsurface = lerp(backScatter, 1, forwardScatter) * (1.0 - material.Thickness);
 				float3 transmissionKD = 1.0f - saturate(SpecularDirectionalAlbedo(material.F0, material.Roughness, saturate(abs(NdotV))));
 				lightingOutput.transmission += material.SubsurfaceColor * subsurface * softLightColor * BRDF::Diffuse_Lambert() * transmissionKD;
@@ -409,16 +408,14 @@ namespace PBR
 #	endif
 				if ((PBRFlags & Flags::TwoLayer) != 0)
 			{
-				float coatNdotL = specularNdotL;
+				float coatNdotL = incidentCosine;
 				float coatNdotV = saturate(abs(NdotV) + EPSILON_DOT_CLAMP);
-				float coatDiffuseCosine = LightDisk::DiffuseCosine(NdotL, context.lightDisk);
 				float coatNdotH = NdotH;
 				float coatVdotH = VdotH;
 				[branch] if ((PBRFlags & Flags::CoatNormal) != 0)
 				{
-					coatDiffuseCosine = LightDisk::DiffuseCosine(dot(coatN, coatL), context.lightDisk);
 					const float3 coatH = normalize(coatV + coatL);
-					coatNdotL = saturate(dot(coatN, coatL));
+					coatNdotL = LightDisk::DiffuseCosine(dot(coatN, coatL), context.lightDisk);
 					coatNdotV = saturate(abs(dot(coatN, coatV)) + EPSILON_DOT_CLAMP);
 					coatNdotH = saturate(dot(coatN, coatH));
 					coatVdotH = saturate(dot(coatV, coatH));
@@ -433,7 +430,7 @@ namespace PBR
 				lightingOutput.diffuse *= layerAttenuation;
 				lightingOutput.specular *= layerAttenuation;
 
-				lightingOutput.coatDiffuse += context.coatLightColor * max(coatDiffuseCosine, EPSILON_DOT_CLAMP) * BRDF::Diffuse_Lambert();
+				lightingOutput.coatDiffuse += context.coatLightColor * max(coatNdotL, EPSILON_DOT_CLAMP) * BRDF::Diffuse_Lambert();
 				lightingOutput.specular += coatFr * context.coatLightColor * coatNdotL * material.CoatStrength;
 			}
 

@@ -184,7 +184,7 @@ namespace Raindrop
 	float3 ShadeDrop(NearDrop drop, float3 lightColor, float3 L, float2 disk = float2(0.0, 1.0), float transmissionScale = 1.0)
 	{
 		float3 H = (drop.view + L) * rsqrt(max(dot(drop.view + L, drop.view + L), HalfVectorEpsilon));
-		float NdotL = saturate(dot(drop.normal, L));
+		float NdotL = LightDisk::DiffuseCosine(dot(drop.normal, L), disk);
 		float NdotV = saturate(dot(drop.normal, drop.view));
 		float NdotH = saturate(dot(drop.normal, H));
 		float VdotH = saturate(dot(drop.view, H));
