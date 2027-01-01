@@ -13,6 +13,7 @@
 #include "IlluminationPipeline.h"
 #include "IlluminationShore.h"
 #include "NativePipelineStartup.h"
+#include "NativeSession.h"
 #include "NativeShaders.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -147,6 +148,10 @@ DX12Native::RendererMode DX12Control::GetActiveMode() const
 
 bool DX12Control::HasAnyPendingRestart() const
 {
+#ifdef OS_NATIVE_RENDERER
+	if (OSNative::Pending())
+		return true;
+#endif
 	return globals::state && GetSelectedMode() != GetActiveMode();
 }
 
@@ -195,10 +200,25 @@ void DX12Control::DrawSimpleSettings()
 	const char* modes[] = {
 		T("menu.dx12.master.mode_off", "Off"),
 		T("menu.dx12.master.mode_rt_shadows", "RT Shadows"),
-		T("menu.dx12.master.mode_raytraced_illumination", "Raytraced Illumination")
+		T("menu.dx12.master.mode_raytraced_illumination", "Raytraced Illumination"),
+#ifdef OS_NATIVE_RENDERER
+		T("menu.dx12.master.mode_native", "Native Renderer (next launch)"),
+#endif
 	};
 	int selected = static_cast<int>(GetSelectedMode());
-	if (ImGui::Combo(T("menu.dx12.master.mode", "DX12 Mode"), &selected, modes, IM_ARRAYSIZE(modes))) {
+	int modeCount = IM_ARRAYSIZE(modes);
+#ifdef OS_NATIVE_RENDERER
+	constexpr int native = IM_ARRAYSIZE(modes) - 1;
+	if (globals::game::isVR)
+		--modeCount;
+	else if (OSNative::Pending())
+		selected = native;
+#endif
+	if (ImGui::Combo(T("menu.dx12.master.mode", "DX12 Mode"), &selected, modes, modeCount)) {
+#ifdef OS_NATIVE_RENDERER
+		if (!OSNative::Queue(selected == native) || selected == native)
+			return;
+#endif
 		const auto requested = static_cast<RendererMode>(selected);
 		const auto previous = GetPreferredMode();
 		const auto preferred = requested == RendererMode::Off ? previous : requested;
@@ -212,6 +232,12 @@ void DX12Control::DrawSimpleSettings()
 			SetPreferredMode(previous);
 	}
 	ImGui::TextDisabled(T("menu.dx12.master.active_mode", "Current session: %s"), modes[static_cast<int>(GetActiveMode())]);
+#ifdef OS_NATIVE_RENDERER
+	if (OSNative::Pending())
+		ImGui::TextWrapped("%s", T("menu.dx12.master.native_summary", "Restart to use the independent DX12 viewer for one session. Your previous renderer returns on the following launch."));
+	if (OSNative::QueueFailed())
+		ImGui::TextWrapped("%s", T("menu.dx12.master.native_error", "Could not change the next launch. Check the viewer installation, write access and OpenShaders.log."));
+#endif
 	if (HasAnyPendingRestart())
 		ImGui::TextDisabled(T("menu.dx12.master.restart_boot_state", "Restart the game to apply this mode. The current renderer stays active until then."));
 	if (GetSelectedMode() == RendererMode::RaytracedIllumination)

@@ -1,0 +1,438 @@
+diff --git a/shaders/World.hlsl b/shaders/World.hlsl
+--- a/shaders/World.hlsl
++++ b/shaders/World.hlsl
+@@ -925,11 +925,17 @@
+             material += weight * packed;
+             reflection += weight;
+         }
++        else if (authored & (1u << layer))
++        {
++            // A pending packed map uses the same dielectric fallback as opaque PBR.
++            float roughness = clamp(.6 * ((aux >> 24) / 31.0),.045,1.0);
++            material += weight * float4(roughness,0,1,(profile & 127u) / 125.0);
++            reflection += weight;
++        }
+         else
+         {
+             float gloss = (normalOnly & (1u << layer)) ? 0 : saturate(texel.a);
+-            float roughness = authored ? max(.045,1-gloss) : s.roughness;
+-            material += weight * float4(roughness,0,1,s.specular * gloss);
++            material += weight * float4(s.roughness,0,1,s.specular * gloss);
+             if (s.specular > 0) reflection += weight * gloss;
+         }
+         if (profile & 128u)
+diff --git a/src/CharacterMaterials.h b/src/CharacterMaterials.h
+--- a/src/CharacterMaterials.h
++++ b/src/CharacterMaterials.h
+@@ -33,6 +33,9 @@
+     if (p.controlsInput==SkinProfile::Input::Companion) set.skin |= companionControls;
+     if (p.wetInput==SkinProfile::Input::Companion) set.skin |= companionWet;
+     set.files[2] = p.controls;
++    // Keep an explicit head/body binding ahead of the optional companion.
++    if (set.files[3].empty() && p.transmissionEnabled && p.transmission>0)
++        set.files[3] = p.thickness;
+     set.files[8] = p.detailEnabled && p.detailStrength!=0 ? p.detail : "";
+     set.files[11] = p.wetResponse>0 ? p.wet : "";
+     const auto pack = [](float x,float y,float z,float w) {
+diff --git a/src/MaterialTextures.cpp b/src/MaterialTextures.cpp
+--- a/src/MaterialTextures.cpp
++++ b/src/MaterialTextures.cpp
+@@ -124,38 +124,76 @@
+     return parse(std::move(s.bytes), role == 0 || role >= 4);
+ }
+ 
+-// Legacy head overlays can be packed BGR24 at every mip, including
+-// the final 3-byte texel. D3D12 has no 24-bit RGB texture format.
+-// Validate the whole chain before expanding any rows on the worker.
+-void expandRGB24(SurfaceImage& image, bool bgr)
++// Validate packed or DWORD-padded rows for every mip before expanding
++// legacy character, decal and terrain textures on the loading thread.
++template<unsigned stride, class Decode>
++void expandPacked(SurfaceImage& image, bool alpha, Decode decode)
+ {
+     size_t packed = 0, aligned = 0;
+     for (UINT mip=0; mip<image.levels; ++mip) {
+         const size_t width = std::max(1u,image.width >> mip);
+         const size_t height = std::max(1u,image.height >> mip);
+-        packed += width*3*height;
+-        aligned += ((width*3+3) & ~size_t{3})*height;
++        packed += width*stride*height;
++        aligned += ((width*stride+3) & ~size_t{3})*height;
+     }
+     const size_t bytes = image.bytes.size()-image.skip;
+-    dds::require((bytes==packed || bytes==aligned) && packed/3 <= dds::maxBytes/4);
+-    Bytes expanded(packed/3*4);
++    dds::require((bytes==packed || bytes==aligned) && packed/stride <= dds::maxBytes/4);
++    Bytes expanded(packed/stride*4);
+     const auto* src = image.bytes.data()+image.skip;
+     auto* out = expanded.data();
+     for (UINT mip=0; mip<image.levels; ++mip) {
+         const auto width = std::max(1u,image.width >> mip);
+         const auto height = std::max(1u,image.height >> mip);
+-        const auto pitch = bytes==packed ? width*3 : (width*3+3) & ~3u;
++        const auto pitch = bytes==packed ? width*stride : (width*stride+3) & ~3u;
+         for (UINT y=0; y<height; ++y,src+=pitch)
+-            for (UINT x=0; x<width; ++x,out+=4) {
+-                out[0] = src[x*3+(bgr ? 0 : 2)];
+-                out[1] = src[x*3+1];
+-                out[2] = src[x*3+(bgr ? 2 : 0)];
+-                out[3] = 255;
+-            }
+-    }
+-    image.format = DXGI_FORMAT_B8G8R8X8_UNORM;
++            for (UINT x=0; x<width; ++x,out+=4) decode(out,src+x*stride);
++    }
++    image.format = alpha ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_B8G8R8X8_UNORM;
+     image.bytes.swap(expanded);
+     image.skip = 0;
++}
++
++void expandRGB24(SurfaceImage& image, bool bgr)
++{
++    expandPacked<3>(image,false,[bgr](uint8_t* out,const uint8_t* src) {
++        out[0] = src[bgr ? 0 : 2];
++        out[1] = src[1];
++        out[2] = src[bgr ? 2 : 0];
++        out[3] = 255;
++    });
++}
++
++void expandRGB16(SurfaceImage& image, DXGI_FORMAT format, bool alpha)
++{
++    const bool rgb565 = format == DXGI_FORMAT_B5G6R5_UNORM;
++    const bool rgba4444 = format == DXGI_FORMAT_B4G4R4A4_UNORM;
++    dds::require(rgb565 || rgba4444 || format == DXGI_FORMAT_B5G5R5A1_UNORM);
++    const unsigned blue = rgba4444 ? 4u : 5u;
++    const unsigned green = rgb565 ? 6u : blue;
++    const unsigned red = blue;
++    expandPacked<2>(image,alpha,[=](uint8_t* out,const uint8_t* src) {
++        const auto channel = [](unsigned value, unsigned bits) {
++            const auto mask = (1u<<bits)-1;
++            return static_cast<uint8_t>(((value&mask)*255 + mask/2)/mask);
++        };
++        const unsigned pixel = src[0] | (unsigned(src[1])<<8);
++        out[0] = channel(pixel,blue);
++        out[1] = channel(pixel>>blue,green);
++        out[2] = channel(pixel>>(blue+green),red);
++        out[3] = alpha ? channel(pixel>>(blue+green+red),rgba4444 ? 4u : 1u) : 255;
++    });
++}
++
++// Signed two-channel normals use the same GPU path as UNORM after biasing
++// the endpoint codes. Keep BC5 interpolation modes and index bits intact.
++void normalizeSignedXY(SurfaceImage& image, bool compressed)
++{
++    dds::require(!compressed || (image.bytes.size()-image.skip)%16 == 0);
++    for (size_t i=image.skip; i+1<image.bytes.size(); i+=compressed ? 8u : 2u) {
++        image.bytes[i] ^= 0x80;
++        image.bytes[i+1] ^= 0x80;
++    }
++    image.format = compressed ? DXGI_FORMAT_BC5_UNORM : DXGI_FORMAT_R8G8_UNORM;
+ }
+ 
+ SurfaceImage parse(Bytes bytes, bool color)
+@@ -186,7 +224,12 @@
+             if (word(132) != 3 || (word(136) & 4u) || word(140) != 1 || length < 148)
+                 throw std::runtime_error("DDS arrays, volumes and cubes are not preview maps");
+             s.skip = 148;
+-            s.format = typedFormat(word(128), color);
++            s.format = static_cast<DXGI_FORMAT>(word(128));
++            if (s.format==DXGI_FORMAT_B5G6R5_UNORM || s.format==DXGI_FORMAT_B5G5R5A1_UNORM ||
++                s.format==DXGI_FORMAT_B4G4R4A4_UNORM)
++                expandRGB16(s,s.format,s.format!=DXGI_FORMAT_B5G6R5_UNORM);
++            else if (s.format==DXGI_FORMAT_BC5_SNORM || s.format==DXGI_FORMAT_R8G8_SNORM)
++                normalizeSignedXY(s,s.format==DXGI_FORMAT_BC5_SNORM);
+             break;
+         case tag('D','X','T','1'): s.format = DXGI_FORMAT_BC1_UNORM; break;
+         case tag('D','X','T','3'): s.format = DXGI_FORMAT_BC2_UNORM; break;
+@@ -196,8 +239,17 @@
+         case tag('B','C','4','S'): s.format = DXGI_FORMAT_BC4_SNORM; break;
+         case tag('A','T','I','2'):
+         case tag('B','C','5','U'): s.format = DXGI_FORMAT_BC5_UNORM; break;
++        case tag('B','C','5','S'): normalizeSignedXY(s,true); break;
+         default: throw std::runtime_error("Unsupported DDS FourCC");
+         }
++    } else if ((flags & 0x40u) && word(88)==16) {
++        if (word(92)==0xf800 && word(96)==0x7e0 && word(100)==31 && !word(104))
++            expandRGB16(s,DXGI_FORMAT_B5G6R5_UNORM,false);
++        else if (word(92)==0x7c00 && word(96)==0x3e0 && word(100)==31 && (!word(104) || word(104)==0x8000))
++            expandRGB16(s,DXGI_FORMAT_B5G5R5A1_UNORM,word(104)!=0);
++        else if (word(92)==0xf00 && word(96)==0xf0 && word(100)==15 && (!word(104) || word(104)==0xf000))
++            expandRGB16(s,DXGI_FORMAT_B4G4R4A4_UNORM,word(104)!=0);
++        else throw std::runtime_error("Unsupported 16-bit DDS channel masks");
+     } else if ((flags & 0x41u)==0x40u && word(88)==24 && word(96)==0xff00u && !word(104)) {
+         const bool bgr = word(92)==0xff0000u && word(100)==0xffu;
+         dds::require(bgr || (word(92)==0xffu && word(100)==0xff0000u));
+@@ -552,8 +604,8 @@
+     const bool pbr = authored || !packed.empty();
+     // Unmarked surfaces may supply a response-only DDS. Keep their ordinary
+     // glow and height slots and never promote an arbitrary environment mask.
+-    const auto response = !pbr && !terrain && source.feature<=3 ? path(5) : std::string{};
+-    const bool responseOnly = response.ends_with("_rmaos.dds") && (source.feature!=1 || path(2).empty());
++    const auto response = !pbr && !terrain && (source.feature<=3 || source.feature==7) ? path(5) : std::string{};
++    const bool responseOnly = response.ends_with("_rmaos.dds");
+     const bool complex = !pbr && !responseOnly && (source.feature == 1 || source.feature == 11);
+     const bool model = !set.landscape && (source.flags & modelNormals) != 0;
+     Family family = Family::Legacy;
+@@ -577,6 +629,10 @@
+         else if (complex || source.feature == 16) names[2] = path(2);
+         if (complex) {
+             family = Family::Complex;
++            if (names[2].empty()) {
++                const auto mask = path(5);
++                if (mask.ends_with("_m.dds") || mask.ends_with("_em.dds")) names[2] = mask;
++            }
+             if (!names[2].empty()) height = -.025f; // displacement in the environment mask alpha channel
+         }
+         if (source.feature == 3 || source.feature == 7) names[3] = path(4);
+@@ -1351,7 +1407,7 @@
+                 next.image.levels==UINT(std::bit_width(std::max(next.image.width,next.image.height)));
+             if (alphaHeight[next.index] || linear==DXGI_FORMAT_BC1_UNORM)
+                 skinMaps[next.index] = SkinMap::RGB;
+-            else if (linear==DXGI_FORMAT_BC5_UNORM)
++            else if (linear==DXGI_FORMAT_BC5_UNORM || linear==DXGI_FORMAT_R8G8_UNORM)
+                 skinMaps[next.index] = SkinMap::NormalOnly;
+             else if (linear==DXGI_FORMAT_B8G8R8X8_UNORM)
+                 skinMaps[next.index] = SkinMap::LegacyRGB;
+@@ -1509,6 +1565,13 @@
+         return source;
+     }
+     for (UINT role = 0; role < 4; ++role) source.maps[role] = index(role, role);
++    if (source.maps[1]>1 && live_) {
++        const auto type = live_->skinMaps[source.maps[1]];
++        // Model-space FaceGen normals need three signed axes. An XY or
++        // scalar fallback would invent a negative third axis on skinned hits.
++        if (type==Live::SkinMap::Height ||
++            (type==Live::SkinMap::NormalOnly && (source.detail[2] & 4u))) source.maps[1]=1;
++    }
+     source.detail[0] = index(4, 4);
+     if (source.extra.x != float(Family::TruePBR) && !(source.detail[2] & 64u)) source.detail[3] = index(5, 0);
+     uint32_t wetTile = 0;
+diff --git a/src/MaterialTextures.h b/src/MaterialTextures.h
+--- a/src/MaterialTextures.h
++++ b/src/MaterialTextures.h
+@@ -55,7 +55,7 @@
+     bool enabled=true, legacyTextures=true;
+     enum class Input : uint8_t { Unset, Named, Companion };
+     Input controlsInput{}, wetInput{};
+-    std::string controls, wet, detail;
++    std::string controls, wet, detail, thickness;
+ };
+ Material bindMaterial(Scene& scene, const native::Material& source, const LandProfiles* terrainProfiles = nullptr,
+                       const ProjectionProfile* projection = nullptr, uint32_t surfaceRole = 0,
+diff --git a/src/PbrDefinitions.h b/src/PbrDefinitions.h
+--- a/src/PbrDefinitions.h
++++ b/src/PbrDefinitions.h
+@@ -19,14 +19,8 @@
+     explicit PbrDefinitions(const dds::Path& dataRoot)
+     {
+         try {
+-            std::error_code ec;
+             if (dataRoot.empty()) return;
+-            directory_ = dataRoot;
+-            if (!std::filesystem::is_directory(dataRoot / "PBRTextureSets",ec) &&
+-                !std::filesystem::is_directory(dataRoot / "PBRMaterialObjects",ec)) return;
+-            dds::File root(dataRoot,true);
+-            if (!root) return;
+-            prefix_ = root.name() + L"\\";
++            catalog_ = dds::Catalog::acquire(dataRoot);
+             winrt::init_apartment(winrt::apartment_type::multi_threaded);
+             // A second source can start after the previous reader's last
+             // apartment has ended. Keep the factory local to this lifetime.
+@@ -86,6 +80,9 @@
+         } else if (!(m.flags & (1ull << 59))) {
+             if (p.thinSurface || p.foliage) m.flags |= 1ull << 53;
+             if (p.foliage) m.flags |= 1ull << 62;
++            // Typed TXST layers can be active on meshes with no corresponding NIF bits.
++            if (p.scatter[3] > 0) m.flags |= 1ull << 58;
++            if (p.fuzz[3] > 0) m.flags |= 1ull << 57;
+             std::copy_n(p.scatter.begin(),3,m.specularColor);
+             m.rolloff = p.scatter[3];
+             std::copy_n(p.fuzz.begin(),4,m.layer);
+@@ -126,15 +123,16 @@
+     std::unique_ptr<LandProfiles> terrain(const native::Material& m)
+     {
+         std::unique_ptr<LandProfiles> result;
+-        if (!parser_ || m.blend || m.feature != native::landscapeFeature ||
++        if (m.blend || m.feature != native::landscapeFeature ||
+             !(m.options & native::landscapeSetMask)) return result;
+         native::TerrainBinding tile;
+         for (uint32_t i = 0; i < native::landscapeLayers; ++i) {
+             if (!m.terrainBinding(i,tile)) continue;
+-            const auto* p = lookup(tile.editor);
+-            if (!p) continue;
++            const auto* p = parser_ ? lookup(tile.editor) : nullptr;
++            if (!p && !dds::key(tile.properties).ends_with("_rmaos.dds")) continue;
+             if (!result) result = std::make_unique<LandProfiles>();
+-            result->tile[i] = {p->roughness,p->specular,p->displacement,p->glints,true};
++            if (p) result->tile[i] = {p->roughness,p->specular,p->displacement,p->glints,true};
++            else result->tile[i].active = true;
+         }
+         return result;
+     }
+@@ -165,13 +163,9 @@
+     std::optional<Definition> load(std::string_view id, bool projection)
+     {
+         try {
+-            const std::wstring folder = projection ? L"PBRMaterialObjects" : L"PBRTextureSets";
+-            dds::File file(directory_ / folder / (std::string(id) + ".json"));
+-            if (!file) return {};
+-            const auto size = file.sizeUnder(prefix_ + folder + L"\\");
+-            if (!size || size > (64u << 10) || size > remaining_) return {};
+-            remaining_ -= size;
+-            const auto bytes = file.read(0,size_t(size));
++            const auto bytes = catalog_->pbrMaterial(id,projection,static_cast<size_t>(remaining_));
++            if (bytes.empty()) return {};
++            remaining_ -= bytes.size();
+             std::string_view json(reinterpret_cast<const char*>(bytes.data()),bytes.size());
+             if (json.starts_with("\xef\xbb\xbf")) json.remove_prefix(3);
+             if (json.find('\0') != json.npos) return {};
+@@ -245,8 +239,7 @@
+     }
+ 
+     winrt::Windows::Data::Json::IJsonObjectStatics parser_{nullptr};
+-    dds::Path directory_;
+-    std::wstring prefix_;
++    std::shared_ptr<dds::Catalog> catalog_;
+     std::unordered_map<std::string,std::optional<Definition>> cache_;
+     uint64_t remaining_ = 16u << 20;
+ };
+diff --git a/src/SkinProfiles.h b/src/SkinProfiles.h
+--- a/src/SkinProfiles.h
++++ b/src/SkinProfiles.h
+@@ -106,7 +106,7 @@
+     BaselineMaterials materials_;
+     BaselineEffects effects_;
+     struct Siblings {
+-        std::string controls, wet;
++        std::string controls, wet, thickness;
+         std::unordered_map<const SkinProfile*,Profile> selected;
+     };
+     std::unordered_map<std::string,Siblings> siblings_;
+@@ -499,6 +499,7 @@
+         };
+         candidates.controls = available(stem+"_rfaos.dds");
+         candidates.wet = available(stem+"_wet.dds");
++        candidates.thickness = available(stem+"_sk.dds");
+         return &candidates;
+     }
+ 
+@@ -508,10 +509,11 @@
+         using Input = SkinProfile::Input;
+         const bool controls = profile->controlsInput==Input::Unset && !files->controls.empty();
+         const bool wet = profile->wetInput==Input::Unset && !files->wet.empty();
+-        if (!controls && !wet) return profile;
++        if (!controls && !wet && files->thickness.empty()) return profile;
+         auto& cached = files->selected[profile.get()];
+         if (cached) return cached;
+         auto result = std::make_shared<SkinProfile>(*profile);
++        result->thickness = files->thickness;
+         if (controls) {
+             result->controls = files->controls;
+             result->controlsInput = Input::Companion;
+diff --git a/src/TextureArchive.h b/src/TextureArchive.h
+--- a/src/TextureArchive.h
++++ b/src/TextureArchive.h
+@@ -26,6 +26,8 @@
+ constexpr size_t maxRecords = 400000;
+ constexpr size_t maxSkinBytes = 64u<<10;
+ inline constexpr std::string_view skinSuffix = ".csskin.json";
++inline constexpr std::string_view pbrTextureSets = "pbrtexturesets";
++inline constexpr std::string_view pbrMaterialObjects = "pbrmaterialobjects";
+ 
+ inline void require(bool ok)
+ {
+@@ -225,6 +227,7 @@
+ 
+ class Catalog {
+     static constexpr size_t maxSkinRecords = 16384;
++    static constexpr size_t maxPbrRecords = 16384;
+     struct Member {
+         uint32_t archive, offset, length;
+         bool compressed, embedded;
+@@ -249,7 +252,7 @@
+         auto table = file.read(base, size);
+         Reader input{table}, records{input.take(folders * stride)};
+         Reader chunks{input.take(input.bytes.size() - nameBytes)};
+-        std::vector<std::pair<std::string, Member>> staged, materials;
++        std::vector<std::pair<std::string, Member>> staged, materials, profiles;
+         const auto archive = static_cast<uint32_t>(archives_.size());
+         size_t seen = 0;
+         for (size_t i = 0; i < folders; ++i) {
+@@ -261,6 +264,7 @@
+             require(offset == current || offset == current + nameBytes);
+             auto folder = lower(chunks.text(chunks.get<uint8_t>()));
+             const bool textures = folder == "textures" || folder.starts_with("textures\\");
++            const bool pbr = folder == pbrTextureSets || folder == pbrMaterialObjects;
+             if (textures) folder += '\\';
+             for (size_t j = 0; j < count; ++j) {
+                 require(++seen <= files);
+@@ -274,6 +278,14 @@
+                 require(end && end != input.bytes.data());
+                 const auto leaf = input.text(size_t(end - input.bytes.data()) + 1);
+                 const bool compressed = bool(flags & 4) != bool(packed & 0x40000000);
++                if (pbr && !pbrOverflow_ && profiles.size() <= maxPbrRecords &&
++                    leaf.size() > 5 && leaf.size() <= 255) {
++                    auto name = lower(leaf);
++                    if (name.ends_with(".json") && validPart(name))
++                        profiles.emplace_back(folder + "\\" + name, Member{
++                            archive, start, compressed && version != 105 ? 0u : length,
++                            compressed, bool(flags & 0x100)});
++                }
+                 if (!textures) continue;
+                 // Index only the exact companion of a valid texture key.
+                 // Keep invalid payloads as winners so they cannot unmask
+@@ -298,6 +310,13 @@
+         require(seen == files && chunks.bytes.empty() && input.bytes.empty() &&
+             entries_.size() + staged.size() <= maxRecords);
+         archives_.push_back(path);
++        // A malformed or oversized profile pack must not hide DDS resources.
++        if (pbr_.size()+profiles.size()>maxPbrRecords) {
++            pbrOverflow_ = true;
++            pbr_.clear();
++        } else {
++            for (auto& [name, member] : profiles) pbr_.insert_or_assign(std::move(name),member);
++        }
+         if (skins_.size()+materials.size()>maxSkinRecords) {
+             // A pathological profile pack must not evict ordinary DDS
+             // entries, or reveal a partially indexed lower-priority pack.
+@@ -343,8 +362,8 @@
+     Path root_;
+     std::wstring prefix_;
+     std::once_flag indexed_;
+-    bool skinOverflow_{};
+-    std::unordered_map<std::string, Member> entries_, skins_;
++    bool skinOverflow_{}, pbrOverflow_{};
++    std::unordered_map<std::string, Member> entries_, skins_, pbr_;
+     std::vector<Path> archives_;
+ 
+     void ensureIndex()
+@@ -388,6 +407,28 @@
+         return current;
+     }
+ 
++    Bytes pbrMaterial(std::string_view editor, bool projected, size_t remaining)
++    {
++        constexpr size_t maxProfile = 64u << 10;
++        auto name = lower(editor);
++        require(name.size()<=250 && validPart(name) && remaining);
++        const auto limit = std::min(maxProfile,remaining);
++        const std::string folder(projected ? pbrMaterialObjects : pbrTextureSets);
++        const auto path = folder + "\\" + name + ".json";
++        File loose(root_/path);
++        if (loose) {
++            const auto size = loose.sizeUnder(prefix_+std::wstring(folder.begin(),folder.end())+L"\\");
++            require(size && size<=limit);
++            return loose.read(0,static_cast<size_t>(size));
++        }
++        const auto error = GetLastError();
++        require(error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND);
++        ensureIndex();
++        const auto found = pbr_.find(path);
++        if (found==pbr_.end()) return {};
++        return readMember(found->second,1,limit,2*maxProfile+256);
++    }
++
+     Bytes skinMaterial(const std::string& image, size_t remaining)
+     {
+         require(!image.empty() && key(image)==image && remaining);

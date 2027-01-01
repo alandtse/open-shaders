@@ -1,0 +1,370 @@
+diff --git a/src/Renderer.cpp b/src/Renderer.cpp
+--- a/src/Renderer.cpp
++++ b/src/Renderer.cpp
+@@ -219,7 +219,9 @@
+ constexpr UINT kTemporalUav = kFlowUav + 1;
+ constexpr UINT kScaledSrv = kTemporalUav + 4;
+ constexpr UINT kLightingUav = kScaledSrv + 1;
+-constexpr UINT kLightingViews = 17; // u8..23 plus the denoised GI result at t22.
++constexpr UINT kPrimaryView = 16; // u8..23 precede u29 and the denoised GI result at t22.
++constexpr UINT kLightingViews = kPrimaryView + 2;
++constexpr UINT kPrimaryStride = 8 * sizeof(UINT);
+ // Pair the LUT with either exposure SRV. Automatic and manual exposure
+ // share the same root table and never modify descriptors mid-frame.
+ constexpr UINT kAutoGrade = kLightingUav + kFrames * kLightingViews;
+@@ -252,7 +254,7 @@
+ // references to the renderer cross the worker boundary. Acquire the finished
+ // prefix once, without waiting even if the driver is still creating a buffer.
+ struct StartupTargets {
+-    enum : UINT { Color, Guide, Depth, Bloom, Signals=Bloom+kBloomCount, FirstHistory, LastHistory, Count };
++    enum : UINT { Color, Guide, Depth, Primary, Bloom, Signals=Bloom+kBloomCount, FirstHistory, LastHistory, Count };
+     static constexpr UINT64 limit = 224ull<<20, reserve = 512ull<<20;
+     std::array<Resource,Count> objects;
+     std::atomic<UINT> ready{};
+@@ -264,6 +266,7 @@
+     static D3D12_RESOURCE_DESC description(const Display& target, UINT i)
+     {
+         const auto w = target.internal(target.width), h = target.internal(target.height);
++        if (i==Primary) return bufferDescription(UINT64(w)*h*kPrimaryStride,kUav);
+         if (i>=Signals) return bufferDescription(UINT64(w)*h*(i==Signals ? kSignalStride : kHistoryStride),kUav);
+         D3D12_RESOURCE_DESC tex{};
+         tex.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+@@ -363,6 +366,8 @@
+     UINT firstVertex, firstIndex, history, skinned;
+     Material material;
+     XMFLOAT3X4 previous;
++    std::array<UINT,4> owner{}; // Placement identity, mesh and source instance within the current generation.
++    XMFLOAT4 uvTransform{1,1,0,0};
+ };
+ struct FramePacket {
+     Frame current;
+@@ -554,7 +559,7 @@
+ };
+ static_assert(sizeof(Influence) == 20);
+ static_assert(sizeof(Vertex) == 32 && offsetof(Vertex, position) == 0);
+-static_assert(sizeof(Frame) == 128 && sizeof(InstanceData) == 192 && sizeof(EffectData) == 48);
++static_assert(sizeof(Frame) == 128 && sizeof(InstanceData) == 224 && sizeof(EffectData) == 48);
+ 
+ struct Geometry {
+     UINT firstVertex{}, firstIndex{}, vertexCount{}, indexCount{};
+@@ -676,7 +681,8 @@
+         { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 35, 0, 0 },
+         { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 36, 0, 0 },
+         { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 28, 0, 0 },
+-        { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kLightingViews-1, 8, 0, 0 },
++        { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kPrimaryView, 8, 0, 0 },
++        { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 29, 0, kPrimaryView },
+         { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 22, 0, kLightingViews-1 }
+     };
+     D3D12_ROOT_PARAMETER params[RootCount]{};
+@@ -708,10 +714,10 @@
+                             MeterOutput, BloomOutput, VolumeInput, VolumeOutput,
+                             ReceiverInput, MeshLightInput, MeshLightOutput, LightingTable };
+     static_assert(2+2+7+4+2+6+2+2+kPostWords+std::size(tables) <= 64);
+-    static_assert(std::size(tables)+1 == std::size(ranges));
++    static_assert(std::size(tables)+2 == std::size(ranges));
+     for (size_t i = 0; i < std::size(tables); ++i) {
+         params[tables[i]].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+-        params[tables[i]].DescriptorTable = { tables[i]==LightingTable ? 2u : 1u, &ranges[i] };
++        params[tables[i]].DescriptorTable = { tables[i]==LightingTable ? 3u : 1u, &ranges[i] };
+     }
+     D3D12_ROOT_SIGNATURE_DESC desc{};
+     desc.NumParameters = RootCount;
+@@ -1004,7 +1010,7 @@
+     UINT width = 0, height = 0;
+     std::array<Slot, kFrames> slots;
+     std::array<Resource, kFrames> backBuffers;
+-    Resource hdr, guide, depth, meshReceiver, meshLight;
++    Resource hdr, guide, primarySurface, depth, meshReceiver, meshLight;
+     Resource colorLut, lutUpload;
+     D3D12_PLACED_SUBRESOURCE_FOOTPRINT lutLayout{};
+     Resource vertices, indices, weights, landWeights, colors, tlas, scratch;
+@@ -1496,6 +1502,8 @@
+         guide = sceneResource(StartupTargets::Guide);
+         device->CreateShaderResourceView(guide.Get(), nullptr, cpu(views, viewStep, kGuideSrv));
+         device->CreateUnorderedAccessView(guide.Get(), nullptr, nullptr, cpu(views, viewStep, kGuideUav));
++        primarySurface = sceneResource(StartupTargets::Primary);
++        primarySurface->SetName(L"NativeRenderer::PrimarySurface");
+         // Match the display extent even when built-in scaling or FSR
+         // changes the scene resolution. Reuse resources on menu return.
+         const auto postViews = [&](const Resource& target, UINT srv) {
+@@ -1597,6 +1605,7 @@
+         if (!resized && !scale) return;
+         hdr.Reset();
+         guide.Reset();
++        primarySurface.Reset();
+         depth.Reset();
+         if (resized) resizeOutput(scRGB);
+         makeTargets();
+@@ -2452,7 +2461,8 @@
+                 } else if (data.material.detail[2]&16u) cacheReset = true;
+             }
+             data = {geo.poseBase, geo.firstIndex, 0,
+-                    geo.skinned() ? geo.firstVertex + 1 : 0, material, {}};
++                    geo.skinned() ? geo.firstVertex + 1 : 0, material, {},
++                    {UINT(source.identity), UINT(source.identity >> 32), source.mesh, sourceIndex}, source.uvTransform};
+             const auto* old = &desc;
+             if (priorIds[i] != source.identity) {
+                 const auto match = moved.find(source.identity);
+@@ -3119,6 +3129,7 @@
+             view.Buffer.NumElements = std::max(1u,count);
+             device->CreateUnorderedAccessView(resource.Get(),nullptr,&view,cpu(views,viewStep,first+index));
+         };
++        bind(kPrimaryView,primarySurface,kPrimaryStride,width*height);
+         bind(0,rawLighting,kSignalStride,lightingPixels);
+         bind(1,lightHistory[(phase+1)&1],kHistoryStride,lightingPixels);
+         bind(2,lightHistory[phase&1],kHistoryStride,lightingPixels);
+@@ -3637,7 +3648,9 @@
+             transition(list.Get(), history, D3D12_RESOURCE_STATE_COPY_DEST, kRead);
+             state = D3D12_RESOURCE_STATE_COPY_SOURCE;
+         }
+-        if (!midpoint || scaled) validHistory = !menuPass && (filtering || (scaled && fx.active()) || bool(history));
++        // Native motion also consumes prior poses when both reconstruction and FSR are off.
++        if (!midpoint || scaled)
++            validHistory = !menuPass && (filtering || (scaled && fx.active()) || bool(history) || (!capture && !fx.active()));
+         transition(list.Get(), source, state, capture ? D3D12_RESOURCE_STATE_COMMON : kWrite);
+         return midpoint;
+     }
+@@ -3833,6 +3846,7 @@
+             list->SetComputeRootDescriptorTable(VolumeInput,gpu(views,viewStep,kVolumeSrv));
+             list->SetPipelineState(frame.water ? traceWater.Get() : trace.Get());
+             dispatchRays((width + 7) / 8, (height + 7) / 8, 1);
++            orderUav(list.Get(),primarySurface.Get());
+             if (filtering) {
+                 orderUav(list.Get(),rawLighting.Get());
+                 if (radiance[0]) for (const auto& table : radiance) orderUav(list.Get(),table.Get());
+@@ -3846,6 +3860,7 @@
+                 list->SetPipelineState(reconstruction.Get());
+                 list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+                 if (stats.active && rays.showNeuralSamples) orderUav(list.Get(),neural->buffer(5));
++                orderUav(list.Get(),primarySurface.Get());
+                 orderUav(list.Get(),rawLighting.Get());
+                 for (const auto& h : lightHistory) orderUav(list.Get(),h.Get());
+                 if (radiance[0]) for (const auto& table : radiance) orderUav(list.Get(),table.Get());
+diff --git a/shaders/World.hlsl b/shaders/World.hlsl
+--- a/shaders/World.hlsl
++++ b/shaders/World.hlsl
+@@ -85,6 +85,8 @@
+     uint4 features; // material features, two optional SRVs, emission tint
+     float4 layer, params;
+     row_major float3x4 lastWorld;
++    uint4 owner; // Stable placement (low/high), mesh, source instance.
++    float4 uvTransform;
+ };
+ 
+ struct EffectData
+@@ -471,7 +473,7 @@
+     hit.position = origin + direction * hit.distance;
+     hit.local = a.position * w.x + b.position * w.y + c.position * w.z;
+     hit.previousLocal = hit.local;
+-    if (traveled == 0 && instance.ranges.z > 1 && (temporal.z != 0 || (rtControl.w & 4u)))
++    if (cameraRay && instance.ranges.z > 1)
+     {
+         uint3 priorIDs = ids - instance.ranges.x + (instance.ranges.z - 2u);
+         // Rigid deformations keep both poses in the vertex arena.
+@@ -1184,6 +1186,7 @@
+         // The middle third receives an actual half-alpha draw over linear 0.2.
+         // The right third is an independent 0.6 reference.
+         float gray = (pixel.x + 0.5) < settings.z * (2.0 / 3.0) ? 0.2 : 0.6;
++        StoreEmptyPrimary(pixel,0);
+         OutputColor[pixel] = float4(gray, gray, gray, 1);
+         OutputDepth[pixel] = 0.0;
+         if (temporal.z != 0)
+@@ -1204,7 +1207,7 @@
+     bool shoreEdge = false;
+     if (inside && WaterEnabled)
+         priorRise = LiftShore(hit,direction,forwardNear.w/viewCos,settings.x/viewCos,
+-                              temporal.z!=0 || LightingOption(4u),shoreEdge);
++                              true,shoreEdge);
+     ShadowPair pair = (ShadowPair)0;
+     if (LightingOption(32768u))
+         pair = ShareVisibility(pixel,hit,hit.distance*viewCos,inside);
+@@ -1220,12 +1223,12 @@
+     float priorDepth = 0;
+     bool moving = false;
+     float reactive = 0;
+-    if (temporal.z != 0 || LightingOption(4u))
++    if (temporal.w == 0)
+     {
+         // Reproject the same local surface, including moving rigid objects.
+         // Sky pixels see rotation only. Both projections exclude camera jitter.
+         float3 prior = direction;
+-        bool reject = temporal.w != 0;
++        bool reject = false;
+         if (hit.distance >= 0)
+         {
+             InstanceData instance = Instances[hit.id];
+@@ -1249,6 +1252,7 @@
+         }
+         else reactive = 1;
+     }
++    else reactive = 1;
+     float3 radiance = DisplaySignal(hit,direction,(uint)lightColor.w,pixel,priorDepth,motion,moving,pair);
+     if (!LightingOption(4u)) OutputColor[pixel] = float4(clamp(radiance,0.0,65504.0),1.0);
+     if (temporal.z != 0)
+diff --git a/shaders/Illumination.hlsli b/shaders/Illumination.hlsli
+--- a/shaders/Illumination.hlsli
++++ b/shaders/Illumination.hlsli
+@@ -112,6 +112,51 @@
+     return float3(uint3(packed, packed >> bits, packed >> (2 * bits)) & ((1u << bits) - 1u)) * scale;
+ }
+ 
++// Full internal grid paired with OutputDepth. A miss cannot alias placement zero.
++struct PrimaryReceiver
++{
++    uint placement;    // DXR instance:24, back face:1, history valid:1; 0xffffffff marks sky.
++    uint primitive;
++    uint barycentrics; // UNORM16 pair
++    uint velocity;     // FP16 render-pixel displacement, current to previous
++    uint orientation;  // oct normal 8+8, roughness 8, material AO 8
++    uint baseMetal;    // sqrt(base RGB) and metallic UNORM8
++    uint emission;     // RGB9E5 before lighting and atmosphere
++    uint transmission; // RGB9E5 material scatter before lighting
++};
++RWStructuredBuffer<PrimaryReceiver> PrimaryGrid : register(u29);
++
++static const uint PrimaryInstanceMask = 0x00ffffffu;
++uint PrimaryInstance(uint index)
++{
++    return PrimaryGrid[index].placement & PrimaryInstanceMask;
++}
++
++void StoreEmptyPrimary(uint2 pixel, float2 motion)
++{
++    PrimaryReceiver receiver = (PrimaryReceiver)0;
++    receiver.placement = 0xffffffffu;
++    receiver.velocity = PackLightPair(motion);
++    PrimaryGrid[LightAddress(pixel)] = receiver;
++}
++
++void StorePrimary(uint2 pixel, uint placement, uint primitive, float2 bary, float2 motion, Surface s)
++{
++    PrimaryReceiver receiver;
++    receiver.placement = placement;
++    receiver.primitive = primitive;
++    uint2 uv = uint2(round(saturate(bary) * 65535));
++    receiver.barycentrics = uv.x | (min(uv.y,65535u-uv.x) << 16);
++    receiver.velocity = PackLightPair(motion);
++    uint2 rm = uint2(round(saturate(float2(s.roughness,s.occlusion)) * 255));
++    receiver.orientation = PackLightNormal(s.normal,8) | (rm.x << 16) | (rm.y << 24);
++    uint4 color = uint4(round(float4(sqrt(saturate(s.base)),saturate(s.metal)) * 255));
++    receiver.baseMetal = color.x | (color.y << 8) | (color.z << 16) | (color.w << 24);
++    receiver.emission = PackLightColor(s.emission,9);
++    receiver.transmission = PackLightColor(s.scatter,9);
++    PrimaryGrid[LightAddress(pixel)] = receiver;
++}
++
+ float3 LightAlbedo(RawLighting raw)
+ {
+     float3 c = float3(uint3(raw.albedo, raw.albedo >> 8, raw.albedo >> 16) & 255u) / 255.0;
+diff --git a/shaders/Lighting.hlsli b/shaders/Lighting.hlsli
+--- a/shaders/Lighting.hlsli
++++ b/shaders/Lighting.hlsli
+@@ -474,14 +474,17 @@
+     bool enhanced = LightingOption(4u);
+     if (hit.distance<0)
+     {
++        StoreEmptyPrimary(pixel,motion);
+         float3 color = mode==3 ? 1 : (mode==0 || mode==5 ? Sky(direction) : 0);
+         if (Underwater() && (mode==0 || mode==5)) color = Air(color,settings.x,direction);
+         if (enhanced) StoreLighting(pixel,0,0,0,0,-direction,0,color,0,0,0,1,0,1,false);
+         return color;
+     }
+-    if (mode==3) return log2(1+hit.distance)/log2(1+settings.x);
+     InstanceData data = Instances[hit.id];
+     Surface s = Resolve(hit,data,-direction,true,true);
++    uint placement = hit.id | (uint(hit.backFace) << 24) | (uint(priorZ>0) << 25);
++    StorePrimary(pixel,placement,hit.face,hit.bary,motion,s);
++    if (mode==3) return log2(1+hit.distance)/log2(1+settings.x);
+     if (mode==1) return s.base;
+     if (mode==2) return s.normal*.5+.5;
+     if (mode==4) return float3(s.roughness,s.metal,s.occlusion);
+diff --git a/shaders/Reconstruct.hlsl b/shaders/Reconstruct.hlsl
+--- a/shaders/Reconstruct.hlsl
++++ b/shaders/Reconstruct.hlsl
+@@ -84,6 +84,7 @@
+         if (proximity.x * proximity.y <= 0) continue;
+         RawLighting tap = RawLight[LightAddress(p)];
+         if (!(tap.flags & (RtGI << 4)) || !SameReceiver(tap,raw)) continue;
++        if (PrimaryInstance(LightAddress(p)) != PrimaryInstance(LightAddress(pixel))) continue;
+         float z = f16tof32(tap.depths & 65535u);
+         float cosine = dot(normal, UnpackLightNormal(tap.orientation, 8));
+         float weight = proximity.x * proximity.y * smoothstep(.8, 1.0, cosine) *
+@@ -296,6 +297,7 @@
+ // corner, a skipped checkerboard block can put its nearest tap three
+ // pixels away. Stage the wider border only for that combined schedule.
+ groupshared RawLighting Neighborhood[14 * 14];
++groupshared uint ReceiverKey[14 * 14]; // DXR instance:24, metallic:8
+ 
+ // Integral outside a disc for the normalized Burley kernel. Each ring
+ // receives exactly its share of the energy beyond the centre pixel.
+@@ -337,9 +339,8 @@
+ {
+     if (!skinMode.w) return centerLight;
+     float pitch = 2 * rightTan.w * viewZ / settings.w;
+-    // Decode the full 14-bit placement. Legacy skin reserves detail.z
+-    // bit 31 above the pore SRV and normal map encoding for beast races.
+-    uint id = ((raw.flags>>16)&8191u) | ((raw.orientation>>18)&8192u);
++    // The full placement index selects the actor's current skin profile.
++    uint id = ReceiverKey[center] & PrimaryInstanceMask;
+     uint profile = 1u - (Instances[id].detail.z >> 31);
+     bool burley = skinMode.x == 1;
+     float4 strength = skinStrength[profile], falloff = skinFalloff[profile];
+@@ -394,6 +395,7 @@
+             int2 p = int2(pixel) + axis;
+             axis = int2(-axis.y,axis.x);
+             if (any(p < 0) || any(p >= int2(settings.zw))) continue;
++            if (PrimaryInstance(LightAddress(uint2(p))) != id) continue;
+             RawLighting tap = RawLight[LightAddress(uint2(p))];
+             AddSkinTap(tap,raw,viewZ,normal,depthScale,stage,share,sum,weight);
+         }
+@@ -407,8 +409,9 @@
+         int2 axis = int2(1,diagonalRing);
+         [loop] for (int side = 0; side < 4; ++side)
+         {
+-            RawLighting tap = Neighborhood[center + axis.y * stride + axis.x];
+-            AddSkinTap(tap,raw,viewZ,normal,depthScale,stage,share,sum,weight);
++            int neighbor = center + axis.y * stride + axis.x;
++            if ((ReceiverKey[neighbor] & PrimaryInstanceMask) == id)
++                AddSkinTap(Neighborhood[neighbor],raw,viewZ,normal,depthScale,stage,share,sum,weight);
+             axis = int2(-axis.y,axis.x);
+         }
+     }
+@@ -426,8 +429,14 @@
+     {
+         int2 p = int2(group.xy * 8) + int2(i % side, i / side) - border;
+         RawLighting tap = (RawLighting)0;
+-        if (all(p >= 0) && all(p < int2(settings.zw)))
+-            tap = RawLight[LightAddress(uint2(p))];
++        uint key = PrimaryInstanceMask;
++        if (all(p >= 0) && all(p < int2(settings.zw)))
++        {
++            uint index = LightAddress(uint2(p));
++            tap = RawLight[index];
++            key = PrimaryInstance(index) | (PrimaryGrid[index].baseMetal & 0xff000000u);
++        }
++        ReceiverKey[i] = key;
+         Neighborhood[i] = tap;
+     }
+     GroupMemoryBarrierWithGroupSync();
+@@ -501,14 +510,19 @@
+         [loop] for (int x = -radius; x <= radius; ++x)
+         {
+             if (x == 0 && y == 0) continue;
+-            RawLighting tap = Neighborhood[center + y * side + x];
++            int neighbor = center + y * side + x;
++            RawLighting tap = Neighborhood[neighbor];
+             uint available = neighbors & tap.flags;
+             if (!available || !SameReceiver(tap,raw)) continue;
++            if ((ReceiverKey[center] ^ ReceiverKey[neighbor]) & PrimaryInstanceMask) continue;
+             float z = f16tof32(tap.depths & 65535u);
+             if (z <= 0) continue;
+             float cosine = dot(normal, UnpackLightNormal(tap.orientation, 8));
+             float glossGap = abs(LightRoughness(tap) - rough);
+             float4 w = GuideWeights(viewZ, z, cosine, glossGap) * SignalLanes(available);
++            // A single armor mesh may contain both leather and polished metal.
++            float metalGap = abs(float(ReceiverKey[center] >> 24) - float(ReceiverKey[neighbor] >> 24)) / 255.0;
++            w.w *= 1.0 - smoothstep(.15,.55,metalGap);
+             w *= strength / (1.0 + x*x + y*y);
+             if (abs(x) > 1 || abs(y) > 1) w.x = 0;
+             LightSignals input = RawSignals(tap);

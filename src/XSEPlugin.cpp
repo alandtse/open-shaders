@@ -1,6 +1,7 @@
 #include "BuildInfo.h"
 #include "Compatibility.h"
 #include "Deferred.h"
+#include "Features/DX12/NativeSession.h"
 #include "Features/Upscaling.h"
 #include "FrameAnnotations.h"
 #include "Globals.h"
@@ -68,6 +69,10 @@ SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* a_skse)
 	if (Plugin::BUILD_DESCRIBE != std::format("v{}", Util::GetFormattedVersion(Plugin::VERSION)))
 		logger::info("Build {}", Util::GetBuildLabel());
 	SKSE::AllocTrampoline(1 << 12);
+#ifdef OS_NATIVE_RENDERER
+	if (!REL::Module::IsVR() && OSNative::TryStart())
+		return true;
+#endif
 	return Load();
 }
 

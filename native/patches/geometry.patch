@@ -1,0 +1,576 @@
+diff --git a/adapter/NativeShape.h b/adapter/NativeShape.h
+--- a/adapter/NativeShape.h
++++ b/adapter/NativeShape.h
+@@ -296,8 +296,14 @@
+         if ((liveD[0] && !sameTilePath(liveD,d)) || (liveN[0] && n[0] && !sameTilePath(liveN,n))) return;
+         if (!liveD[0]) texture(liveD,d);
+         if (!liveN[0]) texture(liveN,n);
+-        if (!editor || !*editor || strnlen_s(editor,260) == 260) return;
+         texture(props,properties);
++        if (!editor || !*editor || strnlen_s(editor,260) == 260) {
++            const auto path = std::string_view(props);
++            constexpr std::string_view suffix = "_rmaos.dds";
++            if (path.size() <= suffix.size() ||
++                _stricmp(props+path.size()-suffix.size(),suffix.data())) return;
++            editor = "@anonymous";
++        }
+         texture(displacement,height);
+         m.rememberTerrain(i,editor,props,displacement);
+     }
+@@ -682,7 +688,8 @@
+         dst[1] = positive(c.green,1.f);
+         dst[2] = positive(c.blue,1.f);
+     };
+-    out.feature = static_cast<uint32_t>(feature);
++    // Legacy LAND obtains its layer pairs from quadrant TXST records without a derived material cast.
++    out.feature = terrain ? native::landscapeFeature : static_cast<uint32_t>(feature);
+     out.glossiness = positive(lighting.specularPower,1.f);
+     out.specular = positive(lighting.specularColorScale,1.f);
+     color(out.specularColor,lighting.specularColor);
+@@ -943,7 +950,10 @@
+             if (!minimum) return false;
+         }
+         const auto packed = uint32_t(std::bit_cast<uint64_t>(layout) & 15u)*4;
+-        if (packed && packed < minimum) return false;
++        if (packed && packed < minimum) {
++            if (std::bit_cast<uint64_t>(layout)==std::bit_cast<uint64_t>(source->vertexDesc)) return false;
++            return useVertices(source,source->vertexDesc,skinned,split,writableOnly);
++        }
+         const auto size = packed ? packed : minimum;
+         const auto offset = skinned ? layout.GetAttributeOffset(Attribute::VA_SKINNING) : 0u;
+         if (skinned && ((!split && offset < 16) || offset + 12 > size)) {
+@@ -1183,7 +1193,6 @@
+         if (!binding || !skin->bones || !binding->GetBoneCount() ||
+             !binding->GetBoneDataAddress(0)) return false;
+         partitionOwner = skin->skinPartition ? skin->skinPartition : binding->skinPartition;
+-        const auto* set = partitionOwner.get();
+         const auto* dismember = netimmerse_cast<const RE::BSDismemberSkinInstance*>(skin);
+         const auto* mask = dismember ? &dismember->GetRuntimeData() : nullptr;
+         const auto& counts = tri.GetTrishapeRuntimeData();
+@@ -1198,6 +1207,7 @@
+         };
+         const auto initialKey = key;
+         const auto fromPartitions = [&] {
++            const auto* set = partitionOwner.get();
+             if (!set || !set->numPartitions || set->numPartitions > std::size(ranges) ||
+                 set->partitions.size() < set->numPartitions || set->vertexCount > 65535) return false;
+             vertexCount = set->vertexCount ? set->vertexCount : counts.vertexCount;
+@@ -1206,14 +1216,28 @@
+             return partitions({set->partitions.data(), set->numPartitions}, mask,
+                               whole, data.vertexDesc, counts.triangleCount);
+         };
+-        if (!fromPartitions()) {
+-            if (!allVisible() || gpuVertices.blocked()) return false;
++        const auto resetStream = [&] {
+             key = initialKey;
+             rangeCount = indexCount = 0;
+             gpuIndices.clear();
+             strips.clear();
+             vertices = nullptr;
+             gpuVertices = {};
++        };
++        bool ready = fromPartitions();
++        // An instance can acquire its partition object before it gets usable backing buffers.
++        const auto* original = binding->skinPartition.get();
++        if (!ready && !gpuVertices.blocked() && original && original!=partitionOwner.get() &&
++            counts.vertexCount && original->vertexCount==counts.vertexCount &&
++            (!mask || !mask->numPartitions || (mask->partitions &&
++                unsigned(mask->numPartitions)==original->numPartitions))) {
++            resetStream();
++            partitionOwner = binding->skinPartition;
++            ready = fromPartitions();
++        }
++        if (!ready) {
++            if (!allVisible() || gpuVertices.blocked()) return false;
++            resetStream();
+             if (!wholeShape(geometry, tri, true)) return false;
+         }
+         pose.boneCount = std::min(binding->GetBoneCount(), 256u);
+@@ -1348,7 +1372,7 @@
+         // when those weights follow the packed normal/UV attributes.
+         if (desc.HasFlag(Attribute::VF_LANDDATA)) {
+             const auto offset = desc.GetAttributeOffset(Attribute::VA_LANDDATA);
+-            if (technique == F::kMultiTexLandLODBlend && !data.skinInstance && !dynamic &&
++            if (terrain && !data.skinInstance && !dynamic &&
+                 !desc.HasFlag(Attribute::VF_SKINNED) && offset >= desc.GetSize() && offset + 8 == stride)
+                 land = offset;
+         }
+diff --git a/adapter/NativeCapture.h b/adapter/NativeCapture.h
+--- a/adapter/NativeCapture.h
++++ b/adapter/NativeCapture.h
+@@ -9,6 +9,8 @@
+ #include "RuntimeReadback.h"
+ #include <bitset>
+ #include <chrono>
++#include <cstring>
++#include <RE/P/PlayerCamera.h>
+ #include "../shared/SkinIdentity.h"
+ #include "../shared/SkinVitals.h"
+ #include <RE/B/BSFaceGenNiNode.h>
+@@ -31,6 +33,7 @@
+ #include <bit>
+ #include <deque>
+ #include <functional>
++#include <map>
+ #include <memory>
+ #include <optional>
+ #include <span>
+@@ -109,6 +112,17 @@
+     {
+         auto& entry = entries_[slot(clone)];
+         if (!entry.clone) entry = {clone,nullptr,true};
++    }
++
++    bool buffered(const RE::NiAVObject* clone) const noexcept
++    {
++        return entries_[slot(clone)].buffered;
++    }
++
++    bool active(const RE::NiAVObject* clone) const noexcept
++    {
++        const auto& entry = entries_[slot(clone)];
++        return entry.clone && !entry.buffered;
+     }
+ 
+     bool missed(const RE::NiAVObject* clone) const noexcept
+@@ -224,6 +238,10 @@
+             retrying = resting = waiting = false;
+         }
+     };
++    struct LandPage {
++        Group draw;
++        uint64_t sweep{}, seen{}, roots{};
++    };
+     struct BranchPass {
+         Group active, previous;
+         BranchCursor cursor;
+@@ -235,7 +253,8 @@
+         // Hold active clones only during this game-thread walk.
+         std::array<RE::NiPointer<RE::NiAVObject>,std::extent_v<decltype(RE::BipedAnim::objects)>> active;
+         size_t activeCount{};
+-        bool supplementing{};
++        bool supplementing{}, skipEquipped{};
++        float viewScale = 1.f;
+         uint64_t signature{}, skinOwner{};
+         bool baseProfile{};
+         uint32_t skinTone{};
+@@ -262,10 +281,23 @@
+ 
+         bool include(RE::NiAVObject& object, RE::BSTextureSet*& skin) const
+         {
++            if (skipEquipped && parts && parts->active(&object) && !parts->missed(&object)) return false;
+             return !parts || parts->include(&object,skin);
+         }
+ 
+-        void resolve(RE::TESObjectREFR& ref, const RE::BGSKeyword* beast)
++        bool eligible(const RE::NiAVObject* root, RE::NiAVObject* part) const
++        {
++            if (!parts || !parts->missed(part) || !Branches::visible(part)) return false;
++            auto* node = part;
++            for (unsigned depth=0; node && depth<64; ++depth) {
++                if (node==root) return true;
++                node = node->parent;
++                if (node && (parts->buffered(node) || (!supplementing && parts->active(node)))) return false;
++            }
++            return false;
++        }
++
++        void resolve(RE::TESObjectREFR& ref, const RE::BGSKeyword* beast, RE::NiAVObject* root)
+         {
+             const auto* actor = ref.As<RE::Actor>();
+             if (!actor) return;
+@@ -292,7 +324,20 @@
+                         skinOwner = skin::record(owner->GetLocalFormID(),file->GetFilename(),file->IsLight());
+                 }
+             }
+-            const auto biped = actor->GetCurrentBiped();
++            // Keep the biped and the selected camera rig paired through a perspective switch.
++            const bool hands = ref.IsPlayerRef() && root && root==ref.Get3D(true) && root!=ref.Get3D(false);
++            if (hands) {
++                if (auto* camera=RE::PlayerCamera::GetSingleton(); camera && camera->IsInFirstPerson()) {
++                    const auto& view = camera->GetRuntimeData2();
++                    constexpr float halfRadians = 3.14159265f/360.f;
++                    const auto tangent = [=](float fov) { return std::tan(fov*halfRadians); };
++                    const auto valid = [](float fov) { return fov>=10.f && fov<=160.f; };
++                    if (valid(view.worldFOV) && valid(view.firstPersonFOV))
++                        viewScale = std::clamp(tangent(view.worldFOV)/tangent(view.firstPersonFOV),.25f,4.f);
++                }
++            }
++            const auto biped = hands ? ref.GetBiped(true) :
++                ref.IsPlayerRef() && root==ref.Get3D(false) ? ref.GetBiped(false) : actor->GetCurrentBiped();
+             if (!biped) return;
+             parts.emplace();
+             const uint32_t sex = npc ? uint32_t(npc->GetSex()) : UINT32_MAX;
+@@ -382,11 +427,11 @@
+             terrainRetry_ = 0;
+             slots_.clear();
+             bindings_.clear();
++            actorMeshes_.fill({});
+             batch.clear();
+         }
+         if (changedCell) {
+             schedule_ = {};
+-            forget(terrain_);
+             readback_.discardPlacements();
+             vegetation_ = {};
+             forget(lod_.active);
+@@ -418,6 +463,7 @@
+         const bool scan = (due & RefreshSchedule::references) != 0;
+         if (due & RefreshSchedule::land) {
+             terrainPending_ = !interior;
++            ++landSweep_;
+             terrainRetry_ = 0;
+         }
+         if (due & RefreshSchedule::water) {
+@@ -445,7 +491,7 @@
+         refresh(actors_, actorCursor_, 24, true);
+         if (progress) progress("temporary decals");
+         temporaryDecals(current);
+-        if (inspectLand && !deferred_ && nodes_ < nodeLimit) {
++        if (inspectLand) {
+             if (progress) progress("landscape");
+             landscape(*cells);
+         }
+@@ -483,7 +529,7 @@
+         if (!interior || roomSeen_.size()>extra.placements.size()*2) roomSeen_.clear();
+         if (interior)
+             for (const auto& p : extra.placements) roomSeen_[p.geometryId] = false;
+-        append(terrain_, signature);
++        for (const auto& entry : terrain_) append(entry.second.draw,signature);
+         append(decals_, signature);
+         for (auto id : order_) append(groups_.at(id), signature);
+         append(water_.previous.placements.empty() ? water_.active : water_.previous, signature);
+@@ -519,6 +565,12 @@
+             flames = group.sources->flames;
+         }
+         const bool room = frame.interior && (&group==&lod_.active || &group==&lod_.previous);
++        const auto first = frame.boneCount;
++        const bool shared = group.actor && group.bones.size() <= native::maxBones-first;
++        if (shared && !group.bones.empty()) {
++            std::copy(group.bones.begin(),group.bones.end(),frame.bones+first);
++            frame.boneCount += uint32_t(group.bones.size());
++        }
+         for (const auto& placement : group.placements) {
+             if (!roomSeen_.empty()) {
+                 const auto found = roomSeen_.find(placement.geometryId);
+@@ -535,11 +587,13 @@
+             const auto& c = placement.center;
+             if (placement.waterKey)
+                 waterDistance_.classify(pose.appearance,placement.waterKey,c.z,placement.lodWater);
+-            if (frame.count == native::maxPoses || pose.boneCount > native::maxBones - frame.boneCount) {
++            if (frame.count == native::maxPoses || (!shared && pose.boneCount > native::maxBones-frame.boneCount)) {
+                 ++frame.skipped;
+                 continue;
+             }
+-            if (pose.boneCount) {
++            if (shared && pose.boneCount) {
++                pose.firstBone += first;
++            } else if (pose.boneCount) {
+                 std::copy_n(group.bones.data() + pose.firstBone, pose.boneCount, frame.bones + frame.boneCount);
+                 pose.firstBone = frame.boneCount;
+                 frame.boneCount += pose.boneCount;
+@@ -706,8 +760,8 @@
+ 
+     void landscape(const CellList& list)
+     {
+-        forget(terrain_);
+-        truncated_ = false;
++        terrainPending_ = false;
++        bool exhausted = false;
+         for (const auto& entry : list.cells) {
+             if (entry.storage) continue;
+             auto* land = entry.value->GetLand();
+@@ -718,16 +772,53 @@
+                 if (data.mesh[i]) sources.add(Branches::Root(data.mesh[i]));
+                 if (data.geom[i]) sources.add(Branches::Root(data.geom[i].get()));
+             }
++            if (sources.roots.empty()) continue;
++            uint64_t key = land->GetFormID();
++            for (const auto& root : sources.roots) key = combine(key,rootKey(root.get()));
++            auto& page = terrain_[entry.value->GetFormID()];
++            page.seen = frame.sequence;
++            if (key != page.roots) {
++                forget(page.draw);
++                page.roots = key;
++                page.sweep = 0;
++            }
++            if (page.sweep==landSweep_ && !page.draw.waiting) continue;
++            if (deferred_ || nodes_>=nodeLimit) {
++                terrainPending_ = exhausted = true;
++                continue;
++            }
++            // Retain a complete tile while the next definition crosses a transfer or traversal boundary.
++            auto& prior = page.draw;
++            cachedPoses_ -= prior.placements.size();
++            cachedBones_ -= prior.bones.size();
++            cachedParticles_ -= prior.particles;
++            Group next;
++            next.fixed = true;
++            truncated_ = false;
+             uint32_t slot = 0;
+             for (const auto& root : sources.roots) {
+-                walk(terrain_, *root, combine(land->GetFormID(), ++slot), 0, nullptr, nullptr, &data);
+-                if (truncated_) break;
+-            }
+-            if (truncated_) break;
+-        }
+-        // A 4 MiB transfer boundary must not leave holes for a full scan.
+-        terrainPending_ = deferred_ || truncated_ || terrain_.waiting;
+-        terrainRetry_ = !deferred_ && terrain_.waiting ? frame.sequence+3 : 0;
++                walk(next,*root,combine(land->GetFormID(),++slot),0,nullptr,nullptr,&data);
++                if (truncated_ || deferred_) break;
++            }
++            const bool incomplete = truncated_ || deferred_;
++            exhausted |= incomplete;
++            terrainPending_ |= incomplete || next.waiting;
++            page.sweep = incomplete ? 0 : landSweep_;
++            if (incomplete && prior.placements.size()>next.placements.size()) {
++                forget(next);
++                cachedPoses_ += prior.placements.size();
++                cachedBones_ += prior.bones.size();
++                cachedParticles_ += prior.particles;
++            } else {
++                prior = std::move(next);
++            }
++        }
++        for (auto it=terrain_.begin(); it!=terrain_.end();) {
++            if (it->second.seen==frame.sequence) { ++it; continue; }
++            forget(it->second.draw);
++            it = terrain_.erase(it);
++        }
++        terrainRetry_ = exhausted ? 0 : frame.sequence+3;
+     }
+ 
+     void waterSurfaces(RE::TESObjectCELL& current)
+@@ -1060,7 +1151,7 @@
+                 continue;
+             }
+             Equipment gear;
+-            if (group.actor) gear.resolve(*ref, beast_);
++            if (group.actor) gear.resolve(*ref, beast_,root.get());
+             // Avoid replacing a known root by half a skeleton at the end of
+             // a tick. Only defer an intact owner and equipment set. A changed
+             // root must not inherit placements from its predecessor.
+@@ -1094,6 +1185,15 @@
+             const auto* stat = base->As<RE::TESObjectSTAT>();
+             const auto* projection = stat ? stat->data.materialObj : nullptr;
+             if (projection && !projection->directionalData.singlePass) projection = nullptr;
++            // Player equipment competes for the same transfer budget as effects and accessory branches.
++            if (group.player && gear.parts && !group.routes) {
++                for (size_t i=0; i<gear.activeCount && nodes_<nodeLimit; ++i) {
++                    auto* part = gear.active[i].get();
++                    if (part==root.get() || !gear.eligible(root.get(),part)) continue;
++                    walk(group,*part,combine(seed,rootKey(part)),0,&gear,nullptr);
++                    gear.skipEquipped = true;
++                }
++            }
+             if (group.routes) {
+                 replay(group,root,seed,equipment,projection);
+             } else {
+@@ -1112,8 +1212,7 @@
+                 gear.supplementing = true;
+                 for (size_t i=0;i<gear.activeCount && nodes_<nodeLimit;++i) {
+                     auto* part = gear.active[i].get();
+-                    if (!gear.parts->missed(part) || !Branches::contains(root.get(),part) ||
+-                        !Branches::visible(part)) continue;
++                    if (!gear.eligible(root.get(),part)) continue;
+                     walk(group,*part,combine(seed,rootKey(part)),0,&gear,nullptr);
+                 }
+             }
+@@ -1234,7 +1333,7 @@
+         }
+         // Equipment can move between child slots during a biped update.
+         // Keep its BLAS and history keyed to the live actor and shape.
+-        if (gear && gear->character && geometry.GetGeometryRuntimeData().skinInstance)
++        if (gear && gear->character && !geometry.AsParticlesGeom())
+             id = combine(gear->character->GetFormID(),rootKey(&geometry));
+         const auto before = group.bones.size();
+         if (!capture(group,geometry,id,skin,land,projection,gear)) {
+@@ -1352,13 +1451,29 @@
+             outfitBones - std::min(playerBones_,outfitBones) + (distant ? native::maxBones/16 : 0u);
+         const auto reservePoses = group.player ? 0u :
+             outfitPoses - std::min(playerPoses_,outfitPoses) + (distant ? native::maxPoses/16 : 0u);
++        if (group.player && gear) pose.viewScale = gear->viewScale;
++        const auto previousBones = group.bones.size();
+         if (cachedPoses_ >= native::maxPoses - reservePoses ||
+-            !stream.inspect(geometry, pose, group.bones, skin, temporary, frame.interior && &group==&lod_.active, group.player) ||
+-            (pose.boneCount && cachedBones_ + pose.boneCount >
+-                native::maxBones - reserveBones)) {
++            !stream.inspect(geometry, pose, group.bones, skin, temporary, frame.interior && &group==&lod_.active, group.player)) {
+             group.waiting |= stream.pending;
+             return false;
+         }
++        // Several outfit pieces can bind exactly the same world-space palette during this actor walk.
++        if (group.actor && pose.boneCount && previousBones) {
++            constexpr size_t paletteWindow = 32;
++            const auto priorPlacements = std::span(group.placements);
++            for (const auto& placed : priorPlacements.last(std::min(paletteWindow,priorPlacements.size()))) {
++                const auto& prior = placed.pose;
++                if (prior.boneCount!=pose.boneCount) continue;
++                if (std::memcmp(group.bones.data()+prior.firstBone,group.bones.data()+pose.firstBone,
++                                pose.boneCount*sizeof(native::Bone))!=0) continue;
++                pose.firstBone = prior.firstBone;
++                group.bones.resize(previousBones);
++                break;
++            }
++        }
++        const auto addedBones = group.bones.size()-previousBones;
++        if (addedBones && cachedBones_+addedBones > native::maxBones-reserveBones) return false;
+         if (&group == &water_.active && !stream.water) return false;
+         if (overlay.signature) stream.key = combine(stream.key,overlay.signature);
+         const bool billboard = !temporary && stream.effect && !stream.writable() && !pose.boneCount &&
+@@ -1385,10 +1500,11 @@
+                 if (gear) gear->skinVitals(pose.appearance);
+                 playerHead = FaceTintReadback::head(pose.appearance);
+             }
+-            if (technique != F::kCloud && uint32_t(technique) < native::landscapeFeature) {
++            if (technique != F::kCloud && technique != F::kMultiTexLand &&
++                uint32_t(technique) < native::landscapeFeature) {
+                 if (group.grass)
+                     surfaceRole = native::grassSurface;
+-                else if ((group.fixed || &group == &terrain_ || &group == &lod_.active) &&
++                else if ((group.fixed || &group == &lod_.active) &&
+                          !stream.dynamic && !stream.writable() && !pose.boneCount)
+                     surfaceRole = native::fixedSurface;
+             }
+@@ -1399,6 +1515,20 @@
+         // Anonymous world TXST matches cannot identify equipped pieces.
+         if (!stream.water && !land)
+             object.inspect(data,decalSet,stream.key,group.actor ? nullptr : &seasons_);
++        // A runtime texture can arrive one transfer before the full replacement definition fits.
++        const bool cacheActor = group.actor && !stream.water && !stream.effect && !stream.writable();
++        const auto actorKey = cacheActor ?
++            combine(combine(stream.key,pose.id),combine(group.rootKey,group.gearKey)) : 0;
++        auto& last = actorMeshes_[actorKey % actorMeshes_.size()];
++        bool retained = false;
++        const auto retain = [&] {
++            constexpr uint64_t maxGap = 8;
++            if (!cacheActor || !last.sequence || last.key!=actorKey ||
++                frame.sequence-last.sequence>maxGap || last.mesh>=frame.meshCount) return false;
++            pose.mesh = last.mesh;
++            retained = true;
++            return true;
++        };
+         RuntimeBindings maps;
+         if (!stream.water && !object.swapped()) {
+             maps.inspect(runtime_,readback_,data,stream.key,bool(stream.effect),group.actor);
+@@ -1408,7 +1538,9 @@
+         if (temporary) stream.key = combine(stream.key,0x444543414Cull);
+         if (land) sets.inspect(*land,geometry,stream.key);
+         if (projection) stream.key = combine(stream.key,projection->GetFormID());
+-        if (const auto known = slots_.find(stream.key); known != slots_.end()) {
++        if (maps.waitingForBase && retain()) {
++            group.waiting = true;
++        } else if (const auto known = slots_.find(stream.key); known != slots_.end()) {
+             pose.mesh = known->second;
+         } else {
+             native::Shape shape{};
+@@ -1435,7 +1567,8 @@
+             shape.material.options |= stream.effect.fabric;
+             if (!(shape.material.options & native::surfaceRoles)) shape.material.options |= surfaceRole;
+             if (mapProxy(shape.material)) return false;
+-            if (shape.material.feature==native::landscapeFeature && !shape.material.blend) {
++            if (shape.material.feature==native::landscapeFeature && !shape.material.blend &&
++                data.shaderProperty->material->GetFeature()==RE::BSShaderMaterial::Feature::kMultiTexLandLODBlend) {
+                 const auto& tile=*static_cast<const RE::BSLightingShaderMaterialLandscape*>(data.shaderProperty->material);
+                 const auto add=[&](bool noise,const auto& resource) {
+                     char name[260]{};
+@@ -1455,31 +1588,31 @@
+                 if (stream.bytes() > native::maxStreamBytes) return false;
+                 const bool noSlot = frame.meshCount >= native::maxMeshes;
+                 const bool noBytes = stream.bytes() > native::maxBytes - frame.bytes;
+-                if (noSlot || noBytes) {
++                const bool lowPriority = distant && (frame.meshCount >= native::maxMeshes-native::maxMeshes/16 ||
++                    frame.bytes+stream.bytes() > native::maxBytes-native::maxBytes/8);
++                if (noSlot || noBytes || lowPriority) {
+                     if (!distant) turnover_.reject(noSlot,noBytes);
+-                    return false;
+-                }
+-                if (distant && (frame.meshCount >= native::maxMeshes - native::maxMeshes/16 ||
+-                    frame.bytes + stream.bytes() > native::maxBytes - native::maxBytes/8)) return false;
+-                if (!batch.canAppend(stream.bytes())) {
++                    if (!retain()) return false;
++                } else if (!batch.canAppend(stream.bytes())) {
+                     group.waiting = true;
+                     deferred_ = true;
+-                    return false;
+-                }
+-                if (!stream.append(batch, shape, pose)) {
++                    if (!retain()) return false;
++                } else if (!stream.append(batch, shape, pose)) {
+                     group.waiting |= stream.pending;
+-                    return false;
+-                }
+-                if (stream.bytes() > native::maxUpdateBytes) batch.largeDefinition = stream.bytes();
+-                pose.mesh = frame.meshCount++;
+-                unnamedFace_[pose.mesh] = FaceTintReadback::eligible(shape.material);
+-                sampled_[pose.mesh] = frame.sequence;
+-                frame.bytes += stream.bytes();
+-                bindings_.emplace(binding, pose.mesh);
++                    if (!stream.pending || !retain()) return false;
++                } else {
++                    if (stream.bytes() > native::maxUpdateBytes) batch.largeDefinition = stream.bytes();
++                    pose.mesh = frame.meshCount++;
++                    unnamedFace_[pose.mesh] = FaceTintReadback::eligible(shape.material);
++                    sampled_[pose.mesh] = frame.sequence;
++                    frame.bytes += stream.bytes();
++                    bindings_.emplace(binding, pose.mesh);
++                }
+             }
+             // Limit aliases even when many short-lived properties share a BLAS.
+-            if (slots_.size() < native::maxPoses*2) slots_.emplace(stream.key, pose.mesh);
+-        }
++            if (!retained && slots_.size() < native::maxPoses*2) slots_.emplace(stream.key, pose.mesh);
++        }
++        if (cacheActor && !retained) last = { actorKey,frame.sequence,pose.mesh };
+         // A fixed reference can still own an animated draw or a stream
+         // written by the renderer. Only reschedule admitted or pending work.
+         if (stream.writable() || stream.effect) group.waiting = true;
+@@ -1512,7 +1645,7 @@
+         group.placements.push_back({pose, vector(geometry.worldBound.center), stream.water ? rootKey(&geometry) : 0,
+                                     stream.lodWater,playerHead,rootKey(&geometry)});
+         ++cachedPoses_;
+-        cachedBones_ += pose.boneCount;
++        cachedBones_ += addedBones;
+         return true;
+     }
+ 
+@@ -1524,6 +1657,11 @@
+     size_t playerBones_{}, playerPoses_{};
+     size_t cachedPoses_{}, cachedBones_{}, cachedParticles_{};
+     ParticleCapture particles_;
++    struct ActorMesh {
++        uint64_t key{}, sequence{};
++        uint32_t mesh{};
++    };
++    std::array<ActorMesh,native::maxMeshes> actorMeshes_{};
+     std::unordered_map<uint64_t, uint32_t> slots_, bindings_;
+     std::array<uint64_t,native::maxMeshes> sampled_{};
+     WritableUpdates updates_;
+@@ -1531,7 +1669,9 @@
+     std::vector<Candidate> candidates_;
+     std::deque<std::pair<uint64_t, uint32_t>> retries_;
+     std::vector<uint32_t> actors_, moving_, fixed_, distant_, order_;
+-    Group terrain_, decals_;
++    std::map<uint32_t,LandPage> terrain_;
++    uint64_t landSweep_{};
++    Group decals_;
+     std::unordered_set<uint64_t> decalKeys_;
+     std::vector<uint64_t> actorReceivers_;
+     std::array<vegetation::Pass,2> vegetation_;
+diff --git a/adapter/NativeDiscovery.h b/adapter/NativeDiscovery.h
+--- a/adapter/NativeDiscovery.h
++++ b/adapter/NativeDiscovery.h
+@@ -392,8 +392,10 @@
+                     auto& children = node->GetChildren();
+                     const auto* selector = node->AsSwitchNode();
+                     if (step.slot < children.free_idx() &&
+-                        (!selector || selector->GetSwitchRuntimeData().index == step.slot))
+-                        target = children[step.slot];
++                        (!selector || selector->GetSwitchRuntimeData().index == step.slot)) {
++                        auto child = children[step.slot];
++                        if (Branches::ownsChild(*node,child.get(),step.slot)) target = std::move(child);
++                    }
+                 }
+             }
+             if (!target || step.identity != reinterpret_cast<std::uintptr_t>(target.get()) ||

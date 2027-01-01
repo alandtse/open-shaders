@@ -1,0 +1,340 @@
+diff --git a/adapter/Observer.cpp b/adapter/Observer.cpp
+--- a/adapter/Observer.cpp
++++ b/adapter/Observer.cpp
+@@ -25,14 +25,3 @@
+ 
+-#ifdef SDX_ENABLE_OBSERVATION
+-extern "C" {
+-__declspec(dllexport) extern constexpr auto SkyrimDX12LiveLayout = sdx::native::liveLayout;
+-}
+-#endif
+-
+-SKSEPluginInfo(
+-    .Version = REL::Version{ 0, 14, 0, 0 },
+-    .Name = "SkyrimDX12Observer",
+-    .Author = "SkyrimDX12 contributors",
+-    .RuntimeCompatibility = SKSE::VersionIndependence::AddressLibrary
+-)
++#include "NativeSession.h"
+ 
+@@ -587,3 +576,8 @@
+ sdx::native::Publisher nativePublisher;
+-sdx::adapter::Capture nativeScene;
++bool liveReady{};
++sdx::adapter::Capture& sceneCapture()
++{
++    static sdx::adapter::Capture value;
++    return value;
++}
+ sdx::adapter::FaceTintDelivery faceDelivery;
+@@ -658,3 +652,3 @@
+     else if (discardTint && now>=discardTint && nativeGate.tryStart([] { return true; })) {
+-        faceDelivery.idle(nativeScene);
++        faceDelivery.idle(sceneCapture());
+         discardTint = 0;
+@@ -664,4 +658,5 @@
+     try {
+-        tasks->AddTask([epoch,slot=reserved.slot,stamp,queued=Clock::now()]() noexcept {
+-            try {
++        tasks->AddTask([epoch,slot=reserved.slot,stamp,queued=Clock::now()]() noexcept {
++            try {
++                auto& nativeScene = sceneCapture();
+                 const auto entered = Clock::now();
+@@ -715,6 +710,14 @@
+                         const bool published = ticket == generation.load() && phaseEpoch.load() == phase &&
+                             gameLoaded() && nativePublisher.publish(nativeScene.frame, nativeScene.batch);
+-                        if (published) ++successes;
+-                        else ++failures;
++                        if (published) ++successes;
++                        else ++failures;
++                        static uint64_t nextCoverage{};
++                        if (trace || frame.capturedMs>=nextCoverage) {
++                            constexpr uint64_t logIntervalMs = 5000;
++                            nextCoverage = frame.capturedMs+logIntervalMs;
++                            SKSE::log::info("[Native Renderer] generation={} sequence={} cell={:08X} sent={} meshes={} bytes={} poses={} skipped={} player={} playerSkipped={} bones={} morphs={}",
++                                frame.generation,frame.sequence,frame.cell,published,frame.meshCount,frame.bytes,frame.count,
++                                frame.skipped,frame.playerParts,frame.playerSkipped,frame.boneCount,frame.morphCount);
++                        }
+                         faceDelivery.finish(nativeScene,published);
+                         nativeScene.budget.finish();
+@@ -726,5 +729,5 @@
+                 }
+             } catch (...) {
+-                nativeScene.invalidate();
++                sceneCapture().invalidate();
+                 SKSE::log::warn("Could not publish native scene");
+             }
+@@ -814,3 +817,4 @@
+             if (auto* input = RE::BSInputDeviceManager::GetSingleton()) {
+-                if (!gameplay.listen()) SKSE::log::warn("Gameplay status unavailable");
++                liveReady = gameplay.listen();
++                if (!liveReady) SKSE::log::warn("Gameplay status unavailable");
+ #ifdef SDX_ENABLE_OBSERVATION
+@@ -817,3 +821,6 @@
+                 if (!demand.listen()) SKSE::log::warn("Live observation requests unavailable");
+-                if (!nativePublisher.listen()) SKSE::log::warn("Maximum Edge live bridge unavailable");
++                if (!nativePublisher.listen()) {
++                    liveReady = false;
++                    SKSE::log::warn("Maximum Edge live bridge unavailable");
++                }
+                 SKSE::log::info("Listening for F10 snapshot requests");
+@@ -826,6 +833,11 @@
+             break;
+-        case Bus::kDataLoaded:
+-#ifdef SDX_ENABLE_OBSERVATION
+-            try {
+-                nativeScene.prepareKeywords();
++        case Bus::kDataLoaded:
++#ifdef SDX_ENABLE_OBSERVATION
++            if (liveReady) {
++                liveReady = false;
++                OSNative::IndexMaterials();
++                OSNative::StartViewer();
++            } else SKSE::log::error("Native bridge unavailable. Keeping Skyrim visible.");
++            try {
++                sceneCapture().prepareKeywords();
+             } catch (...) {
+@@ -842,3 +854,3 @@
+                         std::copy_n(suffix,std::size(suffix),file);
+-                        nativeScene.overlayDefault.read(path);
++                        sceneCapture().overlayDefault.read(path);
+                     }
+@@ -883,13 +895,4 @@
+ 
+-SKSE_PLUGIN_LOAD(const SKSE::LoadInterface* skse)
+-{
+-    if (!skse || skse->IsEditor()) return false;
+-    const auto version = skse->RuntimeVersion();
+-    if (version.major() != 1 || (version.minor() != 5 && version.minor() != 6)) return false;
+-    SKSE::InitInfo info{ .log = true, .logName = "SkyrimDX12Observer" };
+-#ifdef SDX_ENABLE_OBSERVATION
+-    info.trampoline = true;
+-    info.trampolineSize = 32;
+-#endif
+-    SKSE::Init(skse, info);
++bool OSNative::RegisterObserver()
++{
+     const auto* bus = SKSE::GetMessagingInterface();
+diff --git a/shared/NativeBridge.h b/shared/NativeBridge.h
+--- a/shared/NativeBridge.h
++++ b/shared/NativeBridge.h
+@@ -39,5 +39,5 @@
+ inline constexpr uint32_t absent = UINT32_MAX;
+ inline constexpr uint32_t maxBytes = 192u << 20;
+-inline constexpr uint32_t formatVersion = 11;
++inline constexpr uint32_t formatVersion = 12;
+ inline constexpr DWORD cpuLeaseMs = 1000;
+ inline constexpr DWORD idleHeartbeatMs = cpuLeaseMs / 5;
+@@ -329,5 +329,7 @@
+     // tagged solid player FaceGen head only, -revision identifies the
+     // optional generated tint. Zero leaves legacy actor modulation intact.
+-    float sortDepth{};
++    float sortDepth{};
++    float uvTransform[4]{1,1,0,0};
++    float viewScale = 1.f;
+ };
+ struct Bone { float m[3][4]; }; // World transform multiplied by skin-to-bone.
+@@ -399,6 +401,6 @@
+     Vec3 positions[maxPositions];
+ };
+-static_assert(sizeof(Vertex) == 64 && sizeof(Pose) == 120 && sizeof(Bone) == 48);
+-static_assert(sizeof(Shape) == 3368 && sizeof(PointLight) == 52 && sizeof(Frame) == 3554560);
++static_assert(sizeof(Vertex) == 64 && sizeof(Pose) == 144 && sizeof(Bone) == 48);
++static_assert(sizeof(Shape) == 3368 && sizeof(PointLight) == 52 && sizeof(Frame) == 3947776);
+ static_assert(std::is_trivially_copyable_v<Shape> && std::is_trivially_copyable_v<Frame>);
+ 
+@@ -410,5 +412,5 @@
+ };
+ inline constexpr LiveLayout liveLayout{
+-    "SkyrimDX12.live", formatVersion, sizeof(Frame), sizeof(Shape), sizeof(hud::State)
++    "OSNative.live", formatVersion, sizeof(Frame), sizeof(Shape), sizeof(hud::State)
+ };
+ static_assert(sizeof(LiveLayout) == 32);
+@@ -424,11 +426,11 @@
+     {
+         for (unsigned i=0;i<3;++i)
+-            std::swprintf(slot[i],96,L"Local\\SkyrimDX12.live.v%u.%lu.pose%u",formatVersion,process,i);
+-        std::swprintf(gate, 96, L"Local\\SkyrimDX12.live.v%u.%lu.gate", formatVersion, process);
+-        std::swprintf(data, 96, L"Local\\SkyrimDX12.live.v%u.%lu.data", formatVersion, process);
+-        std::swprintf(request, 96, L"Local\\SkyrimDX12.live.v%u.%lu.request", formatVersion, process);
+-        std::swprintf(ready, 96, L"Local\\SkyrimDX12.live.v%u.%lu.ready", formatVersion, process);
+-        std::swprintf(pressure, 96, L"Local\\SkyrimDX12.live.v%u.%lu.pressure", formatVersion, process);
+-        std::swprintf(lease, 96, L"Local\\SkyrimDX12.live.v%u.%lu.lease", formatVersion, process);
++            std::swprintf(slot[i],96,L"Local\\OSNative.live.v%u.%lu.pose%u",formatVersion,process,i);
++        std::swprintf(gate, 96, L"Local\\OSNative.live.v%u.%lu.gate", formatVersion, process);
++        std::swprintf(data, 96, L"Local\\OSNative.live.v%u.%lu.data", formatVersion, process);
++        std::swprintf(request, 96, L"Local\\OSNative.live.v%u.%lu.request", formatVersion, process);
++        std::swprintf(ready, 96, L"Local\\OSNative.live.v%u.%lu.ready", formatVersion, process);
++        std::swprintf(pressure, 96, L"Local\\OSNative.live.v%u.%lu.pressure", formatVersion, process);
++        std::swprintf(lease, 96, L"Local\\OSNative.live.v%u.%lu.lease", formatVersion, process);
+     }
+ };
+@@ -893,5 +895,7 @@
+             if (p.mesh < meshes_ && usable_[p.mesh] && p.boneCount == boneCounts_[p.mesh] &&
+                 p.firstBone <= frame.boneCount && p.boneCount <= frame.boneCount - p.firstBone &&
+-                p.id && p.scale > 0 && detail::valid(p.appearance) && std::isfinite(p.sortDepth) &&
++                p.id && p.scale > 0 && detail::valid(p.appearance) && std::isfinite(p.sortDepth) &&
++                p.viewScale>=.25f && p.viewScale<=4.f &&
++                std::all_of(p.uvTransform,p.uvTransform+4,[](float v) { return std::abs(v)<=65504.f; }) &&
+                 std::isfinite(p.scale) && detail::finite(p.translation) &&
+                 detail::unit(p.rows[0]) && detail::unit(p.rows[1]) && detail::unit(p.rows[2]))
+diff --git a/adapter/NativeShape.h b/adapter/NativeShape.h
+--- a/adapter/NativeShape.h
++++ b/adapter/NativeShape.h
+@@ -35,5 +35,7 @@
+ #include "GeometryReadback.h"
+ #include "NativeEffects.h"
+-#include "SeasonalTextures.h"
++#include "SeasonalTextures.h"
++#include "NativeMaterialIndex.h"
++#include <RE/B/BSShaderManager.h>
+ #include <array>
+ #include <bit>
+@@ -740,5 +742,15 @@
+     if (auto* form = object.selected ? object.selected : (set ? skyrim_cast<RE::BGSTextureSet*>(set.get()) : nullptr))
+         out.rememberEditor(form->GetFormEditorID());
+-    const bool pbr = (out.flags & (1ull << 55)) && out.paths[5][0];
++    // An interned shader may have released its TXST. An explicit swap always wins.
++    if (!object.selected && !out.paths[native::Material::editorSlot][0] && out.paths[0][0] &&
++        (feature == F::kDefault || feature == F::kEnvironmentMap ||
++         feature == F::kMultilayerParallax || feature == F::kParallax || feature == F::kGlowMap)) {
++        if (const auto* record = OSNative::FindMaterial(out.paths[0],out.paths[1],out.paths[5],false)) {
++            for (size_t i=1;i<record->paths.size();++i)
++                if (!out.paths[i][0]) texture(out.paths[i],record->paths[i].c_str());
++            out.rememberEditor(record->editor.c_str());
++        }
++    }
++    const bool pbr = (out.flags & (1ull << 55)) && out.paths[5][0];
+     if (pbr) out.glossiness = positive(lighting.specularPower,.04f,1.f);
+     if (feature == F::kMultilayerParallax) {
+diff --git a/adapter/NativeCapture.h b/adapter/NativeCapture.h
+--- a/adapter/NativeCapture.h
++++ b/adapter/NativeCapture.h
+@@ -1394,5 +1394,23 @@
+             }
+         }
+-        if (surfaceRole) stream.key = combine(stream.key,surfaceRole);
++        const bool liveUV = !stream.water && !stream.effect && !land && !temporary;
++        if (liveUV) {
++            const auto& lit = *static_cast<const RE::BSLightingShaderMaterialBase*>(data.shaderProperty->material);
++            const auto index = RE::BSShaderManager::State::GetSingleton().textureTransformCurrentBuffer == 1 ? 1u : 0u;
++            const auto& scale = lit.texCoordScale[index];
++            const auto& bias = lit.texCoordOffset[index];
++            if (std::abs(scale.x)<=65504.f && std::abs(scale.y)<=65504.f &&
++                std::abs(bias.x)<=65504.f && std::abs(bias.y)<=65504.f) {
++                pose.uvTransform[0]=scale.x;
++                pose.uvTransform[1]=scale.y;
++                pose.uvTransform[2]=bias.x;
++                pose.uvTransform[3]=bias.y;
++            }
++            const auto other = index ^ 1u;
++            group.waiting |= scale.x!=lit.texCoordScale[other].x || scale.y!=lit.texCoordScale[other].y ||
++                bias.x!=lit.texCoordOffset[other].x || bias.y!=lit.texCoordOffset[other].y;
++            stream.key = combine(stream.key,0x5556504f5345ull);
++        }
++        if (surfaceRole) stream.key = combine(stream.key,surfaceRole);
+         TerrainSets sets;
+         ObjectTextures object;
+@@ -1416,5 +1434,9 @@
+             shape.mesh = frame.meshCount;
+             if (temporary) EffectSample::material(shape,data,texture,true);
+-            else material(shape,data,skin,group.skinTone,object);
++            else material(shape,data,skin,group.skinTone,object);
++            if (liveUV) {
++                shape.uvScale[0]=shape.uvScale[1]=1.f;
++                shape.uvBias[0]=shape.uvBias[1]=0.f;
++            }
+             if (stream.effect) object.blend(shape.material);
+             if (maps.waitingForBase && !shape.material.paths[0][0] &&
+@@ -1427,5 +1449,16 @@
+                     if (sets.tiles[i]!=sets.originals[i]) maps.images[2*i]=maps.images[2*i+1]=0;
+             }
+-            maps.apply(shape.material);
++            maps.apply(shape.material);
++            auto& m = shape.material;
++            if (m.feature == native::landscapeFeature && !m.blend) {
++                for (uint32_t tile=0; tile<native::landscapeLayers; ++tile) {
++                    if ((m.options & (1u << (native::landscapeSetShift+tile))) || !m.paths[2*tile][0]) continue;
++                    const auto* record = OSNative::FindMaterial(m.paths[2*tile],m.paths[2*tile+1],nullptr,true);
++                    if (!record) continue;
++                    const auto& paths = record->paths;
++                    TerrainSets::bindTile(m,tile,record->editor.c_str(),paths[0].c_str(),paths[1].c_str(),
++                                          paths[5].c_str(),paths[3].c_str());
++                }
++            }
+             // Without projected UVs or a mask a missing decal would paint
+             // the entire clipped receiver solid.
+diff --git a/src/Scene.h b/src/Scene.h
+--- a/src/Scene.h
++++ b/src/Scene.h
+@@ -170,7 +170,8 @@
+     bool visible = true;
+     uint64_t identity{}; // stable placement, independent of the TLAS index
+     uint32_t firstBone{}, boneCount{};
+-    float sortDepth{};
++    float sortDepth{};
++    XMFLOAT4 uvTransform{1,1,0,0};
+ };
+ 
+ enum class Blend : uint32_t { Alpha, Additive, Multiply };
+diff --git a/src/LiveWorld.cpp b/src/LiveWorld.cpp
+--- a/src/LiveWorld.cpp
++++ b/src/LiveWorld.cpp
+@@ -558,5 +558,19 @@
+             material.base.w = packCutout(mesh.alphaTest,material.base.w,pose.appearance.opacity);
+         auto& instances = mesh.rasterOnly ? scene_.blends : scene_.instances;
+-        auto world = transform(pose,origin_);
++        auto world = transform(pose,origin_);
++        if (pose.viewScale != 1.f) {
++            // Scale only the camera plane so weapons retain world depth and the prior TLAS transform.
++            const float scale = pose.viewScale;
++            const auto& n = frame.forwardNear;
++            for (unsigned j=0;j<4;++j) {
++                const float x = world.m[0][j] - (j==3 ? p.x : 0.f);
++                const float y = world.m[1][j] - (j==3 ? p.y : 0.f);
++                const float z = world.m[2][j] - (j==3 ? p.z : 0.f);
++                const float projection = x*n.x + y*n.y + z*n.z;
++                world.m[0][j] += (scale-1.f)*(x-projection*n.x);
++                world.m[1][j] += (scale-1.f)*(y-projection*n.y);
++                world.m[2][j] += (scale-1.f)*(z-projection*n.z);
++            }
++        }
+         const auto& authored = materials_[index];
+         if (!mesh.rasterOnly && !pose.boneCount && authored.extra.x >= float(Family::TruePBR) &&
+@@ -566,7 +580,8 @@
+         if (particleTypes_[index]!=live::ParticleSource::None)
+             particleSources_.emit(scene_,particleTypes_[index],pose,mesh,world);
+         instances.push_back({index,world,material,true,pose.id,
+-                             static_cast<uint32_t>(scene_.bones.size()),pose.boneCount,pose.sortDepth});
++                             static_cast<uint32_t>(scene_.bones.size()),pose.boneCount,pose.sortDepth,
++                             {pose.uvTransform[0],pose.uvTransform[1],pose.uvTransform[2],pose.uvTransform[3]}});
+         for (uint32_t b = 0; b < pose.boneCount; ++b)
+             scene_.bones.push_back(transform(f.bones[pose.firstBone + b], origin_));
+         stats.triangles += static_cast<unsigned>(scene_.meshes[index].indices.size() / 3);
+diff --git a/shaders/World.hlsl b/shaders/World.hlsl
+--- a/shaders/World.hlsl
++++ b/shaders/World.hlsl
+@@ -327,5 +327,6 @@
+     float3 w = Weights(bary);
+     float2 uv = w.x * FetchVertex(data.ranges, ids.x).uv + w.y * FetchVertex(data.ranges, ids.y).uv +
+-                w.z * FetchVertex(data.ranges, ids.z).uv;
++                w.z * FetchVertex(data.ranges, ids.z).uv;
++    uv = mad(uv, data.uvTransform.xy, data.uvTransform.zw);
+     uint family = (uint)data.extra.x;
+     if (family == 9u) return true; // Layer weights never represent holes.
+@@ -480,5 +481,5 @@
+                             FetchVertex(instance.ranges, priorIDs.z).position * w.z;
+     }
+-    hit.uv = a.uv * w.x + b.uv * w.y + c.uv * w.z;
++    hit.uv = mad(a.uv * w.x + b.uv * w.y + c.uv * w.z, instance.uvTransform.xy, instance.uvTransform.zw);
+     if (UsesMaps((uint)instance.extra.x))
+     {
+@@ -486,6 +487,6 @@
+         float3 e1 = mul(toWorld, b.position - a.position);
+         float3 e2 = mul(toWorld, c.position - a.position);
+-        float2 uv1 = b.uv - a.uv;
+-        float2 uv2 = c.uv - a.uv;
++        float2 uv1 = (b.uv - a.uv) * instance.uvTransform.xy;
++        float2 uv2 = (c.uv - a.uv) * instance.uvTransform.xy;
+         float det = uv1.x * uv2.y - uv2.x * uv1.y;
+         float3 u = (uv2.y * e1 - uv1.y * e2) * sign(det);

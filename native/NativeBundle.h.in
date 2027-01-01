@@ -1,0 +1,8 @@
+#pragma once
+
+namespace OSNative
+{
+	inline constexpr wchar_t kBundle[] = L"@bundle@";
+	inline constexpr const wchar_t* kPrograms[] = {
+@entries@	};
+}

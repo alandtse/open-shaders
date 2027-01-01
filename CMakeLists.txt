@@ -701,6 +701,11 @@ string(TIMESTAMP UTC_NOW "%Y-%m-%dT%H-%MZ" UTC)
 
 # Set AIO directory path used by multiple targets below
 set(AIO_DIR "${CMAKE_CURRENT_BINARY_DIR}/aio")
+option(OS_NATIVE_RENDERER "Build the independent SE/AE DX12 gameplay renderer" ON)
+if(OS_NATIVE_RENDERER)
+    include(native/Renderer.cmake)
+    configure_native_renderer(${PROJECT_NAME})
+endif()
 
 # feature_in_aio(): TRUE if the feature ships in the AIO (CORE, or its `.ini`
 # sets autoupload/aio truthy). Shared with the standalone partition emitter and
@@ -840,6 +845,9 @@ install(
 "
 )
 install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION SKSE/Plugins COMPONENT SKSE)
+if(OS_NATIVE_RENDERER)
+    install_native_renderer()
+endif()
 install(
     FILES $<TARGET_PDB_FILE:${PROJECT_NAME}>
     DESTINATION SKSE/Plugins
@@ -979,6 +987,11 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
         -P
         "${CMAKE_SOURCE_DIR}/cmake/CleanupStaleEntries.cmake"
     )
+
+    if(OS_NATIVE_RENDERER)
+        list(APPEND _AIO_PACKAGE_FILES ${OS_NATIVE_PAYLOAD})
+        list(APPEND _prepare_aio_cmds ${OS_NATIVE_STAGE})
+    endif()
 
     # Copy package files (exclude test files from production packages, and
     # exclude shaders since copy_shaders.stamp owns those - see input-tracking
@@ -1626,6 +1639,7 @@ if(AIO_ZIP_TO_DIST)
             PREPARE_AIO
             ${CMAKE_CURRENT_BINARY_DIR}/copy_shaders.stamp
             ${_shadow_aio_outputs}
+            ${OS_NATIVE_PAYLOAD}
             ${CMAKE_SOURCE_DIR}/cmake/VerifyAioPayload.cmake
             ${CMAKE_SOURCE_DIR}/cmake/NativeDXILManifest.cmake
         COMMENT "Creating AIO archive ${AIO_ARCHIVE}"
@@ -1656,7 +1670,7 @@ set(CORE_PACKAGE "${DIST_PATH}/${PROJECT_NAME}-${UTC_NOW}.7z")
 file(GLOB_RECURSE CORE_SOURCES "${CMAKE_SOURCE_DIR}/package/*")
 # Add SKSE plugin dll as dependency (use target-file generator expression so CMake
 # knows the actual output path of the target at build time)
-list(APPEND CORE_SOURCES "$<TARGET_FILE:${PROJECT_NAME}>" ${CS_ICON_FONT_FILES})
+list(APPEND CORE_SOURCES "$<TARGET_FILE:${PROJECT_NAME}>" ${CS_ICON_FONT_FILES} ${OS_NATIVE_PAYLOAD})
 
 set(CORE_FEATURE_PATHS "${CMAKE_SOURCE_DIR}/package/")
 
