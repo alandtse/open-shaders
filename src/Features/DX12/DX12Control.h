@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 
 struct DX12Resources;
 struct DX12NativeScene;
@@ -153,6 +154,8 @@ private:
 	};
 	std::atomic<SessionState> session{ SessionState::Inactive };
 	LUID probedAdapter{};
+	std::optional<bool> rayTracingSupported;
+	bool SupportsRayTracing();
 	NativeLLF::LightingFeature& Lighting();
 	void DrawSimpleSettings();
 	Settings settings;
