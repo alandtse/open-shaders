@@ -175,6 +175,13 @@ float4 GetReflectionColor(
 	float3 prevRaySample;
 	float3 raySample = projPosition;
 
+	// The medium in front of the hit is asked once, behind the march: inside it that one call takes the compiler minutes.
+	float4 hitColor = 0.0;
+	float3 hitHistory = 0.0;
+	float3 hitPosition = 0.0;
+	float2 hitPreviousUV = 0.0;
+	uint hitEye = eyeIndex;
+
 	// VR scales the raymarch/binary counts by the foveation weight and fades the result; non-VR uses
 	// full counts. Bounds are runtime in VR, so [loop] is required (cannot unroll).
 #	if defined(VR)
@@ -301,20 +308,22 @@ float4 GetReflectionColor(
 				if (!FrameBuffer::IsOutsideFrame(reprojectedRaySample.xy))
 					alpha = float4(AlphaTex.SampleLevel(AlphaSampler, ConvertRaySamplePrevious(reprojectedRaySample.xy, finalEyeIndex), 0).xyz, 1.0);
 
-#	if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
-				if (SharedData::PostWaterComposite)
-					color = ApplyReflectedMedium(color, FrameBuffer::ViewToWorld(viewPosition, true, eyeIndex), positionWS.xyz, reprojectedRaySample, finalEyeIndex);
-#	endif
-
-				float3 reflectionColor = color + SSRParams.z * PreExposure::History(alpha.xyz) * alpha.w;
-				return float4(reflectionColor, fadeFactor * fovWeight);
+				hitColor = float4(color, fadeFactor * fovWeight);
+				hitHistory = SSRParams.z * PreExposure::History(alpha.xyz) * alpha.w;
+				hitPosition = positionWS.xyz;
+				hitPreviousUV = reprojectedRaySample;
+				hitEye = finalEyeIndex;
 			}
 
-			return 0.0;
+			break;
 		}
 	}
 
-	return 0.0;
+#	if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
+	[branch] if (hitColor.a > 0.0 && SharedData::PostWaterComposite)
+		hitColor.rgb = ApplyReflectedMedium(hitColor.rgb, FrameBuffer::ViewToWorld(viewPosition, true, eyeIndex), hitPosition, hitPreviousUV, hitEye);
+#	endif
+	return float4(hitColor.rgb + hitHistory, hitColor.a);
 }
 
 PS_OUTPUT main(PS_INPUT input)
