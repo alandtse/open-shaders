@@ -602,12 +602,15 @@ namespace DX12
 			const bool supportedStatic = base->Is(
 				RE::FormType::Static, RE::FormType::StaticCollection,
 				RE::FormType::Furniture, RE::FormType::MovableStatic);
-			if (!supportedStatic) {
+			// A plant's loaded model leaves out what was harvested
+			const bool plant = base->Is(RE::FormType::Tree, RE::FormType::Flora);
+			if (!supportedStatic && !(plant && root)) {
 				if (hasModelPath && (request.consolidate || (knownBounds ? bounds.MayOverlap(a_key.x, a_key.y, a_size) :
 																		   !request.worldspace || InsideSubcellXY(pos.x, pos.y, a_key.x, a_key.y, a_size)))) {
 					RecordRejection(request.rejectionReasons, request.failedShapes, kRejectUnsupportedModeledRecord);
 					AddNifSource(request, plugin, nifView);
 					AddMissingShape(request.missingShapes, nifView);
+					request.hasUnloadedPlants |= plant;
 				}
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
@@ -1178,7 +1181,7 @@ namespace DX12
 			pub.failedShapes = a_request.failedShapes;
 			pub.unlocalizedRejections = a_request.unlocalizedRejections;
 			pub.rejectedLights = a_request.rejectedLights;
-			pub.hasUnattachedCells = a_request.hasUnattachedCells;
+			pub.hasUnattachedCells = a_request.hasUnattachedCells || a_request.hasUnloadedPlants;
 			pub.finishedCells = a_request.finishedCells;
 
 			if (a_request.captureBudgetExceeded) {
