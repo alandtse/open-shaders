@@ -57,6 +57,11 @@ public:
 		double minY;
 		double maxX;
 		double maxY;
+
+		/** @brief True when the two rectangles share area; touching edges do not count. */
+		bool Overlaps(const WorldRect& other) const { return minX < other.maxX && maxX > other.minX && minY < other.maxY && maxY > other.minY; }
+		/** @brief True when `other` lies entirely inside this rectangle. */
+		bool Contains(const WorldRect& other) const { return minX <= other.minX && maxX >= other.maxX && minY <= other.minY && maxY >= other.maxY; }
 	};
 
 	/// A virtual page and the pool tile it bakes into.
