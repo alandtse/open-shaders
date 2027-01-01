@@ -2,7 +2,7 @@ diff --git a/shaders/ForwardVolume.hlsli b/shaders/ForwardVolume.hlsli
 new file mode 100644
 --- /dev/null
 +++ b/shaders/ForwardVolume.hlsli
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,225 @@
 +// SPDX-License-Identifier: MIT
 +// Three camera-centred clipmaps. Slots are addressed in world cells so moving
 +// the eye only invalidates newly exposed slabs. All units here are metres.
@@ -180,6 +180,11 @@ new file mode 100644
 +    return Transmission(OffsetOrigin(receiver),away,settings.x,rigidOnly);
 +}
 +
++bool ForwardRigidOnly(float3 position)
++{
++    return length(position-eyeTime.xyz)<160.0/70.0;
++}
++
 +[numthreads(4,4,4)]
 +void ForwardVolumeCS(uint3 id : SV_DispatchThreadID)
 +{
@@ -189,7 +194,7 @@ new file mode 100644
 +    float size = ForwardCell(cascade);
 +    int3 origin = int3(floor(eyeTime.xyz/size))-48;
 +    int3 previous = int3(floor(lastEye.xyz/size))-48;
-+    bool reset = LightingOption(1u | (1u << 24));
++    bool reset = LightingOption(1u | ForwardVolumeCold | ChangeCasters);
 +    uint phase = rtControl.x & 7u;
 +    // Each thread owns all eight slots. No inter-thread reads or clears
 +    // are necessary, even on a camera cut or a negative-axis wrap.
@@ -208,7 +213,7 @@ new file mode 100644
 +    uint address = ForwardAddress(slot,cascade);
 +    float3 position = (float3(cell)+.5)*size;
 +    // Exclude the player's body around the viewmodel and camera.
-+    bool rigidOnly = length(position-eyeTime.xyz)<160.0/70.0;
++    bool rigidOnly = ForwardRigidOnly(position);
 +    float2 seed = float2(cell.xy)+float(cell.z)*float2(.743,.273)+float(cascade)*101;
 +    float3 lamp = ForwardLampMask(position,rigidOnly,seed);
 +    float3 sun = ForwardSunMask(position,rigidOnly,seed);
@@ -545,7 +550,7 @@ diff --git a/shaders/Particles.hlsli b/shaders/Particles.hlsli
  float3 EffectSun(Hit receiver, bool shadows)
  {
      float cosine = saturate(dot(receiver.geometric,sunDirection.xyz));
-@@ -35,80 +36,108 @@
+@@ -35,80 +36,111 @@
      return LampTint(aim);
  }
  
@@ -657,6 +662,9 @@ diff --git a/shaders/Particles.hlsli b/shaders/Particles.hlsli
          float alignment = saturate(dot(direction,sunDirection.xyz));
          float phase = .07+.38*pow(alignment,8)+.39*pow(alignment,48);
 -        incident = EffectSun(receiver,shadows)*(.318309886*phase);
++        // The near clipmap omits moving casters for the viewmodel. Fog needs their shadows.
++        [branch] if (mask.valid && LightingOption(MovingCasters) && ForwardRigidOnly(position))
++            mask.sun = ForwardSunMask(position,false,floor(position.xz*70)+position.y);
 +        incident = ForwardSun(position,sunDirection.xyz,mask.sun)*(.318309886*phase);
      }
 -    // A finite single-scattering contribution with isotropic phase.
