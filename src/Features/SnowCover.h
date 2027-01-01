@@ -2,9 +2,12 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "SnowCoverMath.h"
 #include "State.h"
 #include "Utils/Game.h"
 #include "Utils/HeightMap.h"
+
+#include <atomic>
 
 // C4324: the 16-byte-aligned PerFrame member requires padding in SnowCover.
 #pragma warning(push)
@@ -240,9 +243,9 @@ public:
 	float SummerHeightOffset = DEFAULT_SUMMER_HEIGHT_OFFSET;
 	float WinterHeightOffset = DEFAULT_WINTER_HEIGHT_OFFSET;
 
-	float lastGameHours = -1.0f;
 	Util::FrameChecker frame;
-	float timeSnowing = 0.0f;
+	SnowCoverMath::WeatherSnow weatherSnow;
+	std::atomic<bool> gameReset{ false };
 	float snowingDensity = 0.0f;
 	std::vector<std::string> geometryNames;
 	std::unordered_set<std::string_view> whitelist;
@@ -276,6 +279,8 @@ public:
 	bool WantsRenderPassHook() const override { return true; }
 	std::function<void()> OnRenderPassBegin(const RE::BSRenderPass* pass) override;
 	void OnSceneTransitionReset(bool opening) override;
+	/** @brief Drops the weather snow of the game being left, on the render thread at its loading screen. */
+	void GameReset() override { gameReset.store(true, std::memory_order_relaxed); }
 	void RegisterUxActions() override;
 	json GetDiagnostics() override;
 

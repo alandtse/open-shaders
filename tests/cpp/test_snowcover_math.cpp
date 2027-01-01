@@ -84,3 +84,38 @@ TEST_CASE("Snow accumulation handles rain and long waits", "[snow-cover]")
 	REQUIRE(Accumulate(0.0f, 24.0f, false, true, 1.0f, 1.0f) == -2.0f);
 	REQUIRE(Accumulate(0.5f, 0.0f, false, true, 1.0f, 1.0f) == Approx(0.5f));
 }
+
+TEST_CASE("Weather snow outlasts an absence but not a change of worldspace", "[snow-cover]")
+{
+	constexpr uint32_t skyrim = 1, solstheim = 2;
+	SnowCoverMath::WeatherSnow snow;
+	snow.Advance(skyrim, 100.0f, true, false, 1.0f, 1.0f);
+	REQUIRE(snow.amount == 0.0f);
+	snow.Advance(skyrim, 101.0f, true, false, 1.0f, 1.0f);
+	REQUIRE(snow.amount == Approx(1.0f));
+
+	SECTION("a short stay indoors takes only its own time off")
+	{
+		snow.Advance(skyrim, 101.25f, false, false, 1.0f, 1.0f);
+		REQUIRE(snow.amount == Approx(0.75f));
+	}
+	SECTION("a night indoors counts with the weather met outside")
+	{
+		snow.Advance(skyrim, 109.0f, true, false, 1.0f, 1.0f);
+		REQUIRE(snow.amount == SnowCoverMath::MaxWeatherAccumulation);
+		snow.Advance(skyrim, 117.0f, false, false, 1.0f, 1.0f);
+		REQUIRE(snow.amount == 0.0f);
+	}
+	SECTION("another worldspace starts bare, and so does the way back")
+	{
+		snow.Advance(solstheim, 130.0f, true, false, 1.0f, 1.0f);
+		REQUIRE(snow.amount == 0.0f);
+		snow.Advance(skyrim, 131.0f, true, false, 1.0f, 1.0f);
+		REQUIRE(snow.amount == 0.0f);
+	}
+	SECTION("a clock set back changes nothing")
+	{
+		snow.Advance(skyrim, 50.0f, true, false, 1.0f, 1.0f);
+		REQUIRE(snow.amount == Approx(1.0f));
+	}
+}

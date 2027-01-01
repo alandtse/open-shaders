@@ -546,6 +546,9 @@ namespace Util
 	/** @brief Calls `visit` with every cell of the loaded exterior grid and its absolute cell coordinates. */
 	void ForEachGridCell(const std::function<void(RE::TESObjectCELL& cell, int32_t x, int32_t y)>& visit);
 
+	/** @brief Follows the parents a worldspace shares its climate with, so a walled city stands for Tamriel; null stays null. */
+	RE::TESWorldSpace* GetSkyWorldspace(RE::TESWorldSpace* worldSpace);
+
 	/**
 	 * @brief Converts a 2D world position to cell coordinates.
 	 *
