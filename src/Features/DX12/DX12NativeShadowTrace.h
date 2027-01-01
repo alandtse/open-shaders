@@ -23,6 +23,12 @@ namespace NativeLLF
 namespace DX12Native
 {
 	struct CharacterCasterFrame;
+	/** @brief Camera constants per eye; flat uses only the first. */
+	using EyeCameras = std::array<globals::FrameBuffer, 2>;
+	/** @brief File name of the hard shadow bytecode for the running game. */
+	inline const char* HardShadowBytecode() { return globals::game::isVR ? "ShadowRTRawSlicesVR.dxil" : "ShadowRTRawSlices.dxil"; }
+	/** @brief File name of the soft shadow bytecode for the running game. */
+	inline const char* SoftShadowBytecode() { return globals::game::isVR ? "ShadowRTSoftSlicesVR.dxil" : "ShadowRTSoftSlices.dxil"; }
 	/** @brief Shared CPU-side limit for prepared lights submitted to the native shadow RayQuery. */
 	inline constexpr uint32_t kMaxShadowLights = DX12::kMaxPreparedLights;
 
@@ -65,7 +71,7 @@ namespace DX12Native
 	{
 		std::shared_ptr<const TopLevel> scene;
 		std::shared_ptr<const CharacterCasterFrame> characters;
-		globals::FrameBuffer camera{};
+		EyeCameras cameras{};
 		std::shared_ptr<const void> clusterOwner;
 		winrt::com_ptr<ID3D12Resource> cameraUpload;
 		std::shared_ptr<const void> inputOwner;
@@ -137,13 +143,13 @@ namespace DX12Native
 		/** @brief Reports whether a visibility offer exists for a frame. */
 		bool HasOffer(uint32_t frame) const;
 		/** @brief Reports whether the given camera and viewport match the prepared offer. */
-		bool Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const;
+		bool Matches(uint32_t frame, const EyeCameras& cameras, uint32_t width, uint32_t height) const;
 		/** @brief Discards the prepared visibility slot for a frame. */
 		void Discard(uint32_t frame);
 		/** @brief Polls or joins pending command submission at consumption or reset. */
 		void FinishPending(bool wait);
 		/** @brief Submits the native shadow visibility dispatch for a frame. */
-		void Dispatch(const GraphicsBackend& backend, const globals::FrameBuffer& camera,
+		void Dispatch(const GraphicsBackend& backend, const EyeCameras& cameras,
 			std::shared_ptr<const TopLevel> scene, std::shared_ptr<const NativeLLF::Frame> inventory,
 			uint32_t frame, const ShadowTraceControls& controls);
 		/** @brief Returns the published shadow mask frame for a frame. */

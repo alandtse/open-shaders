@@ -35,7 +35,11 @@ namespace LightLimitFix
 	Light LoadClusterLight(uint index, uint eyeIndex)
 	{
 		Light light = lights[index];
-#if defined(NATIVE_LLF)
+#if defined(NATIVE_LLF) && defined(VR)
+		// A write through eyeIndex makes fxc unroll the caller's light loop, which fails (X3531).
+		light.positionWS[0].xyz -= SharedData::GetWorldEyePosition(0);
+		light.positionWS[1].xyz -= SharedData::GetWorldEyePosition(1);
+#elif defined(NATIVE_LLF)
 		light.positionWS[eyeIndex].xyz -= SharedData::GetWorldEyePosition(eyeIndex);
 #endif
 		return light;

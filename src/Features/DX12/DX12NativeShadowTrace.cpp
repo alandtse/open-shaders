@@ -46,12 +46,16 @@ namespace DX12Native
 			float4 dynamicBoundsMin, dynamicBoundsMax;
 			uint32_t staticValidationPhase, reservedShadowPolicy;
 			uint32_t diagnosticStride, diagnosticLight, staticGeometryMask, guideEnabled;
-			float softness;
+			float softness, padding;
+			Matrix rightProjectionInverse, rightViewInverse;
+			float4 rightPositionAdjust;
 		};
-		static_assert(sizeof(Constants) <= D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+		constexpr uint64_t kCameraUploadBytes = 2 * D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
+		static_assert(sizeof(Constants) <= kCameraUploadBytes);
 		static_assert(offsetof(Constants, dynamicBoundsMin) == 176 && offsetof(Constants, staticValidationPhase) == 208 &&
 					  offsetof(Constants, reservedShadowPolicy) == 212 && offsetof(Constants, diagnosticStride) == 216 &&
-					  offsetof(Constants, staticGeometryMask) == 224 && offsetof(Constants, softness) == 232);
+					  offsetof(Constants, staticGeometryMask) == 224 && offsetof(Constants, softness) == 232 &&
+					  offsetof(Constants, rightProjectionInverse) == 240);
 		uint32_t ProjectionMode(const Matrix& m)
 		{
 			if (m._31 != 0.0f || m._32 != 0.0f || m._41 != 0.0f || m._42 != 0.0f)
@@ -618,7 +622,7 @@ namespace DX12Native
 			requested.d3d12Device->CreateShaderResourceView(nullptr, &nullGuide, guideHandle);
 			guideHandle.ptr += descriptorStep;
 		}
-		replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT,
+		replacement->cameraUpload = UploadBuffer(requested.d3d12Device.get(), kCameraUploadBytes,
 			L"DX12NativeScene::LightVisibilityCameraUpload");
 		DX::ThrowIfFailed(requested.d3d12Device->CreateCommandAllocator(
 			requested.commandQueue->GetDesc().Type, IID_PPV_ARGS(replacement->allocator.put())));
@@ -791,7 +795,7 @@ namespace DX12Native
 		auto* device = backend.d3d12Device.get();
 		if (!device || !backend.commandQueue)
 			throw std::runtime_error("DX12 Native Scene queue unavailable");
-		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTRawSlices.dxil", kMaxShadowBytecodeBytes);
+		const auto shader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / HardShadowBytecode(), kMaxShadowBytecodeBytes);
 
 		D3D12_DESCRIPTOR_RANGE ranges[4]{};
 		ranges[0] = { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 0, 0, 0 };
@@ -839,7 +843,7 @@ namespace DX12Native
 		newPipeline->SetName(L"NativeLLF::HardShadowPipeline");
 		winrt::com_ptr<ID3D12PipelineState> newSoftPipeline;
 		try {
-			const auto softShader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / "ShadowRTSoftSlices.dxil", kMaxShadowBytecodeBytes);
+			const auto softShader = Util::FileHelpers::ReadBoundedBinary(Util::PathHelpers::GetShadersPath() / "DX12NativeScene" / SoftShadowBytecode(), kMaxShadowBytecodeBytes);
 			pipelineDesc.CS = { softShader.data(), softShader.size() };
 			DX::ThrowIfFailed(device->CreateComputePipelineState(&pipelineDesc, IID_PPV_ARGS(newSoftPipeline.put())));
 			newSoftPipeline->SetName(L"NativeLLF::SoftShadowPipeline");
@@ -993,15 +997,17 @@ namespace DX12Native
 		return (pending && pending->slot->frame == frame) || (current && current->frame == frame);
 	}
 
-	bool ShadowMaskTrace::Matches(uint32_t frame, const globals::FrameBuffer& camera, uint32_t width, uint32_t height) const
+	bool ShadowMaskTrace::Matches(uint32_t frame, const EyeCameras& cameras, uint32_t width, uint32_t height) const
 	{
 		const auto slot = pending && pending->slot->frame == frame ? pending->slot : Get(frame);
 		return slot && slot->width == width && slot->height == height &&
-		       std::memcmp(&slot->camera.CameraProjInverse, &camera.CameraProjInverse, sizeof(Matrix)) == 0 &&
-		       std::memcmp(&slot->camera.CameraViewInverse, &camera.CameraViewInverse, sizeof(Matrix)) == 0 &&
-		       slot->camera.CameraPosAdjust.x == camera.CameraPosAdjust.x &&
-		       slot->camera.CameraPosAdjust.y == camera.CameraPosAdjust.y &&
-		       slot->camera.CameraPosAdjust.z == camera.CameraPosAdjust.z;
+		       std::ranges::equal(slot->cameras, cameras, [](const auto& a, const auto& b) {
+				   return std::memcmp(&a.CameraProjInverse, &b.CameraProjInverse, sizeof(Matrix)) == 0 &&
+				          std::memcmp(&a.CameraViewInverse, &b.CameraViewInverse, sizeof(Matrix)) == 0 &&
+				          a.CameraPosAdjust.x == b.CameraPosAdjust.x &&
+				          a.CameraPosAdjust.y == b.CameraPosAdjust.y &&
+				          a.CameraPosAdjust.z == b.CameraPosAdjust.z;
+			   });
 	}
 
 	void ShadowMaskTrace::PrewarmStaticGuides(const GraphicsBackend& requested, std::shared_ptr<const TopLevel> scene,
@@ -1025,7 +1031,7 @@ namespace DX12Native
 		GraphicsBackend requested;
 		std::shared_ptr<const NativeLLF::Frame> inventoryOwner;
 		std::shared_ptr<InputPreparation> inputs;
-		globals::FrameBuffer worldCamera;
+		EyeCameras worldCameras;
 		ShadowTraceControls controls;
 		std::shared_ptr<StaticGuideCache::Selection> guides;
 		ClusterResource cluster;
@@ -1079,16 +1085,20 @@ namespace DX12Native
 			}
 		}
 		params.useGuides = useGuides;
+		const auto& [left, right] = params.worldCameras;
+		const uint32_t projectionMode = ProjectionMode(left.CameraProjInverse);
 		const Constants camera{
-			params.worldCamera.CameraProjInverse,
-			params.worldCamera.CameraViewInverse,
-			params.worldCamera.CameraPosAdjust,
-			params.width, params.height, params.lightCount, ProjectionMode(params.worldCamera.CameraProjInverse),
+			left.CameraProjInverse,
+			left.CameraViewInverse,
+			left.CameraPosAdjust,
+			params.width, params.height, params.lightCount,
+			!globals::game::isVR || ProjectionMode(right.CameraProjInverse) == projectionMode ? projectionMode : 0u,
 			params.controls.reach, params.controls.nearExclusionRadius, slot->characters ? 1u : 0u, useClusters ? 1u : 0u,
 			{ bounds.lower[0], bounds.lower[1], bounds.lower[2], bounds.lower[3] },
 			{ bounds.upper[0], bounds.upper[1], bounds.upper[2], bounds.upper[3] },
 			params.frame & 15u, 1u,
-			slot->diagnosticStride, slot->diagnosticLight, slot->diagnosticGeometryMask, useGuides ? 1u : 0u, params.controls.softness
+			slot->diagnosticStride, slot->diagnosticLight, slot->diagnosticGeometryMask, useGuides ? 1u : 0u, params.controls.softness, 0.0f,
+			right.CameraProjInverse, right.CameraViewInverse, right.CameraPosAdjust
 		};
 		Util::WriteNativeUpload(slot->cameraUpload.get(), &camera, sizeof(camera));
 
@@ -1259,7 +1269,7 @@ namespace DX12Native
 	}
 
 	void ShadowMaskTrace::Dispatch(const GraphicsBackend& requested,
-		const globals::FrameBuffer& worldCamera, std::shared_ptr<const TopLevel> scene,
+		const EyeCameras& worldCameras, std::shared_ptr<const TopLevel> scene,
 		std::shared_ptr<const NativeLLF::Frame> inventoryOwner, uint32_t frame, const ShadowTraceControls& controls)
 	{
 		if (!inventoryOwner)
@@ -1267,7 +1277,7 @@ namespace DX12Native
 		FinishPending(false);
 		const auto& inventory = *inventoryOwner;
 		const auto& lights = inventory.shadowLights;
-		if (Matches(frame, worldCamera, controls.viewportWidth, controls.viewportHeight))
+		if (Matches(frame, worldCameras, controls.viewportWidth, controls.viewportHeight))
 			return;
 		FinishPending(true);
 		current.reset();
@@ -1358,7 +1368,7 @@ namespace DX12Native
 			slot->readyValue = UINT64_MAX;
 			slot->readyFence = completion;
 			attempted = slot;
-			slot->camera = worldCamera;
+			slot->cameras = worldCameras;
 			slot->scene = scene;
 			const uint32_t source = controls.diagnosticGeometryMask & 0xffu;
 			slot->characters = (source == 0xff || source == 3u || (controls.diagnosticGeometryMask & 0x100u)) &&
@@ -1379,7 +1389,7 @@ namespace DX12Native
 			const auto completionValue = ++nextFence;
 			slot->lightVisibilityFence = visibilityReady.fence11;
 			slot->lightVisibilityValue = visibilityValue;
-			auto work = [job, requested, inventoryOwner, inputs, worldCamera, controls, guides, cluster = std::move(cluster),
+			auto work = [job, requested, inventoryOwner, inputs, worldCameras, controls, guides, cluster = std::move(cluster),
 							rootSignature = root, pipelineState = controls.softness > 0.0f && softPipeline ? softPipeline : pipeline, completionFence = completion,
 							visibilityFence = visibilityReady.fence12, visibilityValue, completionValue,
 							width, height, lightCount, frame] {
@@ -1394,7 +1404,7 @@ namespace DX12Native
 						job.done.notify_all();
 					}
 				} notify{ *job };
-				RecordShadowCommands(RecordingParams{ job, requested, inventoryOwner, inputs, worldCamera, controls, guides, cluster, rootSignature,
+				RecordShadowCommands(RecordingParams{ job, requested, inventoryOwner, inputs, worldCameras, controls, guides, cluster, rootSignature,
 					pipelineState, completionFence, visibilityFence, visibilityValue, completionValue, width, height, lightCount, frame });
 			};
 			pendingWork = work;

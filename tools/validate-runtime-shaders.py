@@ -303,7 +303,7 @@ def main():
         if args.changed_list_file:
             jobs = select_affected(builder, jobs, shader_dir, args.changed_list_file)
         tasks = [(key, d, v) for key, sets in sorted(jobs.items()) for d in sorted(sets) for v in GLOBAL_VARIANTS
-                 if not ("VR" in GLOBAL_VARIANTS[v] and ("VR" in d or "NATIVE_LLF=1" in d))]
+                 if not ("VR" in GLOBAL_VARIANTS[v] and "VR" in d)]
         commands = [compile_command(fxc, shader_dir, task) for task in tasks]
         groups = builder.group_identical_compiles(commands, args.jobs)
         with ThreadPoolExecutor(args.jobs) as pool:

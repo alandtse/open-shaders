@@ -60,7 +60,7 @@ namespace DX12
 
 	std::shared_ptr<TaskScheduler> GetTaskScheduler()
 	{
-		if (!globals::features::dx12Control.IsActive() || globals::game::isVR || globals::game::quitGame)
+		if (!globals::features::dx12Control.IsActive() || globals::game::quitGame)
 			return {};
 		auto& service = Service();
 		std::scoped_lock lock(service.mutex);

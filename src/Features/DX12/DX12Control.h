@@ -55,8 +55,8 @@ struct DX12Control final : OverlayFeature
 	bool HasActiveFeatureReplacements() const override { return UsesNativeLLF(); }
 	/** @brief Reports whether replacement features were requested at boot. */
 	bool HasRequestedFeatureReplacements() const override;
-	/** @brief Reports that native DX12 is unsupported in VR. */
-	bool SupportsVR() override { return false; }
+	/** @brief Reports that native DX12 supports VR. */
+	bool SupportsVR() override { return true; }
 	/** @brief Returns the shader define name for the replaced lighting feature. */
 	std::string_view GetShaderDefineName() override { return "LIGHT_LIMIT_FIX"; }
 	/** @brief Returns the selectable shader define options. */

@@ -1,6 +1,8 @@
 set(NATIVE_DXIL_OUTPUT_NAMES
     ShadowRTRawSlices
     ShadowRTSoftSlices
+    ShadowRTRawSlicesVR
+    ShadowRTSoftSlicesVR
     CharacterSkinning
     BuildLightClusters
     BuildStaticLightGuide

@@ -1,6 +1,9 @@
 #include "Common/NativeClusterLayout.hlsli"
 #include "Common/NativeRayVisibility.hlsli"
 #include "Common/NativeShadowRT.hlsli"
+#if defined(VR)
+#	include "Common/VR.hlsli"
+#endif
 RaytracingAccelerationStructure Scene : register(t0);
 StructuredBuffer<float4> Lights : register(t2);
 RaytracingAccelerationStructure CharacterScene : register(t3);
@@ -31,6 +34,11 @@ cbuffer ShadowInputs : register(b0)
 	uint StaticGeometryMask;
 	uint StaticGuideEnabled;
 	float ShadowSoftness;
+#if defined(VR)
+	row_major float4x4 RightInverseProjection;
+	row_major float4x4 RightInverseView;
+	float4 RightPositionAdjust;
+#endif
 };
 static const uint LightStride = 4u;
 uint GeometryFilter() { return StaticGeometryMask & 0xffu; }
@@ -83,7 +91,16 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	if (any(packed >= Size))
 		return false;
 	const uint2 p = packed;
+#if defined(VR)
+	// These hide the left-eye constants, so the code below traces from this pixel's eye.
+	const Stereo::EyeUV eye = Stereo::UnpackEyeUV((float2(p) + 0.5f) / float2(Size));
+	const float4x4 InverseProjection = eye.index ? RightInverseProjection : ::InverseProjection;
+	const float4x4 InverseView = eye.index ? RightInverseView : ::InverseView;
+	const float4 PositionAdjust = eye.index ? RightPositionAdjust : ::PositionAdjust;
+	float2 clip = 2.0f * eye.uv - 1.0f;
+#else
 	float2 clip = 2.0f * (float2(p) + 0.5f) / float2(Size) - 1.0f;
+#endif
 	clip.y = -clip.y;
 	float4 nearView, directionView;
 	bool infiniteFar;
@@ -148,6 +165,10 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	}
 	if (!isfinite(hit) || hit <= 0.0f || hit >= primaryMax)
 		return false;
+#if defined(VR)
+	// Marks the surface per eye: pixels across the seam must not share or blend ray results.
+	surface.y |= eye.index << 31u;
+#endif
 	receiverDistance = hit;
 	world = (origin + ray.Direction * hit) + PositionAdjust.xyz;
 	return all(isfinite(world));

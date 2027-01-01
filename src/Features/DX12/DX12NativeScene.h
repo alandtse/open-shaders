@@ -18,22 +18,28 @@
 
 namespace DX12Native
 {
-	/** @brief Flat world-camera snapshot copied from the engine camera table. */
+	/** @brief World-camera snapshot copied from the engine camera table. */
 	struct CameraStateEntry
 	{
-		RE::BSGraphics::ViewData viewData;
-		RE::NiPoint3 posAdjust;
-		RE::NiPoint3 previousPosAdjust;
+		struct Eye
+		{
+			RE::BSGraphics::ViewData viewData;
+			RE::NiPoint3 posAdjust;
+			RE::NiPoint3 previousPosAdjust;
+		};
+		std::array<Eye, std::tuple_size_v<EyeCameras>> eyes;
 		bool useJitter;
 	};
 
-	/** @brief Reads an engine camera state entry into a flat snapshot. */
+	/** @brief Reads an engine camera state entry into a snapshot of every eye. */
 	[[nodiscard]] std::optional<CameraStateEntry> ReadCameraStateEntry(RE::BSGraphics::CameraStateData& entry, bool jittered);
 	/** @brief Returns the current world camera state entry when available. */
 	[[nodiscard]] std::optional<CameraStateEntry> GetWorldCameraStateEntry();
 
-	/** @brief Builds world camera constants from a camera state entry. */
-	[[nodiscard]] globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry& entry);
+	/** @brief Builds world camera constants from one eye of a camera state entry. */
+	[[nodiscard]] globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry::Eye& entry);
+	/** @brief Builds world camera constants for every eye of the running game. */
+	[[nodiscard]] EyeCameras BuildWorldCameras(const CameraStateEntry& entry);
 }
 
 /** @brief Publishes the native scene and dispatches primary DXR visibility. */
