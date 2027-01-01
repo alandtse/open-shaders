@@ -916,7 +916,8 @@ namespace SharedData
 
 		float ObjectFadeEnd;
 		float ObjectFadeAmount;
-		uint2 pad2;
+		float FreshSnowReach;
+		uint pad2;
 
 		uint FireMeltCount;
 		float FireMeltStrength;

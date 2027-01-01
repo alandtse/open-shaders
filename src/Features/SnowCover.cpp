@@ -31,7 +31,6 @@ namespace
 	constexpr uint32_t MaxLandscapeUploadAttempts = 3;
 	constexpr float MaxFrameSeconds = 0.1f;
 	constexpr float MinAngleRange = 0.001f;
-	constexpr float MaxHeightOffset = 20000.0f;
 	constexpr float SnowBoundsPadding = 512.0f;
 	constexpr float MapFilterPadding = 2.0f / 255.0f;
 	constexpr float DisplacementInfluence = 5.0f;
@@ -81,8 +80,13 @@ void SnowCover::UpdateFrame()
 		}
 	}
 	if (auto* calendar = globals::game::calendar) {
-		if (skyWorldspace)
+		if (skyWorldspace) {
 			weatherSnow.Advance(skyWorldspace->GetFormID(), calendar->GetHoursPassed(), snowing, raining, snowingSpeed, meltingSpeed);
+			if (auto* cell = globals::game::player->GetParentCell(); cell && !weatherSnow.settled) {
+				if (const auto snowyShare = Util::GetSnowyWeatherShare(cell))
+					weatherSnow.Settle(*snowyShare);
+			}
+		}
 		perFrame.Month = Util::GetFractionalGameMonth(*calendar);
 	}
 	perFrame.SeasonalAltitude = SnowCoverMath::SeasonalAltitude(perFrame.Month, MaxSummerMonth, MaxWinterMonth, SummerHeightOffset, WinterHeightOffset);
@@ -496,16 +500,16 @@ void SnowCover::ValidateSettings()
 	settings.EnableExpensiveFoliage = settings.EnableExpensiveFoliage != 0;
 	settings.AffectHavok = settings.AffectHavok != 0;
 	settings.AffectFloraTint = settings.AffectFloraTint != 0;
-	settings.SnowHeightOffset = Util::ClampFinite(settings.SnowHeightOffset, -MaxHeightOffset, MaxHeightOffset, 0.0f);
-	settings.RooftopSnow = Util::ClampFinite(settings.RooftopSnow, 0.0f, MaxHeightOffset, DEFAULT_ROOFTOP_SNOW);
+	settings.SnowHeightOffset = Util::ClampFinite(settings.SnowHeightOffset, -MAX_HEIGHT_OFFSET, MAX_HEIGHT_OFFSET, 0.0f);
+	settings.RooftopSnow = Util::ClampFinite(settings.RooftopSnow, 0.0f, MAX_HEIGHT_OFFSET, DEFAULT_ROOFTOP_SNOW);
 	settings.RooftopHeight = Util::ClampFinite(settings.RooftopHeight, 32.0f, 1024.0f, DEFAULT_ROOFTOP_HEIGHT);
 	settings.RooftopExposure = Util::ClampFinite(settings.RooftopExposure, 0.0f, 0.95f, DEFAULT_ROOFTOP_EXPOSURE);
 	fireMeltSettings.RadiusScale = Util::ClampFinite(fireMeltSettings.RadiusScale, 1.0f, 16.0f, 4.0f);
 	fireMeltSettings.Strength = Util::ClampFinite(fireMeltSettings.Strength, 0.0f, 1.0f, 1.0f);
 	MaxSummerMonth = std::min(MaxSummerMonth, 11u);
 	MaxWinterMonth = std::min(MaxWinterMonth, 11u);
-	SummerHeightOffset = Util::ClampFinite(SummerHeightOffset, -MaxHeightOffset, MaxHeightOffset, DEFAULT_SUMMER_HEIGHT_OFFSET);
-	WinterHeightOffset = Util::ClampFinite(WinterHeightOffset, -MaxHeightOffset, MaxHeightOffset, DEFAULT_WINTER_HEIGHT_OFFSET);
+	SummerHeightOffset = Util::ClampFinite(SummerHeightOffset, -MAX_HEIGHT_OFFSET, MAX_HEIGHT_OFFSET, DEFAULT_SUMMER_HEIGHT_OFFSET);
+	WinterHeightOffset = Util::ClampFinite(WinterHeightOffset, -MAX_HEIGHT_OFFSET, MAX_HEIGHT_OFFSET, DEFAULT_WINTER_HEIGHT_OFFSET);
 	snowingSpeed = Util::ClampFinite(snowingSpeed, 0.01f, 10.0f, 1.0f);
 	meltingSpeed = Util::ClampFinite(meltingSpeed, 0.01f, 10.0f, 1.0f);
 	wsettings.BlendSmoothness = Util::ClampFinite(wsettings.BlendSmoothness, 1.0f, 10000.0f, DEFAULT_BLEND_SMOOTHNESS);
@@ -521,7 +525,7 @@ void SnowCover::ValidateSettings()
 	wsettings.ObjectFadeAmount = Util::ClampFinite(wsettings.ObjectFadeAmount, 0.0f, 1.0f, DEFAULT_OBJECT_FADE_AMOUNT);
 	wsettings.MainSpec = Util::ClampFinite(wsettings.MainSpec, 0.0f, 1.0f, DEFAULT_MAIN_SPEC);
 	wsettings.AltSpec = Util::ClampFinite(wsettings.AltSpec, 0.0f, 1.0f, DEFAULT_ALT_SPEC);
-	wsettings.FoliageHeightOffset = Util::ClampFinite(wsettings.FoliageHeightOffset, -MaxHeightOffset, MaxHeightOffset, DEFAULT_FOLIAGE_EFFECT_OFFSET);
+	wsettings.FoliageHeightOffset = Util::ClampFinite(wsettings.FoliageHeightOffset, -MAX_HEIGHT_OFFSET, MAX_HEIGHT_OFFSET, DEFAULT_FOLIAGE_EFFECT_OFFSET);
 	wsettings.mapZscale = Util::ClampFinite(wsettings.mapZscale, 0.1f, 1000000.0f, DEFAULT_MAP_ZSCALE);
 	wsettings.ScreenSpaceScale = Util::ClampFinite(wsettings.ScreenSpaceScale, 1.0f, 3.0f, DEFAULT_GLINT_1);
 	wsettings.LogMicrofacetDensity = Util::ClampFinite(wsettings.LogMicrofacetDensity, 0.0f, 40.0f, DEFAULT_GLINT_2);
@@ -781,10 +785,13 @@ bool SnowCover::MayCover(const RE::NiPoint3& a_center, float a_reach, float a_ri
 {
 	if (!loaded || !wsettings.EnableSnowCover || !views[6])
 		return false;
-	if (perFrame.TimeSnowing > 0.0f)
-		return true;
 	const auto amount = MaximumAltitudeSnow(a_center, a_reach, a_center.z + a_rise);
-	return !amount || !(*amount < 0.0f);
+	return !amount || !(*amount + GetFreshSnowReach() < 0.0f);
+}
+
+float SnowCover::GetFreshSnowReach() const
+{
+	return perFrame.TimeSnowing > 0.0f ? wsettings.FreshSnowReach / wsettings.BlendSmoothness : 0.0f;
 }
 
 bool SnowCover::IsSnowFree(const RE::BSRenderPass* pass, uint32_t flags) const
@@ -792,7 +799,7 @@ bool SnowCover::IsSnowFree(const RE::BSRenderPass* pass, uint32_t flags) const
 	using Material = RE::BSShaderMaterial::Feature;
 	const auto* property = pass->shaderProperty;
 	const auto* material = property ? property->material : nullptr;
-	if (!material || perFrame.TimeSnowing > 0.0f)
+	if (!material)
 		return false;
 	const auto feature = material->GetFeature();
 	if (feature == Material::kMultiTexLand || feature == Material::kMultiTexLandLODBlend || feature == Material::kLODLand || feature == Material::kLODLandNoise)
@@ -807,7 +814,7 @@ bool SnowCover::IsSnowFree(const RE::BSRenderPass* pass, uint32_t flags) const
 	const float radius = std::max(bound.radius, 0.0f);
 	const float rooftop = (flags & static_cast<uint32_t>(State::ExtraShaderDescriptors::SnowRooftop)) != 0 ? settings.RooftopSnow : 0.0f;
 	const auto environment = MaximumAltitudeSnow(bound.center, radius, bound.center.z + radius + rooftop);
-	if (!environment || !(*environment + DisplacementInfluence * displacement < 0.0f))
+	if (!environment || !(*environment + std::max(DisplacementInfluence * displacement, GetFreshSnowReach()) < 0.0f))
 		return false;
 	return !tree || !wsettings.AffectTreeTint || *environment < wsettings.FoliageHeightOffset / FoliageTransitionWidth;
 }
@@ -845,7 +852,7 @@ float SnowCover::SnowAmountAt(const RE::NiPoint3& a_position) const
 		return 0.0f;
 	const float map = snowMap.Sample(a_position.x * wsettings.mapScale.x + wsettings.mapOffset.x, a_position.y * wsettings.mapScale.y + wsettings.mapOffset.y);
 	const float environment = (a_position.z - settings.SnowHeightOffset + (map - 0.5f) * wsettings.mapZscale + perFrame.SeasonalAltitude) / wsettings.BlendSmoothness;
-	const float weather = perFrame.TimeSnowing * perFrame.TimeSnowing * perFrame.TimeSnowing * std::max(500.0f, snowingDensity) / 500.0f;
+	const float weather = SnowCoverMath::FreshSnowHold(environment, wsettings.FreshSnowReach, wsettings.BlendSmoothness) * perFrame.TimeSnowing * perFrame.TimeSnowing * perFrame.TimeSnowing * std::max(500.0f, snowingDensity) / 500.0f;
 	return std::clamp(std::max(environment, weather), 0.0f, 1.0f);
 }
 

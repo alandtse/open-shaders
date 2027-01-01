@@ -2067,7 +2067,7 @@ bool SnowDeformation::ProceduralSnowMayRespond(float a_lowX, float a_lowY, float
 {
 	// Do not reject unknown or out-of-window land. Bilinear blanket sampling
 	// can use all four grid corners, so include the upper neighbour on each axis.
-	if (!snapshotValid || !snapshotSnowBoundValid || snapshotSnowMayFall || blanketWorldspace != windowWorldspace || blanketLand.empty())
+	if (!snapshotValid || !snapshotSnowBoundValid || blanketWorldspace != windowWorldspace || blanketLand.empty())
 		return true;
 	const int32_t x0 = FloorDiv(a_lowX, kBlanketCell);
 	const int32_t y0 = FloorDiv(a_lowY, kBlanketCell);
@@ -4608,7 +4608,8 @@ void SnowDeformation::Prepass()
 	// Snow map is normalized; use its maximum possible contribution for either
 	// sign of mapZscale. Do not use a centre height or slope as an upper bound.
 	snapshotSnowHeightOffset = -snow.settings.SnowHeightOffset + 0.5f * std::abs(snow.wsettings.mapZscale) + snow.perFrame.SeasonalAltitude;
-	snapshotSnowMayFall = snow.perFrame.TimeSnowing > 0.0f;
+	if (snow.perFrame.TimeSnowing > 0.0f)
+		snapshotSnowHeightOffset += snow.wsettings.FreshSnowReach;
 	snapshotSnowBoundValid = std::isfinite(snapshotSnowHeightOffset) && std::isfinite(snow.perFrame.TimeSnowing);
 	snapshotEye = Util::GetEyePosition(0);
 }
