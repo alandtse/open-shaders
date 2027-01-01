@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include <regex>
 
+#include "I18n/TranslationFields.h"
 #include "Utils/FileSystem.h"
 #include "Utils/StringUtils.h"
 
@@ -127,17 +128,19 @@ namespace
 	}
 
 	/**
-	 * Whether a translation reads only printf arguments its English source passes. English that reads
+	 * Whether a translation reads only the fields and printf arguments its English source passes. English that reads
 	 * arguments is a printf format, so its translation is parsed with the space flag as printf would;
 	 * otherwise "% d" in a translation is treated as prose, as it is in most text with a percent sign.
 	 */
 	bool IsSafeTranslation(std::string_view translation, std::string_view english)
 	{
+		if (!I18nFields::ReadsOnlyEnglish(translation, english))
+			return false;
 		const bool isFormat = !PrintfArguments(english, false).empty();
 		return ReadsSubsetOf(PrintfArguments(translation, isFormat), PrintfArguments(english, isFormat));
 	}
 
-	/** Drops translations that would read printf arguments the English text does not pass, so they fall back to English. */
+	/** Drops translations that would read fields or printf arguments the English text does not pass, so they fall back to English. */
 	void DropUnsafeFormats(std::unordered_map<std::string, std::string>& strings, const std::unordered_map<std::string, std::string>& english, const std::string& locale)
 	{
 		size_t dropped = 0;
@@ -212,7 +215,7 @@ const char* I18n::Get(std::string_view key, const char* defaultText) const
 			auto it = strings_.find(keyStr);
 			if (it != strings_.end() && !it->second.empty()) {
 				// A missing English key skips the format check at load time.
-				if (!defaultText || it->second.find('%') == std::string::npos ||
+				if (!defaultText || it->second.find_first_of("%{}") == std::string::npos ||
 					fallback_.contains(keyStr) || IsSafeTranslation(it->second, defaultText))
 					return it->second.c_str();
 			}
@@ -368,7 +371,7 @@ void I18n::DiscoverLocales()
 						return false;
 					const auto& text = value.template get_ref<const std::string&>();
 					const auto source = fallback_.find(item.key());
-					return !text.empty() && (source == fallback_.end() || IsSafeTranslation(text, source->second));
+					return !text.empty() && (source == fallback_.end() || IsSafeTranslation(ExpandBrand(text), source->second));
 				}))
 				continue;
 			if (const auto meta = document->find("_meta"); meta != document->end() && meta->is_object()) {

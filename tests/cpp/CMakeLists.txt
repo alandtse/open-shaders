@@ -199,6 +199,7 @@ add_executable(
     test_control_value.cpp
     test_vr_helper_combo.cpp
     test_profiler.cpp
+    test_translation_fields.cpp
     test_ui_blend_coverage.cpp
     test_isolatedcontextstate.cpp
     test_stagingreadbackring.cpp
