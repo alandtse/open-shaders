@@ -952,7 +952,7 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 #				endif
 		float3 displacement = normalize(float3(normalsAmplitude.w * (-0.5 + DisplacementTex.Sample(DisplacementSampler, displacementUv).zw),
 			0.04));
-		finalNormal = lerp(displacement, finalNormal, displacement.z);
+		finalNormal = normalize(lerp(displacement, finalNormal, displacement.z));
 	}
 #			endif
 
