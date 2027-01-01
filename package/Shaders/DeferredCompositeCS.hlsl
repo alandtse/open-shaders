@@ -152,6 +152,20 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	if (depth == FrameBuffer::FarPlaneDepth())
 		MotionVectorsRW[dispatchID.xy] = MotionBlur::GetSSMotionVector(positionWS, positionWS, eyeIndex);  // Apply sky motion vectors
 
+	float3 surfaceColor = albedo + specularColor;
+#if defined(DYNAMIC_CUBEMAPS)
+	const float3 reflectance = ReflectanceTexture[dispatchID.xy];
+	surfaceColor += reflectance;
+#endif
+
+	// A decal can reach past the surface it lies on and into the sky without writing depth.
+	[branch] if (depth == FrameBuffer::FarPlaneDepth() && !any(surfaceColor))
+	{
+		MainRW[dispatchID.xy] = float4(PreExposure::Encode(Color::SceneLinearToGamma(Color::IrradianceToLinear(diffuseColor))), 1.0);
+		NormalTAAMaskSpecularMaskRW[dispatchID.xy] = float4(GBuffer::EncodeNormalVanilla(normalVS), 0.0, 0.0);
+		return;
+	}
+
 	float glossiness = normalGlossiness.z;
 
 	float3 linDiffuseColor = Color::IrradianceToLinear(diffuseColor);
@@ -223,8 +237,6 @@ void SampleSSGISpecular(uint2 pixCoord, sh2 lobe, inout float ao, out float3 il,
 	float3 color = linDiffuseColor + specularColor;
 
 #if defined(DYNAMIC_CUBEMAPS)
-
-	float3 reflectance = ReflectanceTexture[dispatchID.xy];
 
 	if (any(reflectance > 0.0)) {
 		float3 V = -normalize(positionWS.xyz);
