@@ -23,7 +23,7 @@ namespace ExponentialHeightFog
 	float GetLinearVanillaFogFade(float vanillaFogFade)
 	{
 		float fogFade = GetVanillaFogFade(vanillaFogFade);
-		return ENABLE_LL ? Color::AuthoredGammaToLinear(fogFade.xxx).x : fogFade;
+		return ENABLE_LL ? Color::DecodeSRGB(fogFade) : fogFade;
 	}
 
 	float GetMediumFogFade()
