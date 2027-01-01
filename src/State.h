@@ -765,7 +765,8 @@ public:
 		float3 WorldEyePosition;  // Eye of the main world view
 		uint FirstPersonView;     // The first-person pass is drawing
 		float RefractionScale;    // ISRefraction.hlsl heat-shimmer multiplier; 1.0 = unmodified vanilla strength
-		float3 pad1;
+		float TerrainMipBias;     // MipBias as limited by TerrainVT::LimitMipBias
+		float2 pad1;
 		WindField::WindTuning WindFieldTuning;
 		float4 WindFieldAmbient;  // xyz: selected mean weather velocity, w: accumulated gust travel
 		float4 WindFieldPreviousAmbient;

@@ -48,7 +48,8 @@ namespace SharedData
 		float3 WorldEyePosition;  // Eye of the main world view
 		bool FirstPersonView;     // The first-person pass is drawing
 		float RefractionScale;
-		float3 pad1;
+		float TerrainMipBias;  // MipBias for terrain virtual texture pages, eased towards 0 while their pool is too small
+		float2 pad1;
 		WindField::WindTuning WindFieldTuning;
 		float4 WindFieldAmbient;
 		float4 WindFieldPreviousAmbient;

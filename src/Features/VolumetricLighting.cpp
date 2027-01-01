@@ -232,7 +232,27 @@ void VolumetricLighting::SetupVL()
 
 void VolumetricLighting::SetVLQuality(const uint32_t quality)
 {
-	RE::SetVolumetricLightingQuality(RE::GetVolumetricLightingDescriptor(), std::clamp<uint32_t>(quality, 0, 2));
+	const uint32_t level = std::min(quality, 2u);
+	const TextureSize& size = *std::array{ gVolumetricLightingSizeLow, gVolumetricLightingSizeMedium, gVolumetricLightingSizeHigh }[level];
+
+	// The game creates both volumes anew on every call. It only releases the old ones if light shafts were drawn since
+	// the last call, so an interior without sun would leave its volumes behind.
+	using Volume = RE::RENDER_TARGETS_3D;
+	auto& volumes = globals::game::renderer->GetRendererData().texture3DRenderTargets;
+	if (auto* texture = reinterpret_cast<ID3D11Texture3D*>(volumes[Volume::kVOLUMETRIC_LIGHTING_ACCUMULATION].unk00)) {
+		D3D11_TEXTURE3D_DESC desc;
+		texture->GetDesc(&desc);
+		if (size == TextureSize{ static_cast<int32_t>(desc.Width), static_cast<int32_t>(desc.Height), static_cast<int32_t>(desc.Depth) })
+			return;
+	}
+	for (auto index : { Volume::kVOLUMETRIC_LIGHTING_ACCUMULATION, Volume::kVOLUMETRIC_LIGHTING_ACCUMULATION_COPY }) {
+		auto& volume = volumes[index];
+		// Texture, unordered access view and shader resource view
+		for (auto* pointer : { &volume.unk00, &volume.unk08, &volume.unk10 })
+			if (auto* object = reinterpret_cast<IUnknown*>(std::exchange(*pointer, 0)))
+				object->Release();
+	}
+	RE::SetVolumetricLightingQuality(RE::GetVolumetricLightingDescriptor(), level);
 }
 
 void VolumetricLighting::RenderAfterOpaqueVR() const
