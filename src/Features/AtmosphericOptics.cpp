@@ -10,7 +10,6 @@
 
 #include <array>
 #include <cmath>
-#include <optional>
 
 #define I18N_KEY_PREFIX "feature.atmospheric_optics."
 
@@ -71,40 +70,6 @@ namespace
 	{
 		const float glare = static_cast<float>(a_weather->data.sunGlare) / 255.0f;
 		return std::clamp((glare - kGlareFloor) / a_range, 0.0f, 1.0f);
-	}
-
-	/** @brief Adds up the chance of all weathers in a list and of those that bring snow. */
-	void CountSnow(RE::BSSimpleList<RE::WeatherType*>& a_list, float& o_snow, float& o_total)
-	{
-		for (const auto* entry : a_list) {
-			if (!entry || !entry->weather)
-				continue;
-			const float chance = static_cast<float>(entry->chance);
-			o_total += chance;
-			if (entry->weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kSnow))
-				o_snow += chance;
-		}
-	}
-
-	/** @brief Share of the local weather chances that bring snow; none until the weather lists are known. */
-	std::optional<float> GetColdness(RE::TESObjectCELL* a_cell)
-	{
-		float snow = 0.0f;
-		float total = 0.0f;
-		if (const auto regions = a_cell ? a_cell->GetRegionList(false) : nullptr) {
-			for (const auto* region : *regions) {
-				if (!region || !region->dataList)
-					continue;
-				for (auto* data : region->dataList->regionDataList)
-					if (data && data->GetType() == RE::TESRegionData::Type::kWeather)
-						CountSnow(static_cast<RE::TESRegionDataWeather*>(data)->weatherTypes, snow, total);
-			}
-		}
-		// Places without their own weather list use the climate's
-		const auto sky = globals::game::sky;
-		if (total <= 0.0f && sky && sky->currentClimate)
-			CountSnow(sky->currentClimate->weatherList, snow, total);
-		return total > 0.0f ? std::optional(snow / total) : std::nullopt;
 	}
 
 	/** @brief A per-weather value blended from the last weather to the current one. */
@@ -193,7 +158,7 @@ float AtmosphericOptics::GetSkyStrength()
 	const auto player = globals::game::player;
 	const auto cell = player ? player->GetParentCell() : nullptr;
 	if (cell != coldnessCell) {
-		if (const auto known = GetColdness(cell)) {
+		if (const auto known = Util::GetSnowyWeatherShare(cell)) {
 			coldnessCell = cell;
 			coldness = *known;
 		}

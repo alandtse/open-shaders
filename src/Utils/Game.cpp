@@ -880,6 +880,42 @@ namespace Util
 		return std::isfinite(intensity) ? intensity : 0.0f;
 	}
 
+	namespace
+	{
+		/** @brief Adds up the chance of all weathers in a list and of those that bring snow. */
+		void CountSnow(RE::BSSimpleList<RE::WeatherType*>& a_list, float& o_snow, float& o_total)
+		{
+			for (const auto* entry : a_list) {
+				if (!entry || !entry->weather)
+					continue;
+				const float chance = static_cast<float>(entry->chance);
+				o_total += chance;
+				if (entry->weather->data.flags.any(RE::TESWeather::WeatherDataFlag::kSnow))
+					o_snow += chance;
+			}
+		}
+	}
+
+	std::optional<float> GetSnowyWeatherShare(RE::TESObjectCELL* a_cell)
+	{
+		float snow = 0.0f;
+		float total = 0.0f;
+		if (const auto regions = a_cell ? a_cell->GetRegionList(false) : nullptr) {
+			for (const auto* region : *regions) {
+				if (!region || !region->dataList)
+					continue;
+				for (auto* data : region->dataList->regionDataList)
+					if (data && data->GetType() == RE::TESRegionData::Type::kWeather)
+						CountSnow(static_cast<RE::TESRegionDataWeather*>(data)->weatherTypes, snow, total);
+			}
+		}
+		// Places without their own weather list use the climate's
+		const auto sky = globals::game::sky;
+		if (total <= 0.0f && sky && sky->currentClimate)
+			CountSnow(sky->currentClimate->weatherList, snow, total);
+		return total > 0.0f ? std::optional(snow / total) : std::nullopt;
+	}
+
 	bool IsArchitecturalModel(const RE::TESModel* model)
 	{
 		if (!model || !model->GetModel())
