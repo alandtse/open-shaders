@@ -224,12 +224,17 @@ inline float4 StochasticSampleLOD(float rnd, Texture2D tex, SamplerState samp, f
 	return lerp(s2, s1, STOCHASTIC_LOD_BLEND);
 }
 
-// Height-aware blend of two color taps: luminance for RGB data, alpha when available.
+// Blend height of an unconverted color tap: luminance for RGB data, alpha when available.
+inline float StochasticTapHeight(float4 tap)
+{
+	return lerp(dot(tap.rgb, Color::kRec709LuminanceWeights), tap.a, step(0.001, tap.a));
+}
+
+// Height-aware blend of two color taps.
 inline float4 StochasticBlendColorTaps(float4 s1, float4 s2, StochasticOffsets offsets, bool colorTexture = false, bool linearInput = false)
 {
-	// Height calculation - use luminance for RGB data, alpha when available
-	float h1 = lerp(dot(s1.rgb, Color::kRec709LuminanceWeights), s1.a, step(0.001, s1.a));
-	float h2 = lerp(dot(s2.rgb, Color::kRec709LuminanceWeights), s2.a, step(0.001, s2.a));
+	const float h1 = StochasticTapHeight(s1);
+	const float h2 = StochasticTapHeight(s2);
 	if (colorTexture) {
 		s1 = Color::DiffuseToWorking(s1, linearInput);
 		s2 = Color::DiffuseToWorking(s2, linearInput);
@@ -252,14 +257,17 @@ inline float4 StochasticEffect(Texture2D tex, SamplerState samp, float2 uv, Stoc
 
 inline float4 StochasticEffectBias(Texture2D tex, SamplerState samp, float2 uv, StochasticOffsets offsets, float mipBias, bool colorTexture = false, bool linearInput = false, bool applied = true)
 {
-	float4 result = tex.SampleBias(samp, uv + offsets.offset1, mipBias);
+	const float4 s1 = tex.SampleBias(samp, uv + offsets.offset1, mipBias);
+	float4 result = s1;
+	if (colorTexture)
+		result = Color::DiffuseToWorking(s1, linearInput);
 	[branch] if (applied)
 	{
-		result = StochasticBlendColorTaps(result, tex.SampleBias(samp, uv + offsets.offset2, mipBias), offsets, colorTexture, linearInput);
-	}
-	else if (colorTexture)
-	{
-		result = Color::DiffuseToWorking(result, linearInput);
+		float4 s2 = tex.SampleBias(samp, uv + offsets.offset2, mipBias);
+		const float h2 = StochasticTapHeight(s2);
+		if (colorTexture)
+			s2 = Color::DiffuseToWorking(s2, linearInput);
+		result = StochasticBlendTwoSamples(result, s2, offsets.tap1Weight, StochasticTapHeight(s1), h2);
 	}
 	return result;
 }
