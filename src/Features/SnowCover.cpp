@@ -328,12 +328,12 @@ void SnowCover::SaveConfig()
 		std::filesystem::create_directories(path.parent_path());
 		if (!Util::FileHelpers::WriteJsonAtomically(path, config, 4, "Snow Cover")) {
 			status = std::string(T(TKEY("save_failed"), "Could not save the worldspace config. See the log for details."));
-			logger::error("[Snow Cover] Failed to write {}", path.generic_string());
+			logger::error("[Snow Cover] Failed to write {}", Util::PathHelpers::ToUtf8(path));
 			return;
 		}
 	} catch (const std::exception& e) {
 		status = std::string(T(TKEY("save_failed"), "Could not save the worldspace config. See the log for details."));
-		logger::error("[Snow Cover] Error saving {}: {}", path.generic_string(), e.what());
+		logger::error("[Snow Cover] Error saving {}: {}", Util::PathHelpers::ToUtf8(path), e.what());
 		return;
 	}
 	status = std::string(T(TKEY("saved"), "Worldspace config saved."));
@@ -393,7 +393,7 @@ bool SnowCover::LoadTextures()
 		const auto resourcePath = path.lexically_relative(dataPath).make_preferred().string();
 		const auto resourceName = std::format("SnowCover::{}", name);
 		if (!Util::LoadDDSTextureFromFile(globals::d3d::device, resourcePath.c_str(), view.put(), size, resourceName.c_str())) {
-			logger::warn("Snow Cover: could not load {}", path.generic_string());
+			logger::warn("Snow Cover: could not load {}", Util::PathHelpers::ToUtf8(path));
 			return view;
 		}
 		return view;

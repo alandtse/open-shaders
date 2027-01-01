@@ -12,6 +12,7 @@
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/DevBenchUx.h"
+#include "Utils/FileSystem.h"
 #include "Utils/MathUtils.h"
 
 #include <algorithm>
@@ -125,7 +126,7 @@ void PhysicalBlood::LoadBloodTextures(ID3D11Device* device)
 		if (FAILED(result)) {
 			logger::critical(
 				"Required blood texture could not be loaded: {} (HRESULT=0x{:08X})",
-				a_path.string(),
+				Util::PathHelpers::ToUtf8(a_path),
 				static_cast<std::uint32_t>(result));
 			return false;
 		}

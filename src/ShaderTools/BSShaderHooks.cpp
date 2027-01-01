@@ -1,6 +1,7 @@
 #include "BSShaderHooks.h"
 
 #include "Utils/D3D.h"
+#include "Utils/FileSystem.h"
 
 namespace BSShaderHooks
 {
@@ -26,7 +27,7 @@ namespace BSShaderHooks
 					auto filenameStr = entry.path().filename().string();
 					auto techniqueIdStr = filenameStr.substr(0, filenameStr.find('_'));
 					const std::uint32_t techniqueId = std::strtoul(techniqueIdStr.c_str(), nullptr, 16);
-					logger::debug("found shader technique id {:08x} with path {}", techniqueId, entry.path().generic_string());
+					logger::debug("found shader technique id {:08x} with path {}", techniqueId, Util::PathHelpers::ToUtf8(entry.path()));
 					foundCount++;
 					techniqueFileMap.insert(std::make_pair(techniqueId, absolute(entry.path()).wstring()));
 				}
@@ -52,7 +53,7 @@ namespace BSShaderHooks
 
 		const auto shaderDir = std::filesystem::current_path() /= std::format("Data\\Shaders\\{}\\"sv, loaderType);
 		if (std::filesystem::exists(shaderDir)) {
-			logger::info("{}", shaderDir.generic_string());
+			logger::info("{}", Util::PathHelpers::ToUtf8(shaderDir));
 
 			std::size_t foundCount = 0;
 			std::size_t successCount = 0;
@@ -76,7 +77,7 @@ namespace BSShaderHooks
 					continue;
 				}
 
-				logger::debug("found shader technique id {:08x} with path {}", techniqueId, entry.path().generic_string());
+				logger::debug("found shader technique id {:08x} with path {}", techniqueId, Util::PathHelpers::ToUtf8(entry.path()));
 				foundCount++;
 				techniqueFileMap.insert_or_assign(techniqueId, absolute(entry.path()).wstring());
 			}

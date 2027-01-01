@@ -106,7 +106,7 @@ namespace FormEditSources
 				// A missing folder is the normal case (the user simply has no saved
 				// widgets for this category), so don't treat it as a warning.
 				if (ec != std::errc::no_such_file_or_directory)
-					logger::warn("[CSEditor] Failed to inspect widget settings path '{}': {}", widgetSettingsPath.string(), ec.message());
+					logger::warn("[CSEditor] Failed to inspect widget settings path '{}': {}", Util::PathHelpers::ToUtf8(widgetSettingsPath), ec.message());
 				continue;
 			}
 			if (!isDirectory)
@@ -116,17 +116,17 @@ namespace FormEditSources
 				std::error_code entryEc;
 				const bool isRegularFile = it->is_regular_file(entryEc);
 				if (entryEc) {
-					logger::warn("[CSEditor] Failed to inspect widget settings file '{}': {}", it->path().string(), entryEc.message());
+					logger::warn("[CSEditor] Failed to inspect widget settings file '{}': {}", Util::PathHelpers::ToUtf8(it->path()), entryEc.message());
 					continue;
 				}
 				if (isRegularFile && Util::IEquals(it->path().extension().string(), kJsonExtension)) {
-					logger::info("[CSEditor] Detected widget settings in '{}'", widgetSettingsPath.string());
+					logger::info("[CSEditor] Detected widget settings in '{}'", Util::PathHelpers::ToUtf8(widgetSettingsPath));
 					personalEditFiles = true;
 					return true;
 				}
 			}
 			if (ec) {
-				logger::warn("[CSEditor] Failed to scan widget settings path '{}': {}", widgetSettingsPath.string(), ec.message());
+				logger::warn("[CSEditor] Failed to scan widget settings path '{}': {}", Util::PathHelpers::ToUtf8(widgetSettingsPath), ec.message());
 				continue;
 			}
 		}
@@ -323,12 +323,12 @@ namespace FormEditSources
 				if (document.written) {
 					if (document.original) {
 						if (!Util::FileHelpers::WriteJsonAtomically(path, *document.original, 2, "record copy rollback"))
-							logger::error("Could not restore personal record file '{}'", path.string());
+							logger::error("Could not restore personal record file '{}'", Util::PathHelpers::ToUtf8(path));
 					} else {
 						std::error_code error;
 						std::filesystem::remove(path, error);
 						if (error)
-							logger::error("Could not remove failed record copy '{}': {}", path.string(), error.message());
+							logger::error("Could not remove failed record copy '{}': {}", Util::PathHelpers::ToUtf8(path), error.message());
 					}
 				}
 			InvalidatePersonalEdits();

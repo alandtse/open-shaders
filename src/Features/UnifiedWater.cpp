@@ -460,7 +460,7 @@ namespace
 				const bool ok = ReadFile(handle.get(), &outHash, sizeof(outHash), &bytesRead, nullptr) &&
 				                bytesRead == sizeof(outHash);
 				if (!ok)
-					logger::warn("[Unified Water] '{}' exists but could not be fully read; treating as no persisted hash", path.string());
+					logger::warn("[Unified Water] '{}' exists but could not be fully read; treating as no persisted hash", Util::PathHelpers::ToUtf8(path));
 				return ok;
 			}
 			const DWORD err = GetLastError();
@@ -470,7 +470,7 @@ namespace
 				Sleep(kShareRetryDelayMs);
 				continue;
 			}
-			logger::warn("[Unified Water] Failed to open '{}' for reading (error {})", path.string(), err);
+			logger::warn("[Unified Water] Failed to open '{}' for reading (error {})", Util::PathHelpers::ToUtf8(path), err);
 			return false;
 		}
 		return false;
@@ -487,7 +487,7 @@ namespace
 				const bool ok = WriteFile(handle.get(), &hash, sizeof(hash), &bytesWritten, nullptr) &&
 				                bytesWritten == sizeof(hash);
 				if (!ok)
-					logger::error("[Unified Water] Failed to persist load-order hash to '{}'; cache will regenerate again next launch", path.string());
+					logger::error("[Unified Water] Failed to persist load-order hash to '{}'; cache will regenerate again next launch", Util::PathHelpers::ToUtf8(path));
 				return ok;
 			}
 			const DWORD err = GetLastError();
@@ -495,7 +495,7 @@ namespace
 				Sleep(kShareRetryDelayMs);
 				continue;
 			}
-			logger::error("[Unified Water] Failed to open '{}' for writing (error {}); cache will regenerate again next launch", path.string(), err);
+			logger::error("[Unified Water] Failed to open '{}' for writing (error {}); cache will regenerate again next launch", Util::PathHelpers::ToUtf8(path), err);
 			return false;
 		}
 		return false;

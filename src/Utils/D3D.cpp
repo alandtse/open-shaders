@@ -639,7 +639,7 @@ namespace Util
 		}
 		if (source && source->format == DXGI_FORMAT_R8_UNORM)
 			return map.Load(static_cast<uint32_t>(source->width), static_cast<uint32_t>(source->height), { source->pixels, source->slicePitch }, source->rowPitch);
-		logger::warn("CPU height maps require R8_UNORM or BC4_UNORM: {}", path.generic_string());
+		logger::warn("CPU height maps require R8_UNORM or BC4_UNORM: {}", Util::PathHelpers::ToUtf8(path));
 		return false;
 	}
 

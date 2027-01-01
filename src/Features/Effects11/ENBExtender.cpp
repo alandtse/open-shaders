@@ -15,6 +15,7 @@
 #include "Features/Effects11/ShaderPatches.h"
 #include "Globals.h"
 #include "Overlays/PresetOverlays.h"
+#include "Utils/FileSystem.h"
 
 namespace ENBExtender
 {
@@ -1613,7 +1614,7 @@ namespace ENBExtender
 			scope = from[var * scopeCount + scope];
 		}
 
-		logger::info("[ENBEXTENDER] Recovered groups for encrypted '{}': {}/{} parameters matched '{}'", effect.GetName(), matched, varCount, iniPath.filename().string());
+		logger::info("[ENBEXTENDER] Recovered groups for encrypted '{}': {}/{} parameters matched '{}'", effect.GetName(), matched, varCount, Util::PathHelpers::ToUtf8(iniPath.filename()));
 	}
 
 	void ResolveCompiledGroups(Effect& effect, const std::filesystem::path& iniPath)

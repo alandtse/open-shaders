@@ -284,7 +284,7 @@ namespace FeatureIssues
 					}
 				}
 			} catch (const std::exception& e) {
-				logger::warn("Error scanning deployed shader directory {}: {}", deployedShaderDir.string(), e.what());
+				logger::warn("Error scanning deployed shader directory {}: {}", Util::PathHelpers::ToUtf8(deployedShaderDir), e.what());
 			}
 		}
 
@@ -1293,7 +1293,7 @@ namespace FeatureIssues
 
 			// Ensure Features directory exists
 			if (!std::filesystem::create_directories(featuresPath) && !std::filesystem::exists(featuresPath)) {
-				logger::error("Failed to create Features directory: {}", featuresPath.string());
+				logger::error("Failed to create Features directory: {}", Util::PathHelpers::ToUtf8(featuresPath));
 				return createdInis;
 			}
 
@@ -1383,7 +1383,7 @@ namespace FeatureIssues
 					testInfo.featureName = testCase.selectedFeature;
 					createdInis.push_back(testInfo);
 
-					logger::debug("Created {} test INI: {}", testCase.category, iniPath.string());
+					logger::debug("Created {} test INI: {}", testCase.category, Util::PathHelpers::ToUtf8(iniPath));
 				} catch (const std::exception& e) {
 					logger::warn("Failed to create test INI for {}: {}", testCase.selectedFeature, e.what());
 				}
@@ -1421,7 +1421,7 @@ namespace FeatureIssues
 					testInfo.featureName = unknownFeature;
 					createdInis.push_back(testInfo);
 
-					logger::debug("Created unknown feature test INI: {}", unknownIniPath.string());
+					logger::debug("Created unknown feature test INI: {}", Util::PathHelpers::ToUtf8(unknownIniPath));
 				} catch (const std::exception& e) {
 					logger::warn("Failed to create unknown test INI for {}: {}", unknownFeature, e.what());
 				}
@@ -1565,7 +1565,7 @@ namespace FeatureIssues
 						testInfo.originalVersion = originalVersion;
 						createdInis.push_back(testInfo);
 
-						logger::debug("Modified existing INI for version mismatch test: {} ({})", iniPath.string(), candidate.reason);
+						logger::debug("Modified existing INI for version mismatch test: {} ({})", Util::PathHelpers::ToUtf8(iniPath), candidate.reason);
 					} else {
 						// Create new INI file with incompatible version (safest for unloaded features)
 						std::string iniContent =
@@ -1597,7 +1597,7 @@ namespace FeatureIssues
 						testInfo.originalVersion = "none";  // No original version for new files
 						createdInis.push_back(testInfo);
 
-						logger::debug("Created new INI for version mismatch test: {} ({})", iniPath.string(), candidate.reason);
+						logger::debug("Created new INI for version mismatch test: {} ({})", Util::PathHelpers::ToUtf8(iniPath), candidate.reason);
 					}
 
 					versionMismatchCreated = true;

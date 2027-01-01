@@ -151,7 +151,7 @@ static bool WriteLPConfig(const std::filesystem::path& filePath, nlohmann::order
 	output = LightPlacerText::Compact(output);
 
 	if (!Util::FileHelpers::WriteFileAtomically(filePath, output, "Light Placer config")) {
-		logger::warn("[LightEditor] Failed to write Light Placer config: {}", filePath.string());
+		logger::warn("[LightEditor] Failed to write Light Placer config: {}", Util::PathHelpers::ToUtf8(filePath));
 		return false;
 	}
 	return true;
@@ -1818,10 +1818,10 @@ bool LightEditor::AddBulbToConfig()
 	configArray.push_back(std::move(newEntry));
 
 	if (!WriteLPConfig(filePath, configArray)) {
-		logger::warn("[LightEditor] Failed to write new bulb to {}", filePath.string());
+		logger::warn("[LightEditor] Failed to write new bulb to {}", Util::PathHelpers::ToUtf8(filePath));
 		return false;
 	}
-	logger::info("[LightEditor] Added bulb '{}' to {} (target '{}')", lighEdid, filePath.string(), target);
+	logger::info("[LightEditor] Added bulb '{}' to {} (target '{}')", lighEdid, Util::PathHelpers::ToUtf8(filePath), target);
 	return true;
 }
 
@@ -2678,7 +2678,7 @@ bool LightEditor::SaveToLightPlacer(bool includeColor, bool dryRun)
 
 	if (HasPlacedNode())
 		original.pos = current.pos;
-	logger::info("[LightEditor] Saved light settings to {}", filePath.string());
+	logger::info("[LightEditor] Saved light settings to {}", Util::PathHelpers::ToUtf8(filePath));
 	return true;
 }
 
@@ -2856,7 +2856,7 @@ bool LightEditor::SaveAsSeparateEntry(bool includeColor)
 	if (!WriteLPConfig(filePath, configArray))
 		return false;
 
-	logger::info("[LightEditor] SaveAsSeparateEntry: forked {} into its own whitelisted entry in {}", ownerEntry, filePath.string());
+	logger::info("[LightEditor] SaveAsSeparateEntry: forked {} into its own whitelisted entry in {}", ownerEntry, Util::PathHelpers::ToUtf8(filePath));
 	return true;
 }
 
@@ -2887,7 +2887,7 @@ bool LightEditor::DeleteFromLightPlacer()
 	if (!WriteLPConfig(filePath, configArray))
 		return false;
 
-	logger::info("[LightEditor] Deleted light entry (model '{}', light '{}') from {}", lpInfo.ownerModelPath, lpInfo.lightEDID, filePath.string());
+	logger::info("[LightEditor] Deleted light entry (model '{}', light '{}') from {}", lpInfo.ownerModelPath, lpInfo.lightEDID, Util::PathHelpers::ToUtf8(filePath));
 	return true;
 }
 

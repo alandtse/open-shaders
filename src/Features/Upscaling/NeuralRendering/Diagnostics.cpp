@@ -99,9 +99,9 @@ namespace NR
 		std::filesystem::create_directories(directory, ec);
 		const auto path = directory / std::format("NR_{:02}_{}_f{}.dds", frame % 100, stage, frame);
 		if (FAILED(DirectX::SaveToDDSFile(image.GetImages(), image.GetImageCount(), image.GetMetadata(), DirectX::DDS_FLAGS_NONE, path.c_str())))
-			logger::warn("[NRDiag/v2] failed to save {}", path.string());
+			logger::warn("[NRDiag/v2] failed to save {}", Util::PathHelpers::ToUtf8(path));
 		else
-			logger::info("[NRDiag/v2] wrote {}", path.string());
+			logger::info("[NRDiag/v2] wrote {}", Util::PathHelpers::ToUtf8(path));
 	}
 
 	void Diagnostics::CaptureStage(const char* stage, ID3D11Resource* resource, uint32_t frame)

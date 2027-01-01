@@ -159,7 +159,7 @@ void Streamline::LoadInterposer()
 	const wchar_t* pluginPaths[1] = { pluginDirAbsoluteW.c_str() };
 	pref.pathsToPlugins = pluginPaths;
 	pref.numPathsToPlugins = 1;
-	logger::debug("[Streamline {}] Plugin search path: {}", instanceTag, pluginDirAbsolute.string());
+	logger::debug("[Streamline {}] Plugin search path: {}", instanceTag, Util::PathHelpers::ToUtf8(pluginDirAbsolute));
 
 	pref.engine = sl::EngineType::eCustom;
 	pref.engineVersion = "1.0.0";

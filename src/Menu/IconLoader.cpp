@@ -373,7 +373,7 @@ namespace Util::IconLoader
 					}
 
 					if (Util::LoadTextureFromFile(device, iconPath, iconDef.texture, *iconDef.size, iconDef.alphaMask)) {
-						logger::debug("LoadThemeSpecificIcons: Loaded custom icon: {}", iconPath.filename().string());
+						logger::debug("LoadThemeSpecificIcons: Loaded custom icon: {}", Util::PathHelpers::ToUtf8(iconPath.filename()));
 						iconsOverridden++;
 					}
 				}

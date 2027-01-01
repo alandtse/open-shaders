@@ -84,13 +84,13 @@ bool BokehResources::LoadTextureFromFile(const std::filesystem::path& path, int 
 		else
 			DX::ThrowIfFailed(DirectX::LoadFromWICFile(path.c_str(), DirectX::WIC_FLAGS_NONE, nullptr, image));
 	} catch (const std::exception& e) {
-		logger::warn("BokehResources: Error loading bokeh shape {}: {}", path.string(), e.what());
+		logger::warn("BokehResources: Error loading bokeh shape {}: {}", Util::PathHelpers::ToUtf8(path), e.what());
 		return false;
 	}
 
 	const auto& metadata = image.GetMetadata();
 	if (metadata.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || metadata.arraySize != 1) {
-		logger::warn("BokehResources: Bokeh shape must be a single 2D texture: {}", path.string());
+		logger::warn("BokehResources: Bokeh shape must be a single 2D texture: {}", Util::PathHelpers::ToUtf8(path));
 		return false;
 	}
 	if (metadata.width > MAX_BOKEH_SHAPE_DIMENSION || metadata.height > MAX_BOKEH_SHAPE_DIMENSION) {
@@ -98,11 +98,11 @@ bool BokehResources::LoadTextureFromFile(const std::filesystem::path& path, int 
 			"BokehResources: Bokeh shape exceeds the maximum {}x{} dimensions: {}",
 			MAX_BOKEH_SHAPE_DIMENSION,
 			MAX_BOKEH_SHAPE_DIMENSION,
-			path.string());
+			Util::PathHelpers::ToUtf8(path));
 		return false;
 	}
 	if (DirectX::IsPlanar(metadata.format)) {
-		logger::warn("BokehResources: Planar bokeh shape formats are not supported: {}", path.string());
+		logger::warn("BokehResources: Planar bokeh shape formats are not supported: {}", Util::PathHelpers::ToUtf8(path));
 		return false;
 	}
 
@@ -110,13 +110,13 @@ bool BokehResources::LoadTextureFromFile(const std::filesystem::path& path, int 
 	try {
 		DX::ThrowIfFailed(CreateTexture(device, image.GetImages(), image.GetImageCount(), metadata, resource.put()));
 	} catch (const std::exception& e) {
-		logger::warn("BokehResources: Error creating texture for bokeh shape {}: {}", path.string(), e.what());
+		logger::warn("BokehResources: Error creating texture for bokeh shape {}: {}", Util::PathHelpers::ToUtf8(path), e.what());
 		return false;
 	}
 
 	winrt::com_ptr<ID3D11Texture2D> texture;
 	if (FAILED(resource->QueryInterface(IID_PPV_ARGS(texture.put())))) {
-		logger::warn("BokehResources: Bokeh shape is not a 2D texture: {}", path.string());
+		logger::warn("BokehResources: Bokeh shape is not a 2D texture: {}", Util::PathHelpers::ToUtf8(path));
 		return false;
 	}
 
@@ -133,19 +133,19 @@ bool BokehResources::LoadTextureFromFile(const std::filesystem::path& path, int 
 		};
 		texBokehShapes[index]->CreateSRV(srvDesc);
 	} catch (const std::exception& e) {
-		logger::warn("BokehResources: Error creating texture view for bokeh shape {}: {}", path.string(), e.what());
+		logger::warn("BokehResources: Error creating texture view for bokeh shape {}: {}", Util::PathHelpers::ToUtf8(path), e.what());
 		ClearShapeSlot(index);
 		return false;
 	}
 
 	try {
 		if (!BuildShapeSamples(image, index)) {
-			logger::warn("BokehResources: Failed to generate gather samples for bokeh shape {}", path.string());
+			logger::warn("BokehResources: Failed to generate gather samples for bokeh shape {}", Util::PathHelpers::ToUtf8(path));
 			ClearShapeSlot(index);
 			return false;
 		}
 	} catch (const std::exception& e) {
-		logger::warn("BokehResources: Error generating gather samples for bokeh shape {}: {}", path.string(), e.what());
+		logger::warn("BokehResources: Error generating gather samples for bokeh shape {}: {}", Util::PathHelpers::ToUtf8(path), e.what());
 		ClearShapeSlot(index);
 		return false;
 	}
@@ -282,7 +282,7 @@ bool BokehResources::LoadCustomShape(const std::string& filePath, int slotIndex)
 	// Validate that path doesn't traverse outside expected directories
 	auto absPath = Util::PathHelpers::SafeAbsolute(filePath);
 	if (!Util::PathHelpers::SafeExists(absPath)) {
-		logger::warn("BokehResources: File does not exist: {}", absPath.string());
+		logger::warn("BokehResources: File does not exist: {}", Util::PathHelpers::ToUtf8(absPath));
 		return false;
 	}
 
