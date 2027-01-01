@@ -390,7 +390,7 @@ void DX12NativeScene::DrawShadowDiagnostic()
 					const int value = int(255.0f * std::clamp(std::log2(1.0f + std::bit_cast<float>(pixel[0])) / 12.0f, 0.0f, 1.0f));
 					color = IM_COL32(value, value, value, 220);
 				} else if (mode == 2) {
-					const uint32_t hash = (pixel[1] * 0x9e3779b9u) ^ (pixel[2] * 0x85ebca6bu) ^ ((pixel[3] & 0x80000000u) ? 0x34a681d5u : 0u);
+					const uint32_t hash = (pixel[1] * 0x9e3779b9u) ^ ((pixel[2] & 0x7fffffffu) * 0x85ebca6bu) ^ ((pixel[3] & 0x80000000u) ? 0x34a681d5u : 0u);
 					color = IM_COL32(48 + (hash & 0xaf), 48 + ((hash >> 8) & 0xaf), 48 + ((hash >> 16) & 0xaf), 220);
 				} else {
 					color = state == 3 ? IM_COL32(0, 0, 0, 230) : state == 2 ? IM_COL32(255, 255, 255, 220) :
@@ -437,7 +437,7 @@ void DX12NativeScene::DrawShadowDiagnostic()
 					{ "hit", std::format("{:.2f}", std::bit_cast<float>(pixel[0])) },
 					{ "source", source(pixel) },
 					{ "instance", std::to_string(pixel[1]) },
-					{ "geometry", std::to_string(pixel[2]) },
+					{ "geometry", std::to_string(pixel[2] & 0x7fffffffu) },
 					{ "state", state == 3 ? T("menu.dx12.scene.diag_state_occluded", "occluded") :
 							   state == 2 ? T("menu.dx12.scene.diag_state_visible", "visible") :
 											T("menu.dx12.scene.diag_state_not_traced", "not traced") } },

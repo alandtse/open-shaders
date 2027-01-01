@@ -317,8 +317,9 @@ void DX12Control::SetupResources()
 				try {
 					GraphicsBackend::AdoptSharedDevice(RequireRayTracing(adapter.get()));
 				} catch (const std::exception& e) {
-					logger::error("[DX12] Native DX12 cannot run, so it is off from the next start: {}", e.what());
+					logger::error("[DX12] Native DX12 cannot run, so local lights cast no shadows until a restart turns it off: {}", e.what());
 					globals::state->SetFeatureBootEnabled(GetShortName(), false);
+					OnRuntimeDisabled();
 				}
 			} else if (SUCCEEDED(adapter->GetDesc(&desc)) && (desc.AdapterLuid.LowPart != probedAdapter.LowPart || desc.AdapterLuid.HighPart != probedAdapter.HighPart)) {
 				logger::warn("[DX12] The game's device is on another adapter than the one checked at start; native DX12 may fail on it");
