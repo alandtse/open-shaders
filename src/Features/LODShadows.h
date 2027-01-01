@@ -190,6 +190,7 @@ private:
 
 	std::atomic_bool resetRequested{ true };
 	bool ready = false;
+	bool resourcesCreated = false;
 	bool clearPending = false;
 	bool distantDepthCaptured = false;
 	bool wasEnabled = false;

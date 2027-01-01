@@ -164,7 +164,13 @@ public:
 	/** @brief The weather that dominates the current blend; weather-separated edits are written to it. */
 	uint32_t GetDominantWeatherID() const { return commonData.weather[2] > 0.5f ? currentWeatherID : previousWeatherID; }
 
-	bool IsInitialized() const { return initialized && inputLayout && copyVertexShader && copyPixelShader && colorCorrectionComputeShader && !TextureManager::GetSingleton().IsDownsamplePending(); }
+	bool IsInitialized() const { return initialized && inputLayout && copyVertexShader && copyPixelShader && colorCorrectionComputeShader && !AreSharedShadersPending(); }
+
+	/** @brief True while a shader that preset effects share is still compiling. */
+	bool AreSharedShadersPending() const
+	{
+		return commonShaders.Pending() || TextureManager::GetSingleton().IsDownsamplePending() || standardDepthComputeShader.Pending() || eyeCropCopyPS.Pending() || eyeCropCopyDepthPS.Pending();
+	}
 
 	/** @brief True when a usable preset is present; enbeffect.fx is required, so its absence means no preset.
 		Effects11 must stay fully inert in that case, leaving the image untouched. */

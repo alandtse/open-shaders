@@ -622,8 +622,7 @@ void EffectManager::CreateCommonResources()
 
 void EffectManager::UpdateShaders()
 {
-	auto& textureManager = TextureManager::GetSingleton();
-	textureManager.UpdateDownsampleShaders();
+	TextureManager::GetSingleton().UpdateDownsampleShaders();
 	commonShaders.Update([this](Util::AsyncShaderSet& a_set) {
 		a_set.Add<ID3D11VertexShader>(copyVertexShader, L"Data\\Shaders\\Effects11\\QuadVS.hlsl", {}, "main", &quadLayoutBytecode);
 		a_set.Add<ID3D11PixelShader>(copyPixelShader, L"Data\\Shaders\\Effects11\\CopyPS.hlsl");
@@ -635,13 +634,6 @@ void EffectManager::UpdateShaders()
 			CreateQuadInputLayout();
 		quadLayoutBytecode = nullptr;
 	}
-	if (!commonShaders.Pending() && !textureManager.IsDownsamplePending() && !std::exchange(commonShadersReported, true)) {
-		if (initialized && !IsInitialized())
-			logger::error("[EFFECTS11] The shared effect shaders are unavailable; effects are off until shader reload");
-		if (!broadcastPixelShader)
-			logger::warn("[EFFECTS11] Failed to create broadcast pixel shader; the engine luminance gets a neutral value");
-	}
-
 	standardDepthComputeShader.Get(L"Data\\Shaders\\Effects11\\StandardDepthCS.hlsl", {}, "cs_5_0");
 	if (!standardDepthComputeShader && !standardDepthComputeShader.Pending() && !std::exchange(standardDepthFailureLogged, true))
 		logger::error("[EFFECTS11] Failed to compile standard depth compute shader");
@@ -650,6 +642,12 @@ void EffectManager::UpdateShaders()
 			logger::error("[EFFECTS11] Failed to compile EyeCropCopyPS.hlsl");
 		if (!eyeCropCopyDepthPS.Get(L"Data\\Shaders\\Effects11\\EyeCropCopyDepthPS.hlsl", {}, "ps_5_0") && !eyeCropCopyDepthPS.Pending() && !std::exchange(eyeCropCopyDepthPSFailureLogged, true))
 			logger::error("[EFFECTS11] Failed to compile EyeCropCopyDepthPS.hlsl");
+	}
+	if (!AreSharedShadersPending() && !std::exchange(commonShadersReported, true)) {
+		if (initialized && !IsInitialized())
+			logger::error("[EFFECTS11] The shared effect shaders are unavailable; effects are off until shader reload");
+		if (!broadcastPixelShader)
+			logger::warn("[EFFECTS11] Failed to create broadcast pixel shader; the engine luminance gets a neutral value");
 	}
 }
 

@@ -396,6 +396,16 @@ namespace FoveatedRenderImpl::Ops
 		return true;
 	}
 
+	static ID3D11ComputeShader* GetStretchCS()
+	{
+		return Core::vrSubrectStretchCS.Get(L"Data/Shaders/Upscaling/FoveatedRender/SubrectStretchCS.hlsl", {}, "cs_5_0", "main", "FoveatedRender::SubrectStretchCS");
+	}
+
+	bool IsStretchShaderPending()
+	{
+		return !GetStretchCS() && Core::vrSubrectStretchCS.Pending();
+	}
+
 	bool StretchDRSToFullEye(
 		ID3D11ShaderResourceView* renderSBSSRV,
 		ID3D11UnorderedAccessView* kMainUAV,
@@ -412,7 +422,7 @@ namespace FoveatedRenderImpl::Ops
 		if (!context || !globals::d3d::device)
 			return false;
 
-		auto* stretchCS = Core::vrSubrectStretchCS.Get(L"Data/Shaders/Upscaling/FoveatedRender/SubrectStretchCS.hlsl", {}, "cs_5_0", "main", "FoveatedRender::SubrectStretchCS");
+		auto* stretchCS = GetStretchCS();
 		if (!stretchCS) {
 			if (Core::vrSubrectStretchCS.Pending())
 				return false;

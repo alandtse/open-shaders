@@ -238,6 +238,9 @@ public:
 	/** @brief Returns the UI brightness scaling compute shader, or null while it compiles or after it failed. */
 	ID3D11ComputeShader* GetUIBrightnessCS() const { return uiBrightnessCS.get(); }
 
+	/** @brief True when FFX frame generation composites the UI this frame; otherwise the back buffer already has it. */
+	bool IsFGCompositingThisFrame() const;
+
 	/** @brief Detects whether Windows HDR is currently active on the swap chain's monitor. */
 	static bool DetectHDR();
 	static bool isHDRMonitor;            // Windows HDR is active (enabled in OS settings)
@@ -307,7 +310,4 @@ private:
 
 	// Bind scene (t0), UI (t1, may be null), UAV (u0), CB (b0); dispatch the output CS; unbind.
 	void DispatchHDROutput(ID3D11ShaderResourceView* sceneSRV, ID3D11ShaderResourceView* uiSRV, ID3D11UnorderedAccessView* uav);
-
-	// True when FFX frame generation is actively compositing UI this frame.
-	bool IsFGCompositingThisFrame() const;
 };

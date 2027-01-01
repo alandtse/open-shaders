@@ -1103,6 +1103,11 @@ void ReverseZ::QueueReplacementShaders()
 	GetHiddenAreaMeshVS();
 }
 
+bool ReverseZ::AreOccluderShadersReady() const
+{
+	return !activeThisBoot || (g_occluderDownscalePS && g_occluderBoxVS);
+}
+
 void ReverseZ::Reset()
 {
 	if (activeThisBoot)

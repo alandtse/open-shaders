@@ -98,6 +98,8 @@ struct ReverseZ : Feature
 	/** @brief Installs the depth-target reallocation's device-context vtable detours. */
 	void InstallRuntimeHooks();
 	void QueueReplacementShaders();
+	/** @brief False while VR depth culling would test reversed depth with the engine's own occluder shaders. */
+	[[nodiscard]] bool AreOccluderShadersReady() const;
 
 	/** @brief Reverses the projection of the cache entry the engine just built. */
 	void ApplyReverseProjection(void* a_cameraStateEntry, const RE::NiCamera* a_camera);

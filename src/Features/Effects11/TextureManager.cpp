@@ -274,10 +274,10 @@ void TextureManager::UpdateDownsampledTexture(ID3D11ShaderResourceView* source)
 
 ID3D11ShaderResourceView* TextureManager::GetDownsampleTexture() const
 {
-	return sharedDownsampleTexture.srv.get();
+	return downsampleVS && downsamplePS ? sharedDownsampleTexture.srv.get() : nullptr;
 }
 
 ID3D11ShaderResourceView* TextureManager::GetDownsampleTextureBlurry() const
 {
-	return sharedDownsampleTexture.srvBlurry.get();
+	return downsampleVS && downsamplePS ? sharedDownsampleTexture.srvBlurry.get() : nullptr;
 }

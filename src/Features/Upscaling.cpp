@@ -16,6 +16,7 @@
 #include "Upscaling/FoveatedRender.h"
 #include "Upscaling/FoveatedRender/Bridge.h"
 #include "Upscaling/FoveatedRender/Core.h"
+#include "Upscaling/FoveatedRender/Ops.h"
 #include "Upscaling/FoveatedRender/Postprocess.h"
 #include "Upscaling/FoveatedRender/Preprocess.h"
 #include "Upscaling/NeuralRendering/EyeMode.h"
@@ -3114,7 +3115,9 @@ void Upscaling::Upscale()
 
 	// The foveated route encodes its own masks, so the standard encode only runs when it is skipped or fails.
 	const bool foveatedRouteCandidate = FoveatedRenderImpl::Bridge::IsRouteActive() && globals::game::isVR &&
-	                                    !(globals::state && globals::state->IsMainOrLoadingMenuOpen());
+	                                    !(globals::state && globals::state->IsMainOrLoadingMenuOpen()) &&
+	                                    GetEncodeTexturesCS(upscaleMethod, EncodeOutput::kMasksOnly) &&
+	                                    !FoveatedRenderImpl::Ops::IsStretchShaderPending();
 
 	auto encodeTextures = [&]() {
 		CS_GPU_PASS("Upscaling::EncodeTextures");

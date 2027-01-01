@@ -6044,8 +6044,22 @@ namespace SIE
 		                               0.0;
 
 		TaskSteps::Recorder steps;
+		const auto getElapsedMs = [&] {
+			QueryPerformanceCounter(&end);
+			return static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / freq.QuadPart;
+		};
+		const auto warnIfStalled = [&](double a_elapsedMs) {
+			const auto times = steps.GetTimes();
+			const double stalledMs = a_elapsedMs - times[TaskSteps::Step::Compile] - times[TaskSteps::Step::SharedWait];
+			if (stalledMs < CompilationSet::TaskDurationStats::kVerySlowMs)
+				return false;
+			logger::warn("[ShaderTiming] Stalled outside the compiler for {:.0f}ms | {} | tid={} | {}",
+				stalledMs, times.ToString(), GetCurrentThreadId(), taskKey);
+			return true;
+		};
 		try {
 			if (auto inFlight = task.Perform(); inFlight.entry) {
+				warnIfStalled(getElapsedMs());
 				compilationSet.Park(task, std::move(inFlight.entry));
 				ReleaseClaim(inFlight.claimedKey, task.GetGeneration());
 				return;
@@ -6058,8 +6072,7 @@ namespace SIE
 			ResolvePendingFailure(taskKey);
 		}
 
-		QueryPerformanceCounter(&end);
-		const double elapsedMs = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / freq.QuadPart;
+		const double elapsedMs = getElapsedMs();
 		// Use saturating math: without a lock, Clear() can zero totalTasks while completedTasks
 		// still reads high briefly, which would otherwise underflow uint64_t (logs as ~2^64-1).
 		const uint64_t total = compilationSet.totalTasks.load(std::memory_order_relaxed);
@@ -6092,14 +6105,11 @@ namespace SIE
 		compilationSet.RecordTaskTiming(task, { taskKey, elapsedMs, queueWaitMs, task.GetPriority(),
 												  static_cast<int>(descriptorComplexity), sourceBytes, GetCurrentThreadId(), start.QuadPart, steps.GetTimes() });
 
-		const double stalledMs = elapsedMs - steps.GetTimes()[TaskSteps::Step::Compile] - steps.GetTimes()[TaskSteps::Step::SharedWait];
-		if (stalledMs >= CompilationSet::TaskDurationStats::kVerySlowMs) {
-			logger::warn("[ShaderTiming] Stalled outside the compiler for {:.0f}ms | {} | tid={} | {}",
-				stalledMs, stepText, GetCurrentThreadId(), taskKey);
-		} else if (elapsedMs >= CompilationSet::TaskDurationStats::kVerySlowMs) {
+		const bool stalled = warnIfStalled(elapsedMs);
+		if (!stalled && elapsedMs >= CompilationSet::TaskDurationStats::kVerySlowMs) {
 			logger::debug("[ShaderTiming] Very slow {:.0f}ms | queue_wait={:.0f}ms | remaining={} | defines={} | src={}B | prio={} | {}",
 				elapsedMs, queueWaitMs, remaining, descriptorComplexity, sourceBytes, task.GetPriority(), taskKey);
-		} else if (elapsedMs >= CompilationSet::TaskDurationStats::kSlowMs) {
+		} else if (!stalled && elapsedMs >= CompilationSet::TaskDurationStats::kSlowMs) {
 			logger::debug("[ShaderTiming] Slow {:.0f}ms | queue_wait={:.0f}ms | remaining={} | defines={} | src={}B | prio={} | {}",
 				elapsedMs, queueWaitMs, remaining, descriptorComplexity, sourceBytes, task.GetPriority(), taskKey);
 		}

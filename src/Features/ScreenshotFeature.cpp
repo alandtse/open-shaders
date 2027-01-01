@@ -460,7 +460,7 @@ namespace
 		auto& upscaling = globals::features::upscaling;
 		if (IsFlatHdrScreenshotCapture() || upscaling.d3d12SwapChainActive) {
 			src.texture = ResolveDisplayedBackBuffer(holder);
-			if (uiMode == UiMode::Include && upscaling.d3d12SwapChainActive && upscaling.ShouldUseFrameGenerationThisFrame()) {
+			if (uiMode == UiMode::Include && upscaling.d3d12SwapChainActive && globals::features::hdrDisplay.IsFGCompositingThisFrame()) {
 				if (!upscaling.dx12SwapChain.swapChainBufferWrapped || !upscaling.dx12SwapChain.uiBufferWrapped)
 					return {};
 				src.srv = upscaling.dx12SwapChain.swapChainBufferWrapped->srv;
@@ -1249,7 +1249,7 @@ void ScreenshotFeature::ProcessCaptureRequest()
 			globals::features::hdrDisplay.hdrOutputCS.Pending())
 			return;
 		if (pendingRequest && !pendingRequest->excludeUi && !globals::game::isVR &&
-			globals::features::upscaling.d3d12SwapChainActive && globals::features::upscaling.ShouldUseFrameGenerationThisFrame() &&
+			globals::features::upscaling.d3d12SwapChainActive && globals::features::hdrDisplay.IsFGCompositingThisFrame() &&
 			!GetCompositeCS() &&
 			compositeCS.Pending())
 			return;

@@ -922,7 +922,8 @@ def add_runtime_programs(add, requests, source_root, runtime, directories, sweep
             add(source, profile, defines, entry=entry)
 
 
-def default_standalone_requests(requests: list, runtime: str, source_root: Path, enabled: set, utility: set) -> list:
+def default_standalone_requests(requests: list, runtime: str, source_root: Path, enabled: set, utility: set,
+                                current_macros) -> list:
     """Include boot-loaded Physical Sky shaders, shadow variants, and runtime-specific requests."""
     result = physical_sky_shader_requests(source_root, runtime)
     for request in requests:
@@ -962,7 +963,7 @@ def default_standalone_requests(requests: list, runtime: str, source_root: Path,
             # TerrainVTBake::GetBakeShader recompiles the landscape shaders that the deferred pass draws with.
             if "ExtendedMaterials" in enabled and key.startswith("Lighting:") and "LANDSCAPE" in engine_macros(key):
                 # The game passes "" for a macro without a value, which hashes differently from nullptr.
-                bake = {name: value or "" for name, value in engine_macros(key).items()} | {"EM_VT_BAKE": ""}
+                bake = {name: value or "" for name, value in current_macros(key, "Lighting").items()} | {"EM_VT_BAKE": ""}
                 if key.startswith("Lighting:Vertex:"):
                     add(source, "vs_5_0", bake)
                 elif "DEFERRED" in bake:
@@ -1107,7 +1108,24 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
                                     for file in (directory / "Shaders").rglob("*.hlsl"))
     requests = {}
     utility = static.get("Utility", set()) - strip
-    for original in default_standalone_requests(capture["requests"], runtime, source_root, include - disabled, utility):
+
+    def current_macros(key, shader_type):
+        """The key's macros with today's feature and option defines in place of the recorded ones."""
+        names = engine_macros(key)
+        names.pop("REVERSE_Z", None)
+        for name in strip | option_names:
+            names.pop(name, None)
+        declared = global_defines | static.get(shader_type, set())
+        if shader_type != "Utility":
+            declared |= static.get("*", set())
+        names.update({name: None for name in declared - strip if name not in names})
+        for option in options_for_features(set(names), option_defaults):
+            name, _, value = option.partition("=")
+            names[name] = value or None
+        return names
+
+    for original in default_standalone_requests(capture["requests"], runtime, source_root, include - disabled, utility,
+                                                current_macros):
         request = dict(original)
         source = request["source"]
         if Path(source).is_absolute() or ":" in source or ".." in Path(source).parts or "\\" in source:
@@ -1131,17 +1149,7 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
         elif request["kind"] == "engine":
             stage = request["stage"]
             stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": compute_stage_define(source_root)}[stage]
-            names = engine_macros(request["key"])
-            names.pop("REVERSE_Z", None)
-            for name in strip | option_names:
-                names.pop(name, None)
-            declared = global_defines | static.get(request["type"], set())
-            if request["type"] != "Utility":
-                declared |= static.get("*", set())
-            names.update({name: None for name in declared - strip if name not in names})
-            for option in options_for_features(set(names), option_defaults):
-                name, _, value = option.partition("=")
-                names[name] = value or None
+            names = current_macros(request["key"], request["type"])
             request["key"] = f"{request['shader']}:{stage}:" + "".join(
                 name + (f"={value}" if value else "") + " " for name, value in sorted(names.items()))
             request["defines"] = sorted(names.items()) + [(stage_define, None)]

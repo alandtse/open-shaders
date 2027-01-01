@@ -194,7 +194,7 @@ void LODShadows::UpdateCasterShaders()
 		a_set.Add<ID3D11PixelShader>(alphaShader, L"Data\\Shaders\\LODShadows\\Caster.hlsl", {}, "main");
 	});
 	if (vertexShader && treeVertexShader && alphaShader) {
-		if (!ready && depthTexture && comparisonSampler) {
+		if (!ready && resourcesCreated) {
 			ready = true;
 			Invalidate();
 			Publish();
@@ -210,6 +210,7 @@ void LODShadows::UpdateCasterShaders()
 void LODShadows::SetupResources()
 {
 	ready = false;
+	resourcesCreated = false;
 	casterShadersFailedLogged = false;
 	try {
 		auto device = globals::d3d::device;
@@ -315,6 +316,7 @@ void LODShadows::SetupResources()
 			if (!query.batch.Preallocate(device))
 				return;
 		}
+		resourcesCreated = true;
 		CompileShaders();
 		QueueMaskShaders();
 		Invalidate();

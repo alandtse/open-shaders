@@ -947,7 +947,8 @@ bool HDRDisplay::IsFGCompositingThisFrame() const
 	auto& upscaling = globals::features::upscaling;
 	// DLSS-G's direct swap chain has no post-interpolation UI recomposite (FSR's wrapper
 	// does), so its real frames must keep the HUD baked in.
-	return upscaling.ShouldUseFrameGenerationThisFrame() && !upscaling.UsesDLSSGFrameGen();
+	return upscaling.ShouldUseFrameGenerationThisFrame() && !upscaling.UsesDLSSGFrameGen() &&
+	       (!loaded || !settings.enableHDR || GetUIBrightnessCS());
 }
 
 HDRDisplay::D3D12UIBufferMode HDRDisplay::GetD3D12UIBufferMode()
@@ -1261,7 +1262,7 @@ HRESULT HDRDisplay::HandleSwapChainPresent(
 	UINT viewportCount = 1;
 	globals::d3d::context->RSGetViewports(&viewportCount, &savedViewport);
 
-	DrawImGuiForPresent(frameGenActive, hdrReady);
+	DrawImGuiForPresent(frameGenActive, hdrReady && GetHDROutputCS());
 	globals::menu->DrawOverlay();
 	globals::d3d::context->RSSetViewports(1, &savedViewport);
 
