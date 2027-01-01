@@ -216,6 +216,7 @@ bool WaterCache::LoadCaches(std::vector<RE::TESWorldSpace*>& missing)
 	auto worldSpaces = GetValidWorldSpaces();
 
 	auto newCacheMap = std::make_shared<CacheMap>();
+	uint32_t lockedCount = 0;
 
 	missing = WaterCacheBuild::CollectFailures(
 		worldSpaces,
@@ -235,7 +236,12 @@ bool WaterCache::LoadCaches(std::vector<RE::TESWorldSpace*>& missing)
 			const auto fileName = std::format("{}_cache.wc", key);
 			if (!TryReadCacheFromFile(fileName, diskCache.header, diskCache.instructions)) {
 				logger::info("[Unified Water] [Cache] Could not locate disk cache for {}", key);
-				return false;
+				// A rebuild couldn't replace a file that won't open, so it only counts as unavailable
+				const auto path = Util::PathHelpers::GetUnifiedWaterCachePath() / fileName;
+				if (!std::filesystem::exists(path) || std::ifstream(path))
+					return false;
+				lockedCount++;
+				return true;
 			}
 
 			logger::debug("[Unified Water] [Cache] Loaded cache for {} - Bounds {},{}  {},{} - Instructions {}", editorID, diskCache.header.bounds.minX, diskCache.header.bounds.minY, diskCache.header.bounds.maxX, diskCache.header.bounds.maxY, diskCache.header.dataCount);
@@ -255,8 +261,8 @@ bool WaterCache::LoadCaches(std::vector<RE::TESWorldSpace*>& missing)
 				logger::error("[Unified Water] [Cache] Failed to load cache for {}: {}", worldSpace->GetFormEditorID(), error);
 		});
 
-	if (!missing.empty())
-		logger::info("[Unified Water] [Cache] Loaded {} / {} worldspace caches ({} unavailable)", newCacheMap->size(), worldSpaces.size(), missing.size());
+	if (const auto unavailableCount = missing.size() + lockedCount)
+		logger::info("[Unified Water] [Cache] Loaded {} / {} worldspace caches ({} unavailable)", newCacheMap->size(), worldSpaces.size(), unavailableCount);
 
 	if (newCacheMap->empty())
 		return false;
@@ -353,8 +359,10 @@ bool WaterCache::GenerateCaches(const std::vector<RE::TESWorldSpace*>& worldSpac
 			logger::info("[Unified Water] [Cache] Disk caches generated in {} ms  ({} / {} complete - {} failed)", buildProgress.ElapsedMs(), buildProgress.completed.load(), buildProgress.total.load(), buildProgress.failed.load());
 			// A worldspace that failed keeps the game's own distant water; the others don't depend on it
 			std::vector<RE::TESWorldSpace*> missing;
-			if (!LoadCaches(missing))
+			if (!LoadCaches(missing)) {
+				buildProgress.Done(false);
 				async.failed.store(true);
+			}
 		} catch (const std::exception& e) {
 			async.failed.store(true);
 			logger::error("[Unified Water] [Cache] Failed to finish cache build: {}", e.what());

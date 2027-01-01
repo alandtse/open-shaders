@@ -237,35 +237,39 @@ namespace PBR
 	}
 
 	// The squared denominator preserves lobe energy as wrap broadens the terminator.
-	float2 GetThinSurfaceDiffuseCosines(float NdotL, float wrap, float2 lightDisk)
+	float GetThinSurfaceWrapNormalization(float wrap)
 	{
-		float normalization = 1.0f / ((1.0f + wrap) * (1.0f + wrap));
-		return float2(LightDisk::WrappedCosine(NdotL, wrap, normalization, lightDisk), LightDisk::WrappedCosine(-NdotL, wrap, normalization, lightDisk));
+		return 1.0f / ((1.0f + wrap) * (1.0f + wrap));
 	}
 
-	/** @brief Evaluates thin-surface diffuse lobes with separate reflection and transmission shadows. */
-	void GetThinSurfaceDirectScattering(float3 reflectionAlbedo, float3 transmissionAlbedo, float3 irradiance,
-		float NdotL, float wrap, float reflectionShadow, float transmissionShadow,
-		out float3 reflection, out float3 transmission, float2 lightDisk = float2(0.0, 1.0))
+	float2 GetThinSurfaceDiffuseCosines(float NdotL, float wrap, float2 lightDisk, float2 unwrapped)
 	{
-		float2 diffuseCosines = GetThinSurfaceDiffuseCosines(NdotL, wrap, lightDisk);
-		reflection = reflectionAlbedo * diffuseCosines.x * irradiance * reflectionShadow;
-		transmission = transmissionAlbedo * diffuseCosines.y * irradiance * transmissionShadow;
+		float normalization = GetThinSurfaceWrapNormalization(wrap);
+		return float2(LightDisk::WrappedCosine(NdotL, wrap, normalization, lightDisk, unwrapped.x), LightDisk::WrappedCosine(-NdotL, wrap, normalization, lightDisk, unwrapped.y));
 	}
 
+	/** @brief LightDisk::DiffuseCosine of a thin surface's face toward the light and of the other one. */
+	float2 GetThinSurfaceUnwrappedCosines(float NdotL, float2 lightDisk)
+	{
+		const float front = LightDisk::DiffuseCosine(NdotL, lightDisk);
+		return float2(front, max(front - NdotL, 0.0));
+	}
+
+	/**
+	 * @brief Evaluates thin-surface diffuse lobes with separate reflection and transmission shadows.
+	 * @param diffuseCosines GetThinSurfaceDiffuseCosines.
+	 * @param unwrapped LightDisk::DiffuseCosine of the face toward the light.
+	 */
 	void GetThinSurfaceDirectScattering(float3 reflectionAlbedo, float3 frontTransmissionAlbedo, float3 transmissionAlbedo,
-		float3 irradiance, float NdotL, float wrap, float reflectionShadow, float2 transmissionShadows,
-		out float3 reflection, out float3 transmission, float2 lightDisk = float2(0.0, 1.0))
+		float3 irradiance, float2 diffuseCosines, float unwrapped, float reflectionShadow, float2 transmissionShadows,
+		out float3 reflection, out float3 transmission)
 	{
-		GetThinSurfaceDirectScattering(reflectionAlbedo, transmissionAlbedo, irradiance,
-			NdotL, wrap, reflectionShadow, transmissionShadows.y, reflection, transmission, lightDisk);
-
-		transmission += frontTransmissionAlbedo * LightDisk::DiffuseCosine(NdotL, lightDisk) * irradiance * transmissionShadows.x;
+		reflection = reflectionAlbedo * irradiance * (diffuseCosines.x * reflectionShadow);
+		transmission = irradiance * mad(transmissionAlbedo, diffuseCosines.y * transmissionShadows.y, frontTransmissionAlbedo * (unwrapped * transmissionShadows.x));
 	}
 
-	void GetThinSurfaceDirectScattering(float3 reflectionAlbedo, float3 frontTransmissionAlbedo, float3 backTransmissionAlbedo,
-		float3 shineThroughAlbedo, float opacity, float3 irradiance, float NdotL, float wrap, float reflectionShadow, float2 transmissionShadows,
-		out float3 reflection, out float3 transmission, float2 lightDisk = float2(0.0, 1.0))
+	/** @brief What a thin surface that is not opaque lets through: its back lobe and what shines straight through. */
+	float3 GetThinSurfaceTransmissionAlbedo(float3 backTransmissionAlbedo, float3 shineThroughAlbedo, float opacity)
 	{
 		float3 transmittance = 1.0f - saturate(opacity);
 #if defined(TRUE_PBR) && !defined(VSHADER)
@@ -273,9 +277,7 @@ namespace PBR
 #endif
 
 		// Share the wrapped shading response so flat sheet boundaries do not split the transmission lobe.
-		float3 transmissionAlbedo = saturate(shineThroughAlbedo * transmittance + backTransmissionAlbedo);
-		GetThinSurfaceDirectScattering(reflectionAlbedo, frontTransmissionAlbedo, transmissionAlbedo, irradiance,
-			NdotL, wrap, reflectionShadow, transmissionShadows, reflection, transmission, lightDisk);
+		return saturate(shineThroughAlbedo * transmittance + backTransmissionAlbedo);
 	}
 
 	// Normal-variance filtering from Tokuyoshi and Kaplanyan (2019).

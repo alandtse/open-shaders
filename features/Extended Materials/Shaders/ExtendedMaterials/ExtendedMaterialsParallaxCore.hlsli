@@ -30,11 +30,10 @@ float MeshParallaxHeight(float2 uv, float mip, Texture2D<float4> tex, SamplerSta
 	h = EMParallaxCustomHeight(uv, mip);
 #	else
 #		if defined(TERRAIN_VARIATION)
-	[branch] if (applyMeshTV)
-		h = StochasticHeightChannel(tex, texSampler, uv, mip, channel, meshOffset);
-	else
+	h = StochasticHeightChannel(tex, texSampler, uv, mip, channel, meshOffset, applyMeshTV);
+#		else
+	h = tex.SampleLevel(texSampler, uv, mip)[channel];
 #		endif
-		h = tex.SampleLevel(texSampler, uv, mip)[channel];
 #	endif
 	return AdjustDisplacementNormalized(h, params);
 }
@@ -42,7 +41,7 @@ float MeshParallaxHeight(float2 uv, float mip, Texture2D<float4> tex, SamplerSta
 /// Normalized (min, max) of the mesh height source over the level-`level` cell at uv.
 float2 MeshParallaxHeightBounds(float2 uv, uint level, uint slice, bool stochastic, DisplacementParams params, StochasticOffsets meshOffset)
 {
-	float2 raw = stochastic ? PyramidBoundsStochastic(slice, level, uv, meshOffset) : PyramidBounds(slice, level, uv);
+	float2 raw = PyramidBoundsStochastic(slice, level, uv, meshOffset, stochastic);
 #	if defined(EM_PARALLAX_CUSTOM_HEIGHT)
 	raw = EMParallaxCustomHeightBounds(uv, raw);
 #	endif

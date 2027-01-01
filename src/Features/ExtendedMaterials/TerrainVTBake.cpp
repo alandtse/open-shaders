@@ -187,8 +187,7 @@ bool TerrainVTBake::PassesCoverPage(const TerrainVT::Page& page, const LodTerrai
 		const int32_t cy = static_cast<int16_t>(cell >> 16);
 		for (int32_t q = 0; q < 4; ++q) {
 			const int32_t qx = cx * 2 + (q & 1), qy = cy * 2 + (q >> 1);
-			const double minX = qx * kQuadUnits, minY = qy * kQuadUnits;
-			if (minX < rect.maxX && minX + kQuadUnits > rect.minX && minY < rect.maxY && minY + kQuadUnits > rect.minY && !drawnQuads.contains(CellKey(qx, qy)) && !lodTerrain.QuadHidden(qx, qy))
+			if (QuadRect(qx, qy).Overlaps(rect) && !drawnQuads.contains(CellKey(qx, qy)) && !lodTerrain.QuadHidden(qx, qy))
 				return false;
 		}
 	}
@@ -250,12 +249,14 @@ void TerrainVTBake::EndBake()
 	lod = nullptr;
 }
 
-void TerrainVTBake::DrawLodBackground(LodTerrain& lodTerrain, const TerrainVT::WorldRect& rect)
+void TerrainVTBake::DrawLodBackground(LodTerrain& lodTerrain, const TerrainVT::WorldRect& rect, bool covered)
 {
 	auto* context = globals::d3d::context;
 	const auto eye = Util::GetEyePosition(0);
 	lodTerrain.BindForBake(context, float2(static_cast<float>(rect.minX), static_cast<float>(rect.minY)),
 		float2(static_cast<float>(rect.minX - eye.x), static_cast<float>(rect.minY - eye.y)), static_cast<float>(rect.maxX - rect.minX));
+	if (covered)
+		return;
 	// The replayed terrain passes rebind only state the engine thinks changed: restore the input layout,
 	// topology and s0 it bound, or they draw with no vertex input and the page keeps only this background.
 	winrt::com_ptr<ID3D11InputLayout> layout;
@@ -296,9 +297,14 @@ void TerrainVTBake::Bake(TerrainVT& terrainVT, LodTerrain& lodTerrain, const std
 
 	// The quads drawn this frame, by the quad their bound's centre lies in.
 	std::unordered_set<uint32_t> drawnQuads;
-	for (const auto& pass : passes)
-		drawnQuads.insert(CellKey(static_cast<int32_t>(std::floor((static_cast<double>(pass.minX) + pass.maxX) * 0.5 / kQuadUnits)),
-			static_cast<int32_t>(std::floor((static_cast<double>(pass.minY) + pass.maxY) * 0.5 / kQuadUnits))));
+	std::vector<TerrainVT::WorldRect> passQuads;
+	passQuads.reserve(passes.size());
+	for (const auto& pass : passes) {
+		const auto qx = static_cast<int32_t>(std::floor((static_cast<double>(pass.minX) + pass.maxX) * 0.5 / kQuadUnits));
+		const auto qy = static_cast<int32_t>(std::floor((static_cast<double>(pass.minY) + pass.maxY) * 0.5 / kQuadUnits));
+		drawnQuads.insert(CellKey(qx, qy));
+		passQuads.push_back(QuadRect(qx, qy));
+	}
 
 	// A page already showing gains nothing from a bake that still misses the same land.
 	const auto pages = terrainVT.TakeBakes([&](const TerrainVT::Page& page) {
@@ -319,13 +325,15 @@ void TerrainVTBake::Bake(TerrainVT& terrainVT, LodTerrain& lodTerrain, const std
 
 			currentPage = page;
 			const auto rect = terrainVT.BeginPage(page);
-			DrawLodBackground(lodTerrain, rect);
+			DrawLodBackground(lodTerrain, rect, std::ranges::any_of(passQuads, [&](const auto& quad) { return quad.Contains(rect); }));
 
 			bakeIncomplete = false;
 			for (size_t i = 0; i < passes.size() && !bakeIncomplete; ++i) {
-				const auto& pass = passes[i];
-				if (pass.minX < rect.maxX && pass.maxX > rect.minX && pass.minY < rect.maxY && pass.maxY > rect.minY)
+				if (passQuads[i].Overlaps(rect)) {
+					// ShaderHacks clears it: a pass the engine skips must not publish the tile's previous page.
+					bakeIncomplete = true;
 					draw(i);
+				}
 			}
 			if (!bakeIncomplete)
 				terrainVT.FinishPage(page, covered);
@@ -345,7 +353,6 @@ void TerrainVTBake::ShaderHacks()
 
 	// The draw still runs: with no target and no pixel shader it writes nothing.
 	if (!vertexShader || !pixelShader) {
-		bakeIncomplete = true;
 		context->OMSetRenderTargets(0, nullptr, nullptr);
 		context->PSSetShader(nullptr, nullptr, 0);
 		return;
@@ -362,4 +369,5 @@ void TerrainVTBake::ShaderHacks()
 	context->PSSetShaderResources(LodTerrain::kDataSlot, LandscapeSeamsFix::MaxExtraLayers, LandscapeSeamsFix::GetInstance().GetBoundDisplacements().data());
 	context->VSSetShader(static_cast<ID3D11VertexShader*>(vertexShader), nullptr, 0);
 	context->PSSetShader(static_cast<ID3D11PixelShader*>(pixelShader), nullptr, 0);
+	bakeIncomplete = false;
 }
