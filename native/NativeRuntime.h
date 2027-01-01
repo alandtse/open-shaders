@@ -22,6 +22,7 @@ namespace OSNative
 			void* (*reserve)(void*, std::uint32_t) noexcept) noexcept;
 		void (*presented)(void* host, void* output) noexcept;
 		void (*retire)() noexcept;
+		void (*startup)(const char* stage) noexcept;
 	};
 
 	struct RuntimeAPI

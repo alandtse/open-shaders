@@ -24,7 +24,7 @@ function(configure_native_renderer plugin)
     foreach(part IN ITEMS geometry materials surface host illumination reconstruction effects presentation runtime
                           sources recurrent volume bindings direct
                           module catalog sidecar composite menu
-                          acquisition residency dormancy)
+                          acquisition residency dormancy startup)
         set(patch "${root}/patches/${part}.patch")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
         file(SHA256 "${patch}" hash)

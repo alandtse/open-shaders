@@ -21,7 +21,7 @@ namespace OSNative
 {
 	namespace
 	{
-		std::atomic_bool pending{}, failed{}, available{}, started{};
+		std::atomic_bool pending{}, failed{}, available{}, started{}, menuReady{};
 		std::atomic<HWND> hostWindow{}, outputWindow{};
 		std::atomic<ULONGLONG> lastDisplay{};
 		const RuntimeAPI* runtimeAPI{};
@@ -33,6 +33,17 @@ namespace OSNative
 			outputWindow.store(static_cast<HWND>(output), std::memory_order_relaxed);
 			if (host && output)
 				lastDisplay.store(GetTickCount64(), std::memory_order_release);
+		}
+
+		void AssetsReady() noexcept
+		{
+			EnableTextureLoading();
+			menuReady.store(true, std::memory_order_release);
+		}
+
+		void StartupStage(const char* stage) noexcept
+		{
+			logger::info("[Native Renderer] {}", stage);
 		}
 
 		void Retire() noexcept
@@ -235,7 +246,7 @@ namespace OSNative
 
 	bool SupplyMenu(void* swap, void* context, void* host) noexcept
 	{
-		return RendererAvailable() && started.load(std::memory_order_acquire) && runtimeAPI->supplyMenu(swap, context, host);
+		return RendererAvailable() && menuReady.load(std::memory_order_acquire) && runtimeAPI->supplyMenu(swap, context, host);
 	}
 
 	void StartViewer() noexcept
@@ -265,8 +276,8 @@ namespace OSNative
 						static_cast<std::uint32_t>(display ? std::clamp(mode.dmPelsHeight, 360UL, 4320UL) : 720UL),
 						generate ? 1u : 0u, settings.c_str(), root.c_str(),
 						TextureAt, RecordNativeTexture, EarlyTextures() ? IndexNativeTexture : nullptr,
-						EnableTextureLoading, PluginAt, ReadAsset,
-						Presented, Retire
+						AssetsReady, PluginAt, ReadAsset,
+						Presented, Retire, StartupStage
 					};
 					logger::info("[Native Renderer] Starting in-process DX12 worker on thread {}", GetCurrentThreadId());
 					const int result = runtimeAPI->run(config);

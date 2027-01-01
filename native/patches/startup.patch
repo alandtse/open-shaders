@@ -1,0 +1,146 @@
+diff --git a/adapter/Observer.cpp b/adapter/Observer.cpp
+index 117a76e..f3915ee 100644
+--- a/adapter/Observer.cpp
++++ b/adapter/Observer.cpp
+@@ -875,6 +875,47 @@ void pump()
+     }
+ }
+ 
++OSNative::ViewerStartup startup;
++
++void pumpStartup()
++{
++    if (!startup.TryQueue()) return;
++    const auto* tasks = SKSE::GetTaskInterface();
++    if (!tasks) {
++        startup.Retry();
++        return;
++    }
++    try {
++        tasks->AddTask([]() noexcept {
++            try {
++                if (!OSNative::RendererAvailable()) return;
++                const auto phase = session.load();
++                const bool direct = phase == PlayState::Loading || phase == PlayState::Gameplay;
++                auto* ui = RE::UI::GetSingleton();
++                const bool menu = !direct && ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
++                if (!startup.Begin(menu,direct)) return;
++
++                SKSE::log::info("[Native Renderer] Starting on the game thread after {}",menu ? "main menu" : "direct load");
++                OSNative::IndexMaterials();
++                sdx::adapter::hostTiming::attach(gameplay);
++                if (sdx::adapter::hostTiming::chain)
++                    sdx::host::displayWindow.store(sdx::adapter::hostTiming::hostWindow,std::memory_order_release);
++                if (sdx::adapter::hostTiming::chain && !sdx::host::draws::keepDraws &&
++                    sdx::host::draws::original.address() && sdx::host::updateJitter.address()) {
++                    try { sdx::host::textures::start(sdx::adapter::hostTiming::hostWindow); }
++                    catch (...) { SKSE::log::warn("Keeping the original host texture loader."); }
++                }
++                OSNative::StartViewer();
++            } catch (...) {
++                startup.Retry();
++                SKSE::log::error("[Native Renderer] Could not initialize the host bridge. Keeping Skyrim visible.");
++            }
++        });
++    } catch (...) {
++        startup.Retry();
++        throw;
++    }
++}
+ #endif
+ 
+ sdx::adapter::PanelInput panelInput;
+@@ -895,6 +936,7 @@ public:
+             consumed = panelInput.consume(events ? *events : nullptr);
+             pumpActivity();
+ #ifdef SDX_ENABLE_OBSERVATION
++            pumpStartup();
+             pumpNative();
+             pump();
+             if (consumed) return RE::BSEventNotifyControl::kStop;
+@@ -948,19 +990,6 @@ void onMessage(Bus::Message* message) noexcept
+             break;
+         case Bus::kDataLoaded:
+ #ifdef SDX_ENABLE_OBSERVATION
+-            if (liveReady) {
+-                liveReady = false;
+-                OSNative::IndexMaterials();
+-                sdx::adapter::hostTiming::attach(gameplay);
+-                if (sdx::adapter::hostTiming::chain)
+-                    sdx::host::displayWindow.store(sdx::adapter::hostTiming::hostWindow,std::memory_order_release);
+-                if (sdx::adapter::hostTiming::chain && !sdx::host::draws::keepDraws &&
+-                    sdx::host::draws::original.address() && sdx::host::updateJitter.address()) {
+-                    try { sdx::host::textures::start(sdx::adapter::hostTiming::hostWindow); }
+-                    catch (...) { SKSE::log::warn("Keeping the original host texture loader."); }
+-                }
+-                OSNative::StartViewer();
+-            } else SKSE::log::error("Native bridge unavailable. Keeping Skyrim visible.");
+             try {
+                 sceneCapture().prepareKeywords();
+             } catch (...) {
+@@ -987,6 +1016,13 @@ void onMessage(Bus::Message* message) noexcept
+             } else {
+                 SKSE::log::warn("Reference event source unavailable");
+             }
++#ifdef SDX_ENABLE_OBSERVATION
++            if (liveReady) {
++                liveReady = false;
++                startup.Arm();
++                SKSE::log::info("[Native Renderer] Waiting for main menu or direct load before graphics initialization");
++            } else SKSE::log::error("Native bridge unavailable. Keeping Skyrim visible.");
++#endif
+             break;
+         case Bus::kPreLoadGame: {
+             changeSession(PlayState::Loading);
+diff --git a/src/Main.cpp b/src/Main.cpp
+index 0356d15..cfa484c 100644
+--- a/src/Main.cpp
++++ b/src/Main.cpp
+@@ -86,6 +86,10 @@ int render(const OSNative::RuntimeConfig& config)
+ {
+     using Clock=std::chrono::steady_clock;
+     using Result=sdx::Renderer::Result;
++    const auto stage = [&](const char* label) noexcept {
++        if (config.startup) config.startup(label);
++    };
++    stage("Reading the native profile and preparing the texture catalog");
+     const DWORD game = GetCurrentProcessId();
+     const auto instance = sdx::rendererModule();
+     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+@@ -103,6 +107,7 @@ int render(const OSNative::RuntimeConfig& config)
+     if (config.settings && *config.settings) sdx::seedIllumination(state.camera,config.settings);
+     auto priming = sdx::primeMaterialCatalog(config.dataRoot,config.textureAt,config.resident,
+                                              config.pluginAt,config.readAsset,config.candidate);
++    stage("Creating the native output window");
+     WNDCLASSEXW wc{};
+     wc.cbSize=sizeof(wc);
+     wc.hInstance=instance;
+@@ -128,15 +133,20 @@ int render(const OSNative::RuntimeConfig& config)
+     } guard{window};
+     auto display=state.display.forSession(true);
+     bool cut = false;
++    stage("Opening the scene bridge");
+     auto world = std::make_unique<sdx::LiveWorld>(game,false);
++    stage("Creating the DX12 device and swap chain");
+     sdx::Renderer renderer(window,display,nullptr,game);
++    stage("Initializing the overlay");
+     const auto profileDir = sdx::profile::userDirectory();
+     sdx::Overlay overlay(window,game,state.display,state.camera,state.configure,state.timings,profileDir);
+     struct Release {
+         ~Release() { sdx::retireRenderer(); }
+     } release;
+     if (!profileDir.empty()) overlay.stats.lut = renderer.loadColorLut(profileDir);
++    stage("Preparing native pipelines");
+     renderer.prepareLive(state.camera);
++    stage("Native renderer ready");
+     if (config.assetsReady && !sdx::retired.load()) config.assetsReady();
+     bool menuOpen = false;
+     auto& stats = overlay.stats;
+@@ -489,6 +499,7 @@ int run(const OSNative::RuntimeConfig& config) noexcept
+         auto monitor = sdx::gpuSafety::Watch::startMonitor();
+         return render(config);
+     } catch (const std::exception& e) {
++        if (config.startup) config.startup(e.what());
+         sdx::gpuSafety::detail::log("native renderer stopped: %s",e.what());
+     } catch (...) {
+         sdx::gpuSafety::detail::log("native renderer stopped unexpectedly");

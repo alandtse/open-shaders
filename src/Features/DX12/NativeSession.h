@@ -1,9 +1,47 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 
 namespace OSNative
 {
+	// DataLoaded can run on a loader thread while other plugins still initialize graphics.
+	class ViewerStartup
+	{
+		enum class Phase : std::uint8_t { Waiting, Armed, Queued, Started };
+		std::atomic<Phase> phase{ Phase::Waiting };
+
+	public:
+		void Arm() noexcept
+		{
+			auto expected = Phase::Waiting;
+			phase.compare_exchange_strong(expected, Phase::Armed);
+		}
+
+		[[nodiscard]] bool TryQueue() noexcept
+		{
+			auto expected = Phase::Armed;
+			return phase.load(std::memory_order_relaxed) == expected &&
+			       phase.compare_exchange_strong(expected, Phase::Queued);
+		}
+
+		void Retry() noexcept
+		{
+			auto expected = Phase::Queued;
+			phase.compare_exchange_strong(expected, Phase::Armed);
+		}
+
+		[[nodiscard]] bool Begin(bool mainMenu, bool loadingOrPlaying) noexcept
+		{
+			if (!mainMenu && !loadingOrPlaying) {
+				Retry();
+				return false;
+			}
+			auto expected = Phase::Queued;
+			return phase.compare_exchange_strong(expected, Phase::Started);
+		}
+	};
+
 	[[nodiscard]] bool Pending() noexcept;
 	[[nodiscard]] bool QueueFailed() noexcept;
 	[[nodiscard]] bool Queue(bool enable);

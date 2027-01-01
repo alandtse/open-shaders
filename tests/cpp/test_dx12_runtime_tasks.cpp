@@ -21,6 +21,7 @@
 #include "Features/DX12/IlluminationTextures.h"
 #include "Features/DX12/NativeLightPublication.h"
 #include "Features/DX12/NativePipelineStartup.h"
+#include "Features/DX12/NativeSession.h"
 #include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/ShadowSlotPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
@@ -57,6 +58,27 @@ namespace
 			std::chrono::steady_clock::now().time_since_epoch())
 		    .count();
 	}
+}
+
+TEST_CASE("Native viewer waits for a game-thread menu or direct load", "[dx12][runtime-task]")
+{
+	OSNative::ViewerStartup start;
+	CHECK_FALSE(start.TryQueue());
+	CHECK_FALSE(start.Begin(true, true));
+	start.Arm();
+	REQUIRE(start.TryQueue());
+	CHECK_FALSE(start.TryQueue());
+	CHECK_FALSE(start.Begin(false, false));
+
+	REQUIRE(start.TryQueue());
+	start.Retry();
+	REQUIRE(start.TryQueue());
+	SECTION("Normal main menu") { REQUIRE(start.Begin(true, false)); }
+	SECTION("Loading a save without the menu") { REQUIRE(start.Begin(false, true)); }
+	start.Arm();
+	start.Retry();
+	CHECK_FALSE(start.TryQueue());
+	CHECK_FALSE(start.Begin(true, true));
 }
 
 TEST_CASE("Menu preparation publishes a mode-specific program prefix and stops on cancellation", "[dx12][runtime-task]")
