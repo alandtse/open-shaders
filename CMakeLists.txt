@@ -979,6 +979,7 @@ if(AUTO_PLUGIN_DEPLOYMENT OR AIO_ZIP_TO_DIST)
         COMMAND
         ${CMAKE_COMMAND}
         -DMODE=AIO
+        "-DOS_NATIVE_DEST=${OS_NATIVE_DEST}"
         -DAIO_DIR="${AIO_DIR}"
         -DSOURCE_DIR="${CMAKE_SOURCE_DIR}"
         -DFEATURE_PATHS_FILE="${_feature_paths_list_file}"

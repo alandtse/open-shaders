@@ -125,6 +125,29 @@ class ShaderStagingConfigure(unittest.TestCase):
         self.assertNotIn("Shaders/DX12NativeScene/TraceNativeShadowMask.dxil", copies)
         self.assertNotIn("Shaders/DX12NativeScene/ShadowMask.dxil", copies)
 
+    def test_aio_removes_only_superseded_native_bundles(self):
+        aio = self.build / "aio"
+        root = Path("SKSE/Plugins/CommunityShaders/Native")
+        active = root / "0123456789abcdef"
+        old = root / "abcdef0123456789"
+        preserved = (Path("SKSE/Plugins/CommunityShaders.dll"),
+                     root / "custom/user.ini", root / "1234/readme.txt")
+        for path in (*preserved, active / "OpenShadersNative.dll", old / "shaders/TraceCS.dxil"):
+            (aio / path).parent.mkdir(parents=True, exist_ok=True)
+            (aio / path).write_bytes(b"fixture")
+
+        for dest in (active.as_posix(), ""):
+            subprocess.run(
+                [CMAKE, "-DMODE=AIO", f"-DAIO_DIR={aio.as_posix()}",
+                 f"-DSOURCE_DIR={self.src.as_posix()}", f"-DOS_NATIVE_DEST={dest}",
+                 "-P", str(self.src / "cmake/CleanupStaleEntries.cmake")],
+                check=True,
+            )
+            self.assertFalse((aio / old / "shaders/TraceCS.dxil").exists())
+            self.assertEqual((aio / active / "OpenShadersNative.dll").exists(), bool(dest))
+            for path in preserved:
+                self.assertEqual((aio / path).read_bytes(), b"fixture")
+
     def test_non_shader_feature_files_are_left_to_aio_preparation(self):
         self.configure()
         self.assertNotIn("readme.txt", self.copies())
