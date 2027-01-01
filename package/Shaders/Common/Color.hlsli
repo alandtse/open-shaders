@@ -143,10 +143,7 @@ namespace Color
 	float3 Saturation(float3 color, float saturation)
 	{
 		float grey = RGBToLuminance(color);
-		color.x = max(lerp(grey, color.x, saturation), 0.0f);
-		color.y = max(lerp(grey, color.y, saturation), 0.0f);
-		color.z = max(lerp(grey, color.z, saturation), 0.0f);
-		return color;
+		return max(mad(color - grey, saturation, grey), 0.0f);
 	}
 
 	float SkyrimGammaToLinear(float color)
@@ -181,14 +178,14 @@ namespace Color
 
 	float3 SignedPow(float3 color, float exponent)
 	{
-		return sign(color) * pow(abs(color), exponent);
+		return asfloat(asuint(pow(abs(color), exponent)) | (asuint(color) & 0x80000000u));  // With the sign of the color.
 	}
 
 	float DecodeSRGB(float color)
 	{
 		float magnitude = abs(color);
 		float linearColor = magnitude <= SRGBEncodedThreshold ? magnitude / SRGBLinearScale : pow((magnitude + SRGBOffset) / SRGBScale, SRGBExponent);
-		return linearColor * sign(color);
+		return color < 0.0 ? -linearColor : linearColor;
 	}
 
 	float3 DecodeSRGB(float3 color)
@@ -211,8 +208,8 @@ namespace Color
 	float3 ApplyConversionSaturation(float3 color, float saturation)
 	{
 		if (saturation < 1.0) {
-			float luminance = RGBToLuminance(color, kRec709LuminanceWeights);
-			color = lerp(luminance.xxx, color, saturation);
+			float luminance = dot(color, kRec709LuminanceWeights);
+			color = mad(color - luminance, saturation, luminance);
 		}
 		return color;
 	}
@@ -311,7 +308,7 @@ namespace Color
 			}
 			if (adjustment.x != 1.0) {
 				float luminance = dot(inputColor, kRec709LuminanceWeights);
-				inputColor = max(lerp(luminance.xxx, inputColor, adjustment.x), 0.0);
+				inputColor = max(mad(inputColor - luminance, adjustment.x, luminance), 0.0);
 			}
 			color = useACEScg ? sRGBToAP1(inputColor) : inputColor;
 		}
@@ -325,7 +322,12 @@ namespace Color
 		return GamutTransform(linearSrgbColor * tint);
 	}
 
-	float3 AuthoredGammaToLinear(float3 color, float gammaOffset = 0.0)
+	float3 AuthoredGammaToLinear(float3 color)
+	{
+		return DecodeSRGB(color);
+	}
+
+	float3 AuthoredGammaToLinear(float3 color, float gammaOffset)
 	{
 		color = DecodeSRGB(color);
 		if (gammaOffset != 0.0) {
@@ -541,8 +543,8 @@ namespace Color
 	{
 		const bool useSceneLighting = UseSceneLighting();
 		return Light(color, isLinear, useSceneLighting ? SharedData::csUtilitySettings.directionalLightColor : float2(1.0, 0.0)) *
-		       ((ENABLE_LL && !isLinear) ? Math::PI : 1.0f) *
-		       (useSceneLighting ? SharedData::csUtilitySettings.directionalLightMult : 1.0f);
+		       (((ENABLE_LL && !isLinear) ? Math::PI : 1.0f) *
+				   (useSceneLighting ? SharedData::csUtilitySettings.directionalLightMult : 1.0f));
 	}
 
 	float GetPointLightMultiplier(bool isLinear)
@@ -584,9 +586,8 @@ namespace Color
 	{
 		const bool useSceneLighting = UseSceneLighting();
 		return Light(color, isLinear, useSceneLighting ? GetPointLightColorAdjustment(isLinear, lightFlags) : float2(1.0, 0.0)) *
-		       ((ENABLE_LL && !isLinear) ? Math::PI : 1.0f) *
-		       (useSceneLighting ? GetPointLightMultiplier(isLinear) : 1.0f) *
-		       (useSceneLighting ? GetPointLightTypeMultiplier(isLinear, lightFlags) : 1.0f);
+		       (((ENABLE_LL && !isLinear) ? Math::PI : 1.0f) *
+				   (useSceneLighting ? GetPointLightMultiplier(isLinear) * GetPointLightTypeMultiplier(isLinear, lightFlags) : 1.0f));
 	}
 
 	float3 EffectPointLight(float3 color, bool isLinear = false, uint lightFlags = 0)
