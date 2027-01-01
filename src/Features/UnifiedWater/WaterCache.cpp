@@ -215,7 +215,6 @@ bool WaterCache::LoadCaches()
 	auto worldSpaces = GetValidWorldSpaces();
 
 	auto newCacheMap = std::make_shared<CacheMap>();
-	uint32_t unavailableCount = 0;
 
 	for (auto& worldSpace : worldSpaces) {
 		const auto editorID = worldSpace ? worldSpace->GetFormEditorID() : nullptr;
@@ -232,9 +231,9 @@ bool WaterCache::LoadCaches()
 		DiskCache diskCache;
 		const auto fileName = std::format("{}_cache.wc", key);
 		if (!TryReadCacheFromFile(fileName, diskCache.header, diskCache.instructions)) {
+			// A finished build has a file for every worldspace, so this set is what a cut-off one left
 			logger::info("[Unified Water] [Cache] Could not locate disk cache for {}", key);
-			unavailableCount++;
-			continue;
+			return false;
 		}
 
 		logger::debug("[Unified Water] [Cache] Loaded cache for {} - Bounds {},{}  {},{} - Instructions {}", editorID, diskCache.header.bounds.minX, diskCache.header.bounds.minY, diskCache.header.bounds.maxX, diskCache.header.bounds.maxY, diskCache.header.dataCount);
@@ -243,15 +242,10 @@ bool WaterCache::LoadCaches()
 		auto newCache = std::make_unique<RuntimeCache>();
 		if (!TryBuildRuntimeCache(diskCache, *newCache)) {
 			logger::warn("[Unified Water] [Cache] Failed to build runtime cache for {}", key);
-			unavailableCount++;
-			continue;
+			return false;
 		}
 
 		newCacheMap->emplace(std::move(key), std::move(newCache));
-	}
-
-	if (unavailableCount) {
-		logger::info("[Unified Water] [Cache] Loaded {} / {} worldspace caches ({} unavailable)", newCacheMap->size(), worldSpaces.size(), unavailableCount);
 	}
 
 	if (newCacheMap->empty()) {
