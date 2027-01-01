@@ -96,7 +96,7 @@ float4 AnalyticalFogSource(float3 position, float3 materialPosition, float visib
 	const float extinction = density * 0.48045301392;
 	if (extinction <= 0.0)
 		return 0.0;
-	float3 color = ExponentialHeightFog::GetBaseInscatteringColor(length(position), Color::Fog(fog.vanillaFogNearColor.rgb));
+	float3 color = ExponentialHeightFog::GetBaseInscatteringColor(ExponentialHeightFog::GetBaseFogColor(length(position)));
 	const float3 direction = normalize(position);
 	const float3 cubeDirection = normalize(lerp(position, float3(0, 0, 1), saturate((fog.cubemapMipLevel + 1.0) / 9.0)));
 	float3 environment = 0.0;
