@@ -22,27 +22,29 @@ namespace GrassLighting
 		return tint;
 	}
 
-	float GetLegacyTransmissionFactor(float NdotL, float VdotL, float amount, float2 disk)
+	float GetLegacyTransmissionFactor(float backLight, float VdotL, float amount)
 	{
-		float backLight = LightDisk::DiffuseCosine(-NdotL, disk);
 		backLight = backLight * backLight * (3.0 - 2.0 * backLight);
 		float forwardScatter = saturate(-VdotL);
 		forwardScatter *= forwardScatter;
 		return LegacyTransmissionScale * amount * backLight * lerp(LegacyMinimumForwardScatter, 1.0, forwardScatter);
 	}
 
-	void GetDirectLighting(float3 albedo, float3 reflectionAlbedo, float3 frontTransmissionAlbedo, float3 backTransmissionAlbedo,
-		float3 shineThroughAlbedo, float opacity, float3 irradiance, float NdotL, float VdotL, float wrap,
+	/// @param transmissionAlbedo PBR::GetThinSurfaceTransmissionAlbedo, or without the new lighting model GetLegacyTransmissionTint of the albedo.
+	void GetDirectLighting(float3 reflectionAlbedo, float3 frontTransmissionAlbedo, float3 transmissionAlbedo,
+		float3 irradiance, float NdotL, float VdotL, float wrap,
 		float reflectionShadow, float2 transmissionShadows, out float3 reflection, out float3 transmission, float2 disk = float2(0.0, 1.0))
 	{
+		const float2 unwrapped = PBR::GetThinSurfaceUnwrappedCosines(NdotL, disk);
+		const float normalization = SharedData::grassLightingSettings.EnableNewLightingModel ? PBR::GetThinSurfaceWrapNormalization(wrap) : 1.0;
+		const float front = LightDisk::WrappedCosine(NdotL, wrap, normalization, disk, unwrapped.x);
 		[branch] if (SharedData::grassLightingSettings.EnableNewLightingModel)
-			PBR::GetThinSurfaceDirectScattering(reflectionAlbedo, frontTransmissionAlbedo, backTransmissionAlbedo, shineThroughAlbedo,
-				opacity, irradiance, NdotL, wrap, reflectionShadow, transmissionShadows, reflection, transmission, disk);
+			PBR::GetThinSurfaceDirectScattering(reflectionAlbedo, frontTransmissionAlbedo, transmissionAlbedo, irradiance,
+				float2(front, LightDisk::WrappedCosine(-NdotL, wrap, normalization, disk, unwrapped.y)), unwrapped.x, reflectionShadow, transmissionShadows, reflection, transmission);
 		else
 		{
-			reflection = albedo * irradiance * reflectionShadow * (LightDisk::WrappedCosine(NdotL, wrap, 1.0, disk) / (1.0 + wrap));
-			transmission = GetLegacyTransmissionTint(albedo) * irradiance * min(transmissionShadows.x, transmissionShadows.y) *
-			               GetLegacyTransmissionFactor(NdotL, VdotL, SharedData::grassLightingSettings.SubsurfaceScatteringAmount, disk);
+			reflection = reflectionAlbedo * irradiance * (reflectionShadow * front / (1.0 + wrap));
+			transmission = transmissionAlbedo * irradiance * (min(transmissionShadows.x, transmissionShadows.y) * GetLegacyTransmissionFactor(unwrapped.y, VdotL, SharedData::grassLightingSettings.SubsurfaceScatteringAmount));
 		}
 	}
 

@@ -64,9 +64,8 @@ namespace LightDisk
 	{
 		if (disk.x <= 0.0)
 			return 0.0;
-		const float axial = (1.0 - disk.y) * (1.0 - disk.y) / 12.0;
-		const float transverse = disk.x * disk.x * (2.0 + disk.y) / (6.0 * (1.0 + disk.y));
-		return lerp(transverse, axial, saturate(cosine * cosine));
+		const float height = disk.x * disk.x / (1.0 + disk.y);  // Of the cap: 1 - disk.y, of which a small disk keeps no digits.
+		return height * lerp((2.0 + disk.y) / 6.0, height / 12.0, saturate(cosine * cosine));
 	}
 
 	// Positive part of a linear function averaged over the projection of a uniform disk.
@@ -75,19 +74,29 @@ namespace LightDisk
 		if (abs(center) >= halfWidth)
 			return max(center, 0.0);
 		const float x = center / halfWidth;
-		return (center * acos(-x) + halfWidth * ((2.0 + x * x) / 3.0) * sqrt(saturate(1.0 - x * x))) * Math::INV_PI;
+		const float x2 = x * x;
+		return mad(center, acos(-x), halfWidth * mad(x2, 1.0 / 3.0, 2.0 / 3.0) * sqrt(saturate(1.0 - x2))) * Math::INV_PI;
 	}
 
 	// Match the first two moments of the spherical cap for a clamped, biased cosine.
-	float WrappedCosine(float cosine, float bias, float scale, float2 disk)
+	/// @param unwrapped DiffuseCosine of the same, for a bias of 0.
+	float WrappedCosine(float cosine, float bias, float scale, float2 disk, float unwrapped)
 	{
 		if (disk.x <= 0.0)
 			return saturate((cosine + bias) * scale);
 		if (bias == 0.0 && scale == 1.0)
-			return DiffuseCosine(cosine, disk);
+			return unwrapped;
 		const float center = (MeanCosine(cosine, disk) + bias) * scale;
 		const float halfWidth = 2.0 * sqrt(CosineVariance(cosine, disk)) * scale;
 		return saturate(PositivePart(center, halfWidth) - PositivePart(center - 1.0, halfWidth));
+	}
+
+	float WrappedCosine(float cosine, float bias, float scale, float2 disk)
+	{
+		float unwrapped = 0.0;
+		[branch] if (bias == 0.0 && scale == 1.0)
+			unwrapped = DiffuseCosine(cosine, disk);
+		return WrappedCosine(cosine, bias, scale, disk, unwrapped);
 	}
 
 	// Three symmetric samples approximate the projected cosine from its mean and variance.

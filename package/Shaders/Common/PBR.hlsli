@@ -219,9 +219,10 @@ namespace PBR
 		float3 irradiance = context.lightColor * BRDF::Diffuse_Lambert() * surface.scatteringThroughput;
 
 		float2 transmissionShadows = context.softShadow * float2(context.frontTransmissionVisibility, context.backTransmissionVisibility);
+		const float2 unwrapped = GetThinSurfaceUnwrappedCosines(NdotL, context.lightDisk);
 		GetThinSurfaceDirectScattering(surface.reflectionAlbedo, surface.frontTransmissionAlbedo, surface.transmissionAlbedo,
-			irradiance, NdotL, wrap, context.detailedShadow, transmissionShadows,
-			lightingOutput.diffuse, lightingOutput.transmission, context.lightDisk);
+			irradiance, GetThinSurfaceDiffuseCosines(NdotL, wrap, context.lightDisk, unwrapped), unwrapped.x, context.detailedShadow, transmissionShadows,
+			lightingOutput.diffuse, lightingOutput.transmission);
 
 		[branch] if (doSpecular)
 		{
