@@ -245,6 +245,9 @@ public:
 	float lightsFar = 16384;
 
 	RE::NiPoint3 eyePositionCached[2]{};
+	float viewPlanes[2][6][4]{};  ///< This frame's for each eye, relative to it.
+	/** @brief Whether a sphere reaches into the view of any eye. Its position is relative to eyePositionCached[0]. */
+	bool IsInView(const float3& a_position, float a_radius) const;
 	bool wasEmpty = false;
 	bool wasWorld = false;
 	bool wasFirstPerson = false;
