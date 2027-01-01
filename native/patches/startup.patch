@@ -92,6 +92,47 @@ index 117a76e..f3915ee 100644
              break;
          case Bus::kPreLoadGame: {
              changeSession(PlayState::Loading);
+diff --git a/src/GpuBudget.h b/src/GpuBudget.h
+index e243a9e..537ed59 100644
+--- a/src/GpuBudget.h
++++ b/src/GpuBudget.h
+@@ -58,26 +58,19 @@ inline Ledger ledger;
+ inline bool query(ID3D12Device* device, DXGI_QUERY_VIDEO_MEMORY_INFO& info) noexcept
+ {
+     using Microsoft::WRL::ComPtr;
+-    // Provider jobs may run on short-lived threads. Avoid releasing DXGI
+-    // interfaces from a thread-local destructor during thread detach.
+-    static std::mutex adapterGuard;
+-    static ComPtr<IDXGIAdapter3> cached;
+-    static LUID id{};
++    // A static COM pointer would release DXGI under the DLL loader lock.
++    // The device owns the cache and GetPrivateData retains each reader's reference.
++    static constexpr GUID budgetAdapter = {
++        0x68160dc3,0xfadb,0x4a7b,{0xa5,0x39,0xcd,0x27,0xeb,0xf6,0x1a,0xf0}
++    };
+     ComPtr<IDXGIAdapter3> adapter;
+-    const auto current = device->GetAdapterLuid();
+-    {
+-        std::lock_guard lock(adapterGuard);
+-        if (id.LowPart==current.LowPart && id.HighPart==current.HighPart) adapter = cached;
+-    }
+-    if (!adapter) {
++    UINT bytes = sizeof(IDXGIAdapter3*);
++    if (FAILED(device->GetPrivateData(budgetAdapter,&bytes,adapter.GetAddressOf())) || !adapter) {
+         ComPtr<IDXGIFactory4> factory;
+         if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) ||
+-            FAILED(factory->EnumAdapterByLuid(current,IID_PPV_ARGS(&adapter)))) return false;
+-        ComPtr<IDXGIAdapter3> retired;
+-        std::lock_guard lock(adapterGuard);
+-        cached.Swap(retired);
+-        cached = adapter;
+-        id = current;
++            FAILED(factory->EnumAdapterByLuid(device->GetAdapterLuid(),IID_PPV_ARGS(&adapter)))) return false;
++        // A failed cache write only costs a lookup on the next query.
++        device->SetPrivateDataInterface(budgetAdapter,adapter.Get());
+     }
+     return SUCCEEDED(adapter->QueryVideoMemoryInfo(0,DXGI_MEMORY_SEGMENT_GROUP_LOCAL,&info)) &&
+            info.Budget!=0;
 diff --git a/src/Main.cpp b/src/Main.cpp
 index 0356d15..cfa484c 100644
 --- a/src/Main.cpp
