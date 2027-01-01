@@ -854,11 +854,18 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 	// Compute flowmap parallax and create parallaxed input for normal sampling
 	PS_INPUT flowmapInput = input;
 	float2 flowmapParallaxOffset = float2(0, 0);
+#				if defined(BLEND_NORMALS) || defined(DISABLE_FLOWMAP_NORMALS)
+	const bool useBaseNormal = true;
+#				else
+	// A unified surface has distance factor 1, which blends the base normal out; with a lower factor it would be missing
+	const bool useBaseNormal = !useUnifiedSurface;
+#				endif
 #				if defined(WATER_PARALLAX) && !defined(LOD)
 	float parallaxAmount = WaterEffects::GetFlowmapParallaxAmount(input, flowmapDimensions, viewDirection);
 	float2 parallaxDir = WaterEffects::GetFlowmapParallaxDirection(viewDirection);
 	flowmapInput.TexCoord3.xy = input.TexCoord3.xy + parallaxAmount * parallaxDir;
-	flowmapParallaxOffset = WaterEffects::GetFlowmapParallaxOffset(input, flowmapDimensions, viewDirection, normalsAmplitude.x, normalScalesRcp);
+	if (useBaseNormal)
+		flowmapParallaxOffset = WaterEffects::GetFlowmapParallaxOffset(input, flowmapDimensions, viewDirection, normalsAmplitude.x, normalScalesRcp);
 #				endif
 
 	// Calculate cell blend weights using parallaxed input
@@ -891,7 +898,9 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 	// Use flowmap-derived parallax offset for base normals
 	baseNormalUv += flowmapParallaxOffset.xy * normalScalesRcp.x;
 #				endif
-	float3 normals1 = Normals01Tex.SampleBias(Normals01Sampler, baseNormalUv, SharedData::MipBias).xyz * 2.0 + float3(-1, -1, -2);
+	float3 normals1 = float3(0, 0, -1);
+	if (useBaseNormal)
+		normals1 = Normals01Tex.SampleBias(Normals01Sampler, baseNormalUv, SharedData::MipBias).xyz * 2.0 + float3(-1, -1, -2);
 #			endif  // End of FLOWMAP block
 
 #			if !defined(FLOWMAP)
