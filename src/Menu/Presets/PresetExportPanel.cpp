@@ -89,6 +89,7 @@ namespace
 	PresetExportInfo form;
 	std::string presetTags;
 	std::string requiredPlugins;
+	SceneSettingsManager::PresetMetadata filledFrom;  // What the last pack filled in; a text the player had typed is not in it
 	std::vector<std::filesystem::path> collidingFiles;
 	std::string pickerSearch;
 
@@ -295,6 +296,12 @@ namespace
 			form.requiredFeatures.erase(it);
 	}
 
+	bool IsFeatureLoaded(const std::string& shortName)
+	{
+		const auto* feature = Feature::FindFeatureByShortName(shortName);
+		return feature && feature->loaded;
+	}
+
 	/// Core features ship with every Community Shaders install, so a pack never needs to require them.
 	bool IsCoreFeature(const std::string& shortName)
 	{
@@ -382,6 +389,7 @@ namespace
 		recordSearch = {};
 		presetTags.clear();
 		requiredPlugins.clear();
+		filledFrom = {};
 		collidingFiles.clear();
 	}
 
@@ -393,14 +401,23 @@ namespace
 	/** @brief Fills empty fields from an existing preset and adopts its artwork, dropping any pending picks. */
 	void PrefillFromExisting(const SceneSettingsManager::PresetMetadata& meta)
 	{
+		filledFrom = meta;
 		if (form.author.empty())
 			form.author = meta.author;
+		else
+			filledFrom.author.clear();
 		if (form.description.empty())
 			form.description = meta.description;
+		else
+			filledFrom.description.clear();
 		if (presetTags.empty())
 			presetTags = JoinList(meta.tags);
+		else
+			filledFrom.tags.clear();
 		if (requiredPlugins.empty())
 			requiredPlugins = JoinList(meta.requiredPlugins);
+		else
+			filledFrom.requiredPlugins.clear();
 		if (!meta.version.empty())
 			form.version = meta.version;
 		if (!meta.csVersion.empty())
@@ -408,8 +425,7 @@ namespace
 		// Loaded features follow detection, so ones whose settings were removed drop out. Features not
 		// loaded this session cannot be detected, so the pack's list is the only record of them.
 		for (const auto& shortName : meta.requiredFeatures) {
-			if (const auto* feature = Feature::FindFeatureByShortName(shortName);
-				!shortName.empty() && (!feature || !feature->loaded) && !IsFeatureRequired(shortName))
+			if (!shortName.empty() && !IsFeatureLoaded(shortName) && !IsFeatureRequired(shortName))
 				form.requiredFeatures.push_back(shortName);
 		}
 		form.logo = meta.logo;
@@ -437,6 +453,22 @@ namespace
 				}
 			}
 		}
+		form.logo.clear();
+		form.cover.clear();
+		form.screenshots.clear();
+		const auto dropFilled = [](std::string& field, const std::string& filled, std::string fallback = {}) {
+			if (!filled.empty() && field == filled)
+				field = std::move(fallback);
+		};
+		dropFilled(form.author, filledFrom.author);
+		dropFilled(form.description, filledFrom.description);
+		dropFilled(presetTags, JoinList(filledFrom.tags));
+		dropFilled(requiredPlugins, JoinList(filledFrom.requiredPlugins));
+		dropFilled(form.version, filledFrom.version, PresetExportInfo{}.version);
+		dropFilled(form.csVersion, filledFrom.csVersion, PresetCompatibility::CurrentCsVersionString());
+		filledFrom = {};
+		// Only a pack's list names features that are not loaded, and the form does not show them.
+		std::erase_if(form.requiredFeatures, [](const std::string& shortName) { return !IsFeatureLoaded(shortName); });
 		if (const auto meta = SceneSettingsManager::ReadPresetMetadata(Util::PathHelpers::GetUnifiedPackPath(packId)))
 			PrefillFromExisting(*meta);
 	}
