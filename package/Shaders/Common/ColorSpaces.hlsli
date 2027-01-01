@@ -261,18 +261,25 @@ float3x3 ChromaticAdaptation(float2 src_xy, float2 dst_xy)
 	return mul(InvConeResponse, mul(VonKriesMat, ConeResponse));
 }
 
+// Written out in the product: without the optimizer a constant matrix stands in registers for the whole of a shader.
 float3 sRGBToAP1(float3 sRGB)
 {
-	float3 XYZ = mul(sRGB_2_XYZ_MAT, sRGB);
-	XYZ = mul(D65_2_D60_CAT, XYZ);
-	return mul(XYZ_2_AP1_MAT, XYZ);
+	// mul( XYZ_2_AP1_MAT, mul( D65_2_D60_CAT, sRGB_2_XYZ_MAT ) )
+	return mul(float3x3(
+				   0.6130974024, 0.3395231461, 0.0473794514,
+				   0.0701937225, 0.9163538791, 0.0134523986,
+				   0.0206155929, 0.1095697729, 0.8698146341),
+		sRGB);
 }
 
 float3 AP1TosRGB(float3 AP1)
 {
-	float3 XYZ = mul(AP1_2_XYZ_MAT, AP1);
-	XYZ = mul(D60_2_D65_CAT, XYZ);
-	return mul(XYZ_2_sRGB_MAT, XYZ);
+	// mul( XYZ_2_sRGB_MAT, mul( D60_2_D65_CAT, AP1_2_XYZ_MAT ) )
+	return mul(float3x3(
+				   1.7050509926, -0.6217921205, -0.0832588722,
+				   -0.1302564175, 1.1408047365, -0.0105483190,
+				   -0.0240033568, -0.1289689761, 1.1529723328),
+		AP1);
 }
 
 #endif

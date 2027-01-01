@@ -61,21 +61,16 @@ namespace CloudShadowVolume
 	// receivers must sample the ray's entry into the box, never its exit.
 	float4 GetSample(float3 pos, float3 lightDir, float3 boundsMin, float3 boundsMax, uint2 dimensions)
 	{
-		float tNear = 0.0;
-		float tFar = 3.402823466e+38;
-		[unroll] for (uint axis = 0; axis < 3; ++axis)
-		{
-			if (abs(lightDir[axis]) < 1e-8) {
-				if (pos[axis] < boundsMin[axis] || pos[axis] > boundsMax[axis])
-					return -1.0;
-			} else {
-				const float t0 = (boundsMin[axis] - pos[axis]) / lightDir[axis];
-				const float t1 = (boundsMax[axis] - pos[axis]) / lightDir[axis];
-				tNear = max(tNear, min(t0, t1));
-				tFar = min(tFar, max(t0, t1));
-			}
-		}
-		if (tFar <= tNear)
+		// Parallel rays use a finite reciprocal; reject slabs they cannot enter.
+		const bool3 parallel = abs(lightDir) < 1e-8;
+		const float3 inverseDirection = 1.0 / (parallel ? 1e-8 : lightDir);
+		const float3 first = (boundsMin - pos) * inverseDirection;
+		const float3 second = (boundsMax - pos) * inverseDirection;
+		const float3 nearPlane = parallel ? -1e30 : min(first, second);
+		const float3 farPlane = parallel ? 1e30 : max(first, second);
+		const float tNear = max(0.0, max(nearPlane.x, max(nearPlane.y, nearPlane.z)));
+		const float tFar = min(farPlane.x, min(farPlane.y, farPlane.z));
+		if (tFar <= tNear || any(parallel && (pos < boundsMin || pos > boundsMax)))
 			return -1.0;
 		const float3 entry = saturate((pos + tNear * lightDir - boundsMin) / (boundsMax - boundsMin));
 		const float3 middle = saturate((pos + (0.5 * tNear + 0.5 * tFar) * lightDir - boundsMin) / (boundsMax - boundsMin));

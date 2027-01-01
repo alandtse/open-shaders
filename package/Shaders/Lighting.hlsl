@@ -1899,7 +1899,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			else
 	if (!frontFace)
 #			endif
-		tbn = lerp(tbn, -tbn, nearFactor);
+		tbn *= mad(nearFactor, -2.0, 1.0);
 #		endif
 
 	float3x3 tbnTr = transpose(tbn);
@@ -3953,19 +3953,17 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		windowVisibility = 0.0;
 		[branch] if (depth < sun.EndSplitDistances.y)
 		{
-			uint cascade = uint(depth >= sun.EndSplitDistances.x);
-			bool overlap = cascade == 0 && depth > sun.StartSplitDistances.y;
-			// In the overlap a cascade without window entries yields to the other one.
-			if (overlap && !WindowShadow::Active(0))
-				cascade = 1;
-			windowVisibility = WindowShadow::ActiveVisibility(cascade, mul(sun.ShadowProj[cascade], positionAbsWS).xyz);
 			// Blend over the cascade overlap so the lattice does not jump as the camera moves.
-			[branch] if (overlap && cascade == 0 && WindowShadow::Active(1))
-			{
-				float farVisibility = WindowShadow::Visibility(1, mul(sun.ShadowProj[1], positionAbsWS).xyz);
-				float blend = smoothstep(sun.StartSplitDistances.y, sun.EndSplitDistances.x, depth);
-				windowVisibility = lerp(windowVisibility, farVisibility, blend);
-			}
+			float farShare = smoothstep(sun.StartSplitDistances.y, sun.EndSplitDistances.x, depth);
+			// There a cascade without window entries yields to the other one.
+			if (!WindowShadow::Active(0))
+				farShare = ceil(farShare);
+			if (!WindowShadow::Active(1))
+				farShare = floor(farShare);
+			[branch] if (farShare < 1.0)
+				windowVisibility = (1.0 - farShare) * WindowShadow::ActiveVisibility(0, mul(sun.ShadowProj[0], positionAbsWS).xyz);
+			[branch] if (farShare > 0.0)
+				windowVisibility += farShare * WindowShadow::ActiveVisibility(1, mul(sun.ShadowProj[1], positionAbsWS).xyz);
 		}
 		else if (depth <= sun.DistantEndSplit)
 			windowVisibility = WindowShadow::ActiveVisibility(2, mul(sun.DistantShadowProj, positionAbsWS).xyz);
@@ -4221,6 +4219,14 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		dirLightContext.backTransmissionVisibility = PBR::GetThinSurfaceBackTransmissionVisibility(thinSurfaceFaceNormal, DirLightDirection);
 #	else
 	dirLightContext = CreateDirectLightingContext(worldNormal.xyz, vertexNormal.xyz, viewDirection, DirLightDirection, dirLightColor, dirDetailedShadow, dirSoftShadow);
+#		if defined(VANILLA_FRESNEL)
+	material.DirectSpecularEnergyLoss = 0.0;
+	[branch] if (enableVanillaFresnel && SharedData::vanillaFresnelSettings.EnableGGX)
+	{
+		const float2 directBRDF = BRDF::EnvBRDF(material.Roughness, saturate(dot(dirLightContext.worldNormal, dirLightContext.viewDir)));
+		material.DirectSpecularEnergyLoss = 1.0 / (directBRDF.x + directBRDF.y) - 1.0;
+	}
+#		endif
 #		if defined(CS_SKIN_SHADING)
 	if (skinEnabled) {
 		float NdotV = saturate(abs(dot(dirLightContext.worldNormal, dirLightContext.viewDir)) + EPSILON_DOT_CLAMP);
@@ -4517,7 +4523,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			continue;
 
 		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
-		float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * intensityMultiplier * light.fade;
+		float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear, light.lightFlags) * (intensityMultiplier * light.fade);
 		float3 normalizedLightDirection = normalize(lightDirection);
 
 #			if defined(SKYLIGHTING)
@@ -4572,8 +4578,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		[branch] if (
 			SharedData::extendedMaterialSettings.EnableShadows &&
 			!(light.lightFlags & LightLimitFix::LightFlags::Simple) &&
-			lightAngle > 0.0 &&
-			shadowComponent != 0.0)
+			lightAngle > 0.0)
 		{
 			float3 lightDirectionTS = normalize(mul(refractedLightDirection, tbn).xyz);
 #				if defined(PARALLAX)
