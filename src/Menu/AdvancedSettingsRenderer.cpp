@@ -158,7 +158,8 @@ void AdvancedSettingsRenderer::RenderCompilerSection()
 		Util::HoverTip(T("menu.advanced.compiler_threads_tooltip",
 			"Number of threads used to compile shaders at startup. "
 			"Defaults to all logical cores minus one for OS headroom (E-cores included). "
-			"Higher values finish compilation faster but may make the system less responsive."));
+			"Higher values finish compilation faster but may make the system less responsive. "
+			"At most half of the logical cores are used for the first moments of startup, so the game isn't held up."));
 		Util::SettingHint(T("menu.advanced.compiler_threads_hint", "Used at startup. More finishes sooner but leaves less for the rest of the system."), false);
 
 		columns.Next();

@@ -828,6 +828,8 @@ void Effects11::SetupResources()
 	if (const auto presetId = UnifiedPresetCatalog::GetSingleton().GetActivePayloadPresetId(*GetPresetProvider()))
 		presetManager.SetActivePreset(*presetId);
 	EffectManager::GetSingleton().Initialize();
+	UpdateVolumetricRaysShaders();
+	UpdateSunRaysShaders();
 }
 
 void Effects11::PostSetupResources()
@@ -840,6 +842,7 @@ void Effects11::Reset()
 {
 	if (!resourcesReady)
 		return;
+	EffectManager::GetSingleton().UpdateShaders();
 	PostProcessingMode::ApplyPending();
 	const bool enabled = IsPresetEnabled();
 	if (enabled != presetActive) {
@@ -861,6 +864,8 @@ void Effects11::ClearShaderCache()
 	volumetricRaysFailed = false;
 	sunRaysFailed = false;
 	tonemapFailed = false;
+	volumetricRaysShaders.Cancel();
+	sunRaysShaders.Cancel();
 	raymarchVolumetricRaysPS = nullptr;
 	applyVolumetricRaysPS = nullptr;
 	blurHCS = nullptr;
@@ -871,8 +876,7 @@ void Effects11::ClearShaderCache()
 
 	auto& effectManager = EffectManager::GetSingleton();
 	effectManager.enbAdaptation.ClearShaderCache();
-	if (effectManager.IsInitialized())
-		effectManager.ReloadShaders();
+	effectManager.ReloadShaders();
 }
 
 float3 Curve(float3 color, float power)
@@ -1484,6 +1488,35 @@ void Effects11::DrawVolumetricRays()
 	draw(&Effects11::DrawSunRays, sunRaysFailed, "Sun rays");
 }
 
+void Effects11::UpdateVolumetricRaysShaders()
+{
+	volumetricRaysShaders.Update([this](Util::AsyncShaderSet& a_set) {
+		Util::AsyncShaderSet::Defines defines;
+		if (globals::features::cloudShadows.loaded)
+			defines.push_back({ "CLOUD_SHADOWS", nullptr });
+		if (globals::features::terrainShadows.loaded)
+			defines.push_back({ "TERRAIN_SHADOWS", nullptr });
+		if (globals::features::lodShadows.loaded)
+			defines.push_back({ "LOD_SHADOWS", nullptr });
+		a_set.Add<ID3D11PixelShader>(raymarchVolumetricRaysPS, L"Data\\Shaders\\Effects11\\RaymarchVolumetricRaysPS.hlsl", std::move(defines));
+		a_set.Add<ID3D11PixelShader>(applyVolumetricRaysPS, L"Data\\Shaders\\Effects11\\ApplyVolumetricRaysPS.hlsl");
+		a_set.Add<ID3D11ComputeShader>(blurHCS, L"Data\\Shaders\\Effects11\\BlurVolumetricRaysCS.hlsl", { { "HORIZONTAL", nullptr } });
+		a_set.Add<ID3D11ComputeShader>(blurVCS, L"Data\\Shaders\\Effects11\\BlurVolumetricRaysCS.hlsl");
+	});
+}
+
+void Effects11::UpdateSunRaysShaders()
+{
+	sunRaysShaders.Update([this](Util::AsyncShaderSet& a_set) {
+		Util::AsyncShaderSet::Defines maskDefines{ { "MASK", nullptr } };
+		if (globals::features::cloudShadows.loaded)
+			maskDefines.push_back({ "CLOUD_SHADOWS", nullptr });
+		a_set.Add<ID3D11PixelShader>(sunRaysMaskPS, L"Data\\Shaders\\Effects11\\SunRaysPS.hlsl", std::move(maskDefines));
+		a_set.Add<ID3D11PixelShader>(sunRaysBlurPS, L"Data\\Shaders\\Effects11\\SunRaysPS.hlsl", { { "BLUR", nullptr } });
+		a_set.Add<ID3D11PixelShader>(sunRaysCompositePS, L"Data\\Shaders\\Effects11\\SunRaysPS.hlsl", { { "COMPOSITE", nullptr } });
+	});
+}
+
 void Effects11::DrawVolumetricScattering()
 {
 	if (!enableEffect)
@@ -1510,47 +1543,16 @@ void Effects11::DrawVolumetricScattering()
 	if (!effectManager.IsInitialized() || !effectManager.copyVertexShader)
 		return;
 
+	UpdateVolumetricRaysShaders();
+	if (!raymarchVolumetricRaysPS || !applyVolumetricRaysPS || !blurHCS || !blurVCS) {
+		if (!volumetricRaysShaders.Pending()) {
+			volumetricRaysFailed = true;
+			logger::error("[EFFECTS11] Volumetric ray shaders failed to compile; volumetric rays disabled until shader reload");
+		}
+		return;
+	}
+
 	CS_GPU_PASS("Effects11::DrawVolumetricRays");
-
-	if (!raymarchVolumetricRaysPS) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (globals::features::cloudShadows.loaded)
-			defines.push_back({ "CLOUD_SHADOWS", nullptr });
-		if (globals::features::terrainShadows.loaded)
-			defines.push_back({ "TERRAIN_SHADOWS", nullptr });
-		if (globals::features::lodShadows.loaded)
-			defines.push_back({ "LOD_SHADOWS", nullptr });
-
-		raymarchVolumetricRaysPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Effects11\\RaymarchVolumetricRaysPS.hlsl", defines, "ps_5_0")));
-		if (!raymarchVolumetricRaysPS) {
-			volumetricRaysFailed = true;
-			return;
-		}
-	}
-
-	if (!applyVolumetricRaysPS) {
-		applyVolumetricRaysPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Effects11\\ApplyVolumetricRaysPS.hlsl", {}, "ps_5_0")));
-		if (!applyVolumetricRaysPS) {
-			volumetricRaysFailed = true;
-			return;
-		}
-	}
-
-	if (!blurHCS) {
-		blurHCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\Effects11\\BlurVolumetricRaysCS.hlsl", { { "HORIZONTAL", nullptr } }, "cs_5_0")));
-		if (!blurHCS) {
-			volumetricRaysFailed = true;
-			return;
-		}
-	}
-
-	if (!blurVCS) {
-		blurVCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\Effects11\\BlurVolumetricRaysCS.hlsl", {}, "cs_5_0")));
-		if (!blurVCS) {
-			volumetricRaysFailed = true;
-			return;
-		}
-	}
 
 	if (!EnsureScatteringBlendState()) {
 		volumetricRaysFailed = true;
@@ -1713,19 +1715,12 @@ bool Effects11::EnsureScatteringBlendState()
 
 bool Effects11::EnsureSunRaysResources(uint32_t a_width, uint32_t a_height)
 {
-	auto compile = [](winrt::com_ptr<ID3D11PixelShader>& a_shader, const char* a_mode, bool a_cloudShadows) {
-		if (a_shader)
-			return true;
-		std::vector<std::pair<const char*, const char*>> defines = { { a_mode, nullptr } };
-		if (a_cloudShadows)
-			defines.push_back({ "CLOUD_SHADOWS", nullptr });
-		a_shader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Effects11\\SunRaysPS.hlsl", defines, "ps_5_0")));
-		return static_cast<bool>(a_shader);
-	};
-	if (!compile(sunRaysMaskPS, "MASK", globals::features::cloudShadows.loaded) ||
-		!compile(sunRaysBlurPS, "BLUR", false) ||
-		!compile(sunRaysCompositePS, "COMPOSITE", false)) {
-		sunRaysFailed = true;
+	UpdateSunRaysShaders();
+	if (!sunRaysMaskPS || !sunRaysBlurPS || !sunRaysCompositePS) {
+		if (!sunRaysShaders.Pending()) {
+			sunRaysFailed = true;
+			logger::error("[EFFECTS11] Sun ray shaders failed to compile; sun rays disabled until shader reload");
+		}
 		return false;
 	}
 

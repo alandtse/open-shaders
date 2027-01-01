@@ -148,6 +148,11 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 			break;
 		}
+	case SKSE::MessagingInterface::kInputLoaded:
+		{
+			globals::shaderCache->OnInputLoaded();
+			break;
+		}
 	case SKSE::MessagingInterface::kDataLoaded:
 		{
 			for (auto it = errors.begin(); it != errors.end(); ++it) {

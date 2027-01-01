@@ -28,6 +28,7 @@
 #include "State.h"
 #include "Utils/CacheInvalidation.h"
 #include "Utils/CompileDedupe.h"
+#include "Utils/CompileThreadLimit.h"
 #include "Utils/ContentHash.h"
 #include "Utils/D3D.h"
 #include "Utils/FeatureFlipImpact.h"
@@ -39,6 +40,7 @@
 #include "Utils/ShaderCostEstimate.h"
 #include "Utils/ShaderLookupCache.h"
 #include "Utils/ShaderSourceDependencies.h"
+#include "Utils/ShaderTaskSteps.h"
 #include "Utils/StandaloneShaderCacheKey.h"
 #include "Utils/StringUtils.h"
 
@@ -53,6 +55,8 @@
 
 namespace SIE
 {
+	namespace TaskSteps = Util::ShaderTaskSteps;
+
 	// Chrono-free snapshot of compile counters for consumers that can't include
 	// ShaderCache.h (see ShaderCompileStatus.h). Thread-safe: atomics + the
 	// shader-map lock inside GetCurrentFailedCount.
@@ -2168,6 +2172,7 @@ namespace SIE
 			std::optional<Util::ContentHash::Hash128> key;           ///< Content key of the preprocessed code.
 			std::string source;                                      ///< The preprocessed code the key was built from; empty if preprocessing failed.
 			bool compileFailed = false;                              ///< An identical compile already failed; skip compiling.
+			std::shared_ptr<Util::CompileDedupe::Entry> inFlight;    ///< An identical compile is running; only without a_wait.
 		};
 
 		static std::string PreprocessSource(const std::string& source, const std::string& path, const D3D_SHADER_MACRO* defines, ID3DInclude& includes)
@@ -2184,7 +2189,7 @@ namespace SIE
 
 		static SharedCompile AcquireSharedCompile(ShaderClass a_class, const std::wstring& a_path, const std::string& a_pathString,
 			const D3D_SHADER_MACRO* a_defines, uint32_t a_flags, TrackingIncludeHandler& a_includes, const std::wstring* a_reusableFrom,
-			const D3D_SHADER_MACRO* previousDefines)
+			const D3D_SHADER_MACRO* previousDefines, bool a_wait)
 		{
 			SharedCompile result;
 			std::ifstream sourceFile(a_path, std::ios::binary);
@@ -2209,9 +2214,10 @@ namespace SIE
 				}
 			}
 			result.key = Util::CompileDedupe::MakeKey({ keyText, "main", GetShaderProfile(a_class), a_flags, GetCompilerIdentity() });
-			auto acquired = GetCompileDedupe().Acquire(*result.key);
+			auto acquired = TaskSteps::Timed(TaskSteps::Step::SharedWait, [&] { return a_wait ? GetCompileDedupe().Acquire(*result.key) : GetCompileDedupe().TryAcquire(*result.key); });
 			result.compileFailed = acquired.compileFailed;
-			if (acquired.compileFailed)
+			result.inFlight = std::move(acquired.inFlight);
+			if (result.compileFailed || result.inFlight)
 				return result;
 			if (!acquired.blob) {
 				if (a_reusableFrom) {
@@ -2255,15 +2261,20 @@ namespace SIE
 		 *                         result invalidated by an intervening Clear() is discarded
 		 *                         instead of published.
 		 *
+		 * @param a_inFlight Receives an identical compile that is already running, instead of waiting for it;
+		 *                   the caller then parks its task and releases the claim. Needs a_taskGeneration.
+		 *
 		 * @return Compiled shader blob, or nullptr if compilation failed or source file not found.
 		 */
-		static winrt::com_ptr<ID3DBlob> CompileShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, bool useDiskCache, ShaderFileDependencyTracker* dependencyTracker, std::optional<uint64_t> a_taskGeneration = std::nullopt, std::string* a_key = nullptr)
+		static winrt::com_ptr<ID3DBlob> CompileShader(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor, bool useDiskCache, ShaderFileDependencyTracker* dependencyTracker, std::optional<uint64_t> a_taskGeneration = std::nullopt, std::string* a_key = nullptr, InFlightCompile* a_inFlight = nullptr)
 		{
 			if (!SShaderCache::ResolveImageSpaceDescriptor(shader, descriptor)) {
 				return nullptr;
 			}
 
 			auto& cache = ShaderCache::Instance();
+			// A caller without a queued task frees no dispatch slot, which is what rechecks parked tasks.
+			const SKSE::stl::scope_exit wakeParked([&]() noexcept { if (!a_taskGeneration) cache.WakeParkedTasks(); });
 			// One define snapshot for the key and the manifest digest: feature defines can change at runtime.
 			std::array<D3D_SHADER_MACRO, kMaxShaderDefines> keyDefines{};
 			GetShaderDefines(shader, descriptor, std::span{ keyDefines });
@@ -2292,6 +2303,7 @@ namespace SIE
 			const bool debugCompile = ShaderCache::IsDebugCompile();
 
 			// check diskcache
+			std::optional<TaskSteps::ScopedStep> cacheLoadStep(std::in_place, TaskSteps::Step::CacheLoad);
 			auto diskPath = GetDiskPath(shader, descriptor, shaderClass);
 			const auto path = GetShaderPath(GetShaderSourceName(shader));
 			winrt::com_ptr<ID3DBlob> shaderBlob;
@@ -2417,6 +2429,8 @@ namespace SIE
 				}
 			}
 
+			cacheLoadStep.reset();
+
 			// prepare preprocessor defines
 			std::array<D3D_SHADER_MACRO, kMaxShaderDefines> defines{};
 			auto lastIndex = 0;
@@ -2494,8 +2508,14 @@ namespace SIE
 				});
 				std::fill(unused, previous.end(), D3D_SHADER_MACRO{});
 			}
-			auto shared = AcquireSharedCompile(shaderClass, path, pathString, defines.data(), flags, preprocessHandler,
-				useDiskCache ? &diskPath : nullptr, previousDefines ? previousDefines->data() : nullptr);
+			auto shared = TaskSteps::Timed(TaskSteps::Step::Preprocess, [&] {
+				return AcquireSharedCompile(shaderClass, path, pathString, defines.data(), flags, preprocessHandler,
+					useDiskCache ? &diskPath : nullptr, previousDefines ? previousDefines->data() : nullptr, !a_inFlight);
+			});
+			if (shared.inFlight) {
+				*a_inFlight = { std::move(shared.inFlight), key };
+				return nullptr;
+			}
 			shaderBlob = std::move(shared.blob);
 			auto& dedupeTicket = shared.ticket;
 			const auto& contentKey = shared.key;
@@ -2524,12 +2544,14 @@ namespace SIE
 				logger::debug("Compiling {} {}:{}:{:X} to {}", pathString, magic_enum::enum_name(type), magic_enum::enum_name(shaderClass), descriptor, MergeDefinesString(defines));
 			}
 			const auto compileStart = !dedupeHit && !shared.compileFailed && a_taskGeneration ? Util::GetQpcTicks() : 0;
+			std::optional<TaskSteps::ScopedStep> compileStep(std::in_place, TaskSteps::Step::Compile);
 			const HRESULT compileResult = shared.compileFailed ? E_FAIL :
 			                              dedupeHit            ? S_OK :
 			                              fromSnapshot         ? D3DCompile(shared.source.data(), shared.source.size(), pathString.c_str(), nullptr, nullptr, "main",
 																	 GetShaderProfile(shaderClass), flags, 0, shaderBlob.put(), errorBlob.put()) :
 			                                                     D3DCompileFromFile(path.c_str(), defines.data(), &includeHandler, "main",
 																	 GetShaderProfile(shaderClass), flags, 0, shaderBlob.put(), errorBlob.put());
+			compileStep.reset();
 			if (compileStart && SUCCEEDED(compileResult)) {
 				const double ms = Util::QpcElapsedUs(compileStart, Util::GetQpcTicks(), Util::GetQpcFrequency()) / 1000.0;
 				cache.RecordCompileTime(ShaderCompilationTask::MakeId(shaderClass, type, descriptor), type, *a_taskGeneration, ms);
@@ -2660,6 +2682,7 @@ namespace SIE
 		VertexShaderPtr CreateVertexShader(ID3DBlob& shaderData,
 			const RE::BSShader& shader, uint32_t descriptor)
 		{
+			const TaskSteps::ScopedStep reflectStep(TaskSteps::Step::Reflect);
 			static const auto perTechniqueBuffersArray = RE::BSGraphics::Renderer::GetVertexShaderPerTechniqueBuffers();
 			static const auto perMaterialBuffersArray = RE::BSGraphics::Renderer::GetVertexShaderPerMaterialBuffers();
 			static const auto perGeometryBuffersArray = RE::BSGraphics::Renderer::GetVertexShaderPerGeometryBuffers();
@@ -2715,6 +2738,7 @@ namespace SIE
 		std::unique_ptr<RE::BSGraphics::PixelShader> CreatePixelShader(ID3DBlob& shaderData,
 			const RE::BSShader& shader, uint32_t descriptor)
 		{
+			const TaskSteps::ScopedStep reflectStep(TaskSteps::Step::Reflect);
 			static const auto perTechniqueBuffersArray = RE::BSGraphics::Renderer::GetPixelShaderPerTechniqueBuffers();
 			static const auto perMaterialBuffersArray = RE::BSGraphics::Renderer::GetPixelShaderPerMaterialBuffers();
 			static const auto perGeometryBuffersArray = RE::BSGraphics::Renderer::GetPixelShaderPerGeometryBuffers();
@@ -3009,7 +3033,7 @@ namespace SIE
 		return defines;
 	}
 
-	winrt::com_ptr<ID3D11GeometryShader> ShaderCache::GetParaboloidClipShader(const RE::BSShader& shader, uint32_t vertexDescriptor, std::optional<uint64_t> a_taskGeneration)
+	winrt::com_ptr<ID3D11GeometryShader> ShaderCache::CompileParaboloidClipShader(const RE::BSShader& shader, uint32_t vertexDescriptor)
 	{
 		using enum UtilityShaderFlags;
 		// The paraboloid bit is shared with AdditionalAlphaMask, so only a shadow-map draw outside OpaqueEffect is paraboloid.
@@ -3017,11 +3041,6 @@ namespace SIE
 		if (shader.shaderType.get() != RE::BSShader::Type::Utility ||
 			(vertexDescriptor & paraboloidShadow) != paraboloidShadow || (vertexDescriptor & static_cast<uint32_t>(OpaqueEffect)))
 			return nullptr;
-		std::scoped_lock lock(paraboloidClipMutex);
-		if (IsTaskStale(a_taskGeneration, RE::BSShader::Type::Utility))
-			return nullptr;
-		if (const auto it = paraboloidClipShaders.find(vertexDescriptor); it != paraboloidClipShaders.end())
-			return it->second;
 		auto defines = GetTechniqueDefines(shader, vertexDescriptor);
 		winrt::com_ptr<ID3D11GeometryShader> geometryShader;
 		const std::wstring path = SShaderCache::GetShaderPath(shader.fxpFilename);
@@ -3032,12 +3051,20 @@ namespace SIE
 				Util::SetResourceName(geometryShader.get(), "Utility::ParaboloidClip %X", vertexDescriptor);
 		}
 		if (!geometryShader) {
+			static std::mutex warnedMutex;
 			static std::unordered_set<uint32_t> warnedDescriptors;
+			std::scoped_lock lock(warnedMutex);
 			if (warnedDescriptors.insert(vertexDescriptor).second)
 				logger::warn("[SCM] Paraboloid clip shader for Utility {:X} did not compile; that draw keeps the vertex shader's projection", vertexDescriptor);
-			return nullptr;
 		}
-		return paraboloidClipShaders.emplace(vertexDescriptor, std::move(geometryShader)).first->second;
+		return geometryShader;
+	}
+
+	winrt::com_ptr<ID3D11GeometryShader> ShaderCache::GetParaboloidClipShader(uint32_t vertexDescriptor)
+	{
+		std::scoped_lock lock(vertexShadersMutex);
+		const auto it = paraboloidClipShaders.find(vertexDescriptor);
+		return it != paraboloidClipShaders.end() ? it->second : nullptr;
 	}
 
 	RE::BSGraphics::VertexShader* ShaderCache::GetVertexShader(const RE::BSShader& shader,
@@ -3251,6 +3278,7 @@ namespace SIE
 				}
 				shaders.clear();
 			}
+			paraboloidClipShaders.clear();
 		}
 		{
 			std::lock_guard lockGuardP(pixelShadersMutex);
@@ -3286,10 +3314,6 @@ namespace SIE
 		{
 			std::unique_lock lockH{ hlslMapMutex };
 			hlslToShaderMap.clear();
-		}
-		{
-			std::scoped_lock lockPC(paraboloidClipMutex);
-			paraboloidClipShaders.clear();
 		}
 		ResetActiveShaderTracking();
 		compilationSet.Clear(true);
@@ -3332,12 +3356,9 @@ namespace SIE
 	{
 		ResetActiveShaderTracking();
 		std::string lowerFilePath = Util::FixFilePath(a_path);
-		// The clip shaders compile from Utility.hlsl and its includes outside hlslToShaderMap, so any such change drops them.
-		if (lowerFilePath.ends_with("utility.hlsl") || lowerFilePath.ends_with(".hlsli")) {
-			std::scoped_lock lockPC(paraboloidClipMutex);
+		// The clip shaders compile as standalone shaders, whose failures are not retried until this clears them.
+		if (lowerFilePath.ends_with("utility.hlsl") || lowerFilePath.ends_with(".hlsli"))
 			Util::ClearShaderCompileFailures();
-			paraboloidClipShaders.clear();
-		}
 
 		// Step 1: Lock hlslMapMutex to find and copy the relevant entries
 		std::set<hlslRecord> entries;
@@ -3380,6 +3401,8 @@ namespace SIE
 				shader->shader->Release();
 			}
 			vertexShaders[static_cast<size_t>(a_type)].clear();
+			if (a_type == RE::BSShader::Type::Utility)
+				paraboloidClipShaders.clear();
 		}
 		std::lock_guard lockGuardP(pixelShadersMutex);
 		shaderMapEpoch.fetch_add(1, std::memory_order_release);
@@ -3395,10 +3418,6 @@ namespace SIE
 				shader->shader->Release();
 			}
 			computeShaders[static_cast<size_t>(a_type)].clear();
-		}
-		if (a_type == RE::BSShader::Type::Utility) {
-			std::scoped_lock lockPC(paraboloidClipMutex);
-			paraboloidClipShaders.clear();
 		}
 		ClearShaderMap(a_type);
 		compilationSet.ClearType(a_type);
@@ -3511,7 +3530,7 @@ namespace SIE
 			}
 			if (outcome == ClaimOutcome::MustWait) {
 				logger::debug("Shader compilation in progress, waiting: {}", key);
-				mapCV.wait(lockM);
+				TaskSteps::Timed(TaskSteps::Step::SharedWait, [&] { mapCV.wait(lockM); });
 				continue;  // re-check after wakeup
 			}
 			return { ClaimResult::Claimed, nullptr };
@@ -3532,6 +3551,19 @@ namespace SIE
 		if (changed) {
 			mapCV.notify_all();
 			ApplyDeferredEviction(key);
+		}
+	}
+
+	void ShaderCache::ReleaseClaim(const std::string& key, uint64_t a_taskGeneration)
+	{
+		bool released;
+		{
+			std::unique_lock lockM{ mapMutex };
+			released = Util::GenerationClaim::TryRelease<ShaderCacheResultTraits>(shaderMap, key, a_taskGeneration);
+		}
+		if (released) {
+			ApplyDeferredEviction(key);
+			mapCV.notify_all();
 		}
 	}
 
@@ -3594,8 +3626,7 @@ namespace SIE
 
 	std::string ShaderCache::GetShaderStatsString(bool a_timeOnly)
 	{
-		const auto limit = backgroundCompilation ? backgroundCompilationThreadCount : compilationThreadCount;
-		return compilationSet.GetStatsString(a_timeOnly, std::min<size_t>(std::max(1, limit), compilationPool.get_thread_count()));
+		return compilationSet.GetStatsString(a_timeOnly, std::min<size_t>(GetCompilationThreadLimit(), compilationPool.get_thread_count()));
 	}
 
 	static std::optional<double> GetCompileMs(std::string_view a_key)
@@ -4214,6 +4245,22 @@ namespace SIE
 	void ShaderCache::SetSkipUnchangedShaders(bool value)
 	{
 		isSkipUnchangedShaders = value;
+	}
+
+	int32_t ShaderCache::GetCompilationThreadLimit() const
+	{
+		static const auto logicalProcessors = static_cast<int32_t>(std::thread::hardware_concurrency());
+		return Util::GetCompileThreadLimit(backgroundCompilation ? backgroundCompilationThreadCount : compilationThreadCount, logicalProcessors, !inputLoaded);
+	}
+
+	void ShaderCache::OnInputLoaded()
+	{
+		{
+			std::scoped_lock lock{ compilationSet.compilationMutex };
+			inputLoaded = true;
+		}
+		compilationSet.conditionVariable.notify_one();
+		logger::debug("Input loaded, shader compile limit is now {}", GetCompilationThreadLimit());
 	}
 
 	void ShaderCache::SetBackgroundCompilation(bool value)
@@ -5039,12 +5086,12 @@ namespace SIE
 	}
 
 	RE::BSGraphics::VertexShader* ShaderCache::MakeAndAddVertexShader(const RE::BSShader& shader,
-		uint32_t descriptor, std::optional<uint64_t> a_taskGeneration)
+		uint32_t descriptor, std::optional<uint64_t> a_taskGeneration, InFlightCompile* a_inFlight)
 	{
 		const auto generation = compilationSet.LiveGeneration(shader.shaderType.get());
 		std::string compiledKey;
 		if (const auto shaderBlob =
-				SShaderCache::CompileShader(ShaderClass::Vertex, shader, descriptor, IsDiskCacheActive(), dependencyTracker.get(), a_taskGeneration, &compiledKey)) {
+				SShaderCache::CompileShader(ShaderClass::Vertex, shader, descriptor, IsDiskCacheActive(), dependencyTracker.get(), a_taskGeneration, &compiledKey, a_inFlight)) {
 			// Skip D3D resource creation for an invalidated task; it would only be
 			// discarded by the locked recheck below anyway.
 			if (IsTaskStale(a_taskGeneration, shader.shaderType.get())) {
@@ -5056,8 +5103,10 @@ namespace SIE
 			auto newShader = SShaderCache::CreateVertexShader(*shaderBlob, shader,
 				descriptor);
 
-			const auto result = device->CreateVertexShader(shaderBlob->GetBufferPointer(),
-				newShader->byteCodeSize, nullptr, Util::AsReal(&newShader->shader));
+			const auto result = TaskSteps::Timed(TaskSteps::Step::DriverCreate, [&] {
+				return device->CreateVertexShader(shaderBlob->GetBufferPointer(),
+					newShader->byteCodeSize, nullptr, Util::AsReal(&newShader->shader));
+			});
 			if (FAILED(result)) {
 				logger::error("Failed to create vertex shader {}::{:X}",
 					magic_enum::enum_name(shader.shaderType.get()), descriptor);
@@ -5065,7 +5114,7 @@ namespace SIE
 					newShader->shader->Release();
 				}
 			} else {
-				GetParaboloidClipShader(shader, descriptor, a_taskGeneration);
+				auto paraboloidClip = TaskSteps::Timed(TaskSteps::Step::Compile, [&] { return CompileParaboloidClipShader(shader, descriptor); });
 				std::lock_guard lockGuard(vertexShadersMutex);
 				// Clear() takes this same mutex to wipe vertexShaders, so a mismatch here means
 				// inserting now would resurrect state Clear() already removed.
@@ -5085,6 +5134,8 @@ namespace SIE
 				if (entry && entry->shader)
 					entry->shader->Release();
 				entry = std::move(newShader);
+				if (shader.shaderType.get() == RE::BSShader::Type::Utility)
+					paraboloidClipShaders.insert_or_assign(descriptor, std::move(paraboloidClip));
 				return entry.get();
 			}
 		}
@@ -5092,12 +5143,12 @@ namespace SIE
 	}
 
 	RE::BSGraphics::PixelShader* ShaderCache::MakeAndAddPixelShader(const RE::BSShader& shader,
-		uint32_t descriptor, std::optional<uint64_t> a_taskGeneration)
+		uint32_t descriptor, std::optional<uint64_t> a_taskGeneration, InFlightCompile* a_inFlight)
 	{
 		const auto generation = compilationSet.LiveGeneration(shader.shaderType.get());
 		std::string compiledKey;
 		if (const auto shaderBlob =
-				SShaderCache::CompileShader(ShaderClass::Pixel, shader, descriptor, IsDiskCacheActive(), dependencyTracker.get(), a_taskGeneration, &compiledKey)) {
+				SShaderCache::CompileShader(ShaderClass::Pixel, shader, descriptor, IsDiskCacheActive(), dependencyTracker.get(), a_taskGeneration, &compiledKey, a_inFlight)) {
 			// Skip D3D resource creation for an invalidated task; it would only be
 			// discarded by the locked recheck below anyway.
 			if (IsTaskStale(a_taskGeneration, shader.shaderType.get())) {
@@ -5109,8 +5160,10 @@ namespace SIE
 			auto newShader = SShaderCache::CreatePixelShader(*shaderBlob, shader,
 				descriptor);
 
-			const auto result = device->CreatePixelShader(shaderBlob->GetBufferPointer(),
-				shaderBlob->GetBufferSize(), nullptr, Util::AsReal(&newShader->shader));
+			const auto result = TaskSteps::Timed(TaskSteps::Step::DriverCreate, [&] {
+				return device->CreatePixelShader(shaderBlob->GetBufferPointer(),
+					shaderBlob->GetBufferSize(), nullptr, Util::AsReal(&newShader->shader));
+			});
 			if (FAILED(result)) {
 				logger::error("Failed to create pixel shader {}::{:X}",
 					magic_enum::enum_name(shader.shaderType.get()),
@@ -5145,12 +5198,12 @@ namespace SIE
 	}
 
 	RE::BSGraphics::ComputeShader* ShaderCache::MakeAndAddComputeShader(const RE::BSShader& shader,
-		uint32_t descriptor, std::optional<uint64_t> a_taskGeneration)
+		uint32_t descriptor, std::optional<uint64_t> a_taskGeneration, InFlightCompile* a_inFlight)
 	{
 		const auto generation = compilationSet.LiveGeneration(shader.shaderType.get());
 		std::string compiledKey;
 		if (const auto shaderBlob =
-				SShaderCache::CompileShader(ShaderClass::Compute, shader, descriptor, IsDiskCacheActive(), dependencyTracker.get(), a_taskGeneration, &compiledKey)) {
+				SShaderCache::CompileShader(ShaderClass::Compute, shader, descriptor, IsDiskCacheActive(), dependencyTracker.get(), a_taskGeneration, &compiledKey, a_inFlight)) {
 			// Skip D3D resource creation for an invalidated task; it would only be
 			// discarded by the locked recheck below anyway.
 			if (IsTaskStale(a_taskGeneration, shader.shaderType.get())) {
@@ -5162,8 +5215,10 @@ namespace SIE
 			auto newShader = SShaderCache::CreateComputeShader(*shaderBlob, shader,
 				descriptor);
 
-			const auto result = device->CreateComputeShader(shaderBlob->GetBufferPointer(),
-				shaderBlob->GetBufferSize(), nullptr, Util::AsReal(&newShader->shader));
+			const auto result = TaskSteps::Timed(TaskSteps::Step::DriverCreate, [&] {
+				return device->CreateComputeShader(shaderBlob->GetBufferPointer(),
+					shaderBlob->GetBufferSize(), nullptr, Util::AsReal(&newShader->shader));
+			});
 			if (FAILED(result)) {
 				logger::error("Failed to create pixel shader {}::{:X}",
 					magic_enum::enum_name(shader.shaderType.get()),
@@ -5657,6 +5712,9 @@ namespace SIE
 
 		for (const auto& rec : records) {
 			const double startUs = qpcToUs(rec.startQpc);
+			nlohmann::json stepsMs;
+			for (size_t i = 0; i < rec.steps.ms.size(); ++i)
+				stepsMs[TaskSteps::kStepNames[i]] = rec.steps.ms[i];
 			// Separate slice for the queue wait so it reads as scheduler starvation.
 			if (rec.queueWaitMs > 0.0) {
 				events.push_back({ { "name", "queue_wait" },
@@ -5674,7 +5732,7 @@ namespace SIE
 				{ "dur", rec.elapsedMs * 1000.0 },
 				{ "pid", pid },
 				{ "tid", rec.threadId },
-				{ "args", { { "priority", rec.priority }, { "defineCount", rec.defineCount }, { "sourceSizeBytes", rec.sourceSizeBytes } } } });
+				{ "args", { { "priority", rec.priority }, { "defineCount", rec.defineCount }, { "sourceSizeBytes", rec.sourceSizeBytes }, { "stepsMs", std::move(stepsMs) } } } });
 		}
 
 		const auto pathText = Util::PathHelpers::ToUtf8(a_path);
@@ -5985,8 +6043,27 @@ namespace SIE
 		                               static_cast<double>(start.QuadPart - task.GetEnqueuedQpc()) * 1000.0 / freq.QuadPart :
 		                               0.0;
 
+		TaskSteps::Recorder steps;
+		const auto getElapsedMs = [&] {
+			QueryPerformanceCounter(&end);
+			return static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / freq.QuadPart;
+		};
+		const auto warnIfStalled = [&](double a_elapsedMs) {
+			const auto times = steps.GetTimes();
+			const double stalledMs = a_elapsedMs - times[TaskSteps::Step::Compile] - times[TaskSteps::Step::SharedWait];
+			if (stalledMs < CompilationSet::TaskDurationStats::kVerySlowMs)
+				return false;
+			logger::warn("[ShaderTiming] Stalled outside the compiler for {:.0f}ms | {} | tid={} | {}",
+				stalledMs, times.ToString(), GetCurrentThreadId(), taskKey);
+			return true;
+		};
 		try {
-			task.Perform();
+			if (auto inFlight = task.Perform(); inFlight.entry) {
+				warnIfStalled(getElapsedMs());
+				compilationSet.Park(task, std::move(inFlight.entry));
+				ReleaseClaim(inFlight.claimedKey, task.GetGeneration());
+				return;
+			}
 		} catch (const std::exception& e) {
 			logger::error("Unhandled exception compiling shader task {}: {}", taskKey, e.what());
 			ResolvePendingFailure(taskKey);
@@ -5995,8 +6072,7 @@ namespace SIE
 			ResolvePendingFailure(taskKey);
 		}
 
-		QueryPerformanceCounter(&end);
-		const double elapsedMs = static_cast<double>(end.QuadPart - start.QuadPart) * 1000.0 / freq.QuadPart;
+		const double elapsedMs = getElapsedMs();
 		// Use saturating math: without a lock, Clear() can zero totalTasks while completedTasks
 		// still reads high briefly, which would otherwise underflow uint64_t (logs as ~2^64-1).
 		const uint64_t total = compilationSet.totalTasks.load(std::memory_order_relaxed);
@@ -6020,18 +6096,20 @@ namespace SIE
 		}
 
 		// Debug: full per-task record for post-mortem straggler analysis.
-		logger::debug("[ShaderTiming] {:.0f}ms | queue_wait={:.0f}ms | remaining={} | defines={} | src={}B | prio={} | tid={} | {}",
-			elapsedMs, queueWaitMs, remaining, descriptorComplexity, sourceBytes,
+		const auto stepText = steps.GetTimes().ToString();
+		logger::debug("[ShaderTiming] {:.0f}ms | queue_wait={:.0f}ms | {} | remaining={} | defines={} | src={}B | prio={} | tid={} | {}",
+			elapsedMs, queueWaitMs, stepText, remaining, descriptorComplexity, sourceBytes,
 			task.GetPriority(), GetCurrentThreadId(), taskKey);
 
 		// Recorded for post-mortem analysis, the developer UI, and trace export.
 		compilationSet.RecordTaskTiming(task, { taskKey, elapsedMs, queueWaitMs, task.GetPriority(),
-												  static_cast<int>(descriptorComplexity), sourceBytes, GetCurrentThreadId(), start.QuadPart });
+												  static_cast<int>(descriptorComplexity), sourceBytes, GetCurrentThreadId(), start.QuadPart, steps.GetTimes() });
 
-		if (elapsedMs >= CompilationSet::TaskDurationStats::kVerySlowMs) {
+		const bool stalled = warnIfStalled(elapsedMs);
+		if (!stalled && elapsedMs >= CompilationSet::TaskDurationStats::kVerySlowMs) {
 			logger::debug("[ShaderTiming] Very slow {:.0f}ms | queue_wait={:.0f}ms | remaining={} | defines={} | src={}B | prio={} | {}",
 				elapsedMs, queueWaitMs, remaining, descriptorComplexity, sourceBytes, task.GetPriority(), taskKey);
-		} else if (elapsedMs >= CompilationSet::TaskDurationStats::kSlowMs) {
+		} else if (!stalled && elapsedMs >= CompilationSet::TaskDurationStats::kSlowMs) {
 			logger::debug("[ShaderTiming] Slow {:.0f}ms | queue_wait={:.0f}ms | remaining={} | defines={} | src={}B | prio={} | {}",
 				elapsedMs, queueWaitMs, remaining, descriptorComplexity, sourceBytes, task.GetPriority(), taskKey);
 		}
@@ -6067,7 +6145,7 @@ namespace SIE
 		}
 	}
 
-	void ShaderCompilationTask::Perform() const
+	InFlightCompile ShaderCompilationTask::Perform() const
 	{
 		ZoneScoped;
 #ifdef TRACY_ENABLE
@@ -6077,13 +6155,15 @@ namespace SIE
 		}
 #endif
 
+		InFlightCompile inFlight;
 		if (shaderClass == ShaderClass::Vertex) {
-			ShaderCache::Instance().MakeAndAddVertexShader(shader, descriptor, GetGeneration());
+			ShaderCache::Instance().MakeAndAddVertexShader(shader, descriptor, GetGeneration(), &inFlight);
 		} else if (shaderClass == ShaderClass::Pixel) {
-			ShaderCache::Instance().MakeAndAddPixelShader(shader, descriptor, GetGeneration());
+			ShaderCache::Instance().MakeAndAddPixelShader(shader, descriptor, GetGeneration(), &inFlight);
 		} else if (shaderClass == ShaderClass::Compute) {
-			ShaderCache::Instance().MakeAndAddComputeShader(shader, descriptor, GetGeneration());
+			ShaderCache::Instance().MakeAndAddComputeShader(shader, descriptor, GetGeneration(), &inFlight);
 		}
+		return inFlight;
 	}
 
 	size_t ShaderCompilationTask::GetId() const
@@ -6188,11 +6268,11 @@ namespace SIE
 		std::unique_lock lock(compilationMutex);
 		if (!conditionVariable.wait(
 				lock, stoken,
-				[this, &shaderCache]() { return (!availableTasks.empty() || !demandedTasks.empty() || !pendingAuxTasks.empty()) &&
+				[this, &shaderCache]() { return (!availableTasks.empty() || !demandedTasks.empty() || !pendingAuxTasks.empty() || parkedTasks.HasSettled()) &&
 			                                    // Count matrix and auxiliary tasks; ReleaseDispatchSlot()
 			                                    // decrements under this mutex before notifying the waiter.
 			                                    static_cast<int32_t>(dispatchedTasksInFlight.load(std::memory_order_relaxed)) <
-			                                        (!shaderCache.backgroundCompilation ? shaderCache.compilationThreadCount : shaderCache.backgroundCompilationThreadCount); })) {
+			                                        shaderCache.GetCompilationThreadLimit(); })) {
 			/*Woke up because of a stop request. */
 			return std::nullopt;
 		}
@@ -6203,6 +6283,14 @@ namespace SIE
 			QueryPerformanceCounter(&lastReset);
 			lastResetQpc.store(lastReset.QuadPart, std::memory_order_relaxed);
 			lastCalculation = lastReset;
+		}
+
+		// A parked task only has to fetch the finished bytecode, so it goes before every compile.
+		if (auto task = parkedTasks.TakeSettled()) {
+			if (auto it = estimate.matrix.find(task->GetId()); it != estimate.matrix.end())
+				it->second.startQpc = Util::GetQpcTicks();
+			dispatchedTasksInFlight.fetch_add(1, std::memory_order_relaxed);
+			return std::variant<ShaderCompilationTask, AuxWork>(std::in_place_index<0>, *task);
 		}
 
 		// Matrix and standalone work share one priority order; demanded matrix shaders go before both.
@@ -6236,6 +6324,41 @@ namespace SIE
 		}
 
 		return std::nullopt;
+	}
+
+	void CompilationSet::Park(const ShaderCompilationTask& task, std::shared_ptr<Util::CompileDedupe::Entry> a_inFlight)
+	{
+		std::scoped_lock lock(compilationMutex);
+		if (task.GetGeneration() != LiveGeneration(task.GetType()))
+			return;
+		// Forget() dropped it while it ran: the next request queues and counts the shader again.
+		const auto running = tasksInProgress.find(task);
+		if (running == tasksInProgress.end() || running->GetEnqueuedQpc() != task.GetEnqueuedQpc()) {
+			DropUnfinishedLocked(task);
+			return;
+		}
+		if (auto it = estimate.matrix.find(task.GetId()); it != estimate.matrix.end())
+			it->second.startQpc = 0;
+		parkedTasks.Park(task, std::move(a_inFlight));
+	}
+
+	void CompilationSet::DropUnfinishedLocked(const ShaderCompilationTask& task)
+	{
+		totalTasks--;
+		if (task.GetPriority() < kHeavyPriorityThreshold)
+			return;
+		auto current = heavyTasksInFlight.load(std::memory_order_relaxed);
+		while (current > 0 && !heavyTasksInFlight.compare_exchange_weak(current, current - 1, std::memory_order_relaxed)) {
+		}
+	}
+
+	void CompilationSet::WakeParked()
+	{
+		{
+			// Unlocked, this could race TryTakeNext()'s predicate check and lose the notify.
+			std::scoped_lock lock(compilationMutex);
+		}
+		conditionVariable.notify_one();
 	}
 
 	void CompilationSet::ReleaseDispatchSlot()
@@ -6469,6 +6592,7 @@ namespace SIE
 			pendingAuxTasks.clear();
 		}
 		tasksInProgress.clear();
+		parkedTasks.Clear();
 		processedTasks.clear();
 		totalTasks = 0;
 		completedTasks = 0;
@@ -6509,6 +6633,7 @@ namespace SIE
 			return task.GetType() == a_type && task.GetGeneration() != live;
 		};
 		std::erase_if(processedTasks, stale);
+		parkedTasks.EraseIf(stale);
 		for (auto* tasks : { &availableTasks, &demandedTasks, &tasksInProgress }) {
 			for (auto it = tasks->begin(); it != tasks->end();) {
 				if (!stale(*it)) {
@@ -6516,13 +6641,11 @@ namespace SIE
 					continue;
 				}
 				// Never completes now; left in the totals, IsCompiling() would stay true.
-				totalTasks--;
+				if (tasks == &tasksInProgress)
+					DropUnfinishedLocked(*it);
+				else
+					totalTasks--;
 				estimate.matrix.erase(it->GetId());
-				if (tasks == &tasksInProgress && it->GetPriority() >= kHeavyPriorityThreshold) {
-					auto current = heavyTasksInFlight.load(std::memory_order_relaxed);
-					while (current > 0 && !heavyTasksInFlight.compare_exchange_weak(current, current - 1, std::memory_order_relaxed)) {
-					}
-				}
 				it = tasks->erase(it);
 			}
 		}

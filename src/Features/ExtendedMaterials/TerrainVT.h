@@ -5,13 +5,13 @@
 #include <chrono>
 #include <d3d11_1.h>
 #include <functional>
-#include <future>
 #include <memory>
 #include <unordered_map>
 #include <vector>
 
 #include "Buffer.h"
 #include "TerrainVTCompress.h"
+#include "Utils/LazyShader.h"
 
 /**
  * @brief Landscape runtime virtual texture (sampling: ExtendedMaterialsTerrainVT.hlsli): a toroidal page table
@@ -192,13 +192,11 @@ private:
 		uint32_t lastRequested = 0;
 	};
 
-	using ShaderFuture = std::shared_future<ID3D11DeviceChild*>;
-
 	static uint64_t Key(uint32_t mip, int32_t x, int32_t y);
 	static uint32_t Entry(const Page& page);
 	uint32_t* TableEntry(const Page& page);
 
-	/** @brief Starts the feedback compile; true once ready. Sets shaderFailed on failure. */
+	/** @brief Queues the feedback compile; true once ready. Sets shaderFailed when the compile failed. */
 	bool FeedbackShaderReady();
 
 	/** @brief Decodes the newest readable staging buffer into the request set. */
@@ -231,9 +229,9 @@ private:
 	std::unique_ptr<Buffer> readback[3];
 	winrt::com_ptr<ID3D11SamplerState> sampler;
 	winrt::com_ptr<ID3D11DeviceContext1> context1;
-	ShaderFuture feedbackCS;
+	Util::LazyShader<ID3D11ComputeShader> feedbackCS;
 	bool enabled = false;
-	/** Written on the render thread, read by shader compile workers through Enabled(). */
+	/** Read by Enabled() on any thread. */
 	std::atomic<bool> shaderFailed = false;
 
 	std::array<uint32_t, kTableSize * kTableSize * kMips> cpuTable{};

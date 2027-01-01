@@ -971,9 +971,9 @@ void TerrainBlending::Hooks::BSBatchRenderer__RenderPassImmediately::thunk(RE::B
 					}
 
 					// Detect meshes which should not get terrain blending using an unused flag (kNoTransparencyMultiSample)
-					// and, with the virtual texture, runtime decals (blood would take the ground's colour) and anything that
+					// and, with the virtual texture, loose decals (blood would take the ground's colour) and anything that
 					// rests on the ground. Skinned tangent-space meshes reach the pixel shader without SKINNED, so actors need the flag too.
-					if (singleton.useTerrainVT && (shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kNoTransparencyMultiSample, RE::BSShaderProperty::EShaderPropertyFlag::kDynamicDecal) || RestsOnGround(a_pass))) {
+					if (singleton.useTerrainVT && (shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kNoTransparencyMultiSample) || RestsOnGround(a_pass) || IsLooseDecal(a_pass))) {
 						// They draw in place; the flag tells their shader not to fade into the ground.
 						auto& descriptor = globals::state->permutationData.ExtraFeatureDescriptor;
 						descriptor |= static_cast<uint32_t>(State::ExtraFeatureDescriptors::TerrainNoBlend);
@@ -1041,6 +1041,21 @@ bool TerrainBlending::RestsOnGround(const RE::BSRenderPass* a_pass)
 		return true;
 	const auto* base = ref->GetBaseObject();
 	return base && (base->IsInventoryObject() || base->Is(RE::FormType::Container, RE::FormType::MovableStatic, RE::FormType::Furniture, RE::FormType::Door));
+}
+
+bool TerrainBlending::IsLooseDecal(const RE::BSRenderPass* a_pass)
+{
+	using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+	if (!a_pass->shaderProperty->flags.any(Flag::kDynamicDecal))
+		return false;
+	const auto* geometry = a_pass->geometry;
+	if (!geometry || !geometry->parent || !geometry->GetUserData())
+		return true;
+	return std::ranges::none_of(geometry->parent->GetChildren(), [](const auto& child) {
+		auto* sibling = child ? child->AsGeometry() : nullptr;
+		const auto* property = sibling ? sibling->GetGeometryRuntimeData().shaderProperty.get() : nullptr;
+		return property && property->flags.none(Flag::kDecal, Flag::kDynamicDecal);
+	});
 }
 
 bool TerrainBlending::IsNearTerrain(const RE::BSRenderPass* a_pass) const

@@ -28,6 +28,7 @@ namespace Util
 	void AsyncShaderSet::MarkQueued()
 	{
 		failureGeneration = FailureGeneration();
+		queueGeneration = QueueGeneration();
 		queued = true;
 		failed = false;
 	}
@@ -35,6 +36,14 @@ namespace Util
 	bool AsyncShaderSet::RetryFailed() const
 	{
 		return failed && !Pending() && failureGeneration != FailureGeneration();
+	}
+
+	bool AsyncShaderSet::LostToClear()
+	{
+		if (!Pending() || queueGeneration == QueueGeneration())
+			return false;
+		Cancel();
+		return true;
 	}
 
 	void AsyncShaderSet::Publish()

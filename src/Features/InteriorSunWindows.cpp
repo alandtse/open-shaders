@@ -80,6 +80,20 @@ namespace
 		std::unordered_set<const RE::BSGeometry*> skippedCasters;
 	};
 
+	enum class ShaderState
+	{
+		Pending,
+		Ready,
+		Failed
+	};
+
+	struct CasterShader
+	{
+		Util::AsyncShaderSet queue;
+		winrt::com_ptr<ID3D11PixelShader> shader;
+		Util::AsyncShaderSet::Defines defines;
+	};
+
 	struct Pipeline
 	{
 		winrt::com_ptr<ID3DBlob> bytecode;
@@ -91,14 +105,18 @@ namespace
 		std::array<winrt::com_ptr<ID3D11SamplerState>, 4> samplers;
 		std::unique_ptr<ConstantBuffer> constants;
 		std::unordered_map<UINT, winrt::com_ptr<ID3D11InputLayout>> layouts;
-		std::array<std::unordered_map<uint32_t, winrt::com_ptr<ID3D11PixelShader>>, 2> utilityCasters;
+		std::array<std::unordered_map<uint32_t, CasterShader>, 2> utilityCasters;
 
 		Util::AsyncShaderSet shaders;
+		Util::AsyncShaderSet pipelineShaders;
+		bool nativeCameraFailureLogged = false;
 
 		bool Initialize();
 		bool NativeCameraPaneReady();
+		ShaderState ShadersReady();
+		void ClearShaders();
 		ID3D11InputLayout* Layout(UINT uvOffset);
-		ID3D11PixelShader* UtilityCaster(const RE::BSShader& shader, uint32_t descriptor, bool opaque);
+		ID3D11PixelShader* UtilityCaster(const RE::BSShader& shader, uint32_t descriptor, bool opaque, bool& a_pending);
 	};
 
 	struct WindowState
@@ -312,26 +330,6 @@ namespace
 	bool Pipeline::Initialize()
 	{
 		auto device = globals::d3d::device;
-		bytecode = Util::CompileShaderBlob(kShader, {}, "vs_5_0", "PaneVS");
-		if (!bytecode)
-			return false;
-		DX::ThrowIfFailed(device->CreateVertexShader(bytecode->GetBufferPointer(), bytecode->GetBufferSize(), nullptr, paneVS.put()));
-		Util::SetResourceName(paneVS.get(), "InteriorSun::Pane VS");
-		fullscreenVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(kShader, {}, "vs_5_0", "FullscreenVS")));
-		const std::vector<std::pair<const char*, const char*>> paneDefines{
-			{ "INTERIOR_WINDOW_PANE", "1" }, { "RENDER_SHADOWMAP", "1" }, { "TEXTURE", "1" }, { "ALPHA_TEST", "1" },
-			{ "SHADOWFILTER", "0" }, { "SHADOWSPLITCOUNT", "3" }
-		};
-		panePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kUtilityShader, paneDefines, "ps_5_0")));
-		initializePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kShader, {}, "ps_5_0", "InitializeDepthPS")));
-		opaquePS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kShader, {}, "ps_5_0", "OpaqueCasterPS")));
-		if (!fullscreenVS || !panePS || !initializePS || !opaquePS)
-			return false;
-		Util::SetResourceName(fullscreenVS.get(), "InteriorSun::Fullscreen VS");
-		Util::SetResourceName(panePS.get(), "InteriorSun::Pane PS");
-		Util::SetResourceName(initializePS.get(), "InteriorSun::InitializeDepth PS");
-		Util::SetResourceName(opaquePS.get(), "InteriorSun::OpaqueCaster PS");
-
 		D3D11_RASTERIZER_DESC rs{};
 		rs.FillMode = D3D11_FILL_SOLID;
 		// Only the sun-facing side admits light into the room.
@@ -376,10 +374,46 @@ namespace
 
 	bool Pipeline::NativeCameraPaneReady()
 	{
+		if (nativeCameraPaneVS)
+			return true;
 		shaders.Update([this](Util::AsyncShaderSet& a_set) {
 			a_set.Add<ID3D11VertexShader>(nativeCameraPaneVS, kShader, { { "WINDOW_CASTER_CAMERA", "1" } }, "PaneVS");
 		});
-		return nativeCameraPaneVS != nullptr;
+		if (nativeCameraPaneVS)
+			return true;
+		if (shaders.Pending())
+			return false;
+		if (!nativeCameraFailureLogged) {
+			nativeCameraFailureLogged = true;
+			logger::error("[Interior Sun] Window caster camera vertex shader failed to compile; window shadows are off until the shader cache is cleared");
+		}
+		return false;
+	}
+
+	ShaderState Pipeline::ShadersReady()
+	{
+		if (paneVS && fullscreenVS && panePS && initializePS && opaquePS && bytecode)
+			return ShaderState::Ready;
+		pipelineShaders.Update([this](Util::AsyncShaderSet& a_set) {
+			a_set.Add<ID3D11VertexShader>(paneVS, kShader, {}, "PaneVS", &bytecode);
+			a_set.Add<ID3D11VertexShader>(fullscreenVS, kShader, {}, "FullscreenVS");
+			a_set.Add<ID3D11PixelShader>(panePS, L"Data\\Shaders\\Utility.hlsl",
+				{ { "INTERIOR_WINDOW_PANE", "1" }, { "RENDER_SHADOWMAP", "1" }, { "TEXTURE", "1" }, { "ALPHA_TEST", "1" }, { "SHADOWFILTER", "0" }, { "SHADOWSPLITCOUNT", "3" } }, "main");
+			a_set.Add<ID3D11PixelShader>(initializePS, kShader, {}, "InitializeDepthPS");
+			a_set.Add<ID3D11PixelShader>(opaquePS, kShader, {}, "OpaqueCasterPS");
+		});
+		if (paneVS && fullscreenVS && panePS && initializePS && opaquePS && bytecode)
+			return ShaderState::Ready;
+		return pipelineShaders.Pending() ? ShaderState::Pending : ShaderState::Failed;
+	}
+
+	void Pipeline::ClearShaders()
+	{
+		shaders.Cancel();
+		pipelineShaders.Cancel();
+		for (auto& map : utilityCasters)
+			for (auto& [descriptor, entry] : map)
+				entry.queue.Cancel();
 	}
 
 	ID3D11InputLayout* Pipeline::Layout(UINT uvOffset)
@@ -396,15 +430,27 @@ namespace
 		return it->second.get();
 	}
 
-	ID3D11PixelShader* Pipeline::UtilityCaster(const RE::BSShader& shader, uint32_t descriptor, bool opaque)
+	ID3D11PixelShader* Pipeline::UtilityCaster(const RE::BSShader& shader, uint32_t descriptor, bool opaque, bool& a_pending)
 	{
 		auto [it, inserted] = utilityCasters[opaque].try_emplace(descriptor);
+		auto& entry = it->second;
 		if (inserted) {
-			auto defines = SIE::ShaderCache::GetTechniqueDefines(shader, descriptor);
-			defines.emplace_back("INTERIOR_WINDOW_CASTER", "1");
-			it->second.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kUtilityShader, defines, "ps_5_0", opaque ? "ClipWindowCaster" : "main")));
+			entry.defines = SIE::ShaderCache::GetTechniqueDefines(shader, descriptor);
+			entry.defines.emplace_back("INTERIOR_WINDOW_CASTER", "1");
 		}
-		return it->second.get();
+		if (entry.shader)
+			return entry.shader.get();
+		auto& defines = entry.defines;
+		entry.queue.Update([&](Util::AsyncShaderSet& a_set) {
+			if (opaque)
+				a_set.Add<ID3D11PixelShader>(entry.shader, L"Data\\Shaders\\Utility.hlsl", defines, "ClipWindowCaster");
+			else
+				a_set.Add<ID3D11PixelShader>(entry.shader, L"Data\\Shaders\\Utility.hlsl", defines, "main");
+		});
+		if (entry.shader)
+			return entry.shader.get();
+		a_pending = entry.queue.Pending();
+		return nullptr;
 	}
 
 	// Frees the window entry maps once interior sun shadows have stopped drawing; SizeCascade recreates them.
@@ -956,6 +1002,14 @@ void InteriorSun::PreShadowMaps()
 			windows.failed = true;
 			return;
 		}
+		const auto shaderState = windows.pipeline.ShadersReady();
+		if (shaderState == ShaderState::Pending)
+			return;
+		if (shaderState == ShaderState::Failed) {
+			logger::error("[Interior Sun] Window shadow shaders failed to compile; window shadows are off until the shader cache is cleared");
+			windows.failed = true;
+			return;
+		}
 		if (globals::game::isVR && !windows.panes.empty() && !windows.pipeline.NativeCameraPaneReady())
 			return;
 		windows.shadowPhase = true;
@@ -998,12 +1052,18 @@ void InteriorSun::OnDraw()
 		windows.savedPS = bound;
 	auto replacement = windows.pipeline.opaquePS.get();
 	auto state = globals::state;
+	bool casterPending = false;
 	if (state->currentShader && state->currentShader->shaderType.get() == RE::BSShader::Type::Utility)
-		replacement = windows.pipeline.UtilityCaster(*state->currentShader, windows.savedPS ? state->modifiedPixelDescriptor : state->modifiedVertexDescriptor, !windows.savedPS);
+		replacement = windows.pipeline.UtilityCaster(*state->currentShader, windows.savedPS ? state->modifiedPixelDescriptor : state->modifiedVertexDescriptor, !windows.savedPS, casterPending);
 	else if (windows.savedPS)
 		replacement = windows.savedPS.get();
 	if (!replacement) {
+		if (casterPending) {
+			UnbindCaster();
+			return;
+		}
 		windows.failed = true;
+		logger::error("[Interior Sun] Window caster shader failed to compile; window shadows are off until the shader cache is cleared");
 		UnbindCaster();
 		return;
 	}
@@ -1110,10 +1170,14 @@ void InteriorSun::ClearShaderCache()
 {
 	suppressedCell.store(nullptr, std::memory_order_relaxed);
 	UnbindCaster();
+	windows.pipeline.ClearShaders();
 	windows.pipeline = {};
 	windows.current = nullptr;
 	windows.vrWorkingEntries.reset();
+	windows.detector.ClearShaders();
 	windows.detector = {};
+	if (windows.preview)
+		windows.preview->ClearShaders();
 	windows.preview.reset();
 	windows.nextScan = {};
 	windows.detectionFailed = false;

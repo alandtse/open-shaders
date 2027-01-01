@@ -109,12 +109,8 @@ void EffectManager::Initialize()
 
 	const ResourceCheck checks[] = {
 		{ quadVertexBuffer.get(), "quadVertexBuffer" },
-		{ inputLayout.get(), "inputLayout" },
 		{ rasterizerState.get(), "rasterizerState" },
 		{ blendState.get(), "blendState" },
-		{ copyVertexShader.get(), "copyVertexShader" },
-		{ copyPixelShader.get(), "copyPixelShader" },
-		{ colorCorrectionComputeShader.get(), "colorCorrectionComputeShader" },
 		{ colorCorrectionConstantBuffer.get(), "colorCorrectionConstantBuffer" },
 		{ ditherConstantBuffer.get(), "ditherConstantBuffer" },
 	};
@@ -490,7 +486,7 @@ void EffectManager::ExecuteEffect(EffectBase& a_effect, uint32_t enableSettingID
 
 bool EffectManager::ExecuteEffects(RE::BSGraphics::RenderTargetData& a_input, RE::BSGraphics::RenderTargetData& a_output)
 {
-	if (!initialized)
+	if (!IsInitialized())
 		return false;
 
 	auto context = globals::d3d::context;
@@ -621,15 +617,38 @@ void EffectManager::CreateCommonResources()
 	CreateRenderStates();
 	CreateCopyShaders();
 	CreateColorCorrectionShader();
-	CreateStandardDepthShader();
+	UpdateShaders();
 }
 
-void EffectManager::CreateStandardDepthShader()
+void EffectManager::UpdateShaders()
 {
-	standardDepthComputeShader.attach(static_cast<ID3D11ComputeShader*>(
-		Util::CompileShader(L"Data\\Shaders\\Effects11\\StandardDepthCS.hlsl", {}, "cs_5_0")));
-	if (!standardDepthComputeShader)
+	TextureManager::GetSingleton().UpdateDownsampleShaders();
+	commonShaders.Update([this](Util::AsyncShaderSet& a_set) {
+		a_set.Add<ID3D11VertexShader>(copyVertexShader, L"Data\\Shaders\\Effects11\\QuadVS.hlsl", {}, "main", &quadLayoutBytecode);
+		a_set.Add<ID3D11PixelShader>(copyPixelShader, L"Data\\Shaders\\Effects11\\CopyPS.hlsl");
+		a_set.Add<ID3D11PixelShader>(broadcastPixelShader, L"Data\\Shaders\\Effects11\\CopyPS.hlsl", { { "BROADCAST_FIRST_TEXEL", "" } });
+		a_set.Add<ID3D11ComputeShader>(colorCorrectionComputeShader, L"Data\\Shaders\\Effects11\\ColorCorrectionCS.hlsl");
+	});
+	if (quadLayoutBytecode) {
+		if (!inputLayout)
+			CreateQuadInputLayout();
+		quadLayoutBytecode = nullptr;
+	}
+	standardDepthComputeShader.Get(L"Data\\Shaders\\Effects11\\StandardDepthCS.hlsl", {}, "cs_5_0");
+	if (!standardDepthComputeShader && !standardDepthComputeShader.Pending() && !std::exchange(standardDepthFailureLogged, true))
 		logger::error("[EFFECTS11] Failed to compile standard depth compute shader");
+	if (globals::game::isVR) {
+		if (!eyeCropCopyPS.Get(L"Data\\Shaders\\Effects11\\EyeCropCopyPS.hlsl", {}, "ps_5_0") && !eyeCropCopyPS.Pending() && !std::exchange(eyeCropCopyPSFailureLogged, true))
+			logger::error("[EFFECTS11] Failed to compile EyeCropCopyPS.hlsl");
+		if (!eyeCropCopyDepthPS.Get(L"Data\\Shaders\\Effects11\\EyeCropCopyDepthPS.hlsl", {}, "ps_5_0") && !eyeCropCopyDepthPS.Pending() && !std::exchange(eyeCropCopyDepthPSFailureLogged, true))
+			logger::error("[EFFECTS11] Failed to compile EyeCropCopyDepthPS.hlsl");
+	}
+	if (!AreSharedShadersPending() && !std::exchange(commonShadersReported, true)) {
+		if (initialized && !IsInitialized())
+			logger::error("[EFFECTS11] The shared effect shaders are unavailable; effects are off until shader reload");
+		if (!broadcastPixelShader)
+			logger::warn("[EFFECTS11] Failed to create broadcast pixel shader; the engine luminance gets a neutral value");
+	}
 }
 
 ID3D11ShaderResourceView* EffectManager::GetEffectDepthSRV()
@@ -723,22 +742,19 @@ void EffectManager::CreateQuadGeometry()
 
 	DX::ThrowIfFailed(globals::d3d::device->CreateBuffer(&bufferDesc, &initData, quadVertexBuffer.put()));
 	Util::SetResourceName(quadVertexBuffer.get(), "EffectManager::QuadVertexBuffer");
+}
 
+void EffectManager::CreateQuadInputLayout()
+{
 	// Create input layout for ENB post-processing
 	D3D11_INPUT_ELEMENT_DESC inputElementDescs[] = {
 		{ "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
 		{ "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 }
 	};
 
-	auto vertexShaderBlob = Util::CompileShaderBlob(L"Data\\Shaders\\Effects11\\QuadVS.hlsl", {}, "vs_4_0");
-	if (!vertexShaderBlob) {
-		logger::error("[EFFECTS11] Failed to compile input layout vertex shader");
-		return;
-	}
-
 	HRESULT hr = globals::d3d::device->CreateInputLayout(inputElementDescs, ARRAYSIZE(inputElementDescs),
-		vertexShaderBlob->GetBufferPointer(),
-		vertexShaderBlob->GetBufferSize(),
+		quadLayoutBytecode->GetBufferPointer(),
+		quadLayoutBytecode->GetBufferSize(),
 		inputLayout.put());
 	if (FAILED(hr)) {
 		logger::error("[EFFECTS11] Failed to create shared input layout for ENB effects");
@@ -777,31 +793,6 @@ void EffectManager::CreateRenderStates()
 
 void EffectManager::CreateCopyShaders()
 {
-	copyVertexShader.attach(static_cast<ID3D11VertexShader*>(
-		Util::CompileShader(L"Data\\Shaders\\Effects11\\QuadVS.hlsl", {}, "vs_5_0")));
-	if (!copyVertexShader) {
-		logger::error("[EFFECTS11] Failed to compile copy vertex shader");
-		return;
-	}
-
-	Util::SetResourceName(copyVertexShader.get(), "EffectManager::CopyVS");
-
-	copyPixelShader.attach(static_cast<ID3D11PixelShader*>(
-		Util::CompileShader(L"Data\\Shaders\\Effects11\\CopyPS.hlsl", {}, "ps_5_0")));
-	if (!copyPixelShader) {
-		logger::error("[EFFECTS11] Failed to compile copy pixel shader");
-		return;
-	}
-	Util::SetResourceName(copyPixelShader.get(), "EffectManager::CopyPS");
-
-	// Optional: without it PublishAdaptedLuminance falls back to a neutral value
-	broadcastPixelShader.attach(static_cast<ID3D11PixelShader*>(
-		Util::CompileShader(L"Data\\Shaders\\Effects11\\CopyPS.hlsl", { { "BROADCAST_FIRST_TEXEL", "" } }, "ps_5_0")));
-	if (broadcastPixelShader)
-		Util::SetResourceName(broadcastPixelShader.get(), "EffectManager::BroadcastPS");
-	else
-		logger::warn("[EFFECTS11] Failed to create broadcast pixel shader; the engine luminance gets a neutral value");
-
 	D3D11_BUFFER_DESC cbDesc{};
 	cbDesc.ByteWidth = 16;
 	cbDesc.Usage = D3D11_USAGE_DYNAMIC;
@@ -809,20 +800,10 @@ void EffectManager::CreateCopyShaders()
 	cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 	globals::d3d::device->CreateBuffer(&cbDesc, nullptr, ditherConstantBuffer.put());
 	Util::SetResourceName(ditherConstantBuffer.get(), "EffectManager::DitherCB");
-
-	logger::debug("[EFFECTS11] Created texture copy shaders successfully");
 }
 
 void EffectManager::CreateColorCorrectionShader()
 {
-	colorCorrectionComputeShader.attach(static_cast<ID3D11ComputeShader*>(
-		Util::CompileShader(L"Data\\Shaders\\Effects11\\ColorCorrectionCS.hlsl", {}, "cs_5_0")));
-	if (!colorCorrectionComputeShader) {
-		logger::error("[EFFECTS11] Failed to compile color correction compute shader");
-		return;
-	}
-	Util::SetResourceName(colorCorrectionComputeShader.get(), "EffectManager::ColorCorrectionCS");
-
 	// Create constant buffer
 	D3D11_BUFFER_DESC cbDesc = {};
 	cbDesc.Usage = D3D11_USAGE_DYNAMIC;
@@ -836,8 +817,6 @@ void EffectManager::CreateColorCorrectionShader()
 		return;
 	}
 	Util::SetResourceName(colorCorrectionConstantBuffer.get(), "EffectManager::ColorCorrectionCB");
-
-	logger::debug("[EFFECTS11] Created color correction compute shader successfully");
 }
 
 void EffectManager::UpdateCommonData()
@@ -1340,7 +1319,7 @@ bool EffectManager::RefreshEyeSourceTexture(int a_eyeIndex)
 	eyeSourceData.SRVCopy = nullptr;
 	eyeSourceData.UAV = Util::AsW32(eyeSourceUAV.get());
 
-	return CropCopyEyeHalf(sourceSRV, mainDesc.Width, mainDesc.Height, eyeSourceRTV.get(), a_eyeIndex, eyeCropCopyPS, eyeCropCopyPSCompileAttempted, L"Data\\Shaders\\Effects11\\EyeCropCopyPS.hlsl");
+	return CropCopyEyeHalf(sourceSRV, mainDesc.Width, mainDesc.Height, eyeSourceRTV.get(), a_eyeIndex, eyeCropCopyPS.get());
 }
 
 ID3D11ShaderResourceView* EffectManager::GetEyeCroppedSRV(TextureManager::Texture& a_source)
@@ -1356,7 +1335,7 @@ ID3D11ShaderResourceView* EffectManager::GetEyeCroppedSRV(TextureManager::Textur
 	auto& target = inputCropTargets[a_source.texture.get()];
 	if (!EnsureCropTarget(target.texture, target.rtv, target.srv, nullptr, srcDesc, "Effects11::InputCrop"))
 		return a_source.srv.get();
-	if (!CropCopyEyeHalf(a_source.srv.get(), srcDesc.Width, srcDesc.Height, target.rtv.get(), currentEyeIndex, eyeCropCopyPS, eyeCropCopyPSCompileAttempted, L"Data\\Shaders\\Effects11\\EyeCropCopyPS.hlsl"))
+	if (!CropCopyEyeHalf(a_source.srv.get(), srcDesc.Width, srcDesc.Height, target.rtv.get(), currentEyeIndex, eyeCropCopyPS.get()))
 		return a_source.srv.get();
 	return target.srv.get();
 }
@@ -1376,26 +1355,19 @@ ID3D11ShaderResourceView* EffectManager::GetEyeCroppedDepthSRV(ID3D11Texture2D* 
 	// R32_FLOAT scratch: the source's own depth-stencil format can't be bound as a color RTV.
 	if (!EnsureCropTarget(depthCropTexture, depthCropRTV, depthCropSRV, nullptr, srcDesc, "Effects11::DepthCrop", DXGI_FORMAT_R32_FLOAT))
 		return a_sourceSRV;
-	if (!CropCopyEyeHalf(a_sourceSRV, srcDesc.Width, srcDesc.Height, depthCropRTV.get(), currentEyeIndex, eyeCropCopyDepthPS, eyeCropCopyDepthPSCompileAttempted, L"Data\\Shaders\\Effects11\\EyeCropCopyDepthPS.hlsl"))
+	if (!CropCopyEyeHalf(a_sourceSRV, srcDesc.Width, srcDesc.Height, depthCropRTV.get(), currentEyeIndex, eyeCropCopyDepthPS.get()))
 		return a_sourceSRV;
 	return depthCropSRV.get();
 }
 
-bool EffectManager::CropCopyEyeHalf(ID3D11ShaderResourceView* a_source, uint32_t a_srcWidth, uint32_t a_srcHeight, ID3D11RenderTargetView* a_destRTV, int a_eyeIndex, winrt::com_ptr<ID3D11PixelShader>& a_pixelShader, bool& a_pixelShaderCompileAttempted, const wchar_t* a_shaderPath)
+bool EffectManager::CropCopyEyeHalf(ID3D11ShaderResourceView* a_source, uint32_t a_srcWidth, uint32_t a_srcHeight, ID3D11RenderTargetView* a_destRTV, int a_eyeIndex, ID3D11PixelShader* a_pixelShader)
 {
 	auto device = globals::d3d::device;
 	auto context = globals::d3d::context;
 	const uint32_t halfWidth = a_srcWidth / 2;
 
-	if (!a_pixelShader) {
-		if (a_pixelShaderCompileAttempted)
-			return false;
-		a_pixelShaderCompileAttempted = true;
-		a_pixelShader.attach(static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(a_shaderPath, {}, "ps_5_0")));
-		if (!a_pixelShader)
-			return false;
-	}
+	if (!a_pixelShader)
+		return false;
 	if (!eyeCropCB) {
 		D3D11_BUFFER_DESC cbDesc{};
 		cbDesc.ByteWidth = 16;
@@ -1437,7 +1409,7 @@ bool EffectManager::CropCopyEyeHalf(ID3D11ShaderResourceView* a_source, uint32_t
 	context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 
 	context->VSSetShader(copyVertexShader.get(), nullptr, 0);
-	context->PSSetShader(a_pixelShader.get(), nullptr, 0);
+	context->PSSetShader(a_pixelShader, nullptr, 0);
 	ID3D11Buffer* cb = eyeCropCB.get();
 	context->PSSetConstantBuffers(0, 1, &cb);
 	context->PSSetShaderResources(0, 1, &a_source);
@@ -1517,15 +1489,20 @@ void EffectManager::ApplyColorCorrection(ID3D11UnorderedAccessView* textureUAV)
 
 void EffectManager::ReloadShaders()
 {
+	if (!initialized)
+		return;
 	// The Create* helpers also (re)create these buffers through com_ptr::put(), which requires them to be empty
+	commonShaders.Cancel();
 	copyVertexShader = nullptr;
 	copyPixelShader = nullptr;
 	broadcastPixelShader = nullptr;
 	ditherConstantBuffer = nullptr;
 	colorCorrectionComputeShader = nullptr;
 	colorCorrectionConstantBuffer = nullptr;
-	standardDepthComputeShader = nullptr;
+	standardDepthComputeShader.Reset();
+	commonShadersReported = false;
+	standardDepthFailureLogged = false;
 	CreateCopyShaders();
 	CreateColorCorrectionShader();
-	CreateStandardDepthShader();
+	UpdateShaders();
 }

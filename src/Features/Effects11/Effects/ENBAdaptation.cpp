@@ -65,17 +65,13 @@ bool ENBAdaptation::EnsureSunMaskResources()
 	if (!textureSunMasked.texture || !textureSunMasked.rtv || !textureSunMasked.srv)
 		return false;
 
-	if (!sunMaskPS && !sunMaskPSFailed) {
-		sunMaskPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(L"Data\\Shaders\\Effects11\\AdaptationSunMaskPS.hlsl", {}, "ps_5_0")));
-		if (sunMaskPS)
-			Util::SetResourceName(sunMaskPS.get(), "ENBAdaptation::SunMaskPS");
-		if (!sunMaskPS) {
+	if (!sunMaskPS.Get(L"Data\\Shaders\\Effects11\\AdaptationSunMaskPS.hlsl", {}, "ps_5_0", "main", "ENBAdaptation::SunMaskPS")) {
+		if (!sunMaskPS.Pending() && !sunMaskPSFailureLogged) {
+			sunMaskPSFailureLogged = true;
 			logger::error("[EFFECTS11] Failed to compile AdaptationSunMaskPS.hlsl; the procedural sun stays visible to adaptation");
-			sunMaskPSFailed = true;
 		}
-	}
-	if (!sunMaskPS)
 		return false;
+	}
 
 	auto device = globals::d3d::device;
 
@@ -187,8 +183,8 @@ ID3D11ShaderResourceView* ENBAdaptation::MaskProceduralSun(ID3D11ShaderResourceV
 
 void ENBAdaptation::ClearShaderCache()
 {
-	sunMaskPS = nullptr;
-	sunMaskPSFailed = false;
+	sunMaskPS.Reset();
+	sunMaskPSFailureLogged = false;
 }
 
 void ENBAdaptation::UpdateEffectVariables()

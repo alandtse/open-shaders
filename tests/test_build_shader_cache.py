@@ -407,6 +407,17 @@ class ShaderCacheManifestTests(unittest.TestCase):
                     self.assertTrue(any(r["source"] == f"RealRain/{source}.hlsl" and r["profile"] == "vs_5_0" and
                                         {"PHYSICAL_SKY", "EXP_HEIGHT_FOG"} <= set(dict(r["defines"])) for r in requests))
 
+    def test_terrain_bake_shaders_carry_every_lighting_define(self):
+        static = builder.static_feature_defines(ROOT)
+        for runtime in ("SE", "VR"):
+            strip, _, _ = builder.profile_strip_defines(ROOT, "aio", runtime)
+            expected = ((static["*"] | static["Lighting"]) - strip) | {"EM_TERRAIN_VT"}
+            bakes = [dict(r["defines"]) for r in builder.extra_shader_requests(ROOT, runtime).values()
+                     if "EM_VT_BAKE" in dict(r["defines"])]
+            with self.subTest(runtime=runtime):
+                self.assertTrue(bakes)
+                self.assertEqual([expected - set(bake) for bake in bakes if expected - set(bake)], [])
+
     def test_define_lists_built_at_run_time_are_declared(self):
         # The sweep cannot read these lists: undeclared, it caches a variant the game never asks for.
         config = json.loads((ROOT / ".github/configs/runtime-shader-variants.json").read_text(encoding="utf-8"))
@@ -426,14 +437,19 @@ class ShaderCacheManifestTests(unittest.TestCase):
         source.write_text("\n".join((
             f'set.Add<ID3D11GeometryShader>(slot->second, {path.format("Shape")}, {{ {{ "GSHADER", "1" }}, {{ "EXTRA", "" }} }}, "Main");',
             f'set->Add<ID3D11ComputeShader>(blurCS, {path.format("BlurCS")});',
+            f'lazyCS.Get({path.format("Lazy")}, {{ {{ "PASS", "2" }} }}, "cs_5_0", "Lazy", "Example::Lazy CS");',
+            f'set.Add<ID3D11ComputeShader>(listCS, {path.format("List")}, withCommon({{ {{ "HALF_RES", "" }} }}));',
             f'constexpr auto litPath = {path.format("Lit")};',
             'set.Add<ID3D11PixelShader>(litPS, litPath, std::move(defines), "PSMain");')), encoding="utf-8")
         calls, _ = validator.collect_calls(self.root)
         self.assertEqual(calls, {
             ("Example/Shape.hlsl", "gs_5_0", "Main"): {("GSHADER=1", "EXTRA")},
             ("Example/BlurCS.hlsl", "cs_5_0", "main"): {()},
+            ("Example/Lazy.hlsl", "cs_5_0", "Lazy"): {("PASS=2",)},
+            ("Example/List.hlsl", "cs_5_0", "main"): {()},
             ("Example/Lit.hlsl", "ps_5_0", "PSMain"): {()}})
-        self.assertEqual(validator.runtime_define_jobs(self.root), {("Example/Lit.hlsl", "ps_5_0", "PSMain")})
+        self.assertEqual(validator.runtime_define_jobs(self.root),
+                         {("Example/Lit.hlsl", "ps_5_0", "PSMain"), ("Example/List.hlsl", "cs_5_0", "main")})
         source.write_text(f'set.Add<ID3D11PixelShader>(shader, {path.format("Lit")}, {{ {{ "SIZE", size }} }}, "PSMain");', encoding="utf-8")
         self.assertEqual(validator.runtime_define_jobs(self.root), {("Example/Lit.hlsl", "ps_5_0", "PSMain")})
         for call in ("set.Add<ID3D11PixelShader>(shader, path);",

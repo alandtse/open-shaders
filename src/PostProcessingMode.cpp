@@ -154,7 +154,7 @@ namespace PostProcessingMode
 
 	void ApplyPending()
 	{
-		if (!pendingMode)
+		if (!pendingMode || (globals::features::effects11.loaded && EffectManager::GetSingleton().AreSharedShadersPending()))
 			return;
 		const Mode chosen = detectPreset ? ResolveDefaultMode() : *pendingMode;
 		const Mode mode = IsAvailable(chosen) ? chosen : ResolveDefaultMode();

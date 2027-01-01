@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Utils/AsyncShaderSet.h"
+
 #include <d3d11.h>
 #include <string>
 #include <unordered_map>
@@ -8,6 +10,11 @@
 class TextureManager
 {
 public:
+	/** @brief Queues the downsample shaders, takes over finished ones and reports a failure once. */
+	void UpdateDownsampleShaders();
+	/** @brief True while the downsample is still compiling, so the effects that read it have no input yet. */
+	bool IsDownsamplePending() const { return shaders.Pending(); }
+
 	struct Texture
 	{
 		winrt::com_ptr<ID3D11Texture2D> texture;
@@ -62,8 +69,10 @@ private:
 	uint32_t currentHeight = 0;
 
 	// Downsampling resources
+	Util::AsyncShaderSet shaders;
 	winrt::com_ptr<ID3D11VertexShader> downsampleVS;
 	winrt::com_ptr<ID3D11PixelShader> downsamplePS;
+	bool shaderFailureLogged = false;
 
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
 	DownsampleTexture sharedDownsampleTexture;

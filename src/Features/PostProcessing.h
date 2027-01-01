@@ -17,6 +17,7 @@
 #include "PostProcessing/PhysicalGlare.h"
 #include "PostProcessing/PhysicalLens.h"
 #include "PostProcessing/Vignette.h"
+#include "Utils/LazyShader.h"
 
 #include <chrono>
 #include <map>
@@ -240,8 +241,9 @@ struct PostProcessing : Feature
 	std::unique_ptr<Texture2D> texOutput;
 	std::unique_ptr<ConstantBuffer> copyCB;
 	winrt::com_ptr<ID3D11SamplerState> copySampler;
-	winrt::com_ptr<ID3D11VertexShader> fullscreenVS;
-	winrt::com_ptr<ID3D11PixelShader> copyPS;
+	bool copyShadersFailureLogged = false;
+	Util::LazyShader<ID3D11VertexShader> fullscreenVS;
+	Util::LazyShader<ID3D11PixelShader> copyPS;
 
 	/////////////////////////////////////////////////////////////////////////////////
 

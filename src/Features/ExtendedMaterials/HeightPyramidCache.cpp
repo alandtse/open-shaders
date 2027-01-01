@@ -237,6 +237,8 @@ void HeightPyramidCache::SetupResources()
 	registry->freeSlices.reserve(kSliceCount - 1);
 	for (uint32_t slice = kSliceCount - 1; slice > kFullRangeSlice; --slice)
 		registry->freeSlices.push_back(static_cast<uint16_t>(slice));
+	if (CanBuild())
+		EnsureShaders();
 }
 
 void HeightPyramidCache::ClearShaderCache()
@@ -256,18 +258,19 @@ bool HeightPyramidCache::EnsureShaders()
 	if (shadersFailed)
 		return false;
 	static constexpr const char* kPasses[3] = { "0", "1", "2" };
+	bool pending = false;
 	for (uint32_t pass = 0; pass < 3; ++pass) {
-		if (passCS[pass])
+		if (passCS[pass].Get(L"Data\\Shaders\\ExtendedMaterials\\HeightPyramid.cs.hlsl", { { "PASS", kPasses[pass] } }, "cs_5_0"))
 			continue;
-		passCS[pass].attach(static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\ExtendedMaterials\\HeightPyramid.cs.hlsl", { { "PASS", kPasses[pass] } }, "cs_5_0")));
-		if (!passCS[pass]) {
-			shadersFailed = true;
-			logger::error("[Extended Materials] Height pyramid shader failed to compile; parallax traces without height pyramids");
-			return false;
+		if (passCS[pass].Pending()) {
+			pending = true;
+			continue;
 		}
+		shadersFailed = true;
+		logger::error("[Extended Materials] Height pyramid shader failed to compile; parallax traces without height pyramids");
+		return false;
 	}
-	return true;
+	return !pending;
 }
 
 bool HeightPyramidCache::WatchRelease(ID3D11ShaderResourceView* source)
@@ -305,7 +308,7 @@ uint16_t HeightPyramidCache::Acquire(ID3D11ShaderResourceView* source, uint32_t 
 
 	if (clearRequested.exchange(false)) {
 		for (auto& shader : passCS)
-			shader = nullptr;
+			shader.Reset();
 		shadersFailed = false;
 	}
 	if (!CanBuild() || !EnsureShaders())

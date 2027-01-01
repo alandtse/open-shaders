@@ -1,65 +1,80 @@
 #pragma once
 
-#include "Utils/D3D.h"
-#include "Utils/Format.h"
+#include "Utils/AsyncShaderSet.h"
 
+#include <utility>
 #include <vector>
 #include <winrt/base.h>
 
 namespace Util
 {
+	void SetResourceName(ID3D11DeviceChild* Resource, const char* Format, ...);
+
 	/**
-	 * @brief Synchronous, compile-once cache for a single standalone shader.
+	 * @brief One standalone shader, queued on the shader cache's pool at its first Get().
 	 *
-	 * Get() compiles on first call and caches the result, including failure --
-	 * a failed compile returns nullptr on every call until Reset() is called.
-	 * Callers must null-check Get()'s return before binding it, since
-	 * Util::CompileShader returns nullptr on any compile or shader-object
-	 * creation failure. Reset() belongs in the owning feature's
-	 * ClearShaderCache(), the same entry point ShaderCache's file watcher
-	 * already calls to invalidate standalone (non-BSShader) shaders.
+	 * It is null until the compile finishes, and after a failed one until a source edit or Reset().
+	 * Callers skip their pass meanwhile, and check Pending() before they report a failure.
+	 * Call Get() from SetupResources so the shader is ready before the first frame needs it, and
+	 * Reset() from the owning feature's ClearShaderCache().
+	 * A finished shader arrives only in Get() or Publish(), both render thread. When several places in
+	 * a frame must agree on whether it is ready, call those once in Feature::Reset and read get() elsewhere.
 	 */
 	template <typename ShaderT>
 	class LazyShader
 	{
 	public:
+		LazyShader() = default;
+		LazyShader(const LazyShader&) = delete;
+		LazyShader& operator=(const LazyShader&) = delete;
+
 		/**
-		 * @brief Returns the cached shader, compiling it on first call. a_name, if given, is passed to
-		 * Util::SetResourceName on a successful first compile for RenderDoc debuggability.
+		 * @brief Returns the shader, queueing its compile on the first call.
+		 * @param a_target Profile, read by tools/validate-runtime-shaders.py; the compile takes the stage from ShaderT.
+		 * @param a_name Debug name for RenderDoc; the source path and entry point when null. Must outlive the compile.
 		 */
-		ShaderT* Get(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry = "main", const char* a_name = nullptr)
+		ShaderT* Get(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, [[maybe_unused]] const char* a_target, const char* a_entry = "main", const char* a_name = nullptr)
 		{
-			if (!shader && !failed) {
-				logger::debug("Compiling {}", Util::WStringToString(a_path));
-				if constexpr (std::is_same_v<ShaderT, ID3DBlob>) {
-					shader = Util::CompileShaderBlob(a_path, a_defines, a_target, a_entry);
-				} else {
-					shader.attach(static_cast<ShaderT*>(Util::CompileShader(a_path, a_defines, a_target, a_entry)));
-				}
-				failed = !shader;
-				if constexpr (!std::is_same_v<ShaderT, ID3DBlob>) {
-					if (shader && a_name)
-						Util::SetResourceName(shader.get(), a_name);
-				}
+			if (!shader) {
+				name = a_name;
+				queue.Update([&](AsyncShaderSet& a_set) { a_set.Add<ShaderT>(shader, a_path, a_defines, a_entry); });
+				SetName();
 			}
 			return shader.get();
 		}
 
-		/** @brief Drops the cached shader (and any cached failure), forcing recompilation on the next Get(). */
+		/** @brief Drops the shader and any compile in flight; the next Get() queues it again. */
 		void Reset()
 		{
+			queue.Cancel();
 			shader = nullptr;
-			failed = false;
 		}
 
-		/** @brief Returns the cached shader without attempting to compile -- for a call site that already knows Get() ran elsewhere this frame. */
+		/** @brief Takes over a finished shader without queueing one. */
+		void Publish()
+		{
+			queue.Publish();
+			SetName();
+		}
+
+		/** @brief True until Get() or Publish() has taken over the queued compile's result. */
+		bool Pending() const { return queue.Pending(); }
+
+		/** @brief Returns the shader if it has arrived. */
 		ShaderT* get() const { return shader.get(); }
 
-		/** @brief True if a shader is currently cached (i.e. the last Get() succeeded). */
-		explicit operator bool() const { return shader != nullptr; }
+		/** @brief True once the shader has arrived. */
+		explicit operator bool() const { return get() != nullptr; }
 
 	private:
+		void SetName()
+		{
+			if (shader && name)
+				Util::SetResourceName(shader.get(), std::exchange(name, nullptr));
+		}
+
 		winrt::com_ptr<ShaderT> shader;
-		bool failed = false;
+		AsyncShaderSet queue;
+		const char* name = nullptr;
 	};
 }

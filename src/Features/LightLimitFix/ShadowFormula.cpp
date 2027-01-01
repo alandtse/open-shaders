@@ -4,6 +4,7 @@
 
 #include "../../Globals.h"
 #include "../../Utils/Game.h"
+#include "../LightLimitFix.h"
 #include "LitRegion.h"
 #include "ShadowCasterInternal.h"
 
@@ -185,8 +186,9 @@ namespace ShadowCasterManager
 		const int32_t frame = *globals::game::frameCounter;
 		auto [fadeIt, fadeNew] = s_scoreFade.try_emplace(ni, ScoreFade{ rtd.fade, frame });
 		if (!fadeNew && fadeIt->second.frame != frame)
-			fadeIt->second = { SteadyScoreFade(fadeIt->second.fade, rtd.fade), frame };
-		g.lum = (0.2126f * rtd.diffuse.red + 0.7152f * rtd.diffuse.green + 0.0722f * rtd.diffuse.blue) * fadeIt->second.fade;
+			fadeIt->second = { SteadyScoreFade(fadeIt->second.fade, rtd.fade, LightLimitFix::GetMinimumFade(light)), frame };
+		g.lum = (0.2126f * rtd.diffuse.red + 0.7152f * rtd.diffuse.green + 0.0722f * rtd.diffuse.blue) * fadeIt->second.fade *
+		        LightLimitFix::GetRenderedFadeScale(light);
 		if (lightRadius <= 0.0f)
 			return g;
 

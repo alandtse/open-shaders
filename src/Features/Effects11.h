@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "Effects11/SceneHandoff.h"
+#include "Utils/AsyncShaderSet.h"
 
 #include <array>
 #include <memory>
@@ -212,6 +213,7 @@ public:
 	bool volumetricRaysFailed = false;
 	bool sunRaysFailed = false;
 	bool tonemapFailed = false;
+	Util::AsyncShaderSet volumetricRaysShaders;
 	winrt::com_ptr<ID3D11PixelShader> raymarchVolumetricRaysPS;
 	winrt::com_ptr<ID3D11PixelShader> applyVolumetricRaysPS;
 	winrt::com_ptr<ID3D11ComputeShader> blurHCS;
@@ -223,6 +225,7 @@ public:
 	std::unique_ptr<Texture2D> vlDepthHalf;
 	std::unique_ptr<ConstantBuffer> vlBlurCB;
 
+	Util::AsyncShaderSet sunRaysShaders;
 	winrt::com_ptr<ID3D11PixelShader> sunRaysMaskPS;
 	winrt::com_ptr<ID3D11PixelShader> sunRaysBlurPS;
 	winrt::com_ptr<ID3D11PixelShader> sunRaysCompositePS;
@@ -337,7 +340,11 @@ private:
 	bool presetActive = false;
 	/** @brief Creates the scattering blend state shared by the ray passes on first use; false if creation failed. */
 	bool EnsureScatteringBlendState();
-	/** @brief Compiles the sun ray shaders and (re)creates their half-res targets; false if anything failed. */
+	/** @brief Queues the volumetric ray shaders, or publishes finished ones. */
+	void UpdateVolumetricRaysShaders();
+	/** @brief Queues the sun ray shaders, or publishes finished ones. */
+	void UpdateSunRaysShaders();
+	/** @brief Queues the sun ray shaders and (re)creates their half-res targets once they are ready; false if unavailable or failed. */
 	bool EnsureSunRaysResources(uint32_t a_width, uint32_t a_height);
 
 	uint tonemapReplacedFrame = UINT32_MAX;  ///< frameCount when the effect chain last wrote the tonemap output

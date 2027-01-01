@@ -15,7 +15,9 @@
 #include <winrt/base.h>
 
 #include "Utils/CacheInvalidation.h"
+#include "Utils/CompileDedupe.h"
 #include "Utils/ShaderCompileEstimate.h"
+#include "Utils/ShaderTaskSteps.h"
 #include "Utils/WinApi.h"
 
 struct ID3D11ComputeShader;
@@ -241,6 +243,13 @@ namespace SIE
 		Total,
 	};
 
+	/** An identical compile another task is running, and this task's own claim, still held. */
+	struct InFlightCompile
+	{
+		std::shared_ptr<Util::CompileDedupe::Entry> entry;
+		std::string claimedKey;
+	};
+
 	class ShaderCompilationTask
 	{
 	public:
@@ -252,8 +261,9 @@ namespace SIE
 		};
 		ShaderCompilationTask(ShaderClass shaderClass, const RE::BSShader& shader,
 			uint32_t descriptor, bool a_precompile = false);
-		/** @brief Compiles the shader, writing the result to the ShaderCache. */
-		void Perform() const;
+		/** @brief Compiles the shader, writing the result to the ShaderCache.
+		 *  @return An identical compile to park this task behind; its entry is null when the task is done. */
+		InFlightCompile Perform() const;
 
 		/** @brief Returns a unique hash identifying this shader class, type, and descriptor combo. */
 		size_t GetId() const;
@@ -371,6 +381,11 @@ namespace SIE
 		void Add(const ShaderCompilationTask& task);
 		/** @brief Marks a task as finished and records its timing metrics. */
 		void Complete(const ShaderCompilationTask& task);
+		/** @brief Puts a dispatched task back until a_inFlight settles. It stays in tasksInProgress, so Add() won't queue it twice.
+		 *  Call before ReleaseClaim(): in between, a scoped clear would miss the task. */
+		void Park(const ShaderCompilationTask& task, std::shared_ptr<Util::CompileDedupe::Entry> a_inFlight);
+		/** @brief Rechecks parked tasks after a compile that held no dispatch slot. */
+		void WakeParked();
 		/** @brief Frees a dispatch slot and wakes TryTakeNext(). Call even on a stale-generation
 		 *  task -- it still held a real slot, and nothing else wakes a waiter blocked on it. */
 		void ReleaseDispatchSlot();
@@ -446,6 +461,7 @@ namespace SIE
 			uintmax_t sourceSizeBytes = 0;  // HLSL source file size at compile time
 			uint32_t threadId = 0;          // worker thread id at compile time, for trace export
 			int64_t startQpc = 0;           // QueryPerformanceCounter ticks at compile start, for trace export
+			Util::ShaderTaskSteps::Times steps;
 		};
 
 		/** Task timing records and phase clock captured together. */
@@ -527,6 +543,8 @@ namespace SIE
 			double durationMs = 0.0;
 		};
 
+		/** @brief Takes a dispatched task that won't complete out of the counters. */
+		void DropUnfinishedLocked(const ShaderCompilationTask& task);
 		bool TryLatchCompletionLocked(LARGE_INTEGER a_now, CompletionSummary& a_out);
 		void EmitCompletionSummary(const CompletionSummary& a_summary) const;
 		void RecordTaskTimingLocked(SlowTaskRecord a_record);
@@ -542,8 +560,9 @@ namespace SIE
 		/** Queued tasks the game asked for during background compilation; dispatched before availableTasks. */
 		std::set<ShaderCompilationTask, TaskPriorityLess> demandedTasks;
 		std::set<ShaderCompilationTask, TaskPriorityLess> tasksInProgress;
-		std::set<ShaderCompilationTask, TaskPriorityLess> processedTasks;  // completed or failed
-		std::multimap<int, AuxWork, std::greater<>> pendingAuxTasks;       // see EnqueueAux/TryTakeNext
+		Util::CompileDedupe::ParkedTasks<ShaderCompilationTask> parkedTasks;  // see Park/TryTakeNext
+		std::set<ShaderCompilationTask, TaskPriorityLess> processedTasks;     // completed or failed
+		std::multimap<int, AuxWork, std::greater<>> pendingAuxTasks;          // see EnqueueAux/TryTakeNext
 		std::condition_variable_any conditionVariable;
 	};
 
@@ -837,6 +856,10 @@ namespace SIE
 		};
 		std::pair<ClaimResult, winrt::com_ptr<ID3DBlob>> ClaimCompilation(const std::string& key, RE::BSShader::Type a_type, std::optional<uint64_t> a_taskGeneration = std::nullopt);
 		void ResolvePendingFailure(const std::string& key);
+		/** @brief See CompilationSet::WakeParked(). */
+		void WakeParkedTasks() { compilationSet.WakeParked(); }
+		/** @brief Gives up a claim without a result, so the task can be performed again later. */
+		void ReleaseClaim(const std::string& key, uint64_t a_taskGeneration);
 
 		winrt::com_ptr<ID3DBlob> GetCompletedShader(const std::string& a_key);
 		winrt::com_ptr<ID3DBlob> GetCompletedShader(const SIE::ShaderCompilationTask& a_task);
@@ -854,8 +877,8 @@ namespace SIE
 		/** Requests a pixel shader; optional startup precompiles are skipped in background mode. */
 		RE::BSGraphics::PixelShader* GetPixelShader(const RE::BSShader& shader,
 			uint32_t descriptor, bool a_precompile = false);
-		/** @brief The Utility geometry shader that cuts a paraboloid shadow draw's triangles at its hemisphere plane, for a vertex descriptor; null if it cannot compile. */
-		winrt::com_ptr<ID3D11GeometryShader> GetParaboloidClipShader(const RE::BSShader& shader, uint32_t vertexDescriptor, std::optional<uint64_t> a_taskGeneration = std::nullopt);
+		/** @brief The Utility geometry shader that cuts a paraboloid shadow draw's triangles at its hemisphere plane, for a vertex descriptor; null if it could not compile. It arrives and leaves with its vertex shader. */
+		winrt::com_ptr<ID3D11GeometryShader> GetParaboloidClipShader(uint32_t vertexDescriptor);
 		/** @brief Checks that every requested pixel-shader permutation is ready. */
 		bool HasPixelShaders(RE::BSShader::Type type, std::span<const uint32_t> descriptors);
 		RE::BSGraphics::ComputeShader* GetComputeShader(const RE::BSShader& shader,
@@ -928,11 +951,11 @@ namespace SIE
 		void ClearStandaloneComputeCache(std::wstring_view relativeDir);
 
 		RE::BSGraphics::VertexShader* MakeAndAddVertexShader(const RE::BSShader& shader,
-			uint32_t descriptor, std::optional<uint64_t> a_taskGeneration = std::nullopt);
+			uint32_t descriptor, std::optional<uint64_t> a_taskGeneration = std::nullopt, InFlightCompile* a_inFlight = nullptr);
 		RE::BSGraphics::PixelShader* MakeAndAddPixelShader(const RE::BSShader& shader,
-			uint32_t descriptor, std::optional<uint64_t> a_taskGeneration = std::nullopt);
+			uint32_t descriptor, std::optional<uint64_t> a_taskGeneration = std::nullopt, InFlightCompile* a_inFlight = nullptr);
 		RE::BSGraphics::ComputeShader* MakeAndAddComputeShader(const RE::BSShader& shader,
-			uint32_t descriptor, std::optional<uint64_t> a_taskGeneration = std::nullopt);
+			uint32_t descriptor, std::optional<uint64_t> a_taskGeneration = std::nullopt, InFlightCompile* a_inFlight = nullptr);
 
 		static std::string GetDefinesString(const RE::BSShader& shader, uint32_t descriptor);
 		/** @brief Returns the engine and feature defines for compiling a matching shader technique. */
@@ -987,6 +1010,8 @@ namespace SIE
 		uint64_t GetTotalTasks();
 		/** @brief Standalone compiles queued or running in the current standalone generation. */
 		uint32_t GetStandalonePending();
+		/** @brief Changes when a clear drops every queued standalone compile. */
+		uint64_t GetStandaloneGeneration() const { return compilationSet.standaloneGeneration.load(std::memory_order_acquire); }
 		/** @brief Returns completed and total standalone shader counts for the active generation. */
 		void GetStandaloneProgress(uint64_t& a_completed, uint64_t& a_total);
 		uint64_t GetDiskHitTasks();
@@ -1097,12 +1122,17 @@ namespace SIE
 		std::jthread managementJthread;  // dedicated thread for ManageCompilationSet (not in pool)
 		/** Switches compilation mode, dropping unstarted precompiles when entering background mode. */
 		void SetBackgroundCompilation(bool value);
+		/** Number of shader compiles that may run at once in the current mode. */
+		int32_t GetCompilationThreadLimit() const;
+		/** Lifts the start-up compile limit once the game has created its input devices. */
+		void OnInputLoaded();
 		// atomic: written from the menu/input thread (boot setting + Skip Compilation hotkey),
 		// read on the management/compile and render threads.
 		std::atomic<bool> backgroundCompilation = false;
 		// atomic: written from the SKSE messaging handler (kDataLoaded),
 		// read on the render/UI threads (OverlayRenderer, BackgroundBlur).
 		std::atomic<bool> menuLoaded = false;
+		std::atomic<bool> inputLoaded = false;
 
 		enum class LightingShaderTechniques
 		{
@@ -1524,8 +1554,9 @@ namespace SIE
 		// Bumped under the shader mutexes on every insert, replace and erase; per-thread lookup caches trust an entry only while its epoch matches.
 		std::atomic<uint64_t> shaderMapEpoch{ 1 };
 		std::mutex computeShadersMutex;
-		std::mutex paraboloidClipMutex;
-		ankerl::unordered_dense::map<uint32_t, winrt::com_ptr<ID3D11GeometryShader>> paraboloidClipShaders;
+		/** @brief Compiles the clip shader of a paraboloid shadow vertex descriptor; null for any other. */
+		winrt::com_ptr<ID3D11GeometryShader> CompileParaboloidClipShader(const RE::BSShader& shader, uint32_t vertexDescriptor);
+		ankerl::unordered_dense::map<uint32_t, winrt::com_ptr<ID3D11GeometryShader>> paraboloidClipShaders;  // guarded by vertexShadersMutex
 		CompilationSet compilationSet;
 		ankerl::unordered_dense::map<std::string, ShaderCacheResult> shaderMap{};
 		std::mutex mapMutex;                                                                      // guard for shaderMap

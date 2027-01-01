@@ -329,18 +329,18 @@ bool VRDynamicNearClip::CheckProjection(const float4& cameraData)
 	return depthConsistent;
 }
 
+ID3D11ComputeShader* VRDynamicNearClip::GetProbeShader()
+{
+	return probeShader.Get(L"Data\\Shaders\\VR\\DynamicNearClipCS.hlsl", {}, "cs_5_0");
+}
+
 void VRDynamicNearClip::SetupResources()
 {
 	resourcesReady = false;
 	if (!globals::game::isVR || !hookReady)
 		return;
 	try {
-		probeShader = nullptr;
-		probeShader.attach(reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\VR\\DynamicNearClipCS.hlsl", {}, "cs_5_0")));
-		if (!probeShader) {
-			Fail("Depth probe shader unavailable; using the engine near plane");
-			return;
-		}
+		GetProbeShader();
 		auto device = globals::d3d::device;
 		probeResult = nullptr;
 		probeUAV = nullptr;
@@ -372,6 +372,7 @@ void VRDynamicNearClip::SetupResources()
 
 void VRDynamicNearClip::ClearShaderCache()
 {
+	probeShader.Reset();
 	SetupResources();
 }
 
@@ -401,6 +402,12 @@ void VRDynamicNearClip::CaptureDepth(const RE::NiCamera* camera, ID3D11ShaderRes
 	const auto cameraData = Util::GetCameraData();
 	if (!CheckProjection(cameraData))
 		return;
+	auto* probeCS = GetProbeShader();
+	if (!probeCS) {
+		if (!probeShader.Pending())
+			Fail("Depth probe shader unavailable; using the engine near plane");
+		return;
+	}
 	auto* slot = readbacks.Acquire();
 	if (!slot)
 		return;
@@ -441,7 +448,7 @@ void VRDynamicNearClip::CaptureDepth(const RE::NiCamera* camera, ID3D11ShaderRes
 		CS_GPU_PASS("VR::NearClipProbe");
 		auto* buffer = probeConstants->CB();
 		auto* uav = probeUAV.get();
-		context->CSSetShader(probeShader.get(), nullptr, 0);
+		context->CSSetShader(probeCS, nullptr, 0);
 		context->CSSetConstantBuffers(0, 1, &buffer);
 		context->CSSetShaderResources(0, 1, &depth);
 		context->CSSetShaderResources(1, 1, &terrainDepth);

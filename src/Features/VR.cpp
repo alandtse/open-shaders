@@ -4,6 +4,7 @@
 #include "RE/M/MapMenu.h"
 #include "RE/M/MenuOpenCloseEvent.h"
 #include "RE/P/PlayerCharacter.h"
+#include "ReverseZ.h"
 #include "ScreenSpaceGI.h"
 #include "Upscaling.h"
 #include "VR/OpenVRDetection.h"
@@ -263,7 +264,8 @@ void VR::UpdateDepthBufferCulling()
 
 	const auto* tes = globals::game::tes;
 	const bool inInterior = tes && tes->interiorCell != nullptr;
-	const bool desired = inInterior ? settings.EnableDepthBufferCullingInterior : settings.EnableDepthBufferCullingExterior;
+	const bool enabled = inInterior ? settings.EnableDepthBufferCullingInterior : settings.EnableDepthBufferCullingExterior;
+	const bool desired = enabled && globals::features::reverseZ.AreOccluderShadersReady();
 
 	const bool previous = *gDepthBufferCulling;
 	*gDepthBufferCulling = desired;

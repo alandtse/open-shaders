@@ -73,8 +73,8 @@ namespace
 	void SetParaboloidClipShader(const RE::BSShader* a_shader, uint32_t a_vertexDescriptor, bool a_customVertexShader)
 	{
 		winrt::com_ptr<ID3D11GeometryShader> geometryShader;
-		if (ParaboloidClipAllowed && a_customVertexShader && a_shader)
-			geometryShader = globals::shaderCache->GetParaboloidClipShader(*a_shader, a_vertexDescriptor);
+		if (ParaboloidClipAllowed && a_customVertexShader && a_shader && a_shader->shaderType.get() == RE::BSShader::Type::Utility)
+			geometryShader = globals::shaderCache->GetParaboloidClipShader(a_vertexDescriptor);
 		if (geometryShader || ParaboloidClipBound) {
 			globals::d3d::context->GSSetShader(geometryShader.get(), nullptr, 0);
 			ParaboloidClipBound = geometryShader != nullptr;

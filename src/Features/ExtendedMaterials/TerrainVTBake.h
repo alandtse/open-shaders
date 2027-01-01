@@ -3,13 +3,13 @@
 #include <atomic>
 #include <d3d11_1.h>
 #include <functional>
-#include <future>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "LodTerrain.h"
 #include "TerrainVT.h"
+#include "Utils/AsyncShaderSet.h"
 
 /**
  * @brief Bakes RVT pages: LOD land layers as background, then the overlapping Terrain Blending passes replayed
@@ -35,7 +35,7 @@ public:
 	static constexpr double kQuadUnits = 2048.0;
 	static constexpr double kCellUnits = 4096.0;
 
-	/** @brief Creates the render states and the sampler; starts the LOD background shader compiles. */
+	/** @brief Creates the render states and the sampler; queues the LOD background shader compiles. */
 	void SetupResources();
 
 	/** @brief Drops every bake shader (they recompile in the background) and forgets the loaded cells. */
@@ -66,12 +66,21 @@ public:
 		uint64_t contentKey, const std::function<void(size_t index)>& draw);
 
 private:
-	using ShaderFuture = std::shared_future<ID3D11DeviceChild*>;
+	template <class T>
+	struct BakeShader
+	{
+		Util::AsyncShaderSet queue;
+		winrt::com_ptr<T> shader;
+		std::vector<std::pair<std::string, std::string>> storage;
+		Util::AsyncShaderSet::Defines defines;
+		bool failureLogged = false;
+	};
 
 	/** @brief The bake shader of `descriptor`, or nullptr while it compiles or after it failed. */
-	ID3D11DeviceChild* GetBakeShader(std::unordered_map<uint32_t, ShaderFuture>& shaders, uint32_t descriptor, const char* profile, const char* entry);
+	template <class T>
+	T* GetBakeShader(std::unordered_map<uint32_t, BakeShader<T>>& shaders, uint32_t descriptor);
 
-	/** @brief The LOD background shaders, or false while they compile; sets lodFailed when one failed. */
+	/** @brief Queues the LOD background shaders; true once ready, false while compiling or after a failure. */
 	bool LodShadersReady();
 
 	/** @brief Evicts the pages over land cells that were loaded or unloaded, or hide other quads, since the last call. */
@@ -101,12 +110,13 @@ private:
 	winrt::com_ptr<ID3D11RasterizerState> rasterState;
 	winrt::com_ptr<ID3D11SamplerState> lodSampler;
 
-	ShaderFuture lodVS;
-	ShaderFuture lodPS;
+	Util::AsyncShaderSet lodShaders;
+	winrt::com_ptr<ID3D11VertexShader> lodVS;
+	winrt::com_ptr<ID3D11PixelShader> lodPS;
 	/// Written on the render thread, read by shader compile workers through Failed().
 	std::atomic<bool> lodFailed = false;
-	std::unordered_map<uint32_t, ShaderFuture> vertexShaders;
-	std::unordered_map<uint32_t, ShaderFuture> pixelShaders;
+	std::unordered_map<uint32_t, BakeShader<ID3D11VertexShader>> vertexShaders;
+	std::unordered_map<uint32_t, BakeShader<ID3D11PixelShader>> pixelShaders;
 
 	/// Absolute cells of the TES grid that are attached and have land, with the quads they hide (landHideFlags).
 	std::unordered_map<uint32_t, uint8_t> loadedCells;

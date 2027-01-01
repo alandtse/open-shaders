@@ -283,3 +283,91 @@ TEST_CASE("Binary blobs with embedded NULs round-trip exactly", "[CompileDedupe]
 	REQUIRE(got.blob);
 	CHECK(*got.blob == blob);
 }
+
+TEST_CASE("TryAcquire hands back a compile in flight instead of waiting", "[CompileDedupe]")
+{
+	Registry registry;
+	auto owner = registry.TryAcquire(KeyN(1));
+	REQUIRE(owner.ticket.has_value());
+	auto second = registry.TryAcquire(KeyN(1));
+	CHECK_FALSE(second.blob);
+	CHECK_FALSE(second.ticket.has_value());
+	CHECK_FALSE(second.compileFailed);
+	REQUIRE(second.inFlight);
+	CHECK_FALSE(second.inFlight->IsSettled());
+
+	const auto blob = Blob(64, 3);
+	owner.ticket->Publish(blob.data(), blob.size());
+	CHECK(second.inFlight->IsSettled());
+	const auto again = registry.TryAcquire(KeyN(1));
+	REQUIRE(again.blob);
+	CHECK(*again.blob == blob);
+	CHECK_FALSE(again.inFlight);
+}
+
+TEST_CASE("A parked task comes back only once its compile has settled", "[CompileDedupe]")
+{
+	Registry registry;
+	auto slow = registry.TryAcquire(KeyN(1));
+	auto quick = registry.TryAcquire(KeyN(2));
+	ParkedTasks<int> parked;
+	parked.Park(10, registry.TryAcquire(KeyN(1)).inFlight);
+	parked.Park(20, registry.TryAcquire(KeyN(2)).inFlight);
+	parked.Park(21, registry.TryAcquire(KeyN(2)).inFlight);
+	CHECK_FALSE(parked.HasSettled());
+	CHECK_FALSE(parked.TakeSettled());
+
+	const auto blob = Blob(8, 1);
+	quick.ticket->Publish(blob.data(), blob.size());
+	CHECK(parked.HasSettled());
+	CHECK(parked.TakeSettled() == 20);
+	CHECK(parked.TakeSettled() == 21);
+	CHECK_FALSE(parked.TakeSettled());
+
+	slow.ticket->Publish(blob.data(), blob.size());
+	CHECK(parked.TakeSettled() == 10);
+	CHECK_FALSE(parked.HasSettled());
+}
+
+TEST_CASE("A parked task learns that the compile it needed failed", "[CompileDedupe]")
+{
+	Registry registry;
+	auto owner = registry.TryAcquire(KeyN(1));
+	ParkedTasks<int> parked;
+	parked.Park(1, registry.TryAcquire(KeyN(1)).inFlight);
+	owner.ticket->FailCompile();
+	REQUIRE(parked.TakeSettled() == 1);
+	CHECK(registry.TryAcquire(KeyN(1)).compileFailed);
+}
+
+TEST_CASE("A parked task compiles itself when the owner gives up or the registry is cleared", "[CompileDedupe]")
+{
+	Registry registry;
+	auto owner = registry.TryAcquire(KeyN(1));
+	ParkedTasks<int> parked;
+	parked.Park(1, registry.TryAcquire(KeyN(1)).inFlight);
+	SECTION("owner gives up") { owner.ticket.reset(); }
+	SECTION("registry cleared")
+	{
+		registry.Clear();
+		CHECK_FALSE(parked.HasSettled());
+		const auto blob = Blob(8, 1);
+		owner.ticket->Publish(blob.data(), blob.size());
+	}
+	REQUIRE(parked.TakeSettled() == 1);
+	CHECK(registry.TryAcquire(KeyN(1)).ticket.has_value());
+}
+
+TEST_CASE("Parked tasks of a cleared kind are dropped", "[CompileDedupe]")
+{
+	Registry registry;
+	auto owner = registry.TryAcquire(KeyN(1));
+	ParkedTasks<int> parked;
+	for (const int task : { 1, 2, 3 })
+		parked.Park(task, registry.TryAcquire(KeyN(1)).inFlight);
+	CHECK(parked.EraseIf([](int a_task) { return a_task == 2; }) == 1);
+	owner.ticket->FailCompile();
+	CHECK(parked.TakeSettled() == 1);
+	CHECK(parked.TakeSettled() == 3);
+	CHECK_FALSE(parked.TakeSettled());
+}

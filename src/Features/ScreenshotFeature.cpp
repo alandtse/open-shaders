@@ -460,7 +460,7 @@ namespace
 		auto& upscaling = globals::features::upscaling;
 		if (IsFlatHdrScreenshotCapture() || upscaling.d3d12SwapChainActive) {
 			src.texture = ResolveDisplayedBackBuffer(holder);
-			if (uiMode == UiMode::Include && upscaling.d3d12SwapChainActive && upscaling.ShouldUseFrameGenerationThisFrame()) {
+			if (uiMode == UiMode::Include && upscaling.d3d12SwapChainActive && globals::features::hdrDisplay.IsFGCompositingThisFrame()) {
 				if (!upscaling.dx12SwapChain.swapChainBufferWrapped || !upscaling.dx12SwapChain.uiBufferWrapped)
 					return {};
 				src.srv = upscaling.dx12SwapChain.swapChainBufferWrapped->srv;
@@ -786,7 +786,8 @@ void ScreenshotFeature::ApplyVanillaScreenshotSetting()
 
 void ScreenshotFeature::ClearShaderCache()
 {
-	compositeCS = nullptr;
+	compositeCS.Reset();
+	compositeCSFailureLogged = false;
 }
 
 void ScreenshotFeature::SuppressVanillaMultiScreenshot() const
@@ -1055,20 +1056,24 @@ void ScreenshotFeature::DrawSequenceSettings()
 		ImGui::TextWrapped("%s", uiSequenceMessage.c_str());
 }
 
+ID3D11ComputeShader* ScreenshotFeature::GetCompositeCS()
+{
+	return compositeCS.Get(L"Data\\Shaders\\Screenshot\\CompositeCS.hlsl", {}, "cs_5_0", "main", "Screenshot::Composite CS");
+}
+
 ID3D11Texture2D* ScreenshotFeature::CompositeCapture(ID3D11Texture2D* sourceTexture, ID3D11ShaderResourceView* sceneSRV, ID3D11ShaderResourceView* uiSRV)
 {
 	CS_GPU_PASS("Screenshot::Composite");
 	if (!sourceTexture || !sceneSRV || !uiSRV)
 		return nullptr;
 
-	if (!compositeCS) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		compositeCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\Screenshot\\CompositeCS.hlsl", defines, "cs_5_0")));
-		if (!compositeCS) {
+	auto* computeShader = GetCompositeCS();
+	if (!computeShader) {
+		if (!compositeCS.Pending() && !compositeCSFailureLogged) {
+			compositeCSFailureLogged = true;
 			logger::error("Failed to compile screenshot compositor.");
-			return nullptr;
 		}
-		Util::SetResourceName(compositeCS.get(), "Screenshot::Composite CS");
+		return nullptr;
 	}
 
 	D3D11_TEXTURE2D_DESC desc{};
@@ -1100,7 +1105,7 @@ ID3D11Texture2D* ScreenshotFeature::CompositeCapture(ID3D11Texture2D* sourceText
 	context->CSSetShaderResources(0, ARRAYSIZE(srvs), srvs);
 	auto* uav = compositeTexture->uav.get();
 	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-	context->CSSetShader(compositeCS.get(), nullptr, 0);
+	context->CSSetShader(computeShader, nullptr, 0);
 	context->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
 	srvs[0] = nullptr;
 	srvs[1] = nullptr;
@@ -1240,6 +1245,14 @@ void ScreenshotFeature::ProcessCaptureRequest()
 			captureDeferred = true;
 			return;
 		}
+		if (IsFlatHdrScreenshotCapture() && !globals::features::hdrDisplay.GetHDROutputCS() &&
+			globals::features::hdrDisplay.hdrOutputCS.Pending())
+			return;
+		if (pendingRequest && !pendingRequest->excludeUi && !globals::game::isVR &&
+			globals::features::upscaling.d3d12SwapChainActive && globals::features::hdrDisplay.IsFGCompositingThisFrame() &&
+			!GetCompositeCS() &&
+			compositeCS.Pending())
+			return;
 		captureDeferred = false;
 		request.swap(pendingRequest);
 		stillRequested = request.has_value() || captureRequested.exchange(false);

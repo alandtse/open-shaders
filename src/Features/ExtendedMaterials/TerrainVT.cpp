@@ -147,32 +147,26 @@ void TerrainVT::SetupResources()
 	cpuTable.fill(0);
 	dirtyMips = (1u << kMips) - 1;
 	enabled = true;
+	FeedbackShaderReady();
 }
 
 void TerrainVT::ClearShaderCache()
 {
-	if (feedbackCS.valid()) {
-		if (auto* shader = feedbackCS.get())
-			shader->Release();
-	}
-	feedbackCS = {};
+	feedbackCS.Reset();
 	shaderFailed = false;
 	compress.ClearShaderCache();
 	InvalidateAll();
+	if (enabled)
+		FeedbackShaderReady();
 }
 
 bool TerrainVT::FeedbackShaderReady()
 {
 	if (shaderFailed)
 		return false;
-	if (!feedbackCS.valid()) {
-		feedbackCS = std::async(std::launch::async, []() {
-			return Util::CompileShader(L"Data\\Shaders\\ExtendedMaterials\\TerrainVTFeedback.cs.hlsl", {}, "cs_5_0", "main");
-		}).share();
-	}
-	if (feedbackCS.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-		return false;
-	if (!feedbackCS.get()) {
+	if (!feedbackCS.Get(L"Data\\Shaders\\ExtendedMaterials\\TerrainVTFeedback.cs.hlsl", {}, "cs_5_0", "main")) {
+		if (feedbackCS.Pending())
+			return false;
 		shaderFailed = true;
 		logger::error("[Extended Materials] Terrain virtual texture feedback shader failed to compile; it is off");
 		return false;
@@ -246,7 +240,7 @@ void TerrainVT::DispatchFeedback(ID3D11ShaderResourceView* depth)
 	context->CSSetConstantBuffers(12, 1, &frameBuffer);
 	ID3D11Buffer* shared[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
 	context->CSSetConstantBuffers(5, 2, shared);
-	context->CSSetShader(static_cast<ID3D11ComputeShader*>(feedbackCS.get()), nullptr, 0);
+	context->CSSetShader(feedbackCS.get(), nullptr, 0);
 	context->CSSetShaderResources(0, 1, &depth);
 	// The table as terrain samples it this frame, for the pages actually shown (TerrainVTFeedback.cs.hlsl).
 	if (dirtyMips)

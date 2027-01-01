@@ -385,35 +385,28 @@ void Skylighting::ApplyProbeGrid()
 
 void Skylighting::ClearShaderCache()
 {
-	Util::ClearShaders<ID3D11ComputeShader>({ probeUpdateCompute, occlusionOnlyProbeUpdateCompute });
+	probeUpdateCompute.Reset();
+	occlusionOnlyProbeUpdateCompute.Reset();
+	shaderFailureLogged = false;
 
 	CompileComputeShaders();
 	ResetSkylighting();
 }
 
+ID3D11ComputeShader* Skylighting::GetProbeUpdateCS()
+{
+	return probeUpdateCompute.Get(L"Data\\Shaders\\Skylighting\\UpdateProbesCS.hlsl", {}, "cs_5_0", "main", "Skylighting::ProbeUpdateCS");
+}
+
+ID3D11ComputeShader* Skylighting::GetOcclusionOnlyProbeUpdateCS()
+{
+	return occlusionOnlyProbeUpdateCompute.Get(L"Data\\Shaders\\Skylighting\\UpdateProbesCS.hlsl", { { "OCCLUSION_ONLY", "" } }, "cs_5_0", "main", "Skylighting::OcclusionOnlyProbeUpdateCS");
+}
+
 void Skylighting::CompileComputeShaders()
 {
-	struct ShaderCompileInfo
-	{
-		winrt::com_ptr<ID3D11ComputeShader>* programPtr;
-		std::string_view filename;
-		std::vector<std::pair<const char*, const char*>> defines;
-		const char* resourceName;
-	};
-
-	std::vector<ShaderCompileInfo>
-		shaderInfos = {
-			{ &probeUpdateCompute, "UpdateProbesCS.hlsl", {}, "Skylighting::ProbeUpdateCS" },
-			{ &occlusionOnlyProbeUpdateCompute, "UpdateProbesCS.hlsl", { { "OCCLUSION_ONLY", "" } }, "Skylighting::OcclusionOnlyProbeUpdateCS" },
-		};
-
-	for (auto& info : shaderInfos) {
-		auto path = std::filesystem::path("Data\\Shaders\\Skylighting") / info.filename;
-		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), info.defines, "cs_5_0"))) {
-			info.programPtr->attach(rawPtr);
-			Util::SetResourceName(rawPtr, info.resourceName);
-		}
-	}
+	GetProbeUpdateCS();
+	GetOcclusionOnlyProbeUpdateCS();
 }
 
 namespace
@@ -605,7 +598,14 @@ void Skylighting::Prepass()
 
 	globals::state->UpdateFeatureData(true);
 
-	auto* updateShader = interior ? occlusionOnlyProbeUpdateCompute.get() : probeUpdateCompute.get();
+	auto* updateShader = interior ? GetOcclusionOnlyProbeUpdateCS() : GetProbeUpdateCS();
+	if (!updateShader) {
+		const bool pending = interior ? occlusionOnlyProbeUpdateCompute.Pending() : probeUpdateCompute.Pending();
+		if (!pending && !shaderFailureLogged) {
+			shaderFailureLogged = true;
+			logger::error("[SKYLIGHTING] Probe update compute shader failed to compile");
+		}
+	}
 	if (!updateShader || !comparisonSampler) {
 		probeDataReady = false;
 		globals::state->UpdateFeatureData(true);

@@ -133,7 +133,7 @@ void LinearLighting::ClearShaderCache()
 
 void LinearLighting::CompileSceneGammaDecodeShader()
 {
-	sceneGammaDecodeCS = nullptr;
+	sceneGammaDecodeCS.Reset();
 	if (!globals::game::renderer) {
 		logger::warn("[LinearLighting] Renderer unavailable; scene gamma decode disabled");
 		return;
@@ -152,8 +152,16 @@ void LinearLighting::CompileSceneGammaDecodeShader()
 		return;
 	}
 
-	sceneGammaDecodeCS.attach(static_cast<ID3D11ComputeShader*>(
-		Util::CompileShader(L"Data\\Shaders\\LinearLighting\\SceneGammaDecodeCS.hlsl", {}, "cs_5_0")));
+	sceneGammaDecodeCS.Get(L"Data\\Shaders\\LinearLighting\\SceneGammaDecodeCS.hlsl", {}, "cs_5_0");
+}
+
+void LinearLighting::Reset()
+{
+	if (!sceneGammaDecodeCS.Pending())
+		return;
+	sceneGammaDecodeCS.Publish();
+	if (sceneGammaDecodeCS)
+		globals::state->RequestHistoryReset();
 }
 
 void LinearLighting::OnWorldRenderBegin()
