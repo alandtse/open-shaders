@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/LazyShader.h"
 
 /**
  * @brief Shared max-depth pyramid for conservative occlusion culling.
@@ -87,12 +88,11 @@ private:
 	winrt::com_ptr<ID3D11ShaderResourceView> mip0SRV;
 	std::unique_ptr<ConstantBuffer> paramsCB;
 
-	winrt::com_ptr<ID3D11ComputeShader> baseCS;
-	winrt::com_ptr<ID3D11ComputeShader> spdCS;
+	Util::LazyShader<ID3D11ComputeShader> baseCS;
+	Util::LazyShader<ID3D11ComputeShader> spdCS;
 	winrt::com_ptr<ID3D11SamplerState> pointClampSampler;
-	// Failed compiles are retried only after ClearShaderCache.
-	bool baseCSFailed = false;
-	bool spdCSFailed = false;
+	bool baseCSFailureLogged = false;
+	bool spdCSFailureLogged = false;
 
 	uint32_t width = 0;
 	uint32_t height = 0;

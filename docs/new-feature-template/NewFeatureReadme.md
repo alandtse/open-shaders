@@ -59,7 +59,7 @@ YourFeature yourFeature{};
 - Update NLOHMANN serialization macro
 - Customize `DrawSettings()` UI controls
 - Update the queued shaders in `CompileShaders()`. Keep each path literal and name the shader type, as in `Add<ID3D11ComputeShader>(...)`, so CI finds the shader and ships it in the prebuilt cache. If you build the define list at runtime, also list every variant the game can ask for in `default_standalone_requests` in `tools/build-shader-cache.py`. A test fails when such a shader has no entry, but it cannot tell that a variant is missing. Once an entry point is listed there, the build stops reading its `Add` calls, so list its literal variants too
-- Do not use `Util::CompileShader` or `Util::LazyShader`: they stop the game while they compile, and before the first frame that looks like a crash
+- Do not use `Util::CompileShader`: it stops the game while it compiles, and before the first frame that looks like a crash
 
 ### VR Support
 

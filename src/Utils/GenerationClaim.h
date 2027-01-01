@@ -69,4 +69,16 @@ namespace Util::GenerationClaim
 		a_map.insert_or_assign(a_key, a_makeEntry(a_callerGeneration.value_or(a_liveGeneration), a_success));
 		return PublishOutcome::Published;
 	}
+
+	/** @brief Give up a claim without a result, so the key can be claimed again. Never blocks.
+	 *  Returns true if this caller's own Pending claim was erased; caller must then notify waiters. */
+	template <class Traits, class Map>
+	bool TryRelease(Map& a_map, const typename Map::key_type& a_key, uint64_t a_callerGeneration)
+	{
+		const auto it = a_map.find(a_key);
+		if (it == a_map.end() || !Traits::IsPending(it->second) || Traits::GetGeneration(it->second) != a_callerGeneration)
+			return false;
+		a_map.erase(it);
+		return true;
+	}
 }

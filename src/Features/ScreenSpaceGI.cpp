@@ -90,7 +90,7 @@ void ScreenSpaceGI::DrawSettings()
 {
 	static bool showAdvanced;
 
-	if (!ShadersOK())
+	if (!ShadersOK() && !shaders.Pending())
 		Util::Text::Error("%s", T(TKEY("shader_compile_error"), "Compute shaders failed to compile!"));
 
 	///////////////////////////////
@@ -754,68 +754,75 @@ void ScreenSpaceGI::SetupResources()
 void ScreenSpaceGI::ClearShaderCache()
 {
 	queuedResetHistory = true;
+	shaders.Cancel();
 	Util::ClearShaders<ID3D11ComputeShader>({ prefilterDepthsCompute, prefilterRadianceCompute, prefilterNormalCompute, radianceDisoccCompute, giCompute, giEye0OnlyCompute, blurCompute, stereoSyncCompute, reprojectCompute, reprojectDebugCompute, upsampleCompute });
+	shaderFailureLogged = false;
 
 	CompileComputeShaders();
 }
 
 void ScreenSpaceGI::CompileComputeShaders()
 {
-	struct ShaderCompileInfo
-	{
-		winrt::com_ptr<ID3D11ComputeShader>* programPtr;
-		std::string_view filename;
-		std::vector<std::pair<const char*, const char*>> defines;
-	};
-
-	std::vector<ShaderCompileInfo> shaderInfos;
-	shaderInfos.push_back({ &prefilterDepthsCompute, "prefilterDepths.cs.hlsl", { { "LINEAR_FILTER", "" } } });
-	shaderInfos.push_back({ &prefilterNormalCompute, "prefilterNormal.cs.hlsl", {} });
-	shaderInfos.push_back({ &radianceDisoccCompute, "radianceDisocc.cs.hlsl", {} });
-	shaderInfos.push_back({ &giCompute, "gi.cs.hlsl", {} });
-	shaderInfos.push_back({ &upsampleCompute, "upsample.cs.hlsl", {} });
-
-	// The GI-only passes (radiance prefilter, IL blur) never dispatch on the AO-only profile.
-	if (HasGIResources()) {
-		shaderInfos.push_back({ &prefilterRadianceCompute, "prefilterRadiance.cs.hlsl", {} });
-		shaderInfos.push_back({ &blurCompute, "blur.cs.hlsl", {} });
-	}
-
-	if (globals::game::isVR) {
-		shaderInfos.push_back({ &stereoSyncCompute, "stereoSync.cs.hlsl", { { "FRAMEBUFFER", "" } } });
-		shaderInfos.push_back({ &reprojectCompute, "reproject.cs.hlsl", { { "FRAMEBUFFER", "" } } });
-		shaderInfos.push_back({ &reprojectDebugCompute, "reproject.cs.hlsl", { { "FRAMEBUFFER", "" }, { "DEBUG_DISOCCLUSION", "" } } });
-		// Eye-0-only GI permutation for the reproject path. FRAMEBUFFER exposes the
-		// Stereo:: reprojection helpers (gated out of VR.hlsli for plain compute). Only
-		// meaningful with specular off (the reproject transfers diffuse GI); skip the
-		// unused specular combination.
-		if (!settings.EnableExperimentalSpecularGI)
-			shaderInfos.push_back({ &giEye0OnlyCompute, "gi.cs.hlsl", { { "STEREO_EYE0_ONLY", "" }, { "FRAMEBUFFER", "" } } });
-	}
-	for (auto& info : shaderInfos) {
+	shaders.Update([this](Util::AsyncShaderSet& a_set) {
+		Util::AsyncShaderSet::Defines common;
 		if (globals::game::isVR)
-			info.defines.push_back({ "VR", "" });
+			common.push_back({ "VR", "" });
 		if (settings.ResolutionMode == 1)
-			info.defines.push_back({ "HALF_RES", "" });
+			common.push_back({ "HALF_RES", "" });
 		if (settings.ResolutionMode == 2)
-			info.defines.push_back({ "QUARTER_RES", "" });
+			common.push_back({ "QUARTER_RES", "" });
 		if (settings.EnableTemporalDenoiser)
-			info.defines.push_back({ "TEMPORAL_DENOISER", "" });
+			common.push_back({ "TEMPORAL_DENOISER", "" });
 		// Key on the active profile, not the raw toggles: a hand-edited config can
 		// pair GI-on with AO-only resources, and compiling GI paths would pay the
 		// full march against null views for silently discarded output.
 		if (IsGIActive())
-			info.defines.push_back({ "GI", "" });
+			common.push_back({ "GI", "" });
 		if (IsSpecularGIActive())
-			info.defines.push_back({ "GI_SPECULAR", "" });
-		if (settings.EnableAdaptiveSampling && info.filename == "gi.cs.hlsl")
-			info.defines.push_back({ "ADAPTIVE_SAMPLING", "" });
-	}
+			common.push_back({ "GI_SPECULAR", "" });
 
-	for (auto& info : shaderInfos) {
-		auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceGI") / info.filename;
-		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), info.defines, "cs_5_0")))
-			info.programPtr->attach(rawPtr);
+		const auto withCommon = [&](Util::AsyncShaderSet::Defines a_defines) {
+			a_defines.insert(a_defines.end(), common.begin(), common.end());
+			return a_defines;
+		};
+		const auto gi = [&](Util::AsyncShaderSet::Defines a_defines) {
+			auto defines = withCommon(std::move(a_defines));
+			if (settings.EnableAdaptiveSampling)
+				defines.push_back({ "ADAPTIVE_SAMPLING", "" });
+			return defines;
+		};
+		a_set.Add<ID3D11ComputeShader>(prefilterDepthsCompute, L"Data\\Shaders\\ScreenSpaceGI\\prefilterDepths.cs.hlsl", withCommon({ { "LINEAR_FILTER", "" } }));
+		a_set.Add<ID3D11ComputeShader>(prefilterNormalCompute, L"Data\\Shaders\\ScreenSpaceGI\\prefilterNormal.cs.hlsl", withCommon({}));
+		a_set.Add<ID3D11ComputeShader>(radianceDisoccCompute, L"Data\\Shaders\\ScreenSpaceGI\\radianceDisocc.cs.hlsl", withCommon({}));
+		a_set.Add<ID3D11ComputeShader>(giCompute, L"Data\\Shaders\\ScreenSpaceGI\\gi.cs.hlsl", gi({}));
+		a_set.Add<ID3D11ComputeShader>(upsampleCompute, L"Data\\Shaders\\ScreenSpaceGI\\upsample.cs.hlsl", withCommon({}));
+
+		// The GI-only passes (radiance prefilter, IL blur) never dispatch on the AO-only profile.
+		if (HasGIResources()) {
+			a_set.Add<ID3D11ComputeShader>(prefilterRadianceCompute, L"Data\\Shaders\\ScreenSpaceGI\\prefilterRadiance.cs.hlsl", withCommon({}));
+			a_set.Add<ID3D11ComputeShader>(blurCompute, L"Data\\Shaders\\ScreenSpaceGI\\blur.cs.hlsl", withCommon({}));
+		}
+
+		if (globals::game::isVR) {
+			a_set.Add<ID3D11ComputeShader>(stereoSyncCompute, L"Data\\Shaders\\ScreenSpaceGI\\stereoSync.cs.hlsl", withCommon({ { "FRAMEBUFFER", "" } }));
+			a_set.Add<ID3D11ComputeShader>(reprojectCompute, L"Data\\Shaders\\ScreenSpaceGI\\reproject.cs.hlsl", withCommon({ { "FRAMEBUFFER", "" } }));
+			a_set.Add<ID3D11ComputeShader>(reprojectDebugCompute, L"Data\\Shaders\\ScreenSpaceGI\\reproject.cs.hlsl", withCommon({ { "FRAMEBUFFER", "" }, { "DEBUG_DISOCCLUSION", "" } }));
+			// Eye-0-only GI permutation for the reproject path. FRAMEBUFFER exposes the
+			// Stereo:: reprojection helpers (gated out of VR.hlsli for plain compute). Only
+			// meaningful with specular off (the reproject transfers diffuse GI); skip the
+			// unused specular combination.
+			if (!settings.EnableExperimentalSpecularGI)
+				a_set.Add<ID3D11ComputeShader>(giEye0OnlyCompute, L"Data\\Shaders\\ScreenSpaceGI\\gi.cs.hlsl", gi({ { "STEREO_EYE0_ONLY", "" }, { "FRAMEBUFFER", "" } }));
+		}
+	});
+
+	const bool anyShaderMissing =
+		!prefilterDepthsCompute || !prefilterNormalCompute || !radianceDisoccCompute || !giCompute || !upsampleCompute ||
+		(HasGIResources() && (!prefilterRadianceCompute || !blurCompute)) ||
+		(globals::game::isVR && (!stereoSyncCompute || !reprojectCompute));
+	if (!shaders.Pending() && anyShaderMissing && !shaderFailureLogged) {
+		shaderFailureLogged = true;
+		logger::error("ScreenSpaceGI compute shaders failed to compile");
 	}
 
 	recompileFlag = false;
@@ -823,6 +830,7 @@ void ScreenSpaceGI::CompileComputeShaders()
 
 bool ScreenSpaceGI::ShadersOK()
 {
+	shaders.Publish();
 	const bool baseShadersOK = texNoise &&
 	                           prefilterDepthsCompute &&
 	                           prefilterNormalCompute &&
@@ -930,6 +938,11 @@ void ScreenSpaceGI::DrawSSGI()
 	if (auto* sao = BSImagespaceShaderISSAOBlurH)
 		sao->enableSAO = settings.EnableVanillaSSAO;
 
+	if (recompileFlag)
+		ClearShaderCache();
+	else
+		CompileComputeShaders();
+
 	if (!(settings.Enabled && ShadersOK()) || globals::state->IsFlatWorldMapOpen()) {
 		queuedResetHistory = true;
 		FLOAT clr[4] = { 0.f, 0.f, 0.f, 0.f };
@@ -963,9 +976,6 @@ void ScreenSpaceGI::DrawSSGI()
 	}
 
 	//////////////////////////////////////////////////////
-
-	if (recompileFlag)
-		ClearShaderCache();
 
 	UpdateSB();
 

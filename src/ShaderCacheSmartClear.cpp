@@ -46,6 +46,11 @@ namespace SIE
 		switch (a_shaderClass) {
 		case SIE::ShaderClass::Vertex:
 			ReleaseShader(vertexShaders, vertexShadersMutex, &shaderMapEpoch, a_type, a_descriptor);
+			if (a_type == RE::BSShader::Type::Utility) {
+				std::scoped_lock lock(vertexShadersMutex);
+				if (!vertexShaders[static_cast<size_t>(a_type)].contains(a_descriptor))
+					paraboloidClipShaders.erase(a_descriptor);
+			}
 			break;
 		case SIE::ShaderClass::Pixel:
 			ReleaseShader(pixelShaders, pixelShadersMutex, &shaderMapEpoch, a_type, a_descriptor);
@@ -304,6 +309,13 @@ namespace SIE
 			if (!pred(task))
 				return false;
 			estimate.matrix.erase(task.GetId());
+			return true;
+		});
+		// Parked tasks hold no claim, so unlike running ones they can be dropped and queued again.
+		parkedTasks.EraseIf([&](const ShaderCompilationTask& task) {
+			if (!pred(task))
+				return false;
+			DropUnfinishedLocked(task);
 			return true;
 		});
 

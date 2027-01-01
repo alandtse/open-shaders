@@ -529,7 +529,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 				issueCount);
 		}
 		if (state->IsDeveloperMode()) {
-			int32_t threadLimit = shaderCache->backgroundCompilation ? shaderCache->backgroundCompilationThreadCount : shaderCache->compilationThreadCount;
+			int32_t threadLimit = shaderCache->GetCompilationThreadLimit();
 			int compilationRunning = (int)shaderCache->compilationPool.get_tasks_running();
 			int heavyInFlight = shaderCache->GetHeavyTasksInFlight();
 			int heavyLimit = static_cast<int>(Util::GetPerformanceCoreCount());

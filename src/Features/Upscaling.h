@@ -293,7 +293,11 @@ public:
 	/** @copydoc Feature::OnDraw */
 	void OnDraw() override;
 	/** @brief Propagates frame inactivity to NR temporal history. */
-	void Reset() override { neuralRendering.Reset(settings.neuralRenderingEnabled, settings.neuralRenderingTuning.pauseInCombat, settings.neuralRenderingTuning.regionOfInterest, settings.neuralRenderingTuning.regionFit, settings.neuralRenderingTuning.regionGroup, settings.neuralRenderingTuning.allowUnverifiedRuntime, settings.neuralRenderingTuning.runtimeVariant); }
+	void Reset() override
+	{
+		neuralRendering.Reset(settings.neuralRenderingEnabled, settings.neuralRenderingTuning.pauseInCombat, settings.neuralRenderingTuning.regionOfInterest, settings.neuralRenderingTuning.regionFit, settings.neuralRenderingTuning.regionGroup, settings.neuralRenderingTuning.allowUnverifiedRuntime, settings.neuralRenderingTuning.runtimeVariant);
+		perfMode.UpdateShaders();
+	}
 	/** @brief NR reads the Masks2 material-category lane whenever it is on. */
 	bool WantsForwardMaterialCategory() const override { return settings.neuralRenderingEnabled; }
 	/** @brief Resets NR history across loading transitions. */
@@ -352,6 +356,8 @@ public:
 
 	/** @brief EncodeTextures CS for a method and output set; nullptr on compile failure. */
 	ID3D11ComputeShader* GetEncodeTexturesCS(UpscaleMethod a_method, EncodeOutput a_output);
+	/** @brief True while that encoder is still compiling, so a null one is not a failure yet. */
+	bool IsEncodeTexturesPending(UpscaleMethod a_method, EncodeOutput a_output) const { return encodeTexturesCS[(uint)a_method][(uint)a_output].Pending(); }
 
 	/** @brief Whether a method needs the typed-depth encoder output on this runtime. */
 	bool NeedsTypedDepth(UpscaleMethod a_method) const;

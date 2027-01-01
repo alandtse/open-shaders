@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Feature.h"
+#include "Utils/LazyShader.h"
 
 class BSLightingShaderMaterialPBR;
 
@@ -188,9 +189,15 @@ public:
 	 */
 	virtual void GenerateShaderPermutations(RE::BSShader* shader) override;
 
-	/** @brief Creates and populates the 128x128 glint noise texture via a compute shader dispatch. */
+	/** @brief Creates the 128x128 glint noise texture and queues its generator shader. */
 	void SetupGlintsTexture();
+	/** @brief Dispatches the glint noise generator once its shader is ready. */
+	void GenerateGlintsNoise();
 	eastl::unique_ptr<Texture2D> glintsNoiseTexture = nullptr;
+	Util::LazyShader<ID3D11ComputeShader> glintsNoiseCS;
+	static constexpr uint kGlintsNoiseSize = 128;
+	bool glintsNoiseGenerated = false;
+	bool glintsNoiseFailureLogged = false;
 
 	struct PBRTextureSetData
 	{

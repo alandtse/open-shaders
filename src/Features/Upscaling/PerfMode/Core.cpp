@@ -227,24 +227,7 @@ void PerfMode::SetupResources()
 	}
 
 	// Downscale + blit shaders
-	if (hookActive && !boxDownscalePS) {
-		boxDownscalePS.attach(static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data/Shaders/Upscaling/PerfMode/BoxDownscalePS.hlsl", { { "PSHADER", "" } }, "ps_5_0")));
-		if (!boxDownscalePS)
-			logger::error("[PerfMode] Failed to compile BoxDownscalePS");
-	}
-	if (hookActive && !boxDownscaleVS) {
-		boxDownscaleVS.attach(static_cast<ID3D11VertexShader*>(
-			Util::CompileShader(L"Data/Shaders/Upscaling/UpscaleVS.hlsl", { { "VSHADER", "" } }, "vs_5_0")));
-		if (!boxDownscaleVS)
-			logger::error("[PerfMode] Failed to compile BoxDownscale VS");
-	}
-	if (hookActive && !menuBlitPS) {
-		menuBlitPS.attach(static_cast<ID3D11PixelShader*>(
-			Util::CompileShader(L"Data/Shaders/Upscaling/PerfMode/MenuBGBlitPS.hlsl", { { "PSHADER", "" } }, "ps_5_0")));
-		if (!menuBlitPS)
-			logger::error("[PerfMode] Failed to compile MenuBGBlitPS");
-	}
+	UpdateShaders();
 	if (hookActive && !linearSampler) {
 		D3D11_SAMPLER_DESC sd{};
 		sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -267,7 +250,8 @@ void PerfMode::SetupResources()
 	// The minimum viable set for Post wrapping:
 	//   testTexture + testTextureSRV  — read by tonemap inner-swap (always)
 	//   fakeDS + fakeDSV              — bound as the 3k DS during Post
-	//   boxDownscaleVS/PS + linearSampler — DownscaleToKMain needs these
+	//   linearSampler — DownscaleToKMain needs this; the queued downscale
+	//   shaders are checked in ShouldHandlePost until their compiles finish
 	// Refraction (refraTempTex/SRV + testTextureRTV) is optional: its hook
 	// gates on those resources at install time, so absence just means the
 	// refraction draw runs on the engine's 1k path — degraded but stable.
@@ -275,13 +259,28 @@ void PerfMode::SetupResources()
 		hookActive &&
 		testTexture && testTextureSRV &&
 		fakeDS && fakeDSV &&
-		boxDownscaleVS && boxDownscalePS && linearSampler;
+		linearSampler;
 
 	if (hookActive && !postPipelineReady) {
 		logger::error(
 			"[PerfMode] Post pipeline failed to initialize fully — Post wrap "
 			"disabled, engine RTs remain at RenderRes. Check upstream resource "
 			"creation errors above.");
+	}
+}
+
+void PerfMode::UpdateShaders()
+{
+	if (!hookActive)
+		return;
+	boxDownscalePS.Get(L"Data/Shaders/Upscaling/PerfMode/BoxDownscalePS.hlsl", { { "PSHADER", "" } }, "ps_5_0");
+	boxDownscaleVS.Get(L"Data/Shaders/Upscaling/UpscaleVS.hlsl", { { "VSHADER", "" } }, "vs_5_0");
+	menuBlitPS.Get(L"Data/Shaders/Upscaling/PerfMode/MenuBGBlitPS.hlsl", { { "PSHADER", "" } }, "ps_5_0");
+	if (shaderFailureLogged || boxDownscalePS.Pending() || boxDownscaleVS.Pending() || menuBlitPS.Pending())
+		return;
+	if (!boxDownscalePS || !boxDownscaleVS || !menuBlitPS) {
+		shaderFailureLogged = true;
+		logger::error("[PerfMode] Downscale or menu blit shaders failed to compile — the affected passes are skipped");
 	}
 }
 

@@ -50,6 +50,9 @@ namespace FoveatedRenderImpl::Ops
 	/// Snapshots kMAIN DRS data into vrRenderSBS; returns false if the snapshot cannot be prepared.
 	bool SnapshotSBS(ID3D11Resource* src, uint32_t renderW, uint32_t renderH);
 
+	/// Queues the stretch shader; true while it compiles, when the route must not start.
+	bool IsStretchShaderPending();
+
 	/// Stretches one eye and returns false when the dispatch cannot run.
 	bool StretchDRSToFullEye(ID3D11ShaderResourceView* renderSBSSRV, ID3D11UnorderedAccessView* kMainUAV,
 		uint32_t dstOffsetX, uint32_t dstWidth, uint32_t dstHeight,

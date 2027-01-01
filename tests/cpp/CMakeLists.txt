@@ -72,6 +72,7 @@ add_executable(
     test_vrapi_transition.cpp
     test_vrapi_abi.cpp
     test_osapi.cpp
+    test_shadertasksteps.cpp
     test_subrect.cpp
     test_gaze_math.cpp
     test_perfutils.cpp
@@ -114,6 +115,7 @@ add_executable(
     test_hdr_png_metadata.cpp
     test_cacheinvalidation.cpp
     test_compilededupe.cpp
+    test_compilethreadlimit.cpp
     test_shadercompileflags.cpp
     test_shaderdescriptor.cpp
     test_contenthash.cpp

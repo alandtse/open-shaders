@@ -113,7 +113,7 @@ void PerfMode::RefractionRender_Hook::thunk(void* imageSpaceShader, RE::BSTriSha
 {
 	auto& perfMode = globals::features::upscaling.perfMode;
 
-	if (!perfMode.hookActive || !perfMode.testTextureRTV || !perfMode.refraTempSRV) {
+	if (!perfMode.ShouldHandlePost() || !perfMode.testTextureRTV || !perfMode.refraTempSRV) {
 		func(imageSpaceShader, shape, param);
 		return;
 	}

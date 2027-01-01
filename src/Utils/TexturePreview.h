@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/LazyShader.h"
 
 class TexturePreview
 {
@@ -32,6 +33,6 @@ private:
 	ID3D11ShaderResourceView* Render(ID3D11ShaderResourceView* srv, View& view, const Parameters& data, uint32_t width, uint32_t height);
 	ankerl::unordered_dense::map<std::string, View> views;
 	eastl::unique_ptr<ConstantBuffer> constants;
-	winrt::com_ptr<ID3D11ComputeShader> shader;
-	bool requested = false;
+	Util::LazyShader<ID3D11ComputeShader> shader;
+	bool shaderFailureLogged = false;
 };

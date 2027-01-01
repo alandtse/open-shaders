@@ -2,16 +2,19 @@
 
 #include "Utils/ContentHash.h"
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 /// Tasks with identical bytecode inputs share one compile; the first compiles, the rest wait for its blob.
@@ -75,6 +78,49 @@ namespace Util::CompileDedupe
 		std::condition_variable ready;
 		State state = State::Pending;
 		std::shared_ptr<const std::vector<char>> blob;
+
+		/// True once the owner published, failed or dropped its ticket.
+		bool IsSettled()
+		{
+			std::scoped_lock lock(mutex);
+			return state != State::Pending;
+		}
+	};
+
+	/// Tasks put back until the identical compile they need has settled. Not thread-safe; the owner locks.
+	template <class Task>
+	class ParkedTasks
+	{
+	public:
+		void Park(Task a_task, std::shared_ptr<Entry> a_inFlight) { parked.emplace_back(std::move(a_task), std::move(a_inFlight)); }
+
+		bool HasSettled() const { return std::ranges::any_of(parked, IsSettled); }
+
+		/// Takes the longest-parked task whose compile has settled.
+		std::optional<Task> TakeSettled()
+		{
+			const auto it = std::ranges::find_if(parked, IsSettled);
+			if (it == parked.end())
+				return std::nullopt;
+			std::optional<Task> task(std::move(it->first));
+			parked.erase(it);
+			return task;
+		}
+
+		/// Drops the tasks a_predicate matches and returns how many there were.
+		template <class Predicate>
+		size_t EraseIf(Predicate a_predicate)
+		{
+			return parked.remove_if([&](const auto& a_parked) { return a_predicate(a_parked.first); });
+		}
+
+		void Clear() { parked.clear(); }
+
+	private:
+		using Parked = std::pair<Task, std::shared_ptr<Entry>>;
+		static bool IsSettled(const Parked& a_parked) { return a_parked.second->IsSettled(); }
+
+		std::list<Parked> parked;
 	};
 
 	/// Owner's claim on a key; dropped unpublished, it is abandoned and waiters retry.
@@ -103,12 +149,14 @@ namespace Util::CompileDedupe
 		std::shared_ptr<Entry> entry;
 	};
 
-	/// Exactly one of `blob` (reuse it), `ticket` (compile it) or `compileFailed` (an identical compile already failed).
+	/// Exactly one of `blob` (reuse it), `ticket` (compile it), `compileFailed` (an identical compile already failed)
+	/// or, from TryAcquire only, `inFlight` (an identical compile is running).
 	struct Acquired
 	{
 		std::shared_ptr<const std::vector<char>> blob;
 		std::optional<Ticket> ticket;
 		bool compileFailed = false;
+		std::shared_ptr<Entry> inFlight;
 	};
 
 	class Registry
@@ -120,7 +168,8 @@ namespace Util::CompileDedupe
 
 		/// Returns a finished identical blob or recorded failure (waiting if in flight), else a ticket to compile with.
 		/// @param a_onWaiting Called each time before waiting on a compile in flight, with that entry locked.
-		Acquired Acquire(const ContentHash::Hash128& a_key, const std::function<void()>& a_onWaiting = nullptr)
+		/// @param a_wait False hands back a compile in flight instead of waiting for it.
+		Acquired Acquire(const ContentHash::Hash128& a_key, const std::function<void()>& a_onWaiting = nullptr, bool a_wait = true)
 		{
 			for (;;) {
 				std::shared_ptr<Entry> entry;
@@ -135,6 +184,10 @@ namespace Util::CompileDedupe
 					entry = it->second;
 				}
 				std::unique_lock lock(entry->mutex);
+				if (!a_wait && entry->state == Entry::State::Pending) {
+					lock.unlock();
+					return { nullptr, std::nullopt, false, std::move(entry) };
+				}
 				if (a_onWaiting && entry->state == Entry::State::Pending)
 					a_onWaiting();
 				entry->ready.wait(lock, [&] { return entry->state != Entry::State::Pending; });
@@ -144,6 +197,9 @@ namespace Util::CompileDedupe
 					return { nullptr, std::nullopt, true };
 			}
 		}
+
+		/// Acquire without waiting: a compile in flight comes back in `inFlight`.
+		Acquired TryAcquire(const ContentHash::Hash128& a_key) { return Acquire(a_key, nullptr, false); }
 
 		/// Drops every retained blob; tickets already handed out stay valid.
 		void Clear()
@@ -229,12 +285,13 @@ namespace Util::CompileDedupe
 	{
 		if (!entry)
 			return;
+		// Forgotten before it settles, or a retry finds the abandoned entry again and spins.
+		registry->Forget(key, entry);
 		{
 			std::scoped_lock lock(entry->mutex);
 			entry->state = Entry::State::Abandoned;
 		}
 		entry->ready.notify_all();
-		registry->Forget(key, entry);
 		entry.reset();
 	}
 }

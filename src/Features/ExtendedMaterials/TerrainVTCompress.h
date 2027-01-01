@@ -2,10 +2,10 @@
 
 #include <atomic>
 #include <d3d11.h>
-#include <future>
 #include <memory>
 
 #include "Buffer.h"
+#include "Utils/LazyShader.h"
 
 /**
  * @brief BC7-encodes a scratch tile on the GPU (TerrainVTCompress.cs.hlsl) into an R32G32B32A32_UINT texture,
@@ -35,10 +35,8 @@ public:
 	bool Compress(ID3D11ShaderResourceView* scratch, ID3D11Texture2D* pool, uint32_t tileX, uint32_t tileY);
 
 private:
-	void StartCompile();
-
 	std::unique_ptr<Texture2D> blocks;
-	/// Owned by the render thread; compile workers read only `failed`.
-	std::shared_future<ID3D11DeviceChild*> shader;
+	/// Render thread only.
+	Util::LazyShader<ID3D11ComputeShader> shader;
 	std::atomic<bool> failed = false;
 };

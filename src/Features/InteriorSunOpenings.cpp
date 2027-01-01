@@ -9,7 +9,6 @@ namespace InteriorSunOpenings
 {
 	namespace
 	{
-		constexpr wchar_t kShader[] = L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl";
 		constexpr UINT kGroupSize = 8;
 		constexpr UINT kReduction = 4;
 		constexpr UINT kCellVertices = 6;
@@ -95,13 +94,14 @@ namespace InteriorSunOpenings
 				image.reset();
 				return;
 			}
-			if (!shader) {
-				shader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kShader, { { "OPENING_COMPOSITE", "1" } }, "ps_5_0", "PreviewShadowMap")));
-				if (!shader)
-					throw std::runtime_error("Could not compile PreviewShadowMap");
-				Util::SetResourceName(shader.get(), "InteriorSun::ShadowMapPreview PS");
-				constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Constants>(), "InteriorSun::ShadowMapPreview Constants");
+			auto* ps = shader.Get(L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", { { "OPENING_COMPOSITE", "1" } }, "ps_5_0", "PreviewShadowMap", "InteriorSun::ShadowMapPreview PS");
+			if (!ps) {
+				if (shader.Pending())
+					return;
+				throw std::runtime_error("Could not compile PreviewShadowMap");
 			}
+			if (!constants)
+				constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Constants>(), "InteriorSun::ShadowMapPreview Constants");
 			if (!image) {
 				D3D11_TEXTURE2D_DESC desc{};
 				desc.Width = desc.Height = kPreviewSize;
@@ -128,7 +128,7 @@ namespace InteriorSunOpenings
 			ctx->HSSetShader(nullptr, nullptr, 0);
 			ctx->DSSetShader(nullptr, nullptr, 0);
 			ctx->VSSetShader(fullscreen, nullptr, 0);
-			ctx->PSSetShader(shader.get(), nullptr, 0);
+			ctx->PSSetShader(ps, nullptr, 0);
 			ctx->OMSetBlendState(nullptr, nullptr, UINT_MAX);
 			auto rtv = image->rtv.get();
 			ctx->OMSetRenderTargets(1, &rtv, nullptr);
@@ -147,41 +147,7 @@ namespace InteriorSunOpenings
 
 	bool Detector::Initialize()
 	{
-		auto compute = [](auto& shader, const char* name, const char* define = nullptr) {
-			std::vector<std::pair<const char*, const char*>> defines;
-			if (define)
-				defines.push_back({ define, "1" });
-			shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(kShader, defines, "cs_5_0", name)));
-			if (shader)
-				Util::SetResourceName(shader.get(), "InteriorSun::%s CS", name);
-			return bool(shader);
-		};
-		auto pixel = [](auto& shader, const char* name) {
-			shader.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(kShader, { { "OPENING_COMPOSITE", "1" } }, "ps_5_0", name)));
-			if (shader)
-				Util::SetResourceName(shader.get(), "InteriorSun::%s PS", name);
-			return bool(shader);
-		};
-		if (!compute(reduceDepth, "ReduceDepth") || !compute(findRims, "FindRims") || !compute(refineRims, "RefineRims") ||
-			!compute(seedRegions, "SeedRegions", "OPENING_REGIONS") || !compute(joinRegions, "JoinRegions", "OPENING_REGIONS") || !compute(measureRims, "MeasureRims", "OPENING_REGIONS") || !compute(classifyOpenings, "ClassifyOpenings") ||
-			!compute(findCenters, "FindWideCenters") || !compute(extendRims, "ExtendOpeningRims") || !compute(makeEntries, "OpeningEntries", "OPENING_CELLS") || !pixel(merge, "MergeEntries") || !pixel(closeDepth, "CloseShadowDepth"))
-			return false;
-
-		openingVS.attach(static_cast<ID3D11VertexShader*>(Util::CompileShader(kShader, { { "OPENING_COMPOSITE", "1" } }, "vs_5_0", "ProjectOpening")));
-		if (!openingVS)
-			return false;
-		Util::SetResourceName(openingVS.get(), "InteriorSun::ProjectOpening VS");
 		auto device = globals::d3d::device;
-		constexpr wchar_t shellShader[] = L"Data\\Shaders\\InteriorSun\\OpeningShell.hlsl";
-		shellBytecode = Util::CompileShaderBlob(shellShader, {}, "vs_5_0", "ShellVS");
-		depthPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(shellShader, {}, "ps_5_0", "ShellDepth")));
-		cutoutPS.attach(static_cast<ID3D11PixelShader*>(Util::CompileShader(shellShader, {}, "ps_5_0", "ShellCutoutDepth")));
-		if (!shellBytecode || !depthPS || !cutoutPS)
-			return false;
-		DX::ThrowIfFailed(device->CreateVertexShader(shellBytecode->GetBufferPointer(), shellBytecode->GetBufferSize(), nullptr, shellVS.put()));
-		Util::SetResourceName(shellVS.get(), "InteriorSun::OpeningShell VS");
-		Util::SetResourceName(depthPS.get(), "InteriorSun::OpeningShell PS");
-		Util::SetResourceName(cutoutPS.get(), "InteriorSun::OpeningShellCutout PS");
 		D3D11_RASTERIZER_DESC raster{};
 		raster.FillMode = D3D11_FILL_SOLID;
 		raster.DepthClipEnable = true;
@@ -210,7 +176,66 @@ namespace InteriorSunOpenings
 		countReadback = std::make_unique<Buffer>(readback, nullptr, "InteriorSun::CountReadback");
 		shapeConstants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ShapeConstants>(), "InteriorSun::OpeningShell Constants");
 		constants = std::make_unique<ConstantBuffer>(ConstantBufferDesc<Constants>(), "InteriorSun::OpeningConstants");
+		QueueShaders();
 		return true;
+	}
+
+	void Detector::QueueShaders()
+	{
+		shaders.Update([this](Util::AsyncShaderSet& a_set) {
+			a_set.Add<ID3D11ComputeShader>(reduceDepth, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", {}, "ReduceDepth");
+			a_set.Add<ID3D11ComputeShader>(findRims, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", {}, "FindRims");
+			a_set.Add<ID3D11ComputeShader>(refineRims, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", {}, "RefineRims");
+			a_set.Add<ID3D11ComputeShader>(seedRegions, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", { { "OPENING_REGIONS", "1" } }, "SeedRegions");
+			a_set.Add<ID3D11ComputeShader>(joinRegions, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", { { "OPENING_REGIONS", "1" } }, "JoinRegions");
+			a_set.Add<ID3D11ComputeShader>(measureRims, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", { { "OPENING_REGIONS", "1" } }, "MeasureRims");
+			a_set.Add<ID3D11ComputeShader>(classifyOpenings, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", {}, "ClassifyOpenings");
+			a_set.Add<ID3D11ComputeShader>(findCenters, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", {}, "FindWideCenters");
+			a_set.Add<ID3D11ComputeShader>(extendRims, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", {}, "ExtendOpeningRims");
+			a_set.Add<ID3D11ComputeShader>(makeEntries, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", { { "OPENING_CELLS", "1" } }, "OpeningEntries");
+			a_set.Add<ID3D11PixelShader>(merge, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", { { "OPENING_COMPOSITE", "1" } }, "MergeEntries");
+			a_set.Add<ID3D11PixelShader>(closeDepth, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", { { "OPENING_COMPOSITE", "1" } }, "CloseShadowDepth");
+			a_set.Add<ID3D11VertexShader>(openingVS, L"Data\\Shaders\\InteriorSun\\PhysicalOpenings.hlsl", { { "OPENING_COMPOSITE", "1" } }, "ProjectOpening");
+			a_set.Add<ID3D11VertexShader>(shellVS, L"Data\\Shaders\\InteriorSun\\OpeningShell.hlsl", {}, "ShellVS", &shellBytecode);
+			a_set.Add<ID3D11PixelShader>(depthPS, L"Data\\Shaders\\InteriorSun\\OpeningShell.hlsl", {}, "ShellDepth");
+			a_set.Add<ID3D11PixelShader>(cutoutPS, L"Data\\Shaders\\InteriorSun\\OpeningShell.hlsl", {}, "ShellCutoutDepth");
+		});
+	}
+
+	bool Detector::ShadersReady()
+	{
+		QueueShaders();
+		if (reduceDepth && findRims && refineRims && seedRegions && joinRegions && measureRims && classifyOpenings &&
+			findCenters && extendRims && makeEntries && merge && closeDepth && openingVS && shellVS && shellBytecode &&
+			depthPS && cutoutPS)
+			return true;
+		if (shaders.Pending())
+			return false;
+		failed = true;
+		logger::error("[Interior Sun] Physical opening detection shaders failed to compile; opening detection is off until the shader cache is cleared");
+		return false;
+	}
+
+	void Detector::ClearShaders()
+	{
+		shaders.Cancel();
+		reduceDepth = nullptr;
+		findRims = nullptr;
+		refineRims = nullptr;
+		findCenters = nullptr;
+		extendRims = nullptr;
+		makeEntries = nullptr;
+		seedRegions = nullptr;
+		joinRegions = nullptr;
+		measureRims = nullptr;
+		classifyOpenings = nullptr;
+		merge = nullptr;
+		closeDepth = nullptr;
+		openingVS = nullptr;
+		shellVS = nullptr;
+		shellBytecode = nullptr;
+		depthPS = nullptr;
+		cutoutPS = nullptr;
 	}
 
 	void Detector::SetShell(std::vector<ShellShape> shapes)
@@ -318,6 +343,8 @@ namespace InteriorSunOpenings
 			failed = true;
 			return false;
 		}
+		if (!ShadersReady())
+			return false;
 		projection.rimClearance = traceRims ? drop / nativeRange : 0.0f;
 		projection.target = target;
 		projection.slice = slice;

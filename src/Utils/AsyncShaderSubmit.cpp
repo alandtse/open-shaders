@@ -15,4 +15,9 @@ namespace Util
 	{
 		return GetShaderCompileFailureGeneration();
 	}
+
+	uint64_t AsyncShaderSet::QueueGeneration()
+	{
+		return globals::shaderCache->GetStandaloneGeneration();
+	}
 }

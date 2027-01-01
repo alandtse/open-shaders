@@ -275,10 +275,14 @@ knows about loads from the prebuilt cache instead of compiling:
 - Check the list against the C++ code whenever a define changes. No check notices
   a missing variant: the game compiles it on first use.
 
+A single shader can use `Util::LazyShader` instead. Its first `Get` queues the
+compile, and it returns null until the shader is ready. `Pending()` tells a
+shader that is still compiling from one that failed.
+
 Three checks catch a shader that misses this:
 
 - `tests/test_architecture_lints.py` fails when a file gains a blocking compile,
-  such as `Util::CompileShader` or `Util::LazyShader`.
+  such as `Util::CompileShader`.
 - `tests/test_build_shader_cache.py` fails when a shader builds its defines at
   runtime and no release variant is declared.
 - The game logs a warning that names each shader compiled outside the queue

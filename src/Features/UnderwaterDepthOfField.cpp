@@ -175,20 +175,12 @@ namespace
 
 	ID3D11VertexShader* GetDepthOfFieldInputVS()
 	{
-		bool wasCached = static_cast<bool>(depthOfFieldInputVS);
-		auto* vs = depthOfFieldInputVS.Get(L"Data/Shaders/UnderwaterFogToDepthOfField.hlsl", { { "VSHADER", "" } }, "vs_5_0");
-		if (vs && !wasCached)
-			Util::SetResourceName(vs, "UnderwaterDepthOfField::InputFogVS");
-		return vs;
+		return depthOfFieldInputVS.Get(L"Data/Shaders/UnderwaterFogToDepthOfField.hlsl", { { "VSHADER", "" } }, "vs_5_0", "main", "UnderwaterDepthOfField::InputFogVS");
 	}
 
 	ID3D11PixelShader* GetDepthOfFieldInputPS()
 	{
-		bool wasCached = static_cast<bool>(depthOfFieldInputPS);
-		auto* ps = depthOfFieldInputPS.Get(L"Data/Shaders/UnderwaterFogToDepthOfField.hlsl", { { "PSHADER", "" } }, "ps_5_0");
-		if (ps && !wasCached)
-			Util::SetResourceName(ps, "UnderwaterDepthOfField::InputFogPS");
-		return ps;
+		return depthOfFieldInputPS.Get(L"Data/Shaders/UnderwaterFogToDepthOfField.hlsl", { { "PSHADER", "" } }, "ps_5_0", "main", "UnderwaterDepthOfField::InputFogPS");
 	}
 
 	ID3D11RasterizerState* GetRasterizerState()
