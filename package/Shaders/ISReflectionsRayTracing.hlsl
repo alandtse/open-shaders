@@ -45,6 +45,7 @@ cbuffer PerGeometry : register(b2)
 #	endif
 #	if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
 #		define MEDIUM_REMOVE_FRONT
+#		define MEDIUM_PREVIOUS_CLOUDS
 #		include "Common/ViewMedium.hlsli"
 
 /**

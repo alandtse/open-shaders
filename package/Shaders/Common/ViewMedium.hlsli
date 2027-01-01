@@ -92,13 +92,19 @@ namespace ViewMedium
 #ifdef PHYSICAL_SKY
 		if (!SharedData::physSkyData.enabled || !SharedData::physSkyData.enableVolumetricClouds)
 			return medium;
+#	ifdef MEDIUM_PREVIOUS_CLOUDS
+		const float2 cloudScale = FrameBuffer::DynamicResolutionParams1.zw;
+		float2 uv = FrameBuffer::GetPreviousDynamicResolutionAdjustedScreenPosition(Stereo::ConvertToStereoUV(screenUV, eyeIndex));
+#	else
+		const float2 cloudScale = FrameBuffer::DynamicResolutionParams1.xy;
 		float2 uv = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(Stereo::ConvertToStereoUV(screenUV, eyeIndex));
+#	endif
 		uint2 dimensions;
 		TexMediumCloudDepth.GetDimensions(dimensions.x, dimensions.y);
 #	if defined(VR)
-		uv = VRStereoEffects::ClampDynamicStereoUVToEyeTexel(uv, eyeIndex, dimensions, FrameBuffer::DynamicResolutionParams1.xy);
+		uv = VRStereoEffects::ClampDynamicStereoUVToEyeTexel(uv, eyeIndex, dimensions, cloudScale);
 #	endif
-		const float2 maximum = max(floor(float2(dimensions) * FrameBuffer::DynamicResolutionParams1.xy) - 0.5, 0.5);
+		const float2 maximum = max(floor(float2(dimensions) * cloudScale) - 0.5, 0.5);
 		const float2 sampleUv = clamp(uv * float2(dimensions), 0.5, maximum) / float2(dimensions);
 		const float4 metadata = TexMediumCloudDepth.SampleLevel(samplerState, sampleUv, 0);
 		const float cloudDistance = metadata.x * 1000.0 / GAME_UNIT_TO_M;
