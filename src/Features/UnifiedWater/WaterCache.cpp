@@ -77,7 +77,7 @@ bool WaterCache::SetCurrentWorldSpaceLocked(const RE::TESWorldSpace* worldSpace)
 
 	const auto it = snap->find(newWorldSpace);
 	if (it == snap->end()) {
-		logger::error("[Unified Water] [Cache] Failed to get runtime cache for {}", newWorldSpace);
+		logger::debug("[Unified Water] [Cache] No runtime cache for {}", newWorldSpace);
 		currentCache.reset();
 		currentWorldSpace.clear();
 		currentWorldSpacePtr = nullptr;
@@ -97,7 +97,7 @@ WaterCache::InstructionResult WaterCache::GetInstructions(const RE::TESWorldSpac
 	std::scoped_lock lock(currentCacheMutex);
 
 	if (!SetCurrentWorldSpaceLocked(worldSpace)) {
-		logger::error("[Unified Water] [Cache] Failed to set current cache to {} while getting instructions", worldSpace ? worldSpace->GetFormEditorID() : "null");
+		logger::debug("[Unified Water] [Cache] Could not set current cache to {} while getting instructions", worldSpace ? worldSpace->GetFormEditorID() : "null");
 		return {};
 	}
 
@@ -165,12 +165,13 @@ void WaterCache::GenerateTamrielPrecache()
 
 bool WaterCache::LoadOrGenerateCaches()
 {
-	if (!LoadCaches()) {
-		logger::info("[Unified Water] [Cache] Could not load caches - regenerating...");
-		return RegenerateCaches();
-	}
+	// A cut-off build and a worldspace that failed both leave gaps, and only the gaps are built again
+	std::vector<RE::TESWorldSpace*> missing;
+	if (LoadCaches(missing) && missing.empty())
+		return true;
 
-	return true;
+	logger::info("[Unified Water] [Cache] {} worldspaces have no usable cache - generating...", missing.size());
+	return GenerateCaches(missing);
 }
 
 bool WaterCache::RegenerateCaches()
@@ -203,10 +204,10 @@ bool WaterCache::RegenerateCaches()
 		}
 	}
 
-	return GenerateCaches();
+	return GenerateCaches(GetValidWorldSpaces());
 }
 
-bool WaterCache::LoadCaches()
+bool WaterCache::LoadCaches(std::vector<RE::TESWorldSpace*>& missing)
 {
 	const auto t0 = std::chrono::steady_clock::now();
 
@@ -215,48 +216,56 @@ bool WaterCache::LoadCaches()
 	auto worldSpaces = GetValidWorldSpaces();
 
 	auto newCacheMap = std::make_shared<CacheMap>();
-	uint32_t unavailableCount = 0;
+	uint32_t lockedCount = 0;
 
-	for (auto& worldSpace : worldSpaces) {
-		const auto editorID = worldSpace ? worldSpace->GetFormEditorID() : nullptr;
-		if (!worldSpace || !editorID || !*editorID) {
-			logger::warn("[Unified Water] [Cache] WorldSpace has no EditorID - skipping");
-			continue;
-		}
+	missing = WaterCacheBuild::CollectFailures(
+		worldSpaces,
+		[&](RE::TESWorldSpace* worldSpace) {
+			const auto editorID = worldSpace ? worldSpace->GetFormEditorID() : nullptr;
+			if (!worldSpace || !editorID || !*editorID) {
+				logger::warn("[Unified Water] [Cache] WorldSpace has no EditorID - skipping");
+				return true;
+			}
 
-		std::string key{ editorID };
+			std::string key{ editorID };
 
-		if (newCacheMap->contains(key))
-			continue;
+			if (newCacheMap->contains(key))
+				return true;
 
-		DiskCache diskCache;
-		const auto fileName = std::format("{}_cache.wc", key);
-		if (!TryReadCacheFromFile(fileName, diskCache.header, diskCache.instructions)) {
-			logger::info("[Unified Water] [Cache] Could not locate disk cache for {}", key);
-			unavailableCount++;
-			continue;
-		}
+			DiskCache diskCache;
+			const auto fileName = std::format("{}_cache.wc", key);
+			if (!TryReadCacheFromFile(fileName, diskCache.header, diskCache.instructions)) {
+				logger::info("[Unified Water] [Cache] Could not locate disk cache for {}", key);
+				// A rebuild couldn't replace a file that won't open, so it only counts as unavailable
+				const auto path = Util::PathHelpers::GetUnifiedWaterCachePath() / fileName;
+				if (!std::filesystem::exists(path) || std::ifstream(path))
+					return false;
+				lockedCount++;
+				return true;
+			}
 
-		logger::debug("[Unified Water] [Cache] Loaded cache for {} - Bounds {},{}  {},{} - Instructions {}", editorID, diskCache.header.bounds.minX, diskCache.header.bounds.minY, diskCache.header.bounds.maxX, diskCache.header.bounds.maxY, diskCache.header.dataCount);
+			logger::debug("[Unified Water] [Cache] Loaded cache for {} - Bounds {},{}  {},{} - Instructions {}", editorID, diskCache.header.bounds.minX, diskCache.header.bounds.minY, diskCache.header.bounds.maxX, diskCache.header.bounds.maxY, diskCache.header.dataCount);
 
-		diskCache.grid = GetTerrainGrid(worldSpace);
-		auto newCache = std::make_unique<RuntimeCache>();
-		if (!TryBuildRuntimeCache(diskCache, *newCache)) {
-			logger::warn("[Unified Water] [Cache] Failed to build runtime cache for {}", key);
-			unavailableCount++;
-			continue;
-		}
+			diskCache.grid = GetTerrainGrid(worldSpace);
+			auto newCache = std::make_unique<RuntimeCache>();
+			if (!TryBuildRuntimeCache(diskCache, *newCache)) {
+				logger::warn("[Unified Water] [Cache] Failed to build runtime cache for {}", key);
+				return false;
+			}
 
-		newCacheMap->emplace(std::move(key), std::move(newCache));
-	}
+			newCacheMap->emplace(std::move(key), std::move(newCache));
+			return true;
+		},
+		[](const RE::TESWorldSpace* worldSpace, const char* error) {
+			if (error)
+				logger::error("[Unified Water] [Cache] Failed to load cache for {}: {}", worldSpace->GetFormEditorID(), error);
+		});
 
-	if (unavailableCount) {
+	if (const auto unavailableCount = missing.size() + lockedCount)
 		logger::info("[Unified Water] [Cache] Loaded {} / {} worldspace caches ({} unavailable)", newCacheMap->size(), worldSpaces.size(), unavailableCount);
-	}
 
-	if (newCacheMap->empty()) {
+	if (newCacheMap->empty())
 		return false;
-	}
 
 	std::atomic_store_explicit(&cacheMap, std::const_pointer_cast<const CacheMap>(newCacheMap), std::memory_order_release);
 
@@ -284,14 +293,12 @@ bool WaterCache::LoadCaches()
 	return true;
 }
 
-bool WaterCache::GenerateCaches()
+bool WaterCache::GenerateCaches(const std::vector<RE::TESWorldSpace*>& worldSpaces)
 {
 	if (async.running.load()) {
 		logger::warn("[Unified Water] [Cache] Build already running");
 		return false;
 	}
-
-	const auto worldSpaces = GetValidWorldSpaces();
 
 	{
 		namespace fs = std::filesystem;
@@ -323,14 +330,16 @@ bool WaterCache::GenerateCaches()
 		}
 
 		async.pool->detach_task([this, worldSpace, editorID] {
+			const auto name = std::format("{}_cache.wc", editorID);
 			const auto build = [&] {
 				DiskCache cache = {};
-				const auto name = std::format("{}_cache.wc", editorID);
 				return BuildDiskCache(worldSpace, cache) && TryWriteCacheToFile(name, cache.header, cache.instructions);
 			};
 			WaterCacheBuild::RunTask(build, [&](bool success, const char* error) {
-				if (!success)
-					async.failed.store(true, std::memory_order_relaxed);
+				// A file of another load order left behind would be loaded as if it were this one's
+				std::error_code ec;
+				if (!success && (std::filesystem::remove(Util::PathHelpers::GetUnifiedWaterCachePath() / name, ec), ec))
+					async.failed.store(true);
 				buildProgress.Done(success);
 				if (success)
 					logger::debug("[Unified Water] [Cache] {} generation complete", editorID);
@@ -348,9 +357,12 @@ bool WaterCache::GenerateCaches()
 			buildProgress.Stop();
 
 			logger::info("[Unified Water] [Cache] Disk caches generated in {} ms  ({} / {} complete - {} failed)", buildProgress.ElapsedMs(), buildProgress.completed.load(), buildProgress.total.load(), buildProgress.failed.load());
-			// A failed build leaves incomplete files; loading them would publish partial caches.
-			if (!HasBuildFailed() && !LoadCaches())
+			// A worldspace that failed keeps the game's own distant water; the others don't depend on it
+			std::vector<RE::TESWorldSpace*> missing;
+			if (!LoadCaches(missing)) {
+				buildProgress.Done(false);
 				async.failed.store(true);
+			}
 		} catch (const std::exception& e) {
 			async.failed.store(true);
 			logger::error("[Unified Water] [Cache] Failed to finish cache build: {}", e.what());
