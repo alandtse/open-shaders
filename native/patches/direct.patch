@@ -1,0 +1,1175 @@
+diff --git a/shaders/Lighting.hlsli b/shaders/Lighting.hlsli
+--- a/shaders/Lighting.hlsli
++++ b/shaders/Lighting.hlsli
+@@ -22,19 +22,18 @@
+     return dot(s.normal,direction)>0 || any(s.scatter) || s.wrap>0 || s.coat>0;
+ }
+ 
+-bool Visible(Hit hit, float3 toward, float rayLength, bool traceVisibility, bool scattering)
++bool Visible(Hit hit, float3 toward, float rayLength, bool traceVisibility, bool scattering, bool rigidOnly = false)
+ {
+     if (!traceVisibility) return true;
+     bool back = dot(hit.geometric,toward)<=0;
+     if (back && !scattering) return false;
+     float3 origin = OffsetOrigin(hit);
+     if (back) origin = 2*hit.position-origin;
+-    return Trace(origin,toward,.0001,rayLength,true,0,false,false,ShadowCasterMask).distance < 0;
+-}
+-
+-// Cap actual local visibility traversals, across all four mask words.
+-// Reused tests remain free. Excess untested lights are omitted rather
+-// than treating them as visible through walls.
++    return Trace(origin,toward,.0001,rayLength,true,0,false,false,rigidOnly ? StaticCasterMask : ShadowCasterMask).distance < 0;
++}
++
++// Bound local visibility traversals across all populated mask words.
++// Reused tests remain free. Overflow shares the forward visibility estimate.
+ uint LocalRayLimit(uint normalLimit, uint entryLimit)
+ {
+     if (!LightingOption(LiveRayLimits)) return 32u*LightWords;
+@@ -61,10 +60,15 @@
+     return slope>0 ? smoothstep(slope-.1,slope+.1,dot(hit.normal,toward)) : 1;
+ }
+ 
++bool ForwardSurfaceMask(float3 position, float3 normal, out float3 lamp, out float3 sun);
++float3 ForwardLampMask(float3 position, bool rigidOnly, float2 seed);
++
+ float3 LocalResponse(Hit hit, Surface s, float3 view, bool shadows, float2 disk, bool water,
+                      bool sharedSamples, bool secondary, ShadowPair pair, inout float3 skinSpecular)
+ {
+     uint3 bins = LocalBins(hit.position);
++    float3 overflow = 1;
++    bool measured = false;
+     uint raysLeft = secondary ? LocalRayLimit(6u,3u) : LocalRayLimit(12u,6u);
+     // Keep signed lamps and separate skin highlights on exact visibility.
+     // Keep an exact list until it overflows the budget. With more lamps,
+@@ -162,15 +166,30 @@
+             {
+                 LampAim aim = AimLamp(hit,light,disk);
+                 visibility = sharedSamples && SampleOneLamp() ? -1 : LocalVisibility(taps,1u<<slot,pair.blend);
+-                if (visibility<0)
+-                {
+-                    if (!raysLeft) continue;
+-                    --raysLeft;
+-                    visibility = LocalVisible(hit,light,aim,any(s.scatter));
+-                }
+-                if (!visibility) continue;
+-                if (sharedSamples && ContactBlocked(pair,hit,aim.direction,aim.distance-aim.clearance)) continue;
+-                flux *= LampTint(aim);
++                if (visibility<0 && !raysLeft)
++                {
++                    // A reduced secondary budget must not erase the remaining lamps.
++                    if (!measured)
++                    {
++                        float3 unused;
++                        if (!ForwardSurfaceMask(hit.position,hit.geometric,overflow,unused))
++                            overflow = ForwardLampMask(hit.position,false,hit.position.xy+hit.position.z);
++                        measured = true;
++                    }
++                    flux *= overflow;
++                    visibility = 1;
++                }
++                else
++                {
++                    if (visibility<0)
++                    {
++                        --raysLeft;
++                        visibility = LocalVisible(hit,light,aim,any(s.scatter));
++                    }
++                    if (!visibility) continue;
++                    if (sharedSamples && ContactBlocked(pair,hit,aim.direction,aim.distance-aim.clearance)) continue;
++                    flux *= LampTint(aim);
++                }
+             }
+             flux *= visibility;
+             if (flags & 8u) flux = -flux;
+@@ -269,11 +288,12 @@
+ #include "Environment.hlsli"
+ 
+ float3 Secondary(float3 origin, float3 direction, float maximumT, bool glossy, float traveled,
+-                 bool transmit, uint2 pixel, float3 throughput, out float distance)
++                 bool transmit, uint2 pixel, float3 throughput, out float distance, out float4 hitMotion)
+ {
+     float3 target = 0, continuation = 0;
+     uint trainSlot = 0;
+     distance = -1;
++    hitMotion = 0;
+     // Most paths end at the first hit. A training lane can reuse the same
+     // material and lighting code for exactly one extra diffuse segment.
+     [loop] for (uint segment=0; segment<2; ++segment)
+@@ -295,6 +315,9 @@
+                 }
+             }
+             InstanceData data = Instances[bounce.id];
++            if (!segment && !transmit && LightingOption(4u))
++                hitMotion = SecondaryMotion(mul(data.lastWorld,float4(bounce.previousLocal,1)),
++                                            bounce.position,bounce.pathLength,data.ranges.z);
+             bool diffuse = !transmit && !glossy && !segment;
+             bool cache = diffuse && Cacheable(data);
+             uint key = 0;
+@@ -355,7 +378,7 @@
+ {
+     float3 fixedRGB, fill, direct, gi, reflected;
+     float visibility, guideDistance, specDistance, specRoughness;
+-    uint eligible, valid;
++    uint eligible, valid, guides;
+ };
+ 
+ void ShadeIndirect(inout Contributions light, Hit hit, InstanceData data, Surface s,
+@@ -496,17 +519,27 @@
+         {
+             // BVH traversal order is not distance order. AO needs the nearest
+             // accepted occluder, even when it skips material evaluation.
+-            distance = Trace(origin,direction,.0001,min(settings.x,rtParams.w),false,0,false,true).distance;
++            Hit aoHit = Trace(origin,direction,.0001,min(settings.x,rtParams.w),false,0,false,false,WaterEnabled ? 1u : 0u);
++            distance = aoHit.distance;
++            if (enhanced && distance>=0)
++            {
++                InstanceData obj = Instances[aoHit.id];
++                float4 aoMotion = SecondaryMotion(mul(obj.lastWorld,float4(aoHit.previousLocal,1)),
++                                                  aoHit.position,hit.distance+distance,obj.ranges.z);
++                light.guides |= DiffuseGuide(direction,aoMotion,hit.distance+distance);
++            }
+             light.visibility = distance<0 ? 1 : saturate(distance/rtParams.w);
+             continue;
+         }
+         float visibility = Transmittance(hit.distance,-view);
+-        float3 incoming = Secondary(transmit ? hit.position : origin,direction,range,glossy,
+-                                    hit.distance,transmit,pixel,diffuseWeight*visibility,distance);
++        float4 hitMotion;
++        float3 incoming = Secondary(transmit ? hit.position : origin,direction,range,glossy,
++                                    hit.distance,transmit,pixel,diffuseWeight*visibility,distance,hitMotion);
+         if (glossy)
+         {
+             light.reflected = specularWeight*gloss*incoming;
+             light.specDistance = distance;
++            light.guides |= ReflectionGuide(hitMotion,hit.position,view,SafeUnit(direction+view,specNormal),distance);
+         }
+         else if (transmit)
+         {
+@@ -534,12 +567,15 @@
+         else
+         {
+             light.gi = diffuseWeight*incoming;
+-            if (LightingOption(2048u)) light.guideDistance = distance;
++            light.guideDistance = distance;
++            light.guides |= DiffuseGuide(direction,hitMotion,hit.distance+max(distance,0.0));
+             if (needAO && distance>=0) light.visibility = saturate(distance/rtParams.w);
+         }
+     }
+ }
+ 
++#include "DirectVisibility.hlsli"
++
+ float3 DisplaySignal(Hit hit, float3 direction, uint mode, uint2 pixel, float priorZ, float2 motion,
+                      bool moving, ShadowPair pair)
+ {
+@@ -582,7 +618,14 @@
+         s.base *= opacity;
+         light.fill *= opacity;
+     }
+-    if (mode!=6 && (lighting & 1u))
++    if (mode!=6 && (lighting & 1u) && LightingOption(FilterDirect))
++    {
++        float gain = Transmittance(hit.distance,direction)*(water ? waterResponse.x : 1);
++        light.direct = PrepareDirectBases(hit,s,-direction,pixel,water,gain,light.fixedRGB);
++        light.valid |= RtShadow;
++        light.eligible |= RtShadow;
++    }
++    else if (mode!=6 && (lighting & 1u))
+     {
+         bool filtered = !enhanced || LightingOption(32768u);
+         float2 disk = filtered && LightingOption(16u) ? RayDisk(pixel+3.3) : 0;
+@@ -618,7 +661,7 @@
+             priorZ,s.normal,motion,CameraAir(light.fixedRGB,hit.distance,direction,pixel),light.fill*transmittance,
+             light.direct*transmittance,light.gi*transmittance,light.visibility,light.reflected*transmittance,
+             (light.eligible & RtReflection) ? light.specRoughness : s.roughness,
+-            water,s.skin > 0,moving,s.base*(1-s.metal),light.guideDistance,light.specDistance);
++            water,s.skin > 0,moving,s.base*(1-s.metal),light.guideDistance,light.specDistance,light.guides);
+         return light.fixedRGB;
+     }
+     float3 radiance = light.fixedRGB + light.fill + light.direct + light.gi + light.reflected;
+diff --git a/shaders/Visibility.hlsli b/shaders/Visibility.hlsli
+--- a/shaders/Visibility.hlsli
++++ b/shaders/Visibility.hlsli
+@@ -62,10 +62,13 @@
+     return window*window;
+ }
+ 
++#include "Fixtures.hlsli"
++
+ struct LampAim
+ {
+     float3 origin, direction;
+     float distance, clearance;
++    uint reference;
+ };
+ 
+ LampAim AimLamp(Hit hit, LocalLight light, float2 disk)
+@@ -75,20 +78,27 @@
+     float3 delta = light.positionRadius.xyz-hit.position;
+     aim.origin = OffsetOrigin(hit);
+     if (dot(hit.geometric,delta)<0) aim.origin = 2*hit.position-aim.origin;
+-    float reach = light.positionRadius.w;
+-    float scale = rtLightFlags.x ? clamp(reach * (70.0/512.0),.35,2.0) : 1;
+-    float distance = length(delta);
+-    float radius = (flags & PatchLight) ? 0 : min(rtSpec.z * scale,.5*distance);
+-    float3 sampleDelta = light.positionRadius.xyz-aim.origin + Around(delta/distance,disk)*radius;
+-    aim.distance = length(sampleDelta);
+-    aim.direction = aim.distance>.0001 ? sampleDelta/aim.distance : delta/distance;
+-    aim.clearance = min(aim.distance,LightingOption(4u) && !(flags & 2u) ? rtLamps.y : 0);
++    float distance = max(length(delta),.0001);
++    float radius = min(DiskRadius(light),.5*distance);
++    float3 sampleDelta = light.positionRadius.xyz-aim.origin + Around(delta/distance,disk)*radius;
++    aim.distance = length(sampleDelta);
++    aim.direction = aim.distance>.0001 ? sampleDelta/aim.distance : delta/distance;
++    aim.reference = light.identity.y;
++    float clearance = LightingOption(4u) && !(flags & 2u) ? rtLamps.y : 0;
++    [branch] if (LightingOption(MeasureFixtures) && LampCasts(flags) && !(flags & (2u|PatchLight|CarriedLamp)))
++    {
++        FixtureMeasure fixture = LampFixtures[light.identity.z];
++        aim.reference = fixture.reference;
++        float4 quantiles = float4(UnpackLightPair(fixture.samples.x),UnpackLightPair(fixture.samples.y));
++        clearance = quantiles[min(3u,(uint)(dot(disk,disk)*4))];
++    }
++    aim.clearance = min(aim.distance,clearance);
+     return aim;
+ }
+ 
+ // Keep nearby walls between the light and receiver. Only skip the actual
+-// emitting mesh, a glowing fixture or the small core around the lamp.
+-bool FixtureBlocked(LampAim aim, LocalLight light)
++// emitting mesh, measured enclosure or the bounded core of an anonymous lamp.
++bool FixtureBlocked(LampAim aim, LocalLight light, bool rigidOnly = false)
+ {
+     RayDesc ray;
+     ray.Origin = aim.origin;
+@@ -98,7 +108,7 @@
+     if (ray.TMax<=ray.TMin) return false;
+     uint flags = (uint)light.color.w;
+     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+-    query.TraceRayInline(World,RAY_FLAG_NONE,ShadowCasterMask,ray);
++    query.TraceRayInline(World,RAY_FLAG_NONE,rigidOnly ? StaticCasterMask : ShadowCasterMask,ray);
+     [loop] while (query.Proceed())
+     {
+         if (query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
+@@ -106,12 +116,8 @@
+         if ((flags & PatchLight) && (uint)light.spot.z==id) continue;
+         InstanceData data = Instances[id];
+         float remaining = aim.distance-query.CandidateTriangleRayT();
+-        if (data.owner.w & RigidInstance)
+-        {
+-            if (remaining<=8.0/70.0 || (data.extra.x>=6 && data.extra.x<=8 && data.extra.w>0 &&
+-                ((data.detail.x & 4095u)!=4u || (data.features.x & 16384u)))) continue;
+-        }
+-        else if ((flags & CarriedLamp) && remaining<=16.0/70.0) continue;
++        if (aim.reference && (data.owner.z==aim.reference || data.owner.z==light.identity.y && light.identity.y!=0)) continue;
++        if (!aim.reference && remaining<=LampCore && !data.owner.z) continue;
+         uint face = query.CandidatePrimitiveIndex();
+ #ifdef SDX_CLUSTERED
+         face += query.CandidateGeometryIndex();
+@@ -121,19 +127,20 @@
+     return false;
+ }
+ 
+-bool LocalVisible(Hit hit, LocalLight light, LampAim aim, bool scattering)
+-{
+-    if (!scattering && dot(hit.geometric,aim.direction)<=0) return false;
+-    float extent = aim.distance-max(aim.clearance,.001);
+-    if (Trace(aim.origin,aim.direction,.0001,extent,true,0,false,false,ShadowCasterMask).distance>=0)
+-        return false;
+-    if (aim.clearance>.001 && FixtureBlocked(aim,light)) return false;
++bool LocalVisible(Hit hit, LocalLight light, LampAim aim, bool scattering, bool rigidOnly = false)
++{
++    if (!scattering && dot(hit.geometric,aim.direction)<=0) return false;
++    float extent = aim.distance-max(aim.clearance,.001);
++    if (extent>.0001 && Trace(aim.origin,aim.direction,.0001,extent,true,0,false,false,
++        rigidOnly ? StaticCasterMask : ShadowCasterMask).distance>=0)
++        return false;
++    if (aim.clearance>.001 && FixtureBlocked(aim,light,rigidOnly)) return false;
+     return true;
+ }
+ 
+ // The ordinary closest-hit query owns opaque rejection. Only traverse
+ // the disjoint blend mask for paths that actually reached their source.
+-float3 Transmission(float3 origin, float3 direction, float extent)
++float3 Transmission(float3 origin, float3 direction, float extent, bool rigidOnly = false, bool movingOnly = false)
+ {
+     if (!LightingOption(HasTransmission) || !LightingOption(ColoredShadows) || extent <= .001) return 1;
+     RayDesc ray;
+@@ -155,6 +162,8 @@
+         if (all(key==last)) continue;
+         last = key;
+         InstanceData data = Instances[key.x];
++        if (rigidOnly && !(data.owner.w & RigidInstance)) continue;
++        if (movingOnly && (data.owner.w & RigidInstance)) continue;
+         if ((data.owner.w & CharacterInstance) && !(rtLightFlags.z & 4u)) continue;
+         uint3 ids = VertexIDs(data.ranges,key.y);
+         float3 w = Weights(query.CandidateTriangleBarycentrics());
+@@ -179,9 +188,9 @@
+     return throughput;
+ }
+ 
+-float3 LampTint(LampAim aim)
+-{
+-    return Transmission(aim.origin,aim.direction,aim.distance-max(aim.clearance,.001));
++float3 LampTint(LampAim aim, bool rigidOnly = false)
++{
++    return Transmission(aim.origin,aim.direction,aim.distance-max(aim.clearance,.001),rigidOnly);
+ }
+ 
+ uint PaneMap(InstanceData data)
+@@ -190,7 +199,7 @@
+ }
+ 
+ // Interiors admit only mapped panes unless physical openings are enabled.
+-bool InteriorEntry(float3 origin, float3 direction, out float3 tint)
++bool InteriorEntry(float3 origin, float3 direction, out float3 tint, bool rigidOnly = false)
+ {
+     tint = 1;
+     RayDesc ray;
+@@ -199,7 +208,7 @@
+     ray.TMin = .0001;
+     ray.TMax = settings.x;
+     RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
+-    query.TraceRayInline(World,RAY_FLAG_NONE,ShadowCasterMask | SunPaneMask,ray);
++    query.TraceRayInline(World,RAY_FLAG_NONE,(rigidOnly ? StaticCasterMask : ShadowCasterMask) | SunPaneMask,ray);
+     while (query.Proceed())
+     {
+         if (query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
+@@ -216,7 +225,7 @@
+     if (query.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)
+     {
+         if (!(rtLightFlags.z & 1u)) return false;
+-        tint = Transmission(origin,direction,settings.x);
++        tint = Transmission(origin,direction,settings.x,rigidOnly);
+         return true;
+     }
+     InstanceData pane = Instances[query.CommittedInstanceID()];
+@@ -238,12 +247,12 @@
+     {
+         float3 color = ReadMap(pane.maps.x,uv,pane.detail.z,0).rgb * pane.base.rgb;
+         float peak = max(color.r,max(color.g,color.b));
+-        tint = Transmission(origin,direction,query.CommittedRayT()) * (peak > .0001 ? color/peak : 1);
++        tint = Transmission(origin,direction,query.CommittedRayT(),rigidOnly) * (peak > .0001 ? color/peak : 1);
+     }
+     return true;
+ }
+ 
+-bool SunVisible(Hit hit, float2 disk, bool scattering, out float3 tint)
++bool SunVisible(Hit hit, float2 disk, bool scattering, out float3 tint, bool rigidOnly = false)
+ {
+     tint = 1;
+     float3 away = normalize(sunDirection.xyz + Around(sunDirection.xyz,disk)*rtSpec.w);
+@@ -252,9 +261,9 @@
+         bool back = dot(hit.geometric,away)<=0;
+         if (back && !scattering) return false;
+         float3 origin = OffsetOrigin(hit);
+-        return InteriorEntry(back ? 2*hit.position-origin : origin,away,tint);
+-    }
+-    return Visible(hit,away,settings.x,true,scattering);
++        return InteriorEntry(back ? 2*hit.position-origin : origin,away,tint,rigidOnly);
++    }
++    return Visible(hit,away,settings.x,true,scattering,rigidOnly);
+ }
+ 
+ // On a dense grid, choose lamps after material evaluation. Sparse
+diff --git a/shaders/Fixtures.hlsli b/shaders/Fixtures.hlsli
+new file mode 100644
+--- /dev/null
++++ b/shaders/Fixtures.hlsli
+@@ -0,0 +1,138 @@
++// SPDX-License-Identifier: MIT
++// One group per source. Reuse the result only while both slot and emitter agree.
++struct FixtureMeasure
++{
++    float3 position;
++    uint key;
++    uint reference;
++    uint2 samples;
++    float radius;
++};
++RWStructuredBuffer<FixtureMeasure> LampFixtures : register(u31);
++static const uint ProbeCount = 64;
++static const float LampCore = 8.0/70.0, BurialLimit = 128.0/70.0;
++groupshared uint ProbeOwner[ProbeCount];
++groupshared int ProbeSide[ProbeCount];
++groupshared float ProbeDistance[ProbeCount];
++groupshared float ProbeExit[ProbeCount];
++groupshared uint Enclosure;
++
++float DiskRadius(LocalLight light)
++{
++    float scale = rtLightFlags.x ? clamp(light.positionRadius.w*(70.0/512.0),.35,2.0) : 1;
++    return ((uint)light.color.w & PatchLight) ? 0 : rtSpec.z*scale;
++}
++
++[numthreads(64,1,1)]
++void MeasureLampsCS(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
++{
++    LocalLight lamp = Lights[group.x];
++    uint flags = (uint)lamp.color.w;
++    if ((flags & (2u|PatchLight|CarriedLamp)) || !LampCasts(flags)) return;
++    uint key = lamp.identity.x ^ (lamp.identity.y*0x85ebca6bu) ^ asuint(rtLamps.y);
++    float radius = DiskRadius(lamp);
++    // Every lane reads the same group-indexed record before any write.
++    // The following group barriers are reached by the entire active group.
++    if (!(rtControl.w & (1u|ChangeCasters|DirectCold)) && ((group.x+rtControl.x)&63u))
++    {
++        FixtureMeasure prior = LampFixtures[group.x];
++        if (key==prior.key && radius==prior.radius &&
++            all(abs(lamp.positionRadius.xyz-prior.position)<.001)) return;
++    }
++    float z = 1-2*(lane+.5)/ProbeCount;
++    float azimuth = lane*2.39996323;
++    float3 axis = float3(cos(azimuth)*sqrt(1-z*z),z,sin(azimuth)*sqrt(1-z*z));
++    float2 disk = sqrt(frac((lane+.5)*.75487766))*float2(cos(lane*1.41),sin(lane*1.41));
++    RayDesc ray;
++    ray.Origin = lamp.positionRadius.xyz+Around(axis,disk)*radius;
++    ray.Direction = axis;
++    ray.TMin = .00001;
++    ray.TMax = rtLamps.y;
++    float last = 0;
++    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
++    query.TraceRayInline(World,RAY_FLAG_NONE,StaticCasterMask,ray);
++    while (query.Proceed())
++    {
++        if (query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
++        float d = query.CandidateTriangleRayT();
++        uint owner = Instances[query.CandidateInstanceID()].owner.z;
++        if (d<=LampCore || (owner && owner==lamp.identity.y)) last = max(last,d);
++    }
++    ProbeDistance[lane] = last;
++    ray.Origin = lamp.positionRadius.xyz;
++    ray.TMax = max(BurialLimit,rtLamps.y);
++    query.TraceRayInline(World,RAY_FLAG_NONE,StaticCasterMask,ray);
++    while (query.Proceed())
++    {
++        if (query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
++        uint id = query.CandidateInstanceID();
++        if (lamp.identity.y && Instances[id].owner.z==lamp.identity.y && query.CandidateTriangleRayT()<=rtLamps.y) continue;
++        uint face = query.CandidatePrimitiveIndex();
++#ifdef SDX_CLUSTERED
++        face += query.CandidateGeometryIndex();
++#endif
++        if (AcceptCandidate(id,face,query.CandidateTriangleBarycentrics())) query.CommitNonOpaqueTriangleHit();
++    }
++    ProbeSide[lane]=0;
++    ProbeOwner[lane]=0;
++    ProbeExit[lane]=BurialLimit;
++    if (query.CommittedStatus()==COMMITTED_TRIANGLE_HIT)
++    {
++        bool back = !query.CommittedTriangleFrontFace();
++        ProbeSide[lane]=back ? 1 : -1;
++        if (back && query.CommittedRayT()<=BurialLimit)
++        {
++            ProbeOwner[lane]=Instances[query.CommittedInstanceID()].owner.z;
++            ProbeExit[lane]=query.CommittedRayT();
++        }
++    }
++    GroupMemoryBarrierWithGroupSync();
++    if (!lane)
++    {
++        int inside=0;
++        for (uint j=0;j<ProbeCount;++j) inside+=ProbeSide[j];
++        uint best=15;
++        Enclosure=0;
++        [branch] if (inside>0)
++        {
++            [loop] for (uint i=0;i<ProbeCount;++i)
++            {
++                uint candidate=ProbeOwner[i];
++                if (!candidate) continue;
++                uint votes=0;
++                for (uint j=0;j<ProbeCount;++j) votes+=uint(ProbeOwner[j]==candidate);
++                if (votes>best) { best=votes; Enclosure=candidate; }
++            }
++        }
++    }
++    GroupMemoryBarrierWithGroupSync();
++    if (Enclosure) ProbeDistance[lane] = ProbeOwner[lane]==Enclosure ? ProbeExit[lane] : BurialLimit;
++    GroupMemoryBarrierWithGroupSync();
++    // Sort in shared memory. Four quantiles keep swaying emitters continuous.
++    [unroll] for (uint span=2;span<=ProbeCount;span*=2)
++    {
++        [unroll] for (uint gap=span>>1;gap;gap>>=1)
++        {
++            uint other=lane^gap;
++            if (other>lane)
++            {
++                float a=ProbeDistance[lane], b=ProbeDistance[other];
++                ProbeDistance[lane]=(lane&span) ? max(a,b) : min(a,b);
++                ProbeDistance[other]=(lane&span) ? min(a,b) : max(a,b);
++            }
++            GroupMemoryBarrierWithGroupSync();
++        }
++    }
++    if (!lane)
++    {
++        float4 distances=float4(ProbeDistance[15],ProbeDistance[20],ProbeDistance[25],ProbeDistance[31]);
++        distances=min(distances+.25/70.0,Enclosure ? BurialLimit : rtLamps.y);
++        FixtureMeasure result;
++        result.position=lamp.positionRadius.xyz;
++        result.key=key;
++        result.reference=Enclosure ? Enclosure : lamp.identity.y;
++        result.samples=uint2(PackLightPair(distances.xy),PackLightPair(distances.zw));
++        result.radius=radius;
++        LampFixtures[group.x]=result;
++    }
++}
+diff --git a/shaders/DirectVisibility.hlsli b/shaders/DirectVisibility.hlsli
+new file mode 100644
+--- /dev/null
++++ b/shaders/DirectVisibility.hlsli
+@@ -0,0 +1,651 @@
++// SPDX-License-Identifier: MIT
++// Filter incident visibility separately from the receiver's texture, specular
++// lobes, height map and emission. Each pixel retains its own BRDF response.
++struct ShadowHistory
++{
++    uint3 signals;
++    uint guide; // view depth, geometric oct7, moving, valid
++    uint meta;  // unoccluded lamp intensity, age, placement fingerprint
++};
++RWStructuredBuffer<uint4> DirectBases : register(u32);
++RWStructuredBuffer<ShadowHistory> ShadowPast : register(u33);
++RWStructuredBuffer<ShadowHistory> ShadowNow : register(u34);
++RWStructuredBuffer<uint4> DirectScratch : register(u36);
++
++float3 IncidentLamp(LocalLight lamp, Hit hit, bool water, out float3 toward)
++{
++    toward = 0;
++    uint flags = (uint)lamp.color.w;
++    if ((water && (flags & 1u)) || ((flags & 4u) && Instances[hit.id].extra.x==9)) return 0;
++    float3 delta = lamp.positionRadius.xyz-hit.position;
++    float d2 = dot(delta,delta);
++    if (d2>=lamp.positionRadius.w*lamp.positionRadius.w || d2<=1e-8) return 0;
++    toward = delta*rsqrt(d2);
++    float falloff = LampFalloff(lamp,d2)*SpotWeight(lamp.spot,toward);
++    [branch] if (flags & PatchLight)
++    {
++        if ((uint)lamp.spot.z==hit.id) return 0;
++        lamp.color.rgb = PatchRadiance(lamp);
++    }
++    return lamp.color.rgb*falloff;
++}
++
++float3 PrepareDirectBases(Hit hit, Surface s, float3 view, uint2 pixel, bool water, float gain,
++                          inout float3 fixedRGB)
++{
++    InstanceData instance = Instances[hit.id];
++    bool forward = water || (instance.owner.w & ViewModelInstance) || (instance.features.w & GrassSurface);
++    float3 lampMask = 1, sunMask = 1;
++    if (forward) forward = ForwardSurfaceMask(hit.position,hit.geometric,lampMask,sunMask);
++    float3 diffuse = 0, specular = 0, sun = 0, highlight = 0, negative = 0;
++    uint3 bins = LocalBins(hit.position);
++    [loop] for (uint word=0; word*32<(uint)ambient.w; ++word)
++    {
++        uint active = LocalWord(bins,word);
++        [loop] while (active)
++        {
++            uint index = word*32+firstbitlow(active);
++            active &= active-1;
++            LocalLight lamp = Lights[index];
++            float3 toward;
++            float3 flux = IncidentLamp(lamp,hit,water,toward);
++            if (!any(flux) || !Facing(s,toward)) continue;
++            flux *= ReliefVisibility(hit,s,toward);
++            float3 spec;
++            float3 value = DirectResponse(s,view,toward,spec,water);
++            uint flags = (uint)lamp.color.w;
++            if (forward && LampCasts(flags)) flux *= lampMask;
++            [branch] if (flags & 8u)
++            {
++                if (!forward && LampCasts(flags))
++                {
++                    LampAim aim = AimLamp(hit,lamp,0);
++                    if (!LocalVisible(hit,lamp,aim,any(s.scatter))) continue;
++                    flux *= LampTint(aim);
++                }
++                // Negative emitters are deterministic and never enter a
++                // probability distribution or an unsigned visibility ratio.
++                negative += (value+spec)*flux;
++            }
++            else
++            {
++                diffuse += value*flux;
++                specular += spec*flux;
++            }
++        }
++    }
++    if (sunDirection.w>0 && Facing(s,sunDirection.xyz))
++    {
++        float3 flux = sunDirection.w*sunColor.rgb*CloudSun(hit.position)*ReliefVisibility(hit,s,sunDirection.xyz);
++        if (!water && sunColor.w==2 && !ambientAxes[2].w && !LightingOption(1024u) &&
++            ((uint)guideSize.w & 6u)==6u && rtParams.x>0) flux *= saturate(rtLamps.w);
++        sun = DirectResponse(s,view,sunDirection.xyz,highlight,water,true)*flux;
++        highlight *= flux;
++    }
++    // Preserve the pinned viewer's diagnostic point emitter outside the grid.
++    float3 delta = lightRadius.xyz-hit.position;
++    float d2 = dot(delta,delta), range = lightRadius.w;
++    if (range>0 && d2<range*range && d2>1e-8 && Facing(s,delta))
++    {
++        float3 toward = delta*rsqrt(d2);
++        if (Visible(hit,toward,sqrt(d2)-.001,true,any(s.scatter)))
++        {
++            float ratio = d2/(range*range);
++            float3 flux = lightColor.rgb*((1-ratio*ratio)*(1-ratio*ratio)/(.14+d2));
++            float3 spec;
++            diffuse += DirectResponse(s,view,toward,spec,water)*flux;
++            specular += spec*flux;
++        }
++    }
++    // Forward visibility already has a temporal filter in world space.
++    // Avoid reprojecting that same signal a second time in screen space.
++    if (forward)
++    {
++        DirectBases[LightAddress(pixel)] = uint4(0,0,0,1u<<31);
++        float3 value = max(0,diffuse+sun*sunMask-negative);
++        float share = s.skin>0 ? s.skin : 1;
++        fixedRGB += max(0,specular+highlight*sunMask-max(0,negative-diffuse-sun*sunMask))+value*(1-share);
++        return value*share;
++    }
++    uint details = PackLightNormal(hit.geometric,7) | (uint(any(s.scatter))<<14) |
++                   ((uint)round(saturate(s.skin)*255)<<15);
++    DirectBases[LightAddress(pixel)] = uint4(PackLightColor(diffuse*gain,9),PackLightColor(sun*gain,9),
++        PackLightColor(specular*gain,5) | (details<<20),PackLightColor(highlight*gain,5) | ((details>>12)<<20));
++    return negative;
++}
++
++uint DirectDetails(uint4 bases) { return (bases.z>>20) | ((bases.w>>20)<<12); }
++
++bool DirectContact(Hit hit, float3 toward, float reach, float jitter, bool moving)
++{
++    float span = min(rtLamps.z,reach);
++    if (span<=0 || dot(hit.geometric,toward)<=0) return false;
++    float bias = .06/70.0+hit.distance*.0008;
++    float3 offset = hit.position-eyeTime.xyz;
++    [loop] for (uint step=0; step<8; ++step)
++    {
++        float3 p = offset+toward*(span*(step+jitter)/8);
++        float z = dot(p,forwardNear.xyz);
++        if (z<forwardNear.w) break;
++        int2 q = int2(floor((ClipXY(p)*float2(.5,-.5)/z+.5)*settings.zw+temporal.xy));
++        if (any(q<0) || any(q>=int2(settings.zw))) break;
++        uint index = LightAddress(q);
++        uint id = PrimaryInstance(index);
++        if (id==PrimaryInstanceMask) continue;
++        uint flags = Instances[id].owner.w;
++        if (!(flags & CasterInstance) || bool(flags & RigidInstance)==moving) continue;
++        float3 dir = CameraRay(float2(q)+.5-temporal.xy);
++        float distance = ViewDepth(OutputDepth[q])/max(.0001,dot(dir,forwardNear.xyz));
++        float gap = length(p)-distance;
++        if (gap>bias && gap<bias+.5*span && dot(dir*distance-offset,hit.geometric)>bias) return true;
++    }
++    return false;
++}
++
++// Static and moving geometry share one TLAS with disjoint caster masks.
++// Force callbacks to exclude the emitter itself on carried lights.
++bool MovingBlock(LampAim aim, uint patchID)
++{
++    RayDesc ray;
++    ray.Origin = aim.origin;
++    ray.Direction = aim.direction;
++    ray.TMin = .0001;
++    ray.TMax = aim.distance-.001;
++    if (ray.TMax<=ray.TMin) return false;
++    RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query;
++    query.TraceRayInline(World,RAY_FLAG_NONE,MovingCasterMask,ray);
++    [loop] while (query.Proceed())
++    {
++        if (query.CandidateType()!=CANDIDATE_NON_OPAQUE_TRIANGLE) continue;
++        uint id = query.CandidateInstanceID();
++        InstanceData data = Instances[id];
++        if (data.owner.w & RigidInstance) continue;
++        if (aim.distance-query.CandidateTriangleRayT()<=aim.clearance &&
++            (id==patchID || (aim.reference && aim.reference==data.owner.z))) continue;
++        uint face = query.CandidatePrimitiveIndex();
++#ifdef SDX_CLUSTERED
++        face += query.CandidateGeometryIndex();
++#endif
++        if (AcceptCandidate(id,face,query.CandidateTriangleBarycentrics())) return true;
++    }
++    return false;
++}
++
++struct DirectSignal
++{
++    float3 lamp, sun;
++    float4 blocked;
++};
++
++uint PackShare(float3 value)
++{
++    uint3 q = uint3(round(saturate(value)*1023));
++    return q.x | (q.y<<10) | (q.z<<20);
++}
++
++float3 ReadShare(uint value)
++{
++    return float3(uint3(value,value>>10,value>>20) & 1023u)/1023;
++}
++
++uint3 EncodeDirect(DirectSignal value)
++{
++    uint4 b = uint4(round(saturate(value.blocked)*255));
++    return uint3(PackShare(.25*value.lamp),PackShare(value.sun),b.x | (b.y<<8) | (b.z<<16) | (b.w<<24));
++}
++
++DirectSignal DecodeDirect(uint3 data)
++{
++    DirectSignal value;
++    value.lamp = 4*ReadShare(data.x);
++    value.sun = ReadShare(data.y);
++    value.blocked = float4(uint4(data.z,data.z>>8,data.z>>16,data.z>>24) & 255u)/255;
++    return value;
++}
++
++float LampMagnitude(float3 c)
++{
++    return max(dot(c,float3(.2126,.7152,.0722)),.25*max(c.x,max(c.y,c.z)));
++}
++
++struct LampPick
++{
++    float3 flux;
++    float weight;
++    uint index;
++};
++
++static const uint BlockerCount = 6;
++struct BlockerList
++{
++    LampPick lamps[BlockerCount];
++    LampPick tail;
++    uint count;
++    float mass;
++};
++
++void AddBlocker(inout BlockerList list, LampPick lamp, float random)
++{
++    if (list.count<BlockerCount)
++    {
++        list.lamps[list.count++] = lamp;
++        return;
++    }
++    uint low = 0;
++    [unroll] for (uint i=1;i<BlockerCount;++i)
++        if (list.lamps[i].weight<list.lamps[low].weight) low=i;
++    if (lamp.weight>list.lamps[low].weight)
++    {
++        LampPick displaced = list.lamps[low];
++        list.lamps[low] = lamp;
++        lamp = displaced;
++    }
++    list.mass += lamp.weight;
++    if (random*list.mass<lamp.weight) list.tail = lamp;
++}
++
++float3 StaticArrival(Hit hit, LocalLight lamp, LampAim aim, bool scatter, float jitter)
++{
++    if (DirectContact(hit,aim.direction,aim.distance-aim.clearance,jitter,false)) return 0;
++    if (!LocalVisible(hit,lamp,aim,scatter,true)) return 0;
++    return LampTint(aim,true);
++}
++
++// Keep exact samples up to the configured budget. At overflow, redraw
++// from that exact prefix before reservoir sampling the remainder.
++DirectSignal TraceDirect(uint2 pixel, RawLighting raw, out float intensity)
++{
++    uint address = LightAddress(pixel);
++    uint details = DirectDetails(DirectBases[address]);
++    Hit hit = (Hit)0;
++    float3 ray = CameraRay(float2(pixel)+.5-temporal.xy);
++    hit.id = PrimaryInstance(address);
++    hit.distance = ViewDepth(OutputDepth[pixel])/max(.0001,dot(ray,forwardNear.xyz));
++    hit.position = eyeTime.xyz+ray*hit.distance;
++    hit.geometric = UnpackLightNormal(details,7);
++    bool scatter = (details & 16384u)!=0;
++    bool water = (raw.flags>>31)!=0;
++    bool moving = LightingOption(MovingCasters);
++    bool stochastic = LightingOption(16u);
++    float2 seed = float2(pixel)+float2(rtControl.x & 1023u,43);
++    float jitter = max(.001,Hash2(seed));
++    float2 disk = stochastic ? RayDisk(pixel+3.3) : 0;
++    uint budget = clamp((uint)rtLamps.x,1u,4u);
++    float3 total = 0, arriving = 0;
++    float mass = 0;
++    uint count = 0;
++    LampPick chosen[4] = (LampPick[4])0;
++    BlockerList blockers = (BlockerList)0;
++    uint3 bins = LocalBins(hit.position);
++    [loop] for (uint word=0; word*32<(uint)ambient.w; ++word)
++    {
++        uint active = LocalWord(bins,word);
++        [loop] while (active)
++        {
++            uint index = word*32+firstbitlow(active);
++            active &= active-1;
++            LocalLight lamp = Lights[index];
++            uint flags = (uint)lamp.color.w;
++            if (flags & 8u) continue;
++            float3 toward;
++            float3 flux = IncidentLamp(lamp,hit,water,toward);
++            float cosine = dot(hit.geometric,toward);
++            flux *= max(.005,scatter ? abs(cosine) : cosine);
++            float weight = LampMagnitude(flux);
++            if (!(weight>0) || !isfinite(weight)) continue;
++            total += flux;
++            if (!LampCasts(flags)) { arriving += flux; continue; }
++            LampPick pick;
++            pick.index = index;
++            pick.weight = weight;
++            pick.flux = flux;
++            if (moving) AddBlocker(blockers,pick,Hash2(seed+float2(index,91)));
++            if (count<budget) chosen[count] = pick;
++            else
++            {
++                if (count==budget && budget>1)
++                {
++                    LampPick exact[4] = chosen;
++                    [loop] for (uint k=0;k<budget;++k)
++                    {
++                        float choice = Hash2(seed+float2(k,73))*mass;
++                        [loop] for (uint j=0;j<budget;++j)
++                        {
++                            choice -= exact[j].weight;
++                            if (choice<=0 || j+1==budget) { chosen[k]=exact[j]; break; }
++                        }
++                    }
++                }
++                [loop] for (uint k=0;k<budget;++k)
++                    if (Hash2(seed+float2(index,17+k))*(mass+weight)<weight) chosen[k] = pick;
++            }
++            mass += weight;
++            ++count;
++        }
++    }
++
++    [loop] for (uint k=0;k<min(count,budget);++k)
++    {
++        LampPick pick = chosen[k];
++        if (count<=budget && pick.weight<.01*mass) { arriving+=pick.flux; continue; }
++        LocalLight lamp = Lights[pick.index];
++        LampAim aim = AimLamp(hit,lamp,stochastic ? RayDisk(pixel+float2(k,53)) : 0);
++        float scale = count>budget ? mass/(pick.weight*budget) : 1;
++        arriving += StaticArrival(hit,lamp,aim,scatter,jitter)*pick.flux*scale;
++    }
++    intensity = LampMagnitude(total);
++    DirectSignal signal;
++    signal.lamp = lerp(1.0,min(4.0,arriving/max(total,1e-7)),float3(total>1e-7));
++    signal.sun = 1;
++    signal.blocked = 0;
++    [branch] if (moving)
++    {
++        float3 blocked = 0;
++        [loop] for (uint j=0;j<=blockers.count;++j)
++        {
++            LampPick pick = blockers.tail;
++            float represented = blockers.mass;
++            if (j<blockers.count) { pick=blockers.lamps[j]; represented=pick.weight; }
++            if (represented<=.01*mass || pick.weight<=0) continue;
++            LocalLight lamp = Lights[pick.index];
++            LampAim aim = AimLamp(hit,lamp,stochastic ? RayDisk(pixel+float2(j,85)) : 0);
++            uint emitter = ((uint)lamp.color.w & PatchLight) ? (uint)lamp.spot.z : PrimaryInstanceMask;
++            float extent = aim.distance-aim.clearance;
++            bool stops = DirectContact(hit,aim.direction,extent,jitter,true) || MovingBlock(aim,emitter);
++            float3 passing = 0;
++            if (!stops) passing = Transmission(aim.origin,aim.direction,extent,false,true);
++            if (all(passing>=1)) continue;
++            blocked += StaticArrival(hit,lamp,aim,scatter,jitter)*(1-passing)*pick.flux*(represented/pick.weight);
++        }
++        signal.blocked.rgb = saturate(blocked/max(total,1e-7));
++    }
++    if (sunDirection.w>0 && (ambientAxes[2].w || LightingOption(1024u)))
++    {
++        LampAim aim = (LampAim)0;
++        aim.direction = normalize(sunDirection.xyz+Around(sunDirection.xyz,disk)*rtSpec.w);
++        aim.distance = settings.x;
++        aim.origin = OffsetOrigin(hit);
++        if (dot(hit.geometric,aim.direction)<0) aim.origin = 2*hit.position-aim.origin;
++        float3 tint;
++        bool lit = SunVisible(hit,disk,scatter,tint,true);
++        if (lit && !DirectContact(hit,aim.direction,aim.distance,jitter,false))
++        {
++            signal.sun = ambientAxes[2].w ? tint : Transmission(aim.origin,aim.direction,aim.distance,true);
++            if (moving)
++            {
++                signal.blocked.a = float(MovingBlock(aim,PrimaryInstanceMask) ||
++                    DirectContact(hit,aim.direction,aim.distance,jitter,true));
++                if (!signal.blocked.a) signal.sun *= Transmission(aim.origin,aim.direction,aim.distance,false,true);
++            }
++        }
++        else signal.sun = 0;
++    }
++    return signal;
++}
++
++[numthreads(8,8,1)]
++void DirectVisibilityCS(uint3 id : SV_DispatchThreadID)
++{
++    uint2 p = id.xy;
++    if (any(p>=uint2(settings.zw))) return;
++    uint address = LightAddress(p);
++    RawLighting raw = RawLight[address];
++    uint4 data = 0;
++    [branch] if ((raw.flags & RtShadow) && !(DirectBases[address].w>>31) && TracePosition(p,RtShadow,2))
++    {
++        float intensity;
++        DirectSignal value = TraceDirect(p,raw,intensity);
++        data = uint4(EncodeDirect(value),65536u | f32tof16(min(intensity,65504.0)));
++    }
++    DirectScratch[address] = data;
++}
++
++float LampAgreement(float a, float b)
++{
++    return (min(a,b)+.001)/(max(a,b)+.001);
++}
++
++float DirectWeight(float age, float limit)
++{
++    float w = min(age,limit-1)*rtFilters[0].y;
++    return min(1-rcp(limit),w/max(1e-6,1-rtFilters[0].y+w));
++}
++
++uint ShadowOwner(uint instance)
++{
++    uint2 key = Instances[instance].owner.xy;
++    uint hash = key.x*0x85ebca6bu ^ key.y*0xc2b2ae35u;
++    return (hash ^ (hash>>16)) & 1023u;
++}
++
++float DirectAge(ShadowHistory h) { return float((h.meta>>16)&63u); }
++float DirectDepth(ShadowHistory h) { return f16tof32(h.guide & 65535u); }
++float DirectIntensity(ShadowHistory h) { return f16tof32(h.meta & 65535u); }
++float3 DirectNormal(ShadowHistory h) { return UnpackLightNormal(h.guide>>16,7); }
++
++float LoadDirectHistory(uint2 p, RawLighting raw, uint owner, float3 normal, float intensity, out DirectSignal value)
++{
++    value = (DirectSignal)0;
++    float z = f16tof32(raw.depths>>16);
++    if (z<=0 || LightingOption(1u|DirectCold) || !HistoryLimits().x || rtFilters[0].y<=0) return 0;
++    float2 motion = UnpackLightPair(raw.velocity);
++    bool stationary = !(raw.flags & (1u<<30)) && dot(motion,motion)<1e-4;
++    float2 position = p+(stationary ? float2(0,0) : motion+historyOffset.xy);
++    if (any(position< -1.0) || any(position>=settings.zw)) return 0;
++    int2 base = int2(floor(position));
++    float2 f = frac(position);
++    float sum = 0, age = 0;
++    [unroll] for (int j=0;j<4;++j)
++    {
++        int2 delta = int2(j&1,j>>1);
++        int2 q = base+delta;
++        if (any(q<0) || any(q>=int2(settings.zw))) continue;
++        ShadowHistory old = ShadowPast[LightAddress(q)];
++        if (!(old.guide>>31) || DirectAge(old)<=0 || (old.meta>>22)!=owner || ((old.guide^raw.flags)&(1u<<30))) continue;
++        float dz = abs(DirectDepth(old)-z)/max(.0001,2.0/70+rtFilters[0].z*z);
++        float agreement = LampAgreement(intensity,DirectIntensity(old));
++        if (dz>=1 || dot(normal,DirectNormal(old))<rtFilters[0].w || agreement<.5) continue;
++        float2 w = lerp(1-f,f,float2(delta));
++        float weight = w.x*w.y*(1-dz)*agreement;
++        DirectSignal tap = DecodeDirect(old.signals);
++        value.lamp += weight*tap.lamp;
++        value.sun += weight*tap.sun;
++        value.blocked += weight*tap.blocked;
++        age += weight*DirectAge(old);
++        sum += weight;
++    }
++    if (sum<=.001) return 0;
++    value.lamp /= sum;
++    value.sun /= sum;
++    value.blocked /= sum;
++    return age/sum;
++}
++
++[numthreads(8,8,1)]
++void TemporalDirectCS(uint3 id : SV_DispatchThreadID)
++{
++    uint2 p = id.xy;
++    if (any(p>=uint2(settings.zw))) return;
++    uint address = LightAddress(p);
++    RawLighting raw = RawLight[address];
++    ShadowHistory result = (ShadowHistory)0;
++    if (!(raw.flags & RtShadow) || (DirectBases[address].w>>31)) { ShadowNow[address]=result; return; }
++    uint details = DirectDetails(DirectBases[address]);
++    float3 normal = UnpackLightNormal(details,7);
++    uint instance = PrimaryInstance(address);
++    uint owner = ShadowOwner(instance);
++    float z = f16tof32(raw.depths & 65535u);
++    uint4 center = DirectScratch[address];
++    bool sampled = center.w!=0;
++    bool sparse = ((rtControl.y|rtControl.z)&RtShadow)!=0;
++    int reach = (ReconstructionModes().x==2 || sparse) ? 2 : 1;
++    float3 mean = 0, square = 0, sunMin = 1, sunMax = 0;
++    float4 blockedMean = 0, blockedSquare = 0;
++    float n = 0, best = 0;
++    // Gather across groups. Only a compatible sample of this placement
++    // may stand in for a missing checkerboard or quarter-rate ray.
++    [branch] if (!sampled || (HistoryLimits().x && rtFilters[0].y>0))
++    {
++        [loop] for (int y=-reach;y<=reach;++y)
++        [loop] for (int x=-reach;x<=reach;++x)
++        {
++            int2 q = int2(p)+int2(x,y);
++            if (any(q<0) || any(q>=int2(settings.zw))) continue;
++            uint index = LightAddress(q);
++            uint4 data = DirectScratch[index];
++            if (!data.w || PrimaryInstance(index)!=instance) continue;
++            float depth = f16tof32(RawLight[index].depths & 65535u);
++            float dz = abs(depth-z)/max(.0001,2.0/70+rtFilters[0].z*z);
++            if (dz>=1 || dot(normal,UnpackLightNormal(DirectDetails(DirectBases[index]),7))<rtFilters[0].w) continue;
++            DirectSignal tap = DecodeDirect(data.xyz);
++            mean += tap.lamp;
++            square += tap.lamp*tap.lamp;
++            sunMin = min(sunMin,tap.sun);
++            sunMax = max(sunMax,tap.sun);
++            blockedMean += tap.blocked;
++            blockedSquare += tap.blocked*tap.blocked;
++            n += 1;
++            float trust = (1-dz)/(1+x*x+y*y);
++            if (!sampled && trust>best) { best=trust; center=data; }
++        }
++    }
++    float intensity = f16tof32(center.w & 65535u);
++    DirectSignal value = DecodeDirect(center.xyz);
++    [branch] if (!center.w) value = TraceDirect(p,raw,intensity);
++    DirectSignal old;
++    float age = LoadDirectHistory(p,raw,owner,normal,intensity,old);
++    bool movingReceiver = (raw.flags & (1u<<30))!=0;
++    float cap = min(movingReceiver ? 6.0 : 32.0,max(2.0,float(HistoryLimits().x)));
++    [branch] if (age>0 && n>0)
++    {
++        mean /= n;
++        float3 spread = 2*sqrt(max(0,square/n-mean*mean));
++        float3 bounded = clamp(old.lamp,mean-spread,mean+spread);
++        float3 correction = saturate(abs(bounded-old.lamp)*(sparse ? 1 : 4));
++        bool changed = LightingOption(ChangeCasters);
++        float response = changed ? 1 : min(correction.x,min(correction.y,correction.z));
++        old.lamp = lerp(old.lamp,bounded,response);
++        old.sun = lerp(old.sun,clamp(old.sun,sunMin,sunMax),changed ? 1 : .25);
++        bool single = HistoryLimits().x==1;
++        float weight = single ? rtFilters[0].y : DirectWeight(age,cap);
++        value.lamp = lerp(value.lamp,old.lamp,weight);
++        value.sun = lerp(value.sun,old.sun,weight);
++        blockedMean /= n;
++        float4 error = 3*sqrt(max(0,blockedSquare/n-blockedMean*blockedMean)/n);
++        old.blocked = clamp(old.blocked,blockedMean-error,blockedMean+error);
++        value.blocked = lerp(value.blocked,old.blocked,single ? weight : DirectWeight(age,min(8.0,cap)));
++    }
++    result.signals = EncodeDirect(value);
++    result.guide = (raw.depths & 65535u) | ((details & 16383u)<<16) | (raw.flags & (1u<<30)) | (1u<<31);
++    uint frames = (uint)round(min(cap,age+1));
++    // In single-frame mode carry only fresh samples to the next frame.
++    if (!sampled && HistoryLimits().x==1) frames=0;
++    result.meta = f32tof16(min(intensity,65504.0)) | (frames<<16) | (owner<<22);
++    ShadowNow[address] = result;
++}
++
++float3 ShadowPosition(uint2 pixel, float depth)
++{
++    float3 dir = CameraRay(float2(pixel)+.5-temporal.xy);
++    return dir*(depth/max(.0001,dot(dir,forwardNear.xyz)));
++}
++
++uint3 FilterSource(uint address, uint stride)
++{
++    if (stride<=1) return ShadowNow[address].signals;
++    if (stride==4) return DirectScratch[address].xyz;
++    return ShadowPast[address].signals;
++}
++
++float3 VisibilityFalloff(float3 delta, float sigma)
++{
++    return exp2(-abs(delta)/sigma);
++}
++
++// Atrous visibility. Source and destination never alias. The current guide
++// stays immutable throughout, even when ping-ponging the signal planes.
++DirectSignal SmoothDirect(uint2 p, uint stride, ShadowHistory h)
++{
++    DirectSignal center = DecodeDirect(FilterSource(LightAddress(p),stride));
++    float age = max(1.0,DirectAge(h));
++    if (!stride || (stride>4 && age>=24)) return center;
++    float z = DirectDepth(h);
++    float3 n = DirectNormal(h);
++    float3 position = ShadowPosition(p,z);
++    float sigma = max(.02,.6*rsqrt(age*max(1.0,rtLamps.x)));
++    float planeWidth = max(.5/70,z*rtFilters[0].z*.5);
++    float3 lampWeight = 1, sunWeight = 1;
++    float4 blockWeight = 1;
++    DirectSignal result = center;
++    [loop] for (int y=-1;y<=1;++y)
++    [loop] for (int x=-1;x<=1;++x)
++    {
++        if (!x && !y) continue;
++        int2 q = int2(p)+int2(x,y)*int(stride);
++        if (any(q<0) || any(q>=int2(settings.zw))) continue;
++        uint address = LightAddress(q);
++        ShadowHistory other = (ShadowHistory)0;
++        other.guide = ShadowNow[address].guide;
++        other.meta = ShadowNow[address].meta;
++        if (!(other.guide>>31) || ((other.guide^h.guide)&(1u<<30))) continue;
++        float cosine = saturate(dot(n,DirectNormal(other)));
++        if (cosine<rtFilters[0].w) continue;
++        float3 displacement = ShadowPosition(q,DirectDepth(other))-position;
++        float plane = abs(dot(n,displacement))/planeWidth;
++        if (plane>4) continue;
++        float agreement = LampAgreement(DirectIntensity(h),DirectIntensity(other));
++        float edge = exp2(-plane)*pow(cosine,16);
++        float weight = (x && y ? .25 : .5)*rtFilters[0].x*lerp(1,edge,saturate(rtEdges.x));
++        DirectSignal tap = DecodeDirect(FilterSource(address,stride));
++        float3 local = weight*pow(agreement,4)*VisibilityFalloff(center.lamp-tap.lamp,sigma);
++        float3 solar = weight*VisibilityFalloff(center.sun-tap.sun,max(.02,sigma*sqrt(max(1.0,rtLamps.x))));
++        float4 moving = weight*float4(pow(agreement,4).xxx,1)*exp2(-abs(center.blocked-tap.blocked)*stride/.6);
++        result.lamp += local*tap.lamp;
++        result.sun += solar*tap.sun;
++        result.blocked += moving*tap.blocked;
++        lampWeight += local;
++        sunWeight += solar;
++        blockWeight += moving;
++    }
++    result.lamp /= lampWeight;
++    result.sun /= sunWeight;
++    result.blocked /= blockWeight;
++    return result;
++}
++
++[numthreads(8,8,1)]
++void FilterDirectLightCS(uint3 id : SV_DispatchThreadID)
++{
++    uint2 p = id.xy;
++    if (any(p>=uint2(settings.zw))) return;
++    uint index = LightAddress(p);
++    uint stride = bindBase; // SkinArgs is idle after geometry submission.
++    ShadowHistory h = (ShadowHistory)0;
++    h.guide = ShadowNow[index].guide;
++    h.meta = ShadowNow[index].meta;
++    if (!(h.guide>>31)) return;
++    DirectSignal signal = SmoothDirect(p,stride,h);
++    // Step one has consumed the blended signal before this restoration.
++    // Later passes only read the two immutable guide words of ShadowNow.
++    if (HistoryLimits().x==1 && (stride==0 || stride==2))
++        ShadowNow[index].signals = DirectScratch[index].xyz;
++    if (stride!=skinBase)
++    {
++        if (stride==2) DirectScratch[index] = uint4(EncodeDirect(signal),0);
++        else ShadowPast[index].signals = EncodeDirect(signal);
++        return;
++    }
++    uint4 bases = DirectBases[index];
++    float3 lamp = saturate(signal.lamp-signal.blocked.rgb);
++    float3 sun = signal.sun*(1-signal.blocked.a);
++    float3 diffuse = UnpackLightColor(bases.x,9)*lamp+UnpackLightColor(bases.y,9)*sun;
++    float3 specular = UnpackLightColor(bases.z,5)*lamp+UnpackLightColor(bases.w,5)*sun;
++    RawLighting raw = RawLight[index];
++    float3 albedo = max(.2,LightAlbedo(raw));
++    float3 negative = UnpackLightColor(raw.directColor,9)*albedo;
++    specular = max(0,specular-max(0,negative-diffuse));
++    diffuse = max(0,diffuse-negative);
++    float skin = (raw.flags & (1u<<29)) ? float((DirectDetails(bases)>>15)&255u)/255 : 1;
++    RawLight[index].fixedColor = PackLightColor(UnpackLightColor(raw.fixedColor,9)+specular+diffuse*(1-skin),9);
++    RawLight[index].directColor = PackLightColor(diffuse*skin/albedo,9);
++}

@@ -1,0 +1,1008 @@
+diff --git a/shaders/Illumination.hlsli b/shaders/Illumination.hlsli
+--- a/shaders/Illumination.hlsli
++++ b/shaders/Illumination.hlsli
+@@ -51,7 +51,7 @@
+            TracePosition(pixel, RtAO, 0u) | TracePosition(pixel, RtReflection, 1u);
+ }
+ 
+-// A 40-byte input and two 20-byte histories per internal pixel. D3D12
++// A 44-byte input and two 28-byte histories per internal pixel. D3D12
+ // structured buffer views must use these strides even at odd resolutions.
+ struct RawLighting
+ {
+@@ -61,12 +61,18 @@
+     uint flags;        // valid:4, eligible:4, AO:8, specular distance[1..13], skin:1, moving:1, water:1
+     uint fixedColor, ambientColor, directColor, diffuseColor, reflectedColor;
+     uint albedo;       // Square-root RGB8 diffuse albedo and low half of GI distance.
++    uint guides;       // Actual diffuse ray:16, diffuse hit motion:4, reflection hit motion:6+6.
+ };
+ struct LightHistory
+ {
+-    uint4 signals;
+-    uint owner;        // Stable receiver fingerprint:24, reflected hit distance:8.
++    uint4 signals;   // View depth + oct normal, direct, GI, reflection (all RGB9E5).
++    uint owner;      // Placement fingerprint:24, roughness:7, water:1.
++    uint state;      // Four independent ages:20, AO:8, temporal reactive hint:4.
++    uint ranges;     // GI and reflection lengths, plus one glow flag.
+ };
++// Only AnalyzeLightCS writes this compact grid. The two spatial passes
++// alternate the temporal buffers after reprojection finishes reading them.
++RWStructuredBuffer<uint4> ChangeTiles : register(u30);
+ RWStructuredBuffer<RawLighting> RawLight : register(u8);
+ RWStructuredBuffer<LightHistory> PriorLight : register(u9);
+ RWStructuredBuffer<LightHistory> NextLight : register(u10);
+@@ -100,6 +106,46 @@
+     return q.x | (q.y << bits);
+ }
+ 
++// Motion here is solely from the intersected object. Camera motion and
++// motion of the receiver are applied separately during reprojection.
++// w marks missing prior geometry so an invalid hit cannot look static.
++float4 SecondaryMotion(float3 previous, float3 current, float pathLength, uint pose)
++{
++    if (rtControl.w&1u) return 0;
++    if (!pose) return float4(0,0,0,1);
++    float3 delta = previous-current;
++    if (dot(delta,delta)<=max(1e-8,pathLength*pathLength*1e-12)) return 0;
++    return float4(delta,0);
++}
++
++uint DiffuseGuide(float3 ray, float4 motion, float pathLength)
++{
++    // GI can change even when an occluder moves along the view axis.
++    float footprint = max(1e-6,2*rightTan.w*pathLength/settings.w);
++    float displacement = motion.w ? 1 : saturate(.25*length(motion.xyz)/footprint);
++    return PackLightNormal(ray,8) | (uint(round(15*displacement))<<16);
++}
++
++// Logarithmic signed six-bit components give subpixel precision at small
++// offsets. The reserved -32 code rejects missing history and large jumps.
++static const uint InvalidReflectionMotion = 32u<<20;
++uint ReflectionGuide(float4 motion, float3 receiver, float3 view, float3 normal, float distance)
++{
++    if (motion.w) return InvalidReflectionMotion;
++    if (!any(motion.xyz) || distance<=0) return 0;
++    float3 image = receiver-lastEye.xyz-view*distance;
++    float3 prior = image+reflect(motion.xyz,normal);
++    float2 z = float2(dot(image,lastForward.xyz),dot(prior,lastForward.xyz));
++    if (any(z<=.0001)) return InvalidReflectionMotion;
++    float3 delta = prior/z.y-image/z.x;
++    float2 shift = float2(dot(delta,lastRight.xyz)/max(.0001,lastUp.w),dot(delta,lastUp.xyz));
++    shift *= settings.zw*float2(.5,-.5)/max(.0001,lastRight.w);
++    int2 code = int2(round(sign(shift)*4*log2(1+abs(shift))));
++    if (any(abs(code)>31)) return InvalidReflectionMotion;
++    uint2 packed = uint2(code)&63u;
++    return (packed.x<<20)|(packed.y<<26);
++}
++
+ float3 UnpackLightNormal(uint packed, uint bits)
+ {
+     uint mask = (1u << bits) - 1u;
+@@ -109,8 +155,7 @@
+     return normalize(n);
+ }
+ 
+-// RGB9E5 for raw signals. History uses a shorter mantissa, leaving the
+-// high nine bits of each color word for guide data and four independent ages.
++// Keep the full RGB9E5 range and precision across both recurrent passes.
+ uint PackLightColor(float3 rgb, uint bits)
+ {
+     rgb = clamp(rgb, 0.0, 65408.0);
+@@ -201,7 +246,7 @@
+                    float priorViewDepth, float3 normal, float2 motion, float3 fixedRGB,
+                    float3 ambientRGB, float3 directRGB, float3 giRGB, float aoVisibility,
+                    float3 reflectionRGB, float roughness, bool water, bool skin = false, bool moving = false,
+-                   float3 diffuseAlbedo = 1.0, float guideDistance = 0.0, float specDistance = 0.0)
++                   float3 diffuseAlbedo = 1.0, float guideDistance = 0.0, float specDistance = 0.0, uint guides = 0u)
+ {
+     RawLighting sample;
+     sample.depths = PackLightPair(max(float2(viewDepth, priorViewDepth), 0.0));
+@@ -212,6 +257,7 @@
+     uint3 base = uint3(round(sqrt(saturate(diffuseAlbedo)) * 255));
+     sample.albedo = base.r | (base.g << 8) | (base.b << 16) | (distanceBits << 24);
+     sample.velocity = PackLightPair(motion);
++    sample.guides = guides;
+     sample.flags = (validMask & eligibleMask & 15u) | ((eligibleMask & 15u) << 4) |
+         ((uint)round(saturate(aoVisibility) * 255) << 8) | ((specBits & 0x3ffeu) << 15) |
+         (uint(skin) << 29) | (uint(moving) << 30) | (uint(water) << 31);
+diff --git a/shaders/Reconstruct.hlsl b/shaders/Reconstruct.hlsl
+--- a/shaders/Reconstruct.hlsl
++++ b/shaders/Reconstruct.hlsl
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: MIT
+-// Included by World.hlsl. Resolve all four signals in one dispatch at
+-// internal resolution. Only real source frames write this history.
++// Included by World.hlsl. Analyze changing illumination, reproject, then
++// filter twice at internal resolution. Only source frames write history.
+ 
+ RWTexture2D<float> GiDepth : register(u11);
+ RWTexture2D<float4> GiMotion : register(u12);
+@@ -150,25 +150,45 @@
+     return s;
+ }
+ 
+-// The age tuple has 33 * 33 * 33 * 17 possible values, fitting 20 bits.
+-// Use the high bytes of Y/Z, the positive depth sign and three spare
+-// bits alongside the 7-bit oct coordinates and 6-bit AO. RGB stays 6:6:6:5.
+-uint4 SaveLighting(RawLighting raw, float3 normal, LightSignals s, uint4 ages)
++// 33 * 33 * 33 * 17 combinations require 20 bits. Age zero is a
++// missing observation, independent of stored radiance or visibility.
++uint HistoryState(float visibility, uint4 ages, float glint)
+ {
+-    uint rough = (raw.orientation >> 21) & 7u;
+     uint age = ages.x + 33u * (ages.y + 33u * (ages.z + 33u * ages.w));
+-    return uint4((raw.depths & 32767u) | (PackLightNormal(normal, 7) << 15) | ((age >> 17) << 29),
+-        PackLightColor(s.direct, 6) | ((age & 255u) << 23) | (raw.flags & 0x80000000u),
+-        PackLightColor(s.gi, 6) | (((age >> 8) & 511u) << 23),
+-        PackLightColor(s.reflection, 6) | ((uint)round(saturate(s.visibility) * 63) << 23) | (rough << 29));
++    return age | (uint(round(saturate(visibility)*255)) << 20) | (uint(round(saturate(glint)*15)) << 28);
+ }
+ 
+-uint4 HistoryAges(uint4 packed)
++uint4 HistoryAges(uint state)
+ {
+-    uint age = ((packed.y >> 23) & 255u) | ((packed.z >> 23) << 8) | ((packed.x >> 29) << 17);
++    uint age = state & 0xfffffu;
+     return uint4(age % 33u, (age / 33u) % 33u, (age / 1089u) % 33u, age / 35937u);
+ }
+ 
++float HistoryAO(uint state) { return ((state >> 20) & 255u)/255.0; }
++float HistoryGlossGap(uint a, uint b) { return abs(float((a >> 24) & 127u) - float((b >> 24) & 127u))/127.0; }
++
++LightSignals ReadSignals(LightHistory h)
++{
++    LightSignals s;
++    s.direct = UnpackLightColor(h.signals.y,9);
++    s.gi = UnpackLightColor(h.signals.z,9);
++    s.visibility = HistoryAO(h.state);
++    s.reflection = UnpackLightColor(h.signals.w,9);
++    return s;
++}
++
++uint4 EncodeSignals(uint guide, LightSignals s)
++{
++    return uint4(guide,PackLightColor(s.direct,9),PackLightColor(s.gi,9),PackLightColor(s.reflection,9));
++}
++
++uint4 SignalCapacity(uint flags)
++{
++    uint4 cap = min(HistoryLimits(),uint4(32,32,32,(flags & 0x80000000u) ? 2 : 16));
++    if (flags & 0x40000000u) cap = min(cap,uint4(6,2,2,2));
++    return cap;
++}
++
+ float4 GuideWeights(float viewZ, float tapZ, float alignment, float glossGap, bool moving = false)
+ {
+     float4 depthRange, normalLimit;
+@@ -217,20 +237,31 @@
+     uint4 packed = prior.signals;
+     if ((prior.owner & PrimaryInstanceMask) != owner) return 0;
+     float tapZ = f16tof32(packed.x & 32767u);
+-    if (tapZ <= 0 || ((raw.flags ^ packed.y) & 0x80000000u)) return 0;
+-    float rough = ((packed.w >> 29) + .5) * .125;
+-    float glossGap = max(0.0, abs(LightRoughness(raw) - rough) - .0625);
+-    float alignment = dot(normal, UnpackLightNormal(packed.x >> 15, 7));
++    if (tapZ <= 0 || ((raw.flags ^ prior.owner) & 0x80000000u)) return 0;
++    float rough = ((prior.owner >> 24) & 127u) / 127.0;
++    float glossGap = max(0.0, abs(LightRoughness(raw) - rough) - .004);
++    float alignment = dot(normal, UnpackLightNormal(packed.x >> 16, 8));
+     float4 support = GuideWeights(priorZ, tapZ, alignment, glossGap, (raw.flags & 0x40000000u) != 0);
+     if (raw.flags & RtReflection)
+     {
+-        uint code = prior.owner >> 24;
+-        uint oldHit = code ? (code << 7) + 64u : 0u;
++        uint oldHit = prior.ranges >> 16;
+         support.w *= HitSupport(ReflectionBits(raw),oldHit,ReflectionLobe(LightRoughness(raw)));
+     }
+     return support;
+ }
+ 
++float DiffuseMotion(RawLighting raw)
++{
++    return ((raw.guides>>16)&15u)/15.0;
++}
++
++float2 ReflectionMotion(RawLighting raw)
++{
++    uint2 packed = uint2(raw.guides>>20,raw.guides>>26)&63u;
++    int2 code = int2((packed+32u)&63u)-32;
++    return sign(float2(code))*(exp2(abs(float2(code))*.25)-1);
++}
++
+ // Subtract the previous projection of the surface from that of the
+ // virtual image. This preserves the object's motion and cancels rotation.
+ float2 ReflectionSlide(uint2 pixel, RawLighting raw)
+@@ -263,7 +294,16 @@
+     // fixed for static receivers. Moving surfaces still use reprojection.
+     bool stationary = !(raw.flags & 0x40000000u) && dot(motion,motion) < 1e-4;
+     float2 source = float2(pixel) + .5 + (stationary ? float2(0,0) : motion + historyOffset.xy);
+-    uint4 caps = HistoryLimits() * uint4(SignalLanes(raw.flags >> 4));
++    uint4 caps = SignalCapacity(raw.flags) * uint4(SignalLanes(raw.flags >> 4));
++    if (rtControl.w & FilterDirect) caps.x = 0;
++    float passing = DiffuseMotion(raw);
++    if (passing>0)
++    {
++        if (raw.flags & RtGI) caps.y = min(caps.y,2u);
++        if ((raw.flags & RtAO) && ((raw.flags>>8)&255u)<255u) caps.z = min(caps.z,2u);
++    }
++    if ((raw.guides>>20)==(InvalidReflectionMotion>>20)) caps.w = 0;
++    caps *= uint4(float4(rtFilters[0].y,rtFilters[1].y,rtFilters[2].y,rtFilters[3].y)>0);
+     if ((rtControl.w & 1u) || !any(caps) || priorZ <= 0 || any(source < 0) || any(source >= settings.zw))
+         return 0;
+ 
+@@ -279,17 +319,17 @@
+         if (any(q < 0) || any(q >= int2(settings.zw))) continue;
+         LightHistory prior = PriorLight[LightAddress(uint2(q))];
+         uint4 packed = prior.signals;
+-        uint4 age = HistoryAges(packed);
++        uint4 age = HistoryAges(prior.state);
+         float4 w = HistorySupport(prior,raw,priorZ,normal,owner) * float4(age > 0);
+         if (gather)
+         {
+             float2 d = saturate(1-abs(source-.5-float2(q)));
+             w *= lerp(float(all(q == int2(source))),d.x*d.y,recurrent);
+         }
+-        old.direct += w.x * UnpackLightColor(packed.y, 6);
+-        old.gi += w.y * UnpackLightColor(packed.z, 6);
+-        old.visibility += w.z * (((packed.w >> 23) & 63u) / 63.0);
+-        old.reflection += w.w * UnpackLightColor(packed.w, 6);
++        old.direct += w.x * UnpackLightColor(packed.y, 9);
++        old.gi += w.y * UnpackLightColor(packed.z, 9);
++        old.visibility += w.z * HistoryAO(prior.state);
++        old.reflection += w.w * UnpackLightColor(packed.w, 9);
+         ageSum += w * float4(age);
+         support += w;
+     }
+@@ -301,29 +341,35 @@
+     ages = uint4(round(ageSum / divisor));
+     [branch] if ((raw.flags & RtReflection) && caps.w && rtFilters[3].y > 0)
+     {
+-        float2 slide = ReflectionSlide(pixel, raw);
+-        float2 target = source + slide;
++        float2 hitMotion = ReflectionMotion(raw);
++        float2 slide = ReflectionSlide(pixel,raw)+hitMotion*(1-ReflectionLobe(LightRoughness(raw)));
++        float2 target = source+slide;
++        // A moving reflected object must not fall back to a stationary
++        // sample after leaving the frame or failing the guide checks.
++        if (any(floor(target)!=floor(source)) && any(hitMotion)) support.w = 0;
+         [branch] if (all(target >= 0) && all(target < settings.zw) && any(floor(target) != floor(source)))
+         {
+             LightHistory alternate = PriorLight[LightAddress(uint2(target))];
+             float agreement = HistorySupport(alternate,raw,priorZ,normal,owner).w;
+-            uint age = HistoryAges(alternate.signals).w;
++            uint age = HistoryAges(alternate.state).w;
+             if (agreement > .5 && age)
+             {
+-                old.reflection = UnpackLightColor(alternate.signals.w, 6);
++                old.reflection = UnpackLightColor(alternate.signals.w, 9);
+                 ages.w = age;
+                 support.w = agreement;
+             }
+         }
+         support.w /= 1 + .2 * length(slide);
+     }
++    if (raw.flags & RtGI) support.y *= 1-passing;
++    if ((raw.flags & RtAO) && ((raw.flags>>8)&255u)<255u) support.z *= 1-passing;
+     if (raw.flags & 0x40000000u) caps = min(caps, uint4(6,2,2,2));
+     else if (dot(motion,motion) > 1) caps.x = min(caps.x,6u);
+     // A hole has no current measurement to constrain the old value.
+     ages = min(ages,caps) * uint4(support > lerp(.5, 0.0, fresh));
+     float4 weight = saturate(float4(rtFilters[0].y, rtFilters[1].y, rtFilters[2].y, rtFilters[3].y));
+-    float4 mass = weight * float4(ages);
+-    return min(.95, mass / max(1e-5, 1.0 - weight + mass)) * smoothstep(0.0, .5, support);
++    float4 mass = weight * min(float4(ages),max(1.0,float4(caps)-1));
++    return min(.99, mass / max(1e-5, 1.0 - weight + mass)) * smoothstep(0.0, .5, support);
+ }
+ 
+ // Reconstruct view-space offsets using linear depth, never depth-buffer
+@@ -364,36 +410,197 @@
+ groupshared RawLighting Neighborhood[14 * 14];
+ groupshared uint ReceiverKey[14 * 14]; // DXR instance:24, metallic:8
+ 
+-// Evaluate the change on paired radiance observations only. Never count
+-// checkerboard holes, newly revealed surfaces or missing history as black.
+-// Variance of the differences distinguishes a room-wide change in light
+-// from an occasional high energy bounce. Each group covers an 8x8 tile.
+-groupshared float4 GiMoments[64];
+-float TileLightChange(uint lane, RawLighting raw, float3 previous, float reuse)
++// Two temporal pages, each with change statistics and radiance flow.
++// All reductions include the padding lanes on odd-sized render targets.
++static const uint ChangeSide = 16;
++static const float3 LightLuma = float3(.2126,.7152,.0722);
++uint2 TileExtent() { return (uint2(settings.zw)+ChangeSide-1)/ChangeSide; }
++uint TileBase(uint2 tile, uint phase)
+ {
+-    float3 luma = float3(.2126,.7152,.0722);
+-    float now = dot(UnpackLightColor(raw.diffuseColor,9),luma);
+-    float before = dot(previous,luma);
+-    float delta = now-before;
+-    GiMoments[lane] = (raw.flags & RtGI) && reuse > 0 ? float4(now,before,delta*delta,1) : 0;
++    uint2 size = TileExtent();
++    return 2u*((tile.y+(phase&1u)*size.y)*size.x+tile.x);
++}
++bool TrackGI()
++{
++    return (rtControl.w & 4u) && ((uint)guideSize.w & 6u)==6u &&
++           rtParams.x>0 && ReconstructionModes().y!=0;
++}
++
++struct TileSums
++{
++    float4 paired;   // current, previous, squared difference and paired count
++    float4 flow;     // luminance-weighted direction and energy
++    float4 spread;   // rare irradiance and live count
++};
++
++groupshared TileSums ChangeSums[256];
++groupshared uint ChangeSource;
++
++[numthreads(16,16,1)]
++void AnalyzeLightCS(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
++{
++    if (!TrackGI()) return;
++    uint2 pixel = id.xy;
++    TileSums value = (TileSums)0;
++    float3 bounce = 0;
++    float passing = 0;
++    if (!lane) ChangeSource = 0xffffffffu;
+     GroupMemoryBarrierWithGroupSync();
+-    if (lane < 8)
++    if (all(pixel<uint2(settings.zw)))
+     {
+-        float4 column = GiMoments[lane];
+-        [unroll] for (uint y=1; y<8; ++y) column += GiMoments[lane+8*y];
+-        GiMoments[lane] = column;
++        uint address = LightAddress(pixel);
++        RawLighting raw = RawLight[address];
++        if (raw.flags & RtGI)
++        {
++            bounce = UnpackLightColor(raw.diffuseColor,9);
++            float now = dot(bounce,LightLuma);
++            float3 normal = UnpackLightNormal(raw.orientation,8);
++            float3 direction = UnpackLightNormal(raw.guides,8);
++            passing = DiffuseMotion(raw);
++            value.flow = float4(direction,1)*now;
++            value.spread.w = 1;
++            float priorZ = f16tof32(raw.depths>>16);
++            float2 motion = UnpackLightPair(raw.velocity);
++            float2 source = float2(pixel)+.5+motion+historyOffset.xy;
++            if (!(rtControl.w&1u) && priorZ>0 && all(source>=0) && all(source<settings.zw))
++            {
++                LightHistory h = PriorLight[LightAddress(uint2(source))];
++                uint owner = ReceiverFingerprint(PrimaryInstance(address)|(PrimaryGrid[address].baseMetal&0xff000000u),raw.flags);
++                if (HistoryAges(h.state).y && HistorySupport(h,raw,priorZ,normal,owner).y>0)
++                {
++                    float before = dot(UnpackLightColor(h.signals.z,9),LightLuma);
++                    value.paired = float4(now,before,(now-before)*(now-before),1);
++                    float2 offset = float2(pixel%ChangeSide)-7.5;
++                    uint ranking = uint(dot(offset,offset)*2);
++                    uint sourceTile = TileBase(uint2(source)/ChangeSide,rtControl.x^1u);
++                    InterlockedMin(ChangeSource,(ranking<<24)|sourceTile);
++                    if (raw.flags & 0x40000000u) passing = max(passing,smoothstep(.5,2,length(motion)));
++                }
++            }
++        }
+     }
++    ChangeSums[lane] = value;
+     GroupMemoryBarrierWithGroupSync();
+-    float4 sums = 0;
+-    [unroll] for (uint x=0; x<8; ++x) sums += GiMoments[x];
+-    if (sums.w < 3) return 0;
+-    float diff = sums.x-sums.y;
+-    float spread = sqrt(max(1e-8,sums.z-diff*diff/sums.w));
+-    float ratio = (sums.x+.01*sums.w)/(sums.y+.01*sums.w);
++    // Reduce first along columns, then across the row. Preserve all lanes
++    // for the second reduction once a robust outlier threshold is known.
++    if (lane<16)
++    {
++        TileSums s = ChangeSums[lane];
++        [unroll] for (uint j=1; j<16; ++j)
++        {
++            TileSums t = ChangeSums[lane+16*j];
++            s.paired += t.paired;
++            s.flow += t.flow;
++            s.spread.w += t.spread.w;
++        }
++        ChangeSums[lane] = s;
++    }
++    GroupMemoryBarrierWithGroupSync();
++    if (!lane)
++    {
++        TileSums s = ChangeSums[0];
++        [unroll] for (uint j=1; j<16; ++j)
++        {
++            s.paired += ChangeSums[j].paired;
++            s.flow += ChangeSums[j].flow;
++            s.spread.w += ChangeSums[j].spread.w;
++        }
++        ChangeSums[0] = s;
++    }
++    GroupMemoryBarrierWithGroupSync();
++    TileSums tile = ChangeSums[0];
++    float mean = tile.flow.w/max(tile.spread.w,1);
++    float4 isolated = float4(bounce*saturate(1-16*max(.0001,mean)/max(.0001,value.flow.w)),passing);
++    GroupMemoryBarrierWithGroupSync();
++    ChangeSums[lane].spread = isolated;
++    GroupMemoryBarrierWithGroupSync();
++    if (lane<16)
++    {
++        [unroll] for (uint y=1; y<16; ++y)
++        {
++            float4 t = ChangeSums[lane+16*y].spread;
++            isolated.xyz += t.xyz;
++            isolated.w = max(isolated.w,t.w);
++        }
++        ChangeSums[lane].spread = isolated;
++    }
++    GroupMemoryBarrierWithGroupSync();
++    if (lane) return;
++    [unroll] for (uint x=1; x<16; ++x)
++    {
++        isolated.xyz += ChangeSums[x].spread.xyz;
++        isolated.w = max(isolated.w,ChangeSums[x].spread.w);
++    }
++    float4 paired = tile.paired;
++    float difference = paired.x-paired.y;
++    float variance = max(0,paired.z-difference*difference/max(1,paired.w));
++    float4 stats = float4(paired.xy,variance,isolated.w);
++    float3 flow = tile.flow.xyz/max(.0001,tile.flow.w);
++    float3 spill = isolated.xyz/max(1,tile.spread.w);
++    float age = 1;
++    if (ChangeSource!=0xffffffffu && paired.w>=3)
++    {
++        uint last = ChangeSource&0xffffffu;
++        float4 prior = asfloat(ChangeTiles[last]);
++        uint4 saved = ChangeTiles[last+1];
++        float ratio = (paired.x+.001)/(paired.y+.001);
++        float stable = 1-smoothstep(.15,.55,abs(1-ratio));
++        age += min(31.0,asfloat(saved.w))*stable;
++        float priorWeight = min(.85,1-rcp(age));
++        float3 oldFlow = float3(UnpackLightPair(saved.x),UnpackLightPair(saved.y).x);
++        flow = lerp(flow,oldFlow,priorWeight);
++        spill = lerp(spill,UnpackLightColor(saved.z,9),priorWeight);
++        stats.xyz = lerp(prior.xyz,stats.xyz,.35);
++        stats.w = max(stats.w,.7*prior.w);
++    }
++    uint dst = TileBase(group.xy,rtControl.x);
++    ChangeTiles[dst] = asuint(stats);
++    ChangeTiles[dst+1] = uint4(PackLightPair(flow.xy),PackLightPair(float2(flow.z,mean)),PackLightColor(spill,9),asuint(age));
++}
++
++float2 ChangeOfLight(uint2 pixel)
++{
++    float3 moments = 0;
++    float passing = 0;
++    int2 middle = int2(pixel/ChangeSide);
++    [unroll] for (int i=0;i<9;++i)
++    {
++        int2 t = middle+int2(i%3-1,i/3-1);
++        if (any(t<0) || any(t>=int2(TileExtent()))) continue;
++        float4 s = asfloat(ChangeTiles[TileBase(uint2(t),rtControl.x)]);
++        moments += s.xyz;
++        passing = max(passing,s.w);
++    }
++    float ratio = (moments.x+.001)/(moments.y+.001);
+     float magnitude = max(smoothstep(1.1,1.4,ratio),1-smoothstep(.7,.9,ratio));
+-    return magnitude*smoothstep(2.0,4.0,abs(diff)/spread);
++    float certainty = abs(moments.x-moments.y)*rsqrt(max(1e-8,moments.z));
++    return float2(magnitude*smoothstep(2.0,4.0,certainty),passing);
+ }
+ 
++float4 LocalFlow(uint2 pixel)
++{
++    float2 at = (float2(pixel)+.5)/ChangeSide-.5;
++    float3 mean = 0;
++    [unroll] for (uint i=0;i<4;++i)
++    {
++        int2 offset = int2(i&1,i>>1);
++        int2 t = clamp(int2(floor(at))+offset,0,int2(TileExtent())-1);
++        uint4 data = ChangeTiles[TileBase(uint2(t),rtControl.x)+1];
++        float2 blend = 1-abs(frac(at)-float2(offset));
++        mean += float3(UnpackLightPair(data.x),UnpackLightPair(data.y).x)*(blend.x*blend.y);
++    }
++    float focus = length(mean);
++    return float4(mean/max(focus,1e-6),saturate(focus));
++}
++
++float FacingFlow(float4 flow,float3 normal)
++{
++    float toward = saturate(.5+.5*dot(flow.xyz,normal));
++    float spread = 1-flow.w;
++    float lobe = 2*(1+flow.w)*toward*(spread*(1-2*flow.w)+flow.w*toward*(4*spread+(2*flow.w-1)*toward));
++    return max(.05,lerp(lobe,1,spread/(1+flow.w)));
++}
++
+ // Integral outside a disc for the normalized Burley kernel. Each ring
+ // receives exactly its share of the energy beyond the centre pixel.
+ float3 SkinTail(float radius, float3 lengthScale, bool burley)
+@@ -544,26 +751,21 @@
+     LightSignals old;
+     uint4 ages;
+     float4 reuse = ReuseLighting(pixel, raw, normal, present, owner, old, ages);
+-    // Keep out-of-bounds lanes alive until the last group barrier.
+-    if (modes.y && ((uint)guideSize.w & 4u) && !(rtControl.w & 1u))
++    if (any(pixel >= uint2(settings.zw))) return;
++    if (TrackGI() && (raw.flags & (RtGI<<4)) && reuse.y>0)
+     {
+-        float change = TileLightChange(lane,raw,old.gi,reuse.y);
++        float2 delta = ChangeOfLight(pixel);
++        float change = max(delta.x,.6*delta.y);
+         reuse.y *= 1-change;
+         ages.y = uint(round(ages.y*(1-change)));
+     }
+-    if (any(pixel >= uint2(settings.zw))) return;
+     uint address = LightAddress(pixel);
+     if (rtCache.x) PublishRadiance(address);
+-    float3 fixedRGB = UnpackLightColor(raw.fixedColor, 9);
+-    float3 ambientRGB = UnpackLightColor(raw.ambientColor, 9);
+     float viewZ = f16tof32(raw.depths & 65535u);
+     uint eligible = (raw.flags >> 4) & 15u;
+     if (viewZ <= 0 || !eligible)
+     {
+         NextLight[address] = (LightHistory)0;
+-        float3 fallback = lightColor.w>=ViewGI ? (lightColor.w==ViewVisibility ? 1.0 : 0.0) :
+-                          min(fixedRGB + ambientRGB, 65504.0);
+-        OutputColor[pixel] = float4(fallback, 1);
+         return;
+     }
+ 
+@@ -576,19 +778,16 @@
+     // Sparse visibility is already shared in the ray pass. A weighted
+     // lamp estimate needs spatial support before history rejection.
+     bool sampledLamp = (rtControl.w & 32768u) && SampleOneLamp() && ambient.w > 0;
+-    if (skin || !(rtControl.w & 32768u) || !modes.x) neighbors &= ~RtShadow;
+-    float3 providerGi = 0;
+-    bool regenerated = false;
+-    float coverage = 0;
+-    [branch] if ((rtControl.w & 2048u) && (eligible & RtGI))
++    if (skin || !(rtControl.w & 32768u) || !modes.x || (rtControl.w & FilterDirect)) neighbors &= ~RtShadow;
++    if (TrackGI() && (raw.flags & RtGI))
+     {
+-        regenerated = FilteredGi(pixel, raw, viewZ, normal, providerGi);
+-        coverage = regenerated ? GiCoverage(pixel) : 0;
+-        if (coverage >= 1.0)
+-        {
+-            present.y = 0;
+-            neighbors &= ~RtGI;
+-        }
++        uint4 flow = ChangeTiles[TileBase(pixel/ChangeSide,rtControl.x)+1];
++        float mean = UnpackLightPair(flow.y).y;
++        float energy = dot(local.gi,LightLuma);
++        float portion = saturate(16*max(.0001,mean)/max(.0001,energy));
++        float3 spread = UnpackLightColor(flow.z,9);
++        // Keep rare energy on receivers which actually measured the bounce.
++        local.gi = local.gi*portion + min(local.gi,spread);
+     }
+     if ((rtControl.w & 2u) && (eligible & RtAO))
+     {
+@@ -604,7 +803,7 @@
+     float lobe = ReflectionLobe(rough);
+     strengths.w *= lobe;
+     strengths *= float4(modes != 0u);
+-    float4 strength = lerp(1.0, max(0, strengths), present);
++    float4 strength = lerp(1.0, max(0, strengths)*float4(1,.125,.125,.125), present);
+     float4 gathered = 0;
+     LightSignals sum = (LightSignals)0;
+     // Track the two largest compatible reflection samples. A highlight
+@@ -616,13 +815,12 @@
+     float runnerUp = 0, peakWeight = present.w;
+     uint reflectedHit = ReflectionBits(raw);
+     float hitWeight = present.w;
++    uint giBits = ((raw.orientation>>16)&0x7f00u)|(raw.albedo>>24);
++    float giWeight = present.y;
+     float4 lower = lerp(65504.0,SignalPeaks(local),present), upper = SignalPeaks(local)*present;
+-    // Fuse the wide and compact kernels in the same tile. The radius is
+-    // chosen per lane, so a sparse AO setting cannot blur dense GI or
+-    // direct light. Native starts wide and tightens after convergence.
+-    uint4 settled = uint4(ages >= min(limits,4u)) * uint4(limits > 0u);
+-    settled.x = 0u;
+-    uint4 reach = 1u + uint4(modes == 2u) * (1u-settled);
++    // A compact compatible neighborhood supplies missing lanes and
++    // temporal bounds. The recurrent footprint runs in the next dispatch.
++    uint4 reach = 1u;
+     reach = max(reach, 1u + uint4(SignalLanes(rtControl.y)));
+     if (any(min(pixel, uint2(settings.zw) - 1u - pixel) == 0))
+         reach = max(reach, 3u * uint4(SignalLanes(rtControl.y & rtControl.z)));
+@@ -658,6 +856,11 @@
+                 reflectedHit = tapHit;
+                 hitWeight = w.w;
+             }
++            if (!present.y && w.y>giWeight)
++            {
++                giBits = ((tap.orientation>>16)&0x7f00u)|(tap.albedo>>24);
++                giWeight = w.y;
++            }
+             LightSignals input = RawSignals(tap);
+             float4 value = SignalPeaks(input);
+             lower = min(lower, lerp(65504.0,value,float4(w > 0)));
+@@ -689,6 +892,7 @@
+     float3 reflected = local.reflection * present.w + sum.reflection;
+     float peak = LightPeak(brightest);
+     float4 fresh = float4(total > 0);
++    bool glowSource = false;
+     if (limitHighlights && peak > 0)
+     {
+         // A second spatial sample or an accepted previous highlight can
+@@ -698,6 +902,7 @@
+         float floorValue = glow ? .25 : lerp(lerp(.5,2.0,metal),.05,lobe);
+         float ceiling = max(floorValue, (glow ? 4.0 : 6.0) * max(priorPeak, runnerUp));
+         float excess = max(0.0, peak - ceiling);
++        glowSource = glow && excess>0 && present.w && LightPeak(local.reflection)>=peak;
+         float halo = glow ? .125 * excess / (.125 + excess) : 0;
+         reflected = max(0.0, reflected - brightest * (peakWeight * (excess - halo) / peak));
+     }
+@@ -734,23 +939,323 @@
+     }
+     ages *= uint4(reuse > 0);
+     LightSignals lit = MixSignals(spatial, old, reuse);
+-    // A single history frame means the last spatial estimate, never an
+-    // exponential tail. Longer histories store the clamped running result.
+-    LightSignals saved = MixSignals(spatial, lit, float4(limits > 1u));
+-    // Water retains only the last spatial estimate plus the current one.
+-    if (water) saved.reflection = spatial.reflection;
+-    uint4 cap = min(limits, uint4(32,32,32,water ? 2 : 16));
+-    if (raw.flags & 0x40000000u) cap = min(cap,uint4(6,2,2,2));
+-    uint4 newAges = min(cap, ages + 1u) * uint4(fresh);
++    uint4 cap = max(1u,SignalCapacity(raw.flags));
++    uint4 newAges = min(cap,ages+1u)*uint4(fresh);
++    // Disabled histories still carry current validity through the spatial
++    // passes. ReuseLighting rejects those channels on the following frame.
++    uint roughCode = uint(round(saturate(rough)*127));
++    float specChange = abs(LightPeak(lit.reflection)-LightPeak(old.reflection));
++    float glint = fresh.w*saturate(specChange/(.1+LightPeak(lit.reflection)));
+     LightHistory next;
+-    next.signals = SaveLighting(raw, normal, saved, newAges);
+-    next.owner = owner | ((reflectedHit >> 7) << 24);
++    next.signals = EncodeSignals((raw.depths&65535u)|(raw.orientation<<16),lit);
++    next.owner = owner | (roughCode<<24) | (raw.flags&0x80000000u);
++    next.state = HistoryState(lit.visibility,newAges,glint);
++    next.ranges = giBits | (uint(glowSource)<<15) | (reflectedHit<<16);
+     NextLight[address] = next;
++}
+ 
+-    // Blend only after saving native history. Never feed an already temporal
+-    // provider estimate back into the native filter or black out a sparse hole.
+-    if (regenerated)
+-        lit.gi = lerp(lit.gi, providerGi, fresh.y || reuse.y ? coverage : 1.0);
++// The first spatial pass reads the temporal result and overwrites the
++// retired previous frame. Only the second pass publishes NextLight.
++LightHistory SpatialInput(uint address,bool last)
++{
++    if (last) return PriorLight[address];
++    return NextLight[address];
++}
++
++float3 SpatialRay(float2 pixel)
++{
++    float2 ndc = (pixel+.5-temporal.xy)/settings.zw*float2(2,-2)+float2(-1,1);
++    return forwardNear.xyz+rightTan.w*(ndc.x*upAspect.w*rightTan.xyz+ndc.y*upAspect.xyz);
++}
++
++// Estimate the geometric plane from the closer depth derivative on each
++// axis. Normal map detail should not turn a flat wall into a staircase.
++float3 PlaneTangent(uint2 p,int2 axis,float3 center,LightHistory h,bool last)
++{
++    float best = 1e30;
++    float3 tangent = 0;
++    [unroll] for (int signIndex=0;signIndex<2;++signIndex)
++    {
++        int side = signIndex ? 1 : -1;
++        int2 q = int2(p)+side*axis;
++        if (any(q<0) || any(q>=int2(settings.zw))) continue;
++        LightHistory other = SpatialInput(LightAddress(uint2(q)),last);
++        if ((h.owner^other.owner)&0x80ffffffu) continue;
++        float z = f16tof32(other.signals.x&65535u);
++        if (z<=0) continue;
++        float3 delta = SpatialRay(q)*z-center;
++        float score = dot(delta,delta);
++        if (score<best)
++        {
++            best = score;
++            tangent = side*delta;
++        }
++    }
++    return tangent;
++}
++
++uint SpatialBudget(uint age,uint limit,uint mode)
++{
++    uint taps = !age ? 16u : age<min(limit,4u) ? 12u : 8u;
++    return mode==1u ? taps/2u : taps;
++}
++
++static const int2 SpatialRing[8] = {
++    int2(1,0),int2(0,1),int2(-1,0),int2(0,-1),
++    int2(1,1),int2(-1,1),int2(-1,-1),int2(1,-1)
++};
++
++float SpatialAgreement(LightHistory tap,LightHistory h,float3 position,float3 plane,float z,
++                       float3 normal,int2 q,uint channel,out float3 otherNormal)
++{
++    otherNormal = 0;
++    if ((tap.owner^h.owner)&0x80ffffffu) return 0;
++    float depth = f16tof32(tap.signals.x&65535u);
++    if (depth<=0) return 0;
++    otherNormal = UnpackLightNormal(tap.signals.x>>16,8);
++    if (dot(normal,otherNormal)<rtFilters[channel].w) return 0;
++    float width = max(.5/70,.6*rtFilters[channel].z*z);
++    float away = abs(dot(SpatialRay(q)*depth-position,plane))/width;
++    if (away>=1) return 0;
++    return 1-rtEdges[channel]*away;
++}
++
++LightHistory SpatialFilter(uint2 p, RawLighting raw, bool last, out float3 halo)
++{
++    uint address = LightAddress(p);
++    LightHistory h = SpatialInput(address,last);
++    halo = 0;
++    float depth = f16tof32(h.signals.x&65535u);
++    if (depth<=0) return h;
++    uint4 modes = ReconstructionModes();
++    uint4 ages = HistoryAges(h.state);
++    uint4 cap = max(1u,SignalCapacity(raw.flags));
++    uint eligible = (raw.flags>>4)&15u;
++    uint4 active = uint4(SignalLanes(eligible))*uint4(modes>uint(last));
++    float3 scale = float3(rtFilters[1].x,rtFilters[2].x,rtFilters[3].x)*float3(active.yzw)*(last ? .6 : 1);
++    bool glow = last && (rtControl.w&16384u) && (eligible&RtReflection) && modes.w && rtFilters[3].x>0 &&
++                !(h.owner&0x80000000u);
++    if (!any(scale) && !glow) return h;
++
++    float3 normal = UnpackLightNormal(h.signals.x>>16,8);
++    float3 ray = SpatialRay(p);
++    float3 position = ray*depth;
++    float3 dx = PlaneTangent(p,int2(1,0),position,h,last);
++    float3 dy = PlaneTangent(p,int2(0,1),position,h,last);
++    float3 plane = SafeUnit(cross(dx,dy),normal);
++    if (dot(plane,normal)<0) plane = -plane;
++    if (dot(plane,normal)<.35) plane = normal;
++    float2 tilt = float2(dot(plane,rightTan.xyz),-dot(plane,upAspect.xyz));
++    float2 axis = length(tilt)>.01 ? normalize(tilt) : float2(1,0);
++    float flatten = 1-max(abs(dot(plane,normalize(ray))),.15);
++    LightSignals value = ReadSignals(h);
++    float footprint = max(1e-6,depth*2*rightTan.w/settings.w);
++    float2 ranges = UnpackLightPair(h.ranges&0x7fff7fffu);
++    float2 hit = float2(min(1024.0/70,ranges.x),value.visibility*rtParams.w);
++    float2 settled = saturate(float2(ages.yz)/min(float2(cap.yz),24));
++    float2 reach = lerp(.30,.05,settled)*hit/footprint;
++    float2 radius = min(lerp(30.0,6.0,sqrt(settled)),max(6.0,reach))*scale.xy;
++    float4 flow = 0;
++    if (radius.x>0 && TrackGI()) flow = LocalFlow(p);
++    float facing = FacingFlow(flow,normal);
++    uint2 budget = uint2(radius.x>0 ? SpatialBudget(ages.y,cap.y,modes.y) : 0,
++                         radius.y>0 ? SpatialBudget(ages.z,cap.z,modes.z) : 0);
++    if (all(budget>0) && budget.x==budget.y && abs(radius.x-radius.y)<.5)
++        radius = .5*(radius.x+radius.y);
++    float4 inputLight = float4(value.gi,value.visibility);
++    float2 total = float2(ages.yz);
++    float4 sum = inputLight*total.xxxy;
++    float2 ageSum = total*total;
++    float inverseHit = total.x/max(.001,ranges.x);
++    float2 spin;
++    float angle = 6.2831853*Hash2(float2(p)+float2(rtControl.x&4095u,last ? 59 : 17));
++    sincos(angle,spin.y,spin.x);
++    const float2 golden = float2(-.737368878,.675490294);
++    [loop] for (uint i=0;i<max(budget.x,budget.y);++i)
++    {
++        float2 area = (i+.5)/max(1.0,float2(budget));
++        spin = spin.x*golden+spin.y*float2(-golden.y,golden.x);
++        float2 direction = spin-axis*(dot(spin,axis)*flatten);
++        float2 distance = sqrt(area)*radius;
++        int2 a = int2(round(direction*distance.x));
++        int2 b = int2(round(direction*distance.y));
++        bool same = i<min(budget.x,budget.y) && all(a==b);
++        [loop] for (uint lane=0;lane<2;++lane)
++        {
++            if (i>=budget[lane] || (same && lane==1)) continue;
++            int2 offset = lane==0 ? a : b;
++            int2 q = int2(p)+offset;
++            if (!any(offset) || any(q<0) || any(q>=int2(settings.zw))) continue;
++            LightHistory tap = SpatialInput(LightAddress(uint2(q)),last);
++            float3 other = 0;
++            float2 weight = 0;
++            if (lane==0) weight.x = SpatialAgreement(tap,h,position,plane,depth,normal,q,1,other);
++            if (lane==1 || same)
++            {
++                float3 n;
++                weight.y = SpatialAgreement(tap,h,position,plane,depth,normal,q,2,n);
++                if (lane==1) other = n;
++            }
++            if (!any(weight)) continue;
++            float turn = facing/FacingFlow(flow,other);
++            float2 age = float2(HistoryAges(tap.state).yz);
++            float2 trust = weight*age*pow(saturate(dot(normal,other)),12)*exp(-1.5*area);
++            trust.x /= max(1,turn);
++            sum += float4(UnpackLightColor(tap.signals.z,9)*turn,HistoryAO(tap.state))*trust.xxxy;
++            ageSum += age*trust;
++            inverseHit += trust.x/max(.001,f16tof32(tap.ranges&32767u));
++            total += trust;
++        }
++    }
++    if (!last && total.x>ages.y)
++    {
++        float mine = dot(value.gi,LightLuma);
++        float others = dot(sum.rgb-value.gi*ages.y,LightLuma)/max(.0001,total.x-ages.y);
++        float limit = lerp(4,8,settled.x)*max(.0001,others);
++        if (mine>limit) sum.rgb -= value.gi*ages.y*(1-limit/mine);
++    }
++    if (budget.x && total.x>0)
++    {
++        value.gi = max(0,sum.rgb/total.x);
++        ranges.x = min(65504.0,total.x/max(1e-8,inverseHit));
++    }
++    if (budget.y && total.y>0) value.visibility = sum.w/total.y;
++    uint2 adopted = uint2(round(ageSum/max(.0001,total)));
++    ages.yz = max(ages.yz,min(adopted,min(cap.yz,8u)));
++
++    if (scale.z>0 || glow)
++    {
++        bool water = (h.owner & 0x80000000u)!=0;
++        float roughness = float((h.owner>>24)&127u)/127;
++        float spread = roughness*roughness*ReflectionLobe(roughness);
++        float eye = length(position);
++        float r = .6*spread*ranges.y*eye/max(1e-6,(ranges.y+eye)*footprint);
++        r = min(r,24)*scale.z*lerp(1,.35,saturate(ages.w/16.0));
++        if (scale.z>0 && !ages.w && spread>0) r = max(r,2);
++        bool compact = r<=1.5;
++        uint taps = r<.75 ? 0u : SpatialBudget(ages.w,cap.w,modes.w);
++        if (water || compact) taps = min(taps,8u);
++        float sharpness = .5*spread+.02;
++        float count = ages.w;
++        float3 reflected = value.reflection*count;
++        float2 signalState = float2(ranges.y,ages.w)*count;
++        float2 brightness = 0;
++        float3 centerLight = value.reflection;
++        float2 turn;
++        sincos(angle+2.4,turn.y,turn.x);
++        [loop] for (uint j=0;j<taps;++j)
++        {
++            float area = compact ? (j<4 ? .5 : 1) : (j+.5)/taps;
++            turn = turn.x*golden+turn.y*float2(-golden.y,golden.x);
++            int2 offset = compact ? SpatialRing[j&7] : int2(round(turn*sqrt(area)*r));
++            int2 q = int2(p)+offset;
++            if (!any(offset) || any(q<0) || any(q>=int2(settings.zw))) continue;
++            LightHistory tap = SpatialInput(LightAddress(uint2(q)),last);
++            float3 other;
++            float weight = SpatialAgreement(tap,h,position,plane,depth,normal,q,3,other);
++            if (weight<=0) continue;
++            float agreement = saturate(dot(normal,other));
++            float hitDistance = f16tof32(tap.ranges>>16);
++            float mismatch = abs(hitDistance-ranges.y)/max(.0001,(.1*depth+max(hitDistance,ranges.y))*(.15+ReflectionLobe(roughness)));
++            float age = HistoryAges(tap.state).w;
++            weight *= age*exp(2*(agreement-1)/(sharpness*sharpness)-1.5*area-2*mismatch)*
++                      saturate(1-7*HistoryGlossGap(h.owner,tap.owner));
++            float3 light = UnpackLightColor(tap.signals.w,9);
++            float luma = dot(light,LightLuma);
++            brightness += weight*float2(luma,luma*luma);
++            reflected += weight*light;
++            signalState += weight*float2(hitDistance,age);
++            count += weight;
++        }
++        if (count>ages.w)
++        {
++            if (!last && ages.w)
++            {
++                brightness /= max(.0001,count-ages.w);
++                float ceiling = brightness.x+2*sqrt(max(0,brightness.y-brightness.x*brightness.x));
++                float mine = dot(centerLight,LightLuma);
++                if (mine>ceiling && mine>.25)
++                    reflected -= centerLight*ages.w*(1-max(.25,ceiling)/mine);
++            }
++            value.reflection = max(0,reflected/count);
++            ranges.y = signalState.x/count;
++            ages.w = max(ages.w,min(uint(round(signalState.y/count)),min(cap.w,8u)));
++        }
++        if (glow)
++        {
++            [unroll] for (int k=0;k<4;++k)
++            {
++                int2 q = int2(p)+SpatialRing[k];
++                if (any(q<0) || any(q>=int2(settings.zw))) continue;
++                LightHistory tap = SpatialInput(LightAddress(uint2(q)),last);
++                if (!(tap.ranges&32768u) || HistoryGlossGap(tap.owner,h.owner)>.15) continue;
++                float3 other;
++                float weight = SpatialAgreement(tap,h,position,plane,depth,normal,q,3,other);
++                float3 rgb = UnpackLightColor(tap.signals.w,9);
++                halo += weight*rgb*(.125/4)/max(1,LightPeak(rgb));
++            }
++        }
++    }
++    h.signals = EncodeSignals(h.signals.x,value);
++    h.state = HistoryState(value.visibility,ages,float(h.state>>28)/15);
++    h.ranges = (PackLightPair(ranges)&0x7fff7fffu)|(h.ranges&32768u);
++    return h;
++}
++
++[numthreads(8,8,1)]
++void FilterLightCS(uint3 id : SV_DispatchThreadID)
++{
++    uint2 p = id.xy;
++    if (any(p>=uint2(settings.zw))) return;
++    uint address = LightAddress(p);
++    float3 halo;
++    PriorLight[address] = SpatialFilter(p,RawLight[address],false,halo);
++}
++
++[numthreads(8,8,1)]
++void ResolveLightCS(uint3 id : SV_DispatchThreadID)
++{
++    uint2 pixel = id.xy;
++    if (any(pixel>=uint2(settings.zw))) return;
++    uint address = LightAddress(pixel);
++    RawLighting raw = RawLight[address];
++    float3 fixedRGB = UnpackLightColor(raw.fixedColor,9);
++    float3 ambientRGB = UnpackLightColor(raw.ambientColor,9);
++    float viewZ = f16tof32(raw.depths&65535u);
++    uint eligible = (raw.flags>>4)&15u;
++    if (viewZ<=0 || !eligible)
++    {
++        NextLight[address] = (LightHistory)0;
++        float3 fallback = lightColor.w>=ViewGI ? (lightColor.w==ViewVisibility ? 1.0 : 0.0) :
++                          min(fixedRGB+ambientRGB,65504.0);
++        OutputColor[pixel] = float4(fallback,1);
++        return;
++    }
++    float3 halo;
++    LightHistory h = SpatialFilter(pixel,raw,true,halo);
++    LightSignals lit = ReadSignals(h);
++    uint4 newAges = HistoryAges(h.state);
++    float4 present = SignalLanes(raw.flags);
++    uint4 cap = SignalCapacity(raw.flags);
++    float4 oneFrame = float4(cap==1u);
++    if (h.owner&0x80000000u) oneFrame.w = 1;
++    // A one-frame channel must not grow an exponential tail. Keep the
++    // fresh observation as history and the resolved light for display.
++    if (any(oneFrame))
++    {
++        LightSignals current = RawSignals(raw);
++        LightSignals saved = MixSignals(lit,current,oneFrame*present);
++        h.signals = EncodeSignals(h.signals.x,saved);
++        h.state = HistoryState(saved.visibility,newAges,float(h.state>>28)/15);
++    }
++    NextLight[address] = h;
++    lit.reflection += halo;
++    if ((rtControl.w&2048u) && (eligible&RtGI))
++    {
++        float3 provider;
++        if (FilteredGi(pixel,raw,viewZ,UnpackLightNormal(raw.orientation,8),provider))
++            lit.gi = lerp(lit.gi,provider,newAges.y ? GiCoverage(pixel) : 1.0);
++    }
+     float visibility = saturate(1.0 - rtParams.z * (1.0 - lit.visibility));
+     float3 albedo = LightAlbedo(raw);
+     float3 color = fixedRGB + ambientRGB * visibility + lit.direct * max(.2, albedo) +
+@@ -767,9 +1272,8 @@
+     {
+         float reject = (raw.depths >> 16)==0 ? 1.0 : 0.0;
+         float highlight = LightPeak(lit.reflection);
+-        float specularChange = abs(highlight-LightPeak(old.reflection));
+-        float relative = saturate(specularChange / (.1+LightPeak(color)));
+-        float glint = fresh.w * relative * smoothstep(.02,.3,highlight);
++        float relative = float(h.state>>28)/15;
++        float glint = relative*smoothstep(.02,.3,highlight);
+         TemporalReactive[pixel] = max(reject,max(saturate(LightPeak(fixedRGB)-1),glint));
+     }
+     uint debugView = (uint)lightColor.w;
+diff --git a/shaders/MeshEffects.hlsli b/shaders/MeshEffects.hlsli
+--- a/shaders/MeshEffects.hlsli
++++ b/shaders/MeshEffects.hlsli
+@@ -128,7 +128,7 @@
+ // Defined by the shared reconstruction pass. The current frame's native
+ // diffuse estimate is available here after its UAV barriers. Regenerated
+ // GI is kept outside that history, so use the same provider blend here.
+-uint4 HistoryAges(uint4 packed);
++uint4 HistoryAges(uint state);
+ bool FilteredGi(uint2 pixel, RawLighting raw, float viewZ, float3 normal, out float3 color);
+ float GiCoverage(uint2 pixel);
+ 
+@@ -146,9 +146,9 @@
+     float weight = closeness*closeness;
+     if (weight < 1e-5) return;
+ 
+-    uint4 packed = NextLight[address].signals;
+-    bool fresh = HistoryAges(packed).y != 0;
+-    float3 bounce = UnpackLightColor(packed.z,6);
++    LightHistory history = NextLight[address];
++    bool fresh = HistoryAges(history.state).y != 0;
++    float3 bounce = UnpackLightColor(history.signals.z,9);
+     // A disabled temporal history can still supply a valid traced black.
+     if (!fresh && (raw.flags & RtGI))
+     {

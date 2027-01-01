@@ -1,0 +1,686 @@
+diff --git a/src/Renderer.cpp b/src/Renderer.cpp
+--- a/src/Renderer.cpp
++++ b/src/Renderer.cpp
+@@ -45,6 +45,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
++#include <memory>
+ #include <filesystem>
+ #include <format>
+ #include <fstream>
+@@ -220,7 +221,8 @@
+ constexpr UINT kScaledSrv = kTemporalUav + 4;
+ constexpr UINT kLightingUav = kScaledSrv + 1;
+ constexpr UINT kPrimaryView = 16; // u8..23 precede u29 and the denoised GI result at t22.
+-constexpr UINT kLightingViews = kPrimaryView + 2;
++constexpr UINT kExtraUavs = 8; // u29..36. t22 follows the last UAV.
++constexpr UINT kLightingViews = kPrimaryView + kExtraUavs + 1;
+ constexpr UINT kPrimaryStride = 8 * sizeof(UINT);
+ // Pair the LUT with either exposure SRV. Automatic and manual exposure
+ // share the same root table and never modify descriptors mid-frame.
+@@ -243,7 +245,11 @@
+ constexpr UINT kSceneViewEnd = kUnlitSrv + 1;
+ constexpr DXGI_FORMAT kMeshLightFormat = DXGI_FORMAT_R32G32_UINT;
+ constexpr UINT kVolumeX = 112, kVolumeY = 64, kVolumeZ = 16;
+-constexpr UINT kSignalStride = 40, kHistoryStride = 20;
++constexpr UINT kSignalStride = 44, kHistoryStride = 28;
++constexpr UINT kCascadeSide = 96, kCascades = 3, kVolumeGroup = 8;
++constexpr UINT kVisibilityCells = kCascades*kCascadeSide*kCascadeSide*kCascadeSide;
++constexpr UINT kDirectBaseStride = 16, kDirectHistoryStride = 20, kDirectScratchStride = 16;
++constexpr UINT kFixtureStride = 32, kTileStride = 16, kTileSide = 16;
+ constexpr auto kCompute = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+ constexpr auto kWrite = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+ constexpr auto kTarget = D3D12_RESOURCE_STATE_RENDER_TARGET;
+@@ -366,7 +372,7 @@
+     UINT firstVertex, firstIndex, history, skinned;
+     Material material;
+     XMFLOAT3X4 previous;
+-    std::array<UINT,4> owner{}; // Placement identity, mesh and source instance within the current generation.
++    std::array<UINT,4> owner{}; // Placement identity, form, mesh and flags.
+     XMFLOAT4 uvTransform{1,1,0,0};
+ };
+ struct FramePacket {
+@@ -685,7 +691,7 @@
+         { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 36, 0, 0 },
+         { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 28, 0, 0 },
+         { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kPrimaryView, 8, 0, 0 },
+-        { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 29, 0, kPrimaryView },
++        { D3D12_DESCRIPTOR_RANGE_TYPE_UAV, kExtraUavs, 29, 0, kPrimaryView },
+         { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 22, 0, kLightingViews-1 }
+     };
+     D3D12_ROOT_PARAMETER params[RootCount]{};
+@@ -943,6 +949,7 @@
+     ComPtr<ID3D12RootSignature> root;
+     Pipeline meshReceiverPS, meshLightingCS;
+     Pipeline trace, traceWater, resolveDepth, present, flow, guides, skin, reconstruction, prepareGi, applyNeural;
++    Pipeline measureLamps, forwardVolume, directVisibility, temporalDirect, filterDirectLight, analyzeLight, filterLight, resolveLight;
+     Pipeline hudPass, presentHDR, hudHDR;
+     bool scRGB{}, hdrRequested{};
+     uint64_t displayCheck{};
+@@ -967,7 +974,13 @@
+     Illumination rays;
+     bool filtering{};
+     UINT phase{}, lightingPixels{};
+-    Resource rawLighting, lightHistory[2];
++    Resource rawLighting, lightHistory[2], changeTiles, fixtures, visibilityVolume;
++    Resource directBase, directHistory[2], directScratch;
++    UINT directPixels{}, tileElements{};
++    bool hadVolume{}, hadDirect{}, replaceDirect{};
++    UINT deniedDirectPixels{};
++    bool deniedVolume{}, hadFixtures{};
++    std::unique_ptr<LightGrid> uploadGrid = std::make_unique<LightGrid>();
+     Resource radiance[2];
+     bool cacheReset{};
+     UINT cacheCells{};
+@@ -1260,7 +1273,9 @@
+         const auto loadTrace = [&](PipelineCache::Key key, const wchar_t* name) {
+             const auto cs = shader(dir / name);
+             compute.CS = {cs.data(), cs.size()};
+-            return cache.get(key, compute);
++            auto state = cache.get(key, compute);
++            state->SetName((std::wstring(L"NativeRenderer::")+name).c_str());
++            return state;
+         };
+         Pipeline nextTrace, nextWater;
+ #ifdef SDX_DXR_PREVIEW
+@@ -1285,6 +1300,14 @@
+             nextWater = loadTrace(PipelineCache::Key::TraceWater, L"TraceWaterCS.dxil");
+             nextTrace = loadTrace(PipelineCache::Key::Trace, L"TraceCS.dxil");
+         }
++        auto nextMeasureLamps = loadTrace(PipelineCache::Key::MeasureLamps, L"MeasureLampsCS.dxil");
++        auto nextForwardVolume = loadTrace(PipelineCache::Key::ForwardVolume, L"ForwardVolumeCS.dxil");
++        auto nextDirectVisibility = loadTrace(PipelineCache::Key::DirectVisibility, L"DirectVisibilityCS.dxil");
++        auto nextTemporalDirect = loadTrace(PipelineCache::Key::TemporalDirect, L"TemporalDirectCS.dxil");
++        auto nextFilterDirectLight = loadTrace(PipelineCache::Key::FilterDirectLight, L"FilterDirectLightCS.dxil");
++        auto nextAnalyzeLight = loadTrace(PipelineCache::Key::AnalyzeLight, L"AnalyzeLightCS.dxil");
++        auto nextFilterLight = loadTrace(PipelineCache::Key::FilterLight, L"FilterLightCS.dxil");
++        auto nextResolveLight = loadTrace(PipelineCache::Key::ResolveLight, L"ResolveLightCS.dxil");
+         auto nextReconstruction = loadTrace(PipelineCache::Key::Reconstruct, L"ReconstructCS.dxil");
+         auto nextPrepareGi = loadTrace(PipelineCache::Key::PrepareGi, L"PrepareGiCS.dxil");
+         auto nextApplyNeural = loadTrace(PipelineCache::Key::ApplyNeural, L"ApplyNeuralCS.dxil");
+@@ -1335,6 +1358,14 @@
+         trace.Swap(nextTrace);
+         traceWater.Swap(nextWater);
+         reconstruction.Swap(nextReconstruction);
++        measureLamps.Swap(nextMeasureLamps);
++        forwardVolume.Swap(nextForwardVolume);
++        directVisibility.Swap(nextDirectVisibility);
++        temporalDirect.Swap(nextTemporalDirect);
++        filterDirectLight.Swap(nextFilterDirectLight);
++        analyzeLight.Swap(nextAnalyzeLight);
++        filterLight.Swap(nextFilterLight);
++        resolveLight.Swap(nextResolveLight);
+         prepareGi.Swap(nextPrepareGi);
+         applyNeural.Swap(nextApplyNeural);
+         meter.Swap(nextMeter);
+@@ -2429,8 +2460,12 @@
+             const bool pane = !caster && SunPaneIndex(material.extra.x, (material.features[3] & surface::fixed)!=0,
+                                                      material.features[0], material.extra.w)!=0;
+             const bool transmission = scene.meshes[source.mesh].transmission;
+-            const UINT mask = transmission ? (source.visible && material.base.w>0 ? TransmissionMask : 0u) :
+-                withShadowMask(surfaceMask,caster,pane);
++            const bool stationaryCaster = shelter && !character;
++            const UINT mask = transmission ? (source.visible && material.base.w>0 ? TransmissionMask : 0u) :
++                (withShadowMask(surfaceMask,caster,pane) & ~(stationaryCaster ? MovingCasterMask : StaticCasterMask));
++            if ((mask & ShadowCasterMask) && !stationaryCaster) packet.rtControl[3] |= MovingCasters;
++            if (!tlasBuilt || ((desc.InstanceMask ^ mask) & ShadowCasterMask) ||
++                ((mask & StaticCasterMask) && priorIds[i]!=source.identity)) packet.rtControl[3] |= ChangeCasters;
+             if (transmission && tlasBuilt && desc.InstanceMask!=mask) cacheReset=true;
+             if (mask & TransmissionMask) {
+                 packet.rtControl[3] |= HasTransmission;
+@@ -2466,8 +2501,8 @@
+             }
+             data = {geo.poseBase, geo.firstIndex, 0,
+                     geo.skinned() ? geo.firstVertex + 1 : 0, material, {},
+-                    {UINT(source.identity), UINT(source.identity >> 32), source.mesh,
+-                     sourceIndex | (UINT(shelter)<<29) | (UINT(character)<<30) |
++                    {UINT(source.identity), UINT(source.identity >> 32), source.reference,
++                     source.mesh | (UINT(source.viewModel)<<28) | (UINT(stationaryCaster)<<29) | (UINT(character)<<30) |
+                      (UINT(caster && !transmission)<<31)}, source.uvTransform};
+             const auto* old = &desc;
+             if (priorIds[i] != source.identity) {
+@@ -2496,19 +2531,39 @@
+         const auto placed = static_cast<UINT>(env.lights.size());
+         const UINT total = placed+patches.count;
+         packet.ambient.w = float(total);
+-        if (patches.count && scene.direct && rays.shadows) packet.rtControl[3] |= 32768u;
+-        if (total > LightGrid::capacity) throw std::invalid_argument("Local light grid overflow");
+-        if (total) {
+-            LightGrid grid;
+-            for (UINT i=0; i<placed; ++i) {
+-                auto lamp=env.lights[i];
++        if (filtering && scene.direct && rays.shadows &&
++            (total || (scene.frame.sunDirection.w>0 && (rays.directional || packet.atmosphere.axes[2].w)))) {
++            if (directPixels) packet.rtControl[3] |= FilterDirect | 32768u;
++            else packet.rtControl[3] &= ~32768u;
++            if (visibilityVolume) packet.rtControl[3] |= ForwardVolumeActive;
++            if (!hadVolume || inputs.reset) packet.rtControl[3] |= ForwardVolumeCold;
++            if (directPixels && !hadDirect) packet.rtControl[3] |= DirectCold;
++        }
++        hadDirect = (packet.rtControl[3] & FilterDirect)!=0;
++        hadVolume = (packet.rtControl[3] & ForwardVolumeActive)!=0;
++        if (filtering && total && rays.shadows && fixtures && rays.fixtureClearance>0) {
++            packet.rtControl[3] |= MeasureFixtures;
++            if (!hadFixtures) packet.rtControl[3] |= ChangeCasters;
++        }
++        hadFixtures = (packet.rtControl[3] & MeasureFixtures)!=0;
++        if (total > LightGrid::capacity) throw std::invalid_argument("Local light grid overflow");
++        if (total) {
++            auto& grid = *uploadGrid;
++            std::memset(grid.slabs,0,sizeof(grid.slabs));
++            for (UINT i=0; i<placed; ++i) {
++                auto lamp=env.lights[i];
++                lamp.identity = {env.identities[i],env.references[i],i,0};
+                 const float gain=1.f+env.fireDelta[i];
+                 lamp.color.x*=gain;
+                 lamp.color.y*=gain;
+                 lamp.color.z*=gain;
+                 grid.insert(i,lamp,constants.eyeTime);
+             }
+-            for (UINT i=0; i<patches.count; ++i) grid.insert(placed+i,patches.patch[i],constants.eyeTime);
++            for (UINT i=0; i<patches.count; ++i) {
++                auto lamp=patches.patch[i];
++                lamp.identity[2]=placed+i;
++                grid.insert(placed+i,lamp,constants.eyeTime);
++            }
+             write(slot.lighting,&grid,offsetof(LightGrid,lights)+total*sizeof(LocalLight));
+         }
+         SDX_PLOT("Runtime and particle lamps",placed);
+@@ -2771,8 +2826,9 @@
+             if (fx.active()) orderUav(list.Get(),fx.reactive.Get());
+             list->SetGraphicsRootDescriptorTable(SceneTable, gpu(views,viewStep,image*kSceneSrvs));
+             list->SetGraphicsRootDescriptorTable(TemporalOutput, gpu(views,viewStep,kTemporalUav));
+-            if (!blendRuns.empty()) {
+-                list->SetGraphicsRootDescriptorTable(MeshTable,gpu(views,viewStep,image*kSceneSrvs+4));
++            list->SetGraphicsRootDescriptorTable(MeshTable,gpu(views,viewStep,image*kSceneSrvs+4));
++            list->SetGraphicsRootDescriptorTable(LightingTable,gpu(views,viewStep,kLightingUav+image*kLightingViews));
++            if (!blendRuns.empty()) {
+                 const bool lit = std::any_of(blendRuns.begin(),blendRuns.end(),[](const auto& run){ return run.lit; });
+                 if (lit) lightBlends(slot,image,readDepth);
+                 list->OMSetRenderTargets(1,&color,FALSE,&readDepth);
+@@ -2823,6 +2879,14 @@
+     {
+         // Called only after draining both back buffers, or at initialization.
+         rawLighting.Reset();
++        fixtures.Reset();
++        visibilityVolume.Reset();
++        changeTiles.Reset();
++        directBase.Reset();
++        directScratch.Reset();
++        for (auto& h : directHistory) h.Reset();
++        hadVolume = hadDirect = deniedVolume = hadFixtures = false;
++        directPixels = tileElements = deniedDirectPixels = 0;
+         for (auto& table : radiance) table.Reset();
+         cacheCells = 0;
+         loader.discard();
+@@ -3138,6 +3202,59 @@
+             replace(lightHistory[1],StartupTargets::LastHistory);
+             lightingPixels = pixels;
+         }
++        const auto resize = [&](Resource& resource, UINT count, UINT stride, const wchar_t* name) {
++            const UINT64 bytes=UINT64(count)*stride;
++            if (resource && resource->GetDesc().Width==bytes) return;
++            if (resource) slot.retire.push_back(std::move(resource));
++            if (count) {
++                resource = buffer(device.Get(),bytes,kWrite,kUav);
++                resource->SetName(name);
++            }
++        };
++        tileElements = pixels ? 4*((width+kTileSide-1)/kTileSide)*((height+kTileSide-1)/kTileSide) : 0;
++        resize(changeTiles,tileElements,kTileStride,L"NativeRenderer::LightChangeTiles");
++        const bool shadows = filtering && rays.shadows;
++        resize(fixtures,shadows && rays.fixtureClearance>0 ? LightGrid::capacity : 0,kFixtureStride,
++               L"NativeRenderer::LampFixtures");
++        const bool direct = shadows && (lightingMask&1u)!=0;
++        const UINT requested = direct && replaceDirect ? pixels : 0;
++        if (deniedDirectPixels!=requested) deniedDirectPixels=0;
++        if (directPixels!=requested && !deniedDirectPixels) {
++            // Retire the entire previous set behind the current frame fence.
++            // A partial new allocation was never submitted and can be dropped.
++            const auto retireDirect = [&](Resource& r) {
++                if (r) slot.retire.push_back(std::move(r));
++            };
++            retireDirect(directBase);
++            for (auto& h : directHistory) retireDirect(h);
++            retireDirect(directScratch);
++            directPixels=0;
++            hadDirect=false;
++            try {
++                resize(directBase,requested,kDirectBaseStride,L"NativeRenderer::DirectBases");
++                resize(directHistory[0],requested,kDirectHistoryStride,L"NativeRenderer::ShadowHistory0");
++                resize(directHistory[1],requested,kDirectHistoryStride,L"NativeRenderer::ShadowHistory1");
++                resize(directScratch,requested,kDirectScratchStride,L"NativeRenderer::ShadowScratch");
++                directPixels=requested;
++            } catch (const std::runtime_error& error) {
++                if (FAILED(device->GetDeviceRemovedReason())) throw;
++                deniedDirectPixels=requested;
++                directBase.Reset();
++                for (auto& h : directHistory) h.Reset();
++                directScratch.Reset();
++                gpuSafety::detail::log("Using per-lamp visibility at %ux%u: %s",width,height,error.what());
++            }
++        }
++        if (!direct) deniedVolume=false;
++        if (!deniedVolume) {
++            try {
++                resize(visibilityVolume,direct ? kVisibilityCells : 0,8,L"NativeRenderer::ForwardVisibility");
++            } catch (const std::runtime_error& error) {
++                if (FAILED(device->GetDeviceRemovedReason())) throw;
++                deniedVolume=true;
++                gpuSafety::detail::log("Forward volume unavailable: %s",error.what());
++            }
++        }
+         // A provider or output transition can reset temporal state after
+         // selectSource. Claim lighting only here, after the last such reset.
+         startup.reset();
+@@ -3154,6 +3271,13 @@
+             device->CreateUnorderedAccessView(resource.Get(),nullptr,&view,cpu(views,viewStep,first+index));
+         };
+         bind(kPrimaryView,primarySurface,kPrimaryStride,width*height);
++        bind(kPrimaryView+1,changeTiles,kTileStride,tileElements);
++        bind(kPrimaryView+2,fixtures,kFixtureStride,fixtures ? LightGrid::capacity : 0);
++        bind(kPrimaryView+3,directBase,kDirectBaseStride,directPixels);
++        bind(kPrimaryView+4,directHistory[(phase+1)&1],kDirectHistoryStride,directPixels);
++        bind(kPrimaryView+5,directHistory[phase&1],kDirectHistoryStride,directPixels);
++        bind(kPrimaryView+6,visibilityVolume,8,visibilityVolume ? kVisibilityCells : 0);
++        bind(kPrimaryView+7,directScratch,kDirectScratchStride,directPixels);
+         bind(0,rawLighting,kSignalStride,lightingPixels);
+         bind(1,lightHistory[(phase+1)&1],kHistoryStride,lightingPixels);
+         bind(2,lightHistory[phase&1],kHistoryStride,lightingPixels);
+@@ -3309,7 +3433,7 @@
+                     (rays.water ? 256u : 0u) | (rays.offscreen ? 512u : 0u) | (rays.directional ? 1024u : 0u) |
+                     (giActive ? 2048u : 0u) | ((rays.quarter&2u) ? 4096u : 0u) |
+                     (rays.offscreenReflections ? 8192u : 0u) | (rays.reflectionGlow ? 16384u : 0u) |
+-                    (scene->direct && rays.shadows && (!scene->lighting.lights.empty() ||
++                    (scene->direct && replaceDirect && rays.shadows && (!scene->lighting.lights.empty() ||
+                         (rays.directional && constants.sunDirection.w>0)) ? 32768u : 0u);
+                 const bool probe = (lightingMask&2u) && rays.environment;
+                 packet.rtControl = {phase,rays.quarter,rays.checker,flags | (probe ? 65536u : 0u) |
+@@ -3690,6 +3814,78 @@
+         return midpoint;
+     }
+ 
++    void updateVisibility(UINT lampCount)
++    {
++        if (packet.rtControl[3] & MeasureFixtures) {
++            SDX_ZONE("Measure lamp fixtures");
++            orderUav(list.Get(),fixtures.Get());
++            list->SetPipelineState(measureLamps.Get());
++            dispatchRays(lampCount,1,1);
++            orderUav(list.Get(),fixtures.Get());
++        }
++        if (packet.rtControl[3] & ForwardVolumeActive) {
++            SDX_ZONE("Forward visibility clipmaps");
++            constexpr UINT groups=kCascadeSide/kVolumeGroup;
++            static_assert(kCascadeSide%kVolumeGroup==0);
++            orderUav(list.Get(),visibilityVolume.Get());
++            list->SetPipelineState(forwardVolume.Get());
++            dispatchRays(groups,groups,groups*kCascades);
++            orderUav(list.Get(),visibilityVolume.Get());
++        }
++    }
++
++    void filterShadows()
++    {
++        SDX_ZONE("Separate direct visibility and moving blockers");
++        const auto x=(width+7)/8, y=(height+7)/8;
++        orderUav(list.Get(),directBase.Get());
++        orderUav(list.Get(),guide.Get());
++        list->SetPipelineState(directVisibility.Get());
++        dispatchRays(x,y,1);
++        orderUav(list.Get(),directScratch.Get());
++        list->SetPipelineState(temporalDirect.Get());
++        list->Dispatch(x,y,1);
++        const auto sync = [&] {
++            for (const auto& h : directHistory) orderUav(list.Get(),h.Get());
++            orderUav(list.Get(),directScratch.Get());
++        };
++        sync();
++        list->SetPipelineState(filterDirectLight.Get());
++        const auto& tuning = rays.filter[0];
++        const UINT last = tuning.mode==Reconstruction::Off || tuning.spatial<=0 ? 0u :
++                          tuning.mode==Reconstruction::Native ? 8u : 2u;
++        for (UINT step=last ? 1u : 0u;;step*=2) {
++            const UINT args[]{step,last,0,0,0,0};
++            list->SetComputeRoot32BitConstants(SkinCB,6,args,0);
++            list->Dispatch(x,y,1);
++            sync();
++            if (step==last) break;
++        }
++        orderUav(list.Get(),directBase.Get());
++        orderUav(list.Get(),rawLighting.Get());
++    }
++
++    void reconstructSignals()
++    {
++        SDX_ZONE("Resolve independent lighting signals");
++        if (diffuseEnabled() && rays.filter[1].mode!=Reconstruction::Off) {
++            orderUav(list.Get(),changeTiles.Get());
++            list->SetPipelineState(analyzeLight.Get());
++            list->Dispatch((width+kTileSide-1)/kTileSide,(height+kTileSide-1)/kTileSide,1);
++            orderUav(list.Get(),changeTiles.Get());
++        }
++        const auto run = [&](const Pipeline& pipeline) {
++            list->SetPipelineState(pipeline.Get());
++            list->Dispatch((width+7)/8,(height+7)/8,1);
++        };
++        run(reconstruction);
++        for (const auto& h : lightHistory) orderUav(list.Get(),h.Get());
++        if (radiance[0]) for (const auto& table : radiance) orderUav(list.Get(),table.Get());
++        run(filterLight);
++        for (const auto& h : lightHistory) orderUav(list.Get(),h.Get());
++        run(resolveLight);
++    }
++
+     Result draw(const Scene* scene, bool profile, Pacer* deadline, Screenshot* shot)
+     {
+         SDX_ZONE("Renderer draw");
+@@ -3787,8 +3983,10 @@
+                     nextRays.cache = Illumination::Cache::Off;
+                     nextRays.ao = Illumination::AO::Off;
+                 }
+-                if (lightingMask != mask || atmosphereMode != scene->lighting.atmosphereMode)
+-                    validHistory = false;
++                if (lightingMask != mask || atmosphereMode != scene->lighting.atmosphereMode ||
++                    replaceDirect != scene->replaceDirect)
++                    validHistory = false;
++                replaceDirect = scene->replaceDirect;
+                 atmosphereMode = scene->lighting.atmosphereMode;
+                 lightingMask = mask;
+                 if (!validHistory || rays.halfExtent!=nextRays.halfExtent)
+@@ -3866,6 +4064,7 @@
+             list->SetComputeRootDescriptorTable(TemporalOutput, gpu(views, viewStep, kTemporalUav));
+             list->SetComputeRootDescriptorTable(TextureTable, gpu(views, viewStep, kTextureStart + image * kTextureCount));
+             bindLighting(image);
++            updateVisibility(frame.lights);
+             updateParticles(*scene,slot);
+             mark(image,BeginSun);
+             if (packet.spatialTuning.w > 0) {
+@@ -3884,6 +4083,7 @@
+             orderUav(list.Get(),primarySurface.Get());
+             if (filtering) {
+                 orderUav(list.Get(),rawLighting.Get());
++                if (packet.rtControl[3] & FilterDirect) filterShadows();
+                 if (radiance[0]) for (const auto& table : radiance) orderUav(list.Get(),table.Get());
+             }
+             mark(image,BeginCache);
+@@ -3894,8 +4094,7 @@
+             if (filtering) {
+                 if (fx.active()) orderUav(list.Get(),fx.reactive.Get());
+                 list->SetComputeRootDescriptorTable(TemporalOutput,gpu(views,viewStep,kTemporalUav));
+-                list->SetPipelineState(reconstruction.Get());
+-                list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
++                reconstructSignals();
+                 if (stats.active && rays.showNeuralSamples) orderUav(list.Get(),neural->buffer(5));
+                 orderUav(list.Get(),primarySurface.Get());
+                 orderUav(list.Get(),rawLighting.Get());
+diff --git a/src/Scene.h b/src/Scene.h
+--- a/src/Scene.h
++++ b/src/Scene.h
+@@ -172,6 +172,8 @@
+     uint32_t firstBone{}, boneCount{};
+     float sortDepth{};
+     XMFLOAT4 uvTransform{1,1,0,0};
++    uint32_t reference{};
++    bool viewModel{};
+ };
+ 
+ enum class Blend : uint32_t { Alpha, Additive, Multiply };
+@@ -232,7 +234,7 @@
+     uint32_t atmosphereMode{}; // Game fog, cloud shadows, height fog, volumetric sunlight, physical sky.
+     uint64_t weatherMs{};
+     std::vector<LocalLight> lights;
+-    std::array<uint32_t,LightGrid::capacity> identities{};
++    std::array<uint32_t,LightGrid::capacity> identities{}, references{};
+     std::array<float,LightGrid::capacity> fireDelta{}; // Emission only. Never invalidate the scene cache.
+ };
+ 
+@@ -326,6 +328,7 @@
+     std::vector<XMFLOAT3X4> bones;
+     uint64_t generation{};
+     bool direct = true, indirect = true, bounce = true, reflections = true;
++    bool replaceDirect = true;
+     bool fur{};
+     bool geometryLights{};
+     ParticleField particles;
+diff --git a/src/LiveWorld.cpp b/src/LiveWorld.cpp
+--- a/src/LiveWorld.cpp
++++ b/src/LiveWorld.cpp
+@@ -438,7 +438,10 @@
+     scene_.geometryLights = camera.pointLights && camera.illumination.enabled &&
+         (!camera.view || frame.lightColor.w>=ViewGI) &&
+         camera.illumination.glowingSurfaces && camera.illumination.glowStrength>0;
+-    scene_.direct = camera.direct;
++    // With replacement disabled the live renderer still owes the scene
++    // its original direct term. Resolve it per lamp on the native scene.
++    scene_.replaceDirect = camera.direct;
++    scene_.direct = camera.direct || camera.illumination.enabled;
+     scene_.indirect = camera.indirect;
+     scene_.bounce = camera.bounce;
+     scene_.reflections = camera.reflections;
+@@ -600,7 +603,8 @@
+             particleSources_.emit(scene_,particleTypes_[index],pose,mesh,world);
+         instances.push_back({index,world,material,true,pose.id,
+                              static_cast<uint32_t>(scene_.bones.size()),pose.boneCount,pose.sortDepth,
+-                             {pose.uvTransform[0],pose.uvTransform[1],pose.uvTransform[2],pose.uvTransform[3]}});
++                             {pose.uvTransform[0],pose.uvTransform[1],pose.uvTransform[2],pose.uvTransform[3]},
++                             f.poseRefs[i],f.viewModelOwner && f.poseRefs[i]==f.viewModelOwner});
+         for (uint32_t b = 0; b < pose.boneCount; ++b)
+             scene_.bones.push_back(transform(f.bones[pose.firstBone + b], origin_));
+         stats.triangles += static_cast<unsigned>(scene_.meshes[index].indices.size() / 3);
+diff --git a/src/LightGrid.h b/src/LightGrid.h
+--- a/src/LightGrid.h
++++ b/src/LightGrid.h
+@@ -4,7 +4,7 @@
+ #define SDX_LIGHT_GRID
+ 
+ static const unsigned int LightBins = 256;
+-static const unsigned int RuntimeLampCount = 256, ParticleLampCount = 64, GlowLampCount = 64;
++static const unsigned int RuntimeLampCount = 2048, ParticleLampCount = 64, GlowLampCount = 64;
+ static const unsigned int LightWords = (RuntimeLampCount + ParticleLampCount + GlowLampCount) / 32;
+ static const float BinsPerMeter = 0.5f;
+ // The pinned viewer reserves view 7 for its alpha calibration image.
+@@ -15,11 +15,15 @@
+ // TLAS bits 0..3 retain solid, water, weather shelter and terrain.
+ // A mapped pane must remain discoverable for interior sun admission
+ // even when it does not occlude ordinary shadow rays.
+-static const unsigned int ShadowCasterMask = 16u, SunPaneMask = 32u;
+-static const unsigned int PatchLight = 32u; // LocalLight.color.w, independent of instance masks.
+-static const unsigned int AuthoredLamp = 64u, CarriedLamp = 128u;
+-static const unsigned int RigidInstance = 1u << 29, CharacterInstance = 1u << 30, CasterInstance = 1u << 31;
+-static const unsigned int TransmissionMask = 64u;
++static const unsigned int MovingCasterMask = 16u, SunPaneMask = 32u;
++static const unsigned int PatchLight = 32u; // LocalLight.color.w, independent of instance masks.
++static const unsigned int AuthoredLamp = 64u, CarriedLamp = 128u;
++static const unsigned int ViewModelInstance = 1u << 28;
++static const unsigned int RigidInstance = 1u << 29, CharacterInstance = 1u << 30, CasterInstance = 1u << 31;
++static const unsigned int TransmissionMask = 64u, StaticCasterMask = 128u;
++static const unsigned int ShadowCasterMask = MovingCasterMask | StaticCasterMask;
++static const unsigned int FilterDirect = 1u<<22, ForwardVolumeActive = 1u<<23, ForwardVolumeCold = 1u<<24;
++static const unsigned int MeasureFixtures = 1u<<25, MovingCasters = 1u<<26, ChangeCasters = 1u<<27, DirectCold = 1u<<28;
+ static const unsigned int HasTransmission = 1u << 19, HeightShadows = 1u << 20, ColoredShadows = 1u << 21;
+ // rtControl.w flags for the live viewer, shared by compute and raster.
+ static const unsigned int LiveRayLimits = 1u<<17, EntryRayLimits = 1u<<18;
+@@ -47,6 +51,7 @@
+ struct LocalLight {
+     DirectX::XMFLOAT4 positionRadius, color; // color.w bits: 1 no water, 2 particle, 4 no land, 8 subtract.
+     DirectX::XMFLOAT4 spot{}; // Normalized emission axis and squared cone scale.
++    std::array<uint32_t,4> identity{}; // Stable emitter, owning form, measurement slot, unused.
+ };
+ 
+ struct LightGrid {
+@@ -75,7 +80,7 @@
+         }
+     }
+ };
+-static_assert(sizeof(LocalLight) == 48 && sizeof(LightGrid::Mask) == LightWords*sizeof(uint32_t));
++static_assert(sizeof(LocalLight) == 64 && sizeof(LightGrid::Mask) == LightWords*sizeof(uint32_t));
+ #else
+ // The receiver looks towards the source, opposite the emission axis.
+ // In the cone's projection, radial distance is tan(angle) / tan(half FOV).
+diff --git a/src/PipelineCache.h b/src/PipelineCache.h
+--- a/src/PipelineCache.h
++++ b/src/PipelineCache.h
+@@ -18,7 +18,8 @@
+                      MeshAlpha, MeshAdditive, MeshMultiply,
+                      MeshPair00, MeshPair01, MeshPair02, MeshPair10, MeshPair11, MeshPair12,
+                      MeshPair20, MeshPair21, MeshPair22, Reconstruct, PrepareGi, ApplyNeural,
+-                     Meter, BloomStart, BloomDown, BloomUp, SunVolume, Environment, Prefilter, Particles, PresentHDR, HudHDR, MeshReceiver, MeshLighting, Count };
++                     Meter, BloomStart, BloomDown, BloomUp, SunVolume, Environment, Prefilter, Particles, PresentHDR, HudHDR, MeshReceiver, MeshLighting,
++                     MeasureLamps, ForwardVolume, DirectVisibility, TemporalDirect, FilterDirectLight, AnalyzeLight, FilterLight, ResolveLight, Count };
+     using State = Microsoft::WRL::ComPtr<ID3D12PipelineState>;
+ 
+     explicit PipelineCache(ID3D12Device1* device) noexcept;
+diff --git a/src/PipelineCache.cpp b/src/PipelineCache.cpp
+--- a/src/PipelineCache.cpp
++++ b/src/PipelineCache.cpp
+@@ -19,7 +19,8 @@
+     L"TraceWater", L"MeshAlpha", L"MeshAdditive", L"MeshMultiply",
+     L"MeshPair00", L"MeshPair01", L"MeshPair02", L"MeshPair10", L"MeshPair11", L"MeshPair12",
+     L"MeshPair20", L"MeshPair21", L"MeshPair22", L"Reconstruct", L"PrepareGi", L"ApplyNeural",
+-    L"Meter", L"BloomStart", L"BloomDown", L"BloomUp", L"SunVolume", L"Environment", L"Prefilter", L"Particles", L"PresentHDR", L"HudHDR", L"MeshReceiver", L"MeshLighting" };
++    L"Meter", L"BloomStart", L"BloomDown", L"BloomUp", L"SunVolume", L"Environment", L"Prefilter", L"Particles", L"PresentHDR", L"HudHDR", L"MeshReceiver", L"MeshLighting",
++    L"MeasureLamps", L"ForwardVolume", L"DirectVisibility", L"TemporalDirect", L"FilterDirectLight", L"AnalyzeLight", L"FilterLight", L"ResolveLight" };
+ static_assert(kNames.size() == static_cast<size_t>(PipelineCache::Key::Count));
+ 
+ // CreatePipelineLibrary borrows the input bytes. Let the library retain their
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -88,6 +88,7 @@
+         DEPENDS "${shaders}/World.hlsl" "${shaders}/Noise.hlsli" "${shaders}/Display.hlsli" "${shaders}/Hud.hlsli"
+                 "${shaders}/MeshEffects.hlsli" "${shaders}/Surface.hlsli"
+                 "${shaders}/Illumination.hlsli" "${shaders}/Reconstruct.hlsl" "${shaders}/Lighting.hlsli"
++                "${shaders}/DirectVisibility.hlsli" "${shaders}/Fixtures.hlsli" "${shaders}/ForwardVolume.hlsli"
+                 "${shaders}/Visibility.hlsli" "${shaders}/Radiance.hlsli" "${shaders}/Neural.hlsli"
+                 "${shaders}/Layers.hlsli" "${shaders}/Water.hlsli" "${shaders}/Environment.hlsli"
+                 "${shaders}/Fire.hlsli" "${shaders}/Particles.hlsli" "${shaders}/Atmosphere.hlsli" "${shaders}/WeatherSurfaces.hlsli" "${shaders}/Post.hlsli"
+@@ -99,12 +100,20 @@
+ 
+ compile_program(SkinCS cs_6_5)
+ compile_program(ParticleCS cs_6_5 -D SDX_CLUSTERED=1)
+-compile_program(SunVolumeCS cs_6_5)
++compile_program(SunVolumeCS cs_6_5 -D SDX_CLUSTERED=1)
+ # Triangle BLAS have one geometry at offset zero. The same probe entry
+ # also understands the primitive offsets of the optional cluster path.
+ compile_program(EnvironmentCS cs_6_5 -D SDX_CLUSTERED=1)
+ compile_program(PrefilterCS cs_6_5)
+ compile_program(ReconstructCS cs_6_5)
++compile_program(MeasureLampsCS cs_6_5 -D SDX_CLUSTERED=1)
++compile_program(ForwardVolumeCS cs_6_5 -D SDX_CLUSTERED=1)
++compile_program(DirectVisibilityCS cs_6_5 -D SDX_CLUSTERED=1)
++compile_program(TemporalDirectCS cs_6_5 -D SDX_CLUSTERED=1)
++compile_program(FilterDirectLightCS cs_6_5)
++compile_program(AnalyzeLightCS cs_6_5)
++compile_program(FilterLightCS cs_6_5)
++compile_program(ResolveLightCS cs_6_5)
+ compile_program(PrepareGiCS cs_6_5)
+ compile_program(ApplyNeuralCS cs_6_5)
+ compile_program(TraceCS cs_6_5)
+@@ -115,7 +124,7 @@
+ endif()
+ compile_program(FullscreenVS vs_6_5)
+ compile_program(DepthPS ps_6_5)
+-compile_program(EffectVS vs_6_5)
++compile_program(EffectVS vs_6_5 -D SDX_CLUSTERED=1)
+ compile_program(EffectPS ps_6_5)
+ compile_program(MeshEffectVS vs_6_5)
+ compile_program(MeshReceiverPS ps_6_5)
+diff --git a/src/Overlay.cpp b/src/Overlay.cpp
+--- a/src/Overlay.cpp
++++ b/src/Overlay.cpp
+@@ -998,7 +998,7 @@
+                 option(3,L"Skin, hair and eye shading",onOff(camera.characters));
+                 break;
+             case Tab::Direct:
+-                option(0,L"Direct lighting",onOff(camera.direct));
++                option(0,stats.native && camera.illumination.enabled ? L"Direct replacement" : L"Direct lighting",onOff(camera.direct));
+                 option(1,L"Directional light",onOff(camera.sunlight));
+                 option(2,L"Local lights",onOff(camera.pointLights));
+                 option(3,L"Outdoor atmosphere",atmosphereModes[camera.atmosphereMode%5]);
+diff --git a/shared/NativeBridge.h b/shared/NativeBridge.h
+--- a/shared/NativeBridge.h
++++ b/shared/NativeBridge.h
+@@ -400,7 +400,7 @@
+     Shore shores[maxShores];
+     hud::State hud;
+     uint32_t morphCount, positionCount;
+-    uint32_t queueUs, publicationRate, rejected, playerParts, playerSkipped, reservedStats;
++    uint32_t queueUs, publicationRate, rejected, playerParts, playerSkipped, viewModelOwner;
+     uint32_t poseRefs[maxPoses]; // Placed reference for each pose, or zero for scene roots.
+     Pose poses[maxPoses];
+     Bone bones[maxBones];
+diff --git a/adapter/NativeLights.h b/adapter/NativeLights.h
+--- a/adapter/NativeLights.h
++++ b/adapter/NativeLights.h
+@@ -603,6 +603,7 @@
+ inline void sample(native::Frame& frame, RE::PlayerCharacter& player, float reach,
+                    SpotSources& spots, WeatherHistory& history, uint32_t world)
+ {
++    frame.viewModelOwner = 0;
+     frame.lightCount = frame.lightingFlags = 0;
+     frame.sunDirection = frame.sunColor = frame.ambient = {};
+     frame.atmosphere = {};
+@@ -637,6 +638,7 @@
+     const auto& info = player.GetInfoRuntimeData();
+     const auto* camera = RE::PlayerCamera::GetSingleton();
+     const bool first = camera && camera->IsInFirstPerson();
++    frame.viewModelOwner = first ? player.GetFormID() : 0u;
+     const auto held = first ? info.firstPersonLight : info.thirdPersonLight;
+     const auto alternate = first ? info.thirdPersonLight : info.firstPersonLight;
+     const auto active = [&](const RE::NiPointer<RE::BSLight>& candidate) {
+diff --git a/shaders/World.hlsl b/shaders/World.hlsl
+--- a/shaders/World.hlsl
++++ b/shaders/World.hlsl
+@@ -87,7 +87,7 @@
+     uint4 features; // material features, two optional SRVs, emission tint
+     float4 layer, params;
+     row_major float3x4 lastWorld;
+-    uint4 owner; // Stable placement (low/high), mesh, source instance plus rigid/character/caster flags.
++    uint4 owner; // Stable placement, form ID, mesh plus viewmodel/rigid/character/caster flags.
+     float4 uvTransform;
+ };
+ 
+@@ -127,7 +127,7 @@
+ StructuredBuffer<uint> MeshColors : register(t29);
+ StructuredBuffer<Bone> Palette : register(t16);
+ StructuredBuffer<Vertex> Posed : register(t30);
+-struct LocalLight { float4 positionRadius, color, spot; };
++struct LocalLight { float4 positionRadius, color, spot; uint4 identity; };
+ StructuredBuffer<uint> LightMasks : register(t32);
+ StructuredBuffer<LocalLight> Lights : register(t33);
+ StructuredBuffer<uint2> LandWeights : register(t31);
+@@ -481,7 +481,7 @@
+     hit.position = origin + direction * hit.distance;
+     hit.local = a.position * w.x + b.position * w.y + c.position * w.z;
+     hit.previousLocal = hit.local;
+-    if (cameraRay && instance.ranges.z > 1)
++    if ((cameraRay || (rtControl.w & 4u)) && instance.ranges.z > 1)
+     {
+         uint3 priorIDs = ids - instance.ranges.x + (instance.ranges.z - 2u);
+         // Rigid deformations keep both poses in the vertex arena.
+@@ -1223,7 +1223,7 @@
+         priorRise = LiftShore(hit,direction,forwardNear.w/viewCos,settings.x/viewCos,
+                               true,shoreEdge);
+     ShadowPair pair = (ShadowPair)0;
+-    if (LightingOption(32768u))
++    if (LightingOption(32768u) && !LightingOption(FilterDirect))
+         pair = ShareVisibility(pixel,hit,hit.distance*viewCos,inside);
+     if (!inside) return;
+     // Keep an admitted ocean sample distinct from sky in the finite
+@@ -1299,6 +1299,14 @@
+ #include "Fire.hlsli"
+ #include "Particles.hlsli"
+ 
++bool ForwardSurfaceMask(float3 position, float3 normal, out float3 lamp, out float3 sun)
++{
++    ForwardMask mask = ForwardSample(position,normal);
++    lamp = mask.lamp;
++    sun = mask.sun;
++    return mask.valid;
++}
++
+ Quad EffectVS(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
+ {
+     // t4 starts at the first particle of each contiguous blend run.

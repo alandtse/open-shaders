@@ -64,7 +64,7 @@ switch. Set `OS_NATIVE_RENDERER=OFF` to omit the dependency and native mode.
 | Stage | Runtime behavior |
 | --- | --- |
 | A | The early loader selects one listener before registering Open Shaders hooks. The viewer owns its device, GPU resources, window, presentation and histories. |
-| B | The plugin sends camera, cell, environment, lights, geometry, material bindings, poses, morphs, HUD and effects over a PID-scoped v13 channel. The observer retains engine references on the game side. The viewer accepts complete copied data and invalidates history on transitions. |
+| B | The plugin sends camera, cell, environment, lights, geometry, material bindings, poses, morphs, HUD and effects over a PID-scoped v14 channel. The observer retains engine references on the game side. The viewer accepts complete copied data and invalidates history on transitions. |
 | C | The observer prioritizes the selected player rig and equipment, reuses matching bone palettes, keys attachments by actor and shape, and pages landscape acquisition per cell. The viewer keeps stable geometry, updates writable ranges, and skins and refits posed meshes. |
 | D | Live bindings and explicit swaps take priority. Separate object and LAND indexes can recover missing TXST metadata from unambiguous diffuse names when existing maps agree. The viewer resolves loose and supported archive assets, PBR definitions, terrain layers, complex materials and character maps. Ordinary lighting UV transforms travel with the pose. |
 | E | The primary pass records hit and material data for every internal pixel before secondary sampling. Native raster effects use native depth. Reconstruction rejects cross-instance taps and reduces reflection bleed across metallic boundaries. |
@@ -74,7 +74,7 @@ switch. Set `OS_NATIVE_RENDERER=OFF` to omit the dependency and native mode.
 | I | The observer can reduce the Skyrim viewport and suppress redundant world lighting and shadow draw calls during confirmed native presentation. It keeps gameplay, animation, the depth pass and menu rendering active. |
 | J | The Maximum Edge launcher, Del panel, native profile, diagnostic views and frame counters operate in the native session. The viewer targets 60 source frames per second with FG on or off. |
 
-The v13 channel is private to this build. Poses are 144 bytes and contain
+The v14 channel is private to this build. Poses are 144 bytes and contain
 independent UV scale/bias and first-person projection scale. The observer
 samples both FOV values for the active first-person rig. The viewer adjusts
 its camera-plane transform, preserving depth. This is an approximation for
@@ -86,7 +86,7 @@ The primary grid at `u29` uses 32 bytes per internal pixel, about 63 MiB at
 lighting buffers. The eight words hold placement and flags, primitive,
 barycentrics, motion, normal/roughness/AO, base color/metallic, emission and
 scatter. A miss has placement 0xffffffff. The current instance buffer maps
-the placement index to a 64-bit identity, mesh and source instance. Depth is
+the placement index to a 64-bit identity, owning form, mesh and caster flags. Depth is
 the existing reversed projection. This record represents opaque and accepted
 alpha-tested surfaces. Transparent draws remain a separate pass.
 
@@ -109,24 +109,73 @@ SkyrimDX12 profile and the Open Shaders settings file stay untouched.
 | Reflections | Checkerboard | Performance | 2 |
 
 **Rays** exposes density and reconstruction separately. Off keeps the sparse
-coverage fill but disables denoising. Performance uses nearest history and
-a compact filter. Native validates fractional reprojection taps individually
-and uses a wider neighborhood while history settles. Reset restores tuning
+coverage fill but disables denoising. Performance uses a smaller neighborhood.
+Native validates fractional reprojection taps individually and uses a wider
+neighborhood while history settles. Reset restores tuning
 for one signal and keeps its mode and pattern. Adaptive sampling is opt-in.
 Admission during cell warmup can still defer secondary work. The sampling
 phase advances on real inputs. Combined quarter and checkerboard tracing
 rotates across eight source frames. GI and AO share overlapping diffuse
-queries. Water uses up to two history samples. Lighting adds a 40-byte
-raw record and two 20-byte histories per internal pixel.
+queries. Water uses up to two history samples.
 
-The observer ranks up to 512 nearby candidates and groups compatible
-steady lights within 128 game units. Held, animated, negative, spot and
-portal sources keep independent records. The viewer admits 256 runtime
-lights and reserves capacity for 64 particle and 64 emissive lamps. Unused
-runtime slots can take more particle lamps. Each receiver intersects three
-slab masks. The first 128 lights can reuse compatible visibility taps.
-Later lights use receiver-local visibility. Contact probes read the current
-8×8 tile. Full geometry rays cover longer distances.
+### Direct light and shadow coverage
+
+The v14 observer scans both live light lists, the equipped light and placed
+LIGH records in its current, attached, persistent and sky reference pages.
+The fallback records can supply a source without a loaded mesh. A live
+source takes precedence over its placed record. Light and pose records
+carry the reference FormID so a nearby wall cannot inherit a lamp's fixture
+clearance. The observer keeps room membership and stabilizes flicker before
+the viewer applies its flame response.
+
+The viewer accepts 2,048 runtime lamps and reserves 64 particle and 64
+emissive slots. Particle lamps can use spare runtime slots. Each receiver
+intersects three slab masks. The direct pass evaluates the receiver's BRDF
+for the full list and traces up to four contribution-weighted lamp samples.
+Non-casting lamps contribute without spending that budget. Negative emitters
+use separate visibility. The six strongest casting lamps and one weighted
+sample of the rest estimate light lost to moving blockers. Short contacts
+read the full primary depth grid, including across thread-group boundaries.
+Lamp measurements use 64 directions to estimate fixture clearance and detect
+a single enclosing object within 128 game units.
+
+**Direct replacement** selects the separate visibility pass in live RT
+illumination mode. Switching it off uses per-lamp shading. The observer
+reads the saved runtime grouping and prepared exclusion radii only when
+`DX12.RaytracedIllumination.direct.enabled` is explicitly false at launch.
+Changing the viewer toggle does not restart the observer. **Shadows** turns
+off shadow filtering and secondary visibility tests independently of GI.
+The native interior sun still requires a mapped pane or an allowed opening.
+
+### Reconstruction and forward effects
+
+Direct visibility has its own history for colored lamp light, sun and moving
+blockers. Reprojection checks placement, normal, depth and lamp intensity.
+Moving receivers cap history at six frames and moving blockers at eight.
+Performance uses filter spacings of one and two pixels. Native adds four
+and eight pixels, omitting the widest step on settled receivers. Material
+textures, highlights and emission stay on their original receivers.
+
+Diffuse GI measures lighting changes on a 16×16 tile grid. Reprojection
+uses the sampled diffuse direction and secondary object motion. Reflections
+use projected hit motion. AO can run without the GI grid. After temporal
+accumulation, two cross-tile passes filter compatible surfaces using depth,
+plane, normal and hit-distance guides. One-frame settings preserve the
+current observation for the next input. Generated frames do not age history.
+
+Three camera-centered 96³ volumes supply visibility to fog, precipitation,
+particles, grass, water, first-person equipment and translucent layers.
+Their cells span 8, 24 and 80 game units. Each frame refreshes one eighth of
+each grid. The lookup excludes invalid cells and renormalizes the remaining
+weights. The viewer stages the Water Effects caustics atlas next to the EXE.
+
+At internal resolution the lighting input uses 44 bytes per pixel and each
+of two indirect histories uses 28. Direct replacement adds 72 bytes per pixel
+for response, scratch and histories. Together with the 32-byte primary grid
+this is about 403 MiB at 1920×1080 or 1.58 GiB at 3840×2160. The forward
+volumes add about 20 MiB. These figures exclude geometry, material textures,
+frame targets, acceleration structures and upscaler resources. If the direct
+buffers exceed the GPU budget the viewer falls back to per-lamp visibility.
 
 **Dev** can show metallic, roughness, material AO, emission, motion,
 reconstructed GI, reflections and AO visibility. The fresh sample and
@@ -184,15 +233,14 @@ mod shaders still need visual comparison.
 
 ## Differences from the reference
 
-The viewer uses inline DXR, a fused spatial filter and native histories.
-The hybrid renderer uses a different dispatch and multi-pass filter.
-Character visibility controls secondary hits. The primary draw stays
-visible because the native camera has no raster character buffer behind it.
-The observer ranks runtime sources without the reference's full prepared
-record exclusion list. Fixture clearance approximates the emitting object
-from surface flags, carried status and patch identity. Forward layers use
-depth-compatible samples. Layers without a match retain ambient light
-and emission. Simulated particles and fog select one dominant local light
-per sample. Water caustics are procedural. The host still prepares world
-draws and shadows. Its submission gate only removes eligible calls.
-These differences require visual and performance comparison in game.
+The viewer uses inline DXR and owns its primary camera. The character
+visibility control applies to secondary hits. The primary draw stays visible
+because there is no raster character buffer behind it. The host still
+prepares world draws and shadows and gates eligible submissions.
+
+Detached cells are not preloaded. Sampling, packed motion guides and the
+mirror-plane approximation for reflection motion can differ from the
+reference. Forward cells estimate lamp visibility with two rays when more
+than two lamps overlap. Unmatched translucent layers retain authored ambient
+fill for indirect light. Native filter results, visual coverage and timing
+still need comparison in the same saves at the same internal resolution.

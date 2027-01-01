@@ -18,7 +18,8 @@ function(configure_native_renderer plugin)
     file(SHA256 "${root}/IlluminationSeed.h" seed_hash)
     string(APPEND signature "${seed_hash}")
     set(patches)
-    foreach(part IN ITEMS geometry materials surface host illumination reconstruction effects presentation runtime)
+    foreach(part IN ITEMS geometry materials surface host illumination reconstruction effects presentation runtime
+                          sources recurrent volume bindings direct)
         set(patch "${root}/patches/${part}.patch")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${patch}")
         file(SHA256 "${patch}" hash)
@@ -94,7 +95,8 @@ function(configure_native_renderer plugin)
 
     set(dest "SKSE/Plugins/CommunityShaders/Native/${bundle}")
     set(sidecars "${src}/LICENSE" "${src}/adapter/HOST-PERMISSION.md"
-        "${bin}/fsr/fsr-runtime.txt" "${root}/MaximumEdge.cmd")
+        "${bin}/fsr/fsr-runtime.txt" "${root}/MaximumEdge.cmd"
+        "${PROJECT_SOURCE_DIR}/features/Water Effects/Shaders/WaterEffects/watercaustics.dds")
     set(provider_stage)
     if(providers)
         list(APPEND provider_stage

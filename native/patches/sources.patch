@@ -1,0 +1,1083 @@
+diff --git a/adapter/NativeCapture.h b/adapter/NativeCapture.h
+--- a/adapter/NativeCapture.h
++++ b/adapter/NativeCapture.h
+@@ -418,6 +418,7 @@
+             cachedPoses_ = cachedBones_ = cachedParticles_ = 0;
+             routeCount_ = 0;
+             pages_.clear();
++            spots_.clear();
+             groups_.clear();
+             terrain_.clear();
+             decals_.clear();
+@@ -531,7 +532,7 @@
+             for (const auto& p : extra.placements) roomSeen_[p.geometryId] = false;
+         for (const auto& entry : terrain_) append(entry.second.draw,signature);
+         append(decals_, signature);
+-        for (auto id : order_) append(groups_.at(id), signature);
++        for (auto id : order_) append(groups_.at(id), signature, id);
+         append(water_.previous.placements.empty() ? water_.active : water_.previous, signature);
+         append(extra, signature);
+         frame.playerParts = uint32_t(playerPoses_);
+@@ -555,7 +556,7 @@
+ private:
+     const RE::BGSKeyword* beast_{};
+ 
+-    void append(const Group& group, uint64_t& signature)
++    void append(const Group& group, uint64_t& signature, uint32_t refID = 0)
+     {
+         frame.skipped += group.skipped;
+         std::span<const native::Flame> flames;
+@@ -609,11 +610,12 @@
+                 }
+                 flames = flames.subspan(1);
+             }
+-            emit(pose,c,signature,placement.playerHead);
++            emit(pose,c,signature,placement.playerHead,refID);
+         }
+     }
+ 
+-    void emit(native::Pose pose, const native::Vec3& c, uint64_t& signature, bool playerHead = false)
++    void emit(native::Pose pose, const native::Vec3& c, uint64_t& signature, bool playerHead = false,
++              uint32_t refID = 0)
+     {
+         // Only blends consume projected depth. A solid player head reserves
+         // zero until its complete optional tint carries a negative revision.
+@@ -621,6 +623,7 @@
+             (c.x-frame.eye.x)*frame.forward.x + (c.y-frame.eye.y)*frame.forward.y +
+             (c.z-frame.eye.z)*frame.forward.z;
+         if (!std::isfinite(pose.sortDepth)) pose.sortDepth = 0.f;
++        frame.poseRefs[frame.count] = refID;
+         frame.poses[frame.count++] = pose;
+         signature = combine(combine(signature, pose.id), pose.mesh);
+         const auto x = (c.x - frame.player.x)/1024.f + 2.5f;
+@@ -975,6 +978,8 @@
+             }
+             pages_.removeAliases(refs);
+         }
++        // A placed light may have neither a visible marker nor a loaded root.
++        spots_.discover(list, pages_, refs, frame.sequence);
+         nearby.reserve(refs.size()+1);
+         for (uint32_t i=0; i<refs.size(); ++i) {
+             const auto& ref = refs[i].ref;
+@@ -1000,7 +1005,6 @@
+         distant_.clear();
+         size_t admitted = 0;
+         bool inserted = false;
+-        spots_.clear();
+         const auto admit = [&](RE::TESObjectREFR& ref, uint32_t id, uint32_t source, float distance) {
+             auto* cell = ref.GetParentCell();
+             auto* base = ref.GetBaseObject();
+@@ -1011,8 +1015,6 @@
+             if (!root && &ref != &player) return;
+             const auto weak = ref.GetHandle();
+             if (!weak) return;
+-            // The marker geometry can be invisible while its light is live.
+-            spots_.observe(base,root.get(),weak);
+             if (!CellList::drawable(*base)) return;
+             auto& group = groups_[id];
+             if (group.discovered == frame.sequence) return;
+diff --git a/adapter/NativeLightGroups.h b/adapter/NativeLightGroups.h
+new file mode 100644
+--- /dev/null
++++ b/adapter/NativeLightGroups.h
+@@ -0,0 +1,251 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Additional permission for the Skyrim host is in HOST-PERMISSION.md.
++#pragma once
++
++#include "../shared/LightCone.h"
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <numeric>
++#include <unordered_map>
++#include <vector>
++
++namespace sdx::adapter::lighting {
++// Direct replacement keeps one emitter per source. Legacy grouping radii
++// are supplied once, before the observation task starts.
++inline float unificationRadius{}, exclusionRadius{};
++
++inline double separation(native::Vec3 a, native::Vec3 b)
++{
++    const double x=double(a.x)-b.x, y=double(a.y)-b.y, z=double(a.z)-b.z;
++    return x*x+y*y+z*z;
++}
++
++struct Lamp {
++    native::PointLight light{};
++    native::Vec3 rest{};
++    std::array<uint32_t,4> rooms{};
++    uint64_t key{};
++    double weight{};
++    float dimmer = 1.f;
++    bool prepared{}, flickers{};
++
++    native::Vec3 anchor() const { return (prepared || flickers) ? rest : light.position; }
++    bool groupable() const { return !light.cone && !(light.flags & native::lightCarried); }
++    static double energy(const native::PointLight& l)
++    {
++        const auto c = l.color;
++        return (.2126*c.x+.7152*c.y+.0722*c.z)*((l.flags>>native::lightSizeShift) ? 4. : 1.);
++    }
++};
++
++// All positions are in game units. This grid is only built when the
++// corresponding radius is enabled, and never includes spots or carried lights.
++class Neighbours {
++    struct Cell {
++        int x,y,z;
++        bool operator==(const Cell&) const = default;
++    };
++    struct Hash {
++        size_t operator()(Cell c) const
++        {
++            return (uint32_t(c.x)*73856093u) ^ (uint32_t(c.y)*19349663u) ^ (uint32_t(c.z)*83492791u);
++        }
++    };
++    std::unordered_multimap<Cell,size_t,Hash> index_;
++    float radius_;
++    Cell cell(native::Vec3 p) const
++    {
++        return {int(std::floor(double(p.x)/radius_)),int(std::floor(double(p.y)/radius_)),
++                int(std::floor(double(p.z)/radius_))};
++    }
++public:
++    explicit Neighbours(float radius) : radius_(radius) {}
++    void insert(const Lamp& l, size_t i) { if (radius_) index_.emplace(cell(l.anchor()),i); }
++
++    template<class Visit>
++    void visit(const std::vector<Lamp>& all, const Lamp& l, Visit emit) const
++    {
++        if (index_.empty()) return;
++        const auto c = cell(l.anchor());
++        for (int x=c.x-1; x<=c.x+1; ++x)
++            for (int y=c.y-1; y<=c.y+1; ++y)
++                for (int z=c.z-1; z<=c.z+1; ++z) {
++                    const auto [first,last] = index_.equal_range({x,y,z});
++                    for (auto it=first; it!=last; ++it) {
++                        const auto& other = all[it->second];
++                        if (other.rooms!=l.rooms || ((other.light.flags^l.light.flags)&native::lightNegative)) continue;
++                        const double d = separation(other.anchor(),l.anchor());
++                        if (d<=radius_*radius_) emit(it->second,d);
++                    }
++                }
++    }
++};
++
++// Retain just the stationary emission history. No game objects survive
++// sampling, and current dimmer and orientation are applied on every frame.
++class LampGroups {
++    struct Held {
++        uint64_t members, winner, frame;
++        native::Vec3 anchor;
++        native::PointLight steady;
++        double weight;
++    };
++    std::unordered_map<uint64_t,Held> held_;
++    std::vector<size_t> parent_, next_;
++    uint64_t frame_{};
++
++    size_t root(size_t i)
++    {
++        while (i!=parent_[i]) {
++            parent_[i] = parent_[parent_[i]];
++            i = parent_[i];
++        }
++        return i;
++    }
++
++    void group(const std::vector<Lamp>& all)
++    {
++        parent_.resize(all.size());
++        std::iota(parent_.begin(),parent_.end(),size_t{});
++        Neighbours placed(exclusionRadius), runtime(unificationRadius);
++        for (size_t i=0; i<all.size(); ++i) {
++            const auto& lamp=all[i];
++            if (!lamp.groupable()) continue;
++            if (lamp.prepared) {
++                placed.insert(lamp,i);
++                continue;
++            }
++            // All prepared anchors sort before runtime lights. Attach to at
++            // most one anchor. Only the remainder form connected components.
++            double nearest=double(exclusionRadius)*exclusionRadius;
++            placed.visit(all,lamp,[&](size_t j,double d) {
++                if (d<nearest || (d==nearest && j<parent_[i])) {
++                    parent_[i]=j;
++                    nearest=d;
++                }
++            });
++            if (parent_[i]!=i) continue;
++            runtime.visit(all,lamp,[&](size_t j,double) {
++                const auto a=root(i), b=root(j);
++                if (a!=b) parent_[std::max(a,b)]=std::min(a,b);
++            });
++            runtime.insert(lamp,i);
++        }
++        // Every representative precedes its members. One linked list per
++        // group avoids quadratic scans or thousands of small allocations.
++        next_.assign(all.size(),all.size());
++        for (size_t i=all.size(); i-->0;) {
++            const auto r=root(i);
++            if (r==i) continue;
++            next_[i]=next_[r];
++            next_[r]=i;
++        }
++    }
++
++    void resolve(std::vector<Lamp>& all,size_t i,bool grouped)
++    {
++        auto& lamp=all[i];
++        const bool multiple=grouped && next_[i]<all.size();
++        if (!multiple && !lamp.flickers) return;
++        auto& out=lamp.light;
++        const uint64_t key=lamp.prepared ? (1ull<<63)|out.referenceID : lamp.key;
++        const auto it=held_.find(key);
++        const auto* old=it==held_.end() ? nullptr : &it->second;
++        size_t winner=i, prior=all.size();
++        uint64_t members=0;
++        uint32_t casts=0;
++        bool steady=false;
++        double peak=-1, x=0, y=0, z=0, total=0;
++        float radius=0;
++        for (size_t j=i; j<all.size(); j=multiple ? next_[j] : all.size()) {
++            const auto& member=all[j];
++            const auto& l=member.light;
++            const auto weight=member.weight;
++            const auto p=member.anchor();
++            x+=p.x*weight; y+=p.y*weight; z+=p.z*weight; total+=weight;
++            if (weight>peak) { peak=weight; winner=j; }
++            casts |= l.flags & native::lightAuthoredCaster;
++            radius=std::max(radius,l.radius);
++            steady |= member.flickers;
++            members ^= member.key+0x9e3779b97f4a7c15ull+(members<<6)+(members>>2);
++            if (old && member.key==old->winner) prior=j;
++        }
++        const bool frozen=steady && old && old->frame+1==frame_ && old->members==members &&
++            prior<all.size() && (!multiple || !lamp.prepared || !separation(old->anchor,lamp.rest));
++        const bool hold=frozen && old->weight*all[prior].dimmer*1.01>=peak;
++        if (hold) winner=prior;
++        const auto& emitter=all[winner];
++        auto result=emitter.light;
++        if (multiple && !lamp.prepared) {
++            result.radius=radius;
++            if (total>0) result.position={float(x/total),float(y/total),float(z/total)};
++            if (frozen) result.position=old->steady.position;
++        } else {
++            result.position=emitter.anchor();
++            if (multiple && hold) result.position=old->steady.position;
++        }
++        result.flags |= casts;
++        if (steady) {
++            const auto scale=[](native::Vec3 c,float d){ return native::Vec3{c.x*d,c.y*d,c.z*d}; };
++            auto sample=result;
++            if (hold) {
++                sample.color=old->steady.color;
++                result.color=scale(sample.color,emitter.dimmer);
++                sample.radius=result.radius=old->steady.radius;
++                constexpr auto sizeMask=~((1u<<native::lightSizeShift)-1u);
++                sample.flags=result.flags=(result.flags&~sizeMask)|(old->steady.flags&sizeMask);
++            } else {
++                sample.color=scale(result.color,1.f/emitter.dimmer);
++            }
++            const double weight=hold ? old->weight : peak/emitter.dimmer;
++            if (native::detail::finite(sample.color) && native::detail::valid(result))
++                held_.insert_or_assign(key,Held{members,emitter.key,frame_,lamp.rest,sample,weight});
++        }
++        if (native::detail::valid(result)) out=result;
++    }
++
++public:
++    std::vector<Lamp> sources;
++    void clear() { held_.clear(); sources.clear(); }
++
++    void publish(native::Frame& frame)
++    {
++        ++frame_;
++        // Resolve ties by stable identity, independent of engine list order.
++        std::sort(sources.begin(),sources.end(),[](const Lamp& a,const Lamp& b) {
++            if (a.prepared!=b.prepared) return a.prepared;
++            if (a.light.referenceID!=b.light.referenceID) return a.light.referenceID<b.light.referenceID;
++            return a.key<b.key;
++        });
++        const bool grouped=unificationRadius || exclusionRadius;
++        if (grouped) group(sources);
++        size_t kept=0;
++        for (size_t i=0; i<sources.size(); ++i) {
++            if (grouped && parent_[i]!=i) continue;
++            resolve(sources,i,grouped);
++            if (kept!=i) sources[kept]=sources[i];
++            ++kept;
++        }
++        std::erase_if(held_,[&](const auto& entry){ return entry.second.frame!=frame_; });
++        sources.resize(kept);
++        if (kept>native::maxLights) {
++            const auto priority=[&](const Lamp& lamp) {
++                const auto& l=lamp.light;
++                const double d=separation(frame.eye,l.position), r2=double(l.radius)*l.radius;
++                const int tier=(l.flags&native::lightCarried) ? 2 : int(native::nearLight(float(d),l.radius));
++                return std::pair{tier,Lamp::energy(l)*r2/(d+r2)};
++            };
++            std::partial_sort(sources.begin(),sources.begin()+native::maxLights,sources.end(),
++                [&](const Lamp& a,const Lamp& b) {
++                    const auto x=priority(a),y=priority(b);
++                    return x==y ? a.key<b.key : x>y;
++                });
++            kept=native::maxLights;
++        }
++        frame.lightCount=uint32_t(kept);
++        for (size_t i=0; i<kept; ++i) frame.lights[i]=sources[i].light;
++        sources.clear();
++    }
++};
++} // namespace sdx::adapter::lighting
+diff --git a/adapter/NativeLights.h b/adapter/NativeLights.h
+--- a/adapter/NativeLights.h
++++ b/adapter/NativeLights.h
+@@ -2,12 +2,14 @@
+ // Additional permission for the Skyrim host is in HOST-PERMISSION.md.
+ #pragma once
+ 
+-#include "../shared/LightCone.h"
++#include "NativeLightGroups.h"
+ #include "NativeDiscovery.h"
+ #include "WeatherHistory.h"
+ #include <RE/Skyrim.h>
+ #include <RE/B/BSEffectShaderProperty.h>
+ #include <RE/B/BSLight.h>
++#include <RE/B/BSPortal.h>
++#include <RE/B/BSPortalGraph.h>
+ #include <RE/B/BGSShaderParticleGeometryData.h>
+ #include <RE/B/BSShaderManager.h>
+ #include <RE/B/BSShadowLight.h>
+@@ -30,6 +32,7 @@
+ #include <array>
+ #include <cfloat>
+ #include <unordered_map>
++#include <unordered_set>
+ 
+ namespace sdx::adapter::lighting {
+ // Decode engine colors before applying the live intensity. Preserve HDR
+@@ -307,10 +310,15 @@
+         frame.lightingFlags |= native::hasInteriorSun;
+ }
+ 
+-// Discover the authors of spotlights, negative and linear-color lights alongside visible references.
+-// The cache holds weak handles and lookup hashes only. Revalidate each match
+-// against the current 3D before reading authored fields on the game thread.
++// Walk placed LIGH records before culling drawable models. Retain weak
++// handles across partial pages, never 3D roots or raw game pointers.
+ class SpotSources {
++    struct Entry {
++        RE::ObjectRefHandle weak;
++        uint32_t source;
++        uint64_t scan;
++    };
++    std::unordered_map<uint32_t,Entry> placed_;
+     std::unordered_map<size_t,RE::ObjectRefHandle> owners_;
+ 
+     static size_t key(const RE::NiAVObject* root) { return std::hash<const RE::NiAVObject*>{}(root); }
+@@ -318,7 +326,8 @@
+     struct Properties {
+         bool spot{}, linearColor{}, negative{}, flicker{}, record{}, caster{}, inverse{};
+         float fov{}, cutoff{1.f}, size{1.f};
+-        bool special() const { return record; }
++        bool strict{}, startsUnlit{};
++        float movement{};
+     };
+ 
+     static Properties properties(const RE::TESBoundObject* base)
+@@ -332,44 +341,87 @@
+         const auto flags = light->data.flags;
+         const float cutoff = light->data.fallofExponent, fov = light->data.fov;
+         return {flags.any(Flag::kSpotlight,Flag::kSpotShadow),flags.any(linearColor),
+-                flags.any(Flag::kNegative),flags.any(Flag::kFlicker,Flag::kFlickerSlow),true,
++                flags.any(Flag::kNegative),!light->GetNoFlicker(),true,
+                 flags.any(Flag::kSpotShadow,Flag::kHemiShadow,Flag::kOmniShadow),flags.any(inverseSquare),
+                 std::isfinite(fov) && fov>=10 ? std::min(fov,170.f) : 90.f,
+                 std::isfinite(cutoff) ? std::clamp(cutoff,.01f,1.f) : 1.f,
+-                std::isfinite(fov) ? std::clamp(fov>=50 ? std::sqrt(2.f) : fov,.01f,50.f) : 1.f};
++                std::isfinite(fov) ? std::clamp(fov>=50 ? std::sqrt(2.f) : fov,.01f,50.f) : 1.f,
++                flags.any(Flag::kPortalStrict),flags.any(Flag::kOffByDefault,Flag::kNegative),
++                light->data.flickerMovementAmplitude};
+     }
+ 
+-public:
+-    void clear() { owners_.clear(); }
+-    void observe(const RE::TESBoundObject* base, const RE::NiAVObject* root, RE::ObjectRefHandle weak)
++    struct Owner {
++        uint32_t reference{};
++        bool carried{}, hidden{};
++        Properties authored{};
++        native::Vec3 position{};
++    };
++
++    static Owner describe(RE::TESObjectREFR& ref)
+     {
+-        if (!root || !base || !base->Is(RE::FormType::Light)) return;
+-        const auto data = properties(base);
+-        if (data.special()) owners_[key(root)] = weak;
++        const auto p=ref.GetPosition();
++        return {ref.GetFormID(),ref.IsActor(),ref.IsDisabled() || ref.IsDeleted() || ref.IsIgnored(),
++                properties(ref.GetBaseObject()),{p.x,p.y,p.z}};
+     }
+ 
+-    Properties lookup(const RE::NiLight& source, const RE::NiAVObject* attachment) const
++    // Some effects are attached outside the reference's regular 3D.
++    // Read their transient owner only on the game thread, as in NativeLLF.
++    static Owner attached(const RE::NiAVObject* node) noexcept
+     {
+-        if (owners_.empty()) return {};
+-        const auto inspect = [&](const RE::NiAVObject* node) -> Properties {
+-            const auto found = owners_.find(key(node));
+-            if (found != owners_.end()) {
+-                const auto owner = found->second.get();
+-                if (owner && owner->GetCurrent3D()==node && !owner->IsDisabled() && !owner->IsDeleted())
+-                    return properties(owner->GetBaseObject());
++        __try {
++            if (node)
++                if (auto* ref=node->GetUserData()) return describe(*ref);
++        } __except (GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION ?
++                    EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {}
++        return {};
++    }
++
++    Owner lookup(const RE::NiLight& source, const RE::NiAVObject* attachment) const
++    {
++        const RE::NiAVObject* node=&source;
++        for (unsigned depth=0; node && depth<16; ++depth,node=node->parent) {
++            if (auto it=owners_.find(key(node)); it!=owners_.end()) {
++                const auto ref=it->second.get();
++                if (ref && ref->GetCurrent3D()==node) return describe(*ref);
+             }
+-            return {};
+-        };
+-        const RE::NiAVObject* node = &source;
+-        for (unsigned i=0; node && i<16; ++i, node=node->parent) {
+-            const auto data = inspect(node);
+-            if (data.special()) return data;
+         }
+-        // Some runtime lights are parented directly to the shadow scene.
+-        // Check the separately retained attachment against the same weak owner.
+-        return attachment ? inspect(attachment) : Properties{};
++        auto owner=attached(&source);
++        return owner.reference ? owner : attached(attachment);
+     }
+ 
++public:
++    LampGroups groups;
++    size_t previousCount{};
++
++    void clear() { placed_.clear(); owners_.clear(); groups.clear(); }
++
++    void discover(const CellList& list, const ReferencePages& pages,
++                  const std::vector<ReferencePages::Item>& refs, uint64_t sequence)
++    {
++        for (const auto& item:refs) {
++            const auto& ref=item.ref;
++            const auto* base=ref ? ref->GetBaseObject() : nullptr;
++            if (!base || !base->Is(RE::FormType::Light)) continue;
++            const auto weak=ref->GetHandle();
++            if (weak) placed_.insert_or_assign(ref->GetFormID(),Entry{weak,item.source,sequence});
++        }
++        owners_.clear();
++        std::erase_if(placed_,[&](const auto& pair) {
++            const auto& e=pair.second;
++            if (e.scan!=sequence && (!pages.partial(e.source) ||
++                ((!list.space || list.space->GetFormID()!=e.source) &&
++                 std::none_of(list.cells.begin(),list.cells.end(),[&](const auto& cell) {
++                     return cell.value->GetFormID()==e.source;
++                 })))) return true;
++            const auto ref=e.weak.get();
++            if (!ref || ref->GetFormID()!=pair.first || ref->IsDeleted()) return true;
++            if (const auto* root=ref->GetCurrent3D()) owners_[key(root)]=e.weak;
++            return false;
++        });
++    }
++
++    friend class Selection;
++
+     static bool orient(native::PointLight& result, const RE::NiLight& source, RE::BSShadowLight* shadow,
+                        Properties authored)
+     {
+@@ -384,154 +436,172 @@
+     }
+ };
+ 
+-// Retain a second page of ranked candidates so a unified group can release
+-// its slots to other lights without a second walk of the scene lists.
+ class Selection {
+-    static constexpr size_t capacity = 2*native::maxLights;
+-    struct Choice {
+-        const RE::NiLight* identity;
+-        native::PointLight light;
+-        float score;
+-        bool nearby, groupable;
+-        bool operator<(const Choice& other) const
+-        {
+-            if (nearby != other.nearby) return nearby;
+-            if (score != other.score) return score > other.score;
+-            return light.identity < other.light.identity;
++    SpotSources& spots_;
++    native::Vec3 eye_;
++    float reach_;
++    bool cellHasRooms_;
++    uint32_t player_;
++    std::unordered_set<const RE::NiLight*> seen_;
++    std::unordered_set<uint32_t> live_;
++    std::unordered_map<const void*,size_t> rooms_;
++    std::unordered_map<uint32_t,size_t> anchors_;
++
++    bool emission(Lamp& lamp, const SpotSources::Properties& authored, RE::NiColor diffuse,
++                  float fade, float radius, bool casts, bool carried) const
++    {
++        if (authored.inverse) {
++            // Derive the sphere before the LOD fade. The record's size is
++            // independent of emitter disk softness.
++            const float cutoff=authored.cutoff==1.f ? (casts ? .022f : .05f) : authored.cutoff;
++            const float r2=.8f*70.f*70.f*(4.f*std::abs(fade)/cutoff-.5f*authored.size*authored.size);
++            radius=std::isfinite(r2) && r2>0 ? std::sqrt(r2) : 1.f;
+         }
+-    };
+-    std::array<Choice, capacity> choices_;
+-    size_t count_{};
+-    const SpotSources& spots_;
++        auto& light=lamp.light;
++        if (!(radius>0 && separation(eye_,light.position)<=(reach_+radius)*(reach_+radius))) return false;
++        const float gain=(authored.negative ? std::abs(fade) : fade)*lamp.dimmer;
++        if (!(gain>0) || !(lamp.dimmer>0)) return false;
++        if (authored.negative)
++            diffuse=RE::NiColor{std::abs(diffuse.red),std::abs(diffuse.green),std::abs(diffuse.blue)};
++        // NativeLLF chooses a winner on the authored RGB * fade, before
++        // shader decoding. Keep that value separate from linear radiance.
++        lamp.weight=(.2126*std::max(0.f,diffuse.red)+.7152*std::max(0.f,diffuse.green)+
++                     .0722*std::max(0.f,diffuse.blue))*gain*(authored.inverse ? 4. : 1.);
++        light.color=authored.linearColor ?
++            native::Vec3{diffuse.red*gain,diffuse.green*gain,diffuse.blue*gain} : radiance(diffuse,gain);
++        const uint32_t size=authored.inverse ? uint32_t(std::lround(authored.size*native::lightSizeScale)) : 0u;
++        light.radius=radius;
++        light.flags |= (size<<native::lightSizeShift) | (authored.negative ? native::lightNegative : 0u) |
++            (carried || authored.flicker ? native::lightFlicker : 0u) |
++            (casts ? native::lightAuthoredCaster : 0u) | (carried ? native::lightCarried : 0u);
++        light.identity=uint32_t(lamp.key^(lamp.key>>32));
++        lamp.flickers=!carried && authored.flicker;
++        return native::detail::valid(light) && Lamp::energy(light)>0;
++    }
+ 
++    bool visibility(Lamp& lamp, const RE::BSLight& source, bool authoredStrict)
++    {
++        if (!authoredStrict && !source.portalStrict && source.portalGraph) return true;
++        bool mapped=false;
++        const auto room=[&](const void* node) {
++            if (!node) return;
++            const auto index=rooms_.try_emplace(node,rooms_.size()).first->second;
++            if (index>=32*lamp.rooms.size()) return;
++            lamp.rooms[index/32]|=1u<<(index%32);
++            mapped=true;
++        };
++        for (const auto* r:source.rooms) room(r);
++        for (const auto* p:source.portals) if (p) room(p->portalSharedNode.get());
++        for (const auto* shared:source.portalSharedNodes) room(shared);
++        // Interior portal-restricted lights wait until their room is loaded.
++        return mapped || !cellHasRooms_ || (lamp.light.flags&native::lightCarried) ||
++            !(authoredStrict || source.portalStrict);
++    }
++
++    void prepare()
++    {
++        for (const auto& [id,entry]:spots_.placed_) {
++            if (live_.contains(id)) continue;
++            const auto ref=entry.weak.get();
++            if (!ref || ref->GetFormID()!=id || ref->IsDisabled() || ref->IsDeleted() || ref->IsIgnored()) continue;
++            const auto* base=ref->GetBaseObject();
++            const auto* record=base ? base->As<RE::TESObjectLIGH>() : nullptr;
++            if (!record || !std::isfinite(record->data.fallofExponent)) continue;
++            const auto authored=SpotSources::properties(record);
++            if (authored.spot || authored.strict || authored.startsUnlit) continue;
++            // An attached model with no active light is an engine decision
++            // (extinguished, scripted or culled). Never relight it here.
++            const auto* cell=ref->GetParentCell();
++            if (!cell || (cell->IsAttached() && ref->Get3D())) continue;
++            const auto p=ref->GetPosition();
++            const auto& c=record->data.color;
++            Lamp lamp;
++            lamp.prepared=true;
++            lamp.key=(1ull<<63)|id;
++            lamp.light.referenceID=id;
++            lamp.rest=lamp.light.position={p.x,p.y,p.z};
++            if (emission(lamp,authored,RE::NiColor{c.red/255.f,c.green/255.f,c.blue/255.f},
++                         record->fade,float(record->data.radius),authored.caster,false))
++                spots_.groups.sources.push_back(lamp);
++        }
++    }
++
+ public:
+-    explicit Selection(const SpotSources& spots) : spots_(spots) {}
++    Selection(SpotSources& spots, native::Vec3 eye, float reach, bool rooms, uint32_t player) :
++        spots_(spots), eye_(eye), reach_(reach), cellHasRooms_(rooms), player_(player)
++    {
++        spots_.groups.sources.clear();
++        seen_.reserve(spots.previousCount);
++    }
+ 
+-    bool add(RE::BSLight* source, native::Vec3 eye, float reach, bool held = false)
++    bool add(RE::BSLight* source, bool held=false)
+     {
+-        if (!source || source->ambientLight) return false;
+-        auto* point = netimmerse_cast<RE::NiPointLight*>(source->light.get());
+-        if (!point || point->GetAppCulled()) return false;
+-        auto* shadow = source->IsShadowLight() ? static_cast<RE::BSShadowLight*>(source) : nullptr;
+-        const auto& data = point->GetLightRuntimeData();
+-        const auto& p = point->world.translate;
+-        const auto authored = spots_.lookup(*point,source->objectNode.get());
+-        const bool casts = authored.record ? authored.caster : shadow!=nullptr;
+-        float radius = data.radius.x;
+-        if (authored.inverse) {
+-            // NativeLLF derives the sphere before the LOD fade and uses
+-            // the authored size for falloff independently of disk softness.
+-            const float cutoff = authored.cutoff==1.f ? (casts ? .022f : .05f) : authored.cutoff;
+-            const float intensity = 4.f * std::abs(data.fade);
+-            const float r2 = .8f*70.f*70.f*(intensity/cutoff-.5f*authored.size*authored.size);
+-            radius = std::isfinite(r2) && r2>0 ? std::sqrt(r2) : 1.f;
++        if (!source || !source->pointLight) return false;
++        auto* point=source->light.get();
++        if (!point || !seen_.insert(point).second) return false;
++        const auto owner=held ? SpotSources::Owner{player_,true} : spots_.lookup(*point,source->objectNode.get());
++        const auto& authored=owner.authored;
++        // Claim the reference before filtering. A hidden or faded live
++        // source must suppress the cold record just like a visible one.
++        if (authored.record) live_.insert(owner.reference);
++        if (owner.hidden || point->GetFlags().any(RE::NiAVObject::Flag::kHidden)) return false;
++        auto* shadow=source->IsShadowLight() ? static_cast<RE::BSShadowLight*>(source) : nullptr;
++        const auto& data=point->GetLightRuntimeData();
++        const auto& p=point->world.translate;
++        Lamp lamp;
++        lamp.key=std::hash<const RE::NiLight*>{}(point)&~(1ull<<63);
++        lamp.light.referenceID=owner.reference;
++        lamp.light.position=lamp.rest={p.x,p.y,p.z};
++        lamp.light.flags=(source->affectWater ? 0u : native::lightNoWater) |
++                         (source->affectLand ? 0u : native::lightNoLand);
++        // Zero LOD dimmer marks a source not visited by the raster view.
++        // The NiLight's actual fade is still authoritative, including zero.
++        lamp.dimmer=source->lodDimmer==0.f ? 1.f : source->lodDimmer;
++        if (!emission(lamp,authored,data.diffuse,data.fade,data.radius.x,
++                      authored.record ? authored.caster : shadow!=nullptr,owner.carried) ||
++            !SpotSources::orient(lamp.light,*point,shadow,authored) || !native::detail::valid(lamp.light) ||
++            !visibility(lamp,*source,authored.strict)) return false;
++        if (lamp.flickers && point->parent) {
++            const auto& parent=point->parent->world;
++            const auto& q=parent.translate;
++            const native::Vec3 rest{q.x,q.y,q.z};
++            const float distance=1.125f*authored.movement*parent.scale;
++            if (native::detail::validAnchor(rest) && distance>0 && std::isfinite(distance) &&
++                separation(rest,lamp.light.position)<=distance*distance)
++                lamp.rest=rest;
+         }
+-        const float x = p.x-eye.x, y = p.y-eye.y, z = p.z-eye.z;
+-        const float distance2 = x*x + y*y + z*z;
+-        if (!(radius > 0 && distance2 <= (reach+radius)*(reach+radius))) return false;
+-        // Shadow sources can leave the ordinary LOD multiplier uninitialized
+-        // at zero. Explicitly faded NiLights still contribute nothing.
+-        const float dimmer = source->lodDimmer == 0 && (shadow || held) ? 1.f : source->lodDimmer;
+-        const float gain = (authored.negative ? std::abs(data.fade) : data.fade) * dimmer;
+-        if (!(gain > 0)) return false;
+-        // Some authored negative lights arrive with already-signed diffuse
+-        // channels. Keep magnitudes nonnegative and apply the sign once on GPU.
+-        auto diffuse = data.diffuse;
+-        if (authored.negative)
+-            diffuse = RE::NiColor{std::abs(diffuse.red),std::abs(diffuse.green),std::abs(diffuse.blue)};
+-        const auto rgb = authored.linearColor ?
+-            native::Vec3{diffuse.red*gain,diffuse.green*gain,diffuse.blue*gain} : radiance(diffuse, gain);
+-        const uint32_t size = authored.inverse ? uint32_t(std::lround(authored.size*native::lightSizeScale)) : 0u;
+-        const uint32_t flags = (size << native::lightSizeShift) | (source->affectWater ? 0u : native::lightNoWater) |
+-            (source->affectLand ? 0u : native::lightNoLand) | (authored.negative ? native::lightNegative : 0u) |
+-            (held || authored.flicker ? native::lightFlicker : 0u) |
+-            (casts ? native::lightAuthoredCaster : 0u) | (held ? native::lightCarried : 0u);
+-        native::PointLight light{{p.x,p.y,p.z},radius,rgb,flags};
+-        const auto tag = std::hash<const RE::NiPointLight*>{}(point);
+-        light.identity = uint32_t(tag ^ (tag>>32));
+-        if (!native::detail::valid(light)) return false;
+-        const float intensity = std::max({rgb.x,rgb.y,rgb.z});
+-        if (!intensity) return false;
+-        const float score = held ? FLT_MAX : intensity*radius*radius / std::max(.01f, distance2+radius*radius);
+-        // Under pressure retain the carried source and lights whose sphere
+-        // reaches the nearby scene before ranking more distant influences.
+-        Choice candidate{point,light,score,held || native::nearLight(distance2,radius),false};
+-        if (count_ == choices_.size() && !(candidate < choices_.front())) return false;
+-        for (size_t i = 0; i < count_; ++i)
+-            if (choices_[i].identity == point) return false;
+-        if (!SpotSources::orient(candidate.light,*point,shadow,authored)) return false;
+-        // No room membership or rest-position stream crosses the bridge.
+-        // Keep portal-bound and animated lights individual instead of
+-        // joining across walls or changing groups as a flame oscillates.
+-        candidate.groupable = !candidate.light.cone && !(flags & (native::lightFlicker|native::lightNegative)) &&
+-            !source->portalStrict && source->rooms.empty() && source->portals.empty() && source->portalSharedNodes.empty();
+-        if (count_ == choices_.size()) {
+-            std::pop_heap(choices_.begin(), choices_.end());
+-            --count_;
++        auto& sources=spots_.groups.sources;
++        if (authored.record && spots_.placed_.contains(owner.reference) && native::detail::validAnchor(owner.position)) {
++            lamp.prepared=true;
++            lamp.rest=owner.position;
++            // A multi-bulb fixture has one placed anchor. Keep the others
++            // independent, with deterministic ties at the same socket.
++            auto [it,inserted]=anchors_.try_emplace(owner.reference,sources.size());
++            if (!inserted) {
++                auto& prior=sources[it->second];
++                const auto d=separation(lamp.light.position,lamp.rest);
++                const auto before=separation(prior.light.position,prior.rest);
++                if (d<before || (d==before && lamp.key<prior.key)) {
++                    prior.prepared=false;
++                    it->second=sources.size();
++                } else lamp.prepared=false;
++            }
+         }
+-        choices_[count_++] = candidate;
+-        std::push_heap(choices_.begin(), choices_.begin()+count_);
++        sources.push_back(lamp);
+         return true;
+     }
+ 
+     void write(native::Frame& frame)
+     {
+-        std::sort_heap(choices_.begin(), choices_.begin()+count_);
+-        std::array<bool,capacity> taken{};
+-        std::array<size_t,capacity> group;
+-        frame.lightCount = 0;
+-        for (size_t i=0; i<count_ && frame.lightCount<native::maxLights; ++i) {
+-            if (taken[i]) continue;
+-            auto& out = frame.lights[frame.lightCount++];
+-            out = choices_[i].light;
+-            if (!choices_[i].groupable) continue;
+-            // NativeLLF joins connected runtime lights within 128 units.
+-            // Match receiver exclusions before combining two sources.
+-            constexpr uint32_t exclusions = native::lightNoWater | native::lightNoLand;
+-            group[0] = i;
+-            size_t members = 1;
+-            for (size_t k=0; k<members; ++k) {
+-                const auto p = choices_[group[k]].light.position;
+-                for (size_t j=i+1; j<count_; ++j) {
+-                    if (taken[j] || !choices_[j].groupable) continue;
+-                    const auto& candidate = choices_[j].light;
+-                    if ((candidate.flags ^ out.flags) & exclusions) continue;
+-                    const auto q = candidate.position;
+-                    const float x=p.x-q.x, y=p.y-q.y, z=p.z-q.z;
+-                    if (x*x+y*y+z*z > 128.f*128.f) continue;
+-                    taken[j] = true;
+-                    group[members++] = j;
+-                }
+-            }
+-            if (members==1) continue;
+-            // Retain peak emission (never sum coincident bulbs), maximum
+-            // reach, any authored caster and the energy-weighted centre.
+-            double x=0, y=0, z=0, total=0, peak=-1;
+-            float radius=0;
+-            uint32_t casts=0;
+-            for (size_t k=0; k<members; ++k) {
+-                const auto& l = choices_[group[k]].light;
+-                const double gain = (l.flags >> native::lightSizeShift) ? 4.0 : 1.0;
+-                const double weight = gain*(.2126*l.color.x+.7152*l.color.y+.0722*l.color.z);
+-                x += weight*l.position.x;
+-                y += weight*l.position.y;
+-                z += weight*l.position.z;
+-                total += weight;
+-                radius = std::max(radius,l.radius);
+-                casts |= l.flags & native::lightAuthoredCaster;
+-                if (weight>peak) { peak=weight; out=l; }
+-            }
+-            if (total>0) out.position = {float(x/total),float(y/total),float(z/total)};
+-            out.radius = radius;
+-            out.flags |= casts;
+-        }
++        prepare();
++        spots_.groups.publish(frame);
+     }
+ };
+ 
+ // Only called from the gameplay SKSE task. All strong references expire in
+ // this call. No pointers or list order become part of the shared protocol.
+ inline void sample(native::Frame& frame, RE::PlayerCharacter& player, float reach,
+-                   const SpotSources& spots, WeatherHistory& history, uint32_t world)
++                   SpotSources& spots, WeatherHistory& history, uint32_t world)
+ {
+     frame.lightCount = frame.lightingFlags = 0;
+     frame.sunDirection = frame.sunColor = frame.ambient = {};
+@@ -543,24 +613,25 @@
+     const auto& scene = node->GetRuntimeData();
+     ambient(frame, state.directionalAmbientTransform);
+     RE::NiPointer<RE::NiLight> sun;
+-    std::array<RE::NiPointer<RE::BSLight>, 1024> sources;
+-    size_t count = 0;
++    std::vector<RE::NiPointer<RE::BSLight>> sources;
++    sources.reserve(std::max<size_t>(256,spots.previousCount));
++    bool cellHasRooms=false;
+     {
+         // Only retain the active lists under the queue lock. Leave virtual
+         // calls, type checks, color conversion and selection outside it.
+         RE::BSSpinLockGuard lock(scene.lightQueueLock);
+         if (scene.sunLight) sun = scene.sunLight->light;
+-        const auto retain = [&](const auto& list, size_t limit) {
+-            const auto n = std::min<size_t>(list.size(),limit);
+-            for (size_t i = 0; i < n; ++i)
+-                if (list[i]) sources[count++] = list[i];
++        cellHasRooms=frame.interior && (!scene.portalGraph || !scene.portalGraph->rooms.empty());
++        const auto retain = [&](const auto& list) {
++            for (const auto& entry:list)
++                if (entry) sources.emplace_back(entry.get());
+         };
+-        const auto reserved = std::min<size_t>(scene.activeLights.size(),sources.size()/2);
+-        retain(scene.activeShadowLights, sources.size()-reserved);
+-        retain(scene.activeLights, sources.size()-count);
++        retain(scene.activeShadowLights);
++        retain(scene.activeLights);
+     }
++    spots.previousCount=sources.size();
+     sunlight(frame,sun.get());
+-    Selection points(spots);
++    Selection points(spots,frame.eye,reach,cellHasRooms,player.GetFormID());
+     // Skyrim may keep both first- and third-person instances of a carried
+     // torch. Exclude its other instance only after accepting the current one.
+     const auto& info = player.GetInfoRuntimeData();
+@@ -570,22 +641,22 @@
+     const auto alternate = first ? info.thirdPersonLight : info.firstPersonLight;
+     const auto active = [&](const RE::NiPointer<RE::BSLight>& candidate) {
+         if (!candidate || !candidate->light) return false;
+-        for (size_t i=0; i<count; ++i)
++        for (size_t i=0; i<sources.size(); ++i)
+             if (sources[i]->light.get()==candidate->light.get()) return true;
+         return false;
+     };
+     const bool activeHeld = active(held), activeAlternate = active(alternate);
+     const RE::NiLight* other = nullptr;
+-    if (activeHeld && points.add(held.get(),frame.eye,reach,true)) {
++    if (activeHeld && points.add(held.get(),true)) {
+         if (alternate) other = alternate->light.get();
+-    } else if (activeAlternate && points.add(alternate.get(),frame.eye,reach,true)) {
++    } else if (activeAlternate && points.add(alternate.get(),true)) {
+         if (held) other = held->light.get();
+     } else if (!activeHeld && held && held->light && held->light->parent) {
+         // An attached first-person torch may be absent from both active lists.
+-        if (points.add(held.get(),frame.eye,reach,true) && alternate) other = alternate->light.get();
++        if (points.add(held.get(),true) && alternate) other = alternate->light.get();
+     }
+-    for (size_t i = 0; i < count; ++i)
+-        if (sources[i]->light.get() != other) points.add(sources[i].get(),frame.eye,reach);
++    for (size_t i = 0; i < sources.size(); ++i)
++        if (sources[i]->light.get() != other) points.add(sources[i].get());
+     points.write(frame);
+ }
+ } // namespace sdx::adapter::lighting
+diff --git a/adapter/Observer.cpp b/adapter/Observer.cpp
+--- a/adapter/Observer.cpp
++++ b/adapter/Observer.cpp
+@@ -893,6 +893,19 @@
+ }
+ } // namespace
+ 
++void OSNative::ConfigureNativeLights(uint32_t unify, uint32_t exclude) noexcept
++{
++#ifdef SDX_ENABLE_OBSERVATION
++    // Called once, before the observation task is registered.
++    const auto radius = [](uint32_t r) { return float((std::min(r,512u)+2u)&~3u); };
++    sdx::adapter::lighting::unificationRadius = radius(unify);
++    sdx::adapter::lighting::exclusionRadius = radius(exclude);
++#else
++    (void)unify;
++    (void)exclude;
++#endif
++}
++
+ bool OSNative::RegisterObserver()
+ {
+     const auto* bus = SKSE::GetMessagingInterface();
+diff --git a/shared/NativeBridge.h b/shared/NativeBridge.h
+--- a/shared/NativeBridge.h
++++ b/shared/NativeBridge.h
+@@ -29,7 +29,7 @@
+ inline constexpr uint32_t maxPoses = 16384;
+ inline constexpr uint32_t maxBones = 16384;
+ inline constexpr uint32_t maxMorphs = 128, maxPositions = 65536;
+-inline constexpr uint32_t maxLights = 256, maxFlames = 128, maxShores = 8;
++inline constexpr uint32_t maxLights = 2048, maxFlames = 128, maxShores = 8;
+ inline constexpr uint32_t hasSun = 1u, hasAmbient = 2u, hasAmbientAxes = 4u,
+     hasSky = 8u, hasFog = 16u, hasWeather = 32u, hasUnderwater = 64u;
+ // Eight-bit ribbon opacity in the existing lighting word. Zero means absent.
+@@ -43,7 +43,7 @@
+ inline constexpr uint32_t lightSizeShift = 8u, lightSizeScale = 1024u;
+ inline constexpr uint32_t absent = UINT32_MAX;
+ inline constexpr uint32_t maxBytes = 192u << 20;
+-inline constexpr uint32_t formatVersion = 13;
++inline constexpr uint32_t formatVersion = 14;
+ inline constexpr DWORD cpuLeaseMs = 1000;
+ inline constexpr DWORD idleHeartbeatMs = cpuLeaseMs / 5;
+ inline constexpr uint32_t maxUpdateBytes = 4u << 20;
+@@ -347,6 +347,7 @@
+     Vec3 axis{}; // Unit vector out of a spotlight, in game axes.
+     float cone{}; // Squared cotangent of its half-angle, zero for a point source.
+     uint32_t identity{}; // Opaque local tag for matching stationary flame lighting.
++    uint32_t referenceID{}; // Placed fixture FormID. Zero for unowned sources.
+ };
+ // Source poses remain available for the raster fallback. The interval
+ // names a complete flame emitter or one authored, depth-tested card.
+@@ -400,13 +401,14 @@
+     hud::State hud;
+     uint32_t morphCount, positionCount;
+     uint32_t queueUs, publicationRate, rejected, playerParts, playerSkipped, reservedStats;
++    uint32_t poseRefs[maxPoses]; // Placed reference for each pose, or zero for scene roots.
+     Pose poses[maxPoses];
+     Bone bones[maxBones];
+     Morph morphs[maxMorphs];
+     Vec3 positions[maxPositions];
+ };
+ static_assert(sizeof(Vertex) == 64 && sizeof(Pose) == 144 && sizeof(Bone) == 48);
+-static_assert(sizeof(Shape) == 3368 && sizeof(PointLight) == 52 && sizeof(Frame) == 3954432);
++static_assert(sizeof(Shape) == 3368 && sizeof(PointLight) == 56 && sizeof(Frame) == 4121344);
+ static_assert(std::is_trivially_copyable_v<Shape> && std::is_trivially_copyable_v<Frame>);
+ 
+ // Each live executable exports this value so the launcher can check the
+@@ -873,7 +875,7 @@
+         if (batch_.bytes.capacity() > (8u << 20)) batch_ = {};
+         bytes_ = next.bytes;
+         sequence_ = next.sequence;
+-        std::memcpy(&frame, &next, offsetof(Frame, poses));
++        std::memcpy(&frame, &next, offsetof(Frame, poseRefs));
+         if (!hud::valid(frame.hud)) frame.hud = {};
+         std::memcpy(frame.bones, next.bones, next.boneCount*sizeof(Bone));
+         // A bad or truncated optional stream cannot change the size or
+@@ -906,9 +908,10 @@
+                 p.viewScale>=.25f && p.viewScale<=4.f &&
+                 std::all_of(p.uvTransform,p.uvTransform+4,[](float v) { return std::abs(v)<=65504.f; }) &&
+                 std::isfinite(p.scale) && detail::finite(p.translation) &&
+-                detail::unit(p.rows[0]) && detail::unit(p.rows[1]) && detail::unit(p.rows[2]))
++                detail::unit(p.rows[0]) && detail::unit(p.rows[1]) && detail::unit(p.rows[2])) {
++                frame.poseRefs[frame.count] = next.poseRefs[i];
+                 frame.poses[frame.count++] = p;
+-            else
++            } else
+                 ++frame.skipped;
+             if (source && i+1==source->first+source->count) {
+                 ++flame;
+diff --git a/src/FireVolumes.h b/src/FireVolumes.h
+--- a/src/FireVolumes.h
++++ b/src/FireVolumes.h
+@@ -16,6 +16,7 @@
+         native::Vec3 tint;
+         bool candle;
+         uint64_t anchor;
++        uint32_t reference;
+     };
+     struct Slot { uint64_t pose, anchor; };
+     std::vector<Slot> prior_, current_;
+@@ -27,8 +28,8 @@
+         uint64_t anchor;
+     };
+     std::array<Source,native::maxFlames> sources_{};
+-    std::array<Match,LightGrid::capacity> last_{};
+-    size_t count_{}, retained_{};
++    std::vector<Match> last_, next_;
++    size_t count_{};
+     uint64_t generation_{};
+     uint32_t cell_{};
+ 
+@@ -71,7 +72,8 @@
+         const auto seed = uint32_t(anchor^(anchor>>32))*0x9e3779b1u;
+         const float phase = anchor ? float(seed>>8)*(6.2831853f/16777216.f) :
+             f.base.x*.0131f+f.base.y*.0197f+f.base.z*.0268f;
+-        Source s{base,f.height/units,phase,f.opacity,f.tint,f.candle!=0,anchor};
++        const auto owner = f.count && f.first < frame.count ? frame.poseRefs[f.first] : 0u;
++        Source s{base,f.height/units,phase,f.opacity,f.tint,f.candle!=0,anchor,owner};
+         for (size_t i=0; i<count_; ++i) {
+             auto& current = sources_[i];
+             if (s.candle!=current.candle) continue;
+@@ -92,9 +94,8 @@
+         // uploaded radiance, so cache invalidation still sees the authored
+         // light, its actual position, radius and unmodified gameplay color.
+         env.fireDelta.fill(0);
+-        std::array<Match,LightGrid::capacity> next;
+-        size_t used = 0;
+-        for (size_t j=0; j<env.lights.size() && j<next.size(); ++j) {
++        next_.clear();
++        for (size_t j=0; j<env.lights.size() && j<env.identities.size(); ++j) {
+             const auto& l = env.lights[j];
+             const auto& c = l.color;
+             const auto flags = uint32_t(c.w);
+@@ -104,6 +105,7 @@
+             const auto& p = l.positionRadius;
+             const float limit = animated ? 1.f : .36f;
+             float best = limit;
++            uint32_t fixture{};
+             Match match{env.identities[j],{p.x,p.y,p.z}};
+             for (size_t i=0; i<count_; ++i) {
+                 const auto& f = sources_[i];
+@@ -116,35 +118,40 @@
+                 match.amount = f.opacity*std::min(1.f,(1-ratio/limit)/.64f);
+                 match.candle = f.candle;
+                 match.anchor = f.anchor;
++                fixture = f.reference;
+             }
++            // Only a flame matched in this capture can supply a missing
++            // fixture. Retained pulses must never mask unrelated geometry.
++            if (match.amount && !env.references[j] && !(flags & (native::lightCarried | 2u)))
++                env.references[j] = fixture;
+             // Keep a still-visible lamp pulsing when only its flame draw
+             // leaves view. A moving or removed lamp loses the assignment.
+             if (!match.amount && match.identity) {
+-                for (size_t i=0; i<retained_; ++i) {
+-                    const auto& old = last_[i];
+-                    if (old.identity!=match.identity) continue;
++                const auto it = std::lower_bound(last_.begin(),last_.end(),match.identity,
++                    [](const Match& m,uint32_t id){ return m.identity<id; });
++                if (it!=last_.end() && it->identity==match.identity) {
++                    const auto& old = *it;
+                     // A carried torch moved on. Do not leave a second
+                     // pulse behind on a stationary light near its old base.
+-                    if (old.anchor && std::any_of(sources_.begin(),sources_.begin()+count_,
+-                        [&](const Source& s){ return s.anchor==old.anchor; })) break;
++                    const bool moved = old.anchor && std::any_of(sources_.begin(),sources_.begin()+count_,
++                        [&](const Source& s){ return s.anchor==old.anchor; });
+                     const auto& q = old.position;
+-                    if (squared(p.x-q.x,p.y-q.y,p.z-q.z)<=16.f/(units*units)) match = old;
+-                    break;
++                    if (!moved && squared(p.x-q.x,p.y-q.y,p.z-q.z)<=16.f/(units*units)) match = old;
+                 }
+             }
+             if (!match.amount) continue;
+-            if (match.identity) next[used++] = match;
++            if (match.identity) next_.push_back(match);
+             env.fireDelta[j] = match.amount*oscillation(time,match.phase,match.candle);
+         }
+-        retained_ = used;
+-        std::copy_n(next.begin(),used,last_.begin());
++        std::sort(next_.begin(),next_.end(),[](const auto& a,const auto& b){ return a.identity<b.identity; });
++        last_.swap(next_);
+     }
+ 
+ public:
+     void publish(Scene& scene,const native::Frame& frame,native::Vec3 origin,bool enabled,bool cut)
+     {
+         if (cut || !enabled || generation_!=frame.generation || cell_!=frame.cell) {
+-            retained_ = 0;
++            last_.clear();
+             prior_.clear();
+         }
+         generation_ = frame.generation;
+diff --git a/src/LiveLighting.h b/src/LiveLighting.h
+--- a/src/LiveLighting.h
++++ b/src/LiveLighting.h
+@@ -157,6 +157,7 @@
+     static_assert(native::lightAuthoredCaster == AuthoredLamp && native::lightCarried == CarriedLamp);
+     env.lights.clear();
+     env.identities.fill(0);
++    env.references.fill(0);
+     if (!camera.pointLights) return;
+     // Configured emitters can fill the unused slots later in this pose.
+     env.lights.reserve(LightGrid::capacity);
+@@ -167,6 +168,7 @@
+         const auto d = light.axis;
+         if (c.x+c.y+c.z > 0) {
+             env.identities[env.lights.size()] = light.identity;
++            env.references[env.lights.size()] = light.referenceID;
+             env.lights.push_back({{p.x,p.y,p.z,light.radius/units},
+                                   {pi*c.x,pi*c.y,pi*c.z,float(light.flags)},
+                                   {d.x,d.z,d.y,light.cone}});

@@ -1,0 +1,742 @@
+diff --git a/shaders/ForwardVolume.hlsli b/shaders/ForwardVolume.hlsli
+new file mode 100644
+--- /dev/null
++++ b/shaders/ForwardVolume.hlsli
+@@ -0,0 +1,220 @@
++// SPDX-License-Identifier: MIT
++// Three camera-centred clipmaps. Slots are addressed in world cells so moving
++// the eye only invalidates newly exposed slabs. All units here are metres.
++RWStructuredBuffer<uint2> ForwardVisibility : register(u35);
++
++struct ForwardMask
++{
++    float3 lamp;
++    float3 sun;
++    bool valid;
++};
++
++float ForwardCell(uint cascade)
++{
++    return (cascade == 0 ? 8.0 : cascade == 1 ? 24.0 : 80.0) / 70.0;
++}
++
++int3 ForwardWrap(int3 cell)
++{
++    return ((cell % 96) + 96) % 96;
++}
++
++uint ForwardAddress(int3 slot, uint cascade)
++{
++    return uint(slot.x + 96 * (slot.y + 96 * slot.z)) + 96u * 96u * 96u * cascade;
++}
++
++int3 ForwardCorner(uint corner)
++{
++    return int3(corner & 1u, (corner >> 1u) & 1u, corner >> 2u);
++}
++
++uint ForwardPack(float3 value)
++{
++    uint3 code = uint3(round(saturate(value) * 1023));
++    return code.x | (code.y << 10u) | (code.z << 20u) | 0x80000000u;
++}
++
++float3 ForwardUnpack(uint code)
++{
++    return float3(uint3(code, code >> 10u, code >> 20u) & 1023u) / 1023.0;
++}
++
++ForwardMask ForwardSample(float3 position, float3 normal)
++{
++    ForwardMask result;
++    result.lamp = result.sun = 1;
++    result.valid = false;
++    [branch] if (!LightingOption(1u << 23)) return result;
++
++    [loop] for (uint cascade = 0; cascade < 3; ++cascade)
++    {
++        float size = ForwardCell(cascade);
++        float3 coord = position / size - .5 + .5 * normal;
++        int3 base = int3(floor(coord));
++        int3 origin = int3(floor(eyeTime.xyz / size)) - 48;
++        if (any(base < origin) || any(base + 1 >= origin + 96)) continue;
++        float3 f = frac(coord);
++        float3 lamp = 0, sun = 0;
++        float mass = 0;
++        [unroll] for (uint i = 0; i < 8; ++i)
++        {
++            int3 offset = ForwardCorner(i);
++            uint2 packed = ForwardVisibility[ForwardAddress(ForwardWrap(base + offset), cascade)];
++            // New cells remain untagged until their first trace. Renormalise
++            // the trilinear footprint so cold neighbours do not bleed white.
++            float3 tap = lerp(1 - f, f, float3(offset));
++            float weight = (packed.x >> 31u) * tap.x * tap.y * tap.z;
++            lamp += ForwardUnpack(packed.x) * weight;
++            sun += ForwardUnpack(packed.y) * weight;
++            mass += weight;
++        }
++        if (mass > 1e-6)
++        {
++            result.lamp = saturate(lamp * (4 / mass));
++            result.sun = sun / mass;
++            result.valid = true;
++            break;
++        }
++    }
++    return result;
++}
++
++float3 ForwardFlux(LocalLight light, float3 position, out float3 toward)
++{
++    toward = 0;
++    float3 d = light.positionRadius.xyz-position;
++    float d2 = dot(d,d);
++    if (d2<=1e-8 || d2>=light.positionRadius.w*light.positionRadius.w) return 0;
++    toward = d*rsqrt(d2);
++    float cone = SpotWeight(light.spot,toward);
++    if (cone<=0) return 0;
++    if ((uint)light.color.w & PatchLight) light.color.rgb = PatchRadiance(light);
++    return light.color.rgb*(cone*LampFalloff(light,d2));
++}
++
++float ForwardWeight(float3 flux)
++{
++    return max(flux.x,max(flux.y,flux.z));
++}
++
++// Exactly trace the first two lights in sparse cells. In crowded cells two
++// weighted reservoir draws estimate arriving RGB, preserving coloured panes.
++// Unshadowed lamps are evaluated individually and excluded from this ratio.
++float3 ForwardLampMask(float3 position, bool rigidOnly, float2 seed)
++{
++    if (!LightingOption(4u) || !LightingOption(8u) || ambient.w<=0) return 1;
++    uint3 bins = LocalBins(position);
++    float3 total = 0;
++    float mass = 0;
++    uint count = 0;
++    uint2 first = 0, selected = 0;
++    float2 choice = frac(Hash2(seed) + ((rtControl.x >> 3u) & 4095u)*.61803399 + float2(0,.5));
++    [loop] for (uint word=0; word*32<(uint)ambient.w; ++word)
++    {
++        uint active = LocalWord(bins,word);
++        [loop] while (active)
++        {
++            uint id = word*32+firstbitlow(active);
++            active &= active-1;
++            LocalLight light = Lights[id];
++            if (!LampCasts((uint)light.color.w)) continue;
++            float3 toward;
++            float3 flux = ForwardFlux(light,position,toward);
++            float weight = ForwardWeight(flux);
++            if (weight<=0) continue;
++            if (count < 2) first[count] = id;
++            ++count;
++            total += flux;
++            mass += weight;
++            // Remap each uniform variate into the chosen subinterval.
++            float share = weight/mass;
++            [unroll] for (uint j=0; j<2; ++j)
++            {
++                if (choice[j]<share)
++                {
++                    selected[j] = id;
++                    choice[j] /= share;
++                }
++                else choice[j] = (choice[j]-share)/max(1e-8,1-share);
++            }
++        }
++    }
++
++    if (!count) return 1;
++    float3 arriving = 0;
++    [loop] for (uint k=0; k<min(count,2u); ++k)
++    {
++        LocalLight light = Lights[count<=2 ? first[k] : selected[k]];
++        Hit receiver = (Hit)0;
++        receiver.position = position;
++        float3 flux = ForwardFlux(light,position,receiver.geometric);
++        if (count>2) flux *= .5*mass/max(1e-12,ForwardWeight(flux));
++        float2 disk = LightingOption(16u) ? RayDisk(seed+float2(23,k)) : 0;
++        LampAim aim = AimLamp(receiver,light,disk);
++        if (LocalVisible(receiver,light,aim,false,rigidOnly))
++            arriving += flux*LampTint(aim,rigidOnly);
++    }
++    return lerp(1,min(4,arriving/max(total,1e-6)),step(1e-6,total));
++}
++
++float3 ForwardSunMask(float3 position, bool rigidOnly, float2 seed)
++{
++    if (sunDirection.w<=0 || (LightingOption(4u) && !ambientAxes[2].w &&
++        !(LightingOption(8u) && LightingOption(1024u))))
++        return 1;
++    Hit receiver = (Hit)0;
++    receiver.position = position;
++    receiver.geometric = sunDirection.xyz;
++    float2 disk = LightingOption(16u) ? RayDisk(seed.yx+73) : 0;
++    float3 tint;
++    if (!SunVisible(receiver,disk,false,tint,rigidOnly)) return 0;
++    if (ambientAxes[2].w) return tint;
++    float3 away = normalize(sunDirection.xyz + Around(sunDirection.xyz,disk)*rtSpec.w);
++    return Transmission(OffsetOrigin(receiver),away,settings.x,rigidOnly);
++}
++
++[numthreads(4,4,4)]
++void ForwardVolumeCS(uint3 id : SV_DispatchThreadID)
++{
++    if (!LightingOption(1u << 23)) return;
++    uint cascade = id.z / 48u;
++    int3 block = int3(id.xy,id.z % 48u)*2;
++    float size = ForwardCell(cascade);
++    int3 origin = int3(floor(eyeTime.xyz/size))-48;
++    int3 previous = int3(floor(lastEye.xyz/size))-48;
++    bool reset = LightingOption(1u | (1u << 24));
++    uint phase = rtControl.x & 7u;
++    // Each thread owns all eight slots. No inter-thread reads or clears
++    // are necessary, even on a camera cut or a negative-axis wrap.
++    if (reset || any(origin!=previous))
++    {
++        [unroll] for (uint corner=0; corner<8; ++corner)
++        {
++            int3 slot = block+ForwardCorner(corner);
++            int3 cell = origin+ForwardWrap(slot-origin);
++            if (corner!=phase && (reset || any(cell<previous) || any(cell>=previous+96)))
++                ForwardVisibility[ForwardAddress(slot,cascade)] = 0;
++        }
++    }
++    int3 slot = block+ForwardCorner(phase);
++    int3 cell = origin+ForwardWrap(slot-origin);
++    uint address = ForwardAddress(slot,cascade);
++    float3 position = (float3(cell)+.5)*size;
++    // Exclude the player's body around the viewmodel and camera.
++    bool rigidOnly = length(position-eyeTime.xyz)<160.0/70.0;
++    float2 seed = float2(cell.xy)+float(cell.z)*float2(.743,.273)+float(cascade)*101;
++    float3 lamp = ForwardLampMask(position,rigidOnly,seed);
++    float3 sun = ForwardSunMask(position,rigidOnly,seed);
++    uint2 old = 0;
++    [branch] if (!reset && all(cell>=previous) && all(cell<previous+96))
++        old = ForwardVisibility[address];
++    if (old.x >> 31u)
++    {
++        float blend = min(1.0,.2*float(1u << cascade));
++        lamp = lerp(4*ForwardUnpack(old.x),lamp,blend);
++        sun = lerp(ForwardUnpack(old.y),sun,blend);
++    }
++    ForwardVisibility[address] = uint2(ForwardPack(.25*lamp),ForwardPack(sun));
++}
+diff --git a/src/MaterialTextures.cpp b/src/MaterialTextures.cpp
+--- a/src/MaterialTextures.cpp
++++ b/src/MaterialTextures.cpp
+@@ -124,6 +124,27 @@
+     return parse(std::move(s.bytes), role == 0 || role >= 4);
+ }
+ 
++SurfaceImage causticsImage()
++{
++    // The viewer may also run on its own without the staged Water Effects
++    // asset. A single texel selects the shader's procedural fallback.
++    std::wstring module(32768, L'\0');
++    DWORD count = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
++    if (count && count < module.size()) {
++        module.resize(count);
++        try {
++            auto path = std::filesystem::path(module).parent_path() / L"watercaustics.dds";
++            SurfaceImage image = load(path, 1); // linear
++            if (image.width == 256 && image.height == 256 && image.levels == 9 &&
++                image.format == DXGI_FORMAT_BC4_UNORM && image.bytes.size()-image.skip == 43704)
++                return image;
++        } catch (const std::runtime_error&) {
++            // Optional asset may be absent or malformed.
++        }
++    }
++    return load({}, 3);
++}
++
+ // Validate packed or DWORD-padded rows for every mip before expanding
+ // legacy character, decal and terrain textures on the loading thread.
+ template<unsigned stride, class Decode>
+@@ -396,7 +417,7 @@
+     }
+ };
+ 
+-// The six fixed preview maps still use one-shot upload resources.
++// The fixed preview maps and caustics atlas use one-shot upload resources.
+ void uploadImage(ID3D12Device* device, ID3D12GraphicsCommandList* list,
+                  const SurfaceImage& s, Resource& target, Resource& staging,
+                  uint64_t& staged, uint64_t stagingLimit)
+@@ -429,7 +450,7 @@
+                               D3D12_CPU_DESCRIPTOR_HANDLE first, UINT stride, const Scene& scene)
+ {
+     uint64_t staged = 0;
+-    for (size_t role = 0; role != images_.size(); ++role) {
++    for (size_t role = 0; role != causticsIndex; ++role) {
+         SurfaceImage s;
+         try {
+             s = load(scene.textures.files[role],role);
+@@ -443,6 +464,8 @@
+             throw std::runtime_error("Sprite dimensions must be divisible by --sprite-grid");
+         uploadImage(device, list, s, images_[role], uploads_[role], staged, 768ull << 20);
+     }
++    uploadImage(device, list, causticsImage(), images_[causticsIndex], uploads_[causticsIndex],
++                staged, 768ull << 20);
+     stride_ = stride;
+     first_ = first;
+     for (UINT frame = 0; frame < frames; ++frame) {
+@@ -970,7 +993,7 @@
+ } // namespace
+ 
+ struct MaterialTextures::Live {
+-    static constexpr uint32_t firstLive = 6;
++    static constexpr uint32_t firstLive = causticsIndex + 1;
+     static constexpr size_t uploadsPerFrame = 12;
+     static constexpr uint64_t fallbackBudget = 1536ull << 20;
+     static constexpr uint64_t maxStaging = 64ull << 20;
+diff --git a/src/MaterialTextures.h b/src/MaterialTextures.h
+--- a/src/MaterialTextures.h
++++ b/src/MaterialTextures.h
+@@ -126,7 +126,10 @@
+ 
+ private:
+     using Resource = Microsoft::WRL::ComPtr<ID3D12Resource>;
+-    std::array<Resource, 6> images_, uploads_;
++    // The six preview maps keep their original indices. The following
++    // slot is the immutable linear caustic atlas used by Water.hlsli.
++    static constexpr UINT causticsIndex = 6;
++    std::array<Resource, causticsIndex + 1> images_, uploads_;
+     struct Live;
+     std::unique_ptr<Live> live_;
+     D3D12_CPU_DESCRIPTOR_HANDLE first_{};
+diff --git a/shaders/Water.hlsli b/shaders/Water.hlsli
+--- a/shaders/Water.hlsli
++++ b/shaders/Water.hlsli
+@@ -331,13 +331,60 @@
+     return combined * (amplitude / max(.25,lerp(flat,up,amplitude)));
+ }
+ 
++// Immutable Water Effects atlas in the slot after the six preview maps.
++static const uint CausticsIndex = 6;
++float3 CausticBand(float2 uv, float2 split, float mip)
++{
++    float g = MaterialMaps[CausticsIndex].SampleLevel(WrapSampler,uv,mip).x;
++    float r = MaterialMaps[CausticsIndex].SampleLevel(WrapSampler,uv-.75*split,mip).x;
++    float b = MaterialMaps[CausticsIndex].SampleLevel(WrapSampler,uv+split,mip).x;
++    return lerp(g.xxx,float3(r,g,b),.5);
++}
++
++float3 CausticPair(float2 uv, float2 split, float slide, float mip)
++{
++    return 4*min(CausticBand(uv+float2(slide,0),split,mip),
++                 CausticBand(-.5*uv+float2(2*slide,0),split,mip-1));
++}
++
++float3 AtlasCaustics(float2 world, float column, float footprint, float2 dimensions)
++{
++    float fade = 1-saturate(column/1024);
++    fade *= fade;
++    float shore = saturate(column/64);
++    float resolved = 1-smoothstep(.01,.05,footprint*.35);
++    float t = eyeTime.w*caustics.z;
++    float waves = clamp(surfaceControl.x,0,2)*(1-saturate(rtSpec.y));
++    float path = (132.0/70.0)*waves*fade;
++    float2 uv = (world-WaterSwell(world,t)*path)*(.35*caustics.y);
++    float2 split = float2(.6,.8)*(.025*shore*saturate(column/256)*caustics.w);
++    // Differentiate the two swell modes analytically. The incoming ray
++    // cone supplies the footprint even on divergent hit-shader paths.
++    const float2 a = float2(.8944,.4472), b = float2(-.3162,.9487);
++    float2 phase = float2(dot(world,a),dot(world,b))*float2(1.26,3.01) + t*float2(1.25,-2.35);
++    float2 k = sin(phase)*path*float2(.0459*1.26,.04945*3.01);
++    float2 dx = float2(1,0)+k.x*a.x*a+k.y*b.x*b;
++    float2 dy = float2(0,1)+k.x*a.y*a+k.y*b.y*b;
++    float mip = MapMip(footprint*.35*max(length(dx),length(dy)),dimensions);
++    float3 high = fade>0 ? CausticPair(uv,split,.10*t,mip) : 1;
++    float3 low = fade<1 ? CausticPair(.5*uv,.5*split,.05*t,mip-1) : 1;
++    float3 pattern = lerp(low,high,fade);
++    float3 focused = min(3.4,pattern*1.28+.95*smoothstep(.48,1.18,pattern));
++    pattern = lerp(pattern,focused,fade*resolved);
++    return max(0,lerp(1,pattern,caustics.x*saturate(shore*(1+resolved))));
++}
++
+ // Refract the solar footprint back up to the waterline. Modulate only the
+ // shadow-tested sun term, never emissive surfaces, ambient or local lights.
+ float3 SolarCaustics(float3 at, float depth, float footprint)
+ {
+     footprint *= caustics.y;
+     float column = 70*depth;
+-    if (column<=0 || column>=1024 || footprint>=.35 || sunDirection.y<=0) return 1;
++    if (column<=0 || sunDirection.y<=0 || caustics.x<=0) return 1;
++    float2 dimensions = MapSize(CausticsIndex);
++    [branch] if (dimensions.x>1)
++        return AtlasCaustics(at.xz+groundOrigin.xz,column,footprint,dimensions);
++    if (column>=1024 || footprint>=.35) return 1;
+     float3 incident = refract(-sunDirection.xyz,float3(0,1,0),.7502);
+     float2 p = at.xz + groundOrigin.xz + incident.xz*depth/min(-.1,incident.y);
+     // Measure the wave footprint in the unwrapped caustic chart. The
+diff --git a/shaders/Atmosphere.hlsli b/shaders/Atmosphere.hlsli
+--- a/shaders/Atmosphere.hlsli
++++ b/shaders/Atmosphere.hlsli
+@@ -283,6 +283,8 @@
+     return result + SunPath.SampleLevel(Screen,uvw,0).rgb*amount;
+ }
+ 
++float3 WeatherLighting(float3 position);
++
+ // Wrap a field in world coordinates, fading at the camera-local volume
+ // boundary.
+ void WeatherVertex(EffectData drop, float2 uv, out float4 clip, out float4 tint)
+@@ -308,16 +310,7 @@
+     if (z <= forwardNear.w || any(abs(ClipXY(delta))>z+.5)) return;
+     // Test the emitter center against fixed shelter and the water
+     // interface. Moving actors never make a dry column follow them.
+-    RayDesc column;
+-    column.Origin = eyeTime.xyz + delta;
+-    column.Direction = float3(0,1,0);
+-    column.TMin = .0004;
+-    column.TMax = 96;
+-    RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH |
+-             RAY_FLAG_FORCE_OPAQUE> roof;
+-    roof.TraceRayInline(World,RAY_FLAG_NONE,6u,column);
+-    roof.Proceed();
+-    if (roof.CommittedStatus()==COMMITTED_TRIANGLE_HIT) return;
++    if (Trace(eyeTime.xyz+delta,float3(0,1,0),.0004,96,true,0,false,true,6u).distance>=0) return;
+ 
+     float width = max(radius,2.4*z*rightTan.w/settings.w);
+     float3 at = delta;
+@@ -335,7 +328,7 @@
+     float distance = length(delta);
+     float edge = max(abs(cell.x),max(abs(cell.y),abs(cell.z)));
+     float coverage = smoothstep(.3,.85,distance)*(1-smoothstep(.39,.5,edge))*radius/width;
+-    float3 light = AmbientFrom(float3(0,1,0)) + sunColor.rgb*(sunDirection.w*.18);
++    float3 light = AmbientFrom(float3(0,1,0)) + WeatherLighting(eyeTime.xyz+delta);
+     tint.rgb = drop.color.rgb*(.035+1.6*light);
+     tint.a = drop.color.a*coverage*Transmittance(distance,delta/distance);
+ }
+diff --git a/shaders/MeshEffects.hlsli b/shaders/MeshEffects.hlsli
+--- a/shaders/MeshEffects.hlsli
++++ b/shaders/MeshEffects.hlsli
+@@ -202,14 +202,6 @@
+     return lerp(ambientLight,share*ambientLight+gi,saturate(total*100));
+ }
+ 
+-float SpecularGain(float3 n, float3 v, float3 l, float roughness)
+-{
+-    if (roughness<=0) return 0;
+-    float power = clamp(2/pow(roughness,4)-2,1,512);
+-    float nh = saturate(dot(n,SafeUnit(l+v,n)));
+-    return (power+2)*.125*pow(nh,power);
+-}
+-
+ float3 TranslucentLight(uint2 pixel, float3 relative, float3 n, float roughness, out float3 specular)
+ {
+     specular = 0;
+@@ -228,6 +220,8 @@
+     {
+         uint3 bins = LocalBins(position);
+         uint raysLeft = LocalRayLimit(6u,3u);
++        ForwardMask cached = (ForwardMask)0;
++        bool attempted = false;
+         [loop] for (uint word=0; word*32<(uint)ambient.w; ++word)
+         {
+             uint active = LocalWord(bins,word);
+@@ -246,9 +240,19 @@
+                 if (flags & PatchLight) light.color.rgb = PatchRadiance(light);
+                 if (shadow && LampCasts(flags))
+                 {
+-                    if (!raysLeft) continue;
+-                    --raysLeft;
+-                    light.color.rgb *= EffectLampVisibility(receiver,light);
++                    // Reuse visibility after the exact ray budget. A cold
++                    // or disabled cache still gets the full set of lights.
++                    [branch] if (!raysLeft && !attempted)
++                    {
++                        cached = ForwardSample(position,n);
++                        attempted = true;
++                    }
++                    if (cached.valid) light.color.rgb *= cached.lamp;
++                    else
++                    {
++                        if (raysLeft) --raysLeft;
++                        light.color.rgb *= EffectLampVisibility(receiver,light);
++                    }
+                 }
+                 float scale = LampFalloff(light,d2)*cone*saturate(dot(toward,n));
+                 float3 energy = light.color.rgb*((flags & 8u) ? -scale : scale);
+@@ -395,6 +399,22 @@
+     MeshLightOut[pixel] = uint2(PackLightColor(light,9),PackLightColor(specular,9));
+ }
+ 
++// Layers behind the recorded receiver must use their own orientation,
++// position and lobe. Keep this path free of inline traversal in the PS.
++float3 LayerDirect(float3 relative, float3 n, float roughness, out float3 specular)
++{
++    specular = 0;
++    if (!((uint)guideSize.w & 1u)) return 0;
++    float3 position = eyeTime.xyz+relative;
++    ForwardMask mask = ForwardSample(position,n);
++    float3 view = SafeUnit(-relative,n);
++    float3 sun = ForwardSun(position,n,mask.sun);
++    float3 direct = sun+ForwardLamps(position,n,view,roughness,mask.lamp,specular);
++    specular += sun*SpecularGain(n,view,sunDirection.xyz,roughness);
++    specular = max(0,specular)/3.14159265;
++    return max(0,direct)/3.14159265;
++}
++
+ float4 ReadEffect(EffectVertex v, out float coverage, out bool premultiplied)
+ {
+     float3 normal, emission;
+@@ -409,17 +429,22 @@
+         if (v.maps.w & 0x80000000u) tolerance = max(tolerance,1.5*v.controls.z);
+         float3 n = SafeUnit(normal,float3(0,1,0));
+         float alignment = dot(n,UnpackLightNormal(receiver.y,12));
+-        // A foreground pane must not illuminate an unrelated card behind
+-        // it. Keep indirect ambient and emission when no compatible sample
+-        // exists. Share specular only across matching material lobes.
+-        [branch] if (receiver.x && abs(asfloat(receiver.x)-distance)<=tolerance && alignment>.9)
++        bool compatible = receiver.x && abs(asfloat(receiver.x)-distance)<=tolerance && alignment>.9;
++        bool sameLobe = alignment>.99 && abs((receiver.y>>24)/255.0-spec.w)<.01;
++        [branch] if (compatible && (sameLobe || !any(spec.rgb)))
+         {
+             uint2 lighting = MeshLight.Load(pixel);
+             surface.rgb *= UnpackLightColor(lighting.x,9);
+-            if (alignment>.99 && abs((receiver.y>>24)/255.0-spec.w)<.01)
+-                surface.rgb += spec.rgb*UnpackLightColor(lighting.y,9);
++            surface.rgb += spec.rgb*UnpackLightColor(lighting.y,9);
+         }
+-        else surface.rgb *= AmbientFrom(n);
++        else
++        {
++            float3 specular;
++            float3 direct = LayerDirect(v.relative,n,spec.w,specular);
++            float3 diffuse = compatible ? UnpackLightColor(MeshLight.Load(pixel).x,9) :
++                             AmbientFrom(n)+direct;
++            surface.rgb = surface.rgb*diffuse+spec.rgb*specular;
++        }
+     }
+     surface.rgb += emission;
+     // The primary guide already contains the world depth and motion.
+@@ -487,5 +512,15 @@
+     BlendOutputs o;
+     o.color = float4(source.rgb * ColorFactor(src,source),1);
+     o.weight = float4(ColorFactor(dst,source),1);
++    // Fade the complete dual-source equation towards the unchanged
++    // destination. In particular a distant inverse multiplier fades to
++    // one, while a distant additive source fades to zero.
++    if (fogNearColor.w)
++    {
++        float distance = length(v.relative);
++        float visibility = Transmittance(distance,v.relative/max(distance,.0001));
++        o.color.rgb *= visibility;
++        o.weight.rgb = lerp(1,o.weight.rgb,visibility);
++    }
+     return o;
+ }
+diff --git a/shaders/Particles.hlsli b/shaders/Particles.hlsli
+--- a/shaders/Particles.hlsli
++++ b/shaders/Particles.hlsli
+@@ -9,9 +9,10 @@
+     uint clearParticles, particlePadding;
+ };
+ 
+-// Shared by the simulated particles and translucent mesh receivers. Keep
+-// traversal in compute and use the same pane, cloud and fixture rules as
+-// opaque lighting. These receivers have no temporal shadow history.
++#include "ForwardVolume.hlsli"
++
++// The frontmost translucent receiver can afford exact primary shadow rays.
++// Other layers and particles share the clipmaps but shade their own material.
+ float3 EffectSun(Hit receiver, bool shadows)
+ {
+     float cosine = saturate(dot(receiver.geometric,sunDirection.xyz));
+@@ -35,80 +36,108 @@
+     return LampTint(aim);
+ }
+ 
+-float3 DominantLocal(Hit receiver, bool shadows, bool volume)
++float SpecularGain(float3 n, float3 v, float3 l, float roughness)
+ {
+-    if (ambient.w<=0) return 0;
++    if (roughness<=0) return 0;
++    float power = clamp(2/pow(roughness,4)-2,1,512);
++    float nh = saturate(dot(n,SafeUnit(l+v,n)));
++    return (power+2)*.125*pow(nh,power);
++}
+ 
+-    // At most one local visibility sample per particle. Select the most
+-    // influential lamp at its current position, including animated fire.
+-    uint3 bins = LocalBins(receiver.position);
+-    float best = 0;
+-    float3 energy = 0;
+-    uint pick = 0;
++float3 ForwardSun(float3 position, float3 n, float3 tint)
++{
++    bool authored = LightingOption(4u) && sunColor.w==2 && !ambientAxes[2].w &&
++                    (!LightingOption(8u) || !LightingOption(1024u)) &&
++                    ((uint)guideSize.w & 6u)==6u && rtParams.x>0;
++    float share = authored ? saturate(rtLamps.w) : 1;
++    return tint*sunColor.rgb*(sunDirection.w*saturate(dot(n,sunDirection.xyz))*CloudSun(position)*share);
++}
++
++// Resolve the actual incident spectrum at each layer. The cache stores
++// visibility, so animated emitters, signed lights, cones and material lobes
++// do not have to wait for the eight-frame visibility update.
++float3 ForwardLamps(float3 position, float3 n, float3 view, float roughness, float3 visibility,
++                    out float3 specular)
++{
++    specular = 0;
++    if (ambient.w<=0) return 0;
++    bool volume = !any(n);
++    float3 direct = 0;
++    uint3 bins = LocalBins(position);
+     [loop] for (uint word=0; word*32<(uint)ambient.w; ++word)
+     {
+         uint active = LocalWord(bins,word);
+         [loop] while (active)
+         {
+-            uint id = word*32+firstbitlow(active);
++            LocalLight light = Lights[word*32+firstbitlow(active)];
+             active &= active-1;
+-            LocalLight light = Lights[id];
+             uint flags = (uint)light.color.w;
+-            float3 d = light.positionRadius.xyz-receiver.position;
+-            float d2 = dot(d,d);
+-            if (d2<=1e-8 || d2>=light.positionRadius.w*light.positionRadius.w) continue;
+-            float3 toward = d*rsqrt(d2);
+-            float response = (volume ? 1 : saturate(dot(receiver.geometric,toward)))*SpotWeight(light.spot,toward);
+-            if (response<=0) continue;
+-            if (flags & PatchLight) light.color.rgb = PatchRadiance(light);
+-            float3 candidate = light.color.rgb*(response*LampFalloff(light,d2));
+-            float power = dot(candidate,float3(.2126,.7152,.0722));
+-            if (power<=best) continue;
+-            pick = id;
+-            best = power;
+-            energy = (flags & 8u) ? -candidate : candidate;
++            float3 toward;
++            float3 energy = ForwardFlux(light,position,toward);
++            if (!volume) energy *= saturate(dot(n,toward));
++            if (LampCasts(flags)) energy *= visibility;
++            if (flags & 8u) energy = -energy;
++            direct += energy;
++            if (roughness>0) specular += energy*SpecularGain(n,view,toward,roughness);
+         }
+     }
+-    if (best>0 && shadows)
++    return direct;
++}
++
++// Beyond the outer clipmap, or on frames without a volume, compute passes
++// can trace a fresh estimate. Pixel and vertex shading never call this path.
++ForwardMask ForwardComputeMask(float3 position, float3 n)
++{
++    ForwardMask mask = ForwardSample(position,n);
++    [branch] if (!mask.valid)
+     {
+-        LocalLight source = Lights[pick];
+-        if (volume) receiver.geometric = SafeUnit(source.positionRadius.xyz-receiver.position,float3(0,1,0));
+-        if (LampCasts((uint)source.color.w)) energy *= EffectLampVisibility(receiver,source);
++        float2 seed = floor(position.xz*70)+position.y;
++        mask.lamp = ForwardLampMask(position,false,seed);
++        mask.sun = ForwardSunMask(position,false,seed);
+     }
+-    return energy;
++    return mask;
+ }
+ 
+ float3 VolumeLighting(float3 position, float3 direction)
+ {
+-    Hit receiver = (Hit)0;
+-    receiver.position = position;
+-    receiver.geometric = sunDirection.xyz;
+-    bool shadows = !LightingOption(4u) || LightingOption(8u);
++    bool enhanced = LightingOption(4u);
++    if (enhanced && !((uint)guideSize.w & 1u)) return 0;
++    bool shadows = !enhanced || LightingOption(8u);
++    ForwardMask mask = ForwardComputeMask(position,0);
+     float3 incident = 0;
+     if (sunDirection.w>0 && (sunColor.w==1 ? sunDirection.y>.025 : ambientAxes[2].w!=0) &&
+-        (!LightingOption(4u) || (shadows && LightingOption(1024u))))
++        (!enhanced || (shadows && LightingOption(1024u))))
+     {
+         float alignment = saturate(dot(direction,sunDirection.xyz));
+         float phase = .07+.38*pow(alignment,8)+.39*pow(alignment,48);
+-        incident = EffectSun(receiver,shadows)*(.318309886*phase);
++        incident = ForwardSun(position,sunDirection.xyz,mask.sun)*(.318309886*phase);
+     }
+-    // A finite single-scattering contribution with isotropic phase.
+-    float3 local = LightingOption(4u) ? DominantLocal(receiver,shadows,true) : 0;
++    float3 unused;
++    float3 local = enhanced ? ForwardLamps(position,0,0,0,mask.lamp,unused) : 0;
+     return max(0,incident+clamp(local,-8,8)*.07957747);
+ }
+ 
+ float3 ParticleDirect(EffectData p)
+ {
+     if (!((uint)guideSize.w & 1u)) return 0;
+-    Hit receiver = (Hit)0;
+-    receiver.position = p.positionWidth.xyz;
+-    receiver.geometric = p.params.w!=0 ? p.color.xyz :
+-        SafeUnit(eyeTime.xyz-receiver.position,float3(0,1,0));
+-    bool shadows = LightingOption(8u);
+-    float3 direct = EffectSun(receiver,shadows)*.18;
+-    return max(0,direct+DominantLocal(receiver,shadows,false)/3.14159265);
++    float3 position = p.positionWidth.xyz;
++    float3 n = p.params.w!=0 ? p.color.xyz : SafeUnit(eyeTime.xyz-position,float3(0,1,0));
++    ForwardMask mask = ForwardComputeMask(position,n);
++    float3 unused;
++    float3 direct = ForwardSun(position,n,mask.sun)*.18;
++    return max(0,direct+ForwardLamps(position,n,0,0,mask.lamp,unused)/3.14159265);
+ }
+ 
++float3 WeatherLighting(float3 position)
++{
++    if (!LightingOption(4u)) return sunColor.rgb*(sunDirection.w*.18);
++    if (!((uint)guideSize.w & 1u)) return 0;
++    ForwardMask mask = ForwardSample(position,0);
++    float3 unused;
++    float3 direct = ForwardSun(position,sunDirection.xyz,mask.sun)*.18;
++    return max(0,direct+ForwardLamps(position,0,0,0,mask.lamp,unused)/3.14159265);
++}
++
+ [numthreads(64,1,1)]
+ void ParticleCS(uint3 id : SV_DispatchThreadID)
+ {
+diff --git a/shaders/Fire.hlsli b/shaders/Fire.hlsli
+--- a/shaders/Fire.hlsli
++++ b/shaders/Fire.hlsli
+@@ -85,7 +85,8 @@
+     float radius = .5*v.volume.w/height;
+     float rain = sunColor.w==1 ? saturate(weather.x) : 0;
+     float cooling = rain*(candle ? .12 : .36);
+-    float3 d = CameraRay(v.position.xy-temporal.xy);
++    float3 ray = CameraRay(v.position.xy-temporal.xy);
++    float3 d = ray;
+     float view = max(1e-4,dot(d,forwardNear.xyz));
+     // Work in emitter heights along the ray. Both the wind shear and the
+     // rain contraction pivot around the fixed base, even at grazing angles.
+@@ -112,6 +113,7 @@
+     uint steps = (uint)ceil((leave-enter)/stride);
+     float extinction = candle ? 21 : 10.5;
+     float3 sum = 0;
++    float depthSum = 0;
+     float trans = 1;
+     [loop] for (uint i=0; i<steps && trans>.012; ++i)
+     {
+@@ -122,6 +124,7 @@
+         float3 color = lerp(float3(.94,.065,.018),float3(1.31,.46,.047),smoothstep(.08,.52,heat));
+         color = lerp(color,float3(1.53,1.29,.56),smoothstep(.47,.98,heat));
+         sum += trans*alpha*color;
++        depthSum += trans*alpha*(at+.5*ds);
+         trans *= 1-alpha;
+     }
+     float coverage = (1-trans)*v.tint.w;
+@@ -129,5 +132,13 @@
+     if (temporal.z!=0) TemporalReactive[uint2(v.position.xy)] = 1;
+     // Alpha pipeline multiplies by coverage. Preserve additive fixtures.
+     float3 radiance = GradeFlame(sum*((1-cooling)/(1-trans))*v.tint.rgb);
++    // Attenuate at the extinction-weighted flame depth. Only alpha
++    // composites replace the background haze along this ray.
++    if (fogNearColor.w)
++    {
++        float distance = depthSum*height/max(1e-6,1-trans);
++        radiance = v.params.w==0 ? Air(radiance,distance,ray) :
++                                  radiance*Transmittance(distance,ray);
++    }
+     return float4(radiance*(v.params.w==0 ? 1 : coverage),coverage);
+ }

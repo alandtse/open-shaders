@@ -2,12 +2,17 @@
 
 #ifdef OS_NATIVE_RENDERER
 #	include "NativeBundle.h"
+#	include "NativeLightPublication.h"
 #	include "Utils/FileSystem.h"
 
 #	include <algorithm>
 #	include <atomic>
 #	include <filesystem>
 #	include <format>
+#	include <fstream>
+#	include <nlohmann/json.hpp>
+#	include <stdexcept>
+#	include <string>
 
 namespace OSNative
 {
@@ -53,6 +58,67 @@ namespace OSNative
 			return true;
 		}
 
+		// Read only the optional startup seed, before any observer tasks run.
+		// Direct replacement preserves separate emitters even when a legacy
+		// profile contains nonzero grouping and exclusion radii.
+		DX12Native::NativeLightSettings LightSettings() noexcept
+		{
+			using Json = nlohmann::json;
+			constexpr DX12Native::NativeLightSettings separate{ 0, 0 };
+			try {
+				const auto path = Util::PathHelpers::GetSettingsUserPath();
+				if (path.empty() || !std::filesystem::is_regular_file(path))
+					return separate;
+				std::ifstream file(path, std::ios::binary | std::ios::ate);
+				const std::streamoff bytes = file.tellg();
+				if (bytes <= 0 || bytes > 4 * 1024 * 1024)
+					return separate;
+				std::string text(static_cast<std::size_t>(bytes), '\0');
+				file.seekg(0);
+				if (!file.read(text.data(), static_cast<std::streamsize>(bytes)) ||
+				    file.peek() != std::char_traits<char>::eof() || file.bad() || text.find('\0') != std::string::npos)
+					return separate;
+				const auto limitDepth = [](int depth, Json::parse_event_t, Json&) {
+					if (depth > 64)
+						throw std::length_error("DX12 settings nested too deeply");
+					return true;
+				};
+				const auto root = Json::parse(text, limitDepth, false);
+				const auto member = [](const Json& object, const char* name) -> const Json& {
+					static const Json missing = nullptr;
+					const auto it = object.find(name);
+					return it == object.end() ? missing : *it;
+				};
+				if (root.is_discarded())
+					return separate;
+				const auto& dx12 = member(root, "DX12");
+				const auto& direct = member(member(dx12, "RaytracedIllumination"), "direct");
+				const auto& enabled = member(direct, "enabled");
+				if (!enabled.is_boolean() || enabled.get<bool>())
+					return separate;
+
+				const auto& scene = member(dx12, "NativeScene");
+				const auto radius = [&](const char* name, uint32_t fallback) {
+					const auto& value = member(scene, name);
+					if (!value.is_number_integer())
+						return fallback;
+					const auto bounded = std::clamp(value.get<double>(), 0.0, double(DX12Native::kFullShadowRadiusMax));
+					return DX12Native::SanitizeFullShadowRadius(static_cast<uint32_t>(bounded));
+				};
+				return { radius("RuntimeUnificationRadius", DX12Native::kDefaultRuntimeUnificationRadius),
+					radius("PreparedExclusionRadius", DX12Native::kDefaultPreparedExclusionRadius) };
+			} catch (const std::exception&) {
+				return separate;
+			}
+		}
+
+		bool StartObserver()
+		{
+			const auto settings = LightSettings();
+			ConfigureNativeLights(settings.unify, settings.exclude);
+			return RegisterObserver();
+		}
+
 		bool ClearRequest()
 		{
 			std::error_code ec;
@@ -90,7 +156,7 @@ namespace OSNative
 		if (specified ? overrideMode[0] != L'1' : !queued)
 			return false;
 		const auto runtime = REL::Module::get().version();
-		if (runtime.major() != 1 || (runtime.minor() != 5 && runtime.minor() != 6) || !Ready() || !RegisterObserver()) {
+		if (runtime.major() != 1 || (runtime.minor() != 5 && runtime.minor() != 6) || !Ready() || !StartObserver()) {
 			logger::error("[Native Renderer] Startup declined. Continuing with saved Open Shaders settings.");
 			failed.store(true);
 			return false;
