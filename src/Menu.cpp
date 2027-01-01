@@ -1078,7 +1078,7 @@ MenuShortcuts::Actions Menu::MakeShortcutActions()
 		.canTogglePin = [this] { return shownFeature && shownFeature->loaded; },
 		.togglePin = [this] { FeatureListRenderer::ToggleFavorite(shownFeature); },
 		.openPage = [this](std::string_view pageId) { SelectFeatureMenu(std::string(pageId)); },
-		.canOpenEditor = [] { return EditorWindow::CanBeOpen(); },
+		.canOpenEditor = [] { return CSEditor::CanOpenEditorWindow(); },
 		.openEditor = [] { CSEditor::OpenEditorWindow(); },
 		.openHelp = [this] {
 			SelectFeatureMenu(std::string(MenuPageIds::kHome));

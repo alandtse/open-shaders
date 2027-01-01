@@ -1094,7 +1094,7 @@ void FeatureListRenderer::RenderBuiltInRow(const BuiltInMenu& menu, size_t listI
 {
 	ImGui::PushID(menu.canonicalId.c_str());
 	if (menu.canonicalId == MenuPageIds::kCSEditor) {
-		const bool canOpen = EditorWindow::CanBeOpen();
+		const bool canOpen = CSEditor::CanOpenEditorWindow();
 		if (DrawNavRow(menu, false, !canOpen, width, compact)) {
 			if (canOpen) {
 				auto* editor = EditorWindow::GetSingleton();

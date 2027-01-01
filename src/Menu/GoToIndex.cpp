@@ -1,8 +1,8 @@
 #include "Menu/GoToIndex.h"
 
-#include "CSEditor/EditorWindow.h"
 #include "Feature.h"
 #include "FeatureIssues.h"
+#include "Features/CSEditor.h"
 #include "Features/Effects11.h"
 #include "Features/Effects11/Editor/Effects11Editor.h"
 #include "Features/PerformanceOverlay.h"
@@ -327,7 +327,7 @@ namespace GoToIndex
 				[] { Util::RequestRestoreSavedSettingsConfirmation(); });
 			addCommand("clear_cache", T("menu.palette.cmd_clear_cache", "Clear shader cache..."),
 				[] { Util::RequestClearShaderCacheConfirmation(Util::ResolveShaderCacheClearScope()); });
-			if (EditorWindow::CanBeOpen())
+			if (CSEditor::CanOpenEditorWindow())
 				addCommand("cs_editor", T("menu.palette.cmd_cs_editor", "Open OS Editor"), {}, hint(Ids::kOpenEditor), Ids::kOpenEditor);
 			if (globals::features::effects11.loaded)
 				addCommand("effects11_editor", T("menu.palette.cmd_effects11_editor", "Open Effects 11 editor"), [] { Effects11Editor::GetSingleton().Open(true); }, hotkey(menuSettings.Effects11EditorKey));
