@@ -127,7 +127,7 @@ namespace VolumetricShadows
 	// Sample a single cascade for VSM shadow (2D point sample)
 	float SampleVSMCascade2D(uint cascadeIndex, float3 positionLS)
 	{
-		float2 moments = SharedShadowMap.SampleLevel(LinearSampler, positionLS.xy, 1u - cascadeIndex);
+		float2 moments = SharedShadowMap.SampleLevel(LinearSampler, saturate(positionLS.xy), 1u - cascadeIndex);
 		return ComputeVSM(moments, positionLS.z);
 	}
 
@@ -149,28 +149,11 @@ namespace VolumetricShadows
 		// Compute cascade blend factor with smoothstep
 		float cascadeSelect = saturate((shadowMapDepth - directionalShadowLightData.StartSplitDistances.y) / (directionalShadowLightData.EndSplitDistances.x - directionalShadowLightData.StartSplitDistances.y));
 
-		// Determine which cascade(s) to sample
-		uint primaryCascade = uint(cascadeSelect);
-		bool needsBlending = (cascadeSelect > 0.0) && (cascadeSelect < 1.0);
-
-		// Transform position to light space for primary cascade
-		float3 positionLS = mul(directionalShadowLightData.ShadowProj[primaryCascade], float4(positionWS, 1)).xyz;
-		positionLS.xy = saturate(positionLS.xy);
-
-		// Sample primary cascade
-		float shadow = SampleVSMCascade2D(primaryCascade, positionLS);
-
-		// Blend with secondary cascade if needed
-		[branch] if (needsBlending)
-		{
-			uint secondaryCascade = 1 - primaryCascade;
-
-			positionLS = mul(directionalShadowLightData.ShadowProj[secondaryCascade], float4(positionWS, 1)).xyz;
-			positionLS.xy = saturate(positionLS.xy);
-
-			float shadowBlend = SampleVSMCascade2D(secondaryCascade, positionLS);
-			shadow = lerp(shadow, shadowBlend, smoothstep(0, 1, cascadeSelect));
-		}
+		float shadow = 1.0;
+		[branch] if (cascadeSelect < 1.0)
+			shadow = SampleVSMCascade2D(0, mul(directionalShadowLightData.ShadowProj[0], float4(positionWS, 1.0)).xyz);
+		[branch] if (cascadeSelect > 0.0)
+			shadow = lerp(shadow, SampleVSMCascade2D(1, mul(directionalShadowLightData.ShadowProj[1], float4(positionWS, 1.0)).xyz), smoothstep(0.0, 1.0, cascadeSelect));
 
 		// Apply distance fade
 		float fadeFactor = 1.0 - pow(fade * fade, 8);

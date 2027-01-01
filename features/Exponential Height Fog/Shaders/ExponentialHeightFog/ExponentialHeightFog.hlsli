@@ -84,9 +84,9 @@ namespace ExponentialHeightFog
 		return sceneDepth;
 	}
 
-	float4 SampleFogGrid(Texture3D<float4> volume, uint3 volumeSize, float2 volumeUV, float sceneDepth, uint eyeIndex)
+	float4 SampleFogGrid(Texture3D<float4> volume, uint3 volumeSize, float3 gridZ, float startDistance, float2 volumeUV, float sceneDepth, uint eyeIndex)
 	{
-		float slice = ComputeVolumetricNormalizedSlice(sceneDepth, float(volumeSize.z));
+		float slice = ComputeVolumetricNormalizedSlice(sceneDepth, gridZ, float(volumeSize.z));
 		float3 texelCenter = 0.5f / float3(volumeSize);
 		float2 uvMin = texelCenter.xy;
 		float2 uvMax = 1.0f.xx - texelCenter.xy;
@@ -97,8 +97,6 @@ namespace ExponentialHeightFog
 		// Integrated values live at slice back faces, not at material sample centers.
 		float z = clamp(slice - texelCenter.z, texelCenter.z, 1.0f - texelCenter.z);
 		float4 fog = volume.SampleLevel(SampColorSampler, float3(clamp(volumeUV, uvMin, uvMax), z), 0);
-		float startDistance = GetVolumetricStartDistance();
-		float3 gridZ = GetVolumetricGridZParams(float(volumeSize.z));
 		float firstBackDepth = (exp2(1.0f / gridZ.z) - gridZ.y) / max(gridZ.x, 1e-20f);
 		float nearWeight = saturate((sceneDepth - startDistance) / max(firstBackDepth - startDistance, EPSILON_DIVISION));
 		return lerp(float4(0.0f.xxx, 1.0f), fog, nearWeight);
@@ -112,25 +110,12 @@ namespace ExponentialHeightFog
 		if (any(volumeSize == 0u) || nearGridEnd + 1.0f >= GetVolumetricTotalFarPlane() || sceneDepth <= nearGridEnd)
 			return float4(0.0f.xxx, 1.0f);
 
-		float slice = ComputeVolumetricFarNormalizedSlice(sceneDepth, float(volumeSize.z));
-		float3 texelCenter = 0.5f / float3(volumeSize);
-		float2 uvMin = texelCenter.xy;
-		float2 uvMax = 1.0f.xx - texelCenter.xy;
-#if defined(VR)
-		uvMin.x = (eyeIndex == 0u ? 0.0f : 0.5f) + texelCenter.x;
-		uvMax.x = (eyeIndex == 0u ? 0.5f : 1.0f) - texelCenter.x;
-#endif
-		float z = clamp(slice - texelCenter.z, texelCenter.z, 1.0f - texelCenter.z);
-		float4 fog = ExponentialHeightFogIntegratedLightScatteringFar.SampleLevel(SampColorSampler, float3(clamp(volumeUV, uvMin, uvMax), z), 0);
-		float3 gridZ = GetVolumetricFarGridZParams(float(volumeSize.z));
-		float firstBackDepth = (exp2(1.0f / gridZ.z) - gridZ.y) / max(gridZ.x, 1e-20f);
-		float nearWeight = saturate((sceneDepth - nearGridEnd) / max(firstBackDepth - nearGridEnd, EPSILON_DIVISION));
-		return lerp(float4(0.0f.xxx, 1.0f), fog, nearWeight);
+		return SampleFogGrid(ExponentialHeightFogIntegratedLightScatteringFar, volumeSize, GetVolumetricFarGridZParams(float(volumeSize.z)), nearGridEnd, volumeUV, sceneDepth, eyeIndex);
 	}
 
 	float4 SampleFogGrids(uint3 volumeSize, float2 volumeUV, float sceneDepth, uint eyeIndex)
 	{
-		float4 nearFog = SampleFogGrid(ExponentialHeightFogIntegratedLightScattering, volumeSize, volumeUV, sceneDepth, eyeIndex);
+		float4 nearFog = SampleFogGrid(ExponentialHeightFogIntegratedLightScattering, volumeSize, GetVolumetricGridZParams(float(volumeSize.z)), GetVolumetricStartDistance(), volumeUV, sceneDepth, eyeIndex);
 		float4 farFog = SampleFarFogGrid(volumeUV, sceneDepth, eyeIndex);
 		return float4(nearFog.rgb + nearFog.a * farFog.rgb, nearFog.a * farFog.a);
 	}
@@ -173,20 +158,24 @@ namespace ExponentialHeightFog
 
 	float3 GetInscatteringColor(float3 positionWS, float viewToPosLength, float3 fogColor);
 
-	float4 GetExponentialHeightFogInternal(float3 positionWS, float3 cameraWS, float3 fogColor, bool useScreenPosition, float4 screenPosition, bool applyVolumetricFog)
+	bool HasHeightFog()
 	{
+		bool hasFog = GetAnalyticalFogDensity() > 0.0f || GetAnalyticalFogDensity2() > 0.0f || SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity > 0.0f;
 #if defined(PHYSICAL_SKY)
 		// Reflection AP already includes this fog, including its extinction.
-		if (ViewAtmosphere::ReflectionEnabled())
-			return 0.0;
+		hasFog = hasFog && !ViewAtmosphere::ReflectionEnabled();
 #endif
+		return hasFog;
+	}
+
+	/** @brief Height fog in front of positionWS whose color is already known (GetInscatteringColor). */
+	float4 GetHeightFogOfColor(float3 positionWS, float3 cameraWS, float3 fogColor, bool useScreenPosition, float4 screenPosition, bool applyVolumetricFog)
+	{
 		float fogHeightFalloff = SharedData::exponentialHeightFogSettings.fogHeightFalloff * 0.001f;
 		float fogDensity = GetAnalyticalFogDensity();
 		float fogHeightFalloff2 = SharedData::exponentialHeightFogSettings.fogHeightFalloff2 * 0.001f;
 		float fogDensity2 = GetAnalyticalFogDensity2();
 		uint eyeIndex = GetEyeIndexFromCameraWS(cameraWS);
-		if (fogDensity <= 0.0f && fogDensity2 <= 0.0f && SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity <= 0.0f)
-			return 0.0f.xxxx;
 		float3 viewToPos = positionWS;
 		uint3 volumeSize = 0u.xxx;
 		applyVolumetricFog = applyVolumetricFog && (fogDensity > 0.0f || fogDensity2 > 0.0f);
@@ -225,7 +214,6 @@ namespace ExponentialHeightFog
 
 		float expFogFactor = (fogDensity > 0.0f || fogDensity2 > 0.0f) ? saturate(exp2(-exponentialHeightLineIntegral)) : 1.0f;
 
-		fogColor = GetInscatteringColor(positionWS, viewToPosLength, fogColor);
 		float4 analyticalFog = float4(fogColor * (1.0f - expFogFactor), 1.0f - expFogFactor);
 		float4 combinedFog;
 		if (!applyVolumetricFog) {
@@ -236,16 +224,24 @@ namespace ExponentialHeightFog
 		return ApplyDistanceHaze(combinedFog, fogColor, viewToPos);
 	}
 
+	float4 GetExponentialHeightFogInternal(float3 positionWS, float3 cameraWS, float3 fogColor, bool useScreenPosition, float4 screenPosition, bool applyVolumetricFog)
+	{
+		if (!HasHeightFog())
+			return 0.0f.xxxx;
+		return GetHeightFogOfColor(positionWS, cameraWS, GetInscatteringColor(positionWS, length(positionWS), fogColor), useScreenPosition, screenPosition, applyVolumetricFog);
+	}
+
 	float3 GetInscatteringColor(float3 positionWS, float viewToPosLength, float3 fogColor)
 	{
-		if (!SharedData::InInterior && !SharedData::exponentialHeightFogSettings.useVanillaFogSettings && SharedData::exponentialHeightFogSettings.originalFogColorAmount > 0.0f) {
-			fogColor = Color::Fog(SharedData::exponentialHeightFogSettings.vanillaFogNearColor.rgb);
+		const bool useVanillaFog = SharedData::exponentialHeightFogSettings.useVanillaFogSettings != 0;
+		if (useVanillaFog || (!SharedData::InInterior && SharedData::exponentialHeightFogSettings.originalFogColorAmount > 0.0f)) {
+			fogColor = GetBaseFogColor(viewToPosLength);
 #if defined(IBL)
-			if (SharedData::iblSettings.EnableIBL)
+			if (!useVanillaFog && SharedData::iblSettings.EnableIBL)
 				fogColor = ImageBasedLighting::GetFogIBLColor(fogColor);
 #endif
 		}
-		float3 fogInscatteringColor = GetBaseInscatteringColor(viewToPosLength, fogColor);
+		float3 fogInscatteringColor = GetBaseInscatteringColor(fogColor);
 
 #if defined(IBL) || defined(DYNAMIC_CUBEMAPS)
 		if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings == 0) {
@@ -296,11 +292,6 @@ namespace ExponentialHeightFog
 
 		fogColor += directionalInscattering;
 		return fogColor;
-	}
-
-	float4 GetExponentialHeightFog(float3 positionWS, float3 cameraWS, float3 fogColor)
-	{
-		return GetExponentialHeightFogInternal(positionWS, cameraWS, fogColor, false, 0.0f.xxxx, true);
 	}
 
 	float4 GetExponentialHeightFog(float3 positionWS, float3 cameraWS, float3 fogColor, float4 screenPosition)

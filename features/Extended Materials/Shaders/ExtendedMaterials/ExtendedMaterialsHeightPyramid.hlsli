@@ -37,12 +37,17 @@ namespace ExtendedMaterials
 	/// and uv + offset2. The blend is convex, so it lies within the union of both fetches'
 	/// ranges. A shifted cell straddles cells of the grid, so the lookup goes one level coarser,
 	/// whose one-cell margin covers that misalignment (PyramidMinLevel adds the same level).
-	inline float2 PyramidBoundsStochastic(uint slice, uint level, float2 uv, StochasticOffsets offsets)
+	/// Not applied, it is PyramidBounds at uv: pass zero offsets then.
+	inline float2 PyramidBoundsStochastic(uint slice, uint level, float2 uv, StochasticOffsets offsets, bool applied)
 	{
-		const uint coarse = min(level + 1, PyramidLevels - 1);
-		const float2 a = PyramidBounds(slice, coarse, uv + offsets.offset1);
-		const float2 b = PyramidBounds(slice, coarse, uv + offsets.offset2);
-		return float2(min(a.x, b.x), max(a.y, b.y));
+		const uint lookupLevel = applied ? min(level + 1, PyramidLevels - 1) : level;
+		float2 bounds = PyramidBounds(slice, lookupLevel, uv + offsets.offset1);
+		[branch] if (applied)
+		{
+			const float2 second = PyramidBounds(slice, lookupLevel, uv + offsets.offset2);
+			bounds = float2(min(bounds.x, second.x), max(bounds.y, second.y));
+		}
+		return bounds;
 	}
 
 	/// floor(log2) of the slice's source width and height.

@@ -183,14 +183,13 @@ namespace Raindrop
 	/** @brief Linear light a drop sends toward the viewer from linear lightColor arriving along L (toward the light). */
 	float3 ShadeDrop(NearDrop drop, float3 lightColor, float3 L, float2 disk = float2(0.0, 1.0), float transmissionScale = 1.0)
 	{
-		const float3 specularLight = LightDisk::SpecularDirection(drop.normal, drop.view, L, disk);
-		float3 H = (drop.view + specularLight) * rsqrt(max(dot(drop.view + specularLight, drop.view + specularLight), HalfVectorEpsilon));
-		float NdotL = saturate(dot(drop.normal, specularLight));
+		float3 H = (drop.view + L) * rsqrt(max(dot(drop.view + L, drop.view + L), HalfVectorEpsilon));
+		float NdotL = LightDisk::DiffuseCosine(dot(drop.normal, L), disk);
 		float NdotV = saturate(dot(drop.normal, drop.view));
 		float NdotH = saturate(dot(drop.normal, H));
 		float VdotH = saturate(dot(drop.view, H));
 		float3 specular = BRDF::D_GGX(Roughness, NdotH) * BRDF::Vis_SmithJointApprox(Roughness, NdotV, NdotL) *
-		                  BRDF::F_Schlick(WaterF0, VdotH) * NdotL * LightDisk::GGXNormalization(Roughness, disk);
+		                  BRDF::F_Schlick(WaterF0, VdotH) * NdotL * LightDisk::GGXNormalization(Roughness, NdotH, VdotH, disk);
 
 		// A light behind the drop is seen through it along the refracted view ray; normalized Phong lobe
 		float transmissionLobe = LightDisk::PhongCosine(drop.refractDir, L, TransmissionExponent, disk) * (TransmissionExponent + 2.0) / Math::TAU;

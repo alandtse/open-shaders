@@ -172,48 +172,49 @@ namespace ExponentialHeightFog
 		return (sliceExp - gridZParams.y) / max(gridZParams.x, 1e-20f);
 	}
 
-	float ComputeVolumetricNormalizedSlice(float viewDepth, float gridSizeZ)
+	/** @brief Slice of a view depth in the volume, near or far, whose depth distribution and slice count are given. */
+	float ComputeVolumetricNormalizedSlice(float viewDepth, float3 gridZParams, float gridSizeZ)
 	{
-		gridSizeZ = clamp(gridSizeZ, 16.0f, 160.0f);
-		float3 gridZParams = GetVolumetricGridZParams(gridSizeZ);
-		return log2(max(viewDepth * gridZParams.x + gridZParams.y, 1e-6f)) * gridZParams.z / gridSizeZ;
+		return log2(max(viewDepth * gridZParams.x + gridZParams.y, 1e-6f)) * gridZParams.z / clamp(gridSizeZ, 16.0f, 160.0f);
 	}
 
 	float ComputeVolumetricNormalizedSlice(float viewDepth)
 	{
-		return ComputeVolumetricNormalizedSlice(viewDepth, GetVolumetricGridSizeZ());
+		return ComputeVolumetricNormalizedSlice(viewDepth, GetVolumetricGridZParams(), GetVolumetricGridSizeZ());
 	}
 
-	float3 GetFogAmbientColor(float distance)
+	float3 GetVanillaFogColor(float distance)
 	{
 		float normalizedRange = saturate((distance - SharedData::exponentialHeightFogSettings.vanillaFogNear) /
 										 max(SharedData::exponentialHeightFogSettings.vanillaFogFar - SharedData::exponentialHeightFogSettings.vanillaFogNear, 1.0f));
 		float maxOpacity = saturate(SharedData::exponentialHeightFogSettings.vanillaFogMaxOpacity);
 		float colorBlend = min(pow(normalizedRange, SharedData::exponentialHeightFogSettings.vanillaFogPower), maxOpacity);
-		float3 color = Color::Fog(lerp(SharedData::exponentialHeightFogSettings.vanillaFogNearColor.rgb,
-			SharedData::exponentialHeightFogSettings.vanillaFogFarColor.rgb, colorBlend));
-		return color;
+		return lerp(SharedData::exponentialHeightFogSettings.vanillaFogNearColor.rgb,
+			SharedData::exponentialHeightFogSettings.vanillaFogFarColor.rgb, colorBlend);
 	}
 
-	float3 GetBaseInscatteringColor(float viewToPosLength, float3 fogColor)
+	float3 GetFogAmbientColor(float distance)
+	{
+		return Color::Fog(GetVanillaFogColor(distance));
+	}
+
+	/** @brief The weather's fog color: at this distance while the fog follows the vanilla one, else its near color. */
+	float3 GetBaseFogColor(float distance)
+	{
+		return Color::Fog(SharedData::exponentialHeightFogSettings.useVanillaFogSettings != 0 ? GetVanillaFogColor(distance) : SharedData::exponentialHeightFogSettings.vanillaFogNearColor.rgb);
+	}
+
+	float3 GetBaseInscatteringColor(float3 fogColor)
 	{
 		float3 fogInscatteringColor = 0.0f.xxx;
 		if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings != 0) {
-			fogInscatteringColor = GetFogAmbientColor(viewToPosLength);
+			fogInscatteringColor = fogColor;
 		} else if (SharedData::exponentialHeightFogSettings.originalFogColorAmount > 0.0f) {
 			float3 originalFogColor = lerp(fogColor, Color::GamutTransform(SharedData::exponentialHeightFogSettings.originalFogColorOverride.rgb), SharedData::exponentialHeightFogSettings.originalFogColorOverride.a);
 			fogInscatteringColor = originalFogColor * SharedData::exponentialHeightFogSettings.originalFogColorAmount;
 		}
 		fogInscatteringColor += Color::GamutTransform(SharedData::exponentialHeightFogSettings.fogInscatteringColor.rgb) * SharedData::exponentialHeightFogSettings.fogInscatteringColor.a;
 		return fogInscatteringColor;
-	}
-
-	// Far volume slice for a scene depth; mirrors ComputeVolumetricNormalizedSlice over the far volume.
-	float ComputeVolumetricFarNormalizedSlice(float viewDepth, float gridSizeZ)
-	{
-		gridSizeZ = clamp(gridSizeZ, 16.0f, 160.0f);
-		float3 gridZParams = GetVolumetricFarGridZParams(gridSizeZ);
-		return log2(max(viewDepth * gridZParams.x + gridZParams.y, 1e-6f)) * gridZParams.z / gridSizeZ;
 	}
 
 	// Deterministic 3D hash for value noise in [0,1].
