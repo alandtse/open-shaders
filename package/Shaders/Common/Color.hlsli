@@ -181,11 +181,16 @@ namespace Color
 		return asfloat(asuint(pow(abs(color), exponent)) | (asuint(color) & 2147483648u));  // 0x80000000, the sign of the color
 	}
 
+	float3 SelectChannels(bool3 condition, float3 whenTrue, float3 whenFalse)
+	{
+		return float3(condition.x ? whenTrue.x : whenFalse.x, condition.y ? whenTrue.y : whenFalse.y, condition.z ? whenTrue.z : whenFalse.z);
+	}
+
 	float3 DecodeSRGB(float3 color)
 	{
 		float3 magnitude = abs(color);
-		float3 linearColor = magnitude <= SRGBEncodedThreshold ? magnitude / SRGBLinearScale : pow((magnitude + SRGBOffset) / SRGBScale, SRGBExponent);
-		return color < 0.0 ? -linearColor : linearColor;
+		float3 linearColor = SelectChannels(magnitude <= SRGBEncodedThreshold, magnitude / SRGBLinearScale, pow((magnitude + SRGBOffset) / SRGBScale, SRGBExponent));
+		return SelectChannels(color < 0.0, -linearColor, linearColor);
 	}
 
 	float DecodeSRGB(float color)
@@ -196,7 +201,7 @@ namespace Color
 	float3 EncodeSRGB(float3 color)
 	{
 		float3 magnitude = abs(color);
-		float3 encoded = magnitude <= SRGBLinearThreshold ? magnitude * SRGBLinearScale : SRGBScale * pow(magnitude, 1.0 / SRGBExponent) - SRGBOffset;
+		float3 encoded = SelectChannels(magnitude <= SRGBLinearThreshold, magnitude * SRGBLinearScale, SRGBScale * pow(magnitude, 1.0 / SRGBExponent) - SRGBOffset);
 		return encoded * sign(color);
 	}
 
