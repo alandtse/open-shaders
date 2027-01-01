@@ -12,6 +12,7 @@ namespace I18nFields
 		std::vector<std::string_view> automatic;  ///< "{}" and "{:spec}", in order
 		std::vector<std::string_view> named;      ///< "{name}" and "{0}"
 		bool paired = true;                       ///< Every brace has its partner
+		bool doubled = false;                     ///< Has "{{" or "}}", which only std::format turns into one brace
 	};
 
 	inline Fields Parse(std::string_view text)
@@ -21,6 +22,7 @@ namespace I18nFields
 			if (text[i] != '{' && text[i] != '}')
 				continue;
 			if (i + 1 < text.size() && text[i + 1] == text[i]) {
+				fields.doubled = true;
 				++i;
 				continue;
 			}
@@ -43,6 +45,7 @@ namespace I18nFields
 		const auto passed = Parse(english);
 		const bool isFormat = !passed.automatic.empty() || !passed.named.empty();
 		return (read.paired || !passed.paired || !isFormat) &&
+		       (!read.doubled || passed.doubled || !passed.automatic.empty()) &&
 		       read.automatic.size() <= passed.automatic.size() &&
 		       std::equal(read.automatic.begin(), read.automatic.end(), passed.automatic.begin()) &&
 		       std::ranges::all_of(read.named, [&](const auto field) { return std::ranges::find(passed.named, field) != passed.named.end(); });

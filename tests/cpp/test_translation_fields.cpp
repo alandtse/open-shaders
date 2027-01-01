@@ -32,5 +32,12 @@ TEST_CASE("A translation reads only the fields its English text passes", "[i18n]
 	SECTION("doubled braces are text")
 	{
 		CHECK(ReadsOnlyEnglish("{{}} {}", "{} files"));
+		CHECK(ReadsOnlyEnglish("{{a}} Dateien", "{{a}} files"));
+	}
+	SECTION("doubled braces where only std::format would undo them")
+	{
+		CHECK_FALSE(ReadsOnlyEnglish("{{nom}} supprimé", "{name} deleted"));
+		CHECK_FALSE(ReadsOnlyEnglish("{{name}} supprimé", "{name} deleted"));
+		CHECK_FALSE(ReadsOnlyEnglish("Heute Nacht: {{strength}}", "Tonight"));
 	}
 }
