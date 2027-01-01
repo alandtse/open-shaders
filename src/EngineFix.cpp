@@ -7,6 +7,7 @@
 #include "EngineFixes/LODBlendRingFix.h"
 #include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/LightListSearchFix.h"
+#include "EngineFixes/RecordTypeLookupFix.h"
 #include "EngineFixes/RegionLightEmittanceFix.h"
 #include "EngineFixes/ShadowCascadeStabilityFix.h"
 #include "EngineFixes/ShadowCasterFlagFix.h"
@@ -25,6 +26,7 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 	static EffectShaderNoDecalsFix effectShaderNoDecalsFix;
 	static EmptyOverlayCullFix emptyOverlayCullFix;
 	static LightListSearchFix lightListSearchFix;
+	static RecordTypeLookupFix recordTypeLookupFix;
 	static RegionLightEmittanceFix regionLightEmittanceFix;
 	static ShadowCascadeStabilityFix shadowCascadeStabilityFix;
 	static ShadowCasterFlagFix shadowCasterFlagFix;
@@ -44,6 +46,7 @@ const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 		&LandscapeSeamsFix::GetInstance(),
 		&LODBlendRingFix::GetInstance(),
 		&lightListSearchFix,
+		&recordTypeLookupFix,
 		&regionLightEmittanceFix,
 		&shadowCascadeStabilityFix,
 		&shadowCasterFlagFix,
