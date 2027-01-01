@@ -36,6 +36,12 @@ namespace DX12
 		ReferencePlacement source;
 	};
 
+	/** @brief Identity of the indices a mesh draws with: its own CPU copy, or the buffer that terrain quads share. */
+	[[nodiscard]] inline uintptr_t IndexIdentity(const RE::BSGraphics::TriShape& mesh)
+	{
+		return mesh.rawIndexData ? reinterpret_cast<uintptr_t>(mesh.rawIndexData) : reinterpret_cast<uintptr_t>(mesh.indexBuffer);
+	}
+
 	/** @brief Engine-thread snapshot of a reference's current placement. */
 	[[nodiscard]] ReferencePlacement ReadPlacement(const RE::TESObjectREFR& reference, RE::NiAVObject* geometry = nullptr);
 

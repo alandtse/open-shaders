@@ -380,7 +380,7 @@ namespace DX12
 			}
 			a_request.attachedShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows,
 				{ reinterpret_cast<uintptr_t>(geom), reinterpret_cast<uintptr_t>(extracted.rawVertices),
-					reinterpret_cast<uintptr_t>(extracted.rawIndices), extracted.vertexCount, extracted.indexCount,
+					IndexIdentity(*extracted.rendererData), extracted.vertexCount, extracted.indexCount,
 					extracted.stride, extracted.firstIndex },
 				extracted.primaryReceiver, extracted.shadowCaster, a_source });
 		}
