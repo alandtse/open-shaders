@@ -520,12 +520,31 @@ bool UnifiedWater::LoadOrderChanged(uint64_t& hash)
 		const uint32_t count = dataHandler->GetLoadedModCount();
 		for (uint32_t i = 0, n = count; i < n; ++i)
 			addToHash(mods[i]);
+		// The last regular plugin turned light shifts the form IDs in the caches, but not this list of names
+		Util::AppendFnv1a64LittleEndian(hash, count);
 	}
 
 	if (const auto lightMods = dataHandler->GetLoadedLightMods()) {
 		const uint32_t count = dataHandler->GetLoadedLightModCount();
 		for (uint32_t i = 0, n = count; i < n; ++i)
 			addToHash(lightMods[i]);
+	}
+
+	// An updated plugin and terrain LOD built anew keep every name, but not the cells or the grid the tiles were cached from
+	for (const auto* worldSpace : WaterCache::GetValidWorldSpaces()) {
+		const auto grid = WaterCache::GetTerrainGrid(worldSpace);
+		Util::AppendFnv1a64LittleEndian(hash, static_cast<uint32_t>(grid.originX));
+		Util::AppendFnv1a64LittleEndian(hash, static_cast<uint32_t>(grid.originY));
+
+		const auto* files = worldSpace->sourceFiles.array;
+		if (!files)
+			continue;
+		for (const auto* file : *files) {
+			if (!file)
+				continue;
+			Util::AppendFnv1a64LittleEndian(hash, file->fileData.fileSizeLo);
+			Util::AppendFnv1a64LittleEndian(hash, static_cast<uint64_t>(file->fileData.lastWriteTime));
+		}
 	}
 
 	hash = Util::Fnv1a64(Plugin::VERSION.string(), hash);
