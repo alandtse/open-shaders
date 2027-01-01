@@ -231,16 +231,21 @@ namespace ExponentialHeightFog
 		return GetHeightFogOfColor(positionWS, cameraWS, GetInscatteringColor(positionWS, length(positionWS), fogColor), useScreenPosition, screenPosition, applyVolumetricFog);
 	}
 
-	float3 GetInscatteringColor(float3 positionWS, float viewToPosLength, float3 fogColor)
+	/** @brief The weather's share of the inscattering color, fogColor where it has none. */
+	float3 GetWeatherFogColor(float viewToPosLength, float3 fogColor)
 	{
-		const bool useVanillaFog = SharedData::exponentialHeightFogSettings.useVanillaFogSettings != 0;
-		if (useVanillaFog || (!SharedData::InInterior && SharedData::exponentialHeightFogSettings.originalFogColorAmount > 0.0f)) {
+		if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings != 0 || (!SharedData::InInterior && SharedData::exponentialHeightFogSettings.originalFogColorAmount > 0.0f))
 			fogColor = GetBaseFogColor(viewToPosLength);
+		return fogColor;
+	}
+
+	/** @brief GetInscatteringColor whose GetWeatherFogColor is already known. */
+	float3 GetInscatteringColorOfWeather(float3 positionWS, float viewToPosLength, float3 fogColor)
+	{
 #if defined(IBL)
-			if (!useVanillaFog && SharedData::iblSettings.EnableIBL)
-				fogColor = ImageBasedLighting::GetFogIBLColor(fogColor);
+		if (SharedData::exponentialHeightFogSettings.useVanillaFogSettings == 0 && !SharedData::InInterior && SharedData::exponentialHeightFogSettings.originalFogColorAmount > 0.0f && SharedData::iblSettings.EnableIBL)
+			fogColor = ImageBasedLighting::GetFogIBLColor(fogColor);
 #endif
-		}
 		float3 fogInscatteringColor = GetBaseInscatteringColor(fogColor);
 
 #if defined(IBL) || defined(DYNAMIC_CUBEMAPS)
@@ -274,7 +279,7 @@ namespace ExponentialHeightFog
 
 		// Calculate directional light inscattering using Henyey-Greenstein phase function
 		if (SharedData::exponentialHeightFogSettings.directionalInscatteringMultiplier > 0) {
-			float3 dirLightColor = Color::DirectionalIrradiance();
+			float3 dirLightColor = SharedData::DirLightIrradiance;
 #if defined(PHYSICAL_SKY) && defined(COMMON_HLSLI)
 			if (SharedData::physSkyData.enabled) {
 				float3 physSkyTransmittance = PhysSky::SampleDirLightTr(SampColorSampler);
@@ -292,6 +297,11 @@ namespace ExponentialHeightFog
 
 		fogColor += directionalInscattering;
 		return fogColor;
+	}
+
+	float3 GetInscatteringColor(float3 positionWS, float viewToPosLength, float3 fogColor)
+	{
+		return GetInscatteringColorOfWeather(positionWS, viewToPosLength, GetWeatherFogColor(viewToPosLength, fogColor));
 	}
 
 	float4 GetExponentialHeightFog(float3 positionWS, float3 cameraWS, float3 fogColor, float4 screenPosition)

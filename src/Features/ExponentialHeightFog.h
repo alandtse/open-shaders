@@ -88,8 +88,7 @@ public:
 		float vanillaFogFar = 40960.0f;
 		float vanillaFogPower = 1.0f;
 		float vanillaFogStrength = 1.25f;
-		float3 pad0 = {};
-		float pad1 = 0.0f;
+		float4 volumetricFogGridZ = {};  // xy = depth scale and offset of the near fog grid, zw = of the far grid
 		float4 vanillaFogNearColor = {};
 		float4 vanillaFogFarColor = {};
 		float fogLightingInfluence = 0.35f;

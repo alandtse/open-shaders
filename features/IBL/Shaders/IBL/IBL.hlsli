@@ -119,10 +119,19 @@ namespace ImageBasedLighting
 	// Mid-level: individual components with user settings applied
 	// ============================================================================
 
+	float3 ApplyEnvIBLSettings(float3 irradiance, float3 iblRatio)
+	{
+		return Color::Saturation(irradiance, SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale * iblRatio;
+	}
+
+	float3 ApplySkyIBLSettings(float3 irradiance)
+	{
+		return Color::Saturation(irradiance, SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
+	}
+
 	float3 GetEnvIBLColor(float3 rayDir)
 	{
-		float3 iblRatio = GetCachedIBLRatio();
-		return Color::Saturation(GetEnvIBL(rayDir), SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale * iblRatio;
+		return ApplyEnvIBLSettings(GetEnvIBL(rayDir), GetCachedIBLRatio());
 	}
 
 	float3 GetSkyIBLColor(float3 rayDir)
@@ -130,7 +139,7 @@ namespace ImageBasedLighting
 		float3 skyColor = 0;
 		[branch] if (!SharedData::InInterior)
 		{
-			skyColor = Color::Saturation(GetSkyIBL(rayDir), SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
+			skyColor = ApplySkyIBLSettings(GetSkyIBL(rayDir));
 		}
 		return skyColor;
 	}
@@ -271,14 +280,14 @@ namespace ImageBasedLighting
 									   dot(EnvIBLTexture.Load(int3(0, 0, 0)), phase),
 									   dot(EnvIBLTexture.Load(int3(1, 0, 0)), phase),
 									   dot(EnvIBLTexture.Load(int3(2, 0, 0)), phase)));
-		envColor = Color::Saturation(envColor, SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale * GetCachedIBLRatio();
+		envColor = ApplyEnvIBLSettings(envColor, GetCachedIBLRatio());
 		float3 skyColor = 0.0;
 		if (!SharedData::InInterior) {
 			skyColor = max(0.0, float3(
 									dot(SkyIBLTexture.Load(int3(0, 0, 0)), phase),
 									dot(SkyIBLTexture.Load(int3(1, 0, 0)), phase),
 									dot(SkyIBLTexture.Load(int3(2, 0, 0)), phase)));
-			skyColor = Color::Saturation(skyColor, SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale * visibility;
+			skyColor = ApplySkyIBLSettings(skyColor) * visibility;
 		}
 		return ApplyIBLReflectionFallback(envColor + skyColor, skyColor, positionMS);
 	}
@@ -292,17 +301,10 @@ namespace ImageBasedLighting
 
 	float3 GetFogIBLColorBlend(float3 fogColor, float3 positionMS)
 	{
-		float3 linEnv;
-		[branch] if (SharedData::iblSettings.DALCMode >= 2)
-		{
-			float3 dalc0 = Color::Ambient(SharedData::GetAmbient(0.f));
-			linEnv = Color::IrradianceToLinear(dalc0 * SharedData::iblSettings.DALCAmount);
-		}
-		else
-		{
-			linEnv = GetEnvIBLColor(float3(0, 0, 0));
-		}
-		float3 iblColor = ApplyAmbientReflectionFallback(linEnv, GetSkyIBLColor(float3(0, 0, 0)), positionMS);
+		// Modes 2-3 skip the env dispatch, so their env term is read from the sky's.
+		const float3 linEnv = SharedData::iblSettings.DALCMode >= 2 ? SkyIBLTexture.Load(int3(4, 0, 0)).xyz : EnvIBLTexture.Load(int3(4, 0, 0)).xyz;
+		const float3 linSky = SkyIBLTexture.Load(int3(5, 0, 0)).xyz;
+		float3 iblColor = ApplyAmbientReflectionFallback(linEnv, linSky, positionMS);
 		if (SharedData::iblSettings.PreserveFogLuminance) {
 			const float fogLuminance = Color::RGBToLuminance(fogColor);
 			const float iblLuminance = Color::RGBToLuminance(iblColor);

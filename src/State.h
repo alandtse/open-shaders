@@ -767,6 +767,8 @@ public:
 		float RefractionScale;    // ISRefraction.hlsl heat-shimmer multiplier; 1.0 = unmodified vanilla strength
 		float TerrainMipBias;     // MipBias as limited by TerrainVT::LimitMipBias
 		float2 pad1;
+		float3 DirLightIrradiance;
+		float pad2;
 		WindField::WindTuning WindFieldTuning;
 		float4 WindFieldAmbient;  // xyz: selected mean weather velocity, w: accumulated gust travel
 		float4 WindFieldPreviousAmbient;

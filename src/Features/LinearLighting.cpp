@@ -60,6 +60,15 @@ namespace
 		a_settings.conversionSaturation = Util::ClampFiniteOrDefault(a_settings.conversionSaturation, kSaturationMin, kSaturationMax, defaults.conversionSaturation);
 		a_settings.ambientMult = Util::ClampFinite(a_settings.ambientMult, kMultiplierMin, kMultiplierMax, defaults.ambientMult);
 	}
+
+	float3 ToWorkingGamut(const RE::NiColor& a_linearSrgb, bool a_useACEScg)
+	{
+		const float3 color{ a_linearSrgb.red, a_linearSrgb.green, a_linearSrgb.blue };
+		if (!a_useACEScg)
+			return color;
+		static const auto srgbToACEScg = getWhiteAdaptedRGBMatrix("sRGB", "ACEScg").Transpose();
+		return DirectX::SimpleMath::Vector3::Transform(color, srgbToACEScg);
+	}
 }
 
 void LinearLighting::DrawSettings()
@@ -261,12 +270,7 @@ std::function<void()> LinearLighting::OnReflectionsRenderBegin()
 	auto& clearColor = globals::game::renderer->GetRendererData().clearColor;
 	const auto previousClearColor = std::to_array(clearColor);
 	const auto linearLightingData = GetCommonBufferData();
-	const auto linearColor = DecodeAuthoredColor({ clearColor[0], clearColor[1], clearColor[2] }, linearLightingData.conversionSaturation);
-	DirectX::SimpleMath::Vector3 reflectionClearColor{ linearColor.red, linearColor.green, linearColor.blue };
-	if (linearLightingData.enableACEScg) {
-		static const auto srgbToACEScg = getWhiteAdaptedRGBMatrix("sRGB", "ACEScg").Transpose();
-		reflectionClearColor = DirectX::SimpleMath::Vector3::Transform(reflectionClearColor, srgbToACEScg);
-	}
+	const auto reflectionClearColor = ToWorkingGamut(DecodeAuthoredColor({ clearColor[0], clearColor[1], clearColor[2] }, linearLightingData.conversionSaturation), linearLightingData.enableACEScg);
 	clearColor[0] = reflectionClearColor.x;
 	clearColor[1] = reflectionClearColor.y;
 	clearColor[2] = reflectionClearColor.z;
@@ -339,6 +343,20 @@ struct LinearLighting::Hooks
 void LinearLighting::PostPostLoad()
 {
 	LinearLighting::Hooks::Install();
+}
+
+float3 LinearLighting::GetDirectionalIrradiance(const float4& a_dirLightColor)
+{
+	const auto data = GetCommonBufferData();
+	if (!data.enableLinearLighting)
+		return { a_dirLightColor.x, a_dirLightColor.y, a_dirLightColor.z };
+	if (data.dirLightMult <= 0.0f)
+		return {};
+
+	RE::NiColor color{ a_dirLightColor.x / data.dirLightMult, a_dirLightColor.y / data.dirLightMult, a_dirLightColor.z / data.dirLightMult };
+	if (!data.isDirLightLinear)
+		color = DecodeAuthoredColor(color, data.conversionSaturation);
+	return ToWorkingGamut(color, data.enableACEScg) * data.dirLightMult;
 }
 
 LinearLighting::PerFrameData LinearLighting::GetCommonBufferData()

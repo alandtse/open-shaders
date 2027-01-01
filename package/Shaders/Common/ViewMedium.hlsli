@@ -31,25 +31,16 @@ namespace ViewMedium
 	}
 #endif
 
-	// screenUV is the eye's own [0,1] UV; packed stereo UVs are derived here.
-	ViewAtmosphere::Medium SampleHeightMedium(float3 position, float2 screenUV, uint eyeIndex, SamplerState samplerState)
+	// screenUV is the eye's own [0,1] UV; packed stereo UVs are derived here. fogColor is the ray's GetInscatteringColor.
+	ViewAtmosphere::Medium SampleHeightMediumOfColor(float3 position, float2 screenUV, uint eyeIndex, SamplerState samplerState, float3 fogColor)
 	{
 		ViewAtmosphere::Medium result = ViewAtmosphere::Identity();
-		const bool viewAtmosphere = ViewAtmosphere::Enabled();
-#ifdef EXP_HEIGHT_FOG
-		// The haze and the height fog need the same color and never meet: FXC pastes it once.
-		const bool heightFog = SharedData::exponentialHeightFogSettings.enabled &&
-		                       (viewAtmosphere ? SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity > 0.0 : dot(position, position) > 1e-8 && ExponentialHeightFog::HasHeightFog());
-		float3 fogColor = 0.0;
-		[branch] if (heightFog)
-			fogColor = ExponentialHeightFog::GetInscatteringColor(position, length(position), 0.0.xxx);
-#endif
-		if (viewAtmosphere) {
+		if (ViewAtmosphere::Enabled()) {
 			const float4 clip = mul(FrameBuffer::CameraViewProjUnjittered[eyeIndex], float4(position, 1));
 			const float2 volumeUv = clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5;
 			result = ViewAtmosphere::Sample(volumeUv, length(position), samplerState, eyeIndex);
 #ifdef EXP_HEIGHT_FOG
-			if (heightFog) {
+			if (SharedData::exponentialHeightFogSettings.enabled && SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity > 0.0) {
 				const float opacity = ExponentialHeightFog::GetDistanceHazeOpacity(position);
 				result.luminance += result.transmittance * opacity * ExponentialHeightFog::GetMediumFogFade() * ColorManagement::SceneToLinear(fogColor);
 				result.transmittance *= 1.0 - opacity;
@@ -57,7 +48,7 @@ namespace ViewMedium
 #endif
 		}
 #ifdef EXP_HEIGHT_FOG
-		else if (heightFog) {
+		else if (SharedData::exponentialHeightFogSettings.enabled && dot(position, position) > 1e-8 && ExponentialHeightFog::HasHeightFog()) {
 			const float4 fog = ExponentialHeightFog::GetHeightFogOfColor(position, SharedData::GetWorldEyePosition(eyeIndex), fogColor, false, 0.0.xxxx, true);
 			result.luminance = ColorManagement::SceneToLinear(fog.rgb) * (fog.a * ExponentialHeightFog::GetMediumFogFade());
 			result.transmittance = 1.0 - fog.a;
@@ -65,6 +56,64 @@ namespace ViewMedium
 #endif
 		return result;
 	}
+
+	ViewAtmosphere::Medium SampleHeightMedium(float3 position, float2 screenUV, uint eyeIndex, SamplerState samplerState)
+	{
+		float3 fogColor = 0.0;
+#ifdef EXP_HEIGHT_FOG
+		const bool hasFog = SharedData::exponentialHeightFogSettings.enabled &&
+		                    (ViewAtmosphere::Enabled() ? SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity > 0.0 : dot(position, position) > 1e-8 && ExponentialHeightFog::HasHeightFog());
+		[branch] if (hasFog)
+			fogColor = ExponentialHeightFog::GetInscatteringColor(position, length(position), 0.0.xxx);
+#endif
+		return SampleHeightMediumOfColor(position, screenUV, eyeIndex, samplerState, fogColor);
+	}
+
+#ifdef PHYSICAL_SKY
+	struct CloudLayer
+	{
+		float3 luminance;
+		float transmittance;
+		float distance;
+	};
+
+	/** @brief The main view's clouds in front of position, clear where there are none. For the parameters see SampleViewMedium. */
+	CloudLayer SampleCloudLayer(float3 position, float2 screenUV, uint eyeIndex, SamplerState samplerState, bool fullCloudRay, float cloudFadeShare)
+	{
+		CloudLayer layer;
+		layer.luminance = 0.0;
+		layer.transmittance = 1.0;
+		layer.distance = 0.0;
+		if (!SharedData::physSkyData.enabled || !SharedData::physSkyData.enableVolumetricClouds)
+			return layer;
+#	ifdef MEDIUM_PREVIOUS_CLOUDS
+		const float2 cloudScale = FrameBuffer::DynamicResolutionParams1.zw;
+		float2 uv = FrameBuffer::GetPreviousDynamicResolutionAdjustedScreenPosition(Stereo::ConvertToStereoUV(screenUV, eyeIndex));
+#	else
+		const float2 cloudScale = FrameBuffer::DynamicResolutionParams1.xy;
+		float2 uv = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(Stereo::ConvertToStereoUV(screenUV, eyeIndex));
+#	endif
+		uint2 dimensions;
+		TexMediumCloudDepth.GetDimensions(dimensions.x, dimensions.y);
+#	if defined(VR)
+		uv = VRStereoEffects::ClampDynamicStereoUVToEyeTexel(uv, eyeIndex, dimensions, cloudScale);
+#	endif
+		const float2 maximum = max(floor(float2(dimensions) * cloudScale) - 0.5, 0.5);
+		const float2 sampleUv = clamp(uv * float2(dimensions), 0.5, maximum) / float2(dimensions);
+		const float4 metadata = TexMediumCloudDepth.SampleLevel(samplerState, sampleUv, 0);
+		layer.distance = metadata.x * 1000.0 / GAME_UNIT_TO_M;
+		const float distance = length(position);
+		float visibility = 1.0;
+		if (!fullCloudRay)
+			visibility = cloudFadeShare > 0.0 ? saturate(0.5 + (distance - layer.distance) / max(cloudFadeShare * layer.distance, 1e-3)) :
+			                                    saturate((distance - layer.distance) * GAME_UNIT_TO_M * 0.025);
+		const float4 cloud = PhysSky::TexVolLum.SampleLevel(samplerState, sampleUv, 0);
+		precise float cloudT = (1.0 - visibility) + visibility * PhysSky::TexVolTr.SampleLevel(samplerState, sampleUv, 0);
+		layer.transmittance = cloudT;
+		layer.luminance = cloud.rgb * visibility;
+		return layer;
+	}
+#endif
 
 #ifdef MEDIUM_REMOVE_FRONT
 	/** @brief What is left of a ray's medium behind its front part, for a color over which that front part is composited later. */
@@ -76,6 +125,48 @@ namespace ViewMedium
 		medium.transmittance = lerp(1.0, saturate(medium.transmittance / frontT), seen);
 		medium.luminance = seen * max(medium.luminance - front.luminance, 0.0) / frontT;
 		return medium;
+	}
+
+	/** @brief SampleViewMedium of position without its part up to frontShare of the way, which is composited later. previousUV is where the frame before showed it: its clouds are the newest there are. */
+	ViewAtmosphere::Medium SampleViewMediumBehind(float3 position, float frontShare, float2 previousUV, uint eyeIndex, SamplerState samplerState, bool fadeSource)
+	{
+		const float distance = length(position);
+		float3 shares = float3(frontShare, 1.0, 1.0);
+		uint count = 2;
+#	ifdef PHYSICAL_SKY
+		const CloudLayer cloud = SampleCloudLayer(position, previousUV, eyeIndex, samplerState, false, 0.0);
+		shares.z = min(cloud.distance, distance) / max(distance, 1e-6);
+		count = cloud.transmittance < 1.0 ? 3 : 2;
+#	endif
+		// A ray has one color, but for the game's own fog, whose color goes with the distance. FXC pastes the color for each place that asks for it.
+		float3 colors[3] = { 0.0.xxx, 0.0.xxx, 0.0.xxx };
+		uint i;
+#	ifdef EXP_HEIGHT_FOG
+		const bool followsDistance = SharedData::exponentialHeightFogSettings.useVanillaFogSettings != 0;
+		[branch] if (SharedData::exponentialHeightFogSettings.enabled)
+		{
+			[loop] for (i = 0; i < 3; ++i)
+				colors[i] = ExponentialHeightFog::GetWeatherFogColor(distance * shares[i], 0.0.xxx);
+			const float3 rest = ExponentialHeightFog::GetInscatteringColorOfWeather(position, distance, colors[1]) - (followsDistance ? colors[1] : 0.0);
+			[loop] for (i = 0; i < 3; ++i)
+				colors[i] = rest + (followsDistance ? colors[i] : 0.0);
+		}
+#	endif
+		ViewAtmosphere::Medium parts[3] = { ViewAtmosphere::Identity(), ViewAtmosphere::Identity(), ViewAtmosphere::Identity() };
+		[loop] for (i = 0; i < count; ++i)
+			parts[i] = SampleHeightMediumOfColor(position * shares[i], previousUV, eyeIndex, samplerState, colors[i]);
+		ViewAtmosphere::Medium medium = parts[1];
+#	ifdef EXP_HEIGHT_FOG
+		if (fadeSource && SharedData::exponentialHeightFogSettings.enabled)
+			medium.transmittance *= ExponentialHeightFog::GetMediumFogFade();
+#	endif
+#	ifdef PHYSICAL_SKY
+		if (count == 3) {
+			medium.luminance = lerp(parts[2].luminance, medium.luminance, cloud.transmittance) + parts[2].transmittance * cloud.luminance;
+			medium.transmittance *= cloud.transmittance;
+		}
+#	endif
+		return RemoveFront(medium, parts[0]);
 	}
 #endif
 
@@ -98,37 +189,14 @@ namespace ViewMedium
 #endif
 
 #ifdef PHYSICAL_SKY
-		if (!SharedData::physSkyData.enabled || !SharedData::physSkyData.enableVolumetricClouds)
+		const CloudLayer cloud = SampleCloudLayer(position, screenUV, eyeIndex, samplerState, fullCloudRay, cloudFadeShare);
+		if (cloud.transmittance >= 1.0)
 			return medium;
-#	ifdef MEDIUM_PREVIOUS_CLOUDS
-		const float2 cloudScale = FrameBuffer::DynamicResolutionParams1.zw;
-		float2 uv = FrameBuffer::GetPreviousDynamicResolutionAdjustedScreenPosition(Stereo::ConvertToStereoUV(screenUV, eyeIndex));
-#	else
-		const float2 cloudScale = FrameBuffer::DynamicResolutionParams1.xy;
-		float2 uv = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(Stereo::ConvertToStereoUV(screenUV, eyeIndex));
-#	endif
-		uint2 dimensions;
-		TexMediumCloudDepth.GetDimensions(dimensions.x, dimensions.y);
-#	if defined(VR)
-		uv = VRStereoEffects::ClampDynamicStereoUVToEyeTexel(uv, eyeIndex, dimensions, cloudScale);
-#	endif
-		const float2 maximum = max(floor(float2(dimensions) * cloudScale) - 0.5, 0.5);
-		const float2 sampleUv = clamp(uv * float2(dimensions), 0.5, maximum) / float2(dimensions);
-		const float4 metadata = TexMediumCloudDepth.SampleLevel(samplerState, sampleUv, 0);
-		const float cloudDistance = metadata.x * 1000.0 / GAME_UNIT_TO_M;
+
 		const float distance = length(position);
-		float visibility = 1.0;
-		if (!fullCloudRay)
-			visibility = cloudFadeShare > 0.0 ? saturate(0.5 + (distance - cloudDistance) / max(cloudFadeShare * cloudDistance, 1e-3)) :
-			                                    saturate((distance - cloudDistance) * GAME_UNIT_TO_M * 0.025);
-		const float4 cloud = PhysSky::TexVolLum.SampleLevel(samplerState, sampleUv, 0);
-		precise float cloudT = (1.0 - visibility) + visibility * PhysSky::TexVolTr.SampleLevel(samplerState, sampleUv, 0);
-		if (cloudT >= 1.0)
-			return medium;
-		const float3 cloudL = cloud.rgb * visibility;
-		const ViewAtmosphere::Medium front = SampleHeightMedium(position * (min(cloudDistance, distance) / max(distance, 1e-6)), screenUV, eyeIndex, samplerState);
-		medium.luminance = lerp(front.luminance, medium.luminance, cloudT) + front.transmittance * cloudL;
-		medium.transmittance *= cloudT;
+		const ViewAtmosphere::Medium front = SampleHeightMedium(position * (min(cloud.distance, distance) / max(distance, 1e-6)), screenUV, eyeIndex, samplerState);
+		medium.luminance = lerp(front.luminance, medium.luminance, cloud.transmittance) + front.transmittance * cloud.luminance;
+		medium.transmittance *= cloud.transmittance;
 #endif
 		return medium;
 	}

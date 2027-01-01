@@ -126,6 +126,34 @@ namespace
 		settings.mistWindMultiplier = Util::ClampFinite(settings.mistWindMultiplier, 0.0f, kMistWindMultiplierMax, defaults.mistWindMultiplier);
 	}
 
+	/** @brief View depths where the near fog grid starts, where the far grid takes over, and where that one ends. */
+	std::array<double, 3> GetFogGridDepths(const ExponentialHeightFog::Settings& settings)
+	{
+		const auto& quality = globals::features::viewAtmosphere.settings;
+		const double volumeStart = settings.useVanillaFogSettings ? 0.0 : std::max(settings.volumetricFogStartDistance, 0.0f);
+		const double start = std::max<double>(Util::GetCameraData().y, volumeStart);
+		const double end = std::max<double>(start + 1.0, quality.localRange);
+		return { start, std::min(std::max<double>(quality.nearRange, start + 1.0), end), end };
+	}
+
+	/** @brief Exponential slice distribution of a fog grid between two view depths. */
+	float4 ComputeGridZParams(double a_nearPlane, double a_farPlane, uint32_t a_gridZ, float a_distributionScale)
+	{
+		constexpr double kNearOffset = 0.095 * 100.0;
+		// The offset must stay inside the slab: a fog start at or past Near Grid End leaves a 1-unit near slab.
+		const double nearWithOffset = a_nearPlane + std::min(kNearOffset, 0.5 * (a_farPlane - a_nearPlane));
+		const double depthDistributionScale = std::max(static_cast<double>(a_distributionScale), static_cast<double>(a_gridZ) / 120.0);
+		const double farExp = std::exp2(std::min(static_cast<double>(a_gridZ) / depthDistributionScale, 120.0));
+		const double gridZOffset = (a_farPlane - nearWithOffset * farExp) / (a_farPlane - nearWithOffset);
+		const double gridZScale = (1.0 - gridZOffset) / nearWithOffset;
+		return {
+			static_cast<float>(gridZScale),
+			static_cast<float>(gridZOffset),
+			static_cast<float>(depthDistributionScale),
+			0.0f
+		};
+	}
+
 	bool CanReuseFogHistory(const ExponentialHeightFog::Settings& current, const ExponentialHeightFog::Settings& previous)
 	{
 		using Settings = ExponentialHeightFog::Settings;
@@ -227,6 +255,12 @@ ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
 	ClampDistanceHazeSettings(data);
 	ClampMistSettings(data);
 	data.vanillaFogDensity = 0.0f;
+
+	const auto& quality = globals::features::viewAtmosphere.settings;
+	const auto [gridStart, gridSplit, gridEnd] = GetFogGridDepths(settings);
+	const float4 nearGridZ = ComputeGridZParams(gridStart, gridSplit, std::clamp(quality.nearSlices, 16u, 160u), quality.depthDistribution);
+	const float4 farGridZ = ComputeGridZParams(gridSplit, std::max(gridEnd, gridSplit + 1.0), std::clamp(quality.middleSlices, 16u, 160u), quality.depthDistribution);
+	data.volumetricFogGridZ = { nearGridZ.x, nearGridZ.y, farGridZ.x, farGridZ.y };
 
 	const auto* sky = globals::game::sky;
 	const bool hasUnboundedFogRange = sky && (sky->fogNear == std::numeric_limits<float>::infinity() || sky->fogFar == std::numeric_limits<float>::infinity());
@@ -953,28 +987,8 @@ void ExponentialHeightFog::Prepass()
 		lastPrepassFrame != UINT32_MAX &&
 		globals::state->frameCount == lastPrepassFrame + 1u;
 
-	const double nearPlane = std::max(static_cast<double>(cameraData.y), static_cast<double>(volumeStart));
-	const double totalFarPlane = std::max(nearPlane + 1.0, static_cast<double>(quality.localRange));
-	const double nearEndDepth = std::min(
-		std::max(static_cast<double>(std::max(quality.nearRange, 0.0f)), nearPlane + 1.0),
-		totalFarPlane);
+	const auto [nearPlane, nearEndDepth, totalFarPlane] = GetFogGridDepths(settings);
 	const bool farGridEnabled = nearEndDepth + 1.0 < totalFarPlane;
-
-	auto computeGridZParams = [](double a_nearPlane, double a_farPlane, uint32_t a_gridZ, float a_distributionScale) {
-		constexpr double kNearOffset = 0.095 * 100.0;
-		// The offset must stay inside the slab: a fog start at or past Near Grid End leaves a 1-unit near slab.
-		const double nearWithOffset = a_nearPlane + std::min(kNearOffset, 0.5 * (a_farPlane - a_nearPlane));
-		const double depthDistributionScale = std::max(static_cast<double>(a_distributionScale), static_cast<double>(a_gridZ) / 120.0);
-		const double farExp = std::exp2(std::min(static_cast<double>(a_gridZ) / depthDistributionScale, 120.0));
-		const double gridZOffset = (a_farPlane - nearWithOffset * farExp) / (a_farPlane - nearWithOffset);
-		const double gridZScale = (1.0 - gridZOffset) / nearWithOffset;
-		return float4{
-			static_cast<float>(gridZScale),
-			static_cast<float>(gridZOffset),
-			static_cast<float>(depthDistributionScale),
-			0.0f
-		};
-	};
 
 	const float nearFadeInvDistance = !settings.useVanillaFogSettings && settings.volumetricFogNearFadeInDistance > 0.0f ? 1.0f / settings.volumetricFogNearFadeInDistance : 100000000.0f;
 
@@ -997,7 +1011,7 @@ void ExponentialHeightFog::Prepass()
 		1.0f / static_cast<float>(currentGridSize.z),
 		nearFadeInvDistance
 	};
-	cb.gridZParams = computeGridZParams(nearPlane, nearEndDepth, currentGridSize.z, quality.depthDistribution);
+	cb.gridZParams = ComputeGridZParams(nearPlane, nearEndDepth, currentGridSize.z, quality.depthDistribution);
 
 	cb.farGridSizeAndFlags = {
 		currentFarGridSize.x,
@@ -1015,7 +1029,7 @@ void ExponentialHeightFog::Prepass()
 		1.0f / static_cast<float>(currentFarGridSize.z),
 		nearFadeInvDistance
 	};
-	cb.farGridZParams = computeGridZParams(nearEndDepth, totalFarPlane, currentFarGridSize.z, quality.depthDistribution);
+	cb.farGridZParams = ComputeGridZParams(nearEndDepth, totalFarPlane, currentFarGridSize.z, quality.depthDistribution);
 	cb.farRange = float4{ static_cast<float>(nearEndDepth), static_cast<float>(totalFarPlane), 0.0f, 0.0f };
 
 	const uint32_t eyeCount = Util::EyeCount();
