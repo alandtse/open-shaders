@@ -828,27 +828,23 @@ namespace WetnessEffects
 		const float wetnessStrength = saturate(1.0 - wetnessState.roughness);
 		const float wetnessF0 = 0.02;
 
-		const float3 N = wetnessState.normal;
-		const float3 V = viewDirection;
-		const float3 L = LightDisk::SpecularDirection(N, V, lightDirection, lightDisk);
-		const float3 H = normalize(V + L);
+		const float3 L = LightDisk::SpecularDirection(wetnessState.normal, viewDirection, lightDirection, lightDisk);
+		const float3 H = normalize(viewDirection + L);
 
-		float NdotL = saturate(dot(N, L));
-		float NdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
-		float NdotH = saturate(dot(N, H));
-		float VdotH = saturate(dot(V, H));
+		float NdotL = saturate(dot(wetnessState.normal, L));
+		float NdotV = saturate(abs(dot(wetnessState.normal, viewDirection)) + EPSILON_DOT_CLAMP);
+		float NdotH = saturate(dot(wetnessState.normal, H));
+		float VdotH = saturate(dot(viewDirection, H));
 
 		float D = BRDF::D_GGX(wetnessState.roughness, NdotH) * LightDisk::GGXNormalization(wetnessState.roughness, lightDisk);
 		float G = BRDF::Vis_SmithJointApprox(wetnessState.roughness, NdotV, max(NdotL, EPSILON_DOT_CLAMP));
-		float3 F = BRDF::F_Schlick(wetnessF0, VdotH);
-		float3 wetnessF = F * wetnessStrength;
+		float wetnessF = BRDF::F_Schlick(wetnessF0, VdotH) * wetnessStrength;
+		const float throughput = 1.0 - wetnessF;
 
-		float3 wetnessSpecularInput = D * G * wetnessF * NdotL * lightColor * specularScale;
-
-		diffuse *= 1.0 - wetnessF;
-		specular *= 1.0 - wetnessF;
-		wetnessSpecular += wetnessSpecularInput;
-		return 1.0 - wetnessF;
+		diffuse *= throughput;
+		specular *= throughput;
+		wetnessSpecular += lightColor * (D * G * wetnessF * NdotL * specularScale);
+		return throughput;
 	}
 
 	float3 ApplySurfaceWetnessIndirectLobeWeights(inout float3 diffuseLobeWeight, inout float3 specularLobeWeight, SurfaceWetnessState wetnessState, float3 viewDirection)

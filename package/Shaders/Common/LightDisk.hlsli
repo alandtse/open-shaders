@@ -31,23 +31,9 @@ namespace LightDisk
 		const float zSquared = z * z;
 		// Factor atan(z) - z before division by the disc area. Direct subtraction
 		// loses the entire small-disc terminator in shader-model-5 arithmetic.
-		float remainder;
-		if (z < 0.5) {
-			float polynomial = 1.0 / 21.0;
-			polynomial = 1.0 / 19.0 - zSquared * polynomial;
-			polynomial = 1.0 / 17.0 - zSquared * polynomial;
-			polynomial = 1.0 / 15.0 - zSquared * polynomial;
-			polynomial = 1.0 / 13.0 - zSquared * polynomial;
-			polynomial = 1.0 / 11.0 - zSquared * polynomial;
-			polynomial = 1.0 / 9.0 - zSquared * polynomial;
-			polynomial = 1.0 / 7.0 - zSquared * polynomial;
-			polynomial = 1.0 / 5.0 - zSquared * polynomial;
-			polynomial = 1.0 / 3.0 - zSquared * polynomial;
-			remainder = -z * zSquared * polynomial;
-		} else {
-			remainder = atan(z) - z;
-		}
-		return max(0.0, (cosine * acos(boundary) + z + remainder / max(sinSquared, EPSILON_LENGTH_SQ)) / Math::PI);
+		// Fitted up to the tangent of 30 degrees, the largest disc the sky can have (PhysicalSky.cpp), within 1.2e-6.
+		const float polynomial = 0.3333286 - zSquared * (0.1995207 - zSquared * (0.1350859 - zSquared * 0.0684457));
+		return max(0.0, (cosine * acos(boundary) + z - z * zSquared * polynomial / max(sinSquared, EPSILON_LENGTH_SQ)) / Math::PI);
 	}
 
 	float MeanCosine(float cosine, float2 disk)

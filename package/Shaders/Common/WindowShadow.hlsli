@@ -88,8 +88,8 @@ namespace WindowShadow
 		float4 weightY = float4(1.0 - fraction.y, 1, 1, fraction.y);
 		// A 3x3 PCF footprint has four bilinear contributions per axis.
 		float visibility = 0;
-		[unroll] for (int y = 0; y < 4; ++y)
-			[unroll] for (int x = 0; x < 4; ++x)
+		[loop] for (int y = 0; y < 4; ++y)
+			[loop] for (int x = 0; x < 4; ++x)
 				visibility += weightX[asuint(x)] * weightY[asuint(y)] * TexelVisibility(entries, base + int2(x - 1, y - 1), receiver);
 		return visibility / 9.0;
 	}
