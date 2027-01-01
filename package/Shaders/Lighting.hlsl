@@ -1509,13 +1509,13 @@ void ApplyLodTerrainLighting(inout DirectLightingOutput lighting, DirectContext 
 	[branch] if (pbrWeight > 0.0)
 	{
 		// TruePBR land's sun lighting (PBR::GetDirectLightInput without glints, fuzz or thin surfaces).
-		const float3 L = LightDisk::SpecularDirection(N, V, context.lightDir, context.lightDisk);
-		const float3 H = normalize(V + L);
-		const float NdotL = saturate(dot(N, L));
+		const float NdotH = saturate(dot(N, context.halfVector));
+		const float VdotH = saturate(dot(V, context.halfVector));
+		const float NdotL = LightDisk::DiffuseCosine(dot(N, context.lightDir), context.lightDisk);
 		const float NdotV = clamp(dot(N, V), EPSILON_DOT_CLAMP, 1.0);
-		const float D = BRDF::D_GGX(pbrRoughness, saturate(dot(N, H))) * LightDisk::GGXNormalization(pbrRoughness, context.lightDisk);
+		const float D = BRDF::D_GGX(pbrRoughness, NdotH) * LightDisk::GGXNormalization(pbrRoughness, NdotH, VdotH, context.lightDisk);
 		const float visibility = BRDF::Vis_SmithJoint(pbrRoughness, NdotV, max(NdotL, EPSILON_DOT_CLAMP));
-		const float3 F = BRDF::F_Schlick(pbrF0, saturate(dot(V, H)));
+		const float3 F = BRDF::F_Schlick(pbrF0, VdotH);
 		// Legacy light units, scaled as EvaluateWetnessLighting scales its PBR lobe in legacy shaders.
 		const float3 pbrSpecular = D * visibility * F * context.lightColor * context.detailedShadow * NdotL * Color::PBRLightingCompensation * Color::PBRLightingScale;
 		const float microShadow = SharedData::truePBRSettings.EnableMicroShadows != 0 ? lerp(1.0, ApproximateDirectOcculusion(ao, dot(N, context.lightDir)), SharedData::truePBRSettings.MicroShadowStrength) : 1.0;
