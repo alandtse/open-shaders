@@ -50,7 +50,7 @@ namespace
 	}
 }
 
-bool Flowmap::LoadOrGenerateFlowmap(uint64_t cacheIdentity, bool useMips)
+bool Flowmap::LoadOrGenerateFlowmap(uint64_t cacheIdentity)
 {
 	const auto path = Util::PathHelpers::GetCommunityShaderPath() / "UWFlowmap.json";
 	std::error_code ec;
@@ -68,13 +68,13 @@ bool Flowmap::LoadOrGenerateFlowmap(uint64_t cacheIdentity, bool useMips)
 		}
 	}
 	logger::info("[Unified Water] [Flowmap] No usable cache for this load order, regenerating");
-	return RegenerateAndLoadFlowmap(cacheIdentity, useMips);
+	return RegenerateAndLoadFlowmap(cacheIdentity);
 }
 
-bool Flowmap::RegenerateAndLoadFlowmap(uint64_t cacheIdentity, bool useMips)
+bool Flowmap::RegenerateAndLoadFlowmap(uint64_t cacheIdentity)
 {
 	std::filesystem::path generated;
-	if (!GenerateFlowmap(useMips, generated) || !LoadFlowmap(generated)) {
+	if (!GenerateFlowmap(generated) || !LoadFlowmap(generated)) {
 		logger::error("[Unified Water] [Flowmap] Failed to replace flowmap");
 		return false;
 	}
@@ -159,7 +159,7 @@ bool Flowmap::LoadFlowmap(const std::filesystem::path& file)
 	return true;
 }
 
-bool Flowmap::GenerateFlowmap(bool useMips, std::filesystem::path& generatedPath)
+bool Flowmap::GenerateFlowmap(std::filesystem::path& generatedPath)
 {
 	using namespace WaterFlowmapLayout;
 	static_assert(MaxCells * TexelsPerCell == D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
@@ -237,7 +237,7 @@ bool Flowmap::GenerateFlowmap(bool useMips, std::filesystem::path& generatedPath
 				if (!stream.read(buffer.data(), size) ||
 					FAILED(DirectX::GetMetadataFromDDSMemory(buffer.data(), size, DirectX::DDS_FLAGS_NONE, meta)) ||
 					meta.dimension != DirectX::TEX_DIMENSION_TEXTURE2D || meta.IsCubemap() ||
-					!ValidSourceLayout(meta.width, meta.height, meta.depth, meta.arraySize, meta.mipLevels, useMips)) {
+					!ValidSourceLayout(meta.width, meta.height, meta.depth, meta.arraySize, meta.mipLevels)) {
 					logger::warn("[Unified Water] [Flowmap] Invalid single-cell DDS at {},{}", x, y);
 					continue;
 				}
@@ -281,7 +281,7 @@ bool Flowmap::GenerateFlowmap(bool useMips, std::filesystem::path& generatedPath
 
 				D3D11_TEXTURE2D_DESC d{};
 				tex->GetDesc(&d);
-				if (!ValidSourceLayout(d.Width, d.Height, 1, d.ArraySize, d.MipLevels, useMips) || d.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
+				if (!ValidSourceLayout(d.Width, d.Height, 1, d.ArraySize, d.MipLevels) || d.Format != DXGI_FORMAT_B8G8R8A8_UNORM) {
 					logger::warn("[Unified Water] [Flowmap] Flow texture at {},{} is invalid", x, y);
 					continue;
 				}
@@ -316,7 +316,7 @@ bool Flowmap::GenerateFlowmap(bool useMips, std::filesystem::path& generatedPath
 	D3D11_TEXTURE2D_DESC desc{};
 	desc.Width = width * TexelsPerCell;
 	desc.Height = height * TexelsPerCell;
-	desc.MipLevels = useMips ? MipCount : 1u;
+	desc.MipLevels = 1;
 	desc.ArraySize = 1;
 	desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
 	desc.SampleDesc = { 1, 0 };
@@ -332,23 +332,12 @@ bool Flowmap::GenerateFlowmap(bool useMips, std::filesystem::path& generatedPath
 	Util::SetResourceName(flowmap.get(), "UnifiedWater::Flowmap");
 
 	for (const auto& [x, y, flowTex] : cells) {
-		D3D11_TEXTURE2D_DESC srcDesc{};
-		flowTex->GetDesc(&srcDesc);
-
 		const UINT sx = static_cast<UINT>(x + offsetX);
 		const UINT sy = static_cast<UINT>(y + offsetY);
-		const UINT dstX0 = sx * TexelsPerCell;
+		const UINT dstX = sx * TexelsPerCell;
+		const UINT dstY = desc.Height - (sy + 1) * TexelsPerCell;
 
-		for (UINT mipLevel = 0; mipLevel < desc.MipLevels; ++mipLevel) {
-			const UINT srcSub = D3D11CalcSubresource(mipLevel, 0, srcDesc.MipLevels);
-			const UINT dstSub = D3D11CalcSubresource(mipLevel, 0, desc.MipLevels);
-			const UINT tileSize = std::max(1u, TexelsPerCell >> mipLevel);
-			const UINT flowmapHeight = std::max(1u, desc.Height >> mipLevel);
-			const UINT dstX = dstX0 >> mipLevel;
-			const UINT dstY = flowmapHeight - (sy + 1) * tileSize;
-
-			deferredCtx->CopySubresourceRegion(flowmap.get(), dstSub, dstX, dstY, 0, flowTex.get(), srcSub, nullptr);
-		}
+		deferredCtx->CopySubresourceRegion(flowmap.get(), 0, dstX, dstY, 0, flowTex.get(), 0, nullptr);
 	}
 
 	winrt::com_ptr<ID3D11CommandList> commandList;

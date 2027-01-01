@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include <filesystem>
+
 /** @brief Manages the water flowmap texture used for directional water flow rendering. */
 class Flowmap
 {
@@ -26,17 +28,15 @@ public:
 	/**
 	 * @brief Loads an existing flowmap from disk, or generates and loads one if none exists.
 	 * @param cacheIdentity Load-order and plugin-version hash.
-	 * @param useMips Whether to generate mipmaps for the flowmap texture.
 	 * @return True if the flowmap was successfully loaded or generated.
 	 */
-	bool LoadOrGenerateFlowmap(uint64_t cacheIdentity, bool useMips = true);
+	bool LoadOrGenerateFlowmap(uint64_t cacheIdentity);
 	/**
 	 * @brief Loads a validated replacement before discarding the previous flowmap.
 	 * @param cacheIdentity Load-order and plugin-version hash.
-	 * @param useMips Whether to generate mipmaps for the flowmap texture.
 	 * @return True if the replacement is live; it persists across launches only when UWFlowmap.json was saved.
 	 */
-	bool RegenerateAndLoadFlowmap(uint64_t cacheIdentity, bool useMips = true);
+	bool RegenerateAndLoadFlowmap(uint64_t cacheIdentity);
 
 private:
 	RE::NiPointer<RE::NiSourceTexture> flowmapTex = nullptr;
@@ -48,5 +48,5 @@ private:
 	int32_t offsetY = 0;
 
 	bool LoadFlowmap(const std::filesystem::path& file);
-	static bool GenerateFlowmap(bool useMips, std::filesystem::path& generatedPath);
+	static bool GenerateFlowmap(std::filesystem::path& generatedPath);
 };
