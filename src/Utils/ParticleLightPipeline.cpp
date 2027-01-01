@@ -13,6 +13,7 @@
 #include "Utils/Game.h"
 #include "Utils/MathUtils.h"
 #include "Utils/StringUtils.h"
+#include "Utils/VertexView.h"
 
 #include <algorithm>
 #include <cmath>
@@ -27,34 +28,16 @@ namespace
 
 	float BillboardDiffuseWeight(RE::BSTriShape& a_shape, RE::BSGraphics::TriShape& a_mesh)
 	{
-		using Vertex = RE::BSGraphics::Vertex;
 		const auto& shape = a_shape.GetTrishapeRuntimeData();
 		if (!shape.triangleCount || !shape.vertexCount)
 			return 0.0f;
 
-		const auto& desc = a_mesh.vertexDesc;
-		const auto stride = Util::VertexStrideFromDesc(std::bit_cast<uint64_t>(desc));
-		const bool full = desc.HasFlag(Vertex::VF_FULLPREC) ||
-		                  (desc.HasFlag(Vertex::VF_UV) && desc.GetAttributeOffset(Vertex::VA_TEXCOORD0) >= 16);
-		if (!a_mesh.rawVertexData || !a_mesh.rawIndexData || !desc.HasFlag(Vertex::VF_VERTEX) ||
-			stride < 3 * (full ? sizeof(float) : sizeof(uint16_t))) {
+		Util::VertexView position;
+		if (!a_mesh.rawIndexData || !Util::GetVerticesAnyPrecision(&a_shape, position)) {
 			const float radius = a_shape.GetModelData().modelBound.radius;
 			// GPU-only billboards use their projected disk area per triangle.
 			return std::clamp(std::numbers::pi_v<float> * radius * radius / (shape.triangleCount * kFullDiffuseTriangleArea), 0.0f, 1.0f);
 		}
-
-		auto position = [&](uint16_t index) {
-			const auto* data = a_mesh.rawVertexData + index * stride;
-			if (full) {
-				RE::NiPoint3 p;
-				std::memcpy(&p, data, sizeof(p));
-				return p;
-			}
-			uint16_t half[3];
-			std::memcpy(half, data, sizeof(half));
-			using DirectX::PackedVector::XMConvertHalfToFloat;
-			return RE::NiPoint3{ XMConvertHalfToFloat(half[0]), XMConvertHalfToFloat(half[1]), XMConvertHalfToFloat(half[2]) };
-		};
 
 		double areaSum = 0.0;
 		double weightedSum = 0.0;

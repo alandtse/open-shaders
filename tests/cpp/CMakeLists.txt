@@ -92,6 +92,7 @@ add_executable(
     test_skin_legacy_textures.cpp
     test_skin_material.cpp
     test_mathutils.cpp
+    test_vertexdecode.cpp
     test_capsule_fit.cpp
     test_preset_helpers.cpp
     test_snowcover_math.cpp
