@@ -24,6 +24,7 @@
 #include "VanillaBinding.h"
 
 #include "Features/PostProcessing/PostProcessingUI.h"
+#include "Features/UnderwaterDepthOfField.h"
 #include "Features/Upscaling.h"
 
 #include <algorithm>
@@ -50,7 +51,8 @@ namespace
 	{
 		static bool thunk(RE::ImageSpaceEffectDepthOfField* effect)
 		{
-			return !skipVanillaDoF && func(effect);
+			// Our own depth of field draws no fog, and without this pass water has none from within
+			return (!skipVanillaDoF || UnderwaterDepthOfField::DrawsWaterFog(effect)) && func(effect);
 		}
 		static inline REL::Relocation<decltype(thunk)> func;
 	};

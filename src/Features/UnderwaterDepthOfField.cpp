@@ -29,6 +29,9 @@ namespace
 	constexpr std::uint32_t kDofParams6Offset = 24;
 	constexpr std::uint32_t kRequiredFogRegisters = 6;
 	constexpr std::uint32_t kRequiredMaskedRegisters = 7;
+	// The game's water sets these on the effect with every update of its own.
+	constexpr std::uint32_t kFoggedOptionIndex = 3;
+	constexpr std::uint32_t kMaskedOptionIndex = 4;
 
 	struct alignas(16) DepthOfFieldInputConstants
 	{
@@ -661,14 +664,10 @@ namespace UnderwaterDepthOfField
 
 	void RecordShaderConstants(const RE::ImageSpaceEffectDepthOfField* a_effect, RE::ImageSpaceEffectParam* a_param)
 	{
-		static constexpr std::uint32_t kFoggedOptionIndex = 3;
-		static constexpr std::uint32_t kMaskedOptionIndex = 4;
-
 		currentFog = {};
 		currentOptions = {};
-		currentOptions.fogged = GetOption(a_effect, kFoggedOptionIndex);
+		currentOptions.fogged = DrawsWaterFog(a_effect);
 		currentOptions.masked = GetOption(a_effect, kMaskedOptionIndex);
-		currentOptions.fogged = currentOptions.fogged || currentOptions.masked;
 		if (!currentOptions.fogged)
 			return;
 
@@ -682,6 +681,11 @@ namespace UnderwaterDepthOfField
 			if (RecordDepthOfFieldParam(a_effect->effectParams[index]))
 				return;
 		}
+	}
+
+	bool DrawsWaterFog(const RE::ImageSpaceEffectDepthOfField* a_effect)
+	{
+		return GetOption(a_effect, kFoggedOptionIndex) || GetOption(a_effect, kMaskedOptionIndex);
 	}
 
 	void BeginRender()
