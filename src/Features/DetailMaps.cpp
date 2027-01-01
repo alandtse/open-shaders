@@ -329,7 +329,7 @@ void DetailMaps::BeginPass(RE::BSShader* a_shader, RE::BSRenderPass* a_pass)
 	auto* state = globals::state;
 	if (!a_pass || !a_pass->geometry || !a_pass->shaderProperty || !IsEligible(state->modifiedPixelDescriptor))
 		return;
-	if (!globals::shaderCache->IsEnabled() || (state->permutationData.ExtraShaderDescriptor & ReflectionsFlag) != 0)
+	if (!state->customVertexShader || (state->permutationData.ExtraShaderDescriptor & ReflectionsFlag) != 0)
 		return;
 
 	using enum RE::BSShaderProperty::EShaderPropertyFlag;

@@ -69,6 +69,9 @@ namespace
 	bool ParaboloidClipAllowed = false;
 	bool ParaboloidClipBound = false;
 
+	/// Whether the technique being begun takes both shaders from one side, ours or the engine's: the outputs of one side's vertex shader do not fit the other's pixel shader.
+	bool ShaderPairRequired = false;
+
 	/// Binds the paraboloid clip geometry shader with our Utility paraboloid shadow vertex shader, and unbinds it for every other one.
 	void SetParaboloidClipShader(const RE::BSShader* a_shader, uint32_t a_vertexDescriptor, bool a_customVertexShader)
 	{
@@ -258,6 +261,8 @@ bool Hooks::BSShader_BeginTechnique::thunk(RE::BSShader* shader, uint32_t vertex
 
 	state->customVertexShader = nullptr;
 	state->customPixelShader = nullptr;
+	// Image space vertex shaders only hand over texture coordinates, as the engine's do, and Advanced Settings can switch off one stage alone.
+	ShaderPairRequired = !skipPixelShader && type != RE::BSShader::Type::ImageSpace && state->enableVShaders && state->enablePShaders;
 	bool shaderFound = func(shader, vertexDescriptor, pixelDescriptor, skipPixelShader);
 
 	if (!shaderFound && shaderCache->IsEnabled() && state->ShaderEnabled(type) && type != RE::BSShader::Type::Effect) {
@@ -1174,6 +1179,13 @@ namespace Hooks
 					auto type = currentShader->shaderType.get();
 					if (state->ShaderEnabled(type)) {
 						RE::BSGraphics::VertexShader* vertexShader = shaderCache->GetVertexShader(*currentShader, state->modifiedVertexDescriptor);
+						if (ShaderPairRequired) {
+							// Asked for even without a vertex shader, or its compile would only start after that one's. The pixel setter, called next, takes it from the state.
+							RE::BSGraphics::PixelShader* pixelShader = shaderCache->GetPixelShader(*currentShader, state->modifiedPixelDescriptor);
+							if (!pixelShader)
+								vertexShader = nullptr;
+							state->customPixelShader = vertexShader ? pixelShader : nullptr;
+						}
 						if (vertexShader) {
 							globals::d3d::context->VSSetShader(Util::AsReal(vertexShader->shader), NULL, NULL);
 							SetParaboloidClipShader(currentShader, state->modifiedVertexDescriptor, true);
@@ -1208,7 +1220,7 @@ namespace Hooks
 					auto currentShader = state->currentShader;
 					auto type = currentShader->shaderType.get();
 					if (state->ShaderEnabled(type)) {
-						RE::BSGraphics::PixelShader* pixelShader = shaderCache->GetPixelShader(*currentShader, state->modifiedPixelDescriptor);
+						RE::BSGraphics::PixelShader* pixelShader = ShaderPairRequired ? state->customPixelShader : shaderCache->GetPixelShader(*currentShader, state->modifiedPixelDescriptor);
 						if (pixelShader) {
 							globals::d3d::context->PSSetShader(Util::AsReal(pixelShader->shader), NULL, NULL);
 							state->customPixelShader = pixelShader;
