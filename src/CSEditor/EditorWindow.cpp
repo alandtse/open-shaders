@@ -2700,6 +2700,13 @@ void EditorWindow::ShowGameMenus()
 	}
 }
 
+/** @brief Turns the game's free camera on or off. The console command only toggles it. */
+static void SetFreeCamera(bool enable)
+{
+	if (const auto* camera = globals::game::playerCamera; camera && camera->IsInFreeCameraMode() != enable)
+		RE::Console::ExecuteCommand("tfc");
+}
+
 void EditorWindow::EnterPreviewMode(PreviewMode mode)
 {
 	if (mode == PreviewMode::None)
@@ -2724,7 +2731,7 @@ void EditorWindow::EnterPreviewMode(PreviewMode mode)
 
 	if (mode == PreviewMode::FreeCamera) {
 		flySpeed = kDefaultFlySpeed;
-		RE::Console::ExecuteCommand("tfc");
+		SetFreeCamera(true);
 		RE::Console::ExecuteCommand(std::format("sucsm {:.0f}", flySpeed).c_str());
 	}
 
@@ -2736,7 +2743,7 @@ void EditorWindow::ExitPreviewMode()
 	bool wasFlying = IsPreviewFlying();
 
 	if (previewMode == PreviewMode::FreeCamera || previewMode == PreviewMode::FreeCameraLocked)
-		RE::Console::ExecuteCommand("tfc");
+		SetFreeCamera(false);
 
 	logger::info("Exited preview mode");
 	previewMode = PreviewMode::None;
