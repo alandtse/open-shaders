@@ -219,7 +219,7 @@ float3 FogSource(float3 position, float3 direction, float visibility, float phas
 	const SharedData::ExponentialHeightFogSettings fog = SharedData::exponentialHeightFogSettings;
 	const float g = volumetric ? fog.volumetricFogScatteringDistribution : fog.directionalInscatteringAnisotropy;
 	const float skyVisibility = SkyVisibility(position, direction, g);
-	float3 ambient = ExponentialHeightFog::GetBaseInscatteringColor(length(position), Color::Fog(fog.vanillaFogNearColor.rgb));
+	float3 ambient = ExponentialHeightFog::GetBaseInscatteringColor(ExponentialHeightFog::GetBaseFogColor(length(position)));
 	if (!fog.useVanillaFogSettings)
 		ambient *= skyVisibility;
 	if (!fog.useVanillaFogSettings && (ViewAtmosphere::Data[0].flags.z & 4u)) {
