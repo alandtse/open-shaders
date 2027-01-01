@@ -113,6 +113,7 @@ private:
 	Util::AsyncShaderSet lodShaders;
 	winrt::com_ptr<ID3D11VertexShader> lodVS;
 	winrt::com_ptr<ID3D11PixelShader> lodPS;
+	/// Written on the render thread, read by shader compile workers through Failed().
 	std::atomic<bool> lodFailed = false;
 	std::unordered_map<uint32_t, BakeShader<ID3D11VertexShader>> vertexShaders;
 	std::unordered_map<uint32_t, BakeShader<ID3D11PixelShader>> pixelShaders;
