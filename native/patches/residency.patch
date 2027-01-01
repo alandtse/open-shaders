@@ -1,8 +1,8 @@
 diff --git a/adapter/HostTextures.h b/adapter/HostTextures.h
-index 9e1363d..46215a2 100644
+index 9e1363d..0134f5d 100644
 --- a/adapter/HostTextures.h
 +++ b/adapter/HostTextures.h
-@@ -1,149 +1,923 @@
+@@ -1,149 +1,922 @@
  // SPDX-License-Identifier: GPL-3.0-or-later
  // Additional permission for the Skyrim host is in HOST-PERMISSION.md.
  #pragma once
@@ -839,38 +839,37 @@ index 9e1363d..46215a2 100644
 +    return used[((key>>4)^(key>>16))%used.size()];
 +}
 +
-+inline Material* lighting(const RE::BSRenderPass& pass) noexcept
++inline Material* lighting(RE::BSShaderProperty* property) noexcept
 +{
-+    auto* material=pass.shaderProperty ? pass.shaderProperty->material : nullptr;
++    auto* material=property ? property->material : nullptr;
 +    if (!material || material->GetType()!=RE::BSShaderMaterial::Type::kLighting) return nullptr;
 +    auto* lit=static_cast<Material*>(material);
 +    if (!eligible(lit->GetFeature()) || lit->diffuseRenderTargetSourceIndex>=0) return nullptr;
 +    return lit;
 +}
 +
-+inline void observe(const RE::BSRenderPass& pass) noexcept
++inline void observe(RE::BSShaderProperty* property, RE::BSGeometry* geometry) noexcept
 +{
-+    if (!enabled.load(std::memory_order_acquire) || !pass.shader ||
-+        pass.shader->shaderType.get()!=RE::BSShader::Type::Lighting ||
++    if (!enabled.load(std::memory_order_acquire) ||
 +        !registry().receiptCount.load(std::memory_order_acquire)) return;
-+    auto* mat=lighting(pass);
-+    if (!mat || !pass.geometry) return;
++    auto* mat=lighting(property);
++    if (!mat || !geometry) return;
 +    using Flag=RE::BSShaderProperty::EShaderPropertyFlag;
-+    if (pass.shaderProperty->flags.any(Flag::kFace,Flag::kHairTint,Flag::kFaceGenRGBTint,
++    if (property->flags.any(Flag::kFace,Flag::kHairTint,Flag::kFaceGenRGBTint,
 +                                      Flag::kCharacterLighting,Flag::kRefraction,Flag::kTempRefraction)) return;
 +    auto& queue=pending();
 +    const auto key=reinterpret_cast<uintptr_t>(mat);
 +    if (((key>>4)^ (key>>11)^queue.frame.load(std::memory_order_relaxed)) & 31u) return;
 +    std::unique_lock lock(queue.gate,std::try_to_lock);
 +    if (!lock || queue.count>=queue.items.size()) return;
-+    const auto& data=pass.geometry->GetGeometryRuntimeData();
++    const auto& data=geometry->GetGeometryRuntimeData();
 +    const bool preserveBase=data.alphaProperty || data.skinInstance;
 +    for (size_t i=0;i<queue.count;++i) {
 +        if (queue.items[i].identity!=mat) continue;
 +        queue.items[i].preserveBase|=preserveBase;
 +        return;
 +    }
-+    queue.items[queue.count++]={RE::NiPointer<RE::BSShaderProperty>(pass.shaderProperty),mat,
++    queue.items[queue.count++]={RE::NiPointer<RE::BSShaderProperty>(property),mat,
 +                                registry().generation.load(),preserveBase};
 +}
 +
@@ -1002,7 +1001,7 @@ index 9e1363d..46215a2 100644
 +inline void restore(const RE::BSRenderPass& pass, bool alpha, bool worldColor, bool requiresSource) noexcept
 +{
 +    if (!enabled.load(std::memory_order_acquire) || bypass || !pass.shaderProperty) return;
-+    auto* mat=lighting(pass);
++    auto* mat=lighting(pass.shaderProperty);
 +    if (!mat || mat->textureSetLock) return;
 +    const bool native=dormant();
 +    const bool handoff=worldColor && !native && handingOff();
@@ -1150,7 +1149,7 @@ index 4f185ea..1e466ff 100644
          key = combine(key, reinterpret_cast<uintptr_t>(skin));
          return true;
 diff --git a/adapter/Observer.cpp b/adapter/Observer.cpp
-index 1c7779a..a86fbae 100644
+index 1c7779a..117a76e 100644
 --- a/adapter/Observer.cpp
 +++ b/adapter/Observer.cpp
 @@ -42,10 +42,12 @@ std::atomic<std::uint64_t> phaseEpoch{};
@@ -1206,29 +1205,33 @@ index 1c7779a..a86fbae 100644
                          nativeScene.update(*player, *cell, ticket, trace ? captureStage : nullptr);
                          recordCapture(captureStart);
                          timing.captured();
-@@ -804,6 +814,10 @@ void pumpNative()
+@@ -804,6 +814,11 @@ void pumpNative()
                          if (trace || frame.capturedMs>=nextCoverage) {
                              constexpr uint64_t logIntervalMs = 5000;
                              nextCoverage = frame.capturedMs+logIntervalMs;
 +                            const auto counts=sdx::host::draws::stats.report();
 +                            SKSE::log::info("[Native Renderer] DX11 world passes={} skipped solid={} animated={} alpha={} water={} layers={} shadows={}",
 +                                counts[0],counts[1],counts[2],counts[3],counts[4],counts[5],counts[6]);
++                            sdx::host::draws::preparation::report();
 +                            sdx::host::textures::report();
                              SKSE::log::info("[Native Renderer] generation={} sequence={} cell={:08X} queued={} meshes={} bytes={} poses={} skipped={} player={} playerSkipped={} bones={} morphs={}",
                                  frame.generation,frame.sequence,frame.cell,published,frame.meshCount,frame.bytes,frame.count,
                                  frame.skipped,frame.playerParts,frame.playerSkipped,frame.boneCount,frame.morphCount);
-@@ -906,6 +920,10 @@ void onMessage(Bus::Message* message) noexcept
+@@ -906,6 +921,13 @@ void onMessage(Bus::Message* message) noexcept
      if (!message) return;
      try {
          switch (message->type) {
 +        case Bus::kPostPostLoad:
 +            if (!sdx::host::draws::keepDraws && sdx::host::draws::original.address() &&
-+                sdx::host::updateJitter.address()) sdx::host::textures::prepare();
++                sdx::host::updateJitter.address()) {
++                sdx::host::draws::preparation::install();
++                sdx::host::textures::prepare();
++            }
 +            break;
          case Bus::kInputLoaded:
              if (auto* input = RE::BSInputDeviceManager::GetSingleton()) {
                  liveReady = gameplay.listen();
-@@ -932,6 +950,11 @@ void onMessage(Bus::Message* message) noexcept
+@@ -932,6 +954,11 @@ void onMessage(Bus::Message* message) noexcept
                  sdx::adapter::hostTiming::attach(gameplay);
                  if (sdx::adapter::hostTiming::chain)
                      sdx::host::displayWindow.store(sdx::adapter::hostTiming::hostWindow,std::memory_order_release);
@@ -1240,7 +1243,7 @@ index 1c7779a..a86fbae 100644
                  OSNative::StartViewer();
              } else SKSE::log::error("Native bridge unavailable. Keeping Skyrim visible.");
              try {
-@@ -964,19 +987,24 @@ void onMessage(Bus::Message* message) noexcept
+@@ -964,19 +991,24 @@ void onMessage(Bus::Message* message) noexcept
          case Bus::kPreLoadGame: {
              changeSession(PlayState::Loading);
              invalidateSnapshot();
@@ -1267,7 +1270,7 @@ index 1c7779a..a86fbae 100644
              break;
          case Bus::kSaveGame:
              changes.report("save");
-@@ -989,6 +1017,26 @@ void onMessage(Bus::Message* message) noexcept
+@@ -989,6 +1021,26 @@ void onMessage(Bus::Message* message) noexcept
  }
  } // namespace
  

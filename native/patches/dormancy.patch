@@ -1,27 +1,38 @@
 diff --git a/adapter/DrawInputs.h b/adapter/DrawInputs.h
-index a452585..45c687c 100644
+index a452585..b18285a 100644
 --- a/adapter/DrawInputs.h
 +++ b/adapter/DrawInputs.h
-@@ -1,10 +1,12 @@
+@@ -1,23 +1,50 @@
  // SPDX-License-Identifier: GPL-3.0-or-later
  // Additional permission for the Skyrim host is in HOST-PERMISSION.md.
  #pragma once
 +#include "NativeShape.h"
  #include "../shared/NativeBridge.h"
  #include "../shared/HostScale.h"
++#include <RE/B/BSRenderPass.h>
  #include <array>
  #include <atomic>
 +#include <memory>
  
  namespace sdx::host::draws {
  // The engine pass precedes D3D command generation, including when a wrapper
-@@ -13,11 +15,27 @@ namespace sdx::host::draws {
+ // translates those commands. Keep only scalar hints. A contended bucket or
+ // absent pass can never remove a scene-graph placement from the native view.
++inline constexpr uint32_t maxHintFrames=2;
++inline constexpr uint64_t maxHintMs=120, clearCoverageMs=40;
++struct PassSample {
++    uint64_t state{}, address{};
++    uint32_t pass{}, tick{};
++    bool confirmed{};
++};
  struct Entry {
-     std::atomic_flag busy{};
+-    std::atomic_flag busy{};
++    std::atomic_flag busy{}, conflict{};
      uint64_t geometry{}, property{}, lastMs{};
 -    uint32_t epoch{}, frame{};
 +    uint32_t epoch{}, frame{}, colorFrame{}, shadowFrame{};
      native::DrawInput input{};
++    PassSample color{}, shadow{};
  };
  inline std::array<Entry,drawSlots> entries{};
  inline std::atomic_uint32_t epoch{1}, frame{};
@@ -44,11 +55,31 @@ index a452585..45c687c 100644
  inline uint32_t bucket(uint64_t key) noexcept
  {
      // Mix upper bits too. Allocator alignment makes low bits poor indices.
-@@ -26,15 +44,23 @@ inline uint32_t bucket(uint64_t key) noexcept
+@@ -26,21 +53,48 @@ inline uint32_t bucket(uint64_t key) noexcept
      return uint32_t(key ^ (key >> 33)) % drawSlots;
  }
  
 -inline native::DrawInput lookup(uint64_t key) noexcept
++inline uint64_t geometryKey(const RE::BSGeometry& geometry) noexcept
++{
++    return adapter::combine(0,reinterpret_cast<uintptr_t>(static_cast<const RE::NiAVObject*>(&geometry)));
++}
++
++// A list used again for depth, UI or any retained draw cannot be elided.
++inline void retained(const RE::BSRenderPass& pass) noexcept
++{
++    if (!pass.geometry) return;
++    auto& e=entries[bucket(geometryKey(*pass.geometry))];
++    if (e.busy.test_and_set(std::memory_order_acquire)) {
++        e.conflict.test_and_set(std::memory_order_release);
++        return;
++    }
++    const auto address=reinterpret_cast<uintptr_t>(&pass);
++    if (e.color.address==address) e.color={};
++    if (e.shadow.address==address) e.shadow={};
++    e.busy.clear(std::memory_order_release);
++}
++
 +inline native::DrawInput lookup(uint64_t key, uint64_t property = 0) noexcept
  {
      if (!key) return {};
@@ -60,48 +91,88 @@ index a452585..45c687c 100644
 +    const auto current = frame.load(std::memory_order_relaxed);
 +    if (e.geometry==key && (!property || property==e.property) &&
 +        e.epoch==epoch.load(std::memory_order_relaxed) &&
-+        current-e.frame <= 2 && GetTickCount64()-e.lastMs <= 120) {
++        current-e.frame <= maxHintFrames && GetTickCount64()-e.lastMs <= maxHintMs) {
 +        // A task can land between the shadow and color batches. Receiving
 +        // either lane must not extend or invalidate the other's lifetime.
          result = e.input;
-+        if (current-e.colorFrame>2) result.coverage &= ~(native::drawColor | native::drawAlpha);
-+        if (current-e.shadowFrame>2)
-+            result.coverage &= ~(native::drawShadow | native::drawShadowAlpha | native::shadowMode);
++        if (current-e.colorFrame>maxHintFrames) result.coverage &= ~native::colorCoverage;
++        if (current-e.shadowFrame>maxHintFrames) result.coverage &= ~native::shadowCoverage;
 +    }
      e.busy.clear(std::memory_order_release);
      return result;
  }
-@@ -55,12 +81,19 @@ inline uint32_t record(uint64_t key, uint64_t property, uint32_t technique,
+ 
+ inline uint32_t record(uint64_t key, uint64_t property, uint32_t technique,
+-                       uint32_t flags, uint32_t coverage) noexcept
++                       uint32_t flags, uint32_t coverage, const RE::BSRenderPass& pass) noexcept
+ {
+     const auto index = bucket(key);
+     auto& e = entries[index];
+@@ -49,18 +103,38 @@ inline uint32_t record(uint64_t key, uint64_t property, uint32_t technique,
+     const auto tick = frame.load(std::memory_order_relaxed);
+     const auto generation = epoch.load(std::memory_order_relaxed);
+     if (e.geometry!=key || e.property!=property || e.epoch!=generation ||
+-        tick-e.frame>2 || now-e.lastMs>120) {
++        tick-e.frame>maxHintFrames || now-e.lastMs>maxHintMs) {
+         uint32_t ticket = (e.input.ticket ? e.input.ticket : index) + drawSlots;
+         if (!ticket) ticket = drawSlots;
          e.geometry = key;
          e.property = property;
          e.epoch = generation;
 -        e.input = {ticket,technique,flags,0};
 +        e.input = {ticket,0,0,0,0,0};
++        e.color = e.shadow = {};
++    }
++    if (now-e.lastMs>clearCoverageMs) e.input.coverage = 0;
++    const bool color=(coverage & native::drawColor)!=0;
++    auto& sample=color ? e.color : e.shadow;
++    // Several cascades can submit the same pass. Only identical repeats
++    // validate a sample, and any retained use revokes it.
++    if (sample.address) {
++        const auto& input=e.input;
++        const bool repeat=sample.confirmed && (input.coverage & (color ? native::colorCoverage : native::shadowCoverage))==coverage &&
++            technique==(color ? input.technique : input.shadowTechnique) && flags==(color ? input.flags : input.shadowFlags);
++        if (sample.tick==tick && sample.address==reinterpret_cast<uintptr_t>(&pass) &&
++            sample.pass==pass.passEnum && (!sample.confirmed || repeat)) sample.confirmed=true;
++        else sample={};
      }
 -    if (e.frame!=tick || now-e.lastMs>40) e.input.coverage = 0;
 -    if ((coverage & native::drawColor) || !e.input.coverage) {
-+    if (now-e.lastMs>40) e.input.coverage = 0;
 +    if (coverage & native::drawColor) {
 +        e.colorFrame = tick;
-+        e.input.coverage &= ~(native::drawColor | native::drawAlpha);
++        e.input.coverage &= ~native::colorCoverage;
          e.input.technique = technique;
          e.input.flags = flags;
 +    } else {
 +        e.shadowFrame = tick;
-+        e.input.coverage &= ~(native::drawShadow | native::drawShadowAlpha | native::shadowMode);
++        e.input.coverage &= ~native::shadowCoverage;
 +        e.input.shadowTechnique = technique;
 +        e.input.shadowFlags = flags;
      }
      e.input.coverage |= coverage;
      e.lastMs = now;
 diff --git a/adapter/HostDraws.h b/adapter/HostDraws.h
-index 53365e7..2121eb1 100644
+index 53365e7..5f2ce91 100644
 --- a/adapter/HostDraws.h
 +++ b/adapter/HostDraws.h
-@@ -24,6 +24,29 @@ inline REL::Relocation<RE::BSShaderAccumulator**> current;
+@@ -19,70 +19,163 @@ inline Viewport viewport;
+ 
+ namespace sdx::host::draws {
+ inline std::atomic_bool reduced{};
+-inline bool keepDraws{};
++inline bool keepDraws{}, keepShadows{};
++inline std::atomic_bool watchingLists{};
++using Accumulator = RE::BSShaderAccumulator;
++using Mode = Accumulator::RENDER_MODE;
++using RenderFlag = Accumulator::RENDER_FLAG;
++inline constexpr auto depthFlags = uint32_t(RenderFlag::kDepthPrepass) | uint32_t(RenderFlag::kUnk002);
++inline constexpr auto specialShadowFlags = uint32_t(RenderFlag::kUnk040) | uint32_t(RenderFlag::kUnk200);
++inline constexpr auto specialColorFlags = specialShadowFlags | uint32_t(RenderFlag::kCubeMap) | depthFlags;
+ inline REL::Relocation<RE::BSShaderAccumulator**> current;
  using Draw = void (*)(RE::BSRenderPass*, uint32_t, bool, uint32_t);
  inline REL::Relocation<Draw> original;
  
+-inline uint32_t worldPass(const RE::BSRenderPass& pass) noexcept
 +enum class Outcome : unsigned { Kept, Solid, Animated, Alpha, Water, Layer, Shadow, Count };
 +struct Counters {
 +    static constexpr auto count = size_t(Outcome::Count);
@@ -125,27 +196,61 @@ index 53365e7..2121eb1 100644
 +};
 +inline Counters stats;
 +
- inline uint32_t worldPass(const RE::BSRenderPass& pass) noexcept
++inline void holdPartialFrame() noexcept
  {
-     if (!pass.geometry || !pass.shader || !pass.shaderProperty) return 0;
-@@ -42,47 +65,89 @@ inline uint32_t worldPass(const RE::BSRenderPass& pass) noexcept
-     case Mode::kShadowMapPlain:
-     case Mode::kShadowMapClamped:
-     case Mode::kShadowMapPb:
+-    if (!pass.geometry || !pass.shader || !pass.shaderProperty) return 0;
+-    const auto* accumulator = *current.get();
+-    if (!accumulator) return 0;
++    // Do not display a partially suppressed host frame if ownership ends
++    // between the first skipped list and the host Present.
++    if (!textures::handoffFrame.load(std::memory_order_relaxed))
++        textures::handoffFrame.store(true,std::memory_order_release);
++}
++
++inline uint32_t worldMode(const Accumulator* accumulator) noexcept
++{
++    if (!accumulator || accumulator->GetRuntimeFlags().firstPerson) return 0;
+     const auto& data = accumulator->GetRuntimeData();
+     if (!data.activeShadowSceneNode ||
+         data.activeShadowSceneNode!=RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0]) return 0;
+-    using Mode = RE::BSShaderAccumulator::RENDER_MODE;
+-    using Type = RE::BSShader::Type;
+-    const auto type = pass.shader->shaderType.get();
++    const auto projected=native::drawShadow |
++        (accumulator->GetRuntimeFlags().isDirectionalShadowMap ? native::directionalShadow : 0u);
+     switch (data.renderMode) {
+     case Mode::kNormal:
++        return accumulator==Accumulator::GetMainAccumulator() ? native::drawColor : 0;
++    case Mode::kShadowMapPlain: return projected;
++    case Mode::kShadowMapClamped: return projected | (1u<<native::shadowShift);
++    case Mode::kShadowMapPb: return native::drawShadow | (2u<<native::shadowShift);
++    case Mode::kShadowMapCube: return native::drawShadow | (3u<<native::shadowShift);
++    default: return 0;
++    }
++}
++
++inline uint32_t worldPass(const RE::BSRenderPass& pass, uint32_t flags) noexcept
++{
++    if (!pass.geometry || !pass.shader || !pass.shaderProperty) return 0;
++    const auto coverage = worldMode(*current.get());
++    using Type = RE::BSShader::Type;
++    const auto type = pass.shader->shaderType.get();
++    if (coverage & native::drawColor) {
++        if (flags & specialColorFlags) return 0;
+         return type==Type::Lighting || type==Type::Grass || type==Type::DistantTree ||
+-               type==Type::Water || type==Type::Effect || type==Type::Particle ? native::drawColor : 0;
+-    case Mode::kShadowMapPlain:
+-    case Mode::kShadowMapClamped:
+-    case Mode::kShadowMapPb:
 -    case Mode::kShadowMapCube:
 -        return type==Type::Utility ? native::drawShadow : 0;
-+    case Mode::kShadowMapCube: {
-+        if (type!=Type::Utility) return 0;
-+        const auto mode = data.renderMode==Mode::kShadowMapPlain ? 0u :
-+                          data.renderMode==Mode::kShadowMapClamped ? 1u :
-+                          data.renderMode==Mode::kShadowMapPb ? 2u : 3u;
-+        return native::drawShadow | (mode<<4);
+-    default:
+-        return 0;
++               type==Type::Water || type==Type::Effect || type==Type::Particle ? coverage : 0;
 +    }
-     default:
-         return 0;
-     }
- }
- 
++    return type==Type::Utility && !(flags & specialShadowFlags) ? coverage : 0;
++}
++
 +inline Outcome classify(const RE::BSRenderPass& pass, uint32_t technique, bool alpha,
 +                        uint32_t flags, uint32_t coverage, bool& requiresSource) noexcept
 +{
@@ -153,12 +258,11 @@ index 53365e7..2121eb1 100644
 +    if (data.shaderProperty.get()!=std::addressof(*pass.shaderProperty)) return Outcome::Kept;
 +    const auto property = materialKey(data);
 +    if (!property) return Outcome::Kept;
-+    const auto* geometry = static_cast<const RE::NiAVObject*>(std::addressof(*pass.geometry));
-+    const auto key = adapter::combine(0,reinterpret_cast<uintptr_t>(geometry));
++    const auto key = geometryKey(*pass.geometry);
 +    const bool shadow = (coverage & native::drawShadow)!=0;
 +    if (alpha) coverage |= shadow ? native::drawShadowAlpha : native::drawAlpha;
-+    const auto ticket = record(key,property,technique,flags,coverage);
-+    if (!ticket || !dormant()) return Outcome::Kept;
++    const auto ticket = record(key,property,technique,flags,coverage,pass);
++    if (!ticket || (shadow && keepShadows) || !dormant()) return Outcome::Kept;
 +    const auto admission = viewport.accepted(ticket,technique,flags,coverage);
 +    if (admission & native::readback) requiresSource=true;
 +    if (!admission || requiresSource) return Outcome::Kept;
@@ -180,7 +284,7 @@ index 53365e7..2121eb1 100644
 +        if (!(admission & native::caster) || ((blend || alpha) && !(admission & native::cutout)))
 +            return Outcome::Kept;
 +        return Outcome::Shadow;
-+    }
+     }
 +    if (type==Type::Water)
 +        return (admission & native::waterSurface) ? Outcome::Water : Outcome::Kept;
 +    if (admission & native::blended)
@@ -189,17 +293,23 @@ index 53365e7..2121eb1 100644
 +        (type!=Type::Lighting && type!=Type::Grass && type!=Type::DistantTree)) return Outcome::Kept;
 +    if (test || blend || alpha) return (admission & native::cutout) ? Outcome::Alpha : Outcome::Kept;
 +    return (skinned || shader.flags.any(Flag::kTreeAnim)) ? Outcome::Animated : Outcome::Solid;
-+}
-+
+ }
+ 
  inline void submit(RE::BSRenderPass* pass, uint32_t technique, bool alpha, uint32_t flags)
  {
 -    if (pass && observing()) {
+-        const auto coverage = worldPass(*pass);
 +    bool worldColor=false, requiresSource=false;
 +    const bool active=observing();
 +    if (pass && (active || textures::handingOff() ||
 +                 (textures::loadingScreen.load(std::memory_order_relaxed) && textures::loadingWorld()))) {
-         const auto coverage = worldPass(*pass);
++        const auto coverage = worldPass(*pass,flags);
 +        using Flag=RE::BSShaderProperty::EShaderPropertyFlag;
++        if (!coverage && pass->shader && pass->shader->shaderType.get()==RE::BSShader::Type::Utility) {
++            const bool depth=(flags & depthFlags) && !(flags & specialShadowFlags) &&
++                             !(flags & uint32_t(RenderFlag::kCubeMap)) && worldMode(*current.get())==native::drawColor;
++            requiresSource=!depth;
++        }
          if (coverage) {
 -            const auto* geometry = static_cast<const RE::NiAVObject*>(std::addressof(*pass->geometry));
 -            const auto key = adapter::combine(0,reinterpret_cast<uintptr_t>(geometry));
@@ -238,23 +348,232 @@ index 53365e7..2121eb1 100644
 +            const auto outcome = classify(*pass,technique,alpha,flags,coverage,requiresSource);
 +            stats.add(outcome);
 +            if (outcome!=Outcome::Kept) {
-+                textures::observe(*pass);
++                holdPartialFrame();
++                if (pass->shader->shaderType.get()==RE::BSShader::Type::Lighting)
++                    textures::observe(pass->shaderProperty,pass->geometry);
 +                return;
              }
          }
      }
++    if (pass && active && pass->shader && watchingLists.load(std::memory_order_acquire)) {
++        const auto type=pass->shader->shaderType.get();
++        if (type==RE::BSShader::Type::Lighting || type==RE::BSShader::Type::Utility) retained(*pass);
++    }
 +    if (pass) textures::restore(*pass,alpha,worldColor,requiresSource);
      original(pass,technique,alpha,flags);
  }
  
+@@ -91,6 +184,7 @@ inline void install()
+     textures::initialize();
+     wchar_t keep[2]{};
+     keepDraws = GetEnvironmentVariableW(L"SDX_HOST_DRAWS",keep,2)==1 && keep[0]==L'1';
++    keepShadows = GetEnvironmentVariableW(L"SDX_HOST_SHADOWS",keep,2)==1 && keep[0]==L'1';
+     const auto target = REL::RelocationID(100854,107644).address();
+     const uintptr_t calls[]{
+         REL::RelocationID(100877,107673).address() + (REL::Module::IsSE() ? 0x1E5 : 0x1EE),
+diff --git a/adapter/HostPreparation.h b/adapter/HostPreparation.h
+new file mode 100644
+index 0000000..bd24a90
+--- /dev/null
++++ b/adapter/HostPreparation.h
+@@ -0,0 +1,177 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Additional permission for the Skyrim host is in HOST-PERMISSION.md.
++#pragma once
++#include "HostDraws.h"
++#include <limits>
++
++namespace sdx::host::draws::preparation {
++using Property = RE::BSLightingShaderProperty;
++using List = RE::BSShaderProperty::RenderPassArray;
++using Builder = List* (*)(Property*,RE::BSGeometry*,uint32_t,Accumulator*);
++inline std::atomic_uint32_t worldSkipped{}, shadowSkipped{}, probes{};
++inline constexpr uint32_t probePeriod=32;
++
++inline void report()
++{
++    SKSE::log::info("[Native Renderer] DX11 skipped world lists={} shadow batches={} resampled={}",
++        worldSkipped.exchange(0),shadowSkipped.exchange(0),probes.exchange(0));
++}
++
++struct Request {
++    uint64_t geometry, property, state;
++    uint32_t coverage, tick, generation;
++
++    bool matches(const Entry& e) const noexcept
++    {
++        return e.geometry==geometry && e.property==property && e.epoch==generation && e.input.ticket;
++    }
++
++    bool skip(Entry& e, bool test, bool menuBit, bool skinned) const noexcept
++    {
++        const bool shadow=(coverage & native::drawShadow)!=0;
++        auto& sample=shadow ? e.shadow : e.color;
++        if (!matches(e) || !sample.confirmed || sample.state!=state) return false;
++        const auto now=GetTickCount64();
++        auto& last=shadow ? e.shadowFrame : e.colorFrame;
++        if (tick-last>maxHintFrames || now-e.lastMs>maxHintMs || tick==sample.tick) return false;
++        // A synthetic hint never renews the age of the real engine pass.
++        if (tick-sample.tick>=probePeriod || (tick+bucket(geometry))%probePeriod==0) {
++            probes.fetch_add(1,std::memory_order_relaxed);
++            return false;
++        }
++        const auto& input=e.input;
++        const auto alpha=shadow ? native::drawShadowAlpha : native::drawAlpha;
++        const auto lane=shadow ? native::shadowCoverage & ~native::drawShadowAlpha : native::drawColor;
++        if ((input.coverage & lane)!=coverage) return false;
++        const auto admission=viewport.accepted(input.ticket,shadow ? input.shadowTechnique : input.technique,
++            shadow ? input.shadowFlags : input.flags,coverage | (input.coverage & alpha));
++        if (!(admission & native::solid) || (admission & (native::blended | native::readback | native::waterSurface)) ||
++            (shadow && !(admission & native::caster)) || (menuBit && !(admission & native::pbrSurface)) ||
++            (skinned && !(admission & native::posed)) ||
++            ((test || (input.coverage & alpha)) && !(admission & native::cutout)) ||
++            e.conflict.test(std::memory_order_acquire) || generation!=epoch.load(std::memory_order_acquire) ||
++            !dormant()) return false;
++        if (now-e.lastMs>clearCoverageMs) e.input.coverage &= lane | alpha;
++        last=e.frame=tick;
++        e.lastMs=now;
++        return true;
++    }
++};
++
++inline uint64_t signature(Property& property, RE::BSGeometry& geometry, uint64_t context) noexcept
++{
++    auto key=adapter::combine(context,reinterpret_cast<uintptr_t>(geometry.GetGeometryRuntimeData().rendererData));
++    key=adapter::combine(key,uint64_t(property.flags.get()));
++    const auto* mat=static_cast<const RE::BSLightingShaderMaterialBase*>(property.material);
++    key=adapter::combine(key,reinterpret_cast<uintptr_t>(mat->textureSet.get()));
++    key=adapter::combine(key,reinterpret_cast<uintptr_t>(mat->diffuseTexture.get()));
++    return adapter::combine(key,uint32_t(property.lastRenderPassState));
++}
++
++template<bool Shadow>
++struct Build {
++    static inline REL::Relocation<Builder> original;
++
++    static RE::BSRenderPass* single(List* list, Property* property, RE::BSGeometry* geometry) noexcept
++    {
++        auto* pass=list ? list->head : nullptr;
++        using Type=RE::BSShader::Type;
++        if (!pass || pass->next || pass->geometry!=geometry || pass->shaderProperty!=property ||
++            !pass->shader || pass->shader->shaderType.get()!=(Shadow ? Type::Utility : Type::Lighting))
++            return nullptr;
++        return pass;
++    }
++
++    static List* thunk(Property* property, RE::BSGeometry* geometry, uint32_t mode, Accumulator* accumulator)
++    {
++        // The shadow builder maintains per-frame lists. Reject its result
++        // before batching so Skyrim still drains and advances every cascade.
++        List* list{};
++        if constexpr (Shadow) list=original(property,geometry,mode,accumulator);
++        const auto forward=[&]() -> List* {
++            if constexpr (Shadow) return list;
++            return original(property,geometry,mode,accumulator);
++        };
++        if (!property || !geometry || !accumulator || !dormant()) return forward();
++        const auto coverage=worldMode(accumulator);
++        if (!(coverage & (Shadow ? native::drawShadow : native::drawColor))) return forward();
++        auto context=adapter::combine(reinterpret_cast<uintptr_t>(accumulator),mode);
++        if constexpr (Shadow) {
++            auto* pass=single(list,property,geometry);
++            if (!pass || mode!=uint32_t(accumulator->GetRuntimeData().renderMode)) return list;
++            context=adapter::combine(coverage,pass->passEnum);
++        }
++
++        using Flag=RE::BSShaderProperty::EShaderPropertyFlag;
++        const auto& data=geometry->GetGeometryRuntimeData();
++        const bool skinned=data.skinInstance || property->flags.any(Flag::kSkinned);
++        if (data.shaderProperty.get()!=property || !data.rendererData || property->alpha!=1.f ||
++            (data.alphaProperty && data.alphaProperty->GetAlphaBlending()) ||
++            property->flags.any(Flag::kRefraction,Flag::kTempRefraction,Flag::kDynamicDecal,
++                                Flag::kDecal,Flag::kScreendoorAlphaFade)) return forward();
++        if constexpr (!Shadow) {
++            if (mode!=uint32_t(Mode::kNormal) || property->lastRenderPassState==(std::numeric_limits<int32_t>::max)() ||
++                skinned || property->flags.any(Flag::kTreeAnim,Flag::kCharacterLighting,Flag::kFace,
++                Flag::kFaceGenRGBTint,Flag::kHairTint,Flag::kWeaponBlood)) return forward();
++        }
++        const auto material=materialKey(data);
++        if (!material || property->material->GetType()!=RE::BSShaderMaterial::Type::kLighting) return forward();
++        const auto* mat=static_cast<const RE::BSLightingShaderMaterialBase*>(property->material);
++        if (mat->textureSetLock || mat->materialAlpha!=1.f || mat->diffuseRenderTargetSourceIndex>=0) return forward();
++        const auto key=geometryKey(*geometry);
++        const Request request{key,material,signature(*property,*geometry,context),coverage,
++                              frame.load(std::memory_order_relaxed),epoch.load(std::memory_order_acquire)};
++        auto& e=entries[bucket(key)];
++        if (e.busy.test_and_set(std::memory_order_acquire)) {
++            e.conflict.test_and_set(std::memory_order_release);
++            return forward();
++        }
++        if (e.conflict.test(std::memory_order_acquire)) {
++            e.conflict.clear(std::memory_order_release);
++            e.color=e.shadow={};
++        }
++        auto& sample=Shadow ? e.shadow : e.color;
++        const bool skip=request.skip(e,data.alphaProperty && data.alphaProperty->GetAlphaTesting(),
++                                     property->flags.any(Flag::kMenuScreen),skinned);
++        const auto ticket=request.matches(e) ? e.input.ticket : 0u;
++        if (!skip && ticket) sample={};
++        e.busy.clear(std::memory_order_release);
++        if (skip) {
++            holdPartialFrame();
++            if constexpr (Shadow) {
++                shadowSkipped.fetch_add(1,std::memory_order_relaxed);
++                return nullptr;
++            }
++            worldSkipped.fetch_add(1,std::memory_order_relaxed);
++            textures::observe(property,geometry);
++            // Never clear the engine's cached lists or transfer their ownership.
++            static thread_local List empty{};
++            return &empty;
++        }
++
++        list=forward();
++        auto* head=single(list,property,geometry);
++        if (!ticket || !head || data.shaderProperty.get()!=property || property->material!=mat ||
++            materialKey(data)!=material || mat->textureSetLock ||
++            frame.load(std::memory_order_relaxed)!=request.tick) return list;
++        const auto state=signature(*property,*geometry,context);
++        if (e.busy.test_and_set(std::memory_order_acquire)) return list;
++        if (request.matches(e) && ticket==e.input.ticket)
++            sample={state,reinterpret_cast<uintptr_t>(head),head->passEnum,request.tick,false};
++        e.busy.clear(std::memory_order_release);
++        return list;
++    }
++};
++
++inline void install()
++{
++    wchar_t option[2]{};
++    if (GetEnvironmentVariableW(L"SDX_HOST_PREPARATION",option,2)==1 && option[0]==L'0') return;
++    constexpr size_t worldSlot=0x2A, shadowSlot=0x2B;
++    const auto table=Property::VTABLE[0];
++    const bool world=textures::attach<Build<false>>(table,worldSlot);
++    const bool shadow=!keepShadows && textures::attach<Build<true>>(table,shadowSlot);
++    watchingLists.store(world || shadow,std::memory_order_release);
++    SKSE::log::info("[Native Renderer] DX11 early pass hooks world={} shadow={} keepShadows={}",world,shadow,keepShadows);
++}
++} // namespace sdx::host::draws::preparation
 diff --git a/adapter/HostScale.h b/adapter/HostScale.h
-index 8b29c88..a756ce1 100644
+index 8b29c88..a5fd238 100644
 --- a/adapter/HostScale.h
 +++ b/adapter/HostScale.h
-@@ -58,6 +58,7 @@ inline void applyScale(State* state)
+@@ -2,7 +2,7 @@
+ // Additional permission for the Skyrim host is in HOST-PERMISSION.md.
+ #pragma once
+ #include "../shared/HostScale.h"
+-#include "HostDraws.h"
++#include "HostPreparation.h"
+ #include "NativeSession.h"
+ #include <RE/S/State.h>
+ #include <SKSE/Trampoline.h>
+@@ -57,7 +57,9 @@ inline void applyScale(State* state)
+     const auto window = displayWindow.load(std::memory_order_acquire);
      const auto target = state->screenWidth && state->screenHeight && window && observing() &&
          OSNative::OwnsPresentation(window) ? viewport.target() : Extent{};
-     draws::reduced.store(target.w!=0,std::memory_order_release);
+-    draws::reduced.store(target.w!=0,std::memory_order_release);
++    if (draws::reduced.exchange(target.w!=0,std::memory_order_acq_rel) && !target.w)
++        draws::epoch.fetch_add(1,std::memory_order_release);
 +    if (target.w && !owned) textures::closeLoad();
      if (!target.w) {
          // Hand the original values back before computing the next menu jitter.
@@ -353,7 +672,7 @@ index 8ff3889..224ba5f 100644
          cachedBones_ += addedBones;
          return true;
 diff --git a/shared/HostScale.h b/shared/HostScale.h
-index d0ce7a7..6646e47 100644
+index d0ce7a7..1a09294 100644
 --- a/shared/HostScale.h
 +++ b/shared/HostScale.h
 @@ -1,6 +1,6 @@
@@ -388,11 +707,11 @@ index d0ce7a7..6646e47 100644
      static void name(wchar_t (&out)[96], DWORD pid) noexcept
      {
 -        std::swprintf(out, 96, L"Local\\OpenShadersNative.viewport.v4.%lu", pid);
-+        std::swprintf(out, 96, L"Local\\OpenShadersNative.viewport.v5.%lu", pid);
++        std::swprintf(out, 96, L"Local\\OpenShadersNative.viewport.v6.%lu", pid);
      }
  public:
      bool listen() noexcept
-@@ -63,18 +63,22 @@ public:
+@@ -63,18 +63,21 @@ public:
          auto& lease = *static_cast<Lease*>(view_.data);
          return decode(Word(lease.viewport).load(std::memory_order_acquire), GetTickCount64());
      }
@@ -414,8 +733,7 @@ index d0ce7a7..6646e47 100644
 +        if (Word(pass.stamp).load(std::memory_order_relaxed)!=((serial << 32) | ticket)) return 0;
 +        const auto coverage = Word(pass.coverage).load(std::memory_order_relaxed);
 +        const bool shadow = (requested & native::drawShadow)!=0;
-+        const auto mask = shadow ? native::drawShadow | native::drawShadowAlpha | native::shadowMode :
-+                                   native::drawColor | native::drawAlpha;
++        const auto mask = shadow ? native::shadowCoverage : native::colorCoverage;
 +        if ((uint32_t(coverage) & mask)!=requested ||
 +            Word(shadow ? pass.shadow : pass.color).load(std::memory_order_relaxed)!=descriptor(technique,flags))
 +            return 0;
@@ -423,7 +741,7 @@ index d0ce7a7..6646e47 100644
      }
      void publish(DWORD pid, uint32_t width, uint32_t height,
                   std::span<const DrawReceipt> receipts = {},
-@@ -91,17 +95,20 @@ public:
+@@ -91,17 +94,20 @@ public:
          if (!view_.data) return;
          auto& lease = *static_cast<Lease*>(view_.data);
          if (!++next_) ++next_;
@@ -455,7 +773,7 @@ index d0ce7a7..6646e47 100644
          Word(lease.serial).store(next_, std::memory_order_release);
          Word(lease.viewport).store(encode(width, height, GetTickCount64()), std::memory_order_release);
 diff --git a/shared/NativeBridge.h b/shared/NativeBridge.h
-index 5741b4f..728a042 100644
+index 5741b4f..a10b2d9 100644
 --- a/shared/NativeBridge.h
 +++ b/shared/NativeBridge.h
 @@ -43,7 +43,7 @@ inline constexpr uint32_t lightAuthoredCaster = 64u, lightCarried = 128u;
@@ -463,17 +781,19 @@ index 5741b4f..728a042 100644
  inline constexpr uint32_t absent = UINT32_MAX;
  inline constexpr uint32_t maxBytes = 192u << 20;
 -inline constexpr uint32_t formatVersion = 15;
-+inline constexpr uint32_t formatVersion = 16;
++inline constexpr uint32_t formatVersion = 17;
  inline constexpr uint32_t maxUpdateBytes = 4u << 20;
  inline constexpr uint32_t maxRibbonBytes = 512u << 10;
  // Preserve the normal per-pose budget. A single larger packed range can
-@@ -385,11 +385,16 @@ struct Atmosphere {
+@@ -385,11 +385,18 @@ struct Atmosphere {
  static_assert(sizeof(Moon) == 32 && sizeof(Atmosphere) == 288);
  // Engine-side pass evidence accompanies the exact placement, never a shader
  // handle or a host graphics resource. Zero denotes an unobserved draw.
 -inline constexpr uint32_t drawColor = 1u, drawShadow = 2u, drawAlpha = 4u;
 +inline constexpr uint32_t drawColor = 1u, drawShadow = 2u, drawAlpha = 4u, drawShadowAlpha = 8u;
-+inline constexpr uint32_t shadowMode = 3u << 4;
++inline constexpr uint32_t shadowShift = 4, shadowMode = 3u << shadowShift, directionalShadow = 1u << 6;
++inline constexpr uint32_t colorCoverage = drawColor | drawAlpha;
++inline constexpr uint32_t shadowCoverage = drawShadow | drawShadowAlpha | shadowMode | directionalShadow;
  struct DrawInput {
      uint32_t ticket, technique, flags, coverage;
 +    uint32_t shadowTechnique, shadowFlags;
@@ -486,7 +806,7 @@ index 5741b4f..728a042 100644
  struct Frame {
      uint64_t generation, sequence, geometry, capturedMs, handoffQpc;
      uint32_t cell, interior, count, skipped, meshCount, bytes, boneCount;
-@@ -414,7 +419,7 @@ struct Frame {
+@@ -414,7 +421,7 @@ struct Frame {
      Vec3 positions[maxPositions];
  };
  static_assert(sizeof(Vertex) == 64 && sizeof(Pose) == 144 && sizeof(Bone) == 48);
@@ -495,8 +815,33 @@ index 5741b4f..728a042 100644
  static_assert(std::is_trivially_copyable_v<Shape> && std::is_trivially_copyable_v<Frame>);
  
  // Counts must have already passed detail::valid. Never copy unoccupied
+diff --git a/src/LiveLighting.h b/src/LiveLighting.h
+index 0da073b..e063829 100644
+--- a/src/LiveLighting.h
++++ b/src/LiveLighting.h
+@@ -153,6 +153,8 @@ inline void lightScene(Scene& scene, const native::Frame& sample, native::Vec3 o
+         }
+     }
+     if (!camera.sunlight) dominant.w = 0;
++    env.capturedShadows = {};
++    env.capturedShadows.sun = (sample.lightingFlags & native::hasSun) && dominant.w>0;
+     static_assert(native::maxLights == RuntimeLampCount);
+     static_assert(native::lightAuthoredCaster == AuthoredLamp && native::lightCarried == CarriedLamp);
+     env.lights.clear();
+@@ -167,6 +169,11 @@ inline void lightScene(Scene& scene, const native::Frame& sample, native::Vec3 o
+         const auto c = light.color;
+         const auto d = light.axis;
+         if (c.x+c.y+c.z > 0) {
++            // Match LampCasts for captured lamps, before appending effects.
++            if (camera.illumination.allCast || (light.flags & native::lightAuthoredCaster)) {
++                if (light.cone>0) env.capturedShadows.spot = true;
++                else env.capturedShadows.omni = true;
++            }
+             env.identities[env.lights.size()] = light.identity;
+             env.references[env.lights.size()] = light.referenceID;
+             env.lights.push_back({{p.x,p.y,p.z,light.radius/units},
 diff --git a/src/LiveWorld.cpp b/src/LiveWorld.cpp
-index b9c7445..4c7ad8f 100644
+index b9c7445..46a953a 100644
 --- a/src/LiveWorld.cpp
 +++ b/src/LiveWorld.cpp
 @@ -614,16 +614,13 @@ void LiveWorld::place(const Camera& camera, Display display, bool& cut, OverlayS
@@ -515,12 +860,12 @@ index b9c7445..4c7ad8f 100644
                               {pose.uvTransform[0],pose.uvTransform[1],pose.uvTransform[2],pose.uvTransform[3]},
                               f.poseRefs[i],f.viewModelOwner && f.poseRefs[i]==f.viewModelOwner,
 -                             (input.coverage & native::drawShadow)!=0});
-+                             (input.coverage & native::drawShadow)!=0,receipt});
++                             uint8_t(input.coverage & native::shadowCoverage),receipt});
          for (uint32_t b = 0; b < pose.boneCount; ++b)
              scene_.bones.push_back(transform(f.bones[pose.firstBone + b], origin_));
          stats.triangles += static_cast<unsigned>(scene_.meshes[index].indices.size() / 3);
 diff --git a/src/Renderer.cpp b/src/Renderer.cpp
-index 5a76f87..c869cc0 100644
+index 5a76f87..9798ded 100644
 --- a/src/Renderer.cpp
 +++ b/src/Renderer.cpp
 @@ -2338,6 +2338,16 @@ struct Renderer::Impl {
@@ -540,7 +885,7 @@ index 5a76f87..c869cc0 100644
              const UINT mode = blend::pipeline(UINT(material.extra.w));
              // Only merge adjacent draws in the depth-sorted list. Particle
              // systems can share a quad without changing compositing order.
-@@ -2397,7 +2407,9 @@ struct Renderer::Impl {
+@@ -2397,12 +2407,24 @@ struct Renderer::Impl {
  
      FrameChanges uploadFrame(const Scene& scene, Slot& slot)
      {
@@ -551,7 +896,32 @@ index 5a76f87..c869cc0 100644
          if (scene.effects.size() > kMaxEffects) throw std::invalid_argument("Too many active effects");
          GeometryLighting patches;
          packet.rtControl[3] &= ~HasTransmission;
-@@ -2477,7 +2489,18 @@ struct Renderer::Impl {
+         bool changed = !tlasBuilt;
+         cacheReset = !tlasBuilt || inputs.reset || (radiance[0] && lightingChanged(scene));
++        // Both filtered direct replacement and the per-lamp fallback trace
++        // visibility in the primary dispatch. A TLAS bit by itself says
++        // nothing about whether this frame uses a captured shadow source.
++        const auto& lights = scene.lighting.capturedShadows;
++        const bool shadows = filtering && rays.enabled && rays.shadows && scene.frame.lightColor.w==0 &&
++                             lightingPixels && scene.direct && (lightingMask & 1u);
++        const bool sun = shadows && rays.directional && lights.sun && scene.frame.sunDirection.w>0;
++        const bool spot = shadows && rays.lampRays && lights.spot;
++        const bool omni = shadows && rays.lampRays && lights.omni;
++        bool worldVisible = false;
+         bool water = false;
+         const bool hasLand = scene.lighting.environment == SceneLighting::Environment::Exterior &&
+             std::ranges::any_of(scene.instances,[](const Instance& instance) {
+@@ -2469,7 +2491,8 @@ struct Renderer::Impl {
+             const UINT surfaceMask = !source.visible || missingCutout ? 0u :
+                 family == float(Family::Water) ? 2u : shelter ? (landscape ? 13u : 5u) : 1u;
+             const bool character = geo.skinned() || (object && (material.features[0] & (16u|32u|64u)));
+-            const bool caster = (source.observedCaster || scene.meshes[source.mesh].castsShadows) &&
++            const bool observedCaster = (source.shadowPass & native::drawShadow)!=0;
++            const bool caster = (observedCaster || scene.meshes[source.mesh].castsShadows) &&
+                                 (!character || rays.characterCasters);
+             const bool pane = !caster && SunPaneIndex(material.extra.x, (material.features[3] & surface::fixed)!=0,
+                                                      material.features[0], material.extra.w)!=0;
+@@ -2477,7 +2500,30 @@ struct Renderer::Impl {
              const bool stationaryCaster = shelter && !character;
              const UINT mask = transmission ? (source.visible && material.base.w>0 ? TransmissionMask : 0u) :
                  (withShadowMask(surfaceMask,caster,pane) & ~(stationaryCaster ? MovingCasterMask : StaticCasterMask));
@@ -559,27 +929,61 @@ index 5a76f87..c869cc0 100644
 +            if (address && (mask & 3u) && source.receipt<visibleMeshes.size()) {
 +                const auto& mesh = scene.meshes[source.mesh];
 +                uint8_t admission = native::solid;
-+                if (mask & ShadowCasterMask) admission |= native::caster;
++                worldVisible = true;
 +                if (mask & 2u) admission |= native::waterSurface;
 +                if (geo.skinned() && geo.lastSample==poseSample) admission |= native::posed;
 +                if (mesh.writable || mesh.splitPositions) admission |= native::readback;
-+                if (object && material.maps[0] && (mesh.alphaTest || (material.features[3] & surface::foliageCutout)))
++                const bool cutout = mesh.alphaTest || (material.features[3] & surface::foliageCutout);
++                if (object && material.maps[0] && cutout && material.base.w>0)
 +                    admission |= native::cutout;
++                // Plain/clamped are projected passes. Paraboloid and cube
++                // passes need a point source. Preserve the observed lane so
++                // the host can match the exact technique and flags.
++                constexpr uint32_t paraboloid = 2;
++                const bool local = ((source.shadowPass & native::shadowMode)>>native::shadowShift)>=paraboloid;
++                const bool coveredLight = local ? omni : (source.shadowPass & native::directionalShadow) ? sun : spot;
++                const bool needsAlpha = cutout || (source.shadowPass & native::drawShadowAlpha);
++                if (source.receipt && observedCaster && (mask & ShadowCasterMask) && coveredLight &&
++                    !(admission & native::readback) && (!geo.skinned() || (admission & native::posed)) &&
++                    (!needsAlpha || (admission & native::cutout)))
++                    admission |= native::caster;
 +                if (landscape || family==float(Family::TruePBR)) admission |= native::pbrSurface;
 +                visibleMeshes[source.receipt] = admission;
 +            }
              if ((mask & ShadowCasterMask) && !stationaryCaster) packet.rtControl[3] |= MovingCasters;
              if (!tlasBuilt || ((desc.InstanceMask ^ mask) & ShadowCasterMask) ||
                  ((mask & StaticCasterMask) && priorIds[i]!=source.identity)) packet.rtControl[3] |= ChangeCasters;
+@@ -2588,6 +2634,9 @@ struct Renderer::Impl {
+             cacheReset=true;
+             priorPatches=patches;
+         }
++        // Blend draws and transmission-only proxies cannot stand in for an
++        // absent world. Keep admission unchanged on generated-frame replay.
++        if (!worldVisible) visibleMeshes.clear();
+         uploadBlends(scene,slot);
+         effectData.clear();
+         for (const auto& effect : scene.effects) {
 diff --git a/src/Scene.h b/src/Scene.h
-index cf77de5..116cad5 100644
+index cf77de5..b1dec6f 100644
 --- a/src/Scene.h
 +++ b/src/Scene.h
-@@ -175,6 +175,7 @@ struct Instance {
+@@ -174,7 +174,8 @@ struct Instance {
+     XMFLOAT4 uvTransform{1,1,0,0};
      uint32_t reference{};
      bool viewModel{};
-     bool observedCaster{};
+-    bool observedCaster{};
++    uint8_t shadowPass{}; // Observed shadow coverage, including mode and alpha test.
 +    uint32_t receipt{}; // One-based, survives blend sorting and TLAS compaction.
  };
  
  enum class Blend : uint32_t { Alpha, Additive, Multiply };
+@@ -237,6 +238,9 @@ struct SceneLighting {
+     std::vector<LocalLight> lights;
+     std::array<uint32_t,LightGrid::capacity> identities{}, references{};
+     std::array<float,LightGrid::capacity> fireDelta{}; // Emission only. Never invalidate the scene cache.
++    // Eligible game sources only. Procedural sky, particle lamps and
++    // emissive patches cannot acknowledge a host shadow pass.
++    struct { bool sun{}, spot{}, omni{}; } capturedShadows;
+ };
+ 
+ struct TextureSet {

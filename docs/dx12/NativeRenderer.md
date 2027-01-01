@@ -71,14 +71,14 @@ switch. Set `OS_NATIVE_RENDERER=OFF` to omit the dependency and native mode.
 | Stage | Runtime behavior |
 | --- | --- |
 | A | The early loader selects one listener before registering Open Shaders hooks. The renderer owns its device, GPU resources, window, presentation and histories. |
-| B | The plugin sends camera, cell, environment, lights, geometry, material bindings, poses, morphs, HUD and effects over a process-local v16 channel. The observer retains engine references on the game side. The renderer accepts complete copied data and invalidates history on transitions. |
+| B | The plugin sends camera, cell, environment, lights, geometry, material bindings, poses, morphs, HUD and effects over a process-local v17 channel. The observer retains engine references on the game side. The renderer accepts complete copied data and invalidates history on transitions. |
 | C | The observer prioritizes the selected player rig and equipment, reuses matching bone palettes, keys attachments by actor and shape, and pages landscape acquisition per cell. The renderer keeps stable geometry, updates writable ranges, and skins and refits posed meshes. |
 | D | Live bindings and explicit swaps take priority. Separate object and LAND indexes can recover missing TXST metadata from unambiguous diffuse names when existing maps agree. The renderer resolves loose and supported archive assets, PBR definitions, terrain layers, complex materials and character maps. Ordinary lighting UV transforms travel with the pose. |
 | E | The primary pass records hit and material data for every internal pixel before secondary sampling. Native raster effects use native depth. Reconstruction rejects cross-instance taps and reduces reflection bleed across metallic boundaries. |
 | F | The renderer resolves direct light, colored visibility, diffuse GI, ambient occlusion and reflections on its own DXR scene. Each signal has its own sampling pattern, filter and history age. |
 | G | Forward effects use hardware depth from the native primary pass, a layer receiver and nearby reconstructed GI. Fire, water, simulated particles and optional volumetric lighting share scene lighting data. |
 | H | The renderer supplies scene color, reversed depth, motion, projection jitter and reactive masks. FSR upscaling and interpolation have separate failure handling. The overlay and gameplay HUD are composed at presentation resolution. |
-| I | The observer recognizes rendered placements before skipping eligible world draws. Skyrim retains animation, readback, depth and menu work. |
+| I | The observer can bypass stable world pass construction, omit covered casters before batching and filter individual submissions. Skyrim retains animation, readback, depth and menu work. |
 | J | The optional SKSE launch script, Del panel, native profile and frame counters operate in the native session. The renderer targets 60 source frames per second with FG on or off. |
 
 ### Game inputs and asynchronous delivery
@@ -111,7 +111,7 @@ renderer module and plugin share only plain data, callbacks and versioned
 memory mappings. The pass format is independent of the host graphics API.
 The current SE/AE projection, readback and presentation adapters use DX11.
 
-The v16 channel is private to this build. Poses are 144 bytes and contain
+The v17 channel is private to this build. Poses are 144 bytes and contain
 independent UV scale/bias and first-person projection scale. The observer
 samples both FOV values for the active first-person rig. The renderer adjusts
 its camera-plane transform, preserving depth. This is an approximation for
@@ -179,7 +179,7 @@ queries. Water uses up to two history samples.
 
 ### Direct light and shadow coverage
 
-The v16 observer scans both live light lists, the equipped light and placed
+The v17 observer scans both live light lists, the equipped light and placed
 LIGH records in its current, attached, persistent and sky reference pages.
 The fallback records can supply a source without a loaded mesh. A live
 source takes precedence over its placed record. Light and pose records
@@ -271,6 +271,38 @@ terrain, solid, animated and shadow passes can also skip DX11 submission.
 Ambiguous tickets, GPU readback, depth work, decals, refraction and
 unconfirmed vegetation or particle draws keep their host paths.
 
+### World and shadow preparation
+
+In a native gameplay session the observer can return an empty lighting
+list for a rigid world placement. First it watches a real single-pass
+list reach the draw hook. A retained use of that pass, including depth
+or UI work, cancels the sample. The next request must match the placement,
+material, geometry buffer, pass state and main world accumulator. A current
+DX12 acknowledgement is still required. Texture candidates and capture
+hints continue to flow on skipped requests.
+
+For shadow maps the engine still maintains the per-frame pass list.
+The observer can drop an eligible caster before Skyrim adds it to the
+batch. The renderer must have a usable acceleration structure, caster
+mask and active DXR direct shadows. Directional maps require captured
+sunlight, other projected maps require an eligible spot and paraboloid
+or cube maps require an eligible point light. These checks identify the
+light family. The pass does not carry an individual light ID. The shadow
+scheduler, cascade counters, batch drains and shadow masks stay active.
+
+The observer samples the real path again at least every 32 host frames,
+staggered by geometry. Menu transitions and loss of presentation invalidate
+the samples. If the lease expires after a draw was skipped, the primary
+swap chain holds that partial frame until the next complete host frame.
+A busy cache slot, changed material, missing proof or a
+third-party hook at either property slot keeps the corresponding builder
+active. The submission hook can still filter individual covered passes.
+
+In the log, **skipped world lists** counts omitted lighting list builds and
+**shadow batches** counts individual caster lists withheld from batching.
+The separate **DX11 world passes** line only counts calls that reached
+the submission hook. Compare CPU time in the same scene with each override.
+
 ### Host texture memory
 
 The native session installs its texture hooks at SKSE post-post-load.
@@ -337,6 +369,8 @@ private thread and resources until device removal or process exit.
 | Override | Effect |
 | --- | --- |
 | `SDX_HOST_DRAWS=1` | Keep the gameplay draw and Present paths while allowing viewport scaling. |
+| `SDX_HOST_PREPARATION=0` | Keep both pass builders and batch registration. Individual draw filtering stays active. |
+| `SDX_HOST_SHADOWS=1` | Keep all host shadow batches and submissions while continuing to observe casters. |
 | `SDX_HOST_EARLY_TEXTURES=0` | Require completed DX12 residency before redirecting host requests. |
 | `SDX_HOST_PLACEHOLDERS=0` | Keep original DX11 texture requests and material bindings. |
 | `SDX_LIGHT_HOST=0` | Keep the original gameplay viewport, draws and Present. |
@@ -373,8 +407,9 @@ mod shaders still need visual comparison.
 
 The renderer uses inline DXR and owns its primary camera. The character
 visibility control applies to secondary hits. The primary draw stays visible
-because there is no raster character buffer behind it. The host still
-prepares world draws and shadows and gates eligible submissions.
+because there is no raster character buffer behind it. Skyrim still runs
+scene traversal, culling, multi-pass and animated world preparation,
+shadow scheduling and any draws without matching native coverage.
 
 Detached cells are not preloaded. Sampling, packed motion guides and the
 mirror-plane approximation for reflection motion can differ from the
