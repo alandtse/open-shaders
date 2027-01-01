@@ -1837,7 +1837,25 @@ RE::BSEventNotifyControl SnowDeformation::LandSink::ProcessEvent(const RE::TESCe
 
 namespace
 {
-	LandscapeMaterialWeights::CellDiagonals ReadLandDiagonals(const RE::TESObjectLAND* a_land, uint32_t a_quad, int32_t a_quadX, int32_t a_quadY)
+	// Terrain quads draw with one index buffer between them and keep no CPU copy of it.
+	const uint16_t* ReadLandIndices(const RE::BSGraphics::TriShape& a_mesh, size_t a_count, winrt::com_ptr<ID3D11Buffer>& a_buffer, std::vector<uint8_t>& a_bytes)
+	{
+		if (a_mesh.rawIndexData)
+			return a_mesh.rawIndexData;
+		auto* buffer = Util::AsReal(a_mesh.indexBuffer);
+		if (!buffer)
+			return nullptr;
+		if (a_buffer.get() != buffer) {
+			const Util::RendererLock lock(*globals::game::renderer);
+			a_bytes = Util::ReadBuffer(globals::d3d::device, globals::d3d::context, buffer, "SnowDeformation::Terrain Indices Staging");
+			a_buffer.copy_from(buffer);
+			if (a_bytes.empty())
+				logger::warn("[SnowDeformation] Could not read the terrain's index buffer, so its materials blend without its triangles");
+		}
+		return a_bytes.size() >= a_count * sizeof(uint16_t) ? reinterpret_cast<const uint16_t*>(a_bytes.data()) : nullptr;
+	}
+
+	LandscapeMaterialWeights::CellDiagonals ReadLandDiagonals(const RE::TESObjectLAND* a_land, uint32_t a_quad, int32_t a_quadX, int32_t a_quadY, winrt::com_ptr<ID3D11Buffer>& a_indexBuffer, std::vector<uint8_t>& a_indexBytes)
 	{
 		using namespace LandscapeMaterialWeights;
 		CellDiagonals result{};
@@ -1849,14 +1867,17 @@ namespace
 			return result;
 		auto* shape = geometry->AsTriShape();
 		const auto* mesh = geometry->GetGeometryRuntimeData().rendererData;
-		if (!shape || !mesh || !mesh->rawVertexData || !mesh->rawIndexData)
+		if (!shape || !mesh || !mesh->rawVertexData)
 			return result;
 		const auto& data = shape->GetTrishapeRuntimeData();
 		auto desc = mesh->vertexDesc;
 		using Vertex = RE::BSGraphics::Vertex;
-		const uint32_t stride = desc.GetSize();
+		const uint32_t stride = Util::VertexStrideFromDesc(std::bit_cast<uint64_t>(desc));
 		const bool full = desc.HasFlag(Vertex::VF_FULLPREC) || (desc.HasFlag(Vertex::VF_UV) && desc.GetAttributeOffset(Vertex::VA_TEXCOORD0) >= 16);
 		if (data.vertexCount != GridVertices || data.triangleCount != 512 || !desc.HasFlag(Vertex::VF_VERTEX) || stride < 3 * (full ? sizeof(float) : sizeof(uint16_t)))
+			return result;
+		const auto* rawIndices = ReadLandIndices(*mesh, data.triangleCount * size_t{ 3 }, a_indexBuffer, a_indexBytes);
+		if (!rawIndices)
 			return result;
 		std::array<GridPoint, GridVertices> points{};
 		std::array<bool, GridVertices> seen{};
@@ -1883,7 +1904,7 @@ namespace
 		}
 		CellDiagonals masks{};
 		for (size_t i = 0; i < data.triangleCount; ++i) {
-			const auto* indices = mesh->rawIndexData + i * 3;
+			const auto* indices = rawIndices + i * 3;
 			if (indices[0] >= points.size() || indices[1] >= points.size() || indices[2] >= points.size() ||
 				!AddTriangle(masks, { points[indices[0]], points[indices[1]], points[indices[2]] }))
 				return {};
@@ -1938,7 +1959,7 @@ void SnowDeformation::GatherMaterialCoverage(const RE::NiPoint3& a_position, RE:
 				std::array<RE::TESLandTexture*, EngineLayers> slots{};
 				ReadNativeQuad(*land->loadedData, quad, RE::TESLandTexture::GetDefaultLandTexture(), slots, native);
 				const auto healed = LandscapeSeamsFix::GetInstance().GetMaterialWeights({ a_landWorldspace, quadX, quadY });
-				const auto diagonals = healed ? CellDiagonals{} : ReadLandDiagonals(land, quad, quadX, quadY);
+				const auto diagonals = healed ? CellDiagonals{} : ReadLandDiagonals(land, quad, quadX, quadY, landIndexBuffer, landIndexBytes);
 				for (size_t cy = 0; cy < 16; ++cy)
 					for (size_t cx = 0; cx < 16; ++cx)
 						snapshot.pixels[2][(pageY * GridSize + cy) * kCoverageSize + pageX * GridSize + cx][0] = diagonals[cy * 16 + cx];

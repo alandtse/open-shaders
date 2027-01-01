@@ -603,6 +603,8 @@ private:
 		uint32_t triangleQuads = 0, healedQuads = 0, fallbackQuads = 0;
 	};
 	LandSink landSink;
+	winrt::com_ptr<ID3D11Buffer> landIndexBuffer;
+	std::vector<uint8_t> landIndexBytes;
 	std::atomic_bool coverageDirty{ true };
 	CoverageSnapshot pendingCoverage;
 	CoverageSnapshot activeCoverage;
