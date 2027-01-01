@@ -74,6 +74,10 @@ public:
 	bool RegenerateCaches();
 	/** @brief Generates disk caches for all valid worldspaces asynchronously. */
 	bool GenerateCaches();
+	/** @brief Returns the worldspaces that get a cache: those with a default water that don't use a parent's water. */
+	static std::vector<RE::TESWorldSpace*> GetValidWorldSpaces();
+	/** @brief Returns the grid that divides a worldspace's distant terrain. */
+	static WaterCacheBuild::TerrainGrid GetTerrainGrid(const RE::TESWorldSpace* worldSpace);
 
 	/** @brief Returns whether an asynchronous cache build is currently running. */
 	bool IsBuildRunning() const { return async.running.load(); }
@@ -229,8 +233,6 @@ private:
 	static bool BuildDiskCache(RE::TESWorldSpace* worldSpace, DiskCache& diskCache);
 	static void GenerateInstructions(int32_t lodLevel, DiskCache& diskCache, const std::vector<CellData>& cellData, int32_t& instructionCount);
 	static bool TryBuildRuntimeCache(const DiskCache& diskCache, RuntimeCache& cache);
-	static std::vector<RE::TESWorldSpace*> GetValidWorldSpaces();
-	static WaterCacheBuild::TerrainGrid GetTerrainGrid(const RE::TESWorldSpace* worldSpace);
 
 	static bool TryGetCellData(RE::TESWorldSpace* worldSpace, WaterCacheBuild::FileReaders<RE::TESFileArray>& files, int32_t x, int32_t y, RE::FormID& outFormID, float& outWaterHeight, float& outLandHeight, bool resolveFormID);
 	static void ReadWaterData(RE::TESFile* file, stl::enumeration<RE::TESObjectCELL::Flag, uint16_t>& cellFlags, float& waterHeight, RE::FormID& formID);
