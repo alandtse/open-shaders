@@ -1,0 +1,469 @@
+diff --git a/adapter/HostTimings.h b/adapter/HostTimings.h
+index c9b922f..ba736e8 100644
+--- a/adapter/HostTimings.h
++++ b/adapter/HostTimings.h
+@@ -2,6 +2,9 @@
+ // Additional permission for the Skyrim host is in HOST-PERMISSION.md.
+ #pragma once
+ #include "../shared/Observation.h"
++#include "HostScale.h"
++#include "NativeSession.h"
++#include <thread>
+ #include <RE/R/Renderer.h>
+ #include <d3d11.h>
+ #include <wrl/client.h>
+@@ -133,11 +136,38 @@ inline Range cpu, gpu, draws;
+ inline unsigned cursor{};
+ using Present = HRESULT (STDMETHODCALLTYPE*)(Chain*,UINT,UINT);
+ inline Present forward{};
++inline HWND hostWindow{};
++
++// Keep the engine's swap chain and all other mod-owned chains alive. Flush
++// the retained passes and probe the host device without posting a second
++// image over the native one. A stale viewport or display receipt fails open.
++inline HRESULT submit(Chain* self, UINT interval, UINT flags)
++{
++    static thread_local Timer::time_point deadline{};
++    if (flags & ~UINT(DXGI_PRESENT_ALLOW_TEARING)) return forward(self,interval,flags);
++    const bool native = host::dormant() && OSNative::OwnsPresentation(hostWindow);
++    if (!native && !OSNative::SupplyMenu(self,context,hostWindow)) {
++        deadline = {};
++        return forward(self,interval,flags);
++    }
++    context->Flush();
++    const auto hr = forward(self,0,DXGI_PRESENT_TEST);
++    if (hr!=S_OK && hr!=DXGI_STATUS_OCCLUDED) return hr;
++    // Maintain the simulation cadence normally provided by synchronized
++    // Present. Never wait on the renderer or impose a cap on an unlocked host.
++    if (interval) {
++        const auto now = Timer::now();
++        if (deadline > now) std::this_thread::sleep_until(deadline);
++        deadline = std::max(deadline,Timer::now()) + std::chrono::microseconds(16667);
++    } else deadline = {};
++    return S_OK;
++}
++
+ inline HRESULT STDMETHODCALLTYPE present(Chain* self, UINT interval, UINT flags)
+ {
+     if (self!=chain || (flags & DXGI_PRESENT_TEST)) return forward(self,interval,flags);
+-    const bool active = GetTickCount64()<until.load(std::memory_order_relaxed);
+-    if (!active && !openSample && start==Timer::time_point{}) return forward(self,interval,flags);
++    const bool active = GetTickCount64()<until.load(std::memory_order_acquire);
++    if (!active && !openSample && start==Timer::time_point{}) return submit(self,interval,flags);
+     const auto now = Timer::now();
+     if (openSample) {
+         context->End(openSample->end.Get());
+@@ -161,7 +191,7 @@ inline HRESULT STDMETHODCALLTYPE present(Chain* self, UINT interval, UINT flags)
+         for (auto& sample : ring) sample.discard = true;
+         report = now;
+     }
+-    const auto hr = forward(self,interval,flags);
++    const auto hr = submit(self,interval,flags);
+     start = {};
+     if (active && SUCCEEDED(hr)) {
+         start = Timer::now();
+@@ -179,9 +209,8 @@ inline HRESULT STDMETHODCALLTYPE present(Chain* self, UINT interval, UINT flags)
+     return hr;
+ }
+ 
+-inline void request(observation::GameplayPublisher& publisher)
++inline void attach(observation::GameplayPublisher& publisher)
+ {
+-    until.store(GetTickCount64()+750,std::memory_order_relaxed);
+     if (chain) return;
+     auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
+     if (!renderer) return;
+@@ -189,23 +218,39 @@ inline void request(observation::GameplayPublisher& publisher)
+     auto* swap = reinterpret_cast<Chain*>(data.renderWindows[0].swapChain);
+     auto* immediate = reinterpret_cast<Context*>(data.context);
+     if (!swap || !immediate || immediate->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+-    ComPtr<ID3D11Device> device;
+-    immediate->GetDevice(device.GetAddressOf());
+-    if (!device) return;
++    DXGI_SWAP_CHAIN_DESC desc{};
++    if (FAILED(swap->GetDesc(&desc)) || !desc.OutputWindow) return;
+     chain = swap;
+     context = immediate;
++    hostWindow = desc.OutputWindow;
++    channel = &publisher;
++    if (!hook(chain,8,&present,forward)) {
++        chain = nullptr;
++        SKSE::log::warn("DX11 Present hook unavailable. Keeping host presentation.");
++    }
++}
++
++inline void request(observation::GameplayPublisher& publisher)
++{
++    attach(publisher);
++    if (!chain) return;
++    if (hostDevice) {
++        until.store(GetTickCount64()+750,std::memory_order_release);
++        return;
++    }
++    ComPtr<ID3D11Device> device;
++    context->GetDevice(device.GetAddressOf());
++    if (!device) return;
+     hostDevice = device.Get();
+     // Discover the deferred implementation without retaining game contexts.
+     ComPtr<Context> recorder;
+     device->CreateDeferredContext(0,recorder.GetAddressOf());
+-    channel = &publisher;
+     gpuAvailable = std::all_of(ring.begin(),ring.end(),[&](Sample& s) { return s.create(device.Get()); });
+     // ID3D11DeviceContext ABI: indexed, regular, instanced, auto and indirect.
+     drawsAvailable = Draw<12,UINT,UINT,INT>::attach(recorder.Get()) && Draw<13,UINT,UINT>::attach(recorder.Get()) &&
+         Draw<20,UINT,UINT,UINT,INT,UINT>::attach(recorder.Get()) && Draw<21,UINT,UINT,UINT,UINT>::attach(recorder.Get()) &&
+         Draw<38>::attach(recorder.Get()) && Draw<39,ID3D11Buffer*,UINT>::attach(recorder.Get()) &&
+         Draw<40,ID3D11Buffer*,UINT>::attach(recorder.Get());
+-    if (!hook(chain,8,&present,forward))
+-        SKSE::log::warn("DX11 Present telemetry unavailable");
++    until.store(GetTickCount64()+750,std::memory_order_release);
+ }
+ } // namespace sdx::adapter::hostTiming
+diff --git a/src/GameCapture.cpp b/src/GameCapture.cpp
+index e23faff..e00d0c6 100644
+--- a/src/GameCapture.cpp
++++ b/src/GameCapture.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ #include "GameCapture.h"
++#include "MenuBridge.h"
+ #include "GpuSafety.h"
+ #include "SurfaceBridge.h"
+ 
+@@ -115,6 +116,7 @@ struct GameCapture::Impl {
+     com_ptr<ID3D12Device> device;
+     com_ptr<ID3D12CommandQueue> queue;
+     std::unique_ptr<detail::SurfaceBridge> bridge;
++    menu::Reader direct;
+     bool unavailable{};
+     graphics::DirectX::Direct3D11::IDirect3DDevice sourceDevice{nullptr};
+     capture::Direct3D11CaptureFramePool pool{nullptr};
+@@ -228,13 +230,21 @@ GameCapture::~GameCapture() = default;
+ 
+ void GameCapture::suspend() noexcept
+ {
++    impl_->direct.reset();
+     impl_->closeSession();
+     impl_->nextScan = 0;
+ }
+ 
+-CaptureState GameCapture::poll()
++CaptureState GameCapture::poll(bool menuPass)
+ {
+     try {
++        if (menuPass) {
++            const auto state = impl_->direct.poll(impl_->device.get(),impl_->queue.get());
++            if (state!=CaptureState::Unavailable) {
++                if (impl_->session) impl_->closeSession();
++                return state;
++            }
++        } else impl_->direct.reset();
+         return impl_->poll();
+     } catch (const winrt::hresult_error& e) {
+         if (WaitForSingleObject(impl_->process.get(), 0) != WAIT_TIMEOUT) return CaptureState::Ended;
+@@ -255,5 +265,9 @@ CaptureState GameCapture::poll()
+     }
+ }
+ 
+-ID3D12Resource* GameCapture::texture() const noexcept { return impl_->bridge ? impl_->bridge->image.get() : nullptr; }
++ID3D12Resource* GameCapture::texture() const noexcept
++{
++    if (auto* image=impl_->direct.image()) return image;
++    return impl_->bridge ? impl_->bridge->image.get() : nullptr;
++}
+ } // namespace sdx
+diff --git a/src/GameCapture.h b/src/GameCapture.h
+index 747817f..e6a08b1 100644
+--- a/src/GameCapture.h
++++ b/src/GameCapture.h
+@@ -11,16 +11,15 @@ struct ID3D12Resource;
+ namespace sdx {
+ enum class CaptureState { Waiting, Ready, Unavailable, Ended };
+ 
+-// Keep this on the viewer thread. Each Ready poll queues a GPU wait on the
+-// supplied direct queue. Submit reads there and return the image to COMMON
+-// before polling again. The borrowed BGRA8 texture can change on resize.
++// The menu copy and window fallback are borrowed until the next poll.
++// Submit reads to the direct queue and return the source to COMMON.
+ class GameCapture final {
+ public:
+     GameCapture(ID3D12Device* device, ID3D12CommandQueue* queue, DWORD pid);
+     ~GameCapture();
+     GameCapture(const GameCapture&) = delete;
+     GameCapture& operator=(const GameCapture&) = delete;
+-    [[nodiscard]] CaptureState poll();
++    [[nodiscard]] CaptureState poll(bool menu = false);
+     void suspend() noexcept;
+     [[nodiscard]] ID3D12Resource* texture() const noexcept;
+ 
+diff --git a/src/MenuBridge.cpp b/src/MenuBridge.cpp
+new file mode 100644
+index 0000000..a58070d
+--- /dev/null
++++ b/src/MenuBridge.cpp
+@@ -0,0 +1,234 @@
++// SPDX-License-Identifier: MIT
++#include "MenuBridge.h"
++#include "Module.h"
++#include "GpuBudget.h"
++#include "GpuSafety.h"
++#include <d3d11_4.h>
++#include <dxgi1_6.h>
++#include <winrt/base.h>
++#include <array>
++#include <atomic>
++
++namespace sdx::menu {
++using winrt::com_ptr;
++using winrt::check_hresult;
++namespace {
++constexpr ULONGLONG lease = 180, startup = 350;
++std::atomic<ULONGLONG> requested{}, displayed{};
++std::atomic<HWND> approved{};
++std::atomic<uint64_t> extent{};
++std::atomic<std::shared_ptr<Pair>> publication{};
++std::atomic_flag supplying{};
++
++uint64_t describe(const D3D11_TEXTURE2D_DESC& desc) noexcept
++{
++    if (desc.SampleDesc.Count!=1 || desc.ArraySize!=1 || desc.MipLevels!=1 ||
++        desc.Width<160 || desc.Width>7680 || desc.Height<90 || desc.Height>4320) return 0;
++    auto format = desc.Format;
++    if (format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) format = DXGI_FORMAT_B8G8R8A8_UNORM;
++    if (format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) format = DXGI_FORMAT_R8G8B8A8_UNORM;
++    if (format!=DXGI_FORMAT_B8G8R8A8_UNORM && format!=DXGI_FORMAT_R8G8B8A8_UNORM) return 0;
++    return (uint64_t(format)<<32) | (desc.Width<<16) | desc.Height;
++}
++
++winrt::handle share(ID3D12Device* device, ID3D12DeviceChild* resource)
++{
++    HANDLE result{};
++    check_hresult(device->CreateSharedHandle(resource,nullptr,GENERIC_ALL,nullptr,&result));
++    return winrt::handle{result};
++}
++
++// Odd values belong to the host copy. Even values retire DX12 reads.
++// Both sides poll completed values before claiming a slot. The host never
++// inserts a wait on the game queue, even when the native driver stalls.
++struct Slot {
++    com_ptr<ID3D12Resource> image;
++    com_ptr<ID3D12Fence> fence;
++    winrt::handle sharedImage, sharedFence;
++    com_ptr<ID3D11Texture2D> target;
++    com_ptr<ID3D11Fence> ready;
++    std::atomic<uint64_t> value{};
++    uint64_t copied{};
++    ULONGLONG timestamp{};
++
++    void allocate(ID3D12Device* device, uint64_t layout)
++    {
++        D3D12_HEAP_PROPERTIES heap{};
++        heap.Type=D3D12_HEAP_TYPE_DEFAULT;
++        heap.CreationNodeMask=heap.VisibleNodeMask=1;
++        D3D12_RESOURCE_DESC desc{};
++        desc.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;
++        desc.Width=(layout>>16)&65535;
++        desc.Height=UINT(layout&65535);
++        desc.DepthOrArraySize=desc.MipLevels=1;
++        desc.Format=DXGI_FORMAT(layout>>32);
++        desc.SampleDesc.Count=1;
++        desc.Flags=D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
++        vram::Reservation room(device,desc,heap.Type);
++        if (!room) throw winrt::hresult_error(E_OUTOFMEMORY);
++        check_hresult(device->CreateCommittedResource(&heap,D3D12_HEAP_FLAG_SHARED,&desc,
++            D3D12_RESOURCE_STATE_COMMON,nullptr,IID_PPV_ARGS(image.put())));
++        room.commit();
++        check_hresult(device->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(fence.put())));
++        image->SetName(L"NativeRenderer::MenuImage");
++        fence->SetName(L"NativeRenderer::MenuFence");
++        sharedImage=share(device,image.get());
++        sharedFence=share(device,fence.get());
++    }
++
++    bool open(ID3D11Device5* device) noexcept
++    {
++        return SUCCEEDED(device->OpenSharedResource1(sharedImage.get(),IID_PPV_ARGS(target.put()))) &&
++               SUCCEEDED(device->OpenSharedFence(sharedFence.get(),IID_PPV_ARGS(ready.put())));
++    }
++};
++} // namespace
++
++struct Pair {
++    const uint64_t layout;
++    std::array<Slot,2> slots{};
++    com_ptr<ID3D11DeviceContext4> writer;
++    uint64_t sequence{}, consumed{};
++    std::atomic_bool failed{};
++    explicit Pair(ID3D12Device* device, uint64_t desc) : layout(desc)
++    {
++        for (auto& slot : slots) slot.allocate(device,layout);
++    }
++
++    bool copy(ID3D11DeviceContext* context, ID3D11Texture2D* source) noexcept
++    {
++        if (!writer) {
++            com_ptr<ID3D11Device5> device;
++            com_ptr<ID3D11Device> base;
++            source->GetDevice(base.put());
++            if (!base || FAILED(context->QueryInterface(IID_PPV_ARGS(writer.put()))) ||
++                FAILED(base->QueryInterface(IID_PPV_ARGS(device.put())))) return false;
++            for (auto& slot : slots) if (!slot.open(device.get())) return false;
++        }
++        for (auto& slot : slots) {
++            const auto v = slot.value.load(std::memory_order_acquire);
++            if (v&1) continue;
++            const auto done = slot.ready->GetCompletedValue();
++            if (done==UINT64_MAX) return false;
++            if (done<v) continue;
++            writer->CopyResource(slot.target.get(),source);
++            if (FAILED(writer->Signal(slot.ready.get(),v+1))) return false;
++            writer->Flush();
++            slot.copied=++sequence;
++            slot.timestamp=GetTickCount64();
++            slot.value.store(v+1,std::memory_order_release);
++            break;
++        }
++        return true;
++    }
++};
++
++bool supply(void* swap, void* context, void* host) noexcept
++{
++    const auto now=GetTickCount64();
++    if (now>=requested.load(std::memory_order_acquire) || retired.load() ||
++        !host || GetForegroundWindow()!=host || supplying.test_and_set(std::memory_order_acquire)) return false;
++    struct Unlock { ~Unlock() { supplying.clear(std::memory_order_release); } } unlock;
++    com_ptr<ID3D11Texture2D> buffer;
++    if (FAILED(static_cast<IDXGISwapChain*>(swap)->GetBuffer(0,IID_PPV_ARGS(buffer.put())))) return false;
++    D3D11_TEXTURE2D_DESC desc{};
++    buffer->GetDesc(&desc);
++    const auto layout = describe(desc);
++    extent.store(layout,std::memory_order_release);
++    auto pair=publication.load(std::memory_order_acquire);
++    if (!pair || pair->layout!=layout || pair->failed.load()) return false;
++    if (!pair->copy(static_cast<ID3D11DeviceContext*>(context),buffer.get())) {
++        pair->failed.store(true);
++        return false;
++    }
++    const auto window = outputWindow.load();
++    const auto stamp = displayed.load(std::memory_order_acquire);
++    return stamp && GetTickCount64()-stamp<=lease && approved.load()==host &&
++           window && IsWindowVisible(window) && !IsIconic(window) && !retired.load();
++}
++
++void presented(HWND host) noexcept
++{
++    if (publication.load() && GetTickCount64()<requested.load()) {
++        approved.store(host);
++        displayed.store(GetTickCount64(),std::memory_order_release);
++    }
++}
++
++void pause() noexcept
++{
++    requested.store(0,std::memory_order_release);
++    displayed.store(0,std::memory_order_release);
++    approved.store(nullptr);
++}
++
++Reader::~Reader() { reset(); }
++
++void Reader::reset() noexcept
++{
++    if (!pair_ && !deadline_ && !unavailable_) return;
++    pause();
++    publication.store(nullptr);
++    pair_.reset();
++    extent.store(0);
++    unavailable_=false;
++    current_=nullptr;
++    deadline_=0;
++}
++
++CaptureState Reader::poll(ID3D12Device* device, ID3D12CommandQueue* queue)
++{
++    if (unavailable_) return CaptureState::Unavailable;
++    const auto now=GetTickCount64();
++    const auto fallback=[&] {
++        reset();
++        unavailable_=true;
++        return CaptureState::Unavailable;
++    };
++    if (!deadline_) deadline_=now+startup;
++    if (now>deadline_) return fallback();
++    requested.store(now+lease,std::memory_order_release);
++    const auto layout=extent.load(std::memory_order_acquire);
++    if (!layout) return CaptureState::Waiting;
++    if (!pair_ || pair_->layout!=layout) {
++        displayed.store(0);
++        try {
++            auto next=std::make_shared<Pair>(device,layout);
++            publication.store(next,std::memory_order_release);
++            pair_=std::move(next);
++            deadline_=GetTickCount64()+startup;
++        } catch (...) {
++            return fallback();
++        }
++        current_=nullptr;
++        return CaptureState::Waiting;
++    }
++    if (pair_->failed.load()) return fallback();
++    Slot* latest{};
++    std::array<uint64_t,2> retire{};
++    for (auto& slot : pair_->slots) {
++        const auto v=slot.value.load(std::memory_order_acquire);
++        if (!(v&1)) continue;
++        const auto done=slot.fence->GetCompletedValue();
++        if (done==UINT64_MAX) return fallback();
++        if (done<v) continue;
++        retire[&slot-pair_->slots.data()]=v;
++        if (slot.copied>pair_->consumed && GetTickCount64()-slot.timestamp<=lease &&
++            (!latest || latest->copied<slot.copied)) latest=&slot;
++    }
++    // The previous image is already submitted on this queue. Return it to
++    // the producer, together with any older completed copies we skipped.
++    for (auto& slot : pair_->slots) {
++        if (&slot==latest) continue;
++        const auto v=retire[&slot-pair_->slots.data()];
++        if (!v) continue;
++        gpuSafety::submitted(device,queue->Signal(slot.fence.get(),v+1),"retire menu texture");
++        slot.value.store(v+1,std::memory_order_release);
++    }
++    current_=latest ? latest->image.get() : nullptr;
++    if (!current_) return CaptureState::Waiting;
++    pair_->consumed=latest->copied;
++    deadline_=now+startup;
++    return CaptureState::Ready;
++}
++} // namespace sdx::menu
+diff --git a/src/MenuBridge.h b/src/MenuBridge.h
+new file mode 100644
+index 0000000..141c417
+--- /dev/null
++++ b/src/MenuBridge.h
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include "GameCapture.h"
++#include <cstdint>
++
++namespace sdx::menu {
++// Only this adapter knows the API of the game swap chain. No engine objects
++// or raw back buffers are saved in the presentation worker.
++bool supply(void* swap, void* context, void* host) noexcept;
++void presented(HWND host) noexcept;
++void pause() noexcept;
++
++struct Pair;
++class Reader {
++    std::shared_ptr<Pair> pair_;
++    ID3D12Resource* current_{};
++    uint64_t deadline_{};
++    bool unavailable_{};
++public:
++    ~Reader();
++    void reset() noexcept;
++    CaptureState poll(ID3D12Device* device, ID3D12CommandQueue* queue);
++    ID3D12Resource* image() const noexcept { return current_; }
++};
++} // namespace sdx::menu

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <string>
 
 namespace OSNative
@@ -12,4 +13,6 @@ namespace OSNative
 	};
 
 	[[nodiscard]] const AuthoredSet* FindMaterial(const char* diffuse, const char* normal, const char* response, bool terrain);
+	// Published once before the rendering worker starts. No engine objects escape.
+	[[nodiscard]] const char* TextureAt(uint32_t index) noexcept;
 }

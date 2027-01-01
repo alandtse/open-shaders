@@ -1,0 +1,1248 @@
+diff --git a/adapter/DrawInputs.h b/adapter/DrawInputs.h
+new file mode 100644
+index 0000000..a452585
+--- /dev/null
++++ b/adapter/DrawInputs.h
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Additional permission for the Skyrim host is in HOST-PERMISSION.md.
++#pragma once
++#include "../shared/NativeBridge.h"
++#include "../shared/HostScale.h"
++#include <array>
++#include <atomic>
++
++namespace sdx::host::draws {
++// The engine pass precedes D3D command generation, including when a wrapper
++// translates those commands. Keep only scalar hints. A contended bucket or
++// absent pass can never remove a scene-graph placement from the native view.
++struct Entry {
++    std::atomic_flag busy{};
++    uint64_t geometry{}, property{}, lastMs{};
++    uint32_t epoch{}, frame{};
++    native::DrawInput input{};
++};
++inline std::array<Entry,drawSlots> entries{};
++inline std::atomic_uint32_t epoch{1}, frame{};
++inline uint32_t bucket(uint64_t key) noexcept
++{
++    // Mix upper bits too. Allocator alignment makes low bits poor indices.
++    key ^= key >> 33;
++    key *= 0xff51afd7ed558ccdull;
++    return uint32_t(key ^ (key >> 33)) % drawSlots;
++}
++
++inline native::DrawInput lookup(uint64_t key) noexcept
++{
++    if (!key) return {};
++    auto& e = entries[bucket(key)];
++    if (e.busy.test_and_set(std::memory_order_acquire)) return {};
++    native::DrawInput result{};
++    if (e.geometry==key && e.epoch==epoch.load(std::memory_order_relaxed) &&
++        frame.load(std::memory_order_relaxed)-e.frame <= 2 && GetTickCount64()-e.lastMs <= 120)
++        result = e.input;
++    e.busy.clear(std::memory_order_release);
++    return result;
++}
++
++inline uint32_t record(uint64_t key, uint64_t property, uint32_t technique,
++                       uint32_t flags, uint32_t coverage) noexcept
++{
++    const auto index = bucket(key);
++    auto& e = entries[index];
++    if (e.busy.test_and_set(std::memory_order_acquire)) return 0;
++    const auto now = GetTickCount64();
++    const auto tick = frame.load(std::memory_order_relaxed);
++    const auto generation = epoch.load(std::memory_order_relaxed);
++    if (e.geometry!=key || e.property!=property || e.epoch!=generation ||
++        tick-e.frame>2 || now-e.lastMs>120) {
++        uint32_t ticket = (e.input.ticket ? e.input.ticket : index) + drawSlots;
++        if (!ticket) ticket = drawSlots;
++        e.geometry = key;
++        e.property = property;
++        e.epoch = generation;
++        e.input = {ticket,technique,flags,0};
++    }
++    if (e.frame!=tick || now-e.lastMs>40) e.input.coverage = 0;
++    if ((coverage & native::drawColor) || !e.input.coverage) {
++        e.input.technique = technique;
++        e.input.flags = flags;
++    }
++    e.input.coverage |= coverage;
++    e.lastMs = now;
++    e.frame = tick;
++    const auto ticket = e.input.ticket;
++    e.busy.clear(std::memory_order_release);
++    return ticket;
++}
++
++} // namespace sdx::host::draws
+diff --git a/adapter/HostDraws.h b/adapter/HostDraws.h
+index 1506003..53365e7 100644
+--- a/adapter/HostDraws.h
++++ b/adapter/HostDraws.h
+@@ -1,60 +1,96 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // Additional permission for the Skyrim host is in HOST-PERMISSION.md.
+ #pragma once
++#include "NativeShape.h"
++#include "HostTextures.h"
++#include "DrawInputs.h"
+ #include <RE/B/BSShaderAccumulator.h>
+ #include <RE/B/BSShaderManager.h>
+ #include <RE/B/BSShaderProperty.h>
+ #include <SKSE/Trampoline.h>
++#include <array>
++#include <atomic>
++
++namespace sdx::host {
++inline bool observing() noexcept;
++inline bool dormant() noexcept;
++inline Viewport viewport;
++}
+ 
+ namespace sdx::host::draws {
+-// Keep the renderer, animation, skinning, depth, UI and readback running.
+-// Only elide redundant world shading once the viewer is presenting gameplay.
+ inline std::atomic_bool reduced{};
++inline bool keepDraws{};
+ inline REL::Relocation<RE::BSShaderAccumulator**> current;
+ using Draw = void (*)(RE::BSRenderPass*, uint32_t, bool, uint32_t);
+ inline REL::Relocation<Draw> original;
+ 
+-inline bool redundant(const RE::BSRenderPass& pass) noexcept
++inline uint32_t worldPass(const RE::BSRenderPass& pass) noexcept
+ {
+-    if (!pass.geometry || !pass.shader || !pass.shaderProperty) return false;
+-    using Type = RE::BSShader::Type;
+-    const auto type = pass.shader->shaderType.get();
+-    if (type!=Type::Lighting && type!=Type::Utility) return false;
+-    using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
+-    if (pass.shaderProperty->flags.any(Flag::kSkinned,Flag::kFace,Flag::kFaceGenRGBTint,
+-        Flag::kCharacterLighting,Flag::kHairTint,Flag::kTreeAnim,Flag::kDynamicDecal,
+-        Flag::kDecal,Flag::kRefraction,Flag::kTempRefraction)) return false;
++    if (!pass.geometry || !pass.shader || !pass.shaderProperty) return 0;
+     const auto* accumulator = *current.get();
+-    if (!accumulator) return false;
++    if (!accumulator) return 0;
+     const auto& data = accumulator->GetRuntimeData();
+     if (!data.activeShadowSceneNode ||
+-        data.activeShadowSceneNode!=RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0]) return false;
++        data.activeShadowSceneNode!=RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0]) return 0;
+     using Mode = RE::BSShaderAccumulator::RENDER_MODE;
++    using Type = RE::BSShader::Type;
++    const auto type = pass.shader->shaderType.get();
+     switch (data.renderMode) {
+     case Mode::kNormal:
+-        return type==Type::Lighting;
++        return type==Type::Lighting || type==Type::Grass || type==Type::DistantTree ||
++               type==Type::Water || type==Type::Effect || type==Type::Particle ? native::drawColor : 0;
+     case Mode::kShadowMapPlain:
+     case Mode::kShadowMapClamped:
+     case Mode::kShadowMapPb:
+     case Mode::kShadowMapCube:
+-        return type==Type::Utility;
++        return type==Type::Utility ? native::drawShadow : 0;
+     default:
+-        return false;
++        return 0;
+     }
+ }
+ 
+ inline void submit(RE::BSRenderPass* pass, uint32_t technique, bool alpha, uint32_t flags)
+ {
+-    if (reduced.load(std::memory_order_relaxed) && pass && redundant(*pass)) return;
++    if (pass && observing()) {
++        const auto coverage = worldPass(*pass);
++        if (coverage) {
++            const auto* geometry = static_cast<const RE::NiAVObject*>(std::addressof(*pass->geometry));
++            const auto key = adapter::combine(0,reinterpret_cast<uintptr_t>(geometry));
++            const auto material = adapter::combine(0,reinterpret_cast<uintptr_t>(std::addressof(*pass->shaderProperty)));
++            const auto ticket = record(key,material,technique,flags,coverage | (alpha ? native::drawAlpha : 0));
++            using Type = RE::BSShader::Type;
++            using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
++            const auto type = pass->shader->shaderType.get();
++            // Always retain deformation, readback, alpha, effects, refraction
++            // and special passes. Never extrapolate ownership from another
++            // object with the same material or mesh.
++            if (ticket && !alpha && dormant() &&
++                !pass->shaderProperty->flags.any(Flag::kMenuScreen,Flag::kDynamicDecal,Flag::kDecal,
++                    Flag::kRefraction,Flag::kTempRefraction) &&
++                !pass->geometry->GetGeometryRuntimeData().alphaProperty) {
++                const bool dynamic = pass->shaderProperty->flags.any(Flag::kSkinned,Flag::kFace,
++                    Flag::kFaceGenRGBTint,Flag::kCharacterLighting,Flag::kHairTint,Flag::kTreeAnim) ||
++                    pass->geometry->GetGeometryRuntimeData().skinInstance;
++                if (viewport.accepted(ticket,technique,flags,coverage==native::drawShadow)) {
++                    if (!dynamic && (type==Type::Lighting || type==Type::Grass ||
++                        type==Type::DistantTree || coverage==native::drawShadow)) return;
++                    if (type==Type::Lighting) {
++                        textures::Scope scope{*pass};
++                        original(pass,technique,alpha,flags);
++                        return;
++                    }
++                }
++            }
++        }
++    }
+     original(pass,technique,alpha,flags);
+ }
+ 
+ inline void install()
+ {
++    textures::initialize();
+     wchar_t keep[2]{};
+-    if (GetEnvironmentVariableW(L"SDX_HOST_DRAWS",keep,2)==1 && keep[0]==L'1') return;
+-    // Same three immediate batch sites as Open Shaders. Leave persistent
+-    // lists and any previously intercepted batch path untouched.
++    keepDraws = GetEnvironmentVariableW(L"SDX_HOST_DRAWS",keep,2)==1 && keep[0]==L'1';
+     const auto target = REL::RelocationID(100854,107644).address();
+     const uintptr_t calls[]{
+         REL::RelocationID(100877,107673).address() + (REL::Module::IsSE() ? 0x1E5 : 0x1EE),
+@@ -64,12 +100,15 @@ inline void install()
+     auto& trampoline=SKSE::GetTrampoline();
+     if (trampoline.free_size()<14*std::size(calls)) return;
+     const auto code = REL::Module::get().segment(REL::Segment::textx);
+-    for (const auto site : calls) {
++    const auto callsTarget = [&](uintptr_t site) {
+         if (site<code.address() || code.size()<5 || site-code.address()>code.size()-5 ||
+-            *reinterpret_cast<const uint8_t*>(site)!=0xE8) return;
++            *reinterpret_cast<const uint8_t*>(site)!=0xE8) return false;
+         int32_t displacement{};
+         std::memcpy(&displacement,reinterpret_cast<const void*>(site+1),sizeof(displacement));
+-        if (site+5+displacement!=target) {
++        return site+5+displacement==target;
++    };
++    for (const auto site : calls) {
++        if (!callsTarget(site)) {
+             SKSE::log::info("Keeping Skyrim world draws. Another plugin owns a batch site.");
+             return;
+         }
+@@ -77,6 +116,23 @@ inline void install()
+     current = REL::RelocationID(527650,414600).address();
+     original = target;
+     for (const auto site : calls) trampoline.write_call<5>(site,submit);
+-    SKSE::log::info("Native presentation can reduce world lighting and shadow draws.");
++    // AE inlines its persistent list. Match Open Shaders' bounded search
++    // and only accept a unique call to the same unmodified function.
++    if (REL::Module::IsAE() && trampoline.free_size()>=14) {
++        const auto begin = REL::RelocationID(100840,107630).address();
++        DWORD64 base{};
++        const auto* bounds = RtlLookupFunctionEntry(begin,&base,nullptr);
++        if (bounds && base+bounds->BeginAddress==begin) {
++            const uintptr_t end = (std::min<uintptr_t>)(begin+0x200,base+bounds->EndAddress);
++            uintptr_t match{};
++            for (auto site=begin;site+5<=end;++site) {
++                if (!callsTarget(site)) continue;
++                if (match) { match=0; break; }
++                match = site;
++            }
++            if (match) trampoline.write_call<5>(match,submit);
++        }
++    }
++    SKSE::log::info("Native world pass capture active. Keep all host draws: {}",keepDraws);
+ }
+ } // namespace sdx::host::draws
+diff --git a/adapter/HostScale.h b/adapter/HostScale.h
+index bdcce34..8b29c88 100644
+--- a/adapter/HostScale.h
++++ b/adapter/HostScale.h
+@@ -3,6 +3,7 @@
+ #pragma once
+ #include "../shared/HostScale.h"
+ #include "HostDraws.h"
++#include "NativeSession.h"
+ #include <RE/S/State.h>
+ #include <SKSE/Trampoline.h>
+ #include <algorithm>
+@@ -11,13 +12,26 @@
+ #endif
+ 
+ namespace sdx::host {
+-inline Viewport viewport;
+ inline std::atomic<ULONGLONG> playUntil{};
++inline std::atomic<HWND> displayWindow{};
++inline bool observing() noexcept
++{
++    return GetTickCount64() < playUntil.load(std::memory_order_acquire) && OSNative::RendererAvailable();
++}
++inline bool dormant() noexcept
++{
++    return !draws::keepDraws && draws::reduced.load(std::memory_order_acquire) &&
++           observing() && viewport.target().w!=0;
++}
+ inline void allow(bool enabled) noexcept
+ {
+-    if (!enabled) draws::reduced.store(false,std::memory_order_relaxed);
+-    playUntil.store(enabled ? GetTickCount64() + observation::detail::playTimeoutMs : 0,
+-                    std::memory_order_relaxed);
++    if (enabled && OSNative::RendererAvailable()) {
++        playUntil.store(GetTickCount64() + observation::detail::playTimeoutMs,std::memory_order_release);
++    } else {
++        if (playUntil.exchange(0,std::memory_order_acq_rel))
++            draws::epoch.fetch_add(1,std::memory_order_relaxed);
++        draws::reduced.store(false,std::memory_order_release);
++    }
+ }
+ 
+ using State = RE::BSGraphics::State;
+@@ -39,9 +53,11 @@ inline void applyScale(State* state)
+     static Saved saved{};
+     static bool owned{};
+     static float previousX{}, previousY{};
+-    const auto target = state->screenWidth && state->screenHeight &&
+-        GetTickCount64() < playUntil.load(std::memory_order_relaxed) ? viewport.target() : Extent{};
+-    draws::reduced.store(target.w!=0,std::memory_order_relaxed);
++    draws::frame.fetch_add(1,std::memory_order_relaxed);
++    const auto window = displayWindow.load(std::memory_order_acquire);
++    const auto target = state->screenWidth && state->screenHeight && window && observing() &&
++        OSNative::OwnsPresentation(window) ? viewport.target() : Extent{};
++    draws::reduced.store(target.w!=0,std::memory_order_release);
+     if (!target.w) {
+         // Hand the original values back before computing the next menu jitter.
+         if (owned) {
+@@ -78,6 +94,9 @@ inline void applyScale(State* state)
+ 
+ inline void install()
+ {
++    // Draw observations remain useful even if the projection hook is
++    // owned by another plugin. Without that hook reduced stays false.
++    draws::install();
+     // Match the SE/AE projection callback used by dx12-exclusive, but leave
+     // other patches and the vanilla dynamic resolution controller intact.
+     auto& trampoline = SKSE::GetTrampoline();
+@@ -109,6 +128,5 @@ inline void install()
+     }
+     updateJitter = expected;
+     trampoline.write_call<5>(site, applyScale);
+-    draws::install();
+ }
+ } // namespace sdx::host
+diff --git a/adapter/NativeCapture.h b/adapter/NativeCapture.h
+index 71f948d..8ff3889 100644
+--- a/adapter/NativeCapture.h
++++ b/adapter/NativeCapture.h
+@@ -3,6 +3,7 @@
+ #pragma once
+ 
+ #include "NativeShape.h"
++#include "DrawInputs.h"
+ #include <RE/B/BGSDecalManager.h>
+ #include <RE/B/BGSDecalNode.h>
+ #include <RE/B/BSTempEffectGeometryDecal.h>
+@@ -209,7 +210,7 @@ class Capture {
+     };
+     struct Group {
+         RE::ObjectRefHandle weak;
+-        uint64_t discovered{};
++        uint64_t discovered{}, refreshed{};
+         uint64_t rootKey{}, gearKey{}, skinOwner{};
+         bool baseProfile{};
+         uint32_t skinTone{};
+@@ -414,12 +415,13 @@ public:
+             unnamedFace_.reset();
+             updates_ = {};
+             schedule_ = {};
+-            fixedCursor_ = movingCursor_ = actorCursor_ = distantCursor_ = fixedRemaining_ = 0;
++            observedCursor_ = fixedCursor_ = movingCursor_ = actorCursor_ = distantCursor_ = fixedRemaining_ = 0;
+             cachedPoses_ = cachedBones_ = cachedParticles_ = 0;
+             routeCount_ = 0;
+             pages_.clear();
+             spots_.clear();
+             groups_.clear();
++            observed_.clear();
+             terrain_.clear();
+             decals_.clear();
+             vegetation_ = {};
+@@ -499,7 +501,14 @@ public:
+         if (progress) progress("water");
+         waterSurfaces(current);
+         if (progress) progress("references");
+-        refresh(moving_, movingCursor_, budget.quota(96));
++        // Give recently submitted moving references a quarter of the
++        // adaptive quota. Always rotate the rest, including objects absent
++        // from the engine frustum and secondary-ray-only geometry.
++        const auto limit = budget.quota(96);
++        size_t used{};
++        if (!scan && !deferred_ && !budget.over())
++            used = refresh(observed_, observedCursor_, limit/4);
++        refresh(moving_, movingCursor_, limit-used);
+         retryReadbacks();
+         if (!deferred_)
+             fixedRemaining_ -= refresh(fixed_, fixedCursor_, std::min<size_t>(fixedRemaining_, budget.quota(192)));
+@@ -532,6 +541,7 @@ public:
+             for (const auto& p : extra.placements) roomSeen_[p.geometryId] = false;
+         for (const auto& entry : terrain_) append(entry.second.draw,signature);
+         append(decals_, signature);
++        observed_.clear();
+         for (auto id : order_) append(groups_.at(id), signature, id);
+         append(water_.previous.placements.empty() ? water_.active : water_.previous, signature);
+         append(extra, signature);
+@@ -546,7 +556,13 @@ public:
+         for (const auto& patch : vegetation_)
+             for (const auto& plant : patch.current) turnover_.placed(plant.pose.mesh);
+         frame.skipped += vegetation::publish(vegetation_,frame.eye,native::maxPoses-frame.count,
+-            [&](const native::Pose& pose) { emit(pose,pose.translation,signature); });
++            [&](const native::Pose& pose, uint64_t geometry) {
++                auto draw = host::draws::lookup(geometry);
++                // One submitted model can represent an entire instance page.
++                // A partial page may inform lighting but cannot own the draw.
++                draw.ticket = 0;
++                emit(pose,pose.translation,signature,false,0,draw);
++            });
+         if (signature != previous_) {
+             ++frame.geometry;
+             previous_ = signature;
+@@ -558,6 +574,7 @@ private:
+ 
+     void append(const Group& group, uint64_t& signature, uint32_t refID = 0)
+     {
++        bool submitted{};
+         frame.skipped += group.skipped;
+         std::span<const native::Flame> flames;
+         if (group.sources) {
+@@ -610,12 +627,16 @@ private:
+                 }
+                 flames = flames.subspan(1);
+             }
+-            emit(pose,c,signature,placement.playerHead,refID);
++            const auto draw = host::draws::lookup(placement.geometryId);
++            submitted |= (draw.coverage & native::drawColor)!=0;
++            emit(pose,c,signature,placement.playerHead,refID,draw);
+         }
++        if (submitted && refID && !group.fixed && !group.actor && !group.distant && !group.resting)
++            observed_.push_back(refID);
+     }
+ 
+     void emit(native::Pose pose, const native::Vec3& c, uint64_t& signature, bool playerHead = false,
+-              uint32_t refID = 0)
++              uint32_t refID = 0, native::DrawInput draw = {})
+     {
+         // Only blends consume projected depth. A solid player head reserves
+         // zero until its complete optional tint carries a negative revision.
+@@ -624,6 +645,7 @@ private:
+             (c.z-frame.eye.z)*frame.forward.z;
+         if (!std::isfinite(pose.sortDepth)) pose.sortDepth = 0.f;
+         frame.poseRefs[frame.count] = refID;
++        frame.drawInputs[frame.count] = draw;
+         frame.poses[frame.count++] = pose;
+         signature = combine(combine(signature, pose.id), pose.mesh);
+         const auto x = (c.x - frame.player.x)/1024.f + 2.5f;
+@@ -1134,7 +1156,7 @@ private:
+             }
+             const auto id = ids[index];
+             auto& group = groups_.at(id);
+-            if (group.resting) continue;
++            if (group.resting || group.refreshed==frame.sequence) continue;
+             const auto ref = group.weak.get();
+             if (!ref || ref->GetFormID() != id || ref->IsDisabled() || ref->IsDeleted() || ref->IsIgnored()) {
+                 forget(group);
+@@ -1173,6 +1195,7 @@ private:
+                 queueReadback(group,id);
+                 continue;
+             }
++            group.refreshed = frame.sequence;
+             forget(group,!sameRoot);
+             group.rootKey = key;
+             group.gearKey = gear.signature;
+@@ -1427,7 +1450,7 @@ private:
+             flame.first = uint32_t(group.placements.size());
+             const bool supported = particles_.capture(*system,id,frame,batch,cachedPoses_,cachedParticles_,flame,
+                 [&](const native::Pose& p) {
+-                    group.placements.push_back({p,p.translation,0});
++                    group.placements.push_back({p,p.translation,0,false,false,rootKey(&geometry)});
+                     ++group.particles;
+                     ++cachedParticles_;
+                     ++cachedPoses_;
+@@ -1688,7 +1711,7 @@ private:
+     RefreshSchedule schedule_;
+     uint32_t nodes_{}, routeCount_{};
+     bool deferred_{}, truncated_{}, terrainPending_{}, waterVisible_{};
+-    size_t fixedCursor_{}, movingCursor_{}, actorCursor_{}, distantCursor_{}, fixedRemaining_{};
++    size_t observedCursor_{}, fixedCursor_{}, movingCursor_{}, actorCursor_{}, distantCursor_{}, fixedRemaining_{};
+     size_t playerBones_{}, playerPoses_{};
+     size_t cachedPoses_{}, cachedBones_{}, cachedParticles_{};
+     ParticleCapture particles_;
+@@ -1703,7 +1726,7 @@ private:
+     std::unordered_map<uint32_t, Group> groups_;
+     std::vector<Candidate> candidates_;
+     std::deque<std::pair<uint64_t, uint32_t>> retries_;
+-    std::vector<uint32_t> actors_, moving_, fixed_, distant_, order_;
++    std::vector<uint32_t> observed_, actors_, moving_, fixed_, distant_, order_;
+     std::map<uint32_t,LandPage> terrain_;
+     uint64_t landSweep_{};
+     Group decals_;
+diff --git a/adapter/NativeVegetation.h b/adapter/NativeVegetation.h
+index bbff637..57739be 100644
+--- a/adapter/NativeVegetation.h
++++ b/adapter/NativeVegetation.h
+@@ -8,6 +8,7 @@
+ #include <RE/B/BSMultiStreamInstanceTriShape.h>
+ #include <DirectXPackedVector.h>
+ #include <bit>
++#include <type_traits>
+ #include <intrin.h>
+ 
+ namespace sdx::adapter::vegetation {
+@@ -109,7 +110,7 @@ struct Batch {
+         uintptr_t tag;
+         float distance;
+     };
+-    struct Plant { native::Pose pose; float distance; };
++    struct Plant { native::Pose pose; float distance; uint64_t geometryId{}; };
+     std::vector<Model> models;
+     std::vector<Group> groups;
+     std::vector<Plant> plants;
+@@ -274,6 +275,8 @@ struct Batch {
+                 continue;
+             }
+             remaining -= count;
++            const auto* object = static_cast<const RE::NiAVObject*>(model.mesh.get());
++            const auto key = combine(0,reinterpret_cast<uintptr_t>(object));
+             for (uint32_t i=0; i<count; ++i) {
+                 Record r{};
+                 std::memcpy(r.data(),bytes.data()+i*model.stride,tree ? treeBytes : grassBytes);
+@@ -284,7 +287,7 @@ struct Batch {
+                 const auto x = p.translation.x-frame.eye.x, y = p.translation.y-frame.eye.y;
+                 const auto distance = x*x+y*y;
+                 const auto limitDistance = tree ? frame.farPlane : 6144.f;
+-                if (distance < limitDistance*limitDistance) plants.push_back({p,distance});
++                if (distance < limitDistance*limitDistance) plants.push_back({p,distance,key});
+             }
+         }
+     }
+@@ -353,7 +356,12 @@ struct Pass {
+ template<class Emit>
+ uint32_t publish(const std::array<Pass,2>& patches, native::Vec3 eye, uint32_t capacity, Emit emit)
+ {
+-    struct Ranked { const native::Pose* pose; float distance; };
++    const auto send = [&](const Batch::Plant& plant) {
++        if constexpr (std::is_invocable_v<Emit&, const native::Pose&, uint64_t>)
++            emit(plant.pose,plant.geometryId);
++        else emit(plant.pose);
++    };
++    struct Ranked { const Batch::Plant* plant; float distance; };
+     const auto count = uint32_t(patches[0].current.size() + patches[1].current.size());
+     if (!capacity || !count) return count;
+     if (count <= capacity) {
+@@ -363,18 +371,18 @@ uint32_t publish(const std::array<Pass,2>& patches, native::Vec3 eye, uint32_t c
+         const auto& trees = patches[1].current;
+         auto tree = trees.begin();
+         for (const auto& blade : grass) {
+-            while (tree != trees.end() && tree->pose.id < blade.pose.id) emit((tree++)->pose);
+-            emit(blade.pose);
++            while (tree != trees.end() && tree->pose.id < blade.pose.id) send(*tree++);
++            send(blade);
+         }
+-        while (tree != trees.end()) emit((tree++)->pose);
++        while (tree != trees.end()) send(*tree++);
+         return 0;
+     }
+     std::vector<Ranked> selected;
+     selected.reserve(count);
+     for (const auto& patch : patches)
+         for (const auto& plant : patch.current)
+-            selected.push_back({&plant.pose,distanceSquared(plant.pose,eye)});
+-    const auto byId = [](const Ranked& a, const Ranked& b) { return a.pose->id < b.pose->id; };
++            selected.push_back({&plant,distanceSquared(plant.pose,eye)});
++    const auto byId = [](const Ranked& a, const Ranked& b) { return a.plant->pose.id < b.plant->pose.id; };
+     std::nth_element(selected.begin(),selected.begin()+capacity,selected.end(),
+         [&](const Ranked& a, const Ranked& b) {
+             if (a.distance != b.distance) return a.distance < b.distance;
+@@ -383,7 +391,7 @@ uint32_t publish(const std::array<Pass,2>& patches, native::Vec3 eye, uint32_t c
+     selected.resize(capacity);
+     // Keep TLAS ordering stable when the camera moves inside a patch.
+     std::sort(selected.begin(),selected.end(),byId);
+-    for (const auto& item : selected) emit(*item.pose);
++    for (const auto& item : selected) send(*item.plant);
+     return count - uint32_t(selected.size());
+ }
+ } // namespace sdx::adapter::vegetation
+diff --git a/adapter/Observer.cpp b/adapter/Observer.cpp
+index a5fb133..1c7779a 100644
+--- a/adapter/Observer.cpp
++++ b/adapter/Observer.cpp
+@@ -7,7 +7,7 @@
+ #include "HostScale.h"
+ #include "PanelInput.h"
+ #ifdef SDX_ENABLE_OBSERVATION
+-#include "../shared/CpuPartition.h"
++#include <memory>
+ #include "NativeCapture.h"
+ #include "HostTimings.h"
+ #include "FaceTintDelivery.h"
+@@ -156,6 +156,11 @@ void pumpActivity()
+     try {
+         tasks->AddTask([]() noexcept {
+             try {
++                if (!OSNative::RendererAvailable()) {
++                    sdx::host::allow(false);
++                    activityPending.store(false);
++                    return;
++                }
+                 const auto epoch = phaseEpoch.load();
+                 sampleRenderedFrames();
+ #ifdef SDX_ENABLE_OBSERVATION
+@@ -538,7 +543,7 @@ void scheduleSnapshot()
+     // Pass only an epoch across the task boundary. Resolve every object in the task.
+     tasks->AddTask([ticket]() noexcept {
+         try {
+-            snapshot(ticket);
++            if (OSNative::RendererAvailable()) snapshot(ticket);
+         } catch (...) {
+             SKSE::log::error("Could not complete the scene snapshot");
+         }
+@@ -573,7 +578,96 @@ void loadedSession()
+ }
+ 
+ #ifdef SDX_ENABLE_OBSERVATION
+-sdx::native::Publisher nativePublisher;
++// The SKSE task owns all engine objects. Only compact scalar pose ranges
++// and owned byte vectors cross this boundary. There is one outstanding job
++// because incremental shape definitions must stay in prefix order.
++class FrameDelivery {
++    enum class State { Idle, Running, Sent, Deferred };
++    struct Job {
++        sdx::native::Publisher channel;
++        sdx::native::Frame snapshot;
++        sdx::native::Batch batch;
++        std::atomic<State> state{State::Idle};
++        uint64_t generationId{}, phase{};
++        std::shared_ptr<Job> lifetime;
++
++        static void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) noexcept
++        {
++            auto& job = *static_cast<Job*>(context);
++            const auto keep = std::move(job.lifetime);
++            bool sent{};
++            for (unsigned attempt=0;attempt<3;++attempt) {
++                if (!OSNative::RendererAvailable() || phaseEpoch.load()!=job.phase ||
++                    generation.load()!=job.generationId) break;
++                if (job.channel.publish(job.snapshot,job.batch)) {
++                    sent = true;
++                    break;
++                }
++                SwitchToThread();
++            }
++            job.state.store(sent ? State::Sent : State::Deferred,std::memory_order_release);
++        }
++    };
++    std::shared_ptr<Job> job_;
++    std::atomic_bool pressure_{};
++
++public:
++    bool listen() noexcept
++    {
++        try {
++            if (!job_) job_ = std::make_shared<Job>();
++            return job_->channel.listen();
++        } catch (...) {
++            return false;
++        }
++    }
++    bool ready() noexcept
++    {
++        if (!job_) return false;
++        if (job_->state.load(std::memory_order_acquire)!=State::Running) return true;
++        pressure_.store(true,std::memory_order_relaxed);
++        return false;
++    }
++    bool requested() const noexcept { return job_ && job_->channel.requested(); }
++
++    // Called only inside the serialized capture gate. Recover the exact
++    // unpublished suffix before scene.update can append more definitions.
++    bool collect(sdx::native::Batch& batch, uint32_t& sent, uint32_t& failed) noexcept
++    {
++        auto& job = *job_;
++        const auto result = job.state.load(std::memory_order_acquire);
++        if (result==State::Sent) ++sent;
++        if (result==State::Deferred) {
++            std::swap(batch,job.batch);
++            ++failed;
++        }
++        job.state.store(State::Idle,std::memory_order_relaxed);
++        const bool backlog = pressure_.exchange(false,std::memory_order_relaxed);
++        return job.channel.underPressure() || backlog || result==State::Deferred;
++    }
++
++    bool submit(const sdx::native::Frame& frame, sdx::native::Batch& batch,
++                uint64_t generationId, uint64_t phase) noexcept
++    {
++        auto& job = *job_;
++        if (!sdx::native::detail::valid(frame)) return false;
++        LARGE_INTEGER start{};
++        QueryPerformanceCounter(&start);
++        sdx::native::copyFrame(job.snapshot,frame);
++        job.snapshot.handoffQpc = static_cast<uint64_t>(start.QuadPart);
++        std::swap(job.batch,batch);
++        job.generationId = generationId;
++        job.phase = phase;
++        job.lifetime = job_;
++        job.state.store(State::Running,std::memory_order_release);
++        if (TrySubmitThreadpoolCallback(Job::run,&job,nullptr)) return true;
++        job.lifetime.reset();
++        std::swap(job.batch,batch);
++        job.state.store(State::Idle,std::memory_order_release);
++        return false;
++    }
++};
++FrameDelivery nativePublisher;
+ bool liveReady{};
+ sdx::adapter::Capture& sceneCapture()
+ {
+@@ -581,10 +675,9 @@ sdx::adapter::Capture& sceneCapture()
+     return value;
+ }
+ sdx::adapter::FaceTintDelivery faceDelivery;
+-sdx::cpu::Partition cpu;
+ sdx::adapter::CaptureGate nativeGate;
+ // Immutable after plugin initialization.
+-bool queueAhead{}, partitionCpu{}, sampleNativeHud{true};
++bool queueAhead{}, sampleNativeHud{true};
+ 
+ void captureStage(const char* name)
+ {
+@@ -628,6 +721,7 @@ void pumpNative()
+     leaseEpoch = epoch;
+     const auto reserved = tasks ?
+         nativeGate.tryStart([] {
++            if (!nativePublisher.ready()) return false;
+             const auto tick = GetTickCount64();
+             if (nativePublisher.requested()) {
+                 demandUntil = tick + 40;
+@@ -638,11 +732,6 @@ void pumpNative()
+         sdx::adapter::CaptureGate::Reservation{};
+     const bool requested = loaded ? bool(reserved) : nativePublisher.requested();
+     const auto now = GetTickCount64();
+-    if (partitionCpu) {
+-        static ULONGLONG until{};
+-        if (nativePublisher.requestedLease() || requested) until = now + sdx::native::cpuLeaseMs;
+-        cpu.update(now < until);
+-    }
+     const auto stamp = sdx::adapter::bench::cadence.dispatch(
+         now,loaded,tasks!=nullptr,reserved.polled,reserved.slot,reserved.running);
+     // A disconnected or suspended viewer stops requesting native poses.
+@@ -661,7 +750,7 @@ void pumpNative()
+                 auto& nativeScene = sceneCapture();
+                 const auto entered = Clock::now();
+                 sdx::adapter::bench::TaskSample task(stamp);
+-                if (!nativeGate.enter(slot)) {
++                if (!nativeGate.enter(slot) || !OSNative::RendererAvailable() || !nativePublisher.ready()) {
+                     task.coalesce();
+                 } else if (epoch.current({generation.load(),phaseEpoch.load()},queueAhead) && gameLoaded() &&
+                            sampleActivity() == PlayState::Gameplay) {
+@@ -686,7 +775,7 @@ void pumpNative()
+                         if (trace) SKSE::log::info("Observer capture begin generation={} interior={}",
+                                                    ticket, cell->IsInteriorCell());
+                         sdx::adapter::bench::Frame timing;
+-                        nativeScene.budget.begin(nativePublisher.underPressure());
++                        nativeScene.budget.begin(nativePublisher.collect(nativeScene.batch,successes,failures));
+                         faceDelivery.begin(nativeScene,appearanceEpoch.load());
+                         const auto captureStart = Clock::now();
+                         nativeScene.update(*player, *cell, ticket, trace ? captureStage : nullptr);
+@@ -708,14 +797,14 @@ void pumpNative()
+                             report = entered;
+                         }
+                         const bool published = ticket == generation.load() && phaseEpoch.load() == phase &&
+-                            gameLoaded() && nativePublisher.publish(nativeScene.frame, nativeScene.batch);
+-                        if (published) ++successes;
+-                        else ++failures;
++                            gameLoaded() && OSNative::RendererAvailable() &&
++                            nativePublisher.submit(nativeScene.frame,nativeScene.batch,ticket,phase);
++                        if (!published) ++failures;
+                         static uint64_t nextCoverage{};
+                         if (trace || frame.capturedMs>=nextCoverage) {
+                             constexpr uint64_t logIntervalMs = 5000;
+                             nextCoverage = frame.capturedMs+logIntervalMs;
+-                            SKSE::log::info("[Native Renderer] generation={} sequence={} cell={:08X} sent={} meshes={} bytes={} poses={} skipped={} player={} playerSkipped={} bones={} morphs={}",
++                            SKSE::log::info("[Native Renderer] generation={} sequence={} cell={:08X} queued={} meshes={} bytes={} poses={} skipped={} player={} playerSkipped={} bones={} morphs={}",
+                                 frame.generation,frame.sequence,frame.cell,published,frame.meshCount,frame.bytes,frame.count,
+                                 frame.skipped,frame.playerParts,frame.playerSkipped,frame.boneCount,frame.morphCount);
+                         }
+@@ -723,7 +812,7 @@ void pumpNative()
+                         nativeScene.budget.finish();
+                         timing.finish(nativeScene.frame.count,nativeScene.frame.skipped,published);
+                         task.publish(published);
+-                        if (trace) SKSE::log::info("Observer capture end sequence={} poses={} published={}",
++                        if (trace) SKSE::log::info("Observer capture end sequence={} poses={} queued={}",
+                                                    frame.sequence, frame.count, published);
+                     }
+                 }
+@@ -758,7 +847,7 @@ void pump()
+     try {
+         tasks->AddTask([ticket]() noexcept {
+             try {
+-                if (gameLoaded()) snapshot(ticket, true);
++                if (OSNative::RendererAvailable() && gameLoaded()) snapshot(ticket, true);
+             } catch (...) {
+                 clearSnapshot(ticket);
+                 SKSE::log::error("Could not complete the live sample");
+@@ -782,6 +871,10 @@ public:
+     RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* events,
+                                          RE::BSTEventSource<RE::InputEvent*>*) noexcept override
+     {
++        if (!OSNative::RendererAvailable()) {
++            sdx::host::allow(false);
++            return RE::BSEventNotifyControl::kContinue;
++        }
+         bool consumed = false;
+         try {
+             consumed = panelInput.consume(events ? *events : nullptr);
+@@ -836,6 +929,9 @@ void onMessage(Bus::Message* message) noexcept
+             if (liveReady) {
+                 liveReady = false;
+                 OSNative::IndexMaterials();
++                sdx::adapter::hostTiming::attach(gameplay);
++                if (sdx::adapter::hostTiming::chain)
++                    sdx::host::displayWindow.store(sdx::adapter::hostTiming::hostWindow,std::memory_order_release);
+                 OSNative::StartViewer();
+             } else SKSE::log::error("Native bridge unavailable. Keeping Skyrim visible.");
+             try {
+@@ -914,8 +1010,6 @@ bool OSNative::RegisterObserver()
+     wchar_t setting[2]{};
+     queueAhead = !(GetEnvironmentVariableW(L"SDX_QUEUE_AHEAD",setting,2) == 1 && setting[0] == L'0');
+     if (queueAhead) SKSE::log::info("Observer queue ahead enabled (two callback slots)");
+-    partitionCpu = sdx::cpu::optIn();
+-    if (partitionCpu) SKSE::log::info("Observer CPU partition enabled");
+     sampleNativeHud = !(GetEnvironmentVariableW(L"SDX_OBSERVER_HUD",setting,2) == 1 && setting[0] == L'0');
+     if (!sampleNativeHud) SKSE::log::info("Observer HUD sampling disabled");
+     sdx::host::install();
+diff --git a/shared/HostScale.h b/shared/HostScale.h
+index 81e27cf..d0ce7a7 100644
+--- a/shared/HostScale.h
++++ b/shared/HostScale.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ #pragma once
+ #include "Observation.h"
++#include <span>
+ 
+ namespace sdx::host {
+ // The viewport lease carries the already rounded gameplay render extent.
+@@ -18,30 +19,66 @@ constexpr Extent decode(uint64_t word, uint64_t ms) noexcept
+     return {w,h};
+ }
+ 
++inline constexpr uint32_t drawSlots = 32768;
++struct DrawReceipt {
++    uint32_t ticket, mesh, technique, flags;
++    bool color, shadow;
++};
++
+ class Viewport {
++    // One writer. A receipt belongs to just one presented source image.
++    // Eviction, collisions, incomplete residency and stale leases fail open.
++    struct Pass {
++        uint64_t color, shadow, descriptor;
++    };
++    struct Lease {
++        uint64_t viewport, serial;
++        Pass draws[2][drawSlots];
++    };
++    static uint64_t descriptor(uint32_t technique, uint32_t flags) noexcept
++    {
++        return (uint64_t(flags) << 32) | technique;
++    }
++    uint32_t next_{};
+     using Word = observation::detail::Pulse;
+     observation::detail::Handle file_;
+     observation::detail::View view_{nullptr, 0};
+     static void name(wchar_t (&out)[96], DWORD pid) noexcept
+     {
+-        std::swprintf(out, 96, L"Local\\OpenShadersNative.viewport.v3.%lu", pid);
++        std::swprintf(out, 96, L"Local\\OpenShadersNative.viewport.v4.%lu", pid);
+     }
+ public:
+     bool listen() noexcept
+     {
+         wchar_t key[96];
+         name(key, GetCurrentProcessId());
+-        file_.value = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(uint64_t), key);
++        file_.value = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Lease), key);
+         if (!file_.value || GetLastError() == ERROR_ALREADY_EXISTS) return false;
+-        view_.data = MapViewOfFile(file_.value, FILE_MAP_READ, 0, 0, sizeof(uint64_t));
++        view_.data = MapViewOfFile(file_.value, FILE_MAP_READ, 0, 0, sizeof(Lease));
+         return view_.data != nullptr;
+     }
+     Extent target() const noexcept
+     {
+         if (!view_.data) return {};
+-        return decode(Word(*static_cast<uint64_t*>(view_.data)).load(std::memory_order_relaxed), GetTickCount64());
++        auto& lease = *static_cast<Lease*>(view_.data);
++        return decode(Word(lease.viewport).load(std::memory_order_acquire), GetTickCount64());
+     }
+-    void publish(DWORD pid, uint32_t width, uint32_t height) noexcept
++    bool accepted(uint32_t ticket, uint32_t technique, uint32_t flags, bool shadow) const noexcept
++    {
++        if (!ticket || !view_.data) return false;
++        auto& lease = *static_cast<Lease*>(view_.data);
++        const auto serial = Word(lease.serial).load(std::memory_order_acquire);
++        if (!serial) return false;
++        auto& pass = lease.draws[serial & 1][ticket % drawSlots];
++        const auto stamp = Word(shadow ? pass.shadow : pass.color).load(std::memory_order_relaxed);
++        if (stamp != ((serial << 32) | ticket)) return false;
++        if (!shadow && Word(pass.descriptor).load(std::memory_order_relaxed)!=descriptor(technique,flags))
++            return false;
++        return serial==Word(lease.serial).load(std::memory_order_acquire);
++    }
++    void publish(DWORD pid, uint32_t width, uint32_t height,
++                 std::span<const DrawReceipt> receipts = {},
++                 std::span<const uint8_t> visible = {}) noexcept
+     {
+         if (!pid) return;
+         if (!file_.value) {
+@@ -49,10 +86,25 @@ public:
+             name(key, pid);
+             file_.value = OpenFileMappingW(FILE_MAP_WRITE, FALSE, key);
+             if (!file_.value) return;
+-            view_.data = MapViewOfFile(file_.value, FILE_MAP_WRITE, 0, 0, sizeof(uint64_t));
++            view_.data = MapViewOfFile(file_.value, FILE_MAP_WRITE, 0, 0, sizeof(Lease));
++        }
++        if (!view_.data) return;
++        auto& lease = *static_cast<Lease*>(view_.data);
++        if (!++next_) ++next_;
++        // Publish the inactive table as a unit. A multipass material only
++        // relinquishes the exact color permutation the observer captured.
++        for (auto [ticket, mesh, technique, flags, color, shadow] : receipts) {
++            if (!ticket || mesh >= visible.size() || !visible[mesh]) continue;
++            auto& pass = lease.draws[next_ & 1][ticket % drawSlots];
++            const auto stamp = (uint64_t(next_) << 32) | ticket;
++            if (color) {
++                Word(pass.descriptor).store(descriptor(technique,flags),std::memory_order_relaxed);
++                Word(pass.color).store(stamp,std::memory_order_relaxed);
++            }
++            if (shadow) Word(pass.shadow).store(stamp,std::memory_order_relaxed);
+         }
+-        if (view_.data)
+-            Word(*static_cast<uint64_t*>(view_.data)).store(encode(width, height, GetTickCount64()), std::memory_order_relaxed);
++        Word(lease.serial).store(next_, std::memory_order_release);
++        Word(lease.viewport).store(encode(width, height, GetTickCount64()), std::memory_order_release);
+     }
+ };
+ } // namespace sdx::host
+diff --git a/shared/NativeBridge.h b/shared/NativeBridge.h
+index 7baf580..5741b4f 100644
+--- a/shared/NativeBridge.h
++++ b/shared/NativeBridge.h
+@@ -43,9 +43,7 @@ inline constexpr uint32_t lightAuthoredCaster = 64u, lightCarried = 128u;
+ inline constexpr uint32_t lightSizeShift = 8u, lightSizeScale = 1024u;
+ inline constexpr uint32_t absent = UINT32_MAX;
+ inline constexpr uint32_t maxBytes = 192u << 20;
+-inline constexpr uint32_t formatVersion = 14;
+-inline constexpr DWORD cpuLeaseMs = 1000;
+-inline constexpr DWORD idleHeartbeatMs = cpuLeaseMs / 5;
++inline constexpr uint32_t formatVersion = 15;
+ inline constexpr uint32_t maxUpdateBytes = 4u << 20;
+ inline constexpr uint32_t maxRibbonBytes = 512u << 10;
+ // Preserve the normal per-pose budget. A single larger packed range can
+@@ -385,8 +383,15 @@ struct Atmosphere {
+     Moon moons[2];
+ };
+ static_assert(sizeof(Moon) == 32 && sizeof(Atmosphere) == 288);
++// Engine-side pass evidence accompanies the exact placement, never a shader
++// handle or a host graphics resource. Zero denotes an unobserved draw.
++inline constexpr uint32_t drawColor = 1u, drawShadow = 2u, drawAlpha = 4u;
++struct DrawInput {
++    uint32_t ticket, technique, flags, coverage;
++};
++static_assert(sizeof(DrawInput) == 16);
+ struct Frame {
+-    uint64_t generation, sequence, geometry, capturedMs;
++    uint64_t generation, sequence, geometry, capturedMs, handoffQpc;
+     uint32_t cell, interior, count, skipped, meshCount, bytes, boneCount;
+     uint32_t subcells[25]; // player-centered, 1024 units, southwest first
+     Vec3 eye, right, up, forward, player;
+@@ -402,17 +407,34 @@ struct Frame {
+     uint32_t morphCount, positionCount;
+     uint32_t queueUs, publicationRate, rejected, playerParts, playerSkipped, viewModelOwner;
+     uint32_t poseRefs[maxPoses]; // Placed reference for each pose, or zero for scene roots.
++    DrawInput drawInputs[maxPoses];
+     Pose poses[maxPoses];
+     Bone bones[maxBones];
+     Morph morphs[maxMorphs];
+     Vec3 positions[maxPositions];
+ };
+ static_assert(sizeof(Vertex) == 64 && sizeof(Pose) == 144 && sizeof(Bone) == 48);
+-static_assert(sizeof(Shape) == 3368 && sizeof(PointLight) == 56 && sizeof(Frame) == 4121344);
++static_assert(sizeof(Shape) == 3368 && sizeof(PointLight) == 56 && sizeof(Frame) == 4383496);
+ static_assert(std::is_trivially_copyable_v<Shape> && std::is_trivially_copyable_v<Frame>);
+ 
+-// Each live executable exports this value so the launcher can check the
+-// two on-disk layouts before touching an installed plugin. No DLL loading.
++// Counts must have already passed detail::valid. Never copy unoccupied
++// pose capacity on either side of the game-thread handoff.
++inline void copyPayload(Frame& dest, const Frame& src) noexcept
++{
++    std::memcpy(dest.poseRefs, src.poseRefs, dest.count*sizeof(uint32_t));
++    std::memcpy(dest.drawInputs, src.drawInputs, dest.count*sizeof(DrawInput));
++    std::memcpy(dest.poses, src.poses, dest.count*sizeof(Pose));
++    std::memcpy(dest.bones, src.bones, dest.boneCount*sizeof(Bone));
++    std::memcpy(dest.morphs, src.morphs, dest.morphCount*sizeof(Morph));
++    std::memcpy(dest.positions, src.positions, dest.positionCount*sizeof(Vec3));
++}
++inline void copyFrame(Frame& dest, const Frame& src) noexcept
++{
++    std::memcpy(&dest, &src, offsetof(Frame,poseRefs));
++    copyPayload(dest,src);
++}
++
++// The observer and renderer must agree on every value-owned record size.
+ struct LiveLayout {
+     char name[16];
+     uint32_t version, frame, shape, hudBytes;
+@@ -427,7 +449,7 @@ using observation::detail::Handle;
+ using observation::detail::View;
+ 
+ struct Names {
+-    wchar_t gate[96]{}, data[96]{}, request[96]{}, lease[96]{}, ready[96]{}, pressure[96]{};
++    wchar_t gate[96]{}, data[96]{}, request[96]{}, ready[96]{}, pressure[96]{};
+     wchar_t slot[3][96]{};
+     explicit Names(DWORD process) noexcept
+     {
+@@ -438,7 +460,6 @@ struct Names {
+         std::swprintf(request, 96, L"Local\\OSNative.live.v%u.%lu.request", formatVersion, process);
+         std::swprintf(ready, 96, L"Local\\OSNative.live.v%u.%lu.ready", formatVersion, process);
+         std::swprintf(pressure, 96, L"Local\\OSNative.live.v%u.%lu.pressure", formatVersion, process);
+-        std::swprintf(lease, 96, L"Local\\OSNative.live.v%u.%lu.lease", formatVersion, process);
+     }
+ };
+ struct Channel {
+@@ -688,15 +709,12 @@ public:
+         if (event_.value) return true;
+         detail::Handle request(CreateEventW(nullptr, FALSE, FALSE, names.request));
+         if (!request.value || GetLastError() == ERROR_ALREADY_EXISTS) return false;
+-        detail::Handle lease(CreateEventW(nullptr, FALSE, FALSE, names.lease));
+-        if (!lease.value || GetLastError() == ERROR_ALREADY_EXISTS) return false;
+         detail::Handle ready(CreateEventW(nullptr, FALSE, FALSE, names.ready));
+         if (!ready.value || GetLastError() == ERROR_ALREADY_EXISTS) return false;
+         // Optional auto-reset hint. Never gate publication on viewer feedback.
+         pressure_.value = CreateEventW(nullptr, FALSE, FALSE, names.pressure);
+         ready_.value = std::exchange(ready.value, nullptr);
+         event_.value = std::exchange(request.value, nullptr);
+-        lease_.value = std::exchange(lease.value, nullptr);
+         return true;
+     }
+     bool requested() const noexcept
+@@ -707,10 +725,6 @@ public:
+     {
+         return pressure_.value && WaitForSingleObject(pressure_.value, 0) == WAIT_OBJECT_0;
+     }
+-    bool requestedLease() const noexcept
+-    {
+-        return lease_.value && WaitForSingleObject(lease_.value, 0) == WAIT_OBJECT_0;
+-    }
+     bool publish(const Frame& f, Batch& batch) noexcept
+     {
+         if (!detail::valid(f) || batch.meshes.size() > f.meshCount || batch.bytes.size() > f.bytes ||
+@@ -730,11 +744,7 @@ public:
+             next = (next+1)%3;
+             if (next==current) return false;
+         }
+-        auto& dstFrame = data->frames[next];
+-        std::memcpy(&dstFrame,&f,offsetof(Frame,poses)+f.count*sizeof(Pose));
+-        std::memcpy(dstFrame.bones,f.bones,f.boneCount*sizeof(Bone));
+-        std::memcpy(dstFrame.morphs,f.morphs,f.morphCount*sizeof(Morph));
+-        std::memcpy(dstFrame.positions,f.positions,f.positionCount*sizeof(Vec3));
++        copyFrame(data->frames[next],f);
+         ReleaseMutex(pins_[next].value);
+         const DWORD result = WaitForSingleObject(gate_.value, 0);
+         if (result != WAIT_OBJECT_0 && result != WAIT_ABANDONED) return false;
+@@ -795,7 +805,7 @@ private:
+         return true;
+     }
+     ULONGLONG retryAfter_{};
+-    detail::Handle event_, lease_, ready_, gate_, mapping_, pressure_;
++    detail::Handle event_, ready_, gate_, mapping_, pressure_;
+     detail::Handle pins_[3];
+     detail::View view_{nullptr, 0};
+ };
+@@ -818,21 +828,11 @@ public:
+         if (!event_.value) event_.value = OpenEventW(EVENT_MODIFY_STATE, FALSE, names_.request);
+         if (event_.value) SetEvent(event_.value);
+     }
+-    // Keep the CPU partition while the viewer is presenting a menu or panel.
+-    // This never requests a pose, a scene walk or a shared mesh mapping.
+-    void heartbeat() noexcept
+-    {
+-        if (!lease_.value) lease_.value = OpenEventW(EVENT_MODIFY_STATE, FALSE, names_.lease);
+-        if (lease_.value) SetEvent(lease_.value);
+-    }
+-    // Resume and shutdown both signal wake. Keep the shorter retry until
+-    // the lease opens or if this viewer has no working wake event.
++    // Resume and shutdown signal wake. No CPU-affinity heartbeat or
++    // extra scene requests while the embedded renderer is suspended.
+     void waitIdle(HANDLE wake) noexcept
+     {
+-        heartbeat();
+-        constexpr DWORD retryMs = 16;
+-        if (!wake || WaitForSingleObject(wake, lease_.value ? idleHeartbeatMs : retryMs) == WAIT_FAILED)
+-            Sleep(retryMs);
++        if (!wake || WaitForSingleObject(wake,200)==WAIT_FAILED) Sleep(16);
+     }
+     template<class Receive>
+     bool poll(Frame& frame, Receive&& receive)
+@@ -910,6 +910,7 @@ public:
+                 std::isfinite(p.scale) && detail::finite(p.translation) &&
+                 detail::unit(p.rows[0]) && detail::unit(p.rows[1]) && detail::unit(p.rows[2])) {
+                 frame.poseRefs[frame.count] = next.poseRefs[i];
++                frame.drawInputs[frame.count] = next.drawInputs[i];
+                 frame.poses[frame.count++] = p;
+             } else
+                 ++frame.skipped;
+@@ -957,7 +958,7 @@ private:
+         if (pin!=WAIT_OBJECT_0 && pin!=WAIT_ABANDONED) return false;
+         const detail::Unlock held{pins_[current].value};
+         auto& f = *scratch_;
+-        std::memcpy(&f, &src, offsetof(Frame, poses));
++        std::memcpy(&f, &src, offsetof(Frame, poseRefs));
+         if (!detail::valid(f)) return false;
+         const auto now = GetTickCount64();
+         if (f.capturedMs > now || now - f.capturedMs > 250) return false;
+@@ -990,10 +991,7 @@ private:
+             if (resume != mutable_.size()) cursor_ = resume;
+         }
+         unlock.release();
+-        std::memcpy(f.poses,src.poses,f.count*sizeof(Pose));
+-        std::memcpy(f.bones,src.bones,f.boneCount*sizeof(Bone));
+-        std::memcpy(f.morphs,src.morphs,f.morphCount*sizeof(Morph));
+-        std::memcpy(f.positions,src.positions,f.positionCount*sizeof(Vec3));
++        copyPayload(f,src);
+         for (uint32_t i=0;i<f.boneCount;++i)
+             for (const auto& row : f.bones[i].m)
+                 for (auto value : row) if (!std::isfinite(value)) return false;
+@@ -1101,7 +1099,7 @@ private:
+         return true;
+     }
+     detail::Names names_;
+-    detail::Handle event_, lease_, ready_, gate_, mapping_;
++    detail::Handle event_, ready_, gate_, mapping_;
+     detail::Handle pins_[3];
+     detail::View view_{nullptr, 0};
+     std::unique_ptr<Frame> scratch_ = std::make_unique<Frame>();
+diff --git a/src/LiveWorld.cpp b/src/LiveWorld.cpp
+index 70ca7cb..b9c7445 100644
+--- a/src/LiveWorld.cpp
++++ b/src/LiveWorld.cpp
+@@ -26,6 +26,19 @@ namespace {
+ using live::units;
+ using live::relative;
+ 
++double handoffMs(uint64_t start) noexcept
++{
++    static const auto ticksPerSecond=[] {
++        LARGE_INTEGER frequency{};
++        QueryPerformanceFrequency(&frequency);
++        return double(frequency.QuadPart);
++    }();
++    LARGE_INTEGER end{};
++    QueryPerformanceCounter(&end);
++    const auto now=static_cast<uint64_t>(end.QuadPart);
++    return start && start<=now && ticksPerSecond>0 ? (now-start)*1000.0/ticksPerSecond : 0.;
++}
++
+ XMFLOAT3X4 transform(const native::Pose& pose, native::Vec3 origin)
+ {
+     if (pose.boneCount) return {1,0,0,0, 0,1,0,0, 0,0,1,0};
+@@ -68,12 +81,8 @@ LiveWorld::LiveWorld(DWORD pid, bool captureOnly) : pid_(pid),
+     scene_.dataRoot = path.parent_path() / "Data";
+ #endif
+     scene_.textureHost = pid_;
+-    // Keep host validation and process lifetime monitoring. Avoid even
+-    // idle lease signals, asset discovery and affinity changes in isolation.
++    // Capture-only mode keeps host validation and lifetime monitoring.
+     if (captureOnly) return;
+-#ifndef SDX_TEST_CAPTURE
+-    cpu::assignRenderer();
+-#endif
+     bridge_ = std::jthread([this](std::stop_token stop) {
+         try { receive(stop); }
+         catch (...) {
+@@ -96,20 +105,21 @@ void LiveWorld::restoreViewport() noexcept
+ }
+ 
+ // Only a visible, completed source Present can renew the compatibility pass.
+-void LiveWorld::presented(Display display) noexcept
++void LiveWorld::presented(Display display, std::span<const uint8_t> visible) noexcept
+ {
+     static const bool lightweight = [] {
+         wchar_t value[2]{};
+         return !(GetEnvironmentVariableW(L"SDX_LIGHT_HOST",value,2)==1 && value[0]==L'0');
+     }();
+-    if (!native_ || !lightweight || GetTickCount64()-lastNativeMs_>200) {
++    if (!native_ || !lightweight || GetTickCount64()-lastNativeMs_>180 ||
++        std::none_of(visible.begin(),visible.end(),[](uint8_t v) { return v!=0; })) {
+         restoreViewport();
+         return;
+     }
+     const auto w = display.internal(display.width), h = display.internal(display.height);
+-    const double scale = std::min(1.,std::max({320./w,180./h,std::min(640./w,360./h)}));
++    const double scale = std::min(1.,std::max(320./w,180./h));
+     viewport_.publish(pid_,std::max(320u,uint32_t(std::round(w*scale))),
+-                           std::max(180u,uint32_t(std::round(h*scale))));
++                           std::max(180u,uint32_t(std::round(h*scale))),receipts_,visible);
+     scaling_ = true;
+ }
+ 
+@@ -234,6 +244,7 @@ void LiveWorld::receive(std::stop_token stop)
+         if (inspect) lastRead = now;
+         else reader.request();
+         const bool received = inspect && reader.poll(*next, append);
++        if (received) SDX_PLOT("Sidecar to decoded snapshot (ms)",handoffMs(next->handoffQpc));
+         SDX_PLOT("Worker read state",!inspect ? 0 : (received ? 2 : 1));
+         if (received) {
+             {
+@@ -398,13 +409,14 @@ void LiveWorld::acquire(OverlayStats& stats)
+     stats.rejected = frame.rejected;
+     stats.playerParts = frame.playerParts;
+     stats.playerSkipped = frame.playerSkipped;
+-    stats.poseAgeMs = double(GetTickCount64()-frame.capturedMs);
++    stats.handoffMs = handoffMs(frame.handoffQpc);
+     std::copy_n(frame.subcells, stats.subcells.size(), stats.subcells.begin());
+ }
+ 
+ void LiveWorld::place(const Camera& camera, Display display, bool& cut, OverlayStats& stats)
+ {
+     SDX_ZONE("Resolve live placements");
++    receipts_.clear();
+     const auto& f = *sample_;
+     SDX_PLOT("Observer pose age ms",GetTickCount64()-f.capturedMs);
+     SDX_PLOT("Applied source sequence",f.sequence);
+@@ -601,10 +613,17 @@ void LiveWorld::place(const Camera& camera, Display display, bool& cut, OverlayS
+                              scene_.lighting.atmosphere.wind,frame.eyeTime.w,f.player,f.capturedMs);
+         if (particleTypes_[index]!=live::ParticleSource::None)
+             particleSources_.emit(scene_,particleTypes_[index],pose,mesh,world);
++        const auto& input = f.drawInputs[i];
++        if (input.ticket && !mesh.rasterOnly) {
++            const bool opaque = (input.coverage & (native::drawColor | native::drawAlpha))==native::drawColor;
++            receipts_.push_back({input.ticket,index,input.technique,input.flags,opaque,
++                                 (input.coverage & native::drawShadow)!=0});
++        }
+         instances.push_back({index,world,material,true,pose.id,
+                              static_cast<uint32_t>(scene_.bones.size()),pose.boneCount,pose.sortDepth,
+                              {pose.uvTransform[0],pose.uvTransform[1],pose.uvTransform[2],pose.uvTransform[3]},
+-                             f.poseRefs[i],f.viewModelOwner && f.poseRefs[i]==f.viewModelOwner});
++                             f.poseRefs[i],f.viewModelOwner && f.poseRefs[i]==f.viewModelOwner,
++                             (input.coverage & native::drawShadow)!=0});
+         for (uint32_t b = 0; b < pose.boneCount; ++b)
+             scene_.bones.push_back(transform(f.bones[pose.firstBone + b], origin_));
+         stats.triangles += static_cast<unsigned>(scene_.meshes[index].indices.size() / 3);
+diff --git a/src/LiveWorld.h b/src/LiveWorld.h
+index 536cf55..737a1ec 100644
+--- a/src/LiveWorld.h
++++ b/src/LiveWorld.h
+@@ -40,7 +40,7 @@ public:
+     unsigned gameCpus() const noexcept;
+     enum class Input { Capture, Native, Waiting };
+     Input update(const Camera& camera, Display display, bool gameplay, bool& cut, OverlayStats& stats);
+-    void presented(Display display) noexcept;
++    void presented(Display display, std::span<const uint8_t> visible) noexcept;
+     const SourceCadence& cadence() const noexcept { return cadence_; }
+     const Scene& scene() const noexcept { return scene_; }
+ private:
+@@ -65,6 +65,7 @@ private:
+     DWORD pid_;
+     observation::detail::Handle process_;
+     host::Viewport viewport_;
++    std::vector<host::DrawReceipt> receipts_;
+     observation::detail::Handle ready_{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
+     observation::detail::Handle wake_{CreateEventW(nullptr,FALSE,FALSE,nullptr)};
+     Scene scene_;

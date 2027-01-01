@@ -1,0 +1,1334 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6791f4e..68d2740 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -44,7 +44,7 @@ function(configure_display target)
+     set_target_properties(${target} PROPERTIES
+         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin/$<CONFIG>")
+ endfunction()
+-add_executable(SkyrimDX12 WIN32 src/Main.cpp src/GameCapture.cpp ${display_sources}
++add_library(SkyrimDX12 SHARED src/Module.h src/MenuBridge.h src/MenuBridge.cpp src/Main.cpp src/GameCapture.cpp ${display_sources}
+     src/ObservedScene.h src/ObservedScene.cpp shared/Observation.h
+     src/LiveWorld.cpp src/LiveWorld.h src/LiveLighting.h src/MorphNormals.h src/SkinProfiles.h
+     src/BaselineMaterials.h src/BaselineEffects.h src/SkinSweat.h src/BridgeWait.h src/Profiling.h
+@@ -58,6 +58,7 @@ target_link_libraries(SkyrimDX12 PRIVATE gdiplus gdi32 ole32)
+ target_include_directories(SkyrimDX12 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/launcher")
+ set_source_files_properties(src/Overlay.rc PROPERTIES OBJECT_DEPENDS
+     "${CMAKE_CURRENT_SOURCE_DIR}/launcher/red-moon.png;${CMAKE_CURRENT_SOURCE_DIR}/launcher/dragon.ico")
++set_target_properties(SkyrimDX12 PROPERTIES OUTPUT_NAME "OpenShadersNative" PREFIX "")
+ configure_display(SkyrimDX12)
+ configure_dxr(SkyrimDX12)
+ configure_fsr(SkyrimDX12)
+@@ -124,6 +125,7 @@ if(SDX_DXR_PREVIEW)
+ endif()
+ compile_program(FullscreenVS vs_6_5)
+ compile_program(DepthPS ps_6_5)
++compile_program(NativeCompositePS ps_6_5)
+ compile_program(EffectVS vs_6_5 -D SDX_CLUSTERED=1)
+ compile_program(EffectPS ps_6_5)
+ compile_program(MeshEffectVS vs_6_5)
+@@ -142,78 +144,3 @@ compile_program(FlowCS cs_6_5)
+ compile_program(GuidesCS cs_6_5)
+ add_custom_target(NativeShaders DEPENDS ${programs})
+ add_dependencies(SkyrimDX12 NativeShaders)
+-
+-option(SDX_TESTS "Build isolated display tests" OFF)
+-if(SDX_TESTS)
+-    enable_testing()
+-    add_executable(CaptureTest tests/CaptureTest.cpp src/LiveWorld.cpp ${display_sources})
+-    configure_display(CaptureTest)
+-    configure_dxr(CaptureTest)
+-    configure_fsr(CaptureTest)
+-    if(SDX_TRACY)
+-        enable_tracy(CaptureTest)
+-    endif()
+-    target_include_directories(CaptureTest PRIVATE src)
+-    target_compile_definitions(CaptureTest PRIVATE SDX_TEST_CAPTURE)
+-    add_dependencies(CaptureTest NativeShaders)
+-    add_test(NAME CaptureTest COMMAND CaptureTest)
+-    add_test(NAME LiveProviders COMMAND CaptureTest --providers)
+-    add_test(NAME LiveCellTransition COMMAND CaptureTest --bridge-cell)
+-    add_test(NAME TranslucentLighting COMMAND CaptureTest --translucent)
+-    set_tests_properties(CaptureTest LiveProviders LiveCellTransition TranslucentLighting PROPERTIES RESOURCE_LOCK viewer_gpu)
+-    set_tests_properties(LiveCellTransition PROPERTIES TIMEOUT 120)
+-    add_executable(StabilityChecks tests/StabilityChecks.cpp)
+-    configure_display(StabilityChecks)
+-    target_include_directories(StabilityChecks PRIVATE src)
+-    add_test(NAME StabilityChecks COMMAND StabilityChecks)
+-    if(SDX_DXR_PREVIEW)
+-        foreach(test IN ITEMS PartitionedTlasChecks ClusterChecks)
+-            add_executable(${test} tests/${test}.cpp)
+-            configure_display(${test})
+-            target_link_libraries(${test} PRIVATE DxrPreview)
+-            add_test(NAME ${test} COMMAND ${test})
+-        endforeach()
+-    endif()
+-    add_executable(MaterialChecks tests/MaterialChecks.cpp src/MaterialTextures.cpp)
+-    configure_display(MaterialChecks)
+-    target_include_directories(MaterialChecks PRIVATE src)
+-    add_test(NAME MaterialChecks COMMAND MaterialChecks)
+-    add_executable(ObservationChecks tests/ObservationChecks.cpp src/ObservedScene.cpp
+-        src/PreviewMesh.cpp src/Scene.cpp)
+-    configure_display(ObservationChecks)
+-    target_include_directories(ObservationChecks PRIVATE src)
+-    add_test(NAME ObservationChecks COMMAND ObservationChecks)
+-    add_executable(DiscoveryChecks tests/discovery/DiscoveryChecks.cpp)
+-    configure_display(DiscoveryChecks)
+-    target_include_directories(DiscoveryChecks PRIVATE tests/discovery)
+-    add_test(NAME DiscoveryChecks COMMAND DiscoveryChecks)
+-    add_executable(PanelInputChecks tests/PanelInputChecks.cpp shared/PanelInput.h)
+-    configure_display(PanelInputChecks)
+-    add_test(NAME PanelInputChecks COMMAND PanelInputChecks)
+-    add_executable(OverlayChecks tests/OverlayChecks.cpp src/Overlay.cpp src/Overlay.rc src/GraphicsProfile.cpp)
+-    configure_display(OverlayChecks)
+-    target_include_directories(OverlayChecks PRIVATE src launcher)
+-    target_link_libraries(OverlayChecks PRIVATE gdiplus gdi32 ole32)
+-    target_compile_definitions(OverlayChecks PRIVATE SDX_TEST_OVERLAY)
+-    if(fsr_enabled)
+-        target_compile_definitions(OverlayChecks PRIVATE SDX_HAS_FSR=1)
+-    endif()
+-    add_test(NAME OverlayChecks COMMAND OverlayChecks)
+-    find_package(Python3 3.11 COMPONENTS Interpreter REQUIRED)
+-    add_test(NAME LiveDisplay COMMAND "${Python3_EXECUTABLE}" -E -s -B
+-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/live_display.py" "$<TARGET_FILE:SkyrimDX12>")
+-    add_test(NAME CellPipeline COMMAND "${Python3_EXECUTABLE}" -E -s -B
+-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/cell_pipeline.py" "$<TARGET_FILE:SkyrimDX12>")
+-    add_test(NAME QuickCellPipeline COMMAND "${Python3_EXECUTABLE}" -E -s -B
+-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/cell_pipeline.py" "$<TARGET_FILE:SkyrimDX12>" --quick)
+-    add_test(NAME Launcher COMMAND "${Python3_EXECUTABLE}" -E -s -B -m unittest
+-        discover -s "${CMAKE_CURRENT_SOURCE_DIR}/launcher" -v)
+-    add_test(NAME AssetTools COMMAND "${Python3_EXECUTABLE}" -E -s -B -m unittest
+-        discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -v)
+-endif()
+-
+-install(TARGETS SkyrimDX12 RUNTIME DESTINATION .)
+-install(FILES ${programs} DESTINATION shaders)
+-install(FILES LICENSE README.md FSR.md DXR.md PARITY.md MATERIALS.md ATMOSPHERE.md POST.md
+-    DESIGN.md CHECKS.md SOURCES.md DESTINATION .)
+-
+diff --git a/shared/CpuPartition.h b/shared/CpuPartition.h
+index 080a88b..1418df6 100644
+--- a/shared/CpuPartition.h
++++ b/shared/CpuPartition.h
+@@ -5,74 +5,9 @@
+ #include <cstdint>
+ 
+ namespace sdx::cpu {
+-// Preserve the launcher's or user's scheduling policy by default. Both
+-// processes read the same explicit opt-in once at startup.
+-inline bool optIn() noexcept
+-{
+-    wchar_t setting[2]{};
+-    return GetEnvironmentVariableW(L"SDX_CPU_PARTITION", setting, 2) == 1 && setting[0] == L'1';
+-}
+-
+-struct Masks {
+-    DWORD_PTR game{}, renderer{};
+-};
+-
+-// Only consider processors already available to this process. Keep adjacent
+-// SMT siblings together on the common single-group desktops.
+-constexpr Masks split(DWORD_PTR allowed) noexcept
+-{
+-    DWORD_PTR game{};
+-    const auto count = std::popcount(allowed);
+-    if (!count) return {};
+-    for (int i = 0; i < (count < 4 ? 1 : count / 4); ++i) {
+-        const auto bit = allowed & (~allowed + 1);
+-        game |= bit;
+-        allowed ^= bit;
+-    }
+-    return {game, allowed ? allowed : game};
+-}
+-
+ inline DWORD_PTR currentMask(HANDLE process = GetCurrentProcess()) noexcept
+ {
+     DWORD_PTR allowed{}, system{};
+     return GetProcessAffinityMask(process, &allowed, &system) ? allowed : 0;
+ }
+-
+-// A bridge may be installed without the viewer. Own the constraint only
+-// during a live Maximum Edge lease. Never change another process's affinity,
+-// expand a pre-existing mask, or overwrite a later external change.
+-class Partition {
+-public:
+-    Partition() = default;
+-    Partition(const Partition&) = delete;
+-    Partition& operator=(const Partition&) = delete;
+-    ~Partition() { update(false); }
+-
+-    void update(bool requested) noexcept
+-    {
+-        if (requested == active_) return;
+-        const auto process = GetCurrentProcess();
+-        if (requested) {
+-            original_ = currentMask();
+-            applied_ = split(original_).game;
+-            if (!applied_ || !SetProcessAffinityMask(process, applied_)) return;
+-        } else if (currentMask() == applied_ && !SetProcessAffinityMask(process, original_)) {
+-            return;
+-        }
+-        active_ = requested;
+-    }
+-
+-private:
+-    DWORD_PTR original_{}, applied_{};
+-    bool active_{};
+-};
+-
+-// All asynchronous bridge work, including vertex decoding and texture I/O,
+-// is hosted by the DX12 process. The in-game callback only snapshots values.
+-inline void assignRenderer() noexcept
+-{
+-    if (!optIn()) return;
+-    const auto mask = split(currentMask()).renderer;
+-    if (mask) SetProcessAffinityMask(GetCurrentProcess(), mask);
+-}
+ } // namespace sdx::cpu
+diff --git a/src/FsrRuntime.cpp b/src/FsrRuntime.cpp
+index deeaff6..3ed280b 100644
+--- a/src/FsrRuntime.cpp
++++ b/src/FsrRuntime.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
++#include "Module.h"
+ #include "FsrRuntime.h"
+ #include "Profiling.h"
+ 
+@@ -76,15 +77,11 @@ struct FsrRuntime::Impl {
+ 
+     bool load(bool generation)
+     {
+-        std::wstring path(32768, L'\0');
+-        const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+-        if (!length || length >= path.size()) return fail("Cannot locate the viewer for FSR");
+-        path.resize(length);
+-        const fs::path directory = fs::path(path).parent_path() / L"FidelityFX";
++        const auto directory = sdx::moduleDirectory() / L"FidelityFX";
+         const auto attributes = GetFileAttributesW(directory.c_str());
+         if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+             (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+-            return fail("FSR needs a local FidelityFX directory beside SkyrimDX12.exe");
++            return fail("FSR needs a local FidelityFX directory beside OpenShadersNative.dll");
+ 
+         // Preload the selected local providers before asking the loader to
+         // discover versions. Keep the process-wide DLL search path untouched.
+diff --git a/src/GiDenoiser.cpp b/src/GiDenoiser.cpp
+index 269e9d1..60bc835 100644
+--- a/src/GiDenoiser.cpp
++++ b/src/GiDenoiser.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
++#include "Module.h"
+ #include "GiDenoiser.h"
+ 
+ #if defined(SDX_HAS_FSR_RR) && SDX_HAS_FSR_RR
+@@ -39,11 +40,7 @@ HMODULE openProvider()
+ {
+     // The pinned denoiser exports the FFX API directly. Keep its ownership
+     // independent of the upscaler and frame generation loader's lifetime.
+-    std::wstring path(32768, L'\0');
+-    const DWORD n = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+-    if (!n || n >= path.size()) return nullptr;
+-    path.resize(n);
+-    auto dir = std::filesystem::path(path).parent_path() / L"FidelityFX";
++    const auto dir = sdx::moduleDirectory() / L"FidelityFX";
+     auto dll = dir / L"amd_fidelityfx_denoiser_dx12.dll";
+     const DWORD folder = GetFileAttributesW(dir.c_str()), file = GetFileAttributesW(dll.c_str());
+     if (!(folder & FILE_ATTRIBUTE_DIRECTORY) || (folder & FILE_ATTRIBUTE_REPARSE_POINT) ||
+diff --git a/src/GpuSafety.h b/src/GpuSafety.h
+index 7e6d97d..bc5aabf 100644
+--- a/src/GpuSafety.h
++++ b/src/GpuSafety.h
+@@ -9,7 +9,7 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <cwchar>
+-#include <intrin.h>
++#include "Module.h"
+ #include <stop_token>
+ #include <thread>
+ 
+@@ -30,17 +30,6 @@ constexpr bool expired(ULONGLONG startMs, ULONGLONG nowMs) noexcept
+     return nowMs >= startMs && nowMs - startMs >= watchTimeoutMs;
+ }
+ 
+-// Configure DRED before creating a device. No dependency on the debug layer.
+-inline void enableDred() noexcept
+-{
+-    ID3D12DeviceRemovedExtendedDataSettings* settings{};
+-    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&settings)))) {
+-        settings->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+-        settings->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+-        settings->Release();
+-    }
+-}
+-
+ namespace detail {
+ // Keep the fault path independent of the renderer, overlay and launcher.
+ // Write each record before querying the driver for additional information.
+@@ -82,15 +71,6 @@ inline void log(const char* format, ...) noexcept
+     CloseHandle(file);
+ }
+ 
+-// No unwinding after the GPU loses the signal that protects descriptors,
+-// command allocators, upload buffers or shared capture textures. Only the
+-// viewer exits. In particular, never open a process handle to Skyrim here.
+-[[noreturn]] inline void stop() noexcept
+-{
+-    TerminateProcess(GetCurrentProcess(),124);
+-    __fastfail(FAST_FAIL_FATAL_APP_EXIT);
+-}
+-
+ inline ULONGLONG awakeMs() noexcept
+ {
+     ULONGLONG ticks{};
+@@ -113,7 +93,9 @@ class Watch {
+     static void monitor(std::stop_token stop) noexcept
+     {
+         while (!stop.stop_requested()) {
+-            Sleep(200);
++            Sleep(100);
++            if (retired.load()) return;
++            hideStalledImage();
+             AcquireSRWLockShared(&lock_);
+             const auto now = detail::awakeMs();
+             for (auto* item = active_; item; item = item->next_) {
+@@ -124,7 +106,8 @@ class Watch {
+                 std::memcpy(name,item->label_,sizeof(name));
+                 ReleaseSRWLockShared(&lock_);
+                 detail::log("watchdog stage=%s blocked_tid=%lu elapsed_ms=%llu",name,owner,elapsed);
+-                detail::stop();
++                retireRenderer();
++                return;
+             }
+             ReleaseSRWLockShared(&lock_);
+         }
+@@ -137,9 +120,10 @@ class Watch {
+     }
+ 
+ public:
++    static std::jthread startMonitor() { return std::jthread(monitor); }
++
+     explicit Watch(const char* label) noexcept
+     {
+-        static std::jthread worker{monitor};
+         mark(label);
+         AcquireSRWLockExclusive(&lock_);
+         // Suspend the enclosing scope while a more specific stage is active.
+@@ -224,25 +208,32 @@ inline void dred(ID3D12Device* device) noexcept
+ }
+ 
+ [[noreturn]] inline void fatal(ID3D12Device* device, HRESULT result, const char* stage,
+-                               UINT64 requested = 0, UINT64 completed = 0) noexcept
++                               UINT64 requested = 0, UINT64 completed = 0)
+ {
++    retireRenderer();
+     Watch watch("GPU fault diagnostics");
+     log("fatal stage=%s hr=0x%08X requested=%llu completed=%llu",stage,UINT(result),requested,completed);
+     const HRESULT reason = device->GetDeviceRemovedReason();
+     log("device_removed_reason=0x%08X",UINT(reason));
+     if (FAILED(reason)) dred(device);
+-    stop();
++    throw std::runtime_error(stage);
+ }
+ } // namespace detail
+ 
+ // A failed queue handoff leaves outstanding work with no retirement proof.
+-inline void submitted(ID3D12Device* device, HRESULT result, const char* stage) noexcept
++inline void submitted(ID3D12Device* device, HRESULT result, const char* stage)
+ {
+-    if (FAILED(result)) detail::fatal(device,result,stage);
++    if (SUCCEEDED(result)) return;
++    retireRenderer();
++    detail::log("failed queue handoff stage=%s hr=0x%08X",stage,UINT(result));
++    // There may already be untracked work on the queue. Quarantine its
++    // resources on this private worker until removal proves it safe to unwind.
++    while (SUCCEEDED(device->GetDeviceRemovedReason())) Sleep(250);
++    detail::fatal(device,result,stage);
+ }
+ 
+ // Check Present before the next Signal can obscure the original failure.
+-inline void presented(ID3D12Device* device, HRESULT result) noexcept
++inline void presented(ID3D12Device* device, HRESULT result)
+ {
+     if (SUCCEEDED(result)) return;
+     if (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET ||
+@@ -255,23 +246,26 @@ inline void presented(ID3D12Device* device, HRESULT result) noexcept
+ 
+ // Each concurrent caller owns its event. On Windows 10+ this relative
+ // timeout excludes low-power states. Recheck at the timeout boundary.
+-inline void wait(ID3D12Device* device, ID3D12Fence* fence, UINT64 value, const char* stage) noexcept
++inline void wait(ID3D12Device* device, ID3D12Fence* fence, UINT64 value, const char* stage)
+ {
+     auto completed = fence->GetCompletedValue();
+     if (progress(completed,value) == Progress::Completed) return;
+     if (completed == UINT64_MAX) detail::fatal(device,DXGI_ERROR_DEVICE_REMOVED,stage,value,completed);
+     Watch watch(stage);
++    const auto start = detail::awakeMs();
+     HANDLE event = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+-    if (!event) detail::fatal(device,HRESULT_FROM_WIN32(GetLastError()),stage,value,completed);
+-    const auto hr = fence->SetEventOnCompletion(value,event);
+-    if (FAILED(hr)) detail::fatal(device,hr,stage,value,completed);
+-    const auto result = WaitForSingleObject(event,fenceTimeoutMs);
+-    if (result == WAIT_FAILED) detail::fatal(device,HRESULT_FROM_WIN32(GetLastError()),stage,value,completed);
+-    completed = fence->GetCompletedValue();
++    if (event && SUCCEEDED(fence->SetEventOnCompletion(value,event)))
++        WaitForSingleObject(event,fenceTimeoutMs);
++    bool reported = false;
++    while ((completed=fence->GetCompletedValue()) < value) {
++        if (!reported && detail::awakeMs()-start >= fenceTimeoutMs) {
++            retireRenderer();
++            detail::log("retiring renderer on delayed fence stage=%s value=%llu",stage,value);
++            reported = true;
++        }
++        Sleep(10);
++    }
++    if (event) CloseHandle(event);
+     if (completed == UINT64_MAX) detail::fatal(device,DXGI_ERROR_DEVICE_REMOVED,stage,value,completed);
+-    if (completed < value)
+-        detail::fatal(device,result == WAIT_TIMEOUT ? HRESULT_FROM_WIN32(ERROR_TIMEOUT) : E_FAIL,
+-                      stage,value,completed);
+-    CloseHandle(event);
+ }
+ } // namespace sdx::gpuSafety
+diff --git a/src/Main.cpp b/src/Main.cpp
+index aeb08c5..87445bc 100644
+--- a/src/Main.cpp
++++ b/src/Main.cpp
+@@ -5,51 +5,36 @@
+ #include "GraphicsProfile.h"
+ #include "Scene.h"
+ #include "IlluminationSeed.h"
+-#include "ObservedScene.h"
++#include "Module.h"
++#include "MenuBridge.h"
++#include "GpuSafety.h"
++#include "MaterialTextures.h"
++#include "NativeRuntime.h"
++#include "NativeBundle.h"
++#include <bit>
+ #include "LiveWorld.h"
+ #include "../shared/CpuPartition.h"
+-#include <shellapi.h>
+-#include <windowsx.h>
+ #include <algorithm>
+ #include <chrono>
+ #include <cmath>
+ #include <cwchar>
+ #include <format>
+ #include <memory>
+-#include <set>
+ #include <stdexcept>
+ #include <string>
+-#include <string_view>
+ #include <utility>
+ 
+-extern "C" {
+-__declspec(dllexport) extern constexpr auto SkyrimDX12LiveLayout = sdx::native::liveLayout;
+-}
+-
+ namespace {
+-constexpr wchar_t windowClass[] = L"SkyrimDX12.SceneViewer";
++constexpr wchar_t windowClass[] = L"OpenShaders.Native.Output";
+ 
+ struct Input {
+     sdx::Camera camera;
+     sdx::Display display;
+     bool configure = false;
+-    bool overlay = false;
+-    bool paused = false;
+-    bool observer = false;
+-    bool reload = false;
+     bool screenshot = false;
+     bool timings = false;
+-    bool reset = false;
+-    bool looking = false;
+-    POINT anchor{};
+ };
+ 
+-void rotate(sdx::Camera& c, float dx, float dy)
+-{
+-    c.yaw = std::remainder(c.yaw + dx, 6.2831853f);
+-    c.pitch = std::clamp(c.pitch + dy,-1.52f,1.52f);
+-}
+-
+ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l)
+ {
+     if (msg == WM_NCCREATE) {
+@@ -58,7 +43,6 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l)
+     }
+     auto* input = reinterpret_cast<Input*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+     if (!input) return DefWindowProcW(window,msg,w,l);
+-    auto& c = input->camera;
+     switch (msg) {
+     case sdx::configureDisplay: {
+         const auto next = sdx::Display::unpack(w, l);
+@@ -67,250 +51,15 @@ LRESULT CALLBACK procedure(HWND window, UINT msg, WPARAM w, LPARAM l)
+         input->configure = true;
+         return 1;
+     }
+-    case WM_NCHITTEST:
+-        if (input->overlay) return HTTRANSPARENT;
+-        return DefWindowProcW(window, msg, w, l);
+-    case WM_MOUSEACTIVATE:
+-        if (input->overlay) return MA_NOACTIVATE;
+-        return DefWindowProcW(window, msg, w, l);
++    case WM_NCHITTEST: return HTTRANSPARENT;
++    case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+     case WM_ERASEBKGND: return 1;
+     case WM_CLOSE: PostQuitMessage(0); return 0;
+     case WM_DESTROY: PostQuitMessage(0); return 0;
+-    case WM_KEYDOWN:
+-        if ((l & (1LL<<30)) != 0) return 0;
+-        if (w >= '0' && w <= (input->observer ? '6' : '7')) c.view = unsigned(w-'0');
+-        switch (w) {
+-        case VK_ESCAPE: PostQuitMessage(0); break;
+-        case VK_SPACE: input->paused = !input->paused; break;
+-        case VK_F5: input->reload = true; break;
+-        case VK_F12:
+-            if (!input->overlay && !input->observer) input->screenshot = true;
+-            break;
+-        case 'G': input->timings = !input->timings; break;
+-        case 'R': c = {}; input->reset = true; break;
+-        case 'B': c.fullBounds = !c.fullBounds; break;
+-        case 'F': c.effects = !c.effects; break;
+-        case 'N': c.snow = !c.snow; break;
+-        case 'T': c.textures = !c.textures; break;
+-        case 'L': c.lodMode = (c.lodMode + 1) % 3; break;
+-        case VK_OEM_PLUS:
+-        case VK_ADD: c.exposure = std::min(16.f,c.exposure*1.12f); break;
+-        case VK_OEM_MINUS:
+-        case VK_SUBTRACT: c.exposure = std::max(.03f,c.exposure/1.12f); break;
+-        }
+-        return 0;
+-    case WM_RBUTTONDOWN:
+-        input->looking = true;
+-        input->anchor = {GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+-        SetCapture(window);
+-        return 0;
+-    case WM_KILLFOCUS:
+-    case WM_RBUTTONUP:
+-        if (GetCapture()==window) ReleaseCapture();
+-        input->looking = false;
+-        return 0;
+-    case WM_CAPTURECHANGED: input->looking = false; return 0;
+-    case WM_MOUSEMOVE:
+-        if (input->looking) {
+-            POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+-            rotate(c, .004f*(p.x-input->anchor.x), .004f*(input->anchor.y-p.y));
+-            input->anchor=p;
+-        }
+-        return 0;
+     default: return DefWindowProcW(window,msg,w,l);
+     }
+ }
+ 
+-float axis(int positive,int negative)
+-{
+-    return float((GetKeyState(positive)&0x8000)!=0) - float((GetKeyState(negative)&0x8000)!=0);
+-}
+-
+-// A Windows-subsystem process can still inherit pipe handles from the launcher.
+-// Avoid allocating a console or opening modal dialogs during unattended warmup.
+-void reportLine(DWORD stream, std::string_view text) noexcept
+-{
+-    const HANDLE handle = GetStdHandle(stream);
+-    if (!handle || handle == INVALID_HANDLE_VALUE) return;
+-    DWORD written{};
+-    if (WriteFile(handle, text.data(), static_cast<DWORD>(text.size()), &written, nullptr))
+-        WriteFile(handle, "\r\n", 2, &written, nullptr);
+-}
+-
+-int cellKeys(int argc, wchar_t** argv)
+-{
+-    namespace wire = sdx::observation;
+-    if (argc != 3) throw std::invalid_argument("Expected --cell-keys PID");
+-    wchar_t* end{};
+-    const auto value=std::wcstoull(argv[2], &end, 10);
+-    if (!value || value>MAXDWORD || *end) throw std::invalid_argument("Invalid game PID");
+-    const auto pid = static_cast<DWORD>(value);
+-    wire::Subscription session(pid);
+-    wire::Snapshot snapshot{};
+-    if (session.ended()) throw std::runtime_error("Skyrim has closed");
+-    wire::Read status{};
+-    for (unsigned i=0; i<10; ++i) {
+-        status=wire::read(pid,snapshot);
+-        if (status!=wire::Read::Busy) break;
+-        Sleep(5);
+-    }
+-    if (status!=wire::Read::Ready ||
+-        (snapshot.state!=wire::State::Active && snapshot.state!=wire::State::Paused))
+-        throw std::runtime_error("No loaded scene sample. Focus Skyrim and press F10 after loading a save.");
+-    std::set<uint64_t> seen;
+-    for (uint32_t i=0; i<snapshot.count; ++i) {
+-        const auto& ref=snapshot.references[i];
+-        if (ref.kind!=wire::Kind::Fixed && ref.kind!=wire::Kind::Movable) continue;
+-        if (ref.model && ref.radius>0 && ref.scale>0 && seen.insert(ref.model).second)
+-            reportLine(STD_OUTPUT_HANDLE, std::format("{:016x}", ref.model));
+-    }
+-    if (seen.empty()) throw std::runtime_error("No eligible rigid models in the last sample");
+-    return 0;
+-}
+-
+-int warmup(int argc) noexcept
+-{
+-    if (argc != 2) {
+-        reportLine(STD_ERROR_HANDLE, "Use --warmup by itself.");
+-        return 1;
+-    }
+-    try {
+-        if (sdx::Renderer::warmup()) {
+-            reportLine(STD_OUTPUT_HANDLE, "All D3D12 pipelines are ready in the local pipeline library.");
+-            return 0;
+-        }
+-        reportLine(STD_OUTPUT_HANDLE, "All D3D12 pipelines were created. Persistent caching is unavailable.");
+-        return 2;
+-    } catch (const std::exception& e) {
+-        reportLine(STD_ERROR_HANDLE, e.what());
+-    } catch (...) {
+-        reportLine(STD_ERROR_HANDLE, "Unexpected error preparing D3D12 pipelines.");
+-    }
+-    return 1;
+-}
+-
+-sdx::PreviewOptions options(DWORD& observedProcess, DWORD& game, sdx::Display& display,
+-                            std::filesystem::path& bindings, std::filesystem::path& seed,
+-                            bool& captureOnly, int argc, wchar_t** argv)
+-{
+-    sdx::PreviewOptions preview;
+-    auto& maps = preview.maps;
+-    bool materialRequested = false;
+-    bool explicitScale = false, nativeGeneration = false;
+-    bool glowScaleRequested = false;
+-    for (int i=1;i<argc;++i) {
+-        std::wstring_view key=argv[i];
+-        if (key==L"--resolution" || key==L"--max-fps" || key==L"--upscale" || key==L"--frame-gen") {
+-            if (++i==argc) throw std::invalid_argument("Missing display option value");
+-            if (key==L"--resolution") display.resolution(argv[i]);
+-            else if (key==L"--max-fps") display.fps=sdx::Display::number(argv[i]);
+-            else if (key==L"--upscale") {
+-                display.upscale=sdx::Display::number(argv[i]);
+-                explicitScale=true;
+-            }
+-            else display.generate=sdx::Display::number(argv[i]);
+-            continue;
+-        }
+-        if (key==L"--native-fg") {
+-            nativeGeneration=true;
+-            continue;
+-        }
+-        if (key==L"--illumination-settings") {
+-            if (++i==argc || !*argv[i]) throw std::invalid_argument("Missing illumination settings path");
+-            seed=argv[i];
+-            continue;
+-        }
+-        if (key==L"--capture-only") {
+-            captureOnly=true;
+-            continue;
+-        }
+-        if (key==L"--bindings") {
+-            if (++i==argc || !*argv[i]) throw std::invalid_argument("Missing binding directory");
+-            bindings=argv[i];
+-            continue;
+-        }
+-        if (key==L"--observe" || key==L"--game" || key==L"--base-id") {
+-            if (++i==argc) throw std::runtime_error("Missing PID or hexadecimal base FormID");
+-            wchar_t* end{};
+-            const auto value=std::wcstoull(argv[i],&end,key==L"--base-id"?16:10);
+-            if (!value || value>MAXDWORD || *end) throw std::runtime_error("Invalid PID or base FormID");
+-            if (key==L"--observe") observedProcess=static_cast<DWORD>(value);
+-            else if (key==L"--game") game=static_cast<DWORD>(value);
+-            else preview.baseId=static_cast<uint32_t>(value);
+-            continue;
+-        }
+-        if (key==L"--mesh" || key==L"--lod") {
+-            if (++i==argc || !*argv[i]) throw std::runtime_error("Missing .sdxmesh path");
+-            (key==L"--mesh" ? preview.mesh : preview.lod)=argv[i];
+-            continue;
+-        }
+-        if (key==L"--sprite" || key==L"--sprite-grid") {
+-            if (++i==argc || !*argv[i]) throw std::runtime_error("Missing sprite option value");
+-            if (key==L"--sprite") maps.files[5]=argv[i];
+-            else {
+-                wchar_t* end{};
+-                const auto grid=std::wcstol(argv[i], &end, 10);
+-                if (*end || grid<1 || grid>16) throw std::runtime_error("Expected --sprite-grid in [1,16]");
+-                maps.spriteGrid=static_cast<unsigned>(grid);
+-            }
+-            continue;
+-        }
+-        materialRequested = true;
+-        if (key==L"--legacy" || key==L"--complex") {
+-            if (maps.family!=sdx::Family::TruePBR) throw std::runtime_error("Choose just one material family");
+-            maps.family=key==L"--legacy" ? sdx::Family::Legacy : sdx::Family::Complex;
+-            continue;
+-        }
+-        if (++i==argc) throw std::runtime_error("Missing option value");
+-        if (key==L"--base") maps.files[0]=argv[i];
+-        else if (key==L"--normal") maps.files[1]=argv[i];
+-        else if (key==L"--mask") maps.files[2]=argv[i];
+-        else if (key==L"--height") maps.files[3]=argv[i];
+-        else if (key==L"--emissive") maps.files[4]=argv[i];
+-        else if (key==L"--height-scale" || key==L"--cutoff" || key==L"--emission-scale" ||
+-                 key==L"--specular" || key==L"--roughness-scale") {
+-            wchar_t* end{};
+-            const float value=std::wcstof(argv[i], &end);
+-            const float maximum=key==L"--height-scale" ? .1f : key==L"--emission-scale" ? 64.f :
+-                key==L"--roughness-scale" ? 4.f : 1.f;
+-            if (end==argv[i] || *end || !std::isfinite(value) || value<0 || value>maximum)
+-                throw std::runtime_error(std::format("Material option must be in [0,{}]", maximum));
+-            if (key==L"--height-scale") maps.heightScale=value;
+-            else if (key==L"--emission-scale") { maps.emissionScale=value; glowScaleRequested=true; }
+-            else if (key==L"--specular") maps.specular=value;
+-            else if (key==L"--roughness-scale") maps.roughnessScale=value;
+-            else maps.cutoff=value;
+-        } else throw std::runtime_error("Unknown viewer argument. See the options in README.md.");
+-    }
+-    if (game && !explicitScale) {
+-        // Match the launcher's Performance default and any explicit provider.
+-#ifdef SDX_HAS_FSR
+-        display.upscale = display.generate == 1 ? 3u : 7u;
+-#else
+-        display.upscale = 3u;
+-#endif
+-    }
+-    if (game && nativeGeneration) display.generate = display.fsr() ? 2u : 1u;
+-    if (!display.valid()) throw std::invalid_argument(
+-        "Use 640x360 through 7680x4320, 0 or 15-500 FPS. Pair upscale 0-3 with frame-gen 0/1 "
+-        "or FSR upscale 4-7 with frame-gen 0/2.");
+-    if (captureOnly && !game) throw std::invalid_argument("--capture-only requires --game");
+-    if (!bindings.empty() && !observedProcess) throw std::invalid_argument("--bindings requires --observe");
+-    if (game && (observedProcess || !preview.mesh.empty() || !maps.files[5].empty() || materialRequested))
+-        throw std::invalid_argument("--game accepts only display settings");
+-    if (preview.baseId && (!observedProcess || preview.mesh.empty()))
+-        throw std::runtime_error("--base-id requires --observe and a root-local --mesh");
+-    if (observedProcess && (!maps.files[5].empty() ||
+-        ((!preview.mesh.empty() || materialRequested) && !preview.baseId)))
+-        throw std::runtime_error("Observation accepts a mesh and material with --base-id. Sprites need the courtyard.");
+-    if (materialRequested && !maps.enabled()) throw std::runtime_error("Supply --base to enable a texture set");
+-    if (!preview.lod.empty() && preview.mesh.empty()) throw std::runtime_error("--lod requires --mesh");
+-    if (maps.spriteGrid>1 && maps.files[5].empty()) throw std::runtime_error("--sprite-grid requires --sprite");
+-    if (glowScaleRequested && maps.files[4].empty()) throw std::runtime_error("--emission-scale requires --emissive");
+-    if (maps.family==sdx::Family::Complex && maps.files[2].empty()) throw std::runtime_error("--complex requires --mask");
+-    return preview;
+-}
+-
+ // Fit the client to its monitor, preserving the requested swap-chain pixels
+ // even when a large output has to be displayed in a smaller desktop area.
+ void sizeWindow(HWND window, const sdx::Display& display, HWND host, bool showHost = true)
+@@ -333,17 +82,26 @@ void sizeWindow(HWND window, const sdx::Display& display, HWND host, bool showHo
+         throw std::runtime_error("Could not size the presentation window");
+ }
+ 
+-int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
++int render(const OSNative::RuntimeConfig& config)
+ {
+     using Clock=std::chrono::steady_clock;
+     using Result=sdx::Renderer::Result;
+-    DWORD pid=0, game=0;
+-    std::filesystem::path bindings;
++    const DWORD game = GetCurrentProcessId();
++    const auto instance = sdx::rendererModule();
++    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+     Input state;
+-    bool captureOnly=false;
+-    std::filesystem::path seed;
+-    auto preview=options(pid,game,state.display,bindings,seed,captureOnly,argc,argv);
+-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
++    state.display.width = config.width;
++    state.display.height = config.height;
++#if defined(SDX_HAS_FSR) && SDX_HAS_FSR
++    state.display.upscale = 7;
++#else
++    state.display.upscale = 3;
++#endif
++    state.display.generate = config.generation ? (state.display.fsr() ? 2u : 1u) : 0u;
++    if (!state.display.valid()) throw std::invalid_argument("Invalid native output settings");
++    state.camera.post = sdx::livePost;
++    if (config.settings && *config.settings) sdx::seedIllumination(state.camera,config.settings);
++    auto priming = sdx::primeMaterialCatalog(config.dataRoot,config.textureAt);
+     WNDCLASSEXW wc{};
+     wc.cbSize=sizeof(wc);
+     wc.hInstance=instance;
+@@ -351,58 +109,41 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+     wc.lpszClassName=windowClass;
+     if (!RegisterClassExW(&wc)) throw std::runtime_error("Could not register the renderer window");
+-    state.observer=pid!=0;
+-    state.overlay=game!=0;
+-    if (game) {
+-        state.camera.post = sdx::livePost;
+-        // A saved native graphics profile, loaded by the overlay, takes precedence.
+-        if (!seed.empty()) sdx::seedIllumination(state.camera,seed);
+-    }
+-    const DWORD extended = game ? WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW : 0;
+-    HWND window=CreateWindowExW(extended,windowClass,L"SkyrimDX12  |  Preparing pipelines",
+-        game ? WS_POPUP : WS_OVERLAPPEDWINDOW,0,0,640,360,nullptr,nullptr,instance,&state);
++    struct Registration {
++        HINSTANCE module;
++        ~Registration() { UnregisterClassW(windowClass,module); }
++    } registration{instance};
++    constexpr DWORD extended = WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW;
++    HWND window=CreateWindowExW(extended,windowClass,L"Open Shaders  |  Preparing pipelines",
++        WS_POPUP,0,0,640,360,nullptr,nullptr,instance,&state);
+     if (!window) throw std::runtime_error("Could not create the renderer window");
++    sdx::outputWindow.store(window);
+     struct Cleanup {
+         HWND handle;
+-        ~Cleanup() { if (IsWindow(handle)) DestroyWindow(handle); }
+-    } guard{window};
+-    auto display=state.display.forSession(game!=0);
+-    if (!game) {
+-        sizeWindow(window, display, nullptr);
+-        ShowWindow(window, pid && show != SW_HIDE ? SW_SHOWNOACTIVATE : show);
+-    }
+-    std::unique_ptr<sdx::Courtyard> courtyard;
+-    std::unique_ptr<sdx::ObservedScene> observation;
+-    if (pid) observation=std::make_unique<sdx::ObservedScene>(pid,std::move(preview),bindings);
+-    else if (!game) courtyard=std::make_unique<sdx::Courtyard>(std::move(preview));
+-    bool cut=false;
+-    const auto update=[&](float t) -> const sdx::Scene* {
+-        const auto w=display.internal(display.width), h=display.internal(display.height);
+-        if (observation) {
+-            cut=observation->update(state.camera,w,h,std::exchange(state.reset,false));
+-            return &observation->scene();
++        ~Cleanup() {
++            sdx::outputWindow.store(nullptr);
++            if (IsWindow(handle)) DestroyWindow(handle);
+         }
+-        if (!courtyard) return nullptr;
+-        courtyard->update(t,state.camera,w,h);
+-        return &courtyard->scene();
+-    };
+-    std::unique_ptr<sdx::LiveWorld> world;
+-    if (game) world = std::make_unique<sdx::LiveWorld>(game,captureOnly);
+-    sdx::Renderer renderer(window,display,update(0),game);
+-    const auto profileDir = game ? sdx::profile::userDirectory() : std::filesystem::path{};
++    } guard{window};
++    auto display=state.display.forSession(true);
++    bool cut = false;
++    auto world = std::make_unique<sdx::LiveWorld>(game,false);
++    sdx::Renderer renderer(window,display,nullptr,game);
++    const auto profileDir = sdx::profile::userDirectory();
+     sdx::Overlay overlay(window,game,state.display,state.camera,state.configure,state.timings,profileDir);
+-    if (game && !profileDir.empty()) overlay.stats.lut = renderer.loadColorLut(profileDir);
+-    // Never start provider or acceleration warm-up for a capture-only run.
+-    if (world && !captureOnly) renderer.prepareLive(state.camera);
++    struct Release {
++        ~Release() { sdx::retireRenderer(); }
++    } release;
++    if (!profileDir.empty()) overlay.stats.lut = renderer.loadColorLut(profileDir);
++    renderer.prepareLive(state.camera);
+     bool menuOpen = false;
+     auto& stats = overlay.stats;
+     sdx::Pacer pace;
+     using sdx::observation::PlayState;
+-    sdx::observation::GameplayReader session(captureOnly ? 0 : (game ? game : pid));
++    sdx::observation::GameplayReader session(game);
+     PlayState lastState = PlayState::Unknown;
+-    auto last=Clock::now(), report=Clock::time_point{}, lastImage=last;
++    auto report=Clock::time_point{}, lastImage=Clock::now();
+     bool waiting=false, hostFallback=false;
+-    float seconds=0;
+     unsigned frames=0, generated=0, sources=0;
+     sdx::FrameMetrics windowWork;
+     double pairCpu{}, pairWait{}, pairPace{}, pairPresent{};
+@@ -413,19 +154,19 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+     Clock::time_point requestedUntil{}, noticeUntil{}, monitorCheck{};
+     const auto notify = [&](bool saved) {
+         noticeUntil = Clock::now()+std::chrono::seconds(4);
+-        reportLine(saved ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE, saved ?
+-            "Saved a PNG in Pictures/SkyrimDX12." : "Could not save screenshot in Pictures/SkyrimDX12.");
++        OutputDebugStringW(saved ? L"Open Shaders saved a native screenshot.\n" :
++                                   L"Open Shaders could not save a native screenshot.\n");
+     };
+     bool screenshotSaved = false;
+     for (;;) {
++        if (sdx::retired.load()) return 1;
+         MSG msg{};
+         while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+             if (msg.message==WM_QUIT) return 0;
+             TranslateMessage(&msg);
+             DispatchMessageW(&msg);
+         }
+-        if (observation && observation->ended()) return 0;
+-        if (world && world->ended()) return 0;
++        if (world->ended()) return 0;
+         HWND host=overlay.poll(visible);
+         if (screenshot.ready()) {
+             screenshotSaved = !screenshot.finish().empty();
+@@ -439,41 +180,39 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+             frames = generated = 0;
+             lastImage = Clock::now();
+         }
+-        if (game) {
+-            if (visible && (!host || (!menuOpen && Clock::now()-lastImage > std::chrono::seconds(1)))) {
+-                ShowWindow(window, SW_HIDE);
+-                visible=false;
+-                renderer.resetHistory();
+-            }
++        if (visible && (!host || (!menuOpen && Clock::now()-lastImage > std::chrono::milliseconds(180)))) {
++            config.presented(nullptr,nullptr);
++            ShowWindow(window,SW_HIDE);
++            visible=false;
++            renderer.resetHistory();
+         }
+         // A provider or swap-chain rebuild can outlast the input lease.
+         // Keep polling while editing and apply the final choices on close.
+         if (!menuOpen && std::exchange(state.configure,false)) {
+             const bool resized=state.display.width!=display.width || state.display.height!=display.height;
+-            display=state.display.forSession(game!=0);
++            config.presented(nullptr,nullptr);
++            world->suspend();
++            display=state.display.forSession(true);
+             renderer.configure(display);
+-            if (resized && (!game || visible)) {
+-                if (!game && IsZoomed(window)) ShowWindow(window,SW_RESTORE);
+-                sizeWindow(window,display,host);
+-            }
++            if (resized && visible && host) sizeWindow(window,display,host);
+             pace.reset();
+             report={};
+             generated=frames=0;
+         }
+-        if ((!game && IsIconic(window)) || (game && (!host || menuOpen))) {
++        if (!host || menuOpen) {
++            sdx::lastImageTick.store(0);
++            sdx::menu::pause();
++            config.presented(nullptr,nullptr);
+             f12Held = true;
+             state.screenshot = false;
+             requestedUntil = {};
+             // The input panel repaints independently over the last presented
+             // image. Skyrim keeps focus while the bridge consumes input.
+-            if (world) {
+-                world->suspend();
+-                session.poll();
+-            }
++            world->suspend();
++            session.poll();
+             renderer.resetHistory();
+-            MsgWaitForMultipleObjectsEx(0,nullptr,game ? 16 : 250,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+-            last=Clock::now();
+-            if (game) lastImage=last; // Time away from Skyrim is not a capture timeout.
++            MsgWaitForMultipleObjectsEx(0,nullptr,16,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
++            lastImage=Clock::now();
+             report={};
+             generated=frames=0;
+             pace.reset();
+@@ -481,13 +220,13 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+         }
+         // Move the hidden viewer before its first output-format check.
+         // Follow a focused Skyrim window moved to a different display.
+-        if (game && host && Clock::now()>=monitorCheck) {
++        if (host && Clock::now()>=monitorCheck) {
+             monitorCheck = Clock::now()+std::chrono::milliseconds(500);
+             if (MonitorFromWindow(host,MONITOR_DEFAULTTONEAREST)!=MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST))
+                 sizeWindow(window,display,host,false);
+         }
+         const auto phase = session.poll();
+-        if (world && state.camera.showFps) {
++        if (state.camera.showFps) {
+             const auto hostMetrics = session.metrics();
+             stats.skyrimFps = hostMetrics.fps;
+             stats.hostCpu = {hostMetrics.cpu.average,hostMetrics.cpu.peak};
+@@ -496,10 +235,11 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+             stats.captureMs = hostMetrics.captureMs;
+             stats.capturePeakMs = hostMetrics.capturePeakMs;
+         }
+-        const bool gameplay = !captureOnly && phase == PlayState::Gameplay && (!game || host) && !state.paused;
++        const bool gameplay = phase == PlayState::Gameplay;
++        if (!gameplay || state.camera.gameImage || phase!=lastState) config.presented(nullptr,nullptr);
+         // The click-through viewer never captures a key globally. Poll the
+         // chord only while Skyrim owns input and native gameplay is visible.
+-        if (game) {
++        {
+             if (gameplay && visible && !state.camera.gameImage && renderer.native() &&
+                 GetForegroundWindow()==host) {
+                 const bool down = (GetAsyncKeyState(VK_F12)&0x8000)!=0;
+@@ -513,54 +253,36 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+         if (std::exchange(state.screenshot,false) && !screenshot.active())
+             requestedUntil = Clock::now()+std::chrono::seconds(1);
+         if (phase != lastState) {
++            sdx::menu::pause();
+             lastState = phase;
+             renderer.resetHistory();
+             pace.reset();
+             report = {};
+             generated = frames = 0;
+         }
+-        // The native diagnostic scene always owns a valid projection, even while paused.
+-        renderer.setPresentation(gameplay, game && !gameplay);
++        renderer.setPresentation(gameplay,!gameplay);
+         // A live pose can be recorded and submitted while the previous
+         // flip is paced. Apply the limiter only at Present, even without FG.
+-        const bool submitEarly = gameplay && (display.generate || (world && !state.camera.gameImage));
++        const bool submitEarly = gameplay && (display.generate || (!state.camera.gameImage));
+         if (!submitEarly && !pace.ready()) continue;
+-        if (std::exchange(state.reload,false)) {
+-            try { renderer.reloadShaders(); }
+-            catch (const std::exception& e) {
+-                MessageBoxA(window,e.what(),"Keeping previous pipelines",MB_OK|MB_ICONWARNING);
+-            }
+-        }
+         const bool newInput = !renderer.pending();
+         auto& camera=state.camera;
+-        if (newInput && !game) {
+-            const auto now=Clock::now();
+-            const float delta=std::min(.2f,std::chrono::duration<float>(now-last).count());
+-            last=now;
+-            if (!state.paused) seconds+=delta;
+-            if (GetFocus()==window) {
+-                const float speed=delta*((GetKeyState(VK_SHIFT)&0x8000)?6.f:2.4f);
+-                camera.move(axis('D','A')*speed,axis('E','Q')*speed,axis('W','S')*speed);
+-                rotate(camera,delta*axis(VK_RIGHT,VK_LEFT),delta*axis(VK_UP,VK_DOWN));
+-            }
+-            if (state.reset) renderer.resetHistory();
+-            if (!observation) state.reset=false;
+-        }
+-        const bool measureWork = world && camera.showFps && gameplay;
++        const bool measureWork = camera.showFps && gameplay;
+         const auto cpuStart = measureWork ? Clock::now() : Clock::time_point{};
+-        const auto* scene=newInput ? update(seconds) : nullptr;
++        const sdx::Scene* scene=nullptr;
+         bool awaitSample=false;
+-        if (newInput && world) {
++        if (newInput) {
+             const auto input=world->update(camera,display,gameplay,cut,stats);
+             if (input==sdx::LiveWorld::Input::Native) scene=&world->scene();
+             awaitSample=input==sdx::LiveWorld::Input::Waiting;
+         }
++        if (newInput && !scene && !awaitSample) config.presented(nullptr,nullptr);
+         if (std::exchange(cut,false)) renderer.resetHistory();
+         if (requestedUntil != Clock::time_point{} &&
+-            (Clock::now() >= requestedUntil || GetForegroundWindow() != (game ? host : window) ||
+-             (game && newInput && !scene && !awaitSample))) requestedUntil = {};
++            (Clock::now() >= requestedUntil || GetForegroundWindow() != host ||
++             (newInput && !scene && !awaitSample))) requestedUntil = {};
+         auto* shot = requestedUntil != Clock::time_point{} ? &screenshot : nullptr;
+-        const bool periodic = world && scene && (++sources%8u == 0u);
++        const bool periodic = scene && (++sources%8u == 0u);
+         const auto result=awaitSample ? Result::Waiting :
+             renderer.draw(scene,measureWork || state.timings || sdx::profiling() || periodic,submitEarly ? &pace : nullptr,shot);
+         if (shot && result == Result::Source) {
+@@ -571,8 +293,12 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+             }
+         }
+         if (result==Result::Ended) return 0;
+-        if (result==Result::Host) {
+-            if (world) world->suspend();
++        const auto visibleMeshes = renderer.visibleMeshes();
++        const bool missingScene = result==Result::Source && renderer.native() &&
++            std::none_of(visibleMeshes.begin(),visibleMeshes.end(),[](uint8_t v) { return v!=0; });
++        if (result==Result::Host || missingScene) {
++            config.presented(nullptr,nullptr);
++            if (!missingScene) world->suspend();
+             if (visible) ShowWindow(window,SW_HIDE);
+             visible=false;
+             // The input panel belongs to the viewer. An unavailable manual
+@@ -584,7 +310,7 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+                 report={};
+                 frames=generated=0;
+                 hostFallback=true;
+-                SetWindowTextW(window,L"SkyrimDX12  |  Skyrim window  |  Capture unavailable, waiting for native DX12");
++                SetWindowTextW(window,L"Open Shaders  |  Skyrim window  |  Capture unavailable, waiting for native DX12");
+             }
+             MsgWaitForMultipleObjectsEx(0,nullptr,16,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+             continue;
+@@ -594,16 +320,16 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+             if (!waiting && Clock::now()-lastImage > std::chrono::seconds(1)) {
+                 // A stalled capture can also leave the panel hidden without
+                 // a permissions error. Resume scene requests in that case.
+-                if (game) camera.gameImage=false;
++                camera.gameImage=false;
+                 report={};
+                 frames=generated=0;
+                 waiting=true;
+                 stats.work = {};
+                 stats.source = stats.presented = 0;
+-                SetWindowTextW(window,L"SkyrimDX12  |  Waiting for a new frame from focused Skyrim");
++                SetWindowTextW(window,L"Open Shaders  |  Waiting for a new frame from focused Skyrim");
+             }
+             SDX_ZONE("Wait for source");
+-            const auto pose = world && gameplay && !camera.gameImage ? world->poseReady() : nullptr;
++            const auto pose = gameplay && !camera.gameImage ? world->poseReady() : nullptr;
+             MsgWaitForMultipleObjectsEx(pose ? 1u : 0u,pose ? &pose : nullptr,
+                 pose && awaitSample ? 4 : host ? 2 : 32,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+             continue;
+@@ -612,18 +338,32 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+         if (newInput) { SDX_SOURCE(); }
+         SDX_PLOT("Generated",result==Result::Generated);
+         SDX_PLOT("Native gameplay",gameplay && renderer.native());
+-        if (world && visible && gameplay && result==Result::Source && renderer.native() &&
+-            renderer.submission().presented && IsWindowVisible(window) && !IsIconic(window) && GetForegroundWindow()==host)
+-            world->presented(display);
++        if (result==Result::Source) {
++            if (!gameplay && visible && !renderer.native() && renderer.submission().presented &&
++                IsWindowVisible(window) && GetForegroundWindow()==host)
++                sdx::menu::presented(host);
++            if (visible && gameplay && scene && renderer.native() && renderer.submission().presented &&
++                IsWindowVisible(window) && !IsIconic(window) && GetForegroundWindow()==host && !sdx::retired.load()) {
++                world->presented(display,visibleMeshes);
++                config.presented(host,window);
++            } else config.presented(nullptr,nullptr);
++        }
+         // A reset or provider fallback can produce a source without a
+         // midpoint. Give that standalone source its full frame period.
+-        const bool standalone = world && gameplay && newInput && result==Result::Source;
+-        pace.presented(standalone ? sdx::Display::sourceHz : display.limit(gameplay), result==Result::Generated, newInput, world && gameplay,
+-                       world && scene ? &world->cadence() : nullptr);
++        const bool standalone = gameplay && newInput && result==Result::Source;
++        pace.presented(standalone ? sdx::Display::sourceHz : display.limit(gameplay), result==Result::Generated, newInput, gameplay,
++                       scene ? &world->cadence() : nullptr);
+         const auto now=Clock::now();
+         lastImage=now;
++        if (sdx::retired.load()) return 1;
++        sdx::lastImageTick.store(GetTickCount64());
++        if (sdx::hiddenByMonitor.exchange(false)) {
++            BOOL cloak=FALSE;
++            DwmSetWindowAttribute(window,DWMWA_CLOAK,&cloak,sizeof(cloak));
++            renderer.resetHistory();
++        }
+         waiting=false;
+-        if (world) {
++        {
+             if (stats.native != renderer.native()) {
+                 report={};
+                 frames=generated=0;
+@@ -645,7 +385,7 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+             stats.acceleration=renderer.acceleration();
+             if (renderer.timings().valid) stats.gpu=renderer.timings();
+         }
+-        if (game && !visible && host && GetForegroundWindow()==host) {
++        if (!visible && host && GetForegroundWindow()==host && !sdx::retired.load()) {
+             sizeWindow(window,display,host);
+             visible=true;
+         }
+@@ -664,7 +404,7 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+                 pairDraws = 0;
+                 windowWork.rayDispatches.add(pass.rayDispatches);
+                 windowWork.queue.add(stats.queueMs);
+-                windowWork.age.add(stats.poseAgeMs);
++                windowWork.handoff.add(stats.handoffMs);
+                 windowWork.builds.add(pass.refits);
+                 stats.adaptiveMask = pass.adaptiveMask;
+             }
+@@ -705,7 +445,7 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+         if (elapsed>=.5f) {
+             // A fullscreen transition can move Skyrim over our no-activate
+             // popup. Only restore Z order if that specific window covers us.
+-            if (game && visible && host && GetForegroundWindow()==host) {
++            if (visible && host && GetForegroundWindow()==host) {
+                 HWND above=window;
+                 for (int i=0; i<64 && (above=GetWindow(above,GW_HWNDPREV)); ++i) {
+                     if (above!=host) continue;
+@@ -713,39 +453,24 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+                     break;
+                 }
+             }
+-            constexpr const wchar_t* names[] = {L"Lit",L"Albedo",L"Normal",L"Depth",L"Roughness / metal / AO",
+-                                                L"Direct",L"Indirect and reflection",L"Alpha blend"};
+-            constexpr const wchar_t* levels[] = {L"Auto", L"Detail", L"Coarse"};
+-            const auto gpu=renderer.timings();
+-            if (world) {
++            {
+                 stats.work = std::exchange(windowWork,sdx::FrameMetrics{});
+                 stats.presented=frames/elapsed;
+                 stats.source=(frames-generated)/elapsed;
+                 stats.gameCpus=world->gameCpus();
+                 stats.renderCpus=std::popcount(sdx::cpu::currentMask());
+             }
+-            const auto fg = !display.generate || (game && !gameplay) ? L"FG off" : !generated ? L"FG waiting" :
++            const auto fg = !display.generate || (!gameplay) ? L"FG off" : !generated ? L"FG waiting" :
+                             frames > generated*2+1 ? L"FG partial" : L"FG 2x";
+-            auto title = std::format(L"SkyrimDX12  |  {}x{} -> {}x{}  |  {:.1f} fps ({:.1f} source)  |  {}  |  {}",
++            auto title = std::format(L"Open Shaders  |  {}x{} -> {}x{}  |  {:.1f} fps ({:.1f} source)  |  {}  |  {}",
+                 renderer.sourceWidth(), renderer.sourceHeight(), display.width, display.height,
+                 frames/elapsed,(frames-generated)/elapsed,fg,
+                 !gameplay ? L"Cap 60 VSync" : display.fps ? std::format(L"Cap {}",display.fps) : L"Uncapped");
+             title += std::format(L"  |  {}", renderer.reconstruction());
+-            if (world) {
++            {
+                 title += stats.native ? L"  |  Native DX12" : L"  |  Skyrim image";
+                 title += overlay.inputConnected() ? L"  |  SKSE input ready" : L"  |  Waiting for SKSE input";
+             }
+-            if (state.timings) title +=
+-                std::format(L"  |  {}  |  GPU ms  |  Geometry {:.2f}  |  DXR {:.2f}  |  Effects {:.2f}  |  Output {:.2f}",
+-                    gpu.valid?names[camera.view]:L"No timestamp sample",gpu.geometry,gpu.trace,gpu.effects,gpu.output);
+-            else if (observation) title += std::format(L"  |  {}  |  {}  |  {}",
+-                observation->status(),camera.fullBounds?L"Bounds":L"Markers",names[camera.view]);
+-            else if (courtyard) title +=
+-                std::format(L"  |  {}  |  Exposure {:.2f}  |  LOD {} ({} coarse)  |  {}{}{}{}",
+-                names[camera.view],camera.exposure,levels[camera.lodMode], courtyard->coarseCount(),
+-                camera.effects?L"FX ":L"",camera.snow?L"Snow ":L"",
+-                courtyard->scene().textures.enabled() && camera.textures?L"DDS ":L"",
+-                state.paused?L"Paused":L"");
+             if (now < noticeUntil) title += screenshotSaved ? L"  |  Screenshot saved" : L"  |  Screenshot failed";
+             SetWindowTextW(window,title.c_str());
+             report=now;
+@@ -753,29 +478,28 @@ int run(HINSTANCE instance, int show, int argc, wchar_t** argv)
+         }
+     }
+ }
+-} // namespace
+ 
+-int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show)
++int run(const OSNative::RuntimeConfig& config) noexcept
+ {
+-    int argc{};
+-    auto* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+-    if (!argv) {
+-        reportLine(STD_ERROR_HANDLE, "Unable to read arguments.");
+-        return 1;
+-    }
+-    const auto release=[](wchar_t** p){ LocalFree(p); };
+-    std::unique_ptr<wchar_t*, decltype(release)> args(argv,release);
+-    if (argc>1 && std::wstring_view(argv[1])==L"--cell-keys") {
+-        try { return cellKeys(argc,argv); }
+-        catch (const std::exception& e) { reportLine(STD_ERROR_HANDLE,e.what()); return 1; }
+-    }
+-    for (int i=1;i<argc;++i)
+-        if (std::wstring_view(argv[i]) == L"--warmup") return warmup(argc);
+-    try { return run(instance,show,argc,argv); }
+-    catch (const std::exception& e) {
+-        if (show == SW_HIDE) reportLine(STD_ERROR_HANDLE, e.what());
+-        else MessageBoxA(nullptr,e.what(),"SkyrimDX12",MB_OK|MB_ICONERROR);
+-        return 1;
++    if (!config.presented || !config.retire || !config.dataRoot) return 1;
++    sdx::onRetire = config.retire;
++    try {
++        auto monitor = sdx::gpuSafety::Watch::startMonitor();
++        return render(config);
++    } catch (const std::exception& e) {
++        sdx::gpuSafety::detail::log("native renderer stopped: %s",e.what());
++    } catch (...) {
++        sdx::gpuSafety::detail::log("native renderer stopped unexpectedly");
+     }
++    sdx::retireRenderer();
++    return 1;
+ }
++} // namespace
+ 
++extern "C" __declspec(dllexport) const OSNative::RuntimeAPI* OpenShadersNativeRuntime() noexcept
++{
++    static constexpr OSNative::RuntimeAPI api{
++        sizeof(OSNative::RuntimeAPI),sizeof(OSNative::RuntimeConfig),OSNative::kBundle,run,sdx::menu::supply
++    };
++    return &api;
++}
+diff --git a/src/Module.h b/src/Module.h
+new file mode 100644
+index 0000000..eb2c48f
+--- /dev/null
++++ b/src/Module.h
+@@ -0,0 +1,64 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++#include <windows.h>
++#include <dwmapi.h>
++#include <atomic>
++#include <filesystem>
++#include <stdexcept>
++#include <string>
++
++extern "C" IMAGE_DOS_HEADER __ImageBase;
++
++namespace sdx {
++inline HMODULE rendererModule() noexcept
++{
++    return reinterpret_cast<HMODULE>(&__ImageBase);
++}
++
++inline const std::filesystem::path& moduleDirectory()
++{
++    static const auto directory = [] {
++        std::wstring name(32768,L'\0');
++        const auto count = GetModuleFileNameW(rendererModule(),name.data(),static_cast<DWORD>(name.size()));
++        if (!count || count >= name.size()) throw std::runtime_error("Cannot locate native renderer module");
++        name.resize(count);
++        return std::filesystem::path(name).parent_path();
++    }();
++    return directory;
++}
++
++// Installed once before starting workers. A stalled driver must never take
++// the game down with it or hold the last rendered image over a live host.
++inline std::atomic_bool retired{};
++inline std::atomic<HWND> outputWindow{};
++inline std::atomic<ULONGLONG> lastImageTick{};
++inline std::atomic_bool hiddenByMonitor{};
++
++// The window owner may be stuck in Present and unable to pump WM_CLOSE.
++// Show the already resumed host until the next complete native frame.
++inline void hideStalledImage() noexcept
++{
++    const auto tick = lastImageTick.load();
++    if (!tick || GetTickCount64()-tick<500 || hiddenByMonitor.load()) return;
++    const auto window = outputWindow.load();
++    if (!window || GetWindowLongPtrW(window,GWLP_HINSTANCE)!=reinterpret_cast<LONG_PTR>(rendererModule()))
++        return;
++    BOOL cloak=TRUE;
++    if (SUCCEEDED(DwmSetWindowAttribute(window,DWMWA_CLOAK,&cloak,sizeof(cloak))))
++        hiddenByMonitor.store(true);
++}
++inline void (*onRetire)() noexcept = nullptr;
++
++inline void retireRenderer() noexcept
++{
++    if (retired.exchange(true)) return;
++    if (onRetire) onRetire();
++    const auto window = outputWindow.load();
++    if (window && GetWindowLongPtrW(window,GWLP_HINSTANCE)==reinterpret_cast<LONG_PTR>(rendererModule())) {
++        ShowWindowAsync(window,SW_HIDE);
++        BOOL cloak = TRUE;
++        DwmSetWindowAttribute(window,DWMWA_CLOAK,&cloak,sizeof(cloak));
++        PostMessageW(window,WM_CLOSE,0,0);
++    }
++}
++} // namespace sdx
+diff --git a/src/NeuralCache.cpp b/src/NeuralCache.cpp
+index b5521e9..6c2adb6 100644
+--- a/src/NeuralCache.cpp
++++ b/src/NeuralCache.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: MIT
++#include "Module.h"
+ #include "NeuralCache.h"
+ 
+ #if defined(SDX_HAS_FSR_NRC) && SDX_HAS_FSR_NRC
+@@ -33,11 +34,7 @@ HMODULE openCache()
+ {
+     // Load only the copy beside this viewer. The signed provider exports
+     // its own FFX functions, independent of the display loader's context.
+-    std::wstring name(32768,L'\0');
+-    const auto length = GetModuleFileNameW(nullptr,name.data(),static_cast<DWORD>(name.size()));
+-    if (!length || length>=name.size()) return nullptr;
+-    name.resize(length);
+-    auto dir = std::filesystem::path(name).parent_path() / L"FidelityFX";
++    const auto dir = sdx::moduleDirectory() / L"FidelityFX";
+     auto path = dir / L"amd_fidelityfx_radiancecache_dx12.dll";
+     const auto folder = GetFileAttributesW(dir.c_str()), file = GetFileAttributesW(path.c_str());
+     if (!(folder & FILE_ATTRIBUTE_DIRECTORY) || (folder & FILE_ATTRIBUTE_REPARSE_POINT) ||
+diff --git a/src/SurfaceBridge.h b/src/SurfaceBridge.h
+index c2b68f4..bef2fad 100644
+--- a/src/SurfaceBridge.h
++++ b/src/SurfaceBridge.h
+@@ -60,7 +60,7 @@ struct SurfaceBridge {
+         check_hresult(device11->OpenSharedFence(handle.get(), IID_PPV_ARGS(sharedFence.put())));
+     }
+ 
+-    void drain() noexcept
++    void drain()
+     {
+         if (!image) return;
+         // Only resize and teardown need CPU synchronization. All other handoffs
+@@ -70,7 +70,7 @@ struct SurfaceBridge {
+         gpuSafety::wait(device.get(),fence.get(),ticket,"capture drain");
+     }
+ 
+-    ~SurfaceBridge() { drain(); }
++    ~SurfaceBridge() { try { drain(); } catch (...) { retireRenderer(); } }
+ 
+     void resize(UINT width, UINT height)
+     {

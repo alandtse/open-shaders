@@ -1,0 +1,439 @@
+diff --git a/adapter/HostTextures.h b/adapter/HostTextures.h
+new file mode 100644
+index 0000000..9e1363d
+--- /dev/null
++++ b/adapter/HostTextures.h
+@@ -0,0 +1,149 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Additional permission for the Skyrim host is in HOST-PERMISSION.md.
++#pragma once
++
++#include <RE/Skyrim.h>
++#include <RE/B/BSLightingShaderMaterialGlowmap.h>
++#include <RE/N/NiSourceTexture.h>
++#include <RE/R/Renderer.h>
++#include <array>
++#include <atomic>
++#include <cstdint>
++#include <cstring>
++#include <windows.h>
++#include <d3d11.h>
++#include <memory>
++#include <wrl/client.h>
++
++namespace sdx::host::textures {
++using View = Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>;
++using Device = Microsoft::WRL::ComPtr<ID3D11Device>;
++inline std::atomic_bool enabled{};
++inline std::atomic_uint32_t substitutions{};
++
++inline void initialize() noexcept
++{
++    wchar_t value[2]{};
++    enabled = GetEnvironmentVariableW(L"SDX_HOST_PLACEHOLDERS",value,2)!=1 || value[0]!=L'0';
++}
++
++// Keep file-backed material identities, scene snapshots and readbacks intact.
++// Only the two inherited lighting slots are eligible, inside the world lease.
++class Scope {
++    struct Pair {
++        Device owner;
++        std::array<View,2> views;
++
++        bool prepare(ID3D11DeviceContext* context) noexcept
++        {
++            Device device;
++            context->GetDevice(device.GetAddressOf());
++            if (!device) return false;
++            if (owner.Get()==device.Get()) return true;
++            owner.Reset();
++            views = {};
++            D3D11_TEXTURE2D_DESC desc{};
++            desc.Width = desc.Height = desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
++            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
++            desc.Usage = D3D11_USAGE_IMMUTABLE;
++            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++            constexpr uint32_t texels[]{0xffffffffu,0x00ff8080u};
++            for (size_t i=0;i<views.size();++i) {
++                D3D11_SUBRESOURCE_DATA data{&texels[i],sizeof(uint32_t),sizeof(uint32_t)};
++                Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
++                if (FAILED(device->CreateTexture2D(&desc,&data,texture.GetAddressOf())) ||
++                    FAILED(device->CreateShaderResourceView(texture.Get(),nullptr,views[i].GetAddressOf()))) return false;
++                const auto* label = i==0 ? "NativeRenderer::DiffusePlaceholder" : "NativeRenderer::NormalPlaceholder";
++                texture->SetPrivateData(WKPDID_D3DDebugObjectName,UINT(std::strlen(label)),label);
++                views[i]->SetPrivateData(WKPDID_D3DDebugObjectName,UINT(std::strlen(label)),label);
++            }
++            owner = device;
++            return true;
++        }
++    };
++
++    static bool matches(RE::NiTexture* map, ID3D11ShaderResourceView* bound) noexcept
++    {
++        if (!bound || !map) return false;
++        auto* source = netimmerse_cast<RE::NiSourceTexture*>(map);
++        if (!source || !source->rendererTexture ||
++            reinterpret_cast<ID3D11ShaderResourceView*>(source->rendererTexture->resourceView)!=bound) return false;
++        const char* name = source->name.c_str();
++        const char* ext = name ? std::strrchr(name,'.') : nullptr;
++        if (!ext || _stricmp(ext,".dds")!=0) return false;
++        D3D11_SHADER_RESOURCE_VIEW_DESC view{};
++        bound->GetDesc(&view);
++        if (view.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D) return false;
++        Microsoft::WRL::ComPtr<ID3D11Resource> resource;
++        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
++        bound->GetResource(resource.GetAddressOf());
++        if (!resource || FAILED(resource.As(&texture))) return false;
++        D3D11_TEXTURE2D_DESC desc{};
++        texture->GetDesc(&desc);
++        return desc.Width>1 && desc.Height>1 && desc.ArraySize==1 && desc.SampleDesc.Count==1 &&
++               !desc.CPUAccessFlags && !desc.MiscFlags && desc.BindFlags==D3D11_BIND_SHADER_RESOURCE &&
++               (desc.Usage==D3D11_USAGE_DEFAULT || desc.Usage==D3D11_USAGE_IMMUTABLE);
++    }
++
++    CRITICAL_SECTION* gate_{};
++    ID3D11DeviceContext* context_{};
++    std::array<View,2> original_;
++    std::array<ID3D11ShaderResourceView*,2> installed_{};
++
++    void bind(ID3D11DeviceContext* ctx, const RE::BSLightingShaderMaterialBase& lit) noexcept
++    {
++        if (!ctx || ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
++        ID3D11ShaderResourceView* bound[2]{};
++        ctx->PSGetShaderResources(0,2,bound);
++        for (size_t i=0;i<2;++i) original_[i].Attach(bound[i]);
++        const bool diffuse = matches(lit.diffuseTexture.get(),bound[0]);
++        const bool normal = matches(lit.normalTexture.get(),bound[1]);
++        if (!diffuse && !normal) return;
++        static thread_local Pair placeholders;
++        if (!placeholders.prepare(ctx)) return;
++        context_ = ctx;
++        if (diffuse) installed_[0]=bound[0]=placeholders.views[0].Get();
++        if (normal) installed_[1]=bound[1]=placeholders.views[1].Get();
++        ctx->PSSetShaderResources(0,2,bound);
++        substitutions.fetch_add(unsigned(diffuse)+unsigned(normal),std::memory_order_relaxed);
++    }
++
++public:
++    Scope(const Scope&) = delete;
++    Scope& operator=(const Scope&) = delete;
++
++    explicit Scope(const RE::BSRenderPass& pass) noexcept
++    {
++        if (!enabled.load(std::memory_order_relaxed) || !pass.shaderProperty) return;
++        auto* material=pass.shaderProperty->material;
++        if (!material || material->GetType()!=RE::BSShaderMaterial::Type::kLighting) return;
++        const auto& lit = *static_cast<const RE::BSLightingShaderMaterialBase*>(material);
++        if (!lit.diffuseTexture && !lit.normalTexture) return;
++        auto* host = RE::BSGraphics::Renderer::GetSingleton();
++        if (!host) return;
++        static_assert(sizeof(REX::W32::CRITICAL_SECTION)==sizeof(CRITICAL_SECTION));
++        auto* lock = reinterpret_cast<CRITICAL_SECTION*>(std::addressof(host->GetLock()));
++        if (!TryEnterCriticalSection(lock)) return;
++        bind(reinterpret_cast<ID3D11DeviceContext*>(host->GetRuntimeData().context),lit);
++        if (context_) gate_=lock;
++        else LeaveCriticalSection(lock);
++    }
++
++    ~Scope()
++    {
++        // A draw or another plugin may have rebound one of these slots.
++        // Only unwind bindings that still point at our own placeholders.
++        if (context_) {
++            ID3D11ShaderResourceView* current[2]{};
++            context_->PSGetShaderResources(0,2,current);
++            for (UINT i=0;i<2;++i) {
++                if (installed_[i] && current[i]==installed_[i])
++                    context_->PSSetShaderResources(i,1,original_[i].GetAddressOf());
++                View bound;
++                bound.Attach(current[i]);
++            }
++        }
++        if (gate_) LeaveCriticalSection(gate_);
++    }
++};
++} // namespace sdx::host::textures
+diff --git a/src/MaterialTextures.cpp b/src/MaterialTextures.cpp
+index e746199..d4145e1 100644
+--- a/src/MaterialTextures.cpp
++++ b/src/MaterialTextures.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ #include "MaterialTextures.h"
++#include "Module.h"
+ #include "GpuBudget.h"
+ #include "CharacterMaterials.h"
+ #include "Scene.h"
+@@ -23,8 +24,33 @@
+ #include <format>
+ #include <stdexcept>
+ #include <string>
++#include <utility>
+ 
+ namespace sdx {
++struct MaterialCatalog {
++    std::shared_ptr<dds::Catalog> catalog;
++    std::jthread worker;
++
++    MaterialCatalog(const dds::Path& root, dds::Catalog::TextureAt textureAt) :
++        worker([this,root,textureAt](std::stop_token stop) {
++            SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
++            try {
++                catalog = dds::Catalog::acquire(root);
++                catalog->prepare(stop,textureAt);
++            } catch (const std::exception&) {
++                OutputDebugStringW(L"Native renderer will resolve material files on demand.\n");
++            }
++        }) {}
++};
++
++std::shared_ptr<MaterialCatalog> primeMaterialCatalog(const std::filesystem::path& dataRoot,
++                                                   dds::Catalog::TextureAt textureAt) noexcept
++{
++    if (dataRoot.empty()) return {};
++    try { return std::make_shared<MaterialCatalog>(dataRoot,textureAt); }
++    catch (const std::exception&) { return {}; }
++}
++
+ namespace {
+ using Bytes = std::vector<uint8_t>;
+ constexpr size_t liveMapCount = std::tuple_size_v<decltype(LiveTextureSet::files)>;
+@@ -128,19 +154,13 @@ SurfaceImage causticsImage()
+ {
+     // The viewer may also run on its own without the staged Water Effects
+     // asset. A single texel selects the shader's procedural fallback.
+-    std::wstring module(32768, L'\0');
+-    DWORD count = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
+-    if (count && count < module.size()) {
+-        module.resize(count);
+-        try {
+-            auto path = std::filesystem::path(module).parent_path() / L"watercaustics.dds";
+-            SurfaceImage image = load(path, 1); // linear
+-            if (image.width == 256 && image.height == 256 && image.levels == 9 &&
+-                image.format == DXGI_FORMAT_BC4_UNORM && image.bytes.size()-image.skip == 43704)
+-                return image;
+-        } catch (const std::runtime_error&) {
+-            // Optional asset may be absent or malformed.
+-        }
++    try {
++        SurfaceImage image = load(moduleDirectory()/L"watercaustics.dds", 1); // linear
++        if (image.width == 256 && image.height == 256 && image.levels == 9 &&
++            image.format == DXGI_FORMAT_BC4_UNORM && image.bytes.size()-image.skip == 43704)
++            return image;
++    } catch (const std::runtime_error&) {
++        // Optional asset may be absent or malformed.
+     }
+     return load({}, 3);
+ }
+@@ -1015,6 +1035,7 @@ struct MaterialTextures::Live {
+         uint32_t index;
+         bool color;
+         bool lookupOnly{};
++        bool coverage{};
+     };
+     struct Completion {
+         SurfaceImage image;
+@@ -1144,11 +1165,40 @@ struct MaterialTextures::Live {
+         worker.join();
+     }
+ 
++    // Schedule coverage before optional maps in a small bounded window.
++    // Every fourth request preserves FIFO progress for expensive assets.
++    Job takeJob(const dds::Catalog::Sizes* sizes, unsigned turn)
++    {
++        auto first = jobs.begin();
++        if (turn%4 && jobs.size()>1) {
++            const auto rank = [&](const Job& job) {
++                uint32_t bytes = UINT32_MAX;
++                if (sizes) {
++                    const auto found = sizes->find(job.name);
++                    if (found!=sizes->end() && found->second) bytes = found->second;
++                }
++                return std::pair{!job.coverage,bytes};
++            };
++            const auto end = jobs.begin()+std::min<size_t>(jobs.size(),32);
++            auto lowest = rank(*first);
++            for (auto it=first+1; it!=end; ++it) {
++                const auto score = rank(*it);
++                if (score<lowest) { first=it; lowest=score; }
++            }
++        }
++        auto job = std::move(*first);
++        jobs.erase(first);
++        return job;
++    }
++
+     void loadImages()
+     {
+         std::shared_ptr<dds::Catalog> catalog;
++        std::shared_ptr<const dds::Catalog::Sizes> sizes;
++        unsigned turn = 0;
+         runtimeMap::Requests missing;
+         for (;;) {
++            if (catalog && !sizes) sizes = catalog->transferSizes();
+             Job job;
+             DWORD host{};
+             bool search = false;
+@@ -1159,8 +1209,7 @@ struct MaterialTextures::Live {
+                 });
+                 if (stopping) return;
+                 host = textureHost;
+-                job = std::move(jobs.front());
+-                jobs.pop_front();
++                job = takeJob(sizes.get(),++turn);
+                 auto& probe = probes[job.index];
+                 search = probe==Probe::Requested;
+                 if (search) probe = Probe::Done;
+@@ -1191,7 +1240,7 @@ struct MaterialTextures::Live {
+ 
+     // Called on the presentation thread under gate. Optional maps enter
+     // this same deduplication and descriptor path only after discovery.
+-    UINT request(const std::string& name, bool color, bool packed, bool allowMask)
++    UINT request(const std::string& name, bool color, bool packed, bool allowMask, bool coverage = false)
+     {
+         const auto id = (color ? "s:" : "l:") + name;
+         const auto it = indices.find(id);
+@@ -1209,7 +1258,7 @@ struct MaterialTextures::Live {
+             // A diffuse-only request can finish before the first effect
+             // or shell that permits this scalar mask.
+             if (allowMask && mask == Mask::Deferred) {
+-                jobs.push_back({name, generation, original, color});
++                jobs.push_back({name, generation, original, color, false, coverage});
+                 ++counters.pending;
+                 --counters.missing;
+                 mask = Mask::Requested;
+@@ -1220,7 +1269,7 @@ struct MaterialTextures::Live {
+         if (!view) { ++counters.missing; return 0; }
+         if (allowMask) masks[view] = Mask::Requested;
+         indices.emplace(id, view);
+-        jobs.push_back({name, generation, view, color});
++        jobs.push_back({name, generation, view, color, false, coverage || name.starts_with(runtimeMap::prefix)});
+         ++counters.pending;
+         return view;
+     }
+@@ -1248,7 +1297,8 @@ struct MaterialTextures::Live {
+                     const bool allowMask = role == 0 && source.effectSource;
+                     const bool packed = source.landscape || source.water || role == 4 ||
+                                         (!source.skin && role >= 6 && !source.files[8].empty());
+-                    set[role] = request(name,color,packed,allowMask);
++                    const bool coverage = role==0 || (source.landscape && color);
++                    set[role] = request(name,color,packed,allowMask,coverage);
+                 }
+                 if (source.landscape) {
+                     if (!source.landOverlay.empty()) set[overlaySlot]=request(source.landOverlay,true,true,false);
+@@ -1275,7 +1325,7 @@ struct MaterialTextures::Live {
+                 }
+                 if (!source.paneMask.empty() && set[0] && !source.landscape && !source.water &&
+                     !source.effectSource && dds::key(source.paneMask)==source.paneMask)
+-                    set[paneSlot] = request(source.paneMask,true,false,true);
++                    set[paneSlot] = request(source.paneMask,true,false,true,true);
+             }
+         }
+         cv.notify_one();
+diff --git a/src/MaterialTextures.h b/src/MaterialTextures.h
+index 2c2b7ac..6423a5e 100644
+--- a/src/MaterialTextures.h
++++ b/src/MaterialTextures.h
+@@ -4,6 +4,7 @@
+ #include <wrl/client.h>
+ #include <array>
+ #include <cstdint>
++#include <filesystem>
+ #include <memory>
+ #include <string>
+ 
+@@ -13,6 +14,11 @@ struct Material;
+ struct LODBlending;
+ namespace native { struct Material; }
+ 
++struct MaterialCatalog;
++// Keep this session alive until the scene and texture workers have retired.
++[[nodiscard]] std::shared_ptr<MaterialCatalog> primeMaterialCatalog(
++    const std::filesystem::path& dataRoot, const char* (*textureAt)(uint32_t) noexcept = nullptr) noexcept;
++
+ // Optional, viewer-owned. Each quadrant can reference six independent TXSTs.
+ struct LandProfiles {
+     struct Layer {
+diff --git a/src/TextureArchive.h b/src/TextureArchive.h
+index e9d67ab..dbd18ce 100644
+--- a/src/TextureArchive.h
++++ b/src/TextureArchive.h
+@@ -6,6 +6,7 @@
+ #include <windows.h>
+ #include <shlobj.h>
+ #include <algorithm>
++#include <atomic>
+ #include <cstdint>
+ #include <cstring>
+ #include <filesystem>
+@@ -13,6 +14,7 @@
+ #include <memory>
+ #include <mutex>
+ #include <span>
++#include <stop_token>
+ #include <stdexcept>
+ #include <string>
+ #include <string_view>
+@@ -226,6 +228,10 @@ inline Bytes decompress(Reader input, size_t minimum = 128, size_t maximum = max
+ }
+ 
+ class Catalog {
++public:
++    using TextureAt = const char* (*)(uint32_t) noexcept;
++    using Sizes = std::unordered_map<std::string, uint32_t>;
++private:
+     static constexpr size_t maxSkinRecords = 16384;
+     static constexpr size_t maxPbrRecords = 16384;
+     struct Member {
+@@ -362,6 +368,7 @@ class Catalog {
+     Path root_;
+     std::wstring prefix_;
+     std::once_flag indexed_;
++    std::atomic<std::shared_ptr<const Sizes>> transferSizes_;
+     bool skinOverflow_{}, pbrOverflow_{};
+     std::unordered_map<std::string, Member> entries_, skins_, pbr_;
+     std::vector<Path> archives_;
+@@ -460,6 +467,43 @@ public:
+         if (File(root_.parent_path()/L"SkyrimSE.exe")) ensureIndex();
+     }
+ 
++    // Prime the immutable archive map and estimate source costs from authored
++    // TXST paths while the renderer initializes. A late loose override always
++    // wins because actual reads still resolve and validate their own handles.
++    void prepare(std::stop_token stop, TextureAt textureAt)
++    {
++        if (stop.stop_requested()) return;
++        ensureIndex();
++        if (!textureAt || stop.stop_requested()) return;
++        auto sizes = std::make_shared<Sizes>();
++        for (uint32_t i = 0; i < maxRecords && !stop.stop_requested(); ++i) {
++            const char* next = textureAt(i);
++            if (!next) break;
++            auto path = key(next);
++            if (path.empty()) continue;
++            auto [entry, fresh] = sizes->try_emplace(std::move(path), 0);
++            if (!fresh) continue;
++            try {
++                const auto& name = entry->first;
++                File loose(root_/name);
++                if (loose) {
++                    const auto bytes = loose.sizeUnder(prefix_);
++                    if (bytes >= 128 && bytes <= maxBytes) entry->second = uint32_t(bytes);
++                } else if (const auto found = entries_.find(name); found != entries_.end()) {
++                    entry->second = found->second.length;
++                }
++            } catch (const std::exception&) {
++                // Inaccessible assets use the ordinary demand queue.
++            }
++        }
++        if (!stop.stop_requested()) transferSizes_.store(std::move(sizes),std::memory_order_release);
++    }
++
++    std::shared_ptr<const Sizes> transferSizes() const noexcept
++    {
++        return transferSizes_.load(std::memory_order_acquire);
++    }
++
+     // Optional roles are discovered before allocating a texture ID.
+     // The texture worker revalidates the handle and payload on actual load.
+     bool hasTexture(const std::string& name)

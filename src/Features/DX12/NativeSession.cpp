@@ -2,13 +2,16 @@
 
 #ifdef OS_NATIVE_RENDERER
 #	include "NativeBundle.h"
+#	include "NativeRuntime.h"
+#	include "NativeMaterialIndex.h"
+#	include <thread>
 #	include "NativeLightPublication.h"
 #	include "Utils/FileSystem.h"
 
 #	include <algorithm>
 #	include <atomic>
 #	include <filesystem>
-#	include <format>
+#	include <cwchar>
 #	include <fstream>
 #	include <nlohmann/json.hpp>
 #	include <stdexcept>
@@ -18,7 +21,25 @@ namespace OSNative
 {
 	namespace
 	{
-		std::atomic_bool pending{}, failed{};
+		std::atomic_bool pending{}, failed{}, available{}, started{};
+		std::atomic<HWND> hostWindow{}, outputWindow{};
+		std::atomic<ULONGLONG> lastDisplay{};
+		const RuntimeAPI* runtimeAPI{};
+
+		void Presented(void* host, void* output) noexcept
+		{
+			lastDisplay.store(0, std::memory_order_release);
+			hostWindow.store(static_cast<HWND>(host), std::memory_order_relaxed);
+			outputWindow.store(static_cast<HWND>(output), std::memory_order_relaxed);
+			if (host && output)
+				lastDisplay.store(GetTickCount64(), std::memory_order_release);
+		}
+
+		void Retire() noexcept
+		{
+			available.store(false, std::memory_order_release);
+			Presented(nullptr, nullptr);
+		}
 
 		std::filesystem::path RequestFile()
 		{
@@ -30,7 +51,7 @@ namespace OSNative
 			const auto plugin = Util::PathHelpers::GetCurrentModuleRealPath();
 			if (plugin.empty() || !plugin.is_absolute())
 				return {};
-			return plugin.parent_path() / L"CommunityShaders" / L"Native" / kBundle / L"SkyrimDX12.exe";
+			return plugin.parent_path() / L"CommunityShaders" / L"Native" / kBundle / L"OpenShadersNative.dll";
 		}
 
 		bool Ready()
@@ -38,7 +59,7 @@ namespace OSNative
 			using Util::PathHelpers::SafeExists;
 			const auto viewer = Viewer();
 			if (viewer.empty() || !SafeExists(viewer)) {
-				logger::error("[Native Renderer] Missing paired viewer. Install the complete native AIO.");
+				logger::error("[Native Renderer] Missing paired DX12 module. Install the complete native AIO.");
 				return false;
 			}
 			const auto plugins = Util::PathHelpers::GetCommunityShaderPath().parent_path();
@@ -112,11 +133,38 @@ namespace OSNative
 			}
 		}
 
+		bool LoadRenderer()
+		{
+			const auto file = Viewer();
+			const auto module = LoadLibraryExW(file.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+			if (!module) {
+				const auto error = GetLastError();
+				logger::error("[Native Renderer] DX12 module load failed ({})", error);
+				return false;
+			}
+			const auto query = reinterpret_cast<QueryRuntime>(GetProcAddress(module, "OpenShadersNativeRuntime"));
+			const auto* api = query ? query() : nullptr;
+			if (!api || api->size != sizeof(RuntimeAPI) || api->configSize != sizeof(RuntimeConfig) ||
+			    !api->bundle || std::wcscmp(api->bundle, kBundle) != 0 || !api->run || !api->supplyMenu) {
+				logger::error("[Native Renderer] AIO module and plugin are from different builds");
+				FreeLibrary(module);
+				return false;
+			}
+			// The renderer owns WndProcs, device callbacks and worker code for
+			// this session. Keep its loader reference until process teardown.
+			runtimeAPI = api;
+			return true;
+		}
+
 		bool StartObserver()
 		{
 			const auto settings = LightSettings();
 			ConfigureNativeLights(settings.unify, settings.exclude);
-			return RegisterObserver();
+			available.store(true, std::memory_order_release);
+			if (RegisterObserver())
+				return true;
+			Retire();
+			return false;
 		}
 
 		bool ClearRequest()
@@ -156,7 +204,7 @@ namespace OSNative
 		if (specified ? overrideMode[0] != L'1' : !queued)
 			return false;
 		const auto runtime = REL::Module::get().version();
-		if (runtime.major() != 1 || (runtime.minor() != 5 && runtime.minor() != 6) || !Ready() || !StartObserver()) {
+		if (runtime.major() != 1 || (runtime.minor() != 5 && runtime.minor() != 6) || !Ready() || !LoadRenderer() || !StartObserver()) {
 			logger::error("[Native Renderer] Startup declined. Continuing with saved Open Shaders settings.");
 			failed.store(true);
 			return false;
@@ -165,40 +213,68 @@ namespace OSNative
 		return true;
 	}
 
+	bool RendererAvailable() noexcept
+	{
+		return available.load(std::memory_order_acquire);
+	}
+
+	bool OwnsPresentation(void* host) noexcept
+	{
+		const auto stamp = lastDisplay.load(std::memory_order_acquire);
+		if (!RendererAvailable() || !stamp || GetTickCount64() - stamp > 180)
+			return false;
+		const auto output = outputWindow.load(std::memory_order_relaxed);
+		return host && hostWindow.load(std::memory_order_relaxed) == host && GetForegroundWindow() == host &&
+		       output && IsWindowVisible(output) && !IsIconic(output) && lastDisplay.load(std::memory_order_acquire) == stamp;
+	}
+
+	bool SupplyMenu(void* swap, void* context, void* host) noexcept
+	{
+		return RendererAvailable() && started.load(std::memory_order_acquire) && runtimeAPI->supplyMenu(swap, context, host);
+	}
+
 	void StartViewer() noexcept
 	{
+		if (!RendererAvailable() || !runtimeAPI || started.exchange(true))
+			return;
 		try {
-			const auto viewer = Viewer();
-			if (viewer.empty())
-				return;
-			DEVMODEW mode{};
-			mode.dmSize = static_cast<WORD>(sizeof(mode));
-			auto args = std::format(L"\"{}\" --game {}", viewer.native(), GetCurrentProcessId());
-			if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode))
-				args += std::format(L" --resolution {}x{}", std::clamp(mode.dmPelsWidth, 640UL, 7680UL), std::clamp(mode.dmPelsHeight, 360UL, 4320UL));
-			std::error_code ec;
-			const auto settings = std::filesystem::absolute(Util::PathHelpers::GetSettingsUserPath(), ec);
-			if (!ec && std::filesystem::is_regular_file(settings, ec))
-				args += std::format(L" --illumination-settings \"{}\"", settings.native());
-
-			wchar_t generation[2]{};
-			if (GetEnvironmentVariableW(L"OPENSHADERS_NATIVE_FG", generation, 2) == 1 && generation[0] == L'1')
-				args += L" --native-fg";
-
-			STARTUPINFOW startup{};
-			startup.cb = static_cast<DWORD>(sizeof(startup));
-			PROCESS_INFORMATION process{};
-			if (!CreateProcessW(viewer.c_str(), args.data(), nullptr, nullptr, FALSE, 0, nullptr,
-					viewer.parent_path().c_str(), &startup, &process)) {
-				const auto error = GetLastError();
-				logger::error("[Native Renderer] Viewer launch failed ({}). Staying on the Skyrim window.", error);
-				return;
-			}
-			CloseHandle(process.hThread);
-			CloseHandle(process.hProcess);
-			logger::info("[Native Renderer] Started viewer PID {} for game PID {}", process.dwProcessId, GetCurrentProcessId());
+			const auto settings = Util::PathHelpers::GetSettingsUserPath();
+			// This work owns a message queue, COM apartment, GPU queue and
+			// swap chain for the session. Never occupy a shared pool thread.
+			std::thread([settings] {
+				try {
+					SetThreadDescription(GetCurrentThread(), L"Open Shaders DX12");
+					std::wstring path(32768, L'\0');
+					const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+					if (!length || length >= path.size())
+						throw std::runtime_error("Cannot resolve Skyrim Data directory");
+					path.resize(length);
+					const auto root = std::filesystem::path(path).parent_path() / L"Data";
+					DEVMODEW mode{};
+					mode.dmSize = static_cast<WORD>(sizeof(mode));
+					const bool display = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) != FALSE;
+					wchar_t fg[2]{};
+					const bool generate = GetEnvironmentVariableW(L"OPENSHADERS_NATIVE_FG", fg, 2) == 1 && fg[0] == L'1';
+					const RuntimeConfig config{
+						static_cast<std::uint32_t>(display ? std::clamp(mode.dmPelsWidth, 640UL, 7680UL) : 1280UL),
+						static_cast<std::uint32_t>(display ? std::clamp(mode.dmPelsHeight, 360UL, 4320UL) : 720UL),
+						generate ? 1u : 0u, settings.c_str(), root.c_str(), TextureAt, Presented, Retire
+					};
+					logger::info("[Native Renderer] Starting in-process DX12 worker on thread {}", GetCurrentThreadId());
+					const int result = runtimeAPI->run(config);
+					Retire();
+					if (result)
+						logger::error("[Native Renderer] DX12 worker stopped ({}). Restored the Skyrim window.", result);
+				} catch (const std::exception& e) {
+					Retire();
+					logger::error("[Native Renderer] DX12 worker failed: {}", e.what());
+				} catch (...) {
+					Retire();
+				}
+			}).detach();
 		} catch (const std::exception& e) {
-			logger::error("[Native Renderer] Viewer launch failed: {}", e.what());
+			Retire();
+			logger::error("[Native Renderer] Worker launch failed: {}", e.what());
 		}
 	}
 }

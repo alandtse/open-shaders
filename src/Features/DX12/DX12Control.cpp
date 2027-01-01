@@ -234,9 +234,9 @@ void DX12Control::DrawSimpleSettings()
 	ImGui::TextDisabled(T("menu.dx12.master.active_mode", "Current session: %s"), modes[static_cast<int>(GetActiveMode())]);
 #ifdef OS_NATIVE_RENDERER
 	if (OSNative::Pending())
-		ImGui::TextWrapped("%s", T("menu.dx12.master.native_summary", "Restart to use the independent DX12 viewer for one session. Your previous renderer returns on the following launch."));
+		ImGui::TextWrapped("%s", T("menu.dx12.master.native_summary", "Restart to run DX12 inside Open Shaders for one session. Press Del for native settings. Your previous renderer returns on the following launch."));
 	if (OSNative::QueueFailed())
-		ImGui::TextWrapped("%s", T("menu.dx12.master.native_error", "Could not change the next launch. Check the viewer installation, write access and OpenShaders.log."));
+		ImGui::TextWrapped("%s", T("menu.dx12.master.native_error", "Could not change the next launch. Check the native renderer bundle, write access and OpenShaders.log."));
 #endif
 	if (HasAnyPendingRestart())
 		ImGui::TextDisabled(T("menu.dx12.master.restart_boot_state", "Restart the game to apply this mode. The current renderer stays active until then."));

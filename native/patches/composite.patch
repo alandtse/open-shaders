@@ -1,0 +1,839 @@
+diff --git a/shaders/Atmosphere.hlsli b/shaders/Atmosphere.hlsli
+index 4d7dca0..6f96179 100644
+--- a/shaders/Atmosphere.hlsli
++++ b/shaders/Atmosphere.hlsli
+@@ -322,9 +322,7 @@ void WeatherVertex(EffectData drop, float2 uv, out float4 clip, out float4 tint)
+         at += (uv.x-.5)*width*across + (uv.y-.5)*v*(.012+.009*drop.params.x);
+     }
+     else at += ((uv.x-.5)*rightTan.xyz + (.5-uv.y)*upAspect.xyz)*width;
+-    float depth = dot(at,forwardNear.xyz);
+-    clip = float4(ClipXY(at),ClipDepth(depth),depth);
+-    clip.xy += temporal.xy*float2(2,-2)*depth/settings.zw;
++    clip = RasterClip(at);
+     float distance = length(delta);
+     float edge = max(abs(cell.x),max(abs(cell.y),abs(cell.z)));
+     float coverage = smoothstep(.3,.85,distance)*(1-smoothstep(.39,.5,edge))*radius/width;
+diff --git a/shaders/Lighting.hlsli b/shaders/Lighting.hlsli
+index 970103f..28f8bbe 100644
+--- a/shaders/Lighting.hlsli
++++ b/shaders/Lighting.hlsli
+@@ -294,14 +294,21 @@ float3 Secondary(float3 origin, float3 direction, float maximumT, bool glossy, f
+     uint trainSlot = 0;
+     distance = -1;
+     hitMotion = 0;
+-    // Most paths end at the first hit. A training lane can reuse the same
+-    // material and lighting code for exactly one extra diffuse segment.
+-    [loop] for (uint segment=0; segment<2; ++segment)
++    // Keep the first distance and motion for AO, reprojection and the
++    // denoiser. Explicit continuations replace the single-hit GI cache.
++    // Water transmission still measures just the first submerged surface.
++    uint limit = transmit ? 1u : clamp((uint)(glossy ? historyOffset.w : historyOffset.z),1u,3u);
++    float3 accumulated = 0, pathWeight = 1;
++    [loop] for (uint segment=0; segment<max(2u,limit); ++segment)
+     {
+         Hit bounce = Trace(origin,direction,.0001,maximumT,false,traveled,transmit);
+         if (!segment) distance = bounce.distance;
+         float3 incoming;
+-        if (bounce.distance<0) incoming = Sky(direction);
++        if (bounce.distance<0)
++        {
++            incoming = Sky(direction);
++            if (limit>1) return accumulated+pathWeight*incoming;
++        }
+         else
+         {
+             if (LightingOption(4u) && !transmit && !segment)
+@@ -319,7 +326,7 @@ float3 Secondary(float3 origin, float3 direction, float maximumT, bool glossy, f
+                 hitMotion = SecondaryMotion(mul(data.lastWorld,float4(bounce.previousLocal,1)),
+                                             bounce.position,bounce.pathLength,data.ranges.z);
+             bool diffuse = !transmit && !glossy && !segment;
+-            bool cache = diffuse && Cacheable(data);
++            bool cache = limit==1 && diffuse && Cacheable(data);
+             uint key = 0;
+             if (cache)
+             {
+@@ -334,7 +341,40 @@ float3 Secondary(float3 origin, float3 direction, float maximumT, bool glossy, f
+             float3 spec;
+             float depth = WaterEnabled && transmit && !Underwater() ? max(0,origin.y-bounce.position.y) : 0;
+             float3 direct = ShadeDirect(bounce,s,-direction,0,true,data.extra.x==WaterFamily,(ShadowPair)0,spec,depth);
+-            incoming = s.emission + direct + spec + Ambient(s)*(s.tunedHair ? hairLight.z : 1);
++            incoming = s.emission + direct + spec;
++            float3 fill = Ambient(s)*(s.tunedHair ? hairLight.z : 1);
++            if (limit>1)
++            {
++                bool water = WaterEnabled && data.extra.x==WaterFamily;
++                float3 f = saturate(Fresnel(s,dot(s.normal,-direction)));
++                float3 gain = glossy ? f*s.reflection*(1-smoothstep(.08,.86,s.roughness)) :
++                                      s.base*(1-s.metal)*(1-f);
++                float3 nextWeight = pathWeight*saturate(gain*s.occlusion);
++                if (glossy) nextWeight *= Transmittance(bounce.distance,direction);
++                maximumT -= bounce.distance;
++                bool terminal = segment+1>=limit || water || maximumT<=.0001 || !any(nextWeight>.002);
++                // A diffuse continuation supplies the indirect component
++                // itself. Specular paths retain the local diffuse fill.
++                if (terminal || glossy) incoming += fill;
++                if (water) incoming *= waterResponse.x;
++                accumulated += pathWeight*(glossy ? Air(incoming,bounce.distance,direction) : incoming);
++                if (terminal) return glossy ? accumulated : LimitBounce(accumulated);
++                float2 disk = RayDisk(pixel+float2(29,53)*(segment+1));
++                float3 broad = Around(s.normal,disk)+sqrt(saturate(1-dot(disk,disk)))*s.normal;
++                if (glossy)
++                {
++                    float3 mirror = reflect(direction,s.normal);
++                    float spread = LightingOption(4u) ? s.roughness*s.roughness*ReflectionLobe(s.roughness) : 0;
++                    float3 next = SafeUnit(lerp(mirror,broad,spread),mirror);
++                    direction = dot(next,bounce.geometric)>0 ? next : reflect(direction,bounce.geometric);
++                }
++                else direction = broad-2*min(0,dot(broad,bounce.geometric))*bounce.geometric;
++                pathWeight = nextWeight;
++                origin = OffsetOrigin(bounce);
++                traveled += bounce.distance;
++                continue;
++            }
++            incoming += fill;
+             if (WaterEnabled && data.extra.x==WaterFamily) incoming *= waterResponse.x;
+             if (cache) StageRadiance(key,bounce,s,incoming);
+             if (transmit) return incoming;
+diff --git a/shaders/MeshEffects.hlsli b/shaders/MeshEffects.hlsli
+index 936ef2e..f254837 100644
+--- a/shaders/MeshEffects.hlsli
++++ b/shaders/MeshEffects.hlsli
+@@ -37,17 +37,15 @@ EffectVertex MeshEffectVS(uint vertexID : SV_VertexID, uint instanceID : SV_Inst
+         o.normal = n;
+     }
+     else o.normal = 0;
+-    float z = dot(delta,forwardNear.xyz);
+-    float clipZ = ClipDepth(z);
+-    o.position = float4(ClipXY(delta),clipZ,z);
+-    o.position.xy += temporal.xy * float2(2,-2) * z / settings.zw;
++    o.position = RasterClip(delta);
++    float z = o.position.w;
+     o.uv = vertex.uv * data.surface.xy + data.surface.zw;
+     o.tint = data.base;
+     o.relative = delta;
+     uint flags = data.detail.z;
+     // Keep clipped decals above their receiver under reversed Z.
+     if (!fur && (flags & (1u<<26)) && z>forwardNear.w)
+-        o.position.z = min(z,clipZ*1.00002);
++        o.position.z = min(z,o.position.z*1.00002);
+     [branch] if (fur)
+     {
+         o.uv = vertex.uv;
+diff --git a/shaders/Particles.hlsli b/shaders/Particles.hlsli
+index 6efa1ef..5e60dc5 100644
+--- a/shaders/Particles.hlsli
++++ b/shaders/Particles.hlsli
+@@ -250,9 +250,7 @@ Quad ParticleVertex(EffectData p, float2 uv)
+     float2 shape = float2(c*q.x-s*q.y,s*q.x+c*q.y);
+     if (leaf && !settled) shape.x *= .55+.45*cos(3*angle);
+     float3 corner = delta + (x*shape.x+y*shape.y)*p.positionWidth.w;
+-    float z = dot(corner,forwardNear.xyz);
+-    o.position = float4(ClipXY(corner),ClipDepth(z),z);
+-    o.position.xy += temporal.xy*float2(2,-2)*z/settings.zw;
++    o.position = RasterClip(corner);
+     o.uv = uv;
+     o.params = p.params;
+     float3 base = leaf ? lerp(float3(.45,.095,.006),float3(1,.72,.03),p.params.z) :
+diff --git a/shaders/World.hlsl b/shaders/World.hlsl
+index 8a7719b..909b928 100644
+--- a/shaders/World.hlsl
++++ b/shaders/World.hlsl
+@@ -55,7 +55,7 @@ cbuffer Frame : register(b0)
+     float4 waterResponse;   // Surface brightness, sun glint, reflection gain, shallow boost
+     float4 waterFresnel;    // Min, max, parallax strength and steps
+     float4 characterSkin, characterHair, characterDetail;
+-    float4 historyOffset; // Previous minus current projection offset, in render pixels
++    float4 historyOffset; // xy: previous minus current jitter in pixels, zw: diffuse and glossy bounce limits
+     float4 rtLamps; // Samples, fixture clearance and contact length in metres, authored ambient share.
+     uint4 rtLightFlags; // Size by reach, all cast, openings/character visibility/casting, microshadow strength.
+ };
+@@ -189,6 +189,15 @@ float2 ClipXY(float3 offset)
+     return float2(dot(offset, rightTan.xyz) / upAspect.w, dot(offset, upAspect.xyz)) / rightTan.w;
+ }
+ 
++// Inverse of the jittered primary sample. The hardware divide yields the
++// same reversed-Z value as ProjectDepth(dot(ray * hitT, forwardNear.xyz)).
++float4 RasterClip(float3 relative)
++{
++    float z = dot(relative, forwardNear.xyz);
++    float2 xy = ClipXY(relative) + temporal.xy * float2(2, -2) * z / settings.zw;
++    return float4(xy, ClipDepth(z), z);
++}
++
+ float3 CameraRay(float2 pixel)
+ {
+     float2 ndc = pixel / settings.zw * float2(2.0, -2.0) + float2(-1, 1);
+@@ -1287,6 +1296,24 @@ float DepthPS(float4 position : SV_Position) : SV_Depth
+     return Guide.Load(int3(position.xy, 0));
+ }
+ 
++struct CompositeSurface
++{
++    float4 color : SV_Target0;
++    float depth : SV_Depth;
++};
++
++// No resampling or display transform here. Dual-source blends, fog and
++// particles all need the linear scene color at the exact ray sample.
++CompositeSurface NativeCompositePS(float4 position : SV_Position)
++{
++    int3 pixel = int3(position.xy, 0);
++    float3 radiance = Color.Load(pixel).rgb;
++    CompositeSurface result;
++    result.color = float4(all(isfinite(radiance)) ? clamp(radiance, 0, 65504) : 0, 1);
++    result.depth = Guide.Load(pixel);
++    return result;
++}
++
+ struct Quad
+ {
+     float4 position : SV_Position;
+@@ -1328,11 +1355,8 @@ Quad EffectVS(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
+     float3 delta = effect.positionWidth.xyz - eyeTime.xyz;
+     delta += rightTan.xyz * (uv.x - 0.5) * effect.positionWidth.w;
+     delta += upAspect.xyz * (0.5 - uv.y) * effect.params.x;
+-    float z = dot(delta, forwardNear.xyz);
+-    float clipZ = ClipDepth(z);
+     Quad v;
+-    v.position = float4(ClipXY(delta), clipZ, z);
+-    v.position.xy += temporal.xy * float2(2, -2) * z / settings.zw;
++    v.position = RasterClip(delta);
+     if (lightColor.w == 7.0)
+         v.position = float4((uv.x * 2.0 - 1.0) / 3.0, 1.0 - 2.0 * uv.y, 0.5, 1.0);
+     v.uv = uv;
+@@ -1419,6 +1443,8 @@ float4 EffectPS(Quad v) : SV_Target0
+ 
+     float fadeRange = kind == 3u ? 0.002 : clamp(v.params.x * 0.13, 0.01, 0.25);
+     float alpha = saturate(v.tint.a * weight * saturate((worldZ - particleZ) / fadeRange));
++    if (alpha <= 0) discard;
++    if (temporal.z != 0) TemporalReactive[uint2(v.position.xy)] = 1;
+     if (blendMode == 2u)
+         return float4(lerp(float3(1, 1, 1), tint, alpha), 1.0);
+     if (blendMode == 1u)
+diff --git a/src/GraphicsProfile.cpp b/src/GraphicsProfile.cpp
+index 2c421ad..61b0b75 100644
+--- a/src/GraphicsProfile.cpp
++++ b/src/GraphicsProfile.cpp
+@@ -102,6 +102,9 @@ void fields(C& c, Field field)
+     field("NeutralCurve",p.neutralCurve);
+     auto& r = c.illumination;
+     field("Illumination",r.enabled);
++    field("ReferenceOnly",r.referenceOnly);
++    field("DiffuseBounces",r.diffuseBounces,1,3);
++    field("ReflectionBounces",r.reflectionBounces,1,3);
+     field("Quarter",r.quarter,0,15);
+     field("Checker",r.checker,0,15);
+     field("Shadows",r.shadows);
+@@ -286,6 +289,9 @@ bool decode(std::string_view input, Camera& camera)
+         values.emplace("GlowStrength","1");
+         values.emplace("HeightShadows","1");
+     }
++    values.try_emplace("ReferenceOnly","0");
++    values.try_emplace("DiffuseBounces","1");
++    values.try_emplace("ReflectionBounces","1");
+     // Early v1 profiles had a fixed 0.7 shadow visibility threshold.
+     if (!values.contains("Shadow.Normal")) values.emplace("Shadow.Normal","0.7");
+     fields(candidate,[&](std::string_view name, auto& value, float low = 0, float high = 1) {
+diff --git a/src/Illumination.h b/src/Illumination.h
+index 57fee4b..9589971 100644
+--- a/src/Illumination.h
++++ b/src/Illumination.h
+@@ -111,6 +111,8 @@ struct Illumination {
+     enum class AO : std::uint32_t { Off, Rays, Screen };
+     AO ao = AO::Rays;
+     bool enabled = true, shadows = true, directional = true, stochastic = true, secondary = true;
++    bool referenceOnly{};
++    std::uint32_t diffuseBounces = 1, reflectionBounces = 1;
+     bool coloredShadows = true, glowingSurfaces = true, heightShadows = true;
+     float glowStrength = 1.f;
+     bool adaptiveSampling = false, sizeByReach = true, allCast = true, allowOpenings = false;
+diff --git a/src/Overlay.cpp b/src/Overlay.cpp
+index 170a3e1..cef8326 100644
+--- a/src/Overlay.cpp
++++ b/src/Overlay.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ #include "Overlay.h"
++#include "Module.h"
+ #include "OverlayBreath.h"
+ #include "GraphicsProfile.h"
+ #include "Scene.h"
+@@ -175,6 +176,7 @@ struct RayPanel {
+             row(L"Strength",r.giStrength,0.f,3.f,.05f);
+             row(L"Range",r.giDistance,128.f,32768.f,256.f);
+             row(L"Offscreen GI",r.offscreen);
++            row(L"Diffuse bounces",r.diffuseBounces,1u,3u);
+             break;
+         case 2:
+             row(L"AO mode",r.ao);
+@@ -188,6 +190,7 @@ struct RayPanel {
+             row(L"Maximum roughness",r.maxRoughness,0.f,1.f,.01f);
+             row(L"Range",r.reflectionDistance,128.f,32768.f,256.f);
+             row(L"Offscreen reflections",r.offscreenReflections);
++            row(L"Reflection bounces",r.reflectionBounces,1u,3u);
+             row(L"Soften highlights",r.reflectionGlow);
+             row(L"Water reflections",r.water);
+             row(L"Water strength",r.waterStrength,0.f,1.f,.01f);
+@@ -384,6 +387,7 @@ void drawStats(Canvas& c, const OverlayStats& stats, const Display& display)
+ 
+ struct Overlay::Impl {
+     HWND viewer{}, panel{};
++    bool registered{};
+     DWORD game;
+     sdx::panel::Client input;
+     Display& display;
+@@ -416,12 +420,13 @@ struct Overlay::Impl {
+         GdiplusStartupInput startup;
+         startup.SuppressExternalCodecs = TRUE;
+         if (GdiplusStartup(&token,&startup,nullptr) != Ok) return;
+-        HINSTANCE module = GetModuleHandleW(nullptr);
++        HINSTANCE module = sdx::rendererModule();
+         WNDCLASSW cls{};
+         cls.lpfnWndProc = dispatch;
+         cls.hInstance = module;
+         cls.lpszClassName = panelClass;
+-        if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
++        registered = RegisterClassW(&cls) != 0;
++        if (!registered && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+         panel = CreateWindowExW(panelStyle,panelClass,L"SkyrimDX12  |  Maximum Edge",
+                                 WS_POPUP,0,0,0,0,viewer,nullptr,module,this);
+         if (!panel) return;
+@@ -438,6 +443,7 @@ struct Overlay::Impl {
+     {
+         input.dismiss();
+         if (panel) DestroyWindow(panel);
++        if (registered) UnregisterClassW(panelClass,sdx::rendererModule());
+         art.dragon.reset();
+         if (token) GdiplusShutdown(token);
+     }
+@@ -445,7 +451,12 @@ struct Overlay::Impl {
+     bool belongs(HWND window) const
+     {
+         DWORD owner{};
+-        return window && GetWindowThreadProcessId(window,&owner) && owner==game &&
++        // The viewer, panel and game now share a PID. A borderless game
++        // can itself use WS_POPUP, so reject owned and passive popups.
++        return window && window!=viewer && window!=panel &&
++               GetWindowThreadProcessId(window,&owner) && owner==game &&
++               !GetWindow(window,GW_OWNER) &&
++               !(GetWindowLongPtrW(window,GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) &&
+                IsWindowVisible(window) && !IsIconic(window);
+     }
+ 
+@@ -797,7 +808,12 @@ struct Overlay::Impl {
+             if (control==0) camera.indirect = !camera.indirect;
+             if (control==1) camera.bounce = !camera.bounce;
+             if (control==2) camera.reflections = !camera.reflections;
+-            if (control==3) camera.illumination.enabled = !camera.illumination.enabled;
++            if (control==3) {
++                auto& r = camera.illumination;
++                const int mode = ((r.enabled ? 0 : r.referenceOnly ? 2 : 1) + delta + 3) % 3;
++                r.enabled = mode == 0;
++                r.referenceOnly = mode == 2;
++            }
+             break;
+         case Tab::Eyecandy:
+             if (control==0) camera.gameImage = !camera.gameImage;
+@@ -1012,8 +1028,9 @@ struct Overlay::Impl {
+                 option(0,L"Indirect lighting",onOff(camera.indirect));
+                 option(1,L"Diffuse bounce",onOff(camera.bounce));
+                 option(2,L"Reflections",onOff(camera.reflections));
+-                option(3,L"Lighting mode",camera.illumination.enabled ? L"RT illumination" : L"Reference DXR");
+-                info(0,L"Use Rays to adjust individual signals in RT illumination mode.");
++                option(3,L"Lighting mode",camera.illumination.enabled ? L"RT illumination" :
++                    camera.illumination.referenceOnly ? L"DXR only" : L"Reference DXR");
++                info(0,L"DXR only skips world raster effects. The HUD stays independent.");
+                 break;
+             case Tab::Rays: {
+                 const RayPanel rays{item.group,item.setting};
+@@ -1047,9 +1064,11 @@ struct Overlay::Impl {
+                     else option(3,label,std::to_wstring(value));
+                 });
+                 info(0,rt.enabled ? L"Scroll to a row and adjust with left or right. Distances use Skyrim units." :
+-                                    L"Reference DXR is active. Enable RT illumination under Indirect.");
+-                if (rays.channel==1) info(1,L"GI and ray-traced AO share a ray where their samples overlap.");
+-                if (rays.channel==4) info(1,stats.cacheStatus);
++                                    L"Reference DXR uses bounce limits but skips the temporal filters.");
++                if ((rays.channel==1 || rays.channel==4) && rt.diffuseBounces>1)
++                    info(1,L"Multiple diffuse bounces bypass the single-hit cache.");
++                else if (rays.channel==1) info(1,L"GI and ray-traced AO share a ray where their samples overlap.");
++                else if (rays.channel==4) info(1,stats.cacheStatus);
+                 break;
+             }
+             case Tab::LOD: {
+@@ -1266,7 +1285,7 @@ struct Overlay::Impl {
+                 metric(y,name,range.mean(),range.peak,ms);
+             };
+             row(276,L"SKSE queue (ms)",work.queue);
+-            row(299,L"Pose age (ms)",work.age);
++            row(299,L"Sidecar to scene (ms)",work.handoff);
+             row(322,L"Slot fence (ms)",work.fence);
+             row(345,L"Flip pacing (ms)",work.pace);
+             row(368,L"Present (ms)",work.present);
+diff --git a/src/Overlay.h b/src/Overlay.h
+index 3f2f018..9daecdb 100644
+--- a/src/Overlay.h
++++ b/src/Overlay.h
+@@ -28,13 +28,13 @@ struct MetricWindow {
+ 
+ struct FrameMetrics {
+     MetricWindow cpu, gpu, draws, rayDispatches;
+-    MetricWindow queue, age, geometry, rays, reconstruction, output, effects;
++    MetricWindow queue, handoff, geometry, rays, reconstruction, output, effects;
+     MetricWindow fence, pace, present, builds, other, gap;
+ };
+ 
+ struct OverlayStats {
+     FrameMetrics work;
+-    double publicationHz{}, queueMs{}, poseAgeMs{};
++    double publicationHz{}, queueMs{}, handoffMs{};
+     unsigned rejected{}, playerParts{}, playerSkipped{}, adaptiveMask{};
+     struct Range { double average = -1, peak = -1; };
+     Range hostCpu, hostGpu, hostDraws;
+diff --git a/src/PipelineCache.cpp b/src/PipelineCache.cpp
+index 3b5df90..0486339 100644
+--- a/src/PipelineCache.cpp
++++ b/src/PipelineCache.cpp
+@@ -20,7 +20,8 @@ constexpr std::array kNames{
+     L"MeshPair00", L"MeshPair01", L"MeshPair02", L"MeshPair10", L"MeshPair11", L"MeshPair12",
+     L"MeshPair20", L"MeshPair21", L"MeshPair22", L"Reconstruct", L"PrepareGi", L"ApplyNeural",
+     L"Meter", L"BloomStart", L"BloomDown", L"BloomUp", L"SunVolume", L"Environment", L"Prefilter", L"Particles", L"PresentHDR", L"HudHDR", L"MeshReceiver", L"MeshLighting",
+-    L"MeasureLamps", L"ForwardVolume", L"DirectVisibility", L"TemporalDirect", L"FilterDirectLight", L"AnalyzeLight", L"FilterLight", L"ResolveLight" };
++    L"MeasureLamps", L"ForwardVolume", L"DirectVisibility", L"TemporalDirect", L"FilterDirectLight", L"AnalyzeLight", L"FilterLight", L"ResolveLight",
++    L"NativeComposite" };
+ static_assert(kNames.size() == static_cast<size_t>(PipelineCache::Key::Count));
+ 
+ // CreatePipelineLibrary borrows the input bytes. Let the library retain their
+diff --git a/src/PipelineCache.h b/src/PipelineCache.h
+index 6d5b45d..375c361 100644
+--- a/src/PipelineCache.h
++++ b/src/PipelineCache.h
+@@ -19,7 +19,8 @@ public:
+                      MeshPair00, MeshPair01, MeshPair02, MeshPair10, MeshPair11, MeshPair12,
+                      MeshPair20, MeshPair21, MeshPair22, Reconstruct, PrepareGi, ApplyNeural,
+                      Meter, BloomStart, BloomDown, BloomUp, SunVolume, Environment, Prefilter, Particles, PresentHDR, HudHDR, MeshReceiver, MeshLighting,
+-                     MeasureLamps, ForwardVolume, DirectVisibility, TemporalDirect, FilterDirectLight, AnalyzeLight, FilterLight, ResolveLight, Count };
++                     MeasureLamps, ForwardVolume, DirectVisibility, TemporalDirect, FilterDirectLight, AnalyzeLight, FilterLight, ResolveLight,
++                     NativeComposite, Count };
+     using State = Microsoft::WRL::ComPtr<ID3D12PipelineState>;
+ 
+     explicit PipelineCache(ID3D12Device1* device) noexcept;
+diff --git a/src/Renderer.cpp b/src/Renderer.cpp
+index 699981f..5a76f87 100644
+--- a/src/Renderer.cpp
++++ b/src/Renderer.cpp
+@@ -7,6 +7,7 @@
+ #define WIN32_LEAN_AND_MEAN
+ #endif
+ #include "Renderer.h"
++#include "Module.h"
+ #include "GpuSafety.h"
+ #include "GpuBudget.h"
+ #include "LiveAdmission.h"
+@@ -242,7 +243,9 @@ constexpr UINT kVolumeUav = kRawSrv + 2, kPrefilterUav = kVolumeUav + 2;
+ constexpr UINT kReceiverSrv = kPrefilterUav + 2*kProbeMips;
+ constexpr UINT kMeshLightSrv = kReceiverSrv + 1, kMeshLightUav = kMeshLightSrv + 1;
+ constexpr UINT kUnlitSrv = kMeshLightUav + 1;
+-constexpr UINT kSceneViewEnd = kUnlitSrv + 1;
++constexpr UINT kOpaqueSrv = kUnlitSrv + 1;
++constexpr UINT kOpaqueUav = kOpaqueSrv + 1; // OutputColor and OutputDepth
++constexpr UINT kSceneViewEnd = kOpaqueUav + 2;
+ constexpr DXGI_FORMAT kMeshLightFormat = DXGI_FORMAT_R32G32_UINT;
+ constexpr UINT kVolumeX = 112, kVolumeY = 64, kVolumeZ = 16;
+ constexpr UINT kSignalStride = 44, kHistoryStride = 28;
+@@ -615,11 +618,7 @@ struct Slot {
+ 
+ std::filesystem::path shaderDirectory()
+ {
+-    std::wstring name(32768, L'\0');
+-    const DWORD len = GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size()));
+-    if (len == 0 || len >= name.size()) throw std::runtime_error("Cannot locate executable");
+-    name.resize(len);
+-    return std::filesystem::path(name).parent_path() / L"shaders";
++    return sdx::moduleDirectory() / L"shaders";
+ }
+ 
+ #ifdef SDX_DXR_PREVIEW
+@@ -645,7 +644,6 @@ ComPtr<ID3D12Device5> selectDevice(IDXGIFactory6* factory)
+ #ifdef SDX_DXR_PREVIEW
+     enablePreview();
+ #endif
+-    sdx::gpuSafety::enableDred();
+     for (UINT n = 0;; ++n) {
+         ComPtr<IDXGIAdapter1> adapter;
+         const HRESULT result = factory->EnumAdapterByGpuPreference(
+@@ -755,7 +753,7 @@ ComPtr<ID3D12RootSignature> makeRoot(ID3D12Device* device)
+     return signature;
+ }
+ 
+-enum class Pass { Depth, Effect, MeshEffect, Present, Hud, Receiver };
++enum class Pass { Depth, Composite, Effect, MeshEffect, Present, Hud, Receiver };
+ 
+ Pipeline graphics(PipelineCache& cache, ID3D12RootSignature* root, const std::vector<char>& vs,
+                   const std::vector<char>& ps, Pass pass, Blend blend = Blend::Alpha, UINT pair = UINT_MAX,
+@@ -763,7 +761,8 @@ Pipeline graphics(PipelineCache& cache, ID3D12RootSignature* root, const std::ve
+ {
+     using Key = PipelineCache::Key;
+     const bool effect = pass == Pass::Effect || pass == Pass::MeshEffect;
+-    Key key = pass == Pass::Depth ? Key::Depth : Key::Present;
++    const bool resolve = pass == Pass::Depth || pass == Pass::Composite;
++    Key key = pass == Pass::Composite ? Key::NativeComposite : pass == Pass::Depth ? Key::Depth : Key::Present;
+     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+     desc.pRootSignature = root;
+     desc.VS = { vs.data(), vs.size() };
+@@ -776,10 +775,10 @@ Pipeline graphics(PipelineCache& cache, ID3D12RootSignature* root, const std::ve
+     desc.RasterizerState.DepthClipEnable = TRUE;
+     desc.NumRenderTargets = pass == Pass::Depth ? 0u : 1u;
+     if (desc.NumRenderTargets)
+-        desc.RTVFormats[0] = (effect || linearOutput) ? kHdrFormat : kSwapFormat;
++        desc.RTVFormats[0] = (effect || linearOutput || pass == Pass::Composite) ? kHdrFormat : kSwapFormat;
+     auto& depth = desc.DepthStencilState;
+-    depth.DepthEnable = pass == Pass::Depth || effect;
+-    depth.DepthWriteMask = pass == Pass::Depth ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
++    depth.DepthEnable = resolve || effect;
++    depth.DepthWriteMask = resolve ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+     depth.DepthFunc = effect ? D3D12_COMPARISON_FUNC_GREATER_EQUAL : D3D12_COMPARISON_FUNC_ALWAYS;
+     depth.FrontFace = depth.BackFace = { D3D12_STENCIL_OP_KEEP, D3D12_STENCIL_OP_KEEP,
+                                          D3D12_STENCIL_OP_KEEP, D3D12_COMPARISON_FUNC_ALWAYS };
+@@ -949,6 +948,7 @@ struct Renderer::Impl {
+     ComPtr<ID3D12RootSignature> root;
+     Pipeline meshReceiverPS, meshLightingCS;
+     Pipeline trace, traceWater, resolveDepth, present, flow, guides, skin, reconstruction, prepareGi, applyNeural;
++    Pipeline nativeComposite;
+     Pipeline measureLamps, forwardVolume, directVisibility, temporalDirect, filterDirectLight, analyzeLight, filterLight, resolveLight;
+     Pipeline hudPass, presentHDR, hudHDR;
+     bool scRGB{}, hdrRequested{};
+@@ -972,6 +972,7 @@ struct Renderer::Impl {
+     UINT vertexCount{}, indexCount{}, skinCount{}, landCount{}, colorCount{}, topCapacity{};
+     UINT lightingMask{};
+     Illumination rays;
++    std::vector<uint8_t> visibleMeshes;
+     bool filtering{};
+     UINT phase{}, lightingPixels{};
+     Resource rawLighting, lightHistory[2], changeTiles, fixtures, visibilityVolume;
+@@ -1027,6 +1028,9 @@ struct Renderer::Impl {
+     std::array<Slot, kFrames> slots;
+     std::array<Resource, kFrames> backBuffers;
+     Resource hdr, guide, primarySurface, depth, meshReceiver, meshLight;
++    Resource opaqueScene;
++    UINT traceTable = kHdrUav;
++    bool deniedComposite{};
+     Resource colorLut, lutUpload;
+     D3D12_PLACED_SUBRESOURCE_FOOTPRINT lutLayout{};
+     Resource vertices, indices, weights, landWeights, colors, tlas, scratch;
+@@ -1330,6 +1334,7 @@ struct Renderer::Impl {
+         auto nextGuides = cache.get(PipelineCache::Key::Guides, compute);
+         const auto fullscreen = shader(dir / "FullscreenVS.dxil");
+         auto nextDepth = graphics(cache, nextRoot.Get(), fullscreen, shader(dir / "DepthPS.dxil"), Pass::Depth);
++        auto nextComposite = graphics(cache, nextRoot.Get(), fullscreen, shader(dir / "NativeCompositePS.dxil"), Pass::Composite);
+         const auto finalPS = shader(dir / "PresentPS.dxil");
+         const auto hudVS = shader(dir / "HudVS.dxil"), hudPS = shader(dir / "HudPS.dxil");
+         auto nextPresent = graphics(cache, nextRoot.Get(), fullscreen, finalPS, Pass::Present);
+@@ -1384,6 +1389,7 @@ struct Renderer::Impl {
+         flow.Swap(nextFlow);
+         guides.Swap(nextGuides);
+         resolveDepth.Swap(nextDepth);
++        nativeComposite.Swap(nextComposite);
+         present.Swap(nextPresent);
+         hudPass.Swap(nextHud);
+         presentHDR.Swap(nextPresentHDR);
+@@ -1523,6 +1529,9 @@ struct Renderer::Impl {
+         height = settings.internal(settings.height);
+         if (hdr && hdr->GetDesc().Width == width && hdr->GetDesc().Height == height) return;
+         hdr = sceneResource(StartupTargets::Color);
++        opaqueScene.Reset();
++        deniedComposite = false;
++        traceTable = kHdrUav;
+         meshReceiver.Reset();
+         meshLight.Reset();
+         D3D12_SHADER_RESOURCE_VIEW_DESC unlit{};
+@@ -1638,6 +1647,8 @@ struct Renderer::Impl {
+         motion.Reset();
+         if (!resized && !scale) return;
+         hdr.Reset();
++        opaqueScene.Reset();
++        visibleMeshes.clear();
+         guide.Reset();
+         primarySurface.Reset();
+         depth.Reset();
+@@ -2316,6 +2327,7 @@ struct Renderer::Impl {
+     {
+         blendData.clear();
+         blendRuns.clear();
++        if (rayOnly()) return;
+         if (scene.fur && !scene.frame.lightColor.w) appendFur(scene);
+         for (const auto& source : scene.blends) {
+             if (!source.visible || source.mesh>=meshEnd) continue;
+@@ -2385,6 +2397,7 @@ struct Renderer::Impl {
+ 
+     FrameChanges uploadFrame(const Scene& scene, Slot& slot)
+     {
++        visibleMeshes.assign(scene.meshes.size(), 0);
+         if (scene.effects.size() > kMaxEffects) throw std::invalid_argument("Too many active effects");
+         GeometryLighting patches;
+         packet.rtControl[3] &= ~HasTransmission;
+@@ -2456,13 +2469,15 @@ struct Renderer::Impl {
+             const UINT surfaceMask = !source.visible || missingCutout ? 0u :
+                 family == float(Family::Water) ? 2u : shelter ? (landscape ? 13u : 5u) : 1u;
+             const bool character = geo.skinned() || (object && (material.features[0] & (16u|32u|64u)));
+-            const bool caster = scene.meshes[source.mesh].castsShadows && (!character || rays.characterCasters);
++            const bool caster = (source.observedCaster || scene.meshes[source.mesh].castsShadows) &&
++                                (!character || rays.characterCasters);
+             const bool pane = !caster && SunPaneIndex(material.extra.x, (material.features[3] & surface::fixed)!=0,
+                                                      material.features[0], material.extra.w)!=0;
+             const bool transmission = scene.meshes[source.mesh].transmission;
+             const bool stationaryCaster = shelter && !character;
+             const UINT mask = transmission ? (source.visible && material.base.w>0 ? TransmissionMask : 0u) :
+                 (withShadowMask(surfaceMask,caster,pane) & ~(stationaryCaster ? MovingCasterMask : StaticCasterMask));
++            if (address && (mask & 3u)) visibleMeshes[source.mesh] = 1;
+             if ((mask & ShadowCasterMask) && !stationaryCaster) packet.rtControl[3] |= MovingCasters;
+             if (!tlasBuilt || ((desc.InstanceMask ^ mask) & ShadowCasterMask) ||
+                 ((mask & StaticCasterMask) && priorIds[i]!=source.identity)) packet.rtControl[3] |= ChangeCasters;
+@@ -2719,7 +2734,7 @@ struct Renderer::Impl {
+         const auto& field = scene.particles;
+         const auto now = field.capturedMs;
+         drawParticles = false;
+-        if (!now || scene.frame.lightColor.w) {
++        if (!now || scene.frame.lightColor.w || rayOnly()) {
+             simulationMs = 0;
+             return;
+         }
+@@ -2753,7 +2768,7 @@ struct Renderer::Impl {
+         drawParticles = true;
+     }
+ 
+-    void lightBlends(Slot& slot, UINT image, D3D12_CPU_DESCRIPTOR_HANDLE readDepth)
++    void prepareMeshLighting()
+     {
+         if (!meshLight) {
+             auto tex = StartupTargets::description(settings,StartupTargets::Color);
+@@ -2767,6 +2782,10 @@ struct Renderer::Impl {
+             device->CreateShaderResourceView(meshLight.Get(),nullptr,cpu(views,viewStep,kMeshLightSrv));
+             device->CreateUnorderedAccessView(meshLight.Get(),nullptr,nullptr,cpu(views,viewStep,kMeshLightUav));
+         }
++    }
++
++    void lightBlends(Slot& slot, UINT image, D3D12_CPU_DESCRIPTOR_HANDLE readDepth)
++    {
+         const auto target = cpu(rtvs,rtvStep,kFrames+2);
+         constexpr float clear[4]{};
+         list->ClearRenderTargetView(target,clear,0,nullptr);
+@@ -2797,8 +2816,43 @@ struct Renderer::Impl {
+         transition(list.Get(),meshLight,kWrite,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+     }
+ 
+-    void raster(const Scene& scene, Slot& slot, UINT image)
++    bool rayOnly() const
++    {
++        return !rays.enabled && rays.referenceOnly && constants.lightColor.w == 0;
++    }
++
++    // Keep the ray result linear through denoising. The ordered DXIL draws
++    // must blend against the actual destination (including DEST_COLOR pairs).
++    // A frame with no world overlays goes straight to the display chain.
++    bool prepareComposite(const Scene& scene)
+     {
++        traceTable = kHdrUav;
++        if (rayOnly() || (scene.effects.empty() && blendRuns.empty() && !drawParticles)) return false;
++        // Reserve required DXIL receiver targets before the optional HDR layer.
++        if (!meshLight && std::ranges::any_of(blendRuns, [](const auto& run){ return run.lit; }))
++            prepareMeshLighting();
++        if (!opaqueScene && !deniedComposite) {
++            try {
++                auto desc = hdr->GetDesc();
++                desc.Flags = kUav;
++                opaqueScene = allocate(device.Get(), desc, kWrite);
++                opaqueScene->SetName(L"NativeRenderer::OpaqueScene");
++                device->CreateShaderResourceView(opaqueScene.Get(), nullptr, cpu(views, viewStep, kOpaqueSrv));
++                device->CreateUnorderedAccessView(opaqueScene.Get(), nullptr, nullptr, cpu(views, viewStep, kOpaqueUav));
++                device->CreateUnorderedAccessView(guide.Get(), nullptr, nullptr, cpu(views, viewStep, kOpaqueUav + 1));
++            } catch (const std::runtime_error& error) {
++                if (FAILED(device->GetDeviceRemovedReason())) throw;
++                deniedComposite = true;
++                gpuSafety::detail::log("Composing raster layers in place: %s", error.what());
++            }
++        }
++        if (opaqueScene) traceTable = kOpaqueUav;
++        return true;
++    }
++
++    void composite(const Scene& scene, Slot& slot, UINT image)
++    {
++        SDX_ZONE("Compose DXR and raster layers");
+         slot.effectDraws = 0;
+         const D3D12_VIEWPORT viewport{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
+         const D3D12_RECT scissor{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
+@@ -2812,17 +2866,27 @@ struct Renderer::Impl {
+         transition(list.Get(), guide, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+ 
+-        if (!scene.effects.empty() || !blendRuns.empty() || drawParticles) {
+-            // The trace guide is a UAV. Resolve its projected depths into a
+-            // separate hardware depth buffer with the same sample locations.
++        {
++            // Copy projected Z at the same sample location. Raster only reads
++            // D32, so the R32 guide remains authoritative for motion and FSR.
+             const auto writeDepth = cpu(dsvs, dsvStep, 0);
+-            list->SetPipelineState(resolveDepth.Get());
+-            list->OMSetRenderTargets(0, nullptr, FALSE, &writeDepth);
+-            drawInstanced(3, 1);
+-            transition(list.Get(), depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_DEPTH_READ);
+-            transition(list.Get(), hdr, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_RENDER_TARGET);
+             const auto readDepth = cpu(dsvs, dsvStep, 1);
+             const auto color = cpu(rtvs, rtvStep, kFrames);
++            transition(list.Get(), hdr, kWrite, kTarget);
++            if (traceTable == kOpaqueUav) {
++                transition(list.Get(), opaqueScene, kWrite, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
++                list->SetGraphicsRootDescriptorTable(HdrImage, gpu(views, viewStep, kOpaqueSrv));
++                list->SetPipelineState(nativeComposite.Get());
++                list->OMSetRenderTargets(1, &color, FALSE, &writeDepth);
++            } else {
++                list->SetPipelineState(resolveDepth.Get());
++                list->OMSetRenderTargets(0, nullptr, FALSE, &writeDepth);
++            }
++            drawInstanced(3, 1);
++            list->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
++            if (traceTable == kOpaqueUav)
++                transition(list.Get(), opaqueScene, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, kWrite);
++            transition(list.Get(), depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_DEPTH_READ);
+             if (fx.active()) orderUav(list.Get(),fx.reactive.Get());
+             list->SetGraphicsRootDescriptorTable(SceneTable, gpu(views,viewStep,image*kSceneSrvs));
+             list->SetGraphicsRootDescriptorTable(TemporalOutput, gpu(views,viewStep,kTemporalUav));
+@@ -2869,8 +2933,6 @@ struct Renderer::Impl {
+             }
+             transition(list.Get(), depth, D3D12_RESOURCE_STATE_DEPTH_READ, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+             transition(list.Get(), hdr, D3D12_RESOURCE_STATE_RENDER_TARGET, kRead);
+-        } else {
+-            transition(list.Get(), hdr, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kRead);
+         }
+         transition(list.Get(), guide, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+     }
+@@ -3385,7 +3447,7 @@ struct Renderer::Impl {
+         list->SetDescriptorHeaps(1,heaps);
+         list->SetComputeRootSignature(root.Get());
+         list->SetComputeRootConstantBufferView(FrameCB,slot.frame->GetGPUVirtualAddress());
+-        list->SetComputeRootDescriptorTable(OutputTable,gpu(views,viewStep,kHdrUav));
++        list->SetComputeRootDescriptorTable(OutputTable,gpu(views,viewStep,traceTable));
+         // ReconstructCS reads the receiver's material from Instances (t3).
+         // Both provider dispatches can invalidate all descriptor tables.
+         list->SetComputeRootDescriptorTable(SceneTable,gpu(views,viewStep,image*kSceneSrvs));
+@@ -3425,6 +3487,8 @@ struct Renderer::Impl {
+         if (scene && !inputs.reset)
+             packet.historyOffset = {lastSample.x-inputs.jitterX,lastSample.y-inputs.jitterY,0,0};
+         if (scene) {
++            packet.historyOffset.z = float(rays.diffuseBounces);
++            packet.historyOffset.w = float(rays.reflectionBounces);
+             if (filtering) {
+                 if (inputs.reset) phase = 0;
+                 const UINT flags = UINT(inputs.reset) | (rays.ao==Illumination::AO::Screen ? 2u : 0u) | 4u |
+@@ -3902,7 +3966,7 @@ struct Renderer::Impl {
+         if (!pending && !menuPass) chooseOutput(scene && !capture && scene->post.hdrOutput);
+         if (capture && !pending) {
+             watch.stage("capture poll");
+-            const auto state = capture->poll();
++            const auto state = capture->poll(menuPass);
+             if (state == CaptureState::Ended) return Result::Ended;
+             if (state == CaptureState::Unavailable) return Result::Host;
+             if (state == CaptureState::Waiting) return Result::Waiting;
+@@ -3927,12 +3991,14 @@ struct Renderer::Impl {
+         submission.fenceMs = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-retireStart).count();
+         collectNeural(slot);
+         slot.retire.clear();
++        if (capture) slot.retire.push_back(source);
+         slot.screenshot.Reset();
+         const bool traceScene = !pending && !capture;
+         if (traceScene) {
+             if (!scene) throw std::invalid_argument("No scene provided");
+             planGeometry(*scene);
+             if (streaming && solidIndices.empty()) {
++                visibleMeshes.clear();
+                 // A prefix can consist entirely of blended or dormant meshes.
+                 // Submit its uploads, but never dispatch against an empty TLAS.
+                 // The unpresented slot stays fenced until the next source.
+@@ -3978,6 +4044,9 @@ struct Renderer::Impl {
+                                   (indirect && scene->bounce ? 4u : 0u) |
+                                   (providers && scene->reflections ? 8u : 0u);
+                 auto nextRays = scene->illumination;
++                // Both providers model a single diffuse hit. An explicit
++                // longer transport path supplies its own incoming radiance.
++                if (nextRays.diffuseBounces > 1) nextRays.cache = Illumination::Cache::Off;
+                 if (!providers) {
+                     nextRays.regeneration = nextRays.secondary = nextRays.environment = false;
+                     nextRays.cache = Illumination::Cache::Off;
+@@ -4060,12 +4129,13 @@ struct Renderer::Impl {
+             list->SetComputeRootConstantBufferView(FrameCB, slot.frame->GetGPUVirtualAddress());
+             list->SetComputeRootDescriptorTable(SceneTable, gpu(views, viewStep, image * kSceneSrvs));
+             list->SetComputeRootDescriptorTable(MeshTable, gpu(views, viewStep, image*kSceneSrvs+4));
+-            list->SetComputeRootDescriptorTable(OutputTable, gpu(views, viewStep, kHdrUav));
+             list->SetComputeRootDescriptorTable(TemporalOutput, gpu(views, viewStep, kTemporalUav));
+             list->SetComputeRootDescriptorTable(TextureTable, gpu(views, viewStep, kTextureStart + image * kTextureCount));
+             bindLighting(image);
+             updateVisibility(frame.lights);
+             updateParticles(*scene,slot);
++            const bool layers = prepareComposite(*scene);
++            list->SetComputeRootDescriptorTable(OutputTable, gpu(views, viewStep, traceTable));
+             mark(image,BeginSun);
+             if (packet.spatialTuning.w > 0) {
+                 transition(list.Get(),sunlight,kCompute,kWrite);
+@@ -4106,7 +4176,14 @@ struct Renderer::Impl {
+                 ++phase;
+             }
+             mark(image,BeginRaster);
+-            raster(*scene, slot, image);
++            if (layers) composite(*scene, slot, image);
++            else {
++                slot.effectDraws = 0;
++                // No DSV resolve to order the direct-light read before the
++                // next source overwrites OutputDepth.
++                if (filtering && (packet.rtControl[3] & FilterDirect)) orderUav(list.Get(), guide.Get());
++                transition(list.Get(), hdr, kWrite, kRead);
++            }
+ #ifdef SDX_TEST_CAPTURE
+             if (fx.active()) sampleGuides(device.Get(), list.Get(), guide.Get(), fx.velocity.Get(), fx.reactive.Get());
+ #endif
+@@ -4232,6 +4309,12 @@ const wchar_t* Renderer::giStatus() const noexcept
+ 
+ uint32_t Renderer::residentTextures() const { return impl_->textures.stats().resident; }
+ bool Renderer::native() const noexcept { return !impl_->capture; }
++
++std::span<const uint8_t> Renderer::visibleMeshes() const noexcept
++{
++    if (!native()) return {};
++    return impl_->visibleMeshes;
++}
+ bool Renderer::hdrOutput() const noexcept { return impl_->scRGB; }
+ bool Renderer::pending() const noexcept { return impl_->pending; }
+ uint32_t Renderer::sourceWidth() const noexcept { return impl_->width; }
+diff --git a/src/Renderer.h b/src/Renderer.h
+index 2b19391..34b757d 100644
+--- a/src/Renderer.h
++++ b/src/Renderer.h
+@@ -6,6 +6,7 @@
+ #include <cstdint>
+ #include <filesystem>
+ #include <memory>
++#include <span>
+ 
+ namespace sdx {
+ struct Scene;
+@@ -65,6 +66,8 @@ public:
+     // Gameplay can overlap work on a new pair with the previous frame's
+     // display interval. Only its Present must wait for the output deadline.
+     Result draw(const Scene* scene, bool profile, Pacer* deadline = nullptr, Screenshot* shot = nullptr);
++    // Indexed by Scene::meshes. Valid until the next scene upload.
++    std::span<const uint8_t> visibleMeshes() const noexcept;
+     uint32_t sourceWidth() const noexcept;
+     uint32_t sourceHeight() const noexcept;
+     void reloadShaders();
+diff --git a/src/Scene.h b/src/Scene.h
+index 9f36418..cf77de5 100644
+--- a/src/Scene.h
++++ b/src/Scene.h
+@@ -174,6 +174,7 @@ struct Instance {
+     XMFLOAT4 uvTransform{1,1,0,0};
+     uint32_t reference{};
+     bool viewModel{};
++    bool observedCaster{};
+ };
+ 
+ enum class Blend : uint32_t { Alpha, Additive, Multiply };

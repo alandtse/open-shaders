@@ -10,6 +10,9 @@ namespace OSNative
 	[[nodiscard]] bool TryStart();
 	void ConfigureNativeLights(std::uint32_t unify, std::uint32_t exclude) noexcept;
 	[[nodiscard]] bool RegisterObserver();
+	[[nodiscard]] bool RendererAvailable() noexcept;
+	[[nodiscard]] bool OwnsPresentation(void* host) noexcept;
+	[[nodiscard]] bool SupplyMenu(void* swap, void* context, void* host) noexcept;
 	void StartViewer() noexcept;
 	void IndexMaterials() noexcept;
 }
