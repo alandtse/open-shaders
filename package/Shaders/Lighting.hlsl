@@ -1430,7 +1430,7 @@ WetnessEffects::WallRainState EvaluateWallRain(PS_INPUT input, float3 vertexNorm
 #		include "Common/LightingLandscape.hlsli"
 #	endif
 
-#	if defined(TERRAIN_VARIATION) && !(defined(LOD) || defined(SKIN) || defined(HAIR) || defined(EYE) || defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS) || defined(DEPTH_WRITE_DECALS))
+#	if defined(TERRAIN_VARIATION) && !(defined(LOD) || defined(LODLANDSCAPE) || defined(SKINNED) || defined(SKIN) || defined(HAIR) || defined(EYE) || defined(TREE_ANIM) || defined(LODOBJECTSHD) || defined(LODOBJECTS) || defined(DEPTH_WRITE_DECALS))
 #		define TERRAIN_VARIATION_MESH
 #	endif
 
@@ -1509,13 +1509,13 @@ void ApplyLodTerrainLighting(inout DirectLightingOutput lighting, DirectContext 
 	[branch] if (pbrWeight > 0.0)
 	{
 		// TruePBR land's sun lighting (PBR::GetDirectLightInput without glints, fuzz or thin surfaces).
-		const float3 L = LightDisk::SpecularDirection(N, V, context.lightDir, context.lightDisk);
-		const float3 H = normalize(V + L);
-		const float NdotL = saturate(dot(N, L));
+		const float NdotH = saturate(dot(N, context.halfVector));
+		const float VdotH = saturate(dot(V, context.halfVector));
+		const float NdotL = LightDisk::DiffuseCosine(dot(N, context.lightDir), context.lightDisk);
 		const float NdotV = clamp(dot(N, V), EPSILON_DOT_CLAMP, 1.0);
-		const float D = BRDF::D_GGX(pbrRoughness, saturate(dot(N, H))) * LightDisk::GGXNormalization(pbrRoughness, context.lightDisk);
+		const float D = BRDF::D_GGX(pbrRoughness, NdotH) * LightDisk::GGXNormalization(pbrRoughness, NdotH, VdotH, context.lightDisk);
 		const float visibility = BRDF::Vis_SmithJoint(pbrRoughness, NdotV, max(NdotL, EPSILON_DOT_CLAMP));
-		const float3 F = BRDF::F_Schlick(pbrF0, saturate(dot(V, H)));
+		const float3 F = BRDF::F_Schlick(pbrF0, VdotH);
 		// Legacy light units, scaled as EvaluateWetnessLighting scales its PBR lobe in legacy shaders.
 		const float3 pbrSpecular = D * visibility * F * context.lightColor * context.detailedShadow * NdotL * Color::PBRLightingCompensation * Color::PBRLightingScale;
 		const float microShadow = SharedData::truePBRSettings.EnableMicroShadows != 0 ? lerp(1.0, ApproximateDirectOcculusion(ao, dot(N, context.lightDir)), SharedData::truePBRSettings.MicroShadowStrength) : 1.0;
@@ -1996,41 +1996,9 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	endif
 
 #	if defined(TERRAIN_VARIATION_MESH) && !defined(LANDSCAPE)
-#		define MESH_TV_SAMPLE(DEST, TEX, SAMP, UV)                     \
-			{                                                           \
-				[branch] if (applyMeshTV)                               \
-				{                                                       \
-					DEST = StochasticEffect(TEX, SAMP, UV, meshOffset); \
-				}                                                       \
-				else                                                    \
-				{                                                       \
-					DEST = TEX.Sample(SAMP, UV);                        \
-				}                                                       \
-			}
-#		define MESH_TV_SAMPLE_BIAS(DEST, TEX, SAMP, UV, COLOR)                                                      \
-			{                                                                                                        \
-				[branch] if (applyMeshTV)                                                                            \
-				{                                                                                                    \
-					DEST = StochasticEffectBias(TEX, SAMP, UV, meshOffset, SharedData::MipBias, COLOR, pbrTextures); \
-				}                                                                                                    \
-				else                                                                                                 \
-				{                                                                                                    \
-					DEST = TEX.SampleBias(SAMP, UV, SharedData::MipBias);                                            \
-					if (COLOR)                                                                                       \
-						DEST = Color::DiffuseToWorking(DEST, pbrTextures);                                           \
-				}                                                                                                    \
-			}
-#		define MESH_TV_HEIGHT(DEST, TEX, SAMP, UV, MIP, CHANNEL)                            \
-			{                                                                                \
-				[branch] if (applyMeshTV)                                                    \
-				{                                                                            \
-					DEST = StochasticHeightChannel(TEX, SAMP, UV, MIP, CHANNEL, meshOffset); \
-				}                                                                            \
-				else                                                                         \
-				{                                                                            \
-					DEST = TEX.SampleLevel(SAMP, UV, MIP)[CHANNEL];                          \
-				}                                                                            \
-			}
+#		define MESH_TV_SAMPLE(DEST, TEX, SAMP, UV) DEST = StochasticEffect(TEX, SAMP, UV, meshOffset, applyMeshTV)
+#		define MESH_TV_SAMPLE_BIAS(DEST, TEX, SAMP, UV, COLOR) DEST = StochasticEffectBias(TEX, SAMP, UV, meshOffset, SharedData::MipBias, COLOR, pbrTextures, applyMeshTV)
+#		define MESH_TV_HEIGHT(DEST, TEX, SAMP, UV, MIP, CHANNEL) DEST = StochasticHeightChannel(TEX, SAMP, UV, MIP, CHANNEL, meshOffset, applyMeshTV)
 #	else
 #		define MESH_TV_SAMPLE(DEST, TEX, SAMP, UV) DEST = TEX.Sample(SAMP, UV)
 #		define MESH_TV_SAMPLE_BIAS(DEST, TEX, SAMP, UV, COLOR)        \
@@ -2518,9 +2486,11 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	baseColor.xyz = pow(abs(baseColor.xyz), SharedData::lodBlendingSettings.LODObjectGamma) * SharedData::lodBlendingSettings.LODObjectBrightness;
 #		elif defined(LODLANDSCAPE)
 #			if defined(TERRAIN_VARIATION) && !defined(WORLD_MAP)
+	const float2 lodUvDdx = ddx(uv);
+	const float2 lodUvDdy = ddy(uv);
 	if (drawsLodTextures) {
 		float4 sampledLodColor;
-		const float4 lodStochasticColor = StochasticSampleLOD(screenNoise, TexColorSampler, SampColorSampler, uv, sampledLodColor);
+		const float4 lodStochasticColor = StochasticSampleLOD(screenNoise, TexColorSampler, SampColorSampler, uv, lodUvDdx, lodUvDdy, sampledLodColor);
 #				if defined(LODLANDNOISE)
 		encodedLodDiffuse = sampledLodColor.rgb;
 #				endif
@@ -2745,20 +2715,26 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #	if defined(LOD_LAND_BLEND)
 	// Loaded land fades to the LOD diffuse over the outer ring, shaded as LOD terrain shades it.
 	const float2 lodLandUV = input.TexCoord0.zw;
-	float4 sampledLodLandColor;
-#		if defined(TERRAIN_VARIATION)
-	float3 lodLandColor = StochasticSampleLOD(screenNoise, TexLandLodBlend1Sampler, SampLandLodBlend1Sampler, lodLandUV, sampledLodLandColor).rgb;
-#		else
-	sampledLodLandColor = TexLandLodBlend1Sampler.Sample(SampLandLodBlend1Sampler, lodLandUV);
-	float3 lodLandColor = Color::DiffuseToWorking(sampledLodLandColor).rgb;
-#		endif
-	lodLandColor = Color::EnbColorPow(lodLandColor);
-#		if defined(LOD_BLENDING)
-	lodLandColor = pow(abs(lodLandColor), SharedData::lodBlendingSettings.LODTerrainGamma) * SharedData::lodBlendingSettings.LODTerrainBrightness;
-#		endif
-	const float lodLandParameter = GetLodLandBlendParameter(ENABLE_LL ? sampledLodLandColor.rgb : lodLandColor);
-	lodLandColor *= GetLodLandBlendMultiplier(lodLandParameter, TexLandLodBlend2Sampler.Sample(SampLandLodBlend2Sampler, lodLandUV * 3.0).x);
+	const float2 lodLandUvDdx = ddx(lodLandUV);
+	const float2 lodLandUvDdy = ddy(lodLandUV);
 	const float lodLandBlendFactor = LODTexParams.z * input.LandBlendWeights2.w;
+	float3 lodLandColor = 0;
+	[branch] if (lodLandBlendFactor > 0.0)
+	{
+		float4 sampledLodLandColor;
+#		if defined(TERRAIN_VARIATION)
+		lodLandColor = StochasticSampleLOD(screenNoise, TexLandLodBlend1Sampler, SampLandLodBlend1Sampler, lodLandUV, lodLandUvDdx, lodLandUvDdy, sampledLodLandColor).rgb;
+#		else
+		sampledLodLandColor = TexLandLodBlend1Sampler.SampleGrad(SampLandLodBlend1Sampler, lodLandUV, lodLandUvDdx, lodLandUvDdy);
+		lodLandColor = Color::DiffuseToWorking(sampledLodLandColor).rgb;
+#		endif
+		lodLandColor = Color::EnbColorPow(lodLandColor);
+#		if defined(LOD_BLENDING)
+		lodLandColor = pow(abs(lodLandColor), SharedData::lodBlendingSettings.LODTerrainGamma) * SharedData::lodBlendingSettings.LODTerrainBrightness;
+#		endif
+		const float lodLandParameter = GetLodLandBlendParameter(ENABLE_LL ? sampledLodLandColor.rgb : lodLandColor);
+		lodLandColor *= GetLodLandBlendMultiplier(lodLandParameter, TexLandLodBlend2Sampler.SampleGrad(SampLandLodBlend2Sampler, lodLandUV * 3.0, lodLandUvDdx * 3.0, lodLandUvDdy * 3.0).x);
+	}
 	normal.xyz = lerp(normal.xyz, float3(0, 0, 1), lodLandBlendFactor);
 #		if !defined(TRUE_PBR)
 	baseColor.xyz = lerp(baseColor.xyz, lodLandColor, lodLandBlendFactor);
@@ -3544,36 +3520,19 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 #		if defined(SKYLIGHTING_SHADOW_VIS)
 	float skylightingShadowVisibility = 1.0;
-#		endif
-#		if defined(DEFERRED)
-#			if defined(SKYLIGHTING_SHADOW_VIS)
-	// One probe pass serves both lookups when the height clamp leaves the position unchanged.
-	const bool skylightingWantsShadowVis = inWorld && UseSkylightingShadowVisibility();
-	const float3 positionMSShadowVis = Skylighting::ClampToArrayHeight(positionMSSkylight);
-	const bool skylightingShadowVisShared = skylightingWantsShadowVis && positionMSShadowVis.z == positionMSSkylight.z;
-	sh2 skylightingSH = Skylighting::Sample(positionMSSkylight, worldNormal, skylightingShadowVisibility, skylightingShadowVisShared);
-	[branch] if (skylightingWantsShadowVis && !skylightingShadowVisShared)
-		Skylighting::Sample(positionMSShadowVis, worldNormal, skylightingShadowVisibility);
-#			else
-	sh2 skylightingSH = Skylighting::Sample(positionMSSkylight, worldNormal);
-#			endif
-#		else
-	sh2 skylightingSH = inWorld ? Skylighting::Sample(positionMSSkylight, worldNormal
-#			if defined(SKYLIGHTING_SHADOW_VIS)
-									  ,
-									  skylightingShadowVisibility,
-									  false
-#			endif
-									  ) :
-	                              Skylighting::UNIT_SH;
-#		endif
-#		if defined(SKYLIGHTING_SHADOW_VIS) && !defined(DEFERRED)
 	// Height clamped so shadow visibility stays valid above the volume, unlike the diffuse SH fade
-	[branch] if (inWorld && UseSkylightingShadowVisibility())
-		Skylighting::Sample(Skylighting::ClampToArrayHeight(positionMSSkylight), worldNormal, skylightingShadowVisibility);
+	const float shadowVisibilityHeight = inWorld ? Skylighting::ClampToArrayHeight(positionMSSkylight).z : positionMSSkylight.z;
 #		endif
+	sh2 skylightingSH = inWorld ? Skylighting::Sample(positionMSSkylight, worldNormal
+#		if defined(SKYLIGHTING_SHADOW_VIS)
+									  ,
+									  skylightingShadowVisibility, shadowVisibilityHeight, inWorld && UseSkylightingShadowVisibility()
+#		endif
+										  ) :
+	                              Skylighting::UNIT_SH;
 	sh2 skylightingSpecularSH = inWorld ? Skylighting::SampleSpecular(skylightingSH, positionMSSkylight) : skylightingSH;
 	float skylightingSpecularFadeOut = Skylighting::GetHorizontalFadeOutFactor(positionMSSkylight);
+	const float skylightingFadeOut = Skylighting::GetFadeOutFactor(positionMSSkylight);
 #	endif
 
 	float4 waterData = SharedData::GetWaterData(input.WorldPosition.xyz, eyeIndex);
@@ -4563,7 +4522,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 #			if defined(SKYLIGHTING)
 		if (light.lightFlags & LightLimitFix::LightFlags::Lightning)
-			lightColor *= Skylighting::EvaluateDiffuse(skylightingSH, normalizedLightDirection, Skylighting::GetFadeOutFactor(positionMSSkylight));
+			lightColor *= Skylighting::EvaluateDiffuse(skylightingSH, normalizedLightDirection, skylightingFadeOut);
 #			endif
 
 		float shadowComponent = 1.0;
@@ -4774,7 +4733,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #		endif
 	float vertexAO = 1;
 #		if defined(SKYLIGHTING)
-	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, input.WorldPosition.xyz, ambientNormal);
+	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, skylightingFadeOut, ambientNormal);
 #		endif
 #	elif defined(SKYLIGHTING)
 	float3 vertexColor = input.Color.xyz;
@@ -4787,7 +4746,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	vertexAO = lerp(1, vertexAO, SharedData::truePBRSettings.VertexAOStrength);
 	vertexColor = 1;
 #		endif
-	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, input.WorldPosition.xyz, ambientNormal, vertexAO);
+	float skylightingDiffuse = Skylighting::GetSkylightingDiffuse(skylightingSH, skylightingFadeOut, ambientNormal, vertexAO);
 #		if defined(TRUE_PBR)
 	[branch] if (isFoliage && (PBRFlags & PBR::Flags::Subsurface) != 0)
 		skylightingDiffuse = PBR::GetFoliageSkyVisibility(skylightingDiffuse, material.Thickness);
@@ -4945,11 +4904,16 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		{
 			float3 transmissionNormal = side == 0 ? ambientNormal : -ambientNormal;
 			float3 ambientColor = GetAmbientLighting(transmissionNormal, inWorld, inReflection);
+#		if defined(IBL)
+			ImageBasedLighting::DiffuseIBLTerms iblTerms = (ImageBasedLighting::DiffuseIBLTerms)0;
+			[branch] if (ImageBasedLighting::UseForDraw())
+				iblTerms = ImageBasedLighting::GetDiffuseIBLTerms(ambientColor, -transmissionNormal);
+#		endif
 			float3 transmittedAmbient = GetThinSurfaceTransmissionLighting(ambientColor, transmissionWeight, transmissionNormal,
 				input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz - FrameBuffer::CameraPosAdjust[0].xyz, vertexAO, isFoliage ? material.Thickness : 1.0f
 #		if defined(IBL)
 				,
-				SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection
+				iblTerms, SharedData::iblSettings.UseStaticIBL && !inWorld && !inReflection
 #		endif
 #		if defined(SKYLIGHTING)
 				,
@@ -5140,7 +5104,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 		// Deferred SSGI also compensates for the AO baked into the projected albedo via Masks2.x.
 		projectedVertexAO = lerp(1, projectedVertexAO, SharedData::truePBRSettings.VertexAOStrength);
 #		if defined(SKYLIGHTING)
-		const float projectedVisibility = Skylighting::GetSkylightingDiffuse(skylightingSH, input.WorldPosition.xyz, projection.normal, projectedVertexAO);
+		const float projectedVisibility = Skylighting::GetSkylightingDiffuse(skylightingSH, skylightingFadeOut, projection.normal, projectedVertexAO);
 #		else
 		const float projectedVisibility = 1.0;
 #		endif

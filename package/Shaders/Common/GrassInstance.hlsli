@@ -200,7 +200,7 @@ namespace GrassInstance
 		sh2 result;
 		[branch] if (simpleShading)
 			result = Skylighting::SampleFast(eyeRel, shadowVisibility, sampleShadow);
-		else result = Skylighting::Sample(eyeRel, probeNormal, shadowVisibility, sampleShadow);
+		else result = Skylighting::Sample(eyeRel, probeNormal, shadowVisibility, eyeRel.z, sampleShadow);
 
 		return result;
 	}

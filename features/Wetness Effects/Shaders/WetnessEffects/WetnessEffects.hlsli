@@ -830,15 +830,15 @@ namespace WetnessEffects
 
 		const float3 N = wetnessState.normal;
 		const float3 V = viewDirection;
-		const float3 L = LightDisk::SpecularDirection(N, V, lightDirection, lightDisk);
+		const float3 L = lightDirection;
 		const float3 H = normalize(V + L);
 
-		float NdotL = saturate(dot(N, L));
+		float NdotL = LightDisk::DiffuseCosine(dot(N, L), lightDisk);
 		float NdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
 		float NdotH = saturate(dot(N, H));
 		float VdotH = saturate(dot(V, H));
 
-		float D = BRDF::D_GGX(wetnessState.roughness, NdotH) * LightDisk::GGXNormalization(wetnessState.roughness, lightDisk);
+		float D = BRDF::D_GGX(wetnessState.roughness, NdotH) * LightDisk::GGXNormalization(wetnessState.roughness, NdotH, VdotH, lightDisk);
 		float G = BRDF::Vis_SmithJointApprox(wetnessState.roughness, NdotV, max(NdotL, EPSILON_DOT_CLAMP));
 		float3 F = BRDF::F_Schlick(wetnessF0, VdotH);
 		float3 wetnessF = F * wetnessStrength;

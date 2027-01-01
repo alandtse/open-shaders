@@ -4,9 +4,7 @@
 #ifndef __LOCAL_CONTACT_TRACE_HLSLI__
 #define __LOCAL_CONTACT_TRACE_HLSLI__
 
-#include "Common/FrameBuffer.hlsli"
-#include "Common/SharedData.hlsli"
-#include "Common/VR.hlsli"
+#include "Common/DepthSurface.hlsli"
 
 namespace LocalContact
 {
@@ -14,12 +12,6 @@ namespace LocalContact
 	static const float FADE_START = 768.0;
 	static const float RANGE = 0.5;  // Fraction of a light's radius its contact shadows reach. Mirrors ScreenSpaceShadows::CONTACT_RANGE
 	static const uint STEPS = 6;
-	// Nearer depth belongs to the first-person model, whose depth range is not the world's, or to a headset's hidden area.
-#if defined(VR)
-	static const float MIN_SURFACE_DEPTH = VR_FP_Z;
-#else
-	static const float MIN_SURFACE_DEPTH = 16.5;
-#endif
 
 	/** @brief Trace length for a light: a third of a metre for a candle, twice that for a forge or larger. Longer rays cast furniture across the room. */
 	float GetReach(float lightRadius)
@@ -39,32 +31,6 @@ namespace LocalContact
 		return max(1.0, 0.004 * viewZ);
 	}
 
-	float2 PackedRenderSize()
-	{
-		return SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy;
-	}
-
-	// Render size of one eye.
-	float2 RenderSize()
-	{
-		float2 size = PackedRenderSize();
-#if defined(VR)
-		size.x *= 0.5;
-#endif
-		return size;
-	}
-
-	uint EyeFromPixel(int2 pixel)
-	{
-		return Stereo::GetEyeIndexFromPixel(uint2(pixel), uint2(PackedRenderSize() + 0.5));
-	}
-
-	// First packed pixel of an eye.
-	int2 EyeOrigin(uint eye)
-	{
-		return int2(eye * (uint(PackedRenderSize().x + 0.5) >> 1), 0);
-	}
-
 	// Packed pixel at an eye-local UV.
 	int2 EyePixel(float2 uv, uint eye)
 	{
@@ -74,16 +40,6 @@ namespace LocalContact
 	float2 ClipToUV(float4 clip)
 	{
 		return float2(clip.x, -clip.y) / clip.w * 0.5 + 0.5;
-	}
-
-	// Turns a position relative to an eye into one relative to the first eye, as the lights are.
-	float3 EyeOffset(uint eye)
-	{
-#if defined(VR)
-		return FrameBuffer::CameraPosAdjust[eye].xyz - FrameBuffer::CameraPosAdjust[0].xyz;
-#else
-		return 0.0;
-#endif
 	}
 
 	// How much of the light is blocked near origin, which lies just off the surface. Positions are relative to the first eye.

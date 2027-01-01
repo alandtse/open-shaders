@@ -58,35 +58,6 @@ float2 TraceSize()
 
 #if !defined(BLUR) && !defined(STEREO_SYNC)
 
-// Eye-relative position and normal. Neighbours differ from the centre only in NDC x/y and depth, so their
-// homogeneous positions are the centre's plus columns of the inverse view-projection.
-float3 ReconstructPosition(int2 pixel, uint eye, float depth, out float4 center)
-{
-	float2 uv = (float2(pixel - LocalContact::EyeOrigin(eye)) + 0.5) / LocalContact::RenderSize();
-	center = mul(FrameBuffer::CameraViewProjInverse[eye], float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0));
-	return center.xyz / center.w;
-}
-
-float3 ReconstructNormal(int2 pixel, uint eye, float depth, float4 center, float3 position)
-{
-	const float4x4 m = FrameBuffer::CameraViewProjInverse[eye];
-	float4 columnX = float4(m[0][0], m[1][0], m[2][0], m[3][0]) * (2.0 / LocalContact::RenderSize().x);
-	float4 columnY = float4(m[0][1], m[1][1], m[2][1], m[3][1]) * (-2.0 / LocalContact::RenderSize().y);
-	float4 columnZ = float4(m[0][2], m[1][2], m[2][2], m[3][2]);
-	// Per axis, the neighbour closer in depth lies on the same surface.
-	float4 delta = float4(DepthTexture.Load(int3(pixel + int2(1, 0), 0)), DepthTexture.Load(int3(pixel - int2(1, 0), 0)),
-					   DepthTexture.Load(int3(pixel + int2(0, 1), 0)), DepthTexture.Load(int3(pixel - int2(0, 1), 0))) -
-	               depth;
-	float2 side = float2(abs(delta.x) < abs(delta.y) ? 1.0 : -1.0, abs(delta.z) < abs(delta.w) ? 1.0 : -1.0);
-	// A neighbour outside the eye's image is unrendered or the other eye's.
-	const int2 eyePixel = pixel - LocalContact::EyeOrigin(eye);
-	side = eyePixel < 1 ? 1.0 : (eyePixel + 1 >= int2(LocalContact::RenderSize()) ? -1.0 : side);
-	float4 h = center + columnX * side.x + columnZ * (side.x > 0.0 ? delta.x : delta.y);
-	float4 v = center + columnY * side.y + columnZ * (side.y > 0.0 ? delta.z : delta.w);
-	float3 normal = normalize(cross((h.xyz / h.w - position) * side.x, (v.xyz / v.w - position) * side.y));
-	return dot(normal, position) > 0.0 ? -normal : normal;  // face the camera
-}
-
 groupshared int3 TileMin;  // Bounds of the group's surface positions
 groupshared int3 TileMax;
 groupshared uint TileLights[2];  // Bit per light that reaches the bounds
@@ -122,7 +93,7 @@ float GetWeight(uint i, float3 position, float3 normal, out float falloff)
 	float3 position = 0.0;
 	[branch] if (traced)
 	{
-		position = ReconstructPosition(pixel, eye, depth, center) + LocalContact::EyeOffset(eye);
+		position = LocalContact::ReconstructPosition(pixel, eye, depth, center) + LocalContact::EyeOffset(eye);
 		int3 low = int3(floor(position));
 		InterlockedMin(TileMin.x, low.x);
 		InterlockedMin(TileMin.y, low.y);
@@ -145,7 +116,7 @@ float GetWeight(uint i, float3 position, float3 normal, out float falloff)
 	float2 result = float2(0.0, min(viewZ, 60000.0));  // half-float range
 	[branch] if (traced && (TileLights[0] | TileLights[1]))
 	{
-		float3 normal = ReconstructNormal(pixel, eye, depth, center, position - LocalContact::EyeOffset(eye));
+		float3 normal = LocalContact::ReconstructNormal(pixel, eye, depth, center, position - LocalContact::EyeOffset(eye));
 		// 16 combinations of light, step offset and target on the light, one per texel of a 4x4 block, which BLUR cancels
 		// out. Fixed to the screen, so nothing flickers, and in step between the eyes.
 		uint2 b = (id - uint2(ScreenSpaceShadows::ClampToEyeTexels(0, eye, 4, int2(TraceSize())))) & 3u;
