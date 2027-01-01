@@ -333,7 +333,7 @@ namespace LODShadows
 		float objectWeight = 1.0;
 		float3 positionDx = 0.0;
 		float3 positionDy = 0.0;
-#if defined(PSHADER) && !defined(DISTANT_TREE)
+#if defined(PSHADER) && !defined(DISTANT_TREE) && !defined(EFFECT)
 		if (surface) {
 			positionDx = ddx(worldPosition);
 			positionDy = ddy(worldPosition);
