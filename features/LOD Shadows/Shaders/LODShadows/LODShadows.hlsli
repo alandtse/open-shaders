@@ -111,74 +111,19 @@ namespace LODShadows
 		return endDistance > 0.0 ? smoothstep(endDistance * ShadowCoverage::NativeFadeStartFraction, endDistance, depth) : 1.0;
 	}
 
-	float MaskDepthWeight(float depth, float sampleDepth)
+	float4 MaskDepthWeight(float depth, float4 sampleDepth)
 	{
-		return exp2(-abs(depth - sampleDepth) * MaskDepthSensitivity);
+		return exp2(abs(depth - sampleDepth) * -MaskDepthSensitivity);
 	}
 
-	float CompareBilinear(float2 uv, float2 offset, float slice, float depth, float2 depthGradient, float texelSize, SamplerState linearSampler)
+	float CompareBilinear(float2 uv, float slice, float depth, float2 depthGradient, float texelSize, SamplerState linearSampler)
 	{
-		float2 sampleUV = uv + offset;
-		float4 depths = DepthMaps.GatherRed(linearSampler, float3(sampleUV, slice));
-		float2 fraction = frac(sampleUV / texelSize - 0.5);
-		float2 baseOffset = offset - fraction * texelSize;
-		float4 receiverDepths = depth + dot(depthGradient, baseOffset) +
-		                        float4(depthGradient.y, depthGradient.x + depthGradient.y, depthGradient.x, 0.0) * texelSize;
+		float4 depths = DepthMaps.GatherRed(linearSampler, float3(uv, slice));
+		float2 fraction = frac(uv / texelSize - 0.5);
+		float4 receiverDepths = mad(float4(depthGradient.y, depthGradient.x + depthGradient.y, depthGradient.x, 0.0) - dot(depthGradient, fraction), texelSize, depth);
 		float4 lit = step(receiverDepths, depths);
-		return lerp(lerp(lit.w, lit.z, fraction.x), lerp(lit.x, lit.y, fraction.x), fraction.y);
-	}
-
-	float2 SampleMap(float3 worldPosition, float3 positionDx, float3 positionDy, float4x4 worldToClip,
-		float slice, float bias, float texelSize, SamplerState linearSampler, out float coverage, bool hardwareComparison, bool sampleDistant)
-	{
-		float3 clipPosition = mul(float4(worldPosition, 1), worldToClip).xyz;
-		float2 uv = clipPosition.xy * float2(0.5, -0.5) + 0.5;
-		float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
-		coverage = 0.0;
-		float2 visibility = 1.0;
-		[branch] if (edge > 0 && clipPosition.z > 0 && clipPosition.z < 1)
-		{
-			float3 shadowDx = mul(float4(positionDx, 0), worldToClip).xyz * float3(0.5, -0.5, 1.0);
-			float3 shadowDy = mul(float4(positionDy, 0), worldToClip).xyz * float3(0.5, -0.5, 1.0);
-			float3 receiverPlane = cross(shadowDx, shadowDy);
-			float2 depthGradient = 0.0;
-			[branch] if (abs(receiverPlane.z) > MinReceiverPlaneCosine * length(receiverPlane))
-				depthGradient = -receiverPlane.xy * sign(receiverPlane.z) / max(abs(receiverPlane.z), MinReceiverPlaneDepth);
-			coverage = saturate(edge / BorderWidth);
-#if defined(PSHADER)
-			[branch] if (hardwareComparison)
-				visibility = DepthMaps.SampleCmpLevelZero(ComparisonSampler, float3(uv, slice), clipPosition.z - bias);
-			else
-#endif
-				visibility = CompareBilinear(uv, 0.0, slice, clipPosition.z - bias, depthGradient, texelSize, linearSampler);
-			[branch] if (sampleDistant)
-			{
-#if defined(PSHADER)
-				[branch] if (hardwareComparison)
-					visibility.y = DepthMaps.SampleCmpLevelZero(ComparisonSampler, float3(uv, slice + DepthSliceCount), clipPosition.z - bias);
-				else
-#endif
-					visibility.y = CompareBilinear(uv, 0.0, slice + DepthSliceCount, clipPosition.z - bias, depthGradient, texelSize, linearSampler);
-			}
-		}
-		return visibility;
-	}
-
-	float2 SampleMapHistory(float3 worldPosition, float3 positionDx, float3 positionDy, MapData map,
-		SamplerState linearSampler, out float coverage, bool hardwareComparison, bool sampleDistant)
-	{
-		float2 visibility = SampleMap(worldPosition, positionDx, positionDy, map.worldToClip,
-			map.parameters.x, map.parameters.z, map.filter.x, linearSampler, coverage, hardwareComparison, sampleDistant);
-		[branch] if (map.history.z > 0.0 && map.history.y < 1.0)
-		{
-			float previousCoverage;
-			float2 previousVisibility = SampleMap(worldPosition, positionDx, positionDy, map.historyWorldToClip,
-				map.history.x, map.filter.z, map.filter.x, linearSampler, previousCoverage, hardwareComparison, sampleDistant);
-			float2 occlusion = lerp((1.0 - previousVisibility) * previousCoverage, (1.0 - visibility) * coverage, map.history.y);
-			coverage = lerp(previousCoverage, coverage, map.history.y);
-			visibility = 1.0 - occlusion / max(coverage, MinMaskWeight);
-		}
-		return visibility;
+		float2 rows = mad(lit.zy - lit.wx, fraction.x, lit.wx);
+		return mad(rows.y - rows.x, fraction.y, rows.x);
 	}
 
 	float FilterShadow(float3 worldPosition, float3 positionDx, float3 positionDy,
@@ -190,20 +135,46 @@ namespace LODShadows
 		{
 			[loop] for (uint i = 0; i < MapCount && remaining > 0.0; ++i)
 			{
-				float4 parameters = Maps[i].parameters;
-				[branch] if (parameters.y == 0) continue;
-				MapData map = Maps[i];
-				[branch] if (objectWeight == 0.0)
+				[branch] if (Maps[i].parameters.y == 0) continue;
+				const bool hardwareComparison = volume && (uint(Maps[i].history.w) & HardwareComparison) != 0;
+				const float mapWeight = Maps[i].history.z > 0.0 ? min(Maps[i].history.y, 1.0) : 1.0;
+				float occlusion = 0.0;
+				float mapCoverage = 0.0;
+				// The map and the one before it, each with its objects and as it is far off.
+				[loop] for (uint j = 0; j < 4; ++j)
 				{
-					map.parameters.x += DepthSliceCount;
-					map.history.x += DepthSliceCount;
+					const bool previous = j > 1;
+					const bool distant = (j & 1) != 0;
+					const float weight = (previous ? 1.0 - mapWeight : mapWeight) * (distant ? 1.0 - objectWeight : objectWeight);
+					[branch] if (weight <= 0.0) continue;
+					float4x4 worldToClip = Maps[i].worldToClip;
+					[branch] if (previous)
+						worldToClip = Maps[i].historyWorldToClip;
+					const float3 clipPosition = mul(float4(worldPosition, 1.0), worldToClip).xyz;
+					const float2 uv = mad(clipPosition.xy, float2(0.5, -0.5), 0.5);
+					const float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+					[branch] if (edge > 0.0 && clipPosition.z > 0.0 && clipPosition.z < 1.0)
+					{
+						const float slice = (previous ? Maps[i].history.x : Maps[i].parameters.x) + (distant ? DepthSliceCount : 0);
+						const float depth = clipPosition.z - (previous ? Maps[i].filter.z : Maps[i].parameters.z);
+						const float3 shadowDx = mul(positionDx, (float3x3)worldToClip) * float3(0.5, -0.5, 1.0);
+						const float3 shadowDy = mul(positionDy, (float3x3)worldToClip) * float3(0.5, -0.5, 1.0);
+						const float3 receiverPlane = cross(shadowDx, shadowDy);
+						float2 depthGradient = 0.0;
+						[branch] if (abs(receiverPlane.z) > MinReceiverPlaneCosine * length(receiverPlane))
+							depthGradient = -receiverPlane.xy * sign(receiverPlane.z) / max(abs(receiverPlane.z), MinReceiverPlaneDepth);
+						float visibility;
+#if defined(PSHADER)
+						[branch] if (hardwareComparison)
+							visibility = DepthMaps.SampleCmpLevelZero(ComparisonSampler, float3(uv, slice), depth);
+						else
+#endif
+							visibility = CompareBilinear(uv, slice, depth, depthGradient, Maps[i].filter.x, linearSampler);
+						const float covered = saturate(edge / BorderWidth) * weight;
+						occlusion += (1.0 - visibility) * covered;
+						mapCoverage += covered;
+					}
 				}
-				float mapCoverage;
-				bool blendObjects = objectWeight > 0.0 && objectWeight < 1.0;
-				float2 visibilityPair = SampleMapHistory(worldPosition, positionDx, positionDy, map, linearSampler, mapCoverage,
-					volume && (uint(Maps[i].history.w) & HardwareComparison) != 0, blendObjects);
-				float visibility = blendObjects ? lerp(visibilityPair.y, visibilityPair.x, objectWeight) : visibilityPair.x;
-				float occlusion = (1.0 - visibility) * mapCoverage;
 				shadow -= occlusion * remaining;
 				remaining *= 1.0 - mapCoverage;
 			}
@@ -289,7 +260,7 @@ namespace LODShadows
 			visibility = DepthMaps.SampleCmpLevelZero(ComparisonSampler, float3(position.xy, slice), position.z - bias);
 		else
 #endif
-			visibility = CompareBilinear(position.xy, 0.0, slice, position.z - bias, 0.0, texelSize, linearSampler);
+			visibility = CompareBilinear(position.xy, slice, position.z - bias, 0.0, texelSize, linearSampler);
 		return visibility;
 	}
 
@@ -351,7 +322,6 @@ namespace LODShadows
 			{
 				float2 dimensions = float2(Maps[1].filter.w, Maps[2].filter.w);
 				float2 pixel = Stereo::ConvertToStereoUV(uv, eyeIndex) * dimensions - 0.5;
-				int2 base = int2(floor(pixel));
 				float2 fraction = frac(pixel);
 				float depth = log2(max(MinMaskDepth, mul(FrameBuffer::CameraView[eyeIndex], float4(relativePosition, 1)).z));
 				int2 lower = 0;
@@ -360,17 +330,19 @@ namespace LODShadows
 				lower.x = eyeIndex * int(dimensions.x / 2);
 				upper.x = lower.x + int(dimensions.x / 2) - 1;
 #		endif
-				float3 result = 0.0;
-				[unroll] for (int y = 0; y < 2; ++y)
-					[unroll] for (int x = 0; x < 2; ++x)
-				{
-					float4 sample = FilteredMask.Load(int3(clamp(base + int2(x, y), lower, upper), 0));
-					float weight = (x ? fraction.x : 1.0 - fraction.x) * (y ? fraction.y : 1.0 - fraction.y) * MaskDepthWeight(depth, sample.z);
-					result += float3(sample.xy, 1) * weight;
-				}
-				if (result.z > MinMaskWeight) {
-					coverage = result.y / result.z;
-					visibility = result.x / result.z;
+				const int2 first = clamp(int2(floor(pixel)), lower, upper);
+				const int2 last = clamp(int2(floor(pixel)) + 1, lower, upper);
+				const float3 texel00 = FilteredMask.Load(int3(first, 0)).xyz;
+				const float3 texel10 = FilteredMask.Load(int3(last.x, first.y, 0)).xyz;
+				const float3 texel01 = FilteredMask.Load(int3(first.x, last.y, 0)).xyz;
+				const float3 texel11 = FilteredMask.Load(int3(last, 0)).xyz;
+				const float4 weights = float2(1.0 - fraction.x, fraction.x).xyxy * float2(1.0 - fraction.y, fraction.y).xxyy *
+				                       MaskDepthWeight(depth, float4(texel00.z, texel10.z, texel01.z, texel11.z));
+				const float weight = dot(weights, 1.0);
+				if (weight > MinMaskWeight) {
+					const float2 filtered = mad(texel00.xy, weights.x, mad(texel10.xy, weights.y, mad(texel01.xy, weights.z, texel11.xy * weights.w))) / weight;
+					visibility = filtered.x;
+					coverage = filtered.y;
 					maskValid = true;
 				}
 			}
