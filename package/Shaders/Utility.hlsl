@@ -15,8 +15,8 @@
 #	include "Common/WindowShadow.hlsli"
 #endif
 
-static const float CarriedShadowAngularBias = 0.012;
-static const float CarriedShadowMaxRelativeBias = 0.04;
+static const float ParaboloidShadowAngularBias = 0.012;
+static const float ParaboloidShadowMaxRelativeBias = 0.04;
 
 #if defined(RENDER_SHADOWMASK) || defined(RENDER_SHADOWMASKSPOT) || defined(RENDER_SHADOWMASKPB) || defined(RENDER_SHADOWMASKDPB)
 #	define RENDER_SHADOWMASK_ANY
@@ -1114,20 +1114,17 @@ void EmitParaboloidTriangle(VS_OUTPUT a, VS_OUTPUT b, VS_OUTPUT c, float hemisph
 	if (side[0] < 0 && side[1] < 0 && side[2] < 0)
 		return;
 
-	// A shallow caster spans different radial depths across the carried light's shadow filter.
-	[branch] if (input[0].TexCoord1.w > 0)
+	// A shallow caster spans different radial depths across the light's shadow filter.
+	const float3 normal = cross(input[1].ViewPos - input[0].ViewPos, input[2].ViewPos - input[0].ViewPos);
+	const float normalDistance = abs(dot(normal, input[0].ViewPos));
+	const float maxDistance = viewLength * length(normal);
+	const float tangentDistance = sqrt(max(0, maxDistance * maxDistance - normalDistance * normalDistance));
+	const float depthScale = 1 + min(ParaboloidShadowMaxRelativeBias, ParaboloidShadowAngularBias * tangentDistance / max(normalDistance, EPSILON_DIVISION));
+	invRadius *= depthScale;
+	[unroll] for (uint k = 0; k < 3; ++k)
 	{
-		const float3 normal = cross(input[1].ViewPos - input[0].ViewPos, input[2].ViewPos - input[0].ViewPos);
-		const float normalDistance = abs(dot(normal, input[0].ViewPos));
-		const float maxDistance = viewLength * length(normal);
-		const float tangentDistance = sqrt(max(0, maxDistance * maxDistance - normalDistance * normalDistance));
-		const float depthScale = 1 + min(CarriedShadowMaxRelativeBias, CarriedShadowAngularBias * tangentDistance / max(normalDistance, EPSILON_DIVISION));
-		invRadius *= depthScale;
-		[unroll] for (uint k = 0; k < 3; ++k)
-		{
-			input[k].PositionCS.z *= depthScale;
-			input[k].TexCoord1.xw *= depthScale;
-		}
+		input[k].PositionCS.z *= depthScale;
+		input[k].TexCoord1.xw *= depthScale;
 	}
 
 	if (side[0] >= 0 && side[1] >= 0 && side[2] >= 0) {
