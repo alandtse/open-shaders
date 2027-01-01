@@ -435,6 +435,7 @@ namespace DX12
 		tile->unlocalizedRejections = publication.unlocalizedRejections;
 		tile->rejectedLights = publication.rejectedLights;
 		tile->hasUnattachedCells = publication.hasUnattachedCells;
+		tile->finishedCells = publication.finishedCells;
 		tile->failureReason = std::move(publication.failureReason);
 		tile->rejectionReasons = std::move(publication.rejectionReasons);
 		tile->nifSources = publication.nifSources;
@@ -463,6 +464,7 @@ namespace DX12
 			tile->alphaCursor = kept.alphaCursor;
 			tile->alphaStats = kept.alphaStats;
 			tile->hasUnattachedCells |= kept.hasUnattachedCells;
+			tile->finishedCells = kept.finishedCells;
 		} else if (existing && tile->alphaInputs) {
 			tile->eligibleShapes += static_cast<uint32_t>(CarryBakedShapes(tile->shapes, existing->shapes, *tile->alphaInputs));
 			tile->bytes += BakedBytes(tile->shapes);
@@ -613,29 +615,32 @@ namespace DX12
 		return RuntimeShapePublication::Published;
 	}
 
-	void ResourceGrid::RefreshUnattachedTiles()
+	void ResourceGrid::RefreshUnattachedTiles(uint64_t finishedCells)
 	{
 		std::scoped_lock lock(mutex);
 		const auto current = snapshot.load(std::memory_order_acquire);
+		const auto stale = [&](const auto& tile) {
+			return tile && tile->hasUnattachedCells && tile->finishedCells != finishedCells && tile->state != Tile::State::Preparing &&
+			       tile->state != Tile::State::Requested && tile->state != Tile::State::Deferred;
+		};
+		if (std::ranges::none_of(current->resident, stale) && std::ranges::none_of(current->predictiveResident, stale))
+			return;
 		auto next = std::make_shared<Grid>(*current);
-		bool changed = false;
 		const auto refresh = [&](auto& tiles) {
 			for (auto& tile : tiles) {
-				if (!tile || !tile->hasUnattachedCells || tile->state == Tile::State::Preparing ||
-					tile->state == Tile::State::Requested || tile->state == Tile::State::Deferred)
+				if (!stale(tile))
 					continue;
 				auto refreshed = std::make_shared<Tile>(*tile);
 				refreshed->state = Tile::State::Requested;
 				refreshed->preparationAttempts = 0;
 				refreshed->retryAfterQpc = 0;
+				refreshed->finishedCells = finishedCells;
 				tile = std::move(refreshed);
-				changed = true;
 			}
 		};
 		refresh(next->resident);
 		refresh(next->predictiveResident);
-		if (changed)
-			PublishSnapshot(std::move(next));
+		PublishSnapshot(std::move(next));
 	}
 
 	void ResourceGrid::FlushRetiredCache()
@@ -1123,6 +1128,7 @@ void DX12Resources::DataLoaded()
 	if (auto* events = RE::ScriptEventSourceHolder::GetSingleton()) {
 		events->AddEventSink<RE::TESObjectLoadedEvent>(this);
 		events->AddEventSink<RE::TESFormDeleteEvent>(this);
+		events->AddEventSink<RE::TESCellFullyLoadedEvent>(this);
 	}
 }
 
@@ -1198,6 +1204,13 @@ RE::BSEventNotifyControl DX12Resources::ProcessEvent(const RE::TESFormDeleteEven
 		DX12::WorkloadBudget().InvalidateObservations();
 		InvalidateCapturedReference(event->formID);
 	}
+	return RE::BSEventNotifyControl::kContinue;
+}
+
+RE::BSEventNotifyControl DX12Resources::ProcessEvent(const RE::TESCellFullyLoadedEvent*,
+	RE::BSTEventSource<RE::TESCellFullyLoadedEvent>*)
+{
+	finishedCells.fetch_add(1, std::memory_order_release);
 	return RE::BSEventNotifyControl::kContinue;
 }
 
@@ -1319,7 +1332,7 @@ void DX12Resources::ResetPreparation()
 	grid->Clear();
 	preparationActive = false;
 	lastVisitedCell = previousVisitedCell = distinctTransitions = 0;
-	lastExteriorGridX = lastExteriorGridY = std::numeric_limits<int32_t>::min();
+	cellSettle = {};
 	latestPublication.store(nullptr, std::memory_order_release);
 	generationStats.store(std::make_shared<const DX12::PreparationStats>(), std::memory_order_release);
 }
@@ -1762,6 +1775,7 @@ void DX12Resources::PumpSceneCaptures(DX12::ResourceGrid& target,
 				sceneCaptureMeshes->Prune();
 			if (startingCapture) {
 				sceneCapture = std::make_unique<DX12::SceneCaptureProgress>();
+				sceneCapture->request.finishedCells = finishedCells.load(std::memory_order_acquire);
 				auto watch = std::make_shared<CaptureWatch>();
 				watch->invalidated = std::make_shared<std::atomic<bool>>(false);
 				captureWatch.store(std::move(watch), std::memory_order_release);
@@ -2186,17 +2200,9 @@ void DX12Resources::PreShadowMaps()
 		loadingGrid.reset();
 		loadingGridSerial = 0;
 	}
-	if (world && globals::game::tes) {
-		const auto gx = globals::game::tes->currentGridX;
-		const auto gy = globals::game::tes->currentGridY;
-		if (lastExteriorGridX != std::numeric_limits<int32_t>::min() &&
-			(gx != lastExteriorGridX || gy != lastExteriorGridY))
-			grid->RefreshUnattachedTiles();
-		lastExteriorGridX = gx;
-		lastExteriorGridY = gy;
-	} else {
-		lastExteriorGridX = lastExteriorGridY = std::numeric_limits<int32_t>::min();
-	}
+	const auto now = Util::GetQpcTicks();
+	if (const auto cells = finishedCells.load(std::memory_order_acquire); cellSettle.Settled(cells, now, Util::QpcDeadlineAfterMs(now, Util::GetQpcFrequency(), DX12::kCellSettleDelayMs)))
+		grid->RefreshUnattachedTiles(cells);
 	runtimePublicationEnabled.store(true, std::memory_order_release);
 	EvictStalePlacements();
 	PumpPreparation(*grid, cell, world, consolidationAttemptScope, false);

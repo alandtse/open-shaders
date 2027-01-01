@@ -1125,6 +1125,19 @@ TEST_CASE("Characters are captured from the nearest one on", "[dx12][runtime-tas
 	CHECK(none.empty());
 }
 
+TEST_CASE("Partial tiles wait until no further cell finishes loading", "[dx12][scene-prep]")
+{
+	DX12::CellSettleTimer timer;
+	CHECK_FALSE(timer.Settled(0, 10, 20));
+	CHECK_FALSE(timer.Settled(7, 100, 150));
+	CHECK_FALSE(timer.Settled(7, 149, 199));
+	CHECK_FALSE(timer.Settled(8, 150, 200));
+	CHECK_FALSE(timer.Settled(8, 199, 249));
+	CHECK(timer.Settled(8, 200, 250));
+	CHECK(timer.Settled(8, 5000, 5050));
+	CHECK_FALSE(timer.Settled(7, 5001, 5051));
+}
+
 TEST_CASE("Native geometry source and ray purpose masks are disjoint", "[dx12][runtime-task]")
 {
 	using namespace DX12Native;
