@@ -215,6 +215,7 @@ bool WaterCache::LoadCaches()
 	auto worldSpaces = GetValidWorldSpaces();
 
 	auto newCacheMap = std::make_shared<CacheMap>();
+	uint32_t unavailableCount = 0;
 
 	for (auto& worldSpace : worldSpaces) {
 		const auto editorID = worldSpace ? worldSpace->GetFormEditorID() : nullptr;
@@ -231,9 +232,13 @@ bool WaterCache::LoadCaches()
 		DiskCache diskCache;
 		const auto fileName = std::format("{}_cache.wc", key);
 		if (!TryReadCacheFromFile(fileName, diskCache.header, diskCache.instructions)) {
-			// A finished build has a file for every worldspace, so this set is what a cut-off one left
 			logger::info("[Unified Water] [Cache] Could not locate disk cache for {}", key);
-			return false;
+			// A missing or cut-off file is what an unfinished build leaves; a rebuild couldn't replace one that won't open
+			const auto path = Util::PathHelpers::GetUnifiedWaterCachePath() / fileName;
+			if (!std::filesystem::exists(path) || std::ifstream(path))
+				return false;
+			unavailableCount++;
+			continue;
 		}
 
 		logger::debug("[Unified Water] [Cache] Loaded cache for {} - Bounds {},{}  {},{} - Instructions {}", editorID, diskCache.header.bounds.minX, diskCache.header.bounds.minY, diskCache.header.bounds.maxX, diskCache.header.bounds.maxY, diskCache.header.dataCount);
@@ -242,10 +247,15 @@ bool WaterCache::LoadCaches()
 		auto newCache = std::make_unique<RuntimeCache>();
 		if (!TryBuildRuntimeCache(diskCache, *newCache)) {
 			logger::warn("[Unified Water] [Cache] Failed to build runtime cache for {}", key);
-			return false;
+			unavailableCount++;
+			continue;
 		}
 
 		newCacheMap->emplace(std::move(key), std::move(newCache));
+	}
+
+	if (unavailableCount) {
+		logger::info("[Unified Water] [Cache] Loaded {} / {} worldspace caches ({} unavailable)", newCacheMap->size(), worldSpaces.size(), unavailableCount);
 	}
 
 	if (newCacheMap->empty()) {
@@ -343,8 +353,10 @@ bool WaterCache::GenerateCaches()
 
 			logger::info("[Unified Water] [Cache] Disk caches generated in {} ms  ({} / {} complete - {} failed)", buildProgress.ElapsedMs(), buildProgress.completed.load(), buildProgress.total.load(), buildProgress.failed.load());
 			// A failed build leaves incomplete files; loading them would publish partial caches.
-			if (!HasBuildFailed() && !LoadCaches())
+			if (!HasBuildFailed() && !LoadCaches()) {
+				buildProgress.Done(false);
 				async.failed.store(true);
+			}
 		} catch (const std::exception& e) {
 			async.failed.store(true);
 			logger::error("[Unified Water] [Cache] Failed to finish cache build: {}", e.what());
