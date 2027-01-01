@@ -1,4 +1,5 @@
 #include "Common/FrameBuffer.hlsli"
+#include "Common/FreshSnow.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/SnowTransportLayout.hlsli"
 #include "Common/VR.hlsli"
@@ -14,7 +15,7 @@ cbuffer Survey : register(b0)
 	float2 MapScale, MapOffset;
 	float MapRange, AltitudeBias, BlendRange, Accumulation;
 	float MinAngle, MaxAngle, ClimateReady, DepthReady;
-	float AlbedoGate, SnowGate, Reserved0, Reserved1;
+	float AlbedoGate, SnowGate, FreshSnowReach, Reserved1;
 	float StrideTexels, AlbedoReady, FadeStart, FadeEnd;
 	uint FireCount;
 	float FireStrength, FireScale, Padding;
@@ -77,8 +78,9 @@ float climate(float3 w, float nz, float dist)
 	if (ClimateReady == 0)
 		return ClimateUnavailable;
 	float mapZ = SnowMap.SampleLevel(SurveySampler, w.xy * MapScale + MapOffset, 0);
-	float regional = (w.z + AltitudeBias + (mapZ - .5) * MapRange) / max(BlendRange, MinBlendRange);
-	float weather = Accumulation * max(MinAngle, nz) * (1 - smoothstep(FadeStart, max(FadeEnd, FadeStart + MinFadeSpan), dist));
+	float blend = max(BlendRange, MinBlendRange);
+	float regional = (w.z + AltitudeBias + (mapZ - .5) * MapRange) / blend;
+	float weather = FreshSnow::Hold(regional, FreshSnowReach, blend) * Accumulation * max(MinAngle, nz) * (1 - smoothstep(FadeStart, max(FadeEnd, FadeStart + MinFadeSpan), dist));
 	float cover = saturate(max(regional, weather)) * smoothstep(MinAngle, max(MinAngle + MinNormalRange, MaxAngle), nz);
 	float melt = 0;
 	[loop] for (uint i = 0; i < min(MaxSurveyFires, FireCount); i++)

@@ -37,8 +37,10 @@ private:
 	static constexpr float DEFAULT_OBJECT_FADE_AMOUNT = 0.0f;
 	static constexpr float2 DEFAULT_MAP_MIN = float2(-233472.0, 208896.0);
 	static constexpr float2 DEFAULT_MAP_MAX = float2(253952.0, -176128.0);
-	static constexpr float DEFAULT_SUMMER_HEIGHT_OFFSET = 20000.0f;
-	static constexpr float DEFAULT_WINTER_HEIGHT_OFFSET = -20000.0f;
+	static constexpr float DEFAULT_SUMMER_HEIGHT_OFFSET = 6000.0f;
+	static constexpr float DEFAULT_WINTER_HEIGHT_OFFSET = -10000.0f;
+	static constexpr float MAX_HEIGHT_OFFSET = 20000.0f;
+	static constexpr float FRESH_SNOW_REACH = 6000.0f;
 	static constexpr uint DEFAULT_PEAK_SUMMER_MONTH = 6;
 	static constexpr uint DEFAULT_PEAK_WINTER_MONTH = 0;
 	static constexpr uint32_t FIRST_SRV_SLOT = 38;
@@ -129,7 +131,8 @@ public:
 
 		float ObjectFadeEnd = DEFAULT_OBJECT_FADE_END;
 		float ObjectFadeAmount = DEFAULT_OBJECT_FADE_AMOUNT;
-		uint pad[2]{};
+		float FreshSnowReach = FRESH_SNOW_REACH;
+		uint pad = 0;
 	};
 	static_assert(sizeof(WorldSettings) % 16 == 0);
 	static_assert(sizeof(WorldSettings) == 144);
@@ -312,6 +315,8 @@ private:
 	bool IsSnowFree(const RE::BSRenderPass* pass, uint32_t flags) const;
 	/** @brief Upper bound of the snow amount that altitude gives a column of this radius and top, or nothing where the map cannot tell. */
 	std::optional<float> MaximumAltitudeSnow(const RE::NiPoint3& a_center, float a_radius, float a_top) const;
+	/** @brief How far below the seasonal snow line weather snow lies now, in snow amount. */
+	float GetFreshSnowReach() const;
 	void UpdateSurvival();
 	void ReleaseTextures();
 	Util::HeightMap snowMap;

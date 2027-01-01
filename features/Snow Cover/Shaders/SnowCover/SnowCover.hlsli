@@ -4,6 +4,7 @@
 #define COLOR_HSV
 #include "Common/Color.hlsli"
 #include "Common/FrameBuffer.hlsli"
+#include "Common/FreshSnow.hlsli"
 #include "Common/LightingCommon.hlsli"
 #include "Common/Permutation.hlsli"
 #include "Common/Random.hlsli"
@@ -98,6 +99,11 @@ namespace SnowCover
 		return (GetHeightMult(p) + SharedData::snowCoverSettings.SeasonalAltitude) / SharedData::snowCoverSettings.BlendSmoothness;
 	}
 
+	float GetFreshSnowHold(float altitudeSnow)
+	{
+		return FreshSnow::Hold(altitudeSnow, SharedData::snowCoverSettings.FreshSnowReach, SharedData::snowCoverSettings.BlendSmoothness);
+	}
+
 	float GetRooftopLift(float modelHeight, float skyVisibility)
 	{
 		float height = SharedData::snowCoverSettings.RooftopHeight;
@@ -122,7 +128,7 @@ namespace SnowCover
 	float GetFoliageSnowBase(float3 worldNormal, float3 p, float viewDist, float distMult, out float env_mult)
 	{
 		env_mult = GetEnvironmentalMultiplier(p);
-		float weatherMult = GetWeatherRange(p, viewDist) * SharedData::snowCoverSettings.TimeSnowing * max(WeatherDensityScale, SharedData::snowCoverSettings.SnowingDensity) / WeatherDensityScale;
+		float weatherMult = GetFreshSnowHold(env_mult) * GetWeatherRange(p, viewDist) * SharedData::snowCoverSettings.TimeSnowing * max(WeatherDensityScale, SharedData::snowCoverSettings.SnowingDensity) / WeatherDensityScale;
 		float mult = SharedData::snowCoverSettings.MainTint.a * saturate(env_mult);
 		return distMult * saturate(mult + weatherMult) * smoothstep(SharedData::snowCoverSettings.minAngle, SharedData::snowCoverSettings.maxAngle, worldNormal.z);
 	}
@@ -210,9 +216,10 @@ namespace SnowCover
 	float ApplySnowBase(float3 worldNormal, inout float2 uv, out bool alt, float disp, float3 p, float skylight, float waterDist, float viewDist, float lift, out float burial, float blanketBlend = 0.0)
 	{
 		waterDist = smoothstep(-WaterFadeDepth, WaterFadeHeight, -waterDist - disp);
-		float weatherMult = GetWeatherRange(p, viewDist) * (SharedData::snowCoverSettings.TimeSnowing * SharedData::snowCoverSettings.TimeSnowing * SharedData::snowCoverSettings.TimeSnowing) * max(WeatherDensityScale, SharedData::snowCoverSettings.SnowingDensity) / WeatherDensityScale;
+		float altitudeSnow = GetEnvironmentalMultiplier(p) + lift / SharedData::snowCoverSettings.BlendSmoothness;
+		float weatherMult = GetFreshSnowHold(altitudeSnow) * GetWeatherRange(p, viewDist) * (SharedData::snowCoverSettings.TimeSnowing * SharedData::snowCoverSettings.TimeSnowing * SharedData::snowCoverSettings.TimeSnowing) * max(WeatherDensityScale, SharedData::snowCoverSettings.SnowingDensity) / WeatherDensityScale;
 		weatherMult = clamp((weatherMult)*max(SharedData::snowCoverSettings.minAngle, worldNormal.z), -1, 1);
-		float env_mult = saturate(max((GetEnvironmentalMultiplier(p) + lift / SharedData::snowCoverSettings.BlendSmoothness + disp * DisplacementInfluence), weatherMult)) - waterDist;
+		float env_mult = saturate(max((altitudeSnow + disp * DisplacementInfluence), weatherMult)) - waterDist;
 #		if !defined(LANDSCAPE) && !defined(LODLANDSCAPE) && !defined(LODLANDNOISE) && !defined(WORLD_MAP)
 		float distMult = GetObjectFade(viewDist);
 #		else

@@ -78,7 +78,8 @@ weather snow and fire counts.
   them after the pass. No extra per-pass buffer upload or engine hook is added.
 - R8 and BC4 altitude maps get a CPU maximum hierarchy once per world config load.
   Object bounds query at most four hierarchy texels; unknown map regions retain
-  the full shader path. Positive weather accumulation also retains that path.
+  the full shader path. Weather snow retains that path
+  down to its reach below the seasonal snow line.
   Foliage samples its edge alpha only when seasonal or weather snow can appear.
 - Snow-only HSV helpers opt into `Common/Color.hlsli`. Snow constants are pixel-only,
   so vertex permutations retain the same preprocessed content and can reuse
@@ -89,7 +90,9 @@ weather snow and fire counts.
 
 Season interpolation wraps across the year and supports either ordering
 of the summer/winter peaks. Weather accumulation uses elapsed game days
-converted to hours so full-day waits are retained. Settings are validated
+converted to hours so full-day waits are retained. A load or a new worldspace
+starts with the snow that the chance of snowy weather in its region would have
+left. Fresh snow only holds near or above the seasonal snow line. Settings are validated
 when loaded or edited. Resource failures disable the world overlay.
 
 ## Validation

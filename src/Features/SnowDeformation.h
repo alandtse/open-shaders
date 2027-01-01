@@ -651,7 +651,6 @@ private:
 	bool blanketActive = false;
 	// Conservative upper bound from the same feature snapshot used by the GPU.
 	float snapshotSnowHeightOffset = 0.0f;
-	bool snapshotSnowMayFall = true;
 	bool snapshotSnowBoundValid = false;
 	uint32_t blanketReady = 0;
 	eastl::unique_ptr<Buffer> probeBuffer;

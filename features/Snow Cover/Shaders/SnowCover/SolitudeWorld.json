@@ -25,7 +25,7 @@
     "PeakMainAngle": 0.9300000071525574,
     "ScreenSpaceScale": 1.2400000095367432,
     "SnowingSpeed": 1.0,
-    "SummerHeightOffset": 20000.0,
+    "SummerHeightOffset": 6000.0,
     "UVScale": 0.5,
-    "WinterHeightOffset": -20000.0
+    "WinterHeightOffset": -10000.0
 }

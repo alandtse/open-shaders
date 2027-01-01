@@ -141,6 +141,7 @@ namespace Survey
 			p.range = world.mapZscale;
 			p.bias = frame.SeasonalAltitude - frame.settings.SnowHeightOffset;
 			p.blend = world.BlendSmoothness;
+			p.freshSnowReach = world.FreshSnowReach;
 			p.accumulation = frame.TimeSnowing * frame.TimeSnowing * frame.TimeSnowing * std::max(referenceSnowDensity, frame.SnowingDensity) / referenceSnowDensity;
 			p.minAngle = world.MinAngle;
 			p.maxAngle = world.MaxAngle;
