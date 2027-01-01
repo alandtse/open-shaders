@@ -5,7 +5,7 @@
 #include "Buffer.h"
 #include "RE/B/BSShadowDirectionalLight.h"
 #include "RE/B/BSShadowLight.h"
-#include "Utils/LazyShader.h"
+#include "Utils/AsyncShaderSet.h"
 
 #define ALBEDO RE::RENDER_TARGETS::kINDIRECT
 #define SPECULAR RE::RENDER_TARGETS::kINDIRECT_DOWNSCALED
@@ -120,20 +120,11 @@ public:
 	/** @brief Runs feature prepasses between StartDeferred and geometry rendering. */
 	void PrepassPasses();
 
-	/** @brief Releases cached composite compute shaders, forcing recompilation on next use. */
+	/** @brief Has the composite compute shaders compiled anew on next use. */
 	void ClearShaderCache();
 
-	/**
-	 * @brief Gets or compiles the exterior deferred composite compute shader.
-	 * @return Cached or freshly compiled compute shader with feature-dependent defines, or nullptr if compilation failed.
-	 */
-	ID3D11ComputeShader* GetComputeMainComposite();
-
-	/**
-	 * @brief Gets or compiles the interior deferred composite compute shader.
-	 * @return Cached or freshly compiled compute shader with INTERIOR and feature-dependent defines, or nullptr if compilation failed.
-	 */
-	ID3D11ComputeShader* GetComputeMainCompositeInterior();
+	/** @brief Queues both deferred composite shaders when they are missing or their defines changed; the composite is skipped until its one is ready. */
+	void UpdateCompositeShaders();
 
 	/**
 	 * @brief Uploads directional shadow parameters from BSShadowDirectionalLight to the t98 structured buffer.
@@ -169,10 +160,10 @@ public:
 	/** @brief Whether any loaded feature wants forward eye draws to write the material category; refreshed each StartDeferred. */
 	bool forwardMaterialCategoryRequested = false;
 
-	Util::LazyShader<ID3D11ComputeShader> mainCompositeCS;
-	Util::LazyShader<ID3D11ComputeShader> mainCompositeInteriorCS;
-	bool mainCompositeSsgiSpecular = false;
-	bool mainCompositeInteriorSsgiSpecular = false;
+	winrt::com_ptr<ID3D11ComputeShader> mainCompositeCS;
+	winrt::com_ptr<ID3D11ComputeShader> mainCompositeInteriorCS;
+	Util::AsyncShaderSet compositeShaders;
+	bool compositeSsgiSpecular = false;
 	bool postWaterHookInstalled = false;
 
 	// Directional shadow structured buffer (t98): cascade splits and projections.
