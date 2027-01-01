@@ -57,6 +57,19 @@ namespace ViewMedium
 		return result;
 	}
 
+#ifdef MEDIUM_REMOVE_FRONT
+	/** @brief What is left of a ray's medium behind its front part, for a color over which that front part is composited later. */
+	ViewAtmosphere::Medium RemoveFront(ViewAtmosphere::Medium medium, ViewAtmosphere::Medium front)
+	{
+		// Where the front is opaque it hides the color anyway, so skip the division
+		const float3 seen = step(1e-4, front.transmittance);
+		const float3 frontT = max(front.transmittance, 1e-4);
+		medium.transmittance = lerp(1.0, saturate(medium.transmittance / frontT), seen);
+		medium.luminance = seen * max(medium.luminance - front.luminance, 0.0) / frontT;
+		return medium;
+	}
+#endif
+
 	/**
 	 * @brief The view's fog and atmosphere in front of position, with the main view's clouds in front of it.
 	 * @param fullCloudRay Take the clouds along the whole ray, as for a backdrop.

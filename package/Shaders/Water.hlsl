@@ -534,6 +534,7 @@ float GetWaterDeltaLightDistributionFromCos(float3 normal, float3 viewDirection,
 #		endif
 
 #		if defined(EXTENDED_HORIZON) && (defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG))
+#			define MEDIUM_REMOVE_FRONT
 #			include "Common/ViewMedium.hlsli"
 
 /**
@@ -568,13 +569,8 @@ float3 ApplyFarWaterMedium(float3 color, float3 worldPosition, float storedDepth
 
 	const ViewAtmosphere::Medium nearMedium = ViewMedium::SampleHeightMedium(stored.xyz, screenUV, eyeIndex, LinearSampler);
 	const ViewAtmosphere::Medium farMedium = ViewMedium::SampleHeightMedium(worldPosition, screenUV, eyeIndex, LinearSampler);
-
-	// Where the near stretch is opaque the composite hides the water anyway, so skip the division
-	const float3 seen = step(1e-4, nearMedium.transmittance);
-	const float3 nearT = max(nearMedium.transmittance, 1e-4);
-	const float3 segmentT = lerp(1.0, saturate(farMedium.transmittance / nearT), seen);
-	const float3 segmentL = seen * max(farMedium.luminance - nearMedium.luminance, 0.0) / nearT;
-	return ColorManagement::SceneColor::ScaleAndAddLinear(color, segmentT, segmentL);
+	const ViewAtmosphere::Medium segment = ViewMedium::RemoveFront(farMedium, nearMedium);
+	return ColorManagement::SceneColor::ScaleAndAddLinear(color, segment.transmittance, segment.luminance);
 }
 #		endif
 
