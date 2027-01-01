@@ -780,6 +780,9 @@ void UnifiedWater::BGSTerrainChunk_Attach::thunk(RE::BGSTerrainChunk* block)
 				water->DetachChildAt(--count);
 			}
 
+			// The game's LOD files mark this node kAllPass, which draws every tile under it as soon as the block's own box is in view
+			water->GetRuntimeData().cullingMode = RE::BSCullingProcess::BSCPCullingType::kNormal;
+
 			for (auto& instruction : *instructions) {
 				if (!instruction.form.ptr)
 					continue;
