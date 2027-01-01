@@ -52,6 +52,13 @@ float3 GetMiss(float sine, float gloss, float width)
 	ASSERT(IsTrue, all(GetMiss(0.0047, 0.2, 0.04) < 0.05));
 	ASSERT(IsTrue, all(GetMiss(0.0047, 0.6, 0.36) < 0.01));
 	ASSERT(IsTrue, all(GetMiss(0.0047, -400.0, 0.07) < 0.03));
+
+	// The half vector in the surface's plane, half of the sun above the lobe's horizon.
+	const float2 sun = float2(0.0047, sqrt(1.0 - 0.0047 * 0.0047));
+	const float3 view = normalize(float3(0.0, 1.0, 0.001));
+	const float3 light = normalize(float3(1.0, 0.0, -0.001));
+	const float spread = LightDisk::HalfwaySpread(dot(view, normalize(view + light)), sun);
+	ASSERT(IsTrue, abs(LightDisk::PowerMean(0.0, 0.1, spread) - SumLobe(view, light, sun, -0.1)) < 0.03);
 }
 
 	/// @tags light, disk

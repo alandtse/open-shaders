@@ -118,7 +118,10 @@ namespace LightDisk
 	float PowerMean(float cosine, float exponent, float spread)
 	{
 		const float wider = exponent * 0.25 * spread;
-		const float lobe = exponent > 0.0 ? pow(saturate(cosine), exponent / (wider + 1.0)) : 1.0;
+		// Where the light reaches past the lobe's horizon only its part above counts: how much that is, and its middle.
+		const float width = min(sqrt(spread), 1.0);
+		const float above = saturate(max(cosine, 0.5 * (cosine + width)));
+		const float lobe = exponent > 0.0 ? saturate(above / max(width, EPSILON_DIVISION)) * pow(above, exponent / (wider + 1.0)) : 1.0;
 		return lobe / (wider * wider / 3.0 + wider + 1.0);
 	}
 

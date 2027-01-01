@@ -83,15 +83,15 @@ float VanillaSpecular(DirectContext context, float shininess, bool specular, flo
 	const float3 L = context.lightDir;
 	const float3 H = context.halfVector;
 	const float deviation = max(0.0, abs(dot(AN, L - H)) - sqrt(LightDisk::CosineVariance(dot(AN, L), context.lightDisk)));
-	HdotN = 1 - min(1, deviation);
+	HdotN = 1 - deviation;
 #else
-	HdotN = saturate(dot(context.halfVector, context.worldNormal));
+	HdotN = dot(context.halfVector, context.worldNormal);
 #endif
 
 #if defined(SPARKLE)
 	float lightColorMultiplier = 0;
 #else
-	float lightColorMultiplier = HdotN;
+	float lightColorMultiplier = saturate(HdotN);
 #endif
 	if (specular)
 		lightColorMultiplier = LightDisk::PowerMean(HdotN, shininess, LightDisk::HalfwaySpread(dot(context.viewDir, context.halfVector), context.lightDisk));
@@ -110,7 +110,7 @@ float VanillaSpecular(DirectContext context, float shininess, bool specular, flo
 	const float3 reflected = reflect(-context.viewDir, context.worldNormal);
 	float sparkleMultiplier = (SparkleParams.w > 0 ? LightDisk::PhongCosine(reflected, context.lightDir, SparkleParams.w, context.lightDisk) : 1.0) * (SparkleParams.z * sparkleColor);
 	sparkleMultiplier = sparkleMultiplier >= 0.5 ? 1 : 0;
-	lightColorMultiplier += sparkleMultiplier * HdotN;
+	lightColorMultiplier += sparkleMultiplier * saturate(HdotN);
 #endif
 	return lightColorMultiplier;
 }
