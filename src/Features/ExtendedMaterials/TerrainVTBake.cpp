@@ -329,8 +329,11 @@ void TerrainVTBake::Bake(TerrainVT& terrainVT, LodTerrain& lodTerrain, const std
 
 			bakeIncomplete = false;
 			for (size_t i = 0; i < passes.size() && !bakeIncomplete; ++i) {
-				if (passQuads[i].Overlaps(rect))
+				if (passQuads[i].Overlaps(rect)) {
+					// ShaderHacks clears it: a pass the engine skips must not publish the tile's previous page.
+					bakeIncomplete = true;
 					draw(i);
+				}
 			}
 			if (!bakeIncomplete)
 				terrainVT.FinishPage(page, covered);
@@ -350,7 +353,6 @@ void TerrainVTBake::ShaderHacks()
 
 	// The draw still runs: with no target and no pixel shader it writes nothing.
 	if (!vertexShader || !pixelShader) {
-		bakeIncomplete = true;
 		context->OMSetRenderTargets(0, nullptr, nullptr);
 		context->PSSetShader(nullptr, nullptr, 0);
 		return;
@@ -367,4 +369,5 @@ void TerrainVTBake::ShaderHacks()
 	context->PSSetShaderResources(LodTerrain::kDataSlot, LandscapeSeamsFix::MaxExtraLayers, LandscapeSeamsFix::GetInstance().GetBoundDisplacements().data());
 	context->VSSetShader(static_cast<ID3D11VertexShader*>(vertexShader), nullptr, 0);
 	context->PSSetShader(static_cast<ID3D11PixelShader*>(pixelShader), nullptr, 0);
+	bakeIncomplete = false;
 }
