@@ -54,6 +54,8 @@ namespace DX12
 		bool loading = false;
 		bool enumerationComplete = false;
 		bool hasUnattachedCells = false;
+		bool hasUnloadedPlants = false;
+		uint64_t finishedCells = 0;
 		bool lightCapacityExceeded = false;
 		bool captureBudgetExceeded = false;
 		uint32_t unlocalizedRejections = 0;

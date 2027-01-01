@@ -581,12 +581,15 @@ namespace DX12
 			const bool supportedStatic = base->Is(
 				RE::FormType::Static, RE::FormType::StaticCollection,
 				RE::FormType::Furniture, RE::FormType::MovableStatic);
-			if (!supportedStatic) {
+			// A plant's loaded model leaves out what was harvested
+			const bool plant = base->Is(RE::FormType::Tree, RE::FormType::Flora);
+			if (!supportedStatic && !(plant && root)) {
 				if (hasModelPath && (request.consolidate || (knownBounds ? bounds.MayOverlap(a_key.x, a_key.y, a_size) :
 																		   !request.worldspace || InsideSubcellXY(pos.x, pos.y, a_key.x, a_key.y, a_size)))) {
 					RecordRejection(request.rejectionReasons, request.failedShapes, kRejectUnsupportedModeledRecord);
 					AddNifSource(request, plugin, nifView);
 					AddMissingShape(request.missingShapes, nifView);
+					request.hasUnloadedPlants |= plant;
 				}
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
@@ -702,6 +705,12 @@ namespace DX12
 			return true;
 		}
 
+		bool HasLoadedTerrain(const RE::TESObjectCELL& a_cell)
+		{
+			const auto* land = a_cell.GetRuntimeData().cellLand;
+			return !land || land->loadedData;
+		}
+
 		template <class Elapsed, class Visit>
 		bool CaptureExteriorCells(
 			CaptureVisitContext& a_context, SceneCaptureProgress* a_progress, const RE::TESWorldSpace* a_world,
@@ -743,7 +752,7 @@ namespace DX12
 						const int32_t cx = coords->cellX, cy = coords->cellY;
 						const bool inCore = cx >= coreWindow.minCellX && cx <= coreWindow.maxCellX &&
 						                    cy >= coreWindow.minCellY && cy <= coreWindow.maxCellY;
-						if (inCore && !coreAttached.empty())
+						if (inCore && !coreAttached.empty() && HasLoadedTerrain(*extCell))
 							coreAttached[size_t(cx - coreWindow.minCellX) * size_t(coreHeight) + size_t(cy - coreWindow.minCellY)] = true;
 						if (cx < haloWindow.minCellX || cx > haloWindow.maxCellX ||
 							cy < haloWindow.minCellY || cy > haloWindow.maxCellY)
@@ -1151,7 +1160,8 @@ namespace DX12
 			pub.failedShapes = a_request.failedShapes;
 			pub.unlocalizedRejections = a_request.unlocalizedRejections;
 			pub.rejectedLights = a_request.rejectedLights;
-			pub.hasUnattachedCells = a_request.hasUnattachedCells;
+			pub.hasUnattachedCells = a_request.hasUnattachedCells || a_request.hasUnloadedPlants;
+			pub.finishedCells = a_request.finishedCells;
 
 			if (a_request.captureBudgetExceeded) {
 				Fail(kFailureCaptureMemoryBudgetDeferred, true);

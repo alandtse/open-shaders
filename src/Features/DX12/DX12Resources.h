@@ -16,7 +16,6 @@
 #include <atomic>
 #include <cstdint>
 #include <deque>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -93,6 +92,7 @@ namespace DX12
 		uint32_t eligibleShapes = 0, failedShapes = 0, rejectedLights = 0;
 		uint32_t unlocalizedRejections = 0;
 		bool hasUnattachedCells = false;
+		uint64_t finishedCells = 0;
 		std::string failureReason;
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
 		uint32_t nifSources = 0, missingShapes = 0;
@@ -117,6 +117,7 @@ namespace DX12
 		bool enumerationComplete = false;
 		bool wholeCell = false;
 		bool hasUnattachedCells = false;
+		uint64_t finishedCells = 0;
 		std::string failureReason;
 		std::vector<std::pair<std::string, uint32_t>> rejectionReasons;
 		uint32_t nifSources = 0, missingShapes = 0;
@@ -189,8 +190,8 @@ namespace DX12
 		bool Publish(TilePublication publication);
 		/** @brief Publishes the shapes produced by one alpha-bake job. */
 		bool PublishAlphaBake(const AlphaBakeJob& job);
-		/** @brief Refreshes tiles that contain unattached model placements. */
-		void RefreshUnattachedTiles();
+		/** @brief Captures tiles with missing cells again, once after further cells have finished loading. */
+		void RefreshUnattachedTiles(uint64_t finishedCells);
 		/** @brief Merges only compatible immutable prepared tiles, never runtime observations. */
 		void MergePrepared(const Grid& source);
 		/** @brief Accepts an observed static shape within the active grid without caching it on disk. */
@@ -223,7 +224,7 @@ namespace DX12
 }
 
 /** @brief Prepares and holds memory-resident scene geometry and lights. */
-struct DX12Resources final : private RE::BSTEventSink<RE::PositionPlayerEvent>, private RE::BSTEventSink<RE::TESObjectLoadedEvent>, private RE::BSTEventSink<RE::TESFormDeleteEvent>
+struct DX12Resources final : private RE::BSTEventSink<RE::PositionPlayerEvent>, private RE::BSTEventSink<RE::TESObjectLoadedEvent>, private RE::BSTEventSink<RE::TESFormDeleteEvent>, private RE::BSTEventSink<RE::TESCellFullyLoadedEvent>
 {
 	/** @brief Creates the resources feature state. */
 	DX12Resources();
@@ -298,6 +299,8 @@ private:
 		RE::BSTEventSource<RE::TESObjectLoadedEvent>*) override;
 	RE::BSEventNotifyControl ProcessEvent(const RE::TESFormDeleteEvent* event,
 		RE::BSTEventSource<RE::TESFormDeleteEvent>*) override;
+	RE::BSEventNotifyControl ProcessEvent(const RE::TESCellFullyLoadedEvent* event,
+		RE::BSTEventSource<RE::TESCellFullyLoadedEvent>*) override;
 	struct CaptureWatch
 	{
 		std::shared_ptr<std::atomic<bool>> invalidated;
@@ -396,8 +399,8 @@ private:
 	std::unique_ptr<DX12::SceneCaptureMeshCache> sceneCaptureMeshes;
 	uint32_t sceneCaptureMeshScope = 0;
 	uint32_t lastVisitedCell = 0, previousVisitedCell = 0, distinctTransitions = 0;
-	int32_t lastExteriorGridX = std::numeric_limits<int32_t>::min();
-	int32_t lastExteriorGridY = std::numeric_limits<int32_t>::min();
+	std::atomic<uint64_t> finishedCells{ 0 };  // counts the cells whose references have all loaded
+	DX12::CellSettleTimer cellSettle;
 	std::vector<DX12::SubcellKey> inFlight;
 	std::optional<DX12::SubcellKey> consolidationInFlight;
 	uint32_t inFlightSize = 0;
