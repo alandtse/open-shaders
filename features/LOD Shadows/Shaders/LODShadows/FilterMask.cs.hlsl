@@ -55,7 +55,7 @@ float3 GetPosition(uint2 pixel, uint eyeIndex)
 	[unroll] for (uint i = 0; i < 4; ++i)
 	{
 		float4 sample = InputMask.Load(int3(clamp(int2(id) + CrossOffsets[i], lower, upper), 0));
-		float weight = LODShadows::MaskDepthWeight(center.z, sample.z);
+		float weight = LODShadows::MaskDepthWeight(center.z, sample.z).x;
 		result += float3(sample.xy, 1) * weight;
 	}
 	OutputMask[id] = float4(result.xy / result.z, center.zw);

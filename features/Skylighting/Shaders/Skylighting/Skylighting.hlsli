@@ -51,6 +51,11 @@ namespace Skylighting
 		return index >= arrayDims ? index - arrayDims : index;
 	}
 
+	uint4 WrapProbeIndexOnce(uint4 index, uint4 arrayDims)
+	{
+		return index >= arrayDims ? index - arrayDims : index;
+	}
+
 	float3 GetArraySize()
 	{
 		return max(SKYLIGHTING_SETTINGS.ProbeArrayWorldSize, 10000.0) * float3(1, 1, 0.5);
@@ -220,10 +225,12 @@ namespace Skylighting
 	}
 #	endif
 
+	/** @param shadowHeight The height the sun's visibility is read at, which may be another than the sky's. */
 	sh2 SampleWithOrigin(float3 positionMS, float3 normalWS, float3 positionOffset, uint3 arrayOrigin
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 		,
 		out float shadowVisibility,
+		float shadowHeight,
 		bool sampleShadowVisibility = true
 #	endif
 	)
@@ -232,6 +239,8 @@ namespace Skylighting
 
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 		shadowVisibility = 1.0;
+#	else
+		const float shadowHeight = positionMS.z;
 #	endif
 
 		if (SharedData::InInterior || SKYLIGHTING_SETTINGS.Enabled == 0 || SKYLIGHTING_SETTINGS.ProbeDataReady == 0)
@@ -240,22 +249,28 @@ namespace Skylighting
 		const uint3 ARRAY_DIM = GetArrayDims();
 		const float3 ARRAY_SIZE = GetArraySize();
 		const float3 CELL_SIZE = ARRAY_SIZE / ARRAY_DIM;
-		positionMS.xyz += normalWS * CELL_SIZE * 0.5;  // Receiver normal bias
+		const float3 normalBias = normalWS * CELL_SIZE * 0.5;
+		positionMS += normalBias;
 
-		float3 positionMSAdjusted = positionMS - positionOffset;
-		float3 uvw = positionMSAdjusted / ARRAY_SIZE + .5;
+		// w: the height of the sun's visibility.
+		const float4 uvw = float4(positionMS - positionOffset, shadowHeight + normalBias.z - positionOffset.z) / ARRAY_SIZE.xyzz + .5;
 
-		if (any(uvw < 0) || any(uvw > 1))
+		if (any(uvw.xyw < 0.0) || any(uvw.xyw > 1.0))
 			return scaledUnitSH;
 
-		float3 cellVxCoord = uvw * ARRAY_DIM;
-		int3 cell000 = floor(cellVxCoord - 0.5);
-		float3 trilinearPos = cellVxCoord - 0.5 - cell000;
-		const uint3 lowerProbe = WrapProbeIndexOnce(uint3(max(cell000, 0)) + arrayOrigin, ARRAY_DIM);
-		const uint3 upperProbe = WrapProbeIndexOnce(uint3(max(cell000 + 1, 0)) + arrayOrigin, ARRAY_DIM);
+		const float4 cellVxCoord = uvw * ARRAY_DIM.xyzz;
+		const int4 cell000 = floor(cellVxCoord - 0.5);
+		const float4 trilinearPos = cellVxCoord - 0.5 - cell000;
+		const uint4 lowerProbe = WrapProbeIndexOnce(uint4(max(cell000, 0)) + arrayOrigin.xyzz, ARRAY_DIM.xyzz);
+		const uint4 upperProbe = WrapProbeIndexOnce(uint4(max(cell000 + 1, 0)) + arrayOrigin.xyzz, ARRAY_DIM.xyzz);
+
+		// Of the two probes along each axis, which every probe takes its own from: outside of the grid one has no weight.
+		const float4 upperOffset = 1.0 - trilinearPos;
+		const float4 lowerWeight = cell000 >= 0 ? upperOffset : 0.0;
+		const float4 upperWeight = cell000 + 1 < int4(ARRAY_DIM.xyzz) ? 1.0 - upperOffset : 0.0;
 
 #	if defined(SKYLIGHTING_COVERAGE)
-		const bool roofAbove = RoofBelowUpperProbes(positionMS, normalWS, (1 - trilinearPos.z) * CELL_SIZE.z);
+		const bool roofAbove = RoofBelowUpperProbes(positionMS, normalWS, upperOffset.z * CELL_SIZE.z);
 #	endif
 
 		sh2 shSum = 0;
@@ -263,22 +278,21 @@ namespace Skylighting
 #	if defined(SKYLIGHTING_SHADOW_VIS) && !defined(SKYLIGHTING_LINEAR_WRAP_SAMPLER)
 		float shadowSum = 0;
 		float shadowWsum = 0;
+		const bool hasShadowData = sampleShadowVisibility && SKYLIGHTING_SETTINGS.ShadowDataAvailable != 0;
 #	endif
 
 		[unroll] for (int i = 0; i < 2; i++)
 			[unroll] for (int j = 0; j < 2; j++)
 				[unroll] for (int k = 0; k < 2; k++)
 		{
-			int3 cellOffset = int3(i, j, k);
-			int3 cellID = cell000 + cellOffset;
+			int4 cellOffset = int4(i, j, k, k);
 
-			// cellCentreMS - positionMSAdjusted == probeOffset * CELL_SIZE, and CELL_SIZE is the same on every axis.
-			float3 probeOffset = cellOffset - trilinearPos;
-			float3 trilinearWeights = 1 - abs(probeOffset);
-			bool inGrid = all(cellID >= 0) && all((uint3)cellID < ARRAY_DIM);
-			float triW = inGrid ? trilinearWeights.x * trilinearWeights.y * trilinearWeights.z : 0;
+			// The probe's place seen from here is probeOffset * CELL_SIZE, and CELL_SIZE is the same on every axis.
+			float3 probeOffset = cellOffset.xyz == 0 ? -trilinearPos.xyz : upperOffset.xyz;
+			float4 trilinearWeights = cellOffset == 0 ? lowerWeight : upperWeight;
+			float columnW = trilinearWeights.x * trilinearWeights.y;
 
-			uint3 cellTexID = cellOffset == 0 ? lowerProbe : upperProbe;
+			uint4 cellTexID = cellOffset == 0 ? lowerProbe : upperProbe;
 
 			// https://handmade.network/p/75/monter/blog/p/7288-engine_work__global_illumination_with_irradiance_probes
 			// Hard tangent check: a wrapped weight lets probes across thin occluders (roofs) leak the probe grid in.
@@ -287,61 +301,60 @@ namespace Skylighting
 			// Only the upper layer can see sky through the receiver's roof.
 			[branch] if (k == 1 && roofAbove)
 			{
-				if (SkylightingProbeCoverage[cellTexID] == COVERAGE_OPEN)
+				if (SkylightingProbeCoverage[cellTexID.xyz] == COVERAGE_OPEN)
 					tangentWeight = MIN_TANGENT_WEIGHT;
 			}
 #	endif
-			float shW = triW * tangentWeight;
-			shSum = SphericalHarmonics::Add(shSum, SphericalHarmonics::Scale(SkylightingProbeArray[cellTexID], shW));
+			float shW = columnW * trilinearWeights.z * tangentWeight;
+			shSum = mad(SkylightingProbeArray[cellTexID.xyz], shW, shSum);
 			shWsum += shW;
 
 #	if defined(SKYLIGHTING_SHADOW_VIS) && !defined(SKYLIGHTING_LINEAR_WRAP_SAMPLER)
-			[branch] if (sampleShadowVisibility && SKYLIGHTING_SETTINGS.ShadowDataAvailable != 0)
+			[branch] if (hasShadowData)
 			{
-				shadowSum += ShadowVisibilityProbeArray[cellTexID] * triW;
-				shadowWsum += triW;
+				float shadowW = columnW * trilinearWeights.w;
+				shadowSum = mad(ShadowVisibilityProbeArray[cellTexID.xyw], shadowW, shadowSum);
+				shadowWsum += shadowW;
 			}
 #	endif
 		}
 
 #	if defined(SKYLIGHTING_SHADOW_VIS)
-		const float fadeOut = GetGridFadeOutFactor(saturate(uvw));
+		const float fadeOut = GetGridFadeOutFactor(uvw.xyw);
 #		if defined(SKYLIGHTING_LINEAR_WRAP_SAMPLER)
 		[branch] if (sampleShadowVisibility && SKYLIGHTING_SETTINGS.ShadowDataAvailable != 0)
-			shadowVisibility = lerp(1.0, ShadowVisibilityProbeArray.SampleLevel(SKYLIGHTING_LINEAR_WRAP_SAMPLER, GetWrappedProbeUVW(uvw, arrayOrigin), 0), fadeOut);
+			shadowVisibility = lerp(1.0, ShadowVisibilityProbeArray.SampleLevel(SKYLIGHTING_LINEAR_WRAP_SAMPLER, GetWrappedProbeUVW(uvw.xyw, arrayOrigin), 0), fadeOut);
 #		else
 		if (SKYLIGHTING_SETTINGS.ShadowDataAvailable != 0)
 			shadowVisibility = lerp(1.0, shadowSum / max(shadowWsum, EPSILON_WEIGHT_SUM), fadeOut);
 #		endif
 #	endif
 
-		return SphericalHarmonics::Scale(shSum, rcp(shWsum + EPSILON_WEIGHT_SUM));
+		return uvw.z == saturate(uvw.z) ? SphericalHarmonics::Scale(shSum, rcp(shWsum + EPSILON_WEIGHT_SUM)) : scaledUnitSH;
 	}
 
 	sh2 Sample(float3 positionMS, float3 normalWS
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 		,
-		out float shadowVisibility, bool sampleShadowVisibility = true
+		out float shadowVisibility, float shadowHeight, bool sampleShadowVisibility = true
 #	endif
 	)
 	{
 		return SampleWithOrigin(positionMS, normalWS, SKYLIGHTING_SETTINGS.PosOffset.xyz, SKYLIGHTING_SETTINGS.ArrayOrigin.xyz
 #	if defined(SKYLIGHTING_SHADOW_VIS)
 			,
-			shadowVisibility, sampleShadowVisibility
+			shadowVisibility, shadowHeight, sampleShadowVisibility
 #	endif
 		);
 	}
 
-	float GetSkylightingDiffuse(sh2 skylightingSH, float3 positionMS, float3 evalNormal, float vertexAO = 1.0, float fadeOutFactor = -1.0)
+	float GetSkylightingDiffuse(sh2 skylightingSH, float fadeOutFactor, float3 evalNormal, float vertexAO = 1.0)
 	{
 		if (SharedData::InInterior || SKYLIGHTING_SETTINGS.Enabled == 0)
 			return 1.0;
 
 		float3 candidateNormal = float3(evalNormal.xy, max(0.0, evalNormal.z));
 		float3 biasedNormal = dot(candidateNormal, candidateNormal) > 1e-6 ? normalize(candidateNormal) : float3(0, 0, 1);
-		if (fadeOutFactor < 0.0)
-			fadeOutFactor = GetFadeOutFactor(positionMS);
 		float skylightingDiffuse = EvaluateDiffuse(skylightingSH, biasedNormal, fadeOutFactor);
 
 		return saturate(skylightingDiffuse / max(vertexAO, EPSILON_DIVISION));
@@ -372,6 +385,9 @@ namespace Skylighting
 		const uint3 lowerProbe = WrapProbeIndexOnce(uint3(max(cell000, 0)) + arrayOrigin, ARRAY_DIM);
 		const uint3 upperProbe = WrapProbeIndexOnce(uint3(max(cell000 + 1, 0)) + arrayOrigin, ARRAY_DIM);
 
+		const float3 lowerWeight = cell000 >= 0 ? 1 - abs(trilinearPos) : 0;
+		const float3 upperWeight = cell000 + 1 < int3(ARRAY_DIM) ? 1 - abs(1 - trilinearPos) : 0;
+
 		sh2 sum = 0;
 		float wsum = 0;
 		[unroll] for (int i = 0; i < 2; i++)
@@ -379,16 +395,11 @@ namespace Skylighting
 				[unroll] for (int k = 0; k < 2; k++)
 		{
 			int3 offset = int3(i, j, k);
-			int3 cellID = cell000 + offset;
-
-			if (any(cellID < 0) || any((uint3)cellID >= ARRAY_DIM))
-				continue;
-
-			float3 trilinearWeights = 1 - abs(offset - trilinearPos);
+			float3 trilinearWeights = offset == 0 ? lowerWeight : upperWeight;
 			float w = trilinearWeights.x * trilinearWeights.y * trilinearWeights.z;
 
 			uint3 cellTexID = offset == 0 ? lowerProbe : upperProbe;
-			sum = SphericalHarmonics::Add(sum, SphericalHarmonics::Scale(SkylightingProbeArray[cellTexID], w));
+			sum += SkylightingProbeArray[cellTexID] * w;
 			wsum += w;
 		}
 
@@ -415,7 +426,7 @@ namespace Skylighting
 			shadowVisibility = lerp(1.0, ShadowVisibilityProbeArray.SampleLevel(SKYLIGHTING_LINEAR_WRAP_SAMPLER, wrappedUVW, 0), GetGridFadeOutFactor(uvw));
 		return SkylightingProbeArray.SampleLevel(SKYLIGHTING_LINEAR_WRAP_SAMPLER, wrappedUVW, 0);
 #		else
-		return Sample(positionMS, float3(0, 0, 1), shadowVisibility, sampleShadowVisibility);
+		return Sample(positionMS, float3(0, 0, 1), shadowVisibility, positionMS.z, sampleShadowVisibility);
 #		endif
 	}
 #	endif

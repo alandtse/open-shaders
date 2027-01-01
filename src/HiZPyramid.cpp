@@ -18,14 +18,17 @@ void HiZPyramid::SetupResources()
 	samplerDesc.MaxLOD = D3D11_FLOAT32_MAX;
 	DX::ThrowIfFailed(globals::d3d::device->CreateSamplerState(&samplerDesc, pointClampSampler.put()));
 	Util::SetResourceName(pointClampSampler.get(), "HiZPyramid::PointClampSampler");
+
+	baseCS.Get(L"Data\\Shaders\\Common\\HiZ\\GrassHiZCS.hlsl", {}, "cs_5_0");
+	spdCS.Get(L"Data\\Shaders\\Common\\HiZ\\SPD.hlsl", {}, "cs_5_0");
 }
 
 void HiZPyramid::ClearShaderCache()
 {
-	baseCS = nullptr;
-	spdCS = nullptr;
-	baseCSFailed = false;
-	spdCSFailed = false;
+	baseCS.Reset();
+	spdCS.Reset();
+	baseCSFailureLogged = false;
+	spdCSFailureLogged = false;
 	valid = false;
 	builtFrame = UINT32_MAX;
 }
@@ -172,26 +175,21 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx, bool forc
 	// Preserve fractional tiles to keep UVs aligned with source depth.
 	uvScale = float2{ (float)srcW / kDownsampleFactor, (float)srcH / kDownsampleFactor };
 
-	if (!baseCS) {
-		if (baseCSFailed)
-			return false;
-
-		baseCS.attach(static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\Common\\HiZ\\GrassHiZCS.hlsl", {}, "cs_5_0")));
-		if (!baseCS) {
-			baseCSFailed = true;
+	auto* baseShader = baseCS.Get(L"Data\\Shaders\\Common\\HiZ\\GrassHiZCS.hlsl", {}, "cs_5_0");
+	if (!baseShader) {
+		if (!baseCS.Pending() && !baseCSFailureLogged) {
+			baseCSFailureLogged = true;
 			logger::error("[HiZ Pyramid] HiZ CS load failed ; occlusion culling disabled");
-			return false;
 		}
+		return false;
 	}
 
-	if (!spdCS && !spdCSFailed) {
-		spdCS.attach(static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\Common\\HiZ\\SPD.hlsl", {}, "cs_5_0")));
-		if (!spdCS) {
-			spdCSFailed = true;
-			logger::error("[HiZ Pyramid] SPD load failed ; large instances will not be occlusion culled");
-		}
+	auto* spdShader = spdCS.Get(L"Data\\Shaders\\Common\\HiZ\\SPD.hlsl", {}, "cs_5_0");
+	if (!spdShader && spdCS.Pending())
+		return false;
+	if (!spdShader && !spdCSFailureLogged) {
+		spdCSFailureLogged = true;
+		logger::error("[HiZ Pyramid] SPD load failed ; large instances will not be occlusion culled");
 	}
 
 	ID3D11ShaderResourceView* baseSRVs[2] = { srcSRV, usingLiveDepth ? GetTerrainDepthSRV() : nullptr };
@@ -220,7 +218,7 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx, bool forc
 		ID3D11Buffer* cb = paramsCB->CB();
 		ID3D11UnorderedAccessView* baseUAV = texture->uav.get();
 		ID3D11SamplerState* sampler = pointClampSampler.get();
-		ctx->CSSetShader(baseCS.get(), nullptr, 0);
+		ctx->CSSetShader(baseShader, nullptr, 0);
 		ctx->CSSetConstantBuffers(0, 1, &cb);
 		ctx->CSSetSamplers(0, 1, &sampler);
 		ctx->CSSetShaderResources(0, 2, baseSRVs);
@@ -242,7 +240,7 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx, bool forc
 	}
 
 	// Each group reduces one 64x64 base tile in shared memory.
-	if (spdCS) {
+	if (spdShader) {
 		CS_GPU_PASS("HiZPyramid::Mips");
 
 		const uint32_t groupsX = padW / kTileSize;
@@ -256,7 +254,7 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx, bool forc
 			spdUAVs[i] = outputUAVs[i].get();
 		ID3D11ShaderResourceView* spdSourceSRV = mip0SRV.get();
 
-		ctx->CSSetShader(spdCS.get(), nullptr, 0);
+		ctx->CSSetShader(spdShader, nullptr, 0);
 		ctx->CSSetShaderResources(0, 1, &spdSourceSRV);
 		ctx->CSSetUnorderedAccessViews(0, kOutputMipCount, spdUAVs, nullptr);
 		ctx->Dispatch(groupsX, groupsY, 1);

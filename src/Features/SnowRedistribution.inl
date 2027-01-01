@@ -125,7 +125,7 @@ namespace DriftField
 			if (!options.snowbanks || !groundReady || !events || !surface.land ||
 				!player || !ready || stampFrame != frame || renderFrame != frame || !surface.params.valid || !surface.views[3] ||
 				!h.Ready() || !h.TransportBaseSRV() || !h.SRV() || !h.TerrainSurveySRV() || !h.OcclusionSRV() || !windField.Ready() ||
-				!std::isfinite(depth) || depth < kMinSnowDepth || depth > SnowDeformation::kMaxBlanketHeight || globals::game::isVR || !init()) {
+				!std::isfinite(depth) || depth < kMinSnowDepth || depth > SnowDeformation::kMaxBlanketHeight || !init()) {
 				withdraw();
 				return;
 			}

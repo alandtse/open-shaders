@@ -486,7 +486,8 @@ bool DynamicCubemaps::CompressToBC6H(bool a_reflections)
 
 	auto shader = GetComputeShaderBC6HEncode();
 	if (!shader) {
-		logger::error("BC6HEncodeCS failed to compile; BC6H compression disabled");
+		if (!bc6hEncodeCS.Pending())
+			logger::error("BC6HEncodeCS failed to compile; BC6H compression disabled");
 		return false;
 	}
 

@@ -753,13 +753,34 @@ struct NeuralRendering::Impl
 		return toneRadius > 0.01f && (showBands || (useTone && toneLowStrength != toneHighStrength));
 	}
 
+	/** @brief Queues every shader and returns whether none is still compiling; a failed one stays null for its pass to report. */
+	bool ShadersSettled()
+	{
+		prepareToneData.Get(L"Data/Shaders/Upscaling/NeuralRendering/ColorTransferCS.hlsl", {}, "cs_5_0", "PrepareToneData", "NeuralRendering::PrepareToneData CS");
+		storeGain.Get(L"Data/Shaders/Upscaling/NeuralRendering/GainReuseCS.hlsl", {}, "cs_5_0", "StoreGain", "NeuralRendering::StoreGain CS");
+		reuseGain.Get(L"Data/Shaders/Upscaling/NeuralRendering/GainReuseCS.hlsl", {}, "cs_5_0", "ReuseGain", "NeuralRendering::ReuseGain CS");
+		offsetMotion.Get(L"Data/Shaders/Upscaling/NeuralRendering/MotionOffsetCS.hlsl", {}, "cs_5_0", "Offset", "NeuralRendering::MotionOffset CS");
+		downsamplePeripheral[globals::features::reverseZ.IsActive()].Get(L"Data/Shaders/Upscaling/NeuralRendering/LowResCS.hlsl", { { "NR_PERIPHERAL_COMPRESSION", "1" } }, "cs_5_0", "Downsample", "NeuralRendering::PeripheralDownsample CS");
+		expandPeripheral.Get(L"Data/Shaders/Upscaling/NeuralRendering/LowResCS.hlsl", { { "NR_PERIPHERAL_COMPRESSION", "1" } }, "cs_5_0", "ExpandGain", "NeuralRendering::PeripheralExpand CS");
+		downsampleLow.Get(L"Data/Shaders/Upscaling/NeuralRendering/LowResCS.hlsl", {}, "cs_5_0", "Downsample", "NeuralRendering::Downsample CS");
+		expandRgb[1].Get(L"Data/Shaders/Upscaling/NeuralRendering/LowResCS.hlsl", { { "NR_RGB_GUIDED_RECONSTRUCTION", "1" }, { "NR_PERIPHERAL_COMPRESSION", "1" } }, "cs_5_0", "ExpandGain", "NeuralRendering::ExpandRgbGain CS");
+		expandRgb[0].Get(L"Data/Shaders/Upscaling/NeuralRendering/LowResCS.hlsl", { { "NR_RGB_GUIDED_RECONSTRUCTION", "1" } }, "cs_5_0", "ExpandGain", "NeuralRendering::ExpandRgbGain CS");
+		expandLow.Get(L"Data/Shaders/Upscaling/NeuralRendering/LowResCS.hlsl", {}, "cs_5_0", "ExpandGain", "NeuralRendering::ExpandGain CS");
+		materialMaskShader.Get(L"Data/Shaders/Upscaling/NeuralRendering/CategoryMaskCS.hlsl", {}, "cs_5_0", "main", "NeuralRendering::CategoryMask CS");
+		prepareColor.Get(L"Data/Shaders/Upscaling/NeuralRendering/ColorTransferCS.hlsl", {}, "cs_5_0", "Prepare", "NeuralRendering::PrepareColor CS");
+		compositeColor.Get(L"Data/Shaders/Upscaling/NeuralRendering/ColorTransferCS.hlsl", {}, "cs_5_0", "Composite", "NeuralRendering::CompositeHDR CS");
+		const auto settled = [](const auto& shader) { return !shader.Pending(); };
+		return settled(prepareColor) && settled(prepareToneData) && settled(compositeColor) && settled(materialMaskShader) &&
+		       settled(storeGain) && settled(reuseGain) && settled(downsampleLow) && settled(expandLow) && settled(offsetMotion) &&
+		       settled(expandPeripheral) && std::ranges::all_of(expandRgb, settled) && std::ranges::all_of(downsamplePeripheral, settled);
+	}
+
 	void PrepareToneData(uint32_t i)
 	{
 		if (!NeedsToneData())
 			return;
 		CS_GPU_PASS("Upscaling::NRPrepareTone");
-		auto* shader = prepareToneData.Get(L"Data/Shaders/Upscaling/NeuralRendering/ColorTransferCS.hlsl",
-			{}, "cs_5_0", "PrepareToneData", "NeuralRendering::PrepareToneData CS");
+		auto* shader = prepareToneData.get();
 		if (!shader)
 			throw std::runtime_error("NR tone-data shader unavailable");
 		auto& eye = eyes[i];
@@ -871,8 +892,7 @@ struct NeuralRendering::Impl
 	void StoreGain(uint32_t i)
 	{
 		CS_GPU_PASS("Upscaling::NRStoreGain");
-		auto* shader = storeGain.Get(L"Data/Shaders/Upscaling/NeuralRendering/GainReuseCS.hlsl",
-			{}, "cs_5_0", "StoreGain", "NeuralRendering::StoreGain CS");
+		auto* shader = storeGain.get();
 		if (!shader)
 			throw std::runtime_error("NR gain-store shader unavailable");
 		auto& eye = eyes[i];
@@ -891,8 +911,7 @@ struct NeuralRendering::Impl
 	void ReuseGain(uint32_t i, uint64_t frameNumber, bool crossEye = false)
 	{
 		CS_GPU_PASS("Upscaling::NRReuseGain");
-		auto* shader = reuseGain.Get(L"Data/Shaders/Upscaling/NeuralRendering/GainReuseCS.hlsl",
-			{}, "cs_5_0", "ReuseGain", "NeuralRendering::ReuseGain CS");
+		auto* shader = reuseGain.get();
 		if (!shader)
 			throw std::runtime_error("NR gain-reuse shader unavailable");
 		auto& eye = eyes[i];
@@ -941,8 +960,7 @@ struct NeuralRendering::Impl
 			scaleY *= gapScale;
 		}
 		CS_GPU_PASS("Upscaling::NRCropMotion");
-		auto* shader = offsetMotion.Get(L"Data/Shaders/Upscaling/NeuralRendering/MotionOffsetCS.hlsl",
-			{}, "cs_5_0", "Offset", "NeuralRendering::MotionOffset CS");
+		auto* shader = offsetMotion.get();
 		if (!shader)
 			throw std::runtime_error("NR motion-offset shader unavailable");
 		motionOffsetBuffer->Update(MotionOffsetData{ guideWidth, guideHeight, shiftX / scaleX, shiftY / scaleY });
@@ -964,10 +982,8 @@ struct NeuralRendering::Impl
 		if (peripheralResourcesFailed)
 			return NR::PeripheralCompressionReason::ResourceUnavailable;
 		peripheralDepthReversed = globals::features::reverseZ.IsActive();
-		auto* prepare = downsamplePeripheral[peripheralDepthReversed].Get(L"Data/Shaders/Upscaling/NeuralRendering/LowResCS.hlsl",
-			{ { "NR_PERIPHERAL_COMPRESSION", "1" } }, "cs_5_0", "Downsample", "NeuralRendering::PeripheralDownsample CS");
-		auto* expand = expandPeripheral.Get(L"Data/Shaders/Upscaling/NeuralRendering/LowResCS.hlsl",
-			{ { "NR_PERIPHERAL_COMPRESSION", "1" } }, "cs_5_0", "ExpandGain", "NeuralRendering::PeripheralExpand CS");
+		auto* prepare = downsamplePeripheral[peripheralDepthReversed].get();
+		auto* expand = expandPeripheral.get();
 		if (!prepare || !expand)
 			return NR::PeripheralCompressionReason::ShaderUnavailable;
 		try {
@@ -997,7 +1013,7 @@ struct NeuralRendering::Impl
 	void DownsampleModelInputs(uint32_t i)
 	{
 		CS_GPU_PASS_SELECT(peripheralPlan.Active(), "Upscaling::NRPeripheralPrepare", "Upscaling::NRDownsample");
-		auto* shader = peripheralPlan.Active() ? downsamplePeripheral[peripheralDepthReversed].get() : downsampleLow.Get(L"Data/Shaders/Upscaling/NeuralRendering/LowResCS.hlsl", {}, "cs_5_0", "Downsample", "NeuralRendering::Downsample CS");
+		auto* shader = peripheralPlan.Active() ? downsamplePeripheral[peripheralDepthReversed].get() : downsampleLow.get();
 		if (!shader)
 			throw std::runtime_error("NR downsample shader unavailable");
 		auto& eye = eyes[i];
@@ -1158,15 +1174,13 @@ struct NeuralRendering::Impl
 		const bool compressed = peripheralPlan.Active();
 		if (mode == RgbGuided) {
 			auto* shader = compressed ?
-			                   expandRgb[1].Get(L"Data/Shaders/Upscaling/NeuralRendering/LowResCS.hlsl",
-								   { { "NR_RGB_GUIDED_RECONSTRUCTION", "1" }, { "NR_PERIPHERAL_COMPRESSION", "1" } }, "cs_5_0", "ExpandGain", "NeuralRendering::ExpandRgbGain CS") :
-			                   expandRgb[0].Get(L"Data/Shaders/Upscaling/NeuralRendering/LowResCS.hlsl",
-								   { { "NR_RGB_GUIDED_RECONSTRUCTION", "1" } }, "cs_5_0", "ExpandGain", "NeuralRendering::ExpandRgbGain CS");
+			                   expandRgb[1].get() :
+			                   expandRgb[0].get();
 			if (shader)
 				return shader;
 			mode = Bilinear;
 		}
-		auto* shader = compressed ? expandPeripheral.get() : expandLow.Get(L"Data/Shaders/Upscaling/NeuralRendering/LowResCS.hlsl", {}, "cs_5_0", "ExpandGain", "NeuralRendering::ExpandGain CS");
+		auto* shader = compressed ? expandPeripheral.get() : expandLow.get();
 		if (!shader)
 			throw std::runtime_error("NR gain-expand shader unavailable");
 		return shader;
@@ -1300,8 +1314,7 @@ struct NeuralRendering::Impl
 	{
 		CS_GPU_PASS("Upscaling::NRMaterialMask");
 		const bool edits = NR::MaterialStrength::HasMaskEdits(strengths);
-		auto* shader = edits ? materialMaskShader.Get(L"Data/Shaders/Upscaling/NeuralRendering/CategoryMaskCS.hlsl",
-								   {}, "cs_5_0", "main", "NeuralRendering::CategoryMask CS") :
+		auto* shader = edits ? materialMaskShader.get() :
 		                       nullptr;
 		if (edits && !shader)
 			return false;
@@ -2929,6 +2942,15 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 			work.expandPeripheral.Reset();
 			work.peripheralResourcesFailed = false;
 		}
+		const auto encodeMethod = (diagnostic.options & NR::Diagnostics::DilateMotion) != 0 ? Upscaling::UpscaleMethod::kDLSS : Upscaling::UpscaleMethod::kNONE;
+		auto* shader = globals::features::upscaling.GetEncodeTexturesCS(encodeMethod, Upscaling::EncodeOutput::kTypedDepth);
+		if (!work.ShadersSettled() || globals::features::upscaling.IsEncodeTexturesPending(encodeMethod, Upscaling::EncodeOutput::kTypedDepth)) {
+			diagnostic.outcome = Outcome::Suspended;
+			if (publishedState.load(std::memory_order_relaxed) != Status::State::kStarting)
+				PublishStatus(Status::State::kStarting, T(TKEY("status_starting"), "Starting..."));
+			resetHistory = true;
+			return;
+		}
 		auto& targets = globals::game::renderer->GetRuntimeData().renderTargets;
 		auto* color = Util::AsReal(targets[RE::RENDER_TARGETS::kMAIN].texture);
 		Upscaling::EncodeInputViews inputs{};
@@ -2995,13 +3017,8 @@ void NeuralRendering::DrawBeforeUpscaling(bool enabled, const NR::Context::Profi
 		work.EnsureResources(w, h, gw, gh, count, desc.Format, forceRecreate, lowExtent.first, lowExtent.second);
 		if (diagnostic.recreated)
 			PublishResources();
-		const bool dilateMotion = (diagnostic.options & NR::Diagnostics::DilateMotion) != 0;
-		auto* shader = globals::features::upscaling.GetEncodeTexturesCS(dilateMotion ? Upscaling::UpscaleMethod::kDLSS : Upscaling::UpscaleMethod::kNONE,
-			Upscaling::EncodeOutput::kTypedDepth);
-		auto* prepare = work.prepareColor.Get(L"Data/Shaders/Upscaling/NeuralRendering/ColorTransferCS.hlsl",
-			{}, "cs_5_0", "Prepare", "NeuralRendering::PrepareColor CS");
-		auto* composite = work.compositeColor.Get(L"Data/Shaders/Upscaling/NeuralRendering/ColorTransferCS.hlsl",
-			{}, "cs_5_0", "Composite", "NeuralRendering::CompositeHDR CS");
+		auto* prepare = work.prepareColor.get();
+		auto* composite = work.compositeColor.get();
 		if (!shader || !prepare || !composite)
 			throw std::runtime_error("NR encoder or color-transfer shader unavailable");
 		work.debugOptions = diagnostic.options;

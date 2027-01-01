@@ -35,22 +35,30 @@ namespace ViewMedium
 	ViewAtmosphere::Medium SampleHeightMedium(float3 position, float2 screenUV, uint eyeIndex, SamplerState samplerState)
 	{
 		ViewAtmosphere::Medium result = ViewAtmosphere::Identity();
-		if (ViewAtmosphere::Enabled()) {
+		const bool viewAtmosphere = ViewAtmosphere::Enabled();
+#ifdef EXP_HEIGHT_FOG
+		// The haze and the height fog need the same color and never meet: FXC pastes it once.
+		const bool heightFog = SharedData::exponentialHeightFogSettings.enabled &&
+		                       (viewAtmosphere ? SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity > 0.0 : dot(position, position) > 1e-8 && ExponentialHeightFog::HasHeightFog());
+		float3 fogColor = 0.0;
+		[branch] if (heightFog)
+			fogColor = ExponentialHeightFog::GetInscatteringColor(position, length(position), 0.0.xxx);
+#endif
+		if (viewAtmosphere) {
 			const float4 clip = mul(FrameBuffer::CameraViewProjUnjittered[eyeIndex], float4(position, 1));
 			const float2 volumeUv = clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5;
 			result = ViewAtmosphere::Sample(volumeUv, length(position), samplerState, eyeIndex);
 #ifdef EXP_HEIGHT_FOG
-			if (SharedData::exponentialHeightFogSettings.enabled && SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity > 0.0) {
+			if (heightFog) {
 				const float opacity = ExponentialHeightFog::GetDistanceHazeOpacity(position);
-				const float3 hazeColor = ExponentialHeightFog::GetInscatteringColor(position, length(position), 0.0.xxx);
-				result.luminance += result.transmittance * opacity * ExponentialHeightFog::GetMediumFogFade() * ColorManagement::SceneToLinear(hazeColor);
+				result.luminance += result.transmittance * opacity * ExponentialHeightFog::GetMediumFogFade() * ColorManagement::SceneToLinear(fogColor);
 				result.transmittance *= 1.0 - opacity;
 			}
 #endif
 		}
 #ifdef EXP_HEIGHT_FOG
-		else if (SharedData::exponentialHeightFogSettings.enabled && dot(position, position) > 1e-8) {
-			const float4 fog = ExponentialHeightFog::GetExponentialHeightFog(position, SharedData::GetWorldEyePosition(eyeIndex), 0.0.xxx);
+		else if (heightFog) {
+			const float4 fog = ExponentialHeightFog::GetHeightFogOfColor(position, SharedData::GetWorldEyePosition(eyeIndex), fogColor, false, 0.0.xxxx, true);
 			result.luminance = ColorManagement::SceneToLinear(fog.rgb) * (fog.a * ExponentialHeightFog::GetMediumFogFade());
 			result.transmittance = 1.0 - fog.a;
 		}

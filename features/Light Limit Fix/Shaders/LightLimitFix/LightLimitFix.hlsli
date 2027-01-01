@@ -294,14 +294,4 @@ namespace LightLimitFix
 		float nativeContactWeight;
 		return GetDirectionalShadow(worldPosition, worldPositionWS, rotationMatrix, eyeIndex, llfCoverage, nativeContactWeight);
 	}
-
-	// Convenience overload: callers without TexShadowMaskSampler bound
-	// (e.g. Particle.hlsl) get the lit-fallback behaviour (1.0) past
-	// cascade 1, matching the pre-engine-mask behaviour for those paths.
-	float GetDirectionalShadow(float3 worldPosition, float3 worldPositionWS, float2x2 rotationMatrix, uint eyeIndex = 0)
-	{
-		float llfCoverage;
-		float nativeContactWeight;
-		return GetDirectionalShadow(worldPosition, worldPositionWS, rotationMatrix, eyeIndex, llfCoverage, nativeContactWeight);
-	}
 }

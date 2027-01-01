@@ -189,7 +189,7 @@ public:
 	};
 
 private:
-	static void SetVLQuality(std::uint32_t quality);
+	void SetVLQuality(std::uint32_t quality);
 
 	void DrawVolumetricLightingSettings(int32_t& quality, TextureSize& customSize, bool isInterior, bool inLocationType);
 	void SetupVL();

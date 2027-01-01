@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Utils/LastUpload.h"
+#include "Utils/LazyShader.h"
 
 struct LinearLighting : Feature
 {
@@ -69,7 +70,7 @@ struct LinearLighting : Feature
 
 	std::unique_ptr<ConstantBuffer> PerGeometryCB;
 	Util::LastUpload<PerGeometryData> lastPerGeometryData;
-	winrt::com_ptr<ID3D11ComputeShader> sceneGammaDecodeCS;
+	Util::LazyShader<ID3D11ComputeShader> sceneGammaDecodeCS;
 	bool sceneGammaActive = false;
 
 	const RE::NiLight* workingSunlight = nullptr;
@@ -95,10 +96,12 @@ struct LinearLighting : Feature
 	/** @brief Installs the lighting geometry hook. */
 	virtual void PostPostLoad() override;
 
-	/** @brief Creates the emissive data buffer and compiles the scene gamma decode shader. */
+	/** @brief Creates the emissive data buffer and queues the scene gamma decode shader. */
 	virtual void SetupResources() override;
 	/** @brief Recompiles the scene gamma decode shader after a shader-cache clear. */
 	virtual void ClearShaderCache() override;
+	/** @brief Takes over the finished decode shader between frames, so a frame never mixes lighting spaces. */
+	virtual void Reset() override;
 	/** @brief Marks kMAIN as gamma-domain storage for the main world-rendering interval. */
 	virtual void OnWorldRenderBegin() override;
 	/** @brief Decodes the completed gamma-domain world scene in place. */

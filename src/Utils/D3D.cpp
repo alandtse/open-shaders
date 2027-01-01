@@ -537,10 +537,10 @@ namespace Util
 		return S_OK;
 	}
 
-	bool SaveBufferToFile(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesystem::path& path, ID3D11Buffer* buffer, const char* name)
+	std::vector<uint8_t> ReadBuffer(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Buffer* buffer, const char* name)
 	{
-		if (!device || !context || !buffer || path.empty())
-			return false;
+		if (!device || !context || !buffer)
+			return {};
 
 		D3D11_BUFFER_DESC desc{};
 		buffer->GetDesc(&desc);
@@ -549,16 +549,26 @@ namespace Util
 		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 		winrt::com_ptr<ID3D11Buffer> staging;
 		if (FAILED(device->CreateBuffer(&desc, nullptr, staging.put())))
-			return false;
+			return {};
 		Util::SetResourceName(staging.get(), "%s", name);
 		context->CopyResource(staging.get(), buffer);
 
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (FAILED(context->Map(staging.get(), 0, D3D11_MAP_READ, 0, &mapped)))
+			return {};
+		const auto* data = static_cast<const uint8_t*>(mapped.pData);
+		std::vector<uint8_t> bytes(data, data + desc.ByteWidth);
+		context->Unmap(staging.get(), 0);
+		return bytes;
+	}
+
+	bool SaveBufferToFile(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesystem::path& path, ID3D11Buffer* buffer, const char* name)
+	{
+		const auto bytes = path.empty() ? std::vector<uint8_t>{} : ReadBuffer(device, context, buffer, name);
+		if (bytes.empty())
 			return false;
 		std::ofstream file(path, std::ios::binary);
-		file.write(static_cast<const char*>(mapped.pData), desc.ByteWidth);
-		context->Unmap(staging.get(), 0);
+		file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 		return file.good();
 	}
 

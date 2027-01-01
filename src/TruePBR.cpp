@@ -453,6 +453,9 @@ void TruePBR::SetupResources()
 		if (!hybridMaterialBuffers[data.bindingIndex])
 			UpdateMaterialObjectBinding(editorId, data);
 	}
+
+	if (loaded && !glintsNoiseTexture)
+		SetupGlintsTexture();
 }
 
 void TruePBR::Prepass()
@@ -462,17 +465,17 @@ void TruePBR::Prepass()
 	auto context = globals::d3d::context;
 	if (!glintsNoiseTexture)
 		SetupGlintsTexture();
-	ID3D11ShaderResourceView* srv = glintsNoiseTexture->srv.get();
+	if (!glintsNoiseGenerated)
+		GenerateGlintsNoise();
+	ID3D11ShaderResourceView* srv = glintsNoiseGenerated ? glintsNoiseTexture->srv.get() : nullptr;
 	context->PSSetShaderResources(20, 1, &srv);
 }
 
 void TruePBR::SetupGlintsTexture()
 {
-	constexpr uint noiseTexSize = 128;
-
 	D3D11_TEXTURE2D_DESC tex_desc{
-		.Width = noiseTexSize,
-		.Height = noiseTexSize,
+		.Width = kGlintsNoiseSize,
+		.Height = kGlintsNoiseSize,
 		.MipLevels = 1,
 		.ArraySize = 1,
 		.Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -498,11 +501,18 @@ void TruePBR::SetupGlintsTexture()
 	glintsNoiseTexture = eastl::make_unique<Texture2D>(tex_desc, "TruePBR::GlintsNoise");
 	glintsNoiseTexture->CreateSRV(srv_desc);
 	glintsNoiseTexture->CreateUAV(uav_desc);
+	glintsNoiseGenerated = false;
+	glintsNoiseCS.Get(L"Data\\Shaders\\Common\\Glints\\noisegen.cs.hlsl", {}, "cs_5_0");
+}
 
-	// Compile
-	auto noiseGenProgram = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\Common\\Glints\\noisegen.cs.hlsl", {}, "cs_5_0"));
+void TruePBR::GenerateGlintsNoise()
+{
+	auto* noiseGenProgram = glintsNoiseCS.Get(L"Data\\Shaders\\Common\\Glints\\noisegen.cs.hlsl", {}, "cs_5_0");
 	if (!noiseGenProgram) {
-		logger::error("Failed to compile glints noise generation shader!");
+		if (!glintsNoiseCS.Pending() && !glintsNoiseFailureLogged) {
+			glintsNoiseFailureLogged = true;
+			logger::error("Failed to compile glints noise generation shader!");
+		}
 		return;
 	}
 
@@ -526,7 +536,7 @@ void TruePBR::SetupGlintsTexture()
 			newer.uav[0] = glintsNoiseTexture->uav.get();
 			context->CSSetShader(noiseGenProgram, nullptr, 0);
 			context->CSSetUnorderedAccessViews(0, ARRAYSIZE(newer.uav), newer.uav, nullptr);
-			context->Dispatch((noiseTexSize + 31) >> 5, (noiseTexSize + 31) >> 5, 1);
+			context->Dispatch((kGlintsNoiseSize + 31) >> 5, (kGlintsNoiseSize + 31) >> 5, 1);
 		}
 
 		context->CSSetShader(old.shader, &old.instance, old.numInstances);
@@ -541,7 +551,7 @@ void TruePBR::SetupGlintsTexture()
 		}
 	}
 
-	noiseGenProgram->Release();
+	glintsNoiseGenerated = true;
 }
 
 void TruePBR::SetupTextureSetData()

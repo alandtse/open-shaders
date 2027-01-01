@@ -1289,16 +1289,22 @@ void SnowDeformation::SetupResources()
 	Util::SetResourceName(linearSampler.get(), "SnowDeformation::LinearSampler");
 
 	ClearField();
+	EnsureShaders();
+	heightOverlayCS.Get(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHeightOverlayCS.hlsl", {}, "cs_5_0");
 }
 
 void SnowDeformation::ClearShaderCache()
 {
 	EndLandscapeDraw();
+	snowShaders.Cancel();
+	updateShaders.Cancel();
+	for (auto& [key, entry] : decalShaders)
+		entry.queue.Cancel();
 	updateCS = nullptr;
 	copyCS = nullptr;
 	probeCS = nullptr;
 	blanketCS = nullptr;
-	heightOverlayCS = nullptr;
+	heightOverlayCS.Reset();
 	lightingHS = nullptr;
 	lightingDS = nullptr;
 	depthHS = nullptr;
@@ -1306,6 +1312,7 @@ void SnowDeformation::ClearShaderCache()
 	depthHSStock = nullptr;
 	depthDSStock = nullptr;
 	shaderCompileFailed = false;
+	heightOverlayFailureLogged = false;
 	lightingLayouts.clear();
 	depthLayouts.clear();
 	decalShaders.clear();
@@ -1321,6 +1328,7 @@ bool SnowDeformation::EnsureShaders()
 	const bool snowCoverLoaded = globals::features::snowCover.loaded;
 	const bool skylightingLoaded = globals::features::skylighting.loaded;
 	if (updateSnowCover != snowCoverLoaded || updateSkylighting != skylightingLoaded) {
+		updateShaders.Cancel();
 		updateCS = nullptr;
 		blanketCS = nullptr;
 		updateSnowCover = snowCoverLoaded;
@@ -1329,47 +1337,44 @@ bool SnowDeformation::EnsureShaders()
 	if (updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS && (!vr || (depthHSStock && depthDSStock)) && probeCS && blanketCS)
 		return true;
 
-	std::vector<std::pair<const char*, const char*>> lightingDefines;
-	std::vector<std::pair<const char*, const char*>> depthDefines{ { "DEPTH_ONLY", "" } };
-	if (vr) {
-		lightingDefines.push_back({ "VR", "" });
-		depthDefines.push_back({ "VR", "" });
-	}
-	std::vector<std::pair<const char*, const char*>> updateDefines;
-	if (updateSkylighting)
-		updateDefines.push_back({ "SKYLIGHTING", "" });
-	if (updateSnowCover)
-		updateDefines.push_back({ "SNOW_COVER", "" });
+	snowShaders.Update([this, vr](Util::AsyncShaderSet& a_set) {
+		a_set.Add<ID3D11ComputeShader>(copyCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationCopyCS.hlsl", {});
+		a_set.Add<ID3D11ComputeShader>(probeCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationProbeCS.hlsl", {});
+		Util::AsyncShaderSet::Defines lightingDefines;
+		if (vr)
+			lightingDefines.emplace_back("VR", "");
+		a_set.Add<ID3D11HullShader>(lightingHS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", lightingDefines);
+		a_set.Add<ID3D11DomainShader>(lightingDS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", lightingDefines);
+		Util::AsyncShaderSet::Defines depthDefines{ { "DEPTH_ONLY", "" } };
+		if (vr)
+			depthDefines.emplace_back("VR", "");
+		a_set.Add<ID3D11HullShader>(depthHS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", depthDefines);
+		a_set.Add<ID3D11DomainShader>(depthDS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", depthDefines);
+		if (vr) {
+			Util::AsyncShaderSet::Defines stockDefines = depthDefines;
+			stockDefines.emplace_back("SD_STOCK_DEPTH", "");
+			a_set.Add<ID3D11HullShader>(depthHSStock, L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", stockDefines);
+			a_set.Add<ID3D11DomainShader>(depthDSStock, L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", stockDefines);
+		}
+	});
+	updateShaders.Update([this](Util::AsyncShaderSet& a_set) {
+		Util::AsyncShaderSet::Defines updateDefines;
+		if (updateSkylighting)
+			updateDefines.emplace_back("SKYLIGHTING", "");
+		if (updateSnowCover)
+			updateDefines.emplace_back("SNOW_COVER", "");
+		a_set.Add<ID3D11ComputeShader>(updateCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationUpdateCS.hlsl", updateDefines);
+		a_set.Add<ID3D11ComputeShader>(blanketCS, L"Data\\Shaders\\SnowDeformation\\SnowDeformationBlanketCS.hlsl", updateDefines);
+	});
 
-	if (!updateCS)
-		updateCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationUpdateCS.hlsl", updateDefines, "cs_5_0")));
-	if (!copyCS)
-		copyCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationCopyCS.hlsl", {}, "cs_5_0")));
-	if (!lightingHS)
-		lightingHS.attach(static_cast<ID3D11HullShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", lightingDefines, "hs_5_0")));
-	if (!lightingDS)
-		lightingDS.attach(static_cast<ID3D11DomainShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", lightingDefines, "ds_5_0")));
-	if (!depthHS)
-		depthHS.attach(static_cast<ID3D11HullShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", depthDefines, "hs_5_0")));
-	if (!depthDS)
-		depthDS.attach(static_cast<ID3D11DomainShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", depthDefines, "ds_5_0")));
-	if (vr) {
-		auto stockDefines = depthDefines;
-		stockDefines.push_back({ "SD_STOCK_DEPTH", "" });
-		if (!depthHSStock)
-			depthHSStock.attach(static_cast<ID3D11HullShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", stockDefines, "hs_5_0")));
-		if (!depthDSStock)
-			depthDSStock.attach(static_cast<ID3D11DomainShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationDS.hlsl", stockDefines, "ds_5_0")));
-	}
-	if (!probeCS)
-		probeCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationProbeCS.hlsl", {}, "cs_5_0")));
-	if (!blanketCS)
-		blanketCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationBlanketCS.hlsl", updateDefines, "cs_5_0")));
-
-	shaderCompileFailed = !(updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS && (!vr || (depthHSStock && depthDSStock)) && probeCS && blanketCS);
-	if (shaderCompileFailed)
-		logger::error("[SnowDeformation] Shader compilation failed, prints are disabled until the shader cache is cleared");
-	return !shaderCompileFailed;
+	const bool ready = updateCS && copyCS && lightingHS && lightingDS && depthHS && depthDS && (!vr || (depthHSStock && depthDSStock)) && probeCS && blanketCS;
+	if (ready)
+		return true;
+	if (snowShaders.Pending() || updateShaders.Pending())
+		return false;
+	shaderCompileFailed = true;
+	logger::error("[SnowDeformation] Shader compilation failed, prints are disabled until the shader cache is cleared");
+	return false;
 }
 
 bool SnowDeformation::IsActiveContext() const
@@ -1837,7 +1842,25 @@ RE::BSEventNotifyControl SnowDeformation::LandSink::ProcessEvent(const RE::TESCe
 
 namespace
 {
-	LandscapeMaterialWeights::CellDiagonals ReadLandDiagonals(const RE::TESObjectLAND* a_land, uint32_t a_quad, int32_t a_quadX, int32_t a_quadY)
+	// Terrain quads draw with one index buffer between them and keep no CPU copy of it.
+	const uint16_t* ReadLandIndices(const RE::BSGraphics::TriShape& a_mesh, size_t a_count, winrt::com_ptr<ID3D11Buffer>& a_buffer, std::vector<uint8_t>& a_bytes)
+	{
+		if (a_mesh.rawIndexData)
+			return a_mesh.rawIndexData;
+		auto* buffer = Util::AsReal(a_mesh.indexBuffer);
+		if (!buffer)
+			return nullptr;
+		if (a_buffer.get() != buffer) {
+			const Util::RendererLock lock(*globals::game::renderer);
+			a_bytes = Util::ReadBuffer(globals::d3d::device, globals::d3d::context, buffer, "SnowDeformation::Terrain Indices Staging");
+			a_buffer.copy_from(buffer);
+			if (a_bytes.empty())
+				logger::warn("[SnowDeformation] Could not read the terrain's index buffer, so its materials blend without its triangles");
+		}
+		return a_bytes.size() >= a_count * sizeof(uint16_t) ? reinterpret_cast<const uint16_t*>(a_bytes.data()) : nullptr;
+	}
+
+	LandscapeMaterialWeights::CellDiagonals ReadLandDiagonals(const RE::TESObjectLAND* a_land, uint32_t a_quad, int32_t a_quadX, int32_t a_quadY, winrt::com_ptr<ID3D11Buffer>& a_indexBuffer, std::vector<uint8_t>& a_indexBytes)
 	{
 		using namespace LandscapeMaterialWeights;
 		CellDiagonals result{};
@@ -1849,14 +1872,17 @@ namespace
 			return result;
 		auto* shape = geometry->AsTriShape();
 		const auto* mesh = geometry->GetGeometryRuntimeData().rendererData;
-		if (!shape || !mesh || !mesh->rawVertexData || !mesh->rawIndexData)
+		if (!shape || !mesh || !mesh->rawVertexData)
 			return result;
 		const auto& data = shape->GetTrishapeRuntimeData();
 		auto desc = mesh->vertexDesc;
 		using Vertex = RE::BSGraphics::Vertex;
-		const uint32_t stride = desc.GetSize();
+		const uint32_t stride = Util::VertexStrideFromDesc(std::bit_cast<uint64_t>(desc));
 		const bool full = desc.HasFlag(Vertex::VF_FULLPREC) || (desc.HasFlag(Vertex::VF_UV) && desc.GetAttributeOffset(Vertex::VA_TEXCOORD0) >= 16);
 		if (data.vertexCount != GridVertices || data.triangleCount != 512 || !desc.HasFlag(Vertex::VF_VERTEX) || stride < 3 * (full ? sizeof(float) : sizeof(uint16_t)))
+			return result;
+		const auto* rawIndices = ReadLandIndices(*mesh, data.triangleCount * size_t{ 3 }, a_indexBuffer, a_indexBytes);
+		if (!rawIndices)
 			return result;
 		std::array<GridPoint, GridVertices> points{};
 		std::array<bool, GridVertices> seen{};
@@ -1883,7 +1909,7 @@ namespace
 		}
 		CellDiagonals masks{};
 		for (size_t i = 0; i < data.triangleCount; ++i) {
-			const auto* indices = mesh->rawIndexData + i * 3;
+			const auto* indices = rawIndices + i * 3;
 			if (indices[0] >= points.size() || indices[1] >= points.size() || indices[2] >= points.size() ||
 				!AddTriangle(masks, { points[indices[0]], points[indices[1]], points[indices[2]] }))
 				return {};
@@ -1938,7 +1964,7 @@ void SnowDeformation::GatherMaterialCoverage(const RE::NiPoint3& a_position, RE:
 				std::array<RE::TESLandTexture*, EngineLayers> slots{};
 				ReadNativeQuad(*land->loadedData, quad, RE::TESLandTexture::GetDefaultLandTexture(), slots, native);
 				const auto healed = LandscapeSeamsFix::GetInstance().GetMaterialWeights({ a_landWorldspace, quadX, quadY });
-				const auto diagonals = healed ? CellDiagonals{} : ReadLandDiagonals(land, quad, quadX, quadY);
+				const auto diagonals = healed ? CellDiagonals{} : ReadLandDiagonals(land, quad, quadX, quadY, landIndexBuffer, landIndexBytes);
 				for (size_t cy = 0; cy < 16; ++cy)
 					for (size_t cx = 0; cx < 16; ++cx)
 						snapshot.pixels[2][(pageY * GridSize + cy) * kCoverageSize + pageX * GridSize + cx][0] = diagonals[cy * 16 + cx];
@@ -4169,10 +4195,16 @@ void SnowDeformation::ApplyHeightFieldOverlay(const HeightFieldOverlayContext& a
 		!EnsureShaders() || !heightOverlayConstants || !drawConstants || !fieldSampler)
 		return;
 	// Compiled here so a missing overlay shader only skips the lift, never the prints.
-	if (!heightOverlayCS)
-		heightOverlayCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHeightOverlayCS.hlsl", {}, "cs_5_0")));
-	if (!heightOverlayCS)
+	auto* overlayCS = heightOverlayCS.Get(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHeightOverlayCS.hlsl", {}, "cs_5_0");
+	if (!overlayCS) {
+		if (heightOverlayCS.Pending())
+			return;
+		if (!heightOverlayFailureLogged) {
+			heightOverlayFailureLogged = true;
+			logger::error("[SnowDeformation] Height field overlay shader failed to compile; the terrain height overlay is skipped");
+		}
 		return;
+	}
 
 	CS_GPU_PASS("SnowDeformation::HeightFieldOverlay");
 	const auto& fine = levels[0];
@@ -4213,7 +4245,7 @@ void SnowDeformation::ApplyHeightFieldOverlay(const HeightFieldOverlayContext& a
 	ctx->CSSetShaderResources(0, static_cast<UINT>(std::size(srvs)), srvs);
 	ctx->CSSetSamplers(0, 1, &sampler);
 	ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-	ctx->CSSetShader(heightOverlayCS.get(), nullptr, 0);
+	ctx->CSSetShader(overlayCS, nullptr, 0);
 	const uint32_t groups = (a_context.dimension + 7U) / 8U;
 	ctx->Dispatch(groups, groups, 1U);
 
@@ -4242,7 +4274,8 @@ void SnowDeformation::BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_ki
 		return;
 
 	auto state = globals::state;
-	if (state->isMapMenuOpen || !lightingHS || !depthHS || !lightingDS || !depthDS)
+	if (state->isMapMenuOpen || !lightingHS || !depthHS || !lightingDS || !depthDS ||
+		(globals::game::isVR && (!depthHSStock || !depthDSStock)))
 		return;
 
 	if (!IsLandscapePass(a_pass)) {
@@ -4373,9 +4406,11 @@ bool SnowDeformation::BeginDecalDraw(RE::BSRenderPass* a_pass)
 	globals::d3d::context->VSGetShader(&vertexShader, nullptr, nullptr);
 	if (vertexShader)
 		vertexShader->Release();
-	const DecalShaders* shaders = vertexShader ? DecalShadersFor(vertexShader) : nullptr;
+	bool decalPending = false;
+	const DecalShaders* shaders = vertexShader ? DecalShadersFor(vertexShader, decalPending) : nullptr;
 	if (!shaders) {
-		debug.layoutRejects++;
+		if (!decalPending)
+			debug.layoutRejects++;
 		return false;
 	}
 	if (!PrepareCamera(DrawKind::Decal, false)) {
@@ -4390,8 +4425,9 @@ bool SnowDeformation::BeginDecalDraw(RE::BSRenderPass* a_pass)
 	return true;
 }
 
-const SnowDeformation::DecalShaders* SnowDeformation::DecalShadersFor(ID3D11VertexShader* a_bound)
+const SnowDeformation::DecalShaders* SnowDeformation::DecalShadersFor(ID3D11VertexShader* a_bound, bool& a_pending)
 {
+	a_pending = false;
 	const RE::BSGraphics::VertexShader* source = nullptr;
 	auto vanilla = *globals::game::currentVertexShader;
 	if (vanilla && reinterpret_cast<ID3D11VertexShader*>(vanilla->shader) == a_bound) {
@@ -4407,38 +4443,50 @@ const SnowDeformation::DecalShaders* SnowDeformation::DecalShadersFor(ID3D11Vert
 	uint64_t checksum[2] = {};
 	std::memcpy(checksum, source->rawBytecode + 4, sizeof(checksum));
 	const uint64_t key = checksum[0] ^ (checksum[1] * 0x9E3779B97F4A7C15ull);
-	auto found = decalShaders.find(key);
-	if (found != decalShaders.end())
-		return found->second.failed ? nullptr : &found->second;
-
-	auto& entry = decalShaders[key];
-	std::vector<ParsedElement> elements;
-	std::string layout, outLayout, fields, world, worldPosition;
-	bool hasDistances = false;
-	if (!ParseLayout(source->rawBytecode, source->byteCodeSize, elements) || !GenerateDecalLayout(elements, layout, outLayout, fields, world, worldPosition, hasDistances) || (globals::game::isVR && worldPosition.empty())) {
-		entry.failed = true;
-		logger::info("[SnowDeformation] Decal vertex shader {:X} has no usable output layout; its decals stay undisplaced", source->id);
+	auto [it, inserted] = decalShaders.try_emplace(key);
+	auto& entry = it->second;
+	if (inserted) {
+		std::vector<ParsedElement> elements;
+		std::string layout, outLayout, fields, world, worldPosition;
+		bool hasDistances = false;
+		if (!ParseLayout(source->rawBytecode, source->byteCodeSize, elements) || !GenerateDecalLayout(elements, layout, outLayout, fields, world, worldPosition, hasDistances) || (globals::game::isVR && worldPosition.empty())) {
+			entry.failed = true;
+			logger::info("[SnowDeformation] Decal vertex shader {:X} has no usable output layout; its decals stay undisplaced", source->id);
+			return nullptr;
+		}
+		if (world.empty())
+			world = " ";
+		entry.defineStorage = { { "SD_LAYOUT", layout }, { "SD_OUT_LAYOUT", outLayout }, { "SD_FIELDS", fields }, { "SD_WORLD", world } };
+		if (!worldPosition.empty())
+			entry.defineStorage.emplace_back("SD_WORLD_POSITION", worldPosition);
+		if (hasDistances)
+			entry.defineStorage.emplace_back("SD_CLIPCULL", "1");
+		if (globals::game::isVR)
+			entry.defineStorage.emplace_back("VR", "");
+		entry.defines.reserve(entry.defineStorage.size());
+		for (const auto& [name, value] : entry.defineStorage)
+			entry.defines.emplace_back(name.c_str(), value.c_str());
+	}
+	if (entry.failed)
+		return nullptr;
+	if (entry.hs && entry.ds)
+		return &entry;
+	auto& defines = entry.defines;
+	entry.queue.Update([&](Util::AsyncShaderSet& a_set) {
+		a_set.Add<ID3D11HullShader>(entry.hs, L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", defines, "main");
+		a_set.Add<ID3D11DomainShader>(entry.ds, L"Data\\Shaders\\SnowDeformation\\SnowDeformationDecalDS.hlsl", defines, "main");
+	});
+	if (entry.hs && entry.ds)
+		return &entry;
+	if (entry.queue.Pending()) {
+		a_pending = true;
 		return nullptr;
 	}
-	if (world.empty())
-		world = " ";
-	std::vector<std::pair<const char*, const char*>> defines{ { "SD_LAYOUT", layout.c_str() }, { "SD_OUT_LAYOUT", outLayout.c_str() }, { "SD_FIELDS", fields.c_str() }, { "SD_WORLD", world.c_str() } };
-	if (!worldPosition.empty())
-		defines.push_back({ "SD_WORLD_POSITION", worldPosition.c_str() });
-	if (hasDistances)
-		defines.push_back({ "SD_CLIPCULL", "1" });
-	if (globals::game::isVR)
-		defines.push_back({ "VR", "" });
-	entry.hs.attach(static_cast<ID3D11HullShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationHS.hlsl", defines, "hs_5_0")));
-	entry.ds.attach(static_cast<ID3D11DomainShader*>(Util::CompileShader(L"Data\\Shaders\\SnowDeformation\\SnowDeformationDecalDS.hlsl", defines, "ds_5_0")));
-	entry.failed = !entry.hs || !entry.ds;
-	if (entry.failed) {
-		entry.hs = nullptr;
-		entry.ds = nullptr;
-		logger::error("[SnowDeformation] Decal displacement shaders failed to compile for vertex shader {:X}", source->id);
-		return nullptr;
-	}
-	return &entry;
+	entry.failed = true;
+	entry.hs = nullptr;
+	entry.ds = nullptr;
+	logger::error("[SnowDeformation] Decal displacement shaders failed to compile for vertex shader {:X}", source->id);
+	return nullptr;
 }
 
 bool SnowDeformation::IsDrawVertexShaderValid() const

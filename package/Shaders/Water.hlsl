@@ -850,11 +850,18 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 	// Compute flowmap parallax and create parallaxed input for normal sampling
 	PS_INPUT flowmapInput = input;
 	float2 flowmapParallaxOffset = float2(0, 0);
+#				if defined(BLEND_NORMALS) || defined(DISABLE_FLOWMAP_NORMALS)
+	const bool useBaseNormal = true;
+#				else
+	// A unified surface has distance factor 1, which blends the base normal out; with a lower factor it would be missing
+	const bool useBaseNormal = !useUnifiedSurface;
+#				endif
 #				if defined(WATER_PARALLAX) && !defined(LOD)
 	float parallaxAmount = WaterEffects::GetFlowmapParallaxAmount(input, flowmapDimensions, viewDirection);
 	float2 parallaxDir = WaterEffects::GetFlowmapParallaxDirection(viewDirection);
 	flowmapInput.TexCoord3.xy = input.TexCoord3.xy + parallaxAmount * parallaxDir;
-	flowmapParallaxOffset = WaterEffects::GetFlowmapParallaxOffset(input, flowmapDimensions, viewDirection, normalsAmplitude.x, normalScalesRcp);
+	if (useBaseNormal)
+		flowmapParallaxOffset = WaterEffects::GetFlowmapParallaxOffset(input, flowmapDimensions, viewDirection, normalsAmplitude.x, normalScalesRcp);
 #				endif
 
 	// Calculate cell blend weights using parallaxed input
@@ -887,7 +894,9 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 	// Use flowmap-derived parallax offset for base normals
 	baseNormalUv += flowmapParallaxOffset.xy * normalScalesRcp.x;
 #				endif
-	float3 normals1 = Normals01Tex.SampleBias(Normals01Sampler, baseNormalUv, SharedData::MipBias).xyz * 2.0 + float3(-1, -1, -2);
+	float3 normals1 = float3(0, 0, -1);
+	if (useBaseNormal)
+		normals1 = Normals01Tex.SampleBias(Normals01Sampler, baseNormalUv, SharedData::MipBias).xyz * 2.0 + float3(-1, -1, -2);
 #			endif  // End of FLOWMAP block
 
 #			if !defined(FLOWMAP)
@@ -1572,9 +1581,15 @@ PS_OUTPUT main(PS_INPUT input)
 #					if defined(VC)
 	float specularFraction = lerp(1, fresnel * surfaceMul, distanceBlendFactor);
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * sunMul;
+	// The scene behind the water was fogged before it was copied, so the air here falls on the surface's share alone.
+	static const float MaxBedShare = 0.999;  // the surface's color is divided by what is left
+	float bedShare = min((1.0 - diffuseOutput.refractionMul) * (1.0 - specularFraction), MaxBedShare);
 #						if defined(PHYSICAL_BLOOD)
-	finalColorPreFog = ApplyPhysicalBloodWaterTint(finalColorPreFog, input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
+	const float4 bloodTint = GetPhysicalBloodWaterTint(input.WPosition.xyz, normal, surfaceShadow, skylightingDiffuse, eyeIndex);
+	finalColorPreFog = lerp(finalColorPreFog, bloodTint.rgb, bloodTint.a);
+	bedShare *= 1.0 - bloodTint.a;
 #						endif
+	finalColorPreFog = max(finalColorPreFog - bedShare * diffuseOutput.refractionColor, 0.0) / (1.0 - bedShare);
 
 #						if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {
@@ -1621,7 +1636,7 @@ PS_OUTPUT main(PS_INPUT input)
 #						endif
 	}
 
-	float3 finalColor = finalColorPreFog;
+	float3 finalColor = lerp(finalColorPreFog, diffuseOutput.refractionColor, bedShare);
 
 #						if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override water color with debug visualization

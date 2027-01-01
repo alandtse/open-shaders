@@ -147,10 +147,10 @@ namespace Raindrop
 		drop.alpha = saturate(texel.w * raindropData.z * (1.0 - SharedData::realRainSettings.MotionTransparency));
 		texel.y = 1.0 - texel.y;
 
-		// Build worldspace TBN from screen-space derivatives. The billboard is camera-aligned,
-		// so dPdx/dPdy lie in the billboard plane along screen X/Y.
-		float3 T = normalize(ddx(positionWS));
-		float3 N = normalize(cross(T, -ddy(positionWS)));
+		// A drop is round: face the viewer, as the quad leans with its streak
+		float3 N = normalize(-positionWS);
+		float3 acrossScreen = ddx(positionWS);
+		float3 T = normalize(acrossScreen - dot(acrossScreen, N) * N);
 		float3 B = cross(N, T);
 		float3x3 TBN = float3x3(T, B, N);
 
@@ -171,7 +171,7 @@ namespace Raindrop
 			normalWS = -normalWS;
 
 		drop.normal = normalWS;
-		drop.view = normalize(-positionWS);
+		drop.view = N;
 		float NdotV = saturate(dot(normalWS, drop.view));
 		drop.fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0);
 
@@ -183,14 +183,13 @@ namespace Raindrop
 	/** @brief Linear light a drop sends toward the viewer from linear lightColor arriving along L (toward the light). */
 	float3 ShadeDrop(NearDrop drop, float3 lightColor, float3 L, float2 disk = float2(0.0, 1.0), float transmissionScale = 1.0)
 	{
-		const float3 specularLight = LightDisk::SpecularDirection(drop.normal, drop.view, L, disk);
-		float3 H = (drop.view + specularLight) * rsqrt(max(dot(drop.view + specularLight, drop.view + specularLight), HalfVectorEpsilon));
-		float NdotL = saturate(dot(drop.normal, specularLight));
+		float3 H = (drop.view + L) * rsqrt(max(dot(drop.view + L, drop.view + L), HalfVectorEpsilon));
+		float NdotL = LightDisk::DiffuseCosine(dot(drop.normal, L), disk);
 		float NdotV = saturate(dot(drop.normal, drop.view));
 		float NdotH = saturate(dot(drop.normal, H));
 		float VdotH = saturate(dot(drop.view, H));
 		float3 specular = BRDF::D_GGX(Roughness, NdotH) * BRDF::Vis_SmithJointApprox(Roughness, NdotV, NdotL) *
-		                  BRDF::F_Schlick(WaterF0, VdotH) * NdotL * LightDisk::GGXNormalization(Roughness, disk);
+		                  BRDF::F_Schlick(WaterF0, VdotH) * NdotL * LightDisk::GGXNormalization(Roughness, NdotH, VdotH, disk);
 
 		// A light behind the drop is seen through it along the refracted view ray; normalized Phong lobe
 		float transmissionLobe = LightDisk::PhongCosine(drop.refractDir, L, TransmissionExponent, disk) * (TransmissionExponent + 2.0) / Math::TAU;

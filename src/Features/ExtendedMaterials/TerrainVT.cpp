@@ -59,7 +59,7 @@ void TerrainVT::SetupResources()
 		poolDesc.Height = kTilesY * kTileTexels;
 		poolDesc.MipLevels = 1;
 		poolDesc.ArraySize = kSlices;
-		poolDesc.Format = DXGI_FORMAT_BC3_UNORM;
+		poolDesc.Format = DXGI_FORMAT_BC7_UNORM;
 		poolDesc.SampleDesc.Count = 1;
 		poolDesc.Usage = D3D11_USAGE_DEFAULT;
 		poolDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
@@ -147,32 +147,26 @@ void TerrainVT::SetupResources()
 	cpuTable.fill(0);
 	dirtyMips = (1u << kMips) - 1;
 	enabled = true;
+	FeedbackShaderReady();
 }
 
 void TerrainVT::ClearShaderCache()
 {
-	if (feedbackCS.valid()) {
-		if (auto* shader = feedbackCS.get())
-			shader->Release();
-	}
-	feedbackCS = {};
+	feedbackCS.Reset();
 	shaderFailed = false;
 	compress.ClearShaderCache();
 	InvalidateAll();
+	if (enabled)
+		FeedbackShaderReady();
 }
 
 bool TerrainVT::FeedbackShaderReady()
 {
 	if (shaderFailed)
 		return false;
-	if (!feedbackCS.valid()) {
-		feedbackCS = std::async(std::launch::async, []() {
-			return Util::CompileShader(L"Data\\Shaders\\ExtendedMaterials\\TerrainVTFeedback.cs.hlsl", {}, "cs_5_0", "main");
-		}).share();
-	}
-	if (feedbackCS.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-		return false;
-	if (!feedbackCS.get()) {
+	if (!feedbackCS.Get(L"Data\\Shaders\\ExtendedMaterials\\TerrainVTFeedback.cs.hlsl", {}, "cs_5_0", "main")) {
+		if (feedbackCS.Pending())
+			return false;
 		shaderFailed = true;
 		logger::error("[Extended Materials] Terrain virtual texture feedback shader failed to compile; it is off");
 		return false;
@@ -246,7 +240,7 @@ void TerrainVT::DispatchFeedback(ID3D11ShaderResourceView* depth)
 	context->CSSetConstantBuffers(12, 1, &frameBuffer);
 	ID3D11Buffer* shared[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
 	context->CSSetConstantBuffers(5, 2, shared);
-	context->CSSetShader(static_cast<ID3D11ComputeShader*>(feedbackCS.get()), nullptr, 0);
+	context->CSSetShader(feedbackCS.get(), nullptr, 0);
 	context->CSSetShaderResources(0, 1, &depth);
 	// The table as terrain samples it this frame, for the pages actually shown (TerrainVTFeedback.cs.hlsl).
 	if (dirtyMips)
@@ -319,6 +313,7 @@ void TerrainVT::ReadbackFeedback()
 	++counters.readbacks;
 	counters.requestedPerMip = {};
 	pending.clear();
+	uint32_t pagesWithoutTile = 0;
 	for (uint32_t mip = 0; mip < kMips; ++mip) {
 		const int32_t originX = static_cast<int32_t>(data[kOriginsOffset + mip * 2]);
 		const int32_t originY = static_cast<int32_t>(data[kOriginsOffset + mip * 2 + 1]);
@@ -338,12 +333,25 @@ void TerrainVT::ReadbackFeedback()
 					tile.lastRequested = readbackSerial;
 					if (tile.ready)
 						continue;
+				} else {
+					++pagesWithoutTile;
 				}
 				pending.push_back(page);
 			}
 		}
 	}
 	counters.requested = static_cast<uint32_t>(pending.size());
+
+	const uint32_t demand = TileDemand(pagesWithoutTile);
+	if (demand > kDemandHigh)
+		biasEase = std::min(biasEase + kBiasEaseStep, kMaxBiasEase);
+	else if (demand < kDemandLow)
+		biasEase = std::max(biasEase - kBiasEaseStep, 0.0f);
+}
+
+uint32_t TerrainVT::TileDemand(uint32_t pagesWithoutTile) const
+{
+	return pagesWithoutTile + static_cast<uint32_t>(std::ranges::count_if(tiles, [&](const Tile& tile) { return tile.used && !Evictable(tile); }));
 }
 
 void TerrainVT::Evict(uint32_t tileIndex)
@@ -369,7 +377,7 @@ int32_t TerrainVT::AllocateTile()
 	for (uint32_t i = 0; i < tiles.size(); ++i) {
 		if (!tiles[i].used)
 			return static_cast<int32_t>(i);
-		if (tiles[i].lastRequested + kEvictAge <= readbackSerial && (oldest < 0 || tiles[i].lastRequested < tiles[oldest].lastRequested))
+		if (Evictable(tiles[i]) && (oldest < 0 || tiles[i].lastRequested < tiles[oldest].lastRequested))
 			oldest = static_cast<int32_t>(i);
 	}
 	if (oldest >= 0) {
@@ -477,7 +485,11 @@ void TerrainVT::FinishPage(const Page& page, bool complete)
 	tile.ready = complete;
 	++(complete ? counters.finished : counters.incomplete);
 	tile.lastRequested = readbackSerial;
-	*TableEntry(page) = Entry(page);
+	auto* entry = TableEntry(page);
+	// The page 64 pages away would stay ready but never show again.
+	if (*entry && *entry != Entry(page))
+		Evict(((*entry >> 8) & 0xFFu) * kTilesX + (*entry & 0xFFu));
+	*entry = Entry(page);
 	dirtyMips |= 1u << page.mip;
 }
 

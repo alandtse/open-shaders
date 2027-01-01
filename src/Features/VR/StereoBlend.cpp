@@ -10,33 +10,23 @@
 
 void VR::CompileStereoBlendShaders()
 {
-	std::vector<std::pair<const char*, const char*>> defines = { { "VR", "" }, { "FRAMEBUFFER", "" } };
-	if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\VR\\StereoBlendCS.hlsl", defines, "cs_5_0")))
-		stereoBlendCS.attach(rawPtr);
-
-	auto backCheckDefines = defines;
-	backCheckDefines.push_back({ "DEBUG_BACKCHECK", "" });
-	if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\VR\\StereoBlendCS.hlsl", backCheckDefines, "cs_5_0")))
-		stereoBlendDebugBackCheckCS.attach(rawPtr);
-
-	auto blendWeightDefines = defines;
-	blendWeightDefines.push_back({ "DEBUG_BLEND_WEIGHT", "" });
-	if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\VR\\StereoBlendCS.hlsl", blendWeightDefines, "cs_5_0")))
-		stereoBlendDebugBlendWeightCS.attach(rawPtr);
-
-	auto edgeDetectionDefines = defines;
-	edgeDetectionDefines.push_back({ "DEBUG_EDGE_DETECTION", "" });
-	if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\VR\\StereoBlendCS.hlsl", edgeDetectionDefines, "cs_5_0")))
-		stereoBlendDebugEdgeDetectionCS.attach(rawPtr);
+	stereoBlendShaders.Update([this](Util::AsyncShaderSet& a_set) {
+		a_set.Add<ID3D11ComputeShader>(stereoBlendCS, L"Data\\Shaders\\VR\\StereoBlendCS.hlsl", { { "VR", "" }, { "FRAMEBUFFER", "" } });
+		a_set.Add<ID3D11ComputeShader>(stereoBlendDebugBackCheckCS, L"Data\\Shaders\\VR\\StereoBlendCS.hlsl", { { "VR", "" }, { "FRAMEBUFFER", "" }, { "DEBUG_BACKCHECK", "" } });
+		a_set.Add<ID3D11ComputeShader>(stereoBlendDebugBlendWeightCS, L"Data\\Shaders\\VR\\StereoBlendCS.hlsl", { { "VR", "" }, { "FRAMEBUFFER", "" }, { "DEBUG_BLEND_WEIGHT", "" } });
+		a_set.Add<ID3D11ComputeShader>(stereoBlendDebugEdgeDetectionCS, L"Data\\Shaders\\VR\\StereoBlendCS.hlsl", { { "VR", "" }, { "FRAMEBUFFER", "" }, { "DEBUG_EDGE_DETECTION", "" } });
+	});
 }
 
 void VR::ClearShaderCache()
 {
 	dynamicNearClip.ClearShaderCache();
+	stereoBlendShaders.Cancel();
 	stereoBlendCS = nullptr;
 	stereoBlendDebugBackCheckCS = nullptr;
 	stereoBlendDebugBlendWeightCS = nullptr;
 	stereoBlendDebugEdgeDetectionCS = nullptr;
+	stereoBlendFailureLogged = false;
 	stereoOpt.ClearShaderCache();
 
 	// Framework calls ClearShaderCache without a follow-up SetupResources for these runtime
@@ -63,8 +53,17 @@ void VR::DrawStereoBlend()
 	// nothing); mode 1 (Coverage) needs no Stereo Blend at all. Re-checks Developer Mode
 	// here since ReprojectDebugMode persists across sessions independent of that toggle.
 	const bool stereoBlendDebugActive = settings.ReprojectDebugMode >= 2 && settings.ReprojectDebugMode <= 4 && globals::state->IsDeveloperMode();
-	if ((!settings.EnableStereoBlend && !stereoBlendDebugActive) || !stereoBlendCS)
+	if (!settings.EnableStereoBlend && !stereoBlendDebugActive)
 		return;
+
+	CompileStereoBlendShaders();
+	if (!stereoBlendCS) {
+		if (!stereoBlendShaders.Pending() && !stereoBlendFailureLogged) {
+			stereoBlendFailureLogged = true;
+			logger::error("[VR] StereoBlendCS failed to compile; stereo blend disabled");
+		}
+		return;
+	}
 
 	if (!AnyScreenSpaceEffectLoaded() && !globals::state->IsDeveloperMode())
 		return;

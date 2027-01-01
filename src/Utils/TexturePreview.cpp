@@ -81,13 +81,16 @@ void TexturePreview::Draw(ID3D11ShaderResourceView* srv, const char* id, const c
 
 ID3D11ShaderResourceView* TexturePreview::Render(ID3D11ShaderResourceView* srv, View& view, const Parameters& data, uint32_t width, uint32_t height)
 {
-	if (!requested) {
-		requested = true;
-		shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\TexturePreview.cs.hlsl", {}, "cs_5_0")));
+	if (!constants)
 		constants = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<Parameters>(), "TexturePreview::Parameters");
-	}
-	if (!shader || !constants) {
-		ImGui::TextUnformatted(T(TKEY("debug_texture_shader_missing"), "Texture preview shader is unavailable."));
+	auto* computeShader = shader.Get(L"Data\\Shaders\\TexturePreview.cs.hlsl", {}, "cs_5_0");
+	if (!computeShader) {
+		if (!shader.Pending() && !shaderFailureLogged) {
+			shaderFailureLogged = true;
+			logger::error("Failed to compile TexturePreview.cs.hlsl");
+		}
+		if (!shader.Pending())
+			ImGui::TextUnformatted(T(TKEY("debug_texture_shader_missing"), "Texture preview shader is unavailable."));
 		return nullptr;
 	}
 	if (!view.texture || view.texture->desc.Width != width || view.texture->desc.Height != height) {
@@ -121,7 +124,7 @@ ID3D11ShaderResourceView* TexturePreview::Render(ID3D11ShaderResourceView* srv, 
 	context->CSSetConstantBuffers(1, 1, &cb);
 	context->CSSetShaderResources(0, 2, inputs);
 	context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
-	context->CSSetShader(shader.get(), nullptr, 0);
+	context->CSSetShader(computeShader, nullptr, 0);
 	context->Dispatch((width + 7u) >> 3, (height + 7u) >> 3, 1);
 	output = nullptr;
 	context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
@@ -171,6 +174,6 @@ void TexturePreview::DrawMap(ID3D11ShaderResourceView* srv, const char* id, uint
 
 void TexturePreview::ClearShaderCache()
 {
-	shader = nullptr;
-	requested = false;
+	shader.Reset();
+	shaderFailureLogged = false;
 }

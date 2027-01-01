@@ -2,6 +2,7 @@
 #include "I18n/I18n.h"
 #include "Menu.h"
 #include "OverlayFeature.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/Input.h"
 #include "VR/DynamicNearClip.h"
 #include "VR/OpenVRDetection.h"  // In Features/VR/
@@ -225,6 +226,8 @@ public:
 	winrt::com_ptr<ID3D11ComputeShader> stereoBlendDebugBackCheckCS;
 	winrt::com_ptr<ID3D11ComputeShader> stereoBlendDebugBlendWeightCS;
 	winrt::com_ptr<ID3D11ComputeShader> stereoBlendDebugEdgeDetectionCS;
+	Util::AsyncShaderSet stereoBlendShaders;
+	bool stereoBlendFailureLogged = false;
 	eastl::unique_ptr<Texture2D> stereoBlendCopyTex;
 	eastl::unique_ptr<ConstantBuffer> stereoBlendCB;
 

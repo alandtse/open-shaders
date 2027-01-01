@@ -107,8 +107,11 @@ public:
 	 */
 	bool IsNearTerrain(const RE::BSRenderPass* a_pass) const;
 
-	/** @brief True when a pass's geometry belongs to an actor or a loose inventory item, which move over the ground. */
-	static bool IsMovable(const RE::BSRenderPass* a_pass);
+	/** @brief True when a pass's geometry belongs to an actor, loose item, container, movable static, furniture or door, which rest on the ground rather than grow out of it. */
+	static bool RestsOnGround(const RE::BSRenderPass* a_pass);
+
+	/** @brief True for a dynamic decal such as blood, unless it is drawn beside a solid shape of its own model, such as loose straw on a mound: it meets the ground as that shape does. */
+	static bool IsLooseDecal(const RE::BSRenderPass* a_pass);
 
 	std::vector<RenderPass> renderPasses;
 	/** Landscape passes within kBlendDistance, drawn with alpha blending. */

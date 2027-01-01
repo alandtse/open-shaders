@@ -81,7 +81,7 @@ namespace FoveatedRenderImpl
 		static inline uint32_t vrRenderSBSW = 0, vrRenderSBSH = 0;
 
 		// DRS stretch compute shader resources
-		static inline winrt::com_ptr<ID3D11ComputeShader> vrSubrectStretchCS;
+		static inline Util::LazyShader<ID3D11ComputeShader> vrSubrectStretchCS;
 		static inline winrt::com_ptr<ID3D11Buffer> vrSubrectStretchCB;
 		static inline winrt::com_ptr<ID3D11SamplerState> vrSubrectStretchSampler;
 
@@ -99,12 +99,12 @@ namespace FoveatedRenderImpl
 		static inline uint32_t lastRouteFrame = UINT32_MAX;
 
 		// Temporal smooth compute shader resources
-		static inline winrt::com_ptr<ID3D11ComputeShader> vrTemporalSmoothCS;
+		static inline Util::LazyShader<ID3D11ComputeShader> vrTemporalSmoothCS;
 		static inline winrt::com_ptr<ID3D11Buffer> vrTemporalSmoothCB;
 		static inline winrt::com_ptr<ID3D11SamplerState> vrTemporalSmoothSampler;
 
 		// Subrect blend compute shader resources (feather / dither copy-back)
-		static inline winrt::com_ptr<ID3D11ComputeShader> vrSubrectBlendCS;
+		static inline Util::LazyShader<ID3D11ComputeShader> vrSubrectBlendCS;
 		static inline winrt::com_ptr<ID3D11Buffer> vrSubrectBlendCB;
 		static inline winrt::com_ptr<ID3D11ShaderResourceView> vrBlendSrcSRV;
 		static inline ID3D11Resource* vrBlendSrcSRVOwner = nullptr;

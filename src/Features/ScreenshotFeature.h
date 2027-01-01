@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Feature.h"
+#include "Utils/LazyShader.h"
 #include "Utils/Subrect.h"
 #ifdef DEVBENCH_BRIDGE_ENABLED
 #	include "Features/Screenshot/BurstAdapter.h"
@@ -182,7 +183,9 @@ private:
 	winrt::com_ptr<ID3D11Texture2D> previewCacheTexture;
 	winrt::com_ptr<ID3D11ShaderResourceView> previewCacheSRV;
 	std::unique_ptr<Texture2D> compositeTexture;
-	winrt::com_ptr<ID3D11ComputeShader> compositeCS;
+	Util::LazyShader<ID3D11ComputeShader> compositeCS;
+	bool compositeCSFailureLogged = false;
+	ID3D11ComputeShader* GetCompositeCS();
 	std::unique_ptr<Texture2D> cleanSceneTexture;
 	uint32_t cleanSceneFrame = UINT32_MAX;
 	// Render thread only: a request already waited one frame for its pre-UI snapshot.

@@ -27,20 +27,23 @@ void RCAS::Initialize()
 		return;
 
 	logger::debug("[RCAS] Creating resources");
-	CreateComputeShader();
+	GetComputeShader();
 	rcasConfigCB = new ConstantBuffer(ConstantBufferDesc<RCASConfig>(), "Upscaling::RCASConfigCB");
 }
 
-void RCAS::CreateComputeShader()
+ID3D11ComputeShader* RCAS::GetComputeShader()
 {
-	std::vector<std::pair<const char*, const char*>> defines;
-	rcasComputeShader.attach((ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\Upscaling\\RCAS\\RCAS.hlsl", defines, "cs_5_0"));
+	return rcasComputeShader.Get(L"Data\\Shaders\\Upscaling\\RCAS\\RCAS.hlsl", {}, "cs_5_0");
 }
 
 bool RCAS::ApplySharpen(ID3D11ShaderResourceView* inputSRV, ID3D11UnorderedAccessView* outputUAV, float sharpness)
 {
-	if (!rcasComputeShader) {
-		logger::warn("[RCAS] Compute shader not compiled");
+	auto* shader = GetComputeShader();
+	if (!shader) {
+		if (!rcasComputeShader.Pending() && !shaderFailureLogged) {
+			shaderFailureLogged = true;
+			logger::warn("[RCAS] Compute shader not compiled");
+		}
 		return false;
 	}
 
@@ -73,7 +76,7 @@ bool RCAS::ApplySharpen(ID3D11ShaderResourceView* inputSRV, ID3D11UnorderedAcces
 	rcasConfigCB->Update(config);
 	auto bufferArray = rcasConfigCB->CB();
 
-	context->CSSetShader(rcasComputeShader.get(), nullptr, 0);
+	context->CSSetShader(shader, nullptr, 0);
 	context->CSSetConstantBuffers(0, 1, &bufferArray);
 
 	ID3D11ShaderResourceView* srvs[] = { inputSRV, adaptedLuminance };

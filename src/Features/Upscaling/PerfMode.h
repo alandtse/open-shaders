@@ -28,6 +28,7 @@
 // ============================================================================
 
 #include "Utils/D3D.h"  // Util::FullscreenPassScope
+#include "Utils/LazyShader.h"
 
 #include <cstdint>
 #include <d3d11.h>
@@ -88,12 +89,15 @@ struct PerfMode
 
 	// Post hybrid entry point: called from Upscaling's Main_PostProcessing::thunk.
 	// Wraps the engine Post chain with PerfMode's two-layer struct swap.
-	// Keyed on postPipelineReady (set at the end of SetupResources) so a
-	// partial-init state can't slip past the gate into a null deref. The
-	// runtime upscaler-method gate is enforced separately by callers (the
-	// engine's BSOpenVR hook is install-time, so a mid-session DLSS→FSR swap
-	// would leave hookActive=true but testTexture stale — see Upscaling.cpp).
-	bool ShouldHandlePost() const { return postPipelineReady; }
+	// Keyed on postPipelineReady (set at the end of SetupResources) and the
+	// queued downscale shaders so a partial-init state can't slip past the gate
+	// into a null deref. The runtime upscaler-method gate is enforced separately
+	// by callers (the engine's BSOpenVR hook is install-time, so a mid-session
+	// DLSS→FSR swap would leave hookActive=true but testTexture stale — see
+	// Upscaling.cpp).
+	bool ShouldHandlePost() const { return postPipelineReady && boxDownscaleVS && boxDownscalePS; }
+	/** @brief Queues the downscale and blit shaders, and takes over finished ones; once per frame so a frame never changes route midway. */
+	void UpdateShaders();
 	void HandlePostProcessing(const std::function<void()>& enginePost);
 
 	// Fake 3k DepthStencil for Post pass DS swap
@@ -148,8 +152,8 @@ private:
 	bool hookActive = false;
 
 	// Set at the end of SetupResources after every critical Post resource
-	// (textures, views, fake DS, downscale shaders, sampler) successfully
-	// initialized. ShouldHandlePost() returns this — a partial-init state
+	// (textures, views, fake DS, sampler) successfully initialized; the queued
+	// downscale shaders are checked separately in ShouldHandlePost(). A partial-init state
 	// (e.g., refraTempTex OOM after testTexture succeeds) flips this to false
 	// and the engine Post chain runs unwrapped on the small kMAIN, which is
 	// visually degraded but stable.
@@ -325,8 +329,8 @@ private:
 	// (Named "boxDownscale" — earlier revisions called this "bilinearCopy"
 	// when the implementation was a true bilinear sample. It became a 9-tap
 	// box during development; the rename happened pre-release.)
-	winrt::com_ptr<ID3D11PixelShader> boxDownscalePS;
-	winrt::com_ptr<ID3D11VertexShader> boxDownscaleVS;
+	Util::LazyShader<ID3D11PixelShader> boxDownscalePS;
+	Util::LazyShader<ID3D11VertexShader> boxDownscaleVS;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
 
 	// Menu BG blit — fullscreen sample of testTexture into kTOTAL/kMENUBG
@@ -335,7 +339,8 @@ private:
 	// the per-frame one-shot guard, compared against state->frameCount
 	// (PlayerView doesn't fire in main menu, so a flag-clear hook wouldn't
 	// reliably reset across all states).
-	winrt::com_ptr<ID3D11PixelShader> menuBlitPS;
+	Util::LazyShader<ID3D11PixelShader> menuBlitPS;
+	bool shaderFailureLogged = false;
 	uint32_t blittedFrameId = UINT32_MAX;
 
 	// CreateRenderTarget enlarge window — see BeginCreateRTEnlarge.

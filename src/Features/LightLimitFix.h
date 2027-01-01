@@ -245,6 +245,9 @@ public:
 	float lightsFar = 16384;
 
 	RE::NiPoint3 eyePositionCached[2]{};
+	float viewPlanes[2][6][4]{};  ///< This frame's for each eye, relative to it.
+	/** @brief Whether a sphere reaches into the view of any eye. Its position is relative to eyePositionCached[0]. */
+	bool IsInView(const float3& a_position, float a_radius) const;
 	bool wasEmpty = false;
 	bool wasWorld = false;
 	bool wasFirstPerson = false;
@@ -364,6 +367,8 @@ public:
 
 	/** @brief The fade at or below which the engine detaches a light, lower for inverse-square lights once PatchMinimumFade applied. */
 	static float GetMinimumFade(const RE::BSLight* a_light);
+	/** @brief The factor a light's rendered brightness is over its raw fade: ISLMath::InverseSquareFadeScale for an inverse-square point light, else 1. */
+	static float GetRenderedFadeScale(const RE::BSLight* a_light);
 
 	struct Settings : ParticleLighting::Settings, Util::PlacedLightSettings
 	{

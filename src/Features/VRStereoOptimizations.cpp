@@ -295,71 +295,28 @@ void VRStereoOptimizations::SetupResources()
 
 void VRStereoOptimizations::CompileShaders()
 {
-	std::vector<std::pair<const char*, const char*>> csDefines = {
-		{ "VR", nullptr },
-		{ "FRAMEBUFFER", nullptr }
-	};
+	shaders.Update([this](Util::AsyncShaderSet& a_set) {
+		a_set.Add<ID3D11ComputeShader>(stencilCS, L"Data\\Shaders\\VRStereoOptimizations\\StencilCS.hlsl", { { "VR", nullptr }, { "FRAMEBUFFER", nullptr } });
+		a_set.Add<ID3D11ComputeShader>(stencilDebugDepthMapCS, L"Data\\Shaders\\VRStereoOptimizations\\StencilCS.hlsl", { { "VR", nullptr }, { "FRAMEBUFFER", nullptr }, { "DEBUG_DEPTH_MAP", nullptr } });
+		a_set.Add<ID3D11ComputeShader>(stencilHistoryCS, L"Data\\Shaders\\VRStereoOptimizations\\StencilCS.hlsl", { { "VR", nullptr }, { "FRAMEBUFFER", nullptr }, { "CLASSIFY_WITH_HISTORY", nullptr } });
+		a_set.Add<ID3D11VertexShader>(stencilWriteVS, L"Data\\Shaders\\VRStereoOptimizations\\StencilWriteVS.hlsl", { { "VR", nullptr } });
+		a_set.Add<ID3D11PixelShader>(stencilWritePS, L"Data\\Shaders\\VRStereoOptimizations\\StencilWritePS.hlsl", { { "VR", nullptr } });
+		a_set.Add<ID3D11PixelShader>(depthFillPS, L"Data\\Shaders\\VRStereoOptimizations\\DepthFillPS.hlsl", { { "VR", nullptr } });
+		a_set.Add<ID3D11ComputeShader>(depthScatterCS, L"Data\\Shaders\\VRStereoOptimizations\\DepthScatterCS.hlsl", { { "VR", nullptr }, { "FRAMEBUFFER", nullptr } });
+		a_set.Add<ID3D11ComputeShader>(gBufferFillCS, L"Data\\Shaders\\VRStereoOptimizations\\GBufferFillCS.hlsl", { { "VR", nullptr }, { "FRAMEBUFFER", nullptr } });
+		a_set.Add<ID3D11ComputeShader>(unrepairableMaskCS, L"Data\\Shaders\\VRStereoOptimizations\\UnrepairableMaskCS.hlsl", { { "VR", nullptr }, { "FRAMEBUFFER", nullptr } });
+	});
 
-	std::vector<std::pair<const char*, const char*>> vspsDefines = {
-		{ "VR", nullptr }
-	};
-
-	if (auto* ptr = Util::CompileShader(L"Data\\Shaders\\VRStereoOptimizations\\StencilCS.hlsl", csDefines, "cs_5_0"))
-		stencilCS.attach(reinterpret_cast<ID3D11ComputeShader*>(ptr));
-	else
-		logger::error("[VRStereoOptimizations] Failed to compile StencilCS");
-
-	{
-		auto debugDefines = csDefines;
-		debugDefines.push_back({ "DEBUG_DEPTH_MAP", nullptr });
-		if (auto* ptr = Util::CompileShader(L"Data\\Shaders\\VRStereoOptimizations\\StencilCS.hlsl", debugDefines, "cs_5_0"))
-			stencilDebugDepthMapCS.attach(reinterpret_cast<ID3D11ComputeShader*>(ptr));
-		else
-			logger::error("[VRStereoOptimizations] Failed to compile StencilCS (DEBUG_DEPTH_MAP)");
+	if (!shaders.Pending() && !shaderFailureLogged &&
+		(!stencilCS || !stencilDebugDepthMapCS || !stencilHistoryCS || !stencilWriteVS || !stencilWritePS || !depthFillPS || !depthScatterCS || !gBufferFillCS || !unrepairableMaskCS)) {
+		shaderFailureLogged = true;
+		logger::error("[VRStereoOptimizations] One or more shaders failed to compile");
 	}
-
-	{
-		auto historyDefines = csDefines;
-		historyDefines.push_back({ "CLASSIFY_WITH_HISTORY", nullptr });
-		if (auto* ptr = Util::CompileShader(L"Data\\Shaders\\VRStereoOptimizations\\StencilCS.hlsl", historyDefines, "cs_5_0"))
-			stencilHistoryCS.attach(reinterpret_cast<ID3D11ComputeShader*>(ptr));
-		else
-			logger::error("[VRStereoOptimizations] Failed to compile StencilCS (CLASSIFY_WITH_HISTORY)");
-	}
-
-	if (auto* ptr = Util::CompileShader(L"Data\\Shaders\\VRStereoOptimizations\\StencilWriteVS.hlsl", vspsDefines, "vs_5_0"))
-		stencilWriteVS.attach(reinterpret_cast<ID3D11VertexShader*>(ptr));
-	else
-		logger::error("[VRStereoOptimizations] Failed to compile StencilWriteVS");
-
-	if (auto* ptr = Util::CompileShader(L"Data\\Shaders\\VRStereoOptimizations\\StencilWritePS.hlsl", vspsDefines, "ps_5_0"))
-		stencilWritePS.attach(reinterpret_cast<ID3D11PixelShader*>(ptr));
-	else
-		logger::error("[VRStereoOptimizations] Failed to compile StencilWritePS");
-
-	if (auto* ptr = Util::CompileShader(L"Data\\Shaders\\VRStereoOptimizations\\DepthFillPS.hlsl", vspsDefines, "ps_5_0"))
-		depthFillPS.attach(reinterpret_cast<ID3D11PixelShader*>(ptr));
-	else
-		logger::error("[VRStereoOptimizations] Failed to compile DepthFillPS");
-
-	if (auto* ptr = Util::CompileShader(L"Data\\Shaders\\VRStereoOptimizations\\DepthScatterCS.hlsl", csDefines, "cs_5_0"))
-		depthScatterCS.attach(reinterpret_cast<ID3D11ComputeShader*>(ptr));
-	else
-		logger::error("[VRStereoOptimizations] Failed to compile DepthScatterCS");
-
-	if (auto* ptr = Util::CompileShader(L"Data\\Shaders\\VRStereoOptimizations\\GBufferFillCS.hlsl", csDefines, "cs_5_0"))
-		gBufferFillCS.attach(reinterpret_cast<ID3D11ComputeShader*>(ptr));
-	else
-		logger::error("[VRStereoOptimizations] Failed to compile GBufferFillCS");
-
-	if (auto* ptr = Util::CompileShader(L"Data\\Shaders\\VRStereoOptimizations\\UnrepairableMaskCS.hlsl", csDefines, "cs_5_0"))
-		unrepairableMaskCS.attach(reinterpret_cast<ID3D11ComputeShader*>(ptr));
-	else
-		logger::error("[VRStereoOptimizations] Failed to compile UnrepairableMaskCS");
 }
 
 void VRStereoOptimizations::ClearShaderCache()
 {
+	shaders.Cancel();
 	stencilCS = nullptr;
 	gBufferFillCS = nullptr;
 	stencilDebugDepthMapCS = nullptr;
@@ -370,6 +327,7 @@ void VRStereoOptimizations::ClearShaderCache()
 	depthFillPS = nullptr;
 	depthScatterCS = nullptr;
 	dssCache.clear();
+	shaderFailureLogged = false;
 
 	// Framework clears caches without a follow-up SetupResources; without an immediate
 	// recompile CanDispatchStencil() stays false and the feature silently disengages.
@@ -511,6 +469,8 @@ void VRStereoOptimizations::SnapshotFinalDepthHistory(bool a_previousFrameHadFin
 {
 	if (!globals::game::isVR || !texFinalDepthHistory)
 		return;
+
+	CompileShaders();
 
 	if (!a_previousFrameHadFinalDepth || !settings.classifyWithDepthHistory || !CanClassify()) {
 		depthHistoryValid = false;

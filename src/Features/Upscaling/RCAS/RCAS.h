@@ -2,6 +2,7 @@
 
 #include "../../../Buffer.h"
 #include "../../../State.h"
+#include "../../../Utils/LazyShader.h"
 
 #include <d3d11_4.h>
 #include <winrt/base.h>
@@ -38,8 +39,9 @@ public:
 	bool ApplySharpen(ID3D11ShaderResourceView* inputTexture, ID3D11UnorderedAccessView* outputUAV, float sharpness);
 
 private:
-	void CreateComputeShader();
+	ID3D11ComputeShader* GetComputeShader();
 
-	winrt::com_ptr<ID3D11ComputeShader> rcasComputeShader;
+	Util::LazyShader<ID3D11ComputeShader> rcasComputeShader;
+	bool shaderFailureLogged = false;
 	ConstantBuffer* rcasConfigCB = nullptr;
 };

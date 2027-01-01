@@ -690,7 +690,7 @@ TEST_CASE("SteadyScoreFade averages a flicker but follows a light going out at o
 	float fade = 1.0f;
 	float lowest = 2.0f, highest = 0.0f;
 	for (int frame = 0; frame < 200; ++frame) {
-		fade = SteadyScoreFade(fade, frame % 2 == 0 ? 0.6f : 1.0f);
+		fade = SteadyScoreFade(fade, frame % 2 == 0 ? 0.6f : 1.0f, 0.05f);
 		if (frame > 100) {
 			lowest = std::min(lowest, fade);
 			highest = std::max(highest, fade);
@@ -698,11 +698,17 @@ TEST_CASE("SteadyScoreFade averages a flicker but follows a light going out at o
 	}
 	REQUIRE(highest - lowest < 0.05f);
 	REQUIRE(fade == Approx(0.8f).margin(0.03f));
-	REQUIRE(SteadyScoreFade(0.8f, 0.0f) == 0.0f);
-	REQUIRE(SteadyScoreFade(0.8f, 0.05f) == 0.05f);
+	REQUIRE(SteadyScoreFade(0.8f, 0.0f, 0.05f) == 0.0f);
+	REQUIRE(SteadyScoreFade(0.8f, 0.05f, 0.05f) == 0.05f);
 	// A light coming back on is ranked at its live fade at once, not ramped up from its average.
-	REQUIRE(SteadyScoreFade(0.0f, 1.0f) == 1.0f);
-	REQUIRE(SteadyScoreFade(0.05f, 0.7f) == 0.7f);
+	REQUIRE(SteadyScoreFade(0.0f, 1.0f, 0.05f) == 1.0f);
+	REQUIRE(SteadyScoreFade(0.05f, 0.7f, 0.05f) == 0.7f);
+	// A fixed 0.05 floor follows live between 0.0125 and 0.05, where an inverse-square light's 0.0125 floor still averages it.
+	constexpr float inverseSquareFloor = 0.0125f;
+	REQUIRE(SteadyScoreFade(0.8f, 0.03f, inverseSquareFloor) == Approx(0.7615f));
+	REQUIRE(SteadyScoreFade(0.03f, 0.6f, inverseSquareFloor) == Approx(0.0585f));
+	REQUIRE(SteadyScoreFade(0.8f, 0.03f, 0.05f) == 0.03f);
+	REQUIRE(SteadyScoreFade(0.8f, inverseSquareFloor, inverseSquareFloor) == inverseSquareFloor);
 }
 
 TEST_CASE("MoveLightProjection sees a point as the light did before both moved together", "[scm][split]")

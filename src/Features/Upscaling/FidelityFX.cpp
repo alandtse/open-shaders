@@ -286,7 +286,7 @@ void FidelityFX::Present(bool a_useFrameGeneration, bool a_isHDR)
 	// Register UI buffer with FidelityFX only when FG is active
 	// When paused, UI is composited in HDROutputCS to avoid flickering from inconsistent FidelityFX compositing
 	ffx::ConfigureDescFrameGenerationSwapChainRegisterUiResourceDX12 uiConfig{};
-	if (a_useFrameGeneration) {
+	if (a_useFrameGeneration && globals::features::hdrDisplay.IsFGCompositingThisFrame()) {
 		uiConfig.uiResource = ffxApiGetResourceDX12(swapChain.uiBufferWrapped->resource.get());
 		// Use both premultiplied alpha and double buffering for consistent blending
 		uiConfig.flags = FFX_FRAMEGENERATION_UI_COMPOSITION_FLAG_USE_PREMUL_ALPHA |

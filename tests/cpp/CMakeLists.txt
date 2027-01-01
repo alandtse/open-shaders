@@ -72,6 +72,7 @@ add_executable(
     test_vrapi_transition.cpp
     test_vrapi_abi.cpp
     test_osapi.cpp
+    test_shadertasksteps.cpp
     test_subrect.cpp
     test_gaze_math.cpp
     test_perfutils.cpp
@@ -92,6 +93,7 @@ add_executable(
     test_skin_legacy_textures.cpp
     test_skin_material.cpp
     test_mathutils.cpp
+    test_vertexdecode.cpp
     test_capsule_fit.cpp
     test_preset_helpers.cpp
     test_snowcover_math.cpp
@@ -99,6 +101,7 @@ add_executable(
     test_rain_texture_footprint.cpp
     test_rain_math.cpp
     test_real_rain_motion.cpp
+    test_rain_model.cpp
     test_real_rain_drop_anchor.cpp
     test_llf_sanitize.cpp
     test_llf_sun_shadows.cpp
@@ -112,6 +115,7 @@ add_executable(
     test_hdr_png_metadata.cpp
     test_cacheinvalidation.cpp
     test_compilededupe.cpp
+    test_compilethreadlimit.cpp
     test_shadercompileflags.cpp
     test_shaderdescriptor.cpp
     test_contenthash.cpp
@@ -229,6 +233,7 @@ add_executable(
     "${CMAKE_SOURCE_DIR}/src/Features/FurShells/AssetScan.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/Wind/WindField.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/Wind/TransientWindImpulse.cpp"
+    "${CMAKE_SOURCE_DIR}/src/Features/RealRain/RainModel.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/ScreenSpacePhysicalParticles/Actors/CoatingUnwrap.cpp"
     "${CMAKE_SOURCE_DIR}/src/Features/ScreenSpacePhysicalParticles/Fields/WindFieldReadback.cpp"
 )

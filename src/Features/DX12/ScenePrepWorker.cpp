@@ -27,6 +27,8 @@
 #include "ScenePrepEngineBridge.h"
 #include "ScenePrepText.h"
 #include "TilePreparationPolicy.h"
+#include "Utils/D3D.h"
+#include "Utils/Game.h"
 #include "Utils/PerfUtils.h"
 #include "Utils/TracyZones.h"
 
@@ -129,8 +131,23 @@ namespace DX12
 			Rejected
 		};
 
+		const uint16_t* ReadSharedIndices(SceneCaptureMeshCache& a_cache, ID3D11Buffer& a_buffer, uint32_t a_indexCount)
+		{
+			auto shared = std::ranges::find_if(a_cache.sharedIndices, [&](const auto& known) { return known.buffer.get() == &a_buffer; });
+			if (shared == a_cache.sharedIndices.end()) {
+				a_cache.sharedIndices.emplace_back();
+				shared = std::prev(a_cache.sharedIndices.end());
+				shared->buffer.copy_from(&a_buffer);
+				shared->bytes = Util::ReadBuffer(globals::d3d::device, globals::d3d::context, &a_buffer, "DX12::Terrain Indices Staging");
+				if (shared->bytes.empty())
+					logger::warn("[DX12] Could not read the terrain's index buffer, so the terrain is left out of traced shadows");
+			}
+			return shared->bytes.size() >= a_indexCount * sizeof(uint16_t) ? reinterpret_cast<const uint16_t*>(shared->bytes.data()) : nullptr;
+		}
+
 		GeometryInspectResult InspectGeometry(
-			RE::BSGeometry& a_geom, ExtractedShapeDesc& a_out, std::string_view& a_outReason)
+			RE::BSGeometry& a_geom, ExtractedShapeDesc& a_out, std::string_view& a_outReason,
+			SceneCaptureMeshCache* a_cache = nullptr)
 		{
 			auto* tri = a_geom.AsTriShape();
 			if (a_geom.AsDynamicTriShape()) {
@@ -168,12 +185,16 @@ namespace DX12
 				return GeometryInspectResult::Rejected;
 			}
 			const auto* rendererData = runtime.rendererData;
-			if (!rendererData || !rendererData->rawVertexData || !rendererData->rawIndexData) {
+			const auto* rawIndices = rendererData ? rendererData->rawIndexData : nullptr;
+			// Terrain quads draw with one index buffer between them and keep no CPU copy of it.
+			if (rendererData && !rawIndices && rendererData->indexBuffer && a_cache && property->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kMultiTextureLandscape))
+				rawIndices = ReadSharedIndices(*a_cache, *Util::AsReal(rendererData->indexBuffer), uint32_t(tri->GetTrishapeRuntimeData().triangleCount) * 3u);
+			if (!rawIndices || !rendererData->rawVertexData) {
 				a_outReason = kRejectMissingCpuMesh;
 				return GeometryInspectResult::Rejected;
 			}
 			auto desc = runtime.vertexDesc;
-			const uint32_t stride = desc.GetSize();
+			const uint32_t stride = Util::VertexStrideFromDesc(std::bit_cast<uint64_t>(desc));
 			const auto counts = tri->GetTrishapeRuntimeData();
 			if (!desc.HasFlag(RE::BSGraphics::Vertex::VF_VERTEX) || stride < 16 || stride > 256 ||
 				!counts.vertexCount || !counts.triangleCount) {
@@ -196,7 +217,7 @@ namespace DX12
 			}
 			a_out.rendererData = rendererData;
 			a_out.rawVertices = rendererData->rawVertexData;
-			a_out.rawIndices = rendererData->rawIndexData;
+			a_out.rawIndices = rawIndices;
 			a_out.vertexCount = counts.vertexCount;
 			a_out.firstIndex = firstIndex;
 			a_out.indexCount = indexCount;
@@ -292,7 +313,7 @@ namespace DX12
 			const uint32_t ordinal = a_shapeOrdinal++;
 			ExtractedShapeDesc extracted{};
 			std::string_view rejectReason;
-			const auto status = InspectGeometry(*geom, extracted, rejectReason);
+			const auto status = InspectGeometry(*geom, extracted, rejectReason, &a_cache);
 			if (status == GeometryInspectResult::SkippedNonShadow)
 				return;
 			if (status == GeometryInspectResult::Rejected) {
@@ -359,7 +380,7 @@ namespace DX12
 			}
 			a_request.attachedShapes.push_back({ MakeShapeIdentity(a_ownerFormID, ordinal), std::move(mesh), rows,
 				{ reinterpret_cast<uintptr_t>(geom), reinterpret_cast<uintptr_t>(extracted.rawVertices),
-					reinterpret_cast<uintptr_t>(extracted.rawIndices), extracted.vertexCount, extracted.indexCount,
+					IndexIdentity(*extracted.rendererData), extracted.vertexCount, extracted.indexCount,
 					extracted.stride, extracted.firstIndex },
 				extracted.primaryReceiver, extracted.shadowCaster, a_source });
 		}
@@ -581,12 +602,15 @@ namespace DX12
 			const bool supportedStatic = base->Is(
 				RE::FormType::Static, RE::FormType::StaticCollection,
 				RE::FormType::Furniture, RE::FormType::MovableStatic);
-			if (!supportedStatic) {
+			// A plant's loaded model leaves out what was harvested
+			const bool plant = base->Is(RE::FormType::Tree, RE::FormType::Flora);
+			if (!supportedStatic && !(plant && root)) {
 				if (hasModelPath && (request.consolidate || (knownBounds ? bounds.MayOverlap(a_key.x, a_key.y, a_size) :
 																		   !request.worldspace || InsideSubcellXY(pos.x, pos.y, a_key.x, a_key.y, a_size)))) {
 					RecordRejection(request.rejectionReasons, request.failedShapes, kRejectUnsupportedModeledRecord);
 					AddNifSource(request, plugin, nifView);
 					AddMissingShape(request.missingShapes, nifView);
+					request.hasUnloadedPlants |= plant;
 				}
 				return RE::BSContainer::ForEachResult::kContinue;
 			}
@@ -702,6 +726,12 @@ namespace DX12
 			return true;
 		}
 
+		bool HasLoadedTerrain(const RE::TESObjectCELL& a_cell)
+		{
+			const auto* land = a_cell.GetRuntimeData().cellLand;
+			return !land || land->loadedData;
+		}
+
 		template <class Elapsed, class Visit>
 		bool CaptureExteriorCells(
 			CaptureVisitContext& a_context, SceneCaptureProgress* a_progress, const RE::TESWorldSpace* a_world,
@@ -743,7 +773,7 @@ namespace DX12
 						const int32_t cx = coords->cellX, cy = coords->cellY;
 						const bool inCore = cx >= coreWindow.minCellX && cx <= coreWindow.maxCellX &&
 						                    cy >= coreWindow.minCellY && cy <= coreWindow.maxCellY;
-						if (inCore && !coreAttached.empty())
+						if (inCore && !coreAttached.empty() && HasLoadedTerrain(*extCell))
 							coreAttached[size_t(cx - coreWindow.minCellX) * size_t(coreHeight) + size_t(cy - coreWindow.minCellY)] = true;
 						if (cx < haloWindow.minCellX || cx > haloWindow.maxCellX ||
 							cy < haloWindow.minCellY || cy > haloWindow.maxCellY)
@@ -1151,7 +1181,8 @@ namespace DX12
 			pub.failedShapes = a_request.failedShapes;
 			pub.unlocalizedRejections = a_request.unlocalizedRejections;
 			pub.rejectedLights = a_request.rejectedLights;
-			pub.hasUnattachedCells = a_request.hasUnattachedCells;
+			pub.hasUnattachedCells = a_request.hasUnattachedCells || a_request.hasUnloadedPlants;
+			pub.finishedCells = a_request.finishedCells;
 
 			if (a_request.captureBudgetExceeded) {
 				Fail(kFailureCaptureMemoryBudgetDeferred, true);

@@ -45,7 +45,7 @@ namespace Util
 		}
 
 		/**
-		 * @brief Publishes, and queues the whole set when it is new, was cancelled, or a source edit may fix a failure.
+		 * @brief Publishes, and queues the whole set when it is new, was cancelled, lost its compiles to a shader cache clear, or a source edit may fix a failure.
 		 * Call it from SetupResources, so compiling starts at once, and every frame until the shaders are ready.
 		 * @param a_queue Receives this set and calls Add for every shader.
 		 */
@@ -53,7 +53,7 @@ namespace Util
 		void Update(Queue&& a_queue)
 		{
 			Publish();
-			if (queued && !RetryFailed())
+			if (queued && !RetryFailed() && !LostToClear())
 				return;
 			MarkQueued();
 			a_queue(*this);
@@ -118,17 +118,21 @@ namespace Util
 
 		using Finish = std::function<void(ID3D11DeviceChild*, ID3DBlob*)>;
 
-		/** @brief Hands a compile to the shader cache. Defined with FailureGeneration in AsyncShaderSubmit.cpp, which unit tests replace. */
+		/** @brief Hands a compile to the shader cache. Defined with the two generations in AsyncShaderSubmit.cpp, which unit tests replace. */
 		static void Submit(std::wstring a_path, std::string a_entry, Defines a_defines, Stage a_stage, Finish a_finish);
 		static uint64_t FailureGeneration();
+		/** @brief Changes when a cache clear drops every queued compile without a callback. */
+		static uint64_t QueueGeneration();
 
 		void Enqueue(std::wstring a_path, std::string a_entry, Defines a_defines, Stage a_stage, Assign a_assign);
 		void MarkQueued();
 		bool RetryFailed() const;
+		bool LostToClear();
 
 		std::shared_ptr<Shared> shared = std::make_shared<Shared>();
 		uint32_t outstanding = 0;
 		uint64_t failureGeneration = 0;  ///< FailureGeneration() when Update last queued.
+		uint64_t queueGeneration = 0;    ///< QueueGeneration() when Update last queued.
 		bool queued = false;
 		bool failed = false;
 	};

@@ -2,7 +2,9 @@
 
 #include "Buffer.h"
 #include "Feature.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/BodyCapsules.h"
+#include "Utils/LazyShader.h"
 #include "Utils/StagingReadbackRing.h"
 
 struct SnowDeformation : Feature
@@ -275,8 +277,11 @@ private:
 
 	struct DecalShaders
 	{
+		Util::AsyncShaderSet queue;
 		winrt::com_ptr<ID3D11HullShader> hs;
 		winrt::com_ptr<ID3D11DomainShader> ds;
+		std::vector<std::pair<std::string, std::string>> defineStorage;
+		Util::AsyncShaderSet::Defines defines;
 		bool failed = false;
 	};
 
@@ -571,7 +576,7 @@ private:
 	bool PrepareCamera(DrawKind a_kind, bool a_clamped);
 	void BeginLandscapeDraw(RE::BSRenderPass* a_pass, DrawKind a_kind);
 	bool BeginDecalDraw(RE::BSRenderPass* a_pass);
-	const DecalShaders* DecalShadersFor(ID3D11VertexShader* a_bound);
+	const DecalShaders* DecalShadersFor(ID3D11VertexShader* a_bound, bool& a_pending);
 	bool IsDrawVertexShaderValid() const;
 	bool IsLightingBlocked(const RE::BSGeometry* a_geometry) const;
 	void BlockLighting(const RE::BSGeometry* a_geometry);
@@ -585,11 +590,14 @@ private:
 	eastl::unique_ptr<StructuredBuffer> tileList;
 	winrt::com_ptr<ID3D11SamplerState> fieldSampler;
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
+	Util::AsyncShaderSet snowShaders;
+	Util::AsyncShaderSet updateShaders;
 	winrt::com_ptr<ID3D11ComputeShader> updateCS;
 	winrt::com_ptr<ID3D11ComputeShader> copyCS;
 	winrt::com_ptr<ID3D11ComputeShader> probeCS;
 	winrt::com_ptr<ID3D11ComputeShader> blanketCS;
-	winrt::com_ptr<ID3D11ComputeShader> heightOverlayCS;
+	Util::LazyShader<ID3D11ComputeShader> heightOverlayCS;
+	bool heightOverlayFailureLogged = false;
 	static constexpr int32_t kCoverageQuads = 8;
 	static constexpr int32_t kCoverageSize = kCoverageQuads * 17;
 	// Mirrors the 2048-unit coverage quad in MaterialCoverage.hlsli.
@@ -603,6 +611,8 @@ private:
 		uint32_t triangleQuads = 0, healedQuads = 0, fallbackQuads = 0;
 	};
 	LandSink landSink;
+	winrt::com_ptr<ID3D11Buffer> landIndexBuffer;
+	std::vector<uint8_t> landIndexBytes;
 	std::atomic_bool coverageDirty{ true };
 	CoverageSnapshot pendingCoverage;
 	CoverageSnapshot activeCoverage;

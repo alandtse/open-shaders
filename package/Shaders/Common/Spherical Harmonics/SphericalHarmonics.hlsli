@@ -232,22 +232,25 @@ namespace SphericalHarmonics
 
 	// Hallucinate zonal harmonics for diffuse lighting with more contrast
 	// http://torust.me/ZH3.pdf
-	float SHHallucinateZH3Irradiance(sh2 inSH, float3 direction)
+	float3 SHHallucinateZH3Irradiance(sh2 shR, sh2 shG, sh2 shB, float3 direction)
 	{
-		float3 zonalAxis = normalize(float3(inSH.w, inSH.y, inSH.z));
-		float ratio = 0.0;
-		ratio = abs(dot(float3(-inSH.w, -inSH.y, inSH.z), zonalAxis));
-		ratio /= inSH.x;
-		float zonalL2Coeff = inSH.x * (0.08f * ratio + 0.6f * ratio * ratio);  // Curve-fit; Section 3.4.3
-		float fZ = dot(zonalAxis, direction);
-		float zhDir = sqrt(5.0f / (16.0f * Math::PI)) * (3.0f * fZ * fZ - 1.0f);
-		// Convolve inSH with the normalized cosine kernel (multiply the L1 band by the zonal scale 2/3), then dot with
-		// inSH(direction) for linear inSH (Equation 5).
-		float result = SphericalHarmonics::FuncProductIntegral(inSH, SphericalHarmonics::EvaluateCosineLobe(direction));
-		// Add irradiance from the ZH3 term. zonalL2Coeff is the ZH3 coefficient for a radiance signal, so we need to
+		const float3 inSHL0 = float3(shR.x, shG.x, shB.x);
+		const float3x3 zonalAxis = float3x3(normalize(shR.wyz), normalize(shG.wyz), normalize(shB.wyz));
+		float3 ratio = abs(float3(
+			dot(float3(-shR.wy, shR.z), zonalAxis[0]),
+			dot(float3(-shG.wy, shG.z), zonalAxis[1]),
+			dot(float3(-shB.wy, shB.z), zonalAxis[2])));
+		ratio /= inSHL0;
+		float3 zonalL2Coeff = inSHL0 * ratio * mad(ratio, 0.6f, 0.08f);  // Curve-fit; Section 3.4.3
+		float3 fZ = mul(zonalAxis, direction);
+		// Convolve each SH with the normalized cosine kernel (multiply the L1 band by the zonal scale 2/3), then dot with
+		// SH(direction) for a linear SH (Equation 5).
+		float3 result = mul(float3x4(shR, shG, shB), SphericalHarmonics::EvaluateCosineLobe(direction));
+		// Add irradiance from the ZH3 term, sqrt(5 / (16 pi)) * (3 fZ^2 - 1). zonalL2Coeff is the ZH3 coefficient for a radiance signal, so we need to
 		// multiply by 1/4 (the L2 zonal scale for a normalized clamped cosine kernel) to evaluate irradiance.
-		result += 0.25f * zonalL2Coeff * zhDir;
-		return max(0, result);
+		const float zonalScale = 0.0788478906f;  // sqrt(5 / (16 pi)) / 4
+		result = mad(zonalL2Coeff, mad(fZ * fZ, 3.0f * zonalScale, -zonalScale), result);
+		return max(0.0f, result);
 	}
 }
 

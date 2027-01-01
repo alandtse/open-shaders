@@ -303,7 +303,7 @@ namespace ShadowCasterManager
 		{ "lightplayerattached", "1 if the light is attached to the player's scene graph (held torch, Candlelight); its shadow sits at the viewer, where artifacts are most visible", kFormulaParam_LightPlayerAttached },
 		{ "lightcoverage", "projected screen coverage: (radius/viewZ)^2, clamped when the camera is inside the light (~4 max); 0 when fully behind the camera", kFormulaParam_LightCoverage },
 		{ "lightscreenarea", "view-impact 0..1: fraction of the screen the light's influence sphere covers, clamped to the frustum. ~1 for a light filling the view, ~0 for one whose lit volume barely reaches the screen. Correctly counts lights behind the camera whose light (and shadows) still reach the visible scene -- prefer this over lightcoverage", kFormulaParam_LightScreenArea },
-		{ "lightlum", "Rec.709 luminance of the diffuse color x engine fade", kFormulaParam_LightLum },
+		{ "lightlum", "Rec.709 luminance of the diffuse color x fade, as rendered: 4x the engine fade for inverse-square lights", kFormulaParam_LightLum },
 		{ "lightattcam", "Skyrim falloff attenuation (1-(d/r)^2)^2 at the camera; 0 outside the radius", kFormulaParam_LightAttCam },
 		{ "lightattplayer", "Skyrim falloff attenuation (1-(d/r)^2)^2 at the player; 1 for a carried light", kFormulaParam_LightAttPlayer },
 		{ "lightdynamiccasters", "live dynamic-caster presence for this light: skinned (actor/creature) casters in its geometry list, +1 when the player stands inside the radius, or 1 if a recent accumulate saw a mover; 0 for purely static content", kFormulaParam_LightDynamicCasters },

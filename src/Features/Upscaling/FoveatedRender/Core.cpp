@@ -28,6 +28,8 @@ namespace FoveatedRenderImpl::Ops
 			if (!globals::d3d::device)
 				return false;
 			if (!Core::vrDepthCopyCS.Get(L"Data/Shaders/Upscaling/FoveatedRender/DepthToPerEyeCS.hlsl", {}, "cs_5_0", "main", "FoveatedRender::DepthToPerEyeCS")) {
+				if (Core::vrDepthCopyCS.Pending())
+					return false;
 				static std::once_flag loggedFailure;
 				std::call_once(loggedFailure, [] { logger::error("[FOVEATED] DepthToPerEyeCS unavailable; depth conversion disabled, the foveated route falls back"); });
 				return false;
@@ -394,6 +396,16 @@ namespace FoveatedRenderImpl::Ops
 		return true;
 	}
 
+	static ID3D11ComputeShader* GetStretchCS()
+	{
+		return Core::vrSubrectStretchCS.Get(L"Data/Shaders/Upscaling/FoveatedRender/SubrectStretchCS.hlsl", {}, "cs_5_0", "main", "FoveatedRender::SubrectStretchCS");
+	}
+
+	bool IsStretchShaderPending()
+	{
+		return !GetStretchCS() && Core::vrSubrectStretchCS.Pending();
+	}
+
 	bool StretchDRSToFullEye(
 		ID3D11ShaderResourceView* renderSBSSRV,
 		ID3D11UnorderedAccessView* kMainUAV,
@@ -410,10 +422,16 @@ namespace FoveatedRenderImpl::Ops
 		if (!context || !globals::d3d::device)
 			return false;
 
-		if (!Core::vrSubrectStretchCS) {
-			Core::vrSubrectStretchCS.attach((ID3D11ComputeShader*)Util::CompileShader(L"Data/Shaders/Upscaling/FoveatedRender/SubrectStretchCS.hlsl", {}, "cs_5_0"));
-			Util::SetResourceName(Core::vrSubrectStretchCS.get(), "FoveatedRender::SubrectStretchCS");
+		auto* stretchCS = GetStretchCS();
+		if (!stretchCS) {
+			if (Core::vrSubrectStretchCS.Pending())
+				return false;
+			static std::once_flag loggedFailure;
+			std::call_once(loggedFailure, [] { logger::error("[FOVEATED] SubrectStretchCS unavailable; Faster mode falls back"); });
+			return false;
+		}
 
+		if (!Core::vrSubrectStretchCB) {
 			D3D11_BUFFER_DESC cbDesc = {};
 			cbDesc.ByteWidth = sizeof(StretchCB);
 			cbDesc.Usage = D3D11_USAGE_DYNAMIC;
@@ -421,15 +439,12 @@ namespace FoveatedRenderImpl::Ops
 			cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 			if (FAILED(globals::d3d::device->CreateBuffer(&cbDesc, nullptr, Core::vrSubrectStretchCB.put()))) {
 				logger::error("[FOVEATED] Failed to create SubrectStretch constant buffer");
-				// Drop the partially-attached CS so the next frame retries the
-				// whole init block — otherwise the outer !vrSubrectStretchCS
-				// guard above stays false forever and Faster mode is dead for
-				// the rest of the session.
-				Core::vrSubrectStretchCS = nullptr;
 				return false;
 			}
 			Util::SetResourceName(Core::vrSubrectStretchCB.get(), "FoveatedRender::SubrectStretchCB");
+		}
 
+		if (!Core::vrSubrectStretchSampler) {
 			D3D11_SAMPLER_DESC sampDesc = {};
 			sampDesc.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
 			sampDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -437,15 +452,9 @@ namespace FoveatedRenderImpl::Ops
 			sampDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 			if (FAILED(globals::d3d::device->CreateSamplerState(&sampDesc, Core::vrSubrectStretchSampler.put()))) {
 				logger::error("[FOVEATED] Failed to create SubrectStretch sampler");
-				Core::vrSubrectStretchCS = nullptr;
-				Core::vrSubrectStretchCB = nullptr;
 				return false;
 			}
 			Util::SetResourceName(Core::vrSubrectStretchSampler.get(), "FoveatedRender::SubrectStretchSampler");
-		}
-
-		if (!Core::vrSubrectStretchCS || !Core::vrSubrectStretchCB || !Core::vrSubrectStretchSampler) {
-			return false;
 		}
 
 		// Guard against a null destination UAV — CSSetUnorderedAccessViews +
@@ -494,7 +503,7 @@ namespace FoveatedRenderImpl::Ops
 			context->Unmap(Core::vrSubrectStretchCB.get(), 0);
 		}
 
-		context->CSSetShader(Core::vrSubrectStretchCS.get(), nullptr, 0);
+		context->CSSetShader(stretchCS, nullptr, 0);
 		ID3D11Buffer* cbs[1] = { Core::vrSubrectStretchCB.get() };
 		context->CSSetConstantBuffers(0, 1, cbs);
 		ID3D11ShaderResourceView* srvs[1] = { renderSBSSRV };
@@ -605,11 +614,17 @@ namespace FoveatedRenderImpl::Ops
 		}
 
 		// Lazy-create CS resources
-		if (!Core::vrTemporalSmoothCS) {
-			Core::vrTemporalSmoothCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-				L"Data/Shaders/Upscaling/FoveatedRender/PeripheryTemporalSmoothCS.hlsl", {}, "cs_5_0")));
-			Util::SetResourceName(Core::vrTemporalSmoothCS.get(), "FoveatedRender::TemporalSmoothCS");
+		auto* temporalCS = Core::vrTemporalSmoothCS.Get(L"Data/Shaders/Upscaling/FoveatedRender/PeripheryTemporalSmoothCS.hlsl", {}, "cs_5_0", "main", "FoveatedRender::TemporalSmoothCS");
+		if (!temporalCS) {
+			Core::vrTemporalHistoryValid = false;
+			if (Core::vrTemporalSmoothCS.Pending())
+				return Core::vrRenderSBS->srv.get();
+			static std::once_flag loggedFailure;
+			std::call_once(loggedFailure, [] { logger::error("[FOVEATED] TemporalSmoothCS unavailable; periphery temporal smoothing disabled"); });
+			return Core::vrRenderSBS->srv.get();
+		}
 
+		if (!Core::vrTemporalSmoothCB) {
 			D3D11_BUFFER_DESC cbDesc = {};
 			cbDesc.ByteWidth = 16;  // 2 uint + 1 float + 1 uint pad
 			cbDesc.Usage = D3D11_USAGE_DYNAMIC;
@@ -620,7 +635,9 @@ namespace FoveatedRenderImpl::Ops
 				return Core::vrRenderSBS->srv.get();
 			}
 			Util::SetResourceName(Core::vrTemporalSmoothCB.get(), "FoveatedRender::TemporalSmoothCB");
+		}
 
+		if (!Core::vrTemporalSmoothSampler) {
 			D3D11_SAMPLER_DESC sampDesc = {};
 			sampDesc.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
 			sampDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -632,9 +649,6 @@ namespace FoveatedRenderImpl::Ops
 			}
 			Util::SetResourceName(Core::vrTemporalSmoothSampler.get(), "FoveatedRender::TemporalSmoothSampler");
 		}
-
-		if (!Core::vrTemporalSmoothCS || !Core::vrTemporalSmoothCB || !Core::vrTemporalSmoothSampler)
-			return Core::vrRenderSBS->srv.get();
 
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (SUCCEEDED(context->Map(Core::vrTemporalSmoothCB.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -653,7 +667,7 @@ namespace FoveatedRenderImpl::Ops
 			context->Unmap(Core::vrTemporalSmoothCB.get(), 0);
 		}
 
-		context->CSSetShader(Core::vrTemporalSmoothCS.get(), nullptr, 0);
+		context->CSSetShader(temporalCS, nullptr, 0);
 		ID3D11Buffer* cbs[] = { Core::vrTemporalSmoothCB.get() };
 		context->CSSetConstantBuffers(0, 1, cbs);
 		ID3D11ShaderResourceView* srvs[] = {
@@ -810,11 +824,18 @@ namespace FoveatedRenderImpl::Ops
 		auto device = globals::d3d::device;
 
 		// Lazy-create CS resources
-		if (!Core::vrSubrectBlendCS) {
-			Core::vrSubrectBlendCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(
-				L"Data/Shaders/Upscaling/FoveatedRender/SubrectBlendCS.hlsl", {}, "cs_5_0")));
-			Util::SetResourceName(Core::vrSubrectBlendCS.get(), "FoveatedRender::SubrectBlendCS");
+		auto* blendCS = Core::vrSubrectBlendCS.Get(L"Data/Shaders/Upscaling/FoveatedRender/SubrectBlendCS.hlsl", {}, "cs_5_0", "main", "FoveatedRender::SubrectBlendCS");
+		if (!blendCS) {
+			if (!Core::vrSubrectBlendCS.Pending()) {
+				static std::once_flag loggedFailure;
+				std::call_once(loggedFailure, [] { logger::error("[FOVEATED] SubrectBlendCS unavailable; subrect blend falls back to a copy"); });
+			}
+			D3D11_BOX srcBox = { srcOffsetX, 0, 0, srcOffsetX + subWidth, subHeight, 1 };
+			context->CopySubresourceRegion(dst, 0, dstOffsetX, dstOffsetY, 0, dlssSrc, 0, &srcBox);
+			return;
+		}
 
+		if (!Core::vrSubrectBlendCB) {
 			D3D11_BUFFER_DESC cbDesc = {};
 			cbDesc.ByteWidth = sizeof(BlendCB);
 			cbDesc.Usage = D3D11_USAGE_DYNAMIC;
@@ -822,17 +843,12 @@ namespace FoveatedRenderImpl::Ops
 			cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 			if (FAILED(device->CreateBuffer(&cbDesc, nullptr, Core::vrSubrectBlendCB.put()))) {
 				logger::error("[FOVEATED] Failed to create SubrectBlend constant buffer");
-				// Drop the CS so the next frame retries the full init block.
-				Core::vrSubrectBlendCS = nullptr;
 				D3D11_BOX srcBox = { srcOffsetX, 0, 0, srcOffsetX + subWidth, subHeight, 1 };
 				context->CopySubresourceRegion(dst, 0, dstOffsetX, dstOffsetY, 0, dlssSrc, 0, &srcBox);
 				return;
 			}
 			Util::SetResourceName(Core::vrSubrectBlendCB.get(), "FoveatedRender::SubrectBlendCB");
 		}
-
-		if (!Core::vrSubrectBlendCS || !Core::vrSubrectBlendCB)
-			return;
 
 		// Get or create cached SRV on the DLSS output
 		if (Core::vrBlendSrcSRVOwner != dlssSrc) {
@@ -880,7 +896,7 @@ namespace FoveatedRenderImpl::Ops
 			context->Unmap(Core::vrSubrectBlendCB.get(), 0);
 		}
 
-		context->CSSetShader(Core::vrSubrectBlendCS.get(), nullptr, 0);
+		context->CSSetShader(blendCS, nullptr, 0);
 		ID3D11Buffer* cbs[] = { Core::vrSubrectBlendCB.get() };
 		context->CSSetConstantBuffers(0, 1, cbs);
 		ID3D11ShaderResourceView* srvs[] = { Core::vrBlendSrcSRV.get() };
@@ -976,18 +992,18 @@ namespace FoveatedRenderImpl
 
 	void Core::ClearShaderCache()
 	{
-		vrSubrectStretchCS = nullptr;
+		vrSubrectStretchCS.Reset();
 		vrSubrectStretchCB = nullptr;
 		vrSubrectStretchSampler = nullptr;
 
 		vrDepthCopyCS.Reset();
 		vrDepthCopyCB = nullptr;
 
-		vrTemporalSmoothCS = nullptr;
+		vrTemporalSmoothCS.Reset();
 		vrTemporalSmoothCB = nullptr;
 		vrTemporalSmoothSampler = nullptr;
 
-		vrSubrectBlendCS = nullptr;
+		vrSubrectBlendCS.Reset();
 		vrSubrectBlendCB = nullptr;
 	}
 }

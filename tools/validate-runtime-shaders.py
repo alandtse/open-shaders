@@ -45,7 +45,7 @@ LAZY_RE = re.compile(r"\.Get" + CALL_ARGUMENTS)  # Util::LazyShader::Get
 SET_CALL_RE = re.compile(r"(?:\.|->)Add<\w+>\(")
 SET_ADD_RE = re.compile(
     r'(?:\.|->)Add<ID3D11(\w+)Shader>\([^,;"]+,\s*(L"[^"]+"|\w+)'
-    r'(?:\s*,\s*(\{[^;]*?\}\s*\}|\{\s*\}|(?:std::move\()?\w+\)?)(?:\s*,\s*"(\w+)"(?:\s*,\s*&\w+)?)?)?\s*\)'
+    r'(?:\s*,\s*(\{[^;]*?\}\s*\}|\{\s*\}|\w+\(\{[^;]*?\}\)|(?:std::move\()?\w+\)?)(?:\s*,\s*"(\w+)"(?:\s*,\s*&\w+)?)?)?\s*\)'
 )
 SET_PATH_RE = re.compile(r'L"Data(?:\\\\|/)Shaders(?:\\\\|/)([^"]+\.hlsl)"')
 PATH_CONSTANT_RE = re.compile(r'constexpr\s+auto\s+(\w+)\s*=\s*(L"[^"]+")')
@@ -123,7 +123,8 @@ def suffix_profile(shader):
 def source_texts(source_root=ROOT, only=None):
     """Yields the text of every C++ source and header under src/, or of the repo-relative paths in `only`."""
     for path in (source_root / "src").rglob("*"):
-        if path.suffix in (".cpp", ".h", ".inl") and (only is None or path.relative_to(source_root).as_posix() in only):
+        # LazyShader.h forwards its callers' arguments, which LAZY_RE reads at each Get.
+        if path.suffix in (".cpp", ".h", ".inl") and path.name != "LazyShader.h" and (only is None or path.relative_to(source_root).as_posix() in only):
             yield path.read_text(encoding="utf-8", errors="ignore")
 
 
@@ -151,10 +152,10 @@ def is_literal(defines):
 
 
 def collect_calls(source_root=ROOT):
-    """Returns (direct, queued): Util::CompileShader and AsyncShaderSet jobs, and PostProcessFeature queue jobs."""
+    """Returns (direct, queued): Util::CompileShader, LazyShader and AsyncShaderSet jobs, and PostProcessFeature queue jobs."""
     calls, queued = {}, {}
     for text in source_texts(source_root):
-        for key, defines in (*parse_calls(CALL_RE, text), *parse_set_calls(text)):
+        for key, defines in (*parse_calls(CALL_RE, text), *parse_calls(LAZY_RE, text), *parse_set_calls(text)):
             literal = parse_literal_defines(defines) if defines.startswith("{") else [[]]
             for d in literal:
                 calls.setdefault(key, set()).add(tuple(d))

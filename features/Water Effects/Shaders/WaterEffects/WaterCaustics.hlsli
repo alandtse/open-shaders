@@ -7,7 +7,7 @@ namespace WaterEffects
 
 	float2 PanCausticsUV(float2 uv, float speed, float tiling)
 	{
-		return frac((float2(1, 0) * SharedData::Timer * speed * SharedData::csUtilitySettings.waterCausticsSpeed) + (uv * tiling));
+		return frac(mad(uv, tiling, float2(SharedData::Timer * speed * SharedData::csUtilitySettings.waterCausticsSpeed, 0.0)));
 	}
 
 	float SampleCaustics(float2 uv, float2 uvDdx, float2 uvDdy)
@@ -19,11 +19,10 @@ namespace WaterEffects
 	float3 SampleCausticsDispersion(float2 uv, float2 dispersionOffset, float2 uvDdx, float2 uvDdy, float2 dispersionDdx, float2 dispersionDdy)
 	{
 		float center = SampleCaustics(uv, uvDdx, uvDdy);
-		float3 dispersed = float3(
-			SampleCaustics(uv - dispersionOffset * 0.75, uvDdx - dispersionDdx * 0.75, uvDdy - dispersionDdy * 0.75),
-			center,
+		float2 dispersed = float2(
+			SampleCaustics(mad(dispersionOffset, -0.75, uv), mad(dispersionDdx, -0.75, uvDdx), mad(dispersionDdy, -0.75, uvDdy)),
 			SampleCaustics(uv + dispersionOffset, uvDdx + dispersionDdx, uvDdy + dispersionDdy));
-		return lerp(center.xxx, dispersed, 0.5);
+		return float3(center + dispersed, center * 2.0).xzy * 0.5;
 	}
 
 	/** @brief One caustics layer, or 1 at zero weight. Keep the branch: ?: would run its six texture reads every time. */

@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 using json = nlohmann::json;
 
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/BootSnapshot.h"
 #include <d3d11.h>
 #include <unordered_map>
@@ -317,6 +318,8 @@ private:
 	winrt::com_ptr<ID3D11VertexShader> stencilWriteVS;
 	winrt::com_ptr<ID3D11PixelShader> stencilWritePS;
 	winrt::com_ptr<ID3D11PixelShader> depthFillPS;
+	Util::AsyncShaderSet shaders;
+	bool shaderFailureLogged = false;
 
 	/// Cache of original DSS -> modified DSS with stencil NOT_EQUAL enforcement
 	std::unordered_map<ID3D11DepthStencilState*, winrt::com_ptr<ID3D11DepthStencilState>> dssCache;

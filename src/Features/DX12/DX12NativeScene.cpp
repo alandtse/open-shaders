@@ -995,10 +995,9 @@ bool DX12NativeScene::CasterInTlas(RE::BSGeometry& geometry) const
 	if (!tri || !rt.rendererData || rt.skinInstance || rt.alphaProperty || geometry.AsDynamicTriShape())
 		return false;
 	const auto counts = tri->GetTrishapeRuntimeData();
-	auto desc = rt.vertexDesc;
 	const DX12::CasterSource live{ reinterpret_cast<uintptr_t>(&geometry),
-		reinterpret_cast<uintptr_t>(rt.rendererData->rawVertexData), reinterpret_cast<uintptr_t>(rt.rendererData->rawIndexData),
-		counts.vertexCount, uint32_t(counts.triangleCount) * 3u, desc.GetSize(), 0 };
+		reinterpret_cast<uintptr_t>(rt.rendererData->rawVertexData), DX12::IndexIdentity(*rt.rendererData),
+		counts.vertexCount, uint32_t(counts.triangleCount) * 3u, Util::VertexStrideFromDesc(std::bit_cast<uint64_t>(rt.vertexDesc)), 0 };
 	std::array<float, 12> transform{};
 	for (uint32_t row = 0; row < 3; ++row)
 		for (uint32_t col = 0; col < 3; ++col)

@@ -1,4 +1,5 @@
 #include "Utils/AsyncShaderSet.h"
+#include "Utils/LazyShader.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -42,6 +43,7 @@ namespace
 	};
 	std::vector<Submission> submissions;
 	std::uint64_t sourceEdits = 0;
+	std::uint64_t cacheClears = 0;
 
 	/** @brief One queued compute shader, driven the way a feature drives its set. */
 	struct Owner
@@ -67,6 +69,7 @@ namespace Util
 	}
 
 	std::uint64_t AsyncShaderSet::FailureGeneration() { return sourceEdits; }
+	std::uint64_t AsyncShaderSet::QueueGeneration() { return cacheClears; }
 }
 
 TEST_CASE("A queued shader reaches its owner at the next update", "[asyncshaderset]")
@@ -136,6 +139,24 @@ TEST_CASE("Cancelling drops results and queues the set again", "[asyncshaderset]
 	CHECK(owner.shader.get() == &current);
 }
 
+TEST_CASE("A cache clear that drops a queued compile queues it again", "[asyncshaderset]")
+{
+	FakeShader shader;
+	Owner owner;
+	owner.Update();
+	++cacheClears;
+	CHECK(owner.shaders.Pending());
+	owner.Update();
+	REQUIRE(submissions.size() == 2);
+
+	submissions[1].finish(&shader, nullptr);
+	owner.Update();
+	CHECK(owner.shader.get() == &shader);
+	++cacheClears;
+	owner.Update();
+	CHECK(submissions.size() == 2);
+}
+
 TEST_CASE("Each shader interface is compiled for its own stage", "[asyncshaderset]")
 {
 	submissions.clear();
@@ -155,4 +176,50 @@ TEST_CASE("Each shader interface is compiled for its own stage", "[asyncshaderse
 	REQUIRE(submissions.size() == 6);
 	for (int index = 0; index < 6; ++index)
 		CHECK(submissions[index].stage == index);
+}
+
+TEST_CASE("A lazy shader is queued once and skipped until it is ready", "[asyncshaderset][lazyshader]")
+{
+	FakeShader shader;
+	{
+		submissions.clear();
+		Util::LazyShader<ID3D11ComputeShader> lazy;
+		CHECK_FALSE(lazy.Pending());
+		CHECK(lazy.Get(L"Blur.hlsl", {}, "cs_5_0", "BlurMain") == nullptr);
+		CHECK(lazy.Get(L"Blur.hlsl", {}, "cs_5_0", "BlurMain") == nullptr);
+		REQUIRE(submissions.size() == 1);
+		CHECK(submissions[0].entry == "BlurMain");
+		CHECK(lazy.Pending());
+		CHECK_FALSE(lazy);
+
+		submissions[0].finish(&shader, nullptr);
+		CHECK(lazy.Pending());
+		CHECK(lazy.get() == nullptr);
+		lazy.Publish();
+		CHECK_FALSE(lazy.Pending());
+		CHECK(lazy.get() == &shader);
+		CHECK(lazy.Get(L"Blur.hlsl", {}, "cs_5_0", "BlurMain") == &shader);
+		CHECK(submissions.size() == 1);
+	}
+	CHECK(shader.references == 0);
+}
+
+TEST_CASE("A failed lazy shader is not pending and waits for a source edit or a reset", "[asyncshaderset][lazyshader]")
+{
+	submissions.clear();
+	Util::LazyShader<ID3D11ComputeShader> lazy;
+	lazy.Get(L"Blur.hlsl", {}, "cs_5_0");
+	submissions[0].finish(nullptr, nullptr);
+	CHECK(lazy.Get(L"Blur.hlsl", {}, "cs_5_0") == nullptr);
+	CHECK_FALSE(lazy.Pending());
+	CHECK(submissions.size() == 1);
+
+	++sourceEdits;
+	lazy.Get(L"Blur.hlsl", {}, "cs_5_0");
+	CHECK(submissions.size() == 2);
+
+	lazy.Reset();
+	CHECK_FALSE(lazy.Pending());
+	lazy.Get(L"Blur.hlsl", {}, "cs_5_0");
+	CHECK(submissions.size() == 3);
 }

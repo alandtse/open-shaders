@@ -224,6 +224,13 @@ namespace Util
 	HRESULT SaveTextureToFile(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesystem::path& path, ID3D11Texture2D* tex);
 
 	/**
+	 * @brief Reads a GPU buffer back through a staging copy, waiting for the GPU.
+	 * @param name Debug name for the staging resource.
+	 * @return The buffer's bytes, or none when a step failed.
+	 */
+	[[nodiscard]] std::vector<uint8_t> ReadBuffer(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Buffer* buffer, const char* name);
+
+	/**
 	 * @brief Read a GPU buffer back through a staging copy and write its bytes to a file.
 	 * @param device The D3D11 device.
 	 * @param context The immediate device context used for staging.

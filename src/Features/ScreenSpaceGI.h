@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "Utils/AsyncShaderSet.h"
 #include "Utils/BootSnapshot.h"
 
 struct ScreenSpaceGI : Feature
@@ -254,4 +255,6 @@ public:
 	winrt::com_ptr<ID3D11ComputeShader> reprojectCompute = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> reprojectDebugCompute = nullptr;
 	winrt::com_ptr<ID3D11ComputeShader> upsampleCompute = nullptr;
+	Util::AsyncShaderSet shaders;
+	bool shaderFailureLogged = false;
 };

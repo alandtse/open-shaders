@@ -18,6 +18,32 @@
             { "defines": ["PASS=1"] },
             { "defines": ["PASS=2"] }
         ],
+        "Lighting.hlsl": [
+            {
+                "profile": "ps_5_0",
+                "entry": "TerrainVTBakePS",
+                "defines": [
+                    "PSHADER",
+                    "DEFERRED",
+                    "VC",
+                    "MULTI_TEXTURE",
+                    "LANDSCAPE",
+                    "EXTENDED_MATERIALS",
+                    "EM_VT_BAKE"
+                ]
+            },
+            {
+                "profile": "vs_5_0",
+                "defines": [
+                    "VSHADER",
+                    "VC",
+                    "MULTI_TEXTURE",
+                    "LANDSCAPE",
+                    "EXTENDED_MATERIALS",
+                    "EM_VT_BAKE"
+                ]
+            }
+        ],
         "ExtendedMaterials/TerrainVTLodBake.ps.hlsl": [
             { "profile": "vs_5_0", "entry": "FullscreenVS", "defines": [] },
             { "profile": "ps_5_0", "entry": "TerrainVTLodBakePS", "defines": [] },

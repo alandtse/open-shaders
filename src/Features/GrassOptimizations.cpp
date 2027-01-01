@@ -258,7 +258,7 @@ void GrassOptimizations::UpdateGrass(const RE::NiCamera* cam, const CullView& vi
 		return;
 
 	if (!GetCullCS()) {
-		releaseGrassAtPresent = true;
+		releaseGrassAtPresent = !cullCS.Pending();
 		DisableOptimizedDraws();
 		return;
 	}
@@ -928,9 +928,9 @@ void GrassOptimizations::ApplyActive(bool a_active)
 	active = a_active;
 	// Turning the feature back on retries after a failed shader or buffer returned grass to the engine.
 	if (a_active) {
-		if (!cullCS)
+		if (!cullCS && !cullCS.Pending())
 			cullCS.Reset();
-		ownsGrass.store(ctx1 && GetCullCS(), std::memory_order_release);
+		ownsGrass.store(ctx1 && (GetCullCS() || cullCS.Pending()), std::memory_order_release);
 	}
 	DisableOptimizedDraws();
 	lastFrame = UINT32_MAX;

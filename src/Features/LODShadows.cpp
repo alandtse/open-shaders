@@ -165,28 +165,53 @@ void LODShadows::RegisterUxActions()
 
 void LODShadows::CompileShaders()
 {
+	casterShaders.Cancel();
 	vertexShader = nullptr;
 	treeVertexShader = nullptr;
 	alphaShader = nullptr;
+	vertexBytecode = nullptr;
+	treeBytecode = nullptr;
 	for (auto& cache : layouts)
 		cache.clear();
-	vertexBytecode = Util::CompileShaderBlob(L"Data\\Shaders\\LODShadows\\Caster.hlsl", { { "VSHADER", "1" } }, "vs_5_0");
-	treeBytecode = Util::CompileShaderBlob(L"Data\\Shaders\\LODShadows\\Caster.hlsl", { { "VSHADER", "1" }, { "INSTANCED_TREE", "1" } }, "vs_5_0");
-	auto pixelBytecode = Util::CompileShaderBlob(L"Data\\Shaders\\LODShadows\\Caster.hlsl", {}, "ps_5_0");
-	if (!vertexBytecode || !treeBytecode || !pixelBytecode)
+	UpdateCasterShaders();
+}
+
+void LODShadows::QueueMaskShaders()
+{
+	maskShader.Get(L"Data\\Shaders\\LODShadows\\FilterMask.cs.hlsl", {}, "cs_5_0", "main", "LODShadows::ReceiverMask CS");
+	filterShader.Get(L"Data\\Shaders\\LODShadows\\FilterMask.cs.hlsl", { { "FILTER", "1" } }, "cs_5_0", "main", "LODShadows::FilterMask CS");
+	rayBoundsShader.Get(L"Data\\Shaders\\LODShadows\\RayBounds.cs.hlsl", {}, "cs_5_0", "main", "LODShadows::RayBounds CS");
+	rayBoundsReduceShader.Get(L"Data\\Shaders\\LODShadows\\RayBounds.cs.hlsl", { { "REDUCE", "1" } }, "cs_5_0", "main", "LODShadows::ReduceRayBounds CS");
+}
+
+void LODShadows::UpdateCasterShaders()
+{
+	if (ready)
 		return;
-	auto device = globals::d3d::device;
-	DX::ThrowIfFailed(device->CreateVertexShader(vertexBytecode->GetBufferPointer(), vertexBytecode->GetBufferSize(), nullptr, vertexShader.put()));
-	DX::ThrowIfFailed(device->CreateVertexShader(treeBytecode->GetBufferPointer(), treeBytecode->GetBufferSize(), nullptr, treeVertexShader.put()));
-	DX::ThrowIfFailed(device->CreatePixelShader(pixelBytecode->GetBufferPointer(), pixelBytecode->GetBufferSize(), nullptr, alphaShader.put()));
-	Util::SetResourceName(vertexShader.get(), "LODShadows::Caster VS");
-	Util::SetResourceName(treeVertexShader.get(), "LODShadows::TreeCaster VS");
-	Util::SetResourceName(alphaShader.get(), "LODShadows::AlphaTest PS");
+	casterShaders.Update([this](Util::AsyncShaderSet& a_set) {
+		a_set.Add<ID3D11VertexShader>(vertexShader, L"Data\\Shaders\\LODShadows\\Caster.hlsl", { { "VSHADER", "1" } }, "main", &vertexBytecode);
+		a_set.Add<ID3D11VertexShader>(treeVertexShader, L"Data\\Shaders\\LODShadows\\Caster.hlsl", { { "VSHADER", "1" }, { "INSTANCED_TREE", "1" } }, "main", &treeBytecode);
+		a_set.Add<ID3D11PixelShader>(alphaShader, L"Data\\Shaders\\LODShadows\\Caster.hlsl", {}, "main");
+	});
+	if (vertexShader && treeVertexShader && alphaShader) {
+		if (!ready && resourcesCreated) {
+			ready = true;
+			Invalidate();
+			Publish();
+		}
+		return;
+	}
+	if (!casterShaders.Pending() && !casterShadersFailedLogged) {
+		casterShadersFailedLogged = true;
+		logger::error("LOD Shadows caster shaders failed to compile; the feature is unavailable until the shader cache is cleared");
+	}
 }
 
 void LODShadows::SetupResources()
 {
 	ready = false;
+	resourcesCreated = false;
+	casterShadersFailedLogged = false;
 	try {
 		auto device = globals::d3d::device;
 		D3D11_TEXTURE2D_DESC textureDesc{};
@@ -291,8 +316,9 @@ void LODShadows::SetupResources()
 			if (!query.batch.Preallocate(device))
 				return;
 		}
+		resourcesCreated = true;
 		CompileShaders();
-		ready = vertexShader && treeVertexShader && alphaShader && comparisonSampler;
+		QueueMaskShaders();
 		Invalidate();
 		Publish();
 	} catch (const std::exception& error) {
@@ -308,10 +334,12 @@ void LODShadows::ClearShaderCache()
 	rayBoundsShader.Reset();
 	rayBoundsReduceShader.Reset();
 	maskFailed = false;
+	rayBoundsFailed = false;
+	casterShadersFailedLogged = false;
 	Invalidate();
 	try {
 		CompileShaders();
-		ready = depthTexture && vertexShader && treeVertexShader && alphaShader && comparisonSampler;
+		QueueMaskShaders();
 	} catch (const std::exception& error) {
 		logger::error("LOD Shadows shader creation failed: {}", error.what());
 	}
@@ -369,7 +397,14 @@ void LODShadows::DrawMask()
 	auto* depth = Util::GetCurrentSceneDepthSRV(false);
 	auto* generate = maskShader.Get(L"Data\\Shaders\\LODShadows\\FilterMask.cs.hlsl", {}, "cs_5_0", "main", "LODShadows::ReceiverMask CS");
 	auto* filter = filterShader.Get(L"Data\\Shaders\\LODShadows\\FilterMask.cs.hlsl", { { "FILTER", "1" } }, "cs_5_0", "main", "LODShadows::FilterMask CS");
-	if (!depth || !generate || !filter)
+	if (!generate || !filter) {
+		if (!maskShader.Pending() && !filterShader.Pending() && !maskFailed) {
+			maskFailed = true;
+			logger::error("LOD Shadows receiver mask shaders failed to compile; receiver filtering is off until the shader cache is cleared");
+		}
+		return;
+	}
+	if (!depth)
 		return;
 	CreateMaskResources();
 	const auto renderSize = Util::ConvertToDynamic(globals::state->screenSize);
@@ -948,8 +983,13 @@ bool LODShadows::BuildRayBounds(uint32_t a_slice)
 	CS_GPU_PASS("LODShadows::BuildRayBounds");
 	auto* generate = rayBoundsShader.Get(L"Data\\Shaders\\LODShadows\\RayBounds.cs.hlsl", {}, "cs_5_0", "main", "LODShadows::RayBounds CS");
 	auto* reduce = rayBoundsReduceShader.Get(L"Data\\Shaders\\LODShadows\\RayBounds.cs.hlsl", { { "REDUCE", "1" } }, "cs_5_0", "main", "LODShadows::ReduceRayBounds CS");
-	if (!generate || !reduce)
+	if (!generate || !reduce) {
+		if (!rayBoundsShader.Pending() && !rayBoundsReduceShader.Pending() && !rayBoundsFailed) {
+			rayBoundsFailed = true;
+			logger::error("LOD Shadows ray-bounds shaders failed to compile; ray bounds are off until the shader cache is cleared");
+		}
 		return false;
+	}
 	auto* context = globals::d3d::context;
 	winrt::com_ptr<ID3D11ComputeShader> savedShader;
 	winrt::com_ptr<ID3D11Buffer> savedBuffer;
@@ -1223,7 +1263,8 @@ void LODShadows::OnDraw()
 		globals::d3d::context->PSSetConstantBuffers(kEffectMapBufferSlot, 1, &buffer);
 	}
 	if (!ready || !settings.Enabled ||
-		(shader->shaderType.get() != RE::BSShader::Type::Effect && shader->shaderType.get() != RE::BSShader::Type::Particle))
+		(shader->shaderType.get() != RE::BSShader::Type::Effect && shader->shaderType.get() != RE::BSShader::Type::Particle &&
+			shader->shaderType.get() != RE::BSShader::Type::Water))
 		return;
 	auto* sampler = comparisonSampler.get();
 	globals::d3d::context->PSSetSamplers(kComparisonSamplerSlot, 1, &sampler);
@@ -1277,6 +1318,7 @@ void LODShadows::EarlyPrepass()
 	const double nowMs = Util::GetNowSecs() * 1000.0;
 	frameDurationMs = frameTimeMs > 0 ? nowMs - frameTimeMs : 0;
 	frameTimeMs = nowMs;
+	UpdateCasterShaders();
 	maskReady = false;
 	lastDraws = lastTriangles = 0;
 	ResolveTimings();

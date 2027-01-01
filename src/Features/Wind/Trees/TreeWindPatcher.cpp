@@ -5,6 +5,7 @@
 #include "Features/Wind/WindMath.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
+#include "Utils/VertexView.h"
 
 #include <Windows.h>
 
@@ -12,7 +13,6 @@
 #include <array>
 #include <atomic>
 #include <cmath>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -544,15 +544,8 @@ namespace TreeWindPatcher
 		bool IncludeGeometryVertices(
 			ModelAabb& a_bounds, RE::BSGeometry& a_geometry, const RE::NiTransform& a_geometryToLeaf)
 		{
-			auto* rendererData = a_geometry.GetGeometryRuntimeData().rendererData;
-			auto* triShape = a_geometry.AsTriShape();
-			if (!rendererData || !triShape || !rendererData->rawVertexData ||
-				!rendererData->vertexDesc.HasFlag(RE::BSGraphics::Vertex::Flags::VF_VERTEX))
-				return false;
-
-			const std::uint32_t vertexSize = rendererData->vertexDesc.GetSize();
-			const std::uint32_t vertexCount = triShape->GetTrishapeRuntimeData().vertexCount;
-			if (vertexSize < sizeof(RE::NiPoint3) || vertexCount == 0)
+			Util::VertexView vertices;
+			if (!Util::GetVerticesAnyPrecision(&a_geometry, vertices))
 				return false;
 
 			bool foundVertex = false;
@@ -560,12 +553,8 @@ namespace TreeWindPatcher
 			__try
 #endif
 			{
-				for (std::uint32_t index = 0; index < vertexCount; ++index) {
-					RE::NiPoint3 position;
-					std::memcpy(&position,
-						rendererData->rawVertexData + static_cast<std::size_t>(vertexSize) * index,
-						sizeof(position));
-					IncludePoint(a_bounds, a_geometryToLeaf * position);
+				for (std::uint32_t index = 0; index < vertices.count; ++index) {
+					IncludePoint(a_bounds, a_geometryToLeaf * vertices(index));
 					foundVertex = true;
 				}
 			}

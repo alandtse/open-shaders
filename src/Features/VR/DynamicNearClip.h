@@ -2,6 +2,7 @@
 
 #include "Buffer.h"
 #include "NearClipController.h"
+#include "Utils/LazyShader.h"
 #include "Utils/StagingReadbackRing.h"
 #include <array>
 #include <limits>
@@ -60,6 +61,7 @@ private:
 	void RestoreCamera();
 	void ReadDepth(double now);
 	bool CheckProjection(const float4& cameraData);
+	ID3D11ComputeShader* GetProbeShader();
 	void Fail(const char* reason);
 	void WaitForCamera(const char* reason);
 	void DrawValues();
@@ -101,7 +103,7 @@ private:
 	bool ssgiReleaseResetPending = false;
 	std::optional<bool> vanillaFogBeforeOverride;
 	const char* status = "Waiting for camera";
-	winrt::com_ptr<ID3D11ComputeShader> probeShader;
+	Util::LazyShader<ID3D11ComputeShader> probeShader;
 	winrt::com_ptr<ID3D11Buffer> probeResult;
 	winrt::com_ptr<ID3D11UnorderedAccessView> probeUAV;
 	std::unique_ptr<ConstantBuffer> probeConstants;

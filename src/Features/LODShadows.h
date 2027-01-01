@@ -155,6 +155,8 @@ private:
 	};
 
 	void CompileShaders();
+	void UpdateCasterShaders();
+	void QueueMaskShaders();
 	void Invalidate();
 	void Publish();
 	/** @brief Builds the diagnostics JSON from live state; render thread only. */
@@ -188,6 +190,7 @@ private:
 
 	std::atomic_bool resetRequested{ true };
 	bool ready = false;
+	bool resourcesCreated = false;
 	bool clearPending = false;
 	bool distantDepthCaptured = false;
 	bool wasEnabled = false;
@@ -203,6 +206,7 @@ private:
 	double frameDurationMs = 0;
 	bool maskReady = false;
 	bool maskFailed = false;
+	bool rayBoundsFailed = false;
 	std::array<uint32_t, 2> maskDimensions{};
 	uint32_t worldSpaceID = 0;
 	uint32_t transitionGeneration = 0;
@@ -284,5 +288,7 @@ private:
 	winrt::com_ptr<ID3D11PixelShader> alphaShader;
 	winrt::com_ptr<ID3DBlob> vertexBytecode;
 	winrt::com_ptr<ID3DBlob> treeBytecode;
+	Util::AsyncShaderSet casterShaders;
+	bool casterShadersFailedLogged = false;
 	std::array<std::unordered_map<uint64_t, winrt::com_ptr<ID3D11InputLayout>>, 2> layouts;
 };
