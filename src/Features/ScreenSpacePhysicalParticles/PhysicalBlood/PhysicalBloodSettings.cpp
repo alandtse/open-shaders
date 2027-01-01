@@ -367,6 +367,9 @@ void PhysicalBlood::DrawNifProfileDetails(BloodMeshProfileList& profiles, std::s
 			BeginSettingRow(T(TKEY("particles_per_hit"), "Particles per hit"));
 			ImGui::SliderInt("##ParticlesPerHit", &emission.particlesPerHit, Limits::kParticlesPerHit.minimum, Limits::kParticlesPerHit.maximum);
 			Util::AddTooltip(T(TKEY("particles_per_hit_tooltip"), "Number of droplets emitted when this NIF is intercepted."));
+			BeginSettingRow(T(TKEY("ribbons_per_hit"), "Ribbons per hit"));
+			ImGui::SliderInt("##RibbonsPerHit", &emission.ribbonsPerHit, Limits::kRibbonsPerHit.minimum, Limits::kRibbonsPerHit.maximum);
+			Util::AddTooltip(T(TKEY("ribbons_per_hit_tooltip"), "Number of blood ribbons emitted beside the droplets, none without droplets. Zero leaves only droplets."));
 			ImGui::EndTable();
 		}
 
@@ -477,6 +480,17 @@ void PhysicalBlood::DrawBloodTrailsPage()
 		Util::AddTooltip(T(
 			TKEY("weapon_trail_droplets_per_unit_tooltip"),
 			"Droplets per unit of attack-tip travel. Zero disables emission."));
+		BeginSettingRow(T(TKEY("weapon_trail_ribbons_per_unit"), "Ribbons per unit distance"));
+		DrawSteppedSlider(
+			"##WeaponTrailRibbonsPerUnit",
+			settings.weaponTrailRibbonsPerUnit,
+			Limits::kWeaponTrailRibbonsPerUnit.minimum,
+			Limits::kWeaponTrailRibbonsPerUnit.maximum,
+			0.0025F,
+			"%.4f");
+		Util::AddTooltip(T(
+			TKEY("weapon_trail_ribbons_per_unit_tooltip"),
+			"Blood ribbons per unit of attack-tip travel, beside the droplets, none without droplets. Zero leaves only droplets."));
 		BeginSettingRow(T(TKEY("weapon_trail_duration"), "Trail duration"));
 		DrawSteppedSlider(
 			"##WeaponTrailDuration",

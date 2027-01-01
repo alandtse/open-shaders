@@ -146,6 +146,7 @@ void PhysicalBlood::ApplyWeaponTrailRequest(
 				available->pendingCurves.clear();
 				available->pendingDuration = 0;
 				available->emissionPhase = 0;
+				available->ribbonPhase = 0;
 			}
 			available->source = a_request.source;
 		}
@@ -214,7 +215,10 @@ void PhysicalBlood::FlushTrailEmission(ActiveWeaponTrail& trail)
 	const auto count = static_cast<std::uint32_t>(std::min(std::floor(trail.emissionPhase + span), static_cast<float>(ParticleRuntime::kMaximumCapacity)));
 	const float phase = trail.emissionPhase;
 	trail.emissionPhase = std::fmod(trail.emissionPhase + span, 1.0F);
-	if (!count) {
+	trail.ribbonPhase += length * std::max(settings.weaponTrailRibbonsPerUnit, 0.0F);
+	const auto ribbons = static_cast<std::uint32_t>(trail.ribbonPhase);
+	trail.ribbonPhase -= static_cast<float>(ribbons);
+	if (!count && !ribbons) {
 		trail.pendingCurves.clear();
 		trail.pendingDuration = 0;
 		return;
@@ -241,7 +245,11 @@ void PhysicalBlood::FlushTrailEmission(ActiveWeaponTrail& trail)
 	request.payloadID = serial;
 	request.emissionStartPhase = phase;
 	request.emissionSpan = span;
-	const bool queued = ParticleRuntime::GetSingleton().QueueBurst(request);
+	auto& runtime = ParticleRuntime::GetSingleton();
+	bool queued = runtime.QueueBurst(request);
+	request.count = ribbons * kRibbonPoints;
+	request.payloadID |= kRibbonPayload;
+	queued |= runtime.QueueBurst(request);
 	if (queued) {
 		++trailDiagnostics.queuedSegments;
 		waterActivityEpoch.fetch_add(1U, std::memory_order_release);
@@ -333,6 +341,7 @@ void PhysicalBlood::UpdateWeaponTrails(float delta)
 			trail.pendingCurves.clear();
 			trail.pendingDuration = 0;
 			trail.emissionPhase = 0;
+			trail.ribbonPhase = 0;
 			continue;
 		}
 		const auto& h = trail.history;
@@ -344,6 +353,7 @@ void PhysicalBlood::UpdateWeaponTrails(float delta)
 			trail.pendingCurves.clear();
 			trail.pendingDuration = 0;
 			trail.emissionPhase = 0;
+			trail.ribbonPhase = 0;
 		}
 		if (!Util::IsFinite(blade.base) || !Util::IsFinite(blade.tip) || blade.base.GetDistance(blade.tip) < ScreenSpacePhysicalParticles::kMinimumBladeLength)
 			continue;

@@ -79,6 +79,9 @@ public:
 	static constexpr std::size_t kMaxActiveWeaponTrails = 64;
 	static constexpr std::size_t kPendingTrailRequestCapacity = 128;
 	static constexpr std::uint32_t kMaximumDiagnosticBurst = 4096;
+	// Must match PhysicalBloodWeaponEmitterNewbornCS.hlsl.
+	static constexpr std::uint32_t kRibbonPayload = 0x40000000U;  ///< Payload flag of a request for ribbons
+	static constexpr std::uint32_t kRibbonPoints = 8;             ///< Particles joined into one ribbon
 	static constexpr float kMaximumSimulationStepSeconds = 1.0F / 20.0F;
 
 	virtual std::string GetName() override { return "Physical Blood"; }
@@ -379,6 +382,7 @@ private:
 		bool emitting{};
 		double hitTime{}, endTime{};
 		float emissionPhase{};
+		float ribbonPhase{};
 		std::vector<std::pair<TrailCurveGPU, double>> pendingCurves;
 		float pendingDuration{};
 		ScreenSpacePhysicalParticles::AttackTrailSource source{};

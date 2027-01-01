@@ -336,6 +336,8 @@ bool PhysicalBlood::HandleEffectSpawn(
 	auto backward = emission;
 	backward.particlesPerHit = static_cast<int>(std::round(emission.particlesPerHit * reverse));
 	emission.particlesPerHit -= backward.particlesPerHit;
+	backward.ribbonsPerHit = static_cast<int>(std::round(emission.ribbonsPerHit * reverse));
+	emission.ribbonsPerHit -= backward.ribbonsPerHit;
 	bool queued = QueueSharedBurst(a_position, direction, NextRandom(), profilePayloadID, emission);
 	queued |= QueueSharedBurst(a_position, -direction, NextRandom(), profilePayloadID, backward);
 	return queued && suppressOriginal;
