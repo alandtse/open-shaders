@@ -16,5 +16,6 @@ namespace OSNative
 	// Published once before the rendering worker starts. No engine objects escape.
 	[[nodiscard]] const char* TextureAt(uint32_t index) noexcept;
 	[[nodiscard]] const char* PluginAt(uint32_t index) noexcept;
-	[[nodiscard]] bool ReadAsset(const char* path, void* dest, uint32_t* length) noexcept;
+	[[nodiscard]] bool ReadAsset(const char* path, void* context, uint32_t* length,
+		void* (*reserve)(void*, uint32_t) noexcept) noexcept;
 }

@@ -95,7 +95,7 @@ index a452585..45c687c 100644
      e.input.coverage |= coverage;
      e.lastMs = now;
 diff --git a/adapter/HostDraws.h b/adapter/HostDraws.h
-index 53365e7..5edf5d4 100644
+index 53365e7..2121eb1 100644
 --- a/adapter/HostDraws.h
 +++ b/adapter/HostDraws.h
 @@ -24,6 +24,29 @@ inline REL::Relocation<RE::BSShaderAccumulator**> current;
@@ -128,7 +128,7 @@ index 53365e7..5edf5d4 100644
  inline uint32_t worldPass(const RE::BSRenderPass& pass) noexcept
  {
      if (!pass.geometry || !pass.shader || !pass.shaderProperty) return 0;
-@@ -42,47 +65,76 @@ inline uint32_t worldPass(const RE::BSRenderPass& pass) noexcept
+@@ -42,47 +65,89 @@ inline uint32_t worldPass(const RE::BSRenderPass& pass) noexcept
      case Mode::kShadowMapPlain:
      case Mode::kShadowMapClamped:
      case Mode::kShadowMapPb:
@@ -147,7 +147,7 @@ index 53365e7..5edf5d4 100644
  }
  
 +inline Outcome classify(const RE::BSRenderPass& pass, uint32_t technique, bool alpha,
-+                        uint32_t flags, uint32_t coverage) noexcept
++                        uint32_t flags, uint32_t coverage, bool& requiresSource) noexcept
 +{
 +    const auto& data = pass.geometry->GetGeometryRuntimeData();
 +    if (data.shaderProperty.get()!=std::addressof(*pass.shaderProperty)) return Outcome::Kept;
@@ -160,7 +160,8 @@ index 53365e7..5edf5d4 100644
 +    const auto ticket = record(key,property,technique,flags,coverage);
 +    if (!ticket || !dormant()) return Outcome::Kept;
 +    const auto admission = viewport.accepted(ticket,technique,flags,coverage);
-+    if (!admission || (admission & native::readback)) return Outcome::Kept;
++    if (admission & native::readback) requiresSource=true;
++    if (!admission || requiresSource) return Outcome::Kept;
 +
 +    using Type = RE::BSShader::Type;
 +    using Flag = RE::BSShaderProperty::EShaderPropertyFlag;
@@ -192,8 +193,13 @@ index 53365e7..5edf5d4 100644
 +
  inline void submit(RE::BSRenderPass* pass, uint32_t technique, bool alpha, uint32_t flags)
  {
-     if (pass && observing()) {
+-    if (pass && observing()) {
++    bool worldColor=false, requiresSource=false;
++    const bool active=observing();
++    if (pass && (active || textures::handingOff() ||
++                 (textures::loadingScreen.load(std::memory_order_relaxed) && textures::loadingWorld()))) {
          const auto coverage = worldPass(*pass);
++        using Flag=RE::BSShaderProperty::EShaderPropertyFlag;
          if (coverage) {
 -            const auto* geometry = static_cast<const RE::NiAVObject*>(std::addressof(*pass->geometry));
 -            const auto key = adapter::combine(0,reinterpret_cast<uintptr_t>(geometry));
@@ -221,7 +227,15 @@ index 53365e7..5edf5d4 100644
 -                        return;
 -                    }
 -                }
-+            const auto outcome = classify(*pass,technique,alpha,flags,coverage);
++            const auto& data=pass->geometry->GetGeometryRuntimeData();
++            requiresSource=data.shaderProperty.get()!=pass->shaderProperty;
++            worldColor=(coverage & native::drawColor) && !data.skinInstance &&
++                pass->shader->shaderType.get()==RE::BSShader::Type::Lighting &&
++                !pass->shaderProperty->flags.any(Flag::kRefraction,Flag::kTempRefraction,Flag::kDecal,Flag::kDynamicDecal,
++                                                Flag::kMenuScreen,Flag::kCharacterLighting,Flag::kSkinned);
++        }
++        if (active && coverage) {
++            const auto outcome = classify(*pass,technique,alpha,flags,coverage,requiresSource);
 +            stats.add(outcome);
 +            if (outcome!=Outcome::Kept) {
 +                textures::observe(*pass);
@@ -229,10 +243,51 @@ index 53365e7..5edf5d4 100644
              }
          }
      }
-+    if (pass) textures::restore(*pass,alpha);
++    if (pass) textures::restore(*pass,alpha,worldColor,requiresSource);
      original(pass,technique,alpha,flags);
  }
  
+diff --git a/adapter/HostScale.h b/adapter/HostScale.h
+index 8b29c88..a756ce1 100644
+--- a/adapter/HostScale.h
++++ b/adapter/HostScale.h
+@@ -58,6 +58,7 @@ inline void applyScale(State* state)
+     const auto target = state->screenWidth && state->screenHeight && window && observing() &&
+         OSNative::OwnsPresentation(window) ? viewport.target() : Extent{};
+     draws::reduced.store(target.w!=0,std::memory_order_release);
++    if (target.w && !owned) textures::closeLoad();
+     if (!target.w) {
+         // Hand the original values back before computing the next menu jitter.
+         if (owned) {
+diff --git a/adapter/HostTimings.h b/adapter/HostTimings.h
+index ba736e8..c1dd821 100644
+--- a/adapter/HostTimings.h
++++ b/adapter/HostTimings.h
+@@ -144,9 +144,15 @@ inline HWND hostWindow{};
+ inline HRESULT submit(Chain* self, UINT interval, UINT flags)
+ {
+     static thread_local Timer::time_point deadline{};
++    const bool held=host::textures::handoffFrame.exchange(false,std::memory_order_acq_rel);
+     if (flags & ~UINT(DXGI_PRESENT_ALLOW_TEARING)) return forward(self,interval,flags);
+     const bool native = host::dormant() && OSNative::OwnsPresentation(hostWindow);
+-    if (!native && !OSNative::SupplyMenu(self,context,hostWindow)) {
++    // Admission checked the lease at draw time. If it expired mid-frame,
++    // resume normal presentation with the next fully restored image.
++    const bool menu=!native && !held && OSNative::SupplyMenu(self,context,hostWindow);
++    if (menu && host::textures::loadingScreen.load() && host::textures::loadingWorld())
++        host::textures::lastLoadingFlip.store(GetTickCount64(),std::memory_order_release);
++    if (!native && !held && !menu) {
+         deadline = {};
+         return forward(self,interval,flags);
+     }
+@@ -166,6 +172,7 @@ inline HRESULT submit(Chain* self, UINT interval, UINT flags)
+ inline HRESULT STDMETHODCALLTYPE present(Chain* self, UINT interval, UINT flags)
+ {
+     if (self!=chain || (flags & DXGI_PRESENT_TEST)) return forward(self,interval,flags);
++    host::textures::endFrame();
+     const bool active = GetTickCount64()<until.load(std::memory_order_acquire);
+     if (!active && !openSample && start==Timer::time_point{}) return submit(self,interval,flags);
+     const auto now = Timer::now();
 diff --git a/adapter/NativeCapture.h b/adapter/NativeCapture.h
 index 8ff3889..224ba5f 100644
 --- a/adapter/NativeCapture.h

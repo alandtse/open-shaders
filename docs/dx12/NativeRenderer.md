@@ -273,24 +273,51 @@ unconfirmed vegetation or particle draws keep their host paths.
 
 ### Host texture memory
 
-A named texture becomes eligible only once the upload slot's GPU fence
-has retired. During native gameplay the observer can then satisfy matching
-material requests with shared 1×1 white, flat-normal and black textures.
-It also retires large, file-backed 2D bindings from skipped lighting
-passes in bounded batches on the game thread. This covers diffuse, normal,
-glow, height, environment mask and additional LAND layer pairs. The
-observer preserves original names across material copies and requests
-the original assets again when a retained pass needs them. A retained
-depth pass can still request the original alpha mask.
+The native session installs its texture hooks at SKSE post-post-load.
+They stay passive until the shared 1×1 textures have been validated.
+The renderer prepares its pipelines and indexes TXST paths, archive
+members and loose DDS metadata on a background worker. The initial
+index advertises up to 65,536 world paths. A later successful decode can
+add a path missed during indexing. Virtual DDS payloads use one open
+stream from the size check through the read into DX12's CPU buffer.
 
-The first use may still allocate a full DX11 texture. Other material
-owners and engine caches can keep that allocation alive. Generated
-images, character-specific materials, render targets, cubemaps and
-unresolved assets stay outside the release path. Missing or invalid
-placeholder files disable substitution. The log reports skipped passes
-by class, current eligible DDS paths, redirected loads, released bindings
-and restorations. Event counts cover each reporting interval. A binding
-release counts a reference and does not measure freed VRAM.
+**First use.** Once DX12 is ready, an indexed material can take a shared
+white, flat-normal or black placeholder before Skyrim's texture loader
+creates or caches a full-size image. This applies during a focused world
+load and during native gameplay. Pre-load and new-game windows expire
+after 90 seconds. Successful load and loading-screen close start a
+three-second handoff window. Native ownership, failed loads and other
+menu entry close the window. The host can keep the last acknowledged
+loading image during a 180 ms handoff. A frame already using placeholders
+can finish after the deadline and is discarded before presentation resumes.
+
+The observer associates the original name with the durable material
+field. It also recognizes scoped texture-set results on the loader's
+stack. Direct requests must target the actual material field. The
+engine can still distinguish, copy and restore materials that share the
+same placeholder. The normal cache never receives an instruction to
+store a dummy under an original DDS name.
+
+**Existing textures.** Only a completed DX12 upload fence permits
+releasing an existing large file-backed DX11 binding. Skipped lighting
+passes supply candidates in bounded batches. This covers diffuse, normal,
+glow, height, environment mask and additional LAND layer pairs.
+
+**Fallback.** Missing, rejected, unsupported and unindexed requests retain
+the normal loader. Index entries describe availability and cannot ensure
+a DDS will decode. A decode or upload rejection blocks further early use
+until successful residency. Visible host draws restore the source by
+name. A bounded lookup reuses recovered textures through the current
+host frame. Concurrent misses can fall back to Skyrim's own cache without
+waiting on another worker. The next host Present drops those temporary
+references. Alpha masks, previews, actor
+materials, generated images, render targets, cubemaps and third-party
+loads can still require real DX11 textures. Other owners may retain
+existing cache entries. No global cache is flushed.
+
+The log counts redirects before upload, repeat requests avoided, direct
+requests intercepted, shared restores and rejections. These counts can
+overlap. Measure VRAM separately because other owners can keep a texture alive.
 
 ### Presentation fallback
 
@@ -310,6 +337,7 @@ private thread and resources until device removal or process exit.
 | Override | Effect |
 | --- | --- |
 | `SDX_HOST_DRAWS=1` | Keep the gameplay draw and Present paths while allowing viewport scaling. |
+| `SDX_HOST_EARLY_TEXTURES=0` | Require completed DX12 residency before redirecting host requests. |
 | `SDX_HOST_PLACEHOLDERS=0` | Keep original DX11 texture requests and material bindings. |
 | `SDX_LIGHT_HOST=0` | Keep the original gameplay viewport, draws and Present. |
 

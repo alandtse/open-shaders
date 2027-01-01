@@ -16,4 +16,8 @@ namespace OSNative
 	void StartViewer() noexcept;
 	void IndexMaterials() noexcept;
 	void RecordNativeTexture(const char* path) noexcept;
+	void IndexNativeTexture(const char* path, bool available) noexcept;
+	void EnableTextureLoading() noexcept;
+	[[nodiscard]] bool EarlyTextures() noexcept;
+	[[nodiscard]] bool AttachTextureHook(void** original, void* hook) noexcept;
 }

@@ -132,7 +132,8 @@ namespace OSNative
 
 	// Only the virtual file stream crosses this boundary. No NiTexture,
 	// immediate context or renderer locks are involved in DDS recovery.
-	bool ReadAsset(const char* path, void* dest, uint32_t* length) noexcept
+	bool ReadAsset(const char* path, void* context, uint32_t* length,
+		void* (*reserve)(void*, uint32_t) noexcept) noexcept
 	{
 		if (!path || !length || !RendererAvailable())
 			return false;
@@ -148,13 +149,13 @@ namespace OSNative
 			if (!input.good() || !input.stream)
 				return false;
 			const auto bytes = input.stream->totalSize;
-			if (bytes < 128 || bytes > 256u * 1024 * 1024)
+			if (bytes < 128 || bytes > 128u * 1024 * 1024)
 				return false;
-			if (!dest) {
-				*length = bytes;
+			*length = bytes;
+			if (!reserve)
 				return true;
-			}
-			return bytes == *length && input.read(static_cast<char*>(dest), bytes);
+			auto* dest = static_cast<char*>(reserve(context, bytes));
+			return dest && input.read(dest, bytes);
 		} catch (...) {
 			return false;
 		}

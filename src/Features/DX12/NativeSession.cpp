@@ -213,6 +213,11 @@ namespace OSNative
 		return true;
 	}
 
+	bool AttachTextureHook(void** original, void* hook) noexcept
+	{
+		return stl::detour_attach(original, hook) == NO_ERROR;
+	}
+
 	bool RendererAvailable() noexcept
 	{
 		return available.load(std::memory_order_acquire);
@@ -258,7 +263,9 @@ namespace OSNative
 					const RuntimeConfig config{
 						static_cast<std::uint32_t>(display ? std::clamp(mode.dmPelsWidth, 640UL, 7680UL) : 1280UL),
 						static_cast<std::uint32_t>(display ? std::clamp(mode.dmPelsHeight, 360UL, 4320UL) : 720UL),
-						generate ? 1u : 0u, settings.c_str(), root.c_str(), TextureAt, RecordNativeTexture, PluginAt, ReadAsset,
+						generate ? 1u : 0u, settings.c_str(), root.c_str(),
+						TextureAt, RecordNativeTexture, EarlyTextures() ? IndexNativeTexture : nullptr,
+						EnableTextureLoading, PluginAt, ReadAsset,
 						Presented, Retire
 					};
 					logger::info("[Native Renderer] Starting in-process DX12 worker on thread {}", GetCurrentThreadId());

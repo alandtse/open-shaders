@@ -1,8 +1,8 @@
 diff --git a/adapter/HostTextures.h b/adapter/HostTextures.h
-index 9e1363d..1bba288 100644
+index 9e1363d..46215a2 100644
 --- a/adapter/HostTextures.h
 +++ b/adapter/HostTextures.h
-@@ -1,149 +1,584 @@
+@@ -1,149 +1,923 @@
  // SPDX-License-Identifier: GPL-3.0-or-later
  // Additional permission for the Skyrim host is in HOST-PERMISSION.md.
  #pragma once
@@ -10,6 +10,8 @@ index 9e1363d..1bba288 100644
 +#include "NativeSession.h"
  #include <RE/Skyrim.h>
 +#include <RE/B/BSLightingShaderMaterial.h>
++#include <RE/B/BSLightingShaderProperty.h>
++#include <RE/N/NiStream.h>
 +#include <RE/B/BSLightingShaderMaterialEnvmap.h>
  #include <RE/B/BSLightingShaderMaterialGlowmap.h>
 +#include <RE/B/BSLightingShaderMaterialLandscape.h>
@@ -28,10 +30,11 @@ index 9e1363d..1bba288 100644
  #include <cstring>
 +#include <memory>
 +#include <mutex>
-+#include <set>
++#include <map>
 +#include <string_view>
 +#include <string>
 +#include <utility>
++#include <type_traits>
 +#include <functional>
 +#include <iterator>
 +#include <unordered_map>
@@ -51,11 +54,17 @@ index 9e1363d..1bba288 100644
 +using Set = RE::BSTextureSet;
 +using Slot = Set::Texture;
 +using Load = void (*)(const char*,bool,RE::NiPointer<RE::NiTexture>&,bool);
-+inline REL::Relocation<Load> request;
++inline Load request{};
++inline HWND hostWindow{};
++inline bool early{};
++inline std::atomic_bool ready{}, loadingScreen{};
++inline std::atomic<ULONGLONG> loadUntil{}, lastLoadingFlip{};
++inline std::atomic_bool handoffFrame{};
++inline std::atomic_uint32_t firstLoads{}, duplicates{}, directLoads{}, sharedRestores{}, failures{};
  inline std::atomic_bool enabled{};
 -inline std::atomic_uint32_t substitutions{};
 +inline std::atomic_uint32_t redirected{}, released{}, restored{};
-+inline thread_local Material* loading{};
++inline thread_local bool protectedModel{};
 +inline thread_local bool bypass{};
  
 -inline void initialize() noexcept
@@ -74,16 +83,25 @@ index 9e1363d..1bba288 100644
 +
 +// Only keep immutable names and opaque identity keys across frames. No
 +// alias owns a game material, a full-size texture or an SRV.
-+struct Alias {
++constexpr size_t maxPaths=131072, maxAliases=262144;
++struct Asset {
 +    const char* path{};
++    uint32_t generation{};
++    bool indexed{}, rejected{}, redirected{};
++    bool recovering[2]{};
++};
++struct Alias {
++    Asset* asset{};
 +    RE::NiSourceTexture* dummy{};
 +};
 +struct Registry {
 +    std::mutex gate;
-+    std::set<std::string,std::less<>> paths;
-+    std::set<std::string_view,std::less<>> resident;
++    std::map<std::string,Asset,std::less<>> paths;
 +    std::unordered_map<const Source*,Alias> aliases;
 +    Source pool[3];
++    struct Recovered { Asset* asset{}; bool height{}; Source texture; };
++    std::array<Recovered,512> replay{};
++    std::atomic_bool replayUsed{};
 +    std::atomic_uint32_t generation{1};
 +    std::atomic_uint32_t receiptCount{};
 +};
@@ -104,7 +122,8 @@ index 9e1363d..1bba288 100644
 +        size_t used=0;
 +        for (size_t i=0; i<size; ++i) {
 +            char c=original[i];
-+            if (static_cast<unsigned char>(c)<32 || c==':') return {};
++            if (static_cast<unsigned char>(c)<32 || c==':' || c=='?' || c=='*' ||
++                c=='<' || c=='>' || c=='"' || c=='|') return {};
 +            if (c=='/') c='\\';
 +            if (c=='\\' && used && bytes[used-1]=='\\') continue;
 +            bytes[used++]=c>='A' && c<='Z' ? char(c-'A'+'a') : c;
@@ -136,17 +155,79 @@ index 9e1363d..1bba288 100644
 +           !path.contains("mainmenu") && !path.contains("facegendata");
 +}
 +
-+// Called by the paired module after the upload fence completes.
-+inline void receipt(const char* path) noexcept
++// The file catalog outlives scene generations. Only an upload receipt
++// grants permission to replace a binding that already owns a real SRV.
++inline Asset* intern(Registry& store, std::string_view path)
++{
++    if (auto it=store.paths.find(path); it!=store.paths.end()) return &it->second;
++    if (store.paths.size()>=maxPaths) return nullptr;
++    auto it=store.paths.try_emplace(std::string(path)).first;
++    it->second.path=it->first.c_str();
++    return &it->second;
++}
++
++inline void candidate(const char* path, bool available) noexcept
  {
 -    wchar_t value[2]{};
 -    enabled = GetEnvironmentVariableW(L"SDX_HOST_PLACEHOLDERS",value,2)!=1 || value[0]!=L'0';
+-}
+-
+-// Keep file-backed material identities, scene snapshots and readbacks intact.
+-// Only the two inherited lighting slots are eligible, inside the world lease.
+-class Scope {
+-    struct Pair {
+-        Device owner;
+-        std::array<View,2> views;
+-
+-        bool prepare(ID3D11DeviceContext* context) noexcept
+-        {
+-            Device device;
+-            context->GetDevice(device.GetAddressOf());
+-            if (!device) return false;
+-            if (owner.Get()==device.Get()) return true;
+-            owner.Reset();
+-            views = {};
+-            D3D11_TEXTURE2D_DESC desc{};
+-            desc.Width = desc.Height = desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+-            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+-            desc.Usage = D3D11_USAGE_IMMUTABLE;
+-            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+-            constexpr uint32_t texels[]{0xffffffffu,0x00ff8080u};
+-            for (size_t i=0;i<views.size();++i) {
+-                D3D11_SUBRESOURCE_DATA data{&texels[i],sizeof(uint32_t),sizeof(uint32_t)};
+-                Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+-                if (FAILED(device->CreateTexture2D(&desc,&data,texture.GetAddressOf())) ||
+-                    FAILED(device->CreateShaderResourceView(texture.Get(),nullptr,views[i].GetAddressOf()))) return false;
+-                const auto* label = i==0 ? "NativeRenderer::DiffusePlaceholder" : "NativeRenderer::NormalPlaceholder";
+-                texture->SetPrivateData(WKPDID_D3DDebugObjectName,UINT(std::strlen(label)),label);
+-                views[i]->SetPrivateData(WKPDID_D3DDebugObjectName,UINT(std::strlen(label)),label);
++    if (!enabled.load(std::memory_order_acquire) || !early) return;
++    try {
++        Path key;
++        const auto name=key.normalize(path);
++        if (!world(name)) return;
++        auto& store=registry();
++        std::lock_guard lock(store.gate);
++        if (auto* asset=intern(store,name)) {
++            if (available) asset->indexed=true;
++            else if (asset->generation!=store.generation.load()) {
++                asset->rejected=true;
++                failures.fetch_add(1,std::memory_order_relaxed);
+             }
+-            owner = device;
+-            return true;
+         }
+-    };
++    } catch (...) {}
++}
++
++inline void receipt(const char* path) noexcept
++{
 +    if (!enabled.load(std::memory_order_acquire)) return;
 +    try {
 +        auto& store=registry();
 +        std::lock_guard lock(store.gate);
 +        if (!path || !*path) {
-+            store.resident.clear();
 +            store.generation.fetch_add(1,std::memory_order_release);
 +            store.receiptCount.store(0,std::memory_order_release);
 +            return;
@@ -154,30 +235,45 @@ index 9e1363d..1bba288 100644
 +        Path key;
 +        const auto name=key.normalize(path);
 +        if (!world(name)) return;
-+        auto found=store.paths.find(name);
-+        if (found==store.paths.end()) {
-+            if (store.paths.size()>=65536) return;
-+            found=store.paths.emplace(name).first;
++        if (auto* asset=intern(store,name)) {
++            asset->indexed=true;
++            asset->rejected=false;
++            const auto generation=store.generation.load();
++            if (std::exchange(asset->generation,generation)!=generation) ++store.receiptCount;
 +        }
-+        store.resident.insert(*found);
-+        store.receiptCount.store(uint32_t(store.resident.size()),std::memory_order_release);
 +    } catch (...) {}
- }
- 
--// Keep file-backed material identities, scene snapshots and readbacks intact.
--// Only the two inherited lighting slots are eligible, inside the world lease.
--class Scope {
--    struct Pair {
--        Device owner;
--        std::array<View,2> views;
++}
++
++inline void closeLoad(bool keepLoadingFlip=false) noexcept
++{
++    loadUntil.store(0,std::memory_order_release);
++    if (!keepLoadingFlip) lastLoadingFlip.store(0,std::memory_order_release);
++}
++inline void beginLoad() noexcept { loadUntil.store(GetTickCount64()+90000,std::memory_order_release); }
++inline void finishLoad() noexcept { loadUntil.store(GetTickCount64()+3000,std::memory_order_release); }
++
++inline bool loadingWorld() noexcept
++{
++    return ready.load(std::memory_order_acquire) && early && OSNative::RendererAvailable() &&
++           GetTickCount64()<loadUntil.load(std::memory_order_acquire) && hostWindow &&
++           GetForegroundWindow()==hostWindow;
++}
++
++// Only a confirmed loading-screen flip can cover the first world frames.
++inline bool handingOff() noexcept
++{
++    constexpr auto leaseMs=180ull;
++    const auto flip=lastLoadingFlip.load(std::memory_order_acquire);
++    return flip && GetTickCount64()-flip<=leaseMs && !loadingScreen.load() && loadingWorld();
++}
++
 +inline bool dummy(const RE::NiSourceTexture* source) noexcept
 +{
 +    if (!source || !enabled.load(std::memory_order_acquire)) return false;
 +    const auto& pool=registry().pool;
 +    return source==pool[0].get() || source==pool[1].get() || source==pool[2].get();
 +}
- 
--        bool prepare(ID3D11DeviceContext* context) noexcept
++
 +inline const char* originalName(const Source& source) noexcept
 +{
 +    if (!source) return nullptr;
@@ -186,7 +282,7 @@ index 9e1363d..1bba288 100644
 +    std::lock_guard lock(store.gate);
 +    const auto found=store.aliases.find(std::addressof(source));
 +    if (found==store.aliases.end() || found->second.dummy!=source.get()) return nullptr;
-+    return found->second.path;
++    return found->second.asset->path;
 +}
 +
 +template<class T>
@@ -203,12 +299,11 @@ index 9e1363d..1bba288 100644
 +    return std::hash<std::string_view>{}(std::string_view{name,strnlen_s(name,260)});
 +}
 +
++inline std::array<bool,static_cast<size_t>(Feature::kMultiTexLandLODBlend)+1> supported{};
 +inline bool eligible(Feature feature) noexcept
 +{
-+    return feature==Feature::kDefault || feature==Feature::kEnvironmentMap ||
-+           feature==Feature::kParallax || feature==Feature::kParallaxOcc ||
-+           feature==Feature::kGlowMap || feature==Feature::kMultilayerParallax ||
-+           feature==Feature::kMultiTexLandLODBlend;
++    const auto index=static_cast<size_t>(feature);
++    return index<supported.size() && supported[index];
 +}
 +
 +template<class Visit>
@@ -244,50 +339,48 @@ index 9e1363d..1bba288 100644
 +    }
 +}
 +
-+inline bool replace(Source& target, unsigned slot, std::string_view path) noexcept
++// Key aliases to the final field, even when SetTexture uses a temporary.
++inline bool route(Source& field, unsigned role, std::string_view path, bool first, Source& result) noexcept
 +{
++    if (!world(path)) return false;
 +    try {
 +        auto& store=registry();
-+        const auto& neutral=store.pool[kind(slot)];
-+        if (!neutral || path.empty() || target.get()==neutral.get()) return false;
-         {
--            Device device;
--            context->GetDevice(device.GetAddressOf());
--            if (!device) return false;
--            if (owner.Get()==device.Get()) return true;
--            owner.Reset();
--            views = {};
--            D3D11_TEXTURE2D_DESC desc{};
--            desc.Width = desc.Height = desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
--            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
--            desc.Usage = D3D11_USAGE_IMMUTABLE;
--            desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
--            constexpr uint32_t texels[]{0xffffffffu,0x00ff8080u};
--            for (size_t i=0;i<views.size();++i) {
--                D3D11_SUBRESOURCE_DATA data{&texels[i],sizeof(uint32_t),sizeof(uint32_t)};
--                Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
--                if (FAILED(device->CreateTexture2D(&desc,&data,texture.GetAddressOf())) ||
--                    FAILED(device->CreateShaderResourceView(texture.Get(),nullptr,views[i].GetAddressOf()))) return false;
--                const auto* label = i==0 ? "NativeRenderer::DiffusePlaceholder" : "NativeRenderer::NormalPlaceholder";
--                texture->SetPrivateData(WKPDID_D3DDebugObjectName,UINT(std::strlen(label)),label);
--                views[i]->SetPrivateData(WKPDID_D3DDebugObjectName,UINT(std::strlen(label)),label);
--            }
--            owner = device;
--            return true;
-+            std::unique_lock lock(store.gate,std::try_to_lock);
-+            if (!lock) return false;
-+            const auto found=store.resident.find(path);
-+            if (found==store.resident.end()) return false;
-+            const auto key=std::addressof(target);
-+            if (store.aliases.size()>=65536 && !store.aliases.contains(key)) return false;
-+            store.aliases[key]={found->data(),neutral.get()};
-         }
--    };
-+        // Never hold the registry lock while releasing a real NiTexture.
-+        Source prior=std::move(target);
-+        target=neutral;
++        const auto& neutral=store.pool[kind(role)];
++        if (!neutral) return false;
++        std::unique_lock lock(store.gate,std::defer_lock);
++        if (first) lock.lock();
++        else if (!lock.try_lock()) return false;
++        const auto it=store.paths.find(path);
++        if (it==store.paths.end()) return false;
++        auto& asset=it->second;
++        const bool uploaded=asset.generation==store.generation.load();
++        if (!uploaded && (!first || !early || !asset.indexed || asset.rejected)) return false;
++        const auto key=std::addressof(field);
++        if (store.aliases.size()>=maxAliases && !store.aliases.contains(key)) return false;
++        store.aliases[key]={&asset,neutral.get()};
++        if (first) {
++            if (!uploaded) ++firstLoads;
++            if (std::exchange(asset.redirected,true)) ++duplicates;
++            ++redirected;
++        }
++        result=neutral;
 +        return true;
 +    } catch (...) { return false; }
++}
++
++inline bool replace(Source& target, unsigned role, std::string_view path) noexcept
++{
++    Source neutral;
++    if (!route(target,role,path,false,neutral)) return false;
++    target=std::move(neutral);
++    return true;
++}
++
++inline void forget(const Source& field)
++{
++    auto& store=registry();
++    std::lock_guard lock(store.gate);
++    store.aliases.erase(std::addressof(field));
 +}
 +
 +struct Reentry {
@@ -295,7 +388,8 @@ index 9e1363d..1bba288 100644
 +    Reentry() { bypass=true; }
 +    ~Reentry() { bypass=previous; }
 +};
-+
+ 
+-    static bool matches(RE::NiTexture* map, ID3D11ShaderResourceView* bound) noexcept
 +inline Source load(const char* path, bool demand, bool height=false)
 +{
 +    Reentry guard;
@@ -323,15 +417,18 @@ index 9e1363d..1bba288 100644
 +    texture->GetDesc(&desc);
 +    return desc.Width==1 && desc.Height==1 && desc.ArraySize==1 && desc.MipLevels==1;
 +}
- 
--    static bool matches(RE::NiTexture* map, ID3D11ShaderResourceView* bound) noexcept
-+// Scope substitutions to the actual durable material field. A temporary
-+// request, an override set and a call made by another client all pass through.
-+template<class T>
-+struct OnLoad {
-+    using Fn = void (*)(Material*,uint64_t,Set*);
-+    inline static REL::Relocation<Fn> original;
-+    static void thunk(Material* mat, uint64_t arg, Set* set)
++
++struct Context {
++    Material* material{};
++    Set* set{};
++    uint32_t staged{};
++    RE::BSLightingShaderProperty* owner{};
++};
++inline thread_local Context loading{};
++
++struct LoadScope {
++    Context previous=loading;
++    LoadScope(Material* mat, Set* set, RE::BSLightingShaderProperty* owner=nullptr)
      {
 -        if (!bound || !map) return false;
 -        auto* source = netimmerse_cast<RE::NiSourceTexture*>(map);
@@ -352,48 +449,17 @@ index 9e1363d..1bba288 100644
 -        return desc.Width>1 && desc.Height>1 && desc.ArraySize==1 && desc.SampleDesc.Count==1 &&
 -               !desc.CPUAccessFlags && !desc.MiscFlags && desc.BindFlags==D3D11_BIND_SHADER_RESOURCE &&
 -               (desc.Usage==D3D11_USAGE_DEFAULT || desc.Usage==D3D11_USAGE_IMMUTABLE);
-+        struct Restore { Material* previous; ~Restore() { loading=previous; } } restore{loading};
-+        loading=mat;
-+        original(mat,arg,set);
-     }
-+};
- 
+-    }
+-
 -    CRITICAL_SECTION* gate_{};
 -    ID3D11DeviceContext* context_{};
 -    std::array<View,2> original_;
 -    std::array<ID3D11ShaderResourceView*,2> installed_{};
-+template<class T>
-+struct Bind {
-+    using Fn = void (*)(Set*,Slot,Source&);
-+    inline static REL::Relocation<Fn> original;
-+    static void thunk(Set* set, Slot slot, Source& out)
-+    {
-+        auto* mat=loading;
-+        if (mat && set && !out && !bypass && enabled.load(std::memory_order_acquire) && dormant() &&
-+            mat->textureSet.get()==set && mat->diffuseRenderTargetSourceIndex<0 && eligible(mat->GetFeature())) {
-+            bool bound=false;
-+            bindings(*mat,[&](unsigned role, Source& field) {
-+                if (role>=landBegin || role!=uint32_t(slot) || std::addressof(field)!=std::addressof(out)) return;
-+                Path key;
-+                if (replace(out,role,key.normalize(set->GetTexturePath(slot)))) bound=true;
-+            });
-+            if (bound) {
-+                redirected.fetch_add(1,std::memory_order_relaxed);
-+                return;
-+            }
-+        }
-+        original(set,slot,out);
-+    }
-+};
- 
+-
 -    void bind(ID3D11DeviceContext* ctx, const RE::BSLightingShaderMaterialBase& lit) noexcept
-+// The engine clones materials during runtime swaps. Keep the name with each
-+// copied field even when the source has already released its texture set.
-+template<class T>
-+struct Copy {
-+    using Fn = void (*)(Material*,RE::BSShaderMaterial*);
-+    inline static REL::Relocation<Fn> original;
-+    static void thunk(Material* dest, RE::BSShaderMaterial* src)
++        loading={mat,set,0,owner};
++    }
++    ~LoadScope()
      {
 -        if (!ctx || ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
 -        ID3D11ShaderResourceView* bound[2]{};
@@ -409,6 +475,183 @@ index 9e1363d..1bba288 100644
 -        if (normal) installed_[1]=bound[1]=placeholders.views[1].Get();
 -        ctx->PSSetShaderResources(0,2,bound);
 -        substitutions.fetch_add(unsigned(diffuse)+unsigned(normal),std::memory_order_relaxed);
+-    }
+-
+-public:
+-    Scope(const Scope&) = delete;
+-    Scope& operator=(const Scope&) = delete;
+-
+-    explicit Scope(const RE::BSRenderPass& pass) noexcept
++        const auto done=std::exchange(loading,previous);
++        if (!done.staged || (done.owner && done.owner->material!=done.material)) return;
++        bindings(*done.material,[&](unsigned role,Source& field) {
++            if ((done.staged&(1u<<role)) && !dummy(field.get())) forget(field);
++        });
++    }
++};
++
++inline bool accepts(const Material* mat) noexcept
++{
++    return mat && !protectedModel && !bypass && enabled.load(std::memory_order_acquire) &&
++           (!loading.owner || loading.owner->material==mat) && mat->diffuseRenderTargetSourceIndex<0 &&
++           (dormant() || loadingWorld());
++}
++
++template<class T>
++struct OnLoad {
++    using Fn = void (*)(Material*,uint64_t,Set*);
++    inline static REL::Relocation<Fn> original;
++    static void thunk(Material* mat, uint64_t arg, Set* set)
+     {
+-        if (!enabled.load(std::memory_order_relaxed) || !pass.shaderProperty) return;
+-        auto* material=pass.shaderProperty->material;
+-        if (!material || material->GetType()!=RE::BSShaderMaterial::Type::kLighting) return;
+-        const auto& lit = *static_cast<const RE::BSLightingShaderMaterialBase*>(material);
+-        if (!lit.diffuseTexture && !lit.normalTexture) return;
+-        auto* host = RE::BSGraphics::Renderer::GetSingleton();
+-        if (!host) return;
+-        static_assert(sizeof(REX::W32::CRITICAL_SECTION)==sizeof(CRITICAL_SECTION));
+-        auto* lock = reinterpret_cast<CRITICAL_SECTION*>(std::addressof(host->GetLock()));
+-        if (!TryEnterCriticalSection(lock)) return;
+-        bind(reinterpret_cast<ID3D11DeviceContext*>(host->GetRuntimeData().context),lit);
+-        if (context_) gate_=lock;
+-        else LeaveCriticalSection(lock);
+-    }
+-
+-    ~Scope()
++        LoadScope scope(mat,set ? set : mat ? mat->textureSet.get() : nullptr);
++        original(mat,arg,set);
++    }
++};
++
++inline bool localResult(const Source& out) noexcept
++{
++    ULONG_PTR low{},high{};
++    GetCurrentThreadStackLimits(&low,&high);
++    const auto address=reinterpret_cast<ULONG_PTR>(std::addressof(out));
++    return address>=low && address<high && high-address>=sizeof(out);
++}
++
++template<class T>
++struct Bind {
++    using Fn = void (*)(Set*,Slot,Source&);
++    inline static REL::Relocation<Fn> original;
++    static void thunk(Set* set, Slot slot, Source& out)
+     {
+-        // A draw or another plugin may have rebound one of these slots.
+-        // Only unwind bindings that still point at our own placeholders.
+-        if (context_) {
+-            ID3D11ShaderResourceView* current[2]{};
+-            context_->PSGetShaderResources(0,2,current);
+-            for (UINT i=0;i<2;++i) {
+-                if (installed_[i] && current[i]==installed_[i])
+-                    context_->PSSetShaderResources(i,1,original_[i].GetAddressOf());
+-                View bound;
+-                bound.Attach(current[i]);
++        auto* mat=loading.material;
++        if (set && accepts(mat) && (!out || dummy(out.get())) && eligible(mat->GetFeature()) &&
++            (loading.set==set || mat->textureSet.get()==set)) {
++            Source neutral;
++            bindings(*mat,[&](unsigned role,Source& field) {
++                if (role>=landBegin || role!=uint32_t(slot) || (field && !dummy(field.get()))) return;
++                const bool temporary=std::addressof(field)!=std::addressof(out);
++                if (temporary && (!early || field || out || !localResult(out) ||
++                    set!=loading.set || (loading.staged&(1u<<role)))) return;
++                Path key;
++                if (route(field,role,key.normalize(set->GetTexturePath(slot)),true,neutral) && temporary)
++                    loading.staged|=1u<<role;
++            });
++            if (neutral) {
++                out=std::move(neutral);
++                return;
++            }
++        }
++        original(set,slot,out);
++    }
++};
++
++// Direct requests bypass SetTexture. Require the exact output field to
++// avoid returning a placeholder to an engine cache or another plugin.
++inline void textureRequest(const char* path, bool demand, RE::NiPointer<RE::NiTexture>& out, bool height)
++{
++    auto* mat=loading.material;
++    if (path && accepts(mat) && eligible(mat->GetFeature())) {
++        bool routed=false;
++        bindings(*mat,[&](unsigned role,Source& field) {
++            if (static_cast<const void*>(std::addressof(field))!=static_cast<const void*>(std::addressof(out))) return;
++            if ((height && role!=4) || (field && !dummy(field.get()))) return;
++            Path key;
++            Source neutral;
++            if (route(field,role,key.normalize(path),true,neutral)) {
++                field=std::move(neutral);
++                routed=true;
+             }
++        });
++        if (routed) {
++            ++directLoads;
++            return;
++        }
++    }
++    request(path,demand,out,height);
++}
++
++using PropertyLoad = void (*)(RE::BSLightingShaderProperty*,void*);
++inline PropertyLoad propertyLoad{};
++inline void loadProperty(RE::BSLightingShaderProperty* property, void* arg)
++{
++    if (!enabled.load(std::memory_order_acquire) || bypass || !property) {
++        propertyLoad(property,arg);
++        return;
++    }
++    using Flag=RE::BSShaderProperty::EShaderPropertyFlag;
++    auto* base=property->material;
++    auto* mat=base && base->GetType()==RE::BSShaderMaterial::Type::kLighting ?
++        static_cast<Material*>(base) : nullptr;
++    const auto prior=protectedModel;
++    protectedModel=prior || property->flags.any(Flag::kFace,Flag::kFaceGenRGBTint,Flag::kCharacterLighting,
++        Flag::kHairTint,Flag::kSkinned,Flag::kRefraction,Flag::kTempRefraction,Flag::kDecal,Flag::kDynamicDecal);
++    struct Restore { bool prior; ~Restore() { protectedModel=prior; } } restore{prior};
++    LoadScope scope(mat,mat ? mat->textureSet.get() : nullptr,property);
++    propertyLoad(property,arg);
++}
++
++inline bool previewModel(const char* path) noexcept
++{
++    char bytes[MAX_PATH]{};
++    const auto n=strnlen_s(path,sizeof(bytes));
++    if (n==sizeof(bytes)) return true;
++    for (size_t i=0;i<n;++i) {
++        const char ch=path[i];
++        bytes[i]=ch>='A' && ch<='Z' ? char(ch-'A'+'a') : ch=='/' ? '\\' : ch;
++    }
++    const std::string_view model{bytes,n};
++    for (auto part : {"interface\\","menus\\","inventoryart\\","bookart\\","loadscreen",
++                      "mainmenu","mapmenu","worldmap","actors\\","armor\\","weapons\\"})
++        if (model.contains(part)) return true;
++    return false;
++}
++
++template<unsigned Index>
++struct Model {
++    using Fn = void (*)(RE::BSLightingShaderProperty*,RE::NiStream&);
++    inline static REL::Relocation<Fn> original;
++    static void thunk(RE::BSLightingShaderProperty* property, RE::NiStream& stream)
++    {
++        struct Restore { bool value; ~Restore() { protectedModel=value; } } restore{protectedModel};
++        protectedModel=protectedModel || previewModel(stream.inputFilePath);
++        LoadScope scope(nullptr,nullptr);
++        original(property,stream);
++    }
++};
++
++// The engine clones materials during runtime swaps. Keep the name with each
++// copied field even when the source has already released its texture set.
++template<class T>
++struct Copy {
++    using Fn = void (*)(Material*,RE::BSShaderMaterial*);
++    inline static REL::Relocation<Fn> original;
++    static void thunk(Material* dest, RE::BSShaderMaterial* src)
++    {
 +        original(dest,src);
 +        if (!enabled.load(std::memory_order_acquire) || !src || !dest || dest==src ||
 +            src->GetType()!=RE::BSShaderMaterial::Type::kLighting || !eligible(dest->GetFeature())) return;
@@ -424,47 +667,80 @@ index 9e1363d..1bba288 100644
 +                    if (it==store.aliases.end() || it->second.dummy!=field.get()) return;
 +                    const auto copy=it->second;
 +                    const auto key=std::addressof(field);
-+                    if (store.aliases.size()<65536 || store.aliases.contains(key)) store.aliases[key]=copy;
++                    if (store.aliases.size()<maxAliases || store.aliases.contains(key)) store.aliases[key]=copy;
 +                });
 +            });
 +        } catch (...) {}
-     }
++    }
 +};
- 
--public:
--    Scope(const Scope&) = delete;
--    Scope& operator=(const Scope&) = delete;
++
++// A shared dummy must not cause two distinct materials to intern as one.
++template<class T>
++struct Compare {
++    using Fn = bool (*)(Material*,RE::BSShaderMaterial*);
++    inline static REL::Relocation<Fn> original;
++    static bool thunk(Material* left, RE::BSShaderMaterial* right)
++    {
++        if (!original(left,right)) return false;
++        if (left==right || !enabled.load(std::memory_order_acquire) || !left || !right ||
++            !eligible(left->GetFeature())) return true;
++        if (right->GetType()!=RE::BSShaderMaterial::Type::kLighting || left->GetFeature()!=right->GetFeature())
++            return false;
++        auto& other=*static_cast<Material*>(right);
++        bool same=true;
++        bindings(*left,[&](unsigned role,Source& field) {
++            if (!dummy(field.get())) return;
++            const auto* name=originalName(field);
++            bindings(other,[&](unsigned slot,Source& peer) {
++                if (slot==role && (!name || name!=originalName(peer))) same=false;
++            });
++        });
++        return same;
++    }
++};
++
++template<class T>
++struct Clear {
++    using Fn = void (*)(Material*);
++    inline static REL::Relocation<Fn> original;
++    static void thunk(Material* mat)
++    {
++        if (mat && enabled.load(std::memory_order_acquire) && eligible(mat->GetFeature()))
++            bindings(*mat,[](unsigned,Source& source) { if (dummy(source.get())) forget(source); });
++        original(mat);
++    }
++};
++
 +template<class Hook, class Table>
-+void attach(Table table, size_t index)
++bool attach(Table table, size_t index)
 +{
 +    const auto text=REL::Module::get().segment(REL::Segment::textx);
 +    REL::Relocation<uintptr_t> vtable{table};
 +    const auto existing=reinterpret_cast<const uintptr_t*>(vtable.address())[index];
-+    if (existing<text.address() || existing-text.address()>=text.size()) return;
++    if (existing<text.address() || existing-text.address()>=text.size()) return false;
 +    Hook::original=existing;
 +    vtable.write_vfunc(index,Hook::thunk);
++    return true;
 +}
- 
--    explicit Scope(const RE::BSRenderPass& pass) noexcept
--    {
--        if (!enabled.load(std::memory_order_relaxed) || !pass.shaderProperty) return;
--        auto* material=pass.shaderProperty->material;
--        if (!material || material->GetType()!=RE::BSShaderMaterial::Type::kLighting) return;
--        const auto& lit = *static_cast<const RE::BSLightingShaderMaterialBase*>(material);
--        if (!lit.diffuseTexture && !lit.normalTexture) return;
--        auto* host = RE::BSGraphics::Renderer::GetSingleton();
--        if (!host) return;
--        static_assert(sizeof(REX::W32::CRITICAL_SECTION)==sizeof(CRITICAL_SECTION));
--        auto* lock = reinterpret_cast<CRITICAL_SECTION*>(std::addressof(host->GetLock()));
--        if (!TryEnterCriticalSection(lock)) return;
--        bind(reinterpret_cast<ID3D11DeviceContext*>(host->GetRuntimeData().context),lit);
--        if (context_) gate_=lock;
--        else LeaveCriticalSection(lock);
++
 +template<class T>
 +void attachMaterial()
 +{
-+    attach<Copy<T>>(T::VTABLE[0],0x02);
-+    attach<OnLoad<T>>(T::VTABLE[0],0x08);
++    const auto table=T::VTABLE[0];
++    const bool active=attach<Copy<T>>(table,0x02) && attach<Compare<T>>(table,0x03) &&
++                      attach<Clear<T>>(table,0x09) && attach<OnLoad<T>>(table,0x08);
++    if constexpr (!std::is_same_v<T,Material>) supported[size_t(T::FEATURE)]=active;
++}
++
++template<class Fn>
++bool intercept(Fn& original, uintptr_t address, Fn replacement)
++{
++    original=reinterpret_cast<Fn>(address);
++    const auto code=REL::Module::get().segment(REL::Segment::textx);
++    if (address<code.address() || address-code.address()+2>code.size()) return false;
++    const auto* entry=reinterpret_cast<const uint8_t*>(address);
++    if (*entry==0xE9 || (entry[0]==0xFF && entry[1]==0x25)) return false;
++    return OSNative::AttachTextureHook(reinterpret_cast<void**>(&original),reinterpret_cast<void*>(replacement));
 +}
 +
 +struct Pending;
@@ -477,22 +753,21 @@ index 9e1363d..1bba288 100644
 +        return GetEnvironmentVariableW(name,flag,2)==1 && flag[0]==L'0';
 +    };
 +    requested=!disabled(L"SDX_HOST_PLACEHOLDERS") && !disabled(L"SDX_LIGHT_HOST");
++    early=requested && !disabled(L"SDX_HOST_EARLY_TEXTURES");
 +}
 +
-+inline void start()
++// Install once while the plugin loader is still serialized. All routes
++// remain passive until data load validates the three shared textures.
++inline void prepare()
 +{
-+    if (!requested || enabled.load()) return;
-+    (void)pending();
-+    request=REL::RelocationID(98986,105640).address();
-+    auto& store=registry();
-+    for (size_t i=0; i<std::size(assets); ++i) {
-+        auto texture=load(assets[i],true);
-+        if (!validPlaceholder(texture,assets[i])) {
-+            SKSE::log::warn("Native texture placeholders unavailable. Keeping real host assets.");
-+            return;
-+        }
-+        store.pool[i]=std::move(texture);
-     }
++    if (!requested || request) return;
++    const auto address=REL::RelocationID(98986,105640).address();
++    request=reinterpret_cast<Load>(address);
++    const auto property=RE::BSLightingShaderProperty::VTABLE[0];
++    const bool protectedLoads=early && attach<Model<0x18>>(property,0x18) && attach<Model<0x19>>(property,0x19);
++    early=early && protectedLoads &&
++          intercept(propertyLoad,REL::RelocationID(99865,106510).address(),loadProperty);
++    const bool direct=early && intercept(request,address,textureRequest);
 +    attachMaterial<Material>();
 +    attachMaterial<RE::BSLightingShaderMaterial>();
 +    attachMaterial<RE::BSLightingShaderMaterialEnvmap>();
@@ -503,10 +778,27 @@ index 9e1363d..1bba288 100644
 +    attachMaterial<RE::BSLightingShaderMaterialLandscape>();
 +    attach<Bind<RE::BSShaderTextureSet>>(RE::BSShaderTextureSet::VTABLE[0],0x26);
 +    attach<Bind<RE::BGSTextureSet>>(RE::BGSTextureSet::VTABLE[1],0x26);
++    SKSE::log::info("[Native Renderer] Early material routing={} direct requests={}",early,direct);
++}
++
++inline void start(HWND host)
++{
++    if (!request || !host || enabled.load()) return;
++    (void)pending();
++    hostWindow=host;
++    auto& store=registry();
++    for (size_t i=0; i<std::size(assets); ++i) {
++        auto texture=load(assets[i],true);
++        if (!validPlaceholder(texture,assets[i])) {
++            SKSE::log::warn("Native texture placeholders unavailable. Keeping real host assets.");
++            return;
+         }
+-        if (gate_) LeaveCriticalSection(gate_);
++        store.pool[i]=std::move(texture);
+     }
 +    enabled.store(true,std::memory_order_release);
 +}
- 
--    ~Scope()
++
 +// Render workers only retain a bounded set of live properties. Release
 +// material references on the serialized SKSE capture task.
 +struct Pending {
@@ -520,7 +812,7 @@ index 9e1363d..1bba288 100644
 +    std::array<Item,128> items{};
 +    size_t count{};
 +    std::atomic_uint32_t frame{};
-+};
+ };
 +inline Pending& pending()
 +{
 +    static auto* value=new Pending;
@@ -608,17 +900,7 @@ index 9e1363d..1bba288 100644
 +    queue.frame.fetch_add(1,std::memory_order_relaxed);
 +    decltype(queue.items) items{};
 +    size_t count{};
-     {
--        // A draw or another plugin may have rebound one of these slots.
--        // Only unwind bindings that still point at our own placeholders.
--        if (context_) {
--            ID3D11ShaderResourceView* current[2]{};
--            context_->PSGetShaderResources(0,2,current);
--            for (UINT i=0;i<2;++i) {
--                if (installed_[i] && current[i]==installed_[i])
--                    context_->PSSetShaderResources(i,1,original_[i].GetAddressOf());
--                View bound;
--                bound.Attach(current[i]);
++    {
 +        std::scoped_lock lock(queue.gate);
 +        count=std::exchange(queue.count,0);
 +        for (size_t i=0;i<count;++i) items[i]=std::move(queue.items[i]);
@@ -647,44 +929,106 @@ index 9e1363d..1bba288 100644
 +            if (set && role<landBegin) {
 +                const auto name=authored.normalize(set->GetTexturePath(Slot(role)));
 +                if (!name.empty() && name!=path) return;
-             }
--        }
--        if (gate_) LeaveCriticalSection(gate_);
++            }
 +            if (fileTexture(texture) && replace(texture,role,path)) ++dropped;
 +        });
 +        if (GetTickCount64()!=start) break;
-     }
--};
++    }
 +    released.fetch_add(dropped,std::memory_order_relaxed);
++}
++
++// Share the result only until this host frame ends. The game owns every
++// surviving reference, including its ordinary texture-cache policy.
++inline void endFrame() noexcept
++{
++    if (!enabled.load(std::memory_order_acquire)) return;
++    auto& store=registry();
++    if (!store.replayUsed.exchange(false)) return;
++    decltype(store.replay) dropped{};
++    std::lock_guard lock(store.gate);
++    dropped.swap(store.replay);
++}
++
++inline Source recover(const char* name, bool height)
++{
++    auto& store=registry();
++    Asset* asset=nullptr;
++    size_t index{};
++    {
++        Path key;
++        std::lock_guard lock(store.gate);
++        auto it=store.paths.find(key.normalize(name));
++        if (it!=store.paths.end()) {
++            asset=&it->second;
++            index=((reinterpret_cast<uintptr_t>(asset)>>4)^size_t(height))%store.replay.size();
++            const auto& prior=store.replay[index];
++            if (prior.asset==asset && prior.height==height && prior.texture) {
++                ++sharedRestores;
++                return prior.texture;
++            }
++            // A concurrent fallback draw cannot wait for another engine
++            // worker. The original loader owns the race until publication.
++            if (std::exchange(asset->recovering[height],true)) asset=nullptr;
++        }
++    }
++    if (!asset) return load(name,false,height);
++    Source result;
++    try { result=load(asset->path,false,height); }
++    catch (...) {}
++    Source prior;
++    {
++        std::lock_guard lock(store.gate);
++        asset->recovering[height]=false;
++        if (result && !dummy(result.get())) {
++            auto& slot=store.replay[index];
++            prior=std::move(slot.texture);
++            slot={asset,height,result};
++            store.replayUsed.store(true,std::memory_order_release);
++        }
++    }
++    return result;
++}
++
++inline bool keepDeferred(const Source& field)
++{
++    auto& store=registry();
++    std::lock_guard lock(store.gate);
++    const auto it=store.aliases.find(std::addressof(field));
++    return it!=store.aliases.end() && it->second.dummy==field.get() && !it->second.asset->rejected;
 +}
 +
 +// Resolve from the original name even after interning has released a TXST.
 +// No engine load runs under the registry lock or on the DX12 thread.
-+inline void restore(const RE::BSRenderPass& pass, bool alpha) noexcept
++inline void restore(const RE::BSRenderPass& pass, bool alpha, bool worldColor, bool requiresSource) noexcept
 +{
 +    if (!enabled.load(std::memory_order_acquire) || bypass || !pass.shaderProperty) return;
 +    auto* mat=lighting(pass);
 +    if (!mat || mat->textureSetLock) return;
-+    // A depth-only utility pass needs at most the alpha mask. All other
-+    // retained passes, including unconfirmed lighting and menu passes,
-+    // should see the original material even during native presentation.
-+    const bool depthOnly=dormant() && pass.shader && pass.shader->shaderType.get()==RE::BSShader::Type::Utility;
++    const bool native=dormant();
++    const bool handoff=worldColor && !native && handingOff();
++    const bool covered=!requiresSource && worldColor && early && (native || handoff ||
++        (loadingScreen.load(std::memory_order_acquire) && loadingWorld()));
++    const bool depthOnly=!requiresSource && (native || loadingWorld()) && pass.shader &&
++                         pass.shader->shaderType.get()==RE::BSShader::Type::Utility;
 +    if (depthOnly && !alpha && (!pass.geometry || !pass.geometry->GetGeometryRuntimeData().alphaProperty)) return;
-+    if (!depthOnly) lastUse(mat).store(pending().frame.load(std::memory_order_relaxed),std::memory_order_relaxed);
++    if (!depthOnly && !covered) lastUse(mat).store(pending().frame.load(std::memory_order_relaxed),std::memory_order_relaxed);
 +    try {
 +        bindings(*mat,[&](unsigned role,Source& target) {
 +            if ((depthOnly && role) || !dummy(target.get())) return;
++            if (covered && (role || (!alpha && pass.geometry &&
++                !pass.geometry->GetGeometryRuntimeData().alphaProperty)) && keepDeferred(target)) {
++                if (handoff) handoffFrame.store(true,std::memory_order_release);
++                return;
++            }
 +            const auto* name=originalName(target);
 +            const auto set=mat->GetTextureSet();
 +            if (!name && set && role<landBegin) name=set->GetTexturePath(Slot(role));
 +            if (!name || !*name) return;
-+            auto texture=load(name,false,role==4);
++            auto texture=recover(name,role==4);
 +            if (texture && !dummy(texture.get()) && pass.shaderProperty->material==mat &&
 +                dummy(target.get()) && !mat->textureSetLock) {
 +                target=std::move(texture);
-+                auto& store=registry();
-+                std::lock_guard lock(store.gate);
-+                store.aliases.erase(std::addressof(target));
++                forget(target);
 +                restored.fetch_add(1,std::memory_order_relaxed);
 +            }
 +        });
@@ -696,6 +1040,9 @@ index 9e1363d..1bba288 100644
 +    const auto paths=enabled.load() ? registry().receiptCount.load() : 0;
 +    SKSE::log::info("[Native Renderer] DX12 resident DDS={} host loads redirected={} bindings released={} restored={}",
 +                    paths,redirected.exchange(0),released.exchange(0),restored.exchange(0));
++    SKSE::log::info("[Native Renderer] Before upload={} repeat requests avoided={} direct={} shared restores={} rejected={}",
++                    firstLoads.exchange(0),duplicates.exchange(0),directLoads.exchange(0),
++                    sharedRestores.exchange(0),failures.exchange(0));
 +}
  } // namespace sdx::host::textures
 diff --git a/adapter/NativeEffects.h b/adapter/NativeEffects.h
@@ -803,18 +1150,55 @@ index 4f185ea..1e466ff 100644
          key = combine(key, reinterpret_cast<uintptr_t>(skin));
          return true;
 diff --git a/adapter/Observer.cpp b/adapter/Observer.cpp
-index 1c7779a..db591df 100644
+index 1c7779a..a86fbae 100644
 --- a/adapter/Observer.cpp
 +++ b/adapter/Observer.cpp
-@@ -46,6 +46,7 @@ void revokeGameplay() noexcept
+@@ -42,10 +42,12 @@ std::atomic<std::uint64_t> phaseEpoch{};
+ std::atomic<std::uint64_t> appearanceEpoch{};
+ #endif
+ 
+-void revokeGameplay() noexcept
++void revokeGameplay(bool keepLoadingFlip=false) noexcept
  {
      ++phaseEpoch;
      sdx::host::allow(false);
++    sdx::host::textures::closeLoad(keepLoadingFlip);
 +    sdx::host::textures::discard();
  }
  
  bool gameLoaded() noexcept
-@@ -778,6 +779,7 @@ void pumpNative()
+@@ -53,9 +55,9 @@ bool gameLoaded() noexcept
+     return session.load() == PlayState::Gameplay;
+ }
+ 
+-void changeSession(PlayState state) noexcept
++void changeSession(PlayState state, bool keepLoadingFlip=false) noexcept
+ {
+-    revokeGameplay();
++    revokeGameplay(keepLoadingFlip);
+     session.store(state);
+     // A successful load still needs an attached player cell and a UI check.
+     gameplay.publish(state == PlayState::Gameplay ? PlayState::Unknown : state);
+@@ -196,10 +198,17 @@ public:
+         if (event && !event->opening && event->menuName == RE::RaceSexMenu::MENU_NAME)
+             ++appearanceEpoch;
+ #endif
++        const bool loading=event && event->menuName==RE::LoadingMenu::MENU_NAME;
++        if (loading) {
++            sdx::host::textures::loadingScreen.store(event->opening,std::memory_order_release);
++            if (!event->opening && gameLoaded()) sdx::host::textures::finishLoad();
++        }
+         if (event && event->opening && event->menuName != RE::HUDMenu::MENU_NAME &&
+             event->menuName != RE::CursorMenu::MENU_NAME && event->menuName != RE::FaderMenu::MENU_NAME) {
+             revokeGameplay();
+-            gameplay.publish(event->menuName == RE::LoadingMenu::MENU_NAME ? PlayState::Loading : PlayState::Menu);
++            if (loading && (gameLoaded() || session.load()==PlayState::Loading))
++                sdx::host::textures::beginLoad();
++            gameplay.publish(loading ? PlayState::Loading : PlayState::Menu);
+         }
+         return RE::BSEventNotifyControl::kContinue;
+     }
+@@ -778,6 +787,7 @@ void pumpNative()
                          nativeScene.budget.begin(nativePublisher.collect(nativeScene.batch,successes,failures));
                          faceDelivery.begin(nativeScene,appearanceEpoch.load());
                          const auto captureStart = Clock::now();
@@ -822,7 +1206,7 @@ index 1c7779a..db591df 100644
                          nativeScene.update(*player, *cell, ticket, trace ? captureStage : nullptr);
                          recordCapture(captureStart);
                          timing.captured();
-@@ -804,6 +806,10 @@ void pumpNative()
+@@ -804,6 +814,10 @@ void pumpNative()
                          if (trace || frame.capturedMs>=nextCoverage) {
                              constexpr uint64_t logIntervalMs = 5000;
                              nextCoverage = frame.capturedMs+logIntervalMs;
@@ -833,22 +1217,75 @@ index 1c7779a..db591df 100644
                              SKSE::log::info("[Native Renderer] generation={} sequence={} cell={:08X} queued={} meshes={} bytes={} poses={} skipped={} player={} playerSkipped={} bones={} morphs={}",
                                  frame.generation,frame.sequence,frame.cell,published,frame.meshCount,frame.bytes,frame.count,
                                  frame.skipped,frame.playerParts,frame.playerSkipped,frame.boneCount,frame.morphCount);
-@@ -932,6 +938,11 @@ void onMessage(Bus::Message* message) noexcept
+@@ -906,6 +920,10 @@ void onMessage(Bus::Message* message) noexcept
+     if (!message) return;
+     try {
+         switch (message->type) {
++        case Bus::kPostPostLoad:
++            if (!sdx::host::draws::keepDraws && sdx::host::draws::original.address() &&
++                sdx::host::updateJitter.address()) sdx::host::textures::prepare();
++            break;
+         case Bus::kInputLoaded:
+             if (auto* input = RE::BSInputDeviceManager::GetSingleton()) {
+                 liveReady = gameplay.listen();
+@@ -932,6 +950,11 @@ void onMessage(Bus::Message* message) noexcept
                  sdx::adapter::hostTiming::attach(gameplay);
                  if (sdx::adapter::hostTiming::chain)
                      sdx::host::displayWindow.store(sdx::adapter::hostTiming::hostWindow,std::memory_order_release);
 +                if (sdx::adapter::hostTiming::chain && !sdx::host::draws::keepDraws &&
 +                    sdx::host::draws::original.address() && sdx::host::updateJitter.address()) {
-+                    try { sdx::host::textures::start(); }
++                    try { sdx::host::textures::start(sdx::adapter::hostTiming::hostWindow); }
 +                    catch (...) { SKSE::log::warn("Keeping the original host texture loader."); }
 +                }
                  OSNative::StartViewer();
              } else SKSE::log::error("Native bridge unavailable. Keeping Skyrim visible.");
              try {
-@@ -989,6 +1000,11 @@ void onMessage(Bus::Message* message) noexcept
+@@ -964,19 +987,24 @@ void onMessage(Bus::Message* message) noexcept
+         case Bus::kPreLoadGame: {
+             changeSession(PlayState::Loading);
+             invalidateSnapshot();
++            sdx::host::textures::beginLoad();
+             changes.report("before-load");
+             break;
+         }
+         case Bus::kPostLoadGame:
+             // SKSE encodes the success flag in the pointer value itself.
+             changes.report(message->data ? "after-load" : "failed-load");
+-            changeSession(message->data ? PlayState::Gameplay : PlayState::Unknown);
+-            if (message->data) loadedSession();
++            changeSession(message->data ? PlayState::Gameplay : PlayState::Unknown,message->data!=nullptr);
++            if (message->data) {
++                loadedSession();
++                sdx::host::textures::finishLoad();
++            } else sdx::host::textures::loadingScreen.store(false);
+             break;
+         case Bus::kNewGame:
+             changes.report("new-game");
+             changeSession(PlayState::Gameplay);
+             loadedSession();
++            sdx::host::textures::beginLoad();
+             break;
+         case Bus::kSaveGame:
+             changes.report("save");
+@@ -989,6 +1017,26 @@ void onMessage(Bus::Message* message) noexcept
  }
  } // namespace
  
++void OSNative::IndexNativeTexture(const char* path, bool available) noexcept
++{
++    sdx::host::textures::candidate(path,available);
++}
++
++bool OSNative::EarlyTextures() noexcept
++{
++    return sdx::host::textures::enabled.load(std::memory_order_acquire) && sdx::host::textures::early;
++}
++
++void OSNative::EnableTextureLoading() noexcept
++{
++    sdx::host::textures::ready.store(true,std::memory_order_release);
++}
++
 +void OSNative::RecordNativeTexture(const char* path) noexcept
 +{
 +    sdx::host::textures::receipt(path);

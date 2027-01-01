@@ -147,7 +147,7 @@ index 9fd2bc4..a1515b1 100644
      HANDLE handle{};
      void* view{};
 diff --git a/src/Main.cpp b/src/Main.cpp
-index 87445bc..5fe3822 100644
+index 87445bc..0356d15 100644
 --- a/src/Main.cpp
 +++ b/src/Main.cpp
 @@ -101,7 +101,8 @@ int render(const OSNative::RuntimeConfig& config)
@@ -156,12 +156,20 @@ index 87445bc..5fe3822 100644
      if (config.settings && *config.settings) sdx::seedIllumination(state.camera,config.settings);
 -    auto priming = sdx::primeMaterialCatalog(config.dataRoot,config.textureAt);
 +    auto priming = sdx::primeMaterialCatalog(config.dataRoot,config.textureAt,config.resident,
-+                                             config.pluginAt,config.readAsset);
++                                             config.pluginAt,config.readAsset,config.candidate);
      WNDCLASSEXW wc{};
      wc.cbSize=sizeof(wc);
      wc.hInstance=instance;
+@@ -136,6 +137,7 @@ int render(const OSNative::RuntimeConfig& config)
+     } release;
+     if (!profileDir.empty()) overlay.stats.lut = renderer.loadColorLut(profileDir);
+     renderer.prepareLive(state.camera);
++    if (config.assetsReady && !sdx::retired.load()) config.assetsReady();
+     bool menuOpen = false;
+     auto& stats = overlay.stats;
+     sdx::Pacer pace;
 diff --git a/src/MaterialTextures.cpp b/src/MaterialTextures.cpp
-index d4145e1..82c681b 100644
+index d4145e1..9944b5f 100644
 --- a/src/MaterialTextures.cpp
 +++ b/src/MaterialTextures.cpp
 @@ -11,6 +11,7 @@
@@ -172,41 +180,83 @@ index d4145e1..82c681b 100644
  #include <bit>
  #include <cmath>
  #include <condition_variable>
-@@ -28,6 +29,7 @@
+@@ -28,27 +29,71 @@
  
  namespace sdx {
  struct MaterialCatalog {
 +    inline static std::atomic<TextureResident> confirm{};
++    inline static std::atomic<TextureCandidate> hints{};
      std::shared_ptr<dds::Catalog> catalog;
      std::jthread worker;
  
-@@ -41,13 +43,23 @@ struct MaterialCatalog {
++    static bool offer(const std::string& path, bool available) noexcept
++    {
++        const auto publish=hints.load(std::memory_order_acquire);
++        if (!publish || !path.starts_with("textures\\") || path.starts_with(runtimeMap::prefix)) return false;
++        // Skip large non-world groups while priming. The observer retains
++        // final control over eligibility, exact material slots and recovery.
++        if (available) {
++            std::string_view relative(path);
++            relative.remove_prefix(sizeof("textures\\")-1);
++            if (relative.starts_with("pbr\\")) relative.remove_prefix(4);
++            for (auto prefix : {"actors\\","armor\\","weapons\\","clothes\\","interface\\",
++                                "menus\\","effects\\","sky\\","bookart\\","cubemaps\\"})
++                if (relative.starts_with(prefix)) return false;
++        }
++        if (retired.load()) return false;
++        publish(path.c_str(),available);
++        return true;
++    }
++
++    static void invalidate() noexcept
++    {
++        if (const auto publish=confirm.load(std::memory_order_acquire); publish && !retired.load())
++            publish(nullptr);
++    }
++
+     MaterialCatalog(const dds::Path& root, dds::Catalog::TextureAt textureAt) :
+         worker([this,root,textureAt](std::stop_token stop) {
+             SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
+             try {
+                 catalog = dds::Catalog::acquire(root);
+-                catalog->prepare(stop,textureAt);
++                catalog->prepare(stop,textureAt,hints.load() ? offer : nullptr);
+             } catch (const std::exception&) {
                  OutputDebugStringW(L"Native renderer will resolve material files on demand.\n");
              }
          }) {}
 +
 +    ~MaterialCatalog()
 +    {
-+        if (const auto publish=confirm.exchange(nullptr)) publish(nullptr);
++        worker.request_stop();
++        hints.store(nullptr,std::memory_order_release);
++        if (const auto publish=confirm.exchange(nullptr); publish && !retired.load()) publish(nullptr);
 +    }
  };
  
  std::shared_ptr<MaterialCatalog> primeMaterialCatalog(const std::filesystem::path& dataRoot,
 -                                                   dds::Catalog::TextureAt textureAt) noexcept
-+    AssetName textureAt, TextureResident resident, AssetName pluginAt, ReadAsset readAsset) noexcept
++    AssetName textureAt, TextureResident resident, AssetName pluginAt, ReadAsset readAsset,
++    TextureCandidate candidate) noexcept
  {
      if (dataRoot.empty()) return {};
 -    try { return std::make_shared<MaterialCatalog>(dataRoot,textureAt); }
-+    dds::Catalog::sources(pluginAt,readAsset);
+-    catch (const std::exception&) { return {}; }
++    dds::Catalog::sources(pluginAt,readAsset,&retired);
++    MaterialCatalog::hints.store(candidate,std::memory_order_release);
 +    try {
 +        auto catalog=std::make_shared<MaterialCatalog>(dataRoot,textureAt);
 +        MaterialCatalog::confirm.store(resident,std::memory_order_release);
 +        return catalog;
 +    }
-     catch (const std::exception&) { return {}; }
++    catch (const std::exception&) {
++        MaterialCatalog::hints.store(nullptr,std::memory_order_release);
++        return {};
++    }
  }
  
-@@ -127,6 +139,27 @@ DXGI_FORMAT typedFormat(uint32_t f, bool color)
+ namespace {
+@@ -127,6 +172,27 @@ DXGI_FORMAT typedFormat(uint32_t f, bool color)
  
  SurfaceImage parse(Bytes bytes, bool color);
  
@@ -234,7 +284,7 @@ index d4145e1..82c681b 100644
  SurfaceImage load(const std::filesystem::path& file, size_t role)
  {
      // One finite material preview set. Keep paths local and never alter the source.
-@@ -361,7 +394,7 @@ struct ImageCopy {
+@@ -361,7 +427,7 @@ struct ImageCopy {
      UINT mip{}, row{}, blockHeight{};
  
      void begin(ID3D12Device* device, const ImageView& s, Resource& target,
@@ -243,7 +293,7 @@ index d4145e1..82c681b 100644
      {
          D3D12_RESOURCE_DESC image{};
          image.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-@@ -369,7 +402,7 @@ struct ImageCopy {
+@@ -369,7 +435,7 @@ struct ImageCopy {
          image.Height = s.height;
          image.DepthOrArraySize = 1;
          image.MipLevels = UINT16(s.levels);
@@ -252,7 +302,7 @@ index d4145e1..82c681b 100644
          image.SampleDesc.Count = 1;
          device->GetCopyableFootprints(&image,0,s.levels,0,layouts.data(),rows.data(),pitch.data(),&bytes);
          allocation = device->GetResourceAllocationInfo(0,1,&image).SizeInBytes;
-@@ -1042,6 +1075,7 @@ struct MaterialTextures::Live {
+@@ -1042,6 +1108,7 @@ struct MaterialTextures::Live {
          uint32_t index;
          bool lookupOnly{};
          std::string shell;
@@ -260,7 +310,7 @@ index d4145e1..82c681b 100644
      };
  
      ID3D12Device* device;
-@@ -1050,6 +1084,8 @@ struct MaterialTextures::Live {
+@@ -1050,6 +1117,8 @@ struct MaterialTextures::Live {
      std::unordered_map<std::string, uint32_t> indices;
      std::vector<Set> bindings;
      std::array<Resource, capacity> textures;
@@ -269,7 +319,7 @@ index d4145e1..82c681b 100644
      std::array<uint64_t, capacity> arrival{};
      std::array<bool, capacity> alphaHeight{}, waterHeight{};
      enum class SkinMap : uint8_t { Invalid, RGB, NormalOnly, LegacyRGB, Height };
-@@ -1074,11 +1110,10 @@ struct MaterialTextures::Live {
+@@ -1074,11 +1143,10 @@ struct MaterialTextures::Live {
          return wide++;
      }
  
@@ -283,7 +333,7 @@ index d4145e1..82c681b 100644
          alphaHeight[low] = alphaHeight[id];
          waterHeight[low] = waterHeight[id];
          skinMaps[low] = skinMaps[id];
-@@ -1087,6 +1122,22 @@ struct MaterialTextures::Live {
+@@ -1087,6 +1155,22 @@ struct MaterialTextures::Live {
          arrival[low] = arrival[id];
          ready.push_back(low);
      }
@@ -306,7 +356,7 @@ index d4145e1..82c681b 100644
      uint64_t frameSerial{};
      struct FaceUpload {
          tint::Key key{};
-@@ -1104,6 +1155,16 @@ struct MaterialTextures::Live {
+@@ -1104,6 +1188,16 @@ struct MaterialTextures::Live {
      struct Page {
          Resource buffer;
          uint8_t* mapped{};
@@ -317,21 +367,21 @@ index d4145e1..82c681b 100644
 +        void confirm()
 +        {
 +            if (const auto publish=MaterialCatalog::confirm.load(std::memory_order_acquire))
-+                for (size_t i=0;i<count;++i) publish(uploaded[i].c_str());
++                for (size_t i=0;i<count && !retired.load();++i) publish(uploaded[i].c_str());
 +            count=0;
 +        }
          // Retain every destination referenced by this slot, even a partial
          // copy replaced by a newer revision in the other slot.
          std::shared_ptr<FaceUpload> face;
-@@ -1157,6 +1218,7 @@ struct MaterialTextures::Live {
+@@ -1163,6 +1257,7 @@ struct MaterialTextures::Live {
+         }
+         cv.notify_one();
+         worker.join();
++        MaterialCatalog::invalidate();
+     }
  
-     ~Live()
-     {
-+        if (const auto publish=MaterialCatalog::confirm.load(std::memory_order_acquire)) publish(nullptr);
-         {
-             std::lock_guard lock(gate);
-             stopping = true;
-@@ -1196,7 +1258,6 @@ struct MaterialTextures::Live {
+     // Schedule coverage before optional maps in a small bounded window.
+@@ -1196,7 +1291,6 @@ struct MaterialTextures::Live {
          std::shared_ptr<dds::Catalog> catalog;
          std::shared_ptr<const dds::Catalog::Sizes> sizes;
          unsigned turn = 0;
@@ -339,7 +389,7 @@ index d4145e1..82c681b 100644
          for (;;) {
              if (catalog && !sizes) sizes = catalog->transferSizes();
              Job job;
-@@ -1215,7 +1276,7 @@ struct MaterialTextures::Live {
+@@ -1215,7 +1309,7 @@ struct MaterialTextures::Live {
                  if (search) probe = Probe::Done;
                  else if (probe==Probe::Waiting) probe = Probe::Started;
              }
@@ -348,7 +398,7 @@ index d4145e1..82c681b 100644
              try {
                  if (job.name.starts_with(runtimeMap::prefix)) {
                      if (!job.lookupOnly) result.image = runtimeImage(host,job.name,job.color);
-@@ -1225,11 +1286,11 @@ struct MaterialTextures::Live {
+@@ -1225,13 +1319,20 @@ struct MaterialTextures::Live {
                      if (search && !result.image.scalarSource) result.shell = catalog->shellName(job.name);
                  }
              } catch (const std::exception&) {
@@ -359,12 +409,21 @@ index d4145e1..82c681b 100644
 +                // Missing authored files use material defaults. Only generated
 +                // resources have a host texture transport.
              }
-+            if (!result.image.bytes.empty() && job.name.starts_with("textures\\") &&
++            if (!job.lookupOnly && job.name.starts_with("textures\\") &&
 +                !job.name.starts_with(runtimeMap::prefix)) result.source=std::move(job.name);
              std::lock_guard lock(gate);
++            if (stopping) return;
              if (job.generation == generation) {
++                // Loose files named only by a mesh or supplied by the
++                // mounted VFS may not have had a valid startup probe.
++                if (!result.source.empty() && !result.image.bytes.empty()) {
++                    if (!sizes || !sizes->contains(result.source) || !sizes->at(result.source))
++                        MaterialCatalog::offer(result.source,true);
++                }
                  queuedBytes += result.image.bytes.size();
-@@ -1242,7 +1303,7 @@ struct MaterialTextures::Live {
+                 completed.push_back(std::move(result));
+             }
+@@ -1242,7 +1343,7 @@ struct MaterialTextures::Live {
      // this same deduplication and descriptor path only after discovery.
      UINT request(const std::string& name, bool color, bool packed, bool allowMask, bool coverage = false)
      {
@@ -373,13 +432,20 @@ index d4145e1..82c681b 100644
          const auto it = indices.find(id);
          if (it != indices.end()) {
              const auto original = it->second;
-@@ -1268,7 +1329,18 @@ struct MaterialTextures::Live {
+@@ -1266,9 +1367,24 @@ struct MaterialTextures::Live {
+             return view;
+         }
          const auto view = allocateIndex(packed);
-         if (!view) { ++counters.missing; return 0; }
-         if (allowMask) masks[view] = Mask::Requested;
--        indices.emplace(id, view);
+-        if (!view) { ++counters.missing; return 0; }
 +        id.front()=color ? 'l' : 's';
 +        const auto other=indices.find(id);
++        if (!view) {
++            if (other==indices.end() || !textures[other->second]) MaterialCatalog::offer(name,false);
++            ++counters.missing;
++            return 0;
++        }
+         if (allowMask) masks[view] = Mask::Requested;
+-        indices.emplace(id, view);
 +        if (other!=indices.end()) {
 +            alternate[view]=other->second;
 +            alternate[other->second]=view;
@@ -393,13 +459,28 @@ index d4145e1..82c681b 100644
          jobs.push_back({name, generation, view, color, false, coverage || name.starts_with(runtimeMap::prefix)});
          ++counters.pending;
          return view;
-@@ -1438,6 +1510,16 @@ struct MaterialTextures::Live {
+@@ -1430,14 +1546,31 @@ struct MaterialTextures::Live {
+                     continue;
+                 }
+                 auto& map = next.image;
++                const auto peer=alternate[next.index];
++                // Only current-generation jobs reach this point. A failed
++                // optional interpretation cannot revoke a usable sibling.
++                const auto reject = [&] {
++                    if (!next.source.empty() && !textures[next.index] && (!peer || !textures[peer]))
++                        MaterialCatalog::offer(next.source,false);
++                };
+                 if (map.scalarSource && masks[next.index]!=Mask::Requested)
+                     masks[next.index] = Mask::Deferred;
+                 if (map.bytes.empty() || masks[next.index]==Mask::Deferred) {
++                    reject();
+                     --counters.pending;
+                     ++counters.missing;
                      next = {};
                      continue;
                  }
 +                // When both roles were queued before the first upload,
 +                // collapse them here, before allocating the second image.
-+                const auto peer=alternate[next.index];
 +                if (peer && storageFormat(map.format)==storageFormat(viewFormats[peer]) &&
 +                    reuse(next.index,map.format!=typedFormat(map.format,false))) {
 +                    --counters.pending;
@@ -410,7 +491,7 @@ index d4145e1..82c681b 100644
                  try {
                      // Query the driver only when an image is actually ready.
                      if (available==UINT64_MAX) {
-@@ -1448,7 +1530,7 @@ struct MaterialTextures::Live {
+@@ -1448,11 +1581,12 @@ struct MaterialTextures::Live {
                      const auto weight = typedFormat(map.format,false)!=map.format ? 5u : 3u;
                      fit(map,std::min(available,share*weight/4));
                      page.ensure(device);
@@ -419,7 +500,12 @@ index d4145e1..82c681b 100644
                      available -= active.copy.allocation;
                      counters.bytes += active.copy.allocation;
                  } catch (const std::exception&) {
-@@ -1470,6 +1552,8 @@ struct MaterialTextures::Live {
+                     active.target.Reset();
++                    reject();
+                     next = {};
+                     --counters.pending;
+                     ++counters.missing;
+@@ -1470,6 +1604,8 @@ struct MaterialTextures::Live {
              // direct queue. Publish the binding and its aliases together.
              const auto linear = typedFormat(next.image.format,false);
              textures[next.index] = std::move(active.target);
@@ -428,7 +514,7 @@ index d4145e1..82c681b 100644
              if (next.image.scalarSource) masks[next.index] = Mask::Resident;
              alphaHeight[next.index] = linear == DXGI_FORMAT_BC2_UNORM || linear == DXGI_FORMAT_BC3_UNORM ||
                  linear == DXGI_FORMAT_BC7_UNORM || linear == DXGI_FORMAT_R8G8B8A8_UNORM ||
-@@ -1523,6 +1607,7 @@ void MaterialTextures::stream(ID3D12Device* device, ID3D12GraphicsCommandList* l
+@@ -1523,6 +1659,7 @@ void MaterialTextures::stream(ID3D12Device* device, ID3D12GraphicsCommandList* l
      if (!disk && !face && !live_) return;
      if (!live_) live_ = std::make_unique<Live>(device, scene.dataRoot);
      auto& cache = *live_;
@@ -436,7 +522,7 @@ index d4145e1..82c681b 100644
      ++cache.frameSerial;
      cache.counters.staged = 0;
      auto view = first_;
-@@ -1538,7 +1623,12 @@ void MaterialTextures::stream(ID3D12Device* device, ID3D12GraphicsCommandList* l
+@@ -1538,7 +1675,12 @@ void MaterialTextures::stream(ID3D12Device* device, ID3D12GraphicsCommandList* l
          auto index = cache.ready[count++];
          auto handle = first_;
          handle.ptr += size_t(slot * capacity + index) * stride_;
@@ -450,23 +536,18 @@ index d4145e1..82c681b 100644
      }
  }
  
-@@ -1759,6 +1849,7 @@ ID3D12Resource* MaterialTextures::residentTexture(UINT index) const
- void MaterialTextures::resetLive()
- {
-     if (!live_) return;
-+    if (const auto publish=MaterialCatalog::confirm.load(std::memory_order_acquire)) publish(nullptr);
-     auto& cache = *live_;
-     {
-         std::lock_guard lock(cache.gate);
-@@ -1770,6 +1861,7 @@ void MaterialTextures::resetLive()
+@@ -1768,8 +1910,10 @@ void MaterialTextures::resetLive()
+         cache.queuedBytes = 0;
+         cache.probes = {};
      }
++    MaterialCatalog::invalidate();
      for (UINT frame = 0; frame < frames; ++frame) {
          auto& page = cache.staging[frame];
 +        page.count=0;
          if (page.faceBound) {
              auto view = first_;
              view.ptr += size_t(frame * capacity + faceTintIndex) * stride_;
-@@ -1791,6 +1883,8 @@ void MaterialTextures::resetLive()
+@@ -1791,6 +1935,8 @@ void MaterialTextures::resetLive()
      cache.compact = Live::firstLive;
      cache.wide = packedCapacity;
      cache.alias.fill(0);
@@ -476,28 +557,33 @@ index d4145e1..82c681b 100644
      cache.masks = {};
      cache.skinMaps = {};
 diff --git a/src/MaterialTextures.h b/src/MaterialTextures.h
-index 6423a5e..43cd1b7 100644
+index 6423a5e..edd0451 100644
 --- a/src/MaterialTextures.h
 +++ b/src/MaterialTextures.h
-@@ -15,9 +15,15 @@ struct LODBlending;
+@@ -15,9 +15,20 @@ struct LODBlending;
  namespace native { struct Material; }
  
  struct MaterialCatalog;
 +using TextureResident = void (*)(const char* path) noexcept;
++using TextureCandidate = void (*)(const char* path, bool available) noexcept;
 +using AssetName = const char* (*)(uint32_t index) noexcept;
-+using ReadAsset = bool (*)(const char* path, void* destination, uint32_t* length) noexcept;
++using ReadAsset = bool (*)(const char* path, void* context, uint32_t* length,
++                           void* (*reserve)(void*,uint32_t) noexcept) noexcept;
  // Keep this session alive until the scene and texture workers have retired.
 +// Resident receives a borrowed lowercase DDS path after GPU retirement or
 +// nullptr to revoke every confirmation when the generation is discarded.
++// Candidate reports file metadata or a failed material load. A positive
++// hint never grants permission to discard an already loaded GPU texture.
  [[nodiscard]] std::shared_ptr<MaterialCatalog> primeMaterialCatalog(
 -    const std::filesystem::path& dataRoot, const char* (*textureAt)(uint32_t) noexcept = nullptr) noexcept;
 +    const std::filesystem::path& dataRoot, AssetName textureAt = nullptr,
-+    TextureResident resident = nullptr, AssetName pluginAt = nullptr, ReadAsset readAsset = nullptr) noexcept;
++    TextureResident resident = nullptr, AssetName pluginAt = nullptr, ReadAsset readAsset = nullptr,
++    TextureCandidate candidate = nullptr) noexcept;
  
  // Optional, viewer-owned. Each quadrant can reference six independent TXSTs.
  struct LandProfiles {
 diff --git a/src/TextureArchive.h b/src/TextureArchive.h
-index dbd18ce..a9132f3 100644
+index dbd18ce..719d980 100644
 --- a/src/TextureArchive.h
 +++ b/src/TextureArchive.h
 @@ -19,6 +19,7 @@
@@ -566,28 +652,40 @@ index dbd18ce..a9132f3 100644
  };
  
  struct Reader {
-@@ -230,8 +248,38 @@ inline Bytes decompress(Reader input, size_t minimum = 128, size_t maximum = max
+@@ -230,8 +248,60 @@ inline Bytes decompress(Reader input, size_t minimum = 128, size_t maximum = max
  class Catalog {
  public:
      using TextureAt = const char* (*)(uint32_t) noexcept;
-+    using ReadAsset = bool (*)(const char*, void*, uint32_t*) noexcept;
++    using ReadAsset = bool (*)(const char* path, void* context, uint32_t* length,
++                               void* (*reserve)(void*,uint32_t) noexcept) noexcept;
++    using Offer = bool (*)(const std::string& path, bool available) noexcept;
      using Sizes = std::unordered_map<std::string, uint32_t>;
 +    // Installed before starting any scene or texture worker. A process
 +    // hosts a single game data root and immutable plugin load order.
-+    static void sources(TextureAt pluginAt, ReadAsset readAsset) noexcept
++    static void sources(TextureAt pluginAt, ReadAsset readAsset,
++                        const std::atomic_bool* retired = nullptr) noexcept
 +    {
++        retired_.store(retired,std::memory_order_release);
 +        pluginAt_.store(pluginAt,std::memory_order_release);
 +        readAsset_.store(readAsset,std::memory_order_release);
 +    }
  private:
 +    inline static std::atomic<TextureAt> pluginAt_{};
 +    inline static std::atomic<ReadAsset> readAsset_{};
++    inline static std::atomic<const std::atomic_bool*> retired_{};
++
++    static bool stopped() noexcept
++    {
++        const auto* retired=retired_.load(std::memory_order_acquire);
++        return retired && retired->load();
++    }
 +
 +    static uint32_t assetSize(const std::string& path)
 +    {
 +        const auto read = readAsset_.load(std::memory_order_acquire);
 +        uint32_t length{};
-+        if (!read || !read(path.c_str(),nullptr,&length) || length<128 || length>maxBytes) return 0;
++        if (!read || stopped() || !read(path.c_str(),nullptr,&length,nullptr) ||
++            length<128 || length>maxBytes) return 0;
 +        return length;
 +    }
 +
@@ -596,16 +694,26 @@ index dbd18ce..a9132f3 100644
 +    static Bytes assetBytes(const std::string& path)
 +    {
 +        const auto read = readAsset_.load(std::memory_order_acquire);
-+        auto length=assetSize(path);
-+        require(read && length);
-+        Bytes bytes(length);
-+        require(read(path.c_str(),bytes.data(),&length) && length==bytes.size());
++        uint32_t length{};
++        Bytes bytes;
++        // Keep ownership in this module while the provider holds its
++        // stream open from the size query through the last byte.
++        const auto reserve=[](void* context,uint32_t count) noexcept -> void* {
++            if (!context || count<128 || count>maxBytes || stopped()) return nullptr;
++            auto& target=*static_cast<Bytes*>(context);
++            if (!target.empty()) return nullptr;
++            try { target.resize(count); }
++            catch (...) { return nullptr; }
++            return target.data();
++        };
++        require(read && !stopped() && read(path.c_str(),&bytes,&length,reserve) &&
++                length>=128 && length==bytes.size());
 +        return bytes;
 +    }
      static constexpr size_t maxSkinRecords = 16384;
      static constexpr size_t maxPbrRecords = 16384;
      struct Member {
-@@ -242,7 +290,8 @@ private:
+@@ -242,7 +312,8 @@ private:
      void index(const Path& path)
      {
          File file(path);
@@ -615,7 +723,7 @@ index dbd18ce..a9132f3 100644
          const auto bytes = file.sizeUnder(prefix_);
          auto header = file.read(0, 36);
          Reader h{header};
-@@ -307,10 +356,12 @@ private:
+@@ -307,10 +378,12 @@ private:
                      }
                      continue;
                  }
@@ -630,7 +738,7 @@ index dbd18ce..a9132f3 100644
              }
          }
          require(seen == files && chunks.bytes.empty() && input.bytes.empty() &&
-@@ -338,10 +389,15 @@ private:
+@@ -338,10 +411,15 @@ private:
      {
          // Base archives first. An active plugin's named archives can override
          // earlier archives. Loose resources always take precedence.
@@ -648,7 +756,7 @@ index dbd18ce..a9132f3 100644
          };
          for (unsigned i = 0; i != 10; ++i) add("skyrim - textures" + std::to_string(i) + ".bsa");
          for (const char* base : {"update", "dawnguard", "hearthfires", "dragonborn", "_resourcepack"})
-@@ -349,6 +405,25 @@ private:
+@@ -349,6 +427,27 @@ private:
          // Standalone catalog readers and isolated fixtures have no active
          // game profile. Only an installed Data root can select plugin BSAs.
          if (!File(root_.parent_path() / L"SkyrimSE.exe")) return;
@@ -663,8 +771,10 @@ index dbd18ce..a9132f3 100644
 +        };
 +        // A running game's plugin order includes creations and profile
 +        // overlays that are absent from the default plugins.txt.
++        if (stopped()) return;
 +        if (const auto active=pluginAt_.load(std::memory_order_acquire); active && active(0)) {
 +            for (uint32_t i=0;i<8192;++i) {
++                if (stopped()) return;
 +                const auto* name = active(i);
 +                if (!name) break;
 +                plugin(name);
@@ -674,7 +784,7 @@ index dbd18ce..a9132f3 100644
          wchar_t local[MAX_PATH]{};
          if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, SHGFP_TYPE_CURRENT, local))) return;
          std::ifstream plugins(Path(local) / L"Skyrim Special Edition" / L"plugins.txt", std::ios::ate);
-@@ -357,11 +432,7 @@ private:
+@@ -357,11 +456,7 @@ private:
          std::string row;
          for (unsigned i = 0; i < 8192 && std::getline(plugins, row); ++i) {
              if (!row.starts_with('*') || row.size() > 260) continue;
@@ -687,7 +797,7 @@ index dbd18ce..a9132f3 100644
          }
      }
  
-@@ -370,6 +441,7 @@ private:
+@@ -370,6 +465,7 @@ private:
      std::once_flag indexed_;
      std::atomic<std::shared_ptr<const Sizes>> transferSizes_;
      bool skinOverflow_{}, pbrOverflow_{};
@@ -695,7 +805,7 @@ index dbd18ce..a9132f3 100644
      std::unordered_map<std::string, Member> entries_, skins_, pbr_;
      std::vector<Path> archives_;
  
-@@ -428,8 +500,7 @@ public:
+@@ -428,8 +524,7 @@ public:
              require(size && size<=limit);
              return loose.read(0,static_cast<size_t>(size));
          }
@@ -705,7 +815,7 @@ index dbd18ce..a9132f3 100644
          ensureIndex();
          const auto found = pbr_.find(path);
          if (found==pbr_.end()) return {};
-@@ -450,8 +521,7 @@ public:
+@@ -450,8 +545,7 @@ public:
              return loose.read(0,static_cast<size_t>(size));
          }
          // An unreadable override cannot expose a lower-priority material.
@@ -715,7 +825,114 @@ index dbd18ce..a9132f3 100644
          ensureIndex();
          const auto found = skins_.find(image);
          if (found==skins_.end()) return {};
-@@ -511,11 +581,15 @@ public:
+@@ -467,16 +561,68 @@ public:
+         if (File(root_.parent_path()/L"SkyrimSE.exe")) ensureIndex();
+     }
+ 
++private:
++    // Loose NIF-only textures may have neither a plugin record nor a BSA
++    // entry. Enumerate metadata on the catalog worker without opening files.
++    void looseHints(std::stop_token stop, const Sizes& known, Offer offer, size_t& offered, size_t limit) const
++    {
++        constexpr size_t directoryCap=4096, itemCap=98304;
++        const auto root=root_/L"textures";
++        const auto flags=GetFileAttributesW(root.c_str());
++        if (flags==INVALID_FILE_ATTRIBUTES || (flags&FILE_ATTRIBUTE_REPARSE_POINT)) return;
++        std::vector<std::string> folders{"textures"};
++        size_t examined{};
++        for (size_t i=0; i<folders.size() && offered<limit; ++i) {
++            if (stop.stop_requested() || stopped()) return;
++            const auto directory=folders[i]+"\\";
++            const auto pattern=root_/(directory+"*");
++            WIN32_FIND_DATAW entry{};
++            const auto handle=FindFirstFileExW(pattern.c_str(),FindExInfoBasic,&entry,FindExSearchNameMatch,nullptr,0);
++            if (handle==INVALID_HANDLE_VALUE) continue;
++            struct Close { HANDLE h; ~Close() { FindClose(h); } } close{handle};
++            do {
++                if (++examined>itemCap || offered>=limit || stop.stop_requested() || stopped()) return;
++                if (entry.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) continue;
++                const std::wstring_view file(entry.cFileName);
++                if (file.empty() || file.front()==L'.' || file.size()+directory.size()>=MAX_PATH ||
++                    std::any_of(file.begin(),file.end(),[](wchar_t c) { return c>127; })) continue;
++                std::string leaf;
++                leaf.reserve(file.size());
++                for (auto c:file) leaf.push_back(static_cast<char>(c));
++                leaf=lower(leaf);
++                if (!validPart(leaf)) continue;
++                const auto name=directory+leaf;
++                if (entry.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) {
++                    if (folders.size()>=directoryCap || leaf=="actors" || leaf=="armor" || leaf=="weapons" ||
++                        leaf=="clothes" || leaf=="effects" || leaf=="interface" || leaf=="menus" ||
++                        leaf=="cubemaps" || leaf=="sky" || leaf=="communityshaders" || leaf=="bookart") continue;
++                    folders.push_back(name);
++                } else if (leaf.ends_with(".dds") && !entry.nFileSizeHigh && entry.nFileSizeLow>=128 &&
++                           entry.nFileSizeLow<=maxBytes && !known.contains(name) && !entries_.contains(name) &&
++                           offer(name,true)) ++offered;
++            } while (FindNextFileW(handle,&entry));
++        }
++    }
++
++public:
+     // Prime the immutable archive map and estimate source costs from authored
+     // TXST paths while the renderer initializes. A late loose override always
+     // wins because actual reads still resolve and validate their own handles.
+-    void prepare(std::stop_token stop, TextureAt textureAt)
++    void prepare(std::stop_token stop, TextureAt textureAt, Offer offer = nullptr)
+     {
+-        if (stop.stop_requested()) return;
++        const auto cancelled = [&] { return stop.stop_requested() || stopped(); };
++        if (cancelled()) return;
+         ensureIndex();
+-        if (!textureAt || stop.stop_requested()) return;
++        if (cancelled() || (!textureAt && !offer)) return;
++        // Prefer TXST names. Use only bounded file sizes and the winning
++        // archive records. No DDS reads, decompression or game stream probes.
++        constexpr size_t limit = 65536;
++        size_t offered = 0;
++        const auto valid = [](const Member& member) {
++            return member.length >= (member.compressed ? 16u : 128u) && member.length <= maxBytes;
++        };
+         auto sizes = std::make_shared<Sizes>();
+-        for (uint32_t i = 0; i < maxRecords && !stop.stop_requested(); ++i) {
++        for (uint32_t i = 0; textureAt && i < maxRecords && !cancelled(); ++i) {
+             const char* next = textureAt(i);
+             if (!next) break;
+             auto path = key(next);
+@@ -489,14 +635,30 @@ public:
+                 if (loose) {
+                     const auto bytes = loose.sizeUnder(prefix_);
+                     if (bytes >= 128 && bytes <= maxBytes) entry->second = uint32_t(bytes);
+-                } else if (const auto found = entries_.find(name); found != entries_.end()) {
+-                    entry->second = found->second.length;
++                } else if (loose.absent()) {
++                    if (const auto found = entries_.find(name); found != entries_.end() && valid(found->second))
++                        entry->second = found->second.length;
+                 }
++                if (entry->second && offer && offered<limit && !cancelled() && offer(name,true)) ++offered;
+             } catch (const std::exception&) {
+                 // Inaccessible assets use the ordinary demand queue.
+             }
+         }
+-        if (!stop.stop_requested()) transferSizes_.store(std::move(sizes),std::memory_order_release);
++        if (cancelled()) return;
++        transferSizes_.store(sizes,std::memory_order_release);
++        if (!offer || offered>=limit) return;
++        // Publish archive hits before scanning loose metadata. Keep a share
++        // of the hint budget for mesh-only files on heavily modded installs.
++        auto member=entries_.begin();
++        const auto archives=[&](size_t end) {
++            for (; member!=entries_.end() && offered<end && !cancelled(); ++member) {
++                const auto& [name,record]=*member;
++                if (valid(record) && !sizes->contains(name) && offer(name,true)) ++offered;
++            }
++        };
++        archives(limit-16384);
++        if (!cancelled()) looseHints(stop,*sizes,offer,offered,(std::min)(limit,offered+16384));
++        archives(limit);
+     }
+ 
+     std::shared_ptr<const Sizes> transferSizes() const noexcept
+@@ -511,11 +673,15 @@ public:
          if (name.empty() || key(name)!=name) return false;
          File loose(root_/name);
          if (loose) {
@@ -734,7 +951,7 @@ index dbd18ce..a9132f3 100644
      }
  
      // Called at most once per eligible diffuse by the texture worker.
-@@ -553,14 +627,26 @@ public:
+@@ -553,14 +719,30 @@ public:
          require(!path.empty() && key(path) == path);
          File loose(root_ / path);
          if (loose) {
@@ -758,7 +975,11 @@ index dbd18ce..a9132f3 100644
 +            // physical handle lives outside Data. Respect the mounted winner.
 +            if (it->second.archive<unresolvedAfter_ && readAsset_.load(std::memory_order_acquire)) {
 +                try { return assetBytes(path); }
-+                catch (const std::runtime_error&) {}
++                catch (const std::runtime_error&) {
++                    // Already tried the mounted stream once. Propagate a
++                    // failed native read instead of reopening it again.
++                    return readMember(it->second,128,maxBytes,maxBytes);
++                }
 +            }
 +            try { return readMember(it->second,128,maxBytes,maxBytes); }
 +            catch (const std::runtime_error&) {}
