@@ -75,29 +75,24 @@ namespace GrassLighting
 
 	float3 GetLightSpecularInput(float3 L, float3 V, float3 N, float3 lightColor, float roughness, float3 F0, float2 disk = float2(0.0, 1.0))
 	{
-		const float3 specularLight = LightDisk::SpecularDirection(N, V, L, disk);
-		float3 H = normalize(V + specularLight);
+		float3 H = normalize(V + L);
 		float3 result;
 #if defined(VANILLA_FRESNEL)
 		if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGXOnGrass) {
-			float NdotL = saturate(dot(N, specularLight));
+			float NdotL = saturate(dot(N, L));
 			float NdotV = saturate(dot(N, V));
 			float NdotH = saturate(dot(N, H));
 			float VdotH = saturate(dot(V, H));
 
-			float D = BRDF::D_GGX(roughness, NdotH) * LightDisk::GGXNormalization(roughness, disk);
+			float D = BRDF::D_GGX(roughness, NdotH) * LightDisk::GGXNormalization(roughness, NdotH, VdotH, disk);
 			float G = BRDF::Vis_SmithJointApprox(roughness, NdotL, NdotV);
-			float3 F = BRDF::F_Schlick(F0, VdotH);
-			float3 specular = D * G * F;
-			result = specular * lightColor * NdotL * Color::PBRLightingCompensation;
+			result = BRDF::F_Schlick(F0, VdotH) * lightColor * (D * G * NdotL * Color::PBRLightingCompensation);
 		} else
 #endif
 		{
 			float shininess = (1.0 - roughness) * 100.f;
-			// log2(0) times a zero shininess is NaN
-			float HdotN = max(saturate(dot(H, N)), 1e-6);
-			float lightColorMultiplier = exp2(shininess * log2(HdotN)) * LightDisk::PowerLobeNormalization(0.25 * shininess, disk);
-			result = lightColor * lightColorMultiplier.xxx;
+			float lightColorMultiplier = LightDisk::PowerMean(dot(H, N), shininess, LightDisk::HalfwaySpread(dot(V, H), disk));
+			result = lightColor * lightColorMultiplier;
 		}
 		return result;
 	}
@@ -149,14 +144,13 @@ namespace GrassLighting
 		float3 Fr = 0;
 		[branch] if (doSpecular)
 		{
-			const float3 specularLight = LightDisk::SpecularDirection(N, V, L, context.lightDisk);
-			const float3 H = normalize(V + specularLight);
-			specularNdotL = saturate(dot(N, specularLight));
+			const float3 H = normalize(V + L);
+			specularNdotL = saturate(NdotL);
 			float satNdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
 			float satNdotH = saturate(dot(N, H));
 			float satVdotH = saturate(dot(V, H));
 			Fr = PBR::SpecularMicrofacet(material.Roughness, material.F0, max(specularNdotL, EPSILON_DOT_CLAMP), satNdotV, satNdotH, satVdotH, F);
-			Fr *= LightDisk::GGXNormalization(material.Roughness, context.lightDisk);
+			Fr *= LightDisk::GGXNormalization(material.Roughness, satNdotH, satVdotH, context.lightDisk);
 		}
 		float3 kD = 1 - F;
 

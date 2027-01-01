@@ -104,8 +104,8 @@ namespace Skin
 
 	float3 DualSpecularGGX(float AverageRoughness, float Lobe0Roughness, float Lobe1Roughness, float LobeMix, float3 SpecularColor, float NdotL, float NdotV, float NdotH, float VdotH, float2 disk, out float3 F)
 	{
-		const float lobe0 = BRDF::D_GGX(Lobe0Roughness, NdotH) * LightDisk::GGXNormalization(Lobe0Roughness, disk);
-		const float lobe1 = BRDF::D_GGX(Lobe1Roughness, NdotH) * LightDisk::GGXNormalization(Lobe1Roughness, disk);
+		const float lobe0 = BRDF::D_GGX(Lobe0Roughness, NdotH) * LightDisk::GGXNormalization(Lobe0Roughness, NdotH, VdotH, disk);
+		const float lobe1 = BRDF::D_GGX(Lobe1Roughness, NdotH) * LightDisk::GGXNormalization(Lobe1Roughness, NdotH, VdotH, disk);
 		float D = lerp(lobe0, lobe1, LobeMix);
 		float G = BRDF::Vis_SmithJointApprox(AverageRoughness, NdotV, NdotL);
 		F = BRDF::F_Schlick(SpecularColor, VdotH);
@@ -133,12 +133,10 @@ namespace Skin
 		const float3 N = context.worldNormal;
 		const float3 V = context.viewDir;
 		const float3 L = context.lightDir;
-		const float3 specularLight = LightDisk::SpecularDirection(N, V, L, context.lightDisk);
-		const float3 H = context.lightDisk.x > 0.0 ? normalize(V + specularLight) : context.halfVector;
-
+		const float3 H = context.halfVector;
 		const float oNdotL = dot(N, L);
 		const float diffuseCosine = max(LightDisk::DiffuseCosine(oNdotL, context.lightDisk), 1e-5);
-		const float NdotL = clamp(dot(N, specularLight), 1e-5, 1.0);
+		const float NdotL = clamp(oNdotL, 1e-5, 1.0);
 		float NdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
 		float NdotH = saturate(dot(N, H));
 		float VdotH = saturate(dot(V, H));
