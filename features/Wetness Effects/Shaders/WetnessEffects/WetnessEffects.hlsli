@@ -828,15 +828,14 @@ namespace WetnessEffects
 		const float wetnessStrength = saturate(1.0 - wetnessState.roughness);
 		const float wetnessF0 = 0.02;
 
-		const float3 L = LightDisk::SpecularDirection(wetnessState.normal, viewDirection, lightDirection, lightDisk);
-		const float3 H = normalize(viewDirection + L);
+		const float3 H = normalize(viewDirection + lightDirection);
 
-		float NdotL = saturate(dot(wetnessState.normal, L));
+		float NdotL = LightDisk::DiffuseCosine(dot(wetnessState.normal, lightDirection), lightDisk);
 		float NdotV = saturate(abs(dot(wetnessState.normal, viewDirection)) + EPSILON_DOT_CLAMP);
 		float NdotH = saturate(dot(wetnessState.normal, H));
 		float VdotH = saturate(dot(viewDirection, H));
 
-		float D = BRDF::D_GGX(wetnessState.roughness, NdotH) * LightDisk::GGXNormalization(wetnessState.roughness, lightDisk);
+		float D = BRDF::D_GGX(wetnessState.roughness, NdotH) * LightDisk::GGXNormalization(wetnessState.roughness, NdotH, VdotH, lightDisk);
 		float G = BRDF::Vis_SmithJointApprox(wetnessState.roughness, NdotV, max(NdotL, EPSILON_DOT_CLAMP));
 		float wetnessF = BRDF::F_Schlick(wetnessF0, VdotH) * wetnessStrength;
 		const float throughput = 1.0 - wetnessF;

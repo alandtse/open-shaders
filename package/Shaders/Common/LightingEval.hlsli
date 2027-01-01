@@ -75,31 +75,26 @@ IndirectContext CreateIndirectLightingContext(float3 worldNormal, float3 vertexN
 	return context;
 }
 
-float3 VanillaSpecular(DirectContext context, float shininess, bool specular, float2 uv, float2 uv_ddx, float2 uv_ddy)
+float VanillaSpecular(DirectContext context, float shininess, bool specular, float2 uv, float2 uv_ddx, float2 uv_ddy)
 {
-	const float3 N = context.worldNormal;
-	const float3 G = context.vertexNormal;
-	float3 V = context.viewDir;
 	float HdotN;
 #if defined(ANISO_LIGHTING)
-	const float3 AN = normalize(N * 0.5 + G);
+	const float3 AN = normalize(context.worldNormal * 0.5 + context.vertexNormal);
 	const float3 L = context.lightDir;
 	const float3 H = context.halfVector;
 	const float deviation = max(0.0, abs(dot(AN, L - H)) - sqrt(LightDisk::CosineVariance(dot(AN, L), context.lightDisk)));
-	HdotN = 1 - min(1, deviation);
+	HdotN = 1 - deviation;
 #else
-	const float3 L = LightDisk::SpecularDirection(N, V, context.lightDir, context.lightDisk);
-	const float3 H = context.lightDisk.x > 0.0 ? normalize(V + L) : context.halfVector;
-	HdotN = saturate(dot(H, N));
+	HdotN = dot(context.halfVector, context.worldNormal);
 #endif
 
 #if defined(SPARKLE)
 	float lightColorMultiplier = 0;
 #else
-	float lightColorMultiplier = HdotN;
+	float lightColorMultiplier = saturate(HdotN);
 #endif
 	if (specular)
-		lightColorMultiplier = (shininess > 0.0 ? pow(HdotN, shininess) : 1.0) * LightDisk::PowerLobeNormalization(0.25 * shininess, context.lightDisk);
+		lightColorMultiplier = LightDisk::PowerMean(HdotN, shininess, LightDisk::HalfwaySpread(dot(context.viewDir, context.halfVector), context.lightDisk));
 
 #if defined(ANISO_LIGHTING)
 	lightColorMultiplier *= 0.7 * LightDisk::DiffuseCosine(L.z, context.lightDisk);
@@ -112,32 +107,26 @@ float3 VanillaSpecular(DirectContext context, float shininess, bool specular, fl
 	float sparkleColor2 = TexProjDetail.SampleGrad(SampProjDetailSampler, uv * sparkleUvScale.yy, uv_ddx * sparkleUvScale.y, uv_ddy * sparkleUvScale.y).z;
 	float sparkleColor3 = TexProjDetail.SampleGrad(SampProjDetailSampler, uv * sparkleUvScale.zz, uv_ddx * sparkleUvScale.z, uv_ddy * sparkleUvScale.z).z;
 	float sparkleColor = ProcessSparkleColor(sparkleColor1) + ProcessSparkleColor(sparkleColor2) + ProcessSparkleColor(sparkleColor3);
-	float VdotN = dot(V, N);
-	V += N * -(2 * VdotN);
-	float sparkleMultiplier = (SparkleParams.w > 0 ? LightDisk::PhongCosine(-V, context.lightDir, SparkleParams.w, context.lightDisk) : 1.0) * (SparkleParams.z * sparkleColor);
+	const float3 reflected = reflect(-context.viewDir, context.worldNormal);
+	float sparkleMultiplier = (SparkleParams.w > 0 ? LightDisk::PhongCosine(reflected, context.lightDir, SparkleParams.w, context.lightDisk) : 1.0) * (SparkleParams.z * sparkleColor);
 	sparkleMultiplier = sparkleMultiplier >= 0.5 ? 1 : 0;
-	lightColorMultiplier += sparkleMultiplier * HdotN;
+	lightColorMultiplier += sparkleMultiplier * saturate(HdotN);
 #endif
 	return lightColorMultiplier;
 }
 
 float3 MicrofacetSpecular(DirectContext context, float3 F0, float roughness)
 {
-	const float3 N = context.worldNormal;
-	const float3 V = context.viewDir;
-	const float3 L = LightDisk::SpecularDirection(N, V, context.lightDir, context.lightDisk);
-	const float3 H = context.lightDisk.x > 0.0 ? normalize(V + L) : context.halfVector;
+	float NdotL = LightDisk::DiffuseCosine(dot(context.worldNormal, context.lightDir), context.lightDisk);
+	float NdotV = saturate(abs(dot(context.worldNormal, context.viewDir)) + EPSILON_DOT_CLAMP);
+	float NdotH = saturate(dot(context.worldNormal, context.halfVector));
+	float VdotH = saturate(dot(context.viewDir, context.halfVector));
 
-	float NdotL = saturate(dot(N, L));
-	float NdotV = saturate(abs(dot(N, V)) + EPSILON_DOT_CLAMP);
-	float NdotH = saturate(dot(N, H));
-	float VdotH = saturate(dot(V, H));
-
-	float D = BRDF::D_GGX(roughness, NdotH) * LightDisk::GGXNormalization(roughness, context.lightDisk);
+	float D = BRDF::D_GGX(roughness, NdotH) * LightDisk::GGXNormalization(roughness, NdotH, VdotH, context.lightDisk);
 	float G = BRDF::Vis_SmithJointApprox(roughness, NdotV, max(NdotL, EPSILON_DOT_CLAMP));
 	float3 F = BRDF::F_Schlick(F0, VdotH);
 
-	return D * G * F * NdotL;
+	return F * (D * G * NdotL);
 }
 
 #if defined(LIGHTING) && !defined(TRUE_PBR)
@@ -331,6 +320,10 @@ float3 GetAmbientLighting(float3 normal, bool inWorld, bool inReflection)
 // Foliage uses its own opacity as a canopy proxy. An opacity of 1 treats occluders as opaque.
 float3 GetThinSurfaceTransmissionLighting(float3 ambientColor, float3 transmissionWeight, float3 transmissionNormal,
 	float3 worldPosition, float vertexAO, float skyOccluderOpacity
+#	if defined(IBL)
+	,
+	ImageBasedLighting::DiffuseIBLTerms iblTerms
+#	endif
 #	if defined(IBL) && defined(LIGHTING)
 	,
 	bool useStaticIBL
@@ -357,9 +350,9 @@ float3 GetThinSurfaceTransmissionLighting(float3 ambientColor, float3 transmissi
 #		endif
 	if (useWorldIBL) {
 #		if defined(SKYLIGHTING) && !defined(INTERIOR)
-		ambientColor = ImageBasedLighting::GetDiffuseIBLOccluded(ambientColor, -transmissionNormal, canopyVisibility, worldPosition);
+		ambientColor = ImageBasedLighting::GetDiffuseIBLOccluded(iblTerms, canopyVisibility, worldPosition);
 #		else
-		ambientColor = ImageBasedLighting::GetDiffuseIBL(ambientColor, -transmissionNormal, worldPosition);
+		ambientColor = ImageBasedLighting::GetDiffuseIBL(iblTerms, worldPosition);
 #		endif
 	}
 #	endif

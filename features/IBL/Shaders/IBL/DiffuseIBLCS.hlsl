@@ -73,11 +73,7 @@ groupshared sh2 sharedB[TOTAL_SAMPLES];
 
 		// Texel 3 caches the DALC-to-IBL ratio for later lighting passes.
 		float3 dalcReference = Color::Ambient(SharedData::GetAmbient(0.0f));
-		float3 iblReference = max(0, float3(
-										 SphericalHarmonics::SHHallucinateZH3Irradiance(sharedR[0], 0.0f),
-										 SphericalHarmonics::SHHallucinateZH3Irradiance(sharedG[0], 0.0f),
-										 SphericalHarmonics::SHHallucinateZH3Irradiance(sharedB[0], 0.0f)) /
-										 Math::PI);
+		float3 iblReference = SphericalHarmonics::SHHallucinateZH3Irradiance(sharedR[0], sharedG[0], sharedB[0], 0.0f) / Math::PI;
 
 		float3 iblRatio;
 		if (SharedData::iblSettings.DALCMode == 1) {
