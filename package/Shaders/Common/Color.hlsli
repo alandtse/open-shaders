@@ -178,7 +178,7 @@ namespace Color
 
 	float3 SignedPow(float3 color, float exponent)
 	{
-		return asfloat(asuint(pow(abs(color), exponent)) | (asuint(color) & 0x80000000u));  // With the sign of the color.
+		return asfloat(asuint(pow(abs(color), exponent)) | (asuint(color) & 2147483648u));  // 0x80000000, the sign of the color
 	}
 
 	float DecodeSRGB(float color)
