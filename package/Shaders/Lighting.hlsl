@@ -2488,8 +2488,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			if defined(TERRAIN_VARIATION) && !defined(WORLD_MAP)
 	const float2 lodUvDdx = ddx(uv);
 	const float2 lodUvDdy = ddy(uv);
-	[branch] if (drawsLodTextures)
-	{
+	if (drawsLodTextures) {
 		float4 sampledLodColor;
 		const float4 lodStochasticColor = StochasticSampleLOD(screenNoise, TexColorSampler, SampColorSampler, uv, lodUvDdx, lodUvDdy, sampledLodColor);
 #				if defined(LODLANDNOISE)
