@@ -27,7 +27,7 @@ void TerrainVariation::DrawSettings()
 	}
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("%s", T(TKEY("enable_mesh_support_tooltip"),
-							  "Applies terrain variation to meshes whose diffuse texture is referenced by a landscape texture record.\nIn landscape folders, cliff faces, mountain slabs and copies whose filenames match a referenced texture also qualify.\nOther textures, alpha-tested meshes, decals and materials without texture wrapping are excluded."));
+							  "Applies terrain variation to meshes whose diffuse texture is referenced by a landscape texture record.\nIn landscape folders, cliff faces, mountain slabs and copies whose filenames match a referenced texture also qualify.\nOther textures, characters and other skinned meshes, alpha-tested meshes, decals and materials without texture wrapping are excluded."));
 	}
 }
 
@@ -195,7 +195,7 @@ void TerrainVariation::BSLightingShader_SetupGeometry(RE::BSRenderPass* a_pass)
 	}
 
 	using enum RE::BSShaderProperty::EShaderPropertyFlag;
-	if (lightProperty->flags.any(kMultiTextureLandscape, kLODLandscape, kDecal, kDynamicDecal)) {
+	if (lightProperty->flags.any(kMultiTextureLandscape, kLODLandscape, kDecal, kDynamicDecal, kSkinned, kFace, kFaceGenRGBTint)) {
 		return;
 	}
 
