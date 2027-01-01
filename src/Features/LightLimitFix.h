@@ -367,6 +367,8 @@ public:
 
 	/** @brief The fade at or below which the engine detaches a light, lower for inverse-square lights once PatchMinimumFade applied. */
 	static float GetMinimumFade(const RE::BSLight* a_light);
+	/** @brief The factor a light's rendered brightness is over its raw fade: ISLMath::InverseSquareFadeScale for an inverse-square point light, else 1. */
+	static float GetRenderedFadeScale(const RE::BSLight* a_light);
 
 	struct Settings : ParticleLighting::Settings, Util::PlacedLightSettings
 	{

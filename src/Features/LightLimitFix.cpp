@@ -1077,13 +1077,18 @@ void LightLimitFix::PatchMinimumFade()
 	minimumFadePatched = true;
 }
 
+float LightLimitFix::GetRenderedFadeScale(const RE::BSLight* a_light)
+{
+	auto* niLight = a_light ? a_light->light.get() : nullptr;
+	const bool inverseSquare = niLight && a_light->pointLight &&
+	                           LLFCommon::RuntimeLightDataExt::Get(niLight)->flags.any(LightFlags::InverseSquare);
+	return inverseSquare ? ISLMath::InverseSquareFadeScale : 1.0f;
+}
+
 float LightLimitFix::GetMinimumFade(const RE::BSLight* a_light)
 {
 	constexpr float engineMinimumFade = 0.05f;
-	auto* niLight = a_light ? a_light->light.get() : nullptr;
-	const bool scaled = minimumFadePatched && niLight && a_light->pointLight &&
-	                    LLFCommon::RuntimeLightDataExt::Get(niLight)->flags.any(LightFlags::InverseSquare);
-	return scaled ? engineMinimumFade / ISLMath::InverseSquareFadeScale : engineMinimumFade;
+	return minimumFadePatched ? engineMinimumFade / GetRenderedFadeScale(a_light) : engineMinimumFade;
 }
 
 void LightLimitFix::DataLoaded()

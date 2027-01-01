@@ -150,7 +150,7 @@ namespace ShadowCasterManager
 		kFormulaParam_LightPlayerAttached,  ///< 1 if light is attached to player scene graph
 		kFormulaParam_LightCoverage,        ///< Projected solid-angle proxy
 		kFormulaParam_LightScreenArea,      ///< Viewport-clamped projected sphere area [0,1]
-		kFormulaParam_LightLum,             ///< Rec.709 luminance of diffuse x engine fade
+		kFormulaParam_LightLum,             ///< Rec.709 luminance of diffuse x rendered fade
 		kFormulaParam_LightAttCam,          ///< Skyrim falloff attenuation at camera
 		kFormulaParam_LightAttPlayer,       ///< Skyrim falloff attenuation at player
 		kFormulaParam_LightDynamicCasters,  ///< Dynamic-caster presence: skinned geomList count + player-radius
