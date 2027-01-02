@@ -21,7 +21,8 @@ groupshared uint VisibleSamples;
 			uint3 texel = uint3(xy, face);
 			float3 position, color;
 			float2 uv;
-			if (!SampleCapture(texel, position, color, uv))
+			int3 sampleTexel;
+			if (!SampleCapture(texel, false, 0.0, position, color, uv, sampleTexel))
 				continue;
 			InterlockedAdd(VisibleSamples, 1);
 
