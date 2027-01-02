@@ -721,7 +721,7 @@ void DX12NativeScene::PrepareNativeFrame()
 		if (!characterCasters)
 			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
 		characterCasters->Prepare(*shadowBackend, frame, scope,
-			DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval);
+			DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval, characterLights);
 	}
 }
 
@@ -737,6 +737,21 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		BindNativeVisibility(frame);
 		if (IsNativeFrameReady())
 			PrewarmShadowResources(frame + 1u, shadowLightScope.load(std::memory_order_acquire));
+	}
+}
+
+void DX12NativeScene::UpdateCharacterLights(const NativeLLF::Frame& inventory, uint32_t frame)
+{
+	characterLights.frame = frame;
+	characterLights.scope = inventory.scope;
+	characterLights.lights.clear();
+	const float reach = DX12Native::StaticShadowReach(inventory.rtShadowsOverdrive);
+	for (size_t i = 0; i < inventory.sources.size(); ++i) {
+		if (inventory.raster[i].nativeShadow >= inventory.shadowLights.size())
+			continue;
+		const auto& light = inventory.sources[i].light;
+		characterLights.lights.push_back({ { light.position.x, light.position.y, light.position.z },
+			std::max(inventory.raster[i].radius, light.radius * reach) });
 	}
 }
 
@@ -793,6 +808,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	if (!nativeFrame || !built || !built->acceleration ||
 		built->scope != shadowLightScope.load(std::memory_order_acquire) || nativeFrame->scope != built->scope)
 		return runtime->shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoScene);
+	UpdateCharacterLights(*nativeFrame, frame);
 	if (nativeFrame->sources.empty())
 		return runtime->shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoLights);
 
@@ -802,7 +818,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	if (!characterCasters)
 		characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
 	characterCasters->Publish(*shadowBackend, frame, built->scope,
-		DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval);
+		DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval, characterLights);
 	auto characters = characterCasters->Get(frame, built->scope);
 	const bool developer = globals::state && globals::state->IsDeveloperMode();
 	const uint32_t filter = developer ? shadowDiagnosticGeometry.load(std::memory_order_relaxed) : 0;
@@ -997,6 +1013,7 @@ void DX12NativeScene::ResetNativeFrameState()
 	preparedNativeFrame = UINT32_MAX;
 	preparedNativeScope = 0;
 	worldCameraObservation = visibilityOfferCamera = {};
+	characterLights = {};
 }
 
 void DX12NativeScene::OnRuntimeDisabled()

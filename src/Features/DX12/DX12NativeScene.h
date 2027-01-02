@@ -152,6 +152,8 @@ private:
 	};
 	std::optional<Runtime> runtime;
 	std::unique_ptr<DX12Native::NativeCharacterCasters> characterCasters;
+	DX12Native::CharacterLightReach characterLights;
+	void UpdateCharacterLights(const NativeLLF::Frame& inventory, uint32_t frame);
 	SharedFence nativeVisibilityConsumed;
 	std::shared_ptr<const DX12Native::ShadowMaskFrame> boundCurrent;
 	bool handOverFailureLogged = false;

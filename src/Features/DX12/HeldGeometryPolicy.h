@@ -112,9 +112,12 @@ namespace DX12Native
 			const auto& set = sets[SetOf(a_key)];
 			if (set.generation != generation)
 				return false;
-			for (const auto& slot : set.ways)
-				if (slot.key.object && slot.key == a_key && (!slot.preparedRevision || slot.preparedRevision == preparedRevision))
-					return true;
+			for (size_t way = 0; way < kWays; ++way)
+				if (a_key.object && set.objects[way] == a_key.object) {
+					const auto& slot = set.ways[way];
+					if (slot.key == a_key && (!slot.preparedRevision || slot.preparedRevision == preparedRevision))
+						return true;
+				}
 			return false;
 		}
 
@@ -142,6 +145,7 @@ namespace DX12Native
 				way = set.victim;
 				set.victim = static_cast<uint8_t>((set.victim + 1) % kWays);
 			}
+			set.objects[way] = a_key.object;
 			set.ways[way] = { a_key, preparedRevision };
 		}
 
@@ -151,11 +155,13 @@ namespace DX12Native
 			HeldGeometryKey key;
 			uint64_t preparedRevision = 0;
 		};
+		/** @brief One set; the objects of its ways stand together, so a lookup reads only the way that matches. */
 		struct Set
 		{
-			std::array<Entry, kWays> ways{};
+			std::array<uintptr_t, kWays> objects{};
 			uint64_t generation = 0;
 			uint8_t victim = 0;
+			std::array<Entry, kWays> ways{};
 		};
 
 		void Adopt(const HeldGeometryScope& a_scope)

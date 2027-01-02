@@ -34,6 +34,28 @@ namespace DX12Native
 		bool operator==(const CharacterPartGeometry&) const = default;
 	};
 
+	/** @brief Where a kept mesh was placed in an actor group. Equal placements give equal geometry. */
+	template <class Mesh>
+	struct CharacterPartPlacement
+	{
+		std::shared_ptr<const Mesh> mesh;
+		uint32_t firstVertex = 0, firstIndex = 0, firstBone = 0;
+		/** @brief Compares the mesh by identity. */
+		bool operator==(const CharacterPartPlacement&) const = default;
+
+		/** @brief Copies the mesh to its place, moving its vertex and bone numbers. */
+		std::shared_ptr<CharacterPartGeometry> Decode() const
+		{
+			auto part = std::make_shared<CharacterPartGeometry>(firstVertex, firstIndex, mesh->vertices, mesh->indices);
+			for (auto& vertex : part->vertices)
+				for (auto& bone : vertex.bones)
+					bone += firstBone;
+			for (auto& index : part->indices)
+				index += firstVertex;
+			return part;
+		}
+	};
+
 	using CharacterPartList = std::vector<std::shared_ptr<const CharacterPartGeometry>>;
 
 	/** @brief Reports whether an acceleration structure built from one list can be refitted for the other. */

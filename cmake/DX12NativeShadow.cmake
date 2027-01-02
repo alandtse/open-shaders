@@ -17,6 +17,7 @@ if(NATIVE_SHADOW_DXC)
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowRT.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeShadowVisibilityABI.hlsli"
         "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/NativeClusterLayout.hlsli"
+        "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders/Common/RaySphere.hlsli"
     )
     include("${CMAKE_CURRENT_LIST_DIR}/NativeDXILManifest.cmake")
     set(_native_source_dir

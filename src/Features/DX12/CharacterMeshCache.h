@@ -11,9 +11,11 @@ namespace DX12Native
 	/** @brief Identifies the source of one captured character mesh. */
 	struct CharacterMeshKey
 	{
-		uintptr_t partition = 0, vertices = 0;
+		uintptr_t topology = 0, vertices = 0;
 		size_t vertexCount = 0;
 		bool dynamic = false;
+		size_t triangleCount = 0;
+		uint32_t stride = 0;
 		/** @brief Compares two mesh sources. */
 		bool operator==(const CharacterMeshKey&) const = default;
 	};
