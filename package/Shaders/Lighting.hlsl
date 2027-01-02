@@ -3552,7 +3552,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	[branch] if (applySnow)
 	{
 #		if defined(SKYLIGHTING)
-		float snowSkyVisibility = (inWorld || inReflection) ? SphericalHarmonics::Unproject(skylightingSH, float3(0, 0, 1)) : 0;
+		float snowSkyVisibility = (inWorld || inReflection) ? lerp(1.0, saturate(SphericalHarmonics::Unproject(skylightingSH, float3(0, 0, 1))), skylightingFadeOut) : 0;
 		float snowOcclusion = smoothstep(0, SnowCover::SkyVisibilityThreshold, snowSkyVisibility);
 #		else
 		float snowSkyVisibility = inWorld || inReflection;
