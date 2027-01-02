@@ -33,8 +33,7 @@ namespace ParticlePointLights
 		float3 lighting = 0.0f.xxx;
 		[loop] for (uint lightIndex = 0; lightIndex < lightCount; lightIndex++)
 		{
-			const uint clusteredLightIndex = LightLimitFix::GetLightIndex(grid.offset + lightIndex);
-			const LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, 0);
+			const LightLimitFix::Light light = LightLimitFix::LoadGridLight(grid, lightIndex, 0);
 			if (LightLimitFix::IsLightIgnoredWithoutRoom(light))
 				continue;
 

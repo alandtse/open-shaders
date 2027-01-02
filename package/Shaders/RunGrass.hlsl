@@ -979,24 +979,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	uint clusterIndex = 0;
 	uint lightCount = 0;
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex)) {
-#					if defined(NATIVE_LLF)
 		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 		lightCount = clusterGrid.lightCount;
-#					else
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
-#					endif
 		if (lightCount) {
-#					if defined(NATIVE_LLF)
-			uint lightOffset = clusterGrid.offset;
-#					else
-			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
-#					endif
 #					if defined(SCREEN_SPACE_SHADOWS)
 			const float localContactVisibility = ScreenSpaceShadows::GetLocalContactShadow(input.HPosition.xy, viewPosition.z, eyeIndex);
 #					endif
 			[loop] for (uint i = 0; i < lightCount; ++i)
 			{
-				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(LightLimitFix::GetLightIndex(lightOffset + i), eyeIndex);
+				LightLimitFix::Light light = LightLimitFix::LoadGridLight(clusterGrid, i, eyeIndex);
 				if (LightLimitFix::IsLightIgnoredWithoutRoom(light))
 					continue;
 				float3 lightVector = light.positionWS[eyeIndex].xyz - input.WorldPosition.xyz;
@@ -1446,23 +1437,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	uint lightCount = 0;
 
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex)) {
-#					if defined(NATIVE_LLF)
 		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 		lightCount = clusterGrid.lightCount;
-#					else
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
-#					endif
 		if (lightCount) {
-#					if defined(NATIVE_LLF)
-			uint lightOffset = clusterGrid.offset;
-#					else
-			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
-#					endif
-
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
-				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
-				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
+				LightLimitFix::Light light = LightLimitFix::LoadGridLight(clusterGrid, i, eyeIndex);
 				if (LightLimitFix::IsLightIgnoredWithoutRoom(light))
 					continue;
 
@@ -1729,23 +1709,12 @@ PS_OUTPUT main(PS_INPUT input)
 	uint lightCount = 0;
 
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex)) {
-#				if defined(NATIVE_LLF)
 		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 		lightCount = clusterGrid.lightCount;
-#				else
-		lightCount = LightLimitFix::lightGrid[clusterIndex].lightCount;
-#				endif
 		if (lightCount) {
-#				if defined(NATIVE_LLF)
-			uint lightOffset = clusterGrid.offset;
-#				else
-			uint lightOffset = LightLimitFix::lightGrid[clusterIndex].offset;
-#				endif
-
 			[loop] for (uint i = 0; i < lightCount; i++)
 			{
-				uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
-				LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
+				LightLimitFix::Light light = LightLimitFix::LoadGridLight(clusterGrid, i, eyeIndex);
 				if (LightLimitFix::IsLightIgnoredWithoutRoom(light))
 					continue;
 

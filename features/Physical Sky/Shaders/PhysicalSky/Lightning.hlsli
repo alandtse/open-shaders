@@ -33,10 +33,16 @@ namespace Lightning
 		return clamp(firstActive ? float2(active, pending) : float2(pending, active), 0.0, 65504.0);
 	}
 
+	/** @brief Current luminance of an emitter in cd/m^2, tinted in the working gamut. */
+	float3 Radiance(uint index)
+	{
+		const float luminance = index == 0u ? SharedData::physSkyData.lightningPhotometry.x : SharedData::physSkyData.lightningPhotometry.y;
+		return SharedData::physSkyData.lightningColorIntensity.rgb * (luminance * SharedData::physSkyData.lightningColorIntensity.w);
+	}
+
 	float3 Color()
 	{
-		return SharedData::physSkyData.lightningColorIntensity.rgb *
-		       (SharedData::physSkyData.lightningPhotometry.x * SharedData::physSkyData.lightningColorIntensity.w);
+		return Radiance(0u);
 	}
 
 	// The two spatial bases are independent of the animated flash intensity.
@@ -79,10 +85,7 @@ namespace Lightning
 		const float radius2 = source.w * source.w;
 		// Equivalent finite emitter: projected solid angle tends to A/d^2 in the
 		// far field and pi at the emitter. cd/m^2 times projected sr gives lux.
-		const float luminance = index == 0u ? SharedData::physSkyData.lightningPhotometry.x : SharedData::physSkyData.lightningPhotometry.y;
-		return HasSource() ? SharedData::physSkyData.lightningColorIntensity.rgb *
-		                         (luminance * SharedData::physSkyData.lightningColorIntensity.w * 3.14159265 * radius2 / max(dot(offset, offset) + radius2, 1e-6)) :
-		                     0.0;
+		return HasSource() ? Radiance(index) * (Math::PI * radius2 / max(dot(offset, offset) + radius2, EPSILON_DIVISION)) : 0.0;
 	}
 
 	float3 Incident(float3 worldPosition)

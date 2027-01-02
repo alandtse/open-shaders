@@ -4447,9 +4447,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 	// The viewmodel has no meaningful cluster cell, so it takes StrictLights
 	// exclusively -- mixing in the grid would re-add unrelated distant lights.
 #			if defined(NATIVE_LLF)
+	LightLimitFix::LightGrid clusterGrid = (LightLimitFix::LightGrid)0;
 	[branch] if (inWorld && !LightLimitFix::FirstPerson && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
 	{
-		LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+		clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 #			else
 	[branch] if (inWorld && !LightLimitFix::FirstPerson && LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex))
 	{
@@ -4500,8 +4501,7 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 			light = LightLimitFix::StrictLights[lightIndex];
 		} else {
 #			if defined(NATIVE_LLF)
-			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (lightIndex - LightLimitFix::NumStrictLights));
-			light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
+			light = LightLimitFix::LoadGridLight(clusterGrid, lightIndex - LightLimitFix::NumStrictLights, eyeIndex);
 #			else
 			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (lightIndex - LightLimitFix::NumStrictLights)];
 			light = LightLimitFix::lights[clusteredLightIndex];
