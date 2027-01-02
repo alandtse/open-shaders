@@ -8,6 +8,7 @@
 #include "Utils/ActorUtils.h"
 #include "Utils/D3D.h"
 #include "Utils/UI.h"
+#include "Utils/WorldCamera.h"
 
 #define I18N_KEY_PREFIX "feature.grass_collision."
 
@@ -124,9 +125,22 @@ void GrassCollision::QueueCollisions()
 	const float grassInteractionRadius = std::clamp(settings.GrassInteractionRadius,
 		MIN_GRASS_INTERACTION_RADIUS, MAX_GRASS_INTERACTION_RADIUS);
 
+	// The frame is already drawn here, so Util::GetEyePosition(0) is the last camera it used, not always the world camera.
+	Util::WorldCameraData worldCamera{};
+	RE::NiPoint3 cameraPosition;
+	if (Util::GetWorldCameraData(worldCamera)) {
+		cameraPosition = worldCamera.eyes[0].posAdjust;
+	} else {
+		const auto* camera = RE::Main::WorldRootCamera();
+		if (!camera) {
+			actorCollisionHistory.clear();
+			return;
+		}
+		cameraPosition = camera->world.translate;
+	}
+
 	eastl::vector<GrassCollisionActorCandidate> actorCandidates{};
 	std::unordered_set<uint32_t> candidateActors;
-	RE::NiPoint3 cameraPosition = Util::GetEyePosition(0);
 
 	auto addActorCandidate = [&](RE::ActorHandle a_handle) {
 		auto actor = a_handle.get();
