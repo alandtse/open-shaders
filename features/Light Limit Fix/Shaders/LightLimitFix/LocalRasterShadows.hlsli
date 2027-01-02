@@ -19,6 +19,8 @@ float2 BilinearGatherUV(float2 uv, float2 size, out float2 weight)
 // Gather's 2x2 footprint half-extent plus filter margin, in texels; sets
 // how far inside the tile edge taps are clamped.
 static const float TileGuardTexels = 1.5;
+// Leaves the clamp of a full slice without effect.
+static const float UnclampedTapGuard = -1e30;
 
 // Rasterized tile scale for a slot (VariableResolutionTiles): the content
 // occupies the corner-anchored [0, scale]^2 sub-rect of its slice. <= 0 or
@@ -61,7 +63,7 @@ void FindTile(uint shadowIndex, float lightKind, float4 atlasRect, float tileSca
 	Tap.Rect = Tap.UseAtlas ? atlasRect : float4(tileScale, tileScale, 0.0, 0.0);
 	// Clamping a guard band inside the tile keeps Gather off the unrasterized rest of the slice, which
 	// reads as fully lit. Full-slice slots pass through untouched to keep vanilla edge behavior.
-	const float2 guard = Tap.UseAtlas || tileScale < 1.0 ? TileGuardTexels / Tap.Size : -1e30;
+	const float2 guard = Tap.UseAtlas || tileScale < 1.0 ? TileGuardTexels / Tap.Size : UnclampedTapGuard;
 	Tap.ClampLo = Tap.Rect.zw + guard;
 	Tap.ClampHi = Tap.Rect.zw + Tap.Rect.xy - guard;
 	Tap.RimRadius = 1.0 - (Tap.IsDualParaboloid ? 4.0 : 2.0) * TileGuardTexels / max(Tap.Size.y * Tap.Rect.y, 1.0);
