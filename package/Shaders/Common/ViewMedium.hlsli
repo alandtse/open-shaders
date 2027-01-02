@@ -87,6 +87,12 @@ namespace ViewMedium
 		float distance;
 	};
 
+	/** @brief How much of a cloud is in front of a point: it fades in over the 40 m past the cloud's depth. */
+	float GetCloudVisibility(float distance, float cloudDistance)
+	{
+		return saturate((distance - cloudDistance) * GAME_UNIT_TO_M * 0.025);
+	}
+
 	/** @brief The main view's clouds in front of position, clear where there are none. For the parameters see SampleViewMedium. */
 	CloudLayer SampleCloudLayer(float3 position, float2 screenUV, uint eyeIndex, SamplerState samplerState, bool fullCloudRay, float cloudFadeShare)
 	{
@@ -116,7 +122,7 @@ namespace ViewMedium
 		float visibility = 1.0;
 		if (!fullCloudRay)
 			visibility = cloudFadeShare > 0.0 ? saturate(0.5 + (distance - layer.distance) / max(cloudFadeShare * layer.distance, 1e-3)) :
-			                                    saturate((distance - layer.distance) * GAME_UNIT_TO_M * 0.025);
+			                                    GetCloudVisibility(distance, layer.distance);
 		const float4 cloud = PhysSky::TexVolLum.SampleLevel(samplerState, sampleUv, 0);
 		precise float cloudT = (1.0 - visibility) + visibility * PhysSky::TexVolTr.SampleLevel(samplerState, sampleUv, 0);
 		layer.transmittance = cloudT;
@@ -145,8 +151,17 @@ namespace ViewMedium
 		uint count = 2;
 #	ifdef PHYSICAL_SKY
 		const CloudLayer cloud = SampleCloudLayer(position, previousUV, eyeIndex, samplerState, false, 0.0);
-		shares.z = min(cloud.distance, distance) / max(distance, 1e-6);
-		count = cloud.transmittance < 1.0 ? 3 : 2;
+		shares.z = max(min(cloud.distance, distance) / max(distance, 1e-6), frontShare);
+		// The cloud in front of the surface is composited later too
+		ViewAtmosphere::Medium cloudBehind;
+		cloudBehind.transmittance = cloud.transmittance;
+		cloudBehind.luminance = cloud.luminance;
+		const float cloudInFront = GetCloudVisibility(distance * frontShare, cloud.distance);
+		ViewAtmosphere::Medium cloudFront;
+		cloudFront.transmittance = lerp(1.0, cloudBehind.transmittance, cloudInFront);
+		cloudFront.luminance = cloudBehind.luminance * cloudInFront;
+		cloudBehind = RemoveFront(cloudBehind, cloudFront);
+		count = cloudBehind.transmittance.x < 1.0 ? 3 : 2;
 #	endif
 		// A ray has one color, but for the game's own fog, whose color goes with the distance. FXC pastes the color for each place that asks for it.
 		float3 colors[3] = { 0.0.xxx, 0.0.xxx, 0.0.xxx };
@@ -172,8 +187,8 @@ namespace ViewMedium
 #	endif
 #	ifdef PHYSICAL_SKY
 		if (count == 3) {
-			medium.luminance = lerp(parts[2].luminance, medium.luminance, cloud.transmittance) + parts[2].transmittance * cloud.luminance;
-			medium.transmittance *= cloud.transmittance;
+			medium.luminance = lerp(parts[2].luminance, medium.luminance, cloudBehind.transmittance) + parts[2].transmittance * cloudBehind.luminance;
+			medium.transmittance *= cloudBehind.transmittance;
 		}
 #	endif
 		return RemoveFront(medium, parts[0]);
