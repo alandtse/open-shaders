@@ -1248,6 +1248,9 @@ void LightEffect(PS_INPUT input, uint eyeIndex, float depth, float4 baseTexColor
 	uint lightOffset = 0;
 	uint clusterIndex = 0;
 	uint numStrictLights = 0;
+#			if defined(NATIVE_LLF)
+	LightLimitFix::LightGrid clusterGrid = (LightLimitFix::LightGrid)0;
+#			endif
 	if (inWorld) {
 		// Gate strict lights behind inWorld too -- they live in
 		// LightLimitFix::StrictLights which is populated from world-space
@@ -1260,7 +1263,7 @@ void LightEffect(PS_INPUT input, uint eyeIndex, float depth, float4 baseTexColor
 #			if defined(NATIVE_LLF)
 		[branch] if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WorldPosition.xyz, eyeIndex, clusterIndex))
 		{
-			LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
+			clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 #			else
 		[branch] if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, clusterIndex))
 		{
@@ -1285,8 +1288,7 @@ void LightEffect(PS_INPUT input, uint eyeIndex, float depth, float4 baseTexColor
 			light = LightLimitFix::StrictLights[i];
 		} else {
 #			if defined(NATIVE_LLF)
-			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + (i - numStrictLights));
-			light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
+			light = LightLimitFix::LoadGridLight(clusterGrid, i - numStrictLights, eyeIndex);
 #			else
 			uint clusteredLightIndex = LightLimitFix::lightList[lightOffset + (i - numStrictLights)];
 			light = LightLimitFix::lights[clusteredLightIndex];

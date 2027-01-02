@@ -20,6 +20,7 @@ static const uint kClusterTextureWidth = 2048;
 static const uint kClusterHeaderWords = 12;
 static const uint kNativeUnculledOffset = 0x80000000u;
 static const uint kNativeUnculledCluster = 0xffffffffu;
+static const uint kNativeNoCluster = 0xfffffffeu;
 static const uint kFroxelTextureRows = 8192;
 static const uint kClusterLightLimit = 1024;
 

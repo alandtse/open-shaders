@@ -1476,7 +1476,6 @@ PS_OUTPUT main(PS_INPUT input)
 	if (LightLimitFix::GetClusterIndex(screenUV, viewPosition.z, input.WPosition.xyz, eyeIndex, clusterIndex)) {
 		const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 		lightCount = clusterGrid.lightCount;
-		uint lightOffset = clusterGrid.offset;
 #					if !defined(NATIVE_LLF)
 		// Shadow-sampling setup shared by every light this pixel considers below, matching
 		// RunGrass.hlsl's clustered-light shadow pattern.
@@ -1495,8 +1494,7 @@ PS_OUTPUT main(PS_INPUT input)
 
 		[loop] for (uint i = 0; i < lightCount; i++)
 		{
-			uint clusteredLightIndex = LightLimitFix::GetLightIndex(lightOffset + i);
-			LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
+			LightLimitFix::Light light = LightLimitFix::LoadGridLight(clusterGrid, i, eyeIndex);
 			if (LightLimitFix::IsLightIgnored(light) || (light.lightFlags & LightLimitFix::LightFlags::NoWater)) {
 				continue;
 			}

@@ -197,8 +197,7 @@ float3 AccumulateLocalLightScattering(
 	float3 localScattering = 0.0f.xxx;
 	[loop] for (uint lightIndex = 0; lightIndex < lightCount; lightIndex++)
 	{
-		uint clusteredLightIndex = LightLimitFix::GetLightIndex(grid.offset + lightIndex);
-		LightLimitFix::Light light = LightLimitFix::LoadClusterLight(clusteredLightIndex, eyeIndex);
+		LightLimitFix::Light light = LightLimitFix::LoadGridLight(grid, lightIndex, eyeIndex);
 		if (LightLimitFix::IsLightIgnoredWithoutRoom(light))
 			continue;
 

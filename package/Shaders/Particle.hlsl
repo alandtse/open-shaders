@@ -362,19 +362,16 @@ cbuffer PerGeometry : register(b2)
 static const float ParticleLightDirectionEpsilon = 1e-5;
 static const float ParticleLightIntensityCutoff = 1e-5;
 
-bool GetLightCluster(float3 positionWS, uint eyeIndex, out uint lightOffset, out uint lightCount)
+bool GetLightCluster(float3 positionWS, uint eyeIndex, out LightLimitFix::LightGrid clusterGrid)
 {
-	lightOffset = 0;
-	lightCount = 0;
+	clusterGrid = (LightLimitFix::LightGrid)0;
 
 	float3 viewPosition = FrameBuffer::WorldToView(positionWS, true, eyeIndex);
 	uint clusterIndex = 0;
 	if (!LightLimitFix::GetClusterIndex(FrameBuffer::ViewToUV(viewPosition, true, eyeIndex), viewPosition.z, positionWS, eyeIndex, clusterIndex))
 		return false;
 
-	const LightLimitFix::LightGrid clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
-	lightOffset = clusterGrid.offset;
-	lightCount = clusterGrid.lightCount;
+	clusterGrid = LightLimitFix::GetLightGrid(clusterIndex);
 	return true;
 }
 
@@ -475,12 +472,12 @@ float3 GetDirLightColor(float3 positionWS, float2 screenPosition, uint eyeIndex,
 void AddPointLighting(float3 positionWS, uint eyeIndex, inout float3 lighting)
 {
 #	if defined(LIGHT_LIMIT_FIX)
-	uint lightOffset, lightCount;
-	[branch] if (GetLightCluster(positionWS, eyeIndex, lightOffset, lightCount))
+	LightLimitFix::LightGrid clusterGrid;
+	[branch] if (GetLightCluster(positionWS, eyeIndex, clusterGrid))
 	{
-		[loop] for (uint i = 0; i < lightCount; i++)
+		[loop] for (uint i = 0; i < clusterGrid.lightCount; i++)
 		{
-			LightLimitFix::Light light = LightLimitFix::LoadClusterLight(LightLimitFix::GetLightIndex(lightOffset + i), eyeIndex);
+			LightLimitFix::Light light = LightLimitFix::LoadGridLight(clusterGrid, i, eyeIndex);
 #		if defined(PHYSICAL_SKY) && defined(RAIN)
 			// Rain uses the luminous cloud's finite solid angle below.
 			if (light.lightFlags & LightLimitFix::LightFlags::Lightning)

@@ -6,6 +6,13 @@
 #endif
 #include "Common/ShadowCoverage.hlsli"
 #include "LightLimitFix/Attenuation.hlsli"
+#if defined(NATIVE_LLF)
+#	include "Common/NativeLightShadowSlot.hlsli"
+#	if defined(PHYSICAL_SKY)
+#		include "Common/Color.hlsli"
+#		include "PhysicalSky/Lightning.hlsli"
+#	endif
+#endif
 
 namespace LightLimitFix
 {
@@ -49,15 +56,46 @@ namespace LightLimitFix
 	Texture2D<uint> nativeClusterWords : register(t36);
 	StructuredBuffer<uint4> nativeClusterMetadata : register(t37);
 
+	uint GetLightningLightCount()
+	{
+#	if defined(PHYSICAL_SKY)
+		return Lightning::HasSource() && SharedData::physSkyData.lightningColorIntensity.w > 0.0 ? 2u : 0u;
+#	else
+		return 0u;
+#	endif
+	}
+
+	/** @brief Builds the light of one lightning emitter, matching the records Light Limit Fix adds on the CPU. */
+	Light GetLightningLight(uint emitter)
+	{
+		Light light = (Light)0;
+#	if defined(PHYSICAL_SKY)
+		const float4 source = Lightning::Emitter(emitter);
+		const float3 radiance = Lightning::Radiance(emitter);
+		light.color = ENABLE_LL ? (ENABLE_ACEScg ? AP1TosRGB(radiance) : radiance) : Color::LinearToSkyrimGamma(radiance);
+		light.fade = 1.0;
+		light.sizeBias = source.w * source.w;
+		light.positionWS[0].xyz = source.xyz - SharedData::GetWorldEyePosition(0);
+#		if defined(VR)
+		light.positionWS[1].xyz = source.xyz - SharedData::GetWorldEyePosition(1);
+#		endif
+		light.lightFlags = LightFlags::PortalStrict | LightFlags::Lightning | (ENABLE_LL ? LightFlags::Linear : 0u);
+		light.nativeShadow = kNoLightShadow;
+#	endif
+		return light;
+	}
+
+	/** @brief Returns a cluster's lights followed by the lightning lights, which belong to no cluster. */
 	LightGrid GetLightGrid(uint cluster)
 	{
+		LightGrid grid = { 0, GetLightningLightCount(), 0, 0 };
 		if (cluster == kNativeUnculledCluster) {
-			LightGrid unculled = { kNativeUnculledOffset, SharedData::lightLimitFixSettings.ClusteredLightCount, 0, 0 };
-			return unculled;
+			grid.offset = kNativeUnculledOffset;
+			grid.lightCount += SharedData::lightLimitFixSettings.ClusteredLightCount;
+		} else if (cluster != kNativeNoCluster) {
+			grid.offset = (nativeClusterMetadata[0].w + cluster * nativeClusterMetadata[1].w) * 2u;
+			grid.lightCount += nativeClusterWords.Load(int3(NativeClusterTexel(NativeClusterOffset(cluster)), 0));
 		}
-		const uint offset = NativeClusterOffset(cluster);
-		const uint directOffset = nativeClusterMetadata[0].w + cluster * nativeClusterMetadata[1].w;
-		LightGrid grid = { directOffset * 2u, nativeClusterWords.Load(int3(NativeClusterTexel(offset), 0)), 0, 0 };
 		return grid;
 	}
 
@@ -75,6 +113,21 @@ namespace LightLimitFix
 	LightGrid GetLightGrid(uint cluster) { return lightGrid[cluster]; }
 	uint GetLightIndex(uint index) { return lightList[index]; }
 #endif
+
+	/** @brief Loads one light of a grid, relative to the camera of the given eye. */
+	Light LoadGridLight(LightGrid grid, uint ordinal, uint eyeIndex)
+	{
+#if defined(NATIVE_LLF)
+		Light light;
+		const uint clusteredCount = grid.lightCount - GetLightningLightCount();
+		[branch] if (ordinal < clusteredCount)
+			light = LoadClusterLight(GetLightIndex(grid.offset + ordinal), eyeIndex);
+		else light = GetLightningLight(ordinal - clusteredCount);
+		return light;
+#else
+		return LoadClusterLight(GetLightIndex(grid.offset + ordinal), eyeIndex);
+#endif
+	}
 
 #if defined(NATIVE_LLF)
 	bool GetWorldClusterIndex(float3 world, inout uint clusterIndex)
@@ -128,7 +181,10 @@ namespace LightLimitFix
 	bool GetClusterIndex(float2 uv, float z, float3 relativePosition, uint eyeIndex, inout uint clusterIndex)
 	{
 #if defined(NATIVE_LLF)
-		return GetWorldClusterIndex(relativePosition + SharedData::GetWorldEyePosition(eyeIndex), clusterIndex);
+		const bool found = GetWorldClusterIndex(relativePosition + SharedData::GetWorldEyePosition(eyeIndex), clusterIndex);
+		if (!found)
+			clusterIndex = kNativeNoCluster;
+		return found || GetLightningLightCount() != 0u;
 #else
 		return GetClusterIndex(uv, z, clusterIndex);
 #endif
@@ -138,7 +194,7 @@ namespace LightLimitFix
 	bool IsLightIgnoredWithoutRoom(Light light)
 	{
 #if defined(NATIVE_LLF)
-		return (light.lightFlags & LightFlags::PortalStrict) != 0u;
+		return (light.lightFlags & (LightFlags::PortalStrict | LightFlags::Lightning)) == LightFlags::PortalStrict;
 #else
 		return false;
 #endif
