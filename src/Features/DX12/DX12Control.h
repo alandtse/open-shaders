@@ -153,7 +153,6 @@ private:
 		Stopped
 	};
 	std::atomic<SessionState> session{ SessionState::Inactive };
-	LUID probedAdapter{};
 	std::optional<bool> rayTracingSupported;
 	bool SupportsRayTracing();
 	NativeLLF::LightingFeature& Lighting();

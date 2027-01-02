@@ -36,9 +36,9 @@ namespace
 	winrt::com_ptr<IDXGIAdapter> GameAdapter()
 	{
 		winrt::com_ptr<IDXGIDevice> dxgiDevice;
+		DX::ThrowIfFailed(globals::d3d::device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put())));
 		winrt::com_ptr<IDXGIAdapter> adapter;
-		if (globals::d3d::device && SUCCEEDED(globals::d3d::device->QueryInterface(IID_PPV_ARGS(dxgiDevice.put()))))
-			dxgiDevice->GetAdapter(adapter.put());
+		DX::ThrowIfFailed(dxgiDevice->GetAdapter(adapter.put()));
 		return adapter;
 	}
 
@@ -51,18 +51,31 @@ namespace
 		}
 	}
 
-	LUID ProbeEngineAdapter()
+	bool HasRayTracing(IDXGIAdapter1* adapter)
+	{
+		DXGI_ADAPTER_DESC1 desc{};
+		if (FAILED(adapter->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+			return false;
+		try {
+			return RequireRayTracing(adapter) != nullptr;
+		} catch (const std::exception&) {
+			return false;
+		}
+	}
+
+	// SKSEVR loads plugins inside DllMain, where DXGI refuses to run, so a refusal leaves the answer to SetupResources.
+	void RequireAnyRayTracingAdapter()
 	{
 		winrt::com_ptr<IDXGIFactory1> factory;
-		DX::ThrowIfFailed(CreateDXGIFactory1(IID_PPV_ARGS(factory.put())));
-		winrt::com_ptr<IDXGIAdapter1> adapter;
-		DX::ThrowIfFailed(factory->EnumAdapters1(0, adapter.put()));
-		DXGI_ADAPTER_DESC1 desc{};
-		DX::ThrowIfFailed(adapter->GetDesc1(&desc));
-		auto device = RequireRayTracing(adapter.get());
-		RequireNativeShaders();
-		GraphicsBackend::AdoptSharedDevice(std::move(device));
-		return desc.AdapterLuid;
+		if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.put()))))
+			return;
+		for (UINT index = 0;; ++index) {
+			winrt::com_ptr<IDXGIAdapter1> adapter;
+			if (FAILED(factory->EnumAdapters1(index, adapter.put())))
+				throw std::runtime_error("no graphics card has DXR tier 1.1");
+			if (HasRayTracing(adapter.get()))
+				return;
+		}
 	}
 }
 
@@ -153,7 +166,7 @@ void DX12Control::DrawSimpleSettings()
 	if (!supported) {
 		Util::Text::WrappedWarning("%s", T("menu.dx12.master.no_ray_tracing", "Native DX12 needs hardware ray tracing (DXR 1.1), which this graphics card, driver or Windows version does not offer."));
 		if (UsesNativeLLF())
-			Util::Text::WrappedWarning("%s", T("menu.dx12.master.no_shadows_until_restart", "Torches and other local lights cast no shadows until you restart the game."));
+			Util::Text::WrappedWarning("%s", T("menu.dx12.master.no_lights_until_restart", "Fires, torches and other local lights stay dark until you restart the game."));
 	}
 	ImGui::BeginDisabled(!supported && !enabled);
 	if (ImGui::Checkbox(T("menu.dx12.master.enable", "Enable native DX12 features (restart required)"), &enabled))
@@ -251,11 +264,8 @@ void DX12Control::LoadSettings(json& input)
 	if (current == SessionState::Stopped)
 		return;
 	if (current == SessionState::Inactive) {
-		// SKSEVR loads plugins inside DllMain, where DXGI refuses to run; SetupResources checks the adapter instead.
-		if (globals::game::isVR)
-			RequireNativeShaders();
-		else
-			probedAdapter = ProbeEngineAdapter();
+		RequireNativeShaders();
+		RequireAnyRayTracingAdapter();
 		auto candidate = std::make_unique<Services>();
 		candidate->resources.LoadSettings(resources);
 		candidate->scene.LoadSettings(scene);
@@ -341,25 +351,17 @@ void DX12Control::DataLoaded()
 
 void DX12Control::SetupResources()
 {
-	if (UsesNativeLLF()) {
-		DXGI_ADAPTER_DESC desc{};
-		if (const auto adapter = GameAdapter()) {
-			if (globals::game::isVR) {
-				try {
-					GraphicsBackend::AdoptSharedDevice(RequireRayTracing(adapter.get()));
-				} catch (const std::exception& e) {
-					logger::error("[DX12] Native DX12 cannot run, so local lights cast no shadows until a restart turns it off: {}", e.what());
-					globals::state->SetFeatureBootEnabled(GetShortName(), false);
-					OnRuntimeDisabled();
-					rayTracingSupported = false;
-				}
-			} else if (SUCCEEDED(adapter->GetDesc(&desc)) && (desc.AdapterLuid.LowPart != probedAdapter.LowPart || desc.AdapterLuid.HighPart != probedAdapter.HighPart)) {
-				logger::warn("[DX12] The game's device is on another adapter than the one checked at start; native DX12 may fail on it");
-			}
-		}
+	if (!UsesNativeLLF())
+		return;
+	try {
+		GraphicsBackend::AdoptSharedDevice(RequireRayTracing(GameAdapter().get()));
+	} catch (const std::exception& e) {
+		logger::error("[DX12] Native DX12 cannot run, so local lights stay dark until a restart turns it off: {}", e.what());
+		globals::state->SetFeatureBootEnabled(GetShortName(), false);
+		OnRuntimeDisabled();
+		rayTracingSupported = false;
 	}
-	if (UsesNativeLLF())
-		Lighting().SetupResources();
+	Lighting().SetupResources();
 }
 
 void DX12Control::OnPreShadowMapsComplete()
