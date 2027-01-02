@@ -39,8 +39,6 @@ namespace
 	using namespace ParticleLighting;
 	using Util::kJsonPlacedLightIntensityMax;
 	using Util::kJsonPlacedLightIntensityMin;
-	constexpr int kLightAttachRefreshFramesMin = 1;
-	constexpr int kLightAttachRefreshFramesMax = 600;
 
 	void SanitizeSettings(LightLimitFix::Settings& a_settings)
 	{
@@ -48,7 +46,7 @@ namespace
 		Util::SanitizePlacedLightSettings(a_settings);
 		a_settings.SoftShadowScale =
 			Util::ClampFiniteOrDefault(a_settings.SoftShadowScale, 0.0f, LightLimitFix::kSoftShadowScaleMax, 0.0f);
-		a_settings.LightAttachRefreshFrames = std::clamp(a_settings.LightAttachRefreshFrames, kLightAttachRefreshFramesMin, kLightAttachRefreshFramesMax);
+		LightAttach::Sanitize(a_settings);
 	}
 
 	void SetPointLightTypeFlags(LightLimitFix::LightData& a_light, RE::BSLight* a_bsLight)
@@ -110,29 +108,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SkipRedundantLightAttach,
 	LightAttachRefreshFrames)
 
-void LightLimitFix::DrawLightAttachSettings()
-{
-	ImGui::BeginDisabled(!LightAttach::IsSupported());
-	ImGui::Checkbox(T("feature.light_limit_fix.skip_redundant_light_attach", "Skip Redundant Light Updates"), &settings.SkipRedundantLightAttach);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s",
-			T("feature.light_limit_fix.skip_redundant_light_attach_tooltip",
-				"The game re-checks every dynamic light's nearby geometry each frame, which costs milliseconds in scenes with hundreds of lights. "
-				"With this on, a light that has not moved or changed is only re-checked at the interval below."));
-	}
-
-	ImGui::BeginDisabled(!settings.SkipRedundantLightAttach);
-	ImGui::SliderInt(T("feature.light_limit_fix.light_attach_refresh_frames", "Light Update Interval (frames)"), &settings.LightAttachRefreshFrames, kLightAttachRefreshFramesMin, kLightAttachRefreshFramesMax, "%d", ImGuiSliderFlags_AlwaysClamp);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("%s", T("feature.light_limit_fix.light_attach_refresh_frames_tooltip", "How many frames an unchanged light may go without being re-checked. Lower values track scene changes sooner at a small cost; a light that moves is always re-checked immediately."));
-	}
-	ImGui::EndDisabled();
-	ImGui::EndDisabled();
-}
-
 void LightLimitFix::DrawPerformanceSettings()
 {
-	DrawLightAttachSettings();
+	LightAttach::DrawSettings(settings);
 	if (!settings.ShadowSettings.Enabled)
 		return;
 	ShadowCasterManager::DrawImpactCullSliders(settings.ShadowSettings);
@@ -946,7 +924,7 @@ void LightLimitFix::PostPostLoad()
 		true });
 	stl::write_thunk_call<Hooks::AIProcess_CalculateLightValue_GetLuminance>(
 		REL::RelocationID(38900, 39946).address() + REL::Relocate(0x1C9, 0x1D3));
-	LightAttach::Install();
+	LightAttach::Install([] { const auto& feature = globals::features::lightLimitFix; return feature.loaded ? feature.settings.RefreshFrames() : 0u; });
 	ShadowCasterManager::Init(settings.ShadowSettings);
 	ShadowCasterManager::Install(settings.ShadowSettings);
 
