@@ -4,6 +4,7 @@
 #include "../../../package/Shaders/Common/NativeGeometryMasks.hlsli"
 #include "AdaptiveWorkloadBudget.h"
 #include "CharacterCaptureOrder.h"
+#include "CharacterMeshCache.h"
 #include "CharacterTopologyPolicy.h"
 #include "DX12GpuRetirement.h"
 #include "DX12TaskScheduler.h"
@@ -104,6 +105,18 @@ namespace DX12Native
 			bool initialized = false, valid = false;
 		};
 
+		/** @brief Skinned mesh data that stays the same while the bones move; positions are empty when the geometry rewrites them. */
+		struct SkinMesh
+		{
+			std::vector<std::array<float, 3>> positions;
+			std::vector<std::array<uint8_t, 12>> influences;
+			std::vector<std::vector<uint16_t>> partitions;
+			size_t indexCount = 0;
+			/** @brief Compares the mesh contents. */
+			bool operator==(const SkinMesh&) const = default;
+		};
+		using SkinMeshCache = CharacterMeshCache<RE::NiPointer<RE::NiSkinPartition>, SkinMesh>;
+
 		struct InfluenceCache
 		{
 			struct Part
@@ -113,7 +126,7 @@ namespace DX12Native
 				std::vector<CachedInfluence> vertices;
 				std::vector<CharacterPartitionCache> partitions;
 				std::vector<std::array<float, 3>> decodedPositions;
-				std::vector<std::array<uint8_t, 12>> decodedInfluences;
+				std::shared_ptr<const SkinMesh> decodedMesh;
 				std::vector<Vertex> decodedVertices;
 				std::vector<uint32_t> decodedIndices;
 				CasterBounds decodedBounds;
@@ -123,7 +136,7 @@ namespace DX12Native
 				void ClearDecoded()
 				{
 					decodedPositions.clear();
-					decodedInfluences.clear();
+					decodedMesh.reset();
 					decodedVertices.clear();
 					decodedIndices.clear();
 				}
@@ -284,25 +297,19 @@ namespace DX12Native
 		struct SkinPartInput
 		{
 			uintptr_t geometry = 0;
-			std::vector<std::array<float, 3>> positions;
-			std::vector<std::array<uint8_t, 12>> influences;
+			std::shared_ptr<const SkinMesh> mesh;
+			std::vector<std::array<float, 3>> dynamicPositions;
 			std::vector<Bone> bones;
 			std::vector<bool> validBones;
-			std::vector<std::vector<uint16_t>> partitions;
 
-			size_t IndexCount() const
-			{
-				size_t count = 0;
-				for (const auto& partition : partitions)
-					count += partition.size();
-				return count;
-			}
+			const std::vector<std::array<float, 3>>& Positions() const { return mesh->positions.empty() ? dynamicPositions : mesh->positions; }
+			size_t VertexCount() const { return mesh ? mesh->influences.size() : 0; }
+			size_t IndexCount() const { return mesh ? mesh->indexCount : 0; }
 
+			/** @brief Bytes copied for this capture; the mesh is shared between captures. */
 			size_t Bytes() const
 			{
-				return positions.size() * sizeof(positions.front()) + influences.size() * sizeof(influences.front()) +
-				       bones.size() * sizeof(Bone) + validBones.size() + partitions.size() * sizeof(partitions.front()) +
-				       IndexCount() * sizeof(uint16_t);
+				return dynamicPositions.size() * sizeof(dynamicPositions.front()) + bones.size() * sizeof(Bone) + validBones.size();
 			}
 		};
 
@@ -433,7 +440,37 @@ namespace DX12Native
 			return true;
 		}
 
-		static bool CapturePart(RE::BSGeometry* geometry, Snapshot& out, bool mover = false, SkinPartInput* deferred = nullptr,
+		/** @brief Copies the parts of a skinned mesh that do not move, leaving out partitions that exceed the index room. */
+		static std::shared_ptr<const SkinMesh> ReadSkinMesh(const RE::NiSkinPartition& source, const uint8_t* raw, size_t stride,
+			size_t influenceOffset, size_t count, bool readPositions, size_t indexRoom)
+		{
+			auto mesh = std::make_shared<SkinMesh>();
+			if (readPositions)
+				mesh->positions.resize(count);
+			mesh->influences.resize(count);
+			for (size_t i = 0; i < count; ++i) {
+				const auto* vertex = raw + i * stride;
+				if (readPositions)
+					std::memcpy(mesh->positions[i].data(), vertex, sizeof(mesh->positions[i]));
+				std::memcpy(mesh->influences[i].data(), vertex + influenceOffset, mesh->influences[i].size());
+			}
+			mesh->partitions.resize(source.numPartitions);
+			for (uint32_t i = 0; i < source.numPartitions; ++i) {
+				const auto& part = source.partitions[i];
+				if (!part.triangles || part.strips)
+					continue;
+				const auto* triangles = part.triList ? part.triList :
+				                                       (part.buffData ? part.buffData->rawIndexData : nullptr);
+				const size_t indexCount = size_t(part.triangles) * 3u;
+				if (triangles && indexCount <= indexRoom - mesh->indexCount) {
+					mesh->partitions[i].assign(triangles, triangles + indexCount);
+					mesh->indexCount += indexCount;
+				}
+			}
+			return mesh;
+		}
+
+		static bool CapturePart(RE::BSGeometry* geometry, Snapshot& out, SkinMeshCache& meshes, bool mover = false, SkinPartInput* deferred = nullptr,
 			const CaptureBudget& room = { kMaxParts, kMaxVertices, kMaxBones, kMaxIndices })
 		{
 			if (!geometry)
@@ -504,33 +541,16 @@ namespace DX12Native
 			captured.geometry = reinterpret_cast<uintptr_t>(geometry);
 			captured.bones = std::move(bones);
 			captured.validBones = std::move(validBones);
-			const bool interleaved = dynamicPositions.empty();
-			if (interleaved)
-				captured.positions.resize(count);
-			else
-				captured.positions = std::move(dynamicPositions);
-			captured.influences.resize(count);
-			for (size_t i = 0; i < count; ++i) {
-				const auto* vertex = raw + i * stride;
-				if (interleaved)
-					std::memcpy(captured.positions[i].data(), vertex, sizeof(captured.positions[i]));
-				std::memcpy(captured.influences[i].data(), vertex + offset, captured.influences[i].size());
+			captured.dynamicPositions = std::move(dynamicPositions);
+			const CharacterMeshKey key{ reinterpret_cast<uintptr_t>(partitions), reinterpret_cast<uintptr_t>(raw), count, !captured.dynamicPositions.empty() };
+			captured.mesh = meshes.Find(key);
+			if (!captured.mesh) {
+				captured.mesh = ReadSkinMesh(*partitions, raw, stride, offset, count, !key.dynamic, kMaxIndices);
+				meshes.Store(key, skin->skinPartition, captured.mesh);
 			}
-			captured.partitions.resize(partitions->numPartitions);
-			size_t indexRoom = room.FreeIndices();
-			for (uint32_t i = 0; i < partitions->numPartitions; ++i) {
-				const auto& part = partitions->partitions[i];
-				if (!part.triangles || part.strips)
-					continue;
-				const auto* triangles = part.triList ? part.triList :
-				                                       (part.buffData ? part.buffData->rawIndexData : nullptr);
-				const size_t indexCount = size_t(part.triangles) * 3u;
-				if (triangles && indexCount <= indexRoom) {
-					captured.partitions[i].assign(triangles, triangles + indexCount);
-					indexRoom -= indexCount;
-				}
-			}
-			if (std::ranges::all_of(captured.partitions, [](const auto& partition) { return partition.empty(); }))
+			if (captured.mesh->indexCount > room.FreeIndices())
+				captured.mesh = ReadSkinMesh(*partitions, raw, stride, offset, count, !key.dynamic, room.FreeIndices());
+			if (!captured.mesh->indexCount)
 				return false;
 			if (deferred) {
 				*deferred = std::move(captured);
@@ -541,7 +561,9 @@ namespace DX12Native
 
 		static bool DecodeSkinPart(SkinPartInput& input, Snapshot& out, bool mover, InfluenceCache* cache)
 		{
-			const auto count = input.positions.size();
+			const auto& mesh = *input.mesh;
+			const auto& positions = input.Positions();
+			const auto count = positions.size();
 			const uint32_t boneCount = uint32_t(input.bones.size());
 			if (out.bones.size() + boneCount > kMaxBones || out.vertices.size() + count > kMaxVertices)
 				return false;
@@ -549,16 +571,18 @@ namespace DX12Native
 			auto* cached = cache ? cache->Prepare(out.parts, input.geometry, count, input.validBones) : nullptr;
 			const size_t indexBase = out.indices.size();
 			const auto samePartitions = [&] {
-				if (!cached || cached->partitions.size() != input.partitions.size())
+				if (!cached || cached->partitions.size() != mesh.partitions.size())
 					return false;
-				for (size_t i = 0; i < input.partitions.size(); ++i)
-					if (!cached->partitions[i].Matches(input.partitions[i]))
+				for (size_t i = 0; i < mesh.partitions.size(); ++i)
+					if (!cached->partitions[i].Matches(mesh.partitions[i]))
 						return false;
 				return true;
 			};
 			if (cached && !cached->decodedIndices.empty() && cached->decodedVertexBase == vertexBase &&
 				cached->decodedBoneBase == boneBase && cached->decodedIndexBase == indexBase &&
-				cached->decodedPositions == input.positions && cached->decodedInfluences == input.influences && samePartitions()) {
+				cached->decodedPositions == input.dynamicPositions &&
+				(cached->decodedMesh == input.mesh || *cached->decodedMesh == mesh)) {
+				cached->decodedMesh = input.mesh;
 				out.vertices.insert(out.vertices.end(), cached->decodedVertices.begin(), cached->decodedVertices.end());
 				out.bones.insert(out.bones.end(), input.bones.begin(), input.bones.end());
 				out.indices.insert(out.indices.end(), cached->decodedIndices.begin(), cached->decodedIndices.end());
@@ -574,12 +598,12 @@ namespace DX12Native
 			std::vector<bool> validVertices(count, false);
 			for (size_t i = 0; i < count; ++i) {
 				auto& vertex = vertices[i];
-				vertex.position = input.positions[i];
+				vertex.position = positions[i];
 				if (!Finite(vertex.position))
 					continue;
 				CachedInfluence temporary;
 				auto& influence = cached ? cached->vertices[i] : temporary;
-				const auto& packed = input.influences[i];
+				const auto& packed = mesh.influences[i];
 				if (!influence.initialized || influence.packed != packed)
 					DecodeInfluence(influence, packed.data(), input.validBones);
 				vertex.weights = influence.weights;
@@ -593,10 +617,10 @@ namespace DX12Native
 			}
 
 			if (cached)
-				cache->PrepareTopology(*cached, uint32_t(input.partitions.size()), validVertices);
+				cache->PrepareTopology(*cached, uint32_t(mesh.partitions.size()), validVertices);
 			std::vector<uint32_t> indices;
-			for (uint32_t i = 0; i < input.partitions.size(); ++i) {
-				const std::span<const uint16_t> source(input.partitions[i]);
+			for (uint32_t i = 0; i < mesh.partitions.size(); ++i) {
+				const std::span<const uint16_t> source(mesh.partitions[i]);
 				if (source.empty() || out.indices.size() + indices.size() + source.size() > kMaxIndices)
 					continue;
 				auto* partition = cached && i < cached->partitions.size() ? &cached->partitions[i] : nullptr;
@@ -624,8 +648,8 @@ namespace DX12Native
 				cached->decodedBoneBase = boneBase;
 				cached->decodedIndexBase = indexBase;
 				cached->decodedBounds = localBounds;
-				cached->decodedPositions = std::move(input.positions);
-				cached->decodedInfluences = std::move(input.influences);
+				cached->decodedPositions = std::move(input.dynamicPositions);
+				cached->decodedMesh = input.mesh;
 				cached->decodedVertices = std::move(vertices);
 				cached->decodedIndices = std::move(indices);
 			} else if (cached) {
@@ -662,7 +686,7 @@ namespace DX12Native
 		{
 			if (out.parts >= kMaxParts || out.vertices.size() >= kMaxVertices)
 				return;
-			if (!part.skin.positions.empty() ? !DecodeSkinPart(part.skin, out, false, &cache) : !AppendRigidPart(part.rigid, out))
+			if (part.skin.mesh ? !DecodeSkinPart(part.skin, out, false, &cache) : !AppendRigidPart(part.rigid, out))
 				++out.rejected;
 		}
 
@@ -674,10 +698,11 @@ namespace DX12Native
 			input.pendingParts.clear();
 		}
 
-		static void Capture(bool playerOnly, InfluenceCache& cache, ActorInput& input)
+		static void Capture(bool playerOnly, InfluenceCache& cache, SkinMeshCache& meshes, ActorInput& input)
 		{
 			ZoneScopedN("DX12::Characters::EngineCapture");
 			auto& result = input.snapshot;
+			meshes.BeginCapture();
 			constexpr size_t kStagingBytes = size_t(kMaxVertices) * sizeof(Vertex) +
 			                                 size_t(kMaxIndices) * sizeof(uint32_t) + size_t(kMaxBones) * sizeof(Bone);
 			size_t stagedBytes = 0;
@@ -697,8 +722,8 @@ namespace DX12Native
 							return true;
 					}
 					ActorPartInput part;
-					if (!CapturePart(geometry, part.rigid, false, &part.skin, budget) ||
-						!budget.Take(part.skin.positions.size() + part.rigid.vertices.size(),
+					if (!CapturePart(geometry, part.rigid, meshes, false, &part.skin, budget) ||
+						!budget.Take(part.skin.VertexCount() + part.rigid.vertices.size(),
 							part.skin.bones.size() + part.rigid.bones.size(), part.skin.IndexCount() + part.rigid.indices.size())) {
 						++result.rejected;
 						return true;
@@ -960,6 +985,7 @@ namespace DX12Native
 			for (auto& cache : actorInfluences)
 				cache.Trim(0);
 			actorSnapshots = {};
+			actorMeshes = {};
 		}
 		/** @brief Returns the published character caster frame for a frame and scope. */
 		std::shared_ptr<const CharacterCasterFrame> Get(uint32_t frame, uint32_t scope) const
@@ -1190,7 +1216,7 @@ namespace DX12Native
 				}
 				input.snapshot = std::move(actorSnapshots[group]);
 				input.snapshot.Clear();
-				Capture(group == 1u, actorInfluences[group], input);
+				Capture(group == 1u, actorInfluences[group], actorMeshes[group], input);
 				input.rejected = input.snapshot.rejected;
 				if (input.pendingParts.empty() && (input.snapshot.vertices.empty() || input.snapshot.indices.empty())) {
 					actorInfluences[group].Trim(input.snapshot.parts);
@@ -1746,6 +1772,7 @@ namespace DX12Native
 		std::array<ActorBuildSizing, 2> actorSizing{};
 		std::array<InfluenceCache, 2> actorInfluences{};
 		std::array<Snapshot, 2> actorSnapshots{};
+		std::array<SkinMeshCache, 2> actorMeshes{};  // Engine thread only: a dropped entry can free engine data.
 		std::shared_ptr<ActorWork> pendingActors;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;

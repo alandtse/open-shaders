@@ -441,7 +441,11 @@ namespace DX12Native
 	{
 		std::shared_ptr<const NativeLLF::Frame> inventory;
 		std::atomic<bool> started{ false }, done{ false };
-		winrt::com_ptr<ID3D12Resource> lightRecords, sourceWords;
+		struct Buffers
+		{
+			winrt::com_ptr<ID3D12Resource> lightRecords, sourceWords;
+		};
+		std::shared_ptr<const Buffers> buffers;
 		ClusterResource earlyCluster;  // Render-owner lease; recording receives its own copy.
 
 		static uint32_t Count(const NativeLLF::Frame& inventory)
@@ -508,8 +512,7 @@ namespace DX12Native
 				submitted = true;
 				DX::ThrowIfFailed(requested.commandQueue->Signal(submission->fence.get(), 1));
 				fenceValue = 1;
-				lightRecords = submission->lightLocal;
-				sourceWords = submission->wordsLocal;
+				buffers = std::make_shared<Buffers>(submission->lightLocal, submission->wordsLocal);
 			} catch (...) {}
 			if (submitted) {
 				try {
@@ -526,7 +529,7 @@ namespace DX12Native
 		std::shared_ptr<const NativeLLF::Frame> inventory)
 	{
 		if (inputPreparation && inputPreparation->inventory == inventory &&
-			(!inputPreparation->done.load(std::memory_order_acquire) || inputPreparation->lightRecords)) {
+			(!inputPreparation->done.load(std::memory_order_acquire) || inputPreparation->buffers)) {
 			if (!inputPreparation->earlyCluster.resource && inventory->shadowClusterMappingValid)
 				inputPreparation->earlyCluster = NativeLLF::GetRenderer().GetCompletedClusterResource(*inventory);
 			return inputPreparation;
@@ -932,6 +935,7 @@ namespace DX12Native
 		const uint64_t finished = completion->GetCompletedValue();
 		if (finished == UINT64_MAX)
 			return;
+		std::vector<std::shared_ptr<const void>> retired;
 		for (auto& slot : slots) {
 			if (!slot || (pending && slot == pending->slot) || slot->readyValue == UINT64_MAX || slot->readyValue > finished)
 				continue;
@@ -986,10 +990,16 @@ namespace DX12Native
 			slot->characters.reset();
 			slot->clusterOwner.reset();
 			slot->inputOwner.reset();
+			if (slot->inputBuffers)
+				retired.push_back(std::move(slot->inputBuffers));
 			slot->guideOwner.reset();
 			if (slot.use_count() == 1)
 				slot->scene.reset();
 		}
+		if (retired.empty())
+			return;
+		if (const auto scheduler = DX12::GetTaskScheduler())
+			scheduler->TrySubmit(DX12::TaskLane::Retirement, [held = std::move(retired)] {});
 	}
 
 	bool ShadowMaskTrace::HasOffer(uint32_t frame) const
@@ -1056,14 +1066,15 @@ namespace DX12Native
 		prepared->Run(requested);
 		if (!prepared->done.load(std::memory_order_acquire))
 			prepared->done.wait(false, std::memory_order_acquire);
-		if (!prepared->lightRecords || !prepared->sourceWords) {
+		if (!prepared->buffers) {
 			prepared = std::make_shared<InputPreparation>();
 			prepared->inventory = params.inventoryOwner;
 			prepared->Run(requested);
 		}
-		if (!prepared->lightRecords || !prepared->sourceWords)
+		if (!prepared->buffers)
 			throw std::runtime_error("Native shadow inventory preparation failed");
 		slot->inputOwner = prepared;
+		slot->inputBuffers = prepared->buffers;
 		params.prepared = prepared;
 		const auto& cluster = params.cluster;
 		const bool useClusters = inventory.shadowClusterMappingValid && cluster.resource && cluster.owner && cluster.size[0] &&
@@ -1166,9 +1177,9 @@ namespace DX12Native
 		command->SetComputeRootDescriptorTable(7, gpu);
 		gpu.ptr += step;
 		command->SetComputeRootDescriptorTable(9, gpu);
-		command->SetComputeRootShaderResourceView(8, (useGuides ? slot->guideMapping : prepared->lightRecords)->GetGPUVirtualAddress());
-		command->SetComputeRootShaderResourceView(6, prepared->sourceWords->GetGPUVirtualAddress());
-		command->SetComputeRootShaderResourceView(2, prepared->lightRecords->GetGPUVirtualAddress());
+		command->SetComputeRootShaderResourceView(8, (useGuides ? slot->guideMapping : prepared->buffers->lightRecords)->GetGPUVirtualAddress());
+		command->SetComputeRootShaderResourceView(6, prepared->buffers->sourceWords->GetGPUVirtualAddress());
+		command->SetComputeRootShaderResourceView(2, prepared->buffers->lightRecords->GetGPUVirtualAddress());
 		command->SetComputeRootConstantBufferView(3, slot->cameraUpload->GetGPUVirtualAddress());
 		command->SetComputeRootShaderResourceView(4, (slot->characters ? slot->characters->acceleration : slot->scene->acceleration)->GetGPUVirtualAddress());
 
