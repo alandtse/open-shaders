@@ -79,6 +79,14 @@ namespace ViewMedium
 		return SampleHeightMediumOfColor(position, screenUV, eyeIndex, samplerState, fogColor);
 	}
 
+	static const float CloudFadeMeters = 40.0;
+
+	/** @brief How much of a cloud is in front of a point: it fades in over the stretch past the cloud's depth. */
+	float GetCloudVisibility(float distance, float cloudDistance)
+	{
+		return saturate((distance - cloudDistance) * GAME_UNIT_TO_M / CloudFadeMeters);
+	}
+
 #ifdef PHYSICAL_SKY
 	struct CloudLayer
 	{
@@ -86,12 +94,6 @@ namespace ViewMedium
 		float transmittance;
 		float distance;
 	};
-
-	/** @brief How much of a cloud is in front of a point: it fades in over the 40 m past the cloud's depth. */
-	float GetCloudVisibility(float distance, float cloudDistance)
-	{
-		return saturate((distance - cloudDistance) * GAME_UNIT_TO_M * 0.025);
-	}
 
 	/** @brief The main view's clouds in front of position, clear where there are none. For the parameters see SampleViewMedium. */
 	CloudLayer SampleCloudLayer(float3 position, float2 screenUV, uint eyeIndex, SamplerState samplerState, bool fullCloudRay, float cloudFadeShare)
@@ -143,6 +145,17 @@ namespace ViewMedium
 		return medium;
 	}
 
+	/** @brief What is left of a cloud, as seen in front of a point at distance, without the part in front of frontDistance. */
+	ViewAtmosphere::Medium RemoveFrontCloud(ViewAtmosphere::Medium cloud, float cloudDistance, float distance, float frontDistance)
+	{
+		// The cloud already holds the fade at distance
+		const float share = saturate(GetCloudVisibility(frontDistance, cloudDistance) / max(GetCloudVisibility(distance, cloudDistance), 1e-6));
+		ViewAtmosphere::Medium front;
+		front.transmittance = lerp(1.0, cloud.transmittance, share);
+		front.luminance = cloud.luminance * share;
+		return RemoveFront(cloud, front);
+	}
+
 	/** @brief SampleViewMedium of position without its part up to frontShare of the way, which is composited later. previousUV is where the frame before showed it: its clouds are the newest there are. */
 	ViewAtmosphere::Medium SampleViewMediumBehind(float3 position, float frontShare, float2 previousUV, uint eyeIndex, SamplerState samplerState, bool fadeSource)
 	{
@@ -156,11 +169,7 @@ namespace ViewMedium
 		ViewAtmosphere::Medium cloudBehind;
 		cloudBehind.transmittance = cloud.transmittance;
 		cloudBehind.luminance = cloud.luminance;
-		const float cloudInFront = GetCloudVisibility(distance * frontShare, cloud.distance);
-		ViewAtmosphere::Medium cloudFront;
-		cloudFront.transmittance = lerp(1.0, cloudBehind.transmittance, cloudInFront);
-		cloudFront.luminance = cloudBehind.luminance * cloudInFront;
-		cloudBehind = RemoveFront(cloudBehind, cloudFront);
+		cloudBehind = RemoveFrontCloud(cloudBehind, cloud.distance, distance, distance * frontShare);
 		count = cloudBehind.transmittance.x < 1.0 ? 3 : 2;
 #	endif
 		// A ray has one color, but for the game's own fog, whose color goes with the distance. FXC pastes the color for each place that asks for it.

@@ -75,3 +75,26 @@ bool IsSame(ViewAtmosphere::Medium a, ViewAtmosphere::Medium b)
 	const ViewAtmosphere::Medium left = ViewMedium::RemoveFront(MakeMedium(0.501f, 0.299f), front);
 	ASSERT(IsTrue, all(left.transmittance == 1.0f) && all(left.luminance == 0.0f));
 }
+
+/** @brief A cloud as seen in front of a point at distance. */
+ViewAtmosphere::Medium FadeCloud(ViewAtmosphere::Medium cloud, float cloudDistance, float distance)
+{
+	const float visibility = ViewMedium::GetCloudVisibility(distance, cloudDistance);
+	return MakeMedium(lerp(1.0f, cloud.transmittance, visibility), cloud.luminance * visibility);
+}
+
+/// @tags medium, clouds
+[numthreads(1, 1, 1)] void TestCloudIsCountedOnce() {
+	const float meter = 1.0f / GAME_UNIT_TO_M;
+	const float cloudDistance = 100.0f * meter;
+	const ViewAtmosphere::Medium cloud = MakeMedium(0.2f, 1.0f);
+	// The surface before, inside and past the cloud's fade, and the mirrored point inside and past it
+	const float2 distances[5] = { float2(50, 300), float2(120, 120), float2(120, 128), float2(120, 300), float2(200, 300) };
+	for (uint i = 0; i < 5; ++i) {
+		const float surface = distances[i].x * meter;
+		const float mirrored = distances[i].y * meter;
+		const ViewAtmosphere::Medium whole = FadeCloud(cloud, cloudDistance, mirrored);
+		const ViewAtmosphere::Medium behind = ViewMedium::RemoveFrontCloud(whole, cloudDistance, mirrored, surface);
+		ASSERT(IsTrue, IsSame(Join(FadeCloud(cloud, cloudDistance, surface), behind), whole));
+	}
+}
