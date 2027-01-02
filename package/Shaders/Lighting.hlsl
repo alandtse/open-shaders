@@ -3422,7 +3422,10 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 
 			dynamicCubemap = true;
 
-#			if defined(EMAT)
+#			if defined(VANILLA_FRESNEL)
+			// NVIDIA's driver builds invalid GPU code when this sample is taken and its result is then overridden.
+			if (!vfStartDynamicCubemapTest)
+#			elif defined(EMAT)
 			if (!complexMaterial)
 #			endif
 			{
@@ -3438,7 +3441,6 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 #			endif
 
 #			if defined(VANILLA_FRESNEL)
-			dynamicCubemap = dynamicCubemap || (SharedData::vanillaFresnelSettings.EnableDynamicCubemapsConversion && enableVanillaFresnel);
 			const float originRoughness = material.Roughness;
 #			endif
 
