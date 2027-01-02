@@ -3488,6 +3488,12 @@ FUR_EARLY_DEPTH_STENCIL PS_OUTPUT main(PS_INPUT input,
 						if (!isEyeMaterial && !usingDynamicCubemap) {
 							material.F0 = saturate(material.F0 + envMask * material.BaseColor);
 							material.BaseColor = lerp(material.BaseColor, 0, envMask);
+#				if !defined(HAIR) && !defined(TRUE_PBR)
+							// The vertex tint only multiplies the diffuse; without it in F0, gems turn grey.
+							const float vertexMax = max3(input.Color.rgb);
+							const float3 vertexHue = vertexMax > EPSILON_DIVISION ? input.Color.rgb / vertexMax : 1;
+							material.F0 *= lerp(1, Color::AuthoredColor(vertexHue), envMask);
+#				endif
 						}
 #				if defined(EMAT)
 					}
