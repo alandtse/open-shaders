@@ -10,6 +10,7 @@
 #include "Features/Skylighting.h"
 #include "Features/SnowCover.h"
 #include "Features/TerrainBlending.h"
+#include "Features/Upscaling.h"
 #include "Globals.h"
 #include "GpuPass.h"
 #include "ShaderCache.h"
@@ -4067,8 +4068,10 @@ bool SnowDeformation::PrepareCamera(DrawKind a_kind, bool a_clamped)
 				return false;
 			mainCamera = key;
 			mainPosAdjust = { key.posAdjust.x, key.posAdjust.y, key.posAdjust.z };
-			const float renderHeight = Util::ConvertToDynamic({ 0.0f, globals::state->screenSize.y }, true).y;
-			mainPixelScale = static_cast<float>(std::sqrt(m(1, 0) * m(1, 0) + m(1, 1) * m(1, 1) + m(1, 2) * m(1, 2))) * 0.5f * renderHeight;
+			// Display pixels: upscaling must not make the prints coarser or fade them out closer.
+			const auto& perfMode = globals::features::upscaling.perfMode;
+			const float displayHeight = (perfMode.IsHookActive() ? perfMode.GetDisplayScreenSize() : globals::state->screenSize).y;
+			mainPixelScale = static_cast<float>(std::sqrt(m(1, 0) * m(1, 0) + m(1, 1) * m(1, 1) + m(1, 2) * m(1, 2))) * 0.5f * displayHeight;
 		} else if (!sameView(mainCamera, key)) {
 			return false;
 		}

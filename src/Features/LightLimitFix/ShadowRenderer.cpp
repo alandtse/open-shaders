@@ -78,6 +78,8 @@ static bool SetShadowParameters(T& lightData, Deferred::ShadowLightData& sd)
 
 void LightLimitFix::EarlyPrepass()
 {
+	// StartDeferred uploads the grid size before Prepass builds the grid; both must be this frame's.
+	UpdateClusterSize();
 	CopyShadowLightData();
 }
 

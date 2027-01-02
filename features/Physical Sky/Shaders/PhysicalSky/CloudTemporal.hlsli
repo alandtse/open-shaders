@@ -547,7 +547,11 @@ void RenderUpperViewPixel(uint2 tid)
 			ResolveCloudHistoryVisibility(result, current, currentDepthRange, currentMinimum, currentMaximum, historyPosition, uv, eyeIndex, max(evolutionBlend * 2.0, localRotationConfidence));
 #endif
 		if (useHistory && traced) {
-			const float weight = max(CloudHistoryBlend(previousUv - Stereo::ConvertFromStereoUV(uv, eyeIndex)), evolutionBlend * 2.0);
+			// Unjittered: jitter is not motion, and counting it drops a still view's history.
+			const float4 previousClip = mul(FrameBuffer::CameraPreviousViewProjUnjittered[eyeIndex], float4(previousPosition, 1));
+			const float4 currentClip = mul(FrameBuffer::CameraViewProjUnjittered[eyeIndex], float4(ray, 0));
+			const float2 motion = (previousClip.xy / previousClip.w - currentClip.xy / currentClip.w) * float2(0.5, -0.5);
+			const float weight = max(CloudHistoryBlend(motion), evolutionBlend * 2.0);
 			result.transmittance = BlendCloudTransmittance(result.transmittance, TexVolLowTr[tracePixel], weight);
 			result.color = lerp(result.color, TexVolLowLum[tracePixel], weight);
 			result.metadata = lerp(result.metadata, TexVolLowAux[tracePixel], weight);
