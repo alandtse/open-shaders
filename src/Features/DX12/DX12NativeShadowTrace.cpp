@@ -11,6 +11,7 @@
 #include "NativeLightPublication.h"
 #include "NativeResourceUpload.h"
 #include "ShadowSlotPolicy.h"
+#include "StableKeyTracker.h"
 #include "SurfaceVisibilityDeadline.h"
 #include "Utils/D3D.h"
 #include "Utils/FileSystem.h"
@@ -288,6 +289,7 @@ namespace DX12Native
 			uint32_t lastUsed;
 		};
 		std::unordered_map<Key, CachedEntry, KeyHash> entries;
+		StableKeyTracker<Key, KeyHash> unguided;  // A flickering light has a new key every frame, so its guide would never be used.
 		uint32_t lastBudgetFrame = UINT32_MAX;
 		uint32_t lastRequest = UINT32_MAX;
 		bool budgetAllowsBuild = true;
@@ -392,13 +394,14 @@ namespace DX12Native
 			std::unordered_map<Key, uint32_t, KeyHash> mapped;
 			mapped.reserve(entries.size());
 			uint32_t next = UINT32_MAX, matched = 0;
+			unguided.BeginFrame(frame);
 			for (uint32_t i = 0; i < count; ++i) {
 				if (!keys[i])
 					continue;
 				const auto& key = *keys[i];
 				const auto found = entries.find(key);
 				if (found == entries.end()) {
-					if (next == UINT32_MAX && inventory.shadowEmitters[i][1][2] > 0.0f)
+					if (unguided.Observe(key, frame) && next == UINT32_MAX && inventory.shadowEmitters[i][1][2] > 0.0f)
 						next = i;
 					continue;
 				}

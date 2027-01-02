@@ -4,6 +4,7 @@
 #include "Features/DX12/AdaptiveWorkloadBudget.h"
 #include "Features/DX12/AlphaBakePolicy.h"
 #include "Features/DX12/CharacterCaptureOrder.h"
+#include "Features/DX12/CharacterLightReach.h"
 #include "Features/DX12/CharacterMeshCache.h"
 #include "Features/DX12/CharacterPartGeometry.h"
 #include "Features/DX12/CharacterTopologyPolicy.h"
@@ -17,6 +18,7 @@
 #include "Features/DX12/NativeWorldClusterPolicy.h"
 #include "Features/DX12/ShadowSlotPolicy.h"
 #include "Features/DX12/SpatialGrid.h"
+#include "Features/DX12/StableKeyTracker.h"
 #include "Features/DX12/TilePreparationPolicy.h"
 #include "Features/NativeLLF/NativeLightDeliveryPolicy.h"
 #include "Features/NativeLLF/NativeLightMetadataPolicy.h"
@@ -1128,6 +1130,27 @@ TEST_CASE("Characters are captured from the nearest one on", "[dx12][runtime-tas
 	CHECK(none.empty());
 }
 
+TEST_CASE("Characters beyond every shadow light are left out", "[dx12][characters]")
+{
+	DX12Native::CharacterLightReach reach;
+	CHECK_FALSE(reach.Usable(UINT32_MAX, 0));
+	reach.frame = 10;
+	reach.scope = 7;
+	CHECK(reach.Usable(10, 7));
+	CHECK(reach.Usable(11, 7));
+	CHECK_FALSE(reach.Usable(12, 7));
+	CHECK_FALSE(reach.Usable(9, 7));
+	CHECK_FALSE(reach.Usable(11, 8));
+
+	constexpr float kBound = 50.0f, kLight = 500.0f, kEdge = kBound + kLight + DX12Native::CharacterLightReach::kMotionMargin;
+	CHECK_FALSE(reach.MayReach({ 0.0f, 0.0f, 0.0f }, kBound));
+	reach.lights = { { { 90000.0f, 0.0f, 0.0f }, kLight }, { { 0.0f, 0.0f, 0.0f }, kLight } };
+	CHECK(reach.MayReach({ 0.0f, kEdge - 1.0f, 0.0f }, kBound));
+	CHECK_FALSE(reach.MayReach({ 0.0f, kEdge + 1.0f, 0.0f }, kBound));
+	CHECK(reach.MayReach({ 0.0f, kEdge + 1.0f, 0.0f }, 0.0f));
+	CHECK(reach.MayReach({ std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f }, kBound));
+}
+
 TEST_CASE("Character capture counts every limit before decoding", "[dx12][characters]")
 {
 	DX12Native::CaptureBudget budget(3, 100, 20, 300);
@@ -1727,6 +1750,7 @@ TEST_CASE("Character meshes are read once and kept while captures use them", "[D
 	using Cache = DX12Native::CharacterMeshCache<std::shared_ptr<int>, int>;
 	Cache cache;
 	const DX12Native::CharacterMeshKey first{ 0x1000, 0x2000, 8, false }, second{ 0x3000, 0x4000, 8, false };
+	CHECK_FALSE(first == DX12Native::CharacterMeshKey{ 0x1000, 0x2000, 8, false, 4, 32 });
 	auto owner = std::make_shared<int>(0);
 	cache.BeginCapture();
 	CHECK_FALSE(cache.Find(first));
@@ -1813,6 +1837,31 @@ TEST_CASE("A geometry is observed once per frame", "[DX12]")
 		sameSlot += 0x10;
 	CHECK(filter.FirstInFrame(sameSlot, 1));
 	CHECK(filter.FirstInFrame(first, 1));
+}
+
+TEST_CASE("Only a key that lasts counts as stable", "[DX12]")
+{
+	using Tracker = DX12Native::StableKeyTracker<int, std::hash<int>>;
+	constexpr uint32_t start = UINT32_MAX - 5;
+	constexpr int still = -1;
+	Tracker tracker;
+	for (int32_t i = 0; i < 4 * Tracker::kStableFrames; ++i) {
+		const uint32_t frame = start + i;
+		tracker.BeginFrame(frame);
+		CHECK(tracker.Observe(still, frame) == (i >= Tracker::kStableFrames));
+		CHECK_FALSE(tracker.Observe(i, frame));
+		CHECK(tracker.Size() <= size_t(2 + Tracker::kMaxGapFrames));
+	}
+
+	const uint32_t earlier = start + 4 * Tracker::kStableFrames - 2;
+	tracker.BeginFrame(earlier);
+	CHECK(tracker.Observe(still, earlier));
+	CHECK_FALSE(tracker.Observe(4 * Tracker::kStableFrames - 1, earlier));
+
+	const uint32_t returned = start + 4 * Tracker::kStableFrames + Tracker::kMaxGapFrames;
+	tracker.BeginFrame(returned);
+	CHECK(tracker.Size() == 0);
+	CHECK_FALSE(tracker.Observe(still, returned));
 }
 
 TEST_CASE("GPU resource release runs on a worker while loading", "[DX12]")

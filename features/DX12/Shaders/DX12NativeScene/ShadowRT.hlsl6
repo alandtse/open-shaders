@@ -1,6 +1,7 @@
 #include "Common/NativeClusterLayout.hlsli"
 #include "Common/NativeRayVisibility.hlsli"
 #include "Common/NativeShadowRT.hlsli"
+#include "Common/RaySphere.hlsli"
 #if defined(VR)
 #	include "Common/VR.hlsli"
 #endif
@@ -65,6 +66,8 @@ float GetReach() { return ShadowReach > 0.0f ? ShadowReach : kNativeSurfaceShado
 static const uint kTileThreads = 64u;
 static const uint kTileLightWordCount = 128u;
 static const uint kTileCullThreshold = 32u;
+static const uint kReceiverClipLightLimit = 32u;
+static const float kReceiverClipMargin = 1.0f;
 groupshared uint TileMinimumOrdered[3];
 groupshared uint TileMaximumOrdered[3];
 groupshared uint TileLightMask[kTileLightWordCount];
@@ -80,6 +83,22 @@ float ClosestReceiverDistance(RaytracingAccelerationStructure scene, RayDesc ray
 		return -1.0f;
 	surface = uint2(query.CommittedInstanceIndex(), query.CommittedGeometryIndex());
 	return query.CommittedRayT();
+}
+
+// Ends a view ray where it leaves the last light it crosses; a receiver beyond every light has no shadow to trace.
+bool ClipRayToLights(inout RayDesc ray)
+{
+	if (LightCount > kReceiverClipLightLimit || DiagnosticStride != 0u)
+		return true;
+	float end = -1.0f;
+	[loop] for (uint i = 0u; i < LightCount; ++i)
+	{
+		const float4 light = Lights[i * LightStride];
+		const float radius = max(light.w * GetReach(), kNativeRayMinDistance) + kReceiverClipMargin;
+		end = max(end, RaySphereExit(ray.Origin, ray.Direction, light.xyz, radius));
+	}
+	ray.TMax = min(ray.TMax, end);
+	return end > 0.0f;
 }
 
 bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool dynamicReceiver, out float receiverDistance)
@@ -148,6 +167,8 @@ bool TraceReceiver(uint2 packed, out float3 world, out uint2 surface, out bool d
 	if (!all(isfinite(ray.Origin)))
 		return false;
 	const float primaryMax = ray.TMax;
+	if (!ClipRayToLights(ray))
+		return false;
 	const uint receiverMask = StaticReceiverMask();
 	float hit = receiverMask != 0u ? ClosestReceiverDistance(Scene, ray, receiverMask, surface) : -1.0f;
 	if (DynamicReceiverEnabled()) {
