@@ -115,6 +115,8 @@ struct DX12NativeScene final
 	void OnSceneTransitionReset(bool a_opening);
 	/** @brief Releases native scene state when native DX12 stops. */
 	void OnRuntimeDisabled();
+	/** @brief Dispatches native visibility early, unless the characters of this frame are still being prepared. */
+	void OfferNativeVisibility();
 	/** @brief Dispatches primary native visibility for the current frame. */
 	void DispatchNativeVisibility(bool finalConsumer = false);
 	/** @brief Binds published native visibility for consumers. */

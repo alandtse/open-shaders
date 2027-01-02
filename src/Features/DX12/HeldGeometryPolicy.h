@@ -50,6 +50,41 @@ namespace DX12Native
 		bool operator==(const HeldGeometryScope&) const noexcept = default;
 	};
 
+	/** @brief Remembers which geometry one thread has already observed in a frame; a collision only repeats an observation. */
+	class FrameGeometryFilter
+	{
+	public:
+		/** @brief Number of remembered geometries, a power of two. */
+		static constexpr size_t kSlots = 8192;
+
+		/** @brief Returns the slot for a geometry address. */
+		[[nodiscard]] static size_t SlotOf(uintptr_t a_geometry) noexcept
+		{
+			constexpr uint32_t kAlignmentBits = 4, kFoldBits = 17;
+			return ((a_geometry >> kAlignmentBits) ^ (a_geometry >> kFoldBits)) & (kSlots - 1);
+		}
+
+		/** @brief Returns true the first time a geometry is seen in a frame. */
+		[[nodiscard]] bool FirstInFrame(uintptr_t a_geometry, uint32_t a_frame)
+		{
+			if (slots.empty())
+				slots.resize(kSlots);
+			auto& slot = slots[SlotOf(a_geometry)];
+			if (slot.geometry == a_geometry && slot.frame == a_frame)
+				return false;
+			slot = { a_geometry, a_frame };
+			return true;
+		}
+
+	private:
+		struct Slot
+		{
+			uintptr_t geometry = 0;
+			uint32_t frame = 0;
+		};
+		std::vector<Slot> slots;
+	};
+
 	/** @brief Thread-local bounded cache of held geometry keys. */
 	class HeldGeometryCache
 	{

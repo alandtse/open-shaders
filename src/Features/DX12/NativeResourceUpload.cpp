@@ -62,7 +62,7 @@ void Util::NativeUploadMapping::Write(size_t offset, const void* bytes, size_t c
 	written.End = (std::max)(written.End, offset + count);
 }
 
-void Util::WriteNativeUpload(ID3D12Resource* resource, const void* bytes, size_t count)
+void Util::WriteNativeUpload(ID3D12Resource* resource, const void* bytes, size_t count, size_t offset)
 {
 	if (!count) {
 		if (!resource || resource->GetDesc().Dimension != D3D12_RESOURCE_DIMENSION_BUFFER)
@@ -70,5 +70,5 @@ void Util::WriteNativeUpload(ID3D12Resource* resource, const void* bytes, size_t
 		return;
 	}
 	NativeUploadMapping mapping(resource);
-	mapping.Write(0, bytes, count);
+	mapping.Write(offset, bytes, count);
 }
