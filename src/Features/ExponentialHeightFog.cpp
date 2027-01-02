@@ -260,7 +260,7 @@ ExponentialHeightFog::Settings ExponentialHeightFog::GetCommonBufferData() const
 	const auto [gridStart, gridSplit, gridEnd] = GetFogGridDepths(settings);
 	const float4 nearGridZ = ComputeGridZParams(gridStart, gridSplit, std::clamp(quality.nearSlices, 16u, 160u), quality.depthDistribution);
 	const float4 farGridZ = ComputeGridZParams(gridSplit, std::max(gridEnd, gridSplit + 1.0), std::clamp(quality.middleSlices, 16u, 160u), quality.depthDistribution);
-	data.volumetricFogGridZ = { nearGridZ.x, nearGridZ.y, farGridZ.x, farGridZ.y };
+	data.volumetricFogGridZ = float4{ nearGridZ.x, nearGridZ.y, farGridZ.x, farGridZ.y };
 
 	const auto* sky = globals::game::sky;
 	const bool hasUnboundedFogRange = sky && (sky->fogNear == std::numeric_limits<float>::infinity() || sky->fogFar == std::numeric_limits<float>::infinity());
