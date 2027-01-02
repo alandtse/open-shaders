@@ -671,7 +671,10 @@ namespace ShadowCasterManager
 	uint32_t AtlasSnapResolution(uint32_t requested);
 	uint32_t AtlasCapacityCells();
 	uint32_t CellsForScale(float scale);
-	bool EnsureSlotTile(int32_t poolSlot, float scale);
+	/// True for one light a frame whose tile is above its class while another light has none: it must then redraw whole.
+	bool ClaimSurplusReturn(int32_t poolSlot, float scale);
+	/// `a_redrawsWhole`: this draw fills the tile with every caster, so a surplus tile can go back without losing any.
+	bool EnsureSlotTile(int32_t poolSlot, float scale, bool a_redrawsWhole);
 	/// Last game frame whose dynamic casters reached the sampled tile.
 	int32_t GetSampledCasterFrame(int32_t poolSlot);
 	void MarkSlotTileRendered(int32_t poolSlot, bool a_swapComplete, int32_t a_casterFrame = -1);
