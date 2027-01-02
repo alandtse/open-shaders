@@ -342,6 +342,8 @@ public:
 	std::array<ID3D11ShaderResourceView*, 3> GetClusterViews() const;
 	/** @brief Rebuilds the light cluster structure and performs GPU light culling. */
 	void UpdateStructure();
+	/** @brief Sizes the light grid for this frame's render resolution. */
+	void UpdateClusterSize();
 	virtual void EarlyPrepass() override;
 
 	/** @brief Runs the light update and binds clustered light SRVs for the frame. */

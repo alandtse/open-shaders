@@ -814,6 +814,8 @@ public:
 	uint frameCount = 0;
 	uint historyResetFrame = UINT_MAX;
 	void RequestHistoryReset() { historyResetFrame = frameCount + 1u; }
+	/// Drops temporal history for this frame; for changes made before the world renders.
+	void ResetHistoryThisFrame() { historyResetFrame = frameCount; }
 	bool ShouldResetHistory() const { return frameCount == historyResetFrame; }
 	// Frozen for all views/passes in a frame, including reflection rendering.
 	float preExposure = 1.0f;

@@ -1465,6 +1465,16 @@ void LightLimitFix::UpdateLights()
 	UpdateStructure();
 }
 
+void LightLimitFix::UpdateClusterSize()
+{
+	auto renderSize = Util::ConvertToDynamic(globals::state->screenSize, true);
+	if (globals::game::isVR)
+		renderSize.x *= .5;
+	clusterSize[0] = ((uint)renderSize.x + 63) / 64;
+	clusterSize[1] = ((uint)renderSize.y + 63) / 64;
+	clusterSize[2] = 32;
+}
+
 void LightLimitFix::UpdateStructure()
 {
 	std::vector<std::pair<const char*, const char*>> clusterDefines;
@@ -1487,12 +1497,7 @@ void LightLimitFix::UpdateStructure()
 	lightsNear = *globals::game::cameraNear;
 	lightsFar = *globals::game::cameraFar;
 
-	auto renderSize = Util::ConvertToDynamic(globals::state->screenSize);
-	if (globals::game::isVR)
-		renderSize.x *= .5;
-	clusterSize[0] = ((uint)renderSize.x + 63) / 64;
-	clusterSize[1] = ((uint)renderSize.y + 63) / 64;
-	clusterSize[2] = 32;
+	UpdateClusterSize();
 
 	{
 		CS_GPU_PASS("LightLimitFix::ClusterBuild");

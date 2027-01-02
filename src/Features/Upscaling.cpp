@@ -2405,6 +2405,10 @@ void Upscaling::ConfigureUpscaling(RE::BSGraphics::State* a_viewport)
 		jitter.y = a_viewport->projectionPosScaleY * screenHeight / 2.0f;
 	}
 
+	// History kept at the old render resolution does not line up with the new one.
+	if (resolutionScale.x != dynamicResolutionWidthRatio || resolutionScale.y != dynamicResolutionHeightRatio)
+		state->ResetHistoryThisFrame();
+
 	auto& runtimeData = a_viewport->GetRuntimeData();
 
 	runtimeData.dynamicResolutionPreviousWidthRatio = dynamicResolutionWidthRatio;

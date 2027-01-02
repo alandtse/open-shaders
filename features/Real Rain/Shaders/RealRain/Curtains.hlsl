@@ -159,7 +159,8 @@ float4 main(VS_OUTPUT input) : SV_Target0
 		extinction = 0.0;
 #		endif
 	// Width of a traced pixel per m of ray, for fading threads finer than it
-	const float pixelAngle = 2.0 * RainCurtains::Scale / (abs(FrameBuffer::CameraProj[0][1][1]) * SharedData::BufferDim.y);
+	const float renderHeight = SharedData::BufferDim.y * FrameBuffer::DynamicResolutionParams1.y;
+	const float pixelAngle = 2.0 * RainCurtains::Scale / (abs(FrameBuffer::CameraProj[0][1][1]) * renderHeight);
 	float gathered = 0.0;
 	float gatheredDistance = 0.0;
 	[loop] for (uint i = 0; i < RainCurtains::Samples; ++i)
