@@ -17,7 +17,7 @@ namespace ElevatedSnow
 		float scaleX, scaleY, offsetX, offsetY;
 		float range, bias, blend, accumulation;
 		float minAngle, maxAngle, climateReady, depthReady;
-		float albedoGate, snowGate, padding[2];
+		float albedoGate, snowGate, freshSnowReach, padding;
 		float stride, albedoReady, fadeStart, fadeEnd;
 		std::uint32_t fires;
 		float strength, fireScale, pad;

@@ -1,6 +1,7 @@
 #ifndef __SNOW_DEFORMATION_COVERAGE_HLSLI__
 #define __SNOW_DEFORMATION_COVERAGE_HLSLI__
 
+#include "Common/FreshSnow.hlsli"
 #include "Common/SharedData.hlsli"
 #include "SnowDeformation/UpdateParams.hlsli"
 
@@ -20,9 +21,10 @@ float SnowCoverAt(float2 worldPosition, float2 windowPosition, float landHeight,
 	{
 		float2 uv = worldPosition * SharedData::snowCoverSettings.mapScale + SharedData::snowCoverSettings.mapOffset;
 		float height = landHeight - SharedData::snowCoverSettings.SnowHeightOffset + (SnowMapTexture.SampleLevel(LinearSampler, uv, 0) - 0.5) * SharedData::snowCoverSettings.mapZscale;
-		float environment = (height + SharedData::snowCoverSettings.SeasonalAltitude) / max(SharedData::snowCoverSettings.BlendSmoothness, 1.0);
+		float blendSmoothness = max(SharedData::snowCoverSettings.BlendSmoothness, 1.0);
+		float environment = (height + SharedData::snowCoverSettings.SeasonalAltitude) / blendSmoothness;
 		float timeSnowing = SharedData::snowCoverSettings.TimeSnowing;
-		float weather = timeSnowing * timeSnowing * timeSnowing * max(500.0, SharedData::snowCoverSettings.SnowingDensity) / 500.0;
+		float weather = FreshSnow::Hold(environment, SharedData::snowCoverSettings.FreshSnowReach, blendSmoothness) * timeSnowing * timeSnowing * timeSnowing * max(500.0, SharedData::snowCoverSettings.SnowingDensity) / 500.0;
 		weather = clamp(weather * max(SharedData::snowCoverSettings.minAngle, normalZ), -1.0, 1.0);
 
 		float2 cameraRelative = windowPosition + EyeOffset.xy;

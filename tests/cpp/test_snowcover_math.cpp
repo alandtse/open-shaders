@@ -113,9 +113,44 @@ TEST_CASE("Weather snow outlasts an absence but not a change of worldspace", "[s
 		snow.Advance(skyrim, 131.0f, true, false, 1.0f, 1.0f);
 		REQUIRE(snow.amount == 0.0f);
 	}
+	SECTION("a place settles once, and again after a change of worldspace")
+	{
+		REQUIRE_FALSE(snow.settled);
+		snow.Settle(0.0f);
+		REQUIRE(snow.settled);
+		REQUIRE(snow.amount == Approx(1.0f));
+		snow.Advance(solstheim, 130.0f, false, false, 1.0f, 1.0f);
+		REQUIRE_FALSE(snow.settled);
+	}
 	SECTION("a clock set back changes nothing")
 	{
 		snow.Advance(skyrim, 50.0f, true, false, 1.0f, 1.0f);
 		REQUIRE(snow.amount == Approx(1.0f));
 	}
+}
+
+TEST_CASE("Snowy regions start with snow and warm ones without", "[snow-cover]")
+{
+	const auto settle = [](float share, float amount = 0.0f) {
+		SnowCoverMath::WeatherSnow snow{ .amount = amount };
+		snow.Settle(share);
+		return snow.amount;
+	};
+	REQUIRE(settle(0.0f) == 0.0f);
+	REQUIRE(settle(1.0f) == 1.0f);
+	REQUIRE(settle(SnowCoverMath::SnowedInWeatherShare) == 1.0f);
+	const float half = settle(0.5f * SnowCoverMath::SnowedInWeatherShare);
+	REQUIRE(half * half * half == Approx(0.5f));
+	REQUIRE(settle(0.0f, 1.5f) == 1.5f);
+}
+
+TEST_CASE("Falling snow holds only down to its reach below the snow line", "[snow-cover]")
+{
+	using SnowCoverMath::FreshSnowHold;
+	constexpr float reach = 6000.0f, blend = 2000.0f;
+	REQUIRE(FreshSnowHold(0.0f, reach, blend) == 1.0f);
+	REQUIRE(FreshSnowHold(-2.0f, reach, blend) == 1.0f);
+	REQUIRE(FreshSnowHold(-2.5f, reach, blend) == Approx(0.5f));
+	REQUIRE(FreshSnowHold(-3.0f, reach, blend) == 0.0f);
+	REQUIRE(FreshSnowHold(-20.0f, reach, blend) == 0.0f);
 }

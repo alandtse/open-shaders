@@ -20,8 +20,8 @@ void SnowCover::DrawSettings()
 	Util::CheckboxFlag(T(TKEY("flora_tint"), "Tint harvestable plants"), settings.AffectFloraTint);
 	if (auto tooltip = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("flora_tint_tip"), "Applies seasonal foliage color to flowers and other harvestable plants. Snow still applies when this is off."));
-	ImGui::SliderFloat(T(TKEY("snow_offset"), "Snow altitude offset"), &settings.SnowHeightOffset, DEFAULT_WINTER_HEIGHT_OFFSET, DEFAULT_SUMMER_HEIGHT_OFFSET);
-	ImGui::SliderFloat(T(TKEY("rooftop_snow"), "Rooftop snow"), &settings.RooftopSnow, 0.0f, DEFAULT_SUMMER_HEIGHT_OFFSET, "%.0f");
+	ImGui::SliderFloat(T(TKEY("snow_offset"), "Snow altitude offset"), &settings.SnowHeightOffset, -MAX_HEIGHT_OFFSET, MAX_HEIGHT_OFFSET);
+	ImGui::SliderFloat(T(TKEY("rooftop_snow"), "Rooftop snow"), &settings.RooftopSnow, 0.0f, MAX_HEIGHT_OFFSET, "%.0f");
 	if (auto tooltip = Util::HoverTooltipWrapper())
 		ImGui::TextUnformatted(T(TKEY("rooftop_tip"), "Lowers the snow line on exposed roofs of buildings. Set to zero to disable."));
 	{
@@ -69,7 +69,7 @@ void SnowCover::DrawWorldSettings()
 	Util::CheckboxFlag(T(TKEY("enabled"), "Enable snow cover in this worldspace"), wsettings.EnableSnowCover);
 	Util::CheckboxFlag(T(TKEY("grass_tint"), "Seasonal grass tint"), wsettings.AffectGrassTint);
 	Util::CheckboxFlag(T(TKEY("tree_tint"), "Seasonal tree tint"), wsettings.AffectTreeTint);
-	ImGui::DragFloat(T(TKEY("foliage_offset"), "Foliage color altitude offset"), &wsettings.FoliageHeightOffset, 10.0f, DEFAULT_WINTER_HEIGHT_OFFSET, DEFAULT_SUMMER_HEIGHT_OFFSET);
+	ImGui::DragFloat(T(TKEY("foliage_offset"), "Foliage color altitude offset"), &wsettings.FoliageHeightOffset, 10.0f, -MAX_HEIGHT_OFFSET, MAX_HEIGHT_OFFSET);
 	ImGui::DragFloat(T(TKEY("blend"), "Snow transition width"), &wsettings.BlendSmoothness, 10.0f, 1.0f, 10000.0f);
 	if (ImGui::TreeNodeEx(T(TKEY("seasons"), "Weather and seasons"))) {
 		int summer = static_cast<int>(MaxSummerMonth);
@@ -78,8 +78,8 @@ void SnowCover::DrawWorldSettings()
 			MaxSummerMonth = static_cast<uint>(summer);
 		if (ImGui::SliderInt(T(TKEY("winter_month"), "Peak winter month (0-11)"), &winter, 0, 11))
 			MaxWinterMonth = static_cast<uint>(winter);
-		ImGui::DragFloat(T(TKEY("summer_height"), "Summer snow altitude"), &SummerHeightOffset, 10.0f, DEFAULT_WINTER_HEIGHT_OFFSET, DEFAULT_SUMMER_HEIGHT_OFFSET);
-		ImGui::DragFloat(T(TKEY("winter_height"), "Winter snow altitude"), &WinterHeightOffset, 10.0f, DEFAULT_WINTER_HEIGHT_OFFSET, DEFAULT_SUMMER_HEIGHT_OFFSET);
+		ImGui::DragFloat(T(TKEY("summer_height"), "Summer snow altitude"), &SummerHeightOffset, 10.0f, -MAX_HEIGHT_OFFSET, MAX_HEIGHT_OFFSET);
+		ImGui::DragFloat(T(TKEY("winter_height"), "Winter snow altitude"), &WinterHeightOffset, 10.0f, -MAX_HEIGHT_OFFSET, MAX_HEIGHT_OFFSET);
 		ImGui::SliderFloat(T(TKEY("snow_speed"), "Snow accumulation speed"), &snowingSpeed, 0.01f, 10.0f);
 		ImGui::SliderFloat(T(TKEY("melt_speed"), "Snow melting speed"), &meltingSpeed, 0.01f, 10.0f);
 		ImGui::TreePop();
