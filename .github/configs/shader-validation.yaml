@@ -12694,6 +12694,437 @@ shaders:
                         - ENVMAP
                         - MULTI_LAYER_PARALLAX
                         - PROJECTED_UV
+                  - entry: Lighting:Pixel:49
+                    defines:
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:51
+                    defines:
+                        - DEFERRED
+                  - entry: Lighting:Pixel:59
+                    defines:
+                        - DEFERRED
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:109
+                    defines:
+                        - DETAIL_MAPS
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                  - entry: Lighting:Pixel:119
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:8059
+                    defines:
+                        - DEFERRED
+                        - PROJECTED_UV
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:8111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:8119
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - PROJECTED_UV
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:10051
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                  - entry: Lighting:Pixel:10059
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - GLINT
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:10111
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DETAIL_MAPS
+                  - entry: Lighting:Pixel:10119
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - GLINT
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:18041
+                    defines:
+                        - ANISO_LIGHTING
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:18051
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:18059
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - GLINT
+                        - PROJECTED_UV
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:18111
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:18119
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - GLINT
+                        - PROJECTED_UV
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:100049
+                    defines:
+                        - DO_ALPHA_TEST
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:100051
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                  - entry: Lighting:Pixel:100059
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:100111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                  - entry: Lighting:Pixel:100119
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:108041
+                    defines:
+                        - DO_ALPHA_TEST
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:108051
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:108059
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - PROJECTED_UV
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:108111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:108119
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - PROJECTED_UV
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:110051
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                  - entry: Lighting:Pixel:110059
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - GLINT
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:110111
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                  - entry: Lighting:Pixel:110119
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - GLINT
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:118041
+                    defines:
+                        - ANISO_LIGHTING
+                        - DO_ALPHA_TEST
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:118051
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:118059
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - GLINT
+                        - PROJECTED_UV
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:118111
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:118119
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - GLINT
+                        - PROJECTED_UV
+                        - TRUE_PBR
+                  - entry: Lighting:Pixel:1000051
+                    defines:
+                        - DEFERRED
+                        - ENVMAP
+                  - entry: Lighting:Pixel:1000111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - ENVMAP
+                  - entry: Lighting:Pixel:1008041
+                    defines:
+                        - ENVMAP
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:1008051
+                    defines:
+                        - DEFERRED
+                        - ENVMAP
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:1008111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - ENVMAP
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:1010051
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - ENVMAP
+                  - entry: Lighting:Pixel:1010111
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - ENVMAP
+                  - entry: Lighting:Pixel:1018041
+                    defines:
+                        - ANISO_LIGHTING
+                        - ENVMAP
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:1018051
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - ENVMAP
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:1100051
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                  - entry: Lighting:Pixel:1100111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                  - entry: Lighting:Pixel:1108041
+                    defines:
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:1108051
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:1108111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:1110051
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                  - entry: Lighting:Pixel:1110111
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                  - entry: Lighting:Pixel:1118041
+                    defines:
+                        - ANISO_LIGHTING
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:3000051
+                    defines:
+                        - DEFERRED
+                        - PARALLAX
+                  - entry: Lighting:Pixel:3000111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - PARALLAX
+                  - entry: Lighting:Pixel:3100051
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - PARALLAX
+                  - entry: Lighting:Pixel:3100111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - PARALLAX
+                  - entry: Lighting:Pixel:B000051
+                    defines:
+                        - DEFERRED
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                  - entry: Lighting:Pixel:B000111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                  - entry: Lighting:Pixel:B100051
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                  - entry: Lighting:Pixel:B100111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                  - entry: Lighting:Pixel:C000051
+                    defines:
+                        - DEFERRED
+                        - TREE_ANIM
+                  - entry: Lighting:Pixel:C000111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - TREE_ANIM
+                  - entry: Lighting:Pixel:C008051
+                    defines:
+                        - DEFERRED
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                        - TREE_ANIM
+                  - entry: Lighting:Pixel:C008111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - PROJECTED_UV
+                        - TREE_ANIM
+                  - entry: Lighting:Pixel:C100051
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - TREE_ANIM
+                  - entry: Lighting:Pixel:C100111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - TREE_ANIM
+                  - entry: Lighting:Pixel:C108051
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - GLINT
+                        - PBR_MATO
+                        - PROJECTED_UV
+                        - TREE_ANIM
+                  - entry: Lighting:Pixel:C108111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - PROJECTED_UV
+                        - TREE_ANIM
+                  - entry: Lighting:Pixel:E008111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - MULTI_INDEX
+                        - PROJECTED_UV
+                        - SPARKLE
+                  - entry: Lighting:Pixel:E108111
+                    defines:
+                        - DEFERRED
+                        - DETAIL_MAPS
+                        - DO_ALPHA_TEST
+                        - MULTI_INDEX
+                        - PROJECTED_UV
+                        - SPARKLE
           VSHADER:
               common_defines:
                   - CLOUD_SHADOWS
