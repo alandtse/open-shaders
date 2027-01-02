@@ -45,19 +45,21 @@ namespace DX12Native
 {
 	std::optional<CameraStateEntry> ReadCameraStateEntry(RE::BSGraphics::CameraStateData& entry, bool jittered)
 	{
-		if (globals::game::isVR)
-			return std::nullopt;
-		const auto* view = entry.GetViewData();
-		const auto* runtime = entry.GetFlatRuntimeData();
-		if (!view || !runtime)
-			return std::nullopt;
-		return CameraStateEntry{ *view, runtime->posAdjust, runtime->previousPosAdjust, jittered };
+		CameraStateEntry result{ .useJitter = jittered };
+		const auto* flat = entry.GetFlatRuntimeData();
+		const auto* vr = entry.GetVRRuntimeData();
+		for (uint32_t eye = 0; eye < Util::EyeCount(); ++eye) {
+			const auto* view = entry.GetViewData(eye);
+			const auto* position = entry.GetPosAdjust(eye);
+			if (!view || !position || (vr ? eye >= vr->previousPosAdjust.size() : !flat))
+				return std::nullopt;
+			result.eyes[eye] = { *view, *position, vr ? vr->previousPosAdjust[eye] : flat->previousPosAdjust };
+		}
+		return result;
 	}
 
 	std::optional<CameraStateEntry> GetWorldCameraStateEntry()
 	{
-		if (globals::game::isVR)
-			return std::nullopt;
 		auto* entry = Util::FindWorldCameraEntry();
 		if (!entry)
 			return std::nullopt;
@@ -65,13 +67,13 @@ namespace DX12Native
 		return ReadCameraStateEntry(*entry, jittered);
 	}
 
-	globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry& entry)
+	globals::FrameBuffer BuildWorldCameraFrameBuffer(const CameraStateEntry::Eye& entry)
 	{
 		const auto& view = entry.viewData;
 		const auto viewInverse = view.viewMat.Invert();
 		const auto projection = viewInverse * view.viewProjMat;
 		const auto projectionUnjittered = viewInverse * view.viewProjMatrixUnjittered;
-		auto frameBuffer = globals::game::frameBufferCached.nonVR;
+		auto frameBuffer = globals::game::isVR ? globals::FrameBuffer{} : globals::game::frameBufferCached.nonVR;
 		frameBuffer.CameraView = view.viewMat.Transpose();
 		frameBuffer.CameraProj = projection.Transpose();
 		frameBuffer.CameraViewProj = view.viewProjMat.Transpose();
@@ -86,6 +88,14 @@ namespace DX12Native
 		frameBuffer.CameraPreviousPosAdjust = float4(entry.previousPosAdjust.x, entry.previousPosAdjust.y, entry.previousPosAdjust.z,
 			frameBuffer.CameraPreviousPosAdjust.w);
 		return frameBuffer;
+	}
+
+	EyeCameras BuildWorldCameras(const CameraStateEntry& entry)
+	{
+		EyeCameras cameras{};
+		for (uint32_t eye = 0; eye < Util::EyeCount(); ++eye)
+			cameras[eye] = BuildWorldCameraFrameBuffer(entry.eyes[eye]);
+		return cameras;
 	}
 }
 
@@ -134,9 +144,17 @@ namespace
 		return a.x == b.x && a.y == b.y && a.z == b.z;
 	}
 
+	bool SameEyes(const DX12Native::CameraStateEntry& a, const DX12Native::CameraStateEntry& b)
+	{
+		for (uint32_t eye = 0; eye < Util::EyeCount(); ++eye)
+			if (!SameView(a.eyes[eye].viewData, b.eyes[eye].viewData) || !SamePosition(a.eyes[eye].posAdjust, b.eyes[eye].posAdjust))
+				return false;
+		return true;
+	}
+
 	bool IsWorldCameraContext()
 	{
-		return globals::state && globals::game::graphicsState && !globals::game::isVR && !globals::state->isMapMenuOpen &&
+		return globals::state && globals::game::graphicsState && !globals::state->isMapMenuOpen &&
 		       !(globals::state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsReflections));
 	}
 
@@ -160,8 +178,11 @@ namespace
 		if (!IsWorldCameraContext() || !globals::game::shadowState)
 			return false;
 		const auto entry = DX12Native::GetWorldCameraStateEntry();
-		if (!entry || !SamePublishedView(entry->viewData, Util::GetCameraData(0)) || !SamePosition(entry->posAdjust, Util::GetEyePosition(0)))
+		if (!entry)
 			return false;
+		for (uint32_t eye = 0; eye < Util::EyeCount(); ++eye)
+			if (!SamePublishedView(entry->eyes[eye].viewData, Util::GetCameraData(eye)) || !SamePosition(entry->eyes[eye].posAdjust, Util::GetEyePosition(eye)))
+				return false;
 		RecordWorldCamera(*entry, entry->useJitter);
 		return true;
 	}
@@ -176,7 +197,7 @@ namespace
 		if (observed.frame != frame || observed.camera != RE::Main::WorldRootCamera() || !entry ||
 			observed.jitterX != graphics->projectionPosScaleX || observed.jitterY != graphics->projectionPosScaleY ||
 			(!observed.jittered && (observed.jitterX != 0.0f || observed.jitterY != 0.0f)) ||
-			!SameView(observed.entry.viewData, entry->viewData) || !SamePosition(observed.entry.posAdjust, entry->posAdjust))
+			!SameEyes(observed.entry, *entry))
 			return nullptr;
 		return &observed;
 	}
@@ -184,7 +205,7 @@ namespace
 	bool SameOfferCamera(const WorldCameraObservation& a, const WorldCameraObservation& b)
 	{
 		return a.frame == b.frame && a.camera == b.camera && a.jitterX == b.jitterX && a.jitterY == b.jitterY &&
-		       a.jittered == b.jittered && SameView(a.entry.viewData, b.entry.viewData) && SamePosition(a.entry.posAdjust, b.entry.posAdjust);
+		       a.jittered == b.jittered && SameEyes(a.entry, b.entry);
 	}
 }
 
@@ -369,7 +390,7 @@ void DX12NativeScene::DrawShadowDiagnostic()
 					const int value = int(255.0f * std::clamp(std::log2(1.0f + std::bit_cast<float>(pixel[0])) / 12.0f, 0.0f, 1.0f));
 					color = IM_COL32(value, value, value, 220);
 				} else if (mode == 2) {
-					const uint32_t hash = (pixel[1] * 0x9e3779b9u) ^ (pixel[2] * 0x85ebca6bu) ^ ((pixel[3] & 0x80000000u) ? 0x34a681d5u : 0u);
+					const uint32_t hash = (pixel[1] * 0x9e3779b9u) ^ ((pixel[2] & 0x7fffffffu) * 0x85ebca6bu) ^ ((pixel[3] & 0x80000000u) ? 0x34a681d5u : 0u);
 					color = IM_COL32(48 + (hash & 0xaf), 48 + ((hash >> 8) & 0xaf), 48 + ((hash >> 16) & 0xaf), 220);
 				} else {
 					color = state == 3 ? IM_COL32(0, 0, 0, 230) : state == 2 ? IM_COL32(255, 255, 255, 220) :
@@ -416,7 +437,7 @@ void DX12NativeScene::DrawShadowDiagnostic()
 					{ "hit", std::format("{:.2f}", std::bit_cast<float>(pixel[0])) },
 					{ "source", source(pixel) },
 					{ "instance", std::to_string(pixel[1]) },
-					{ "geometry", std::to_string(pixel[2]) },
+					{ "geometry", std::to_string(pixel[2] & 0x7fffffffu) },
 					{ "state", state == 3 ? T("menu.dx12.scene.diag_state_occluded", "occluded") :
 							   state == 2 ? T("menu.dx12.scene.diag_state_visible", "visible") :
 											T("menu.dx12.scene.diag_state_not_traced", "not traced") } },
@@ -478,14 +499,14 @@ bool DX12NativeScene::CanTraceNativeShadowsInCurrentCell() const
 
 bool DX12NativeScene::IsNativeFrameReady() const
 {
-	return runtime && !globals::game::isVR && globals::features::dx12Control.IsActive() &&
+	return runtime && globals::features::dx12Control.IsActive() &&
 	       !globals::features::dx12Resources().IsLoading() && globals::game::graphicsState &&
 	       nativeReadyFrame.load(std::memory_order_acquire) == globals::game::graphicsState->GetFrameCount();
 }
 
 void DX12NativeScene::PostPostLoad()
 {
-	if (!globals::game::isVR && globals::features::dx12Control.UsesNativeLLF())
+	if (globals::features::dx12Control.UsesNativeLLF())
 		ReverseZ::InstallCameraHooks();
 }
 
@@ -614,7 +635,7 @@ void DX12NativeScene::PreShadowMaps()
 	if (!runtime)
 		return;
 	ZoneScopedN("NativeLLF::PreShadowMapsBoundary");
-	if (!globals::game::isVR && globals::features::dx12Control.UsesNativeLLF())
+	if (globals::features::dx12Control.UsesNativeLLF())
 		renderOwnerThread.store(GetCurrentThreadId(), std::memory_order_release);
 	PrepareNativeFrame();
 }
@@ -654,7 +675,7 @@ void DX12NativeScene::PrepareNativeFrame()
 		Guard(bool& value) : active(value) { active = true; }
 		~Guard() { active = false; }
 	} guard{ preparingNativeFrame };
-	if (globals::game::isVR || !globals::features::dx12Control.IsActive()) {
+	if (!globals::features::dx12Control.IsActive()) {
 		OnRuntimeDisabled();
 		return;
 	}
@@ -721,7 +742,7 @@ void DX12NativeScene::OnOpaqueRasterReady()
 
 void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 {
-	if (!runtime || globals::game::isVR || !globals::features::dx12Control.UsesNativeLLF())
+	if (!runtime || !globals::features::dx12Control.UsesNativeLLF())
 		return;
 	if (!globals::game::graphicsState || !globals::state || globals::state->isMapMenuOpen ||
 		(globals::state->permutationData.ExtraShaderDescriptor &
@@ -743,8 +764,8 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	if (boundCurrent && boundCurrent->frame != frame)
 		RetireNativeVisibility();
 	runtime->shadows.BeginFrame(frame);
-	const auto camera = observation ? std::optional{ DX12Native::BuildWorldCameraFrameBuffer(observation->entry) } : std::nullopt;
-	if (camera && runtime->shadows.Matches(frame, *camera, viewportWidth, viewportHeight) && (!moversChanged || boundCurrent)) {
+	const auto cameras = observation ? std::optional{ DX12Native::BuildWorldCameras(observation->entry) } : std::nullopt;
+	if (cameras && runtime->shadows.Matches(frame, *cameras, viewportWidth, viewportHeight) && (!moversChanged || boundCurrent)) {
 		return;
 	}
 	if (runtime->shadows.Get(frame) && !moversChanged) {
@@ -755,7 +776,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	runtime->shadows.Discard(frame);
 	if (!viewportWidth || !viewportHeight)
 		return runtime->shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::ViewportMismatch);
-	if (!camera)
+	if (!cameras)
 		return runtime->shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::NoCamera);
 	runtime->shadows.ReportSkipped(DX12Native::ShadowMaskTrace::Outcome::None);
 
@@ -786,8 +807,8 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 	controls.diagnosticGeometryMask = (filter == 0 ? 0xffu : filter) | (developer && shadowDiagnosticReceiverOnly.load(std::memory_order_relaxed) ? 0x100u : 0u);
 	controls.diagnosticOverlay = WantsShadowDiagnostic();
 	controls.characters = std::move(characters);
-	runtime->shadows.Dispatch(*shadowBackend, *camera, built, nativeFrame, frame, controls);
-	const bool offered = runtime->shadows.Matches(frame, *camera, viewportWidth, viewportHeight);
+	runtime->shadows.Dispatch(*shadowBackend, *cameras, built, nativeFrame, frame, controls);
+	const bool offered = runtime->shadows.Matches(frame, *cameras, viewportWidth, viewportHeight);
 	tracedInventoryRevision = offered ? nativeFrame->revision : 0;
 	tracedMoverRevision = offered ? characterCasters->MoverRevision() : 0;
 	tracedActorRevision = offered ? characterCasters->ActorRevision() : 0;
@@ -809,7 +830,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 
 std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass* pass)
 {
-	if (!globals::features::dx12Control.IsActive() || globals::game::isVR ||
+	if (!globals::features::dx12Control.IsActive() ||
 		!pass || !pass->geometry ||
 		!IsNativeFrameReady() ||
 		!globals::state || globals::state->isMapMenuOpen ||

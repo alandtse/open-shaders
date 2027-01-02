@@ -27,12 +27,16 @@ if(NATIVE_SHADOW_DXC)
     )
     set(_shadow_outputs)
     foreach(_name IN LISTS NATIVE_DXIL_OUTPUT_NAMES)
-        set(_source_name "${_name}")
+        string(REGEX REPLACE "VR$" "" _source_name "${_name}")
         set(_contracts)
-        if(_name STREQUAL "ShadowRTRawSlices")
+        set(_defines)
+        if(_name MATCHES "VR$")
+            set(_defines -D VR -D COMPUTESHADER)
+        endif()
+        if(_source_name STREQUAL "ShadowRTRawSlices")
             set(_source_name "ShadowRT")
             set(_contracts ${_shadow_contracts})
-        elseif(_name STREQUAL "ShadowRTSoftSlices")
+        elseif(_source_name STREQUAL "ShadowRTSoftSlices")
             set(_contracts
                 ${_shadow_contracts}
                 "${_native_source_dir}/ShadowRT.hlsl6"
@@ -45,6 +49,9 @@ if(NATIVE_SHADOW_DXC)
         elseif(_name STREQUAL "BuildLightClusters")
             set(_contracts "${_native_common_dir}/NativeClusterLayout.hlsli")
         endif()
+        if(_defines)
+            list(APPEND _contracts "${_native_common_dir}/VR.hlsli")
+        endif()
         set(_source "${_native_source_dir}/${_source_name}.hlsl6")
         set(_dxil "${_shadow_dir}/${_name}.dxil")
         add_custom_command(
@@ -52,7 +59,7 @@ if(NATIVE_SHADOW_DXC)
             COMMAND ${CMAKE_COMMAND} -E make_directory "${_shadow_dir}"
             COMMAND
                 "${NATIVE_SHADOW_DXC}" -T cs_6_5 -E main -HV 2021 -O3
-                ${NATIVE_SHADER_VALIDATION_FLAGS} -I
+                ${_defines} ${NATIVE_SHADER_VALIDATION_FLAGS} -I
                 "${NATIVE_SHADER_SOURCE_ROOT}/package/Shaders" -Fo "${_dxil}"
                 "${_source}"
             DEPENDS "${_source}" ${_contracts}

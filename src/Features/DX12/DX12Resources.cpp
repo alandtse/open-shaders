@@ -1112,7 +1112,7 @@ namespace
 
 bool DX12Resources::IsActive() const
 {
-	return globals::features::dx12Control.IsActive() && !globals::game::isVR;
+	return globals::features::dx12Control.IsActive();
 }
 
 DX12Resources::DX12Resources() = default;
@@ -1217,19 +1217,22 @@ RE::BSEventNotifyControl DX12Resources::ProcessEvent(const RE::TESCellFullyLoade
 std::optional<DX12Resources::LoadingDestination> DX12Resources::CaptureLoadingDestination()
 {
 	const auto* player = globals::game::player;
-	if (!player || globals::game::isVR)
+	if (!player)
 		return std::nullopt;
-	const auto& target = player->GetPlayerRuntimeData().queuedTargetLoc;
-	if (!target.isValid || !std::isfinite(target.location.x) || !std::isfinite(target.location.y) ||
-		!std::isfinite(target.location.z))
-		return std::nullopt;
-	const bool interior = target.interior && target.interior->IsInteriorCell();
-	const auto* source = interior ? static_cast<const RE::TESForm*>(target.interior) :
-	                                static_cast<const RE::TESForm*>(target.world);
-	if (!source || !source->GetFormID())
-		return std::nullopt;
-	return LoadingDestination{ source->GetFormID(), !interior,
-		{ target.location.x, target.location.y, target.location.z } };
+	const auto capture = [](const auto& target) -> std::optional<LoadingDestination> {
+		if (!target.isValid || !std::isfinite(target.location.x) || !std::isfinite(target.location.y) ||
+			!std::isfinite(target.location.z))
+			return std::nullopt;
+		const bool interior = target.interior && target.interior->IsInteriorCell();
+		const auto* source = interior ? static_cast<const RE::TESForm*>(target.interior) :
+		                                static_cast<const RE::TESForm*>(target.world);
+		if (!source || !source->GetFormID())
+			return std::nullopt;
+		return LoadingDestination{ source->GetFormID(), !interior,
+			{ target.location.x, target.location.y, target.location.z } };
+	};
+	return globals::game::isVR ? capture(player->GetVRPlayerRuntimeData()->queuedTargetLoc) :
+	                             capture(player->GetPlayerRuntimeData().queuedTargetLoc);
 }
 
 RE::BSEventNotifyControl DX12Resources::ProcessEvent(const RE::PositionPlayerEvent* event,
