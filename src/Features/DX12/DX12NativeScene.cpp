@@ -1100,6 +1100,7 @@ json DX12NativeScene::GetStatus() const
 		status["characterCasters"] = { { "submitted", bool(casters) }, { "parts", casters ? casters->parts : 0u },
 			{ "triangles", casters ? casters->triangles : 0u }, { "rigidInstances", casters ? casters->rigidInstances : 0u },
 			{ "updateInterval", 1u },
+			{ "currentPoses", characterCasters->CurrentPoses() }, { "earlierPoses", characterCasters->EarlierPoses() },
 			{ "rejectedParts", characterCasters->RejectedParts() }, { "failure", characterCasters->Failure() } };
 	}
 	if (globals::features::dx12Control.UsesNativeLLF()) {
