@@ -78,6 +78,13 @@ float3 LoadCaptureColor(int3 sampleTexel)
 	return Color::SceneGammaToLinear(PreExposure::Decode(ColorTexture.Load(sampleTexel).rgb));
 }
 
+/** @brief True for depths a capture never takes: the player's own hands and weapon and, where it is left out, the sky. */
+bool IsExcludedCaptureDepth(float depth, bool excludeSky)
+{
+	// The moon mask writes just inside the far plane and must still count as sky.
+	return (excludeSky && FrameBuffer::ToStandardDepth(depth) > ExtendedHorizon::SkyDepthThreshold) || SharedData::GetScreenDepth(depth) <= 16.5;
+}
+
 bool SampleCapture(uint3 texel, bool hasHistory, float3 historyPosition, out float3 position, out float3 color, out float2 uv, out int3 sampleTexel)
 {
 	sampleTexel = 0;
@@ -116,7 +123,7 @@ bool SampleCapture(uint3 texel, bool hasHistory, float3 historyPosition, out flo
 				const int3 neighbour = int3(clamp(centerTexel + int2(x, y), 0, lastTexel), 0);
 				const float neighbourDepth = DepthTexture.Load(neighbour);
 				const float3 neighbourPosition = GetCapturePosition(uv, neighbourDepth);
-				if (CaptureGeometryMatches(historyPosition, neighbourPosition)) {
+				if (!IsExcludedCaptureDepth(neighbourDepth, excludeSky) && CaptureGeometryMatches(historyPosition, neighbourPosition)) {
 					depth = neighbourDepth;
 					position = neighbourPosition;
 					sampleTexel = neighbour;
@@ -125,8 +132,7 @@ bool SampleCapture(uint3 texel, bool hasHistory, float3 historyPosition, out flo
 			}
 		}
 	}
-	// The moon mask writes just inside the far plane and must still count as sky.
-	if ((excludeSky && FrameBuffer::ToStandardDepth(depth) > ExtendedHorizon::SkyDepthThreshold) || SharedData::GetScreenDepth(depth) <= 16.5)
+	if (IsExcludedCaptureDepth(depth, excludeSky))
 		return false;
 
 	color = LoadCaptureColor(sampleTexel);
