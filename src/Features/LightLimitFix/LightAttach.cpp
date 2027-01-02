@@ -170,6 +170,12 @@ namespace LightAttach
 			return audit;
 		}
 
+		/** @brief True for a room-bound light the engine has not placed in a room yet: it stays unlit until a walk does. */
+		bool AwaitsRoom(const RE::BSLight& a_light)
+		{
+			return a_light.portalStrict && a_light.portalGraph && a_light.rooms.empty();
+		}
+
 		struct DynamicLightEnable
 		{
 			static void thunk(RE::ShadowSceneNode* a_node, RE::BSLight* a_light)
@@ -207,7 +213,7 @@ namespace LightAttach
 					const auto frame = globals::state->frameCountAtomic.load(std::memory_order_relaxed);
 					const auto before = MakeSignature(*a_node, *a_light);
 					std::lock_guard lock(trackerLock);
-					walk = tracker.ShouldWalk(a_light, before, frame, refreshFrames);
+					walk = tracker.ShouldWalk(a_light, before, frame, refreshFrames, AwaitsRoom(*a_light));
 				}
 				if (!walk) {
 					skipped.fetch_add(1, std::memory_order_relaxed);
@@ -256,6 +262,8 @@ namespace LightAttach
 
 	void Install(std::uint32_t (*a_refreshFrames)())
 	{
+		if (IsSupported())
+			return;
 		const auto callSite = REL::Module::IsAE() ?
 		                          REL::RelocationID(99701, 106335).address() + kDynamicEnableCallOffset :
 		                          REL::Offset(REL::Module::IsVR() ? kVrPurgeEnableCallRva : kSePurgeEnableCallRva).address();

@@ -7769,6 +7769,7 @@
     "menu.dx12.budget.skip_stats": "Skipped light updates %llu / rigid updates %llu",
     "menu.dx12.budget.stage_stats": "Workload stage %u / %u",
     "menu.dx12.budget.target_fps": "Target pre-FG FPS",
+    "menu.dx12.lighting.heading": "Native Lighting",
     "menu.dx12.master.enable": "Enable native DX12 features (restart required)",
     "menu.dx12.master.llf_replaced": "NativeLLF replaces Light Limit Fix for this session.",
     "menu.dx12.master.no_lights_until_restart": "Fires, torches and other local lights stay dark until you restart the game.",
