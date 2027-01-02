@@ -1125,6 +1125,32 @@ TEST_CASE("Characters are captured from the nearest one on", "[dx12][runtime-tas
 	CHECK(none.empty());
 }
 
+TEST_CASE("Character capture counts every limit before decoding", "[dx12][characters]")
+{
+	DX12Native::CaptureBudget budget(3, 100, 20, 300);
+	CHECK(budget.Take(60, 15, 200));
+	CHECK_FALSE(budget.Take(41, 1, 3));
+	CHECK_FALSE(budget.Take(1, 6, 3));
+	CHECK_FALSE(budget.Take(1, 1, 101));
+	CHECK(budget.FreeVertices() == 40);
+	CHECK(budget.FreeBones() == 5);
+	CHECK(budget.FreeIndices() == 100);
+	CHECK(budget.Take(30, 1, 50));
+	CHECK(budget.Open());
+	CHECK(budget.Take(5, 1, 3));
+	CHECK_FALSE(budget.Open());
+	CHECK_FALSE(budget.Take(1, 1, 3));
+
+	const auto openAfter = [](size_t vertices, size_t bones, size_t indices) {
+		DX12Native::CaptureBudget full(3, 100, 20, 300);
+		return full.Take(vertices, bones, indices) && full.Open();
+	};
+	CHECK(openAfter(99, 19, 299));
+	CHECK_FALSE(openAfter(100, 1, 3));
+	CHECK_FALSE(openAfter(1, 20, 3));
+	CHECK_FALSE(openAfter(1, 1, 300));
+}
+
 TEST_CASE("Partial tiles wait until no further cell finishes loading", "[dx12][scene-prep]")
 {
 	DX12::CellSettleTimer timer;

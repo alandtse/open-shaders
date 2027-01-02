@@ -254,6 +254,16 @@ namespace DX12Native
 			std::vector<BoundPart> boundParts;
 			uint32_t parts = 0, rejected = 0, reusedTopology = 0;
 
+			/** @brief Empties the snapshot and keeps its memory for the next capture. */
+			void Clear()
+			{
+				vertices.clear();
+				bones.clear();
+				indices.clear();
+				boundParts.clear();
+				parts = rejected = reusedTopology = 0;
+			}
+
 			CasterBounds Bounds() const
 			{
 				CasterBounds bounds;
@@ -280,13 +290,19 @@ namespace DX12Native
 			std::vector<bool> validBones;
 			std::vector<std::vector<uint16_t>> partitions;
 
+			size_t IndexCount() const
+			{
+				size_t count = 0;
+				for (const auto& partition : partitions)
+					count += partition.size();
+				return count;
+			}
+
 			size_t Bytes() const
 			{
-				size_t bytes = positions.size() * sizeof(positions.front()) + influences.size() * sizeof(influences.front()) +
-				               bones.size() * sizeof(Bone) + validBones.size() + partitions.size() * sizeof(partitions.front());
-				for (const auto& partition : partitions)
-					bytes += partition.size() * sizeof(uint16_t);
-				return bytes;
+				return positions.size() * sizeof(positions.front()) + influences.size() * sizeof(influences.front()) +
+				       bones.size() * sizeof(Bone) + validBones.size() + partitions.size() * sizeof(partitions.front()) +
+				       IndexCount() * sizeof(uint16_t);
 			}
 		};
 
@@ -294,7 +310,6 @@ namespace DX12Native
 		{
 			SkinPartInput skin;
 			Snapshot rigid;
-			bool valid = false;
 
 			size_t Bytes() const
 			{
@@ -418,7 +433,8 @@ namespace DX12Native
 			return true;
 		}
 
-		static bool CapturePart(RE::BSGeometry* geometry, Snapshot& out, bool mover = false, SkinPartInput* deferred = nullptr)
+		static bool CapturePart(RE::BSGeometry* geometry, Snapshot& out, bool mover = false, SkinPartInput* deferred = nullptr,
+			const CaptureBudget& room = { kMaxParts, kMaxVertices, kMaxBones, kMaxIndices })
 		{
 			if (!geometry)
 				return false;
@@ -440,11 +456,11 @@ namespace DX12Native
 				partitions->numPartitions > kMaxPartitions || partitions->partitions.size() < partitions->numPartitions)
 				return false;
 			const uint32_t boneCount = std::min<uint32_t>(uint32_t(authoredBoneCount), 256u);
-			if (out.bones.size() + boneCount > kMaxBones)
+			if (out.bones.size() + boneCount > room.FreeBones())
 				return false;
 
 			const size_t count = partitions->vertexCount;
-			if (!count || count > 65535 || out.vertices.size() + count > kMaxVertices)
+			if (!count || count > 65535 || out.vertices.size() + count > room.FreeVertices())
 				return false;
 			const RE::NiSkinPartition::Partition* stream = nullptr;
 			for (uint32_t i = 0; i < partitions->numPartitions; ++i) {
@@ -501,6 +517,7 @@ namespace DX12Native
 				std::memcpy(captured.influences[i].data(), vertex + offset, captured.influences[i].size());
 			}
 			captured.partitions.resize(partitions->numPartitions);
+			size_t indexRoom = room.FreeIndices();
 			for (uint32_t i = 0; i < partitions->numPartitions; ++i) {
 				const auto& part = partitions->partitions[i];
 				if (!part.triangles || part.strips)
@@ -508,9 +525,13 @@ namespace DX12Native
 				const auto* triangles = part.triList ? part.triList :
 				                                       (part.buffData ? part.buffData->rawIndexData : nullptr);
 				const size_t indexCount = size_t(part.triangles) * 3u;
-				if (triangles && indexCount <= kMaxIndices)
+				if (triangles && indexCount <= indexRoom) {
 					captured.partitions[i].assign(triangles, triangles + indexCount);
+					indexRoom -= indexCount;
+				}
 			}
+			if (std::ranges::all_of(captured.partitions, [](const auto& partition) { return partition.empty(); }))
+				return false;
 			if (deferred) {
 				*deferred = std::move(captured);
 				return true;
@@ -641,9 +662,7 @@ namespace DX12Native
 		{
 			if (out.parts >= kMaxParts || out.vertices.size() >= kMaxVertices)
 				return;
-			if (!part.valid || (!part.skin.positions.empty() ?
-									   !DecodeSkinPart(part.skin, out, false, &cache) :
-									   !AppendRigidPart(part.rigid, out)))
+			if (!part.skin.positions.empty() ? !DecodeSkinPart(part.skin, out, false, &cache) : !AppendRigidPart(part.rigid, out))
 				++out.rejected;
 		}
 
@@ -664,9 +683,9 @@ namespace DX12Native
 			size_t stagedBytes = 0;
 			uint32_t actors = 0;
 			auto* player = globals::game::player;
-			const auto needsMore = [&] { return result.parts < kMaxParts && result.vertices.size() < kMaxVertices; };
+			CaptureBudget budget(kMaxParts, kMaxVertices, kMaxBones, kMaxIndices);
 			const auto captureActor = [&](RE::Actor* actor) {
-				if (!actor || actors >= kMaxActors || !needsMore() || !actor->Is3DLoaded())
+				if (!actor || actors >= kMaxActors || !budget.Open() || !actor->Is3DLoaded())
 					return;
 				RE::NiPointer<RE::NiAVObject> root{ actor->Get3D(false) };
 				if (!root)
@@ -677,14 +696,13 @@ namespace DX12Native
 						if (node->GetAppCulled())
 							return true;
 					}
-					if (input.pendingParts.size() >= kMaxParts) {
-						DecodeActorParts(input, cache);
-						stagedBytes = 0;
-					}
-					if (!needsMore())
-						return false;
 					ActorPartInput part;
-					part.valid = CapturePart(geometry, part.rigid, false, &part.skin);
+					if (!CapturePart(geometry, part.rigid, false, &part.skin, budget) ||
+						!budget.Take(part.skin.positions.size() + part.rigid.vertices.size(),
+							part.skin.bones.size() + part.rigid.bones.size(), part.skin.IndexCount() + part.rigid.indices.size())) {
+						++result.rejected;
+						return true;
+					}
 					const auto bytes = part.Bytes();
 					if (bytes > kStagingBytes - stagedBytes) {
 						DecodeActorParts(input, cache);
@@ -692,13 +710,11 @@ namespace DX12Native
 					}
 					if (bytes > kStagingBytes) {
 						DecodeActorPart(part, result, cache);
-						return needsMore();
+						return budget.Open();
 					}
-					if (needsMore()) {
-						stagedBytes += bytes;
-						input.pendingParts.push_back(std::move(part));
-					}
-					return needsMore();
+					stagedBytes += bytes;
+					input.pendingParts.push_back(std::move(part));
+					return budget.Open();
 				});
 			};
 			if (playerOnly) {
@@ -720,7 +736,7 @@ namespace DX12Native
 				});
 				KeepNearest(candidates, kMaxActors);
 				for (const auto& candidate : candidates) {
-					if (!needsMore())
+					if (!budget.Open())
 						break;
 					captureActor(candidate.actor.get());
 				}
@@ -943,6 +959,7 @@ namespace DX12Native
 			moverMeshes.clear();
 			for (auto& cache : actorInfluences)
 				cache.Trim(0);
+			actorSnapshots = {};
 		}
 		/** @brief Returns the published character caster frame for a frame and scope. */
 		std::shared_ptr<const CharacterCasterFrame> Get(uint32_t frame, uint32_t scope) const
@@ -958,6 +975,10 @@ namespace DX12Native
 		const std::string& Failure() const { return failure; }
 		/** @brief Returns the count of rejected character parts. */
 		uint32_t RejectedParts() const { return rejectedParts; }
+		/** @brief Returns how many actor groups were published with the pose of their own frame since the start. */
+		uint32_t CurrentPoses() const { return currentPoses; }
+		/** @brief Returns how many actor groups were published with the pose of an earlier frame since the start. */
+		uint32_t EarlierPoses() const { return earlierPoses; }
 
 		/** @brief Submits actor preparation work for the current frame. */
 		void PrepareActors(const GraphicsBackend& backend, uint32_t frame, uint32_t scope, uint32_t npcInterval, uint32_t playerInterval)
@@ -1045,6 +1066,9 @@ namespace DX12Native
 			attemptedMoverRevision = moverRevision;
 			attemptedActorRevision = actorRevision;
 			combined.reset();
+			for (const auto& actor : actorFrames)
+				if (actor && actor->Submitted(frame, scope))
+					++(actor->frame == frame ? currentPoses : earlierPoses);
 			TracyPlot("DX12.Characters.PendingPreparation", int64_t(pendingActors != nullptr));
 			TracyPlot("DX12.Characters.NPCPoseAge", actorFrames[0] && actorFrames[0]->Submitted(frame, scope) ? int64_t(frame - actorFrames[0]->frame) : int64_t(-1));
 			TracyPlot("DX12.Characters.PlayerPoseAge", actorFrames[1] && actorFrames[1]->Submitted(frame, scope) ? int64_t(frame - actorFrames[1]->frame) : int64_t(-1));
@@ -1164,6 +1188,8 @@ namespace DX12Native
 					input.failure = "Character caster frame pool busy";
 					return;
 				}
+				input.snapshot = std::move(actorSnapshots[group]);
+				input.snapshot.Clear();
 				Capture(group == 1u, actorInfluences[group], input);
 				input.rejected = input.snapshot.rejected;
 				if (input.pendingParts.empty() && (input.snapshot.vertices.empty() || input.snapshot.indices.empty())) {
@@ -1206,7 +1232,8 @@ namespace DX12Native
 					}
 				}
 				input.pendingParts.clear();
-				input.snapshot = {};
+				if (input.admitted)
+					owner->actorSnapshots[group] = std::move(input.snapshot);
 				work->readyGroups.fetch_or(1u << group, std::memory_order_release);
 			}
 			work->done.store(true, std::memory_order_release);
@@ -1489,7 +1516,7 @@ namespace DX12Native
 				next->readyValue = UINT64_MAX;
 				*selected = next;
 				if (!refit)
-					next->topologyIndices = std::move(snapshot.indices);
+					next->topologyIndices.swap(snapshot.indices);
 				next->actorRefits = refit ? next->actorRefits + 1u : 0u;
 				reusedUnsubmitted = false;
 				ID3D12CommandList* lists[]{ next->commands.get() };
@@ -1718,12 +1745,13 @@ namespace DX12Native
 		std::array<std::shared_ptr<CharacterCasterFrame>, 2> actorFrames;
 		std::array<ActorBuildSizing, 2> actorSizing{};
 		std::array<InfluenceCache, 2> actorInfluences{};
+		std::array<Snapshot, 2> actorSnapshots{};
 		std::shared_ptr<ActorWork> pendingActors;
 		winrt::com_ptr<ID3D12RootSignature> root;
 		winrt::com_ptr<ID3D12PipelineState> pipeline;
 		winrt::com_ptr<ID3D12Fence> completion, moverCompletion;
 		uint64_t nextFence = 0, nextMoverFence = 0;
-		uint32_t attemptedFrame = UINT32_MAX, attemptedScope = 0, rejectedParts = 0;
+		uint32_t attemptedFrame = UINT32_MAX, attemptedScope = 0, rejectedParts = 0, currentPoses = 0, earlierPoses = 0;
 		uint32_t attemptedActorFrame = UINT32_MAX, attemptedActorScope = 0;
 		uint32_t moverFrame = UINT32_MAX, refreshedMoverFrame = UINT32_MAX;
 		uint64_t moverRevision = 0, attemptedMoverRevision = 0;
