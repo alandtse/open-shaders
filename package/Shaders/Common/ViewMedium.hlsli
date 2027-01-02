@@ -1,6 +1,7 @@
 #ifndef COMMON_VIEW_MEDIUM_HLSLI
 #define COMMON_VIEW_MEDIUM_HLSLI
 
+#include "Common/Math.hlsli"
 #include "Common/VR.hlsli"
 #include "Common/VRStereoEffects.hlsli"
 #include "Common/ViewAtmosphere.hlsli"
@@ -138,8 +139,8 @@ namespace ViewMedium
 	ViewAtmosphere::Medium RemoveFront(ViewAtmosphere::Medium medium, ViewAtmosphere::Medium front)
 	{
 		// Where the front is opaque it hides the color anyway, so skip the division
-		const float3 seen = step(1e-4, front.transmittance);
-		const float3 frontT = max(front.transmittance, 1e-4);
+		const float3 seen = step(EPSILON_DIVISION_COARSE, front.transmittance);
+		const float3 frontT = max(front.transmittance, EPSILON_DIVISION_COARSE);
 		medium.transmittance = lerp(1.0, saturate(medium.transmittance / frontT), seen);
 		medium.luminance = seen * max(medium.luminance - front.luminance, 0.0) / frontT;
 		return medium;
@@ -149,7 +150,7 @@ namespace ViewMedium
 	ViewAtmosphere::Medium RemoveFrontCloud(ViewAtmosphere::Medium cloud, float cloudDistance, float distance, float frontDistance)
 	{
 		// The cloud already holds the fade at distance
-		const float share = saturate(GetCloudVisibility(frontDistance, cloudDistance) / max(GetCloudVisibility(distance, cloudDistance), 1e-6));
+		const float share = saturate(GetCloudVisibility(frontDistance, cloudDistance) / max(GetCloudVisibility(distance, cloudDistance), EPSILON_DIVISION));
 		ViewAtmosphere::Medium front;
 		front.transmittance = lerp(1.0, cloud.transmittance, share);
 		front.luminance = cloud.luminance * share;
@@ -164,7 +165,7 @@ namespace ViewMedium
 		uint count = 2;
 #	ifdef PHYSICAL_SKY
 		const CloudLayer cloud = SampleCloudLayer(position, previousUV, eyeIndex, samplerState, false, 0.0);
-		shares.z = max(min(cloud.distance, distance) / max(distance, 1e-6), frontShare);
+		shares.z = max(min(cloud.distance, distance) / max(distance, EPSILON_DIVISION), frontShare);
 		// The cloud in front of the surface is composited later too
 		ViewAtmosphere::Medium cloudBehind;
 		cloudBehind.transmittance = cloud.transmittance;

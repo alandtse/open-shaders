@@ -56,7 +56,7 @@ cbuffer PerGeometry : register(b2)
 float3 ApplyReflectedMedium(float3 color, float3 surfaceWS, float3 positionWS, float2 previousUV, uint eyeIndex)
 {
 	// The composite adds the stretch from the eye to the surface
-	const float surfaceShare = max(1.0 - distance(positionWS, surfaceWS) / length(positionWS), 1e-3);
+	const float surfaceShare = max(1.0 - distance(positionWS, surfaceWS) / length(positionWS), EPSILON_DIVISION_COARSEST);
 	const ViewAtmosphere::Medium behindSurface = ViewMedium::SampleViewMediumBehind(positionWS, surfaceShare, previousUV, eyeIndex, ColorSampler, SharedData::exponentialHeightFogSettings.respectVanillaFogFade != 0);
 	return PreExposure::Encode(ColorManagement::SceneColor::ScaleAndAddLinear(PreExposure::Decode(color), behindSurface.transmittance, behindSurface.luminance));
 }
