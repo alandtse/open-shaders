@@ -341,8 +341,8 @@ void TerrainVTBake::ShaderHacks()
 {
 	auto* context = globals::d3d::context;
 	auto* state = globals::state;
-	auto* vertexShader = GetBakeShader(vertexShaders, state->currentVertexDescriptor);
-	auto* pixelShader = GetBakeShader(pixelShaders, state->currentPixelDescriptor);
+	auto* vertexShader = GetBakeShader(vertexShaders, state->modifiedVertexDescriptor);
+	auto* pixelShader = GetBakeShader(pixelShaders, state->modifiedPixelDescriptor);
 
 	// The draw still runs: with no target and no pixel shader it writes nothing.
 	if (!vertexShader || !pixelShader) {

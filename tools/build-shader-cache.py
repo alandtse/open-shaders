@@ -146,7 +146,8 @@ def static_feature_defines(source_root: Path) -> dict:
         if expression.strip() == "true":
             defines.setdefault("*", set()).add(define)
             continue
-        terms = expression.split("||")
+        # The plugin asks loaded features only, so a predicate that repeats it says the same.
+        terms = expression.strip().removeprefix("loaded &&").split("||")
         shader_types = [re.fullmatch(
             rf'\s*{re.escape(variable)}\s*==\s*RE::BSShader::Type::(\w+)\s*', term)
             for term in terms]
@@ -203,7 +204,7 @@ def options_for_features(defines: set, defaults: dict) -> set:
 def utility_option_defines(source_root: Path, present: set, drop: set, defaults: dict) -> set:
     """Options the Utility define builder injects itself, for the permutation flag it tests."""
     feature = feature_define_map(source_root).get("ExtendedMaterials")
-    if "LOD_LANDSCAPE" not in present or not feature or feature in drop:
+    if present.isdisjoint({"LOD_LANDSCAPE", "FOCUS_SHADOW"}) or not feature or feature in drop:
         return set()
     return options_for_features({feature}, defaults) & {"EM_TERRAIN_VT"}
 
@@ -1150,6 +1151,8 @@ def extra_shader_requests(source_root: Path, runtime: str) -> dict:
             stage = request["stage"]
             stage_define = {"Vertex": "VSHADER", "Pixel": "PSHADER", "Compute": compute_stage_define(source_root)}[stage]
             names = current_macros(request["key"], request["type"])
+            if runtime == "VR" and request["type"] == "Lighting":
+                names["SHADOWSPLITCOUNT"] = "3"  # VR's engine gives every Lighting shader this define; without it the game refuses the entry.
             request["key"] = f"{request['shader']}:{stage}:" + "".join(
                 name + (f"={value}" if value else "") + " " for name, value in sorted(names.items()))
             request["defines"] = sorted(names.items()) + [(stage_define, None)]

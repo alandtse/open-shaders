@@ -13314,6 +13314,12 @@ shaders:
                         - MULTI_LAYER_PARALLAX
                         - PROJECTED_UV
                         - VC
+                  - entry: Lighting:Vertex:13000001
+                    defines:
+                        - LANDSCAPE
+                        - LOD_LAND_BLEND
+                        - MULTI_TEXTURE
+                        - VC
     - file: Particle.hlsl
       configs:
           PSHADER:
@@ -13424,14 +13430,29 @@ shaders:
                   - WATER_EFFECTS
                   - WETNESS_EFFECTS
               entries:
+                  - entry: Grass:Pixel:10003
+                    defines:
+                        - DO_ALPHA_TEST
+                  - entry: Grass:Pixel:10005
+                    defines:
+                        - DO_ALPHA_TEST
                   - entry: Grass:Pixel:10006
                     defines: *id013
                   - entry: Grass:Pixel:10007
                     defines: *id014
+                  - entry: Grass:Pixel:10008
+                    defines:
+                        - DO_ALPHA_TEST
+                        - RENDER_DEPTH
                   - entry: Grass:Pixel:10009
                     defines:
                         - DO_ALPHA_TEST
                         - TRUE_PBR
+                  - entry: Grass:Pixel:2
+                    defines: []
+                  - entry: Grass:Pixel:20002
+                    defines:
+                        - GRASS_SIMPLE_SHADING
                   - entry: Grass:Pixel:20006
                     defines:
                         - GRASS_SIMPLE_SHADING
@@ -13448,10 +13469,15 @@ shaders:
                         - DO_ALPHA_TEST
                         - GRASS_SIMPLE_SHADING
                         - TRUE_PBR
+                  - entry: Grass:Pixel:5
+                    defines: []
                   - entry: Grass:Pixel:6
                     defines: *id001
                   - entry: Grass:Pixel:7
                     defines: *id012
+                  - entry: Grass:Pixel:8
+                    defines:
+                        - RENDER_DEPTH
                   - entry: Grass:Pixel:80009
                     defines:
                         - GRASS_PBR_NO_DISPLACEMENT
@@ -13503,16 +13529,32 @@ shaders:
               entries:
                   - entry: Grass:Vertex:0
                     defines: *id001
+                  - entry: Grass:Vertex:10005
+                    defines:
+                        - DO_ALPHA_TEST
                   - entry: Grass:Vertex:10006
                     defines: *id013
                   - entry: Grass:Vertex:10007
                     defines: *id014
+                  - entry: Grass:Vertex:10008
+                    defines:
+                        - DO_ALPHA_TEST
+                        - RENDER_DEPTH
                   - entry: Grass:Vertex:10009
                     defines:
                         - DO_ALPHA_TEST
                         - TRUE_PBR
+                  - entry: Grass:Vertex:2
+                    defines: []
+                  - entry: Grass:Vertex:5
+                    defines: []
+                  - entry: Grass:Vertex:6
+                    defines: []
                   - entry: Grass:Vertex:7
                     defines: *id012
+                  - entry: Grass:Vertex:8
+                    defines:
+                        - RENDER_DEPTH
                   - entry: Grass:Vertex:9
                     defines:
                         - TRUE_PBR

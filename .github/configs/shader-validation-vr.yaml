@@ -11849,34 +11849,6 @@ shaders:
                         - LOD_LAND_BLEND
                         - MULTI_TEXTURE
                         - TRUE_PBR
-                  - entry: Lighting:Pixel:13000021
-                    defines:
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                  - entry: Lighting:Pixel:13000029
-                    defines:
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:13000031
-                    defines:
-                        - DEFERRED
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                  - entry: Lighting:Pixel:13000039
-                    defines:
-                        - DEFERRED
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
                   - entry: Lighting:Pixel:13000201
                     defines:
                         - LANDSCAPE
@@ -11904,25 +11876,6 @@ shaders:
                         - DEFERRED
                         - GLINT
                         - LANDSCAPE
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:13010029
-                    defines:
-                        - ANISO_LIGHTING
-                        - GLINT
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - LOD_LAND_BLEND
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:13010039
-                    defines:
-                        - ANISO_LIGHTING
-                        - DEFERRED
-                        - GLINT
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
                         - LOD_LAND_BLEND
                         - MULTI_TEXTURE
                         - TRUE_PBR
@@ -12280,30 +12233,6 @@ shaders:
                         - LANDSCAPE
                         - MULTI_TEXTURE
                         - TRUE_PBR
-                  - entry: Lighting:Pixel:8000021
-                    defines:
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - MULTI_TEXTURE
-                  - entry: Lighting:Pixel:8000029
-                    defines:
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:8000031
-                    defines:
-                        - DEFERRED
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - MULTI_TEXTURE
-                  - entry: Lighting:Pixel:8000039
-                    defines:
-                        - DEFERRED
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
                   - entry: Lighting:Pixel:8001
                     defines: &id512
                         - PROJECTED_UV
@@ -12324,23 +12253,6 @@ shaders:
                         - DEFERRED
                         - GLINT
                         - LANDSCAPE
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:8010029
-                    defines:
-                        - ANISO_LIGHTING
-                        - GLINT
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
-                        - MULTI_TEXTURE
-                        - TRUE_PBR
-                  - entry: Lighting:Pixel:8010039
-                    defines:
-                        - ANISO_LIGHTING
-                        - DEFERRED
-                        - GLINT
-                        - LANDSCAPE
-                        - LANDSCAPE_SEAMS
                         - MULTI_TEXTURE
                         - TRUE_PBR
                   - entry: Lighting:Pixel:8011
@@ -13014,6 +12926,70 @@ shaders:
                         - GLINT
                         - PBR_MATO
                         - PROJECTED_UV
+                  - entry: Lighting:Pixel:10000001
+                    defines:
+                        - EYE
+                  - entry: Lighting:Pixel:10000011
+                    defines:
+                        - DEFERRED
+                        - EYE
+                  - entry: Lighting:Pixel:10100001
+                    defines:
+                        - DO_ALPHA_TEST
+                        - EYE
+                  - entry: Lighting:Pixel:10100011
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - EYE
+                  - entry: Lighting:Pixel:6108001
+                    defines:
+                        - DEPTH_WRITE_DECALS
+                        - DO_ALPHA_TEST
+                        - HAIR
+                  - entry: Lighting:Pixel:6108011
+                    defines:
+                        - DEFERRED
+                        - DEPTH_WRITE_DECALS
+                        - DO_ALPHA_TEST
+                        - HAIR
+                  - entry: Lighting:Pixel:6118001
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEPTH_WRITE_DECALS
+                        - DO_ALPHA_TEST
+                        - HAIR
+                  - entry: Lighting:Pixel:6118011
+                    defines:
+                        - ANISO_LIGHTING
+                        - DEFERRED
+                        - DEPTH_WRITE_DECALS
+                        - DO_ALPHA_TEST
+                        - HAIR
+                  - entry: Lighting:Pixel:B008001
+                    defines:
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:B008011
+                    defines:
+                        - DEFERRED
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:B108001
+                    defines:
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                        - PROJECTED_UV
+                  - entry: Lighting:Pixel:B108011
+                    defines:
+                        - DEFERRED
+                        - DO_ALPHA_TEST
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                        - PROJECTED_UV
                   - entry: Lighting:Pixel:49
                     defines:
                         - TRUE_PBR
@@ -13608,6 +13584,32 @@ shaders:
                         - FUR_SHELLS
                         - SKINNED
                         - VC
+                  - entry: Lighting:Vertex:40000002
+                    defines:
+                        - FUR_SHELLS
+                        - SKINNED
+                  - entry: Lighting:Vertex:41000002
+                    defines:
+                        - ENVMAP
+                        - FUR_SHELLS
+                        - SKINNED
+                  - entry: Lighting:Vertex:B008000
+                    defines:
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                        - PROJECTED_UV
+                  - entry: Lighting:Vertex:B008001
+                    defines:
+                        - ENVMAP
+                        - MULTI_LAYER_PARALLAX
+                        - PROJECTED_UV
+                        - VC
+                  - entry: Lighting:Vertex:13000001
+                    defines:
+                        - LANDSCAPE
+                        - LOD_LAND_BLEND
+                        - MULTI_TEXTURE
+                        - VC
     - file: Particle.hlsl
       configs:
           PSHADER:
@@ -13725,10 +13727,19 @@ shaders:
                     defines: *id013
                   - entry: Grass:Pixel:10007
                     defines: *id014
+                  - entry: Grass:Pixel:10008
+                    defines:
+                        - DO_ALPHA_TEST
+                        - RENDER_DEPTH
                   - entry: Grass:Pixel:10009
                     defines:
                         - DO_ALPHA_TEST
                         - TRUE_PBR
+                  - entry: Grass:Pixel:2
+                    defines: []
+                  - entry: Grass:Pixel:20002
+                    defines:
+                        - GRASS_SIMPLE_SHADING
                   - entry: Grass:Pixel:20006
                     defines:
                         - GRASS_SIMPLE_SHADING
@@ -13749,6 +13760,9 @@ shaders:
                     defines: *id001
                   - entry: Grass:Pixel:7
                     defines: *id012
+                  - entry: Grass:Pixel:8
+                    defines:
+                        - RENDER_DEPTH
                   - entry: Grass:Pixel:80009
                     defines:
                         - GRASS_PBR_NO_DISPLACEMENT
@@ -13803,14 +13817,23 @@ shaders:
                     defines: *id013
                   - entry: Grass:Vertex:10007
                     defines: *id014
+                  - entry: Grass:Vertex:10008
+                    defines:
+                        - DO_ALPHA_TEST
+                        - RENDER_DEPTH
                   - entry: Grass:Vertex:10009
                     defines:
                         - DO_ALPHA_TEST
                         - TRUE_PBR
+                  - entry: Grass:Vertex:2
+                    defines: []
                   - entry: Grass:Vertex:6
                     defines: *id001
                   - entry: Grass:Vertex:7
                     defines: *id012
+                  - entry: Grass:Vertex:8
+                    defines:
+                        - RENDER_DEPTH
                   - entry: Grass:Vertex:9
                     defines:
                         - TRUE_PBR
@@ -15051,6 +15074,134 @@ shaders:
                         - RENDER_SHADOWMAP_CLAMPED
                         - TEXTURE
                         - VC
+                  - entry: Utility:Pixel:42000002
+                    defines:
+                        - TEXTURE
+                        - RENDER_BASE_TEXTURE
+                        - TRUE_PBR
+                  - entry: Utility:Pixel:42000003
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - RENDER_BASE_TEXTURE
+                        - TRUE_PBR
+                  - entry: Utility:Pixel:42000082
+                    defines:
+                        - TEXTURE
+                        - ALPHA_TEST
+                        - RENDER_BASE_TEXTURE
+                        - TRUE_PBR
+                  - entry: Utility:Pixel:42000083
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - ALPHA_TEST
+                        - RENDER_BASE_TEXTURE
+                        - TRUE_PBR
+                  - entry: Utility:Pixel:46000002
+                    defines:
+                        - TEXTURE
+                        - RENDER_BASE_TEXTURE
+                        - TREE_ANIM
+                        - TRUE_PBR
+                  - entry: Utility:Pixel:46000003
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - RENDER_BASE_TEXTURE
+                        - TREE_ANIM
+                        - TRUE_PBR
+                  - entry: Utility:Pixel:46000082
+                    defines:
+                        - TEXTURE
+                        - ALPHA_TEST
+                        - RENDER_BASE_TEXTURE
+                        - TREE_ANIM
+                        - TRUE_PBR
+                  - entry: Utility:Pixel:46000083
+                    defines:
+                        - VC
+                        - TEXTURE
+                        - ALPHA_TEST
+                        - RENDER_BASE_TEXTURE
+                        - TREE_ANIM
+                        - TRUE_PBR
+                  - entry: Utility:Pixel:1042002
+                    defines:
+                        - RENDER_DEPTH
+                        - RENDER_SHADOWMASKDPB
+                        - SHADOWFILTER=2
+                        - TEXTURE
+                  - entry: Utility:Pixel:1102002
+                    defines:
+                        - RENDER_DEPTH
+                        - RENDER_SHADOWMASKDPB
+                        - SHADOWFILTER=8
+                        - TEXTURE
+                  - entry: Utility:Pixel:242002
+                    defines:
+                        - RENDER_DEPTH
+                        - RENDER_SHADOWMASK
+                        - SHADOWFILTER=2
+                        - TEXTURE
+                  - entry: Utility:Pixel:242102
+                    defines:
+                        - FOCUS_SHADOW
+                        - RENDER_DEPTH
+                        - RENDER_SHADOWMASK
+                        - SHADOWFILTER=2
+                        - TEXTURE
+                  - entry: Utility:Pixel:302002
+                    defines:
+                        - RENDER_DEPTH
+                        - RENDER_SHADOWMASK
+                        - SHADOWFILTER=8
+                        - TEXTURE
+                  - entry: Utility:Pixel:302102
+                    defines:
+                        - FOCUS_SHADOW
+                        - RENDER_DEPTH
+                        - RENDER_SHADOWMASK
+                        - SHADOWFILTER=8
+                        - TEXTURE
+                  - entry: Utility:Pixel:442002
+                    defines:
+                        - RENDER_DEPTH
+                        - RENDER_SHADOWMASKSPOT
+                        - SHADOWFILTER=2
+                        - TEXTURE
+                  - entry: Utility:Pixel:442102
+                    defines:
+                        - FOCUS_SHADOW
+                        - RENDER_DEPTH
+                        - RENDER_SHADOWMASKSPOT
+                        - SHADOWFILTER=2
+                        - TEXTURE
+                  - entry: Utility:Pixel:502002
+                    defines:
+                        - RENDER_DEPTH
+                        - RENDER_SHADOWMASKSPOT
+                        - SHADOWFILTER=8
+                        - TEXTURE
+                  - entry: Utility:Pixel:502102
+                    defines:
+                        - FOCUS_SHADOW
+                        - RENDER_DEPTH
+                        - RENDER_SHADOWMASKSPOT
+                        - SHADOWFILTER=8
+                        - TEXTURE
+                  - entry: Utility:Pixel:842002
+                    defines:
+                        - RENDER_DEPTH
+                        - RENDER_SHADOWMASKPB
+                        - SHADOWFILTER=2
+                        - TEXTURE
+                  - entry: Utility:Pixel:902002
+                    defines:
+                        - RENDER_DEPTH
+                        - RENDER_SHADOWMASKPB
+                        - SHADOWFILTER=8
+                        - TEXTURE
           VSHADER:
               common_defines:
                   - D3DCOMPILE_DEBUG

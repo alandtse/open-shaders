@@ -225,13 +225,15 @@ class ShaderCacheManifestTests(unittest.TestCase):
             ' return options;\n}\n', encoding="utf-8")
         self.write_config(entries=[{"entry": "BloodSplatter:Pixel:1", "defines": []},
                                    {"entry": "Utility:Pixel:1", "defines": ["LOD_LANDSCAPE"]},
-                                   {"entry": "Utility:Pixel:2", "defines": []}])
+                                   {"entry": "Utility:Pixel:2", "defines": []},
+                                   {"entry": "Utility:Pixel:3", "defines": ["FOCUS_SHADOW"]}])
         output = self.root / "profile.yaml"
         builder.filter_profile_defines(self.config, output, set(), self.root)
         entries = yaml.safe_load(output.read_text())["shaders"][0]["configs"]["PSHADER"]["entries"]
         self.assertIn("EM_TERRAIN_VT", entries[0]["defines"])
         self.assertIn("EM_TERRAIN_VT", entries[1]["defines"])
         self.assertNotIn("EM_TERRAIN_VT", entries[2]["defines"])
+        self.assertIn("EM_TERRAIN_VT", entries[3]["defines"])
         builder.filter_profile_defines(self.config, output, {"EXTENDED_MATERIALS"}, self.root)
         entries = yaml.safe_load(output.read_text())["shaders"][0]["configs"]["PSHADER"]["entries"]
         self.assertTrue(all("EM_TERRAIN_VT" not in entry["defines"] for entry in entries))
@@ -296,6 +298,7 @@ class ShaderCacheManifestTests(unittest.TestCase):
 
         declared = builder.static_feature_defines(ROOT)
         self.assertIn("EXTENDED_MATERIALS", declared["Grass"])
+        self.assertIn("PHYSICAL_BLOOD", declared["Water"])
         reverse_z_default = "REVERSE_Z" in builder.default_reverse_z_defines(ROOT)
         for runtime, config in builder.CONFIGS.items():
             with self.subTest(runtime=runtime):
@@ -417,6 +420,17 @@ class ShaderCacheManifestTests(unittest.TestCase):
             with self.subTest(runtime=runtime):
                 self.assertTrue(bakes)
                 self.assertEqual([expected - set(bake) for bake in bakes if expected - set(bake)], [])
+
+    def test_vr_lighting_requests_carry_its_shadow_split_count(self):
+        for runtime, expected in (("SE", {None}), ("VR", {"3"})):
+            with self.subTest(runtime=runtime):
+                self.assertEqual({dict(r["defines"]).get("SHADOWSPLITCOUNT") for r in builder.extra_shader_requests(ROOT, runtime).values()
+                                  if r["kind"] == "engine" and r["type"] == "Lighting"}, expected)
+
+    def test_vr_lists_every_flat_lighting_and_utility_shader(self):
+        listed = {runtime: {path for path in builder.cache_shader_permutations(config, runtime)
+                            if path.startswith(("Lighting/", "Utility/"))} for runtime, config in builder.CONFIGS.items()}
+        self.assertEqual(listed["SE"] - listed["VR"], set())
 
     def test_define_lists_built_at_run_time_are_declared(self):
         # The sweep cannot read these lists: undeclared, it caches a variant the game never asks for.
