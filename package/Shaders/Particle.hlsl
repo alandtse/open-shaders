@@ -353,8 +353,9 @@ cbuffer PerGeometry : register(b2)
 #		include "IBL/IBL.hlsli"
 #	endif
 
+#	define SampColorSampler SampSourceTexture
+
 #	if defined(DYNAMIC_CUBEMAPS)
-#		define SampColorSampler SampSourceTexture
 #		include "DynamicCubemaps/DynamicCubemaps.hlsli"
 #	endif
 
