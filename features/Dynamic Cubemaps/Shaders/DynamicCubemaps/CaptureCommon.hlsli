@@ -37,6 +37,7 @@ cbuffer UpdateData : register(b0)
 }
 
 static const float CaptureHistoryLifetime = 30.0;
+static const float CaptureColorWeight = 0.2;
 
 float GetCaptureTime()
 {
@@ -55,8 +56,22 @@ float3 GetSamplingVector(uint3 texel)
 	return GetCubemapSamplingVector(texel, float2(width, height));
 }
 
-bool SampleCapture(uint3 texel, out float3 position, out float3 color, out float2 uv)
+bool CaptureGeometryMatches(float3 previousPosition, float3 position);
+
+float3 GetCapturePosition(float2 uv, float depth)
 {
+	float4 positionCS = mul(FrameBuffer::CameraViewProjInverse[0], float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), depth, 1.0));
+	return positionCS.xyz / positionCS.w * 0.001;
+}
+
+float3 LoadCaptureColor(int3 sampleTexel)
+{
+	return Color::SceneGammaToLinear(PreExposure::Decode(ColorTexture.Load(sampleTexel).rgb));
+}
+
+bool SampleCapture(uint3 texel, bool hasHistory, float3 historyPosition, out float3 position, out float3 color, out float2 uv, out int3 sampleTexel)
+{
+	sampleTexel = 0;
 	position = 0.0;
 	color = 0.0;
 	float3 viewDirection = FrameBuffer::WorldToView(-GetSamplingVector(texel), false);
@@ -68,20 +83,39 @@ bool SampleCapture(uint3 texel, out float3 position, out float3 color, out float
 	uint width, height;
 	DepthTexture.GetDimensions(width, height);
 	// Filtered depth across an edge reconstructs a point on neither surface
-	int3 sampleTexel = int3(min(sampleUV * float2(width, height), FrameBuffer::DynamicResolutionParams1.xy * float2(width, height) - 1.0), 0);
+	const int2 lastTexel = int2(Stereo::ConvertToStereoUV(FrameBuffer::DynamicResolutionParams1.xy, 0) * float2(width, height) - 1.0);
+	const int2 centerTexel = min(int2(sampleUV * float2(width, height)), lastTexel);
+	sampleTexel = int3(centerTexel, 0);
 #if defined(REFLECTIONS)
 	bool excludeSky = SharedData::PostWaterComposite && SharedData::physSkyData.enabled;
 #else
 	bool excludeSky = true;
 #endif
 	float depth = DepthTexture.Load(sampleTexel);
+	position = GetCapturePosition(uv, depth);
+	// The projection jitter carries edges across the sample. Following it to the other surface discards the history every frame
+	[branch] if (hasHistory && !CaptureGeometryMatches(historyPosition, position))
+	{
+		[loop] for (int y = -1; y <= 1; y++)
+		{
+			[loop] for (int x = -1; x <= 1; x++)
+			{
+				const int3 neighbour = int3(clamp(centerTexel + int2(x, y), 0, lastTexel), 0);
+				const float neighbourDepth = DepthTexture.Load(neighbour);
+				const float3 neighbourPosition = GetCapturePosition(uv, neighbourDepth);
+				if (CaptureGeometryMatches(historyPosition, neighbourPosition)) {
+					depth = neighbourDepth;
+					position = neighbourPosition;
+					sampleTexel = neighbour;
+				}
+			}
+		}
+	}
 	// The moon mask writes just inside the far plane and must still count as sky.
 	if ((excludeSky && FrameBuffer::ToStandardDepth(depth) > ExtendedHorizon::SkyDepthThreshold) || SharedData::GetScreenDepth(depth) <= 16.5)
 		return false;
 
-	float4 positionCS = mul(FrameBuffer::CameraViewProjInverse[0], float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), depth, 1.0));
-	position = positionCS.xyz / positionCS.w * 0.001;
-	color = Color::SceneGammaToLinear(PreExposure::Decode(ColorTexture.Load(sampleTexel).rgb));
+	color = LoadCaptureColor(sampleTexel);
 	if (!all(isfinite(position)) || !all(isfinite(color)))
 		return false;
 	color = clamp(color, 0.0, 65504.0);
@@ -96,6 +130,24 @@ float3 AdjustCapturePosition(float3 position)
 bool CaptureGeometryMatches(float3 previousPosition, float3 position)
 {
 	return length(previousPosition - position) <= max(0.032, length(position) * 0.03);
+}
+
+/** @brief Bounds a surface's old color by the pixels round its sample, so a change of light is not held back by the blend. */
+float3 ClampToCaptureRange(float3 history, float3 color, int3 sampleTexel)
+{
+	float3 low = color;
+	float3 high = color;
+	[loop] for (int y = -1; y <= 1; y++)
+	{
+		[loop] for (int x = -1; x <= 1; x++)
+		{
+			// Pixels past the frame only widen the range
+			const float3 neighbourColor = LoadCaptureColor(sampleTexel + int3(x, y, 0));
+			low = min(low, neighbourColor);
+			high = max(high, neighbourColor);
+		}
+	}
+	return clamp(history, low, high);
 }
 
 #endif

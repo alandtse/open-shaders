@@ -23,8 +23,12 @@ float smoothbumpstep(float edge0, float edge1, float x)
 
 	float3 position, color;
 	float2 uv;
-	if (SampleCapture(ThreadID, position, color, uv)) {
-		float lerpFactor = history.a >= 0.9 && CaptureGeometryMatches(historyPosition.xyz, position) ? 0.5 : 1.0;
+	int3 sampleTexel;
+	const bool hasHistory = history.a >= 0.9;
+	if (SampleCapture(ThreadID, hasHistory, historyPosition.xyz, position, color, uv, sampleTexel)) {
+		float lerpFactor = hasHistory && CaptureGeometryMatches(historyPosition.xyz, position) ? 0.5 : 1.0;
+		[branch] if (lerpFactor < 1.0)
+			history.rgb = color = lerp(ClampToCaptureRange(history.rgb, color, sampleTexel), color, CaptureColorWeight);
 		float4 colorFinal = float4(color, 1.0);
 		history = lerp(history, colorFinal, lerpFactor);
 		historyPosition = float4(lerp(historyPosition.xyz, position, lerpFactor), GetCaptureTime());
