@@ -1,9 +1,10 @@
 #include "Features/LightLimitFix/LightAttach.h"
 
-#include "Features/LightLimitFix.h"
 #include "Features/LightLimitFix/LightAttachGate.h"
 #include "Globals.h"
+#include "I18n/I18n.h"
 #include "State.h"
+#include "Utils/UI.h"
 #include "Utils/VersionedRelocation.h"
 
 #include <atomic>
@@ -22,6 +23,8 @@ namespace LightAttach
 		constexpr std::uintptr_t kVrPurgeEnableCallRva = 0x12FC2C3;
 		// BSLight::frustrumCull value that marks a parabolic shadow caster.
 		constexpr std::uint32_t kParabolicShadowCaster = 0xFF;
+		constexpr int kLightAttachRefreshFramesMin = 1;
+		constexpr int kLightAttachRefreshFramesMax = 600;
 
 		std::mutex trackerLock;
 		LightAttachGate::Tracker tracker;
@@ -31,6 +34,7 @@ namespace LightAttach
 		std::atomic<std::uint64_t> skipped{ 0 };
 		std::atomic<bool> auditDetail{ false };
 		std::uintptr_t plainLightVtable = 0;
+		std::uint32_t (*currentRefreshFrames)() = nullptr;
 
 		/** @brief Captures what the attach walk reads from the light and its scene node. */
 		LightAttachGate::Signature MakeSignature(RE::ShadowSceneNode& a_node, RE::BSLight& a_light)
@@ -170,9 +174,9 @@ namespace LightAttach
 		{
 			static void thunk(RE::ShadowSceneNode* a_node, RE::BSLight* a_light)
 			{
-				auto& feature = globals::features::lightLimitFix;
+				const auto refreshFrames = currentRefreshFrames();
 				// Cell loads reuse light addresses, so tracking restarts after every loading screen.
-				if (!feature.loaded || !feature.settings.SkipRedundantLightAttach || globals::state->isLoadingMenuOpen) {
+				if (!refreshFrames || globals::state->isLoadingMenuOpen) {
 					if (tracking.exchange(false)) {
 						std::lock_guard lock(trackerLock);
 						tracker.Clear();
@@ -201,7 +205,6 @@ namespace LightAttach
 				bool walk;
 				{
 					const auto frame = globals::state->frameCountAtomic.load(std::memory_order_relaxed);
-					const auto refreshFrames = static_cast<std::uint32_t>(feature.settings.LightAttachRefreshFrames);
 					const auto before = MakeSignature(*a_node, *a_light);
 					std::lock_guard lock(trackerLock);
 					walk = tracker.ShouldWalk(a_light, before, frame, refreshFrames);
@@ -221,12 +224,37 @@ namespace LightAttach
 		};
 	}
 
+	void Sanitize(Settings& a_settings)
+	{
+		a_settings.LightAttachRefreshFrames = std::clamp(a_settings.LightAttachRefreshFrames, kLightAttachRefreshFramesMin, kLightAttachRefreshFramesMax);
+	}
+
+	void DrawSettings(Settings& a_settings)
+	{
+		ImGui::BeginDisabled(!IsSupported());
+		ImGui::Checkbox(T("feature.light_limit_fix.skip_redundant_light_attach", "Skip Redundant Light Updates"), &a_settings.SkipRedundantLightAttach);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s",
+				T("feature.light_limit_fix.skip_redundant_light_attach_tooltip",
+					"The game re-checks every dynamic light's nearby geometry each frame, which costs milliseconds in scenes with hundreds of lights. "
+					"With this on, a light that has not moved or changed is only re-checked at the interval below."));
+		}
+
+		ImGui::BeginDisabled(!a_settings.SkipRedundantLightAttach);
+		ImGui::SliderInt(T("feature.light_limit_fix.light_attach_refresh_frames", "Light Update Interval (frames)"), &a_settings.LightAttachRefreshFrames, kLightAttachRefreshFramesMin, kLightAttachRefreshFramesMax, "%d", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", T("feature.light_limit_fix.light_attach_refresh_frames_tooltip", "How many frames an unchanged light may go without being re-checked. Lower values track scene changes sooner at a small cost; a light that moves is always re-checked immediately."));
+		}
+		ImGui::EndDisabled();
+		ImGui::EndDisabled();
+	}
+
 	bool IsSupported()
 	{
 		return installed.load(std::memory_order_relaxed);
 	}
 
-	void Install()
+	void Install(std::uint32_t (*a_refreshFrames)())
 	{
 		const auto callSite = REL::Module::IsAE() ?
 		                          REL::RelocationID(99701, 106335).address() + kDynamicEnableCallOffset :
@@ -238,6 +266,7 @@ namespace LightAttach
 			return;
 		}
 		plainLightVtable = RE::VTABLE_BSLight[0].address();
+		currentRefreshFrames = a_refreshFrames;
 		stl::write_thunk_call<DynamicLightEnable>(callSite);
 		installed = true;
 		logger::debug("[LLF] Installed light attach gate{}", hooked ? ", chained onto another plugin's hook" : "");

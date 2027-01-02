@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Buffer.h"
+#include "LightLimitFix/LightAttach.h"
 #include "LightLimitFix/ShadowCasterManager.h"
 #include "LightLimitFix/SunShadowSettings.h"
 #include "OverlayFeature.h"
@@ -20,7 +21,6 @@
 struct LightLimitFix : OverlayFeature
 {
 private:
-	void DrawLightAttachSettings();
 	void DrawParticleLightSettings();
 	void DrawPlacedLightSettings();
 	void DrawLightStatistics();
@@ -370,7 +370,7 @@ public:
 	/** @brief The factor a light's rendered brightness is over its raw fade: ISLMath::InverseSquareFadeScale for an inverse-square point light, else 1. */
 	static float GetRenderedFadeScale(const RE::BSLight* a_light);
 
-	struct Settings : ParticleLighting::Settings, Util::PlacedLightSettings
+	struct Settings : ParticleLighting::Settings, Util::PlacedLightSettings, LightAttach::Settings
 	{
 		/// Show the shadow caster overlay (suppression / debug-override table)
 		/// independently of the visualization mode and suppression state.
@@ -389,10 +389,6 @@ public:
 		float SoftShadowScale = 0.0f;
 
 		LightLimitFixSunShadows::Settings SunShadows;
-
-		// Light attach gate: skips the engine's per-frame attach walk for unchanged dynamic lights.
-		bool SkipRedundantLightAttach = true;
-		int LightAttachRefreshFrames = 60;
 	};
 
 	uint clusterSize[3] = { 16 };
