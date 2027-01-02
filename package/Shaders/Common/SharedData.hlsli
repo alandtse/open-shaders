@@ -50,6 +50,8 @@ namespace SharedData
 		float RefractionScale;
 		float TerrainMipBias;  // MipBias for terrain virtual texture pages, eased towards 0 while their pool is too small
 		float2 pad1;
+		float3 DirLightIrradiance;  // DirLightColor in working space for participating media, without the surface BRDF scale
+		float pad2;
 		WindField::WindTuning WindFieldTuning;
 		float4 WindFieldAmbient;
 		float4 WindFieldPreviousAmbient;
@@ -645,7 +647,7 @@ namespace SharedData
 		float vanillaFogFar;
 		float vanillaFogPower;
 		float vanillaFogStrength;
-		float3 pad0;
+		float4 volumetricFogGridZ;  // xy: depth scale and offset of the near fog grid, zw: of the far grid
 		float4 vanillaFogNearColor;
 		float4 vanillaFogFarColor;
 		float fogLightingInfluence;

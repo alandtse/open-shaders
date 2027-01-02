@@ -3,6 +3,7 @@
 #include "Common/Math.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
+#include "IBL/IBL.hlsli"
 
 TextureCube<float4> EnvTexture : register(t0);
 RWTexture2D<sh2> IBLTexture : register(u0);
@@ -83,6 +84,14 @@ groupshared sh2 sharedB[TOTAL_SAMPLES];
 			float iblLuminance = Color::RGBToLuminance(iblReference);
 			iblRatio = (iblLuminance > 0.001f) ? dalcLuminance / iblLuminance : 1.0f;
 		}
-		IBLTexture[int2(3, 0)] = float4(lerp(1.0f, iblRatio, SharedData::iblSettings.DALCAmount), 1.0f);
+		iblRatio = lerp(1.0f, iblRatio, SharedData::iblSettings.DALCAmount);
+		IBLTexture[int2(3, 0)] = float4(iblRatio, 1.0f);
+
+		// Texels 4 and 5 cache the fog's env and sky terms, which have no direction; each dispatch's own is valid.
+		const float3 fogEnv = SharedData::iblSettings.DALCMode >= 2 ? Color::IrradianceToLinear(dalcReference * SharedData::iblSettings.DALCAmount) :
+		                                                              ImageBasedLighting::ApplyEnvIBLSettings(iblReference, iblRatio);
+		const float3 fogSky = SharedData::InInterior ? 0.0f : ImageBasedLighting::ApplySkyIBLSettings(iblReference);
+		IBLTexture[int2(4, 0)] = float4(fogEnv, 1.0f);
+		IBLTexture[int2(5, 0)] = float4(fogSky, 1.0f);
 	}
 }

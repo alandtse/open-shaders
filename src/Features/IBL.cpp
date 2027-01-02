@@ -595,7 +595,7 @@ void IBL::SetupResources()
 
 	{
 		D3D11_TEXTURE2D_DESC texDesc{
-			.Width = 4,
+			.Width = 6,
 			.Height = 1,
 			.MipLevels = 1,
 			.ArraySize = 1,

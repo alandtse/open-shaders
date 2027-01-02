@@ -39,6 +39,29 @@ cbuffer PerGeometry : register(b2)
 	float3 DefaultNormal : packoffset(c1);
 };
 
+#	if defined(EXP_HEIGHT_FOG)
+#		define SampColorSampler ColorSampler
+#		define PHYSSKY_CACHED_DIRLIGHT_TR
+#		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
+#	endif
+#	if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
+#		define MEDIUM_REMOVE_FRONT
+#		define MEDIUM_PREVIOUS_CLOUDS
+#		include "Common/ViewMedium.hlsli"
+
+/**
+ * @brief Adds the fog, air and clouds between the surface and what it mirrors, which the scene lacks here when they are composited after the water.
+ * @param previousUV Where the previous frame showed the mirrored position: the newest clouds there are at this point are that frame's
+ */
+float3 ApplyReflectedMedium(float3 color, float3 surfaceWS, float3 positionWS, float2 previousUV, uint eyeIndex)
+{
+	// The composite adds the stretch from the eye to the surface
+	const float surfaceShare = max(1.0 - distance(positionWS, surfaceWS) / length(positionWS), EPSILON_DIVISION_COARSEST);
+	const ViewAtmosphere::Medium behindSurface = ViewMedium::SampleViewMediumBehind(positionWS, surfaceShare, previousUV, eyeIndex, ColorSampler, SharedData::exponentialHeightFogSettings.respectVanillaFogFade != 0);
+	return PreExposure::Encode(ColorManagement::SceneColor::ScaleAndAddLinear(PreExposure::Decode(color), behindSurface.transmittance, behindSurface.luminance));
+}
+#	endif
+
 static const int iterations = 64.0;
 static const int binaryIterations = ceil(log2(iterations));
 
@@ -138,6 +161,7 @@ float4 GetReflectionColor(
 	float3 projReflectionDirection,
 	float3 projPosition,
 	float3 reflectionDirection,
+	float3 viewPosition,
 	uint eyeIndex,
 	uint2 depthTextureDimensions
 #	if defined(VR)
@@ -150,6 +174,13 @@ float4 GetReflectionColor(
 {
 	float3 prevRaySample;
 	float3 raySample = projPosition;
+
+	// The medium in front of the hit is asked once, behind the march: inside it that one call takes the compiler minutes.
+	float4 hitColor = 0.0;
+	float3 hitHistory = 0.0;
+	float3 hitPosition = 0.0;
+	float2 hitPreviousUV = 0.0;
+	uint hitEye = eyeIndex;
 
 	// VR scales the raymarch/binary counts by the foveation weight and fades the result; non-VR uses
 	// full counts. Bounds are runtime in VR, so [loop] is required (cannot unroll).
@@ -277,15 +308,29 @@ float4 GetReflectionColor(
 				if (!FrameBuffer::IsOutsideFrame(reprojectedRaySample.xy))
 					alpha = float4(AlphaTex.SampleLevel(AlphaSampler, ConvertRaySamplePrevious(reprojectedRaySample.xy, finalEyeIndex), 0).xyz, 1.0);
 
-				float3 reflectionColor = color + SSRParams.z * PreExposure::History(alpha.xyz) * alpha.w;
-				return float4(reflectionColor, fadeFactor * fovWeight);
+				hitColor = float4(color, fadeFactor * fovWeight);
+				hitHistory = SSRParams.z * PreExposure::History(alpha.xyz) * alpha.w;
+				hitPosition = positionWS.xyz;
+				hitPreviousUV = reprojectedRaySample;
+				hitEye = finalEyeIndex;
 			}
 
-			return 0.0;
+			break;
 		}
 	}
 
-	return 0.0;
+#	if defined(PHYSICAL_SKY) || defined(EXP_HEIGHT_FOG)
+	[branch] if (hitColor.a > 0.0 && SharedData::PostWaterComposite)
+	{
+		float3 surfacePosition = FrameBuffer::ViewToWorld(viewPosition, true, eyeIndex);
+#		if defined(VR)
+		// The hit is relative to the eye that saw it, which can be the other one
+		surfacePosition += FrameBuffer::CameraPosAdjust[eyeIndex].xyz - FrameBuffer::CameraPosAdjust[hitEye].xyz;
+#		endif
+		hitColor.rgb = ApplyReflectedMedium(hitColor.rgb, surfacePosition, hitPosition, hitPreviousUV, hitEye);
+	}
+#	endif
+	return float4(hitColor.rgb + hitHistory, hitColor.a);
 }
 
 PS_OUTPUT main(PS_INPUT input)
@@ -389,10 +434,10 @@ PS_OUTPUT main(PS_INPUT input)
 		binaryIterationsCount = GetSSRBinaryIterations(raymarchIterations);
 	}
 	psout.Color = GetReflectionColor(
-		projReflectionDirection, projPosition, reflectionDirection, eyeIndex, depthTextureDimensions,
+		projReflectionDirection, projPosition, reflectionDirection, viewPosition, eyeIndex, depthTextureDimensions,
 		raymarchIterations, binaryIterationsCount, ssrFoveationWeight);
 #	else
-	psout.Color = GetReflectionColor(projReflectionDirection, projPosition, reflectionDirection, eyeIndex, uint2(1, 1));
+	psout.Color = GetReflectionColor(projReflectionDirection, projPosition, reflectionDirection, viewPosition, eyeIndex, uint2(1, 1));
 #	endif
 
 	return psout;

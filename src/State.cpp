@@ -2740,6 +2740,7 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 			if (auto* imageSpaceManager = RE::ImageSpaceManager::GetSingleton()) {
 				data.DirLightColor *= imageSpaceManager->GetImageSpaceData().baseData.hdr.sunlightScale;
 			}
+			data.DirLightIrradiance = globals::features::linearLighting.GetDirectionalIrradiance(data.DirLightColor);
 
 			const auto& direction = dirLight->GetWorldDirection();
 			data.DirLightDirection = float4{ -direction.x, -direction.y, -direction.z, 0.0f };

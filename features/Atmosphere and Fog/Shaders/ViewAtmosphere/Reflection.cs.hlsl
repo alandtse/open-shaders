@@ -229,8 +229,7 @@ float3 FogSource(float3 position, float3 direction, float visibility, float phas
 			const sh2 phase = SphericalHarmonics::EvaluatePhaseHG(-direction, g);
 			float3 skyColor = max(0.0, float3(dot(ImageBasedLighting::SkyIBLTexture.Load(int3(0, 0, 0)), phase),
 										   dot(ImageBasedLighting::SkyIBLTexture.Load(int3(1, 0, 0)), phase), dot(ImageBasedLighting::SkyIBLTexture.Load(int3(2, 0, 0)), phase)));
-			skyColor = Color::Saturation(skyColor, SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
-			ambient += skyColor * skyVisibility * fog.inscatteringTint.rgb * fog.inscatteringTint.a;
+			ambient += ImageBasedLighting::ApplySkyIBLSettings(skyColor) * skyVisibility * fog.inscatteringTint.rgb * fog.inscatteringTint.a;
 		}
 	}
 	const float3 lightDirection = FogLightDirection();
@@ -238,7 +237,7 @@ float3 FogSource(float3 position, float3 direction, float visibility, float phas
 	const bool celestial = SharedData::physSkyData.directionalLightEnabled != 0u;
 	const bool useSun = celestial && SharedData::physSkyData.volCloudUseSun != 0u;
 	// The sun colour is already linear; decoding it again whites out the reflection medium.
-	const float3 lightColor = useSun ? SharedData::physSkyData.sunlightColor * SharedData::csUtilitySettings.directionalLightMult : Color::DirectionalIrradiance();
+	const float3 lightColor = useSun ? SharedData::physSkyData.sunlightColor * SharedData::csUtilitySettings.directionalLightMult : SharedData::DirLightIrradiance;
 	const float angularRadius = useSun ? SharedData::physSkyData.diskAngularRadius.x : SharedData::physSkyData.diskAngularRadius.w;
 	const float3 tr = celestial ? PhysSky::SampleAtmosphereLightTr(PhysSky::TexTrLut, LinearSampler, PhysSky::GetMediumPlanetPosition(position), lightDirection, angularRadius) : 1.0.xxx;
 	const float fogTr = ExponentialHeightFog::EvaluateHeightFogLightTransmittance(position, FrameBuffer::CameraPosAdjust[0].xyz, lightDirection);

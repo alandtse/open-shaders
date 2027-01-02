@@ -113,6 +113,8 @@ struct LinearLighting : Feature
 
 	/** @brief Populates and returns the per-frame constant buffer data with gamma and multiplier settings. */
 	PerFrameData GetCommonBufferData();
+	/** @brief Directional light as working-space irradiance for participating media, without the surface BRDF scale. */
+	float3 GetDirectionalIrradiance(const float4& a_dirLightColor);
 	/** @brief Whether Linear Lighting is enabled for the selected rendering pipeline. */
 	bool IsSelectedByMode() const;
 	/** @brief Returns whether the engine and shaders should currently use linear lighting data. */

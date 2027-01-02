@@ -122,7 +122,7 @@ float3 GetFogLightDirection()
 float3 ComputeDirectionalLightColor(float3 positionWS, uint eyeIndex)
 {
 	const float3 lightDirection = GetFogLightDirection();
-	float3 dirLightColor = Color::DirectionalIrradiance();
+	float3 dirLightColor = SharedData::DirLightIrradiance;
 #if defined(PHYSICAL_SKY)
 	if (SharedData::physSkyData.enabled) {
 		if (SharedData::physSkyData.volCloudUseSun != 0u && !SharedData::InInterior && !SharedData::HideSky)
