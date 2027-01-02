@@ -5,6 +5,7 @@
 #include "Features/DX12/AlphaBakePolicy.h"
 #include "Features/DX12/CharacterCaptureOrder.h"
 #include "Features/DX12/CharacterMeshCache.h"
+#include "Features/DX12/CharacterPartGeometry.h"
 #include "Features/DX12/CharacterTopologyPolicy.h"
 #include "Features/DX12/DX12ControlMode.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
@@ -1771,6 +1772,47 @@ TEST_CASE("Kept character meshes are read again in turn", "[DX12]")
 		}
 		CHECK((capture == 1 ? reads == kMeshes : reads <= 1));
 	}
+}
+
+TEST_CASE("Only changed character parts are uploaded again", "[DX12]")
+{
+	using namespace DX12Native;
+	const auto part = [](uint32_t firstVertex, float x, uint32_t lastIndex) {
+		return std::make_shared<const CharacterPartGeometry>(CharacterPartGeometry{ firstVertex, firstVertex,
+			{ { { x, 0, 0 }, {}, {} }, {}, {} }, { firstVertex, firstVertex + 1, lastIndex } });
+	};
+	const auto uploads = [](const CharacterPartList& held, const CharacterPartList& next) {
+		std::vector<uint32_t> first;
+		ForEachChangedPart(held, next, [&](const CharacterPartGeometry& changed) { first.push_back(changed.firstVertex); });
+		return first;
+	};
+	const CharacterPartList held{ part(0, 1, 2), part(3, 1, 5) };
+	CHECK(uploads({}, held) == std::vector<uint32_t>{ 0, 3 });
+	CHECK(uploads(held, held).empty());
+
+	const CharacterPartList reshaped{ held[0], part(3, 2, 5) };
+	CHECK(uploads(held, reshaped) == std::vector<uint32_t>{ 3 });
+	CHECK(SameCharacterTopology(held, reshaped));
+
+	CHECK_FALSE(SameCharacterTopology(held, { held[0], part(3, 1, 4) }));
+	CHECK_FALSE(SameCharacterTopology(held, { held[0] }));
+	CHECK_FALSE(SameCharacterTopology(held, { held[1], held[0] }));
+}
+
+TEST_CASE("A geometry is observed once per frame", "[DX12]")
+{
+	using DX12Native::FrameGeometryFilter;
+	FrameGeometryFilter filter;
+	constexpr uintptr_t first = 0x10000;
+	CHECK(filter.FirstInFrame(first, 0));
+	CHECK_FALSE(filter.FirstInFrame(first, 0));
+	CHECK(filter.FirstInFrame(first, 1));
+
+	uintptr_t sameSlot = first + 0x10;
+	while (FrameGeometryFilter::SlotOf(sameSlot) != FrameGeometryFilter::SlotOf(first))
+		sameSlot += 0x10;
+	CHECK(filter.FirstInFrame(sameSlot, 1));
+	CHECK(filter.FirstInFrame(first, 1));
 }
 
 TEST_CASE("GPU resource release runs on a worker while loading", "[DX12]")

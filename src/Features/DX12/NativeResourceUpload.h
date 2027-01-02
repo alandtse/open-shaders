@@ -32,6 +32,6 @@ namespace Util
 		size_t capacity = 0;
 		D3D12_RANGE written{ 0, 0 };
 	};
-	/** @brief Writes bytes to an upload resource through a temporary mapping. */
-	void WriteNativeUpload(ID3D12Resource* resource, const void* bytes, size_t count);
+	/** @brief Writes bytes to an upload resource at a byte offset through a temporary mapping. */
+	void WriteNativeUpload(ID3D12Resource* resource, const void* bytes, size_t count, size_t offset = 0);
 }

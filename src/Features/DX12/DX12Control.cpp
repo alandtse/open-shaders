@@ -376,7 +376,7 @@ void DX12Control::SetupResources()
 void DX12Control::OnPreShadowMapsComplete()
 {
 	if (UsesNativeLLF())
-		Scene().DispatchNativeVisibility();
+		Scene().OfferNativeVisibility();
 }
 
 void DX12Control::OnWorldCameraBuilt(RE::BSGraphics::CameraStateData& a_entry, bool a_jitter)

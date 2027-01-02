@@ -573,7 +573,7 @@ void DX12NativeScene::OnWorldCameraPublished()
 		if (NativeLLF::Get().AcquireFrame(frame, false))
 			NativeLLF::GetRenderer().PrepareClusters();
 	}
-	DispatchNativeVisibility();
+	OfferNativeVisibility();
 }
 
 void DX12NativeScene::PrepareLoadingScene(std::shared_ptr<const DX12::Grid> grid)
@@ -720,7 +720,7 @@ void DX12NativeScene::PrepareNativeFrame()
 		PrewarmShadowResources(frame, scope);
 		if (!characterCasters)
 			characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
-		characterCasters->Prepare(*backend, frame, scope,
+		characterCasters->Prepare(*shadowBackend, frame, scope,
 			DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval);
 	}
 }
@@ -738,6 +738,14 @@ void DX12NativeScene::OnOpaqueRasterReady()
 		if (IsNativeFrameReady())
 			PrewarmShadowResources(frame + 1u, shadowLightScope.load(std::memory_order_acquire));
 	}
+}
+
+void DX12NativeScene::OfferNativeVisibility()
+{
+	if (characterCasters && globals::game::graphicsState &&
+		characterCasters->PreparingActors(globals::game::graphicsState->GetFrameCount(), shadowLightScope.load(std::memory_order_acquire)))
+		return;
+	DispatchNativeVisibility();
 }
 
 void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
@@ -793,7 +801,7 @@ void DX12NativeScene::DispatchNativeVisibility(bool finalConsumer)
 
 	if (!characterCasters)
 		characterCasters = std::make_unique<DX12Native::NativeCharacterCasters>();
-	characterCasters->Publish(*backend, frame, built->scope,
+	characterCasters->Publish(*shadowBackend, frame, built->scope,
 		DX12::kCharacterUpdateInterval, DX12::kCharacterUpdateInterval);
 	auto characters = characterCasters->Get(frame, built->scope);
 	const bool developer = globals::state && globals::state->IsDeveloperMode();
@@ -840,7 +848,10 @@ std::function<void()> DX12NativeScene::OnRenderPassBegin(const RE::BSRenderPass*
 	if (!pass->shaderProperty || pass->shaderProperty != pass->geometry->GetGeometryRuntimeData().shaderProperty.get() ||
 		!DX12Native::IsLightingProperty(pass->shaderProperty, true))
 		return nullptr;
-	ObserveRigidCasterReady(*pass->geometry, globals::game::graphicsState->GetFrameCount(), pass->shaderProperty);
+	const auto frame = globals::game::graphicsState->GetFrameCount();
+	thread_local DX12Native::FrameGeometryFilter observed;
+	if (observed.FirstInFrame(reinterpret_cast<uintptr_t>(pass->geometry), frame))
+		ObserveRigidCasterReady(*pass->geometry, frame, pass->shaderProperty);
 	AuditCasterCoverage(*pass->geometry);
 	return nullptr;
 }
