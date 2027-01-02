@@ -38,6 +38,7 @@ cbuffer UpdateData : register(b0)
 
 static const float CaptureHistoryLifetime = 30.0;
 static const float CaptureColorWeight = 0.2;
+static const float MaxCaptureColor = 65504.0;
 
 float GetCaptureTime()
 {
@@ -64,6 +65,14 @@ float3 GetCapturePosition(float2 uv, float depth)
 	return positionCS.xyz / positionCS.w * 0.001;
 }
 
+/** @brief Last pixel a capture may read: inside the rendered area, and in VR inside the left eye's half. */
+int2 GetLastCaptureTexel()
+{
+	uint width, height;
+	DepthTexture.GetDimensions(width, height);
+	return int2(Stereo::ConvertToStereoUV(FrameBuffer::DynamicResolutionParams1.xy, 0) * float2(width, height) - 1.0);
+}
+
 float3 LoadCaptureColor(int3 sampleTexel)
 {
 	return Color::SceneGammaToLinear(PreExposure::Decode(ColorTexture.Load(sampleTexel).rgb));
@@ -83,7 +92,7 @@ bool SampleCapture(uint3 texel, bool hasHistory, float3 historyPosition, out flo
 	uint width, height;
 	DepthTexture.GetDimensions(width, height);
 	// Filtered depth across an edge reconstructs a point on neither surface
-	const int2 lastTexel = int2(Stereo::ConvertToStereoUV(FrameBuffer::DynamicResolutionParams1.xy, 0) * float2(width, height) - 1.0);
+	const int2 lastTexel = GetLastCaptureTexel();
 	const int2 centerTexel = min(int2(sampleUV * float2(width, height)), lastTexel);
 	sampleTexel = int3(centerTexel, 0);
 #if defined(REFLECTIONS)
@@ -96,10 +105,14 @@ bool SampleCapture(uint3 texel, bool hasHistory, float3 historyPosition, out flo
 	// The projection jitter carries edges across the sample. Following it to the other surface discards the history every frame
 	[branch] if (hasHistory && !CaptureGeometryMatches(historyPosition, position))
 	{
+		int nearestOffset = 3;
 		[loop] for (int y = -1; y <= 1; y++)
 		{
 			[loop] for (int x = -1; x <= 1; x++)
 			{
+				const int offset = x * x + y * y;
+				if (offset == 0 || offset >= nearestOffset)
+					continue;
 				const int3 neighbour = int3(clamp(centerTexel + int2(x, y), 0, lastTexel), 0);
 				const float neighbourDepth = DepthTexture.Load(neighbour);
 				const float3 neighbourPosition = GetCapturePosition(uv, neighbourDepth);
@@ -107,6 +120,7 @@ bool SampleCapture(uint3 texel, bool hasHistory, float3 historyPosition, out flo
 					depth = neighbourDepth;
 					position = neighbourPosition;
 					sampleTexel = neighbour;
+					nearestOffset = offset;
 				}
 			}
 		}
@@ -118,7 +132,7 @@ bool SampleCapture(uint3 texel, bool hasHistory, float3 historyPosition, out flo
 	color = LoadCaptureColor(sampleTexel);
 	if (!all(isfinite(position)) || !all(isfinite(color)))
 		return false;
-	color = clamp(color, 0.0, 65504.0);
+	color = clamp(color, 0.0, MaxCaptureColor);
 	return true;
 }
 
@@ -137,17 +151,19 @@ float3 ClampToCaptureRange(float3 history, float3 color, int3 sampleTexel)
 {
 	float3 low = color;
 	float3 high = color;
+	const int2 lastTexel = GetLastCaptureTexel();
 	[loop] for (int y = -1; y <= 1; y++)
 	{
 		[loop] for (int x = -1; x <= 1; x++)
 		{
-			// Pixels past the frame only widen the range
-			const float3 neighbourColor = LoadCaptureColor(sampleTexel + int3(x, y, 0));
+			const float3 neighbourColor = LoadCaptureColor(int3(clamp(sampleTexel.xy + int2(x, y), 0, lastTexel), 0));
+			if (!all(isfinite(neighbourColor)))
+				continue;
 			low = min(low, neighbourColor);
 			high = max(high, neighbourColor);
 		}
 	}
-	return clamp(history, low, high);
+	return clamp(history, max(low, 0.0), min(high, MaxCaptureColor));
 }
 
 #endif
