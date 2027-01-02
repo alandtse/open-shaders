@@ -38,6 +38,7 @@ namespace DX12
 		SurfaceVisibility,
 		AlphaBake,
 		CharacterPrepare,
+		Retirement,
 		Count
 	};
 
@@ -77,7 +78,8 @@ namespace DX12
 		DX12_TASK_POLICY(StaticGuide, 10000, Background, true, false),
 		DX12_TASK_POLICY(SurfaceVisibility, 500, Deadline, false, false),
 		DX12_TASK_POLICY(AlphaBake, 48000, Background, true, true),
-		DX12_TASK_POLICY(CharacterPrepare, 1000, Deadline, false, true) } };
+		DX12_TASK_POLICY(CharacterPrepare, 1000, Deadline, false, true),
+		DX12_TASK_POLICY(Retirement, 48000, Background, true, true) } };
 #undef DX12_TASK_POLICY
 
 	/** @brief Display names for the task lanes. */
@@ -446,7 +448,7 @@ namespace DX12
 			}
 			constexpr std::array order{ L::SceneDecode, L::SceneModel, L::ScenePrepare, L::Acceleration,
 				L::SceneDecode, L::ScenePrepare, L::Grouping, L::Clusters, L::RuntimeGeometry, L::LightCollection,
-				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::StaticGuide, L::SurfaceVisibility, L::AlphaBake, L::CharacterPrepare };
+				L::SceneDecode, L::ScenePrepare, L::Acceleration, L::LightCollection, L::StaticGuide, L::SurfaceVisibility, L::AlphaBake, L::CharacterPrepare, L::Retirement };
 			for (size_t n = 0; n < order.size(); ++n) {
 				const auto lane = order[cursor++ % order.size()];
 				if (RunnableLocked(lane))

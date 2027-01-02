@@ -75,6 +75,7 @@ namespace DX12Native
 		std::shared_ptr<const void> clusterOwner;
 		winrt::com_ptr<ID3D12Resource> cameraUpload;
 		std::shared_ptr<const void> inputOwner;
+		std::shared_ptr<const void> inputBuffers;  // Outlives inputOwner so that a worker, not the render thread, frees them.
 		std::shared_ptr<const void> guideOwner;
 		winrt::com_ptr<ID3D12Resource> guideMapping;
 		uint32_t boundGuideDescriptors = 0;

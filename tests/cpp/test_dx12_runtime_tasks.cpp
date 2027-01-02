@@ -4,6 +4,7 @@
 #include "Features/DX12/AdaptiveWorkloadBudget.h"
 #include "Features/DX12/AlphaBakePolicy.h"
 #include "Features/DX12/CharacterCaptureOrder.h"
+#include "Features/DX12/CharacterMeshCache.h"
 #include "Features/DX12/CharacterTopologyPolicy.h"
 #include "Features/DX12/DX12ControlMode.h"
 #include "Features/DX12/DX12FenceRetirementPolicy.h"
@@ -28,6 +29,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -1717,4 +1719,72 @@ TEST_CASE("A fire first seen far away reaches its full brightness and then stops
 	CHECK(changes < 12);
 	CHECK(CoversFlicker(steady, 0.1f, strength(observe(1.0f, 0.1f))));
 	CHECK_FALSE(CoversFlicker(steady, 0.1f, strength(observe(1.0f, 0.2f))));
+}
+
+TEST_CASE("Character meshes are read once and kept while captures use them", "[DX12]")
+{
+	using Cache = DX12Native::CharacterMeshCache<std::shared_ptr<int>, int>;
+	Cache cache;
+	const DX12Native::CharacterMeshKey first{ 0x1000, 0x2000, 8, false }, second{ 0x3000, 0x4000, 8, false };
+	auto owner = std::make_shared<int>(0);
+	cache.BeginCapture();
+	CHECK_FALSE(cache.Find(first));
+	const auto mesh = std::make_shared<const int>(1);
+	cache.Store(first, owner, mesh);
+	cache.Store(second, owner, std::make_shared<const int>(2));
+	CHECK(owner.use_count() == 3);
+	CHECK(cache.Find(first) == mesh);
+
+	auto dynamic = first;
+	dynamic.dynamic = true;
+	auto moved = first;
+	moved.vertices += 0x10;
+	CHECK_FALSE(cache.Find(dynamic));
+	CHECK_FALSE(cache.Find(moved));
+
+	cache.BeginCapture();
+	cache.Store(first, owner, mesh);
+	cache.BeginCapture();
+	CHECK(cache.Size() == 1);
+	CHECK(owner.use_count() == 2);
+	cache.Clear();
+	CHECK(owner.use_count() == 1);
+}
+
+TEST_CASE("Kept character meshes are read again in turn", "[DX12]")
+{
+	using Cache = DX12Native::CharacterMeshCache<std::shared_ptr<int>, int>;
+	constexpr size_t kMeshes = 32;
+	Cache cache;
+	std::array<uint64_t, kMeshes> lastRead{};
+	for (uint64_t capture = 1; capture <= Cache::kRefreshCaptures * 4; ++capture) {
+		cache.BeginCapture();
+		size_t reads = 0;
+		for (size_t i = 0; i < kMeshes; ++i) {
+			const DX12Native::CharacterMeshKey key{ 0x1000 * (i + 1), 0x2000, 8, false };
+			if (cache.Find(key))
+				continue;
+			++reads;
+			CHECK(capture - lastRead[i] <= Cache::kRefreshCaptures);
+			lastRead[i] = capture;
+			cache.Store(key, nullptr, std::make_shared<const int>(0));
+		}
+		CHECK((capture == 1 ? reads == kMeshes : reads <= 1));
+	}
+}
+
+TEST_CASE("GPU resource release runs on a worker while loading", "[DX12]")
+{
+	using namespace DX12;
+	std::promise<std::thread::id> freed;
+	auto result = freed.get_future();
+	TaskScheduler scheduler(2u, &TestClock, kTestClockFrequency);
+	scheduler.SetLoading(true);
+	std::shared_ptr<int> resource(new int(0), [&freed](int* value) {
+		delete value;
+		freed.set_value(std::this_thread::get_id());
+	});
+	REQUIRE(scheduler.TrySubmit(TaskLane::Retirement, [held = std::move(resource)] {}));
+	REQUIRE(result.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+	CHECK(result.get() != std::this_thread::get_id());
 }
