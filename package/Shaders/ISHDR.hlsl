@@ -5,6 +5,7 @@
 #include "Common/Permutation.hlsli"
 #include "Common/PreExposure.hlsli"
 #include "Common/SharedData.hlsli"
+#include "Common/UIComposition.hlsli"
 
 typedef VS_OUTPUT PS_INPUT;
 
@@ -310,7 +311,10 @@ PS_OUTPUT main(PS_INPUT input)
 	outputColor = contrastedColor;
 
 #		if defined(FADE)
-	outputColor = lerp(outputColor, Fade.xyz, Fade.w);
+	if (ENABLE_LL)
+		outputColor = UIComposition::CompositeSDR(outputColor, float4(Fade.xyz, 1.0) * Fade.w, true, false, 1.0);
+	else
+		outputColor = lerp(outputColor, Fade.xyz, Fade.w);
 #		endif
 
 	if (isHDR) {
