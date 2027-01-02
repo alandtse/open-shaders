@@ -124,6 +124,7 @@ static const float BLOOD_ATLAS_GRID_SIZE = 5.0f;
 static const uint BLOOD_ATLAS_CELL_COUNT = 25u;
 // Half a texel at mip 6, the last mip with one BC3 block per atlas cell.
 static const float BLOOD_ATLAS_LOCAL_INSET = 1.0f / 8.0f;
+static const float BLOOD_STILL_COVERAGE_CUTOFF = 0.5f;
 
 #if defined(RIBBON_PASS)
 #	define BLOOD_FLAT
@@ -437,8 +438,9 @@ PixelOutput PSMain(VertexOutput input)
 	float alpha = saturate(mask * lifeFade * input.Opacity * projectionFade);
 	clip(alpha - (1.0f / 255.0f));
 #	if !defined(SPLAT_PASS)
-	float coverageNoise = Random::InterleavedGradientNoise(
-		input.Position.xy, SharedData::FrameCount);
+	// FrameCount stays 0 without temporal anti-aliasing: nothing averages the noise then, and it would stand as holes in the drop
+	float coverageNoise = SharedData::FrameCount != 0u ? Random::InterleavedGradientNoise(input.Position.xy, SharedData::FrameCount) :
+	                                                     BLOOD_STILL_COVERAGE_CUTOFF * input.Opacity;
 	if (coverageNoise >= alpha)
 		discard;
 #	endif
