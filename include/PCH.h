@@ -56,25 +56,33 @@ namespace stl
 		}
 	}
 
+	template <class T>
+	void hook_vfunc(REL::Relocation<std::uintptr_t>& a_vtbl, std::size_t a_idx)
+	{
+		// Setting func after the vtable points at the thunk lets a concurrent call run with a null func.
+		T::func = reinterpret_cast<const std::uintptr_t*>(a_vtbl.address())[a_idx];
+		a_vtbl.write_vfunc(a_idx, T::thunk);
+	}
+
 	template <class F, size_t index, class T>
 	void write_vfunc()
 	{
 		REL::Relocation<std::uintptr_t> vtbl{ F::VTABLE[index] };
-		T::func = vtbl.write_vfunc(T::size, T::thunk);
+		hook_vfunc<T>(vtbl, T::size);
 	}
 
 	template <std::size_t idx, class T>
 	void write_vfunc(REL::VariantID id)
 	{
 		REL::Relocation<std::uintptr_t> vtbl{ id };
-		T::func = vtbl.write_vfunc(idx, T::thunk);
+		hook_vfunc<T>(vtbl, idx);
 	}
 
 	template <std::size_t idx, class T>
 	void write_vfunc(REL::VariantOffset offset)
 	{
 		REL::Relocation<std::uintptr_t> vtbl{ offset };
-		T::func = vtbl.write_vfunc(idx, T::thunk);
+		hook_vfunc<T>(vtbl, idx);
 	}
 
 	template <class T>
