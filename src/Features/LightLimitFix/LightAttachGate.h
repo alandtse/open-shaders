@@ -22,8 +22,9 @@ namespace LightAttachGate
 		/**
 		 * @brief True when a_light needs an attach walk on a_frame: it is new, its signature changed, or its staggered refresh is due.
 		 * @param a_refreshFrames Longest run of frames an unchanged light is skipped; 0 never skips.
+		 * @param a_unsettled The last walk left the light without a result it needs, so it is walked until one does.
 		 */
-		bool ShouldWalk(const void* a_light, const Signature& a_signature, std::uint64_t a_frame, std::uint32_t a_refreshFrames)
+		bool ShouldWalk(const void* a_light, const Signature& a_signature, std::uint64_t a_frame, std::uint32_t a_refreshFrames, bool a_unsettled = false)
 		{
 			if (a_refreshFrames == 0)
 				return true;
@@ -35,7 +36,7 @@ namespace LightAttachGate
 				entry.phase = nextPhase++;
 				return true;
 			}
-			if (entry.signature != a_signature)
+			if (a_unsettled || entry.signature != a_signature)
 				return true;
 			return (a_frame + entry.phase) % a_refreshFrames == 0;
 		}

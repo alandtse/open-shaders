@@ -37,19 +37,34 @@ namespace Util
 		JsonPlacedLightsPortalStrictOnly)
 }
 
+namespace LightAttach
+{
+	NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+		Settings,
+		SkipRedundantLightAttach,
+		LightAttachRefreshFrames)
+}
+
 namespace NativeLLF
 {
 	void LightingFeature::LoadSettings(json& input)
 	{
 		particleSettings = input.value("ParticleLights", ParticleLighting::Settings{});
 		placedSettings = input.value("PlacedLights", Util::PlacedLightSettings{});
+		attachSettings = input.value("LightUpdates", LightAttach::Settings{});
 		ApplySettings();
 	}
 
 	void LightingFeature::SaveSettings(json& output, const LightingFeature* instance)
 	{
 		output = { { "ParticleLights", instance ? instance->particleSettings : ParticleLighting::Settings{} },
-			{ "PlacedLights", instance ? instance->placedSettings : Util::PlacedLightSettings{} } };
+			{ "PlacedLights", instance ? instance->placedSettings : Util::PlacedLightSettings{} },
+			{ "LightUpdates", instance ? instance->attachSettings : LightAttach::Settings{} } };
+	}
+
+	void LightingFeature::DrawSettings()
+	{
+		LightAttach::DrawSettings(attachSettings);
 	}
 
 	void LightingFeature::EnforceFixedSettings()
@@ -65,6 +80,7 @@ namespace NativeLLF
 		EnforceFixedSettings();
 		ParticleLighting::Sanitize(particleSettings);
 		Util::SanitizePlacedLightSettings(placedSettings);
+		LightAttach::Sanitize(attachSettings);
 		Get().ConfigureInputs(particleSettings, placedSettings);
 	}
 
@@ -106,8 +122,10 @@ namespace NativeLLF
 
 	void LightingFeature::OnSceneTransitionReset(bool opening)
 	{
-		if (opening)
+		if (opening) {
 			Get().Reset();
+			LightAttach::ResetTracking();
+		}
 	}
 
 }

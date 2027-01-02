@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Feature.h"
+#include "Features/LightLimitFix/LightAttach.h"
 #include "Utils/ParticleLightPipeline.h"
 #include "Utils/PlacedLightIntensity.h"
 
@@ -14,6 +15,10 @@ namespace NativeLLF
 		void LoadSettings(json& input);
 		/** @brief Saves native lighting settings. */
 		static void SaveSettings(json& output, const LightingFeature* instance);
+		/** @brief Draws the native lighting controls. */
+		void DrawSettings();
+		/** @brief Longest run of frames an unchanged light skips its engine update; 0 updates every light. */
+		std::uint32_t LightRefreshFrames() const { return attachSettings.RefreshFrames(); }
 
 		/** @brief Installs engine hooks after loading. */
 		void PostPostLoad();
@@ -36,5 +41,6 @@ namespace NativeLLF
 
 		ParticleLighting::Settings particleSettings;
 		Util::PlacedLightSettings placedSettings;
+		LightAttach::Settings attachSettings;
 	};
 }

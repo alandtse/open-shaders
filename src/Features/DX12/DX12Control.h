@@ -90,6 +90,8 @@ struct DX12Control final : OverlayFeature
 	void OnRuntimeDisabled() override;
 	/** @brief Stops the native task scheduler when the game closes. */
 	void OnGameWindowClose() override;
+	/** @brief Reports how many light updates were walked and skipped since launch. */
+	json GetDiagnostics() override;
 	/** @brief Registers developer actions and status queries. */
 	void RegisterUxActions() override;
 	/** @brief Installs engine hooks after loading. */

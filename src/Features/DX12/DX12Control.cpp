@@ -184,6 +184,8 @@ void DX12Control::DrawSimpleSettings()
 	ImGui::EndDisabled();
 	if (changed)
 		DX12::WorkloadBudget().Configure(settings.Budget);
+	ImGui::SeparatorText(T("menu.dx12.lighting.heading", "Native Lighting"));
+	Lighting().DrawSettings();
 	ImGui::SeparatorText(T("menu.dx12.tab.native_scene", "Native Scene"));
 	Scene().DrawSettings();
 }
@@ -313,6 +315,11 @@ void DX12Control::OnGameWindowClose()
 	DX12::ShutdownTaskScheduler();
 }
 
+json DX12Control::GetDiagnostics()
+{
+	return UsesNativeLLF() ? LightAttach::GetDiagnostics() : json::object();
+}
+
 void DX12Control::RegisterUxActions()
 {
 	if (!IsActive())
@@ -338,6 +345,8 @@ void DX12Control::PostPostLoad()
 		return;
 	ShadowCasterManager::InstallEngineShadowGuards();
 	Lighting().PostPostLoad();
+	// Skipping is only safe while native lighting runs, so a stopped session updates every light again.
+	LightAttach::Install([] { auto& control = globals::features::dx12Control; return control.IsActive() ? control.Lighting().LightRefreshFrames() : 0u; });
 	Scene().PostPostLoad();
 }
 

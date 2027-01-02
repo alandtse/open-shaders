@@ -4,7 +4,7 @@
  * Skips the engine's per-frame attach walk for dynamic lights whose state has not changed.
  *
  * The engine re-enables every dynamic point light each frame, and each call re-walks the scene to rebuild that light's
- * attached-geometry list. Light Limit Fix lights world surfaces from its clustered pipeline and reads only a light's own room and
+ * attached-geometry list. Clustered lighting lights world surfaces from its own light buffers and reads only a light's own room and
  * portal data, so an unchanged light's walk reproduces the previous frame.
  */
 namespace LightAttach
@@ -40,6 +40,6 @@ namespace LightAttach
 	[[nodiscard]] bool GetAuditDetail();
 	void SetAuditDetail(bool a_enabled);
 
-	/** @brief Walk and skip totals since launch plus digests of each light's rooms, portals and attached geometry, merged into the Light Limit Fix diagnostics. */
+	/** @brief Walk and skip totals since launch plus digests of each light's rooms, portals and attached geometry, merged into the diagnostics of the lighting that owns the session. */
 	json GetDiagnostics();
 }

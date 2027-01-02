@@ -67,6 +67,15 @@ TEST_CASE("A refresh interval of zero walks every light every frame", "[LightAtt
 		CHECK(Visit(tracker, LightAt(0), SignatureOf(1), frame, 0));
 }
 
+TEST_CASE("An unsettled light is walked every frame until it settles", "[LightAttachGate]")
+{
+	Tracker tracker;
+	Visit(tracker, LightAt(0), SignatureOf(1), 0, 1000);
+	for (std::uint64_t frame = 1; frame < 5; ++frame)
+		CHECK(tracker.ShouldWalk(LightAt(0), SignatureOf(1), frame, 1000, true));
+	CHECK_FALSE(tracker.ShouldWalk(LightAt(0), SignatureOf(1), 5, 1000, false));
+}
+
 TEST_CASE("Refreshes are staggered across lights", "[LightAttachGate]")
 {
 	constexpr std::uint32_t kRefresh = 10;
