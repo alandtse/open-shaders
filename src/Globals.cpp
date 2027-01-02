@@ -204,6 +204,13 @@ namespace globals
 
 		D3D11_MAPPED_SUBRESOURCE* mappedFrameBuffer = nullptr;
 		FrameBufferCache frameBufferCached{};
+		FrameBufferCache worldFrameBufferCached{};
+		uint32_t worldFrameBufferFrame = UINT32_MAX;
+
+		const FrameBufferCache& GetWorldFrameBuffer()
+		{
+			return worldFrameBufferFrame == globals::state->frameCount ? worldFrameBufferCached : frameBufferCached;
+		}
 
 		int32_t* frameCounter = nullptr;
 		int* viewWidth = nullptr;

@@ -1184,7 +1184,7 @@ void Effect::UpdateExternBindings()
 	if (externBindings.empty())
 		return;
 
-	auto& fb = globals::game::frameBufferCached;
+	auto& fb = globals::game::GetWorldFrameBuffer();
 	const auto eye = std::max(0, EffectManager::GetSingleton().currentEyeIndex);
 	auto invView = fb.GetCameraViewInverse(eye);
 	auto wvp = fb.GetCameraViewProj(eye);

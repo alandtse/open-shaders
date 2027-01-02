@@ -1007,7 +1007,6 @@ void EffectManager::UpdateCommonData()
 		commonData.fieldOfView = *worldFOV;
 
 	UpdateCursorData();
-	UpdateLightParameters();
 }
 
 void EffectManager::UpdateCursorData()
@@ -1059,7 +1058,7 @@ void EffectManager::UpdateLightParameters()
 		return;
 
 	const auto sunDirection = Util::GetSunDirection();
-	const auto viewProj = globals::game::frameBufferCached.GetCameraViewProjUnjittered(std::max(0, currentEyeIndex)).Transpose();
+	const auto viewProj = globals::game::GetWorldFrameBuffer().GetCameraViewProjUnjittered(std::max(0, currentEyeIndex)).Transpose();
 	const auto clip = DirectX::SimpleMath::Vector4::Transform(DirectX::SimpleMath::Vector4(sunDirection.x, sunDirection.y, sunDirection.z, 0.0f), viewProj);
 	if (clip.w <= 0.0f)
 		return;
