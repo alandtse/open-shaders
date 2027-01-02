@@ -17,6 +17,16 @@ Texture2D<float4> TexMediumCloudDepth : register(t116);
 
 namespace ViewMedium
 {
+	/** @brief Whether the view's haze stands in grids, which only Physical Sky fills. */
+	bool HasGrids()
+	{
+#ifdef PHYSICAL_SKY
+		return ViewAtmosphere::Enabled();
+#else
+		return false;
+#endif
+	}
+
 #if defined(EXP_HEIGHT_FOG) && defined(PSHADER)
 	float3 BlendVanillaFog(float3 color, float4 fog, float3 position, bool additive)
 	{
@@ -35,7 +45,7 @@ namespace ViewMedium
 	ViewAtmosphere::Medium SampleHeightMediumOfColor(float3 position, float2 screenUV, uint eyeIndex, SamplerState samplerState, float3 fogColor)
 	{
 		ViewAtmosphere::Medium result = ViewAtmosphere::Identity();
-		if (ViewAtmosphere::Enabled()) {
+		if (HasGrids()) {
 			const float4 clip = mul(FrameBuffer::CameraViewProjUnjittered[eyeIndex], float4(position, 1));
 			const float2 volumeUv = clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5;
 			result = ViewAtmosphere::Sample(volumeUv, length(position), samplerState, eyeIndex);
@@ -62,7 +72,7 @@ namespace ViewMedium
 		float3 fogColor = 0.0;
 #ifdef EXP_HEIGHT_FOG
 		const bool hasFog = SharedData::exponentialHeightFogSettings.enabled &&
-		                    (ViewAtmosphere::Enabled() ? SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity > 0.0 : dot(position, position) > 1e-8 && ExponentialHeightFog::HasHeightFog());
+		                    (HasGrids() ? SharedData::exponentialHeightFogSettings.distanceHazeMaxOpacity > 0.0 : dot(position, position) > 1e-8 && ExponentialHeightFog::HasHeightFog());
 		[branch] if (hasFog)
 			fogColor = ExponentialHeightFog::GetInscatteringColor(position, length(position), 0.0.xxx);
 #endif
@@ -180,7 +190,7 @@ namespace ViewMedium
 	 */
 	ViewAtmosphere::Medium SampleViewMedium(float3 position, float2 screenUV, uint eyeIndex, SamplerState samplerState, bool fullCloudRay, bool fadeSource, float cloudFadeShare)
 	{
-		if (fullCloudRay && ViewAtmosphere::Enabled())
+		if (fullCloudRay && HasGrids())
 			position = normalize(position) * ViewAtmosphere::Data[0].grids[2].depth.y;
 		ViewAtmosphere::Medium medium = SampleHeightMedium(position, screenUV, eyeIndex, samplerState);
 #if defined(EXP_HEIGHT_FOG) && !defined(MULTBLEND) && !defined(MULTBLEND_DECAL)
