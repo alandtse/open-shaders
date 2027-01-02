@@ -1823,6 +1823,29 @@ TEST_CASE("Only changed character parts are uploaded again", "[DX12]")
 	CHECK_FALSE(SameCharacterTopology(held, { held[1], held[0] }));
 }
 
+TEST_CASE("A kept character mesh is decoded for its place", "[DX12]")
+{
+	using namespace DX12Native;
+	using Placement = CharacterPartPlacement<CharacterPartGeometry>;
+	const auto mesh = std::make_shared<const CharacterPartGeometry>(CharacterPartGeometry{ 0, 0,
+		{ { { 1, 2, 3 }, { 0, 1, 0, 0 }, { 0.5f, 0.5f } }, {}, {} }, { 0, 1, 2 } });
+	const Placement placement{ mesh, 10, 30, 4 };
+
+	const auto decoded = placement.Decode();
+	CHECK(decoded->firstVertex == 10);
+	CHECK(decoded->firstIndex == 30);
+	CHECK(decoded->indices == std::vector<uint32_t>{ 10, 11, 12 });
+	CHECK(decoded->vertices[0].bones == std::array<uint32_t, 4>{ 4, 5, 4, 4 });
+	CHECK(decoded->vertices[0].position == mesh->vertices[0].position);
+	CHECK(mesh->indices == std::vector<uint32_t>{ 0, 1, 2 });
+
+	CHECK(placement == Placement{ mesh, 10, 30, 4 });
+	CHECK_FALSE(placement == Placement{ mesh, 11, 30, 4 });
+	CHECK_FALSE(placement == Placement{ mesh, 10, 33, 4 });
+	CHECK_FALSE(placement == Placement{ mesh, 10, 30, 5 });
+	CHECK_FALSE(placement == Placement{ std::make_shared<const CharacterPartGeometry>(*mesh), 10, 30, 4 });
+}
+
 TEST_CASE("A geometry is observed once per frame", "[DX12]")
 {
 	using DX12Native::FrameGeometryFilter;

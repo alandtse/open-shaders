@@ -127,7 +127,7 @@ namespace DX12Native
 				std::vector<CharacterPartitionCache> partitions;
 				std::vector<std::array<float, 3>> decodedPositions;
 				std::shared_ptr<const SkinMesh> decodedMesh;
-				std::shared_ptr<const Snapshot> decodedRigid;
+				CharacterPartPlacement<Snapshot> decodedRigid;
 				std::shared_ptr<const CharacterPartGeometry> decoded;
 				CasterBounds decodedBounds;
 				uint32_t decodedBoneBase = 0;
@@ -137,7 +137,7 @@ namespace DX12Native
 				{
 					decodedPositions.clear();
 					decodedMesh.reset();
-					decodedRigid.reset();
+					decodedRigid = {};
 					decoded.reset();
 				}
 			};
@@ -692,7 +692,7 @@ namespace DX12Native
 				cached->decodedBounds = localBounds;
 				cached->decodedPositions = std::move(input.dynamicPositions);
 				cached->decodedMesh = input.mesh;
-				cached->decodedRigid.reset();
+				cached->decodedRigid = {};
 				cached->decoded = std::move(decoded);
 			} else if (cached) {
 				cached->ClearDecoded();
@@ -705,30 +705,23 @@ namespace DX12Native
 			if (!part.mesh || part.mesh->parts != 1 || out.vertexCount + part.VertexCount() > kMaxVertices ||
 				out.bones.size() + part.bones.size() > kMaxBones || out.indexCount + part.IndexCount() > kMaxIndices)
 				return false;
-			const auto boneBase = uint32_t(out.bones.size());
+			CharacterPartPlacement<Snapshot> placement{ part.mesh, out.vertexCount, out.indexCount, uint32_t(out.bones.size()) };
 			auto& cached = cache.parts[out.parts];
-			if (cached.decoded && cached.decodedRigid == part.mesh && cached.decodedBoneBase == boneBase &&
-				cached.decoded->firstVertex == out.vertexCount && cached.decoded->firstIndex == out.indexCount) {
+			if (cached.decoded && cached.decodedRigid == placement) {
 				out.Add(cached.decoded, part.bones, {}, cached.decodedBounds);
 				++out.reusedTopology;
 				return true;
 			}
-			auto next = std::make_shared<CharacterPartGeometry>(out.vertexCount, out.indexCount, part.mesh->vertices, part.mesh->indices);
+			auto next = placement.Decode();
 			CasterBounds local;
-			for (auto& vertex : next->vertices) {
+			for (const auto& vertex : next->vertices)
 				local.IncludePoint(vertex.position);
-				for (auto& bone : vertex.bones)
-					bone += boneBase;
-			}
-			for (auto& index : next->indices)
-				index += out.vertexCount;
 			if (!cached.decoded || *cached.decoded != *next) {
 				cached.ClearDecoded();
 				cached.decoded = std::move(next);
 			} else
 				++out.reusedTopology;
-			cached.decodedRigid = part.mesh;
-			cached.decodedBoneBase = boneBase;
+			cached.decodedRigid = std::move(placement);
 			cached.decodedBounds = local;
 			out.Add(cached.decoded, part.bones, {}, local);
 			return true;
