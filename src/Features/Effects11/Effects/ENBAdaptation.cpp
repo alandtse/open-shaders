@@ -122,7 +122,7 @@ ID3D11ShaderResourceView* ENBAdaptation::MaskProceduralSun(ID3D11ShaderResourceV
 		return a_source;
 
 	auto context = globals::d3d::context;
-	const auto& frame = globals::game::frameBufferCached;
+	const auto& frame = globals::game::GetWorldFrameBuffer();
 
 	const float maskAngle = effects11.proceduralSunAngularRadius + kSunMaskMarginRadians;
 	const float sampleAngle = maskAngle + kSunMaskMarginRadians;

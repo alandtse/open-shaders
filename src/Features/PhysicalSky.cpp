@@ -1282,7 +1282,7 @@ void PhysicalSky::SettingsVolumetricClouds()
 	DrawCirrusSection();
 	DrawCloudStormSection();
 	if (ImGui::CollapsingHeader(T(TKEY("voxel_section"), "Voxel Clouds"), ImGuiTreeNodeFlags_SpanAvailWidth)) {
-		const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust();
+		const auto camera = globals::game::GetWorldFrameBuffer().GetCameraPosAdjust();
 		voxelCloudManager.DrawSettings(settings.voxelClouds, GetCurrentWorldspaceEditorID(),
 			{ camera.x * Util::Units::GAME_UNIT_TO_M, camera.y * Util::Units::GAME_UNIT_TO_M, (camera.z - cbData.zBottom) * Util::Units::GAME_UNIT_TO_M });
 	}
@@ -1454,7 +1454,7 @@ void PhysicalSky::DrawLowCloudSection()
 		if (ImGui::TreeNode(T(TKEY("cloud_local_section"), "Local Cloud"))) {
 			Util::Text::WrappedSecondary("%s", T(TKEY("cloud_local_desc"),
 												   "A single authored cloud map placed in the world for hero shapes; it replaces the weather map inside its rectangle."));
-			const auto camera = globals::game::frameBufferCached.GetCameraPosAdjust();
+			const auto camera = globals::game::GetWorldFrameBuffer().GetCameraPosAdjust();
 			localNdfManager.DrawSettings(settings.cloudMap, GetCurrentWorldspaceEditorID(),
 				{ camera.x * Util::Units::GAME_UNIT_TO_M, camera.y * Util::Units::GAME_UNIT_TO_M });
 			ImGui::TreePop();

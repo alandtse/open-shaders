@@ -348,6 +348,13 @@ namespace globals
 
 		extern D3D11_MAPPED_SUBRESOURCE* mappedFrameBuffer;
 		extern FrameBufferCache frameBufferCached;
+		/** @brief PerFrame as the world batches left it; frameBufferCached also holds screen-space and menu cameras. */
+		extern FrameBufferCache worldFrameBufferCached;
+		/** @brief State::frameCount when worldFrameBufferCached was captured. */
+		extern uint32_t worldFrameBufferFrame;
+
+		/** @brief This frame's world PerFrame, or frameBufferCached when no world was rendered this frame. */
+		const FrameBufferCache& GetWorldFrameBuffer();
 
 		extern int32_t* frameCounter;
 		extern int* viewWidth;

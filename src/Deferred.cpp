@@ -1018,6 +1018,11 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 
 	func(This, RenderFlags);
 
+	if (globals::state->inWorld) {
+		globals::game::worldFrameBufferCached = globals::game::frameBufferCached;
+		globals::game::worldFrameBufferFrame = globals::state->frameCount;
+	}
+
 	deferred->EndDeferred();
 	if (globals::game::isVR)
 		globals::features::vr.dynamicNearClip.CaptureDepth(This->camera);
